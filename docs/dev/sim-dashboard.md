@@ -46,9 +46,17 @@ mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview
 
 ### Core training runs
 
-The schema `core_train_run` in `run.json` alone makes a folder a core run. The site does not read a `curriculum.json` or `phase.json` in such a folder. The pages are the overview, the checkpoints and the run info (`mapgen.report.core_site`). The overview shows the stages, the learning curves of `metrics.jsonl` and the exams. For a folder with several core runs, such as `l0`, `l1` and `l2`, give the folder above them. Its top page lists the state of each run.
+The schema `core_train_run` in `run.json` alone makes a folder a core run. The site does not read a `curriculum.json` or `phase.json` in such a folder. The pages are the overview, the checkpoints and the run info (`mapgen.report.core_site`). The overview shows the stages, how well the model plays and the exams. The curves of the training algorithm (PPO), from `metrics.jsonl`, are in the closed part "Optimizer and PPO health" at the end. For a folder with several core runs, such as `l0`, `l1` and `l2`, give the folder above them. Its top page lists the state of each run.
 
 A stage shows as passed only with an exam result in `exams.json`. That result also wins over a "passed" in `stages.json`. The exam table shows the model beside the scripted and the random baseline, and the failed condition. Without one, a stage with all its iterations done reads "finished, no exam". The site reads `stages.json` and `heartbeat.json` for the state. Both files are optional. A cut line in `metrics.jsonl` is left out and counted on the page. NaN and Infinity values are not drawn.
+
+"How well it plays" reads `scores` in `exams.json`. Each stage has its own part, so a 1v1 exam and an 8v8 exam are never on one line. A part has three things:
+
+- Cards with the latest exam, the change since the exam before it and the best value so far. A change has a `+` or `-` sign, the word "better" or "worse" and a colour. Lower is better for deaths, damage taken, aim error and time looking far up or down. Higher is better for the rest, also for the reload score: it is the share of the time with an empty magazine in which the bot orders a reload.
+- One chart over the training step for each score that the exams record.
+- A table of each map, from the keys `MAP_kills` and `MAP_obj`.
+
+A baseline line shows only where an exam has a `scripted_`, `random_` or `idle_` value (or `baseline.scripted.` and so on) for that score. An exam whose checkpoint is not `step_NNNNNN`, such as `latest`, is not on the charts. The page says so.
 
 ### Replays of a core run
 

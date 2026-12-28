@@ -1,4 +1,4 @@
-"""The site pages of a unified-core training run: stage overview, learning curves, exams and checkpoints."""
+"""The site pages of a unified-core training run: stages, how well the model plays, exams and checkpoints."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 from typing import Any, Final
 
-from mapgen.report import core_run, player, site
+from mapgen.report import core_play, core_run, player, site
 from mapgen.report.site_charts import Series, line_chart, number
 from mapgen.sim.metric_help import help_for
 
@@ -69,17 +69,6 @@ def seen_text(folder: Path) -> str:
     return "none" if found is None else f"{found[0]} {_when(found[1])}"
 
 
-def _table(head: list[str], rows: list[list[str]], *, whole: bool = False) -> str:
-    """A table from cells that are already HTML. `whole` keeps every column but the first on one line, so
-    that a narrow screen does not break a number in two."""
-    keep = ' style="white-space:nowrap"' if whole else ""
-    top = "".join(f"<th{keep if i else ''}>{escape(h)}</th>" for i, h in enumerate(head))
-    body = "".join(
-        "<tr>" + "".join(f"<td{keep if i else ''}>{c}</td>" for i, c in enumerate(row)) + "</tr>" for row in rows
-    )
-    return f'<div class="scroll"><table class="data"><tr>{top}</tr>{body}</table></div>'
-
-
 def _verdict(exam: core_run.Exam | None) -> str:
     if exam is None:
         return "no exam"
@@ -100,7 +89,7 @@ def _stage_table(stages: list[core_run.Stage]) -> str:
         for s in stages
         if s.recorded == "passed" and s.exam is not None and s.exam.passed is False
     )
-    return _table(["Stage", "State", "Step", "Exam"], rows) + notes
+    return core_play.table(["Stage", "State", "Step", "Exam"], rows) + notes
 
 
 def _curve(rows: list[dict[str, Any]], key: str) -> str:
@@ -186,9 +175,9 @@ def _one_exam(exam: core_run.Exam) -> str:
     ]
     return (
         f"<h3>{escape(exam.stage or 'exam')}: {escape(_verdict(exam) + elo)}</h3>{why}"
-        f"{_table(['Measure', 'Model', 'Scripted', 'Random'], against, whole=True) if against else ''}"
-        f"{_table(['Condition', 'Met'], [[label, _condition(exam, key)] for key, label in CONDITIONS])}"
-        f"{_table(['Other score of the model', 'Value'], rest) if rest else ''}"
+        f"{core_play.table(['Measure', 'Model', 'Scripted', 'Random'], against, whole=True) if against else ''}"
+        f"{core_play.table(['Condition', 'Met'], [[label, _condition(exam, key)] for key, label in CONDITIONS])}"
+        f"{core_play.table(['Other score of the model', 'Value'], rest) if rest else ''}"
     )
 
 
@@ -213,11 +202,14 @@ def _head(folder: Path, heading: str) -> str:
 
 
 def _overview(folder: Path, metrics: core_run.Metrics, stages: list[core_run.Stage]) -> str:
+    exams = core_run.read_exams(folder)
     return (
         _head(folder, folder.resolve().name)
         + site._section("01", "Stages", _stage_table(stages))
-        + site._section("02", "Learning curves", _curves(folder, metrics))
-        + site._section("03", "Exams", _exam_tables(core_run.read_exams(folder)))
+        + site._section("02", "How well it plays", core_play.play(exams))
+        + site._section("03", "Exams", _exam_tables(exams))
+        + '<details class="secondary" id="ppo-health"><summary>Optimizer and PPO health</summary>'
+        + f"{_curves(folder, metrics)}</details>"
     )
 
 
@@ -227,7 +219,7 @@ def _checkpoint_page(folder: Path) -> str:
         [escape(c.name), str(c.step), escape(_verdict(exams.get(c.name)))]
         for c in reversed(core_run.checkpoints(folder))
     ]
-    body = _table(["Checkpoint", "Step", "Exam"], rows) if rows else '<p class="empty">No checkpoint yet.</p>'
+    body = core_play.table(["Checkpoint", "Step", "Exam"], rows) if rows else '<p class="empty">No checkpoint yet.</p>'
     if "latest" in exams:
         body += f'<p class="muted">Exam of "latest": {escape(_verdict(exams["latest"]))}.</p>'
     return _head(folder, "Checkpoints") + body

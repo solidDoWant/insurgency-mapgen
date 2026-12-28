@@ -2,8 +2,9 @@
 
 A chart is a figure with a caption that states its answer and a table of its values (the single source of
 truth). `site.js` reads the table and draws the SVG at the real width; without JavaScript the table still
-shows. A series keeps its key on every page: `train`, `hold`, `health` and `ammo` for lines, and `bench`,
-`warm` and `thr` for the reference lines (the colours are in `site.css`, with a dark variant).
+shows. A series keeps its key on every page: `train`, `hold`, `model`, `health` and
+`ammo` for lines, and `bench`,
+`random`, `idle`, `warm` and `thr` for the reference lines (the colours are in `site.css`, with a dark variant).
 """
 
 from __future__ import annotations
@@ -17,7 +18,10 @@ LEGEND: Final = {
     "train": "Training maps",
     "hold": "Hold-out maps",
     "exam": "Exam, greedy policy",
+    "model": "Model",
     "bench": "Scripted benchmark",
+    "random": "Random baseline",
+    "idle": "Idle baseline",
     "warm": "Warm start",
     "thr": "Pass threshold",
     "health": "Health",
@@ -25,7 +29,9 @@ LEGEND: Final = {
     "ours": "Learner's damage",
     "theirs": "Opponents' damage",
 }
-DEFAULT_LABELS: Final = frozenset({"scripted benchmark", "warm start", "pass threshold"})
+DEFAULT_LABELS: Final = frozenset(
+    {"scripted benchmark", "random baseline", "idle baseline", "warm start", "pass threshold"}
+)
 
 
 def number(value: float) -> str:

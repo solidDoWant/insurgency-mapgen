@@ -194,3 +194,113 @@ def test_a_failed_exam_says_which_condition_failed_and_beats_the_state_in_stages
     assert f"<td>Mean reward per episode</td>{nowrap}-0.25</td>{nowrap}-0.375</td>{nowrap}-0.5</td>" in index
     assert "<td>Beats the random baseline</td><td>yes</td>" in index
     assert 'stages.json records "passed" for core-level0' in index
+
+
+def _play(folder: Path, *exams: dict[str, object]) -> str:
+    """The part of the overview that says how well the model plays."""
+    (folder / "exams.json").write_text(json.dumps({"exams": list(exams)}))
+    index = _site(folder, folder / "out")["index.html"]
+    return index[index.index("How well it plays") : index.index('<span class="qnum">03</span>')]
+
+
+def _played(checkpoint: str, stage: str = "core-8v8", **scores: float) -> dict[str, object]:
+    return {"checkpoint": checkpoint, "stage": stage, "passed": False, "scores": scores}
+
+
+def _figure(page: str, title: str) -> str:
+    start = page.rindex("<figure", 0, page.index(f"<figcaption>{title}</figcaption>"))
+    return page[start : page.index("</figure>", start)]
+
+
+def test_the_exam_trend_draws_a_baseline_only_where_the_exams_have_one(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    page = _play(
+        folder,
+        _played("step_000100", kills_per_attacker=0.25, scripted_kills_per_attacker=0.95, aim_yaw_deg=6.0),
+        _played("step_000200", kills_per_attacker=0.5, scripted_kills_per_attacker=0.95, aim_yaw_deg=3.0),
+    )
+    kills = _figure(page, "Kills per attacker")
+    assert 'data-ref-bench="0.95"' in kills
+    assert "<tr><td>100</td><td>0.25</td></tr><tr><td>200</td><td>0.5</td></tr>" in kills
+    aim = _figure(page, "Aim error, left to right")
+    assert "data-ref-" not in aim
+    assert 'data-better="lower"' in aim
+    assert "+0.25 (better)</span> since step_000100" in page
+    assert '<span class="ok">-3 (better)</span>' in page
+    assert "Objectives per round" not in page
+
+
+def test_a_baseline_that_changes_is_a_line_and_not_one_level(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    page = _play(
+        folder,
+        _played("step_000100", win_rate=0.1, scripted_win_rate=0.5),
+        _played("step_000200", win_rate=0.2, scripted_win_rate=0.75),
+    )
+    chart = _figure(page, "Round win rate")
+    assert "data-ref-bench" not in chart
+    assert "<tr><td>200</td><td>0.2</td><td>0.75</td></tr>" in chart
+
+
+def test_one_exam_shows_no_change_and_says_that_there_is_no_trend(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    page = _play(folder, _played("step_000100", kills_per_attacker=0.25, a_coop_kills=0.5))
+    assert "One exam so far: no trend yet." in page
+    assert "since" not in page
+    assert "(better)" not in page
+    assert "<td>a_coop</td>" in page
+
+
+def test_stages_are_never_joined_and_a_checkpoint_without_a_step_is_not_charted(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    page = _play(
+        folder,
+        _played("step_000100", "duel-1v1", kills_per_attacker=0.75),
+        _played("step_000200", "team-8v8", kills_per_attacker=0.25),
+        _played("<late>", "team-8v8", kills_per_attacker=0.5),
+        {"checkpoint": "step_000300", "stage": "team-8v8", "passed": False},  # no scores
+    )
+    duel = _figure(page, "Kills per attacker (duel-1v1)")
+    team = _figure(page, "Kills per attacker (team-8v8)")
+    assert "<td>0.75</td>" in duel
+    assert "<td>0.25</td>" not in duel
+    assert "<td>0.25</td>" in team
+    assert "<td>0.75</td>" not in team
+    assert "<td>0.5</td>" not in team
+    assert "name no step and are not on the charts: &lt;late&gt;." in page
+    assert "<late>" not in page
+
+
+def test_a_change_on_a_map_is_signed_and_says_better_or_worse(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    page = _play(
+        folder,
+        _played("step_000100", a_coop_kills=0.5, a_coop_obj=0.5, deaths_per_attacker=0.5, **{"<b>_kills": 0.25}),
+        _played("step_000200", a_coop_kills=0.75, a_coop_obj=0.25, deaths_per_attacker=0.75, **{"<b>_kills": 0.25}),
+    )
+    assert '<td style="white-space:nowrap">0.75 <span class="ok">+0.25 (better)</span></td>' in page
+    assert '<td style="white-space:nowrap">0.25 <span class="no">-0.25 (worse)</span></td>' in page
+    assert '<span class="no">+0.25 (worse)</span> since step_000100' in page  # more deaths
+    assert "<td>&lt;b&gt;</td>" in page
+    assert "0.25 no change" in page
+    assert "scripted" not in page.lower()
+
+
+def test_more_reloads_with_an_empty_magazine_are_better(tmp_path: Path) -> None:
+    page = _play(
+        _run(tmp_path / "run"),
+        _played("step_000100", empty_mag_reload_frac=0.25, extreme_pitch_frac=0.5),
+        _played("step_000200", empty_mag_reload_frac=0.5, extreme_pitch_frac=0.625),
+    )
+    assert "+0.25 (better)</span> since step_000100" in page
+    assert "+0.125 (worse)</span> since step_000100" in page
+
+
+def test_the_training_curves_are_in_the_closed_part_below_the_play_results(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    index = _site(folder, tmp_path / "out")["index.html"]
+    start = index.index('<details class="secondary" id="ppo-health">')
+    assert index.index("How well it plays") < start
+    assert "Mean reward per step" not in index[:start]
+    assert "Mean reward per step" in index[start:]
+    assert "No exam result yet" in index[:start]
