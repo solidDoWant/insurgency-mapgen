@@ -13,6 +13,7 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+import gc
 import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
@@ -29,6 +30,7 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components, shor
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import weapon_slots
+from mapgen.sim._hullfield_build import MeshTriangles, _grid, _side_widths
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
     DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
@@ -61,17 +63,19 @@ from mapgen.sim.doors import player_can_open
 from mapgen.sim.hullfield import (
     CELL,
     HULL_HALF_WIDTH,
+    LAYERS,
     STANCE_HEIGHTS,
     STEP_HEIGHT,
     HullField,
-    build_field,
-    mesh_triangles,
+    field_hits,
+    fields_from_hits,
 )
 from mapgen.sim.hullroutes import without_doors
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
 from mapgen.sim.regions import RegionError, read_mesh
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
 from mapgen.sim.sightfield import SightField
+from mapgen.workerpool import trim_heap
 
 # Sidecar JSON files emitted alongside <map>.simmap.json containing unwalkable directed nav links.
 _HULL_LINKS_SUFFIX: Final = ".simhull.json"
@@ -107,6 +111,12 @@ _Z_DISTANCE_WEIGHT: Final = 2.0
 # Standing and crouching clearance heights (world units) from hullfield.
 _STAND_CLEARANCE: Final = float(STANCE_HEIGHTS[0])
 _CROUCH_CLEARANCE: Final = float(STANCE_HEIGHTS[1])
+# Tile side (cells) when streaming a collision mesh into a HullField to bound peak RSS.
+_HULL_TILE_CELLS: Final = 256
+# Minimum free clearance stamped for nav-area floors merged onto a collision-mesh HullField:
+# covers standing height plus FLOOR_LAYER_MERGE_Z so ramps stay walkable while keeping ceilings
+# below an upper storey 80+ units overhead.
+_NAV_FLOOR_MIN_FREE: Final[float] = _STAND_CLEARANCE + FLOOR_LAYER_MERGE_Z
 # Approximate eye height range in SightField z-boxes for low-cover detection.
 _LOW_COVER_MAX_Z: Final = 52.0
 _LOW_COVER_EYE_Z: Final = 64.0
@@ -663,6 +673,125 @@ def _compute_walk_matrices(
             walk_dist[tgt_arr, tgt_arr] = np.float32(0.0)
 
     return walk_next, walk_dist
+
+
+def _scatter_walk_next_impl(
+    area_cap: int,
+    edges: tuple[jax.Array, jax.Array],
+    sp: tuple[jax.Array, jax.Array, jax.Array],
+    diag_idx: jax.Array,
+) -> jax.Array:
+    edge_u, edge_v = edges
+    sp_rows, sp_cols, sp_next = sp
+    out = jnp.full((area_cap, area_cap), NO_INDEX, dtype=jnp.int32)
+    out = out.at[edge_u, edge_v].set(edge_v)
+    out = out.at[sp_rows, sp_cols].set(sp_next)
+    return out.at[diag_idx, diag_idx].set(diag_idx)
+
+
+def _scatter_walk_dist_impl(
+    area_cap: int,
+    edges: tuple[jax.Array, jax.Array, jax.Array],
+    sp: tuple[jax.Array, jax.Array, jax.Array],
+    diag_idx: jax.Array,
+) -> jax.Array:
+    edge_u, edge_v, edge_w = edges
+    sp_rows, sp_cols, sp_dist = sp
+    out = jnp.full((area_cap, area_cap), jnp.float32(jnp.inf), dtype=jnp.float32)
+    out = out.at[edge_u, edge_v].set(edge_w)
+    out = out.at[sp_rows, sp_cols].set(sp_dist)
+    return out.at[diag_idx, diag_idx].set(jnp.float32(0.0))
+
+
+_JIT_SCATTER_WALK_NEXT = jax.jit(_scatter_walk_next_impl, static_argnums=(0,))
+_JIT_SCATTER_WALK_DIST = jax.jit(_scatter_walk_dist_impl, static_argnums=(0,))
+
+
+def _compute_walk_matrices_jax(
+    num_areas: int,
+    edge_src: npt.NDArray[np.int32],
+    edge_dst: npt.NDArray[np.int32],
+    edge_dist: npt.NDArray[np.float32],
+    area_cap: int,
+    *,
+    max_all_pairs_areas: int,
+    target_indices: Sequence[int] | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Build padded ``(walk_next[cap, cap], walk_dist[cap, cap])`` directly as JAX arrays.
+
+    For small maps (``num_areas <= max_all_pairs_areas``), delegates to :func:`_compute_walk_matrices`.
+    For large maps, scatters only the sparse diagonal, direct edges, and target columns directly into
+    JAX buffers so two dense ``area_cap x area_cap`` NumPy copies are never held alongside JAX buffers.
+    """
+    if num_areas <= max_all_pairs_areas or num_areas <= 0:
+        walk_next_np, walk_dist_np = _compute_walk_matrices(
+            num_areas,
+            edge_src,
+            edge_dst,
+            edge_dist,
+            area_cap,
+            max_all_pairs_areas=max_all_pairs_areas,
+            target_indices=target_indices,
+        )
+        return jnp.asarray(walk_next_np, dtype=jnp.int32), jnp.asarray(walk_dist_np, dtype=jnp.float32)
+
+    idx = np.arange(num_areas, dtype=np.int32)
+    empty_i = np.zeros((0,), dtype=np.int32)
+    empty_f = np.zeros((0,), dtype=np.float32)
+    if edge_src.size == 0:
+        return (
+            _JIT_SCATTER_WALK_NEXT(area_cap, (empty_i, empty_i), (empty_i, empty_i, empty_i), idx),
+            _JIT_SCATTER_WALK_DIST(area_cap, (empty_i, empty_i, empty_f), (empty_i, empty_i, empty_f), idx),
+        )
+
+    weights = np.maximum(edge_dist, np.float32(1e-3))
+    best_edges: dict[tuple[int, int], float] = {}
+    for src, dst, w in zip(edge_src.tolist(), edge_dst.tolist(), weights.tolist(), strict=True):
+        if 0 <= src < num_areas and 0 <= dst < num_areas and src != dst:
+            key = (src, dst)
+            prev = best_edges.get(key)
+            if prev is None or w < prev:
+                best_edges[key] = w
+
+    if not best_edges:
+        return (
+            _JIT_SCATTER_WALK_NEXT(area_cap, (empty_i, empty_i), (empty_i, empty_i, empty_i), idx),
+            _JIT_SCATTER_WALK_DIST(area_cap, (empty_i, empty_i, empty_f), (empty_i, empty_i, empty_f), idx),
+        )
+
+    u_arr = np.fromiter((k[0] for k in best_edges), dtype=np.int32, count=len(best_edges))
+    v_arr = np.fromiter((k[1] for k in best_edges), dtype=np.int32, count=len(best_edges))
+    w_arr64 = np.fromiter(best_edges.values(), dtype=np.float64, count=len(best_edges))
+    w_arr32 = w_arr64.astype(np.float32)
+
+    sp_rows = empty_i
+    sp_cols = empty_i
+    sp_next = empty_i
+    sp_dist = empty_f
+    if target_indices:
+        dedup_targets = sorted({int(t) for t in target_indices if 0 <= int(t) < num_areas})
+        if dedup_targets:
+            graph = csr_matrix((w_arr64, (u_arr, v_arr)), shape=(num_areas, num_areas))
+            rev_graph = graph.T.tocsr()
+            tgt_arr = np.asarray(dedup_targets, dtype=np.int32)
+            dist_rev, pred_rev = shortest_path(
+                rev_graph,
+                directed=True,
+                indices=tgt_arr,
+                return_predecessors=True,
+            )
+            dist_cols = np.where(np.isfinite(dist_rev), dist_rev, np.inf).T.astype(np.float32)
+            pred_cols = pred_rev.T
+            valid = pred_cols >= 0
+            r_idx, c_idx = np.nonzero(valid)
+            sp_rows = r_idx.astype(np.int32)
+            sp_cols = tgt_arr[c_idx].astype(np.int32)
+            sp_next = pred_cols[r_idx, c_idx].astype(np.int32)
+            sp_dist = dist_cols[r_idx, c_idx].astype(np.float32)
+
+    walk_next_j = _JIT_SCATTER_WALK_NEXT(area_cap, (u_arr, v_arr), (sp_rows, sp_cols, sp_next), idx)
+    walk_dist_j = _JIT_SCATTER_WALK_DIST(area_cap, (u_arr, v_arr, w_arr32), (sp_rows, sp_cols, sp_dist), idx)
+    return walk_next_j, walk_dist_j
 
 
 def _build_nav_arrays(
@@ -1961,33 +2090,324 @@ def _resolve_sight_bvh(
     return None
 
 
+def _insert_floor_patch_with_free(
+    layers: npt.NDArray[np.float32],
+    free_layers: npt.NDArray[np.float32],
+    z_patch: npt.NDArray[np.float32],
+    *,
+    ix0: int,
+    ix1: int,
+    iy0: int,
+    iy1: int,
+    min_free: float = _NAV_FLOOR_MIN_FREE,
+) -> None:
+    """Insert nav-area floor heights into HullField grids while preserving real ceilings.
+
+    Merges ``z_patch`` into any existing finite layer within ``FLOOR_LAYER_MERGE_Z``, taking
+    ``min(old_z, z_patch)`` and preserving the existing ceiling elevation (``old_z + old_free``)
+    with at least ``min_free`` clearance above the merged floor. Inserts a new layer (or replaces
+    the layer farthest in Z if all slots are occupied) with ``min_free`` clearance so an upper
+    storey overhead remains blocked by real walls while the stamped storey stays walkable.
+    """
+    sub = layers[:, ix0:ix1, iy0:iy1]
+    sub_free = free_layers[:, ix0:ix1, iy0:iy1]
+    finite_z = np.isfinite(z_patch)
+    if not bool(np.any(finite_z)):
+        return
+
+    n_layers = sub.shape[0]
+    finite_sub = np.isfinite(sub)
+    dist = np.where(finite_sub & finite_z[None, :, :], np.abs(sub - z_patch[None, :, :]), np.float32(np.inf))
+    best_l = np.argmin(dist, axis=0)
+    best_d = np.take_along_axis(dist, best_l[None, :, :], axis=0)[0]
+    should_merge = finite_z & (best_d < np.float32(FLOOR_LAYER_MERGE_Z))
+    min_f32 = np.float32(min_free)
+    for k in range(n_layers):
+        m = should_merge & (best_l == k)
+        if bool(np.any(m)):
+            old_z = sub[k]
+            old_f = np.where(np.isfinite(sub_free[k]), sub_free[k], np.float32(0.0))
+            new_z = np.minimum(old_z, z_patch)
+            new_free = np.maximum(old_z + old_f - new_z, min_f32)
+            sub[k] = np.where(m, new_z, old_z)
+            sub_free[k] = np.where(m, new_free, sub_free[k])
+
+    need_new = finite_z & (~should_merge)
+    if not bool(np.any(need_new)):
+        return
+    has_empty = np.any(~finite_sub, axis=0)
+    first_empty = np.argmax(~finite_sub, axis=0)
+    farthest_l = np.argmax(np.where(finite_sub, np.abs(sub - z_patch[None, :, :]), np.float32(-1.0)), axis=0)
+    target_l = np.where(has_empty, first_empty, farthest_l)
+    for k in range(n_layers):
+        m = need_new & (target_l == k)
+        if bool(np.any(m)):
+            sub[k] = np.where(m, z_patch, sub[k])
+            sub_free[k] = np.where(m, min_f32, sub_free[k])
+    order = np.argsort(np.where(np.isfinite(sub), sub, np.float32(np.inf)), axis=0)
+    sub[:] = np.take_along_axis(sub, order, axis=0)
+    sub_free[:] = np.take_along_axis(sub_free, order, axis=0)
+
+
+def _bridge_open_nav_links_with_free(
+    floor_grid: npt.NDArray[np.float32],
+    free_grid: npt.NDArray[np.float32],
+    areas: Sequence[SimArea],
+    edges: Sequence[SimEdge],
+    blocked_links: frozenset[tuple[int, int]],
+    *,
+    min_x: float,
+    min_y: float,
+    cell_size: float,
+    expand: float,
+) -> None:
+    """Stamp walkable floor strips across gaps between open linked nav areas while preserving ceilings."""
+    if not edges or not areas:
+        return
+    _, nx, ny = floor_grid.shape
+    area_by_id = {area.id: area for area in areas}
+    bounds_by_id = {area.id: _area_bounds_xy(area) for area in areas}
+    bridged_pairs: set[tuple[int, int]] = set()
+    reach = float(expand) + 0.5 * float(cell_size)
+    for edge in edges:
+        if (edge.kind != "ladder" and (edge.source, edge.target) in blocked_links) or edge.source == edge.target:
+            continue
+        src = area_by_id.get(edge.source)
+        dst = area_by_id.get(edge.target)
+        if src is None or dst is None:
+            continue
+        pair = (min(edge.source, edge.target), max(edge.source, edge.target))
+        if pair in bridged_pairs:
+            continue
+        bridged_pairs.add(pair)
+        sx0, sy0, sx1, sy1 = bounds_by_id[edge.source]
+        dx0, dy0, dx1, dy1 = bounds_by_id[edge.target]
+        p0x = max(sx0, min(sx1, float(dst.center[0])))
+        p0y = max(sy0, min(sy1, float(dst.center[1])))
+        p1x = max(dx0, min(dx1, p0x))
+        p1y = max(dy0, min(dy1, p0y))
+        vx, vy = p1x - p0x, p1y - p0y
+        seg_len_sq = vx * vx + vy * vy
+        if seg_len_sq <= 1e-6:
+            continue
+        z0 = _eval_area_z(src, p0x, p0y)
+        z1 = _eval_area_z(dst, p1x, p1y)
+        ix0 = max(0, min(nx - 1, math.floor((min(p0x, p1x) - reach - min_x) / cell_size)))
+        ix1 = max(ix0 + 1, min(nx, math.ceil((max(p0x, p1x) + reach - min_x) / cell_size)))
+        iy0 = max(0, min(ny - 1, math.floor((min(p0y, p1y) - reach - min_y) / cell_size)))
+        iy1 = max(iy0 + 1, min(ny, math.ceil((max(p0y, p1y) + reach - min_y) / cell_size)))
+        cell_x = (min_x + (np.arange(ix0, ix1, dtype=np.float64) + 0.5) * cell_size)[:, None]
+        cell_y = (min_y + (np.arange(iy0, iy1, dtype=np.float64) + 0.5) * cell_size)[None, :]
+        t = np.clip(((cell_x - p0x) * vx + (cell_y - p0y) * vy) / seg_len_sq, 0.0, 1.0)
+        covered = (np.abs(cell_x - (p0x + t * vx)) <= reach) & (np.abs(cell_y - (p0y + t * vy)) <= reach)
+        if not bool(np.any(covered)):
+            continue
+        z_patch = np.where(covered, (z0 + t * (z1 - z0)).astype(np.float32), np.float32(np.nan)).astype(np.float32)
+        _insert_floor_patch_with_free(floor_grid, free_grid, z_patch, ix0=ix0, ix1=ix1, iy0=iy0, iy1=iy1)
+
+
+def _stamp_nav_areas_and_links_onto_hull(
+    floor_grid: npt.NDArray[np.float32],
+    free_grid: npt.NDArray[np.float32],
+    areas: Sequence[SimArea],
+    edges: Sequence[SimEdge],
+    blocked_links: frozenset[tuple[int, int]],
+    *,
+    min_x: float,
+    min_y: float,
+    cell_size: float,
+    expand: float = HULL_HALF_WIDTH,
+) -> None:
+    """Stamp walkable nav areas and open nav links onto a collision-mesh ``HullField`` grid.
+
+    Prevents 8-unit cell quantization, narrow doorways, and small static props from blocking
+    walkable nav area centers or open nav links while preserving real ceiling heights from the
+    collision mesh on every existing storey.
+    """
+    _, nx, ny = floor_grid.shape
+    for area in areas:
+        ax0, ay0, ax1, ay1 = _area_bounds_xy(area)
+        ax0 -= expand
+        ax1 += expand
+        ay0 -= expand
+        ay1 += expand
+        z_min, z_max, z_mean, mx, my, coeffs = _fit_area_plane(area)
+        ix0 = max(0, min(nx - 1, math.floor((ax0 - min_x) / cell_size)))
+        ix1 = max(ix0 + 1, min(nx, math.ceil((ax1 - min_x) / cell_size)))
+        iy0 = max(0, min(ny - 1, math.floor((ay0 - min_y) / cell_size)))
+        iy1 = max(iy0 + 1, min(ny, math.ceil((ay1 - min_y) / cell_size)))
+        cell_x = min_x + (np.arange(ix0, ix1, dtype=np.float64) + 0.5) * cell_size
+        cell_y = min_y + (np.arange(iy0, iy1, dtype=np.float64) + 0.5) * cell_size
+        z_cell = np.full((ix1 - ix0, iy1 - iy0), np.float32(z_mean), dtype=np.float32)
+        if coeffs is not None:
+            z_raw = coeffs[0] * (cell_x[:, None] - mx) + coeffs[1] * (cell_y[None, :] - my) + coeffs[2]
+            z_cell = np.clip(z_raw, z_min, z_max).astype(np.float32)
+        _insert_floor_patch_with_free(floor_grid, free_grid, z_cell, ix0=ix0, ix1=ix1, iy0=iy0, iy1=iy1)
+
+    _bridge_open_nav_links_with_free(
+        floor_grid,
+        free_grid,
+        areas,
+        edges,
+        blocked_links,
+        min_x=min_x,
+        min_y=min_y,
+        cell_size=cell_size,
+        expand=expand,
+    )
+
+
+def _build_tiled_hull_field(
+    mesh: CollisionMesh,
+    box: npt.NDArray[np.float64],
+    z_span: tuple[float, float],
+    *,
+    cell: float = CELL,
+    tile_cells: int = _HULL_TILE_CELLS,
+) -> HullField:
+    """Build a ``HullField`` (without ``SightField``) by rasterizing ``box`` in tiles to cap peak RSS."""
+    keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
+    faces = np.asarray(mesh.faces, np.int64)[keep]
+    tri = np.asarray(mesh.vertices, np.float64)[faces]
+    lo = tri.min(axis=1)
+    hi = tri.max(axis=1)
+    in_box = (
+        (hi[:, 0] >= box[0] - cell)
+        & (lo[:, 0] <= box[2] + cell)
+        & (hi[:, 1] >= box[1] - cell)
+        & (lo[:, 1] <= box[3] + cell)
+        & (hi[:, 2] >= z_span[0])
+        & (lo[:, 2] <= z_span[1])
+    )
+    faces = faces[in_box]
+    tri = tri[in_box]
+    lo = lo[in_box]
+    hi = hi[in_box]
+    sheets = np.asarray(mesh.sheet_faces, np.bool_)[keep][in_box]
+    width = _side_widths(faces, tri)
+    tris = MeshTriangles(tri, lo, hi, sheets, None, mesh, width=width, own=keep)
+
+    corner, nx, ny = _grid(box, cell)
+    floors = np.full((nx, ny, LAYERS), -np.inf, dtype=np.float32)
+    free = np.zeros((nx, ny, LAYERS), dtype=np.float32)
+    for ix0 in range(0, nx, tile_cells):
+        ix1 = min(nx, ix0 + tile_cells)
+        for iy0 in range(0, ny, tile_cells):
+            iy1 = min(ny, iy0 + tile_cells)
+            t_min_x = corner[0] + 0.5 + ix0 * cell
+            t_min_y = corner[1] + 0.5 + iy0 * cell
+            t_max_x = corner[0] + (ix1 - 1) * cell
+            t_max_y = corner[1] + (iy1 - 1) * cell
+            tile_box = np.asarray([t_min_x, t_min_y, t_max_x, t_max_y], dtype=np.float64)
+            hits = field_hits(tris, tile_box, z_span, cell)
+            hf_tile = fields_from_hits([hits])[0]
+            tx = min(ix1 - ix0, hf_tile.floors.shape[0])
+            ty = min(iy1 - iy0, hf_tile.floors.shape[1])
+            floors[ix0 : ix0 + tx, iy0 : iy0 + ty] = hf_tile.floors[:tx, :ty]
+            free[ix0 : ix0 + tx, iy0 : iy0 + ty] = hf_tile.free[:tx, :ty]
+            del hits, hf_tile
+    return HullField(origin=corner.astype(np.float32), floors=floors, free=free, sight=None)
+
+
 def _resolve_hull_field(
     sim_map: SimMap,
     hull_field: HullField | None,
     sim_cache: Path | None,
-) -> HullField | None:
-    """Resolve ``HullField`` from explicit argument, ``sim_map.hull_field``, or ``<map>.simmesh.npz`` sidecar."""
+) -> tuple[HullField | None, bool]:
+    """Resolve ``(HullField, from_simmesh)`` from explicit argument, ``sim_map.hull_field``, or ``.simmesh.npz``."""
     if hull_field is not None:
-        return hull_field
+        return hull_field, False
     if sim_map.hull_field is not None:
-        return sim_map.hull_field
+        return sim_map.hull_field, False
     if sim_cache is None or not sim_map.areas:
-        return None
+        return None, False
     simmesh_path = Path(sim_cache) / f"{sim_map.map_name}{_SIMMESH_SUFFIX}"
     if not simmesh_path.is_file():
-        return None
+        return None, False
     try:
         raw_mesh = read_mesh(simmesh_path)
     except (RegionError, OSError, KeyError, ValueError):
-        return None
-    mesh = without_doors(sim_map, raw_mesh)
-    tris = mesh_triangles(mesh)
+        return None, False
+    mesh = without_doors(sim_map, raw_mesh, breakables=True)
+    del raw_mesh
     xs = [float(c[0]) for a in sim_map.areas for c in a.corners]
     ys = [float(c[1]) for a in sim_map.areas for c in a.corners]
     zs = [float(c[2]) for a in sim_map.areas for c in a.corners]
     box = np.asarray([min(xs) - 64.0, min(ys) - 64.0, max(xs) + 64.0, max(ys) + 64.0], dtype=np.float64)
     span = (float(min(zs) - 128.0), float(max(zs) + 512.0))
-    return build_field(tris, box, span)
+    field = _build_tiled_hull_field(mesh, box, span)
+    del mesh
+    gc.collect()
+    trim_heap()
+    return field, True
+
+
+def _build_world_spatial_grids(
+    sim_map: SimMap,
+    *,
+    hull_field: HullField | None,
+    sight_field: SightField | None,
+    sim_cache: Path | None,
+    resolved_blocked: frozenset[tuple[int, int]],
+    cell_size: float,
+) -> tuple[
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32] | None,
+    npt.NDArray[np.float32],
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    SightField | None,
+    bool,
+]:
+    """Build hull floor/free grids, baked SDFs, and wall/cover masks for ``map_spec_from_world``."""
+    resolved_hull, hull_from_simmesh = _resolve_hull_field(sim_map, hull_field, sim_cache)
+    resolved_sight = (
+        sight_field if sight_field is not None else (None if resolved_hull is None else resolved_hull.sight)
+    )
+    free_grid: npt.NDArray[np.float32] | None = None
+    if resolved_hull is not None:
+        walk_stand, walk_crouch, floor_grid, free_grid, raw_origin = _extract_hull_grids_with_free(
+            resolved_hull, cell_size=cell_size
+        )
+        if hull_from_simmesh:
+            del resolved_hull
+            # Align cell centers with HullField grid points (origin + i * cell_size).
+            raw_origin = (raw_origin - np.float32(0.5 * cell_size)).astype(np.float32)
+            _stamp_nav_areas_and_links_onto_hull(
+                floor_grid,
+                free_grid,
+                sim_map.areas,
+                sim_map.edges,
+                resolved_blocked,
+                min_x=float(raw_origin[0]),
+                min_y=float(raw_origin[1]),
+                cell_size=cell_size,
+            )
+    else:
+        walk_stand, walk_crouch, floor_grid, raw_origin = _rasterize_areas_grid(
+            sim_map.areas,
+            cell_size,
+            edges=sim_map.edges,
+            blocked_links=resolved_blocked,
+            extra_points=_collect_stage_floor_points(sim_map),
+        )
+    sdf_stand_j = jnp.asarray(bake_clearance_sdf(walk_stand, cell_size=cell_size), dtype=jnp.float32)
+    sdf_crouch_j = jnp.asarray(bake_clearance_sdf(walk_crouch, cell_size=cell_size), dtype=jnp.float32)
+    wall_flags_j = jnp.asarray((~walk_stand).astype(np.bool_), dtype=jnp.bool_)
+    cover_flags_j = jnp.asarray(_build_cover_flags(walk_stand, resolved_sight), dtype=jnp.bool_)
+    return (
+        floor_grid,
+        free_grid,
+        raw_origin,
+        sdf_stand_j,
+        sdf_crouch_j,
+        wall_flags_j,
+        cover_flags_j,
+        resolved_sight,
+        hull_from_simmesh,
+    )
 
 
 def map_spec_from_world(
@@ -2028,31 +2448,25 @@ def map_spec_from_world(
         )
     resolved_blocked = frozenset(resolved_blocked_set)
 
-    resolved_hull = _resolve_hull_field(sim_map, hull_field, sim_cache)
-    resolved_sight = (
-        sight_field if sight_field is not None else (None if resolved_hull is None else resolved_hull.sight)
+    (
+        floor_grid,
+        free_grid,
+        raw_origin,
+        sdf_stand_j,
+        sdf_crouch_j,
+        wall_flags_j,
+        cover_flags_j,
+        resolved_sight,
+        hull_from_simmesh,
+    ) = _build_world_spatial_grids(
+        sim_map,
+        hull_field=hull_field,
+        sight_field=sight_field,
+        sim_cache=sim_cache,
+        resolved_blocked=resolved_blocked,
+        cell_size=cell_size,
     )
-
-    free_grid: npt.NDArray[np.float32] | None = None
-    if resolved_hull is not None:
-        walk_stand, walk_crouch, floor_grid, free_grid, raw_origin = _extract_hull_grids_with_free(
-            resolved_hull, cell_size=cell_size
-        )
-    else:
-        walk_stand, walk_crouch, floor_grid, raw_origin = _rasterize_areas_grid(
-            sim_map.areas,
-            cell_size,
-            edges=sim_map.edges,
-            blocked_links=resolved_blocked,
-            extra_points=_collect_stage_floor_points(sim_map),
-        )
-
     origin_shift = raw_origin if shift_to_origin else np.zeros((2,), dtype=np.float32)
-
-    sdf_stand = bake_clearance_sdf(walk_stand, cell_size=cell_size)
-    sdf_crouch = bake_clearance_sdf(walk_crouch, cell_size=cell_size)
-    wall_flags_np = (~walk_stand).astype(np.bool_)
-    cover_flags_np = _build_cover_flags(walk_stand, resolved_sight)
 
     num_doors, num_breakables = _count_doors_and_breakables(sim_map.doors)
     resolved_caps = (
@@ -2072,6 +2486,18 @@ def map_spec_from_world(
         if config is not None
         else SimConfig(caps=resolved_caps, enable_rays=resolved_caps.rays > 0, enable_gear_toggles=True)
     )
+
+    sight_bvh = _resolve_sight_bvh(
+        sim_map,
+        collision_mesh=collision_mesh,
+        sim_cache=sim_cache,
+        origin_shift=origin_shift,
+        exclude_doors=num_doors > 0,
+        exclude_breakables=num_breakables > 0,
+    )
+    if hull_from_simmesh:
+        gc.collect()
+        trim_heap()
 
     (
         area_id_to_idx,
@@ -2094,7 +2520,7 @@ def map_spec_from_world(
     )
     num_areas = len(sim_map.areas)
     centers_valid = centers_pad[:num_areas]
-    sight_table = _build_sight_table(sim_map, num_areas, resolved_caps.areas)
+    sight_table_j = jnp.asarray(_build_sight_table(sim_map, num_areas, resolved_caps.areas), dtype=jnp.bool_)
     obj_zones, spawn_zones, spawn_points, resupply_zones, rules = _build_zones_and_rules(
         sim_map,
         area_id_to_idx,
@@ -2106,6 +2532,12 @@ def map_spec_from_world(
         origin_xy=raw_origin,
         cell_size=cell_size,
     )
+    hull_grid_j = jnp.asarray(floor_grid, dtype=jnp.float32)
+    hull_free_j = None if free_grid is None else jnp.asarray(free_grid, dtype=jnp.float32)
+    del floor_grid, free_grid
+    if hull_from_simmesh:
+        gc.collect()
+        trim_heap()
     target_indices = (
         _collect_nav_target_indices(
             centers_valid,
@@ -2117,7 +2549,7 @@ def map_spec_from_world(
         if num_areas > max_all_pairs_areas
         else None
     )
-    walk_next, walk_dist = _compute_walk_matrices(
+    walk_next_j, walk_dist_j = _compute_walk_matrices_jax(
         num_areas,
         edge_src_raw,
         edge_dst_raw,
@@ -2132,14 +2564,6 @@ def map_spec_from_world(
         resolved_caps,
         origin_shift,
     )
-    sight_bvh = _resolve_sight_bvh(
-        sim_map,
-        collision_mesh=collision_mesh,
-        sim_cache=sim_cache,
-        origin_shift=origin_shift,
-        exclude_doors=num_doors > 0,
-        exclude_breakables=num_breakables > 0,
-    )
 
     tables = SimStaticTables(
         area_centers=jnp.asarray(centers_pad, dtype=jnp.float32),
@@ -2148,18 +2572,18 @@ def map_spec_from_world(
         edge_src=jnp.asarray(edge_src_pad, dtype=jnp.int32),
         edge_dst=jnp.asarray(edge_dst_pad, dtype=jnp.int32),
         edge_flags=jnp.asarray(edge_flags_pad, dtype=jnp.int16),
-        walk_next=jnp.asarray(walk_next, dtype=jnp.int32),
-        walk_dist=jnp.asarray(walk_dist, dtype=jnp.float32),
+        walk_next=walk_next_j,
+        walk_dist=walk_dist_j,
         num_areas=jnp.asarray(num_areas, dtype=jnp.int32),
         num_edges=jnp.asarray(valid_edges, dtype=jnp.int32),
         num_doors=jnp.asarray(num_doors, dtype=jnp.int32),
         num_breakables=jnp.asarray(num_breakables, dtype=jnp.int32),
-        hull_grid=jnp.asarray(floor_grid, dtype=jnp.float32),
-        hull_free=None if free_grid is None else jnp.asarray(free_grid, dtype=jnp.float32),
-        hull_sdf_stand=jnp.asarray(sdf_stand, dtype=jnp.float32),
-        hull_sdf_crouch=jnp.asarray(sdf_crouch, dtype=jnp.float32),
+        hull_grid=hull_grid_j,
+        hull_free=hull_free_j,
+        hull_sdf_stand=sdf_stand_j,
+        hull_sdf_crouch=sdf_crouch_j,
         sight_grid=None if resolved_sight is None else jnp.asarray(resolved_sight.solid, dtype=jnp.uint32),
-        sight_table=jnp.asarray(sight_table, dtype=jnp.bool_),
+        sight_table=sight_table_j,
         weapon_tables=weapon_tables,
         objective_zones=jnp.asarray(obj_zones, dtype=jnp.float32),
         spawn_zones=jnp.asarray(spawn_zones, dtype=jnp.float32),
@@ -2183,8 +2607,8 @@ def map_spec_from_world(
         rules=rules,
         origin_xy=jnp.asarray(raw_origin, dtype=jnp.float32),
         cell_size=float(cell_size),
-        wall_flags=jnp.asarray(wall_flags_np, dtype=jnp.bool_),
-        cover_flags=jnp.asarray(cover_flags_np, dtype=jnp.bool_),
+        wall_flags=wall_flags_j,
+        cover_flags=cover_flags_j,
         valid_area_count=num_areas,
         valid_edge_count=valid_edges,
         valid_door_count=num_doors,
