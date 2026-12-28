@@ -1146,7 +1146,18 @@ def _init_agent_weapons(
     )
     k_sec_has = jax.random.fold_in(k_state, 2)
     has_secondary = jax.random.uniform(k_sec_has, (batch_size, num_agents), dtype=jnp.float32) < jnp.float32(0.75)
-    if num_weapons > 1:
+    if wt.secondary_weapon_ids is not None and int(wt.secondary_weapon_ids.shape[0]) > 0:
+        sec_pool = wt.secondary_weapon_ids.astype(jnp.int32)
+        num_sec = int(sec_pool.shape[0])
+        k_sec_wid = jax.random.fold_in(k_state, 3)
+        pick = jax.random.randint(k_sec_wid, (batch_size, num_agents), minval=0, maxval=num_sec, dtype=jnp.int32)
+        sec_wid = sec_pool[pick]
+        if num_sec > 1:
+            alt_wid = sec_pool[(pick + jnp.int32(1)) % jnp.int32(num_sec)]
+            sec_wid = jnp.where(sec_wid == weapon_id, alt_wid, sec_wid)
+        else:
+            has_secondary = has_secondary & (sec_wid != weapon_id)
+    elif num_weapons > 1:
         k_sec_wid = jax.random.fold_in(k_state, 3)
         sec_offset = jax.random.randint(
             k_sec_wid, (batch_size, num_agents), minval=1, maxval=num_weapons, dtype=jnp.int32

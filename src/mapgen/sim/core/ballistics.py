@@ -147,6 +147,7 @@ class BallisticsTables(NamedTuple):
     recoil_prone_scale: jax.Array | None = None  # float32[W]  RecoilProneFracByWeight at carried weight
     recoil_max_scale: jax.Array | None = None  # float32[W]  RecoilMaxFracByWeight scale cap
     recoil_bipod_scale: jax.Array | None = None  # float32[W]  RecoilBipodFracByWeight when bipod deployed
+    secondary_weapon_ids: jax.Array | None = None  # int32[S_sec]  weapon indices eligible for slot 1 (secondary)
 
 
 class CombatAction(NamedTuple):
