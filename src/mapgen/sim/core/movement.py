@@ -726,9 +726,11 @@ def _update_view_and_lean(
     config: SimConfig,
     *,
     next_stance: jax.Array,
+    next_stance_timer: jax.Array,
     next_prone_yaw: jax.Array,
     sprinting: jax.Array,
     in_slide: jax.Array,
+    on_ladder: jax.Array,
     prone_firing: jax.Array,
     live: jax.Array,
     dt_f: jax.Array,
@@ -739,7 +741,15 @@ def _update_view_and_lean(
     moving = speed_xy > jnp.float32(CRAWL_TURNS_BODY_ABOVE)
     if config.enable_lean:
         req_lean = jnp.clip(action.want_lean.astype(jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
-        req_lean = jnp.where((next_stance == STANCE_PRONE) | sprinting | in_slide, jnp.float32(0.0), req_lean)
+        lean_refused = (
+            (next_stance == STANCE_PRONE)
+            | sprinting
+            | in_slide
+            | (next_stance_timer > jnp.float32(TIME_SLACK))
+            | (~agents.on_ground)
+            | on_ladder
+        )
+        req_lean = jnp.where(lean_refused, jnp.float32(0.0), req_lean)
         is_crouch = next_stance == STANCE_CROUCH
         move_lim = jnp.where(
             req_lean < jnp.float32(0.0),
@@ -955,7 +965,10 @@ def _apply_prone_fire_freeze(
     firing: jax.Array | None,
     live: jax.Array,
 ) -> tuple[jax.Array, MoveAction, jax.Array, jax.Array]:
-    """Freeze prone movement and drop jump/stance/sprint/slide orders when firing while prone."""
+    """Freeze prone movement and drop jump/sprint/slide orders when firing while prone.
+
+    Preserves ``action.want_stance`` so a prone player holding fire can still rise out of prone.
+    """
     is_firing = (
         jnp.zeros(live.shape, dtype=jnp.bool_)
         if firing is None
@@ -963,7 +976,6 @@ def _apply_prone_fire_freeze(
     )
     prone_firing = live & (agents.stance == STANCE_PRONE) & is_firing
     effective_action = action._replace(
-        want_stance=jnp.where(prone_firing, agents.stance.astype(jnp.int8), action.want_stance.astype(jnp.int8)),
         want_jump=action.want_jump & (~prone_firing),
         want_sprint=action.want_sprint & (~prone_firing),
         want_slide=action.want_slide & (~prone_firing),
@@ -1079,9 +1091,11 @@ def step_movement(
         effective_action,
         config,
         next_stance=next_stance,
+        next_stance_timer=next_stance_timer,
         next_prone_yaw=prone_yaw_after_stance,
         sprinting=sprinting,
         in_slide=in_slide,
+        on_ladder=on_ladder,
         prone_firing=prone_firing,
         live=live,
         dt_f=dt_f,
