@@ -725,3 +725,115 @@ def test_goal_reached_falls_back_to_the_radius_without_a_recorded_goal(run: Path
     # The bot ends at x = 490 on a route that ends at x = 490.
     _with_route(run, None)
     assert _episode_of(run, tmp_path)["goal_reached"] is True
+
+
+def test_core_replays_with_and_without_lean_both_load_cleanly(tmp_path: Path) -> None:
+    from mapgen.report.episode_schema import CORE_FIELDS, CORE_LEGACY_FIELDS, FULL_SCHEMA, LIGHT_SCHEMA  # noqa: PLC0415
+
+    for with_lean in (True, False):
+        folder = tmp_path / ("with_lean" if with_lean else "without_lean")
+        replays = folder / "replays"
+        replays.mkdir(parents=True)
+        entry: dict[str, Any] = {
+            "team": 2,
+            "model": True,
+            "track": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+            "yaw": [0.0, 0.0],
+            "pitch": [0.0, 0.0],
+            "stance": [0, 1],
+            "alive": [1, 1],
+            "shot": [0, 0],
+        }
+        if with_lean:
+            entry["lean"] = [-0.8, 1.0]
+        step_doc = {
+            "time_step": 0.1,
+            "stage": "core-level0",
+            "bot": [[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]],
+            "target_track": [[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]],
+            "route_points": [[]],
+            "hits": [[0, 0]],
+            "returns": [1.0],
+            "episode_map": [0],
+            "area_maps": [],
+            "players": [
+                {
+                    "attacking_team": 2,
+                    "outcome": "time ran out",
+                    "objectives": [[50.0, 0.0, 0.0, 40.0]],
+                    "stage": [0, 0],
+                    "progress": [0.0, 0.2],
+                    "events": [],
+                    "weapons": {},
+                    "list": [entry],
+                }
+            ],
+        }
+        (replays / "step-00000001.json").write_text(json.dumps(step_doc), encoding="utf-8")
+        light = {
+            "schema": LIGHT_SCHEMA,
+            "seed": 1,
+            "episode": 0,
+            "checkpoint_step": 1,
+            "commit": "abc",
+            "dt": 0.1,
+            "bots": 1,
+            "actions": [[0], [0]],
+            "keyframes": [{"tick": 0, "positions": [[0.0, 0.0, 0.0]]}],
+        }
+        (replays / "step-00000001.episode-0.light.json").write_text(json.dumps(light), encoding="utf-8")
+        fields = CORE_FIELDS if with_lean else CORE_LEGACY_FIELDS
+        tick_row: dict[str, Any] = {
+            "position": [0.0, 0.0, 0.0],
+            "speed": 0.0,
+            "stance": "stand",
+            "health": 100.0,
+            "magazine": 30,
+            "reserve": 90,
+            "alive": True,
+            "aim": [0.0, 0.0],
+        }
+        if with_lean:
+            tick_row["lean"] = -0.8
+        full = {
+            "schema": FULL_SCHEMA,
+            "stage": "core-level0",
+            "fields": list(fields),
+            "ticks": [[tick_row], [tick_row]],
+            "events": [],
+            "resim": {"status": "ok", "max_keyframe_error": 0.0, "tolerance": 0.0},
+        }
+        (replays / "step-00000001.episode-0.full.json").write_text(json.dumps(full), encoding="utf-8")
+
+        data = player.player_data(folder)
+        assert data["fields"]["lean"] == ["state", "Lean"]
+        ep = data["checkpoints"][0]["episodes"][0]
+        assert ep["state"] == "ok"
+        if with_lean:
+            assert ep["players"]["list"][0]["lean"] == [-0.8, 1.0]
+            assert ep["full"]["ticks"][0][0]["lean"] == -0.8
+        else:
+            assert "lean" not in ep["players"]["list"][0]
+            assert "lean" not in ep["full"]["fields"]
+
+
+def test_viewer_scripts_define_lean_handling_and_pass_syntax_check() -> None:
+    import shutil as _shutil  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    templates = Path(site.__file__).parent / "templates" / "site"
+    map3d_js = (templates / "map3d.js").read_text(encoding="utf-8")
+    player_js = (templates / "player.js").read_text(encoding="utf-8")
+    assert "leanOffset" in map3d_js
+    assert "item.upright.rotation.x = roll" in map3d_js
+    assert "Lean L" in map3d_js
+    assert "Lean R" in map3d_js
+    assert "Lean L" in player_js
+    assert "Lean R" in player_js
+    assert "p.lean && typeof p.lean" in map3d_js
+    assert "p.lean && typeof p.lean" in player_js
+    node = _shutil.which("node")
+    if node is not None:
+        for script in (templates / "map3d.js", templates / "player.js"):
+            result = subprocess.run([node, "--check", str(script)], capture_output=True, text=True, check=False)
+            assert result.returncode == 0, result.stderr

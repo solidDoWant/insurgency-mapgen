@@ -52,7 +52,7 @@ MAP_SUFFIX: Final = ".simmap.json"
 STANCES: Final = ("stand", "crouch", "prone")
 # The per-frame values of each player in the `players` block of `step-N.json`, beside its track.
 PLAYER_SERIES: Final = (
-    "yaw", "pitch", "stance", "alive", "shot", "health", "clip", "reserve", "clip_size", "weapon", "speed",
+    "yaw", "pitch", "stance", "lean", "alive", "shot", "health", "clip", "reserve", "clip_size", "weapon", "speed",
     "reload_kind", "reload_timer",
 )  # fmt: skip
 OUTCOMES: Final = {
@@ -81,6 +81,7 @@ def _snapshot(state: SimState, keep: int, tables: Any) -> dict[str, jax.Array]:
             ("yaw", agents.yaw),
             ("pitch", agents.pitch),
             ("stance", agents.stance),
+            ("lean", agents.motor.lean),
             ("health", agents.health),
             ("alive", agents.alive),
             ("weapon", agents.weapon.weapon_id),
@@ -292,6 +293,11 @@ def episode(
         "pitch": np.round(full["pitch"][picked][:, active].astype(np.float64), 1),
         "speed": np.round(np.linalg.norm(full["vel"][picked][:, active], axis=-1).astype(np.float64), 1),
         "stance": full["stance"][picked][:, active].astype(int),
+        "lean": (
+            np.round(np.clip(full["lean"][picked][:, active].astype(np.float64), -1.0, 1.0), 2)
+            if "lean" in full
+            else np.zeros((len(picked), len(active)), dtype=np.float64)
+        ),
         "health": np.round(full["health"][picked][:, active].astype(np.float64), 1),
         "alive": full["alive"][picked][:, active].astype(int),
         "clip": full["clip"][picked][:, active].astype(int),
@@ -435,6 +441,7 @@ def write_replays(
                         "position": track[t, p].tolist(),
                         "speed": float(e["speed"][t, p]),
                         "stance": STANCES[e["stance"][t, p]],
+                        "lean": round(float(e["lean"][t, p]), 2),
                         "health": float(e["health"][t, p]),
                         "magazine": int(e["clip"][t, p]),
                         "reserve": int(e["reserve"][t, p]),

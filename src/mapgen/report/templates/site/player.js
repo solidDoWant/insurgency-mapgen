@@ -45,6 +45,15 @@
     var n = { A: 0, D: 0 };
     return pl.list.map(function (p) { var side = p.team === pl.attacking_team ? "A" : "D"; return side + n[side]++; });
   }
+  var LEAN_DEADZONE = 0.05;
+  function leanOf(p, i) {
+    return p.lean && typeof p.lean[i] === "number" ? p.lean[i] : 0;
+  }
+  function leanLabel(p, i) {
+    if (!p.alive[i]) { return ""; }
+    var v = leanOf(p, i);
+    return v < -LEAN_DEADZONE ? "Lean L" : v > LEAN_DEADZONE ? "Lean R" : "";
+  }
   // "RLD" while reloading, "EMPTY" with no round in the magazine; nothing when the replay holds neither.
   function badgeOf(p, i) {
     if (!p.alive[i]) { return ""; }
@@ -104,19 +113,28 @@
         g.globalAlpha = 1;
         return;
       }
-      if (p.shot[i]) { line(g, [at, along(55)], "#fff36b", 2); }
+      var lean = p.stance[i] === 2 ? 0 : leanOf(p, i);
+      var leanShift = Math.abs(lean) > LEAN_DEADZONE ? lean * 5 : 0;
+      var rx = -dy, ry = dx;
+      var origin = leanShift ? [at[0] + leanShift * rx, at[1] + leanShift * ry] : at;
+      var fromOrigin = function (d) { return [origin[0] + d * dx, origin[1] + d * dy]; };
+      if (p.shot[i]) { line(g, [origin, fromOrigin(55)], "#fff36b", 2); }
       g.lineCap = "round";
       if (p.stance[i] === 2) {
         line(g, [along(-11), along(7)], "#000", 10);
         line(g, [along(-11), along(7)], colour, 7);
         g.beginPath(); g.arc(at[0] + 13 * dx, at[1] + 13 * dy, 4, 0, 2 * Math.PI);
       } else {
-        line(g, [at, along(17)], "#000", 4);
-        line(g, [at, along(17)], colour, 2);
+        line(g, [origin, fromOrigin(17)], "#000", 4);
+        line(g, [origin, fromOrigin(17)], colour, 2);
         g.beginPath(); g.arc(at[0], at[1], p.stance[i] === 1 ? 4.5 : 7, 0, 2 * Math.PI);
       }
       g.lineCap = "butt";
       g.fillStyle = colour; g.fill(); g.strokeStyle = "#000"; g.lineWidth = 1.5; g.stroke();
+      if (leanShift) {
+        g.beginPath(); g.arc(origin[0], origin[1], 3.5, 0, 2 * Math.PI);
+        g.fillStyle = "#fff"; g.fill(); g.strokeStyle = "#000"; g.lineWidth = 1; g.stroke();
+      }
       if (p.stance[i] === 1) { dot(g, at, colour, 8.5, true); }
     });
     // The names go on top of every body.
@@ -156,13 +174,14 @@
     return w.name.replace(/^weapon_/, "") + (stats.length ? " (" + stats.join(", ") + ")" : "");
   }
   function cardText(ep, k, i) {
-    var p = ep.players.list[k], parts = [namesOf(ep)[k]], badge = badgeOf(p, i);
+    var p = ep.players.list[k], parts = [namesOf(ep)[k]], badge = badgeOf(p, i), lean = leanLabel(p, i);
     if (!p.alive[i]) { parts.push("dead"); return parts.join(" · "); }
     if (p.health) { parts.push("HP " + Math.round(p.health[i])); }
     var gun = weaponText(ep.players, p, i);
     if (gun) { parts.push(gun); }
     if (p.clip) { parts.push("ammo " + p.clip[i] + (p.reserve ? " + " + p.reserve[i] : "")); }
     parts.push(STANCE_NAMES[p.stance[i]] || "standing");
+    if (lean) { parts.push(lean); }
     if (p.speed) { parts.push("speed " + Math.round(p.speed[i])); }
     if (badge) { parts.push(badge === "RLD" ? "reloading" : "magazine empty"); }
     return parts.join(" · ");
@@ -828,10 +847,11 @@
     if (rosterOf !== pl) { rosterOf = pl; buildRoster(pl); }
     var i = Math.min(Math.floor(state.frame), ep.bot.length - 1);
     pl.list.forEach(function (p, k) {
-      var parts = rosterRows[k], badge = badgeOf(p, i);
+      var parts = rosterRows[k], badge = badgeOf(p, i), lean = leanLabel(p, i);
       parts.health.textContent = p.alive[i] && p.health ? String(Math.round(p.health[i])) : "";
       parts.health.style.setProperty("--hp", (p.alive[i] && p.health ? Math.max(0, Math.min(100, p.health[i])) : 0) + "%");
-      parts.state.textContent = !p.alive[i] ? "dead" : (STANCE_NAMES[p.stance[i]] || "standing") + (badge ? " " + badge : "");
+      parts.state.textContent = !p.alive[i] ? "dead" : (STANCE_NAMES[p.stance[i]] || "standing") +
+        (lean ? " " + lean : "") + (badge ? " " + badge : "");
       parts.row.classList.toggle("dead", !p.alive[i]);
       parts.row.setAttribute("aria-pressed", String(state.picked && state.bot === k));
     });

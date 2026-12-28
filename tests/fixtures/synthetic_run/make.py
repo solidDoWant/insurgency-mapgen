@@ -154,6 +154,7 @@ def _episode(step: int, stage: str, declared: tuple[str, ...], drift: float) -> 
             "position": [round(c, 3) for c in pos[t][b]],
             "speed": 4.0 * 10,
             "stance": "stand" if t % 20 < 15 else "crouch",
+            "lean": 0.0,
             "health": max(0, 100 - (t * 2 if b == 1 else t // 2)),
             "armour": 50,
             "weapon": "m4a1",

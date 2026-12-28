@@ -87,9 +87,37 @@ def test_a_replay_with_every_player_names_them_and_shows_their_state(
         assert state["ids"] == ["A0", "D0", "A1"]
         assert state["shapes"] == ["stand", "prone", "dead"]
         assert state["badges"] == ["", badge, ""]
+        assert state["leans"] == [0, 0, 0]
+        assert state["rolls"] == [0, 0, 0]
         assert page.evaluate("document.getElementById('show-areas').checked") is False
         assert page.count("#focus-region") == 0
         assert "D0: prone" in page.text("#info")
+
+
+def test_leaning_tilts_the_body_shifts_the_eye_and_shows_in_the_status_bar(browser: Browser, viewer: Path) -> None:
+    ep = _core_episode({})
+    players_block = ep["players"]
+    assert isinstance(players_block, dict)
+    players = players_block["list"]
+    assert isinstance(players, list)
+    players[0]["lean"] = [-1.0, 1.0]
+    with browser.open(viewer.as_uri(), 1280, 800) as page:
+        page.settle()
+        page.evaluate(f"window.postMessage({json.dumps(ep)}, '*')")
+        page.evaluate("window.postMessage({kind: 'frame', frame: 0, selected: 0}, '*')")
+        page.settle()
+        left = page.evaluate("map3d.replayState()")
+        assert left["leans"][0] == -1.0
+        assert left["rolls"][0] < 0  # leans to bot's left (+Y)
+        assert left["eyes"][0][1] == pytest.approx(14.0, abs=0.1)
+        assert "Lean L" in page.text("#info")
+        page.evaluate("window.postMessage({kind: 'frame', frame: 1, selected: 0}, '*')")
+        page.settle()
+        right = page.evaluate("map3d.replayState()")
+        assert right["leans"][0] == 1.0
+        assert right["rolls"][0] > 0  # leans to bot's right (-Y)
+        assert right["eyes"][0][1] == pytest.approx(-27.0, abs=0.1)
+        assert "Lean R" in page.text("#info")
 
 
 def test_clicking_an_area_highlights_the_areas_it_sees(browser: Browser, viewer: Path) -> None:
