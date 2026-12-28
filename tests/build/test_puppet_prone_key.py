@@ -83,10 +83,13 @@ def test_a_prone_puppet_with_a_fire_order_does_not_crawl() -> None:
     assert places == sorted(places)
 
 
-def test_only_a_prone_puppet_that_can_press_the_trigger_lies_still() -> None:
+def test_a_prone_puppet_with_a_fire_order_lies_still_with_an_empty_gun_too() -> None:
+    # The game's rule reads the attack key and the stance only. A crawling player can't start a reload.
     fires = _function("FiresProne")
     assert 'if (!fire || GetEntProp(client, Prop_Send, "m_iCurrentStance") != STANCE_PRONE)' in fires
-    assert "LoadedRounds(weapon, clip) != 0 && !InReload(weapon);" in fires
+    assert "return ActiveWeapon(client, clip) != -1;" in fires
+    assert "LoadedRounds" not in fires
+    assert "InReload" not in fires
 
 
 def test_a_prone_puppet_keeps_the_trigger_down_until_the_gun_has_fired() -> None:
