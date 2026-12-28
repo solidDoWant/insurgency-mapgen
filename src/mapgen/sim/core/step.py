@@ -1450,6 +1450,36 @@ def randomize_episode_stage(
     return next_state
 
 
+def randomize_episode_round_clock(
+    key: jax.Array,
+    state: SimState,
+    rules: ObjectiveRules,
+    *,
+    max_ticks: int | None = None,
+) -> SimState:
+    """Uniformly sample the initial round clock ``counter_ticks`` across the round duration.
+
+    Pure JAX, branchless across lanes. Only modifies non-counterattack lanes when
+    ``rules.round_time_ticks > 1``, leaving counterattack timers intact. When
+    ``max_ticks`` is shorter than ``rules.round_time_ticks``, the lower bound is set to
+    ``max_ticks + 1`` so randomized clocks never prematurely trigger ``OUTCOME_TIMEOUT``
+    before episode truncation while still spanning ``round_time_rem`` down to near zero
+    over the episode. When ``max_ticks`` is omitted or ``>= rules.round_time_ticks``,
+    the lower bound keeps at least 10% of ``rules.round_time_ticks`` (at least 1 tick)
+    remaining.
+    """
+    hi = int(rules.round_time_ticks)
+    if hi <= 1:
+        return state
+    lo = int(max_ticks) + 1 if max_ticks is not None and 1 <= int(max_ticks) < hi else max(1, hi // 10)
+    if lo >= hi:
+        return state
+    b = int(state.objectives.counter_ticks.shape[0])
+    sampled = jax.random.randint(key, (b,), lo, hi + 1, dtype=jnp.int32)
+    new_ticks = jnp.where(state.objectives.counterattack, state.objectives.counter_ticks, sampled).astype(jnp.int32)
+    return state._replace(objectives=state.objectives._replace(counter_ticks=new_ticks))
+
+
 def _freeze_terminal_lanes[TreeT](was_terminal: jax.Array, prev_tree: TreeT, next_tree: TreeT) -> TreeT:
     """Keep leaves unchanged on lanes that were already terminal before this step."""
     batch_shape = was_terminal.shape
@@ -2025,6 +2055,7 @@ __all__ = [
     "idle_sim_action",
     "make_sim_env",
     "obs_dim",
+    "randomize_episode_round_clock",
     "randomize_episode_stage",
     "sim_reset",
     "sim_step",
