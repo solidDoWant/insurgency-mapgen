@@ -58,8 +58,18 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step import WEAPON_OBS_COLUMNS
 from mapgen.sim.doors import player_can_open
-from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, STEP_HEIGHT, HullField
+from mapgen.sim.hullfield import (
+    CELL,
+    HULL_HALF_WIDTH,
+    STANCE_HEIGHTS,
+    STEP_HEIGHT,
+    HullField,
+    build_field,
+    mesh_triangles,
+)
+from mapgen.sim.hullroutes import without_doors
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
+from mapgen.sim.regions import read_mesh
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
 from mapgen.sim.sightfield import SightField
 
@@ -1951,6 +1961,31 @@ def _resolve_sight_bvh(
     return None
 
 
+def _resolve_hull_field(
+    sim_map: SimMap,
+    hull_field: HullField | None,
+    sim_cache: Path | None,
+) -> HullField | None:
+    """Resolve ``HullField`` from explicit argument, ``sim_map.hull_field``, or ``<map>.simmesh.npz`` sidecar."""
+    if hull_field is not None:
+        return hull_field
+    if sim_map.hull_field is not None:
+        return sim_map.hull_field
+    if sim_cache is None or not sim_map.areas:
+        return None
+    simmesh_path = Path(sim_cache) / f"{sim_map.map_name}{_SIMMESH_SUFFIX}"
+    if not simmesh_path.is_file():
+        return None
+    mesh = without_doors(sim_map, read_mesh(simmesh_path))
+    tris = mesh_triangles(mesh)
+    xs = [float(c[0]) for a in sim_map.areas for c in a.corners]
+    ys = [float(c[1]) for a in sim_map.areas for c in a.corners]
+    zs = [float(c[2]) for a in sim_map.areas for c in a.corners]
+    box = np.asarray([min(xs) - 64.0, min(ys) - 64.0, max(xs) + 64.0, max(ys) + 64.0], dtype=np.float64)
+    span = (float(min(zs) - 128.0), float(max(zs) + 512.0))
+    return build_field(tris, box, span)
+
+
 def map_spec_from_world(
     sim_map: SimMap,
     *,
@@ -1989,7 +2024,7 @@ def map_spec_from_world(
         )
     resolved_blocked = frozenset(resolved_blocked_set)
 
-    resolved_hull = sim_map.hull_field if hull_field is None else hull_field
+    resolved_hull = _resolve_hull_field(sim_map, hull_field, sim_cache)
     resolved_sight = (
         sight_field if sight_field is not None else (None if resolved_hull is None else resolved_hull.sight)
     )
