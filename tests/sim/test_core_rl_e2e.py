@@ -125,12 +125,18 @@ def test_decode_flat_action_mapping_clipping_and_idle_opponents() -> None:
     raw = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
     # Row 0: saturated out-of-range inputs -> clipped safely, crouch, lean left, fire/throw/detonate.
     raw = raw.at[0].set(
-        jnp.asarray([5.0, -3.0, 2.0, -2.0, -0.8, -0.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9], dtype=jnp.float32)
+        jnp.asarray(
+            [5.0, -3.0, 2.0, -2.0, -0.8, -0.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.0, 0.0],
+            dtype=jnp.float32,
+        )
     )
     # Row 1: neutral zeros -> stand, lean center, all booleans False.
     # Row 2: prone, lean right, no throw/detonate.
     raw = raw.at[2].set(
-        jnp.asarray([-0.5, 0.25, -0.5, 0.5, 0.8, 0.9, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.2, 0.2], dtype=jnp.float32)
+        jnp.asarray(
+            [-0.5, 0.25, -0.5, 0.5, 0.8, 0.9, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.2, 0.2, 0.0, 0.0],
+            dtype=jnp.float32,
+        )
     )
 
     decoded = decode_flat_action(raw, batch_size, num_agents, controlled_agent=controlled)
@@ -227,12 +233,11 @@ def test_mid_stride_termination_and_truncation_preserve_final_obs() -> None:
     assert final_obs.shape == (batch_size, obs_dim(caps))
     assert not np.allclose(np.asarray(final_obs[0]), np.asarray(out.obs[0]))
     assert not np.allclose(np.asarray(final_obs[1]), np.asarray(out.obs[1]))
-    # Controlled agent alive flag (index 11) is 0 in final_obs and 1 after reset for lane 0.
-    assert float(final_obs[0, 11]) == 0.0
-    assert float(out.obs[0, 11]) == 1.0
-    # Normalized tick (index 30) reached 3/3 == 1.0 in final_obs and 0.0 after reset for lane 1.
-    assert np.isclose(float(final_obs[1, 30]), 1.0, atol=1e-5)
-    assert np.isclose(float(out.obs[1, 30]), 0.0, atol=1e-5)
+    # Controlled agent alive flag (index 8) is 0 in final_obs and 1 after reset for lane 0.
+    assert float(final_obs[0, 8]) == 0.0
+    assert float(out.obs[0, 8]) == 1.0
+    # Remaining round clock (index 40) ticked down in final_obs and was restored after reset for lane 1.
+    assert float(final_obs[1, 40]) < float(out.obs[1, 40])
 
 
 @pytest.mark.parametrize(
