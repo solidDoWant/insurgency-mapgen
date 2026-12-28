@@ -91,17 +91,21 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
     )
 
 
-def turns(brain: PuppetBrain, time: float, observations: Sequence[Observation]) -> dict[int, tuple[float, ...]]:
+def turns(
+    brain: PuppetBrain, time: float, observations: Sequence[Observation], running: bool | None = None
+) -> dict[int, tuple[float, ...]]:
     """The turn that each puppet is told, which is another number for each input and each memory."""
     return {
         c.player: c.intent.view_change
-        for c in answers(brain, time, observations)
+        for c in answers(brain, time, observations, running)
         if c.intent is not None and c.intent.view_change is not None
     }
 
 
-def answers(brain: PuppetBrain, time: float, observations: Sequence[Observation]) -> list[WireCommand]:
-    body = write_request(PuppetStep(TEAM_SECURITY, time, tuple(observations)))
+def answers(
+    brain: PuppetBrain, time: float, observations: Sequence[Observation], running: bool | None = None
+) -> list[WireCommand]:
+    body = write_request(PuppetStep(TEAM_SECURITY, time, tuple(observations), running=running))
     return list(read_response(brain.handle(body)))
 
 
@@ -165,6 +169,35 @@ def test_the_model_decides_every_stride_and_the_puppet_repeats_it(
     assert both[5] == told[-1] != both[6]
 
 
+def test_the_model_waits_for_the_round_and_its_clock_starts_there(
+    players: CorePlayers, sim: SimMap, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = []
+    decide = CorePlayers.decide
+
+    def counted(self: CorePlayers, seen: Sequence[Observation], hidden: np.ndarray, fresh: np.ndarray) -> object:
+        asked.append((seen[0].time, bool(fresh[0]), float(np.abs(hidden[0]).max())))
+        return decide(self, seen, hidden, fresh)
+
+    monkeypatch.setattr(CorePlayers, "decide", counted)
+    brain = attacker_brain(sim, SEED, model=players)
+    for _ in range(2):
+        asked.clear()
+        for now in (0.0, 0.1, 15.0):
+            assert answers(brain, now, [report(sim, 5, now)], running=False) == []
+        assert not asked
+        first = report(sim, 5, 15.1)
+        # The clock of the model is not the time of the request.
+        np.testing.assert_allclose(
+            turns(brain, 15.1, [first], running=True)[5], by_hand(players, [replace(first, time=0.0)]), atol=1e-4
+        )
+        assert asked[0] == (0.0, True, 0.0)
+        turns(brain, 15.3, [report(sim, 5, 15.3)], running=True)
+        # After the end of the round the plugin would keep the last orders, so the model goes on.
+        assert turns(brain, 15.5, [report(sim, 5, 15.5)], running=False)
+        assert [t for t, _, _ in asked] == pytest.approx([0.0, 0.2, 0.4])
+
+
 def test_a_level_1_model_shifts_the_actions_of_its_level_0_model(
     sim: SimMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -180,8 +213,13 @@ def test_a_level_1_model_shifts_the_actions_of_its_level_0_model(
     memory, lower_memory = None, jnp.zeros((2, policy_hidden_dim(lower.policy)))
     orders = jnp.zeros((2, FLAT_ACTION_DIM))
     for round_ in range(2):
+        # The second round has a freeze: neither model decides in it.
+        freeze = 15.0 * round_
+        if round_:
+            assert answers(brain, 0.0, [report(sim, 5, 0.0)], running=False) == []
         for step in range(5):
             o = report(sim, 5, 0.1 * step)
+            sent = replace(o, time=freeze + o.time)
             vectors = input_vectors([o, o], TEAM_SECURITY, players.spec, players.model)
             new = jnp.full(2, step == 0)
             if step % STRIDE == 0:
@@ -190,7 +228,8 @@ def test_a_level_1_model_shifts_the_actions_of_its_level_0_model(
             act, lower_memory = eval_frozen_policy_single(lower.policy, vectors, lower_memory, new)
             want = core_intents(modulate_l0_action_with_l1(act, orders), [o])[0].view_change
             assert want is not None
-            np.testing.assert_allclose(turns(brain, o.time, [o])[5], want, atol=1e-4, err_msg=f"{round_} {step}")
+            got = turns(brain, sent.time, [sent], running=True if round_ else None)[5]
+            np.testing.assert_allclose(got, want, atol=1e-4, err_msg=f"{round_} {step}")
     other = save_model(tmp_path / "other", {**extra, "lower_checkpoint": "/runs/level0/latest"})
     save_model(other / LOWER_DIR, {"dt": 0.1}, level="level0", seed=6)
     assert load_core_model(other).digest != players.digest

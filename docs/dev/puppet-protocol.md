@@ -367,7 +367,7 @@ After each line, the plugin starts a new 10-second window. All values are 0 when
 The plugin sends this document. `schema_version` is the version of the wire format (now 2). It is not the version of `mapgen.sim.policy`. The brain refuses a request of another version with status 400, and its answer says that the plugin and the brain are from different versions. The plugin refuses an answer of another version and logs `schema_version`. Version 2 added `skill`.
 
 ```text
-{"schema_version": 2, "team": 2, "time": 12.3,
+{"schema_version": 2, "team": 2, "time": 12.3, "running": true,
  "skill": {"reaction_time": 0.3, "tracking_lag": 0.05, "turn_rate": 580.0},
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
    "health": 100, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
@@ -434,6 +434,11 @@ one list for all puppets, so the request stays small. The brain gives each puppe
 When nobody makes a sound, the list is empty. Without the list, the brain logs that the plugin reports no sounds.
 
 The request has a `doors` list with the state of each door and window the plugin reports. Each item has `state` and a name for the entity: `hammerid` (the entity's `hammerid` key) or, for an entity that has none, `lump` (its index in the BSP entity lump; the plugin knows it from the `door_map` below). `state` is `closed`, `opening`, `open`, `closing` or `broken`. A window is `closed` until it is `broken`. The list is not there when nothing is reported. The brain keeps the last state of each entity for the round, and a window that was `broken` stays broken. An entity that the brain does not know is ignored. At each round start the plugin collects every `prop_door_rotating`, `func_door`, `func_door_rotating`, `func_breakable` and `func_breakable_surf`, the door and window classes that the brain keeps. Each request then carries the state of each of them that has a name. The plugin reads a door's state from `m_toggle_state` (`func_door`, `func_door_rotating`) or `m_eDoorState` (`prop_door_rotating`). A `prop_door_rotating` that stopped part open is `open`. A `func_breakable` is `broken` when the game removed it, and a `func_breakable_surf` is `broken` when `m_bIsBroken` is set. An item with no name, or with another state, is refused with status 400. The brain decides from these states when to press use and when to wait. The plugin only reports them and carries out the press.
+
+`running` says whether the round runs (`m_iGameState` is 4). It is `false` in the freeze before the round. The players then
+stand still and can only turn. It is also `false` after the end of the round. Only a model of the simulator's core reads it
+(see [How the brain plays a model](#how-the-brain-plays-a-model)). The field is optional, so it does not change
+`schema_version`. A value that is not `true` or `false` is refused with status 400.
 
 Times are game seconds since the start of the round.
 
@@ -621,6 +626,14 @@ A level-2 model is refused too. Its outputs are orders for groups of bots, not t
 
 - All puppets share one copy of the model. Each puppet has its own memory (the hidden state).
 - As in the training, the memory starts empty in a new round. A death or a new stage does not clear it.
+- The training has no freeze before a round. So while `running` is `false` at the start of a round, the brain sends no
+  command for the puppets of the model, and the model does not decide. A puppet without a command does not walk, turn,
+  fire or reload, and it keeps the view and the stance of its spawn. The memory stays empty.
+- The round clock of the model starts at 0 at the first request with `running` `true`. The `time` of the request still
+  counts from the start of the round. A new round does the same again.
+- After the round ran, the model plays on until the next round, also while `running` is `false`. The reason is that a
+  puppet with no new command keeps its last one.
+- Without `running` in the requests, the model decides from the first request and its clock is `time`.
 - The plugin does not report a dead puppet. The model then goes on with the last report, with no health and nobody in
   sight.
 - A new player starts with an empty memory. When all 32 places are taken, it gets the place that was silent for the

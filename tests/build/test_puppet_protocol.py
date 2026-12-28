@@ -265,6 +265,20 @@ def test_the_stand_in_brain_replays_fixed_answers_over_http() -> None:
     assert isinstance(brain.requests[0], PuppetStep)
 
 
+def test_a_request_says_whether_the_round_runs() -> None:
+    step = read_request(_lines("requests.jsonl")[1], lambda position: 5)
+    assert step.running is None
+    assert "running" not in json.loads(write_request(step))
+    for running in (False, True):
+        told = replace(step, running=running)
+        assert read_request(write_request(told), lambda position: 5) == told
+    body = json.loads(write_request(step))
+    with pytest.raises(PolicyFormatError, match=r"request\.running"):
+        read_request(json.dumps({**body, "running": 4}).encode(), lambda position: 5)
+    sent = r'request\.SetBool\("running", GameRules_GetProp\("m_iGameState"\) == RR_GAME_RUNNING\);'
+    assert re.search(sent, _function(puppet_source(), "Timer_Step"))
+
+
 def test_a_request_says_which_skill_knobs_the_plugin_plays() -> None:
     step = PuppetStep(team=2, time=1.0, observations=(), skill=PluginSkill(0.4, 0.2, 300.0))
     body = json.loads(write_request(step))
