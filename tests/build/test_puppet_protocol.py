@@ -2451,3 +2451,76 @@ def test_each_puppet_gets_the_sounds_of_its_enemies() -> None:
         document["sounds"][0][key] = value
         with pytest.raises(PolicyFormatError):
             read_request(json.dumps(document).encode(), lambda _: 0)
+
+
+OBS_V2_BODY: dict[str, object] = {
+    "on_ladder": True,
+    "stance_changing": False,
+    "gun_lowered": True,
+    "fire_left": 0.4,
+    "reload_time": 1.5,
+    "crawl_blocks_reload": False,
+    "in_zone": True,
+}
+OBS_V2_OBJECTIVE: dict[str, object] = {"is_cache": False, "round_left": 412.5, "counterattack_left": 0.0}
+
+
+def _obs_v2_request(
+    body: dict[str, object] | None = None, objective: dict[str, object] | None = None, **more: object
+) -> bytes:
+    """A request of one puppet with `body`, more fields of the objective and more fields of the observation."""
+    place = {"index": 0, "position": [1.0, 2.0, 3.0], "captured_fraction": 0.0, "contested": True}
+    observation = {
+        "player": 12,
+        "time": 1.0,
+        "position": [0.0, 0.0, 0.0],
+        "view": [0.0, 0.0],
+        "health": 100,
+        "enemies": [],
+        "allies": [],
+        "events": [],
+        "body": body or {},
+        "objective": {**place, **(objective or {})},
+        **more,
+    }
+    skill = {"reaction_time": 0.3, "tracking_lag": 0.05, "turn_rate": 580.0}
+    document = {"schema_version": 2, "team": 2, "time": 1.0, "skill": skill, "observations": [observation]}
+    return json.dumps(document).encode()
+
+
+def test_a_request_can_say_the_ladder_the_hands_the_zone_and_the_clocks() -> None:
+    step = read_request(_obs_v2_request(OBS_V2_BODY, OBS_V2_OBJECTIVE, team_alive=6), lambda _: 7)
+    (seen,) = step.observations
+    assert seen.body is not None
+    assert seen.objective is not None
+    assert {name: getattr(seen.body, name) for name in OBS_V2_BODY} == OBS_V2_BODY
+    assert {name: getattr(seen.objective, name) for name in OBS_V2_OBJECTIVE} == OBS_V2_OBJECTIVE
+    assert seen.team_alive == 6
+    assert seen.objective.contested
+    assert read_request(write_request(step), lambda _: 7) == step
+
+
+def test_a_request_without_the_new_fields_reads_as_before() -> None:
+    (seen,) = read_request(_obs_v2_request({"on_ground": True}), lambda _: 7).observations
+    assert seen.body is not None
+    assert seen.objective is not None
+    assert seen.body.to_dict() == {"on_ground": True}
+    assert not set(seen.objective.to_dict()) & set(OBS_V2_OBJECTIVE)
+    assert "team_alive" not in seen.to_dict()
+
+
+@pytest.mark.parametrize(
+    ("body", "objective", "alive"),
+    [
+        ({"on_ladder": 1}, {}, 1),
+        ({"in_zone": "yes"}, {}, 1),
+        ({"fire_left": -0.1}, {}, 1),
+        ({"reload_time": True}, {}, 1),
+        ({}, {"is_cache": 0}, 1),
+        ({}, {"round_left": -1.0}, 1),
+        ({}, {}, -1),
+    ],
+)
+def test_a_wrong_new_field_is_refused(body: dict[str, object], objective: dict[str, object], alive: int) -> None:
+    with pytest.raises(PolicyFormatError):
+        read_request(_obs_v2_request(body, objective, team_alive=alive), lambda _: 7)

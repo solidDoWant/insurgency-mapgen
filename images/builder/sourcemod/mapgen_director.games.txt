@@ -59,6 +59,18 @@
 				"library"	"server"
 				"linux"		"@g_VisibilityBlockers"
 			}
+			// The game's own tests whether a crawl keeps the player from a reload: mapgen_puppet calls them as
+			// CINSWeapon::CanReload does.
+			"CINSPlayer::IsFullyCrawling"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSPlayer15IsFullyCrawlingEv"
+			}
+			"CINSWeapon::CanReloadCrawl"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSWeapon14CanReloadCrawlEv"
+			}
 			"CINSPlayer::GetStaminaMax"
 			{
 				"library"	"server"

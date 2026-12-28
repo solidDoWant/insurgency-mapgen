@@ -19,6 +19,16 @@
 //   not deaf.
 // - `suppression`: the share of the game's highest level.
 // - `sights`: 0 at the hip to 1 with the sights up, by the part of the change that is over.
+// - `on_ladder`: the move type.
+// - `stance_changing`: the timer of the stance change still runs, the comparison of CINSPlayerShared::InStanceTransition.
+// - `gun_lowered`: the idle state of the weapon is not 0. The game sets it for a gun at a wall, a sprint, a crawl, a change
+//   to or from prone and a jump (CINSWeapon::GetDesiredIdleState), and refuses a shot meanwhile (CINSWeapon::CanAttack).
+// - `fire_left`: worked out, the longest of three: the next primary attack, the draw, and a stance change to or from prone.
+//   A wall and a crawl have no end that is known, so they count 0.
+// - `reload_time`: worked out, the seconds since a step first saw the reload. The game keeps no start of it.
+// - `crawl_blocks_reload`: the two tests of CINSWeapon::CanReload for a crawl, by calls of the game's own functions.
+// - `in_zone`: the capture zone that the game says the player touches is the one of the active point. The game writes it to
+//   its player resource every 0.1 seconds.
 
 // The bit of m_iPlayerFlags that says that the sights are up or on their way up.
 #define BODY_SIGHTS_FLAG (1 << 0)
@@ -54,6 +64,19 @@ int g_bodyFlash = -1;
 int g_bodySightsTimer = -1;
 int g_bodyStanceTimer = -1;
 bool g_bodyCaptureMissing;
+int g_bodyDrawTimer = -1;
+Handle g_bodyFullyCrawls;
+Handle g_bodyReloadsCrawling;
+// The weapon that reloads (an entity reference) and when a step first saw it. INVALID_ENT_REFERENCE: none.
+int g_bodyReloadGun[MAXPLAYERS + 1] = {INVALID_ENT_REFERENCE, ...};
+float g_bodyReloadAt[MAXPLAYERS + 1];
+// What one request says to all its puppets, read once a step (BodyStep).
+int g_bodyResource = -1;
+int g_bodyPlayers = -1;
+int g_bodyActive = -1;
+int g_bodyAlive[4];
+// The seconds that the clock of the game's rules has left.
+float g_bodyClock;
 
 void BodyPrepare(GameData conf)
 {
@@ -86,6 +109,24 @@ void BodyPrepare(GameData conf)
     if (!g_bodyDeafens || g_bodyFlash <= 0)
     {
         LogError("mapgen_puppet body: deafens=%d flash=%d: a request lacks what needs them", g_bodyDeafens, g_bodyFlash);
+    }
+    StartPrepSDKCall(SDKCall_Player);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::IsFullyCrawling"))
+    {
+        PrepSDKCall_SetReturnInfo(SDKType_Bool, SDKPass_Plain);
+        g_bodyFullyCrawls = EndPrepSDKCall();
+    }
+    StartPrepSDKCall(SDKCall_Entity);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSWeapon::CanReloadCrawl"))
+    {
+        PrepSDKCall_SetReturnInfo(SDKType_Bool, SDKPass_Plain);
+        g_bodyReloadsCrawling = EndPrepSDKCall();
+    }
+    g_bodyDrawTimer = FindSendPropInfo("CINSWeapon", "m_DeployTimer");
+    if (g_bodyFullyCrawls == null || g_bodyReloadsCrawling == null || g_bodyDrawTimer <= 0)
+    {
+        LogError("mapgen_puppet body: fully_crawls=%d reloads_crawling=%d draw_timer=%d: a request lacks what needs them",
+            g_bodyFullyCrawls != null, g_bodyReloadsCrawling != null, g_bodyDrawTimer);
     }
     g_bodySightsTimer = FindSendPropInfo("CINSPlayer", "m_IronsightTransitionTimer");
     g_bodyStanceTimer = FindSendPropInfo("CINSPlayer", "m_StanceTransitionTimer");
@@ -155,6 +196,7 @@ void BodyForget(int client)
 {
     g_bodyDeafUntil[client] = 0.0;
     g_bodyBlastAt[client] = 0.0;
+    g_bodyReloadGun[client] = INVALID_ENT_REFERENCE;
 }
 
 // The seconds that the last flash still blinds `client`.
@@ -196,9 +238,121 @@ void AddSenses(JSONObject body, int client)
     }
 }
 
+// Reads what is the same for all puppets of one request.
+void BodyStep()
+{
+    g_bodyResource = FindEntityByClassname(-1, "ins_objective_resource");
+    g_bodyActive = g_bodyResource != -1 && HasEntProp(g_bodyResource, Prop_Send, "m_nActivePushPointIndex")
+        ? GetEntProp(g_bodyResource, Prop_Send, "m_nActivePushPointIndex") : -1;
+    g_bodyPlayers = GetPlayerResourceEntity();
+    if (g_bodyPlayers != -1 && !HasEntProp(g_bodyPlayers, Prop_Send, "m_iActiveControlPoint"))
+    {
+        g_bodyPlayers = -1;
+    }
+    for (int team = 0; team < sizeof(g_bodyAlive); team++)
+    {
+        g_bodyAlive[team] = 0;
+    }
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (IsClientInGame(client) && IsPlayerAlive(client))
+        {
+            int team = GetClientTeam(client);
+            if (team >= 0 && team < sizeof(g_bodyAlive))
+            {
+                g_bodyAlive[team]++;
+            }
+        }
+    }
+    // CINSRules::GetRoundRemainingTime. A paused clock stands at the time of the pause.
+    float now = GameRules_GetProp("m_bTimerPaused") != 0 ? GameRules_GetPropFloat("m_flLastPauseTime") : GetGameTime();
+    float left = GameRules_GetPropFloat("m_flRoundStartTime") + GameRules_GetPropFloat("m_flRoundLength") - now;
+    g_bodyClock = left > 0.0 ? left : 0.0;
+}
+
+// The game has one clock. It starts anew with each counterattack and after it, so only one of the two values runs. In the
+// freeze before the round it counts the freeze, which is neither.
+void BodyAddClocks(JSONObject objective, bool counterattack)
+{
+    float left = GameRules_GetProp("m_iGameState") == RR_GAME_RUNNING ? g_bodyClock : 0.0;
+    objective.SetFloat("round_left", counterattack ? 0.0 : left);
+    objective.SetFloat("counterattack_left", counterattack ? left : 0.0);
+}
+
+// Whether living players of both teams stand in the capture zone of the point `active`, by the game's own counts. The
+// zone counts them itself (CTrigger_CaptureZone::ZoneThink).
+bool BodyContested(int resource, int active)
+{
+    return HasEntProp(resource, Prop_Send, "m_nSecurityCount") && HasEntProp(resource, Prop_Send, "m_nInsurgentCount")
+        && active < GetEntPropArraySize(resource, Prop_Send, "m_nSecurityCount")
+        && GetEntProp(resource, Prop_Send, "m_nSecurityCount", _, active) > 0
+        && GetEntProp(resource, Prop_Send, "m_nInsurgentCount", _, active) > 0;
+}
+
+// The seconds since a step first saw the held `weapon` reload, 0 without a reload. Another gun starts anew.
+float BodyReloadTime(int client, int weapon)
+{
+    if (weapon == -1 || !InReload(weapon))
+    {
+        g_bodyReloadGun[client] = INVALID_ENT_REFERENCE;
+        return 0.0;
+    }
+    int gun = EntIndexToEntRef(weapon);
+    if (g_bodyReloadGun[client] != gun)
+    {
+        g_bodyReloadGun[client] = gun;
+        g_bodyReloadAt[client] = GetGameTime();
+    }
+    return GetGameTime() - g_bodyReloadAt[client];
+}
+
+// What the hands of `client` can do now. `prone` is true while it is prone or on its way up from there.
+void BodyAddHands(JSONObject body, int client, bool prone)
+{
+    int clip;
+    int weapon = ActiveWeapon(client, clip);
+    float now = GetGameTime();
+    body.SetFloat("reload_time", BodyReloadTime(client, weapon));
+    if (weapon == -1)
+    {
+        return;
+    }
+    bool firearm = HasEntProp(weapon, Prop_Send, "m_iIdleState");
+    if (firearm)
+    {
+        body.SetBool("gun_lowered", GetEntProp(weapon, Prop_Send, "m_iIdleState") != 0);
+    }
+    if (firearm && g_bodyDrawTimer > 0 && g_bodyStanceTimer > 0)
+    {
+        float ready = GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack");
+        float drawn = GetEntDataFloat(weapon, g_bodyDrawTimer + BODY_TIMER_END);
+        float changed = prone ? GetEntDataFloat(client, g_bodyStanceTimer + BODY_TIMER_END) : 0.0;
+        ready = drawn > ready ? drawn : ready;
+        ready = changed > ready ? changed : ready;
+        body.SetFloat("fire_left", ready > now ? ready - now : 0.0);
+    }
+    if (firearm && g_bodyFullyCrawls != null && g_bodyReloadsCrawling != null)
+    {
+        // Only a prone player crawls, so the others need no call.
+        body.SetBool("crawl_blocks_reload", prone && SDKCall(g_bodyFullyCrawls, client)
+            && !SDKCall(g_bodyReloadsCrawling, weapon));
+    }
+}
+
 void AddBody(JSONObject observation, int client)
 {
     JSONObject body = new JSONObject();
+    bool prone = false;
+    body.SetBool("on_ladder", GetEntityMoveType(client) == MOVETYPE_LADDER);
+    if (g_bodyStanceTimer > 0)
+    {
+        body.SetBool("stance_changing", GetEntDataFloat(client, g_bodyStanceTimer + BODY_TIMER_END) >= GetGameTime());
+    }
+    if (g_bodyPlayers != -1)
+    {
+        body.SetBool("in_zone", g_bodyActive >= 0
+            && GetEntProp(g_bodyPlayers, Prop_Send, "m_iActiveControlPoint", _, client) == g_bodyActive);
+    }
     float velocity[3];
     GetEntPropVector(client, Prop_Data, "m_vecAbsVelocity", velocity);
     JSONArray v = Vector(velocity);
@@ -209,6 +363,8 @@ void AddBody(JSONObject observation, int client)
     if (stance >= 0 && stance <= STANCE_PRONE)
     {
         body.SetInt("stance", stance);
+        prone = stance == STANCE_PRONE || (HasEntProp(client, Prop_Send, "m_iLastStance")
+            && GetEntProp(client, Prop_Send, "m_iLastStance") == STANCE_PRONE);
         if (g_bodyStanceTimer > 0 && HasEntProp(client, Prop_Send, "m_iLastStance"))
         {
             float now = stance == 0 ? 0.0 : 1.0;
@@ -236,6 +392,7 @@ void AddBody(JSONObject observation, int client)
         bool up = (GetEntProp(client, Prop_Send, "m_iPlayerFlags") & BODY_SIGHTS_FLAG) != 0;
         body.SetFloat("sights", up ? changed : 1.0 - changed);
     }
+    BodyAddHands(body, client, prone);
     ThrowAddBody(body, client);
     AddSenses(body, client);
     observation.Set("body", body);
@@ -271,10 +428,11 @@ bool BodySmoke(const float from[3], const float to[3])
 }
 
 // The share of its first health that the cache at `objective` has left. 1 for an objective without a cache, as in the
-// simulator's core. -1 when the cache's layout is not the one that CacheField knows.
-float BodyCacheHealth(const float objective[3])
+// simulator's core. -1 when the cache's layout is not the one that CacheField knows. `isCache`: a cache stands there.
+float BodyCacheHealth(const float objective[3], bool &isCache)
 {
     int cache = NearEntity("obj_weapon_cache", objective, CACHE_XY, CACHE_Z);
+    isCache = cache != -1;
     if (cache == -1)
     {
         return 1.0;

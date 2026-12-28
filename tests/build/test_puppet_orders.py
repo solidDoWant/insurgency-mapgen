@@ -275,7 +275,9 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
     assert "AddSenses(body, client);" in body
     throws = _body((SOURCEMOD / "mapgen_throw.inc").read_text(), "void ThrowAddBody(")
     senses = _body(text, "void AddSenses(")
-    reported = set(re.findall(r'body\.Set\w*\("(\w+)"', body + throws + senses))
+    assert "BodyAddHands(body, client, prone);" in body
+    hands = _body(text, "void BodyAddHands(")
+    reported = set(re.findall(r'body\.Set\w*\("(\w+)"', body + throws + senses + hands))
     assert reported == {f.name for f in fields(BodyState)}
     # Measured: a lean to the right counts down to -1 in the game.
     assert 'Clamp(-GetEntPropFloat(client, Prop_Send, "m_flLean"), -1.0, 1.0)' in body
@@ -288,7 +290,12 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
         assert senses.index(f"if ({known}") < senses.index(f'("{value}"')
     objective = _body(source, "void AddObjective(")
     assert 'SetFloat("captured_fraction", BodyCapture(resource, active));' in objective
-    assert 'SetBool("counterattack", GameRules_GetProp("m_bCounterAttack") != 0);' in objective
+    assert 'bool counterattack = GameRules_GetProp("m_bCounterAttack") != 0;' in objective
+    assert 'SetBool("counterattack", counterattack);' in objective
+    assert 'SetBool("contested", BodyContested(resource, active));' in objective
+    clocks = _body(text, "void BodyAddClocks(")
+    said = set(re.findall(r'objective\.Set\w*\("(\w+)"', objective + clocks))
+    assert said == {f.name for f in fields(ObjectiveState)}
     assert '"m_flLazyCapPerc", active)' in _body(text, "float BodyCapture(")
 
     games = Keyvalues.parse((SOURCEMOD / "mapgen_director.games.txt").read_text())
