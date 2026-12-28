@@ -76,8 +76,11 @@ def test_every_pull_request_stage_that_runs_the_python_environment_is_in_the_mem
 
 def test_the_stages_every_pull_request_runs_start_at_once() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
-    for name in ("unit", "lint", "docs", "solve"):
+    for name in ("lint", "docs", "solve"):
         assert "memory-gate.sh" not in stages[name].get("run-pull-request", stages[name]["run"]), name
+    unit_pr = stages["unit"].get("run-pull-request", stages["unit"]["run"])
+    assert "MEMORY_GATE_NOWAIT=1" in unit_pr
+    assert "memory-gate.sh unit" in unit_pr
 
 
 def test_slow_bench_is_excluded_from_per_push_ci() -> None:

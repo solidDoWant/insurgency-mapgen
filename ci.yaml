@@ -35,7 +35,7 @@ stages:
   unit:
     # Fast core non-simulator, non-build, non-ci unit tests across 2 workers (no JAX compile, no pytest-each-file.sh).
     run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit timeout -s INT -k 10 900 make test-unit-core || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
-    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit timeout -s INT -k 10 900 make test-unit-core || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit MEMORY_GATE_NOWAIT=1 MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_PLAN=pull-request MEMORY_BUDGET_PERCENT=70 ./scripts/ci/memory-gate.sh unit timeout -s INT -k 10 900 make test-unit-core || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
   build-unit:
     # Build-service unit tests across 3 workers (path-scoped so sim-only PRs skip it).
     run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-build-unit MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-build-unit || { rc=$?; [ "$rc" -ne 124 ] || echo "build-unit stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
