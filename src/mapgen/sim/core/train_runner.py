@@ -746,6 +746,8 @@ def _pfsp_compute_opp_action(
     )(flat_opp)
     agent_idx = jnp.arange(ctx.num_agents, dtype=jnp.int32)
     learned_act = jax.tree.map(lambda leaf: jnp.swapaxes(leaf[agent_idx, :, agent_idx], 0, 1), per_agent_acts)
+    if sim_state.gear is None:
+        learned_act = learned_act._replace(gear_toggles=None)
     blended = _select_tree(pfsp_state.use_learned_opp, learned_act, scripted_act)
     chosen_hidden = jnp.where(pfsp_state.use_learned_opp, next_hidden, opp_hidden)
     return blended, chosen_hidden
@@ -800,6 +802,8 @@ def _make_pfsp_single_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, Si
             active_mask=None,
             enable_pickups=ctx.enable_pickups,
         )
+        if state.env_state.gear is None:
+            ctrl_action = ctrl_action._replace(gear_toggles=None)
         opp_action, next_opp_hidden = _pfsp_compute_opp_action(
             ctx, k_npc, state, state.env_state, params, opp_hidden=state.opp_hidden
         )
@@ -868,6 +872,8 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
             active_mask=None,
             enable_pickups=False,
         )
+        if state.env_state.gear is None:
+            static_ctrl_action = static_ctrl_action._replace(gear_toggles=None)
         init_sc = _PfspStrideCarry(
             state=state.env_state,
             opp_hidden=state.opp_hidden,
@@ -895,6 +901,8 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
                     ctx.num_agents,
                     controlled_agent=ctx.controlled_agent,
                 )
+                if sc.state.gear is None:
+                    tick_ctrl_action = tick_ctrl_action._replace(gear_toggles=None)
             else:
                 tick_ctrl_action = static_ctrl_action
                 tick_lower_h = sc.lower_hidden

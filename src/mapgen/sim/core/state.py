@@ -315,7 +315,11 @@ class WeaponSubState(NamedTuple):
     ammo_estimate: jax.Array  # float32[B, A]  agent's noisy belief of clip count
     fire_cooldown: jax.Array  # float32[B, A]  seconds until gun can fire again
     reload_timer: jax.Array  # float32[B, A]  seconds left in active reload phase
+    reload_elapsed: jax.Array  # float32[B, A]  seconds elapsed in active reload phase
     reload_kind: jax.Array  # int8[B, A]  reload state code (0 = none)
+    other_slot_weapon_id: jax.Array  # int32[B, A]  inactive loadout slot weapon_id (-1 for none)
+    other_slot_clip: jax.Array  # int16[B, A]  rounds in inactive slot clip
+    other_slot_reserve: jax.Array  # int16[B, A]  spare rounds for inactive slot
     draw_timer: jax.Array  # float32[B, A]  seconds until draw/redraw completes
     recoil_pitch: jax.Array  # float32[B, A]  accumulated recoil pitch (deg)
     recoil_yaw: jax.Array  # float32[B, A]  accumulated recoil yaw (deg)
@@ -596,7 +600,11 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         ammo_estimate=jnp.zeros((b, a), dtype=jnp.float32),
         fire_cooldown=jnp.zeros((b, a), dtype=jnp.float32),
         reload_timer=jnp.zeros((b, a), dtype=jnp.float32),
+        reload_elapsed=jnp.zeros((b, a), dtype=jnp.float32),
         reload_kind=jnp.zeros((b, a), dtype=jnp.int8),
+        other_slot_weapon_id=jnp.full((b, a), NO_INDEX, dtype=jnp.int32),
+        other_slot_clip=jnp.zeros((b, a), dtype=jnp.int16),
+        other_slot_reserve=jnp.zeros((b, a), dtype=jnp.int16),
         draw_timer=jnp.zeros((b, a), dtype=jnp.float32),
         recoil_pitch=jnp.zeros((b, a), dtype=jnp.float32),
         recoil_yaw=jnp.zeros((b, a), dtype=jnp.float32),

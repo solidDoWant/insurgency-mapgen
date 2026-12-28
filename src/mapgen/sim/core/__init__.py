@@ -198,6 +198,7 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step import (
     DEFAULT_GRENADE_CARRY_LIMITS,
     OBS_LAYOUT_VERSION,
+    TEAMMATE_OBS_DIM,
     WEAPON_OBS_DIM,
     PickupStepOut,
     SimAction,
@@ -269,6 +270,7 @@ __all__ = [
     "PICKUP_ORDER_OBS_DIM",
     "PICKUP_RANGE",
     "RAY_KINDS",
+    "TEAMMATE_OBS_DIM",
     "TEAMMATE_OBS_STRIDE",
     "USE_DEFAULT_WEAPON_STATS",
     "VALID_EXTENSION_HOOKS",

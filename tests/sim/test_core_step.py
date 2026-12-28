@@ -316,12 +316,11 @@ def test_final_obs_preserved_on_termination_and_truncation() -> None:
     final_obs = out.info["final_obs"]
     assert not np.allclose(np.asarray(final_obs[0]), np.asarray(out.obs[0]))
     assert not np.allclose(np.asarray(final_obs[1]), np.asarray(out.obs[1]))
-    # Lane 0 attackers died -> alive flag (index 11) is 0 in final_obs and 1 in reset obs.
-    assert float(final_obs[0, 0, 11]) == 0.0
-    assert float(out.obs[0, 0, 11]) == 1.0
-    # Lane 1 tick reached 3/3 = 1.0 in final_obs and 0.0 in reset obs.
-    assert np.isclose(float(final_obs[1, 0, 30]), 1.0, atol=1e-5)
-    assert np.isclose(float(out.obs[1, 0, 30]), 0.0, atol=1e-5)
+    # Lane 0 attackers died -> alive flag (index 8) is 0 in final_obs and 1 in reset obs.
+    assert float(final_obs[0, 0, 8]) == 0.0
+    assert float(out.obs[0, 0, 8]) == 1.0
+    # Lane 1 round clock ticked down in final_obs and reset back to full in reset obs.
+    assert float(final_obs[1, 0, 40]) < float(out.obs[1, 0, 40])
 
 
 def test_terminal_lane_freeze_and_outcome_only_rewards() -> None:

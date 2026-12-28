@@ -399,7 +399,7 @@ def test_sim_reset_assigns_distinct_weapons_across_agents() -> None:
 
 def test_weapon_stats_in_obs_and_second_gun_mutation_changes_rollout_and_training(tmp_path: Path) -> None:
     """Changing the second gun's stats measurably changes obs, rollout behavior, and trained weights."""
-    assert OBS_LAYOUT_VERSION == 3
+    assert OBS_LAYOUT_VERSION == 4
     assert WEAPON_OBS_DIM == 10
 
     doc_low = _two_gun_weapon_doc(gun_b_damage=35.0, gun_b_rpm=300.0, gun_b_clip=10.0)
@@ -407,7 +407,8 @@ def test_weapon_stats_in_obs_and_second_gun_mutation_changes_rollout_and_trainin
     spec_low = _make_two_area_spec("arena_w", num_agents=4, num_rays=8, weapon_stats_doc=doc_low)
     spec_high = _make_two_area_spec("arena_w", num_agents=4, num_rays=8, weapon_stats_doc=doc_high)
 
-    w_sl = slice(BASE_OBS_DIM + spec_low.config.caps.rays * 3 + TACTICAL_OBS_DIM, obs_dim(spec_low.config.caps))
+    w_start = BASE_OBS_DIM + spec_low.config.caps.rays * 3 + TACTICAL_OBS_DIM
+    w_sl = slice(w_start, w_start + WEAPON_OBS_DIM)
     state_low, obs_low = sim_reset(
         jax.random.key(5), spec_low.tables, spec_low.config, batch_size=2, rules=spec_low.rules
     )

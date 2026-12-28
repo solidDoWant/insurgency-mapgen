@@ -1,0 +1,475 @@
+"""Tests for ego-relative observation layout v4 and 16-channel flat actions."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.adapters import (
+    FLAT_ACTION_DIM,
+    decode_flat_action,
+    decode_per_agent_flat_actions,
+    make_level0_env,
+)
+from mapgen.sim.core.ballistics import (
+    RELOAD_DRY,
+    RELOAD_NONE,
+    default_ballistics_tables,
+    step_ballistics,
+)
+from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS
+from mapgen.sim.core.state import (
+    NO_INDEX,
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    STANCE_STAND,
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
+    BucketCaps,
+    SimConfig,
+    SimStaticTables,
+    init_empty_state,
+    init_gear_state,
+)
+from mapgen.sim.core.step import (
+    BASE_OBS_DIM,
+    OBS_FRAG_STOCK_IDX,
+    OBS_LAYOUT_VERSION,
+    OBS_THROW_BUSY_IDX,
+    TACTICAL_OBS_DIM,
+    TEAMMATE_OBS_DIM,
+    WEAPON_OBS_DIM,
+    build_obs,
+    idle_sim_action,
+    obs_dim,
+    sim_step,
+)
+from mapgen.sim.core.train_runner import default_flat_action_init_bias
+from mapgen.sim.map import MAX_RANGE
+
+
+def _make_tables(
+    caps: BucketCaps,
+    *,
+    objective_zones: jax.Array | None = None,
+    can_reload_crawl: tuple[bool, ...] | None = None,
+) -> SimStaticTables:
+    """Build minimal open-space static tables for observation and action tests."""
+    wt = default_ballistics_tables()
+    if can_reload_crawl is not None:
+        n = len(can_reload_crawl)
+        wt = jax.tree.map(
+            lambda x: jnp.repeat(x, n, axis=0) if isinstance(x, jax.Array) and x.shape[:1] == (1,) else x,
+            wt,
+        )
+        wt = wt._replace(can_reload_crawl=jnp.asarray(can_reload_crawl, dtype=jnp.bool_))
+    return SimStaticTables(
+        area_centers=jnp.zeros((caps.areas, 3), dtype=jnp.float32),
+        area_rects=jnp.tile(jnp.asarray([-2000.0, -2000.0, 2000.0, 2000.0], dtype=jnp.float32), (caps.areas, 1)),
+        area_heights=jnp.tile(jnp.asarray([0.0, 128.0], dtype=jnp.float32), (caps.areas, 1)),
+        edge_src=jnp.zeros((caps.edges,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((caps.edges,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((caps.edges,), dtype=jnp.int16),
+        walk_next=jnp.zeros((caps.areas, caps.areas), dtype=jnp.int32),
+        walk_dist=jnp.zeros((caps.areas, caps.areas), dtype=jnp.float32),
+        num_areas=jnp.int32(1),
+        num_edges=jnp.int32(0),
+        num_doors=jnp.int32(0),
+        num_breakables=jnp.int32(0),
+        sight_table=jnp.ones((caps.areas, caps.areas), dtype=jnp.bool_),
+        objective_zones=objective_zones,
+        weapon_tables=wt,
+    )
+
+
+def _make_config(caps: BucketCaps) -> SimConfig:
+    return SimConfig(
+        caps=caps,
+        enable_lean=False,
+        enable_slide=False,
+        enable_prone=False,
+        enable_jump=False,
+        enable_stamina=False,
+        enable_bipod=False,
+        enable_sights=False,
+        enable_weapon_lowering=False,
+        enable_explosives=False,
+        enable_rays=False,
+    )
+
+
+def test_obs_layout_constants_and_width() -> None:
+    assert OBS_LAYOUT_VERSION == 4
+    assert BASE_OBS_DIM == 45
+    assert OBS_FRAG_STOCK_IDX == 34
+    assert OBS_THROW_BUSY_IDX == 35
+    assert TEAMMATE_OBS_DIM == 20
+    assert FLAT_ACTION_DIM == 16
+
+    for rays in (0, 16, 32):
+        caps = BucketCaps(rays=rays)
+        assert obs_dim(caps) == 96 + 3 * rays
+        assert obs_dim(caps) == BASE_OBS_DIM + 3 * rays + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM
+
+    bias = default_flat_action_init_bias()
+    assert len(bias) == FLAT_ACTION_DIM
+    assert bias[14] == 0.0
+    assert bias[15] == 0.0
+
+
+def test_ego_velocity_and_translation_invariance() -> None:
+    caps = BucketCaps(agents=2, rays=0)
+    cfg = _make_config(caps)
+    tables = _make_tables(caps)
+    state = init_empty_state(jax.random.PRNGKey(0), 1, caps)
+
+    # Yaw 90 deg -> fwd = (0, 1), right = (1, 0).
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[10.0, 20.0, 5.0], [110.0, 20.0, 5.0]]], dtype=jnp.float32),
+        vel=jnp.asarray([[[150.0, 300.0, 150.0], [0.0, 0.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.asarray([[90.0, 0.0]], dtype=jnp.float32),
+        team=jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        frag_stock=jnp.asarray([[2, 0]], dtype=jnp.int16),
+        throw_busy_timer=jnp.asarray([[0.5 * DEFAULT_THROW_BUSY_SECONDS, 0.0]], dtype=jnp.float32),
+    )
+    s0 = state._replace(agents=agents)
+    obs0 = build_obs(s0, cfg, max_ticks=100, tables=tables)
+
+    assert obs0.shape == (1, 2, obs_dim(caps))
+    # vel_fwd = dot((150, 300), (0, 1)) / 300 = 1.0
+    # vel_right = dot((150, 300), (1, 0)) / 300 = 0.5
+    # vel_up = 150 / 300 = 0.5
+    np.testing.assert_allclose(np.asarray(obs0[0, 0, 0:3]), [1.0, 0.5, 0.5], atol=1e-5)
+    np.testing.assert_allclose(float(obs0[0, 0, OBS_FRAG_STOCK_IDX]), 0.5, atol=1e-5)
+    np.testing.assert_allclose(float(obs0[0, 0, OBS_THROW_BUSY_IDX]), 0.5, atol=1e-5)
+
+    # Translating the entire world must leave the ego-relative observation identical.
+    shift = jnp.asarray([[[5000.0, -3000.0, 250.0]]], dtype=jnp.float32)
+    s_shifted = s0._replace(agents=s0.agents._replace(pos=s0.agents.pos + shift))
+    obs_shifted = build_obs(s_shifted, cfg, max_ticks=100, tables=tables)
+    np.testing.assert_allclose(np.asarray(obs_shifted), np.asarray(obs0), atol=1e-5)
+
+
+def test_weapon_posture_gear_and_reload_obs_channels() -> None:
+    caps = BucketCaps(agents=2, rays=0)
+    cfg = _make_config(caps)
+    tables = _make_tables(caps, can_reload_crawl=(False, True))
+    state = init_empty_state(jax.random.PRNGKey(1), 1, caps)
+
+    motor = state.agents.motor._replace(
+        stance_timer=jnp.asarray([[0.25, 0.0]], dtype=jnp.float32),
+        crawl_time=jnp.asarray([[CRAWL_LOWER_SECONDS + 0.1, CRAWL_LOWER_SECONDS + 0.1]], dtype=jnp.float32),
+        weapon_ready_timer=jnp.asarray([[0.0, 0.0]], dtype=jnp.float32),
+        wall_blocked=jnp.asarray([[False, True]], dtype=jnp.bool_),
+    )
+    weapon = state.agents.weapon._replace(
+        slot=jnp.asarray([[1, 0]], dtype=jnp.int8),
+        weapon_id=jnp.asarray([[0, 1]], dtype=jnp.int32),
+        other_slot_weapon_id=jnp.asarray([[1, NO_INDEX]], dtype=jnp.int32),
+        other_slot_clip=jnp.asarray([[15, 30]], dtype=jnp.int16),
+        reload_kind=jnp.asarray([[RELOAD_DRY, RELOAD_NONE]], dtype=jnp.int8),
+        reload_elapsed=jnp.asarray([[2.5, 4.0]], dtype=jnp.float32),
+        draw_timer=jnp.asarray([[1.5, 0.6]], dtype=jnp.float32),
+        fire_cooldown=jnp.asarray([[0.9, 1.2]], dtype=jnp.float32),
+    )
+    agents = state.agents._replace(
+        stance=jnp.asarray([[STANCE_PRONE, STANCE_PRONE]], dtype=jnp.int8),
+        on_ladder=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        on_ground=jnp.asarray([[True, True]], dtype=jnp.bool_),
+        team=jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        motor=motor,
+        weapon=weapon,
+    )
+    gear = init_gear_state(
+        1,
+        caps,
+        has_light=jnp.asarray([[True, False]], dtype=jnp.bool_),
+    )._replace(light_on=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    obs = build_obs(state._replace(agents=agents, gear=gear), cfg, max_ticks=100, tables=tables)
+
+    # Agent 0: on_ladder=1, stance_changing=1, slot=1, has_other=1, other_ammo=0.5,
+    # reloading=1 -> reload_elapsed_norm=0.25, weapon_ready_norm=0.0, gun_lowered=1,
+    # crawl_blocks_reload=1 (weapon 0 disallows crawl reload), has_light=1, light_on=1.
+    np.testing.assert_allclose(float(obs[0, 0, 11]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 12]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 20]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 21]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 22]), 0.5, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 23]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 24]), 0.25, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 25]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 26]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 27]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 28]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 29]), 1.0, atol=1e-5)
+
+    # Agent 1: not reloading -> reload_elapsed_norm=0.0, weapon_ready_norm=max(0.6, 1.2)/3=0.4,
+    # has_other=0 -> other_slot_ammo_norm=0.0, crawl_blocks_reload=0 (weapon 1 allows crawl reload),
+    # has_light=0, light_on=0.
+    np.testing.assert_allclose(float(obs[0, 1, 11]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 12]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 20]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 21]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 22]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 23]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 24]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 25]), 0.4, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 26]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 27]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 28]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 29]), 0.0, atol=1e-5)
+
+
+def test_clock_and_objective_zone_cache_obs_channels() -> None:
+    caps = BucketCaps(agents=2, rays=0)
+    cfg = _make_config(caps)
+    # Stage 0: capture point at (0,0,0), radius 100, is_cache=0.
+    # Stage 1: weapon cache at (0,0,0), radius 100, is_cache=1.
+    zones = jnp.asarray(
+        [
+            [0.0, 0.0, 0.0, 100.0, 0.0],
+            [0.0, 0.0, 0.0, 100.0, 1.0],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = _make_tables(caps, objective_zones=zones)
+    state = init_empty_state(jax.random.PRNGKey(2), 3, caps)
+
+    # Place both security (agent 0) and insurgent (agent 1) inside the zone at (10, 0, 0).
+    agents = state.agents._replace(
+        pos=jnp.broadcast_to(jnp.asarray([[[10.0, 0.0, 0.0], [20.0, 0.0, 0.0]]], dtype=jnp.float32), (3, 2, 3)),
+        team=jnp.broadcast_to(jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8), (3, 2)),
+        alive=jnp.ones((3, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((3, 2), dtype=jnp.bool_),
+    )
+    ticks_per_sec = round(1.0 / cfg.dt)
+    objectives = state.objectives._replace(
+        stage=jnp.asarray([0, 0, 1], dtype=jnp.int16),
+        cache_health=jnp.asarray([FULL_HEALTH, FULL_HEALTH, 50.0], dtype=jnp.float32),
+        counterattack=jnp.asarray([False, True, False], dtype=jnp.bool_),
+        counter_ticks=jnp.asarray([450 * ticks_per_sec, 60 * ticks_per_sec, 0], dtype=jnp.int32),
+    )
+    obs = build_obs(state._replace(agents=agents, objectives=objectives), cfg, max_ticks=100, tables=tables)
+
+    # Lane 0: capture point, round clock 450s / 900s = 0.5, counterattack clock 0.0,
+    # cache_health 0.0 (not a cache), in_capture_zone=1, contested=1, is_cache=0.
+    np.testing.assert_allclose(float(obs[0, 0, 38]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 40]), 0.5, atol=1e-3)
+    np.testing.assert_allclose(float(obs[0, 0, 41]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 42]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 43]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 44]), 0.0, atol=1e-5)
+
+    # Lane 1: counterattack active, round clock 0.0, counterattack clock 60s / 120s = 0.5.
+    np.testing.assert_allclose(float(obs[1, 0, 40]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[1, 0, 41]), 0.5, atol=1e-3)
+
+    # Lane 2: weapon cache (stage 1), clock idle (0.0, 0.0), cache_health=0.5,
+    # in_capture_zone=1, objective_contested=0 even with both teams present, is_cache=1.
+    np.testing.assert_allclose(float(obs[2, 0, 38]), 0.5, atol=1e-5)
+    np.testing.assert_allclose(float(obs[2, 0, 40]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[2, 0, 41]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[2, 0, 42]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[2, 0, 43]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[2, 0, 44]), 1.0, atol=1e-5)
+
+
+def test_teammate_obs_nearest_three_sorted_and_team_status() -> None:
+    caps = BucketCaps(agents=8, rays=0)
+    cfg = _make_config(caps)
+    tables = _make_tables(caps)
+    state = init_empty_state(jax.random.PRNGKey(3), 1, caps)
+
+    # Agents 0..5 on security (agent 5 dead), agent 6 on insurgent, agent 7 inactive.
+    # Agent 0 at origin facing +X (yaw=0 -> fwd=(1,0), right=(0,-1)).
+    # Visible living teammates of agent 0:
+    #   agent 1 at (300, 0, 0)  -> dist 300, crouch (stance=1 -> 0.5)
+    #   agent 2 at (100, 0, 0)  -> dist 100, stand  (stance=0 -> 0.0)
+    #   agent 3 at (0, -200, 0) -> dist 200, prone  (stance=2 -> 1.0), dir_right=+1
+    #   agent 4 at (500, 0, 0)  -> dist 500, stand  (visible but 4th farthest -> excluded from top-3)
+    pos = jnp.asarray(
+        [
+            [
+                [0.0, 0.0, 0.0],
+                [300.0, 0.0, 0.0],
+                [100.0, 0.0, 0.0],
+                [0.0, -200.0, 0.0],
+                [500.0, 0.0, 0.0],
+                [50.0, 0.0, 0.0],
+                [40.0, 0.0, 0.0],
+                [20.0, 0.0, 0.0],
+            ]
+        ],
+        dtype=jnp.float32,
+    )
+    stance = jnp.asarray(
+        [[STANCE_STAND, STANCE_CROUCH, STANCE_STAND, STANCE_PRONE, STANCE_STAND, STANCE_STAND, STANCE_STAND, 0]],
+        dtype=jnp.int8,
+    )
+    team = jnp.asarray(
+        [[TEAM_SECURITY, TEAM_SECURITY, TEAM_SECURITY, TEAM_SECURITY, TEAM_SECURITY, TEAM_SECURITY, TEAM_INSURGENT, 0]],
+        dtype=jnp.int8,
+    )
+    alive = jnp.asarray([[True, True, True, True, True, False, True, True]], dtype=jnp.bool_)
+    active = jnp.asarray([[True, True, True, True, True, True, True, False]], dtype=jnp.bool_)
+    sight = jnp.ones((1, 8, 8), dtype=jnp.bool_)
+
+    s = state._replace(
+        agents=state.agents._replace(pos=pos, stance=stance, team=team, alive=alive, active_mask=active),
+        perception=state.perception._replace(sight_matrix=sight),
+    )
+    obs = build_obs(s, cfg, max_ticks=100, tables=tables)
+    tm = np.asarray(obs[0, 0, -TEAMMATE_OBS_DIM:])
+
+    # 5 of 6 active security agents alive; 4 living visible non-self allies.
+    np.testing.assert_allclose(tm[0], 5.0 / 6.0, atol=1e-5)
+    np.testing.assert_allclose(tm[1], 4.0 / 16.0, atol=1e-5)
+
+    # Slot 0: agent 2 (dist 100, fwd=1, right=0, up=0, stance=0)
+    np.testing.assert_allclose(tm[2:8], [1.0, 1.0, 0.0, 0.0, 100.0 / MAX_RANGE, 0.0], atol=1e-5)
+    # Slot 1: agent 3 (dist 200, fwd=0, right=1, up=0, stance=1.0)
+    np.testing.assert_allclose(tm[8:14], [1.0, 0.0, 1.0, 0.0, 200.0 / MAX_RANGE, 1.0], atol=1e-5)
+    # Slot 2: agent 1 (dist 300, fwd=1, right=0, up=0, stance=0.5)
+    np.testing.assert_allclose(tm[14:20], [1.0, 1.0, 0.0, 0.0, 300.0 / MAX_RANGE, 0.5], atol=1e-5)
+
+    # When sight_matrix hides all teammates, slots must be zero.
+    s_blind = s._replace(perception=s.perception._replace(sight_matrix=jnp.zeros((1, 8, 8), dtype=jnp.bool_)))
+    tm_none = np.asarray(build_obs(s_blind, cfg, max_ticks=100, tables=tables)[0, 0, -TEAMMATE_OBS_DIM:])
+    np.testing.assert_allclose(tm_none[0], 5.0 / 6.0, atol=1e-5)
+    np.testing.assert_allclose(tm_none[1], 0.0, atol=1e-5)
+    np.testing.assert_allclose(tm_none[2:], np.zeros((18,), dtype=np.float32), atol=1e-6)
+
+
+def test_reload_elapsed_increments_and_resets_on_cancel_and_complete() -> None:
+    caps = BucketCaps(agents=2, rays=0)
+    cfg = _make_config(caps)
+    tables = _make_tables(caps)
+    state = init_empty_state(jax.random.PRNGKey(4), 1, caps)
+    wt = default_ballistics_tables()
+    dt = float(cfg.dt)
+
+    agents = state.agents._replace(
+        team=jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        weapon=state.agents.weapon._replace(
+            weapon_id=jnp.zeros((1, 2), dtype=jnp.int32),
+            ammo_in_clip=jnp.asarray([[5, 30]], dtype=jnp.int16),
+            ammo_reserve=jnp.asarray([[60, 60]], dtype=jnp.int16),
+        ),
+    )
+
+    # Start reload on tick 0: reload_elapsed resets to 0.0 on reload start.
+    reload_act = idle_sim_action(1, 2).combat._replace(reload=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    out0 = step_ballistics(jax.random.PRNGKey(5), agents, state.perception, reload_act, tables, cfg)
+    assert int(out0.agents.weapon.reload_kind[0, 0]) > 0
+    np.testing.assert_allclose(float(out0.agents.weapon.reload_elapsed[0, 0]), 0.0, atol=1e-6)
+
+    # Next tick while reloading: reload_elapsed increments by dt.
+    idle_c = idle_sim_action(1, 2).combat
+    out1 = step_ballistics(jax.random.PRNGKey(6), out0.agents, state.perception, idle_c, tables, cfg)
+    np.testing.assert_allclose(float(out1.agents.weapon.reload_elapsed[0, 0]), dt, atol=1e-6)
+
+    # Cancel reload via slot switch -> reload_elapsed resets to 0.0.
+    cancel_c = idle_c._replace(switch_slot=jnp.asarray([[1, NO_INDEX]], dtype=jnp.int8))
+    out_cancel = step_ballistics(jax.random.PRNGKey(7), out1.agents, state.perception, cancel_c, tables, cfg)
+    assert int(out_cancel.agents.weapon.reload_kind[0, 0]) == 0
+    np.testing.assert_allclose(float(out_cancel.agents.weapon.reload_elapsed[0, 0]), 0.0, atol=1e-6)
+
+    # Complete reload -> reload_elapsed resets to 0.0.
+    almost_done = out1.agents._replace(
+        weapon=out1.agents.weapon._replace(reload_timer=jnp.asarray([[0.5 * dt, 0.0]], dtype=jnp.float32))
+    )
+    assert float(wt.reload_time_tactical[0]) > 0.0
+    out_done = step_ballistics(jax.random.PRNGKey(8), almost_done, state.perception, idle_c, tables, cfg)
+    assert int(out_done.agents.weapon.reload_kind[0, 0]) == 0
+    np.testing.assert_allclose(float(out_done.agents.weapon.reload_elapsed[0, 0]), 0.0, atol=1e-6)
+
+
+def test_flat_action_switch_slot_and_light_on() -> None:
+    caps = BucketCaps(agents=2, rays=0)
+    cfg = _make_config(caps)
+    tables = _make_tables(caps)
+    state = init_empty_state(jax.random.PRNGKey(9), 1, caps)
+
+    # Primary (slot 0): weapon 0 with 17/90; Secondary (slot 1): weapon 1 with 12/36.
+    agents = state.agents._replace(
+        team=jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        weapon=state.agents.weapon._replace(
+            slot=jnp.zeros((1, 2), dtype=jnp.int8),
+            weapon_id=jnp.asarray([[0, 0]], dtype=jnp.int32),
+            ammo_in_clip=jnp.asarray([[17, 30]], dtype=jnp.int16),
+            ammo_reserve=jnp.asarray([[90, 90]], dtype=jnp.int16),
+            other_slot_weapon_id=jnp.asarray([[1, NO_INDEX]], dtype=jnp.int32),
+            other_slot_clip=jnp.asarray([[12, 0]], dtype=jnp.int16),
+            other_slot_reserve=jnp.asarray([[36, 0]], dtype=jnp.int16),
+        ),
+    )
+    gear = init_gear_state(1, caps, has_light=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    s0 = state._replace(agents=agents, gear=gear)
+
+    # Action idx 14 > 1/3 -> switch to slot 1; action idx 15 > 0 -> light ON.
+    flat_to_sec = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 14].set(0.8).at[0, 15].set(0.5)
+    act_sec = decode_flat_action(flat_to_sec, 1, 2, controlled_agent=0)
+    assert int(act_sec.combat.switch_slot[0, 0]) == 1
+    assert int(act_sec.combat.switch_slot[0, 1]) == NO_INDEX
+    assert act_sec.gear_toggles is not None
+    assert bool(act_sec.gear_toggles[0, 0, 0]) is True
+
+    s1, out1 = sim_step(jax.random.PRNGKey(10), s0, act_sec, tables, cfg, max_ticks=100)
+    assert int(s1.agents.weapon.slot[0, 0]) == 1
+    assert int(s1.agents.weapon.weapon_id[0, 0]) == 1
+    assert int(s1.agents.weapon.ammo_in_clip[0, 0]) == 12
+    assert int(s1.agents.weapon.ammo_reserve[0, 0]) == 36
+    assert int(s1.agents.weapon.other_slot_weapon_id[0, 0]) == 0
+    assert int(s1.agents.weapon.other_slot_clip[0, 0]) == 17
+    assert int(s1.agents.weapon.other_slot_reserve[0, 0]) == 90
+    assert s1.gear is not None
+    assert bool(s1.gear.light_on[0, 0]) is True
+    assert bool(s1.gear.light_on[0, 1]) is False
+    np.testing.assert_allclose(float(out1.obs[0, 0, 20]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(out1.obs[0, 0, 28]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(out1.obs[0, 0, 29]), 1.0, atol=1e-5)
+
+    # Action idx 14 < -1/3 -> switch back to slot 0; action idx 15 <= 0 -> light OFF.
+    flat_to_pri = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 14].set(-0.8).at[0, 15].set(-0.5)
+    act_pri = decode_flat_action(flat_to_pri, 1, 2, controlled_agent=0)
+    assert int(act_pri.combat.switch_slot[0, 0]) == 0
+    s2, out2 = sim_step(jax.random.PRNGKey(11), s1, act_pri, tables, cfg, max_ticks=100)
+    assert int(s2.agents.weapon.slot[0, 0]) == 0
+    assert int(s2.agents.weapon.weapon_id[0, 0]) == 0
+    assert int(s2.agents.weapon.ammo_in_clip[0, 0]) == 17
+    assert int(s2.agents.weapon.ammo_reserve[0, 0]) == 90
+    assert int(s2.agents.weapon.other_slot_weapon_id[0, 0]) == 1
+    assert int(s2.agents.weapon.other_slot_clip[0, 0]) == 12
+    assert s2.gear is not None
+    assert bool(s2.gear.light_on[0, 0]) is False
+    np.testing.assert_allclose(float(out2.obs[0, 0, 29]), 0.0, atol=1e-5)
+
+
+def test_per_agent_decoder_and_level0_env_spec() -> None:
+    # Neutral switch_slot (0.0) keeps current slot; per-agent decoder matches.
+    per_agent = jnp.zeros((1, 2, FLAT_ACTION_DIM), dtype=jnp.float32)
+    per_agent = per_agent.at[0, 0, 14].set(0.0).at[0, 1, 14].set(0.9).at[0, 1, 15].set(0.2)
+    decoded_pa = decode_per_agent_flat_actions(per_agent)
+    assert int(decoded_pa.combat.switch_slot[0, 0]) == NO_INDEX
+    assert int(decoded_pa.combat.switch_slot[0, 1]) == 1
+    assert decoded_pa.gear_toggles is not None
+    assert bool(decoded_pa.gear_toggles[0, 0, 0]) is False
+    assert bool(decoded_pa.gear_toggles[0, 1, 0]) is True
+
+    # Level-0 env spec uses FLAT_ACTION_DIM == 16 and obs_dim == 96 + 3 * rays.
+    caps_rays = BucketCaps(agents=2, rays=16)
+    cfg_rays = SimConfig(caps=caps_rays, enable_rays=True)
+    spec, _, _ = make_level0_env(_make_tables(caps_rays), cfg_rays, batch_size=1, max_ticks=16)
+    assert spec.action_spec.shape == (16,)
+    assert spec.obs_spec.shape == (96 + 3 * 16,)
