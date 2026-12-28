@@ -730,9 +730,20 @@ figure.chart, #metric-charts > div { cursor: zoom-in; }
 #player label[hidden] { display: none; }
 #stage-row { display: flex; gap: .6rem; align-items: flex-start; }
 #stage-row > #stage { flex: 1 1 0; min-width: 0; }
-#roster { flex: 0 0 15rem; overflow: auto; padding: .35rem .5rem; box-sizing: border-box; }
-#roster[hidden] { display: none; }
-#roster:not([open]) { flex-basis: auto; }
+#side { flex: 0 0 15rem; display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
+#side[hidden] { display: none; }
+#roster { flex: 0 1 auto; max-height: 55%; overflow: auto; padding: .35rem .5rem; box-sizing: border-box; }
+#event-log { flex: 1 1 0; min-height: 9rem; display: flex; flex-direction: column; gap: .25rem; overflow: auto; padding: .35rem .5rem; box-sizing: border-box; font-size: .72rem; }
+#event-log:not([open]) { flex: none; min-height: 0; }
+#event-log summary { cursor: pointer; font: 600 .8rem var(--f-body); }
+#log-types { display: flex; flex-wrap: wrap; gap: 0 .5rem; }
+#event-log p { margin: 0; }
+#log-rows { flex: 1 1 0; min-height: 6rem; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+#log-rows button { flex: none; display: grid; grid-template-columns: 3rem 1fr; gap: .3rem; text-align: left; cursor: pointer; font: .72rem var(--f-mono); color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-left: 4px solid #ffd60a; border-radius: 4px; padding: .1rem .3rem; }
+#log-rows button.attacker { border-left-color: #2f8cff; }
+#log-rows button.defender { border-left-color: #ff3b3b; }
+#log-rows button[aria-current=true] { background: var(--signal); color: var(--on-signal); }
+#log-rows .when { text-align: right; }
 #roster summary { cursor: pointer; font: 600 .8rem var(--f-body); }
 #roster .teams { display: grid; gap: .5rem; margin-top: .3rem; }
 #roster .teams > div { display: grid; gap: 2px; align-content: start; }
@@ -757,6 +768,9 @@ figure.chart, #metric-charts > div { cursor: zoom-in; }
 @media (max-width: 1000px) {
   #stage-row { flex-direction: column; align-items: stretch; }
   #stage-row > #stage { flex: none; }
-  #roster { flex: none; }
+  #side { flex: none; }
+  #roster { flex: none; max-height: none; }
+  #event-log { flex: none; }
+  #log-rows { flex: none; max-height: 40vh; }
   #roster .teams { grid-template-columns: 1fr 1fr; }
 }

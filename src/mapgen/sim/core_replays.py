@@ -205,13 +205,21 @@ def _layout(meta: dict[str, Any]) -> dict[str, Any]:
 
 
 def _events(
-    frames: dict[str, np.ndarray[Any, Any]], shot: np.ndarray[Any, Any], stage: np.ndarray[Any, Any], frame_of: Any
+    frames: dict[str, np.ndarray[Any, Any]],
+    shot: np.ndarray[Any, Any],
+    full: dict[str, np.ndarray[Any, Any]],
+    frame_of: Any,
 ) -> list[dict[str, Any]]:
-    """The events of a lane, by agent. `stage` holds the objective before each tick. A kill names its victim and a
+    """The events of a lane, by agent. `full` holds the state before the first tick and after each one: a reload
+    starts where the player's reload kind leaves none, and a switch where the weapon in its hands changes, both
+    only for a player that lives through the tick. A kill names its victim and a
     death its killer only where the tick's counts leave one answer; a capture is the team's, not a bot's."""
     events: list[dict[str, Any]] = []
+    alive, reloading, weapon = full["alive"], full["reload_kind"] > 0, full["weapon"]
+    lived = alive[:-1] & alive[1:]
     for kind, flags in (("shot", shot), ("hit", frames["damage"] > 0), ("kill", frames["kills"] > 0),
-                        ("death", frames["deaths"] > 0)):  # fmt: skip
+                        ("death", frames["deaths"] > 0), ("reload", lived & ~reloading[:-1] & reloading[1:]),
+                        ("switch", lived & (weapon[:-1] != weapon[1:]))):  # fmt: skip
         for t, b in np.argwhere(flags):
             event = {"type": kind, "tick": frame_of(int(t) + 1), "bot": int(b)}
             if kind in ("kill", "death"):
@@ -225,7 +233,7 @@ def _events(
                         event["victim"] = int(dead[0])
             events.append(event)
     for t in np.flatnonzero(frames["captured"]):
-        events.append({"type": "capture", "tick": frame_of(int(t) + 1), "bot": -1, "stage": int(stage[t])})
+        events.append({"type": "capture", "tick": frame_of(int(t) + 1), "bot": -1, "stage": int(full["stage"][t])})
     return events
 
 
@@ -298,7 +306,7 @@ def episode(
         "progress": np.round(full["progress"][picked].astype(np.float64), 3),
         "outcome": OUTCOMES.get(last, "still running at the last tick"),
         "reward": float(frames["reward"].sum()),
-        "events": _of_players(_events(frames, shot, full["stage"][:-1], frame_of), active),
+        "events": _of_players(_events(frames, shot, full, frame_of), active),
     }
 
 

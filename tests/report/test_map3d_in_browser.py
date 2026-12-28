@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -393,7 +393,9 @@ def test_hide_outside_the_region_hides_connections_with_both_ends_outside(
         assert page.evaluate("map3d.edgeSegments().length") == 7
 
 
-def _player_page(tmp_path: Path, weapon: Mapping[str, object] | None = None) -> Path:
+def _player_page(
+    tmp_path: Path, weapon: Mapping[str, object] | None = None, more_events: Sequence[Mapping[str, object]] = ()
+) -> Path:
     """The player page of a made-up run of sixteen players on the made-up map, with the 3D viewer beside it."""
     write_export(tmp_path / "export")
     map3d.write_viewer(tmp_path / "export", tmp_path / "site")
@@ -417,6 +419,7 @@ def _player_page(tmp_path: Path, weapon: Mapping[str, object] | None = None) -> 
         {"type": "kill", "tick": 10, "bot": 0, "victim": 9},
         {"type": "death", "tick": 10, "bot": 9, "killer": 0},
         {"type": "capture", "tick": 20, "bot": -1, "stage": 0},
+        *more_events,
     ]
     weapons = {"3": weapon or {"name": "weapon_m4a1", "clip": 30, "fire_modes": ["full", "semi"]}}
     block = {"attacking_team": 2, "outcome": "time ran out", "objectives": [[60, 0, 0, 50]], "stage": [0] * ticks,
@@ -587,3 +590,49 @@ def test_the_card_and_the_cone_switch_fit_a_narrow_screen(browser: Browser, tmp_
         for found in ("querySelector('#layers .menu')", "getElementById('reset-view')"):
             box = f"{inner}.{found}.getBoundingClientRect()"
             assert page.evaluate(f"{box}.width > 0 && {box}.right <= {inner}.documentElement.clientWidth")
+
+
+def test_the_event_log_filters_marks_the_current_moment_and_jumps_on_a_click(browser: Browser, tmp_path: Path) -> None:
+    more = [{"type": "reload", "tick": 5, "bot": 1}, {"type": "switch", "tick": 25, "bot": 9}]
+    with browser.open(_player_page(tmp_path, more_events=more).as_uri(), 1500, 950) as page:
+        page.settle(4000)
+        rows = "Array.from(document.querySelectorAll('#log-rows button'), b => b.textContent)"
+        now = "Array.from(document.querySelectorAll('#log-rows [aria-current] .what'), n => n.textContent)"
+        box = "document.querySelector('[data-log=KIND]')"
+        # In order of time, without the shot until it is asked for, and with a filter only for the types it holds.
+        assert page.evaluate(rows) == [
+            "0.5 sA1 started a reload",
+            "1.0 sA0 killed D1",
+            "1.0 sD1 died, killed by A0",
+            "2.0 sObjective A captured",
+            "2.5 sD1 switched to m4a1",
+        ]
+        assert page.evaluate(f"{box.replace('KIND', 'hit')}.parentNode.hidden") is True
+        assert page.evaluate(now) == []
+        page.click("#log-rows button:nth-child(2)")
+        assert page.evaluate("Number(document.getElementById('scrub').value)") == 10
+        assert page.evaluate(now) == ["A0 killed D1", "D1 died, killed by A0"]
+        page.evaluate(f"{box.replace('KIND', 'shot')}.click()")
+        assert page.evaluate(rows)[0] == "0.3 sA0 fired"
+        page.evaluate(
+            "(() => { const s = document.getElementById('log-player'); s.value = '9';"
+            "s.dispatchEvent(new Event('change')); })()"
+        )
+        # D1's own events, and the kill that names it.
+        assert page.evaluate(rows) == ["1.0 sA0 killed D1", "1.0 sD1 died, killed by A0", "2.5 sD1 switched to m4a1"]
+        page.evaluate(f"{box.replace('KIND', 'kill')}.click()")
+        assert page.evaluate(now) == ["D1 died, killed by A0"]
+        page.click("#play")
+        page.settle(3000)
+        assert page.evaluate(now) == ["D1 switched to m4a1"]
+
+
+def test_the_event_log_fits_a_narrow_screen(browser: Browser, tmp_path: Path) -> None:
+    width = 380
+    with browser.open(_player_page(tmp_path).as_uri(), width, 900) as page:
+        page.settle(4000)
+        right = "Math.max(...Array.from(document.querySelectorAll('#event-log, #event-log *'), "
+        right += "n => n.getBoundingClientRect().right))"
+        assert page.evaluate("document.querySelectorAll('#log-rows button').length") == 3
+        assert page.evaluate("document.getElementById('log-rows').getBoundingClientRect().height") > 0
+        assert page.evaluate(right) <= width
