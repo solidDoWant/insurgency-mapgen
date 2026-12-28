@@ -110,6 +110,7 @@ _COMBAT_RECT_MARGIN: Final[float] = 16.0
 _COMBAT_MIN_DIST_XY: Final[float] = 1e-3
 _EXTREME_PITCH_DEG: Final[float] = 60.0
 _OFF_AXIS_MAX_PITCH_DEG: Final[float] = 85.0
+_PITCH_STOP_DEG: Final[float] = 85.0
 _AIM_VISIBLE_MIN_SECONDS: Final[float] = 1.0
 _LONG_RANGE_MIN_DIST: Final[float] = 900.0
 _LONG_RANGE_MAX_DIST: Final[float] = 1600.0
@@ -163,6 +164,7 @@ class CoreExamMetrics:
     damage_dealt_per_episode: float
     episodes: int
     extreme_pitch_frac: float = 0.0
+    no_vis_extreme_pitch_frac: float = 0.0
     aim_yaw_error_deg: float = 0.0
     aim_pitch_error_deg: float = 0.0
     empty_mag_reload_frac: float = 0.0
@@ -392,6 +394,8 @@ class _ExamCarry(NamedTuple):
     damage_dealt: jax.Array  # float32[B]
     extreme_pitch_ticks: jax.Array  # float32[B]
     alive_ticks: jax.Array  # float32[B]
+    no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
+    no_vis_alive_ticks: jax.Array  # float32[B]
     visible_enemy_streak: jax.Array  # int32[B, A]
     aim_yaw_error_sum: jax.Array  # float32[B]
     aim_pitch_error_sum: jax.Array  # float32[B]
@@ -411,6 +415,8 @@ class _ExamBatchOut(NamedTuple):
     damage_dealt: jax.Array  # float32[B]
     extreme_pitch_ticks: jax.Array  # float32[B]
     alive_ticks: jax.Array  # float32[B]
+    no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
+    no_vis_alive_ticks: jax.Array  # float32[B]
     aim_yaw_error_sum: jax.Array  # float32[B]
     aim_pitch_error_sum: jax.Array  # float32[B]
     aim_visible_ticks: jax.Array  # float32[B]
@@ -477,9 +483,13 @@ def _tick_aim_and_reload_diagnostics(
     active_ctrl: jax.Array,
     alive_ctrl: jax.Array,
     min_visible_ticks: int,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute per-agent streak update and per-lane aim/empty-mag diagnostic increments."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute per-agent streak update and per-lane aim, no-vis pitch, and empty-mag diagnostic increments."""
     sees_enemy, abs_yaw_err, abs_pitch_err = _nearest_visible_enemy_errors(next_state)
+    no_vis_alive = alive_ctrl & (~sees_enemy)
+    no_vis_extreme = no_vis_alive & (jnp.abs(next_state.agents.pitch) > jnp.float32(_EXTREME_PITCH_DEG))
+    tick_no_vis_extreme = jnp.sum(no_vis_extreme.astype(jnp.float32), axis=-1)
+    tick_no_vis_alive = jnp.sum(no_vis_alive.astype(jnp.float32), axis=-1)
     next_streak = jnp.where(alive_ctrl & sees_enemy, prev_streak + jnp.int32(1), jnp.int32(0))
     aim_eligible = alive_ctrl & sees_enemy & (next_streak >= jnp.int32(min_visible_ticks))
     tick_aim_yaw = jnp.sum(jnp.where(aim_eligible, abs_yaw_err, jnp.float32(0.0)), axis=-1)
@@ -488,7 +498,16 @@ def _tick_aim_and_reload_diagnostics(
     needs_empty_reload, ordered_empty_reload = _empty_mag_reload_flags(prev_state, action)
     tick_empty = jnp.sum((active_ctrl & needs_empty_reload).astype(jnp.float32), axis=-1)
     tick_empty_rel = jnp.sum((active_ctrl & ordered_empty_reload).astype(jnp.float32), axis=-1)
-    return next_streak, tick_aim_yaw, tick_aim_pitch, tick_aim_vis, tick_empty_rel, tick_empty
+    return (
+        next_streak,
+        tick_aim_yaw,
+        tick_aim_pitch,
+        tick_aim_vis,
+        tick_empty_rel,
+        tick_empty,
+        tick_no_vis_extreme,
+        tick_no_vis_alive,
+    )
 
 
 def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExamMetrics:
@@ -501,6 +520,8 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
     dmg_np = np.asarray(jax.device_get(batch_out.damage_dealt), dtype=np.float32)
     extreme_np = np.asarray(jax.device_get(batch_out.extreme_pitch_ticks), dtype=np.float32)
     alive_np = np.asarray(jax.device_get(batch_out.alive_ticks), dtype=np.float32)
+    no_vis_extreme_np = np.asarray(jax.device_get(batch_out.no_vis_extreme_pitch_ticks), dtype=np.float32)
+    no_vis_alive_np = np.asarray(jax.device_get(batch_out.no_vis_alive_ticks), dtype=np.float32)
     aim_yaw_np = np.asarray(jax.device_get(batch_out.aim_yaw_error_sum), dtype=np.float32)
     aim_pitch_np = np.asarray(jax.device_get(batch_out.aim_pitch_error_sum), dtype=np.float32)
     aim_vis_np = np.asarray(jax.device_get(batch_out.aim_visible_ticks), dtype=np.float32)
@@ -512,6 +533,10 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
     lives_ratio = kills_ep / max(deaths_ep, _LIVES_RATIO_EPS)
     total_alive = float(np.sum(alive_np))
     extreme_pitch_frac = float(np.sum(extreme_np)) / total_alive if total_alive > 0.0 else 0.0
+    total_no_vis_alive = float(np.sum(no_vis_alive_np))
+    no_vis_extreme_pitch_frac = (
+        float(np.sum(no_vis_extreme_np)) / total_no_vis_alive if total_no_vis_alive > 0.0 else 0.0
+    )
     total_aim_vis = float(np.sum(aim_vis_np))
     aim_yaw_error_deg = float(np.sum(aim_yaw_np)) / total_aim_vis if total_aim_vis > 0.0 else 0.0
     aim_pitch_error_deg = float(np.sum(aim_pitch_np)) / total_aim_vis if total_aim_vis > 0.0 else 0.0
@@ -527,6 +552,7 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         damage_dealt_per_episode=float(np.mean(dmg_np)),
         episodes=int(episodes),
         extreme_pitch_frac=float(extreme_pitch_frac),
+        no_vis_extreme_pitch_frac=float(no_vis_extreme_pitch_frac),
         aim_yaw_error_deg=float(aim_yaw_error_deg),
         aim_pitch_error_deg=float(aim_pitch_error_deg),
         empty_mag_reload_frac=float(empty_mag_reload_frac),
@@ -939,6 +965,8 @@ def _eval_exam_rollout_jit(
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         visible_enemy_streak=jnp.zeros((episodes_per_map, num_agents), dtype=jnp.int32),
         aim_yaw_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         aim_pitch_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -991,16 +1019,23 @@ def _eval_exam_rollout_jit(
         extreme_ctrl = alive_ctrl & (jnp.abs(next_state.agents.pitch) > jnp.float32(_EXTREME_PITCH_DEG))
         tick_alive = jnp.sum(alive_ctrl.astype(jnp.float32), axis=-1)
         tick_extreme = jnp.sum(extreme_ctrl.astype(jnp.float32), axis=-1)
-        next_streak, tick_aim_yaw, tick_aim_pitch, tick_aim_vis, tick_empty_rel, tick_empty = (
-            _tick_aim_and_reload_diagnostics(
-                carry.state,
-                next_state,
-                action,
-                carry.visible_enemy_streak,
-                active_ctrl=was_ongoing[:, None] & ctrl_mask,
-                alive_ctrl=alive_ctrl,
-                min_visible_ticks=min_visible_ticks,
-            )
+        (
+            next_streak,
+            tick_aim_yaw,
+            tick_aim_pitch,
+            tick_aim_vis,
+            tick_empty_rel,
+            tick_empty,
+            tick_no_vis_extreme,
+            tick_no_vis_alive,
+        ) = _tick_aim_and_reload_diagnostics(
+            carry.state,
+            next_state,
+            action,
+            carry.visible_enemy_streak,
+            active_ctrl=was_ongoing[:, None] & ctrl_mask,
+            alive_ctrl=alive_ctrl,
+            min_visible_ticks=min_visible_ticks,
         )
         if control_full_team:
             tick_reward = jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
@@ -1024,6 +1059,8 @@ def _eval_exam_rollout_jit(
             damage_dealt=carry.damage_dealt + tick_damage,
             extreme_pitch_ticks=carry.extreme_pitch_ticks + tick_extreme,
             alive_ticks=carry.alive_ticks + tick_alive,
+            no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks + tick_no_vis_extreme,
+            no_vis_alive_ticks=carry.no_vis_alive_ticks + tick_no_vis_alive,
             visible_enemy_streak=next_streak,
             aim_yaw_error_sum=carry.aim_yaw_error_sum + tick_aim_yaw,
             aim_pitch_error_sum=carry.aim_pitch_error_sum + tick_aim_pitch,
@@ -1047,6 +1084,8 @@ def _eval_exam_rollout_jit(
         damage_dealt=final_carry.damage_dealt,
         extreme_pitch_ticks=final_carry.extreme_pitch_ticks,
         alive_ticks=final_carry.alive_ticks,
+        no_vis_extreme_pitch_ticks=final_carry.no_vis_extreme_pitch_ticks,
+        no_vis_alive_ticks=final_carry.no_vis_alive_ticks,
         aim_yaw_error_sum=final_carry.aim_yaw_error_sum,
         aim_pitch_error_sum=final_carry.aim_pitch_error_sum,
         aim_visible_ticks=final_carry.aim_visible_ticks,
@@ -1126,6 +1165,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     obj_ep = sum(m.objectives_per_round * m.episodes for m in items) / total_ep
     dmg_ep = sum(m.damage_dealt_per_episode * m.episodes for m in items) / total_ep
     extreme_pitch_frac = sum(m.extreme_pitch_frac * m.episodes for m in items) / total_ep
+    no_vis_extreme_pitch_frac = sum(m.no_vis_extreme_pitch_frac * m.episodes for m in items) / total_ep
     aim_yaw_error_deg = sum(m.aim_yaw_error_deg * m.episodes for m in items) / total_ep
     aim_pitch_error_deg = sum(m.aim_pitch_error_deg * m.episodes for m in items) / total_ep
     empty_mag_reload_frac = sum(m.empty_mag_reload_frac * m.episodes for m in items) / total_ep
@@ -1140,6 +1180,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         damage_dealt_per_episode=float(dmg_ep),
         episodes=int(total_ep),
         extreme_pitch_frac=float(extreme_pitch_frac),
+        no_vis_extreme_pitch_frac=float(no_vis_extreme_pitch_frac),
         aim_yaw_error_deg=float(aim_yaw_error_deg),
         aim_pitch_error_deg=float(aim_pitch_error_deg),
         empty_mag_reload_frac=float(empty_mag_reload_frac),
@@ -1515,8 +1556,9 @@ def _sample_combat_view_angles(
     active_duelists: jax.Array,
     aim_jitter_deg: float,
     off_axis_prob: float,
+    pitch_stop_prob: float = 0.0,
 ) -> tuple[jax.Array, jax.Array]:
-    """Compute initial ``(yaw, pitch)`` for duelists, applying off-axis view diversity to the controlled agent."""
+    """Compute initial ``(yaw, pitch)`` for duelists, applying off-axis and pitch-stop start diversity."""
     batch_size, num_agents = state.agents.alive.shape
     k_aim, k_off_m, k_off_y, k_off_p = jax.random.split(key, 4)
     base_yaw, base_pitch = _look_angles_toward(new_pos, look_target)
@@ -1540,6 +1582,18 @@ def _sample_combat_view_angles(
     apply_off_axis = is_ctrl & is_off_axis[:, None]
     target_yaw = jnp.where(apply_off_axis, rand_yaw[:, None], aligned_yaw)
     target_pitch = jnp.where(apply_off_axis, rand_pitch[:, None], base_pitch)
+    if pitch_stop_prob > 0.0:
+        k_ps_m, k_ps_s = jax.random.split(jax.random.fold_in(key, 1), 2)
+        is_pitch_stop = jax.random.uniform(k_ps_m, (batch_size,), dtype=jnp.float32) < jnp.float32(pitch_stop_prob)
+        ps_sign = jnp.where(
+            jax.random.uniform(k_ps_s, (batch_size,), dtype=jnp.float32) < jnp.float32(0.5),
+            jnp.float32(-1.0),
+            jnp.float32(1.0),
+        )
+        pitch_stop_val = ps_sign * jnp.float32(_PITCH_STOP_DEG)
+        apply_pitch_stop = is_ctrl & is_pitch_stop[:, None]
+        target_yaw = jnp.where(apply_pitch_stop, aligned_yaw, target_yaw)
+        target_pitch = jnp.where(apply_pitch_stop, pitch_stop_val[:, None], target_pitch)
     new_yaw = jnp.where(active_duelists, target_yaw, state.agents.yaw).astype(jnp.float32)
     new_pitch = jnp.where(active_duelists, target_pitch, state.agents.pitch).astype(jnp.float32)
     return new_yaw, new_pitch
@@ -1598,6 +1652,7 @@ def _reposition_for_combat(
     occluded_prob: float = 0.25,
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    pitch_stop_prob: float = 0.0,
 ) -> tuple[SimState, jax.Array]:
     """Reposition active duelists to walkable engagement-range areas and refresh tick-0 perception."""
     batch_size, num_agents = state.agents.alive.shape
@@ -1682,6 +1737,7 @@ def _reposition_for_combat(
         active_duelists=keep_mask,
         aim_jitter_deg=aim_jitter_deg,
         off_axis_prob=off_axis_prob,
+        pitch_stop_prob=pitch_stop_prob,
     )
     new_vel = jnp.zeros_like(state.agents.vel)
     new_weapon = _apply_low_ammo_reset(k_ammo, state, is_ctrl, low_ammo_prob=low_ammo_prob)
@@ -1803,6 +1859,7 @@ def _validate_combat_env_args(
     occluded_prob: float = 0.25,
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    pitch_stop_prob: float = 0.0,
 ) -> tuple[float, float]:
     """Validate common L0 combat duel arguments and return ``(lo, hi)``."""
     lo, hi = float(engagement_range[0]), float(engagement_range[1])
@@ -1826,6 +1883,8 @@ def _validate_combat_env_args(
         raise ValueError(f"low_ammo_prob must be in [0.0, 1.0], got {low_ammo_prob}")
     if not (0.0 <= long_range_prob <= 1.0) or not math.isfinite(long_range_prob):
         raise ValueError(f"long_range_prob must be in [0.0, 1.0], got {long_range_prob}")
+    if not (0.0 <= pitch_stop_prob <= 1.0) or not math.isfinite(pitch_stop_prob):
+        raise ValueError(f"pitch_stop_prob must be in [0.0, 1.0], got {pitch_stop_prob}")
     if not map_spec.config.enable_rays or map_spec.config.caps.rays < 1:
         raise ValueError(
             f"make_l0_combat_env_from_map_spec requires enable_rays=True and caps.rays >= 1, "
@@ -1854,6 +1913,7 @@ def make_l0_combat_env_from_map_spec(
     occluded_prob: float = 0.25,
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    pitch_stop_prob: float = 0.0,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a pure-JAX L0 combat duel env spawning opponents within ``engagement_range``.
 
@@ -1875,6 +1935,7 @@ def make_l0_combat_env_from_map_spec(
         occluded_prob=occluded_prob,
         low_ammo_prob=low_ammo_prob,
         long_range_prob=long_range_prob,
+        pitch_stop_prob=pitch_stop_prob,
     )
 
     config = map_spec.config
@@ -1914,6 +1975,7 @@ def make_l0_combat_env_from_map_spec(
             occluded_prob=occluded_prob,
             low_ammo_prob=low_ammo_prob,
             long_range_prob=long_range_prob,
+            pitch_stop_prob=pitch_stop_prob,
         )
         ctrl_obs = extract_commander_obs(
             full_obs, combat_state, controlled_agent=controlled_agent, controlled_mask=None
@@ -1992,6 +2054,8 @@ class _CombatExamCarry(NamedTuple):
     damage_dealt: jax.Array  # float32[B]
     extreme_pitch_ticks: jax.Array  # float32[B]
     alive_ticks: jax.Array  # float32[B]
+    no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
+    no_vis_alive_ticks: jax.Array  # float32[B]
     visible_enemy_streak: jax.Array  # int32[B]
     aim_yaw_error_sum: jax.Array  # float32[B]
     aim_pitch_error_sum: jax.Array  # float32[B]
@@ -2019,6 +2083,7 @@ class _CombatExamCarry(NamedTuple):
         "occluded_prob",
         "low_ammo_prob",
         "long_range_prob",
+        "pitch_stop_prob",
         "damage_reward_scale",
         "kill_reward",
         "death_penalty",
@@ -2050,6 +2115,7 @@ def _eval_l0_combat_rollout_jit(
     occluded_prob: float,
     low_ammo_prob: float,
     long_range_prob: float,
+    pitch_stop_prob: float,
     damage_reward_scale: float,
     kill_reward: float,
     death_penalty: float,
@@ -2076,6 +2142,7 @@ def _eval_l0_combat_rollout_jit(
         occluded_prob=occluded_prob,
         low_ammo_prob=low_ammo_prob,
         long_range_prob=long_range_prob,
+        pitch_stop_prob=pitch_stop_prob,
     )
     pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
@@ -2095,6 +2162,8 @@ def _eval_l0_combat_rollout_jit(
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         visible_enemy_streak=jnp.zeros((episodes_per_map,), dtype=jnp.int32),
         aim_yaw_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         aim_pitch_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -2118,6 +2187,8 @@ def _eval_l0_combat_rollout_jit(
             damage_dealt=carry.damage_dealt,
             extreme_pitch_ticks=carry.extreme_pitch_ticks,
             alive_ticks=carry.alive_ticks,
+            no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks,
+            no_vis_alive_ticks=carry.no_vis_alive_ticks,
             visible_enemy_streak=jnp.zeros((episodes_per_map, config.caps.agents), dtype=jnp.int32),
             aim_yaw_error_sum=carry.aim_yaw_error_sum,
             aim_pitch_error_sum=carry.aim_pitch_error_sum,
@@ -2182,6 +2253,8 @@ def _eval_l0_combat_rollout_jit(
         )
         sees_all, yaw_err_all, pitch_err_all = _nearest_visible_enemy_errors(next_state)
         sees_ctrl = sees_all[:, controlled_agent]
+        no_vis_alive_ctrl = alive_ctrl & (~sees_ctrl)
+        no_vis_extreme_ctrl = extreme_ctrl & (~sees_ctrl)
         next_streak_raw = jnp.where(
             alive_ctrl & sees_ctrl,
             carry.visible_enemy_streak + jnp.int32(1),
@@ -2217,6 +2290,8 @@ def _eval_l0_combat_rollout_jit(
             + lane_f * out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32),
             extreme_pitch_ticks=carry.extreme_pitch_ticks + extreme_ctrl.astype(jnp.float32),
             alive_ticks=carry.alive_ticks + alive_ctrl.astype(jnp.float32),
+            no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks + no_vis_extreme_ctrl.astype(jnp.float32),
+            no_vis_alive_ticks=carry.no_vis_alive_ticks + no_vis_alive_ctrl.astype(jnp.float32),
             visible_enemy_streak=jnp.where(carry.done, carry.visible_enemy_streak, next_streak_raw),
             aim_yaw_error_sum=carry.aim_yaw_error_sum + tick_aim_yaw,
             aim_pitch_error_sum=carry.aim_pitch_error_sum + tick_aim_pitch,
@@ -2236,6 +2311,8 @@ def _eval_l0_combat_rollout_jit(
         damage_dealt=final_carry.damage_dealt,
         extreme_pitch_ticks=final_carry.extreme_pitch_ticks,
         alive_ticks=final_carry.alive_ticks,
+        no_vis_extreme_pitch_ticks=final_carry.no_vis_extreme_pitch_ticks,
+        no_vis_alive_ticks=final_carry.no_vis_alive_ticks,
         aim_yaw_error_sum=final_carry.aim_yaw_error_sum,
         aim_pitch_error_sum=final_carry.aim_pitch_error_sum,
         aim_visible_ticks=final_carry.aim_visible_ticks,
@@ -2265,6 +2342,7 @@ def evaluate_l0_combat_on_map(
     occluded_prob: float = 0.25,
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    pitch_stop_prob: float = 0.0,
 ) -> CoreExamMetrics:
     """Evaluate a policy or baseline in the pure-JAX L0 1v1 combat duel env on ``map_spec``."""
     if mode not in _VALID_EXAM_MODES:
@@ -2282,6 +2360,7 @@ def evaluate_l0_combat_on_map(
         occluded_prob=occluded_prob,
         low_ammo_prob=low_ammo_prob,
         long_range_prob=long_range_prob,
+        pitch_stop_prob=pitch_stop_prob,
     )
 
     if mode == "policy":
@@ -2330,6 +2409,7 @@ def evaluate_l0_combat_on_map(
         occluded_prob=float(occluded_prob),
         low_ammo_prob=float(low_ammo_prob),
         long_range_prob=float(long_range_prob),
+        pitch_stop_prob=float(pitch_stop_prob),
         damage_reward_scale=float(damage_reward_scale),
         kill_reward=float(kill_reward),
         death_penalty=float(death_penalty),

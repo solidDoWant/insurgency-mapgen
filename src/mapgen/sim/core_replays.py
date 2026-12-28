@@ -114,6 +114,8 @@ def _rollout(
         damage_dealt=zero,
         extreme_pitch_ticks=zero,
         alive_ticks=zero,
+        no_vis_extreme_pitch_ticks=zero,
+        no_vis_alive_ticks=zero,
         visible_enemy_streak=jnp.zeros((episodes, num_agents), dtype=jnp.int32),
         aim_yaw_error_sum=zero,
         aim_pitch_error_sum=zero,
