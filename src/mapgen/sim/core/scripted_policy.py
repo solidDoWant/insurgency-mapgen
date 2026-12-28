@@ -744,9 +744,8 @@ def _ray_wall_avoid_dir(ray_ring: jax.Array, yaw_deg: jax.Array) -> jax.Array:
         (wall_thresh - dists) / wall_thresh,
         jnp.float32(0.0),
     )
-    yaw_rad = jnp.deg2rad(yaw_deg.astype(jnp.float32))
-    offsets = jnp.arange(num_rays, dtype=jnp.float32) * jnp.float32(2.0 * math.pi / num_rays)
-    angles = yaw_rad[..., None] + offsets
+    # ``ray_ring`` rays are cast in world frame (0..2*pi starting at +X), independent of agent yaw.
+    angles = jnp.arange(num_rays, dtype=jnp.float32) * jnp.float32(2.0 * math.pi / num_rays)
     ray_dirs = jnp.stack([jnp.cos(angles), jnp.sin(angles)], axis=-1)
     avoid_raw = -jnp.sum(ray_dirs * pressure[..., None], axis=-2)
     avoid_dir, _ = _normalize_xy(avoid_raw)

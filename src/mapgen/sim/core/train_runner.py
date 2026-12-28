@@ -146,6 +146,19 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
     "level2": 10,
 }
 
+# Negative pre-tanh bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
+# throw_frag=12, detonate_c4=13) so untrained policies do not spam triggers at tick 0.
+_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13})
+_RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
+
+
+def default_flat_action_init_bias(action_dim: int = FLAT_ACTION_DIM) -> tuple[float, ...]:
+    """Return initial actor bias vector with negative bias on rare flat-action trigger channels."""
+    if action_dim < 1:
+        raise ValueError(f"action_dim must be >= 1, got {action_dim}")
+    return tuple(_RARE_TRIGGER_INIT_BIAS if idx in _RARE_TRIGGER_CHANNELS else 0.0 for idx in range(action_dim))
+
+
 _USE_DEFAULT_NPC: Final = object()
 
 
@@ -215,6 +228,7 @@ class CoreTrainConfig:
     randomize_stage: bool = False
     map_rotate_every: int = 0
     map_cache_dir: Path | None = None
+    action_init_bias: tuple[float, ...] | None = None
 
     def _validate_hierarchy(self) -> None:
         if not (0.0 <= self.partial_control_prob <= 1.0):
@@ -255,8 +269,17 @@ class CoreTrainConfig:
         _validate_defender_range(self.min_defenders, self.max_defenders)
         _validate_mix_weights(self.l1_opponent_mix_weights)
 
-    def to_rl_trainer_config(self) -> TrainerConfig:
+    def to_rl_trainer_config(
+        self,
+        *,
+        level: CoreLevel | None = None,
+        action_dim: int | None = None,
+    ) -> TrainerConfig:
         """Build the matching :class:`~mapgen.sim.rl_trainer_core.TrainerConfig`."""
+        resolved_bias = self.action_init_bias
+        if resolved_bias is None and level != "level2":
+            dim = FLAT_ACTION_DIM if action_dim is None else action_dim
+            resolved_bias = default_flat_action_init_bias(dim)
         return TrainerConfig(
             horizon=self.horizon,
             hidden_dim=self.hidden_dim,
@@ -278,6 +301,7 @@ class CoreTrainConfig:
             chunk_len=self.chunk_len,
             popart_beta=self.popart_beta,
             obs_clip=self.obs_clip,
+            action_init_bias=resolved_bias,
         )
 
 
@@ -1194,6 +1218,7 @@ class _PfspLeagueState:
     next_write: int = 1
     active_idx: int = 0
     using_learned: bool = False
+    _active_entry: tuple[ActorCriticParams, RunningStats] | None = None
 
     @classmethod
     def create(cls, cfg: CoreTrainConfig, *, num_maps: int = 1) -> _PfspLeagueState:
@@ -1212,13 +1237,21 @@ class _PfspLeagueState:
 
     def inject_opponent(self, aux_key: PRNGKey, train_state: Any) -> Any:
         """Select an opponent via PFSP and inject its snapshot into ``train_state``."""
+        prev_idx = self.active_idx
+        prev_entry = self._active_entry
         opp_idx, _ = pfsp_select_opponent(aux_key, self.rates[: len(self.pool)], mode=self.mode)
         self.active_idx = int(jax.device_get(opp_idx))
         entry = self.pool[self.active_idx]
+        self._active_entry = entry
+        swapped = (self.active_idx != prev_idx) or (entry is not prev_entry)
         pfsp_carry = _unwrap_pfsp_carry(train_state.carry.env_state)
+        next_opp_hidden = jnp.zeros_like(pfsp_carry.opp_hidden) if swapped else pfsp_carry.opp_hidden
         if entry is None:
             self.using_learned = False
-            updated_pfsp = pfsp_carry._replace(use_learned_opp=jnp.bool_(False))
+            updated_pfsp = pfsp_carry._replace(
+                use_learned_opp=jnp.bool_(False),
+                opp_hidden=next_opp_hidden,
+            )
         else:
             snap_params, snap_obs_stats = entry
             self.using_learned = True
@@ -1226,6 +1259,7 @@ class _PfspLeagueState:
                 opp_params=_clone_tree(snap_params),
                 opp_obs_stats=_clone_tree(snap_obs_stats),
                 use_learned_opp=jnp.bool_(True),
+                opp_hidden=next_opp_hidden,
             )
         return train_state._replace(
             carry=train_state.carry._replace(env_state=_replace_pfsp_carry(train_state.carry.env_state, updated_pfsp))
@@ -1728,7 +1762,10 @@ def _train_core(
     )
     num_maps = len(map_specs)
 
-    rl_cfg = cfg.to_rl_trainer_config()
+    rl_cfg = cfg.to_rl_trainer_config(
+        level=level,
+        action_dim=PICKUP_ACTION_DIM if track_pickups else FLAT_ACTION_DIM,
+    )
     lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(cfg)
     k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
     env_specs, reset_fns, step_fns = _prepare_map_envs(
@@ -1910,6 +1947,7 @@ __all__ = [
     "CoreTrainResult",
     "MapSource",
     "core_config_from_train_config",
+    "default_flat_action_init_bias",
     "default_training_map_spec",
     "release_map_spec",
     "train_level0_core",
