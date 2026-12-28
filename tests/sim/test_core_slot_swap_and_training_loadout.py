@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import weapon_slots
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     make_level0_env_from_map_spec,
@@ -18,6 +19,12 @@ from mapgen.sim.core.ballistics import (
     step_ballistics,
 )
 from mapgen.sim.core.exams import make_l0_combat_env_from_map_spec
+from mapgen.sim.core.map_bridge import (
+    _build_ballistics_from_weapon_stats,
+    default_game_weapon_stats_doc,
+    default_game_weapon_timings_doc,
+    extract_weapon_row,
+)
 from mapgen.sim.core.state import (
     MAX_SPARE_MAGS,
     NO_INDEX,
@@ -30,7 +37,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_empty_state,
 )
-from mapgen.sim.core.step import build_obs
+from mapgen.sim.core.step import build_obs, sim_reset
 from mapgen.sim.core.train_runner import (
     CoreTrainConfig,
     _build_level_env,
@@ -391,3 +398,39 @@ def test_pfsp_training_env_switches_slot_and_toggles_light() -> None:
     assert int(carry2.env_state.agents.weapon.slot[lane, 0]) == 0
     assert bool(carry2.env_state.gear.light_on[lane, 0]) is False
     assert float(out2.obs[lane, 29]) == 0.0
+
+
+def test_sim_reset_draws_slot1_only_from_secondary_weapons() -> None:
+    """Slot 1 (other_slot_weapon_id) must draw strictly from theater secondary weapons and never duplicate slot 0."""
+    doc = default_game_weapon_stats_doc()
+    assert doc is not None
+    wt = _build_ballistics_from_weapon_stats(doc)
+    assert wt.secondary_weapon_ids is not None
+    assert int(wt.secondary_weapon_ids.shape[0]) > 0
+
+    slot_map = weapon_slots.load()["weapons"]
+    sec_set = {int(x) for x in np.asarray(wt.secondary_weapon_ids).tolist()}
+    weapons = doc["weapons"]
+    ammo = doc["ammo"]
+    timings = default_game_weapon_timings_doc()
+    cocking = timings.get("cocking")
+    ordered_names = [
+        name
+        for name in sorted(weapons)
+        if extract_weapon_row(weapons[name], ammo, weapon_name=name, cocking_map=cocking) is not None
+    ]
+    for idx in sec_set:
+        assert slot_map[ordered_names[idx]]["slot"] == "secondary"
+
+    caps = BucketCaps(agents=16, areas=16, rays=0)
+    tables = _two_weapon_tables(caps)._replace(weapon_tables=wt)
+    cfg = SimConfig(caps=caps, enable_rays=False, enable_gear_toggles=True)
+    state, _ = sim_reset(jax.random.PRNGKey(123), tables, cfg, batch_size=64)
+
+    primary = np.asarray(state.agents.weapon.weapon_id)
+    secondary = np.asarray(state.agents.weapon.other_slot_weapon_id)
+    has_sec = secondary >= 0
+    assert int(np.sum(has_sec)) > 500  # ~75% of 1024 bots
+    drawn_sec = secondary[has_sec]
+    assert set(drawn_sec.tolist()).issubset(sec_set)
+    assert int(np.sum(primary[has_sec] == drawn_sec)) == 0

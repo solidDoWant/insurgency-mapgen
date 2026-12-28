@@ -28,6 +28,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, connected_components, shortest_path
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import weapon_slots
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
     DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
@@ -1689,14 +1690,25 @@ def _build_ballistics_from_weapon_stats(
     raw_cocking = resolved_timings.get("cocking") if isinstance(resolved_timings, Mapping) else None
     cocking_map = raw_cocking if isinstance(raw_cocking, Mapping) else None
 
-    rows = [
-        row
+    weapon_slot_map = weapon_slots.load().get("weapons", {})
+    named_rows = [
+        (name, row)
         for name in sorted(weapons)
         if isinstance((entry := weapons[name]), Mapping)
         and (row := extract_weapon_row(entry, ammo_map, weapon_name=name, cocking_map=cocking_map)) is not None
     ]
-    if not rows:
+    if not named_rows:
         return default_ballistics_tables()
+
+    rows = [row for _, row in named_rows]
+    sec_indices = [
+        i
+        for i, (name, _) in enumerate(named_rows)
+        if isinstance(weapon_slot_map, Mapping)
+        and isinstance(slot_entry := weapon_slot_map.get(name), Mapping)
+        and slot_entry.get("slot") == "secondary"
+    ]
+    secondary_weapon_ids = jnp.asarray(sec_indices, dtype=jnp.int32) if sec_indices else None
 
     n = len(rows)
     return BallisticsTables(
@@ -1739,6 +1751,7 @@ def _build_ballistics_from_weapon_stats(
         recoil_prone_scale=jnp.asarray([r["recoil_prone"] for r in rows], dtype=jnp.float32),
         recoil_max_scale=jnp.asarray([r["recoil_max"] for r in rows], dtype=jnp.float32),
         recoil_bipod_scale=jnp.asarray([r["recoil_bipod"] for r in rows], dtype=jnp.float32),
+        secondary_weapon_ids=secondary_weapon_ids,
     )
 
 
