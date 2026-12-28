@@ -25,7 +25,7 @@ from typing import Any, Final
 
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.report.episode_schema import CORE_FIELDS, EpisodeSchemaError, validate_full, validate_light
+from mapgen.report.episode_schema import CORE_FIELDS, EVENT_TYPES, EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS
 
 PAGE: Final = "player.html"
@@ -44,7 +44,10 @@ STAGE_TASKS: Final = (
     ("many-v-many", "Fight as a team against enemy bots."),
     ("one-v-one", "Fight one enemy bot."),
     ("skill", "Choose skills to fight enemy bots."),
-    ("core-level", "The model plays one player (ringed) in a Checkpoint round; the scripted bots play all others."),
+    (
+        "core-level",
+        "The model plays one whole team (ringed) in a Checkpoint round; the scripted bots play the other team.",
+    ),
     ("grenade", "Throw a grenade at the target."),
     ("positional", "Move to a position in cover and hit the target from there."),
     ("move-and-shoot", "Move along the route and hit the moving target."),
@@ -169,7 +172,7 @@ TEAM_COLOURS: Final = {"attack": "#2f8cff", "defend": "#ff3b3b"}
 PLAYER_LEGEND: Final = (
     (TEAM_COLOURS["attack"], "Attacker", "a player of the attacking team; the short line is where it looks"),
     (TEAM_COLOURS["defend"], "Defender", "a player of the defending team"),
-    ("#ffffff", "Model", "the white ring marks the player the model plays"),
+    ("#ffffff", "Model", "the white ring marks a player the model plays"),
     ("#777777", "Stance and death", "a smaller disc with a ring is crouched, a long one prone, a cross is dead"),
     ("#fff36b", "Shot", "the yellow line shows a shot along the view; its length is not the range"),
     ("#ffd60a", "Objective", "the yellow circle is the active objective, the arc round it its capture progress"),
@@ -182,6 +185,11 @@ def _series(value: Any, length: int) -> list[float] | None:
     return value
 
 
+PLAYER_OPTIONAL_SERIES: Final = (
+    "health", "clip", "reserve", "clip_size", "weapon", "speed", "reload_kind", "reload_timer",
+)  # fmt: skip
+
+
 def _player(value: Any, length: int) -> dict[str, Any] | None:
     """One player of the `players` block of an episode, or None when it is malformed."""
     if not isinstance(value, dict) or not isinstance(value.get("model"), bool) or not _is_num(value.get("team")):
@@ -192,7 +200,24 @@ def _player(value: Any, length: int) -> dict[str, Any] | None:
     if track is None or None in heights or None in series.values():
         return None
     points = [[*xy, z] for xy, z in zip(track, heights, strict=True)]
+    # An older replay lacks these; the player then has no such value.
+    for name in PLAYER_OPTIONAL_SERIES:
+        if (found := _series(value.get(name), length)) is not None:
+            series[name] = found
     return {"team": value["team"], "model": value["model"], "track": points, **series}
+
+
+def _player_events(value: Any) -> list[dict[str, Any]]:
+    """The well-formed events of a `players` block, with only the keys the schema knows."""
+    keys = ("tick", "bot", "killer", "victim", "stage")
+    return [
+        {"type": e["type"], **{k: e[k] for k in keys if k in e}}
+        for e in (value if isinstance(value, list) else [])
+        if isinstance(e, dict)
+        and e.get("type") in EVENT_TYPES
+        and all(_is_num(e.get(k)) for k in ("tick", "bot"))
+        and all(_is_num(e[k]) for k in keys if k in e)
+    ]
 
 
 def _players(value: Any, index: int, length: int) -> dict[str, Any] | None:
@@ -217,6 +242,7 @@ def _players(value: Any, index: int, length: int) -> dict[str, Any] | None:
         "stage": stage,
         "progress": progress,
         "list": found,
+        "events": _player_events(block.get("events")),
     }
 
 
@@ -425,11 +451,11 @@ def _episodes(document: Any) -> list[dict[str, Any]]:
 
 
 def timeline_marks(full: dict[str, Any], bot: int) -> list[dict[str, Any]]:
-    """The events of one bot as marks; a mark's frame is the tick of its event."""
+    """The events of one bot and of its team as marks; a mark's frame is the tick of its event."""
     return [
         {"type": e["type"], "frame": e["tick"]}
         for e in sorted(full["events"], key=lambda e: (e["tick"], e["type"]))
-        if e["bot"] == bot
+        if e["bot"] == bot or e["bot"] < 0
     ]
 
 
