@@ -397,7 +397,8 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
     fields = {field_of.get(name, name) for name in names}
     named = {*OF_THE_OBJECTIVE, "enemy_stance", *HEARD}
     # A request says these too, but no input of this layout reads them.
-    unread = {"on_ladder", "stance_changing", "gun_lowered", "fire_left", "reload_time", "crawl_blocks_reload", "in_zone"}
+    unread = {"on_ladder", "stance_changing", "gun_lowered", "fire_left", "reload_time"}
+    unread |= {"crawl_blocks_reload", "in_zone"}
     assert fields | shares == {f.name for f in dataclasses.fields(BodyState)} - unread | named
     # A rested puppet on the ground, not an exhausted one in the air.
     assert {name for name in names if places[name][1].stand_in == 1.0} == {"stamina", "on_ground", "cache_health"}
