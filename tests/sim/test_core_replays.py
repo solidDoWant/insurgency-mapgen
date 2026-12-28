@@ -108,6 +108,22 @@ def test_a_kill_names_its_victim_only_when_the_tick_leaves_one_answer_and_a_capt
     assert {"type": "kill", "frame": 1} not in marks
 
 
+def test_reloads_and_weapon_switches_are_events_of_the_living() -> None:
+    first, frames = _lane(ticks=4, end=4)
+    frames["reload_kind"][1:3, 0] = 1  # one reload that lasts two ticks
+    frames["weapon"][2:, 0] = 5
+    frames["alive"][3:, 1] = False
+    frames["weapon"][3:, 1] = 5  # not a switch: the player dies on this tick
+    frames["reload_kind"][3:, 1] = 1
+
+    events = core_replays.episode(first, frames, (0.0, 0.0))["events"]
+
+    assert [e for e in events if e["type"] in ("reload", "switch")] == [
+        {"type": "reload", "tick": 2, "bot": 0},
+        {"type": "switch", "tick": 3, "bot": 0},
+    ]
+
+
 def test_every_player_of_the_models_team_is_marked_and_carries_its_state(tmp_path: Path) -> None:
     first, frames = _lane(ticks=3, end=3)
     first = {k: v if np.ndim(v) == 0 else np.concatenate([v, v]) for k, v in first.items()}

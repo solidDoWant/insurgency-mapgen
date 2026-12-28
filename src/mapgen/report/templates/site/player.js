@@ -775,10 +775,10 @@
   // The views take the viewport height below the header and the control bar, so no scrolling is needed to see them.
   function fitStage() {
     var stage = document.getElementById("stage");
-    if (window.innerWidth <= 1000) { stage.style.height = ""; document.getElementById("roster").style.maxHeight = ""; return; }
+    if (window.innerWidth <= 1000) { stage.style.height = ""; sideColumn.style.height = ""; return; }
     var top = stage.getBoundingClientRect().top + window.scrollY;
     stage.style.height = Math.max(420, window.innerHeight - top - 10) + "px";
-    document.getElementById("roster").style.maxHeight = stage.style.height;
+    sideColumn.style.height = stage.style.height;
   }
   window.fitStage = fitStage;
   window.addEventListener("resize", function () { fitStage(); draw(); });
@@ -796,6 +796,7 @@
     document.querySelectorAll("[data-old-only]").forEach(function (node) { node.hidden = allMany; });
     pickSide.hidden = allMany && state.stepB === null;
   }
+  var sideColumn = document.getElementById("side");
   // The side roster of a replay with every player: A0.. and D0.., each with its health, stance and state.
   var roster = document.getElementById("roster"), rosterRows = [], rosterOf = null;
   function span(parent, name) {
@@ -822,7 +823,7 @@
   }
   function drawRoster() {
     var ep = views[state.side].ep, pl = ep && ep.players;
-    roster.hidden = !pl;
+    sideColumn.hidden = !pl;
     if (!pl) { return; }
     if (rosterOf !== pl) { rosterOf = pl; buildRoster(pl); }
     var i = Math.min(Math.floor(state.frame), ep.bot.length - 1);
@@ -836,6 +837,95 @@
     });
   }
   roster.addEventListener("toggle", function () { draw(); });
+
+  // The log of the match beside the views: every event the replay holds, in order of time, filtered by type and
+  // player. The rows of the latest moment at or before the frame are marked and kept in sight.
+  var logRows = document.getElementById("log-rows"), logNote = document.getElementById("log-note");
+  var logPlayer = document.getElementById("log-player");
+  var logTypes = Array.prototype.slice.call(document.querySelectorAll("[data-log]"));
+  var logOf = null, logDt = 0, logShown = [], logNow = [0, 0];
+  function logText(ep, e, weapons) {
+    var pl = ep.players, ids = idsOf(pl), name = function (k) { return ids[k] || "a player"; };
+    if (e.type === "capture") {
+      return "Objective " + (e.stage === undefined ? "" : String.fromCharCode(65 + e.stage) + " ") + "captured";
+    }
+    if (e.type === "kill") { return name(e.bot) + " killed " + (e.victim === undefined ? "a player" : name(e.victim)); }
+    if (e.type === "death") { return name(e.bot) + " died" + (e.killer === undefined ? "" : ", killed by " + name(e.killer)); }
+    if (e.type === "hit") { return name(e.bot) + " did damage"; }
+    if (e.type === "shot") { return name(e.bot) + " fired"; }
+    if (e.type === "reload") { return name(e.bot) + " started a reload"; }
+    var p = pl.list[e.bot], held = p && p.weapon && weapons && weapons[p.weapon[e.tick]];
+    return name(e.bot) + " switched " + (held ? "to " + held.name.replace(/^weapon_/, "") : "weapon");
+  }
+  function buildLog(ep) {
+    var pl = ep.players;
+    logShown = []; logNow = [0, 0];
+    logRows.replaceChildren();
+    logRows.scrollTop = 0;
+    var wanted = {}, held = {};
+    pl.events.forEach(function (e) { held[e.type] = true; });
+    logTypes.forEach(function (box) {
+      var kind = box.getAttribute("data-log");
+      box.parentNode.hidden = !held[kind];
+      wanted[kind] = box.checked;
+    });
+    var who = logPlayer.value === "" ? null : Number(logPlayer.value), last = null;
+    pl.events.slice().sort(function (x, y) { return x.tick - y.tick; }).forEach(function (e) {
+      if (!wanted[e.type] || (who !== null && (e.type === "capture" ||
+          [e.bot, e.victim, e.killer].indexOf(who) < 0))) { return; }
+      var text = logText(ep, e, pl.weapons);
+      // A frame can stand for several ticks, so the same event can come more than once.
+      if (last && last.tick === e.tick && last.text === text) { last.times += 1; return; }
+      last = { tick: e.tick, type: e.type, bot: e.bot, text: text, times: 1 };
+      logShown.push(last);
+    });
+    logShown.forEach(function (item) {
+      var row = document.createElement("button"), p = pl.list[item.bot];
+      row.type = "button";
+      row.className = item.type + (p && item.type !== "capture" ? " " + sideOf(pl, p) : "");
+      span(row, "when").textContent = (item.tick * logDt).toFixed(1) + " s";
+      span(row, "what").textContent = item.text + (item.times > 1 ? " \u00d7" + item.times : "");
+      row.addEventListener("click", function () { stop(); jump(item.tick); });
+      logRows.appendChild(row);
+      item.row = row;
+    });
+    logNote.textContent = logShown.length ? "" : pl.events.length ? "No event passes the filter." :
+      "This replay holds no events.";
+  }
+  function drawLog() {
+    var view = views[state.side], ep = view.ep;
+    if (!ep || !ep.players) { return; }
+    if (logOf !== ep) {
+      logOf = ep; logDt = view.ck.dt;
+      var chosen = logPlayer.value;
+      logPlayer.replaceChildren();
+      option(logPlayer, "", "all players");
+      idsOf(ep.players).forEach(function (id, k) { option(logPlayer, k, id); });
+      logPlayer.value = Number(chosen) < ep.players.list.length ? chosen : "";
+      buildLog(ep);
+    }
+    // The marked rows are those of the last moment the frame has reached.
+    var frame = Math.floor(state.frame), low = 0, high = logShown.length;
+    while (low < high) {
+      var middle = (low + high) >> 1;
+      if (logShown[middle].tick <= frame) { low = middle + 1; } else { high = middle; }
+    }
+    var from = low;
+    while (from > 0 && logShown[from - 1].tick === logShown[low - 1].tick) { from -= 1; }
+    if (from === logNow[0] && low === logNow[1]) { return; }
+    logShown.slice(logNow[0], logNow[1]).forEach(function (item) { item.row.removeAttribute("aria-current"); });
+    logNow = [from, low];
+    logShown.slice(from, low).forEach(function (item) { item.row.setAttribute("aria-current", "true"); });
+    // Only the list scrolls, never the page.
+    if (low > from) {
+      var box = logRows.getBoundingClientRect(), top = logShown[from].row.getBoundingClientRect().top;
+      var bottom = logShown[low - 1].row.getBoundingClientRect().bottom;
+      if (top < box.top || bottom > box.bottom) { logRows.scrollTop += top - box.top - box.height / 3; }
+    }
+  }
+  function refilter() { logOf = null; drawLog(); }
+  logTypes.forEach(function (box) { box.addEventListener("change", refilter); });
+  logPlayer.addEventListener("change", refilter);
 
   // The kills, deaths and captures of the whole match, under the frame slider.
   var eventBox = document.getElementById("event-marks"), eventsOf = null;
@@ -891,6 +981,7 @@
     drawBanner();
     drawRoster();
     drawEvents();
+    drawLog();
     LAYERS.forEach(function (layer) {
       document.getElementById("layer-" + layer.key).parentNode.lastChild.textContent = " " + pathName(views[state.side].ep, layer);
     });

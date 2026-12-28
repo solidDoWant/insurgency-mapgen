@@ -112,6 +112,17 @@ TARGET_MARKS: Final = frozenset({"tpath", "aim", "target", "hit", "height"})
 
 
 CAMERA_MODES: Final = (("free", "Free"), ("follow", "Follow 3P"), ("eye", "1P Eye"), ("top", "Top-Down"))
+# The event types of the log beside the views, in the order of its filter. Shots start switched off: they are most of
+# the events.
+LOG_TYPES: Final = (
+    ("kill", "kills"),
+    ("death", "deaths"),
+    ("hit", "hits"),
+    ("shot", "shots"),
+    ("reload", "reloads"),
+    ("switch", "weapon switches"),
+    ("capture", "captures"),
+)
 
 
 def _needs_target(css: str) -> str:
@@ -842,6 +853,16 @@ def page_body(folder: Path, live: bool) -> str:
         '<canvas id="timeline" width="960" height="120" aria-label="Health, ammo and events"></canvas>'
         '<div id="marks"></div></div></div>'
     )
+    event_log = (
+        '<div class="panel" id="event-log"><h2>Events</h2>'
+        '<div id="log-types" role="group" aria-label="Event types">'
+        + "".join(
+            f'<label><input type="checkbox" data-log="{kind}"{"" if kind == "shot" else " checked"}> {name}</label>'
+            for kind, name in LOG_TYPES
+        )
+        + '</div><label>Player <select id="log-player"></select></label>'
+        '<p id="log-note" class="muted"></p><div id="log-rows"></div></div>'
+    )
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
         f"{header}{bar}{keys_help}{end_strip}"
@@ -849,8 +870,9 @@ def page_body(folder: Path, live: bool) -> str:
         '<span id="bot-card-text"></span> <button type="button" class="btn" data-card="follow">Follow 3P</button> '
         '<button type="button" class="btn" data-card="eye">1P Eye</button></p></div>'
         f'<div id="stage-row"><div id="stage" data-mode="both">{views}{view3d}</div>'
-        '<details class="panel" id="roster" open hidden><summary>Players</summary>'
-        '<div class="teams"><div id="roster-a"></div><div id="roster-d"></div></div></details></div>'
+        '<div id="side" hidden><details class="panel" id="roster" open><summary>Players</summary>'
+        '<div class="teams"><div id="roster-a"></div><div id="roster-d"></div></div></details>'
+        f"{event_log}</div></div>"
         f"{legend}{inspector}</div>"
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
