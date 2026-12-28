@@ -78,6 +78,7 @@ class CorePlayers:
         with jax.default_device(jax.devices("cpu")[0]):
             self.spec = map_spec_from_simmap(sim_map, num_rays=model.rays, sim_cache=sim_cache)
             _check_map(model, self.spec)
+            self.spec = _without_unused_pairs(self.spec)
             self._act = jax.jit(model.policy.act_fn)
             self._act_lower = None if model.lower is None else jax.jit(model.lower.policy.act_fn)
             self._decode_directive = jax.jit(decode_l1_directive_xy_yaw)
@@ -184,6 +185,24 @@ def _check_map(model: CoreModel, spec: MapSpec) -> None:
             spec.map_name,
             MAPS_DIR,
         )
+
+
+def _without_unused_pairs(spec: MapSpec) -> MapSpec:
+    """The map without what the input function never reads of its tables of area pairs.
+
+    They are most of the memory of a large map. Core fills them up to a power of two, so that maps share a compiled
+    program, and the brain plays one map. Core's input function reads the next area of a way, but not its length. The
+    length is None, and not a small table, so that a function that does read it fails."""
+    tables = spec.tables
+    areas = int(tables.num_areas)
+    kind = jnp.int16 if areas <= np.iinfo(np.int16).max else jnp.int32
+    sight = tables.sight_table
+    small = tables._replace(
+        walk_next=tables.walk_next[:areas, :areas].astype(kind),
+        walk_dist=None,  # ty: ignore[invalid-argument-type]
+        sight_table=None if sight is None else sight[:areas, :areas],
+    )
+    return spec._replace(tables=small)
 
 
 def load_players(folder: Path, game: GameMap) -> CorePlayers:
