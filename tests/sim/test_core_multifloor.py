@@ -38,6 +38,9 @@ from mapgen.sim.core.movement import (
 )
 from mapgen.sim.core.state import (
     MAX_FLOOR_LAYERS,
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    STANCE_STAND,
     TEAM_INSURGENT,
     TEAM_SECURITY,
     BucketCaps,
@@ -50,6 +53,7 @@ from mapgen.sim.hullfield import (
     CELL,
     HULL_HALF_WIDTH,
     LAYERS,
+    STANCE_HEIGHTS,
     HullField,
     field_hits,
     fields_from_hits,
@@ -806,3 +810,141 @@ def test_compute_walk_matrices_jax_matches_dense_numpy() -> None:
     )
     np.testing.assert_array_equal(np.asarray(wn_j), wn_np)
     np.testing.assert_allclose(np.asarray(wd_j), wd_np, rtol=0.0, atol=0.0)
+
+
+def test_crouched_bot_under_low_overhang_cannot_stand_and_stays_mobile() -> None:
+    """Crouched bot under a 56u overhang stays crouched when requesting stand, walks out, then stands."""
+    cell = 16.0
+    nx, ny = 24, 12
+    floor_z = -66.7
+    overhang_free = 55.7
+    floor_grid = np.full((1, nx, ny), np.float32(floor_z), dtype=np.float32)
+    free_grid = np.full((1, nx, ny), np.float32(200.0), dtype=np.float32)
+    # Low overhang across x_idx < 12 (x < 192): enough for crouch (54u), too low for stand (72u).
+    free_grid[0, :12, :] = np.float32(overhang_free)
+
+    caps = BucketCaps(areas=1, edges=1, agents=1)
+    tables = _empty_tables(jnp.asarray(floor_grid, dtype=jnp.float32), caps)._replace(
+        hull_free=jnp.asarray(free_grid, dtype=jnp.float32),
+    )
+    config = SimConfig(dt=0.05, max_move_substeps=2, caps=caps, enable_prone=True)
+    state = init_empty_state(jax.random.PRNGKey(21), 1, caps)
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[96.0, 96.0, floor_z]]], dtype=jnp.float32),
+        vel=jnp.zeros((1, 1, 3), dtype=jnp.float32),
+        yaw=jnp.zeros((1, 1), dtype=jnp.float32),
+        stance=jnp.asarray([[STANCE_CROUCH]], dtype=jnp.int8),
+        alive=jnp.ones((1, 1), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 1), dtype=jnp.bool_),
+        on_ground=jnp.ones((1, 1), dtype=jnp.bool_),
+        motor=state.agents.motor._replace(crouch_frac=jnp.ones((1, 1), dtype=jnp.float32)),
+    )
+
+    # Request stand + walk east while under the 55.7u overhang.
+    walk_stand = idle_move_action(1, 1)._replace(
+        move_xy=jnp.asarray([[[1.0, 0.0]]], dtype=jnp.float32),
+        want_stance=jnp.asarray([[STANCE_STAND]], dtype=jnp.int8),
+    )
+    cur = agents
+    for _ in range(10):
+        cur = step_movement(cur, walk_stand, tables, config, cell_size=cell)
+        # While still under the overhang (footprint x + body_radius < 192), bot must stay crouched.
+        if float(cur.pos[0, 0, 0]) + HULL_HALF_WIDTH < 192.0:
+            assert int(cur.stance[0, 0]) == STANCE_CROUCH
+
+    # Bot remained mobile under the overhang and moved east.
+    assert float(cur.pos[0, 0, 0]) > 130.0
+    assert abs(float(cur.pos[0, 0, 2]) - floor_z) < 1e-2
+
+    # Keep walking east past x=192 + body_radius into open 200u clearance; bot should stand up.
+    for _ in range(30):
+        cur = step_movement(cur, walk_stand, tables, config, cell_size=cell)
+    assert float(cur.pos[0, 0, 0]) > 220.0
+    assert int(cur.stance[0, 0]) == STANCE_STAND
+
+    # Prone bot under the same 55.7u overhang cannot stand (72u), but can rise to crouch (54u).
+    prone_agents = agents._replace(
+        stance=jnp.asarray([[STANCE_PRONE]], dtype=jnp.int8),
+        motor=agents.motor._replace(prone_cooldown=jnp.zeros((1, 1), dtype=jnp.float32)),
+    )
+    try_stand = idle_move_action(1, 1)._replace(want_stance=jnp.asarray([[STANCE_STAND]], dtype=jnp.int8))
+    after_stand = step_movement(prone_agents, try_stand, tables, config, cell_size=cell)
+    assert int(after_stand.stance[0, 0]) == STANCE_PRONE
+
+    try_crouch = idle_move_action(1, 1)._replace(want_stance=jnp.asarray([[STANCE_CROUCH]], dtype=jnp.int8))
+    after_crouch = step_movement(prone_agents, try_crouch, tables, config, cell_size=cell)
+    assert int(after_crouch.stance[0, 0]) == STANCE_CROUCH
+
+
+def test_jump_under_low_ceiling_clamps_head_and_lands_cleanly() -> None:
+    """Jumping under an 80u or 56u ceiling bonks head at ceiling - body_height, zeroes vz, and lands."""
+    cell = 16.0
+    nx, ny = 12, 12
+
+    # Case 1: Standing bot (72u) jumping under an 80u ceiling (max z = 8.0).
+    floor_grid = np.zeros((1, nx, ny), dtype=np.float32)
+    free_grid = np.full((1, nx, ny), np.float32(80.0), dtype=np.float32)
+    caps = BucketCaps(areas=1, edges=1, agents=1)
+    tables = _empty_tables(jnp.asarray(floor_grid, dtype=jnp.float32), caps)._replace(
+        hull_free=jnp.asarray(free_grid, dtype=jnp.float32),
+    )
+    config = SimConfig(dt=0.05, max_move_substeps=2, caps=caps, enable_jump=True)
+    state = init_empty_state(jax.random.PRNGKey(22), 1, caps)
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[96.0, 96.0, 0.0]]], dtype=jnp.float32),
+        vel=jnp.zeros((1, 1, 3), dtype=jnp.float32),
+        stance=jnp.asarray([[STANCE_STAND]], dtype=jnp.int8),
+        alive=jnp.ones((1, 1), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 1), dtype=jnp.bool_),
+        on_ground=jnp.ones((1, 1), dtype=jnp.bool_),
+    )
+    jump_act = idle_move_action(1, 1)._replace(want_jump=jnp.ones((1, 1), dtype=jnp.bool_))
+    idle_act = idle_move_action(1, 1)
+
+    max_allowed_z = 80.0 - float(STANCE_HEIGHTS[0])
+    cur = step_movement(agents, jump_act, tables, config, cell_size=cell)
+    peak_z = float(cur.pos[0, 0, 2])
+    assert peak_z <= max_allowed_z + 1e-4, f"Head clipped through 80u ceiling: z={peak_z:.3f}"
+    # After bonking the ceiling on tick 1, upward velocity must be zeroed (<= 0).
+    assert float(cur.vel[0, 0, 2]) <= 0.0
+
+    for _ in range(15):
+        cur = step_movement(cur, idle_act, tables, config, cell_size=cell)
+        assert float(cur.pos[0, 0, 2]) <= max_allowed_z + 1e-4
+    assert bool(cur.on_ground[0, 0])
+    assert abs(float(cur.pos[0, 0, 2]) - 0.0) < 1e-3
+    assert float(cur.health[0, 0]) == float(agents.health[0, 0])
+
+    # Case 2: Crouched bot (54u) under a 55.7u overhang (floor=-66.7, ceiling=-11.0) with upward vz
+    # bonks at ceiling - 54 = -65.0 and lands back on -66.7 without clipping or freezing mid-air.
+    floor_z = -66.7
+    overhang_free = 55.7
+    ceiling_z = floor_z + overhang_free
+    floor_low = np.full((1, nx, ny), np.float32(floor_z), dtype=np.float32)
+    free_low = np.full((1, nx, ny), np.float32(overhang_free), dtype=np.float32)
+    tables_low = _empty_tables(jnp.asarray(floor_low, dtype=jnp.float32), caps)._replace(
+        hull_free=jnp.asarray(free_low, dtype=jnp.float32),
+    )
+    crouch_air = agents._replace(
+        pos=jnp.asarray([[[96.0, 96.0, floor_z]]], dtype=jnp.float32),
+        vel=jnp.asarray([[[0.0, 0.0, 268.0]]], dtype=jnp.float32),
+        stance=jnp.asarray([[STANCE_CROUCH]], dtype=jnp.int8),
+        on_ground=jnp.zeros((1, 1), dtype=jnp.bool_),
+    )
+    crouch_idle = idle_move_action(1, 1)._replace(want_stance=jnp.asarray([[STANCE_CROUCH]], dtype=jnp.int8))
+    max_crouch_z = ceiling_z - float(STANCE_HEIGHTS[1])
+    cur2 = crouch_air
+    for _ in range(15):
+        cur2 = step_movement(cur2, crouch_idle, tables_low, config, cell_size=cell)
+        assert float(cur2.pos[0, 0, 2]) <= max_crouch_z + 1e-3, (
+            f"Crouched bot clipped into overhang: z={float(cur2.pos[0, 0, 2]):.3f} > {max_crouch_z:.3f}"
+        )
+    assert bool(cur2.on_ground[0, 0])
+    assert abs(float(cur2.pos[0, 0, 2]) - floor_z) < 1e-2
+    assert float(cur2.vel[0, 0, 2]) == 0.0
+
+    # Verify JIT parity and zero-while/cond/float64 invariants with hull_free enabled.
+    jaxpr_text = str(jax.make_jaxpr(lambda a, m: step_movement(a, m, tables, config, cell_size=cell))(agents, jump_act))
+    assert "while" not in jaxpr_text
+    assert "cond" not in jaxpr_text
+    assert "float64" not in jaxpr_text
