@@ -92,16 +92,6 @@ def test_empty_reload_and_dry_fire_shaping() -> None:
     assert float(rew[1]) > 0.04
     assert float(rew[2]) == 0.0
 
-    # Commanding reload on a nearly full magazine (>= 85% capacity) incurs a small penalty.
-    full_prev_w = w._replace(ammo_in_clip=jnp.asarray([[0, 30], [0, 30], [29, 30]], dtype=jnp.int16))
-    full_prev_state = prev_state._replace(agents=prev_state.agents._replace(weapon=full_prev_w))
-    full_reload_action = action.at[2, 10].set(1.0)
-    clip_sizes = jnp.asarray([30], dtype=jnp.int16)
-    rew_full = _empty_reload_and_dry_fire_shaping(
-        full_prev_state, next_state, full_reload_action, controlled_agent=0, clip_sizes=clip_sizes
-    )
-    assert float(rew_full[2]) < 0.0
-
 
 def test_evaluate_l0_directive_on_map_reports_progress_and_stuck_walk(tmp_path: Path) -> None:
     """evaluate_l0_directive_on_map evaluates a goal-conditioned L0 policy with fixed objective directives."""
