@@ -169,13 +169,13 @@ def _setup_two_agent_state(
     )
     agents = state.agents._replace(
         pos=pos,
+        area_idx=jnp.zeros((1, 4), dtype=jnp.int32),
         yaw=yaw,
         pitch=pitch,
         health=health,
         alive=alive,
         active_mask=active,
         team=team,
-        area_idx=jnp.zeros((1, 4), dtype=jnp.int32),
         weapon=weapon,
     )
     sight = jnp.zeros((1, 4, 4), dtype=jnp.bool_).at[:, 0, 1].set(True).at[:, 1, 0].set(True)
@@ -306,6 +306,7 @@ def test_mixed_enemy_and_teammate_damage_kill_attribution() -> None:
     )
     agents = state.agents._replace(
         pos=pos,
+        area_idx=jnp.zeros((1, 4), dtype=jnp.int32),
         yaw=yaw,
         pitch=pitch,
         health=jnp.asarray([[100.0, 90.0, 100.0, 100.0]], dtype=jnp.float32),
