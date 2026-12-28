@@ -521,7 +521,9 @@ _DIRECTIVE_LOOK_ALIGN_REWARD: Final[float] = 0.002
 _NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.004
 _NO_VIS_PITCH_LIMIT_DEG: Final[float] = 45.0
 _STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
-_STUCK_WALK_SPEED_THRESHOLD: Final[float] = 5.0
+_STUCK_WALK_SPEED_FRAC: Final[float] = 0.25
+_STUCK_WALK_BASE_SPEED: Final[float] = 145.0
+_STUCK_WALK_MIN_SPEED: Final[float] = 20.0
 _STUCK_WALK_PENALTY: Final[float] = -0.003
 
 
@@ -591,9 +593,13 @@ def _directive_obedience_shaping(
     cmd_speed = jnp.hypot(act_f[:, 0], act_f[:, 1])
     vel_xy = next_ag.vel[:, controlled_agent, :2].astype(jnp.float32)
     actual_speed = jnp.hypot(vel_xy[:, 0], vel_xy[:, 1])
+    ordered_speed = jnp.minimum(cmd_speed, jnp.float32(1.0)) * jnp.float32(_STUCK_WALK_BASE_SPEED)
+    stuck_limit = jnp.maximum(
+        ordered_speed * jnp.float32(_STUCK_WALK_SPEED_FRAC),
+        jnp.float32(_STUCK_WALK_MIN_SPEED),
+    )
     stuck_pen = jnp.where(
-        (cmd_speed > jnp.float32(_STUCK_WALK_CMD_THRESHOLD))
-        & (actual_speed < jnp.float32(_STUCK_WALK_SPEED_THRESHOLD)),
+        (cmd_speed > jnp.float32(_STUCK_WALK_CMD_THRESHOLD)) & (actual_speed < stuck_limit),
         jnp.float32(_STUCK_WALK_PENALTY),
         jnp.float32(0.0),
     )

@@ -146,7 +146,9 @@ _DEFAULT_ENGAGEMENT_RANGE: Final[tuple[float, float]] = (200.0, 1600.0)
 _DEFAULT_LONG_RANGE_PROB: Final[float] = 0.30
 _DEFAULT_LOW_AMMO_PROB: Final[float] = 0.25
 _STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
-_STUCK_WALK_SPEED_THRESHOLD: Final[float] = 5.0
+_STUCK_WALK_SPEED_FRAC: Final[float] = 0.25
+_STUCK_WALK_BASE_SPEED: Final[float] = 145.0
+_STUCK_WALK_MIN_SPEED: Final[float] = 20.0
 _DRY_FIRE_PENALTY: Final[float] = -0.002
 _EMPTY_RELOAD_COMPLETE_BONUS: Final[float] = 0.05
 DEFAULT_EXAM_MAX_TICKS: Final[int] = 1800
@@ -513,8 +515,13 @@ def _tick_stuck_walk_counts(
     """Return ``(stuck_walk_ticks[B], walk_cmd_ticks[B])`` for alive controlled agents."""
     cmd_speed = jnp.hypot(action.move.move_xy[..., 0], action.move.move_xy[..., 1])
     actual_speed = jnp.hypot(next_state.agents.vel[..., 0], next_state.agents.vel[..., 1])
+    ordered_speed = jnp.minimum(cmd_speed, jnp.float32(1.0)) * jnp.float32(_STUCK_WALK_BASE_SPEED)
+    stuck_limit = jnp.maximum(
+        ordered_speed * jnp.float32(_STUCK_WALK_SPEED_FRAC),
+        jnp.float32(_STUCK_WALK_MIN_SPEED),
+    )
     walk_cmd = alive_ctrl & (cmd_speed > jnp.float32(_STUCK_WALK_CMD_THRESHOLD))
-    stuck_walk = walk_cmd & (actual_speed < jnp.float32(_STUCK_WALK_SPEED_THRESHOLD))
+    stuck_walk = walk_cmd & (actual_speed < stuck_limit)
     return (
         jnp.sum(stuck_walk.astype(jnp.float32), axis=-1),
         jnp.sum(walk_cmd.astype(jnp.float32), axis=-1),
