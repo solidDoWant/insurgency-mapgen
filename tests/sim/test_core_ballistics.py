@@ -763,13 +763,20 @@ def test_reload_gating_crawl_airborne_sprint_and_weapon_overrides() -> None:
     out_air_ok = step_ballistics(key, ag_air, state.perception, reload_0, tables_allow_jump, config)
     assert int(out_air_ok.agents.weapon.reload_kind[0, 0]) == RELOAD_TACTICAL
 
-    # 3. Sprinting blocks reload start and cancels an active reload unless can_reload_sprint=True.
+    # 3. Sprinting allows reload by default (can_reload_sprint=True); explicit False blocks and cancels it.
     ag_sprint = ag_partial._replace(
         motor=ag_partial.motor._replace(
             sprint_time=ag_partial.motor.sprint_time.at[:, 0].set(0.3),
         ),
     )
-    out_sprint_start = step_ballistics(key, ag_sprint, state.perception, reload_0, tables_default, config)
+    out_sprint_start_default = step_ballistics(key, ag_sprint, state.perception, reload_0, tables_default, config)
+    assert int(out_sprint_start_default.agents.weapon.reload_kind[0, 0]) == RELOAD_TACTICAL
+
+    tables_block_sprint = _make_tables(
+        base_wt._replace(can_reload_sprint=jnp.asarray([False], dtype=jnp.bool_)),
+        config.caps,
+    )
+    out_sprint_start = step_ballistics(key, ag_sprint, state.perception, reload_0, tables_block_sprint, config)
     assert int(out_sprint_start.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
 
     ag_reloading_sprint = ag_sprint._replace(
@@ -778,20 +785,16 @@ def test_reload_gating_crawl_airborne_sprint_and_weapon_overrides() -> None:
             reload_timer=ag_sprint.weapon.reload_timer.at[:, 0].set(0.05),
         ),
     )
-    out_cancel = step_ballistics(key, ag_reloading_sprint, state.perception, idle_act, tables_default, config)
+    out_cancel = step_ballistics(key, ag_reloading_sprint, state.perception, idle_act, tables_block_sprint, config)
     assert int(out_cancel.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
     assert float(out_cancel.agents.weapon.reload_timer[0, 0]) == 0.0
     assert int(out_cancel.agents.weapon.ammo_in_clip[0, 0]) == 10
 
-    tables_allow_sprint = _make_tables(
-        base_wt._replace(can_reload_sprint=jnp.asarray([True], dtype=jnp.bool_)),
-        config.caps,
-    )
-    out_sprint_ok = step_ballistics(key, ag_reloading_sprint, state.perception, idle_act, tables_allow_sprint, config)
+    out_sprint_ok = step_ballistics(key, ag_reloading_sprint, state.perception, idle_act, tables_default, config)
     assert int(out_sprint_ok.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
     assert int(out_sprint_ok.agents.weapon.ammo_in_clip[0, 0]) == 31
 
-    # 4. Weapon-stats loader reads per-weapon reload flags from theater data (defaulting to False).
+    # 4. Weapon-stats loader reads per-weapon reload flags from theater data (sprint defaults True, crawl/jump False).
     doc = {
         "ammo": {"a": {"damage": {"0": 40.0}}},
         "weapons": {
@@ -802,7 +805,7 @@ def test_reload_gating_crawl_airborne_sprint_and_weapon_overrides() -> None:
                     "clip_max": 30,
                     "rounds_per_minute": 600,
                     "can_reload_crawl": True,
-                    "can_reload_sprint": 1,
+                    "can_reload_sprint": 0,
                     "can_reload_jump": True,
                 },
             },
@@ -813,7 +816,7 @@ def test_reload_gating_crawl_airborne_sprint_and_weapon_overrides() -> None:
     assert loaded_wt.can_reload_sprint is not None
     assert loaded_wt.can_reload_jump is not None
     np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_crawl), np.asarray([False, True]))
-    np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_sprint), np.asarray([False, True]))
+    np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_sprint), np.asarray([True, False]))
     np.testing.assert_array_equal(np.asarray(loaded_wt.can_reload_jump), np.asarray([False, True]))
 
 

@@ -22,6 +22,7 @@ from mapgen.sim.core.doors import (
     ray_hits_aabb,
 )
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, clamp_pitch, wrap_yaw
+from mapgen.sim.core.sight import geometric_los_pairs
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
     CLOSED_DOOR_DAMAGE_SCALE,
@@ -205,7 +206,7 @@ def default_ballistics_tables() -> BallisticsTables:
         friendly_fire_spawn_scale=jnp.asarray(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE, dtype=jnp.float32),
         is_shotgun=jnp.asarray([False], dtype=jnp.bool_),
         can_reload_crawl=jnp.asarray([False], dtype=jnp.bool_),
-        can_reload_sprint=jnp.asarray([False], dtype=jnp.bool_),
+        can_reload_sprint=jnp.asarray([True], dtype=jnp.bool_),
         can_reload_jump=jnp.asarray([False], dtype=jnp.bool_),
         recoil_aim_punch=jnp.asarray([_DEFAULT_RECOIL_AIM_PUNCH], dtype=jnp.float32),
         recoil_base_scale=jnp.asarray([1.0], dtype=jnp.float32),
@@ -402,15 +403,17 @@ def _reload_gating_masks(
     agents: AgentState,
     wt: BallisticsTables,
     wid: jax.Array,
+    *,
+    hands_busy: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Return ``(sprint_cancel_reload, reload_blocked_start, is_crawling)`` masks from posture and weapon flags."""
+    """Return ``(extra_cancel_reload, reload_blocked_start, is_crawling)`` masks from posture, hands, and flags."""
     allow_crawl = (
         jnp.zeros_like(wid, dtype=jnp.bool_)
         if wt.can_reload_crawl is None
         else wt.can_reload_crawl[wid].astype(jnp.bool_)
     )
     allow_sprint = (
-        jnp.zeros_like(wid, dtype=jnp.bool_)
+        jnp.ones_like(wid, dtype=jnp.bool_)
         if wt.can_reload_sprint is None
         else wt.can_reload_sprint[wid].astype(jnp.bool_)
     )
@@ -425,9 +428,13 @@ def _reload_gating_masks(
         | (agents.motor.weapon_ready_timer > jnp.float32(0.0))
     )
     is_airborne = ~agents.on_ground
+    on_ladder = agents.on_ladder.astype(jnp.bool_)
     sprint_cancel_reload = is_sprinting & (~allow_sprint)
-    reload_blocked_start = (is_crawling & (~allow_crawl)) | sprint_cancel_reload | (is_airborne & (~allow_jump))
-    return sprint_cancel_reload, reload_blocked_start, is_crawling
+    extra_cancel_reload = sprint_cancel_reload | hands_busy | on_ladder
+    reload_blocked_start = (
+        (is_crawling & (~allow_crawl)) | sprint_cancel_reload | (is_airborne & (~allow_jump)) | hands_busy | on_ladder
+    )
+    return extra_cancel_reload, reload_blocked_start, is_crawling
 
 
 def _step_reload_state(
@@ -546,6 +553,7 @@ def _update_weapon_lifecycle(
     tables: SimStaticTables,
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
+    will_start_throw: jax.Array | None = None,
 ) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array]:
     """Advance switch, draw, reload, sights, and recoil/spread recovery timers.
 
@@ -567,9 +575,23 @@ def _update_weapon_lifecycle(
     wid = jnp.clip(new_weapon_id, 0, num_weapons - 1)
 
     draw_timer = jnp.where(wants_switch, wt.draw_time[wid], jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
-    fire_cd_ticked = jnp.maximum(w.fire_cooldown - dt, jnp.float32(0.0))
+    raw_fire_cd = jnp.where(w.fire_cooldown > jnp.float32(0.0), w.fire_cooldown - dt, jnp.float32(0.0))
+    fire_cd_ticked = jnp.maximum(raw_fire_cd, jnp.float32(0.0))
 
-    sprint_cancel_reload, reload_blocked_start, is_crawling = _reload_gating_masks(agents, wt, wid)
+    hands_busy = (agents.throw_busy_timer > jnp.float32(0.0)) | (
+        jnp.zeros_like(valid_alive)
+        if will_start_throw is None
+        else jnp.broadcast_to(jnp.asarray(will_start_throw, dtype=jnp.bool_), valid_alive.shape)
+    )
+    movement_fire_blocked = (
+        (agents.motor.sprint_time > jnp.float32(0.0))
+        | (agents.motor.slide_ticks > jnp.int16(0))
+        | agents.on_ladder.astype(jnp.bool_)
+    )
+
+    extra_cancel_reload, reload_blocked_start, is_crawling = _reload_gating_masks(
+        agents, wt, wid, hands_busy=hands_busy
+    )
     clip_after, reserve_after, spare_mags_after, new_reload_timer, new_reload_kind, start_reload = _step_reload_state(
         w,
         wt,
@@ -577,7 +599,7 @@ def _update_weapon_lifecycle(
         valid_alive=valid_alive,
         has_weapon=has_weapon,
         wants_switch=wants_switch,
-        sprint_cancel_reload=sprint_cancel_reload,
+        sprint_cancel_reload=extra_cancel_reload,
         reload_blocked_start=reload_blocked_start,
         draw_timer=draw_timer,
         reload_req=action.reload,
@@ -587,7 +609,12 @@ def _update_weapon_lifecycle(
     if config.enable_sights:
         sights_step = dt / jnp.maximum(wt.sights_time[wid], dt)
         sights_blocked = (
-            (new_reload_timer > jnp.float32(0.0)) | is_crawling | (agents.motor.stance_timer > jnp.float32(0.0))
+            (new_reload_timer > jnp.float32(0.0))
+            | is_crawling
+            | (agents.motor.stance_timer > jnp.float32(0.0))
+            | movement_fire_blocked
+            | (draw_timer > jnp.float32(0.0))
+            | hands_busy
         )
         sights_target = jnp.where(
             action.sights_up & valid_alive & ~wants_switch & ~sights_blocked,
@@ -603,7 +630,6 @@ def _update_weapon_lifecycle(
 
     bipod_active = w.bipod_deployed & ~wants_switch if config.enable_bipod else jnp.zeros_like(w.bipod_deployed)
 
-    hands_busy = agents.throw_busy_timer > jnp.float32(0.0)
     if config.enable_weapon_lowering:
         prone_transition_lowering = (agents.motor.stance_timer > jnp.float32(0.0)) & (
             (agents.stance == STANCE_PRONE) | (agents.motor.stance_from == STANCE_PRONE)
@@ -632,6 +658,7 @@ def _update_weapon_lifecycle(
         & ~start_reload
         & ~hands_busy
         & ~weapon_lowered
+        & ~movement_fire_blocked
         & (w.reload_kind == RELOAD_NONE)
         & (draw_timer <= jnp.float32(0.0))
         & (fire_cd_ticked <= jnp.float32(0.0))
@@ -639,7 +666,11 @@ def _update_weapon_lifecycle(
     )
     fired = can_fire & action.fire
     new_clip = jnp.where(fired, (clip_after.astype(jnp.int32) - 1).astype(jnp.int16), clip_after)
-    new_fire_cd = jnp.where(fired, wt.fire_interval[wid], fire_cd_ticked)
+    new_fire_cd = jnp.where(
+        fired,
+        jnp.maximum(raw_fire_cd + wt.fire_interval[wid], jnp.float32(0.0)),
+        fire_cd_ticked,
+    )
 
     recoil_decay = wt.recoil_recover_rate[wid] * dt
     rec_pitch = jnp.where(
@@ -1023,7 +1054,7 @@ def _resolve_pairwise_hits(
     jax.Array | None,
 ]:
     """Resolve hits, damage, kills, deaths, suppression, shot recoil kicks, and breakable damage."""
-    del action
+    del action, perception
     batch_size, num_agents = agents.alive.shape
     k_yaw, k_shot = jax.random.split(key)
     is_view_kick = agents.team == jnp.int8(attacking_team)
@@ -1063,12 +1094,23 @@ def _resolve_pairwise_hits(
     agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
     not_self = agent_idx[None, :, None] != agent_idx[None, None, :]
     target_alive = (agents.active_mask & agents.alive)[:, None, :]
-    visible = perception.sight_matrix
-    eligible = fired[:, :, None] & not_self & target_alive & visible & body_hit
+    same_team = not_self & (agents.team[:, :, None] == agents.team[:, None, :]) & (agents.team[:, :, None] != TEAM_NONE)
+
+    pre_eligible = fired[:, :, None] & not_self & target_alive & body_hit
+    proj = jnp.clip(jnp.sum(delta * fwd[:, :, None, :], axis=-1), jnp.float32(0.0), jnp.float32(_MAX_BALLISTIC_RANGE))
+    perp_sq = jnp.sum(jnp.square(delta - proj[..., None] * fwd[:, :, None, :]), axis=-1)
+    r_sq = jnp.float32(NEAR_MISS_RADIUS * NEAR_MISS_RADIUS)
+    pre_near_miss = fired[:, :, None] & not_self & ~same_team & target_alive & (perp_sq <= r_sq)
+
+    geom_los = (
+        geometric_los_pairs(agents, tables, cand_mask=pre_eligible | pre_near_miss)
+        if tables is not None
+        else jnp.ones((batch_size, num_agents, num_agents), dtype=jnp.bool_)
+    )
+    eligible = pre_eligible & geom_los
 
     best_target = jnp.argmin(jnp.where(eligible, hit_dist, jnp.float32(jnp.inf)), axis=-1)
     hit_mask = jnp.any(eligible, axis=-1)[:, :, None] & (agent_idx[None, None, :] == best_target[:, :, None])
-    same_team = not_self & (agents.team[:, :, None] == agents.team[:, None, :]) & (agents.team[:, :, None] != TEAM_NONE)
     enemy_pair = (
         not_self
         & (agents.team[:, :, None] != agents.team[:, None, :])
@@ -1128,14 +1170,13 @@ def _resolve_pairwise_hits(
         enemy_pair=enemy_pair,
     )
 
-    proj = jnp.clip(jnp.sum(delta * fwd[:, :, None, :], axis=-1), jnp.float32(0.0), jnp.float32(_MAX_BALLISTIC_RANGE))
-    closest = delta - proj[..., None] * fwd[:, :, None, :]
-    perp_sq = jnp.sum(closest * closest, axis=-1)
-    r_sq = jnp.float32(NEAR_MISS_RADIUS * NEAR_MISS_RADIUS)
-    near_miss = fired[:, :, None] & not_self & ~same_team & target_alive & visible & (perp_sq <= r_sq)
     supp_inc = wt.suppression_increment[wid][:, :, None]
     near_supp = supp_inc * jnp.maximum(jnp.float32(1.0) - perp_sq / r_sq, jnp.float32(0.0))
-    supp_matrix = jnp.where(hit_mask & ~same_team, supp_inc, jnp.where(near_miss, near_supp, jnp.float32(0.0)))
+    supp_matrix = jnp.where(
+        hit_mask & ~same_team,
+        supp_inc,
+        jnp.where(pre_near_miss & geom_los, near_supp, jnp.float32(0.0)),
+    )
     suppression_added = jnp.minimum(jnp.sum(supp_matrix, axis=1), jnp.float32(MAX_LEVEL))
 
     return (
@@ -1166,6 +1207,7 @@ def step_ballistics(  # noqa: PLR0917
     stage_idx: jax.Array | None = None,
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
+    will_start_throw: jax.Array | None = None,
 ) -> CombatStepOut:
     """Advance weapon states and resolve one tick of pairwise ballistics combat.
 
@@ -1184,6 +1226,7 @@ def step_ballistics(  # noqa: PLR0917
         tables=tables,
         origin_xy=origin_xy,
         cell_size=cell_size,
+        will_start_throw=will_start_throw,
     )
     new_health, new_alive, dmg_dealt, dmg_taken, team_dmg, kills, team_kills, deaths, supp_added, kick_pack, brk_dmg = (
         _resolve_pairwise_hits(

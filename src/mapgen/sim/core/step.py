@@ -1324,10 +1324,10 @@ def _mask_fire_on_throw_start(
     agents: AgentState,
     action: SimAction,
     config: SimConfig,
-) -> CombatAction:
-    """Block firing on the tick an agent initiates a valid ordnance throw."""
+) -> tuple[CombatAction, jax.Array]:
+    """Block firing and return ``will_start_throw`` on the tick an agent initiates a valid ordnance throw."""
     if not config.enable_explosives:
-        return action.combat
+        return action.combat, jnp.zeros_like(agents.alive, dtype=jnp.bool_)
     is_frag_req = action.ordnance.throw_kind == jnp.int8(ORD_FRAG)
     has_frag_stock = (~is_frag_req) | (agents.frag_stock > jnp.int16(0))
     will_start_throw = (
@@ -1338,7 +1338,7 @@ def _mask_fire_on_throw_start(
         & (action.ordnance.throw_kind < jnp.int8(NUM_ORD_KINDS))
         & has_frag_stock
     )
-    return action.combat._replace(fire=action.combat.fire & ~will_start_throw)
+    return action.combat._replace(fire=action.combat.fire & ~will_start_throw), will_start_throw
 
 
 def _apply_frag_pickup_stock(
@@ -1429,7 +1429,7 @@ def sim_step(
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
-    combat_action = _mask_fire_on_throw_start(agents_moved, action, config)
+    combat_action, will_start_throw = _mask_fire_on_throw_start(agents_moved, action, config)
     combat_out = step_ballistics(
         k_ball,
         agents_moved,
@@ -1440,6 +1440,7 @@ def sim_step(
         world=state.world,
         attacking_team=active_rules.attacking_team,
         stage_idx=state.objectives.stage,
+        will_start_throw=will_start_throw,
     )
     bullet_suppressed = combat_out.suppression_added > jnp.float32(0.0)
     perc_after_combat = perc_updated._replace(

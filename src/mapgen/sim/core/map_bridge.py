@@ -108,14 +108,14 @@ _DEFAULT_FALLOFF_START: Final = 500.0
 _DEFAULT_FALLOFF_END: Final = 2500.0
 _DEFAULT_SPREAD_HIP: Final = 0.035
 _DEFAULT_SPREAD_ADS: Final = 0.004
-_DEFAULT_SPREAD_PER_SHOT: Final = 0.012
+_DEFAULT_SPREAD_PER_SHOT: Final = 0.0
 _DEFAULT_SPREAD_RECOVER: Final = 0.08
 _DEFAULT_SUPPRESSION: Final = 35.0
 _DEFAULT_RECOIL_PITCH: Final = 1.2
 _DEFAULT_RECOIL_YAW: Final = 0.5
 _DEFAULT_RECOIL_RECOVER: Final = 6.0
 # Multiplier converting base ADS cone spread (tan half-angle) to hip spread when only one cone is given.
-_HIP_SPREAD_SCALE: Final = 4.0
+_HIP_SPREAD_SCALE: Final = 1.0
 # Fallback cocking durations (seconds) when a bolt-action or pump-action firearm lacks
 # both ``rounds_per_minute`` and a ``weapon_timings.json`` cocking entry.
 _DEFAULT_BOLT_COCKING_TIME: Final = 1.55
@@ -1644,19 +1644,27 @@ def extract_weapon_row(
         "single_round": _safe_float(vals.get("ballistics/singlereload"), 0.0) > 0.0,
         "is_shotgun": (w_entry.get("class") == "shotgun") or (_safe_float(ammo.get("bulletcount"), 1.0) > 1.0),
         "can_reload_crawl": _weapon_flag_enabled(vals, w_entry, "can_reload_crawl"),
-        "can_reload_sprint": _weapon_flag_enabled(vals, w_entry, "can_reload_sprint"),
+        "can_reload_sprint": _weapon_flag_enabled(vals, w_entry, "can_reload_sprint", default=True),
         "can_reload_jump": _weapon_flag_enabled(vals, w_entry, "can_reload_jump"),
     }
 
 
-def _weapon_flag_enabled(vals: Mapping[str, Any], entry: Mapping[str, Any], key: str) -> bool:
-    """Read an optional boolean/numeric per-weapon capability flag defaulting to False."""
+def _weapon_flag_enabled(
+    vals: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    key: str,
+    *,
+    default: bool = False,
+) -> bool:
+    """Read an optional boolean/numeric per-weapon capability flag."""
     raw = vals.get(key)
     if raw is None:
         raw = entry.get(key)
+    if raw is None:
+        return default
     if isinstance(raw, bool):
         return raw
-    return _safe_float(raw, 0.0) > 0.0
+    return _safe_float(raw, 1.0 if default else 0.0) > 0.0
 
 
 _extract_weapon_row = extract_weapon_row
