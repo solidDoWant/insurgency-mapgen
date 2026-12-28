@@ -250,6 +250,63 @@ def _gather_multifloor_layers(grid: jax.Array, gx: jax.Array, gy: jax.Array) -> 
     return jnp.moveaxis(grid[:, gx, gy], 0, -1).astype(jnp.float32)
 
 
+def _sample_hullfield_floor(
+    hull_grid: jax.Array,
+    hull_free: jax.Array,
+    xy: jax.Array,
+    cur_z: jax.Array,
+    *,
+    origin_xy: jax.Array,
+    cell_size: float,
+    body_radius: float,
+    max_step_up: float | jax.Array,
+    body_height: jax.Array | None,
+) -> tuple[jax.Array, jax.Array]:
+    """Sample a multi-floor ``HullField`` over every cell whose center lies in ``(xy - r, xy + r]``.
+
+    Avoids both the 0.5-cell wall over-thickening of rounded perimeter probes and thin-wall
+    tunneling across single-cell walls.
+    """
+    grid_w, grid_h = hull_grid.shape[-2], hull_grid.shape[-1]
+    inv_cell = jnp.float32(1.0 / cell_size)
+    r = jnp.float32(body_radius)
+    span = max(1, round(2.0 * float(body_radius) / float(cell_size)) + 1)
+
+    ox, oy = origin_xy[:, None, 0], origin_xy[:, None, 1]
+    base_x = jnp.floor((xy[..., 0] - r - ox) * inv_cell - jnp.float32(0.5)).astype(jnp.int32) + 1
+    base_y = jnp.floor((xy[..., 1] - r - oy) * inv_cell - jnp.float32(0.5)).astype(jnp.int32) + 1
+    offs = jnp.arange(span, dtype=jnp.int32)
+    gx_1d, gy_1d = base_x[..., None] + offs, base_y[..., None] + offs
+
+    cx = ox[..., None] + (gx_1d.astype(jnp.float32) + jnp.float32(0.5)) * jnp.float32(cell_size)
+    cy = oy[..., None] + (gy_1d.astype(jnp.float32) + jnp.float32(0.5)) * jnp.float32(cell_size)
+    near = ((cx <= (xy[..., 0:1] + r))[..., :, None] & (cy <= (xy[..., 1:2] + r))[..., None, :]).reshape(
+        xy.shape[0], xy.shape[1], span * span
+    )
+
+    gx_f = jnp.broadcast_to(gx_1d[..., :, None], (xy.shape[0], xy.shape[1], span, span)).reshape(
+        xy.shape[0], xy.shape[1], span * span
+    )
+    gy_f = jnp.broadcast_to(gy_1d[..., None, :], (xy.shape[0], xy.shape[1], span, span)).reshape(
+        xy.shape[0], xy.shape[1], span * span
+    )
+    inside = (gx_f >= 0) & (gx_f < grid_w) & (gy_f >= 0) & (gy_f < grid_h)
+    gx, gy = jnp.clip(gx_f, 0, grid_w - 1), jnp.clip(gy_f, 0, grid_h - 1)
+
+    layers_f = _gather_multifloor_layers(hull_grid, gx, gy)
+    layers_free = _gather_multifloor_layers(hull_free, gx, gy)
+    cur_z_exp = cur_z.astype(jnp.float32)[..., None, None]
+    limit_z = (cur_z.astype(jnp.float32) + jnp.asarray(max_step_up, dtype=jnp.float32))[..., None, None]
+    body_h = jnp.float32(STANCE_HEIGHTS[0]) if body_height is None else body_height.astype(jnp.float32)[..., None, None]
+    reachable = inside[..., None] & jnp.isfinite(layers_f) & (layers_f <= limit_z)
+    clears_body = jnp.isfinite(layers_free) & ((layers_f + layers_free) >= (jnp.maximum(cur_z_exp, layers_f) + body_h))
+    point_floor = jnp.max(jnp.where(reachable & clears_body, layers_f, jnp.float32(-jnp.inf)), axis=-1)
+    cell_ok = jnp.isfinite(point_floor)
+    support = jnp.max(jnp.where(near & cell_ok, point_floor, jnp.float32(-jnp.inf)), axis=-1)
+    all_ok = jnp.all((~near) | cell_ok, axis=-1) & jnp.isfinite(support)
+    return all_ok, jnp.where(jnp.isfinite(support), support, cur_z).astype(jnp.float32)
+
+
 def _sample_grid_floor(
     hull_grid: jax.Array,
     xy: jax.Array,
@@ -283,6 +340,20 @@ def _sample_grid_floor(
 
     inv_cell = jnp.float32(1.0 / cell_size)
     r = jnp.float32(body_radius)
+
+    if is_height_grid and ndim >= 3 and hull_free is not None:
+        return _sample_hullfield_floor(
+            hull_grid,
+            hull_free,
+            xy,
+            cur_z,
+            origin_xy=origin_xy,
+            cell_size=cell_size,
+            body_radius=body_radius,
+            max_step_up=max_step_up,
+            body_height=body_height,
+        )
+
     offsets = jnp.asarray(
         [
             [0.0, 0.0],
@@ -307,20 +378,8 @@ def _sample_grid_floor(
     if is_height_grid and ndim >= 3:
         layers_f = _gather_multifloor_layers(hull_grid, gx, gy)
         step_tol = jnp.asarray(max_step_up, dtype=jnp.float32)
-        cur_z_exp = cur_z.astype(jnp.float32)[..., None, None]
         limit_z = (cur_z.astype(jnp.float32) + step_tol)[..., None, None]
         reachable = inside[..., None] & jnp.isfinite(layers_f) & (layers_f <= limit_z)
-        if hull_free is not None:
-            layers_free = _gather_multifloor_layers(hull_free, gx, gy)
-            body_h = (
-                jnp.float32(STANCE_HEIGHTS[0])
-                if body_height is None
-                else body_height.astype(jnp.float32)[..., None, None]
-            )
-            clears_body = jnp.isfinite(layers_free) & (
-                (layers_f + layers_free) >= (jnp.maximum(cur_z_exp, layers_f) + body_h)
-            )
-            reachable = reachable & clears_body
         point_floor = jnp.max(jnp.where(reachable, layers_f, jnp.float32(-jnp.inf)), axis=-1)
         cell_ok = jnp.isfinite(point_floor)
         floor_vals = jnp.where(cell_ok, point_floor, jnp.float32(-jnp.inf))

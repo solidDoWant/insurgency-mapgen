@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 from pathlib import Path
 
 import jax
@@ -26,7 +27,7 @@ from mapgen.sim.core.map_bridge import (
     _extract_hull_grids,
     _extract_hull_grids_with_free,
     _rasterize_areas_grid,
-    _stamp_nav_areas_and_links_onto_hull,
+    _resolve_hull_field,
     map_spec_from_simmap,
 )
 from mapgen.sim.core.movement import (
@@ -55,6 +56,7 @@ from mapgen.sim.hullfield import (
     mesh_triangles,
 )
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.regions import write_mesh
 
 _CORE_DIR = Path(__file__).resolve().parents[2] / "src" / "mapgen" / "sim" / "core"
 
@@ -579,9 +581,10 @@ def test_upper_floor_wall_over_doorway_blocks_upper_bot_allows_lower_bot_and_ope
             )
         return float(pos[0, 0, 1]), float(pos[0, 0, 2])
 
-    # 1. Upper-floor bot at (x=48, y=160, z=144) walking south toward wall over doorway (y=128) stops at >= 140.
+    # 1. Upper-floor bot at (x=48, y=160, z=144) walking south toward wall over doorway (y_idx=7, center=120)
+    #    stops before its footprint reaches cell 7's center (y >= 120 + 17 = 137).
     y_upper, z_upper = _walk_south((48.0, 160.0, 144.0))
-    assert y_upper >= 140.0, f"Upper-floor bot clipped through wall over doorway to y={y_upper:.1f}"
+    assert y_upper >= 137.0, f"Upper-floor bot clipped through wall over doorway to y={y_upper:.1f}"
     assert abs(z_upper - 144.0) < 1.0
 
     # 2. Lower-floor bot at (x=48, y=160, z=0) walking south through doorway passes y < 100.
@@ -656,63 +659,125 @@ def test_tiled_hull_field_matches_untiled_field() -> None:
     assert tiled.sight is None
 
 
-def test_stamp_nav_areas_onto_hull_opens_narrow_passages_and_preserves_ceilings() -> None:
-    """Stamping nav areas onto a HullField opens narrow obstacles while preserving real ceilings."""
+def test_simmesh_thin_wall_stops_bot_and_preserves_open_sky_clearance(tmp_path: Path) -> None:
+    """A thin 12-unit wall between adjacent nav areas stops movement and open sky keeps real free height."""
+    # Floor at z=0 from x=-200..200, y=-100..100, split by a 12-unit-thick wall at x=[-12, 0], z=[0, 128].
+    # Nav areas sit right up against both sides of the wall (modeled on a spawn-yard perimeter wall).
+    mesh = _box_collision_mesh(
+        [
+            (-200.0, -100.0, -16.0, 200.0, 100.0, 0.0),
+            (-12.0, -100.0, 0.0, 0.0, 100.0, 128.0),
+        ]
+    )
+    map_name = "thin_wall_yard"
+    write_mesh(tmp_path / f"{map_name}.simmesh.npz", mesh)
+
+    east_area = _rect_area(1, (8.0, -64.0, 128.0, 64.0), 0.0, "yard_east")
+    west_area = _rect_area(2, (-128.0, -64.0, -20.0, 64.0), 0.0, "yard_west")
+    stage = SimStage(
+        index=0,
+        objective=SimObjective(kind="capture_zone", position=(64.0, 0.0, 0.0), nav_areas=(1,)),
+        attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((64.0, 0.0, 0.0),), nav_areas=(1,)),
+        defender_spawn=SimZone(name="def", team=TEAM_INSURGENT, spawn_points=((-64.0, 0.0, 0.0),), nav_areas=(2,)),
+    )
+    sim_map = SimMap(
+        map_name=map_name,
+        attacking_team=TEAM_SECURITY,
+        areas=(east_area, west_area),
+        edges=(SimEdge(source=1, target=2, distance=128.0, seconds=1.0, kind="walk"),),
+        visibility=visibility_matrix([1, 2], {1: [1], 2: [2]}),
+        stages=(stage,),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, sim_cache=tmp_path)
+    assert spec.tables.hull_free is not None
+
+    # Open-sky cells inside both nav areas keep large real clearance (never a low placeholder like 103.0).
+    origin = np.asarray(spec.origin_xy, dtype=np.float32)
+    ix_east = int(np.floor((64.0 - float(origin[0])) / CELL))
+    iy_mid = int(np.floor((0.0 - float(origin[1])) / CELL))
+    free_east = np.asarray(spec.tables.hull_free[:, ix_east, iy_mid], dtype=np.float32)
+    finite_free = free_east[np.isfinite(free_east)]
+    assert finite_free.size >= 1
+    assert float(np.max(finite_free)) >= 1000.0
+
+    # A bot walking straight west from x=48 toward x=-64 must stop east of the wall (x > 0).
+    state, _ = sim_reset(jax.random.PRNGKey(0), spec.tables, spec.config, batch_size=1)
+    start_local = jnp.asarray([48.0 - float(origin[0]), 0.0 - float(origin[1]), 0.0], dtype=jnp.float32)
+    agents = state.agents._replace(
+        pos=state.agents.pos.at[0, 0].set(start_local),
+        vel=jnp.zeros_like(state.agents.vel),
+        alive=state.agents.alive.at[0, 0].set(True),
+        on_ground=state.agents.on_ground.at[0, 0].set(True),
+        stance=state.agents.stance.at[0, 0].set(0),
+        yaw=state.agents.yaw.at[0, 0].set(jnp.float32(180.0)),
+    )
+    act = idle_move_action(1, spec.config.caps.agents)
+    act = act._replace(move_xy=act.move_xy.at[0, 0].set(jnp.asarray([-1.0, 0.0], dtype=jnp.float32)))
+    for _ in range(40):
+        agents = step_movement(agents, act, spec.tables, spec.config, world=state.world)
+    end_x = float(agents.pos[0, 0, 0]) + float(origin[0])
+    assert end_x > 0.0, f"Bot walked through 12-unit wall: end_x={end_x:.2f}"
+
+    # _resolve_hull_field remains compatible with pre-resolved HullField callers and matches direct build.
+    resolved = _resolve_hull_field(sim_map, None, tmp_path)
+    assert isinstance(resolved, HullField)
+    spec_pre = map_spec_from_simmap(replace(sim_map, hull_field=resolved), num_agents=2, num_rays=0, sim_cache=tmp_path)
+    np.testing.assert_array_equal(np.asarray(spec_pre.origin_xy), origin)
+    np.testing.assert_array_equal(np.asarray(spec_pre.tables.hull_grid), np.asarray(spec.tables.hull_grid))
+    assert spec_pre.tables.hull_free is not None
+    np.testing.assert_array_equal(np.asarray(spec_pre.tables.hull_free), np.asarray(spec.tables.hull_free))
+
+
+def test_exact_hull_footprint_passes_narrow_corridor_without_wall_stamping() -> None:
+    """Exact HullField footprint fits a 34-unit hull in a 4-cell open corridor while blocking walls."""
     cell = CELL
-    nx, ny = 32, 32
+    nx, ny = 24, 24
     floor_grid = np.full((MAX_FLOOR_LAYERS, nx, ny), np.float32(np.nan), dtype=np.float32)
     free_grid = np.full((MAX_FLOOR_LAYERS, nx, ny), np.float32(np.nan), dtype=np.float32)
 
-    # Lower storey at z=0 with real ceiling height 110 (upper wall above z=110).
-    floor_grid[0, :, :] = 0.0
-    free_grid[0, :, :] = 110.0
-    # Upper storey floor at z=144 only for y_idx >= 16 (y >= 128).
-    floor_grid[1, :, 16:] = 144.0
-    free_grid[1, :, 16:] = 200.0
-    # Punch a single-cell obstacle hole at (10, 8) (world ~80, 64) on the lower storey.
-    floor_grid[0, 10, 8] = np.float32(np.nan)
-    free_grid[0, 10, 8] = np.float32(np.nan)
+    # Open corridor on y cells 8..11 (centers 68, 76, 84, 92 -> 32u span inside 40u clearance).
+    # Solid wall at y <= 7 (center <= 60) and low overhang at y >= 12 (free=55 < 75 standing height).
+    floor_grid[0, :, 8:12] = 0.0
+    free_grid[0, :, 8:12] = 10000.0
+    floor_grid[0, :, 12:] = 0.0
+    free_grid[0, :, 12:] = 55.0
 
-    lower_a = _rect_area(1, (48.0, 48.0, 112.0, 112.0), 0.0, "lower_a")
-    lower_b = _rect_area(2, (128.0, 48.0, 192.0, 112.0), 0.0, "lower_b")
-    upper_a = _rect_area(3, (48.0, 144.0, 192.0, 224.0), 144.0, "upper_a")
-    edges = (SimEdge(source=1, target=2, distance=80.0, seconds=0.5, kind="walk"),)
-
-    _stamp_nav_areas_and_links_onto_hull(
-        floor_grid,
-        free_grid,
-        (lower_a, lower_b, upper_a),
-        edges,
-        frozenset(),
-        min_x=0.0,
-        min_y=0.0,
-        cell_size=cell,
-    )
-
-    # 1. Lower nav area center (80, 64, 0) is now walkable despite the single-cell mesh hole.
-    ok_low, _ = _sample_grid_floor(
+    # Center y=80: (80 - 17, 80 + 17] = (63, 97] contains only centers {68, 76, 84, 92} -> all open.
+    ok_corridor, _ = _sample_grid_floor(
         jnp.asarray(floor_grid),
-        jnp.asarray([[[80.0, 64.0]]], dtype=jnp.float32),
+        jnp.asarray([[[96.0, 80.0]]], dtype=jnp.float32),
         jnp.asarray([[0.0]], dtype=jnp.float32),
         origin_xy=jnp.zeros((1, 2), dtype=jnp.float32),
         cell_size=cell,
         body_radius=HULL_HALF_WIDTH,
         hull_free=jnp.asarray(free_grid),
     )
-    assert bool(ok_low[0, 0])
+    assert bool(ok_corridor[0, 0])
 
-    # 2. Lower storey ceiling under the upper-floor wall (y=112, z=0) stays capped at <= 110,
-    #    so an upper-floor standing bot at (80, 112, 144) is still blocked by the wall.
-    ok_upper_over_wall, _ = _sample_grid_floor(
+    # Shifting south to y=76 reaches center 60 (wall) -> blocked.
+    ok_wall, _ = _sample_grid_floor(
         jnp.asarray(floor_grid),
-        jnp.asarray([[[80.0, 112.0]]], dtype=jnp.float32),
-        jnp.asarray([[144.0]], dtype=jnp.float32),
+        jnp.asarray([[[96.0, 76.0]]], dtype=jnp.float32),
+        jnp.asarray([[0.0]], dtype=jnp.float32),
         origin_xy=jnp.zeros((1, 2), dtype=jnp.float32),
         cell_size=cell,
         body_radius=HULL_HALF_WIDTH,
         hull_free=jnp.asarray(free_grid),
     )
-    assert not bool(ok_upper_over_wall[0, 0])
+    assert not bool(ok_wall[0, 0])
+
+    # Shifting north to y=84 reaches center 100 (low overhang free=55 < 75) -> blocked.
+    ok_overhang, _ = _sample_grid_floor(
+        jnp.asarray(floor_grid),
+        jnp.asarray([[[96.0, 84.0]]], dtype=jnp.float32),
+        jnp.asarray([[0.0]], dtype=jnp.float32),
+        origin_xy=jnp.zeros((1, 2), dtype=jnp.float32),
+        cell_size=cell,
+        body_radius=HULL_HALF_WIDTH,
+        hull_free=jnp.asarray(free_grid),
+    )
+    assert not bool(ok_overhang[0, 0])
 
 
 def test_compute_walk_matrices_jax_matches_dense_numpy() -> None:
