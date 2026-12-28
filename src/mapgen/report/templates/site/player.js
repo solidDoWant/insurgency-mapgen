@@ -48,11 +48,14 @@
       var all = pl.list.filter(function (p) { return sideOf(pl, p) === side; });
       return all.filter(function (p) { return p.alive[i]; }).length + " of " + all.length;
     };
-    var model = pl.list.filter(function (p) { return p.model; })[0];
+    var model = pl.list.filter(function (p) { return p.model; });
+    var modelText = model.length > 1 ?
+      model.filter(function (p) { return p.alive[i]; }).length + " of " + model.length + " alive" :
+      model.length ? (model[0].alive[i] ? STANCE_NAMES[model[0].stance[i]] || "alive" : "dead") : "";
     return "Outcome: " + pl.outcome + " · " + (stage < n ? "objective " + String.fromCharCode(65 + stage) + " of " + n +
       ", " + Math.round(pl.progress[i] * 100) + "% taken" : "all objectives taken") +
       " · alive: attackers " + count("attacker") + ", defenders " + count("defender") +
-      (model ? " · model: " + (model.alive[i] ? STANCE_NAMES[model.stance[i]] || "alive" : "dead") : "");
+      (modelText ? " · model: " + modelText : "");
   }
   function drawObjectives(g, pl, i, to, scale) {
     pl.objectives.forEach(function (z, k) {

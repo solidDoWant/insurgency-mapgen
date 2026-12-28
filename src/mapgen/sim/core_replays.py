@@ -3,13 +3,15 @@
     python -m mapgen.sim.core_replays RUN_DIR MAPS_DIR
 
 RUN_DIR is a level folder (with `run.json`) or the folder that holds `l0/` and `l1/`. MAPS_DIR holds the
-`*.simmap.json` files. Each held-out map is played as `mapgen.sim.core.exams` plays it: the model plays agent 0,
-the scripted policy all others. The whole exam batch is played and the first `--keep` lanes are recorded, so a
-replay is one of the episodes the exam scored (on the same device; another device may round differently).
+`*.simmap.json` files. Each held-out map is played as `mapgen.sim.core.exams` plays it: the model plays every
+agent of agent 0's team, the scripted policy all others. The whole exam batch is played and the first `--keep`
+lanes are recorded, so a replay is one of the episodes the exam scored (on the same device; another device may
+round differently).
 
 Each level folder gets, in `replays/`: `step-N.json` (the trajectory file of the player, plus `players` with
-every agent), and for each episode a light record (`episode-light/1`) and a full one (`episode-full/1`), so
-no re-run is needed. Positions are in world coordinates. Level 2 is refused: the core exam can't play a commander.
+the events and every agent's pose, health, ammunition, reload and weapon), and for each episode a light record
+(`episode-light/1`) and a full one (`episode-full/1`), so no re-run is needed. Positions are in world
+coordinates. Level 2 is refused: the core exam can't play a commander.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ import numpy as np
 
 from mapgen.report.episode_schema import CORE_FIELDS, FULL_SCHEMA, LIGHT_SCHEMA, validate_full, validate_light
 from mapgen.sim.core import exams, train_runner
+from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_TIMEOUT, SimState
@@ -45,6 +48,11 @@ KEEP: Final = 2
 MAX_FRAMES: Final = 300
 MAP_SUFFIX: Final = ".simmap.json"
 STANCES: Final = ("stand", "crouch", "prone")
+# The per-frame values of each player in the `players` block of `step-N.json`, beside its track.
+PLAYER_SERIES: Final = (
+    "yaw", "pitch", "stance", "alive", "shot", "health", "clip", "reserve", "clip_size", "weapon", "speed",
+    "reload_kind", "reload_timer",
+)  # fmt: skip
 OUTCOMES: Final = {
     OUTCOME_ATTACK_WIN: "attackers won",
     OUTCOME_DEFEND_WIN: "defenders won",
@@ -56,8 +64,13 @@ class CoreReplayError(ValueError):
     """A run, checkpoint or map that no replay can be made of."""
 
 
-def _snapshot(state: SimState, keep: int) -> dict[str, jax.Array]:
+def _snapshot(state: SimState, keep: int, tables: Any) -> dict[str, jax.Array]:
     agents, objectives = state.agents, state.objectives
+    weapons = (
+        tables.weapon_tables if isinstance(tables.weapon_tables, BallisticsTables) else default_ballistics_tables()
+    )
+    weapon = agents.weapon.weapon_id
+    clip_size = jnp.where(weapon >= 0, weapons.clip_size[jnp.clip(weapon, 0, weapons.clip_size.shape[0] - 1)], 0)
     return {
         name: value[:keep]
         for name, value in (
@@ -71,6 +84,9 @@ def _snapshot(state: SimState, keep: int) -> dict[str, jax.Array]:
             ("weapon", agents.weapon.weapon_id),
             ("clip", agents.weapon.ammo_in_clip),
             ("reserve", agents.weapon.ammo_reserve),
+            ("clip_size", clip_size),
+            ("reload_kind", agents.weapon.reload_kind),
+            ("reload_timer", agents.weapon.reload_timer),
             ("stage", objectives.stage),
             ("progress", objectives.capture_progress),
             ("outcome", objectives.outcome),
@@ -143,7 +159,7 @@ def _rollout(
             lower_meta=lower_meta,
         )
         after, out = sim_step(step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks)
-        frame = _snapshot(after, keep) | {
+        frame = _snapshot(after, keep, tables) | {
             "kills": out.info["kills"][:keep],
             "deaths": out.info["deaths"][:keep],
             "damage": out.info["damage_dealt"][:keep],
@@ -154,7 +170,10 @@ def _rollout(
         return nxt, frame
 
     _, frames = jax.lax.scan(body, carry, jax.random.split(k_scan, max_ticks))
-    first = _snapshot(state, keep) | {"team": state.agents.team[:keep], "active": state.agents.active_mask[:keep]}
+    first = _snapshot(state, keep, tables) | {
+        "team": state.agents.team[:keep],
+        "active": state.agents.active_mask[:keep],
+    }
     return first, frames
 
 
@@ -171,18 +190,39 @@ def _layout(meta: dict[str, Any]) -> dict[str, Any]:
     return extra
 
 
-def _events(frames: dict[str, np.ndarray[Any, Any]], shot: np.ndarray[Any, Any], frame_of: Any) -> list[dict[str, Any]]:
-    events = []
+def _events(
+    frames: dict[str, np.ndarray[Any, Any]], shot: np.ndarray[Any, Any], stage: np.ndarray[Any, Any], frame_of: Any
+) -> list[dict[str, Any]]:
+    """The events of a lane, by agent. `stage` holds the objective before each tick. A kill names its victim and a
+    death its killer only where the tick's counts leave one answer; a capture is the team's, not a bot's."""
+    events: list[dict[str, Any]] = []
     for kind, flags in (("shot", shot), ("hit", frames["damage"] > 0), ("kill", frames["kills"] > 0),
                         ("death", frames["deaths"] > 0)):  # fmt: skip
-        events += [{"type": kind, "tick": frame_of(t + 1), "bot": int(b)} for t, b in np.argwhere(flags)]
-    events += [{"type": "capture", "tick": frame_of(int(t) + 1), "bot": 0} for t in np.flatnonzero(frames["captured"])]
+        for t, b in np.argwhere(flags):
+            event = {"type": kind, "tick": frame_of(int(t) + 1), "bot": int(b)}
+            if kind in ("kill", "death"):
+                killers = np.flatnonzero(frames["kills"][t] > 0)
+                dead = np.flatnonzero(frames["deaths"][t] > 0)
+                # One killer with as many kills as there are dead: no death of this tick has another cause.
+                if killers.size == 1 and int(frames["kills"][t].sum()) == int(frames["deaths"][t].sum()):
+                    if kind == "death":
+                        event["killer"] = int(killers[0])
+                    elif dead.size == 1:
+                        event["victim"] = int(dead[0])
+            events.append(event)
+    for t in np.flatnonzero(frames["captured"]):
+        events.append({"type": "capture", "tick": frame_of(int(t) + 1), "bot": -1, "stage": int(stage[t])})
     return events
 
 
 def _of_players(events: list[dict[str, Any]], active: list[int]) -> list[dict[str, Any]]:
-    """The events of the agents that play, numbered as the replay numbers its bots."""
-    return [{**e, "bot": active.index(e["bot"])} for e in events if e["bot"] in active]
+    """The events of the agents that play, numbered as the replay numbers its bots. A team event has bot -1."""
+    number = {agent: k for k, agent in enumerate(active)} | {-1: -1}
+    return [
+        {k: number[v] if k in ("bot", "killer", "victim") else v for k, v in e.items()}
+        for e in events
+        if e["bot"] in number
+    ]
 
 
 def episode(
@@ -223,6 +263,8 @@ def episode(
         "picked": picked,
         "active": active,
         "teams": [int(first["team"][a]) for a in active],
+        # The exam's full-team mode: the model steers every player of agent 0's team.
+        "model": [bool(first["team"][a] == first["team"][0]) for a in active],
         "track": np.round(world[picked][:, active], 1),
         "yaw": np.round(full["yaw"][picked][:, active].astype(np.float64), 1),
         "pitch": np.round(full["pitch"][picked][:, active].astype(np.float64), 1),
@@ -232,13 +274,17 @@ def episode(
         "alive": full["alive"][picked][:, active].astype(int),
         "clip": full["clip"][picked][:, active].astype(int),
         "reserve": full["reserve"][picked][:, active].astype(int),
+        "clip_size": full["clip_size"][picked][:, active].astype(int),
+        "weapon": full["weapon"][picked][:, active].astype(int),
+        "reload_kind": full["reload_kind"][picked][:, active].astype(int),
+        "reload_timer": np.round(full["reload_timer"][picked][:, active].astype(np.float64), 2),
         "shot": shot_frames[:, active].astype(int),
         "hit": hit_frames.astype(int),
         "objective_stage": full["stage"][picked].astype(int),
         "progress": np.round(full["progress"][picked].astype(np.float64), 3),
         "outcome": OUTCOMES.get(last, "still running at the last tick"),
         "reward": float(frames["reward"].sum()),
-        "events": _of_players(_events(frames, shot, frame_of), active),
+        "events": _of_players(_events(frames, shot, full["stage"][:-1], frame_of), active),
     }
 
 
@@ -275,7 +321,7 @@ def write_replays(
     step: int,
     level: str,
     *,
-    played: Sequence[tuple[dict[str, Any], int, int, list[list[float]], int, dict[str, Any]]],
+    played: Sequence[tuple[dict[str, Any], int, int, list[list[float]], int, int]],
     area_maps: list[dict[str, Any]],
     dt: float,
 ) -> Path:
@@ -306,12 +352,13 @@ def write_replays(
                 "objectives": objectives,
                 "stage": e["objective_stage"].tolist(),
                 "progress": e["progress"].tolist(),
+                "events": e["events"],
                 "list": [
                     {
                         "team": e["teams"][p],
-                        "model": p == 0,
+                        "model": e["model"][p],
                         "track": track[:, p].tolist(),
-                        **{n: e[n][:, p].tolist() for n in ("yaw", "pitch", "stance", "alive", "shot")},
+                        **{n: e[n][:, p].tolist() for n in PLAYER_SERIES},
                     }
                     for p in range(players)
                 ],

@@ -561,7 +561,7 @@
     replay.group = g; replay.parts = parts;
   }
   // A replay of a core run holds every player: these are drawn in team colours instead of the two bots above,
-  // with a white ring under the one the model plays, and each objective as a ring on the ground.
+  // with a white ring under those the model plays, and each objective as a ring on the ground.
   function teamColour(p) { return p.team === replay.ep.players.attacking_team ? BOT_COLOURS[0] : BOT_COLOURS[1]; }
   function segment(colour) {
     return new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(1, 0, 0)]),
@@ -601,7 +601,7 @@
       var ry = p.yaw[f] * Math.PI / 180, rp = p.pitch[f] * Math.PI / 180;
       var dir = new T.Vector3(Math.cos(rp) * Math.cos(ry), Math.cos(rp) * Math.sin(ry), Math.sin(rp));
       var eye = new T.Vector3(at[0], at[1], eyeZ);
-      var eyeHidden = p.model && replay.mode === "eye";
+      var eyeHidden = k === 0 && replay.mode === "eye";  // the eye view is player 0's
       item.holder.position.set(at[0], at[1], at[2] + height / 2);
       item.body.scale.set(1, height, 1);
       item.body.material.color.setHex(teamColour(p));
@@ -682,7 +682,7 @@
     }
     parts.bodies[0].holder.visible = replay.mode !== "eye";
     if (ep.players) {
-      // The camera and the eye view stay with the model's player, which is `bots[0]`.
+      // The camera and the eye view stay with player 0, which is `bots[0]`.
       parts.bodies[0].holder.visible = false; parts.eyes[0].visible = false; parts.views[0].visible = false;
       parts.halos[0].visible = false; parts.shot.visible = false; parts.hit.visible = false;
       showPlayers(f);
@@ -704,8 +704,9 @@
       eyes: eyes.map(function (e) { return [e.x, e.y, e.z].map(function (v) { return Math.round(v * 100) / 100; }); }) };
     if (window.parent !== window) { window.parent.postMessage(replay.last, "*"); }
     say("Frame " + f + ": " + (ep.players ? ep.players.list.filter(function (p) { return p.alive[f]; }).length + " of " +
-      ep.players.list.length + " players alive, the model " +
-      (ep.players.list.some(function (p) { return p.model && !p.alive[f]; }) ? "dead" : stances[0]) :
+      ep.players.list.length + " players alive, the model's " +
+      ep.players.list.filter(function (p) { return p.model && p.alive[f]; }).length + " of " +
+      ep.players.list.filter(function (p) { return p.model; }).length :
       "sight " + sight + ", " + stances[0]) + ", view " + Math.round(yaws[0]) + " degrees" +
       (turn ? ", turned " + Math.round(turn) + " degrees" : "") + (fired ? ", shot" : "") + (hit ? ", hit" : "") + ".");
   }

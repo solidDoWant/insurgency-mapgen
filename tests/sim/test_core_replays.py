@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,9 @@ def _lane(ticks: int, end: int) -> tuple[dict[str, Any], dict[str, Any]]:
         "weapon": np.zeros(agents, np.int32),
         "clip": np.full(agents, 30, np.int16),
         "reserve": np.full(agents, 90, np.int16),
+        "clip_size": np.full(agents, 30, np.int16),
+        "reload_kind": np.zeros(agents, np.int8),
+        "reload_timer": np.zeros(agents, np.float32),
         "stage": np.int16(0),
         "progress": np.float32(0.0),
         "outcome": np.int8(0),
@@ -54,6 +58,8 @@ def test_the_player_data_takes_every_player_and_leaves_old_replays_alone() -> No
 
     assert found is not None
     assert found["list"][0]["track"] == [[0.0, 0.0, 5.0], [1.0, 0.0, 5.0]]
+    assert "health" not in found["list"][0]  # a replay from before these fields
+    assert found["events"] == []
     assert player._players(None, 0, 2) is None
     assert player._players([block], 0, 3) is None  # not as long as the episode
     assert player._players([block | {"list": [one | {"alive": [1]}]}], 0, 2) is None
@@ -73,6 +79,51 @@ def test_an_episode_ends_with_the_round_is_thinned_and_lies_in_world_coordinates
     assert one["alive"][:, 0].tolist() == [1, 1, 0, 0, 0]
     assert one["outcome"] == "defenders won"
     assert {"type": "death", "tick": 2, "bot": 0} in one["events"]
+
+
+def test_a_kill_names_its_victim_only_when_the_tick_leaves_one_answer_and_a_capture_is_the_teams() -> None:
+    first, frames = _lane(ticks=4, end=4)
+    frames["kills"][0, 1] = frames["deaths"][0, 0] = 1
+    frames["deaths"][1, 0] = 1  # a death without a kill, such as by a grenade
+    frames["kills"][2, 1] = 1
+    frames["deaths"][2] = 1  # one kill, two dead: which one was shot is unknown
+    frames["captured"][3] = True
+    frames["stage"][3:] = 1
+
+    events = core_replays.episode(first, frames, (0.0, 0.0))["events"]
+
+    assert [e for e in events if e["type"] != "shot"] == [
+        {"type": "kill", "tick": 1, "bot": 1, "victim": 0},
+        {"type": "kill", "tick": 3, "bot": 1},
+        {"type": "death", "tick": 1, "bot": 0, "killer": 1},
+        {"type": "death", "tick": 2, "bot": 0},
+        {"type": "death", "tick": 3, "bot": 0},
+        {"type": "death", "tick": 3, "bot": 1},
+        {"type": "capture", "tick": 4, "bot": -1, "stage": 0},
+    ]
+    marks = player.timeline_marks({"events": events}, 0)
+    assert {"type": "capture", "frame": 4} in marks
+    assert {"type": "kill", "frame": 1} not in marks
+
+
+def test_every_player_of_the_models_team_is_marked_and_carries_its_state(tmp_path: Path) -> None:
+    first, frames = _lane(ticks=3, end=3)
+    first = {k: v if np.ndim(v) == 0 else np.concatenate([v, v]) for k, v in first.items()}
+    first["team"] = np.array([2, 3, 2, 3], np.int8)
+    frames = {k: v if v.ndim == 1 else np.concatenate([v, v], axis=1) for k, v in frames.items()}
+    frames["reload_kind"][1, 2], frames["reload_timer"][1, 2] = 2, 1.25
+    one = core_replays.episode(first, frames, (0.0, 0.0))
+
+    path = core_replays.write_replays(tmp_path, 1, "level0", played=[(one, 0, 1, [], 2, 0)], area_maps=[], dt=0.1)
+    block = json.loads(path.read_text(encoding="utf-8"))["players"]
+    found = player._players(block, 0, 4)
+
+    assert found is not None
+    assert [p["model"] for p in found["list"]] == [True, False, True, False]
+    third = found["list"][2]
+    assert (third["health"][2], third["clip"][2], third["reserve"][2], third["clip_size"][2]) == (100, 30, 90, 30)
+    assert (third["reload_kind"][2], third["reload_timer"][2], third["speed"][2], third["weapon"][2]) == (2, 1.25, 0, 0)
+    assert found["events"] == one["events"]
 
 
 def test_a_replay_is_the_episode_the_exam_counts(tmp_path: Path) -> None:
