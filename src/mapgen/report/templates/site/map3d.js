@@ -42,10 +42,17 @@
   renderer.localClippingEnabled = true;
   function cutOn() { return document.getElementById("cut-on").checked; }
   function onTop() { return document.getElementById("areas-on-top").checked; }
+  // With every player in the replay the automatic cut, to the floor of the followed one, is kept apart from the
+  // slider: it applies while the camera follows or looks through a player, and the slider keeps its value.
+  function autoCut() {
+    return coreMode && document.getElementById("cut-auto").checked && replay.autoZ !== null && !replay.focus &&
+      (replay.mode === "follow" || replay.mode === "eye");
+  }
   function applyCut() {
     var slider = document.getElementById("cut-height");
-    cutPlane.constant = cutOn() ? parseFloat(slider.value) : 1e9;
-    document.getElementById("cut-value").textContent = Math.round(parseFloat(slider.value));
+    var height = autoCut() ? replay.autoZ : parseFloat(slider.value);
+    cutPlane.constant = cutOn() ? height : 1e9;
+    document.getElementById("cut-value").textContent = Math.round(height);
   }
   function setCut(z) {
     var slider = document.getElementById("cut-height");
@@ -730,7 +737,7 @@
     return pl.list.map(function (p, k) {
       var item = parts.players[k], at = p.track[f], alive = !!p.alive[f], stance = stanceName(p, f);
       var eye = eyeOf(p, f), dir = lookOf(p, f), height = eye.z - at[2];
-      var mine = !(k === 0 && replay.mode === "eye");  // the eye view is player 0's
+      var mine = !(k === followed() && replay.mode === "eye");  // the eye view hides whoever it looks through
       var shown = mine && (alive || !hideDead);
       item.body.position.set(at[0], at[1], at[2]);
       item.body.rotation.z = p.yaw[f] * Math.PI / 180;
@@ -766,11 +773,13 @@
       return alive ? stance : "dead";
     });
   }
-  // The frame of a replay that holds every player. The camera and the eye view stay with player 0.
+  // The player the camera follows and looks through: the picked one, else player 0.
+  function followed() { return replay.selected === null ? 0 : replay.selected; }
+  // The frame of a replay that holds every player.
   function showCore(f) {
-    var ep = replay.ep, pl = ep.players, parts = replay.parts, me = pl.list[0];
+    var ep = replay.ep, pl = ep.players, parts = replay.parts, me = pl.list[followed()];
     var shapes = showPlayers(f);
-    parts.ring.visible = replay.selected !== null;
+    parts.ring.visible = replay.selected !== null && replay.mode !== "eye";
     if (replay.selected !== null) {
       var q = pl.list[replay.selected].track[f];
       parts.ring.position.set(q[0], q[1], q[2] + 2);
@@ -778,7 +787,8 @@
     var eye = eyeOf(me, f), pb = me.track[f];
     if (replay.mode === "eye") { replay.eyeCam = { pos: eye.clone(), dir: lookOf(me, f) }; }
     else if (replay.mode === "follow" && !replay.focus) { view.target.set(pb[0], pb[1], pb[2] + 40); }
-    if (replay.mode !== "free" && !replay.focus && cutOn()) { setCut(pb[2] + CUT_ABOVE_FLOOR); }
+    replay.autoZ = pb[2] + CUT_ABOVE_FLOOR;
+    applyCut();
     placeCamera();
     camera.updateMatrixWorld();
     sizeTags();
@@ -788,7 +798,8 @@
       look: [view.target.x, view.target.y, view.target.z].map(function (v) { return Math.round(v * 100) / 100; }),
       botOnScreen: shown.z < 1 && Math.abs(shown.x) <= 1 && Math.abs(shown.y) <= 1,
       cut: cutOn() ? cutPlane.constant : null, map: state.map, focus: !!replay.focus, regionOnScreen: regionOnScreen(),
-      halos: parts.players.length, sight: null, selected: replay.selected, stances: [stanceName(me, f)], fired: !!me.shot[f],
+      halos: parts.players.length, sight: null, selected: replay.selected, followed: followed(),
+      hidden: parts.players.map(function (item) { return !item.body.visible; }), stances: [stanceName(me, f)], fired: !!me.shot[f],
       players: pl.list.map(function (p) { return p.track[f].concat(p.alive[f]); }), ids: parts.ids, shapes: shapes,
       badges: pl.list.map(function (p) { return badgeOf(p, f); }), hit: !!ep.hits[f], yaw: [me.yaw[f]],
       turn: Math.round(turn * 100) / 100,
@@ -815,6 +826,7 @@
       var node = document.getElementById(id);
       (id === "focus-region" ? node : node.parentNode).hidden = id === "hide-dead" ? !on : on;
     });
+    ["cut-auto", "sight-debug"].forEach(function (id) { document.getElementById(id).parentNode.hidden = !on; });
     if (on === coreMode) { return; }
     coreMode = on;
     var boxes = [document.getElementById("show-areas")].concat(
@@ -842,6 +854,73 @@
     setCut(Math.max.apply(null, at.map(function (p) { return p[2]; })) + CUT_ABOVE_FLOOR);
     replay.focus = true;
     placeCamera();
+  }
+  // The camera modes of a replay with every player. A change keeps the picture where it can: leaving the automatic
+  // cut leaves its height on the slider, and leaving the eye leaves the camera at the eye.
+  var FOLLOW_DIST = 450;
+  function setCamera(mode, snap) {
+    var wasEye = replay.mode === "eye" && replay.eyeCam;
+    if ((mode === "free" || mode === "top") && autoCut()) { setCut(replay.autoZ); }
+    if (mode === "free" && wasEye) {
+      var dir = replay.eyeCam.dir;
+      view.target.copy(replay.eyeCam.pos).addScaledVector(dir, 200);
+      view.dist = 200; view.pitch = Math.asin(-dir.z); view.yaw = Math.atan2(-dir.y, -dir.x);
+    }
+    replay.mode = mode;
+    if (!snap) { return; }
+    replay.focus = false;
+    var pl = replay.ep.players, f = Math.min(replay.frame, pl.stage.length - 1), me = pl.list[followed()];
+    if (mode === "follow") {
+      view.target.set(me.track[f][0], me.track[f][1], me.track[f][2] + 40);
+      view.dist = FOLLOW_DIST; view.pitch = 0.55; view.yaw = (me.yaw[f] + 180) * Math.PI / 180;
+    } else if (mode === "top") {
+      var box = new T.Box3();
+      pl.list.forEach(function (p) { box.expandByPoint(new T.Vector3(p.track[f][0], p.track[f][1], p.track[f][2])); });
+      pl.objectives.slice(pl.stage[f], pl.stage[f] + 1).forEach(function (z) { box.expandByPoint(new T.Vector3(z[0], z[1], z[2])); });
+      var size = box.getSize(new T.Vector3());
+      box.getCenter(view.target);
+      view.dist = Math.max(600, Math.min(20000, Math.max(size.x, size.y) * 1.25));
+      view.yaw = -Math.PI / 2; view.pitch = 1.5; // north up, as in the top-down 2D view
+      setCut(box.max.z + CUT_ABOVE_FLOOR);
+    }
+  }
+  // A move of the camera by hand wins: it ends whatever would move the camera back.
+  function userMoved(kind) {
+    if (!coreMode || !replay.ep || replay.mode === "free") { return; }
+    var mode = replay.mode;
+    if (kind === "pan" || (kind === "orbit" && mode !== "follow") || (kind === "wheel" && mode === "eye")) {
+      setCamera("free");
+      if (window.parent !== window) { window.parent.postMessage({ kind: "mode", mode: "free" }, "*"); }
+      showFrame();
+    }
+  }
+  function onScreen(position) {
+    var v = position.clone().project(camera), rect = canvas.getBoundingClientRect();
+    return v.z < 1 ? { x: rect.left + (v.x + 1) / 2 * rect.width, y: rect.top + (1 - v.y) / 2 * rect.height } : null;
+  }
+  function bodyOnScreen(k) {
+    var item = replay.parts.players[k], at = item.body.position;
+    return onScreen(new T.Vector3(at.x, at.y, at.z + item.head.position.z / 2));
+  }
+  // The player under the mouse, by its body or its name tag, or null.
+  function botAt(event) {
+    if (!coreMode || !replay.parts || !replay.parts.players) { return null; }
+    var best = null;
+    replay.parts.players.forEach(function (item, k) {
+      var body = item.body.visible ? bodyOnScreen(k) : null, label = item.tag.visible ? onScreen(item.tag.position) : null;
+      var d = body ? Math.hypot(body.x - event.clientX, body.y - event.clientY) : 1e9;
+      if (d > 18) {
+        d = label && Math.abs(label.x - event.clientX) <= 36 && label.y >= event.clientY && label.y - event.clientY <= 28 ? 18 : 1e9;
+      }
+      if (d <= 18 && (best === null || d < best.d)) { best = { d: d, bot: k }; }
+    });
+    return best ? best.bot : null;
+  }
+  function pickBot(k, follow) {
+    if (window.parent !== window) { window.parent.postMessage({ kind: "pick", bot: k, follow: follow }, "*"); return; }
+    replay.selected = k;
+    if (follow) { setCamera("follow", true); }
+    showFrame();
   }
   function setLine(line, a, b) {
     line.geometry.setFromPoints([a, b]);
@@ -933,7 +1012,7 @@
     if (!m || typeof m !== "object" || e.source !== window.parent) { return; }
     if (m.kind === "episode" && Array.isArray(m.bots) && m.bots.length === 2) {
       if (replay.group) { scene.remove(replay.group); replay.group = null; replay.parts = null; }
-      replay.ep = m; replay.frame = 0; replay.mode = "follow"; replay.eyeCam = null;
+      replay.ep = m; replay.frame = 0; replay.mode = "follow"; replay.eyeCam = null; replay.selected = null; replay.autoZ = null;
       document.getElementById("show-path-target").parentNode.hidden = m.hasTarget === false;
       setCoreMode(!!m.players);
       replay.region = m.region && typeof m.region.map_name === "string" && Array.isArray(m.region.area_ids) ? m.region : null;
@@ -943,6 +1022,13 @@
       if (known && state.map !== wanted) { pick.value = wanted; load(wanted); }
       else if (known) { clear("regions"); state.regions = []; buildRegions(state.doc); }
       frameEpisode();
+    } else if (m.kind === "camera" && replay.ep && replay.ep.players) {
+      if (m.focus === "region" || m.focus === "target") { return; }
+      if (["free", "follow", "eye", "top"].indexOf(m.mode) >= 0) { setCamera(m.mode, !!m.snap); }
+      placeCamera(); showFrame();
+    } else if (m.kind === "cut" && replay.ep) {
+      var cutBox = document.getElementById("cut-on");
+      cutBox.checked = !cutBox.checked; applyCut(); showFrame();
     } else if (m.kind === "camera" && replay.ep) {
       if (m.mode === "follow" || m.mode === "eye" || m.mode === "free") { replay.mode = m.mode; }
       if (m.mode !== "follow" || m.focus) { replay.focus = false; }
@@ -963,19 +1049,23 @@
 
   var drag = null;
   canvas.addEventListener("pointerdown", function (e) {
-    drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey, moved: false };
+    drag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, pan: e.button === 2 || e.shiftKey, moved: false };
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", function (e) {
     if (!drag) {
-      var onPath = pathPointAt(e);
-      canvas.title = onPath ? onPath.name + ": frame " + onPath.frame + ", " + (onPath.frame * (replay.ep.dt || 0.1)).toFixed(1) + " s (click to jump here)" : "";
-      canvas.style.cursor = onPath ? "pointer" : "";
+      var bot = botAt(e), onPath = bot === null ? pathPointAt(e) : null;
+      canvas.title = bot !== null ? replay.parts.ids[bot] + ": click to select, double-click to follow" :
+        onPath ? onPath.name + ": frame " + onPath.frame + ", " + (onPath.frame * (replay.ep.dt || 0.1)).toFixed(1) + " s (click to jump here)" : "";
+      canvas.style.cursor = bot !== null || onPath ? "pointer" : "";
       return;
     }
     var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; }
+    if (Math.abs(e.clientX - drag.x0) + Math.abs(e.clientY - drag.y0) > 3) { drag.moved = true; }
+    // A click that trembles a little is not a move of the camera.
+    if (coreMode && !drag.moved) { return; }
     drag.x = e.clientX; drag.y = e.clientY;
+    userMoved(drag.pan ? "pan" : "orbit");
     if (drag.pan) {
       var s = view.dist * 0.0016, right = new T.Vector3().setFromMatrixColumn(camera.matrix, 0);
       var up = new T.Vector3().setFromMatrixColumn(camera.matrix, 1);
@@ -990,27 +1080,37 @@
   canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
   canvas.addEventListener("click", function (e) {
     if (drag && drag.moved) { return; }
+    var bot = botAt(e);
+    if (bot !== null) { pickBot(bot, false); return; }
     var onPath = pathPointAt(e);
     if (onPath && window.parent !== window) { window.parent.postMessage({ kind: "jump", frame: onPath.frame }, "*"); return; }
+    // A click on the ground of a replay would take the camera away from the players: only on request.
+    if (coreMode && !document.getElementById("sight-debug").checked) { return; }
     var i = areaAt(e);
     if (i === null) { return; }
-    if (e.altKey) { pickTarget(i); } else { pickArea(i); }
+    if (e.altKey) { pickTarget(i); } else { userMoved("pan"); pickArea(i); }
+  });
+  canvas.addEventListener("dblclick", function (e) {
+    var bot = botAt(e);
+    if (bot !== null) { pickBot(bot, true); }
   });
   canvas.addEventListener("wheel", function (e) {
     e.preventDefault();
+    userMoved("wheel");
     view.dist = Math.max(20, Math.min(50000, view.dist * Math.exp(e.deltaY * 0.001)));
     placeCamera();
   }, { passive: false });
   var held = {};
   // The player page that holds this viewer in a frame handles the playback keys.
-  var PLAYBACK_KEYS = /^( |,|\.|<|>|\?|[0-9]|k|j|l|Home|End|ArrowLeft|ArrowRight)$/i;
+  var PLAYBACK_KEYS = /^( |,|\.|<|>|\?|[0-9]|k|j|l|\[|\]|v|n|p|c|Home|End|ArrowLeft|ArrowRight)$/i;
   window.addEventListener("keydown", function (e) {
     var tag = e.target && e.target.tagName;
     if (window.parent !== window && !e.ctrlKey && !e.metaKey && !e.altKey && tag !== "INPUT" && tag !== "SELECT" &&
         tag !== "TEXTAREA" && PLAYBACK_KEYS.test(e.key)) {
       e.preventDefault(); window.parent.postMessage({ kind: "key", key: e.key }, "*");
     }
-    held[e.key.toLowerCase()] = true;
+    var typing = tag === "SELECT" || tag === "TEXTAREA" || (tag === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox");
+    if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) { held[e.key.toLowerCase()] = true; }
   });
   window.addEventListener("keyup", function (e) { held[e.key.toLowerCase()] = false; });
   function fly() {
@@ -1020,7 +1120,7 @@
     if (held.w) { move.add(forward); } if (held.s) { move.sub(forward); }
     if (held.d) { move.add(right); } if (held.a) { move.sub(right); }
     if (held.e) { move.z += 1; } if (held.q) { move.z -= 1; }
-    if (move.lengthSq() > 0) { view.target.addScaledVector(move, speed); placeCamera(); }
+    if (move.lengthSq() > 0) { userMoved("pan"); view.target.addScaledVector(move, speed); placeCamera(); }
   }
   function frame() {
     var w = holder.clientWidth, h = holder.clientHeight;
@@ -1052,9 +1152,13 @@
     var c = state.area === null ? null : state.doc.areas[state.area].center;
     if (e.target.checked && c) { setCut(c[2] + CUT_ABOVE_FLOOR); } else { applyCut(); }
   });
-  document.getElementById("cut-height").addEventListener("input", applyCut);
+  // The slider moved by hand wins over the automatic cut.
+  document.getElementById("cut-height").addEventListener("input", function () {
+    document.getElementById("cut-auto").checked = false; applyCut();
+  });
+  document.getElementById("cut-auto").addEventListener("change", applyCut);
   document.getElementById("areas-on-top").addEventListener("change", applyOnTop);
-  document.getElementById("reset-view").addEventListener("click", resetView);
+  document.getElementById("reset-view").addEventListener("click", function () { userMoved("pan"); resetView(); });
   document.getElementById("focus-region").addEventListener("click", function () { replay.focus = focusRegion(0); });
   document.getElementById("hide-outside").addEventListener("change", function () {
     applyHideOutside(state.focused === undefined ? null : state.regions[state.focused]);
@@ -1071,6 +1175,8 @@
     propsShown: function () { return groups.props.visible; },
     worldShown: function () { return groups.mesh.visible; },
     cameraMode: function () { return replay.mode; },
+    botScreen: bodyOnScreen,
+    cameraPosition: function () { return [camera.position.x, camera.position.y, camera.position.z]; },
     cameraTarget: function () { return [view.target.x, view.target.y, view.target.z]; },
     setView: function (yaw, pitch, dist) { view.yaw = yaw; view.pitch = pitch; view.dist = dist; placeCamera(); },
     cutHeight: function () { return cutOn() ? cutPlane.constant : null; },

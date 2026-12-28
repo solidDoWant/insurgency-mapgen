@@ -209,8 +209,11 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         '<label><input type="checkbox" id="areas-on-top"> areas on top</label>'
         '<label><input type="checkbox" id="hide-outside"> hide outside the region</label>'
         '<label hidden><input type="checkbox" id="hide-dead"> hide the dead</label>'
+        '<label hidden><input type="checkbox" id="sight-debug"> sight debug (click an area)</label>'
         f"<span>Connections: {kinds}</span></div></details>"
         '<label><input type="checkbox" id="cut-on" checked> height cut</label>'
+        '<label hidden title="Cut to the floor of the followed player"><input type="checkbox" id="cut-auto" checked> '
+        "auto</label>"
         '<label><input type="range" id="cut-height" min="0" max="1" step="1" value="1"> '
         '<span id="cut-value">0</span></label>'
         '<button id="focus-region" type="button" title="Frame the outlined region">Focus region</button>'

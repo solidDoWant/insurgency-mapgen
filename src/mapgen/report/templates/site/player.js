@@ -165,7 +165,8 @@
     box.hidden = !lines.length;
     document.getElementById("match-line").textContent = lines.join("  |  ");
     card.hidden = !chosen;
-    card.textContent = chosen ? cardText(ep, state.bot, Math.min(Math.floor(state.frame), ep.bot.length - 1)) : "";
+    document.getElementById("bot-card-text").textContent =
+      chosen ? cardText(ep, state.bot, Math.min(Math.floor(state.frame), ep.bot.length - 1)) : "";
     if (changed) { fitStage(); }
   }
   var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
@@ -227,7 +228,9 @@
     if (!shows3d() || !view3d.ready) { return; }
     var v = views.a, target = view3d.frame.contentWindow;
     if (!v.ep || !target) { return; }
-    if (view3d.sent !== v.ep) { target.postMessage(episode3d(v.ep), "*"); view3d.sent = v.ep; sendCamera(); }
+    if (view3d.sent !== v.ep) {
+      target.postMessage(episode3d(v.ep), "*"); view3d.sent = v.ep; sendCamera(null, camMode !== "follow");
+    }
     target.postMessage({ kind: "frame", frame: Math.min(Math.floor(state.frame), v.ep.bot.length - 1),
       selected: state.picked ? state.bot : null, playing: !!state.playing }, "*");
   }
@@ -235,13 +238,42 @@
     if (e.source !== view3d.frame.contentWindow || !e.data) { return; }
     if (e.data.kind === "state") { window.view3dState = e.data; }
     else if (e.data.kind === "jump" && typeof e.data.frame === "number") { stop(); jump(e.data.frame); }
+    else if (e.data.kind === "mode" && e.data.mode === "free") { showCamera("free"); }
+    else if (e.data.kind === "pick" && typeof e.data.bot === "number" && views.a.ep && views.a.ep.players &&
+        e.data.bot >= 0 && e.data.bot < views.a.ep.players.list.length) {
+      choosePlayer(e.data.bot, "a", e.data.follow ? "follow" : null);
+    }
   });
   view3d.frame.addEventListener("load", function () { view3d.ready = true; view3d.sent = null; sync3d(); });
   var camFollow = document.getElementById("cam-follow"), camEye = document.getElementById("cam-eye");
-  function sendCamera(focus) {
+  // A replay with every player has its camera modes here; a two-bot replay has the two checkboxes.
+  var camMode = "follow", CAMERA_ORDER = ["free", "follow", "eye", "top"];
+  var camButtons = Array.prototype.slice.call(document.querySelectorAll("[data-cam]"));
+  function isCore() { return !!(views.a.ep && views.a.ep.players); }
+  function sendCamera(focus, snap) {
     if (!view3d.ready || !view3d.frame.contentWindow) { return; }
-    var mode = camEye.checked ? "eye" : camFollow.checked ? "follow" : "free";
-    view3d.frame.contentWindow.postMessage({ kind: "camera", mode: mode, focus: focus || null }, "*");
+    var mode = isCore() ? camMode : camEye.checked ? "eye" : camFollow.checked ? "follow" : "free";
+    view3d.frame.contentWindow.postMessage({ kind: "camera", mode: mode, focus: focus || null, snap: !!snap }, "*");
+  }
+  function showCamera(mode) {
+    camMode = mode;
+    camButtons.forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-cam") === mode)); });
+  }
+  function setCamera(mode) { showCamera(mode); sendCamera(null, true); }
+  camButtons.forEach(function (b) {
+    b.addEventListener("click", function () { setCamera(b.getAttribute("data-cam")); });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-card]"), function (b) {
+    b.addEventListener("click", function () {
+      // The card may be of the second checkpoint; the 3D view shows the first, with the same players.
+      if (!shows3d()) { setMode("both"); }
+      setCamera(b.getAttribute("data-card"));
+    });
+  });
+  // Pick a player, and with `camera` also move the 3D camera to it.
+  function choosePlayer(bot, side, camera) {
+    state.bot = bot; state.side = side; state.picked = true; fillBots(); draw(); inspect();
+    if (camera) { setCamera(camera); }
   }
   camFollow.addEventListener("change", function () { if (camFollow.checked) { camEye.checked = false; } sendCamera(); });
   camEye.addEventListener("change", function () { if (camEye.checked) { camFollow.checked = false; } sendCamera(); });
@@ -256,6 +288,7 @@
   });
   // Switch the 3D camera to following the bot (or off); other code on the page can call this.
   window.followBot = function (on) {
+    if (isCore()) { setCamera(on ? "follow" : "free"); return; }
     camFollow.checked = !!on; if (on) { camEye.checked = false; }
     sendCamera(on ? "bot" : null);
   };
@@ -718,9 +751,10 @@
   // The views take the viewport height below the header and the control bar, so no scrolling is needed to see them.
   function fitStage() {
     var stage = document.getElementById("stage");
-    if (window.innerWidth <= 1000) { stage.style.height = ""; return; }
+    if (window.innerWidth <= 1000) { stage.style.height = ""; document.getElementById("roster").style.maxHeight = ""; return; }
     var top = stage.getBoundingClientRect().top + window.scrollY;
     stage.style.height = Math.max(420, window.innerHeight - top - 10) + "px";
+    document.getElementById("roster").style.maxHeight = stage.style.height;
   }
   window.fitStage = fitStage;
   window.addEventListener("resize", function () { fitStage(); draw(); });
@@ -738,9 +772,101 @@
     document.querySelectorAll("[data-old-only]").forEach(function (node) { node.hidden = allMany; });
     pickSide.hidden = allMany && state.stepB === null;
   }
+  // The side roster of a replay with every player: A0.. and D0.., each with its health, stance and state.
+  var roster = document.getElementById("roster"), rosterRows = [], rosterOf = null;
+  function span(parent, name) {
+    var node = document.createElement("span");
+    node.className = name; parent.appendChild(node);
+    return node;
+  }
+  function buildRoster(pl) {
+    var boxes = [document.getElementById("roster-a"), document.getElementById("roster-d")], ids = idsOf(pl);
+    boxes.forEach(function (box) { box.replaceChildren(); });
+    rosterRows = pl.list.map(function (p, k) {
+      var row = document.createElement("button");
+      row.type = "button";
+      row.className = sideOf(pl, p);
+      row.title = ids[k] + (p.model ? ", played by the model" : "") + ": click to select, double-click to follow";
+      var parts = { row: row, id: span(row, "id"), health: span(row, "hp"), state: span(row, "what") };
+      parts.id.textContent = ids[k];
+      if (p.model) { row.classList.add("model"); }
+      row.addEventListener("click", function () { choosePlayer(k, state.side, null); });
+      row.addEventListener("dblclick", function () { choosePlayer(k, state.side, "follow"); });
+      boxes[sideOf(pl, p) === "attacker" ? 0 : 1].appendChild(row);
+      return parts;
+    });
+  }
+  function drawRoster() {
+    var ep = views[state.side].ep, pl = ep && ep.players;
+    roster.hidden = !pl;
+    if (!pl) { return; }
+    if (rosterOf !== pl) { rosterOf = pl; buildRoster(pl); }
+    var i = Math.min(Math.floor(state.frame), ep.bot.length - 1);
+    pl.list.forEach(function (p, k) {
+      var parts = rosterRows[k], badge = badgeOf(p, i);
+      parts.health.textContent = p.alive[i] && p.health ? String(Math.round(p.health[i])) : "";
+      parts.health.style.setProperty("--hp", (p.alive[i] && p.health ? Math.max(0, Math.min(100, p.health[i])) : 0) + "%");
+      parts.state.textContent = !p.alive[i] ? "dead" : (STANCE_NAMES[p.stance[i]] || "standing") + (badge ? " " + badge : "");
+      parts.row.classList.toggle("dead", !p.alive[i]);
+      parts.row.setAttribute("aria-pressed", String(state.picked && state.bot === k));
+    });
+  }
+  roster.addEventListener("toggle", function () { draw(); });
+
+  // The kills, deaths and captures of the whole match, under the frame slider.
+  var eventBox = document.getElementById("event-marks"), eventsOf = null;
+  var MATCH_EVENTS = ["kill", "death", "capture"];
+  function matchEvents() {
+    var ep = views[state.side].ep;
+    var list = ep && ep.players ? ep.players.events : [];
+    return list.filter(function (e) { return MATCH_EVENTS.indexOf(e.type) >= 0; });
+  }
+  function eventText(pl, e) {
+    var ids = idsOf(pl), name = function (k) { return ids[k] || "a player"; };
+    var dt = views[state.side].ck.dt, when = " at " + (e.tick * dt).toFixed(1) + " s";
+    if (e.type === "capture") {
+      return "Objective " + (e.stage === undefined ? "" : String.fromCharCode(65 + e.stage) + " ") + "captured" + when;
+    }
+    if (e.type === "kill") { return name(e.bot) + " killed " + (e.victim === undefined ? "a player" : name(e.victim)) + when; }
+    return name(e.bot) + " died" + (e.killer === undefined ? "" : ", killed by " + name(e.killer)) + when;
+  }
+  function drawEvents() {
+    var ep = views[state.side].ep, pl = ep && ep.players, bar = document.getElementById("player-bar");
+    bar.classList.toggle("core", !!pl);
+    eventBox.hidden = !pl;
+    if (!pl) { return; }
+    var last = Math.max(frames() - 1, 1);
+    if (eventsOf !== pl) {
+      eventsOf = pl;
+      eventBox.replaceChildren();
+      matchEvents().forEach(function (e) {
+        var mark = document.createElement("button"), who = pl.list[e.bot];
+        mark.type = "button"; mark.tabIndex = -1; // N and P step through them
+        mark.className = "ev " + e.type + (who ? " " + sideOf(pl, who) : "");
+        mark.title = eventText(pl, e);
+        mark.setAttribute("aria-label", mark.title);
+        mark.setAttribute("data-frame", String(e.tick));
+        mark.style.setProperty("--at", Math.max(0, Math.min(1, e.tick / last)));
+        mark.addEventListener("click", function () { stop(); jump(e.tick); });
+        eventBox.appendChild(mark);
+      });
+    }
+    // Laid out under the slider, wherever the bar has put it.
+    eventBox.style.left = scrub.offsetLeft + "px";
+    eventBox.style.top = (scrub.offsetTop + scrub.offsetHeight) + "px";
+    eventBox.style.width = scrub.offsetWidth + "px";
+  }
+  function toEvent(direction) {
+    var here = Math.floor(state.frame);
+    var found = matchEvents().map(function (e) { return e.tick; }).filter(function (t) { return (t - here) * direction > 0; });
+    stop();
+    if (found.length) { jump(direction > 0 ? Math.min.apply(null, found) : Math.max.apply(null, found)); }
+  }
   function draw() {
     showTargetControls();
     drawBanner();
+    drawRoster();
+    drawEvents();
     var b = bounds();
     ["a", "b"].forEach(function (side) {
       var v = views[side];
@@ -894,6 +1020,14 @@
     draw(); inspect();
   }
 
+  // The marks of the picked player. Of a replay with every player the shots are left out unless asked for: there
+  // are far too many of them to read.
+  var showShots = document.getElementById("show-shots");
+  function marksOf(ep) {
+    var list = ep.marks[String(state.bot)] || [];
+    return ep.players && !showShots.checked ? list.filter(function (m) { return m.type !== "shot"; }) : list;
+  }
+  showShots.addEventListener("change", function () { drawTimeline(); });
   function drawTimeline() {
     var g = timeline.getContext("2d");
     var w = timeline.width, h = timeline.height;
@@ -902,6 +1036,7 @@
     var ep = current();
     marksBox.replaceChildren();
     if (!ep || !state.picked) { return; }
+    showShots.parentNode.hidden = !ep.players;
     var shown = (ep.marks[String(state.bot)] || []).length > 0 ||
       ["health", "magazine"].some(function (name) { return ep.full.fields.indexOf(name) >= 0; });
     timelineBox.hidden = !shown;
@@ -914,7 +1049,7 @@
       var top = Math.max.apply(null, values.concat([1]));
       line(g, values.map(function (v, t) { return [x(t), h - 14 - v / top * (h - 30)]; }), pair[1], 2);
     });
-    (ep.marks[String(state.bot)] || []).forEach(function (mark) {
+    marksOf(ep).forEach(function (mark) {
       g.fillStyle = "#c33"; g.fillRect(x(mark.frame) - 1, h - 12, 3, 12);
       var b = document.createElement("button");
       b.type = "button";
@@ -939,7 +1074,7 @@
     var px = (e.clientX - rect.left) / rect.width * timeline.width;
     var frame = Math.round(px / (timeline.width - 1) * (n - 1));
     var best = null;
-    (ep.marks[String(state.bot)] || []).forEach(function (mark) {
+    marksOf(ep).forEach(function (mark) {
       var d = Math.abs(mark.frame - frame) / Math.max(n - 1, 1) * timeline.width;
       if (d <= 6 && (best === null || d < best.d)) { best = { d: d, frame: mark.frame }; }
     });
@@ -958,7 +1093,7 @@
         var d = Math.hypot(p[0] - px, p[1] - py);
         if (d <= 20 && (best === null || d < best.d)) { best = { d: d, bot: i }; }
       });
-      if (best) { state.bot = best.bot; state.side = side; state.picked = true; fillBots(); draw(); inspect(); return; }
+      if (best) { choosePlayer(best.bot, side, null); return; }
       var onPath = pathPointAt(views[side].canvas, px, py);
       if (onPath) { stop(); jump(onPath.frame); }
     });
@@ -1026,6 +1161,18 @@
     else if (key === "<") { faster(-1); }
     else if (key === ">") { faster(1); }
     else if (key === "?") { keysHelp.hidden = !keysHelp.hidden; }
+    else if (isCore() && (key === "[" || key === "]")) {
+      var count = namesOf(views[state.side].ep).length, step = key === "]" ? 1 : -1;
+      choosePlayer(state.picked ? (state.bot + step + count) % count : step > 0 ? 0 : count - 1, state.side, null);
+    }
+    else if (isCore() && (key === "v" || key === "V")) {
+      setCamera(CAMERA_ORDER[(CAMERA_ORDER.indexOf(camMode) + 1) % CAMERA_ORDER.length]);
+    }
+    else if (isCore() && (key === "n" || key === "N")) { toEvent(1); }
+    else if (isCore() && (key === "p" || key === "P")) { toEvent(-1); }
+    else if (isCore() && (key === "c" || key === "C")) {
+      if (view3d.frame.contentWindow) { view3d.frame.contentWindow.postMessage({ kind: "cut" }, "*"); }
+    }
     else { return false; }
     return true;
   }

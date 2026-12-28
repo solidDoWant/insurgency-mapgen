@@ -724,3 +724,39 @@ figure.chart, #metric-charts > div { cursor: zoom-in; }
 #end-strip .frozen { background: repeating-linear-gradient(45deg, var(--line), var(--line) 4px, transparent 4px, transparent 8px); }
 .badge.paused { color: var(--warn); background: var(--warn-bg); }
 .strip .paused .dot { background: var(--warn-bg); border-color: var(--warn); }
+
+/* replay player, every player: the camera modes, the side roster and the match events under the frame slider */
+#cam-modes { display: inline-flex; flex-wrap: wrap; gap: .15rem; }
+#player label[hidden] { display: none; }
+#stage-row { display: flex; gap: .6rem; align-items: flex-start; }
+#stage-row > #stage { flex: 1 1 0; min-width: 0; }
+#roster { flex: 0 0 15rem; overflow: auto; padding: .35rem .5rem; box-sizing: border-box; }
+#roster[hidden] { display: none; }
+#roster:not([open]) { flex-basis: auto; }
+#roster summary { cursor: pointer; font: 600 .8rem var(--f-body); }
+#roster .teams { display: grid; gap: .5rem; margin-top: .3rem; }
+#roster .teams > div { display: grid; gap: 2px; align-content: start; }
+#roster button { display: grid; grid-template-columns: 2.1rem 2.6rem 1fr; gap: .3rem; align-items: center; text-align: left; cursor: pointer; font: .72rem var(--f-mono); color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-left: 4px solid #2f8cff; border-radius: 4px; padding: .1rem .3rem; white-space: nowrap; }
+#roster button.defender { border-left-color: #ff3b3b; }
+#roster button.model .id { font-weight: 700; text-decoration: underline; }
+#roster button.dead { color: var(--muted); }
+#roster button[aria-pressed=true] { background: var(--signal); color: var(--on-signal); }
+#roster .hp { text-align: right; background: linear-gradient(90deg, rgba(61, 220, 104, .4) var(--hp, 0%), transparent var(--hp, 0%)); }
+#roster .what { overflow: hidden; text-overflow: ellipsis; }
+#bot-card .btn { padding: 0 .4rem; font-size: .75rem; }
+#player-bar.core #scrub-label { order: 10; flex: 1 0 100%; margin-bottom: 20px; }
+#player-bar.core #scrub { flex: 1 1 auto; }
+#event-marks { position: absolute; height: 20px; }
+#event-marks[hidden] { display: none; }
+/* the slider's thumb travels from half its width to half its width short of the end */
+#event-marks .ev { position: absolute; left: calc(8px + var(--at) * (100% - 16px)); width: 9px; height: 9px; margin: 0 0 0 -4.5px; padding: 0; border: 0; cursor: pointer; background: #2f8cff; }
+#event-marks .ev.defender { background: #ff3b3b; }
+#event-marks .ev.kill { top: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+#event-marks .ev.death { top: 10px; clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%); }
+#event-marks .ev.capture { top: 4px; width: 12px; height: 12px; margin-left: -6px; background: #ffd60a; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+@media (max-width: 1000px) {
+  #stage-row { flex-direction: column; align-items: stretch; }
+  #stage-row > #stage { flex: none; }
+  #roster { flex: none; }
+  #roster .teams { grid-template-columns: 1fr 1fr; }
+}
