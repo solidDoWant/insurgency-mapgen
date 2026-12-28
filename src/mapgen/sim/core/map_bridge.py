@@ -17,6 +17,7 @@ import gc
 import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 from typing import Any, Final, NamedTuple, TypeGuard, cast
@@ -113,10 +114,6 @@ _STAND_CLEARANCE: Final = float(STANCE_HEIGHTS[0])
 _CROUCH_CLEARANCE: Final = float(STANCE_HEIGHTS[1])
 # Tile side (cells) when streaming a collision mesh into a HullField to bound peak RSS.
 _HULL_TILE_CELLS: Final = 256
-# Minimum free clearance stamped for nav-area floors merged onto a collision-mesh HullField:
-# covers standing height plus FLOOR_LAYER_MERGE_Z so ramps stay walkable while keeping ceilings
-# below an upper storey 80+ units overhead.
-_NAV_FLOOR_MIN_FREE: Final[float] = _STAND_CLEARANCE + FLOOR_LAYER_MERGE_Z
 # Approximate eye height range in SightField z-boxes for low-cover detection.
 _LOW_COVER_MAX_Z: Final = 52.0
 _LOW_COVER_EYE_Z: Final = 64.0
@@ -2090,173 +2087,6 @@ def _resolve_sight_bvh(
     return None
 
 
-def _insert_floor_patch_with_free(
-    layers: npt.NDArray[np.float32],
-    free_layers: npt.NDArray[np.float32],
-    z_patch: npt.NDArray[np.float32],
-    *,
-    ix0: int,
-    ix1: int,
-    iy0: int,
-    iy1: int,
-    min_free: float = _NAV_FLOOR_MIN_FREE,
-) -> None:
-    """Insert nav-area floor heights into HullField grids while preserving real ceilings.
-
-    Merges ``z_patch`` into any existing finite layer within ``FLOOR_LAYER_MERGE_Z``, taking
-    ``min(old_z, z_patch)`` and preserving the existing ceiling elevation (``old_z + old_free``)
-    with at least ``min_free`` clearance above the merged floor. Inserts a new layer (or replaces
-    the layer farthest in Z if all slots are occupied) with ``min_free`` clearance so an upper
-    storey overhead remains blocked by real walls while the stamped storey stays walkable.
-    """
-    sub = layers[:, ix0:ix1, iy0:iy1]
-    sub_free = free_layers[:, ix0:ix1, iy0:iy1]
-    finite_z = np.isfinite(z_patch)
-    if not bool(np.any(finite_z)):
-        return
-
-    n_layers = sub.shape[0]
-    finite_sub = np.isfinite(sub)
-    dist = np.where(finite_sub & finite_z[None, :, :], np.abs(sub - z_patch[None, :, :]), np.float32(np.inf))
-    best_l = np.argmin(dist, axis=0)
-    best_d = np.take_along_axis(dist, best_l[None, :, :], axis=0)[0]
-    should_merge = finite_z & (best_d < np.float32(FLOOR_LAYER_MERGE_Z))
-    min_f32 = np.float32(min_free)
-    for k in range(n_layers):
-        m = should_merge & (best_l == k)
-        if bool(np.any(m)):
-            old_z = sub[k]
-            old_f = np.where(np.isfinite(sub_free[k]), sub_free[k], np.float32(0.0))
-            new_z = np.minimum(old_z, z_patch)
-            new_free = np.maximum(old_z + old_f - new_z, min_f32)
-            sub[k] = np.where(m, new_z, old_z)
-            sub_free[k] = np.where(m, new_free, sub_free[k])
-
-    need_new = finite_z & (~should_merge)
-    if not bool(np.any(need_new)):
-        return
-    has_empty = np.any(~finite_sub, axis=0)
-    first_empty = np.argmax(~finite_sub, axis=0)
-    farthest_l = np.argmax(np.where(finite_sub, np.abs(sub - z_patch[None, :, :]), np.float32(-1.0)), axis=0)
-    target_l = np.where(has_empty, first_empty, farthest_l)
-    for k in range(n_layers):
-        m = need_new & (target_l == k)
-        if bool(np.any(m)):
-            sub[k] = np.where(m, z_patch, sub[k])
-            sub_free[k] = np.where(m, min_f32, sub_free[k])
-    order = np.argsort(np.where(np.isfinite(sub), sub, np.float32(np.inf)), axis=0)
-    sub[:] = np.take_along_axis(sub, order, axis=0)
-    sub_free[:] = np.take_along_axis(sub_free, order, axis=0)
-
-
-def _bridge_open_nav_links_with_free(
-    floor_grid: npt.NDArray[np.float32],
-    free_grid: npt.NDArray[np.float32],
-    areas: Sequence[SimArea],
-    edges: Sequence[SimEdge],
-    blocked_links: frozenset[tuple[int, int]],
-    *,
-    min_x: float,
-    min_y: float,
-    cell_size: float,
-    expand: float,
-) -> None:
-    """Stamp walkable floor strips across gaps between open linked nav areas while preserving ceilings."""
-    if not edges or not areas:
-        return
-    _, nx, ny = floor_grid.shape
-    area_by_id = {area.id: area for area in areas}
-    bounds_by_id = {area.id: _area_bounds_xy(area) for area in areas}
-    bridged_pairs: set[tuple[int, int]] = set()
-    reach = float(expand) + 0.5 * float(cell_size)
-    for edge in edges:
-        if (edge.kind != "ladder" and (edge.source, edge.target) in blocked_links) or edge.source == edge.target:
-            continue
-        src = area_by_id.get(edge.source)
-        dst = area_by_id.get(edge.target)
-        if src is None or dst is None:
-            continue
-        pair = (min(edge.source, edge.target), max(edge.source, edge.target))
-        if pair in bridged_pairs:
-            continue
-        bridged_pairs.add(pair)
-        sx0, sy0, sx1, sy1 = bounds_by_id[edge.source]
-        dx0, dy0, dx1, dy1 = bounds_by_id[edge.target]
-        p0x = max(sx0, min(sx1, float(dst.center[0])))
-        p0y = max(sy0, min(sy1, float(dst.center[1])))
-        p1x = max(dx0, min(dx1, p0x))
-        p1y = max(dy0, min(dy1, p0y))
-        vx, vy = p1x - p0x, p1y - p0y
-        seg_len_sq = vx * vx + vy * vy
-        if seg_len_sq <= 1e-6:
-            continue
-        z0 = _eval_area_z(src, p0x, p0y)
-        z1 = _eval_area_z(dst, p1x, p1y)
-        ix0 = max(0, min(nx - 1, math.floor((min(p0x, p1x) - reach - min_x) / cell_size)))
-        ix1 = max(ix0 + 1, min(nx, math.ceil((max(p0x, p1x) + reach - min_x) / cell_size)))
-        iy0 = max(0, min(ny - 1, math.floor((min(p0y, p1y) - reach - min_y) / cell_size)))
-        iy1 = max(iy0 + 1, min(ny, math.ceil((max(p0y, p1y) + reach - min_y) / cell_size)))
-        cell_x = (min_x + (np.arange(ix0, ix1, dtype=np.float64) + 0.5) * cell_size)[:, None]
-        cell_y = (min_y + (np.arange(iy0, iy1, dtype=np.float64) + 0.5) * cell_size)[None, :]
-        t = np.clip(((cell_x - p0x) * vx + (cell_y - p0y) * vy) / seg_len_sq, 0.0, 1.0)
-        covered = (np.abs(cell_x - (p0x + t * vx)) <= reach) & (np.abs(cell_y - (p0y + t * vy)) <= reach)
-        if not bool(np.any(covered)):
-            continue
-        z_patch = np.where(covered, (z0 + t * (z1 - z0)).astype(np.float32), np.float32(np.nan)).astype(np.float32)
-        _insert_floor_patch_with_free(floor_grid, free_grid, z_patch, ix0=ix0, ix1=ix1, iy0=iy0, iy1=iy1)
-
-
-def _stamp_nav_areas_and_links_onto_hull(
-    floor_grid: npt.NDArray[np.float32],
-    free_grid: npt.NDArray[np.float32],
-    areas: Sequence[SimArea],
-    edges: Sequence[SimEdge],
-    blocked_links: frozenset[tuple[int, int]],
-    *,
-    min_x: float,
-    min_y: float,
-    cell_size: float,
-    expand: float = HULL_HALF_WIDTH,
-) -> None:
-    """Stamp walkable nav areas and open nav links onto a collision-mesh ``HullField`` grid.
-
-    Prevents 8-unit cell quantization, narrow doorways, and small static props from blocking
-    walkable nav area centers or open nav links while preserving real ceiling heights from the
-    collision mesh on every existing storey.
-    """
-    _, nx, ny = floor_grid.shape
-    for area in areas:
-        ax0, ay0, ax1, ay1 = _area_bounds_xy(area)
-        ax0 -= expand
-        ax1 += expand
-        ay0 -= expand
-        ay1 += expand
-        z_min, z_max, z_mean, mx, my, coeffs = _fit_area_plane(area)
-        ix0 = max(0, min(nx - 1, math.floor((ax0 - min_x) / cell_size)))
-        ix1 = max(ix0 + 1, min(nx, math.ceil((ax1 - min_x) / cell_size)))
-        iy0 = max(0, min(ny - 1, math.floor((ay0 - min_y) / cell_size)))
-        iy1 = max(iy0 + 1, min(ny, math.ceil((ay1 - min_y) / cell_size)))
-        cell_x = min_x + (np.arange(ix0, ix1, dtype=np.float64) + 0.5) * cell_size
-        cell_y = min_y + (np.arange(iy0, iy1, dtype=np.float64) + 0.5) * cell_size
-        z_cell = np.full((ix1 - ix0, iy1 - iy0), np.float32(z_mean), dtype=np.float32)
-        if coeffs is not None:
-            z_raw = coeffs[0] * (cell_x[:, None] - mx) + coeffs[1] * (cell_y[None, :] - my) + coeffs[2]
-            z_cell = np.clip(z_raw, z_min, z_max).astype(np.float32)
-        _insert_floor_patch_with_free(floor_grid, free_grid, z_cell, ix0=ix0, ix1=ix1, iy0=iy0, iy1=iy1)
-
-    _bridge_open_nav_links_with_free(
-        floor_grid,
-        free_grid,
-        areas,
-        edges,
-        blocked_links,
-        min_x=min_x,
-        min_y=min_y,
-        cell_size=cell_size,
-        expand=expand,
-    )
-
-
 def _build_tiled_hull_field(
     mesh: CollisionMesh,
     box: npt.NDArray[np.float64],
@@ -2313,21 +2143,21 @@ def _resolve_hull_field(
     sim_map: SimMap,
     hull_field: HullField | None,
     sim_cache: Path | None,
-) -> tuple[HullField | None, bool]:
-    """Resolve ``(HullField, from_simmesh)`` from explicit argument, ``sim_map.hull_field``, or ``.simmesh.npz``."""
+) -> HullField | None:
+    """Resolve ``HullField`` from explicit argument, ``sim_map.hull_field``, or ``.simmesh.npz``."""
     if hull_field is not None:
-        return hull_field, False
+        return hull_field
     if sim_map.hull_field is not None:
-        return sim_map.hull_field, False
+        return sim_map.hull_field
     if sim_cache is None or not sim_map.areas:
-        return None, False
+        return None
     simmesh_path = Path(sim_cache) / f"{sim_map.map_name}{_SIMMESH_SUFFIX}"
     if not simmesh_path.is_file():
-        return None, False
+        return None
     try:
         raw_mesh = read_mesh(simmesh_path)
     except (RegionError, OSError, KeyError, ValueError):
-        return None, False
+        return None
     mesh = without_doors(sim_map, raw_mesh, breakables=True)
     del raw_mesh
     xs = [float(c[0]) for a in sim_map.areas for c in a.corners]
@@ -2336,10 +2166,12 @@ def _resolve_hull_field(
     box = np.asarray([min(xs) - 64.0, min(ys) - 64.0, max(xs) + 64.0, max(ys) + 64.0], dtype=np.float64)
     span = (float(min(zs) - 128.0), float(max(zs) + 512.0))
     field = _build_tiled_hull_field(mesh, box, span)
+    # Shift origin by -0.5 * CELL so cell (i, j) centers align with HullField grid points (origin + i * CELL).
+    field = replace(field, origin=(field.origin - np.float32(0.5 * CELL)).astype(np.float32))
     del mesh
     gc.collect()
     trim_heap()
-    return field, True
+    return field
 
 
 def _build_world_spatial_grids(
@@ -2362,7 +2194,8 @@ def _build_world_spatial_grids(
     bool,
 ]:
     """Build hull floor/free grids, baked SDFs, and wall/cover masks for ``map_spec_from_world``."""
-    resolved_hull, hull_from_simmesh = _resolve_hull_field(sim_map, hull_field, sim_cache)
+    resolved_hull = _resolve_hull_field(sim_map, hull_field, sim_cache)
+    hull_from_simmesh = hull_field is None and sim_map.hull_field is None and resolved_hull is not None
     resolved_sight = (
         sight_field if sight_field is not None else (None if resolved_hull is None else resolved_hull.sight)
     )
@@ -2373,18 +2206,6 @@ def _build_world_spatial_grids(
         )
         if hull_from_simmesh:
             del resolved_hull
-            # Align cell centers with HullField grid points (origin + i * cell_size).
-            raw_origin = (raw_origin - np.float32(0.5 * cell_size)).astype(np.float32)
-            _stamp_nav_areas_and_links_onto_hull(
-                floor_grid,
-                free_grid,
-                sim_map.areas,
-                sim_map.edges,
-                resolved_blocked,
-                min_x=float(raw_origin[0]),
-                min_y=float(raw_origin[1]),
-                cell_size=cell_size,
-            )
     else:
         walk_stand, walk_crouch, floor_grid, raw_origin = _rasterize_areas_grid(
             sim_map.areas,
