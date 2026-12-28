@@ -1986,7 +1986,9 @@ def _compute_lane_delay_ticks_np(batch_size: int, max_contact_delay_ticks: int) 
         return np.zeros((batch_size,), dtype=np.int32)
     if batch_size <= 1:
         return np.full((batch_size,), max_contact_delay_ticks, dtype=np.int32)
-    return ((np.arange(batch_size, dtype=np.int64) * max_contact_delay_ticks) // (batch_size - 1)).astype(np.int32)
+    return (
+        (np.arange(batch_size, dtype=np.int32) * np.int32(max_contact_delay_ticks)) // np.int32(batch_size - 1)
+    ).astype(np.int32)
 
 
 def _mask_sim_action_idle(action: SimAction, idle_mask: jax.Array) -> SimAction:
