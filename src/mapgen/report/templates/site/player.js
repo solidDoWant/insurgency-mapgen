@@ -926,7 +926,6 @@
   function refilter() { logOf = null; drawLog(); }
   logTypes.forEach(function (box) { box.addEventListener("change", refilter); });
   logPlayer.addEventListener("change", refilter);
-  document.getElementById("event-log").addEventListener("toggle", function () { logNow = [0, 0]; drawLog(); });
 
   // The kills, deaths and captures of the whole match, under the frame slider.
   var eventBox = document.getElementById("event-marks"), eventsOf = null;

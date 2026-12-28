@@ -636,3 +636,20 @@ def test_the_event_log_fits_a_narrow_screen(browser: Browser, tmp_path: Path) ->
         assert page.evaluate("document.querySelectorAll('#log-rows button').length") == 3
         assert page.evaluate("document.getElementById('log-rows').getBoundingClientRect().height") > 0
         assert page.evaluate(right) <= width
+
+
+@pytest.mark.parametrize("width", [1500, 380])
+def test_the_event_log_keeps_the_current_moment_in_sight(browser: Browser, tmp_path: Path, width: int) -> None:
+    more = [{"type": "reload", "tick": t, "bot": b} for t in range(21, 29) for b in range(16)]
+    with browser.open(_player_page(tmp_path, more_events=more).as_uri(), width, 950) as page:
+        page.settle(4000)
+        page.evaluate("(() => { const s = document.getElementById('scrub'); s.value = '27';"
+                      "s.dispatchEvent(new Event('input')); })()")  # fmt: skip
+        # The first row of the moment lies inside the list, and the list inside its panel: the list is what scrolls.
+        inside = (
+            "(() => { const r = e => document.querySelector(e).getBoundingClientRect();"
+            "const row = r('#log-rows [aria-current]'), list = r('#log-rows'), panel = r('#event-log');"
+            "return row.top >= list.top && row.bottom <= list.bottom && list.bottom <= panel.bottom + 1; })()"
+        )
+        assert page.evaluate("document.getElementById('log-rows').scrollTop") > 0
+        assert page.evaluate(inside) is True

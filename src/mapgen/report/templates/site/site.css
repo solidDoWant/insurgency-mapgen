@@ -733,9 +733,8 @@ figure.chart, #metric-charts > div { cursor: zoom-in; }
 #side { flex: 0 0 15rem; display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
 #side[hidden] { display: none; }
 #roster { flex: 0 1 auto; max-height: 55%; overflow: auto; padding: .35rem .5rem; box-sizing: border-box; }
-#event-log { flex: 1 1 0; min-height: 9rem; display: flex; flex-direction: column; gap: .25rem; overflow: auto; padding: .35rem .5rem; box-sizing: border-box; font-size: .72rem; }
-#event-log:not([open]) { flex: none; min-height: 0; }
-#event-log summary { cursor: pointer; font: 600 .8rem var(--f-body); }
+#event-log { flex: 1 1 0; min-height: 12rem; display: flex; flex-direction: column; gap: .25rem; overflow: auto; padding: .35rem .5rem; box-sizing: border-box; font-size: .72rem; }
+#event-log h2 { margin: 0; font: 600 .8rem var(--f-body); }
 #log-types { display: flex; flex-wrap: wrap; gap: 0 .5rem; }
 #event-log p { margin: 0; }
 #log-rows { flex: 1 1 0; min-height: 6rem; overflow: auto; display: flex; flex-direction: column; gap: 2px; }

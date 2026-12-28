@@ -854,14 +854,14 @@ def page_body(folder: Path, live: bool) -> str:
         '<div id="marks"></div></div></div>'
     )
     event_log = (
-        '<details class="panel" id="event-log" open><summary>Events</summary>'
+        '<div class="panel" id="event-log"><h2>Events</h2>'
         '<div id="log-types" role="group" aria-label="Event types">'
         + "".join(
             f'<label><input type="checkbox" data-log="{kind}"{"" if kind == "shot" else " checked"}> {name}</label>'
             for kind, name in LOG_TYPES
         )
         + '</div><label>Player <select id="log-player"></select></label>'
-        '<p id="log-note" class="muted"></p><div id="log-rows"></div></details>'
+        '<p id="log-note" class="muted"></p><div id="log-rows"></div></div>'
     )
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
