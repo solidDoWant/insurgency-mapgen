@@ -1,0 +1,410 @@
+"""Rule-validity invariant tests for uniform initial-state and stage randomization."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.adapters import (
+    make_level1_env,
+    make_level1_env_from_map_spec,
+    make_level2_env_from_map_spec,
+)
+from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
+from mapgen.sim.core.exams import make_l0_combat_env_from_map_spec
+from mapgen.sim.core.hierarchy import make_level2_commander_env_from_map_spec
+from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.movement import (
+    CROUCH_EYE_HEIGHT,
+    MAX_PRONE_ENTER_PITCH,
+    MAX_VIEW_PITCH,
+    PRONE_EYE_HEIGHT,
+    STAND_EYE_HEIGHT,
+    WEAPON_RAISE_SECONDS,
+)
+from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.state import (
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    STANCE_STAND,
+    TEAM_SECURITY,
+    SimConfig,
+    SimState,
+    SimStaticTables,
+    bucket_caps_for,
+)
+from mapgen.sim.core.train_runner import CoreTrainConfig
+from mapgen.sim.jaxsuppression import MAX_LEVEL
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED
+from mapgen.sim.movement import PRONE_SPEED
+
+
+def _make_two_weapon_tables() -> BallisticsTables:
+    """Build a two-weapon BallisticsTables with primary (30-round) and secondary (15-round) slots."""
+    base = default_ballistics_tables()
+    scalar_fields = {
+        "armour_loss",
+        "armour_hitgroup_mult",
+        "armour_pen_damage_scale",
+        "friendly_fire_scale",
+        "friendly_fire_spawn_scale",
+    }
+    updates: dict[str, jax.Array | None] = {}
+    for field in base._fields:
+        val = getattr(base, field)
+        if val is not None and field not in scalar_fields and val.ndim >= 1 and int(val.shape[0]) == 1:
+            updates[field] = jnp.concatenate([val, val], axis=0)
+    updates["clip_size"] = jnp.asarray([30, 15], dtype=jnp.int16)
+    updates["slot_weapon_id"] = jnp.asarray([0, 1], dtype=jnp.int32)
+    return base._replace(**updates)  # ty: ignore[invalid-argument-type]
+
+
+def _make_multi_stage_map_spec(
+    *,
+    num_stages: int = 4,
+    num_agents: int = 4,
+    num_rays: int = 0,
+    enable_rays: bool = False,
+    with_secondary_slot: bool = False,
+) -> MapSpec:
+    """Build a compact walkable multi-stage MapSpec with distinct per-stage spawns and zones."""
+    n_areas = max(4, num_stages * 2)
+    caps = bucket_caps_for(areas=n_areas, edges=n_areas * 2, agents=num_agents, rays=num_rays)
+
+    centers_np = np.zeros((caps.areas, 3), dtype=np.float32)
+    rects_np = np.zeros((caps.areas, 4), dtype=np.float32)
+    heights_np = np.zeros((caps.areas, 2), dtype=np.float32)
+    for i in range(n_areas):
+        x = float(i) * 400.0
+        centers_np[i] = (x, 0.0, 0.0)
+        rects_np[i] = (x - 100.0, -100.0, x + 100.0, 100.0)
+        heights_np[i] = (0.0, 128.0)
+
+    walk_dist_np = np.full((caps.areas, caps.areas), np.inf, dtype=np.float32)
+    walk_next_np = np.full((caps.areas, caps.areas), -1, dtype=np.int32)
+    for i in range(n_areas):
+        for j in range(n_areas):
+            walk_dist_np[i, j] = abs(float(i - j)) * 400.0
+            if i == j:
+                walk_next_np[i, j] = i
+            else:
+                walk_next_np[i, j] = i + (1 if j > i else -1)
+
+    sight_np = np.ones((caps.areas, caps.areas), dtype=np.bool_)
+
+    stage_is_cache = tuple(bool(s % 2 == 1) for s in range(num_stages))
+    spawn_zones_np = np.zeros((num_stages, 2, 3), dtype=np.float32)
+    obj_zones_np = np.zeros((num_stages, 5), dtype=np.float32)
+    for s in range(num_stages):
+        att_x = float(2 * s) * 400.0
+        def_x = float(2 * s + 1) * 400.0
+        spawn_zones_np[s, 0] = (att_x, 0.0, 0.0)
+        spawn_zones_np[s, 1] = (def_x, 0.0, 0.0)
+        obj_zones_np[s] = (def_x, 0.0, 0.0, 128.0, 1.0 if stage_is_cache[s] else 0.0)
+
+    wt = _make_two_weapon_tables() if with_secondary_slot else default_ballistics_tables()
+
+    tables = SimStaticTables(
+        area_centers=jnp.asarray(centers_np),
+        area_rects=jnp.asarray(rects_np),
+        area_heights=jnp.asarray(heights_np),
+        edge_src=jnp.zeros((caps.edges,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((caps.edges,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((caps.edges,), dtype=jnp.int16),
+        walk_next=jnp.asarray(walk_next_np),
+        walk_dist=jnp.asarray(walk_dist_np),
+        num_areas=jnp.int32(n_areas),
+        num_edges=jnp.int32(0),
+        num_doors=jnp.int32(0),
+        num_breakables=jnp.int32(0),
+        sight_table=jnp.asarray(sight_np),
+        weapon_tables=wt,
+        objective_zones=jnp.asarray(obj_zones_np),
+        spawn_zones=jnp.asarray(spawn_zones_np),
+    )
+    config = SimConfig(caps=caps, enable_rays=enable_rays)
+    rules = ObjectiveRules(
+        num_stages=num_stages,
+        stage_is_cache=stage_is_cache,
+        attacking_team=TEAM_SECURITY,
+        counterattack_duration_ticks=650,
+        round_time_ticks=9000,
+        initial_cache_health=100.0,
+    )
+    return MapSpec(
+        map_name="synthetic_multistage",
+        tables=tables,
+        config=config,
+        rules=rules,
+        origin_xy=jnp.zeros((2,), dtype=jnp.float32),
+        cell_size=16.0,
+        wall_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        cover_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        valid_area_count=n_areas,
+        valid_edge_count=0,
+        valid_door_count=0,
+        valid_breakable_count=0,
+    )
+
+
+def _collect_l0_random_samples(spec: MapSpec, *, num_seeds: int = 12) -> dict[str, np.ndarray]:
+    """Run ``num_seeds`` jitted L0 combat resets with randomization enabled and concatenate fields."""
+    _, reset_fn, _ = make_l0_combat_env_from_map_spec(
+        spec,
+        engagement_range=(200.0, 800.0),
+        batch_size=8,
+        controlled_agent=0,
+        randomize_initial_state=True,
+    )
+    jitted_reset = jax.jit(reset_fn)
+    buckets: dict[str, list[np.ndarray]] = {
+        k: []
+        for k in (
+            "stance",
+            "pitch",
+            "yaw",
+            "speed",
+            "eye_h",
+            "crouch_f",
+            "w_ready",
+            "health",
+            "stamina",
+            "stamina_max",
+            "suppression",
+            "slot",
+            "wid",
+            "clip",
+            "est",
+            "reserve",
+            "spare_sum",
+        )
+    }
+    for seed in range(num_seeds):
+        state, obs = jitted_reset(jax.random.PRNGKey(seed), spec.tables)
+        assert bool(jnp.all(jnp.isfinite(obs)))
+        a = state.agents
+        buckets["stance"].append(np.asarray(a.stance[:, 0]))
+        buckets["pitch"].append(np.asarray(a.pitch[:, 0]))
+        buckets["yaw"].append(np.asarray(a.yaw[:, 0]))
+        buckets["speed"].append(np.linalg.norm(np.asarray(a.vel[:, 0, :2]), axis=-1))
+        buckets["eye_h"].append(np.asarray(a.motor.eye_height[:, 0]))
+        buckets["crouch_f"].append(np.asarray(a.motor.crouch_frac[:, 0]))
+        buckets["w_ready"].append(np.asarray(a.motor.weapon_ready_timer[:, 0]))
+        buckets["health"].append(np.asarray(a.health[:, 0]))
+        buckets["stamina"].append(np.asarray(a.stamina[:, 0]))
+        buckets["stamina_max"].append(np.asarray(a.motor.stamina_max[:, 0]))
+        buckets["suppression"].append(np.asarray(state.perception.suppression[:, 0]))
+        buckets["slot"].append(np.asarray(a.weapon.slot[:, 0]))
+        buckets["wid"].append(np.asarray(a.weapon.weapon_id[:, 0]))
+        buckets["clip"].append(np.asarray(a.weapon.ammo_in_clip[:, 0]))
+        buckets["est"].append(np.asarray(a.weapon.ammo_estimate[:, 0]))
+        buckets["reserve"].append(np.asarray(a.weapon.ammo_reserve[:, 0]))
+        buckets["spare_sum"].append(np.asarray(jnp.sum(a.weapon.spare_mags[:, 0, :].astype(jnp.int32), axis=-1)))
+    return {k: np.concatenate(v) for k, v in buckets.items()}
+
+
+def _assert_stance_and_motor_invariants(s: dict[str, np.ndarray]) -> None:
+    """Assert stance-coupled pitch, velocity, eye-height, crouch, and weapon-lowering rules."""
+    stance, pitch, speed = s["stance"], s["pitch"], s["speed"]
+    eye_h, crouch_f, w_ready = s["eye_h"], s["crouch_f"], s["w_ready"]
+    prone = stance == STANCE_PRONE
+    crouch = stance == STANCE_CROUCH
+    stand = stance == STANCE_STAND
+    assert int(np.sum(prone)) > 0
+    assert int(np.sum(crouch)) > 0
+    assert int(np.sum(stand)) > 0
+
+    assert np.all(pitch[prone] <= MAX_PRONE_ENTER_PITCH + 1e-4)
+    assert np.all(speed[prone] <= PRONE_SPEED + 1e-3)
+    assert np.allclose(eye_h[prone], PRONE_EYE_HEIGHT, atol=1e-4)
+    assert np.allclose(crouch_f[prone], 0.0, atol=1e-4)
+
+    crawling = prone & (speed > 1.0)
+    assert int(np.sum(crawling)) > 0
+    assert np.allclose(w_ready[crawling], WEAPON_RAISE_SECONDS, atol=1e-4)
+    assert np.allclose(w_ready[~crawling], 0.0, atol=1e-4)
+
+    assert np.all(speed[crouch] <= MAX_CROUCH_SPEED + 1e-3)
+    assert np.allclose(eye_h[crouch], CROUCH_EYE_HEIGHT, atol=1e-4)
+    assert np.allclose(crouch_f[crouch], 1.0, atol=1e-4)
+
+    assert np.all(speed[stand] <= MAX_SPEED + 1e-3)
+    assert np.allclose(eye_h[stand], STAND_EYE_HEIGHT, atol=1e-4)
+    assert np.allclose(crouch_f[stand], 0.0, atol=1e-4)
+
+
+def test_l0_combat_initial_state_randomization_obeys_all_game_rules() -> None:
+    """Uniform L0 combat initial-state randomization satisfies every game rule and spreads across states."""
+    spec = _make_multi_stage_map_spec(
+        num_stages=2,
+        num_agents=4,
+        num_rays=16,
+        enable_rays=True,
+        with_secondary_slot=True,
+    )
+    s = _collect_l0_random_samples(spec)
+    _assert_stance_and_motor_invariants(s)
+
+    pitch, yaw = s["pitch"], s["yaw"]
+    health, stamina, stamina_max, suppression = s["health"], s["stamina"], s["stamina_max"], s["suppression"]
+    slot, wid, clip, est, reserve, spare_sum = s["slot"], s["wid"], s["clip"], s["est"], s["reserve"], s["spare_sum"]
+
+    assert np.all((pitch >= -MAX_VIEW_PITCH - 1e-4) & (pitch <= MAX_VIEW_PITCH + 1e-4))
+    assert np.all((yaw >= -180.0 - 1e-4) & (yaw <= 180.0 + 1e-4))
+    assert float(np.min(pitch)) < -40.0
+    assert float(np.max(pitch)) > 40.0
+    assert float(np.max(yaw) - np.min(yaw)) > 200.0
+
+    assert np.all((health >= 15.0 - 1e-4) & (health <= FULL_HEALTH + 1e-4))
+    assert float(np.min(health)) < 40.0
+    assert float(np.max(health)) > 75.0
+    assert np.all((stamina >= -1e-4) & (stamina <= stamina_max + 1e-4))
+    assert float(np.min(stamina)) < 0.3 * float(stamina_max[0])
+    assert float(np.max(stamina)) > 0.7 * float(stamina_max[0])
+    assert np.all((suppression >= -1e-4) & (suppression <= MAX_LEVEL + 1e-4))
+    assert float(np.min(suppression)) < 25.0
+    assert float(np.max(suppression)) > 75.0
+
+    assert int(np.sum(slot == 0)) > 0
+    assert int(np.sum(slot == 1)) > 0
+    clip_cap = np.where(wid == 1, 15, 30)
+    assert np.all((clip >= 0) & (clip <= clip_cap))
+    assert np.allclose(est, clip.astype(np.float32), atol=1e-5)
+    assert np.all(reserve >= 0)
+    assert np.array_equal(reserve, spare_sum)
+    assert int(np.max(clip) - np.min(clip)) >= 10
+    assert int(np.max(reserve) - np.min(reserve)) >= 50
+
+
+def test_l0_combat_randomize_initial_state_false_is_bit_identical_to_default() -> None:
+    """Explicit randomize_initial_state=False matches default behavior bit-for-bit."""
+    spec = _make_multi_stage_map_spec(num_stages=2, num_agents=4, num_rays=16, enable_rays=True)
+    _, reset_default, _ = make_l0_combat_env_from_map_spec(
+        spec,
+        engagement_range=(200.0, 800.0),
+        batch_size=8,
+        controlled_agent=0,
+    )
+    _, reset_false, _ = make_l0_combat_env_from_map_spec(
+        spec,
+        engagement_range=(200.0, 800.0),
+        batch_size=8,
+        controlled_agent=0,
+        randomize_initial_state=False,
+    )
+    key = jax.random.PRNGKey(42)
+    state_def, obs_def = jax.jit(reset_default)(key, spec.tables)
+    state_off, obs_off = jax.jit(reset_false)(key, spec.tables)
+
+    assert np.array_equal(np.asarray(obs_def), np.asarray(obs_off))
+    for leaf_a, leaf_b in zip(jax.tree_util.tree_leaves(state_def), jax.tree_util.tree_leaves(state_off), strict=True):
+        assert np.array_equal(np.asarray(leaf_a), np.asarray(leaf_b), equal_nan=True)
+
+
+def _assert_stage_batch_invariants(
+    state: SimState,
+    spec: MapSpec,
+    spawn_zones: np.ndarray,
+    stage_is_cache: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Validate per-lane stage, cache health, counterattack timer, spawns, and area indices."""
+    stage = np.asarray(state.objectives.stage, dtype=np.int32)
+    cache_hp = np.asarray(state.objectives.cache_health, dtype=np.float32)
+    ctr = np.asarray(state.objectives.counterattack, dtype=np.bool_)
+    ctr_ticks = np.asarray(state.objectives.counter_ticks, dtype=np.int32)
+    cap_prog = np.asarray(state.objectives.capture_progress, dtype=np.float32)
+    pos = np.asarray(state.agents.pos, dtype=np.float32)
+    area_idx = np.asarray(state.agents.area_idx, dtype=np.int32)
+    team = np.asarray(state.agents.team, dtype=np.int8)
+
+    assert np.all((stage >= 0) & (stage < spec.rules.num_stages))
+    is_cache = stage_is_cache[stage]
+    assert np.allclose(cache_hp, np.where(is_cache, spec.rules.initial_cache_health, 0.0), atol=1e-5)
+    assert not np.any(ctr & is_cache)
+    if np.any(ctr):
+        assert np.allclose(cap_prog[ctr], 1.0, atol=1e-5)
+        assert np.all(ctr_ticks[ctr] == spec.rules.counterattack_duration_ticks)
+    if np.any(~ctr):
+        assert np.allclose(cap_prog[~ctr], 0.0, atol=1e-5)
+        assert np.all(ctr_ticks[~ctr] == spec.rules.round_time_ticks)
+
+    for b in range(stage.shape[0]):
+        s = int(stage[b])
+        for a_i in range(pos.shape[1]):
+            is_att = int(team[b, a_i]) == TEAM_SECURITY
+            expected_xy = spawn_zones[s, 0 if is_att else 1, :2]
+            assert float(np.max(np.abs(pos[b, a_i, :2] - expected_xy))) <= 16.0
+            assert int(area_idx[b, a_i]) == (2 * s if is_att else 2 * s + 1)
+    return stage, ctr, is_cache
+
+
+def test_l1_l2_stage_randomization_obeys_invariants_and_covers_all_stages() -> None:
+    """Multi-stage episode reset samples all stages with valid spawns, cache health, and counterattack timers."""
+    spec = _make_multi_stage_map_spec(num_stages=4, num_agents=4, num_rays=0, enable_rays=False)
+    _, reset_l1, _ = make_level1_env_from_map_spec(spec, batch_size=8, controlled_agent=0, randomize_stage=True)
+    jitted_l1 = jax.jit(reset_l1)
+
+    spawn_zones = np.asarray(spec.tables.spawn_zones)
+    stage_is_cache = np.asarray(spec.rules.stage_is_cache, dtype=np.bool_)
+    stages_all: list[np.ndarray] = []
+    ctr_all: list[np.ndarray] = []
+    cache_stage_flags: list[np.ndarray] = []
+
+    for seed in range(10):
+        state, obs = jitted_l1(jax.random.PRNGKey(seed), spec.tables)
+        assert bool(jnp.all(jnp.isfinite(obs)))
+        stage, ctr, is_cache = _assert_stage_batch_invariants(state, spec, spawn_zones, stage_is_cache)
+        stages_all.append(stage)
+        ctr_all.append(ctr)
+        cache_stage_flags.append(is_cache)
+
+    stages_cat = np.concatenate(stages_all)
+    ctr_cat = np.concatenate(ctr_all)
+    is_cache_cat = np.concatenate(cache_stage_flags)
+    assert set(stages_cat.tolist()) == {0, 1, 2, 3}
+    assert int(np.sum(stages_cat > 0)) > 0
+    assert int(np.sum(ctr_cat & ~is_cache_cat)) > 0
+    assert int(np.sum((~ctr_cat) & ~is_cache_cat)) > 0
+
+    _, reset_l2_flat, _ = make_level2_env_from_map_spec(spec, batch_size=8, randomize_stage=True)
+    state_l2_flat, obs_l2_flat = jax.jit(reset_l2_flat)(jax.random.PRNGKey(99), spec.tables)
+    assert bool(jnp.all(jnp.isfinite(obs_l2_flat)))
+    assert bool(jnp.any(state_l2_flat.objectives.stage > 0))
+
+    _, reset_l2_cmd, _ = make_level2_commander_env_from_map_spec(spec, batch_size=8, randomize_stage=True)
+    hier_state, obs_l2_cmd = jax.jit(reset_l2_cmd)(jax.random.PRNGKey(99), spec.tables)
+    assert bool(jnp.all(jnp.isfinite(obs_l2_cmd)))
+    assert bool(jnp.any(hier_state.sim_state.objectives.stage > 0))
+
+
+def test_stage_randomization_false_is_bit_identical_and_single_stage_is_noop() -> None:
+    """Explicit randomize_stage=False matches default bit-for-bit, and num_stages=1 is a no-op."""
+    spec = _make_multi_stage_map_spec(num_stages=4, num_agents=4, num_rays=0, enable_rays=False)
+    _, reset_def, _ = make_level1_env(spec.tables, spec.config, batch_size=8, rules=spec.rules)
+    _, reset_off, _ = make_level1_env(
+        spec.tables,
+        spec.config,
+        batch_size=8,
+        rules=spec.rules,
+        randomize_stage=False,
+    )
+    key = jax.random.PRNGKey(7)
+    s_def, o_def = jax.jit(reset_def)(key, spec.tables)
+    s_off, o_off = jax.jit(reset_off)(key, spec.tables)
+    assert np.all(np.asarray(s_def.objectives.stage) == 0)
+    assert np.array_equal(np.asarray(o_def), np.asarray(o_off))
+    for leaf_a, leaf_b in zip(jax.tree_util.tree_leaves(s_def), jax.tree_util.tree_leaves(s_off), strict=True):
+        assert np.array_equal(np.asarray(leaf_a), np.asarray(leaf_b), equal_nan=True)
+
+    single_spec = _make_multi_stage_map_spec(num_stages=1, num_agents=4, num_rays=0, enable_rays=False)
+    _, reset_single, _ = make_level1_env_from_map_spec(single_spec, batch_size=8, randomize_stage=True)
+    s_single, o_single = jax.jit(reset_single)(key, single_spec.tables)
+    assert np.all(np.asarray(s_single.objectives.stage) == 0)
+    assert bool(jnp.all(jnp.isfinite(o_single)))
+
+    cfg_default = CoreTrainConfig()
+    cfg_enabled = CoreTrainConfig(randomize_stage=True)
+    assert cfg_default.randomize_stage is False
+    assert cfg_enabled.randomize_stage is True
