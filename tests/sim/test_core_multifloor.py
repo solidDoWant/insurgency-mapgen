@@ -20,6 +20,7 @@ from mapgen.sim.core.explosives import (
 from mapgen.sim.core.map_bridge import (
     FLOOR_LAYER_MERGE_Z,
     _extract_hull_grids,
+    _extract_hull_grids_with_free,
     _rasterize_areas_grid,
     map_spec_from_simmap,
 )
@@ -478,3 +479,104 @@ def test_multifloor_jit_parity_and_core_invariants() -> None:
                 for inner in ast.walk(node):
                     if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute):
                         assert inner.func.attr != "jit"
+
+
+def test_extract_hull_grids_with_free_preserves_matching_clearance() -> None:
+    """_extract_hull_grids_with_free keeps per-layer free clearance aligned with sorted floors."""
+    floors = np.full((4, 4, 3), -np.inf, dtype=np.float32)
+    free = np.zeros((4, 4, 3), dtype=np.float32)
+    floors[2, 2] = np.asarray([144.0, 0.0, 4.0], dtype=np.float32)
+    free[2, 2] = np.asarray([200.0, 110.0, 120.0], dtype=np.float32)
+
+    hull = HullField(origin=np.zeros((2,), dtype=np.float32), floors=floors, free=free, sight=None)
+    _, _, floor_grid, free_grid, _ = _extract_hull_grids_with_free(hull, cell_size=CELL)
+    assert np.allclose(floor_grid[:2, 2, 2], [0.0, 144.0])
+    assert np.allclose(free_grid[:2, 2, 2], [120.0, 200.0])
+    assert bool(np.all(np.isnan(free_grid[2:, 2, 2])))
+
+
+def test_upper_floor_wall_over_doorway_blocks_upper_bot_allows_lower_bot_and_open_ledge() -> None:
+    """Upper-floor bot stops at a solid wall over a lower doorway; lower bot passes; open ledge falls."""
+    cell = 16.0
+    nx, ny = 12, 16
+    floor_grid = np.full((2, nx, ny), np.float32(np.nan), dtype=np.float32)
+    free_grid = np.full((2, nx, ny), np.float32(np.nan), dtype=np.float32)
+
+    # Lower storey at z=0 with ceiling at z=120 everywhere by default.
+    floor_grid[0, :, :] = 0.0
+    free_grid[0, :, :] = 120.0
+
+    # Upper storey floor at z=144 exists for y_idx >= 8 (y >= 128).
+    floor_grid[1, :, 8:] = 144.0
+    free_grid[1, :, 8:] = 200.0
+
+    # For x_idx in [6..10], y_idx < 8 is an open courtyard/ledge (clear sky above lower floor).
+    # For x_idx in [0..5], y_idx < 8 has a lower doorway (floor=0, free=120 -> solid wall above z=120).
+    free_grid[0, 6:11, :8] = 400.0
+
+    tables = SimStaticTables(
+        area_centers=jnp.zeros((1, 3), dtype=jnp.float32),
+        area_rects=jnp.zeros((1, 4), dtype=jnp.float32),
+        area_heights=jnp.zeros((1, 2), dtype=jnp.float32),
+        edge_src=jnp.zeros((1,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((1,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((1,), dtype=jnp.int16),
+        walk_next=jnp.zeros((1, 1), dtype=jnp.int32),
+        walk_dist=jnp.zeros((1, 1), dtype=jnp.float32),
+        num_areas=jnp.asarray(1, dtype=jnp.int32),
+        num_edges=jnp.asarray(0, dtype=jnp.int32),
+        num_doors=jnp.asarray(0, dtype=jnp.int32),
+        num_breakables=jnp.asarray(0, dtype=jnp.int32),
+        hull_grid=jnp.asarray(floor_grid, dtype=jnp.float32),
+        hull_free=jnp.asarray(free_grid, dtype=jnp.float32),
+    )
+    origin_zero = jnp.zeros((1, 2), dtype=jnp.float32)
+    dir_south = jnp.asarray([[[0.0, -1.0]]], dtype=jnp.float32)
+    live = jnp.ones((1, 1), dtype=jnp.bool_)
+
+    def _walk_south(start_xyz: tuple[float, float, float], ticks: int = 25) -> tuple[float, float]:
+        pos = jnp.asarray([[list(start_xyz)]], dtype=jnp.float32)
+        vel_xy = jnp.zeros((1, 1, 2), dtype=jnp.float32)
+        vz = jnp.zeros((1, 1), dtype=jnp.float32)
+        on_ground = jnp.ones((1, 1), dtype=jnp.bool_)
+        airborne = jnp.zeros((1, 1), dtype=jnp.bool_)
+        fall_start = jnp.full((1, 1), jnp.nan, dtype=jnp.float32)
+        for _ in range(ticks):
+            pos, vel_xy, vz, on_ground, airborne, fall_start, _ = _integrate_substeps(
+                pos,
+                vel_xy,
+                vz,
+                on_ground,
+                airborne,
+                fall_start_z=fall_start,
+                dir_scaled=dir_south,
+                wish_speed=jnp.full((1, 1), 180.0, dtype=jnp.float32),
+                speed_cap=jnp.full((1, 1), 180.0, dtype=jnp.float32),
+                ladder_climb_speed=jnp.zeros((1, 1), dtype=jnp.float32),
+                on_ladder=jnp.zeros((1, 1), dtype=jnp.bool_),
+                live=live,
+                tables=tables,
+                origin=origin_zero,
+                cell_size=cell,
+                body_radius=HULL_HALF_WIDTH,
+                substeps=2,
+                h=0.05,
+                init_on_ground=on_ground,
+                init_airborne_jump=airborne,
+            )
+        return float(pos[0, 0, 1]), float(pos[0, 0, 2])
+
+    # 1. Upper-floor bot at (x=48, y=160, z=144) walking south toward wall over doorway (y=128) stops at >= 140.
+    y_upper, z_upper = _walk_south((48.0, 160.0, 144.0))
+    assert y_upper >= 140.0, f"Upper-floor bot clipped through wall over doorway to y={y_upper:.1f}"
+    assert abs(z_upper - 144.0) < 1.0
+
+    # 2. Lower-floor bot at (x=48, y=160, z=0) walking south through doorway passes y < 100.
+    y_lower, z_lower = _walk_south((48.0, 160.0, 0.0))
+    assert y_lower < 100.0, f"Lower-floor bot failed to walk through doorway: y={y_lower:.1f}"
+    assert abs(z_lower - 0.0) < 1.0
+
+    # 3. Upper-floor bot at (x=128, y=160, z=144) walking south off open ledge crosses ledge and falls to z=0.
+    y_ledge, z_ledge = _walk_south((128.0, 160.0, 144.0), ticks=35)
+    assert y_ledge < 100.0, f"Upper-floor bot blocked by open ledge: y={y_ledge:.1f}"
+    assert abs(z_ledge - 0.0) < 2.0, f"Upper-floor bot did not fall to lower floor: z={z_ledge:.1f}"

@@ -357,17 +357,23 @@ def _bridge_open_nav_links(
         )
 
 
-def _extract_hull_grids(
+def _extract_hull_grids_with_free(
     hull_field: HullField,
     cell_size: float = CELL,
-) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
-    """Derive stand/crouch walkability masks, multi-floor height grid, and world origin from ``HullField``.
+) -> tuple[
+    npt.NDArray[np.bool_],
+    npt.NDArray[np.bool_],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32],
+]:
+    """Derive stand/crouch walkability masks, multi-floor height + free-height grids, and origin from ``HullField``.
 
     Preserves raw obstacle-space cells from ``HullField`` without dilation because
     ``HullField`` stores raw obstacle geometry and applies ``±HULL_HALF_WIDTH`` at move time.
-    Returns ``floor_grid`` of shape ``(MAX_FLOOR_LAYERS, nx, ny)`` with distinct floor
-    heights sorted ascending per cell (merging surfaces within ``FLOOR_LAYER_MERGE_Z``) and
-    unused slots padded with ``NaN``.
+    Returns ``floor_grid`` and ``free_grid`` of shape ``(MAX_FLOOR_LAYERS, nx, ny)`` with
+    distinct floor heights sorted ascending per cell (merging surfaces within
+    ``FLOOR_LAYER_MERGE_Z``) and unused slots padded with ``NaN``.
     """
     floors = np.asarray(hull_field.floors, dtype=np.float32)
     free = np.asarray(hull_field.free, dtype=np.float32)
@@ -380,27 +386,49 @@ def _extract_hull_grids(
     walkable_crouch = np.any(crouch_ok_layer, axis=-1)
 
     floor_grid = np.full((MAX_FLOOR_LAYERS, nx, ny), np.float32(np.nan), dtype=np.float32)
+    free_grid = np.full((MAX_FLOOR_LAYERS, nx, ny), np.float32(np.nan), dtype=np.float32)
     if floors.ndim >= 3 and floors.shape[-1] > 0:
         cand = np.where(crouch_ok_layer, floors, np.float32(np.inf))
-        cand_sorted = np.sort(cand, axis=-1)
+        order = np.argsort(cand, axis=-1)
+        cand_sorted = np.take_along_axis(cand, order, axis=-1)
+        free_sorted = np.take_along_axis(free, order, axis=-1)
         n_in = int(cand_sorted.shape[-1])
         first = cand_sorted[..., 0]
         has_first = np.isfinite(first)
         floor_grid[0] = np.where(has_first, first, np.float32(np.nan))
+        free_grid[0] = np.where(has_first, free_sorted[..., 0], np.float32(np.nan))
         last_kept = np.where(has_first, first, np.float32(-np.inf))
         write_idx = np.where(has_first, np.int32(1), np.int32(0))
         for k in range(1, n_in):
             val = cand_sorted[..., k]
-            distinct = np.isfinite(val) & ((val - last_kept) >= np.float32(FLOOR_LAYER_MERGE_Z))
-            for dst_l in range(1, MAX_FLOOR_LAYERS):
-                slot_mask = distinct & (write_idx == dst_l)
-                floor_grid[dst_l] = np.where(slot_mask, val, floor_grid[dst_l])
+            fval = free_sorted[..., k]
+            valid_k = np.isfinite(val)
+            distinct = valid_k & ((val - last_kept) >= np.float32(FLOOR_LAYER_MERGE_Z))
+            merged = valid_k & (~distinct) & (write_idx > 0)
+            for dst_l in range(MAX_FLOOR_LAYERS):
+                if dst_l >= 1:
+                    slot_mask = distinct & (write_idx == dst_l)
+                    floor_grid[dst_l] = np.where(slot_mask, val, floor_grid[dst_l])
+                    free_grid[dst_l] = np.where(slot_mask, fval, free_grid[dst_l])
+                merge_mask = merged & ((write_idx - 1) == dst_l)
+                free_grid[dst_l] = np.where(merge_mask, np.maximum(free_grid[dst_l], fval), free_grid[dst_l])
             last_kept = np.where(distinct, val, last_kept)
             write_idx = np.where(distinct, np.minimum(write_idx + 1, MAX_FLOOR_LAYERS), write_idx)
 
     raw_origin = np.asarray(hull_field.origin, dtype=np.float32).reshape(-1)
     origin_xy = raw_origin[:2].copy() if raw_origin.size >= 2 else np.zeros((2,), dtype=np.float32)
-    return walkable_stand, walkable_crouch, floor_grid, origin_xy
+    return walkable_stand, walkable_crouch, floor_grid, free_grid, origin_xy
+
+
+def _extract_hull_grids(
+    hull_field: HullField,
+    cell_size: float = CELL,
+) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """Derive stand/crouch walkability masks, multi-floor height grid, and world origin from ``HullField``."""
+    walk_stand, walk_crouch, floor_grid, _free_grid, origin_xy = _extract_hull_grids_with_free(
+        hull_field, cell_size=cell_size
+    )
+    return walk_stand, walk_crouch, floor_grid, origin_xy
 
 
 def _rasterize_areas_grid(
@@ -1966,8 +1994,11 @@ def map_spec_from_world(
         sight_field if sight_field is not None else (None if resolved_hull is None else resolved_hull.sight)
     )
 
+    free_grid: npt.NDArray[np.float32] | None = None
     if resolved_hull is not None:
-        walk_stand, walk_crouch, floor_grid, raw_origin = _extract_hull_grids(resolved_hull, cell_size=cell_size)
+        walk_stand, walk_crouch, floor_grid, free_grid, raw_origin = _extract_hull_grids_with_free(
+            resolved_hull, cell_size=cell_size
+        )
     else:
         walk_stand, walk_crouch, floor_grid, raw_origin = _rasterize_areas_grid(
             sim_map.areas,
@@ -2085,6 +2116,7 @@ def map_spec_from_world(
         num_doors=jnp.asarray(num_doors, dtype=jnp.int32),
         num_breakables=jnp.asarray(num_breakables, dtype=jnp.int32),
         hull_grid=jnp.asarray(floor_grid, dtype=jnp.float32),
+        hull_free=None if free_grid is None else jnp.asarray(free_grid, dtype=jnp.float32),
         hull_sdf_stand=jnp.asarray(sdf_stand, dtype=jnp.float32),
         hull_sdf_crouch=jnp.asarray(sdf_crouch, dtype=jnp.float32),
         sight_grid=None if resolved_sight is None else jnp.asarray(resolved_sight.solid, dtype=jnp.uint32),

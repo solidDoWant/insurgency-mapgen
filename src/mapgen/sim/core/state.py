@@ -488,6 +488,8 @@ class SimStaticTables(NamedTuple):
     # Optional spatial hull and sight grids.
     # hull_grid supports float32 [W, H], multi-floor [L, W, H], batched [B, L, W, H], or bool/int masks.
     hull_grid: jax.Array | None = None
+    # Per-layer free vertical clearance matching hull_grid ([L, W, H] or [B, L, W, H]), NaN where unused.
+    hull_free: jax.Array | None = None
     hull_sdf_stand: jax.Array | None = None
     hull_sdf_crouch: jax.Array | None = None
     sight_grid: jax.Array | None = None
