@@ -38,11 +38,39 @@ def init_running_stats(shape: tuple[int, ...] = (), *, initial_count: float = 0.
     )
 
 
+def _batch_moments(
+    x_f32: jax.Array,
+    batch_ndim: int,
+    stats_ndim: int,
+    mask: jax.Array | None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Compute ``(batch_mean, batch_var, batch_count)`` over leading ``batch_ndim`` axes."""
+    batch_axes = tuple(range(batch_ndim))
+    if mask is None:
+        n_int = 1
+        for dim in x_f32.shape[:batch_ndim]:
+            n_int *= dim
+        batch_count = jnp.asarray(float(n_int), dtype=jnp.float32)
+        return jnp.mean(x_f32, axis=batch_axes), jnp.var(x_f32, axis=batch_axes), batch_count
+    m = mask.astype(jnp.float32)
+    if m.shape != x_f32.shape[:batch_ndim]:
+        msg = f"Mask shape {m.shape} does not match batch shape {x_f32.shape[:batch_ndim]}"
+        raise ValueError(msg)
+    m_b = m.reshape((*m.shape, *(1,) * stats_ndim))
+    batch_count = jnp.sum(m)
+    safe_count = jnp.maximum(batch_count, jnp.float32(1.0))
+    batch_mean = jnp.sum(x_f32 * m_b, axis=batch_axes) / safe_count
+    batch_var = jnp.sum(jnp.square(x_f32 - batch_mean) * m_b, axis=batch_axes) / safe_count
+    return batch_mean, batch_var, batch_count
+
+
 def _parallel_moments_update(
     mean: jax.Array,
     var: jax.Array,
     count: jax.Array,
     x: jax.Array,
+    *,
+    mask: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Merge a batch `x` into `(mean, var, count)` using Chan's parallel formula."""
     x_f32 = x.astype(jnp.float32)
@@ -54,33 +82,47 @@ def _parallel_moments_update(
         msg = f"Input trailing shape {x_f32.shape[batch_ndim:]} does not match stats shape {mean.shape}"
         raise ValueError(msg)
 
-    batch_axes = tuple(range(batch_ndim))
     n_int = 1
     for dim in x_f32.shape[:batch_ndim]:
         n_int *= dim
-    batch_count = jnp.asarray(float(n_int), dtype=jnp.float32)
-
     if n_int == 0:
         return mean, var, count
 
-    batch_mean = jnp.mean(x_f32, axis=batch_axes)
-    batch_var = jnp.var(x_f32, axis=batch_axes)
+    batch_mean, batch_var, batch_count = _batch_moments(x_f32, batch_ndim, mean.ndim, mask)
 
     delta = batch_mean - mean
     total_count = count + batch_count
     safe_total = jnp.maximum(total_count, 1.0)
 
-    new_mean = jnp.where(count == 0.0, batch_mean, mean + delta * (batch_count / safe_total))
+    cand_mean = jnp.where(count == 0.0, batch_mean, mean + delta * (batch_count / safe_total))
     m_a = var * count
     m_b = batch_var * batch_count
     m2 = m_a + m_b + jnp.square(delta) * (count * batch_count / safe_total)
-    new_var = jnp.where(count == 0.0, batch_var, m2 / safe_total)
-    return new_mean, jnp.maximum(new_var, 0.0), total_count
+    cand_var = jnp.maximum(jnp.where(count == 0.0, batch_var, m2 / safe_total), 0.0)
+    if mask is None:
+        return cand_mean, cand_var, total_count
+    has_valid = batch_count > 0.0
+    return (
+        jnp.where(has_valid, cand_mean, mean),
+        jnp.where(has_valid, cand_var, var),
+        jnp.where(has_valid, total_count, count),
+    )
 
 
-def update_running_stats(stats: RunningStats, batch: jax.Array) -> RunningStats:
+def update_running_stats(
+    stats: RunningStats,
+    batch: jax.Array,
+    *,
+    mask: jax.Array | None = None,
+) -> RunningStats:
     """Update `stats` with a new batch using Chan's parallel Welford update in float32."""
-    new_mean, new_var, new_count = _parallel_moments_update(stats.mean, stats.var, stats.count, batch)
+    new_mean, new_var, new_count = _parallel_moments_update(
+        stats.mean,
+        stats.var,
+        stats.count,
+        batch,
+        mask=mask,
+    )
     return RunningStats(mean=new_mean, var=new_var, count=new_count)
 
 
@@ -211,6 +253,7 @@ def popart_update(
     beta: float | None = None,
     min_std: float = 1e-4,
     max_std: float = 1e6,
+    mask: jax.Array | None = None,
 ) -> tuple[PopArtState, jax.Array, jax.Array]:
     """Update PopArt statistics and rescale `(kernel, bias)` to preserve outputs.
 
@@ -223,26 +266,34 @@ def popart_update(
     old_std = popart_std(state, min_std=min_std, max_std=max_std)
 
     if beta is None:
-        new_mean, new_var, new_count = _parallel_moments_update(state.mean, state.var, state.count, targets)
+        new_mean, new_var, new_count = _parallel_moments_update(
+            state.mean,
+            state.var,
+            state.count,
+            targets,
+            mask=mask,
+        )
     else:
         targets_f32 = targets.astype(jnp.float32)
         batch_ndim = targets_f32.ndim - state.mean.ndim
         if batch_ndim < 0:
             msg = f"Target rank {targets_f32.ndim} is smaller than stats rank {state.mean.ndim}"
             raise ValueError(msg)
-        batch_axes = tuple(range(batch_ndim))
-        n_int = 1
-        for dim in targets_f32.shape[:batch_ndim]:
-            n_int *= dim
-        batch_mean = jnp.mean(targets_f32, axis=batch_axes)
-        batch_var = jnp.var(targets_f32, axis=batch_axes)
+        batch_mean, batch_var, batch_count = _batch_moments(targets_f32, batch_ndim, state.mean.ndim, mask)
         b = jnp.asarray(beta, dtype=jnp.float32)
         # First update replaces unit-variance placeholder when count is zero.
         ema_mean = (1.0 - b) * state.mean + b * batch_mean
         ema_var = (1.0 - b) * state.var + b * batch_var + b * (1.0 - b) * jnp.square(batch_mean - state.mean)
-        new_mean = jnp.where(state.count == 0.0, batch_mean, ema_mean)
-        new_var = jnp.where(state.count == 0.0, batch_var, jnp.maximum(ema_var, 0.0))
-        new_count = state.count + jnp.asarray(float(n_int), dtype=jnp.float32)
+        cand_mean = jnp.where(state.count == 0.0, batch_mean, ema_mean)
+        cand_var = jnp.where(state.count == 0.0, batch_var, jnp.maximum(ema_var, 0.0))
+        cand_count = state.count + batch_count
+        if mask is None:
+            new_mean, new_var, new_count = cand_mean, cand_var, cand_count
+        else:
+            has_valid = batch_count > 0.0
+            new_mean = jnp.where(has_valid, cand_mean, state.mean)
+            new_var = jnp.where(has_valid, cand_var, state.var)
+            new_count = jnp.where(has_valid, cand_count, state.count)
 
     new_state = PopArtState(mean=new_mean, var=new_var, count=new_count)
     new_std = popart_std(new_state, min_std=min_std, max_std=max_std)

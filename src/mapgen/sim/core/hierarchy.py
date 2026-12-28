@@ -158,6 +158,7 @@ class HierarchicalEnvState(NamedTuple):
     lower_hidden: jax.Array  # float32[B, A, H_lower]
     l0_hidden: jax.Array  # float32[B, A, H_l0]
     active_orders: BotOrder
+    last_lower_action: jax.Array  # float32[B, A, FLAT_ACTION_DIM]
 
 
 class _HierStrideCarry(NamedTuple):
@@ -166,6 +167,7 @@ class _HierStrideCarry(NamedTuple):
     state: SimState
     lower_hidden: jax.Array
     l0_hidden: jax.Array
+    last_lower_action: jax.Array
     final_obs: jax.Array
     reward: jax.Array
     terminated: jax.Array
@@ -806,6 +808,7 @@ def _init_hier_stride_carry(
         state=env_state.sim_state,
         lower_hidden=env_state.lower_hidden,
         l0_hidden=env_state.l0_hidden,
+        last_lower_action=env_state.last_lower_action,
         final_obs=jnp.zeros((resolved_batch, step_obs_dim), dtype=jnp.float32),
         reward=jnp.zeros((resolved_batch,), dtype=jnp.float32),
         terminated=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
@@ -851,6 +854,7 @@ def _update_hier_stride_carry(
     stepped_state: SimState,
     next_lower_h: jax.Array,
     next_l0_h: jax.Array,
+    next_last_lower_action: jax.Array | None = None,
     step_obs: jax.Array,
     step_reward: jax.Array,
     out: StepOut,
@@ -858,10 +862,12 @@ def _update_hier_stride_carry(
     """Update :class:`_HierStrideCarry` for one inner tick while freezing already-done lanes."""
     was_done = carry.done
     active = ~was_done
+    resolved_last_lower = carry.last_lower_action if next_last_lower_action is None else next_last_lower_action
     return _HierStrideCarry(
         state=_select_lane_mask(was_done, carry.state, stepped_state),
         lower_hidden=jnp.where(was_done[:, None, None], carry.lower_hidden, next_lower_h),
         l0_hidden=jnp.where(was_done[:, None, None], carry.l0_hidden, next_l0_h),
+        last_lower_action=jnp.where(was_done[:, None, None], carry.last_lower_action, resolved_last_lower),
         final_obs=jnp.where(was_done[:, None], carry.final_obs, step_obs),
         reward=jnp.where(was_done, carry.reward, carry.reward + step_reward),
         terminated=jnp.where(was_done, carry.terminated, out.terminated),
@@ -889,6 +895,7 @@ def _init_hier_team_stride_carry(
         state=env_state.sim_state,
         lower_hidden=env_state.lower_hidden,
         l0_hidden=env_state.l0_hidden,
+        last_lower_action=env_state.last_lower_action,
         final_obs=jnp.zeros((resolved_batch, n_att, step_obs_dim), dtype=jnp.float32),
         reward=jnp.zeros((resolved_batch, n_att), dtype=jnp.float32),
         terminated=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
@@ -910,6 +917,7 @@ def _finalize_hier_team_step_out(
     resolved_batch: int,
     n_att: int,
     step_obs_dim: int,
+    valid_mask: jax.Array,
     auto_reset: bool,
     reset_key: PRNGKey,
     reset_fn: ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -922,6 +930,7 @@ def _finalize_hier_team_step_out(
         lower_hidden=final_carry.lower_hidden,
         l0_hidden=final_carry.l0_hidden,
         active_orders=active_orders,
+        last_lower_action=final_carry.last_lower_action,
     )
     final_obs_flat = final_carry.final_obs.reshape((policy_batch, step_obs_dim))
     reward_flat = final_carry.reward.reshape((policy_batch,))
@@ -948,6 +957,8 @@ def _finalize_hier_team_step_out(
         "blast_damage": final_carry.blast_damage,
         "cache_damage": final_carry.cache_damage,
         "episode_return": final_carry.state.episode_return,
+        "valid_mask": valid_mask,
+        "terminal_timeout": trunc_flat,
     }
     info = _finalize_step_info(base_info, final_obs_flat, None)
     return next_hier, make_step_out(next_obs_flat, reward_flat, term_flat, trunc_flat, info=info)
@@ -1005,6 +1016,7 @@ def _make_level1_hierarchical_team_env(
             lower_hidden=jnp.zeros((resolved_batch, num_agents, lower_h_dim), dtype=jnp.float32),
             l0_hidden=jnp.zeros((resolved_batch, num_agents, 1), dtype=jnp.float32),
             active_orders=empty_bot_order(resolved_batch, num_agents),
+            last_lower_action=jnp.zeros((resolved_batch, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32),
         )
         return hier_state, full_obs[:, :n_att, :].reshape((policy_batch, step_obs_dim))
 
@@ -1019,6 +1031,9 @@ def _make_level1_hierarchical_team_env(
             raise ValueError(f"Expected action shape {(policy_batch, FLAT_ACTION_DIM)}, got {l1_act_flat.shape}")
 
         scan_key, reset_key = jax.random.split(key) if auto_reset else (key, key)
+        valid_mask = (state.sim_state.agents.active_mask[:, :n_att] & state.sim_state.agents.alive[:, :n_att]).reshape(
+            (policy_batch,)
+        )
         init_carry = _init_hier_team_stride_carry(
             state,
             resolved_batch=resolved_batch,
@@ -1079,6 +1094,7 @@ def _make_level1_hierarchical_team_env(
                 state=_select_lane_mask(was_done, carry.state, stepped_state),
                 lower_hidden=jnp.where(was_done[:, None, None], carry.lower_hidden, next_lower_h),
                 l0_hidden=carry.l0_hidden,
+                last_lower_action=carry.last_lower_action,
                 final_obs=jnp.where(was_done[:, None, None], carry.final_obs, out.obs[:, :n_att, :]),
                 reward=jnp.where(was_done[:, None], carry.reward, carry.reward + step_reward),
                 terminated=jnp.where(was_done, carry.terminated, out.terminated),
@@ -1104,6 +1120,7 @@ def _make_level1_hierarchical_team_env(
             resolved_batch=resolved_batch,
             n_att=n_att,
             step_obs_dim=step_obs_dim,
+            valid_mask=valid_mask,
             auto_reset=auto_reset,
             reset_key=reset_key,
             reset_fn=reset_fn,
@@ -1182,6 +1199,7 @@ def make_level1_hierarchical_env(
             lower_hidden=jnp.zeros((resolved_batch, num_agents, lower_h_dim), dtype=jnp.float32),
             l0_hidden=jnp.zeros((resolved_batch, num_agents, 1), dtype=jnp.float32),
             active_orders=empty_bot_order(resolved_batch, num_agents),
+            last_lower_action=jnp.zeros((resolved_batch, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32),
         )
         return hier_state, obs
 
@@ -1267,6 +1285,7 @@ def make_level1_hierarchical_env(
             lower_hidden=final_carry.lower_hidden,
             l0_hidden=final_carry.l0_hidden,
             active_orders=state.active_orders,
+            last_lower_action=final_carry.last_lower_action,
         )
         base_info: dict[str, Any] = {
             "outcome": final_carry.state.objectives.outcome,
@@ -1278,6 +1297,7 @@ def make_level1_hierarchical_env(
             "blast_damage": final_carry.blast_damage,
             "cache_damage": final_carry.cache_damage,
             "episode_return": final_carry.state.episode_return,
+            "terminal_timeout": final_carry.truncated,
         }
         info = _finalize_step_info(base_info, final_carry.final_obs, None)
         return next_hier, make_step_out(
@@ -1294,6 +1314,27 @@ def make_level1_hierarchical_env(
     return spec, reset_fn, step_fn
 
 
+_DEFAULT_LEVEL1_STRIDE = 6
+
+
+def _resolve_lower_policy_stride(lower_policy: LoadedCorePolicy | None, lower_stride: int | None) -> int:
+    """Resolve inner tick stride for a frozen Level-1 policy inside Level-2 Team Commander."""
+    if lower_stride is not None:
+        if lower_stride < 1:
+            raise ValueError(f"lower_stride must be >= 1, got {lower_stride}")
+        return lower_stride
+    if lower_policy is None:
+        return 1
+    meta = lower_policy.meta
+    cfg = meta.get("config", {}) if isinstance(meta.get("config"), dict) else {}
+    raw_stride = cfg.get("decision_stride")
+    if isinstance(raw_stride, int) and raw_stride >= 1:
+        return raw_stride
+    if str(meta.get("level", "")) == "level0":
+        return 1
+    return _DEFAULT_LEVEL1_STRIDE
+
+
 @dataclass(frozen=True, slots=True)
 class _CommanderEnvCtx:
     """Immutable configuration context for Level-2 Team Commander reset/step closures."""
@@ -1305,6 +1346,7 @@ class _CommanderEnvCtx:
     num_agents: int
     controlled_agent: int
     decision_stride: int
+    lower_stride: int
     step_obs_dim: int
     lower_h_dim: int
     l0_h_dim: int
@@ -1323,39 +1365,48 @@ def _commander_tick_ctrl_action(
     carry: _HierStrideCarry,
     orders: BotOrder,
     params: SimStaticTables,
-) -> tuple[SimAction, jax.Array, jax.Array]:
+) -> tuple[SimAction, jax.Array, jax.Array, jax.Array]:
     """Compute per-agent controlled actions for one inner tick from orders and optional frozen lower policies."""
     order_act = order_following_sim_action(key, carry.state, params, ctx.config, orders, rules=ctx.active_rules)
     if ctx.lower_policy is None and ctx.l0_policy is None:
-        return order_act, carry.lower_hidden, carry.l0_hidden
+        return order_act, carry.lower_hidden, carry.l0_hidden, carry.last_lower_action
 
     obs_all = _build_obs(carry.state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)
     next_lower_h = carry.lower_hidden
     next_l0_h = carry.l0_hidden
-
-    if ctx.lower_policy is not None and ctx.l0_policy is not None:
-        l1_flat, next_lower_h = eval_frozen_policy_per_agent(ctx.lower_policy, obs_all, carry.lower_hidden, carry.done)
-        l0_flat, next_l0_h = eval_frozen_policy_per_agent(ctx.l0_policy, obs_all, carry.l0_hidden, carry.done)
-        mod_flat = jax.vmap(modulate_l0_action_with_l1, in_axes=(1, 1), out_axes=1)(l0_flat, l1_flat)
-        lower_act = _decode_per_agent_flat_actions(
-            mod_flat,
-            batch_size=ctx.resolved_batch,
-            num_agents=ctx.num_agents,
-            controlled_agent=ctx.controlled_agent,
-        )
-        return blend_order_and_lower_action(order_act, lower_act), next_lower_h, next_l0_h
+    next_last_lower = carry.last_lower_action
 
     if ctx.lower_policy is not None:
-        lower_flat, next_lower_h = eval_frozen_policy_per_agent(
+        cand_l1_flat, cand_lower_h = eval_frozen_policy_per_agent(
             ctx.lower_policy, obs_all, carry.lower_hidden, carry.done
         )
+        if ctx.lower_stride > 1:
+            update_lower = (carry.state.tick % jnp.int32(ctx.lower_stride)) == jnp.int32(0)
+            l1_flat = jnp.where(update_lower[:, None, None], cand_l1_flat, carry.last_lower_action)
+            next_lower_h = jnp.where(update_lower[:, None, None], cand_lower_h, carry.lower_hidden)
+        else:
+            l1_flat = cand_l1_flat
+            next_lower_h = cand_lower_h
+        next_last_lower = l1_flat
+
+        if ctx.l0_policy is not None:
+            l0_flat, next_l0_h = eval_frozen_policy_per_agent(ctx.l0_policy, obs_all, carry.l0_hidden, carry.done)
+            mod_flat = jax.vmap(modulate_l0_action_with_l1, in_axes=(1, 1), out_axes=1)(l0_flat, l1_flat)
+            lower_act = _decode_per_agent_flat_actions(
+                mod_flat,
+                batch_size=ctx.resolved_batch,
+                num_agents=ctx.num_agents,
+                controlled_agent=ctx.controlled_agent,
+            )
+            return blend_order_and_lower_action(order_act, lower_act), next_lower_h, next_l0_h, next_last_lower
+
         lower_act = _decode_per_agent_flat_actions(
-            lower_flat,
+            l1_flat,
             batch_size=ctx.resolved_batch,
             num_agents=ctx.num_agents,
             controlled_agent=ctx.controlled_agent,
         )
-        return blend_order_and_lower_action(order_act, lower_act), next_lower_h, next_l0_h
+        return blend_order_and_lower_action(order_act, lower_act), next_lower_h, next_l0_h, next_last_lower
 
     assert ctx.l0_policy is not None
     l0_flat, next_l0_h = eval_frozen_policy_per_agent(ctx.l0_policy, obs_all, carry.l0_hidden, carry.done)
@@ -1365,7 +1416,7 @@ def _commander_tick_ctrl_action(
         num_agents=ctx.num_agents,
         controlled_agent=ctx.controlled_agent,
     )
-    return blend_order_and_lower_action(order_act, l0_act), next_lower_h, next_l0_h
+    return blend_order_and_lower_action(order_act, l0_act), next_lower_h, next_l0_h, next_last_lower
 
 
 def _validate_commander_lower_policies(
@@ -1446,6 +1497,7 @@ def make_level2_commander_env(
     controlled_mask_fn: ControlledMaskFn | None = None,
     lower_policy: LoadedCorePolicy | None = None,
     l0_policy: LoadedCorePolicy | None = None,
+    lower_stride: int | None = None,
     throw_policy: ThrowPolicyFn | None = None,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
@@ -1459,6 +1511,7 @@ def make_level2_commander_env(
     """Build a Level-2 Team Commander environment with multi-bot order execution and partial control."""
     if decision_stride < 1:
         raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
+    resolved_lower_stride = _resolve_lower_policy_stride(lower_policy, lower_stride)
     var_defenders = _validate_defender_range(min_defenders, max_defenders)
     num_agents = config.caps.agents
     _validate_commander_lower_policies(
@@ -1488,6 +1541,7 @@ def make_level2_commander_env(
         num_agents=num_agents,
         controlled_agent=controlled_agent,
         decision_stride=decision_stride,
+        lower_stride=resolved_lower_stride,
         step_obs_dim=step_obs_dim,
         lower_h_dim=policy_hidden_dim(lower_policy),
         l0_h_dim=policy_hidden_dim(l0_policy),
@@ -1518,6 +1572,7 @@ def make_level2_commander_env(
             lower_hidden=jnp.zeros((resolved_batch, num_agents, ctx.lower_h_dim), dtype=jnp.float32),
             l0_hidden=jnp.zeros((resolved_batch, num_agents, ctx.l0_h_dim), dtype=jnp.float32),
             active_orders=empty_bot_order(resolved_batch, num_agents),
+            last_lower_action=jnp.zeros((resolved_batch, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32),
         )
         return hier_state, obs
 
@@ -1542,7 +1597,9 @@ def make_level2_commander_env(
 
         def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, None]:
             k_ord, k_tick = jax.random.split(tick_key)
-            ctrl_action, next_lower_h, next_l0_h = _commander_tick_ctrl_action(ctx, k_ord, carry, orders, params)
+            ctrl_action, next_lower_h, next_l0_h, next_last_lower = _commander_tick_ctrl_action(
+                ctx, k_ord, carry, orders, params
+            )
             if npc_policy is None:
                 idle_mask = jnp.zeros((resolved_batch, num_agents), dtype=jnp.bool_)
                 zero_act = decode_flat_action(
@@ -1606,6 +1663,7 @@ def make_level2_commander_env(
                 stepped_state=stepped_state,
                 next_lower_h=next_lower_h,
                 next_l0_h=next_l0_h,
+                next_last_lower_action=next_last_lower,
                 step_obs=step_obs,
                 step_reward=_compute_hier_step_reward(
                     carry.state,
@@ -1626,6 +1684,7 @@ def make_level2_commander_env(
             lower_hidden=final_carry.lower_hidden,
             l0_hidden=final_carry.l0_hidden,
             active_orders=orders,
+            last_lower_action=final_carry.last_lower_action,
         )
         base_info: dict[str, Any] = {
             "outcome": final_carry.state.objectives.outcome,
@@ -1637,6 +1696,7 @@ def make_level2_commander_env(
             "blast_damage": final_carry.blast_damage,
             "cache_damage": final_carry.cache_damage,
             "episode_return": final_carry.state.episode_return,
+            "terminal_timeout": final_carry.truncated,
         }
         info = _finalize_step_info(base_info, final_carry.final_obs, active_mask)
         return next_hier, make_step_out(
@@ -1667,6 +1727,7 @@ def make_level2_commander_env_from_map_spec(
     controlled_mask_fn: ControlledMaskFn | None = None,
     lower_policy: LoadedCorePolicy | None = None,
     l0_policy: LoadedCorePolicy | None = None,
+    lower_stride: int | None = None,
     throw_policy: ThrowPolicyFn | None = None,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
@@ -1693,6 +1754,7 @@ def make_level2_commander_env_from_map_spec(
         controlled_mask_fn=controlled_mask_fn,
         lower_policy=lower_policy,
         l0_policy=l0_policy,
+        lower_stride=lower_stride,
         throw_policy=throw_policy,
         min_defenders=min_defenders,
         max_defenders=max_defenders,

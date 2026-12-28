@@ -2257,6 +2257,7 @@ def make_l0_combat_env_from_map_spec(
         info = _finalize_step_info(out.info, ctrl_obs, None)
         info["outcome_reward"] = duel_out.outcome_reward
         info["combat_reward"] = duel_out.shaped_reward
+        info["terminal_timeout"] = duel_out.duel_truncated
         return next_state, make_step_out(
             ctrl_obs,
             duel_out.shaped_reward,

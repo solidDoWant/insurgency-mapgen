@@ -1534,6 +1534,7 @@ def sim_step(
         "blast_damage": jnp.where(active_lane[:, None], expl_out.blast_damage, jnp.float32(0.0)),
         "cache_damage": jnp.where(active_lane, eff_cache_damage, jnp.float32(0.0)),
         "episode_return": next_state.episode_return,
+        "terminal_timeout": truncated,
     }
     if pickup_out is not None:
         info["pickup_ordered"] = active_lane & pickup_out.pickup_ordered
