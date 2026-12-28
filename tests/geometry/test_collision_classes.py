@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from srctools.bsp import BSP
+from srctools.bsp import BSP, BSP_LUMPS, Brush, BrushSide, Plane, TexData, TexInfo
+from srctools.const import BSPContents, SurfFlags
+from srctools.math import Vec
 
 from mapgen.geometry.collision import (
     FLOOR_BRUSH_ENTITIES,
@@ -301,3 +304,62 @@ def test_only_a_func_wall_loses_its_angles(classname: str, turned: bool) -> None
         )
 
     assert (low() != low(angles="0 45 0")) == turned
+
+
+def _a_map_over_its_sky_room() -> Any:
+    """A made-up map: the miniature room of the sky (area 1) lies 936 units under a floor. The floor and the walls of
+    the room are in one leaf only, the solid one between the two spaces, as in maps where it reaches that far."""
+    room = ((-64, -64, -1064), (64, 64, -936))
+    texture = TexInfo(
+        Vec(), 0.0, Vec(), 0.0, Vec(), 0.0, Vec(), 0.0, SurfFlags.NONE, TexData("tools/test", Vec(), 64, 64)
+    )
+
+    def box(low: tuple[int, int, int], high: tuple[int, int, int]) -> Brush:
+        sides = []
+        for axis in range(3):
+            normal = [0.0, 0.0, 0.0]
+            normal[axis] = 1.0
+            sides += [Plane(Vec(*normal), high[axis]), Plane(-Vec(*normal), -low[axis])]
+        return Brush(BSPContents.SOLID, [BrushSide(plane, texture, -1, False) for plane in sides])
+
+    brushes = [
+        box((-64, -64, -1080), (64, 64, -1064)),  # the floor of the room
+        box((64, -64, -1064), (80, 64, -936)),  # a wall of the room
+        box((-512, -512, -16), (512, 512, 0)),  # the floor of the map
+    ]
+
+    def leaf(contents: int, area: int, low: tuple[int, ...], high: tuple[int, ...], count: int) -> bytes:
+        return struct.pack("<ihH6h4Hhh", contents, 0, area, *low, *high, 0, 0, 0, count, -1, 0)
+
+    def lump(data: bytes) -> Any:
+        return SimpleNamespace(data=data, version=1)
+
+    leaves = [
+        leaf(1, 0, (-512, -512, -1080), (512, 512, 0), len(brushes)),
+        leaf(0, 1, *room, 0),
+        leaf(0, 2, (-512, -512, 0), (512, 512, 512), 0),
+    ]
+    # Above z = 0 the map, below it the room.
+    node = struct.pack("<i2i6hHHhh", 0, -1 - 2, -1 - 1, -512, -512, -1080, 512, 512, 512, 0, 0, 0, 0)
+    entities = BSP(BOX).ents
+    world = entities.create_ent(classname="worldspawn")
+    camera = entities.create_ent(classname="sky_camera", origin="0 0 -1000")
+    return SimpleNamespace(
+        ents=SimpleNamespace(by_class={"worldspawn": [world], "sky_camera": [camera]}),
+        lumps={
+            BSP_LUMPS.LEAFS: lump(b"".join(leaves)),
+            BSP_LUMPS.NODES: lump(node),
+            BSP_LUMPS.PLANES: lump(struct.pack("<4fi", 0, 0, 1, 0, 2)),
+            BSP_LUMPS.MODELS: lump(bytes(48)),
+            BSP_LUMPS.LEAFBRUSHES: lump(struct.pack("<3H", 0, 1, 2)),
+        },
+        bmodels={world: SimpleNamespace(node=SimpleNamespace(iter_leafs=lambda: [SimpleNamespace(brushes=brushes)]))},
+        brushes=brushes,
+    )
+
+
+def test_a_floor_in_a_solid_leaf_that_reaches_the_sky_room_stays_and_the_room_goes() -> None:
+    mesh = mesh_from_brushes(collision_brushes(_a_map_over_its_sky_room()))
+    assert mesh.vertices[:, 2].min() == -16
+    assert mesh.vertices[:, 2].max() == 0
+    assert not mesh.visible((0, 0, 64), (0, 0, -64))

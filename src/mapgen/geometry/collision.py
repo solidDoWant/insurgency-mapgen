@@ -368,6 +368,7 @@ class SkyAreas:
         self._brush_areas: dict[int, set[int]] = {}
         self._brush_bounds: dict[int, tuple[NDArray[np.int64], NDArray[np.int64]]] = {}
         self._interior: tuple[NDArray[np.int64], NDArray[np.int64]] | None = None
+        self._held: dict[int, bool] = {}  # the answers of `holds_brush` that needed the brush's own box
         self._nodes = b""
         self._planes = b""
         self._head = 0
@@ -439,18 +440,28 @@ class SkyAreas:
         inner_low, inner_high = self._interior
         return bool((low >= inner_low - _SKY_MARGIN).all() and (high <= inner_high + _SKY_MARGIN).all())
 
-    def holds_brush(self, index: int) -> bool:
-        """Whether a brush (by its index in the BSP) is part of a sky area: it touches no other area, and the box
-        of the leaves that list it meets the box of the sky area's own leaves, so the walls of the miniature
-        room go with its interior."""
-        if self._interior is None or index not in self._brush_bounds:
+    def _meets_interior(self, low: NDArray[Any], high: NDArray[Any]) -> bool:
+        """Whether a box meets the box of the sky area's own leaves, within the margin."""
+        if self._interior is None:
             return False
-        if self._brush_areas[index] - {0} - self.areas:
-            return False
-        low, high = self._brush_bounds[index]
         inner_low, inner_high = self._interior
-        margin = _SKY_MARGIN
-        return bool((low <= inner_high + margin).all() and (high >= inner_low - margin).all())
+        return bool((low <= inner_high + _SKY_MARGIN).all() and (high >= inner_low - _SKY_MARGIN).all())
+
+    def holds_brush(self, index: int, brush: Brush) -> bool:
+        """Whether a world brush (and its index in the BSP) is part of a sky area: it touches no other area, and its
+        own box meets the box of the sky area's own leaves, so the walls of the miniature room go with its interior.
+
+        The box of the leaves that list the brush is not enough: a solid leaf can reach from a floor of the map
+        down to the miniature room."""
+        if index not in self._brush_bounds or self._brush_areas[index] - {0} - self.areas:
+            return False
+        if not self._meets_interior(*self._brush_bounds[index]):
+            return False
+        if index not in self._held:
+            planes = brush_planes(brush, contents=brush.contents)
+            box = None if planes is None else _brush_box(planes)
+            self._held[index] = box is None or self._meets_interior(*box)
+        return self._held[index]
 
 
 _SKY_CACHE: weakref.WeakKeyDictionary[BSP, SkyAreas] = weakref.WeakKeyDictionary()
@@ -523,7 +534,7 @@ def labelled_collision_brushes(
             continue
         for leaf in model.node.iter_leafs():
             for brush in leaf.brushes:
-                if entity is world and not floor_only and sky.holds_brush(brush_index[id(brush)]):
+                if entity is world and not floor_only and sky.holds_brush(brush_index[id(brush)], brush):
                     continue
                 placements.setdefault(id(brush), placement)
                 sources.setdefault(id(brush), label)
