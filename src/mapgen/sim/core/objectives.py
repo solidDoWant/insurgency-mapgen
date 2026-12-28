@@ -375,6 +375,55 @@ def _apply_resupply(
     )
 
 
+def _respawn_other_slot_ammo(
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    do_respawn: jax.Array,
+    resupply_clip: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Reset inactive-slot clip, reserve, and spare magazines on respawn."""
+    has_other = agents.weapon.other_slot_weapon_id >= jnp.int32(0)
+    if isinstance(tables.weapon_tables, BallisticsTables):
+        wt_other = tables.weapon_tables
+        other_wid = jnp.clip(agents.weapon.other_slot_weapon_id, 0, int(wt_other.clip_size.shape[0]) - 1)
+        other_clip_cap = wt_other.clip_size[other_wid].astype(jnp.int16)
+        other_is_single = (
+            jnp.zeros_like(has_other, dtype=jnp.bool_)
+            if wt_other.single_round is None
+            else wt_other.single_round[other_wid].astype(jnp.bool_)
+        )
+    else:
+        other_clip_cap = jnp.full_like(agents.weapon.other_slot_clip, jnp.int16(resupply_clip))
+        other_is_single = jnp.zeros_like(has_other, dtype=jnp.bool_)
+    respawn_other_clip = jnp.where(do_respawn & has_other, other_clip_cap, agents.weapon.other_slot_clip)
+    raw_other_reserve = (other_clip_cap.astype(jnp.int32) * jnp.int32(2)).astype(jnp.int16)
+    fresh_other_spares = init_spare_mags(
+        raw_other_reserve,
+        other_clip_cap,
+        max_mags=agents.weapon.other_slot_spare_mags.shape[-1],
+    )
+    respawn_other_spares = jnp.where(
+        (do_respawn & has_other & ~other_is_single)[..., None],
+        fresh_other_spares,
+        jnp.where(
+            (do_respawn & (~has_other | other_is_single))[..., None],
+            jnp.zeros_like(agents.weapon.other_slot_spare_mags),
+            agents.weapon.other_slot_spare_mags,
+        ),
+    )
+    respawn_other_reserve = jnp.where(
+        do_respawn & has_other,
+        jnp.where(
+            other_is_single,
+            raw_other_reserve,
+            jnp.sum(respawn_other_spares.astype(jnp.int32), axis=-1).astype(jnp.int16),
+        ),
+        jnp.where(do_respawn, jnp.int16(0), agents.weapon.other_slot_reserve),
+    )
+    return respawn_other_clip, respawn_other_reserve, respawn_other_spares
+
+
 def _apply_capture_heal_and_respawn(
     agents: AgentState,
     tables: SimStaticTables,
@@ -436,10 +485,19 @@ def _apply_capture_heal_and_respawn(
         jnp.sum(respawn_spares.astype(jnp.int32), axis=-1).astype(jnp.int16),
         raw_respawn_reserve,
     )
+    respawn_other_clip, respawn_other_reserve, respawn_other_spares = _respawn_other_slot_ammo(
+        agents,
+        tables,
+        do_respawn=do_respawn,
+        resupply_clip=rules.resupply_clip,
+    )
     respawn_weapon = agents.weapon._replace(
         ammo_in_clip=respawn_clip,
         ammo_reserve=respawn_reserve,
         spare_mags=respawn_spares,
+        other_slot_clip=respawn_other_clip,
+        other_slot_reserve=respawn_other_reserve,
+        other_slot_spare_mags=respawn_other_spares,
         ammo_estimate=jnp.where(do_respawn, respawn_clip.astype(jnp.float32), agents.weapon.ammo_estimate),
         fire_cooldown=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.fire_cooldown),
         reload_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.reload_timer),

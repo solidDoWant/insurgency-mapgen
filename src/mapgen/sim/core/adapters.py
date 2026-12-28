@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
 
 import jax
@@ -2168,7 +2168,7 @@ def make_level0_env_from_map_spec(
     """Build a level-0 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level0_env(
         spec.tables,
-        spec.config,
+        replace(spec.config, enable_gear_toggles=True),
         batch_size=batch_size,
         rules=spec.rules,
         max_ticks=max_ticks,
@@ -2205,7 +2205,7 @@ def make_level1_env_from_map_spec(
     """Build a level-1 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level1_env(
         spec.tables,
-        spec.config,
+        replace(spec.config, enable_gear_toggles=True),
         decision_stride=decision_stride,
         batch_size=batch_size,
         rules=spec.rules,
@@ -2245,7 +2245,7 @@ def make_level2_env_from_map_spec(
     """Build a level-2 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level2_env(
         spec.tables,
-        spec.config,
+        replace(spec.config, enable_gear_toggles=True),
         decision_stride=decision_stride,
         batch_size=batch_size,
         rules=spec.rules,
