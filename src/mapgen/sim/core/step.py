@@ -61,7 +61,7 @@ from mapgen.sim.core.movement import (
     step_movement,
     wrap_yaw,
 )
-from mapgen.sim.core.objectives import ObjectiveRules, step_objectives
+from mapgen.sim.core.objectives import ObjectiveRules, _extract_active_zone, _extract_spawn_centers, step_objectives
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -997,6 +997,84 @@ def sim_reset(
     return state, obs
 
 
+_DEFAULT_COUNTERATTACK_RESET_PROB: Final = 0.25
+
+
+def randomize_episode_stage(
+    key: jax.Array,
+    state: SimState,
+    tables: SimStaticTables,
+    rules: ObjectiveRules,
+    *,
+    counterattack_prob: float = _DEFAULT_COUNTERATTACK_RESET_PROB,
+) -> SimState:
+    """Uniformly sample an active objective stage and reposition teams to its spawns.
+
+    Pure JAX, branchless across lanes and agents, returning ``state`` unchanged when
+    only a single stage exists. Updates ``agents.pos``, ``agents.yaw``,
+    ``agents.area_idx``, ``objectives.stage``, ``objectives.cache_health``,
+    ``objectives.capture_progress``, ``objectives.counterattack``, and
+    ``objectives.counter_ticks``.
+    """
+    zones = tables.objective_zones
+    if zones is not None:
+        num_stages = int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
+    else:
+        num_stages = int(rules.num_stages)
+    if num_stages <= 1:
+        return state
+
+    b, a = state.agents.alive.shape
+    k_stage, k_jitter, k_ctr = jax.random.split(key, 3)
+    stage = jax.random.randint(k_stage, (b,), 0, num_stages, dtype=jnp.int32)
+
+    agents = state.agents
+    spawn_pair = _extract_spawn_centers(tables, stage, b, num_stages)
+    if spawn_pair is not None:
+        att_spawn, def_spawn = spawn_pair
+        is_att = agents.team == jnp.int8(rules.attacking_team)
+        base_pos = jnp.where(is_att[..., None], att_spawn[:, None, :], def_spawn[:, None, :])
+        jitter_xy = jax.random.uniform(
+            k_jitter,
+            (b, a, 2),
+            dtype=jnp.float32,
+            minval=-_SPAWN_JITTER_UNITS,
+            maxval=_SPAWN_JITTER_UNITS,
+        )
+        jitter = jnp.concatenate([jitter_xy, jnp.zeros((b, a, 1), dtype=jnp.float32)], axis=-1)
+        pos = (base_pos + jitter).astype(jnp.float32)
+        target_pos = jnp.where(is_att[..., None], def_spawn[:, None, :], att_spawn[:, None, :])
+        look_xy = target_pos[..., :2] - pos[..., :2]
+        yaw = wrap_yaw(jnp.rad2deg(jnp.arctan2(look_xy[..., 1], look_xy[..., 0])))
+        area_idx = _nearest_area_indices(pos, tables)
+        agents = agents._replace(pos=pos, yaw=yaw, area_idx=area_idx)
+
+    _, _, is_cache, _ = _extract_active_zone(tables, stage, b, rules)
+    cache_health = jnp.where(
+        is_cache,
+        jnp.float32(rules.initial_cache_health),
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
+    ctr_draw = jax.random.uniform(k_ctr, (b,), dtype=jnp.float32) < jnp.float32(counterattack_prob)
+    counterattack = (~is_cache) & ctr_draw
+    ctr_ticks = jnp.int32(max(1, int(rules.counterattack_duration_ticks)))
+    counter_ticks = jnp.where(
+        counterattack,
+        ctr_ticks,
+        jnp.int32(rules.round_time_ticks),
+    ).astype(jnp.int32)
+    capture_progress = jnp.where(counterattack, jnp.float32(1.0), jnp.float32(0.0)).astype(jnp.float32)
+
+    objectives = state.objectives._replace(
+        stage=stage.astype(jnp.int16),
+        capture_progress=capture_progress,
+        cache_health=cache_health,
+        counterattack=counterattack,
+        counter_ticks=counter_ticks,
+    )
+    return state._replace(agents=agents, objectives=objectives)
+
+
 def _freeze_terminal_lanes[TreeT](was_terminal: jax.Array, prev_tree: TreeT, next_tree: TreeT) -> TreeT:
     """Keep leaves unchanged on lanes that were already terminal before this step."""
     batch_shape = was_terminal.shape
@@ -1558,6 +1636,7 @@ __all__ = [
     "idle_sim_action",
     "make_sim_env",
     "obs_dim",
+    "randomize_episode_stage",
     "sim_reset",
     "sim_step",
     "step_doors_and_breakables",

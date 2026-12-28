@@ -82,6 +82,7 @@ from mapgen.sim.core.step import (
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
     obs_dim,
+    randomize_episode_stage,
     sim_reset,
     sim_step,
 )
@@ -1123,6 +1124,7 @@ def _make_reset_fn(
     gear_toggles: bool = False,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
+    randomize_stage: bool = False,
 ) -> ResetFn[SimState, jax.Array, SimStaticTables]:
     """Build the flat-adapter reset closure handling mask, pickup, gear, and defender-count setup."""
     enable_pickups = pickup_order_prob > 0.0
@@ -1131,6 +1133,11 @@ def _make_reset_fn(
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
         k_reset, k_def, k_mask, k_pickup = jax.random.split(key, 4)
         state, full_obs = sim_reset(k_reset, params, config, batch_size=resolved_batch, rules=active_rules)
+        obs_dirty = False
+        if randomize_stage and active_rules.num_stages > 1:
+            k_stage = jax.random.fold_in(key, 7)
+            state = randomize_episode_stage(k_stage, state, params, active_rules)
+            obs_dirty = True
         if var_defenders:
             state = _apply_variable_defenders(
                 k_def,
@@ -1139,6 +1146,8 @@ def _make_reset_fn(
                 min_defenders=min_defenders,
                 max_defenders=max_defenders,
             )
+            obs_dirty = True
+        if obs_dirty:
             full_obs = _build_obs(state, config, max_ticks=resolved_max_ticks, tables=params)
         if controlled_mask_fn is not None:
             sampled = _resolve_controlled_mask_tensor(
@@ -1401,6 +1410,7 @@ def _make_flat_env(
     min_defenders: int | None = None,
     max_defenders: int | None = None,
     reward_shaping: DenseRewardShaping | None = None,
+    randomize_stage: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
     if decision_stride < 1:
@@ -1461,6 +1471,7 @@ def _make_flat_env(
         gear_toggles=gear_toggles,
         min_defenders=min_defenders,
         max_defenders=max_defenders,
+        randomize_stage=randomize_stage,
     )
 
     _raw_single_step = _make_single_step_fn(
@@ -1781,6 +1792,7 @@ def _make_flat_team_env(
     throw_policy: ThrowPolicyFn | None = None,
     gear_toggles: bool = False,
     reward_shaping: DenseRewardShaping | None = None,
+    randomize_stage: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a parameter-shared full-team attacking-side flat-action environment.
 
@@ -1816,6 +1828,10 @@ def _make_flat_team_env(
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
         state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
+        if randomize_stage and active_rules.num_stages > 1:
+            k_stage = jax.random.fold_in(key, 7)
+            state = randomize_episode_stage(k_stage, state, params, active_rules)
+            full_obs = _build_obs(state, config, max_ticks=resolved_max_ticks, tables=params)
         if gear_toggles:
             state = state._replace(gear=init_gear_state(resolved_batch, config.caps))
         return state, _extract_team_obs(full_obs, state).reshape((policy_batch, step_obs_dim))
@@ -1931,6 +1947,7 @@ def make_level1_env(
     gear_toggles: bool = False,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
     control_full_team: bool = False,
+    randomize_stage: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a multi-tick (default 6-tick stride, 0.6 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     resolved_npc = _resolve_level1_npc_policy(npc_policy, opponent_mix, opponent_mix_weights)
@@ -1947,6 +1964,7 @@ def make_level1_env(
             throw_policy=throw_policy,
             gear_toggles=gear_toggles,
             reward_shaping=reward_shaping,
+            randomize_stage=randomize_stage,
         )
     return _make_flat_env(
         tables,
@@ -1961,6 +1979,7 @@ def make_level1_env(
         throw_policy=throw_policy,
         gear_toggles=gear_toggles,
         reward_shaping=reward_shaping,
+        randomize_stage=randomize_stage,
     )
 
 
@@ -1983,6 +2002,7 @@ def make_level2_env(
     min_defenders: int | None = None,
     max_defenders: int | None = None,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
+    randomize_stage: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a multi-tick (default 10 ticks, 1.0 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
@@ -2003,6 +2023,7 @@ def make_level2_env(
         min_defenders=min_defenders,
         max_defenders=max_defenders,
         reward_shaping=reward_shaping,
+        randomize_stage=randomize_stage,
     )
 
 
@@ -2053,6 +2074,7 @@ def make_level1_env_from_map_spec(
     gear_toggles: bool = False,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
     control_full_team: bool = False,
+    randomize_stage: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-1 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level1_env(
@@ -2071,6 +2093,7 @@ def make_level1_env_from_map_spec(
         gear_toggles=gear_toggles,
         reward_shaping=reward_shaping,
         control_full_team=control_full_team,
+        randomize_stage=randomize_stage,
     )
 
 
@@ -2091,6 +2114,7 @@ def make_level2_env_from_map_spec(
     min_defenders: int | None = None,
     max_defenders: int | None = None,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
+    randomize_stage: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-2 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level2_env(
@@ -2111,6 +2135,7 @@ def make_level2_env_from_map_spec(
         min_defenders=min_defenders,
         max_defenders=max_defenders,
         reward_shaping=reward_shaping,
+        randomize_stage=randomize_stage,
     )
 
 

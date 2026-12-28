@@ -91,6 +91,7 @@ from mapgen.sim.core.step import (
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
     obs_dim,
+    randomize_episode_stage,
     sim_reset,
     sim_step,
 )
@@ -965,6 +966,7 @@ def _make_level1_hierarchical_team_env(
     npc_policy: NpcPolicyFn | None,
     throw_policy: ThrowPolicyFn | None,
     reward_shaping: DenseRewardShaping | None,
+    randomize_stage: bool = False,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -994,6 +996,10 @@ def _make_level1_hierarchical_team_env(
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[HierarchicalEnvState, jax.Array]:
         sim_state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
+        if randomize_stage and active_rules.num_stages > 1:
+            k_stage = jax.random.fold_in(key, 7)
+            sim_state = randomize_episode_stage(k_stage, sim_state, params, active_rules)
+            full_obs = _build_obs(sim_state, config, max_ticks=resolved_max_ticks, tables=params)
         hier_state = HierarchicalEnvState(
             sim_state=sim_state,
             lower_hidden=jnp.zeros((resolved_batch, num_agents, lower_h_dim), dtype=jnp.float32),
@@ -1122,6 +1128,7 @@ def make_level1_hierarchical_env(
     throw_policy: ThrowPolicyFn | None = None,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
     control_full_team: bool = False,
+    randomize_stage: bool = False,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1143,6 +1150,7 @@ def make_level1_hierarchical_env(
             npc_policy=npc_policy,
             throw_policy=throw_policy,
             reward_shaping=reward_shaping,
+            randomize_stage=randomize_stage,
         )
     num_agents = config.caps.agents
     _validate_controlled_agent(controlled_agent, num_agents)
@@ -1164,6 +1172,10 @@ def make_level1_hierarchical_env(
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[HierarchicalEnvState, jax.Array]:
         sim_state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
+        if randomize_stage and active_rules.num_stages > 1:
+            k_stage = jax.random.fold_in(key, 7)
+            sim_state = randomize_episode_stage(k_stage, sim_state, params, active_rules)
+            full_obs = _build_obs(sim_state, config, max_ticks=resolved_max_ticks, tables=params)
         obs = extract_commander_obs(full_obs, sim_state, controlled_agent=controlled_agent, controlled_mask=None)
         hier_state = HierarchicalEnvState(
             sim_state=sim_state,
@@ -1371,6 +1383,53 @@ def _validate_commander_lower_policies(
         validate_lower_policy_obs_dim(l0_policy, caps, role="l0 policy")
 
 
+def _reset_commander_sim_state(
+    key: PRNGKey,
+    params: SimStaticTables,
+    ctx: _CommanderEnvCtx,
+    *,
+    var_defenders: bool,
+    randomize_stage: bool,
+) -> tuple[SimState, jax.Array]:
+    """Reset the underlying simulator state for the Level-2 commander environment."""
+    k_reset, k_def, k_mask = jax.random.split(key, 3)
+    sim_state, full_obs = sim_reset(k_reset, params, ctx.config, batch_size=ctx.resolved_batch, rules=ctx.active_rules)
+    obs_dirty = False
+    if randomize_stage and ctx.active_rules.num_stages > 1:
+        k_stage = jax.random.fold_in(key, 7)
+        sim_state = randomize_episode_stage(k_stage, sim_state, params, ctx.active_rules)
+        obs_dirty = True
+    if var_defenders:
+        sim_state = _apply_variable_defenders(
+            k_def,
+            sim_state,
+            attacking_team=ctx.active_rules.attacking_team,
+            min_defenders=ctx.min_defenders,
+            max_defenders=ctx.max_defenders,
+        )
+        obs_dirty = True
+    if obs_dirty:
+        full_obs = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)
+    sampled_mask = _resolve_controlled_mask_tensor(
+        ctx.mask_fn(k_mask, sim_state, params, ctx.config),
+        ctx.resolved_batch,
+        ctx.num_agents,
+    )
+    ctrl_mask = sampled_mask & sim_state.agents.active_mask
+    sim_state = sim_state._replace(controlled_mask=ctrl_mask)
+    obs = extract_commander_obs(
+        full_obs,
+        sim_state,
+        controlled_agent=ctx.controlled_agent,
+        controlled_mask=ctrl_mask,
+        team_commander=True,
+        max_ticks=ctx.resolved_max_ticks,
+        attacking_team=ctx.active_rules.attacking_team,
+        tables=params,
+    )
+    return sim_state, obs
+
+
 def make_level2_commander_env(
     tables: SimStaticTables,
     config: SimConfig,
@@ -1391,6 +1450,7 @@ def make_level2_commander_env(
     min_defenders: int | None = None,
     max_defenders: int | None = None,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
+    randomize_stage: bool = False,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1450,33 +1510,8 @@ def make_level2_commander_env(
     )
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[HierarchicalEnvState, jax.Array]:
-        k_reset, k_def, k_mask = jax.random.split(key, 3)
-        sim_state, full_obs = sim_reset(k_reset, params, config, batch_size=resolved_batch, rules=active_rules)
-        if var_defenders:
-            sim_state = _apply_variable_defenders(
-                k_def,
-                sim_state,
-                attacking_team=active_rules.attacking_team,
-                min_defenders=min_defenders,
-                max_defenders=max_defenders,
-            )
-            full_obs = _build_obs(sim_state, config, max_ticks=resolved_max_ticks, tables=params)
-        sampled_mask = _resolve_controlled_mask_tensor(
-            mask_fn(k_mask, sim_state, params, config),
-            resolved_batch,
-            num_agents,
-        )
-        ctrl_mask = sampled_mask & sim_state.agents.active_mask
-        sim_state = sim_state._replace(controlled_mask=ctrl_mask)
-        obs = extract_commander_obs(
-            full_obs,
-            sim_state,
-            controlled_agent=controlled_agent,
-            controlled_mask=ctrl_mask,
-            team_commander=True,
-            max_ticks=resolved_max_ticks,
-            attacking_team=active_rules.attacking_team,
-            tables=params,
+        sim_state, obs = _reset_commander_sim_state(
+            key, params, ctx, var_defenders=var_defenders, randomize_stage=randomize_stage
         )
         hier_state = HierarchicalEnvState(
             sim_state=sim_state,
@@ -1636,6 +1671,7 @@ def make_level2_commander_env_from_map_spec(
     min_defenders: int | None = None,
     max_defenders: int | None = None,
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
+    randomize_stage: bool = False,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1661,6 +1697,7 @@ def make_level2_commander_env_from_map_spec(
         min_defenders=min_defenders,
         max_defenders=max_defenders,
         reward_shaping=reward_shaping,
+        randomize_stage=randomize_stage,
     )
 
 

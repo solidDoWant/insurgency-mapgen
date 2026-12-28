@@ -212,6 +212,7 @@ class CoreTrainConfig:
     use_dense_shaping: bool = True
     dense_shaping: DenseRewardShaping = DEFAULT_DENSE_SHAPING
     control_full_team: bool = False
+    randomize_stage: bool = False
     map_rotate_every: int = 0
     map_cache_dir: Path | None = None
 
@@ -1109,6 +1110,7 @@ def _build_level_env(
                 npc_policy=resolved_npc,
                 reward_shaping=shaping,
                 control_full_team=cfg.control_full_team,
+                randomize_stage=cfg.randomize_stage,
             )
         else:
             env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
@@ -1121,6 +1123,7 @@ def _build_level_env(
                 npc_policy=resolved_npc,
                 reward_shaping=shaping,
                 control_full_team=cfg.control_full_team,
+                randomize_stage=cfg.randomize_stage,
             )
     else:
         shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
@@ -1139,6 +1142,7 @@ def _build_level_env(
             min_defenders=cfg.min_defenders,
             max_defenders=cfg.max_defenders,
             reward_shaping=shaping,
+            randomize_stage=cfg.randomize_stage,
         )
     if track_pickups:
         reset_fn, step_fn = _wrap_pickup_metrics(
@@ -1462,6 +1466,7 @@ def _build_run_info(
         "partial_control_prob": float(cfg.partial_control_prob),
         "min_controlled_bots": int(cfg.min_controlled_bots),
         "control_full_team": bool(cfg.control_full_team),
+        "randomize_stage": bool(cfg.randomize_stage),
         "npc_policy": (
             "none" if resolved_npc is None else getattr(resolved_npc, "__name__", type(resolved_npc).__name__)
         ),

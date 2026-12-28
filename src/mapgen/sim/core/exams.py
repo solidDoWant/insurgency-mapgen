@@ -34,6 +34,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.adapters import (
     _TERNARY_THRESHOLD,
     _THROW_THRESHOLD,
@@ -50,19 +51,32 @@ from mapgen.sim.core.adapters import (
 )
 from mapgen.sim.core.ballistics import (
     RELOAD_NONE,
+    BallisticsTables,
     CombatAction,
     agent_eye_heights,
+    default_ballistics_tables,
     stance_chest_heights,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, OrdnanceAction
 from mapgen.sim.core.hierarchy import _align_lower_obs, modulate_l0_action_with_l1
 from mapgen.sim.core.map_bridge import MapSpec
-from mapgen.sim.core.movement import MoveAction, wrap_yaw
+from mapgen.sim.core.movement import (
+    CRAWL_LOWER_SECONDS,
+    CROUCH_EYE_HEIGHT,
+    MAX_PRONE_ENTER_PITCH,
+    MAX_VIEW_PITCH,
+    PRONE_EYE_HEIGHT,
+    STAND_EYE_HEIGHT,
+    WEAPON_RAISE_SECONDS,
+    MoveAction,
+    wrap_yaw,
+)
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
+    MAX_SPARE_MAGS,
     NO_INDEX,
     OUTCOME_ATTACK_WIN,
     OUTCOME_ONGOING,
@@ -70,9 +84,11 @@ from mapgen.sim.core.state import (
     STANCE_PRONE,
     STANCE_STAND,
     TEAM_NONE,
+    AgentState,
     SimConfig,
     SimState,
     SimStaticTables,
+    init_spare_mags,
     valid_mask,
 )
 from mapgen.sim.core.step import (
@@ -93,6 +109,9 @@ from mapgen.sim.env_contract import (
     auto_reset_step,
     make_step_out,
 )
+from mapgen.sim.jaxsuppression import HOLD_SECONDS, MAX_LEVEL
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED
+from mapgen.sim.movement import PRONE_SPEED
 from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_norm import RunningStats, normalize_obs
 from mapgen.sim.rl_rnn import GRUCellBlock
@@ -1634,6 +1653,211 @@ def _apply_low_ammo_reset(
     )
 
 
+_MIN_RANDOM_HEALTH: Final[float] = 15.0
+_CRAWL_WEAPON_LOWER_SPEED: Final[float] = 1.0
+
+
+def _randomize_ctrl_weapon_state(
+    key: PRNGKey,
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    is_ctrl: jax.Array,
+    controlled_agent: int,
+) -> Any:
+    """Uniformly randomize controlled agent active slot (when secondary carried), clip, and reserve ammo."""
+    b = int(agents.alive.shape[0])
+    k_slot, k_clip, k_res = jax.random.split(key, 3)
+    wt = tables.weapon_tables if isinstance(tables.weapon_tables, BallisticsTables) else default_ballistics_tables()
+    num_weapons = int(wt.clip_size.shape[0])
+    cur_slot = agents.weapon.slot[:, controlled_agent]
+    cur_wid = agents.weapon.weapon_id[:, controlled_agent]
+    if wt.slot_weapon_id is not None and int(wt.slot_weapon_id.shape[0]) >= 2:
+        sec_wid = wt.slot_weapon_id[1].astype(jnp.int32)
+        has_secondary = sec_wid >= jnp.int32(0)
+        pick_sec = (jax.random.uniform(k_slot, (b,), dtype=jnp.float32) < jnp.float32(0.5)) & has_secondary
+        ctrl_slot = jnp.where(pick_sec, jnp.int8(1), jnp.int8(0))
+        ctrl_wid = jnp.where(pick_sec, jnp.broadcast_to(sec_wid, (b,)), cur_wid).astype(jnp.int32)
+    else:
+        ctrl_slot = cur_slot
+        ctrl_wid = cur_wid
+
+    wid_safe = jnp.clip(ctrl_wid, 0, num_weapons - 1)
+    clip_size = wt.clip_size[wid_safe].astype(jnp.int32)
+    u_clip = jax.random.uniform(k_clip, (b,), dtype=jnp.float32)
+    rand_clip = jnp.clip(
+        jnp.floor(u_clip * (clip_size + jnp.int32(1)).astype(jnp.float32)).astype(jnp.int32),
+        jnp.int32(0),
+        clip_size,
+    ).astype(jnp.int16)
+
+    cur_res = agents.weapon.ammo_reserve[:, controlled_agent].astype(jnp.int32)
+    max_res = jnp.minimum(
+        jnp.maximum(cur_res, jnp.int32(0)),
+        jnp.int32(MAX_SPARE_MAGS) * jnp.maximum(clip_size, jnp.int32(1)),
+    )
+    u_res = jax.random.uniform(k_res, (b,), dtype=jnp.float32)
+    rand_res_raw = jnp.clip(
+        jnp.floor(u_res * (max_res + jnp.int32(1)).astype(jnp.float32)).astype(jnp.int32),
+        jnp.int32(0),
+        max_res,
+    ).astype(jnp.int16)
+    is_single = (
+        jnp.zeros((b,), dtype=jnp.bool_) if wt.single_round is None else wt.single_round[wid_safe].astype(jnp.bool_)
+    )
+    rand_spares = jnp.where(
+        is_single[:, None],
+        jnp.zeros((b, MAX_SPARE_MAGS), dtype=jnp.int16),
+        init_spare_mags(rand_res_raw, clip_size, max_mags=MAX_SPARE_MAGS),
+    )
+    rand_res = jnp.where(
+        is_single,
+        rand_res_raw,
+        jnp.sum(rand_spares.astype(jnp.int32), axis=-1).astype(jnp.int16),
+    ).astype(jnp.int16)
+    ctrl_spread = wt.spread_hip[wid_safe].astype(jnp.float32)
+    return agents.weapon._replace(
+        slot=jnp.where(is_ctrl, ctrl_slot[:, None], agents.weapon.slot).astype(jnp.int8),
+        weapon_id=jnp.where(is_ctrl, ctrl_wid[:, None], agents.weapon.weapon_id).astype(jnp.int32),
+        ammo_in_clip=jnp.where(is_ctrl, rand_clip[:, None], agents.weapon.ammo_in_clip).astype(jnp.int16),
+        ammo_reserve=jnp.where(is_ctrl, rand_res[:, None], agents.weapon.ammo_reserve).astype(jnp.int16),
+        spare_mags=jnp.where(is_ctrl[..., None], rand_spares[:, None, :], agents.weapon.spare_mags).astype(jnp.int16),
+        ammo_estimate=jnp.where(
+            is_ctrl,
+            rand_clip[:, None].astype(jnp.float32),
+            agents.weapon.ammo_estimate,
+        ).astype(jnp.float32),
+        spread=jnp.where(is_ctrl, ctrl_spread[:, None], agents.weapon.spread).astype(jnp.float32),
+    )
+
+
+def _apply_uniform_initial_state_randomization(
+    key: PRNGKey,
+    agents: AgentState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    is_ctrl: jax.Array,
+    controlled_agent: int,
+) -> tuple[AgentState, jax.Array, jax.Array]:
+    """Uniformly randomize the controlled agent's initial state within rule-valid bounds.
+
+    Returns ``(updated_agents, ctrl_suppression[B], ctrl_suppression_hold[B])``.
+    Pure JAX and branchless across lanes; preserves every game-rule invariant
+    (prone pitch cap, stance speed caps, eye height, crouch fraction, crawling
+    weapon-lowering timer, vitals bounds, and weapon/ammo consistency).
+    """
+    b = int(agents.alive.shape[0])
+    k_stance, k_yaw, k_pitch, k_vdir, k_vspd, k_hp, k_stam, k_supp, k_weap = jax.random.split(key, 9)
+
+    rand_stance = jax.random.randint(k_stance, (b,), 0, 3, dtype=jnp.int32).astype(jnp.int8)
+    is_prone = rand_stance == jnp.int8(STANCE_PRONE)
+    is_crouch = rand_stance == jnp.int8(STANCE_CROUCH)
+    rand_eye_h = jnp.where(
+        is_prone,
+        jnp.float32(PRONE_EYE_HEIGHT),
+        jnp.where(is_crouch, jnp.float32(CROUCH_EYE_HEIGHT), jnp.float32(STAND_EYE_HEIGHT)),
+    ).astype(jnp.float32)
+    rand_crouch_frac = jnp.where(is_crouch, jnp.float32(1.0), jnp.float32(0.0)).astype(jnp.float32)
+
+    rand_yaw = wrap_yaw(jax.random.uniform(k_yaw, (b,), dtype=jnp.float32, minval=-180.0, maxval=180.0))
+    raw_pitch = jax.random.uniform(k_pitch, (b,), dtype=jnp.float32, minval=-MAX_VIEW_PITCH, maxval=MAX_VIEW_PITCH)
+    rand_pitch = jnp.where(is_prone, jnp.minimum(raw_pitch, jnp.float32(MAX_PRONE_ENTER_PITCH)), raw_pitch).astype(
+        jnp.float32
+    )
+
+    speed_cap = jnp.where(
+        is_prone,
+        jnp.float32(PRONE_SPEED),
+        jnp.where(is_crouch, jnp.float32(MAX_CROUCH_SPEED), jnp.float32(MAX_SPEED)),
+    ).astype(jnp.float32)
+    rand_speed = (jax.random.uniform(k_vspd, (b,), dtype=jnp.float32, minval=0.0, maxval=1.0) * speed_cap).astype(
+        jnp.float32
+    )
+    vel_angle = jax.random.uniform(k_vdir, (b,), dtype=jnp.float32, minval=-jnp.pi, maxval=jnp.pi)
+    dir_x, dir_y = jnp.cos(vel_angle).astype(jnp.float32), jnp.sin(vel_angle).astype(jnp.float32)
+    ctrl_vel = jnp.stack([rand_speed * dir_x, rand_speed * dir_y, jnp.zeros((b,), dtype=jnp.float32)], axis=-1)
+    ctrl_heading = jnp.where(
+        (rand_speed > jnp.float32(1e-3))[:, None],
+        jnp.stack([dir_x, dir_y], axis=-1),
+        jnp.zeros((b, 2), dtype=jnp.float32),
+    ).astype(jnp.float32)
+    is_crawling = is_prone & (rand_speed > jnp.float32(_CRAWL_WEAPON_LOWER_SPEED))
+    ctrl_weapon_ready = (
+        jnp.where(is_crawling, jnp.float32(WEAPON_RAISE_SECONDS), jnp.float32(0.0)).astype(jnp.float32)
+        if config.enable_weapon_lowering
+        else jnp.zeros((b,), dtype=jnp.float32)
+    )
+    ctrl_crawl_time = jnp.where(is_crawling, jnp.float32(CRAWL_LOWER_SECONDS), jnp.float32(0.0)).astype(jnp.float32)
+
+    rand_health = jax.random.uniform(
+        k_hp, (b,), dtype=jnp.float32, minval=_MIN_RANDOM_HEALTH, maxval=float(FULL_HEALTH)
+    )
+    ctrl_stam_max = agents.motor.stamina_max[:, controlled_agent].astype(jnp.float32)
+    rand_stamina = (jax.random.uniform(k_stam, (b,), dtype=jnp.float32, minval=0.0, maxval=1.0) * ctrl_stam_max).astype(
+        jnp.float32
+    )
+    rand_supp = jax.random.uniform(k_supp, (b,), dtype=jnp.float32, minval=0.0, maxval=float(MAX_LEVEL))
+    rand_supp_hold = jnp.where(rand_supp > jnp.float32(0.0), jnp.float32(HOLD_SECONDS), jnp.float32(0.0)).astype(
+        jnp.float32
+    )
+
+    new_motor = agents.motor._replace(
+        eye_height=jnp.where(is_ctrl, rand_eye_h[:, None], agents.motor.eye_height).astype(jnp.float32),
+        crouch_frac=jnp.where(is_ctrl, rand_crouch_frac[:, None], agents.motor.crouch_frac).astype(jnp.float32),
+        stance_from=jnp.where(is_ctrl, rand_stance[:, None], agents.motor.stance_from).astype(jnp.int8),
+        prone_yaw=jnp.where(is_ctrl & is_prone[:, None], rand_yaw[:, None], agents.motor.prone_yaw).astype(jnp.float32),
+        crawl_time=jnp.where(is_ctrl, ctrl_crawl_time[:, None], agents.motor.crawl_time).astype(jnp.float32),
+        heading=jnp.where(is_ctrl[..., None], ctrl_heading[:, None, :], agents.motor.heading).astype(jnp.float32),
+        weapon_ready_timer=jnp.where(is_ctrl, ctrl_weapon_ready[:, None], agents.motor.weapon_ready_timer).astype(
+            jnp.float32
+        ),
+    )
+    new_weapon = _randomize_ctrl_weapon_state(
+        k_weap, agents, tables, is_ctrl=is_ctrl, controlled_agent=controlled_agent
+    )
+    updated_agents = agents._replace(
+        vel=jnp.where(is_ctrl[..., None], ctrl_vel[:, None, :], agents.vel).astype(jnp.float32),
+        yaw=jnp.where(is_ctrl, rand_yaw[:, None], agents.yaw).astype(jnp.float32),
+        pitch=jnp.where(is_ctrl, rand_pitch[:, None], agents.pitch).astype(jnp.float32),
+        stance=jnp.where(is_ctrl, rand_stance[:, None], agents.stance).astype(jnp.int8),
+        health=jnp.where(is_ctrl, rand_health[:, None], agents.health).astype(jnp.float32),
+        stamina=jnp.where(is_ctrl, rand_stamina[:, None], agents.stamina).astype(jnp.float32),
+        motor=new_motor,
+        weapon=new_weapon,
+    )
+    return updated_agents, rand_supp, rand_supp_hold
+
+
+def _refresh_combat_perception(
+    k_perc: PRNGKey,
+    state: SimState,
+    agents: AgentState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    is_ctrl: jax.Array,
+    rand_supp: jax.Array | None,
+    rand_supp_hold: jax.Array | None,
+) -> Any:
+    """Recompute tick-0 perception for repositioned duelists and apply optional suppression."""
+    clean_perc = state.perception._replace(
+        sight_matrix=jnp.zeros_like(state.perception.sight_matrix),
+        held_look_ttl=jnp.zeros_like(state.perception.held_look_ttl),
+        last_seen_pos=jnp.zeros_like(state.perception.last_seen_pos),
+        last_seen_tick=jnp.full_like(state.perception.last_seen_tick, jnp.int32(-1)),
+    )
+    perc = step_perception(k_perc, agents, clean_perc, state.world, tables, config, tick=state.tick, gear=state.gear)
+    if rand_supp is not None and rand_supp_hold is not None:
+        perc = perc._replace(
+            suppression=jnp.where(is_ctrl, rand_supp[:, None], perc.suppression).astype(jnp.float32),
+            suppression_hold_timer=jnp.where(is_ctrl, rand_supp_hold[:, None], perc.suppression_hold_timer).astype(
+                jnp.float32
+            ),
+        )
+    return perc
+
+
 def _reposition_for_combat(
     key: PRNGKey,
     state: SimState,
@@ -1653,6 +1877,7 @@ def _reposition_for_combat(
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
     pitch_stop_prob: float = 0.0,
+    randomize_initial_state: bool = False,
 ) -> tuple[SimState, jax.Array]:
     """Reposition active duelists to walkable engagement-range areas and refresh tick-0 perception."""
     batch_size, num_agents = state.agents.alive.shape
@@ -1753,21 +1978,27 @@ def _reposition_for_combat(
         active_mask=new_active_mask,
         weapon=new_weapon,
     )
-    clean_perc = state.perception._replace(
-        sight_matrix=jnp.zeros_like(state.perception.sight_matrix),
-        held_look_ttl=jnp.zeros_like(state.perception.held_look_ttl),
-        last_seen_pos=jnp.zeros_like(state.perception.last_seen_pos),
-        last_seen_tick=jnp.full_like(state.perception.last_seen_tick, jnp.int32(-1)),
-    )
-    perc = step_perception(
+    rand_supp: jax.Array | None = None
+    rand_supp_hold: jax.Array | None = None
+    if randomize_initial_state:
+        k_init_rand = jax.random.fold_in(key, 2)
+        agents, rand_supp, rand_supp_hold = _apply_uniform_initial_state_randomization(
+            k_init_rand,
+            agents,
+            tables,
+            config,
+            is_ctrl=is_ctrl,
+            controlled_agent=controlled_agent,
+        )
+    perc = _refresh_combat_perception(
         k_perc,
+        state,
         agents,
-        clean_perc,
-        state.world,
         tables,
         config,
-        tick=state.tick,
-        gear=state.gear,
+        is_ctrl=is_ctrl,
+        rand_supp=rand_supp,
+        rand_supp_hold=rand_supp_hold,
     )
     new_state = state._replace(agents=agents, perception=perc)
     obs = _build_obs(new_state, config, max_ticks=max_ticks, tables=tables)
@@ -1914,6 +2145,7 @@ def make_l0_combat_env_from_map_spec(
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
     pitch_stop_prob: float = 0.0,
+    randomize_initial_state: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a pure-JAX L0 combat duel env spawning opponents within ``engagement_range``.
 
@@ -1976,6 +2208,7 @@ def make_l0_combat_env_from_map_spec(
             low_ammo_prob=low_ammo_prob,
             long_range_prob=long_range_prob,
             pitch_stop_prob=pitch_stop_prob,
+            randomize_initial_state=randomize_initial_state,
         )
         ctrl_obs = extract_commander_obs(
             full_obs, combat_state, controlled_agent=controlled_agent, controlled_mask=None
