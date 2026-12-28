@@ -165,8 +165,9 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE) $(PAUSED_IGNORE) $(UNIT_RUN_IN_SPLIT_DIRS)
 
-# Lightweight JAX-importing non-sim unit tests routed into `sim-unit` so `unit`, `build-unit`, and `ci-tests` never load libxla/jaxlib.
+# Lightweight JAX-importing non-sim unit tests routed into `sim-unit-a`/`sim-unit-b` so `unit`, `build-unit`, and `ci-tests` never load libxla/jaxlib.
 NON_SIM_JAX_UNIT_TESTS := tests/build/test_intent_fields.py tests/build/test_puppet_brain_doors.py tests/build/test_puppet_orders.py tests/build/test_puppet_throw.py tests/report/test_dashboard.py tests/report/test_map3d.py tests/report/test_player_in_browser.py tests/report/test_site.py tests/report/test_sweep_site.py
+SIM_UNIT_EXTRA_TESTS := $(NON_SIM_JAX_UNIT_TESTS) tests/ci/test_sim_groups.py
 
 .PHONY: test-unit-core
 test-unit-core: ## Run core non-simulator, non-build, non-ci unit tests in a single process without JAX.
@@ -183,11 +184,22 @@ test-ci-unit: ## Run CI meta-tests in a single process without JAX.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/ci
 
-.PHONY: test-sim-unit-fast
-test-sim-unit-fast: ## Run fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+.PHONY: test-sim-unit-a
+test-sim-unit-a: ## Run shard 0/2 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --extra $(NON_SIM_JAX_UNIT_TESTS)); \
-	files+=(tests/ci/test_sim_groups.py); \
+	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --shard 0/2 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"
+
+.PHONY: test-sim-unit-b
+test-sim-unit-b: ## Run shard 1/2 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --shard 1/2 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"
+
+.PHONY: test-sim-unit-fast
+test-sim-unit-fast: ## Run all fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --extra $(SIM_UNIT_EXTRA_TESTS)); \
 	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"
 
 .PHONY: test-unit-fast

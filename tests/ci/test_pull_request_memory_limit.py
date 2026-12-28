@@ -37,7 +37,8 @@ def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
         "unit",
         "build-unit",
         "ci-tests",
-        "sim-unit",
+        "sim-unit-a",
+        "sim-unit-b",
         "sim-jit-smoke",
         "solve",
         "docs",
@@ -45,7 +46,7 @@ def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
         "chart",
         "daily-check",
     }
-    for name in ("unit", "build-unit", "ci-tests", "sim-unit"):
+    for name in ("unit", "build-unit", "ci-tests", "sim-unit-a", "sim-unit-b"):
         assert "pytest-each-file.sh" not in stages[name]["run"], name
 
 
@@ -85,8 +86,10 @@ def test_slow_bench_is_excluded_from_per_push_ci() -> None:
     assert "test-unit-core" in stages["unit"]["run"]
     assert "test-build-unit" in stages["build-unit"]["run"]
     assert "test-ci-unit" in stages["ci-tests"]["run"]
-    assert "test-sim-unit-fast" in stages["sim-unit"]["run"]
-    assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit"]["run"]
+    assert "test-sim-unit-a" in stages["sim-unit-a"]["run"]
+    assert "test-sim-unit-b" in stages["sim-unit-b"]["run"]
+    assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit-a"]["run"]
+    assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit-b"]["run"]
     assert "MAPGEN_TEST_EAGER=0" in stages["sim-jit-smoke"]["run"]
 
 
@@ -112,7 +115,7 @@ def _pull_request_plan_mib(label: str) -> int:
 def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
     limit = _dind_limit_mib()
-    gated_stages = ("sim-unit", "sim-jit-smoke", "build-unit", "ci-tests")
+    gated_stages = ("sim-unit-a", "sim-unit-b", "sim-jit-smoke", "build-unit", "ci-tests")
     budgets: set[int] = set()
     for name in gated_stages:
         command = stages[name]["run-pull-request"]
@@ -125,9 +128,10 @@ def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
         budgets.add(limit * pct // 100)
     assert len(budgets) == 1, sorted(budgets)
     budget = budgets.pop()
-    heavy = ("sim-unit", "sim-jit-smoke", "build-unit")
+    heavy = ("sim-unit-a", "sim-unit-b", "sim-jit-smoke", "build-unit")
     plans = {name: _pull_request_plan_mib(name) for name in heavy}
     for i, first in enumerate(heavy):
         for second in heavy[i + 1 :]:
             assert plans[first] + plans[second] > budget, (first, second, plans, budget)
-    assert plans["sim-unit"] + _pull_request_plan_mib("ci-tests") > budget
+    assert plans["sim-unit-a"] + _pull_request_plan_mib("ci-tests") > budget
+    assert plans["sim-unit-b"] + _pull_request_plan_mib("ci-tests") > budget
