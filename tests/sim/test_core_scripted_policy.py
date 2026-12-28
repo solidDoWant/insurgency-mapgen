@@ -290,6 +290,7 @@ def test_scripted_bot_hit_rate_at_300u_under_jit_and_eager() -> None:
     base_state = state._replace(
         agents=state.agents._replace(
             pos=pos,
+            area_idx=jnp.zeros((batch_size, 2), dtype=jnp.int32),
             vel=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
             yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
             pitch=jnp.zeros((batch_size, 2), dtype=jnp.float32),
