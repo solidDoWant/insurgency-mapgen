@@ -14,6 +14,7 @@ import pytest
 from mapgen.sim.core import (
     DEFAULT_DENSE_SHAPING,
     FLAT_ACTION_DIM,
+    L1_ACTION_DIM,
     CoreTrainConfig,
     DenseRewardShaping,
     HierarchicalEnvState,
@@ -283,7 +284,7 @@ def test_hierarchical_level1_full_team_runs_per_attacker_l0_and_auto_resets(
     expected_obs_dim = obs_dim(shared_map_spec.config.caps)
     assert env_spec.batch_size == _BATCH_SIZE * _NUM_ATTACKERS
     assert env_spec.obs_spec.shape == (expected_obs_dim,)
-    assert env_spec.action_spec.shape == (FLAT_ACTION_DIM,)
+    assert env_spec.action_spec.shape == (L1_ACTION_DIM,)
 
     state, obs0 = reset_fn(jax.random.key(0), shared_map_spec.tables)
     assert isinstance(state, HierarchicalEnvState)
@@ -291,7 +292,7 @@ def test_hierarchical_level1_full_team_runs_per_attacker_l0_and_auto_resets(
     assert state.lower_hidden.shape == (_BATCH_SIZE, _NUM_AGENTS, _HIDDEN_DIM)
 
     step_jit = jax.jit(step_fn)
-    action = jnp.zeros((_BATCH_SIZE * _NUM_ATTACKERS, FLAT_ACTION_DIM), dtype=jnp.float32)
+    action = jnp.zeros((_BATCH_SIZE * _NUM_ATTACKERS, L1_ACTION_DIM), dtype=jnp.float32)
 
     # Step 1: 2 ticks (not yet truncated at max_ticks=4); attacker L0 hidden states update, defenders remain zero.
     state1, out1 = step_jit(jax.random.key(1), state, action, shared_map_spec.tables)
@@ -355,7 +356,7 @@ def test_train_level1_core_full_team_with_frozen_l0_and_exam_eval(
     l0_policy = load_core_policy(frozen_l0_checkpoint)
     assert l1_policy.meta["level"] == "level1"
     assert l1_policy.meta["obs_dim"] == obs_dim(shared_map_spec.config.caps)
-    assert l1_policy.meta["action_dim"] == FLAT_ACTION_DIM
+    assert l1_policy.meta["action_dim"] == L1_ACTION_DIM
     max_param_diff = max(
         float(jnp.max(jnp.abs(a - b)))
         for a, b in zip(

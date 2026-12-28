@@ -19,6 +19,8 @@ from mapgen.sim.core import (
     FLAT_ACTION_DIM,
     GOAL_LEAVE,
     GOAL_TAKE,
+    HIERARCHY_VERSION,
+    L1_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
     CoreTrainConfig,
     CoreTrainResult,
@@ -242,8 +244,8 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, defaul
         rules=spec.rules,
         auto_reset=True,
     )
-    assert env_spec.action_spec.shape == (FLAT_ACTION_DIM,)
-    l1_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
+    assert env_spec.action_spec.shape == (L1_ACTION_DIM,)
+    l1_act = jnp.zeros((2, L1_ACTION_DIM), dtype=jnp.float32)
     k0, k1 = jax.random.split(jax.random.key(19))
 
     with jax.disable_jit():
@@ -542,6 +544,7 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(
     l0_ckpt, _ = tiny_l0_and_l1_checkpoints
     l0_meta = json.loads((l0_ckpt / "meta.json").read_text(encoding="utf-8"))
     l0_extra = l0_meta["extra_meta"]
+    assert l0_extra["hierarchy_version"] == HIERARCHY_VERSION
     assert l0_extra["commander_mode"] is False
     assert l0_extra["lower_checkpoint"] is None
     assert l0_extra["lower_checkpoint_digest"] is None
@@ -737,7 +740,7 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(
         rules=spec_8.rules,
     )
     st_p, _ = jax.jit(rst_p)(jax.random.key(1), spec_8.tables)
-    zero_l1 = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
+    zero_l1 = jnp.zeros((2, L1_ACTION_DIM), dtype=jnp.float32)
     st_p_next, out_p = jax.jit(step_p)(jax.random.key(2), st_p, zero_l1, spec_8.tables)
     assert bool(jnp.all(jnp.isfinite(out_p.obs)))
     assert bool(jnp.all(jnp.isfinite(st_p_next.sim_state.agents.pos)))

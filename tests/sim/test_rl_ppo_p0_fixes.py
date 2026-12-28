@@ -24,6 +24,7 @@ from mapgen.sim.core.checkpoint import LoadedCorePolicy
 from mapgen.sim.core.exams import make_l0_combat_env_from_map_spec
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
+    L1_ACTION_DIM,
     make_level1_hierarchical_env,
     make_level2_commander_env,
 )
@@ -208,7 +209,8 @@ def test_team_env_emits_valid_mask_and_gates_dead_agent_dense_shaping() -> None:
     h_state_dead0 = h_state._replace(
         sim_state=h_state.sim_state._replace(agents=h_state.sim_state.agents._replace(alive=h_alive_mod))
     )
-    _, h_out = jax.jit(h_step)(jax.random.PRNGKey(14), h_state_dead0, zero_act, map_spec.tables)
+    h_zero_act = jnp.zeros((2, L1_ACTION_DIM), dtype=jnp.float32)
+    _, h_out = jax.jit(h_step)(jax.random.PRNGKey(14), h_state_dead0, h_zero_act, map_spec.tables)
     h_vm = np.asarray(jax.device_get(h_out.info["valid_mask"]))
     assert h_vm.shape == (2,)
     assert not bool(h_vm[0])
