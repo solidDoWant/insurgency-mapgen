@@ -13,6 +13,7 @@ from mapgen.sim.core.movement import (
     MAX_VIEW_PITCH,
     WEAPON_RAISE_SECONDS,
     MoveAction,
+    _sample_grid_floor,
     idle_move_action,
     step_movement,
     weight_speed_factor,
@@ -610,3 +611,29 @@ def test_jit_donate_vmap_disable_jit_parity_and_no_anti_patterns() -> None:
         np.testing.assert_allclose(np.asarray(l_jit), l_eager, rtol=1e-5, atol=1e-5, equal_nan=True)
     for l_vmap, l_eager in zip(vmap_leaves, eager_leaves, strict=True):
         np.testing.assert_allclose(l_vmap, l_eager, rtol=1e-5, atol=1e-5, equal_nan=True)
+
+
+def test_two_storey_ledge_uses_center_floor_not_trailing_corner() -> None:
+    """Leaving an upper storey above a lower floor must drop instead of floating on a trailing corner."""
+    # 2-layer height grid (L=2, W=32, H=32), cell_size=8.0, origin=(0, 0).
+    # Layer 0: continuous 1st-floor room at z=-144.0 everywhere.
+    # Layer 1: 2nd-floor walkway at z=0.0 ONLY for y >= 128.0 (iy >= 16).
+    grid = np.full((2, 32, 32), np.nan, dtype=np.float32)
+    grid[0, :, :] = -144.0
+    grid[1, :, 16:] = 0.0
+    hull_grid = jnp.asarray(grid, dtype=jnp.float32)
+    origin = jnp.asarray([[0.0, 0.0]], dtype=jnp.float32)
+    # Agent center is at y=120.0 (past the y=128.0 upper-storey edge), while y+17=137.0 still touches z=0.0.
+    xy = jnp.asarray([[[128.0, 120.0]]], dtype=jnp.float32)
+    cur_z = jnp.asarray([[0.0]], dtype=jnp.float32)
+    ok, support_z = _sample_grid_floor(
+        hull_grid,
+        xy,
+        cur_z,
+        origin_xy=origin,
+        cell_size=8.0,
+        body_radius=17.0,
+        max_step_up=18.0,
+    )
+    assert bool(ok[0, 0]) is True
+    assert float(support_z[0, 0]) == -144.0

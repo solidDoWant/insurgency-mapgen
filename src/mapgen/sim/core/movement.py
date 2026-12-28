@@ -309,7 +309,10 @@ def _sample_grid_floor(
         point_floor = jnp.max(jnp.where(reachable, layers_f, jnp.float32(-jnp.inf)), axis=-1)
         cell_ok = jnp.isfinite(point_floor)
         floor_vals = jnp.where(cell_ok, point_floor, jnp.float32(-jnp.inf))
-        support = jnp.max(floor_vals, axis=-1)
+        center_floor = point_floor[..., 0]
+        # Prefer the center footprint point's floor so a trailing outer corner cannot hold a bot
+        # suspended at an upper-storey height once its center leaves the upper hull boundary.
+        support = jnp.where(jnp.isfinite(center_floor), center_floor, jnp.max(floor_vals, axis=-1))
         all_ok = jnp.all(cell_ok, axis=-1) & jnp.isfinite(support)
         support = jnp.where(jnp.isfinite(support), support, cur_z)
         return all_ok, support.astype(jnp.float32)
