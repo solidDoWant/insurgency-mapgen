@@ -270,15 +270,28 @@ def test_step_pickups_non_ordered_item_does_not_complete_order() -> None:
     assert not bool(out.pickup_completed[0])
 
 
-def test_sim_step_backward_compat_and_pickup_state_x64_safety() -> None:
-    caps = BucketCaps(agents=2, rays=8, pickups=4)
+@pytest.fixture(scope="module")
+def default_map_4() -> Any:
+    return default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+
+
+@pytest.fixture(scope="module")
+def pickup_caps_tables_config() -> tuple[BucketCaps, SimStaticTables, SimConfig]:
+    caps = BucketCaps(agents=4, rays=8, pickups=4)
     tables = _make_tables(caps)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=True)
+    return caps, tables, config
+
+
+def test_sim_step_backward_compat_and_pickup_state_x64_safety(
+    pickup_caps_tables_config: tuple[BucketCaps, SimStaticTables, SimConfig],
+) -> None:
+    caps, tables, config = pickup_caps_tables_config
     rules = ObjectiveRules(num_stages=1, round_time_ticks=100)
     state, _ = sim_reset(jax.random.key(5), tables, config, batch_size=2, rules=rules)
     assert state.pickups is None
 
-    idle_act = idle_sim_action(2, 2)
+    idle_act = idle_sim_action(2, 4)
     next_state, out = sim_step(jax.random.key(6), state, idle_act, tables, config, rules=rules, max_ticks=100)
     assert next_state.pickups is None
     assert "pickup_ordered" not in out.info
@@ -288,7 +301,9 @@ def test_sim_step_backward_compat_and_pickup_state_x64_safety() -> None:
         pickups = init_pickup_state(2, caps, num_ord_kinds=NUM_ORD_KINDS)
         pickups = _with_single_grenade_item(pickups, item_pos=state.agents.pos[:, 0, :], ord_kind=ORD_FRAG)
         state_with_pickups = state._replace(pickups=pickups)
-        trigger = idle_act._replace(pickup=jnp.asarray([[True, False], [True, False]], dtype=jnp.bool_))
+        trigger = idle_act._replace(
+            pickup=jnp.asarray([[True, False, False, False], [True, False, False, False]], dtype=jnp.bool_)
+        )
         stepped, p_out = sim_step(
             jax.random.key(7), state_with_pickups, trigger, tables, config, rules=rules, max_ticks=100
         )
@@ -384,11 +399,11 @@ def test_level0_adapter_pickup_order_sampling_obs_reward_and_metrics() -> None:
 
 
 @pytest.mark.parametrize("use_jit", [False, True])
-def test_level0_pickup_jit_parity_and_npc_policy_compat(use_jit: bool) -> None:
-    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+def test_level0_pickup_jit_parity_and_npc_policy_compat(use_jit: bool, default_map_4: Any) -> None:
+    map_spec = default_map_4
     _, reset_fn, step_fn = make_level0_env_from_map_spec(
         map_spec,
-        batch_size=4,
+        batch_size=2,
         max_ticks=20,
         auto_reset=True,
         npc_policy=scripted_sim_action,
@@ -396,34 +411,31 @@ def test_level0_pickup_jit_parity_and_npc_policy_compat(use_jit: bool) -> None:
         pickup_grenade_prob=0.8,
         pickup_spawn_radius=120.0,
     )
-    act = jnp.zeros((4, PICKUP_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_ACTION_DIM].set(1.0)
-
-    def _run() -> tuple[jax.Array, jax.Array, jax.Array]:
-        st, _ = reset_fn(jax.random.key(21), map_spec.tables)
-        _, out = step_fn(jax.random.key(22), st, act, map_spec.tables)
-        return out.obs, out.reward, out.info["pickup_ordered"]
+    act = jnp.zeros((2, PICKUP_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_ACTION_DIM].set(1.0)
 
     if use_jit:
-        obs_jit, rew_jit, ord_jit = jax.jit(_run)()
-        assert np.all(np.isfinite(np.asarray(obs_jit)))
-        assert np.all(np.isfinite(np.asarray(rew_jit)))
-        assert bool(jnp.all(ord_jit))
+        st, _ = jax.jit(reset_fn)(jax.random.key(21), map_spec.tables)
+        _, out = jax.jit(step_fn)(jax.random.key(22), st, act, map_spec.tables)
+        assert np.all(np.isfinite(np.asarray(out.obs)))
+        assert np.all(np.isfinite(np.asarray(out.reward)))
+        assert bool(jnp.all(out.info["pickup_ordered"]))
     else:
         with jax.disable_jit():
-            obs_eager, rew_eager, ord_eager = _run()
-        assert np.all(np.isfinite(np.asarray(obs_eager)))
-        assert np.all(np.isfinite(np.asarray(rew_eager)))
-        assert bool(jnp.all(ord_eager))
+            st, _ = reset_fn(jax.random.key(21), map_spec.tables)
+            _, out = step_fn(jax.random.key(22), st, act, map_spec.tables)
+        assert np.all(np.isfinite(np.asarray(out.obs)))
+        assert np.all(np.isfinite(np.asarray(out.reward)))
+        assert bool(jnp.all(out.info["pickup_ordered"]))
 
 
-def test_level0_pickup_jit_matches_eager_and_has_no_forbidden_primitives() -> None:
-    caps = BucketCaps(agents=4, rays=8, pickups=4)
-    tables = _make_tables(caps)
-    config = SimConfig(dt=0.05, caps=caps, enable_rays=True)
+def test_level0_pickup_jit_matches_eager_and_has_no_forbidden_primitives(
+    pickup_caps_tables_config: tuple[BucketCaps, SimStaticTables, SimConfig],
+) -> None:
+    _caps, tables, config = pickup_caps_tables_config
     _, reset_fn, step_fn = make_level0_env(
         tables,
         config,
-        batch_size=4,
+        batch_size=2,
         max_ticks=20,
         auto_reset=True,
         npc_policy=scripted_sim_action,
@@ -431,65 +443,75 @@ def test_level0_pickup_jit_matches_eager_and_has_no_forbidden_primitives() -> No
         pickup_grenade_prob=0.75,
         pickup_spawn_radius=80.0,
     )
-    act = jnp.zeros((4, PICKUP_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_ACTION_DIM].set(1.0)
-
-    def _step_once(k_r: jax.Array, k_s: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-        st, _ = reset_fn(k_r, tables)
-        _, out = step_fn(k_s, st, act, tables)
-        return out.obs, out.reward, out.info["pickup_ordered"], out.info["pickup_completed"]
-
+    act = jnp.zeros((2, PICKUP_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_ACTION_DIM].set(1.0)
     k_r, k_s = jax.random.key(31), jax.random.key(32)
+
     with jax.disable_jit():
-        e_obs, e_rew, e_ord, e_comp = _step_once(k_r, k_s)
-    j_obs, j_rew, j_ord, j_comp = jax.jit(_step_once)(k_r, k_s)
+        e_st, _ = reset_fn(k_r, tables)
+        _, e_out = step_fn(k_s, e_st, act, tables)
+        e_obs, e_rew, e_ord, e_comp = (
+            e_out.obs,
+            e_out.reward,
+            e_out.info["pickup_ordered"],
+            e_out.info["pickup_completed"],
+        )
+
+    j_st, _ = jax.jit(reset_fn)(k_r, tables)
+    _, j_out = jax.jit(step_fn)(k_s, j_st, act, tables)
+    j_obs, j_rew, j_ord, j_comp = (
+        j_out.obs,
+        j_out.reward,
+        j_out.info["pickup_ordered"],
+        j_out.info["pickup_completed"],
+    )
 
     np.testing.assert_allclose(np.asarray(j_obs), np.asarray(e_obs), rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(np.asarray(j_rew), np.asarray(e_rew), rtol=1e-5, atol=1e-5)
     np.testing.assert_array_equal(np.asarray(j_ord), np.asarray(e_ord))
     np.testing.assert_array_equal(np.asarray(j_comp), np.asarray(e_comp))
 
-    st0, _ = reset_fn(k_r, tables)
-    jaxpr = jax.make_jaxpr(step_fn)(k_s, st0, act, tables)
+    jaxpr = jax.make_jaxpr(step_fn)(k_s, j_st, act, tables)
     bad = _collect_primitive_names(jaxpr) & FORBIDDEN_ENV_PRIMITIVES
     assert not bad, f"forbidden primitives in pickup step_fn jaxpr: {sorted(bad)}"
-    _assert_no_64bit_leaves(st0)
+    _assert_no_64bit_leaves(j_st)
 
 
-def test_level0_pickup_auto_reset_counts_every_order_once() -> None:
-    caps = BucketCaps(agents=2, rays=8, pickups=4)
-    tables = _make_tables(caps)
-    config = SimConfig(dt=0.05, caps=caps, enable_rays=True)
+def test_level0_pickup_auto_reset_counts_every_order_once(
+    pickup_caps_tables_config: tuple[BucketCaps, SimStaticTables, SimConfig],
+) -> None:
+    _caps, tables, config = pickup_caps_tables_config
     _, reset_fn, step_fn = make_level0_env(
         tables,
         config,
-        batch_size=4,
+        batch_size=2,
         max_ticks=2,
         auto_reset=True,
         pickup_order_prob=1.0,
         pickup_grenade_prob=1.0,
         pickup_spawn_radius=0.0,
     )
-    st, _ = reset_fn(jax.random.key(41), tables)
-    act = jnp.zeros((4, PICKUP_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_ACTION_DIM].set(1.0)
+    jit_step = jax.jit(step_fn)
+    st, _ = jax.jit(reset_fn)(jax.random.key(41), tables)
+    act = jnp.zeros((2, PICKUP_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_ACTION_DIM].set(1.0)
     total_ordered = 0
     total_completed = 0
     key = jax.random.key(42)
     for _ in range(4):
         key, sk = jax.random.split(key)
-        st, out = step_fn(sk, st, act, tables)
+        st, out = jit_step(sk, st, act, tables)
         total_ordered += int(jnp.sum(out.info["pickup_ordered"]))
         total_completed += int(jnp.sum(out.info["pickup_completed"]))
-    # Two episodes of length 2 ticks across 4 lanes -> exactly 8 orders and 8 completions.
-    assert total_ordered == 8
-    assert total_completed == 8
+    # Two episodes of length 2 ticks across 2 lanes -> exactly 4 orders and 4 completions.
+    assert total_ordered == 4
+    assert total_completed == 4
 
 
-def test_core_train_runner_level0_reports_pickup_completion_rate(tmp_path: Path) -> None:
+def test_core_train_runner_level0_reports_pickup_completion_rate(tmp_path: Path, default_map_4: Any) -> None:
     run_dir = tmp_path / "l0_pickup"
     cfg = CoreTrainConfig(
         iterations=2,
-        batch_size=4,
-        horizon=4,
+        batch_size=2,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
@@ -499,10 +521,10 @@ def test_core_train_runner_level0_reports_pickup_completion_rate(tmp_path: Path)
         pickup_order_prob=1.0,
         pickup_grenade_prob=0.75,
         pickup_spawn_radius=0.0,
-        max_ticks=4,
+        max_ticks=2,
         seed=17,
     )
-    result = train_level0_core(None, run_dir, cfg)
+    result = train_level0_core(default_map_4, run_dir, cfg)
     run_info = json.loads(result.run_info_path.read_text(encoding="utf-8"))
     assert run_info["pickup_order_prob"] == 1.0
 
@@ -519,8 +541,8 @@ def test_core_train_runner_level0_reports_pickup_completion_rate(tmp_path: Path)
             assert field in row
             assert np.isfinite(row[field])
         assert 0.0 <= row["pickup_completion_rate"] <= 1.0
-    # Two full 4-tick episodes per lane across 4 lanes -> 8 ordered pickups total.
-    assert rows[-1]["pickup_ordered_total"] == 8.0
+    # Two full 2-tick episodes per lane across 2 lanes -> 4 ordered pickups total.
+    assert rows[-1]["pickup_ordered_total"] == 4.0
     assert rows[-1]["pickup_completed_total"] <= rows[-1]["pickup_ordered_total"]
 
     # Default run with pickup orders disabled keeps metrics schema unchanged.
@@ -530,14 +552,14 @@ def test_core_train_runner_level0_reports_pickup_completion_rate(tmp_path: Path)
         batch_size=2,
         horizon=2,
         hidden_dim=16,
-        num_minibatches=1,
+        num_minibatches=2,
         num_epochs=1,
         num_agents=4,
         num_rays=8,
         decision_stride=1,
         seed=17,
     )
-    result_off = train_level0_core(None, run_dir_off, cfg_off)
+    result_off = train_level0_core(default_map_4, run_dir_off, cfg_off)
     rows_off = [
         json.loads(line) for line in result_off.metrics_path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]

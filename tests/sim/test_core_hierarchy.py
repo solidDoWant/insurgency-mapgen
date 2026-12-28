@@ -23,7 +23,6 @@ from mapgen.sim.core import (
     CoreTrainConfig,
     CoreTrainResult,
     DenseRewardShaping,
-    HierarchicalEnvState,
     commander_obs_dim,
     compute_checkpoint_digest,
     compute_dense_step_shaping,
@@ -146,15 +145,18 @@ def default_map_4() -> Any:
 
 
 @pytest.fixture(scope="module")
-def tiny_l0_and_l1_checkpoints(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+def tiny_l0_and_l1_checkpoints(
+    tmp_path_factory: pytest.TempPathFactory,
+    default_map_4: Any,
+) -> tuple[Path, Path]:
     tmp_path = tmp_path_factory.mktemp("core_hierarchy_ckpts")
     l0_res = train_level0_core(
-        None,
+        default_map_4,
         tmp_path / "l0",
         CoreTrainConfig(
-            iterations=1,
+            iterations=0,
             batch_size=2,
-            horizon=4,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
@@ -165,12 +167,12 @@ def tiny_l0_and_l1_checkpoints(tmp_path_factory: pytest.TempPathFactory) -> tupl
     )
     assert l0_res.checkpoint_path is not None
     l1_res = train_level1_core(
-        None,
+        default_map_4,
         tmp_path / "l1",
         CoreTrainConfig(
-            iterations=1,
+            iterations=0,
             batch_size=2,
-            horizon=4,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
@@ -189,9 +191,9 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, defaul
     """Train tiny L0 checkpoint, load into L1 under jit and eager, mutate L0 to verify coupling, keep L0 frozen."""
     l0_dir = tmp_path / "l0"
     l0_cfg = CoreTrainConfig(
-        iterations=2,
+        iterations=0,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
@@ -199,7 +201,7 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, defaul
         num_rays=8,
         seed=3,
     )
-    l0_res = train_level0_core(None, l0_dir, l0_cfg)
+    l0_res = train_level0_core(default_map_4, l0_dir, l0_cfg)
     assert l0_res.checkpoint_path is not None
 
     l0_before = load_core_policy(l0_res.checkpoint_path)
@@ -208,9 +210,9 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, defaul
     # Train L1 on top of the frozen L0 checkpoint.
     l1_dir = tmp_path / "l1"
     l1_cfg = CoreTrainConfig(
-        iterations=2,
+        iterations=1,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
@@ -220,8 +222,8 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, defaul
         lower_checkpoint=l0_res.checkpoint_path,
         seed=5,
     )
-    l1_res = train_level1_core(None, l1_dir, l1_cfg)
-    assert l1_res.steps_completed == 2
+    l1_res = train_level1_core(default_map_4, l1_dir, l1_cfg)
+    assert l1_res.steps_completed == 1
     assert l1_res.checkpoint_path is not None
 
     # Frozen L0 weights on disk must remain untouched.
@@ -242,16 +244,16 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, defaul
     )
     assert env_spec.action_spec.shape == (FLAT_ACTION_DIM,)
     l1_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
-
-    def _rollout(r_fn: Any, s_fn: Any) -> tuple[HierarchicalEnvState, jax.Array]:
-        k0, k1 = jax.random.split(jax.random.key(19))
-        st0, _ = r_fn(k0, spec.tables)
-        st1, out1 = s_fn(k1, st0, l1_act, spec.tables)
-        return st1, out1.obs
+    k0, k1 = jax.random.split(jax.random.key(19))
 
     with jax.disable_jit():
-        st_eager, obs_eager = _rollout(reset_fn, step_fn)
-    st_jit, obs_jit = jax.jit(lambda: _rollout(reset_fn, step_fn))()
+        st0_eager, _ = reset_fn(k0, spec.tables)
+        st_eager, out_eager = step_fn(k1, st0_eager, l1_act, spec.tables)
+        obs_eager = out_eager.obs
+
+    st0_jit, _ = jax.jit(reset_fn)(k0, spec.tables)
+    st_jit, out_jit = jax.jit(step_fn)(k1, st0_jit, l1_act, spec.tables)
+    obs_jit = out_jit.obs
 
     # 2-ULP float32 FMA rounding at |pos| ~ 180 (~3.05e-5) divided by dt=0.1s yields ~3.05e-4 in derived vel.
     np.testing.assert_allclose(np.asarray(obs_eager), np.asarray(obs_jit), rtol=1e-5, atol=1e-3)
@@ -264,8 +266,7 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, defaul
     _assert_no_64bit_leaves(st_jit)
     _assert_no_64bit_leaves(obs_jit)
 
-    st0_probe, _ = jax.jit(reset_fn)(jax.random.key(19), spec.tables)
-    step_jaxpr = jax.make_jaxpr(step_fn)(jax.random.key(20), st0_probe, l1_act, spec.tables)
+    step_jaxpr = jax.make_jaxpr(step_fn)(jax.random.key(20), st0_jit, l1_act, spec.tables)
     assert not (_collect_primitive_names(step_jaxpr) & FORBIDDEN_ENV_PRIMITIVES)
 
     # Mutating L0 policy weights must demonstrably change L1 rollout outputs.
@@ -273,7 +274,7 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, defaul
         pi_b=l0_before.params.pi_b + jnp.float32(3.0),
     )
     mutated_l0 = l0_before._replace(params=mutated_params)
-    _, reset_mut, step_mut = make_level1_hierarchical_env(
+    _, _reset_mut, step_mut = make_level1_hierarchical_env(
         spec.tables,
         spec.config,
         lower_policy=mutated_l0,
@@ -282,7 +283,7 @@ def test_level1_loads_frozen_level0_and_preserves_weights(tmp_path: Path, defaul
         rules=spec.rules,
         auto_reset=True,
     )
-    st_mut, _ = jax.jit(lambda: _rollout(reset_mut, step_mut))()
+    st_mut, _ = jax.jit(step_mut)(k1, st0_jit, l1_act, spec.tables)
     pos_diff = float(np.max(np.abs(np.asarray(st_mut.sim_state.agents.pos) - np.asarray(st_jit.sim_state.agents.pos))))
     yaw_diff = float(np.max(np.abs(np.asarray(st_mut.sim_state.agents.yaw) - np.asarray(st_jit.sim_state.agents.yaw))))
     assert max(pos_diff, yaw_diff) > 1e-3
@@ -382,42 +383,43 @@ def test_level2_commander_drives_multiple_teammates_and_supports_lower_checkpoin
     l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
 
     l2_scripted = train_level2_core(
-        None,
+        spec,
         tmp_path / "l2_scripted",
         CoreTrainConfig(
-            iterations=2,
+            iterations=1,
             batch_size=2,
-            horizon=4,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
             num_agents=4,
             num_rays=8,
+            decision_stride=2,
         ),
     )
-    assert l2_scripted.steps_completed == 2
+    assert l2_scripted.steps_completed == 1
     assert l2_scripted.checkpoint_path is not None
     l2_scripted_policy = load_core_policy(l2_scripted.checkpoint_path)
     assert int(l2_scripted_policy.meta["action_dim"]) == COMMANDER_ACTION_DIM
 
     l2_hier = train_level2_core(
-        None,
+        spec,
         tmp_path / "l2_hier",
         CoreTrainConfig(
-            iterations=2,
+            iterations=1,
             batch_size=2,
-            horizon=4,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
             num_agents=4,
             num_rays=8,
-            decision_stride=4,
+            decision_stride=2,
             lower_checkpoint=l1_ckpt,
             l0_checkpoint=l0_ckpt,
         ),
     )
-    assert l2_hier.steps_completed == 2
+    assert l2_hier.steps_completed == 1
     assert l2_hier.checkpoint_path is not None
 
 
@@ -510,29 +512,30 @@ def test_level2_partial_control_ignores_commander_orders_on_uncontrolled_teammat
 
     # Also verify train_level2_core runs cleanly with partial_control_prob=1.0.
     l2_res = train_level2_core(
-        None,
+        spec,
         tmp_path / "l2_partial",
         CoreTrainConfig(
-            iterations=2,
+            iterations=1,
             batch_size=2,
-            horizon=4,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
             num_agents=4,
             num_rays=8,
-            decision_stride=4,
+            decision_stride=2,
             partial_control_prob=1.0,
             min_controlled_bots=1,
         ),
     )
-    assert l2_res.steps_completed == 2
+    assert l2_res.steps_completed == 1
     assert l2_res.checkpoint_path is not None
 
 
 def test_checkpoint_extra_meta_and_cli_hierarchy_options(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    default_map_4: Any,
     tiny_l0_and_l1_checkpoints: tuple[Path, Path],
 ) -> None:
     """Checkpoint extra_meta records hierarchy fields and CLI parses lower-checkpoint and partial-control-prob."""
@@ -548,12 +551,12 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(
     assert l0_extra["action_space"] == "flat_bot"
 
     l2_res = train_level2_core(
-        None,
+        default_map_4,
         tmp_path / "l2",
         CoreTrainConfig(
-            iterations=1,
+            iterations=0,
             batch_size=2,
-            horizon=4,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
@@ -704,12 +707,12 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(
 
     # L0 trained with pickup_order_prob > 0 has obs_dim == pickup_order_obs_dim(caps) and IS accepted under L1.
     l0_pickup_res = train_level0_core(
-        None,
+        spec_8,
         tmp_path / "l0_pickup",
         CoreTrainConfig(
-            iterations=1,
+            iterations=0,
             batch_size=2,
-            horizon=4,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,

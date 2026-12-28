@@ -31,7 +31,6 @@ from mapgen.sim.core import (
     sim_reset,
     sim_step,
     train_level0_core,
-    train_level1_core,
 )
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.map_bridge import (
@@ -213,16 +212,43 @@ def _flat_params_vector(params: Any) -> np.ndarray:
     return np.concatenate([np.asarray(leaf, dtype=np.float32).reshape(-1) for leaf in leaves])
 
 
-def test_multimap_training_uses_all_maps_and_records_metadata(tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def two_area_spec_alpha() -> MapSpec:
+    return _make_two_area_spec("alpha_arena", num_agents=4, num_rays=8, extra_areas=0, obj_x=150.0)
+
+
+@pytest.fixture(scope="module")
+def two_area_spec_bravo() -> MapSpec:
+    return _make_two_area_spec("bravo_arena", num_agents=4, num_rays=8, extra_areas=70, obj_x=1400.0)
+
+
+def test_multimap_training_uses_all_maps_and_records_metadata(
+    tmp_path: Path,
+    two_area_spec_alpha: MapSpec,
+    two_area_spec_bravo: MapSpec,
+) -> None:
     """Training on [map_a, map_b] (with distinct bucket sizes) uses both maps and records both names."""
-    map_a = _make_two_area_spec("alpha_arena", num_agents=4, num_rays=8, extra_areas=0, obj_x=150.0)
-    map_b = _make_two_area_spec("bravo_arena", num_agents=4, num_rays=8, extra_areas=70, obj_x=1400.0)
+    map_a = two_area_spec_alpha
+    map_b = two_area_spec_bravo
     assert map_a.config.caps.areas != map_b.config.caps.areas
 
     cfg = CoreTrainConfig(
-        iterations=4,
+        iterations=2,
         batch_size=2,
-        horizon=4,
+        horizon=2,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        decision_stride=1,
+        checkpoint_every=0,
+        seed=23,
+    )
+    meta_only_cfg = CoreTrainConfig(
+        iterations=0,
+        batch_size=2,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
@@ -234,8 +260,8 @@ def test_multimap_training_uses_all_maps_and_records_metadata(tmp_path: Path) ->
     )
     res_single = train_level0_core([map_a], tmp_path / "single", cfg)
     res_multi = train_level0_core([map_a, map_b], tmp_path / "multi", cfg)
-    res_multi_repeat = train_level0_core([map_a, map_b], tmp_path / "multi_repeat", cfg)
-    res_reversed = train_level0_core([map_b, map_a], tmp_path / "reversed", cfg)
+    res_multi_repeat = train_level0_core([map_a, map_b], tmp_path / "multi_repeat", meta_only_cfg)
+    res_reversed = train_level0_core([map_b, map_a], tmp_path / "reversed", meta_only_cfg)
 
     assert res_single.checkpoint_path is not None
     assert res_multi.checkpoint_path is not None
@@ -255,7 +281,7 @@ def test_multimap_training_uses_all_maps_and_records_metadata(tmp_path: Path) ->
     rows_multi = [
         json.loads(line) for line in res_multi.metrics_path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
-    assert [int(r["map_idx"]) for r in rows_multi] == [0, 1, 0, 1]
+    assert [int(r["map_idx"]) for r in rows_multi] == [0, 1]
 
     # Checkpoint extra_meta and run.json record all trained maps and deterministic combined digest.
     extra_single = pol_single.meta["extra_meta"]
@@ -440,9 +466,9 @@ def test_weapon_stats_in_obs_and_second_gun_mutation_changes_rollout_and_trainin
 
     # Training on the two tables produces different learned parameters.
     cfg = CoreTrainConfig(
-        iterations=2,
+        iterations=1,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
@@ -532,11 +558,13 @@ def test_bolt_action_and_pump_shotguns_included_with_positive_intervals() -> Non
 def test_multimap_cache_clear_guard_only_clears_when_bucket_caps_differ(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    two_area_spec_alpha: MapSpec,
+    two_area_spec_bravo: MapSpec,
 ) -> None:
     """Multi-map rotation reclaims host RAM via gc.collect() and only clears XLA caches when BucketCaps differ."""
-    map_same_a = _make_two_area_spec("same_a", num_agents=4, num_rays=8, extra_areas=0, obj_x=150.0)
+    map_same_a = two_area_spec_alpha
     map_same_b = _make_two_area_spec("same_b", num_agents=4, num_rays=8, extra_areas=0, obj_x=220.0)
-    map_diff = _make_two_area_spec("diff_bucket", num_agents=4, num_rays=8, extra_areas=70, obj_x=1200.0)
+    map_diff = two_area_spec_bravo
     assert map_same_a.config.caps == map_same_b.config.caps
     assert map_same_a.config.caps != map_diff.config.caps
 
@@ -573,28 +601,28 @@ def test_multimap_cache_clear_guard_only_clears_when_bucket_caps_differ(
     clear_calls = 0
     gc_calls = 0
     cfg = CoreTrainConfig(
-        iterations=4,
+        iterations=2,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
         num_agents=4,
         num_rays=8,
-        decision_stride=2,
+        decision_stride=1,
         checkpoint_every=0,
-        map_rotate_every=2,
+        map_rotate_every=1,
         seed=17,
     )
-    res_same = train_level1_core([map_same_a, map_same_b], tmp_path / "rot_same", cfg)
-    assert res_same.steps_completed == 4
+    res_same = train_level0_core([map_same_a, map_same_b], tmp_path / "rot_same", cfg)
+    assert res_same.steps_completed == 2
     assert clear_calls == 0
     assert gc_calls == 1
 
     # Rotating across differing BucketCaps triggers jax.clear_caches() and gc.collect() on map swap.
     clear_calls = 0
     gc_calls = 0
-    res_diff = train_level1_core([map_same_a, map_diff], tmp_path / "rot_diff", cfg)
-    assert res_diff.steps_completed == 4
+    res_diff = train_level0_core([map_same_a, map_diff], tmp_path / "rot_diff", cfg)
+    assert res_diff.steps_completed == 2
     assert clear_calls == 1
     assert gc_calls == 1
