@@ -69,7 +69,7 @@ from mapgen.sim.hullfield import (
 )
 from mapgen.sim.hullroutes import without_doors
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
-from mapgen.sim.regions import read_mesh
+from mapgen.sim.regions import RegionError, read_mesh
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
 from mapgen.sim.sightfield import SightField
 
@@ -1976,7 +1976,11 @@ def _resolve_hull_field(
     simmesh_path = Path(sim_cache) / f"{sim_map.map_name}{_SIMMESH_SUFFIX}"
     if not simmesh_path.is_file():
         return None
-    mesh = without_doors(sim_map, read_mesh(simmesh_path))
+    try:
+        raw_mesh = read_mesh(simmesh_path)
+    except (RegionError, OSError, KeyError, ValueError):
+        return None
+    mesh = without_doors(sim_map, raw_mesh)
     tris = mesh_triangles(mesh)
     xs = [float(c[0]) for a in sim_map.areas for c in a.corners]
     ys = [float(c[1]) for a in sim_map.areas for c in a.corners]
