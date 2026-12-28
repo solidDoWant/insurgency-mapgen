@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -52,7 +52,7 @@ def test_the_geometry_and_areas_draw(browser: Browser, viewer: Path) -> None:
         assert page.evaluate("map3d.state().edgeCounts.ladder") == 1
 
 
-def _core_episode(extra: dict[str, object]) -> dict[str, object]:
+def _core_episode(extra: dict[str, object], weapons: dict[str, object] | None = None) -> dict[str, object]:
     """The message of a replay that holds every player: one standing, one prone and reloading, one dead."""
     one = {"team": 2, "model": True, "track": [[0, 0, 0]] * 2, "yaw": [0, 0], "pitch": [0, 0],
            "stance": [0, 0], "alive": [1, 1], "shot": [0, 0]}  # fmt: skip
@@ -62,7 +62,7 @@ def _core_episode(extra: dict[str, object]) -> dict[str, object]:
         "eyeHeights": {"stand": 64, "crouch": 44, "prone": 16}, "hits": [0, 0], "fire": [0, 0],
         "bots": [{"points": [[0, 0, 0]] * 2, "look": []}] * 2,
         "players": {"attacking_team": 2, "outcome": "time ran out", "objectives": [[100, 0, 0, 50]], "stage": [0, 0],
-                    "progress": [0, 0.5], "list": players, "events": []},
+                    "progress": [0, 0.5], "list": players, "events": [], "weapons": weapons or {}},
     }  # fmt: skip
 
 
@@ -393,7 +393,7 @@ def test_hide_outside_the_region_hides_connections_with_both_ends_outside(
         assert page.evaluate("map3d.edgeSegments().length") == 7
 
 
-def _player_page(tmp_path: Path) -> Path:
+def _player_page(tmp_path: Path, weapon: Mapping[str, object] | None = None) -> Path:
     """The player page of a made-up run of sixteen players on the made-up map, with the 3D viewer beside it."""
     write_export(tmp_path / "export")
     map3d.write_viewer(tmp_path / "export", tmp_path / "site")
@@ -402,7 +402,7 @@ def _player_page(tmp_path: Path) -> Path:
         {
             "team": 2 + k // 8,
             "model": k < 8,
-            "track": [[-20 + 15 * (k % 8), -20 + 30 * (k // 8), 0]] * ticks,
+            "track": [[-20 + 15 * (k % 8), -20 + 30 * (k // 8) + t, 0] for t in range(ticks)],
             "yaw": [0] * ticks,
             "pitch": [0] * ticks,
             "stance": [0] * ticks,
@@ -418,16 +418,18 @@ def _player_page(tmp_path: Path) -> Path:
         {"type": "death", "tick": 10, "bot": 9, "killer": 0},
         {"type": "capture", "tick": 20, "bot": -1, "stage": 0},
     ]
+    weapons = {"3": weapon or {"name": "weapon_m4a1", "clip": 30, "fire_modes": ["full", "semi"]}}
     block = {"attacking_team": 2, "outcome": "time ran out", "objectives": [[60, 0, 0, 50]], "stage": [0] * ticks,
              "progress": [0] * ticks, "events": events, "list": players,
-             "weapons": {"3": {"name": "weapon_m4a1", "clip": 30, "fire_modes": ["full", "semi"]}}}  # fmt: skip
+             "weapons": weapons}  # fmt: skip
     episode = {"index": 0, "seed": 1, "map": None, "map_name": map3d_fixture.NAME, "anchor": 0, "bot": [[0, 0]] * ticks,
                "target": [[0, 0]] * ticks, "route": [], "bot_z": [0] * ticks, "target_z": [0] * ticks,
                "aim": [0] * ticks, "hits": [0] * ticks, "has_target": False, "state": "ok", "drift": 0,
                "full": {"stage": "level0", "fields": [], "ticks": [[{}] * 16] * ticks}, "marks": {}, "end": None,
                "return": 0, "goal": None, "goal_reached": None, "players": block,
                "score": {"ticks": ticks, "hits": 0, "first_hit": None}}  # fmt: skip
-    data = {"run": "made-up", "fields": {}, "groups": [], "path_layers": [], "eye_heights": player.EYE_HEIGHTS,
+    layers = [{"key": k, "name": n, "ramp": player.path_ramp(stops)} for k, n, stops in player.PATH_LAYERS]
+    data = {"run": "made-up", "fields": {}, "groups": [], "path_layers": layers, "eye_heights": player.EYE_HEIGHTS,
             "checkpoints": [{"step": 1, "dt": 0.1, "stage": "level0", "kind": "aim", "task": "", "maps": {},
                              "episodes": [episode]}]}  # fmt: skip
     with mock.patch.object(player, "player_data", return_value=data):
@@ -520,3 +522,68 @@ def test_the_player_page_has_a_roster_event_marks_and_keys(browser: Browser, tmp
             "document.getElementById('speed').dispatchEvent(new KeyboardEvent('keydown', {key: 'v', bubbles: true}))"
         )
         assert _viewer_says(page, "camera") == "eye"
+
+
+def test_the_learner_path_follows_the_picked_player_in_2d_and_3d(browser: Browser, tmp_path: Path) -> None:
+    with browser.open(_player_page(tmp_path).as_uri(), 1500, 950) as page:
+        page.settle(4000)
+        # At the first frame a path starts under the dot of the player it belongs to.
+        drawn = (
+            "(() => { const c = document.getElementById('canvas-a'), s = c._pathPoints[0];"
+            "return [s.name, Math.hypot(s.p[0] - c._points[K][0], s.p[1] - c._points[K][1])]; })()"
+        )
+        label = "document.getElementById('layer-bot').parentNode.textContent.trim()"
+        assert page.evaluate(drawn.replace("K", "0")) == ["A0 path", 0]
+        assert _viewer_says(page, "path.name") == "A0 path"
+        page.click("#roster-d button:nth-child(3)")
+        assert page.evaluate(drawn.replace("K", "10")) == ["D2 path", 0]
+        assert page.evaluate(label) == "D2 path"
+        assert _viewer_says(page, "path") == {"name": "D2 path", "shown": True, "end": [10, 39, 4]}
+        page.evaluate("document.getElementById('view3d').contentDocument.getElementById('show-path-bot').click()")
+        page.click("#roster-a button:nth-child(2)")
+        assert _viewer_says(page, "path") == {"name": "A1 path", "shown": False, "end": [-5, 9, 4]}
+
+
+def test_the_spread_cone_is_off_until_asked_for_and_takes_the_spread_of_the_replay(
+    browser: Browser, viewer: Path
+) -> None:
+    episode = _core_episode({"weapon": [7, 7]}, {"7": {"name": "weapon_made_up", "spread": 2}})
+    pick = "window.postMessage({kind: 'frame', frame: 1, selected: K}, '*')"
+    cone = "map3d.replayState().cone"
+    switch = "document.getElementById('show-cone')"
+    with browser.open(viewer.as_uri(), 1280, 800) as page:
+        page.settle()
+        page.evaluate(f"window.postMessage({json.dumps(episode)}, '*')")
+        page.evaluate(pick.replace("K", "1"))
+        page.settle()
+        assert page.evaluate(f"[{switch}.checked, {switch}.parentNode.hidden]") == [False, False]
+        assert page.evaluate(cone) is None
+        page.evaluate(f"{switch}.click()")
+        assert page.evaluate(cone) == {"spread": 2, "length": 1500, "radius": 52.38}  # 1500 * tan(2 degrees)
+        # A player whose weapon the replay gives no spread for, and nobody picked, have no cone.
+        for who in ("0", "null"):
+            page.evaluate(pick.replace("K", who))
+            page.settle()
+            assert page.evaluate(cone) is None
+
+
+def test_the_card_and_the_cone_switch_fit_a_narrow_screen(browser: Browser, tmp_path: Path) -> None:
+    width = 380
+    weapon = {"name": "weapon_m4a1", "class": "assault_rifle", "ammo": "556x45", "clip": 30, "rpm": 800,
+              "fire_modes": ["full", "semi"], "spread": 0.22, "pellets": 1}  # fmt: skip
+    with browser.open(_player_page(tmp_path, weapon).as_uri(), width, 900) as page:
+        page.settle(4000)
+        page.click("#roster-a button:nth-child(1)")
+        assert "spread 0.22" in page.text("#bot-card-text")
+        right = "Math.max(...['bot-card', 'bot-card-text', 'match-banner'].map("
+        right += "id => document.getElementById(id).getBoundingClientRect().right))"
+        assert page.evaluate(right) <= width
+        assert page.evaluate("document.getElementById('match-banner').scrollWidth <= "
+                             "document.getElementById('match-banner').clientWidth")  # fmt: skip
+        inner = "document.getElementById('view3d').contentDocument"
+        page.evaluate(f"{inner}.getElementById('layers').open = true")
+        page.settle()
+        # The whole layer menu, and the last button of the toolbar, stay inside the frame.
+        for found in ("querySelector('#layers .menu')", "getElementById('reset-view')"):
+            box = f"{inner}.{found}.getBoundingClientRect()"
+            assert page.evaluate(f"{box}.width > 0 && {box}.right <= {inner}.documentElement.clientWidth")

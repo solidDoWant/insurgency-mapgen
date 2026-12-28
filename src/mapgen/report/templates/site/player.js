@@ -704,7 +704,15 @@
     return ramp[Math.max(0, Math.min(ramp.length - 1, Math.round(t * (ramp.length - 1))))];
   }
   window.playerShadeAt = shadeAt;
-  function pathsOf(ep) { return { route: ep.route, bot: ep.bot, target: ep.has_target === false ? [] : ep.target }; }
+  // With every player in the replay the learner path is the path of the picked one, else of player 0.
+  function pathOwner(ep) { return state.picked && ep.players.list[state.bot] ? state.bot : 0; }
+  function pathsOf(ep) {
+    var bot = ep.players ? ep.players.list[pathOwner(ep)].track : ep.bot;
+    return { route: ep.route, bot: bot, target: ep.has_target === false ? [] : ep.target };
+  }
+  function pathName(ep, layer) {
+    return layer.key === "bot" && ep && ep.players ? idsOf(ep.players)[pathOwner(ep)] + " path" : layer.name;
+  }
   // Draw one path as short segments, each in the shade of its frame, over a dark outline so it reads on any ground,
   // with a chevron every CHEVRON_GAP pixels along it, a filled circle at the start and a square at the last frame.
   // Returns the screen points that can be hovered.
@@ -883,6 +891,9 @@
     drawBanner();
     drawRoster();
     drawEvents();
+    LAYERS.forEach(function (layer) {
+      document.getElementById("layer-" + layer.key).parentNode.lastChild.textContent = " " + pathName(views[state.side].ep, layer);
+    });
     var b = bounds();
     ["a", "b"].forEach(function (side) {
       var v = views[side];
@@ -908,7 +919,10 @@
       var count = v.ep.bot.length, drawn = pathsOf(v.ep), hot = [];
       var targetShown = v.ep.has_target !== false;
       LAYERS.forEach(function (layer) {
-        if (layerOn(layer.key) && (layer.key !== "target" || targetShown)) { hot = hot.concat(drawPath(g, layer, drawn[layer.key], count, to)); }
+        if (layerOn(layer.key) && (layer.key !== "target" || targetShown)) {
+          var named = { name: pathName(v.ep, layer), ramp: layer.ramp };
+          hot = hot.concat(drawPath(g, named, drawn[layer.key], count, to));
+        }
       });
       v.canvas._pathPoints = hot;
       var bot = to(v.ep.bot[i]), hasTarget = v.ep.has_target !== false;
