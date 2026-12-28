@@ -50,6 +50,7 @@ _EXPECTED_SCORE_KEYS: frozenset[str] = frozenset(
         "mean_reward",
         "lives_ratio",
         "kills_per_episode",
+        "team_kills_per_episode",
         "deaths_per_episode",
         "objectives_per_round",
         "damage_dealt_per_episode",

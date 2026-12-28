@@ -229,6 +229,10 @@ class ExplosivesStepOut(NamedTuple):
     world: WorldDynamicState
     blast_damage: jax.Array  # float32[B, A]  combined blast and fire DoT taken this tick
     cache_damage: jax.Array  # float32[B]  damage dealt to the active cache this tick
+    damage_dealt: jax.Array  # float32[B, A]  blast damage dealt to enemies by ordnance owner
+    team_damage: jax.Array  # float32[B, A]  friendly-fire blast damage dealt to teammates
+    kills: jax.Array  # int32[B, A]  enemy blast kills by ordnance owner
+    team_kills: jax.Array  # int32[B, A]  friendly-fire blast kills on teammates
     breakable_damage: jax.Array | None = None  # optional float32[B, K_br] blast damage to breakables
 
 
@@ -626,7 +630,7 @@ def _resolve_detonations(
     dt: float,
     stage_idx: jax.Array | None = None,
     attacking_team: jax.Array | None = None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Evaluate dense masked ``(B, K_ord, A)`` blasts, flashes, suppression, deafness, and cache damage."""
     batch_size, num_agents = agents.alive.shape
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
@@ -689,13 +693,24 @@ def _resolve_detonations(
         & (agents.team[:, None, :] != TEAM_NONE)
     )
     scaled_dmg = jnp.where(is_teammate, raw_dmg * ff_scale, raw_dmg)
-    ord_blast_dmg = jnp.sum(jnp.where(hit_lethal, scaled_dmg, jnp.float32(0.0)), axis=1)
+    blast_dmg_pair = jnp.where(hit_lethal, scaled_dmg, jnp.float32(0.0))
+    ord_blast_dmg = jnp.sum(blast_dmg_pair, axis=1)
+    owner_dmg_aa = jnp.einsum(
+        "bka,bko->boa",
+        blast_dmg_pair,
+        (valid_owner[:, :, None] & (safe_owner[:, :, None] == agent_idx[None, None, :])).astype(jnp.float32),
+    ).astype(jnp.float32)
 
     # Concussive blasts (frag, C4, rocket; excluding incendiaries) deafen affected agents for BLAST_SECONDS.
-    is_blast_deaf_kind = (
-        (world.ordnance_kind == ORD_FRAG) | (world.ordnance_kind == ORD_C4) | (world.ordnance_kind == ORD_ROCKET)
+    hit_blast_deaf = (
+        detonating[:, :, None]
+        & ((world.ordnance_kind == ORD_FRAG) | (world.ordnance_kind == ORD_C4) | (world.ordnance_kind == ORD_ROCKET))[
+            :, :, None
+        ]
+        & in_radius
+        & cover_clear
+        & target_alive
     )
-    hit_blast_deaf = detonating[:, :, None] & is_blast_deaf_kind[:, :, None] & in_radius & cover_clear & target_alive
     any_blast_deaf = jnp.any(hit_blast_deaf, axis=1)
     blast_deaf_ticks = jnp.int16(round(BLAST_SECONDS / dt))
 
@@ -739,7 +754,7 @@ def _resolve_detonations(
         tables=tables,
         stage_idx=stage_idx,
     )
-    return ord_blast_dmg, blind_add, deaf_add, deaf_scale, deaf_event, supp_add, flash_hit_any, cache_dmg
+    return ord_blast_dmg, owner_dmg_aa, blind_add, deaf_add, deaf_scale, deaf_event, supp_add, flash_hit_any, cache_dmg
 
 
 def _resolve_breakable_blast_damage(
@@ -796,6 +811,35 @@ def _compute_fire_dot(
     return jnp.sum(jnp.where(in_fire, tick_dmg, jnp.float32(0.0)), axis=1)
 
 
+def _attribute_blast_damage_and_kills(
+    owner_dmg_aa: jax.Array,
+    agents: AgentState,
+    died: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Split per-owner blast damage and lethal blasts into enemy-only vs friendly-fire tallies."""
+    num_agents = int(agents.alive.shape[1])
+    agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
+    not_self_aa = agent_idx[None, :, None] != agent_idx[None, None, :]
+    same_team_aa = (
+        not_self_aa & (agents.team[:, :, None] == agents.team[:, None, :]) & (agents.team[:, :, None] != TEAM_NONE)
+    )
+    enemy_pair_aa = (
+        not_self_aa
+        & (agents.team[:, :, None] != agents.team[:, None, :])
+        & (agents.team[:, :, None] != TEAM_NONE)
+        & (agents.team[:, None, :] != TEAM_NONE)
+    )
+    non_self_dmg_aa = jnp.where(not_self_aa, owner_dmg_aa, jnp.float32(0.0))
+    blast_damage_dealt = jnp.sum(jnp.where(enemy_pair_aa, owner_dmg_aa, jnp.float32(0.0)), axis=2)
+    blast_team_damage = jnp.sum(jnp.where(same_team_aa, owner_dmg_aa, jnp.float32(0.0)), axis=2)
+    best_killer = jnp.argmax(non_self_dmg_aa, axis=1)
+    has_killer = died & (jnp.max(non_self_dmg_aa, axis=1) > jnp.float32(0.0))
+    killer_mask = has_killer[:, None, :] & (agent_idx[None, :, None] == best_killer[:, None, :])
+    blast_kills = jnp.sum((killer_mask & enemy_pair_aa).astype(jnp.int32), axis=2)
+    blast_team_kills = jnp.sum((killer_mask & same_team_aa).astype(jnp.int32), axis=2)
+    return blast_damage_dealt, blast_team_damage, blast_kills, blast_team_kills
+
+
 def step_explosives(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -822,6 +866,10 @@ def step_explosives(  # noqa: PLR0917
             world=world,
             blast_damage=jnp.zeros((batch_size, num_agents), dtype=jnp.float32),
             cache_damage=jnp.zeros((batch_size,), dtype=jnp.float32),
+            damage_dealt=jnp.zeros((batch_size, num_agents), dtype=jnp.float32),
+            team_damage=jnp.zeros((batch_size, num_agents), dtype=jnp.float32),
+            kills=jnp.zeros((batch_size, num_agents), dtype=jnp.int32),
+            team_kills=jnp.zeros((batch_size, num_agents), dtype=jnp.int32),
         )
 
     et = _resolve_tables(tables)
@@ -861,7 +909,7 @@ def step_explosives(  # noqa: PLR0917
 
     # 4. Dense masked (B, K_ord, A) blast, flash, suppression, cache, and breakable damage.
     att_team = et.attacking_team if attacking_team is None else jnp.asarray(attacking_team, dtype=jnp.int8)
-    ord_blast_dmg, blind_add, deaf_add, deaf_scale, deaf_event, supp_add, flash_hit_any, cache_dmg = (
+    ord_blast_dmg, owner_dmg_aa, blind_add, deaf_add, deaf_scale, deaf_event, supp_add, flash_hit_any, cache_dmg = (
         _resolve_detonations(
             agents,
             perception,
@@ -920,6 +968,12 @@ def step_explosives(  # noqa: PLR0917
         jnp.where(agents.active_mask, agents.health, jnp.float32(0.0)),
     )
     new_alive = agents.alive & (new_health > jnp.float32(0.0))
+    died = agents.active_mask & agents.alive & (~new_alive)
+    blast_damage_dealt, blast_team_damage, blast_kills, blast_team_kills = _attribute_blast_damage_and_kills(
+        owner_dmg_aa,
+        agents,
+        died,
+    )
     threw_frag = agent_threw & (action.throw_kind == jnp.int8(ORD_FRAG))
     new_frag_stock = jnp.where(
         threw_frag,
@@ -968,6 +1022,10 @@ def step_explosives(  # noqa: PLR0917
         world=new_world,
         blast_damage=total_blast_dmg,
         cache_damage=cache_dmg,
+        damage_dealt=blast_damage_dealt,
+        team_damage=blast_team_damage,
+        kills=blast_kills,
+        team_kills=blast_team_kills,
         breakable_damage=brk_blast_dmg,
     )
 

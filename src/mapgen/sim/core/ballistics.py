@@ -162,10 +162,11 @@ class CombatStepOut(NamedTuple):
     """Outputs produced by ``step_ballistics`` for one tick."""
 
     agents: AgentState
-    damage_dealt: jax.Array  # float32[B, A]
+    damage_dealt: jax.Array  # float32[B, A]  enemy damage dealt
     damage_taken: jax.Array  # float32[B, A]
-    team_damage: jax.Array  # float32[B, A]
-    kills: jax.Array  # int32[B, A]
+    team_damage: jax.Array  # float32[B, A]  friendly-fire damage dealt to teammates
+    kills: jax.Array  # int32[B, A]  enemy kills
+    team_kills: jax.Array  # int32[B, A]  friendly-fire kills on teammates
     deaths: jax.Array  # int32[B, A]
     suppression_added: jax.Array  # float32[B, A]
     fired: jax.Array  # bool[B, A]  True for agents that discharged a round this tick
@@ -974,6 +975,26 @@ def _compute_shot_kick_pack(
     )
 
 
+def _attribute_bullet_damage_and_kills(
+    dmg_matrix: jax.Array,
+    *,
+    died: jax.Array,
+    same_team: jax.Array,
+    enemy_pair: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Split pairwise bullet damage and lethal hits into enemy-only vs friendly-fire tallies."""
+    agent_idx = jnp.arange(int(dmg_matrix.shape[1]), dtype=jnp.int32)
+    damage_dealt = jnp.sum(jnp.where(enemy_pair, dmg_matrix, jnp.float32(0.0)), axis=2)
+    damage_taken = jnp.sum(dmg_matrix, axis=1)
+    team_damage = jnp.sum(jnp.where(same_team, dmg_matrix, jnp.float32(0.0)), axis=2)
+    best_killer = jnp.argmax(dmg_matrix, axis=1)
+    has_killer = died & (jnp.max(dmg_matrix, axis=1) > jnp.float32(0.0))
+    killer_mask = has_killer[:, None, :] & (agent_idx[None, :, None] == best_killer[:, None, :])
+    kills = jnp.sum((killer_mask & enemy_pair).astype(jnp.int32), axis=2)
+    team_kills = jnp.sum((killer_mask & same_team).astype(jnp.int32), axis=2)
+    return damage_dealt, damage_taken, team_damage, kills, team_kills
+
+
 def _resolve_pairwise_hits(
     key: jax.Array,
     agents: AgentState,
@@ -989,6 +1010,7 @@ def _resolve_pairwise_hits(
     attacking_team: int = TEAM_SECURITY,
     stage_idx: jax.Array | None = None,
 ) -> tuple[
+    jax.Array,
     jax.Array,
     jax.Array,
     jax.Array,
@@ -1047,6 +1069,12 @@ def _resolve_pairwise_hits(
     best_target = jnp.argmin(jnp.where(eligible, hit_dist, jnp.float32(jnp.inf)), axis=-1)
     hit_mask = jnp.any(eligible, axis=-1)[:, :, None] & (agent_idx[None, None, :] == best_target[:, :, None])
     same_team = not_self & (agents.team[:, :, None] == agents.team[:, None, :]) & (agents.team[:, :, None] != TEAM_NONE)
+    enemy_pair = (
+        not_self
+        & (agents.team[:, :, None] != agents.team[:, None, :])
+        & (agents.team[:, :, None] != TEAM_NONE)
+        & (agents.team[:, None, :] != TEAM_NONE)
+    )
 
     pen_scale, breakable_damage = (
         (None, None)
@@ -1084,10 +1112,7 @@ def _resolve_pairwise_hits(
         attacking_team=attacking_team,
         pen_scale=pen_scale,
     )
-    damage_dealt = jnp.sum(dmg_matrix, axis=2)
     damage_taken = jnp.sum(dmg_matrix, axis=1)
-    team_damage = jnp.sum(jnp.where(same_team, dmg_matrix, jnp.float32(0.0)), axis=2)
-
     new_health = jnp.where(
         agents.active_mask & agents.alive,
         jnp.clip(agents.health - damage_taken, jnp.float32(0.0), jnp.float32(FULL_HEALTH)),
@@ -1096,11 +1121,11 @@ def _resolve_pairwise_hits(
     died = agents.active_mask & agents.alive & (new_health <= jnp.float32(0.0))
     new_alive = agents.alive & ~died
     deaths = died.astype(jnp.int32)
-
-    best_killer = jnp.argmax(dmg_matrix, axis=1)
-    has_killer = died & (jnp.max(dmg_matrix, axis=1) > jnp.float32(0.0))
-    kills = jnp.sum(
-        (has_killer[:, None, :] & (agent_idx[None, :, None] == best_killer[:, None, :])).astype(jnp.int32), axis=2
+    damage_dealt, damage_taken, team_damage, kills, team_kills = _attribute_bullet_damage_and_kills(
+        dmg_matrix,
+        died=died,
+        same_team=same_team,
+        enemy_pair=enemy_pair,
     )
 
     proj = jnp.clip(jnp.sum(delta * fwd[:, :, None, :], axis=-1), jnp.float32(0.0), jnp.float32(_MAX_BALLISTIC_RANGE))
@@ -1120,6 +1145,7 @@ def _resolve_pairwise_hits(
         damage_taken,
         team_damage,
         kills,
+        team_kills,
         deaths,
         suppression_added,
         kick_pack,
@@ -1159,7 +1185,7 @@ def step_ballistics(  # noqa: PLR0917
         origin_xy=origin_xy,
         cell_size=cell_size,
     )
-    new_health, new_alive, dmg_dealt, dmg_taken, team_dmg, kills, deaths, supp_added, kick_pack, brk_dmg = (
+    new_health, new_alive, dmg_dealt, dmg_taken, team_dmg, kills, team_kills, deaths, supp_added, kick_pack, brk_dmg = (
         _resolve_pairwise_hits(
             key,
             agents,
@@ -1205,6 +1231,7 @@ def step_ballistics(  # noqa: PLR0917
         damage_taken=dmg_taken,
         team_damage=team_dmg,
         kills=kills,
+        team_kills=team_kills,
         deaths=deaths,
         suppression_added=supp_added,
         fired=fired,

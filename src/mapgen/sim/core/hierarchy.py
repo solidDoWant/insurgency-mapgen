@@ -175,8 +175,10 @@ class _HierStrideCarry(NamedTuple):
     done: jax.Array
     stage_captured: jax.Array
     kills: jax.Array
+    team_kills: jax.Array
     deaths: jax.Array
     damage_dealt: jax.Array
+    team_damage: jax.Array
     blast_damage: jax.Array
     cache_damage: jax.Array
 
@@ -816,8 +818,10 @@ def _init_hier_stride_carry(
         done=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
         stage_captured=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
         kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
+        team_kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
         deaths=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
         damage_dealt=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
+        team_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
         blast_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
         cache_damage=jnp.zeros((resolved_batch,), dtype=jnp.float32),
     )
@@ -875,8 +879,10 @@ def _update_hier_stride_carry(
         done=jnp.logical_or(was_done, jnp.logical_or(out.terminated, out.truncated)),
         stage_captured=carry.stage_captured | (active & out.info["stage_captured"]),
         kills=jnp.where(active[:, None], carry.kills + out.info["kills"], carry.kills),
+        team_kills=jnp.where(active[:, None], carry.team_kills + out.info["team_kills"], carry.team_kills),
         deaths=jnp.where(active[:, None], carry.deaths + out.info["deaths"], carry.deaths),
         damage_dealt=jnp.where(active[:, None], carry.damage_dealt + out.info["damage_dealt"], carry.damage_dealt),
+        team_damage=jnp.where(active[:, None], carry.team_damage + out.info["team_damage"], carry.team_damage),
         blast_damage=jnp.where(active[:, None], carry.blast_damage + out.info["blast_damage"], carry.blast_damage),
         cache_damage=jnp.where(active, carry.cache_damage + out.info["cache_damage"], carry.cache_damage),
     )
@@ -903,8 +909,10 @@ def _init_hier_team_stride_carry(
         done=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
         stage_captured=jnp.zeros((resolved_batch,), dtype=jnp.bool_),
         kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
+        team_kills=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
         deaths=jnp.zeros((resolved_batch, num_agents), dtype=jnp.int32),
         damage_dealt=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
+        team_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
         blast_damage=jnp.zeros((resolved_batch, num_agents), dtype=jnp.float32),
         cache_damage=jnp.zeros((resolved_batch,), dtype=jnp.float32),
     )
@@ -952,8 +960,10 @@ def _finalize_hier_team_step_out(
         "tick": final_carry.state.tick,
         "stage_captured": final_carry.stage_captured,
         "kills": final_carry.kills,
+        "team_kills": final_carry.team_kills,
         "deaths": final_carry.deaths,
         "damage_dealt": final_carry.damage_dealt,
+        "team_damage": final_carry.team_damage,
         "blast_damage": final_carry.blast_damage,
         "cache_damage": final_carry.cache_damage,
         "episode_return": final_carry.state.episode_return,
@@ -1102,10 +1112,12 @@ def _make_level1_hierarchical_team_env(
                 done=jnp.logical_or(was_done, jnp.logical_or(out.terminated, out.truncated)),
                 stage_captured=carry.stage_captured | (active & out.info["stage_captured"]),
                 kills=jnp.where(active[:, None], carry.kills + out.info["kills"], carry.kills),
+                team_kills=jnp.where(active[:, None], carry.team_kills + out.info["team_kills"], carry.team_kills),
                 deaths=jnp.where(active[:, None], carry.deaths + out.info["deaths"], carry.deaths),
                 damage_dealt=jnp.where(
                     active[:, None], carry.damage_dealt + out.info["damage_dealt"], carry.damage_dealt
                 ),
+                team_damage=jnp.where(active[:, None], carry.team_damage + out.info["team_damage"], carry.team_damage),
                 blast_damage=jnp.where(
                     active[:, None], carry.blast_damage + out.info["blast_damage"], carry.blast_damage
                 ),
@@ -1292,8 +1304,10 @@ def make_level1_hierarchical_env(
             "tick": final_carry.state.tick,
             "stage_captured": final_carry.stage_captured,
             "kills": final_carry.kills,
+            "team_kills": final_carry.team_kills,
             "deaths": final_carry.deaths,
             "damage_dealt": final_carry.damage_dealt,
+            "team_damage": final_carry.team_damage,
             "blast_damage": final_carry.blast_damage,
             "cache_damage": final_carry.cache_damage,
             "episode_return": final_carry.state.episode_return,
@@ -1691,8 +1705,10 @@ def make_level2_commander_env(
             "tick": final_carry.state.tick,
             "stage_captured": final_carry.stage_captured,
             "kills": final_carry.kills,
+            "team_kills": final_carry.team_kills,
             "deaths": final_carry.deaths,
             "damage_dealt": final_carry.damage_dealt,
+            "team_damage": final_carry.team_damage,
             "blast_damage": final_carry.blast_damage,
             "cache_damage": final_carry.cache_damage,
             "episode_return": final_carry.state.episode_return,

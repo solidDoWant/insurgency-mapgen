@@ -125,6 +125,7 @@ def _rollout(
         last_policy_action=jnp.zeros((episodes, num_agents, exams.FLAT_ACTION_DIM), dtype=jnp.float32),
         total_reward=zero,
         kills=zero,
+        team_kills=zero,
         deaths=zero,
         objectives=zero,
         damage_dealt=zero,
