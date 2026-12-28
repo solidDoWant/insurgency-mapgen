@@ -243,6 +243,13 @@ def _lean_offsets(lean: jax.Array, stance: jax.Array) -> jax.Array:
     return jnp.stack([shot_y, shot_z, head_y], axis=-1).astype(jnp.float32)
 
 
+def _gather_multifloor_layers(grid: jax.Array, gx: jax.Array, gy: jax.Array) -> jax.Array:
+    """Gather ``float32[..., L]`` floor or clearance layers at grid coordinates ``(gx, gy)``."""
+    if grid.ndim == 4:
+        return jax.vmap(lambda g, xi, yi: jnp.moveaxis(g[:, xi, yi], 0, -1))(grid, gx, gy).astype(jnp.float32)
+    return jnp.moveaxis(grid[:, gx, gy], 0, -1).astype(jnp.float32)
+
+
 def _sample_grid_floor(
     hull_grid: jax.Array,
     xy: jax.Array,
@@ -252,6 +259,8 @@ def _sample_grid_floor(
     cell_size: float,
     body_radius: float,
     max_step_up: float | jax.Array = MAX_STEP_UP,
+    hull_free: jax.Array | None = None,
+    body_height: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Query walkability and floor height for a 2D hull footprint on ``hull_grid``.
 
@@ -296,16 +305,22 @@ def _sample_grid_floor(
     gy = jnp.clip(gy_f, 0, grid_h - 1)
 
     if is_height_grid and ndim >= 3:
-        if ndim == 4:
-            layers_f = jax.vmap(lambda g, xi, yi: jnp.moveaxis(g[:, xi, yi], 0, -1))(hull_grid, gx, gy).astype(
-                jnp.float32
-            )
-        else:
-            layers_f = jnp.moveaxis(hull_grid[:, gx, gy], 0, -1).astype(jnp.float32)
+        layers_f = _gather_multifloor_layers(hull_grid, gx, gy)
         step_tol = jnp.asarray(max_step_up, dtype=jnp.float32)
+        cur_z_exp = cur_z.astype(jnp.float32)[..., None, None]
         limit_z = (cur_z.astype(jnp.float32) + step_tol)[..., None, None]
-        valid_layer = inside[..., None] & jnp.isfinite(layers_f)
-        reachable = valid_layer & (layers_f <= limit_z)
+        reachable = inside[..., None] & jnp.isfinite(layers_f) & (layers_f <= limit_z)
+        if hull_free is not None:
+            layers_free = _gather_multifloor_layers(hull_free, gx, gy)
+            body_h = (
+                jnp.float32(STANCE_HEIGHTS[0])
+                if body_height is None
+                else body_height.astype(jnp.float32)[..., None, None]
+            )
+            clears_body = jnp.isfinite(layers_free) & (
+                (layers_f + layers_free) >= (jnp.maximum(cur_z_exp, layers_f) + body_h)
+            )
+            reachable = reachable & clears_body
         point_floor = jnp.max(jnp.where(reachable, layers_f, jnp.float32(-jnp.inf)), axis=-1)
         cell_ok = jnp.isfinite(point_floor)
         floor_vals = jnp.where(cell_ok, point_floor, jnp.float32(-jnp.inf))
@@ -410,6 +425,8 @@ def _check_footprint(
             cell_size=cell_size,
             body_radius=body_radius,
             max_step_up=max_rise,
+            hull_free=tables.hull_free,
+            body_height=body_height,
         )
         height_ok = support_z <= cur_z + max_rise
         base_ok = cells_ok & height_ok
