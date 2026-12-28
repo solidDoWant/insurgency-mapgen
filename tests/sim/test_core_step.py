@@ -548,8 +548,8 @@ def test_sim_step_prone_crawl_lowering_and_transition_fire_gating() -> None:
     assert int(cur.agents.weapon.ammo_in_clip[0, 2]) < start_clip_2
 
 
-def test_sim_step_prone_firing_stand_up_and_non_firing_crawl() -> None:
-    """Prone fire allows standing up; empty clip, reload, or weapon draw does not freeze prone crawling."""
+def test_sim_step_prone_fire_key_stand_up_and_freeze() -> None:
+    """Holding fire while prone allows standing up and freezes crawl even when empty or reloading."""
     caps = BucketCaps(agents=4, rays=0)
     config = SimConfig(dt=0.1, caps=caps, enable_rays=False)
     tables = _make_tables(caps)
@@ -558,14 +558,13 @@ def test_sim_step_prone_firing_stand_up_and_non_firing_crawl() -> None:
 
     # All four agents start prone on the ground with zero prone cooldown:
     # - Agent 0: full clip, holds fire and orders stand -> rises out of prone.
-    # - Agent 1: empty clip, holds fire and orders crawl -> crawls normally.
-    # - Agent 2: reloading, holds fire and orders crawl -> crawls normally.
-    # - Agent 3: mid-draw/switch, holds fire and orders crawl -> crawls normally.
+    # - Agent 1: empty clip, holds fire and orders crawl -> stays still (movement frozen).
+    # - Agent 2: reloading, holds fire and orders crawl -> stays still (movement frozen).
+    # - Agent 3: empty clip, fire released and orders crawl -> crawls normally.
     w = state.agents.weapon._replace(
-        ammo_in_clip=jnp.asarray([[30, 0, 10, 10]], dtype=jnp.int16),
+        ammo_in_clip=jnp.asarray([[30, 0, 10, 0]], dtype=jnp.int16),
         reload_kind=jnp.asarray([[0, 0, 1, 0]], dtype=jnp.int8),
         reload_timer=jnp.asarray([[0.0, 0.0, 1.0, 0.0]], dtype=jnp.float32),
-        draw_timer=jnp.asarray([[0.0, 0.0, 0.0, 0.5]], dtype=jnp.float32),
     )
     agents = state.agents._replace(
         pos=jnp.asarray(
@@ -587,7 +586,7 @@ def test_sim_step_prone_firing_stand_up_and_non_firing_crawl() -> None:
             want_stance=jnp.asarray([[STANCE_STAND, STANCE_PRONE, STANCE_PRONE, STANCE_PRONE]], dtype=jnp.int8),
         ),
         combat=act.combat._replace(
-            fire=jnp.ones((1, 4), dtype=jnp.bool_),
+            fire=jnp.asarray([[True, True, True, False]], dtype=jnp.bool_),
         ),
     )
     nxt, _ = sim_step(jax.random.PRNGKey(71), state, act, tables, config, rules=rules)
@@ -596,8 +595,13 @@ def test_sim_step_prone_firing_stand_up_and_non_firing_crawl() -> None:
     assert int(nxt.agents.stance[0, 0]) == STANCE_STAND
     assert int(nxt.agents.motor.stance_from[0, 0]) == STANCE_PRONE
 
-    # Agents 1, 2, 3 cannot fire (empty clip, reloading, drawing), so crawling is not frozen.
-    for idx in (1, 2, 3):
+    # Agents 1 and 2 hold fire while empty/reloading: prone crawl stays frozen.
+    for idx in (1, 2):
         assert int(nxt.agents.stance[0, idx]) == STANCE_PRONE
-        assert float(jnp.linalg.norm(nxt.agents.vel[0, idx, :2])) > 0.0
-        assert float(nxt.agents.pos[0, idx, 0]) > float(start_x[idx])
+        assert float(jnp.linalg.norm(nxt.agents.vel[0, idx, :2])) == 0.0
+        assert float(nxt.agents.pos[0, idx, 0]) == float(start_x[idx])
+
+    # Agent 3 releases fire while empty: crawls normally.
+    assert int(nxt.agents.stance[0, 3]) == STANCE_PRONE
+    assert float(jnp.linalg.norm(nxt.agents.vel[0, 3, :2])) > 0.0
+    assert float(nxt.agents.pos[0, 3, 0]) > float(start_x[3])
