@@ -151,6 +151,8 @@ _STUCK_WALK_BASE_SPEED: Final[float] = 145.0
 _STUCK_WALK_MIN_SPEED: Final[float] = 20.0
 _DRY_FIRE_PENALTY: Final[float] = -0.002
 _EMPTY_RELOAD_COMPLETE_BONUS: Final[float] = 0.05
+_FULL_MAG_RELOAD_PENALTY: Final[float] = -0.005
+_FULL_MAG_RELOAD_FRAC: Final[float] = 0.85
 DEFAULT_EXAM_MAX_TICKS: Final[int] = 1800
 
 
@@ -534,8 +536,9 @@ def _empty_reload_and_dry_fire_shaping(
     action: jax.Array,
     *,
     controlled_agent: int,
+    clip_sizes: jax.Array | None = None,
 ) -> jax.Array:
-    """Reward completing an empty-clip reload and lightly penalize dry-firing an empty weapon."""
+    """Reward completing an empty-clip reload and penalize dry-firing or reloading a nearly full mag."""
     prev_w = prev_state.agents.weapon
     next_w = next_state.agents.weapon
     alive = prev_state.agents.alive[:, controlled_agent] & next_state.agents.alive[:, controlled_agent]
@@ -545,17 +548,26 @@ def _empty_reload_and_dry_fire_shaping(
     has_spare = (jnp.max(prev_w.spare_mags[:, controlled_agent, :], axis=-1) > jnp.int16(0)) | (
         prev_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
     )
-    dry_fire = (
-        alive
-        & (prev_clip <= jnp.int16(0))
-        & has_spare
-        & (prev_w.reload_kind[:, controlled_agent] == jnp.int8(RELOAD_NONE))
-        & (jnp.asarray(action, dtype=jnp.float32)[:, 9] > jnp.float32(0.0))
-    )
+    act_f = jnp.asarray(action, dtype=jnp.float32)
+    not_reloading = prev_w.reload_kind[:, controlled_agent] == jnp.int8(RELOAD_NONE)
+    dry_fire = alive & (prev_clip <= jnp.int16(0)) & has_spare & not_reloading & (act_f[:, 9] > jnp.float32(0.0))
     reload_done = alive & same_slot & (prev_clip <= jnp.int16(0)) & (next_clip > jnp.int16(0))
+    if clip_sizes is not None:
+        wid = jnp.clip(prev_w.weapon_id[:, controlled_agent].astype(jnp.int32), 0, int(clip_sizes.shape[0]) - 1)
+        cap = jnp.maximum(clip_sizes[wid].astype(jnp.float32), jnp.float32(1.0))
+        full_mag_reload = (
+            alive
+            & not_reloading
+            & (act_f[:, 10] > jnp.float32(0.0))
+            & (prev_clip.astype(jnp.float32) >= cap * jnp.float32(_FULL_MAG_RELOAD_FRAC))
+        )
+        full_mag_pen = jnp.where(full_mag_reload, jnp.float32(_FULL_MAG_RELOAD_PENALTY), jnp.float32(0.0))
+    else:
+        full_mag_pen = jnp.zeros_like(alive, dtype=jnp.float32)
     return (
         jnp.where(dry_fire, jnp.float32(_DRY_FIRE_PENALTY), jnp.float32(0.0))
         + jnp.where(reload_done, jnp.float32(_EMPTY_RELOAD_COMPLETE_BONUS), jnp.float32(0.0))
+        + full_mag_pen
     ).astype(jnp.float32)
 
 
@@ -2804,6 +2816,7 @@ def make_l0_combat_env_from_map_spec(
             next_state,
             action,
             controlled_agent=controlled_agent,
+            clip_sizes=default_ballistics_tables().clip_size,
         )
         shaped_reward = duel_out.shaped_reward + jnp.where(
             duel_out.duel_terminated | duel_out.duel_truncated,
