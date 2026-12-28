@@ -34,6 +34,11 @@ from mapgen.sim.core.state import NO_INDEX, OUTCOME_ATTACK_WIN, TEAM_SECURITY, S
 from mapgen.sim.core.step import SimAction, sim_reset
 
 FORBIDDEN_ENV_PRIMITIVES = frozenset({"cond", "while", "while_loop", "pure_callback", "io_callback", "host_callback"})
+_NUM_AGENTS = 4
+_NUM_ATTACKERS = _NUM_AGENTS // 2
+_NUM_RAYS = 8
+_BATCH_SIZE = 2
+_HIDDEN_DIM = 16
 
 
 def _assert_no_64bit_leaves(tree: Any) -> None:
@@ -104,81 +109,110 @@ def _make_fixed_npc_policy(*, move_x: float = 0.0, move_y: float = -1.0) -> Any:
     return _npc
 
 
-def test_flat_level1_full_team_controls_all_attackers_and_defenders_use_npc() -> None:
+@pytest.fixture(scope="module")
+def shared_map_spec() -> Any:
+    """Shared synthetic 4-agent map spec reused across all tests for XLA cache hits."""
+    return default_training_map_spec(num_agents=_NUM_AGENTS, num_rays=_NUM_RAYS, enable_rays=True)
+
+
+@pytest.fixture(scope="module")
+def frozen_l0_checkpoint(shared_map_spec: Any, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Create one valid frozen L0 checkpoint for the module without triggering L0 PPO compilation."""
+    l0_dir = tmp_path_factory.mktemp("l0_frozen")
+    l0_res = train_level0_core(
+        shared_map_spec,
+        l0_dir,
+        CoreTrainConfig(
+            iterations=0,
+            batch_size=_BATCH_SIZE,
+            horizon=2,
+            hidden_dim=_HIDDEN_DIM,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=_NUM_AGENTS,
+            num_rays=_NUM_RAYS,
+            max_ticks=12,
+            seed=7,
+            checkpoint_every=0,
+        ),
+    )
+    assert l0_res.checkpoint_path is not None
+    return l0_res.checkpoint_path
+
+
+def test_flat_level1_full_team_controls_all_attackers_and_defenders_use_npc(shared_map_spec: Any) -> None:
     """All N_att attackers receive per-agent L1 actions while defenders run npc_policy."""
-    map_spec = default_training_map_spec(num_agents=8, num_rays=8)
-    batch_size = 2
-    n_att = 4
     npc = _make_fixed_npc_policy(move_x=0.0, move_y=-1.0)
     env_spec, reset_fn, step_fn = make_level1_env_from_map_spec(
-        map_spec,
-        decision_stride=4,
-        batch_size=batch_size,
-        max_ticks=40,
+        shared_map_spec,
+        decision_stride=2,
+        batch_size=_BATCH_SIZE,
+        max_ticks=12,
         auto_reset=False,
         npc_policy=npc,
         control_full_team=True,
     )
 
-    expected_obs_dim = obs_dim(map_spec.config.caps)
-    assert env_spec.batch_size == batch_size * n_att
+    expected_obs_dim = obs_dim(shared_map_spec.config.caps)
+    assert env_spec.batch_size == _BATCH_SIZE * _NUM_ATTACKERS
     assert env_spec.num_agents == 1
     assert env_spec.obs_spec.shape == (expected_obs_dim,)
     assert env_spec.action_spec.shape == (FLAT_ACTION_DIM,)
 
-    state, obs0 = reset_fn(jax.random.key(0), map_spec.tables)
-    assert obs0.shape == (batch_size * n_att, expected_obs_dim)
+    state, obs0 = reset_fn(jax.random.key(0), shared_map_spec.tables)
+    assert obs0.shape == (_BATCH_SIZE * _NUM_ATTACKERS, expected_obs_dim)
     assert jnp.all(jnp.isfinite(obs0))
 
     # Place attackers and defenders well separated so collision/separation never obscures movement.
     spaced_pos = jnp.asarray(
         [
-            [-200.0, -300.0, 0.0],
             [-200.0, -100.0, 0.0],
             [-200.0, 100.0, 0.0],
-            [-200.0, 300.0, 0.0],
-            [200.0, -300.0, 0.0],
             [200.0, -100.0, 0.0],
             [200.0, 100.0, 0.0],
-            [200.0, 300.0, 0.0],
         ],
         dtype=jnp.float32,
     )
     state = state._replace(
         agents=state.agents._replace(
-            pos=jnp.broadcast_to(spaced_pos[None, :, :], (batch_size, 8, 3)),
-            yaw=jnp.zeros((batch_size, 8), dtype=jnp.float32),
+            pos=jnp.broadcast_to(spaced_pos[None, :, :], (_BATCH_SIZE, _NUM_AGENTS, 3)),
+            yaw=jnp.zeros((_BATCH_SIZE, _NUM_AGENTS), dtype=jnp.float32),
         )
     )
 
     # Give every attacker a +Y action (opposite to the NPC's -Y action).
-    action = jnp.zeros((batch_size * n_att, FLAT_ACTION_DIM), dtype=jnp.float32)
+    action = jnp.zeros((_BATCH_SIZE * _NUM_ATTACKERS, FLAT_ACTION_DIM), dtype=jnp.float32)
     action = action.at[:, 1].set(1.0)
 
-    jaxpr = jax.make_jaxpr(step_fn)(jax.random.key(1), state, action, map_spec.tables)
+    jaxpr = jax.make_jaxpr(step_fn)(jax.random.key(1), state, action, shared_map_spec.tables)
     prims = _collect_primitive_names(jaxpr)
     assert not (prims & FORBIDDEN_ENV_PRIMITIVES), f"Forbidden primitives found: {prims & FORBIDDEN_ENV_PRIMITIVES}"
 
-    next_state, out = jax.jit(step_fn)(jax.random.key(1), state, action, map_spec.tables)
+    next_state, out = jax.jit(step_fn)(jax.random.key(1), state, action, shared_map_spec.tables)
     _assert_no_64bit_leaves((next_state, out))
-    assert out.obs.shape == (batch_size * n_att, expected_obs_dim)
-    assert out.reward.shape == (batch_size * n_att,)
-    assert out.terminated.shape == (batch_size * n_att,)
-    assert out.truncated.shape == (batch_size * n_att,)
-    assert out.info["final_obs"].shape == (batch_size * n_att, expected_obs_dim)
+    assert out.obs.shape == (_BATCH_SIZE * _NUM_ATTACKERS, expected_obs_dim)
+    assert out.reward.shape == (_BATCH_SIZE * _NUM_ATTACKERS,)
+    assert out.terminated.shape == (_BATCH_SIZE * _NUM_ATTACKERS,)
+    assert out.truncated.shape == (_BATCH_SIZE * _NUM_ATTACKERS,)
+    assert out.info["final_obs"].shape == (_BATCH_SIZE * _NUM_ATTACKERS, expected_obs_dim)
     assert jnp.all(jnp.isfinite(out.obs))
     assert jnp.all(jnp.isfinite(out.reward))
 
     dy = np.asarray(next_state.agents.pos[..., 1] - state.agents.pos[..., 1])
-    # All 4 attackers moved +Y (L1 action), all 4 defenders moved -Y (NPC policy).
-    assert np.all(dy[:, :n_att] > 1.0), f"Expected all attackers to move +Y, got dy={dy[:, :n_att]}"
-    assert np.all(dy[:, n_att:] < -1.0), f"Expected all defenders to move -Y, got dy={dy[:, n_att:]}"
+    # All attackers moved +Y (L1 action), all defenders moved -Y (NPC policy).
+    assert np.all(dy[:, :_NUM_ATTACKERS] > 1.0), f"Expected all attackers to move +Y, got dy={dy[:, :_NUM_ATTACKERS]}"
+    assert np.all(dy[:, _NUM_ATTACKERS:] < -1.0), f"Expected all defenders to move -Y, got dy={dy[:, _NUM_ATTACKERS:]}"
 
 
-def test_per_agent_dense_shaping_combines_individual_combat_and_shared_objective() -> None:
+def test_per_agent_dense_shaping_combines_individual_combat_and_shared_objective(shared_map_spec: Any) -> None:
     """Per-agent shaping assigns individual combat terms and shared team objective progress."""
-    map_spec = default_training_map_spec(num_agents=4, num_rays=8)
-    prev_state, _ = sim_reset(jax.random.key(0), map_spec.tables, map_spec.config, batch_size=2, rules=map_spec.rules)
+    prev_state, _ = sim_reset(
+        jax.random.key(0),
+        shared_map_spec.tables,
+        shared_map_spec.config,
+        batch_size=_BATCH_SIZE,
+        rules=shared_map_spec.rules,
+    )
     next_state = prev_state._replace(
         objectives=prev_state.objectives._replace(
             capture_progress=jnp.asarray([0.4, 0.2], dtype=jnp.float32),
@@ -212,7 +246,7 @@ def test_per_agent_dense_shaping_combines_individual_combat_and_shared_objective
             shaping=shaping,
         )
     )
-    assert rew.shape == (2, 4)
+    assert rew.shape == (_BATCH_SIZE, _NUM_AGENTS)
     # Lane 0 attacker 0: 0.01*50 + 0.5*1 + 0.5*0.4 = 1.2
     np.testing.assert_allclose(rew[0, 0], 1.2, atol=1e-5)
     # Lane 0 attacker 1: -0.5*1 + 0.5*0.4 = -0.3
@@ -225,72 +259,53 @@ def test_per_agent_dense_shaping_combines_individual_combat_and_shared_objective
     np.testing.assert_allclose(rew[1], 0.0, atol=1e-6)
 
 
-def test_hierarchical_level1_full_team_runs_per_attacker_l0_and_auto_resets(tmp_path: Path) -> None:
+def test_hierarchical_level1_full_team_runs_per_attacker_l0_and_auto_resets(
+    shared_map_spec: Any,
+    frozen_l0_checkpoint: Path,
+) -> None:
     """Hierarchical full-team L1 runs frozen L0 per attacker, preserves defender NPC, and auto-resets."""
-    map_spec = default_training_map_spec(num_agents=8, num_rays=8)
-    l0_res = train_level0_core(
-        map_spec,
-        tmp_path / "l0_run",
-        CoreTrainConfig(
-            iterations=1,
-            batch_size=2,
-            horizon=4,
-            hidden_dim=16,
-            num_minibatches=2,
-            num_epochs=1,
-            num_agents=8,
-            num_rays=8,
-            max_ticks=24,
-            seed=7,
-            checkpoint_every=0,
-        ),
-    )
-    assert l0_res.checkpoint_path is not None
-    l0_policy = load_core_policy(l0_res.checkpoint_path)
-
-    batch_size = 2
-    n_att = 4
+    l0_policy = load_core_policy(frozen_l0_checkpoint)
     npc = _make_fixed_npc_policy(move_x=0.0, move_y=-1.0)
     env_spec, reset_fn, step_fn = make_level1_hierarchical_env(
-        map_spec.tables,
-        map_spec.config,
+        shared_map_spec.tables,
+        shared_map_spec.config,
         lower_policy=l0_policy,
-        decision_stride=6,
-        batch_size=batch_size,
-        rules=map_spec.rules,
-        max_ticks=12,
+        decision_stride=2,
+        batch_size=_BATCH_SIZE,
+        rules=shared_map_spec.rules,
+        max_ticks=4,
         auto_reset=True,
         npc_policy=npc,
         reward_shaping=DEFAULT_DENSE_SHAPING,
         control_full_team=True,
     )
 
-    expected_obs_dim = obs_dim(map_spec.config.caps)
-    assert env_spec.batch_size == batch_size * n_att
+    expected_obs_dim = obs_dim(shared_map_spec.config.caps)
+    assert env_spec.batch_size == _BATCH_SIZE * _NUM_ATTACKERS
     assert env_spec.obs_spec.shape == (expected_obs_dim,)
     assert env_spec.action_spec.shape == (FLAT_ACTION_DIM,)
 
-    state, obs0 = reset_fn(jax.random.key(0), map_spec.tables)
+    state, obs0 = reset_fn(jax.random.key(0), shared_map_spec.tables)
     assert isinstance(state, HierarchicalEnvState)
-    assert obs0.shape == (batch_size * n_att, expected_obs_dim)
-    assert state.lower_hidden.shape == (batch_size, 8, 16)
+    assert obs0.shape == (_BATCH_SIZE * _NUM_ATTACKERS, expected_obs_dim)
+    assert state.lower_hidden.shape == (_BATCH_SIZE, _NUM_AGENTS, _HIDDEN_DIM)
 
     step_jit = jax.jit(step_fn)
-    action = jnp.zeros((batch_size * n_att, FLAT_ACTION_DIM), dtype=jnp.float32)
+    action = jnp.zeros((_BATCH_SIZE * _NUM_ATTACKERS, FLAT_ACTION_DIM), dtype=jnp.float32)
 
-    # Step 1: 6 ticks (not yet truncated at max_ticks=12); attacker L0 hidden states update, defenders remain zero.
-    state1, out1 = step_jit(jax.random.key(1), state, action, map_spec.tables)
+    # Step 1: 2 ticks (not yet truncated at max_ticks=4); attacker L0 hidden states update, defenders remain zero.
+    state1, out1 = step_jit(jax.random.key(1), state, action, shared_map_spec.tables)
     _assert_no_64bit_leaves((state1, out1))
-    assert out1.obs.shape == (batch_size * n_att, expected_obs_dim)
-    assert out1.reward.shape == (batch_size * n_att,)
+    assert out1.obs.shape == (_BATCH_SIZE * _NUM_ATTACKERS, expected_obs_dim)
+    assert out1.reward.shape == (_BATCH_SIZE * _NUM_ATTACKERS,)
     assert jnp.all(jnp.isfinite(out1.obs))
     assert jnp.all(jnp.isfinite(out1.reward))
-    assert float(jnp.max(jnp.abs(state1.lower_hidden[:, :n_att, :]))) > 0.0
-    assert float(jnp.max(jnp.abs(state1.lower_hidden[:, n_att:, :]))) == 0.0
+    assert float(jnp.max(jnp.abs(state1.lower_hidden[:, :_NUM_ATTACKERS, :]))) > 0.0
+    assert float(jnp.max(jnp.abs(state1.lower_hidden[:, _NUM_ATTACKERS:, :]))) == 0.0
 
-    # Step 2: reaches tick 12 -> truncates and auto-resets both sim_state and lower_hidden.
-    state2, out2 = step_jit(jax.random.key(2), state1, action, map_spec.tables)
-    assert out2.truncated.shape == (batch_size * n_att,)
+    # Step 2: reaches tick 4 -> truncates and auto-resets both sim_state and lower_hidden.
+    state2, out2 = step_jit(jax.random.key(2), state1, action, shared_map_spec.tables)
+    assert out2.truncated.shape == (_BATCH_SIZE * _NUM_ATTACKERS,)
     assert bool(jnp.all(out2.reset_mask))
     assert jnp.all(jnp.isfinite(out2.obs))
     assert jnp.all(jnp.isfinite(out2.info["final_obs"]))
@@ -298,50 +313,37 @@ def test_hierarchical_level1_full_team_runs_per_attacker_l0_and_auto_resets(tmp_
     assert bool(jnp.all(state2.sim_state.tick == 0))
 
 
-def test_train_level1_core_full_team_with_frozen_l0_and_exam_eval(tmp_path: Path) -> None:
-    """Full-team L1 PPO trains cleanly with frozen L0 and produces an exam-compatible checkpoint."""
-    map_spec = default_training_map_spec(num_agents=8, num_rays=8)
-    l0_res = train_level0_core(
-        map_spec,
-        tmp_path / "l0",
-        CoreTrainConfig(
-            iterations=1,
-            batch_size=2,
-            horizon=4,
-            hidden_dim=16,
-            num_minibatches=2,
-            num_epochs=1,
-            num_agents=8,
-            num_rays=8,
-            max_ticks=24,
-            seed=11,
-            checkpoint_every=0,
-        ),
-    )
-    assert l0_res.checkpoint_path is not None
+def test_train_level1_core_full_team_with_frozen_l0_and_exam_eval(
+    shared_map_spec: Any,
+    frozen_l0_checkpoint: Path,
+    tmp_path: Path,
+) -> None:
+    """Full-team L1 PPO trains cleanly with frozen L0, updates weights, and evaluates in exams."""
+    common_kwargs: dict[str, Any] = {
+        "batch_size": _BATCH_SIZE,
+        "horizon": 2,
+        "hidden_dim": _HIDDEN_DIM,
+        "num_minibatches": 2,
+        "num_epochs": 1,
+        "num_agents": _NUM_AGENTS,
+        "num_rays": _NUM_RAYS,
+        "max_ticks": 12,
+        "decision_stride": 2,
+        "lower_checkpoint": frozen_l0_checkpoint,
+        "control_full_team": True,
+        "seed": 13,
+        "checkpoint_every": 0,
+    }
+    init_res = train_level1_core(shared_map_spec, tmp_path / "l1_init", CoreTrainConfig(iterations=0, **common_kwargs))
+    assert init_res.checkpoint_path is not None
+    init_policy = load_core_policy(init_res.checkpoint_path)
 
-    l1_dir = tmp_path / "l1_full_team"
     l1_res = train_level1_core(
-        map_spec,
-        l1_dir,
-        CoreTrainConfig(
-            iterations=2,
-            batch_size=2,
-            horizon=4,
-            hidden_dim=16,
-            num_minibatches=2,
-            num_epochs=1,
-            num_agents=8,
-            num_rays=8,
-            max_ticks=36,
-            decision_stride=6,
-            lower_checkpoint=l0_res.checkpoint_path,
-            control_full_team=True,
-            seed=13,
-            checkpoint_every=0,
-        ),
+        shared_map_spec,
+        tmp_path / "l1_full_team",
+        CoreTrainConfig(iterations=1, **common_kwargs),
     )
-    assert l1_res.steps_completed == 2
+    assert l1_res.steps_completed == 1
     assert l1_res.checkpoint_path is not None
     assert all(np.isfinite(v) for v in l1_res.final_metrics.values())
 
@@ -350,43 +352,51 @@ def test_train_level1_core_full_team_with_frozen_l0_and_exam_eval(tmp_path: Path
     assert run_info["level"] == "level1"
 
     l1_policy = load_core_policy(l1_res.checkpoint_path)
-    l0_policy = load_core_policy(l0_res.checkpoint_path)
+    l0_policy = load_core_policy(frozen_l0_checkpoint)
     assert l1_policy.meta["level"] == "level1"
-    assert l1_policy.meta["obs_dim"] == obs_dim(map_spec.config.caps)
+    assert l1_policy.meta["obs_dim"] == obs_dim(shared_map_spec.config.caps)
     assert l1_policy.meta["action_dim"] == FLAT_ACTION_DIM
+    max_param_diff = max(
+        float(jnp.max(jnp.abs(a - b)))
+        for a, b in zip(
+            jax.tree_util.tree_leaves(l1_policy.params),
+            jax.tree_util.tree_leaves(init_policy.params),
+            strict=True,
+        )
+    )
+    assert max_param_diff > 0.0, "Expected PPO update to modify L1 policy parameters"
 
     exam_metrics = evaluate_policy_on_map(
-        map_spec,
+        shared_map_spec,
         l1_policy,
-        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=24, seed=17),
+        cfg=CoreExamConfig(episodes_per_map=_BATCH_SIZE, max_ticks=8, seed=17),
         lower_policy=l0_policy,
         mode="policy",
         control_full_team=True,
     )
-    assert exam_metrics.episodes == 2
+    assert exam_metrics.episodes == _BATCH_SIZE
     assert np.isfinite(exam_metrics.win_rate)
     assert np.isfinite(exam_metrics.mean_reward)
 
 
-def test_level1_full_team_backwards_compat_and_validation(tmp_path: Path) -> None:
+def test_level1_full_team_backwards_compat_and_validation(shared_map_spec: Any, tmp_path: Path) -> None:
     """Default control_full_team=False preserves single-agent batching; invalid combos raise."""
-    map_spec = default_training_map_spec(num_agents=8, num_rays=8)
-    spec_single, _, _ = make_level1_env_from_map_spec(map_spec, batch_size=3, decision_stride=6)
-    assert spec_single.batch_size == 3
+    spec_single, _, _ = make_level1_env_from_map_spec(shared_map_spec, batch_size=_BATCH_SIZE, decision_stride=2)
+    assert spec_single.batch_size == _BATCH_SIZE
 
     res_single = train_level1_core(
-        map_spec,
+        shared_map_spec,
         tmp_path / "l1_single",
         CoreTrainConfig(
-            iterations=1,
-            batch_size=2,
-            horizon=4,
-            hidden_dim=16,
+            iterations=0,
+            batch_size=_BATCH_SIZE,
+            horizon=2,
+            hidden_dim=_HIDDEN_DIM,
             num_minibatches=2,
             num_epochs=1,
-            num_agents=8,
-            num_rays=8,
-            max_ticks=24,
+            num_agents=_NUM_AGENTS,
+            num_rays=_NUM_RAYS,
+            max_ticks=12,
             seed=5,
             checkpoint_every=0,
         ),
@@ -399,21 +409,28 @@ def test_level1_full_team_backwards_compat_and_validation(tmp_path: Path) -> Non
 
     with pytest.raises(ValueError, match="control_full_team is only supported for level1"):
         train_level0_core(
-            map_spec,
+            shared_map_spec,
             tmp_path / "l0_invalid",
-            CoreTrainConfig(iterations=1, batch_size=2, horizon=4, num_agents=8, num_rays=8, control_full_team=True),
+            CoreTrainConfig(
+                iterations=1,
+                batch_size=_BATCH_SIZE,
+                horizon=2,
+                num_agents=_NUM_AGENTS,
+                num_rays=_NUM_RAYS,
+                control_full_team=True,
+            ),
         )
 
     with pytest.raises(ValueError, match="control_full_team is not supported with use_pfsp"):
         train_level1_core(
-            map_spec,
+            shared_map_spec,
             tmp_path / "l1_pfsp_invalid",
             CoreTrainConfig(
                 iterations=1,
-                batch_size=2,
-                horizon=4,
-                num_agents=8,
-                num_rays=8,
+                batch_size=_BATCH_SIZE,
+                horizon=2,
+                num_agents=_NUM_AGENTS,
+                num_rays=_NUM_RAYS,
                 use_pfsp=True,
                 control_full_team=True,
             ),
