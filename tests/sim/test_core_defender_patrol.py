@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -204,14 +204,14 @@ def test_patrolling_defenders_advance_and_kill_idle_attackers_while_anchor_holds
     spec = map_spec_from_simmap(sim_map, num_agents=8, num_rays=0, shift_to_origin=False)
     tables = spec.tables
 
-    def _run_rollout(patrol_enabled: bool) -> tuple[SimState, float, float]:
-        state, _ = sim_reset(jax.random.key(7), tables, spec.config, batch_size=1, rules=spec.rules)
-        params = default_scripted_params(tables, spec.rules)._replace(
-            defender_patrol_enabled=patrol_enabled,
-            aim_error_deg=1.5,
-        )
-        idle = _idle_action(1, 8)
-        is_def = state.agents.team == TEAM_INSURGENT
+    base_state, _ = sim_reset(jax.random.key(7), tables, spec.config, batch_size=1, rules=spec.rules)
+    base_params = default_scripted_params(tables, spec.rules)._replace(aim_error_deg=1.5)
+    idle = _idle_action(1, 8)
+    is_def = base_state.agents.team == TEAM_INSURGENT
+
+    @jax.jit
+    def _run_rollout_jit(patrol_enabled: jax.Array) -> tuple[SimState, jax.Array, jax.Array]:
+        params = base_params._replace(defender_patrol_enabled=cast(Any, patrol_enabled))
 
         def _step_fn(carry: tuple[SimState, jax.Array], _unused: None) -> tuple[tuple[SimState, jax.Array], jax.Array]:
             st, k = carry
@@ -221,10 +221,12 @@ def test_patrolling_defenders_advance_and_kill_idle_attackers_while_anchor_holds
             nxt, _ = sim_step(k_step, st, act, tables, spec.config, rules=spec.rules, max_ticks=300)
             return (nxt, k), nxt.agents.pos[0, 4:, 0]
 
-        (final_state, _), def_xs = jax.lax.scan(_step_fn, (state, jax.random.key(8)), None, length=160)
-        min_anchor_x = float(jnp.min(def_xs[:, 0]))
-        min_patrol_x = float(jnp.min(def_xs[:, 1:]))
-        return final_state, min_anchor_x, min_patrol_x
+        (final_state, _), def_xs = jax.lax.scan(_step_fn, (base_state, jax.random.key(8)), None, length=160)
+        return final_state, jnp.min(def_xs[:, 0]), jnp.min(def_xs[:, 1:])
+
+    def _run_rollout(patrol_enabled: bool) -> tuple[SimState, float, float]:
+        final_state, min_anchor_x, min_patrol_x = _run_rollout_jit(jnp.asarray(patrol_enabled, dtype=jnp.bool_))
+        return final_state, float(min_anchor_x), float(min_patrol_x)
 
     patrol_state, anchor_min_x, patrol_min_x = _run_rollout(patrol_enabled=True)
     camp_state, camp_anchor_min_x, camp_patrol_min_x = _run_rollout(patrol_enabled=False)

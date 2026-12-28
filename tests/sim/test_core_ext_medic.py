@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any, Literal, cast
 
 import jax
@@ -174,6 +175,37 @@ def _fire_action(batch_size: int, num_agents: int, shooter_idx: int) -> Any:
     )
 
 
+@lru_cache(maxsize=16)
+def _cached_tables(caps: BucketCaps, base_damage: float = 120.0) -> SimStaticTables:
+    return _make_tables(caps, weapon_tables=_zero_spread_ballistics(base_damage))
+
+
+@lru_cache(maxsize=16)
+def _cached_medic_ext(
+    profile: Literal["main", "test"] = "main",
+    settings_items: tuple[tuple[str, float | int], ...] = (),
+) -> Any:
+    settings = dict(settings_items) if settings_items else None
+    return make_medic_extension(profile=profile, settings=settings)
+
+
+_JITTED_STEP_CACHE: dict[tuple[SimConfig, ObjectiveRules, int, int], Any] = {}
+
+
+def _cached_jitted_step(config: SimConfig, active_rules: ObjectiveRules, ext: Any, tables: SimStaticTables) -> Any:
+    key = (config, active_rules, id(ext), id(tables))
+    fn = _JITTED_STEP_CACHE.get(key)
+    if fn is None:
+
+        def _one(k: jax.Array, s: SimState, a: Any) -> SimState:
+            nxt, _ = sim_step(k, s, a, tables, config, rules=active_rules, max_ticks=10000, extensions=(ext,))
+            return nxt
+
+        fn = jax.jit(_one)
+        _JITTED_STEP_CACHE[key] = fn
+    return fn
+
+
 def _run_ticks(
     key: jax.Array,
     state: SimState,
@@ -188,15 +220,18 @@ def _run_ticks(
     action = idle_sim_action(int(state.tick.shape[0]), config.caps.agents)
     active_rules = ObjectiveRules(round_time_ticks=10000) if rules is None else rules
 
-    def _one(k: jax.Array, s: SimState) -> SimState:
-        nxt, _ = sim_step(k, s, action, tables, config, rules=active_rules, max_ticks=10000, extensions=(ext,))
-        return nxt
+    if use_jit:
+        step_fn = _cached_jitted_step(config, active_rules, ext, tables)
+        cur = state
+        for _ in range(ticks):
+            key, sub = jax.random.split(key)
+            cur = step_fn(sub, cur, action)
+        return cur
 
-    step_fn = jax.jit(_one) if use_jit else _one
     cur = state
     for _ in range(ticks):
         key, sub = jax.random.split(key)
-        cur = step_fn(sub, cur)
+        cur, _ = sim_step(sub, cur, action, tables, config, rules=active_rules, max_ticks=10000, extensions=(ext,))
     return cur
 
 
@@ -301,8 +336,8 @@ def test_fatal_wound_blocks_body_creation() -> None:
 def test_non_fatal_death_body_delay_and_jit_parity(use_jit: bool) -> None:
     cfg = _make_config(agents=4, dt=0.25)
     tables = _make_tables(cfg.caps, weapon_tables=_zero_spread_ballistics(120.0))
-    ext = make_medic_extension(
-        settings={"respawn_fatal_chance": 0.0, "respawn_fatal_head_chance": 0.0, "initial_free_lives": 0}
+    ext = _cached_medic_ext(
+        settings_items=(("initial_free_lives", 0), ("respawn_fatal_chance", 0.0), ("respawn_fatal_head_chance", 0.0))
     )
     rules = ObjectiveRules(round_time_ticks=10000)
     state, _ = sim_reset(jax.random.PRNGKey(10), tables, cfg, batch_size=1, rules=rules, extensions=(ext,))
@@ -313,11 +348,8 @@ def test_non_fatal_death_body_delay_and_jit_parity(use_jit: bool) -> None:
         yaws=[0.0, 180.0, 180.0, 180.0],
     )
     fire_act = _fire_action(1, 4, shooter_idx=2)
-    step_fn = jax.jit(
-        lambda k, s: sim_step(k, s, fire_act, tables, cfg, rules=rules, max_ticks=10000, extensions=(ext,))
-    )
     if use_jit:
-        nxt, _ = step_fn(jax.random.PRNGKey(11), state)
+        nxt = _cached_jitted_step(cfg, rules, ext, tables)(jax.random.PRNGKey(11), state, fire_act)
     else:
         with jax.disable_jit():
             nxt, _ = sim_step(
@@ -353,8 +385,8 @@ def test_non_fatal_death_body_delay_and_jit_parity(use_jit: bool) -> None:
 )
 def test_medic_revive_times_and_hp_by_wound_class(wound_class: int, init_time: float, expected_hp: float) -> None:
     cfg = _make_config(agents=4, dt=1.0)
-    tables = _make_tables(cfg.caps)
-    ext = make_medic_extension(settings={"initial_free_lives": 0})
+    tables = _cached_tables(cfg.caps)
+    ext = _cached_medic_ext(settings_items=(("initial_free_lives", 0),))
     rules = ObjectiveRules(round_time_ticks=10000)
     state, _ = sim_reset(jax.random.PRNGKey(20), tables, cfg, batch_size=1, rules=rules, extensions=(ext,))
     state = _setup_lineup(
@@ -392,8 +424,8 @@ def test_medic_revive_times_and_hp_by_wound_class(wound_class: int, init_time: f
 
 def test_non_medic_revive_and_interruption_persistence() -> None:
     cfg = _make_config(agents=4, dt=1.0)
-    tables = _make_tables(cfg.caps)
-    ext = make_medic_extension(settings={"initial_free_lives": 0})
+    tables = _cached_tables(cfg.caps)
+    ext = _cached_medic_ext(settings_items=(("initial_free_lives", 0),))
     rules = ObjectiveRules(round_time_ticks=10000)
     state, _ = sim_reset(jax.random.PRNGKey(30), tables, cfg, batch_size=1, rules=rules, extensions=(ext,))
     state = _setup_lineup(
@@ -441,8 +473,8 @@ def test_non_medic_revive_and_interruption_persistence() -> None:
 
 def test_cooperative_revive_and_third_revive_free_life() -> None:
     cfg = _make_config(agents=4, dt=1.0)
-    tables = _make_tables(cfg.caps)
-    ext = make_medic_extension(settings={"initial_free_lives": 0})
+    tables = _cached_tables(cfg.caps)
+    ext = _cached_medic_ext(settings_items=(("initial_free_lives", 0),))
     rules = ObjectiveRules(round_time_ticks=10000)
     state, _ = sim_reset(jax.random.PRNGKey(40), tables, cfg, batch_size=1, rules=rules, extensions=(ext,))
     # Two medics (slots 1 and 2) 80u apart (> 72u keepapart) and each 40u from body at origin.
@@ -483,8 +515,8 @@ def test_cooperative_revive_and_third_revive_free_life() -> None:
 @pytest.mark.parametrize(("profile", "expected_delta"), [("main", 5.0), ("test", 10.0)])
 def test_direct_healing_caps_and_profile_paddle_delta(profile: str, expected_delta: float) -> None:
     cfg = _make_config(agents=4, dt=0.5)
-    tables = _make_tables(cfg.caps)
-    ext = make_medic_extension(profile=cast(Literal["main", "test"], profile))
+    tables = _cached_tables(cfg.caps)
+    ext = _cached_medic_ext(profile=cast(Literal["main", "test"], profile))
     rules = ObjectiveRules(round_time_ticks=10000)
     state, _ = sim_reset(jax.random.PRNGKey(50), tables, cfg, batch_size=1, rules=rules, extensions=(ext,))
     # Slot 0: medic at 70 HP facing injured teammate slot 1 (at 93 HP) within 80u.
@@ -518,8 +550,8 @@ def test_direct_healing_caps_and_profile_paddle_delta(profile: str, expected_del
 
 def test_medic_self_heal_caps_at_80() -> None:
     cfg = _make_config(agents=2, dt=0.5)
-    tables = _make_tables(cfg.caps)
-    ext = make_medic_extension(profile="test")
+    tables = _cached_tables(cfg.caps)
+    ext = _cached_medic_ext(profile="test")
     rules = ObjectiveRules(round_time_ticks=10000)
     state, _ = sim_reset(jax.random.PRNGKey(55), tables, cfg, batch_size=1, rules=rules, extensions=(ext,))
     state = _setup_lineup(
@@ -543,8 +575,8 @@ def test_medic_self_heal_caps_at_80() -> None:
 
 def test_thrown_medpack_heals_within_120u_and_drains_pool() -> None:
     cfg = _make_config(agents=4, dt=0.5)
-    tables = _make_tables(cfg.caps)
-    ext = make_medic_extension(profile="main")
+    tables = _cached_tables(cfg.caps)
+    ext = _cached_medic_ext(profile="main")
     rules = ObjectiveRules(round_time_ticks=10000)
     state, _ = sim_reset(jax.random.PRNGKey(60), tables, cfg, batch_size=1, rules=rules, extensions=(ext,))
     # Slot 0: non-medic at 40 HP standing on medpack (within 120u).

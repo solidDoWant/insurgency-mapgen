@@ -258,20 +258,26 @@ def test_adapters_gear_toggles_flag_and_backward_compat(use_jit: bool) -> None:
     assert spec_on.obs_spec.shape == (gear_toggle_obs_dim(caps),)
     assert gear_toggle_obs_dim(caps) == obs_dim(caps) + GEAR_OBS_DIM
 
-    def _run_three_steps(key: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    def _run_three_steps(key: jax.Array, *, jit_calls: bool) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
         k0, k1, k2, k3 = jax.random.split(key, 4)
-        st0, o0 = reset_on(k0, tables)
+        run_reset = jax.jit(lambda k: reset_on(k, tables)) if jit_calls else (lambda k: reset_on(k, tables))
+        run_step = (
+            jax.jit(lambda k, s, a: step_on(k, s, a, tables))
+            if jit_calls
+            else (lambda k, s, a: step_on(k, s, a, tables))
+        )
+        st0, o0 = run_reset(k0)
         # Order light and NVG ON on lane 0, laser ON on lane 1.
         act = jnp.zeros((2, FLAT_ACTION_DIM + GEAR_TOGGLE_DIM), dtype=jnp.float32)
         act = act.at[0, FLAT_ACTION_DIM].set(1.0)
         act = act.at[0, FLAT_ACTION_DIM + 2].set(1.0)
         act = act.at[1, FLAT_ACTION_DIM + 1].set(1.0)
-        st1, out1 = step_on(k1, st0, act, tables)
+        st1, out1 = run_step(k1, st0, act)
         # Sending the exact same ON orders a second time keeps gear ON (no flip).
-        st2, out2 = step_on(k2, st1, act, tables)
+        st2, out2 = run_step(k2, st1, act)
         # Sending 0.0 for light on lane 0 turns light OFF while keeping NVG ON.
         act3 = act.at[0, FLAT_ACTION_DIM].set(0.0)
-        _, out3 = step_on(k3, st2, act3, tables)
+        _, out3 = run_step(k3, st2, act3)
         assert st1.gear is not None
         return (
             o0[:, -GEAR_OBS_DIM:],
@@ -281,10 +287,10 @@ def test_adapters_gear_toggles_flag_and_backward_compat(use_jit: bool) -> None:
         )
 
     if use_jit:
-        g0, g1, g2, g3 = jax.jit(_run_three_steps)(jax.random.PRNGKey(30))
+        g0, g1, g2, g3 = _run_three_steps(jax.random.PRNGKey(30), jit_calls=True)
     else:
         with jax.disable_jit():
-            g0, g1, g2, g3 = _run_three_steps(jax.random.PRNGKey(30))
+            g0, g1, g2, g3 = _run_three_steps(jax.random.PRNGKey(30), jit_calls=False)
 
     assert jnp.array_equal(g0, jnp.zeros((2, 3), dtype=jnp.float32))
     assert jnp.array_equal(g1, jnp.asarray([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]], dtype=jnp.float32))
