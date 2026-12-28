@@ -29,6 +29,9 @@
 // - `crawl_blocks_reload`: the two tests of CINSWeapon::CanReload for a crawl, by calls of the game's own functions.
 // - `in_zone`: the capture zone that the game says the player touches is the one of the active point. The game writes it to
 //   its player resource every 0.1 seconds.
+// - `has_light`: the gun in the hands has a flashlight, by the game's own CINSWeapon::HasFlashlight: an upgrade of the gun,
+//   or the gun itself, gives it that ability in the theater. A laser is another ability and no light.
+// - `light_on`: that light is switched on (CINSWeapon::IsFlashlightOn). False without a light.
 
 // The bit of m_iPlayerFlags that says that the sights are up or on their way up.
 #define BODY_SIGHTS_FLAG (1 << 0)
@@ -75,6 +78,7 @@ int g_bodyResource = -1;
 int g_bodyPlayers = -1;
 int g_bodyActive = -1;
 int g_bodyAlive[4];
+int g_bodySize[4];
 // The seconds that the clock of the game's rules has left.
 float g_bodyClock;
 
@@ -252,15 +256,17 @@ void BodyStep()
     for (int team = 0; team < sizeof(g_bodyAlive); team++)
     {
         g_bodyAlive[team] = 0;
+        g_bodySize[team] = 0;
     }
     for (int client = 1; client <= MaxClients; client++)
     {
-        if (IsClientInGame(client) && IsPlayerAlive(client))
+        if (IsClientInGame(client))
         {
             int team = GetClientTeam(client);
             if (team >= 0 && team < sizeof(g_bodyAlive))
             {
-                g_bodyAlive[team]++;
+                g_bodySize[team]++;
+                g_bodyAlive[team] += IsPlayerAlive(client) ? 1 : 0;
             }
         }
     }
@@ -313,6 +319,13 @@ void BodyAddHands(JSONObject body, int client, bool prone)
     int weapon = ActiveWeapon(client, clip);
     float now = GetGameTime();
     body.SetFloat("reload_time", BodyReloadTime(client, weapon));
+    if (g_orderHasFlashlight != null && g_orderFlashlightOn != null)
+    {
+        // With a launcher under a barrel in the hands, both functions answer for its gun.
+        bool light = weapon != -1 && HasEntProp(weapon, Prop_Send, "m_bFlashlightOn") && SDKCall(g_orderHasFlashlight, weapon);
+        body.SetBool("has_light", light);
+        body.SetBool("light_on", light && SDKCall(g_orderFlashlightOn, weapon));
+    }
     if (weapon == -1)
     {
         return;

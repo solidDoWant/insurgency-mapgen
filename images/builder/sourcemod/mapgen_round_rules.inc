@@ -438,12 +438,13 @@ void RoundRulesAct(float now)
     if (resource != -1)
     {
         int first = g_rrClient[0];
+        // Each of the game's two counts holds the other team's players, so each key reads the other netprop.
         LogToGame("mapgen_puppet round_state case=%s round=%d t=%.3f since=%.3f active=%d captime=%.3f percent=%.4f lazy=%.4f deteriorate=%.3f capping=%d owner=%d zone_security=%d zone_insurgent=%d alive_security=%d alive_insurgent=%d counter=%d waves_security=%d waves_insurgent=%d health=%d game_state=%d",
             RR_NAMES[kind], g_rrTry / RR_CASES + 1, t, after, GetEntProp(resource, Prop_Send, "m_nActivePushPointIndex"),
             RoundRulesCap(resource, "m_flCaptureTime", 0), RoundRulesCap(resource, "m_flCapPercentages", 0),
             RoundRulesCap(resource, "m_flLazyCapPerc", 0), RoundRulesCap(resource, "m_flDeteriorateTime", 0),
             RoundRulesInt(resource, "m_iCappingTeam", 0), RoundRulesInt(resource, "m_iOwningTeam", 0),
-            RoundRulesInt(resource, "m_nSecurityCount", 0), RoundRulesInt(resource, "m_nInsurgentCount", 0), security,
+            RoundRulesInt(resource, "m_nInsurgentCount", 0), RoundRulesInt(resource, "m_nSecurityCount", 0), security,
             insurgent, counter, RoundRulesInt(resource, "m_nReinforcementWavesRemaining", SECURITY_TEAM),
             RoundRulesInt(resource, "m_nReinforcementWavesRemaining", INSURGENT_TEAM),
             first != 0 && IsClientInGame(first) ? GetClientHealth(first) : -1, GameRules_GetProp("m_iGameState"));

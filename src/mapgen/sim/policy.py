@@ -333,6 +333,8 @@ class BodyState:
     reload_time: float | None = None  # seconds since the reload of the held gun started, 0 without one
     crawl_blocks_reload: bool | None = None  # it crawls, and its gun cannot start a reload meanwhile
     in_zone: bool | None = None  # it touches the capture zone of the active point
+    has_light: bool | None = None  # the gun in its hands has a flashlight
+    light_on: bool | None = None  # that flashlight is switched on, False without one
 
     def to_dict(self) -> dict[str, object]:
         """The JSON form, with the known values only."""
@@ -343,7 +345,8 @@ class BodyState:
     def from_dict(cls, data: object, where: str = "body") -> "BodyState":
         d = _mapping(data, where)
         flags: dict[str, bool] = {}
-        for name in ("on_ground", "on_ladder", "stance_changing", "gun_lowered", "crawl_blocks_reload", "in_zone"):
+        names = ("on_ground", "on_ladder", "stance_changing", "gun_lowered", "crawl_blocks_reload", "in_zone")
+        for name in (*names, "has_light", "light_on"):
             flag = d.get(name)
             if flag is None:
                 continue
@@ -466,14 +469,16 @@ class Observation:
     # one list for all its players.
     sounds: tuple[Sound, ...] | None = None
     team_alive: int | None = None  # the living players of its team, itself too; None where the world does not tell
+    team_size: int | None = None  # the players of its team, living and dead, itself too; None as above
 
     def to_dict(self) -> dict[str, object]:
-        """The JSON form. `gun`, `guns`, `body` and `team_alive` appear only when they are known."""
+        """The JSON form. `gun`, `guns`, `body`, `team_alive` and `team_size` appear only when they are known."""
         return {
             **({} if self.body is None else {"body": self.body.to_dict()}),
             **({} if self.gun is None else {"gun": self.gun.to_dict()}),
             **({} if self.guns is None else {"guns": [g.to_dict() for g in self.guns]}),
             **({} if self.team_alive is None else {"team_alive": self.team_alive}),
+            **({} if self.team_size is None else {"team_size": self.team_size}),
             "allies": [c.to_dict() for c in self.allies],
             "enemies": [c.to_dict() for c in self.enemies],
             "events": [e.to_dict() for e in self.events],
@@ -519,6 +524,7 @@ class Observation:
             else tuple(CarriedGun.from_dict(g, f"{where}.guns") for g in _list(d["guns"], f"{where}.guns")),
             body=None if d.get("body") is None else BodyState.from_dict(d["body"], f"{where}.body"),
             team_alive=_optional(d.get("team_alive"), f"{where}.team_alive", _count),
+            team_size=_optional(d.get("team_size"), f"{where}.team_size", _count),
         )
 
 
