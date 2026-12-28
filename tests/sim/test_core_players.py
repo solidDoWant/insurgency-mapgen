@@ -306,6 +306,17 @@ def test_another_player_in_a_place_starts_with_no_memory(players: CorePlayers, s
         turns(brain, 0.5, [report(sim, p, 0.5) for p in (5, 6, 9)])
 
 
+def test_the_brain_keeps_only_the_area_pairs_that_the_inputs_read(players: CorePlayers, sim: SimMap) -> None:
+    full, areas = map_spec_from_simmap(sim, num_rays=RAYS), len(sim.areas)
+    tables = players.spec.tables
+    assert full.tables.walk_next.shape[0] > areas
+    assert tables.walk_next.shape == (areas, areas)
+    assert tables.walk_dist is None
+    reports = [report(sim, 1, 0.0), report(sim, 2, 4.0, x=200.0)]
+    ours, cores = (np.asarray(input_vectors(reports, TEAM_SECURITY, s, players.model)) for s in (players.spec, full))
+    np.testing.assert_array_equal(ours, cores)
+
+
 def test_a_recording_replays_to_the_same_bytes(players: CorePlayers, sim: SimMap, tmp_path: Path) -> None:
     brain = attacker_brain(sim, SEED, model=players, knobs=AimKnobs(aim_spread=1.5))
     for _ in range(2):
