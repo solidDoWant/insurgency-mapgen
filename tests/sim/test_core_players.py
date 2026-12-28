@@ -32,8 +32,8 @@ from mapgen.sim.core.hierarchy import (
 from mapgen.sim.core.map_bridge import map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY, BucketCaps
 from mapgen.sim.core.step import obs_dim
-from mapgen.sim.core.train_runner import _build_checkpoint_extra_meta, _compute_single_map_digest
-from mapgen.sim.map import SimMap, source_stamp_path, write_sim_map
+from mapgen.sim.core.train_runner import _build_checkpoint_extra_meta
+from mapgen.sim.map import SimMap, read_sim_map, source_stamp_path, write_sim_map
 from mapgen.sim.policy import BodyState, Contact, GunCount, ObjectiveState, Observation, PolicyFormatError
 from mapgen.sim.regions import MESH_SUFFIX, write_mesh
 from tests.sim.test_core_map_bridge import _corridor_simmap, _detour_simmap
@@ -477,13 +477,27 @@ def test_map_files_that_are_not_those_of_the_training_give_one_warning(
     assert f"names no digest of {sim.map_name}" in caplog.text
 
 
-def test_the_map_of_the_brain_is_the_map_that_core_makes_of_the_same_files(sim: SimMap, tmp_path: Path) -> None:
+def test_a_model_loads_with_the_collision_mesh_beside_the_map_of_its_training(
+    sim: SimMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(core_players, "ROWS", 1)
+    sim = replace(sim, nav_sha256="nav")
+    folder = save_model(tmp_path / "latest", {"dt": 0.1, "stride": STRIDE, "maps": [sim.map_name]})
+    maps = folder / MAPS_DIR
+    file = write_sim_map(sim, maps)
+    source_stamp_path(file).write_text(json.dumps({"bsp_sha256": "game-bsp"}))
     corners = [[-600.0, -300.0, 0.0], [200.0, -300.0, 0.0], [200.0, 0.0, 0.0], [-600.0, 0.0, 0.0]]
     floor = CollisionMesh(np.array(corners), np.array([[0, 1, 2], [0, 2, 3]], np.int64), [False, False])
-    write_mesh(tmp_path / f"{sim.map_name}{MESH_SUFFIX}", floor)
-    core = map_spec_from_simmap(sim, num_rays=RAYS, sim_cache=tmp_path)
+    write_mesh(maps / f"{sim.map_name}{MESH_SUFFIX}", floor)
 
+    players = load_players(folder, game_of(sim))
+
+    core = map_spec_from_simmap(read_sim_map(file), num_rays=RAYS, sim_cache=maps)
     # Only the field of floors that comes from the mesh has this table.
     assert core.tables.hull_free is not None
-    made = core_players._map_spec(sim, RAYS, tmp_path)
-    assert _compute_single_map_digest(made) == _compute_single_map_digest(core)
+    np.testing.assert_array_equal(players.spec.tables.hull_grid, core.tables.hull_grid)
+    np.testing.assert_array_equal(players.spec.tables.hull_free, core.tables.hull_free)
+    reports = [report(sim, 1, 0.0)]
+    ours, cores = (np.asarray(input_vectors(reports, TEAM_SECURITY, s, players.model)) for s in (players.spec, core))
+    np.testing.assert_array_equal(ours, cores)
+    assert turns(attacker_brain(players.sim_map, SEED, model=players), 0.0, reports)
