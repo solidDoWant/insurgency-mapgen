@@ -262,8 +262,8 @@ def _sample_grid_floor(
     - 2D ``[W, H]`` or batched 3D ``[B, W, H]`` boolean/integer walkable masks (where
       ``True`` / ``> 0`` is passable at ``cur_z``).
 
-    Checks the center and four footprint corners around ``body_radius`` so agents never
-    clip into walls.
+    Checks the center, four footprint corners, and four edge midpoints around ``body_radius``
+    so thin walls, corners, and props cannot clip through the perimeter.
     """
     ndim = hull_grid.ndim
     grid_w = hull_grid.shape[-2]
@@ -273,10 +273,20 @@ def _sample_grid_floor(
     inv_cell = jnp.float32(1.0 / cell_size)
     r = jnp.float32(body_radius)
     offsets = jnp.asarray(
-        [[0.0, 0.0], [r, r], [r, -r], [-r, r], [-r, -r]],
+        [
+            [0.0, 0.0],
+            [r, r],
+            [r, -r],
+            [-r, r],
+            [-r, -r],
+            [r, 0.0],
+            [-r, 0.0],
+            [0.0, r],
+            [0.0, -r],
+        ],
         dtype=jnp.float32,
     )
-    pts = xy[..., None, :] + offsets  # [B, A, 5, 2]
+    pts = xy[..., None, :] + offsets  # [B, A, 9, 2]
     gx_f = jnp.floor((pts[..., 0] - origin_xy[:, None, 0:1]) * inv_cell).astype(jnp.int32)
     gy_f = jnp.floor((pts[..., 1] - origin_xy[:, None, 1:2]) * inv_cell).astype(jnp.int32)
     inside = (gx_f >= 0) & (gx_f < grid_w) & (gy_f >= 0) & (gy_f < grid_h)
@@ -1169,7 +1179,7 @@ def step_movement(
 
     sep_live = live & next_alive
     sep_delta = _pairwise_separation(pos, sep_live, dt, body_radius, separation_z_band)
-    sep_xy, _, _ = _wall_slide_step(
+    sep_xy, sep_floor_z, _ = _wall_slide_step(
         pos[..., :2],
         sep_delta,
         pos[..., 2],
@@ -1181,7 +1191,9 @@ def step_movement(
         world=world,
         body_height=body_height,
     )
-    pos = jnp.concatenate([jnp.where(sep_live[..., None], sep_xy, pos[..., :2]), pos[..., 2:3]], axis=-1)
+    sep_pos_xy = jnp.where(sep_live[..., None], sep_xy, pos[..., :2])
+    sep_pos_z = jnp.where(sep_live & on_ground, sep_floor_z, pos[..., 2])
+    pos = jnp.concatenate([sep_pos_xy, sep_pos_z[..., None]], axis=-1)
 
     next_area_idx = jnp.where(live, _update_area_indices(pos, agents.area_idx, tables), agents.area_idx)
     next_area_idx = jnp.where(agents.active_mask, next_area_idx, jnp.int32(NO_INDEX))
