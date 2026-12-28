@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -98,3 +99,40 @@ def test_a_worker_whose_parent_ended_before_the_signal_was_set_exits_at_once() -
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 1
     assert "ran on" not in done.stdout
+
+
+HEAPS = """
+import ctypes, re, sys, tempfile, threading
+from mapgen.workerpool import keep_little_heap
+
+if sys.argv[1:]:
+    keep_little_heap()
+libc = ctypes.CDLL("libc.so.6")
+libc.malloc.restype = ctypes.c_void_p
+together = threading.Barrier(8)
+
+def allocate():
+    libc.malloc(1000)
+    together.wait()
+
+threads = [threading.Thread(target=allocate) for _ in range(8)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+libc.fopen.restype = ctypes.c_void_p
+with tempfile.NamedTemporaryFile() as f:
+    out = ctypes.c_void_p(libc.fopen(f.name.encode(), b"w"))
+    libc.malloc_info(0, out)
+    libc.fclose(out)
+    print(len(re.findall(rb"<heap nr=", f.read())))
+"""
+
+
+@pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="only glibc has arenas")
+def test_a_process_that_keeps_little_heap_has_two_heaps_for_all_threads() -> None:
+    def heaps(*args: str) -> int:
+        run = subprocess.run([sys.executable, "-c", HEAPS, *args], capture_output=True, text=True, check=True)
+        return int(run.stdout)
+
+    assert heaps("little") <= 2 < heaps()

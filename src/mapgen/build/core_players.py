@@ -42,12 +42,18 @@ from mapgen.sim.core.hierarchy import (
     decode_l1_directive_xy_yaw,
     project_l1_directive_obs_xy_yaw,
 )
-from mapgen.sim.core.map_bridge import MapSpec, load_blocked_links_sidecar, map_spec_from_simmap
+from mapgen.sim.core.map_bridge import (
+    MapSpec,
+    _resolve_hull_field,
+    load_blocked_links_sidecar,
+    map_spec_from_simmap,
+)
 from mapgen.sim.core.state import TEAM_SECURITY
 from mapgen.sim.core.train_runner import _compute_single_map_digest
 from mapgen.sim.intent import Intent
 from mapgen.sim.map import SimMap, read_sim_map, source_stamp_path
 from mapgen.sim.policy import Observation, PolicyFormatError
+from mapgen.workerpool import trim_heap
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +82,7 @@ class CorePlayers:
         # The map of the brain: doors, stages and areas.
         self.sim_map = sim_map
         with jax.default_device(jax.devices("cpu")[0]):
-            self.spec = map_spec_from_simmap(sim_map, num_rays=model.rays, sim_cache=sim_cache)
+            self.spec = _map_spec(sim_map, model.rays, sim_cache)
             _check_map(model, self.spec)
             self.spec = _without_unused_pairs(self.spec)
             self._act = jax.jit(model.policy.act_fn)
@@ -163,6 +169,15 @@ class CorePlayers:
                 l0_in = vectors
             actions, after, _ = self._act_lower(l0_in, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
             return np.asarray(actions), np.asarray(after)
+
+
+def _map_spec(sim_map: SimMap, rays: int, sim_cache: Path | None) -> MapSpec:
+    """Core's own map. Its field of floors is made first, by core's function: that leaves hundreds of MB of freed memory
+    in the heap, which go back to the system before core makes the tables of area pairs. The two peaks together are
+    more than the memory of a build's pod."""
+    field = _resolve_hull_field(sim_map, None, sim_cache)
+    trim_heap()
+    return map_spec_from_simmap(replace(sim_map, hull_field=field), num_rays=rays, sim_cache=sim_cache)
 
 
 def _check_map(model: CoreModel, spec: MapSpec) -> None:

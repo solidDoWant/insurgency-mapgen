@@ -19,6 +19,7 @@ from mapgen.build.core_players import MAPS_DIR, CorePlayers, load_players
 from mapgen.build.core_policy import LOWER_DIR, CoreModelError, core_intents, input_vectors, load_core_model
 from mapgen.build.puppet_level0 import AimKnobs
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
@@ -31,9 +32,10 @@ from mapgen.sim.core.hierarchy import (
 from mapgen.sim.core.map_bridge import map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY, BucketCaps
 from mapgen.sim.core.step import obs_dim
-from mapgen.sim.core.train_runner import _build_checkpoint_extra_meta
+from mapgen.sim.core.train_runner import _build_checkpoint_extra_meta, _compute_single_map_digest
 from mapgen.sim.map import SimMap, source_stamp_path, write_sim_map
 from mapgen.sim.policy import BodyState, Contact, GunCount, ObjectiveState, Observation, PolicyFormatError
+from mapgen.sim.regions import MESH_SUFFIX, write_mesh
 from tests.sim.test_core_map_bridge import _corridor_simmap, _detour_simmap
 from tests.sim.test_core_policy import RAYS, save_model
 
@@ -473,3 +475,15 @@ def test_map_files_that_are_not_those_of_the_training_give_one_warning(
     shutil.copytree(maps, older / MAPS_DIR)
     load_players(older, game_of(sim))
     assert f"names no digest of {sim.map_name}" in caplog.text
+
+
+def test_the_map_of_the_brain_is_the_map_that_core_makes_of_the_same_files(sim: SimMap, tmp_path: Path) -> None:
+    corners = [[-600.0, -300.0, 0.0], [200.0, -300.0, 0.0], [200.0, 0.0, 0.0], [-600.0, 0.0, 0.0]]
+    floor = CollisionMesh(np.array(corners), np.array([[0, 1, 2], [0, 2, 3]], np.int64), [False, False])
+    write_mesh(tmp_path / f"{sim.map_name}{MESH_SUFFIX}", floor)
+    core = map_spec_from_simmap(sim, num_rays=RAYS, sim_cache=tmp_path)
+
+    # Only the field of floors that comes from the mesh has this table.
+    assert core.tables.hull_free is not None
+    made = core_players._map_spec(sim, RAYS, tmp_path)
+    assert _compute_single_map_digest(made) == _compute_single_map_digest(core)
