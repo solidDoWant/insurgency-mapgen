@@ -92,6 +92,13 @@ SHORTCUTS: Final = (
     ("< and >", "slower or faster playback, 0.25x to 4x"),
     ("?", "show or hide this list"),
 )
+# The keys that only do something with a replay that holds every player.
+PLAYER_SHORTCUTS: Final = (
+    ("[ and ]", "pick the previous or next player"),
+    ("V", "next camera mode: free, follow, eye, top-down"),
+    ("N and P", "next or previous kill, death or capture (pauses first)"),
+    ("C", "height cut on or off in the 3D view"),
+)
 
 
 # The legend swatch class of each path layer, so its swatch shows the layer's ramp.
@@ -102,6 +109,9 @@ SWATCH_LAYER: Final = {"path": "bot", "route": "route", "tpath": "target"}
 OLD_ONLY_MARKS: Final = frozenset({"path", "route", "start", "goal", "outside", "outline", "wall", "drop"})
 # The legend marks that only mean something when the episode has a target.
 TARGET_MARKS: Final = frozenset({"tpath", "aim", "target", "hit", "height"})
+
+
+CAMERA_MODES: Final = (("free", "Free"), ("follow", "Follow 3P"), ("eye", "1P Eye"), ("top", "Top-Down"))
 
 
 def _needs_target(css: str) -> str:
@@ -187,6 +197,13 @@ PLAYER_LEGEND: Final = (
     ),
     ("#ffd60a", "RLD, EMPTY", "beside a player's name: it is reloading, or its magazine is empty"),
     ("#fff36b", "Shot", "the yellow line shows a shot along the view; its length is not the range"),
+    ("#ff9d00", "Just hit", "in 3D, an orange ring on the floor round a player whose health has just dropped"),
+    (
+        "#c9d1d9",
+        "Timeline marks",
+        "under the frame slider: a triangle is a kill and a cross a death, in that player's team colour, "
+        "and a yellow diamond is a capture; click one to jump to it",
+    ),
     ("#ffd60a", "Objective", "the yellow circle is the active objective, the arc round it its capture progress"),
 )
 
@@ -701,7 +718,8 @@ def page_body(folder: Path, live: bool) -> str:
         '<button type="button" class="btn primary" id="play">Play</button> '
         '<button type="button" class="btn" id="back" aria-label="Previous frame">◀|</button> '
         '<button type="button" class="btn" id="forward" aria-label="Next frame">|▶</button> '
-        '<label>Frame <input type="range" id="scrub" min="0" max="0" value="0"></label> '
+        '<label id="scrub-label">Frame <input type="range" id="scrub" min="0" max="0" value="0"></label> '
+        '<span id="event-marks" role="group" aria-label="Events of the match" hidden></span>'
         '<span id="frame-text"></span> '
         '<label data-old-only><input type="checkbox" id="past-end"> Play past the end</label> '
         '<label data-old-only>Walls <select id="wall-pin">'
@@ -714,6 +732,7 @@ def page_body(folder: Path, live: bool) -> str:
     keys_help = (
         '<div class="panel" id="keys-help" hidden><h2>Keyboard shortcuts</h2><ul>'
         + "".join(f"<li><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in SHORTCUTS)
+        + "".join(f"<li data-needs-players hidden><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in PLAYER_SHORTCUTS)
         + "</ul></div>"
     )
     end_strip = (
@@ -754,10 +773,17 @@ def page_body(folder: Path, live: bool) -> str:
         '<button type="button" class="btn" id="mode-3d" aria-pressed="false">3D</button>'
         '<button type="button" class="btn" id="mode-both" aria-pressed="true">Both</button></span>'
         '<span id="camera-tools" class="seg" role="group" aria-label="3D camera">'
-        '<label><input type="checkbox" id="cam-follow" checked> Follow</label>'
-        '<label><input type="checkbox" id="cam-eye"> Bot\'s eye</label>'
+        '<label data-old-only><input type="checkbox" id="cam-follow" checked> Follow</label>'
+        '<label data-old-only><input type="checkbox" id="cam-eye"> Bot\'s eye</label>'
+        '<span id="cam-modes" data-needs-players hidden>'
+        + "".join(
+            f'<button type="button" class="btn" data-cam="{mode}" aria-pressed="{str(mode == "follow").lower()}">'
+            f"{name}</button>"
+            for mode, name in CAMERA_MODES
+        )
+        + "</span>"
         '<button type="button" class="btn" id="focus-region" data-old-only>Focus region</button>'
-        '<button type="button" class="btn" id="focus-bot">Focus bot</button>'
+        '<button type="button" class="btn" id="focus-bot" data-old-only>Focus bot</button>'
         '<button type="button" class="btn" id="focus-target" data-needs-target>Focus target</button></span>'
     )
     layers = (
@@ -796,14 +822,20 @@ def page_body(folder: Path, live: bool) -> str:
         f"{rebuild_button}</p>"
         '<p id="inspector-note" class="muted"></p><div id="inspector-fields"></div>'
         '<div id="timeline-box" hidden><h3>Timeline</h3>'
+        '<label hidden><input type="checkbox" id="show-shots"> show shots</label>'
         '<canvas id="timeline" width="960" height="120" aria-label="Health, ammo and events"></canvas>'
         '<div id="marks"></div></div></div>'
     )
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
         f"{header}{bar}{keys_help}{end_strip}"
-        '<div class="panel" id="match-banner" hidden><p id="match-line"></p><p id="bot-card" hidden></p></div>'
-        f'<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
+        '<div class="panel" id="match-banner" hidden><p id="match-line"></p><p id="bot-card" hidden>'
+        '<span id="bot-card-text"></span> <button type="button" class="btn" data-card="follow">Follow 3P</button> '
+        '<button type="button" class="btn" data-card="eye">1P Eye</button></p></div>'
+        f'<div id="stage-row"><div id="stage" data-mode="both">{views}{view3d}</div>'
+        '<details class="panel" id="roster" open hidden><summary>Players</summary>'
+        '<div class="teams"><div id="roster-a"></div><div id="roster-d"></div></div></details></div>'
+        f"{legend}{inspector}</div>"
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )

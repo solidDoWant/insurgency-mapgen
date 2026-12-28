@@ -7,13 +7,14 @@ import threading
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
 from PIL import Image
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.report import live, map3d, site
+from mapgen.report import live, map3d, player, site
 from mapgen.report.headless_browser import Browser, Page, find_browser, launch
 from mapgen.sim.map import SimEdge, SimMap, visibility_matrix, write_sim_map
 from mapgen.sim.regions import MESH_SUFFIX, write_mesh
@@ -390,3 +391,128 @@ def test_hide_outside_the_region_hides_connections_with_both_ends_outside(
             "b.dispatchEvent(new Event('change')); })()"
         )
         assert page.evaluate("map3d.edgeSegments().length") == 7
+
+
+def _player_page(tmp_path: Path) -> Path:
+    """The player page of a made-up run of sixteen players on the made-up map, with the 3D viewer beside it."""
+    write_export(tmp_path / "export")
+    map3d.write_viewer(tmp_path / "export", tmp_path / "site")
+    ticks = 30
+    players = [
+        {
+            "team": 2 + k // 8,
+            "model": k < 8,
+            "track": [[-20 + 15 * (k % 8), -20 + 30 * (k // 8), 0]] * ticks,
+            "yaw": [0] * ticks,
+            "pitch": [0] * ticks,
+            "stance": [0] * ticks,
+            "alive": [1] * ticks if k != 9 else [1] * 10 + [0] * (ticks - 10),
+            "shot": [0] * ticks,
+        }
+        for k in range(16)
+    ]
+    events = [
+        {"type": "shot", "tick": 3, "bot": 0},
+        {"type": "kill", "tick": 10, "bot": 0, "victim": 9},
+        {"type": "death", "tick": 10, "bot": 9, "killer": 0},
+        {"type": "capture", "tick": 20, "bot": -1, "stage": 0},
+    ]
+    block = {"attacking_team": 2, "outcome": "time ran out", "objectives": [[60, 0, 0, 50]], "stage": [0] * ticks,
+             "progress": [0] * ticks, "events": events, "list": players}  # fmt: skip
+    episode = {"index": 0, "seed": 1, "map": None, "map_name": map3d_fixture.NAME, "anchor": 0, "bot": [[0, 0]] * ticks,
+               "target": [[0, 0]] * ticks, "route": [], "bot_z": [0] * ticks, "target_z": [0] * ticks,
+               "aim": [0] * ticks, "hits": [0] * ticks, "has_target": False, "state": "ok", "drift": 0,
+               "full": {"stage": "level0", "fields": [], "ticks": [[{}] * 16] * ticks}, "marks": {}, "end": None,
+               "return": 0, "goal": None, "goal_reached": None, "players": block,
+               "score": {"ticks": ticks, "hits": 0, "first_hit": None}}  # fmt: skip
+    data = {"run": "made-up", "fields": {}, "groups": [], "path_layers": [], "eye_heights": player.EYE_HEIGHTS,
+            "checkpoints": [{"step": 1, "dt": 0.1, "stage": "level0", "kind": "aim", "task": "", "maps": {},
+                             "episodes": [episode]}]}  # fmt: skip
+    with mock.patch.object(player, "player_data", return_value=data):
+        body = player.page_body(tmp_path, False)
+    script = Path(player.__file__).parent / "templates" / "site" / "player.js"
+    (tmp_path / "site" / "player.js").write_text(script.read_text(encoding="utf-8"), encoding="utf-8")
+    page = tmp_path / "site" / "player.html"
+    page.write_text(
+        '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="site.css"></head><body>'
+        f'{body}<script src="player.js"></script></body></html>',
+        encoding="utf-8",
+    )
+    return page
+
+
+def _viewer_says(page: Page, expression: str) -> object:
+    page.settle()
+    return page.evaluate(f"view3dState && view3dState.{expression}")
+
+
+def test_the_cameras_follow_any_player_and_give_way_to_the_hand(browser: Browser, viewer: Path) -> None:
+    episode = _core_episode({})
+    with browser.open(viewer.as_uri(), 1280, 800) as page:
+        page.settle()
+        page.evaluate(f"window.postMessage({json.dumps(episode)}, '*')")
+        page.settle()
+        page.evaluate("window.postMessage({kind: 'frame', frame: 1, selected: null}, '*')")
+        page.settle()
+        slider = page.evaluate("document.getElementById('cut-height').value")
+        # A click on the defender picks it, a double click follows it.
+        click = (
+            "(() => { const p = map3d.botScreen(1); const c = document.querySelector('#view canvas');"
+            "c.dispatchEvent(new MouseEvent('TYPE', {clientX: p.x, clientY: p.y, bubbles: true})); })()"
+        )
+        page.evaluate(click.replace("TYPE", "click"))
+        assert page.evaluate("map3d.replayState().followed") == 1
+        page.evaluate(click.replace("TYPE", "dblclick"))
+        assert page.evaluate("map3d.cameraMode()") == "follow"
+        assert page.evaluate("map3d.cameraTarget()") == [0, 0, 40]
+        assert page.evaluate("document.getElementById('cut-height').value") == slider  # the automatic cut is apart
+        page.evaluate("window.postMessage({kind: 'camera', mode: 'eye', snap: true}, '*')")
+        page.settle()
+        assert page.evaluate("map3d.replayState().hidden") == [False, True, False]
+        eye_at = page.evaluate("map3d.cameraPosition()")
+        # A drag with the second button pans: the camera is free, and stays where the eye was until it moves on.
+        page.evaluate(
+            "(() => { const c = document.querySelector('#view canvas'); c.setPointerCapture = () => {};"
+            "const at = (type, x) => c.dispatchEvent(new PointerEvent(type, {clientX: x, clientY: 300, button: 2,"
+            "pointerId: 1, bubbles: true})); at('pointerdown', 300); at('pointermove', 302); at('pointerup', 302); })()"
+        )
+        assert page.evaluate("map3d.cameraMode()") == "eye"  # a tremble is not a move
+        page.evaluate(
+            "(() => { const c = document.querySelector('#view canvas');"
+            "const at = (type, x) => c.dispatchEvent(new PointerEvent(type, {clientX: x, clientY: 300, button: 2,"
+            "pointerId: 1, bubbles: true})); at('pointerdown', 300); at('pointermove', 340); at('pointerup', 340); })()"
+        )
+        assert page.evaluate("map3d.cameraMode()") == "free"
+        assert page.evaluate("map3d.cameraPosition()") != eye_at
+        target = page.evaluate("map3d.cameraTarget()")
+        page.evaluate("window.postMessage({kind: 'frame', frame: 1, selected: 1}, '*')")
+        page.settle()
+        assert page.evaluate("map3d.cameraTarget()") == target
+
+
+def test_the_player_page_has_a_roster_event_marks_and_keys(browser: Browser, tmp_path: Path) -> None:
+    with browser.open(_player_page(tmp_path).as_uri(), 1500, 950) as page:
+        page.settle(4000)
+        assert page.count("#roster button") == 16
+        assert page.count("#event-marks .ev") == 3  # no mark for the shot
+        key = "document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'KEY', bubbles: true}))"
+        frame = "Number(document.getElementById('scrub').value)"
+        page.evaluate(key.replace("KEY", "n"))
+        assert page.evaluate(frame) == 10
+        page.evaluate(key.replace("KEY", "n"))
+        assert page.evaluate(frame) == 20
+        page.evaluate(key.replace("KEY", "p"))
+        assert page.evaluate(frame) == 10
+        page.click("#roster-d button:nth-child(2)")
+        assert _viewer_says(page, "followed") == 9
+        page.evaluate(key.replace("KEY", "]"))
+        assert _viewer_says(page, "followed") == 10
+        page.evaluate(key.replace("KEY", "v"))  # from follow to the eye
+        assert _viewer_says(page, "camera") == "eye"
+        assert page.evaluate("view3dState.hidden[10]") is True
+        assert page.evaluate("document.querySelector('[data-cam=eye]').getAttribute('aria-pressed')") == "true"
+        # A field with the focus keeps its keys.
+        page.evaluate(
+            "document.getElementById('speed').dispatchEvent(new KeyboardEvent('keydown', {key: 'v', bubbles: true}))"
+        )
+        assert _viewer_says(page, "camera") == "eye"
