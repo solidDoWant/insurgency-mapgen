@@ -515,6 +515,92 @@ class L0DirectiveEnvState(NamedTuple):
     directive: L1Directive
 
 
+_DIRECTIVE_MOVE_PROGRESS_SCALE: Final[float] = 0.0012
+_DIRECTIVE_MOVE_DELTA_CLIP: Final[float] = 35.0
+_DIRECTIVE_LOOK_ALIGN_REWARD: Final[float] = 0.002
+_NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.004
+_NO_VIS_PITCH_LIMIT_DEG: Final[float] = 45.0
+_STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
+_STUCK_WALK_SPEED_THRESHOLD: Final[float] = 5.0
+_STUCK_WALK_PENALTY: Final[float] = -0.003
+
+
+def _directive_obedience_shaping(
+    prev_state: SimState,
+    next_state: SimState,
+    directive: L1Directive,
+    action: jax.Array,
+    *,
+    controlled_agent: int,
+    scale: float,
+) -> jax.Array:
+    """Compute per-lane dense obedience shaping for standalone goal-conditioned L0 training.
+
+    Rewards world-XY progress toward ``directive.target_xy`` and watch-yaw / level-pitch
+    alignment when no enemy is visible, while penalizing extreme pitch without visible
+    enemies and commanding movement while stuck below 5 u/s.
+    """
+    prev_ag = prev_state.agents
+    next_ag = next_state.agents
+    alive = prev_ag.alive[:, controlled_agent] & next_ag.alive[:, controlled_agent]
+    has_dir = directive.has_directive[:, controlled_agent]
+    target_xy = directive.target_xy[:, controlled_agent, :].astype(jnp.float32)
+    prev_xy = prev_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
+    next_xy = next_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
+    prev_dist = jnp.hypot(prev_xy[:, 0] - target_xy[:, 0], prev_xy[:, 1] - target_xy[:, 1])
+    next_dist = jnp.hypot(next_xy[:, 0] - target_xy[:, 0], next_xy[:, 1] - target_xy[:, 1])
+    dist_delta = jnp.clip(
+        prev_dist - next_dist,
+        jnp.float32(-_DIRECTIVE_MOVE_DELTA_CLIP),
+        jnp.float32(_DIRECTIVE_MOVE_DELTA_CLIP),
+    )
+    urgency = jnp.clip(directive.urgency[:, controlled_agent].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
+    move_rew = jnp.where(
+        has_dir,
+        jnp.float32(_DIRECTIVE_MOVE_PROGRESS_SCALE) * dist_delta * (jnp.float32(0.5) + jnp.float32(0.5) * urgency),
+        jnp.float32(0.0),
+    )
+
+    ctrl_team = next_ag.team[:, controlled_agent]
+    enemy_vis = (
+        next_state.perception.sight_matrix[:, controlled_agent, :]
+        & next_ag.active_mask
+        & next_ag.alive
+        & (next_ag.team != ctrl_team[:, None])
+        & (next_ag.team != jnp.int8(TEAM_NONE))
+    )
+    no_enemy_vis = ~jnp.any(enemy_vis, axis=-1)
+
+    yaw_rad = jnp.deg2rad(
+        wrap_yaw(next_ag.yaw[:, controlled_agent].astype(jnp.float32) - directive.watch_yaw[:, controlled_agent])
+    )
+    pitch_deg = next_ag.pitch[:, controlled_agent].astype(jnp.float32)
+    pitch_rad = jnp.deg2rad(pitch_deg)
+    look_rew = jnp.where(
+        has_dir & no_enemy_vis,
+        jnp.float32(_DIRECTIVE_LOOK_ALIGN_REWARD) * jnp.cos(yaw_rad) * jnp.cos(pitch_rad),
+        jnp.float32(0.0),
+    )
+    pitch_pen = jnp.where(
+        no_enemy_vis & (jnp.abs(pitch_deg) > jnp.float32(_NO_VIS_PITCH_LIMIT_DEG)),
+        jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY),
+        jnp.float32(0.0),
+    )
+
+    act_f = jnp.asarray(action, dtype=jnp.float32)
+    cmd_speed = jnp.hypot(act_f[:, 0], act_f[:, 1])
+    vel_xy = next_ag.vel[:, controlled_agent, :2].astype(jnp.float32)
+    actual_speed = jnp.hypot(vel_xy[:, 0], vel_xy[:, 1])
+    stuck_pen = jnp.where(
+        (cmd_speed > jnp.float32(_STUCK_WALK_CMD_THRESHOLD))
+        & (actual_speed < jnp.float32(_STUCK_WALK_SPEED_THRESHOLD)),
+        jnp.float32(_STUCK_WALK_PENALTY),
+        jnp.float32(0.0),
+    )
+    total = (move_rew + look_rew + pitch_pen + stuck_pen) * jnp.float32(scale)
+    return jnp.where(alive, total, jnp.float32(0.0)).astype(jnp.float32)
+
+
 def wrap_level0_env_with_synthetic_directives(
     base_spec: EnvSpec,
     base_reset: ResetFn[SimState, jax.Array, SimStaticTables],
@@ -523,6 +609,7 @@ def wrap_level0_env_with_synthetic_directives(
     controlled_agent: int = 0,
     auto_reset: bool = True,
     directive_renew_ticks: int = 0,
+    directive_reward_scale: float = 1.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[L0DirectiveEnvState, jax.Array, SimStaticTables],
@@ -531,6 +618,8 @@ def wrap_level0_env_with_synthetic_directives(
     """Append synthetic world-anchored L1 directives (projected into body frame each tick) to an L0 env."""
     if directive_renew_ticks < 0:
         raise ValueError(f"directive_renew_ticks must be >= 0, got {directive_renew_ticks}")
+    if directive_reward_scale < 0.0:
+        raise ValueError(f"directive_reward_scale must be >= 0.0, got {directive_reward_scale}")
     base_obs_spec = cast(ArraySpec, base_spec.obs_spec)
     new_obs_dim = int(base_obs_spec.shape[0]) + L1_DIRECTIVE_DIM
     spec = EnvSpec(
@@ -558,6 +647,18 @@ def wrap_level0_env_with_synthetic_directives(
     ) -> tuple[L0DirectiveEnvState, StepOut]:
         k_env, k_dir = jax.random.split(key)
         next_sim_state, out = base_step(k_env, state.sim_state, action, params)
+        reward = out.reward.astype(jnp.float32)
+        if directive_reward_scale > 0.0:
+            done_mask = out.terminated | out.truncated
+            dir_shaping = _directive_obedience_shaping(
+                state.sim_state,
+                next_sim_state,
+                state.directive,
+                action,
+                controlled_agent=controlled_agent,
+                scale=directive_reward_scale,
+            )
+            reward = reward + jnp.where(done_mask, jnp.float32(0.0), dir_shaping)
         if directive_renew_ticks > 0:
             renew = (next_sim_state.tick > jnp.int32(0)) & (
                 (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
@@ -572,7 +673,7 @@ def wrap_level0_env_with_synthetic_directives(
         if "final_obs" in info:
             info["final_obs"] = obs
         return L0DirectiveEnvState(sim_state=next_sim_state, directive=next_directive), make_step_out(
-            obs, out.reward, out.terminated, out.truncated, info=info
+            obs, reward, out.terminated, out.truncated, info=info
         )
 
     step_fn: StepFn[L0DirectiveEnvState, jax.Array, SimStaticTables] = (
