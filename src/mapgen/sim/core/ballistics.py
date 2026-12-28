@@ -429,10 +429,11 @@ def _reload_gating_masks(
     )
     is_airborne = ~agents.on_ground
     on_ladder = agents.on_ladder.astype(jnp.bool_)
+    crawl_cancel_reload = is_crawling & (~allow_crawl)
     sprint_cancel_reload = is_sprinting & (~allow_sprint)
-    extra_cancel_reload = sprint_cancel_reload | hands_busy | on_ladder
+    extra_cancel_reload = sprint_cancel_reload | crawl_cancel_reload | hands_busy | on_ladder
     reload_blocked_start = (
-        (is_crawling & (~allow_crawl)) | sprint_cancel_reload | (is_airborne & (~allow_jump)) | hands_busy | on_ladder
+        crawl_cancel_reload | sprint_cancel_reload | (is_airborne & (~allow_jump)) | hands_busy | on_ladder
     )
     return extra_cancel_reload, reload_blocked_start, is_crawling
 

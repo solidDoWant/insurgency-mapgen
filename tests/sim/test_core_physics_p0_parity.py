@@ -33,6 +33,7 @@ from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
     CLOSED_DOOR_DAMAGE_SCALE,
     INTACT_CRATE_DAMAGE_SCALE,
+    STANCE_PRONE,
     TEAM_INSURGENT,
     TEAM_SECURITY,
     BucketCaps,
@@ -470,3 +471,38 @@ def test_map_bridge_hip_spread_matches_ads_and_zero_spread_per_shot() -> None:
     assert float(wt.spread_per_shot[0]) == 0.0
     assert wt.can_reload_sprint is not None
     assert bool(wt.can_reload_sprint[0]) is True
+
+
+def test_full_crawl_cancels_active_reload_and_preserves_clip() -> None:
+    state, config = _setup_agents()
+    wt = default_ballistics_tables()._replace(
+        reload_time_tactical=jnp.asarray([2.0], dtype=jnp.float32),
+        reload_time_dry=jnp.asarray([2.5], dtype=jnp.float32),
+        can_reload_crawl=jnp.asarray([False], dtype=jnp.bool_),
+    )
+    tables = _make_tables(weapon_tables=wt, caps=config.caps)
+    key = jax.random.PRNGKey(61)
+
+    # Start a reload while prone and stationary with a partially spent magazine.
+    ag = state.agents._replace(
+        stance=state.agents.stance.at[0, 0].set(STANCE_PRONE),
+        weapon=state.agents.weapon._replace(ammo_in_clip=state.agents.weapon.ammo_in_clip.at[0, 0].set(5)),
+    )
+    reload_0 = _zero_combat()._replace(reload=jnp.zeros((1, 4), dtype=jnp.bool_).at[0, 0].set(True))
+    out_start = step_ballistics(key, ag, state.perception, reload_0, tables, config)
+    assert int(out_start.agents.weapon.reload_kind[0, 0]) != RELOAD_NONE
+
+    # Entering full crawl (crawl_time >= 0.25s) cancels the active reload and leaves clip unchanged.
+    ag_crawl = out_start.agents._replace(
+        motor=out_start.agents.motor._replace(crawl_time=out_start.agents.motor.crawl_time.at[0, 0].set(0.30)),
+    )
+    out_cancel = step_ballistics(key, ag_crawl, state.perception, _zero_combat(), tables, config)
+    assert int(out_cancel.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+    assert float(out_cancel.agents.weapon.reload_timer[0, 0]) == 0.0
+    assert int(out_cancel.agents.weapon.ammo_in_clip[0, 0]) == 5
+
+    # When can_reload_crawl=True, full crawl does not cancel the active reload.
+    wt_allow = wt._replace(can_reload_crawl=jnp.asarray([True], dtype=jnp.bool_))
+    tables_allow = _make_tables(weapon_tables=wt_allow, caps=config.caps)
+    out_keep = step_ballistics(key, ag_crawl, state.perception, _zero_combat(), tables_allow, config)
+    assert int(out_keep.agents.weapon.reload_kind[0, 0]) != RELOAD_NONE
