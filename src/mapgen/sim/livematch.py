@@ -32,7 +32,7 @@ import numpy as np
 from mapgen.build.core_policy import CoreModel, load_core_model
 from mapgen.build.playtest import round_file
 from mapgen.build.telemetry import parse_round
-from mapgen.sim.core.adapters import decode_flat_action
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
 from mapgen.sim.core.hierarchy import modulate_l0_action_with_l1
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.scripted_policy import scripted_sim_action, server_bot_scripted_params
@@ -279,7 +279,7 @@ def simulate(
 
     zero = jnp.zeros((rounds,), jnp.int32)
     tally = _Tally(jnp.zeros((rounds, 2), jnp.int32), zero - 1, zero, zero)
-    actions = jnp.zeros((rows, 14), jnp.float32)
+    actions = jnp.zeros((rows, FLAT_ACTION_DIM), jnp.float32)
     carry = _Carry(key, state, memory(model), memory(None if model is None else model.lower), actions, tally)
     game = _Game(model, spec)
     # Each objective has its own clock, so every round ends within this.
