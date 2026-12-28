@@ -9,7 +9,8 @@ lanes are recorded, so a replay is one of the episodes the exam scored (on the s
 round differently).
 
 Each level folder gets, in `replays/`: `step-N.json` (the trajectory file of the player, plus `players` with
-the events and every agent's pose, health, ammunition, reload and weapon), and for each episode a light record
+the events and every agent's pose, health, ammunition, reload and weapon, and the names
+and basic stats of the weapons held), and for each episode a light record
 (`episode-light/1`) and a full one (`episode-full/1`), so no re-run is needed. Positions are in world
 coordinates. Level 2 is refused: the core exam can't play a commander.
 """
@@ -30,11 +31,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.build.core_policy import weapon_ids
 from mapgen.report.episode_schema import CORE_FIELDS, FULL_SCHEMA, LIGHT_SCHEMA, validate_full, validate_light
 from mapgen.sim.core import exams, train_runner
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
-from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc
 from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_TIMEOUT, SimState
 from mapgen.sim.core.step import OBS_LAYOUT_VERSION, sim_reset, sim_step
 from mapgen.sim.map import SimMap, read_sim_map
@@ -300,6 +302,29 @@ def episode(
     }
 
 
+def weapons_held(rows: np.ndarray[Any, Any]) -> dict[str, dict[str, Any]]:
+    """Name and basic stats of each row of core's weapon table in `rows`, from the weapon stat table. A row below 0
+    is no weapon."""
+    doc = default_game_weapon_stats_doc()
+    names = {row: name for name, row in weapon_ids().items()}
+    found: dict[str, dict[str, Any]] = {}
+    for row in sorted({int(v) for v in rows.ravel()} & names.keys()):
+        entry = doc["weapons"][names[row]]
+        values, ammo = entry["values"], doc["ammo"][entry["ammo"]]
+        stats = {
+            "name": names[row],
+            "class": entry["class"],
+            "ammo": entry["ammo"],
+            "fire_modes": entry["fire_modes"],
+            "clip": values.get("ammo_clip/clip_max_rounds", ammo.get("magsize")),
+            "rpm": values.get("rounds_per_minute"),  # a bolt or pump gun has none
+            "spread": (values.get("ballistics/spread") or [None])[0],  # degrees
+            "pellets": ammo.get("bulletcount"),
+        }
+        found[str(row)] = {k: v for k, v in stats.items() if v is not None}
+    return found
+
+
 def _area_map(sim_map: SimMap, name: str) -> dict[str, Any]:
     index = {area.id: i for i, area in enumerate(sim_map.areas)}
     links = [[index[e.source], index[e.target]] for e in sim_map.edges if e.source in index and e.target in index]
@@ -365,6 +390,7 @@ def write_replays(
                 "stage": e["objective_stage"].tolist(),
                 "progress": e["progress"].tolist(),
                 "events": e["events"],
+                "weapons": weapons_held(e["weapon"]),
                 "list": [
                     {
                         "team": e["teams"][p],

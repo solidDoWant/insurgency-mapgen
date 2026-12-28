@@ -408,6 +408,7 @@ def _player_page(tmp_path: Path) -> Path:
             "stance": [0] * ticks,
             "alive": [1] * ticks if k != 9 else [1] * 10 + [0] * (ticks - 10),
             "shot": [0] * ticks,
+            "weapon": [3] * ticks,
         }
         for k in range(16)
     ]
@@ -418,7 +419,8 @@ def _player_page(tmp_path: Path) -> Path:
         {"type": "capture", "tick": 20, "bot": -1, "stage": 0},
     ]
     block = {"attacking_team": 2, "outcome": "time ran out", "objectives": [[60, 0, 0, 50]], "stage": [0] * ticks,
-             "progress": [0] * ticks, "events": events, "list": players}  # fmt: skip
+             "progress": [0] * ticks, "events": events, "list": players,
+             "weapons": {"3": {"name": "weapon_m4a1", "clip": 30, "fire_modes": ["full", "semi"]}}}  # fmt: skip
     episode = {"index": 0, "seed": 1, "map": None, "map_name": map3d_fixture.NAME, "anchor": 0, "bot": [[0, 0]] * ticks,
                "target": [[0, 0]] * ticks, "route": [], "bot_z": [0] * ticks, "target_z": [0] * ticks,
                "aim": [0] * ticks, "hits": [0] * ticks, "has_target": False, "state": "ok", "drift": 0,
@@ -495,6 +497,8 @@ def test_the_player_page_has_a_roster_event_marks_and_keys(browser: Browser, tmp
         page.settle(4000)
         assert page.count("#roster button") == 16
         assert page.count("#event-marks .ev") == 3  # no mark for the shot
+        page.click("#roster-a button:nth-child(1)")
+        assert "m4a1 (clip 30, full/semi)" in page.text("#bot-card-text")
         key = "document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'KEY', bubbles: true}))"
         frame = "Number(document.getElementById('scrub').value)"
         page.evaluate(key.replace("KEY", "n"))

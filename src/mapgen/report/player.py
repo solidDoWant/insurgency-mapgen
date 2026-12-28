@@ -249,6 +249,21 @@ def _player_events(value: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _weapons(value: Any) -> dict[str, dict[str, Any]]:
+    """The well-formed entries of a `players` block's weapons, by row of the weapon table. Older replays have none."""
+    found: dict[str, dict[str, Any]] = {}
+    for row, entry in (value if isinstance(value, dict) else {}).items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        kept = {k: entry[k] for k in ("name", "class", "ammo") if isinstance(entry.get(k), str)}
+        kept |= {k: entry[k] for k in ("clip", "rpm", "spread", "pellets") if _is_num(entry.get(k))}
+        modes = entry.get("fire_modes")
+        if isinstance(modes, list) and all(isinstance(m, str) for m in modes):
+            kept["fire_modes"] = modes
+        found[row] = kept
+    return found
+
+
 def _players(value: Any, index: int, length: int) -> dict[str, Any] | None:
     """Every player, the objectives and the outcome of episode `index` of a core run; None for a replay without
     them or with a malformed block."""
@@ -272,6 +287,7 @@ def _players(value: Any, index: int, length: int) -> dict[str, Any] | None:
         "progress": progress,
         "list": found,
         "events": _player_events(block.get("events")),
+        "weapons": _weapons(block.get("weapons")),
     }
 
 

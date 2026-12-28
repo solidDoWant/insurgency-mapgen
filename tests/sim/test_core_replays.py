@@ -10,6 +10,7 @@ import jax
 import numpy as np
 import pytest
 
+from mapgen.build.core_policy import weapon_ids
 from mapgen.report import player
 from mapgen.sim import core_replays
 from mapgen.sim.core import exams, train_runner
@@ -60,6 +61,7 @@ def test_the_player_data_takes_every_player_and_leaves_old_replays_alone() -> No
     assert found["list"][0]["track"] == [[0.0, 0.0, 5.0], [1.0, 0.0, 5.0]]
     assert "health" not in found["list"][0]  # a replay from before these fields
     assert found["events"] == []
+    assert found["weapons"] == {}  # a replay from before the names: none, not a wrong one
     assert player._players(None, 0, 2) is None
     assert player._players([block], 0, 3) is None  # not as long as the episode
     assert player._players([block | {"list": [one | {"alive": [1]}]}], 0, 2) is None
@@ -124,6 +126,22 @@ def test_every_player_of_the_models_team_is_marked_and_carries_its_state(tmp_pat
     assert (third["health"][2], third["clip"][2], third["reserve"][2], third["clip_size"][2]) == (100, 30, 90, 30)
     assert (third["reload_kind"][2], third["reload_timer"][2], third["speed"][2], third["weapon"][2]) == (2, 1.25, 0, 0)
     assert found["events"] == one["events"]
+    assert found["weapons"] == core_replays.weapons_held(np.array([0]))
+    assert found["weapons"]["0"]["name"].startswith("weapon_")
+
+
+def test_the_weapons_held_are_named_by_their_row_of_the_weapon_table() -> None:
+    m4 = weapon_ids()["weapon_m4a1"]
+
+    held = core_replays.weapons_held(np.array([[m4, -1], [m4, len(weapon_ids())]]))
+
+    assert list(held) == [str(m4)]  # nothing for "no weapon" or a row the table lacks
+    found = held[str(m4)]
+    assert (found["name"], found["class"], found["clip"], found["rpm"], found["fire_modes"]) == (
+        "weapon_m4a1", "rifle_automatic_fire", 30, 740, ["full", "semi"],
+    )  # fmt: skip
+    every = core_replays.weapons_held(np.arange(len(weapon_ids())))
+    assert {w["name"]: int(row) for row, w in every.items()} == dict(weapon_ids())
 
 
 def test_a_replay_is_the_episode_the_exam_counts(tmp_path: Path) -> None:
