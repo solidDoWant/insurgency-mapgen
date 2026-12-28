@@ -100,6 +100,7 @@ from mapgen.sim.core.step import (
     _build_obs,
     _resolve_rules_and_max_ticks,
     obs_dim,
+    randomize_episode_round_clock,
     sim_reset,
     sim_step,
 )
@@ -230,6 +231,7 @@ class CoreTrainConfig:
     dense_shaping: DenseRewardShaping = DEFAULT_DENSE_SHAPING
     control_full_team: bool = False
     randomize_stage: bool = False
+    randomize_round_clock: bool = True
     map_rotate_every: int = 0
     map_cache_dir: Path | None = None
     action_init_bias: tuple[float, ...] | None = None
@@ -687,12 +689,18 @@ class _PfspEnvCtx:
     min_defenders: int | None = None
     max_defenders: int | None = None
     reward_shaping: DenseRewardShaping | None = None
+    randomize_round_clock: bool = False
 
 
 def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
     """Reset the underlying ``SimState`` and return ``(sim_state, controlled_obs)``."""
     k_sim, k_def, k_pickup = jax.random.split(key, 3)
     sim_state, full_obs = sim_reset(k_sim, params, ctx.config, batch_size=ctx.batch_size, rules=ctx.active_rules)
+    obs_dirty = False
+    if ctx.randomize_round_clock:
+        k_clock = jax.random.fold_in(key, 8)
+        sim_state = randomize_episode_round_clock(k_clock, sim_state, ctx.active_rules, max_ticks=ctx.resolved_max)
+        obs_dirty = True
     if ctx.min_defenders is not None or ctx.max_defenders is not None:
         sim_state = _apply_variable_defenders(
             k_def,
@@ -701,6 +709,8 @@ def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> 
             min_defenders=ctx.min_defenders,
             max_defenders=ctx.max_defenders,
         )
+        obs_dirty = True
+    if obs_dirty:
         full_obs = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
     if ctx.enable_pickups:
         pickups = _sample_l0_pickup_state(
@@ -1058,6 +1068,7 @@ def _build_pfsp_env(
         min_defenders=cfg.min_defenders if level == "level2" else None,
         max_defenders=cfg.max_defenders if level == "level2" else None,
         reward_shaping=cfg.dense_shaping if (level != "level0" and cfg.use_dense_shaping) else None,
+        randomize_round_clock=cfg.randomize_round_clock,
     )
 
     def pfsp_reset(key: PRNGKey, params: SimStaticTables) -> tuple[_PfspCarry, jax.Array]:
@@ -1157,6 +1168,7 @@ def _build_level_env(
             pickup_reward=cfg.pickup_reward,
             include_l1_directive=cfg.include_l1_directive,
             directive_renew_ticks=cfg.directive_renew_ticks,
+            randomize_round_clock=cfg.randomize_round_clock,
         )
     elif level == "level1":
         shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
@@ -1175,6 +1187,7 @@ def _build_level_env(
                 reward_shaping=shaping,
                 control_full_team=cfg.control_full_team,
                 randomize_stage=cfg.randomize_stage,
+                randomize_round_clock=cfg.randomize_round_clock,
             )
         else:
             env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
@@ -1188,6 +1201,7 @@ def _build_level_env(
                 reward_shaping=shaping,
                 control_full_team=cfg.control_full_team,
                 randomize_stage=cfg.randomize_stage,
+                randomize_round_clock=cfg.randomize_round_clock,
             )
     else:
         shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
@@ -1207,6 +1221,7 @@ def _build_level_env(
             max_defenders=cfg.max_defenders,
             reward_shaping=shaping,
             randomize_stage=cfg.randomize_stage,
+            randomize_round_clock=cfg.randomize_round_clock,
         )
     if track_pickups:
         reset_fn, step_fn = _wrap_pickup_metrics(
@@ -1555,6 +1570,7 @@ def _build_run_info(
         "min_controlled_bots": int(cfg.min_controlled_bots),
         "control_full_team": bool(cfg.control_full_team),
         "randomize_stage": bool(cfg.randomize_stage),
+        "randomize_round_clock": bool(cfg.randomize_round_clock),
         "npc_policy": (
             "none" if resolved_npc is None else getattr(resolved_npc, "__name__", type(resolved_npc).__name__)
         ),
