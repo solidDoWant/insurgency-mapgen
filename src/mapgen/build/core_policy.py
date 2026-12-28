@@ -117,7 +117,6 @@ class OutputField(NamedTuple):
 
 # In the order of the vector. The rays stand between `BODY_INPUTS` and `TACTICAL_INPUTS`.
 BODY_INPUTS: Final = (
-    InputField("position", 3),
     InputField("velocity", 3, reported=True),
     InputField("view_yaw", 2),
     InputField("view_pitch"),
@@ -126,6 +125,8 @@ BODY_INPUTS: Final = (
     InputField("alive"),
     InputField("stamina", stand_in=1.0, reported=True),
     InputField("on_ground", stand_in=1.0, reported=True),
+    InputField("on_ladder", gap="not yet wired into the puppet bridge"),
+    InputField("stance_changing", gap="not yet wired into the puppet bridge"),
     InputField("team"),
     InputField("in_use"),
     InputField("lean", reported=True),
@@ -133,18 +134,31 @@ BODY_INPUTS: Final = (
     InputField("sights", reported=True),
     InputField("rounds"),
     InputField("spare_rounds"),
+    InputField("active_slot", gap="not yet wired into the puppet bridge"),
+    InputField("has_other_slot", gap="not yet wired into the puppet bridge"),
+    InputField("other_slot_ammo", gap="not yet wired into the puppet bridge"),
     InputField("reloading"),
+    InputField("reload_elapsed", gap="not yet wired into the puppet bridge"),
+    InputField("weapon_ready", gap="not yet wired into the puppet bridge"),
+    InputField("gun_lowered"),
+    InputField("crawl_blocks_reload", gap="not yet wired into the puppet bridge"),
+    InputField("has_light", gap="not yet wired into the puppet bridge"),
+    InputField("light_on", gap="not yet wired into the puppet bridge"),
     InputField("blind", reported=True),
     InputField("deaf", reported=True),
     InputField("suppression", reported=True),
     InputField("enemies_in_sight"),
+    InputField("frag_stock", stand_in=DEFAULT_FRAG_STOCK / MOST_FRAGS, reported=True),
+    InputField("throw_busy", reported=True),
     InputField("stage"),
     InputField("capture_progress"),
     InputField("cache_health", stand_in=1.0, reported=True),
     InputField("counterattack", reported=True),
-    InputField("round_time"),
-    InputField("frag_stock", stand_in=DEFAULT_FRAG_STOCK / MOST_FRAGS, reported=True),
-    InputField("throw_busy", reported=True),
+    InputField("round_time_rem", gap="the plugin does not report the round clock"),
+    InputField("counterattack_time_rem", gap="the plugin does not report the counterattack clock"),
+    InputField("in_capture_zone", gap="not yet wired into the puppet bridge"),
+    InputField("objective_contested", gap="not yet wired into the puppet bridge"),
+    InputField("is_cache"),
 )
 # A `reported` value that is no input of its own: it changes what the model hears while it is deaf.
 SENSE_VALUES: Final = (InputField("deaf_share", reported=True),)
@@ -161,6 +175,12 @@ TACTICAL_INPUTS: Final = (
 )
 # After the tactical block.
 WEAPON_INPUTS: Final = (InputField("weapon_stats", 10),)
+# After the weapon block.
+TEAMMATE_INPUTS: Final = (
+    InputField("own_team_alive_frac"),
+    InputField("vis_allies_count", gap="the puppet bridge does not populate teammate slots yet"),
+    InputField("teammates", 18, gap="the puppet bridge does not populate teammate slots yet"),
+)
 
 # In the order of the vector.
 CORE_OUTPUTS: Final = (
@@ -182,13 +202,15 @@ CORE_OUTPUTS: Final = (
         "the frag leaves the hand after the draw and the pull, not at once, and no puppet sprints until then",
     ),
     OutputField("detonate", ("detonate",)),
+    OutputField("switch_slot", (), "a puppet keeps its active weapon slot"),
+    OutputField("light_on", (), "a puppet does not toggle its weapon light"),
 )
 
 
 def core_inputs(rays: int) -> tuple[InputField, ...]:
     """Every input of a model with `rays` rays, in the order of the vector."""
     ring = (InputField("rays", 3 * rays),) if rays else ()
-    return (*BODY_INPUTS, *ring, *TACTICAL_INPUTS, *WEAPON_INPUTS)
+    return (*BODY_INPUTS, *ring, *TACTICAL_INPUTS, *WEAPON_INPUTS, *TEAMMATE_INPUTS)
 
 
 def missing_inputs(rays: int) -> dict[int, InputField]:

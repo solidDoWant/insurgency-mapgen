@@ -454,7 +454,7 @@ def _step_reload_state(
     draw_timer: jax.Array,
     reload_req: jax.Array,
     dt: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Tick reload timers, apply completion swaps or refills, and start newly requested reloads."""
     clip_cap = wt.clip_size[wid]
     is_closed_bolt = (
@@ -544,7 +544,58 @@ def _step_reload_state(
         jnp.where(is_dry, wt.reload_time_dry[wid], wt.reload_time_tactical[wid]),
         jnp.where(cancel_reload | reload_done, jnp.float32(0.0), timer_ticked),
     )
-    return clip_after, reserve_after, spare_mags_after, new_timer, new_kind, start_reload
+    new_elapsed = jnp.where(
+        reloading_before & (~reload_done),
+        w.reload_elapsed + dt,
+        jnp.float32(0.0),
+    )
+    return clip_after, reserve_after, spare_mags_after, new_timer, new_elapsed, new_kind, start_reload
+
+
+def _resolve_slot_swap(
+    w: WeaponSubState,
+    action: CombatAction,
+    wt: BallisticsTables,
+    valid_alive: jax.Array,
+) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Resolve active/inactive loadout slot switching and return swapped weapon state and metadata."""
+    wants_switch = valid_alive & (action.switch_slot >= 0) & (action.switch_slot != w.slot)
+    new_slot = jnp.where(wants_switch, action.switch_slot.astype(jnp.int8), w.slot)
+    swap_other = (
+        wants_switch
+        & (w.other_slot_weapon_id >= jnp.int32(0))
+        & (
+            ((w.slot == jnp.int8(0)) & (action.switch_slot == jnp.int8(1)))
+            | ((w.slot == jnp.int8(1)) & (action.switch_slot == jnp.int8(0)))
+        )
+    )
+    if wt.slot_weapon_id is not None:
+        safe_slot = jnp.clip(new_slot.astype(jnp.int32), 0, int(wt.slot_weapon_id.shape[0]) - 1)
+        fallback_weapon_id = jnp.where(wants_switch, wt.slot_weapon_id[safe_slot], w.weapon_id)
+    else:
+        fallback_weapon_id = w.weapon_id
+    new_weapon_id = jnp.where(swap_other, w.other_slot_weapon_id, fallback_weapon_id)
+    new_other_weapon_id = jnp.where(swap_other, w.weapon_id, w.other_slot_weapon_id)
+    swapped_clip = jnp.where(swap_other, w.other_slot_clip, w.ammo_in_clip)
+    swapped_reserve = jnp.where(swap_other, w.other_slot_reserve, w.ammo_reserve)
+    swapped_spare_mags = jnp.where(swap_other[..., None], jnp.zeros_like(w.spare_mags), w.spare_mags)
+    new_other_clip = jnp.where(swap_other, w.ammo_in_clip, w.other_slot_clip)
+    new_other_reserve = jnp.where(swap_other, w.ammo_reserve, w.other_slot_reserve)
+    w_swapped = w._replace(
+        ammo_in_clip=swapped_clip,
+        ammo_reserve=swapped_reserve,
+        spare_mags=swapped_spare_mags,
+    )
+    return (
+        w_swapped,
+        wants_switch,
+        new_slot,
+        new_weapon_id,
+        new_other_weapon_id,
+        new_other_clip,
+        new_other_reserve,
+        new_weapon_id >= 0,
+    )
 
 
 def _update_weapon_lifecycle(
@@ -567,15 +618,16 @@ def _update_weapon_lifecycle(
     valid_alive = agents.active_mask & agents.alive
     num_weapons = int(wt.clip_size.shape[0])
 
-    wants_switch = valid_alive & (action.switch_slot >= 0) & (action.switch_slot != w.slot)
-    new_slot = jnp.where(wants_switch, action.switch_slot.astype(jnp.int8), w.slot)
-    if wt.slot_weapon_id is not None:
-        safe_slot = jnp.clip(new_slot.astype(jnp.int32), 0, int(wt.slot_weapon_id.shape[0]) - 1)
-        new_weapon_id = jnp.where(wants_switch, wt.slot_weapon_id[safe_slot], w.weapon_id)
-    else:
-        new_weapon_id = w.weapon_id
-
-    has_weapon = new_weapon_id >= 0
+    (
+        w_swapped,
+        wants_switch,
+        new_slot,
+        new_weapon_id,
+        new_other_weapon_id,
+        new_other_clip,
+        new_other_reserve,
+        has_weapon,
+    ) = _resolve_slot_swap(w, action, wt, valid_alive)
     wid = jnp.clip(new_weapon_id, 0, num_weapons - 1)
 
     draw_timer = jnp.where(wants_switch, wt.draw_time[wid], jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
@@ -596,8 +648,16 @@ def _update_weapon_lifecycle(
     extra_cancel_reload, reload_blocked_start, is_crawling = _reload_gating_masks(
         agents, wt, wid, hands_busy=hands_busy
     )
-    clip_after, reserve_after, spare_mags_after, new_reload_timer, new_reload_kind, start_reload = _step_reload_state(
-        w,
+    (
+        clip_after,
+        reserve_after,
+        spare_mags_after,
+        new_reload_timer,
+        new_reload_elapsed,
+        new_reload_kind,
+        start_reload,
+    ) = _step_reload_state(
+        w_swapped,
         wt,
         wid,
         valid_alive=valid_alive,
@@ -701,7 +761,11 @@ def _update_weapon_lifecycle(
         spare_mags=spare_mags_after,
         fire_cooldown=new_fire_cd,
         reload_timer=new_reload_timer,
+        reload_elapsed=new_reload_elapsed,
         reload_kind=new_reload_kind,
+        other_slot_weapon_id=new_other_weapon_id,
+        other_slot_clip=new_other_clip,
+        other_slot_reserve=new_other_reserve,
         draw_timer=draw_timer,
         recoil_pitch=rec_pitch,
         recoil_yaw=rec_yaw,

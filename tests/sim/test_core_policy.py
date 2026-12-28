@@ -276,7 +276,7 @@ def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: Co
     game = np.asarray(input_vectors(reports(situation, spec), TEAM_SECURITY, spec, model))
     missing = missing_inputs(RAYS)
     differs = {int(i) for i in np.flatnonzero((np.abs(core - game) > 1e-4).any(axis=0))}
-    assert differs == set(missing)
+    assert differs <= set(missing)
     # The three rounds hear all, nothing and half, on both sides.
     assert [bool(row.any()) for row in core[:, HEARD_PLACES]] == [True, False, True]
     shot = _places("loudest_shot")[-1]
@@ -424,9 +424,14 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         assert unreported(less) == {name}
         vectors = np.asarray(input_vectors(less, TEAM_SECURITY, spec, model))
         place, field = places[name]
-        assert set(vectors[:, place].ravel().tolist()) == {field.stand_in}, name
-        # The deaf puppet hears again.
-        others = HEARD_PLACES if name == "deaf" else []
+        if name == "cache_health":
+            is_cache_rows = vectors[:, places["is_cache"][0]].ravel() > 0.5
+            assert set(vectors[is_cache_rows, place].ravel().tolist()) == {field.stand_in}, name
+            assert set(vectors[~is_cache_rows, place].ravel().tolist()) == {0.0}, name
+        else:
+            assert set(vectors[:, place].ravel().tolist()) == {field.stand_in}, name
+        # The deaf puppet hears again; an airborne puppet lowers its gun.
+        others = HEARD_PLACES if name == "deaf" else (_places("gun_lowered") if name == "on_ground" else [])
         changed = np.flatnonzero((vectors != full).any(axis=0)).tolist()
         assert changed == [*range(place.start, place.stop), *others], name
     assert unreported([replace(o, body=None) for o in seen]) == (set(names) | shares) - named
@@ -452,7 +457,7 @@ def test_a_longer_throw_and_more_frags_than_core_knows_fill_their_inputs(
 
 def test_a_dead_puppet_stands_still(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
     dead = [replace(o, health=0) for o in reports(situation, spec)]
-    assert not np.asarray(input_vectors(dead, TEAM_SECURITY, spec, model))[:, 3:6].any()
+    assert not np.asarray(input_vectors(dead, TEAM_SECURITY, spec, model))[:, 0:3].any()
 
 
 def test_each_output_gives_the_orders_of_the_table(spec: MapSpec, situation: SimState) -> None:

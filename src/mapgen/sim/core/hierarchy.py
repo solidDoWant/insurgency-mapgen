@@ -328,7 +328,8 @@ def modulate_l0_action_with_l1(l0_flat: jax.Array, l1_directive: jax.Array) -> j
     mobility = jnp.clip(jnp.float32(0.4) * l0[:, 6:9] + jnp.float32(0.6) * l1[:, 6:9], -1.0, 1.0)
     combat = jnp.clip(jnp.float32(0.65) * l0[:, 9:12] + jnp.float32(0.35) * l1[:, 9:12], -1.0, 1.0)
     utility = jnp.maximum(l0[:, 12:14], l1[:, 12:14])
-    return jnp.concatenate([move_xy, aim_yp, posture, mobility, combat, utility], axis=-1).astype(jnp.float32)
+    aux = jnp.clip(jnp.float32(0.5) * l0[:, 14:16] + jnp.float32(0.5) * l1[:, 14:16], -1.0, 1.0)
+    return jnp.concatenate([move_xy, aim_yp, posture, mobility, combat, utility, aux], axis=-1).astype(jnp.float32)
 
 
 def _decode_per_agent_flat_actions(
@@ -1067,6 +1068,8 @@ def _make_level1_hierarchical_team_env(
                 (resolved_batch, n_att, FLAT_ACTION_DIM)
             )
             ctrl_action = decode_per_agent_flat_actions(jnp.pad(blended_att, [(0, 0), (0, pad_slots), (0, 0)]))
+            if carry.state.gear is None:
+                ctrl_action = ctrl_action._replace(gear_toggles=None)
             att_mask = carry.state.agents.active_mask & (
                 carry.state.agents.team == jnp.int8(active_rules.attacking_team)
             )
@@ -1246,6 +1249,8 @@ def make_level1_hierarchical_env(
                 num_agents,
                 controlled_agent=controlled_agent,
             )
+            if carry.state.gear is None:
+                ctrl_action = ctrl_action._replace(gear_toggles=None)
             step_key, tick_action = _resolve_tick_action(
                 tick_key,
                 carry.state,
@@ -1623,6 +1628,8 @@ def make_level2_commander_env(
                     controlled_agent=controlled_agent,
                     controlled_mask=idle_mask,
                 )
+                if carry.state.gear is None:
+                    zero_act = zero_act._replace(gear_toggles=None)
                 masked_ctrl = _merge_controlled_action(
                     ctrl_action, zero_act, num_agents, controlled_agent, controlled_mask=active_mask
                 )

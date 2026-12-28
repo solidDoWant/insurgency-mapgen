@@ -112,7 +112,9 @@ from mapgen.sim.env_contract import (
 #  11: sights_up        > 0.0 -> True
 #  12: throw_frag       > 0.5 -> ORD_FRAG along the agent's 3D view direction (yaw, pitch)
 #  13: detonate_c4      > 0.5 -> True
-FLAT_ACTION_DIM: Final = 14
+#  14: switch_slot      < -1/3 slot 0 (primary), > 1/3 slot 1 (secondary), else -1 (keep)
+#  15: light_on         > 0.0 -> True (weapon flashlight desired state)
+FLAT_ACTION_DIM: Final = 16
 
 # Scaling constants for continuous view deltas and discrete action thresholds.
 MAX_YAW_DELTA_DEG: Final = 15.0
@@ -817,6 +819,13 @@ def decode_flat_action(
     else:
         throw_vel_grid = jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32)
     detonate_one = act[:, 13] > jnp.float32(_THROW_THRESHOLD)
+    switch_raw = act[:, 14]
+    switch_one = jnp.where(
+        switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
+        jnp.int8(0),
+        jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
+    )
+    light_one = act[:, 15] > jnp.float32(0.0)
 
     base_move = idle_move_action(batch_size, num_agents)
     move = MoveAction(
@@ -832,7 +841,11 @@ def decode_flat_action(
     combat = CombatAction(
         fire=jnp.where(slot_mask, fire_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)),
         reload=jnp.where(slot_mask, reload_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)),
-        switch_slot=jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int8),
+        switch_slot=jnp.where(
+            slot_mask,
+            switch_one[:, None],
+            jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int8),
+        ),
         sights_up=jnp.where(slot_mask, sights_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)),
         aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
     )
@@ -841,7 +854,9 @@ def decode_flat_action(
         throw_vel=throw_vel_grid,
         detonate_c4=jnp.where(slot_mask, detonate_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)),
     )
-    return SimAction(move=move, combat=combat, ordnance=ordnance)
+    light_grid = jnp.where(slot_mask, light_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_))
+    gear_toggles = jnp.zeros((batch_size, num_agents, GEAR_TOGGLE_DIM), dtype=jnp.bool_).at[..., 0].set(light_grid)
+    return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=gear_toggles)
 
 
 def decode_per_agent_flat_actions(
@@ -871,6 +886,12 @@ def decode_per_agent_flat_actions(
         jnp.where(lean_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(0)),
     )
     throw_on = act[..., 12] > jnp.float32(_THROW_THRESHOLD)
+    switch_raw = act[..., 14]
+    switch_slot = jnp.where(
+        switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
+        jnp.int8(0),
+        jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
+    )
     move = MoveAction(
         move_xy=act[..., 0:2],
         yaw_delta=act[..., 2] * jnp.float32(MAX_YAW_DELTA_DEG),
@@ -884,7 +905,7 @@ def decode_per_agent_flat_actions(
     combat = CombatAction(
         fire=act[..., 9] > jnp.float32(0.0),
         reload=act[..., 10] > jnp.float32(0.0),
-        switch_slot=jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int8),
+        switch_slot=switch_slot,
         sights_up=act[..., 11] > jnp.float32(0.0),
         aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
     )
@@ -893,7 +914,14 @@ def decode_per_agent_flat_actions(
         throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
         detonate_c4=act[..., 13] > jnp.float32(_THROW_THRESHOLD),
     )
-    return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=gear_toggles)
+    if gear_toggles is None:
+        light_on = act[..., 15] > jnp.float32(0.0)
+        resolved_gear: jax.Array | None = (
+            jnp.zeros((batch_size, num_agents, GEAR_TOGGLE_DIM), dtype=jnp.bool_).at[..., 0].set(light_on)
+        )
+    else:
+        resolved_gear = gear_toggles
+    return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=resolved_gear)
 
 
 def _select_lane_mask[TreeT](mask: jax.Array, on_true: TreeT, on_false: TreeT) -> TreeT:
@@ -1290,6 +1318,7 @@ def _decode_step_action(
     active_mask: jax.Array | None,
     enable_pickups: bool,
     enable_gear_toggles: bool = False,
+    has_gear: bool = True,
 ) -> SimAction:
     """Validate and decode a flat policy action (with optional pickup and gear toggles) into ``SimAction``."""
     act_arr = jnp.asarray(action, dtype=jnp.float32)
@@ -1302,6 +1331,8 @@ def _decode_step_action(
         controlled_agent=controlled_agent,
         controlled_mask=active_mask,
     )
+    if not enable_gear_toggles and not has_gear:
+        ctrl_action = ctrl_action._replace(gear_toggles=None)
     if not enable_pickups and not enable_gear_toggles:
         return ctrl_action
     slot_mask = (
@@ -1365,6 +1396,7 @@ def _make_single_step_fn(
             active_mask=active_mask,
             enable_pickups=enable_pickups,
             enable_gear_toggles=enable_gear_toggles,
+            has_gear=state.gear is not None,
         )
         step_key, sim_action = _resolve_tick_action(
             key,
@@ -1547,6 +1579,7 @@ def _make_flat_env(
             active_mask=active_mask,
             enable_pickups=enable_pickups,
             enable_gear_toggles=gear_toggles,
+            has_gear=state.gear is not None,
         )
         sub_keys = jax.random.split(key, decision_stride)
 
@@ -1906,6 +1939,8 @@ def _make_flat_team_env(
             step_action_dim=step_action_dim,
             enable_gear_toggles=gear_toggles,
         )
+        if state.gear is None and not gear_toggles:
+            ctrl_action = ctrl_action._replace(gear_toggles=None)
         init_carry = _init_team_stride_carry(
             state,
             resolved_batch=resolved_batch,

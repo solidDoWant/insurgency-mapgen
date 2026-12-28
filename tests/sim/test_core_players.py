@@ -279,7 +279,7 @@ def test_a_stance_that_the_model_orders_reaches_the_plugin(
 def test_the_aim_error_is_that_of_the_setting(
     players: CorePlayers, sim: SimMap, monkeypatch: pytest.MonkeyPatch, spread: float
 ) -> None:
-    fire = np.zeros((2, 14), np.float32)
+    fire = np.zeros((2, FLAT_ACTION_DIM), np.float32)
     fire[:, 9] = 1.0
     monkeypatch.setattr(players, "decide", lambda seen, hidden, fresh: (fire, hidden))
     brain = attacker_brain(sim, SEED, model=players, knobs=AimKnobs(aim_spread=spread))

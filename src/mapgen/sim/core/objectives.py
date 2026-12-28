@@ -443,6 +443,7 @@ def _apply_capture_heal_and_respawn(
         ammo_estimate=jnp.where(do_respawn, respawn_clip.astype(jnp.float32), agents.weapon.ammo_estimate),
         fire_cooldown=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.fire_cooldown),
         reload_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.reload_timer),
+        reload_elapsed=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.reload_elapsed),
         reload_kind=jnp.where(do_respawn, jnp.int8(_RELOAD_NONE), agents.weapon.reload_kind),
         draw_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.draw_timer),
         recoil_pitch=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.recoil_pitch),

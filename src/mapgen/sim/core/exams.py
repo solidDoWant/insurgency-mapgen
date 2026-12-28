@@ -661,6 +661,12 @@ def _decode_per_agent_flat_actions(flat_actions: jax.Array) -> SimAction:
         jnp.where(lean_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(0)),
     )
     throw_on = act[..., 12] > jnp.float32(_THROW_THRESHOLD)
+    switch_raw = act[..., 14]
+    switch_slot = jnp.where(
+        switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
+        jnp.int8(0),
+        jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
+    )
     move = MoveAction(
         move_xy=act[..., 0:2],
         yaw_delta=act[..., 2] * jnp.float32(MAX_YAW_DELTA_DEG),
@@ -674,7 +680,7 @@ def _decode_per_agent_flat_actions(flat_actions: jax.Array) -> SimAction:
     combat = CombatAction(
         fire=act[..., 9] > jnp.float32(0.0),
         reload=act[..., 10] > jnp.float32(0.0),
-        switch_slot=jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int8),
+        switch_slot=switch_slot,
         sights_up=act[..., 11] > jnp.float32(0.0),
         aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
     )
@@ -683,7 +689,9 @@ def _decode_per_agent_flat_actions(flat_actions: jax.Array) -> SimAction:
         throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
         detonate_c4=act[..., 13] > jnp.float32(_THROW_THRESHOLD),
     )
-    return SimAction(move=move, combat=combat, ordnance=ordnance)
+    light_on = act[..., 15] > jnp.float32(0.0)
+    gear_toggles = jnp.zeros((batch_size, num_agents, 3), dtype=jnp.bool_).at[..., 0].set(light_on)
+    return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=gear_toggles)
 
 
 def _team_control_mask(state: SimState, *, controlled_agent: int, control_full_team: bool) -> jax.Array:
@@ -910,6 +918,8 @@ def _select_exam_policy_action(
             lower_meta=lower_meta,
         )
         ctrl_action = _decode_per_agent_flat_actions(flat_ctrl_ba)
+        if carry.state.gear is None:
+            ctrl_action = ctrl_action._replace(gear_toggles=None)
         merged = _merge_controlled_action(
             ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
         )
@@ -931,6 +941,8 @@ def _select_exam_policy_action(
         lower_meta=lower_meta,
     )
     ctrl_action = decode_flat_action(flat_ctrl, batch_size, num_agents, controlled_agent=controlled_agent)
+    if carry.state.gear is None:
+        ctrl_action = ctrl_action._replace(gear_toggles=None)
     merged = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)
     return step_key, merged, next_pol_h, next_low_h, next_last_pol
 
@@ -2521,6 +2533,8 @@ def make_l0_combat_env_from_map_spec(
         params: SimStaticTables,
     ) -> tuple[SimState, StepOut]:
         ctrl_action = decode_flat_action(action, resolved_batch, num_agents, controlled_agent=controlled_agent)
+        if state.gear is None:
+            ctrl_action = ctrl_action._replace(gear_toggles=None)
         step_key, sim_action = _resolve_tick_action(
             key,
             state,
