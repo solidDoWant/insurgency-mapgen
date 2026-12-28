@@ -142,6 +142,8 @@ def _rollout(
         aim_visible_ticks=zero,
         empty_mag_reload_ticks=zero,
         empty_mag_ticks=zero,
+        stuck_walk_ticks=zero,
+        walk_cmd_ticks=zero,
     )
 
     def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:

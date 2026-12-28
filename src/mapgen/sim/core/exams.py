@@ -145,6 +145,10 @@ _LOW_AMMO_MAX_ROUNDS: Final[int] = 4
 _DEFAULT_ENGAGEMENT_RANGE: Final[tuple[float, float]] = (200.0, 1600.0)
 _DEFAULT_LONG_RANGE_PROB: Final[float] = 0.30
 _DEFAULT_LOW_AMMO_PROB: Final[float] = 0.25
+_STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
+_STUCK_WALK_SPEED_THRESHOLD: Final[float] = 5.0
+_DRY_FIRE_PENALTY: Final[float] = -0.002
+_EMPTY_RELOAD_COMPLETE_BONUS: Final[float] = 0.05
 DEFAULT_EXAM_MAX_TICKS: Final[int] = 1800
 
 
@@ -196,6 +200,8 @@ class CoreExamMetrics:
     aim_pitch_error_deg: float = 0.0
     empty_mag_reload_frac: float = 0.0
     team_kills_per_episode: float = 0.0
+    stuck_walk_frac: float = 0.0
+    directive_progress_u: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,6 +438,8 @@ class _ExamCarry(NamedTuple):
     aim_visible_ticks: jax.Array  # float32[B]
     empty_mag_reload_ticks: jax.Array  # float32[B]
     empty_mag_ticks: jax.Array  # float32[B]
+    stuck_walk_ticks: jax.Array  # float32[B]
+    walk_cmd_ticks: jax.Array  # float32[B]
 
 
 class _ExamBatchOut(NamedTuple):
@@ -453,6 +461,95 @@ class _ExamBatchOut(NamedTuple):
     aim_visible_ticks: jax.Array  # float32[B]
     empty_mag_reload_ticks: jax.Array  # float32[B]
     empty_mag_ticks: jax.Array  # float32[B]
+    stuck_walk_ticks: jax.Array | None = None  # float32[B]
+    walk_cmd_ticks: jax.Array | None = None  # float32[B]
+    directive_progress_u: jax.Array | None = None  # float32[B]
+
+
+def _fixed_objective_l1_directive(state: SimState, tables: SimStaticTables) -> L1Directive:
+    """Build a world-anchored :class:`L1Directive` pointing every agent at the active objective."""
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    pos_xy = agents.pos[..., :2].astype(jnp.float32)
+    if tables.objective_zones is None:
+        target_xy = pos_xy
+    else:
+        zones = tables.objective_zones
+        if zones.ndim == 3:
+            safe_stage = jnp.clip(state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[1]) - 1)
+            obj_xy_b = zones[jnp.arange(batch_size, dtype=jnp.int32), safe_stage, :2].astype(jnp.float32)
+        else:
+            safe_stage = jnp.clip(state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[0]) - 1)
+            obj_xy_b = zones[safe_stage, :2].astype(jnp.float32)
+        target_xy = jnp.broadcast_to(obj_xy_b[:, None, :], (batch_size, num_agents, 2))
+    diff = target_xy - pos_xy
+    watch_yaw = wrap_yaw(jnp.rad2deg(jnp.arctan2(diff[..., 1], diff[..., 0]))).astype(jnp.float32)
+    shape = (batch_size, num_agents)
+    return L1Directive(
+        has_directive=jnp.ones(shape, dtype=jnp.bool_),
+        target_xy=target_xy.astype(jnp.float32),
+        watch_yaw=watch_yaw,
+        urgency=jnp.ones(shape, dtype=jnp.float32),
+        utility_intent=jnp.zeros(shape, dtype=jnp.bool_),
+    )
+
+
+def _mean_objective_dist_xy(state: SimState, tables: SimStaticTables, ctrl_mask: jax.Array) -> jax.Array:
+    """Return per-lane mean XY distance from controlled agents to the active objective."""
+    obj_dir = _fixed_objective_l1_directive(state, tables)
+    pos_xy = state.agents.pos[..., :2].astype(jnp.float32)
+    diff = obj_dir.target_xy - pos_xy
+    dist = jnp.hypot(diff[..., 0], diff[..., 1])
+    mask_f = ctrl_mask.astype(jnp.float32)
+    return jnp.sum(dist * mask_f, axis=-1) / jnp.maximum(jnp.sum(mask_f, axis=-1), jnp.float32(1.0))
+
+
+def _tick_stuck_walk_counts(
+    next_state: SimState,
+    action: SimAction,
+    *,
+    alive_ctrl: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(stuck_walk_ticks[B], walk_cmd_ticks[B])`` for alive controlled agents."""
+    cmd_speed = jnp.hypot(action.move.move_xy[..., 0], action.move.move_xy[..., 1])
+    actual_speed = jnp.hypot(next_state.agents.vel[..., 0], next_state.agents.vel[..., 1])
+    walk_cmd = alive_ctrl & (cmd_speed > jnp.float32(_STUCK_WALK_CMD_THRESHOLD))
+    stuck_walk = walk_cmd & (actual_speed < jnp.float32(_STUCK_WALK_SPEED_THRESHOLD))
+    return (
+        jnp.sum(stuck_walk.astype(jnp.float32), axis=-1),
+        jnp.sum(walk_cmd.astype(jnp.float32), axis=-1),
+    )
+
+
+def _empty_reload_and_dry_fire_shaping(
+    prev_state: SimState,
+    next_state: SimState,
+    action: jax.Array,
+    *,
+    controlled_agent: int,
+) -> jax.Array:
+    """Reward completing an empty-clip reload and lightly penalize dry-firing an empty weapon."""
+    prev_w = prev_state.agents.weapon
+    next_w = next_state.agents.weapon
+    alive = prev_state.agents.alive[:, controlled_agent] & next_state.agents.alive[:, controlled_agent]
+    prev_clip = prev_w.ammo_in_clip[:, controlled_agent]
+    next_clip = next_w.ammo_in_clip[:, controlled_agent]
+    same_slot = prev_w.slot[:, controlled_agent] == next_w.slot[:, controlled_agent]
+    has_spare = (jnp.max(prev_w.spare_mags[:, controlled_agent, :], axis=-1) > jnp.int16(0)) | (
+        prev_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
+    )
+    dry_fire = (
+        alive
+        & (prev_clip <= jnp.int16(0))
+        & has_spare
+        & (prev_w.reload_kind[:, controlled_agent] == jnp.int8(RELOAD_NONE))
+        & (jnp.asarray(action, dtype=jnp.float32)[:, 9] > jnp.float32(0.0))
+    )
+    reload_done = alive & same_slot & (prev_clip <= jnp.int16(0)) & (next_clip > jnp.int16(0))
+    return (
+        jnp.where(dry_fire, jnp.float32(_DRY_FIRE_PENALTY), jnp.float32(0.0))
+        + jnp.where(reload_done, jnp.float32(_EMPTY_RELOAD_COMPLETE_BONUS), jnp.float32(0.0))
+    ).astype(jnp.float32)
 
 
 def _nearest_visible_enemy_errors(state: SimState) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -574,6 +671,18 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
     aim_pitch_error_deg = float(np.sum(aim_pitch_np)) / total_aim_vis if total_aim_vis > 0.0 else 0.0
     total_empty = float(np.sum(empty_np))
     empty_mag_reload_frac = float(np.sum(empty_rel_np)) / total_empty if total_empty > 0.0 else 0.0
+    if batch_out.stuck_walk_ticks is not None and batch_out.walk_cmd_ticks is not None:
+        stuck_np = np.asarray(jax.device_get(batch_out.stuck_walk_ticks), dtype=np.float32)
+        walk_np = np.asarray(jax.device_get(batch_out.walk_cmd_ticks), dtype=np.float32)
+        total_walk = float(np.sum(walk_np))
+        stuck_walk_frac = float(np.sum(stuck_np)) / total_walk if total_walk > 0.0 else 0.0
+    else:
+        stuck_walk_frac = 0.0
+    directive_progress_u = (
+        float(np.mean(np.asarray(jax.device_get(batch_out.directive_progress_u), dtype=np.float32)))
+        if batch_out.directive_progress_u is not None
+        else 0.0
+    )
     return CoreExamMetrics(
         win_rate=float(np.mean(won_np)),
         mean_reward=float(np.mean(rew_np)),
@@ -589,6 +698,8 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         aim_pitch_error_deg=float(aim_pitch_error_deg),
         empty_mag_reload_frac=float(empty_mag_reload_frac),
         team_kills_per_episode=float(np.mean(team_kills_np)),
+        stuck_walk_frac=float(stuck_walk_frac),
+        directive_progress_u=float(directive_progress_u),
     )
 
 
@@ -739,6 +850,7 @@ def _select_full_team_flat_actions(
     lower_params: ActorCriticParams | None,
     lower_obs_norm: RunningStats | None,
     lower_meta: _PolicyStaticMeta | None,
+    fixed_objective_directive: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute ``(flat_ctrl[B, A, D], next_pol_h, next_low_h, next_last_pol, next_dir)`` for full-team mode."""
     batch_size = int(carry.state.tick.shape[0])
@@ -769,6 +881,10 @@ def _select_full_team_flat_actions(
     pol_h_flat = carry.policy_hidden.reshape(batch_size * num_agents, -1)
     done_b = carry.state.objectives.outcome != jnp.int8(0)
     done_flat = jnp.broadcast_to(done_b[:, None], (batch_size, num_agents)).reshape(batch_size * num_agents)
+    fixed_suffix_flat: jax.Array | None = None
+    if fixed_objective_directive and lower_params is None:
+        obj_dir = _fixed_objective_l1_directive(carry.state, tables)
+        fixed_suffix_flat = project_l1_directive_obs(obj_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
     cand_pol_act_flat, cand_pol_h_flat = _eval_policy_step(
         policy_params,
         policy_obs_norm,
@@ -776,6 +892,7 @@ def _select_full_team_flat_actions(
         pol_h_flat,
         done_b=done_flat,
         p_meta=policy_meta,
+        suffix_b=fixed_suffix_flat,
     )
     pol_act_dim = int(cand_pol_act_flat.shape[-1])
     cand_pol_act = cand_pol_act_flat.reshape(batch_size, num_agents, pol_act_dim)
@@ -838,6 +955,7 @@ def _select_single_agent_flat_actions(
     lower_params: ActorCriticParams | None,
     lower_obs_norm: RunningStats | None,
     lower_meta: _PolicyStaticMeta | None,
+    fixed_objective_directive: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute ``(flat_ctrl[B, D], next_pol_h, next_low_h, next_last_pol, next_dir)`` for single-agent mode."""
     batch_size = int(carry.state.tick.shape[0])
@@ -866,6 +984,10 @@ def _select_single_agent_flat_actions(
     obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
     ctrl_obs = obs_all[:, controlled_agent, :]
     done_b = carry.state.objectives.outcome != jnp.int8(0)
+    fixed_suffix_ctrl: jax.Array | None = None
+    if fixed_objective_directive and lower_params is None:
+        obj_dir = _fixed_objective_l1_directive(carry.state, tables)
+        fixed_suffix_ctrl = project_l1_directive_obs(obj_dir, carry.state.agents)[:, controlled_agent, :]
     cand_pol_act, cand_pol_h = _eval_policy_step(
         policy_params,
         policy_obs_norm,
@@ -873,6 +995,7 @@ def _select_single_agent_flat_actions(
         carry.policy_hidden,
         done_b=done_b,
         p_meta=policy_meta,
+        suffix_b=fixed_suffix_ctrl,
     )
     stride = max(1, policy_meta.decision_stride)
     update_pol = (
@@ -937,6 +1060,7 @@ def _select_exam_policy_action(
     lower_params: ActorCriticParams | None,
     lower_obs_norm: RunningStats | None,
     lower_meta: _PolicyStaticMeta | None,
+    fixed_objective_directive: bool = False,
 ) -> tuple[PRNGKey, Any, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute merged multi-agent action and updated policy carries for one exam tick."""
     batch_size = int(carry.state.tick.shape[0])
@@ -971,6 +1095,7 @@ def _select_exam_policy_action(
             lower_params=lower_params,
             lower_obs_norm=lower_obs_norm,
             lower_meta=lower_meta,
+            fixed_objective_directive=fixed_objective_directive,
         )
         ctrl_action = _decode_per_agent_flat_actions(flat_ctrl_ba)
         if carry.state.gear is None:
@@ -994,6 +1119,7 @@ def _select_exam_policy_action(
         lower_params=lower_params,
         lower_obs_norm=lower_obs_norm,
         lower_meta=lower_meta,
+        fixed_objective_directive=fixed_objective_directive,
     )
     ctrl_action = decode_flat_action(flat_ctrl, batch_size, num_agents, controlled_agent=controlled_agent)
     if carry.state.gear is None:
@@ -1013,6 +1139,7 @@ def _select_exam_policy_action(
         "obs_max_ticks",
         "controlled_agent",
         "control_full_team",
+        "fixed_objective_directive",
         "policy_meta",
         "lower_meta",
     ),
@@ -1033,6 +1160,7 @@ def _eval_exam_rollout_jit(
     obs_max_ticks: int | None = None,
     controlled_agent: int,
     control_full_team: bool = True,
+    fixed_objective_directive: bool = False,
     policy_meta: _PolicyStaticMeta | None,
     lower_meta: _PolicyStaticMeta | None,
 ) -> _ExamBatchOut:
@@ -1047,20 +1175,16 @@ def _eval_exam_rollout_jit(
     num_agents = config.caps.agents
     pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
-
     h_prefix = (episodes_per_map, num_agents) if control_full_team else (episodes_per_map,)
-    init_pol_h = jnp.zeros((*h_prefix, pol_h_dim), dtype=jnp.float32)
-    init_low_h = jnp.zeros((*h_prefix, low_h_dim), dtype=jnp.float32)
     pol_act_dim = FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, FLAT_ACTION_DIM)
-    init_last_pol = jnp.zeros((*h_prefix, pol_act_dim), dtype=jnp.float32)
-
     min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
+    init_obj_dist = _mean_objective_dist_xy(init_state, tables, ctrl_mask)
 
     init_carry = _ExamCarry(
         state=init_state,
-        policy_hidden=init_pol_h,
-        lower_hidden=init_low_h,
-        last_policy_action=init_last_pol,
+        policy_hidden=jnp.zeros((*h_prefix, pol_h_dim), dtype=jnp.float32),
+        lower_hidden=jnp.zeros((*h_prefix, low_h_dim), dtype=jnp.float32),
+        last_policy_action=jnp.zeros((*h_prefix, pol_act_dim), dtype=jnp.float32),
         active_directive=empty_l1_directive(episodes_per_map, num_agents),
         total_reward=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -1078,6 +1202,8 @@ def _eval_exam_rollout_jit(
         aim_visible_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         empty_mag_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         empty_mag_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        stuck_walk_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        walk_cmd_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
     )
 
     tick_keys = jax.random.split(k_scan, max_ticks)
@@ -1099,6 +1225,7 @@ def _eval_exam_rollout_jit(
             lower_params=lower_params,
             lower_obs_norm=lower_obs_norm,
             lower_meta=lower_meta,
+            fixed_objective_directive=fixed_objective_directive,
         )
         next_state, out = sim_step(
             step_key,
@@ -1142,6 +1269,7 @@ def _eval_exam_rollout_jit(
             alive_ctrl=alive_ctrl,
             min_visible_ticks=min_visible_ticks,
         )
+        tick_stuck, tick_walk_cmd = _tick_stuck_walk_counts(next_state, action, alive_ctrl=alive_ctrl)
         if control_full_team:
             tick_reward = jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
             tick_kills = jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
@@ -1176,6 +1304,8 @@ def _eval_exam_rollout_jit(
             aim_visible_ticks=carry.aim_visible_ticks + tick_aim_vis,
             empty_mag_reload_ticks=carry.empty_mag_reload_ticks + tick_empty_rel,
             empty_mag_ticks=carry.empty_mag_ticks + tick_empty,
+            stuck_walk_ticks=carry.stuck_walk_ticks + tick_stuck,
+            walk_cmd_ticks=carry.walk_cmd_ticks + tick_walk_cmd,
         )
         return next_carry, None
 
@@ -1184,6 +1314,7 @@ def _eval_exam_rollout_jit(
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
     is_def = (ctrl_team != jnp.int8(rules.attacking_team)) & (ctrl_team != jnp.int8(TEAM_NONE))
     won = (is_att & (outcome == jnp.int8(OUTCOME_ATTACK_WIN))) | (is_def & (outcome != jnp.int8(OUTCOME_ATTACK_WIN)))
+    final_obj_dist = _mean_objective_dist_xy(final_carry.state, tables, ctrl_mask)
     return _ExamBatchOut(
         won=won.astype(jnp.float32),
         total_reward=final_carry.total_reward,
@@ -1201,6 +1332,9 @@ def _eval_exam_rollout_jit(
         aim_visible_ticks=final_carry.aim_visible_ticks,
         empty_mag_reload_ticks=final_carry.empty_mag_reload_ticks,
         empty_mag_ticks=final_carry.empty_mag_ticks,
+        stuck_walk_ticks=final_carry.stuck_walk_ticks,
+        walk_cmd_ticks=final_carry.walk_cmd_ticks,
+        directive_progress_u=(init_obj_dist - final_obj_dist).astype(jnp.float32),
     )
 
 
@@ -1213,6 +1347,7 @@ def evaluate_policy_on_map(
     mode: ExamMode = "policy",
     controlled_agent: int = 0,
     control_full_team: bool = True,
+    fixed_objective_directive: bool = False,
 ) -> CoreExamMetrics:
     """Evaluate a policy, scripted benchmark, or random baseline on one ``MapSpec``."""
     if mode not in _VALID_EXAM_MODES:
@@ -1258,11 +1393,32 @@ def evaluate_policy_on_map(
         obs_max_ticks=obs_max_ticks,
         controlled_agent=controlled_agent,
         control_full_team=control_full_team,
+        fixed_objective_directive=fixed_objective_directive,
         policy_meta=policy_meta,
         lower_meta=lower_meta,
     )
 
     return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+
+
+def evaluate_l0_directive_on_map(
+    map_spec: MapSpec,
+    policy: LoadedCorePolicy,
+    *,
+    cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
+) -> CoreExamMetrics:
+    """Evaluate a standalone L0 policy under a fixed world-anchored L1 directive toward the active objective."""
+    return evaluate_policy_on_map(
+        map_spec,
+        policy,
+        cfg=cfg,
+        mode="policy",
+        controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
+        fixed_objective_directive=True,
+    )
 
 
 def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics:
@@ -1282,6 +1438,8 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     aim_yaw_error_deg = sum(m.aim_yaw_error_deg * m.episodes for m in items) / total_ep
     aim_pitch_error_deg = sum(m.aim_pitch_error_deg * m.episodes for m in items) / total_ep
     empty_mag_reload_frac = sum(m.empty_mag_reload_frac * m.episodes for m in items) / total_ep
+    stuck_walk_frac = sum(m.stuck_walk_frac * m.episodes for m in items) / total_ep
+    directive_progress_u = sum(m.directive_progress_u * m.episodes for m in items) / total_ep
     lives_ratio = kills_ep / max(deaths_ep, _LIVES_RATIO_EPS)
     return CoreExamMetrics(
         win_rate=float(win_rate),
@@ -1298,6 +1456,8 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         aim_pitch_error_deg=float(aim_pitch_error_deg),
         empty_mag_reload_frac=float(empty_mag_reload_frac),
         team_kills_per_episode=float(team_kills_ep),
+        stuck_walk_frac=float(stuck_walk_frac),
+        directive_progress_u=float(directive_progress_u),
     )
 
 
@@ -2632,13 +2792,24 @@ def make_l0_combat_env_from_map_spec(
             kill_reward=kill_reward,
             death_penalty=death_penalty,
         )
+        reload_shaping = _empty_reload_and_dry_fire_shaping(
+            state,
+            next_state,
+            action,
+            controlled_agent=controlled_agent,
+        )
+        shaped_reward = duel_out.shaped_reward + jnp.where(
+            duel_out.duel_terminated | duel_out.duel_truncated,
+            jnp.float32(0.0),
+            reload_shaping,
+        )
         info = _finalize_step_info(out.info, ctrl_obs, None)
         info["outcome_reward"] = duel_out.outcome_reward
-        info["combat_reward"] = duel_out.shaped_reward
+        info["combat_reward"] = shaped_reward
         info["terminal_timeout"] = duel_out.duel_truncated
         return next_state, make_step_out(
             ctrl_obs,
-            duel_out.shaped_reward,
+            shaped_reward,
             duel_out.duel_terminated,
             duel_out.duel_truncated,
             info=info,
@@ -2819,6 +2990,8 @@ def _eval_l0_combat_rollout_jit(
             aim_visible_ticks=carry.aim_visible_ticks,
             empty_mag_reload_ticks=carry.empty_mag_reload_ticks,
             empty_mag_ticks=carry.empty_mag_ticks,
+            stuck_walk_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            walk_cmd_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         )
         step_key, action, next_pol_h, next_low_h, next_last_pol, next_dir = _select_exam_policy_action(
             exam_view,
@@ -3059,6 +3232,7 @@ __all__ = [
     "EarlyStopTracker",
     "ExamMode",
     "evaluate_l0_combat_on_map",
+    "evaluate_l0_directive_on_map",
     "evaluate_policy_on_map",
     "make_l0_combat_env_from_map_spec",
     "run_core_exam",
