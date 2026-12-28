@@ -42,6 +42,7 @@ from mapgen.build.ingest_schedule import IngestActivities, ensure_schedule
 from mapgen.build.metrics import metrics_runtime
 from mapgen.build.models import TASK_QUEUE
 from mapgen.build.workflow import Baseline, BuildMap, EngineCheck, IngestTraces
+from mapgen.workerpool import keep_little_heap
 
 HEALTH_PORT = 8081
 # Just under the chart's terminationGracePeriodSeconds, which is longer than the longest playtest.
@@ -210,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
     role = args[0] if args else "worker"
     environ = dict(os.environ)
     if role == "worker":
+        # The pod's memory also holds the round servers.
+        keep_little_heap()
         asyncio.run(run_worker(environ))
     elif role == "gateway":
         asyncio.run(run_gateway(environ))

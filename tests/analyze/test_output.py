@@ -1,11 +1,13 @@
+import io
 import json
 import math
+from collections.abc import Iterator
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mapgen.analyze.output import SerializationError, dumps
+from mapgen.analyze.output import SerializationError, dump, dumps
 
 
 def test_keys_are_sorted_and_output_ends_in_a_newline() -> None:
@@ -42,3 +44,38 @@ def test_same_document_in_any_key_order_gives_the_same_bytes(document: dict[str,
 
     assert dumps(document) == dumps(reversed_order)
     assert dumps(json.loads(dumps(document))) == dumps(document)
+
+
+def _written(document: dict[str, object]) -> bytes:
+    file = io.BytesIO()
+    dump(document, file)
+    return file.getvalue()
+
+
+@given(st.lists(st.lists(json_values)), st.dictionaries(st.text(), json_values))
+def test_a_document_with_iterators_is_written_as_the_bytes_of_its_lists(
+    rows: list[list[object]], rest: dict[str, object]
+) -> None:
+    lists = {**rest, "rows": [{"row": row} for row in rows]}
+
+    assert _written(lists) == dumps(lists)
+    assert _written({**rest, "rows": ({"row": iter(row)} for row in rows)}) == dumps(lists)
+
+
+def test_an_iterator_is_read_while_the_file_is_written() -> None:
+    file = io.BytesIO()
+    sizes: list[int] = []
+
+    def rows() -> Iterator[str]:
+        for _ in range(4):
+            sizes.append(file.tell())
+            yield "x" * 100_000
+
+    dump({"rows": rows()}, file)
+
+    assert sizes[-1] > 100_000
+
+
+def test_a_value_without_a_stable_form_in_an_iterator_is_refused() -> None:
+    with pytest.raises(SerializationError):
+        dump({"rows": iter([1, math.nan])}, io.BytesIO())

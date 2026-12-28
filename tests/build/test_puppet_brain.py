@@ -4,6 +4,7 @@ import json
 import math
 import statistics
 import time
+import tracemalloc
 import urllib.request
 from collections.abc import Sequence
 from dataclasses import replace
@@ -259,6 +260,22 @@ def test_the_recording_is_the_same_bytes_in_two_runs(tmp_path: Path) -> None:
     _, second = _serve(second_dir, _requests())
 
     assert first.read_bytes() == second.read_bytes()
+
+
+def test_a_brain_does_not_hold_the_requests_and_answers_of_a_game_in_memory() -> None:
+    brain = attacker_brain(two_route_map(), SEED)
+    requests = _requests()[:12]
+    padding = b" " * 1_000_000
+    brain.handle(requests[0])
+    tracemalloc.start()
+    try:
+        for request in requests[1:]:
+            brain.handle(request + padding)
+        held, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert held < len(padding)
 
 
 def test_a_puppet_walks_toward_the_objective_and_fires_at_the_enemy_it_sees() -> None:

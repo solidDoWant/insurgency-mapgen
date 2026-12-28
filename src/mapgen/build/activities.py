@@ -95,6 +95,7 @@ from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
 from mapgen.sim.map import SimMap, build_sim_map
+from mapgen.workerpool import trim_heap
 
 HEARTBEAT_SECONDS = 30.0
 # The aim knobs of every puppet round: the plugin settings and the brain's aim spread come from them.
@@ -1006,6 +1007,16 @@ class BuildActivities:
         except (OSError, ValueError, LookupError) as exc:
             raise ApplicationError(f"puppet_model {request.puppet_model}: {exc}", non_retryable=True) from exc
 
+    async def _load_puppets(self, request: PlaytestInput, root: Path) -> tuple[ModelPlayers | None, SimMap | None]:
+        """What the brains of all rounds share: the model, if one plays, and the simulator map."""
+        if not _has_puppets(request):
+            return None, None
+        model = await self._puppet_model(request, root)
+        sim_map = await self._puppet_sim_map(request, root) if model is None else model.sim_map
+        # Loading them frees hundreds of MB, which this process would keep while the servers play.
+        await asyncio.to_thread(trim_heap)
+        return model, sim_map
+
     async def play_rounds(self, request: PlaytestInput, folder: Path, result: PlaytestResult) -> None:
         """Every requested round at the same time, each on its own ``srcds_linux`` and port.
 
@@ -1031,8 +1042,7 @@ class BuildActivities:
         locator = telemetry.locate(nav)
         # The simulator map of a large map takes longer than the workflow waits for a heartbeat.
         async with heartbeating():
-            model = await self._puppet_model(request, root)
-            sim_map = await self._puppet_sim_map(request, root) if model is None else model.sim_map
+            model, sim_map = await self._load_puppets(request, root)
         outcomes = [PlaytestResult(status="ok") for _ in roots]
         try:
             async with heartbeating():

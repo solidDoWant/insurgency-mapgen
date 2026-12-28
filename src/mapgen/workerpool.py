@@ -19,6 +19,9 @@ from concurrent.futures import ProcessPoolExecutor
 from typing import Any
 
 _PR_SET_PDEATHSIG = 1
+# From glibc's malloc.h.
+_M_MMAP_THRESHOLD = -3
+_M_ARENA_MAX = -8
 
 
 def trim_heap() -> None:
@@ -27,6 +30,18 @@ def trim_heap() -> None:
     gc.collect()
     with contextlib.suppress(OSError, AttributeError):  # not glibc: nothing to return
         ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
+def keep_little_heap() -> None:
+    """From now on this process returns most memory to the system when it frees it, for a pod with a small limit.
+
+    glibc makes up to 8 heaps for each core, and each keeps what its threads freed: on a machine of 32 cores that is
+    hundreds of MB after a compile of JAX. Two are enough. An array of 1 MB or more gets its own pages, which go back
+    when it is freed. Without the setting, glibc raises that size up to 32 MB and keeps the smaller arrays."""
+    with contextlib.suppress(OSError, AttributeError):  # not glibc
+        libc = ctypes.CDLL("libc.so.6")
+        libc.mallopt(_M_ARENA_MAX, 2)
+        libc.mallopt(_M_MMAP_THRESHOLD, 1 << 20)
 
 
 @contextlib.contextmanager

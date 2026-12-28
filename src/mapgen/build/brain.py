@@ -27,27 +27,30 @@ are given fixed slots for the round: puppets first, in the order they appear,
 then every other player. The array shapes therefore never change and the
 function is never compiled again.
 
-Every request and answer is kept, so a round can be replayed offline
+Every request and answer is kept, in a file and not in memory, so a round can be replayed offline
 (`replay_recording`) and must give the same answers byte for byte.
 """
 
 import hashlib
+import io
 import json
 import math
+import tempfile
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
-from typing import Protocol, cast, runtime_checkable
+from typing import IO, Protocol, cast, runtime_checkable
 
 import jax
 import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.analyze.output import dumps
+from mapgen.analyze.output import dump, dumps
 from mapgen.build.puppet_level0 import (
     SECURITY_TEAM,
     SIDESTEP_DISTANCE,
@@ -202,9 +205,28 @@ class _Walk:
     samples: list[tuple[float, float, float]]
 
 
+class _Tape:
+    """Texts in a temporary file. The requests and answers of a game are hundreds of MB, too much to keep in memory."""
+
+    def __init__(self) -> None:
+        self._file = tempfile.TemporaryFile()  # noqa: SIM115
+        weakref.finalize(self, self._file.close)
+
+    def add(self, text: bytes) -> tuple[int, int]:
+        """The place of the text, for `read`."""
+        start = self._file.seek(0, io.SEEK_END)
+        self._file.write(text)
+        return start, len(text)
+
+    def read(self, place: tuple[int, int]) -> bytes:
+        self._file.seek(place[0])
+        return self._file.read(place[1])
+
+
 @dataclass
 class _Round:
-    steps: list[tuple[str, bytes]]
+    # The places of each request and its answer on the tape.
+    steps: list[tuple[tuple[int, int], tuple[int, int]]]
 
 
 def within_sight_range(observation: Observation) -> Observation:
@@ -533,6 +555,7 @@ class PuppetBrain:
         self._aim_errors: dict[int, AimErrors] = {}
         self._last_time = -1.0
         self._rounds: list[_Round] = []
+        self._tape = _Tape()
         # Compile the attackers' policy now, so the first request of a round is not late. A model is compiled already.
         if self._model is None:
             brain_step(self._policy(ATTACK), [])
@@ -579,7 +602,7 @@ class PuppetBrain:
         self._send_door_map = False
         commands = [w for w in wire if w is not None]
         answer = write_response(commands, door_map, launcher_weapons(), throwables(), charges())
-        self._rounds[-1].steps.append((body.decode("utf-8"), answer))
+        self._rounds[-1].steps.append((self._tape.add(body), self._tape.add(answer)))
         return answer
 
     def _read_door_states(self, step: PuppetStep) -> None:
@@ -844,21 +867,34 @@ class PuppetBrain:
         return replace(command, aim=AimAgent(slots.user[command.aim.agent]))
 
     def recording(self) -> bytes:
-        """Every request and answer of every round as deterministic JSON bytes.
+        """Every request and answer of every round as deterministic JSON bytes."""
+        file = io.BytesIO()
+        self.write_recording(file)
+        return file.getvalue()
+
+    def write_recording(self, file: IO[bytes]) -> None:
+        """Write the bytes of `recording` to `file`, one step in memory at a time.
 
         A request is kept as the text the plugin sent, so a replay sees the same bytes.
         """
         model = {} if self._model is None else {"aim_spread": self.knobs.aim_spread, "model": self._model.digest}
-        return dumps(
+        read = self._tape.read
+        dump(
             {
                 **model,
                 "rounds": [
-                    {"steps": [{"request": request, "response": json.loads(response)} for request, response in r.steps]}
+                    {
+                        "steps": (
+                            {"request": read(request).decode("utf-8"), "response": json.loads(read(response))}
+                            for request, response in r.steps
+                        )
+                    }
                     for r in self._rounds
                 ],
                 "schema_version": RECORDING_SCHEMA_VERSION,
                 "seed": self.seed,
-            }
+            },
+            file,
         )
 
 
@@ -940,7 +976,8 @@ class BrainServer:
         self._server.server_close()
         self._thread.join()
         if self.recording is not None:
-            self.recording.write_bytes(self.brain.recording())
+            with self._lock, self.recording.open("wb") as file:
+                self.brain.write_recording(file)
 
 
 def attacker_brain(
