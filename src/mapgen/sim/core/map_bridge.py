@@ -2008,7 +2008,7 @@ def map_spec_from_world(
         centers_valid,
         origin_shift,
         num_areas=num_areas,
-        num_spawn_slots=max(1, resolved_caps.agents // 2),
+        num_spawn_slots=max(DEFAULT_AGENTS // 2, resolved_caps.agents // 2),
         floor_grid=floor_grid,
         origin_xy=raw_origin,
         cell_size=cell_size,
