@@ -184,6 +184,62 @@ def test_wall_slide_along_blocked_boundary() -> None:
     assert float(cur.pos[0, 0, 1]) > 140.0
 
 
+def test_edge_midpoint_post_blocks_footprint_clipping() -> None:
+    # Place a single-cell thin post centered on the agent's Y centerline so it sits between
+    # the two front corners (x + r, y +/- r) and only contacts the front edge midpoint (x + r, y).
+    grid = np.ones((64, 64), dtype=bool)
+    post_x_cell = 20
+    post_y_cell = 20
+    grid[post_x_cell, post_y_cell] = False
+    tables = _make_tables(hull_grid=jnp.asarray(grid))
+    config, agents = _make_agents(batch=1, num_agents=2)
+
+    post_world_x = post_x_cell * CELL
+    post_center_y = (post_y_cell + 0.5) * CELL
+    start_x = post_world_x - HULL_HALF_WIDTH - 2.0
+    cur = agents._replace(
+        pos=jnp.asarray([[[start_x, post_center_y, 0.0], [60.0, 60.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+    )
+    action = idle_move_action(1, 2)._replace(
+        move_xy=jnp.asarray([[[1.0, 0.0], [0.0, 0.0]]], dtype=jnp.float32),
+    )
+    for _ in range(10):
+        cur = step_movement(cur, action, tables, config)
+
+    assert float(cur.pos[0, 0, 0]) <= post_world_x - HULL_HALF_WIDTH + 1e-3
+
+
+def test_pairwise_separation_on_slope_updates_floor_z() -> None:
+    # Stepped slope rising along +X: flat at z=0 up to cell 22, z=14 at cells 23-27, z=24 at cells >= 28.
+    floor_grid = np.zeros((64, 64), dtype=np.float32)
+    floor_grid[23:28, :] = 14.0
+    floor_grid[28:, :] = 24.0
+    tables = _make_tables(hull_grid=jnp.asarray(floor_grid))
+    config, agents = _make_agents(batch=1, num_agents=2)
+
+    # Start both agents overlapping on the flat section so separation pushes agent 1 onto the z=14 step.
+    cur = agents._replace(
+        pos=jnp.asarray([[[160.0, 160.0, 0.0], [162.0, 160.0, 0.0]]], dtype=jnp.float32),
+        on_ground=jnp.ones((1, 2), dtype=jnp.bool_),
+    )
+    after_sep = step_movement(cur, idle_move_action(1, 2), tables, config)
+
+    assert float(after_sep.pos[0, 1, 0]) > 168.0
+    assert float(after_sep.pos[0, 1, 2]) == pytest.approx(14.0, abs=1e-3)
+
+    # Subsequent uphill movement must continue smoothly onto the z=24 terrace without freezing.
+    walk_up = idle_move_action(1, 2)._replace(
+        move_xy=jnp.asarray([[[0.0, 0.0], [1.0, 0.0]]], dtype=jnp.float32),
+    )
+    nxt = after_sep
+    for _ in range(10):
+        nxt = step_movement(nxt, walk_up, tables, config)
+
+    assert float(nxt.pos[0, 1, 0]) > float(after_sep.pos[0, 1, 0]) + 40.0
+    assert float(nxt.pos[0, 1, 2]) == pytest.approx(24.0, abs=1e-3)
+
+
 def test_jump_arc_and_fall_damage() -> None:
     floor_grid = jnp.zeros((64, 64), dtype=jnp.float32)
     tables = _make_tables(hull_grid=floor_grid)
