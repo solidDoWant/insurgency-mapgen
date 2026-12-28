@@ -17,7 +17,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.experimental import pallas as pl
 
-from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH
+from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, STEP_HEIGHT
 from mapgen.sim.rays import FLOOR_SCALE
 from mapgen.sim.rays import RANGE as DEFAULT_RAY_RANGE
 
@@ -62,6 +62,26 @@ class _TraceCfg:
     min_step: float
     eps: float
     long_refine: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _MultifloorTraceCfg:
+    num_agents: int
+    num_rays: int
+    batched_origin: bool
+    num_layers: int
+    has_free: bool
+    grid_shape: tuple[int, int]
+    cell_size: float
+    max_range: float
+    steps: int
+
+
+def multifloor_dda_steps(steps: int | None, max_range: float, cell_size: float) -> int:
+    """Resolve grid-DDA step budget covering ``max_range`` at every angle."""
+    if steps is not None:
+        return max(1, int(steps))
+    return math.ceil(float(max_range) * math.sqrt(2.0) / max(float(cell_size), 1e-3)) + 2
 
 
 def effective_sdf_steps(steps: int | None, max_range: float, cell_size: float) -> int:
@@ -323,6 +343,182 @@ def _make_kernel(cfg: _TraceCfg) -> Any:
     return kernel
 
 
+def _cell_reachable_3d_vec(
+    floor_ref: Any,
+    free_ref: Any | None,
+    ix: jax.Array,
+    iy: jax.Array,
+    *,
+    cur_z: jax.Array,
+    body_h: jax.Array,
+    cfg: _MultifloorTraceCfg,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(ok, support_z)`` for a vector of grid cells against multi-floor layers."""
+    width, height = cfg.grid_shape
+    inside = (ix >= 0) & (ix < width) & (iy >= 0) & (iy < height)
+    cx = jnp.clip(ix, 0, width - 1)
+    cy = jnp.clip(iy, 0, height - 1)
+    any_ok = jnp.full((cfg.num_rays,), False, dtype=jnp.bool_)
+    support = jnp.full((cfg.num_rays,), jnp.float32(-1e30), dtype=jnp.float32)
+    limit_z = cur_z + jnp.float32(STEP_HEIGHT)
+    for layer_idx in range(cfg.num_layers):
+        row = jnp.int32(layer_idx * width) + cx
+        f_l = floor_ref[row, cy]
+        ok_l = inside & jnp.isfinite(f_l) & (f_l <= limit_z)
+        if free_ref is not None:
+            free_l = free_ref[row, cy]
+            clears_l = jnp.isfinite(free_l) & ((f_l + free_l) >= (jnp.maximum(cur_z, f_l) + body_h))
+            ok_l = ok_l & clears_l
+        support = jnp.where(ok_l & ((~any_ok) | (f_l > support)), f_l, support)
+        any_ok = any_ok | ok_l
+    return any_ok, jnp.where(any_ok, support, cur_z)
+
+
+def _init_dda_rays_vec(
+    origin_xy: tuple[jax.Array, jax.Array],
+    dir_xy: tuple[jax.Array, jax.Array],
+    grid_origin: tuple[jax.Array, jax.Array],
+    cfg: _MultifloorTraceCfg,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Initialize grid DDA cell indices, step directions, and boundary distances for ``num_rays``."""
+    x0, y0 = origin_xy
+    dx, dy = dir_xy
+    ox, oy = grid_origin
+    cs = jnp.float32(cfg.cell_size)
+    one, inf = jnp.float32(1.0), jnp.float32(1e30)
+    eps_dir, neg_eps_dir = jnp.float32(1e-7), jnp.float32(-1e-7)
+    pos_one_i, neg_one_i, zero_i = jnp.int32(1), jnp.int32(-1), jnp.int32(0)
+
+    gx0 = (x0 - ox) / cs
+    gy0 = (y0 - oy) / cs
+    ix0 = jnp.full((cfg.num_rays,), jnp.floor(gx0).astype(jnp.int32), dtype=jnp.int32)
+    iy0 = jnp.full((cfg.num_rays,), jnp.floor(gy0).astype(jnp.int32), dtype=jnp.int32)
+
+    has_x, has_y = jnp.abs(dx) > eps_dir, jnp.abs(dy) > eps_dir
+    step_x = jnp.where(dx > eps_dir, pos_one_i, jnp.where(dx < neg_eps_dir, neg_one_i, zero_i))
+    step_y = jnp.where(dy > eps_dir, pos_one_i, jnp.where(dy < neg_eps_dir, neg_one_i, zero_i))
+    safe_dx, safe_dy = jnp.where(has_x, dx, one), jnp.where(has_y, dy, one)
+    next_bx = jnp.where(step_x > 0, (ix0 + 1).astype(jnp.float32), ix0.astype(jnp.float32))
+    next_by = jnp.where(step_y > 0, (iy0 + 1).astype(jnp.float32), iy0.astype(jnp.float32))
+    t_max_x0 = jnp.where(has_x, (next_bx - gx0) * cs / safe_dx, inf)
+    t_max_y0 = jnp.where(has_y, (next_by - gy0) * cs / safe_dy, inf)
+    t_delta_x = jnp.where(has_x, jnp.abs(cs / safe_dx), inf)
+    t_delta_y = jnp.where(has_y, jnp.abs(cs / safe_dy), inf)
+    return ix0, iy0, step_x, step_y, t_max_x0, t_max_y0, t_delta_x, t_delta_y
+
+
+def _trace_multifloor_dda_vec(
+    floor_ref: Any,
+    free_ref: Any | None,
+    *,
+    origin_xyz: tuple[jax.Array, jax.Array, jax.Array],
+    dir_xy: tuple[jax.Array, jax.Array],
+    grid_origin: tuple[jax.Array, jax.Array],
+    body_h: jax.Array,
+    cfg: _MultifloorTraceCfg,
+) -> tuple[jax.Array, jax.Array]:
+    """Run exact 2D grid DDA over multi-floor ``(L, W, H)`` height and clearance grids."""
+    x0, y0, z0 = origin_xyz
+    max_r = jnp.float32(cfg.max_range)
+    ix0, iy0, step_x, step_y, t_max_x0, t_max_y0, t_delta_x, t_delta_y = _init_dda_rays_vec(
+        (x0, y0), dir_xy, grid_origin, cfg
+    )
+    z0_vec = jnp.full((cfg.num_rays,), z0, dtype=jnp.float32)
+    ok0, sup0 = _cell_reachable_3d_vec(floor_ref, free_ref, ix0, iy0, cur_z=z0_vec, body_h=body_h, cfg=cfg)
+    z_init = jnp.where(ok0, sup0, z0_vec)
+    low_init = jnp.where(ok0, jnp.minimum(z0_vec, sup0), z0_vec)
+    t_init = jnp.full((cfg.num_rays,), jnp.float32(0.0), dtype=jnp.float32)
+
+    def body(
+        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+        _: None,
+    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array], None]:
+        ix, iy, tmx, tmy, z_cur, alive, low_floor, t_hit = carry
+        go_x = tmx <= tmy
+        t_next = jnp.minimum(tmx, tmy)
+        reached_max = t_next >= max_r
+        can_step = alive & (~reached_max)
+        nx_i = jnp.where(can_step & go_x, ix + step_x, ix)
+        ny_i = jnp.where(can_step & (~go_x), iy + step_y, iy)
+        ntmx = jnp.where(can_step & go_x, tmx + t_delta_x, tmx)
+        ntmy = jnp.where(can_step & (~go_x), tmy + t_delta_y, tmy)
+        cell_ok, sup = _cell_reachable_3d_vec(floor_ref, free_ref, nx_i, ny_i, cur_z=z_cur, body_h=body_h, cfg=cfg)
+        stepped_ok = can_step & cell_ok
+        next_t_hit = jnp.where(alive & reached_max, max_r, jnp.where(can_step, t_next, t_hit))
+        next_z = jnp.where(stepped_ok, sup, z_cur)
+        next_low = jnp.where(stepped_ok, jnp.minimum(low_floor, sup), low_floor)
+        return (nx_i, ny_i, ntmx, ntmy, next_z, stepped_ok, next_low, next_t_hit), None
+
+    init = (ix0, iy0, t_max_x0, t_max_y0, z_init, ok0, low_init, t_init)
+    (_, _, _, _, _, alive_out, low_out, t_out), _ = jax.lax.scan(body, init, xs=None, length=cfg.steps)
+    final_t = jnp.minimum(max_r, jnp.where(alive_out, max_r, t_out))
+    return final_t, low_out - z0
+
+
+def _make_multifloor_kernel(cfg: _MultifloorTraceCfg) -> Any:
+    """Create the Pallas-Triton kernel for multi-floor 3D DDA ray rings."""
+    deg_to_rad_f = float(np.pi / 180.0)
+    angle_step_f = float(2.0 * np.pi / cfg.num_rays)
+    inv_max_range_f = float(1.0 / cfg.max_range)
+    inv_floor_scale_f = float(1.0 / FLOOR_SCALE)
+    stand_h_f = float(STANCE_HEIGHTS[0])
+    crouch_h_f = float(STANCE_HEIGHTS[1])
+
+    def kernel(  # noqa: PLR0917
+        floor_ref: Any,
+        free_ref: Any,
+        pos_ref: Any,
+        yaw_ref: Any,
+        orig_ref: Any,
+        out_dist_ref: Any,
+        out_floor_ref: Any,
+        out_low_ref: Any,
+    ) -> None:
+        pid = pl.program_id(0)
+        origin_xyz = (pos_ref[pid, 0], pos_ref[pid, 1], pos_ref[pid, 2])
+        if cfg.batched_origin:
+            b_idx = pid // cfg.num_agents
+            grid_origin = (orig_ref[b_idx, 0], orig_ref[b_idx, 1])
+        else:
+            grid_origin = (orig_ref[0], orig_ref[1])
+
+        ray_idx = jnp.arange(0, cfg.num_rays, dtype=jnp.int32).astype(jnp.float32)
+        angles = yaw_ref[pid] * jnp.float32(deg_to_rad_f) + ray_idx * jnp.float32(angle_step_f)
+        dir_xy = (jnp.cos(angles), jnp.sin(angles))
+        zero, one, neg_one = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(-1.0)
+        inv_range = jnp.float32(inv_max_range_f)
+        eff_free = free_ref if cfg.has_free else None
+
+        stand_dist, floor_delta = _trace_multifloor_dda_vec(
+            floor_ref,
+            eff_free,
+            origin_xyz=origin_xyz,
+            dir_xy=dir_xy,
+            grid_origin=grid_origin,
+            body_h=jnp.float32(stand_h_f),
+            cfg=cfg,
+        )
+        if cfg.has_free:
+            crouch_dist, _ = _trace_multifloor_dda_vec(
+                floor_ref,
+                free_ref,
+                origin_xyz=origin_xyz,
+                dir_xy=dir_xy,
+                grid_origin=grid_origin,
+                body_h=jnp.float32(crouch_h_f),
+                cfg=cfg,
+            )
+            low_cover = jnp.maximum(crouch_dist - stand_dist, zero) * inv_range
+        else:
+            low_cover = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
+
+        out_dist_ref[pid, :] = jnp.clip(stand_dist * inv_range, zero, one)
+        out_floor_ref[pid, :] = jnp.clip(floor_delta * jnp.float32(inv_floor_scale_f), neg_one, one)
+        out_low_ref[pid, :] = jnp.clip(low_cover, zero, one)
+
+    return kernel
+
+
 def cast_ray_ring_pallas(  # noqa: PLR0917
     sdf_grid: jax.Array,
     floor_grid: jax.Array | None,
@@ -337,22 +533,64 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     min_step: float = DEFAULT_SDF_MIN_STEP,
     eps: float = DEFAULT_SDF_EPS,
     sdf_crouch: jax.Array | None = None,
+    free_grid: jax.Array | None = None,
     interpret: bool = False,
 ) -> jax.Array:
-    """Cast yaw-relative SDF ray rings for a batch of agents via a fused Pallas-Triton kernel.
+    """Cast yaw-relative ray rings for a batch of agents via a fused Pallas-Triton kernel.
 
-    Returns ``float32`` array of shape ``(B, A, num_rays, 3)`` with channels
+    Uses multi-floor 3D grid DDA when ``floor_grid`` is 3D ``(L, W, H)`` (checking step height
+    and optional ``free_grid`` headroom at the agent's elevation) and 2D SDF sphere tracing
+    otherwise. Returns ``float32`` array of shape ``(B, A, num_rays, 3)`` with channels
     ``(norm_dist, norm_floor_delta, low_cover)``, matching ``cast_ray_ring_sdf``.
     """
     batch, num_agents = _validate_inputs(pos, yaw, origin_xy, num_rays)
     if num_rays == 0 or batch == 0 or num_agents == 0:
         return jnp.zeros((batch, num_agents, num_rays, 3), dtype=jnp.float32)
 
+    total_agents = batch * num_agents
+    orig_f32 = origin_xy.astype(jnp.float32)
+    out_spec = jax.ShapeDtypeStruct((total_agents, num_rays), jnp.float32)
+
+    if floor_grid is not None and floor_grid.ndim == 3:
+        floor_3d = floor_grid.astype(jnp.float32)
+        num_layers, width, height = int(floor_3d.shape[0]), int(floor_3d.shape[1]), int(floor_3d.shape[2])
+        floor_2d_packed = floor_3d.reshape(num_layers * width, height)
+        if free_grid is not None and free_grid.ndim == 3 and tuple(free_grid.shape) == (num_layers, width, height):
+            has_free = True
+            free_2d_packed = free_grid.astype(jnp.float32).reshape(num_layers * width, height)
+        else:
+            has_free = False
+            free_2d_packed = jnp.zeros((1, 1), dtype=jnp.float32)
+        mf_cfg = _MultifloorTraceCfg(
+            num_agents=num_agents,
+            num_rays=num_rays,
+            batched_origin=orig_f32.ndim == 2,
+            num_layers=num_layers,
+            has_free=has_free,
+            grid_shape=(width, height),
+            cell_size=float(cell_size),
+            max_range=float(max_range),
+            steps=multifloor_dda_steps(steps, float(max_range), float(cell_size)),
+        )
+        norm_dist, norm_floor, norm_low = pl.pallas_call(
+            _make_multifloor_kernel(mf_cfg),
+            out_shape=(out_spec, out_spec, out_spec),
+            grid=(total_agents,),
+            interpret=interpret,
+            compiler_params=_build_compiler_params(num_rays, interpret=interpret),
+            name="cast_ray_ring_pallas_multifloor",
+        )(
+            floor_2d_packed,
+            free_2d_packed,
+            pos.astype(jnp.float32).reshape(total_agents, 3),
+            yaw.astype(jnp.float32).reshape(total_agents),
+            orig_f32,
+        )
+        return jnp.stack([norm_dist, norm_floor, norm_low], axis=-1).reshape(batch, num_agents, num_rays, 3)
+
     sdf_2d = _as_2d_f32(sdf_grid)
     has_floor, floor_2d, floor_shape = _prepare_optional_grid(floor_grid)
     has_crouch, crouch_2d, crouch_shape = _prepare_optional_grid(sdf_crouch)
-    total_agents = batch * num_agents
-    orig_f32 = origin_xy.astype(jnp.float32)
     resolved_steps = effective_sdf_steps(steps, float(max_range), float(cell_size))
     cfg = _TraceCfg(
         num_agents=num_agents,
@@ -370,7 +608,6 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
         eps=float(eps),
         long_refine=float(max_range) > LONG_LINE_RANGE,
     )
-    out_spec = jax.ShapeDtypeStruct((total_agents, num_rays), jnp.float32)
     norm_dist, norm_floor, norm_low = pl.pallas_call(
         _make_kernel(cfg),
         out_shape=(out_spec, out_spec, out_spec),
@@ -651,6 +888,7 @@ __all__ = [
     "cast_ray_ring_pallas",
     "effective_sdf_steps",
     "is_valid_pallas_ray_count",
+    "multifloor_dda_steps",
     "pallas_triton_available",
     "ray_open",
 ]
