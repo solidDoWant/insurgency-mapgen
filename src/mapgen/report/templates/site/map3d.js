@@ -418,6 +418,7 @@
   }
   // Frame the bot from behind and above, looking towards the target, with the roof cut away around it.
   function frameEpisode() {
+    if (replay.ep.players) { frameCore(); return; }
     var p = replay.ep.bots[0].points[0], q = replay.ep.bots[1].points[0];
     var gap = Math.hypot(q[0] - p[0], q[1] - p[1]);
     view.target.set(p[0], p[1], p[2] + 40); view.dist = Math.max(350, Math.min(900, gap * 0.6));
@@ -530,6 +531,13 @@
   }
   function buildReplayParts() {
     var g = new T.Group(), parts = { bodies: [], eyes: [], views: [], ring: null, sight: null, shot: null, hit: null };
+    if (replay.ep.players) {
+      parts.paths = buildPaths(g);
+      buildPlayers(g, parts);
+      scene.add(g);
+      replay.group = g; replay.parts = parts;
+      return;
+    }
     BOT_COLOURS.forEach(function (colour) {
       var body = new T.Mesh(new T.CylinderGeometry(14, 14, 1, 16), new T.MeshBasicMaterial({ color: colour }));
       body.rotation.x = Math.PI / 2; // the cylinder runs along z, not y
@@ -556,65 +564,284 @@
     parts.shot.visible = false; g.add(parts.shot);
     parts.hit = new T.Mesh(new T.SphereGeometry(18, 12, 8), new T.MeshBasicMaterial({ color: 0xff2020, wireframe: true }));
     parts.hit.visible = false; g.add(parts.hit);
-    if (replay.ep.players) { buildPlayers(g, parts); }
     scene.add(g);
     replay.group = g; replay.parts = parts;
   }
   // A replay of a core run holds every player: these are drawn in team colours instead of the two bots above,
-  // with a white ring under those the model plays, and each objective as a ring on the ground.
+  // each with a shape for its stance and a name tag, a white ring under those the model plays, and each objective
+  // as a ring on the ground with its letter.
   function teamColour(p) { return p.team === replay.ep.players.attacking_team ? BOT_COLOURS[0] : BOT_COLOURS[1]; }
+  // A0, A1, ... for the attacking team and D0, D1, ... for the defending one, as the player page names them.
+  function idsOf(pl) {
+    var n = { A: 0, D: 0 };
+    return pl.list.map(function (p) { var side = p.team === pl.attacking_team ? "A" : "D"; return side + n[side]++; });
+  }
+  function badgeOf(p, f) {
+    if (!p.alive[f]) { return ""; }
+    if (p.reload_kind && p.reload_kind[f]) { return "RLD"; }
+    return p.clip && p.clip[f] === 0 && !(p.clip_size && p.clip_size[f] === 0) ? "EMPTY" : "";
+  }
+  function stanceName(p, f) { return ["stand", "crouch", "prone"][p.stance[f]] || "stand"; }
+  // The health of a player dropped within the last three frames.
+  function hurt(p, f) {
+    for (var k = Math.max(1, f - 2); p.health && k <= f; k++) { if (p.health[k] < p.health[k - 1]) { return true; } }
+    return false;
+  }
   function segment(colour) {
     return new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(1, 0, 0)]),
-      new T.LineBasicMaterial({ color: colour, depthTest: false }));
+      new T.LineBasicMaterial({ color: colour, depthTest: false, transparent: true }));
   }
   function ring(radius, tube, colour) {
     var mesh = new T.Mesh(new T.TorusGeometry(radius, tube, 6, 48), new T.MeshBasicMaterial({ color: colour, depthTest: false }));
     mesh.renderOrder = 22;
     return mesh;
   }
+  // A sprite of constant size on screen, `w` by `h` CSS pixels, with its own canvas of twice that size.
+  function tag(w, h) {
+    var c = document.createElement("canvas"); c.width = 2 * w; c.height = 2 * h;
+    var sprite = new T.Sprite(new T.SpriteMaterial({ map: new T.CanvasTexture(c), depthTest: false, transparent: true,
+      sizeAttenuation: false }));
+    sprite.center.set(0.5, 0); sprite.renderOrder = 30;
+    sprite.userData = { canvas: c, w: w, h: h, key: null };
+    return sprite;
+  }
+  function sizeTags() {
+    if (!replay.parts || !replay.parts.tags) { return; }
+    var per = 2 * Math.tan(camera.fov * Math.PI / 360) / Math.max(holder.clientHeight, 1);
+    replay.parts.tags.forEach(function (t) { t.scale.set(t.userData.w * per, t.userData.h * per, 1); });
+  }
+  // The name tag of a player: its name and badge, a bar of its health, and a white frame when the model plays it.
+  function paintTag(sprite, name, badge, colour, hp, model, alive) {
+    var key = [badge, hp, alive].join("|");
+    if (sprite.userData.key === key) { return; }
+    sprite.userData.key = key;
+    var c = sprite.userData.canvas, g = c.getContext("2d"), w = c.width, h = c.height;
+    var text = name + (badge ? " " + badge : "");
+    g.clearRect(0, 0, w, h);
+    g.font = "bold 26px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    var wide = Math.min(w - 4, Math.max(68, g.measureText(text).width + 20)), left = (w - wide) / 2;
+    g.globalAlpha = alive ? 1 : 0.55;
+    g.fillStyle = "rgba(10,12,16,.82)"; g.fillRect(left, 2, wide, h - 4);
+    g.fillStyle = "#" + ("000000" + colour.toString(16)).slice(-6); g.fillRect(left, 2, 6, h - 4);
+    if (model && alive) { g.strokeStyle = "#fff"; g.lineWidth = 3; g.strokeRect(left, 2, wide, h - 4); }
+    g.fillStyle = !alive ? "#aaa" : badge ? "#ffd60a" : "#fff";
+    g.fillText(text, w / 2 + 2, alive && hp !== null ? h / 2 - 5 : h / 2 + 1);
+    if (alive && hp !== null) {
+      g.fillStyle = "#444"; g.fillRect(left + 10, h - 12, wide - 16, 6);
+      g.fillStyle = hp > 50 ? "#3ddc68" : hp > 25 ? "#ffb020" : "#ff5050";
+      g.fillRect(left + 10, h - 12, (wide - 16) * Math.max(0, Math.min(1, hp / 100)), 6);
+    }
+    g.globalAlpha = 1;
+    sprite.material.map.needsUpdate = true;
+  }
+  function solid(geometry, colour) {
+    return new T.Mesh(geometry, new T.MeshLambertMaterial({ color: colour, emissive: new T.Color(colour).multiplyScalar(0.3) }));
+  }
+  // One player: `upright` (standing or crouched: body, head and a nose along the view), `prone` (a body along the
+  // floor) and `dead` (a flat cross), all in `body`, which stands on the floor and turns with the yaw.
+  function buildPlayer(colour) {
+    var body = new T.Group(), upright = new T.Group(), prone = new T.Group(), dead = new T.Group();
+    var torso = solid(new T.CylinderGeometry(1, 1, 1, 16), colour);
+    torso.rotation.x = Math.PI / 2; // the cylinder runs along z, not y
+    var head = solid(new T.SphereGeometry(9, 16, 12), colour);
+    var nose = solid(new T.ConeGeometry(5, 16, 12), 0xffffff);
+    nose.rotation.z = -Math.PI / 2;
+    upright.add(torso); upright.add(head); upright.add(nose);
+    var lying = solid(new T.CapsuleGeometry(9, 44, 4, 12), colour);
+    lying.rotation.z = -Math.PI / 2; lying.position.set(-4, 0, 9);
+    var skull = solid(new T.SphereGeometry(8, 16, 12), colour);
+    skull.position.set(34, 0, 10);
+    var muzzle = solid(new T.ConeGeometry(4, 14, 12), 0xffffff);
+    muzzle.rotation.z = -Math.PI / 2; muzzle.position.set(46, 0, 10);
+    prone.add(lying); prone.add(skull); prone.add(muzzle);
+    [Math.PI / 4, -Math.PI / 4].forEach(function (turn) {
+      var bar = new T.Mesh(new T.BoxGeometry(52, 9, 3), new T.MeshBasicMaterial({ color: colour, transparent: true,
+        opacity: 0.45, depthWrite: false }));
+      bar.rotation.z = turn; bar.position.z = 3; dead.add(bar);
+    });
+    body.add(upright); body.add(prone); body.add(dead);
+    return { body: body, upright: upright, prone: prone, dead: dead, torso: torso, head: head, nose: nose };
+  }
   function buildPlayers(group, parts) {
-    parts.players = replay.ep.players.list.map(function (p) {
-      var colour = teamColour(p);
-      var body = new T.Mesh(new T.CylinderGeometry(16, 16, 1, 16), new T.MeshBasicMaterial({ color: colour }));
-      body.rotation.x = Math.PI / 2;
-      var holderBody = new T.Group(); holderBody.add(body);
-      var item = { holder: holderBody, body: body, view: segment(colour), shot: segment(0xfff36b),
-        halo: new T.Sprite(new T.SpriteMaterial({ map: haloTexture(colour), depthTest: false, transparent: true, opacity: 0.8 })),
-        mark: p.model ? ring(30, 3, 0xffffff) : null };
-      item.halo.scale.set(70, 70, 1); item.halo.renderOrder = 21;
-      [item.holder, item.view, item.shot, item.halo, item.mark].forEach(function (o) { if (o) { group.add(o); } });
+    var pl = replay.ep.players;
+    parts.tags = []; parts.ids = idsOf(pl);
+    parts.players = pl.list.map(function (p) {
+      var colour = teamColour(p), item = buildPlayer(colour);
+      item.view = segment(colour); item.shot = segment(0xfff36b); item.tag = tag(84, 28);
+      item.halo = new T.Sprite(new T.SpriteMaterial({ map: haloTexture(colour), depthTest: false, transparent: true, opacity: 0.35 }));
+      item.halo.scale.set(36, 36, 1); item.halo.renderOrder = 21;
+      item.flash = new T.Mesh(new T.SphereGeometry(7, 10, 8), new T.MeshBasicMaterial({ color: 0xfff36b }));
+      item.hurt = ring(30, 4, 0xff9d00);
+      item.mark = p.model ? ring(26, 2, 0xffffff) : null;
+      parts.tags.push(item.tag);
+      [item.body, item.view, item.shot, item.tag, item.halo, item.flash, item.hurt, item.mark].forEach(function (o) {
+        if (o) { group.add(o); }
+      });
       return item;
     });
-    parts.objectives = replay.ep.players.objectives.map(function (z) {
+    parts.objectives = pl.objectives.map(function (z, k) {
       var o = ring(z[3], 4, 0xffffff);
       o.position.set(z[0], z[1], z[2] + 4); group.add(o);
+      var letter = tag(30, 30), c = letter.userData.canvas, g = c.getContext("2d");
+      letter.position.set(z[0], z[1], z[2] + 130); group.add(letter); parts.tags.push(letter);
+      o.userData = { letter: letter, paint: function (active) {
+        g.clearRect(0, 0, 60, 60);
+        g.beginPath(); g.arc(30, 30, 27, 0, 2 * Math.PI);
+        g.fillStyle = active ? "#ffd60a" : "rgba(40,44,52,.85)"; g.fill();
+        g.font = "bold 36px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+        g.fillStyle = active ? "#111" : "#ddd"; g.fillText(String.fromCharCode(65 + k), 30, 32);
+        letter.material.map.needsUpdate = true;
+      } };
       return o;
     });
+    parts.arc = ring(1, 0.1, 0xffd60a);
+    parts.arc.visible = false; group.add(parts.arc);
+    parts.arcKey = null;
+    parts.ring = ring(40, 4, 0x19e6ff);
+    parts.ring.visible = false; group.add(parts.ring);
   }
-  function showPlayers(f) {
-    var parts = replay.parts, pl = replay.ep.players, heights = replay.ep.eyeHeights;
-    parts.objectives.forEach(function (o, k) { o.material.color.setHex(k === pl.stage[f] ? 0xffd60a : 0x8a8f99); });
-    pl.list.forEach(function (p, k) {
-      var item = parts.players[k], at = p.track[f], alive = !!p.alive[f];
-      var stance = ["stand", "crouch", "prone"][p.stance[f]] || "stand";
-      var eyeZ = at[2] + (heights[stance] || heights.stand), height = alive ? eyeZ - at[2] : 4;
-      var ry = p.yaw[f] * Math.PI / 180, rp = p.pitch[f] * Math.PI / 180;
-      var dir = new T.Vector3(Math.cos(rp) * Math.cos(ry), Math.cos(rp) * Math.sin(ry), Math.sin(rp));
-      var eye = new T.Vector3(at[0], at[1], eyeZ);
-      var eyeHidden = k === 0 && replay.mode === "eye";  // the eye view is player 0's
-      item.holder.position.set(at[0], at[1], at[2] + height / 2);
-      item.body.scale.set(1, height, 1);
-      item.body.material.color.setHex(teamColour(p));
-      if (!alive) { item.body.material.color.multiplyScalar(0.35); }
-      item.holder.visible = !eyeHidden;
-      setLine(item.view, eye, eye.clone().addScaledVector(dir, 90));
-      item.view.visible = alive;
-      item.shot.visible = alive && !!p.shot[f];
-      if (item.shot.visible) { setLine(item.shot, eye, eye.clone().addScaledVector(dir, 500)); }
-      item.halo.position.set(at[0], at[1], at[2] + 40);
-      item.halo.visible = alive && !eyeHidden;
-      if (item.mark) { item.mark.position.set(at[0], at[1], at[2] + 3); item.mark.visible = !eyeHidden; }
+  function showObjectives(f) {
+    var parts = replay.parts, pl = replay.ep.players, stage = pl.stage[f];
+    parts.objectives.forEach(function (o, k) {
+      o.material.color.setHex(k === stage ? 0xffd60a : 0x8a8f99);
+      o.userData.paint(k === stage);
     });
+    var zone = pl.objectives[stage], progress = zone ? pl.progress[f] : 0;
+    parts.arc.visible = progress > 0;
+    if (progress > 0 && parts.arcKey !== stage + ":" + progress) {
+      parts.arcKey = stage + ":" + progress;
+      parts.arc.geometry.dispose();
+      parts.arc.geometry = new T.TorusGeometry(zone[3] + 16, 9, 6, 64, 2 * Math.PI * Math.min(1, progress));
+      parts.arc.position.set(zone[0], zone[1], zone[2] + 6);
+    }
+  }
+  function eyeOf(p, f) {
+    var at = p.track[f], heights = replay.ep.eyeHeights;
+    return new T.Vector3(at[0], at[1], at[2] + (heights[stanceName(p, f)] || heights.stand));
+  }
+  function lookOf(p, f) {
+    var ry = p.yaw[f] * Math.PI / 180, rp = p.pitch[f] * Math.PI / 180;
+    return new T.Vector3(Math.cos(rp) * Math.cos(ry), Math.cos(rp) * Math.sin(ry), Math.sin(rp));
+  }
+  // Draws every player at frame `f`; returns the shape of each: its stance, or "dead".
+  function showPlayers(f) {
+    var parts = replay.parts, pl = replay.ep.players, hideDead = document.getElementById("hide-dead").checked;
+    showObjectives(f);
+    return pl.list.map(function (p, k) {
+      var item = parts.players[k], at = p.track[f], alive = !!p.alive[f], stance = stanceName(p, f);
+      var eye = eyeOf(p, f), dir = lookOf(p, f), height = eye.z - at[2];
+      var mine = !(k === 0 && replay.mode === "eye");  // the eye view is player 0's
+      var shown = mine && (alive || !hideDead);
+      item.body.position.set(at[0], at[1], at[2]);
+      item.body.rotation.z = p.yaw[f] * Math.PI / 180;
+      item.body.visible = shown;
+      item.upright.visible = alive && stance !== "prone";
+      item.prone.visible = alive && stance === "prone";
+      item.dead.visible = !alive;
+      // Crouched is squat: a wide body with the head clear of it.
+      var radius = stance === "crouch" ? 18 : 12, neck = Math.max(8, height - (stance === "crouch" ? 13 : 8));
+      item.torso.scale.set(radius, neck, radius); item.torso.position.z = neck / 2;
+      item.head.position.z = height; item.nose.position.set(13, 0, height);
+      setLine(item.view, eye, eye.clone().addScaledVector(dir, 90));
+      item.view.visible = alive && mine;
+      // A shot stays for a second frame, fainter, so that it can be seen while the replay runs.
+      var fired = alive && !!p.shot[f], trace = fired || (alive && f > 0 && !!p.shot[f - 1]);
+      item.shot.visible = trace;
+      if (trace) {
+        var from = fired ? eye : eyeOf(p, f - 1);
+        setLine(item.shot, from, from.clone().addScaledVector(fired ? dir : lookOf(p, f - 1), 500));
+        item.shot.material.opacity = fired ? 1 : 0.4;
+      }
+      item.flash.visible = fired && mine;
+      item.flash.position.copy(eye).addScaledVector(dir, 34);
+      item.hurt.visible = alive && mine && hurt(p, f);
+      item.hurt.position.set(at[0], at[1], at[2] + 6);
+      var hp = p.health ? Math.round(p.health[f]) : null;
+      paintTag(item.tag, parts.ids[k], badgeOf(p, f), teamColour(p), hp, p.model, alive);
+      item.tag.position.set(at[0], at[1], at[2] + (!alive ? 14 : stance === "prone" ? 30 : height + 20));
+      item.tag.visible = shown;
+      item.halo.position.set(at[0], at[1], at[2] + 40);
+      item.halo.visible = alive && mine;
+      if (item.mark) { item.mark.position.set(at[0], at[1], at[2] + 3); item.mark.visible = alive && mine; }
+      return alive ? stance : "dead";
+    });
+  }
+  // The frame of a replay that holds every player. The camera and the eye view stay with player 0.
+  function showCore(f) {
+    var ep = replay.ep, pl = ep.players, parts = replay.parts, me = pl.list[0];
+    var shapes = showPlayers(f);
+    parts.ring.visible = replay.selected !== null;
+    if (replay.selected !== null) {
+      var q = pl.list[replay.selected].track[f];
+      parts.ring.position.set(q[0], q[1], q[2] + 2);
+    }
+    var eye = eyeOf(me, f), pb = me.track[f];
+    if (replay.mode === "eye") { replay.eyeCam = { pos: eye.clone(), dir: lookOf(me, f) }; }
+    else if (replay.mode === "follow" && !replay.focus) { view.target.set(pb[0], pb[1], pb[2] + 40); }
+    if (replay.mode !== "free" && !replay.focus && cutOn()) { setCut(pb[2] + CUT_ABOVE_FLOOR); }
+    placeCamera();
+    camera.updateMatrixWorld();
+    sizeTags();
+    var shown = new T.Vector3(pb[0], pb[1], pb[2] + 40).project(camera);
+    var turn = f > 0 ? wrap(me.yaw[f] - me.yaw[f - 1]) : 0;
+    replay.last = { kind: "state", frame: f, camera: replay.mode,
+      look: [view.target.x, view.target.y, view.target.z].map(function (v) { return Math.round(v * 100) / 100; }),
+      botOnScreen: shown.z < 1 && Math.abs(shown.x) <= 1 && Math.abs(shown.y) <= 1,
+      cut: cutOn() ? cutPlane.constant : null, map: state.map, focus: !!replay.focus, regionOnScreen: regionOnScreen(),
+      halos: parts.players.length, sight: null, selected: replay.selected, stances: [stanceName(me, f)], fired: !!me.shot[f],
+      players: pl.list.map(function (p) { return p.track[f].concat(p.alive[f]); }), ids: parts.ids, shapes: shapes,
+      badges: pl.list.map(function (p) { return badgeOf(p, f); }), hit: !!ep.hits[f], yaw: [me.yaw[f]],
+      turn: Math.round(turn * 100) / 100,
+      eyes: [[eye.x, eye.y, eye.z].map(function (v) { return Math.round(v * 100) / 100; })] };
+    if (window.parent !== window) { window.parent.postMessage(replay.last, "*"); }
+    say("Frame " + f + ": " + aliveText(f, "attackers", true) + ", " + aliveText(f, "defenders", false) +
+      (replay.selected === null ? "" : " · " + botText(replay.selected, f)) + ".");
+  }
+  function aliveText(f, name, attacking) {
+    var pl = replay.ep.players;
+    var side = pl.list.filter(function (p) { return (p.team === pl.attacking_team) === attacking; });
+    return name + " " + side.filter(function (p) { return p.alive[f]; }).length + " of " + side.length + " alive";
+  }
+  function botText(k, f) {
+    var p = replay.ep.players.list[k], name = replay.parts.ids[k];
+    if (!p.alive[f]) { return name + " is dead"; }
+    return name + ": " + (p.health ? "HP " + Math.round(p.health[f]) + ", " : "") +
+      { stand: "standing", crouch: "crouched", prone: "prone" }[stanceName(p, f)];
+  }
+  // A replay with every player hides what belongs to the two-bot replays, and starts without the nav overlay.
+  var coreMode = false, navShown = null;
+  function setCoreMode(on) {
+    ["focus-region", "pick-map", "show-regions", "show-path-route", "hide-outside", "hide-dead"].forEach(function (id) {
+      var node = document.getElementById(id);
+      (id === "focus-region" ? node : node.parentNode).hidden = id === "hide-dead" ? !on : on;
+    });
+    if (on === coreMode) { return; }
+    coreMode = on;
+    var boxes = [document.getElementById("show-areas")].concat(
+      Array.prototype.slice.call(document.querySelectorAll("[data-kind]")));
+    if (on) {
+      navShown = boxes.map(function (b) { return b.checked; });
+      document.getElementById("hide-outside").checked = false;
+    }
+    boxes.forEach(function (box, i) {
+      box.checked = on ? false : navShown[i];
+      box.dispatchEvent(new Event("change"));
+    });
+  }
+  // Frame the active objective, far enough out to hold every player, with the roof cut away above the highest one.
+  // The camera follows player 0 once the replay plays.
+  function frameCore() {
+    var pl = replay.ep.players, at = pl.list.map(function (p) { return p.track[0]; });
+    var mean = function (k) { return at.reduce(function (sum, p) { return sum + p[k]; }, 0) / at.length; };
+    var zone = pl.objectives[pl.stage[0]], centre = zone || [mean(0), mean(1), mean(2)];
+    var reach = Math.max.apply(null, at.map(function (p) { return Math.hypot(p[0] - centre[0], p[1] - centre[1]); }));
+    view.target.set(centre[0], centre[1], centre[2] + 40);
+    view.dist = Math.max(600, Math.min(6000, reach * 2));
+    view.yaw = 0.8; view.pitch = 1.0;
+    document.getElementById("cut-on").checked = true;
+    setCut(Math.max.apply(null, at.map(function (p) { return p[2]; })) + CUT_ABOVE_FLOOR);
+    replay.focus = true;
+    placeCamera();
   }
   function setLine(line, a, b) {
     line.geometry.setFromPoints([a, b]);
@@ -631,6 +858,7 @@
     if (!ep) { return; }
     if (!replay.parts) { buildReplayParts(); }
     var parts = replay.parts, f = Math.max(0, Math.min(replay.frame, ep.bots[0].points.length - 1));
+    if (ep.players) { showCore(f); return; }
     var eyes = [], yaws = [], stances = [];
     ep.bots.forEach(function (bot, b) {
       var p = bot.points[f], look = bot.look[f], stance = look.stance;
@@ -669,7 +897,7 @@
     if (hit) { parts.hit.position.copy(c); }
     parts.ring.visible = replay.selected !== null;
     if (replay.selected !== null) {
-      var q = ep.players ? ep.players.list[replay.selected].track[f] : ep.bots[replay.selected].points[f];
+      var q = ep.bots[replay.selected].points[f];
       parts.ring.position.set(q[0], q[1], q[2] + 1);
     }
     var absent = ep.hasTarget === false;
@@ -681,12 +909,6 @@
       parts.halos[k].position.set(pk[0], pk[1], pk[2] + 40);
     }
     parts.bodies[0].holder.visible = replay.mode !== "eye";
-    if (ep.players) {
-      // The camera and the eye view stay with player 0, which is `bots[0]`.
-      parts.bodies[0].holder.visible = false; parts.eyes[0].visible = false; parts.views[0].visible = false;
-      parts.halos[0].visible = false; parts.shot.visible = false; parts.hit.visible = false;
-      showPlayers(f);
-    }
     var pb = ep.bots[0].points[f];
     if (replay.mode === "eye") { replay.eyeCam = { pos: eyes[0].clone(), dir: parts.views[0].userData.dir.clone() }; }
     else if (replay.mode === "follow" && !replay.focus) { view.target.set(pb[0], pb[1], pb[2] + 40); }
@@ -699,15 +921,11 @@
       look: [view.target.x, view.target.y, view.target.z].map(function (v) { return Math.round(v * 100) / 100; }),
       botOnScreen: shown.z < 1 && Math.abs(shown.x) <= 1 && Math.abs(shown.y) <= 1,
       cut: cutOn() ? cutPlane.constant : null, map: state.map, focus: !!replay.focus, regionOnScreen: regionOnScreen(), halos: parts.halos.length, sight: sight, selected: replay.selected, stances: stances, fired: fired,
-      players: ep.players ? ep.players.list.map(function (p) { return p.track[f].concat(p.alive[f]); }) : null,
+      players: null,
       hit: hit, yaw: yaws.map(function (y) { return Math.round(y * 100) / 100; }), turn: Math.round(turn * 100) / 100,
       eyes: eyes.map(function (e) { return [e.x, e.y, e.z].map(function (v) { return Math.round(v * 100) / 100; }); }) };
     if (window.parent !== window) { window.parent.postMessage(replay.last, "*"); }
-    say("Frame " + f + ": " + (ep.players ? ep.players.list.filter(function (p) { return p.alive[f]; }).length + " of " +
-      ep.players.list.length + " players alive, the model's " +
-      ep.players.list.filter(function (p) { return p.model && p.alive[f]; }).length + " of " +
-      ep.players.list.filter(function (p) { return p.model; }).length :
-      "sight " + sight + ", " + stances[0]) + ", view " + Math.round(yaws[0]) + " degrees" +
+    say("Frame " + f + ": sight " + sight + ", " + stances[0] + ", view " + Math.round(yaws[0]) + " degrees" +
       (turn ? ", turned " + Math.round(turn) + " degrees" : "") + (fired ? ", shot" : "") + (hit ? ", hit" : "") + ".");
   }
   window.addEventListener("message", function (e) {
@@ -717,6 +935,7 @@
       if (replay.group) { scene.remove(replay.group); replay.group = null; replay.parts = null; }
       replay.ep = m; replay.frame = 0; replay.mode = "follow"; replay.eyeCam = null;
       document.getElementById("show-path-target").parentNode.hidden = m.hasTarget === false;
+      setCoreMode(!!m.players);
       replay.region = m.region && typeof m.region.map_name === "string" && Array.isArray(m.region.area_ids) ? m.region : null;
       var pick = document.getElementById("pick-map");
       var wanted = replay.region ? replay.region.map_name : typeof m.map === "string" ? m.map : null;
@@ -811,6 +1030,7 @@
       camera.updateProjectionMatrix();
     }
     fly();
+    sizeTags();
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
   }
@@ -827,6 +1047,7 @@
     });
   });
   document.getElementById("show-regions").addEventListener("change", function (e) { if (groups.regions) { groups.regions.visible = e.target.checked; } });
+  document.getElementById("hide-dead").addEventListener("change", function () { showFrame(); });
   document.getElementById("cut-on").addEventListener("change", function (e) {
     var c = state.area === null ? null : state.doc.areas[state.area].center;
     if (e.target.checked && c) { setCut(c[2] + CUT_ABOVE_FLOOR); } else { applyCut(); }

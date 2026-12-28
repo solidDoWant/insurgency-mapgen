@@ -699,6 +699,10 @@ svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); str
   #view3d { height: 70vh; flex: none; }
 }
 #player label { white-space: nowrap; }
+#match-banner { padding: .25rem .8rem; font: 600 .85rem var(--f-mono); }
+#match-banner[hidden] { display: none; }
+#match-banner p { margin: 0; }
+#bot-card { color: var(--ink-2); }
 
 /* ---------- full-window chart view ---------- */
 figure.chart, #metric-charts > div { cursor: zoom-in; }
