@@ -1051,7 +1051,7 @@ def randomize_episode_stage(
         return state
 
     b, a = state.agents.alive.shape
-    k_stage, k_jitter, k_ctr = jax.random.split(key, 3)
+    k_stage, k_ctr = jax.random.split(key, 2)
     stage = jax.random.randint(k_stage, (b,), 0, num_stages, dtype=jnp.int32)
 
     agents = state.agents
@@ -1059,16 +1059,19 @@ def randomize_episode_stage(
     if spawn_pair is not None:
         att_spawn, def_spawn = spawn_pair
         is_att = agents.team == jnp.int8(rules.attacking_team)
-        base_pos = jnp.where(is_att[..., None], att_spawn[:, None, :], def_spawn[:, None, :])
-        jitter_xy = jax.random.uniform(
-            k_jitter,
-            (b, a, 2),
-            dtype=jnp.float32,
-            minval=-_SPAWN_JITTER_UNITS,
-            maxval=_SPAWN_JITTER_UNITS,
-        )
-        jitter = jnp.concatenate([jitter_xy, jnp.zeros((b, a, 1), dtype=jnp.float32)], axis=-1)
-        pos = (base_pos + jitter).astype(jnp.float32)
+        slot_pos = select_stage_spawn_slots(tables, stage, is_att)
+        if slot_pos is not None:
+            pos = snap_pos_to_floor_z(slot_pos, tables)
+        else:
+            base_pos = jnp.where(is_att[..., None], att_spawn[:, None, :], def_spawn[:, None, :])
+            half = a // 2
+            max_team = max(1, half, a - half)
+            grid_xy = spawn_slot_grid_offsets(max_team)
+            idx = jnp.arange(a, dtype=jnp.int32)
+            team_slot = jnp.clip(jnp.where(is_att, idx[None, :], idx[None, :] - half), 0, max_team - 1)
+            slot_xy = grid_xy[team_slot]
+            slot_xyz = jnp.concatenate([slot_xy, jnp.zeros((b, a, 1), dtype=jnp.float32)], axis=-1)
+            pos = snap_pos_to_floor_z((base_pos + slot_xyz).astype(jnp.float32), tables)
         target_pos = jnp.where(is_att[..., None], def_spawn[:, None, :], att_spawn[:, None, :])
         look_xy = target_pos[..., :2] - pos[..., :2]
         yaw = wrap_yaw(jnp.rad2deg(jnp.arctan2(look_xy[..., 1], look_xy[..., 0])))
