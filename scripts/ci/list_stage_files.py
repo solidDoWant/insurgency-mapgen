@@ -68,6 +68,8 @@ _FANOUT_BARRIER_DEGREE = 10
 _MAX_TRANSITIVE_DEPTH = 2
 # Fast core smoke tests always included when any module under src/mapgen/sim/core/ changes.
 _CORE_SMOKE_FILES: tuple[str, ...] = (
+    "tests/sim/test_core_players.py",
+    "tests/sim/test_core_policy_load.py",
     "tests/sim/test_core_state.py",
     "tests/sim/test_core_step.py",
 )
