@@ -820,7 +820,7 @@ def test_crouched_bot_under_low_overhang_cannot_stand_and_stays_mobile() -> None
     overhang_free = 55.7
     floor_grid = np.full((1, nx, ny), np.float32(floor_z), dtype=np.float32)
     free_grid = np.full((1, nx, ny), np.float32(200.0), dtype=np.float32)
-    # Low overhang across x_idx < 12 (x < 192): enough for crouch (54u), too low for stand (72u).
+    # Low overhang across x_idx < 12 (x < 192): enough for crouch (49u), too low for stand (75u).
     free_grid[0, :12, :] = np.float32(overhang_free)
 
     caps = BucketCaps(areas=1, edges=1, agents=1)
@@ -862,18 +862,25 @@ def test_crouched_bot_under_low_overhang_cannot_stand_and_stays_mobile() -> None
     assert float(cur.pos[0, 0, 0]) > 220.0
     assert int(cur.stance[0, 0]) == STANCE_STAND
 
-    # Prone bot under the same 55.7u overhang cannot stand (72u), but can rise to crouch (54u).
+    # Prone bot under the same 55.7u overhang requesting stand rises to crouch (49u)
+    # instead of staying prone (24u); requesting crouch also rises to crouch.
     prone_agents = agents._replace(
         stance=jnp.asarray([[STANCE_PRONE]], dtype=jnp.int8),
         motor=agents.motor._replace(prone_cooldown=jnp.zeros((1, 1), dtype=jnp.float32)),
     )
     try_stand = idle_move_action(1, 1)._replace(want_stance=jnp.asarray([[STANCE_STAND]], dtype=jnp.int8))
     after_stand = step_movement(prone_agents, try_stand, tables, config, cell_size=cell)
-    assert int(after_stand.stance[0, 0]) == STANCE_PRONE
+    assert int(after_stand.stance[0, 0]) == STANCE_CROUCH
 
     try_crouch = idle_move_action(1, 1)._replace(want_stance=jnp.asarray([[STANCE_CROUCH]], dtype=jnp.int8))
     after_crouch = step_movement(prone_agents, try_crouch, tables, config, cell_size=cell)
     assert int(after_crouch.stance[0, 0]) == STANCE_CROUCH
+
+    # Prone bot under a 35u overhang (too low for crouch at 49u) stays prone when requesting stand.
+    very_low_free = np.full((1, nx, ny), np.float32(35.0), dtype=np.float32)
+    tables_very_low = tables._replace(hull_free=jnp.asarray(very_low_free, dtype=jnp.float32))
+    after_very_low = step_movement(prone_agents, try_stand, tables_very_low, config, cell_size=cell)
+    assert int(after_very_low.stance[0, 0]) == STANCE_PRONE
 
 
 def test_jump_under_low_ceiling_clamps_head_and_lands_cleanly() -> None:
@@ -881,7 +888,7 @@ def test_jump_under_low_ceiling_clamps_head_and_lands_cleanly() -> None:
     cell = 16.0
     nx, ny = 12, 12
 
-    # Case 1: Standing bot (72u) jumping under an 80u ceiling (max z = 8.0).
+    # Case 1: Standing bot (75u) jumping under an 80u ceiling (max z = 5.0).
     floor_grid = np.zeros((1, nx, ny), dtype=np.float32)
     free_grid = np.full((1, nx, ny), np.float32(80.0), dtype=np.float32)
     caps = BucketCaps(areas=1, edges=1, agents=1)
@@ -915,8 +922,8 @@ def test_jump_under_low_ceiling_clamps_head_and_lands_cleanly() -> None:
     assert abs(float(cur.pos[0, 0, 2]) - 0.0) < 1e-3
     assert float(cur.health[0, 0]) == float(agents.health[0, 0])
 
-    # Case 2: Crouched bot (54u) under a 55.7u overhang (floor=-66.7, ceiling=-11.0) with upward vz
-    # bonks at ceiling - 54 = -65.0 and lands back on -66.7 without clipping or freezing mid-air.
+    # Case 2: Crouched bot (49u) under a 55.7u overhang (floor=-66.7, ceiling=-11.0) with upward vz
+    # bonks at ceiling - 49 = -60.0 and lands back on -66.7 without clipping or freezing mid-air.
     floor_z = -66.7
     overhang_free = 55.7
     ceiling_z = floor_z + overhang_free

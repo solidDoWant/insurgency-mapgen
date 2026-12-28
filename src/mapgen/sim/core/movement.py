@@ -835,12 +835,22 @@ def _update_stance_and_eye(
     rising = want_stance < cur_stance
     blocked_prone = rising & (cur_stance == STANCE_PRONE) & ((prone_cd > jnp.float32(TIME_SLACK)) | ~agents.on_ground)
     blocked_crouch = rising & (cur_stance == STANCE_CROUCH) & (prone_cd > jnp.float32(TIME_SLACK))
-    # Prevent rising into a taller stance when ceiling headroom is insufficient.
+    # Prevent rising into a taller stance when ceiling headroom is insufficient;
+    # a prone-to-stand request under a crouch-high ceiling falls back to crouch.
     if headroom is not None:
         stance_height_table = jnp.asarray(STANCE_HEIGHTS, dtype=jnp.float32)
-        target_body_h = stance_height_table[want_stance.astype(jnp.int32)]
-        blocked_headroom = rising & (headroom + jnp.float32(AIR_TOUCH_TOLERANCE) < target_body_h)
+        avail_headroom = headroom + jnp.float32(AIR_TOUCH_TOLERANCE)
+        prone_stand_fallback = (
+            (cur_stance == STANCE_PRONE)
+            & (want_stance == STANCE_STAND)
+            & (avail_headroom < jnp.float32(STANCE_HEIGHTS[STANCE_STAND]))
+            & (avail_headroom >= jnp.float32(STANCE_HEIGHTS[STANCE_CROUCH]))
+        )
+        eff_want_stance = jnp.where(prone_stand_fallback, jnp.int8(STANCE_CROUCH), want_stance).astype(jnp.int8)
+        target_body_h = stance_height_table[eff_want_stance.astype(jnp.int32)]
+        blocked_headroom = rising & (avail_headroom < target_body_h)
     else:
+        eff_want_stance = want_stance
         blocked_headroom = jnp.zeros_like(rising)
     # Cannot enter prone from standing or crouching while looking more than 10 degrees upward
     # or while airborne.
@@ -854,7 +864,7 @@ def _update_stance_and_eye(
     target_stance = jnp.where(
         blocked_prone | blocked_crouch | blocked_headroom | blocked_enter_prone | blocked_transition,
         cur_stance,
-        want_stance,
+        eff_want_stance,
     ).astype(jnp.int8)
 
     changed = live & (target_stance != cur_stance)
