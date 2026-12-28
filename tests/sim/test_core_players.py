@@ -65,7 +65,7 @@ def game_of(sim: SimMap, build: Callable[[], SimMap] | None = None) -> GameMap:
 
 
 def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 60.0) -> Observation:
-    """A puppet in the first area, an enemy ahead of it."""
+    """A puppet in the first area, an enemy and a teammate ahead of it, with everything that the plugin reports."""
     objective = sim.stages[stage].objective
     assert objective is not None
     return Observation(
@@ -76,9 +76,21 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
         view=(20.0 * time, -5.0),
         health=100,
         enemies=(Contact(40, (-100.0, -180.0, 0.0), 0),),
+        allies=(Contact(41, (-100.0, -200.0, 0.0), 0),),
+        team_alive=2,
+        team_size=2,
         objective=ObjectiveState(
-            stage, objective.position, 0.0, contested=False, counterattack=False, cache_health=1.0
+            stage,
+            objective.position,
+            0.0,
+            contested=False,
+            counterattack=False,
+            cache_health=1.0,
+            is_cache=False,
+            round_left=600.0,
+            counterattack_left=0.0,
         ),
+        guns=(),
         gun=GunCount(20, 3, 30, False),
         body=BodyState(
             (30.0, 0.0, 0.0),
@@ -94,6 +106,15 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
             deaf=0.0,
             deaf_share=1.0,
             suppression=0.0,
+            on_ladder=False,
+            stance_changing=False,
+            gun_lowered=False,
+            fire_left=0.0,
+            reload_time=0.0,
+            crawl_blocks_reload=False,
+            in_zone=False,
+            has_light=False,
+            light_on=False,
         ),
         sounds=(),
     )
@@ -139,9 +160,12 @@ def test_a_death_and_a_new_stage_keep_the_memory_and_a_new_round_clears_it(playe
         reports = [report(sim, 6, now, stage=int(step >= 5))]
         if step < 2 or step > 5:
             reports.append(report(sim, 5, now, stage=int(step >= 5)))
-        elif step % STRIDE == 0:
-            # In the training a dead player stands where it fell, with no health and nobody in sight.
-            decided.append(replace(report(sim, 5, 0.1), time=now, health=0, enemies=()))
+        else:
+            reports = [replace(reports[0], team_alive=1)]
+            if step % STRIDE == 0:
+                # In the training a dead player stands where it fell, with no health and nobody in sight.
+                gone = replace(report(sim, 5, 0.1), time=now, health=0, enemies=(), allies=(), team_alive=1)
+                decided.append(gone)
         got = turns(brain, now, reports)
         if step % STRIDE == 0 and 5 in got:
             decided.append(reports[-1])

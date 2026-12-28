@@ -13,11 +13,16 @@ import numpy as np
 import pytest
 
 from mapgen.build.core_policy import (
+    BODY_FIELDS,
     CORE_OUTPUTS,
     FULL_CACHE,
+    MATES,
+    OBJECTIVE_FIELDS,
+    OF_THE_GUNS,
     OF_THE_OBJECTIVE,
     SENSE_VALUES,
     CoreModel,
+    _gun_slots,
     _in_view,
     core_inputs,
     core_intents,
@@ -46,21 +51,56 @@ from mapgen.sim.core.map_bridge import (
 )
 from mapgen.sim.core.movement import MAX_VIEW_PITCH, _apply_view_fractions
 from mapgen.sim.core.sight import DEFAULT_FLASH_FULL_TICKS, step_perception
-from mapgen.sim.core.state import STANCE_CROUCH, STANCE_PRONE, TEAM_SECURITY, BucketCaps, SimState
+from mapgen.sim.core.state import (
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
+    BucketCaps,
+    GearToggleState,
+    SimState,
+    SimStaticTables,
+)
 from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreLevel, CoreTrainConfig
 from mapgen.sim.deafness import MUFFLED
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
 from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.limits import RUN_SPEED
+from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.policy import BodyState, CarriedGun, Contact, GunCount, ObjectiveState, Observation, Shot, Sound
 from mapgen.sim.rl_trainer_core import ActionDistMode, TrainerConfig, init_train_state
 from tests.sim.test_core_map_bridge import _corridor_simmap
 
 RAYS = 16
 MAGAZINE = 30
-# In the hands of player 0 in each round.
-GUNS = ("weapon_akm", "weapon_svd", "weapon_m249")
+# In the hands of player 0 in each round, and the other gun that it has, with its rounds.
+GUNS = ("weapon_akm", "weapon_m9", "weapon_m249")
+OTHER_GUNS = (("weapon_m9", 12), ("weapon_akm", 25), None)
+# The teammates of player 0; slots 2 and 3 are the enemies.
+ALLIES = (1, 4, 5, 6, 7)
+# Inputs that must be on in one round and off or other in another.
+VARIED = (
+    "on_ladder",
+    "stance_changing",
+    "active_slot",
+    "has_other_slot",
+    "other_slot_ammo",
+    "reload_elapsed",
+    "weapon_ready",
+    "gun_lowered",
+    "crawl_blocks_reload",
+    "has_light",
+    "light_on",
+    "round_time_rem",
+    "counterattack_time_rem",
+    "in_capture_zone",
+    "objective_contested",
+    "is_cache",
+    "own_team_alive_frac",
+    "vis_allies_count",
+    "teammates",
+)
 WIDTH = obs_dim(BucketCaps(rays=RAYS))
 # The inputs and outputs of a level-0 model without and with pick-up orders.
 PLAIN = (WIDTH, FLAT_ACTION_DIM)
@@ -124,7 +164,19 @@ def model(saved: Path) -> CoreModel:
 
 @pytest.fixture(scope="module")
 def spec() -> MapSpec:
-    return map_spec_from_simmap(replace(_corridor_simmap(), doors=()), num_agents=4, num_rays=RAYS)
+    spec = map_spec_from_simmap(replace(_corridor_simmap(), doors=()), num_agents=8, num_rays=RAYS)
+    zones = spec.tables.objective_zones
+    assert zones is not None
+    # The first zone holds the whole map, so that it is contested; the cache of the second is far from the puppet.
+    return spec._replace(tables=spec.tables._replace(objective_zones=zones.at[0, 3].set(1000.0)))
+
+
+@pytest.fixture(scope="module")
+def core_vectors(spec: MapSpec) -> Any:
+    """Core's own inputs of player 0, compiled once for any zones."""
+    ticks = spec.rules.round_time_ticks
+    inputs = jax.jit(lambda state, tables: build_obs(state, spec.config, max_ticks=ticks, tables=tables)[:, 0])
+    return lambda state, tables: np.asarray(inputs(state, tables))
 
 
 @pytest.fixture(scope="module")
@@ -133,34 +185,56 @@ def situation(spec: MapSpec) -> SimState:
 
 
 def rounds(spec: MapSpec) -> SimState:
-    """Three rounds of core with its own sight and rays, where each input that the plugin lacks has its own value.
+    """Three rounds of core with its own sight and rays, where each input has its own value.
 
-    Slots 0 and 1 attack. Player 0 looks at the enemies in the first two rounds and away from them in the third."""
+    Player 0 looks at the enemies in the first two rounds and away from them in the third, where one teammate stands."""
     state, _ = sim_reset(jax.random.key(3), spec.tables, spec.config, batch_size=3, rules=spec.rules)
     state = state._replace(tick=jnp.asarray([5, 700, 8000], jnp.int32))
     a = state.agents
-    own, enemies = jnp.asarray([True, False, False, False]), jnp.asarray([False, False, True, True])
+    own, enemies = jnp.arange(8) == 0, (jnp.arange(8) == 2) | (jnp.arange(8) == 3)
+    places = [[280.0, 80.0, 0.0], [200.0, 70.0, 0.0], [330.0, 100.0, 0.0], [250.0, 60.0, 0.0], [10.0, 80.0, 0.0]]
+    guns = [weapon_ids()[name] for name in GUNS]
+    others = [-1 if other is None else weapon_ids()[other[0]] for other in OTHER_GUNS]
     agents = a._replace(
-        pos=a.pos.at[:, 2:].set(jnp.asarray([[400.0, 40.0, 24.0], [560.0, 120.0, 0.0]])),
+        pos=a.pos.at[:, 2:4]
+        .set(jnp.asarray([[400.0, 40.0, 24.0], [560.0, 120.0, 0.0]]))
+        .at[:, jnp.asarray(ALLIES)]
+        .set(jnp.asarray(places)),
+        team=jnp.broadcast_to(jnp.where(enemies, TEAM_INSURGENT, TEAM_SECURITY), a.team.shape).astype(a.team.dtype),
         vel=jnp.where(own[:, None], jnp.asarray([90.0, -40.0, 12.0]), jnp.asarray([150.0, 20.0, 0.0]))
         * jnp.ones_like(a.vel),
         yaw=a.yaw.at[:, 0].set(jnp.asarray([10.0, -30.0, 170.0])),
         pitch=a.pitch.at[:, 0].set(jnp.asarray([5.0, -12.0, 3.0])),
         health=a.health.at[:, 0].set(64.0),
-        alive=jnp.ones_like(a.alive),
+        # A dead teammate in the first round and two in the third.
+        alive=jnp.ones_like(a.alive).at[0, 5].set(False).at[2, 5:7].set(False),
         stance=jnp.where(own, STANCE_PRONE, STANCE_CROUCH).astype(jnp.int8) * jnp.ones_like(a.stance),
         stamina=a.motor.stamina_max * 0.4,
-        on_ground=jnp.broadcast_to(~own, a.on_ground.shape),
+        # The gun is lowered in the first round by a ladder, the air and a crawl, in the second only by a wall.
+        on_ground=jnp.broadcast_to(~own, a.on_ground.shape).at[1:, 0].set(True),
+        on_ladder=a.on_ladder.at[0, 0].set(True),
         motor=a.motor._replace(
-            lean=jnp.full_like(a.motor.lean, 0.5), crouch_frac=jnp.full_like(a.motor.crouch_frac, 0.7)
+            lean=jnp.full_like(a.motor.lean, 0.5),
+            crouch_frac=jnp.full_like(a.motor.crouch_frac, 0.7),
+            stance_timer=a.motor.stance_timer.at[0, 0].set(0.4),
+            wall_blocked=a.motor.wall_blocked.at[1, 0].set(True),
+            crawl_time=a.motor.crawl_time.at[0, 0].set(1.0),
         ),
         weapon=a.weapon._replace(
-            weapon_id=a.weapon.weapon_id.at[:, 0].set(jnp.asarray([weapon_ids()[name] for name in GUNS])),
+            weapon_id=a.weapon.weapon_id.at[:, 0].set(jnp.asarray(guns)),
+            slot=a.weapon.slot.at[1, 0].set(1),
+            other_slot_weapon_id=a.weapon.other_slot_weapon_id.at[:, 0].set(jnp.asarray(others)),
+            other_slot_clip=a.weapon.other_slot_clip.at[:, 0].set(
+                jnp.asarray([0 if other is None else other[1] for other in OTHER_GUNS], jnp.int16)
+            ),
+            reload_elapsed=a.weapon.reload_elapsed.at[:, 0].set(jnp.asarray([2.0, 3.0, 4.0])),
             sights_up=jnp.full_like(a.weapon.sights_up, 0.6),
             ammo_in_clip=jnp.full_like(a.weapon.ammo_in_clip, 17),
             ammo_reserve=jnp.full_like(a.weapon.ammo_reserve, 2 * MAGAZINE),
             reload_kind=a.weapon.reload_kind.at[:, 0].set(jnp.asarray([0, 1, 0], jnp.int8)),
-            fire_cooldown=jnp.where(enemies, 0.05, 0.0) * jnp.ones_like(a.weapon.fire_cooldown),
+            fire_cooldown=(jnp.where(enemies, 0.05, 0.0) * jnp.ones_like(a.weapon.fire_cooldown))
+            .at[:, 0]
+            .set(jnp.asarray([1.5, 2.0, 0.0])),
         ),
         frag_stock=jnp.full_like(a.frag_stock, 3),
         throw_busy_timer=jnp.full_like(a.throw_busy_timer, 1.0),
@@ -181,19 +255,42 @@ def rounds(spec: MapSpec) -> SimState:
             stage=jnp.asarray([0, 1, 1], jnp.int16),
             capture_progress=jnp.full(3, 0.5, jnp.float32),
             cache_health=jnp.full(3, 30.0, jnp.float32),
-            counterattack=jnp.ones(3, jnp.bool_),
+            counterattack=jnp.asarray([False, True, True]),
+            counter_ticks=jnp.asarray([6000, 600, 900], jnp.int32),
+        ),
+        gear=GearToggleState(
+            has_light=jnp.zeros_like(agents.alive).at[:2, 0].set(True),
+            light_on=jnp.zeros_like(agents.alive).at[0, 0].set(True),
+            laser_on=jnp.zeros_like(agents.alive),
+            nvg_on=jnp.zeros_like(agents.alive),
+            has_laser=jnp.zeros_like(agents.alive),
+            has_nvg=jnp.zeros_like(agents.alive),
         ),
     )
 
 
 def reports(state: SimState, spec: MapSpec) -> list[Observation]:
     """What the plugin would report of player 0 of each round: world places, and enemies on all sides."""
-    a = jax.device_get(state.agents)
+    a, gear, objectives = jax.device_get((state.agents, state.gear, state.objectives))
+    dt = spec.config.dt
     shift = np.append(np.asarray(spec.origin_xy, np.float64), 0.0)
 
     def place(row: int, slot: int) -> tuple[float, float, float]:
         x, y, z = (float(v) for v in a.pos[row, slot] + shift)
         return (x, y, z)
+
+    def carried(row: int, gun: GunCount) -> tuple[CarriedGun, ...]:
+        slot = int(a.weapon.slot[row, 0])
+        held = CarriedGun(GUNS[row], gun, place=slot, held=True)
+        other = OTHER_GUNS[row]
+        if other is None:
+            return (held,)
+        rounds = GunCount(other[1] - 1, 1, MAGAZINE, False, chambered=True)
+        return (CarriedGun(other[0], rounds, place=1 - slot), held)
+
+    def clock(row: int, counterattack: bool) -> float:
+        running = bool(objectives.counterattack[row]) == counterattack
+        return int(objectives.counter_ticks[row]) * dt if running else 0.0
 
     return [
         Observation(
@@ -204,14 +301,21 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
             view=(float(a.yaw[row, 0]), -float(a.pitch[row, 0])),
             health=int(a.health[row, 0]),
             enemies=tuple(Contact(slot, place(row, slot), int(a.stance[row, slot])) for slot in (2, 3)),
-            allies=(Contact(1, place(row, 1)),),
+            allies=tuple(
+                Contact(slot, place(row, slot), int(a.stance[row, slot])) for slot in ALLIES if a.alive[row, slot]
+            ),
+            team_alive=1 + int(a.alive[row, list(ALLIES)].sum()),
+            team_size=1 + len(ALLIES),
             objective=ObjectiveState(
                 int(state.objectives.stage[row]),
                 (0.0, 0.0, 0.0),
                 float(state.objectives.capture_progress[row]),
-                contested=False,
+                contested=row == 0,
                 counterattack=bool(state.objectives.counterattack[row]),
                 cache_health=float(state.objectives.cache_health[row]) / FULL_CACHE,
+                is_cache=row > 0,
+                round_left=clock(row, False),
+                counterattack_left=clock(row, True),
             ),
             body=BodyState(
                 velocity=(float(a.vel[row, 0, 0]), float(a.vel[row, 0, 1]), float(a.vel[row, 0, 2])),
@@ -228,9 +332,18 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
                 deaf=spec.config.dt * int(state.perception.deaf_ticks[row, 0]),
                 deaf_share=float(state.perception.deaf_hearing_scale[row, 0]) if row else 1.0,
                 suppression=float(state.perception.suppression[row, 0]) / MAX_LEVEL,
+                on_ladder=bool(a.on_ladder[row, 0]),
+                stance_changing=bool(a.motor.stance_timer[row, 0] > 0),
+                gun_lowered=row < 2,
+                fire_left=float(a.weapon.fire_cooldown[row, 0]),
+                reload_time=float(a.weapon.reload_elapsed[row, 0]) if a.weapon.reload_kind[row, 0] else 0.0,
+                crawl_blocks_reload=row == 0,
+                in_zone=row == 0,
+                has_light=bool(gear.has_light[row, 0]),
+                light_on=bool(gear.light_on[row, 0]),
             ),
             gun=gun,
-            guns=(CarriedGun("weapon_m9", gun), CarriedGun(GUNS[row], gun, held=True)),
+            guns=carried(row, gun),
             sounds=tuple(
                 Sound(
                     3,
@@ -269,10 +382,10 @@ def test_each_weapon_has_the_row_of_core(spec: MapSpec) -> None:
             assert float(table.fire_interval[row]) == pytest.approx(float(parsed["interval"])), name
 
 
-def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
-    ticks = spec.rules.round_time_ticks
-    inputs = jax.jit(lambda state: build_obs(state, spec.config, max_ticks=ticks, tables=spec.tables))
-    core = np.asarray(inputs(situation))[:, 0]
+def test_only_the_named_inputs_differ_from_the_training(
+    spec: MapSpec, model: CoreModel, situation: SimState, core_vectors: Any
+) -> None:
+    core = core_vectors(situation, spec.tables)
     game = np.asarray(input_vectors(reports(situation, spec), TEAM_SECURITY, spec, model))
     missing = missing_inputs(RAYS)
     differs = {int(i) for i in np.flatnonzero((np.abs(core - game) > 1e-4).any(axis=0))}
@@ -285,11 +398,10 @@ def test_only_the_named_inputs_differ_from_the_training(spec: MapSpec, model: Co
         # Without an enemy in sight, core gives no stance either.
         assert set(game[:, place].tolist()) == {field.stand_in}, field.name
     # An input that is 0 on both sides would prove nothing.
-    start = 0
     for field in core_inputs(RAYS):
-        # The players of the situation are in the air, so that a wrong stand-in shows.
-        assert field.gap or field.name == "on_ground" or core[:, start : start + field.width].any(), field.name
-        start += field.width
+        assert field.gap or core[:, _places(field.name)].any(), field.name
+    for name in VARIED:
+        assert len(np.unique(core[:, _places(name)], axis=0)) > 1, name
 
 
 def _places(name: str) -> list[int]:
@@ -302,6 +414,144 @@ def _places(name: str) -> list[int]:
 
 
 HEARD_PLACES = _places("loudest_shot") + _places("loudest_footstep")
+TEAM_PLACES = _places("own_team_alive_frac") + _places("vis_allies_count") + _places("teammates")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (None, 1000.0, 0.0, (1, 1, 0)),
+        (None, 10.0, 0.0, (1, 0, 0)),
+        # Around an enemy, with a teammate in it.
+        ((400.0, 40.0, 24.0), 250.0, 0.0, (0, 1, 0)),
+        ((0.0, 0.0, 5000.0), 10.0, 0.0, (0, 0, 0)),
+        (None, 1000.0, 1.0, (1, 0, 1)),
+    ],
+)
+def test_the_capture_zone_reads_as_in_core(
+    spec: MapSpec,
+    model: CoreModel,
+    situation: SimState,
+    core_vectors: Any,
+    case: tuple[tuple[float, float, float] | None, float, float, tuple[int, int, int]],
+) -> None:
+    center, radius, cache, flags = case
+    zones = spec.tables.objective_zones
+    assert zones is not None
+    middle = situation.agents.pos[0, 0] if center is None else jnp.asarray(center)
+    row = jnp.concatenate([middle, jnp.asarray([radius, cache])]).astype(zones.dtype)
+    tables: SimStaticTables = spec.tables._replace(objective_zones=jnp.broadcast_to(row, zones.shape))
+    core = core_vectors(situation, tables)
+    names = ("in_capture_zone", "objective_contested", "is_cache")
+    assert [int(core[0, _places(name)[0]]) for name in names] == list(flags)
+    seen = []
+    for o, read in zip(reports(situation, spec), core, strict=True):
+        inside, contested, is_cache = (bool(read[_places(name)[0]]) for name in names)
+        assert o.body is not None
+        assert o.objective is not None
+        objective = replace(o.objective, contested=contested, is_cache=is_cache)
+        seen.append(replace(o, body=replace(o.body, in_zone=inside), objective=objective))
+    game = np.asarray(input_vectors(seen, TEAM_SECURITY, spec._replace(tables=tables), model))
+    assert game == pytest.approx(core, abs=1e-4)
+
+
+def test_teammates_change_only_their_own_inputs(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    o = reports(situation, spec)[1]
+    assert o.objective is not None
+    o = replace(o, objective=replace(o.objective, contested=False))
+    x, y, z = o.position
+    yaw = np.radians(o.view[0])
+
+    def ahead(distance: float) -> Contact:
+        return Contact(9, (x + distance * float(np.cos(yaw)), y + distance * float(np.sin(yaw)), z), 1)
+
+    assert o.body is not None
+    rows = [
+        replace(o, allies=(ahead(100.0), ahead(-100.0), ahead(MAX_RANGE + 1.0))),
+        replace(o, allies=()),
+        # A flash hides them as it hides the enemies.
+        replace(o, allies=(ahead(100.0),), body=replace(o.body, blind=DEFAULT_FLASH_FULL_TICKS * TICK)),
+    ]
+    near, alone, blind = np.asarray(input_vectors(rows, TEAM_SECURITY, spec, model))
+    assert set(np.flatnonzero(near != alone)) <= set(TEAM_PLACES)
+    count = _places("vis_allies_count")
+    assert [float(v[count][0]) for v in (near, alone, blind)] == pytest.approx([1 / 16, 0.0, 0.0])
+    assert near[_places("teammates")][:2] == pytest.approx([1.0, 1.0], abs=1e-4)
+    assert not blind[_places("teammates")].any()
+
+
+def test_the_share_of_the_team_is_that_of_the_plugin(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    o = reports(situation, spec)[0]
+    assert o.objective is not None
+    assert o.body is not None
+    # Contested by a teammate in sight and one out of it, while the puppet is outside.
+    out = replace(o, body=replace(o.body, in_zone=False), allies=o.allies[:1])
+    rows = [
+        replace(out, team_alive=2, team_size=4),
+        replace(out, team_alive=40, team_size=MATES + 18),
+        replace(out, health=0, allies=(), team_alive=3, team_size=6),
+    ]
+    vectors = np.asarray(input_vectors(rows, TEAM_SECURITY, spec, model))
+    share = vectors[:, _places("own_team_alive_frac")[0]]
+    assert share[[0, 2]].tolist() == [0.5, 0.5]
+    assert share[1] == pytest.approx(0.8, abs=0.02)
+    assert vectors[:, _places("objective_contested")[0]].tolist() == [1.0, 1.0, 1.0]
+    assert vectors[:, _places("in_capture_zone")[0]].tolist() == [0.0, 0.0, 0.0]
+
+
+def test_the_crawl_rule_is_the_one_of_the_plugin(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    weapons = spec.tables.weapon_tables
+    # A table by which every gun reloads in a crawl: the game has said otherwise.
+    weapons = weapons._replace(can_reload_crawl=jnp.ones_like(weapons.clip_size, jnp.bool_))
+    other = spec._replace(tables=spec.tables._replace(weapon_tables=weapons))
+    vectors = np.asarray(input_vectors(reports(situation, spec), TEAM_SECURITY, other, model))
+    assert vectors[:, _places("crawl_blocks_reload")[0]].tolist() == [1.0, 0.0, 0.0]
+
+
+def test_the_place_of_a_gun_is_its_slot() -> None:
+    gun = GunCount(5, 1, 15, False)
+    akm, m9 = CarriedGun("weapon_akm", gun, place=0), CarriedGun("weapon_m9", gun, place=1)
+    lone = CarriedGun("weapon_m9", gun, place=0)
+    under, second = CarriedGun("weapon_gp25_he", gun, under_barrel=True), CarriedGun("weapon_ak74", gun)
+
+    def slots(*guns: CarriedGun) -> tuple[int, str | None, str | None]:
+        seen = Observation(0.0, 1, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 100, guns=guns)
+        active, first, other = _gun_slots(seen)
+        return active, None if first is None else first.weapon, None if other is None else other.weapon
+
+    def held(carried: CarriedGun) -> CarriedGun:
+        return replace(carried, held=True)
+
+    both = ("weapon_akm", "weapon_m9")
+    assert slots(held(akm), m9) == (0, *both)
+    assert slots(akm, held(m9)) == (1, *both)
+    # Without a primary the game gives the pistol place 0.
+    assert slots(held(lone)) == (0, "weapon_m9", None)
+    assert slots(held(akm)) == (0, "weapon_akm", None)
+    # A knife or a grenade, a launcher under the barrel, and a second primary in the hands.
+    assert slots(akm, m9) == (0, *both)
+    assert slots(akm, m9, held(under)) == (0, *both)
+    assert slots(akm, m9, held(second)) == (0, *both)
+    assert slots() == (0, None, None)
+
+
+def test_the_slot_and_the_light_orders_go_to_the_gun_that_has_them(spec: MapSpec, situation: SimState) -> None:
+    seen = reports(situation, spec)
+    assert seen[2].body is not None
+    seen[2] = replace(seen[2], body=replace(seen[2].body, has_light=None, light_on=None))
+    assert seen[0].body is not None
+    assert seen[1].body is not None
+    seen[1] = replace(seen[1], body=replace(seen[1].body, has_light=False))
+
+    def orders(slot: float, light: float) -> list[tuple[int | None, bool]]:
+        action = np.zeros((3, FLAT_ACTION_DIM), np.float32)
+        action[:, 14], action[:, 15] = slot, light
+        return [(i.weapon_place, i.siderail) for i in core_intents(jnp.asarray(action), seen)]
+
+    # The rounds hold the primary with a pistol, the pistol with a primary, and a gun alone.
+    assert orders(1.0, 1.0) == [(1, True), (None, False), (None, False)]
+    assert orders(-1.0, -1.0) == [(None, False), (0, False), (None, False)]
+    assert orders(0.0, 0.0) == [(None, False)] * 3
 
 
 def test_a_flash_hides_the_enemies_as_often_as_in_core(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
@@ -381,6 +631,37 @@ def test_a_puppet_hears_by_the_rule_of_core(spec: MapSpec, model: CoreModel, sit
     assert not dead[_places("loudest_shot") + _places("loudest_footstep")].any()
 
 
+def _without(o: Observation, name: str) -> Observation:
+    """The request without the value that fills the input `name`."""
+    if name in OF_THE_OBJECTIVE:
+        assert o.objective is not None
+        return replace(o, objective=replace(o.objective, **{OBJECTIVE_FIELDS.get(name, name): None}))
+    if name in ("enemy_stance", "teammates"):
+        key = "enemies" if name == "enemy_stance" else "allies"
+        return replace(o, **{key: tuple(replace(c, stance=None) for c in getattr(o, key))})
+    if name == "own_team_alive_frac":
+        return replace(o, team_alive=None, team_size=None)
+    if name in OF_THE_GUNS:
+        return replace(o, guns=None)
+    field = BODY_FIELDS.get(name, (name, None))[0]
+    return replace(o, body=replace(o.body or BodyState(), **{field: None}))
+
+
+def _changes_too(name: str) -> set[int]:
+    """The other inputs that change when a request leaves out the value of `name`."""
+    others = {
+        # A deaf puppet hears again.
+        "deaf": HEARD_PLACES,
+        # Without the flag of the counterattack, the clock of the round counts.
+        "counterattack": _places("counterattack_time_rem"),
+        # Only a prone player of core crawls.
+        "stance": _places("crawl_blocks_reload"),
+        # Without the list, the held gun is not known.
+        **dict.fromkeys(OF_THE_GUNS, _places("weapon_stats")),
+    }
+    return set(others.get(name, ()))
+
+
 def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
     spec: MapSpec, model: CoreModel, situation: SimState
 ) -> None:
@@ -393,48 +674,51 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         start += field.width
     names = [name for name, (_, field) in places.items() if field.reported]
     shares = {field.name for field in SENSE_VALUES}
-    field_of = {"frag_stock": "frags", "throw_busy": "throw_left"}
-    fields = {field_of.get(name, name) for name in names}
-    named = {*OF_THE_OBJECTIVE, "enemy_stance", *HEARD}
-    # A request says these too, but no input of this layout reads them.
-    unread = {"on_ladder", "stance_changing", "gun_lowered", "fire_left", "reload_time"}
-    unread |= {"crawl_blocks_reload", "in_zone", "has_light", "light_on"}
-    assert fields | shares == {f.name for f in dataclasses.fields(BodyState)} - unread | named
-    # A rested puppet on the ground, not an exhausted one in the air.
-    assert {name for name in names if places[name][1].stand_in == 1.0} == {"stamina", "on_ground", "cache_health"}
-    assert {name for name in names if places[name][1].stand_in == 0.0} == set(names) - {
-        "stamina",
-        "on_ground",
-        "cache_health",
-        "frag_stock",
-    }
+    field_of = {name: field for name, (field, _) in BODY_FIELDS.items()}
+    # Not of the body.
+    named = {*OF_THE_OBJECTIVE, *OF_THE_GUNS, "enemy_stance", "teammates", "own_team_alive_frac", *HEARD}
+    of_body = {field_of.get(name, name) for name in names if name not in named}
+    assert of_body | shares == {f.name for f in dataclasses.fields(BodyState)}
+    # A rested puppet on the ground, not an exhausted one in the air, with its whole team.
+    whole = {"stamina", "on_ground", "cache_health", "own_team_alive_frac"}
+    assert {name for name in names if places[name][1].stand_in == 1.0} == whole
+    other = {*whole, "frag_stock", "is_cache"}
+    assert {name for name in names if places[name][1].stand_in == 0.0} == set(names) - other
     mute = [replace(o, sounds=None) for o in seen]
     assert unreported(mute) == HEARD
     vectors = np.asarray(input_vectors(mute, TEAM_SECURITY, spec, model))
     assert not vectors[:, [place for name in HEARD for place in _places(name)]].any()
     for name in sorted(set(names) - HEARD):
-        less = [
-            replace(o, objective=replace(o.objective, **{name: None}))
-            if name in OF_THE_OBJECTIVE and o.objective is not None
-            else replace(o, enemies=tuple(replace(c, stance=None) for c in o.enemies))
-            if name == "enemy_stance"
-            else replace(o, body=replace(o.body or BodyState(), **{field_of.get(name, name): None}))
-            for o in seen
-        ]
-        assert unreported(less) == {name}
+        less = [_without(o, name) for o in seen]
+        # One list fills all inputs of the guns.
+        gone = list(OF_THE_GUNS) if name in OF_THE_GUNS else [name]
+        assert unreported(less) == set(gone)
         vectors = np.asarray(input_vectors(less, TEAM_SECURITY, spec, model))
         place, field = places[name]
+        own = list(range(place.start, place.stop))
         if name == "cache_health":
             is_cache_rows = vectors[:, places["is_cache"][0]].ravel() > 0.5
             assert set(vectors[is_cache_rows, place].ravel().tolist()) == {field.stand_in}, name
             assert set(vectors[~is_cache_rows, place].ravel().tolist()) == {0.0}, name
+        elif name == "is_cache":
+            # The map's own.
+            own = []
+        elif name == "gun_lowered":
+            # Core still lowers the gun in the air, on a ladder and in a blocked crawl; a wall only the plugin tells.
+            assert vectors[:, place].ravel().tolist() == [1.0, 0.0, 0.0]
+        elif name == "teammates":
+            own = own[5::6]
+            assert not vectors[:, own].any()
         else:
-            assert set(vectors[:, place].ravel().tolist()) == {field.stand_in}, name
-        # The deaf puppet hears again; an airborne puppet lowers its gun.
-        others = HEARD_PLACES if name == "deaf" else (_places("gun_lowered") if name == "on_ground" else [])
-        changed = np.flatnonzero((vectors != full).any(axis=0)).tolist()
-        assert changed == [*range(place.start, place.stop), *others], name
-    assert unreported([replace(o, body=None) for o in seen]) == (set(names) | shares) - named
+            for part in gone:
+                assert set(vectors[:, places[part][0]].ravel().tolist()) == {places[part][1].stand_in}, part
+        changed = set(np.flatnonzero((vectors != full).any(axis=0)).tolist())
+        expected = {p for part in gone for p in _places(part)} if name in OF_THE_GUNS else set(own)
+        expected |= _changes_too(name)
+        # Some stances of teammates are 0 already.
+        assert changed <= expected if name in ("teammates", *OF_THE_GUNS) else changed == expected, name
+    from_body = {n for n in names if n not in named} | shares
+    assert unreported([replace(o, body=None) for o in seen]) == from_body
     # Of a deaf puppet with an unknown share, the model hears nothing.
     less = [replace(o, body=replace(o.body or BodyState(), deaf_share=None)) for o in seen]
     assert unreported(less) == shares
@@ -505,7 +789,7 @@ def test_the_puppet_fires_along_its_view_also_with_nobody_in_it(spec: MapSpec, s
     action[:, 9] = 1.0
     seen = reports(situation, spec)
     # The third puppet looks away from everybody.
-    assert [bool(_in_view(o)) for o in seen] == [True, True, False]
+    assert [bool(_in_view(o, o.enemies, 1)) for o in seen] == [True, True, False]
     intents = core_intents(jnp.asarray(action), seen)
     assert [i.fire for i in intents] == [True] * 3
     intents += core_intents(jnp.zeros_like(action), seen)

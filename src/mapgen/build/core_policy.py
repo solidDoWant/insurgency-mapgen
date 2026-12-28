@@ -2,7 +2,8 @@
 
 The inputs come from core's own function. This module only turns what the plugin reports into core's `SimState`, one
 batch row per puppet, because each puppet knows other things. Slot 0 of a row is the puppet, the other slots are the
-enemies that it sees. `CORE_INPUTS` and `CORE_OUTPUTS` name each number of the model and say what the plugin lacks.
+enemies and the teammates that it knows of. `BODY_INPUTS` to `TEAMMATE_INPUTS` and `CORE_OUTPUTS` name each number of
+the model and say what the plugin lacks.
 `tests/sim/test_core_policy.py` compares both with core.
 """
 
@@ -31,6 +32,7 @@ from mapgen.sim.core.adapters import (
     decode_flat_action,
     pickup_order_obs_dim,
 )
+from mapgen.sim.core.ballistics import BallisticsTables
 from mapgen.sim.core.checkpoint import (
     META_NAME,
     WEIGHTS_NAME,
@@ -46,7 +48,7 @@ from mapgen.sim.core.hierarchy import (
     l0_directive_obs_dim,
 )
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
-from mapgen.sim.core.movement import MAX_VIEW_PITCH
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
 from mapgen.sim.core.sight import DEFAULT_FLASH_FULL_TICKS, cast_ray_ring_sdf
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
@@ -56,6 +58,7 @@ from mapgen.sim.core.state import (
     TEAM_INSURGENT,
     TEAM_SECURITY,
     BucketCaps,
+    GearToggleState,
     SimConfig,
     SimState,
     SimStaticTables,
@@ -75,15 +78,26 @@ from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
 from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.movement import PRONE_SPEED
-from mapgen.sim.policy import Contact, GunCount, Observation, Sound, Vec3
+from mapgen.sim.policy import CarriedGun, Contact, GunCount, Observation, Sound, Vec3
 from mapgen.sim.sight import IDLE_CONE
 
 log = logging.getLogger(__name__)
 
 # Seconds of a tick of core when the model doesn't name them.
 DEFAULT_DT: Final = 0.1
-# The slots of a row: the puppet and the enemies that it sees. The model's inputs don't depend on this number.
+# The slots of a row: `SLOTS` for the puppet and the enemies, then `MATES` for the others of its team, then one for an
+# enemy that only stands in the capture zone. The team has slots of its own, so that it takes none from the enemies. The
+# model's inputs don't depend on these numbers.
 SLOTS: Final = 64
+MATES: Final = 32
+ROW: Final = SLOTS + MATES + 1
+# A team of nobody, for the enemies that the puppet knows of: core would count them in the capture zone, where only the
+# plugin knows who stands.
+UNCOUNTED_TEAM: Final = 1
+# The seconds and rounds at which core's inputs are 1.
+RELOAD_SECONDS: Final = 10.0
+READY_SECONDS: Final = 3.0
+OTHER_CLIP: Final = 30.0
 # In the folder of a level-1 model: the level-0 model that it steers.
 LOWER_DIR: Final = "lower"
 # The most frags that a player of core carries: its input counts them as a share of this.
@@ -91,7 +105,22 @@ MOST_FRAGS: Final = DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG]
 # Core's health of a new cache.
 FULL_CACHE: Final = 100.0
 # The `reported` inputs that belong to the active objective.
-OF_THE_OBJECTIVE: Final = frozenset({"counterattack", "cache_health"})
+OF_THE_OBJECTIVE: Final = frozenset(
+    {"counterattack", "cache_health", "is_cache", "round_time_rem", "counterattack_time_rem"}
+)
+# The inputs that a field of `ObjectiveState` with another name fills.
+OBJECTIVE_FIELDS: Final = {"round_time_rem": "round_left", "counterattack_time_rem": "counterattack_left"}
+# The inputs that a field of `BodyState` with another name or scale fills: the field, and the value at which the input
+# is 1.
+BODY_FIELDS: Final = {
+    "frag_stock": ("frags", MOST_FRAGS),
+    "throw_busy": ("throw_left", DEFAULT_THROW_BUSY_SECONDS),
+    "reload_elapsed": ("reload_time", RELOAD_SECONDS),
+    "weapon_ready": ("fire_left", READY_SECONDS),
+    "in_capture_zone": ("in_zone", None),
+}
+# The inputs that the list of guns fills.
+OF_THE_GUNS: Final = ("active_slot", "has_other_slot", "other_slot_ammo")
 # How far ahead of the puppet its walk point lies. The plugin stops a puppet within 16 units of the point.
 WALK_AHEAD: Final = 256.0
 
@@ -131,8 +160,8 @@ BODY_INPUTS: Final = (
     InputField("alive"),
     InputField("stamina", stand_in=1.0, reported=True),
     InputField("on_ground", stand_in=1.0, reported=True),
-    InputField("on_ladder", gap="not yet wired into the puppet bridge"),
-    InputField("stance_changing", gap="not yet wired into the puppet bridge"),
+    InputField("on_ladder", reported=True),
+    InputField("stance_changing", reported=True),
     InputField("team"),
     InputField("in_use"),
     InputField("lean", reported=True),
@@ -140,16 +169,16 @@ BODY_INPUTS: Final = (
     InputField("sights", reported=True),
     InputField("rounds"),
     InputField("spare_rounds"),
-    InputField("active_slot", gap="not yet wired into the puppet bridge"),
-    InputField("has_other_slot", gap="not yet wired into the puppet bridge"),
-    InputField("other_slot_ammo", gap="not yet wired into the puppet bridge"),
+    InputField("active_slot", reported=True),
+    InputField("has_other_slot", reported=True),
+    InputField("other_slot_ammo", reported=True),
     InputField("reloading"),
-    InputField("reload_elapsed", gap="not yet wired into the puppet bridge"),
-    InputField("weapon_ready", gap="not yet wired into the puppet bridge"),
-    InputField("gun_lowered"),
-    InputField("crawl_blocks_reload", gap="not yet wired into the puppet bridge"),
-    InputField("has_light", gap="not yet wired into the puppet bridge"),
-    InputField("light_on", gap="not yet wired into the puppet bridge"),
+    InputField("reload_elapsed", reported=True),
+    InputField("weapon_ready", reported=True),
+    InputField("gun_lowered", reported=True),
+    InputField("crawl_blocks_reload", reported=True),
+    InputField("has_light", reported=True),
+    InputField("light_on", reported=True),
     InputField("blind", reported=True),
     InputField("deaf", reported=True),
     InputField("suppression", reported=True),
@@ -160,11 +189,12 @@ BODY_INPUTS: Final = (
     InputField("capture_progress"),
     InputField("cache_health", stand_in=1.0, reported=True),
     InputField("counterattack", reported=True),
-    InputField("round_time_rem", gap="the plugin does not report the round clock"),
-    InputField("counterattack_time_rem", gap="the plugin does not report the counterattack clock"),
-    InputField("in_capture_zone", gap="not yet wired into the puppet bridge"),
-    InputField("objective_contested", gap="not yet wired into the puppet bridge"),
-    InputField("is_cache"),
+    InputField("round_time_rem", reported=True),
+    InputField("counterattack_time_rem", reported=True),
+    InputField("in_capture_zone", reported=True),
+    InputField("objective_contested"),
+    # -1: what the map says of the stage's objective.
+    InputField("is_cache", stand_in=-1.0, reported=True),
 )
 # A `reported` value that is no input of its own: it changes what the model hears while it is deaf.
 SENSE_VALUES: Final = (InputField("deaf_share", reported=True),)
@@ -183,9 +213,10 @@ TACTICAL_INPUTS: Final = (
 WEAPON_INPUTS: Final = (InputField("weapon_stats", 10),)
 # After the weapon block.
 TEAMMATE_INPUTS: Final = (
-    InputField("own_team_alive_frac"),
-    InputField("vis_allies_count", gap="the puppet bridge does not populate teammate slots yet"),
-    InputField("teammates", 18, gap="the puppet bridge does not populate teammate slots yet"),
+    InputField("own_team_alive_frac", stand_in=1.0, reported=True),
+    InputField("vis_allies_count"),
+    # Only the stances of the teammates can be left out.
+    InputField("teammates", 18, reported=True),
 )
 
 # In the order of the vector.
@@ -208,8 +239,9 @@ CORE_OUTPUTS: Final = (
         "the frag leaves the hand after the draw and the pull, not at once, and no puppet sprints until then",
     ),
     OutputField("detonate", ("detonate",)),
-    OutputField("switch_slot", (), "a puppet keeps its active weapon slot"),
-    OutputField("light_on", (), "a puppet does not toggle its weapon light"),
+    OutputField("switch_slot", ("weapon_place",)),
+    # Only with a flashlight on the gun: without one, the same key switches a laser or takes out a launcher.
+    OutputField("light_on", ("siderail",)),
 )
 
 
@@ -230,19 +262,41 @@ def missing_inputs(rays: int) -> dict[int, InputField]:
     return places
 
 
-def _report(o: Observation, name: str) -> Any:
+def _gun_slots(o: Observation) -> tuple[int, CarriedGun | None, CarriedGun | None]:
+    """Core's active slot, and the guns of its slots: those at the places 0 and 1 of the game.
+
+    A gun alone has place 0, also a pistol. So in core it is in slot 0, as in the training. A second gun of one weapon
+    slot has no place, and a launcher under a barrel is no gun of its own here. With one of them, a knife or a grenade
+    in the hands, the active slot is 0."""
+    guns = {g.place: g for g in o.guns or () if not g.under_barrel and g.place >= 0}
+    second = guns.get(1)
+    return int(second is not None and second.held), guns.get(0), second
+
+
+def _report(o: Observation, name: str) -> Any:  # noqa: PLR0911
     """What the plugin says of a `reported` input, or None."""
     if name in OF_THE_OBJECTIVE:
-        return None if o.objective is None else getattr(o.objective, name)
+        return None if o.objective is None else getattr(o.objective, OBJECTIVE_FIELDS.get(name, name))
     if name in ("loudest_shot", "loudest_footstep"):
         return o.sounds
-    if name == "enemy_stance":
-        return None if any(c.stance is None for c in o.enemies) else o.enemies
+    if name in ("enemy_stance", "teammates"):
+        contacts = o.enemies if name == "enemy_stance" else o.allies
+        return None if any(c.stance is None for c in contacts) else contacts
+    if name == "own_team_alive_frac":
+        return None if o.team_alive is None or not o.team_size else min(o.team_alive / o.team_size, 1.0)
+    if name in OF_THE_GUNS:
+        if o.guns is None:
+            return None
+        active, *slots = _gun_slots(o)
+        other = slots[1 - active]
+        if name == "active_slot":
+            return active
+        if name == "has_other_slot":
+            return other is not None
+        return 0.0 if other is None else (other.count.rounds + other.count.chambered) / OTHER_CLIP
     if o.body is None:
         return None
-    field, most = {"frag_stock": ("frags", MOST_FRAGS), "throw_busy": ("throw_left", DEFAULT_THROW_BUSY_SECONDS)}.get(
-        name, (name, None)
-    )
+    field, most = BODY_FIELDS.get(name, (name, None))
     value = getattr(o.body, field)
     return value if value is None or most is None else min(value / most, 1.0)
 
@@ -252,7 +306,7 @@ def unreported(observations: Sequence[Observation]) -> set[str]:
     objectives there is no counterattack and no cache to report."""
     return {
         field.name
-        for field in (*BODY_INPUTS, *SENSE_VALUES, *TACTICAL_INPUTS)
+        for field in (*BODY_INPUTS, *SENSE_VALUES, *TACTICAL_INPUTS, *TEAMMATE_INPUTS)
         if field.reported
         for o in observations
         if _report(o, field.name) is None and (field.name not in OF_THE_OBJECTIVE or o.objective is not None)
@@ -491,11 +545,12 @@ def _view_cosine(o: Observation, contact: Contact) -> float:
     return sum(a * b for a, b in zip(look, gap, strict=True)) / max(math.hypot(*gap), 1e-6)
 
 
-def _in_view(o: Observation) -> list[Contact]:
-    """The enemies in the simulator's view cone and sight range, nearest first. The plugin reports those behind too."""
+def _in_view(o: Observation, contacts: Sequence[Contact], most: int) -> list[Contact]:
+    """The `most` nearest contacts in the simulator's view cone and sight range, nearest first. The plugin reports those
+    behind too."""
     edge = math.cos(math.radians(IDLE_CONE / 2))
-    seen = [c for c in o.enemies if math.dist(o.position, c.position) <= MAX_RANGE and _view_cosine(o, c) >= edge]
-    return sorted(seen, key=lambda c: math.dist(o.position, c.position))[: SLOTS - 1]
+    seen = [c for c in contacts if math.dist(o.position, c.position) <= MAX_RANGE and _view_cosine(o, c) >= edge]
+    return sorted(seen, key=lambda c: math.dist(o.position, c.position))[:most]
 
 
 @cache
@@ -509,7 +564,7 @@ def weapon_ids() -> Mapping[str, int]:
 
 
 def _blinded(o: Observation) -> bool:
-    """Whether a flash hides every enemy at this step. Core draws it at each step: the longer the flash still lasts, the
+    """Whether a flash hides everybody at this step. Core draws it at each step: the longer the flash still lasts, the
     more often. The same request gives the same draw."""
     left = 0.0 if o.body is None else o.body.blind or 0.0
     return left > 0.0 and random.Random(f"{o.player}/{o.time}").random() < left / (DEFAULT_FLASH_FULL_TICKS * TICK)
@@ -550,17 +605,37 @@ def _spare_rounds(o: Observation) -> int:
     return o.gun.magazines * size
 
 
+def _own_team(o: Observation, least: int) -> tuple[int, int]:
+    """The living and the dead others of its team, as slots, at least `least` of them living. Core's input is the living
+    share of the slots, so a team with too few living for that is taken several times."""
+    myself = o.health > 0
+    alive, size = o.team_alive, o.team_size
+    if alive is None or not size:
+        return least, 0
+    alive = min(alive, size)
+    times = max(1, math.ceil((least + myself) / alive)) if alive else 1
+    size, alive = times * size, times * alive
+    if size > MATES + 1:
+        # More than the slots hold: the nearest share that they can give.
+        size, alive = MATES + 1, round(alive / size * (MATES + 1))
+    living = max(alive - myself, least)
+    return living, max(size - 1 - living, 0)
+
+
 class _Known(NamedTuple):
     """What each puppet knows, one row per puppet. The slots hold the puppet, then the enemies that it sees, then those
-    that make a sound. An enemy can be in both parts: core reads a sound and a sight apart."""
+    that make a sound. An enemy can be in both parts: core reads a sound and a sight apart. From `SLOTS` on stand the
+    others of its team, those that it sees first."""
 
-    position: npt.NDArray[np.float32]  # rows x SLOTS x 3, in the places of the map's tables
-    used: npt.NDArray[np.bool_]  # rows x SLOTS
-    seen: npt.NDArray[np.bool_]  # rows x SLOTS
-    shooting: npt.NDArray[np.bool_]  # rows x SLOTS
-    silenced: npt.NDArray[np.bool_]  # rows x SLOTS
-    speed: npt.NDArray[np.float32]  # rows x SLOTS: over the ground, for the steps of an enemy
-    stance: npt.NDArray[np.int8]  # rows x SLOTS: of an enemy that it sees
+    position: npt.NDArray[np.float32]  # rows x ROW x 3, in the places of the map's tables
+    used: npt.NDArray[np.bool_]  # rows x ROW
+    dead: npt.NDArray[np.bool_]  # rows x ROW
+    zone_marker: npt.NDArray[np.bool_]  # rows x ROW: stands only in the capture zone, to make it contested
+    seen: npt.NDArray[np.bool_]  # rows x ROW
+    shooting: npt.NDArray[np.bool_]  # rows x ROW
+    silenced: npt.NDArray[np.bool_]  # rows x ROW
+    speed: npt.NDArray[np.float32]  # rows x ROW: over the ground, for the steps of an enemy
+    stance: npt.NDArray[np.int8]  # rows x ROW: of those that it sees
     yaw: npt.NDArray[np.float32]
     pitch: npt.NDArray[np.float32]  # up
     health: npt.NDArray[np.float32]
@@ -595,12 +670,13 @@ def _known(
     intervals: npt.NDArray[np.float32],
 ) -> _Known:
     rows = len(observations)
-    position = np.zeros((rows, SLOTS, 3), np.float32)
-    used, seen, shooting, silenced = (np.zeros((rows, SLOTS), np.bool_) for _ in range(4))
-    speed = np.zeros((rows, SLOTS), np.float32)
-    stance = np.zeros((rows, SLOTS), np.int8)
+    position = np.zeros((rows, ROW, 3), np.float32)
+    used, dead, zone_marker, seen, shooting, silenced = (np.zeros((rows, ROW), np.bool_) for _ in range(6))
+    speed = np.zeros((rows, ROW), np.float32)
+    stance = np.zeros((rows, ROW), np.int8)
     for row, o in enumerate(observations):
-        contacts = [] if _blinded(o) else _in_view(o)
+        blinded = _blinded(o)
+        contacts = [] if blinded else _in_view(o, o.enemies, SLOTS - 1)
         places = [o.position, *(c.position for c in contacts)]
         stance[row, 1 : len(places)] = [c.stance or 0 for c in contacts]
         seen[row, 1 : len(places)] = True
@@ -612,10 +688,26 @@ def _known(
             places.append(sound.position)
         position[row, : len(places)] = np.asarray(places) - (*origin, 0.0)
         used[row, : len(places)] = True
+        allies = [] if blinded else _in_view(o, o.allies, MATES - 1)
+        contested = o.objective is not None and o.objective.contested
+        living, fallen = _own_team(o, len(allies) + contested)
+        mates = slice(SLOTS, SLOTS + len(allies))
+        if allies:
+            position[row, mates] = np.asarray([c.position for c in allies]) - (*origin, 0.0)
+        stance[row, mates] = [c.stance or 0 for c in allies]
+        seen[row, mates] = True
+        used[row, SLOTS : SLOTS + living + fallen] = True
+        dead[row, SLOTS + living : SLOTS + living + fallen] = True
+        if contested:
+            # A living one of each team that it doesn't see stands in the zone.
+            zone_marker[row, [SLOTS + len(allies), SLOTS + MATES]] = True
+            used[row, SLOTS + MATES] = True
     guns = [GunCount(0, 0, 0, False) if o.gun is None else o.gun for o in observations]
     return _Known(
         position=position,
         used=used,
+        dead=dead,
+        zone_marker=zone_marker,
         seen=seen,
         shooting=shooting,
         silenced=silenced,
@@ -640,11 +732,18 @@ def _known(
 
 
 def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimConfig, cell_size: float) -> SimState:
-    """The rows as core's state. What `missing_inputs` names gets its stand-in value here."""
-    empty = init_empty_state(jax.random.key(0), known.yaw.shape[0], config.caps)
-    own = jnp.arange(SLOTS) == 0
+    """The rows as core's state. What a request leaves out gets its stand-in value here."""
+    rows = known.yaw.shape[0]
+    empty = init_empty_state(jax.random.key(0), rows, config.caps)
+    slot = jnp.arange(ROW)
     enemy = TEAM_INSURGENT if team == TEAM_SECURITY else TEAM_SECURITY
+    own = (slot == 0) | ((slot >= SLOTS) & (slot < SLOTS + MATES))
+    teams = jnp.where(own, team, UNCOUNTED_TEAM).at[SLOTS + MATES].set(enemy)
     position = jnp.asarray(known.position)
+    zones = tables.objective_zones
+    if zones is not None:
+        center = jnp.nan_to_num(zones[jnp.clip(jnp.asarray(known.stage), 0, zones.shape[0] - 1), :3])
+        position = jnp.where(jnp.asarray(known.zone_marker)[..., None], center[:, None], position)
     # Core takes the area with the nearest centre, not the one that holds the player.
     far = jnp.arange(tables.area_centers.shape[0]) >= tables.num_areas
     gaps = ((position[:, 0, None] - tables.area_centers) ** 2).sum(-1)
@@ -660,15 +759,16 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         yaw=mine(known.yaw, a.yaw),
         pitch=mine(known.pitch, a.pitch),
         health=mine(known.health, jnp.full_like(a.health, 100.0)),
-        alive=mine(known.health > 0, jnp.asarray(known.used)),
+        alive=mine(known.health > 0, jnp.asarray(known.used) & ~jnp.asarray(known.dead)),
         vel=mine(body["velocity"], a.vel.at[..., 0].set(jnp.asarray(known.speed))),
         stance=mine(body["stance"], jnp.asarray(known.stance, a.stance.dtype)),
         # The share of a full bar of 1.
         stamina=mine(body["stamina"], a.stamina),
         # The speed of an enemy is 0 in the air.
         on_ground=mine(body["on_ground"], jnp.ones_like(a.on_ground)),
+        on_ladder=mine(body["on_ladder"], a.on_ladder),
         area_idx=mine(area, a.area_idx),
-        team=jnp.broadcast_to(jnp.where(own, team, enemy), a.team.shape).astype(a.team.dtype),
+        team=jnp.broadcast_to(teams, a.team.shape).astype(a.team.dtype),
         active_mask=jnp.asarray(known.used),
         frag_stock=mine(jnp.round(body["frag_stock"] * MOST_FRAGS), a.frag_stock),
         throw_busy_timer=mine(body["throw_busy"] * DEFAULT_THROW_BUSY_SECONDS, a.throw_busy_timer),
@@ -676,16 +776,28 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
             stamina_max=jnp.ones_like(a.stamina),
             lean=mine(body["lean"], a.motor.lean),
             crouch_frac=mine(body["crouch_share"], a.motor.crouch_frac),
+            stance_timer=mine(body["stance_changing"], a.motor.stance_timer),
+            # Only the lowered gun reads it, so it carries the plugin's flag, whatever lowers the gun.
+            wall_blocked=mine(body["gun_lowered"] > 0, a.motor.wall_blocked),
+            crawl_time=mine(body["crawl_blocks_reload"] * CRAWL_LOWER_SECONDS, a.motor.crawl_time),
         ),
         weapon=a.weapon._replace(
             sights_up=mine(body["sights"], a.weapon.sights_up),
             # Core only asks whether it is above 0.
-            fire_cooldown=jnp.asarray(known.shooting).astype(a.weapon.fire_cooldown.dtype),
+            # The puppet's own is the time until its gun is ready. Core gives none during a reload.
+            fire_cooldown=mine(
+                body["weapon_ready"] * READY_SECONDS, jnp.asarray(known.shooting).astype(a.weapon.fire_cooldown.dtype)
+            ),
             suppressed_weapon=jnp.asarray(known.silenced),
             weapon_id=mine(known.weapon, a.weapon.weapon_id),
             ammo_in_clip=mine(known.rounds, a.weapon.ammo_in_clip),
             ammo_reserve=mine(known.spare_rounds, a.weapon.ammo_reserve),
             reload_kind=mine(known.reloading, a.weapon.reload_kind),
+            reload_elapsed=mine(body["reload_elapsed"] * RELOAD_SECONDS, a.weapon.reload_elapsed),
+            slot=mine(body["active_slot"], a.weapon.slot),
+            # Core only asks whether it is a weapon.
+            other_slot_weapon_id=mine(body["has_other_slot"] - 1, a.weapon.other_slot_weapon_id),
+            other_slot_clip=mine(jnp.round(body["other_slot_ammo"] * OTHER_CLIP), a.weapon.other_slot_clip),
         ),
     )
     sight = empty.perception.sight_matrix.at[:, 0].set(jnp.asarray(known.seen))
@@ -719,8 +831,49 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         cache_health=jnp.asarray(body["cache_health"] * FULL_CACHE, empty.objectives.cache_health.dtype),
         capture_progress=jnp.asarray(known.capture_progress),
         counterattack=jnp.asarray(body["counterattack"]).astype(empty.objectives.counterattack.dtype),
+        # Core has one clock: that of the round, or that of a running counterattack.
+        counter_ticks=jnp.round(
+            jnp.where(body["counterattack"] > 0, body["counterattack_time_rem"], body["round_time_rem"]) / config.dt
+        ).astype(empty.objectives.counter_ticks.dtype),
     )
-    return empty._replace(tick=jnp.asarray(known.tick), agents=agents, perception=perception, objectives=objectives)
+    none = jnp.zeros((rows, ROW), jnp.bool_)
+    gear = GearToggleState(
+        light_on=mine(body["light_on"] > 0, none),
+        laser_on=none,
+        nvg_on=none,
+        has_light=mine(body["has_light"] > 0, none),
+        has_laser=none,
+        has_nvg=none,
+    )
+    return empty._replace(
+        tick=jnp.asarray(known.tick),
+        agents=agents,
+        perception=perception,
+        objectives=objectives,
+        gear=gear,
+    )
+
+
+def _as_reported(known: _Known, tables: SimStaticTables) -> SimStaticTables:
+    """The tables with which core's input function says what the plugin reports.
+
+    Core works out from the map who is in the capture zone and whether a cache stands. So each row gets zones of its
+    own, which reach the puppet or not. A zone of radius 0 holds only those that stand in it to make it contested, one
+    of radius -1 nobody. The plugin has asked the game whether the gun can reload in a crawl, so core's rule for that
+    is off."""
+    weapons = tables.weapon_tables
+    if isinstance(weapons, BallisticsTables):
+        tables = tables._replace(weapon_tables=weapons._replace(can_reload_crawl=None))
+    zones = tables.objective_zones
+    if zones is None:
+        return tables
+    rows = known.yaw.shape[0]
+    contested = jnp.asarray(known.zone_marker)[:, SLOTS + MATES]
+    radius = jnp.where(known.body["in_capture_zone"] > 0, jnp.inf, jnp.where(contested, 0.0, -1.0))
+    zones = jnp.broadcast_to(zones, (rows, *zones.shape))
+    cache = known.body["is_cache"][:, None]
+    zones = zones.at[..., 3].set(radius[:, None]).at[..., 4].set(jnp.where(cache < 0, zones[..., 4], cache))
+    return tables._replace(objective_zones=zones)
 
 
 @partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks"))
@@ -728,7 +881,7 @@ def _vectors(
     known: _Known, tables: SimStaticTables, *, team: int, config: SimConfig, cell_size: float, max_ticks: int
 ) -> jax.Array:
     state = _core_state(known, team, tables, config, cell_size)
-    return build_obs(state, config, max_ticks=max_ticks, tables=tables)[:, 0]
+    return build_obs(state, config, max_ticks=max_ticks, tables=_as_reported(known, tables))[:, 0]
 
 
 def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec, model: CoreModel) -> jax.Array:
@@ -744,7 +897,7 @@ def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec,
         ),
         spec.tables,
         team=team,
-        config=replace(spec.config, dt=model.dt, caps=replace(spec.config.caps, agents=SLOTS, rays=model.rays)),
+        config=replace(spec.config, dt=model.dt, caps=replace(spec.config.caps, agents=ROW, rays=model.rays)),
         cell_size=spec.cell_size,
         max_ticks=max_ticks,
     )
@@ -782,6 +935,10 @@ def core_intents(
         cap = {STANCE_CROUCH: MAX_CROUCH_SPEED, STANCE_PRONE: PRONE_SPEED}.get(stance, fast)
         point, speed = _walk(o, move.move_xy[row, 0], cap)
         throws = int(ordnance.throw_kind[row, 0]) == ORD_FRAG
+        # -1 keeps the gun.
+        to = int(combat.switch_slot[row, 0])
+        gun = None if to < 0 else _gun_slots(o)[1:][to]
+        light = o.body is not None and o.body.has_light is True
         # Core throws along the view after the turn of this tick. Its pitch is up, that of the plugin down.
         yaw = o.view[0] + float(move.yaw_delta[row, 0])
         pitch = float(np.clip(-o.view[1] + float(move.pitch_delta[row, 0]), -MAX_VIEW_PITCH, MAX_VIEW_PITCH))
@@ -802,6 +959,8 @@ def core_intents(
                 throw_kind="frag" if throws else None,
                 throw_view=(yaw, pitch, 0.0) if throws else None,
                 detonate=bool(ordnance.detonate_c4[row, 0]),
+                weapon_place=None if gun is None or gun.held else gun.place,
+                siderail=light and bool(action.gear_toggles[row, 0, 0]),
             )
         )
     return intents

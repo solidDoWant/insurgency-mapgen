@@ -294,8 +294,17 @@ class CoreTeam:
             if last is None:
                 last = replace(observations[0], health=0)
             elif row not in reports:
-                # The objective is the same for the whole team, also for a dead player.
-                last = replace(last, health=0, enemies=(), objective=observations[0].objective)
+                # The objective and the team are the same for the whole team, also for a dead player.
+                now_team = observations[0]
+                last = replace(
+                    last,
+                    health=0,
+                    enemies=(),
+                    allies=(),
+                    objective=now_team.objective,
+                    team_alive=now_team.team_alive,
+                    team_size=now_team.team_size,
+                )
             seen.append(last)
         for row, o in reports.items():
             self._last[row] = o

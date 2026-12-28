@@ -579,15 +579,31 @@ The recording holds `schema_version`, the brain's `seed` and a list of `rounds`.
 `mapgen.build.core_policy` turns a request into the inputs of a model that `mapgen.sim.core` trained. It turns the
 model's outputs into an intent. The build option `puppet_model` lets such a model play the Security puppets.
 
-The numbers come from core's own input function. The brain only fills core's state with what the plugin reports. What
-the plugin does not report is named in `BODY_INPUTS`, `SENSE_VALUES` and `TACTICAL_INPUTS`, with the value that the model reads
-instead. At the load of a model, the log lists them. The values of `body`, `counterattack`, `cache_health` and `sounds` also
-have such stand-ins, because a request can lack them. The log names each one at the first request without it. A test compares both ways on the same situation. All
-other inputs must be equal. `CORE_OUTPUTS` does the same for the orders.
+The numbers come from core's own input function. The brain only fills core's state with what the plugin reports.
+`BODY_INPUTS`, `SENSE_VALUES`, `TACTICAL_INPUTS` and `TEAMMATE_INPUTS` name each input. A request can lack a `reported`
+one. The model then reads the value named there, and the log names it at the first such request. For `is_cache`, that is
+what the map says of the stage. Without a reported clock, the round and counterattack clocks read 0. A test compares both
+ways on the same situation. All other inputs must be equal. `CORE_OUTPUTS` names the orders of each output.
+
+The guns come from `guns`. The `place` of a gun is its slot in core: 0 or 1. A gun alone has place 0, also a pistol. A
+second gun of one weapon slot and a launcher under a barrel are not the other gun of the model. With one of them, a knife
+or a grenade in the hands, the model reads slot 0. The other gun is then the one at place 1.
+
+The output `switch_slot` orders the `place` of that gun as `weapon_place`. If the puppet lacks that gun or holds it,
+there is no order. Without `has_light`, the output `light_on` gives no `siderail` order. On a gun without a flashlight, the same key
+switches a laser or takes out a launcher.
+
+Of the `allies`, the model sees those that core shows: in the view cone and the sight range, and none while a flash
+hides everybody. The share of the living team is `team_alive` by `team_size`. The state of a puppet has 32 slots for its
+team. A team of more than 33 gives the nearest share that these hold.
 
 Some differences lie in how the game reports a value that both sides have:
 
-- Fire hides no enemy from a puppet. In core it does.
+- Fire hides nobody from a puppet. In core it does.
+- On a night map, core hides a far player in the dark. A light or goggles of the observer, or the light of that player,
+  show it. The bridge does not look at the light.
+- `gun_lowered` is the flag of the game. Core also lowers the gun in the air, on a ladder and in a blocked crawl. So the
+  input is 1 there, whatever the game says.
 - Smoke hides an enemy by the game's rule for its bots. Two things differ from core: up to 64 units a puppet sees through
   smoke, and the dust of a blast hides an enemy for a short time.
 - A flash hides all enemies from the model at some steps, by core's rule. The longer it still lasts, the more often. The
@@ -646,9 +662,11 @@ The option `puppet_model` names a folder in `core-models` on the artifacts volum
 
 An older model has no digests. It still loads, and the log says what was not compared.
 
-A level-1 model above a level-0 model gives no actions of its own. It shifts the actions of the level-0 model. That one
-decides at each request, with a memory of its own, and core's function puts both together. Without the folder `lower`,
-the model is refused.
+A level-1 model above a level-0 model gives no actions of its own. It gives a directive: a place to go to, a direction to
+watch, the urgency and the wish to throw. The brain keeps the directive in the places of the map. At each request it turns
+the directive into the view of the puppet, as extra inputs of the level-0 model. Only the level-0 model gives the actions.
+It decides at each request, with a memory of its own. Without the folder `lower`, the model is refused. A level-0 model that
+plays alone reads "no directive".
 
 A level-2 model is refused too. Its outputs are orders for groups of bots, not the actions of one bot.
 
@@ -665,7 +683,7 @@ A level-2 model is refused too. Its outputs are orders for groups of bots, not t
   puppet with no new command keeps its last one.
 - Without `running` in the requests, the model decides from the first request and its clock is `time`.
 - The plugin does not report a dead puppet. The model then goes on with the last report, with no health and nobody in
-  sight.
+  sight. The objective and the numbers of the team are those of the living puppets.
 - A new player starts with an empty memory. When all 32 places are taken, it gets the place that was silent for the
   longest time.
 - The model decides every `stride` ticks of its training. The puppet repeats the action in between.
