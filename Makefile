@@ -184,23 +184,35 @@ test-ci-unit: ## Run CI meta-tests in a single process without JAX.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/ci
 
+.PHONY: list-sim-unit-a
+list-sim-unit-a: ## Print the test files selected for shard 0/2 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 0/2 --extra $(SIM_UNIT_EXTRA_TESTS)
+
+.PHONY: list-sim-unit-b
+list-sim-unit-b: ## Print the test files selected for shard 1/2 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 1/2 --extra $(SIM_UNIT_EXTRA_TESTS)
+
+.PHONY: list-sim-jit-smoke
+list-sim-jit-smoke: ## Print the test files selected for sim-jit-smoke without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py jit-smoke
+
 .PHONY: test-sim-unit-a
 test-sim-unit-a: ## Run shard 0/2 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --shard 0/2 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 0/2 --extra $(SIM_UNIT_EXTRA_TESTS)); \
 	if [ $${#files[@]} -eq 0 ]; then \
 		echo "test-sim-unit-a: no files selected"; \
 	else \
+		./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
 		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"; \
 	fi
 
 .PHONY: test-sim-unit-b
 test-sim-unit-b: ## Run shard 1/2 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --shard 1/2 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 1/2 --extra $(SIM_UNIT_EXTRA_TESTS)); \
 	if [ $${#files[@]} -eq 0 ]; then \
 		echo "test-sim-unit-b: no files selected"; \
 	else \
+		./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
 		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"; \
 	fi
 
@@ -220,11 +232,11 @@ test-unit-eager: ## Opt-in eager run (`MAPGEN_TEST_EAGER=1`) of unit and non-jit
 
 .PHONY: test-sim-jit-smoke
 test-sim-jit-smoke: ## Run fast compiled XLA JIT smoke tests (`@pytest.mark.jit`, excluding slow_bench).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py jit-smoke); \
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py jit-smoke); \
 	if [ $${#files[@]} -eq 0 ]; then \
 		echo "test-sim-jit-smoke: no files selected"; \
 	else \
+		./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
 		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "jit and not corpus and not service and not real_run and not slow_bench" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}" || [ $$? -eq 5 ]; \
 	fi
 

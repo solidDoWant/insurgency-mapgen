@@ -13,6 +13,7 @@ import json
 import math
 import os
 import subprocess
+from collections import deque
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -23,6 +24,7 @@ PAUSED_LIST = Path("tests/paused_model_tests.txt")
 FILE_SECONDS_PATH = Path("tests/ci/file_seconds.json")
 SIM_TEST_DIR = Path("tests/sim")
 DEFAULT_FILE_SECONDS = 1.0
+UNMEASURED_SECONDS_PER_TEST = 2.0
 PR_BASE_ENV = "MAPGEN_CI_PR_BASE"
 _FULL_SUITE_TRIGGERS = (
     "ci.yaml",
@@ -35,6 +37,40 @@ _FULL_SUITE_TRIGGERS = (
     "tests/sim/conftest.py",
 )
 _FULL_SUITE_PREFIXES = ("scripts/ci/", "packages/")
+# High-fanout hub and top-level orchestrator modules across which PR reverse-import
+# scoping stops transitive expansion when reached indirectly. Direct edits to these
+# modules still run all of their direct test importers.
+_FANOUT_BARRIER_MODULES: frozenset[str] = frozenset(
+    {
+        "src/mapgen/build/core_players.py",
+        "src/mapgen/build/core_policy.py",
+        "src/mapgen/cli.py",
+        "src/mapgen/sim/core/adapters.py",
+        "src/mapgen/sim/core/calibrator.py",
+        "src/mapgen/sim/core/checkpoint.py",
+        "src/mapgen/sim/core/exams.py",
+        "src/mapgen/sim/core/hierarchy.py",
+        "src/mapgen/sim/core/map_bridge.py",
+        "src/mapgen/sim/core/scripted_policy.py",
+        "src/mapgen/sim/core/state.py",
+        "src/mapgen/sim/core/step.py",
+        "src/mapgen/sim/core/train_runner.py",
+        "src/mapgen/sim/core_replays.py",
+        "src/mapgen/sim/livematch.py",
+        "src/mapgen/sim/rl_trainer_core.py",
+    }
+)
+# Any source module with at least this many direct reverse importers also acts as a
+# transitive fanout barrier on PRs, preventing future hubs from pulling in the full suite.
+_FANOUT_BARRIER_DEGREE = 10
+# Maximum reverse-import traversal depth for PR scoping (depth 1 = direct importers,
+# depth 2 = importers of non-barrier helper modules).
+_MAX_TRANSITIVE_DEPTH = 2
+# Fast core smoke tests always included when any module under src/mapgen/sim/core/ changes.
+_CORE_SMOKE_FILES: tuple[str, ...] = (
+    "tests/sim/test_core_state.py",
+    "tests/sim/test_core_step.py",
+)
 
 
 def _read_path_list(path: Path) -> set[str]:
@@ -84,6 +120,25 @@ def parse_shard(spec: str) -> tuple[int, int]:
     return index, count
 
 
+def _estimate_unmeasured_seconds(root: Path, rel: str) -> float:
+    """Estimate duration for a test file absent from ``file_seconds.json`` from its test count."""
+    path = root / rel
+    if not path.is_file():
+        return DEFAULT_FILE_SECONDS
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return DEFAULT_FILE_SECONDS
+    test_count = sum(
+        1
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+    )
+    if test_count <= 0:
+        return DEFAULT_FILE_SECONDS
+    return max(DEFAULT_FILE_SECONDS, test_count * UNMEASURED_SECONDS_PER_TEST)
+
+
 def shard_files(
     files: Iterable[str],
     shard_index: int,
@@ -95,9 +150,10 @@ def shard_files(
     """Partition ``files`` into ``shard_count`` balanced shards via greedy LPT bin-packing.
 
     Files are ordered longest-first using measured durations from
-    ``tests/ci/file_seconds.json`` (breaking ties by POSIX path) and assigned to
-    the currently least-loaded shard (breaking ties by shard length, then shard
-    index). The returned list for ``shard_index`` is sorted by path.
+    ``tests/ci/file_seconds.json`` (falling back to a test-count estimate for
+    unmeasured files, breaking ties by POSIX path) and assigned to the currently
+    least-loaded shard (breaking ties by shard length, then shard index). The
+    returned list for ``shard_index`` is sorted by path.
     """
     if shard_count < 1 or not (0 <= shard_index < shard_count):
         raise ValueError(f"invalid shard {shard_index}/{shard_count}")
@@ -107,15 +163,22 @@ def shard_files(
 
     timings = _read_file_seconds(root / FILE_SECONDS_PATH) if file_seconds is None else file_seconds
 
-    def _weight(rel: str) -> float:
-        raw = timings.get(rel, DEFAULT_FILE_SECONDS)
-        return float(raw) if math.isfinite(raw) and raw >= 0 else DEFAULT_FILE_SECONDS
+    measured: list[tuple[str, float]] = []
+    unmeasured: list[tuple[str, float]] = []
+    for rel in unique:
+        raw = timings.get(rel)
+        if raw is not None and math.isfinite(raw) and raw >= 0:
+            measured.append((rel, float(raw)))
+        else:
+            unmeasured.append((rel, _estimate_unmeasured_seconds(root, rel)))
 
-    ordered = sorted(unique, key=lambda rel: (-_weight(rel), rel))
+    ordered = [
+        *sorted(measured, key=lambda item: (-item[1], item[0])),
+        *sorted(unmeasured, key=lambda item: (-item[1], item[0])),
+    ]
     loads = [0.0] * shard_count
     buckets: list[list[str]] = [[] for _ in range(shard_count)]
-    for rel in ordered:
-        weight = _weight(rel)
+    for rel, weight in ordered:
         target = min(range(shard_count), key=lambda i: (loads[i], len(buckets[i]), i))
         buckets[target].append(rel)
         loads[target] += weight
@@ -166,8 +229,27 @@ def _git_changed_files(root: Path, base: str) -> set[str] | None:
     return {Path(line.strip()).as_posix() for line in proc.stdout.splitlines() if line.strip()}
 
 
+def _resolve_import_from_module(pkg_mod: str, node: ast.ImportFrom, *, is_package: bool) -> str:
+    """Resolve an ``ast.ImportFrom`` module name, including relative imports."""
+    if node.level == 0:
+        return node.module or ""
+    parts = pkg_mod.split(".")
+    if not is_package:
+        parts = parts[:-1]
+    if node.level > 1:
+        parts = parts[: -(node.level - 1)]
+    if node.module:
+        parts.append(node.module)
+    return ".".join(p for p in parts if p)
+
+
 def _build_reverse_import_graph(root: Path) -> dict[str, set[str]]:
-    """Build a direct module reverse-import graph without ``__init__.py`` sibling fanout."""
+    """Build a direct module reverse-import graph without ``__init__.py`` sibling fanout.
+
+    Resolves symbol-level re-exports declared in ``__init__.py`` files directly to
+    their defining submodule so ``from mapgen.sim.core import scripted_sim_action``
+    links straight to ``scripted_policy.py`` without pulling in unrelated siblings.
+    """
     mod_to_file: dict[str, str] = {}
     file_to_mod: dict[str, str] = {}
     src_dir = root / "src" / "mapgen"
@@ -188,27 +270,55 @@ def _build_reverse_import_graph(root: Path) -> dict[str, set[str]]:
         mod_to_file[mod] = rel
         file_to_mod[rel] = mod
 
+    reexports: dict[tuple[str, str], str] = {}
+    for rel, pkg_mod in file_to_mod.items():
+        if not rel.endswith("/__init__.py"):
+            continue
+        try:
+            tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            mod_name = _resolve_import_from_module(pkg_mod, node, is_package=True)
+            target = mod_to_file.get(mod_name)
+            if target is not None and not target.endswith("/__init__.py"):
+                for alias in node.names:
+                    if alias.name != "*":
+                        reexports[(pkg_mod, alias.asname or alias.name)] = target
+
     rev: dict[str, set[str]] = {}
-    for rel in file_to_mod:
+    for rel, cur_mod in file_to_mod.items():
         if rel.endswith("/__init__.py"):
             continue
         try:
             tree = ast.parse((root / rel).read_text(encoding="utf-8"))
         except (OSError, SyntaxError, UnicodeDecodeError):
             continue
-        imports: set[str] = set()
+        targets: set[str] = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    imports.add(alias.name)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imports.add(node.module)
+                    target = mod_to_file.get(alias.name)
+                    if target is not None and not target.endswith("/__init__.py"):
+                        targets.add(target)
+            elif isinstance(node, ast.ImportFrom):
+                mod_name = _resolve_import_from_module(cur_mod, node, is_package=False)
+                if not mod_name:
+                    continue
+                target = mod_to_file.get(mod_name)
+                if target is not None and not target.endswith("/__init__.py"):
+                    targets.add(target)
                 for alias in node.names:
-                    imports.add(f"{node.module}.{alias.name}")
-        for imp in imports:
-            target = mod_to_file.get(imp)
-            if target is not None and not target.endswith("/__init__.py"):
-                rev.setdefault(target, set()).add(rel)
+                    sub_target = mod_to_file.get(f"{mod_name}.{alias.name}")
+                    if sub_target is not None and not sub_target.endswith("/__init__.py"):
+                        targets.add(sub_target)
+                    reexported = reexports.get((mod_name, alias.name))
+                    if reexported is not None:
+                        targets.add(reexported)
+        for target in targets:
+            rev.setdefault(target, set()).add(rel)
     return rev
 
 
@@ -219,7 +329,14 @@ def filter_pr_affected_files(
     base: str,
     changed: Iterable[str] | None = None,
 ) -> list[str]:
-    """Keep only stage test files changed directly or transitively importing a changed module.
+    """Keep stage test files changed directly or importing a changed module, bounded by hubs.
+
+    Traverses the reverse-import graph up to ``_MAX_TRANSITIVE_DEPTH`` hops, stopping
+    transitive expansion across high-fanout hub/orchestrator modules
+    (``_FANOUT_BARRIER_MODULES`` or modules with ``>= _FANOUT_BARRIER_DEGREE`` direct
+    reverse importers). Directly edited hub modules still run all of their direct
+    test importers, and any change under ``src/mapgen/sim/core/`` always includes the
+    fast core smoke tests.
 
     Falls back to the full ``files`` list if git diff fails, no changed files are detected,
     or any global CI/conftest/package file changed.
@@ -236,13 +353,24 @@ def filter_pr_affected_files(
 
     rev = _build_reverse_import_graph(root)
     affected = set(changed_set)
-    stack = list(changed_set)
-    while stack:
-        cur = stack.pop()
+    visited = set(changed_set)
+    queue: deque[tuple[str, int]] = deque((c, 0) for c in changed_set)
+    while queue:
+        cur, depth = queue.popleft()
         for dep in rev.get(cur, ()):
-            if dep not in affected:
-                affected.add(dep)
-                stack.append(dep)
+            affected.add(dep)
+            if dep in visited or not dep.startswith("src/"):
+                continue
+            if depth + 1 >= _MAX_TRANSITIVE_DEPTH:
+                continue
+            if dep in _FANOUT_BARRIER_MODULES or len(rev.get(dep, ())) >= _FANOUT_BARRIER_DEGREE:
+                continue
+            visited.add(dep)
+            queue.append((dep, depth + 1))
+
+    if any(c.startswith("src/mapgen/sim/core/") for c in changed_set):
+        affected.update(_CORE_SMOKE_FILES)
+
     return [rel for rel in all_files if rel in affected]
 
 
