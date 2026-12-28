@@ -250,7 +250,7 @@ def test_patrol_defenders_investigate_gunshot_and_rally_when_objective_contested
     sim_map = _flank_arena_simmap()
     spec = map_spec_from_simmap(sim_map, num_agents=8, num_rays=0, shift_to_origin=False)
     state, _ = sim_reset(jax.random.key(15), spec.tables, spec.config, batch_size=1, rules=spec.rules)
-    params = default_scripted_params(spec.tables, spec.rules)
+    params = default_scripted_params(spec.tables, spec.rules)._replace(defender_anchor_frac=0.25)
 
     # Place patrol defenders at mid_center (area 5, x=400, y=240) and anchor at objective (area 7, x=560, y=240).
     # Place an attacker shooting in mid_left (area 4, x=400, y=80) without LOS.
@@ -328,7 +328,7 @@ def test_patrol_staggered_waypoints_jit_vmap_and_dtype_hygiene() -> None:
         ),
         perception=state.perception._replace(sight_matrix=jnp.zeros((2, 8, 8), dtype=jnp.bool_)),
     )
-    params = default_scripted_params(spec.tables, spec.rules)
+    params = default_scripted_params(spec.tables, spec.rules)._replace(defender_anchor_frac=0.25)
 
     def _policy_call(key: jax.Array, st: SimState, pol_params: ScriptedPolicyParams) -> SimAction:
         return scripted_sim_action(key, st, spec.tables, spec.config, rules=spec.rules, params=pol_params)
@@ -369,3 +369,28 @@ def test_patrol_staggered_waypoints_jit_vmap_and_dtype_hygiene() -> None:
     )
     act_vmap = vmapped(keys, jnp.asarray([True, False], dtype=jnp.bool_))
     assert act_vmap.move.move_xy.shape == (2, 2, 8, 2)
+
+
+def test_default_defender_anchor_ratio_keeps_most_defenders_spread_around_objective() -> None:
+    sim_map = _flank_arena_simmap()
+    spec = map_spec_from_simmap(sim_map, num_agents=16, num_rays=0, shift_to_origin=False)
+    state, _ = sim_reset(jax.random.key(30), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    params = default_scripted_params(spec.tables, spec.rules)
+    assert abs(params.defender_anchor_frac - 0.75) < 1e-6
+    assert params.defender_anchor_spread_radius > 0.0
+
+    # Place all 8 defenders at the objective (area 7, x=560, y=240) with no visible enemies.
+    att_pos = jnp.broadcast_to(jnp.asarray([[[80.0, 240.0, 0.0]]], dtype=jnp.float32), (1, 8, 3))
+    def_pos = jnp.broadcast_to(jnp.asarray([[[560.0, 240.0, 0.0]]], dtype=jnp.float32), (1, 8, 3))
+    pos = jnp.concatenate([att_pos, def_pos], axis=1)
+    areas = jnp.asarray([[0] * 8 + [7] * 8], dtype=jnp.int32)
+    base_state = state._replace(
+        agents=state.agents._replace(pos=pos, area_idx=areas),
+        perception=state.perception._replace(sight_matrix=jnp.zeros((1, 16, 16), dtype=jnp.bool_)),
+    )
+    act = scripted_sim_action(jax.random.key(31), base_state, spec.tables, spec.config, rules=spec.rules, params=params)
+    move_xy = np.asarray(act.move.move_xy[0, 8:])
+    # Rank 0 (slot 8) holds the objective center (near zero movement); at least one anchored
+    # defender spreads vertically (|vy| > 0.2) onto flank nav areas rather than stacking on slot 8.
+    assert np.linalg.norm(move_xy[0]) < 0.2
+    assert float(np.max(np.abs(move_xy[1:6, 1]))) > 0.2

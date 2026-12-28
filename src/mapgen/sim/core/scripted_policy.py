@@ -126,7 +126,9 @@ _AIM_ERR_DIST_REF: Final = 300.0
 _AIM_ERR_DIST_MIN_MULT: Final = 0.85
 _AIM_ERR_DIST_MAX_MULT: Final = 1.05
 # Defender patrol and noise-investigation defaults (simulator ticks are 0.1 s).
-_DEFAULT_DEFENDER_ANCHOR_FRAC: Final = 0.25
+_DEFAULT_DEFENDER_ANCHOR_FRAC: Final = 0.75
+_DEFAULT_DEFENDER_ANCHOR_SPREAD_RADIUS: Final = 280.0
+_ANCHOR_SPREAD_SPAWN_DIST_FRAC: Final = 0.20
 _DEFAULT_DEFENDER_PATROL_PERIOD_TICKS: Final = 600
 _DEFAULT_DEFENDER_INVESTIGATE_TICKS: Final = 150
 _PATROL_GUNSHOT_MAX_DIST: Final = 1800.0
@@ -161,6 +163,7 @@ class ScriptedPolicyParams(NamedTuple):
     flash_fuse_s: float = _FLASH_FUSE_S
     defender_patrol_enabled: bool = True
     defender_anchor_frac: float = _DEFAULT_DEFENDER_ANCHOR_FRAC
+    defender_anchor_spread_radius: float = _DEFAULT_DEFENDER_ANCHOR_SPREAD_RADIUS
     defender_patrol_period_ticks: int = _DEFAULT_DEFENDER_PATROL_PERIOD_TICKS
     defender_investigate_ticks: int = _DEFAULT_DEFENDER_INVESTIGATE_TICKS
 
@@ -1109,6 +1112,36 @@ def _defender_investigation_target(
     return has_cue, cue_xyz
 
 
+def _defender_anchor_spread_goals(
+    tables: SimStaticTables,
+    cfg: ScriptedPolicyParams,
+    *,
+    obj_xyz: jax.Array,
+    obj_xyz_bc: jax.Array,
+    obj_goal_area: jax.Array,
+    att_spawn_xyz: jax.Array,
+    has_att_spawn: jax.Array,
+    def_rank: jax.Array,
+    anchor_count: jax.Array,
+    b_idx: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Compute spread nav-area goals ``(anchor_area, anchor_xyz, eff_spread)`` around the objective."""
+    raw_spread = jnp.maximum(jnp.asarray(cfg.defender_anchor_spread_radius, dtype=jnp.float32), jnp.float32(0.0))
+    spawn_dist = jnp.linalg.norm(obj_xyz[:, :2] - att_spawn_xyz[:, :2], axis=-1)
+    max_spread = jnp.where(has_att_spawn, spawn_dist * jnp.float32(_ANCHOR_SPREAD_SPAWN_DIST_FRAC), raw_spread)
+    eff_spread = jnp.minimum(raw_spread, max_spread)[:, None]
+    spread_slots = jnp.maximum(anchor_count - jnp.int32(1), jnp.int32(1))
+    spread_idx = jnp.maximum(def_rank - jnp.int32(1), jnp.int32(0))
+    spread_theta = (jnp.float32(2.0 * jnp.pi) * spread_idx.astype(jnp.float32)) / spread_slots.astype(jnp.float32)
+    spread_offset_xy = jnp.stack([jnp.cos(spread_theta), jnp.sin(spread_theta)], axis=-1) * eff_spread[..., None]
+    raw_anchor_xyz = obj_xyz_bc.at[..., :2].add(spread_offset_xy)
+    anchor_area = _resolve_agent_point_area(raw_anchor_xyz, obj_goal_area, tables, b_idx)
+    centers = tables.area_centers.astype(jnp.float32)
+    safe_anchor_area = jnp.clip(anchor_area, 0, int(centers.shape[-2]) - 1)
+    anchor_xyz = centers[b_idx, safe_anchor_area, :] if centers.ndim == 3 else centers[safe_anchor_area, :]
+    return anchor_area, anchor_xyz, eff_spread
+
+
 def _select_defender_patrol_goal(
     state: SimState,
     tables: SimStaticTables,
@@ -1131,7 +1164,7 @@ def _select_defender_patrol_goal(
     batch_size, num_agents = agents.alive.shape
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
 
-    # Split living defenders into objective anchors (~25%, at least 1) and roaming patrol bots.
+    # Split living defenders into objective anchors (~75%, 6 of 8) and roaming patrol bots.
     is_att = agents.team == attacking_team
     is_def = live & (~is_att) & (agents.team != TEAM_NONE)
     patrol_enabled = jnp.asarray(cfg.defender_patrol_enabled, dtype=jnp.bool_)
@@ -1187,6 +1220,30 @@ def _select_defender_patrol_goal(
     engage_xyz = jnp.where(sees_enemy[..., None], enemy_pos, cue_xyz)
     engage_area = _resolve_agent_point_area(engage_xyz, cur_area, tables, b_idx)
 
+    # Spread non-primary anchored defenders around the objective onto distinct valid nav areas
+    # so they hold surrounding angles instead of stacking on one point.
+    anchor_area, anchor_xyz, eff_spread = _defender_anchor_spread_goals(
+        tables,
+        cfg,
+        obj_xyz=obj_xyz,
+        obj_xyz_bc=obj_xyz_bc,
+        obj_goal_area=obj_goal_area,
+        att_spawn_xyz=att_spawn_xyz,
+        has_att_spawn=has_att_spawn,
+        def_rank=def_rank,
+        anchor_count=anchor_count,
+        b_idx=b_idx,
+    )
+    use_anchor_spread = (
+        patrol_enabled
+        & is_def
+        & (~is_patrol_def)
+        & (def_rank > jnp.int32(0))
+        & has_obj_bc
+        & (~obj_contested_bc)
+        & (eff_spread > jnp.float32(0.0))
+    )
+
     # Priority for patrol defenders: visible enemy > contested objective > noise/sighting > patrol route.
     use_enemy_target = is_patrol_def & sees_enemy
     use_rally_obj = is_patrol_def & (~sees_enemy) & obj_contested_bc
@@ -1199,12 +1256,12 @@ def _select_defender_patrol_goal(
         & has_att_spawn[:, None]
         & has_patrol_route[:, None]
     )
-    use_custom_goal = use_enemy_target | use_cue_target | use_patrol_route
+    use_custom_goal = use_enemy_target | use_cue_target | use_patrol_route | use_anchor_spread
 
     goal_area = jnp.where(
         use_enemy_target | use_cue_target,
         engage_area,
-        jnp.where(use_patrol_route, patrol_area, obj_goal_area),
+        jnp.where(use_patrol_route, patrol_area, jnp.where(use_anchor_spread, anchor_area, obj_goal_area)),
     )
     goal_xyz = jnp.where(
         use_enemy_target[..., None],
@@ -1212,7 +1269,11 @@ def _select_defender_patrol_goal(
         jnp.where(
             use_cue_target[..., None],
             cue_xyz,
-            jnp.where(use_patrol_route[..., None], patrol_xyz, obj_xyz_bc),
+            jnp.where(
+                use_patrol_route[..., None],
+                patrol_xyz,
+                jnp.where(use_anchor_spread[..., None], anchor_xyz, obj_xyz_bc),
+            ),
         ),
     )
     has_goal = jnp.where(use_custom_goal, jnp.ones_like(has_obj_bc), has_obj_bc)
