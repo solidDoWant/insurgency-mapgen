@@ -8,8 +8,11 @@ deselect them by marker during collection.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import math
+import os
+import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -20,6 +23,18 @@ PAUSED_LIST = Path("tests/paused_model_tests.txt")
 FILE_SECONDS_PATH = Path("tests/ci/file_seconds.json")
 SIM_TEST_DIR = Path("tests/sim")
 DEFAULT_FILE_SECONDS = 1.0
+PR_BASE_ENV = "MAPGEN_CI_PR_BASE"
+_FULL_SUITE_TRIGGERS = (
+    "ci.yaml",
+    "Makefile",
+    "pyproject.toml",
+    "uv.lock",
+    "flake.lock",
+    "flake.nix",
+    "tests/conftest.py",
+    "tests/sim/conftest.py",
+)
+_FULL_SUITE_PREFIXES = ("scripts/ci/", "packages/")
 
 
 def _read_path_list(path: Path) -> set[str]:
@@ -136,6 +151,101 @@ def list_sim_unit_files(root: Path = ROOT, extras: Iterable[str] = ()) -> list[s
     return sorted(rel for rel in candidates if rel not in excluded and (root / rel).is_file())
 
 
+def _git_changed_files(root: Path, base: str) -> set[str] | None:
+    """Return repository-relative POSIX paths changed between ``base`` and ``HEAD``, or ``None`` on git failure."""
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--name-only", f"{base}...HEAD"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return {Path(line.strip()).as_posix() for line in proc.stdout.splitlines() if line.strip()}
+
+
+def _build_reverse_import_graph(root: Path) -> dict[str, set[str]]:
+    """Build a direct module reverse-import graph without ``__init__.py`` sibling fanout."""
+    mod_to_file: dict[str, str] = {}
+    file_to_mod: dict[str, str] = {}
+    src_dir = root / "src" / "mapgen"
+    tests_dir = root / "tests"
+    py_files: list[Path] = []
+    if src_dir.is_dir():
+        py_files.extend(src_dir.rglob("*.py"))
+    if tests_dir.is_dir():
+        py_files.extend(tests_dir.rglob("*.py"))
+    for path in py_files:
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith("src/"):
+            mod = rel[4:-3].replace("/", ".")
+            if mod.endswith(".__init__"):
+                mod = mod[:-9]
+        else:
+            mod = rel[:-3].replace("/", ".")
+        mod_to_file[mod] = rel
+        file_to_mod[rel] = mod
+
+    rev: dict[str, set[str]] = {}
+    for rel in file_to_mod:
+        if rel.endswith("/__init__.py"):
+            continue
+        try:
+            tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        imports: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imports.add(alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imports.add(node.module)
+                for alias in node.names:
+                    imports.add(f"{node.module}.{alias.name}")
+        for imp in imports:
+            target = mod_to_file.get(imp)
+            if target is not None and not target.endswith("/__init__.py"):
+                rev.setdefault(target, set()).add(rel)
+    return rev
+
+
+def filter_pr_affected_files(
+    files: Iterable[str],
+    *,
+    root: Path = ROOT,
+    base: str,
+    changed: Iterable[str] | None = None,
+) -> list[str]:
+    """Keep only stage test files changed directly or transitively importing a changed module.
+
+    Falls back to the full ``files`` list if git diff fails, no changed files are detected,
+    or any global CI/conftest/package file changed.
+    """
+    all_files = sorted({Path(rel).as_posix() for rel in files})
+    changed_set = _git_changed_files(root, base) if changed is None else {Path(c).as_posix() for c in changed}
+    if not changed_set:
+        return all_files
+    if any(c in _FULL_SUITE_TRIGGERS or c.startswith(_FULL_SUITE_PREFIXES) for c in changed_set):
+        return all_files
+    # If any non-Python data file under src/mapgen/sim/ changed (e.g. weapon_stats.json), run full sim suite.
+    if any(c.startswith("src/mapgen/sim/") and not c.endswith(".py") for c in changed_set):
+        return all_files
+
+    rev = _build_reverse_import_graph(root)
+    affected = set(changed_set)
+    stack = list(changed_set)
+    while stack:
+        cur = stack.pop()
+        for dep in rev.get(cur, ()):
+            if dep not in affected:
+                affected.add(dep)
+                stack.append(dep)
+    return [rel for rel in all_files if rel in affected]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("jit-smoke", "sim-unit"), help="CI stage whose file list to emit.")
@@ -152,9 +262,16 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Emit only shard INDEX/COUNT (0-indexed) using balanced LPT bin-packing.",
     )
+    parser.add_argument(
+        "--pr-base",
+        default=os.environ.get(PR_BASE_ENV, ""),
+        help=f"Git base ref for PR-scoped affected test filtering (default: ${PR_BASE_ENV}).",
+    )
     args = parser.parse_args(argv)
 
     files = list_jit_smoke_files(args.root) if args.stage == "jit-smoke" else list_sim_unit_files(args.root, args.extra)
+    if args.pr_base:
+        files = filter_pr_affected_files(files, root=args.root, base=args.pr_base)
     if args.shard is not None:
         shard_index, shard_count = args.shard
         files = shard_files(files, shard_index, shard_count, root=args.root)

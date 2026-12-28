@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from scripts.ci.list_stage_files import filter_pr_affected_files, list_jit_smoke_files, list_sim_unit_files
 
 from tests.ci import result_cache as rc
 from tests.ci import select_tests as st
@@ -384,3 +385,24 @@ def test_sim_unit_stage_runs_sim_groups_guard_on_sim_test_changes() -> None:
         target = re.search(rf"^{target_name}:.*\n((?:\t.*\n)+)", makefile, re.M)
         assert target is not None, target_name
         assert "$(SIM_UNIT_EXTRA_TESTS)" in target.group(1), target_name
+
+
+def test_list_stage_files_pr_affected_filtering() -> None:
+    root = sc.ROOT
+    all_jit = list_jit_smoke_files(root)
+    all_sim = list_sim_unit_files(root)
+
+    # Focused edit on hierarchy.py narrows jit-smoke and sim-unit strictly to importing tests.
+    jit_hier = filter_pr_affected_files(
+        all_jit, root=root, base="origin/master", changed=["src/mapgen/sim/core/hierarchy.py"]
+    )
+    sim_exams = filter_pr_affected_files(
+        all_sim, root=root, base="origin/master", changed=["src/mapgen/sim/core/exams.py"]
+    )
+    assert 0 < len(jit_hier) < len(all_jit)
+    assert "tests/sim/test_core_exams.py" in sim_exams
+    assert len(sim_exams) < len(all_sim)
+
+    # Global infra edit falls back to full suite.
+    assert filter_pr_affected_files(all_jit, root=root, base="origin/master", changed=["ci.yaml"]) == all_jit
+    assert filter_pr_affected_files(all_sim, root=root, base="origin/master", changed=["tests/conftest.py"]) == all_sim
