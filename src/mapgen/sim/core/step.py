@@ -18,6 +18,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import (
+    RELOAD_NONE,
     BallisticsTables,
     CombatAction,
     CombatStepOut,
@@ -1314,6 +1315,24 @@ def _step_optional_pickups(
     return _apply_frag_pickup_stock(agents, pickups, next_pickups), next_pickups, pickup_out
 
 
+def _effective_movement_firing(agents: AgentState, action: SimAction) -> jax.Array:
+    """Return per-agent mask of fire orders where the active weapon can actually fire.
+
+    Holding fire with an empty clip, while reloading, or while drawing/switching a weapon
+    must not freeze prone crawling.
+    """
+    w = agents.weapon
+    switching = (action.combat.switch_slot >= jnp.int8(0)) & (action.combat.switch_slot != w.slot)
+    return (
+        action.combat.fire
+        & (w.ammo_in_clip > jnp.int16(0))
+        & (w.reload_kind == jnp.int8(RELOAD_NONE))
+        & (w.reload_timer <= jnp.float32(0.0))
+        & (w.draw_timer <= jnp.float32(0.0))
+        & (~switching)
+    )
+
+
 def sim_step(
     key: jax.Array,
     state: SimState,
@@ -1358,7 +1377,7 @@ def sim_step(
         tables,
         config,
         world=state.world,
-        firing=action.combat.fire,
+        firing=_effective_movement_firing(state.agents, action),
     )
 
     # 2. Visibility matrix, obscurants, sight memory, and optional SDF ray ring.

@@ -357,7 +357,7 @@ def test_prone_entry_blocked_when_looking_too_far_upward() -> None:
     assert float(nxt_prone.pitch[0, 1]) > 80.0
 
 
-def test_prone_firing_freezes_movement_and_drops_jump_and_stance_change() -> None:
+def test_prone_firing_freezes_movement_and_drops_jump_sprint_slide() -> None:
     config, agents = _make_agents(batch=1, num_agents=2)
     tables = _make_tables()
     cur = agents._replace(
@@ -368,21 +368,57 @@ def test_prone_firing_freezes_movement_and_drops_jump_and_stance_change() -> Non
     action = idle_move_action(1, 2)._replace(
         move_xy=jnp.broadcast_to(jnp.asarray([1.0, 0.0], dtype=jnp.float32), (1, 2, 2)),
         want_jump=jnp.ones((1, 2), dtype=jnp.bool_),
-        want_stance=jnp.asarray([[STANCE_CROUCH, STANCE_STAND]], dtype=jnp.int8),
+        want_sprint=jnp.ones((1, 2), dtype=jnp.bool_),
+        want_slide=jnp.ones((1, 2), dtype=jnp.bool_),
+        want_stance=jnp.asarray([[STANCE_PRONE, STANCE_STAND]], dtype=jnp.int8),
     )
     firing = jnp.asarray([[True, False]], dtype=jnp.bool_)
     nxt = step_movement(cur, action, tables, config, firing=firing)
 
-    # Agent 0 is prone and firing: horizontal velocity freezes, position holds, jump and stance change are dropped.
+    # Agent 0 is prone and firing: horizontal velocity freezes, position holds, and jump/sprint/slide are dropped.
     assert float(jnp.linalg.norm(nxt.vel[0, 0, :2])) == pytest.approx(0.0, abs=1e-5)
     assert float(nxt.pos[0, 0, 0]) == pytest.approx(float(cur.pos[0, 0, 0]), abs=1e-4)
     assert int(nxt.stance[0, 0]) == STANCE_PRONE
     assert bool(nxt.on_ground[0, 0])
     assert not bool(nxt.motor.airborne_jump[0, 0])
+    assert float(nxt.motor.sprint_time[0, 0]) == pytest.approx(0.0, abs=1e-6)
+    assert int(nxt.motor.slide_ticks[0, 0]) == 0
 
     # Agent 1 is prone and not firing: allowed to rise to standing and move.
     assert int(nxt.stance[0, 1]) == STANCE_STAND
     assert float(jnp.linalg.norm(nxt.vel[0, 1, :2])) > 0.0
+
+
+def test_prone_firing_allows_standing_up_after_cooldown() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+
+    # While prone_cooldown is still active, rising is blocked by the cooldown even if requested.
+    cur_cd = agents._replace(
+        stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
+        on_ground=jnp.ones((1, 2), dtype=jnp.bool_),
+        motor=agents.motor._replace(prone_cooldown=jnp.asarray([[0.5, 0.0]], dtype=jnp.float32)),
+    )
+    action = idle_move_action(1, 2)._replace(
+        want_stance=jnp.asarray([[STANCE_STAND, STANCE_CROUCH]], dtype=jnp.int8),
+    )
+    firing = jnp.ones((1, 2), dtype=jnp.bool_)
+
+    nxt = step_movement(cur_cd, action, tables, config, firing=firing)
+    # Agent 0 still has prone_cooldown > 0 so stays prone; Agent 1 has cooldown 0 so rises to crouch while firing.
+    assert int(nxt.stance[0, 0]) == STANCE_PRONE
+    assert int(nxt.stance[0, 1]) == STANCE_CROUCH
+    assert int(nxt.motor.stance_from[0, 1]) == STANCE_PRONE
+    assert float(nxt.motor.stance_timer[0, 1]) > 0.0
+
+    # Once Agent 0's cooldown expires while fire is still held, Agent 0 rises to standing.
+    cur_ready = cur_cd._replace(
+        motor=cur_cd.motor._replace(prone_cooldown=jnp.zeros((1, 2), dtype=jnp.float32)),
+    )
+    nxt_ready = step_movement(cur_ready, action, tables, config, firing=firing)
+    assert int(nxt_ready.stance[0, 0]) == STANCE_STAND
+    assert int(nxt_ready.motor.stance_from[0, 0]) == STANCE_PRONE
+    assert float(nxt_ready.motor.stance_timer[0, 0]) > 0.0
 
 
 def test_prone_entry_blocked_when_airborne() -> None:

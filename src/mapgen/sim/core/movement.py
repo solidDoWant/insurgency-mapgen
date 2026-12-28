@@ -955,7 +955,10 @@ def _apply_prone_fire_freeze(
     firing: jax.Array | None,
     live: jax.Array,
 ) -> tuple[jax.Array, MoveAction, jax.Array, jax.Array]:
-    """Freeze prone movement and drop jump/stance/sprint/slide orders when firing while prone."""
+    """Freeze prone movement and drop jump/sprint/slide orders when firing while prone.
+
+    Preserves ``action.want_stance`` so a prone player holding fire can still rise out of prone.
+    """
     is_firing = (
         jnp.zeros(live.shape, dtype=jnp.bool_)
         if firing is None
@@ -963,7 +966,6 @@ def _apply_prone_fire_freeze(
     )
     prone_firing = live & (agents.stance == STANCE_PRONE) & is_firing
     effective_action = action._replace(
-        want_stance=jnp.where(prone_firing, agents.stance.astype(jnp.int8), action.want_stance.astype(jnp.int8)),
         want_jump=action.want_jump & (~prone_firing),
         want_sprint=action.want_sprint & (~prone_firing),
         want_slide=action.want_slide & (~prone_firing),
