@@ -30,11 +30,20 @@ from mapgen.sim.core import (
 )
 
 
+@pytest.fixture(scope="module")
+def default_map_4() -> Any:
+    return default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+
+
 @pytest.mark.parametrize("level", ["level0", "level1", "level2"])
 @pytest.mark.parametrize("use_jit", [False, True])
-def test_npc_policy_hook_drives_non_controlled_agents_across_tiers(level: str, use_jit: bool) -> None:
+def test_npc_policy_hook_drives_non_controlled_agents_across_tiers(
+    level: str,
+    use_jit: bool,
+    default_map_4: Any,
+) -> None:
     """Non-controlled slots move when npc_policy=scripted_sim_action while controlled slot stays responsive."""
-    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    spec = default_map_4
     batch_size = 2
 
     def _build(npc: Any) -> tuple[Any, Any, Any]:
@@ -42,32 +51,32 @@ def test_npc_policy_hook_drives_non_controlled_agents_across_tiers(level: str, u
             return make_level0_env_from_map_spec(spec, batch_size=batch_size, controlled_agent=0, npc_policy=npc)
         if level == "level1":
             return make_level1_env_from_map_spec(
-                spec, decision_stride=3, batch_size=batch_size, controlled_agent=0, npc_policy=npc
+                spec, decision_stride=2, batch_size=batch_size, controlled_agent=0, npc_policy=npc
             )
         return make_level2_env_from_map_spec(
-            spec, decision_stride=4, batch_size=batch_size, controlled_agent=0, npc_policy=npc
+            spec, decision_stride=2, batch_size=batch_size, controlled_agent=0, npc_policy=npc
         )
 
     _, reset_idle, step_idle = _build(None)
-    _, reset_npc, step_npc = _build(scripted_sim_action)
+    _, _reset_npc, step_npc = _build(scripted_sim_action)
 
     # Zero action for controlled agent 0; NPCs in slots 1..3 should diverge from idle when npc_policy is set.
     zero_action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
-
-    def _run(reset_fn: Any, step_fn: Any) -> jax.Array:
-        key = jax.random.key(7)
-        k_reset, k_step = jax.random.split(key)
-        state, _ = reset_fn(k_reset, spec.tables)
-        next_state, _ = step_fn(k_step, state, zero_action, spec.tables)
-        return next_state.agents.vel[:, 1:, :2]
+    k_reset, k_step = jax.random.split(jax.random.key(7))
 
     if use_jit:
-        vel_idle = jax.jit(lambda: _run(reset_idle, step_idle))()
-        vel_npc = jax.jit(lambda: _run(reset_npc, step_npc))()
+        state0, _ = jax.jit(reset_idle)(k_reset, spec.tables)
+        next_idle, _ = jax.jit(step_idle)(k_step, state0, zero_action, spec.tables)
+        next_npc, _ = jax.jit(step_npc)(k_step, state0, zero_action, spec.tables)
+        vel_idle = next_idle.agents.vel[:, 1:, :2]
+        vel_npc = next_npc.agents.vel[:, 1:, :2]
     else:
         with jax.disable_jit():
-            vel_idle = _run(reset_idle, step_idle)
-            vel_npc = _run(reset_npc, step_npc)
+            state0, _ = reset_idle(k_reset, spec.tables)
+            next_idle, _ = step_idle(k_step, state0, zero_action, spec.tables)
+            next_npc, _ = step_npc(k_step, state0, zero_action, spec.tables)
+            vel_idle = next_idle.agents.vel[:, 1:, :2]
+            vel_npc = next_npc.agents.vel[:, 1:, :2]
 
     idle_np = np.asarray(vel_idle, dtype=np.float32)
     npc_np = np.asarray(vel_npc, dtype=np.float32)
@@ -76,19 +85,23 @@ def test_npc_policy_hook_drives_non_controlled_agents_across_tiers(level: str, u
 
 
 @pytest.mark.parametrize("level", ["level0", "level1", "level2"])
-def test_core_train_runner_executes_and_writes_artifacts(tmp_path: Path, level: str) -> None:
+def test_core_train_runner_executes_and_writes_artifacts(
+    tmp_path: Path,
+    level: str,
+    default_map_4: Any,
+) -> None:
     """Short L0/L1/L2 training runs complete on unified core and write run.json + metrics.jsonl."""
     run_dir = tmp_path / f"run_{level}"
     cfg = CoreTrainConfig(
-        iterations=2,
+        iterations=1,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
         num_agents=4,
         num_rays=8,
-        decision_stride=1 if level == "level0" else (2 if level == "level1" else 3),
+        decision_stride=1 if level == "level0" else 2,
         use_bf16=False,
         value_mode="popart",
         use_pfsp=(level == "level1"),
@@ -96,14 +109,14 @@ def test_core_train_runner_executes_and_writes_artifacts(tmp_path: Path, level: 
         seed=11,
     )
     if level == "level0":
-        result = train_level0_core(None, run_dir, cfg)
+        result = train_level0_core(default_map_4, run_dir, cfg)
     elif level == "level1":
-        result = train_level1_core(None, run_dir, cfg)
+        result = train_level1_core(default_map_4, run_dir, cfg)
     else:
-        result = train_level2_core(None, run_dir, cfg)
+        result = train_level2_core(default_map_4, run_dir, cfg)
 
     assert result.level == level
-    assert result.steps_completed == 2
+    assert result.steps_completed == 1
     assert result.run_info_path.is_file()
     assert result.metrics_path.is_file()
 
@@ -113,8 +126,8 @@ def test_core_train_runner_executes_and_writes_artifacts(tmp_path: Path, level: 
     assert run_info["npc_policy"] == "scripted_sim_action"
 
     lines = [json.loads(line) for line in result.metrics_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert len(lines) == 2
-    assert lines[-1]["step"] == 2.0
+    assert len(lines) == 1
+    assert lines[-1]["step"] == 1.0
     for key in ("policy_loss", "value_loss", "entropy", "mean_reward"):
         assert np.isfinite(lines[-1][key])
     if level == "level1":

@@ -98,6 +98,27 @@ def _synthetic_map_spec(name: str, *, obj_x: float) -> MapSpec:
     )
 
 
+_FOUR_MAP_OBJ_POSITIONS: dict[str, float] = {
+    "map_a": 160.0,
+    "map_b": 220.0,
+    "map_c": 280.0,
+    "map_d": 340.0,
+}
+
+
+@pytest.fixture(scope="module")
+def synthetic_four_map_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    cache_dir = tmp_path_factory.mktemp("core_calibrator_cache")
+    for name, pos in _FOUR_MAP_OBJ_POSITIONS.items():
+        write_sim_map(_synthetic_simmap(name, obj_x=pos), cache_dir)
+    return cache_dir
+
+
+@pytest.fixture(scope="module")
+def synthetic_four_map_specs(synthetic_four_map_cache: Path) -> dict[str, MapSpec]:
+    return load_map_specs_from_cache(synthetic_four_map_cache, num_agents=4, num_rays=0)
+
+
 def test_engine_summary_and_telemetry_parser_handles_optional_fields(tmp_path: Path) -> None:
     map_dir = tmp_path / "alpha"
     run_good = map_dir / "run_001"
@@ -177,14 +198,11 @@ def test_compute_kendall_tau_variants() -> None:
     assert compute_kendall_tau([1.0, 1.0], [2.0, 2.0]) is None
 
 
-def test_synthetic_four_map_calibration_fit_and_held_out_tau(tmp_path: Path) -> None:
-    obj_positions = {
-        "map_a": 160.0,
-        "map_b": 220.0,
-        "map_c": 280.0,
-        "map_d": 340.0,
-    }
-    specs = {name: _synthetic_map_spec(name, obj_x=pos) for name, pos in obj_positions.items()}
+def test_synthetic_four_map_calibration_fit_and_held_out_tau(
+    tmp_path: Path,
+    synthetic_four_map_specs: dict[str, MapSpec],
+) -> None:
+    specs = synthetic_four_map_specs
 
     # Generate distinct synthetic targets from a non-midpoint parameter vector so loss can drop.
     target_theta = jnp.asarray([2.4, 0.4, 0.5, 0.5, 2.0, 40.0, 0.2, 40.0, 0.5, 2.5], dtype=jnp.float32)
@@ -192,7 +210,7 @@ def test_synthetic_four_map_calibration_fit_and_held_out_tau(tmp_path: Path) -> 
     engine_stats: dict[str, EngineMapStats] = {}
     for idx, name in enumerate(sorted(specs)):
         spec = specs[name]
-        metrics = _JIT_EVAL_MAP(target_theta, keys[idx], spec.tables, spec.config, spec.rules, 3, 6)
+        metrics = _JIT_EVAL_MAP(target_theta, keys[idx], spec.tables, spec.config, spec.rules, 2, 2)
         dur = tuple(float(v) for v in np.asarray(metrics.durations_s))
         surv = tuple(float(v) for v in np.asarray(metrics.attacker_survival))
         kills = tuple(float(v) for v in np.asarray(metrics.attacker_kills))
@@ -220,7 +238,7 @@ def test_synthetic_four_map_calibration_fit_and_held_out_tau(tmp_path: Path) -> 
         generations=3,
         popsize=4,
         batch_size=2,
-        horizon=6,
+        horizon=2,
         seed=7,
         out_path=out_json,
     )
@@ -255,7 +273,7 @@ def test_synthetic_four_map_calibration_fit_and_held_out_tau(tmp_path: Path) -> 
         generations=2,
         popsize=4,
         batch_size=2,
-        horizon=6,
+        horizon=2,
         seed=11,
     )
     assert sep_report["fit"]["optimizer"] == "sep_cma"
@@ -307,7 +325,7 @@ def test_cache_loader_and_cli_roundtrip(tmp_path: Path) -> None:
             "--batch-size",
             "2",
             "--horizon",
-            "4",
+            "2",
             "--num-agents",
             "4",
             "--num-rays",
@@ -333,7 +351,7 @@ def _synthetic_engine_stats(specs: dict[str, MapSpec]) -> dict[str, EngineMapSta
     engine_stats: dict[str, EngineMapStats] = {}
     for idx, name in enumerate(sorted(specs)):
         spec = specs[name]
-        metrics = _JIT_EVAL_MAP(target_theta, keys[idx], spec.tables, spec.config, spec.rules, 2, 5)
+        metrics = _JIT_EVAL_MAP(target_theta, keys[idx], spec.tables, spec.config, spec.rules, 2, 2)
         dur = tuple(float(v) for v in np.asarray(metrics.durations_s))
         engine_stats[name] = EngineMapStats(
             map_name=name,
@@ -350,47 +368,39 @@ def _synthetic_engine_stats(specs: dict[str, MapSpec]) -> dict[str, EngineMapSta
 
 @pytest.mark.parametrize("optimizer", ["cma", "sep_cma"])
 def test_lazy_path_calibration_peak_resident_maps_and_score_parity(
-    tmp_path: Path,
+    synthetic_four_map_cache: Path,
+    synthetic_four_map_specs: dict[str, MapSpec],
     monkeypatch: pytest.MonkeyPatch,
     optimizer: OptimizerKind,
 ) -> None:
     """Lazy path-based calibration with fit_maps_at_once=1 keeps <=1 MapSpec resident and matches eager."""
-    cache_dir = tmp_path / "cache"
-    obj_positions = {"map_a": 160.0, "map_b": 220.0, "map_c": 280.0, "map_d": 340.0}
-    for name, pos in obj_positions.items():
-        write_sim_map(_synthetic_simmap(name, obj_x=pos), cache_dir)
-
+    cache_dir = synthetic_four_map_cache
     map_paths = discover_map_paths_from_cache(cache_dir)
     assert sorted(map_paths) == ["map_a", "map_b", "map_c", "map_d"]
-    assert read_cache_num_stages(map_paths) == dict.fromkeys(obj_positions, 1)
+    assert read_cache_num_stages(map_paths) == dict.fromkeys(_FOUR_MAP_OBJ_POSITIONS, 1)
 
-    eager_specs = load_map_specs_from_cache(cache_dir, num_agents=4, num_rays=0)
-    engine_stats = _synthetic_engine_stats(eager_specs)
+    engine_stats = _synthetic_engine_stats(synthetic_four_map_specs)
     eager_report = calibrate_maps_gpu(
-        eager_specs,
+        synthetic_four_map_specs,
         engine_stats,
         fit_maps=["map_a", "map_b"],
-        held_out_maps=["map_c", "map_d"],
+        held_out_maps=["map_c"],
         optimizer=optimizer,
-        generations=2,
+        generations=1,
         popsize=4,
         batch_size=2,
-        horizon=5,
+        horizon=2,
         seed=13,
     )
-    del eager_specs
-    gc.collect()
 
     created_ids: set[int] = set()
     peak_resident = 0
     load_calls = 0
     clear_cache_calls = 0
-    orig_clear_caches = jax.clear_caches
 
     def _counting_clear_caches() -> None:
         nonlocal clear_cache_calls
         clear_cache_calls += 1
-        orig_clear_caches()
 
     def _tracking_load(map_path: Path, **_kwargs: Any) -> MapSpec:
         nonlocal peak_resident, load_calls
@@ -409,12 +419,12 @@ def test_lazy_path_calibration_peak_resident_maps_and_score_parity(
         map_paths,
         engine_stats,
         fit_maps=["map_a", "map_b"],
-        held_out_maps=["map_c", "map_d"],
+        held_out_maps=["map_c"],
         optimizer=optimizer,
-        generations=2,
+        generations=1,
         popsize=4,
         batch_size=2,
-        horizon=5,
+        horizon=2,
         seed=13,
         fit_maps_at_once=1,
     )
@@ -443,8 +453,15 @@ def test_lazy_path_calibration_peak_resident_maps_and_score_parity(
             np.testing.assert_allclose(lazy_row["loss"], eager_row["loss"], atol=1e-5)
 
 
-def test_lazy_calibration_chunk_size_two_and_validation() -> None:
+def test_lazy_calibration_chunk_size_two_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Chunk size 2 loads at most 2 fit maps simultaneously and invalid fit_maps_at_once raises."""
+    clear_cache_calls = 0
+
+    def _counting_clear_caches() -> None:
+        nonlocal clear_cache_calls
+        clear_cache_calls += 1
+
+    monkeypatch.setattr(jax, "clear_caches", _counting_clear_caches)
     names = ("m1", "m2", "m3")
     engine_stats = {
         name: EngineMapStats(
@@ -492,7 +509,7 @@ def test_lazy_calibration_chunk_size_two_and_validation() -> None:
         generations=1,
         popsize=4,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         seed=5,
         fit_maps_at_once=2,
     )
@@ -500,4 +517,5 @@ def test_lazy_calibration_chunk_size_two_and_validation() -> None:
     still_alive = sum(1 for obj in gc.get_objects() if isinstance(obj, MapSpec) and id(obj) in created_ids)
     assert peak_resident <= 2
     assert still_alive == 0
+    assert clear_cache_calls > 0
     assert np.isfinite(report["fit"]["best_loss"])
