@@ -141,10 +141,26 @@
       " alive · defenders " + count("defender") + " alive · " + (i * view.ck.dt).toFixed(1) + " s" +
       (i >= view.ep.bot.length - 1 ? " · " + pl.outcome : "");
   }
+  // The held weapon and its basic stats; "" when the replay names no weapon for the player's row.
+  function weaponText(pl, p, i) {
+    var w = p.weapon && pl.weapons && pl.weapons[p.weapon[i]];
+    if (!w) { return ""; }
+    var stats = [];
+    if (w["class"]) { stats.push(w["class"].replace(/_/g, " ")); }
+    if (w.ammo) { stats.push(w.ammo); }
+    if (w.clip) { stats.push("clip " + w.clip); }
+    if (w.rpm) { stats.push(w.rpm + " RPM"); }
+    if (w.fire_modes) { stats.push(w.fire_modes.join("/")); }
+    if (w.pellets > 1) { stats.push(w.pellets + " pellets"); }
+    if (w.spread !== undefined) { stats.push("spread " + w.spread + "°"); }
+    return w.name.replace(/^weapon_/, "") + (stats.length ? " (" + stats.join(", ") + ")" : "");
+  }
   function cardText(ep, k, i) {
     var p = ep.players.list[k], parts = [namesOf(ep)[k]], badge = badgeOf(p, i);
     if (!p.alive[i]) { parts.push("dead"); return parts.join(" · "); }
     if (p.health) { parts.push("HP " + Math.round(p.health[i])); }
+    var gun = weaponText(ep.players, p, i);
+    if (gun) { parts.push(gun); }
     if (p.clip) { parts.push("ammo " + p.clip[i] + (p.reserve ? " + " + p.reserve[i] : "")); }
     parts.push(STANCE_NAMES[p.stance[i]] || "standing");
     if (p.speed) { parts.push("speed " + Math.round(p.speed[i])); }
