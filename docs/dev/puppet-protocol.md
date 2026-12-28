@@ -579,15 +579,33 @@ The recording holds `schema_version`, the brain's `seed` and a list of `rounds`.
 `mapgen.build.core_policy` turns a request into the inputs of a model that `mapgen.sim.core` trained. It turns the
 model's outputs into an intent. The build option `puppet_model` lets such a model play the Security puppets.
 
-The numbers come from core's own input function. The brain only fills core's state with what the plugin reports. What
-the plugin does not report is named in `BODY_INPUTS`, `SENSE_VALUES` and `TACTICAL_INPUTS`, with the value that the model reads
-instead. At the load of a model, the log lists them. The values of `body`, `counterattack`, `cache_health` and `sounds` also
-have such stand-ins, because a request can lack them. The log names each one at the first request without it. A test compares both ways on the same situation. All
-other inputs must be equal. `CORE_OUTPUTS` does the same for the orders.
+The numbers come from core's own input function. The brain only fills core's state with what the plugin reports.
+`BODY_INPUTS`, `SENSE_VALUES`, `TACTICAL_INPUTS` and `TEAMMATE_INPUTS` name each input. A request can lack a `reported`
+one. The model then reads the value named there, and the log names it at the first such request. For `is_cache`, that is
+what the map says of the stage. Without a reported clock, the round and counterattack clocks read 0. A test compares both
+ways on the same situation. All other inputs must be equal. `CORE_OUTPUTS` names the orders of each output.
+
+The guns come from `guns`. Core has a slot 0 for the primary and a slot 1 for the secondary. The `place` of a gun tells
+them apart. Without a primary, the secondary has place 0. So the weapon slot in `weapon_slots.json` decides for a gun
+at place 0. A second gun of one slot and a launcher under a barrel are not the other gun
+of the model. With a knife, a grenade or a launcher in the hands, the model reads slot 0 and no stats of a gun. For the
+other gun, it then reads the secondary.
+
+The output `switch_slot` orders the `place` of that gun as `weapon_place`. If the puppet lacks that gun or holds it,
+there is no order. Without `has_light`, the output `light_on` gives no `siderail` order. On a gun without a flashlight, the same key
+switches a laser or takes out a launcher.
+
+Of the `allies`, the model sees those that core shows: in the view cone and the sight range, and none while a flash
+hides everybody. The share of the living team is `team_alive` by `team_size`. The state of a puppet has 32 slots for its
+team. A team of more than 33 gives the nearest share that these hold.
 
 Some differences lie in how the game reports a value that both sides have:
 
-- Fire hides no enemy from a puppet. In core it does.
+- Fire hides nobody from a puppet. In core it does.
+- On a night map, core hides a far player in the dark. A light or goggles of the observer, or the light of that player,
+  show it. The bridge does not look at the light.
+- `gun_lowered` is the flag of the game. Core also lowers the gun in the air, on a ladder and in a blocked crawl. So the
+  input is 1 there, whatever the game says.
 - Smoke hides an enemy by the game's rule for its bots. Two things differ from core: up to 64 units a puppet sees through
   smoke, and the dust of a blast hides an enemy for a short time.
 - A flash hides all enemies from the model at some steps, by core's rule. The longer it still lasts, the more often. The
@@ -665,7 +683,7 @@ A level-2 model is refused too. Its outputs are orders for groups of bots, not t
   puppet with no new command keeps its last one.
 - Without `running` in the requests, the model decides from the first request and its clock is `time`.
 - The plugin does not report a dead puppet. The model then goes on with the last report, with no health and nobody in
-  sight.
+  sight. The objective and the numbers of the team are those of the living puppets.
 - A new player starts with an empty memory. When all 32 places are taken, it gets the place that was silent for the
   longest time.
 - The model decides every `stride` ticks of its training. The puppet repeats the action in between.
