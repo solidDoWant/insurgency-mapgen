@@ -41,6 +41,12 @@ from mapgen.sim.core.checkpoint import (
     load_core_policy,
 )
 from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS, ORD_FRAG
+from mapgen.sim.core.hierarchy import (
+    HIERARCHY_VERSION,
+    L1_ACTION_DIM,
+    L1_DIRECTIVE_DIM,
+    l0_directive_obs_dim,
+)
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
 from mapgen.sim.core.sight import DEFAULT_FLASH_FULL_TICKS, cast_ray_ring_sdf
@@ -352,8 +358,11 @@ def _ticks(name: str, value: object) -> int | None:
 
 
 def _check_layout(meta: Mapping[str, object]) -> None:
-    """Refuse a model whose inputs have another order or scale than core's function gives now, and a beta model of a
-    trainer that didn't scale its actions."""
+    """Refuse a model whose inputs have another order or scale than core's function gives now, a mismatched
+    hierarchy version, or a beta model of a trainer that didn't scale its actions."""
+    hier = _named(meta, "hierarchy_version")
+    if hier is not None and hier != HIERARCHY_VERSION:
+        raise CoreModelError(f"the model has hierarchy_version {hier!r}, this build expects {HIERARCHY_VERSION}")
     layout = _named(meta, "obs_layout_version")
     if layout is not None:
         if layout != OBS_LAYOUT_VERSION:
@@ -377,8 +386,8 @@ def _check_level(meta: Mapping[str, object], level: str) -> None:
             "the model commands a team (level 2): its outputs are orders for groups of bots, not the actions of one "
             "bot. The brain plays models of level 0 and level 1"
         )
-    if space not in (None, "flat_bot"):
-        raise CoreModelError(f"the model's action_space is {space!r}, a puppet takes 'flat_bot'")
+    if space not in (None, "flat_bot", "l1_directive"):
+        raise CoreModelError(f"the model's action_space is {space!r}, a puppet takes 'flat_bot' or 'l1_directive'")
 
 
 def _load_lower(path: Path, level: str, rays: int, dt: float, digest: object) -> CoreModel:
@@ -422,13 +431,30 @@ def _without_pickup_orders(policy: LoadedCorePolicy) -> LoadedCorePolicy:
     return policy._replace(act_fn=act)
 
 
+def _without_l1_directive(policy: LoadedCorePolicy) -> LoadedCorePolicy:
+    """Allow a goal-conditioned level-0 model to run standalone (zeroed directive) or with a directive suffix."""
+    expected_dim = int(policy.meta["obs_dim"])
+
+    def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+        if int(obs.shape[-1]) == expected_dim:
+            return policy.act_fn(obs, *args, **kwargs)
+        no_dir = jnp.zeros((*obs.shape[:-1], L1_DIRECTIVE_DIM), obs.dtype)
+        return policy.act_fn(jnp.concatenate([obs, no_dir], axis=-1), *args, **kwargs)
+
+    return policy._replace(act_fn=act)
+
+
 def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int) -> LoadedCorePolicy:
     """The model with the inputs and outputs of a puppet. Refuses numbers of them that core doesn't write."""
     caps, meta = BucketCaps(rays=rays), policy.meta
-    # The outputs by the inputs. Core trains only level 0 with pick-up orders.
-    sizes = {obs_dim(caps): FLAT_ACTION_DIM}
+    # The allowed outputs by the inputs. Core trains level 0 with optional directives or pick-up orders,
+    # and level 1 with either flat bot actions or 6-dim v2 directives.
+    sizes: dict[int, tuple[int, ...]] = {obs_dim(caps): (FLAT_ACTION_DIM,)}
     if level == "level0":
-        sizes[pickup_order_obs_dim(caps)] = PICKUP_ACTION_DIM
+        sizes[l0_directive_obs_dim(caps)] = (FLAT_ACTION_DIM,)
+        sizes[pickup_order_obs_dim(caps)] = (PICKUP_ACTION_DIM,)
+    elif level == "level1":
+        sizes[obs_dim(caps)] = (FLAT_ACTION_DIM, L1_ACTION_DIM)
     saved = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
     if len(saved) != 1 or not saved <= sizes.keys():
         expected = " or ".join(map(str, sizes))
@@ -437,14 +463,18 @@ def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int) 
     # A beta model has two numbers for each output.
     heads = 2 if _setting(meta, "action_dist") == "beta" else 1
     saved = {int(meta["action_dim"]), int(policy.params.pi_w.shape[1]) // heads}
-    if saved != {sizes[inputs]}:
+    allowed_out = sizes[inputs]
+    if len(saved) != 1 or not saved <= set(allowed_out):
+        expected_out = " or ".join(map(str, allowed_out))
         raise CoreModelError(
-            f"{path}: the model has {sorted(saved)} outputs, expected {sizes[inputs]} for its {inputs} inputs"
+            f"{path}: the model has {sorted(saved)} outputs, expected {expected_out} for its {inputs} inputs"
         )
-    if sizes[inputs] == FLAT_ACTION_DIM:
-        return policy
-    log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
-    return _without_pickup_orders(policy)
+    if level == "level0" and inputs == l0_directive_obs_dim(caps):
+        return _without_l1_directive(policy)
+    if level == "level0" and inputs == pickup_order_obs_dim(caps):
+        log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
+        return _without_pickup_orders(policy)
+    return policy
 
 
 def load_core_model(path: Path) -> CoreModel:

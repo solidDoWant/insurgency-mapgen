@@ -20,9 +20,17 @@ from mapgen.build.core_policy import LOWER_DIR, CoreModelError, core_intents, in
 from mapgen.build.puppet_level0 import AimKnobs
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
-from mapgen.sim.core.hierarchy import eval_frozen_policy_single, modulate_l0_action_with_l1, policy_hidden_dim
+from mapgen.sim.core.hierarchy import (
+    L1_ACTION_DIM,
+    L1_DIRECTIVE_DIM,
+    decode_l1_directive_xy_yaw,
+    eval_frozen_policy_single,
+    policy_hidden_dim,
+    project_l1_directive_obs_xy_yaw,
+)
 from mapgen.sim.core.map_bridge import map_spec_from_simmap
-from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY, BucketCaps
+from mapgen.sim.core.step import obs_dim
 from mapgen.sim.core.train_runner import _build_checkpoint_extra_meta
 from mapgen.sim.map import SimMap, source_stamp_path, write_sim_map
 from mapgen.sim.policy import BodyState, Contact, GunCount, ObjectiveState, Observation, PolicyFormatError
@@ -222,20 +230,31 @@ def test_the_model_waits_for_the_round_and_its_clock_starts_there(
         assert [t for t, _, _ in asked] == pytest.approx([0.0, 0.2, 0.4])
 
 
-def test_a_level_1_model_shifts_the_actions_of_its_level_0_model(
+def test_a_level_1_model_directs_its_level_0_model(
     sim: SimMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(core_players, "ROWS", 2)
-    extra = {"dt": 0.1, "stride": STRIDE, "max_ticks": 900}
-    folder = save_model(tmp_path / "latest", {**extra, "lower_checkpoint": "/runs/level0/latest"})
-    # Another length of the round: the level-0 model reads the inputs of the level-1 training.
-    save_model(folder / LOWER_DIR, {"dt": 0.1, "stride": 1, "max_ticks": 500}, level="level0", seed=5)
+    extra = {"dt": 0.1, "stride": STRIDE, "max_ticks": 900, "action_space": "l1_directive"}
+    base_obs_width = obs_dim(BucketCaps(rays=RAYS))
+    folder = save_model(
+        tmp_path / "latest",
+        {**extra, "lower_checkpoint": "/runs/level0/latest"},
+        sizes=(base_obs_width, L1_ACTION_DIM),
+    )
+    # Another length of the round: the level-0 model reads the inputs of the level-1 training plus L1 directive suffix.
+    save_model(
+        folder / LOWER_DIR,
+        {"dt": 0.1, "stride": 1, "max_ticks": 500},
+        level="level0",
+        seed=5,
+        sizes=(base_obs_width + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
+    )
     players = load_players(folder, game_of(sim))
     upper, lower = players.model.policy, players.model.lower
     assert lower is not None
     brain = attacker_brain(sim, SEED, model=players)
     memory, lower_memory = None, jnp.zeros((2, policy_hidden_dim(lower.policy)))
-    orders = jnp.zeros((2, FLAT_ACTION_DIM))
+    directive = None
     for round_ in range(2):
         # The second round has a freeze: neither model decides in it.
         freeze = 15.0 * round_
@@ -245,17 +264,32 @@ def test_a_level_1_model_shifts_the_actions_of_its_level_0_model(
             o = report(sim, 5, 0.1 * step)
             sent = replace(o, time=freeze + o.time)
             vectors = input_vectors([o, o], TEAM_SECURITY, players.spec, players.model)
+            pos_xy = jnp.asarray([[o.position[0], o.position[1]]] * 2, dtype=jnp.float32)
+            yaw = jnp.asarray([o.view[0], o.view[0]], dtype=jnp.float32)
             new = jnp.full(2, step == 0)
             if step % STRIDE == 0:
                 orders, memory, _ = upper.act_fn(vectors, memory, prev_done=new)
-            # Core's own function of the training.
-            act, lower_memory = eval_frozen_policy_single(lower.policy, vectors, lower_memory, new)
-            want = core_intents(modulate_l0_action_with_l1(act, orders), [o])[0].view_change
+                directive = decode_l1_directive_xy_yaw(orders, pos_xy, yaw)
+            assert directive is not None
+            dir_obs = project_l1_directive_obs_xy_yaw(directive, pos_xy, yaw)
+            # Zero action blending: L0 alone outputs the raw 10 Hz controls conditioned on the projected directive.
+            act, lower_memory = eval_frozen_policy_single(lower.policy, vectors, lower_memory, new, suffix=dir_obs)
+            want = core_intents(act, [o])[0].view_change
             assert want is not None
             got = turns(brain, sent.time, [sent], running=True if round_ else None)[5]
             np.testing.assert_allclose(got, want, atol=1e-4, err_msg=f"{round_} {step}")
-    other = save_model(tmp_path / "other", {**extra, "lower_checkpoint": "/runs/level0/latest"})
-    save_model(other / LOWER_DIR, {"dt": 0.1}, level="level0", seed=6)
+    other = save_model(
+        tmp_path / "other",
+        {**extra, "lower_checkpoint": "/runs/level0/latest"},
+        sizes=(base_obs_width, L1_ACTION_DIM),
+    )
+    save_model(
+        other / LOWER_DIR,
+        {"dt": 0.1},
+        level="level0",
+        seed=6,
+        sizes=(base_obs_width + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
+    )
     assert load_core_model(other).digest != players.digest
     with pytest.raises(CoreModelError, match=r"every 0\.200 s"):
         CorePlayers(replace(players.model, dt=0.2), sim)

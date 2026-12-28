@@ -122,7 +122,10 @@ def _rollout(
         lower_hidden=jnp.zeros(
             (episodes, num_agents, 1 if lower_meta is None else lower_meta.hidden_dim), dtype=jnp.float32
         ),
-        last_policy_action=jnp.zeros((episodes, num_agents, exams.FLAT_ACTION_DIM), dtype=jnp.float32),
+        last_policy_action=jnp.zeros(
+            (episodes, num_agents, min(policy_meta.action_dim, exams.FLAT_ACTION_DIM)), dtype=jnp.float32
+        ),
+        active_directive=exams.empty_l1_directive(episodes, num_agents),
         total_reward=zero,
         kills=zero,
         team_kills=zero,
@@ -142,7 +145,7 @@ def _rollout(
     )
 
     def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:
-        step_key, action, pol_h, low_h, last = exams._select_exam_policy_action(
+        step_key, action, pol_h, low_h, last, next_dir = exams._select_exam_policy_action(
             c,
             tick_key,
             tables,
@@ -167,7 +170,13 @@ def _rollout(
             "captured": out.info["stage_captured"][:keep],
             "reward": out.reward[:keep, 0],
         }
-        nxt = c._replace(state=after, policy_hidden=pol_h, lower_hidden=low_h, last_policy_action=last)
+        nxt = c._replace(
+            state=after,
+            policy_hidden=pol_h,
+            lower_hidden=low_h,
+            last_policy_action=last,
+            active_directive=next_dir,
+        )
         return nxt, frame
 
     _, frames = jax.lax.scan(body, carry, jax.random.split(k_scan, max_ticks))

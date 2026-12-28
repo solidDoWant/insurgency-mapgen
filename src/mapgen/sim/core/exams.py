@@ -59,7 +59,14 @@ from mapgen.sim.core.ballistics import (
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, OrdnanceAction
-from mapgen.sim.core.hierarchy import _align_lower_obs, modulate_l0_action_with_l1
+from mapgen.sim.core.hierarchy import (
+    L1_ACTION_DIM,
+    L1Directive,
+    _align_lower_obs,
+    decode_l1_directive,
+    empty_l1_directive,
+    project_l1_directive_obs,
+)
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.movement import (
     CRAWL_LOWER_SECONDS,
@@ -407,7 +414,8 @@ class _ExamCarry(NamedTuple):
     state: SimState
     policy_hidden: jax.Array  # float32[B, H_pol] or float32[B, A, H_pol]
     lower_hidden: jax.Array  # float32[B, H_low] or float32[B, A, H_low]
-    last_policy_action: jax.Array  # float32[B, FLAT_ACTION_DIM] or float32[B, A, FLAT_ACTION_DIM]
+    last_policy_action: jax.Array  # float32[B, D_pol] or float32[B, A, D_pol]
+    active_directive: L1Directive
     total_reward: jax.Array  # float32[B]
     kills: jax.Array  # float32[B]
     team_kills: jax.Array  # float32[B]
@@ -616,12 +624,13 @@ def _eval_policy_step(
     *,
     done_b: jax.Array,
     p_meta: _PolicyStaticMeta,
+    suffix_b: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Run one deterministic forward step of a frozen policy with ``stop_gradient``."""
     p = jax.lax.stop_gradient(params)
     norm_stats = jax.lax.stop_gradient(obs_norm)
     gru = GRUCellBlock(hidden_size=p_meta.hidden_dim)
-    flat_obs = _align_lower_obs(obs_b, p_meta.obs_dim)
+    flat_obs = _align_lower_obs(obs_b, p_meta.obs_dim, suffix=suffix_b)
     normed = normalize_obs(flat_obs, norm_stats, clip=p_meta.obs_clip) if p_meta.use_obs_norm else flat_obs
     enc = jnp.tanh(jnp.tanh(normed @ p.enc_w1 + p.enc_b1) @ p.enc_w2 + p.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(p.gru, hidden_b, enc, done_b))
@@ -633,9 +642,10 @@ def _eval_policy_step(
         act = jnp.float32(2.0) * (alpha / (alpha + beta)) - jnp.float32(1.0)
     else:
         act = tanh_gaussian_mode(pi_raw)
-    padded_act = _align_lower_obs(act, FLAT_ACTION_DIM)
+    if int(act.shape[-1]) > FLAT_ACTION_DIM:
+        act = act[..., :FLAT_ACTION_DIM]
     return (
-        jax.lax.stop_gradient(padded_act.astype(jnp.float32)),
+        jax.lax.stop_gradient(act.astype(jnp.float32)),
         jax.lax.stop_gradient(next_hidden.astype(jnp.float32)),
     )
 
@@ -729,13 +739,14 @@ def _select_full_team_flat_actions(
     lower_params: ActorCriticParams | None,
     lower_obs_norm: RunningStats | None,
     lower_meta: _PolicyStaticMeta | None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute ``(flat_ctrl[B, A, D], next_pol_h, next_low_h, next_last_pol)`` for full-team mode."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, L1Directive]:
+    """Compute ``(flat_ctrl[B, A, D], next_pol_h, next_low_h, next_last_pol, next_dir)`` for full-team mode."""
     batch_size = int(carry.state.tick.shape[0])
     num_agents = config.caps.agents
     next_pol_h = carry.policy_hidden
     next_low_h = carry.lower_hidden
     next_last_pol = carry.last_policy_action
+    next_dir = carry.active_directive
 
     if mode == "random":
         flat_ctrl_ba = jax.random.uniform(
@@ -745,10 +756,10 @@ def _select_full_team_flat_actions(
             minval=-1.0,
             maxval=1.0,
         )
-        return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol
+        return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol, next_dir
     if mode == "idle":
         flat_ctrl_ba = jnp.zeros((batch_size, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32)
-        return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol
+        return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol, next_dir
 
     assert policy_params is not None
     assert policy_obs_norm is not None
@@ -766,11 +777,16 @@ def _select_full_team_flat_actions(
         done_b=done_flat,
         p_meta=policy_meta,
     )
-    cand_pol_act = cand_pol_act_flat.reshape(batch_size, num_agents, FLAT_ACTION_DIM)
+    pol_act_dim = int(cand_pol_act_flat.shape[-1])
+    cand_pol_act = cand_pol_act_flat.reshape(batch_size, num_agents, pol_act_dim)
     cand_pol_h = cand_pol_h_flat.reshape(batch_size, num_agents, -1)
     stride = max(1, policy_meta.decision_stride)
+    update_pol = (
+        (carry.state.tick % jnp.int32(stride)) == jnp.int32(0)
+        if stride > 1
+        else jnp.ones((batch_size,), dtype=jnp.bool_)
+    )
     if stride > 1:
-        update_pol = (carry.state.tick % jnp.int32(stride)) == jnp.int32(0)
         pol_act = jnp.where(update_pol[:, None, None], cand_pol_act, carry.last_policy_action)
         next_pol_h = jnp.where(update_pol[:, None, None], cand_pol_h, carry.policy_hidden)
     else:
@@ -779,6 +795,17 @@ def _select_full_team_flat_actions(
     next_last_pol = pol_act
 
     if lower_params is not None and lower_obs_norm is not None and lower_meta is not None:
+        cand_dir = decode_l1_directive(cand_pol_act[..., :L1_ACTION_DIM], carry.state.agents)
+        next_dir = (
+            jax.tree.map(
+                lambda a, b: jnp.where(update_pol.reshape((batch_size,) + (1,) * (a.ndim - 1)), a, b),
+                cand_dir,
+                carry.active_directive,
+            )
+            if stride > 1
+            else cand_dir
+        )
+        dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
         low_h_flat = carry.lower_hidden.reshape(batch_size * num_agents, -1)
         l0_act_flat, next_low_h_flat = _eval_policy_step(
             lower_params,
@@ -787,15 +814,13 @@ def _select_full_team_flat_actions(
             low_h_flat,
             done_b=done_flat,
             p_meta=lower_meta,
+            suffix_b=dir_obs_flat,
         )
-        pol_act_flat = pol_act.reshape(batch_size * num_agents, FLAT_ACTION_DIM)
-        flat_ctrl_ba = modulate_l0_action_with_l1(l0_act_flat, pol_act_flat).reshape(
-            batch_size, num_agents, FLAT_ACTION_DIM
-        )
+        flat_ctrl_ba = l0_act_flat[:, :FLAT_ACTION_DIM].reshape(batch_size, num_agents, FLAT_ACTION_DIM)
         next_low_h = next_low_h_flat.reshape(batch_size, num_agents, -1)
     else:
-        flat_ctrl_ba = pol_act
-    return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol
+        flat_ctrl_ba = pol_act[..., :FLAT_ACTION_DIM]
+    return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol, next_dir
 
 
 def _select_single_agent_flat_actions(
@@ -813,12 +838,14 @@ def _select_single_agent_flat_actions(
     lower_params: ActorCriticParams | None,
     lower_obs_norm: RunningStats | None,
     lower_meta: _PolicyStaticMeta | None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute ``(flat_ctrl[B, D], next_pol_h, next_low_h, next_last_pol)`` for single-agent mode."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, L1Directive]:
+    """Compute ``(flat_ctrl[B, D], next_pol_h, next_low_h, next_last_pol, next_dir)`` for single-agent mode."""
     batch_size = int(carry.state.tick.shape[0])
+    num_agents = config.caps.agents
     next_pol_h = carry.policy_hidden
     next_low_h = carry.lower_hidden
     next_last_pol = carry.last_policy_action
+    next_dir = carry.active_directive
 
     if mode == "random":
         flat_ctrl = jax.random.uniform(
@@ -828,10 +855,10 @@ def _select_single_agent_flat_actions(
             minval=-1.0,
             maxval=1.0,
         )
-        return flat_ctrl, next_pol_h, next_low_h, next_last_pol
+        return flat_ctrl, next_pol_h, next_low_h, next_last_pol, next_dir
     if mode == "idle":
         flat_ctrl = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
-        return flat_ctrl, next_pol_h, next_low_h, next_last_pol
+        return flat_ctrl, next_pol_h, next_low_h, next_last_pol, next_dir
 
     assert policy_params is not None
     assert policy_obs_norm is not None
@@ -848,8 +875,12 @@ def _select_single_agent_flat_actions(
         p_meta=policy_meta,
     )
     stride = max(1, policy_meta.decision_stride)
+    update_pol = (
+        (carry.state.tick % jnp.int32(stride)) == jnp.int32(0)
+        if stride > 1
+        else jnp.ones((batch_size,), dtype=jnp.bool_)
+    )
     if stride > 1:
-        update_pol = (carry.state.tick % jnp.int32(stride)) == jnp.int32(0)
         pol_act = jnp.where(update_pol[:, None], cand_pol_act, carry.last_policy_action)
         next_pol_h = jnp.where(update_pol[:, None], cand_pol_h, carry.policy_hidden)
     else:
@@ -858,6 +889,22 @@ def _select_single_agent_flat_actions(
     next_last_pol = pol_act
 
     if lower_params is not None and lower_obs_norm is not None and lower_meta is not None:
+        l1_full = (
+            jnp.zeros((batch_size, num_agents, L1_ACTION_DIM), dtype=jnp.float32)
+            .at[:, controlled_agent, :]
+            .set(cand_pol_act[:, :L1_ACTION_DIM])
+        )
+        cand_dir = decode_l1_directive(l1_full, carry.state.agents)
+        next_dir = (
+            jax.tree.map(
+                lambda a, b: jnp.where(update_pol.reshape((batch_size,) + (1,) * (a.ndim - 1)), a, b),
+                cand_dir,
+                carry.active_directive,
+            )
+            if stride > 1
+            else cand_dir
+        )
+        ctrl_dir_obs = project_l1_directive_obs(next_dir, carry.state.agents)[:, controlled_agent, :]
         l0_act, next_low_h = _eval_policy_step(
             lower_params,
             lower_obs_norm,
@@ -865,11 +912,12 @@ def _select_single_agent_flat_actions(
             carry.lower_hidden,
             done_b=done_b,
             p_meta=lower_meta,
+            suffix_b=ctrl_dir_obs,
         )
-        flat_ctrl = modulate_l0_action_with_l1(l0_act, pol_act)
+        flat_ctrl = l0_act[:, :FLAT_ACTION_DIM]
     else:
-        flat_ctrl = pol_act
-    return flat_ctrl, next_pol_h, next_low_h, next_last_pol
+        flat_ctrl = pol_act[:, :FLAT_ACTION_DIM]
+    return flat_ctrl, next_pol_h, next_low_h, next_last_pol, next_dir
 
 
 def _select_exam_policy_action(
@@ -889,21 +937,28 @@ def _select_exam_policy_action(
     lower_params: ActorCriticParams | None,
     lower_obs_norm: RunningStats | None,
     lower_meta: _PolicyStaticMeta | None,
-) -> tuple[PRNGKey, Any, jax.Array, jax.Array, jax.Array]:
+) -> tuple[PRNGKey, Any, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute merged multi-agent action and updated policy carries for one exam tick."""
     batch_size = int(carry.state.tick.shape[0])
     num_agents = config.caps.agents
     if mode == "scripted":
         npc_key, step_key = jax.random.split(tick_key)
         action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
-        return step_key, action, carry.policy_hidden, carry.lower_hidden, carry.last_policy_action
+        return (
+            step_key,
+            action,
+            carry.policy_hidden,
+            carry.lower_hidden,
+            carry.last_policy_action,
+            carry.active_directive,
+        )
 
     npc_key, act_key, step_key = jax.random.split(tick_key, 3)
     npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
 
     if control_full_team:
         ctrl_mask = _team_control_mask(carry.state, controlled_agent=controlled_agent, control_full_team=True)
-        flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol = _select_full_team_flat_actions(
+        flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol, next_dir = _select_full_team_flat_actions(
             carry,
             act_key,
             tables,
@@ -923,9 +978,9 @@ def _select_exam_policy_action(
         merged = _merge_controlled_action(
             ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
         )
-        return step_key, merged, next_pol_h, next_low_h, next_last_pol
+        return step_key, merged, next_pol_h, next_low_h, next_last_pol, next_dir
 
-    flat_ctrl, next_pol_h, next_low_h, next_last_pol = _select_single_agent_flat_actions(
+    flat_ctrl, next_pol_h, next_low_h, next_last_pol, next_dir = _select_single_agent_flat_actions(
         carry,
         act_key,
         tables,
@@ -944,7 +999,7 @@ def _select_exam_policy_action(
     if carry.state.gear is None:
         ctrl_action = ctrl_action._replace(gear_toggles=None)
     merged = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)
-    return step_key, merged, next_pol_h, next_low_h, next_last_pol
+    return step_key, merged, next_pol_h, next_low_h, next_last_pol, next_dir
 
 
 @functools.partial(
@@ -996,7 +1051,8 @@ def _eval_exam_rollout_jit(
     h_prefix = (episodes_per_map, num_agents) if control_full_team else (episodes_per_map,)
     init_pol_h = jnp.zeros((*h_prefix, pol_h_dim), dtype=jnp.float32)
     init_low_h = jnp.zeros((*h_prefix, low_h_dim), dtype=jnp.float32)
-    init_last_pol = jnp.zeros((*h_prefix, FLAT_ACTION_DIM), dtype=jnp.float32)
+    pol_act_dim = FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, FLAT_ACTION_DIM)
+    init_last_pol = jnp.zeros((*h_prefix, pol_act_dim), dtype=jnp.float32)
 
     min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
 
@@ -1005,6 +1061,7 @@ def _eval_exam_rollout_jit(
         policy_hidden=init_pol_h,
         lower_hidden=init_low_h,
         last_policy_action=init_last_pol,
+        active_directive=empty_l1_directive(episodes_per_map, num_agents),
         total_reward=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         team_kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -1026,7 +1083,7 @@ def _eval_exam_rollout_jit(
     tick_keys = jax.random.split(k_scan, max_ticks)
 
     def _body(carry: _ExamCarry, tick_key: PRNGKey) -> tuple[_ExamCarry, None]:
-        step_key, action, next_pol_h, next_low_h, next_last_pol = _select_exam_policy_action(
+        step_key, action, next_pol_h, next_low_h, next_last_pol, next_dir = _select_exam_policy_action(
             carry,
             tick_key,
             tables,
@@ -1102,6 +1159,7 @@ def _eval_exam_rollout_jit(
             policy_hidden=next_pol_h,
             lower_hidden=next_low_h,
             last_policy_action=next_last_pol,
+            active_directive=next_dir,
             total_reward=carry.total_reward + tick_reward,
             kills=carry.kills + tick_kills,
             team_kills=carry.team_kills + tick_team_kills,
@@ -2598,7 +2656,8 @@ class _CombatExamCarry(NamedTuple):
     state: SimState
     policy_hidden: jax.Array  # float32[B, H_pol]
     lower_hidden: jax.Array  # float32[B, H_low]
-    last_policy_action: jax.Array  # float32[B, FLAT_ACTION_DIM]
+    last_policy_action: jax.Array  # float32[B, D_pol]
+    active_directive: L1Directive
     done: jax.Array  # bool[B]
     won: jax.Array  # bool[B]
     total_reward: jax.Array  # float32[B]
@@ -2707,7 +2766,14 @@ def _eval_l0_combat_rollout_jit(
         state=init_state,
         policy_hidden=jnp.zeros((episodes_per_map, pol_h_dim), dtype=jnp.float32),
         lower_hidden=jnp.zeros((episodes_per_map, low_h_dim), dtype=jnp.float32),
-        last_policy_action=jnp.zeros((episodes_per_map, FLAT_ACTION_DIM), dtype=jnp.float32),
+        last_policy_action=jnp.zeros(
+            (
+                episodes_per_map,
+                FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, FLAT_ACTION_DIM),
+            ),
+            dtype=jnp.float32,
+        ),
+        active_directive=empty_l1_directive(episodes_per_map, config.caps.agents),
         done=jnp.zeros((episodes_per_map,), dtype=jnp.bool_),
         won=jnp.zeros((episodes_per_map,), dtype=jnp.bool_),
         total_reward=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -2736,6 +2802,7 @@ def _eval_l0_combat_rollout_jit(
             policy_hidden=carry.policy_hidden,
             lower_hidden=carry.lower_hidden,
             last_policy_action=carry.last_policy_action,
+            active_directive=carry.active_directive,
             total_reward=carry.total_reward,
             kills=carry.kills,
             team_kills=carry.team_kills,
@@ -2753,7 +2820,7 @@ def _eval_l0_combat_rollout_jit(
             empty_mag_reload_ticks=carry.empty_mag_reload_ticks,
             empty_mag_ticks=carry.empty_mag_ticks,
         )
-        step_key, action, next_pol_h, next_low_h, next_last_pol = _select_exam_policy_action(
+        step_key, action, next_pol_h, next_low_h, next_last_pol, next_dir = _select_exam_policy_action(
             exam_view,
             tick_key,
             tables,
@@ -2832,11 +2899,13 @@ def _eval_l0_combat_rollout_jit(
             return jnp.where(mask, prev_leaf, next_leaf)
 
         frozen_state = jax.tree.map(_freeze_lane, carry.state, next_state)
+        frozen_dir = jax.tree.map(_freeze_lane, carry.active_directive, next_dir)
         next_carry = _CombatExamCarry(
             state=frozen_state,
             policy_hidden=jnp.where(carry.done[:, None], carry.policy_hidden, next_pol_h),
             lower_hidden=jnp.where(carry.done[:, None], carry.lower_hidden, next_low_h),
             last_policy_action=jnp.where(carry.done[:, None], carry.last_policy_action, next_last_pol),
+            active_directive=frozen_dir,
             done=next_done,
             won=next_won,
             total_reward=carry.total_reward + lane_f * duel_out.shaped_reward,
