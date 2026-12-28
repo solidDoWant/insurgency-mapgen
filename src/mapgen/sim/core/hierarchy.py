@@ -127,7 +127,7 @@ L2_ORDER_DIST_SCALE: Final[float] = 2048.0
 
 # Synthetic L1 directive sampling proportions for standalone L0 goal-conditioned training.
 _SYNTH_NO_DIRECTIVE_PROB: Final[float] = 0.30
-_SYNTH_TACTICAL_DIRECTIVE_PROB: Final[float] = 0.50
+_SYNTH_TACTICAL_DIRECTIVE_PROB: Final[float] = 0.35
 
 # Composable Team Commander action space layout in [-1.0, 1.0]:
 #   [0]                                 : keep_or_change (> 0.0 applies new orders, <= 0.0 keeps active orders)
@@ -515,7 +515,7 @@ class L0DirectiveEnvState(NamedTuple):
     directive: L1Directive
 
 
-_DIRECTIVE_MOVE_PROGRESS_SCALE: Final[float] = 0.0012
+_DIRECTIVE_MOVE_PROGRESS_SCALE: Final[float] = 0.0036
 _DIRECTIVE_MOVE_DELTA_CLIP: Final[float] = 35.0
 _DIRECTIVE_LOOK_ALIGN_REWARD: Final[float] = 0.002
 _NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.004
