@@ -12,6 +12,7 @@ import pytest
 from jax._src.pallas.triton import lowering as triton_lowering
 from jax._src.state.types import AbstractRef
 
+from mapgen.sim.core.movement import _sample_grid_floor
 from mapgen.sim.core.rays_pallas import (
     RAY_KINDS,
     RayKind,
@@ -20,6 +21,9 @@ from mapgen.sim.core.rays_pallas import (
     ray_open,
 )
 from mapgen.sim.core.sight import DEFAULT_SDF_STEPS, bake_clearance_sdf, cast_ray_ring_sdf
+from mapgen.sim.hullfield import HULL_HALF_WIDTH
+from mapgen.sim.rays import FLOOR_SCALE
+from mapgen.sim.rays import RANGE as DEFAULT_RAY_RANGE
 
 
 def _build_scene(
@@ -415,3 +419,265 @@ def test_pallas_ray_open_kind_exports() -> None:
     start = jnp.asarray([32.0, 32.0], dtype=jnp.float32)
     end = jnp.asarray([192.0, 192.0], dtype=jnp.float32)
     assert bool(ray_open(sdf, start, end, kind=kind, cell_size=cell_size)) is True
+
+
+def _build_multifloor_wall_scene(
+    *,
+    width: int = 64,
+    height: int = 32,
+    cell_size: float = 8.0,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Build a multi-floor scene with a skybox-capped yard wall, upper-floor wall over a lower room, and low ceiling."""
+    floors = np.full((3, width, height), np.nan, dtype=np.float32)
+    free = np.full((3, width, height), np.nan, dtype=np.float32)
+
+    # Layer 0: ground floor at z=50 with 160u headroom; skybox roof at layer 1 (z=1024).
+    floors[0, :, :] = 50.0
+    free[0, :, :] = 160.0
+    floors[1, :, :] = 1024.0
+    free[1, :, :] = 10000.0
+
+    # Yard wall at x-cell 20 (x in [160, 168)): solid at ground level, only skybox at z=1024 remains.
+    floors[0, 20, :] = 1024.0
+    free[0, 20, :] = 10000.0
+    floors[1, 20, :] = np.nan
+    free[1, 20, :] = np.nan
+
+    # Low ceiling strip at x-cell 40 (x in [320, 328)): 60u headroom (blocks standing, allows crouching).
+    free[0, 40, :] = 60.0
+
+    # Upper storey on x in [24, 56), y in [18, 28) at z=200 with a wall at x-cell 34 (lower room stays open).
+    floors[1, 24:56, 18:28] = 200.0
+    free[1, 24:56, 18:28] = 160.0
+    floors[2, 24:56, 18:28] = 1024.0
+    free[2, 24:56, 18:28] = 10000.0
+    # Upper-floor wall at x=34: layer 0 has z=50, free=100 (blocks z=200 agent), no layer 1 floor.
+    floors[1, 34, 18:28] = np.nan
+    free[1, 34, 18:28] = np.nan
+    free[0, 34, 18:28] = 100.0
+
+    # Collapsed 2D SDF would be everywhere-open because every cell has a finite high-free layer.
+    walk_collapsed = np.any(np.isfinite(floors) & (free >= 72.0), axis=0)
+    assert bool(np.all(walk_collapsed))
+    sdf_stand = jnp.asarray(bake_clearance_sdf(walk_collapsed, cell_size=cell_size))
+    return sdf_stand, jnp.asarray(floors), jnp.asarray(free), jnp.asarray([0.0, 0.0], dtype=jnp.float32)
+
+
+def test_multifloor_rays_match_movement_walls_cpu_and_pallas() -> None:
+    cell_size = 8.0
+    sdf_stand, floors, free, origin = _build_multifloor_wall_scene(cell_size=cell_size)
+
+    # Bot at x=224, y=80, z=50: yard wall east face is at x=168 -> exact west distance = 56u.
+    pos_yard = jnp.asarray([224.0, 80.0, 50.0], dtype=jnp.float32)
+    yaw = jnp.float32(0.0)
+    ring_cpu = cast_ray_ring_sdf(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos_yard,
+        yaw,
+        num_rays=32,
+        free_grid=free,
+        use_pallas=False,
+    )
+    ring_pallas = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos_yard[None, None, :],
+        jnp.zeros((1, 1), dtype=jnp.float32),
+        num_rays=32,
+        free_grid=free,
+        interpret=True,
+    )[0, 0]
+
+    np.testing.assert_allclose(np.asarray(ring_pallas), np.asarray(ring_cpu), atol=1e-5, rtol=1e-5)
+
+    # Ray 16 points due west (-X) into the yard wall (east face at x=168 -> 56u away).
+    west_dist = float(ring_cpu[16, 0]) * DEFAULT_RAY_RANGE
+    assert west_dist == pytest.approx(56.0, abs=1.0)
+
+    # Confirm movement stops at the same wall when walking west from x=224.
+    blocked_x = None
+    for x_step in range(224, 150, -2):
+        ok, _ = _sample_grid_floor(
+            floors,
+            jnp.asarray([[[float(x_step), 80.0]]], dtype=jnp.float32),
+            jnp.asarray([[50.0]], dtype=jnp.float32),
+            origin_xy=origin[None, :],
+            cell_size=cell_size,
+            body_radius=HULL_HALF_WIDTH,
+            hull_free=free,
+        )
+        if not bool(ok[0, 0]):
+            blocked_x = x_step
+            break
+    assert blocked_x is not None
+    # Movement center stops roughly HULL_HALF_WIDTH before the wall face that the ray hits.
+    assert abs((224.0 - float(blocked_x)) - (west_dist - HULL_HALF_WIDTH)) <= cell_size
+
+    # Ray 0 points due east (+X) into the low ceiling at x=320 (96u away): standing stops, crouching passes.
+    east_dist = float(ring_cpu[0, 0]) * DEFAULT_RAY_RANGE
+    east_low = float(ring_cpu[0, 2]) * DEFAULT_RAY_RANGE
+    assert east_dist == pytest.approx(96.0, abs=1.0)
+    assert east_low > 100.0
+
+    # Upper-floor bot at x=240, y=184, z=200 facing east (+X): upper wall at x=272 (32u away) blocks ray
+    # even though the lower floor underneath is open.
+    pos_upper = jnp.asarray([240.0, 184.0, 200.0], dtype=jnp.float32)
+    ring_upper_cpu = cast_ray_ring_sdf(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos_upper,
+        yaw,
+        num_rays=32,
+        free_grid=free,
+        use_pallas=False,
+    )
+    ring_upper_pallas = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos_upper[None, None, :],
+        jnp.zeros((1, 1), dtype=jnp.float32),
+        num_rays=32,
+        free_grid=free,
+        interpret=True,
+    )[0, 0]
+    np.testing.assert_allclose(np.asarray(ring_upper_pallas), np.asarray(ring_upper_cpu), atol=1e-5, rtol=1e-5)
+    assert float(ring_upper_cpu[0, 0]) * DEFAULT_RAY_RANGE == pytest.approx(32.0, abs=1.0)
+
+    # Lower-floor bot directly underneath at z=50 sees past x=272 to the low ceiling at x=320 (80u away).
+    pos_lower = jnp.asarray([240.0, 184.0, 50.0], dtype=jnp.float32)
+    ring_lower_cpu = cast_ray_ring_sdf(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos_lower,
+        yaw,
+        num_rays=32,
+        free_grid=free,
+        use_pallas=False,
+    )
+    assert float(ring_lower_cpu[0, 0]) * DEFAULT_RAY_RANGE == pytest.approx(80.0, abs=1.0)
+
+
+def test_multifloor_rays_climb_ramps_and_report_drops() -> None:
+    cell_size = 8.0
+    floors = np.full((2, 64, 16), np.nan, dtype=np.float32)
+    free = np.full((2, 64, 16), np.nan, dtype=np.float32)
+    for ix in range(64):
+        if ix < 20:
+            z = 0.0
+        elif ix < 36:
+            z = float((ix - 19) * 8)  # 8u rise per cell (< STEP_HEIGHT=18)
+        else:
+            z = 0.0  # Drop back down to z=0
+        floors[0, ix, :] = z
+        free[0, ix, :] = 10000.0
+    sdf_stand = jnp.asarray(bake_clearance_sdf(np.ones((64, 16), dtype=bool), cell_size=cell_size))
+    origin = jnp.asarray([0.0, 0.0], dtype=jnp.float32)
+    pos = jnp.asarray([100.0, 64.0, 0.0], dtype=jnp.float32)
+
+    # Heading east climbs the 128u ramp without stopping, then drops to 0.
+    ring_cpu = cast_ray_ring_sdf(
+        sdf_stand,
+        jnp.asarray(floors),
+        origin,
+        cell_size,
+        pos,
+        jnp.float32(0.0),
+        num_rays=16,
+        free_grid=jnp.asarray(free),
+        use_pallas=False,
+    )
+    ring_pallas = cast_ray_ring_pallas(
+        sdf_stand,
+        jnp.asarray(floors),
+        origin,
+        cell_size,
+        pos[None, None, :],
+        jnp.zeros((1, 1), dtype=jnp.float32),
+        num_rays=16,
+        free_grid=jnp.asarray(free),
+        interpret=True,
+    )[0, 0]
+    np.testing.assert_allclose(np.asarray(ring_pallas), np.asarray(ring_cpu), atol=1e-5, rtol=1e-5)
+    assert float(ring_cpu[0, 0]) * DEFAULT_RAY_RANGE == pytest.approx(DEFAULT_RAY_RANGE, abs=1.0)
+
+    # Standing at the top of the ramp (x=280, z=128) looking east sees the 128u drop (-1.0).
+    pos_top = jnp.asarray([280.0, 64.0, 128.0], dtype=jnp.float32)
+    ring_drop = cast_ray_ring_sdf(
+        sdf_stand,
+        jnp.asarray(floors),
+        origin,
+        cell_size,
+        pos_top,
+        jnp.float32(0.0),
+        num_rays=16,
+        free_grid=jnp.asarray(free),
+        use_pallas=False,
+    )
+    assert float(ring_drop[0, 1]) * FLOOR_SCALE == pytest.approx(-128.0, abs=1.0)
+
+
+def test_multifloor_kernel_jaxpr_satisfies_triton_lowering_invariants() -> None:
+    cell_size = 8.0
+    sdf_stand, floors, free, _ = _build_multifloor_wall_scene(width=53, height=29, cell_size=cell_size)
+    origin = jnp.asarray([[0.0, 0.0], [8.0, 8.0]], dtype=jnp.float32)
+    pos = jnp.asarray(
+        [[[100.0, 80.0, 50.0], [224.0, 80.0, 50.0]], [[240.0, 184.0, 200.0], [240.0, 184.0, 50.0]]],
+        dtype=jnp.float32,
+    )
+    yaw = jnp.asarray([[0.0, 45.0], [180.0, -90.0]], dtype=jnp.float32)
+
+    outer = jax.make_jaxpr(
+        lambda s, fl, fr, o, p, y: cast_ray_ring_pallas(
+            s,
+            fl,
+            o,
+            cell_size,
+            p,
+            y,
+            num_rays=32,
+            free_grid=fr,
+            interpret=False,
+        )
+    )(sdf_stand, floors, free, origin, pos, yaw)
+    pallas_eqns = [eqn for eqn in outer.jaxpr.eqns if eqn.primitive.name == "pallas_call"]
+    assert len(pallas_eqns) == 1
+    inner = pallas_eqns[0].params["jaxpr"]
+
+    supported = {str(key) for key in triton_lowering.triton_lowering_rules}
+    seen_prims: set[str] = set()
+    non_pow2: list[tuple[int, ...]] = []
+    has_f64 = False
+
+    def walk(jaxpr: Any) -> None:
+        nonlocal has_f64
+        for var in [*jaxpr.invars, *jaxpr.constvars, *(v for e in jaxpr.eqns for v in e.outvars)]:
+            aval = var.aval
+            if getattr(aval, "dtype", None) == jnp.float64:
+                has_f64 = True
+            if hasattr(aval, "shape") and not isinstance(aval, AbstractRef):
+                size = math.prod(aval.shape) if aval.shape else 1
+                if size == 0 or (size & (size - 1)) != 0:
+                    non_pow2.append(tuple(aval.shape))
+        for eqn in jaxpr.eqns:
+            seen_prims.add(eqn.primitive.name)
+            for param in eqn.params.values():
+                if hasattr(param, "jaxpr"):
+                    walk(param.jaxpr)
+                elif hasattr(param, "eqns"):
+                    walk(param)
+
+    walk(inner)
+    assert not has_f64
+    assert non_pow2 == []
+    assert sorted(seen_prims - supported) == []

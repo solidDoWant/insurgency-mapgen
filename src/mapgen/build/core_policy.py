@@ -811,11 +811,12 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         suppression=mine(body["suppression"] * MAX_LEVEL, p.suppression),
     )
     stand = tables.hull_sdf_stand
-    if config.caps.rays and stand is not None:
+    if config.caps.rays and (stand is not None or tables.hull_grid is not None):
+        sdf_stand = jnp.zeros((1, 1), dtype=jnp.float32) if stand is None else stand
 
         def ring(place: jax.Array) -> jax.Array:
             return cast_ray_ring_sdf(
-                stand,
+                sdf_stand,
                 tables.hull_grid,
                 jnp.zeros(2, jnp.float32),
                 cell_size,
@@ -823,6 +824,7 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
                 jnp.float32(0.0),
                 config.caps.rays,
                 sdf_crouch=tables.hull_sdf_crouch,
+                free_grid=tables.hull_free,
             )
 
         perception = perception._replace(ray_ring=perception.ray_ring.at[:, 0].set(jax.vmap(ring)(position[:, 0])))
