@@ -31,9 +31,9 @@ from mapgen.sim.env_contract import (
 from mapgen.sim.rl_dist import (
     beta_log_prob,
     beta_sample,
-    tanh_gaussian_entropy_proxy,
+    tanh_gaussian_entropy_from_raw,
     tanh_gaussian_log_prob,
-    tanh_gaussian_sample,
+    tanh_gaussian_sample_with_raw,
 )
 from mapgen.sim.rl_league import HERStrategy, PFSPMode, her_relabel, pfsp_sample, pfsp_weights
 from mapgen.sim.rl_norm import (
@@ -87,6 +87,8 @@ class TrainerConfig:
     twohot_high: float = 20.0
     obs_clip: float = 10.0
     normalize_advantages: bool = True
+    log_std_min: float = -5.0
+    log_std_max: float = 0.5
 
     def __post_init__(self) -> None:
         if self.horizon < 1 or self.hidden_dim < 1:
@@ -99,6 +101,8 @@ class TrainerConfig:
             raise ValueError("num_minibatches and num_epochs must be >= 1")
         if self.twohot_bins < 2 or self.twohot_high <= self.twohot_low:
             raise ValueError("Invalid twohot bin configuration")
+        if self.log_std_max <= self.log_std_min:
+            raise ValueError(f"log_std_max ({self.log_std_max}) must exceed log_std_min ({self.log_std_min})")
         if self.chunk_len is not None and (self.chunk_len < 1 or self.horizon % self.chunk_len != 0):
             raise ValueError(f"chunk_len ({self.chunk_len}) must divide horizon ({self.horizon})")
 
@@ -148,12 +152,14 @@ class TrainState(NamedTuple):
 class _TrajectoryChunks(NamedTuple):
     obs: jax.Array
     action: jax.Array
+    raw_action: jax.Array
     old_log_prob: jax.Array
     old_value: jax.Array
     advantage: jax.Array
     returns: jax.Array
     hidden_in: jax.Array
     prev_done: jax.Array
+    valid_mask: jax.Array
 
 
 def _clone_distinct_buffers[T](tree: T) -> T:
@@ -184,10 +190,24 @@ def _beta_entropy(alpha: jax.Array, beta: jax.Array, min_c: float = 1.0, max_c: 
     return jnp.sum(ent, axis=-1)
 
 
-def _explained_variance(targets: jax.Array, preds: jax.Array) -> jax.Array:
+def _masked_mean(x: jax.Array, mask: jax.Array) -> jax.Array:
+    w = mask.astype(jnp.float32)
+    return jnp.sum(x.astype(jnp.float32) * w) / jnp.maximum(jnp.sum(w), jnp.float32(1.0))
+
+
+def _masked_var(x: jax.Array, mask: jax.Array) -> jax.Array:
+    w = mask.astype(jnp.float32)
+    mean = _masked_mean(x, w)
+    return jnp.sum(jnp.square(x.astype(jnp.float32) - mean) * w) / jnp.maximum(jnp.sum(w), jnp.float32(1.0))
+
+
+def _explained_variance(targets: jax.Array, preds: jax.Array, mask: jax.Array | None = None) -> jax.Array:
     y, p = targets.astype(jnp.float32), preds.astype(jnp.float32)
-    vy = jnp.var(y)
-    return jnp.where(vy > 1e-8, 1.0 - jnp.var(y - p) / jnp.maximum(vy, 1e-8), 0.0)
+    if mask is None:
+        vy = jnp.var(y)
+        return jnp.where(vy > 1e-8, 1.0 - jnp.var(y - p) / jnp.maximum(vy, 1e-8), 0.0)
+    vy = _masked_var(y, mask)
+    return jnp.where(vy > 1e-8, 1.0 - _masked_var(y - p, mask) / jnp.maximum(vy, 1e-8), 0.0)
 
 
 @dataclass(frozen=True)
@@ -286,18 +306,29 @@ class RecurrentActorCritic:
         a_raw, b_raw = jnp.split(raw.astype(jnp.float32), 2, axis=-1)
         return jax.nn.softplus(a_raw) + 1.0, jax.nn.softplus(b_raw) + 1.0
 
-    def _sample_action(self, key: PRNGKey, params: ActorCriticParams, feat: jax.Array) -> tuple[jax.Array, jax.Array]:
+    def _sample_action(
+        self, key: PRNGKey, params: ActorCriticParams, feat: jax.Array
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
         pi_raw, lead = feat @ params.pi_w + params.pi_b, feat.shape[:-1]
         if self.is_discrete:
             logits = pi_raw.astype(jnp.float32)
             idx = jax.random.categorical(key, logits, axis=-1)
             lp = jnp.take_along_axis(jax.nn.log_softmax(logits, axis=-1), idx[..., None], axis=-1).squeeze(-1)
-            return (idx + jnp.int32(self.action_low)).astype(self.action_dtype).reshape((*lead, *self.action_shape)), lp
+            raw_dummy = jnp.zeros((*lead, self.action_dim), jnp.float32)
+            return (
+                (idx + jnp.int32(self.action_low)).astype(self.action_dtype).reshape((*lead, *self.action_shape)),
+                lp,
+                raw_dummy,
+            )
         if self.config.action_dist == "tanh_gaussian":
             assert params.pi_log_std is not None
             mean = pi_raw.astype(jnp.float32)
-            flat_act, lp = tanh_gaussian_sample(
-                key, mean, jnp.broadcast_to(params.pi_log_std.astype(jnp.float32), mean.shape)
+            flat_act, raw_u, lp = tanh_gaussian_sample_with_raw(
+                key,
+                mean,
+                jnp.broadcast_to(params.pi_log_std.astype(jnp.float32), mean.shape),
+                log_std_min=self.config.log_std_min,
+                log_std_max=self.config.log_std_max,
             )
         else:
             alpha, beta = self._beta_params(pi_raw)
@@ -310,10 +341,15 @@ class RecurrentActorCritic:
             else:
                 flat_act = u
                 lp = beta_log_prob(alpha, beta, u)
-        return flat_act.astype(self.action_dtype).reshape((*lead, *self.action_shape)), lp
+            raw_u = flat_act.astype(jnp.float32)
+        return flat_act.astype(self.action_dtype).reshape((*lead, *self.action_shape)), lp, raw_u
 
     def _action_stats(
-        self, params: ActorCriticParams, feat: jax.Array, action: jax.Array
+        self,
+        params: ActorCriticParams,
+        feat: jax.Array,
+        action: jax.Array,
+        raw_action: jax.Array | None = None,
     ) -> tuple[jax.Array, jax.Array]:
         pi_raw, lead = feat @ params.pi_w + params.pi_b, feat.shape[:-1]
         if self.is_discrete:
@@ -327,7 +363,24 @@ class RecurrentActorCritic:
             assert params.pi_log_std is not None
             mean = pi_raw.astype(jnp.float32)
             ls = jnp.broadcast_to(params.pi_log_std.astype(jnp.float32), mean.shape)
-            return tanh_gaussian_log_prob(mean, ls, flat_act), tanh_gaussian_entropy_proxy(mean, ls)
+            raw_flat = None if raw_action is None else raw_action.astype(jnp.float32).reshape((*lead, self.action_dim))
+            lp = tanh_gaussian_log_prob(
+                mean,
+                ls,
+                flat_act,
+                raw_action=raw_flat,
+                log_std_min=self.config.log_std_min,
+                log_std_max=self.config.log_std_max,
+            )
+            ent = tanh_gaussian_entropy_from_raw(
+                mean,
+                ls,
+                flat_act,
+                raw_action=raw_flat,
+                log_std_min=self.config.log_std_min,
+                log_std_max=self.config.log_std_max,
+            )
+            return lp, ent
         alpha, beta = self._beta_params(pi_raw)
         if self.beta_signed:
             u = jnp.float32(0.5) * (flat_act + jnp.float32(1.0))
@@ -343,9 +396,10 @@ class RecurrentActorCritic:
         next_hidden, feat = self.gru_step(
             params.gru, policy_state.hidden, self.encode(params, self._norm_obs(obs, obs_stats)), policy_state.prev_done
         )
-        action, log_prob = self._sample_action(key, params, feat)
+        action, log_prob, raw_action = self._sample_action(key, params, feat)
         aux = {
             "log_prob": log_prob,
+            "raw_action": raw_action,
             "value": self.decode_value(self._raw_value(params, feat), popart_state),
             "hidden_in": policy_state.hidden,
             "hidden_out": next_hidden,
@@ -367,10 +421,12 @@ class RecurrentActorCritic:
         obs_seq: jax.Array,
         action_seq: jax.Array,
         prev_done_seq: jax.Array,
+        *,
+        raw_action_seq: jax.Array | None = None,
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         """Evaluate a ``(T, B, ...)`` sequence chunk with exact GRU reset masking."""
         _, feats = gru_scan(self._gru.apply, params.gru, hidden_init, self.encode(params, obs_seq), prev_done_seq)
-        lp, ent = self._action_stats(params, feats, action_seq)
+        lp, ent = self._action_stats(params, feats, action_seq, raw_action=raw_action_seq)
         return lp, self._raw_value(params, feats), ent
 
 
@@ -389,27 +445,43 @@ def _ppo_chunk_loss(
     cfg, h_init = model.config, jax.lax.stop_gradient(chunk.hidden_in[0])
     if hp.use_bf16:
         lp_raw, v_raw, ent_raw = model.eval_sequence(
-            cast_bf16(p_fp32), cast_bf16(h_init), cast_bf16(chunk.obs), chunk.action, chunk.prev_done
+            cast_bf16(p_fp32),
+            cast_bf16(h_init),
+            cast_bf16(chunk.obs),
+            chunk.action,
+            chunk.prev_done,
+            raw_action_seq=chunk.raw_action,
         )
     else:
-        lp_raw, v_raw, ent_raw = model.eval_sequence(p_fp32, h_init, chunk.obs, chunk.action, chunk.prev_done)
+        lp_raw, v_raw, ent_raw = model.eval_sequence(
+            p_fp32,
+            h_init,
+            chunk.obs,
+            chunk.action,
+            chunk.prev_done,
+            raw_action_seq=chunk.raw_action,
+        )
+    mask = chunk.valid_mask.astype(jnp.float32)
     log_ratio = lp_raw.astype(jnp.float32) - chunk.old_log_prob
     ratio = jnp.exp(jnp.clip(log_ratio, -20.0, 20.0))
-    pg_loss = jnp.mean(
-        jnp.maximum(-chunk.advantage * ratio, -chunk.advantage * jnp.clip(ratio, 1.0 - hp.clip_eps, 1.0 + hp.clip_eps))
+    pg_loss = _masked_mean(
+        jnp.maximum(-chunk.advantage * ratio, -chunk.advantage * jnp.clip(ratio, 1.0 - hp.clip_eps, 1.0 + hp.clip_eps)),
+        mask,
     )
     if cfg.value_mode == "popart":
         v = v_raw.astype(jnp.float32)
         v_clip = chunk.old_value + jnp.clip(v - chunk.old_value, -hp.value_clip_eps, hp.value_clip_eps)
-        v_loss = 0.5 * jnp.mean(jnp.maximum(jnp.square(v - chunk.returns), jnp.square(v_clip - chunk.returns)))
+        v_loss = 0.5 * _masked_mean(
+            jnp.maximum(jnp.square(v - chunk.returns), jnp.square(v_clip - chunk.returns)), mask
+        )
     else:
         t_probs = twohot_encode(
             chunk.returns, num_bins=cfg.twohot_bins, low=cfg.twohot_low, high=cfg.twohot_high, use_symlog=True
         )
-        v_loss = -jnp.mean(jnp.sum(t_probs * jax.nn.log_softmax(v_raw.astype(jnp.float32), axis=-1), axis=-1))
-    ent_mean = jnp.mean(ent_raw.astype(jnp.float32))
-    approx_kl = jnp.mean((ratio - 1.0) - log_ratio)
-    clip_frac = jnp.mean((jnp.abs(ratio - 1.0) > hp.clip_eps).astype(jnp.float32))
+        v_loss = -_masked_mean(jnp.sum(t_probs * jax.nn.log_softmax(v_raw.astype(jnp.float32), axis=-1), axis=-1), mask)
+    ent_mean = _masked_mean(ent_raw.astype(jnp.float32), mask)
+    approx_kl = _masked_mean((ratio - 1.0) - log_ratio, mask)
+    clip_frac = _masked_mean((jnp.abs(ratio - 1.0) > hp.clip_eps).astype(jnp.float32), mask)
     aux: LossAux = (pg_loss, v_loss, ent_mean, approx_kl, clip_frac)
     return pg_loss + hp.value_coef * v_loss - hp.entropy_coef * ent_mean, aux
 
@@ -519,6 +591,65 @@ def _resolve_her_goals(
     return achieved, desired
 
 
+def _resolve_gae_done_flags(traj: RolloutBatch) -> tuple[jax.Array, jax.Array]:
+    """Return ``(gae_terminated, gae_truncated)`` suppressing bootstrap on terminal timeouts."""
+    raw_term_timeout = traj.info.get("terminal_timeout")
+    if raw_term_timeout is None:
+        return traj.terminated, traj.truncated
+    tt = raw_term_timeout.astype(jnp.bool_)
+    return traj.terminated | tt, traj.truncated & (~tt)
+
+
+def _prepare_rollout_chunks(
+    state: TrainState,
+    traj: RolloutBatch,
+    rewards_for_gae: jax.Array,
+    *,
+    model: RecurrentActorCritic,
+    config: TrainerConfig,
+) -> tuple[_TrajectoryChunks, ActorCriticParams, PopArtState, jax.Array, jax.Array, jax.Array]:
+    """Compute GAE, PopArt update, and masked trajectory chunks from a collected rollout."""
+    bundle: PolicyBundle = (state.params, state.obs_stats, state.popart_state)
+    old_lp, old_v = traj.policy_aux["log_prob"].astype(jnp.float32), traj.policy_aux["value"].astype(jnp.float32)
+    raw_act = traj.policy_aux["raw_action"].astype(jnp.float32)
+    h_out = traj.policy_aux["hidden_out"].astype(jnp.float32)
+    boot_v = jax.vmap(lambda h_t, o_t: model.predict_value(bundle, h_t, o_t))(
+        h_out, traj.info.get("final_obs", traj.obs)
+    )
+    raw_valid = traj.info.get("valid_mask")
+    valid_mask = jnp.ones(traj.reward.shape, dtype=jnp.bool_) if raw_valid is None else raw_valid.astype(jnp.bool_)
+    gae_terminated, gae_truncated = _resolve_gae_done_flags(traj)
+    adv, returns = compute_gae(
+        rewards_for_gae, old_v, boot_v, gae_terminated, gae_truncated, gamma=config.gamma, gae_lambda=config.gae_lambda
+    )
+    if config.normalize_advantages:
+        adv_used = (adv - _masked_mean(adv, valid_mask)) / jnp.sqrt(_masked_var(adv, valid_mask) + jnp.float32(1e-8))
+    else:
+        adv_used = adv
+    if config.value_mode == "popart":
+        new_pa, new_vw, new_vb = popart_update(
+            state.popart_state, state.params.v_w, state.params.v_b, returns, beta=config.popart_beta, mask=valid_mask
+        )
+        p_ppo = state.params._replace(v_w=new_vw, v_b=new_vb)
+        old_v_ppo, ret_ppo = popart_normalize(old_v, new_pa), popart_normalize(returns, new_pa)
+    else:
+        new_pa, p_ppo, old_v_ppo, ret_ppo = state.popart_state, state.params, old_v, returns
+    h_in, p_done = traj.policy_aux["hidden_in"].astype(jnp.float32), traj.policy_aux["prev_done"].astype(jnp.bool_)
+    chunks = _TrajectoryChunks(
+        model._norm_obs(traj.obs, state.obs_stats),
+        traj.action,
+        raw_act,
+        old_lp,
+        old_v_ppo,
+        adv_used.astype(jnp.float32),
+        ret_ppo.astype(jnp.float32),
+        h_in,
+        p_done,
+        valid_mask,
+    )
+    return chunks, p_ppo, new_pa, returns, old_v, valid_mask
+
+
 def _build_train_step_body[StateT, EnvParamsT](
     spec: EnvSpec,
     step_fn: StepFn[StateT, jax.Array, EnvParamsT],
@@ -575,49 +706,20 @@ def _build_train_step_body[StateT, EnvParamsT](
                 "her_relabeled_frac": jnp.mean(relabeled_mask.astype(jnp.float32)),
                 "her_mean_reward": jnp.mean(relabeled_r.astype(jnp.float32)),
             }
-        old_lp, old_v = traj.policy_aux["log_prob"].astype(jnp.float32), traj.policy_aux["value"].astype(jnp.float32)
-        h_out = traj.policy_aux["hidden_out"].astype(jnp.float32)
-        boot_v = jax.vmap(lambda h_t, o_t: model.predict_value(bundle, h_t, o_t))(
-            h_out, traj.info.get("final_obs", traj.obs)
-        )
-        adv, returns = compute_gae(
-            rewards_for_gae,
-            old_v,
-            boot_v,
-            traj.terminated,
-            traj.truncated,
-            gamma=config.gamma,
-            gae_lambda=config.gae_lambda,
-        )
-        adv_used = (adv - jnp.mean(adv)) / jnp.sqrt(jnp.var(adv) + 1e-8) if config.normalize_advantages else adv
-        if config.value_mode == "popart":
-            new_pa, new_vw, new_vb = popart_update(
-                state.popart_state, state.params.v_w, state.params.v_b, returns, beta=config.popart_beta
-            )
-            p_ppo = state.params._replace(v_w=new_vw, v_b=new_vb)
-            old_v_ppo, ret_ppo = popart_normalize(old_v, new_pa), popart_normalize(returns, new_pa)
-        else:
-            new_pa, p_ppo, old_v_ppo, ret_ppo = state.popart_state, state.params, old_v, returns
-        h_in, p_done = traj.policy_aux["hidden_in"].astype(jnp.float32), traj.policy_aux["prev_done"].astype(jnp.bool_)
-        full_traj = _TrajectoryChunks(
-            model._norm_obs(traj.obs, state.obs_stats),
-            traj.action,
-            old_lp,
-            old_v_ppo,
-            adv_used.astype(jnp.float32),
-            ret_ppo.astype(jnp.float32),
-            h_in,
-            p_done,
+        full_traj, p_ppo, new_pa, returns, old_v, valid_mask = _prepare_rollout_chunks(
+            state, traj, rewards_for_gae, model=model, config=config
         )
         new_p, new_opt, sums, epochs_run = _run_ppo_epochs(
             k_upd, p_ppo, state.opt_state, full_traj, model=model, optimizer=optimizer, chunk_len=chunk_len
         )
-        new_obs_stats = update_running_stats(state.obs_stats, traj.obs) if config.use_obs_norm else state.obs_stats
+        new_obs_stats = (
+            update_running_stats(state.obs_stats, traj.obs, mask=valid_mask) if config.use_obs_norm else state.obs_stats
+        )
         d = jnp.maximum(epochs_run, 1.0)
         names = ("policy_loss", "value_loss", "entropy", "approx_kl", "clip_fraction")
         metrics: dict[str, jax.Array] = {k: v / d for k, v in zip(names, sums, strict=True)}
         metrics |= {
-            "explained_variance": _explained_variance(returns, old_v),
+            "explained_variance": _explained_variance(returns, old_v, valid_mask),
             "epochs_run": epochs_run,
             "mean_reward": jnp.mean(traj.reward.astype(jnp.float32)),
         }

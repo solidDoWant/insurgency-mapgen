@@ -257,7 +257,7 @@ def compute_dense_step_shaping_per_agent(
         + jnp.float32(shaping.capture_progress_scale) * team_sign * cap_delta
         + jnp.float32(shaping.stage_complete_reward) * team_sign * stage_cap.astype(jnp.float32)
     )
-    active_agent = prev_state.agents.active_mask.astype(jnp.float32)
+    active_agent = (prev_state.agents.active_mask & prev_state.agents.alive).astype(jnp.float32)
     return (active_lane * active_agent * shaped).astype(jnp.float32)
 
 
@@ -1613,6 +1613,7 @@ def _make_flat_env(
             "blast_damage": final_carry.blast_damage,
             "cache_damage": final_carry.cache_damage,
             "episode_return": final_carry.state.episode_return,
+            "terminal_timeout": final_carry.truncated,
         }
         info = _finalize_step_info(base_info, final_carry.final_obs, active_mask)
         return final_carry.state, make_step_out(
@@ -1742,6 +1743,7 @@ def _finalize_team_step_out[StateT](
     resolved_batch: int,
     n_att: int,
     step_obs_dim: int,
+    valid_mask: jax.Array,
     auto_reset: bool,
     reset_key: PRNGKey,
     reset_fn: ResetFn[StateT, jax.Array, SimStaticTables],
@@ -1774,6 +1776,8 @@ def _finalize_team_step_out[StateT](
         "blast_damage": final_carry.blast_damage,
         "cache_damage": final_carry.cache_damage,
         "episode_return": final_carry.state.episode_return,
+        "valid_mask": valid_mask,
+        "terminal_timeout": trunc_flat,
     }
     info = _finalize_step_info(base_info, final_obs_flat, None)
     return next_state, make_step_out(next_obs_flat, reward_flat, term_flat, trunc_flat, info=info)
@@ -1843,6 +1847,7 @@ def _make_flat_team_env(
         params: SimStaticTables,
     ) -> tuple[SimState, StepOut]:
         scan_key, reset_key = jax.random.split(key) if auto_reset else (key, key)
+        valid_mask = (state.agents.active_mask[:, :n_att] & state.agents.alive[:, :n_att]).reshape((policy_batch,))
         ctrl_action = _decode_team_step_action(
             action,
             resolved_batch=resolved_batch,
@@ -1921,6 +1926,7 @@ def _make_flat_team_env(
             resolved_batch=resolved_batch,
             n_att=n_att,
             step_obs_dim=step_obs_dim,
+            valid_mask=valid_mask,
             auto_reset=auto_reset,
             reset_key=reset_key,
             reset_fn=reset_fn,

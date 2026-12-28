@@ -38,6 +38,24 @@ def _tanh_log_prob_from_raw(
     return jnp.sum(gauss_lp - log_abs_det_jac, axis=-1)
 
 
+def tanh_gaussian_sample_with_raw(
+    key: jax.Array,
+    mean: jax.Array,
+    log_std: jax.Array,
+    *,
+    log_std_min: float = -20.0,
+    log_std_max: float = 2.0,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Sample ``(action, raw_u, log_prob)`` from a tanh-squashed diagonal Gaussian."""
+    clamped_log_std = jnp.clip(log_std.astype(jnp.float32), log_std_min, log_std_max)
+    std = jnp.exp(clamped_log_std)
+    noise = jax.random.normal(key, mean.shape, dtype=jnp.float32)
+    raw_u = mean.astype(jnp.float32) + std * noise
+    action = jnp.tanh(raw_u)
+    log_prob = _tanh_log_prob_from_raw(mean, clamped_log_std, raw_u)
+    return action, raw_u, log_prob
+
+
 def tanh_gaussian_sample(
     key: jax.Array,
     mean: jax.Array,
@@ -46,13 +64,14 @@ def tanh_gaussian_sample(
     log_std_min: float = -20.0,
     log_std_max: float = 2.0,
 ) -> tuple[jax.Array, jax.Array]:
-    """Sample `(action, log_prob)` from a tanh-squashed diagonal Gaussian."""
-    clamped_log_std = jnp.clip(log_std.astype(jnp.float32), log_std_min, log_std_max)
-    std = jnp.exp(clamped_log_std)
-    noise = jax.random.normal(key, mean.shape, dtype=jnp.float32)
-    raw_u = mean.astype(jnp.float32) + std * noise
-    action = jnp.tanh(raw_u)
-    log_prob = _tanh_log_prob_from_raw(mean, clamped_log_std, raw_u)
+    """Sample ``(action, log_prob)`` from a tanh-squashed diagonal Gaussian."""
+    action, _, log_prob = tanh_gaussian_sample_with_raw(
+        key,
+        mean,
+        log_std,
+        log_std_min=log_std_min,
+        log_std_max=log_std_max,
+    )
     return action, log_prob
 
 
@@ -117,6 +136,34 @@ def tanh_gaussian_entropy_proxy(
         return -lp
 
     return jnp.mean(jax.vmap(_one_sample)(keys), axis=0)
+
+
+def tanh_gaussian_entropy_from_raw(
+    mean: jax.Array,
+    log_std: jax.Array,
+    action: jax.Array,
+    *,
+    raw_action: jax.Array | None = None,
+    log_std_min: float = -20.0,
+    log_std_max: float = 2.0,
+    eps: float = _DEFAULT_EPS,
+) -> jax.Array:
+    """Jacobian-corrected differential entropy estimate for a tanh-squashed Gaussian.
+
+    Computes ``H(U) + log |det d tanh(u_rep) / du|`` using a reparameterized pre-tanh
+    sample ``u_rep = mean + std * stop_gradient((u - mean) / std)`` so gradients with
+    respect to ``mean`` and ``log_std`` flow through the tanh Jacobian term, preventing
+    unbounded ``log_std`` growth and bimodal action saturation.
+    """
+    mean_f = mean.astype(jnp.float32)
+    clamped_log_std = jnp.clip(log_std.astype(jnp.float32), log_std_min, log_std_max)
+    std = jnp.exp(clamped_log_std)
+    u = _safe_atanh(action, eps=eps) if raw_action is None else raw_action.astype(jnp.float32)
+    z_const = jax.lax.stop_gradient((u - mean_f) * jnp.exp(-clamped_log_std))
+    u_rep = mean_f + std * z_const
+    gauss_ent = 0.5 * (1.0 + _LOG_2PI) + clamped_log_std
+    log_abs_det_jac = 2.0 * (_LOG_2 - u_rep - jax.nn.softplus(-2.0 * u_rep))
+    return jnp.sum(gauss_ent + log_abs_det_jac, axis=-1)
 
 
 def _clamp_concentrations(
