@@ -508,7 +508,7 @@ def test_the_crawl_rule_is_the_one_of_the_plugin(spec: MapSpec, model: CoreModel
     assert vectors[:, _places("crawl_blocks_reload")[0]].tolist() == [1.0, 0.0, 0.0]
 
 
-def test_the_place_and_the_weapon_slot_tell_the_primary_from_the_secondary() -> None:
+def test_the_place_of_a_gun_is_its_slot() -> None:
     gun = GunCount(5, 1, 15, False)
     akm, m9 = CarriedGun("weapon_akm", gun, place=0), CarriedGun("weapon_m9", gun, place=1)
     lone = CarriedGun("weapon_m9", gun, place=0)
@@ -526,7 +526,7 @@ def test_the_place_and_the_weapon_slot_tell_the_primary_from_the_secondary() -> 
     assert slots(held(akm), m9) == (0, *both)
     assert slots(akm, held(m9)) == (1, *both)
     # Without a primary the game gives the pistol place 0.
-    assert slots(held(lone)) == (1, None, "weapon_m9")
+    assert slots(held(lone)) == (0, "weapon_m9", None)
     assert slots(held(akm)) == (0, "weapon_akm", None)
     # A knife or a grenade, a launcher under the barrel, and a second primary in the hands.
     assert slots(akm, m9) == (0, *both)

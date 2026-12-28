@@ -24,7 +24,6 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim import weapon_slots
 from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
@@ -257,30 +256,15 @@ def missing_inputs(rays: int) -> dict[int, InputField]:
     return places
 
 
-@cache
-def _slot_table() -> Mapping[str, Any]:
-    return weapon_slots.load()
-
-
-def _in_secondary_slot(weapon: str) -> bool:
-    row = _slot_table()["weapons"].get(weapon)
-    return row is not None and row.get("slot") == "secondary"
-
-
 def _gun_slots(o: Observation) -> tuple[int, CarriedGun | None, CarriedGun | None]:
-    """Core's active slot, and the guns of its slots: 0 the primary, 1 the secondary.
+    """Core's active slot, and the guns of its slots: those at the places 0 and 1 of the game.
 
-    The place that the game gives a gun tells them apart. Without a primary the secondary has place 0, so a gun there
-    counts by its weapon slot. A second gun of one slot has no place and a launcher under a barrel is no gun of its own
-    here. With a knife, a grenade or a launcher in the hands, the active slot is 0."""
-    guns = [g for g in o.guns or () if not g.under_barrel]
-    second = next((g for g in guns if g.place == 1), None)
-    if second is None:
-        second = next((g for g in guns if g.place == 0 and _in_secondary_slot(g.weapon)), None)
-    first = next((g for g in guns if g.place == 0 and g is not second), None)
-    held = next((g for g in guns if g.held), None)
-    active = held is not None and (held is second or (held.place < 0 and _in_secondary_slot(held.weapon)))
-    return int(active), first, second
+    A gun alone has place 0, also a pistol. So in core it is in slot 0, as in the training. A second gun of one weapon
+    slot has no place, and a launcher under a barrel is no gun of its own here. With one of them, a knife or a grenade
+    in the hands, the active slot is 0."""
+    guns = {g.place: g for g in o.guns or () if not g.under_barrel and g.place >= 0}
+    second = guns.get(1)
+    return int(second is not None and second.held), guns.get(0), second
 
 
 def _report(o: Observation, name: str) -> Any:  # noqa: PLR0911

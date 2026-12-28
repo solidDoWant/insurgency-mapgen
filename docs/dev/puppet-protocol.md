@@ -585,11 +585,9 @@ one. The model then reads the value named there, and the log names it at the fir
 what the map says of the stage. Without a reported clock, the round and counterattack clocks read 0. A test compares both
 ways on the same situation. All other inputs must be equal. `CORE_OUTPUTS` names the orders of each output.
 
-The guns come from `guns`. Core has a slot 0 for the primary and a slot 1 for the secondary. The `place` of a gun tells
-them apart. Without a primary, the secondary has place 0. So the weapon slot in `weapon_slots.json` decides for a gun
-at place 0. A second gun of one slot and a launcher under a barrel are not the other gun
-of the model. With a knife, a grenade or a launcher in the hands, the model reads slot 0 and no stats of a gun. For the
-other gun, it then reads the secondary.
+The guns come from `guns`. The `place` of a gun is its slot in core: 0 or 1. A gun alone has place 0, also a pistol. A
+second gun of one weapon slot and a launcher under a barrel are not the other gun of the model. With one of them, a knife
+or a grenade in the hands, the model reads slot 0. The other gun is then the one at place 1.
 
 The output `switch_slot` orders the `place` of that gun as `weapon_place`. If the puppet lacks that gun or holds it,
 there is no order. Without `has_light`, the output `light_on` gives no `siderail` order. On a gun without a flashlight, the same key
