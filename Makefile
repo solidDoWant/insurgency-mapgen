@@ -188,13 +188,21 @@ test-ci-unit: ## Run CI meta-tests in a single process without JAX.
 test-sim-unit-a: ## Run shard 0/2 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --shard 0/2 --extra $(SIM_UNIT_EXTRA_TESTS)); \
-	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"
+	if [ $${#files[@]} -eq 0 ]; then \
+		echo "test-sim-unit-a: no files selected"; \
+	else \
+		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"; \
+	fi
 
 .PHONY: test-sim-unit-b
 test-sim-unit-b: ## Run shard 1/2 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	@mapfile -t files < <($(UV_RUN) python scripts/ci/list_stage_files.py sim-unit --shard 1/2 --extra $(SIM_UNIT_EXTRA_TESTS)); \
-	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"
+	if [ $${#files[@]} -eq 0 ]; then \
+		echo "test-sim-unit-b: no files selected"; \
+	else \
+		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"; \
+	fi
 
 .PHONY: test-sim-unit-fast
 test-sim-unit-fast: ## Run all fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
