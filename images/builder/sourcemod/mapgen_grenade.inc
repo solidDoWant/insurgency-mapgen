@@ -490,6 +490,8 @@ void GrenadeThrowAct(int client, int &buttons, float now, const char[] map, int 
     {
         // The settle sent no throw input, so this press is a rising edge: the pin pull.
         g_grenadePinAt = now;
+        // An underhand frag lands near enough to hurt: without full health, the third one kills.
+        SetEntityHealth(client, 100);
         buttons |= input;
         g_measureStep = 1;
         return;
