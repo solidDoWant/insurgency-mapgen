@@ -693,7 +693,7 @@ def test_simmesh_thin_wall_stops_bot_and_preserves_open_sky_clearance(tmp_path: 
         stages=(stage,),
     )
 
-    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, sim_cache=tmp_path)
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=4, sim_cache=tmp_path)
     assert spec.tables.hull_free is not None
 
     # Open-sky cells inside both nav areas keep large real clearance (never a low placeholder like 103.0).
@@ -1057,3 +1057,194 @@ def test_two_storey_ledge_ceiling_never_blocks_upper_storey_or_pulls_down() -> N
         assert float(cur_oh.pos[0, 0, 2]) <= max_overhang_z + 1e-3
     assert bool(cur_oh.on_ground[0, 0])
     assert abs(float(cur_oh.pos[0, 0, 2]) - 144.0) < 1e-2
+
+
+def test_simmesh_five_storey_building_retains_walked_ground_floor(tmp_path: Path) -> None:
+    """Walkable ground-floor nav areas stay in the 4-layer hull grid beneath four upper storeys."""
+    mesh = _box_collision_mesh(
+        [
+            (-128.0, -128.0, -16.0, 128.0, 128.0, 0.0),
+            (-128.0, -128.0, 176.0, 128.0, 128.0, 192.0),
+            (-128.0, -128.0, 368.0, 128.0, 128.0, 384.0),
+            (-128.0, -128.0, 560.0, 128.0, 128.0, 576.0),
+            (-128.0, -128.0, 752.0, 128.0, 128.0, 768.0),
+        ]
+    )
+    map_name = "five_storey_walked"
+    write_mesh(tmp_path / f"{map_name}.simmesh.npz", mesh)
+
+    ground = _rect_area(1, (-64.0, -64.0, 64.0, 64.0), 0.0, "ground")
+    stage = SimStage(
+        index=0,
+        objective=SimObjective(kind="capture_zone", position=(0.0, 0.0, 0.0), nav_areas=(1,)),
+        attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((-32.0, 0.0, 0.0),), nav_areas=(1,)),
+        defender_spawn=SimZone(name="def", team=TEAM_INSURGENT, spawn_points=((32.0, 0.0, 0.0),), nav_areas=(1,)),
+    )
+    sim_map = SimMap(
+        map_name=map_name,
+        attacking_team=TEAM_SECURITY,
+        areas=(ground,),
+        edges=(),
+        visibility=visibility_matrix([1], {1: [1]}),
+        stages=(stage,),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=4, sim_cache=tmp_path)
+    assert spec.tables.hull_grid is not None
+    assert spec.tables.hull_free is not None
+    center = spec.tables.area_centers[0]
+    ok, sup_z = _sample_grid_floor(
+        spec.tables.hull_grid,
+        center[:2][None, None, :],
+        center[2:3][None, :],
+        origin_xy=jnp.zeros((1, 2), dtype=jnp.float32),
+        cell_size=spec.cell_size,
+        body_radius=HULL_HALF_WIDTH,
+        hull_free=spec.tables.hull_free,
+    )
+    assert bool(ok[0, 0])
+    assert abs(float(sup_z[0, 0]) - 0.0) <= 1.0
+
+
+def test_tiled_hull_field_matches_untiled_across_thin_seam_geometry() -> None:
+    """Haloed tiled HullField matches untiled rasterization bit-for-bit across tile seams with thin ledges."""
+    # Place thin 4-unit-wide ledges right along the x=64 and y=64 tile boundaries (tile_cells=8, CELL=8).
+    mesh = _box_collision_mesh(
+        [
+            (0.0, 0.0, -16.0, 200.0, 200.0, 0.0),
+            (61.5, 16.0, 0.0, 65.5, 180.0, 96.0),
+            (16.0, 61.5, 0.0, 180.0, 65.5, 96.0),
+            (125.0, 24.0, 0.0, 129.0, 176.0, 48.0),
+        ]
+    )
+    box = np.asarray([0.0, 0.0, 200.0, 200.0], dtype=np.float64)
+    z_span = (-64.0, 256.0)
+    untiled = fields_from_hits([field_hits(mesh_triangles(mesh), box, z_span, CELL)])[0]
+    tiled = _build_tiled_hull_field(mesh, box, z_span, cell=CELL, tile_cells=8)
+    np.testing.assert_array_equal(tiled.origin, untiled.origin)
+    np.testing.assert_array_equal(tiled.floors, untiled.floors)
+    np.testing.assert_array_equal(tiled.free, untiled.free)
+
+
+def test_non_standable_area_center_and_spawn_snap_to_nearest_standable_cell(tmp_path: Path) -> None:
+    """Area centers and spawn slots obstructed by a pillar snap to the nearest standable cell so bots can move."""
+    # Open floor [-160, 160]^2 with a 16x16 pillar directly over (0, 0) covering area 1's center and attacker spawn.
+    mesh = _box_collision_mesh(
+        [
+            (-160.0, -160.0, -16.0, 160.0, 160.0, 0.0),
+            (-8.0, -8.0, 0.0, 8.0, 8.0, 96.0),
+        ]
+    )
+    map_name = "pillar_center_snap"
+    write_mesh(tmp_path / f"{map_name}.simmesh.npz", mesh)
+
+    area_obstructed = _rect_area(1, (-64.0, -64.0, 64.0, 64.0), 0.0, "center_pillar")
+    area_open = _rect_area(2, (64.0, -64.0, 128.0, 64.0), 0.0, "east_open")
+    stage = SimStage(
+        index=0,
+        objective=SimObjective(kind="capture_zone", position=(96.0, 0.0, 0.0), nav_areas=(2,)),
+        attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((0.0, 0.0, 0.0),), nav_areas=(1,)),
+        defender_spawn=SimZone(name="def", team=TEAM_INSURGENT, spawn_points=((96.0, 0.0, 0.0),), nav_areas=(2,)),
+    )
+    sim_map = SimMap(
+        map_name=map_name,
+        attacking_team=TEAM_SECURITY,
+        areas=(area_obstructed, area_open),
+        edges=(
+            SimEdge(source=1, target=2, distance=96.0, seconds=1.0, kind="walk"),
+            SimEdge(source=2, target=1, distance=96.0, seconds=1.0, kind="walk"),
+        ),
+        visibility=visibility_matrix([1, 2], {1: [1, 2], 2: [1, 2]}),
+        stages=(stage,),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=0, sim_cache=tmp_path)
+    assert spec.tables.hull_grid is not None
+    assert spec.tables.hull_free is not None
+
+    # Snapped area center 0 must be standable.
+    ok_areas, _ = _sample_grid_floor(
+        spec.tables.hull_grid,
+        spec.tables.area_centers[:2, :2][None],
+        spec.tables.area_centers[:2, 2][None],
+        origin_xy=jnp.zeros((1, 2), dtype=jnp.float32),
+        cell_size=spec.cell_size,
+        body_radius=HULL_HALF_WIDTH,
+        hull_free=spec.tables.hull_free,
+    )
+    assert bool(jnp.all(ok_areas))
+
+    # Every agent spawned by sim_reset must start on a standable cell.
+    state, _ = sim_reset(jax.random.PRNGKey(0), spec.tables, spec.config, batch_size=2, rules=spec.rules)
+    ok_reset, _ = _sample_grid_floor(
+        spec.tables.hull_grid,
+        state.agents.pos[..., :2],
+        state.agents.pos[..., 2],
+        origin_xy=jnp.zeros((2, 2), dtype=jnp.float32),
+        cell_size=spec.cell_size,
+        body_radius=HULL_HALF_WIDTH,
+        hull_free=spec.tables.hull_free,
+    )
+    assert bool(jnp.all(ok_reset))
+
+
+def test_combat_reset_excludes_unstandable_areas_and_clamps_jitter_to_standable(tmp_path: Path) -> None:
+    """L0 combat resets exclude unstandable nav areas and fall back to standable centers when jitter hits a wall."""
+    from mapgen.sim.core.exams import make_l0_combat_env_from_map_spec  # noqa: PLC0415
+
+    # Two open rooms at x in [-160, -64] and [64, 160], plus a solid-filled unreachable room at x in [320, 400].
+    mesh = _box_collision_mesh(
+        [
+            (-160.0, -80.0, -16.0, 160.0, 80.0, 0.0),
+            (300.0, -80.0, -16.0, 440.0, 80.0, 128.0),
+        ]
+    )
+    map_name = "combat_standable_filter"
+    write_mesh(tmp_path / f"{map_name}.simmesh.npz", mesh)
+
+    a1 = _rect_area(1, (-140.0, -60.0, -80.0, 60.0), 0.0, "west_room")
+    a2 = _rect_area(2, (80.0, -60.0, 140.0, 60.0), 0.0, "east_room")
+    a3 = _rect_area(3, (340.0, -40.0, 400.0, 40.0), 0.0, "solid_blocked")
+    stage = SimStage(
+        index=0,
+        objective=SimObjective(kind="capture_zone", position=(110.0, 0.0, 0.0), nav_areas=(2,)),
+        attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((-110.0, 0.0, 0.0),), nav_areas=(1,)),
+        defender_spawn=SimZone(name="def", team=TEAM_INSURGENT, spawn_points=((110.0, 0.0, 0.0),), nav_areas=(2,)),
+    )
+    sim_map = SimMap(
+        map_name=map_name,
+        attacking_team=TEAM_SECURITY,
+        areas=(a1, a2, a3),
+        edges=(
+            SimEdge(source=1, target=2, distance=220.0, seconds=1.5, kind="walk"),
+            SimEdge(source=2, target=1, distance=220.0, seconds=1.5, kind="walk"),
+            SimEdge(source=2, target=3, distance=260.0, seconds=1.5, kind="walk"),
+            SimEdge(source=3, target=2, distance=260.0, seconds=1.5, kind="walk"),
+        ),
+        visibility=visibility_matrix([1, 2, 3], {1: [1, 2, 3], 2: [1, 2, 3], 3: [1, 2, 3]}),
+        stages=(stage,),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=4, sim_cache=tmp_path)
+    assert spec.tables.hull_grid is not None
+    assert spec.tables.hull_free is not None
+    _env_spec, reset_fn, _step_fn = make_l0_combat_env_from_map_spec(
+        spec,
+        batch_size=32,
+        enemy_spawn_jitter=48.0,
+    )
+    sim_st, _ = reset_fn(jax.random.PRNGKey(7), spec.tables)
+    active = np.asarray(sim_st.agents.active_mask & sim_st.agents.alive, dtype=bool)
+    areas = np.asarray(sim_st.agents.area_idx, dtype=np.int32)
+    assert not bool(np.any(active & (areas == 2)))
+
+    ok_combat, _ = _sample_grid_floor(
+        spec.tables.hull_grid,
+        sim_st.agents.pos[..., :2],
+        sim_st.agents.pos[..., 2],
+        origin_xy=jnp.zeros((32, 2), dtype=jnp.float32),
+        cell_size=spec.cell_size,
+        body_radius=HULL_HALF_WIDTH,
+        hull_free=spec.tables.hull_free,
+    )
+    assert bool(np.all((~active) | np.asarray(ok_combat, dtype=bool)))

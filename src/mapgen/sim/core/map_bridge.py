@@ -71,7 +71,7 @@ from mapgen.sim.hullfield import (
     field_hits,
     fields_from_hits,
 )
-from mapgen.sim.hullroutes import without_doors
+from mapgen.sim.hullroutes import walked_areas, without_doors
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
 from mapgen.sim.regions import RegionError, read_mesh
 from mapgen.sim.sightfield import RISE as SIGHT_RISE
@@ -1010,17 +1010,237 @@ def _snap_local_point_to_floor(
     return True, float(in_band[best_idx])
 
 
+# Maximum XY search radius (world units) when snapping non-standable area centers or spawn slots.
+_STANDABLE_SNAP_MAX_RADIUS: Final[float] = 64.0
+
+
+def _hullfield_footprint_fits_np(
+    x: float,
+    y: float,
+    z: float,
+    *,
+    floor_grid: npt.NDArray[np.float32],
+    free_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32] | None,
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+    body_radius: float = HULL_HALF_WIDTH,
+    body_height: float = _STAND_CLEARANCE,
+    max_step_up: float = STEP_HEIGHT,
+) -> tuple[bool, float]:
+    """Check whether a standing hull at local ``(x, y, z)`` fits under ``_sample_hullfield_floor`` semantics."""
+    if floor_grid.ndim != 3 or floor_grid.size == 0 or cell_size <= 0.0:
+        return False, float(z)
+    grid_w, grid_h = int(floor_grid.shape[1]), int(floor_grid.shape[2])
+    ox = (float(origin_xy[0]) if origin_xy is not None and origin_xy.size >= 2 else 0.0) - float(origin_shift[0])
+    oy = (float(origin_xy[1]) if origin_xy is not None and origin_xy.size >= 2 else 0.0) - float(origin_shift[1])
+    inv_cell = 1.0 / float(cell_size)
+    r = float(body_radius)
+    span = max(1, round(2.0 * r / float(cell_size)) + 1)
+
+    base_x = math.floor((float(x) - r - ox) * inv_cell - 0.5) + 1
+    base_y = math.floor((float(y) - r - oy) * inv_cell - 0.5) + 1
+    gx_vals = [base_x + k for k in range(span) if ox + (base_x + k + 0.5) * cell_size <= float(x) + r]
+    gy_vals = [base_y + k for k in range(span) if oy + (base_y + k + 0.5) * cell_size <= float(y) + r]
+    if not gx_vals or not gy_vals:
+        return False, float(z)
+    if gx_vals[0] < 0 or gx_vals[-1] >= grid_w or gy_vals[0] < 0 or gy_vals[-1] >= grid_h:
+        return False, float(z)
+
+    gx_arr = np.asarray(gx_vals, dtype=np.int32)
+    gy_arr = np.asarray(gy_vals, dtype=np.int32)
+    sub_f = floor_grid[:, gx_arr[:, None], gy_arr[None, :]]  # (L, nx, ny)
+    limit_z = np.float32(float(z) + float(max_step_up))
+    reachable = np.isfinite(sub_f) & (sub_f <= limit_z)
+    if free_grid is not None:
+        sub_fr = free_grid[:, gx_arr[:, None], gy_arr[None, :]]
+        clears = np.isfinite(sub_fr) & (
+            (sub_f + sub_fr) >= (np.maximum(np.float32(z), sub_f) + np.float32(body_height))
+        )
+        reachable = reachable & clears
+    point_floor = np.max(np.where(reachable, sub_f, np.float32(-np.inf)), axis=0)
+    if not bool(np.all(np.isfinite(point_floor))):
+        return False, float(z)
+    support = float(np.max(point_floor))
+    if not math.isfinite(support):
+        return False, float(z)
+    return True, support
+
+
+def _snap_point_to_standable_np(
+    x: float,
+    y: float,
+    z: float,
+    *,
+    floor_grid: npt.NDArray[np.float32] | None,
+    free_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32] | None,
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+    max_radius: float = _STANDABLE_SNAP_MAX_RADIUS,
+) -> tuple[bool, float, float, float]:
+    """Snap local ``(x, y, z)`` to the nearest standable cell on the same storey within ``max_radius``."""
+    if floor_grid is None or floor_grid.ndim != 3 or floor_grid.size == 0 or cell_size <= 0.0:
+        return False, float(x), float(y), float(z)
+    lo_z = float(z) - SPAWN_FLOOR_MAX_BELOW_Z
+    hi_z = float(z) + SPAWN_FLOOR_MAX_ABOVE_Z
+
+    ok0, sup0 = _hullfield_footprint_fits_np(
+        x,
+        y,
+        z,
+        floor_grid=floor_grid,
+        free_grid=free_grid,
+        origin_xy=origin_xy,
+        origin_shift=origin_shift,
+        cell_size=cell_size,
+    )
+    if ok0 and lo_z <= sup0 <= hi_z:
+        return True, float(x), float(y), float(sup0)
+
+    ox = (float(origin_xy[0]) if origin_xy is not None and origin_xy.size >= 2 else 0.0) - float(origin_shift[0])
+    oy = (float(origin_xy[1]) if origin_xy is not None and origin_xy.size >= 2 else 0.0) - float(origin_shift[1])
+    grid_w, grid_h = int(floor_grid.shape[1]), int(floor_grid.shape[2])
+    cx0 = math.floor((float(x) - ox) / cell_size)
+    cy0 = math.floor((float(y) - oy) / cell_size)
+    max_cells = max(1, math.ceil(float(max_radius) / float(cell_size)))
+    max_r2 = float(max_radius) * float(max_radius) + 1e-6
+
+    candidates: list[tuple[float, float, float]] = []
+    for dx in range(-max_cells, max_cells + 1):
+        ix = cx0 + dx
+        if ix < 0 or ix >= grid_w:
+            continue
+        px = ox + (ix + 0.5) * cell_size
+        ddx = px - float(x)
+        if ddx * ddx > max_r2:
+            continue
+        for dy in range(-max_cells, max_cells + 1):
+            iy = cy0 + dy
+            if iy < 0 or iy >= grid_h:
+                continue
+            py = oy + (iy + 0.5) * cell_size
+            ddy = py - float(y)
+            d2 = ddx * ddx + ddy * ddy
+            if d2 <= max_r2:
+                candidates.append((d2, px, py))
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    for _, px, py in candidates:
+        ok, sup = _hullfield_footprint_fits_np(
+            px,
+            py,
+            z,
+            floor_grid=floor_grid,
+            free_grid=free_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if not ok or sup < lo_z or sup > hi_z:
+            continue
+        ok_settled, sup_settled = _hullfield_footprint_fits_np(
+            px,
+            py,
+            sup,
+            floor_grid=floor_grid,
+            free_grid=free_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if ok_settled and lo_z <= sup_settled <= hi_z:
+            return True, float(px), float(py), float(sup_settled)
+    return False, float(x), float(y), float(z)
+
+
+def _snap_area_centers_to_standable(
+    centers: npt.NDArray[np.float32],
+    *,
+    floor_grid: npt.NDArray[np.float32] | None,
+    free_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32] | None,
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+    max_radius: float = _STANDABLE_SNAP_MAX_RADIUS,
+) -> npt.NDArray[np.float32]:
+    """Snap any non-standable area center in ``centers`` to the nearest standable cell within ``max_radius``.
+
+    Leaves already-standable centers untouched and only modifies centers where a standing hull
+    does not fit at the raw nav area center.
+    """
+    if (
+        centers.shape[0] == 0
+        or floor_grid is None
+        or free_grid is None
+        or floor_grid.ndim != 3
+        or floor_grid.size == 0
+        or cell_size <= 0.0
+    ):
+        return centers
+    out = centers.copy()
+    for i in range(int(out.shape[0])):
+        px, py, pz = float(out[i, 0]), float(out[i, 1]), float(out[i, 2])
+        ok0, _ = _hullfield_footprint_fits_np(
+            px,
+            py,
+            pz,
+            floor_grid=floor_grid,
+            free_grid=free_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if ok0:
+            continue
+        found, sx, sy, sz = _snap_point_to_standable_np(
+            px,
+            py,
+            pz,
+            floor_grid=floor_grid,
+            free_grid=free_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+            max_radius=max_radius,
+        )
+        if found:
+            out[i, 0] = np.float32(sx)
+            out[i, 1] = np.float32(sy)
+            out[i, 2] = np.float32(sz)
+    return out
+
+
 def _footprint_fits_on_floor(
     x: float,
     y: float,
     z: float,
     *,
     floor_grid: npt.NDArray[np.float32] | None,
+    free_grid: npt.NDArray[np.float32] | None = None,
     origin_xy: npt.NDArray[np.float32] | None,
     origin_shift: npt.NDArray[np.float32],
     cell_size: float,
 ) -> tuple[bool, float]:
-    """Verify center and four ``±HULL_HALF_WIDTH`` hull corners sit on a matching walkable floor."""
+    """Verify standing hull footprint at local ``(x, y, z)`` sits on a matching walkable floor."""
+    if floor_grid is not None and free_grid is not None and floor_grid.ndim == 3:
+        ok, sup_z = _hullfield_footprint_fits_np(
+            x,
+            y,
+            z,
+            floor_grid=floor_grid,
+            free_grid=free_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if not ok:
+            return False, float(z)
+        lo_z = float(z) - SPAWN_FLOOR_MAX_BELOW_Z
+        hi_z = float(z) + SPAWN_FLOOR_MAX_ABOVE_Z
+        if sup_z < lo_z or sup_z > hi_z:
+            return False, float(z)
+        return True, sup_z
     ok_c, floor_z = _snap_local_point_to_floor(
         x, y, z, floor_grid=floor_grid, origin_xy=origin_xy, origin_shift=origin_shift, cell_size=cell_size
     )
@@ -1064,20 +1284,40 @@ def _try_append_spawn_slot(
     require_floor: bool,
     require_footprint: bool,
     floor_grid: npt.NDArray[np.float32] | None,
+    free_grid: npt.NDArray[np.float32] | None = None,
     origin_xy: npt.NDArray[np.float32] | None,
     origin_shift: npt.NDArray[np.float32],
     cell_size: float,
+    allow_snap: bool = False,
 ) -> bool:
     """Append ``point`` to ``selected`` if sufficiently spaced and (when required) floor-valid."""
     px, py, pz = point
-    if not all((px - float(s[0])) ** 2 + (py - float(s[1])) ** 2 >= min_sq for s in selected):
-        return False
     use_z = pz
     if floor_grid is not None:
         if require_footprint:
             ok, snapped_z = _footprint_fits_on_floor(
-                px, py, pz, floor_grid=floor_grid, origin_xy=origin_xy, origin_shift=origin_shift, cell_size=cell_size
+                px,
+                py,
+                pz,
+                floor_grid=floor_grid,
+                free_grid=free_grid,
+                origin_xy=origin_xy,
+                origin_shift=origin_shift,
+                cell_size=cell_size,
             )
+            if not ok and allow_snap and free_grid is not None:
+                found, sx, sy, sz = _snap_point_to_standable_np(
+                    px,
+                    py,
+                    pz,
+                    floor_grid=floor_grid,
+                    free_grid=free_grid,
+                    origin_xy=origin_xy,
+                    origin_shift=origin_shift,
+                    cell_size=cell_size,
+                )
+                if found:
+                    px, py, snapped_z, ok = sx, sy, sz, True
         else:
             ok, snapped_z = _snap_local_point_to_floor(
                 px, py, pz, floor_grid=floor_grid, origin_xy=origin_xy, origin_shift=origin_shift, cell_size=cell_size
@@ -1086,6 +1326,8 @@ def _try_append_spawn_slot(
             return False
         if ok:
             use_z = snapped_z
+    if not all((px - float(s[0])) ** 2 + (py - float(s[1])) ** 2 >= min_sq for s in selected):
+        return False
     selected.append(np.asarray([px, py, use_z], dtype=np.float32))
     return True
 
@@ -1100,6 +1342,7 @@ def _build_spawn_slots(
     num_slots: int,
     origin_shift: npt.NDArray[np.float32],
     floor_grid: npt.NDArray[np.float32] | None = None,
+    free_grid: npt.NDArray[np.float32] | None = None,
     origin_xy: npt.NDArray[np.float32] | None = None,
     cell_size: float = CELL,
     min_spacing: float = SPAWN_SLOT_MIN_SPACING,
@@ -1116,6 +1359,7 @@ def _build_spawn_slots(
         *,
         require_floor: bool,
         require_footprint: bool,
+        allow_snap: bool = False,
     ) -> None:
         for cand in candidates:
             if len(selected) >= target_n:
@@ -1127,27 +1371,32 @@ def _build_spawn_slots(
                 require_floor=require_floor,
                 require_footprint=require_footprint,
                 floor_grid=floor_grid,
+                free_grid=free_grid,
                 origin_xy=origin_xy,
                 origin_shift=origin_shift,
                 cell_size=cell_size,
+                allow_snap=allow_snap,
             )
 
-    # 1. Prefer distinct walkable raw map spawn points snapped to their local floor storey.
-    _fill(
-        ((float(pt[0]) - sx, float(pt[1]) - sy, float(pt[2])) for pt in points),
-        require_floor=True,
-        require_footprint=False,
-    )
+    raw_pts = [(float(pt[0]) - sx, float(pt[1]) - sy, float(pt[2])) for pt in points]
+    # 1. Prefer distinct standable raw map spawn points (snapping non-standable ones when free_grid is present).
+    if free_grid is not None:
+        _fill(raw_pts, require_floor=True, require_footprint=True, allow_snap=True)
+    else:
+        _fill(raw_pts, require_floor=True, require_footprint=False)
+
     # 2. Ensure the resolved zone center is included when raw points were empty or unwalkable.
-    _fill(((cx, cy, cz),), require_floor=False, require_footprint=False)
+    if free_grid is not None:
+        _fill(((cx, cy, cz),), require_floor=True, require_footprint=True, allow_snap=True)
+    else:
+        _fill(((cx, cy, cz),), require_floor=False, require_footprint=False)
 
     # 3. Expand along a walkable concentric ring/grid around center spaced by >= min_spacing.
     ring_offsets = _ring_grid_offsets(min_spacing, max_ring=4)
     if floor_grid is not None:
         _fill(((cx + dx, cy + dy, cz) for dx, dy in ring_offsets), require_floor=True, require_footprint=True)
-        _fill(((cx + dx, cy + dy, cz) for dx, dy in ring_offsets), require_floor=True, require_footprint=False)
 
-    # 4. Try distinct walkable nav area centers belonging to the spawn zone.
+    # 4. Try distinct standable nav area centers belonging to the spawn zone.
     nav_cands = [
         (
             float(centers_shifted[area_id_to_idx[aid]][0]),
@@ -1157,9 +1406,14 @@ def _build_spawn_slots(
         for aid in area_ids
         if aid in area_id_to_idx
     ]
-    _fill(nav_cands, require_floor=floor_grid is not None, require_footprint=False)
+    _fill(nav_cands, require_floor=floor_grid is not None, require_footprint=free_grid is not None)
+
+    if floor_grid is not None and len(selected) < target_n:
+        _fill(((cx + dx, cy + dy, cz) for dx, dy in ring_offsets), require_floor=True, require_footprint=False)
 
     # 5. Final non-overlapping lattice fallback so no two agents ever overlap at reset.
+    if len(selected) < target_n:
+        _fill(((cx, cy, cz),), require_floor=False, require_footprint=False)
     ring = 1
     while len(selected) < target_n:
         _fill(
@@ -1181,12 +1435,43 @@ def _zone_center(
     origin_shift: npt.NDArray[np.float32],
     fallback: npt.NDArray[np.float32],
     floor_grid: npt.NDArray[np.float32] | None = None,
+    free_grid: npt.NDArray[np.float32] | None = None,
     origin_xy: npt.NDArray[np.float32] | None = None,
     cell_size: float = CELL,
 ) -> npt.NDArray[np.float32]:
     sx, sy = float(origin_shift[0]), float(origin_shift[1])
     valid_area_idxs = [area_id_to_idx[aid] for aid in area_ids if aid in area_id_to_idx]
     zone_centers = centers_shifted[valid_area_idxs] if valid_area_idxs else np.zeros((0, 3), dtype=np.float32)
+
+    def _finalize(pt: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
+        out = pt.copy()
+        if floor_grid is None:
+            return out
+        if free_grid is not None:
+            found, fx, fy, fz = _snap_point_to_standable_np(
+                float(out[0]),
+                float(out[1]),
+                float(out[2]),
+                floor_grid=floor_grid,
+                free_grid=free_grid,
+                origin_xy=origin_xy,
+                origin_shift=origin_shift,
+                cell_size=cell_size,
+            )
+            if found:
+                return np.asarray([fx, fy, fz], dtype=np.float32)
+        ok, snapped_z = _snap_local_point_to_floor(
+            float(out[0]),
+            float(out[1]),
+            float(out[2]),
+            floor_grid=floor_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if ok:
+            out[2] = np.float32(snapped_z)
+        return out
 
     if points:
         arr = np.asarray(points, dtype=np.float32)
@@ -1197,20 +1482,7 @@ def _zone_center(
         pools = (zone_centers, centers_shifted)
         mean = zone_centers.mean(axis=0).astype(np.float32)
     else:
-        out = fallback.copy()
-        if floor_grid is not None:
-            ok, snapped_z = _snap_local_point_to_floor(
-                float(out[0]),
-                float(out[1]),
-                float(out[2]),
-                floor_grid=floor_grid,
-                origin_xy=origin_xy,
-                origin_shift=origin_shift,
-                cell_size=cell_size,
-            )
-            if ok:
-                out[2] = np.float32(snapped_z)
-        return out
+        return _finalize(fallback)
 
     if floor_grid is None:
         return mean
@@ -1224,20 +1496,8 @@ def _zone_center(
             cell_size=cell_size,
         )
         if picked is not None:
-            snapped = picked.copy()
-            ok, snapped_z = _snap_local_point_to_floor(
-                float(snapped[0]),
-                float(snapped[1]),
-                float(snapped[2]),
-                floor_grid=floor_grid,
-                origin_xy=origin_xy,
-                origin_shift=origin_shift,
-                cell_size=cell_size,
-            )
-            if ok:
-                snapped[2] = np.float32(snapped_z)
-            return snapped
-    return mean
+            return _finalize(picked)
+    return _finalize(mean)
 
 
 def _build_zones_and_rules(
@@ -1249,6 +1509,7 @@ def _build_zones_and_rules(
     num_areas: int,
     num_spawn_slots: int = max(1, DEFAULT_AGENTS // 2),
     floor_grid: npt.NDArray[np.float32] | None = None,
+    free_grid: npt.NDArray[np.float32] | None = None,
     origin_xy: npt.NDArray[np.float32] | None = None,
     cell_size: float = CELL,
 ) -> tuple[
@@ -1303,6 +1564,7 @@ def _build_zones_and_rules(
             num_slots=slot_count,
             origin_shift=origin_shift,
             floor_grid=floor_grid,
+            free_grid=free_grid,
             origin_xy=origin_xy,
             cell_size=cell_size,
         )
@@ -1315,6 +1577,7 @@ def _build_zones_and_rules(
             num_slots=slot_count,
             origin_shift=origin_shift,
             floor_grid=floor_grid,
+            free_grid=free_grid,
             origin_xy=origin_xy,
             cell_size=cell_size,
         )
@@ -1357,6 +1620,7 @@ def _build_zones_and_rules(
                 origin_shift=origin_shift,
                 fallback=first_center,
                 floor_grid=floor_grid,
+                free_grid=free_grid,
                 origin_xy=origin_xy,
                 cell_size=cell_size,
             )
@@ -1372,6 +1636,7 @@ def _build_zones_and_rules(
                 origin_shift=origin_shift,
                 fallback=last_center,
                 floor_grid=floor_grid,
+                free_grid=free_grid,
                 origin_xy=origin_xy,
                 cell_size=cell_size,
             )
@@ -1389,6 +1654,7 @@ def _build_zones_and_rules(
             num_slots=slot_count,
             origin_shift=origin_shift,
             floor_grid=floor_grid,
+            free_grid=free_grid,
             origin_xy=origin_xy,
             cell_size=cell_size,
         )
@@ -1401,6 +1667,7 @@ def _build_zones_and_rules(
             num_slots=slot_count,
             origin_shift=origin_shift,
             floor_grid=floor_grid,
+            free_grid=free_grid,
             origin_xy=origin_xy,
             cell_size=cell_size,
         )
@@ -2095,46 +2362,53 @@ def _build_tiled_hull_field(
     cell: float = CELL,
     tile_cells: int = _HULL_TILE_CELLS,
 ) -> HullField:
-    """Build a ``HullField`` (without ``SightField``) by rasterizing ``box`` in tiles to cap peak RSS."""
+    """Build a ``HullField`` (without ``SightField``) by rasterizing ``box`` in haloed tiles to cap peak RSS."""
     keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
-    faces = np.asarray(mesh.faces, np.int64)[keep]
-    tri = np.asarray(mesh.vertices, np.float64)[faces]
-    lo = tri.min(axis=1)
-    hi = tri.max(axis=1)
+    faces_all = np.asarray(mesh.faces, np.int64)
+    keep_idx = np.flatnonzero(keep)
+    tri_k = np.asarray(mesh.vertices, np.float64)[faces_all[keep_idx]]
+    lo_k = tri_k.min(axis=1)
+    hi_k = tri_k.max(axis=1)
     in_box = (
-        (hi[:, 0] >= box[0] - cell)
-        & (lo[:, 0] <= box[2] + cell)
-        & (hi[:, 1] >= box[1] - cell)
-        & (lo[:, 1] <= box[3] + cell)
-        & (hi[:, 2] >= z_span[0])
-        & (lo[:, 2] <= z_span[1])
+        (hi_k[:, 0] >= box[0] - cell)
+        & (lo_k[:, 0] <= box[2] + cell)
+        & (hi_k[:, 1] >= box[1] - cell)
+        & (lo_k[:, 1] <= box[3] + cell)
+        & (hi_k[:, 2] >= z_span[0])
+        & (lo_k[:, 2] <= z_span[1])
     )
-    faces = faces[in_box]
-    tri = tri[in_box]
-    lo = lo[in_box]
-    hi = hi[in_box]
-    sheets = np.asarray(mesh.sheet_faces, np.bool_)[keep][in_box]
+    own_mask = np.zeros(len(faces_all), dtype=np.bool_)
+    own_mask[keep_idx[in_box]] = True
+    faces = faces_all[own_mask]
+    tri = tri_k[in_box]
+    lo = lo_k[in_box]
+    hi = hi_k[in_box]
+    sheets = np.asarray(mesh.sheet_faces, np.bool_)[own_mask]
     width = _side_widths(faces, tri)
-    tris = MeshTriangles(tri, lo, hi, sheets, None, mesh, width=width, own=keep)
+    tris = MeshTriangles(tri, lo, hi, sheets, None, mesh, width=width, own=own_mask)
 
     corner, nx, ny = _grid(box, cell)
     floors = np.full((nx, ny, LAYERS), -np.inf, dtype=np.float32)
     free = np.zeros((nx, ny, LAYERS), dtype=np.float32)
     for ix0 in range(0, nx, tile_cells):
         ix1 = min(nx, ix0 + tile_cells)
+        sx0 = max(0, ix0 - 1)
+        t_min_x = float(box[0]) if sx0 == 0 else float(corner[0] + 0.5 + sx0 * cell)
+        t_max_x = float(box[2]) if ix1 == nx else min(float(corner[0] + ix1 * cell), float(box[2]))
         for iy0 in range(0, ny, tile_cells):
             iy1 = min(ny, iy0 + tile_cells)
-            t_min_x = corner[0] + 0.5 + ix0 * cell
-            t_min_y = corner[1] + 0.5 + iy0 * cell
-            t_max_x = corner[0] + (ix1 - 1) * cell
-            t_max_y = corner[1] + (iy1 - 1) * cell
+            sy0 = max(0, iy0 - 1)
+            t_min_y = float(box[1]) if sy0 == 0 else float(corner[1] + 0.5 + sy0 * cell)
+            t_max_y = float(box[3]) if iy1 == ny else min(float(corner[1] + iy1 * cell), float(box[3]))
             tile_box = np.asarray([t_min_x, t_min_y, t_max_x, t_max_y], dtype=np.float64)
             hits = field_hits(tris, tile_box, z_span, cell)
             hf_tile = fields_from_hits([hits])[0]
-            tx = min(ix1 - ix0, hf_tile.floors.shape[0])
-            ty = min(iy1 - iy0, hf_tile.floors.shape[1])
-            floors[ix0 : ix0 + tx, iy0 : iy0 + ty] = hf_tile.floors[:tx, :ty]
-            free[ix0 : ix0 + tx, iy0 : iy0 + ty] = hf_tile.free[:tx, :ty]
+            ox0 = ix0 - sx0
+            oy0 = iy0 - sy0
+            tx = min(ix1 - ix0, hf_tile.floors.shape[0] - ox0)
+            ty = min(iy1 - iy0, hf_tile.floors.shape[1] - oy0)
+            floors[ix0 : ix0 + tx, iy0 : iy0 + ty] = hf_tile.floors[ox0 : ox0 + tx, oy0 : oy0 + ty]
+            free[ix0 : ix0 + tx, iy0 : iy0 + ty] = hf_tile.free[ox0 : ox0 + tx, oy0 : oy0 + ty]
             del hits, hf_tile
     return HullField(origin=corner.astype(np.float32), floors=floors, free=free, sight=None)
 
@@ -2159,6 +2433,8 @@ def _resolve_hull_field(
     except (RegionError, OSError, KeyError, ValueError):
         return None
     mesh = without_doors(sim_map, raw_mesh, breakables=True)
+    # Attach nav area polygons so multi-storey cells retain walkable ground floors over upper roofs.
+    mesh.walked = walked_areas(sim_map)
     del raw_mesh
     xs = [float(c[0]) for a in sim_map.areas for c in a.corners]
     ys = [float(c[1]) for a in sim_map.areas for c in a.corners]
@@ -2340,7 +2616,16 @@ def map_spec_from_world(
         origin_shift,
     )
     num_areas = len(sim_map.areas)
-    centers_valid = centers_pad[:num_areas]
+    centers_valid = _snap_area_centers_to_standable(
+        centers_pad[:num_areas],
+        floor_grid=floor_grid,
+        free_grid=free_grid,
+        origin_xy=raw_origin,
+        origin_shift=origin_shift,
+        cell_size=cell_size,
+    )
+    if num_areas > 0:
+        centers_pad[:num_areas] = centers_valid
     sight_table_j = jnp.asarray(_build_sight_table(sim_map, num_areas, resolved_caps.areas), dtype=jnp.bool_)
     obj_zones, spawn_zones, spawn_points, resupply_zones, rules = _build_zones_and_rules(
         sim_map,
@@ -2350,6 +2635,7 @@ def map_spec_from_world(
         num_areas=num_areas,
         num_spawn_slots=max(DEFAULT_AGENTS // 2, resolved_caps.agents // 2),
         floor_grid=floor_grid,
+        free_grid=free_grid,
         origin_xy=raw_origin,
         cell_size=cell_size,
     )
