@@ -99,6 +99,7 @@ SHORTCUTS: Final = (
     ("Home or 0, End", "first frame, last frame"),
     ("1 to 9", "jump to 10% to 90% of the episode"),
     ("< and >", "slower or faster playback, 0.25x to 4x"),
+    ("R", "reset the 3D view"),
     ("?", "show or hide this list"),
 )
 # The keys that only do something with a replay that holds every player.
@@ -107,6 +108,8 @@ PLAYER_SHORTCUTS: Final = (
     ("V", "next camera mode: free, follow, eye, top-down"),
     ("N and P", "next or previous kill, death or capture (pauses first)"),
     ("C", "height cut on or off in the 3D view"),
+    ("O", "3D camera to the active objective"),
+    ("M", "pick the next living player of the model"),
 )
 
 
@@ -121,6 +124,15 @@ TARGET_MARKS: Final = frozenset({"tpath", "aim", "target", "hit", "height"})
 
 
 CAMERA_MODES: Final = (("free", "Free"), ("follow", "Follow 3P"), ("eye", "1P Eye"), ("top", "Top-Down"))
+# Whose paths a replay with every player shows: (key, name).
+PATH_SETS: Final = (
+    ("none", "None"),
+    ("selected", "Selected"),
+    ("model", "Model team"),
+    ("attackers", "Attackers"),
+    ("defenders", "Defenders"),
+    ("all", "All"),
+)
 # The tabs of the panel beside the views: (key, name).
 DRAWER_TABS: Final = (("match", "Match & Roster"), ("events", "Events"), ("inspector", "Inspector"))
 # The event types of the log beside the views, in the order of its filter. Shots start switched off: they are most of
@@ -217,7 +229,14 @@ PLAYER_LEGEND: Final = (
         "Stance and death",
         "a disc stands, a smaller disc with a ring is crouched, a long body with a head is prone, a cross is dead",
     ),
-    ("#ffd60a", "RLD, EMPTY", "beside a player's name: it is reloading, or its magazine is empty"),
+    ("#e8e8e8", "Lean", "the white wedge is on the side the player leans to; in 3D the name tag has L or R"),
+    ("#19e6ff", "Picked player", "the ring, the larger name tag and the spread cone; S, C or P in a tag is its stance"),
+    ("#ffd60a", "Yellow name", "the player is reloading, or its magazine is empty"),
+    (
+        "#00e0e0",
+        "Paths",
+        "one path runs from dark to light; of several, the roster underlines each name in the path's colour",
+    ),
     ("#fff36b", "Shot", "the yellow line shows a shot along the view; its length is not the range"),
     ("#ff9d00", "Just hit", "in 3D, an orange ring on the floor round a player whose health has just dropped"),
     (
@@ -226,7 +245,11 @@ PLAYER_LEGEND: Final = (
         "below the timeline: a triangle is a kill and a cross a death, in that player's team colour, "
         "and a yellow diamond is a capture; click one to jump to it",
     ),
-    ("#ffd60a", "Objective", "the yellow circle is the active objective, the arc round it its capture progress"),
+    (
+        "#ffd60a",
+        "Objective",
+        "the yellow circle is the active objective with its capture progress; \u2713 marks a taken one",
+    ),
 )
 
 
@@ -890,7 +913,11 @@ def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False
             f"{name}</button>"
             for mode, name in CAMERA_MODES
         )
-        + "</span>"
+        + '<button type="button" class="btn" id="cam-behind" aria-pressed="false" '
+        'title="Follow 3P turns with the aim of the player. Off: the mouse turns it.">Behind aim</button>'
+        '<button type="button" class="btn" id="focus-objective" title="Go to the active objective (O)">'
+        "Objective</button>"
+        "</span>"
         '<button type="button" class="btn" id="focus-region" data-old-only>Focus region</button>'
         '<button type="button" class="btn" id="focus-bot" data-old-only>Focus bot</button>'
         '<button type="button" class="btn" id="focus-target" data-needs-target>Focus target</button></span>'
@@ -900,10 +927,15 @@ def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False
         '<div class="pop-body" role="group" aria-label="Map layers">'
         + "".join(
             f"<label{' data-needs-target' if key == 'target' else ''}"
-            f"{' data-old-only' if key == 'route' else ''}>"
+            f"{'' if key == 'target' else ' data-old-only'}>"
             f'<input type="checkbox" id="layer-{key}" checked> {escape(name)}</label>'
             for key, name, _stops in PATH_LAYERS
         )
+        + '<label data-needs-players hidden>Paths <select id="path-set">'
+        + "".join(
+            f'<option value="{key}"{" selected" * (key == "selected")}>{name}</option>' for key, name in PATH_SETS
+        )
+        + "</select></label>"
         + '<label data-old-only>Walls <select id="wall-pin">'
         '<option value="follow">follow the bot</option></select></label></div></details>'
     )
@@ -980,6 +1012,7 @@ def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False
         + '<div class="card-chips"><span class="chip" id="card-stance"></span><span class="chip" id="card-lean"></span>'
         '<span class="chip" id="card-speed"></span></div>'
         '<div class="card-gun"><button type="button" id="card-weapon" aria-describedby="card-spec"></button>'
+        '<button type="button" class="btn" id="card-cone" aria-pressed="false">Spread cone</button>'
         '<dl id="card-spec" role="tooltip"></dl></div>'
         '<div class="card-actions" role="group" aria-label="Actions for the picked player">'
         '<button type="button" class="btn" data-card="follow" aria-pressed="false">Follow 3P</button>'

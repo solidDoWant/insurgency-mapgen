@@ -9,7 +9,8 @@
     "pick-bot": ["select"], "pick-side": ["select"], "log-player": ["select"], "wall-pin": ["select"],
     speed: ["select"], scrub: ["input", "range"], "past-end": ["input", "checkbox"], "show-shots": ["input", "checkbox"],
     "cam-eye": ["input", "checkbox"], "cam-follow": ["input", "checkbox", true], "layer-route": ["input", "checkbox", true],
-    "layer-bot": ["input", "checkbox", true], "layer-target": ["input", "checkbox", true], legend: ["details"] };
+    "layer-bot": ["input", "checkbox", true], "layer-target": ["input", "checkbox", true],
+    "path-set": ["select"], legend: ["details"] };
   var stubs = {};
   function byId(id) {
     var node = document.getElementById(id) || stubs[id];
@@ -106,7 +107,64 @@
       " · alive: attackers " + count("attacker") + ", defenders " + count("defender") +
       (modelText ? " · model: " + modelText : "");
   }
+  // "A · 42%" for the active objective, "A ✓" for a taken one, else its letter; the 3D view writes the same.
+  function objectiveText(pl, k, i) {
+    var letter = String.fromCharCode(65 + k);
+    return k < pl.stage[i] ? letter + " \u2713" : k > pl.stage[i] ? letter :
+      letter + " \u00b7 " + Math.round(Math.max(0, Math.min(1, pl.progress[i])) * 100) + "%";
+  }
+  // The places a name can move to when another one is in the way, nearest first, as [columns, rows].
+  var TAG_PLACES = [];
+  for (var row = -3; row <= 6; row++) { for (var col = -3; col <= 3; col++) { TAG_PLACES.push([col, row]); } }
+  TAG_PLACES.sort(function (a, b) {
+    return Math.hypot(a[0] * 2, a[1]) - Math.hypot(b[0] * 2, b[1]) || b[1] - a[1] || b[0] - a[0];
+  });
+  // Writes the names so that none covers another or the label of an objective: the picked player first, then the living, then the dead. A name that
+  // had to move has a line to its player. Yellow is reloading or empty; the picked player's name says more.
+  function drawNames(g, pl, i, points, picked, labels) {
+    var ids = idsOf(pl), placed = [], rank = function (k) { return k === picked ? 0 : pl.list[k].alive[i] ? 1 : 2; };
+    var order = pl.list.map(function (_, k) { return k; }).sort(function (a, b) { return rank(a) - rank(b) || a - b; });
+    g.textBaseline = "middle"; g.textAlign = "left";
+    order.forEach(function (k) {
+      var p = pl.list[k], badge = badgeOf(p, i), big = k === picked, lean = p.stance[i] === 2 ? "" : leanLabel(p, i).slice(-1);
+      var text = ids[k] + (big && p.alive[i] ? " " + "SCP".charAt(p.stance[i]) : "") + (big && lean ? " " + lean : "") +
+        (big && badge ? " " + badge : "");
+      g.font = big ? "700 13px sans-serif" : "600 10px sans-serif";
+      var w = g.measureText(text).width + 7, h = big ? 18 : 13, x = points[k][0] + 9, y = points[k][1] - 11 - h / 2, box = null;
+      TAG_PLACES.some(function (place) {
+        box = { x: x + place[0] * (w + 1), y: y - place[1] * (h + 1), w: w, h: h, bot: k, text: text };
+        return !labels.concat(placed).some(function (b) { return box.x < b.x + b.w && b.x < box.x + w && box.y < b.y + b.h && b.y < box.y + h; });
+      });
+      placed.push(box);
+      if (Math.abs(box.x - x) + Math.abs(box.y - y) > h + 2) {
+        line(g, [points[k], [box.x + (box.x < points[k][0] ? w : 0), box.y + h / 2]], "rgba(255,255,255,.6)", 1);
+      }
+    });
+    placed.forEach(function (b) {
+      var p = pl.list[b.bot], big = b.bot === picked;
+      g.font = big ? "700 13px sans-serif" : "600 10px sans-serif";
+      g.fillStyle = "rgba(10,12,16,.78)"; g.fillRect(b.x, b.y, b.w, b.h);
+      g.fillStyle = teamColour(pl, p); g.fillRect(b.x, b.y, 2, b.h);
+      if (big) { g.strokeStyle = PICK_COLOUR; g.lineWidth = 1.5; g.strokeRect(b.x, b.y, b.w, b.h); }
+      g.fillStyle = !p.alive[i] ? "#999" : badgeOf(p, i) ? "#ffd60a" : "#fff";
+      g.fillText(b.text, b.x + 4, b.y + b.h / 2 + 0.5);
+    });
+    return placed;
+  }
+  var PICK_COLOUR = "#19e6ff"; // the ring, the name frame and the spread of the picked player, as in 3D
+  // The spread of the picked player's weapon in degrees from the aim to the edge, or null.
+  function spreadOf(pl, p, i) {
+    var w = p.alive[i] && p.weapon && pl.weapons && pl.weapons[p.weapon[i]];
+    return w && w.spread > 0 && w.spread < 90 ? w.spread : null;
+  }
+  var CONE_LENGTH = 1500;
+  function drawSpread(g, p, i, spread, at, scale) {
+    var a = -p.yaw[i] * Math.PI / 180, half = spread * Math.PI / 180, far = CONE_LENGTH * scale;
+    g.beginPath(); g.moveTo(at[0], at[1]); g.arc(at[0], at[1], far, a - half, a + half); g.closePath();
+    g.fillStyle = "rgba(25,230,255,.25)"; g.fill(); g.strokeStyle = PICK_COLOUR; g.lineWidth = 1; g.stroke();
+  }
   function drawObjectives(g, pl, i, to, scale) {
+    var labels = [];
     pl.objectives.forEach(function (z, k) {
       var c = to(z), r = Math.max(z[3] * scale, 10), active = k === pl.stage[i];
       g.beginPath(); g.arc(c[0], c[1], r, 0, 2 * Math.PI);
@@ -116,15 +174,19 @@
         g.beginPath(); g.arc(c[0], c[1], r + 5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * pl.progress[i]);
         g.strokeStyle = "#ffd60a"; g.lineWidth = 5; g.stroke();
       }
-      var text = String.fromCharCode(65 + k) + (k < pl.stage[i] ? " taken" : active ? " " + Math.round(pl.progress[i] * 100) + "%" : "");
+      var text = objectiveText(pl, k, i);
       g.font = "600 12px sans-serif"; g.textBaseline = "bottom"; g.textAlign = "center";
+      g.lineJoin = "round"; g.strokeStyle = "#000"; g.lineWidth = 3; g.strokeText(text, c[0], c[1] - r - 7);
+      var wide = g.measureText(text).width + 4;
+      labels.push({ x: c[0] - wide / 2, y: c[1] - r - 21, w: wide, h: 15 });
       g.fillStyle = active ? "#ffd60a" : "#ddd"; g.fillText(text, c[0], c[1] - r - 7); g.textAlign = "left";
     });
+    return labels;
   }
   // Every player at frame `i`, the dead first so that the living lie on top. Returns their screen points.
   // Standing is a disc, crouched a small disc in a ring, prone a long body with a head along the view, dead a cross.
-  function drawPlayers(g, pl, i, to) {
-    var points = pl.list.map(function (p) { return to(p.track[i]); }), ids = idsOf(pl);
+  function drawPlayers(g, pl, i, to, picked, labels) {
+    var points = pl.list.map(function (p) { return to(p.track[i]); });
     var order = pl.list.map(function (_, k) { return k; }).sort(function (a, b) { return pl.list[a].alive[i] - pl.list[b].alive[i]; });
     order.forEach(function (k) {
       var p = pl.list[k], at = points[k], colour = teamColour(pl, p);
@@ -159,19 +221,17 @@
       g.lineCap = "butt";
       g.fillStyle = colour; g.fill(); g.strokeStyle = "#000"; g.lineWidth = 1.5; g.stroke();
       if (leanShift) {
-        g.beginPath(); g.arc(origin[0], origin[1], 3.5, 0, 2 * Math.PI);
-        g.fillStyle = "#fff"; g.fill(); g.strokeStyle = "#000"; g.lineWidth = 1; g.stroke();
+        // A white wedge on the side it leans to.
+        var out = lean < 0 ? -1 : 1, side = function (d, f) { return [at[0] + out * d * rx + f * dx, at[1] + out * d * ry + f * dy]; };
+        var tip = side(9 + 7 * Math.abs(lean), 0), front = side(7, 6), back = side(7, -6);
+        g.beginPath(); g.moveTo(tip[0], tip[1]); g.lineTo(front[0], front[1]); g.lineTo(back[0], back[1]); g.closePath();
+        g.fillStyle = "#fff"; g.fill(); g.strokeStyle = "#000"; g.lineWidth = 1.5; g.stroke();
       }
       if (p.stance[i] === 1) { dot(g, at, colour, 8.5, true); }
     });
     // The names go on top of every body.
-    order.forEach(function (k) {
-      var p = pl.list[k], at = points[k], badge = badgeOf(p, i);
-      var text = ids[k] + (badge ? " " + badge : "");
-      g.font = "600 11px sans-serif"; g.textBaseline = "middle"; g.lineJoin = "round";
-      g.strokeStyle = "#000"; g.lineWidth = 3; g.strokeText(text, at[0] + 10, at[1] - 11);
-      g.fillStyle = !p.alive[i] ? "#999" : badge ? "#ffd60a" : "#fff"; g.fillText(text, at[0] + 10, at[1] - 11);
-    });
+    if (picked !== null) { dot(g, points[picked], "#000", 14, true); dot(g, points[picked], PICK_COLOUR, 12, true); }
+    g.canvas._tags = drawNames(g, pl, i, points, picked, labels);
     return points;
   }
   // How the match stands at frame `i`, short: it goes in the strip at the top and, when two are compared, above each map.
@@ -225,6 +285,9 @@
     byId("card-lean").classList.toggle("off", !lean);
     setText(byId("card-speed"), "speed " + (p.speed && alive ? Math.round(p.speed[i]) : "–"));
     setText(byId("card-badge"), badge === "RLD" ? "reloading" : badge ? "empty" : "");
+    var cone = byId("card-cone"), known = spreadOf(pl, p, i) !== null;
+    cone.disabled = !known;
+    cone.title = known ? "Show the spread of the weapon on the map" : alive ? "This replay has no spread for the weapon" : "";
     var gun = weaponOf(pl, p, i), key = JSON.stringify(gun);
     if (specOf === key) { return; }
     specOf = key;
@@ -242,7 +305,10 @@
     Array.prototype.forEach.call(document.querySelectorAll("[data-card]"), function (b) {
       b.setAttribute("aria-pressed", String(shows3d() && camMode === b.getAttribute("data-card")));
     });
-    byId("card-path").setAttribute("aria-pressed", String(layerOn("bot")));
+    byId("card-path").setAttribute("aria-pressed", String(pathSet() !== "none"));
+    byId("card-cone").setAttribute("aria-pressed", String(state.cone));
+    byId("cam-behind").setAttribute("aria-pressed", String(behind));
+    byId("cam-behind").disabled = camMode !== "follow";
   }
   function showMatch(box, view) {
     var parts = view.ep && view.ep.players ?
@@ -264,7 +330,7 @@
     card.hidden = !chosen;
     if (chosen) { drawCard(ep, state.bot, Math.min(Math.floor(state.frame), ep.bot.length - 1)); syncCard(); }
   }
-  var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
+  var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, cone: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
   var views = {
     a: { canvas: byId("canvas-a"), title: byId("title-a"),
       score: byId("score-a"), note: byId("note-a"),
@@ -313,7 +379,7 @@
       return { key: layer.key, name: layer.name, points: points,
         colours: points.map(function (_, t) { return shadeAt(layer, t, ep.bot.length); }) };
     });
-    return { kind: "episode", map: ep.map_name || null, players: ep.players || null, hasTarget: ep.has_target !== false, paths: paths, region: region, dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
+    return { kind: "episode", map: ep.map_name || null, players: ep.players || null, hasTarget: ep.has_target !== false, paths: paths, pathColours: ep.players ? pathColours(ep.players) : null, region: region, dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
       bots: [0, 1].map(function (b) {
         return { points: bots[b].map(function (p, t) { return [p[0], p[1], zs[b][t]]; }), look: look[b] };
       }), hits: ep.hits, fire: ep.aim };
@@ -324,16 +390,24 @@
     var v = views.a, target = view3d.frame.contentWindow;
     if (!v.ep || !target) { return; }
     if (view3d.sent !== v.ep) {
-      target.postMessage(episode3d(v.ep), "*"); view3d.sent = v.ep; sendCamera(null, camMode !== "follow");
+      target.postMessage(episode3d(v.ep), "*"); view3d.sent = v.ep; sendCamera(null, camMode !== "follow"); sendLayers();
     }
     target.postMessage({ kind: "frame", frame: Math.min(Math.floor(state.frame), v.ep.bot.length - 1),
       selected: state.picked ? state.bot : null, playing: !!state.playing }, "*");
   }
+  // What the 3D view draws besides the players: whose paths, and the spread cone.
+  function sendLayers() {
+    if (!view3d.ready || !view3d.frame.contentWindow || !isCore()) { return; }
+    view3d.frame.contentWindow.postMessage({ kind: "layers", paths: pathSet(), cone: state.cone }, "*");
+  }
+  function setCone(on) { state.cone = on; sendLayers(); draw(); }
   window.addEventListener("message", function (e) {
     if (e.source !== view3d.frame.contentWindow || !e.data) { return; }
     if (e.data.kind === "state") { window.view3dState = e.data; }
     else if (e.data.kind === "jump" && typeof e.data.frame === "number") { stop(); jump(e.data.frame); }
     else if (e.data.kind === "mode" && e.data.mode === "free") { showCamera("free"); }
+    else if (e.data.kind === "behind") { behind = false; syncCard(); }
+    else if (e.data.kind === "cone" && isCore()) { state.cone = !!e.data.on; draw(); }
     else if (e.data.kind === "pick" && typeof e.data.bot === "number" && views.a.ep && views.a.ep.players &&
         e.data.bot >= 0 && e.data.bot < views.a.ep.players.list.length) {
       choosePlayer(e.data.bot, "a", e.data.follow ? "follow" : null);
@@ -342,13 +416,15 @@
   view3d.frame.addEventListener("load", function () { view3d.ready = true; view3d.sent = null; sync3d(); });
   var camFollow = byId("cam-follow"), camEye = byId("cam-eye");
   // A replay with every player has its camera modes here; a two-bot replay has the two checkboxes.
+  // `behind`: while it follows a player, the camera turns with the player's aim instead of with the mouse.
+  var behind = false;
   var camMode = "follow", CAMERA_ORDER = ["free", "follow", "eye", "top"];
   var camButtons = Array.prototype.slice.call(document.querySelectorAll("[data-cam]"));
   function isCore() { return !!(views.a.ep && views.a.ep.players); }
   function sendCamera(focus, snap) {
     if (!view3d.ready || !view3d.frame.contentWindow) { return; }
     var mode = isCore() ? camMode : camEye.checked ? "eye" : camFollow.checked ? "follow" : "free";
-    view3d.frame.contentWindow.postMessage({ kind: "camera", mode: mode, focus: focus || null, snap: !!snap }, "*");
+    view3d.frame.contentWindow.postMessage({ kind: "camera", mode: mode, focus: focus || null, snap: !!snap, behind: behind }, "*");
   }
   function showCamera(mode) {
     camMode = mode;
@@ -367,7 +443,25 @@
       setCamera(on ? "free" : b.getAttribute("data-card"));
     });
   });
-  byId("card-path").addEventListener("click", function () { byId("layer-bot").click(); });
+  byId("card-path").addEventListener("click", function () {
+    setPaths(pathSet() !== "none" ? "none" : lastPaths);
+  });
+  byId("card-cone").addEventListener("click", function () { setCone(!state.cone); });
+  byId("cam-behind").addEventListener("click", function () { behind = !behind; syncCard(); sendCamera(null, true); });
+  function focusObjective() {
+    if (!isCore() || !shows3d()) { return; }
+    showCamera("free"); sendCamera("objective");
+  }
+  byId("focus-objective").addEventListener("click", focusObjective);
+  // The next living player of the model after the picked one.
+  function nextModel() {
+    var ep = views[state.side].ep, list = ep && ep.players ? ep.players.list : [], n = list.length;
+    var from = state.picked ? state.bot : n - 1, i = ep ? Math.min(Math.floor(state.frame), ep.bot.length - 1) : 0;
+    for (var d = 1; d <= n; d++) {
+      var k = (from + d) % n;
+      if (list[k].model && list[k].alive[i]) { choosePlayer(k, state.side, null); return; }
+    }
+  }
   byId("card-inspect").addEventListener("click", function () { openDrawer(true); showTab("inspector"); });
   byId("card-close").addEventListener("click", function () { state.picked = false; fillBots(); draw(); inspect(); });
   // Pick a player, and with `camera` also move the 3D camera to it.
@@ -872,25 +966,62 @@
     return ramp[Math.max(0, Math.min(ramp.length - 1, Math.round(t * (ramp.length - 1))))];
   }
   window.playerShadeAt = shadeAt;
-  // With every player in the replay the learner path is the path of the picked one, else of player 0.
-  function pathOwner(ep) { return state.picked && ep.players.list[state.bot] ? state.bot : 0; }
-  function pathsOf(ep) {
-    var bot = ep.players ? ep.players.list[pathOwner(ep)].track : ep.bot;
-    return { route: ep.route, bot: bot, target: ep.has_target === false ? [] : ep.target };
+  // With every player in the replay the "Paths" choice says whose paths are drawn: of the picked player (of player 0
+  // while nobody is picked), of a group, or of nobody.
+  var pathPick = byId("path-set"), lastPaths = "selected";
+  function pathSet() { return pathPick.value || "selected"; }
+  function setPaths(set) {
+    if (set !== "none") { lastPaths = set; }
+    pathPick.value = set; sendLayers(); draw();
   }
-  function pathName(ep, layer) {
-    return layer.key === "bot" && ep && ep.players ? idsOf(ep.players)[pathOwner(ep)] + " path" : layer.name;
+  pathPick.addEventListener("change", function () { setPaths(pathPick.value); });
+  function pathMembers(pl) {
+    var set = pathSet(), picked = state.picked && pl.list[state.bot] ? state.bot : 0;
+    return pl.list.map(function (_, k) { return k; }).filter(function (k) {
+      var side = sideOf(pl, pl.list[k]);
+      return set === "all" || (set === "selected" && k === picked) || (set === "model" && !!pl.list[k].model) || set === side + "s";
+    });
+  }
+  // One colour for each player: cold ones for the attackers, warm ones for the defenders.
+  var PATH_COLOURS = { A: ["#4da3ff", "#00e0e0", "#9a7bff", "#2ee68f", "#c4dcff", "#3f6bff", "#d08bff", "#8fd3a8"],
+    D: ["#ff5a4d", "#ffa02e", "#ff5fb0", "#ffe04a", "#ffb49a", "#c8553d", "#ffc8dc", "#c9a227"] };
+  function pathColours(pl) {
+    return idsOf(pl).map(function (id) { var row = PATH_COLOURS[id.charAt(0)]; return row[Number(id.slice(1)) % row.length]; });
+  }
+  // The paths of the players on a canvas of their own, drawn again only when the choice, the pick or the map changes.
+  function pathLayer(view, to, b, picked) {
+    var pl = view.ep.players, w = view.canvas.width, h = view.canvas.height;
+    var members = pathMembers(pl), alone = pathSet() === "selected";
+    var key = [w, h, b.x0, b.y0, b.x1, b.y1, pathSet(), members.join(" "), picked].join(",");
+    var kept = view.pathLayer;
+    if (kept && kept.of === pl && kept.key === key) { return kept; }
+    var layer = kept ? kept.canvas : document.createElement("canvas"), hot = [], ids = idsOf(pl), colours = pathColours(pl);
+    layer.width = w; layer.height = h;
+    var g = layer.getContext("2d"), shaded = LAYERS.filter(function (l) { return l.key === "bot"; })[0];
+    members.sort(function (x, y) { return (x === picked) - (y === picked) || x - y; }).forEach(function (k) {
+      var ramp = alone && shaded ? shaded.ramp : [colours[k]];
+      hot = hot.concat(drawPath(g, { name: ids[k] + " path", ramp: ramp }, pl.list[k].track, view.ep.bot.length, to,
+        alone || k === picked ? 1 : 0.55));
+    });
+    view.canvas._pathBuilds = (view.canvas._pathBuilds || 0) + 1;
+    view.pathLayer = { canvas: layer, of: pl, key: key, hot: hot };
+    return view.pathLayer;
+  }
+  function pathsOf(ep) {
+    return { route: ep.route, bot: ep.bot, target: ep.has_target === false ? [] : ep.target };
   }
   // Draw one path as short segments, each in the shade of its frame, over a dark outline so it reads on any ground,
   // with a chevron every CHEVRON_GAP pixels along it, a filled circle at the start and a square at the last frame.
   // Returns the screen points that can be hovered.
   var CHEVRON_GAP = 90;
-  function drawPath(g, layer, points, count, to) {
+  function drawPath(g, layer, points, count, to, size) {
+    size = size || 1;
     var screen = points.map(to), hot = [];
     if (screen.length < 1) { return hot; }
     g.lineCap = "round"; g.lineJoin = "round";
-    line(g, screen, "rgba(8,8,12,.9)", 6.5);
-    for (var k = 1; k < screen.length; k++) {
+    line(g, screen, "rgba(8,8,12,.9)", 6.5 * size);
+    if (layer.ramp.length === 1) { line(g, screen, layer.ramp[0], 3.5 * size); }
+    for (var k = 1; k < screen.length && layer.ramp.length > 1; k++) {
       line(g, [screen[k - 1], screen[k]], shadeAt(layer, k - 1, count), 3.5);
     }
     var travelled = 0, nextAt = CHEVRON_GAP / 2;
@@ -901,18 +1032,20 @@
       while (travelled + seg >= nextAt) {
         var f = (nextAt - travelled) / seg, m = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
         g.fillStyle = shadeAt(layer, k2, count); g.strokeStyle = "rgba(8,8,12,.95)"; g.lineWidth = 1.5;
-        g.beginPath(); g.moveTo(m[0] + 6 * Math.cos(a), m[1] + 6 * Math.sin(a));
-        g.lineTo(m[0] + 5 * Math.cos(a + 2.5), m[1] + 5 * Math.sin(a + 2.5));
-        g.lineTo(m[0] + 5 * Math.cos(a - 2.5), m[1] + 5 * Math.sin(a - 2.5)); g.closePath(); g.stroke(); g.fill();
+        var tip = 6 * size, wing = 5 * size;
+        g.beginPath(); g.moveTo(m[0] + tip * Math.cos(a), m[1] + tip * Math.sin(a));
+        g.lineTo(m[0] + wing * Math.cos(a + 2.5), m[1] + wing * Math.sin(a + 2.5));
+        g.lineTo(m[0] + wing * Math.cos(a - 2.5), m[1] + wing * Math.sin(a - 2.5)); g.closePath(); g.stroke(); g.fill();
         nextAt += CHEVRON_GAP;
       }
       travelled += seg;
     }
     g.fillStyle = shadeAt(layer, 0, count); g.strokeStyle = "#000"; g.lineWidth = 1;
-    g.beginPath(); g.arc(screen[0][0], screen[0][1], 5, 0, 2 * Math.PI); g.fill(); g.stroke();
+    g.beginPath(); g.arc(screen[0][0], screen[0][1], 5 * size, 0, 2 * Math.PI); g.fill(); g.stroke();
     var end = screen[screen.length - 1];
     g.fillStyle = shadeAt(layer, count - 1, count);
-    g.fillRect(end[0] - 5, end[1] - 5, 10, 10); g.strokeRect(end[0] - 5, end[1] - 5, 10, 10);
+    var half = 5 * size;
+    g.fillRect(end[0] - half, end[1] - half, 2 * half, 2 * half); g.strokeRect(end[0] - half, end[1] - half, 2 * half, 2 * half);
     g.lineCap = "butt"; g.lineJoin = "miter";
     screen.forEach(function (p, i) { hot.push({ p: p, frame: i, name: layer.name }); });
     return hot;
@@ -1039,7 +1172,9 @@
     if (!pl) { return; }
     if (rosterOf !== pl) { rosterOf = pl; buildRoster(pl); }
     var i = Math.min(Math.floor(state.frame), ep.bot.length - 1);
+    var members = pathMembers(pl), colours = pathColours(pl), several = pathSet() !== "selected";
     pl.list.forEach(function (p, k) {
+      rosterRows[k].id.style.setProperty("--path", several && members.indexOf(k) >= 0 ? colours[k] : "transparent");
       var parts = rosterRows[k], badge = badgeOf(p, i), lean = leanLabel(p, i);
       parts.health.textContent = p.alive[i] && p.health ? String(Math.round(p.health[i])) : "";
       parts.health.style.setProperty("--hp", (p.alive[i] && p.health ? Math.max(0, Math.min(100, p.health[i])) : 0) + "%");
@@ -1198,9 +1333,6 @@
     drawRoster();
     drawEvents();
     drawLog();
-    LAYERS.forEach(function (layer) {
-      byId("layer-" + layer.key).parentNode.lastChild.textContent = " " + pathName(views[state.side].ep, layer);
-    });
     var b = bounds();
     ["a", "b"].forEach(function (side) {
       var v = views[side];
@@ -1226,12 +1358,17 @@
       }
       var count = v.ep.bot.length, drawn = pathsOf(v.ep), hot = [];
       var targetShown = v.ep.has_target !== false;
-      LAYERS.forEach(function (layer) {
-        if (layerOn(layer.key) && (layer.key !== "target" || targetShown)) {
-          var named = { name: pathName(v.ep, layer), ramp: layer.ramp };
-          hot = hot.concat(drawPath(g, named, drawn[layer.key], count, to));
-        }
-      });
+      if (v.ep.players) {
+        var paths = pathLayer(v, to, b, state.picked && state.side === side ? state.bot : null);
+        g.drawImage(paths.canvas, 0, 0);
+        hot = paths.hot;
+      } else {
+        LAYERS.forEach(function (layer) {
+          if (layerOn(layer.key) && (layer.key !== "target" || targetShown)) {
+            hot = hot.concat(drawPath(g, layer, drawn[layer.key], count, to));
+          }
+        });
+      }
       v.canvas._pathPoints = hot;
       var bot = to(v.ep.bot[i]), hasTarget = v.ep.has_target !== false;
       var target = hasTarget ? to(v.ep.target[i]) : bot;
@@ -1265,13 +1402,18 @@
       if (hasTarget) { g.fillStyle = "#c33"; g.fillRect(target[0] - 6, target[1] - 6, 12, 12); }
       var points = [bot, target];
       if (v.ep.players) {
-        drawObjectives(g, v.ep.players, i, to, Math.min(v.canvas.width / (b.x1 - b.x0), v.canvas.height / (b.y1 - b.y0)));
-        points = drawPlayers(g, v.ep.players, i, to);
+        var pl = v.ep.players, mine = state.picked && state.side === side ? state.bot : null;
+        var scale = Math.min(v.canvas.width / (b.x1 - b.x0), v.canvas.height / (b.y1 - b.y0));
+        var spread = mine !== null && state.cone ? spreadOf(pl, pl.list[mine], i) : null;
+        v.canvas._spread = spread;
+        var labels = drawObjectives(g, pl, i, to, scale);
+        if (spread !== null) { drawSpread(g, pl.list[mine], i, spread, to(pl.list[mine].track[i]), scale); }
+        points = drawPlayers(g, pl, i, to, mine, labels);
         setText(v.score, (views.b.ck ? "Step " + v.ck.step + ". " : "") + playersText(v.ep, i));
       } else { dot(g, bot, "#2a5db0", 6, false); }
       if (hasTarget && v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
       var chosen = state.picked && state.side === side ? points[state.bot] : null;
-      if (chosen) { dot(g, chosen, "#000", 11, true); }
+      if (chosen && !v.ep.players) { dot(g, chosen, "#000", 11, true); }
       if (state.hover && state.hover.side === side && (state.hover.bot !== null)) {
         dot(g, points[state.hover.bot] || bot, "#666", 15, true);
       }
@@ -1516,6 +1658,11 @@
     }
     else if (isCore() && (key === "n" || key === "N")) { toEvent(1); }
     else if (isCore() && (key === "p" || key === "P")) { toEvent(-1); }
+    else if (isCore() && (key === "o" || key === "O")) { focusObjective(); }
+    else if (isCore() && (key === "m" || key === "M")) { nextModel(); }
+    else if (shows3d() && (key === "r" || key === "R")) {
+      if (view3d.frame.contentWindow) { view3d.frame.contentWindow.postMessage({ kind: "reset" }, "*"); }
+    }
     else if (isCore() && (key === "c" || key === "C")) {
       if (view3d.frame.contentWindow) { view3d.frame.contentWindow.postMessage({ kind: "cut" }, "*"); }
     }
@@ -1626,7 +1773,7 @@
     select();
   }
   if (!HAS_3D) {
-    [byId("mode-3d"), byId("mode-both")].concat(Array.prototype.slice.call(document.querySelectorAll("[data-card]")))
+    [byId("mode-3d"), byId("mode-both"), byId("focus-objective"), byId("cam-behind")].concat(Array.prototype.slice.call(document.querySelectorAll("[data-card]")))
       .forEach(function (button) { button.disabled = true; button.title = "No 3D maps on this page."; });
   }
   setMode("both");

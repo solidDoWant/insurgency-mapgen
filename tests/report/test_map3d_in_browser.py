@@ -567,14 +567,12 @@ def test_the_learner_path_follows_the_picked_player_in_2d_and_3d(browser: Browse
             "(() => { const c = document.getElementById('canvas-a'), s = c._pathPoints[0];"
             "return [s.name, Math.hypot(s.p[0] - c._points[K][0], s.p[1] - c._points[K][1])]; })()"
         )
-        label = "document.getElementById('layer-bot').parentNode.textContent.trim()"
         assert page.evaluate(drawn.replace("K", "0")) == ["A0 path", 0]
         assert _viewer_says(page, "path.name") == "A0 path"
         page.click("#roster-d button:nth-child(3)")
         assert page.evaluate(drawn.replace("K", "10")) == ["D2 path", 0]
-        assert page.evaluate(label) == "D2 path"
         assert _viewer_says(page, "path") == {"name": "D2 path", "shown": True, "end": [10, 39, 4]}
-        page.evaluate("document.getElementById('view3d').contentDocument.getElementById('show-path-bot').click()")
+        page.click("#card-path")
         page.click("#roster-a button:nth-child(2)")
         assert _viewer_says(page, "path") == {"name": "A1 path", "shown": False, "end": [-5, 9, 4]}
 
