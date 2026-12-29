@@ -2493,20 +2493,34 @@ def _reposition_for_combat(
     ):
         safe_area = jnp.clip(new_area, 0, int(centers.shape[-2]) - 1)
         fallback_pos = centers[b_idx[:, None], safe_area, :]
+        body_h_stand = jnp.full((batch_size, num_agents), float(STANCE_HEIGHTS[0]), dtype=jnp.float32)
+        origin_zero = jnp.zeros((batch_size, 2), dtype=jnp.float32)
         fits_pos, sup_z = _sample_hullfield_floor(
             tables.hull_grid,
             tables.hull_free,
             new_pos[..., :2],
             new_pos[..., 2],
-            origin_xy=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+            origin_xy=origin_zero,
             cell_size=float(CELL),
             body_radius=float(HULL_HALF_WIDTH),
             max_step_up=float(STEP_HEIGHT),
-            body_height=jnp.full((batch_size, num_agents), float(STANCE_HEIGHTS[0]), dtype=jnp.float32),
+            body_height=body_h_stand,
         )
+        fits_settled, _ = _sample_hullfield_floor(
+            tables.hull_grid,
+            tables.hull_free,
+            new_pos[..., :2],
+            sup_z,
+            origin_xy=origin_zero,
+            cell_size=float(CELL),
+            body_radius=float(HULL_HALF_WIDTH),
+            max_step_up=float(STEP_HEIGHT),
+            body_height=body_h_stand,
+        )
+        fits_both = fits_pos & fits_settled
         snapped_pos = jnp.concatenate([new_pos[..., :2], sup_z[..., None]], axis=-1)
         new_pos = jnp.where(
-            (keep_mask & (~fits_pos))[..., None],
+            (keep_mask & (~fits_both))[..., None],
             fallback_pos,
             jnp.where(keep_mask[..., None], snapped_pos, new_pos),
         ).astype(jnp.float32)
