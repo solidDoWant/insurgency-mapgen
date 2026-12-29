@@ -1605,6 +1605,6 @@ def test_waypoint_hysteresis_prevents_boundary_oscillation_and_matches_live_infe
         live_wp, live_stage, live_alive = advance_live_waypoints([obs], live_wp, live_stage, live_alive, spec_live)
         live_seq.append(int(live_wp[0]))
 
-    # At A -> wp=B (1); within 48u of B -> advances to C (2); stepping back into A's Voronoi cell holds C (2)!
+    # At A -> wp=B (1); within 32u of B -> advances to C (2); stepping back into A's Voronoi cell holds C (2)!
     assert core_seq == [1, 2, 2]
     assert live_seq == core_seq

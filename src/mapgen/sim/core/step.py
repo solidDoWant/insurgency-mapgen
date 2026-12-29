@@ -467,7 +467,7 @@ def _build_visible_enemy_obs(
     return jnp.where(has_enemy[..., None], packed, jnp.float32(0.0))
 
 
-WAYPOINT_REACH_RADIUS: Final[float] = 48.0
+WAYPOINT_REACH_RADIUS: Final[float] = 32.0
 WAYPOINT_MAX_Z_DIFF: Final[float] = 96.0
 WAYPOINT_MAX_XY_DIST: Final[float] = 600.0
 
