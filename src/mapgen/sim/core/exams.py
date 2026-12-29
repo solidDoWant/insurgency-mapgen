@@ -77,6 +77,7 @@ from mapgen.sim.core.movement import (
     STAND_EYE_HEIGHT,
     WEAPON_RAISE_SECONDS,
     MoveAction,
+    _sample_hullfield_floor,
     wrap_yaw,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
@@ -117,6 +118,7 @@ from mapgen.sim.env_contract import (
     auto_reset_step,
     make_step_out,
 )
+from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS, STEP_HEIGHT
 from mapgen.sim.jaxsuppression import HOLD_SECONDS, MAX_LEVEL
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED
 from mapgen.sim.movement import PRONE_SPEED
@@ -1719,6 +1721,27 @@ def _broadcast_area_tables(
     rects = jnp.broadcast_to(rects_raw[None, ...], (batch_size, area_cap, 4)) if rects_raw.ndim == 2 else rects_raw
     walk_dist = walk_raw[None, ...] if walk_raw.ndim == 2 else walk_raw
     area_valid = valid_raw[None, ...] if valid_raw.ndim == 1 else valid_raw
+    if (
+        tables.hull_grid is not None
+        and tables.hull_free is not None
+        and tables.hull_grid.ndim in (3, 4)
+        and bool(jnp.issubdtype(tables.hull_grid.dtype, jnp.floating))
+    ):
+        c_check = centers_raw[None, ...] if centers_raw.ndim == 2 else centers_raw
+        check_b = int(c_check.shape[0])
+        standable, _ = _sample_hullfield_floor(
+            tables.hull_grid,
+            tables.hull_free,
+            c_check[..., :2],
+            c_check[..., 2],
+            origin_xy=jnp.zeros((check_b, 2), dtype=jnp.float32),
+            cell_size=float(CELL),
+            body_radius=float(HULL_HALF_WIDTH),
+            max_step_up=float(STEP_HEIGHT),
+            body_height=jnp.full((check_b, area_cap), float(STANCE_HEIGHTS[0]), dtype=jnp.float32),
+        )
+        filtered = area_valid & standable
+        area_valid = jnp.where(jnp.any(filtered, axis=-1, keepdims=True), filtered, area_valid)
 
     sight = tables.sight_table
     if sight is not None and sight.ndim == 2:
@@ -2462,6 +2485,45 @@ def _reposition_for_combat(
         ctrl_area[:, None],
         jnp.where(is_enemy, enemy_area_ba, state.agents.area_idx),
     ).astype(jnp.int32)
+    if (
+        tables.hull_grid is not None
+        and tables.hull_free is not None
+        and tables.hull_grid.ndim in (3, 4)
+        and bool(jnp.issubdtype(tables.hull_grid.dtype, jnp.floating))
+    ):
+        safe_area = jnp.clip(new_area, 0, int(centers.shape[-2]) - 1)
+        fallback_pos = centers[b_idx[:, None], safe_area, :]
+        body_h_stand = jnp.full((batch_size, num_agents), float(STANCE_HEIGHTS[0]), dtype=jnp.float32)
+        origin_zero = jnp.zeros((batch_size, 2), dtype=jnp.float32)
+        fits_pos, sup_z = _sample_hullfield_floor(
+            tables.hull_grid,
+            tables.hull_free,
+            new_pos[..., :2],
+            new_pos[..., 2],
+            origin_xy=origin_zero,
+            cell_size=float(CELL),
+            body_radius=float(HULL_HALF_WIDTH),
+            max_step_up=float(STEP_HEIGHT),
+            body_height=body_h_stand,
+        )
+        fits_settled, _ = _sample_hullfield_floor(
+            tables.hull_grid,
+            tables.hull_free,
+            new_pos[..., :2],
+            sup_z,
+            origin_xy=origin_zero,
+            cell_size=float(CELL),
+            body_radius=float(HULL_HALF_WIDTH),
+            max_step_up=float(STEP_HEIGHT),
+            body_height=body_h_stand,
+        )
+        fits_both = fits_pos & fits_settled
+        snapped_pos = jnp.concatenate([new_pos[..., :2], sup_z[..., None]], axis=-1)
+        new_pos = jnp.where(
+            (keep_mask & (~fits_both))[..., None],
+            fallback_pos,
+            jnp.where(keep_mask[..., None], snapped_pos, new_pos),
+        ).astype(jnp.float32)
 
     look_target = jnp.where(is_ctrl_team[..., None], ctrl_look_target[:, None, :], ctrl_center[:, None, :])
     new_yaw, new_pitch = _sample_combat_view_angles(
