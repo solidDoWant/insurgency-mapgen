@@ -36,7 +36,7 @@ from mapgen.sim.core.state import (
     SimState,
     SimStaticTables,
 )
-from mapgen.sim.core.step import SimAction
+from mapgen.sim.core.step_actions import SimAction
 from mapgen.sim.env_contract import PRNGKey
 
 # Flat continuous action vector width in [-1.0, 1.0]:

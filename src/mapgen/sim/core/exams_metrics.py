@@ -21,7 +21,7 @@ import numpy as np
 from mapgen.sim.core.ballistics import RELOAD_NONE, agent_eye_heights, stance_chest_heights
 from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.state import TEAM_NONE, SimState
-from mapgen.sim.core.step import SimAction
+from mapgen.sim.core.step_actions import SimAction
 
 type ExamMode = Literal["policy", "scripted", "random", "idle"]
 

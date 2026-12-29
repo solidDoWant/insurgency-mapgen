@@ -153,7 +153,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     bucket_caps_for,
 )
-from mapgen.sim.core.step import WEAPON_OBS_COLUMNS
+from mapgen.sim.core.step_obs import WEAPON_OBS_COLUMNS
 from mapgen.sim.hullfield import CELL, HullField
 from mapgen.sim.map import SimMap
 from mapgen.sim.sightfield import SightField

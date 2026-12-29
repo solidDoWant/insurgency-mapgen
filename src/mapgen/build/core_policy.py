@@ -65,16 +65,15 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_empty_state,
 )
-from mapgen.sim.core.step import (
-    DEFAULT_GRENADE_CARRY_LIMITS,
+from mapgen.sim.core.step_actions import DEFAULT_GRENADE_CARRY_LIMITS, SimAction
+from mapgen.sim.core.step_obs import (
     OBS_LAYOUT_VERSION,
-    SimAction,
-    advance_waypoint_area_idx,
     build_obs,
     mask_obs_indices,
     obs_dim,
     obs_zero_mask_from_meta,
 )
+from mapgen.sim.core.step_waypoints import advance_waypoint_area_idx
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
 from mapgen.sim.guns import stat_row
 from mapgen.sim.intent import Intent

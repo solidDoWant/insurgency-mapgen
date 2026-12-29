@@ -27,7 +27,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.core.step import mask_obs_indices, obs_zero_mask_from_meta
+from mapgen.sim.core.step_obs import mask_obs_indices, obs_zero_mask_from_meta
 from mapgen.sim.env_contract import PRNGKey
 from mapgen.sim.rl_dist import beta_sample, tanh_gaussian_mode, tanh_gaussian_sample
 from mapgen.sim.rl_norm import PopArtState, RunningStats, normalize_obs, obs_min_std_from_meta
