@@ -18,7 +18,7 @@ import jax.numpy as jnp
 from mapgen.sim.core.adapters import _select_lane_mask
 from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.state import TEAM_NONE, BucketCaps, SimState, SimStaticTables
-from mapgen.sim.core.step import obs_dim
+from mapgen.sim.core.step_obs import obs_dim
 from mapgen.sim.env_contract import (
     ArraySpec,
     EnvSpec,

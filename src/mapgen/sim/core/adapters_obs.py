@@ -38,7 +38,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_pickup_state,
 )
-from mapgen.sim.core.step import obs_dim
+from mapgen.sim.core.step_obs import obs_dim
 from mapgen.sim.env_contract import PRNGKey
 
 # Per-slot teammate observation block appended when partial control is active:
