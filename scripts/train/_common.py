@@ -366,13 +366,30 @@ sync_dashboard_exams = _sync_dashboard_exams
 
 
 def exam_gate_score(entry: Mapping[str, Any]) -> float:
-    """Compute a deterministic scalar checkpoint-gating score from an exam entry."""
+    """Compute a deterministic scalar checkpoint-gating score from an exam entry.
+
+    ``win_rate`` and ``objectives_per_round`` dominate once checkpoints begin completing
+    stages or full rounds, while ``kills_per_episode``, ``team_kills_per_episode``,
+    ``directive_progress_u``, and ``mean_reward`` cleanly break ties before full-round
+    wins occur.
+    """
     scores = entry.get("scores")
     if not isinstance(scores, Mapping):
         return -math.inf
     win_rate = float(scores.get("win_rate", 0.0))
+    objectives_per_round = float(scores.get("objectives_per_round", 0.0))
+    kills_per_episode = float(scores.get("kills_per_episode", 0.0))
+    team_kills_per_episode = float(scores.get("team_kills_per_episode", 0.0))
+    directive_progress_u = float(scores.get("directive_progress_u", 0.0))
     mean_reward = float(scores.get("mean_reward", 0.0))
-    return win_rate * 10.0 + mean_reward
+    return (
+        10.0 * win_rate
+        + 2.0 * objectives_per_round
+        + 0.5 * kills_per_episode
+        - 1.0 * team_kills_per_episode
+        + 0.0005 * directive_progress_u
+        + mean_reward
+    )
 
 
 @dataclass(frozen=True, slots=True)

@@ -861,3 +861,34 @@ def test_resolve_pass_checkpoint_name_prefers_snapshot_then_step_then_latest(tmp
     snap_dir.mkdir()
     assert common.resolve_pass_checkpoint_name(ckpt_dir, step=100) == "snap_step_000100"
     assert common.resolve_pass_checkpoint_name(ckpt_dir, step=100, snap_dir=snap_dir) == "snap_step_000100"
+
+
+def test_exam_gate_score_ranks_partial_progress_when_win_rate_is_zero() -> None:
+    common = _load_script_module("_common")
+
+    assert common.exam_gate_score({}) == float("-inf")
+
+    base_scores = {
+        "win_rate": 0.0,
+        "mean_reward": -1.0,
+        "objectives_per_round": 0.0,
+        "kills_per_episode": 0.0,
+        "team_kills_per_episode": 0.0,
+        "directive_progress_u": 0.0,
+    }
+    base = common.exam_gate_score({"scores": base_scores})
+    assert base == pytest.approx(-1.0)
+
+    higher_obj = common.exam_gate_score({"scores": {**base_scores, "objectives_per_round": 0.5}})
+    higher_progress = common.exam_gate_score({"scores": {**base_scores, "directive_progress_u": 400.0}})
+    higher_kills = common.exam_gate_score({"scores": {**base_scores, "kills_per_episode": 2.0}})
+    more_team_kills = common.exam_gate_score({"scores": {**base_scores, "team_kills_per_episode": 1.0}})
+    full_win = common.exam_gate_score({"scores": {**base_scores, "win_rate": 0.5}})
+
+    assert higher_obj > base
+    assert higher_progress > base
+    assert higher_kills > base
+    assert more_team_kills < base
+    assert full_win > higher_obj
+    assert full_win > higher_kills
+    assert full_win > higher_progress
