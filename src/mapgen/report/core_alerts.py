@@ -23,6 +23,12 @@ _WATCHED: Final = site.WATCHED_METRICS | {"mean_reward", "her_mean_reward"}
 _ZERO_IS_NO_VALUE: Final = frozenset({"stuck_walk_frac", "directive_progress_u"})
 _SHOWN_FINDINGS: Final = 5  # the others are in a closed list
 _MAX_FINDINGS: Final = 200
+# Some exam scripts write only this file, which the pages do not read.
+_OTHER_EXAMS: Final = "exams_raw.json"
+_NOT_CHECKED: Final = (
+    '<div class="alert" role="listitem"><span class="ico">⚠ Not checked</span><div>'
+    "This run's exams are in another file, so no regression alert can be raised.</div></div>"
+)
 
 
 def _alert(kind: str, body: str) -> str:
@@ -142,7 +148,8 @@ def _box(cards: list[str]) -> str:
 
 def alerts(folder: Path, rows: list[dict[str, Any]], exams: list[core_run.Exam]) -> str:
     """The alert boxes of the overview, or nothing."""
-    cards = _regressions(exams)
+    unread = (folder / _OTHER_EXAMS).is_file() and not (folder / "exams.json").exists()
+    cards = [_NOT_CHECKED] if unread else _regressions(exams)
     cards += [site.stalled_alert(key) for key in site.unchanged_keys(rows, _WATCHED)]
     found = findings(folder)
     steps = player.replay_steps(folder) if found else []

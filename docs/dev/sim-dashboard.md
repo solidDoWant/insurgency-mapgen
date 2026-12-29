@@ -67,6 +67,8 @@ The overview starts with alerts (`mapgen.report.core_alerts`). There are three k
 - Stalled. `mean_reward`, `her_mean_reward`, `value_loss`, `policy_loss` or another of `WATCHED_METRICS` is the same in the last three rows of `metrics.jsonl`.
 - Clip or Freeze. The findings of the collision check, from `collision_audit.json` in the level folder. Ticks in a row of one bot are one finding. Five are shown and the others are in a closed list.
 
+A level folder with `exams_raw.json` and no `exams.json` shows a note in place of regression alerts.
+
 To write that file for the replays of a run, use `scripts/sim/fuzz-collision.py MAPS_DIR --replay RUN/replays/step-00000000.json --json-out RUN/collision_audit.json`. Give `--replay` once for each file. If all four values are known and the step has a replay, a finding links to `player.html?a=<step>&episode=<k>&tick=<t>&bot=<b>`. The player does not read `tick` and `bot` yet. A finding of the movement test (no `--replay`) has no step and no link. A missing or broken file shows nothing.
 
 ### Replays of a core run

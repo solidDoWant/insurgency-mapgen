@@ -124,3 +124,12 @@ def test_a_missing_or_broken_audit_file_gives_no_alert(tmp_path: Path, text: str
         (folder / core_alerts.AUDIT_FILE).write_text(text)
     assert core_run.is_core_run(folder)
     assert 'class="alerts"' not in _overview(folder)
+
+
+def test_exams_in_a_file_that_is_not_read_are_said(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    note = "This run's exams are in another file"
+    assert note not in _overview(folder)
+    (folder / "exams_raw.json").write_text("[]")
+    assert note in _overview(folder)
+    assert note not in _overview(folder, [])
