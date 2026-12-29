@@ -435,7 +435,6 @@ tests/sim/test_range_buckets.py  # 264.1s
 tests/sim/test_ray_filter.py  # 1.15s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_ray_launch_count.py  # 2.28s measured under MAPGEN_TEST_EAGER=0
 tests/sim/test_ray_sight.py  # 44.6s
-tests/sim/test_ray_words.py  # 15.8s
 tests/sim/test_real_view.py  # 285.5s
 tests/sim/test_recent_fire_summary.py  # 20.1s
 tests/sim/test_recorded.py  # 300.0s
