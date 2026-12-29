@@ -28,7 +28,7 @@ from mapgen.sim.env_contract import ArraySpec
 
 # Per-ordnance-kind carry limits indexed by ORD_* codes
 # (none, frag, smoke, flash, incendiary, c4, rocket, gl_40mm, gl_40mm_smoke).
-DEFAULT_GRENADE_CARRY_LIMITS: Final[tuple[int, ...]] = (0, 4, 4, 4, 2, 1, 1, 4, 4)
+DEFAULT_GRENADE_CARRY_LIMITS: Final[tuple[int, ...]] = (0, 4, 4, 4, 3, 1, 1, 3, 3)
 
 
 class PickupStepOut(NamedTuple):
