@@ -175,7 +175,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "stage_complete_reward": float(args.stage_complete_reward),
             "counterattack_disable": bool(args.counterattack_disable),
             "unfreeze_lower_lr_scale": float(args.unfreeze_lower_lr_scale),
-            "obs_min_std": float(args.obs_min_std),
+            "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),

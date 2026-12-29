@@ -75,9 +75,95 @@ def test_train_l0_dry_run_defaults_and_cli_overrides(tmp_path: Path) -> None:
     assert hp["hidden_dim"] == 128
     assert hp["include_l1_directive"] is True
     assert hp["randomize_round_clock"] is True
-    assert hp["obs_min_std"] == pytest.approx(0.1)
+    assert hp["obs_min_std"] is None
+    assert plan["use_curriculum"] is True
+    assert len(plan["curriculum"]) == 4
     assert len(plan["fit_maps"]) == 9
     assert len(plan["exam_maps"]) == 4
+
+
+def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path: Path) -> None:
+    rc, plan, stderr = _run_cli(
+        "train_l0.py",
+        [
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l0"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--dry-run",
+        ],
+    )
+    assert rc == 0, stderr
+    assert plan["passes"] == 5
+    assert plan["use_curriculum"] is True
+    assert plan["hyperparams"]["obs_min_std"] is None
+
+    curriculum = plan["curriculum"]
+    assert len(curriculum) == 5
+    assert [row["name"] for row in curriculum] == ["sight_in", "ramp", "combat_mid", "combat_full", "polish"]
+
+    p1, p2, p3, p4, p5 = curriculum
+    assert p1["num_allies"] == 0
+    assert p1["num_enemies"] == 1
+    assert p1["aim_jitter_deg"] == pytest.approx(3.0)
+    assert p1["engagement_range"] == [150.0, 600.0]
+    assert p1["max_contact_delay_ticks"] == 0
+    assert p1["horizon"] == 64
+    assert p1["learning_rate"] == pytest.approx(3e-4)
+    assert p1["clip_eps"] == pytest.approx(0.20)
+    assert p1["ent_coef"] == pytest.approx(0.002)
+
+    assert p2["num_allies"] == 1
+    assert p2["num_enemies"] == 3
+    assert p2["randomize_initial_state"] is True
+    assert p2["aim_jitter_deg"] == pytest.approx(12.0)
+    assert p2["engagement_range"] == [150.0, 1400.0]
+    assert p2["max_contact_delay_ticks"] == 20
+    assert p2["horizon"] == 96
+    assert p2["learning_rate"] == pytest.approx(1.5e-4)
+    assert p2["clip_eps"] == pytest.approx(0.15)
+    assert p2["ent_coef"] == pytest.approx(0.0012)
+
+    assert p3["num_allies"] == 2
+    assert p3["num_enemies"] == 5
+    assert p3["max_contact_delay_ticks"] == 40
+    assert p3["horizon"] == 128
+    assert p3["learning_rate"] == pytest.approx(8e-5)
+
+    assert p4["num_allies"] == 3
+    assert p4["num_enemies"] == 6
+    assert p4["max_contact_delay_ticks"] == 60
+    assert p4["horizon"] == 128
+    assert p4["learning_rate"] == pytest.approx(5e-5)
+
+    assert p5["num_allies"] == 3
+    assert p5["num_enemies"] == 6
+    assert p5["max_contact_delay_ticks"] == 80
+    assert p5["horizon"] == 160
+    assert p5["learning_rate"] == pytest.approx(2.5e-5)
+
+    # Disabling the curriculum and overriding obs_min_std works cleanly.
+    rc_off, plan_off, stderr_off = _run_cli(
+        "train_l0.py",
+        [
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l0_flat"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--no-use-curriculum",
+            "--obs-min-std",
+            "0.05",
+            "--dry-run",
+        ],
+    )
+    assert rc_off == 0, stderr_off
+    assert plan_off["use_curriculum"] is False
+    assert plan_off["curriculum"] == []
+    assert plan_off["hyperparams"]["obs_min_std"] == pytest.approx(0.05)
 
 
 def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
@@ -111,6 +197,26 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
     assert hp["randomize_stage"] is True
     assert hp["capture_progress_scale"] == pytest.approx(1.5)
     assert hp["counterattack_disable"] is False
+    assert hp["obs_min_std"] is None
+
+    rc_std, plan_std, stderr_std = _run_cli(
+        "train_l1.py",
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l1_std"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--obs-min-std",
+            "0.05",
+            "--dry-run",
+        ],
+    )
+    assert rc_std == 0, stderr_std
+    assert plan_std["hyperparams"]["obs_min_std"] == pytest.approx(0.05)
 
 
 def test_train_l2_dry_run_defaults_and_defender_ratio(tmp_path: Path) -> None:
@@ -147,6 +253,28 @@ def test_train_l2_dry_run_defaults_and_defender_ratio(tmp_path: Path) -> None:
     assert hp["min_defenders"] is not None
     assert hp["max_defenders"] is not None
     assert hp["min_defenders"] <= hp["max_defenders"]
+    assert hp["obs_min_std"] is None
+
+    rc_std, plan_std, stderr_std = _run_cli(
+        "train_l2.py",
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--l1-checkpoint",
+            str(l1_ckpt),
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l2_std"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--obs-min-std",
+            "0.05",
+            "--dry-run",
+        ],
+    )
+    assert rc_std == 0, stderr_std
+    assert plan_std["hyperparams"]["obs_min_std"] == pytest.approx(0.05)
 
 
 def test_train_pipeline_dry_run_wires_best_checkpoints(tmp_path: Path) -> None:
@@ -382,18 +510,31 @@ def test_common_helpers_map_discovery_cache_and_config(tmp_path: Path, monkeypat
     loaded = cache2._get(key)
     assert loaded == bundle
 
-    # build_core_train_config gracefully accepts optional forward-compatible fields.
-    cfg = common.build_core_train_config(
+    # build_core_train_config preserves obs_min_std=None (per-channel default) and scalar overrides.
+    cfg_default = common.build_core_train_config(
         iterations=5,
         batch_size=16,
         horizon=32,
         randomize_round_clock=True,
         include_l1_directive=True,
-        obs_min_std=0.01,
+        obs_min_std=None,
     )
-    assert cfg.iterations == 5
-    assert cfg.randomize_round_clock is True
-    assert cfg.include_l1_directive is True
+    assert cfg_default.iterations == 5
+    assert cfg_default.randomize_round_clock is True
+    assert cfg_default.include_l1_directive is True
+    assert cfg_default.obs_min_std is None
+    rl_cfg_default = cfg_default.to_rl_trainer_config(level="level0")
+    assert isinstance(rl_cfg_default.obs_min_std, tuple)
+
+    cfg_override = common.build_core_train_config(
+        iterations=5,
+        batch_size=16,
+        horizon=32,
+        obs_min_std=0.05,
+    )
+    assert cfg_override.obs_min_std == pytest.approx(0.05)
+    rl_cfg_override = cfg_override.to_rl_trainer_config(level="level0")
+    assert rl_cfg_override.obs_min_std == pytest.approx(0.05)
 
     with pytest.raises(TypeError, match="Unexpected CoreTrainConfig argument"):
         common.build_core_train_config(not_a_real_field=123)
