@@ -85,7 +85,7 @@ SPAWN_SLOT_MIN_SPACING: Final[float] = 2.0 * float(HULL_HALF_WIDTH) + 8.0
 SPAWN_FLOOR_MAX_ABOVE_Z: Final[float] = 16.0
 SPAWN_FLOOR_MAX_BELOW_Z: Final[float] = 64.0
 # Default width of per-agent ordnance stock vector matching ordnance kind codes.
-DEFAULT_ORD_STOCK_KINDS: Final = 7
+DEFAULT_ORD_STOCK_KINDS: Final = 9
 # Default starting frag grenade stock per agent matching standard kit loadout.
 DEFAULT_FRAG_STOCK: Final = 1
 
