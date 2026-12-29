@@ -278,10 +278,15 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
     assert "BodyAddHands(body, client, prone);" in body
     hands = _body(text, "void BodyAddHands(")
     reported = set(re.findall(r'body\.Set\w*\("(\w+)"', body + throws + senses + hands))
-    assert reported == {f.name for f in fields(BodyState)}
+    # The laser is reported for a model that reads it. A reader without these fields passes over them.
+    assert reported == {f.name for f in fields(BodyState)} | {"has_laser", "laser_on"}
     # The light is what the game says of the gun and its upgrades, and its switch is the game's, not the last order.
     assert "SDKCall(g_orderHasFlashlight, weapon)" in hands
     assert "light && SDKCall(g_orderFlashlightOn, weapon)" in hands
+    # The laser is asked of the gun, also with the launcher under its barrel in the hands.
+    assert "gun = parent > 0 ? parent : weapon;" in hands
+    assert "gun != -1 && SDKCall(g_orderHasLaser, gun)" in hands
+    assert "laser && SDKCall(g_orderLaserOn, gun)" in hands
     assert "g_orderSwitch" not in hands
     assert "g_bodySize[team]++;" in _body(text, "void BodyStep(")
     assert 'observation.SetInt("team_size", g_bodySize[PuppetTeam(client)]);' in _body(source, "\nJSONObject Observe(")
