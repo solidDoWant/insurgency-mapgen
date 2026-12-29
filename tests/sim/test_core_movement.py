@@ -40,6 +40,7 @@ def _make_tables(
     num_areas: int = 4,
     area_cap: int = 64,
     hull_grid: jax.Array | None = None,
+    hull_free: jax.Array | None = None,
     hull_sdf_stand: jax.Array | None = None,
 ) -> SimStaticTables:
     centers = np.zeros((area_cap, 3), dtype=np.float32)
@@ -59,6 +60,7 @@ def _make_tables(
         num_doors=jnp.int32(0),
         num_breakables=jnp.int32(0),
         hull_grid=hull_grid,
+        hull_free=hull_free,
         hull_sdf_stand=hull_sdf_stand,
     )
 
@@ -564,6 +566,166 @@ def test_lean_refused_during_stance_change_airborne_and_ladder() -> None:
     nxt_al_ret = step_movement(leaning_air_ladder, want_lean_act, tables, config)
     assert 0.0 <= float(nxt_al_ret.motor.lean[0, 0]) < 1.0
     assert 0.0 <= float(nxt_al_ret.motor.lean[0, 1]) < 1.0
+
+
+def test_lean_refused_with_deployed_bipod() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    want_lean_act = idle_move_action(1, 2)._replace(
+        want_lean=jnp.ones((1, 2), dtype=jnp.int8),
+    )
+
+    # Agent 0 has bipod deployed; agent 1 is control without bipod.
+    bipod_agents = agents._replace(
+        weapon=agents.weapon._replace(bipod_deployed=jnp.asarray([[True, False]], dtype=jnp.bool_)),
+    )
+    nxt = step_movement(bipod_agents, want_lean_act, tables, config)
+    assert float(nxt.motor.lean[0, 0]) == pytest.approx(0.0, abs=1e-6)
+    assert float(nxt.motor.lean[0, 1]) > 0.0
+
+    # Already leaning with bipod deployed returns smoothly toward 0.
+    leaning_bipod = bipod_agents._replace(
+        motor=bipod_agents.motor._replace(lean=jnp.ones((1, 2), dtype=jnp.float32)),
+    )
+    nxt_ret = step_movement(leaning_bipod, want_lean_act, tables, config)
+    assert 0.0 <= float(nxt_ret.motor.lean[0, 0]) < 1.0
+    assert float(nxt_ret.motor.lean[0, 1]) == pytest.approx(1.0, abs=1e-5)
+
+    # Disabling enable_bipod allows lean even if bipod_deployed is set.
+    config_no_bipod = SimConfig(caps=config.caps, enable_bipod=False)
+    nxt_off = step_movement(bipod_agents, want_lean_act, tables, config_no_bipod)
+    assert float(nxt_off.motor.lean[0, 0]) > 0.0
+
+
+def _make_wall_hull_tables(
+    wall_distance: float,
+    *,
+    wall_on_left: bool,
+    agent_xy: tuple[float, float] = (204.0, 204.0),
+    grid_cells: int = 64,
+) -> SimStaticTables:
+    """Build a single-storey multi-floor hull grid with a solid wall beside ``agent_xy`` (facing +X)."""
+    floors = np.zeros((1, grid_cells, grid_cells), dtype=np.float32)
+    free = np.full((1, grid_cells, grid_cells), 200.0, dtype=np.float32)
+    cy = (np.arange(grid_cells, dtype=np.float32) + 0.5) * float(CELL)
+    wall_y = cy >= agent_xy[1] + wall_distance if wall_on_left else cy <= agent_xy[1] - wall_distance
+    floors[0, :, wall_y] = np.nan
+    free[0, :, wall_y] = np.nan
+    return _make_tables(
+        hull_grid=jnp.asarray(floors, dtype=jnp.float32),
+        hull_free=jnp.asarray(free, dtype=jnp.float32),
+    )
+
+
+@pytest.mark.parametrize(
+    ("lean_dir", "distance", "expected_blocked"),
+    [
+        (-1, 18.0, True),
+        (-1, 20.0, True),
+        (-1, 22.0, True),
+        (-1, 28.0, False),
+        (-1, 40.0, False),
+        (1, 18.0, True),
+        (1, 25.0, True),
+        (1, 32.0, True),
+        (1, 42.0, False),
+        (1, 60.0, False),
+    ],
+)
+def test_lean_refused_into_near_wall_at_measured_standing_distances(
+    lean_dir: int,
+    distance: float,
+    expected_blocked: bool,
+) -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    agent_xy = (204.0, 204.0)
+    agents = agents._replace(
+        pos=jnp.asarray([[[agent_xy[0], agent_xy[1], 0.0], [360.0, 200.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+    )
+    tables = _make_wall_hull_tables(distance, wall_on_left=(lean_dir < 0), agent_xy=agent_xy)
+    act = idle_move_action(1, 2)._replace(
+        want_lean=jnp.full((1, 2), lean_dir, dtype=jnp.int8),
+    )
+    nxt = step_movement(agents, act, tables, config)
+    if expected_blocked:
+        assert float(nxt.motor.lean[0, 0]) == pytest.approx(0.0, abs=1e-6)
+    else:
+        assert float(nxt.motor.lean[0, 0]) * lean_dir > 0.0
+
+
+def test_lean_wall_check_direction_return_yaw_cover_and_multifloor() -> None:
+    config, agents = _make_agents(batch=1, num_agents=2)
+    agent_xy = (200.0, 200.0)
+    base_agents = agents._replace(
+        pos=jnp.asarray([[[agent_xy[0], agent_xy[1], 0.0], [360.0, 200.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+    )
+
+    # 1. Wall 16u on the left blocks left lean, allows right lean, and returns an existing left lean toward 0.
+    left_wall_tables = _make_wall_hull_tables(16.0, wall_on_left=True, agent_xy=agent_xy)
+    act_left = idle_move_action(1, 2)._replace(want_lean=jnp.full((1, 2), -1, dtype=jnp.int8))
+    act_right = idle_move_action(1, 2)._replace(want_lean=jnp.full((1, 2), 1, dtype=jnp.int8))
+    assert float(step_movement(base_agents, act_left, left_wall_tables, config).motor.lean[0, 0]) == pytest.approx(
+        0.0, abs=1e-6
+    )
+    assert float(step_movement(base_agents, act_right, left_wall_tables, config).motor.lean[0, 0]) > 0.0
+
+    leaning_left = base_agents._replace(
+        motor=base_agents.motor._replace(lean=jnp.full((1, 2), -1.0, dtype=jnp.float32)),
+    )
+    ret = step_movement(leaning_left, act_left, left_wall_tables, config)
+    assert -1.0 < float(ret.motor.lean[0, 0]) <= 0.0
+
+    # 2. Yaw=90 deg (facing +Y, left is -X, right is +X): wall 16u at -X blocks left lean, allows right lean.
+    grid_cells = 64
+    floors_x = np.zeros((1, grid_cells, grid_cells), dtype=np.float32)
+    free_x = np.full((1, grid_cells, grid_cells), 200.0, dtype=np.float32)
+    cx = (np.arange(grid_cells, dtype=np.float32) + 0.5) * float(CELL)
+    floors_x[0, cx <= (agent_xy[0] - 16.0), :] = np.nan
+    free_x[0, cx <= (agent_xy[0] - 16.0), :] = np.nan
+    x_wall_tables = _make_tables(
+        hull_grid=jnp.asarray(floors_x, dtype=jnp.float32),
+        hull_free=jnp.asarray(free_x, dtype=jnp.float32),
+    )
+    facing_y = base_agents._replace(yaw=jnp.full((1, 2), 90.0, dtype=jnp.float32))
+    assert float(step_movement(facing_y, act_left, x_wall_tables, config).motor.lean[0, 0]) == pytest.approx(
+        0.0, abs=1e-6
+    )
+    assert float(step_movement(facing_y, act_right, x_wall_tables, config).motor.lean[0, 0]) > 0.0
+
+    # 3. Chest-high cover (z=40) 16u to the right still allows standing lean (eye drops from 64 to 53 >= 40).
+    floors_cover = np.zeros((1, grid_cells, grid_cells), dtype=np.float32)
+    free_cover = np.full((1, grid_cells, grid_cells), 200.0, dtype=np.float32)
+    cy = (np.arange(grid_cells, dtype=np.float32) + 0.5) * float(CELL)
+    floors_cover[0, :, cy <= (agent_xy[1] - 16.0)] = 40.0
+    cover_tables = _make_tables(
+        hull_grid=jnp.asarray(floors_cover, dtype=jnp.float32),
+        hull_free=jnp.asarray(free_cover, dtype=jnp.float32),
+    )
+    assert float(step_movement(base_agents, act_right, cover_tables, config).motor.lean[0, 0]) > 0.0
+
+    # 4. Multi-floor: upper-storey wall over lower-storey open doorway blocks upper agent but allows lower agent.
+    floors_2f = np.full((2, grid_cells, grid_cells), np.nan, dtype=np.float32)
+    free_2f = np.full((2, grid_cells, grid_cells), np.nan, dtype=np.float32)
+    floors_2f[0, :, :] = 0.0
+    free_2f[0, :, :] = 128.0
+    floors_2f[1, :, :] = 144.0
+    free_2f[1, :, :] = 128.0
+    floors_2f[1, :, cy <= (agent_xy[1] - 16.0)] = np.nan
+    free_2f[1, :, cy <= (agent_xy[1] - 16.0)] = np.nan
+    two_floor_tables = _make_tables(
+        hull_grid=jnp.asarray(floors_2f, dtype=jnp.float32),
+        hull_free=jnp.asarray(free_2f, dtype=jnp.float32),
+    )
+    two_floor_agents = base_agents._replace(
+        pos=jnp.asarray([[[agent_xy[0], agent_xy[1], 144.0], [agent_xy[0], agent_xy[1], 0.0]]], dtype=jnp.float32),
+    )
+    step_jit = jax.jit(lambda a, act: step_movement(a, act, two_floor_tables, config))
+    nxt_2f = step_jit(two_floor_agents, act_right)
+    _assert_no_float64(nxt_2f)
+    assert float(nxt_2f.motor.lean[0, 0]) == pytest.approx(0.0, abs=1e-6)
+    assert float(nxt_2f.motor.lean[0, 1]) > 0.0
 
 
 def test_jit_donate_vmap_disable_jit_parity_and_no_anti_patterns() -> None:

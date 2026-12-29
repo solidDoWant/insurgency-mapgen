@@ -11,6 +11,7 @@ This module performs no JAX array allocation at import time.
 from __future__ import annotations
 
 import json
+import math
 from typing import Final, NamedTuple
 
 import jax
@@ -72,6 +73,7 @@ LEAN_HEAD_RIGHT_Y: Final = -29.66
 LEAN_MOVING_LEFT: Final = (8.0 / 14.0, 5.0 / 11.0)
 LEAN_MOVING_RIGHT: Final = (12.0 / 27.0, 8.0 / 25.0)
 LEAN_MOVING_SPEED: Final = 1.0
+LEAN_BOX_HALF: Final = 12.0
 
 # Measured slide course parameters from engine checks.
 SLIDE_DURATION_SECONDS: Final = 0.531
@@ -931,6 +933,128 @@ def _update_stance_and_eye(
     )
 
 
+def _sample_lean_points_clear(
+    hull_grid: jax.Array,
+    hull_free: jax.Array | None,
+    pts_xy: jax.Array,
+    pts_z: jax.Array,
+    *,
+    origin_xy: jax.Array,
+    cell_size: float,
+) -> jax.Array:
+    """Return ``bool[B, A, P]`` marking 3D sample points that lie in open space of ``hull_grid``."""
+    grid_w, grid_h = hull_grid.shape[-2], hull_grid.shape[-1]
+    inv_cell = jnp.float32(1.0 / cell_size)
+    gx_f = jnp.floor((pts_xy[..., 0] - origin_xy[:, None, 0:1]) * inv_cell).astype(jnp.int32)
+    gy_f = jnp.floor((pts_xy[..., 1] - origin_xy[:, None, 1:2]) * inv_cell).astype(jnp.int32)
+    inside = (gx_f >= 0) & (gx_f < grid_w) & (gy_f >= 0) & (gy_f < grid_h)
+    gx = jnp.clip(gx_f, 0, grid_w - 1)
+    gy = jnp.clip(gy_f, 0, grid_h - 1)
+
+    is_height_grid = bool(jnp.issubdtype(hull_grid.dtype, jnp.floating))
+    ndim = hull_grid.ndim
+
+    if is_height_grid and ndim >= 3 and hull_free is not None:
+        layers_f = _gather_multifloor_layers(hull_grid, gx, gy)
+        layers_free = _gather_multifloor_layers(hull_free, gx, gy)
+        z_exp = pts_z[..., None]
+        open_layer = (
+            jnp.isfinite(layers_f)
+            & (~jnp.isnan(layers_free))
+            & (layers_f <= z_exp)
+            & (z_exp <= (layers_f + layers_free) + jnp.float32(AIR_TOUCH_TOLERANCE))
+        )
+        return inside & jnp.any(open_layer, axis=-1)
+    if is_height_grid and ndim >= 3:
+        layers_f = _gather_multifloor_layers(hull_grid, gx, gy)
+        return inside & jnp.any(jnp.isfinite(layers_f) & (layers_f <= pts_z[..., None]), axis=-1)
+
+    if ndim == 3:
+        b_idx = jnp.arange(pts_xy.shape[0], dtype=jnp.int32)[:, None, None]
+        raw = hull_grid[b_idx, gx, gy]
+    else:
+        raw = hull_grid[gx, gy]
+    if is_height_grid:
+        raw_f = raw.astype(jnp.float32)
+        return inside & jnp.isfinite(raw_f) & (raw_f <= pts_z)
+    return inside & (raw.astype(jnp.int32) > 0)
+
+
+def _lean_wall_blocked(
+    pos: jax.Array,
+    yaw: jax.Array,
+    *,
+    eye_height: jax.Array,
+    req_lean: jax.Array,
+    next_stance: jax.Array,
+    tables: SimStaticTables,
+    origin_xy: jax.Array,
+    cell_size: float,
+) -> jax.Array:
+    """Return ``bool[B, A]`` marking requested leans blocked by a near wall in ``tables.hull_grid``.
+
+    Sweeps a 24-unit-wide box (3 parallel lines at ``-LEAN_BOX_HALF``, ``0``, ``+LEAN_BOX_HALF``
+    along the view forward axis) from the agent eye to the full lean eye plus ``LEAN_BOX_HALF``
+    in the lean direction, matching ``CINSPlayer::HandleLeaning`` (26u left / 39u right standing;
+    23u left / 37u right crouched).
+    """
+    hull_grid = tables.hull_grid
+    if hull_grid is None:
+        return jnp.zeros(req_lean.shape, dtype=jnp.bool_)
+
+    going_left = req_lean < jnp.float32(0.0)
+    has_req = jnp.abs(req_lean) > jnp.float32(0.0)
+    is_crouch = next_stance == STANCE_CROUCH
+
+    left_reach = jnp.where(
+        is_crouch,
+        jnp.float32(LEAN_SHOT_LEFT[1][0] + LEAN_BOX_HALF),
+        jnp.float32(LEAN_SHOT_LEFT[0][0] + LEAN_BOX_HALF),
+    )
+    right_reach = jnp.where(
+        is_crouch,
+        jnp.float32(LEAN_SHOT_RIGHT[1][0] - LEAN_BOX_HALF),
+        jnp.float32(LEAN_SHOT_RIGHT[0][0] - LEAN_BOX_HALF),
+    )
+    y_reach = jnp.where(going_left, left_reach, right_reach)
+    z_drop = jnp.where(
+        going_left,
+        jnp.where(is_crouch, jnp.float32(LEAN_SHOT_LEFT[1][1]), jnp.float32(LEAN_SHOT_LEFT[0][1])),
+        jnp.where(is_crouch, jnp.float32(LEAN_SHOT_RIGHT[1][1]), jnp.float32(LEAN_SHOT_RIGHT[0][1])),
+    )
+
+    rad = jnp.radians(yaw.astype(jnp.float32))
+    fwd_xy = jnp.stack([jnp.cos(rad), jnp.sin(rad)], axis=-1)
+    left_xy = jnp.stack([-jnp.sin(rad), jnp.cos(rad)], axis=-1)
+
+    max_reach = max(float(LEAN_SHOT_LEFT[0][0]), abs(float(LEAN_SHOT_RIGHT[0][0]))) + float(LEAN_BOX_HALF)
+    n_samples = max(8, math.ceil(max_reach / (0.5 * float(cell_size))))
+    t = (jnp.arange(n_samples, dtype=jnp.float32) + jnp.float32(1.0)) / jnp.float32(n_samples)
+    fwd_shifts = jnp.asarray([-LEAN_BOX_HALF, 0.0, LEAN_BOX_HALF], dtype=jnp.float32)
+
+    eye_xy = pos[..., :2].astype(jnp.float32)
+    eye_z = pos[..., 2].astype(jnp.float32) + eye_height.astype(jnp.float32)
+    line_start_xy = eye_xy[..., None, :] + fwd_xy[..., None, :] * fwd_shifts[None, None, :, None]
+    lean_vec_xy = left_xy * y_reach[..., None]
+    pts_xy = (line_start_xy[..., :, None, :] + lean_vec_xy[..., None, None, :] * t[None, None, None, :, None]).reshape(
+        pos.shape[0], pos.shape[1], 3 * n_samples, 2
+    )
+    pts_z = jnp.broadcast_to(
+        (eye_z[..., None] + z_drop[..., None] * t[None, None, :])[..., None, :],
+        (pos.shape[0], pos.shape[1], 3, n_samples),
+    ).reshape(pos.shape[0], pos.shape[1], 3 * n_samples)
+
+    point_clear = _sample_lean_points_clear(
+        hull_grid,
+        tables.hull_free,
+        pts_xy,
+        pts_z,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+    )
+    return has_req & (~jnp.all(point_clear, axis=-1))
+
+
 def _update_view_and_lean(
     agents: AgentState,
     action: MoveAction,
@@ -938,6 +1062,7 @@ def _update_view_and_lean(
     *,
     next_stance: jax.Array,
     next_stance_timer: jax.Array,
+    next_eye: jax.Array,
     next_prone_yaw: jax.Array,
     sprinting: jax.Array,
     in_slide: jax.Array,
@@ -945,6 +1070,9 @@ def _update_view_and_lean(
     prone_firing: jax.Array,
     live: jax.Array,
     dt_f: jax.Array,
+    tables: SimStaticTables,
+    origin_xy: jax.Array,
+    cell_size: float,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Update lean angle/offsets, turn-rate-limited view yaw/pitch, and prone yaw anchor."""
     motor = agents.motor
@@ -952,6 +1080,17 @@ def _update_view_and_lean(
     moving = speed_xy > jnp.float32(CRAWL_TURNS_BODY_ABOVE)
     if config.enable_lean:
         req_lean = jnp.clip(action.want_lean.astype(jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+        bipod_active = agents.weapon.bipod_deployed & jnp.bool_(config.enable_bipod)
+        lean_wall_blocked = _lean_wall_blocked(
+            agents.pos,
+            agents.yaw,
+            eye_height=next_eye,
+            req_lean=req_lean,
+            next_stance=next_stance,
+            tables=tables,
+            origin_xy=origin_xy,
+            cell_size=cell_size,
+        )
         lean_refused = (
             (next_stance == STANCE_PRONE)
             | sprinting
@@ -959,6 +1098,8 @@ def _update_view_and_lean(
             | (next_stance_timer > jnp.float32(TIME_SLACK))
             | (~agents.on_ground)
             | on_ladder
+            | bipod_active
+            | lean_wall_blocked
         )
         req_lean = jnp.where(lean_refused, jnp.float32(0.0), req_lean)
         is_crouch = next_stance == STANCE_CROUCH
@@ -1374,6 +1515,7 @@ def step_movement(
         config,
         next_stance=next_stance,
         next_stance_timer=next_stance_timer,
+        next_eye=next_eye,
         next_prone_yaw=prone_yaw_after_stance,
         sprinting=sprinting,
         in_slide=in_slide,
@@ -1381,6 +1523,9 @@ def step_movement(
         prone_firing=prone_firing,
         live=live,
         dt_f=dt_f,
+        tables=tables,
+        origin_xy=origin,
+        cell_size=cell_size,
     )
 
     jump_cd = jnp.maximum(motor.jump_cooldown - dt_f, jnp.float32(0.0))
@@ -1574,6 +1719,7 @@ __all__ = [
     "CRAWL_MIN_SPEED",
     "CROUCH_EYE_HEIGHT",
     "CROUCH_SECONDS",
+    "LEAN_BOX_HALF",
     "LEAN_SECONDS",
     "LEAN_SPEED",
     "MAX_PRONE_ENTER_PITCH",

@@ -1248,3 +1248,89 @@ def test_combat_reset_excludes_unstandable_areas_and_clamps_jitter_to_standable(
         hull_free=spec.tables.hull_free,
     )
     assert bool(np.all((~active) | np.asarray(ok_combat, dtype=bool)))
+
+
+def test_tiled_hull_field_preserves_tall_solid_above_z_span() -> None:
+    """Tiled HullField matches untiled rasterization when a solid wall extends above ``z_span[1]``."""
+    # Ground slab at z=0 with a tall wall at x in [64, 96] rising to z=512 (well above z_span[1]=160).
+    mesh = _box_collision_mesh(
+        [
+            (0.0, 0.0, -16.0, 200.0, 200.0, 0.0),
+            (64.0, 0.0, -16.0, 96.0, 200.0, 512.0),
+        ]
+    )
+    box = np.asarray([0.0, 0.0, 200.0, 200.0], dtype=np.float64)
+    z_span = (-64.0, 160.0)
+    untiled = fields_from_hits([field_hits(mesh_triangles(mesh), box, z_span, CELL)])[0]
+    tiled = _build_tiled_hull_field(mesh, box, z_span, cell=CELL, tile_cells=8)
+    np.testing.assert_array_equal(tiled.origin, untiled.origin)
+    np.testing.assert_array_equal(tiled.floors, untiled.floors)
+    np.testing.assert_array_equal(tiled.free, untiled.free)
+    # Columns strictly inside the tall wall (x in [68, 92]) must have no finite floor at z=0.
+    xs = tiled.origin[0] + np.arange(tiled.floors.shape[0]) * CELL
+    wall_cols = (xs >= 68.0) & (xs <= 92.0)
+    assert bool(np.any(wall_cols))
+    assert not bool(np.any(np.isfinite(tiled.floors[wall_cols, 10, :])))
+
+
+def test_snap_point_refuses_storey_drop_and_wall_crossing() -> None:
+    """``_snap_point_to_standable_np`` never drops down a storey or snaps across a solid wall."""
+    from mapgen.sim.core.map_bridge import _snap_point_to_standable_np  # noqa: PLC0415
+
+    origin = np.zeros(2, dtype=np.float32)
+
+    # 1. Storey drop guard: upper storey at z=128 is non-standable everywhere; lower storey at z=0 is open.
+    fg_two = np.full((2, 32, 32), np.nan, dtype=np.float32)
+    fr_two = np.full((2, 32, 32), np.nan, dtype=np.float32)
+    fg_two[0, :, :] = 0.0
+    fr_two[0, :, :] = 120.0
+    fg_two[1, :, :] = 128.0
+    fr_two[1, :, :] = 32.0  # too low for standing hull
+    found_drop, _, _, _ = _snap_point_to_standable_np(
+        128.0,
+        128.0,
+        128.0,
+        floor_grid=fg_two,
+        free_grid=fr_two,
+        origin_xy=origin,
+        origin_shift=origin,
+        cell_size=CELL,
+    )
+    assert not found_drop
+
+    # 2. Wall-crossing guard: Room A (x in [0, 14]) separated by a solid wall (x=15..16) from Room B (x in [17, 31]).
+    fg_wall = np.full((1, 32, 32), np.nan, dtype=np.float32)
+    fr_wall = np.full((1, 32, 32), np.nan, dtype=np.float32)
+    fg_wall[0, :, :] = 0.0
+    fr_wall[0, :, :] = 200.0
+    fg_wall[0, 15:17, :] = np.nan
+    fr_wall[0, 15:17, :] = np.nan
+    found_same_room, sx, _sy, sz = _snap_point_to_standable_np(
+        (14 + 0.5) * CELL,
+        (16 + 0.5) * CELL,
+        0.0,
+        floor_grid=fg_wall,
+        free_grid=fr_wall,
+        origin_xy=origin,
+        origin_shift=origin,
+        cell_size=CELL,
+    )
+    assert found_same_room
+    assert sx < 15.0 * CELL
+    assert abs(sz - 0.0) <= 1.0
+
+    # 3. Point buried >= 2 cells deep inside a solid wall block must not snap out the far side.
+    fg_thick = np.full((1, 32, 32), 0.0, dtype=np.float32)
+    fr_thick = np.full((1, 32, 32), 200.0, dtype=np.float32)
+    fg_thick[0, 10:20, :] = 1024.0  # roof over solid block, no floor near z=0
+    found_buried, _, _, _ = _snap_point_to_standable_np(
+        (15 + 0.5) * CELL,
+        (16 + 0.5) * CELL,
+        0.0,
+        floor_grid=fg_thick,
+        free_grid=fr_thick,
+        origin_xy=origin,
+        origin_shift=origin,
+        cell_size=CELL,
+    )
+    assert not found_buried

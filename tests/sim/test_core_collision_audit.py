@@ -413,3 +413,29 @@ def test_vectorized_batch_query_is_deterministic() -> None:
     assert not bool(np.any(first[interior]))
     in_wall = (np.abs(pts[:, 0]) > 190.0) | (np.abs(pts[:, 1]) > 190.0)
     assert bool(np.all(first[in_wall]))
+
+
+def test_fuzz_collision_cli_loads_sidecar_and_fuzzes_map(tmp_path: Path) -> None:
+    """``fuzz-collision.py`` fuzz mode loads the map's blocked-links sidecar and exits 0 on a clip-free room."""
+    from mapgen.sim.map import write_sim_map  # noqa: PLC0415
+
+    maps_dir = tmp_path / "maps"
+    maps_dir.mkdir()
+    sim_map = _make_simple_sim_map()
+    write_sim_map(sim_map, maps_dir)
+    write_mesh(maps_dir / f"{sim_map.map_name}.simmesh.npz", _room_mesh(ceiling_z=128.0))
+    sidecar = {
+        "schema_name": "mapgen.sim.hull-links",
+        "schema_version": 13,
+        "blocked": [],
+    }
+    (maps_dir / f"{sim_map.map_name}.simhull.json").write_text(json.dumps(sidecar), encoding="utf-8")
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "sim" / "fuzz-collision.py"
+    proc = subprocess.run(
+        [sys.executable, str(script), str(maps_dir), "--map", sim_map.map_name, "--bots", "2", "--ticks", "5"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"

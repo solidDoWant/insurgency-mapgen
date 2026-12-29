@@ -1,0 +1,328 @@
+"""Frozen lower-level policy evaluation, validation, and differential-LR optimizer utilities.
+
+Provides pure-JAX, ``jax.lax.stop_gradient``-wrapped forward passes for frozen lower-level
+checkpoints (:func:`eval_frozen_policy_single` and :func:`eval_frozen_policy_per_agent`),
+checkpoint observation/version compatibility checks (:func:`validate_lower_policy_obs_dim`),
+flat-action decoding/modulation helpers, and :func:`build_differential_lr_optimizer`.
+
+This module performs no JAX array allocation at import time.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, cast
+
+import jax
+import jax.numpy as jnp
+import optax
+
+from mapgen.sim.core.adapters import (
+    FLAT_ACTION_DIM,
+    PICKUP_ORDER_OBS_DIM,
+    decode_flat_action,
+    pickup_order_obs_dim,
+)
+from mapgen.sim.core.ballistics import CombatAction
+from mapgen.sim.core.checkpoint import LoadedCorePolicy
+from mapgen.sim.core.explosives import ORD_NONE, OrdnanceAction
+from mapgen.sim.core.hierarchy_directives import (
+    HIERARCHY_VERSION,
+    L1_DIRECTIVE_DIM,
+    L2_ORDER_DIM,
+    l0_directive_obs_dim,
+    l1_order_obs_dim,
+)
+from mapgen.sim.core.movement import MoveAction
+from mapgen.sim.core.state import BucketCaps
+from mapgen.sim.core.step import (
+    OBS_LAYOUT_VERSION,
+    SimAction,
+    mask_obs_indices,
+    obs_dim,
+    obs_zero_mask_from_meta,
+)
+from mapgen.sim.rl_dist import tanh_gaussian_mode
+from mapgen.sim.rl_norm import normalize_obs
+from mapgen.sim.rl_rnn import GRUCellBlock
+
+
+def build_differential_lr_optimizer(
+    base_lr: float,
+    max_grad_norm: float,
+    lower_lr_scale: float = 0.0,
+    *,
+    eps: float = 1e-5,
+) -> optax.GradientTransformation:
+    """Build an ``optax.multi_transform`` Adam optimizer with differential learning rates.
+
+    Top-level mapping keys ``"lower"``, ``"l1"``, and ``"l0"`` receive ``base_lr * lower_lr_scale``
+    (or are frozen via ``optax.set_to_zero()`` when ``lower_lr_scale == 0.0``). All other keys
+    (including ``"upper"`` and ``"l2"``) receive ``base_lr``.
+    """
+    if base_lr < 0.0:
+        raise ValueError(f"base_lr must be >= 0.0, got {base_lr}")
+    if max_grad_norm <= 0.0:
+        raise ValueError(f"max_grad_norm must be > 0.0, got {max_grad_norm}")
+    if lower_lr_scale < 0.0:
+        raise ValueError(f"lower_lr_scale must be >= 0.0, got {lower_lr_scale}")
+
+    upper_tx = optax.chain(
+        optax.clip_by_global_norm(max_grad_norm),
+        optax.adam(base_lr, eps=eps),
+    )
+    lower_tx: optax.GradientTransformation = (
+        optax.set_to_zero()
+        if lower_lr_scale == 0.0
+        else optax.chain(
+            optax.clip_by_global_norm(max_grad_norm),
+            optax.adam(base_lr * lower_lr_scale, eps=eps),
+        )
+    )
+
+    def _label_params(params: Any) -> Any:
+        if isinstance(params, Mapping):
+            labels: dict[Any, Any] = {}
+            for k, v in params.items():
+                label = "lower" if k in ("lower", "l1", "l0") else "upper"
+                labels[k] = jax.tree.map(lambda _leaf, lbl=label: lbl, v)
+            return labels
+        return jax.tree.map(lambda _leaf: "upper", params)
+
+    return optax.multi_transform({"upper": upper_tx, "lower": lower_tx}, _label_params)
+
+
+def validate_lower_policy_obs_dim(
+    policy: LoadedCorePolicy,
+    caps: BucketCaps,
+    *,
+    role: str = "lower policy",
+    expected_hierarchy_version: int = HIERARCHY_VERSION,
+) -> int:
+    """Validate that a frozen lower-level checkpoint matches ``caps``, obs layout, and hierarchy version.
+
+    Allows an exact match to ``obs_dim(caps)``, ``l0_directive_obs_dim(caps)``,
+    ``l1_order_obs_dim(caps)``, or ``pickup_order_obs_dim(caps)``. Refuses mismatched
+    ``obs_layout_version`` or ``hierarchy_version`` (e.g. blended v1 checkpoints).
+    """
+    extra = policy.meta.get("extra_meta")
+    if isinstance(extra, dict) and "obs_layout_version" in extra:
+        ckpt_layout = extra["obs_layout_version"]
+        if ckpt_layout != OBS_LAYOUT_VERSION:
+            raise ValueError(
+                f"Incompatible {role} checkpoint obs_layout_version: checkpoint has {ckpt_layout!r}, "
+                f"but environment expects {OBS_LAYOUT_VERSION!r}"
+            )
+    if isinstance(extra, dict) and "hierarchy_version" in extra:
+        ckpt_hier = extra["hierarchy_version"]
+        if ckpt_hier != expected_hierarchy_version:
+            raise ValueError(
+                f"Incompatible {role} checkpoint hierarchy_version: checkpoint has {ckpt_hier!r}, "
+                f"but environment expects {expected_hierarchy_version!r}"
+            )
+    base_dim = obs_dim(caps)
+    pickup_dim = pickup_order_obs_dim(caps)
+    l0_dir_dim = l0_directive_obs_dim(caps)
+    l1_ord_dim = l1_order_obs_dim(caps)
+    valid_dims = (base_dim, pickup_dim, l0_dir_dim, l1_ord_dim, l0_dir_dim + PICKUP_ORDER_OBS_DIM)
+    raw_dim = policy.meta.get("obs_dim")
+    if raw_dim is None or isinstance(raw_dim, bool) or not isinstance(raw_dim, int):
+        raise ValueError(f"Invalid {role} checkpoint obs_dim {raw_dim!r} (expected one of {valid_dims})")
+    if raw_dim not in valid_dims:
+        raise ValueError(
+            f"Incompatible {role} checkpoint obs_dim: checkpoint has obs_dim={raw_dim}, "
+            f"but environment expects obs_dim={base_dim} (or {l0_dir_dim} with L1 directive, "
+            f"{l1_ord_dim} with L2 order, or {pickup_dim} with pickup orders; "
+            f"agents={caps.agents}, rays={caps.rays})"
+        )
+    return raw_dim
+
+
+def _align_lower_obs(obs: jax.Array, target_dim: int, *, suffix: jax.Array | None = None) -> jax.Array:
+    """Align environment observations (and optional directive/order suffix) to ``target_dim``.
+
+    Zero-pads only recognized trailing suffixes (pickup orders, L1 directives, or L2 orders) when
+    the checkpoint expects them and none were supplied.
+    """
+    obs_f = obs.astype(jnp.float32)
+    cur_dim = int(obs_f.shape[-1])
+    if suffix is not None:
+        suf_f = suffix.astype(jnp.float32)
+        suf_dim = int(suf_f.shape[-1])
+        if cur_dim + suf_dim == target_dim:
+            return jnp.concatenate([obs_f, suf_f], axis=-1)
+        if cur_dim + suf_dim + PICKUP_ORDER_OBS_DIM == target_dim:
+            combined = jnp.concatenate([obs_f, suf_f], axis=-1)
+            return jnp.pad(combined, [(0, 0)] * (combined.ndim - 1) + [(0, PICKUP_ORDER_OBS_DIM)])
+    if cur_dim == target_dim:
+        return obs_f
+    pad_needed = target_dim - cur_dim
+    if pad_needed in (PICKUP_ORDER_OBS_DIM, L1_DIRECTIVE_DIM, L2_ORDER_DIM, L1_DIRECTIVE_DIM + PICKUP_ORDER_OBS_DIM):
+        return jnp.pad(obs_f, [(0, 0)] * (obs_f.ndim - 1) + [(0, pad_needed)])
+    raise ValueError(
+        f"Incompatible lower policy observation width: checkpoint expects obs_dim={target_dim}, "
+        f"but environment produced obs_dim={cur_dim} (expected exact match or recognized suffix)"
+    )
+
+
+def policy_hidden_dim(policy: LoadedCorePolicy | None) -> int:
+    """Return the GRU hidden width of ``policy``, or ``1`` placeholder width when ``None``."""
+    if policy is None:
+        return 1
+    return int(policy.params.enc_b1.shape[0])
+
+
+def _eval_frozen_forward(
+    policy: LoadedCorePolicy,
+    obs_b: jax.Array,
+    hidden_b: jax.Array,
+    done_b: jax.Array,
+    *,
+    suffix_b: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Run one deterministic forward step of a frozen policy with ``stop_gradient``."""
+    cfg = policy.meta.get("config", {}) if isinstance(policy.meta.get("config"), dict) else {}
+    target_obs_dim = int(policy.meta["obs_dim"])
+    hidden_dim = int(policy.params.enc_b1.shape[0])
+    use_obs_norm = bool(cfg.get("use_obs_norm", True))
+    obs_clip = float(cfg.get("obs_clip", 10.0))
+    action_dist = str(cfg.get("action_dist", "tanh_gaussian"))
+
+    params = jax.lax.stop_gradient(policy.params)
+    obs_norm = jax.lax.stop_gradient(policy.obs_norm)
+    gru = GRUCellBlock(hidden_size=hidden_dim)
+
+    obs_zero_mask = obs_zero_mask_from_meta(policy.meta)
+    obs_in = mask_obs_indices(obs_b, obs_zero_mask) if obs_zero_mask else obs_b
+    flat_obs = _align_lower_obs(obs_in, target_obs_dim, suffix=suffix_b)
+    normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip) if use_obs_norm else flat_obs
+    enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+    next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
+    pi_raw = (feat @ params.pi_w + params.pi_b).astype(jnp.float32)
+    if action_dist == "beta":
+        a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
+        alpha = jax.nn.softplus(a_raw) + jnp.float32(1.0)
+        beta = jax.nn.softplus(b_raw) + jnp.float32(1.0)
+        act = jnp.float32(2.0) * (alpha / (alpha + beta)) - jnp.float32(1.0)
+    else:
+        act = tanh_gaussian_mode(pi_raw)
+    return jax.lax.stop_gradient(act.astype(jnp.float32)), jax.lax.stop_gradient(next_hidden.astype(jnp.float32))
+
+
+def eval_frozen_policy_single(
+    policy: LoadedCorePolicy,
+    obs: jax.Array,
+    hidden: jax.Array,
+    prev_done: jax.Array,
+    *,
+    suffix: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Evaluate a frozen policy on a single controlled agent ``obs[B, obs_dim]``."""
+    return _eval_frozen_forward(policy, obs, hidden, prev_done.astype(jnp.bool_), suffix_b=suffix)
+
+
+def eval_frozen_policy_per_agent(
+    policy: LoadedCorePolicy,
+    obs_all: jax.Array,
+    hidden_all: jax.Array,
+    prev_done: jax.Array,
+    *,
+    suffix_all: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Evaluate a frozen policy across all agent slots ``obs_all[B, A, obs_dim]`` via ``vmap``."""
+    done_b = prev_done.astype(jnp.bool_)
+
+    if suffix_all is None:
+
+        def _one_agent(obs_a: jax.Array, hidden_a: jax.Array) -> tuple[jax.Array, jax.Array]:
+            return _eval_frozen_forward(policy, obs_a, hidden_a, done_b)
+
+        obs_ab = jnp.swapaxes(obs_all, 0, 1)
+        hidden_ab = jnp.swapaxes(hidden_all, 0, 1)
+        act_ab, next_h_ab = jax.vmap(_one_agent)(obs_ab, hidden_ab)
+        return jnp.swapaxes(act_ab, 0, 1), jnp.swapaxes(next_h_ab, 0, 1)
+
+    def _one_agent_with_suffix(obs_a: jax.Array, hidden_a: jax.Array, suf_a: jax.Array) -> tuple[jax.Array, jax.Array]:
+        return _eval_frozen_forward(policy, obs_a, hidden_a, done_b, suffix_b=suf_a)
+
+    obs_ab = jnp.swapaxes(obs_all, 0, 1)
+    hidden_ab = jnp.swapaxes(hidden_all, 0, 1)
+    suf_ab = jnp.swapaxes(suffix_all, 0, 1)
+    act_ab, next_h_ab = jax.vmap(_one_agent_with_suffix)(obs_ab, hidden_ab, suf_ab)
+    return jnp.swapaxes(act_ab, 0, 1), jnp.swapaxes(next_h_ab, 0, 1)
+
+
+def modulate_l0_action_with_l1(l0_flat: jax.Array, l1_directive: jax.Array) -> jax.Array:
+    """Modulate frozen L0 flat action ``[B, 14]`` using L1 tactical directive ``[B, 14]``.
+
+    Preserves L0's high-frequency fine aiming and reactive combat while letting L1 steer
+    movement direction, tactical posture, sprint urgency, and utility/throw intent.
+    """
+    l0 = jnp.clip(l0_flat[:, :FLAT_ACTION_DIM].astype(jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+    l1 = jnp.clip(l1_directive[:, :FLAT_ACTION_DIM].astype(jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+
+    move_xy = jnp.clip(jnp.float32(0.5) * l0[:, 0:2] + jnp.float32(0.5) * l1[:, 0:2], -1.0, 1.0)
+    aim_yp = jnp.clip(jnp.float32(0.75) * l0[:, 2:4] + jnp.float32(0.25) * l1[:, 2:4], -1.0, 1.0)
+    posture = jnp.clip(jnp.float32(0.5) * l0[:, 4:6] + jnp.float32(0.5) * l1[:, 4:6], -1.0, 1.0)
+    mobility = jnp.clip(jnp.float32(0.4) * l0[:, 6:9] + jnp.float32(0.6) * l1[:, 6:9], -1.0, 1.0)
+    combat = jnp.clip(jnp.float32(0.65) * l0[:, 9:12] + jnp.float32(0.35) * l1[:, 9:12], -1.0, 1.0)
+    utility = jnp.maximum(l0[:, 12:14], l1[:, 12:14])
+    aux = jnp.clip(jnp.float32(0.5) * l0[:, 14:16] + jnp.float32(0.5) * l1[:, 14:16], -1.0, 1.0)
+    return jnp.concatenate([move_xy, aim_yp, posture, mobility, combat, utility, aux], axis=-1).astype(jnp.float32)
+
+
+def _decode_per_agent_flat_actions(
+    flat_all: jax.Array,
+    *,
+    batch_size: int,
+    num_agents: int,
+    controlled_agent: int,
+) -> SimAction:
+    """Decode ``float32[B, A, >=FLAT_ACTION_DIM]`` into a batched multi-agent :class:`SimAction`."""
+    flat_14 = flat_all[..., :FLAT_ACTION_DIM].astype(jnp.float32)
+    all_mask = jnp.ones((batch_size, num_agents), dtype=jnp.bool_)
+    per_agent = jax.vmap(
+        lambda flat_a: decode_flat_action(
+            flat_a,
+            batch_size=batch_size,
+            num_agents=num_agents,
+            controlled_agent=controlled_agent,
+            controlled_mask=all_mask,
+        ),
+        in_axes=1,
+        out_axes=0,
+    )(flat_14)
+    idx = jnp.arange(num_agents, dtype=jnp.int32)
+    return jax.tree.map(lambda leaf: jnp.swapaxes(leaf[idx, :, idx], 0, 1), per_agent)
+
+
+def blend_order_and_lower_action(order_act: SimAction, lower_act: SimAction) -> SimAction:
+    """Blend order-following navigation/utility with a frozen lower-level policy's motor/combat."""
+    move = MoveAction(
+        move_xy=jnp.clip(
+            jnp.float32(0.5) * order_act.move.move_xy + jnp.float32(0.5) * lower_act.move.move_xy,
+            jnp.float32(-1.0),
+            jnp.float32(1.0),
+        ),
+        yaw_delta=jnp.float32(0.5) * order_act.move.yaw_delta + jnp.float32(0.5) * lower_act.move.yaw_delta,
+        pitch_delta=jnp.float32(0.5) * order_act.move.pitch_delta + jnp.float32(0.5) * lower_act.move.pitch_delta,
+        want_stance=lower_act.move.want_stance,
+        want_sprint=order_act.move.want_sprint | lower_act.move.want_sprint,
+        want_jump=order_act.move.want_jump | lower_act.move.want_jump,
+        want_slide=lower_act.move.want_slide,
+        want_lean=lower_act.move.want_lean,
+    )
+    combat = CombatAction(
+        fire=order_act.combat.fire | lower_act.combat.fire,
+        reload=order_act.combat.reload | lower_act.combat.reload,
+        switch_slot=order_act.combat.switch_slot,
+        sights_up=order_act.combat.sights_up | lower_act.combat.sights_up,
+        aim_group=lower_act.combat.aim_group,
+    )
+    order_throws = order_act.ordnance.throw_kind > jnp.int8(ORD_NONE)
+    ordnance = OrdnanceAction(
+        throw_kind=jnp.where(order_throws, order_act.ordnance.throw_kind, lower_act.ordnance.throw_kind),
+        throw_vel=jnp.where(order_throws[..., None], order_act.ordnance.throw_vel, lower_act.ordnance.throw_vel),
+        detonate_c4=order_act.ordnance.detonate_c4 | lower_act.ordnance.detonate_c4,
+    )
+    return SimAction(move=move, combat=combat, ordnance=ordnance)

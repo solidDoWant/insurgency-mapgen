@@ -102,7 +102,7 @@ def test_the_cpu_request_is_smaller_than_the_stages_cpu_budget() -> None:
     (cpus,) = [p["value"] for p in doc["spec"]["params"] if p["name"] == "cpus"]
     (spec,) = [t for t in doc["spec"]["taskRunSpecs"] if t["pipelineTaskName"] == "ci"]
     (dind,) = [s for s in spec["sidecarSpecs"] if s["name"] == "dind"]
-    assert cpus == "4"
+    assert cpus == "8"
     assert dind["computeResources"]["requests"]["cpu"] == "2"
     assert "cpu" not in dind["computeResources"]["limits"]
 

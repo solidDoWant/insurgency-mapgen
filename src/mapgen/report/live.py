@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from mapgen.report import assets, core_run, core_site, map3d, map_cache, player, site, sweep_site
+from mapgen.report import assets, core_alerts, core_run, core_site, map3d, map_cache, player, site, sweep_site
 from mapgen.report import dashboard as base
 from mapgen.report.host_rule import HostRule
 from mapgen.report.icons import icon_bytes
@@ -211,6 +211,7 @@ def _revision(folder: Path) -> str:
         "timing.jsonl",
         "stages.json",
         "exams.json",
+        core_alerts.AUDIT_FILE,
         "run.json",
         heartbeat.PHASE_NAME,
         *((heartbeat.HEARTBEAT_NAME,) if core_run.is_core_run(folder) else ()),

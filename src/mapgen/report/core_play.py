@@ -22,6 +22,7 @@ class Measure:
     label: str
     better: str  # "higher" or "lower"
     unit: str | None = None
+    from_zero: bool = True  # whether the chart's axis starts at zero
 
 
 # The groups of charts, in page order. Only the measures that an exam of the stage records are drawn.
@@ -36,6 +37,7 @@ GROUPS: Final = (
             Measure("damage_per_attacker", "Damage dealt per attacker", "higher"),
             Measure("damage_dealt_per_episode", "Damage dealt per episode", "higher"),
             Measure("damage_taken_per_attacker", "Damage taken per attacker", "lower"),
+            Measure("team_kills_per_episode", "Team kills per episode", "lower"),
         ),
     ),
     (
@@ -43,6 +45,7 @@ GROUPS: Final = (
         (
             Measure("objectives_per_round", "Objectives per round", "higher"),
             Measure("win_rate", "Round win rate", "higher"),
+            Measure("directive_progress_u", "Progress to the objective, map units", "higher"),
         ),
     ),
     (
@@ -57,22 +60,42 @@ GROUPS: Final = (
         (
             Measure("extreme_pitch_frac", "Time looking far up or down", "lower"),
             Measure("empty_mag_reload_frac", "Reload ordered with an empty magazine", "higher"),
+            Measure("stuck_walk_frac", "Walking but stuck", "lower"),
+        ),
+    ),
+    (
+        "Rating",
+        (
+            Measure("elo", "Elo", "higher", from_zero=False),
+            Measure("gate_score", "Gate score", "higher", from_zero=False),
         ),
     ),
 )
-# The measures with a card at the top of a stage.
-CARDS: Final = (
-    "kills_per_attacker",
-    "kills_per_episode",
-    "deaths_per_attacker",
-    "deaths_per_episode",
-    "objectives_per_round",
-    "win_rate",
-    "aim_yaw_deg",
-    "aim_pitch_deg",
-    "extreme_pitch_frac",
-    "empty_mag_reload_frac",
+# The measures that every stage shows, also when no exam records them. Where two names are given, they are two
+# ways to count the same thing; the first one found is shown.
+TRACKED: Final = (
+    ("win_rate",),
+    ("elo",),
+    ("gate_score",),
+    ("kills_per_attacker", "kills_per_episode"),
+    ("team_kills_per_episode",),
+    ("objectives_per_round",),
+    ("directive_progress_u",),
+    ("stuck_walk_frac",),
+    ("empty_mag_reload_frac",),
+    ("aim_yaw_deg",),
+    ("aim_pitch_deg",),
 )
+# Cards that only show when the latest exam records them.
+MORE_CARDS: Final = ("deaths_per_attacker", "deaths_per_episode", "extreme_pitch_frac")
+# The conditions of a pass, as `run_core_exam` records them. Any other `pass.` key is shown under its own name.
+CONDITIONS: Final = (
+    ("pass.beats_random", "Beats the random baseline"),
+    ("pass.beats_scripted", "Beats the scripted baseline"),
+    ("pass.beats_idle", "Beats the idle baseline"),
+    ("pass.has_combat_skill", "Combat skill"),
+)
+NOT_MEASURED: Final = "not measured"
 # Who a model is compared with: the key prefix, the line's class on a chart and its name.
 BASELINES: Final = (
     ("scripted", "bench", "Scripted benchmark"),
@@ -103,6 +126,20 @@ def _value(exam: core_run.Exam, key: str) -> float | None:
 def _baseline(exam: core_run.Exam, who: str, key: str) -> float | None:
     found = _value(exam, f"{who}_{key}")
     return _value(exam, f"baseline.{who}.{key}") if found is None else found
+
+
+def conditions(exams: Sequence[core_run.Exam]) -> list[tuple[str, str]]:
+    """The pass conditions, as key and label: the known ones, then any other that one of the exams records."""
+    known = {key for key, _ in CONDITIONS}
+    others = sorted({str(k) for e in exams for k in e.scores if str(k).startswith("pass.")} - known)
+    return [*CONDITIONS, *((k, k.removeprefix("pass.").replace("_", " ").capitalize()) for k in others)]
+
+
+def condition_met(exam: core_run.Exam, key: str) -> str:
+    value = exam.scores.get(key)
+    if isinstance(value, int | float) and value in (0, 1):
+        return "yes" if value else "no"
+    return NOT_MEASURED
 
 
 def _step(exam: core_run.Exam) -> int | None:
@@ -136,14 +173,23 @@ def _change(now: float | None, before: float | None, better: str) -> str:
     return f'<span class="{"ok" if good else "no"}">{sign}{text} ({"better" if good else "worse"})</span>'
 
 
+def _shown_key(exams: list[core_run.Exam], names: tuple[str, ...]) -> str:
+    """Which of the names of a measure to show: one the latest exam records, else one that any exam records."""
+    for found in (exams[-1:], exams):
+        for name in names:
+            if any(_value(e, name) is not None for e in found):
+                return name
+    return names[-1]
+
+
 def _cards(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str:
     latest = exams[-1]
     previous = exams[-2] if len(exams) > 1 else None
     cards = []
-    for key in CARDS:
+    keys = [_shown_key(exams, names) for names in TRACKED]
+    keys += [k for k in MORE_CARDS if _value(latest, k) is not None]
+    for key in keys:
         value = _value(latest, key)
-        if value is None:
-            continue
         measure = measures[key]
         unit = measure.unit or ""
         detail = []
@@ -154,11 +200,41 @@ def _cards(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str:
             if baseline is not None:
                 detail.append(f"{escape(name.split()[0].lower())} {number(baseline)}{unit}")
         pick = max if measure.better == "higher" else min
-        best = pick(((v, e) for e in exams if (v := _value(e, key)) is not None), key=lambda found: found[0])
-        if best[0] != value:
-            detail.append(f"best {number(best[0])}{unit} at {escape(best[1].checkpoint or 'an earlier exam')}")
-        cards.append(site._stat(measure.label, number(value) + unit, "<br>".join(detail)))
-    return f'<div class="stats kpis play">{"".join(cards)}</div>' if cards else ""
+        found = [(v, e) for e in exams if (v := _value(e, key)) is not None]
+        if found:
+            best = pick(found, key=lambda f: f[0])
+            if best[0] != value:
+                detail.append(f"best {number(best[0])}{unit} at {escape(best[1].checkpoint or 'an earlier exam')}")
+        shown = NOT_MEASURED if value is None else number(value) + unit
+        cards.append(site._stat(measure.label, shown, "<br>".join(detail)))
+    return f'<div class="stats kpis play">{"".join(cards)}</div>'
+
+
+def _comparison(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str:
+    """One row for each tracked measure and pass condition, one column for each exam, oldest first."""
+    many = len(exams) > 1
+    head = ["Measure", *(e.checkpoint or "unnamed" for e in exams), *(["Change"] if many else [])]
+    rows = []
+    for names in TRACKED:
+        for key in [n for n in names if any(_value(e, n) is not None for e in exams)] or [names[-1]]:
+            measure = measures[key]
+            unit = measure.unit or ""
+            values = [_value(e, key) for e in exams]
+            row = [escape(measure.label), *(NOT_MEASURED if v is None else number(v) + unit for v in values)]
+            if many:
+                row.append(_change(values[-1], values[-2], measure.better) or NOT_MEASURED)
+            rows.append(row)
+    for key, label in conditions(exams):
+        met = [condition_met(e, key) for e in exams]
+        change = []
+        if many:
+            both = NOT_MEASURED not in met[-2:]
+            change = [("no change" if met[-1] == met[-2] else f"{met[-2]} to {met[-1]}") if both else NOT_MEASURED]
+        rows.append([escape(label), *met, *change])
+    verdicts = [{True: "passed", False: "not passed", None: "no verdict"}[e.passed] for e in exams]
+    rows.append(["Verdict", *verdicts, *([""] if many else [])])
+    note = "Change is from the exam before the latest one." if many else "One exam so far: nothing to compare with."
+    return f'<h3 class="play">Exams side by side</h3><p class="muted">{note}</p>' + table(head, rows, whole=True)
 
 
 def _chart(exams: list[core_run.Exam], measure: Measure, stage: str) -> str:
@@ -182,7 +258,9 @@ def _chart(exams: list[core_run.Exam], measure: Measure, stage: str) -> str:
     if len(points) == 1:
         sub += " One exam so far: no trend yet."
     title = f"{measure.label} ({stage})" if stage else measure.label
-    return line_chart(title, series, lines, better=measure.better, unit=measure.unit, sub=sub, floor_zero=True)
+    return line_chart(
+        title, series, lines, better=measure.better, unit=measure.unit, sub=sub, floor_zero=measure.from_zero
+    )
 
 
 def map_names(scores: Sequence[object]) -> list[str]:
@@ -221,7 +299,7 @@ def _map_table(exams: list[core_run.Exam]) -> str:
         for suffix, _, who in columns:
             key = f"{name}_{suffix}"
             value = _value(latest, key) if who is None else _baseline(latest, who, key)
-            cell = "not recorded" if value is None else number(value)
+            cell = NOT_MEASURED if value is None else number(value)
             if who is None and previous is not None:
                 change = _change(value, _value(previous, key), "higher")
                 cell += f" {change}" if change else ""
@@ -237,7 +315,7 @@ def _stage(name: str, exams: list[core_run.Exam], many: bool) -> str:
     latest = exams[-1]
     heading = f'<h3 class="play">{escape(name or "exam")}</h3>' if many else ""
     out = heading + f'<p class="muted">Latest exam: {escape(latest.checkpoint or "unknown checkpoint")}.</p>'
-    out += _cards(exams, measures)
+    out += _cards(exams, measures) + _comparison(exams, measures)
     off = [e.checkpoint or "unnamed" for e in exams if _step(e) is None]
     if off:
         named = ", ".join(off)

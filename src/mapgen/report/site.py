@@ -22,6 +22,7 @@ import os
 import re
 import statistics
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
@@ -418,6 +419,22 @@ def _noise_band(exam: dict[str, Any], key: str, best: float) -> float:
     return noise_band(exam, "training", key, best)
 
 
+def sustained_drop[T](
+    points: Sequence[tuple[T, float]], better: str, band: Callable[[T, float], float]
+) -> tuple[tuple[T, float], tuple[T, float], float] | None:
+    """The best earlier point and the last one, when each of the last `ALERT_EXAMS` points is worse than that
+    best by more than its noise `band(point, best)`. The third value is the smallest drop as a multiple of its
+    band. None with too few points or when any of the last points is inside the noise."""
+    if len(points) < ALERT_EXAMS + 1:
+        return None
+    sign = 1.0 if better == "higher" else -1.0
+    best_point = max(points[:-ALERT_EXAMS], key=lambda p: sign * p[1])
+    drops = [(sign * (best_point[1] - v), band(e, best_point[1])) for e, v in points[-ALERT_EXAMS:]]
+    if not all(drop > noise for drop, noise in drops):
+        return None
+    return best_point, points[-1], min(drop / noise for drop, noise in drops)
+
+
 def stage_alert(run: Run, decl: dict[str, Any]) -> Regression | None:
     """The one alert of a training stage: its worst main metric that is below its best, beyond the exam's noise,
     at each of the last `ALERT_EXAMS` exams of the PPO phase. None when nothing sustained, or the stage recovered."""
@@ -429,22 +446,16 @@ def stage_alert(run: Run, decl: dict[str, Any]) -> Regression | None:
     worst: tuple[float, Regression] | None = None
     for key in main:
         metric = declared[key]
-        sign = 1.0 if metric["better"] == "higher" else -1.0
         points = [(e, v) for e in exams if (v := _score(e, "training", "policy", key)) is not None]
-        if len(points) < ALERT_EXAMS + 1:
+        found = sustained_drop(points, metric["better"], lambda e, best, key=key: _noise_band(e, key, best))
+        if found is None:
             continue
-        best_exam, best = max(points[:-ALERT_EXAMS] or points, key=lambda p: sign * p[1])
-        tail = points[-ALERT_EXAMS:]
-        drops = [(sign * (best - v), _noise_band(e, key, best)) for e, v in tail]
-        if not all(drop > band for drop, band in drops):
-            continue
-        last_exam, last = tail[-1]
+        (best_exam, best), (last_exam, last), ratio = found
         help_ = help_for(key)
         label = help_.variant_label if help_ else str(metric["label"])
         reg = Regression(
             decl["name"], key, label, metric["better"], int(last_exam["step"]), last, best, int(best_exam["step"])
         )
-        ratio = min(drop / band for drop, band in drops)
         if worst is None or ratio > worst[0]:
             worst = (ratio, reg)
     return worst[1] if worst else None
@@ -461,13 +472,25 @@ def _bad(marks: list[Regression]) -> tuple[tuple[float, str], ...]:
 def _stalled(run: Run, stage: str) -> list[str]:
     """Watched metrics (the return, the losses and the stage's declared exam metrics) with equal last values.
     Settings, schedules and quantities a stage fixes are never watched, so a new logged field is not either."""
-    rows = [r for r in run.rows if r.get("stage") == stage][-STALL_POINTS:]
+    rows = [r for r in run.rows if r.get("stage") == stage]
+    decl = next((d for d in run.stages if d["name"] == stage), {})
+    return unchanged_keys(rows, WATCHED_METRICS | {str(m["key"]) for m in decl.get("metrics", [])})
+
+
+def unchanged_keys(rows: Sequence[dict[str, Any]], watched: frozenset[str]) -> list[str]:
+    """The watched values that are the same in each of the last `STALL_POINTS` rows."""
+    rows = rows[-STALL_POINTS:]
     if len(rows) < STALL_POINTS:
         return []
-    decl = next((d for d in run.stages if d["name"] == stage), {})
-    watched = WATCHED_METRICS | {str(m["key"]) for m in decl.get("metrics", [])}
     keys = sorted({k for r in rows for k, v in r.items() if k in watched and base._is_number(v)})
     return [k for k in keys if all(base._is_number(r.get(k)) for r in rows) and len({r[k] for r in rows}) == 1]
+
+
+def stalled_alert(key: str) -> str:
+    return (
+        f'<div class="alert" role="listitem"><span class="ico">⚠ Stalled</span><div>Stalled metric: '
+        f"<code>{escape(key)}</code> has not changed for the last {STALL_POINTS} points.</div></div>"
+    )
 
 
 def stage_title(name: str) -> str:
@@ -729,11 +752,7 @@ def overview(run: Run) -> str:
                 f"{escape(reg.text)}, for the last {ALERT_EXAMS} exams. "
                 f'<a href="stage-{slug(reg.stage)}.html">All regressions of this stage</a>.</div></div>'
             )
-        for key in _stalled(run, str(current)):
-            alerts.append(
-                f'<div class="alert" role="listitem"><span class="ico">⚠ Stalled</span><div>Stalled metric: '
-                f"<code>{escape(key)}</code> has not changed for the last {STALL_POINTS} points.</div></div>"
-            )
+        alerts += [stalled_alert(key) for key in _stalled(run, str(current))]
     elo = [(float(e["step"]), float(e["elo"])) for e in run.exams if base._is_number(e.get("elo"))]
     chart = ""
     if len(elo) >= 2:

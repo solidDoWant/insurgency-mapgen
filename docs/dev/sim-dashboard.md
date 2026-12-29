@@ -48,15 +48,28 @@ mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview
 
 The schema `core_train_run` in `run.json` alone makes a folder a core run. The site does not read a `curriculum.json` or `phase.json` in such a folder. The pages are the overview, the checkpoints and the run info (`mapgen.report.core_site`). The overview shows the stages, how well the model plays and the exams. The curves of the training algorithm (PPO), from `metrics.jsonl`, are in the closed part "Optimizer and PPO health" at the end. For a folder with several core runs, such as `l0`, `l1` and `l2`, give the folder above them. Its top page lists the state of each run.
 
-A stage shows as passed only with an exam result in `exams.json`. That result also wins over a "passed" in `stages.json`. The exam table shows the model beside the scripted and the random baseline, and the failed condition. Without one, a stage with all its iterations done reads "finished, no exam". The site reads `stages.json` and `heartbeat.json` for the state. Both files are optional. A cut line in `metrics.jsonl` is left out and counted on the page. NaN and Infinity values are not drawn.
+A stage shows as passed only with an exam result in `exams.json`. That result also wins over a "passed" in `stages.json`. The exam table shows the model beside the scripted and the random baseline. It lists every pass condition (`pass.*`) and names the failed ones. Without one, a stage with all its iterations done reads "finished, no exam". The site reads `stages.json` and `heartbeat.json` for the state. Both files are optional. A cut line in `metrics.jsonl` is left out and counted on the page. NaN and Infinity values are not drawn.
 
-"How well it plays" reads `scores` in `exams.json`. Each stage has its own part, so a 1v1 exam and an 8v8 exam are never on one line. A part has three things:
+"How well it plays" reads `scores` in `exams.json`. Each stage has its own part, so a 1v1 exam and an 8v8 exam are never on one line. A part has four things:
 
 - Cards with the latest exam, the change since the exam before it and the best value so far. A change has a `+` or `-` sign, the word "better" or "worse" and a colour. Lower is better for deaths, damage taken, aim error and time looking far up or down. Higher is better for the rest, also for the reload score: it is the share of the time with an empty magazine in which the bot orders a reload.
+- A table of the exams side by side, with the pass conditions, the verdict and the change from the exam before the latest one.
 - One chart over the training step for each score that the exams record.
 - A table of each map, from the keys `MAP_kills` and `MAP_obj`.
 
+Some scores have a card and a table row in every stage: round win rate, Elo, gate score, kills, team kills, objectives, progress to the objective, walking but stuck, reload and aim error. A score that an exam does not record reads "not measured", never zero. Lower is also better for team kills and for walking but stuck. Elo and gate score are read from the result or from `scores`. `aim_yaw_error_deg` and `aim_pitch_error_deg` count as `aim_yaw_deg` and `aim_pitch_deg`. `kills`, `team_kills` and `objectives` count as the names per episode or per round.
+
 A baseline line shows only where an exam has a `scripted_`, `random_` or `idle_` value (or `baseline.scripted.` and so on) for that score. An exam whose checkpoint is not `step_NNNNNN`, such as `latest`, is not on the charts. The page says so.
+
+The overview starts with alerts (`mapgen.report.core_alerts`). There are three kinds.
+
+- Regression. A tracked score is worse than its best earlier value at each of the last three exams. The drop must be more than 5 % of the best value. Each stage is checked on its own, and it needs four measured exams with a step. A missing score is left out. If an exam script has no value for walking but stuck or progress to the objective, it writes zero. The check leaves such a zero out.
+- Stalled. `mean_reward`, `her_mean_reward`, `value_loss`, `policy_loss` or another of `WATCHED_METRICS` is the same in the last three rows of `metrics.jsonl`.
+- Clip or Freeze. The findings of the collision check, from `collision_audit.json` in the level folder. Ticks in a row of one bot are one finding. Five are shown and the others are in a closed list.
+
+A level folder with `exams_raw.json` and no `exams.json` shows a note in place of regression alerts.
+
+To write that file for the replays of a run, use `scripts/sim/fuzz-collision.py MAPS_DIR --replay RUN/replays/step-00000000.json --json-out RUN/collision_audit.json`. Give `--replay` once for each file. If all four values are known and the step has a replay, a finding links to `player.html?a=<step>&episode=<k>&tick=<t>&bot=<b>`. The player does not read `tick` and `bot` yet. A finding of the movement test (no `--replay`) has no step and no link. A missing or broken file shows nothing.
 
 ### Replays of a core run
 
