@@ -127,6 +127,34 @@ class Exam:
     scores: dict[str, Any]
 
 
+# Other names of a score, and the name the pages use. A baseline's score has one of the prefixes.
+_ALIASES: Final = {
+    "aim_yaw_error_deg": "aim_yaw_deg",
+    "aim_pitch_error_deg": "aim_pitch_deg",
+    "kills": "kills_per_episode",
+    "team_kills": "team_kills_per_episode",
+    "objectives": "objectives_per_round",
+}
+_PREFIXES: Final = tuple(
+    f"{p}{who}{s}" for who in ("scripted", "random", "idle") for p, s in (("", "_"), ("baseline.", "."))
+)
+
+
+def _scores(entry: dict[str, Any]) -> dict[str, Any]:
+    """The scores of one result under the names the pages use, with the rating and gate score of the result."""
+    found = entry.get("scores")
+    scores = dict(found) if isinstance(found, dict) else {}
+    for key in list(scores):
+        prefix = next((p for p in _PREFIXES if key.startswith(p)), "")
+        name = _ALIASES.get(key[len(prefix) :])
+        if name is not None:
+            scores.setdefault(prefix + name, scores.pop(key))
+    for key in ("elo", "gate_score"):
+        if is_number(entry.get(key)):
+            scores[key] = entry[key]
+    return scores
+
+
 def read_exams(folder: Path) -> list[Exam]:
     """The results in `exams.json`, oldest first. This is the one place that knows the file's format, which is
     that of `run_core_exam` in `mapgen.sim.core.exams`: one result, a list of them, or `{"exams": [...]}`."""
@@ -138,17 +166,17 @@ def read_exams(folder: Path) -> list[Exam]:
     for entry in entries:
         if not isinstance(entry, dict) or not ({"passed", "scores"} & entry.keys()):
             continue
-        scores = entry.get("scores")
+        scores = _scores(entry)
         passed = entry.get("passed")
-        elo = entry.get("elo")
+        elo = scores.get("elo")
         exams.append(
             Exam(
                 checkpoint=str(entry.get("checkpoint", "")),
                 stage=str(entry.get("stage", "")),
                 passed=passed if isinstance(passed, bool) else None,
                 summary=str(entry.get("summary", "")),
-                elo=float(elo) if is_number(elo) else None,
-                scores=scores if isinstance(scores, dict) else {},
+                elo=float(elo) if isinstance(elo, int | float) and is_number(elo) else None,
+                scores=scores,
             )
         )
     return exams

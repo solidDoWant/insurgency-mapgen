@@ -35,12 +35,9 @@ EXAM_LABELS: Final = {
     "deaths_per_episode": "Deaths per episode",
     "objectives_per_round": "Objectives per round",
     "damage_dealt_per_episode": "Damage dealt per episode",
+    "team_kills_per_episode": "Team kills per episode",
+    "gate_score": "Gate score",
 }
-# The two conditions a pass needs, as `run_core_exam` records them.
-CONDITIONS: Final = (
-    ("pass.beats_random", "Beats the random baseline"),
-    ("pass.beats_scripted", "Beats the scripted baseline"),
-)
 
 
 def _when(stamp: float) -> str:
@@ -148,35 +145,33 @@ def _curves(folder: Path, metrics: core_run.Metrics) -> str:
 def _score(exam: core_run.Exam, key: str) -> str:
     value = exam.scores.get(key)
     if value is None:
-        return "not recorded"
+        return core_play.NOT_MEASURED
     return escape(number(float(value)) if core_run.is_number(value) else str(value))
-
-
-def _condition(exam: core_run.Exam, key: str) -> str:
-    value = exam.scores.get(key)
-    if isinstance(value, int | float) and value in (0, 1):
-        return "yes" if value else "no"
-    return "not recorded"
 
 
 def _one_exam(exam: core_run.Exam) -> str:
     elo = "" if exam.elo is None else f", Elo {number(exam.elo)}"
-    failed = [label.lower() for key, label in CONDITIONS if _condition(exam, key) == "no"]
-    why = f"<p><strong>Failed: {escape(' and '.join(failed))}.</strong></p>" if failed else ""
+    gates = core_play.conditions([exam])
+    failed = [label.lower() for key, label in gates if core_play.condition_met(exam, key) == "no"]
+    listed = " and ".join([", ".join(failed[:-1]), failed[-1]] if len(failed) > 1 else failed)
+    why = f"<p><strong>Failed: {escape(listed)}.</strong></p>" if failed else ""
     compared = [k for k in EXAM_LABELS if f"baseline.scripted.{k}" in exam.scores]
     against = [
         [EXAM_LABELS[k], _score(exam, k), _score(exam, f"baseline.scripted.{k}"), _score(exam, f"baseline.random.{k}")]
         for k in compared
     ]
     shown = {*compared, *(f"baseline.{who}.{k}" for who in ("scripted", "random") for k in compared)}
-    shown |= {key for key, _ in CONDITIONS}
+    shown |= {key for key, _ in gates}
+    if exam.elo is not None:
+        shown.add("elo")  # in the heading
     rest = [
         [escape(EXAM_LABELS.get(str(k), str(k))), _score(exam, k)] for k in sorted(exam.scores) if str(k) not in shown
     ]
+    met = [[escape(label), core_play.condition_met(exam, key)] for key, label in gates]
     return (
         f"<h3>{escape(exam.stage or 'exam')}: {escape(_verdict(exam) + elo)}</h3>{why}"
         f"{core_play.table(['Measure', 'Model', 'Scripted', 'Random'], against, whole=True) if against else ''}"
-        f"{core_play.table(['Condition', 'Met'], [[label, _condition(exam, key)] for key, label in CONDITIONS])}"
+        f"{core_play.table(['Condition', 'Met'], met)}"
         f"{core_play.table(['Other score of the model', 'Value'], rest) if rest else ''}"
     )
 
