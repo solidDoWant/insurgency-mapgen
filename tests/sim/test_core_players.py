@@ -31,7 +31,7 @@ from mapgen.sim.core.hierarchy import (
 )
 from mapgen.sim.core.map_bridge import map_spec_from_simmap
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY, BucketCaps
-from mapgen.sim.core.step import obs_dim
+from mapgen.sim.core.step import l0_obs_dim, obs_dim
 from mapgen.sim.core.train_runner import _build_checkpoint_extra_meta
 from mapgen.sim.map import SimMap, read_sim_map, source_stamp_path, write_sim_map
 from mapgen.sim.policy import BodyState, Contact, GunCount, ObjectiveState, Observation, PolicyFormatError
@@ -117,6 +117,8 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
             in_zone=False,
             has_light=False,
             light_on=False,
+            has_laser=False,
+            laser_on=False,
         ),
         sounds=(),
     )
@@ -243,13 +245,13 @@ def test_a_level_1_model_directs_its_level_0_model(
         {**extra, "lower_checkpoint": "/runs/level0/latest"},
         sizes=(base_obs_width, L1_ACTION_DIM),
     )
-    # Another length of the round: the level-0 model reads the inputs of the level-1 training plus L1 directive suffix.
+    # Another length of the round: the level-0 model reads compact L0 obs plus L1 directive suffix.
     save_model(
         folder / LOWER_DIR,
         {"dt": 0.1, "stride": 1, "max_ticks": 500},
         level="level0",
         seed=5,
-        sizes=(base_obs_width + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
+        sizes=(l0_obs_dim(BucketCaps(rays=RAYS)) + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
     )
     players = load_players(folder, game_of(sim))
     upper, lower = players.model.policy, players.model.lower
@@ -290,7 +292,7 @@ def test_a_level_1_model_directs_its_level_0_model(
         {"dt": 0.1},
         level="level0",
         seed=6,
-        sizes=(base_obs_width + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
+        sizes=(l0_obs_dim(BucketCaps(rays=RAYS)) + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
     )
     assert load_core_model(other).digest != players.digest
     with pytest.raises(CoreModelError, match=r"every 0\.200 s"):

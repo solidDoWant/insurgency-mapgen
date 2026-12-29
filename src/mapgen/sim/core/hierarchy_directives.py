@@ -18,7 +18,7 @@ import jax.numpy as jnp
 from mapgen.sim.core.adapters import _select_lane_mask
 from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.state import TEAM_NONE, BucketCaps, SimState, SimStaticTables
-from mapgen.sim.core.step_obs import obs_dim
+from mapgen.sim.core.step_obs import l0_obs_dim, obs_dim
 from mapgen.sim.env_contract import (
     ArraySpec,
     EnvSpec,
@@ -137,7 +137,7 @@ class L0DirectiveEnvState(NamedTuple):
 
 def l0_directive_obs_dim(caps: BucketCaps) -> int:
     """Return L0 observation width with the 8-dim projected L1 directive suffix appended."""
-    return obs_dim(caps) + L1_DIRECTIVE_DIM
+    return l0_obs_dim(caps) + L1_DIRECTIVE_DIM
 
 
 def l1_order_obs_dim(caps: BucketCaps) -> int:

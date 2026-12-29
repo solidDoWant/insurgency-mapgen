@@ -23,7 +23,7 @@ from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.train_runner import CoreLevel, _build_checkpoint_extra_meta
 from mapgen.sim.rl_trainer_core import ActionDistMode, RecurrentActorCritic, TrainerConfig
 from tests.sim.test_core_map_bridge import _corridor_simmap
-from tests.sim.test_core_policy import ENV, PICKUP, PLAIN, RAYS, WIDTH, save_model
+from tests.sim.test_core_policy import ENV, L0_WIDTH, PICKUP, PLAIN, RAYS, WIDTH, save_model
 
 
 @pytest.fixture(scope="module")
@@ -64,9 +64,8 @@ def test_a_beta_model_loads_only_with_a_layout(tmp_path: Path, spec: MapSpec) ->
         (lambda m: m.update(extra_meta={"action_space": "commander_orders"}), "commands a team"),
         (lambda m: m.update(extra_meta={"action_space": "other"}), "action_space is 'other'"),
         (lambda m: m.update(extra_meta={"lower_checkpoint": "/runs/l0/latest"}), "Copy the level-0 model to"),
-        (lambda m: m.update(level="level0", extra_meta={"lower_checkpoint": "/runs/l0"}), "only level 1 has"),
         (lambda m: m.update(obs_dim=WIDTH + 7), "inputs"),
-        (lambda m: m.update(action_dim=FLAT_ACTION_DIM + 1), "outputs"),
+        (lambda m: m.update(action_dim=FLAT_ACTION_DIM + 1), "pi_log_std|outputs"),
         (lambda m: m["config"].update(num_rays=32), "inputs"),
         (lambda m: m.update(extra_meta={"obs_layout_version": 99}), "layout"),
         (lambda m: m.update(extra_meta={"dt": 0}), "dt"),
@@ -105,7 +104,7 @@ def test_a_level_0_model_acts_as_in_core(
     assert model is not None
     assert caplog.text.count("pick-up output is not carried out") == (sizes == PICKUP)
 
-    seen = jax.random.normal(jax.random.key(2), (4, WIDTH))
+    seen = jax.random.normal(jax.random.key(2), (4, L0_WIDTH))
     hidden = jax.random.normal(jax.random.key(3), (4, 8))
     fresh = jnp.asarray([True, False, False, True])
     actions, after, _ = model.policy.act_fn(seen, hidden, prev_done=fresh)
@@ -137,6 +136,11 @@ def test_a_commander_that_core_saves_is_refused(tmp_path: Path, spec: MapSpec) -
     extra = _build_checkpoint_extra_meta([spec], stride=10, max_ticks=1200, level="level2")
     with pytest.raises(CoreModelError, match="commands a team"):
         load_core_model(save_model(tmp_path / "latest", extra, level="level2"))
+
+
+def test_a_level_0_model_with_a_lower_checkpoint_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(CoreModelError, match="only level 1 has"):
+        load_core_model(save_model(tmp_path / "l0_lower", {"lower_checkpoint": "/runs/l0"}, level="level0"))
 
 
 @pytest.mark.parametrize(

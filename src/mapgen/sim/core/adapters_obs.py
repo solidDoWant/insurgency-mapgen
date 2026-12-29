@@ -38,7 +38,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_pickup_state,
 )
-from mapgen.sim.core.step_obs import obs_dim
+from mapgen.sim.core.step_obs import l0_obs_dim, obs_dim
 from mapgen.sim.env_contract import PRNGKey
 
 # Per-slot teammate observation block appended when partial control is active:
@@ -85,8 +85,8 @@ def commander_obs_dim(caps: BucketCaps) -> int:
 
 
 def pickup_order_obs_dim(caps: BucketCaps) -> int:
-    """Return observation width with L0 pickup-order target features appended after ``obs_dim(caps)``."""
-    return obs_dim(caps) + PICKUP_ORDER_OBS_DIM
+    """Return observation width with L0 pickup-order target features appended after ``l0_obs_dim(caps)``."""
+    return l0_obs_dim(caps) + PICKUP_ORDER_OBS_DIM
 
 
 def gear_toggle_obs_dim(caps: BucketCaps) -> int:

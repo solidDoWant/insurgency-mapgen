@@ -45,6 +45,7 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step import (
     BASE_OBS_DIM,
     ENEMY_OBS_DIM,
+    MACRO_OBS_DIM,
     TACTICAL_OBS_DIM,
     TEAMMATE_OBS_DIM,
     WEAPON_OBS_DIM,
@@ -53,21 +54,20 @@ from mapgen.sim.core.step import (
 from mapgen.sim.env_contract import PolicyFn, PRNGKey
 from mapgen.sim.map import MAX_RANGE
 
-# Scalar observation channel indices matching mapgen.sim.core.step.build_obs.
+# Scalar observation channel indices matching mapgen.sim.core.step_obs.build_obs.
 _OBS_SIN_YAW: Final = 3
 _OBS_COS_YAW: Final = 4
 _OBS_PITCH_NORM: Final = 5
 _OBS_HEALTH_NORM: Final = 7
 _OBS_ALIVE: Final = 8
-_OBS_TEAM_CODE: Final = 13
-_OBS_ACTIVE: Final = 14
-_OBS_AMMO_CLIP_NORM: Final = 18
-_OBS_AMMO_RES_NORM: Final = 19
-_OBS_RELOADING: Final = 23
+_OBS_ACTIVE: Final = 13
+_OBS_AMMO_CLIP_NORM: Final = 17
+_OBS_AMMO_RES_NORM: Final = 18
+_OBS_RELOADING: Final = 22
 _OBS_BLIND: Final = 30
 _OBS_SUPPRESSION_NORM: Final = 32
 _OBS_VIS_ENEMIES: Final = 33
-_OBS_STAGE: Final = 36
+_OBS_MACRO_TEAM_OFFSET: Final = 0
 
 _DEFAULT_YAW_GAIN: Final = 0.5
 _DEFAULT_MAX_YAW_STEP: Final = MAX_YAW_DELTA_DEG
@@ -347,12 +347,24 @@ def _select_stage_objective_xy(
     return xy, jnp.ones(stage_idx.shape, dtype=jnp.bool_)
 
 
+def _infer_ray_width(obs_width: int) -> tuple[int, bool]:
+    """Return ``(ray_width, has_macro_block)`` for either full (L1/L2) or compact (L0) obs vectors."""
+    fixed_l0 = BASE_OBS_DIM + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM
+    extra_full = obs_width - fixed_l0 - MACRO_OBS_DIM
+    if extra_full >= 0 and extra_full % 3 == 0:
+        return extra_full, True
+    extra_l0 = obs_width - fixed_l0
+    if extra_l0 >= 0 and extra_l0 % 3 == 0:
+        return extra_l0, False
+    return 0, False
+
+
 def _ray_steering(
     obs: jax.Array,
     wall_avoid_dist: float,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Compute ``(open_dir_xy, avoid_vec_xy, cover_dir_xy)`` from trailing ray ring channels."""
-    extra = int(obs.shape[-1]) - BASE_OBS_DIM - TACTICAL_OBS_DIM - WEAPON_OBS_DIM - TEAMMATE_OBS_DIM
+    extra, _ = _infer_ray_width(int(obs.shape[-1]))
     if extra < 3 or extra % 3 != 0:
         zeros = jnp.zeros((*obs.shape[:-1], 2), dtype=jnp.float32)
         return zeros, zeros, zeros
@@ -389,8 +401,7 @@ def _objective_dir_from_obs(
     sin_yaw: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Decode world-frame XY direction and distance to the active objective from ego-relative obs."""
-    extra = int(obs.shape[-1]) - BASE_OBS_DIM - TACTICAL_OBS_DIM - WEAPON_OBS_DIM - TEAMMATE_OBS_DIM
-    ray_width = extra if (extra >= 0 and extra % 3 == 0) else 0
+    ray_width, _ = _infer_ray_width(int(obs.shape[-1]))
     obj_start = BASE_OBS_DIM + ray_width + ENEMY_OBS_DIM
     if obj_start + 4 > int(obs.shape[-1]):
         return (
@@ -423,7 +434,12 @@ def _compute_obs_policy_outputs(
     cur_pitch = obs[..., _OBS_PITCH_NORM].astype(jnp.float32) * jnp.float32(90.0)
     health = obs[..., _OBS_HEALTH_NORM].astype(jnp.float32)
     alive = obs[..., _OBS_ALIVE] > jnp.float32(0.5)
-    team_code = obs[..., _OBS_TEAM_CODE].astype(jnp.float32)
+    _, has_macro = _infer_ray_width(int(obs.shape[-1]))
+    team_code = (
+        obs[..., -MACRO_OBS_DIM + _OBS_MACRO_TEAM_OFFSET].astype(jnp.float32)
+        if has_macro
+        else jnp.zeros_like(health, dtype=jnp.float32)
+    )
     active = obs[..., _OBS_ACTIVE] > jnp.float32(0.5)
     ammo_clip = obs[..., _OBS_AMMO_CLIP_NORM].astype(jnp.float32)
     ammo_res = obs[..., _OBS_AMMO_RES_NORM].astype(jnp.float32)

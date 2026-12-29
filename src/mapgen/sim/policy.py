@@ -335,6 +335,8 @@ class BodyState:
     in_zone: bool | None = None  # it touches the capture zone of the active point
     has_light: bool | None = None  # the gun in its hands has a flashlight
     light_on: bool | None = None  # that flashlight is switched on, False without one
+    has_laser: bool | None = None  # the gun in its hands has a laser sight
+    laser_on: bool | None = None  # that laser sight is switched on, False without one
 
     def to_dict(self) -> dict[str, object]:
         """The JSON form, with the known values only."""
@@ -346,7 +348,7 @@ class BodyState:
         d = _mapping(data, where)
         flags: dict[str, bool] = {}
         names = ("on_ground", "on_ladder", "stance_changing", "gun_lowered", "crawl_blocks_reload", "in_zone")
-        for name in (*names, "has_light", "light_on"):
+        for name in (*names, "has_light", "light_on", "has_laser", "laser_on"):
             flag = d.get(name)
             if flag is None:
                 continue

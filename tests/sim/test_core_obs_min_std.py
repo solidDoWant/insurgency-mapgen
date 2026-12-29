@@ -29,7 +29,6 @@ from mapgen.sim.core.step import (
     BASE_OBS_DIM,
     ENEMY_OBS_DIM,
     L0_CONSTANT_FLAG_OBS_INDICES,
-    L0_MACRO_OBS_INDICES,
     OBS_FLAG_MIN_STD,
     OBS_LAYOUT_VERSION,
     OBS_RAY_CROUCH_MIN_STD,
@@ -37,6 +36,7 @@ from mapgen.sim.core.step import (
     TEAMMATE_OBS_DIM,
     WEAPON_OBS_DIM,
     default_core_obs_min_std,
+    l0_obs_dim,
     obs_dim,
 )
 from mapgen.sim.core.train_runner import (
@@ -117,6 +117,7 @@ def _make_zero_var_policy(
         config=CoreTrainConfig(
             num_rays=num_rays,
             hidden_dim=8,
+            action_dist="tanh_gaussian",
             obs_min_std=effective_min_std,
         ),
         step=1,
@@ -138,7 +139,7 @@ def test_default_core_obs_min_std_layout_and_sharp_aiming_channels() -> None:
     """Default per-channel floor protects sparse flags, teammates, and ray-crouch while keeping aiming at 0.0."""
     num_rays = 32
     width = obs_dim(BucketCaps(rays=num_rays))
-    assert width == 192
+    assert width == 193
     floor = default_core_obs_min_std(width, num_rays=num_rays)
     assert len(floor) == width
 
@@ -147,10 +148,10 @@ def test_default_core_obs_min_std_layout_and_sharp_aiming_channels() -> None:
     for idx in L0_CONSTANT_FLAG_OBS_INDICES:
         assert floor[idx] == OBS_FLAG_MIN_STD == 1.0
 
-    # Teammate block (172..191 for 32 rays) -> 1.0
+    # Teammate block (163..182 for 32 rays) -> 1.0
     teammate_start = BASE_OBS_DIM + num_rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM
-    assert teammate_start == 172
-    assert teammate_start + TEAMMATE_OBS_DIM == 192
+    assert teammate_start == 163
+    assert teammate_start + TEAMMATE_OBS_DIM == 183
     for idx in range(teammate_start, teammate_start + TEAMMATE_OBS_DIM):
         assert floor[idx] == OBS_FLAG_MIN_STD == 1.0
 
@@ -223,7 +224,7 @@ def test_obs_min_std_from_meta_and_config_validation() -> None:
     assert TrainerConfig().obs_min_std == 0.0
 
     spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
-    expected_vec = list(default_core_obs_min_std(obs_dim(spec.config.caps), num_rays=int(spec.config.caps.rays)))
+    expected_vec = list(default_core_obs_min_std(l0_obs_dim(spec.config.caps), num_rays=int(spec.config.caps.rays)))
     extra_default = _build_checkpoint_extra_meta([spec], stride=1, max_ticks=300, level="level0")
     extra_custom = _build_checkpoint_extra_meta(
         [spec], stride=1, max_ticks=300, level="level0", cfg=CoreTrainConfig(obs_min_std=0.25)
@@ -267,10 +268,8 @@ def test_l0_combat_rollout_constant_channels_are_masked_or_bounded_by_obs_min_st
         *range(teammate_start, teammate_start + TEAMMATE_OBS_DIM),
     ]
 
-    # Macro channels are zero-masked in L0 combat.
-    for ch in L0_MACRO_OBS_INDICES:
-        assert float(stats.mean[ch]) == 0.0
-        assert float(std_np[ch]) == 0.0
+    # L0 combat env emits compact L0 obs (physically excluding macro channels).
+    assert width == l0_obs_dim(spec.config.caps)
 
     # Perturb every channel by its real full-scale range (+1.0 above running mean).
     perturbed = stats.mean[None, :] + jnp.float32(1.0)
@@ -375,7 +374,7 @@ def test_live_core_players_respects_obs_min_std_and_legacy_default(tmp_path: Pat
     """`load_core_model` and `CorePlayers.decide` honor per-channel `obs_min_std` and legacy 0.0 default."""
     sim_map = replace(_corridor_simmap(), doors=())
     spec = map_spec_from_simmap(sim_map, num_agents=8, num_rays=8)
-    base_dim = obs_dim(spec.config.caps)
+    base_dim = l0_obs_dim(spec.config.caps)
     num_rays = spec.config.caps.rays
     probe_channel = 30  # blind flag -> 1.0 floor in default_core_obs_min_std
     expected_floor = default_core_obs_min_std(base_dim, num_rays=num_rays)
@@ -444,8 +443,8 @@ def test_resume_from_legacy_checkpoint_preserves_zero_obs_min_std(tmp_path: Path
     latest1 = run1_dir / "checkpoints" / "latest"
     meta_path = latest1 / META_NAME
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    # Confirm fresh training wrote the per-channel list of length obs_dim.
-    expected_vec = list(default_core_obs_min_std(obs_dim(spec.config.caps), num_rays=int(spec.config.caps.rays)))
+    # Confirm fresh training wrote the per-channel list of length l0_obs_dim.
+    expected_vec = list(default_core_obs_min_std(l0_obs_dim(spec.config.caps), num_rays=int(spec.config.caps.rays)))
     assert meta["extra_meta"]["obs_min_std"] == expected_vec
 
     # Strip `obs_min_std` to simulate a legacy checkpoint, then resume into a new run dir.

@@ -7,8 +7,7 @@ in a strictly acyclic DAG and performs no JAX array allocation at import time.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Final
 
 import jax
 import jax.numpy as jnp
@@ -43,21 +42,21 @@ from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.map import MAX_RANGE
 
 # Observation layout version; increment whenever observation channel order, width, or semantics change.
-OBS_LAYOUT_VERSION: Final[int] = 4
-# Fixed count of non-ray scalar features emitted per agent in the flat observation.
-BASE_OBS_DIM: Final = 45
-# Macro/objective/meta scalar indices unused by Level-0 local combat and directive control:
-#   13: team_code
-#   36: stage_bc
-#   37: cap_bc
-#   38: cache_bc
-#   39: ctr_bc
-#   40: round_time_rem_bc
-#   41: ctr_time_rem_bc
-#   42: in_capture_zone
-#   43: objective_contested
-#   44: is_cache_ba
-L0_MACRO_OBS_INDICES: Final[tuple[int, ...]] = (13, 36, 37, 38, 39, 40, 41, 42, 43, 44)
+OBS_LAYOUT_VERSION: Final[int] = 5
+# Fixed count of non-ray local scalar features emitted per agent before the ray ring.
+BASE_OBS_DIM: Final = 36
+# Trailing macro/objective/team scalar block appended only for full (L1/L2) observations:
+#   0: team_code
+#   1: stage_bc
+#   2: cap_bc
+#   3: cache_bc
+#   4: ctr_bc
+#   5: round_time_rem_bc
+#   6: ctr_time_rem_bc
+#   7: in_capture_zone
+#   8: objective_contested
+#   9: is_cache_ba
+MACRO_OBS_DIM: Final = 10
 # Sparse binary flag scalar indices protected by a 1.0 std floor during obs normalization:
 #   11: on_ladder, 30: blind, 31: deaf.
 L0_CONSTANT_FLAG_OBS_INDICES: Final[tuple[int, ...]] = (11, 30, 31)
@@ -100,9 +99,22 @@ GUNSHOT_MAX_DIST: Final = 2800.0
 GUNSHOT_SUPPRESSED_SCALE: Final = 0.35
 
 
-def obs_dim(caps: BucketCaps) -> int:
-    """Return the flattened per-agent observation vector width for ``caps``."""
+def l0_obs_dim(caps: BucketCaps) -> int:
+    """Return the compact Level-0 per-agent observation vector width (excluding trailing macro block)."""
     return BASE_OBS_DIM + caps.rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM
+
+
+def obs_dim(caps: BucketCaps) -> int:
+    """Return the full per-agent observation vector width for ``caps`` (L0 layout + trailing macro block)."""
+    return l0_obs_dim(caps) + MACRO_OBS_DIM
+
+
+def slice_l0_obs(obs: jax.Array, caps: BucketCaps) -> jax.Array:
+    """Slice ``[..., l0_obs_dim(caps)]`` from a full observation array, physically excluding macro channels."""
+    width = l0_obs_dim(caps)
+    if int(obs.shape[-1]) < width:
+        raise ValueError(f"Expected observation width >= {width} for L0 slice, got {int(obs.shape[-1])}")
+    return obs[..., :width]
 
 
 def default_core_obs_min_std(width: int, *, num_rays: int = DEFAULT_RAYS) -> tuple[float, ...]:
@@ -387,8 +399,19 @@ def _build_teammate_obs(
 def _weapon_posture_obs_features(
     state: SimState,
     tables: SimStaticTables | None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Return weapon slot, reload, readiness, posture-lowering, and light scalar features."""
+) -> tuple[
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
+    """Return weapon slot, reload, readiness, posture-lowering, and siderail scalar features."""
     agents = state.agents
     batch_size, num_agents = agents.alive.shape
 
@@ -452,10 +475,12 @@ def _weapon_posture_obs_features(
 
     if state.gear is not None:
         has_light = state.gear.has_light.astype(jnp.float32)
-        light_on = state.gear.light_on.astype(jnp.float32)
+        has_laser = state.gear.has_laser.astype(jnp.float32)
+        siderail_on = (state.gear.light_on | state.gear.laser_on).astype(jnp.float32)
     else:
         has_light = jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
-        light_on = jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
+        has_laser = jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
+        siderail_on = jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
 
     return (
         has_other_slot,
@@ -466,7 +491,8 @@ def _weapon_posture_obs_features(
         gun_lowered,
         crawl_blocks_reload,
         has_light,
-        light_on,
+        has_laser,
+        siderail_on,
     )
 
 
@@ -522,7 +548,8 @@ def build_obs(
         gun_lowered,
         crawl_blocks_reload,
         has_light,
-        light_on,
+        has_laser,
+        siderail_on,
     ) = _weapon_posture_obs_features(state, tables)
 
     in_capture_zone, objective_contested, is_cache_ba = _objective_zone_obs_flags(state, tables)
@@ -564,7 +591,6 @@ def build_obs(
             agents.on_ground.astype(jnp.float32),
             agents.on_ladder.astype(jnp.float32),
             (agents.motor.stance_timer > jnp.float32(0.0)).astype(jnp.float32),
-            team_code,
             agents.active_mask.astype(jnp.float32),
             agents.motor.lean,
             agents.motor.crouch_frac,
@@ -580,7 +606,8 @@ def build_obs(
             gun_lowered.astype(jnp.float32),
             crawl_blocks_reload.astype(jnp.float32),
             has_light,
-            light_on,
+            has_laser,
+            siderail_on,
             (perc.blind_ticks > 0).astype(jnp.float32),
             (perc.deaf_ticks > 0).astype(jnp.float32),
             perc.suppression / jnp.float32(MAX_LEVEL),
@@ -595,6 +622,13 @@ def build_obs(
                 jnp.float32(0.0),
                 jnp.float32(1.0),
             ),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+    macro = jnp.stack(
+        [
+            team_code,
             stage_bc,
             cap_bc,
             cache_bc,
@@ -618,6 +652,7 @@ def build_obs(
     parts.append(_build_hearing_obs(state, config, fired=fired, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(_build_weapon_obs(state, tables))
     parts.append(_build_teammate_obs(state, fwd_xy=fwd_xy, right_xy=right_xy))
+    parts.append(macro)
 
     obs = jnp.concatenate(parts, axis=-1)
     obs = jnp.where(agents.active_mask[..., None], obs, jnp.float32(0.0))
@@ -625,42 +660,6 @@ def build_obs(
 
 
 _build_obs = build_obs
-
-
-def mask_obs_indices(obs: jax.Array, indices: Sequence[int]) -> jax.Array:
-    """Zero the specified scalar observation channel indices on the last axis.
-
-    Returns ``obs`` unchanged when ``indices`` is empty. Works on ``[..., obs_dim]``
-    arrays of any leading batch or agent shape while keeping ``obs_dim`` unchanged.
-    """
-    if not indices:
-        return obs
-    idx = jnp.asarray(indices, dtype=jnp.int32)
-    return obs.at[..., idx].set(jnp.float32(0.0))
-
-
-def mask_l0_macro_obs(obs: jax.Array) -> jax.Array:
-    """Zero macro/objective/meta scalar channels unused by Level-0 local combat and directives.
-
-    Works on ``[..., obs_dim]`` arrays of any leading batch or agent shape while keeping
-    ``obs_dim`` unchanged across all hierarchy levels.
-    """
-    return mask_obs_indices(obs, L0_MACRO_OBS_INDICES)
-
-
-def obs_zero_mask_from_meta(meta: Mapping[str, Any]) -> tuple[int, ...]:
-    """Extract ``obs_zero_mask`` channel indices from checkpoint ``meta`` or ``meta['extra_meta']``.
-
-    Returns ``()`` when absent or empty so older checkpoints are never masked retroactively.
-    """
-    raw = meta.get("obs_zero_mask")
-    if raw is None:
-        extra = meta.get("extra_meta")
-        if isinstance(extra, Mapping):
-            raw = extra.get("obs_zero_mask")
-    if not isinstance(raw, list | tuple) or not raw:
-        return ()
-    return tuple(int(i) for i in raw)
 
 
 __all__ = [
@@ -674,7 +673,7 @@ __all__ = [
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
     "L0_CONSTANT_FLAG_OBS_INDICES",
-    "L0_MACRO_OBS_INDICES",
+    "MACRO_OBS_DIM",
     "OBJECTIVE_OBS_DIM",
     "OBS_FLAG_MIN_STD",
     "OBS_FRAG_STOCK_IDX",
@@ -688,8 +687,7 @@ __all__ = [
     "WEAPON_OBS_DIM",
     "build_obs",
     "default_core_obs_min_std",
-    "mask_l0_macro_obs",
-    "mask_obs_indices",
+    "l0_obs_dim",
     "obs_dim",
-    "obs_zero_mask_from_meta",
+    "slice_l0_obs",
 ]

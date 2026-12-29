@@ -69,9 +69,9 @@ from mapgen.sim.core.step_actions import DEFAULT_GRENADE_CARRY_LIMITS, SimAction
 from mapgen.sim.core.step_obs import (
     OBS_LAYOUT_VERSION,
     build_obs,
-    mask_obs_indices,
+    l0_obs_dim,
     obs_dim,
-    obs_zero_mask_from_meta,
+    slice_l0_obs,
 )
 from mapgen.sim.core.step_waypoints import advance_waypoint_state
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
@@ -166,7 +166,6 @@ BODY_INPUTS: Final = (
     InputField("on_ground", stand_in=1.0, reported=True),
     InputField("on_ladder", reported=True),
     InputField("stance_changing", reported=True),
-    InputField("team"),
     InputField("in_use"),
     InputField("lean", reported=True),
     InputField("crouch_share", reported=True),
@@ -182,13 +181,18 @@ BODY_INPUTS: Final = (
     InputField("gun_lowered", reported=True),
     InputField("crawl_blocks_reload", reported=True),
     InputField("has_light", reported=True),
-    InputField("light_on", reported=True),
+    InputField("has_laser", reported=True),
+    InputField("siderail_on", reported=True),
     InputField("blind", reported=True),
     InputField("deaf", reported=True),
     InputField("suppression", reported=True),
     InputField("enemies_in_sight"),
     InputField("frag_stock", stand_in=DEFAULT_FRAG_STOCK / MOST_FRAGS, reported=True),
     InputField("throw_busy", reported=True),
+)
+# Trailing macro/objective/team block emitted only in full (L1/L2) observations after TEAMMATE_INPUTS.
+MACRO_INPUTS: Final = (
+    InputField("team"),
     InputField("stage"),
     InputField("capture_progress"),
     InputField("cache_health", stand_in=1.0, reported=True),
@@ -244,15 +248,16 @@ CORE_OUTPUTS: Final = (
     ),
     OutputField("detonate", ("detonate",)),
     OutputField("switch_slot", ("weapon_place",)),
-    # Only with a flashlight on the gun: without one, the same key switches a laser or takes out a launcher.
-    OutputField("light_on", ("siderail",)),
+    # Only with a flashlight or laser on the gun: without one, the same key takes out a launcher.
+    OutputField("siderail_on", ("siderail",)),
 )
 
 
-def core_inputs(rays: int) -> tuple[InputField, ...]:
+def core_inputs(rays: int, *, include_macro: bool = True) -> tuple[InputField, ...]:
     """Every input of a model with `rays` rays, in the order of the vector."""
     ring = (InputField("rays", 3 * rays),) if rays else ()
-    return (*BODY_INPUTS, *ring, *TACTICAL_INPUTS, *WEAPON_INPUTS, *TEAMMATE_INPUTS)
+    macro = MACRO_INPUTS if include_macro else ()
+    return (*BODY_INPUTS, *ring, *TACTICAL_INPUTS, *WEAPON_INPUTS, *TEAMMATE_INPUTS, *macro)
 
 
 def missing_inputs(rays: int) -> dict[int, InputField]:
@@ -300,6 +305,10 @@ def _report(o: Observation, name: str) -> Any:  # noqa: PLR0911
         return 0.0 if other is None else (other.count.rounds + other.count.chambered) / OTHER_CLIP
     if o.body is None:
         return None
+    if name == "siderail_on":
+        if o.body.light_on is None and o.body.laser_on is None:
+            return None
+        return bool(o.body.light_on) or bool(o.body.laser_on)
     field, most = BODY_FIELDS.get(name, (name, None))
     value = getattr(o.body, field)
     return value if value is None or most is None else min(value / most, 1.0)
@@ -310,7 +319,7 @@ def unreported(observations: Sequence[Observation]) -> set[str]:
     objectives there is no counterattack and no cache to report."""
     return {
         field.name
-        for field in (*BODY_INPUTS, *SENSE_VALUES, *TACTICAL_INPUTS, *TEAMMATE_INPUTS)
+        for field in (*BODY_INPUTS, *SENSE_VALUES, *TACTICAL_INPUTS, *TEAMMATE_INPUTS, *MACRO_INPUTS)
         if field.reported
         for o in observations
         if _report(o, field.name) is None and (field.name not in OF_THE_OBJECTIVE or o.objective is not None)
@@ -332,7 +341,6 @@ class CoreModel:
     map_digests: Mapping[str, str]  # core's digest of each of these maps; empty: the file names none
     digest: str  # of its files and of those of `lower`, so that a recording can name the model
     lower: CoreModel | None = None  # the level-0 model whose actions this one only shifts
-    obs_zero_mask: tuple[int, ...] = ()  # scalar channel indices zeroed at inference time
     obs_min_std: ObsMinStd = 0.0  # lower bound on running-std during obs normalization
 
 
@@ -453,14 +461,18 @@ def _without_l1_directive(policy: LoadedCorePolicy) -> LoadedCorePolicy:
 def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int) -> LoadedCorePolicy:
     """The model with the inputs and outputs of a puppet. Refuses numbers of them that core doesn't write."""
     caps, meta = BucketCaps(rays=rays), policy.meta
-    # The allowed outputs by the inputs. Core trains level 0 with optional directives or pick-up orders,
-    # and level 1 with either flat bot actions or 6-dim v2 directives.
-    sizes: dict[int, tuple[int, ...]] = {obs_dim(caps): (FLAT_ACTION_DIM,)}
+    # The allowed outputs by the inputs. Core trains level 0 with compact L0 obs (+ optional directives
+    # or pick-up orders), and level 1 with full obs (trailing macro block) and flat or 6-dim directives.
     if level == "level0":
-        sizes[l0_directive_obs_dim(caps)] = (FLAT_ACTION_DIM,)
-        sizes[pickup_order_obs_dim(caps)] = (PICKUP_ACTION_DIM,)
+        sizes: dict[int, tuple[int, ...]] = {
+            l0_obs_dim(caps): (FLAT_ACTION_DIM,),
+            l0_directive_obs_dim(caps): (FLAT_ACTION_DIM,),
+            pickup_order_obs_dim(caps): (PICKUP_ACTION_DIM,),
+        }
     elif level == "level1":
-        sizes[obs_dim(caps)] = (FLAT_ACTION_DIM, L1_ACTION_DIM)
+        sizes = {obs_dim(caps): (FLAT_ACTION_DIM, L1_ACTION_DIM)}
+    else:
+        sizes = {obs_dim(caps): (FLAT_ACTION_DIM,)}
     saved = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
     if len(saved) != 1 or not saved <= sizes.keys():
         expected = " or ".join(map(str, sizes))
@@ -538,7 +550,6 @@ def load_core_model(path: Path) -> CoreModel:
         {str(name): str(value) for name, value in map_digests.items()} if isinstance(map_digests, Mapping) else {},
         digest.hexdigest(),
         lower,
-        obs_zero_mask_from_meta(meta),
         obs_min_std_from_meta(meta),
     )
 
@@ -660,7 +671,7 @@ class _Known(NamedTuple):
 def _reports(observations: Sequence[Observation]) -> dict[str, npt.NDArray[Any]]:
     """The `reported` inputs by name, one row per puppet, with the stand-in value for what a request leaves out."""
     values = {}
-    for field in (*BODY_INPUTS, *SENSE_VALUES):
+    for field in (*BODY_INPUTS, *MACRO_INPUTS, *SENSE_VALUES):
         if field.reported:
             stand_in = (field.stand_in,) * field.width if field.width > 1 else field.stand_in
             rows = [_report(o, field.name) for o in observations]
@@ -858,12 +869,15 @@ def _core_state(
         ).astype(empty.objectives.counter_ticks.dtype),
     )
     none = jnp.zeros((rows, ROW), jnp.bool_)
+    siderail_active = body["siderail_on"] > 0
+    has_light_mask = body["has_light"] > 0
+    has_laser_mask = body["has_laser"] > 0
     gear = GearToggleState(
-        light_on=mine(body["light_on"] > 0, none),
-        laser_on=none,
+        light_on=mine(siderail_active & has_light_mask, none),
+        laser_on=mine(siderail_active & has_laser_mask, none),
         nvg_on=none,
-        has_light=mine(body["has_light"] > 0, none),
-        has_laser=none,
+        has_light=mine(has_light_mask, none),
+        has_laser=mine(has_laser_mask, none),
         has_nvg=none,
     )
     return empty._replace(
@@ -1001,7 +1015,7 @@ def advance_live_waypoints(
     )
 
 
-@partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks", "obs_zero_mask"))
+@partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks", "drop_macro_obs"))
 def _vectors(
     known: _Known,
     tables: SimStaticTables,
@@ -1011,11 +1025,11 @@ def _vectors(
     config: SimConfig,
     cell_size: float,
     max_ticks: int,
-    obs_zero_mask: tuple[int, ...] = (),
+    drop_macro_obs: bool = False,
 ) -> jax.Array:
     state = _core_state(known, team, tables, config, cell_size, waypoint_area_idx=waypoint_area_idx)
     obs = build_obs(state, config, max_ticks=max_ticks, tables=_as_reported(known, tables))[:, 0]
-    return mask_obs_indices(obs, obs_zero_mask) if obs_zero_mask else obs
+    return slice_l0_obs(obs, config.caps) if drop_macro_obs else obs
 
 
 def input_vectors(
@@ -1047,7 +1061,7 @@ def input_vectors(
         config=replace(spec.config, dt=model.dt, caps=replace(spec.config.caps, agents=ROW, rays=model.rays)),
         cell_size=spec.cell_size,
         max_ticks=max_ticks,
-        obs_zero_mask=model.obs_zero_mask,
+        drop_macro_obs=(model.level == "level0"),
     )
 
 
@@ -1086,7 +1100,7 @@ def core_intents(
         # -1 keeps the gun.
         to = int(combat.switch_slot[row, 0])
         gun = None if to < 0 else _gun_slots(o)[1:][to]
-        light = o.body is not None and o.body.has_light is True
+        has_siderail = o.body is not None and (o.body.has_light is True or o.body.has_laser is True)
         # Core throws along the view after the turn of this tick. Its pitch is up, that of the plugin down.
         yaw = o.view[0] + float(move.yaw_delta[row, 0])
         pitch = float(np.clip(-o.view[1] + float(move.pitch_delta[row, 0]), -MAX_VIEW_PITCH, MAX_VIEW_PITCH))
@@ -1108,7 +1122,7 @@ def core_intents(
                 throw_view=(yaw, pitch, 0.0) if throws else None,
                 detonate=bool(ordnance.detonate_c4[row, 0]),
                 weapon_place=None if gun is None or gun.held else gun.place,
-                siderail=light and bool(action.gear_toggles[row, 0, 0]),
+                siderail=has_siderail and bool(action.gear_toggles[row, 0, 0]),
             )
         )
     return intents

@@ -31,6 +31,9 @@ from mapgen.sim.env_contract import (
 from mapgen.sim.rl_dist import (
     beta_log_prob,
     beta_sample,
+    hybrid_bernoulli_entropy_from_raw,
+    hybrid_bernoulli_log_prob,
+    hybrid_bernoulli_sample_with_raw,
     tanh_gaussian_entropy_from_raw,
     tanh_gaussian_log_prob,
     tanh_gaussian_sample_with_raw,
@@ -55,7 +58,7 @@ from mapgen.sim.rl_ppo import PPOHyperParams, cast_bf16, cast_fp32, compute_gae,
 from mapgen.sim.rl_rnn import GRUCellBlock, gru_scan, init_gru_carry, shuffle_trajectory_chunks
 
 type ValueMode = Literal["popart", "symlog"]
-type ActionDistMode = Literal["tanh_gaussian", "beta"]
+type ActionDistMode = Literal["tanh_gaussian", "beta", "hybrid_bernoulli"]
 type LossAux = tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]
 type PolicyBundle = tuple[ActorCriticParams, RunningStats, PopArtState]
 type EpochCarry = tuple[PRNGKey, ActorCriticParams, optax.OptState, jax.Array, jax.Array, LossAux]
@@ -93,13 +96,14 @@ class TrainerConfig:
     log_std_min: float = -5.0
     log_std_max: float = 0.5
     action_init_bias: tuple[float, ...] | None = None
+    binary_action_indices: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if self.horizon < 1 or self.hidden_dim < 1:
             raise ValueError("horizon and hidden_dim must be >= 1")
         if self.value_mode not in ("popart", "symlog"):
             raise ValueError(f"Unsupported value_mode {self.value_mode!r}")
-        if self.action_dist not in ("tanh_gaussian", "beta"):
+        if self.action_dist not in ("tanh_gaussian", "beta", "hybrid_bernoulli"):
             raise ValueError(f"Unsupported action_dist {self.action_dist!r}")
         if self.num_minibatches < 1 or self.num_epochs < 1:
             raise ValueError("num_minibatches and num_epochs must be >= 1")
@@ -111,6 +115,12 @@ class TrainerConfig:
             raise ValueError(f"chunk_len ({self.chunk_len}) must divide horizon ({self.horizon})")
         if self.action_init_bias is not None and not all(math.isfinite(float(v)) for v in self.action_init_bias):
             raise ValueError("action_init_bias entries must all be finite")
+        if any(i < 0 for i in self.binary_action_indices):
+            raise ValueError(f"binary_action_indices must be non-negative, got {self.binary_action_indices}")
+        if len(set(self.binary_action_indices)) != len(self.binary_action_indices):
+            raise ValueError(f"binary_action_indices must not contain duplicates, got {self.binary_action_indices}")
+        if self.action_dist == "hybrid_bernoulli" and not self.binary_action_indices:
+            raise ValueError("action_dist='hybrid_bernoulli' requires non-empty binary_action_indices")
         validate_obs_min_std(self.obs_min_std)
 
     # fmt: off
@@ -230,6 +240,8 @@ class RecurrentActorCritic:
     is_discrete: bool
     action_low: int = 0
     beta_signed: bool = False
+    binary_action_indices: tuple[int, ...] = ()
+    cont_action_dim: int = 0
 
     @classmethod
     def from_spec(cls, spec: EnvSpec, config: TrainerConfig) -> RecurrentActorCritic:
@@ -238,6 +250,8 @@ class RecurrentActorCritic:
             raise TypeError("obs_spec and action_spec must be ArraySpec instances")
         obs_shape, act = spec.obs_spec.shape, spec.action_spec
         is_disc = bool(jnp.issubdtype(act.dtype, jnp.integer))
+        bin_indices: tuple[int, ...] = ()
+        cont_dim = 0
         if is_disc:
             if act.low is None or act.high is None:
                 raise ValueError("Discrete action_spec must specify finite low and high bounds")
@@ -254,8 +268,30 @@ class RecurrentActorCritic:
                 and float(act.low) == -1.0
                 and float(act.high) == 1.0
             )
+            if config.action_dist == "hybrid_bernoulli":
+                bin_indices = tuple(sorted(int(i) for i in config.binary_action_indices))
+                if any(i < 0 or i >= dim for i in bin_indices):
+                    raise ValueError(f"binary_action_indices {bin_indices} out of range for action_dim={dim}")
+                cont_dim = dim - len(bin_indices)
+                if cont_dim < 1:
+                    raise ValueError(
+                        f"hybrid_bernoulli requires at least one continuous channel, got action_dim={dim}, "
+                        f"binary_action_indices={bin_indices}"
+                    )
+            else:
+                cont_dim = dim
         return cls(
-            config, obs_shape, max(1, math.prod(obs_shape)), dim, act.shape, act.dtype, is_disc, low, beta_signed
+            config,
+            obs_shape,
+            max(1, math.prod(obs_shape)),
+            dim,
+            act.shape,
+            act.dtype,
+            is_disc,
+            low,
+            beta_signed,
+            bin_indices,
+            cont_dim,
         )
 
     @property
@@ -279,7 +315,13 @@ class RecurrentActorCritic:
         )
         gru_params = jax.tree.map(lambda x: jnp.asarray(x, dtype=jnp.float32), gru_init)
         is_tg = not self.is_discrete and self.config.action_dist == "tanh_gaussian"
-        log_std = jnp.zeros((self.action_dim,), jnp.float32) if is_tg else None
+        is_hb = not self.is_discrete and self.config.action_dist == "hybrid_bernoulli"
+        if is_tg:
+            log_std: jax.Array | None = jnp.zeros((self.action_dim,), jnp.float32)
+        elif is_hb:
+            log_std = jnp.zeros((self.cont_action_dim,), jnp.float32)
+        else:
+            log_std = None
         ew1, eb1 = _init_linear(k_e1, self.obs_dim, h, math.sqrt(2.0))
         ew2, eb2 = _init_linear(k_e2, h, h, math.sqrt(2.0))
         pw, pb = _init_linear(k_pi, h, pi_d, 0.01)
@@ -338,7 +380,17 @@ class RecurrentActorCritic:
                 lp,
                 raw_dummy,
             )
-        if self.config.action_dist == "tanh_gaussian":
+        if self.config.action_dist == "hybrid_bernoulli":
+            assert params.pi_log_std is not None
+            flat_act, raw_u, lp = hybrid_bernoulli_sample_with_raw(
+                key,
+                pi_raw.astype(jnp.float32),
+                params.pi_log_std.astype(jnp.float32),
+                self.binary_action_indices,
+                log_std_min=self.config.log_std_min,
+                log_std_max=self.config.log_std_max,
+            )
+        elif self.config.action_dist == "tanh_gaussian":
             assert params.pi_log_std is not None
             mean = pi_raw.astype(jnp.float32)
             flat_act, raw_u, lp = tanh_gaussian_sample_with_raw(
@@ -377,6 +429,28 @@ class RecurrentActorCritic:
                 jnp.exp(log_probs) * log_probs, axis=-1
             )
         flat_act = action.astype(jnp.float32).reshape((*lead, self.action_dim))
+        if self.config.action_dist == "hybrid_bernoulli":
+            assert params.pi_log_std is not None
+            raw_flat = None if raw_action is None else raw_action.astype(jnp.float32).reshape((*lead, self.action_dim))
+            lp = hybrid_bernoulli_log_prob(
+                pi_raw.astype(jnp.float32),
+                params.pi_log_std.astype(jnp.float32),
+                flat_act,
+                self.binary_action_indices,
+                raw_action=raw_flat,
+                log_std_min=self.config.log_std_min,
+                log_std_max=self.config.log_std_max,
+            )
+            ent = hybrid_bernoulli_entropy_from_raw(
+                pi_raw.astype(jnp.float32),
+                params.pi_log_std.astype(jnp.float32),
+                flat_act,
+                self.binary_action_indices,
+                raw_action=raw_flat,
+                log_std_min=self.config.log_std_min,
+                log_std_max=self.config.log_std_max,
+            )
+            return lp, ent
         if self.config.action_dist == "tanh_gaussian":
             assert params.pi_log_std is not None
             mean = pi_raw.astype(jnp.float32)

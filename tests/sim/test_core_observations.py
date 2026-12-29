@@ -28,6 +28,7 @@ from mapgen.sim.core.step import (
     GUNSHOT_MAX_DIST,
     GUNSHOT_SUPPRESSED_SCALE,
     HEARING_OBS_DIM,
+    MACRO_OBS_DIM,
     OBJECTIVE_OBS_DIM,
     OBS_LAYOUT_VERSION,
     TACTICAL_OBS_DIM,
@@ -35,6 +36,7 @@ from mapgen.sim.core.step import (
     WEAPON_OBS_DIM,
     _build_obs,
     idle_sim_action,
+    l0_obs_dim,
     obs_dim,
     sim_reset,
     sim_step,
@@ -110,14 +112,16 @@ def _collect_primitive_names(closed_jaxpr: Any) -> set[str]:
 
 
 def test_obs_dim_preserves_scalar_and_ray_offsets() -> None:
-    assert OBS_LAYOUT_VERSION == 4
-    assert BASE_OBS_DIM == 45
+    assert OBS_LAYOUT_VERSION == 5
+    assert BASE_OBS_DIM == 36
+    assert MACRO_OBS_DIM == 10
     assert WEAPON_OBS_DIM == 10
     assert TEAMMATE_OBS_DIM == 20
     assert TACTICAL_OBS_DIM == ENEMY_OBS_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM
     for rays in (0, 16, 32):
         caps = BucketCaps(agents=4, rays=rays)
-        assert obs_dim(caps) == BASE_OBS_DIM + rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM
+        assert l0_obs_dim(caps) == BASE_OBS_DIM + rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM
+        assert obs_dim(caps) == l0_obs_dim(caps) + MACRO_OBS_DIM
 
 
 def test_visible_enemy_ego_direction_distance_and_stance() -> None:

@@ -19,7 +19,7 @@ import json
 import os
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -27,14 +27,20 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.core.step_obs import mask_obs_indices, obs_zero_mask_from_meta
 from mapgen.sim.env_contract import PRNGKey
-from mapgen.sim.rl_dist import beta_sample, tanh_gaussian_mode, tanh_gaussian_sample
+from mapgen.sim.rl_dist import (
+    beta_sample,
+    hybrid_bernoulli_mode,
+    hybrid_bernoulli_sample_with_raw,
+    tanh_gaussian_mode,
+    tanh_gaussian_sample,
+)
 from mapgen.sim.rl_norm import PopArtState, RunningStats, normalize_obs, obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock, init_gru_carry
 from mapgen.sim.rl_trainer_core import ActorCriticParams, TrainState
 
 CHECKPOINT_SCHEMA_VERSION: Final[int] = 1
+POLICY_VERSION: Final[int] = 2
 WEIGHTS_NAME: Final[str] = "weights.npz"
 META_NAME: Final[str] = "meta.json"
 
@@ -261,6 +267,62 @@ def _atomic_replace_dir(tmp_dir: Path, target_dir: Path) -> None:
         shutil.rmtree(backup_dir, ignore_errors=True)
 
 
+def action_dist_from_meta(meta: Mapping[str, Any]) -> str:
+    """Resolve the active ``action_dist`` from checkpoint ``extra_meta`` or ``config``."""
+    extra = meta.get("extra_meta")
+    if isinstance(extra, Mapping) and isinstance(extra.get("action_dist"), str):
+        return str(extra["action_dist"])
+    cfg = meta.get("config")
+    if isinstance(cfg, Mapping) and isinstance(cfg.get("action_dist"), str):
+        return str(cfg["action_dist"])
+    return "tanh_gaussian"
+
+
+def binary_action_indices_from_meta(meta: Mapping[str, Any]) -> tuple[int, ...]:
+    """Extract sorted ``binary_action_indices`` from checkpoint ``config`` or ``extra_meta``."""
+    cfg = meta.get("config")
+    raw: Any = cfg.get("binary_action_indices") if isinstance(cfg, Mapping) else None
+    if not raw:
+        extra = meta.get("extra_meta")
+        if isinstance(extra, Mapping):
+            raw = extra.get("binary_action_indices")
+    if not isinstance(raw, list | tuple) or not raw:
+        return ()
+    return tuple(sorted(int(i) for i in raw))
+
+
+def _validate_policy_params_metadata(params: ActorCriticParams, meta: Mapping[str, Any], path: Path) -> None:
+    """Validate that loaded ``params.pi_log_std`` matches ``action_dist`` and ``binary_action_indices``."""
+    action_dist = action_dist_from_meta(meta)
+    action_dim = int(meta["action_dim"])
+    bin_indices = binary_action_indices_from_meta(meta)
+    if action_dist == "hybrid_bernoulli":
+        if not bin_indices:
+            raise ValueError(
+                f"Checkpoint {path} has action_dist='hybrid_bernoulli' without binary_action_indices metadata"
+            )
+        if any(i < 0 or i >= action_dim for i in bin_indices):
+            raise ValueError(
+                f"Checkpoint {path} has out-of-range binary_action_indices {bin_indices} for action_dim={action_dim}"
+            )
+        expected_cont = action_dim - len(bin_indices)
+        if params.pi_log_std is None or tuple(params.pi_log_std.shape) != (expected_cont,):
+            actual = None if params.pi_log_std is None else tuple(params.pi_log_std.shape)
+            raise ValueError(
+                f"Checkpoint {path} pi_log_std shape {actual} does not match hybrid_bernoulli "
+                f"continuous action count ({expected_cont},)"
+            )
+    elif (
+        action_dist == "tanh_gaussian"
+        and params.pi_log_std is not None
+        and tuple(params.pi_log_std.shape) != (action_dim,)
+    ):
+        raise ValueError(
+            f"Checkpoint {path} pi_log_std shape {tuple(params.pi_log_std.shape)} does not match "
+            f"tanh_gaussian action_dim ({action_dim},)"
+        )
+
+
 def _read_checkpoint_meta(ckpt_dir: Path) -> dict[str, Any]:
     """Read and validate ``meta.json`` from ``ckpt_dir``."""
     meta_path = ckpt_dir / META_NAME
@@ -276,6 +338,11 @@ def _read_checkpoint_meta(ckpt_dir: Path) -> dict[str, Any]:
     if version != CHECKPOINT_SCHEMA_VERSION:
         raise ValueError(
             f"Unsupported checkpoint schema_version {version!r} (expected {CHECKPOINT_SCHEMA_VERSION}): {meta_path}"
+        )
+    policy_version = meta.get("policy_version")
+    if policy_version != POLICY_VERSION:
+        raise ValueError(
+            f"Incompatible checkpoint policy_version {policy_version!r} (expected {POLICY_VERSION}): {meta_path}"
         )
     return meta
 
@@ -326,6 +393,7 @@ def save_core_checkpoint(
 
         meta: dict[str, Any] = {
             "schema_version": CHECKPOINT_SCHEMA_VERSION,
+            "policy_version": POLICY_VERSION,
             "level": str(level),
             "step": int(step),
             "obs_dim": int(obs_dim),
@@ -363,6 +431,15 @@ def load_core_checkpoint(path: Path, template_train_state: TrainState) -> Loaded
     with np.load(ckpt_dir / WEIGHTS_NAME, allow_pickle=False) as archive:
         trees = meta["trees"]
         params = cast(ActorCriticParams, _deserialize_tree(trees["params"], archive))
+        _validate_policy_params_metadata(params, meta, ckpt_dir)
+        tmpl_ls = template_train_state.params.pi_log_std
+        if (params.pi_log_std is None) != (tmpl_ls is None) or (
+            params.pi_log_std is not None and tmpl_ls is not None and params.pi_log_std.shape != tmpl_ls.shape
+        ):
+            raise ValueError(
+                f"Checkpoint pi_log_std shape {None if params.pi_log_std is None else tuple(params.pi_log_std.shape)} "
+                f"does not match template {None if tmpl_ls is None else tuple(tmpl_ls.shape)}: {ckpt_dir}"
+            )
         obs_stats = cast(RunningStats, _deserialize_tree(trees["obs_norm"], archive))
         popart_state = cast(PopArtState, _deserialize_tree(trees["popart_state"], archive))
         opt_state = _restore_flat_leaves(template_train_state.opt_state, meta["opt_state_leaves"], archive)
@@ -396,31 +473,43 @@ def _select_policy_action(
     log_std: jax.Array | None,
     *,
     action_dist: str,
+    binary_action_indices: tuple[int, ...] = (),
     deterministic: bool,
     key: PRNGKey | None,
 ) -> jax.Array:
     """Decode raw actor head output into a deterministic or sampled batched action."""
+    if not deterministic and key is None:
+        raise ValueError("key must be provided when deterministic=False")
+    if action_dist == "hybrid_bernoulli":
+        if deterministic:
+            return hybrid_bernoulli_mode(pi_raw_b, binary_action_indices)
+        if log_std is None:
+            raise ValueError("hybrid_bernoulli policy requires continuous pi_log_std for sampling")
+        assert key is not None
+        act_b, _, _ = hybrid_bernoulli_sample_with_raw(
+            key,
+            pi_raw_b,
+            log_std.astype(jnp.float32),
+            binary_action_indices,
+        )
+        return act_b
     if action_dist == "beta":
         a_raw, b_raw = jnp.split(pi_raw_b, 2, axis=-1)
         alpha = jax.nn.softplus(a_raw) + 1.0
         beta = jax.nn.softplus(b_raw) + 1.0
-        if deterministic:
-            return jnp.float32(2.0) * (alpha / (alpha + beta)) - jnp.float32(1.0)
-        if key is None:
-            raise ValueError("key must be provided when deterministic=False")
-        return jnp.float32(2.0) * beta_sample(key, alpha, beta) - jnp.float32(1.0)
+        u = (alpha / (alpha + beta)) if deterministic else beta_sample(cast(PRNGKey, key), alpha, beta)
+        return jnp.float32(2.0) * u - jnp.float32(1.0)
     if log_std is None:
-        if deterministic:
-            return jnp.argmax(pi_raw_b, axis=-1).astype(jnp.int32)
-        if key is None:
-            raise ValueError("key must be provided when deterministic=False")
-        return jax.random.categorical(key, pi_raw_b, axis=-1).astype(jnp.int32)
+        out = (
+            jnp.argmax(pi_raw_b, axis=-1)
+            if deterministic
+            else jax.random.categorical(cast(PRNGKey, key), pi_raw_b, axis=-1)
+        )
+        return out.astype(jnp.int32)
     if deterministic:
         return tanh_gaussian_mode(pi_raw_b)
-    if key is None:
-        raise ValueError("key must be provided when deterministic=False")
     ls = jnp.broadcast_to(log_std.astype(jnp.float32), pi_raw_b.shape)
-    act_b, _ = tanh_gaussian_sample(key, pi_raw_b, ls)
+    act_b, _ = tanh_gaussian_sample(cast(PRNGKey, key), pi_raw_b, ls)
     return act_b
 
 
@@ -436,8 +525,8 @@ def _make_policy_act_fn(
     use_obs_norm = bool(cfg.get("use_obs_norm", True))
     obs_clip = float(cfg.get("obs_clip", 10.0))
     obs_min_std = obs_min_std_from_meta(meta)
-    action_dist = str(cfg.get("action_dist", "tanh_gaussian"))
-    obs_zero_mask = obs_zero_mask_from_meta(meta)
+    action_dist = action_dist_from_meta(meta)
+    binary_action_indices = binary_action_indices_from_meta(meta)
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
     def _act_fn(
@@ -452,8 +541,6 @@ def _make_policy_act_fn(
         obs_b = obs[None, :] if unbatched else obs
         batch_size = int(obs_b.shape[0])
         flat_obs = obs_b.reshape((batch_size, obs_dim))
-        if obs_zero_mask:
-            flat_obs = mask_obs_indices(flat_obs, obs_zero_mask)
         normed = (
             normalize_obs(flat_obs, obs_norm, clip=obs_clip, min_std=obs_min_std)
             if use_obs_norm
@@ -478,6 +565,7 @@ def _make_policy_act_fn(
             pi_raw_b,
             params.pi_log_std,
             action_dist=action_dist,
+            binary_action_indices=binary_action_indices,
             deterministic=deterministic,
             key=key,
         )
@@ -496,6 +584,7 @@ def load_core_policy(path: Path) -> LoadedCorePolicy:
     with np.load(ckpt_dir / WEIGHTS_NAME, allow_pickle=False) as archive:
         trees = meta["trees"]
         params = cast(ActorCriticParams, _deserialize_tree(trees["params"], archive))
+        _validate_policy_params_metadata(params, meta, ckpt_dir)
         obs_norm = cast(RunningStats, _deserialize_tree(trees["obs_norm"], archive))
         popart_state = cast(PopArtState, _deserialize_tree(trees["popart_state"], archive))
 
@@ -511,9 +600,12 @@ def load_core_policy(path: Path) -> LoadedCorePolicy:
 __all__ = [
     "CHECKPOINT_SCHEMA_VERSION",
     "META_NAME",
+    "POLICY_VERSION",
     "WEIGHTS_NAME",
     "LoadedCoreCheckpoint",
     "LoadedCorePolicy",
+    "action_dist_from_meta",
+    "binary_action_indices_from_meta",
     "compute_checkpoint_digest",
     "load_core_checkpoint",
     "load_core_policy",

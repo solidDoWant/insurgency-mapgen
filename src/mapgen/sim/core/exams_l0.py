@@ -61,7 +61,7 @@ from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.state import OUTCOME_ONGOING, TEAM_NONE, SimConfig, SimState, SimStaticTables
-from mapgen.sim.core.step import _resolve_batch_size, mask_l0_macro_obs, obs_dim, sim_reset, sim_step
+from mapgen.sim.core.step import _resolve_batch_size, l0_obs_dim, sim_reset, sim_step, slice_l0_obs
 from mapgen.sim.env_contract import (
     ArraySpec,
     EnvSpec,
@@ -312,7 +312,7 @@ def make_l0_combat_env_from_map_spec(
     _validate_controlled_agent(controlled_agent, num_agents)
     resolved_batch = _resolve_batch_size(map_spec.tables, batch_size)
     active_npc: NpcPolicyFn = scripted_sim_action if npc_policy is None else npc_policy
-    step_obs_dim = obs_dim(config.caps)
+    step_obs_dim = l0_obs_dim(config.caps)
     lane_delay_np = (
         _compute_lane_delay_ticks_np(resolved_batch, int(max_contact_delay_ticks))
         if max_contact_delay_ticks > 0
@@ -355,8 +355,9 @@ def make_l0_combat_env_from_map_spec(
             scatter_enemies=scatter_enemies,
             force_occluded_mask=force_occ,
         )
-        ctrl_obs = mask_l0_macro_obs(
-            extract_commander_obs(full_obs, combat_state, controlled_agent=controlled_agent, controlled_mask=None)
+        ctrl_obs = slice_l0_obs(
+            extract_commander_obs(full_obs, combat_state, controlled_agent=controlled_agent, controlled_mask=None),
+            config.caps,
         )
         return combat_state, ctrl_obs
 
@@ -398,8 +399,9 @@ def make_l0_combat_env_from_map_spec(
             rules=rules,
             max_ticks=max_ticks,
         )
-        ctrl_obs = mask_l0_macro_obs(
-            extract_commander_obs(out.obs, next_state, controlled_agent=controlled_agent, controlled_mask=None)
+        ctrl_obs = slice_l0_obs(
+            extract_commander_obs(out.obs, next_state, controlled_agent=controlled_agent, controlled_mask=None),
+            config.caps,
         )
         duel_out = _compute_duel_step_outcome(
             state,

@@ -32,6 +32,7 @@ from mapgen.sim.core import (
     decode_l1_directive,
     default_training_map_spec,
     l0_directive_obs_dim,
+    l0_obs_dim,
     l1_order_obs_dim,
     load_core_policy,
     make_level0_env_from_map_spec,
@@ -67,8 +68,8 @@ def test_hierarchy_constants_and_checkpoint_version_validation(tmp_path: Path) -
     assert L1_ACTION_DIM == 6
     assert L1_DIRECTIVE_DIM == 8
     assert L2_ORDER_DIM == 10
-    assert l0_directive_obs_dim(BucketCaps(rays=32)) == obs_dim(BucketCaps(rays=32)) + L1_DIRECTIVE_DIM
-    assert l0_directive_obs_dim(BucketCaps(rays=32)) == 200
+    assert l0_directive_obs_dim(BucketCaps(rays=32)) == l0_obs_dim(BucketCaps(rays=32)) + L1_DIRECTIVE_DIM
+    assert l0_directive_obs_dim(BucketCaps(rays=32)) == 191
     assert l1_order_obs_dim(BucketCaps(rays=32)) == obs_dim(BucketCaps(rays=32)) + L2_ORDER_DIM
 
     map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)

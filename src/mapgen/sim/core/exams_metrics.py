@@ -55,6 +55,7 @@ class CoreExamConfig:
     pass_reward_margin: float = 0.01
     min_kill_margin: float = 0.25
     min_objective_margin: float = 0.05
+    deterministic: bool = True
 
     def __post_init__(self) -> None:
         if self.episodes_per_map < 1:
@@ -77,6 +78,13 @@ DEFAULT_EXAM_CONFIG: Final = CoreExamConfig()
 @dataclass(frozen=True, slots=True)
 class CoreExamMetrics:
     """Aggregated episode metrics returned by hold-out exam evaluation.
+
+    Evaluation defaults to deterministic inference (``CoreExamConfig.deterministic=True``:
+    ``tanh(mean)`` for continuous channels and ``logit > 0`` / ``p > 0.5`` in ``{0.0, 1.0}``
+    for Bernoulli binary heads, matching frozen-L0 and live inference). Setting
+    ``deterministic=False`` samples from the policy distribution so sampled vs deterministic
+    binary trigger rates (``fire_order_frac``, ``empty_mag_reload_frac``, ``loaded_reload_frac``)
+    can be compared directly on the same checkpoint.
 
     Diagnostic field notes:
 

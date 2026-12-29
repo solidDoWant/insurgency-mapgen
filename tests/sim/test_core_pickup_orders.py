@@ -32,9 +32,9 @@ from mapgen.sim.core import (
     idle_sim_action,
     init_empty_state,
     init_pickup_state,
+    l0_obs_dim,
     make_level0_env,
     make_level0_env_from_map_spec,
-    obs_dim,
     pickup_order_obs_dim,
     scripted_sim_action,
     sim_reset,
@@ -161,7 +161,7 @@ def test_pickup_exports_and_default_caps() -> None:
     caps = BucketCaps()
     assert caps.pickups >= 1
     assert PICKUP_ACTION_DIM == FLAT_ACTION_DIM + 1
-    assert pickup_order_obs_dim(caps) == obs_dim(caps) + PICKUP_ORDER_OBS_DIM
+    assert pickup_order_obs_dim(caps) == l0_obs_dim(caps) + PICKUP_ORDER_OBS_DIM
 
 
 def test_step_pickups_in_range_out_of_range_and_no_double_pick() -> None:
@@ -318,7 +318,7 @@ def test_level0_adapter_defaults_unchanged_and_validates_params() -> None:
     config = SimConfig(dt=0.05, caps=caps, enable_rays=True)
 
     spec, reset_fn, _ = make_level0_env(tables, config, batch_size=2)
-    assert spec.obs_spec.shape == (obs_dim(caps),)
+    assert spec.obs_spec.shape == (l0_obs_dim(caps),)
     assert spec.action_spec.shape == (FLAT_ACTION_DIM,)
     state, _ = reset_fn(jax.random.key(0), tables)
     assert state.pickups is None

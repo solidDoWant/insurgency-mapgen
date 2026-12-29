@@ -36,6 +36,7 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step import (
     BASE_OBS_DIM,
+    MACRO_OBS_DIM,
     OBS_FRAG_STOCK_IDX,
     OBS_LAYOUT_VERSION,
     OBS_THROW_BUSY_IDX,
@@ -44,6 +45,7 @@ from mapgen.sim.core.step import (
     WEAPON_OBS_DIM,
     build_obs,
     idle_sim_action,
+    l0_obs_dim,
     obs_dim,
     sim_step,
 )
@@ -102,8 +104,9 @@ def _make_config(caps: BucketCaps) -> SimConfig:
 
 
 def test_obs_layout_constants_and_width() -> None:
-    assert OBS_LAYOUT_VERSION == 4
-    assert BASE_OBS_DIM == 45
+    assert OBS_LAYOUT_VERSION == 5
+    assert BASE_OBS_DIM == 36
+    assert MACRO_OBS_DIM == 10
     assert OBS_FRAG_STOCK_IDX == 34
     assert OBS_THROW_BUSY_IDX == 35
     assert TEAMMATE_OBS_DIM == 20
@@ -111,8 +114,12 @@ def test_obs_layout_constants_and_width() -> None:
 
     for rays in (0, 16, 32):
         caps = BucketCaps(rays=rays)
-        assert obs_dim(caps) == 96 + 3 * rays
-        assert obs_dim(caps) == BASE_OBS_DIM + 3 * rays + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM
+        assert l0_obs_dim(caps) == 87 + 3 * rays
+        assert obs_dim(caps) == 97 + 3 * rays
+        assert (
+            obs_dim(caps)
+            == BASE_OBS_DIM + 3 * rays + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM + MACRO_OBS_DIM
+        )
 
     bias = default_flat_action_init_bias()
     assert len(bias) == FLAT_ACTION_DIM
@@ -191,6 +198,7 @@ def test_weapon_posture_gear_and_reload_obs_channels() -> None:
         1,
         caps,
         has_light=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        has_laser=jnp.asarray([[False, False]], dtype=jnp.bool_),
     )._replace(light_on=jnp.asarray([[True, False]], dtype=jnp.bool_))
     obs = build_obs(state._replace(agents=agents, gear=gear), cfg, max_ticks=100, tables=tables)
 
@@ -199,15 +207,16 @@ def test_weapon_posture_gear_and_reload_obs_channels() -> None:
     # crawl_blocks_reload=1 (weapon 0 disallows crawl reload), has_light=1, light_on=1.
     np.testing.assert_allclose(float(obs[0, 0, 11]), 1.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 0, 12]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 19]), 1.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 0, 20]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 21]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 22]), 0.5, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 23]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 24]), 0.25, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 25]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 21]), 0.5, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 22]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 23]), 0.25, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 24]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 25]), 1.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 0, 26]), 1.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 0, 27]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 28]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 28]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 0, 29]), 1.0, atol=1e-5)
 
     # Agent 1: not reloading -> reload_elapsed_norm=0.0, weapon_ready_norm=max(0.6, 1.2)/3=0.4,
@@ -215,13 +224,14 @@ def test_weapon_posture_gear_and_reload_obs_channels() -> None:
     # has_light=0, light_on=0.
     np.testing.assert_allclose(float(obs[0, 1, 11]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 1, 12]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 19]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 1, 20]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 1, 21]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 1, 22]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 1, 23]), 0.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 1, 24]), 0.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 1, 25]), 0.4, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 1, 26]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 24]), 0.4, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 25]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 1, 26]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 1, 27]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 1, 28]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 1, 29]), 0.0, atol=1e-5)
@@ -258,27 +268,30 @@ def test_clock_and_objective_zone_cache_obs_channels() -> None:
     )
     obs = build_obs(state._replace(agents=agents, objectives=objectives), cfg, max_ticks=100, tables=tables)
 
+    # Macro block occupies the trailing MACRO_OBS_DIM=10 channels:
+    # [0: team, 1: stage, 2: cap, 3: cache, 4: ctr, 5: round_rem, 6: ctr_rem, 7: in_zone, 8: contested, 9: is_cache].
+    m0 = obs[:, 0, -MACRO_OBS_DIM:]
     # Lane 0: capture point, round clock 450s / 900s = 0.5, counterattack clock 0.0,
     # cache_health 0.0 (not a cache), in_capture_zone=1, contested=1, is_cache=0.
-    np.testing.assert_allclose(float(obs[0, 0, 38]), 0.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 40]), 0.5, atol=1e-3)
-    np.testing.assert_allclose(float(obs[0, 0, 41]), 0.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 42]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 43]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 44]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[0, 3]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[0, 5]), 0.5, atol=1e-3)
+    np.testing.assert_allclose(float(m0[0, 6]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[0, 7]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[0, 8]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[0, 9]), 0.0, atol=1e-5)
 
     # Lane 1: counterattack active, round clock 0.0, counterattack clock 60s / 120s = 0.5.
-    np.testing.assert_allclose(float(obs[1, 0, 40]), 0.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[1, 0, 41]), 0.5, atol=1e-3)
+    np.testing.assert_allclose(float(m0[1, 5]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[1, 6]), 0.5, atol=1e-3)
 
     # Lane 2: weapon cache (stage 1), clock idle (0.0, 0.0), cache_health=0.5,
     # in_capture_zone=1, objective_contested=0 even with both teams present, is_cache=1.
-    np.testing.assert_allclose(float(obs[2, 0, 38]), 0.5, atol=1e-5)
-    np.testing.assert_allclose(float(obs[2, 0, 40]), 0.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[2, 0, 41]), 0.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[2, 0, 42]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[2, 0, 43]), 0.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[2, 0, 44]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[2, 3]), 0.5, atol=1e-5)
+    np.testing.assert_allclose(float(m0[2, 5]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[2, 6]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[2, 7]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[2, 8]), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(m0[2, 9]), 1.0, atol=1e-5)
 
 
 def test_teammate_obs_nearest_three_sorted_and_team_status() -> None:
@@ -326,7 +339,8 @@ def test_teammate_obs_nearest_three_sorted_and_team_status() -> None:
         perception=state.perception._replace(sight_matrix=sight),
     )
     obs = build_obs(s, cfg, max_ticks=100, tables=tables)
-    tm = np.asarray(obs[0, 0, -TEAMMATE_OBS_DIM:])
+    tm_end = l0_obs_dim(caps)
+    tm = np.asarray(obs[0, 0, tm_end - TEAMMATE_OBS_DIM : tm_end])
 
     # 5 of 6 active security agents alive; 4 living visible non-self allies.
     np.testing.assert_allclose(tm[0], 5.0 / 6.0, atol=1e-5)
@@ -341,7 +355,9 @@ def test_teammate_obs_nearest_three_sorted_and_team_status() -> None:
 
     # When sight_matrix hides all teammates, slots must be zero.
     s_blind = s._replace(perception=s.perception._replace(sight_matrix=jnp.zeros((1, 8, 8), dtype=jnp.bool_)))
-    tm_none = np.asarray(build_obs(s_blind, cfg, max_ticks=100, tables=tables)[0, 0, -TEAMMATE_OBS_DIM:])
+    tm_none = np.asarray(
+        build_obs(s_blind, cfg, max_ticks=100, tables=tables)[0, 0, tm_end - TEAMMATE_OBS_DIM : tm_end]
+    )
     np.testing.assert_allclose(tm_none[0], 5.0 / 6.0, atol=1e-5)
     np.testing.assert_allclose(tm_none[1], 0.0, atol=1e-5)
     np.testing.assert_allclose(tm_none[2:], np.zeros((18,), dtype=np.float32), atol=1e-6)
@@ -417,7 +433,12 @@ def test_flat_action_switch_slot_and_light_on() -> None:
             other_slot_reserve=jnp.asarray([[36, 0]], dtype=jnp.int16),
         ),
     )
-    gear = init_gear_state(1, caps, has_light=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    gear = init_gear_state(
+        1,
+        caps,
+        has_light=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        has_laser=jnp.asarray([[False, False]], dtype=jnp.bool_),
+    )
     s0 = state._replace(agents=agents, gear=gear)
 
     # Action idx 14 > 1/3 -> switch to slot 1; action idx 15 > 0 -> light ON.
@@ -439,8 +460,9 @@ def test_flat_action_switch_slot_and_light_on() -> None:
     assert s1.gear is not None
     assert bool(s1.gear.light_on[0, 0]) is True
     assert bool(s1.gear.light_on[0, 1]) is False
-    np.testing.assert_allclose(float(out1.obs[0, 0, 20]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(float(out1.obs[0, 0, 28]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(out1.obs[0, 0, 19]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(out1.obs[0, 0, 27]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(out1.obs[0, 0, 28]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(out1.obs[0, 0, 29]), 1.0, atol=1e-5)
 
     # Action idx 14 < -1/3 -> switch back to slot 0; action idx 15 <= 0 -> light OFF.
@@ -470,9 +492,9 @@ def test_per_agent_decoder_and_level0_env_spec() -> None:
     assert bool(decoded_pa.gear_toggles[0, 0, 0]) is False
     assert bool(decoded_pa.gear_toggles[0, 1, 0]) is True
 
-    # Level-0 env spec uses FLAT_ACTION_DIM == 16 and obs_dim == 96 + 3 * rays.
+    # Level-0 env spec uses FLAT_ACTION_DIM == 16 and compact l0_obs_dim == 87 + 3 * rays.
     caps_rays = BucketCaps(agents=2, rays=16)
     cfg_rays = SimConfig(caps=caps_rays, enable_rays=True)
     spec, _, _ = make_level0_env(_make_tables(caps_rays), cfg_rays, batch_size=1, max_ticks=16)
     assert spec.action_spec.shape == (16,)
-    assert spec.obs_spec.shape == (96 + 3 * 16,)
+    assert spec.obs_spec.shape == (87 + 3 * 16,)

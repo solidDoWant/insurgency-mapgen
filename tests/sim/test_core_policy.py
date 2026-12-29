@@ -61,7 +61,7 @@ from mapgen.sim.core.state import (
     SimState,
     SimStaticTables,
 )
-from mapgen.sim.core.step import build_obs, obs_dim, sim_reset
+from mapgen.sim.core.step import build_obs, l0_obs_dim, obs_dim, sim_reset
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreLevel, CoreTrainConfig
 from mapgen.sim.deafness import MUFFLED
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
@@ -91,7 +91,8 @@ VARIED = (
     "gun_lowered",
     "crawl_blocks_reload",
     "has_light",
-    "light_on",
+    "has_laser",
+    "siderail_on",
     "round_time_rem",
     "counterattack_time_rem",
     "in_capture_zone",
@@ -102,9 +103,11 @@ VARIED = (
     "teammates",
 )
 WIDTH = obs_dim(BucketCaps(rays=RAYS))
+L0_WIDTH = l0_obs_dim(BucketCaps(rays=RAYS))
 # The inputs and outputs of a level-0 model without and with pick-up orders.
-PLAIN = (WIDTH, FLAT_ACTION_DIM)
-PICKUP = (WIDTH + PICKUP_ORDER_OBS_DIM, PICKUP_ACTION_DIM)
+PLAIN = (L0_WIDTH, FLAT_ACTION_DIM)
+PICKUP = (L0_WIDTH + PICKUP_ORDER_OBS_DIM, PICKUP_ACTION_DIM)
+L1_PLAIN = (WIDTH, FLAT_ACTION_DIM)
 HEARD = {"loudest_shot", "loudest_footstep"}
 
 
@@ -124,10 +127,10 @@ def save_model(
     level: CoreLevel = "level1",
     seed: int = 0,
     *,
-    sizes: tuple[int, int] = PLAIN,
+    sizes: tuple[int, int] | None = None,
 ) -> Path:
     """A tiny untrained model in core's own format."""
-    inputs, outputs = sizes
+    inputs, outputs = (PLAIN if level == "level0" else L1_PLAIN) if sizes is None else sizes
 
     def reset(key: jax.Array, params: None) -> tuple[jax.Array, jax.Array]:
         return jnp.zeros(1), jnp.zeros((1, inputs), jnp.float32)
@@ -263,9 +266,9 @@ def rounds(spec: MapSpec) -> SimState:
         gear=GearToggleState(
             has_light=jnp.zeros_like(agents.alive).at[:2, 0].set(True),
             light_on=jnp.zeros_like(agents.alive).at[0, 0].set(True),
-            laser_on=jnp.zeros_like(agents.alive),
+            laser_on=jnp.zeros_like(agents.alive).at[2, 0].set(True),
             nvg_on=jnp.zeros_like(agents.alive),
-            has_laser=jnp.zeros_like(agents.alive),
+            has_laser=jnp.zeros_like(agents.alive).at[2, 0].set(True),
             has_nvg=jnp.zeros_like(agents.alive),
         ),
     )
@@ -343,6 +346,8 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
                 in_zone=row == 0,
                 has_light=bool(gear.has_light[row, 0]),
                 light_on=bool(gear.light_on[row, 0]),
+                has_laser=bool(gear.has_laser[row, 0]),
+                laser_on=bool(gear.laser_on[row, 0]),
             ),
             gun=gun,
             guns=carried(row, gun),
@@ -542,7 +547,7 @@ def test_the_place_of_a_gun_is_its_slot() -> None:
 def test_the_slot_and_the_light_orders_go_to_the_gun_that_has_them(spec: MapSpec, situation: SimState) -> None:
     seen = reports(situation, spec)
     assert seen[2].body is not None
-    seen[2] = replace(seen[2], body=replace(seen[2].body, has_light=None, light_on=None))
+    seen[2] = replace(seen[2], body=replace(seen[2].body, has_light=None, light_on=None, has_laser=None, laser_on=None))
     assert seen[0].body is not None
     assert seen[1].body is not None
     seen[1] = replace(seen[1], body=replace(seen[1].body, has_light=False))
@@ -647,6 +652,8 @@ def _without(o: Observation, name: str) -> Observation:
         return replace(o, team_alive=None, team_size=None)
     if name in OF_THE_GUNS:
         return replace(o, guns=None)
+    if name == "siderail_on":
+        return replace(o, body=replace(o.body or BodyState(), light_on=None, laser_on=None))
     field = BODY_FIELDS.get(name, (name, None))[0]
     return replace(o, body=replace(o.body or BodyState(), **{field: None}))
 
@@ -660,6 +667,9 @@ def _changes_too(name: str) -> set[int]:
         "counterattack": _places("counterattack_time_rem"),
         # Only a prone player of core crawls.
         "stance": _places("crawl_blocks_reload"),
+        # Without a mounted flashlight or laser, siderail_on is also off.
+        "has_light": _places("siderail_on"),
+        "has_laser": _places("siderail_on"),
         # Without the list, the held gun is not known.
         **dict.fromkeys(OF_THE_GUNS, _places("weapon_stats")),
     }
@@ -679,9 +689,12 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
     names = [name for name, (_, field) in places.items() if field.reported]
     shares = {field.name for field in SENSE_VALUES}
     field_of = {name: field for name, (field, _) in BODY_FIELDS.items()}
-    # Not of the body.
+    # Not of the body (siderail_on combines light_on and laser_on).
     named = {*OF_THE_OBJECTIVE, *OF_THE_GUNS, "enemy_stance", "teammates", "own_team_alive_frac", *HEARD}
-    of_body = {field_of.get(name, name) for name in names if name not in named}
+    of_body = ({field_of.get(name, name) for name in names if name not in named} - {"siderail_on"}) | {
+        "light_on",
+        "laser_on",
+    }
     assert of_body | shares == {f.name for f in dataclasses.fields(BodyState)}
     # A rested puppet on the ground, not an exhausted one in the air, with its whole team.
     whole = {"stamina", "on_ground", "cache_health", "own_team_alive_frac"}
