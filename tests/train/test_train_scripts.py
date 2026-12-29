@@ -21,6 +21,7 @@ import mapgen.sim.core.checkpoint as ckpt_mod
 import mapgen.sim.core.exams_l0 as exams_l0_mod
 import mapgen.sim.core.hierarchy as hierarchy_mod
 import mapgen.sim.core.train_runner as runner_mod
+import mapgen.sim.core_replays as core_replays_mod
 import mapgen.sim.rl_trainer_core as rl_core_mod
 from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
 
@@ -756,7 +757,7 @@ def test_train_pipeline_no_export_replays_propagates_to_all_stages(tmp_path: Pat
         assert "--export-replays" not in stage["argv"]
 
 
-def test_spawn_pass_replay_export_uses_cpu_only_env_and_log_file(
+def test_spawn_pass_replay_export_runs_in_process_and_writes_log_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -764,26 +765,44 @@ def test_spawn_pass_replay_export_uses_cpu_only_env_and_log_file(
     run_dir = tmp_path / "run_l1"
     maps_dir = tmp_path / "maps"
     l0_ckpt = tmp_path / "l0" / "checkpoints" / "best"
+    expected_out = run_dir / "replays" / "step-00000100.json"
 
     captured: dict[str, Any] = {}
 
-    class _FakePopen:
-        def __init__(self, cmd: list[str], **kwargs: Any) -> None:
-            captured["cmd"] = list(cmd)
-            captured["env"] = dict(kwargs["env"])
-            captured["stderr"] = kwargs["stderr"]
-            captured["stdout_name"] = kwargs["stdout"].name
-            self.returncode = 0
+    def _fake_export_level(
+        folder: Path,
+        maps: Path,
+        *,
+        checkpoint: str = "latest",
+        l0: Path | None = None,
+        held_out: Any = (),
+        episodes: int = 32,
+        keep: int = 2,
+        max_ticks: int = 600,
+        seed: int = 42,
+        max_frames: int = 300,
+    ) -> Path:
+        del max_frames
+        captured["folder"] = folder
+        captured["maps"] = maps
+        captured["checkpoint"] = checkpoint
+        captured["l0"] = l0
+        captured["held_out"] = tuple(held_out)
+        captured["episodes"] = episodes
+        captured["keep"] = keep
+        captured["max_ticks"] = max_ticks
+        captured["seed"] = seed
+        expected_out.parent.mkdir(parents=True, exist_ok=True)
+        expected_out.write_text("{}", encoding="utf-8")
+        return expected_out
 
-        def wait(self, timeout: float | None = None) -> int:
-            del timeout
-            return self.returncode
+    def _fail_popen(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("subprocess.Popen must not be called for in-process replay export")
 
-    monkeypatch.setattr(subprocess, "Popen", _FakePopen)
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-    monkeypatch.setenv("JAX_PLATFORMS", "cuda")
+    monkeypatch.setattr(core_replays_mod, "export_level", _fake_export_level)
+    monkeypatch.setattr(subprocess, "Popen", _fail_popen)
 
-    proc = common.spawn_pass_replay_export(
+    handle = common.spawn_pass_replay_export(
         run_dir,
         maps_dir,
         checkpoint="snap_step_000100",
@@ -794,38 +813,60 @@ def test_spawn_pass_replay_export_uses_cpu_only_env_and_log_file(
         max_ticks=1800,
         seed=42,
     )
-    assert isinstance(proc, _FakePopen)
-    assert captured["env"]["CUDA_VISIBLE_DEVICES"] == ""
-    assert captured["env"]["JAX_PLATFORMS"] == "cpu"
-    assert captured["env"]["MAPGEN_SIM_DEVICE"] == "cpu"
-    assert captured["stderr"] == subprocess.STDOUT
-    assert Path(captured["stdout_name"]) == run_dir / "replays_export_snap_step_000100.log"
-    assert captured["cmd"] == [
-        sys.executable,
-        "-m",
-        "mapgen.sim.core_replays",
-        str(run_dir),
-        str(maps_dir),
-        "--checkpoint",
-        "snap_step_000100",
-        "--episodes",
-        "16",
-        "--keep",
-        "2",
-        "--max-ticks",
-        "1800",
-        "--seed",
-        "42",
-        "--held-out",
-        "heights_coop",
-        "revolt_coop",
-        "--l0",
-        str(l0_ckpt),
-    ]
+    assert isinstance(handle, common.ReplayExportHandle)
+    assert handle.checkpoint == "snap_step_000100"
+    assert handle.returncode == 0
+    assert handle.wait() == 0
+    assert handle.output_path == expected_out
+    assert handle.log_path == run_dir / "replays_export_snap_step_000100.log"
+    assert handle.log_path.is_file()
+    assert str(expected_out) in handle.log_path.read_text(encoding="utf-8")
+    assert captured == {
+        "folder": run_dir,
+        "maps": maps_dir,
+        "checkpoint": "snap_step_000100",
+        "l0": l0_ckpt,
+        "held_out": ("heights_coop", "revolt_coop"),
+        "episodes": 16,
+        "keep": 2,
+        "max_ticks": 1800,
+        "seed": 42,
+    }
 
-    exit_codes = common.wait_for_replay_exports([("snap_step_000100", proc)])
+    exit_codes = common.wait_for_replay_exports([("snap_step_000100", handle)])
     assert exit_codes == {"snap_step_000100": 0}
     assert common.summarize_replay_exit_code(exit_codes) == 0
+
+
+def test_spawn_pass_replay_export_logs_traceback_without_crashing_on_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    common = _load_script_module("_common")
+    run_dir = tmp_path / "run_l0"
+
+    def _failing_export_level(*_args: Any, **_kwargs: Any) -> Path:
+        raise RuntimeError("boom replay export")
+
+    monkeypatch.setattr(core_replays_mod, "export_level", _failing_export_level)
+
+    handle = common.spawn_pass_replay_export(
+        run_dir,
+        tmp_path / "maps",
+        checkpoint="snap_step_000200",
+    )
+    assert isinstance(handle, common.ReplayExportHandle)
+    assert handle.returncode == 1
+    assert handle.wait() == 1
+    assert handle.output_path is None
+    assert handle.log_path == run_dir / "replays_export_snap_step_000200.log"
+    log_text = handle.log_path.read_text(encoding="utf-8")
+    assert "Traceback" in log_text
+    assert "RuntimeError: boom replay export" in log_text
+
+    exit_codes = common.wait_for_replay_exports([("snap_step_000200", handle)])
+    assert exit_codes == {"snap_step_000200": 1}
+    assert common.summarize_replay_exit_code(exit_codes) == 1
 
 
 def test_spawn_pass_replay_export_skips_level2_checkpoint(
@@ -838,16 +879,21 @@ def test_spawn_pass_replay_export_skips_level2_checkpoint(
     ckpt_dir.mkdir(parents=True)
     (ckpt_dir / "meta.json").write_text(json.dumps({"level": "level2", "step": 100}), encoding="utf-8")
 
+    def _fail_export(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("export_level must not be called for unsupported level2 checkpoints")
+
     def _fail_popen(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("Popen must not be called for unsupported level2 checkpoints")
 
+    monkeypatch.setattr(core_replays_mod, "export_level", _fail_export)
     monkeypatch.setattr(subprocess, "Popen", _fail_popen)
-    proc = common.spawn_pass_replay_export(
+    handle = common.spawn_pass_replay_export(
         run_dir,
         tmp_path / "maps",
         checkpoint="snap_step_000100",
     )
-    assert proc is None
+    assert handle is None
+    assert not (run_dir / "replays_export_snap_step_000100.log").exists()
 
 
 def test_resolve_pass_checkpoint_name_prefers_snapshot_then_step_then_latest(tmp_path: Path) -> None:
@@ -896,100 +942,6 @@ def test_exam_gate_score_ranks_partial_progress_when_win_rate_is_zero() -> None:
     assert full_win > higher_obj
     assert full_win > higher_kills
     assert full_win > higher_progress
-
-
-def test_serialized_replay_exports_never_exceed_one_concurrent_subprocess(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    common = _load_script_module("_common")
-    run_dir = tmp_path / "run_l0"
-    maps_dir = tmp_path / "maps"
-
-    running = 0
-    max_running = 0
-    spawned_order: list[str] = []
-
-    class _TrackedPopen:
-        def __init__(self, cmd: list[str], **kwargs: Any) -> None:
-            nonlocal running, max_running
-            del kwargs
-            ckpt_idx = cmd.index("--checkpoint") + 1
-            self.checkpoint = cmd[ckpt_idx]
-            spawned_order.append(self.checkpoint)
-            running += 1
-            max_running = max(max_running, running)
-            self._done = False
-            self.returncode = 0
-
-        def poll(self) -> int | None:
-            return self.returncode if self._done else None
-
-        def wait(self, timeout: float | None = None) -> int:
-            nonlocal running
-            del timeout
-            if not self._done:
-                self._done = True
-                running -= 1
-            return self.returncode
-
-    monkeypatch.setattr(subprocess, "Popen", _TrackedPopen)
-
-    exports: list[Any] = []
-    first = common.spawn_pass_replay_export(
-        run_dir,
-        maps_dir,
-        checkpoint="snap_step_000100",
-        active_exports=exports,
-    )
-    assert isinstance(first, _TrackedPopen)
-    exports.append(("snap_step_000100", first))
-    assert running == 1
-
-    # While pass 1 is still running, passes 2 and 3 are queued as PendingReplayExport (0 concurrent spawns).
-    second = common.spawn_pass_replay_export(
-        run_dir,
-        maps_dir,
-        checkpoint="snap_step_000200",
-        active_exports=exports,
-    )
-    assert isinstance(second, common.PendingReplayExport)
-    exports.append(("snap_step_000200", second))
-
-    third = common.spawn_pass_replay_export(
-        run_dir,
-        maps_dir,
-        checkpoint="snap_step_000300",
-        active_exports=exports,
-    )
-    assert isinstance(third, common.PendingReplayExport)
-    exports.append(("snap_step_000300", third))
-
-    assert spawned_order == ["snap_step_000100"]
-    assert max_running == 1
-
-    # wait_for_replay_exports finishes pass 1, then drains passes 2 and 3 sequentially.
-    exit_codes = common.wait_for_replay_exports(exports)
-    assert exit_codes == {
-        "snap_step_000100": 0,
-        "snap_step_000200": 0,
-        "snap_step_000300": 0,
-    }
-    assert spawned_order == ["snap_step_000100", "snap_step_000200", "snap_step_000300"]
-    assert max_running == 1
-    assert running == 0
-
-    # Once all earlier exports have finished, a subsequent pass spawns immediately again.
-    fourth = common.spawn_pass_replay_export(
-        run_dir,
-        maps_dir,
-        checkpoint="snap_step_000400",
-        active_exports=exports,
-    )
-    assert isinstance(fourth, _TrackedPopen)
-    assert common.wait_for_replay_exports([("snap_step_000400", fourth)]) == {"snap_step_000400": 0}
-    assert max_running == 1
-    assert running == 0
 
 
 def test_train_l0_reload_log_std_flag_and_override(tmp_path: Path) -> None:

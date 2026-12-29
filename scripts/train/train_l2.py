@@ -23,7 +23,7 @@ from _common import (  # noqa: E402
     LATEST_CHECKPOINT_NAME,
     SNAPSHOT_PREFIX,
     SUMMARY_FILENAME,
-    ReplayExportEntry,
+    ReplayExportHandle,
     _snapshot_best,
     _sync_dashboard_exams,
     add_common_cli_args,
@@ -284,7 +284,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_score = -math.inf
     best_step = 0
     pass_records: list[dict[str, Any]] = []
-    replay_exports: list[ReplayExportEntry] = []
+    replay_exports: list[tuple[str, ReplayExportHandle]] = []
 
     for pass_idx in range(args.passes):
         cfg = build_core_train_config(
@@ -354,7 +354,6 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 episodes=args.replay_episodes,
                 keep=args.replay_keep,
                 max_ticks=args.exam_max_ticks,
-                active_exports=replay_exports,
             )
             if proc is not None:
                 replay_exports.append((ckpt_name, proc))

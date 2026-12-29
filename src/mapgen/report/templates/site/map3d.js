@@ -587,7 +587,11 @@
   }
   // From close by, bodies and walls hide what lies on the floor behind them; from afar it shows through the roofs.
   function nearView() { return replay.mode === "eye" || (replay.mode === "follow" && replay.behind); }
-  function hideBehindBodies(o) { if (o && o.material) { o.material.depthTest = nearView(); } }
+  function hideBehindBodies(o) {
+    if (!o) { return; }
+    if (o.material) { o.material.depthTest = nearView(); }
+    else if (o.children) { o.children.forEach(hideBehindBodies); }
+  }
   // A path is built the first time it is shown and kept until the replay changes.
   function showPaths() {
     var parts = replay.parts, ep = replay.ep, members = pathMembers();
@@ -838,6 +842,46 @@
     o.userData.letter.material.map.needsUpdate = true;
     return text;
   }
+  function buildObjectivePolygons(polys) {
+    var g = new T.Group();
+    var fillPos = [], edgeCounts = {}, allEdges = [];
+    polys.forEach(function (quad) {
+      if (!quad || quad.length < 3) { return; }
+      for (var t = 1; t + 1 < quad.length; t++) {
+        var a = quad[0], b = quad[t], c = quad[t + 1];
+        fillPos.push(a[0], a[1], a[2] + 2.5, b[0], b[1], b[2] + 2.5, c[0], c[1], c[2] + 2.5);
+      }
+      for (var k = 0; k < quad.length; k++) {
+        var p = quad[k], q = quad[(k + 1) % quad.length];
+        var kp = p[0] + "," + p[1] + "," + p[2], kq = q[0] + "," + q[1] + "," + q[2];
+        var key = kp < kq ? kp + "|" + kq : kq + "|" + kp;
+        edgeCounts[key] = (edgeCounts[key] || 0) + 1;
+        allEdges.push([p, q, key]);
+      }
+    });
+    var edgePos = [];
+    allEdges.forEach(function (e) {
+      if (edgeCounts[e[2]] === 1) {
+        edgePos.push(e[0][0], e[0][1], e[0][2] + 3.5, e[1][0], e[1][1], e[1][2] + 3.5);
+      }
+    });
+    var fillGeo = new T.BufferGeometry();
+    fillGeo.setAttribute("position", new T.Float32BufferAttribute(fillPos, 3));
+    var fillMesh = new T.Mesh(fillGeo, new T.MeshBasicMaterial({
+      color: 0xffd60a, transparent: true, opacity: 0.25, side: T.DoubleSide, depthWrite: false
+    }));
+    fillMesh.renderOrder = 21;
+    var outlineGeo = new T.BufferGeometry();
+    outlineGeo.setAttribute("position", new T.Float32BufferAttribute(edgePos, 3));
+    var outlineLines = new T.LineSegments(outlineGeo, new T.LineBasicMaterial({
+      color: 0xffffff, depthTest: false, transparent: true
+    }));
+    outlineLines.renderOrder = 22;
+    g.add(fillMesh);
+    g.add(outlineLines);
+    g.userData = { fill: fillMesh, outline: outlineLines };
+    return g;
+  }
   function buildPlayers(group, parts) {
     var pl = replay.ep.players;
     parts.tags = []; parts.ids = idsOf(pl);
@@ -856,11 +900,27 @@
       return item;
     });
     parts.objectives = pl.objectives.map(function (z, k) {
-      var o = ring(z[3], 4, 0xffffff);
-      o.position.set(z[0], z[1], z[2] + 4); group.add(o);
+      var polys = pl.objective_polygons && pl.objective_polygons[k];
+      var kind = pl.objective_kinds && pl.objective_kinds[k];
       var letter = tag(96, 26);
-      letter.position.set(z[0], z[1], z[2] + BEACON_HEIGHT); group.add(letter); parts.tags.push(letter);
-      o.userData = { letter: letter, active: false };
+      var o;
+      if (polys && polys.length) {
+        o = buildObjectivePolygons(polys);
+        var maxZ = z[2];
+        polys.forEach(function (quad) {
+          (quad || []).forEach(function (p) { if (p[2] > maxZ) { maxZ = p[2]; } });
+        });
+        letter.position.set(z[0], z[1], maxZ + BEACON_HEIGHT);
+      } else {
+        o = ring(z[3], 4, 0xffffff);
+        o.position.set(z[0], z[1], z[2] + 4);
+        letter.position.set(z[0], z[1], z[2] + BEACON_HEIGHT);
+      }
+      group.add(o); group.add(letter); parts.tags.push(letter);
+      o.userData.letter = letter;
+      o.userData.active = false;
+      o.userData.isPolygon = !!(polys && polys.length);
+      o.userData.kind = kind || null;
       return o;
     });
     // The beacon of the active objective: a clear column with a fuller one in it that rises with the capture, and the
@@ -925,9 +985,10 @@
   }
   function showObjectives(f) {
     var parts = replay.parts, pl = replay.ep.players, stage = pl.stage[f], zone = pl.objectives[stage];
+    var activeObj = parts.objectives[stage];
     var progress = zone ? Math.max(0, Math.min(1, pl.progress[f])) : 0;
-    parts.beacon.visible = !!zone;
-    if (zone) {
+    parts.beacon.visible = !!(zone && (!activeObj || !activeObj.userData.isPolygon));
+    if (parts.beacon.visible) {
       parts.beacon.position.set(zone[0], zone[1], zone[2]);
       parts.column.scale.set(zone[3], zone[3], BEACON_HEIGHT);
       parts.fill.visible = progress > 0; parts.fill.scale.set(zone[3] * 0.98, zone[3] * 0.98, Math.max(1, BEACON_HEIGHT * progress));
@@ -936,7 +997,14 @@
     }
     return parts.objectives.map(function (o, k) {
       var letter = String.fromCharCode(65 + k), active = k === stage;
-      o.material.color.setHex(active ? 0xffd60a : 0x8a8f99);
+      if (o.userData.isPolygon) {
+        o.userData.fill.material.color.setHex(active ? 0xffd60a : 0x8a8f99);
+        o.userData.fill.material.opacity = active ? 0.22 + 0.33 * progress : 0.06;
+        o.userData.outline.material.color.setHex(active ? 0xffd60a : 0x8a8f99);
+        o.userData.outline.material.opacity = active ? 0.95 : 0.55;
+      } else {
+        o.material.color.setHex(active ? 0xffd60a : 0x8a8f99);
+      }
       return paintObjective(o, active ? letter + " \u00b7 " + Math.round(progress * 100) + "%" : k < stage ? letter + " \u2713" : letter, active);
     });
   }
@@ -1202,9 +1270,24 @@
   }
   function focusObjective() {
     var pl = replay.ep.players, f = Math.min(replay.frame, pl.stage.length - 1);
-    var zone = pl.objectives[Math.min(pl.stage[f], pl.objectives.length - 1)];
+    var stage = Math.min(pl.stage[f], pl.objectives.length - 1);
+    var zone = pl.objectives[stage];
     if (!zone) { return; }
     setCamera("free", true);
+    var polys = pl.objective_polygons && pl.objective_polygons[stage];
+    if (polys && polys.length) {
+      var box = new T.Box3();
+      polys.forEach(function (quad) {
+        (quad || []).forEach(function (p) { box.expandByPoint(new T.Vector3(p[0], p[1], p[2])); });
+      });
+      var size = box.getSize(new T.Vector3());
+      box.getCenter(view.target);
+      view.target.z += 40;
+      view.dist = Math.max(700, Math.max(size.x, size.y) * 2.2);
+      view.pitch = 0.9;
+      setCut(box.max.z + BEACON_HEIGHT);
+      return;
+    }
     view.target.set(zone[0], zone[1], zone[2] + 40);
     view.dist = Math.max(700, zone[3] * 5); view.pitch = 0.9;
     setCut(zone[2] + BEACON_HEIGHT);

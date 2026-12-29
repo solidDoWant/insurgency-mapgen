@@ -164,18 +164,96 @@
     g.beginPath(); g.moveTo(at[0], at[1]); g.arc(at[0], at[1], far, a - half, a + half); g.closePath();
     g.fillStyle = "rgba(25,230,255,.25)"; g.fill(); g.strokeStyle = PICK_COLOUR; g.lineWidth = 1; g.stroke();
   }
+  function edgeKey3d(a, b) {
+    var ka = a[0] + "," + a[1] + "," + a[2], kb = b[0] + "," + b[1] + "," + b[2];
+    return ka < kb ? ka + "|" + kb : kb + "|" + ka;
+  }
+  function drawObjectivePolygons(g, polys, active, progress, to, text) {
+    var items = [], edgeCounts = {}, zMin = Infinity, zMax = -Infinity;
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    polys.forEach(function (quad) {
+      if (!quad || quad.length < 3) { return; }
+      var qz = 0, pts = [];
+      for (var k = 0; k < quad.length; k++) {
+        var p = quad[k], q = quad[(k + 1) % quad.length], s = to(p);
+        qz += p[2]; pts.push(s);
+        if (s[0] < minX) { minX = s[0]; } if (s[0] > maxX) { maxX = s[0]; }
+        if (s[1] < minY) { minY = s[1]; } if (s[1] > maxY) { maxY = s[1]; }
+        var key = edgeKey3d(p, q);
+        edgeCounts[key] = (edgeCounts[key] || 0) + 1;
+      }
+      qz /= quad.length;
+      if (qz < zMin) { zMin = qz; } if (qz > zMax) { zMax = qz; }
+      items.push({ quad: quad, pts: pts, qz: qz });
+    });
+    if (!items.length) { return null; }
+    items.sort(function (a, b) { return a.qz - b.qz; });
+    var multiFloor = zMax - zMin > 64, zMid = (zMin + zMax) / 2;
+    items.forEach(function (item) {
+      var isLower = multiFloor && item.qz < zMid;
+      g.beginPath();
+      g.moveTo(item.pts[0][0], item.pts[0][1]);
+      for (var k = 1; k < item.pts.length; k++) { g.lineTo(item.pts[k][0], item.pts[k][1]); }
+      g.closePath();
+      g.fillStyle = active ? (isLower ? "rgba(255,176,32,.20)" : "rgba(255,214,10,.26)") :
+        (isLower ? "rgba(255,255,255,.04)" : "rgba(255,255,255,.07)");
+      g.fill();
+    });
+    items.forEach(function (item) {
+      var isLower = multiFloor && item.qz < zMid;
+      g.beginPath();
+      for (var k = 0; k < item.quad.length; k++) {
+        var p = item.quad[k], q = item.quad[(k + 1) % item.quad.length];
+        if (edgeCounts[edgeKey3d(p, q)] === 1) {
+          var a = item.pts[k], b = item.pts[(k + 1) % item.pts.length];
+          g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]);
+        }
+      }
+      g.setLineDash(isLower ? [5, 3] : []);
+      g.strokeStyle = active ? (isLower ? "#ffb020" : "#ffd60a") :
+        (isLower ? "rgba(255,255,255,.35)" : "rgba(255,255,255,.55)");
+      g.lineWidth = active ? (isLower ? 2 : 2.5) : 1.5;
+      g.stroke();
+    });
+    g.setLineDash([]);
+    var cx = (minX + maxX) / 2, labelY = minY - 7;
+    if (active && progress > 0) {
+      var bw = Math.max(44, Math.min(maxX - minX, 90));
+      g.fillStyle = "rgba(0,0,0,.75)"; g.fillRect(cx - bw / 2 - 1, minY - 10, bw + 2, 6);
+      g.fillStyle = "#ffd60a"; g.fillRect(cx - bw / 2, minY - 9, bw * Math.max(0, Math.min(1, progress)), 4);
+      labelY = minY - 13;
+    }
+    g.font = "600 12px sans-serif"; g.textBaseline = "bottom"; g.textAlign = "center";
+    g.lineJoin = "round"; g.strokeStyle = "#000"; g.lineWidth = 3; g.strokeText(text, cx, labelY);
+    var wide = g.measureText(text).width + 4;
+    g.fillStyle = active ? "#ffd60a" : "#ddd"; g.fillText(text, cx, labelY); g.textAlign = "left";
+    return { x: cx - wide / 2, y: labelY - 14, w: wide, h: 15 };
+  }
   function drawObjectives(g, pl, i, to, scale) {
     var labels = [];
     pl.objectives.forEach(function (z, k) {
-      var c = to(z), r = Math.max(z[3] * scale, 10), active = k === pl.stage[i];
+      var active = k === pl.stage[i], text = objectiveText(pl, k, i);
+      var polys = pl.objective_polygons && pl.objective_polygons[k];
+      if (polys && polys.length) {
+        var box = drawObjectivePolygons(g, polys, active, pl.progress[i], to, text);
+        if (box) { labels.push(box); return; }
+      }
+      var kind = pl.objective_kinds && pl.objective_kinds[k];
+      var c = to(z), r = Math.max(z[3] * scale, 10);
       g.beginPath(); g.arc(c[0], c[1], r, 0, 2 * Math.PI);
       if (active) { g.fillStyle = "rgba(255,214,10,.18)"; g.fill(); }
       g.strokeStyle = active ? "#ffd60a" : "rgba(255,255,255,.5)"; g.lineWidth = active ? 2.5 : 1.5; g.stroke();
+      if (kind === "cache") {
+        var d = Math.max(4, Math.min(r * 0.5, 7));
+        g.beginPath(); g.moveTo(c[0], c[1] - d); g.lineTo(c[0] + d, c[1]);
+        g.lineTo(c[0], c[1] + d); g.lineTo(c[0] - d, c[1]); g.closePath();
+        g.fillStyle = active ? "#ff9d00" : "rgba(255,180,100,.6)"; g.fill();
+        g.strokeStyle = "#000"; g.lineWidth = 1; g.stroke();
+      }
       if (active && pl.progress[i] > 0) {
         g.beginPath(); g.arc(c[0], c[1], r + 5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * pl.progress[i]);
         g.strokeStyle = "#ffd60a"; g.lineWidth = 5; g.stroke();
       }
-      var text = objectiveText(pl, k, i);
       g.font = "600 12px sans-serif"; g.textBaseline = "bottom"; g.textAlign = "center";
       g.lineJoin = "round"; g.strokeStyle = "#000"; g.lineWidth = 3; g.strokeText(text, c[0], c[1] - r - 7);
       var wide = g.measureText(text).width + 4;
@@ -844,6 +922,13 @@
         ep.players.list.map(function (p) { return p.track; }) : []).forEach(function (track) {
         track.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
       });
+      if (ep.players && ep.players.objective_polygons) {
+        ep.players.objective_polygons.forEach(function (stagePolys) {
+          (stagePolys || []).forEach(function (quad) {
+            (quad || []).forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
+          });
+        });
+      }
       var ground = groundOf(views[side]);
       if (ground) {
         ground.areas.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -325,3 +326,111 @@ def test_objective_positions_anchor_on_floor_objective_area() -> None:
     fallback_spec = spec._replace(tables=fallback_tables, origin_xy=origin_xy)
     fallback = core_replays._objective_positions(fallback_spec)
     assert fallback[0] == [55.0, -170.0, -859.0, 160.0]
+
+
+def test_objective_polygons_export_multi_floor_quads_and_skip_caches() -> None:
+    """Capture zones export world-space 3D nav quads across multiple floors; caches stay empty for circle fallback."""
+    spec = train_runner._resolve_map_specs(None, enable_rays=False, num_agents=4, num_rays=8)[0]
+    area_rects = np.asarray(spec.tables.area_rects, dtype=np.float32).copy()
+    area_centers = np.asarray(spec.tables.area_centers, dtype=np.float32).copy()
+    # Two stacked areas (basement and upstairs) for stage 0, plus a third area for a cache stage.
+    area_rects[0] = np.array([-20.14, -10.26, 30.34, 40.44], dtype=np.float32)
+    area_centers[0] = np.array([5.0, 15.0, -1034.24], dtype=np.float32)
+    area_rects[1] = np.array([-20.0, -10.0, 30.0, 40.0], dtype=np.float32)
+    area_centers[1] = np.array([5.0, 15.0, -859.16], dtype=np.float32)
+    area_rects[2] = np.array([100.0, 100.0, 140.0, 140.0], dtype=np.float32)
+    area_centers[2] = np.array([120.0, 120.0, 0.0], dtype=np.float32)
+
+    zones = np.zeros((2, 5), dtype=np.float32)
+    zones[0] = np.array([5.0, 15.0, -1034.0, 160.0, 0.0], dtype=np.float32)  # capture_zone
+    zones[1] = np.array([120.0, 120.0, 0.0, 40.0, 1.0], dtype=np.float32)  # cache
+    mask = np.zeros((2, area_centers.shape[0]), dtype=np.bool_)
+    mask[0, 0] = True
+    mask[0, 1] = True
+    mask[1, 2] = True
+
+    origin_xy = jax.numpy.asarray([100.0, -50.0], dtype=jax.numpy.float32)
+    tables = spec.tables._replace(
+        area_rects=jax.numpy.asarray(area_rects),
+        area_centers=jax.numpy.asarray(area_centers),
+        objective_zones=jax.numpy.asarray(zones),
+        objective_area_mask=jax.numpy.asarray(mask),
+    )
+    rules = replace(spec.rules, num_stages=2)
+    patched = spec._replace(
+        tables=tables, rules=rules, origin_xy=origin_xy, valid_area_count=max(spec.valid_area_count, 3)
+    )
+
+    polygons, kinds = core_replays._objective_polygons(patched)
+
+    assert kinds == ["capture_zone", "cache"]
+    assert len(polygons) == 2
+    assert len(polygons[0]) == 2  # basement + upstairs quads
+    assert polygons[0][0] == [
+        [79.9, -60.3, -1034.2],
+        [130.3, -60.3, -1034.2],
+        [130.3, -9.6, -1034.2],
+        [79.9, -9.6, -1034.2],
+    ]
+    assert polygons[0][1] == [
+        [80.0, -60.0, -859.2],
+        [130.0, -60.0, -859.2],
+        [130.0, -10.0, -859.2],
+        [80.0, -10.0, -859.2],
+    ]
+    assert polygons[1] == []  # cache stays empty so viewers draw the compact marker
+
+    # Absent objective_area_mask falls back cleanly to empty polygon lists.
+    no_mask_spec = patched._replace(tables=tables._replace(objective_area_mask=None))
+    fallback_polys, fallback_kinds = core_replays._objective_polygons(no_mask_spec)
+    assert fallback_kinds == ["capture_zone", "cache"]
+    assert fallback_polys == [[], []]
+
+
+def test_player_data_preserves_objective_polygons_and_keeps_old_replays_compatible(tmp_path: Path) -> None:
+    """Exported objective polygons round-trip through `player._players`, while old replays without them still load."""
+    first, frames = _lane(ticks=2, end=2)
+    one = core_replays.episode(first, frames, (0.0, 0.0))
+    objectives = [[10.0, 20.0, -100.0, 160.0], [50.0, 60.0, 0.0, 40.0]]
+    polygons = [
+        [
+            [[0.0, 0.0, -100.0], [20.0, 0.0, -100.0], [20.0, 40.0, -100.0], [0.0, 40.0, -100.0]],
+            [[0.0, 0.0, 28.0], [20.0, 0.0, 28.0], [20.0, 40.0, 28.0], [0.0, 40.0, 28.0]],
+        ],
+        [],
+    ]
+    kinds = ["capture_zone", "cache"]
+
+    path = core_replays.write_replays(
+        tmp_path,
+        1,
+        "level0",
+        played=[(one, 0, 1, objectives, 2, 0)],
+        area_maps=[],
+        dt=0.1,
+        objective_polygons=[polygons],
+        objective_kinds=[kinds],
+    )
+    block = json.loads(path.read_text(encoding="utf-8"))["players"]
+    found = player._players(block, 0, 3)
+
+    assert found is not None
+    assert found["objectives"] == objectives
+    assert found["objective_polygons"] == polygons
+    assert found["objective_kinds"] == kinds
+
+    # Legacy replay without polygon metadata omits the new keys.
+    legacy_block = [dict(block[0])]
+    legacy_block[0].pop("objective_polygons")
+    legacy_block[0].pop("objective_kinds")
+    legacy = player._players(legacy_block, 0, 3)
+    assert legacy is not None
+    assert "objective_polygons" not in legacy
+    assert "objective_kinds" not in legacy
+
+    # Mismatched lengths or unknown kinds are safely ignored rather than failing the replay.
+    bad_block = [block[0] | {"objective_polygons": [polygons[0]], "objective_kinds": ["invalid_kind", "cache"]}]
+    sanitized = player._players(bad_block, 0, 3)
+    assert sanitized is not None
+    assert "objective_polygons" not in sanitized
+    assert "objective_kinds" not in sanitized

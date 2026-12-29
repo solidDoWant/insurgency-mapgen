@@ -30,7 +30,7 @@ from _common import (  # noqa: E402
     LATEST_CHECKPOINT_NAME,
     SUMMARY_FILENAME,
     ExamBaselineCache,
-    ReplayExportEntry,
+    ReplayExportHandle,
     _snapshot_best,
     _sync_dashboard_exams,
     add_common_cli_args,
@@ -617,7 +617,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_score = -math.inf
     best_step = 0
     pass_records: list[dict[str, Any]] = []
-    replay_exports: list[ReplayExportEntry] = []
+    replay_exports: list[tuple[str, ReplayExportHandle]] = []
 
     for pass_idx in range(args.passes):
         stage: L0CurriculumPass | None = curriculum_pass_for_index(pass_idx) if args.use_curriculum else None
