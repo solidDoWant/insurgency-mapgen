@@ -14,13 +14,19 @@ import pyarrow.parquet as pq
 import pytest
 
 from mapgen.sim.core import (
+    SCRIPTED_DEFENDER_PARAM_SPECS,
+    CalibrationParamSpec,
     DefenderEngagementSummary,
+    ScriptedPolicyParams,
     calibrate_maps_gpu,
+    calibrate_scripted_defenders_from_parquet,
     load_parquet_trace_distributions,
     load_parquet_trace_map_stats,
     map_spec_from_simmap,
+    scripted_policy_params_from_calibration,
     summarize_defender_engagement_from_parquet,
 )
+from mapgen.sim.core.calibrator import _build_parser, main
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
 from mapgen.sim.map import (
     SimArea,
@@ -30,6 +36,7 @@ from mapgen.sim.map import (
     SimStage,
     SimZone,
     visibility_matrix,
+    write_sim_map,
 )
 from mapgen.sim.trace import convert_trace
 
@@ -518,3 +525,306 @@ def test_parquet_distributions_plug_into_calibrate_maps_gpu(tmp_path: Path) -> N
     )
     assert report["fit_maps"] == ["fixture_checkpoint"]
     assert np.isfinite(report["fit"]["best_loss"])
+
+
+def test_load_parquet_live_reference_metrics_contact_early_kills_and_spread(tmp_path: Path) -> None:
+    att1 = "1" * 32
+    att2 = "2" * 32
+    def1 = "3" * 32
+    def2 = "4" * 32
+
+    # Round 1: round_start at t=5.0.
+    # Defenders at (300, 0, 0) and (500, 0, 0) -> centroid (400, 0, 0), mean spread = 100.0u.
+    # Attacker 1 at (0, 0, 0). First contact at t=10.0 between att1 and def1 -> dist = 300.0u.
+    # Early-20s window is [5.0, 25.0]:
+    # - t=12.0: att1 kills def1 (early attacker kill #1)
+    # - t=18.0: def2 kills att1 (early defender kill #1)
+    # - t=30.0: att2 kills def2 (late attacker kill, outside 20s window)
+    doc1 = _base_v2_doc(
+        round_id="a" * 32,
+        session_id="b" * 32,
+        map_name="metrics_map",
+        round_seconds=35.0,
+        stages=1,
+        rate_hz=16,
+        bot_rate_hz=8,
+        players=[
+            {
+                "id": att1,
+                "bot": False,
+                "team": TEAM_SECURITY,
+                "lives": [
+                    {
+                        "start": 0.0,
+                        "end": 18.0,
+                        "died": True,
+                        "kit": _KIT,
+                        "samples": _make_static_samples(0.0, 18.0, 16, (0.0, 0.0, 0.0)),
+                        "mags": [],
+                    }
+                ],
+            },
+            {
+                "id": att2,
+                "bot": False,
+                "team": TEAM_SECURITY,
+                "lives": [
+                    {
+                        "start": 0.0,
+                        "end": 35.0,
+                        "died": False,
+                        "kit": _KIT,
+                        "samples": _make_static_samples(0.0, 35.0, 16, (50.0, 0.0, 0.0)),
+                        "mags": [],
+                    }
+                ],
+            },
+            {
+                "id": def1,
+                "bot": True,
+                "team": TEAM_INSURGENT,
+                "lives": [
+                    {
+                        "start": 0.0,
+                        "end": 12.0,
+                        "died": True,
+                        "kit": _KIT,
+                        "samples": _make_static_samples(0.0, 12.0, 8, (300.0, 0.0, 0.0)),
+                        "mags": [],
+                    }
+                ],
+            },
+            {
+                "id": def2,
+                "bot": True,
+                "team": TEAM_INSURGENT,
+                "lives": [
+                    {
+                        "start": 0.0,
+                        "end": 30.0,
+                        "died": True,
+                        "kit": _KIT,
+                        "samples": _make_static_samples(0.0, 30.0, 8, (500.0, 0.0, 0.0)),
+                        "mags": [],
+                    }
+                ],
+            },
+        ],
+        events=[
+            {"t": 5.0, "type": "round_start"},
+            {
+                "t": 10.0,
+                "type": "damage",
+                "attacker": att1,
+                "victim": def1,
+                "weapon": "weapon_m4a1",
+                "hitgroup": 2,
+                "amount": 35.0,
+            },
+            {"t": 12.0, "type": "kill", "attacker": att1, "victim": def1, "weapon": "weapon_m4a1"},
+            {"t": 18.0, "type": "kill", "attacker": def2, "victim": att1, "weapon": "weapon_akm"},
+            {"t": 30.0, "type": "kill", "attacker": att2, "victim": def2, "weapon": "weapon_m4a1"},
+            {"t": 35.0, "type": "round_end", "reason": "capture"},
+        ],
+    )
+    _write_trace_parquet(doc1, tmp_path / "round_1")
+
+    stats = load_parquet_trace_map_stats(tmp_path, "metrics_map")
+    assert stats.attacker_kills == (2.0,)
+    assert stats.defender_kills == (1.0,)
+    assert stats.early_attacker_kills == (1.0,)
+    assert stats.early_defender_kills == (1.0,)
+    assert len(stats.initial_contact_distances) == 1
+    assert math.isclose(stats.initial_contact_distances[0], 300.0, abs_tol=1e-6)
+    assert len(stats.defender_spread_distances) == 1
+    assert math.isclose(stats.defender_spread_distances[0], 100.0, abs_tol=1e-6)
+
+    # Events-only fast mode skips sample-derived spatial distributions while keeping kill metrics.
+    stats_no_samples = load_parquet_trace_map_stats(tmp_path, "metrics_map", include_sample_metrics=False)
+    assert stats_no_samples.attacker_kills == (2.0,)
+    assert stats_no_samples.defender_kills == (1.0,)
+    assert stats_no_samples.early_attacker_kills == (1.0,)
+    assert stats_no_samples.early_defender_kills == (1.0,)
+    assert stats_no_samples.initial_contact_distances == ()
+    assert stats_no_samples.defender_spread_distances == ()
+
+
+def test_calibrate_scripted_defenders_from_parquet_and_policy_conversion(tmp_path: Path) -> None:
+    prefix = tmp_path / "traces" / "fixture_round"
+    prefix.parent.mkdir(parents=True)
+    convert_trace(FIXTURE_V2, prefix)
+
+    specs = {
+        "fixture_checkpoint": map_spec_from_simmap(
+            _tiny_simmap("fixture_checkpoint"),
+            num_agents=4,
+            num_rays=0,
+        )
+    }
+
+    fitted_policy, report = calibrate_scripted_defenders_from_parquet(
+        specs,
+        tmp_path / "traces",
+        fit_maps=["fixture_checkpoint"],
+        held_out_maps=[],
+        optimizer="sep_cma",
+        generations=1,
+        popsize=4,
+        batch_size=2,
+        horizon=4,
+        seed=3,
+    )
+    assert isinstance(fitted_policy, ScriptedPolicyParams)
+    assert set(report["fit"]["params"]) == {p.name for p in SCRIPTED_DEFENDER_PARAM_SPECS}
+    assert "defender_anchor_frac" in report["fit"]["params"]
+    assert "defender_patrol_enabled" in report["fit"]["params"]
+    assert "aim_error_deg" in report["fit"]["params"]
+    assert 0.0 <= fitted_policy.defender_anchor_frac <= 1.0
+    assert 1.0 <= fitted_policy.aim_error_deg <= 15.0
+    assert isinstance(fitted_policy.defender_patrol_enabled, bool)
+    assert np.isfinite(report["fit"]["best_loss"])
+    assert "scripted_policy_params" in report
+    assert math.isclose(
+        report["scripted_policy_params"]["defender_anchor_frac"],
+        fitted_policy.defender_anchor_frac,
+        abs_tol=1e-6,
+    )
+
+    # Per-map diagnostics include the new engagement/kill/spread metrics.
+    fit_row = report["per_map"]["fit"]["fixture_checkpoint"]
+    for key in (
+        "sim_mean_defender_kills",
+        "sim_mean_early_attacker_kills",
+        "sim_mean_early_defender_kills",
+        "sim_mean_initial_contact_distance",
+        "sim_mean_defender_spread_distance",
+    ):
+        assert key in fit_row
+        assert fit_row[key] is not None
+        assert math.isfinite(fit_row[key])
+
+    # Direct conversion handles bool/float/tick rounding cleanly.
+    converted = scripted_policy_params_from_calibration(
+        {
+            "defender_anchor_frac": 0.65,
+            "defender_patrol_enabled": 0.2,
+            "aim_error_deg": 7.5,
+            "defender_patrol_period_ticks": 420.4,
+            "defender_investigate_ticks": 95.6,
+        }
+    )
+    assert math.isclose(converted.defender_anchor_frac, 0.65, abs_tol=1e-6)
+    assert converted.defender_patrol_enabled is False
+    assert math.isclose(converted.aim_error_deg, 7.5, abs_tol=1e-6)
+    assert converted.defender_patrol_period_ticks == 420
+    assert converted.defender_investigate_ticks == 96
+
+
+def test_custom_param_specs_validation(tmp_path: Path) -> None:
+    prefix = tmp_path / "fixture_round"
+    convert_trace(FIXTURE_V2, prefix)
+    targets = load_parquet_trace_distributions(tmp_path)
+    specs = {
+        "fixture_checkpoint": map_spec_from_simmap(
+            _tiny_simmap("fixture_checkpoint"),
+            num_agents=4,
+            num_rays=0,
+        )
+    }
+
+    with pytest.raises(ValueError, match="non-empty"):
+        calibrate_maps_gpu(specs, targets, param_specs=())
+    with pytest.raises(ValueError, match="duplicate"):
+        calibrate_maps_gpu(
+            specs,
+            targets,
+            param_specs=(
+                CalibrationParamSpec("aim_error_deg", 1.0, 10.0),
+                CalibrationParamSpec("aim_error_deg", 2.0, 12.0),
+            ),
+        )
+    with pytest.raises(ValueError, match="unsupported"):
+        calibrate_maps_gpu(
+            specs,
+            targets,
+            param_specs=(CalibrationParamSpec("not_a_real_param", 0.0, 1.0),),
+        )
+
+    subset_report = calibrate_maps_gpu(
+        specs,
+        targets,
+        fit_maps=["fixture_checkpoint"],
+        held_out_maps=[],
+        param_specs=(
+            CalibrationParamSpec("defender_anchor_frac", 0.0, 1.0),
+            CalibrationParamSpec("aim_error_deg", 2.0, 12.0),
+        ),
+        optimizer="sep_cma",
+        generations=1,
+        popsize=4,
+        batch_size=2,
+        horizon=2,
+        seed=0,
+    )
+    assert sorted(subset_report["fit"]["params"]) == ["aim_error_deg", "defender_anchor_frac"]
+    assert np.isfinite(subset_report["fit"]["best_loss"])
+
+
+def test_cli_parquet_dir_and_defender_profile_roundtrip(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "cache"
+    parquet_dir = tmp_path / "parquet"
+    out_file = tmp_path / "out" / "defender_report.json"
+
+    write_sim_map(_tiny_simmap("fixture_checkpoint"), cache_dir)
+    prefix = parquet_dir / "round_0"
+    prefix.parent.mkdir(parents=True)
+    convert_trace(FIXTURE_V2, prefix)
+
+    # Mutually exclusive check: cannot pass both --engine-dir and --parquet-dir.
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(
+            [
+                "--engine-dir",
+                str(tmp_path),
+                "--parquet-dir",
+                str(parquet_dir),
+                "--sim-cache",
+                str(cache_dir),
+                "--out",
+                str(out_file),
+            ]
+        )
+
+    rc = main(
+        [
+            "--parquet-dir",
+            str(parquet_dir),
+            "--sim-cache",
+            str(cache_dir),
+            "--out",
+            str(out_file),
+            "--param-profile",
+            "defender",
+            "--fit-maps",
+            "fixture_checkpoint",
+            "--optimizer",
+            "sep_cma",
+            "--generations",
+            "1",
+            "--popsize",
+            "4",
+            "--batch-size",
+            "2",
+            "--horizon",
+            "2",
+            "--num-agents",
+            "4",
+            "--num-rays",
+            "0",
+        ]
+    )
+    assert rc == 0
+    doc = json.loads(out_file.read_text(encoding="utf-8"))
+    assert doc["fit_maps"] == ["fixture_checkpoint"]
+    assert set(doc["fit"]["params"]) == {p.name for p in SCRIPTED_DEFENDER_PARAM_SPECS}
+    assert "scripted_policy_params" in doc

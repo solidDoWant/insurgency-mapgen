@@ -55,6 +55,8 @@ _PARQUET_COPY_SUFFIX: Final = ".trace.parquet"
 _PARQUET_INTERP_GAP_S: Final = 2.0
 _PARQUET_NEAREST_TOL_S: Final = 1.0
 _PARQUET_SHOT_FALLBACK_S: Final = 0.5
+_EARLY_WINDOW_S: Final = 20.0
+_DEFENDER_SPREAD_PROBE_S: Final = 5.0
 _SURVIVAL_END_SLACK_S: Final = 10.0
 _MAX_TELEMETRY_LINES: Final = 200_000
 _ATTACKER_WINNER_NAMES: Final = frozenset({"security", "attack", "attackers", "attacker", "blue", "win"})
@@ -95,6 +97,53 @@ DEFAULT_PARAM_SPECS: Final[tuple[CalibrationParamSpec, ...]] = (
     CalibrationParamSpec("defender_spread_scale", 0.5, 6.0),
 )
 
+SCRIPTED_DEFENDER_PARAM_SPECS: Final[tuple[CalibrationParamSpec, ...]] = (
+    CalibrationParamSpec("defender_anchor_frac", 0.0, 1.0),
+    CalibrationParamSpec("defender_anchor_spread_radius", 0.0, 600.0),
+    CalibrationParamSpec("defender_patrol_enabled", 0.0, 1.0),
+    CalibrationParamSpec("aim_error_deg", 1.0, 15.0),
+    CalibrationParamSpec("fire_angle_deg", 5.0, 45.0),
+    CalibrationParamSpec("max_yaw_step_deg", 8.0, 45.0),
+    CalibrationParamSpec("cover_health_threshold", 0.1, 0.85),
+    CalibrationParamSpec("fire_interval_scale", 0.4, 2.5),
+    CalibrationParamSpec("defender_damage_scale", 0.1, 1.5),
+    CalibrationParamSpec("defender_spread_scale", 0.5, 6.0),
+)
+
+_DEFAULT_PARAM_NAMES: Final[tuple[str, ...]] = tuple(spec.name for spec in DEFAULT_PARAM_SPECS)
+
+_BALLISTICS_PARAM_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "damage_scale",
+        "spread_scale",
+        "recoil_scale",
+        "fire_interval_scale",
+        "suppression_scale",
+        "defender_damage_scale",
+        "defender_spread_scale",
+    }
+)
+
+_SCRIPTED_POLICY_PARAM_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "arrive_radius",
+        "cover_health_threshold",
+        "cover_suppression_threshold",
+        "tactical_reload_clip_frac",
+        "max_yaw_step_deg",
+        "yaw_gain",
+        "fire_angle_deg",
+        "aim_error_deg",
+        "defender_patrol_enabled",
+        "defender_anchor_frac",
+        "defender_anchor_spread_radius",
+        "defender_patrol_period_ticks",
+        "defender_investigate_ticks",
+    }
+)
+
+_SUPPORTED_PARAM_NAMES: Final[frozenset[str]] = _BALLISTICS_PARAM_NAMES | _SCRIPTED_POLICY_PARAM_NAMES
+
 
 @dataclass(frozen=True, slots=True)
 class LossWeights:
@@ -105,6 +154,11 @@ class LossWeights:
     kills: float = 0.5
     objective_progress: float = 1.0
     win_rate: float = 1.0
+    defender_kills: float = 0.5
+    early_attacker_kills: float = 1.0
+    early_defender_kills: float = 0.5
+    initial_contact_distance: float = 1.0
+    defender_spread_distance: float = 0.5
 
 
 DEFAULT_LOSS_WEIGHTS: Final = LossWeights()
@@ -112,7 +166,7 @@ DEFAULT_LOSS_WEIGHTS: Final = LossWeights()
 
 @dataclass(frozen=True, slots=True)
 class EngineMapStats:
-    """Empirical round-level distributions parsed from engine summaries and telemetry."""
+    """Empirical round-level distributions parsed from engine summaries, telemetry, or Parquet traces."""
 
     map_name: str
     num_runs: int
@@ -124,6 +178,11 @@ class EngineMapStats:
     win_rate: float | None
     attacker_count: int | None = None
     defender_count: int | None = None
+    defender_kills: tuple[float, ...] = ()
+    early_attacker_kills: tuple[float, ...] = ()
+    early_defender_kills: tuple[float, ...] = ()
+    initial_contact_distances: tuple[float, ...] = ()
+    defender_spread_distances: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +209,11 @@ class SimMapMetrics(NamedTuple):
     attacker_kills: jax.Array  # float32[B]
     objective_progress: jax.Array  # float32[B]
     win_rate: jax.Array  # float32[]
+    defender_kills: jax.Array  # float32[B]
+    early_attacker_kills: jax.Array  # float32[B]
+    early_defender_kills: jax.Array  # float32[B]
+    initial_contact_distances: jax.Array  # float32[B]
+    defender_spread_distances: jax.Array  # float32[B]
 
 
 class _MapTargetArrays(NamedTuple):
@@ -162,6 +226,16 @@ class _MapTargetArrays(NamedTuple):
     kills_scale: jax.Array
     objective_progress: jax.Array | None
     win_rate: jax.Array | None
+    defender_kills: jax.Array | None = None
+    defender_kills_scale: jax.Array | None = None
+    early_attacker_kills: jax.Array | None = None
+    early_attacker_kills_scale: jax.Array | None = None
+    early_defender_kills: jax.Array | None = None
+    early_defender_kills_scale: jax.Array | None = None
+    initial_contact_distances: jax.Array | None = None
+    initial_contact_scale: jax.Array | None = None
+    defender_spread_distances: jax.Array | None = None
+    defender_spread_scale: jax.Array | None = None
 
 
 def _as_finite_float(value: object) -> float | None:
@@ -463,7 +537,12 @@ class _ParquetMapAccumulator:
     __slots__ = (
         "attacker_counts",
         "defender_counts",
+        "defender_kills",
+        "defender_spread_distances",
         "durations",
+        "early_attacker_kills",
+        "early_defender_kills",
+        "initial_contact_distances",
         "kills",
         "num_rounds",
         "progress",
@@ -478,10 +557,43 @@ class _ParquetMapAccumulator:
         self.durations: list[float] = []
         self.survivals: list[float] = []
         self.kills: list[float] = []
+        self.defender_kills: list[float] = []
+        self.early_attacker_kills: list[float] = []
+        self.early_defender_kills: list[float] = []
+        self.initial_contact_distances: list[float] = []
+        self.defender_spread_distances: list[float] = []
         self.progress: list[float] = []
         self.wins: list[float] = []
         self.attacker_counts: list[int] = []
         self.defender_counts: list[int] = []
+
+
+class _ParsedParquetRound(NamedTuple):
+    duration_s: float | None
+    survival: float | None
+    attacker_kills: float
+    defender_kills: float
+    early_attacker_kills: float
+    early_defender_kills: float
+    initial_contact_distance: float | None
+    defender_spread_distance: float | None
+    progress: float | None
+    win: float | None
+    attacker_count: int | None
+    defender_count: int | None
+
+
+class _ScannedRoundEvents(NamedTuple):
+    round_start_t: float | None
+    round_end_t: float | None
+    round_end_reason: str | None
+    max_event_t: float | None
+    att_kills: int
+    def_kills: int
+    kill_events: list[tuple[float, bool]]
+    first_contact: tuple[float, str, str] | None
+    defender_shots: dict[str, list[tuple[float, tuple[float, float, float]]]]
+    completed_stages: set[int]
 
 
 def _parquet_prefix(path: Path) -> Path | None:
@@ -595,24 +707,76 @@ def _read_parquet_players(
     return player_meta, last_life
 
 
+def _select_first_contact(
+    contact_events: Sequence[tuple[float, str, str]],
+    start_ref: float,
+) -> tuple[float, str, str] | None:
+    first_contact: tuple[float, str, str] | None = None
+    for c_t, att_p, def_p in contact_events:
+        if c_t >= start_ref and (first_contact is None or c_t < first_contact[0]):
+            first_contact = (c_t, att_p, def_p)
+    return first_contact
+
+
+def _record_combat_event(
+    *,
+    ev_type: object,
+    t_val: float | None,
+    att_pid: object,
+    vic_pid: object,
+    player_meta: Mapping[str, tuple[bool, int]],
+    eff_att_team: int,
+    contact_events: list[tuple[float, str, str]],
+    kill_events: list[tuple[float, bool]],
+) -> tuple[int, int]:
+    if not (isinstance(att_pid, str) and isinstance(vic_pid, str)):
+        return 0, 0
+    att_info = player_meta.get(att_pid)
+    vic_info = player_meta.get(vic_pid)
+    if att_info is None or vic_info is None:
+        return 0, 0
+    att_is_attacker = att_info[1] == eff_att_team
+    vic_is_attacker = vic_info[1] == eff_att_team
+    if att_is_attacker == vic_is_attacker:
+        return 0, 0
+    if t_val is not None:
+        att_side_pid = att_pid if att_is_attacker else vic_pid
+        def_side_pid = vic_pid if att_is_attacker else att_pid
+        contact_events.append((t_val, att_side_pid, def_side_pid))
+    if ev_type != "kill":
+        return 0, 0
+    if t_val is not None:
+        kill_events.append((t_val, att_is_attacker))
+    return (1, 0) if att_is_attacker else (0, 1)
+
+
 def _scan_parquet_round_events(
     events: pa.Table,
     player_meta: Mapping[str, tuple[bool, int]],
     eff_att_team: int,
-) -> tuple[float | None, float | None, str | None, float | None, int, set[int]]:
-    """Scan minimal event columns for timing, attacker kills, completed stages, and outcome."""
+) -> _ScannedRoundEvents:
+    """Scan minimal event columns for timing, kills, first contact, shots, stages, and outcome."""
     round_start_t: float | None = None
     round_end_t: float | None = None
     round_end_reason: str | None = None
     max_event_t: float | None = None
     att_kills = 0
+    def_kills = 0
+    kill_events: list[tuple[float, bool]] = []
+    contact_events: list[tuple[float, str, str]] = []
+    defender_shots: dict[str, list[tuple[float, tuple[float, float, float]]]] = {}
     completed_stages: set[int] = set()
 
-    for t_raw, ev_type, att_pid, vic_pid, stage_val, reason in zip(
+    player_col = events.column("player").to_pylist() if "player" in events.column_names else [None] * events.num_rows
+    origin_col = events.column("origin").to_pylist() if "origin" in events.column_names else [None] * events.num_rows
+
+    for t_raw, ev_type, player_pid, att_pid, vic_pid, origin, stage_val, reason in zip(
         events.column("t").to_pylist(),
         events.column("type").to_pylist(),
+        player_col,
         events.column("attacker").to_pylist(),
         events.column("victim").to_pylist(),
+        origin_col,
         events.column("stage").to_pylist(),
         events.column("reason").to_pylist(),
         strict=True,
@@ -626,22 +790,48 @@ def _scan_parquet_round_events(
             round_end_t = t_val if t_val is not None else round_end_t
             round_end_reason = reason if isinstance(reason, str) else round_end_reason
         elif (
-            ev_type == "kill"
-            and isinstance(att_pid, str)
-            and isinstance(vic_pid, str)
-            and att_pid in player_meta
-            and vic_pid in player_meta
-            and player_meta[att_pid][1] == eff_att_team
-            and player_meta[vic_pid][1] != eff_att_team
+            ev_type == "shot"
+            and t_val is not None
+            and isinstance(player_pid, str)
+            and player_pid in player_meta
+            and player_meta[player_pid][1] != eff_att_team
         ):
-            att_kills += 1
+            pos = _parse_origin_xyz(origin)
+            if pos is not None:
+                defender_shots.setdefault(player_pid, []).append((t_val, pos))
+        elif ev_type in {"damage", "kill"}:
+            da, dd = _record_combat_event(
+                ev_type=ev_type,
+                t_val=t_val,
+                att_pid=att_pid,
+                vic_pid=vic_pid,
+                player_meta=player_meta,
+                eff_att_team=eff_att_team,
+                contact_events=contact_events,
+                kill_events=kill_events,
+            )
+            att_kills += da
+            def_kills += dd
         elif (
             ev_type in {"capture_end", "cache_destroyed"}
             and not isinstance(stage_val, bool)
             and isinstance(stage_val, int)
         ):
             completed_stages.add(stage_val)
-    return round_start_t, round_end_t, round_end_reason, max_event_t, att_kills, completed_stages
+
+    start_ref = 0.0 if round_start_t is None else round_start_t
+    return _ScannedRoundEvents(
+        round_start_t=round_start_t,
+        round_end_t=round_end_t,
+        round_end_reason=round_end_reason,
+        max_event_t=max_event_t,
+        att_kills=att_kills,
+        def_kills=def_kills,
+        kill_events=kill_events,
+        first_contact=_select_first_contact(contact_events, start_ref),
+        defender_shots=defender_shots,
+        completed_stages=completed_stages,
+    )
 
 
 def _compute_parquet_attacker_survival(
@@ -659,23 +849,114 @@ def _compute_parquet_attacker_survival(
     return float(alive_count) / float(len(spawned_attackers))
 
 
+def _earliest_track_pos(
+    track: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+    min_t: float,
+) -> tuple[float, float, float] | None:
+    if track is None or track[0].size == 0:
+        return None
+    ts, xs, ys, zs = track
+    idx = int(np.searchsorted(ts, min_t))
+    if idx >= ts.size:
+        idx = ts.size - 1
+    return float(xs[idx]), float(ys[idx]), float(zs[idx])
+
+
+def _earliest_shot_origin(
+    shots: Sequence[tuple[float, tuple[float, float, float]]] | None,
+    min_t: float,
+) -> tuple[float, float, float] | None:
+    if not shots:
+        return None
+    best: tuple[float, tuple[float, float, float]] | None = None
+    for shot_t, origin in shots:
+        if shot_t >= min_t and (best is None or shot_t < best[0]):
+            best = (shot_t, origin)
+    return None if best is None else best[1]
+
+
+def _compute_defender_spread_distance(
+    spawned_defenders: Sequence[str],
+    tracks: Mapping[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+    defender_shots: Mapping[str, Sequence[tuple[float, tuple[float, float, float]]]],
+    *,
+    start_ref: float,
+    probe_t: float,
+) -> float | None:
+    if len(spawned_defenders) < 2:
+        return None
+    def_positions: list[tuple[float, float, float]] = []
+    for pid in spawned_defenders:
+        pos = (
+            _interpolate_player_pos(tracks.get(pid), probe_t)
+            or _earliest_track_pos(tracks.get(pid), start_ref)
+            or _earliest_shot_origin(defender_shots.get(pid), start_ref)
+        )
+        if pos is not None:
+            def_positions.append(pos)
+    if len(def_positions) < 2:
+        return None
+    arr = np.asarray(def_positions, dtype=np.float64)
+    centroid = np.mean(arr, axis=0)
+    mean_spread = float(np.mean(np.linalg.norm(arr - centroid[None, :], axis=-1)))
+    return mean_spread if math.isfinite(mean_spread) else None
+
+
+def _resolve_round_spatial_metrics(
+    samples_path: Path,
+    *,
+    spawned_defenders: Sequence[str],
+    first_contact: tuple[float, str, str] | None,
+    defender_shots: Mapping[str, Sequence[tuple[float, tuple[float, float, float]]]],
+    start_ref: float,
+    end_ref: float | None,
+) -> tuple[float | None, float | None]:
+    """Compute ``(initial_contact_distance, defender_spread_distance)`` for one Parquet round."""
+    needed_pids: set[str] = set()
+    if first_contact is not None:
+        needed_pids.add(first_contact[1])
+        needed_pids.add(first_contact[2])
+    if len(spawned_defenders) >= 2:
+        needed_pids.update(spawned_defenders)
+    if not needed_pids:
+        return None, None
+
+    tracks = _load_sample_tracks(samples_path, needed_pids)
+
+    initial_contact_dist: float | None = None
+    if first_contact is not None:
+        c_t, att_pid, def_pid = first_contact
+        att_pos = _interpolate_player_pos(tracks.get(att_pid), c_t)
+        def_pos = _interpolate_player_pos(tracks.get(def_pid), c_t) or _fallback_shot_origin(
+            defender_shots.get(def_pid), c_t
+        )
+        if att_pos is not None and def_pos is not None:
+            dist = math.dist(att_pos, def_pos)
+            if math.isfinite(dist):
+                initial_contact_dist = dist
+
+    probe_t = start_ref + _DEFENDER_SPREAD_PROBE_S
+    if first_contact is not None:
+        probe_t = min(probe_t, first_contact[0])
+    if end_ref is not None:
+        probe_t = min(probe_t, end_ref)
+    spread_dist = _compute_defender_spread_distance(
+        spawned_defenders,
+        tracks,
+        defender_shots,
+        start_ref=start_ref,
+        probe_t=probe_t,
+    )
+    return initial_contact_dist, spread_dist
+
+
 def _parse_parquet_round_metrics(
     triplet: _ParquetTriplet,
     meta: Mapping[str, Any],
     *,
     attacking_team: int | None,
-) -> (
-    tuple[
-        float | None,
-        float | None,
-        float,
-        float | None,
-        float | None,
-        int | None,
-        int | None,
-    ]
-    | None
-):
+    include_sample_metrics: bool = True,
+) -> _ParsedParquetRound | None:
     """Extract round-level metrics from one validated Parquet triplet."""
     players_out = _read_parquet_players(triplet.players)
     if players_out is None:
@@ -686,39 +967,101 @@ def _parse_parquet_round_metrics(
     try:
         events = pq.read_table(
             triplet.events,
-            columns=["t", "type", "attacker", "victim", "stage", "reason"],
+            columns=["t", "type", "player", "attacker", "victim", "origin", "stage", "reason"],
         )
     except (OSError, pa.ArrowException, KeyError):
         return None
 
-    round_start_t, round_end_t, round_end_reason, max_event_t, att_kills, completed_stages = _scan_parquet_round_events(
-        events, player_meta, eff_att_team
-    )
+    scanned = _scan_parquet_round_events(events, player_meta, eff_att_team)
 
-    start_ref = 0.0 if round_start_t is None else round_start_t
+    start_ref = 0.0 if scanned.round_start_t is None else scanned.round_start_t
     meta_round_s = _as_finite_float(meta.get("round_seconds"))
-    end_ref = round_end_t
+    end_ref = scanned.round_end_t
     if end_ref is None and meta_round_s is not None and meta_round_s > start_ref:
         end_ref = meta_round_s
-    if end_ref is None and max_event_t is not None and max_event_t > start_ref:
-        end_ref = max_event_t
+    if end_ref is None and scanned.max_event_t is not None and scanned.max_event_t > start_ref:
+        end_ref = scanned.max_event_t
     duration_s = (end_ref - start_ref) if (end_ref is not None and end_ref > start_ref) else None
+
+    early_cutoff = start_ref + _EARLY_WINDOW_S
+    early_att_kills = sum(1 for k_t, is_att in scanned.kill_events if is_att and start_ref <= k_t <= early_cutoff)
+    early_def_kills = sum(1 for k_t, is_att in scanned.kill_events if (not is_att) and start_ref <= k_t <= early_cutoff)
 
     spawned_attackers = [pid for pid, (_, team) in player_meta.items() if team == eff_att_team and pid in last_life]
     spawned_defenders = [pid for pid, (_, team) in player_meta.items() if team != eff_att_team and pid in last_life]
     survival = _compute_parquet_attacker_survival(spawned_attackers, last_life, end_ref)
 
+    initial_contact_dist: float | None = None
+    defender_spread_dist: float | None = None
+    if include_sample_metrics:
+        initial_contact_dist, defender_spread_dist = _resolve_round_spatial_metrics(
+            triplet.samples,
+            spawned_defenders=spawned_defenders,
+            first_contact=scanned.first_contact,
+            defender_shots=scanned.defender_shots,
+            start_ref=start_ref,
+            end_ref=end_ref,
+        )
+
     num_stages = _as_pos_int(meta.get("stages"))
     progress: float | None = None
     if num_stages is not None:
-        progress = max(0.0, min(1.0, float(len(completed_stages)) / float(num_stages)))
-    elif completed_stages:
+        progress = max(0.0, min(1.0, float(len(scanned.completed_stages)) / float(num_stages)))
+    elif scanned.completed_stages:
         progress = 1.0
 
-    win = 1.0 if round_end_reason == "capture" else (0.0 if round_end_reason in {"wipe", "time"} else None)
+    win = (
+        1.0
+        if scanned.round_end_reason == "capture"
+        else (0.0 if scanned.round_end_reason in {"wipe", "time"} else None)
+    )
     att_count = len(spawned_attackers) if spawned_attackers else None
     def_count = len(spawned_defenders) if spawned_defenders else None
-    return duration_s, survival, float(att_kills), progress, win, att_count, def_count
+    return _ParsedParquetRound(
+        duration_s=duration_s,
+        survival=survival,
+        attacker_kills=float(scanned.att_kills),
+        defender_kills=float(scanned.def_kills),
+        early_attacker_kills=float(early_att_kills),
+        early_defender_kills=float(early_def_kills),
+        initial_contact_distance=initial_contact_dist,
+        defender_spread_distance=defender_spread_dist,
+        progress=progress,
+        win=win,
+        attacker_count=att_count,
+        defender_count=def_count,
+    )
+
+
+def _accumulate_parquet_round(
+    acc: _ParquetMapAccumulator,
+    parsed: _ParsedParquetRound,
+    meta: Mapping[str, Any],
+) -> None:
+    acc.num_rounds += 1
+    session_id = meta.get("session")
+    if isinstance(session_id, str) and session_id:
+        acc.sessions.add(session_id)
+    if parsed.duration_s is not None:
+        acc.durations.append(parsed.duration_s)
+    if parsed.survival is not None:
+        acc.survivals.append(parsed.survival)
+    acc.kills.append(parsed.attacker_kills)
+    acc.defender_kills.append(parsed.defender_kills)
+    acc.early_attacker_kills.append(parsed.early_attacker_kills)
+    acc.early_defender_kills.append(parsed.early_defender_kills)
+    if parsed.initial_contact_distance is not None:
+        acc.initial_contact_distances.append(parsed.initial_contact_distance)
+    if parsed.defender_spread_distance is not None:
+        acc.defender_spread_distances.append(parsed.defender_spread_distance)
+    if parsed.progress is not None:
+        acc.progress.append(parsed.progress)
+    if parsed.win is not None:
+        acc.wins.append(parsed.win)
+    if parsed.attacker_count is not None:
+        acc.attacker_counts.append(parsed.attacker_count)
+    if parsed.defender_count is not None:
+        acc.defender_counts.append(parsed.defender_count)
 
 
 def load_parquet_trace_distributions(
@@ -726,13 +1069,15 @@ def load_parquet_trace_distributions(
     *,
     map_name: str | None = None,
     attacking_team: int | None = None,
+    include_sample_metrics: bool = True,
 ) -> dict[str, EngineMapStats]:
     """Load round-level target distributions from ingested v2 Parquet traces.
 
     Recursively discovers ``<round>.samples.parquet`` / ``<round>.events.parquet`` /
-    ``<round>.players.parquet`` triplets under ``trace_root``, reads only the minimal
-    metadata and columns needed (skipping the bulk ``samples`` rows), and returns
-    :class:`EngineMapStats` grouped by map name for direct use with :func:`calibrate_maps_gpu`.
+    ``<round>.players.parquet`` triplets under ``trace_root``, extracts round duration,
+    survival, attacker/defender round kills, early-20s kill rates, objective progress,
+    win rate, initial contact distance, and defender anchor/spread distance distributions,
+    and returns :class:`EngineMapStats` grouped by map name for :func:`calibrate_maps_gpu`.
 
     Incomplete or malformed Parquet triplets are skipped gracefully.
     """
@@ -746,28 +1091,16 @@ def load_parquet_trace_distributions(
         round_map = str(meta["map"])
         if map_name is not None and round_map != map_name:
             continue
-        parsed = _parse_parquet_round_metrics(triplet, meta, attacking_team=attacking_team)
+        parsed = _parse_parquet_round_metrics(
+            triplet,
+            meta,
+            attacking_team=attacking_team,
+            include_sample_metrics=include_sample_metrics,
+        )
         if parsed is None:
             continue
-        duration_s, survival, kills, progress, win, att_count, def_count = parsed
         acc = accumulators.setdefault(round_map, _ParquetMapAccumulator())
-        acc.num_rounds += 1
-        session_id = meta.get("session")
-        if isinstance(session_id, str) and session_id:
-            acc.sessions.add(session_id)
-        if duration_s is not None:
-            acc.durations.append(duration_s)
-        if survival is not None:
-            acc.survivals.append(survival)
-        acc.kills.append(kills)
-        if progress is not None:
-            acc.progress.append(progress)
-        if win is not None:
-            acc.wins.append(win)
-        if att_count is not None:
-            acc.attacker_counts.append(att_count)
-        if def_count is not None:
-            acc.defender_counts.append(def_count)
+        _accumulate_parquet_round(acc, parsed, meta)
 
     results: dict[str, EngineMapStats] = {}
     for name in sorted(accumulators):
@@ -786,6 +1119,11 @@ def load_parquet_trace_distributions(
             win_rate=win_rate,
             attacker_count=att_med,
             defender_count=def_med,
+            defender_kills=tuple(acc.defender_kills),
+            early_attacker_kills=tuple(acc.early_attacker_kills),
+            early_defender_kills=tuple(acc.early_defender_kills),
+            initial_contact_distances=tuple(acc.initial_contact_distances),
+            defender_spread_distances=tuple(acc.defender_spread_distances),
         )
     return results
 
@@ -795,9 +1133,15 @@ def load_parquet_trace_map_stats(
     map_name: str,
     *,
     attacking_team: int | None = None,
+    include_sample_metrics: bool = True,
 ) -> EngineMapStats:
     """Load :class:`EngineMapStats` for a single map from ingested v2 Parquet traces."""
-    dataset = load_parquet_trace_distributions(trace_root, map_name=map_name, attacking_team=attacking_team)
+    dataset = load_parquet_trace_distributions(
+        trace_root,
+        map_name=map_name,
+        attacking_team=attacking_team,
+        include_sample_metrics=include_sample_metrics,
+    )
     stats = dataset.get(map_name)
     if stats is None:
         raise FileNotFoundError(f"no usable parquet traces for map {map_name!r} under {trace_root}")
@@ -1175,41 +1519,187 @@ def _resolve_map_spec(source: MapSpecSource) -> tuple[MapSpec, bool]:
     return source(), True
 
 
-def _apply_params_to_tables(tables: SimStaticTables, theta: jax.Array) -> SimStaticTables:
-    """Scale ``BallisticsTables`` combat fields from parameter vector ``theta``."""
+def _apply_params_to_tables(
+    tables: SimStaticTables,
+    theta: jax.Array,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
+) -> SimStaticTables:
+    """Scale ``BallisticsTables`` combat fields from parameter vector ``theta`` by name."""
+    idx_by_name = {name: i for i, name in enumerate(param_names)}
+    if not (_BALLISTICS_PARAM_NAMES & idx_by_name.keys()):
+        return tables
     base_wt = (
         tables.weapon_tables if isinstance(tables.weapon_tables, BallisticsTables) else default_ballistics_tables()
     )
-    dmg_scale = theta[0].astype(jnp.float32)
-    spread_scale = theta[1].astype(jnp.float32)
-    recoil_scale = theta[2].astype(jnp.float32)
-    cadence_scale = theta[3].astype(jnp.float32)
-    supp_scale = theta[4].astype(jnp.float32)
-    def_dmg_scale = theta[8].astype(jnp.float32)
-    def_spread_scale = theta[9].astype(jnp.float32)
-    tuned_wt = base_wt._replace(
-        base_damage=base_wt.base_damage * dmg_scale,
-        min_damage=base_wt.min_damage * dmg_scale,
-        spread_hip=base_wt.spread_hip * spread_scale,
-        spread_ads=base_wt.spread_ads * spread_scale,
-        spread_per_shot=base_wt.spread_per_shot * spread_scale,
-        recoil_pitch_per_shot=base_wt.recoil_pitch_per_shot * recoil_scale,
-        recoil_yaw_per_shot=base_wt.recoil_yaw_per_shot * recoil_scale,
-        fire_interval=base_wt.fire_interval * cadence_scale,
-        suppression_increment=base_wt.suppression_increment * supp_scale,
-        defender_damage_scale=def_dmg_scale,
-        defender_spread_scale=def_spread_scale,
-    )
+    updates: dict[str, jax.Array] = {}
+    if "damage_scale" in idx_by_name:
+        dmg_scale = theta[idx_by_name["damage_scale"]].astype(jnp.float32)
+        updates["base_damage"] = base_wt.base_damage * dmg_scale
+        updates["min_damage"] = base_wt.min_damage * dmg_scale
+    if "spread_scale" in idx_by_name:
+        spread_scale = theta[idx_by_name["spread_scale"]].astype(jnp.float32)
+        updates["spread_hip"] = base_wt.spread_hip * spread_scale
+        updates["spread_ads"] = base_wt.spread_ads * spread_scale
+        updates["spread_per_shot"] = base_wt.spread_per_shot * spread_scale
+    if "recoil_scale" in idx_by_name:
+        recoil_scale = theta[idx_by_name["recoil_scale"]].astype(jnp.float32)
+        updates["recoil_pitch_per_shot"] = base_wt.recoil_pitch_per_shot * recoil_scale
+        updates["recoil_yaw_per_shot"] = base_wt.recoil_yaw_per_shot * recoil_scale
+    if "fire_interval_scale" in idx_by_name:
+        cadence_scale = theta[idx_by_name["fire_interval_scale"]].astype(jnp.float32)
+        updates["fire_interval"] = base_wt.fire_interval * cadence_scale
+    if "suppression_scale" in idx_by_name:
+        supp_scale = theta[idx_by_name["suppression_scale"]].astype(jnp.float32)
+        updates["suppression_increment"] = base_wt.suppression_increment * supp_scale
+    if "defender_damage_scale" in idx_by_name:
+        updates["defender_damage_scale"] = theta[idx_by_name["defender_damage_scale"]].astype(jnp.float32)
+    if "defender_spread_scale" in idx_by_name:
+        updates["defender_spread_scale"] = theta[idx_by_name["defender_spread_scale"]].astype(jnp.float32)
+    tuned_wt = base_wt._replace(**updates)
     return tables._replace(weapon_tables=tuned_wt)
 
 
-def _apply_params_to_policy(base_params: ScriptedPolicyParams, theta: jax.Array) -> ScriptedPolicyParams:
-    """Attach tunable scalar fields from ``theta`` onto :class:`ScriptedPolicyParams`."""
-    return base_params._replace(
-        fire_angle_deg=cast(float, theta[5].astype(jnp.float32)),
-        cover_health_threshold=cast(float, theta[6].astype(jnp.float32)),
-        max_yaw_step_deg=cast(float, theta[7].astype(jnp.float32)),
+def _apply_params_to_policy(
+    base_params: ScriptedPolicyParams,
+    theta: jax.Array,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
+) -> ScriptedPolicyParams:
+    """Attach tunable scalar fields from ``theta`` onto :class:`ScriptedPolicyParams` by name."""
+    idx_by_name = {name: i for i, name in enumerate(param_names)}
+    updates: dict[str, Any] = {}
+    for float_field in (
+        "arrive_radius",
+        "cover_health_threshold",
+        "cover_suppression_threshold",
+        "tactical_reload_clip_frac",
+        "max_yaw_step_deg",
+        "yaw_gain",
+        "fire_angle_deg",
+        "aim_error_deg",
+        "defender_anchor_frac",
+        "defender_anchor_spread_radius",
+    ):
+        if float_field in idx_by_name:
+            updates[float_field] = cast(float, theta[idx_by_name[float_field]].astype(jnp.float32))
+    if "defender_patrol_enabled" in idx_by_name:
+        patrol_flag = theta[idx_by_name["defender_patrol_enabled"]].astype(jnp.float32) >= jnp.float32(0.5)
+        updates["defender_patrol_enabled"] = cast(bool, patrol_flag)
+    if "defender_patrol_period_ticks" in idx_by_name:
+        period_val = jnp.maximum(
+            jnp.rint(theta[idx_by_name["defender_patrol_period_ticks"]]).astype(jnp.int32),
+            jnp.int32(3),
+        )
+        updates["defender_patrol_period_ticks"] = cast(int, period_val)
+    if "defender_investigate_ticks" in idx_by_name:
+        invest_val = jnp.maximum(
+            jnp.rint(theta[idx_by_name["defender_investigate_ticks"]]).astype(jnp.int32),
+            jnp.int32(0),
+        )
+        updates["defender_investigate_ticks"] = cast(int, invest_val)
+    return base_params._replace(**updates) if updates else base_params
+
+
+def scripted_policy_params_from_calibration(
+    calibrated: Mapping[str, Any],
+    *,
+    tables: SimStaticTables | None = None,
+    rules: ObjectiveRules | None = None,
+    base: ScriptedPolicyParams | None = None,
+) -> ScriptedPolicyParams:
+    """Build concrete :class:`ScriptedPolicyParams` from a calibration report or parameter mapping."""
+    params_map: Mapping[str, Any] = calibrated
+    fit_block = calibrated.get("fit")
+    if isinstance(fit_block, Mapping) and isinstance(fit_block.get("params"), Mapping):
+        params_map = fit_block["params"]
+
+    resolved_base = default_scripted_params(tables, rules) if base is None else base
+    updates: dict[str, Any] = {}
+    for float_field in (
+        "arrive_radius",
+        "cover_health_threshold",
+        "cover_suppression_threshold",
+        "tactical_reload_clip_frac",
+        "max_yaw_step_deg",
+        "yaw_gain",
+        "fire_angle_deg",
+        "aim_error_deg",
+        "defender_anchor_frac",
+        "defender_anchor_spread_radius",
+    ):
+        val = params_map.get(float_field)
+        if val is not None and not isinstance(val, bool) and isinstance(val, (int, float)):
+            updates[float_field] = float(val)
+    if "defender_patrol_enabled" in params_map:
+        raw_patrol = params_map["defender_patrol_enabled"]
+        if isinstance(raw_patrol, bool):
+            updates["defender_patrol_enabled"] = raw_patrol
+        elif isinstance(raw_patrol, (int, float)):
+            updates["defender_patrol_enabled"] = bool(float(raw_patrol) >= 0.5)
+    if "defender_patrol_period_ticks" in params_map:
+        raw_period = params_map["defender_patrol_period_ticks"]
+        if not isinstance(raw_period, bool) and isinstance(raw_period, (int, float)):
+            updates["defender_patrol_period_ticks"] = max(3, round(float(raw_period)))
+    if "defender_investigate_ticks" in params_map:
+        raw_inv = params_map["defender_investigate_ticks"]
+        if not isinstance(raw_inv, bool) and isinstance(raw_inv, (int, float)):
+            updates["defender_investigate_ticks"] = max(0, round(float(raw_inv)))
+    return resolved_base._replace(**updates) if updates else resolved_base
+
+
+def _serialize_scripted_policy_params(params: ScriptedPolicyParams) -> dict[str, float | int | bool]:
+    """Serialize scalar :class:`ScriptedPolicyParams` fields into a JSON-friendly dictionary."""
+    return {
+        "arrive_radius": float(params.arrive_radius),
+        "cover_health_threshold": float(params.cover_health_threshold),
+        "cover_suppression_threshold": float(params.cover_suppression_threshold),
+        "tactical_reload_clip_frac": float(params.tactical_reload_clip_frac),
+        "max_yaw_step_deg": float(params.max_yaw_step_deg),
+        "yaw_gain": float(params.yaw_gain),
+        "fire_angle_deg": float(params.fire_angle_deg),
+        "aim_error_deg": float(params.aim_error_deg),
+        "defender_patrol_enabled": bool(params.defender_patrol_enabled),
+        "defender_anchor_frac": float(params.defender_anchor_frac),
+        "defender_anchor_spread_radius": float(params.defender_anchor_spread_radius),
+        "defender_patrol_period_ticks": int(params.defender_patrol_period_ticks),
+        "defender_investigate_ticks": int(params.defender_investigate_ticks),
+    }
+
+
+def _min_attacker_defender_distance(
+    pos: jax.Array,
+    active_mask: jax.Array,
+    alive: jax.Array,
+    team: jax.Array,
+    attacking_team: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(min_dist[B], has_pair[B])`` between active alive attackers and defenders."""
+    att_alive = active_mask & alive & (team == attacking_team)
+    def_alive = active_mask & alive & (team != attacking_team)
+    pair_mask = att_alive[:, :, None] & def_alive[:, None, :]
+    diff = pos[:, :, None, :] - pos[:, None, :, :]
+    dist_mat = jnp.linalg.norm(diff, axis=-1)
+    min_dist = jnp.min(jnp.where(pair_mask, dist_mat, jnp.float32(jnp.inf)), axis=(-2, -1))
+    has_pair = jnp.any(pair_mask, axis=(-2, -1))
+    return jnp.where(has_pair, min_dist, jnp.float32(0.0)).astype(jnp.float32), has_pair
+
+
+def _defender_mean_spread_distance(
+    pos: jax.Array,
+    active_mask: jax.Array,
+    alive: jax.Array,
+    team: jax.Array,
+    attacking_team: int,
+) -> jax.Array:
+    """Return mean 3D distance ``float32[B]`` of alive defenders from the alive defender centroid."""
+    def_alive = active_mask & alive & (team != attacking_team)
+    def_alive_f = def_alive.astype(jnp.float32)
+    def_cnt = jnp.sum(def_alive_f, axis=-1)
+    centroid = jnp.sum(pos * def_alive_f[..., None], axis=1) / jnp.maximum(def_cnt[:, None], jnp.float32(1.0))
+    dists = jnp.linalg.norm(pos - centroid[:, None, :], axis=-1)
+    mean_spread = jnp.sum(jnp.where(def_alive, dists, jnp.float32(0.0)), axis=-1) / jnp.maximum(
+        def_cnt, jnp.float32(1.0)
     )
+    return jnp.where(def_cnt >= jnp.float32(2.0), mean_spread, jnp.float32(0.0)).astype(jnp.float32)
 
 
 def _rollout_map_metrics(
@@ -1221,19 +1711,57 @@ def _rollout_map_metrics(
     *,
     batch_size: int,
     horizon: int,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
 ) -> SimMapMetrics:
     """Run a pure-JAX ``lax.scan`` rollout for one map and return per-lane distribution arrays."""
-    tables_t = _apply_params_to_tables(tables, theta)
-    policy_params = _apply_params_to_policy(default_scripted_params(tables_t, rules), theta)
+    tables_t = _apply_params_to_tables(tables, theta, param_names)
+    policy_params = _apply_params_to_policy(default_scripted_params(tables_t, rules), theta, param_names)
     k_reset, k_scan = jax.random.split(key)
     init_state, _ = sim_reset(k_reset, tables_t, config, batch_size=batch_size, rules=rules)
-    init_att_kills = jnp.zeros((batch_size,), dtype=jnp.float32)
+
+    early_window_ticks = max(1, round(_EARLY_WINDOW_S / float(config.dt)))
+    spread_probe_tick = min(max(1, round(_DEFENDER_SPREAD_PROBE_S / float(config.dt))), horizon)
+    zeros_b = jnp.zeros((batch_size,), dtype=jnp.float32)
+    false_b = jnp.zeros((batch_size,), dtype=jnp.bool_)
 
     def _scan_body(
-        carry: tuple[Any, jax.Array, jax.Array],
-        _: None,
-    ) -> tuple[tuple[Any, jax.Array, jax.Array], None]:
-        state, att_kills, k = carry
+        carry: tuple[
+            Any,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+        ],
+        step_idx: jax.Array,
+    ) -> tuple[
+        tuple[
+            Any,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+        ],
+        None,
+    ]:
+        (
+            state,
+            att_kills,
+            def_kills,
+            early_att_kills,
+            early_def_kills,
+            first_contact_dist,
+            has_contact,
+            spread_dist,
+            k,
+        ) = carry
         k_next, k_pol, k_step = jax.random.split(k, 3)
         action = scripted_sim_action(
             k_pol,
@@ -1252,16 +1780,79 @@ def _rollout_map_metrics(
             rules=rules,
             max_ticks=horizon,
         )
+        kills_f = step_out.info["kills"].astype(jnp.float32)
         att_mask = next_state.agents.active_mask & (next_state.agents.team == rules.attacking_team)
-        step_kills = jnp.sum(step_out.info["kills"].astype(jnp.float32) * att_mask.astype(jnp.float32), axis=-1)
-        return (next_state, att_kills + step_kills, k_next), None
+        def_mask = next_state.agents.active_mask & (next_state.agents.team != rules.attacking_team)
+        step_att_kills = jnp.sum(kills_f * att_mask.astype(jnp.float32), axis=-1)
+        step_def_kills = jnp.sum(kills_f * def_mask.astype(jnp.float32), axis=-1)
+        is_early = (step_idx <= jnp.int32(early_window_ticks)).astype(jnp.float32)
 
-    (final_state, total_att_kills, _), _ = jax.lax.scan(
+        any_contact = jnp.any(step_out.info["damage_dealt"] > jnp.float32(0.0), axis=-1) | jnp.any(
+            step_out.info["kills"] > jnp.int32(0), axis=-1
+        )
+        pair_dist, has_pair = _min_attacker_defender_distance(
+            state.agents.pos,
+            state.agents.active_mask,
+            state.agents.alive,
+            state.agents.team,
+            rules.attacking_team,
+        )
+        record_contact = (~has_contact) & any_contact & has_pair
+        next_contact_dist = jnp.where(record_contact, pair_dist, first_contact_dist)
+        next_has_contact = has_contact | record_contact
+
+        step_spread = _defender_mean_spread_distance(
+            next_state.agents.pos,
+            next_state.agents.active_mask,
+            next_state.agents.alive,
+            next_state.agents.team,
+            rules.attacking_team,
+        )
+        next_spread = jnp.where(step_idx == jnp.int32(spread_probe_tick), step_spread, spread_dist)
+
+        return (
+            (
+                next_state,
+                att_kills + step_att_kills,
+                def_kills + step_def_kills,
+                early_att_kills + step_att_kills * is_early,
+                early_def_kills + step_def_kills * is_early,
+                next_contact_dist,
+                next_has_contact,
+                next_spread,
+                k_next,
+            ),
+            None,
+        )
+
+    step_indices = jnp.arange(1, horizon + 1, dtype=jnp.int32)
+    (
+        (
+            final_state,
+            total_att_kills,
+            total_def_kills,
+            total_early_att_kills,
+            total_early_def_kills,
+            first_contact_dist,
+            has_contact,
+            defender_spread_dist,
+            _,
+        ),
+        _,
+    ) = jax.lax.scan(
         _scan_body,
-        (init_state, init_att_kills, k_scan),
-        None,
-        length=horizon,
+        (init_state, zeros_b, zeros_b, zeros_b, zeros_b, zeros_b, false_b, zeros_b, k_scan),
+        step_indices,
     )
+
+    fallback_contact_dist, _ = _min_attacker_defender_distance(
+        final_state.agents.pos,
+        final_state.agents.active_mask,
+        final_state.agents.alive,
+        final_state.agents.team,
+        rules.attacking_team,
+    )
+    resolved_contact_dist = jnp.where(has_contact, first_contact_dist, fallback_contact_dist)
 
     durations_s = final_state.tick.astype(jnp.float32) * jnp.float32(config.dt)
     att_mask = final_state.agents.active_mask & (final_state.agents.team == rules.attacking_team)
@@ -1284,6 +1875,11 @@ def _rollout_map_metrics(
         attacker_kills=total_att_kills.astype(jnp.float32),
         objective_progress=obj_prog.astype(jnp.float32),
         win_rate=win_rate.astype(jnp.float32),
+        defender_kills=total_def_kills.astype(jnp.float32),
+        early_attacker_kills=total_early_att_kills.astype(jnp.float32),
+        early_defender_kills=total_early_def_kills.astype(jnp.float32),
+        initial_contact_distances=resolved_contact_dist.astype(jnp.float32),
+        defender_spread_distances=defender_spread_dist.astype(jnp.float32),
     )
 
 
@@ -1295,8 +1891,18 @@ def _eval_map_metrics_entry(  # noqa: PLR0917 - positional for jax.jit static_ar
     rules: ObjectiveRules,
     batch_size: int,
     horizon: int,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
 ) -> SimMapMetrics:
-    return _rollout_map_metrics(theta, key, tables, config, rules, batch_size=batch_size, horizon=horizon)
+    return _rollout_map_metrics(
+        theta,
+        key,
+        tables,
+        config,
+        rules,
+        batch_size=batch_size,
+        horizon=horizon,
+        param_names=param_names,
+    )
 
 
 def _sep_cma_minimize_entry(  # noqa: PLR0917 - positional for jax.jit static/donate markers
@@ -1334,6 +1940,7 @@ def _eval_pop_map_loss_entry(  # noqa: PLR0917 - positional for jax.jit static_a
     batch_size: int,
     horizon: int,
     weights: LossWeights,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
 ) -> jax.Array:
     def _one(theta: jax.Array) -> jax.Array:
         metrics = _rollout_map_metrics(
@@ -1344,14 +1951,15 @@ def _eval_pop_map_loss_entry(  # noqa: PLR0917 - positional for jax.jit static_a
             rules,
             batch_size=batch_size,
             horizon=horizon,
+            param_names=param_names,
         )
         return _map_loss_jax(metrics, target, weights)
 
     return jax.vmap(_one)(candidates)
 
 
-_JIT_EVAL_MAP = jax.jit(_eval_map_metrics_entry, static_argnums=(3, 4, 5, 6))
-_JIT_EVAL_POP_MAP_LOSS = jax.jit(_eval_pop_map_loss_entry, static_argnums=(3, 4, 6, 7, 8))
+_JIT_EVAL_MAP = jax.jit(_eval_map_metrics_entry, static_argnums=(3, 4, 5, 6, 7))
+_JIT_EVAL_POP_MAP_LOSS = jax.jit(_eval_pop_map_loss_entry, static_argnums=(3, 4, 6, 7, 8, 9))
 _JIT_CMA_ASK = jax.jit(gpu_calibrate.cma_ask, static_argnames=("popsize",))
 _JIT_CMA_TELL = jax.jit(gpu_calibrate.cma_tell)
 _JIT_SEP_CMA_ASK = jax.jit(gpu_calibrate.sep_cma_ask, static_argnames=("popsize",))
@@ -1368,6 +1976,32 @@ def _prepare_target_arrays(stats: EngineMapStats) -> _MapTargetArrays:
     kills_scale = float(np.mean(stats.attacker_kills)) if stats.attacker_kills else 1.0
     prog = jnp.asarray(stats.objective_progress, dtype=jnp.float32) if stats.objective_progress else None
     win = jnp.float32(stats.win_rate) if stats.win_rate is not None else None
+    def_kls = jnp.asarray(stats.defender_kills, dtype=jnp.float32) if stats.defender_kills else None
+    def_kls_scale = jnp.float32(max(float(np.mean(stats.defender_kills)), 1.0)) if stats.defender_kills else None
+    early_att = jnp.asarray(stats.early_attacker_kills, dtype=jnp.float32) if stats.early_attacker_kills else None
+    early_att_scale = (
+        jnp.float32(max(float(np.mean(stats.early_attacker_kills)), 1.0)) if stats.early_attacker_kills else None
+    )
+    early_def = jnp.asarray(stats.early_defender_kills, dtype=jnp.float32) if stats.early_defender_kills else None
+    early_def_scale = (
+        jnp.float32(max(float(np.mean(stats.early_defender_kills)), 1.0)) if stats.early_defender_kills else None
+    )
+    contact_d = (
+        jnp.asarray(stats.initial_contact_distances, dtype=jnp.float32) if stats.initial_contact_distances else None
+    )
+    contact_scale = (
+        jnp.float32(max(float(np.mean(stats.initial_contact_distances)), 1.0))
+        if stats.initial_contact_distances
+        else None
+    )
+    spread_d = (
+        jnp.asarray(stats.defender_spread_distances, dtype=jnp.float32) if stats.defender_spread_distances else None
+    )
+    spread_scale = (
+        jnp.float32(max(float(np.mean(stats.defender_spread_distances)), 1.0))
+        if stats.defender_spread_distances
+        else None
+    )
     return _MapTargetArrays(
         durations_s=dur,
         duration_scale=jnp.float32(max(dur_scale, 1.0)),
@@ -1376,6 +2010,16 @@ def _prepare_target_arrays(stats: EngineMapStats) -> _MapTargetArrays:
         kills_scale=jnp.float32(max(kills_scale, 1.0)),
         objective_progress=prog,
         win_rate=win,
+        defender_kills=def_kls,
+        defender_kills_scale=def_kls_scale,
+        early_attacker_kills=early_att,
+        early_attacker_kills_scale=early_att_scale,
+        early_defender_kills=early_def,
+        early_defender_kills_scale=early_def_scale,
+        initial_contact_distances=contact_d,
+        initial_contact_scale=contact_scale,
+        defender_spread_distances=spread_d,
+        defender_spread_scale=spread_scale,
     )
 
 
@@ -1403,6 +2047,57 @@ def _map_loss_jax(sim: SimMapMetrics, target: _MapTargetArrays, weights: LossWei
         err_w = jnp.abs(sim.win_rate - target.win_rate)
         total = total + jnp.float32(weights.win_rate) * err_w
         weight_sum += weights.win_rate
+    if target.defender_kills is not None and target.defender_kills_scale is not None and weights.defender_kills > 0.0:
+        emd_dk = (
+            gpu_calibrate.wasserstein_1d_samples(sim.defender_kills, target.defender_kills)
+            / target.defender_kills_scale
+        )
+        total = total + jnp.float32(weights.defender_kills) * emd_dk
+        weight_sum += weights.defender_kills
+    if (
+        target.early_attacker_kills is not None
+        and target.early_attacker_kills_scale is not None
+        and weights.early_attacker_kills > 0.0
+    ):
+        emd_eak = (
+            gpu_calibrate.wasserstein_1d_samples(sim.early_attacker_kills, target.early_attacker_kills)
+            / target.early_attacker_kills_scale
+        )
+        total = total + jnp.float32(weights.early_attacker_kills) * emd_eak
+        weight_sum += weights.early_attacker_kills
+    if (
+        target.early_defender_kills is not None
+        and target.early_defender_kills_scale is not None
+        and weights.early_defender_kills > 0.0
+    ):
+        emd_edk = (
+            gpu_calibrate.wasserstein_1d_samples(sim.early_defender_kills, target.early_defender_kills)
+            / target.early_defender_kills_scale
+        )
+        total = total + jnp.float32(weights.early_defender_kills) * emd_edk
+        weight_sum += weights.early_defender_kills
+    if (
+        target.initial_contact_distances is not None
+        and target.initial_contact_scale is not None
+        and weights.initial_contact_distance > 0.0
+    ):
+        emd_ic = (
+            gpu_calibrate.wasserstein_1d_samples(sim.initial_contact_distances, target.initial_contact_distances)
+            / target.initial_contact_scale
+        )
+        total = total + jnp.float32(weights.initial_contact_distance) * emd_ic
+        weight_sum += weights.initial_contact_distance
+    if (
+        target.defender_spread_distances is not None
+        and target.defender_spread_scale is not None
+        and weights.defender_spread_distance > 0.0
+    ):
+        emd_ds = (
+            gpu_calibrate.wasserstein_1d_samples(sim.defender_spread_distances, target.defender_spread_distances)
+            / target.defender_spread_scale
+        )
+        total = total + jnp.float32(weights.defender_spread_distance) * emd_ds
+        weight_sum += weights.defender_spread_distance
     if weight_sum <= 0.0:
         return jnp.float32(0.0)
     return (total / jnp.float32(weight_sum)).astype(jnp.float32)
@@ -1476,9 +2171,10 @@ def _evaluate_single_map_row(
     batch_size: int,
     horizon: int,
     weights: LossWeights,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
 ) -> tuple[dict[str, float | None], bool]:
     spec, owned = _resolve_map_spec(source)
-    metrics = _JIT_EVAL_MAP(theta, map_key, spec.tables, spec.config, spec.rules, batch_size, horizon)
+    metrics = _JIT_EVAL_MAP(theta, map_key, spec.tables, spec.config, spec.rules, batch_size, horizon, param_names)
     loss_val = float(_map_loss_jax(metrics, target, weights))
 
     s_dur_m = float(jnp.mean(metrics.durations_s))
@@ -1492,6 +2188,17 @@ def _evaluate_single_map_row(
     s_win_m = float(metrics.win_rate)
     e_win_m = stats.win_rate
 
+    s_def_kills_m = float(jnp.mean(metrics.defender_kills))
+    e_def_kills_m = float(np.mean(stats.defender_kills)) if stats.defender_kills else None
+    s_early_att_m = float(jnp.mean(metrics.early_attacker_kills))
+    e_early_att_m = float(np.mean(stats.early_attacker_kills)) if stats.early_attacker_kills else None
+    s_early_def_m = float(jnp.mean(metrics.early_defender_kills))
+    e_early_def_m = float(np.mean(stats.early_defender_kills)) if stats.early_defender_kills else None
+    s_contact_m = float(jnp.mean(metrics.initial_contact_distances))
+    e_contact_m = float(np.mean(stats.initial_contact_distances)) if stats.initial_contact_distances else None
+    s_spread_m = float(jnp.mean(metrics.defender_spread_distances))
+    e_spread_m = float(np.mean(stats.defender_spread_distances)) if stats.defender_spread_distances else None
+
     row: dict[str, float | None] = {
         "loss": loss_val,
         "sim_mean_duration_s": s_dur_m,
@@ -1503,6 +2210,25 @@ def _evaluate_single_map_row(
         "sim_mean_kills": s_kills_m,
         "engine_mean_kills": e_kills_m,
         "emd_kills": _emd_1d_optional(metrics.attacker_kills, stats.attacker_kills),
+        "sim_mean_defender_kills": s_def_kills_m,
+        "engine_mean_defender_kills": e_def_kills_m,
+        "emd_defender_kills": _emd_1d_optional(metrics.defender_kills, stats.defender_kills),
+        "sim_mean_early_attacker_kills": s_early_att_m,
+        "engine_mean_early_attacker_kills": e_early_att_m,
+        "emd_early_attacker_kills": _emd_1d_optional(metrics.early_attacker_kills, stats.early_attacker_kills),
+        "sim_mean_early_defender_kills": s_early_def_m,
+        "engine_mean_early_defender_kills": e_early_def_m,
+        "emd_early_defender_kills": _emd_1d_optional(metrics.early_defender_kills, stats.early_defender_kills),
+        "sim_mean_initial_contact_distance": s_contact_m,
+        "engine_mean_initial_contact_distance": e_contact_m,
+        "emd_initial_contact_distance": _emd_1d_optional(
+            metrics.initial_contact_distances, stats.initial_contact_distances
+        ),
+        "sim_mean_defender_spread_distance": s_spread_m,
+        "engine_mean_defender_spread_distance": e_spread_m,
+        "emd_defender_spread_distance": _emd_1d_optional(
+            metrics.defender_spread_distances, stats.defender_spread_distances
+        ),
         "sim_mean_objective_progress": s_prog_m,
         "engine_mean_objective_progress": e_prog_m,
         "emd_objective_progress": _emd_1d_optional(metrics.objective_progress, stats.objective_progress),
@@ -1525,6 +2251,7 @@ def _evaluate_map_report(
     batch_size: int,
     horizon: int,
     weights: LossWeights,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
 ) -> tuple[dict[str, dict[str, float | None]], dict[str, float | None]]:
     per_map: dict[str, dict[str, float | None]] = {}
     keys = jax.random.split(eval_key, max(len(names), 1))
@@ -1549,6 +2276,7 @@ def _evaluate_map_report(
             batch_size=batch_size,
             horizon=horizon,
             weights=weights,
+            param_names=param_names,
         )
         if owned:
             jax.clear_caches()
@@ -1586,6 +2314,7 @@ def _eval_population_chunk(
     batch_size: int,
     horizon: int,
     weights: LossWeights,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
 ) -> tuple[list[jax.Array], bool]:
     loaded: list[tuple[int, MapSpec]] = []
     any_owned = False
@@ -1605,6 +2334,7 @@ def _eval_population_chunk(
             batch_size,
             horizon,
             weights,
+            param_names,
         )
         chunk_losses.append(jnp.asarray(np.asarray(jax.device_get(raw_losses), dtype=np.float32), dtype=jnp.float32))
     loaded.clear()
@@ -1627,6 +2357,7 @@ def _run_optimizer_chunked(
     horizon: int,
     weights: LossWeights,
     chunk_size: int,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
 ) -> tuple[jax.Array, float]:
     """Run CMA-ES / Sep-CMA-ES while keeping at most ``chunk_size`` fit maps loaded at once."""
     chunks = [
@@ -1647,6 +2378,7 @@ def _run_optimizer_chunked(
                 batch_size=batch_size,
                 horizon=horizon,
                 weights=weights,
+                param_names=param_names,
             )
             per_map_losses.extend(chunk_losses)
             if rotating:
@@ -1726,6 +2458,7 @@ def _fit_and_eval_single_chunk(
     horizon: int,
     weights: LossWeights,
     donate_state: bool,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
 ) -> tuple[float, jax.Array, float, dict[str, dict[str, float | None]], dict[str, float | None], bool]:
     loaded_fit: dict[str, MapSpec] = {}
     any_fit_owned = False
@@ -1741,7 +2474,14 @@ def _fit_and_eval_single_chunk(
         per_map_losses = [
             _map_loss_jax(
                 _rollout_map_metrics(
-                    theta, mk, spec.tables, spec.config, spec.rules, batch_size=batch_size, horizon=horizon
+                    theta,
+                    mk,
+                    spec.tables,
+                    spec.config,
+                    spec.rules,
+                    batch_size=batch_size,
+                    horizon=horizon,
+                    param_names=param_names,
                 ),
                 tgt,
                 weights,
@@ -1760,6 +2500,7 @@ def _fit_and_eval_single_chunk(
         batch_size=batch_size,
         horizon=horizon,
         weights=weights,
+        param_names=param_names,
     )
     initial_loss = float(np.mean([row["loss"] for row in init_per_map.values() if row["loss"] is not None]))
 
@@ -1783,6 +2524,7 @@ def _fit_and_eval_single_chunk(
         batch_size=batch_size,
         horizon=horizon,
         weights=weights,
+        param_names=param_names,
     )
     loaded_fit.clear()
     return initial_loss, best_x, best_loss_raw, fit_per_map, fit_tau, any_fit_owned
@@ -1808,6 +2550,7 @@ def _fit_and_eval_chunked(
     horizon: int,
     weights: LossWeights,
     chunk_size: int,
+    param_names: tuple[str, ...] = _DEFAULT_PARAM_NAMES,
 ) -> tuple[float, jax.Array, float, dict[str, dict[str, float | None]], dict[str, float | None]]:
     init_per_map, _ = _evaluate_map_report(
         init_theta,
@@ -1819,6 +2562,7 @@ def _fit_and_eval_chunked(
         batch_size=batch_size,
         horizon=horizon,
         weights=weights,
+        param_names=param_names,
     )
     initial_loss = float(np.mean([row["loss"] for row in init_per_map.values() if row["loss"] is not None]))
     best_x, best_loss_raw = _run_optimizer_chunked(
@@ -1836,6 +2580,7 @@ def _fit_and_eval_chunked(
         horizon=horizon,
         weights=weights,
         chunk_size=chunk_size,
+        param_names=param_names,
     )
     fit_per_map, fit_tau = _evaluate_map_report(
         best_x,
@@ -1847,6 +2592,7 @@ def _fit_and_eval_chunked(
         batch_size=batch_size,
         horizon=horizon,
         weights=weights,
+        param_names=param_names,
     )
     return initial_loss, best_x, best_loss_raw, fit_per_map, fit_tau
 
@@ -1867,8 +2613,14 @@ def _validate_calibrate_args(
         raise ValueError(f"horizon must be >= 1, got {horizon}")
     if fit_maps_at_once is not None and fit_maps_at_once < 1:
         raise ValueError(f"fit_maps_at_once must be >= 1, got {fit_maps_at_once}")
-    if len(param_specs) != len(DEFAULT_PARAM_SPECS):
-        raise ValueError(f"expected {len(DEFAULT_PARAM_SPECS)} parameter specs, got {len(param_specs)}")
+    if not param_specs:
+        raise ValueError("param_specs must be non-empty")
+    names = [p.name for p in param_specs]
+    if len(set(names)) != len(names):
+        raise ValueError(f"duplicate calibration parameter names: {names}")
+    unknown = [n for n in names if n not in _SUPPORTED_PARAM_NAMES]
+    if unknown:
+        raise ValueError(f"unsupported calibration parameter names: {unknown}")
 
 
 def calibrate_maps_gpu(
@@ -1920,6 +2672,7 @@ def calibrate_maps_gpu(
     )
 
     t0 = time.perf_counter()
+    param_names = tuple(spec.name for spec in param_specs)
     targets = {name: _prepare_target_arrays(engine_stats[name]) for name in (*fit_names, *held_names)}
 
     low = jnp.asarray([p.low for p in param_specs], dtype=jnp.float32)
@@ -1960,6 +2713,7 @@ def calibrate_maps_gpu(
             horizon=horizon,
             weights=weights,
             donate_state=donate_state,
+            param_names=param_names,
         )
         if any_fit_owned:
             jax.clear_caches()
@@ -1984,6 +2738,7 @@ def calibrate_maps_gpu(
             horizon=horizon,
             weights=weights,
             chunk_size=effective_chunk,
+            param_names=param_names,
         )
 
     best_x_np = np.asarray(jax.device_get(best_x), dtype=np.float32)
@@ -1999,8 +2754,11 @@ def calibrate_maps_gpu(
         batch_size=batch_size,
         horizon=horizon,
         weights=weights,
+        param_names=param_names,
     )
     elapsed = time.perf_counter() - t0
+    fitted_params_dict = {spec.name: float(best_x_np[i]) for i, spec in enumerate(param_specs)}
+    fitted_policy = scripted_policy_params_from_calibration(fitted_params_dict)
 
     report: dict[str, Any] = {
         "fit": {
@@ -2013,9 +2771,10 @@ def calibrate_maps_gpu(
             "horizon": int(horizon),
             "initial_loss": initial_loss,
             "best_loss": best_loss,
-            "params": {spec.name: float(best_x_np[i]) for i, spec in enumerate(param_specs)},
+            "params": fitted_params_dict,
             "bounds": {spec.name: [spec.low, spec.high] for spec in param_specs},
         },
+        "scripted_policy_params": _serialize_scripted_policy_params(fitted_policy),
         "fit_maps": fit_names,
         "held_out_maps": held_names,
         "kendall_tau": held_tau,
@@ -2033,6 +2792,63 @@ def calibrate_maps_gpu(
     return report
 
 
+def calibrate_scripted_defenders_from_parquet(
+    map_specs: Mapping[str, MapSpecSource],
+    trace_root: Path,
+    *,
+    map_names: Sequence[str] | None = None,
+    attacking_team: int | None = None,
+    fit_maps: Sequence[str] | None = None,
+    held_out_maps: Sequence[str] | None = None,
+    held_out_count: int | None = None,
+    split_seed: int = 0,
+    param_specs: Sequence[CalibrationParamSpec] = SCRIPTED_DEFENDER_PARAM_SPECS,
+    weights: LossWeights = DEFAULT_LOSS_WEIGHTS,
+    optimizer: OptimizerKind = "sep_cma",
+    generations: int = 8,
+    popsize: int | None = None,
+    sigma0: float = 0.3,
+    batch_size: int = 8,
+    horizon: int = 300,
+    seed: int = 0,
+    donate_state: bool = False,
+    fit_maps_at_once: int | None = None,
+    out_path: Path | None = None,
+) -> tuple[ScriptedPolicyParams, dict[str, Any]]:
+    """Fit scripted defender :class:`ScriptedPolicyParams` directly from ingested Parquet traces."""
+    all_targets = load_parquet_trace_distributions(trace_root, attacking_team=attacking_team)
+    if map_names is not None:
+        selected = set(map_names)
+        targets = {name: stats for name, stats in all_targets.items() if name in selected}
+    else:
+        targets = all_targets
+    if not targets:
+        raise FileNotFoundError(f"no usable parquet traces found under {trace_root}")
+
+    report = calibrate_maps_gpu(
+        map_specs,
+        targets,
+        fit_maps=fit_maps,
+        held_out_maps=held_out_maps,
+        held_out_count=held_out_count,
+        split_seed=split_seed,
+        param_specs=param_specs,
+        weights=weights,
+        optimizer=optimizer,
+        generations=generations,
+        popsize=popsize,
+        sigma0=sigma0,
+        batch_size=batch_size,
+        horizon=horizon,
+        seed=seed,
+        donate_state=donate_state,
+        fit_maps_at_once=fit_maps_at_once,
+        out_path=out_path,
+    )
+    fitted_policy = scripted_policy_params_from_calibration(report)
+    return fitted_policy, report
+
+
 def _parse_csv(raw: str | None) -> list[str] | None:
     if raw is None:
         return None
@@ -2045,9 +2861,33 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="python -m mapgen.sim.core.calibrator",
         description="Pure-GPU multi-map calibrator over core MapSpec and scripted policy.",
     )
-    parser.add_argument("--engine-dir", type=Path, required=True, help="Directory containing <map>/<run>/summary.json")
+    source_group = parser.add_mutually_exclusive_group(required=True)
+    source_group.add_argument(
+        "--engine-dir",
+        type=Path,
+        default=None,
+        help="Directory containing <map>/<run>/summary.json",
+    )
+    source_group.add_argument(
+        "--parquet-dir",
+        type=Path,
+        default=None,
+        help="Directory containing ingested v2 Parquet round trace triplets",
+    )
     parser.add_argument("--sim-cache", type=Path, required=True, help="Directory containing pre-exported *.simmap.json")
     parser.add_argument("--out", type=Path, required=True, help="Output JSON report path")
+    parser.add_argument(
+        "--param-profile",
+        choices=("default", "defender"),
+        default="default",
+        help="Parameter space to optimize: default combat+policy or scripted defender profile",
+    )
+    parser.add_argument(
+        "--attacking-team",
+        type=int,
+        default=None,
+        help="Explicit attacking team id override for Parquet traces (default: infer from human team)",
+    )
     parser.add_argument("--fit-maps", type=str, default=None, help="Comma-separated map names to fit on")
     parser.add_argument("--held-out-maps", type=str, default=None, help="Comma-separated map names to hold out")
     parser.add_argument("--held-out-count", type=int, default=None, help="Held-out map count when using random split")
@@ -2085,12 +2925,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         num_agents=args.num_agents,
         num_rays=args.num_rays,
     )
-    engine_stats = load_engine_dataset(
-        args.engine_dir,
-        list(map_paths),
-        num_stages_by_map=num_stages_by_map,
-    )
+    if args.parquet_dir is not None:
+        engine_stats = load_parquet_trace_distributions(
+            args.parquet_dir,
+            attacking_team=args.attacking_team,
+        )
+    else:
+        assert args.engine_dir is not None
+        engine_stats = load_engine_dataset(
+            args.engine_dir,
+            list(map_paths),
+            num_stages_by_map=num_stages_by_map,
+        )
 
+    param_specs = SCRIPTED_DEFENDER_PARAM_SPECS if args.param_profile == "defender" else DEFAULT_PARAM_SPECS
     report = calibrate_maps_gpu(
         map_loaders,
         engine_stats,
@@ -2098,6 +2946,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         held_out_maps=held_maps,
         held_out_count=args.held_out_count,
         split_seed=args.split_seed,
+        param_specs=param_specs,
         optimizer=args.optimizer,
         generations=args.generations,
         popsize=args.popsize,
@@ -2118,6 +2967,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 __all__ = [
     "DEFAULT_PARAM_SPECS",
+    "SCRIPTED_DEFENDER_PARAM_SPECS",
     "CalibrationParamSpec",
     "DefenderEngagementSummary",
     "EngineMapStats",
@@ -2127,6 +2977,7 @@ __all__ = [
     "OptimizerKind",
     "SimMapMetrics",
     "calibrate_maps_gpu",
+    "calibrate_scripted_defenders_from_parquet",
     "compute_kendall_tau",
     "discover_map_paths_from_cache",
     "load_engine_dataset",
@@ -2138,6 +2989,7 @@ __all__ = [
     "main",
     "make_map_spec_loaders_from_cache",
     "read_cache_num_stages",
+    "scripted_policy_params_from_calibration",
     "summarize_defender_engagement_from_parquet",
 ]
 
