@@ -572,6 +572,9 @@ def test_checkpoint_and_train_runner_ast_constraints() -> None:
     targets = [
         repo_root / "src" / "mapgen" / "sim" / "core" / "checkpoint.py",
         repo_root / "src" / "mapgen" / "sim" / "core" / "train_runner.py",
+        repo_root / "src" / "mapgen" / "sim" / "core" / "train_runner_config.py",
+        repo_root / "src" / "mapgen" / "sim" / "core" / "train_runner_pfsp.py",
+        repo_root / "src" / "mapgen" / "sim" / "core" / "train_runner_loop.py",
     ]
     forbidden_attrs = {"while_loop", "cond", "float64", "int64", "enable_x64"}
     for path in targets:

@@ -1,0 +1,390 @@
+"""Environment wiring, step compilation, and PPO rollout/training loop for core RL training.
+
+Constructs level-0/level-1/level-2 environments (standard, hierarchical, or PFSP-enabled),
+compiles bucket-deduplicated donated PPO steps, and executes the single- or multi-map training
+loop with metrics logging, periodic checkpoints, and heartbeat/stage status updates.
+
+This module performs no JAX array allocation at import time and contains zero imports of legacy
+simulator modules.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, cast
+
+import jax
+import jax.numpy as jnp
+
+from mapgen.sim.core.adapters import (
+    NpcPolicyFn,
+    make_level0_env_from_map_spec,
+    make_level1_env_from_map_spec,
+)
+from mapgen.sim.core.checkpoint import LoadedCorePolicy, save_core_checkpoint
+from mapgen.sim.core.hierarchy import (
+    make_level1_hierarchical_env,
+    make_level2_commander_env_from_map_spec,
+)
+from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.map_cache import release_map_spec
+from mapgen.sim.core.state import SimStaticTables
+from mapgen.sim.core.train_runner_config import (
+    CoreLevel,
+    CoreTrainConfig,
+    _clone_tree,
+    _tables_cache_signature,
+    _write_stages_status,
+)
+from mapgen.sim.core.train_runner_pfsp import (
+    _build_pfsp_env,
+    _PfspLeagueState,
+    _record_pickup_metrics,
+    _wrap_pickup_metrics,
+)
+from mapgen.sim.env_contract import ArraySpec, PRNGKey, ResetFn, RolloutCarry, StepFn
+from mapgen.sim.heartbeat import Heartbeat
+from mapgen.sim.rl_norm import init_running_stats
+from mapgen.sim.rl_rnn import init_gru_carry
+from mapgen.sim.rl_trainer_core import (
+    RecurrentActorCritic,
+    RecurrentPolicyState,
+    TrainerConfig,
+    make_train_step_with_params,
+)
+
+
+def _build_level_env(
+    level: CoreLevel,
+    map_spec: MapSpec,
+    cfg: CoreTrainConfig,
+    *,
+    stride: int,
+    resolved_npc: NpcPolicyFn | None,
+    track_pickups: bool,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+) -> tuple[Any, Any, Any]:
+    """Construct ``(env_spec, reset_fn, step_fn)`` for ``level`` with optional hierarchy and pickup tracking."""
+    if cfg.control_full_team and level != "level1":
+        raise ValueError(f"control_full_team is only supported for level1, got {level!r}")
+    if level == "level0":
+        env_spec, raw_reset_fn, raw_step_fn = make_level0_env_from_map_spec(
+            map_spec,
+            batch_size=cfg.batch_size,
+            max_ticks=cfg.max_ticks,
+            controlled_agent=cfg.controlled_agent,
+            auto_reset=True,
+            npc_policy=resolved_npc,
+            pickup_order_prob=cfg.pickup_order_prob,
+            pickup_grenade_prob=cfg.pickup_grenade_prob,
+            pickup_spawn_radius=cfg.pickup_spawn_radius,
+            pickup_reward=cfg.pickup_reward,
+            include_l1_directive=cfg.include_l1_directive,
+            directive_renew_ticks=cfg.directive_renew_ticks,
+            randomize_round_clock=cfg.randomize_round_clock,
+        )
+    elif level == "level1":
+        shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
+        if lower_policy is not None:
+            env_spec, raw_reset_fn, raw_step_fn = make_level1_hierarchical_env(
+                map_spec.tables,
+                map_spec.config,
+                lower_policy=lower_policy,
+                decision_stride=stride,
+                batch_size=cfg.batch_size,
+                rules=map_spec.rules,
+                max_ticks=cfg.max_ticks,
+                controlled_agent=cfg.controlled_agent,
+                auto_reset=True,
+                npc_policy=resolved_npc,
+                reward_shaping=shaping,
+                control_full_team=cfg.control_full_team,
+                randomize_stage=cfg.randomize_stage,
+                randomize_round_clock=cfg.randomize_round_clock,
+            )
+        else:
+            env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
+                map_spec,
+                decision_stride=stride,
+                batch_size=cfg.batch_size,
+                max_ticks=cfg.max_ticks,
+                controlled_agent=cfg.controlled_agent,
+                auto_reset=True,
+                npc_policy=resolved_npc,
+                reward_shaping=shaping,
+                control_full_team=cfg.control_full_team,
+                randomize_stage=cfg.randomize_stage,
+                randomize_round_clock=cfg.randomize_round_clock,
+            )
+    else:
+        shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
+        env_spec, raw_reset_fn, raw_step_fn = make_level2_commander_env_from_map_spec(
+            map_spec,
+            decision_stride=stride,
+            batch_size=cfg.batch_size,
+            max_ticks=cfg.max_ticks,
+            controlled_agent=cfg.controlled_agent,
+            auto_reset=True,
+            npc_policy=resolved_npc,
+            partial_control_prob=cfg.partial_control_prob,
+            min_controlled_bots=cfg.min_controlled_bots,
+            lower_policy=lower_policy,
+            l0_policy=l0_policy,
+            min_defenders=cfg.min_defenders,
+            max_defenders=cfg.max_defenders,
+            reward_shaping=shaping,
+            randomize_stage=cfg.randomize_stage,
+            randomize_round_clock=cfg.randomize_round_clock,
+        )
+    if track_pickups:
+        reset_fn, step_fn = _wrap_pickup_metrics(
+            cast(ResetFn[Any, jax.Array, SimStaticTables], raw_reset_fn),
+            cast(StepFn[Any, jax.Array, SimStaticTables], raw_step_fn),
+            cfg.batch_size,
+        )
+        return env_spec, reset_fn, step_fn
+    return env_spec, raw_reset_fn, raw_step_fn
+
+
+def _prepare_core_env(
+    level: CoreLevel,
+    map_spec: MapSpec,
+    cfg: CoreTrainConfig,
+    rl_cfg: TrainerConfig,
+    *,
+    stride: int,
+    k_opp: PRNGKey,
+    resolved_npc: NpcPolicyFn | None,
+    track_pickups: bool,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+) -> tuple[Any, Any, Any]:
+    """Construct the standard or PFSP-enabled env tuple for ``_train_core``."""
+    if not cfg.use_pfsp:
+        return _build_level_env(
+            level,
+            map_spec,
+            cfg,
+            stride=stride,
+            resolved_npc=resolved_npc,
+            track_pickups=track_pickups,
+            lower_policy=lower_policy,
+            l0_policy=l0_policy,
+        )
+    if level == "level2":
+        raise ValueError("use_pfsp is only supported for flat level0/level1 policies, not level2 Team Commander")
+    if cfg.control_full_team:
+        raise ValueError("control_full_team is not supported with use_pfsp=True")
+    probe_spec, _, _ = _build_level_env(
+        level,
+        map_spec,
+        cfg,
+        stride=stride,
+        resolved_npc=None,
+        track_pickups=False,
+        lower_policy=lower_policy,
+        l0_policy=l0_policy,
+    )
+    probe_model = RecurrentActorCritic.from_spec(probe_spec, rl_cfg)
+    init_opp_params = probe_model.init_params(k_opp)
+    init_opp_obs_stats = init_running_stats(cast(ArraySpec, probe_spec.obs_spec).shape)
+    return _build_pfsp_env(
+        level,
+        map_spec,
+        cfg,
+        stride=stride,
+        rl_cfg=rl_cfg,
+        init_opp_params=init_opp_params,
+        init_opp_obs_stats=init_opp_obs_stats,
+        track_pickups=track_pickups,
+        resolved_npc=resolved_npc,
+        lower_policy=lower_policy,
+    )
+
+
+def _init_map_carry(
+    key: PRNGKey,
+    reset_fn: Any,
+    tables: SimStaticTables,
+    cfg: CoreTrainConfig,
+) -> RolloutCarry:
+    """Allocate a fresh distinct-buffer :class:`RolloutCarry` for an additional training map."""
+    env_state, obs = reset_fn(key, tables)
+    policy_batch = int(obs.shape[0])
+    policy_state = RecurrentPolicyState(
+        init_gru_carry(policy_batch, cfg.hidden_dim, jnp.float32),
+        jnp.zeros((policy_batch,), dtype=jnp.bool_),
+    )
+    return _clone_tree(RolloutCarry(env_state, obs, policy_state))
+
+
+def _prepare_map_envs(
+    level: CoreLevel,
+    map_specs: Sequence[MapSpec],
+    cfg: CoreTrainConfig,
+    rl_cfg: TrainerConfig,
+    *,
+    stride: int,
+    k_opp: PRNGKey,
+    resolved_npc: NpcPolicyFn | None,
+    track_pickups: bool,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+) -> tuple[list[Any], list[Any], list[Any]]:
+    """Build per-map ``(env_specs, reset_fns, step_fns)`` lists sharing the same policy contract."""
+    num_maps = len(map_specs)
+    env_specs: list[Any] = []
+    reset_fns: list[Any] = []
+    step_fns: list[Any] = []
+    for map_idx, map_spec in enumerate(map_specs):
+        k_opp_i = k_opp if num_maps == 1 else jax.random.fold_in(k_opp, map_idx)
+        es_i, rfn_i, sfn_i = _prepare_core_env(
+            level,
+            map_spec,
+            cfg,
+            rl_cfg,
+            stride=stride,
+            k_opp=k_opp_i,
+            resolved_npc=resolved_npc,
+            track_pickups=track_pickups,
+            lower_policy=lower_policy,
+            l0_policy=l0_policy,
+        )
+        env_specs.append(es_i)
+        reset_fns.append(rfn_i)
+        step_fns.append(sfn_i)
+    return env_specs, reset_fns, step_fns
+
+
+def _select_map_idx(step_idx: int, num_maps: int, map_rotate_every: int) -> int:
+    """Select the active map index for 1-based ``step_idx``."""
+    if num_maps == 1:
+        return 0
+    if map_rotate_every > 0:
+        return ((step_idx - 1) // map_rotate_every) % num_maps
+    return (step_idx - 1) % num_maps
+
+
+def _compile_map_train_steps(
+    env_specs: Sequence[Any],
+    step_fns: Sequence[Any],
+    reset_fns: Sequence[Any],
+    map_specs: Sequence[MapSpec],
+    *,
+    rl_cfg: TrainerConfig,
+    cfg: CoreTrainConfig,
+) -> list[Any]:
+    """Compile one donated PPO step per unique map signature so matching buckets share kernels."""
+    compiled_by_sig: dict[tuple[Any, ...], Any] = {}
+    train_steps: list[Any] = []
+    for i, map_spec in enumerate(map_specs):
+        sig = _tables_cache_signature(map_spec)
+        compiled = compiled_by_sig.get(sig)
+        if compiled is None:
+            compiled = make_train_step_with_params(
+                env_specs[i],
+                step_fns[i],
+                reset_fns[i],
+                rl_cfg,
+                auto_reset=False,
+                use_her=cfg.use_her,
+                her_strategy=cfg.her_strategy,
+            )
+            compiled_by_sig[sig] = compiled
+        train_steps.append(compiled)
+    return train_steps
+
+
+def _run_training_loop(
+    train_state: Any,
+    train_steps: Sequence[Any],
+    map_specs: Sequence[MapSpec],
+    map_carries: list[RolloutCarry] | None,
+    *,
+    level: CoreLevel,
+    cfg: CoreTrainConfig,
+    start_step: int,
+    end_step: int,
+    loop_key: PRNGKey,
+    metrics_path: Path,
+    checkpoints_dir: Path,
+    obs_width: int,
+    act_width: int,
+    ckpt_extra_meta: dict[str, Any],
+    track_pickups: bool,
+    heartbeat: Heartbeat | None = None,
+) -> tuple[Any, PRNGKey, dict[str, float]]:
+    """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints."""
+    run_dir = metrics_path.parent
+    num_maps = len(train_steps)
+    league = _PfspLeagueState.create(cfg, num_maps=num_maps) if cfg.use_pfsp else None
+    final_metrics: dict[str, float] = {}
+    prev_ordered = [0.0] * num_maps
+    prev_completed = [0.0] * num_maps
+    metrics_mode = "a" if (cfg.resume_from is not None and metrics_path.is_file()) else "w"
+    prev_map_idx: int | None = None
+
+    with metrics_path.open(metrics_mode, encoding="utf-8") as mf:
+        for step_idx in range(start_step + 1, end_step + 1):
+            loop_key, step_key, aux_key = jax.random.split(loop_key, 3)
+            map_idx = _select_map_idx(step_idx, num_maps, cfg.map_rotate_every)
+            if cfg.map_rotate_every > 0 and prev_map_idx is not None and map_idx != prev_map_idx:
+                release_map_spec(map_specs[prev_map_idx], map_specs[map_idx].config.caps)
+            prev_map_idx = map_idx
+            if map_carries is not None:
+                train_state = train_state._replace(carry=map_carries[map_idx])
+            if league is not None:
+                train_state = league.inject_opponent(aux_key, train_state)
+            train_state, raw_metrics = train_steps[map_idx](step_key, train_state, map_specs[map_idx].tables)
+            if map_carries is not None:
+                map_carries[map_idx] = train_state.carry
+            row: dict[str, float] = {k: float(v) for k, v in jax.device_get(raw_metrics).items()}
+            row["step"] = float(step_idx)
+            if num_maps > 1:
+                row["map_idx"] = float(map_idx)
+            if track_pickups:
+                _record_pickup_metrics(
+                    row,
+                    train_state.carry.env_state,
+                    prev_ordered=prev_ordered,
+                    prev_completed=prev_completed,
+                    map_idx=map_idx,
+                )
+            if league is not None:
+                league.record_and_snapshot(row, train_state, step_idx, map_idx=map_idx)
+            if cfg.checkpoint_every > 0 and step_idx % cfg.checkpoint_every == 0:
+                save_core_checkpoint(
+                    checkpoints_dir / f"step_{step_idx:06d}",
+                    train_state,
+                    level=level,
+                    obs_dim=obs_width,
+                    action_dim=act_width,
+                    config=cfg,
+                    step=step_idx,
+                    prng_key=loop_key,
+                    extra_meta=ckpt_extra_meta,
+                )
+            if heartbeat is not None:
+                heartbeat.update(phase="training", step=step_idx)
+            _write_stages_status(run_dir, level, "training", step_idx)
+            final_metrics = row
+            mf.write(json.dumps(row, sort_keys=True) + "\n")
+    return train_state, loop_key, final_metrics
+
+
+def _set_stage_phase(
+    beat: Heartbeat,
+    run_dir: Path,
+    level: CoreLevel,
+    phase: str,
+    step: int,
+    *,
+    state: str = "training",
+) -> None:
+    """Synchronize heartbeat phase/step and atomic ``stages.json`` status."""
+    beat.update(phase=phase, step=step)
+    beat.set_phase(level, phase, step)
+    _write_stages_status(run_dir, level, state, step)
