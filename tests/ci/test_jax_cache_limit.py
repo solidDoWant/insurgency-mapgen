@@ -21,7 +21,8 @@ FULL_RUN_MB = {
     "sim-unit-a": 60,
     "sim-unit-b": 60,
     "sim-unit-c": 60,
-    "sim-jit-smoke": 60,
+    "sim-jit-smoke-a": 60,
+    "sim-jit-smoke-b": 60,
     "daily-check": 60,
 }
 # The volume as `df` counts it: 29.4 GiB, less the 5% that ext4 reserves.
