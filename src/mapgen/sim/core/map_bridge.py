@@ -16,6 +16,7 @@ from __future__ import annotations
 import gc
 import json
 import math
+from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from functools import cache
@@ -1012,6 +1013,110 @@ def _snap_local_point_to_floor(
 
 # Maximum XY search radius (world units) when snapping non-standable area centers or spawn slots.
 _STANDABLE_SNAP_MAX_RADIUS: Final[float] = 64.0
+# Same-storey Z band (world units) when snapping non-standable area centers or spawn slots.
+_STANDABLE_SNAP_MAX_BELOW_Z: Final[float] = 48.0
+_STANDABLE_SNAP_MAX_ABOVE_Z: Final[float] = float(STEP_HEIGHT)
+
+
+def _cell_standable_floor_in_band(
+    floor_grid: npt.NDArray[np.float32],
+    free_grid: npt.NDArray[np.float32] | None,
+    ix: int,
+    iy: int,
+    *,
+    lo_z: float,
+    hi_z: float,
+    min_floor_z: float | None = None,
+    max_floor_z: float | None = None,
+    ref_z: float | None = None,
+    body_height: float = _STAND_CLEARANCE,
+) -> float | None:
+    """Return the highest finite floor in ``[lo_z, hi_z]`` with standing headroom at cell ``(ix, iy)``."""
+    col_f = floor_grid[:, ix, iy]
+    valid = np.isfinite(col_f) & (col_f >= np.float32(lo_z)) & (col_f <= np.float32(hi_z))
+    if min_floor_z is not None:
+        valid = valid & (col_f >= np.float32(min_floor_z))
+    if max_floor_z is not None:
+        valid = valid & (col_f <= np.float32(max_floor_z))
+    if free_grid is not None:
+        col_fr = free_grid[:, ix, iy]
+        base_z = col_f if ref_z is None else np.maximum(np.float32(ref_z), col_f)
+        valid = valid & np.isfinite(col_fr) & ((col_f + col_fr) >= (base_z + np.float32(body_height)))
+    if not bool(np.any(valid)):
+        return None
+    return float(np.max(col_f[valid]))
+
+
+def _bfs_same_room_candidates_np(
+    x: float,
+    y: float,
+    *,
+    floor_grid: npt.NDArray[np.float32],
+    free_grid: npt.NDArray[np.float32] | None,
+    ox: float,
+    oy: float,
+    cell_size: float,
+    max_radius: float,
+    lo_z: float,
+    hi_z: float,
+) -> list[tuple[float, float, float]]:
+    """Collect ``(dist2, px, py)`` cells reachable via a continuous walkable same-storey path within ``max_radius``."""
+    grid_w, grid_h = int(floor_grid.shape[1]), int(floor_grid.shape[2])
+    cx0 = math.floor((x - ox) / cell_size)
+    cy0 = math.floor((y - oy) / cell_size)
+    max_r2 = max_radius * max_radius + 1e-6
+
+    # Seed from the starting cell if standable; otherwise allow a 1-cell 8-neighborhood seed so a
+    # point on a narrow prop/pillar can step off into the surrounding room without crossing thick walls.
+    visited: dict[tuple[int, int], float] = {}
+    queue: deque[tuple[int, int, float]] = deque()
+    if 0 <= cx0 < grid_w and 0 <= cy0 < grid_h:
+        z0 = _cell_standable_floor_in_band(floor_grid, free_grid, cx0, cy0, lo_z=lo_z, hi_z=hi_z)
+        if z0 is not None:
+            visited[(cx0, cy0)] = z0
+            queue.append((cx0, cy0, z0))
+    if not queue:
+        ring1 = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
+        for ddx_i, ddy_i in ring1:
+            nx_i, ny_i = cx0 + ddx_i, cy0 + ddy_i
+            if not (0 <= nx_i < grid_w and 0 <= ny_i < grid_h):
+                continue
+            zn = _cell_standable_floor_in_band(floor_grid, free_grid, nx_i, ny_i, lo_z=lo_z, hi_z=hi_z)
+            if zn is not None:
+                visited[(nx_i, ny_i)] = zn
+                queue.append((nx_i, ny_i, zn))
+
+    candidates: list[tuple[float, float, float]] = []
+    step_limit = float(STEP_HEIGHT)
+    while queue:
+        ux, uy, zu = queue.popleft()
+        px, py = ox + (ux + 0.5) * cell_size, oy + (uy + 0.5) * cell_size
+        d2 = (px - x) ** 2 + (py - y) ** 2
+        if d2 <= max_r2:
+            candidates.append((d2, px, py))
+        for ddx_i, ddy_i in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            vx, vy = ux + ddx_i, uy + ddy_i
+            if (vx, vy) in visited or not (0 <= vx < grid_w and 0 <= vy < grid_h):
+                continue
+            vpx, vpy = ox + (vx + 0.5) * cell_size, oy + (vy + 0.5) * cell_size
+            if (vpx - x) ** 2 + (vpy - y) ** 2 > max_r2:
+                continue
+            zv = _cell_standable_floor_in_band(
+                floor_grid,
+                free_grid,
+                vx,
+                vy,
+                lo_z=lo_z,
+                hi_z=hi_z,
+                min_floor_z=zu - step_limit,
+                max_floor_z=zu + step_limit,
+                ref_z=zu,
+            )
+            if zv is not None:
+                visited[(vx, vy)] = zv
+                queue.append((vx, vy, zv))
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    return candidates
 
 
 def _hullfield_footprint_fits_np(
@@ -1078,12 +1183,19 @@ def _snap_point_to_standable_np(
     origin_shift: npt.NDArray[np.float32],
     cell_size: float,
     max_radius: float = _STANDABLE_SNAP_MAX_RADIUS,
+    max_below_z: float = _STANDABLE_SNAP_MAX_BELOW_Z,
+    max_above_z: float = _STANDABLE_SNAP_MAX_ABOVE_Z,
 ) -> tuple[bool, float, float, float]:
-    """Snap local ``(x, y, z)`` to the nearest standable cell on the same storey within ``max_radius``."""
+    """Snap local ``(x, y, z)`` to the nearest standable cell on the same storey and room within ``max_radius``.
+
+    Enforces a same-storey vertical band ``[z - max_below_z, z + max_above_z]`` and requires a
+    continuous 4-connected walkable path of standable floor cells (each step ``<= STEP_HEIGHT``)
+    from the starting cell so snapping never drops down a storey or jumps across a wall.
+    """
     if floor_grid is None or floor_grid.ndim != 3 or floor_grid.size == 0 or cell_size <= 0.0:
         return False, float(x), float(y), float(z)
-    lo_z = float(z) - SPAWN_FLOOR_MAX_BELOW_Z
-    hi_z = float(z) + SPAWN_FLOOR_MAX_ABOVE_Z
+    lo_z = float(z) - float(max_below_z)
+    hi_z = float(z) + float(max_above_z)
 
     ok0, sup0 = _hullfield_footprint_fits_np(
         x,
@@ -1100,31 +1212,18 @@ def _snap_point_to_standable_np(
 
     ox = (float(origin_xy[0]) if origin_xy is not None and origin_xy.size >= 2 else 0.0) - float(origin_shift[0])
     oy = (float(origin_xy[1]) if origin_xy is not None and origin_xy.size >= 2 else 0.0) - float(origin_shift[1])
-    grid_w, grid_h = int(floor_grid.shape[1]), int(floor_grid.shape[2])
-    cx0 = math.floor((float(x) - ox) / cell_size)
-    cy0 = math.floor((float(y) - oy) / cell_size)
-    max_cells = max(1, math.ceil(float(max_radius) / float(cell_size)))
-    max_r2 = float(max_radius) * float(max_radius) + 1e-6
-
-    candidates: list[tuple[float, float, float]] = []
-    for dx in range(-max_cells, max_cells + 1):
-        ix = cx0 + dx
-        if ix < 0 or ix >= grid_w:
-            continue
-        px = ox + (ix + 0.5) * cell_size
-        ddx = px - float(x)
-        if ddx * ddx > max_r2:
-            continue
-        for dy in range(-max_cells, max_cells + 1):
-            iy = cy0 + dy
-            if iy < 0 or iy >= grid_h:
-                continue
-            py = oy + (iy + 0.5) * cell_size
-            ddy = py - float(y)
-            d2 = ddx * ddx + ddy * ddy
-            if d2 <= max_r2:
-                candidates.append((d2, px, py))
-    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    candidates = _bfs_same_room_candidates_np(
+        float(x),
+        float(y),
+        floor_grid=floor_grid,
+        free_grid=free_grid,
+        ox=ox,
+        oy=oy,
+        cell_size=float(cell_size),
+        max_radius=float(max_radius),
+        lo_z=lo_z,
+        hi_z=hi_z,
+    )
 
     for _, px, py in candidates:
         ok, sup = _hullfield_footprint_fits_np(
@@ -2385,7 +2484,9 @@ def _build_tiled_hull_field(
     hi = hi_k[in_box]
     sheets = np.asarray(mesh.sheet_faces, np.bool_)[own_mask]
     width = _side_widths(faces, tri)
-    tris = MeshTriangles(tri, lo, hi, sheets, None, mesh, width=width, own=own_mask)
+    # Keep ``own=keep`` (all non-no_floor_faces mesh faces) rather than the box/z_span subset so
+    # ``_with_solids`` still recognizes tall solids whose representative face lies above ``z_span[1]``.
+    tris = MeshTriangles(tri, lo, hi, sheets, None, mesh, width=width, own=keep)
 
     corner, nx, ny = _grid(box, cell)
     floors = np.full((nx, ny, LAYERS), -np.inf, dtype=np.float32)

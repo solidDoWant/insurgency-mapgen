@@ -73,7 +73,7 @@ def _fuzz_one_map(
     sim_map = read_sim_map(simmap_path)
     simmesh_path = maps_dir / f"{map_name}{SIMMESH_SUFFIX}"
     mesh = read_mesh(simmesh_path) if simmesh_path.is_file() else None
-    blocked_links = load_blocked_links_sidecar(simmap_path)
+    blocked_links = load_blocked_links_sidecar(maps_dir, map_name)
 
     map_spec = map_spec_from_simmap(
         sim_map,
