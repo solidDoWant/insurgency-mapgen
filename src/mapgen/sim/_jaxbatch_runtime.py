@@ -6,6 +6,7 @@ import collections
 import contextlib
 import functools
 import gc
+import itertools
 import math
 import sys
 import threading
@@ -120,25 +121,40 @@ _steps: collections.OrderedDict[Hashable, _SharedStep] = collections.OrderedDict
 
 _shared_step_calling = threading.local()
 
+_token_counter = itertools.count(1)
 
-def _step_builds() -> dict[Hashable, Callable[[], Callable[..., Any]]]:
-    builds: dict[Hashable, Callable[[], Callable[..., Any]]] | None = getattr(_shared_step_calling, "builds", None)
+
+def _next_token() -> int:
+    with _cache_lock:
+        return next(_token_counter)
+
+
+def _step_builds() -> dict[int, Callable[[], Callable[..., Any]]]:
+    builds: dict[int, Callable[[], Callable[..., Any]]] | None = getattr(_shared_step_calling, "builds", None)
     if builds is None:
         builds = {}
         _shared_step_calling.builds = builds
     return builds
 
 
+def _call_targets() -> dict[int, Callable[..., Any]]:
+    targets: dict[int, Callable[..., Any]] | None = getattr(_shared_step_calling, "targets", None)
+    if targets is None:
+        targets = {}
+        _shared_step_calling.targets = targets
+    return targets
+
+
 @functools.partial(jax.jit, static_argnums=(0,))
-def _jit_shared_step(key: Hashable, *args: Any) -> Any:
+def _jit_shared_step(token: int, *args: Any) -> Any:
     with _cache_lock:
         _traces["step"] += 1
-    return _step_builds()[key]()(*args)
+    return _step_builds()[token]()(*args)
 
 
 @functools.partial(jax.jit, static_argnums=(0,))
-def _jit_call(fn: Callable[..., Any], *args: Any) -> Any:
-    return fn(*args)
+def _jit_call(token: int, *args: Any) -> Any:
+    return _call_targets()[token](*args)
 
 
 @jax.jit
@@ -148,18 +164,18 @@ def _jit_floor_lines(grid: tuple[Any, ...], table: Any, eyes: Any, ends: Any, ta
 
 @functools.partial(jax.jit, static_argnums=(0,))
 def _jit_loop(
-    loop_fn: Callable[..., Any],
+    token: int,
     inputs: list[dict[str, Any]],
     keys: Any,
     carry: tuple[Any, State, list[State]],
     rows: Any = None,
 ) -> Any:
-    return loop_fn(inputs, keys, carry, rows)
+    return _call_targets()[token](inputs, keys, carry, rows)
 
 
 @functools.partial(jax.jit, static_argnums=(0, 1, 2))
 def _jit_vmap_loop(  # noqa: PLR0917 - positional, so `jax.jit` can mark static arguments
-    loop_fn: Callable[..., Any],
+    token: int,
     tree: Any,
     varying: tuple[bool, ...],
     inputs: Any,
@@ -167,26 +183,41 @@ def _jit_vmap_loop(  # noqa: PLR0917 - positional, so `jax.jit` can mark static 
     carry: Any,
 ) -> Any:
     axes = jax.tree_util.tree_unflatten(tree, [0 if v else None for v in varying])
-    return jax.vmap(loop_fn, in_axes=tuple(axes))(inputs, keys, carry)
+    return jax.vmap(_call_targets()[token], in_axes=tuple(axes))(inputs, keys, carry)
 
 
 class _BoundStatic:
-    """Binds a static prefix to a module-level `jax.jit` function while forwarding `lower` and `trace`."""
+    """Binds a callable target and static prefix to a module-level `jax.jit` function without pinning the target
+    closure in JAX's static-argument cache, while forwarding `lower` and `trace`."""
 
-    __slots__ = ("_fn", "_prefix")
+    __slots__ = ("_fn", "_prefix", "_target", "_token")
 
-    def __init__(self, fn: Any, *prefix: Any) -> None:
+    def __init__(self, fn: Any, target: Callable[..., Any], *prefix: Any) -> None:
         self._fn = fn
+        self._target = target
+        self._token = _next_token()
         self._prefix = prefix
 
+    def _run(self, invoke: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        targets = _call_targets()
+        prev = targets.get(self._token)
+        targets[self._token] = self._target
+        try:
+            return invoke(self._token, *self._prefix, *args, **kwargs)
+        finally:
+            if prev is None:
+                targets.pop(self._token, None)
+            else:
+                targets[self._token] = prev
+
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn(*self._prefix, *args, **kwargs)
+        return self._run(self._fn, *args, **kwargs)
 
     def lower(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.lower(*self._prefix, *args, **kwargs)
+        return self._run(self._fn.lower, *args, **kwargs)
 
     def trace(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.trace(*self._prefix, *args, **kwargs)
+        return self._run(self._fn.trace, *args, **kwargs)
 
 
 class _SharedStep:
@@ -199,18 +230,19 @@ class _SharedStep:
 
     def __init__(self, key: Hashable) -> None:
         self._key = key
+        self._token = _next_token()
 
     def __call__(self, build: Callable[[], Callable[..., Any]], *args: Any) -> Any:
         builds = _step_builds()
-        prev = builds.get(self._key)
-        builds[self._key] = build
+        prev = builds.get(self._token)
+        builds[self._token] = build
         try:
-            return _jit_shared_step(self._key, *args)
+            return _jit_shared_step(self._token, *args)
         finally:
             if prev is None:
-                builds.pop(self._key, None)
+                builds.pop(self._token, None)
             else:
-                builds[self._key] = prev
+                builds[self._token] = prev
 
 
 def loop_traces() -> int:
@@ -343,8 +375,12 @@ def own_programs() -> Generator[None]:
 
 
 def _drop_old_steps() -> None:
+    dropped = False
     while len(_steps) > _step_room[0]:
         _steps.popitem(last=False)
+        dropped = True
+    if dropped and cast("Any", _jit_shared_step)._cache_size() > _step_room[0]:
+        cast("Any", _jit_shared_step).clear_cache()
 
 
 def step_traces() -> int:

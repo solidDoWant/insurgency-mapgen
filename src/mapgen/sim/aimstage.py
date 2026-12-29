@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import functools
 import tempfile
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -63,22 +64,23 @@ class _ConfigArg:
 
 
 class _BoundReset:
-    """Binds a static prefix to a module-level `jax.jit` reset while forwarding `lower` and `trace`."""
+    """Binds a static prefix (resolved on each call) to a module-level `jax.jit` reset while forwarding `lower` and
+    `trace`."""
 
     __slots__ = ("_fn", "_prefix")
 
-    def __init__(self, fn: Any, *prefix: Any) -> None:
+    def __init__(self, fn: Any, prefix: Callable[[], tuple[Any, ...]]) -> None:
         self._fn = fn
         self._prefix = prefix
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn(*self._prefix, *args, **kwargs)
+        return self._fn(*self._prefix(), *args, **kwargs)
 
     def lower(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.lower(*self._prefix, *args, **kwargs)
+        return self._fn.lower(*self._prefix(), *args, **kwargs)
 
     def trace(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.trace(*self._prefix, *args, **kwargs)
+        return self._fn.trace(*self._prefix(), *args, **kwargs)
 
 
 @functools.partial(jax.jit, static_argnums=(0, 3, 4, 5, 6), static_argnames=("guns", "cells"))
@@ -126,7 +128,7 @@ class AimEnvironment(Rehearsing):
             self.trainer = Trainer(Path(folder), lr_decay=config.aim_lr_decay_iterations, stage_name=LEVEL0_AIM.name)
         self.train_config = aimexam.aim_config(self.trainer.env)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = _BoundReset(_jit_draw, _ConfigArg(self.train_config))
+        self._reset = _BoundReset(_jit_draw, lambda: (_ConfigArg(self.train_config),))
         self.base = jax.random.key(config.seed + 1)
 
     def episode_config(self) -> Level0Config:

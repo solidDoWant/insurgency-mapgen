@@ -204,7 +204,7 @@ def test_the_profile_reads_the_region_cache_shared_by_the_runs(tmp_path: Path) -
 def test_each_part_holds_one_batch_of_episodes_at_most_and_a_new_one_is_made_only_when_none_is_alive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    episodes = 7  # a leading size no other array of the trainer has
+    episodes = 11  # a leading size no other array of the trainer has
     config = TrainConfig(seed=3, hidden=8, rollout_episodes=episodes, episode_seconds=1.0)
     with tempfile.TemporaryDirectory() as folder:
         trainer = Trainer(Path(folder), config)
