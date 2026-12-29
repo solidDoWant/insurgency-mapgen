@@ -63,11 +63,11 @@ A baseline line shows only where an exam has a `scripted_`, `random_` or `idle_`
 
 The overview starts with alerts (`mapgen.report.core_alerts`). There are three kinds.
 
-- Regression. A tracked score is worse than its best earlier value at each of the last three exams. The drop must be more than 5 % of the best value. Each stage is checked on its own, and it needs four measured exams with a step. A missing score is left out. So is a zero in walking but stuck or progress to the objective, because an exam script writes zero when it has no value.
+- Regression. A tracked score is worse than its best earlier value at each of the last three exams. The drop must be more than 5 % of the best value. Each stage is checked on its own, and it needs four measured exams with a step. A missing score is left out. If an exam script has no value for walking but stuck or progress to the objective, it writes zero. The check leaves such a zero out.
 - Stalled. `mean_reward`, `her_mean_reward`, `value_loss`, `policy_loss` or another of `WATCHED_METRICS` is the same in the last three rows of `metrics.jsonl`.
 - Clip or Freeze. The findings of the collision check, from `collision_audit.json` in the level folder. Ticks in a row of one bot are one finding. Five are shown and the others are in a closed list.
 
-To write that file for the replays of a run, use `scripts/sim/fuzz-collision.py MAPS_DIR --replay RUN/replays/step-00000000.json --json-out RUN/collision_audit.json`. Give `--replay` once for each file. A finding links to `player.html?a=<step>&episode=<k>&tick=<t>&bot=<b>` when all four are known and the step has a replay. The player does not read `tick` and `bot` yet. A finding of the movement test (no `--replay`) has no step and no link. A missing or broken file shows nothing.
+To write that file for the replays of a run, use `scripts/sim/fuzz-collision.py MAPS_DIR --replay RUN/replays/step-00000000.json --json-out RUN/collision_audit.json`. Give `--replay` once for each file. If all four values are known and the step has a replay, a finding links to `player.html?a=<step>&episode=<k>&tick=<t>&bot=<b>`. The player does not read `tick` and `bot` yet. A finding of the movement test (no `--replay`) has no step and no link. A missing or broken file shows nothing.
 
 ### Replays of a core run
 
