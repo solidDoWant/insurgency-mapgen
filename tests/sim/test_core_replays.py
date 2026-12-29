@@ -300,7 +300,7 @@ def test_a_replay_is_the_episode_the_exam_counts(tmp_path: Path) -> None:
 
 
 def test_objective_positions_anchor_on_floor_objective_area() -> None:
-    """Replay objective markers use the floor objective area rather than a floating trigger centroid."""
+    """Replay objective markers keep exact zone XY and anchor Z on the floor objective area."""
     spec = train_runner._resolve_map_specs(None, enable_rays=False, num_agents=4, num_rays=8)[0]
     floor_centers = np.asarray(spec.tables.area_centers, dtype=np.float32).copy()
     floor_centers[0] = np.array([10.0, 20.0, -1034.0], dtype=np.float32)
@@ -314,7 +314,7 @@ def test_objective_positions_anchor_on_floor_objective_area() -> None:
     origin_xy = jax.numpy.asarray([100.0, -50.0], dtype=jax.numpy.float32)
     patched = spec._replace(tables=tables_with_idx, origin_xy=origin_xy)
     anchored = core_replays._objective_positions(patched)
-    assert anchored[0] == [110.0, -30.0, -1034.0, 160.0]
+    assert anchored[0] == [55.0, -170.0, -1034.0, 160.0]
 
     fallback_tables = tables_with_idx._replace(objective_area_idx=None)
     fallback_spec = spec._replace(tables=fallback_tables, origin_xy=origin_xy)
