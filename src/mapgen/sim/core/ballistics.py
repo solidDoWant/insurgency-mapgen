@@ -10,7 +10,7 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -96,6 +96,42 @@ _MAX_BALLISTIC_RANGE: Final = 4096.0
 PRONE_FLOOR_BLOCK_PITCH_DEG: Final = -38.0
 BARREL_BLOCK_DISTANCE: Final = 22.0
 
+# Launcher carry class codes shared by LauncherTables.carry_kind.
+LAUNCHER_CARRY_SEPARATE: Final = 0
+LAUNCHER_CARRY_UNDERBARREL: Final = 1
+
+# Launcher ordnance class codes shared by LauncherTables.ordnance_class.
+LAUNCHER_CLASS_ROCKET: Final = 0
+LAUNCHER_CLASS_GL_40MM_HE: Final = 1
+LAUNCHER_CLASS_GL_40MM_SMOKE: Final = 2
+LAUNCHER_CLASS_GL_40MM_INCID: Final = 3
+
+
+class LauncherTables(NamedTuple):
+    """Read-only per-launcher physical, timing, and host-compatibility tables.
+
+    Launcher rows carry leading axis ``L``. All floating-point arrays use ``float32``
+    and integer arrays use ``int32``, ``int16``, or ``int8``.
+    """
+
+    carry_kind: jax.Array  # int8[L]  0=separate, 1=underbarrel
+    underbarrel_kind: jax.Array  # int8[L]  UNDERBARREL_* code (0 for separate launchers)
+    ordnance_class: jax.Array  # int8[L]  0=rocket, 1=40mm_he, 2=40mm_smoke, 3=40mm_incid
+    single_use: jax.Array  # bool[L]  True for disposable launchers (AT4, LAW)
+    clip_rounds: jax.Array  # int16[L]  rounds loaded per tube/clip
+    clips_carried: jax.Array  # int16[L]  spare rounds carried
+    start_speed: jax.Array  # float32[L]  launch speed (units/s)
+    top_speed: jax.Array  # float32[L]  terminal speed for accelerating rockets (units/s)
+    gravity: jax.Array  # float32[L]  gravity acceleration (units/s^2, 0 for rockets)
+    arming_distance: jax.Array  # float32[L]  minimum arming distance (units, 0 for rockets)
+    arming_delay: jax.Array  # float32[L]  minimum arming delay (seconds, 0 for rockets)
+    blast_damage: jax.Array  # float32[L]  detonation damage (0 for smoke)
+    blast_radius: jax.Array  # float32[L]  detonation damage radius (units)
+    switch_time: jax.Array  # float32[L]  seconds to switch to launcher
+    switch_out_time: jax.Array  # float32[L]  seconds to switch away from launcher
+    reload_time: jax.Array  # float32[L]  seconds to reload (0 for single-use)
+    host_weapon_mask: jax.Array | None = None  # bool[L, W]  True when firearm w can mount underbarrel launcher l
+
 
 class BallisticsTables(NamedTuple):
     """Read-only per-weapon and combat rule tables for ``step_ballistics``.
@@ -148,6 +184,7 @@ class BallisticsTables(NamedTuple):
     recoil_max_scale: jax.Array | None = None  # float32[W]  RecoilMaxFracByWeight scale cap
     recoil_bipod_scale: jax.Array | None = None  # float32[W]  RecoilBipodFracByWeight when bipod deployed
     secondary_weapon_ids: jax.Array | None = None  # int32[S_sec]  weapon indices eligible for slot 1 (secondary)
+    launcher_tables: Any = None  # optional LauncherTables per-launcher physical and host-compatibility tables
 
 
 class CombatAction(NamedTuple):

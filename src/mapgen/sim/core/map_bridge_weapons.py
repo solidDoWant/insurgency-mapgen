@@ -22,10 +22,26 @@ from mapgen.sim import weapon_slots
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
     DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
+    LAUNCHER_CARRY_SEPARATE,
+    LAUNCHER_CARRY_UNDERBARREL,
+    LAUNCHER_CLASS_GL_40MM_HE,
+    LAUNCHER_CLASS_GL_40MM_INCID,
+    LAUNCHER_CLASS_GL_40MM_SMOKE,
+    LAUNCHER_CLASS_ROCKET,
     BallisticsTables,
+    LauncherTables,
     default_ballistics_tables,
 )
 from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT
+from mapgen.sim.core.state import (
+    UNDERBARREL_GP25_HE,
+    UNDERBARREL_GP25_SMOKE,
+    UNDERBARREL_M203_HE,
+    UNDERBARREL_M203_INCID,
+    UNDERBARREL_M203_SMOKE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_RIFLE_GRENADE,
+)
 
 # Default fallback weapon scalars matching ballistics defaults.
 _DEFAULT_TACTICAL_RELOAD: Final = 2.2
@@ -51,7 +67,29 @@ _DEFAULT_PUMP_COCKING_TIME: Final = 0.75
 
 DEFAULT_WEAPON_STATS_PATH: Final = Path(__file__).resolve().parents[1] / "weapon_stats.json"
 DEFAULT_WEAPON_TIMINGS_PATH: Final = Path(__file__).resolve().parents[1] / "weapon_timings.json"
+DEFAULT_LAUNCHER_TABLE_PATH: Final = Path(__file__).resolve().parents[1] / "launcher_table.json"
 USE_DEFAULT_WEAPON_STATS: Final = object()
+
+_UNDERBARREL_UPGRADE_TO_KIND: Final[dict[str, int]] = {
+    "underbarrel_m203_he": UNDERBARREL_M203_HE,
+    "underbarrel_ugl_he": UNDERBARREL_M203_HE,
+    "underbarrel_m203_smoke": UNDERBARREL_M203_SMOKE,
+    "underbarrel_ugl_smoke": UNDERBARREL_M203_SMOKE,
+    "underbarrel_m203_incid": UNDERBARREL_M203_INCID,
+    "underbarrel_gp25_he": UNDERBARREL_GP25_HE,
+    "underbarrel_gp25_smoke": UNDERBARREL_GP25_SMOKE,
+    "underbarrel_rifle_grenade": UNDERBARREL_RIFLE_GRENADE,
+}
+
+
+@cache
+def _load_default_launcher_table_cached(path_str: str) -> dict[str, Any]:
+    return cast(dict[str, Any], json.loads(Path(path_str).read_text(encoding="utf-8")))
+
+
+def default_game_launcher_table_doc(path: Path = DEFAULT_LAUNCHER_TABLE_PATH) -> dict[str, Any]:
+    """Load the committed game ``launcher_table.json`` mapping without legacy simulator imports."""
+    return _load_default_launcher_table_cached(str(path))
 
 
 @cache
@@ -304,10 +342,167 @@ def _weapon_flag_enabled(
 _extract_weapon_row = extract_weapon_row
 
 
+def _launcher_cell_float(section: Mapping[str, Any], key: str, default: float = 0.0) -> float:
+    raw = section.get(key)
+    if isinstance(raw, Mapping):
+        return _safe_float(raw.get("value"), default)
+    return _safe_float(raw, default)
+
+
+def _launcher_cell_bool(section: Mapping[str, Any], key: str, default: bool = False) -> bool:
+    raw = section.get(key)
+    if isinstance(raw, Mapping):
+        raw = raw.get("value")
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    return _safe_float(raw, 1.0 if default else 0.0) > 0.0
+
+
+def _resolve_launcher_underbarrel_kind(row_name: str, carry: Mapping[str, Any]) -> int:
+    if carry.get("kind") != "underbarrel":
+        return UNDERBARREL_NONE
+    upgrade = carry.get("upgrade")
+    if isinstance(upgrade, str) and upgrade in _UNDERBARREL_UPGRADE_TO_KIND:
+        return _UNDERBARREL_UPGRADE_TO_KIND[upgrade]
+    lower = row_name.lower()
+    if "gp25" in lower:
+        return UNDERBARREL_GP25_SMOKE if "smoke" in lower else UNDERBARREL_GP25_HE
+    if "m203" in lower or "ugl" in lower:
+        return (
+            UNDERBARREL_M203_SMOKE
+            if "smoke" in lower
+            else (UNDERBARREL_M203_INCID if "incid" in lower else UNDERBARREL_M203_HE)
+        )
+    return UNDERBARREL_RIFLE_GRENADE if "rifle_grenade" in lower else UNDERBARREL_NONE
+
+
+def _resolve_launcher_ordnance_class(row_name: str, projectile: Mapping[str, Any], blast: Mapping[str, Any]) -> int:
+    gravity = _launcher_cell_float(projectile, "gravity", 0.0)
+    if gravity <= 0.0:
+        return LAUNCHER_CLASS_ROCKET
+    lower = row_name.lower()
+    if "smoke" in lower:
+        return LAUNCHER_CLASS_GL_40MM_SMOKE
+    if "incid" in lower or "napalm" in lower or "areadamageamount" in blast:
+        return LAUNCHER_CLASS_GL_40MM_INCID
+    return LAUNCHER_CLASS_GL_40MM_HE
+
+
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _extract_launcher_row(
+    row_name: str,
+    entry: Mapping[str, Any],
+    firearm_index: dict[str, int] | None,
+    num_firearms: int,
+) -> dict[str, Any]:
+    """Parse one launcher row from ``launcher_table.json`` into scalar fields and optional host mask."""
+    carry = _as_mapping(entry.get("carry"))
+    rounds = _as_mapping(entry.get("rounds"))
+    projectile = _as_mapping(entry.get("projectile"))
+    blast = _as_mapping(entry.get("blast"))
+    arming = _as_mapping(entry.get("arming"))
+    timing = _as_mapping(entry.get("timing"))
+    interim = _as_mapping(entry.get("interim"))
+
+    raw_reload = timing.get("reload_time")
+    is_single_use = (isinstance(raw_reload, Mapping) and bool(raw_reload.get("single_use"))) or (
+        raw_reload is None and _launcher_cell_bool(rounds, "used_up", False)
+    )
+    start_spd = max(0.0, _launcher_cell_float(projectile, "rocketstartspeed", 0.0))
+    sw_in = _launcher_cell_float(timing, "switch_time", _launcher_cell_float(interim, "switch_time", 1.0))
+    rel_t = (
+        0.0
+        if is_single_use
+        else _launcher_cell_float(timing, "reload_time", _launcher_cell_float(interim, "reload_time", 3.5))
+    )
+
+    mask_row: list[bool] | None = None
+    if firearm_index is not None:
+        mask_row = [False] * num_firearms
+        raw_hosts = carry.get("hosts")
+        if isinstance(raw_hosts, Sequence) and not isinstance(raw_hosts, (str, bytes)):
+            for host_name in raw_hosts:
+                idx = firearm_index.get(str(host_name))
+                if idx is not None:
+                    mask_row[idx] = True
+
+    return {
+        "carry_kind": LAUNCHER_CARRY_UNDERBARREL if carry.get("kind") == "underbarrel" else LAUNCHER_CARRY_SEPARATE,
+        "underbarrel_kind": _resolve_launcher_underbarrel_kind(row_name, carry),
+        "ordnance_class": _resolve_launcher_ordnance_class(row_name, projectile, blast),
+        "single_use": is_single_use,
+        "clip_rounds": min(int(max(1, round(_launcher_cell_float(rounds, "clip_rounds", 1.0)))), 32767),
+        "clips_carried": min(int(max(0, round(_launcher_cell_float(rounds, "clips_carried", 0.0)))), 32767),
+        "start_speed": start_spd,
+        "top_speed": max(start_spd, _launcher_cell_float(projectile, "rockettopspeed", start_spd)),
+        "gravity": max(0.0, _launcher_cell_float(projectile, "gravity", 0.0)),
+        "arming_distance": max(0.0, _launcher_cell_float(arming, "distance", 0.0)),
+        "arming_delay": max(0.0, _launcher_cell_float(arming, "delay", 0.0)),
+        "blast_damage": max(0.0, _launcher_cell_float(blast, "detonatedamage", 0.0)),
+        "blast_radius": max(0.0, _launcher_cell_float(blast, "detonatedamageradius", 0.0)),
+        "switch_time": max(0.0, sw_in),
+        "switch_out_time": max(0.0, _launcher_cell_float(timing, "switch_out_time", sw_in)),
+        "reload_time": max(0.0, rel_t),
+        "host_mask": mask_row,
+    }
+
+
+def build_launcher_tables(
+    launcher_table_doc: Mapping[str, Any] | None,
+    *,
+    firearm_names: Sequence[str] | None = None,
+) -> LauncherTables | None:
+    """Convert a ``launcher_table`` JSON mapping into float32/int ``LauncherTables``."""
+    if not launcher_table_doc:
+        return None
+    launchers = launcher_table_doc.get("launchers")
+    if not isinstance(launchers, Mapping) or not launchers:
+        return None
+
+    firearm_index = {name: i for i, name in enumerate(firearm_names)} if firearm_names is not None else None
+    num_firearms = len(firearm_names) if firearm_names is not None else 0
+    rows = [
+        _extract_launcher_row(row_name, entry, firearm_index, num_firearms)
+        for row_name in sorted(launchers)
+        if isinstance((entry := launchers[row_name]), Mapping)
+    ]
+    if not rows:
+        return None
+
+    host_weapon_mask = (
+        jnp.asarray([r["host_mask"] for r in rows], dtype=jnp.bool_) if firearm_index is not None else None
+    )
+    return LauncherTables(
+        carry_kind=jnp.asarray([r["carry_kind"] for r in rows], dtype=jnp.int8),
+        underbarrel_kind=jnp.asarray([r["underbarrel_kind"] for r in rows], dtype=jnp.int8),
+        ordnance_class=jnp.asarray([r["ordnance_class"] for r in rows], dtype=jnp.int8),
+        single_use=jnp.asarray([r["single_use"] for r in rows], dtype=jnp.bool_),
+        clip_rounds=jnp.asarray([r["clip_rounds"] for r in rows], dtype=jnp.int16),
+        clips_carried=jnp.asarray([r["clips_carried"] for r in rows], dtype=jnp.int16),
+        start_speed=jnp.asarray([r["start_speed"] for r in rows], dtype=jnp.float32),
+        top_speed=jnp.asarray([r["top_speed"] for r in rows], dtype=jnp.float32),
+        gravity=jnp.asarray([r["gravity"] for r in rows], dtype=jnp.float32),
+        arming_distance=jnp.asarray([r["arming_distance"] for r in rows], dtype=jnp.float32),
+        arming_delay=jnp.asarray([r["arming_delay"] for r in rows], dtype=jnp.float32),
+        blast_damage=jnp.asarray([r["blast_damage"] for r in rows], dtype=jnp.float32),
+        blast_radius=jnp.asarray([r["blast_radius"] for r in rows], dtype=jnp.float32),
+        switch_time=jnp.asarray([r["switch_time"] for r in rows], dtype=jnp.float32),
+        switch_out_time=jnp.asarray([r["switch_out_time"] for r in rows], dtype=jnp.float32),
+        reload_time=jnp.asarray([r["reload_time"] for r in rows], dtype=jnp.float32),
+        host_weapon_mask=host_weapon_mask,
+    )
+
+
 def _build_ballistics_from_weapon_stats(
     weapon_stats_doc: Mapping[str, Any] | None,
     *,
     weapon_timings_doc: Mapping[str, Any] | None = None,
+    launcher_table_doc: Mapping[str, Any] | None = None,
 ) -> BallisticsTables:
     """Convert a ``weapon_stats`` JSON mapping into float32/int ``BallisticsTables``."""
     if not weapon_stats_doc:
@@ -342,6 +537,14 @@ def _build_ballistics_from_weapon_stats(
         and slot_entry.get("slot") == "secondary"
     ]
     secondary_weapon_ids = jnp.asarray(sec_indices, dtype=jnp.int32) if sec_indices else None
+
+    resolved_launchers = launcher_table_doc
+    if resolved_launchers is None and DEFAULT_LAUNCHER_TABLE_PATH.is_file():
+        resolved_launchers = default_game_launcher_table_doc()
+    launcher_tables = build_launcher_tables(
+        resolved_launchers,
+        firearm_names=[name for name, _ in named_rows],
+    )
 
     n = len(rows)
     return BallisticsTables(
@@ -385,4 +588,5 @@ def _build_ballistics_from_weapon_stats(
         recoil_max_scale=jnp.asarray([r["recoil_max"] for r in rows], dtype=jnp.float32),
         recoil_bipod_scale=jnp.asarray([r["recoil_bipod"] for r in rows], dtype=jnp.float32),
         secondary_weapon_ids=secondary_weapon_ids,
+        launcher_tables=launcher_tables,
     )
