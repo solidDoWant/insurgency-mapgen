@@ -9,6 +9,7 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+import functools
 import gc
 import math
 from collections import deque
@@ -36,9 +37,11 @@ from mapgen.sim.hullfield import (
     LAYERS,
     STANCE_HEIGHTS,
     STEP_HEIGHT,
+    STRIDE,
     HullField,
     field_hits,
     fields_from_hits,
+    link_passable,
 )
 from mapgen.sim.hullroutes import walked_areas, without_doors
 from mapgen.sim.map import SimArea, SimEdge, SimMap
@@ -68,6 +71,121 @@ _STANDABLE_SNAP_MAX_RADIUS: Final[float] = 64.0
 # Same-storey Z band (world units) when snapping non-standable area centers or spawn slots.
 _STANDABLE_SNAP_MAX_BELOW_Z: Final[float] = 48.0
 _STANDABLE_SNAP_MAX_ABOVE_Z: Final[float] = float(STEP_HEIGHT)
+# Standing-hull link-passability filtering constants (matching hullroutes._SLACK=4).
+_LINK_PASS_SLACK: Final[int] = 4
+_LINK_PASS_CHUNK: Final[int] = 2048
+_LINK_PASS_MIN_BATCH: Final[int] = 64
+_LINK_PASS_GRID_BUCKET: Final[int] = 256
+
+
+@functools.partial(jax.jit, static_argnames=("strides",))
+def _batch_link_passable(
+    grid: tuple[jax.Array, jax.Array, jax.Array],
+    starts: jax.Array,
+    ends: jax.Array,
+    moves: jax.Array,
+    *,
+    strides: int,
+) -> jax.Array:
+    """Evaluate ``hullfield.link_passable`` over a batch of nav links with per-link move counts."""
+    height = jnp.float32(_STAND_CLEARANCE)
+
+    def _one(start: jax.Array, end: jax.Array, move_count: jax.Array) -> jax.Array:
+        return link_passable(grid, start, end, height, strides, moves=move_count)
+
+    result: jax.Array = jax.vmap(_one)(starts, ends, moves)
+    return result
+
+
+def _filter_hull_passable_links(
+    centers: npt.NDArray[np.float32],
+    edge_src: npt.NDArray[np.int32],
+    edge_dst: npt.NDArray[np.int32],
+    edge_flags: npt.NDArray[np.int16],
+    *,
+    ladder_flag: int,
+    floor_grid: npt.NDArray[np.float32] | None,
+    free_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32],
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+) -> npt.NDArray[np.bool_]:
+    """Return boolean mask keeping ladder edges and non-ladder edges passed by ``hullfield.link_passable``."""
+    num_edges = int(edge_src.size)
+    if (
+        num_edges == 0
+        or centers.shape[0] == 0
+        or floor_grid is None
+        or free_grid is None
+        or floor_grid.ndim != 3
+        or floor_grid.size == 0
+        or not math.isclose(cell_size, CELL, rel_tol=0.0, abs_tol=1e-6)
+    ):
+        return np.ones((num_edges,), dtype=np.bool_)
+
+    keep = np.ones((num_edges,), dtype=np.bool_)
+    is_ladder = (edge_flags & np.int16(ladder_flag)) != 0
+    non_ladder = np.flatnonzero(~is_ladder)
+    if non_ladder.size == 0:
+        return keep
+
+    hf_floors = np.where(np.isfinite(floor_grid), floor_grid, np.float32(-np.inf)).transpose(1, 2, 0)
+    hf_free = np.where(np.isfinite(free_grid), free_grid, np.float32(0.0)).transpose(1, 2, 0)
+    nx, ny = int(hf_floors.shape[0]), int(hf_floors.shape[1])
+    pad_x = (-nx) % _LINK_PASS_GRID_BUCKET
+    pad_y = (-ny) % _LINK_PASS_GRID_BUCKET
+    if pad_x or pad_y:
+        pad_spec = ((0, pad_x), (0, pad_y), (0, 0))
+        hf_floors = np.pad(hf_floors, pad_spec, constant_values=np.float32(-np.inf))
+        hf_free = np.pad(hf_free, pad_spec, constant_values=np.float32(0.0))
+    # Align hullfield grid points (origin + i * CELL) with floor_grid cell centers
+    # (raw_origin - shift + (i + 0.5) * CELL).
+    hf_origin = (origin_xy[:2] - origin_shift[:2] + np.float32(0.5 * cell_size)).astype(np.float32)
+
+    floors_j = jax.device_put(hf_floors)
+    free_j = jax.device_put(hf_free)
+    origin_j = jax.device_put(hf_origin)
+    del hf_floors, hf_free
+
+    starts = centers[edge_src[non_ladder]].astype(np.float32, copy=False)
+    ends = centers[edge_dst[non_ladder]].astype(np.float32, copy=False)
+    dist_xy = np.linalg.norm(ends[:, :2] - starts[:, :2], axis=1)
+    moves_all = np.maximum(
+        (_LINK_PASS_SLACK * np.ceil(dist_xy / float(STRIDE)) + 2).astype(np.int32),
+        np.int32(2),
+    )
+
+    buckets: dict[int, list[int]] = {}
+    for local_idx, m in enumerate(moves_all.tolist()):
+        bucket = max(16, 1 << (m - 1).bit_length())
+        buckets.setdefault(bucket, []).append(local_idx)
+
+    for stride_cap, local_indices in sorted(buckets.items()):
+        idx_arr = np.asarray(local_indices, dtype=np.int32)
+        for first in range(0, int(idx_arr.size), _LINK_PASS_CHUNK):
+            part = idx_arr[first : first + _LINK_PASS_CHUNK]
+            count = int(part.size)
+            batch_size = max(_LINK_PASS_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
+            pad_n = batch_size - count
+            if pad_n > 0:
+                s_batch = np.pad(starts[part], ((0, pad_n), (0, 0)))
+                e_batch = np.pad(ends[part], ((0, pad_n), (0, 0)))
+                m_batch = np.pad(moves_all[part], (0, pad_n), constant_values=np.int32(1))
+            else:
+                s_batch = starts[part]
+                e_batch = ends[part]
+                m_batch = moves_all[part]
+            passed = _batch_link_passable(
+                (floors_j, free_j, origin_j),
+                jax.device_put(s_batch),
+                jax.device_put(e_batch),
+                jax.device_put(m_batch),
+                strides=stride_cap,
+            )
+            keep[non_ladder[part]] = np.asarray(passed, dtype=np.bool_)[:count]
+
+    del floors_j, free_j, origin_j
+    return keep
 
 
 def _insert_floor_patch(

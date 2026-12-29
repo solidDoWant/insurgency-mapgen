@@ -470,6 +470,7 @@ def _next_waypoint_obs(
     agents: AgentState,
     tables: SimStaticTables,
     *,
+    safe_stage: jax.Array,
     safe_obj_xyz: jax.Array,
     has_obj: jax.Array,
     fwd_xy: jax.Array,
@@ -494,11 +495,26 @@ def _next_waypoint_obs(
 
     c_d2 = c_diff[..., 0] ** 2 + c_diff[..., 1] ** 2 + (zw * c_diff[..., 2]) ** 2
     masked_c_d2 = jnp.where(valid_b, c_d2, jnp.float32(jnp.inf))
-    goal_area = jnp.where(
+    fallback_goal = jnp.where(
         jnp.any(valid_b, axis=-1),
         jnp.argmin(masked_c_d2, axis=-1).astype(jnp.int32),
         jnp.int32(NO_INDEX),
     )
+    if tables.objective_area_idx is not None and int(tables.objective_area_idx.shape[-1]) > 0:
+        obj_areas = tables.objective_area_idx
+        if obj_areas.ndim == 2:
+            o_stage = jnp.clip(safe_stage, 0, int(obj_areas.shape[1]) - 1)
+            precomputed_goal = obj_areas[jnp.arange(batch_size, dtype=jnp.int32), o_stage].astype(jnp.int32)
+        else:
+            o_stage = jnp.clip(safe_stage, 0, int(obj_areas.shape[0]) - 1)
+            precomputed_goal = obj_areas[o_stage].astype(jnp.int32)
+        goal_area = jnp.where(
+            (precomputed_goal >= 0) & (precomputed_goal < area_cap),
+            precomputed_goal,
+            fallback_goal,
+        )
+    else:
+        goal_area = fallback_goal
 
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     cur_area = agents.area_idx.astype(jnp.int32)
@@ -570,6 +586,7 @@ def _build_objective_waypoint_obs(
     wp_feats = _next_waypoint_obs(
         agents,
         tables,
+        safe_stage=safe_stage,
         safe_obj_xyz=safe_obj_xyz,
         has_obj=has_obj,
         fwd_xy=fwd_xy,

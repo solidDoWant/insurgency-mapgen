@@ -1334,3 +1334,115 @@ def test_snap_point_refuses_storey_drop_and_wall_crossing() -> None:
         cell_size=CELL,
     )
     assert not found_buried
+
+
+def test_hullfield_link_filtering_excludes_wall_blocked_non_ladder_links_and_keeps_ladders() -> None:
+    """Build-time HullField filtering drops wall-blocked walk links, keeps ladders, and makes walk_next passable."""
+    from mapgen.sim.core.map_bridge import EDGE_FLAG_LADDER, map_spec_from_world  # noqa: PLC0415
+    from mapgen.sim.hullfield import STANCE_HEIGHTS, STRIDE, link_passable  # noqa: PLC0415
+
+    nx, ny = 48, 32  # 384 x 256 world units at CELL=8
+    floors = np.full((nx, ny, LAYERS), -np.inf, dtype=np.float32)
+    free = np.zeros((nx, ny, LAYERS), dtype=np.float32)
+    floors[:, :, 0] = 0.0
+    free[:, :, 0] = 200.0
+    # Solid wall separating area 0 (x=48, y=48) from area 3 (x=208, y=48), leaving detour y >= 144 open.
+    floors[14:18, :18, :] = -np.inf
+    free[14:18, :18, :] = 0.0
+    # Upper platform for ladder destination area 4 at (x=304, y=48, z=128).
+    floors[34:44, 2:12, 1] = 128.0
+    free[34:44, 2:12, 1] = 200.0
+
+    hull = HullField(origin=np.zeros((2,), dtype=np.float32), floors=floors, free=free, sight=None)
+
+    areas = (
+        _rect_area(1, (24.0, 24.0, 72.0, 72.0), 0.0, "start"),
+        _rect_area(2, (24.0, 168.0, 72.0, 216.0), 0.0, "detour_a"),
+        _rect_area(3, (184.0, 168.0, 232.0, 216.0), 0.0, "detour_b"),
+        _rect_area(4, (184.0, 24.0, 232.0, 72.0), 0.0, "goal"),
+        _rect_area(5, (280.0, 24.0, 328.0, 72.0), 128.0, "upper_ladder"),
+    )
+    edges = (
+        # Direct walk link across the solid wall — must be filtered out by HullField link_passable.
+        SimEdge(source=1, target=4, distance=160.0, seconds=0.8, kind="walk"),
+        SimEdge(source=4, target=1, distance=160.0, seconds=0.8, kind="walk"),
+        # Open detour around the wall.
+        SimEdge(source=1, target=2, distance=144.0, seconds=0.7, kind="walk"),
+        SimEdge(source=2, target=1, distance=144.0, seconds=0.7, kind="walk"),
+        SimEdge(source=2, target=3, distance=160.0, seconds=0.8, kind="walk"),
+        SimEdge(source=3, target=2, distance=160.0, seconds=0.8, kind="walk"),
+        SimEdge(source=3, target=4, distance=144.0, seconds=0.7, kind="walk"),
+        SimEdge(source=4, target=3, distance=144.0, seconds=0.7, kind="walk"),
+        # Ladder link up to upper platform — must remain intact even though a standing walk cannot climb 128u.
+        SimEdge(source=4, target=5, distance=160.0, seconds=1.2, kind="ladder"),
+    )
+    ids = [a.id for a in areas]
+    sim_map = SimMap(
+        map_name="test_hull_link_filter",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=areas[3].center, nav_areas=(4,)),
+                attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=(areas[0].center,), nav_areas=(1,)),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=(areas[3].center,), nav_areas=(4,)
+                ),
+            ),
+        ),
+    )
+
+    spec = map_spec_from_world(sim_map, hull_field=hull, num_agents=2, num_rays=0, shift_to_origin=True)
+    wn = np.asarray(spec.tables.walk_next)
+    wd = np.asarray(spec.tables.walk_dist)
+    # Direct wall-blocked shortcut (0 -> 3) must be dropped; route must detour 0 -> 1 -> 2 -> 3.
+    assert int(wn[0, 3]) == 1
+    assert int(wn[1, 3]) == 2
+    assert int(wn[2, 3]) == 3
+    assert np.isfinite(float(wd[0, 3]))
+    # Ladder link (3 -> 4) must remain usable.
+    assert int(wn[3, 4]) == 4
+    assert np.isfinite(float(wd[0, 4]))
+
+    # Regression check: no step of walk_next uses any non-ladder link rejected by hullfield.link_passable.
+    num_areas = spec.valid_area_count
+    num_edges = spec.valid_edge_count
+    centers = np.asarray(spec.tables.area_centers[:num_areas], dtype=np.float32)
+    e_src = np.asarray(spec.tables.edge_src[:num_edges], dtype=np.int32)
+    e_dst = np.asarray(spec.tables.edge_dst[:num_edges], dtype=np.int32)
+    e_flags = np.asarray(spec.tables.edge_flags[:num_edges], dtype=np.int16)
+    ladder_pairs = {
+        (int(s), int(d))
+        for s, d, f in zip(e_src.tolist(), e_dst.tolist(), e_flags.tolist(), strict=True)
+        if (f & EDGE_FLAG_LADDER) != 0
+    }
+    fg = np.asarray(spec.tables.hull_grid, dtype=np.float32)
+    fr = np.asarray(spec.tables.hull_free, dtype=np.float32)
+    hf_floors = np.where(np.isfinite(fg), fg, np.float32(-np.inf)).transpose(1, 2, 0)
+    hf_free = np.where(np.isfinite(fr), fr, np.float32(0.0)).transpose(1, 2, 0)
+    hf_origin = np.asarray([0.5 * CELL, 0.5 * CELL], dtype=np.float32)
+    grid = (jnp.asarray(hf_floors), jnp.asarray(hf_free), jnp.asarray(hf_origin))
+
+    checked_hops: set[tuple[int, int]] = set()
+    for src in range(num_areas):
+        for dst in range(num_areas):
+            nxt = int(wn[src, dst])
+            if nxt < 0 or nxt == src or (src, nxt) in ladder_pairs or (src, nxt) in checked_hops:
+                continue
+            checked_hops.add((src, nxt))
+            start = centers[src]
+            end = centers[nxt]
+            dist_xy = float(np.linalg.norm(end[:2] - start[:2]))
+            strides = max(2, 4 * int(np.ceil(dist_xy / float(STRIDE))) + 2)
+            assert bool(
+                link_passable(
+                    grid,
+                    jnp.asarray(start, dtype=jnp.float32),
+                    jnp.asarray(end, dtype=jnp.float32),
+                    jnp.float32(STANCE_HEIGHTS[0]),
+                    strides,
+                )
+            ), f"walk_next hop {(src, nxt)} rejected by hullfield.link_passable"

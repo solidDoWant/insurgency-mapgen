@@ -84,6 +84,8 @@ def _objective_nav_progress_per_agent(
 
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
+    if area_cap == 0:
+        return jnp.zeros(prev_state.agents.alive.shape, dtype=jnp.float32)
     area_ids = jnp.arange(area_cap, dtype=jnp.int32)
     if centers.ndim == 3:
         valid_area = area_ids[None, :] < tables.num_areas[:, None]
@@ -92,7 +94,22 @@ def _objective_nav_progress_per_agent(
         valid_area = area_ids[None, :] < jnp.broadcast_to(tables.num_areas, (batch_size,))[:, None]
         diff = centers[None, :, :] - obj_xyz[:, None, :]
     d2 = jnp.sum(diff * diff, axis=-1)
-    obj_area = jnp.argmin(jnp.where(valid_area, d2, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+    fallback_obj_area = jnp.argmin(jnp.where(valid_area, d2, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+    if tables.objective_area_idx is not None and int(tables.objective_area_idx.shape[-1]) > 0:
+        obj_areas = tables.objective_area_idx
+        if obj_areas.ndim == 2:
+            o_stage = jnp.clip(prev_state.objectives.stage.astype(jnp.int32), 0, int(obj_areas.shape[1]) - 1)
+            precomputed_obj = obj_areas[b_idx, o_stage].astype(jnp.int32)
+        else:
+            o_stage = jnp.clip(prev_state.objectives.stage.astype(jnp.int32), 0, int(obj_areas.shape[0]) - 1)
+            precomputed_obj = obj_areas[o_stage].astype(jnp.int32)
+        obj_area = jnp.where(
+            (precomputed_obj >= 0) & (precomputed_obj < area_cap),
+            precomputed_obj,
+            fallback_obj_area,
+        )
+    else:
+        obj_area = fallback_obj_area
 
     prev_area = prev_state.agents.area_idx.astype(jnp.int32)
     next_area = next_state.agents.area_idx.astype(jnp.int32)

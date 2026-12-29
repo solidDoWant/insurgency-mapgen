@@ -1148,6 +1148,114 @@ def test_blocked_links_sidecar_excludes_edges_and_keeps_ladder_and_reverse(tmp_p
     assert np.isclose(float(wd[3, 0]), 100.0)
 
 
+def test_midair_objective_position_uses_precomputed_reachable_objective_area_idx() -> None:
+    """Mid-air trigger centroid Z must not pull waypoint obs or nav progress onto an isolated roof ledge."""
+    from mapgen.sim.core.adapters_shaping import _objective_nav_progress_per_agent  # noqa: PLC0415
+    from mapgen.sim.core.step import _build_objective_waypoint_obs  # noqa: PLC0415
+
+    # Floor chain 1 -> 2 -> 3 at z=0, plus an isolated roof ledge 4 at z=200 directly below mid-air obj z=220.
+    areas = (
+        SimArea(
+            id=1,
+            center=(0.0, 0.0, 0.0),
+            attributes=0,
+            corners=((-60.0, -60.0, 0.0), (60.0, -60.0, 0.0), (60.0, 60.0, 0.0), (-60.0, 60.0, 0.0)),
+            place="spawn",
+        ),
+        SimArea(
+            id=2,
+            center=(160.0, 0.0, 0.0),
+            attributes=0,
+            corners=((100.0, -60.0, 0.0), (220.0, -60.0, 0.0), (220.0, 60.0, 0.0), (100.0, 60.0, 0.0)),
+            place="hall",
+        ),
+        SimArea(
+            id=3,
+            center=(320.0, 0.0, 0.0),
+            attributes=0,
+            corners=((260.0, -60.0, 0.0), (380.0, -60.0, 0.0), (380.0, 60.0, 0.0), (260.0, 60.0, 0.0)),
+            place="obj_floor",
+        ),
+        SimArea(
+            id=4,
+            center=(320.0, 0.0, 200.0),
+            attributes=0,
+            corners=((280.0, -40.0, 200.0), (360.0, -40.0, 200.0), (360.0, 40.0, 200.0), (280.0, 40.0, 200.0)),
+            place="isolated_roof",
+        ),
+    )
+    edges = (
+        SimEdge(source=1, target=2, distance=160.0, seconds=0.8, kind="walk"),
+        SimEdge(source=2, target=1, distance=160.0, seconds=0.8, kind="walk"),
+        SimEdge(source=2, target=3, distance=160.0, seconds=0.8, kind="walk"),
+        SimEdge(source=3, target=2, distance=160.0, seconds=0.8, kind="walk"),
+    )
+    ids = [a.id for a in areas]
+    midair_obj_pos = (320.0, 0.0, 220.0)
+    sim_map = SimMap(
+        map_name="test_midair_obj_centroid",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=midair_obj_pos, nav_areas=(3,)),
+                attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((0.0, 0.0, 0.0),), nav_areas=(1,)),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=((320.0, 0.0, 0.0),), nav_areas=(3,)
+                ),
+            ),
+        ),
+    )
+
+    for max_all_pairs in (2, 256):
+        spec = map_spec_from_simmap(
+            sim_map,
+            num_agents=2,
+            num_rays=0,
+            shift_to_origin=False,
+            max_all_pairs_areas=max_all_pairs,
+        )
+        assert spec.tables.objective_area_idx is not None
+        assert int(spec.tables.objective_area_idx[0]) == 2
+        assert np.isfinite(float(np.asarray(spec.tables.walk_dist)[0, 2]))
+        assert int(np.asarray(spec.tables.walk_next)[0, 2]) == 1
+
+        state, _ = sim_reset(jax.random.key(77), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+        st_prev = state._replace(
+            agents=state.agents._replace(
+                pos=jnp.asarray([[[0.0, 0.0, 0.0], [320.0, 0.0, 0.0]]], dtype=jnp.float32),
+                area_idx=jnp.asarray([[0, 2]], dtype=jnp.int32),
+            ),
+        )
+        st_next = st_prev._replace(
+            agents=st_prev.agents._replace(
+                pos=jnp.asarray([[[160.0, 0.0, 0.0], [320.0, 0.0, 0.0]]], dtype=jnp.float32),
+                area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+            ),
+        )
+
+        fwd_xy = jnp.asarray([[[1.0, 0.0], [1.0, 0.0]]], dtype=jnp.float32)
+        right_xy = jnp.asarray([[[0.0, -1.0], [0.0, -1.0]]], dtype=jnp.float32)
+        obs_wp = _build_objective_waypoint_obs(st_prev, spec.tables, fwd_xy=fwd_xy, right_xy=right_xy)
+        # Waypoint obs (cols 4..8) must point +X toward area 1 (hall), not be zeroed by isolated roof area 3.
+        assert float(obs_wp[0, 0, 4]) > 0.9
+        assert float(obs_wp[0, 0, 7]) > 0.0
+
+        # Potential-based nav progress must be positive (+160u) when stepping from area 0 -> area 1.
+        progress = _objective_nav_progress_per_agent(st_prev, st_next, spec.tables)
+        assert float(progress[0, 0]) > 100.0
+
+        # Backward compatibility: tables without objective_area_idx still execute cleanly.
+        legacy_tables = spec.tables._replace(objective_area_idx=None)
+        obs_legacy = _build_objective_waypoint_obs(st_prev, legacy_tables, fwd_xy=fwd_xy, right_xy=right_xy)
+        prog_legacy = _objective_nav_progress_per_agent(st_prev, st_next, legacy_tables)
+        assert obs_legacy.shape == obs_wp.shape
+        assert prog_legacy.shape == progress.shape
+
+
 def test_blocked_links_sidecar_allows_missing_and_rejects_invalid(tmp_path: Path) -> None:
     assert load_blocked_links_sidecar(tmp_path, "missing_map") == frozenset()
 
