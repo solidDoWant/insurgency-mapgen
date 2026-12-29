@@ -960,6 +960,8 @@ def make_level2_commander_env(
                     attacking_team=active_rules.attacking_team,
                     reward_shaping=reward_shaping,
                     controlled_mask=active_mask,
+                    tables=params,
+                    move_xy=tick_action.move.move_xy,
                 ),
                 out=out,
             )
