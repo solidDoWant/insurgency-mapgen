@@ -30,6 +30,7 @@ from mapgen.build.brain import GameMap
 from mapgen.build.core_policy import (
     CoreModel,
     CoreModelError,
+    advance_live_waypoints,
     core_intents,
     input_vectors,
     load_core_model,
@@ -43,7 +44,7 @@ from mapgen.sim.core.hierarchy import (
     project_l1_directive_obs_xy_yaw,
 )
 from mapgen.sim.core.map_bridge import MapSpec, load_blocked_links_sidecar, map_spec_from_simmap
-from mapgen.sim.core.state import TEAM_SECURITY
+from mapgen.sim.core.state import NO_INDEX, TEAM_SECURITY
 from mapgen.sim.core.train_runner import _compute_single_map_digest
 from mapgen.sim.intent import Intent
 from mapgen.sim.map import SimMap, read_sim_map, source_stamp_path
@@ -84,8 +85,11 @@ class CorePlayers:
             self._decode_directive = jax.jit(decode_l1_directive_xy_yaw)
             self._project_directive = jax.jit(project_l1_directive_obs_xy_yaw)
             # Compile now, so the first request of a round is not late.
+            self._active_waypoints: np.ndarray | None = None
             nobody = Observation(0.0, 0, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 0)
             everybody, fresh = [nobody] * ROWS, np.ones(ROWS, np.bool_)
+            wp0 = np.full(ROWS, NO_INDEX, np.int32)
+            self.advance_waypoints(everybody, wp0, wp0, np.zeros(ROWS, np.bool_))
             actions, _ = self.decide(everybody, self.no_memory(), fresh)
             if model.lower is not None:
                 directives = self.anchor_directives(everybody, actions)
@@ -125,12 +129,29 @@ class CorePlayers:
         size = int((model or self.model).policy.params.enc_b1.shape[0])
         return np.zeros((ROWS, size), np.float32)
 
+    def advance_waypoints(
+        self,
+        observations: Sequence[Observation],
+        prev_waypoint: np.ndarray,
+        prev_stage: np.ndarray,
+        prev_alive: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Advance per-puppet held nav waypoints using core's exact hysteresis rule."""
+        with jax.default_device(jax.devices("cpu")[0]):
+            return advance_live_waypoints(observations, prev_waypoint, prev_stage, prev_alive, self.spec)
+
     def decide(
-        self, observations: Sequence[Observation], hidden: np.ndarray, fresh: np.ndarray
+        self,
+        observations: Sequence[Observation],
+        hidden: np.ndarray,
+        fresh: np.ndarray,
+        *,
+        waypoint_area_idx: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """The actions and the next hidden states of `ROWS` puppets. A `fresh` row starts with an empty memory."""
+        wp = self._active_waypoints if waypoint_area_idx is None else waypoint_area_idx
         with jax.default_device(jax.devices("cpu")[0]):
-            vectors = input_vectors(observations, self.model.team, self.spec, self.model)
+            vectors = input_vectors(observations, self.model.team, self.spec, self.model, waypoint_area_idx=wp)
             actions, after, _ = self._act(vectors, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
             return np.asarray(actions), np.asarray(after)
 
@@ -146,7 +167,13 @@ class CorePlayers:
             )
 
     def act_lower(
-        self, observations: Sequence[Observation], hidden: np.ndarray, fresh: np.ndarray, directive: L1Directive
+        self,
+        observations: Sequence[Observation],
+        hidden: np.ndarray,
+        fresh: np.ndarray,
+        directive: L1Directive,
+        *,
+        waypoint_area_idx: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Re-project world-anchored ``directive`` into body frame and evaluate the lower L0 model."""
         assert self._act_lower is not None
@@ -154,8 +181,9 @@ class CorePlayers:
         pos_xy = np.asarray([[o.position[0], o.position[1]] for o in observations], np.float32)
         yaw = np.asarray([o.view[0] for o in observations], np.float32)
         lower_obs_dim = int(self.model.lower.policy.meta["obs_dim"])
+        wp = self._active_waypoints if waypoint_area_idx is None else waypoint_area_idx
         with jax.default_device(jax.devices("cpu")[0]):
-            vectors = input_vectors(observations, self.model.team, self.spec, self.model.lower)
+            vectors = input_vectors(observations, self.model.team, self.spec, self.model.lower, waypoint_area_idx=wp)
             if int(vectors.shape[-1]) + L1_DIRECTIVE_DIM == lower_obs_dim:
                 dir_obs = self._project_directive(directive, jnp.asarray(pos_xy), jnp.asarray(yaw))
                 l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)
@@ -255,6 +283,9 @@ class CoreTeam:
         lower = self._players.model.lower
         self._lower_hidden = None if lower is None else self._players.no_memory(lower)
         self._fresh = np.ones(ROWS, np.bool_)
+        self._waypoint = np.full(ROWS, NO_INDEX, np.int32)
+        self._waypoint_stage = np.full(ROWS, NO_INDEX, np.int32)
+        self._waypoint_alive = np.zeros(ROWS, np.bool_)
         self._last: list[Observation | None] = [None] * ROWS
         self._due = np.zeros(ROWS)
         self._held: np.ndarray | None = None
@@ -287,6 +318,9 @@ class CoreTeam:
             del self._rows[user]
         self._rows[player] = row
         self._fresh[row] = True
+        self._waypoint[row] = NO_INDEX
+        self._waypoint_stage[row] = NO_INDEX
+        self._waypoint_alive[row] = False
         self._last[row] = None
         return row
 
@@ -332,31 +366,38 @@ class CoreTeam:
         # The requests don't come exactly on the ticks of core: the nearest one counts.
         due = used & (self._fresh | (now >= self._due - REQUEST_SECONDS / 2))
         timed = [replace(o, time=now) for o in seen]
+        self._waypoint, self._waypoint_stage, self._waypoint_alive = self._players.advance_waypoints(
+            timed, self._waypoint, self._waypoint_stage, self._waypoint_alive
+        )
         fresh = self._fresh
-        if due.any():
-            actions, after = self._players.decide(timed, self._hidden, self._fresh)
-            self._held = actions if self._held is None else np.where(due[:, None], actions, self._held)
+        self._players._active_waypoints = self._waypoint
+        try:
+            if due.any():
+                actions, after = self._players.decide(timed, self._hidden, self._fresh)
+                self._held = actions if self._held is None else np.where(due[:, None], actions, self._held)
+                if self._lower_hidden is not None:
+                    cand_dir = self._players.anchor_directives(timed, actions)
+                    if self._held_directive is None:
+                        self._held_directive = cand_dir
+                    else:
+                        due_j = jnp.asarray(due)
+                        self._held_directive = jax.tree.map(
+                            lambda a, b: jnp.where(due_j.reshape((ROWS,) + (1,) * (a.ndim - 1)), a, b),
+                            cand_dir,
+                            self._held_directive,
+                        )
+                self._hidden = np.where(due[:, None], after, self._hidden)
+                self._due = np.where(due, now + self._period, self._due)
+                self._fresh = self._fresh & ~due
+            assert self._held is not None
+            actions = self._held
             if self._lower_hidden is not None:
-                cand_dir = self._players.anchor_directives(timed, actions)
-                if self._held_directive is None:
-                    self._held_directive = cand_dir
-                else:
-                    due_j = jnp.asarray(due)
-                    self._held_directive = jax.tree.map(
-                        lambda a, b: jnp.where(due_j.reshape((ROWS,) + (1,) * (a.ndim - 1)), a, b),
-                        cand_dir,
-                        self._held_directive,
-                    )
-            self._hidden = np.where(due[:, None], after, self._hidden)
-            self._due = np.where(due, now + self._period, self._due)
-            self._fresh = self._fresh & ~due
-        assert self._held is not None
-        actions = self._held
-        if self._lower_hidden is not None:
-            assert self._held_directive is not None
-            actions, self._lower_hidden = self._players.act_lower(
-                timed, self._lower_hidden, fresh, self._held_directive
-            )
+                assert self._held_directive is not None
+                actions, self._lower_hidden = self._players.act_lower(
+                    timed, self._lower_hidden, fresh, self._held_directive
+                )
+        finally:
+            self._players._active_waypoints = None
         # All rows, the asked ones first: the decoder is compiled for one size only.
         order = [*rows, *(row for row in range(ROWS) if row not in reports)]
         return core_intents(actions[order], observations, ticks=REQUEST_SECONDS / self._players.model.dt)

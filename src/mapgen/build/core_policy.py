@@ -53,6 +53,7 @@ from mapgen.sim.core.sight import DEFAULT_FLASH_FULL_TICKS, cast_ray_ring_sdf
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
     DEFAULT_RAYS,
+    NO_INDEX,
     STANCE_CROUCH,
     STANCE_PRONE,
     TEAM_INSURGENT,
@@ -68,6 +69,7 @@ from mapgen.sim.core.step import (
     DEFAULT_GRENADE_CARRY_LIMITS,
     OBS_LAYOUT_VERSION,
     SimAction,
+    advance_waypoint_area_idx,
     build_obs,
     mask_obs_indices,
     obs_dim,
@@ -738,7 +740,15 @@ def _known(
     )
 
 
-def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimConfig, cell_size: float) -> SimState:
+def _core_state(
+    known: _Known,
+    team: int,
+    tables: SimStaticTables,
+    config: SimConfig,
+    cell_size: float,
+    *,
+    waypoint_area_idx: jax.Array | None = None,
+) -> SimState:
     """The rows as core's state. What a request leaves out gets its stand-in value here."""
     rows = known.yaw.shape[0]
     empty = init_empty_state(jax.random.key(0), rows, config.caps)
@@ -775,6 +785,9 @@ def _core_state(known: _Known, team: int, tables: SimStaticTables, config: SimCo
         on_ground=mine(body["on_ground"], jnp.ones_like(a.on_ground)),
         on_ladder=mine(body["on_ladder"], a.on_ladder),
         area_idx=mine(area, a.area_idx),
+        waypoint_area_idx=(
+            a.waypoint_area_idx if waypoint_area_idx is None else mine(waypoint_area_idx, a.waypoint_area_idx)
+        ),
         team=jnp.broadcast_to(teams, a.team.shape).astype(a.team.dtype),
         active_mask=jnp.asarray(known.used),
         frag_stock=mine(jnp.round(body["frag_stock"] * MOST_FRAGS), a.frag_stock),
@@ -882,13 +895,69 @@ def _as_reported(known: _Known, tables: SimStaticTables) -> SimStaticTables:
     zones = jnp.broadcast_to(zones, (rows, *zones.shape))
     cache = known.body["is_cache"][:, None]
     zones = zones.at[..., 3].set(radius[:, None]).at[..., 4].set(jnp.where(cache < 0, zones[..., 4], cache))
-    return tables._replace(objective_zones=zones)
+    return tables._replace(objective_zones=zones, objective_area_mask=None)
+
+
+@jax.jit
+def _advance_live_waypoints_jit(
+    pos: jax.Array,
+    stage: jax.Array,
+    alive: jax.Array,
+    *,
+    prev_waypoint: jax.Array,
+    prev_stage: jax.Array,
+    prev_alive: jax.Array,
+    tables: SimStaticTables,
+) -> jax.Array:
+    """Advance per-puppet held nav waypoint using core's exact ``advance_waypoint_area_idx``."""
+    rows = pos.shape[0]
+    empty = init_empty_state(jax.random.key(0), rows, BucketCaps(agents=1, rays=0))
+    far = jnp.arange(tables.area_centers.shape[0]) >= tables.num_areas
+    gaps = ((pos[:, None, :] - tables.area_centers[None, :, :]) ** 2).sum(-1)
+    area = jnp.argmin(jnp.where(far[None, :], jnp.inf, gaps), axis=-1).astype(jnp.int32)
+    agents = empty.agents._replace(
+        pos=pos[:, None, :].astype(jnp.float32),
+        alive=alive[:, None].astype(jnp.bool_),
+        active_mask=jnp.ones((rows, 1), dtype=jnp.bool_),
+        area_idx=area[:, None],
+        waypoint_area_idx=prev_waypoint[:, None].astype(jnp.int32),
+    )
+    reset_mask = ((stage != prev_stage) | (~alive) | (alive & (~prev_alive)))[:, None]
+    return advance_waypoint_area_idx(agents, tables, stage.astype(jnp.int32), reset_mask=reset_mask)[:, 0]
+
+
+def advance_live_waypoints(
+    observations: Sequence[Observation],
+    prev_waypoint: npt.NDArray[np.int32],
+    prev_stage: npt.NDArray[np.int32],
+    prev_alive: npt.NDArray[np.bool_],
+    spec: MapSpec,
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.bool_]]:
+    """Update per-puppet held nav waypoints for live inference with exact core parity."""
+    origin = np.asarray(spec.origin_xy, dtype=np.float64)
+    pos = np.asarray(
+        [[o.position[0] - origin[0], o.position[1] - origin[1], o.position[2]] for o in observations],
+        dtype=np.float32,
+    )
+    stage = np.asarray([0 if o.objective is None else o.objective.index for o in observations], dtype=np.int32)
+    alive = np.asarray([o.health > 0 for o in observations], dtype=np.bool_)
+    next_wp = _advance_live_waypoints_jit(
+        jnp.asarray(pos),
+        jnp.asarray(stage),
+        jnp.asarray(alive),
+        prev_waypoint=jnp.asarray(prev_waypoint, dtype=jnp.int32),
+        prev_stage=jnp.asarray(prev_stage, dtype=jnp.int32),
+        prev_alive=jnp.asarray(prev_alive, dtype=jnp.bool_),
+        tables=spec.tables,
+    )
+    return np.array(next_wp, dtype=np.int32, copy=True), stage, alive
 
 
 @partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks", "obs_zero_mask"))
 def _vectors(
     known: _Known,
     tables: SimStaticTables,
+    waypoint_area_idx: jax.Array,
     *,
     team: int,
     config: SimConfig,
@@ -896,14 +965,26 @@ def _vectors(
     max_ticks: int,
     obs_zero_mask: tuple[int, ...] = (),
 ) -> jax.Array:
-    state = _core_state(known, team, tables, config, cell_size)
+    state = _core_state(known, team, tables, config, cell_size, waypoint_area_idx=waypoint_area_idx)
     obs = build_obs(state, config, max_ticks=max_ticks, tables=_as_reported(known, tables))[:, 0]
     return mask_obs_indices(obs, obs_zero_mask) if obs_zero_mask else obs
 
 
-def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec, model: CoreModel) -> jax.Array:
+def input_vectors(
+    observations: Sequence[Observation],
+    team: int,
+    spec: MapSpec,
+    model: CoreModel,
+    *,
+    waypoint_area_idx: npt.NDArray[np.int32] | None = None,
+) -> jax.Array:
     """The model's inputs, one row per observation, from core's own function. Compiles once per number of rows."""
     max_ticks = spec.rules.round_time_ticks if model.max_ticks is None else model.max_ticks
+    wp = (
+        jnp.full((len(observations),), NO_INDEX, dtype=jnp.int32)
+        if waypoint_area_idx is None
+        else jnp.asarray(waypoint_area_idx, dtype=jnp.int32)
+    )
     return _vectors(
         _known(
             observations,
@@ -913,6 +994,7 @@ def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec,
             np.asarray(spec.tables.weapon_tables.fire_interval),
         ),
         spec.tables,
+        wp,
         team=team,
         config=replace(spec.config, dt=model.dt, caps=replace(spec.config.caps, agents=ROW, rays=model.rays)),
         cell_size=spec.cell_size,

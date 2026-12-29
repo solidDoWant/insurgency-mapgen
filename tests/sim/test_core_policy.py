@@ -168,7 +168,9 @@ def spec() -> MapSpec:
     zones = spec.tables.objective_zones
     assert zones is not None
     # The first zone holds the whole map, so that it is contested; the cache of the second is far from the puppet.
-    return spec._replace(tables=spec.tables._replace(objective_zones=zones.at[0, 3].set(1000.0)))
+    return spec._replace(
+        tables=spec.tables._replace(objective_zones=zones.at[0, 3].set(1000.0), objective_area_mask=None)
+    )
 
 
 @pytest.fixture(scope="module")
@@ -440,7 +442,9 @@ def test_the_capture_zone_reads_as_in_core(
     assert zones is not None
     middle = situation.agents.pos[0, 0] if center is None else jnp.asarray(center)
     row = jnp.concatenate([middle, jnp.asarray([radius, cache])]).astype(zones.dtype)
-    tables: SimStaticTables = spec.tables._replace(objective_zones=jnp.broadcast_to(row, zones.shape))
+    tables: SimStaticTables = spec.tables._replace(
+        objective_zones=jnp.broadcast_to(row, zones.shape), objective_area_mask=None
+    )
     core = core_vectors(situation, tables)
     names = ("in_capture_zone", "objective_contested", "is_cache")
     assert [int(core[0, _places(name)[0]]) for name in names] == list(flags)

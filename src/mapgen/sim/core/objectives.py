@@ -653,6 +653,52 @@ def _advance_capture_progress(
     return new_progress, zone_captured, in_ctr_phase
 
 
+def agents_in_objective_zone(
+    agents: AgentState,
+    stage: jax.Array,
+    tables: SimStaticTables | None,
+    *,
+    zone_center: jax.Array,
+    zone_radius: jax.Array,
+    has_obj: jax.Array | None = None,
+) -> jax.Array:
+    """Return ``bool[B, A]`` indicating which agents are inside the active objective capture zone.
+
+    Uses ``tables.objective_area_mask[stage, area_idx]`` when present and non-empty for the
+    active stage (exact 3D nav-area membership from the stage's capture trigger volume), and
+    falls back to the Euclidean sphere ``dist(pos, zone_center) <= zone_radius`` otherwise.
+    """
+    batch_size = int(agents.pos.shape[0])
+    has_obj_b = jnp.ones((batch_size,), dtype=jnp.bool_) if has_obj is None else has_obj.astype(jnp.bool_)
+    safe_center = jnp.where(has_obj_b[:, None], zone_center.astype(jnp.float32), jnp.float32(0.0))
+    dist_to_obj = jnp.linalg.norm(agents.pos.astype(jnp.float32) - safe_center[:, None, :], axis=-1)
+    sphere_in_zone = has_obj_b[:, None] & (dist_to_obj <= zone_radius.astype(jnp.float32)[:, None])
+
+    if tables is None or tables.objective_area_mask is None or int(tables.objective_area_mask.shape[-2]) == 0:
+        return sphere_in_zone
+
+    mask_tbl = tables.objective_area_mask.astype(jnp.bool_)
+    area_cap = int(mask_tbl.shape[-1])
+    if area_cap == 0:
+        return sphere_in_zone
+
+    stage_i = stage.astype(jnp.int32)
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+    if mask_tbl.ndim == 3:
+        safe_stage = jnp.clip(stage_i, 0, int(mask_tbl.shape[1]) - 1)
+        row_mask = mask_tbl[b_idx, safe_stage]
+    else:
+        safe_stage = jnp.clip(stage_i, 0, int(mask_tbl.shape[0]) - 1)
+        row_mask = mask_tbl[safe_stage]
+
+    has_stage_mask = jnp.any(row_mask, axis=-1)
+    cur_area = agents.area_idx.astype(jnp.int32)
+    area_valid = (cur_area >= 0) & (cur_area < area_cap)
+    safe_area = jnp.clip(cur_area, 0, area_cap - 1)
+    area_in_zone = has_obj_b[:, None] & area_valid & row_mask[b_idx[:, None], safe_area]
+    return jnp.where(has_stage_mask[:, None], area_in_zone, sphere_in_zone)
+
+
 def step_objectives(  # noqa: PLR0917
     agents: AgentState,
     objectives: ObjectiveState,
@@ -683,8 +729,13 @@ def step_objectives(  # noqa: PLR0917
     att_alive = is_attacker & agents.alive
     def_alive = is_defender & agents.alive
 
-    dist_to_obj = jnp.linalg.norm(agents.pos - zone_center[:, None, :], axis=-1)
-    in_zone = dist_to_obj <= zone_radius[:, None]
+    in_zone = agents_in_objective_zone(
+        agents,
+        objectives.stage,
+        tables,
+        zone_center=zone_center,
+        zone_radius=zone_radius,
+    )
     att_in_zone = jnp.sum((att_alive & in_zone).astype(jnp.int32), axis=1)
     def_in_zone = jnp.sum((def_alive & in_zone).astype(jnp.int32), axis=1)
 
@@ -826,5 +877,6 @@ __all__ = [
     "DEFAULT_ZONE_RADIUS",
     "ObjectiveRules",
     "ObjectiveStepOut",
+    "agents_in_objective_zone",
     "step_objectives",
 ]

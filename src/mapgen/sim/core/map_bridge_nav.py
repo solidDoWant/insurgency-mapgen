@@ -912,14 +912,14 @@ def _pick_nearest_area(
     return int(np.argmin(d2))
 
 
-def _pick_nearest_area_xy(
+def _pick_nearest_area_3d(
     centers_shifted: npt.NDArray[np.float32],
-    point_xy: npt.NDArray[np.float32],
+    point: npt.NDArray[np.float32],
     *candidate_masks: npt.NDArray[np.bool_],
 ) -> int:
-    """Return XY-nearest area index matching the first non-empty candidate mask."""
-    diff_xy = centers_shifted[:, :2] - point_xy[None, :2]
-    d2 = np.asarray(diff_xy[:, 0] ** 2 + diff_xy[:, 1] ** 2, dtype=np.float32)
+    """Return 3D Euclidean-nearest area index matching the first non-empty candidate mask."""
+    diff = centers_shifted - point[None, :]
+    d2 = np.asarray(diff[:, 0] ** 2 + diff[:, 1] ** 2 + diff[:, 2] ** 2, dtype=np.float32)
     for mask in candidate_masks:
         if mask.size == centers_shifted.shape[0] and bool(np.any(mask)):
             return int(np.argmin(np.where(mask, d2, np.float32(np.inf))))
@@ -933,13 +933,13 @@ def _pick_stage_objective_area(
     reach_tiers: Sequence[npt.NDArray[np.bool_]],
     main_comp: npt.NDArray[np.bool_],
 ) -> int:
-    """Select one stage's reachable objective area, preferring ``stage_obj_mask`` by XY distance."""
+    """Select one stage's reachable objective area, preferring ``stage_obj_mask`` by 3D distance."""
     has_stage_obj = bool(np.any(stage_obj_mask))
     if has_stage_obj:
         for tier in reach_tiers:
             cand = stage_obj_mask & tier
             if bool(np.any(cand)):
-                return _pick_nearest_area_xy(centers_shifted, obj_pt[:2], cand)
+                return _pick_nearest_area_3d(centers_shifted, obj_pt, cand)
 
     # Fallback: nearest reachable area (using stage_obj_mask mean Z when available
     # so mid-air trigger_capture_area Z does not pull the lookup onto a roof).
@@ -962,21 +962,24 @@ def _resolve_nav_targets_and_objective_areas(
     obj_zones: npt.NDArray[np.float32],
     spawn_zones: npt.NDArray[np.float32],
     *,
+    area_cap: int | None = None,
     edge_src: npt.NDArray[np.int32] | None = None,
     edge_dst: npt.NDArray[np.int32] | None = None,
-) -> tuple[npt.NDArray[np.int32], list[int]]:
-    """Precompute reachable per-stage ``objective_area_idx`` and deduplicated nav target indices.
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.bool_], list[int]]:
+    """Precompute per-stage ``objective_area_idx``, ``objective_area_mask``, and nav target indices.
 
     For each stage, selects the area in ``stage.objective_areas`` reachable from the
-    attacker spawn with smallest XY distance to ``stage.objective.position``, avoiding
-    mid-air 3D centroid pulls onto isolated roofs/ledges. Falls back to the nearest
-    reachable area (using the objective areas' floor Z when available) or any stage
-    objective area if the graph has no reachable areas.
+    attacker spawn with smallest 3D Euclidean distance to ``stage.objective.position``,
+    distinguishing stacked floors while remaining inside the stage's capture areas.
+    Falls back to the nearest reachable area (using the objective areas' floor Z when
+    available) or any stage objective area if the graph has no reachable areas.
     """
     num_stages = int(obj_zones.shape[0])
     num_areas = int(centers_shifted.shape[0])
+    resolved_cap = num_areas if area_cap is None else max(int(area_cap), num_areas)
+    objective_area_mask = np.zeros((num_stages, resolved_cap), dtype=np.bool_)
     if num_areas == 0:
-        return np.full((num_stages,), NO_INDEX, dtype=np.int32), []
+        return np.full((num_stages,), NO_INDEX, dtype=np.int32), objective_area_mask, []
 
     graph: csr_matrix | None = None
     main_comp = np.ones((num_areas,), dtype=np.bool_)
@@ -1003,6 +1006,7 @@ def _resolve_nav_targets_and_objective_areas(
             valid_idxs = [area_id_to_idx[aid] for aid in sim_map.stages[s].objective_areas if aid in area_id_to_idx]
             if valid_idxs:
                 stage_obj_mask[valid_idxs] = True
+                objective_area_mask[s, valid_idxs] = True
 
         if graph is not None and s < len(att_areas):
             reach_atts = _forward_reachable(graph, num_areas, (att_areas[s],))
@@ -1023,9 +1027,11 @@ def _resolve_nav_targets_and_objective_areas(
             main_comp,
         )
         objective_area_idx[s] = np.int32(picked)
+        if 0 <= picked < resolved_cap and bool(np.any(stage_obj_mask)):
+            objective_area_mask[s, picked] = True
         targets.add(picked)
 
-    return objective_area_idx, sorted(targets)
+    return objective_area_idx, objective_area_mask, sorted(targets)
 
 
 def _collect_nav_target_indices(
