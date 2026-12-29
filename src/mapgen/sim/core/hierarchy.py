@@ -98,7 +98,9 @@ from mapgen.sim.core.step import (
     _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
+    mask_obs_indices,
     obs_dim,
+    obs_zero_mask_from_meta,
     randomize_episode_round_clock,
     randomize_episode_stage,
     sim_reset,
@@ -845,7 +847,9 @@ def _eval_frozen_forward(
     obs_norm = jax.lax.stop_gradient(policy.obs_norm)
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
-    flat_obs = _align_lower_obs(obs_b, target_obs_dim, suffix=suffix_b)
+    obs_zero_mask = obs_zero_mask_from_meta(policy.meta)
+    obs_in = mask_obs_indices(obs_b, obs_zero_mask) if obs_zero_mask else obs_b
+    flat_obs = _align_lower_obs(obs_in, target_obs_dim, suffix=suffix_b)
     normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip) if use_obs_norm else flat_obs
     enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))

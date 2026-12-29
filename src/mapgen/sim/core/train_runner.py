@@ -96,9 +96,11 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
 )
 from mapgen.sim.core.step import (
+    L0_MACRO_OBS_INDICES,
     OBS_LAYOUT_VERSION,
     _build_obs,
     _resolve_rules_and_max_ticks,
+    mask_l0_macro_obs,
     obs_dim,
     randomize_episode_round_clock,
     randomize_episode_stage,
@@ -692,6 +694,7 @@ class _PfspEnvCtx:
     reward_shaping: DenseRewardShaping | None = None
     randomize_stage: bool = False
     randomize_round_clock: bool = False
+    mask_l0_macro: bool = False
 
 
 def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
@@ -736,6 +739,8 @@ def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> 
         controlled_mask=None,
         include_pickup_obs=ctx.enable_pickups,
     )
+    if ctx.mask_l0_macro:
+        ctrl_obs = mask_l0_macro_obs(ctrl_obs)
     return sim_state, ctrl_obs
 
 
@@ -755,6 +760,8 @@ def _pfsp_compute_opp_action(
         else ctx.npc_policy(npc_key, sim_state, params, ctx.config, rules=ctx.active_rules)
     )
     obs_all = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
+    if ctx.mask_l0_macro:
+        obs_all = mask_l0_macro_obs(obs_all)
     if ctx.enable_pickups:
         pad = jnp.zeros((ctx.batch_size, ctx.num_agents, pickup_order_obs_dim(ctx.config.caps)), dtype=jnp.float32)
         obs_all = jnp.concatenate([obs_all, pad], axis=-1)
@@ -848,6 +855,8 @@ def _make_pfsp_single_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, Si
             controlled_mask=None,
             include_pickup_obs=ctx.enable_pickups,
         )
+        if ctx.mask_l0_macro:
+            final_obs = mask_l0_macro_obs(final_obs)
         ctrl_reward = out.reward[:, ctx.controlled_agent]
         info = _finalize_step_info(out.info, final_obs, None)
         if ctx.enable_pickups:
@@ -1076,6 +1085,7 @@ def _build_pfsp_env(
         reward_shaping=cfg.dense_shaping if (level != "level0" and cfg.use_dense_shaping) else None,
         randomize_stage=cfg.randomize_stage and level != "level0",
         randomize_round_clock=cfg.randomize_round_clock,
+        mask_l0_macro=(level == "level0"),
     )
 
     def pfsp_reset(key: PRNGKey, params: SimStaticTables) -> tuple[_PfspCarry, jax.Array]:
@@ -1492,7 +1502,7 @@ def _build_checkpoint_extra_meta(
         action_space = "l1_directive"
     else:
         action_space = "flat_bot"
-    return {
+    extra: dict[str, Any] = {
         "obs_layout_version": OBS_LAYOUT_VERSION,
         "hierarchy_version": HIERARCHY_VERSION,
         "maps": [spec.map_name for spec in map_specs],
@@ -1519,6 +1529,9 @@ def _build_checkpoint_extra_meta(
         "unfreeze_lower_lr_scale": unfreeze_lower_lr_scale,
         "action_space": action_space,
     }
+    if level == "level0":
+        extra["obs_zero_mask"] = list(L0_MACRO_OBS_INDICES)
+    return extra
 
 
 def _build_run_info(

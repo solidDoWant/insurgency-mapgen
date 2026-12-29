@@ -27,6 +27,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.core.step import mask_obs_indices, obs_zero_mask_from_meta
 from mapgen.sim.env_contract import PRNGKey
 from mapgen.sim.rl_dist import beta_sample, tanh_gaussian_mode, tanh_gaussian_sample
 from mapgen.sim.rl_norm import PopArtState, RunningStats, normalize_obs
@@ -435,6 +436,7 @@ def _make_policy_act_fn(
     use_obs_norm = bool(cfg.get("use_obs_norm", True))
     obs_clip = float(cfg.get("obs_clip", 10.0))
     action_dist = str(cfg.get("action_dist", "tanh_gaussian"))
+    obs_zero_mask = obs_zero_mask_from_meta(meta)
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
     def _act_fn(
@@ -449,6 +451,8 @@ def _make_policy_act_fn(
         obs_b = obs[None, :] if unbatched else obs
         batch_size = int(obs_b.shape[0])
         flat_obs = obs_b.reshape((batch_size, obs_dim))
+        if obs_zero_mask:
+            flat_obs = mask_obs_indices(flat_obs, obs_zero_mask)
         normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip) if use_obs_norm else flat_obs.astype(jnp.float32)
 
         hidden_b = (

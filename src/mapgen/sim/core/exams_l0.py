@@ -57,7 +57,7 @@ from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.state import OUTCOME_ONGOING, TEAM_NONE, SimConfig, SimState, SimStaticTables
-from mapgen.sim.core.step import _resolve_batch_size, obs_dim, sim_reset, sim_step
+from mapgen.sim.core.step import _resolve_batch_size, mask_l0_macro_obs, obs_dim, sim_reset, sim_step
 from mapgen.sim.env_contract import (
     ArraySpec,
     EnvSpec,
@@ -336,8 +336,8 @@ def make_l0_combat_env_from_map_spec(
             scatter_enemies=scatter_enemies,
             force_occluded_mask=force_occ,
         )
-        ctrl_obs = extract_commander_obs(
-            full_obs, combat_state, controlled_agent=controlled_agent, controlled_mask=None
+        ctrl_obs = mask_l0_macro_obs(
+            extract_commander_obs(full_obs, combat_state, controlled_agent=controlled_agent, controlled_mask=None)
         )
         return combat_state, ctrl_obs
 
@@ -379,7 +379,9 @@ def make_l0_combat_env_from_map_spec(
             rules=rules,
             max_ticks=max_ticks,
         )
-        ctrl_obs = extract_commander_obs(out.obs, next_state, controlled_agent=controlled_agent, controlled_mask=None)
+        ctrl_obs = mask_l0_macro_obs(
+            extract_commander_obs(out.obs, next_state, controlled_agent=controlled_agent, controlled_mask=None)
+        )
         duel_out = _compute_duel_step_outcome(
             state,
             next_state,

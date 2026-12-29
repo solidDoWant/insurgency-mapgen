@@ -69,7 +69,9 @@ from mapgen.sim.core.step import (
     OBS_LAYOUT_VERSION,
     SimAction,
     build_obs,
+    mask_obs_indices,
     obs_dim,
+    obs_zero_mask_from_meta,
 )
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
 from mapgen.sim.guns import stat_row
@@ -328,6 +330,7 @@ class CoreModel:
     map_digests: Mapping[str, str]  # core's digest of each of these maps; empty: the file names none
     digest: str  # of its files and of those of `lower`, so that a recording can name the model
     lower: CoreModel | None = None  # the level-0 model whose actions this one only shifts
+    obs_zero_mask: tuple[int, ...] = ()  # scalar channel indices zeroed at inference time
 
 
 def _named(meta: Mapping[str, object], name: str) -> object:
@@ -532,6 +535,7 @@ def load_core_model(path: Path) -> CoreModel:
         {str(name): str(value) for name, value in map_digests.items()} if isinstance(map_digests, Mapping) else {},
         digest.hexdigest(),
         lower,
+        obs_zero_mask_from_meta(meta),
     )
 
 
@@ -878,12 +882,20 @@ def _as_reported(known: _Known, tables: SimStaticTables) -> SimStaticTables:
     return tables._replace(objective_zones=zones)
 
 
-@partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks"))
+@partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks", "obs_zero_mask"))
 def _vectors(
-    known: _Known, tables: SimStaticTables, *, team: int, config: SimConfig, cell_size: float, max_ticks: int
+    known: _Known,
+    tables: SimStaticTables,
+    *,
+    team: int,
+    config: SimConfig,
+    cell_size: float,
+    max_ticks: int,
+    obs_zero_mask: tuple[int, ...] = (),
 ) -> jax.Array:
     state = _core_state(known, team, tables, config, cell_size)
-    return build_obs(state, config, max_ticks=max_ticks, tables=_as_reported(known, tables))[:, 0]
+    obs = build_obs(state, config, max_ticks=max_ticks, tables=_as_reported(known, tables))[:, 0]
+    return mask_obs_indices(obs, obs_zero_mask) if obs_zero_mask else obs
 
 
 def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec, model: CoreModel) -> jax.Array:
@@ -902,6 +914,7 @@ def input_vectors(observations: Sequence[Observation], team: int, spec: MapSpec,
         config=replace(spec.config, dt=model.dt, caps=replace(spec.config.caps, agents=ROW, rays=model.rays)),
         cell_size=spec.cell_size,
         max_ticks=max_ticks,
+        obs_zero_mask=model.obs_zero_mask,
     )
 
 

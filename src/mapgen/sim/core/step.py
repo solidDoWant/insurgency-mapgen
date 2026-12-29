@@ -11,7 +11,8 @@ This module performs no JAX array allocation at import time and uses strictly
 from __future__ import annotations
 
 import math
-from typing import Final, NamedTuple, cast
+from collections.abc import Mapping, Sequence
+from typing import Any, Final, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -120,6 +121,18 @@ from mapgen.sim.stamina import stamina_max
 OBS_LAYOUT_VERSION: Final[int] = 4
 # Fixed count of non-ray scalar features emitted per agent in the flat observation.
 BASE_OBS_DIM: Final = 45
+# Macro/objective/meta scalar indices unused by Level-0 local combat and directive control:
+#   13: team_code
+#   36: stage_bc
+#   37: cap_bc
+#   38: cache_bc
+#   39: ctr_bc
+#   40: round_time_rem_bc
+#   41: ctr_time_rem_bc
+#   42: in_capture_zone
+#   43: objective_contested
+#   44: is_cache_ba
+L0_MACRO_OBS_INDICES: Final[tuple[int, ...]] = (13, 36, 37, 38, 39, 40, 41, 42, 43, 44)
 # Flat observation indices for normalized frag stock and throw hand-busy timer.
 OBS_FRAG_STOCK_IDX: Final = 34
 OBS_THROW_BUSY_IDX: Final = 35
@@ -1030,6 +1043,42 @@ def build_obs(
 
 
 _build_obs = build_obs
+
+
+def mask_obs_indices(obs: jax.Array, indices: Sequence[int]) -> jax.Array:
+    """Zero the specified scalar observation channel indices on the last axis.
+
+    Returns ``obs`` unchanged when ``indices`` is empty. Works on ``[..., obs_dim]``
+    arrays of any leading batch or agent shape while keeping ``obs_dim`` unchanged.
+    """
+    if not indices:
+        return obs
+    idx = jnp.asarray(indices, dtype=jnp.int32)
+    return obs.at[..., idx].set(jnp.float32(0.0))
+
+
+def mask_l0_macro_obs(obs: jax.Array) -> jax.Array:
+    """Zero macro/objective/meta scalar channels unused by Level-0 local combat and directives.
+
+    Works on ``[..., obs_dim]`` arrays of any leading batch or agent shape while keeping
+    ``obs_dim`` unchanged across all hierarchy levels.
+    """
+    return mask_obs_indices(obs, L0_MACRO_OBS_INDICES)
+
+
+def obs_zero_mask_from_meta(meta: Mapping[str, Any]) -> tuple[int, ...]:
+    """Extract ``obs_zero_mask`` channel indices from checkpoint ``meta`` or ``meta['extra_meta']``.
+
+    Returns ``()`` when absent or empty so older checkpoints are never masked retroactively.
+    """
+    raw = meta.get("obs_zero_mask")
+    if raw is None:
+        extra = meta.get("extra_meta")
+        if isinstance(extra, Mapping):
+            raw = extra.get("obs_zero_mask")
+    if not isinstance(raw, list | tuple) or not raw:
+        return ()
+    return tuple(int(i) for i in raw)
 
 
 def _select_spawn_centers(
@@ -2066,6 +2115,7 @@ __all__ = [
     "GUNSHOT_MAX_DIST",
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
+    "L0_MACRO_OBS_INDICES",
     "OBJECTIVE_OBS_DIM",
     "OBS_FRAG_STOCK_IDX",
     "OBS_LAYOUT_VERSION",
@@ -2080,7 +2130,10 @@ __all__ = [
     "build_obs",
     "idle_sim_action",
     "make_sim_env",
+    "mask_l0_macro_obs",
+    "mask_obs_indices",
     "obs_dim",
+    "obs_zero_mask_from_meta",
     "randomize_episode_round_clock",
     "randomize_episode_stage",
     "sim_reset",

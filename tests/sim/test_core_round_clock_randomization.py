@@ -39,7 +39,7 @@ from mapgen.sim.core.step import (
     sim_reset,
     sim_step,
 )
-from mapgen.sim.core.train_runner import CoreTrainConfig, train_level0_core
+from mapgen.sim.core.train_runner import CoreTrainConfig, train_level1_core
 
 _OBS_ROUND_TIME_REM_IDX = 40
 _OBS_COUNTERATTACK_IDX = 39
@@ -230,15 +230,16 @@ def test_adapters_round_clock_randomization_and_deterministic_default() -> None:
     assert np.array_equal(np.asarray(o_def), np.asarray(o_off))
     assert np.array_equal(np.asarray(s_def.objectives.counter_ticks), np.asarray(s_off.objectives.counter_ticks))
     assert np.all(np.asarray(s_def.objectives.counter_ticks) == spec.rules.round_time_ticks)
-    assert np.allclose(np.asarray(o_def[:, _OBS_ROUND_TIME_REM_IDX]), 1.0, atol=1e-5)
+    assert np.all(np.asarray(o_def[:, _OBS_ROUND_TIME_REM_IDX]) == 0.0)
 
-    # L0 with randomize_round_clock=True spans [0, 1] with healthy std.
+    # L0 with randomize_round_clock=True still randomizes state counter_ticks while masking macro obs to 0.
     _, reset_l0_on, step_l0_on = make_level0_env_from_map_spec(
         spec, batch_size=batch_size, max_ticks=max_ticks, randomize_round_clock=True
     )
     s_l0, o_l0 = jax.jit(reset_l0_on)(key, spec.tables)
     rem_l0 = np.asarray(o_l0[:, _OBS_ROUND_TIME_REM_IDX], dtype=np.float32)
-    assert float(rem_l0.std()) > 0.22
+    assert np.all(rem_l0 == 0.0)
+    assert float(np.std(np.asarray(s_l0.objectives.counter_ticks, dtype=np.float32) * 0.1 / 900.0)) > 0.22
     assert int(jnp.min(s_l0.objectives.counter_ticks)) >= max_ticks + 1
     # Step once to verify step_fn works cleanly with randomized clock.
     _, out_l0 = jax.jit(step_l0_on)(
@@ -311,8 +312,8 @@ def test_core_train_config_defaults_and_training_obs_stats(tmp_path: Path) -> No
         seed=7,
         randomize_round_clock=False,
     )
-    res_on = train_level0_core(spec, tmp_path / "run_on", cfg_on)
-    res_off = train_level0_core(spec, tmp_path / "run_off", cfg_off)
+    res_on = train_level1_core(spec, tmp_path / "run_on", cfg_on)
+    res_off = train_level1_core(spec, tmp_path / "run_off", cfg_off)
 
     assert res_on.checkpoint_path is not None
     assert res_off.checkpoint_path is not None
