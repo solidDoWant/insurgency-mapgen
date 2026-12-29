@@ -1,3 +1,5 @@
+import builtins
+import io
 import json
 import re
 import threading
@@ -258,32 +260,45 @@ def test_the_serve_flag_serves_and_ctrl_c_stops_it(folder: Path, monkeypatch: py
     assert seen[0][0] == "127.0.0.1"
 
 
-def test_a_folder_with_many_replays_answers_every_request_within_a_second(
+def test_a_folder_with_many_replays_is_served_while_its_pages_are_being_built(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # No second server may watch this folder: its poller would rebuild after the files are added and count as a build.
+    # A build takes long in such a folder, so a request must not build, wait for a build or read the replays.
+    # The build is held back until every request is answered: no clock decides the result.
     for number in range(1200):
         step = 10 + number % 12
         (folder / "replays" / f"step-{step:08d}.episode-{number:04d}.light.json").write_text("{}", encoding="utf-8")
     server = live.make_server(folder, 0)
-    built: list[int] = []
-    real = live.render_pages
+    building, release = threading.Event(), threading.Event()
+    real_render = live.render_pages
+    real_open = io.open
+    opened: list[str] = []
 
-    def counted(path: Path) -> dict[str, str]:
-        built.append(1)
-        return real(path)
+    def held(path: Path) -> dict[str, str]:
+        building.set()
+        release.wait(60)  # hang guard; `_get` gives up first when a request waits here
+        return real_render(path)
 
-    monkeypatch.setattr(live, "render_pages", counted)
+    def recorded(file: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(file, str | Path) and Path(file).parent == folder / "replays":
+            opened.append(Path(file).name)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(live, "render_pages", held)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}"
+        with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(_row(30, entropy=1.4))
+        assert building.wait(60)  # the background thread is in the build now
+        monkeypatch.setattr(io, "open", recorded)  # what `Path.open` calls
+        monkeypatch.setattr(builtins, "open", recorded)
         for path in ("/", "/index.html", "/api/progress", "/api/metrics"):
-            started = time.monotonic()
-            assert _get(url + path)[0] == 200
-            assert time.monotonic() - started < 1.0, path
-        assert built == []
+            assert _get(url + path)[0] == 200, path
+        assert opened == []
     finally:
+        release.set()
         server.shutdown()
         server.server_close()
         thread.join()

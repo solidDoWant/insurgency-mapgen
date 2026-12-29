@@ -18,7 +18,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -213,6 +213,16 @@ async def gateway(
                 yield http, env.client
 
 
+@asynccontextmanager
+async def refusing_gateway(root: Path) -> AsyncGenerator[TestClient[Any, Any]]:
+    """A gateway for requests it refuses before it asks Temporal: it starts no test server.
+
+    Its client has nothing on it, so a request that does reach Temporal is answered 500.
+    """
+    async with TestClient(TestServer(create_app(cast(Client, object()), TOKEN, root))) as http:
+        yield http
+
+
 async def submit(http: TestClient[Any, Any], body: bytes) -> str:
     resp = await http.post("/builds", data=body, headers=AUTH)
     assert resp.status == 202, await resp.text()
@@ -291,7 +301,7 @@ def test_build_without_a_worker_is_queued_and_unknown_builds_are_not_found(tmp_p
 
 def test_the_calibrations_path_is_not_found(tmp_path: Path) -> None:
     async def go() -> None:
-        async with gateway(tmp_path, worker=False) as (http, _client):
+        async with refusing_gateway(tmp_path) as http:
             assert (await http.post("/calibrations", data=b"{}", headers=AUTH)).status == 404
 
     asyncio.run(go())
@@ -339,7 +349,7 @@ def test_build_temporal_forgot_is_read_from_its_summary(tmp_path: Path) -> None:
 @pytest.mark.parametrize("header", [None, "Bearer wrong", f"Basic {TOKEN}", f"Bearer {TOKEN}x"])
 def test_every_call_but_healthz_needs_the_token(tmp_path: Path, method: str, path: str, header: str | None) -> None:
     async def go() -> None:
-        async with gateway(tmp_path, worker=False) as (http, _):
+        async with refusing_gateway(tmp_path) as http:
             headers = {} if header is None else {"Authorization": header}
             body = baseline_body() if path == "/baselines" else make_tar(good_files())
             resp = await http.request(method, path, headers=headers, data=body)
@@ -429,7 +439,7 @@ BAD_UPLOADS: dict[str, bytes] = {
 @pytest.mark.parametrize("name", sorted(BAD_UPLOADS))
 def test_bad_upload_is_rejected_and_nothing_is_stored(tmp_path: Path, name: str) -> None:
     async def go() -> None:
-        async with gateway(tmp_path, worker=False) as (http, _):
+        async with refusing_gateway(tmp_path) as http:
             resp = await http.post("/builds", data=BAD_UPLOADS[name], headers=AUTH)
             assert resp.status == 400, await resp.text()
             assert list(tmp_path.iterdir()) == []
@@ -453,7 +463,7 @@ def test_map_name_that_is_not_a_plain_name_is_rejected_and_nothing_is_written(tm
     )
 
     async def go() -> None:
-        async with gateway(root, worker=False) as (http, _):
+        async with refusing_gateway(root) as http:
             resp = await http.post("/builds", data=body, headers=AUTH)
             assert resp.status == 400, await resp.text()
 
@@ -640,7 +650,7 @@ BAD_BASELINES: dict[str, bytes] = {
 @pytest.mark.parametrize("name", sorted(BAD_BASELINES))
 def test_bad_baseline_request_is_refused_and_nothing_is_stored(tmp_path: Path, name: str) -> None:
     async def go() -> None:
-        async with gateway(tmp_path, worker=False) as (http, _):
+        async with refusing_gateway(tmp_path) as http:
             resp = await http.post("/baselines", data=BAD_BASELINES[name], headers=AUTH)
             assert resp.status == 400, await resp.text()
             assert list(tmp_path.iterdir()) == []
@@ -1012,7 +1022,7 @@ def test_from_build_with_another_spec_hash_is_refused_naming_both_hashes(tmp_pat
 )
 def test_unusable_compile_only_and_reuse_requests_are_refused(tmp_path: Path, options: dict[str, Any]) -> None:
     async def go() -> None:
-        async with gateway(tmp_path, worker=False) as (http, _client):
+        async with refusing_gateway(tmp_path) as http:
             resp = await http.post("/builds", data=make_tar(good_files(**options)), headers=AUTH)
             assert resp.status == 400
 

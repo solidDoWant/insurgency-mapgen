@@ -6,7 +6,8 @@ import os
 import pytest
 from temporalio.testing import WorkflowEnvironment
 
-START_ATTEMPTS = 4
+START_ATTEMPTS = 10
+MAX_PAUSE_SECONDS = 5
 
 
 async def start_test_server() -> WorkflowEnvironment:
@@ -21,5 +22,5 @@ async def start_test_server() -> WorkflowEnvironment:
         except RuntimeError as err:
             if "did not start" not in str(err) or attempt == START_ATTEMPTS - 1:
                 raise
-            await asyncio.sleep(1 + attempt)
+            await asyncio.sleep(min(1 + attempt, MAX_PAUSE_SECONDS))
     raise AssertionError("unreachable")
