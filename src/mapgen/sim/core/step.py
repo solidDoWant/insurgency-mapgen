@@ -69,6 +69,7 @@ from mapgen.sim.core.objectives import (
     ObjectiveRules,
     _extract_active_zone,
     _extract_spawn_centers,
+    agents_in_objective_zone,
     step_objectives,
 )
 from mapgen.sim.core.sight import step_perception
@@ -466,23 +467,22 @@ def _build_visible_enemy_obs(
     return jnp.where(has_enemy[..., None], packed, jnp.float32(0.0))
 
 
-def _next_waypoint_obs(
-    agents: AgentState,
+WAYPOINT_REACH_RADIUS: Final[float] = 48.0
+WAYPOINT_MAX_Z_DIFF: Final[float] = 96.0
+WAYPOINT_MAX_XY_DIST: Final[float] = 600.0
+
+
+def _resolve_stage_goal_area(
     tables: SimStaticTables,
-    *,
     safe_stage: jax.Array,
     safe_obj_xyz: jax.Array,
-    has_obj: jax.Array,
-    fwd_xy: jax.Array,
-    right_xy: jax.Array,
-    range_denom: jax.Array,
+    batch_size: int,
 ) -> jax.Array:
-    """Build ``float32[B, A, 4]`` ego-relative direction and distance to next ``walk_next`` waypoint."""
-    batch_size, num_agents = agents.alive.shape
+    """Resolve ``int32[B]`` nav area index for the active stage objective."""
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
     if area_cap == 0:
-        return jnp.zeros((batch_size, num_agents, 4), dtype=jnp.float32)
+        return jnp.full((batch_size,), NO_INDEX, dtype=jnp.int32)
 
     area_valid = valid_mask(tables.num_areas.astype(jnp.int32), area_cap)
     zw = jnp.float32(_Z_DISTANCE_WEIGHT)
@@ -508,25 +508,124 @@ def _next_waypoint_obs(
         else:
             o_stage = jnp.clip(safe_stage, 0, int(obj_areas.shape[0]) - 1)
             precomputed_goal = obj_areas[o_stage].astype(jnp.int32)
-        goal_area = jnp.where(
+        return jnp.where(
             (precomputed_goal >= 0) & (precomputed_goal < area_cap),
             precomputed_goal,
             fallback_goal,
-        )
+        ).astype(jnp.int32)
+    return fallback_goal
+
+
+def advance_waypoint_area_idx(
+    agents: AgentState,
+    tables: SimStaticTables | None,
+    stage: jax.Array,
+    *,
+    reset_mask: jax.Array | None = None,
+) -> jax.Array:
+    """Update per-agent held nav waypoint ``int32[B, A]`` with reach hysteresis.
+
+    Holds the current ``walk_next`` waypoint until the agent comes within
+    ``WAYPOINT_REACH_RADIUS`` in XY, changes floor beyond ``WAYPOINT_MAX_Z_DIFF``,
+    drifts beyond ``WAYPOINT_MAX_XY_DIST``, or is reset (stage change / respawn).
+    Eliminates back-and-forth waypoint oscillation across Voronoi area boundaries
+    without reading ``walk_dist`` so live inference and training stay identical.
+    """
+    batch_size, num_agents = agents.alive.shape
+    unset = jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int32)
+    if tables is None or tables.objective_zones is None or int(tables.objective_zones.shape[-2]) == 0:
+        return unset
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    walk_cap = int(tables.walk_next.shape[-1])
+    if area_cap == 0 or walk_cap == 0:
+        return unset
+
+    zones = tables.objective_zones
+    stage_idx = stage.astype(jnp.int32)
+    if zones.ndim == 3:
+        safe_stage = jnp.clip(stage_idx, 0, int(zones.shape[1]) - 1)
+        obj_xyz = zones[jnp.arange(batch_size, dtype=jnp.int32), safe_stage, :3].astype(jnp.float32)
     else:
-        goal_area = fallback_goal
+        safe_stage = jnp.clip(stage_idx, 0, int(zones.shape[0]) - 1)
+        obj_xyz = zones[safe_stage, :3].astype(jnp.float32)
+
+    has_obj = jnp.all(jnp.isfinite(obj_xyz), axis=-1)
+    safe_obj_xyz = jnp.where(has_obj[:, None], obj_xyz, jnp.float32(0.0))
+    goal_area = _resolve_stage_goal_area(tables, safe_stage, safe_obj_xyz, batch_size)
 
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     cur_area = agents.area_idx.astype(jnp.int32)
-    cur_valid = (cur_area >= 0) & (cur_area < area_cap)
-    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < area_cap)
-    safe_cur = jnp.clip(cur_area, 0, area_cap - 1)
-    safe_goal = jnp.clip(goal_area[:, None], 0, area_cap - 1)
+    cur_valid = (cur_area >= 0) & (cur_area < walk_cap)
+    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < walk_cap)
+    safe_cur = jnp.clip(cur_area, 0, walk_cap - 1)
+    safe_goal = jnp.clip(goal_area[:, None], 0, walk_cap - 1)
 
     if tables.walk_next.ndim == 3:
-        raw_next = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
+        fresh_raw = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
     else:
-        raw_next = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+        fresh_raw = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+    fresh_valid = has_obj[:, None] & cur_valid & goal_valid & (fresh_raw >= 0) & (fresh_raw < area_cap)
+    fresh_wp = jnp.where(fresh_valid, fresh_raw, jnp.int32(NO_INDEX))
+
+    prev_wp = agents.waypoint_area_idx.astype(jnp.int32)
+    if reset_mask is not None:
+        prev_wp = jnp.where(reset_mask.astype(jnp.bool_), jnp.int32(NO_INDEX), prev_wp)
+    prev_valid = (prev_wp >= 0) & (prev_wp < area_cap)
+    safe_prev = jnp.clip(prev_wp, 0, area_cap - 1)
+    prev_center = centers[b_idx, safe_prev, :] if centers.ndim == 3 else centers[safe_prev, :]
+
+    pos = agents.pos.astype(jnp.float32)
+    diff = prev_center - pos
+    d_xy = jnp.linalg.norm(diff[..., :2], axis=-1)
+    dz = jnp.abs(diff[..., 2])
+    need_new = (
+        (~prev_valid)
+        | (d_xy < jnp.float32(WAYPOINT_REACH_RADIUS))
+        | (dz > jnp.float32(WAYPOINT_MAX_Z_DIFF))
+        | (d_xy > jnp.float32(WAYPOINT_MAX_XY_DIST))
+    )
+    next_wp = jnp.where(need_new, fresh_wp, prev_wp)
+    live = agents.active_mask & agents.alive & has_obj[:, None]
+    return jnp.where(live, next_wp, jnp.int32(NO_INDEX)).astype(jnp.int32)
+
+
+def _next_waypoint_obs(
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    safe_stage: jax.Array,
+    safe_obj_xyz: jax.Array,
+    has_obj: jax.Array,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+    range_denom: jax.Array,
+) -> jax.Array:
+    """Build ``float32[B, A, 4]`` ego-relative direction and distance to next ``walk_next`` waypoint."""
+    batch_size, num_agents = agents.alive.shape
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    walk_cap = int(tables.walk_next.shape[-1])
+    if area_cap == 0 or walk_cap == 0:
+        return jnp.zeros((batch_size, num_agents, 4), dtype=jnp.float32)
+
+    goal_area = _resolve_stage_goal_area(tables, safe_stage, safe_obj_xyz, batch_size)
+
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    cur_area = agents.area_idx.astype(jnp.int32)
+    cur_valid = (cur_area >= 0) & (cur_area < walk_cap)
+    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < walk_cap)
+    safe_cur = jnp.clip(cur_area, 0, walk_cap - 1)
+    safe_goal = jnp.clip(goal_area[:, None], 0, walk_cap - 1)
+
+    if tables.walk_next.ndim == 3:
+        direct_next = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
+    else:
+        direct_next = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+
+    held_wp = agents.waypoint_area_idx.astype(jnp.int32)
+    held_valid = (held_wp >= 0) & (held_wp < area_cap)
+    raw_next = jnp.where(held_valid, held_wp, direct_next)
 
     next_valid = (raw_next >= 0) & (raw_next < area_cap)
     safe_next = jnp.clip(raw_next, 0, area_cap - 1)
@@ -832,9 +931,14 @@ def _objective_zone_obs_flags(
     )
     is_cache_b = (row[:, 4] > jnp.float32(0.5)) & has_obj if cols >= 5 else jnp.zeros((batch_size,), dtype=jnp.bool_)
 
-    safe_center = jnp.where(has_obj[:, None], zone_center, jnp.float32(0.0))
-    dist_to_obj = jnp.linalg.norm(agents.pos.astype(jnp.float32) - safe_center[:, None, :], axis=-1)
-    in_zone = has_obj[:, None] & (dist_to_obj <= zone_radius[:, None])
+    in_zone = agents_in_objective_zone(
+        agents,
+        stage_idx,
+        tables,
+        zone_center=zone_center,
+        zone_radius=zone_radius,
+        has_obj=has_obj,
+    )
 
     sec_in = jnp.sum(
         (agents.active_mask & agents.alive & (agents.team == TEAM_SECURITY) & in_zone).astype(jnp.int32),
@@ -1446,7 +1550,17 @@ def sim_reset(
         tick=state.tick,
         gear=state.gear,
     )
-    state = state._replace(perception=perc_init)
+    state = state._replace(
+        agents=state.agents._replace(
+            waypoint_area_idx=advance_waypoint_area_idx(
+                state.agents,
+                tables,
+                state.objectives.stage,
+                reset_mask=jnp.ones((b, a), dtype=jnp.bool_),
+            )
+        ),
+        perception=perc_init,
+    )
     obs = _build_obs(state, config, max_ticks=resolved_max, tables=tables)
     return state, obs
 
@@ -1492,7 +1606,12 @@ def _reposition_agents_for_stage(
     look_xy = target_pos[..., :2] - pos[..., :2]
     yaw = wrap_yaw(jnp.rad2deg(jnp.arctan2(look_xy[..., 1], look_xy[..., 0])))
     area_idx = _nearest_area_indices(pos, tables)
-    return agents._replace(pos=pos, yaw=yaw, area_idx=area_idx)
+    return agents._replace(
+        pos=pos,
+        yaw=yaw,
+        area_idx=area_idx,
+        waypoint_area_idx=jnp.full((b, a), NO_INDEX, dtype=jnp.int32),
+    )
 
 
 def randomize_episode_stage(
@@ -1556,7 +1675,17 @@ def randomize_episode_stage(
         counterattack=counterattack,
         counter_ticks=counter_ticks,
     )
-    next_state = state._replace(agents=agents, objectives=objectives)
+    next_state = state._replace(
+        agents=agents._replace(
+            waypoint_area_idx=advance_waypoint_area_idx(
+                agents,
+                tables,
+                stage,
+                reset_mask=jnp.ones(agents.alive.shape, dtype=jnp.bool_),
+            )
+        ),
+        objectives=objectives,
+    )
     if config is not None:
         k_perc = jax.random.fold_in(key, 1)
         perc_updated = step_perception(
@@ -1846,6 +1975,17 @@ def _step_optional_pickups(
     return _apply_frag_pickup_stock(agents, pickups, next_pickups), next_pickups, pickup_out
 
 
+def _update_step_waypoints(prev_state: SimState, work_state: SimState, tables: SimStaticTables) -> SimState:
+    """Advance per-agent held nav waypoints, resetting on stage advance or death/respawn."""
+    wp_reset = (
+        (work_state.objectives.stage != prev_state.objectives.stage)[:, None]
+        | (~work_state.agents.alive)
+        | (work_state.agents.alive & (~prev_state.agents.alive))
+    )
+    next_wp = advance_waypoint_area_idx(work_state.agents, tables, work_state.objectives.stage, reset_mask=wp_reset)
+    return work_state._replace(agents=work_state.agents._replace(waypoint_area_idx=next_wp))
+
+
 def sim_step(
     key: jax.Array,
     state: SimState,
@@ -2025,6 +2165,9 @@ def sim_step(
             tables=tables,
             config=config,
         )
+
+    # 5e. Advance per-agent held nav waypoint with reach hysteresis (reset on stage change or death/respawn).
+    work_state = _update_step_waypoints(state, work_state, tables)
 
     # 6. Increment tick, freeze already-terminal lanes, compute outcome-only reward & obs.
     next_tick = state.tick + jnp.int32(1)

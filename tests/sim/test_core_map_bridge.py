@@ -1357,3 +1357,254 @@ def test_blocked_sole_link_disconnects_area_in_both_routing_modes() -> None:
         wd = np.asarray(spec.tables.walk_dist)
         assert int(wn[0, 3]) == NO_INDEX
         assert np.isinf(float(wd[0, 3]))
+
+
+def test_pick_stage_objective_area_uses_3d_distance_across_stacked_floors() -> None:
+    """Stacked reachable objective areas must be disambiguated by 3D distance including Z."""
+    areas = (
+        SimArea(
+            id=1,
+            center=(0.0, 0.0, 0.0),
+            attributes=0,
+            corners=((-60.0, -60.0, 0.0), (60.0, -60.0, 0.0), (60.0, 60.0, 0.0), (-60.0, 60.0, 0.0)),
+            place="spawn",
+        ),
+        SimArea(
+            id=2,
+            center=(200.0, 0.0, 16.0),
+            attributes=0,
+            corners=((140.0, -60.0, 16.0), (260.0, -60.0, 16.0), (260.0, 60.0, 16.0), (140.0, 60.0, 16.0)),
+            place="lower_floor",
+        ),
+        SimArea(
+            id=3,
+            center=(210.0, 0.0, 256.0),
+            attributes=0,
+            corners=((150.0, -60.0, 256.0), (270.0, -60.0, 256.0), (270.0, 60.0, 256.0), (150.0, 60.0, 256.0)),
+            place="upper_floor",
+        ),
+    )
+    edges = (
+        SimEdge(source=1, target=2, distance=200.0, seconds=1.0, kind="walk"),
+        SimEdge(source=2, target=1, distance=200.0, seconds=1.0, kind="walk"),
+        SimEdge(source=2, target=3, distance=240.0, seconds=1.5, kind="ladder"),
+        SimEdge(source=3, target=2, distance=240.0, seconds=1.5, kind="ladder"),
+    )
+    ids = [a.id for a in areas]
+    sim_map = SimMap(
+        map_name="test_stacked_objective_z",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)),
+        stages=(
+            SimStage(
+                index=0,
+                # Slightly closer in XY to lower_floor (200 vs 210), but at upper_floor Z=256.
+                objective=SimObjective(kind="capture_zone", position=(202.0, 0.0, 256.0), nav_areas=(2, 3)),
+                attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((0.0, 0.0, 0.0),), nav_areas=(1,)),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=((210.0, 0.0, 256.0),), nav_areas=(3,)
+                ),
+            ),
+        ),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    assert spec.tables.objective_area_idx is not None
+    assert int(spec.tables.objective_area_idx[0]) == 2  # area id 3 (upper_floor, z=256)
+    assert float(np.asarray(spec.tables.area_centers)[2, 2]) == pytest.approx(256.0)
+
+
+def test_objective_area_mask_handles_high_centroid_and_rejects_wrong_floor() -> None:
+    """High-centroid capture zones count floor objective areas in_zone and reject other floors."""
+    from mapgen.sim.core.objectives import step_objectives  # noqa: PLC0415
+    from mapgen.sim.core.step import _objective_zone_obs_flags  # noqa: PLC0415
+
+    areas = (
+        SimArea(
+            id=1,
+            center=(0.0, 0.0, 8.0),
+            attributes=0,
+            corners=((-60.0, -60.0, 8.0), (60.0, -60.0, 8.0), (60.0, 60.0, 8.0), (-60.0, 60.0, 8.0)),
+            place="spawn",
+        ),
+        SimArea(
+            id=2,
+            center=(240.0, 0.0, 8.0),
+            attributes=0,
+            corners=((180.0, -60.0, 8.0), (300.0, -60.0, 8.0), (300.0, 60.0, 8.0), (180.0, 60.0, 8.0)),
+            place="capture_floor",
+        ),
+        SimArea(
+            id=3,
+            center=(240.0, 0.0, 220.0),
+            attributes=0,
+            corners=((180.0, -60.0, 220.0), (300.0, -60.0, 220.0), (300.0, 60.0, 220.0), (180.0, 60.0, 220.0)),
+            place="upper_roof_outside_trigger",
+        ),
+    )
+    edges = (
+        SimEdge(source=1, target=2, distance=240.0, seconds=1.2, kind="walk"),
+        SimEdge(source=2, target=1, distance=240.0, seconds=1.2, kind="walk"),
+        SimEdge(source=2, target=3, distance=212.0, seconds=1.5, kind="ladder"),
+        SimEdge(source=3, target=2, distance=212.0, seconds=1.5, kind="ladder"),
+    )
+    ids = [a.id for a in areas]
+    # Trigger centroid hangs 231u above the floor (> 160u sphere radius), only 19u from roof area 3.
+    sim_map = SimMap(
+        map_name="test_high_centroid_zone",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(240.0, 0.0, 239.0), nav_areas=(2,)),
+                attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((0.0, 0.0, 8.0),), nav_areas=(1,)),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=((240.0, 0.0, 8.0),), nav_areas=(2,)
+                ),
+            ),
+        ),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    assert spec.tables.objective_area_mask is not None
+    state, _ = sim_reset(jax.random.key(11), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+
+    # Attacker on capture_floor (area idx 1), defender dead so attacker can capture.
+    st_floor = state._replace(
+        agents=state.agents._replace(
+            pos=jnp.asarray([[[240.0, 0.0, 8.0], [0.0, 0.0, 8.0]]], dtype=jnp.float32),
+            area_idx=jnp.asarray([[1, 0]], dtype=jnp.int32),
+            alive=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        )
+    )
+    in_z_floor, _, _ = _objective_zone_obs_flags(st_floor, spec.tables)
+    assert bool(in_z_floor[0, 0]) is True
+    out_floor = step_objectives(
+        st_floor.agents,
+        st_floor.objectives,
+        jnp.zeros((1,), dtype=jnp.float32),
+        spec.tables,
+        spec.config,
+        spec.rules,
+    )
+    assert float(out_floor.objectives.capture_progress[0]) > 0.0
+
+    # Attacker on upper_roof_outside_trigger (area idx 2): within 19u of centroid, NOT in objective_areas.
+    st_roof = st_floor._replace(
+        agents=st_floor.agents._replace(
+            pos=jnp.asarray([[[240.0, 0.0, 220.0], [0.0, 0.0, 8.0]]], dtype=jnp.float32),
+            area_idx=jnp.asarray([[2, 0]], dtype=jnp.int32),
+        )
+    )
+    in_z_roof, _, _ = _objective_zone_obs_flags(st_roof, spec.tables)
+    assert bool(in_z_roof[0, 0]) is False
+    out_roof = step_objectives(
+        st_roof.agents,
+        st_roof.objectives,
+        jnp.zeros((1,), dtype=jnp.float32),
+        spec.tables,
+        spec.config,
+        spec.rules,
+    )
+    assert float(out_roof.objectives.capture_progress[0]) == 0.0
+
+
+def test_waypoint_hysteresis_prevents_boundary_oscillation_and_matches_live_inference() -> None:
+    """Held waypoint resists Voronoi boundary flips and matches live-inference waypoint updates."""
+    from mapgen.build.core_policy import advance_live_waypoints  # noqa: PLC0415
+    from mapgen.sim.core.step import advance_waypoint_area_idx  # noqa: PLC0415
+    from mapgen.sim.policy import ObjectiveState as LiveObjective  # noqa: PLC0415
+    from mapgen.sim.policy import Observation  # noqa: PLC0415
+
+    # Switchback chain 1 -> 2 -> 3 where walking from 2 toward 3 passes back into 1's Voronoi cell.
+    areas = (
+        SimArea(
+            id=1,
+            center=(0.0, 0.0, 0.0),
+            attributes=0,
+            corners=((-50.0, -50.0, 0.0), (50.0, -50.0, 0.0), (50.0, 50.0, 0.0), (-50.0, 50.0, 0.0)),
+            place="a",
+        ),
+        SimArea(
+            id=2,
+            center=(120.0, 0.0, 0.0),
+            attributes=0,
+            corners=((70.0, -50.0, 0.0), (170.0, -50.0, 0.0), (170.0, 50.0, 0.0), (70.0, 50.0, 0.0)),
+            place="b",
+        ),
+        SimArea(
+            id=3,
+            center=(20.0, 140.0, 0.0),
+            attributes=0,
+            corners=((-30.0, 90.0, 0.0), (70.0, 90.0, 0.0), (70.0, 190.0, 0.0), (-30.0, 190.0, 0.0)),
+            place="goal",
+        ),
+    )
+    edges = (
+        SimEdge(source=1, target=2, distance=120.0, seconds=0.6, kind="walk"),
+        SimEdge(source=2, target=1, distance=120.0, seconds=0.6, kind="walk"),
+        SimEdge(source=2, target=3, distance=172.0, seconds=0.9, kind="walk"),
+        SimEdge(source=3, target=2, distance=172.0, seconds=0.9, kind="walk"),
+    )
+    ids = [a.id for a in areas]
+    sim_map = SimMap(
+        map_name="test_waypoint_hysteresis",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(20.0, 140.0, 0.0), nav_areas=(3,)),
+                attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=((0.0, 0.0, 0.0),), nav_areas=(1,)),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=((20.0, 140.0, 0.0),), nav_areas=(3,)
+                ),
+            ),
+        ),
+    )
+
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    spec_live = spec._replace(origin_xy=jnp.zeros((2,), dtype=jnp.float32))
+    state, _ = sim_reset(jax.random.key(5), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    # Sequence of agent positions: start at A (0,0), reach B (110,0), then step back into A's cell (40,30).
+    positions = [(0.0, 0.0, 0.0), (110.0, 0.0, 0.0), (40.0, 30.0, 0.0)]
+    cur_areas = [0, 1, 0]
+
+    core_wp = jnp.full((1, 2), NO_INDEX, dtype=jnp.int32)
+    live_wp = np.asarray([NO_INDEX], dtype=np.int32)
+    live_stage = np.asarray([NO_INDEX], dtype=np.int32)
+    live_alive = np.asarray([False], dtype=np.bool_)
+
+    core_seq: list[int] = []
+    live_seq: list[int] = []
+    for pos, area in zip(positions, cur_areas, strict=True):
+        ag = state.agents._replace(
+            pos=jnp.asarray([[pos, (20.0, 140.0, 0.0)]], dtype=jnp.float32),
+            area_idx=jnp.asarray([[area, 2]], dtype=jnp.int32),
+            waypoint_area_idx=core_wp,
+        )
+        core_wp = advance_waypoint_area_idx(ag, spec.tables, jnp.asarray([0], dtype=jnp.int32))
+        core_seq.append(int(core_wp[0, 0]))
+
+        obs = Observation(
+            time=0.1,
+            player=1,
+            position=pos,
+            nav_area=area + 1,
+            view=(0.0, 0.0),
+            health=100,
+            objective=LiveObjective(0, (20.0, 140.0, 0.0), 0.0, False),
+        )
+        live_wp, live_stage, live_alive = advance_live_waypoints([obs], live_wp, live_stage, live_alive, spec_live)
+        live_seq.append(int(live_wp[0]))
+
+    # At A -> wp=B (1); within 48u of B -> advances to C (2); stepping back into A's Voronoi cell holds C (2)!
+    assert core_seq == [1, 2, 2]
+    assert live_seq == core_seq

@@ -439,12 +439,13 @@ def map_spec_from_world(
     if hull_from_simmesh:
         gc.collect()
         trim_heap()
-    objective_area_idx, all_target_indices = _resolve_nav_targets_and_objective_areas(
+    objective_area_idx, objective_area_mask, all_target_indices = _resolve_nav_targets_and_objective_areas(
         sim_map,
         area_id_to_idx,
         centers_valid,
         obj_zones,
         spawn_zones,
+        area_cap=resolved_caps.areas,
         edge_src=edge_src_raw,
         edge_dst=edge_dst_raw,
     )
@@ -499,6 +500,7 @@ def map_spec_from_world(
         sight_bvh=sight_bvh,
         spawn_points=jnp.asarray(spawn_points, dtype=jnp.float32),
         objective_area_idx=jnp.asarray(objective_area_idx, dtype=jnp.int32),
+        objective_area_mask=jnp.asarray(objective_area_mask, dtype=jnp.bool_),
     )
 
     return MapSpec(

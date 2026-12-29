@@ -365,6 +365,7 @@ class AgentState(NamedTuple):
     resupply_cooldown: jax.Array  # float32[B, A]  seconds until next resupply is allowed
     resupply_count: jax.Array  # int16[B, A]  resupplies used in current life
     left_resupply_zone: jax.Array  # bool[B, A]  True once agent has left own resupply zone this life
+    waypoint_area_idx: jax.Array  # int32[B, A]  held nav waypoint area (-1 if unset)
 
 
 class PerceptionState(NamedTuple):
@@ -516,6 +517,8 @@ class SimStaticTables(NamedTuple):
     spawn_points: jax.Array | None = None
     # Optional precomputed reachable nav area index per stage objective: int32[S] or [B, S].
     objective_area_idx: jax.Array | None = None
+    # Optional per-stage nav-area capture-zone membership mask: bool[S, N_areas] or [B, S, N_areas].
+    objective_area_mask: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -654,6 +657,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         resupply_cooldown=jnp.zeros((b, a), dtype=jnp.float32),
         resupply_count=jnp.zeros((b, a), dtype=jnp.int16),
         left_resupply_zone=jnp.zeros((b, a), dtype=jnp.bool_),
+        waypoint_area_idx=jnp.full((b, a), NO_INDEX, dtype=jnp.int32),
     )
 
     perception = PerceptionState(

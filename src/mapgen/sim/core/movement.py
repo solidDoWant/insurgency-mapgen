@@ -1710,6 +1710,7 @@ def step_movement(
         resupply_cooldown=agents.resupply_cooldown,
         resupply_count=agents.resupply_count,
         left_resupply_zone=agents.left_resupply_zone,
+        waypoint_area_idx=agents.waypoint_area_idx,
     )
 
 
