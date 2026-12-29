@@ -72,11 +72,31 @@ from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.rays import FLOOR_SCALE
 from mapgen.sim.rays import RANGE as DEFAULT_RAY_RANGE
 from mapgen.sim.sight import IDLE_CONE, LOOK_TICKS
+from mapgen.sim.weaponlights import (
+    BODY_HALF_WIDTH,
+    CONE_FADE,
+    CONE_FULL,
+    CONE_HALF_ANGLE,
+    CONE_REACH,
+    OTHERS_RADIUS,
+    OTHERS_REACH,
+    SHOWS_HALF_ANGLE,
+)
 
 DEFAULT_FIRE_RADIUS: Final = 128.0
 DEFAULT_FLASH_FULL_TICKS: Final = max(1, round(FLASH_SECONDS / TICK))
 DEFAULT_NIGHT_DARK_RANGE_SCALE: Final = 0.25
 DEFAULT_NIGHT_LIGHT_SPOT_SCALE: Final = 1.0
+DEFAULT_FULL_LIGHT: Final = 300.0
+DEFAULT_DARK_MISS_MAX: Final = 0.5
+DEFAULT_GLARE_SCALE: Final = 1.0
+DEFAULT_GLARE_RANGE: Final = 400.0
+DEFAULT_GLARE_BEAM_POWER: Final = 4.0
+DEFAULT_GLARE_VIEW_CONE: Final = 90.0
+DEFAULT_GLARE_HIDE_CONE: Final = 25.0
+DEFAULT_GLARE_FLASHLIGHT_LIGHT: Final = 0.5
+_FLASHLIGHT_SHOWS_HALF_ANGLE: Final = SHOWS_HALF_ANGLE[1]
+_LASER_SHOWS_HALF_ANGLE: Final = SHOWS_HALF_ANGLE[2]
 _CROUCH_EYE_HEIGHT: Final = 44.0
 _PRONE_EYE_HEIGHT: Final = 16.0
 
@@ -863,6 +883,312 @@ def _agent_eyes(agents: AgentState) -> jax.Array:
     return jnp.stack([eye_x, eye_y, eye_z], axis=-1).astype(jnp.float32)
 
 
+def _lookup_area_light(
+    agents: AgentState,
+    tables: SimStaticTables,
+    full_light: float,
+) -> jax.Array:
+    """Gather per-agent ``float32[B, A]`` eye light levels, defaulting to ``full_light``."""
+    batch, num_agents = agents.pos.shape[0], agents.pos.shape[1]
+    full = jnp.float32(full_light)
+    table = tables.area_light
+    if table is None:
+        return jnp.full((batch, num_agents), full, dtype=jnp.float32)
+    area_cap = int(table.shape[-1])
+    area_idx = agents.area_idx.astype(jnp.int32)
+    valid_area = (area_idx >= 0) & (area_idx < area_cap)
+    safe_idx = jnp.clip(area_idx, 0, max(area_cap - 1, 0))
+    if table.ndim == 1:
+        gathered = table[safe_idx].astype(jnp.float32)
+    else:
+        b_idx = jnp.arange(batch, dtype=jnp.int32)[:, None]
+        gathered = table[b_idx, safe_idx].astype(jnp.float32)
+    return jnp.where(valid_area, gathered, full).astype(jnp.float32)
+
+
+def _beam_unit_vectors(yaw_deg: jax.Array, pitch_deg: jax.Array) -> jax.Array:
+    """Compute NaN-safe 3D unit view vectors ``float32[B, A, 3]`` from yaw and pitch degrees."""
+    safe_yaw = jnp.where(jnp.isfinite(yaw_deg), yaw_deg, jnp.float32(0.0)).astype(jnp.float32)
+    safe_pitch = jnp.where(jnp.isfinite(pitch_deg), pitch_deg, jnp.float32(0.0)).astype(jnp.float32)
+    y = jnp.radians(safe_yaw)
+    p = jnp.radians(safe_pitch)
+    cos_p = jnp.cos(p)
+    return jnp.stack([cos_p * jnp.cos(y), cos_p * jnp.sin(y), jnp.sin(p)], axis=-1).astype(jnp.float32)
+
+
+def flashlight_beam_light(
+    eyes: jax.Array,
+    yaw_deg: jax.Array,
+    pitch_deg: jax.Array,
+    *,
+    sight: jax.Array,
+    lit: jax.Array,
+) -> jax.Array:
+    """Compute ``float32[B, V, T]`` flashlight illumination share (0..1) on each target for each viewer.
+
+    An active flashlight projects a 48-degree cone up to 2,600 units for its user (full light up
+    to 130 units, fading over the final 40% of reach) and a 200-unit reach + 100-unit radius
+    splash ball (stopped early by an intervening player) for other viewers.
+    """
+    num_agents = eyes.shape[1]
+    beam = _beam_unit_vectors(yaw_deg, pitch_deg)  # [B, U, 3]
+    line = eyes[:, None, :, :] - eyes[:, :, None, :]  # [B, U, T, 3]
+    away = jnp.maximum(jnp.sqrt(jnp.sum(line * line, axis=-1)), jnp.float32(1e-6))
+    ahead = jnp.sum(line * beam[:, :, None, :], axis=-1)
+    itself = jnp.eye(num_agents, dtype=jnp.bool_)[None, :, :]
+    falls = lit.astype(jnp.bool_)[:, :, None] & sight.astype(jnp.bool_) & (~itself)
+
+    fade = jnp.clip(
+        (jnp.float32(CONE_REACH) - away) / jnp.float32(CONE_REACH * (1.0 - CONE_FADE)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    cos_half = jnp.float32(np.cos(np.radians(CONE_HALF_ANGLE)))
+    cone = (
+        jnp.minimum(jnp.float32(CONE_FULL) / away, jnp.float32(1.0))
+        * fade
+        * (ahead >= cos_half * away).astype(jnp.float32)
+    )
+
+    beside = jnp.sqrt(jnp.maximum(away * away - ahead * ahead, jnp.float32(0.0)))
+    meets = falls & (beside <= jnp.float32(BODY_HALF_WIDTH)) & (ahead > jnp.float32(0.0))
+    end = jnp.minimum(
+        jnp.min(jnp.where(meets, ahead, jnp.float32(OTHERS_REACH)), axis=-1),
+        jnp.float32(OTHERS_REACH),
+    )  # [B, U]
+    splash_center = eyes + end[:, :, None] * beam  # [B, U, 3]
+    off = eyes[:, None, :, :] - splash_center[:, :, None, :]  # [B, U, T, 3]
+    ball = jnp.clip(
+        jnp.float32(1.0) - jnp.sqrt(jnp.sum(off * off, axis=-1)) / jnp.float32(OTHERS_RADIUS),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+
+    own = jnp.where(falls, cone, jnp.float32(0.0))  # [B, V=U, T]
+    others = jnp.where(falls, ball, jnp.float32(0.0))  # [B, U, T]
+    others_for_viewer = jnp.max(
+        jnp.where(itself[:, :, :, None], jnp.float32(0.0), others[:, None, :, :]),
+        axis=2,
+    )
+    return jnp.maximum(own, others_for_viewer).astype(jnp.float32)
+
+
+def weaponlight_shows_to(
+    eyes: jax.Array,
+    yaw_deg: jax.Array,
+    pitch_deg: jax.Array,
+    *,
+    light_on: jax.Array,
+    laser_on: jax.Array,
+) -> jax.Array:
+    """Return ``bool[B, V, U]`` where user ``U``'s active flashlight (90 deg) or laser (15 deg) faces viewer ``V``."""
+    num_agents = eyes.shape[1]
+    beam = _beam_unit_vectors(yaw_deg, pitch_deg)  # [B, U, 3]
+    line = eyes[:, :, None, :] - eyes[:, None, :, :]  # [B, V, U, 3] (from U to V)
+    away = jnp.maximum(jnp.sqrt(jnp.sum(line * line, axis=-1)), jnp.float32(1e-6))
+    aimed = jnp.sum(line * beam[:, None, :, :], axis=-1) / away  # [B, V, U]
+    itself = jnp.eye(num_agents, dtype=jnp.bool_)[None, :, :]
+    cos_light = jnp.float32(
+        0.0 if _FLASHLIGHT_SHOWS_HALF_ANGLE == 90.0 else np.cos(np.radians(_FLASHLIGHT_SHOWS_HALF_ANGLE))
+    )
+    cos_laser = jnp.float32(np.cos(np.radians(_LASER_SHOWS_HALF_ANGLE)))
+    light_shows = light_on.astype(jnp.bool_)[:, None, :] & (aimed >= cos_light)
+    laser_shows = laser_on.astype(jnp.bool_)[:, None, :] & (aimed >= cos_laser)
+    return (light_shows | laser_shows) & (~itself)
+
+
+def darkness_miss_chance(
+    target_area_light: jax.Array,
+    *,
+    beam_light: jax.Array,
+    shows: jax.Array,
+    muzzle_flash: jax.Array,
+    nvg_on: jax.Array,
+    target_lit: jax.Array,
+    full_light: float = DEFAULT_FULL_LIGHT,
+    dark_miss_max: float = DEFAULT_DARK_MISS_MAX,
+    low_light_strength: float = 1.0,
+    add_bearer_light: bool = False,
+    bearer_light_share: float = DEFAULT_GLARE_FLASHLIGHT_LIGHT,
+) -> jax.Array:
+    """Compute ``float32[B, V, T]`` miss probability caused by low area light."""
+    full = jnp.float32(max(full_light, 1e-6))
+    level = target_area_light[:, None, :].astype(jnp.float32) + full * beam_light.astype(jnp.float32)
+    if add_bearer_light:
+        level = level + jnp.where(
+            target_lit.astype(jnp.bool_)[:, None, :],
+            jnp.float32(bearer_light_share) * full,
+            jnp.float32(0.0),
+        )
+    raw_share = jnp.clip(jnp.float32(1.0) - level / full, jnp.float32(0.0), jnp.float32(1.0))
+    revealed = (
+        shows.astype(jnp.bool_) | muzzle_flash.astype(jnp.bool_)[:, None, :] | nvg_on.astype(jnp.bool_)[:, :, None]
+    )
+    share = jnp.where(revealed, jnp.float32(0.0), raw_share)
+    scale = jnp.float32(max(0.0, low_light_strength) * max(0.0, min(1.0, dark_miss_max)))
+    return jnp.clip(scale * share, jnp.float32(0.0), jnp.float32(1.0)).astype(jnp.float32)
+
+
+def glare_miss_chance(
+    eyes: jax.Array,
+    yaw_deg: jax.Array,
+    pitch_deg: jax.Array,
+    *,
+    lit: jax.Array,
+    sight: jax.Array,
+    glare_scale: float = DEFAULT_GLARE_SCALE,
+    glare_range: float = DEFAULT_GLARE_RANGE,
+    beam_power: float = DEFAULT_GLARE_BEAM_POWER,
+    view_cone: float = DEFAULT_GLARE_VIEW_CONE,
+    hide_cone: float = DEFAULT_GLARE_HIDE_CONE,
+) -> jax.Array:
+    """Compute ``float32[B, V, T]`` miss probability from active flashlights blinding viewer ``V``.
+
+    Strength is 1 at point-blank and 0.5 at ``glare_range`` (400u), falls off as ``cos^4`` of
+    beam angle, requires viewer ``V`` to look within ``view_cone`` (90 deg) of the light, and
+    hides targets within ``hide_cone`` (25 deg) of the light in ``V``'s view. A flashlight
+    never hides its own carrier.
+    """
+    num_agents = eyes.shape[1]
+    beam = _beam_unit_vectors(yaw_deg, pitch_deg)  # [B, L, 3]
+    itself = jnp.eye(num_agents, dtype=jnp.bool_)[None, :, :]
+    shines = lit.astype(jnp.bool_)[:, None, :] & sight.astype(jnp.bool_) & (~itself)  # [B, V, L]
+
+    to_light = eyes[:, None, :, :] - eyes[:, :, None, :]  # [B, V, L, 3]
+    dist = jnp.sqrt(jnp.sum(to_light * to_light, axis=-1))
+    unit = to_light / jnp.maximum(dist, jnp.float32(1e-6))[..., None]
+
+    safe_yaw = jnp.where(jnp.isfinite(yaw_deg), yaw_deg, jnp.float32(0.0)).astype(jnp.float32)
+    yaw_rad = jnp.radians(safe_yaw)
+    facing = unit[..., 0] * jnp.cos(yaw_rad)[:, :, None] + unit[..., 1] * jnp.sin(yaw_rad)[:, :, None]
+    cos_view = jnp.float32(np.cos(np.radians(view_cone * 0.5)))
+    looking = (facing >= cos_view) | (~jnp.isfinite(yaw_deg))[:, :, None]
+
+    aimed = jnp.clip(-jnp.sum(unit * beam[:, None, :, :], axis=-1), jnp.float32(0.0), jnp.float32(1.0))
+    shape = jnp.power(aimed, jnp.float32(beam_power))
+    inv_range = jnp.float32(1.0 / max(glare_range, 1e-6))
+    near = jnp.float32(1.0) / (jnp.float32(1.0) + (dist * inv_range) ** 2)
+    blind = jnp.clip(
+        jnp.float32(glare_scale) * looking.astype(jnp.float32) * shape * near * shines.astype(jnp.float32),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )  # [B, V, L]
+
+    t_xy = (eyes[:, None, :, :2] - eyes[:, :, None, :2])[:, :, :, None, :]  # [B, V, T, 1, 2]
+    s_xy = to_light[:, :, None, :, :2]  # [B, V, 1, L, 2]
+    t_norm = jnp.sqrt(jnp.sum(t_xy * t_xy, axis=-1))
+    s_norm = jnp.sqrt(jnp.sum(s_xy * s_xy, axis=-1))
+    cos_ang = jnp.sum(t_xy * s_xy, axis=-1) / jnp.maximum(t_norm * s_norm, jnp.float32(1e-6))
+    off_deg = jnp.degrees(jnp.arccos(jnp.clip(cos_ang, jnp.float32(-1.0), jnp.float32(1.0))))
+    near_light = jnp.clip(
+        jnp.float32(1.0) - off_deg / jnp.float32(max(hide_cone, 1e-6)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    hide = blind[:, :, None, :] * near_light  # [B, V, T, L]
+    own_light = jnp.eye(num_agents, dtype=jnp.bool_)[None, None, :, :]
+    hide = jnp.where(own_light, jnp.float32(0.0), hide)
+    return (jnp.float32(1.0) - jnp.prod(jnp.float32(1.0) - hide, axis=-1)).astype(jnp.float32)
+
+
+def _lighting_and_glare_miss(
+    eyes: jax.Array,
+    agents: AgentState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    live: jax.Array,
+    base_los: jax.Array,
+    gear: GearToggleState | None,
+    full_light: float,
+    dark_miss_max: float,
+    low_light_strength: float,
+    glare_scale: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute per-pair ``(dark_miss, glare_miss)`` probabilities from area light, flashlights, lasers, and NVG."""
+    batch, num_agents = agents.pos.shape[0], agents.pos.shape[1]
+    if gear is not None:
+        light_on = live & gear.light_on.astype(jnp.bool_)
+        laser_on = live & gear.laser_on.astype(jnp.bool_)
+        nvg_on = live & gear.nvg_on.astype(jnp.bool_)
+    else:
+        zeros_b = jnp.zeros((batch, num_agents), dtype=jnp.bool_)
+        light_on, laser_on, nvg_on = zeros_b, zeros_b, zeros_b
+
+    if config.enable_low_light:
+        target_area_light = _lookup_area_light(agents, tables, full_light)
+        beam_light = flashlight_beam_light(eyes, agents.yaw, agents.pitch, sight=base_los, lit=light_on)
+        shows = weaponlight_shows_to(eyes, agents.yaw, agents.pitch, light_on=light_on, laser_on=laser_on)
+        muzzle_flash = (
+            live
+            & (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0))
+            & (~agents.weapon.suppressed_weapon.astype(jnp.bool_))
+        )
+        dark_miss = darkness_miss_chance(
+            target_area_light,
+            beam_light=beam_light,
+            shows=shows,
+            muzzle_flash=muzzle_flash,
+            nvg_on=nvg_on,
+            target_lit=light_on,
+            full_light=full_light,
+            dark_miss_max=dark_miss_max,
+            low_light_strength=low_light_strength,
+            add_bearer_light=config.enable_glare,
+        )
+    else:
+        dark_miss = jnp.zeros((batch, num_agents, num_agents), dtype=jnp.float32)
+
+    if config.enable_glare:
+        glare_miss = glare_miss_chance(
+            eyes,
+            agents.yaw,
+            agents.pitch,
+            lit=light_on,
+            sight=base_los,
+            glare_scale=glare_scale,
+        )
+    else:
+        glare_miss = jnp.zeros((batch, num_agents, num_agents), dtype=jnp.float32)
+
+    return dark_miss, glare_miss
+
+
+def _decay_sensory_timers(
+    key_blind: jax.Array,
+    perception: PerceptionState,
+    *,
+    dt: float,
+    flash_full_ticks: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Roll flash blindness gate and decay blind, deaf, and suppression timers by one tick."""
+    blind_ticks_in = perception.blind_ticks.astype(jnp.int16)
+    blind_strength = jnp.clip(
+        blind_ticks_in.astype(jnp.float32) / jnp.float32(max(flash_full_ticks, 1)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    blind_roll = jax.random.uniform(key_blind, blind_ticks_in.shape, dtype=jnp.float32)
+    flash_ok = ((blind_ticks_in <= 0) | (blind_roll >= blind_strength))[:, :, None]
+
+    next_blind = jnp.maximum(blind_ticks_in - jnp.int16(1), jnp.int16(0)).astype(jnp.int16)
+    next_deaf = jnp.maximum(perception.deaf_ticks.astype(jnp.int16) - jnp.int16(1), jnp.int16(0)).astype(jnp.int16)
+    hold_in = perception.suppression_hold_timer.astype(jnp.float32)
+    dt_f = jnp.float32(dt)
+    falling_dt = jnp.maximum(dt_f - hold_in, jnp.float32(0.0))
+    next_hold = jnp.maximum(hold_in - dt_f, jnp.float32(0.0)).astype(jnp.float32)
+    next_suppression = jnp.maximum(
+        perception.suppression.astype(jnp.float32) - jnp.float32(DECAY_PER_SECOND) * falling_dt,
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
+    next_deaf_scale = jnp.where(
+        next_deaf > jnp.int16(0),
+        perception.deaf_hearing_scale.astype(jnp.float32),
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
+    return flash_ok, next_blind, next_deaf, next_suppression, next_hold, next_deaf_scale
+
+
 def step_perception(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -882,6 +1208,10 @@ def step_perception(  # noqa: PLR0917
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
     gear: GearToggleState | None = None,
+    full_light: float = DEFAULT_FULL_LIGHT,
+    dark_miss_max: float = DEFAULT_DARK_MISS_MAX,
+    low_light_strength: float = 1.0,
+    glare_scale: float = DEFAULT_GLARE_SCALE,
 ) -> PerceptionState:
     """Update visibility matrix, obscurants, timers, sight memory, and optional SDF ray rings.
 
@@ -918,44 +1248,44 @@ def step_perception(  # noqa: PLR0917
 
     # Flash blind, deaf, and suppression timer decay.
     key_look, key_blind = jax.random.split(key)
-    blind_ticks_in = perception.blind_ticks.astype(jnp.int16)
-    blind_strength = jnp.clip(
-        blind_ticks_in.astype(jnp.float32) / jnp.float32(max(flash_full_ticks, 1)),
-        jnp.float32(0.0),
-        jnp.float32(1.0),
+    flash_ok, next_blind, next_deaf, next_suppression, next_hold, next_deaf_scale = _decay_sensory_timers(
+        key_blind,
+        perception,
+        dt=config.dt,
+        flash_full_ticks=flash_full_ticks,
     )
-    blind_roll = jax.random.uniform(key_blind, (batch, num_agents), dtype=jnp.float32)
-    flash_ok = ((blind_ticks_in <= 0) | (blind_roll >= blind_strength))[:, :, None]
 
-    next_blind = jnp.maximum(blind_ticks_in - jnp.int16(1), jnp.int16(0)).astype(jnp.int16)
-    next_deaf = jnp.maximum(perception.deaf_ticks.astype(jnp.int16) - jnp.int16(1), jnp.int16(0)).astype(jnp.int16)
-    hold_in = perception.suppression_hold_timer.astype(jnp.float32)
-    dt_f = jnp.float32(config.dt)
-    falling_dt = jnp.maximum(dt_f - hold_in, jnp.float32(0.0))
-    next_hold = jnp.maximum(hold_in - dt_f, jnp.float32(0.0)).astype(jnp.float32)
-    next_suppression = jnp.maximum(
-        perception.suppression.astype(jnp.float32) - jnp.float32(DECAY_PER_SECOND) * falling_dt,
-        jnp.float32(0.0),
-    ).astype(jnp.float32)
-    next_deaf_scale = jnp.where(
-        next_deaf > jnp.int16(0),
-        perception.deaf_hearing_scale.astype(jnp.float32),
-        jnp.float32(0.0),
-    ).astype(jnp.float32)
+    # Per-area darkness, flashlight illumination/reveal, laser reveal, and flashlight glare.
+    base_los = pair_live & area_vis & (~solid_blocked)
+    dark_miss, glare_miss = _lighting_and_glare_miss(
+        eyes,
+        agents,
+        tables,
+        config,
+        live=live,
+        base_los=base_los,
+        gear=gear,
+        full_light=full_light,
+        dark_miss_max=dark_miss_max,
+        low_light_strength=low_light_strength,
+        glare_scale=glare_scale,
+    )
 
-    # Held obscurant look draws per pair with LOOK_TICKS persistence.
+    # Held obscurant, darkness, and glare look draws per pair with LOOK_TICKS persistence.
     obscured = smoke_blocked | fire_blocked
-    chance = jnp.where(obscured, jnp.float32(0.0), jnp.float32(1.0))
+    seen_prob = (jnp.float32(1.0) - dark_miss) * (jnp.float32(1.0) - glare_miss)
+    has_miss = obscured | (seen_prob < jnp.float32(1.0))
+    chance = jnp.where(obscured, jnp.float32(0.0), seen_prob)
     dec_ttl = (perception.held_look_ttl.astype(jnp.int16) - jnp.int16(1)).astype(jnp.int16)
     redraw = dec_ttl <= 0
     fresh_ok = jax.random.uniform(key_look, (batch, num_agents, num_agents), dtype=jnp.float32) < chance
     next_held_ok = jnp.where(
-        obscured,
+        has_miss,
         jnp.where(redraw, fresh_ok, perception.held_look_ok.astype(jnp.bool_)),
         jnp.bool_(True),
     )
     next_held_ttl = jnp.where(
-        obscured,
+        has_miss,
         jnp.where(redraw, jnp.int16(LOOK_TICKS), dec_ttl),
         jnp.int16(0),
     ).astype(jnp.int16)
@@ -1000,8 +1330,16 @@ def step_perception(  # noqa: PLR0917
 
 
 __all__ = [
+    "DEFAULT_DARK_MISS_MAX",
     "DEFAULT_FIRE_RADIUS",
     "DEFAULT_FLASH_FULL_TICKS",
+    "DEFAULT_FULL_LIGHT",
+    "DEFAULT_GLARE_BEAM_POWER",
+    "DEFAULT_GLARE_FLASHLIGHT_LIGHT",
+    "DEFAULT_GLARE_HIDE_CONE",
+    "DEFAULT_GLARE_RANGE",
+    "DEFAULT_GLARE_SCALE",
+    "DEFAULT_GLARE_VIEW_CONE",
     "DEFAULT_LONG_SDF_STEPS",
     "DEFAULT_NIGHT_DARK_RANGE_SCALE",
     "DEFAULT_NIGHT_LIGHT_SPOT_SCALE",
@@ -1014,7 +1352,11 @@ __all__ = [
     "RayKind",
     "bake_clearance_sdf",
     "cast_ray_ring_sdf",
+    "darkness_miss_chance",
+    "flashlight_beam_light",
     "geometric_los_pairs",
+    "glare_miss_chance",
     "ray_open",
     "step_perception",
+    "weaponlight_shows_to",
 ]

@@ -149,6 +149,7 @@ from mapgen.sim.core.map_bridge_weapons import (
     resolve_weapon_stats_doc,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.sight import DEFAULT_FULL_LIGHT
 from mapgen.sim.core.state import (
     DEFAULT_AGENTS,
     DEFAULT_RAYS,
@@ -156,6 +157,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimStaticTables,
     bucket_caps_for,
+    pad_to_cap,
 )
 from mapgen.sim.core.step_obs import WEAPON_OBS_COLUMNS
 from mapgen.sim.hullfield import CELL, HullField
@@ -200,6 +202,21 @@ def _build_sight_table(
     idx = np.arange(num_areas, dtype=np.int32)
     out[idx, idx] = True
     return out
+
+
+def _build_area_light(
+    sim_map: SimMap,
+    num_areas: int,
+    area_cap: int,
+) -> npt.NDArray[np.float32]:
+    """Pack per-area eye light levels into ``float32[cap]``, defaulting to full light when absent."""
+    full = np.float32(DEFAULT_FULL_LIGHT)
+    if num_areas <= 0:
+        return np.full((area_cap,), full, dtype=np.float32)
+    raw = np.asarray([max(0.0, float(area.light)) for area in sim_map.areas[:num_areas]], dtype=np.float32)
+    if not bool(np.any(raw > np.float32(0.0))):
+        return np.full((area_cap,), full, dtype=np.float32)
+    return pad_to_cap(raw, area_cap, axis=0, fill_value=float(full)).astype(np.float32)
 
 
 def _build_sight_bvh_from_collision_mesh(
@@ -425,6 +442,7 @@ def map_spec_from_world(
                 resolved_caps.edges,
             )
     sight_table_j = jnp.asarray(_build_sight_table(sim_map, num_areas, resolved_caps.areas), dtype=jnp.bool_)
+    area_light_j = jnp.asarray(_build_area_light(sim_map, num_areas, resolved_caps.areas), dtype=jnp.float32)
     obj_zones, spawn_zones, spawn_points, resupply_zones, rules = _build_zones_and_rules(
         sim_map,
         area_id_to_idx,
@@ -505,6 +523,7 @@ def map_spec_from_world(
         spawn_points=jnp.asarray(spawn_points, dtype=jnp.float32),
         objective_area_idx=jnp.asarray(objective_area_idx, dtype=jnp.int32),
         objective_area_mask=jnp.asarray(objective_area_mask, dtype=jnp.bool_),
+        area_light=area_light_j,
     )
 
     return MapSpec(

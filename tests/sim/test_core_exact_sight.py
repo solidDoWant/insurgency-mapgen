@@ -596,7 +596,7 @@ def test_embassy_real_game_sight_pairs_parity() -> None:
 
     origin_xy = np.asarray(spec.origin_xy, dtype=np.float32)
     area_centers = np.asarray(spec.tables.area_centers[: spec.valid_area_count], dtype=np.float32)
-    config = dataclasses.replace(spec.config, enable_rays=False)
+    config = dataclasses.replace(spec.config, enable_rays=False, enable_low_light=False)
     empty_state = init_empty_state(jax.random.PRNGKey(0), 1, config.caps)
     step_fn = jax.jit(lambda k, a, p, w: step_perception(k, a, p, w, spec.tables, config))
 

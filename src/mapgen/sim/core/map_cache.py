@@ -53,7 +53,7 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.map import SimMap, read_sim_map
 
-MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 11
+MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 12
 MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
 MAPSPEC_NPZ_SUFFIX: Final[str] = ".mapspec.npz"
 MAPSPEC_META_SUFFIX: Final[str] = ".mapspec.json"
