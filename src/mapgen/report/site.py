@@ -507,10 +507,7 @@ def _link(target: Path, run: Run) -> str:
 NAV: Final = (("index.html", "Overview"), ("checkpoints.html", "Checkpoints"), ("run.html", "Run info"))
 
 
-THEME_SCRIPT: Final = (
-    '<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t)}'
-    "catch(e){}</script>"
-)
+THEME_SCRIPT: Final = assets.THEME_SCRIPT
 
 
 def _crumb(crumb: tuple[str, str] | None) -> str:
@@ -1952,12 +1949,10 @@ def _episode_redirect(run: Run, step: int, k: str) -> str:
 def player_page(run: Run, live: bool = False) -> str:
     body = player.page_body(run.folder, live, has_3d=run.viewer, lazy=run.lazy_replays)
     page = _page(run, "Replay player", "checkpoints.html", body)
-    return page.replace(
-        '<script src="site.js"></script>', f'<script src="site.js"></script><script src="{player.SCRIPT}"></script>', 1
-    )
+    return page.replace('<script src="site.js"></script>', player.SCRIPTS, 1)
 
 
-ASSETS: Final = ("site.css", "site.js", player.SCRIPT)
+ASSETS: Final = ("site.css", "site.js", "ui.js", player.SCRIPT)
 
 
 def build_pages(run: Run) -> dict[str, str]:

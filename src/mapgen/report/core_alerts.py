@@ -13,6 +13,7 @@ from html import escape
 from pathlib import Path
 from typing import Any, Final
 
+from mapgen.report import copy as texts
 from mapgen.report import core_play, core_run, player, site
 
 AUDIT_FILE: Final = "collision_audit.json"
@@ -26,8 +27,8 @@ _MAX_FINDINGS: Final = 200
 # Some exam scripts write only this file, which the pages do not read.
 _OTHER_EXAMS: Final = "exams_raw.json"
 _NOT_CHECKED: Final = (
-    '<div class="alert" role="listitem"><span class="ico">⚠ Not checked</span><div>'
-    "The exam file of this run cannot be read, so no regression alert can be raised.</div></div>"
+    f'<div class="alert" role="listitem"><span class="ico">⚠ {texts.ALERTS["not_checked"]}</span>'
+    f"<div>{texts.ALERTS['exams_unread']}</div></div>"
 )
 
 
@@ -60,8 +61,9 @@ def _regressions(exams: list[core_run.Exam]) -> list[str]:
     out = []
     for stage, own in core_play.by_stage(exams):
         if found := _drops(own):
-            lead = f"<strong>{escape(stage or 'exam')}</strong>, worse at each of the last {site.ALERT_EXAMS} exams:"
-            out.append(_alert("Regression", lead + "<br>" + "<br>".join(found)))
+            lead = f"<strong>{escape(stage or texts.ALERTS['exam'])}</strong>"
+            lead += texts.ALERTS["worse"].format(count=site.ALERT_EXAMS)
+            out.append(_alert(texts.ALERTS["regression"], lead + "<br>" + "<br>".join(found)))
     return out
 
 
@@ -120,26 +122,26 @@ def findings(folder: Path) -> list[Finding]:
 
 
 def _card(finding: Finding, steps: Sequence[int]) -> str:
-    bot = "A bot" if finding.bot is None else f"Bot {finding.bot}"
-    what = "went into a wall" if finding.kind == "Clip" else "hung in the air"
+    words = texts.ALERTS
+    bot = words["a_bot"] if finding.bot is None else words["bot"].format(number=finding.bot)
+    title, what = texts.COLLISIONS[finding.kind]
     where = []
     if finding.step is not None:
-        where.append(f"step {finding.step}")
+        where.append(words["step"].format(step=finding.step))
     if finding.map_name:
-        where.append(f"map {finding.map_name}")
+        where.append(words["map"].format(name=finding.map_name))
     if finding.episode is not None:
-        where.append(f"episode {finding.episode}")
+        where.append(words["episode"].format(episode=finding.episode))
     if finding.first is not None:
-        where.append(
-            f"tick {finding.first}" if finding.first == finding.last else f"ticks {finding.first} to {finding.last}"
-        )
-    text = f"{bot} {what}" + (f": {', '.join(where)}" if where else "") + "."
+        ticks = words["tick" if finding.first == finding.last else "ticks"]
+        where.append(ticks.format(first=finding.first, last=finding.last))
+    text = what.format(bot=bot) + (f": {', '.join(where)}" if where else "") + "."
     body = escape(text)
     # A step with no replay would open another step's replay, so it gets no link.
     if finding.step in steps and None not in (finding.episode, finding.first, finding.bot):
         query = f"a={finding.step}&episode={finding.episode}&tick={finding.first}&bot={finding.bot}"
-        body += f' <a href="{escape(f"{player.PAGE}?{query}")}">Open the replay</a>'
-    return _alert(finding.kind, body)
+        body += f' <a href="{escape(f"{player.PAGE}?{query}")}">{words["open"]}</a>'
+    return _alert(title, body)
 
 
 def is_audit(document: object) -> bool:
@@ -151,7 +153,7 @@ def regression_count(exams: list[core_run.Exam]) -> int:
 
 
 def _box(cards: list[str]) -> str:
-    return f'<section class="alerts" aria-label="Alerts" role="list">{"".join(cards)}</section>'
+    return f'<section class="alerts" aria-label="{texts.ALERTS["label"]}" role="list">{"".join(cards)}</section>'
 
 
 def alerts(folder: Path, rows: list[dict[str, Any]], exams: list[core_run.Exam]) -> str:
@@ -166,9 +168,9 @@ def alerts(folder: Path, rows: list[dict[str, Any]], exams: list[core_run.Exam])
     rest = found[_SHOWN_FINDINGS:]
     if rest:
         listed = [_card(f, steps) for f in rest[:_MAX_FINDINGS]]
-        left = f", the first {_MAX_FINDINGS} listed" if len(rest) > _MAX_FINDINGS else ""
+        more = texts.ALERTS["more_listed" if len(rest) > _MAX_FINDINGS else "more"]
         out += (
-            f'<details class="empty-group" id="more-collisions"><summary>{len(rest)} more collision findings{left}'
-            f"</summary>{_box(listed)}</details>"
+            f'<details class="empty-group" id="more-collisions"><summary>'
+            f"{more.format(count=len(rest), listed=_MAX_FINDINGS)}</summary>{_box(listed)}</details>"
         )
     return out

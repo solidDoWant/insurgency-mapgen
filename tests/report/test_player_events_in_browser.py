@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 
+from mapgen.report import copy as texts
 from mapgen.report.headless_browser import Browser, Page, find_browser, launch
 from tests.report.test_map3d_in_browser import _player_page
 
 pytestmark = pytest.mark.browser
+WORDS = texts.PLAYER_JS
 
 ROWS = "Array.from(document.querySelectorAll('#log-rows button'), b => b.textContent)"
 FRAME = "Number(document.getElementById('scrub').value)"
@@ -150,9 +152,8 @@ def test_the_filters_of_the_log(browser: Browser, tmp_path: Path) -> None:
 
 def test_the_team_kill_filter_says_what_the_replay_leaves_open(browser: Browser, tmp_path: Path) -> None:
     for number, (more, expected) in enumerate((
-        ([], "No team kill is recorded."),
-        ([_event("death", 14, 3)], "No team kill is recorded. 1 death names no killer. "
-         "A team kill can be one of them."),
+        ([], WORDS["log_no_team_kill"]),
+        ([_event("death", 14, 3)], WORDS["log_open_death"]),
     )):  # fmt: skip
         folder = tmp_path / str(number)
         folder.mkdir()
@@ -181,15 +182,15 @@ def _open(browser: Browser, page: Path, query: str) -> Iterator[Page]:
         ("?a=1&episode=0&tick=99999&bot=2", (29, ["A2"]), ""),
         ("?a=1&episode=0&tick=-4&bot=2", (0, ["A2"]), ""),
         ("?a=1&episode=0&tick=x&bot=2", (0, ["A2"]), ""),
-        ("?a=1&episode=0&tick=12&bot=16", (12, []), "The player of this link is not in this replay."),
-        ("?a=1&episode=0&tick=12&bot=<img src=q onerror=window.bad=1>", (12, []), "The player of this link"),
+        ("?a=1&episode=0&tick=12&bot=16", (12, []), WORDS["link_no_player"]),
+        ("?a=1&episode=0&tick=12&bot=<img src=q onerror=window.bad=1>", (12, []), WORDS["link_no_player"]),
         (
             "?a=7&episode=0&tick=12&bot=2",
             (0, []),
-            "The checkpoint of this link is not here. This is step 1, episode 0.",
+            WORDS["link_no_step"].format(step=1, episode=0),
         ),
-        ("?a=1&episode=5&tick=12&bot=2", (0, []), "The episode of this link is not here. This is step 1, episode 0."),
-        ("?a=1&b=7&episode=0&tick=12&bot=2", (12, ["A2"]), "The second checkpoint of this link is not here."),
+        ("?a=1&episode=5&tick=12&bot=2", (0, []), WORDS["link_no_episode"].format(step=1, episode=0)),
+        ("?a=1&b=7&episode=0&tick=12&bot=2", (12, ["A2"]), WORDS["link_no_second"]),
         ("?a=1&episode=0&tick=12&bot=2&map=no_such_map", (12, ["A2"]), ""),
     ],
 )
@@ -227,3 +228,14 @@ def test_the_address_follows_the_page_but_not_while_it_plays(browser: Browser, t
         page.evaluate("playerKey('Home')")
         page.settle(600)
         assert page.evaluate(ADDRESS) == {"a": "1", "episode": "0", "map": "no_such_map"}
+
+
+def test_the_shots_of_a_burst_are_one_row(browser: Browser, tmp_path: Path) -> None:
+    ticks = [2, 3, 4, 6, 12, 13]
+    shots = [_event("shot", t, 1) for t in ticks] + [_event("shot", 3, 2)]
+    with browser.open(_player_page(tmp_path, more_events=shots).as_uri(), 1440, 900) as page:
+        page.settle(1500)
+        page.click("#tab-events")
+        page.click("[data-log=shot]")
+        counts = page.evaluate(ROWS + ".map(t => t.split('\\u00d7')[1] || '1')")
+        assert [n for n in counts if n != "1"] == ["4", "2"]  # the other rows are single shots

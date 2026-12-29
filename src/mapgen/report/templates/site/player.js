@@ -10,7 +10,7 @@
     speed: ["select"], scrub: ["input", "range"], "past-end": ["input", "checkbox"], "show-shots": ["input", "checkbox"],
     "cam-eye": ["input", "checkbox"], "cam-follow": ["input", "checkbox", true], "layer-route": ["input", "checkbox", true],
     "layer-bot": ["input", "checkbox", true], "layer-target": ["input", "checkbox", true],
-    "path-set": ["select"], legend: ["details"] };
+    "path-set": ["select"], legend: ["details"], "keys-help": ["dialog"] };
   var stubs = {};
   function byId(id) {
     var node = document.getElementById(id) || stubs[id];
@@ -28,6 +28,7 @@
   var root = document.getElementById("player");
   if (!holder || !root) { return; }
   var DATA = JSON.parse(holder.textContent);
+  var T = UI.texts("player"), fill = UI.fill;
   var CAN_REBUILD = root.getAttribute("data-rebuild") === "yes";
   var query = new URLSearchParams(location.search);
   // Without a 3D viewer beside the page only the 2D view is offered; `viewer=` in the address names one.
@@ -59,12 +60,12 @@
   var endLive = byId("end-live");
   var endFrozen = byId("end-frozen");
   var endNote = byId("end-note");
-  var BOT_NAMES = ["Bot 0 (learner)", "Bot 1 (target)"];
+  var BOT_NAMES = [T.bot_0, T.bot_1];
   function namesOf(ep) {
     if (!ep || !ep.players) { return BOT_NAMES; }
     var ids = idsOf(ep.players);
     return ep.players.list.map(function (p, i) {
-      return ids[i] + " (" + sideOf(ep.players, p) + (p.model ? ", model" : "") + ")";
+      return fill(p.model ? T.bot_name_model : T.bot_name, { id: ids[i], team: sideOf(ep.players, p) });
     });
   }
   // A0, A1, ... for the attacking team and D0, D1, ... for the defending one, in the order of the list. The 3D viewer
@@ -77,35 +78,36 @@
   function leanOf(p, i) {
     return p.lean && typeof p.lean[i] === "number" ? p.lean[i] : 0;
   }
-  function leanLabel(p, i) {
-    if (!p.alive[i]) { return ""; }
-    var v = leanOf(p, i);
-    return v < -LEAN_DEADZONE ? "Lean L" : v > LEAN_DEADZONE ? "Lean R" : "";
+  // "L", "R" or nothing.
+  function leanSide(p, i) {
+    var v = p.alive[i] ? leanOf(p, i) : 0;
+    return v < -LEAN_DEADZONE ? "L" : v > LEAN_DEADZONE ? "R" : "";
   }
+  function leanLabel(p, i) { return { L: T.lean_left, R: T.lean_right }[leanSide(p, i)] || ""; }
   // "RLD" while reloading, "EMPTY" with no round in the magazine; nothing when the replay holds neither.
   function badgeOf(p, i) {
     if (!p.alive[i]) { return ""; }
-    if (p.reload_kind && p.reload_kind[i]) { return "RLD"; }
-    return p.clip && p.clip[i] === 0 && !(p.clip_size && p.clip_size[i] === 0) ? "EMPTY" : "";
+    if (p.reload_kind && p.reload_kind[i]) { return T.tag_reload; }
+    return p.clip && p.clip[i] === 0 && !(p.clip_size && p.clip_size[i] === 0) ? T.tag_empty : "";
   }
   function sideOf(pl, p) { return p.team === pl.attacking_team ? "attacker" : "defender"; }
   function teamColour(pl, p) { return p.team === pl.attacking_team ? "#2f8cff" : "#ff3b3b"; }
-  var STANCE_NAMES = ["standing", "crouched", "prone"];
+  var STANCE_NAMES = [T.stand, T.crouch, T.prone];
   // Where the round stands at frame `i`: the outcome, the objective and who is alive.
   function playersText(ep, i) {
     var pl = ep.players, n = pl.objectives.length, stage = pl.stage[i];
     var count = function (side) {
       var all = pl.list.filter(function (p) { return sideOf(pl, p) === side; });
-      return all.filter(function (p) { return p.alive[i]; }).length + " of " + all.length;
+      return fill(T.alive_of, { alive: all.filter(function (p) { return p.alive[i]; }).length, all: all.length });
     };
     var model = pl.list.filter(function (p) { return p.model; });
     var modelText = model.length > 1 ?
-      model.filter(function (p) { return p.alive[i]; }).length + " of " + model.length + " alive" :
-      model.length ? (model[0].alive[i] ? STANCE_NAMES[model[0].stance[i]] || "alive" : "dead") : "";
-    return "Outcome: " + pl.outcome + " · " + (stage < n ? "objective " + String.fromCharCode(65 + stage) + " of " + n +
-      ", " + Math.round(pl.progress[i] * 100) + "% taken" : "all objectives taken") +
-      " · alive: attackers " + count("attacker") + ", defenders " + count("defender") +
-      (modelText ? " · model: " + modelText : "");
+      fill(T.model_alive, { alive: model.filter(function (p) { return p.alive[i]; }).length, all: model.length }) :
+      model.length ? (model[0].alive[i] ? STANCE_NAMES[model[0].stance[i]] || T.stand : T.dead) : "";
+    return fill(modelText ? T.score_model : T.score, { outcome: pl.outcome, model: modelText,
+      objective: stage < n ? fill(T.score_objective, { letter: String.fromCharCode(65 + stage), count: n,
+        percent: Math.round(pl.progress[i] * 100) }) : T.score_all_taken,
+      attackers: count("attacker"), defenders: count("defender") });
   }
   // "A · 42%" for the active objective, "A ✓" for a taken one, else its letter; the 3D view writes the same.
   function objectiveText(pl, k, i) {
@@ -126,15 +128,14 @@
     var order = pl.list.map(function (_, k) { return k; }).sort(function (a, b) { return rank(a) - rank(b) || a - b; });
     g.textBaseline = "middle"; g.textAlign = "left";
     order.forEach(function (k) {
-      var p = pl.list[k], badge = badgeOf(p, i), big = k === picked, lean = p.stance[i] === 2 ? "" : leanLabel(p, i).slice(-1);
+      var p = pl.list[k], badge = badgeOf(p, i), big = k === picked, lean = p.stance[i] === 2 ? "" : leanSide(p, i);
       var text = ids[k] + (big && p.alive[i] ? " " + "SCP".charAt(p.stance[i]) : "") + (big && lean ? " " + lean : "") +
         (big && badge ? " " + badge : "");
       g.font = big ? "700 13px sans-serif" : "600 10px sans-serif";
       var w = g.measureText(text).width + 7, h = big ? 18 : 13, x = points[k][0] + 9, y = points[k][1] - 11 - h / 2, box = null;
-      TAG_PLACES.some(function (place) {
-        box = { x: x + place[0] * (w + 1), y: y - place[1] * (h + 1), w: w, h: h, bot: k, text: text };
-        return !labels.concat(placed).some(function (b) { return box.x < b.x + b.w && b.x < box.x + w && box.y < b.y + b.h && b.y < box.y + h; });
-      });
+      box = UI.freeBox(TAG_PLACES, function (place) {
+        return { x: x + place[0] * (w + 1), y: y - place[1] * (h + 1), w: w, h: h, bot: k, text: text };
+      }, labels.concat(placed));
       placed.push(box);
       if (Math.abs(box.x - x) + Math.abs(box.y - y) > h + 2) {
         line(g, [points[k], [box.x + (box.x < points[k][0] ? w : 0), box.y + h / 2]], "rgba(255,255,255,.6)", 1);
@@ -237,13 +238,13 @@
   // How the match stands at frame `i`, short: it goes in the strip at the top and, when two are compared, above each map.
   function matchParts(view, i) {
     var pl = view.ep.players, n = pl.objectives.length, stage = pl.stage[i];
-    var count = function (side) {
+    var count = function (text, side) {
       var all = pl.list.filter(function (p) { return sideOf(pl, p) === side; });
-      return all.filter(function (p) { return p.alive[i]; }).length + "/" + all.length;
+      return fill(text, { alive: all.filter(function (p) { return p.alive[i]; }).length, all: all.length });
     };
-    return [["", stage < n ? "Objective " + String.fromCharCode(65 + stage) + " of " + n + ": " +
-      Math.round(pl.progress[i] * 100) + "%" : "All objectives taken"],
-    ["attacker", "Attackers " + count("attacker")], ["defender", "Defenders " + count("defender")]].concat(
+    return [["", stage < n ? fill(T.banner_objective, { letter: String.fromCharCode(65 + stage), count: n,
+      percent: Math.round(pl.progress[i] * 100) }) : T.banner_all_taken],
+    ["attacker", count(T.banner_attackers, "attacker")], ["defender", count(T.banner_defenders, "defender")]].concat(
       i >= view.ep.bot.length - 1 ? [["", pl.outcome]] : []);
   }
   // The held weapon: its name and its basic stats as [name, value]; null when the replay names no weapon for the
@@ -252,13 +253,13 @@
     var w = p.weapon && pl.weapons && pl.weapons[p.weapon[i]];
     if (!w) { return null; }
     var stats = [];
-    if (w["class"]) { stats.push(["Class", w["class"].replace(/_/g, " ")]); }
-    if (w.ammo) { stats.push(["Ammo", w.ammo]); }
-    if (w.clip) { stats.push(["Magazine", String(w.clip)]); }
-    if (w.rpm) { stats.push(["Rate", w.rpm + " RPM"]); }
-    if (w.fire_modes) { stats.push(["Fire modes", w.fire_modes.join(", ")]); }
-    if (w.pellets > 1) { stats.push(["Pellets", String(w.pellets)]); }
-    if (w.spread !== undefined) { stats.push(["Spread", w.spread + "°"]); }
+    if (w["class"]) { stats.push([T.gun_class, w["class"].replace(/_/g, " ")]); }
+    if (w.ammo) { stats.push([T.gun_ammo, w.ammo]); }
+    if (w.clip) { stats.push([T.gun_magazine, String(w.clip)]); }
+    if (w.rpm) { stats.push([T.gun_rate, fill(T.gun_rpm, { rpm: w.rpm })]); }
+    if (w.fire_modes) { stats.push([T.gun_modes, w.fire_modes.join(", ")]); }
+    if (w.pellets > 1) { stats.push([T.gun_pellets, String(w.pellets)]); }
+    if (w.spread !== undefined) { stats.push([T.gun_spread, w.spread + "°"]); }
     return { name: w.name.replace(/^weapon_/, ""), stats: stats };
   }
   function setText(node, text) { if (node.textContent !== text) { node.textContent = text; } }
@@ -276,22 +277,22 @@
     card.className = sideOf(pl, p) + (alive ? "" : " dead");
     byId("card-model").hidden = !p.model;
     setMeter("card-hp", alive && p.health ? p.health[i] / 100 : 0,
-      !alive ? "dead" : p.health ? String(Math.round(p.health[i])) : "not recorded");
+      !alive ? T.dead : p.health ? String(Math.round(p.health[i])) : T.not_recorded);
     var clip = p.clip ? p.clip[i] : null, size = p.clip_size ? p.clip_size[i] : 0;
     setMeter("card-ammo", alive && clip !== null && size ? clip / size : 0,
-      clip === null ? "not recorded" : !alive ? "" : clip + (size ? "/" + size : "") + (p.reserve ? " + " + p.reserve[i] : ""));
-    setText(byId("card-stance"), alive ? STANCE_NAMES[p.stance[i]] || "standing" : "dead");
-    setText(byId("card-lean"), lean || "No lean");
+      clip === null ? T.not_recorded : !alive ? "" : clip + (size ? "/" + size : "") + (p.reserve ? " + " + p.reserve[i] : ""));
+    setText(byId("card-stance"), alive ? STANCE_NAMES[p.stance[i]] || T.stand : T.dead);
+    setText(byId("card-lean"), lean || T.lean_none);
     byId("card-lean").classList.toggle("off", !lean);
-    setText(byId("card-speed"), "speed " + (p.speed && alive ? Math.round(p.speed[i]) : "–"));
-    setText(byId("card-badge"), badge === "RLD" ? "reloading" : badge ? "empty" : "");
+    setText(byId("card-speed"), fill(T.speed, { speed: p.speed && alive ? Math.round(p.speed[i]) : "–" }));
+    setText(byId("card-badge"), badge === T.tag_reload ? T.reloading : badge ? T.empty : "");
     var cone = byId("card-cone"), known = spreadOf(pl, p, i) !== null;
     cone.disabled = !known;
-    cone.title = known ? "Show the spread of the weapon on the map" : alive ? "This replay has no spread for the weapon" : "";
+    cone.title = known ? T.cone_show : alive ? T.cone_unknown : "";
     var gun = weaponOf(pl, p, i), key = JSON.stringify(gun);
     if (specOf === key) { return; }
     specOf = key;
-    setText(byId("card-weapon"), gun ? gun.name : "weapon not recorded");
+    setText(byId("card-weapon"), gun ? gun.name : T.no_weapon);
     byId("card-weapon").disabled = !gun || !gun.stats.length;
     cardSpec.replaceChildren();
     (gun ? gun.stats : []).forEach(function (stat) {
@@ -498,7 +499,7 @@
     if (shows3d() && !view3d.frame.getAttribute("src")) {
       var address = viewerAddress();
       if (address) { view3d.frame.setAttribute("src", address); }
-      else { byId("view3d-note").textContent = "The viewer address is not usable."; }
+      else { byId("view3d-note").textContent = T.bad_viewer; }
     }
     sync3d();
   }
@@ -534,10 +535,8 @@
   }
   function endText(end) {
     var more = frames() - 1 - end.tick;
-    var what = end.kind === "goal" ? "goal reached, episode over at frame " + end.tick :
-      "time limit reached at frame " + end.tick;
-    return what + (more > 0 ? "; the " + more + " frames after it are frozen and are not played unless you tick " +
-      "\"Play past the end\"" : "");
+    return fill(end.kind === "goal" ? T.end_goal : T.end_limit, { frame: end.tick }) +
+      (more > 0 ? fill(T.end_frozen, { count: more }) : "");
   }
   function drawEnd() {
     var end = endOf(), last = frames() - 1;
@@ -547,7 +546,7 @@
     var share = last > 0 ? Math.min(end.tick, last) / last * 100 : 100;
     endLive.style.width = share + "%";
     endFrozen.style.width = (100 - share) + "%";
-    endFrozen.setAttribute("title", "frozen frames: the episode is over");
+    endFrozen.setAttribute("title", T.frozen);
   }
   function at(view, list) { return list[Math.min(Math.floor(state.frame), list.length - 1)]; }
 
@@ -562,7 +561,7 @@
     picks.map.replaceChildren();
     checkpoints.forEach(function (ck) { mapsOf(ck).forEach(function (n) { if (names.indexOf(n) < 0) { names.push(n); } }); });
     names.sort();
-    option(picks.map, "", "all maps");
+    option(picks.map, "", T.all_maps);
     names.forEach(function (n) { option(picks.map, n, n); });
     picks.map.disabled = names.length === 0;
     picks.map.value = names.indexOf(chosen) < 0 ? "" : chosen;
@@ -573,11 +572,11 @@
     picks.a.replaceChildren();
     picks.b.replaceChildren();
     checkpoints.forEach(function (ck) {
-      var label = "step " + ck.step + mapsLabel(ck);
+      var label = fill(T.pick_step, { step: ck.step }) + mapsLabel(ck);
       option(picks.a, ck.step, label);
       option(picks.b, ck.step, label);
     });
-    picks.b.insertBefore(Object.assign(document.createElement("option"), { value: "", textContent: "none" }),
+    picks.b.insertBefore(Object.assign(document.createElement("option"), { value: "", textContent: T.no_compare }),
       picks.b.firstChild);
     picks.a.value = String(state.stepA);
     picks.b.value = state.stepB === null ? "" : String(state.stepB);
@@ -599,7 +598,7 @@
     if (to.tick !== null) { state.frame = to.tick; }
     if (to.side === "b" && views.b.ep) { state.side = "b"; }
     if (query.get("bot") && (to.bot === null || !views[state.side].ep || to.bot >= namesOf(views[state.side].ep).length)) {
-      linkNote = "The player of this link is not in this replay.";
+      linkNote = T.link_no_player;
     } else if (to.bot !== null) { state.bot = to.bot; state.picked = true; }
   }
   function writeAddress() {
@@ -637,11 +636,10 @@
     // A tick and a player belong to one replay: they say nothing about the one shown in its place.
     if (noStep || noEpisode) {
       link = null;
-      linkNote = "The " + (noStep ? "checkpoint" : "episode") + " of this link is not here. This is step " + state.stepA +
-        ", episode " + state.episode + ".";
+      linkNote = fill(noStep ? T.link_no_step : T.link_no_episode, { step: state.stepA, episode: state.episode });
     } else {
       link.step = state.stepA; link.episode = state.episode;
-      if (query.get("b") && !byStep(b)) { linkNote = "The second checkpoint of this link is not here."; }
+      if (query.get("b") && !byStep(b)) { linkNote = T.link_no_second; }
     }
     fillEpisodes();
   }
@@ -654,7 +652,7 @@
         if (seen[ep.index]) { return; }
         if (picks.map.value && ep.map_name !== picks.map.value) { return; }
         seen[ep.index] = true;
-        option(picks.episode, ep.index, "episode " + ep.index + (ep.map_name ? " · " + ep.map_name : ""));
+        option(picks.episode, ep.index, fill(ep.map_name ? T.pick_episode_map : T.pick_episode, { episode: ep.index, map: ep.map_name }));
       });
     });
     picks.episode.value = String(state.episode);
@@ -687,16 +685,18 @@
   function select() {
     var missing = [byStep(state.stepA), byStep(state.stepB)].filter(function (ck) { return ck && !ck.loaded; });
     if (missing.length) {
-      loadNote.textContent = "Loading step " + missing.map(function (ck) { return ck.step; }).join(" and ") + "…";
+      loadNote.setAttribute("data-state", "loading");
+      loadNote.textContent = fill(missing[1] ? T.loading_two : T.loading, { step: missing[0].step, other: missing[1] && missing[1].step });
       loadNote.hidden = false;
       var wanted = state.stepA + " " + state.stepB;
       Promise.all(missing.map(load)).then(function () {
         if (wanted === state.stepA + " " + state.stepB) { select(); }
       }).catch(function () {
         if (wanted !== state.stepA + " " + state.stepB) { return; }
-        loadNote.textContent = "Could not load the replay. ";
+        loadNote.setAttribute("data-state", "error");
+        loadNote.textContent = T.load_failed;
         var retry = document.createElement("button");
-        retry.type = "button"; retry.className = "btn"; retry.textContent = "Retry";
+        retry.type = "button"; retry.className = "btn"; retry.textContent = T.retry;
         retry.addEventListener("click", select);
         loadNote.appendChild(retry);
       });
@@ -710,20 +710,21 @@
     views.b.box.hidden = !views.b.ck;
     ["a", "b"].forEach(function (side) {
       var v = views[side];
-      v.title.textContent = v.ck ? "Step " + v.ck.step + ", episode " + state.episode : "";
+      v.title.textContent = v.ck ? fill(T.view_title, { step: v.ck.step, episode: state.episode }) : "";
       v.score.hidden = !v.ck;
-      v.note.textContent = v.ck && !v.ep ? "This checkpoint has no episode " + state.episode + "." : "";
-      v.score.textContent = v.ep ? (views.b.ck ? "Step " + v.ck.step + ". " : "") + scoreText(v) : "";
+      v.note.textContent = v.ck && !v.ep ? fill(T.view_empty, { episode: state.episode }) : "";
+      v.score.textContent = v.ep ? ofStep(v, scoreText(v)) : "";
     });
     if (views.a.ep && views.b.ep && views.a.ep.seed !== null && views.b.ep.seed !== null &&
         views.a.ep.seed !== views.b.ep.seed) {
-      views.b.note.textContent = "These two episodes do not share a seed, so they are not the same round.";
+      views.b.note.textContent = T.no_shared_seed;
     }
     followLink();
     if (linkNote) {
-      loadNote.textContent = linkNote + " ";
+      loadNote.setAttribute("data-state", "note");
+      loadNote.textContent = linkNote;
       var close = document.createElement("button");
-      close.type = "button"; close.className = "btn"; close.textContent = "OK";
+      close.type = "button"; close.className = "btn"; close.textContent = T.ok;
       close.addEventListener("click", function () { loadNote.hidden = true; });
       loadNote.appendChild(close);
       loadNote.hidden = false;
@@ -743,42 +744,45 @@
   function resultText(view) {
     var s = view.ep.score, parts = [];
     if (view.ep.players) {
-      return view.ep.players.outcome + ", " + (s.ticks * view.ck.dt).toFixed(1) + " s, the model's reward " +
-        (view.ep.return === null || view.ep.return === undefined ? "not recorded" : view.ep.return);
+      return fill(T.result_players, { outcome: view.ep.players.outcome, time: (s.ticks * view.ck.dt).toFixed(1),
+        reward: view.ep.return === null || view.ep.return === undefined ? T.not_recorded : view.ep.return });
     }
     if (view.ep.goal_reached !== null && view.ep.goal_reached !== undefined) {
-      parts.push(view.ep.goal_reached ? "goal reached" : "goal not reached");
+      parts.push(view.ep.goal_reached ? T.goal : T.no_goal);
     }
-    if (view.ck.kind !== "movement") { parts.push(s.hits + " hit" + (s.hits === 1 ? "" : "s")); }
+    if (view.ck.kind !== "movement") { parts.push(hitText(s.hits)); }
     parts.push((s.ticks * view.ck.dt).toFixed(1) + " s");
-    parts.push("return " + (view.ep.return === null || view.ep.return === undefined ? "not recorded" : view.ep.return));
+    parts.push(fill(T.result_return, { value: view.ep.return === null || view.ep.return === undefined ? T.not_recorded : view.ep.return }));
     return parts.join(", ");
   }
 
   function mapText(ep) {
-    if (ep.players) { return ep.map_name || "map unknown"; }
-    return ep.map_name ? ep.map_name + ", region around area " + ep.anchor : "map unknown";
+    if (ep.players) { return ep.map_name || T.map_unknown; }
+    return ep.map_name ? fill(T.map_region, { map: ep.map_name, area: ep.anchor }) : T.map_unknown;
   }
   function drawHeader() {
     var v = views.a;
     if (!v.ck || !v.ep) {
-      headerLine.textContent = "Run " + DATA.run + ": no episode " + state.episode + " at this checkpoint.";
+      headerLine.textContent = fill(T.header_empty, { run: DATA.run, episode: state.episode });
       headerTask.textContent = ""; headerResult.textContent = "";
       return;
     }
-    headerLine.textContent = "Run " + DATA.run + " · stage " + (v.ck.stage || "unknown") + " · checkpoint " +
-      v.ck.step + " · episode " + state.episode + " · " + mapText(v.ep);
-    headerTask.textContent = "Task: " + v.ck.task;
-    headerResult.textContent = "Result: " + resultText(v) + (views.b.ep ?
-      ". Second checkpoint " + views.b.ck.step + ": " + resultText(views.b) : "");
+    headerLine.textContent = fill(T.header, { run: DATA.run, stage: v.ck.stage || T.stage_unknown, step: v.ck.step,
+      episode: state.episode, map: mapText(v.ep) });
+    headerTask.textContent = fill(T.task, { task: v.ck.task });
+    headerResult.textContent = fill(views.b.ep ? T.result_two : T.result, { result: resultText(v),
+      step: views.b.ck && views.b.ck.step, other: views.b.ep && resultText(views.b) });
   }
 
+  // With two checkpoints on show a text says which one it is about.
+  function ofStep(v, text) { return views.b.ck ? fill(T.of_step, { step: v.ck.step, text: text }) : text; }
+  function hitText(n) { return n === 1 ? T.hit_one : fill(T.hits, { count: n }); }
   function scoreText(view) {
     var s = view.ep.score;
     if (view.ck.kind === "movement") {
       var reached = view.ep.goal_reached;
-      return "Result: " + (reached === null || reached === undefined ? "no goal recorded" :
-        reached ? "goal reached" : "goal not reached") + " in " + (s.ticks * view.ck.dt).toFixed(1) + " s";
+      return fill(T.result_in, { result: reached === null || reached === undefined ? T.goal_unknown :
+        reached ? T.goal : T.no_goal, time: (s.ticks * view.ck.dt).toFixed(1) });
     }
     var text = "Score: " + s.hits + " hit" + (s.hits === 1 ? "" : "s") + " in " + s.ticks + " ticks";
     if (s.first_hit !== null) {
@@ -907,7 +911,7 @@
     pin.setAttribute("data-heights", key);
     pin.textContent = "";
     var follow = document.createElement("option");
-    follow.value = "follow"; follow.textContent = "follow the bot";
+    follow.value = "follow"; follow.textContent = T.walls_follow;
     pin.appendChild(follow);
     heights.forEach(function (h) {
       var o = document.createElement("option");
@@ -952,8 +956,7 @@
   }
   function drawWallLabel(g, ground, index, z, view) {
     var slices = wallSlicesOf(ground), pin = wallPin();
-    var text = "walls at z = " + Math.round(slices[index].z) + (pin !== null ? " (pinned)" : "") +
-      " \u00b7 bot eye " + Math.round(z);
+    var text = fill(pin !== null ? T.walls_pinned : T.walls_at, { z: Math.round(slices[index].z), eye: Math.round(z) });
     view.wallLabel = text;
     g.font = "600 12px sans-serif"; g.textBaseline = "top"; g.textAlign = "left";
     g.fillStyle = "rgba(0,0,0,.55)"; g.fillRect(6, 6, g.measureText(text).width + 10, 20);
@@ -1123,7 +1126,7 @@
   }
   function pathText(side, hit) {
     var dt = views[side].ck ? views[side].ck.dt : 0.1;
-    return hit.name + ": frame " + hit.frame + ", " + (hit.frame * dt).toFixed(1) + " s (click to jump here)";
+    return fill(T.path_point, { name: hit.name, frame: hit.frame, time: (hit.frame * dt).toFixed(1) });
   }
   LAYERS.forEach(function (layer) {
     byId("layer-" + layer.key).addEventListener("change", function () { draw(); });
@@ -1176,7 +1179,7 @@
   var menus = Array.prototype.slice.call(document.querySelectorAll("#player-bar details.pop"));
   menus.forEach(function (menu) {
     menu.addEventListener("toggle", function () {
-      if (menu.open) { menus.forEach(function (other) { if (other !== menu) { other.open = false; } }); keysHelp.hidden = true; }
+      if (menu.open) { menus.forEach(function (other) { if (other !== menu) { other.open = false; } }); }
     });
   });
   document.addEventListener("pointerdown", function (e) {
@@ -1186,10 +1189,11 @@
     if (e.key !== "Escape") { return; }
     menus.forEach(function (menu) {
       if (menu.open && menu.contains(document.activeElement)) { menu.firstElementChild.focus(); }
-      menu.open = false;
     });
-    keysHelp.hidden = true;
+    closeMenus();
+    if (keysHelp.open) { keysHelp.close(); }
   });
+  function closeMenus() { menus.forEach(function (menu) { menu.open = false; }); }
   // Controls and legend marks that belong to the target are hidden when no episode on show has one.
   function showTargetControls() {
     var any = ["a", "b"].some(function (side) {
@@ -1218,7 +1222,7 @@
       var row = document.createElement("button");
       row.type = "button";
       row.className = sideOf(pl, p);
-      row.title = ids[k] + (p.model ? ", played by the model" : "") + ": click to select, double-click to follow";
+      row.title = fill(p.model ? T.row_hint_model : T.row_hint, { id: ids[k] });
       var parts = { row: row, id: span(row, "id"), health: span(row, "hp"), state: span(row, "what") };
       parts.id.textContent = ids[k];
       if (p.model) { row.classList.add("model"); }
@@ -1240,7 +1244,7 @@
       var parts = rosterRows[k], badge = badgeOf(p, i), lean = leanLabel(p, i);
       parts.health.textContent = p.alive[i] && p.health ? String(Math.round(p.health[i])) : "";
       parts.health.style.setProperty("--hp", (p.alive[i] && p.health ? Math.max(0, Math.min(100, p.health[i])) : 0) + "%");
-      parts.state.textContent = !p.alive[i] ? "dead" : (STANCE_NAMES[p.stance[i]] || "standing") +
+      parts.state.textContent = !p.alive[i] ? T.dead : (STANCE_NAMES[p.stance[i]] || T.stand) +
         (lean ? " " + lean : "") + (badge ? " " + badge : "");
       parts.row.classList.toggle("dead", !p.alive[i]);
       parts.row.setAttribute("aria-pressed", String(state.picked && state.bot === k));
@@ -1252,7 +1256,7 @@
   // them names the other's player. Else both stay, and the item says that the player is unknown.
   //   kill: `bot` killed `victim` (undefined: not recorded); death: `victim` died and no event names a killer.
   function pairEvents(pl) {
-    var ticks = new Map(), all = [];
+    var ticks = new Map(), all = [], bursts = {};
     pl.events.forEach(function (e) {
       if (!ticks.has(e.tick)) { ticks.set(e.tick, []); }
       ticks.get(e.tick).push(e);
@@ -1296,6 +1300,10 @@
       });
       items.sort(function (x, y) { return x.order - y.order; });
       items.forEach(function (item) {
+        // The shots of a player without a pause of over BURST_GAP frames are one row, at the first of them.
+        var burst = item.type === "shot" && bursts[item.bot];
+        if (burst && tick - burst.end <= BURST_GAP) { burst.times += item.times; burst.end = tick; return; }
+        if (item.type === "shot") { item.end = tick; bursts[item.bot] = item; }
         var by = pl.list[item.bot], of = pl.list[item.victim];
         item.self = item.type === "kill" && item.bot === item.victim;
         item.teamKill = item.type === "kill" && !item.self && !!by && !!of && by.team === of.team;
@@ -1304,6 +1312,7 @@
     });
     return all;
   }
+  var BURST_GAP = 2;
   var pairedOf = null, paired = [];
   function itemsOf(pl) {
     if (pairedOf !== pl) { pairedOf = pl; paired = pairEvents(pl); }
@@ -1311,22 +1320,18 @@
   }
   // The words of an item, in parts: a number is a player.
   function itemParts(pl, item) {
-    if (item.type === "capture") {
-      return ["Objective " + (item.stage === undefined ? "" : String.fromCharCode(65 + item.stage) + " ") + "captured"];
-    }
-    if (item.type === "death") { return [item.victim, " died, killer unknown"]; }
-    if (item.self) { return [item.bot, " killed itself"]; }
-    if (item.type === "kill") { return item.victim === undefined ? [item.bot, " killed a player"] : [item.bot, " killed ", item.victim]; }
-    if (item.type === "hit") { return [item.bot, " did damage"]; }
-    if (item.type === "shot") { return [item.bot, " fired"]; }
-    if (item.type === "reload") { return [item.bot, " started a reload"]; }
     var p = pl.list[item.bot], held = p && p.weapon && pl.weapons && pl.weapons[p.weapon[item.tick]];
-    return [item.bot, " switched " + (held ? "to " + held.name.replace(/^weapon_/, "") : "weapon")];
+    var key = item.self ? "suicide" : item.type === "capture" && item.stage === undefined ? "capture_unknown" :
+      item.type === "kill" && item.victim === undefined ? "kill_unknown" : item.type === "switch" && !held ? "switch_unknown" : item.type;
+    return String(T[key]).split(/(\{\w+\})/).filter(Boolean).map(function (part) {
+      return part === "{bot}" ? item.bot : part === "{victim}" ? item.victim :
+        fill(part, { letter: String.fromCharCode(65 + item.stage), weapon: held ? held.name.replace(/^weapon_/, "") : "" });
+    });
   }
   function itemText(pl, item, dt) {
     var ids = idsOf(pl);
-    return itemParts(pl, item).map(function (part) { return typeof part === "number" ? ids[part] || "a player" : part; }).join("") +
-      (item.teamKill ? " (team kill)" : "") + " at " + (item.tick * dt).toFixed(1) + " s";
+    return fill(item.teamKill ? T.mark_team_kill : T.mark, { time: (item.tick * dt).toFixed(1),
+      text: itemParts(pl, item).map(function (part) { return typeof part === "number" ? ids[part] || T.a_player : part; }).join("") });
   }
 
   // The log of the match beside the views: the items in order of time, behind a row of filters. The rows of the
@@ -1351,12 +1356,11 @@
     return true;
   }
   function emptyText(pl) {
-    if (!pl.events.length) { return "This replay holds no events."; }
-    if (logFilter === "selected" && !state.picked) { return "Pick a player to see its events."; }
-    if (logFilter !== "tk") { return "No event passes the filter."; }
+    if (!pl.events.length) { return T.log_empty; }
+    if (logFilter === "selected" && !state.picked) { return T.log_pick; }
+    if (logFilter !== "tk") { return T.log_none; }
     var open = itemsOf(pl).filter(function (item) { return item.type === "death"; }).length;
-    return "No team kill is recorded." + (open ? " " + (open === 1 ? "1 death names" : open + " deaths name") +
-      " no killer. A team kill can be one of them." : "");
+    return open === 0 ? T.log_no_team_kill : open === 1 ? T.log_open_death : fill(T.log_open_deaths, { count: open });
   }
   function buildLog(ep) {
     var pl = ep.players, ids = idsOf(pl), held = {}, hidden = {};
@@ -1379,12 +1383,12 @@
       var what = span(row, "what");
       itemParts(pl, item).forEach(function (part) {
         var p = typeof part === "number" ? pl.list[part] : null;
-        span(what, p ? "who " + sideOf(pl, p) : "").textContent = typeof part === "number" ? ids[part] || "a player" : part;
+        span(what, p ? "who " + sideOf(pl, p) : "").textContent = typeof part === "number" ? ids[part] || T.a_player : part;
       });
       if (item.times > 1) { span(what, "").textContent = " \u00d7" + item.times; }
       if (item.teamKill) {
         var badge = span(row, "badge");
-        badge.textContent = "TK"; badge.title = "Team kill: both players are of one team";
+        badge.textContent = T.team_kill; badge.title = T.team_kill_hint;
       }
       row.addEventListener("click", function () { stop(); jump(item.tick); });
       logRows.appendChild(row);
@@ -1397,7 +1401,7 @@
     byId("log-types").hidden = byId("log-filter").hidden = !core;
     if (!core) {
       logOf = null; logShown = []; logRowOf = []; logNow = [0, 0]; logRows.replaceChildren();
-      logNote.textContent = "This replay has no list of events. The Inspector shows the events of a bot.";
+      logNote.textContent = T.log_old;
       return;
     }
     var key = [logFilter, logFilter === "selected" && state.picked ? state.bot : ""].concat(
@@ -1562,7 +1566,7 @@
         var labels = drawObjectives(g, pl, i, to, scale);
         if (spread !== null) { drawSpread(g, pl.list[mine], i, spread, to(pl.list[mine].track[i]), scale); }
         points = drawPlayers(g, pl, i, to, mine, labels);
-        setText(v.score, (views.b.ck ? "Step " + v.ck.step + ". " : "") + playersText(v.ep, i));
+        setText(v.score, ofStep(v, playersText(v.ep, i)));
       } else { dot(g, bot, "#2a5db0", 6, false); }
       if (hasTarget && v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
       var chosen = state.picked && state.side === side ? points[state.bot] : null;
@@ -1572,23 +1576,23 @@
       }
       v.canvas._points = points;
       v.canvas._marks = (v.ep.players ? namesOf(v.ep).map(function (name, k) {
-        return { p: points[k], text: name + ": click to inspect it" };
+        return { p: points[k], text: fill(T.point_bot, { name: name }) };
       }) : [
-        { p: bot, text: "Bot 0 (learner): click to inspect it" }
-      ].concat(hasTarget ? [{ p: target, text: "Target: click to inspect it" }] : [])).concat(v.ep.players ? [] : [
-        { p: start, text: "Start: where the bot began" }
-      ]).concat(goal ? [{ p: goal, text: v.ep.goal ? "Goal: the point the route is scored to" : "Goal: end of the drawn route (goal not recorded)" }] : []);
+        { p: bot, text: fill(T.point_bot, { name: T.bot_0 }) }
+      ].concat(hasTarget ? [{ p: target, text: T.point_target }] : [])).concat(v.ep.players ? [] : [
+        { p: start, text: T.point_start }
+      ]).concat(goal ? [{ p: goal, text: v.ep.goal ? T.point_goal : T.point_goal_drawn }] : []);
     });
     scrub.value = String(Math.floor(state.frame));
     byId("track").style.setProperty("--now", frames() > 1 ? Math.floor(state.frame) / (frames() - 1) : 0);
     var dtNow = (views.a.ck || views.b.ck || { dt: 0.1 }).dt;
     var endNow = endOf();
-    frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1) + " · " +
-      (Math.floor(state.frame) * dtNow).toFixed(1) + " s · " + speed.options[speed.selectedIndex].text +
-      (endNow && Math.floor(state.frame) === endNow.tick ? " (" + (endNow.kind === "goal" ? "goal reached, episode over" :
-        "time limit") + ")" : endNow && endNow.kind === "goal" && state.frame > endNow.tick ? " (frozen: episode over)" : "");
-    scrub.setAttribute("aria-valuetext", "frame " + Math.floor(state.frame) + ", " +
-      (Math.floor(state.frame) * dtNow).toFixed(1) + " s");
+    frameText.textContent = fill(T.frame, { frame: Math.floor(state.frame), last: frames() - 1,
+      time: (Math.floor(state.frame) * dtNow).toFixed(1) }) + " · " + speed.options[speed.selectedIndex].text +
+      (endNow && Math.floor(state.frame) === endNow.tick ? (endNow.kind === "goal" ? T.frame_goal : T.frame_limit) :
+        endNow && endNow.kind === "goal" && state.frame > endNow.tick ? T.frame_frozen : "");
+    scrub.setAttribute("aria-valuetext", fill(T.frame_spoken, { frame: Math.floor(state.frame),
+      time: (Math.floor(state.frame) * dtNow).toFixed(1) }));
     drawEnd();
     drawTimeline();
     sync3d();
@@ -1596,7 +1600,7 @@
 
   function fillBots() {
     pickBot.replaceChildren();
-    if (!state.picked) { option(pickBot, "", "pick a bot"); }
+    if (!state.picked) { option(pickBot, "", T.pick_bot); }
     namesOf(views[state.side].ep).forEach(function (name, i) { option(pickBot, i, name); });
     pickBot.value = state.picked ? String(state.bot) : "";
     pickSide.value = state.side;
@@ -1613,23 +1617,22 @@
     timelineBox.hidden = !current() || !state.picked;
     var ep = views[state.side].ep;
     if (!state.picked) {
-      inspectorNote.textContent = "No bot picked yet. Click a bot on the map to see what it knows and why it acts.";
+      inspectorNote.textContent = T.inspect_none;
       return;
     }
-    if (!ep) { inspectorNote.textContent = "Nothing to inspect on this side."; return; }
+    if (!ep) { inspectorNote.textContent = T.inspect_nothing; return; }
     var step = views[state.side].ck.step;
     var full = ep.state === "ok" ? ep.full : null;
     if (ep.state === "drifted") {
-      inspectorNote.textContent = "This re-run drifted: it is " + ep.drift + " units from a recorded position. " +
-        "The inspector is not shown, because it would be wrong.";
+      inspectorNote.textContent = fill(T.inspect_drift, { drift: ep.drift });
     } else if (ep.state === "cannot-rebuild") {
-      inspectorNote.textContent = "This replay can't be rebuilt: checkpoint " + step + " is no longer in the run folder.";
+      inspectorNote.textContent = fill(T.inspect_gone, { step: step });
     } else if (ep.state === "not-built" || ep.state === "no-record") {
-      inspectorNote.textContent = ep.state === "no-record" ? "There is no light record of this episode." :
-        "This episode has not been re-simulated yet." + (CAN_REBUILD ? "" : " The static site cannot re-simulate it: run the dashboard with --serve to inspect this episode.");
+      inspectorNote.textContent = ep.state === "no-record" ? T.inspect_no_record :
+        CAN_REBUILD ? T.inspect_not_built : T.inspect_static;
       if (rebuild) { rebuild.hidden = !(CAN_REBUILD && ep.state === "not-built"); }
     } else {
-      inspectorNote.textContent = "Stage " + full.stage + ", " + namesOf(ep)[state.bot] + ", tick " + Math.floor(state.frame);
+      inspectorNote.textContent = fill(T.inspect_now, { stage: full.stage, bot: namesOf(ep)[state.bot], tick: Math.floor(state.frame) });
     }
     if (!full) { return; }
     var row = full.ticks[Math.min(Math.floor(state.frame), full.ticks.length - 1)][state.bot];
@@ -1694,7 +1697,7 @@
       if (!fresh) { return; }
       var b = document.createElement("button");
       b.type = "button";
-      b.textContent = mark.type + " at tick " + mark.frame;
+      b.textContent = fill(T.inspect_mark, { type: mark.type, tick: mark.frame });
       b.setAttribute("data-frame", String(mark.frame));
       b.addEventListener("click", function () { jump(mark.frame); });
       marksBox.appendChild(b);
@@ -1750,7 +1753,7 @@
       });
       var onPath = near ? null : pathPointAt(canvas, px, py);
       canvas.style.cursor = bot !== null || onPath ? "pointer" : "default";
-      canvas.title = near ? near.text : onPath ? pathText(side, onPath) : "Map seen from above: see the legend for every mark";
+      canvas.title = near ? near.text : onPath ? pathText(side, onPath) : T.map_hint;
       var same = (state.hover === null && bot === null) ||
         (state.hover !== null && state.hover.side === side && state.hover.bot === bot);
       if (!same) { state.hover = bot === null ? null : { side: side, bot: bot }; draw(); }
@@ -1788,46 +1791,62 @@
     var next = Math.max(0, Math.min(speed.options.length - 1, speed.selectedIndex + direction));
     speed.selectedIndex = next; draw();
   }
+  // What each key does, by the action that the page's list of keys gives it (`SHORTCUTS` in `mapgen.report.copy`).
+  function tell3d(kind) {
+    if (view3d.frame.contentWindow) { view3d.frame.contentWindow.postMessage({ kind: kind }, "*"); }
+  }
+  function nextPlayer(step) {
+    var count = namesOf(views[state.side].ep).length;
+    choosePlayer(state.picked ? (state.bot + step + count) % count : step > 0 ? 0 : count - 1, state.side, null);
+  }
+  function move(n) { jump(Math.floor(state.frame) + n); }
+  var ACTIONS = {
+    play: function () { playButton.click(); },
+    slower: function () { faster(-1); },
+    faster: function () { faster(1); },
+    frame_back: function () { stop(); move(-1); },
+    frame_on: function () { stop(); move(1); },
+    second_back: function () { move(-seconds(1)); },
+    second_on: function () { move(seconds(1)); },
+    five_back: function () { move(-seconds(5)); },
+    five_on: function () { move(seconds(5)); },
+    first: function () { jump(0); },
+    last: function () { jump(frames() - 1); },
+    tenth: function (key) { jump(Math.round((frames() - 1) * parseInt(key, 10) / 10)); },
+    help: function () { if (keysHelp.open) { keysHelp.close(); } else { openKeys(); } }
+  };
+  // These need a replay that holds every player.
+  var PLAYER_ACTIONS = {
+    next_event: function () { toEvent(1); },
+    last_event: function () { toEvent(-1); },
+    player_back: function () { nextPlayer(-1); },
+    player_on: function () { nextPlayer(1); },
+    model: function () { nextModel(); },
+    camera: function () { setCamera(CAMERA_ORDER[(CAMERA_ORDER.indexOf(camMode) + 1) % CAMERA_ORDER.length]); },
+    objective: function () { focusObjective(); },
+    cut: function () { tell3d("cut"); }
+  };
   function handleKey(key) {
-    var last = frames() - 1;
-    if (key === " " || key === "k" || key === "K") { playButton.click(); }
-    else if (key === "," || key === ".") { stop(); jump(Math.floor(state.frame) + (key === "." ? 1 : -1)); }
-    else if (key === "ArrowLeft") { jump(Math.floor(state.frame) - seconds(1)); }
-    else if (key === "ArrowRight") { jump(Math.floor(state.frame) + seconds(1)); }
-    else if (key === "j" || key === "J") { jump(Math.floor(state.frame) - seconds(5)); }
-    else if (key === "l" || key === "L") { jump(Math.floor(state.frame) + seconds(5)); }
-    else if (key === "Home" || key === "0") { jump(0); }
-    else if (key === "End") { jump(last); }
-    else if (/^[1-9]$/.test(key)) { jump(Math.round(last * parseInt(key, 10) / 10)); }
-    else if (key === "<") { faster(-1); }
-    else if (key === ">") { faster(1); }
-    else if (key === "?") { keysHelp.hidden = !keysHelp.hidden; }
-    else if (isCore() && (key === "[" || key === "]")) {
-      var count = namesOf(views[state.side].ep).length, step = key === "]" ? 1 : -1;
-      choosePlayer(state.picked ? (state.bot + step + count) % count : step > 0 ? 0 : count - 1, state.side, null);
-    }
-    else if (isCore() && (key === "v" || key === "V")) {
-      setCamera(CAMERA_ORDER[(CAMERA_ORDER.indexOf(camMode) + 1) % CAMERA_ORDER.length]);
-    }
-    else if (isCore() && (key === "n" || key === "N")) { toEvent(1); }
-    else if (isCore() && (key === "p" || key === "P")) { toEvent(-1); }
-    else if (isCore() && (key === "o" || key === "O")) { focusObjective(); }
-    else if (isCore() && (key === "m" || key === "M")) { nextModel(); }
-    else if (shows3d() && (key === "r" || key === "R")) {
-      if (view3d.frame.contentWindow) { view3d.frame.contentWindow.postMessage({ kind: "reset" }, "*"); }
-    }
-    else if (isCore() && (key === "c" || key === "C")) {
-      if (view3d.frame.contentWindow) { view3d.frame.contentWindow.postMessage({ kind: "cut" }, "*"); }
-    }
-    else { return false; }
+    var name = T.keys && T.keys[key.toLowerCase()];
+    // The window of keys lies over the page, so only its own key works.
+    if (!name || (keysHelp.open && name !== "help")) { return false; }
+    if (name === "reset") { if (!shows3d()) { return false; } tell3d("reset"); return true; }
+    var action = ACTIONS[name] || (isCore() && PLAYER_ACTIONS[name]);
+    if (!action) { return false; }
+    action(key);
     return true;
   }
   window.playerKey = handleKey;
+  // A modal dialog: the browser keeps the focus inside, closes it on Escape and gives the focus back.
   var keysHelp = byId("keys-help");
-  byId("keys-button").addEventListener("click", function () {
-    keysHelp.hidden = !keysHelp.hidden;
-    if (!keysHelp.hidden) { menus.forEach(function (menu) { menu.open = false; }); }
-  });
+  function openKeys() {
+    closeMenus();
+    if (keysHelp.isConnected && !keysHelp.open) { keysHelp.showModal(); }
+  }
+  byId("keys-button").addEventListener("click", openKeys);
+  byId("keys-close").addEventListener("click", function () { keysHelp.close(); });
+  // Its content fills it, so a click on the dialog itself is one beside the content.
+  keysHelp.addEventListener("click", function (e) { if (e.target === keysHelp) { keysHelp.close(); } });
   window.addEventListener("keydown", function (e) {
     var tag = e.target && e.target.tagName;
     if (e.ctrlKey || e.metaKey || e.altKey || tag === "SELECT" || tag === "TEXTAREA" ||
@@ -1842,7 +1861,7 @@
     }
   });
 
-  function stop() { state.playing = false; playButton.textContent = "Play"; addressSoon(); }
+  function stop() { state.playing = false; playButton.textContent = T.play; addressSoon(); }
   function tickLoop(now) {
     if (!state.playing) { return; }
     var dt = (views.a.ck || views.b.ck).dt;
@@ -1863,21 +1882,21 @@
     if (state.playing) { stop(); return; }
     if (!views.a.ck && !views.b.ck) { return; } // nothing is loaded yet
     if (state.frame >= stopFrame()) { state.frame = 0; }
-    state.playing = true; playButton.textContent = "Pause"; state.last = performance.now();
+    state.playing = true; playButton.textContent = T.pause; state.last = performance.now();
     requestAnimationFrame(tickLoop);
   });
 
   if (rebuild) { rebuild.addEventListener("click", function () {
     var view = views[state.side];
     rebuild.hidden = true;
-    inspectorNote.textContent = "Re-simulating, this can take a minute…";
+    inspectorNote.textContent = T.rebuilding;
     var url = "api/resim?step=" + encodeURIComponent(view.ck.step) + "&episode=" + encodeURIComponent(view.ep.index);
     fetch(url, { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (doc) {
       Object.keys(doc).forEach(function (key) { view.ep[key] = doc[key]; });
       inspect(); drawTimeline();
       if (doc.message && doc.state !== "ok") { inspectorNote.textContent = doc.message; }
     }).catch(function (error) {
-      inspectorNote.textContent = "The server could not re-simulate this episode: " + error.message;
+      inspectorNote.textContent = fill(T.rebuild_failed, { error: error.message });
     });
   }); }
 
@@ -1918,16 +1937,16 @@
   } : null;
 
   if (LAZY) {
-    loadNote.textContent = "Loading the replay list…";
+    loadNote.setAttribute("data-state", "loading"); loadNote.textContent = T.loading_list;
     loadNote.hidden = false;
-    window.playerRefresh().catch(function () { loadNote.textContent = "Could not load the replay list. Retrying."; });
+    window.playerRefresh().catch(function () { loadNote.setAttribute("data-state", "error"); loadNote.textContent = T.list_failed; });
   } else {
     fillPickers();
     select();
   }
   if (!HAS_3D) {
     [byId("mode-3d"), byId("mode-both"), byId("focus-objective"), byId("cam-behind")].concat(Array.prototype.slice.call(document.querySelectorAll("[data-card]")))
-      .forEach(function (button) { button.disabled = true; button.title = "No 3D maps on this page."; });
+      .forEach(function (button) { button.disabled = true; button.title = T.no_3d; });
   }
   setMode("both");
   draw();

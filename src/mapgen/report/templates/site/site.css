@@ -159,6 +159,7 @@ main { max-width: 2200px; margin: 0 auto; padding: clamp(1rem, 3vw, 2rem) clamp(
 .stat { background: var(--panel); padding: .8rem 1rem .85rem; min-width: 0; }
 .stat .k { font: 600 .7rem/1.2 var(--f-mono); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
 .stat .v { font: 600 clamp(1.45rem, 1.1rem + 1.2vw, 2rem)/1.15 var(--f-display); margin-top: .3rem; }
+.stat.none .v { font-size: 1.05rem; color: var(--muted); overflow-wrap: normal; }
 .stat .v.small { font-size: 1.05rem; font-family: var(--f-mono); font-weight: 600; padding-top: .35rem; }
 .stat .d { font: .8rem/1.3 var(--f-mono); color: var(--ink-2); margin-top: .25rem; }
 .stat .d .up::before { content: "▲ "; font-size: .7em; }
@@ -345,7 +346,10 @@ details.values .scroll { max-height: 260px; overflow: auto; margin-top: .4rem; }
   background: repeating-linear-gradient(135deg, var(--panel-2) 0 10px, transparent 10px 20px);
   border: 1px dashed var(--line); font: .85rem var(--f-mono);
 }
-.empty { color: var(--muted); font: .9rem var(--f-mono); padding: 1rem 1.1rem; border: 1px dashed var(--line); border-radius: var(--r); background: var(--panel); }
+/* the one look of an empty, loading or error state; `.empty` is its older name */
+.empty, .state-card[data-state] { display: block; margin: 0; color: var(--muted); font: .9rem/1.45 var(--f-body); padding: 1rem 1.1rem; border: 1px dashed var(--line); border-radius: var(--r); background: var(--panel); }
+.state-card[data-state=loading], .state-card[data-state=note] { border-style: solid; border-left: 5px solid var(--signal); color: var(--ink); }
+.state-card[data-state=error] { border-style: solid; border-left: 5px solid var(--bad); color: var(--ink); }
 
 /* ---------- tables ---------- */
 table { border-collapse: collapse; width: 100%; font-size: .85rem; }
@@ -613,6 +617,8 @@ svg .better-label { fill: var(--muted, currentColor); font-size: 10px; letter-sp
 svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); stroke-width: 3px; stroke-linejoin: round; }
 
 /* ---------- sweep pages ---------- */
+#live-progress { margin-bottom: 1rem; }
+.alerts + .empty-group { margin-top: .6rem; }
 .crumb { margin: 0 0 .6rem; font: 500 .85rem var(--f-mono); }
 .crumb a { color: var(--signal-ink); }
 .sweep-svg { display: block; width: 100%; height: auto; }
@@ -700,7 +706,9 @@ figure.chart { cursor: zoom-in; }
 #view3d-box { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 #view3d { flex: 1 1 0; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: var(--r); }
 #view3d-note:empty { display: none; }
-#load-note { position: absolute; z-index: 6; top: .6rem; left: 50%; transform: translateX(-50%); width: max-content; max-width: 94%; margin: 0; padding: .4rem .8rem; font-weight: 600; }
+/* below the toolbar of the 3D view */
+#player #load-note { position: absolute; z-index: 6; top: 3rem; left: 50%; transform: translateX(-50%); width: max-content; max-width: 94%; padding: .4rem .8rem; font-weight: 600; box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
+#load-note .btn { margin-left: .6rem; }
 
 /* the card of the picked player lies on the map and keeps its height */
 #bot-card {
@@ -758,9 +766,9 @@ figure.chart { cursor: zoom-in; }
 #player-header { padding-top: .5rem; border-top: 1px solid var(--line); color: var(--ink-2); }
 #roster[hidden] + #player-header { padding-top: 0; border-top: 0; }
 #event-log { display: flex; flex-direction: column; gap: .3rem; overflow: hidden; }
-#log-filter { display: flex; flex-wrap: wrap; gap: .25rem; }
+#log-filter { display: grid; grid-template-columns: repeat(3, 1fr); gap: .25rem; }
 #log-filter[hidden] { display: none; }
-#log-filter button { font: 600 .7rem/1.3 var(--f-body); padding: .15rem .5rem; cursor: pointer; color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; }
+#log-filter button { font: 600 .7rem/1.3 var(--f-body); padding: .15rem .2rem; white-space: nowrap; cursor: pointer; color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; }
 #log-filter button[aria-pressed=true] { background: var(--signal); color: var(--on-signal); border-color: var(--signal-ink); }
 #log-types { display: flex; flex-wrap: wrap; gap: .1rem .6rem; }
 #log-note:empty { display: none; }
@@ -819,7 +827,18 @@ figure.chart { cursor: zoom-in; }
 .pop-body { position: absolute; z-index: 30; right: 0; bottom: calc(100% + 3.4rem); width: max-content; max-width: min(34rem, calc(100vw - 2rem)); max-height: 60vh; overflow: auto; display: grid; gap: .35rem; padding: .7rem .9rem; font-size: .8rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
 .pop-body h2 { font-size: .95rem; }
 .pop-body ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .3rem; }
-.pop-body kbd { display: inline-block; min-width: 7rem; font-weight: 600; }
+#keys-help { width: min(58rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); padding: 0; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 12px 48px rgba(0, 0, 0, .4); }
+#keys-help::backdrop { background: rgba(0, 0, 0, .5); }
+.keys-window { padding: 1rem 1.2rem 1.3rem; font-size: .85rem; }
+.keys-window header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .6rem; }
+.keys-groups { columns: 2 20rem; column-gap: 2rem; }
+.keys-groups section { break-inside: avoid; margin-bottom: 1rem; }
+.keys-groups h3 { font-size: .9rem; margin-bottom: .3rem; }
+.keys-groups dl { margin: 0; }
+.keys-groups dl > div { display: grid; grid-template-columns: 5.5rem 1fr; gap: .7rem; align-items: baseline; padding: .2rem 0; border-top: 1px solid var(--line); }
+.keys-groups dl > div[hidden] { display: none; }
+.keys-groups dd { margin: 0; }
+.keys-groups kbd { font: 600 .78rem var(--f-mono); padding: .05rem .4rem; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; }
 #legend li { display: grid; grid-template-columns: 1.3rem 1fr; gap: .5rem; align-items: baseline; }
 
 @media (min-width: 1001px) {
@@ -847,6 +866,8 @@ figure.chart { cursor: zoom-in; }
 
 /* ---------- runs and levels ---------- */
 .switcher { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; padding: .4rem 1rem; font-size: .85rem; border-bottom: 1px solid var(--line); }
+/* the levels of a run side by side, in columns of one width */
+.levels-table { table-layout: fixed; }
 .switcher a { margin-right: .7rem; white-space: nowrap; }
 .switcher a[aria-current] { font-weight: 700; }
 .switcher .runs { display: flex; flex-wrap: wrap; max-height: 30vh; overflow: auto; }

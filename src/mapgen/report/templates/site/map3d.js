@@ -24,7 +24,7 @@
   window.MAP3D = { register: function (name, doc) { maps[name] = doc; if (window.map3d) { window.map3d.onData(name); } } };
   var holder = document.getElementById("view");
   if (!holder || !window.THREE) { return; }
-  var T = window.THREE;
+  var T = window.THREE, TEXT = UI.texts("map3d"), fill = UI.fill;
   var info = byId("info");
   var renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -255,8 +255,7 @@
     view.target.set(c[0], c[1], c[2]);
     placeCamera();
     if (cutOn()) { setCut(c[2] + CUT_ABOVE_FLOOR); }
-    say("Area " + state.doc.areas[i].id + " sees " + count + " of " + (state.doc.areas.length - 1) +
-      " other areas (" + state.doc.sight_source + " sight). Alt+click another area to draw the ray.");
+    say(fill(TEXT.area_sees, { area: state.doc.areas[i].id, count: count, others: state.doc.areas.length - 1, source: state.doc.sight_source }));
   }
   function samples(i) {
     var area = state.doc.areas[i], c = area.center, h = state.doc.eye_heights[i], out = [eye(i)];
@@ -296,9 +295,9 @@
     groups.ray = line;
     applyOnTop();
     scene.add(line);
-    say("Area " + state.doc.areas[state.area].id + " to area " + state.doc.areas[j].id + ": the ray is " +
-      (blocked ? (inRange ? "blocked" : "out of range") : "clear") + " at " + Math.round(dist) + " units; the matrix says " +
-      (says ? "visible" : "not visible") + (blocked === !says ? "." : ". They disagree."));
+    say(fill(blocked === !says ? TEXT.ray : TEXT.ray_disagrees, { area: state.doc.areas[state.area].id, other: state.doc.areas[j].id,
+      ray: blocked ? (inRange ? TEXT.ray_blocked : TEXT.ray_far) : TEXT.ray_clear, distance: Math.round(dist),
+      matrix: says ? TEXT.visible : TEXT.not_visible }));
   }
 
   function areaAt(event) {
@@ -350,8 +349,8 @@
     clearFailure();
     box.id = "map-error";
     box.style.cssText = "position:absolute;top:.6rem;left:.6rem;z-index:20;color:#fff;background:#14161a;padding:.4rem .6rem";
-    box.textContent = "Could not load " + name + ". ";
-    retry.type = "button"; retry.textContent = "Retry";
+    box.textContent = fill(TEXT.load_failed, { map: name }) + " ";
+    retry.type = "button"; retry.className = "btn"; retry.textContent = TEXT.retry;
     retry.addEventListener("click", function () { load(name); });
     box.appendChild(retry);
     holder.appendChild(box);
@@ -371,7 +370,7 @@
           if (byId("pick-map").value === name) { loadFailed(name); }
         };
         document.body.appendChild(tag);
-        say("Loading " + name + "...");
+        say(fill(TEXT.loading, { map: name }));
       }
       return;
     }
@@ -387,7 +386,7 @@
     buildEdges(doc);
     buildRegions(doc);
     resetView();
-    say(doc.areas.length + " areas, " + state.meshFaces + " faces. Click an area to see what it sees.");
+    say(fill(TEXT.ready, { areas: doc.areas.length, faces: state.meshFaces }));
     if (replay.ep) { frameEpisode(); showFrame(); }
     redraw();
   }
@@ -687,8 +686,8 @@
   }
   function badgeOf(p, f) {
     if (!p.alive[f]) { return ""; }
-    if (p.reload_kind && p.reload_kind[f]) { return "RLD"; }
-    return p.clip && p.clip[f] === 0 && !(p.clip_size && p.clip_size[f] === 0) ? "EMPTY" : "";
+    if (p.reload_kind && p.reload_kind[f]) { return TEXT.tag_reload; }
+    return p.clip && p.clip[f] === 0 && !(p.clip_size && p.clip_size[f] === 0) ? TEXT.tag_empty : "";
   }
   function stanceName(p, f) { return ["stand", "crouch", "prone"][p.stance[f]] || "stand"; }
   // The health of a player dropped within the last three frames.
@@ -775,11 +774,10 @@
       t.tag.center.set(0.5, 0);
       if (v.z >= 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) { return; }
       var x = (v.x + 1) / 2 * W, y = (1 - v.y) / 2 * H, w = data.wide + 2, h = data.high + 2, box = null, move = null;
-      TAG_PLACES.some(function (p) {
+      box = UI.freeBox(TAG_PLACES, function (p) {
         move = [p[0] * w, p[1] * h];
-        box = { x: x + move[0] - w / 2, y: y - move[1] - h, w: w, h: h, bot: t.bot };
-        return !placed.some(function (b) { return box.x < b.x + b.w && b.x < box.x + w && box.y < b.y + b.h && b.y < box.y + h; });
-      });
+        return { x: x + move[0] - w / 2, y: y - move[1] - h, w: w, h: h, bot: t.bot };
+      }, placed);
       placed.push(box);
       if (!move[0] && !move[1]) { return; }
       t.tag.center.set(0.5 - move[0] / data.w, -move[1] / data.h);
@@ -946,11 +944,9 @@
   function leanOf(p, f) {
     return p.lean && typeof p.lean[f] === "number" ? p.lean[f] : 0;
   }
-  function leanTag(lean) {
-    if (lean < -LEAN_DEADZONE) { return "Lean L"; }
-    if (lean > LEAN_DEADZONE) { return "Lean R"; }
-    return "";
-  }
+  // "L", "R" or nothing.
+  function leanSide(lean) { return lean < -LEAN_DEADZONE ? "L" : lean > LEAN_DEADZONE ? "R" : ""; }
+  function leanTag(lean) { return { L: TEXT.lean_left, R: TEXT.lean_right }[leanSide(lean)] || ""; }
   // Matches sim/core/movement.py LEAN_SHOT_LEFT / LEAN_SHOT_RIGHT: (left-axis y, z) by stance.
   function leanOffset(lean, stance) {
     if (stance === "prone" || Math.abs(lean) <= LEAN_DEADZONE) { return { y: 0, z: 0 }; }
@@ -1012,7 +1008,7 @@
       item.hurt.position.set(at[0], at[1], at[2] + 6);
       var hp = p.health ? Math.round(p.health[f]) : null;
       item.text = paintTag(item.tag, { name: parts.ids[k], stance: stance, badge: badgeOf(p, f), colour: teamColour(p), hp: hp,
-        alive: alive, big: k === replay.selected, lean: alive ? leanTag(stance === "prone" ? 0 : lean).slice(-1) : "" });
+        alive: alive, big: k === replay.selected, lean: alive ? leanSide(stance === "prone" ? 0 : lean) : "" });
       item.tag.renderOrder = k === replay.selected ? 31 : 30;
       item.tag.position.set(alive ? eye.x : at[0], alive ? eye.y : at[1], at[2] + (!alive ? 14 : stance === "prone" ? 30 : baseHeight + 20));
       item.tag.visible = shown;
@@ -1051,11 +1047,11 @@
     hud.panel.className = p.team === pl.attacking_team ? "attacker" : "defender";
     hud.cross.hidden = !alive;
     hud.spread = alive && cone ? cone.spread : null;
-    setText(hud.who, replay.parts.ids[k] + (!alive ? " \u00b7 dead" : p.health ? " \u00b7 HP " + Math.round(p.health[f]) : ""));
+    setText(hud.who, fill(!alive ? TEXT.hud_dead : p.health ? TEXT.hud_health : "{id}", { id: replay.parts.ids[k], health: p.health && Math.round(p.health[f]) }));
     setText(hud.state, alive ? stance + (lean ? " \u00b7 " + lean : "") : "");
     setText(hud.gun, !alive ? "" : [held ? held.name.replace(/^weapon_/, "") : "",
       p.clip ? p.clip[f] + (p.reserve ? " + " + p.reserve[f] : "") : "",
-      badge === "RLD" ? "reloading" : badge ? "empty" : "", hud.spread ? "spread " + hud.spread + "\u00b0" : ""].filter(Boolean).join(" \u00b7 "));
+      badge === TEXT.tag_reload ? TEXT.reloading : badge ? TEXT.empty : "", hud.spread ? fill(TEXT.hud_spread, { spread: hud.spread }) : ""].filter(Boolean).join(" \u00b7 "));
     sizeHud();
   }
   // The circle is the edge of the spread as the camera sees it.
@@ -1111,20 +1107,22 @@
       turn: Math.round(turn * 100) / 100,
       eyes: [[eye.x, eye.y, eye.z].map(function (v) { return Math.round(v * 100) / 100; })] };
     if (window.parent !== window) { window.parent.postMessage(replay.last, "*"); }
-    say("Frame " + f + ": " + aliveText(f, "attackers", true) + ", " + aliveText(f, "defenders", false) +
-      (replay.selected === null ? "" : " · " + botText(replay.selected, f)) + ".");
+    var attackers = aliveOf(f, true), defenders = aliveOf(f, false), picked = replay.selected !== null;
+    say(fill(picked ? TEXT.info_player : TEXT.info, { frame: f, attackers: attackers[0], all_attackers: attackers[1],
+      defenders: defenders[0], all_defenders: defenders[1], player: picked ? botText(replay.selected, f) : "" }));
   }
-  function aliveText(f, name, attacking) {
+  // How many of a team are alive, and how many it has.
+  function aliveOf(f, attacking) {
     var pl = replay.ep.players;
     var side = pl.list.filter(function (p) { return (p.team === pl.attacking_team) === attacking; });
-    return name + " " + side.filter(function (p) { return p.alive[f]; }).length + " of " + side.length + " alive";
+    return [side.filter(function (p) { return p.alive[f]; }).length, side.length];
   }
   function botText(k, f) {
     var p = replay.ep.players.list[k], name = replay.parts.ids[k];
-    if (!p.alive[f]) { return name + " is dead"; }
+    if (!p.alive[f]) { return fill(TEXT.player_dead, { id: name }); }
     var lean = leanTag(leanOf(p, f));
-    return name + ": " + (p.health ? "HP " + Math.round(p.health[f]) + ", " : "") +
-      { stand: "standing", crouch: "crouched", prone: "prone" }[stanceName(p, f)] + (lean ? ", " + lean : "");
+    return fill(TEXT.player, { id: name, state: [p.health ? fill(TEXT.player_health, { health: Math.round(p.health[f]) }) : "",
+      TEXT[stanceName(p, f)], lean].filter(Boolean).join(", ") });
   }
   // A replay with every player hides what belongs to the two-bot replays, and starts without the nav overlay.
   var coreMode = false, navShown = null;
@@ -1339,8 +1337,9 @@
       hit: hit, yaw: yaws.map(function (y) { return Math.round(y * 100) / 100; }), turn: Math.round(turn * 100) / 100,
       eyes: eyes.map(function (e) { return [e.x, e.y, e.z].map(function (v) { return Math.round(v * 100) / 100; }); }) };
     if (window.parent !== window) { window.parent.postMessage(replay.last, "*"); }
-    say("Frame " + f + ": sight " + sight + ", " + stances[0] + ", view " + Math.round(yaws[0]) + " degrees" +
-      (turn ? ", turned " + Math.round(turn) + " degrees" : "") + (fired ? ", shot" : "") + (hit ? ", hit" : "") + ".");
+    say(fill(TEXT.info_two, { frame: f, parts: [fill(TEXT.part_sight, { sight: sight }), stances[0],
+      fill(TEXT.part_view, { yaw: Math.round(yaws[0]) }), turn ? fill(TEXT.part_turned, { turn: Math.round(turn) }) : "",
+      fired ? TEXT.part_shot : "", hit ? TEXT.part_hit : ""].filter(Boolean).join(", ") }));
   }
   window.addEventListener("message", function (e) {
     var m = e.data;
@@ -1401,8 +1400,8 @@
   canvas.addEventListener("pointermove", function (e) {
     if (!drag) {
       var bot = botAt(e), onPath = bot === null ? pathPointAt(e) : null;
-      canvas.title = bot !== null ? replay.parts.ids[bot] + ": click to select, double-click to follow" :
-        onPath ? onPath.name + ": frame " + onPath.frame + ", " + (onPath.frame * (replay.ep.dt || 0.1)).toFixed(1) + " s (click to jump here)" : "";
+      canvas.title = bot !== null ? fill(TEXT.row_hint, { id: replay.parts.ids[bot] }) :
+        onPath ? fill(TEXT.path_point, { name: onPath.name, frame: onPath.frame, time: (onPath.frame * (replay.ep.dt || 0.1)).toFixed(1) }) : "";
       canvas.style.cursor = bot !== null || onPath ? "pointer" : "";
       return;
     }
@@ -1446,13 +1445,18 @@
     view.dist = Math.max(20, Math.min(50000, view.dist * Math.exp(e.deltaY * 0.001)));
     placeCamera();
   }, { passive: false });
+  // The page that holds this viewer changes the theme; the other pages of the site hear of it here.
+  window.addEventListener("storage", function (e) {
+    if (e.key !== "theme") { return; }
+    if (e.newValue) { document.documentElement.setAttribute("data-theme", e.newValue); } else { document.documentElement.removeAttribute("data-theme"); }
+  });
   var held = {};
   // The player page that holds this viewer in a frame handles the playback keys.
-  var PLAYBACK_KEYS = /^( |,|\.|<|>|\?|[0-9]|k|j|l|\[|\]|v|n|p|c|o|m|r|Home|End|ArrowLeft|ArrowRight)$/i;
+  var PLAYBACK_KEYS = TEXT.keys || {};
   window.addEventListener("keydown", function (e) {
     var tag = e.target && e.target.tagName;
     if (window.parent !== window && !e.ctrlKey && !e.metaKey && !e.altKey && tag !== "INPUT" && tag !== "SELECT" &&
-        tag !== "TEXTAREA" && PLAYBACK_KEYS.test(e.key)) {
+        tag !== "TEXTAREA" && PLAYBACK_KEYS[e.key.toLowerCase()]) {
       e.preventDefault(); window.parent.postMessage({ kind: "key", key: e.key }, "*");
     }
     var typing = tag === "SELECT" || tag === "TEXTAREA" || (tag === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox");

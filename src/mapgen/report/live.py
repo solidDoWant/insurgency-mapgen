@@ -33,6 +33,7 @@ from typing import Any, Final
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from mapgen.report import assets, core_alerts, core_run, core_site, map3d, map_cache, player, runs, site
+from mapgen.report import copy as texts
 from mapgen.report import dashboard as base
 from mapgen.report.host_rule import HostRule
 from mapgen.report.icons import icon_bytes
@@ -325,25 +326,17 @@ def _yes_no(value: bool | None) -> str:
     return "not recorded" if value is None else ("yes" if value else "no")
 
 
-PANEL_ROWS: Final = (
-    ("Status", "state"),
-    ("Resumed", "resumes"),
-    ("Phase", "phase"),
-    ("Step", "step"),
-    ("Time left", "eta"),
-    ("Episodes per minute", "episodes_per_minute"),
-    ("Wall time", "wall"),
-    ("Device", "device"),
-)
+PANEL_ROWS: Final = ("state", "resumes", "phase", "step", "eta", "episodes_per_minute", "wall", "device")
 
 
-def _panel(doc: dict[str, Any], rows: tuple[tuple[str, str], ...] = PANEL_ROWS) -> str:
+def _panel(doc: dict[str, Any], rows: tuple[str, ...] = PANEL_ROWS) -> str:
     cells = "".join(
-        f'<dt>{label}</dt><dd data-field="{key}" data-when>{escape(doc["text"][key])}</dd>' for label, key in rows
+        f'<dt>{texts.PROGRESS_ROWS[key]}</dt><dd data-field="{key}" data-when>{escape(doc["text"][key])}</dd>'
+        for key in rows
     )
     return (
-        f'<section class="panel" id="live-progress"><h2>Training progress</h2>'
-        f'<dl>{cells}</dl><p><a href="metrics.html">Every metric as a curve</a></p></section>'
+        f'<section class="panel" id="live-progress"><h2>{texts.PROGRESS_TITLE}</h2>'
+        f'<dl>{cells}</dl><p><a href="metrics.html">{texts.PROGRESS_METRICS_LINK}</a></p></section>'
     )
 
 
@@ -376,10 +369,11 @@ def _stage_facts(entry: dict[str, Any]) -> str:
 
 def _metrics_page(name: str, viewer: bool, crumb: tuple[str, str] | None = None) -> str:
     body = (
-        "<h1>Metrics</h1>"
-        '<p class="muted">Tick the metrics to draw. A shaded band is a plateau of a stage.</p>'
-        '<div id="metric-explorer" data-live="self"><label>Smoothing <input type="range" id="smooth" min="1" '
-        'max="50" value="1"> <span id="smooth-value">1</span> points</label>'
+        f"<h1>{texts.METRICS_TITLE}</h1>"
+        f'<p class="muted">{texts.METRICS_NOTE}</p>'
+        f'<div id="metric-explorer" data-live="self"><label>{texts.METRICS_SMOOTHING} <input type="range" '
+        'id="smooth" min="1" '
+        f'max="50" value="1"> <span id="smooth-value">1</span> {texts.METRICS_POINTS}</label>'
         '<div id="metric-list"></div><div id="metric-missing" class="muted"></div>'
         '<div id="metric-charts"></div></div>'
     )
@@ -418,7 +412,10 @@ def _live_page(page: str, extra: str, live_panel: bool) -> str:
     revision = hashlib.sha256(shown.encode()).hexdigest()[:16]
     html = page.replace("<main>", f'<main data-revision="{revision}">{extra}', 1)
     return html.replace(
-        '<script src="site.js"></script>', '<script src="site.js"></script><script src="live.js"></script>', 1
+        '<script src="site.js"></script>',
+        f'<script src="site.js"></script>{texts.block("live")}<script src="ui.js"></script><script src="live.js">'
+        "</script>",
+        1,
     )
 
 
@@ -427,7 +424,7 @@ def _render_core(folder: Path, viewer: bool, crumb: tuple[str, str] | None = Non
     pages["metrics.html"] = _metrics_page(folder.resolve().name, viewer, crumb)
     panel = _panel(
         _core_progress(folder, time.time()),
-        (("Status", "state"), ("Step", "step"), ("Last sign of life", "seen")),
+        ("state", "step", "seen"),
     )
     return {
         name: assets.stamp(
@@ -507,7 +504,7 @@ def _levels_page(folder: Path, run: str = "") -> str:
     body = runs.comparison(found, folder.resolve().name, only)
     if exams := core_run.read_exams(folder / run):
         body += site._section("02", "Exams", core_site._exam_tables(exams))
-    page = runs.root_shell("Runs" if nested else "Levels", "../index.html" if run else None, body)
+    page = runs.root_shell(texts.RUNS["runs" if nested else "levels"], "../index.html" if run else None, body)
     # `live.js` asks `api/levels` whether this page changed, and redraws it in place when it did.
     return assets.stamp(_live_page(page, "", True).replace("<main ", "<main data-levels ", 1))
 
@@ -530,7 +527,7 @@ def _asset(path: str) -> tuple[bytes, str] | None:
     if path in _ICON_PATHS:
         name = _ICON_PATHS[path]
         return icon_bytes(name), "image/svg+xml" if name.endswith(".svg") else "image/png"
-    if path not in ("/site.css", "/site.js", "/live.js", "/player.js"):
+    if path not in ("/site.css", "/site.js", "/live.js", "/player.js", "/ui.js"):
         return None
     source = _JS if path == "/live.js" else Path(site.__file__).parent / "templates" / "site" / path[1:]
     kind = "text/css" if path.endswith(".css") else "text/javascript"
@@ -816,7 +813,11 @@ class LiveServer(ThreadingHTTPServer):
         with self._level_lock:
             cache = self._level_caches.pop(folder, None)
             if cache is None:
-                crumb = ("../../index.html", "All runs") if bar_depth else ("../index.html", "All levels")
+                crumb = (
+                    ("../../index.html", texts.RUNS["all_runs"])
+                    if bar_depth
+                    else ("../index.html", texts.RUNS["all_levels"])
+                )
                 cache = PageCache(folder, viewer=self.maps_dir is not None, crumb=crumb)
                 if self._serving:
                     cache.start()

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from html import escape
 from typing import Final
 
+from mapgen.report import copy as texts
 from mapgen.report import core_run, site
 from mapgen.report.site_charts import HLine, Series, line_chart, number
 
@@ -25,49 +26,53 @@ class Measure:
     from_zero: bool = True  # whether the chart's axis starts at zero
 
 
+def _measure(key: str, better: str, unit: str | None = None, from_zero: bool = True) -> Measure:
+    return Measure(key, texts.EXAM_SCORES[key], better, unit, from_zero)
+
+
 # The groups of charts, in page order. Only the measures that an exam of the stage records are drawn.
 GROUPS: Final = (
     (
-        "Combat",
+        texts.EXAM_GROUPS["combat"],
         (
-            Measure("kills_per_attacker", "Kills per attacker", "higher"),
-            Measure("kills_per_episode", "Kills per episode", "higher"),
-            Measure("deaths_per_attacker", "Deaths per attacker", "lower"),
-            Measure("deaths_per_episode", "Deaths per episode", "lower"),
-            Measure("damage_per_attacker", "Damage dealt per attacker", "higher"),
-            Measure("damage_dealt_per_episode", "Damage dealt per episode", "higher"),
-            Measure("damage_taken_per_attacker", "Damage taken per attacker", "lower"),
-            Measure("team_kills_per_episode", "Team kills per episode", "lower"),
+            _measure("kills_per_attacker", "higher"),
+            _measure("kills_per_episode", "higher"),
+            _measure("deaths_per_attacker", "lower"),
+            _measure("deaths_per_episode", "lower"),
+            _measure("damage_per_attacker", "higher"),
+            _measure("damage_dealt_per_episode", "higher"),
+            _measure("damage_taken_per_attacker", "lower"),
+            _measure("team_kills_per_episode", "lower"),
         ),
     ),
     (
-        "Objectives and rounds won",
+        texts.EXAM_GROUPS["objectives"],
         (
-            Measure("objectives_per_round", "Objectives per round", "higher"),
-            Measure("win_rate", "Round win rate", "higher"),
-            Measure("directive_progress_u", "Progress to the objective, map units", "higher"),
+            _measure("objectives_per_round", "higher"),
+            _measure("win_rate", "higher"),
+            _measure("directive_progress_u", "higher"),
         ),
     ),
     (
-        "Aim error",
+        texts.EXAM_GROUPS["aim"],
         (
-            Measure("aim_yaw_deg", "Aim error, left to right", "lower", "°"),
-            Measure("aim_pitch_deg", "Aim error, up and down", "lower", "°"),
+            _measure("aim_yaw_deg", "lower", "°"),
+            _measure("aim_pitch_deg", "lower", "°"),
         ),
     ),
     (
-        "Habits",
+        texts.EXAM_GROUPS["habits"],
         (
-            Measure("extreme_pitch_frac", "Time looking far up or down", "lower"),
-            Measure("empty_mag_reload_frac", "Reload ordered with an empty magazine", "higher"),
-            Measure("stuck_walk_frac", "Walking but stuck", "lower"),
+            _measure("extreme_pitch_frac", "lower"),
+            _measure("empty_mag_reload_frac", "higher"),
+            _measure("stuck_walk_frac", "lower"),
         ),
     ),
     (
-        "Rating",
+        texts.EXAM_GROUPS["rating"],
         (
-            Measure("elo", "Elo", "higher", from_zero=False),
-            Measure("gate_score", "Gate score", "higher", from_zero=False),
+            _measure("elo", "higher", from_zero=False),
+            _measure("gate_score", "higher", from_zero=False),
         ),
     ),
 )
@@ -89,21 +94,16 @@ TRACKED: Final = (
 # Cards that only show when the latest exam records them.
 MORE_CARDS: Final = ("deaths_per_attacker", "deaths_per_episode", "extreme_pitch_frac")
 # The conditions of a pass, as `run_core_exam` records them. Any other `pass.` key is shown under its own name.
-CONDITIONS: Final = (
-    ("pass.beats_random", "Beats the random baseline"),
-    ("pass.beats_scripted", "Beats the scripted baseline"),
-    ("pass.beats_idle", "Beats the idle baseline"),
-    ("pass.has_combat_skill", "Combat skill"),
-)
-NOT_MEASURED: Final = "not measured"
+CONDITIONS: Final = tuple(texts.EXAM_CONDITIONS.items())
+NOT_MEASURED: Final = texts.NOT_MEASURED
 # Who a model is compared with: the key prefix, the line's class on a chart and its name.
 BASELINES: Final = (
-    ("scripted", "bench", "Scripted benchmark"),
-    ("random", "random", "Random baseline"),
-    ("idle", "idle", "Idle baseline"),
+    ("scripted", "bench", texts.EXAM_BASELINES["scripted"]),
+    ("random", "random", texts.EXAM_BASELINES["random"]),
+    ("idle", "idle", texts.EXAM_BASELINES["idle"]),
 )
 # A per-map score is `<map>_kills` or `<map>_obj`; the maps are whatever the keys name.
-MAP_MEASURES: Final = (("kills", "Kills"), ("obj", "Objectives"))
+MAP_MEASURES: Final = texts.MAP_MEASURES
 _STEP: Final = re.compile(r"step_(\d{1,15})")
 
 
@@ -138,7 +138,7 @@ def conditions(exams: Sequence[core_run.Exam]) -> list[tuple[str, str]]:
 def condition_met(exam: core_run.Exam, key: str) -> str:
     value = exam.scores.get(key)
     if isinstance(value, int | float) and value in (0, 1):
-        return "yes" if value else "no"
+        return texts.EXAMS["yes" if value else "no"]
     return NOT_MEASURED
 
 
@@ -167,10 +167,11 @@ def _change(now: float | None, before: float | None, better: str) -> str:
         return ""
     text = number(now - before)
     if text == "0":
-        return "no change"
+        return texts.EXAMS["no_change"]
     good = (now > before) == (better == "higher")
     sign = "+" if now > before else ""
-    return f'<span class="{"ok" if good else "no"}">{sign}{text} ({"better" if good else "worse"})</span>'
+    said = texts.EXAMS["better" if good else "worse"].format(change=sign + text)
+    return f'<span class="{"ok" if good else "no"}">{said}</span>'
 
 
 def _shown_key(exams: list[core_run.Exam], names: tuple[str, ...]) -> str:
@@ -194,26 +195,38 @@ def _cards(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str:
         unit = measure.unit or ""
         detail = []
         if previous is not None and (change := _change(value, _value(previous, key), measure.better)):
-            detail.append(f"{change} since {escape(previous.checkpoint or 'the previous exam')}")
-        for who, _, name in BASELINES:
+            detail.append(
+                texts.EXAMS["since"].format(
+                    change=change, checkpoint=escape(previous.checkpoint or texts.EXAMS["previous"])
+                )
+            )
+        for who, _, _name in BASELINES:
             baseline = _baseline(latest, who, key)
             if baseline is not None:
-                detail.append(f"{escape(name.split()[0].lower())} {number(baseline)}{unit}")
+                detail.append(f"{texts.EXAM_BASELINES_SHORT[who]} {number(baseline)}{unit}")
         pick = max if measure.better == "higher" else min
         found = [(v, e) for e in exams if (v := _value(e, key)) is not None]
         if found:
             best = pick(found, key=lambda f: f[0])
             if best[0] != value:
-                detail.append(f"best {number(best[0])}{unit} at {escape(best[1].checkpoint or 'an earlier exam')}")
+                detail.append(
+                    texts.EXAMS["best"].format(
+                        value=number(best[0]) + unit, checkpoint=escape(best[1].checkpoint or texts.EXAMS["earlier"])
+                    )
+                )
         shown = NOT_MEASURED if value is None else number(value) + unit
-        cards.append(site._stat(measure.label, shown, "<br>".join(detail)))
+        cards.append(site._stat(measure.label, shown, "<br>".join(detail), "none" if value is None else ""))
     return f'<div class="stats kpis play">{"".join(cards)}</div>'
 
 
 def _comparison(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str:
     """One row for each tracked measure and pass condition, one column for each exam, oldest first."""
     many = len(exams) > 1
-    head = ["Measure", *(e.checkpoint or "unnamed" for e in exams), *(["Change"] if many else [])]
+    head = [
+        texts.EXAMS["measure"],
+        *(e.checkpoint or texts.EXAMS["unnamed"] for e in exams),
+        *([texts.EXAMS["head_change"]] if many else []),
+    ]
     rows = []
     for names in TRACKED:
         for key in [n for n in names if any(_value(e, n) is not None for e in exams)] or [names[-1]]:
@@ -229,12 +242,16 @@ def _comparison(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str
         change = []
         if many:
             both = NOT_MEASURED not in met[-2:]
-            change = [("no change" if met[-1] == met[-2] else f"{met[-2]} to {met[-1]}") if both else NOT_MEASURED]
+            change = [NOT_MEASURED]
+            if both:
+                moved = texts.EXAMS["from_to"].format(before=met[-2], after=met[-1])
+                change = [texts.EXAMS["no_change"] if met[-1] == met[-2] else moved]
         rows.append([escape(label), *met, *change])
-    verdicts = [{True: "passed", False: "not passed", None: "no verdict"}[e.passed] for e in exams]
-    rows.append(["Verdict", *verdicts, *([""] if many else [])])
-    note = "Change is from the exam before the latest one." if many else "One exam so far: nothing to compare with."
-    return f'<h3 class="play">Exams side by side</h3><p class="muted">{note}</p>' + table(head, rows, whole=True)
+    verdicts = [texts.EXAM_VERDICTS[e.passed] for e in exams]
+    rows.append([texts.EXAMS["verdict"], *verdicts, *([""] if many else [])])
+    note = texts.EXAMS["change" if many else "one"]
+    title = texts.EXAMS["side_by_side"]
+    return f'<h3 class="play">{title}</h3><p class="muted">{note}</p>' + table(head, rows, whole=True)
 
 
 def _chart(exams: list[core_run.Exam], measure: Measure, stage: str) -> str:
@@ -254,9 +271,9 @@ def _chart(exams: list[core_run.Exam], measure: Measure, stage: str) -> str:
             lines.append(HLine(cls, found[-1][1], name))
         else:  # a baseline that changed between exams is a line of its own, not one level
             series.append(Series(cls, found))
-    sub = "Lower is better." if measure.better == "lower" else "Higher is better."
+    sub = texts.EXAMS["lower" if measure.better == "lower" else "higher"]
     if len(points) == 1:
-        sub += " One exam so far: no trend yet."
+        sub += f" {texts.EXAMS['no_trend']}"
     title = f"{measure.label} ({stage})" if stage else measure.label
     return line_chart(
         title, series, lines, better=measure.better, unit=measure.unit, sub=sub, floor_zero=measure.from_zero
@@ -305,21 +322,27 @@ def _map_table(exams: list[core_run.Exam]) -> str:
                 cell += f" {change}" if change else ""
             row.append(cell)
         rows.append(row)
-    since = "" if previous is None else f", with the change since {previous.checkpoint or 'the previous exam'}"
-    note = f'<p class="muted">Exam of {escape(latest.checkpoint or "unknown checkpoint")}{escape(since)}.</p>'
-    return f'<h3 class="play">Each map</h3>{note}' + table(["Map", *(c[1] for c in columns)], rows, whole=True)
+    said = texts.EXAMS["of" if previous is None else "of_change"].format(
+        checkpoint=latest.checkpoint or texts.EXAMS["unknown_checkpoint"],
+        previous=(previous.checkpoint if previous else "") or texts.EXAMS["previous"],
+    )
+    note = f'<p class="muted">{escape(said)}</p>'
+    return f'<h3 class="play">{texts.EXAMS["each_map"]}</h3>{note}' + table(
+        [texts.EXAMS["map"], *(c[1] for c in columns)], rows, whole=True
+    )
 
 
 def _stage(name: str, exams: list[core_run.Exam], many: bool) -> str:
     measures = {m.key: m for _, group in GROUPS for m in group}
     latest = exams[-1]
-    heading = f'<h3 class="play">{escape(name or "exam")}</h3>' if many else ""
-    out = heading + f'<p class="muted">Latest exam: {escape(latest.checkpoint or "unknown checkpoint")}.</p>'
+    heading = f'<h3 class="play">{escape(name or texts.EXAMS["exam"])}</h3>' if many else ""
+    said = texts.EXAMS["latest"].format(checkpoint=latest.checkpoint or texts.EXAMS["unknown_checkpoint"])
+    out = heading + f'<p class="muted">{escape(said)}</p>'
     out += _cards(exams, measures) + _comparison(exams, measures)
-    off = [e.checkpoint or "unnamed" for e in exams if _step(e) is None]
+    off = [e.checkpoint or texts.EXAMS["unnamed"] for e in exams if _step(e) is None]
     if off:
-        named = ", ".join(off)
-        out += f'<p class="muted">{len(off)} exam(s) name no step and are not on the charts: {escape(named)}.</p>'
+        said = texts.EXAMS["no_step"].format(count=len(off), names=", ".join(off))
+        out += f'<p class="muted">{escape(said)}</p>'
     for title, group in GROUPS:
         charts = "".join(_chart(exams, m, name if many else "") for m in group)
         if charts:
@@ -330,6 +353,6 @@ def _stage(name: str, exams: list[core_run.Exam], many: bool) -> str:
 def play(exams: list[core_run.Exam]) -> str:
     """The section body: every stage that has an exam."""
     if not exams:
-        return '<p class="empty">No exam result yet, so there is nothing to show how well the model plays.</p>'
+        return f'<p class="state-card" data-state="empty">{texts.EXAMS["none"]}</p>'
     stages = by_stage(exams)
     return "".join(_stage(name, found, len(stages) > 1) for name, found in stages)

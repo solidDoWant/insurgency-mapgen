@@ -193,7 +193,7 @@ def read_exams(folder: Path) -> list[Exam]:
         elo = scores.get("elo")
         exams.append(
             Exam(
-                checkpoint=str(entry.get("checkpoint", "")),
+                checkpoint=Path(str(entry.get("checkpoint", ""))).name,  # some exam scripts write the whole path
                 stage=str(entry.get("stage", "")),
                 passed=passed if isinstance(passed, bool) else None,
                 summary=str(entry.get("summary", "")),
