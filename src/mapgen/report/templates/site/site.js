@@ -242,11 +242,11 @@
     var sw = swVal;
     if (sw !== null && sw >= xmin && sw <= xmax) {
       var swLine = svgEl("line", { "class": "switch-line", x1: X(sw), x2: X(sw), y1: 14, y2: m.t + ph }, svg);
-      svgEl("title", {}, swLine, "Left of the line: warm start, cloning the scripted controller. Right of it: PPO.");
+      svgEl("title", {}, swLine, "Left: behavior cloning (BC) warm-start · Right: PPO");
       // the labels have the top row to themselves; each is drawn only if its estimated width fits inside the plot
       var charW = 6.2;
       var leftRoom = X(sw) - 4 - m.l, rightRoom = m.l + pw - (X(sw) + 4);
-      var warmText = ["warm start: cloning the scripted controller", "cloning"]
+      var warmText = ["Warm start: behavior cloning (BC)", "BC"]
         .filter(function (t) { return t.length * charW <= leftRoom; })[0];
       if (warmText) {
         svgEl("text", { "class": "switch-label", x: X(sw) - 4, y: 11, "text-anchor": "end" }, svg, warmText);
@@ -519,9 +519,9 @@
       picks.forEach(function (p) { p.closest("tr").classList.toggle("picked", p.checked); });
       if (bar) bar.classList.toggle("on", steps.length > 0);
       if (status) {
-        status.textContent = steps.length === 0 ? "Tick a checkpoint to see all its scores."
-          : steps.length === 1 ? "Showing step " + steps[0] + " below. Tick another to compare them."
-          : "Comparing " + steps.length + " below: steps " + steps.join(" · ") + ".";
+        status.textContent = steps.length === 0 ? "Select a checkpoint to view its scores."
+          : steps.length === 1 ? "Showing step " + steps[0] + " — select another to compare."
+          : "Comparing " + steps.length + " checkpoints: steps " + steps.join(" · ") + ".";
       }
     }
     // A link to a checkpoint (from this page or from another) ticks it, opens its stage and goes to its scores.

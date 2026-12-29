@@ -48,8 +48,8 @@ def test_playback_stops_on_the_end_frame_and_marks_it(browser: Browser, player_p
         _play_fast(page, False)
         assert page.evaluate("document.getElementById('scrub').value") == str(END)
         assert page.text("#play") == "Play"
-        assert f"goal reached, episode over at frame {END}" in page.text("#end-note")
-        assert "goal reached, episode over" in page.text("#frame-text")
+        assert f"goal reached at frame {END}" in page.text("#end-note")
+        assert "goal reached" in page.text("#frame-text")
         assert page.evaluate("document.getElementById('end-strip').hidden") is False
 
 
@@ -69,4 +69,4 @@ def test_a_replay_of_two_bots_opens_at_the_tick_of_its_address_and_has_no_log(
             assert page.evaluate("document.getElementById('pick-bot').value") == picked
             page.click("#tab-events")
             assert page.count("#log-filter") == 0
-            assert page.text("#log-note").startswith("This replay has no list of events.")
+            assert page.text("#log-note").startswith("No event log in this replay.")

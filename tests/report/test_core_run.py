@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from mapgen.report import copy as texts
 from mapgen.report import core_run, dashboard, live, site, sweep_site
 
 NOW = 1_800_000_000.0
@@ -72,10 +73,10 @@ def test_bad_lines_and_values_that_are_not_finite_break_no_page(tmp_path: Path) 
     assert [r["step"] for r in metrics.rows] == [1.0, 2.0]
     assert metrics.unreadable == 2
     index = _site(folder, tmp_path / "out")["index.html"]
-    assert "2 line(s) of metrics.jsonl could not be read" in index
-    assert "No finite value yet." in index  # explained_variance
-    assert "1 value(s) are NaN or infinity" in index  # mean_reward
-    assert "not finite" in index  # the newest mean_reward
+    assert texts.CORE["lines_lost"].format(count=2) in index
+    assert texts.CORE["no_value"] in index  # explained_variance
+    assert texts.CORE["nan_values"].format(count=1) in index  # mean_reward
+    assert texts.CORE["not_finite"] in index  # the newest mean_reward
     assert "<td>nan</td>" not in index
     assert "<td>inf</td>" not in index
     assert "Mean reward per step" in index
@@ -92,7 +93,7 @@ def test_a_stage_is_passed_only_when_an_exam_says_so(tmp_path: Path) -> None:
     index = _site(folder, tmp_path / "a")["index.html"]
     assert "finished, no exam" in index
     assert 'class="badge passed"' not in index
-    assert "2 of 2" in index
+    assert texts.CORE["step_of"].format(step=2, target=2) in index
     _exam(folder, passed=False)
     assert _states(folder) == ["not passed"]
     entry = _exam(folder, passed=True)
@@ -192,18 +193,18 @@ def test_a_failed_exam_says_which_condition_failed_and_beats_the_state_in_stages
     index = _site(folder, tmp_path / "out")["index.html"]
     assert _states(folder) == ["not passed"]
     assert 'class="badge passed"' not in index
-    assert "Failed: beats the scripted baseline." in index
+    assert "Failed: beats scripted baseline." in index
     nowrap = '<td style="white-space:nowrap">'
-    assert f"<td>Mean reward per episode</td>{nowrap}-0.25</td>{nowrap}-0.375</td>{nowrap}-0.5</td>" in index
-    assert "<td>Beats the random baseline</td><td>yes</td>" in index
-    assert 'stages.json records "passed" for core-level0' in index
+    assert f"<td>{texts.EXAM_SCORES['mean_reward']}</td>{nowrap}-0.25</td>{nowrap}-0.375</td>{nowrap}-0.5</td>" in index
+    assert f"<td>{texts.EXAM_CONDITIONS['pass.beats_random']}</td><td>yes</td>" in index
+    assert texts.CORE["exam_decides"].format(stage="core-level0") in index
 
 
 def _play(folder: Path, *exams: dict[str, object]) -> str:
     """The part of the overview that says how well the model plays."""
     (folder / "exams.json").write_text(json.dumps({"exams": list(exams)}))
     index = _site(folder, folder / "out")["index.html"]
-    return index[index.index("How well it plays") : index.index('<span class="qnum">03</span>')]
+    return index[index.index(texts.CORE["how_well"]) : index.index('<span class="qnum">03</span>')]
 
 
 def _played(checkpoint: str, stage: str = "core-8v8", **scores: float) -> dict[str, object]:
@@ -229,10 +230,10 @@ def test_the_exam_trend_draws_a_baseline_only_where_the_exams_have_one(tmp_path:
     kills = _figure(page, "Kills per attacker")
     assert 'data-ref-bench="0.95"' in kills
     assert "<tr><td>100</td><td>0.25</td></tr><tr><td>200</td><td>0.5</td></tr>" in kills
-    aim = _figure(page, "Aim error, left to right")
+    aim = _figure(page, texts.EXAM_SCORES["aim_yaw_deg"])
     assert "data-ref-" not in aim
     assert 'data-better="lower"' in aim
-    assert "+0.25 (better)</span> since step_000100" in page
+    assert "+0.25 (better)</span> vs step_000100" in page
     assert '<span class="ok">-3 (better)</span>' in page
     assert "<figcaption>Objectives per round</figcaption>" not in page
 
@@ -252,8 +253,8 @@ def test_a_baseline_that_changes_is_a_line_and_not_one_level(tmp_path: Path) -> 
 def test_one_exam_shows_no_change_and_says_that_there_is_no_trend(tmp_path: Path) -> None:
     folder = _run(tmp_path / "run")
     page = _play(folder, _played("step_000100", kills_per_attacker=0.25, a_coop_kills=0.5))
-    assert "One exam so far: no trend yet." in page
-    assert "since" not in page
+    assert texts.EXAMS["no_trend"] in page
+    assert " vs " not in page
     assert "(better)" not in page
     assert "<td>a_coop</td>" in page
 
@@ -274,7 +275,7 @@ def test_stages_are_never_joined_and_a_checkpoint_without_a_step_is_not_charted(
     assert "<td>0.25</td>" in team
     assert "<td>0.75</td>" not in team
     assert "<td>0.5</td>" not in team
-    assert "name no step and are not on the charts: &lt;late&gt;." in page
+    assert texts.EXAMS["no_step"].format(count=1, names="&lt;late&gt;") in page
     assert "<late>" not in page
 
 
@@ -287,7 +288,7 @@ def test_a_change_on_a_map_is_signed_and_says_better_or_worse(tmp_path: Path) ->
     )
     assert '<td style="white-space:nowrap">0.75 <span class="ok">+0.25 (better)</span></td>' in page
     assert '<td style="white-space:nowrap">0.25 <span class="no">-0.25 (worse)</span></td>' in page
-    assert '<span class="no">+0.25 (worse)</span> since step_000100' in page  # more deaths
+    assert '<span class="no">+0.25 (worse)</span> vs step_000100' in page  # more deaths
     assert "<td>&lt;b&gt;</td>" in page
     assert "0.25 no change" in page
     assert "Kills, scripted" not in page
@@ -300,45 +301,45 @@ def test_more_reloads_with_an_empty_magazine_are_better(tmp_path: Path) -> None:
         _played("step_000100", empty_mag_reload_frac=0.25, extreme_pitch_frac=0.5),
         _played("step_000200", empty_mag_reload_frac=0.5, extreme_pitch_frac=0.625),
     )
-    assert "+0.25 (better)</span> since step_000100" in page
-    assert "+0.125 (worse)</span> since step_000100" in page
+    assert "+0.25 (better)</span> vs step_000100" in page
+    assert "+0.125 (worse)</span> vs step_000100" in page
 
 
 def test_the_training_curves_are_in_the_closed_part_below_the_play_results(tmp_path: Path) -> None:
     folder = _run(tmp_path / "run")
     index = _site(folder, tmp_path / "out")["index.html"]
     start = index.index('<details class="secondary" id="ppo-health">')
-    assert index.index("How well it plays") < start
+    assert index.index(texts.CORE["how_well"]) < start
     assert "Mean reward per step" not in index[:start]
     assert "Mean reward per step" in index[start:]
-    assert "No exam result yet" in index[:start]
+    assert texts.EXAMS["none"] in index[:start]
 
 
 def _card(page: str, label: str) -> str:
     start = page.index(f'<div class="k">{label}</div>')
     end = page.find('<div class="k">', start + 1)
-    return page[start : end if end > 0 else page.index("Exams side by side")]
+    return page[start : end if end > 0 else page.index(texts.EXAMS["side_by_side"])]
 
 
 def _row(page: str, label: str) -> list[str]:
     """The cells after the name in the side by side table."""
-    table = page[page.index("Exams side by side") :]
+    table = page[page.index(texts.EXAMS["side_by_side"]) :]
     row = table[table.index(f"<tr><td>{label}</td>") : table.index("</tr>", table.index(f"<tr><td>{label}</td>"))]
     return re.findall(r"<td[^>]*>(.*?)</td>", row)[1:]
 
 
 TRACKED_LABELS = (
-    "Round win rate",
-    "Elo",
-    "Gate score",
-    "Kills per episode",
-    "Team kills per episode",
-    "Objectives per round",
-    "Progress to the objective, map units",
-    "Walking but stuck",
-    "Reload ordered with an empty magazine",
-    "Aim error, left to right",
-    "Aim error, up and down",
+    texts.EXAM_SCORES["win_rate"],
+    texts.EXAM_SCORES["elo"],
+    texts.EXAM_SCORES["gate_score"],
+    texts.EXAM_SCORES["kills_per_episode"],
+    texts.EXAM_SCORES["team_kills_per_episode"],
+    texts.EXAM_SCORES["objectives_per_round"],
+    texts.EXAM_SCORES["directive_progress_u"],
+    texts.EXAM_SCORES["stuck_walk_frac"],
+    texts.EXAM_SCORES["empty_mag_reload_frac"],
+    texts.EXAM_SCORES["aim_yaw_deg"],
+    texts.EXAM_SCORES["aim_pitch_deg"],
 )
 
 
@@ -348,27 +349,27 @@ def test_a_score_that_no_exam_records_is_not_measured_and_not_zero(tmp_path: Pat
         assert '<div class="v">not measured</div>' in _card(page, label)
         assert _row(page, label) == ["not measured"]
     assert "<figure" not in page
-    assert "One exam so far: nothing to compare with." in page
+    assert texts.EXAMS["one"] in page
 
 
 @pytest.mark.parametrize(
     ("key", "label", "better"),
     [
-        ("win_rate", "Round win rate", "higher"),
-        ("elo", "Elo", "higher"),
-        ("gate_score", "Gate score", "higher"),
-        ("kills_per_attacker", "Kills per attacker", "higher"),
-        ("team_kills_per_episode", "Team kills per episode", "lower"),
-        ("objectives_per_round", "Objectives per round", "higher"),
-        ("directive_progress_u", "Progress to the objective, map units", "higher"),
-        ("stuck_walk_frac", "Walking but stuck", "lower"),
-        ("empty_mag_reload_frac", "Reload ordered with an empty magazine", "higher"),
+        ("win_rate", texts.EXAM_SCORES["win_rate"], "higher"),
+        ("elo", texts.EXAM_SCORES["elo"], "higher"),
+        ("gate_score", texts.EXAM_SCORES["gate_score"], "higher"),
+        ("kills_per_attacker", texts.EXAM_SCORES["kills_per_attacker"], "higher"),
+        ("team_kills_per_episode", texts.EXAM_SCORES["team_kills_per_episode"], "lower"),
+        ("objectives_per_round", texts.EXAM_SCORES["objectives_per_round"], "higher"),
+        ("directive_progress_u", texts.EXAM_SCORES["directive_progress_u"], "higher"),
+        ("stuck_walk_frac", texts.EXAM_SCORES["stuck_walk_frac"], "lower"),
+        ("empty_mag_reload_frac", texts.EXAM_SCORES["empty_mag_reload_frac"], "higher"),
     ],
 )
 def test_a_tracked_score_has_a_card_a_trend_and_a_change(tmp_path: Path, key: str, label: str, better: str) -> None:
     page = _play(_run(tmp_path / "run"), _recorded("step_000100", {key: 0.25}), _recorded("step_000200", {key: 0.5}))
     word = "better" if better == "higher" else "worse"
-    assert f"+0.25 ({word})</span> since step_000100" in _card(page, label)
+    assert f"+0.25 ({word})</span> vs step_000100" in _card(page, label)
     assert _row(page, label)[:2] == ["0.25", "0.5"]
     assert f"+0.25 ({word})" in _row(page, label)[2]
     chart = _figure(page, label)
@@ -382,9 +383,10 @@ def test_a_key_that_an_older_exam_lacks_is_not_measured_there(tmp_path: Path) ->
         _played("step_000100", win_rate=0.5),
         _played("step_000200", win_rate=0.5, stuck_walk_frac=0.25),
     )
-    assert _row(page, "Walking but stuck") == ["not measured", "0.25", "not measured"]
-    assert "<tr><td>200</td><td>0.25</td></tr>" in _figure(page, "Walking but stuck")
-    assert "<td>100</td>" not in _figure(page, "Walking but stuck")
+    label = texts.EXAM_SCORES["stuck_walk_frac"]
+    assert _row(page, label) == ["not measured", "0.25", "not measured"]
+    assert "<tr><td>200</td><td>0.25</td></tr>" in _figure(page, label)
+    assert "<td>100</td>" not in _figure(page, label)
 
 
 def test_the_other_names_of_a_score_are_one_score(tmp_path: Path) -> None:
@@ -393,12 +395,14 @@ def test_the_other_names_of_a_score_are_one_score(tmp_path: Path) -> None:
         _played("step_000100", aim_yaw_error_deg=6.0, aim_pitch_error_deg=4.0, scripted_aim_yaw_error_deg=2.0),
         _played("step_000200", aim_yaw_deg=3.0, aim_pitch_deg=2.0, team_kills=1.0, objectives=0.5, kills=2.0),
     )
-    assert _row(page, "Aim error, left to right") == ["6°", "3°", '<span class="ok">-3 (better)</span>']
-    assert _row(page, "Aim error, up and down")[:2] == ["4°", "2°"]
-    assert 'data-ref-bench="2"' in _figure(page, "Aim error, left to right")  # the baseline's other name too
+    yaw = texts.EXAM_SCORES["aim_yaw_deg"]
+    pitch = texts.EXAM_SCORES["aim_pitch_deg"]
+    assert _row(page, yaw) == ["6°", "3°", '<span class="ok">-3 (better)</span>']
+    assert _row(page, pitch)[:2] == ["4°", "2°"]
+    assert 'data-ref-bench="2"' in _figure(page, yaw)  # the baseline's other name too
     for label in ("Team kills per episode", "Objectives per round", "Kills per episode"):
         assert _row(page, label)[0] == "not measured"
-    assert "Each map" not in page  # team_kills is no map called team
+    assert texts.EXAMS["each_map"] not in page  # team_kills is no map called team
 
 
 def test_elo_and_gate_score_are_read_from_the_result_too(tmp_path: Path) -> None:
@@ -410,10 +414,10 @@ def test_elo_and_gate_score_are_read_from_the_result_too(tmp_path: Path) -> None
 
 
 CONDITION_LABELS = (
-    ("pass.beats_random", "Beats the random baseline"),
-    ("pass.beats_scripted", "Beats the scripted baseline"),
-    ("pass.beats_idle", "Beats the idle baseline"),
-    ("pass.has_combat_skill", "Combat skill"),
+    ("pass.beats_random", texts.EXAM_CONDITIONS["pass.beats_random"]),
+    ("pass.beats_scripted", texts.EXAM_CONDITIONS["pass.beats_scripted"]),
+    ("pass.beats_idle", texts.EXAM_CONDITIONS["pass.beats_idle"]),
+    ("pass.has_combat_skill", texts.EXAM_CONDITIONS["pass.has_combat_skill"]),
     ("pass.holds_ground", "Holds ground"),
 )
 
@@ -438,9 +442,9 @@ def test_conditions_are_compared_over_exams(tmp_path: Path) -> None:
         _recorded("step_000100", {"pass.beats_random": 0.0, "pass.beats_idle": 1.0}),
         _recorded("step_000200", {"pass.beats_random": 1.0, "pass.beats_idle": 1.0}),
     )
-    assert _row(page, "Beats the random baseline") == ["no", "yes", "no to yes"]
-    assert _row(page, "Beats the idle baseline") == ["yes", "yes", "no change"]
-    assert _row(page, "Combat skill") == ["not measured"] * 3
+    assert _row(page, texts.EXAM_CONDITIONS["pass.beats_random"]) == ["no", "yes", "no \u2192 yes"]
+    assert _row(page, texts.EXAM_CONDITIONS["pass.beats_idle"]) == ["yes", "yes", "no change"]
+    assert _row(page, texts.EXAM_CONDITIONS["pass.has_combat_skill"]) == ["not measured"] * 3
     assert _row(page, "Verdict") == ["not passed", "not passed", ""]
 
 
@@ -449,4 +453,4 @@ def test_several_failed_conditions_read_as_a_list(tmp_path: Path) -> None:
     scores = {"pass.beats_random": 0.0, "pass.beats_scripted": 0.0, "pass.beats_idle": 0.0}
     (folder / "exams.json").write_text(json.dumps(_recorded("step_000100", scores)))
     index = _site(folder, tmp_path / "out")["index.html"]
-    assert "Failed: beats the random baseline, beats the scripted baseline and beats the idle baseline." in index
+    assert "Failed: beats random baseline, beats scripted baseline and beats idle baseline." in index

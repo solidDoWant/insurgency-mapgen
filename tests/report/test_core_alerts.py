@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from mapgen.report import copy as texts
 from mapgen.report import core_alerts, core_run, core_site
 
 
@@ -66,7 +67,7 @@ def test_stages_are_kept_apart(tmp_path: Path) -> None:
 def test_a_stalled_run(tmp_path: Path) -> None:
     rows = [{"step": float(i), "mean_reward": 0.5, "iterations": 2.0} for i in range(3)]
     index = _overview(_run(tmp_path / "stalled", rows))
-    assert "<code>mean_reward</code> has not changed" in index
+    assert "<code>mean_reward</code> unchanged for the last 3 logs." in index
     assert "<code>iterations</code>" not in index
     assert "⚠ Stalled" not in _overview(_run(tmp_path / "moving"))
 
@@ -89,12 +90,12 @@ def test_a_replay_audit_links_to_the_replay(tmp_path: Path) -> None:
     gone = {"replay": "x/step-00000100.json", "clips": [{"ep": 0, "bot": 1, "frame": 5}]}
     _audit(folder, mode="replay", replays=[{"replay": "/a/b/step-00003600.json", "clips": clips}, gone])
     index = _overview(folder)
-    assert "Bot 2 went into a wall: step 3600, map made_up, episode 0, ticks 40 to 42." in index
+    assert "Bot 2 clipped into a wall: step 3600, map made_up, episode 0, ticks 40\u201342." in index
     assert 'href="player.html?a=3600&amp;episode=0&amp;tick=40&amp;bot=2"' in index
     assert 'href="player.html?a=3600&amp;episode=0&amp;tick=90&amp;bot=2"' in index
-    assert "A bot went into a wall: step 3600, episode 0, tick 7." in index
-    assert "Bot 1 went into a wall: step 100" in index  # no replay of that step
-    assert index.count(">Open the replay</a>") == 2
+    assert "A bot clipped into a wall: step 3600, episode 0, tick 7." in index
+    assert "Bot 1 clipped into a wall: step 100" in index  # no replay of that step
+    assert index.count(f">{texts.ALERTS['open']}</a>") == 2
 
 
 def test_the_movement_test_has_no_link_and_many_findings_are_folded(tmp_path: Path) -> None:
@@ -102,9 +103,9 @@ def test_the_movement_test_has_no_link_and_many_findings_are_folded(tmp_path: Pa
     freezes = [{"tick": 10 * i, "bot": 0} for i in range(8)]
     _audit(folder, mode="fuzz", maps=[{"map": "made_up", "clips": [], "mid_air_freezes": freezes}])
     index = _overview(folder)
-    assert "Bot 0 hung in the air: map made_up, tick 0." in index
-    assert "3 more collision findings" in index
-    assert "Open the replay" not in index
+    assert "Bot 0 froze mid-air: map made_up, tick 0." in index
+    assert texts.ALERTS["more"].format(count=3) in index
+    assert texts.ALERTS["open"] not in index
 
 
 @pytest.mark.parametrize(
@@ -128,7 +129,7 @@ def test_a_missing_or_broken_audit_file_gives_no_alert(tmp_path: Path, text: str
 
 def test_exams_in_a_file_that_is_not_read_are_said(tmp_path: Path) -> None:
     folder = _run(tmp_path / "run")
-    note = "The exam file of this run cannot be read"
+    note = texts.ALERTS["exams_unread"]
     assert note not in _overview(folder)
     (folder / "exams_raw.json").write_text("[]")
     assert note in _overview(folder)

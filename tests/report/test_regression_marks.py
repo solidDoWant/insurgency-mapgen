@@ -35,9 +35,9 @@ def test_a_change_inside_the_five_percent_band_is_not_a_regression() -> None:
 
 def test_a_flat_line_with_noise_is_not_called_getting_worse() -> None:
     noisy = [0.8015, 0.8005, 0.8025, 0.8010, 0.8008, 0.8012]
-    assert site._trend(noisy, "higher") == "has levelled off"
-    assert site._trend([0.9, 0.8, 0.7, 0.6, 0.5, 0.4], "higher") == "is getting worse"
-    assert site._trend([0.9, 0.8, 0.7, 0.6, 0.5, 0.4], "lower") == "is still improving"
+    assert site._trend(noisy, "higher") == "plateaued"
+    assert site._trend([0.9, 0.8, 0.7, 0.6, 0.5, 0.4], "higher") == "declining"
+    assert site._trend([0.9, 0.8, 0.7, 0.6, 0.5, 0.4], "lower") == "improving"
 
 
 def test_a_chart_marks_carry_what_regressed_and_against_which_checkpoint() -> None:
@@ -60,7 +60,7 @@ def test_a_chart_draws_only_the_marks_of_its_own_metric_and_stage(pages: dict[st
         for figure in re.findall(r'<figure class="chart"[^>]*data-regress="[^"]*".*?</figcaption>', page, re.S):
             marks = json.loads(html.unescape(re.search(r'data-regress="([^"]*)"', figure).group(1)))  # ty: ignore[missing-union-attribute]
             caption = re.search(r"<figcaption>(.*?)</figcaption>", figure).group(1)  # ty: ignore[missing-union-attribute]
-            label = html.unescape(caption).split(" is ")[0].split(":")[0]
+            label = html.unescape(caption).split(" (")[0].split(" — ")[0]
             for mark in marks:
                 seen += 1
                 assert mark["text"].startswith(label), (name, label, mark)

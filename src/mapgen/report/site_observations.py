@@ -64,7 +64,7 @@ def observations_section(folder: Path) -> str:
         cells = "".join(f"<td>{_cell(found[s].get(key)) if isinstance(found[s], dict) else ''}</td>" for s in skills)
         rows.append(f"<tr><td>{escape(name)}</td>{cells}</tr>")
     return (
-        '<p class="muted">What the exam counted at each skill setting. Information only: no pass rule reads it.</p>'
+        '<p class="muted">Exam event counts by skill tier (diagnostic only; not gated).</p>'
         f'<div class="table-wrap"><table class="rules"><thead><tr><th>Observation</th>{head}</tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
@@ -98,10 +98,10 @@ def balance_section(folder: Path) -> str:
     if not rows:
         return ""
     return (
-        '<p class="muted">The scripted bot on both sides: the share of rounds each side won. A share far from an even '
-        "split marks a lopsided setup. Information only: nothing is filtered out.</p>"
+        '<p class="muted">Scripted vs. scripted win share per side. Far from 50/50 indicates an asymmetric setup '
+        "(diagnostic only; nothing filtered).</p>"
         '<div class="table-wrap"><table class="rules"><thead><tr><th>Region</th><th>Goals</th>'
-        "<th>Win share of each side</th><th>Draws</th><th>Rounds</th></tr></thead>"
+        "<th>Win share</th><th>Draws</th><th>Rounds</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
 

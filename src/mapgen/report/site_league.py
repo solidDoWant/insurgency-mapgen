@@ -36,7 +36,7 @@ def league_section(folder: Path) -> str:
         )
         body.append(f"<tr><td>{escape(str(step))}</td>{cells}</tr>")
     return (
-        '<p class="muted">The win rate of the current policy against each pool member, by training step.</p>'
+        '<p class="muted">Current policy win rate vs. each league pool member by step.</p>'
         f'<div class="table-wrap"><table class="rules"><thead><tr><th>Step</th>{head}</tr></thead>'
         f"<tbody>{''.join(body)}</tbody></table></div>"
     )

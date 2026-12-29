@@ -1,8 +1,7 @@
-"""The plain-English label, description and better direction of every metric, in one table.
+"""Human-readable label, description, and optimization direction for every exam and training metric.
 
-The dashboard and `docs/dev/sim-dashboard.md` read this table, so they say the same thing. A metric key is a
-family name, optionally followed by the kind of exam episode it was measured on (`reach_rate_flat`,
-`hit_rate_static`); the per-kind variants of one family are shown together under the family.
+Shared by the dashboard and `docs/dev/sim-dashboard.md`. A metric key is either a family name or
+`<family>_<variant>` (e.g. `reach_rate_flat`, `hit_rate_static`); variants group under their family.
 """
 
 from __future__ import annotations
@@ -12,388 +11,367 @@ from typing import Final
 
 from mapgen.sim.ranges import RANGE_BUCKETS
 
-# How each range bucket reads in a description, for example "300 to 1000".
+# Human-readable range spans, e.g. "under 300" or "300 to 1000".
 RANGE_SPANS: Final = {
     name: f"under {high:g}" if low == 0 else f"{low:g} to {high:g}" for name, low, high in RANGE_BUCKETS
 }
-ARROW: Final = {"higher": "↑", "lower": "↓", "": ""}  # "": neither direction is better
+ARROW: Final = {"higher": "↑", "lower": "↓", "": ""}  # "": neither direction is inherently better
 
 
 @dataclass(frozen=True)
 class Family:
     key: str
     label: str
-    description: str  # one line; `{scope}` is replaced by the scope of the variant, or removed
+    description: str  # one line without trailing period; `{scope}` expands to variant scope or ""
     better: str
-    scope: str = ""  # how a kind reads, for example "on {kind} ground"
+    scope: str = ""  # variant scope suffix, e.g. ", {kind} regions only"
 
 
 FAMILIES: Final[tuple[Family, ...]] = (
     Family(
         "reach_rate",
         "Reach rate",
-        "Share of exam episodes where the bot reached its goal{scope}",
+        "Fraction of exam episodes where the bot reached its goal{scope}",
         "higher",
         ", {kind} regions only",
     ),
     Family(
         "time",
         "Time to goal",
-        "Mean seconds the bot took to reach its goal{scope}",
+        "Mean seconds to reach the goal{scope}",
         "lower",
         ", {kind} regions only",
     ),
     Family(
         "fall_rate",
         "Fall rate",
-        "Share of exam episodes where a fall cost the bot health{scope}",
+        "Fraction of exam episodes with fall damage{scope}",
         "lower",
         ", {kind} regions only",
     ),
     Family(
         "fall_health",
-        "Health lost to falls",
-        "Mean health (of 100) that falls cost the bot in an exam episode{scope}",
+        "Fall damage",
+        "Mean HP lost to falls per episode{scope}",
         "lower",
         ", {kind} regions only",
     ),
     Family(
         "speed_held",
         "Ordered speed held",
-        "Share of the steps toward the goal at which the bot's ground speed was within 15% of the speed it was ordered"
-        " (walk, run or the crouch gait), on flat, slope and stairs episodes{scope}",
+        "Fraction of steps within 15% of ordered speed (walk, run, or crouch) on flat, slope, and stairs episodes"
+        "{scope}",
         "higher",
         ", {kind} orders only",
     ),
     Family(
         "stance_held",
         "Ordered stance held",
-        "Share of the steps toward the goal at which the bot stood or crouched as it was ordered{scope}",
+        "Fraction of steps matching the ordered stance (standing or crouched){scope}",
         "higher",
         ", {kind} orders only",
     ),
     Family(
         "ordered_reach_rate",
-        "Reach rate under orders",
-        "Share of the episodes with an order where the bot reached its goal, the episodes the time ratio is taken"
-        " over{scope}",
+        "Ordered reach rate",
+        "Fraction of ordered episodes reaching the goal (denominator for time ratio){scope}",
         "higher",
         ", {kind} orders only",
     ),
     Family(
         "time_ratio",
-        "Time over the ordered path time",
-        "Mean, over the episodes that reached the goal, of the time taken over the time the ordered stance and gait"
-        " take to come within the reach radius of it (the path less the radius, over the speed); 1 is as ordered,"
-        " under 1 is faster{scope}",
+        "Path time ratio",
+        "Mean actual-to-ordered travel time for episodes reaching the goal (under 1 is faster than ordered){scope}",
         "lower",
         ", {kind} orders only",
     ),
     Family(
         "final_distance",
         "Final distance to goal",
-        "Median distance in units from the goal at the end of an exam episode{scope}",
+        "Median distance (units) from the goal at episode end{scope}",
         "lower",
         ", {kind} regions only",
     ),
     Family(
         "final_distance_p90",
-        "Final distance to goal, worst tenth",
-        "Distance in units from the goal at the end of an exam episode that 90% of episodes stay within{scope}",
+        "Final distance to goal (p90)",
+        "90th-percentile distance (units) from the goal at episode end{scope}",
         "lower",
         ", {kind} regions only",
     ),
     Family(
         "closest_distance",
         "Closest distance to goal",
-        "Median of the closest distance in units the bot came to its goal in an exam episode{scope}",
+        "Median minimum distance (units) reached from the goal{scope}",
         "lower",
         ", {kind} regions only",
     ),
     Family(
         "hit_rate",
         "Hit rate",
-        "Share of shots that hit the target{scope}",
+        "Fraction of shots hitting the target{scope}",
         "higher",
         ", {kind} targets only",
     ),
     Family(
         "hit_rate_in_sight",
         "Hit rate in sight",
-        "Share of the steps with the target in sight, and fire ordered, in which a shot hit it{scope}",
+        "Fraction of in-sight, fire-ordered steps scoring a hit{scope}",
         "higher",
         ", {kind} targets only",
     ),
     Family(
         "carried_out_rate",
-        "Orders carried out",
-        "Share of the ordered peeks and pie corners that were carried out: the watch point in sight for the ordered"
-        " hold, and after a peek the bot back in cover{scope}",
+        "Orders completed",
+        "Fraction of ordered peeks and corner pies completed (watch point held, returned to cover){scope}",
         "higher",
         ", {kind} orders only",
     ),
     Family(
         "health_removed",
-        "Health removed",
-        "Mean health (of 100) that the bot's rounds took from its target in an exam episode with an order to"
-        " fire{scope}",
+        "Damage dealt",
+        "Mean HP dealt to the target in fire-ordered episodes{scope}",
         "higher",
         ", {kind} episodes only",
     ),
     Family(
         "health_lost",
-        "Health lost",
-        "Mean health (of 100) that the target's rounds took from the bot in an exam episode{scope}",
+        "Damage taken",
+        "Mean HP lost to the target per episode{scope}",
         "lower",
         ", {kind} episodes only",
     ),
     Family(
         "fired_against_order_rate",
-        "Hold-fire orders broken",
-        "Share of the exam episodes with an order not to fire in which the bot fired against it{scope}",
+        "Hold-fire violations",
+        "Fraction of hold-fire episodes where the bot fired anyway{scope}",
         "lower",
         ", {kind} episodes only",
     ),
     Family(
         "time_to_first_hit",
         "Time to first hit",
-        "Mean seconds from the start of an exam episode to the first hit ordered (the whole episode when none){scope}",
+        "Mean seconds to first ordered hit (full episode duration if none){scope}",
         "lower",
         ", {kind} targets only",
     ),
     Family(
         "on_point_rate",
-        "Turns onto the ordered point",
-        "Share of exam episodes with an order to turn in which the bot's view came onto the ordered point{scope}",
+        "Turn-on-point rate",
+        "Fraction of turn-ordered episodes where aim reached the ordered point{scope}",
         "higher",
         ", {kind} points only",
     ),
     Family(
         "time_to_point",
-        "Time to the ordered point",
-        "Mean seconds until the bot's view was on the ordered point (the whole episode when it never was){scope}",
+        "Time to ordered point",
+        "Mean seconds until aim reached the ordered point (full episode if never){scope}",
         "lower",
         ", {kind} points only",
     ),
     Family(
         "kill_rate",
-        "Targets killed",
-        "Share of the exam episodes with an order to fire in which the bot killed its target{scope}",
+        "Kill rate",
+        "Fraction of fire-ordered episodes where the bot killed the target{scope}",
         "higher",
         ", {kind} episodes only",
     ),
     Family(
         "time_to_kill",
         "Time to kill",
-        "Mean seconds from the start of an exam episode until the target was dead (the whole episode when it"
-        " lived){scope}",
+        "Mean seconds to kill the target (full episode if it survived){scope}",
         "lower",
         ", {kind} episodes only",
     ),
     Family(
         "health_per_second_in_sight",
-        "Health removed per second in sight",
-        "Mean health (of 100) that the bot's rounds took from its target for each second the living target was in"
-        " sight{scope}",
+        "DPS in sight",
+        "Mean HP dealt per second while the living target is in sight{scope}",
         "higher",
         ", {kind} episodes only",
     ),
     Family(
         "time_to_goal",
-        "Time to goal, late or never counted",
-        "Mean seconds the bot took to reach its goal (the whole episode when it did not){scope}",
+        "Time to goal (all episodes)",
+        "Mean seconds to reach the goal (full episode duration if unreached){scope}",
         "lower",
         ", {kind} episodes only",
     ),
     Family(
         "reload_seconds",
-        "Seconds an ordered reload takes",
-        "Mean seconds from an order to reload until the reload was done{scope}",
+        "Ordered reload time",
+        "Mean seconds from reload order to completion{scope}",
         "lower",
         ", {kind} episodes only",
     ),
     Family(
         "episodes",
         "Episodes",
-        "Number of exam episodes behind the other values{scope}",
+        "Exam episode count{scope}",
         "higher",
         ", {kind} only",
     ),
     Family(
         "setups_rejected",
-        "Setups rejected",
-        "Exam setups redrawn because the target was in sight for too little of the route{scope}",
+        "Rejected setups",
+        "Exam setups redrawn due to insufficient target visibility along the route{scope}",
         "lower",
         ", {kind} targets only",
     ),
     Family(
         "fire_on_target",
-        "Shots on target at fire time",
-        "Share of the rounds fired in sight at the moving target that the simulator scored as hits{scope}",
+        "Moving-target hit rate",
+        "Fraction of in-sight rounds hitting a moving target{scope}",
         "higher",
     ),
     Family(
         "fire_on_target_run",
-        "Shots on target at run speed",
-        "Share of the rounds fired in sight at a ground speed of at least 125 units per second that the simulator"
-        " scored as hits, in a run with orders{scope}",
+        "Run-speed hit rate",
+        "Fraction of in-sight rounds hitting while moving at least 125 u/s under orders{scope}",
         "higher",
     ),
     Family(
         "ordered_fire_rate",
-        "Fire rate under a fire order",
-        "Rounds per second in the steps in sight where the order says fire = yes, leaving out the steps with the"
-        " weapon lowered, in a run with orders{scope}",
+        "Ordered fire rate",
+        "Rounds per second while in sight with fire ordered (excluding lowered weapon){scope}",
         "higher",
     ),
     Family(
         "rounds_against_order",
-        "Rounds against the order",
-        "Mean rounds per episode fired while the order says fire = no, in a run with orders{scope}",
+        "Hold-fire rounds",
+        "Mean rounds per episode fired during a hold-fire order{scope}",
         "lower",
     ),
     Family(
         "bad_reload_seconds",
-        "Badly timed gun seconds in sight",
-        "Mean seconds per episode of avoidable bad gun timing with the enemy in sight: the firing time of the rounds"
-        " a reload begun with rounds still in the clip threw away, and the time empty with no reload begun{scope}",
+        "Poor reload timing (s)",
+        "Mean avoidable downtime (s) in sight: wasted firing time from premature reloads plus time spent empty "
+        "without reloading{scope}",
         "lower",
     ),
     Family(
         "lead",
-        "Lead on moving targets",
-        "Degrees the view is ahead of the moving target, mean over the steps where it moved"
-        " (observed only: bullets are hitscan){scope}",
+        "Target lead",
+        "Mean degrees aimed ahead of a moving target (diagnostic only — bullets are hitscan){scope}",
         "higher",
     ),
     Family(
         "exposed_seconds",
-        "Seconds in sight",
-        "Mean seconds the bot stood in the target's line of sight{scope}",
+        "Exposure time",
+        "Mean seconds spent in the target's line of sight{scope}",
         "lower",
         ", {kind} scenario only",
     ),
     Family(
         "success",
-        "Throws on target",
-        "Share of grenade throws that went off close to the target{scope}",
+        "Grenades on target",
+        "Fraction of grenade throws detonating near the target{scope}",
         "higher",
         ", {kind} throws only",
     ),
     Family(
         "error",
-        "Landing error",
-        "Mean distance in map units from where the grenade went off to the target{scope}",
+        "Grenade landing error",
+        "Mean detonation distance (units) from the target{scope}",
         "lower",
         ", {kind} throws only",
     ),
     Family(
         "dwell",
-        "Seconds on the ground",
-        "Mean seconds the grenade lay on the ground before it went off{scope}",
+        "Grenade fuse dwell",
+        "Mean seconds a grenade sat on the ground before detonating{scope}",
         "lower",
         ", {kind} throws only",
     ),
-    Family("path_error", "Path error", "Mean distance in map units from the bot to its route", "lower"),
-    Family("return", "Return", "Mean total reward of an exam episode", "higher"),
-    Family(
-        "lives_ratio",
-        "Lives ratio",
-        "Enemy lives the bots took for each life they lost",
-        "higher",
-    ),
-    Family("exchange_ratio", "Exchange ratio", "Enemies the bots killed for each death of their own", "higher"),
-    Family("objective_success", "Objectives taken", "Share of exam rounds where the bots took the objective", "higher"),
+    Family("path_error", "Path error", "Mean distance (units) from the bot to its planned route", "lower"),
+    Family("return", "Return", "Mean total episode reward", "higher"),
+    Family("lives_ratio", "Lives ratio", "Enemy lives taken per friendly life lost", "higher"),
+    Family("exchange_ratio", "Exchange ratio", "Enemies killed per friendly death", "higher"),
+    Family("objective_success", "Objectives captured", "Fraction of exam rounds capturing the objective", "higher"),
     Family(
         "attack_lead",
-        "Attack, lead over the bar",
-        "How far the attack measure is above 1.1 times the scripted commander's, at the mid tier and mid skill",
+        "Attack margin",
+        "Margin above 1.1x scripted commander attack score (mid tier, mid skill)",
         "higher",
     ),
     Family(
         "attack_lead_stock",
-        "Attack on stock bots, lead over the bar",
-        "How far the attack measure against the game's stock bots is above 1.1 times the scripted commander's",
+        "Attack margin (stock bots)",
+        "Margin above 1.1x scripted commander attack score vs. stock bots",
         "higher",
     ),
     Family(
         "defend_lead",
-        "Defence, lead over the bar",
-        "How far the share of objectives lost stays below 0.9 times what the scripted defenders lose",
+        "Defense margin",
+        "Margin below 0.9x scripted defenders' objective loss rate",
         "higher",
     ),
     Family(
         "exam_rules_held",
-        "Exam rules that hold",
-        "Share of the pass rules of the attack and defend exams that hold",
+        "Exam rules passing",
+        "Fraction of attack and defense exam pass rules satisfied",
         "higher",
     ),
-    Family("win_rate", "Round win rate", "Share of exam rounds the bots won", "higher"),
-    # What a unified-core training run logs for each iteration (`metrics.jsonl`). A key with no better
-    # direction gets no arrow: it is a setting, a count, or a number that is good or bad only in context.
+    Family("win_rate", "Round win rate", "Fraction of exam rounds won", "higher"),
+    # Unified-core per-iteration metrics (`metrics.jsonl`). Empty `better` omits the direction arrow.
     Family(
         "mean_reward",
         "Mean reward per step",
-        "Reward per rollout step as the environment paid it, before HER relabelling",
+        "Environment reward per rollout step before HER relabeling",
         "higher",
     ),
     Family(
         "explained_variance",
         "Explained variance",
-        "Share of the return variance that the value network predicted, 1 is exact",
+        "Fraction of return variance explained by the value network (1.0 = exact)",
         "higher",
     ),
-    Family("value_loss", "Value loss", "Loss of the value network, small also with little reward to predict", ""),
-    Family("policy_loss", "Policy loss", "PPO clipped surrogate loss, not a measure of how well the policy plays", ""),
-    Family("entropy", "Entropy", "Randomness of the action distribution, summed over the action dimensions", ""),
+    Family("value_loss", "Value loss", "Value network loss (also small when reward variance is low)", ""),
+    Family("policy_loss", "Policy loss", "PPO clipped surrogate loss (not a direct measure of play strength)", ""),
+    Family("entropy", "Entropy", "Action distribution entropy summed across action dimensions", ""),
     Family(
         "approx_kl",
-        "Policy change (KL)",
-        "Approximate KL divergence of the policy update, a high value ends the epochs early",
+        "Approx KL",
+        "Approximate KL divergence of the policy update; high values trigger early epoch stop",
         "",
     ),
-    Family("clip_fraction", "Clip fraction", "Share of samples whose probability ratio left the PPO clip range", ""),
-    Family("epochs_run", "Epochs run", "PPO epochs that ran in the iteration", ""),
+    Family("clip_fraction", "Clip fraction", "Fraction of samples clipped by the PPO ratio bound", ""),
+    Family("epochs_run", "Epochs run", "PPO epochs executed in the iteration", ""),
     Family(
         "her_mean_reward",
-        "Reward after HER relabelling",
-        "Reward per step after HER, a relabelled step pays 1 for a met goal, else 0",
+        "HER step reward",
+        "Step reward after HER relabeling (1 on achieved goal, 0 otherwise)",
         "",
     ),
     Family(
         "her_relabeled_frac",
-        "Steps relabelled by HER",
-        "Share of rollout steps whose goal HER replaced with a later one",
+        "HER relabeled fraction",
+        "Fraction of rollout steps relabeled with a future achieved goal",
         "",
     ),
     Family(
         "pickup_completion_rate",
-        "Pickup orders completed, share",
-        "Completed over given pickup orders since the process started, 0 with none given",
+        "Pickup completion rate",
+        "Cumulative completed / issued pickup orders (0 if none issued)",
         "higher",
     ),
-    Family("pickup_ordered", "Pickup orders given", "Pickup orders given in the iteration", ""),
-    Family("pickup_completed", "Pickup orders completed", "Pickup orders completed in the iteration", ""),
-    Family("pickup_ordered_total", "Pickup orders given, total", "Pickup orders given since the process started", ""),
-    Family(
-        "pickup_completed_total",
-        "Pickup orders completed, total",
-        "Pickup orders completed since the process started",
-        "",
-    ),
+    Family("pickup_ordered", "Pickup orders (iter)", "Pickup orders issued this iteration", ""),
+    Family("pickup_completed", "Pickups completed (iter)", "Pickup orders completed this iteration", ""),
+    Family("pickup_ordered_total", "Pickup orders (total)", "Cumulative pickup orders issued", ""),
+    Family("pickup_completed_total", "Pickups completed (total)", "Cumulative pickup orders completed", ""),
     Family(
         "pfsp_opponent_win_rate",
-        "Win rate against the opponent",
-        "Running win rate against this iteration's opponent, which changes between iterations",
+        "Opponent win rate",
+        "Running win rate against the current iteration's opponent",
         "",
     ),
-    Family("pfsp_opponent_idx", "Opponent slot", "Pool slot of the opponent, slot 0 is the scripted one", ""),
-    Family("pfsp_pool_size", "Opponents in the pool", "Number of opponents in the pool", ""),
-    Family("pfsp_episodes", "Finished episodes", "Episodes that ended in the iteration and count for the win rate", ""),
+    Family("pfsp_opponent_idx", "Opponent slot", "Opponent pool index (slot 0 = scripted baseline)", ""),
+    Family("pfsp_pool_size", "Opponent pool size", "Total opponents in the PFSP pool", ""),
+    Family("pfsp_episodes", "PFSP episodes", "Completed episodes contributing to opponent win rate this iteration", ""),
     Family(
         "pfsp_use_learned",
         "Learned opponent",
-        "1 for an earlier snapshot of the policy as opponent, 0 for the scripted one",
+        "1 if playing a learned snapshot, 0 if playing the scripted baseline",
         "",
     ),
 )
@@ -401,9 +379,9 @@ FAMILIES: Final[tuple[Family, ...]] = (
 
 @dataclass(frozen=True)
 class MetricHelp:
-    family: str  # the key of the family
-    label: str  # the family's label, for the group
-    kind: str  # the variant ("flat"), or "" for a metric with none
+    family: str  # family key
+    label: str  # family label for section headers
+    kind: str  # variant suffix (e.g. "flat"), or "" if none
     description: str
     better: str
 
@@ -417,7 +395,7 @@ class MetricHelp:
 
 
 def help_for(key: str) -> MetricHelp | None:
-    """The help of a metric key, or None when no family matches it."""
+    """Return help metadata for `key`, or None if no family matches."""
     for family in sorted(FAMILIES, key=lambda f: -len(f.key)):
         if key == family.key:
             kind = ""
@@ -427,6 +405,6 @@ def help_for(key: str) -> MetricHelp | None:
             continue
         scope = family.scope.format(kind=kind.replace("_", " ")) if kind and family.scope else ""
         if kind in RANGE_SPANS:
-            scope = f", episodes that start {RANGE_SPANS[kind]} units from the target"
+            scope = f", starting {RANGE_SPANS[kind]} units from target"
         return MetricHelp(family.key, family.label, kind, family.description.format(scope=scope), family.better)
     return None

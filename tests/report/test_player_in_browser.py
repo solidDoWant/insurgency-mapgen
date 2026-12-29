@@ -285,9 +285,7 @@ def test_the_header_names_the_map_and_the_3d_view_opens_it_with_the_region_in_vi
 ) -> None:
     with browser.open(player_on_second_map, 1920, 1080) as page:
         page.settle(3000)
-        assert "synthetic_map, region around area 11" in page.evaluate(
-            "document.getElementById('header-line').textContent"
-        )
+        assert "synthetic_map, area 11" in page.evaluate("document.getElementById('header-line').textContent")
         frame = "document.getElementById('view3d').contentWindow"
         assert page.evaluate(f"{frame}.document.getElementById('pick-map').value") == "synthetic_map"
         state = page.evaluate("window.view3dState")
@@ -373,10 +371,10 @@ def test_the_2d_view_draws_outside_areas_the_region_outline_and_walls_with_a_leg
         assert page.evaluate("document.getElementById('legend').open") is False
         page.click("#legend summary")
         legend = page.text("#legend")
-        assert "Walkable, outside this episode's region" in legend
+        assert "Outside region" in legend
         assert "Region outline" in legend
         assert "Wall" in legend
-        assert "the goal the bot is to reach" in legend
+        assert "Purple diamond marking the goal" in legend
         assert "up to the goal" in legend
         page.screenshot(1920, 1080, tmp_path / "player-ground.png")
 

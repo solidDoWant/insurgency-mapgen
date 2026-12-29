@@ -197,7 +197,7 @@ def _texts(doc: dict[str, Any]) -> dict[str, str]:
         "resumes": _resumes_text(doc),
         "phase": doc["phase"] or none,
         "step": f"{doc['step']} of {total}" if total is not None else str(doc["step"]),
-        "eta": "none" if doc["eta_seconds"] is None else f"about {_text(doc['eta_seconds'])}",
+        "eta": "none" if doc["eta_seconds"] is None else f"~{_text(doc['eta_seconds'])}",
         "episodes_per_minute": none if doc["episodes_per_minute"] is None else f"{doc['episodes_per_minute']:.0f}",
         "wall": none if doc["wall_seconds"] is None else _text(doc["wall_seconds"]),
         "device": device or none,
@@ -342,7 +342,7 @@ def _panel(doc: dict[str, Any], rows: tuple[str, ...] = PANEL_ROWS) -> str:
 
 def _stage_facts(entry: dict[str, Any]) -> str:
     best = "not recorded" if entry["best_checkpoint"] is None else f"step {entry['best_checkpoint']}"
-    passed = "not decided yet" if entry["passed"] is None else _yes_no(entry["passed"])
+    passed = "pending" if entry["passed"] is None else _yes_no(entry["passed"])
     window = ""
     if entry["plateau"] is not None:
         window = f" (steps {entry['plateau']['from']:g} to {entry['plateau']['to']:g})"
@@ -577,7 +577,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (base.DashboardError, OSError) as error:
             self._send(
                 HTTPStatus.SERVICE_UNAVAILABLE,
-                f"The run folder cannot be read yet: {error}\n".encode(),
+                f"Run folder not readable yet: {error}\n".encode(),
                 "text/plain; charset=utf-8",
             )
 
@@ -704,7 +704,7 @@ class _Handler(BaseHTTPRequestHandler):
             with self.server.map_lock:  # one build at a time: a map takes much memory
                 body = map_cache.map_data(self.server.maps_dir, name, self.server.map_cache)
         except Exception as error:  # a broken export must answer, not drop the connection
-            message = f"The map {name} cannot be drawn: {error}\n".encode()
+            message = f"Failed to render map {name}: {error}\n".encode()
             self._send(HTTPStatus.SERVICE_UNAVAILABLE, message, "text/plain; charset=utf-8")
             return
         self._send(HTTPStatus.OK, body, "text/javascript; charset=utf-8")

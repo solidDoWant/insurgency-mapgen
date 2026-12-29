@@ -635,7 +635,7 @@ def test_the_event_log_filters_marks_the_current_moment_and_jumps_on_a_click(bro
         box = "document.querySelector('[data-log=KIND]')"
         # In order of time, without the shot until it is asked for, and with a filter only for the types it holds.
         assert page.evaluate(rows) == [
-            "0.5 sA1 started a reload",
+            "0.5 sA1 reloaded",
             "1.0 sA0 killed D1",
             "2.0 sObjective A captured",
             "2.5 sD1 switched to m4a1",

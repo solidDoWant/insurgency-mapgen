@@ -11,9 +11,9 @@ from typing import Any, Final
 from mapgen.report.site_charts import Series, line_chart
 
 RATIO_TITLES: Final = {
-    "outnumbered": "when outnumbered",
-    "even": "at even numbers",
-    "outnumbering": "when outnumbering the enemy",
+    "outnumbered": "outnumbered",
+    "even": "even numbers",
+    "outnumbering": "outnumbering",
 }
 SIDES: Final = (("learner", "ours"), ("opponent", "theirs"))
 
@@ -34,14 +34,11 @@ def concentration_charts(rows: Sequence[dict[str, Any]]) -> str:
             )
             series.append(Series(cls, points))
         if any(s.points for s in series):
-            charts.append(
-                line_chart(f"Share of damage into enemies who died, {title}", series, [], better=None, floor_zero=True)
-            )
+            charts.append(line_chart(f"Damage concentration ({title})", series, [], better=None, floor_zero=True))
     if not charts:
         return ""
     return (
-        '<p class="muted">The share of the damage a side dealt that went into enemies who died '
-        "(damage before the death counts). A share near 1 means focus fire; a low share means damage spread over "
-        "survivors. Information only: no rule or reward reads it.</p>"
+        '<p class="muted">Fraction of team damage dealt to enemies that died (including prior hits). '
+        "Near 1.0 indicates focused fire; lower values indicate damage spread across survivors (diagnostic only).</p>"
         f'<div class="charts spaced">{"".join(charts)}</div>'
     )

@@ -89,7 +89,7 @@ def test_a_deep_link_waits_for_its_step_and_survives_a_missing_one(
     with browser.open(url + "?a=77&episode=0&tick=3&bot=1", 1440, 900) as page:
         page.settle(3000)
         assert page.evaluate(frame) == ["0", ""]
-        assert "not here. This is step 4000, episode 0." in page.text("#load-note")
+        assert "showing step 4000, episode 0." in page.text("#load-note")
         assert page.evaluate("location.search") == "?a=4000&episode=0"
 
 

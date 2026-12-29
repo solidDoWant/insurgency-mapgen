@@ -240,7 +240,7 @@ def test_the_return_of_an_episode_comes_from_the_trajectory_file(run: Path, tmp_
 def test_the_legend_names_every_mark_the_map_draws(run: Path, tmp_path: Path) -> None:
     page = _page(run, tmp_path)
     legend = page[page.index('id="legend"') : page.index('id="keys-button"')]
-    for name in ("Path taken", "Scripted path", "Aim line", "Target", "Start", "Goal", "Walls and height"):
+    for name in ("Path taken", "Scripted path", "Aim line", "Target", "Start", "Goal", "Walkable terrain"):
         assert f"{name}:" in legend
     assert legend.count("title=") == len(texts.LEGEND)
 
@@ -331,7 +331,7 @@ def test_stage_pages_label_the_raw_replay_file_as_a_download(run: Path, tmp_path
     out = tmp_path / "site"
     site.write_site(run, out)
     html = "".join(p.read_text(encoding="utf-8") for p in sorted(out.glob("stage-*.html")))
-    assert ">download replay data</a>" in html
+    assert ">Download JSON</a>" in html
     assert re.search(r">step-\d+\.json<", html) is None
 
 
@@ -579,7 +579,7 @@ def test_a_light_record_accepts_only_an_end_inside_the_episode(run: Path, end: d
 
 
 def test_an_aim_stage_name_reads_as_the_aim_task() -> None:
-    assert player.task_text("level0-2-aim") == "Aim at the target and hit it."
+    assert player.task_text("level0-2-aim") == dict(texts.STAGE_TASKS)["aim"]
 
 
 def test_the_page_marks_what_only_a_two_bot_replay_uses_and_has_a_match_banner(run: Path, tmp_path: Path) -> None:
@@ -595,7 +595,7 @@ def test_the_page_marks_what_only_a_two_bot_replay_uses_and_has_a_match_banner(r
 
 def test_the_player_page_offers_a_wall_slice_pin_that_follows_the_bot_by_default(run: Path, tmp_path: Path) -> None:
     page = _page(run, tmp_path)
-    assert re.search(r'<select id="wall-pin"><option value="follow">follow the bot</option>', page)
+    assert re.search(rf'<select id="wall-pin"><option value="follow">{texts.DOCK["walls_follow"]}</option>', page)
 
 
 def test_the_player_script_labels_the_wall_slice_and_holds_it_near_a_boundary() -> None:

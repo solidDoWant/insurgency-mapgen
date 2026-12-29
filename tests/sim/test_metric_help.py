@@ -26,7 +26,7 @@ def test_the_per_terrain_variants_share_one_family() -> None:
     families = {help_for(f"reach_rate_{kind}").family for kind in ("flat", "slope", "stairs", "drop")}  # ty: ignore[missing-union-attribute]
     assert families == {"reach_rate"}
     assert help_for("reach_rate_flat").description == (  # ty: ignore[missing-union-attribute]
-        "Share of exam episodes where the bot reached its goal, flat regions only"
+        "Fraction of exam episodes where the bot reached its goal, flat regions only"
     )
 
 
