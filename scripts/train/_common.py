@@ -778,7 +778,11 @@ def evaluate_cached_l0_combat_exam(
     )
 
 
-def export_replays_cpu(
+DEFAULT_REPLAY_WAIT_TIMEOUT_S: Final[float] = 1800.0
+_REPLAY_SUPPORTED_LEVELS: Final[frozenset[str]] = frozenset({"level0", "level1"})
+
+
+def build_replay_export_cmd(
     run_dir: Path,
     maps_dir: Path,
     *,
@@ -789,8 +793,8 @@ def export_replays_cpu(
     keep: int = 2,
     max_ticks: int = 1800,
     seed: int = 42,
-) -> int:
-    """Export dashboard replays in a CPU-only subprocess so GPU memory is never contended."""
+) -> list[str]:
+    """Build the ``python -m mapgen.sim.core_replays`` command for a checkpoint."""
     cmd = [
         sys.executable,
         "-m",
@@ -812,14 +816,144 @@ def export_replays_cpu(
     ]
     if l0_checkpoint is not None:
         cmd.extend(["--l0", str(l0_checkpoint)])
+    return cmd
 
-    env = {
-        **os.environ,
-        "JAX_PLATFORMS": "cpu",
-        "MAPGEN_SIM_DEVICE": "cpu",
-    }
-    completed = subprocess.run(cmd, env=env, check=False)
+
+def build_cpu_replay_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return a CPU-only subprocess environment that never contends with GPU training."""
+    env = dict(os.environ if base_env is None else base_env)
+    env["CUDA_VISIBLE_DEVICES"] = ""
+    env["JAX_PLATFORMS"] = "cpu"
+    env["MAPGEN_SIM_DEVICE"] = "cpu"
+    return env
+
+
+def resolve_pass_checkpoint_name(
+    checkpoints_dir: Path,
+    *,
+    step: int,
+    snap_dir: Path | None = None,
+) -> str:
+    """Return the checkpoint directory name under ``checkpoints_dir`` for a completed pass."""
+    if snap_dir is not None and snap_dir.is_dir():
+        return snap_dir.name
+    for candidate in (f"{SNAPSHOT_PREFIX}{step:06d}", f"step_{step:06d}"):
+        if (checkpoints_dir / candidate).is_dir():
+            return candidate
+    return LATEST_CHECKPOINT_NAME
+
+
+def export_replays_cpu(
+    run_dir: Path,
+    maps_dir: Path,
+    *,
+    checkpoint: str = BEST_SYMLINK_NAME,
+    l0_checkpoint: Path | None = None,
+    held_out: Sequence[str] = EXAM_MAP_NAMES,
+    episodes: int = 16,
+    keep: int = 2,
+    max_ticks: int = 1800,
+    seed: int = 42,
+) -> int:
+    """Export dashboard replays in a CPU-only subprocess so GPU memory is never contended."""
+    cmd = build_replay_export_cmd(
+        run_dir,
+        maps_dir,
+        checkpoint=checkpoint,
+        l0_checkpoint=l0_checkpoint,
+        held_out=held_out,
+        episodes=episodes,
+        keep=keep,
+        max_ticks=max_ticks,
+        seed=seed,
+    )
+    completed = subprocess.run(cmd, env=build_cpu_replay_env(), check=False)
     return int(completed.returncode)
+
+
+def spawn_pass_replay_export(
+    run_dir: Path,
+    maps_dir: Path,
+    *,
+    checkpoint: str,
+    l0_checkpoint: Path | None = None,
+    held_out: Sequence[str] = EXAM_MAP_NAMES,
+    episodes: int = 16,
+    keep: int = 2,
+    max_ticks: int = 1800,
+    seed: int = 42,
+) -> subprocess.Popen[bytes] | None:
+    """Spawn a non-blocking CPU-only replay export subprocess for one completed pass.
+
+    Returns ``None`` without spawning when the checkpoint's ``meta.json`` declares a level that
+    ``mapgen.sim.core_replays`` does not support (such as ``level2``).
+    """
+    meta_path = run_dir / "checkpoints" / checkpoint / "meta.json"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+        if isinstance(meta, dict):
+            level = meta.get("level")
+            if isinstance(level, str) and level not in _REPLAY_SUPPORTED_LEVELS:
+                return None
+
+    cmd = build_replay_export_cmd(
+        run_dir,
+        maps_dir,
+        checkpoint=checkpoint,
+        l0_checkpoint=l0_checkpoint,
+        held_out=held_out,
+        episodes=episodes,
+        keep=keep,
+        max_ticks=max_ticks,
+        seed=seed,
+    )
+    run_dir.mkdir(parents=True, exist_ok=True)
+    log_path = run_dir / f"replays_export_{checkpoint}.log"
+    with log_path.open("wb") as log_file:
+        return subprocess.Popen(
+            cmd,
+            env=build_cpu_replay_env(),
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+        )
+
+
+def wait_for_replay_exports(
+    exports: Sequence[tuple[str, subprocess.Popen[bytes]]],
+    *,
+    timeout_s: float = DEFAULT_REPLAY_WAIT_TIMEOUT_S,
+) -> dict[str, int | None]:
+    """Wait for background replay export subprocesses to finish and return their exit codes."""
+    results: dict[str, int | None] = {}
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    for ckpt_name, proc in exports:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            results[ckpt_name] = int(proc.wait(timeout=remaining))
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5.0)
+            results[ckpt_name] = None
+    return results
+
+
+def summarize_replay_exit_code(exit_codes: Mapping[str, int | None]) -> int | None:
+    """Collapse per-pass replay exit codes into a single summary status code."""
+    if not exit_codes:
+        return None
+    for code in exit_codes.values():
+        if code is None:
+            return None
+        if code != 0:
+            return int(code)
+    return 0
 
 
 def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
@@ -875,9 +1009,9 @@ def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--export-replays",
-        action="store_true",
-        default=False,
-        help="Export CPU-only dashboard replays after training completes.",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Export CPU-only dashboard replays in the background after each pass (default: True).",
     )
     parser.add_argument("--replay-episodes", type=int, default=16, help="Episodes per map for replay export.")
     parser.add_argument("--replay-keep", type=int, default=2, help="Episodes kept per map for replay export.")

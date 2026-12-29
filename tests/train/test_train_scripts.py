@@ -697,3 +697,167 @@ def test_train_l0_curriculum_pass_wires_directives_and_spawn_probabilities(
         assert wrapper_calls[0]["directive_renew_ticks"] == 60
     else:
         assert wrapper_calls == []
+
+
+@pytest.mark.parametrize(
+    ("script_name", "extra_args"),
+    [
+        ("train_l0.py", []),
+        ("train_l1.py", ["--l0-checkpoint", "l0_ckpt"]),
+        ("train_l2.py", ["--l0-checkpoint", "l0_ckpt", "--l1-checkpoint", "l1_ckpt"]),
+    ],
+)
+def test_export_replays_defaults_true_and_no_export_replays_disables_it(
+    tmp_path: Path,
+    script_name: str,
+    extra_args: list[str],
+) -> None:
+    resolved_extra = [str(tmp_path / arg) if arg.endswith("_ckpt") else arg for arg in extra_args]
+    base_args = [
+        "--maps-dir",
+        str(tmp_path / "maps"),
+        "--out-dir",
+        str(tmp_path / "run"),
+        "--cache-dir",
+        str(tmp_path / "cache"),
+        *resolved_extra,
+        "--dry-run",
+    ]
+    rc_default, plan_default, stderr_default = _run_cli(script_name, base_args)
+    assert rc_default == 0, stderr_default
+    assert plan_default["export_replays"] is True
+
+    rc_disabled, plan_disabled, stderr_disabled = _run_cli(script_name, [*base_args, "--no-export-replays"])
+    assert rc_disabled == 0, stderr_disabled
+    assert plan_disabled["export_replays"] is False
+
+
+def test_train_pipeline_no_export_replays_propagates_to_all_stages(tmp_path: Path) -> None:
+    rc, plan, stderr = _run_cli(
+        "train_pipeline.py",
+        [
+            "--levels",
+            "l0,l1,l2",
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "pipeline_no_replays"),
+            "--no-export-replays",
+            "--dry-run",
+        ],
+    )
+    assert rc == 0, stderr
+    for stage in plan["stages"]:
+        assert "--no-export-replays" in stage["argv"]
+        assert "--export-replays" not in stage["argv"]
+
+
+def test_spawn_pass_replay_export_uses_cpu_only_env_and_log_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    common = _load_script_module("_common")
+    run_dir = tmp_path / "run_l1"
+    maps_dir = tmp_path / "maps"
+    l0_ckpt = tmp_path / "l0" / "checkpoints" / "best"
+
+    captured: dict[str, Any] = {}
+
+    class _FakePopen:
+        def __init__(self, cmd: list[str], **kwargs: Any) -> None:
+            captured["cmd"] = list(cmd)
+            captured["env"] = dict(kwargs["env"])
+            captured["stderr"] = kwargs["stderr"]
+            captured["stdout_name"] = kwargs["stdout"].name
+            self.returncode = 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            del timeout
+            return self.returncode
+
+    monkeypatch.setattr(subprocess, "Popen", _FakePopen)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("JAX_PLATFORMS", "cuda")
+
+    proc = common.spawn_pass_replay_export(
+        run_dir,
+        maps_dir,
+        checkpoint="snap_step_000100",
+        l0_checkpoint=l0_ckpt,
+        held_out=("heights_coop", "revolt_coop"),
+        episodes=16,
+        keep=2,
+        max_ticks=1800,
+        seed=42,
+    )
+    assert isinstance(proc, _FakePopen)
+    assert captured["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    assert captured["env"]["JAX_PLATFORMS"] == "cpu"
+    assert captured["env"]["MAPGEN_SIM_DEVICE"] == "cpu"
+    assert captured["stderr"] == subprocess.STDOUT
+    assert Path(captured["stdout_name"]) == run_dir / "replays_export_snap_step_000100.log"
+    assert captured["cmd"] == [
+        sys.executable,
+        "-m",
+        "mapgen.sim.core_replays",
+        str(run_dir),
+        str(maps_dir),
+        "--checkpoint",
+        "snap_step_000100",
+        "--episodes",
+        "16",
+        "--keep",
+        "2",
+        "--max-ticks",
+        "1800",
+        "--seed",
+        "42",
+        "--held-out",
+        "heights_coop",
+        "revolt_coop",
+        "--l0",
+        str(l0_ckpt),
+    ]
+
+    exit_codes = common.wait_for_replay_exports([("snap_step_000100", proc)])
+    assert exit_codes == {"snap_step_000100": 0}
+    assert common.summarize_replay_exit_code(exit_codes) == 0
+
+
+def test_spawn_pass_replay_export_skips_level2_checkpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    common = _load_script_module("_common")
+    run_dir = tmp_path / "run_l2"
+    ckpt_dir = run_dir / "checkpoints" / "snap_step_000100"
+    ckpt_dir.mkdir(parents=True)
+    (ckpt_dir / "meta.json").write_text(json.dumps({"level": "level2", "step": 100}), encoding="utf-8")
+
+    def _fail_popen(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("Popen must not be called for unsupported level2 checkpoints")
+
+    monkeypatch.setattr(subprocess, "Popen", _fail_popen)
+    proc = common.spawn_pass_replay_export(
+        run_dir,
+        tmp_path / "maps",
+        checkpoint="snap_step_000100",
+    )
+    assert proc is None
+
+
+def test_resolve_pass_checkpoint_name_prefers_snapshot_then_step_then_latest(tmp_path: Path) -> None:
+    common = _load_script_module("_common")
+    ckpt_dir = tmp_path / "checkpoints"
+    ckpt_dir.mkdir()
+
+    assert common.resolve_pass_checkpoint_name(ckpt_dir, step=100) == "latest"
+
+    step_dir = ckpt_dir / "step_000100"
+    step_dir.mkdir()
+    assert common.resolve_pass_checkpoint_name(ckpt_dir, step=100) == "step_000100"
+
+    snap_dir = ckpt_dir / "snap_step_000100"
+    snap_dir.mkdir()
+    assert common.resolve_pass_checkpoint_name(ckpt_dir, step=100) == "snap_step_000100"
+    assert common.resolve_pass_checkpoint_name(ckpt_dir, step=100, snap_dir=snap_dir) == "snap_step_000100"

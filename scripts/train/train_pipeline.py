@@ -114,9 +114,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=None, help="Override --seed for all selected levels.")
     parser.add_argument(
         "--export-replays",
-        action="store_true",
-        default=False,
-        help="Forward --export-replays to L0 and L1 stages.",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Forward --export-replays to L0 and L1 stages (default: True; --no-export-replays disables all).",
     )
     parser.add_argument("--l0-args", type=str, default="", help="Extra CLI arguments appended to train_l0.py.")
     parser.add_argument("--l1-args", type=str, default="", help="Extra CLI arguments appended to train_l1.py.")
@@ -186,8 +186,11 @@ def build_pipeline_plan(args: argparse.Namespace) -> dict[str, Any]:
         elif level == "l2":
             assert l0_ckpt is not None and l1_ckpt is not None
             cmd.extend(["--l0-checkpoint", str(l0_ckpt), "--l1-checkpoint", str(l1_ckpt)])
-        if args.export_replays and level in ("l0", "l1"):
-            cmd.append("--export-replays")
+        if args.export_replays:
+            if level in ("l0", "l1"):
+                cmd.append("--export-replays")
+        else:
+            cmd.append("--no-export-replays")
         cmd.extend(extra_by_level[level])
         stages.append(
             {
