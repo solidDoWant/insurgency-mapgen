@@ -193,7 +193,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "min_controlled_bots": int(args.min_controlled_bots),
             "capture_progress_scale": float(args.capture_progress_scale),
             "stage_complete_reward": float(args.stage_complete_reward),
-            "obs_min_std": float(args.obs_min_std),
+            "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),

@@ -4,13 +4,19 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Final, cast
+
+if TYPE_CHECKING:
+    from mapgen.sim.core.map_bridge import MapSpec
+    from mapgen.sim.core.train_runner import CoreTrainConfig, CoreTrainResult
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -39,6 +45,141 @@ from _common import (  # noqa: E402
     resolve_checkpoint_path,
     write_summary_json,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class L0CurriculumPass:
+    """One pass of the progressive sight-in -> ramp -> full-combat Level-0 curriculum."""
+
+    name: str
+    num_allies: int
+    num_enemies: int
+    randomize_team_sizes: bool
+    scatter_enemies: bool
+    randomize_initial_state: bool
+    aim_jitter_deg: float
+    engagement_range: tuple[float, float]
+    max_contact_delay_ticks: int
+    horizon: int
+    learning_rate: float
+    clip_eps: float
+    ent_coef: float
+    max_ticks: int
+
+    def to_dict(self, *, pass_num: int) -> dict[str, Any]:
+        """Serialize this curriculum pass for ``--dry-run`` plans and summary JSON."""
+        return {
+            "pass": int(pass_num),
+            "name": self.name,
+            "num_allies": int(self.num_allies),
+            "num_enemies": int(self.num_enemies),
+            "randomize_team_sizes": bool(self.randomize_team_sizes),
+            "scatter_enemies": bool(self.scatter_enemies),
+            "randomize_initial_state": bool(self.randomize_initial_state),
+            "aim_jitter_deg": float(self.aim_jitter_deg),
+            "engagement_range": [float(self.engagement_range[0]), float(self.engagement_range[1])],
+            "max_contact_delay_ticks": int(self.max_contact_delay_ticks),
+            "horizon": int(self.horizon),
+            "learning_rate": float(self.learning_rate),
+            "clip_eps": float(self.clip_eps),
+            "ent_coef": float(self.ent_coef),
+            "max_ticks": int(self.max_ticks),
+        }
+
+
+DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
+    L0CurriculumPass(
+        name="sight_in",
+        num_allies=0,
+        num_enemies=1,
+        randomize_team_sizes=False,
+        scatter_enemies=False,
+        randomize_initial_state=False,
+        aim_jitter_deg=3.0,
+        engagement_range=(150.0, 600.0),
+        max_contact_delay_ticks=0,
+        horizon=64,
+        learning_rate=3e-4,
+        clip_eps=0.20,
+        ent_coef=0.002,
+        max_ticks=300,
+    ),
+    L0CurriculumPass(
+        name="ramp",
+        num_allies=1,
+        num_enemies=3,
+        randomize_team_sizes=True,
+        scatter_enemies=True,
+        randomize_initial_state=True,
+        aim_jitter_deg=12.0,
+        engagement_range=(150.0, 1400.0),
+        max_contact_delay_ticks=20,
+        horizon=96,
+        learning_rate=1.5e-4,
+        clip_eps=0.15,
+        ent_coef=0.0012,
+        max_ticks=400,
+    ),
+    L0CurriculumPass(
+        name="combat_mid",
+        num_allies=2,
+        num_enemies=5,
+        randomize_team_sizes=True,
+        scatter_enemies=True,
+        randomize_initial_state=True,
+        aim_jitter_deg=20.0,
+        engagement_range=(150.0, 1800.0),
+        max_contact_delay_ticks=40,
+        horizon=128,
+        learning_rate=8e-5,
+        clip_eps=0.12,
+        ent_coef=0.0008,
+        max_ticks=500,
+    ),
+    L0CurriculumPass(
+        name="combat_full",
+        num_allies=3,
+        num_enemies=6,
+        randomize_team_sizes=True,
+        scatter_enemies=True,
+        randomize_initial_state=True,
+        aim_jitter_deg=25.0,
+        engagement_range=(150.0, 2000.0),
+        max_contact_delay_ticks=60,
+        horizon=128,
+        learning_rate=5e-5,
+        clip_eps=0.10,
+        ent_coef=0.0005,
+        max_ticks=600,
+    ),
+    L0CurriculumPass(
+        name="polish",
+        num_allies=3,
+        num_enemies=6,
+        randomize_team_sizes=True,
+        scatter_enemies=True,
+        randomize_initial_state=True,
+        aim_jitter_deg=30.0,
+        engagement_range=(150.0, 2200.0),
+        max_contact_delay_ticks=80,
+        horizon=160,
+        learning_rate=2.5e-5,
+        clip_eps=0.08,
+        ent_coef=0.0003,
+        max_ticks=600,
+    ),
+)
+
+
+def curriculum_pass_for_index(
+    pass_index: int,
+    schedule: Sequence[L0CurriculumPass] = DEFAULT_L0_CURRICULUM,
+) -> L0CurriculumPass:
+    """Return the curriculum stage for ``pass_index``, clamping to the final entry."""
+    if not schedule:
+        raise ValueError("curriculum schedule must be non-empty")
+    idx = max(0, min(pass_index, len(schedule) - 1))
+    return schedule[idx]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -110,6 +251,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint-every", type=int, default=50, help="Checkpoint cadence in steps (default: 50).")
     parser.add_argument("--resume-from", type=Path, default=None, help="Optional checkpoint directory to resume from.")
     parser.add_argument(
+        "--use-curriculum",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use the built-in 5-pass sight-in -> ramp -> combat curriculum schedule (default: True).",
+    )
+    parser.add_argument(
         "--use-bf16",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -122,6 +269,12 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     """Construct the serializable execution plan for L0 training."""
     fit_names = parse_csv_names(args.fit_maps, FIT_MAP_NAMES)
     exam_names = parse_csv_names(args.exam_maps, EXAM_8V8_MAP_NAMES)
+    use_curriculum = bool(args.use_curriculum)
+    curriculum_plan = (
+        [curriculum_pass_for_index(idx).to_dict(pass_num=idx + 1) for idx in range(int(args.passes))]
+        if use_curriculum
+        else []
+    )
     return {
         "level": "level0",
         "maps_dir": str(args.maps_dir),
@@ -132,6 +285,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "passes": int(args.passes),
         "iterations_per_pass": int(args.iterations_per_pass),
         "total_iterations": int(args.passes) * int(args.iterations_per_pass),
+        "use_curriculum": use_curriculum,
+        "curriculum": curriculum_plan,
         "hyperparams": {
             "batch_size": int(args.batch_size),
             "num_minibatches": int(args.num_minibatches),
@@ -147,7 +302,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "directive_renew_ticks": int(args.directive_renew_ticks),
             "randomize_round_clock": bool(args.randomize_round_clock),
             "pickup_order_prob": float(args.pickup_order_prob),
-            "obs_min_std": float(args.obs_min_std),
+            "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),
@@ -163,6 +318,187 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "export_replays": bool(args.export_replays),
         "best_checkpoint": str(args.out_dir / "checkpoints" / BEST_SYMLINK_NAME),
     }
+
+
+def _train_l0_curriculum_pass(
+    fit_specs: Sequence[MapSpec],
+    out_dir: Path,
+    cfg: CoreTrainConfig,
+    stage: L0CurriculumPass,
+) -> CoreTrainResult:
+    """Run one multi-map Level-0 combat curriculum pass over ``make_l0_combat_env_from_map_spec``."""
+    import jax
+    import numpy as np
+
+    from mapgen.atomic import write_text_atomic
+    from mapgen.sim.core.checkpoint import (
+        _read_checkpoint_meta,
+        load_core_checkpoint,
+        save_core_checkpoint,
+    )
+    from mapgen.sim.core.exams_l0 import make_l0_combat_env_from_map_spec
+    from mapgen.sim.core.scripted_policy import scripted_sim_action
+    from mapgen.sim.core.train_runner import (
+        CHECKPOINTS_DIR_NAME,
+        METRICS_NAME,
+        RUN_INFO_NAME,
+        CoreTrainResult,
+        _build_checkpoint_extra_meta,
+        _build_run_info,
+        _compile_map_train_steps,
+        _init_map_carry,
+        _resolve_train_rl_config,
+        _run_training_loop,
+        _set_stage_phase,
+        _write_stages_status,
+    )
+    from mapgen.sim.env_contract import ArraySpec, RolloutCarry
+    from mapgen.sim.heartbeat import FINISHED, Heartbeat
+    from mapgen.sim.rl_norm import obs_min_std_from_meta
+    from mapgen.sim.rl_trainer_core import init_train_state
+
+    active_cfg = cfg
+    if active_cfg.resume_from is not None:
+        active_cfg = dataclasses.replace(
+            active_cfg,
+            obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(active_cfg.resume_from)),
+        )
+
+    map_specs = list(fit_specs)
+    num_maps = len(map_specs)
+    rl_cfg = _resolve_train_rl_config("level0", active_cfg, map_specs[0].config.caps, track_pickups=False)
+    k_init, loop_key = jax.random.split(jax.random.key(active_cfg.seed), 2)
+
+    env_specs: list[Any] = []
+    reset_fns: list[Any] = []
+    step_fns: list[Any] = []
+    for map_spec in map_specs:
+        es_i, rfn_i, sfn_i = make_l0_combat_env_from_map_spec(
+            map_spec,
+            engagement_range=stage.engagement_range,
+            max_ticks=stage.max_ticks,
+            batch_size=active_cfg.batch_size,
+            controlled_agent=active_cfg.controlled_agent,
+            auto_reset=True,
+            npc_policy=scripted_sim_action,
+            aim_jitter_deg=stage.aim_jitter_deg,
+            num_allies=stage.num_allies,
+            num_enemies=stage.num_enemies,
+            randomize_initial_state=stage.randomize_initial_state,
+            randomize_team_sizes=stage.randomize_team_sizes,
+            scatter_enemies=stage.scatter_enemies,
+            max_contact_delay_ticks=stage.max_contact_delay_ticks,
+        )
+        env_specs.append(es_i)
+        reset_fns.append(rfn_i)
+        step_fns.append(sfn_i)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    run_info_path = out_dir / RUN_INFO_NAME
+    metrics_path = out_dir / METRICS_NAME
+    checkpoints_dir = out_dir / CHECKPOINTS_DIR_NAME
+    obs_width = int(np.prod(cast(ArraySpec, env_specs[0].obs_spec).shape))
+    act_width = int(np.prod(cast(ArraySpec, env_specs[0].action_spec).shape))
+    ckpt_extra_meta = _build_checkpoint_extra_meta(
+        map_specs,
+        level="level0",
+        cfg=active_cfg,
+        obs_width=obs_width,
+        stride=1,
+        max_ticks=stage.max_ticks,
+    )
+    run_info = _build_run_info(
+        "level0",
+        map_specs,
+        active_cfg,
+        stride=1,
+        map_digest=str(ckpt_extra_meta["map_digest"]),
+        map_digests=cast(Mapping[str, str], ckpt_extra_meta["map_digests"]),
+        lower_checkpoint_digest=None,
+        l0_checkpoint_digest=None,
+        resolved_npc=scripted_sim_action,
+        opponent_mix_count=0,
+    )
+    write_text_atomic(run_info_path, json.dumps(run_info, indent=2, sort_keys=True) + "\n")
+
+    t0 = time.perf_counter()
+    last_step = 0
+    with Heartbeat(out_dir) as beat:
+        try:
+            _set_stage_phase(beat, out_dir, "level0", f"curriculum:{stage.name}:setup", 0)
+            train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
+            start_step = 0
+            if active_cfg.resume_from is not None:
+                loaded = load_core_checkpoint(active_cfg.resume_from, train_state)
+                train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
+                last_step = start_step
+
+            train_steps = _compile_map_train_steps(
+                env_specs,
+                step_fns,
+                reset_fns,
+                map_specs,
+                rl_cfg=rl_cfg,
+                cfg=active_cfg,
+            )
+            map_carries: list[RolloutCarry] | None = None
+            if num_maps > 1:
+                map_carries = [train_state.carry] + [
+                    _init_map_carry(jax.random.fold_in(k_init, i + 1), reset_fns[i], map_specs[i].tables, active_cfg)
+                    for i in range(1, num_maps)
+                ]
+
+            end_step = start_step + active_cfg.iterations
+            _set_stage_phase(beat, out_dir, "level0", f"curriculum:{stage.name}", start_step)
+
+            train_state, loop_key, final_metrics = _run_training_loop(
+                train_state,
+                train_steps,
+                map_specs,
+                map_carries,
+                level="level0",
+                cfg=active_cfg,
+                start_step=start_step,
+                end_step=end_step,
+                loop_key=loop_key,
+                metrics_path=metrics_path,
+                checkpoints_dir=checkpoints_dir,
+                obs_width=obs_width,
+                act_width=act_width,
+                ckpt_extra_meta=ckpt_extra_meta,
+                track_pickups=False,
+                heartbeat=beat,
+            )
+            last_step = end_step
+
+            latest_ckpt_path = save_core_checkpoint(
+                checkpoints_dir / LATEST_CHECKPOINT_NAME,
+                train_state,
+                level="level0",
+                obs_dim=obs_width,
+                action_dim=act_width,
+                config=active_cfg,
+                step=end_step,
+                prng_key=loop_key,
+                extra_meta=ckpt_extra_meta,
+            )
+            beat.update(phase=f"curriculum:{stage.name}", step=end_step)
+            _write_stages_status(out_dir, "level0", "passed", end_step)
+            beat.stop_reason(FINISHED)
+        except BaseException:
+            _write_stages_status(out_dir, "level0", "failed", last_step)
+            raise
+
+    return CoreTrainResult(
+        level="level0",
+        run_dir=out_dir,
+        steps_completed=end_step,
+        final_metrics=final_metrics,
+        run_info_path=run_info_path,
+        metrics_path=metrics_path,
+        elapsed_seconds=time.perf_counter() - t0,
+        checkpoint_path=latest_ckpt_path,
+    )
 
 
 def run_training(args: argparse.Namespace) -> dict[str, Any]:
@@ -218,31 +554,62 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     pass_records: list[dict[str, Any]] = []
 
     for pass_idx in range(args.passes):
-        cfg = build_core_train_config(
-            iterations=args.iterations_per_pass,
-            batch_size=args.batch_size,
-            horizon=args.horizon,
-            hidden_dim=args.hidden_dim,
-            num_minibatches=args.num_minibatches,
-            num_epochs=args.num_epochs,
-            learning_rate=args.learning_rate,
-            ent_coef=args.ent_coef,
-            use_bf16=args.use_bf16,
-            num_agents=args.num_agents,
-            num_rays=args.num_rays,
-            max_ticks=args.max_ticks,
-            seed=args.seed + pass_idx,
-            pickup_order_prob=args.pickup_order_prob,
-            checkpoint_every=args.checkpoint_every,
-            resume_from=resume_from,
-            randomize_round_clock=args.randomize_round_clock,
-            map_rotate_every=args.map_rotate_every,
-            map_cache_dir=map_cache_dir,
-            include_l1_directive=args.include_l1_directive,
-            directive_renew_ticks=args.directive_renew_ticks,
-            obs_min_std=args.obs_min_std,
-        )
-        result = train_level0_core(fit_specs, out_dir, cfg)
+        stage: L0CurriculumPass | None = curriculum_pass_for_index(pass_idx) if args.use_curriculum else None
+        if stage is not None:
+            cfg = build_core_train_config(
+                iterations=args.iterations_per_pass,
+                batch_size=args.batch_size,
+                horizon=stage.horizon,
+                hidden_dim=args.hidden_dim,
+                num_minibatches=args.num_minibatches,
+                num_epochs=args.num_epochs,
+                learning_rate=stage.learning_rate,
+                clip_eps=stage.clip_eps,
+                ent_coef=stage.ent_coef,
+                use_bf16=args.use_bf16,
+                num_agents=args.num_agents,
+                num_rays=args.num_rays,
+                max_ticks=stage.max_ticks,
+                seed=args.seed + pass_idx,
+                pickup_order_prob=0.0,
+                checkpoint_every=args.checkpoint_every,
+                resume_from=resume_from,
+                randomize_round_clock=False,
+                map_rotate_every=args.map_rotate_every,
+                map_cache_dir=map_cache_dir,
+                include_l1_directive=False,
+                directive_renew_ticks=0,
+                obs_min_std=args.obs_min_std,
+            )
+            result = _train_l0_curriculum_pass(fit_specs, out_dir, cfg, stage)
+            fixed_directive = False
+        else:
+            cfg = build_core_train_config(
+                iterations=args.iterations_per_pass,
+                batch_size=args.batch_size,
+                horizon=args.horizon,
+                hidden_dim=args.hidden_dim,
+                num_minibatches=args.num_minibatches,
+                num_epochs=args.num_epochs,
+                learning_rate=args.learning_rate,
+                ent_coef=args.ent_coef,
+                use_bf16=args.use_bf16,
+                num_agents=args.num_agents,
+                num_rays=args.num_rays,
+                max_ticks=args.max_ticks,
+                seed=args.seed + pass_idx,
+                pickup_order_prob=args.pickup_order_prob,
+                checkpoint_every=args.checkpoint_every,
+                resume_from=resume_from,
+                randomize_round_clock=args.randomize_round_clock,
+                map_rotate_every=args.map_rotate_every,
+                map_cache_dir=map_cache_dir,
+                include_l1_directive=args.include_l1_directive,
+                directive_renew_ticks=args.directive_renew_ticks,
+                obs_min_std=args.obs_min_std,
+            )
+            result = train_level0_core(fit_specs, out_dir, cfg)
+            fixed_directive = bool(args.include_l1_directive)
         latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
         resume_from = latest_dir
 
@@ -253,7 +620,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             step=result.steps_completed,
             cfg=exam_cfg,
             baseline_cache=baseline_cache,
-            fixed_objective_directive=bool(args.include_l1_directive),
+            fixed_objective_directive=fixed_directive,
         )
         _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
 
@@ -285,6 +652,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         pass_records.append(
             {
                 "pass": pass_idx + 1,
+                "curriculum_pass": stage.to_dict(pass_num=pass_idx + 1) if stage is not None else None,
                 "step": result.steps_completed,
                 "gate_score": score,
                 "improved_best": improved,
