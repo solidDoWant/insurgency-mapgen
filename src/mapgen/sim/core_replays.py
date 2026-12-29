@@ -415,6 +415,8 @@ def write_replays(
     played: Sequence[tuple[dict[str, Any], int, int, list[list[float]], int, int]],
     area_maps: list[dict[str, Any]],
     dt: float,
+    objective_polygons: Sequence[list[list[list[list[float]]]]] | None = None,
+    objective_kinds: Sequence[list[str]] | None = None,
 ) -> Path:
     """The files of one checkpoint. `played` holds, per replay, `(episode, map index, seed, objectives,
     attacking team, lane)`, all thinned alike."""
@@ -436,26 +438,29 @@ def write_replays(
         out["hits"].append(e["hit"].tolist())
         out["returns"].append(round(e["reward"], 3))
         out["episode_map"].append(map_index)
-        out["players"].append(
-            {
-                "attacking_team": attacking,
-                "outcome": e["outcome"],
-                "objectives": objectives,
-                "stage": e["objective_stage"].tolist(),
-                "progress": e["progress"].tolist(),
-                "events": e["events"],
-                "weapons": weapons_held(e["weapon"]),
-                "list": [
-                    {
-                        "team": e["teams"][p],
-                        "model": e["model"][p],
-                        "track": track[:, p].tolist(),
-                        **{n: e[n][:, p].tolist() for n in PLAYER_SERIES},
-                    }
-                    for p in range(players)
-                ],
-            }
-        )
+        player_block: dict[str, Any] = {
+            "attacking_team": attacking,
+            "outcome": e["outcome"],
+            "objectives": objectives,
+            "stage": e["objective_stage"].tolist(),
+            "progress": e["progress"].tolist(),
+            "events": e["events"],
+            "weapons": weapons_held(e["weapon"]),
+            "list": [
+                {
+                    "team": e["teams"][p],
+                    "model": e["model"][p],
+                    "track": track[:, p].tolist(),
+                    **{n: e[n][:, p].tolist() for n in PLAYER_SERIES},
+                }
+                for p in range(players)
+            ],
+        }
+        if objective_polygons is not None and k < len(objective_polygons):
+            player_block["objective_polygons"] = objective_polygons[k]
+        if objective_kinds is not None and k < len(objective_kinds):
+            player_block["objective_kinds"] = objective_kinds[k]
+        out["players"].append(player_block)
         keyed = max(1, round(1.0 / (dt * e["stride"])))
         light = {
             "schema": LIGHT_SCHEMA,
@@ -543,6 +548,57 @@ def _objective_positions(spec: MapSpec) -> list[list[float]]:
     return out
 
 
+def _objective_polygons(
+    spec: MapSpec,
+    sim_map: SimMap | None = None,
+) -> tuple[list[list[list[list[float]]]], list[str]]:
+    """Per-stage world-space 3D nav-area quad polygons and objective kinds (`capture_zone` or `cache`).
+
+    Uses exact `SimArea.corners` when `sim_map` is provided (preserving sloped Z on stairs/ramps and
+    multi-floor layouts), falling back to `spec.tables.area_rects` + `area_centers` otherwise. Cache
+    objectives and stages without `objective_area_mask` emit an empty polygon list so viewers fall back
+    to the circular marker.
+    """
+    origin_x, origin_y = float(spec.origin_xy[0]), float(spec.origin_xy[1])
+    zones = np.asarray(spec.tables.objective_zones, dtype=np.float64).reshape(-1, 5)[: spec.rules.num_stages]
+    mask = (
+        None if spec.tables.objective_area_mask is None else np.asarray(spec.tables.objective_area_mask, dtype=np.bool_)
+    )
+    area_rects = np.asarray(spec.tables.area_rects, dtype=np.float64)
+    area_centers = np.asarray(spec.tables.area_centers, dtype=np.float64)
+    valid_areas = min(int(spec.valid_area_count), len(area_rects), len(area_centers))
+    if sim_map is not None:
+        valid_areas = min(valid_areas, len(sim_map.areas))
+
+    polygons: list[list[list[list[float]]]] = []
+    kinds: list[str] = []
+    for stage_idx, z in enumerate(zones.tolist()):
+        is_cache = z[4] > 0.5
+        kinds.append("cache" if is_cache else "capture_zone")
+        if is_cache or mask is None or mask.ndim != 2 or stage_idx >= mask.shape[0] or valid_areas <= 0:
+            polygons.append([])
+            continue
+        area_idxs = np.flatnonzero(mask[stage_idx, :valid_areas])
+        stage_polys: list[list[list[float]]] = []
+        for raw_idx in area_idxs.tolist():
+            i = int(raw_idx)
+            if sim_map is not None:
+                quad = [
+                    [round(float(c[0]), 1), round(float(c[1]), 1), round(float(c[2]), 1)]
+                    for c in sim_map.areas[i].corners
+                ]
+            else:
+                x0 = round(float(area_rects[i, 0]) + origin_x, 1)
+                y0 = round(float(area_rects[i, 1]) + origin_y, 1)
+                x1 = round(float(area_rects[i, 2]) + origin_x, 1)
+                y1 = round(float(area_rects[i, 3]) + origin_y, 1)
+                az = round(float(area_centers[i, 2]), 1)
+                quad = [[x0, y0, az], [x1, y0, az], [x1, y1, az], [x0, y1, az]]
+            stage_polys.append(quad)
+        polygons.append(stage_polys)
+    return polygons, kinds
+
+
 def export_level(
     folder: Path,
     maps_dir: Path,
@@ -581,6 +637,8 @@ def export_level(
     policy_meta = exams._extract_policy_meta(policy)
     lower_meta = None if lower is None else exams._extract_policy_meta(lower)
     played, area_maps, dt = [], [], 0.0
+    played_polygons: list[list[list[list[list[float]]]]] = []
+    played_kinds: list[list[str]] = []
     for index, path in enumerate(paths):  # the exam's order: its seed is `seed + index`
         sim_map = read_sim_map(path)
         spec: MapSpec = train_runner._resolve_map_specs(
@@ -603,6 +661,7 @@ def export_level(
         )
         origin = (float(spec.origin_xy[0]), float(spec.origin_xy[1]))
         objectives = _objective_positions(spec)
+        obj_polygons, obj_kinds = _objective_polygons(spec, sim_map)
         area_maps.append(_area_map(sim_map, spec.map_name))
         dt = float(spec.config.dt)
         for lane in range(keep):
@@ -613,7 +672,18 @@ def export_level(
                 max_frames,
             )
             played.append((one, index, seed + index, objectives, spec.rules.attacking_team, lane))
-    return write_replays(folder, int(policy.meta["step"]), level, played=played, area_maps=area_maps, dt=dt)
+            played_polygons.append(obj_polygons)
+            played_kinds.append(obj_kinds)
+    return write_replays(
+        folder,
+        int(policy.meta["step"]),
+        level,
+        played=played,
+        area_maps=area_maps,
+        dt=dt,
+        objective_polygons=played_polygons,
+        objective_kinds=played_kinds,
+    )
 
 
 def level_folders(run: Path) -> list[Path]:
