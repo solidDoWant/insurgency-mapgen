@@ -22,7 +22,7 @@ from mapgen.sim.core.adapters import (
     decode_flat_action,
     extract_commander_obs,
 )
-from mapgen.sim.core.ballistics import RELOAD_NONE
+from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
 from mapgen.sim.core.exams_eval import (
     _ExamCarry,
@@ -76,7 +76,8 @@ from mapgen.sim.rl_norm import RunningStats
 from mapgen.sim.rl_trainer_core import ActorCriticParams
 
 _DRY_FIRE_PENALTY: Final[float] = -0.002
-_EMPTY_RELOAD_COMPLETE_BONUS: Final[float] = 0.05
+_SHOT_FIRED_COST: Final[float] = -0.001
+_TACTICAL_RELOAD_START_COST: Final[float] = -0.005
 
 
 def _empty_reload_and_dry_fire_shaping(
@@ -86,12 +87,14 @@ def _empty_reload_and_dry_fire_shaping(
     *,
     controlled_agent: int,
 ) -> jax.Array:
-    """Reward completing an empty-clip reload and lightly penalize dry-firing an empty weapon."""
+    """Apply per-round ammo cost, tactical reload start cost, and dry-fire penalty."""
     prev_w = prev_state.agents.weapon
     next_w = next_state.agents.weapon
     alive = prev_state.agents.alive[:, controlled_agent] & next_state.agents.alive[:, controlled_agent]
     prev_clip = prev_w.ammo_in_clip[:, controlled_agent]
     next_clip = next_w.ammo_in_clip[:, controlled_agent]
+    prev_reload = prev_w.reload_kind[:, controlled_agent]
+    next_reload = next_w.reload_kind[:, controlled_agent]
     same_slot = prev_w.slot[:, controlled_agent] == next_w.slot[:, controlled_agent]
     has_spare = (jnp.max(prev_w.spare_mags[:, controlled_agent, :], axis=-1) > jnp.int16(0)) | (
         prev_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
@@ -100,13 +103,25 @@ def _empty_reload_and_dry_fire_shaping(
         alive
         & (prev_clip <= jnp.int16(0))
         & has_spare
-        & (prev_w.reload_kind[:, controlled_agent] == jnp.int8(RELOAD_NONE))
+        & (prev_reload == jnp.int8(RELOAD_NONE))
         & (jnp.asarray(action, dtype=jnp.float32)[:, 9] > jnp.float32(0.0))
     )
-    reload_done = alive & same_slot & (prev_clip <= jnp.int16(0)) & (next_clip > jnp.int16(0))
+    rounds_fired = jnp.where(
+        alive & same_slot & (prev_reload == jnp.int8(RELOAD_NONE)) & (next_reload == jnp.int8(RELOAD_NONE)),
+        jnp.maximum(prev_clip.astype(jnp.int32) - next_clip.astype(jnp.int32), jnp.int32(0)),
+        jnp.int32(0),
+    )
+    tactical_reload_start = (
+        alive
+        & same_slot
+        & (prev_clip > jnp.int16(0))
+        & (prev_reload == jnp.int8(RELOAD_NONE))
+        & (next_reload == jnp.int8(RELOAD_TACTICAL))
+    )
     return (
         jnp.where(dry_fire, jnp.float32(_DRY_FIRE_PENALTY), jnp.float32(0.0))
-        + jnp.where(reload_done, jnp.float32(_EMPTY_RELOAD_COMPLETE_BONUS), jnp.float32(0.0))
+        + rounds_fired.astype(jnp.float32) * jnp.float32(_SHOT_FIRED_COST)
+        + jnp.where(tactical_reload_start, jnp.float32(_TACTICAL_RELOAD_START_COST), jnp.float32(0.0))
     ).astype(jnp.float32)
 
 

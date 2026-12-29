@@ -113,7 +113,8 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
     assert p1["horizon"] == 64
     assert p1["learning_rate"] == pytest.approx(3e-4)
     assert p1["clip_eps"] == pytest.approx(0.20)
-    assert p1["ent_coef"] == pytest.approx(0.002)
+    assert p1["ent_coef"] == pytest.approx(0.001)
+    assert p1["occluded_prob"] == pytest.approx(0.15)
 
     assert p2["num_allies"] == 1
     assert p2["num_enemies"] == 3
@@ -125,6 +126,7 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
     assert p2["learning_rate"] == pytest.approx(1.5e-4)
     assert p2["clip_eps"] == pytest.approx(0.15)
     assert p2["ent_coef"] == pytest.approx(0.0012)
+    assert p2["occluded_prob"] == pytest.approx(0.25)
 
     assert p3["num_allies"] == 2
     assert p3["num_enemies"] == 5

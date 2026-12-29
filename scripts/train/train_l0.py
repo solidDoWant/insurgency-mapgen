@@ -65,6 +65,7 @@ class L0CurriculumPass:
     clip_eps: float
     ent_coef: float
     max_ticks: int
+    occluded_prob: float = 0.25
 
     def to_dict(self, *, pass_num: int) -> dict[str, Any]:
         """Serialize this curriculum pass for ``--dry-run`` plans and summary JSON."""
@@ -84,6 +85,7 @@ class L0CurriculumPass:
             "clip_eps": float(self.clip_eps),
             "ent_coef": float(self.ent_coef),
             "max_ticks": int(self.max_ticks),
+            "occluded_prob": float(self.occluded_prob),
         }
 
 
@@ -101,8 +103,9 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         horizon=64,
         learning_rate=3e-4,
         clip_eps=0.20,
-        ent_coef=0.002,
+        ent_coef=0.001,
         max_ticks=300,
+        occluded_prob=0.15,
     ),
     L0CurriculumPass(
         name="ramp",
@@ -384,6 +387,7 @@ def _train_l0_curriculum_pass(
             aim_jitter_deg=stage.aim_jitter_deg,
             num_allies=stage.num_allies,
             num_enemies=stage.num_enemies,
+            occluded_prob=stage.occluded_prob,
             randomize_initial_state=stage.randomize_initial_state,
             randomize_team_sizes=stage.randomize_team_sizes,
             scatter_enemies=stage.scatter_enemies,
