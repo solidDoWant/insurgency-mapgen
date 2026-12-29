@@ -69,7 +69,7 @@ The overview starts with alerts (`mapgen.report.core_alerts`). There are three k
 
 A level folder with `exams_raw.json` and no `exams.json` is checked from that file. When the file cannot be read, a note takes the place of the regression alerts.
 
-To write that file for the replays of a run, use `scripts/sim/fuzz-collision.py MAPS_DIR --replay RUN/replays/step-00000000.json --json-out RUN/collision_audit.json`. Give `--replay` once for each file. If all four values are known and the step has a replay, a finding links to `player.html?a=<step>&episode=<k>&tick=<t>&bot=<b>`. The player does not read `tick` and `bot` yet. A finding of the movement test (no `--replay`) has no step and no link. A missing or broken file shows nothing.
+To write that file for the replays of a run, use `scripts/sim/fuzz-collision.py MAPS_DIR --replay RUN/replays/step-00000000.json --json-out RUN/collision_audit.json`. Give `--replay` once for each file. If all four values are known and the step has a replay, a finding links to `player.html?a=<step>&episode=<k>&tick=<t>&bot=<b>`. The player opens at that tick with that bot picked. A finding of the movement test (no `--replay`) has no step and no link. A missing or broken file shows nothing.
 
 ### Replays of a core run
 
@@ -194,10 +194,16 @@ The page is one screen, and on a window wider than 1000 px it does not scroll. T
 
 - **The strip** at the top has the checkpoint, compare, episode and map pickers. In the middle it says how the match stands. At the right it has the view switch (2D, 3D or both, which is the default) and the button that hides the side panel.
 - **The views** take all the room that is left. The 2D map and the 3D viewer lie side by side. The 2D canvas takes the pixels of its box and draws again when the box changes its size. A checkpoint that loads shows a note on the views.
-- **The side panel** has three tabs. "Match & Roster" has the players, the task and the result. "Events" has the list of events. "Inspector" has the fields of the picked bot.
+- **The side panel** has three tabs. "Match & Roster" has the players, the task and the result. "Events" has the event log (see below). "Inspector" has the fields of the picked bot.
 - **The dock** at the bottom has the timeline and one row of controls: play, step, speed, the camera buttons, Layers, Legend and the list of keys (`?`). Layers has the paths and the Walls choice. The menus open over the views. Escape closes them.
 
-The marks below the timeline are the kills, deaths and captures. Each mark has its share of the frames as `--at`, and the style sheet places it. The box of the marks ends where the middle of the slider's thumb ends, so a mark lies at its frame at every width. A click on a mark jumps to it.
+The event log shows a kill and its death as one row, such as `A0 killed D1`. The damage that the killer did in the same tick is part of that row. If one of the two events names the other player, they are joined. Else both stay, as `A2 killed a player` and `D1 died, killer unknown`. A kill of a team mate has a pink `TK` badge. A suicide has none. The filters are All, Combat, Objectives, Selected (the picked player), Model team and TK only. The boxes below them switch damage, shots, reloads and weapon switches on or off. Shots start switched off.
+
+A replay names no weapon for a kill, so the log gives none. `mapgen.sim.core_replays` writes a kill only for an enemy. A team kill of a core run is thus a death without a killer. "TK only" says how many such deaths there are.
+
+The address holds what is on show: `player.html?a=STEP&b=STEP&episode=K&tick=T&bot=B`. `tick` is a frame of the replay. `bot` is the player's place in the list of the replay, from 0. With `side=b`, it is a player of the second checkpoint. All parts can be left out. While the match is paused, the page keeps the address up to date. A tick past the end opens the last frame. An unknown player picks nobody. A checkpoint or episode that is not there opens the first one at its start, with a note.
+
+The marks below the timeline are the kills, deaths and captures of the log. A kill is a triangle in the killer's team colour above a cross in the other one's. A team kill has a pink frame. Each mark has its share of the frames as `--at`, and the style sheet places it. The box of the marks ends where the middle of the slider's thumb ends, so a mark lies at its frame at every width. A click on a mark jumps to it.
 
 In a replay with every player, a picked player has a card on the views. The card shows its team, health, ammunition, stance, lean, speed and weapon. Point at the weapon, or give it the focus, to see its stats. The buttons follow the player, show its view, show the paths, show the spread cone and open the inspector. The cross clears the pick. The card keeps its height when the values change.
 

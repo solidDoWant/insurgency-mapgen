@@ -57,3 +57,16 @@ def test_playing_past_the_end_reaches_the_last_frame(browser: Browser, player_pa
     with browser.open(player_page.as_uri() + "?a=4000&episode=0", 1440, 900) as page:
         _play_fast(page, True)
         assert page.evaluate("document.getElementById('scrub').value") == str(TICKS - 1)
+
+
+def test_a_replay_of_two_bots_opens_at_the_tick_of_its_address_and_has_no_log(
+    browser: Browser, player_page: Path
+) -> None:
+    for query, frame, picked in (("&tick=5&bot=1", "5", "1"), ("&tick=9999&bot=2", str(TICKS - 1), "")):
+        with browser.open(player_page.as_uri() + "?a=4000&episode=0" + query, 1440, 900) as page:
+            page.settle(1500)
+            assert page.evaluate("document.getElementById('scrub').value") == frame
+            assert page.evaluate("document.getElementById('pick-bot').value") == picked
+            page.click("#tab-events")
+            assert page.count("#log-filter") == 0
+            assert page.text("#log-note").startswith("This replay has no list of events.")

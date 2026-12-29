@@ -135,17 +135,18 @@ PATH_SETS: Final = (
 )
 # The tabs of the panel beside the views: (key, name).
 DRAWER_TABS: Final = (("match", "Match & Roster"), ("events", "Events"), ("inspector", "Inspector"))
-# The event types of the log beside the views, in the order of its filter. Shots start switched off: they are most of
-# the events.
-LOG_TYPES: Final = (
-    ("kill", "kills"),
-    ("death", "deaths"),
-    ("hit", "hits"),
-    ("shot", "shots"),
-    ("reload", "reloads"),
-    ("switch", "weapon switches"),
-    ("capture", "captures"),
+# The filters of the event log, one at a time: (key, name, hint).
+LOG_FILTERS: Final = (
+    ("all", "All", "Every event"),
+    ("combat", "Combat", "Kills, deaths, damage and shots"),
+    ("objectives", "Objectives", "Captures"),
+    ("selected", "Selected", "Events of the picked player"),
+    ("model", "Model team", "Events of the players the model plays"),
+    ("tk", "TK only", "Team kills"),
 )
+# The event types of the log that can be switched off, for any filter. Shots start switched off: they are most of the
+# events.
+LOG_TYPES: Final = (("hit", "damage"), ("shot", "shots"), ("reload", "reloads"), ("switch", "switches"))
 
 
 def _needs_target(css: str) -> str:
@@ -242,8 +243,8 @@ PLAYER_LEGEND: Final = (
     (
         "#c9d1d9",
         "Timeline marks",
-        "below the timeline: a triangle is a kill and a cross a death, in that player's team colour, "
-        "and a yellow diamond is a capture; click one to jump to it",
+        "below the timeline: a triangle is the killer and a cross the player who died, each in its team's colour; "
+        "a pink frame is a team kill and a yellow diamond a capture; click one to jump to it",
     ),
     (
         "#ffd60a",
@@ -1027,13 +1028,18 @@ def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False
         '<p id="header-task"></p><p id="header-result"></p></div>'
     )
     event_log = (
-        '<div id="log-types" role="group" aria-label="Event types">'
+        '<div id="log-filter" role="group" aria-label="Filter">'
+        + "".join(
+            f'<button type="button" data-filter="{key}" title="{hint}" aria-pressed="{str(key == "all").lower()}">'
+            f"{name}</button>"
+            for key, name, hint in LOG_FILTERS
+        )
+        + '</div><div id="log-types" role="group" aria-label="Event types">'
         + "".join(
             f'<label><input type="checkbox" data-log="{kind}"{"" if kind == "shot" else " checked"}> {name}</label>'
             for kind, name in LOG_TYPES
         )
-        + '</div><label id="log-who">Player <select id="log-player"></select></label>'
-        '<p id="log-note" class="muted"></p><div id="log-rows"></div>'
+        + '</div><p id="log-note" class="muted"></p><div id="log-rows"></div>'
     )
     rebuild_button = (
         '<button type="button" class="btn" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""

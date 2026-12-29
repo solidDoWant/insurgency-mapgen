@@ -529,7 +529,7 @@ def test_the_player_page_has_a_roster_event_marks_and_keys(browser: Browser, tmp
     with browser.open(_player_page(tmp_path).as_uri(), 1500, 950) as page:
         page.settle(4000)
         assert page.count("#roster button") == 16
-        assert page.count("#event-marks .ev") == 3  # no mark for the shot
+        assert page.count("#event-marks .ev") == 2  # one for the kill and its death, none for the shot
         page.click("#roster-a button:nth-child(1)")
         assert page.text("#card-weapon") == "m4a1"
         assert page.count("#card-spec") == 0
@@ -634,7 +634,6 @@ def test_the_event_log_filters_marks_the_current_moment_and_jumps_on_a_click(bro
         assert page.evaluate(rows) == [
             "0.5 sA1 started a reload",
             "1.0 sA0 killed D1",
-            "1.0 sD1 died, killed by A0",
             "2.0 sObjective A captured",
             "2.5 sD1 switched to m4a1",
         ]
@@ -642,17 +641,13 @@ def test_the_event_log_filters_marks_the_current_moment_and_jumps_on_a_click(bro
         assert page.evaluate(now) == []
         page.click("#log-rows button:nth-child(2)")
         assert page.evaluate("Number(document.getElementById('scrub').value)") == 10
-        assert page.evaluate(now) == ["A0 killed D1", "D1 died, killed by A0"]
+        assert page.evaluate(now) == ["A0 killed D1"]
         page.evaluate(f"{box.replace('KIND', 'shot')}.click()")
         assert page.evaluate(rows)[0] == "0.3 sA0 fired"
-        page.evaluate(
-            "(() => { const s = document.getElementById('log-player'); s.value = '9';"
-            "s.dispatchEvent(new Event('change')); })()"
-        )
+        page.click("#roster-d button:nth-child(2)")
+        page.click("[data-filter=selected]")
         # D1's own events, and the kill that names it.
-        assert page.evaluate(rows) == ["1.0 sA0 killed D1", "1.0 sD1 died, killed by A0", "2.5 sD1 switched to m4a1"]
-        page.evaluate(f"{box.replace('KIND', 'kill')}.click()")
-        assert page.evaluate(now) == ["D1 died, killed by A0"]
+        assert page.evaluate(rows) == ["1.0 sA0 killed D1", "2.5 sD1 switched to m4a1"]
         page.click("#play")
         page.settle(3000)
         assert page.evaluate(now) == ["D1 switched to m4a1"]
@@ -665,7 +660,7 @@ def test_the_event_log_fits_a_narrow_screen(browser: Browser, tmp_path: Path) ->
         right = "Math.max(...Array.from(document.querySelectorAll('#event-log, #event-log *'), "
         right += "n => n.getBoundingClientRect().right))"
         page.click("#tab-events")
-        assert page.evaluate("document.querySelectorAll('#log-rows button').length") == 3
+        assert page.evaluate("document.querySelectorAll('#log-rows button').length") == 2
         assert page.evaluate("document.getElementById('log-rows').getBoundingClientRect().height") > 0
         assert page.evaluate(right) <= width
 

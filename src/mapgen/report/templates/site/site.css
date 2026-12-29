@@ -659,7 +659,7 @@ figure.chart { cursor: zoom-in; }
 /* ---------- replay player ----------
    One screen: a strip, the views with the side panel, and a dock with the timeline. The page is a column as tall as
    the window, so the views get all the height the rest leaves and nothing scrolls. */
-#player { --attack: #2f8cff; --defend: #ff3b3b; --objective: #ffd60a; display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+#player { --attack: #2f8cff; --defend: #ff3b3b; --objective: #ffd60a; --tk: #ff5fd2; display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
 #player [hidden] { display: none !important; }
 #player select {
   font: 600 .75rem var(--f-body); color: var(--ink); background: var(--panel-2);
@@ -700,7 +700,7 @@ figure.chart { cursor: zoom-in; }
 #view3d-box { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 #view3d { flex: 1 1 0; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: var(--r); }
 #view3d-note:empty { display: none; }
-#load-note { position: absolute; z-index: 6; top: .6rem; left: 50%; transform: translateX(-50%); margin: 0; padding: .4rem .8rem; font-weight: 600; }
+#load-note { position: absolute; z-index: 6; top: .6rem; left: 50%; transform: translateX(-50%); width: max-content; max-width: 94%; margin: 0; padding: .4rem .8rem; font-weight: 600; }
 
 /* the card of the picked player lies on the map and keeps its height */
 #bot-card {
@@ -758,14 +758,22 @@ figure.chart { cursor: zoom-in; }
 #player-header { padding-top: .5rem; border-top: 1px solid var(--line); color: var(--ink-2); }
 #roster[hidden] + #player-header { padding-top: 0; border-top: 0; }
 #event-log { display: flex; flex-direction: column; gap: .3rem; overflow: hidden; }
+#log-filter { display: flex; flex-wrap: wrap; gap: .25rem; }
+#log-filter[hidden] { display: none; }
+#log-filter button { font: 600 .7rem/1.3 var(--f-body); padding: .15rem .5rem; cursor: pointer; color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; }
+#log-filter button[aria-pressed=true] { background: var(--signal); color: var(--on-signal); border-color: var(--signal-ink); }
 #log-types { display: flex; flex-wrap: wrap; gap: .1rem .6rem; }
 #log-note:empty { display: none; }
 #log-rows { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
-#log-rows button { flex: none; display: grid; grid-template-columns: 3rem 1fr; gap: .4rem; text-align: left; cursor: pointer; font: .72rem var(--f-mono); color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-left: 4px solid var(--objective); border-radius: 4px; padding: .1rem .3rem; }
+#log-rows button { flex: none; display: grid; grid-template-columns: 3rem 1fr auto; gap: .4rem; text-align: left; cursor: pointer; font: .72rem var(--f-mono); color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-left: 4px solid var(--objective); border-radius: 4px; padding: .1rem .3rem; }
 #log-rows button.attacker { border-left-color: var(--attack); }
 #log-rows button.defender { border-left-color: var(--defend); }
 #log-rows button[aria-current=true] { background: var(--signal); color: var(--on-signal); }
 #log-rows .when { text-align: right; }
+#log-rows .who { font-weight: 700; box-shadow: 0 2px 0 -.5px var(--attack); }
+#log-rows .who.defender { box-shadow: 0 2px 0 -.5px var(--defend); }
+#log-rows .badge { align-self: center; font-weight: 700; line-height: 1; padding: 0 .35rem; border-radius: 3px; background: var(--tk); color: #151a14; }
+#log-rows button.tk { border-color: var(--tk); }
 #inspector dl { display: grid; grid-template-columns: max-content 1fr; gap: .1rem .8rem; margin: 0; }
 #inspector h4 { margin: .6rem 0 .2rem; }
 #inspector .hint { font-weight: 600; }
@@ -786,10 +794,12 @@ figure.chart { cursor: zoom-in; }
 #track-inner::before { content: ""; position: absolute; left: 0; right: 0; top: 5px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--signal-ink) calc(var(--now, 0) * 100%), var(--line) calc(var(--now, 0) * 100%)); }
 #playhead { position: absolute; top: 7px; bottom: 0; left: calc(var(--now, 0) * 100%); width: 2px; margin-left: -1px; background: var(--signal-ink); }
 #event-marks { position: absolute; left: 0; right: 0; top: 17px; height: 21px; }
-#event-marks .ev { position: absolute; left: calc(var(--at) * 100%); width: 10px; height: 10px; margin: 0 0 0 -5px; padding: 0; border: 0; cursor: pointer; background: var(--attack); }
-#event-marks .ev.defender { background: var(--defend); }
-#event-marks .ev.kill { top: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
-#event-marks .ev.death { top: 11px; clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%); }
+#event-marks .ev { position: absolute; top: 0; left: calc(var(--at) * 100%); width: 10px; height: 21px; margin: 0 0 0 -5px; padding: 0; border: 0; cursor: pointer; background: none; }
+#event-marks .ev span { position: absolute; left: 0; width: 10px; height: 10px; background: var(--attack); }
+#event-marks .ev .defender { background: var(--defend); }
+#event-marks .ev .by { top: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+#event-marks .ev .of { top: 11px; clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%); }
+#event-marks .ev.tk { z-index: 1; background: var(--panel); border-radius: 2px; box-shadow: 0 0 0 2px var(--tk); }
 #event-marks .ev.capture { top: 4px; width: 12px; height: 12px; margin-left: -6px; background: var(--objective); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 #end-strip { position: absolute; left: 0; right: 0; top: 20px; display: flex; height: .6rem; border-radius: 3px; overflow: hidden; }
 #end-strip .live { background: var(--signal); }
