@@ -187,11 +187,14 @@ def test_the_collapsed_ci_replaces_numbered_sim_stages() -> None:
     makefile = (sc.ROOT / "Makefile").read_text()
     assert re.findall(r"^  (sim(?:-\d+)?):$", ci, re.M) == []
     assert "  unit:\n" in ci
-    assert "  sim-jit-smoke:\n" in ci
+    assert "  sim-jit-smoke-a:\n" in ci
+    assert "  sim-jit-smoke-b:\n" in ci
     assert re.findall(r"^SIM_(\d+)_TESTS :=", makefile, re.M) == []
     assert re.findall(r"^test-sim-(\d+)-py:", makefile, re.M) == []
     assert "test-unit-fast:" in makefile
     assert "test-unit-eager:" in makefile
+    assert "test-sim-jit-smoke-a:" in makefile
+    assert "test-sim-jit-smoke-b:" in makefile
     assert "test-sim-jit-smoke:" in makefile
     assert "test-slow-bench:" in makefile
 
@@ -373,6 +376,56 @@ def test_list_stage_files_shards_partition_sim_unit_exactly_and_balanced() -> No
 
     file_seconds = json.loads((root / "tests" / "ci" / "file_seconds.json").read_text(encoding="utf-8"))
     secs = [sum(float(file_seconds.get(rel, 0.0)) for rel in shard) for shard in (shard_a, shard_b, shard_c)]
+    assert max(secs) - min(secs) <= 0.1 * max(secs), secs
+
+
+def test_list_stage_files_shards_partition_jit_smoke_exactly_and_balanced() -> None:
+    root = sc.ROOT
+    script = root / "scripts" / "ci" / "list_stage_files.py"
+
+    full_run = subprocess.run(
+        [sys.executable, str(script), "jit-smoke"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    )
+    shard_a_run = subprocess.run(
+        [sys.executable, str(script), "jit-smoke", "--shard", "0/2"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    )
+    shard_b_run = subprocess.run(
+        [sys.executable, str(script), "jit-smoke", "--shard", "1/2"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    )
+    shard_a_repeat = subprocess.run(
+        [sys.executable, str(script), "jit-smoke", "--shard", "0/2"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    )
+
+    full = full_run.stdout.splitlines()
+    shard_a = shard_a_run.stdout.splitlines()
+    shard_b = shard_b_run.stdout.splitlines()
+
+    assert shard_a == shard_a_repeat.stdout.splitlines()
+    for shard in (shard_a, shard_b):
+        assert shard == sorted(set(shard))
+        assert shard
+    assert set(shard_a).isdisjoint(set(shard_b))
+    union = set(shard_a) | set(shard_b)
+    assert sorted(union) == full
+
+    file_seconds = json.loads((root / "tests" / "ci" / "file_seconds.json").read_text(encoding="utf-8"))
+    secs = [sum(float(file_seconds.get(rel, 0.0)) for rel in shard) for shard in (shard_a, shard_b)]
     assert max(secs) - min(secs) <= 0.1 * max(secs), secs
 
 

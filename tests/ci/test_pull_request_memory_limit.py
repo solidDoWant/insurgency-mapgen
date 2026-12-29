@@ -40,7 +40,8 @@ def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
         "sim-unit-a",
         "sim-unit-b",
         "sim-unit-c",
-        "sim-jit-smoke",
+        "sim-jit-smoke-a",
+        "sim-jit-smoke-b",
         "solve",
         "docs",
         "trace-package",
@@ -93,10 +94,13 @@ def test_slow_bench_is_excluded_from_per_push_ci() -> None:
     assert "test-sim-unit-a" in stages["sim-unit-a"]["run"]
     assert "test-sim-unit-b" in stages["sim-unit-b"]["run"]
     assert "test-sim-unit-c" in stages["sim-unit-c"]["run"]
+    assert "test-sim-jit-smoke-a" in stages["sim-jit-smoke-a"]["run"]
+    assert "test-sim-jit-smoke-b" in stages["sim-jit-smoke-b"]["run"]
     assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit-a"]["run"]
     assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit-b"]["run"]
     assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit-c"]["run"]
-    assert "MAPGEN_TEST_EAGER=0" in stages["sim-jit-smoke"]["run"]
+    assert "MAPGEN_TEST_EAGER=0" in stages["sim-jit-smoke-a"]["run"]
+    assert "MAPGEN_TEST_EAGER=0" in stages["sim-jit-smoke-b"]["run"]
 
 
 def test_the_cpu_request_is_smaller_than_the_stages_cpu_budget() -> None:
@@ -121,7 +125,15 @@ def _pull_request_plan_mib(label: str) -> int:
 def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
     limit = _dind_limit_mib()
-    gated_stages = ("sim-unit-a", "sim-unit-b", "sim-unit-c", "sim-jit-smoke", "build-unit", "ci-tests")
+    gated_stages = (
+        "sim-unit-a",
+        "sim-unit-b",
+        "sim-unit-c",
+        "sim-jit-smoke-a",
+        "sim-jit-smoke-b",
+        "build-unit",
+        "ci-tests",
+    )
     budgets: set[int] = set()
     for name in gated_stages:
         command = stages[name]["run-pull-request"]
@@ -134,7 +146,7 @@ def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
         budgets.add(limit * pct // 100)
     assert len(budgets) == 1, sorted(budgets)
     budget = budgets.pop()
-    heavy = ("sim-unit-a", "sim-unit-b", "sim-unit-c", "sim-jit-smoke", "build-unit")
+    heavy = ("sim-unit-a", "sim-unit-b", "sim-unit-c", "sim-jit-smoke-a", "sim-jit-smoke-b", "build-unit")
     plans = {name: _pull_request_plan_mib(name) for name in heavy}
     for i, first in enumerate(heavy):
         for second in heavy[i + 1 :]:
@@ -143,7 +155,7 @@ def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
     assert plans["sim-unit-b"] + _pull_request_plan_mib("ci-tests") > budget
     assert plans["sim-unit-c"] + _pull_request_plan_mib("ci-tests") > budget
     unit_plan = _pull_request_plan_mib("unit")
-    for overlap_stage in ("sim-jit-smoke", "build-unit", "ci-tests"):
+    for overlap_stage in ("sim-jit-smoke-a", "sim-jit-smoke-b", "build-unit", "ci-tests"):
         assert unit_plan + _pull_request_plan_mib(overlap_stage) <= budget, (unit_plan, overlap_stage, budget)
     for serial_stage in ("sim-unit-a", "sim-unit-b", "sim-unit-c"):
         assert unit_plan + _pull_request_plan_mib(serial_stage) > budget, (unit_plan, serial_stage, budget)

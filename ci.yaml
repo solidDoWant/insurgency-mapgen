@@ -4,7 +4,7 @@
 # Collapsed rescue layout: fast unit and simulator rule tests run in a shared
 # pytest process (`unit`) with warm XLA JIT caching (`MAPGEN_TEST_EAGER=0`),
 # core compiled smoke/determinism tests listed in `tests/ci/jit_smoke_files.txt`
-# run in `sim-jit-smoke`, and multi-minute benchmark/exam/calibration/learnability/
+# run in `sim-jit-smoke-a`/`sim-jit-smoke-b`, and multi-minute benchmark/exam/calibration/learnability/
 # degenerate suites listed in `tests/ci/slow_bench_files.txt` are marked
 # `slow_bench` and run manually or on schedule via `make test-slow-bench`.
 #
@@ -123,11 +123,28 @@ stages:
       - "src/**"
       - "tests/**"
       - "uv.lock"
-  sim-jit-smoke:
-    # Fast compiled XLA JIT smoke tests (`tests/ci/jit_smoke_files.txt` -> `@pytest.mark.jit`).
-    # Shares the persistent JAX compile cache and runs with MAPGEN_TEST_EAGER=0.
-    run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-jit-smoke JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-sim-jit-smoke || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-jit-smoke stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
-    run-pull-request: '[ -n "$(MAPGEN_CI_PR_BASE=origin/master make -s list-sim-jit-smoke)" ] || { echo "sim-jit-smoke: no affected files on PR"; exit 0; }; MAPGEN_CI_PR_BASE=origin/master MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-jit-smoke JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_PLAN=pull-request MEMORY_BUDGET_PERCENT=70 ./scripts/ci/memory-gate.sh sim-jit-smoke timeout -s INT -k 10 900 make test-sim-jit-smoke || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-jit-smoke stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }'
+  sim-jit-smoke-a:
+    # Shard 0/2 of fast compiled XLA JIT smoke tests (`tests/ci/jit_smoke_files.txt` -> `@pytest.mark.jit`),
+    # balanced by tests/ci/file_seconds.json. Shares the persistent JAX compile cache with MAPGEN_TEST_EAGER=0.
+    run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-jit-smoke-a JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-sim-jit-smoke-a || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-jit-smoke-a stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: '[ -n "$(MAPGEN_CI_PR_BASE=origin/master make -s list-sim-jit-smoke-a)" ] || { echo "sim-jit-smoke-a: no affected files on PR"; exit 0; }; MAPGEN_CI_PR_BASE=origin/master MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-jit-smoke-a JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_PLAN=pull-request MEMORY_BUDGET_PERCENT=70 ./scripts/ci/memory-gate.sh sim-jit-smoke-a timeout -s INT -k 10 900 make test-sim-jit-smoke-a || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-jit-smoke-a stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }'
+    paths:
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-jit-smoke-b:
+    # Shard 1/2 of fast compiled XLA JIT smoke tests (`tests/ci/jit_smoke_files.txt` -> `@pytest.mark.jit`),
+    # balanced by tests/ci/file_seconds.json. Shares the persistent JAX compile cache with MAPGEN_TEST_EAGER=0.
+    run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-jit-smoke-b JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 900 make test-sim-jit-smoke-b || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-jit-smoke-b stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }
+    run-pull-request: '[ -n "$(MAPGEN_CI_PR_BASE=origin/master make -s list-sim-jit-smoke-b)" ] || { echo "sim-jit-smoke-b: no affected files on PR"; exit 0; }; MAPGEN_CI_PR_BASE=origin/master MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-jit-smoke-b JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_PLAN=pull-request MEMORY_BUDGET_PERCENT=70 ./scripts/ci/memory-gate.sh sim-jit-smoke-b timeout -s INT -k 10 900 make test-sim-jit-smoke-b || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-jit-smoke-b stage stopped after its hang guard of 900 s" >&2; exit "$rc"; }'
     paths:
       - ".tekton/pull-request.yaml"
       - ".tekton/push.yaml"

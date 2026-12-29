@@ -196,6 +196,14 @@ list-sim-unit-b: ## Print the test files selected for shard 1/3 of sim-unit with
 list-sim-unit-c: ## Print the test files selected for shard 2/3 of sim-unit without syncing the virtualenv.
 	@python3 scripts/ci/list_stage_files.py sim-unit --shard 2/3 --extra $(SIM_UNIT_EXTRA_TESTS)
 
+.PHONY: list-sim-jit-smoke-a
+list-sim-jit-smoke-a: ## Print the test files selected for shard 0/2 of sim-jit-smoke without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py jit-smoke --shard 0/2
+
+.PHONY: list-sim-jit-smoke-b
+list-sim-jit-smoke-b: ## Print the test files selected for shard 1/2 of sim-jit-smoke without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py jit-smoke --shard 1/2
+
 .PHONY: list-sim-jit-smoke
 list-sim-jit-smoke: ## Print the test files selected for sim-jit-smoke without syncing the virtualenv.
 	@python3 scripts/ci/list_stage_files.py jit-smoke
@@ -243,6 +251,26 @@ test-unit-fast: test-unit-core test-build-unit test-ci-unit test-sim-unit-fast #
 test-unit-eager: ## Opt-in eager run (`MAPGEN_TEST_EAGER=1`) of unit and non-jit simulator rule tests.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=1 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(foreach t,$(SOLVE_TESTS),--ignore=$(t)) $(PAUSED_IGNORE)
+
+.PHONY: test-sim-jit-smoke-a
+test-sim-jit-smoke-a: ## Run shard 0/2 of fast compiled XLA JIT smoke tests (`@pytest.mark.jit`, excluding slow_bench).
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py jit-smoke --shard 0/2); \
+	if [ $${#files[@]} -eq 0 ]; then \
+		echo "test-sim-jit-smoke-a: no files selected"; \
+	else \
+		./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
+		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "jit and not corpus and not service and not real_run and not slow_bench" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}" || [ $$? -eq 5 ]; \
+	fi
+
+.PHONY: test-sim-jit-smoke-b
+test-sim-jit-smoke-b: ## Run shard 1/2 of fast compiled XLA JIT smoke tests (`@pytest.mark.jit`, excluding slow_bench).
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py jit-smoke --shard 1/2); \
+	if [ $${#files[@]} -eq 0 ]; then \
+		echo "test-sim-jit-smoke-b: no files selected"; \
+	else \
+		./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
+		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "jit and not corpus and not service and not real_run and not slow_bench" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}" || [ $$? -eq 5 ]; \
+	fi
 
 .PHONY: test-sim-jit-smoke
 test-sim-jit-smoke: ## Run fast compiled XLA JIT smoke tests (`@pytest.mark.jit`, excluding slow_bench).
