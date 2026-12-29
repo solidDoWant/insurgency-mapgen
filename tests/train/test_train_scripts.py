@@ -776,7 +776,9 @@ def test_spawn_pass_replay_export_runs_in_process_and_writes_log_file(
         keep: int = 2,
         max_ticks: int = 600,
         seed: int = 42,
+        max_frames: int = 300,
     ) -> Path:
+        del max_frames
         captured["folder"] = folder
         captured["maps"] = maps
         captured["checkpoint"] = checkpoint
