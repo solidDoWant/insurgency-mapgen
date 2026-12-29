@@ -1,0 +1,600 @@
+"""Goal-conditioned hierarchy types, directive/order projections, and synthetic L0 wrapper.
+
+Defines the shared PyTree containers (:class:`L1Directive`, :class:`BotOrder`,
+:class:`HierarchicalEnvState`, :class:`L0DirectiveEnvState`), action/observation dimension
+constants, world-anchored directive and order encoding/projection helpers, and standalone
+synthetic directive sampling for goal-conditioned Level-0 training.
+
+This module performs no JAX array allocation at import time.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Final, NamedTuple, cast
+
+import jax
+import jax.numpy as jnp
+
+from mapgen.sim.core.adapters import _select_lane_mask
+from mapgen.sim.core.movement import wrap_yaw
+from mapgen.sim.core.state import TEAM_NONE, BucketCaps, SimState, SimStaticTables
+from mapgen.sim.core.step import obs_dim
+from mapgen.sim.env_contract import (
+    ArraySpec,
+    EnvSpec,
+    PRNGKey,
+    ResetFn,
+    StepFn,
+    StepOut,
+    auto_reset_step,
+    make_step_out,
+)
+
+# Goal-conditioned hierarchy version and directive/order dimensions.
+HIERARCHY_VERSION: Final[int] = 2
+L1_ACTION_DIM: Final[int] = 6
+L1_DIRECTIVE_DIM: Final[int] = 8
+L1_TARGET_SCALE: Final[float] = 1024.0
+L2_ORDER_DIM: Final[int] = 10
+L2_ORDER_DIST_SCALE: Final[float] = 2048.0
+
+# Synthetic L1 directive sampling proportions for standalone L0 goal-conditioned training.
+_SYNTH_NO_DIRECTIVE_PROB: Final[float] = 0.30
+_SYNTH_TACTICAL_DIRECTIVE_PROB: Final[float] = 0.35
+
+# Composable Team Commander action space layout in [-1.0, 1.0]:
+#   [0]                                 : keep_or_change (> 0.0 applies new orders, <= 0.0 keeps active orders)
+#   [1 : 1 + G * 5]                     : per-group [goal_kind_scalar, target_x_offset, target_y_offset,
+#                                                    urgency, utility_intent]
+#   [1 + G * 5 : 1 + G * 5 + S]         : per-teammate group assignment scalar in [-1.0, 1.0]
+MAX_COMMANDER_GROUPS: Final = 4
+COMMANDER_GROUP_ORDER_DIM: Final = 5
+COMMANDER_KEEP_DIM: Final = 1
+COMMANDER_ASSIGN_SLOTS: Final = 16
+COMMANDER_ACTION_DIM: Final = (
+    COMMANDER_KEEP_DIM + MAX_COMMANDER_GROUPS * COMMANDER_GROUP_ORDER_DIM + COMMANDER_ASSIGN_SLOTS
+)
+COMMANDER_TARGET_OFFSET_SCALE: Final = 1024.0
+
+# Goal kind codes for per-bot commander orders.
+GOAL_MOVE: Final = 0
+GOAL_TAKE: Final = 1
+GOAL_HOLD: Final = 2
+GOAL_LEAVE: Final = 3
+
+_DIRECTIVE_MOVE_PROGRESS_SCALE: Final[float] = 0.0036
+_DIRECTIVE_MOVE_DELTA_CLIP: Final[float] = 35.0
+_DIRECTIVE_LOOK_ALIGN_REWARD: Final[float] = 0.002
+_NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.004
+_NO_VIS_PITCH_LIMIT_DEG: Final[float] = 45.0
+_STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
+_STUCK_WALK_SPEED_FRAC: Final[float] = 0.25
+_STUCK_WALK_BASE_SPEED: Final[float] = 145.0
+_STUCK_WALK_MIN_SPEED: Final[float] = 20.0
+_STUCK_WALK_PENALTY: Final[float] = -0.003
+
+
+class L1Directive(NamedTuple):
+    """World-anchored per-agent tactical directive issued by Level-1 to Level-0."""
+
+    has_directive: jax.Array  # bool[B, A] (or bool[...])
+    target_xy: jax.Array  # float32[B, A, 2] (or float32[..., 2])
+    watch_yaw: jax.Array  # float32[B, A] (or float32[...]) in degrees
+    urgency: jax.Array  # float32[B, A] (or float32[...]) in [0.0, 1.0]
+    utility_intent: jax.Array  # bool[B, A] (or bool[...])
+
+
+class BotOrder(NamedTuple):
+    """Per-agent tactical order decoded from a Team Commander action."""
+
+    goal_kind: jax.Array  # int8[B, A]
+    target_xy: jax.Array  # float32[B, A, 2]
+    urgency: jax.Array  # float32[B, A] in [0.0, 1.0]
+    utility_intent: jax.Array  # bool[B, A]
+    has_order: jax.Array  # bool[B]
+
+
+class HierarchicalEnvState(NamedTuple):
+    """Environment state carrying simulator state, frozen lower-policy hidden carries, and active directives/orders."""
+
+    sim_state: SimState
+    lower_hidden: jax.Array  # float32[B, A, H_lower]
+    l0_hidden: jax.Array  # float32[B, A, H_l0]
+    active_orders: BotOrder
+    last_lower_action: jax.Array  # float32[B, A, D_lower]
+    active_directive: L1Directive
+
+
+class _HierStrideCarry(NamedTuple):
+    """Inner ``jax.lax.scan`` carry for hierarchical multi-tick strides."""
+
+    state: SimState
+    lower_hidden: jax.Array
+    l0_hidden: jax.Array
+    last_lower_action: jax.Array
+    active_directive: L1Directive
+    final_obs: jax.Array
+    reward: jax.Array
+    terminated: jax.Array
+    truncated: jax.Array
+    done: jax.Array
+    stage_captured: jax.Array
+    kills: jax.Array
+    team_kills: jax.Array
+    deaths: jax.Array
+    damage_dealt: jax.Array
+    team_damage: jax.Array
+    blast_damage: jax.Array
+    cache_damage: jax.Array
+
+
+class L0DirectiveEnvState(NamedTuple):
+    """Environment state for standalone goal-conditioned Level-0 training with synthetic L1 directives."""
+
+    sim_state: SimState
+    directive: L1Directive
+
+
+def l0_directive_obs_dim(caps: BucketCaps) -> int:
+    """Return L0 observation width with the 8-dim projected L1 directive suffix appended."""
+    return obs_dim(caps) + L1_DIRECTIVE_DIM
+
+
+def l1_order_obs_dim(caps: BucketCaps) -> int:
+    """Return L1 observation width with the 10-dim projected L2 order suffix appended."""
+    return obs_dim(caps) + L2_ORDER_DIM
+
+
+def empty_l1_directive(batch_size: int, num_agents: int) -> L1Directive:
+    """Create a zeroed inactive :class:`L1Directive` PyTree."""
+    return L1Directive(
+        has_directive=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+        target_xy=jnp.zeros((batch_size, num_agents, 2), dtype=jnp.float32),
+        watch_yaw=jnp.zeros((batch_size, num_agents), dtype=jnp.float32),
+        urgency=jnp.zeros((batch_size, num_agents), dtype=jnp.float32),
+        utility_intent=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+    )
+
+
+def empty_bot_order(batch_size: int, num_agents: int) -> BotOrder:
+    """Create a zeroed inactive :class:`BotOrder` PyTree."""
+    return BotOrder(
+        goal_kind=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
+        target_xy=jnp.zeros((batch_size, num_agents, 2), dtype=jnp.float32),
+        urgency=jnp.full((batch_size, num_agents), 0.5, dtype=jnp.float32),
+        utility_intent=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+        has_order=jnp.zeros((batch_size,), dtype=jnp.bool_),
+    )
+
+
+def decode_l1_directive_xy_yaw(
+    action: jax.Array,
+    pos_xy: jax.Array,
+    yaw: jax.Array,
+) -> L1Directive:
+    """Decode L1 continuous directive ``[..., 6]`` into a world-anchored :class:`L1Directive`."""
+    act = jnp.clip(jnp.asarray(action, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+    if act.shape[-1] != L1_ACTION_DIM:
+        raise ValueError(f"Expected trailing L1 action dim {L1_ACTION_DIM}, got shape {act.shape}")
+    pos = jnp.asarray(pos_xy, dtype=jnp.float32)
+    yaw_f = jnp.asarray(yaw, dtype=jnp.float32)
+    yaw_rad = jnp.deg2rad(yaw_f)
+    cos_y = jnp.cos(yaw_rad)
+    sin_y = jnp.sin(yaw_rad)
+    fwd_xy = jnp.stack([cos_y, sin_y], axis=-1)
+    right_xy = jnp.stack([sin_y, -cos_y], axis=-1)
+
+    has_directive = act[..., 0] > jnp.float32(0.0)
+    move_fwd_rel = act[..., 1]
+    move_right_rel = act[..., 2]
+    offset_xy = (move_fwd_rel[..., None] * fwd_xy + move_right_rel[..., None] * right_xy) * jnp.float32(L1_TARGET_SCALE)
+    target_xy = (pos + offset_xy).astype(jnp.float32)
+    watch_yaw = wrap_yaw(yaw_f + act[..., 3] * jnp.float32(180.0)).astype(jnp.float32)
+    urgency = jnp.clip(jnp.float32(0.5) * (act[..., 4] + jnp.float32(1.0)), jnp.float32(0.0), jnp.float32(1.0))
+    utility_intent = act[..., 5] > jnp.float32(0.0)
+    return L1Directive(
+        has_directive=has_directive,
+        target_xy=target_xy,
+        watch_yaw=watch_yaw,
+        urgency=urgency.astype(jnp.float32),
+        utility_intent=utility_intent,
+    )
+
+
+def decode_l1_directive(action: jax.Array, agents: Any) -> L1Directive:
+    """Anchor L1 continuous action ``[..., 6]`` into world-frame :class:`L1Directive` using ``agents``."""
+    return decode_l1_directive_xy_yaw(action, agents.pos[..., :2], agents.yaw)
+
+
+def project_l1_directive_obs_xy_yaw(
+    directive: L1Directive,
+    pos_xy: jax.Array,
+    yaw: jax.Array,
+) -> jax.Array:
+    """Re-project a world-anchored :class:`L1Directive` into each agent's current body frame ``[..., 8]``."""
+    pos = jnp.asarray(pos_xy, dtype=jnp.float32)
+    yaw_f = jnp.asarray(yaw, dtype=jnp.float32)
+    yaw_rad = jnp.deg2rad(yaw_f)
+    cos_y = jnp.cos(yaw_rad)
+    sin_y = jnp.sin(yaw_rad)
+    fwd_xy = jnp.stack([cos_y, sin_y], axis=-1)
+    right_xy = jnp.stack([sin_y, -cos_y], axis=-1)
+
+    active = directive.has_directive.astype(jnp.bool_)
+    active_f = active.astype(jnp.float32)
+
+    diff_xy = directive.target_xy.astype(jnp.float32) - pos
+    dist = jnp.linalg.norm(diff_xy, axis=-1)
+    has_dist = dist >= jnp.float32(1e-3)
+    safe_dist = jnp.where(has_dist, dist, jnp.float32(1.0))
+    unit_xy = jnp.where(has_dist[..., None], diff_xy / safe_dist[..., None], jnp.zeros_like(diff_xy))
+
+    move_dir_fwd = jnp.where(active & has_dist, jnp.sum(unit_xy * fwd_xy, axis=-1), jnp.float32(0.0))
+    move_dir_right = jnp.where(active & has_dist, jnp.sum(unit_xy * right_xy, axis=-1), jnp.float32(0.0))
+    move_dist_norm = jnp.where(
+        active,
+        jnp.clip(dist / jnp.float32(L1_TARGET_SCALE), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(0.0),
+    )
+
+    watch_delta_rad = jnp.deg2rad(directive.watch_yaw.astype(jnp.float32) - yaw_f)
+    watch_dir_fwd = jnp.where(active, jnp.cos(watch_delta_rad), jnp.float32(0.0))
+    watch_dir_right = jnp.where(active, -jnp.sin(watch_delta_rad), jnp.float32(0.0))
+
+    urgency = jnp.where(
+        active,
+        jnp.clip(directive.urgency.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(0.0),
+    )
+    utility_intent = jnp.where(active, directive.utility_intent.astype(jnp.float32), jnp.float32(0.0))
+
+    return jnp.stack(
+        [
+            active_f,
+            move_dir_fwd,
+            move_dir_right,
+            move_dist_norm,
+            watch_dir_fwd,
+            watch_dir_right,
+            urgency,
+            utility_intent,
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
+def project_l1_directive_obs(directive: L1Directive, agents: Any) -> jax.Array:
+    """Re-project a world-anchored :class:`L1Directive` into ``agents`` body frame ``float32[B, A, 8]``."""
+    return project_l1_directive_obs_xy_yaw(directive, agents.pos[..., :2], agents.yaw)
+
+
+def project_l2_order_obs(order: BotOrder, agents: Any) -> jax.Array:
+    """Re-project a world-anchored :class:`BotOrder` into ``agents`` body frame ``float32[B, A, 10]``."""
+    pos_xy = agents.pos[..., :2].astype(jnp.float32)
+    yaw_f = agents.yaw.astype(jnp.float32)
+    yaw_rad = jnp.deg2rad(yaw_f)
+    cos_y = jnp.cos(yaw_rad)
+    sin_y = jnp.sin(yaw_rad)
+    fwd_xy = jnp.stack([cos_y, sin_y], axis=-1)
+    right_xy = jnp.stack([sin_y, -cos_y], axis=-1)
+
+    has_order_raw = order.has_order.astype(jnp.bool_)
+    active = jnp.broadcast_to(has_order_raw[:, None], yaw_f.shape) if has_order_raw.ndim == 1 else has_order_raw
+    active_f = active.astype(jnp.float32)
+
+    gk = order.goal_kind.astype(jnp.int32)
+    gk_move = jnp.where(active, (gk == jnp.int32(GOAL_MOVE)).astype(jnp.float32), jnp.float32(0.0))
+    gk_take = jnp.where(active, (gk == jnp.int32(GOAL_TAKE)).astype(jnp.float32), jnp.float32(0.0))
+    gk_hold = jnp.where(active, (gk == jnp.int32(GOAL_HOLD)).astype(jnp.float32), jnp.float32(0.0))
+    gk_leave = jnp.where(active, (gk == jnp.int32(GOAL_LEAVE)).astype(jnp.float32), jnp.float32(0.0))
+
+    diff_xy = order.target_xy.astype(jnp.float32) - pos_xy
+    dist = jnp.linalg.norm(diff_xy, axis=-1)
+    has_dist = dist >= jnp.float32(1e-3)
+    safe_dist = jnp.where(has_dist, dist, jnp.float32(1.0))
+    unit_xy = jnp.where(has_dist[..., None], diff_xy / safe_dist[..., None], jnp.zeros_like(diff_xy))
+
+    target_fwd = jnp.where(active & has_dist, jnp.sum(unit_xy * fwd_xy, axis=-1), jnp.float32(0.0))
+    target_right = jnp.where(active & has_dist, jnp.sum(unit_xy * right_xy, axis=-1), jnp.float32(0.0))
+    target_dist_norm = jnp.where(
+        active,
+        jnp.clip(dist / jnp.float32(L2_ORDER_DIST_SCALE), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(0.0),
+    )
+    urgency = jnp.where(
+        active,
+        jnp.clip(order.urgency.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(0.0),
+    )
+    utility_intent = jnp.where(active, order.utility_intent.astype(jnp.float32), jnp.float32(0.0))
+
+    return jnp.stack(
+        [
+            active_f,
+            gk_move,
+            gk_take,
+            gk_hold,
+            gk_leave,
+            target_fwd,
+            target_right,
+            target_dist_norm,
+            urgency,
+            utility_intent,
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
+def _bot_order_to_l1_directive(order: BotOrder, agents: Any) -> L1Directive:
+    """Convert a :class:`BotOrder` directly into a world-anchored :class:`L1Directive` for L0-only mode."""
+    pos_xy = agents.pos[..., :2].astype(jnp.float32)
+    diff_xy = order.target_xy.astype(jnp.float32) - pos_xy
+    dist = jnp.linalg.norm(diff_xy, axis=-1)
+    to_yaw = jnp.rad2deg(jnp.arctan2(diff_xy[..., 1], diff_xy[..., 0]))
+    watch_yaw = wrap_yaw(jnp.where(dist >= jnp.float32(1e-3), to_yaw, agents.yaw.astype(jnp.float32)))
+    has_order_raw = order.has_order.astype(jnp.bool_)
+    has_dir = jnp.broadcast_to(has_order_raw[:, None], agents.yaw.shape) if has_order_raw.ndim == 1 else has_order_raw
+    return L1Directive(
+        has_directive=has_dir,
+        target_xy=order.target_xy.astype(jnp.float32),
+        watch_yaw=watch_yaw.astype(jnp.float32),
+        urgency=jnp.clip(order.urgency.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
+        utility_intent=order.utility_intent.astype(jnp.bool_),
+    )
+
+
+def _resolve_synth_objective_and_nav_xy(
+    key: PRNGKey,
+    state: SimState,
+    tables: SimStaticTables,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(obj_xy[B, A, 2], nav_xy[B, A, 2])`` for synthetic L1 tactical directive sampling."""
+    batch_size, num_agents = state.agents.alive.shape
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    num_areas = jnp.maximum(tables.num_areas.astype(jnp.int32), jnp.int32(1))
+    u_area = jax.random.uniform(key, (batch_size, num_agents), dtype=jnp.float32, minval=0.0, maxval=1.0)
+    scale = num_areas.astype(jnp.float32) if num_areas.ndim == 0 else num_areas[:, None].astype(jnp.float32)
+    rand_area_idx = jnp.minimum(jnp.floor(u_area * scale).astype(jnp.int32), area_cap - 1)
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    nav_xy = centers[b_idx, rand_area_idx, :2] if centers.ndim == 3 else centers[rand_area_idx, :2]
+    if tables.objective_zones is None:
+        return nav_xy, nav_xy
+    zones = tables.objective_zones
+    if zones.ndim == 3:
+        safe_stage = jnp.clip(state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[1]) - 1)
+        obj_xy_b = zones[jnp.arange(batch_size, dtype=jnp.int32), safe_stage, :2].astype(jnp.float32)
+    else:
+        safe_stage = jnp.clip(state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[0]) - 1)
+        obj_xy_b = zones[safe_stage, :2].astype(jnp.float32)
+    return jnp.broadcast_to(obj_xy_b[:, None, :], (batch_size, num_agents, 2)), nav_xy
+
+
+def sample_synthetic_l1_directives(
+    key: PRNGKey,
+    state: SimState,
+    tables: SimStaticTables,
+) -> L1Directive:
+    """Sample world-anchored synthetic :class:`L1Directive`s for standalone goal-conditioned L0 training.
+
+    Distribution per agent:
+    - 30% no directive (``has_directive = False``, all zeros) so standalone L0 stays playable.
+    - 50% tactical directives (move toward active objective / nav waypoint or hold an angle).
+    - 20% noisy/random directives (random world offset, watch yaw, and urgency) for robustness.
+
+    Directives specify the goal only and persist even when enemies appear.
+    """
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    shape = (batch_size, num_agents)
+    pos_xy = agents.pos[..., :2].astype(jnp.float32)
+    k_mode, k_tac, k_area, k_hold_yaw, k_tac_urg, k_tac_util, k_rand_off, k_rand_yaw, k_rand_urg, k_rand_util = (
+        jax.random.split(key, 10)
+    )
+
+    u_mode = jax.random.uniform(k_mode, shape, dtype=jnp.float32)
+    no_dir = u_mode < jnp.float32(_SYNTH_NO_DIRECTIVE_PROB)
+    is_tactical = (~no_dir) & (u_mode < jnp.float32(_SYNTH_NO_DIRECTIVE_PROB + _SYNTH_TACTICAL_DIRECTIVE_PROB))
+    has_directive = ~no_dir
+    obj_xy, nav_xy = _resolve_synth_objective_and_nav_xy(k_area, state, tables)
+
+    # Tactical sub-modes: 40% active objective, 35% nav waypoint, 25% hold current position & watch angle.
+    u_tac = jax.random.uniform(k_tac, shape, dtype=jnp.float32)
+    tac_is_obj = u_tac < jnp.float32(0.40)
+    tac_is_nav = (~tac_is_obj) & (u_tac < jnp.float32(0.75))
+    tac_target_xy = jnp.where(tac_is_obj[..., None], obj_xy, jnp.where(tac_is_nav[..., None], nav_xy, pos_xy))
+    to_obj_diff = obj_xy - pos_xy
+    to_tac_diff = tac_target_xy - pos_xy
+    tac_move_yaw = jnp.rad2deg(jnp.arctan2(to_tac_diff[..., 1], to_tac_diff[..., 0]))
+    hold_angle_yaw = wrap_yaw(
+        jnp.rad2deg(jnp.arctan2(to_obj_diff[..., 1], to_obj_diff[..., 0]))
+        + jax.random.uniform(k_hold_yaw, shape, dtype=jnp.float32, minval=-60.0, maxval=60.0)
+    )
+    tac_watch_yaw = wrap_yaw(jnp.where(tac_is_obj | tac_is_nav, tac_move_yaw, hold_angle_yaw))
+    tac_urgency = jax.random.uniform(k_tac_urg, shape, dtype=jnp.float32, minval=0.3, maxval=1.0)
+    tac_utility = jax.random.uniform(k_tac_util, shape, dtype=jnp.float32) < jnp.float32(0.15)
+
+    # Noisy/random directives for robustness to early untrained L1 outputs.
+    rand_target_xy = pos_xy + jax.random.uniform(
+        k_rand_off, (batch_size, num_agents, 2), dtype=jnp.float32, minval=-L1_TARGET_SCALE, maxval=L1_TARGET_SCALE
+    )
+    rand_watch_yaw = jax.random.uniform(k_rand_yaw, shape, dtype=jnp.float32, minval=-180.0, maxval=180.0)
+    rand_urgency = jax.random.uniform(k_rand_urg, shape, dtype=jnp.float32, minval=0.0, maxval=1.0)
+    rand_utility = jax.random.uniform(k_rand_util, shape, dtype=jnp.float32) < jnp.float32(0.30)
+
+    return L1Directive(
+        has_directive=has_directive,
+        target_xy=jnp.where(
+            has_directive[..., None],
+            jnp.where(is_tactical[..., None], tac_target_xy, rand_target_xy),
+            jnp.zeros((batch_size, num_agents, 2), dtype=jnp.float32),
+        ).astype(jnp.float32),
+        watch_yaw=jnp.where(
+            has_directive, jnp.where(is_tactical, tac_watch_yaw, rand_watch_yaw), jnp.zeros(shape, dtype=jnp.float32)
+        ).astype(jnp.float32),
+        urgency=jnp.where(
+            has_directive, jnp.where(is_tactical, tac_urgency, rand_urgency), jnp.zeros(shape, dtype=jnp.float32)
+        ).astype(jnp.float32),
+        utility_intent=has_directive & jnp.where(is_tactical, tac_utility, rand_utility),
+    )
+
+
+def _directive_obedience_shaping(
+    prev_state: SimState,
+    next_state: SimState,
+    directive: L1Directive,
+    action: jax.Array,
+    *,
+    controlled_agent: int,
+    scale: float,
+) -> jax.Array:
+    """Compute per-lane dense obedience shaping for standalone goal-conditioned L0 training.
+
+    Rewards world-XY progress toward ``directive.target_xy`` and watch-yaw / level-pitch
+    alignment when no enemy is visible, while penalizing extreme pitch without visible
+    enemies and commanding movement while stuck below 5 u/s.
+    """
+    prev_ag = prev_state.agents
+    next_ag = next_state.agents
+    alive = prev_ag.alive[:, controlled_agent] & next_ag.alive[:, controlled_agent]
+    has_dir = directive.has_directive[:, controlled_agent]
+    target_xy = directive.target_xy[:, controlled_agent, :].astype(jnp.float32)
+    prev_xy = prev_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
+    next_xy = next_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
+    prev_dist = jnp.hypot(prev_xy[:, 0] - target_xy[:, 0], prev_xy[:, 1] - target_xy[:, 1])
+    next_dist = jnp.hypot(next_xy[:, 0] - target_xy[:, 0], next_xy[:, 1] - target_xy[:, 1])
+    dist_delta = jnp.clip(
+        prev_dist - next_dist,
+        jnp.float32(-_DIRECTIVE_MOVE_DELTA_CLIP),
+        jnp.float32(_DIRECTIVE_MOVE_DELTA_CLIP),
+    )
+    urgency = jnp.clip(directive.urgency[:, controlled_agent].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
+    move_rew = jnp.where(
+        has_dir,
+        jnp.float32(_DIRECTIVE_MOVE_PROGRESS_SCALE) * dist_delta * (jnp.float32(0.5) + jnp.float32(0.5) * urgency),
+        jnp.float32(0.0),
+    )
+
+    ctrl_team = next_ag.team[:, controlled_agent]
+    enemy_vis = (
+        next_state.perception.sight_matrix[:, controlled_agent, :]
+        & next_ag.active_mask
+        & next_ag.alive
+        & (next_ag.team != ctrl_team[:, None])
+        & (next_ag.team != jnp.int8(TEAM_NONE))
+    )
+    no_enemy_vis = ~jnp.any(enemy_vis, axis=-1)
+
+    yaw_rad = jnp.deg2rad(
+        wrap_yaw(next_ag.yaw[:, controlled_agent].astype(jnp.float32) - directive.watch_yaw[:, controlled_agent])
+    )
+    pitch_deg = next_ag.pitch[:, controlled_agent].astype(jnp.float32)
+    pitch_rad = jnp.deg2rad(pitch_deg)
+    look_rew = jnp.where(
+        has_dir & no_enemy_vis,
+        jnp.float32(_DIRECTIVE_LOOK_ALIGN_REWARD) * jnp.cos(yaw_rad) * jnp.cos(pitch_rad),
+        jnp.float32(0.0),
+    )
+    pitch_pen = jnp.where(
+        no_enemy_vis & (jnp.abs(pitch_deg) > jnp.float32(_NO_VIS_PITCH_LIMIT_DEG)),
+        jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY),
+        jnp.float32(0.0),
+    )
+
+    act_f = jnp.asarray(action, dtype=jnp.float32)
+    cmd_speed = jnp.hypot(act_f[:, 0], act_f[:, 1])
+    vel_xy = next_ag.vel[:, controlled_agent, :2].astype(jnp.float32)
+    actual_speed = jnp.hypot(vel_xy[:, 0], vel_xy[:, 1])
+    ordered_speed = jnp.minimum(cmd_speed, jnp.float32(1.0)) * jnp.float32(_STUCK_WALK_BASE_SPEED)
+    stuck_limit = jnp.maximum(
+        ordered_speed * jnp.float32(_STUCK_WALK_SPEED_FRAC),
+        jnp.float32(_STUCK_WALK_MIN_SPEED),
+    )
+    stuck_pen = jnp.where(
+        (cmd_speed > jnp.float32(_STUCK_WALK_CMD_THRESHOLD)) & (actual_speed < stuck_limit),
+        jnp.float32(_STUCK_WALK_PENALTY),
+        jnp.float32(0.0),
+    )
+    total = (move_rew + look_rew + pitch_pen + stuck_pen) * jnp.float32(scale)
+    return jnp.where(alive, total, jnp.float32(0.0)).astype(jnp.float32)
+
+
+def wrap_level0_env_with_synthetic_directives(
+    base_spec: EnvSpec,
+    base_reset: ResetFn[SimState, jax.Array, SimStaticTables],
+    base_step: StepFn[SimState, jax.Array, SimStaticTables],
+    *,
+    controlled_agent: int = 0,
+    auto_reset: bool = True,
+    directive_renew_ticks: int = 0,
+    directive_reward_scale: float = 1.0,
+) -> tuple[
+    EnvSpec,
+    ResetFn[L0DirectiveEnvState, jax.Array, SimStaticTables],
+    StepFn[L0DirectiveEnvState, jax.Array, SimStaticTables],
+]:
+    """Append synthetic world-anchored L1 directives (projected into body frame each tick) to an L0 env."""
+    if directive_renew_ticks < 0:
+        raise ValueError(f"directive_renew_ticks must be >= 0, got {directive_renew_ticks}")
+    if directive_reward_scale < 0.0:
+        raise ValueError(f"directive_reward_scale must be >= 0.0, got {directive_reward_scale}")
+    base_obs_spec = cast(ArraySpec, base_spec.obs_spec)
+    new_obs_dim = int(base_obs_spec.shape[0]) + L1_DIRECTIVE_DIM
+    spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(new_obs_dim,), dtype=jnp.float32),
+        action_spec=base_spec.action_spec,
+        batch_size=base_spec.batch_size,
+        num_agents=base_spec.num_agents,
+        max_episode_steps=base_spec.max_episode_steps,
+        feature_mask_dims=base_spec.feature_mask_dims,
+    )
+
+    def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[L0DirectiveEnvState, jax.Array]:
+        k_env, k_dir = jax.random.split(key)
+        sim_state, base_obs = base_reset(k_env, params)
+        directive = sample_synthetic_l1_directives(k_dir, sim_state, params)
+        dir_obs = project_l1_directive_obs(directive, sim_state.agents)[:, controlled_agent, :]
+        obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
+        return L0DirectiveEnvState(sim_state=sim_state, directive=directive), obs
+
+    def _raw_step(
+        key: PRNGKey,
+        state: L0DirectiveEnvState,
+        action: jax.Array,
+        params: SimStaticTables,
+    ) -> tuple[L0DirectiveEnvState, StepOut]:
+        k_env, k_dir = jax.random.split(key)
+        next_sim_state, out = base_step(k_env, state.sim_state, action, params)
+        reward = out.reward.astype(jnp.float32)
+        if directive_reward_scale > 0.0:
+            done_mask = out.terminated | out.truncated
+            dir_shaping = _directive_obedience_shaping(
+                state.sim_state,
+                next_sim_state,
+                state.directive,
+                action,
+                controlled_agent=controlled_agent,
+                scale=directive_reward_scale,
+            )
+            reward = reward + jnp.where(done_mask, jnp.float32(0.0), dir_shaping)
+        if directive_renew_ticks > 0:
+            renew = (next_sim_state.tick > jnp.int32(0)) & (
+                (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
+            )
+            fresh_dir = sample_synthetic_l1_directives(k_dir, next_sim_state, params)
+            next_directive = _select_lane_mask(renew, fresh_dir, state.directive)
+        else:
+            next_directive = state.directive
+        dir_obs = project_l1_directive_obs(next_directive, next_sim_state.agents)[:, controlled_agent, :]
+        obs = jnp.concatenate([out.obs.astype(jnp.float32), dir_obs], axis=-1)
+        info = dict(out.info)
+        if "final_obs" in info:
+            info["final_obs"] = obs
+        return L0DirectiveEnvState(sim_state=next_sim_state, directive=next_directive), make_step_out(
+            obs, reward, out.terminated, out.truncated, info=info
+        )
+
+    step_fn: StepFn[L0DirectiveEnvState, jax.Array, SimStaticTables] = (
+        auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step
+    )
+    return spec, reset_fn, step_fn
