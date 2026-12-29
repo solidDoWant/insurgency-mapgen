@@ -50,7 +50,7 @@ def test_each_mark_lies_at_its_frame_at_every_width(browser: Browser, tmp_path: 
         with browser.open(url, width, height) as page:
             page.settle(1500)
             found = page.evaluate(offsets)
-            assert len(found) == 3
+            assert len(found) == 2
             assert max(found) < 0.6, width
             page.click("#drawer-toggle")  # nothing moves when the room beside the views changes
             assert max(page.evaluate(offsets)) < 0.6, width

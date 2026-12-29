@@ -75,6 +75,24 @@ def test_the_player_loads_only_the_chosen_step_and_learns_of_a_new_one(
         assert "Step 4500" in page.evaluate("document.getElementById('title-a').textContent")
 
 
+def test_a_deep_link_waits_for_its_step_and_survives_a_missing_one(
+    browser: Browser,  # noqa: F811
+    url: str,
+) -> None:
+    frame = "[document.getElementById('scrub').value, document.getElementById('pick-bot').value]"
+    # A step that is not the first of the list, and a replay of two bots.
+    with browser.open(url + "?a=4500&episode=0&tick=3&bot=1", 1440, 900) as page:
+        page.settle(3000)
+        assert _asked(page) == ["/api/replays/step-4500.json"]
+        assert page.evaluate(frame) == ["3", "1"]
+        assert page.evaluate("location.search") == "?a=4500&episode=0&tick=3&bot=1"
+    with browser.open(url + "?a=77&episode=0&tick=3&bot=1", 1440, 900) as page:
+        page.settle(3000)
+        assert page.evaluate(frame) == ["0", ""]
+        assert "not here. This is step 4000, episode 0." in page.text("#load-note")
+        assert page.evaluate("location.search") == "?a=4000&episode=0"
+
+
 def _paints(page: Page) -> list[int]:
     page.settle(500)
     return page.evaluate(PAINTS)

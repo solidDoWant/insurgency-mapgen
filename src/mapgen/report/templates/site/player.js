@@ -582,6 +582,48 @@
     picks.a.value = String(state.stepA);
     picks.b.value = state.stepB === null ? "" : String(state.stepB);
   }
+  // The address says what is on show: `a`, `b`, `episode`, `tick` (a frame) and `bot` (the picked player's place in
+  // the list, of the second checkpoint with `side=b`). `link` holds the tick and the player of the address the page
+  // was opened with until their replay is here.
+  function wholeNumber(name) {
+    var text = query.get(name);
+    return text !== null && /^[0-9]{1,9}$/.test(text) ? Number(text) : null;
+  }
+  var link = { tick: wholeNumber("tick"), bot: wholeNumber("bot"), side: query.get("side") === "b" ? "b" : "a",
+    step: null, episode: null };
+  var linkNote = "", addressTimer = null;
+  function followLink() {
+    var to = link;
+    link = null;
+    if (!to || to.step !== state.stepA || to.episode !== state.episode) { return; }
+    if (to.tick !== null) { state.frame = to.tick; }
+    if (to.side === "b" && views.b.ep) { state.side = "b"; }
+    if (query.get("bot") && (to.bot === null || !views[state.side].ep || to.bot >= namesOf(views[state.side].ep).length)) {
+      linkNote = "The player of this link is not in this replay.";
+    } else if (to.bot !== null) { state.bot = to.bot; state.picked = true; }
+  }
+  function writeAddress() {
+    clearTimeout(addressTimer);
+    var to = new URLSearchParams();
+    to.set("a", state.stepA);
+    if (state.stepB !== null) { to.set("b", state.stepB); }
+    to.set("episode", state.episode);
+    if (state.frame >= 1) { to.set("tick", Math.floor(state.frame)); }
+    if (state.picked) {
+      to.set("bot", state.bot);
+      if (state.side === "b") { to.set("side", "b"); }
+    }
+    ["viewer", "map"].forEach(function (name) { if (query.get(name)) { to.set(name, query.get(name)); } });
+    if (location.search === "?" + to) { return; }
+    // A browser refuses too many changes in a short time.
+    try { history.replaceState(null, "", "?" + to); } catch (e) { /* the next change writes it */ }
+  }
+  // Waits for the end of a drag. Nothing is written while the match plays: `stop` does it.
+  function addressSoon() {
+    if (state.playing || link || !views.a.ck) { return; }
+    clearTimeout(addressTimer);
+    addressTimer = setTimeout(function () { if (!state.playing) { writeAddress(); } }, 250);
+  }
   function fillPickers() {
     var a = parseInt(query.get("a"), 10);
     var b = parseInt(query.get("b"), 10);
@@ -589,7 +631,18 @@
     state.stepB = byStep(b) ? b : null;
     fillSteps();
     var wanted = parseInt(query.get("episode"), 10);
-    state.episode = episodeOf(byStep(state.stepA), wanted) ? wanted : (checkpoints[0].episodes[0] || { index: 0 }).index;
+    var held = episodeOf(byStep(state.stepA), wanted) || episodeOf(byStep(state.stepB), wanted);
+    state.episode = held ? wanted : (byStep(state.stepA).episodes[0] || { index: 0 }).index;
+    var noStep = !!query.get("a") && !byStep(a), noEpisode = !!query.get("episode") && !held;
+    // A tick and a player belong to one replay: they say nothing about the one shown in its place.
+    if (noStep || noEpisode) {
+      link = null;
+      linkNote = "The " + (noStep ? "checkpoint" : "episode") + " of this link is not here. This is step " + state.stepA +
+        ", episode " + state.episode + ".";
+    } else {
+      link.step = state.stepA; link.episode = state.episode;
+      if (query.get("b") && !byStep(b)) { linkNote = "The second checkpoint of this link is not here."; }
+    }
     fillEpisodes();
   }
 
@@ -666,14 +719,23 @@
         views.a.ep.seed !== views.b.ep.seed) {
       views.b.note.textContent = "These two episodes do not share a seed, so they are not the same round.";
     }
+    followLink();
+    if (linkNote) {
+      loadNote.textContent = linkNote + " ";
+      var close = document.createElement("button");
+      close.type = "button"; close.className = "btn"; close.textContent = "OK";
+      close.addEventListener("click", function () { loadNote.hidden = true; });
+      loadNote.appendChild(close);
+      loadNote.hidden = false;
+      linkNote = "";
+    }
     scrub.max = String(frames() - 1);
     state.frame = Math.min(state.frame, frames() - 1);
     var shownNames = namesOf(views[state.side].ep);
     if (state.bot >= shownNames.length) { state.bot = 0; }
     fillBots();
     drawHeader();
-    history.replaceState(null, "", "?a=" + state.stepA + (state.stepB === null ? "" : "&b=" + state.stepB) +
-      "&episode=" + state.episode);
+    writeAddress();
     draw();
     inspect();
   }
@@ -1185,75 +1247,163 @@
     });
   }
 
-  // The log of the match beside the views: every event the replay holds, in order of time, filtered by type and
-  // player. The rows of the latest moment at or before the frame are marked and kept in sight.
-  var logRows = byId("log-rows"), logNote = byId("log-note");
-  var logPlayer = byId("log-player");
-  var logTypes = Array.prototype.slice.call(document.querySelectorAll("[data-log]"));
-  var logSeen = false, logOf = null, logDt = 0, logShown = [], logNow = [0, 0];
-  function logText(ep, e, weapons) {
-    var pl = ep.players, ids = idsOf(pl), name = function (k) { return ids[k] || "a player"; };
-    if (e.type === "capture") {
-      return "Objective " + (e.stage === undefined ? "" : String.fromCharCode(65 + e.stage) + " ") + "captured";
+  // The recorder writes a kill and a death as two events, and the damage of the shot as a third. This joins them, so
+  // the log and the marks show one item for each. Nothing is guessed: a kill and a death are joined only when one of
+  // them names the other's player. Else both stay, and the item says that the player is unknown.
+  //   kill: `bot` killed `victim` (undefined: not recorded); death: `victim` died and no event names a killer.
+  function pairEvents(pl) {
+    var ticks = new Map(), all = [];
+    pl.events.forEach(function (e) {
+      if (!ticks.has(e.tick)) { ticks.set(e.tick, []); }
+      ticks.get(e.tick).push(e);
+    });
+    Array.from(ticks.keys()).sort(function (x, y) { return x - y; }).forEach(function (tick) {
+      var events = ticks.get(tick), items = [], killers = {}, seen = {};
+      function add(order, item) {
+        // A frame can stand for several ticks, so the same event can come more than once.
+        var key = [item.type, item.bot, item.victim, item.stage].join(" ");
+        if (seen[key]) { seen[key].times += 1; return; }
+        seen[key] = Object.assign(item, { tick: tick, times: 1, order: order });
+        items.push(item);
+      }
+      var kills = [];
+      events.forEach(function (e, order) {
+        if (e.type === "kill") { kills.push({ bot: e.bot, victim: e.victim, order: order, used: false }); }
+      });
+      events.forEach(function (e, order) {
+        if (e.type !== "death") { return; }
+        var match = kills.find(function (k) {
+          return !k.used && k.victim === e.bot && (e.killer === undefined || e.killer === k.bot);
+        });
+        // One kill event without a victim stands for all deaths of its tick that name its player.
+        var open = function (used) {
+          return kills.find(function (k) { return k.used === used && k.victim === undefined && k.bot === e.killer; });
+        };
+        if (!match && e.killer !== undefined) { match = open(true) || open(false); }
+        if (match) { match.used = true; }
+        var killer = match ? match.bot : e.killer;
+        if (killer === undefined) { add(order, { type: "death", victim: e.bot }); return; }
+        killers[killer] = true;
+        add(match ? match.order : order, { type: "kill", bot: killer, victim: e.bot });
+      });
+      kills.forEach(function (k) {
+        killers[k.bot] = true;
+        if (!k.used) { add(k.order, { type: "kill", bot: k.bot, victim: k.victim }); }
+      });
+      events.forEach(function (e, order) {
+        if (e.type === "kill" || e.type === "death" || (e.type === "hit" && killers[e.bot])) { return; }
+        add(order, { type: e.type, bot: e.bot, stage: e.stage });
+      });
+      items.sort(function (x, y) { return x.order - y.order; });
+      items.forEach(function (item) {
+        var by = pl.list[item.bot], of = pl.list[item.victim];
+        item.self = item.type === "kill" && item.bot === item.victim;
+        item.teamKill = item.type === "kill" && !item.self && !!by && !!of && by.team === of.team;
+        all.push(item);
+      });
+    });
+    return all;
+  }
+  var pairedOf = null, paired = [];
+  function itemsOf(pl) {
+    if (pairedOf !== pl) { pairedOf = pl; paired = pairEvents(pl); }
+    return paired;
+  }
+  // The words of an item, in parts: a number is a player.
+  function itemParts(pl, item) {
+    if (item.type === "capture") {
+      return ["Objective " + (item.stage === undefined ? "" : String.fromCharCode(65 + item.stage) + " ") + "captured"];
     }
-    if (e.type === "kill") { return name(e.bot) + " killed " + (e.victim === undefined ? "a player" : name(e.victim)); }
-    if (e.type === "death") { return name(e.bot) + " died" + (e.killer === undefined ? "" : ", killed by " + name(e.killer)); }
-    if (e.type === "hit") { return name(e.bot) + " did damage"; }
-    if (e.type === "shot") { return name(e.bot) + " fired"; }
-    if (e.type === "reload") { return name(e.bot) + " started a reload"; }
-    var p = pl.list[e.bot], held = p && p.weapon && weapons && weapons[p.weapon[e.tick]];
-    return name(e.bot) + " switched " + (held ? "to " + held.name.replace(/^weapon_/, "") : "weapon");
+    if (item.type === "death") { return [item.victim, " died, killer unknown"]; }
+    if (item.self) { return [item.bot, " killed itself"]; }
+    if (item.type === "kill") { return item.victim === undefined ? [item.bot, " killed a player"] : [item.bot, " killed ", item.victim]; }
+    if (item.type === "hit") { return [item.bot, " did damage"]; }
+    if (item.type === "shot") { return [item.bot, " fired"]; }
+    if (item.type === "reload") { return [item.bot, " started a reload"]; }
+    var p = pl.list[item.bot], held = p && p.weapon && pl.weapons && pl.weapons[p.weapon[item.tick]];
+    return [item.bot, " switched " + (held ? "to " + held.name.replace(/^weapon_/, "") : "weapon")];
+  }
+  function itemText(pl, item, dt) {
+    var ids = idsOf(pl);
+    return itemParts(pl, item).map(function (part) { return typeof part === "number" ? ids[part] || "a player" : part; }).join("") +
+      (item.teamKill ? " (team kill)" : "") + " at " + (item.tick * dt).toFixed(1) + " s";
+  }
+
+  // The log of the match beside the views: the items in order of time, behind a row of filters. The rows of the
+  // latest moment at or before the frame are marked and kept in sight.
+  var logRows = byId("log-rows"), logNote = byId("log-note");
+  var logTypes = Array.prototype.slice.call(document.querySelectorAll("[data-log]"));
+  var logChips = Array.prototype.slice.call(document.querySelectorAll("[data-filter]"));
+  var logFilter = "all", logSeen = false, logOf = null, logKey = "", logDt = 0, logShown = [], logRowOf = [], logNow = [0, 0];
+  var COMBAT = ["kill", "death", "hit", "shot"];
+  function passes(pl, item) {
+    var who = [item.bot, item.victim];
+    if (logFilter === "combat") { return COMBAT.indexOf(item.type) >= 0; }
+    if (logFilter === "objectives") { return item.type === "capture"; }
+    if (logFilter === "selected") { return state.picked && item.type !== "capture" && who.indexOf(state.bot) >= 0; }
+    if (logFilter === "tk") { return item.teamKill; }
+    if (logFilter === "model") {
+      // Only the attackers capture, so a capture is the model's when it plays them.
+      return pl.list.some(function (p, k) {
+        return p.model && (item.type === "capture" ? sideOf(pl, p) === "attacker" : who.indexOf(k) >= 0);
+      });
+    }
+    return true;
+  }
+  function emptyText(pl) {
+    if (!pl.events.length) { return "This replay holds no events."; }
+    if (logFilter === "selected" && !state.picked) { return "Pick a player to see its events."; }
+    if (logFilter !== "tk") { return "No event passes the filter."; }
+    var open = itemsOf(pl).filter(function (item) { return item.type === "death"; }).length;
+    return "No team kill is recorded." + (open ? " " + (open === 1 ? "1 death names" : open + " deaths name") +
+      " no killer. A team kill can be one of them." : "");
   }
   function buildLog(ep) {
-    var pl = ep.players;
-    logShown = []; logNow = [0, 0];
+    var pl = ep.players, ids = idsOf(pl), held = {}, hidden = {};
+    logNow = [0, 0];
     logRows.replaceChildren();
     logRows.scrollTop = 0;
-    var wanted = {}, held = {};
-    pl.events.forEach(function (e) { held[e.type] = true; });
+    itemsOf(pl).forEach(function (item) { held[item.type] = true; });
     logTypes.forEach(function (box) {
       var kind = box.getAttribute("data-log");
       box.parentNode.hidden = !held[kind];
-      wanted[kind] = box.checked;
+      box.disabled = logFilter === "tk" || logFilter === "objectives" || (logFilter === "combat" && COMBAT.indexOf(kind) < 0);
+      hidden[kind] = !box.checked;
     });
-    var who = logPlayer.value === "" ? null : Number(logPlayer.value), last = null;
-    pl.events.slice().sort(function (x, y) { return x.tick - y.tick; }).forEach(function (e) {
-      if (!wanted[e.type] || (who !== null && (e.type === "capture" ||
-          [e.bot, e.victim, e.killer].indexOf(who) < 0))) { return; }
-      var text = logText(ep, e, pl.weapons);
-      // A frame can stand for several ticks, so the same event can come more than once.
-      if (last && last.tick === e.tick && last.text === text) { last.times += 1; return; }
-      last = { tick: e.tick, type: e.type, bot: e.bot, text: text, times: 1 };
-      logShown.push(last);
-    });
-    logShown.forEach(function (item) {
-      var row = document.createElement("button"), p = pl.list[item.bot];
+    logShown = itemsOf(pl).filter(function (item) { return !hidden[item.type] && passes(pl, item); });
+    logRowOf = logShown.map(function (item) {
+      var row = document.createElement("button"), side = pl.list[item.type === "death" ? item.victim : item.bot];
       row.type = "button";
-      row.className = item.type + (p && item.type !== "capture" ? " " + sideOf(pl, p) : "");
+      row.className = item.type + (side && item.type !== "capture" ? " " + sideOf(pl, side) : "") + (item.teamKill ? " tk" : "");
       span(row, "when").textContent = (item.tick * logDt).toFixed(1) + " s";
-      span(row, "what").textContent = item.text + (item.times > 1 ? " \u00d7" + item.times : "");
+      var what = span(row, "what");
+      itemParts(pl, item).forEach(function (part) {
+        var p = typeof part === "number" ? pl.list[part] : null;
+        span(what, p ? "who " + sideOf(pl, p) : "").textContent = typeof part === "number" ? ids[part] || "a player" : part;
+      });
+      if (item.times > 1) { span(what, "").textContent = " \u00d7" + item.times; }
+      if (item.teamKill) {
+        var badge = span(row, "badge");
+        badge.textContent = "TK"; badge.title = "Team kill: both players are of one team";
+      }
       row.addEventListener("click", function () { stop(); jump(item.tick); });
       logRows.appendChild(row);
-      item.row = row;
+      return row;
     });
-    logNote.textContent = logShown.length ? "" : pl.events.length ? "No event passes the filter." :
-      "This replay holds no events.";
+    logNote.textContent = logShown.length ? "" : emptyText(pl);
   }
   function drawLog() {
     var view = views[state.side], ep = view.ep, core = !!(ep && ep.players);
-    byId("log-types").hidden = byId("log-who").hidden = !core;
+    byId("log-types").hidden = byId("log-filter").hidden = !core;
     if (!core) {
-      logOf = null; logShown = []; logNow = [0, 0]; logRows.replaceChildren();
+      logOf = null; logShown = []; logRowOf = []; logNow = [0, 0]; logRows.replaceChildren();
       logNote.textContent = "This replay has no list of events. The Inspector shows the events of a bot.";
       return;
     }
-    if (logOf !== ep) {
-      logOf = ep; logDt = view.ck.dt;
-      var chosen = logPlayer.value;
-      logPlayer.replaceChildren();
-      option(logPlayer, "", "all players");
-      idsOf(ep.players).forEach(function (id, k) { option(logPlayer, k, id); });
-      logPlayer.value = Number(chosen) < ep.players.list.length ? chosen : "";
+    var key = [logFilter, logFilter === "selected" && state.picked ? state.bot : ""].concat(
+      logTypes.map(function (box) { return box.checked; })).join(" ");
+    if (logOf !== ep || logKey !== key) {
+      logOf = ep; logKey = key; logDt = view.ck.dt;
       buildLog(ep);
     }
     // The marked rows are those of the last moment the frame has reached.
@@ -1268,36 +1418,31 @@
     var seen = logRows.clientHeight > 0;
     if (from === logNow[0] && low === logNow[1] && logSeen === seen) { return; }
     logSeen = seen;
-    logShown.slice(logNow[0], logNow[1]).forEach(function (item) { item.row.removeAttribute("aria-current"); });
+    logRowOf.slice(logNow[0], logNow[1]).forEach(function (row) { row.removeAttribute("aria-current"); });
     logNow = [from, low];
-    logShown.slice(from, low).forEach(function (item) { item.row.setAttribute("aria-current", "true"); });
+    logRowOf.slice(from, low).forEach(function (row) { row.setAttribute("aria-current", "true"); });
     // Only the list scrolls, never the page.
     if (low > from && seen) {
-      var box = logRows.getBoundingClientRect(), top = logShown[from].row.getBoundingClientRect().top;
-      var bottom = logShown[low - 1].row.getBoundingClientRect().bottom;
+      var box = logRows.getBoundingClientRect(), top = logRowOf[from].getBoundingClientRect().top;
+      var bottom = logRowOf[low - 1].getBoundingClientRect().bottom;
       if (top < box.top || bottom > box.bottom) { logRows.scrollTop += top - box.top - box.height / 3; }
     }
   }
-  function refilter() { logOf = null; drawLog(); }
-  logTypes.forEach(function (box) { box.addEventListener("change", refilter); });
-  logPlayer.addEventListener("change", refilter);
+  logTypes.forEach(function (box) { box.addEventListener("change", drawLog); });
+  logChips.forEach(function (chip) {
+    chip.addEventListener("click", function () {
+      logFilter = chip.getAttribute("data-filter");
+      logChips.forEach(function (other) { other.setAttribute("aria-pressed", String(other === chip)); });
+      drawLog();
+    });
+  });
 
-  // The kills, deaths and captures of the whole match, under the timeline.
+  // The kills, deaths and captures of the whole match, under the timeline: the same items as in the log.
   var eventBox = byId("event-marks"), eventsOf = null, eventsLast = 0;
   var MATCH_EVENTS = ["kill", "death", "capture"];
   function matchEvents() {
     var ep = views[state.side].ep;
-    var list = ep && ep.players ? ep.players.events : [];
-    return list.filter(function (e) { return MATCH_EVENTS.indexOf(e.type) >= 0; });
-  }
-  function eventText(pl, e) {
-    var ids = idsOf(pl), name = function (k) { return ids[k] || "a player"; };
-    var dt = views[state.side].ck.dt, when = " at " + (e.tick * dt).toFixed(1) + " s";
-    if (e.type === "capture") {
-      return "Objective " + (e.stage === undefined ? "" : String.fromCharCode(65 + e.stage) + " ") + "captured" + when;
-    }
-    if (e.type === "kill") { return name(e.bot) + " killed " + (e.victim === undefined ? "a player" : name(e.victim)) + when; }
-    return name(e.bot) + " died" + (e.killer === undefined ? "" : ", killed by " + name(e.killer)) + when;
+    return ep && ep.players ? itemsOf(ep.players).filter(function (item) { return MATCH_EVENTS.indexOf(item.type) >= 0; }) : [];
   }
   function drawEvents() {
     var ep = views[state.side].ep, pl = ep && ep.players;
@@ -1307,16 +1452,23 @@
     if (eventsOf !== pl || eventsLast !== last) {
       eventsOf = pl; eventsLast = last;
       eventBox.replaceChildren();
-      matchEvents().forEach(function (e) {
-        var mark = document.createElement("button"), who = pl.list[e.bot];
+      var dt = views[state.side].ck.dt, titles = {}, found = matchEvents();
+      // Marks of one frame lie on each other, so each of them names them all.
+      found.forEach(function (item) { (titles[item.tick] = titles[item.tick] || []).push(itemText(pl, item, dt)); });
+      found.forEach(function (item) {
+        var mark = document.createElement("button");
         mark.type = "button"; mark.tabIndex = -1; // N and P step through them
-        mark.className = "ev " + e.type + (who ? " " + sideOf(pl, who) : "");
-        mark.title = eventText(pl, e);
-        mark.setAttribute("aria-label", mark.title);
-        mark.setAttribute("data-frame", String(e.tick));
-        mark.style.setProperty("--at", Math.max(0, Math.min(1, e.tick / last)));
+        mark.className = "ev " + item.type + (item.teamKill ? " tk" : "");
+        // A triangle in the colour of the killer over a cross in the colour of the one who died.
+        [["by", item.type === "capture" ? undefined : item.bot], ["of", item.victim]].forEach(function (part) {
+          if (part[1] !== undefined) { span(mark, part[0] + (pl.list[part[1]] ? " " + sideOf(pl, pl.list[part[1]]) : "")); }
+        });
+        mark.title = titles[item.tick].join("\n");
+        mark.setAttribute("aria-label", titles[item.tick].join(", "));
+        mark.setAttribute("data-frame", String(item.tick));
+        mark.style.setProperty("--at", Math.max(0, Math.min(1, item.tick / last)));
         // The timeline takes the focus, so that Space plays from here and does not press the mark again.
-        mark.addEventListener("click", function () { stop(); jump(e.tick); scrub.focus(); });
+        mark.addEventListener("click", function () { stop(); jump(item.tick); scrub.focus(); });
         eventBox.appendChild(mark);
       });
     }
@@ -1328,6 +1480,7 @@
     if (found.length) { jump(direction > 0 ? Math.min.apply(null, found) : Math.max.apply(null, found)); }
   }
   function draw() {
+    addressSoon();
     showTargetControls();
     drawBanner();
     drawRoster();
@@ -1689,7 +1842,7 @@
     }
   });
 
-  function stop() { state.playing = false; playButton.textContent = "Play"; }
+  function stop() { state.playing = false; playButton.textContent = "Play"; addressSoon(); }
   function tickLoop(now) {
     if (!state.playing) { return; }
     var dt = (views.a.ck || views.b.ck).dt;
