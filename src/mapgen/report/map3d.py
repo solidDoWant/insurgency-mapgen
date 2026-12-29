@@ -25,6 +25,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.report import assets
+from mapgen.report import copy as texts
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.sim.map import MAX_RANGE, SimMap
 from mapgen.sim.regions import (
@@ -40,6 +41,7 @@ from mapgen.sim.regions import (
 SCHEMA: Final = "map3d/2"
 PAGE: Final = "map3d.html"
 SCRIPT: Final = "map3d.js"
+UI: Final = "ui.js"
 THREE: Final = "three.min.js"
 DATA_FOLDER: Final = "map3d-data"
 MERGE_UNITS: Final = 0.5
@@ -175,11 +177,12 @@ def _data_script(document: dict[str, object]) -> str:
 
 
 def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
+    words, layer = texts.MAP3D, texts.MAP3D_LAYERS
     options = "".join(f'<option value="{escape(m, quote=True)}">{escape(m)}</option>' for m in maps)
     kinds = "".join(f'<label><input type="checkbox" data-kind="{k}" checked> {k}</label> ' for k in KINDS)
     return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3D map</title>'
-        f"{ICON_LINKS}"
+        f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{words["title"]}</title>'
+        f"{ICON_LINKS}{assets.THEME_SCRIPT}"
         '<link rel="stylesheet" href="site.css">'
         "<style>html,body{height:100%}body{display:flex;flex-direction:column;margin:0}"
         "#view{position:relative;flex:1 1 0;min-height:200px;width:100%;background:#14161a}"
@@ -195,49 +198,52 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         "#eye-panel{position:absolute;right:.7rem;bottom:.7rem;padding:.4rem .7rem;border-right:5px solid #ff3b3b;"
         "background:rgba(10,12,16,.8);text-align:right;line-height:1.45}#eye-panel.attacker{border-color:#2f8cff}"
         "#eye-who{font-size:1.05rem;font-weight:700}"
-        ".bar{padding:.25rem .6rem;display:flex;gap:.5rem;flex-wrap:nowrap;align-items:center;font-size:.8rem;"
+        ".bar{padding:.25rem .6rem;display:flex;gap:.25rem .5rem;flex-wrap:wrap;align-items:center;font-size:.8rem;"
         "white-space:nowrap}"
-        "#cut-height{width:70px}.embedded #back{display:none}"
-        ".bar select,.bar button{font-size:.8rem}"
-        "#layers{position:relative}#layers summary{cursor:pointer}"
+        "#cut-height{width:70px}.embedded #back,.embedded .switcher,.embedded #focus-region{display:none}"
+        ".embedded .bar select{max-width:7rem}"
+        ".bar "
+        "select{font:600 .75rem var(--f-body);color:var(--ink);background:var(--panel-2);border:1px solid var(--line);"
+        "border-radius:6px;padding:.2rem .3rem}.bar button,.bar summary{font-size:.75rem}"
+        ".bar label{display:inline-flex;gap:.3rem;align-items:center}.bar [hidden]{display:none}.bar "
+        ".btn{padding:.2rem .55rem;line-height:1.2;min-height:1.7rem}"
+        "#layers{position:relative}#layers summary{list-style:none}#layers summary::after{content:'▾'}"
         "#layers .menu{position:absolute;z-index:30;top:1.6rem;left:0;display:grid;gap:.25rem;padding:.5rem .7rem;"
         "background:var(--panel,#fff);border:1px solid var(--line,gray);border-radius:6px;white-space:nowrap}"
         "#layers .menu{box-sizing:border-box;max-width:calc(100vw - 1.5rem)}#layers .menu>span{white-space:normal}"
-        "@media (max-width:520px){.bar{flex-wrap:wrap}}"
         "#info{padding:.15rem .6rem;font-size:.8rem;min-height:1.2rem;white-space:nowrap;overflow:hidden;"
         "text-overflow:ellipsis}</style></head><body>"
         '<script>if(window.parent!==window)document.documentElement.className="embedded"</script>'
-        '<div class="bar" id="help" title="Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
-        "Click an area: show what it sees, move the view to it and cut the geometry above it. "
-        'Alt+click another area: draw the ray to it.">'
-        + ('<a id="back" href="index.html">Back to the dashboard</a> ' if dashboard else "")
-        + '<label>Map <select id="pick-map">'
+        f'<div class="bar" id="help" title="{words["help"]}">'
+        + (f'<a id="back" href="index.html">{words["back"]}</a> ' if dashboard else "")
+        + f'<label>{words["map"]} <select id="pick-map">'
         f"{options}</select></label>"
-        '<details id="layers"><summary>Layers</summary><div class="menu">'
-        '<label><input type="checkbox" id="show-mesh" checked> geometry</label>'
-        '<label><input type="checkbox" id="show-props" checked> props</label>'
-        '<label><input type="checkbox" id="show-areas" checked> areas</label>'
-        '<label><input type="checkbox" id="show-regions" checked> regions</label>'
-        '<label><input type="checkbox" id="show-path-route" checked> planned route</label>'
-        '<label><input type="checkbox" id="show-path-bot" checked> learner path</label>'
-        '<label><input type="checkbox" id="show-path-target" checked> target path</label>'
-        '<label><input type="checkbox" id="areas-on-top"> areas on top</label>'
-        '<label><input type="checkbox" id="hide-outside"> hide outside the region</label>'
-        '<label hidden><input type="checkbox" id="hide-dead"> hide the dead</label>'
-        '<label hidden title="The weapon\'s spread from the replay, without the effect of stance, sights or recoil">'
-        '<input type="checkbox" id="show-cone"> spread cone of the picked player</label>'
-        '<label hidden><input type="checkbox" id="sight-debug"> sight debug (click an area)</label>'
-        f"<span>Connections: {kinds}</span></div></details>"
-        '<label><input type="checkbox" id="cut-on" checked> height cut</label>'
-        '<label hidden title="Cut to the floor of the followed player"><input type="checkbox" id="cut-auto" checked> '
-        "auto</label>"
+        f'<details id="layers"><summary class="btn">{words["layers"]}</summary><div class="menu">'
+        f'<label><input type="checkbox" id="show-mesh" checked> {layer["show-mesh"]}</label>'
+        f'<label><input type="checkbox" id="show-props" checked> {layer["show-props"]}</label>'
+        f'<label><input type="checkbox" id="show-areas" checked> {layer["show-areas"]}</label>'
+        f'<label><input type="checkbox" id="show-regions" checked> {layer["show-regions"]}</label>'
+        f'<label><input type="checkbox" id="show-path-route" checked> {layer["show-path-route"]}</label>'
+        f'<label><input type="checkbox" id="show-path-bot" checked> {layer["show-path-bot"]}</label>'
+        f'<label><input type="checkbox" id="show-path-target" checked> {layer["show-path-target"]}</label>'
+        f'<label><input type="checkbox" id="areas-on-top"> {layer["areas-on-top"]}</label>'
+        f'<label><input type="checkbox" id="hide-outside"> {layer["hide-outside"]}</label>'
+        f'<label hidden><input type="checkbox" id="hide-dead"> {layer["hide-dead"]}</label>'
+        f'<label hidden title="{escape(texts.MAP3D_CONE_HINT)}">'
+        f'<input type="checkbox" id="show-cone"> {layer["show-cone"]}</label>'
+        f'<label hidden><input type="checkbox" id="sight-debug"> {layer["sight-debug"]}</label>'
+        f"<span>{words['connections']} {kinds}</span></div></details>"
+        f'<label><input type="checkbox" id="cut-on" checked> {words["cut"]}</label>'
+        f'<label hidden title="{words["auto_hint"]}"><input type="checkbox" id="cut-auto" checked> '
+        f"{words['auto']}</label>"
         '<label><input type="range" id="cut-height" min="0" max="1" step="1" value="1"> '
         '<span id="cut-value">0</span></label>'
-        '<button id="focus-region" type="button" title="Frame the outlined region">Focus region</button>'
-        '<button id="reset-view" type="button">Reset view</button>'
-        '<span title="Hover this bar for the mouse and key help">?</span></div>'
+        f'<button id="focus-region" class="btn" type="button" title="{words["focus_hint"]}">{words["focus"]}</button>'
+        f'<button id="reset-view" class="btn" type="button">{words["reset"]}</button>'
+        f'<span title="{words["help_hint"]}">?</span></div>'
         '<div id="view"></div><div id="info" aria-live="polite"></div>'
-        f'<script src="{THREE}"></script><script src="{SCRIPT}"></script></body></html>'
+        f'{texts.block("map3d")}<script src="{THREE}"></script><script src="{UI}"></script><script '
+        f'src="{SCRIPT}"></script></body></html>'
     )
 
 
@@ -268,7 +274,7 @@ def write_page(names: Sequence[str], out: Path, dashboard: bool = False) -> list
     """Write the viewer without the data of its maps; return the files written."""
     (out / DATA_FOLDER).mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
-    for asset in (THREE, SCRIPT, "site.css"):
+    for asset in (THREE, UI, SCRIPT, "site.css"):
         (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")
         written.append(out / asset)
     written.extend(write_icons(out))

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from mapgen.report import copy as texts
 from mapgen.report import live, player, site
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_light
 
@@ -241,19 +242,18 @@ def test_the_legend_names_every_mark_the_map_draws(run: Path, tmp_path: Path) ->
     legend = page[page.index('id="legend"') : page.index('id="keys-button"')]
     for name in ("Path taken", "Scripted path", "Aim line", "Target", "Start", "Goal", "Walls and height"):
         assert f"{name}:" in legend
-    assert legend.count("title=") == len(player.LEGEND)
+    assert legend.count("title=") == len(texts.LEGEND)
 
 
 def test_the_inspector_says_how_to_start_and_offers_no_dead_control_on_the_static_site(
     run: Path, tmp_path: Path
 ) -> None:
     page = _page(run, tmp_path)
-    assert "Click a bot on the map to inspect it" in page
+    assert 'id="inspect-hint"' in page
     assert 'id="inspector-note"' in page
     assert 'data-rebuild="no"' in page
     assert 'id="rebuild"' not in page
-    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
-    assert "--serve" in script  # the notice that replaces the re-simulate button
+    assert "--serve" in texts.PLAYER_JS["inspect_static"]  # the notice that replaces the re-simulate button
 
 
 def test_the_live_page_has_the_resimulate_button(run: Path) -> None:
@@ -296,7 +296,7 @@ def test_an_aim_episode_keeps_its_hits(run: Path) -> None:
 def test_the_player_script_words_a_movement_result_without_hits() -> None:
     script = (Path(player.__file__).parent / "templates" / "site" / player.SCRIPT).read_text(encoding="utf-8")
     assert 'view.ck.kind === "movement"' in script
-    assert "goal reached" in script
+    assert "T.no_goal" in script
 
 
 def test_the_map_ground_of_the_replay_reaches_the_page(run: Path) -> None:
@@ -324,7 +324,7 @@ def test_the_map_ground_of_the_replay_reaches_the_page(run: Path) -> None:
 def test_a_replay_without_ground_has_no_maps_and_the_legend_does_not_say_walls_are_hidden(run: Path) -> None:
     checkpoint = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4000)
     assert checkpoint["maps"] == {}
-    assert all("not drawn" not in text for _, _, text in player.LEGEND)
+    assert all("not drawn" not in text for _, _, text in texts.LEGEND)
 
 
 def test_stage_pages_label_the_raw_replay_file_as_a_download(run: Path, tmp_path: Path) -> None:
@@ -387,7 +387,7 @@ def test_the_page_is_a_strip_the_views_the_side_panel_and_a_dock(run: Path) -> N
 
 
 def test_the_legend_names_walls_drops_and_heights() -> None:
-    assert {"wall", "drop", "height", "outside", "outline"} <= {css for css, _, _ in player.LEGEND}
+    assert {"wall", "drop", "height", "outside", "outline"} <= {css for css, _, _ in texts.LEGEND}
 
 
 def test_an_episode_carries_its_source_map_and_anchor_and_old_records_say_unknown(run: Path) -> None:
@@ -412,12 +412,6 @@ def test_an_episode_carries_its_source_map_and_anchor_and_old_records_say_unknow
     assert (second["map_name"], second["anchor"]) == (None, None)
     older = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4500)
     assert [e["map_name"] for e in older["episodes"]] == [None, None]
-
-
-def test_the_player_script_words_the_header_and_filters_by_map() -> None:
-    script = (Path(player.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
-    assert "region around area" in script
-    assert "map unknown" in script
 
 
 def test_the_player_page_shows_no_viewer_parameter_hint(run: Path, tmp_path: Path) -> None:
@@ -499,7 +493,7 @@ def test_every_path_layer_runs_dark_to_bright_with_a_large_change_and_its_own_co
 
 def test_the_legend_shows_each_path_ramp_from_its_first_to_its_last_colour(run: Path, tmp_path: Path) -> None:
     page = _page(run, tmp_path)
-    for _key, _name, stops in player.PATH_LAYERS:
+    for _key, stops in player.PATH_LAYERS:
         assert f"linear-gradient(90deg, {', '.join(stops)})" in page
 
 
@@ -519,7 +513,7 @@ def test_the_player_bar_toggles_each_path_layer_and_the_3d_list_does_too(run: Pa
         assert f'id="layer-{key}"' in page
     from mapgen.report import map3d  # noqa: PLC0415
 
-    root = Path(map3d.__file__).read_text(encoding="utf-8")
+    root = map3d.page_html([])
     for key in ("route", "bot", "target"):
         assert f'id="show-path-{key}"' in root
 
@@ -553,7 +547,7 @@ def test_the_player_page_has_the_end_mark_and_the_play_past_the_end_switch(run: 
     assert 'id="past-end"' in page
     assert 'id="end-strip"' in page
     script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
-    assert "goal reached, episode over at frame" in script
+    assert "T.end_goal" in script
     assert "stopFrame()" in script
 
 
@@ -606,8 +600,7 @@ def test_the_player_page_offers_a_wall_slice_pin_that_follows_the_bot_by_default
 
 def test_the_player_script_labels_the_wall_slice_and_holds_it_near_a_boundary() -> None:
     script = (Path(player.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
-    assert '"walls at z = "' in script
-    assert "bot eye" in script
+    assert "T.walls_at" in script
     assert "WALL_HYSTERESIS" in script
     assert "pickSlice(slices, z, view.wallSlice)" in script
 
@@ -825,10 +818,10 @@ def test_viewer_scripts_define_lean_handling_and_pass_syntax_check() -> None:
     player_js = (templates / "player.js").read_text(encoding="utf-8")
     assert "leanOffset" in map3d_js
     assert "item.upright.rotation.x = roll" in map3d_js
-    assert "Lean L" in map3d_js
-    assert "Lean R" in map3d_js
-    assert "Lean L" in player_js
-    assert "Lean R" in player_js
+    assert "TEXT.lean_left" in map3d_js
+    assert "TEXT.lean_right" in map3d_js
+    assert "T.lean_left" in player_js
+    assert "T.lean_right" in player_js
     assert "p.lean && typeof p.lean" in map3d_js
     assert "p.lean && typeof p.lean" in player_js
     node = _shutil.which("node")

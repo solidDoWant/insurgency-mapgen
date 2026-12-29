@@ -27,6 +27,7 @@ from typing import Any, Final
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.report import assets
+from mapgen.report import copy as texts
 from mapgen.report.episode_schema import (
     CORE_FIELDS,
     CORE_LEGACY_FIELDS,
@@ -39,6 +40,8 @@ from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS
 
 PAGE: Final = "player.html"
 SCRIPT: Final = "player.js"
+# The script tags of the page.
+SCRIPTS: Final = '<script src="site.js"></script><script src="ui.js"></script><script src="player.js"></script>'
 DATA_SCHEMA: Final = "player/1"
 REPLAY_DIR: Final = "replays"
 MAX_BYTES: Final = 64 * 1024 * 1024
@@ -47,32 +50,12 @@ GROUPS: Final = ("state", "level 2", "level 1", "level 0", "why", "other")
 # How high a player's eye is above the floor, by stance, in Hammer units (the 3D view draws the eye here).
 EYE_HEIGHTS: Final = {"stand": EYE_HEIGHT, "crouch": CROUCH_EYE_HEIGHT, "prone": 16.0}
 GOAL_RADIUS: Final = 40.0  # Hammer units: the bot has reached the goal when it ends this close to the end of its route
-# The task of an episode in words, by a word in the stage name; the first match wins.
-STAGE_TASKS: Final = (
-    ("respawn", "Fight as a team against enemy bots, with respawns."),
-    ("many-v-many", "Fight as a team against enemy bots."),
-    ("one-v-one", "Fight one enemy bot."),
-    ("skill", "Choose skills to fight enemy bots."),
-    (
-        "core-level",
-        "The model plays one whole team (ringed) in a Checkpoint round; the scripted bots play the other team.",
-    ),
-    ("grenade", "Throw a grenade at the target."),
-    ("positional", "Move to a position in cover and hit the target from there."),
-    ("move-and-shoot", "Move along the route and hit the moving target."),
-    ("moving-target", "Hit the moving target."),
-    ("movement-aim", "Move from the start to the goal and aim at the target."),
-    ("movement", "Move from the start to the goal along the route."),
-    ("aim", "Aim at the target and hit it."),
-)
-
-
-# The three path layers: (key, name, colour stops). Each layer runs dark at the first frame to bright at the last,
+# The three path layers: (key, colour stops). Each layer runs dark at the first frame to bright at the last,
 # through two hues, and the three hue pairs differ, so the layers stay apart from each other and from the map.
 PATH_LAYERS: Final = (
-    ("route", "Planned route", ("#2a0a6e", "#c2189a", "#ffd60a")),
-    ("bot", "Learner path", ("#5a0a0a", "#ff7a00", "#fff2a8")),
-    ("target", "Target path", ("#06384a", "#18b57a", "#d4ff3a")),
+    ("route", ("#2a0a6e", "#c2189a", "#ffd60a")),
+    ("bot", ("#5a0a0a", "#ff7a00", "#fff2a8")),
+    ("target", ("#06384a", "#18b57a", "#d4ff3a")),
 )
 RAMP_STEPS: Final = 32
 
@@ -90,29 +73,6 @@ def path_ramp(stops: tuple[str, ...]) -> list[str]:
     return out
 
 
-# The keyboard shortcuts of the player: (keys, what they do). `player.js` implements them.
-SHORTCUTS: Final = (
-    ("Space, K", "play or pause"),
-    (", and .", "one frame back or forward (pauses first)"),
-    ("Left and Right", "about 1 second back or forward"),
-    ("J and L", "about 5 seconds back or forward"),
-    ("Home or 0, End", "first frame, last frame"),
-    ("1 to 9", "jump to 10% to 90% of the episode"),
-    ("< and >", "slower or faster playback, 0.25x to 4x"),
-    ("R", "reset the 3D view"),
-    ("?", "show or hide this list"),
-)
-# The keys that only do something with a replay that holds every player.
-PLAYER_SHORTCUTS: Final = (
-    ("[ and ]", "pick the previous or next player"),
-    ("V", "next camera mode: free, follow, eye, top-down"),
-    ("N and P", "next or previous kill, death or capture (pauses first)"),
-    ("C", "height cut on or off in the 3D view"),
-    ("O", "3D camera to the active objective"),
-    ("M", "pick the next living player of the model"),
-)
-
-
 # The legend swatch class of each path layer, so its swatch shows the layer's ramp.
 SWATCH_LAYER: Final = {"path": "bot", "route": "route", "tpath": "target"}
 
@@ -121,32 +81,6 @@ SWATCH_LAYER: Final = {"path": "bot", "route": "route", "tpath": "target"}
 OLD_ONLY_MARKS: Final = frozenset({"path", "route", "start", "goal", "outside", "outline", "wall", "drop"})
 # The legend marks that only mean something when the episode has a target.
 TARGET_MARKS: Final = frozenset({"tpath", "aim", "target", "hit", "height"})
-
-
-CAMERA_MODES: Final = (("free", "Free"), ("follow", "Follow 3P"), ("eye", "1P Eye"), ("top", "Top-Down"))
-# Whose paths a replay with every player shows: (key, name).
-PATH_SETS: Final = (
-    ("none", "None"),
-    ("selected", "Selected"),
-    ("model", "Model team"),
-    ("attackers", "Attackers"),
-    ("defenders", "Defenders"),
-    ("all", "All"),
-)
-# The tabs of the panel beside the views: (key, name).
-DRAWER_TABS: Final = (("match", "Match & Roster"), ("events", "Events"), ("inspector", "Inspector"))
-# The filters of the event log, one at a time: (key, name, hint).
-LOG_FILTERS: Final = (
-    ("all", "All", "Every event"),
-    ("combat", "Combat", "Kills, deaths, damage and shots"),
-    ("objectives", "Objectives", "Captures"),
-    ("selected", "Selected", "Events of the picked player"),
-    ("model", "Model team", "Events of the players the model plays"),
-    ("tk", "TK only", "Team kills"),
-)
-# The event types of the log that can be switched off, for any filter. Shots start switched off: they are most of the
-# events.
-LOG_TYPES: Final = (("hit", "damage"), ("shot", "shots"), ("reload", "reloads"), ("switch", "switches"))
 
 
 def _needs_target(css: str) -> str:
@@ -164,94 +98,26 @@ def _ramp_style(css: str) -> str:
     key = SWATCH_LAYER.get(css)
     if key is None:
         return ""
-    stops = next(stops for k, _name, stops in PATH_LAYERS if k == key)
+    stops = next(stops for k, stops in PATH_LAYERS if k == key)
     return f' style="background: linear-gradient(90deg, {", ".join(stops)})"'
 
 
-# Every mark the map draws: (css class of its swatch, name, what it means).
-LEGEND: Final = (
-    (
-        "path",
-        "Path taken",
-        "the line is where the bot went; its colour runs from the first colour of the ramp at the first frame "
-        "to the last colour at the last frame, and the small chevrons point the way it went",
-    ),
-    (
-        "route",
-        "Scripted path",
-        "the line is the route the bot is supposed to take, up to the goal (the route past the goal is not part of "
-        "the task, so it stops there); it has its own ramp and points like the path",
-    ),
-    (
-        "tpath",
-        "Target path",
-        "the line is where the target went, with its own ramp: dark is early and bright is late on every line",
-    ),
-    (
-        "aim",
-        "Aim line",
-        "the orange line shows where the bot's view points while it fires; grey and dashed: the target is out of sight",
-    ),
-    ("target", "Target", "the red square is the target"),
-    ("start", "Start", "the green ring is where the bot began"),
-    (
-        "goal",
-        "Goal",
-        "the purple diamond is the goal the bot is to reach; a replay that did not record its goal "
-        "marks the end of the drawn route instead",
-    ),
-    ("hit", "Hit", "the green ring round the target shows a hit on this tick"),
-    (
-        "terrain",
-        "Walls and height",
-        "lighter tiles are the region's walkable ground, and a darker tile is lower; "
-        "the dark background is where nothing is walkable",
-    ),
-    (
-        "outside",
-        "Walkable, outside this episode's region",
-        "the faint tiles are nav areas of the map that this episode's region does not include",
-    ),
-    ("outline", "Region outline", "the cyan outline marks the areas of this episode's region"),
-    ("wall", "Wall", "the amber line is a wall at the bot's eye height, from the collision mesh"),
-    ("drop", "Drop", "the red dashed arrow is a drop from a higher area to a lower one"),
-    ("height", "Height", "the label on the aim line gives the bot's and the target's height and their difference"),
-)
-
-
-# The marks of a replay that holds every player (a core run): (colour, name, what it means).
 TEAM_COLOURS: Final = {"attack": "#2f8cff", "defend": "#ff3b3b"}
-PLAYER_LEGEND: Final = (
-    (TEAM_COLOURS["attack"], "Attacker", "a player of the attacking team; the short line is where it looks"),
-    (TEAM_COLOURS["defend"], "Defender", "a player of the defending team"),
-    ("#ffffff", "Model", "the white ring marks a player the model plays"),
-    (
-        "#777777",
-        "Stance and death",
-        "a disc stands, a smaller disc with a ring is crouched, a long body with a head is prone, a cross is dead",
-    ),
-    ("#e8e8e8", "Lean", "the white wedge is on the side the player leans to; in 3D the name tag has L or R"),
-    ("#19e6ff", "Picked player", "the ring, the larger name tag and the spread cone; S, C or P in a tag is its stance"),
-    ("#ffd60a", "Yellow name", "the player is reloading, or its magazine is empty"),
-    (
-        "#00e0e0",
-        "Paths",
-        "one path runs from dark to light; of several, the roster underlines each name in the path's colour",
-    ),
-    ("#fff36b", "Shot", "the yellow line shows a shot along the view; its length is not the range"),
-    ("#ff9d00", "Just hit", "in 3D, an orange ring on the floor round a player whose health has just dropped"),
-    (
-        "#c9d1d9",
-        "Timeline marks",
-        "below the timeline: a triangle is the killer and a cross the player who died, each in its team's colour; "
-        "a pink frame is a team kill and a yellow diamond a capture; click one to jump to it",
-    ),
-    (
-        "#ffd60a",
-        "Objective",
-        "the yellow circle is the active objective with its capture progress; \u2713 marks a taken one",
-    ),
-)
+# The swatch of each legend mark of a replay that holds every player.
+PLAYER_LEGEND_COLOURS: Final = {
+    "attacker": TEAM_COLOURS["attack"],
+    "defender": TEAM_COLOURS["defend"],
+    "model": "#ffffff",
+    "stance": "#777777",
+    "lean": "#e8e8e8",
+    "picked": "#19e6ff",
+    "yellow": "#ffd60a",
+    "paths": "#00e0e0",
+    "shot": "#fff36b",
+    "hit": "#ff9d00",
+    "marks": "#c9d1d9",
+    "objective": "#ffd60a",
+}
 
 
 def _series(value: Any, length: int) -> list[float] | None:
@@ -339,7 +205,7 @@ def _players(value: Any, index: int, length: int) -> dict[str, Any] | None:
 
 def stage_kind(stage: str | None) -> str:
     """`movement` for a stage that only trains the walk to the goal (it has no target to hit), else `aim`."""
-    word = next((w for w, _ in STAGE_TASKS if stage and w in stage), None)
+    word = next((w for w, _ in texts.STAGE_TASKS if stage and w in stage), None)
     return "movement" if word == "movement" else "aim"
 
 
@@ -645,8 +511,8 @@ def _checkpoints(folder: Path) -> frozenset[int]:
 def task_text(stage: str | None) -> str:
     """What the bot has to do in a stage, in words; the stage name itself when no rule matches."""
     if stage is None:
-        return "The stage of this checkpoint is not recorded."
-    return next((text for word, text in STAGE_TASKS if word in stage), f"Stage {stage}.")
+        return texts.STAGE_UNKNOWN
+    return next((text for word, text in texts.STAGE_TASKS if word in stage), texts.STAGE_OTHER.format(stage=stage))
 
 
 def _stage_rows(folder: Path) -> list[tuple[int, str]]:
@@ -808,7 +674,7 @@ def _header(folder: Path) -> dict[str, Any]:
         "fields": {name: list(info) for name, info in INSPECTOR_FIELDS.items()},
         "groups": list(GROUPS),
         "eye_heights": EYE_HEIGHTS,
-        "path_layers": [{"key": k, "name": n, "ramp": path_ramp(stops)} for k, n, stops in PATH_LAYERS],
+        "path_layers": [{"key": k, "name": texts.PATH_LAYERS[k], "ramp": path_ramp(stops)} for k, stops in PATH_LAYERS],
     }
 
 
@@ -871,14 +737,6 @@ def checkpoint_data(folder: Path, step: int) -> dict[str, Any]:
     return {**data, "rev": rev}
 
 
-def embed(document: Any) -> str:
-    """JSON that is safe inside a `script` element: nothing in it can close the element or start a comment."""
-    text = json.dumps(document, sort_keys=True, separators=(",", ":"))
-    for char, code in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026")):
-        text = text.replace(char, code)
-    return text
-
-
 def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False) -> str:
     """The body of the player page; the script reads the embedded data and the query of the address.
 
@@ -886,191 +744,209 @@ def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False
     server) no replay is embedded: the script asks `api/replays/` for the list and then for the chosen step."""
     data = {**_header(folder), "checkpoints": []} if lazy else player_data(folder)
     if not (replay_steps(folder) if lazy else data["checkpoints"]):
-        return '<h1>Replay player</h1><p class="muted">No replays yet.</p>'
+        return f'<h1>{texts.PLAYER_TITLE}</h1><p class="state-card" data-state="empty">{texts.PLAYER_EMPTY}</p>'
+    dock_text, card_text = texts.DOCK, texts.CARD
     # The dock at the bottom: the timeline over the whole width, and one row of controls below it.
     timeline = (
-        '<div id="track"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame">'
+        f'<div id="track"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="{dock_text["frame"]}">'
         '<div id="track-inner"><div id="end-strip" hidden><div class="live" id="end-live"></div>'
         '<div class="frozen" id="end-frozen"></div></div><div id="playhead" aria-hidden="true"></div>'
-        '<div id="event-marks" role="group" aria-label="Events of the match" hidden></div></div></div>'
+        f'<div id="event-marks" role="group" aria-label="{dock_text["events"]}" hidden></div></div></div>'
     )
     transport = (
-        '<span class="seg"><button type="button" class="btn primary" id="play">Play</button>'
-        '<button type="button" class="btn" id="back" aria-label="Previous frame">◀|</button>'
-        '<button type="button" class="btn" id="forward" aria-label="Next frame">|▶</button></span>'
-        '<label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>'
+        f'<span class="seg"><button type="button" class="btn primary" id="play">{dock_text["play"]}</button>'
+        f'<button type="button" class="btn" id="back" aria-label="{dock_text["back"]}">◀|</button>'
+        f'<button type="button" class="btn" id="forward" aria-label="{dock_text["forward"]}">|▶</button></span>'
+        f'<label>{dock_text["speed"]} <select id="speed"><option value="0.25">0.25x</option><option '
+        'value="0.5">0.5x</option>'
         '<option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>'
         "</select></label>"
         '<span id="frame-text"></span><span id="end-note" class="muted"></span>'
-        '<label data-old-only><input type="checkbox" id="past-end"> Play past the end</label>'
+        f'<label data-old-only><input type="checkbox" id="past-end"> {dock_text["past_end"]}</label>'
     )
     camera = (
-        '<span id="camera-tools" class="seg" role="group" aria-label="3D camera">'
-        '<label data-old-only><input type="checkbox" id="cam-follow" checked> Follow</label>'
-        '<label data-old-only><input type="checkbox" id="cam-eye"> Bot\'s eye</label>'
+        f'<span id="camera-tools" class="seg" role="group" aria-label="{dock_text["camera"]}">'
+        f'<label data-old-only><input type="checkbox" id="cam-follow" checked> {dock_text["follow"]}</label>'
+        f'<label data-old-only><input type="checkbox" id="cam-eye"> {dock_text["eye"]}</label>'
         '<span id="cam-modes" class="seg" data-needs-players hidden>'
         + "".join(
             f'<button type="button" class="btn" data-cam="{mode}" aria-pressed="{str(mode == "follow").lower()}">'
             f"{name}</button>"
-            for mode, name in CAMERA_MODES
+            for mode, name in texts.CAMERA_MODES
         )
         + '<button type="button" class="btn" id="cam-behind" aria-pressed="false" '
-        'title="Follow 3P turns with the aim of the player. Off: the mouse turns it.">Behind aim</button>'
-        '<button type="button" class="btn" id="focus-objective" title="Go to the active objective (O)">'
-        "Objective</button>"
+        f'title="{dock_text["behind_hint"]}">{dock_text["behind"]}</button>'
+        f'<button type="button" class="btn" id="focus-objective" title="{dock_text["objective_hint"]}">'
+        f"{dock_text['objective']}</button>"
         "</span>"
-        '<button type="button" class="btn" id="focus-region" data-old-only>Focus region</button>'
-        '<button type="button" class="btn" id="focus-bot" data-old-only>Focus bot</button>'
-        '<button type="button" class="btn" id="focus-target" data-needs-target>Focus target</button></span>'
+        f'<button type="button" class="btn" id="focus-region" data-old-only>{dock_text["focus_region"]}</button>'
+        f'<button type="button" class="btn" id="focus-bot" data-old-only>{dock_text["focus_bot"]}</button>'
+        f'<button type="button" class="btn" id="focus-target" data-needs-target>{dock_text["focus_target"]}'
+        "</button></span>"
     )
     layers = (
-        '<details class="pop" id="layer-tools"><summary class="btn">Layers</summary>'
-        '<div class="pop-body" role="group" aria-label="Map layers">'
+        f'<details class="pop" id="layer-tools"><summary class="btn">{dock_text["layers"]}</summary>'
+        f'<div class="pop-body" role="group" aria-label="{dock_text["layers_label"]}">'
         + "".join(
             f"<label{' data-needs-target' if key == 'target' else ''}"
             f"{'' if key == 'target' else ' data-old-only'}>"
             f'<input type="checkbox" id="layer-{key}" checked> {escape(name)}</label>'
-            for key, name, _stops in PATH_LAYERS
+            for key, name in texts.PATH_LAYERS.items()
         )
-        + '<label data-needs-players hidden>Paths <select id="path-set">'
+        + f'<label data-needs-players hidden>{dock_text["paths"]} <select id="path-set">'
         + "".join(
-            f'<option value="{key}"{" selected" * (key == "selected")}>{name}</option>' for key, name in PATH_SETS
+            f'<option value="{key}"{" selected" * (key == "selected")}>{name}</option>' for key, name in texts.PATH_SETS
         )
         + "</select></label>"
-        + '<label data-old-only>Walls <select id="wall-pin">'
-        '<option value="follow">follow the bot</option></select></label></div></details>'
+        + f'<label data-old-only>{dock_text["walls"]} <select id="wall-pin">'
+        f'<option value="follow">{dock_text["walls_follow"]}</option></select></label></div></details>'
     )
     # A lazy page does not know yet; the entries are hidden until the script finds an episode with players.
     many = lazy or any("players" in e for ck in data["checkpoints"] for e in ck["episodes"])
     legend = (
-        '<details class="pop" id="legend"><summary class="btn">Legend</summary><div class="pop-body"><ul>'
+        f'<details class="pop" id="legend"><summary class="btn">{dock_text["legend"]}</summary><div '
+        'class="pop-body"><ul>'
         + "".join(
             f'<li title="{escape(text)}"{_needs_target(css)}{_old_only(css)}>'
             f'<span class="swatch {css}"{_ramp_style(css)}></span> '
             f"<span><b>{escape(name)}:</b> {escape(text)}</span></li>"
-            for css, name, text in LEGEND
+            for css, name, text in texts.LEGEND
         )
         + "".join(
             f'<li title="{escape(text)}" data-needs-players hidden>'
-            f'<span class="swatch" style="background:{colour};border:1px solid gray"></span> '
+            f'<span class="swatch" style="background:{PLAYER_LEGEND_COLOURS[key]};border:1px solid gray"></span> '
             f"<span><b>{escape(name)}:</b> {escape(text)}</span></li>"
-            for colour, name, text in (PLAYER_LEGEND if many else ())
+            for key, name, text in (texts.PLAYER_LEGEND if many else ())
         )
         + "</ul></div></details>"
     )
     keys_help = (
-        '<div class="pop-body" id="keys-help" hidden><h2>Keyboard shortcuts</h2><ul>'
-        + "".join(f"<li><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in SHORTCUTS)
-        + "".join(f"<li data-needs-players hidden><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in PLAYER_SHORTCUTS)
-        + "</ul></div>"
+        '<dialog id="keys-help" aria-labelledby="keys-title"><div class="keys-window"><header>'
+        f'<h2 id="keys-title">{texts.SHORTCUTS_TITLE}</h2>'
+        f'<button type="button" class="btn" id="keys-close">{texts.SHORTCUTS_CLOSE}</button></header><div '
+        'class="keys-groups">'
+        + "".join(
+            f"<section><h3>{escape(title)}</h3><dl>"
+            + "".join(
+                f"<div{' data-needs-players hidden' * s.players}><dt><kbd>{escape(s.shown)}</kbd></dt>"
+                f"<dd>{escape(s.text)}</dd></div>"
+                for s in group
+            )
+            + "</dl></section>"
+            for title, group in texts.SHORTCUTS
+        )
+        + "</div></div></dialog>"
     )
     dock = (
         f'<div id="player-bar" class="panel">{timeline}<div id="transport">{transport}'
-        f'<span id="view-tools" class="seg">{camera}{layers}{legend}<span class="pop">'
-        '<button type="button" class="btn" id="keys-button" aria-label="Keyboard shortcuts">?</button>'
-        f"{keys_help}</span></span></div></div>"
+        f'<span id="view-tools" class="seg">{camera}{layers}{legend}'
+        '<button type="button" class="btn" id="keys-button" aria-haspopup="dialog" '
+        f'aria-label="{texts.SHORTCUTS_TITLE}">?</button>'
+        f"</span></div></div>{keys_help}"
     )
     # The strip at the top: what is on show, how the match stands, and which views.
     strip = (
         '<div id="player-top" class="panel">'
-        '<label>Checkpoint <select id="pick-a"></select></label>'
-        '<label>Compare <select id="pick-b"></select></label>'
-        '<label>Episode <select id="pick-episode"></select></label>'
-        '<label>Map <select id="pick-map-filter"></select></label>'
+        f'<label>{texts.STRIP["checkpoint"]} <select id="pick-a"></select></label>'
+        f'<label>{texts.STRIP["compare"]} <select id="pick-b"></select></label>'
+        f'<label>{texts.STRIP["episode"]} <select id="pick-episode"></select></label>'
+        f'<label>{texts.STRIP["map"]} <select id="pick-map-filter"></select></label>'
         '<div id="match-banner" hidden><p id="match-line"></p></div>'
-        '<span class="seg" id="view-modes" role="group" aria-label="Views">'
-        '<button type="button" class="btn" id="mode-2d" aria-pressed="false">2D</button>'
-        '<button type="button" class="btn" id="mode-3d" aria-pressed="false">3D</button>'
-        '<button type="button" class="btn" id="mode-both" aria-pressed="true">Both</button></span>'
+        f'<span class="seg" id="view-modes" role="group" aria-label="{texts.STRIP["views"]}">'
+        f'<button type="button" class="btn" id="mode-2d" aria-pressed="false">{texts.STRIP["2d"]}</button>'
+        f'<button type="button" class="btn" id="mode-3d" aria-pressed="false">{texts.STRIP["3d"]}</button>'
+        f'<button type="button" class="btn" id="mode-both" aria-pressed="true">{texts.STRIP["both"]}</button></span>'
         '<button type="button" class="btn" id="drawer-toggle" aria-expanded="true" aria-controls="side">'
-        "Panel</button></div>"
+        f"{texts.STRIP['panel']}</button></div>"
     )
     views = (
         '<div id="views" class="charts">'
         '<figure class="view"><figcaption><b id="title-a"></b> <span id="now-a"></span></figcaption>'
-        '<canvas id="canvas-a" width="960" height="640" aria-label="Replay of the first checkpoint"></canvas>'
+        f'<canvas id="canvas-a" width="960" height="640" aria-label="{texts.VIEWS["canvas_a"]}"></canvas>'
         '<p id="note-a" class="note"></p></figure>'
         '<figure class="view" id="view-b" hidden><figcaption><b id="title-b"></b> <span id="now-b"></span></figcaption>'
-        '<canvas id="canvas-b" width="960" height="640" aria-label="Replay of the second checkpoint"></canvas>'
+        f'<canvas id="canvas-b" width="960" height="640" aria-label="{texts.VIEWS["canvas_b"]}"></canvas>'
         '<p id="note-b" class="note"></p></figure></div>'
     )
     view3d = (
-        '<div id="view3d-box"><iframe id="view3d" title="3D replay"></iframe>'
+        f'<div id="view3d-box"><iframe id="view3d" title="{texts.VIEWS["3d"]}"></iframe>'
         '<p id="view3d-note" class="muted"></p></div>'
     )
     # The card of the picked player. Every part has its place whatever the values are, so it never changes its height.
     card = (
-        '<section id="bot-card" hidden aria-label="Picked player"><div class="card-head">'
-        '<b id="card-id"></b><span id="card-team"></span><span id="card-model" class="chip">model</span>'
+        f'<section id="bot-card" hidden aria-label="{card_text["label"]}"><div class="card-head">'
+        f'<b id="card-id"></b><span id="card-team"></span><span id="card-model" class="chip">{card_text["model"]}'
+        "</span>"
         '<span class="chip" id="card-badge"></span>'
-        '<button type="button" class="btn" id="card-close" aria-label="Clear the pick" title="Clear the pick">'
+        f'<button type="button" class="btn" id="card-close" aria-label="{card_text["close"]}" '
+        f'title="{card_text["close"]}">'
         "\u00d7</button></div>"
         + "".join(
             f'<div class="meter" id="card-{key}"><span class="k">{name}</span><span class="bar-box">'
             f'<span class="fill"></span></span><span class="v"></span></div>'
-            for key, name in (("hp", "HP"), ("ammo", "Ammo"))
+            for key, name in (("hp", card_text["hp"]), ("ammo", card_text["ammo"]))
         )
         + '<div class="card-chips"><span class="chip" id="card-stance"></span><span class="chip" id="card-lean"></span>'
         '<span class="chip" id="card-speed"></span></div>'
         '<div class="card-gun"><button type="button" id="card-weapon" aria-describedby="card-spec"></button>'
-        '<button type="button" class="btn" id="card-cone" aria-pressed="false">Spread cone</button>'
+        f'<button type="button" class="btn" id="card-cone" aria-pressed="false">{card_text["cone"]}</button>'
         '<dl id="card-spec" role="tooltip"></dl></div>'
-        '<div class="card-actions" role="group" aria-label="Actions for the picked player">'
-        '<button type="button" class="btn" data-card="follow" aria-pressed="false">Follow 3P</button>'
-        '<button type="button" class="btn" data-card="eye" aria-pressed="false">1P Eye</button>'
-        '<button type="button" class="btn" id="card-path" aria-pressed="true">Path</button>'
-        '<button type="button" class="btn" id="card-inspect">Inspect</button></div></section>'
+        f'<div class="card-actions" role="group" aria-label="{card_text["actions"]}">'
+        f'<button type="button" class="btn" data-card="follow" aria-pressed="false">{card_text["follow"]}</button>'
+        f'<button type="button" class="btn" data-card="eye" aria-pressed="false">{card_text["eye"]}</button>'
+        f'<button type="button" class="btn" id="card-path" aria-pressed="true">{card_text["path"]}</button>'
+        f'<button type="button" class="btn" id="card-inspect">{card_text["inspect"]}</button></div></section>'
     )
     roster = (
-        '<div id="roster" hidden><div class="team"><h3>Attackers</h3><div id="roster-a"></div></div>'
-        '<div class="team"><h3>Defenders</h3><div id="roster-d"></div></div></div>'
+        f'<div id="roster" hidden><div class="team"><h3>{texts.ROSTER["attackers"]}</h3><div id="roster-a"></div></div>'
+        f'<div class="team"><h3>{texts.ROSTER["defenders"]}</h3><div id="roster-d"></div></div></div>'
         '<div id="player-header"><p id="score-a"></p><p id="score-b"></p><p id="header-line"></p>'
         '<p id="header-task"></p><p id="header-result"></p></div>'
     )
     event_log = (
-        '<div id="log-filter" role="group" aria-label="Filter">'
+        f'<div id="log-filter" role="group" aria-label="{texts.LOG_LABELS["filter"]}">'
         + "".join(
             f'<button type="button" data-filter="{key}" title="{hint}" aria-pressed="{str(key == "all").lower()}">'
             f"{name}</button>"
-            for key, name, hint in LOG_FILTERS
+            for key, name, hint in texts.LOG_FILTERS
         )
-        + '</div><div id="log-types" role="group" aria-label="Event types">'
+        + f'</div><div id="log-types" role="group" aria-label="{texts.LOG_LABELS["types"]}">'
         + "".join(
             f'<label><input type="checkbox" data-log="{kind}"{"" if kind == "shot" else " checked"}> {name}</label>'
-            for kind, name in LOG_TYPES
+            for kind, name in texts.LOG_TYPES
         )
         + '</div><p id="log-note" class="muted"></p><div id="log-rows"></div>'
     )
     rebuild_button = (
-        '<button type="button" class="btn" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""
+        f'<button type="button" class="btn" id="rebuild" hidden>{texts.INSPECTOR["rebuild"]}</button>' if live else ""
     )
     inspector = (
-        '<p class="hint" id="inspect-hint">Click a bot on the map to inspect it, or pick it: '
+        f'<p class="hint" id="inspect-hint">{texts.INSPECTOR["hint"]} '
         '<select id="pick-bot"></select> '
-        '<select id="pick-side"><option value="a">first checkpoint</option>'
-        '<option value="b">second checkpoint</option></select> '
+        f'<select id="pick-side"><option value="a">{texts.INSPECTOR["side_a"]}</option>'
+        f'<option value="b">{texts.INSPECTOR["side_b"]}</option></select> '
         f"{rebuild_button}</p>"
         '<p id="inspector-note" class="muted"></p>'
-        '<div id="timeline-box" hidden><h3>Health, ammo and events</h3>'
-        '<canvas id="timeline" width="960" height="90" aria-label="Health, ammo and events"></canvas>'
-        '<label hidden><input type="checkbox" id="show-shots"> show shots</label>'
+        f'<div id="timeline-box" hidden><h3>{texts.INSPECTOR["timeline"]}</h3>'
+        f'<canvas id="timeline" width="960" height="90" aria-label="{texts.INSPECTOR["timeline"]}"></canvas>'
+        f'<label hidden><input type="checkbox" id="show-shots"> {texts.INSPECTOR["shots"]}</label>'
         '<div id="marks"></div></div><div id="inspector-fields"></div>'
     )
     panels = {"match": roster, "events": event_log, "inspector": inspector}
     ids = {"match": "match-panel", "events": "event-log", "inspector": "inspector"}
     drawer = (
-        '<aside id="side" class="panel" aria-label="Side panel"><div id="tabs" role="tablist">'
+        f'<aside id="side" class="panel" aria-label="{texts.DRAWER_LABEL}"><div id="tabs" role="tablist">'
         + "".join(
             f'<button type="button" role="tab" id="tab-{key}" aria-controls="{ids[key]}" '
             f'aria-selected="{str(key == "match").lower()}" tabindex="{0 if key == "match" else -1}">'
             f"{escape(name)}</button>"
-            for key, name in DRAWER_TABS
+            for key, name in texts.DRAWER_TABS
         )
         + "</div>"
         + "".join(
             f'<div id="{ids[key]}" class="tab-panel" role="tabpanel" aria-labelledby="tab-{key}"'
             f"{'' if key == 'match' else ' hidden'}>{panels[key]}</div>"
-            for key, _name in DRAWER_TABS
+            for key, _name in texts.DRAWER_TABS
         )
         + "</aside>"
     )
@@ -1078,9 +954,11 @@ def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}" '
         f'data-has-3d="{"yes" if has_3d else "no"}" data-lazy="{"yes" if lazy else "no"}">'
         f'{strip}<div id="stage-row"><div id="stage-box"><div id="stage" data-mode="both">{views}{view3d}</div>'
-        f'{card}<p class="panel" id="load-note" role="status" hidden></p></div>{drawer}</div>{dock}</div>'
-        f'<script type="application/json" id="player-data">{embed(data)}</script>'
-        f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
+        f'{card}<p class="state-card" id="load-note" data-state="loading" role="status" hidden></p></div>{drawer}'
+        f"</div>{dock}</div>"
+        f'<script type="application/json" id="player-data">{texts.embed(data)}</script>'
+        f"{texts.block('player')}"
+        f"<noscript><p>{escape(texts.PLAYER_NO_SCRIPT)}</p></noscript>"
     )
 
 
@@ -1098,7 +976,11 @@ def rebuilt(folder: Path, step: int, episode: int) -> dict[str, Any]:
     except resim.ResimError as error:
         return {"state": "no-record", "full": None, "message": str(error)}
     except TrainerError as error:
-        return {"state": "cannot-rebuild", "full": None, "message": f"This replay can't be rebuilt: {error}."}
+        return {
+            "state": "cannot-rebuild",
+            "full": None,
+            "message": texts.INSPECTOR["cannot_rebuild"].format(error=error),
+        }
     light_path = resim.light_path(folder, step, episode)
     if result.status == "cannot-rebuild":
         return {"state": "cannot-rebuild", "full": None, "message": result.message}

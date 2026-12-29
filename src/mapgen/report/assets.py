@@ -13,13 +13,18 @@ from typing import Final
 _HERE: Final = Path(__file__).parent
 _TEMPLATES: Final = _HERE / "templates" / "site"
 FILES: tuple[Path, ...] = (
-    *(_TEMPLATES / name for name in ("site.css", "site.js", "live.js", "player.js", "map3d.js")),
-    *(_HERE / name for name in ("map3d.py", "player.py", "site.py", "core_site.py", "runs.py")),
+    *(_TEMPLATES / name for name in ("site.css", "site.js", "ui.js", "live.js", "player.js", "map3d.js")),
+    *(_HERE / name for name in ("copy.py", "map3d.py", "player.py", "site.py", "core_site.py", "runs.py")),
 )
 # The asset tags that get the version. Run-folder text is escaped in the pages, so it cannot match.
 _TAGS: Final = (
-    *(f'<script src="{name}' for name in ("site.js", "live.js", "player.js", "map3d.js")),
+    *(f'<script src="{name}' for name in ("site.js", "ui.js", "live.js", "player.js", "map3d.js")),
     '<link rel="stylesheet" href="site.css',
+)
+# Sets the theme that the reader chose before the page is drawn.
+THEME_SCRIPT: Final = (
+    '<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t)}'
+    "catch(e){}</script>"
 )
 _seen: dict[tuple[tuple[str, int, int], ...], str] = {}
 

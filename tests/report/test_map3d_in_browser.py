@@ -14,6 +14,7 @@ import pytest
 from PIL import Image
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.report import copy as texts
 from mapgen.report import live, map3d, player, site
 from mapgen.report.headless_browser import Browser, Page, find_browser, launch
 from mapgen.sim.map import SimEdge, SimMap, visibility_matrix, write_sim_map
@@ -459,7 +460,9 @@ def _player_page(
                "full": {"stage": "level0", "fields": [], "ticks": [[{}] * 16] * ticks}, "marks": {}, "end": None,
                "return": 0, "goal": None, "goal_reached": None, "players": block,
                "score": {"ticks": ticks, "hits": 0, "first_hit": None}}  # fmt: skip
-    layers = [{"key": k, "name": n, "ramp": player.path_ramp(stops)} for k, n, stops in player.PATH_LAYERS]
+    layers = [
+        {"key": k, "name": texts.PATH_LAYERS[k], "ramp": player.path_ramp(stops)} for k, stops in player.PATH_LAYERS
+    ]
     data = {"run": "made-up", "fields": {}, "groups": [], "path_layers": layers, "eye_heights": player.EYE_HEIGHTS,
             "checkpoints": [{"step": 1, "dt": 0.1, "stage": "level0", "kind": "aim", "task": "", "maps": {},
                              "episodes": [episode]}]}  # fmt: skip
@@ -470,7 +473,7 @@ def _player_page(
     page = tmp_path / "site" / "player.html"
     page.write_text(
         '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="site.css"></head><body>'
-        f'{body}<script src="player.js"></script></body></html>',
+        f'{body}<script src="ui.js"></script><script src="player.js"></script></body></html>',
         encoding="utf-8",
     )
     return page

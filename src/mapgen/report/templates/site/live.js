@@ -3,6 +3,7 @@
 // with textContent or parsed from server-escaped HTML, never built into markup here.
 (function () {
   var EVERY_MS = 3000;
+  var T = UI.texts("live");
   var page = document.querySelector("main");
   var revision = page ? page.getAttribute("data-revision") : null;
 
@@ -17,10 +18,10 @@
     var note = document.createElement("p"), button = document.createElement("button");
     note.id = "live-reload";
     note.className = "panel";
-    note.textContent = "The dashboard was updated. ";
+    note.textContent = T.updated;
     button.type = "button";
     button.className = "btn";
-    button.textContent = "Reload";
+    button.textContent = T.reload;
     button.addEventListener("click", function () { location.reload(); });
     note.appendChild(button);
     page.parentNode.insertBefore(note, page);
@@ -38,7 +39,7 @@
     var note = document.createElement("p");
     note.id = "live-stale";
     note.className = "panel";
-    note.textContent = "New data is available. Reload the page to see it (this clears your selection).";
+    note.textContent = T.stale;
     page.insertBefore(note, page.firstChild);
   }
 
@@ -50,7 +51,7 @@
     note = document.createElement("p");
     note.id = "live-failed";
     note.className = "panel";
-    note.textContent = "Update failed, retrying.";
+    note.textContent = T.failed;
     page.insertBefore(note, page.firstChild);
   }
 
@@ -140,31 +141,31 @@
     node("figcaption", key, figure);
     var found = values.filter(function (v) { return v !== null; });
     if (!found.length) {
-      node("div", "No data yet.", figure).className = "empty-chart";
+      node("div", T.no_data, figure).className = "empty-chart";
       return figure;
     }
     var low = found.reduce(function (a, b) { return Math.min(a, b); });
     var high = found.reduce(function (a, b) { return Math.max(a, b); });
-    node("p", "min " + low.toPrecision(4) + ", max " + high.toPrecision(4), figure).className = "sub";
+    node("p", UI.fill(T.range, { low: low.toPrecision(4), high: high.toPrecision(4) }), figure).className = "sub";
     figure.setAttribute("data-kind", "line");
     figure.setAttribute("data-bands", JSON.stringify(doc.plateaus.map(function (p) {
-      return { from: p.from, to: p.to, text: "plateau of " + p.stage };
+      return { from: p.from, to: p.to, text: UI.fill(T.plateau, { stage: p.stage }) };
     })));
     node("div", null, figure).className = "plot";
     var details = node("details", null, figure);
     details.className = "values";
-    node("summary", "Values", details);
+    node("summary", T.values, details);
     var scroll = node("div", null, details);
     scroll.className = "scroll";
     var table = node("table", null, scroll);
     table.className = "data";
     var head = table.insertRow();
-    node("th", "step", head);
+    node("th", T.step, head);
     node("th", key, head).setAttribute("data-s", "train");
     doc.steps.forEach(function (step, i) {
       var row = table.insertRow();
       node("td", String(step), row);
-      node("td", values[i] === null ? "" : String(values[i]), row);
+      node("td", values[i] === null ? "" : String(Number.isInteger(values[i]) ? values[i] : Number(values[i].toPrecision(4))), row);
     });
     return figure;
   }
@@ -199,7 +200,7 @@
       window.siteRefresh(charts);
     }
     document.getElementById("metric-missing").textContent =
-      doc.missing.length ? "Not recorded in this folder: " + doc.missing.join(", ") : "";
+      doc.missing.length ? UI.fill(T.missing, { names: doc.missing.join(", ") }) : "";
   }
 
   function pollMetrics() {

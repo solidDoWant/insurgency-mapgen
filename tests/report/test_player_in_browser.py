@@ -496,9 +496,9 @@ def test_keyboard_shortcuts_seek_step_pause_and_change_the_speed(browser: Browse
         _press(page, ".")  # a frame step pauses first
         assert page.evaluate("document.getElementById('play').textContent") == "Play"
         _press(page, "?")
-        assert page.evaluate("document.getElementById('keys-help').hidden") is False
+        assert page.evaluate("document.getElementById('keys-help').open") is True
         _press(page, "Escape")
-        assert page.evaluate("document.getElementById('keys-help').hidden") is True
+        assert page.evaluate("document.getElementById('keys-help').open") is False
 
 
 def test_shortcuts_are_ignored_while_typing_in_a_field(browser: Browser, player_page: Path) -> None:
