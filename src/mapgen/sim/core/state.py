@@ -10,6 +10,7 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Final, NamedTuple, overload
 
@@ -559,6 +560,7 @@ class SimConfig:
     enable_sound_perception: bool = True
     enable_gear_toggles: bool = False
     is_night_map: bool = False
+    aim_obs_noise_scale: float = 0.0
 
     def __post_init__(self) -> None:
         if self.dt <= 0.0:
@@ -567,6 +569,8 @@ class SimConfig:
             raise ValueError(f"SimConfig.max_move_substeps must be >= 1, got {self.max_move_substeps}")
         if self.max_bounce_substeps < 1:
             raise ValueError(f"SimConfig.max_bounce_substeps must be >= 1, got {self.max_bounce_substeps}")
+        if not math.isfinite(self.aim_obs_noise_scale) or self.aim_obs_noise_scale < 0.0:
+            raise ValueError(f"SimConfig.aim_obs_noise_scale must be finite and >= 0, got {self.aim_obs_noise_scale}")
 
 
 def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimState:
