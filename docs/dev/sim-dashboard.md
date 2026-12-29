@@ -233,10 +233,10 @@ The folder holds one folder for each run, and each run holds its levels (`l0/`, 
 - A bar below the header switches the run and the level. It keeps the page. A level that lacks the page shows its overview.
 - A new run or level appears at the next request, without a restart. A folder that vanished is no longer listed. A request reaches a run only by its listed name.
 - One set of map data serves every run.
-- The eight levels opened last are kept built. A level's column is read again only when its files or heartbeat changed.
-- A folder that holds a sweep is served by the sweep dashboard. A folder of runs without levels also goes there, when it holds old runs.
+- The eight levels opened last are kept built. The server reads a level's column again after a file or the heartbeat of that level changes.
+- A folder that holds a sweep is served by the sweep dashboard. So does a folder that holds old runs and core runs, none of them with levels.
 
-A folder with levels also shows the results in its own `exams.json`. The first page polls `/api/levels` and draws itself again when the list or a result changed.
+A folder with levels also shows the results in its own `exams.json`. The first page polls `/api/levels`. After a change of the list or a result, it draws itself again.
 
 The live player asks `/api/replays/index.json` for the checkpoints and their episodes. After you choose a checkpoint, it asks `/api/replays/step-N.json` for it. The server keeps what it read of each replay file. It reads a file again after that file changes. A new line in `metrics.jsonl` parses no replay. An open player asks for the list every 3 seconds. A new checkpoint appears in the pickers. The player loads a shown checkpoint again after the trainer writes it again.
 
