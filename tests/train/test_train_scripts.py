@@ -113,7 +113,7 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
     curriculum = plan["curriculum"]
     assert len(curriculum) == 5
     expected_passes = [
-        ("sight_in", 0, 1, 3.0, [150.0, 600.0], 0, 64, 3e-4, 0.20, 0.001, 0.15, 0.0, 0.0, 0.0, 0.0),
+        ("sight_in", 0, 1, 3.0, [150.0, 600.0], 0, 64, 3e-4, 0.20, 0.001, 0.15, 0.0, 0.25, 0.0, 0.0),
         ("ramp", 1, 3, 12.0, [150.0, 1400.0], 20, 96, 1.5e-4, 0.15, 0.0012, 0.25, 0.20, 0.25, 0.20, 0.20),
         ("combat_mid", 2, 5, 20.0, [150.0, 1800.0], 40, 128, 8e-5, 0.12, 0.0008, 0.25, 0.40, 0.45, 0.35, 0.35),
         ("combat_full", 3, 6, 25.0, [150.0, 2000.0], 60, 128, 5e-5, 0.10, 0.0005, 0.25, 0.45, 0.50, 0.45, 0.40),
@@ -690,7 +690,7 @@ def test_train_l0_curriculum_pass_wires_directives_and_spawn_probabilities(
         ]
     )
 
-    expected_obs_dim = 200 if include_l1_directive else 192
+    expected_obs_dim = 202 if include_l1_directive else 194
     assert saved_ckpt["obs_dim"] == expected_obs_dim
     extra_meta = saved_ckpt["extra_meta"]
     assert extra_meta["include_l1_directive"] is include_l1_directive
@@ -978,6 +978,7 @@ def test_train_l0_reload_log_std_flag_and_override(tmp_path: Path) -> None:
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
+            action_dist="tanh_gaussian",
             reload_log_std=-1.9,
             seed=11,
         ),
@@ -990,9 +991,9 @@ def test_train_l0_reload_log_std_flag_and_override(tmp_path: Path) -> None:
         env_spec,
         reset_fn,
         map_spec.tables,
-        runner_mod.CoreTrainConfig(batch_size=2, horizon=4, hidden_dim=16, num_minibatches=2).to_rl_trainer_config(
-            level="level0"
-        ),
+        runner_mod.CoreTrainConfig(
+            batch_size=2, horizon=4, hidden_dim=16, num_minibatches=2, action_dist="tanh_gaussian"
+        ).to_rl_trainer_config(level="level0"),
     )
     loaded_init = ckpt_mod.load_core_checkpoint(init_res.checkpoint_path, template)
     assert loaded_init.train_state.params.pi_log_std is not None
@@ -1011,7 +1012,9 @@ def test_train_l0_reload_log_std_flag_and_override(tmp_path: Path) -> None:
         level="level0",
         obs_dim=int(np.prod(env_spec.obs_spec.shape)),
         action_dim=int(np.prod(env_spec.action_spec.shape)),
-        config=runner_mod.CoreTrainConfig(batch_size=2, horizon=4, hidden_dim=16, num_minibatches=2),
+        config=runner_mod.CoreTrainConfig(
+            batch_size=2, horizon=4, hidden_dim=16, num_minibatches=2, action_dist="tanh_gaussian"
+        ),
         step=5,
         prng_key=jax.random.PRNGKey(3),
     )
@@ -1026,6 +1029,7 @@ def test_train_l0_reload_log_std_flag_and_override(tmp_path: Path) -> None:
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
+            action_dist="tanh_gaussian",
             resume_from=seeded_ckpt,
             reload_log_std=-2.1,
             seed=12,

@@ -67,6 +67,7 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step_actions import DEFAULT_GRENADE_CARRY_LIMITS, SimAction
 from mapgen.sim.core.step_obs import (
+    ENEMY_LIGHT_SPOT_DIM,
     OBS_LAYOUT_VERSION,
     build_obs,
     l0_obs_dim,
@@ -172,6 +173,7 @@ BODY_INPUTS: Final = (
     InputField("sights", reported=True),
     InputField("rounds"),
     InputField("spare_rounds"),
+    InputField("magazine_empty"),
     InputField("active_slot", reported=True),
     InputField("has_other_slot", reported=True),
     InputField("other_slot_ammo", reported=True),
@@ -226,6 +228,10 @@ TEAMMATE_INPUTS: Final = (
     # Only the stances of the teammates can be left out.
     InputField("teammates", 18, reported=True),
 )
+# Reserved 2-slot enemy light/laser spot block (zero-filled until ray-spot trace and plugin report land).
+LIGHT_SPOT_INPUTS: Final = (
+    InputField("enemy_light_spot", ENEMY_LIGHT_SPOT_DIM, gap="reserved for enemy light/laser spot detection"),
+)
 
 # In the order of the vector.
 CORE_OUTPUTS: Final = (
@@ -257,7 +263,7 @@ def core_inputs(rays: int, *, include_macro: bool = True) -> tuple[InputField, .
     """Every input of a model with `rays` rays, in the order of the vector."""
     ring = (InputField("rays", 3 * rays),) if rays else ()
     macro = MACRO_INPUTS if include_macro else ()
-    return (*BODY_INPUTS, *ring, *TACTICAL_INPUTS, *WEAPON_INPUTS, *TEAMMATE_INPUTS, *macro)
+    return (*BODY_INPUTS, *ring, *TACTICAL_INPUTS, *WEAPON_INPUTS, *TEAMMATE_INPUTS, *LIGHT_SPOT_INPUTS, *macro)
 
 
 def missing_inputs(rays: int) -> dict[int, InputField]:

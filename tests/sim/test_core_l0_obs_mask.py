@@ -156,10 +156,10 @@ def test_slice_l0_obs_physically_drops_trailing_macro_channels() -> None:
     l0_obs = slice_l0_obs(full_obs, spec.config.caps)
     assert l0_obs.shape == (*full_obs.shape[:-1], l0_obs_dim(spec.config.caps))
     np.testing.assert_array_equal(np.asarray(l0_obs), np.asarray(full_obs[..., :-MACRO_OBS_DIM]))
-    # Siderail channels (27=has_light, 28=has_laser, 29=siderail_on) remain intact in L0 obs.
-    np.testing.assert_allclose(np.asarray(l0_obs[:, 0, 27]), 1.0, atol=1e-6)
-    np.testing.assert_allclose(np.asarray(l0_obs[:, 0, 28]), 0.0, atol=1e-6)
-    np.testing.assert_allclose(np.asarray(l0_obs[:, 0, 29]), 1.0, atol=1e-6)
+    # Siderail channels (28=has_light, 29=has_laser, 30=siderail_on) remain intact in L0 obs.
+    np.testing.assert_allclose(np.asarray(l0_obs[:, 0, 28]), 1.0, atol=1e-6)
+    np.testing.assert_allclose(np.asarray(l0_obs[:, 0, 29]), 0.0, atol=1e-6)
+    np.testing.assert_allclose(np.asarray(l0_obs[:, 0, 30]), 1.0, atol=1e-6)
 
 
 def test_l0_envs_emit_compact_obs_and_l1_l2_keep_macro_channels() -> None:

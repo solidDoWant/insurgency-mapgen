@@ -44,7 +44,7 @@ from mapgen.sim.map import MAX_RANGE
 # Observation layout version; increment whenever observation channel order, width, or semantics change.
 OBS_LAYOUT_VERSION: Final[int] = 5
 # Fixed count of non-ray local scalar features emitted per agent before the ray ring.
-BASE_OBS_DIM: Final = 36
+BASE_OBS_DIM: Final = 37
 # Trailing macro/objective/team scalar block appended only for full (L1/L2) observations:
 #   0: team_code
 #   1: stage_bc
@@ -58,13 +58,13 @@ BASE_OBS_DIM: Final = 36
 #   9: is_cache_ba
 MACRO_OBS_DIM: Final = 10
 # Sparse binary flag scalar indices protected by a 1.0 std floor during obs normalization:
-#   11: on_ladder, 30: blind, 31: deaf.
-L0_CONSTANT_FLAG_OBS_INDICES: Final[tuple[int, ...]] = (11, 30, 31)
+#   11: on_ladder, 31: blind, 32: deaf.
+L0_CONSTANT_FLAG_OBS_INDICES: Final[tuple[int, ...]] = (11, 31, 32)
 OBS_FLAG_MIN_STD: Final[float] = 1.0
 OBS_RAY_CROUCH_MIN_STD: Final[float] = 0.25
 # Flat observation indices for normalized frag stock and throw hand-busy timer.
-OBS_FRAG_STOCK_IDX: Final = 34
-OBS_THROW_BUSY_IDX: Final = 35
+OBS_FRAG_STOCK_IDX: Final = 35
+OBS_THROW_BUSY_IDX: Final = 36
 # Appended ego-relative tactical and directional hearing feature block widths (placed after the ray ring
 # so existing scalar indices and ray-ring start offset remain unchanged).
 ENEMY_OBS_DIM: Final = 7
@@ -76,6 +76,11 @@ WEAPON_OBS_DIM: Final = 10
 # [own_team_alive_frac, vis_allies_count_norm] + 3 nearest visible teammates * 6 floats.
 TEAMMATE_OBS_K: Final = 3
 TEAMMATE_OBS_DIM: Final = 2 + TEAMMATE_OBS_K * 6
+# Reserved 2-slot enemy light/laser spot block appended after teammates (before trailing macro block):
+# 2 slots * 5 floats: [visible, rel_yaw, rel_pitch, dist_norm, is_laser] (zero-filled until ray-spot trace lands).
+ENEMY_LIGHT_SPOT_K: Final = 2
+ENEMY_LIGHT_SPOT_STRIDE: Final = 5
+ENEMY_LIGHT_SPOT_DIM: Final = ENEMY_LIGHT_SPOT_K * ENEMY_LIGHT_SPOT_STRIDE
 # Column names corresponding to the normalized weapon features appended by ``_build_weapon_obs``.
 WEAPON_OBS_COLUMNS: Final[tuple[str, ...]] = (
     "base_damage",
@@ -101,7 +106,7 @@ GUNSHOT_SUPPRESSED_SCALE: Final = 0.35
 
 def l0_obs_dim(caps: BucketCaps) -> int:
     """Return the compact Level-0 per-agent observation vector width (excluding trailing macro block)."""
-    return BASE_OBS_DIM + caps.rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM
+    return BASE_OBS_DIM + caps.rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM + ENEMY_LIGHT_SPOT_DIM
 
 
 def obs_dim(caps: BucketCaps) -> int:
@@ -137,7 +142,7 @@ def default_core_obs_min_std(width: int, *, num_rays: int = DEFAULT_RAYS) -> tup
         if crouch_idx < width:
             floor[crouch_idx] = OBS_RAY_CROUCH_MIN_STD
     teammate_start = BASE_OBS_DIM + num_rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM
-    for idx in range(teammate_start, min(teammate_start + TEAMMATE_OBS_DIM, width)):
+    for idx in range(teammate_start, min(teammate_start + TEAMMATE_OBS_DIM + ENEMY_LIGHT_SPOT_DIM, width)):
         floor[idx] = OBS_FLAG_MIN_STD
     return tuple(floor)
 
@@ -597,6 +602,7 @@ def build_obs(
             agents.weapon.sights_up,
             agents.weapon.ammo_in_clip.astype(jnp.float32) / jnp.float32(30.0),
             agents.weapon.ammo_reserve.astype(jnp.float32) / jnp.float32(120.0),
+            (agents.weapon.ammo_in_clip <= jnp.int16(0)).astype(jnp.float32),
             (agents.weapon.slot > jnp.int8(0)).astype(jnp.float32),
             has_other_slot.astype(jnp.float32),
             other_slot_ammo_norm,
@@ -652,6 +658,7 @@ def build_obs(
     parts.append(_build_hearing_obs(state, config, fired=fired, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(_build_weapon_obs(state, tables))
     parts.append(_build_teammate_obs(state, fwd_xy=fwd_xy, right_xy=right_xy))
+    parts.append(jnp.zeros((batch_size, num_agents, ENEMY_LIGHT_SPOT_DIM), dtype=jnp.float32))
     parts.append(macro)
 
     obs = jnp.concatenate(parts, axis=-1)
@@ -664,6 +671,9 @@ _build_obs = build_obs
 
 __all__ = [
     "BASE_OBS_DIM",
+    "ENEMY_LIGHT_SPOT_DIM",
+    "ENEMY_LIGHT_SPOT_K",
+    "ENEMY_LIGHT_SPOT_STRIDE",
     "ENEMY_OBS_DIM",
     "FOOTSTEP_ATTEN_EXP",
     "FOOTSTEP_HALF_DIST",

@@ -234,7 +234,7 @@ def rounds(spec: MapSpec) -> SimState:
             ),
             reload_elapsed=a.weapon.reload_elapsed.at[:, 0].set(jnp.asarray([2.0, 3.0, 4.0])),
             sights_up=jnp.full_like(a.weapon.sights_up, 0.6),
-            ammo_in_clip=jnp.full_like(a.weapon.ammo_in_clip, 17),
+            ammo_in_clip=jnp.full_like(a.weapon.ammo_in_clip, 17).at[2, 0].set(0),
             ammo_reserve=jnp.full_like(a.weapon.ammo_reserve, 2 * MAGAZINE),
             reload_kind=a.weapon.reload_kind.at[:, 0].set(jnp.asarray([0, 1, 0], jnp.int8)),
             fire_cooldown=(jnp.where(enemies, 0.05, 0.0) * jnp.ones_like(a.weapon.fire_cooldown))
@@ -362,7 +362,16 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
             ),
         )
         for row in range(3)
-        for gun in (GunCount(16, 2, MAGAZINE, bool(a.weapon.reload_kind[row, 0]), chambered=True),)
+        for clip in (int(a.weapon.ammo_in_clip[row, 0]),)
+        for gun in (
+            GunCount(
+                max(clip - 1, 0),
+                2,
+                MAGAZINE,
+                bool(a.weapon.reload_kind[row, 0]),
+                chambered=(clip > 0),
+            ),
+        )
     ]
 
 

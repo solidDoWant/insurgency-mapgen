@@ -68,6 +68,9 @@ from mapgen.sim.core.step_actions import (
 )
 from mapgen.sim.core.step_obs import (
     BASE_OBS_DIM,
+    ENEMY_LIGHT_SPOT_DIM,
+    ENEMY_LIGHT_SPOT_K,
+    ENEMY_LIGHT_SPOT_STRIDE,
     ENEMY_OBS_DIM,
     FOOTSTEP_ATTEN_EXP,
     FOOTSTEP_HALF_DIST,
@@ -621,6 +624,9 @@ def make_sim_env(
 __all__ = [
     "BASE_OBS_DIM",
     "DEFAULT_GRENADE_CARRY_LIMITS",
+    "ENEMY_LIGHT_SPOT_DIM",
+    "ENEMY_LIGHT_SPOT_K",
+    "ENEMY_LIGHT_SPOT_STRIDE",
     "ENEMY_OBS_DIM",
     "FOOTSTEP_ATTEN_EXP",
     "FOOTSTEP_HALF_DIST",

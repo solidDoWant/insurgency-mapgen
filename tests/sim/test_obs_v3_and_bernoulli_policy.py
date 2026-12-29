@@ -36,6 +36,7 @@ from mapgen.sim.core.hierarchy import (
 from mapgen.sim.core.state import BucketCaps, init_gear_state
 from mapgen.sim.core.step import (
     BASE_OBS_DIM,
+    ENEMY_LIGHT_SPOT_DIM,
     MACRO_OBS_DIM,
     OBS_LAYOUT_VERSION,
     build_obs,
@@ -73,16 +74,39 @@ def test_obs_v3_dimensions_and_binary_action_indices() -> None:
     """Verify obs_v3 layout constants and flat binary trigger index mapping."""
     assert OBS_LAYOUT_VERSION == 5
     assert POLICY_VERSION == 2
-    assert BASE_OBS_DIM == 36
+    assert BASE_OBS_DIM == 37
+    assert ENEMY_LIGHT_SPOT_DIM == 10
     assert MACRO_OBS_DIM == 10
     assert FLAT_BINARY_ACTION_INDICES == (6, 7, 8, 9, 10, 11, 12, 13, 15)
     assert flat_binary_action_indices(FLAT_ACTION_DIM) == FLAT_BINARY_ACTION_INDICES
     assert flat_binary_action_indices(PICKUP_ACTION_DIM) == (*FLAT_BINARY_ACTION_INDICES, 16)
 
     caps = BucketCaps(rays=32)
-    assert l0_obs_dim(caps) == 183
-    assert obs_dim(caps) == 193
+    assert l0_obs_dim(caps) == 194
+    assert obs_dim(caps) == 204
     assert obs_dim(caps) - l0_obs_dim(caps) == MACRO_OBS_DIM
+
+
+def test_magazine_empty_and_reserved_enemy_light_spot_channels() -> None:
+    """obs_v3 exposes crisp magazine_empty (clip <= 0) at idx 19 and 10 zero-reserved enemy_light_spot floats."""
+    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    state, _ = sim_reset(jax.random.PRNGKey(60), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    weapon = state.agents.weapon._replace(
+        ammo_in_clip=jnp.asarray([[0, 5, 0, 30]], dtype=jnp.int16),
+    )
+    obs = build_obs(
+        state._replace(agents=state.agents._replace(weapon=weapon)),
+        spec.config,
+        max_ticks=100,
+        tables=spec.tables,
+    )
+    # Channel 19 is magazine_empty (1.0 when clip <= 0, 0.0 when clip > 0).
+    np.testing.assert_allclose(np.asarray(obs[0, :, 19]), [1.0, 0.0, 1.0, 0.0], atol=1e-6)
+    # Trailing 10 floats of the L0 prefix are reserved zero enemy_light_spot channels.
+    l0_end = l0_obs_dim(spec.config.caps)
+    spots = np.asarray(obs[0, :, l0_end - ENEMY_LIGHT_SPOT_DIM : l0_end])
+    assert spots.shape == (4, ENEMY_LIGHT_SPOT_DIM)
+    assert np.all(spots == 0.0)
 
 
 def test_siderail_obs_and_shared_toggle_drives_light_or_laser() -> None:
@@ -109,10 +133,10 @@ def test_siderail_obs_and_shared_toggle_drives_light_or_laser() -> None:
     assert not bool(s1.gear.laser_on[0, 2])
 
     obs1 = build_obs(s1, spec.config, max_ticks=100, tables=spec.tables)
-    # Channels 27=has_light, 28=has_laser, 29=siderail_on.
-    np.testing.assert_allclose(np.asarray(obs1[0, 0, 27:30]), [1.0, 0.0, 1.0], atol=1e-6)
-    np.testing.assert_allclose(np.asarray(obs1[0, 1, 27:30]), [0.0, 1.0, 1.0], atol=1e-6)
-    np.testing.assert_allclose(np.asarray(obs1[0, 2, 27:30]), [0.0, 0.0, 0.0], atol=1e-6)
+    # Channels 28=has_light, 29=has_laser, 30=siderail_on.
+    np.testing.assert_allclose(np.asarray(obs1[0, 0, 28:31]), [1.0, 0.0, 1.0], atol=1e-6)
+    np.testing.assert_allclose(np.asarray(obs1[0, 1, 28:31]), [0.0, 1.0, 1.0], atol=1e-6)
+    np.testing.assert_allclose(np.asarray(obs1[0, 2, 28:31]), [0.0, 0.0, 0.0], atol=1e-6)
 
     # Toggle siderail OFF via act[15] = 0.0.
     act_off = jnp.zeros((1, spec.config.caps.agents, FLAT_ACTION_DIM), dtype=jnp.float32)
@@ -121,8 +145,8 @@ def test_siderail_obs_and_shared_toggle_drives_light_or_laser() -> None:
     assert not bool(s2.gear.light_on[0, 0])
     assert not bool(s2.gear.laser_on[0, 1])
     obs2 = build_obs(s2, spec.config, max_ticks=100, tables=spec.tables)
-    np.testing.assert_allclose(np.asarray(obs2[0, 0, 27:30]), [1.0, 0.0, 0.0], atol=1e-6)
-    np.testing.assert_allclose(np.asarray(obs2[0, 1, 27:30]), [0.0, 1.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(np.asarray(obs2[0, 0, 28:31]), [1.0, 0.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(np.asarray(obs2[0, 1, 28:31]), [0.0, 1.0, 0.0], atol=1e-6)
     assert out1.obs.shape[-1] == obs_dim(spec.config.caps)
 
 

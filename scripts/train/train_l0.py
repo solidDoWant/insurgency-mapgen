@@ -119,7 +119,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         max_ticks=300,
         occluded_prob=0.15,
         off_axis_prob=0.0,
-        low_ammo_prob=0.0,
+        low_ammo_prob=0.25,
         long_range_prob=0.0,
         pitch_stop_prob=0.0,
     ),

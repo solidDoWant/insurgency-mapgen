@@ -139,19 +139,19 @@ def test_default_core_obs_min_std_layout_and_sharp_aiming_channels() -> None:
     """Default per-channel floor protects sparse flags, teammates, and ray-crouch while keeping aiming at 0.0."""
     num_rays = 32
     width = obs_dim(BucketCaps(rays=num_rays))
-    assert width == 193
+    assert width == 204
     floor = default_core_obs_min_std(width, num_rays=num_rays)
     assert len(floor) == width
 
-    # Sparse binary flags: on_ladder (11), blind (30), deaf (31) -> 1.0
-    assert L0_CONSTANT_FLAG_OBS_INDICES == (11, 30, 31)
+    # Sparse binary flags: on_ladder (11), blind (31), deaf (32) -> 1.0
+    assert L0_CONSTANT_FLAG_OBS_INDICES == (11, 31, 32)
     for idx in L0_CONSTANT_FLAG_OBS_INDICES:
         assert floor[idx] == OBS_FLAG_MIN_STD == 1.0
 
-    # Teammate block (163..182 for 32 rays) -> 1.0
+    # Teammate block (164..183) + reserved enemy_light_spot (184..193) -> 1.0
     teammate_start = BASE_OBS_DIM + num_rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM
-    assert teammate_start == 163
-    assert teammate_start + TEAMMATE_OBS_DIM == 183
+    assert teammate_start == 164
+    assert teammate_start + TEAMMATE_OBS_DIM == 184
     for idx in range(teammate_start, teammate_start + TEAMMATE_OBS_DIM):
         assert floor[idx] == OBS_FLAG_MIN_STD == 1.0
 
@@ -301,7 +301,7 @@ def test_obs_min_std_consistent_across_training_and_all_inference_paths(tmp_path
     spec = map_spec_from_simmap(sim_map, num_agents=8, num_rays=8)
     base_dim = obs_dim(spec.config.caps)
     num_rays = spec.config.caps.rays
-    probe_channel = 30  # blind flag (protected by 1.0 floor in default_core_obs_min_std)
+    probe_channel = 31  # blind flag (protected by 1.0 floor in default_core_obs_min_std)
     expected_floor = default_core_obs_min_std(base_dim, num_rays=num_rays)
 
     _, new_pol = _make_zero_var_policy(
@@ -376,7 +376,7 @@ def test_live_core_players_respects_obs_min_std_and_legacy_default(tmp_path: Pat
     spec = map_spec_from_simmap(sim_map, num_agents=8, num_rays=8)
     base_dim = l0_obs_dim(spec.config.caps)
     num_rays = spec.config.caps.rays
-    probe_channel = 30  # blind flag -> 1.0 floor in default_core_obs_min_std
+    probe_channel = 31  # blind flag -> 1.0 floor in default_core_obs_min_std
     expected_floor = default_core_obs_min_std(base_dim, num_rays=num_rays)
 
     new_dir, _ = _make_zero_var_policy(

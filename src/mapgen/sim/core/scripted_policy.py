@@ -44,6 +44,7 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step import (
     BASE_OBS_DIM,
+    ENEMY_LIGHT_SPOT_DIM,
     ENEMY_OBS_DIM,
     MACRO_OBS_DIM,
     TACTICAL_OBS_DIM,
@@ -63,10 +64,10 @@ _OBS_ALIVE: Final = 8
 _OBS_ACTIVE: Final = 13
 _OBS_AMMO_CLIP_NORM: Final = 17
 _OBS_AMMO_RES_NORM: Final = 18
-_OBS_RELOADING: Final = 22
-_OBS_BLIND: Final = 30
-_OBS_SUPPRESSION_NORM: Final = 32
-_OBS_VIS_ENEMIES: Final = 33
+_OBS_RELOADING: Final = 23
+_OBS_BLIND: Final = 31
+_OBS_SUPPRESSION_NORM: Final = 33
+_OBS_VIS_ENEMIES: Final = 34
 _OBS_MACRO_TEAM_OFFSET: Final = 0
 
 _DEFAULT_YAW_GAIN: Final = 0.5
@@ -349,7 +350,7 @@ def _select_stage_objective_xy(
 
 def _infer_ray_width(obs_width: int) -> tuple[int, bool]:
     """Return ``(ray_width, has_macro_block)`` for either full (L1/L2) or compact (L0) obs vectors."""
-    fixed_l0 = BASE_OBS_DIM + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM
+    fixed_l0 = BASE_OBS_DIM + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM + ENEMY_LIGHT_SPOT_DIM
     extra_full = obs_width - fixed_l0 - MACRO_OBS_DIM
     if extra_full >= 0 and extra_full % 3 == 0:
         return extra_full, True
