@@ -1141,9 +1141,54 @@ JSONArray Vector(const float v[3])
     return array;
 }
 
-public bool TraceWorldOnly(int entity, int mask)
+// CBreakable's m_Material values of glass, the CBaseEntity effect that draws nothing, and the Source
+// SDK's collision groups of what lies or flies about and hides nobody.
+#define MATERIAL_GLASS 0
+#define MATERIAL_UNBREAKABLE_GLASS 7
+#define EF_NODRAW 32
+#define COLLISION_GROUP_DEBRIS 1
+#define COLLISION_GROUP_DEBRIS_TRIGGER 2
+#define COLLISION_GROUP_INTERACTIVE_DEBRIS 3
+#define COLLISION_GROUP_WEAPON 11
+#define COLLISION_GROUP_PROJECTILE 13
+
+// What stops a sight line: the world, and every solid entity that a person can't see through, so a
+// closed door or an intact crate hides a player as it does in the simulator. MASK_VISIBLE already
+// passes windows and grates by their contents, and the trace only meets solid entities, so no
+// trigger. The rest is told by the entity's properties, never by its class or model name: players,
+// ragdolls, weapons, debris and projectiles, entities that are not drawn, and panes (a breakable
+// surface, or a breakable of glass or unbreakable glass) don't stop it.
+public bool TraceSightBlockers(int entity, int mask)
 {
-    return entity == 0;
+    if (entity == 0)
+    {
+        return true;
+    }
+    if (entity <= MaxClients || !IsValidEntity(entity))
+    {
+        return false;
+    }
+    if (HasEntProp(entity, Prop_Send, "m_ragAngles") || HasEntProp(entity, Prop_Send, "m_flNextPrimaryAttack")
+        || HasEntProp(entity, Prop_Send, "m_bIsBroken"))
+    {
+        return false;
+    }
+    if (HasEntProp(entity, Prop_Data, "m_Material"))
+    {
+        int material = GetEntProp(entity, Prop_Data, "m_Material");
+        if (material == MATERIAL_GLASS || material == MATERIAL_UNBREAKABLE_GLASS)
+        {
+            return false;
+        }
+    }
+    if ((GetEntProp(entity, Prop_Send, "m_fEffects") & EF_NODRAW) != 0 || GetEntityRenderMode(entity) == RENDER_NONE)
+    {
+        return false;
+    }
+    int group = GetEntProp(entity, Prop_Send, "m_CollisionGroup");
+    return group != COLLISION_GROUP_DEBRIS && group != COLLISION_GROUP_DEBRIS_TRIGGER
+        && group != COLLISION_GROUP_INTERACTIVE_DEBRIS && group != COLLISION_GROUP_WEAPON
+        && group != COLLISION_GROUP_PROJECTILE;
 }
 
 bool Sees(int observer, int target)
@@ -1152,7 +1197,7 @@ bool Sees(int observer, int target)
     float to[3];
     GetClientEyePosition(observer, from);
     GetClientEyePosition(target, to);
-    Handle trace = TR_TraceRayFilterEx(from, to, MASK_VISIBLE, RayType_EndPoint, TraceWorldOnly);
+    Handle trace = TR_TraceRayFilterEx(from, to, MASK_VISIBLE, RayType_EndPoint, TraceSightBlockers);
     bool hit = TR_DidHit(trace);
     delete trace;
     return !hit && !BodySmoke(from, to);
