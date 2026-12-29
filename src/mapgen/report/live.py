@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from mapgen.report import core_run, core_site, map3d, map_cache, player, site, sweep_site
+from mapgen.report import assets, core_run, core_site, map3d, map_cache, player, site, sweep_site
 from mapgen.report import dashboard as base
 from mapgen.report.host_rule import HostRule
 from mapgen.report.icons import icon_bytes
@@ -204,6 +204,7 @@ def _texts(doc: dict[str, Any]) -> dict[str, str]:
 def _revision(folder: Path) -> str:
     """A short hash of the sizes and times of the files the pages come from: it changes when the pages do."""
     digest = hashlib.sha256()
+    digest.update(f"assets:{assets.version()}\n".encode())
     for name in (
         "config.yaml",
         "metrics.jsonl",
@@ -383,7 +384,7 @@ def render_pages(folder: Path, viewer: bool = False, crumb: tuple[str, str] | No
         elif name.startswith("stage-"):
             entry = entries.get(name.removeprefix("stage-").removesuffix(".html"))
             extra = _stage_facts(entry) if entry else ""
-        out[name] = _live_page(page, extra, live_panel)
+        out[name] = assets.stamp(_live_page(page, extra, live_panel))
     return out
 
 
@@ -407,7 +408,9 @@ def _render_core(folder: Path, viewer: bool, crumb: tuple[str, str] | None = Non
         (("Status", "state"), ("Step", "step"), ("Last sign of life", "seen")),
     )
     return {
-        name: _live_page(page, panel if name in ("index.html", "run.html") else "", name in ("index.html", "run.html"))
+        name: assets.stamp(
+            _live_page(page, panel if name in ("index.html", "run.html") else "", name in ("index.html", "run.html"))
+        )
         for name, page in pages.items()
     }
 
@@ -492,7 +495,20 @@ def _levels_page(folder: Path) -> str:
     if exams := core_run.read_exams(folder):
         section = site._section("02", "Exams", core_site._exam_tables(exams))
         page = page.replace("</main>", f"{section}</main>", 1)
-    return page.replace("<title>", '<meta http-equiv="refresh" content="10"><title>', 1)
+    # `live.js` asks `/api/levels` whether this page changed, and redraws it in place when it did.
+    return assets.stamp(_live_page(page, "", True).replace("<main ", "<main data-levels ", 1))
+
+
+def _levels_document(folder: Path) -> dict[str, Any]:
+    page = _levels_page(folder)
+    found = re.search(r'data-revision="([0-9a-f]+)"', page)
+    assert found is not None  # `_levels_page` always sets it
+    return {
+        "schema": SCHEMA,
+        "levels": level_runs(folder),
+        "revision": found.group(1),
+        "asset_version": assets.version(),
+    }
 
 
 def _asset(path: str) -> tuple[bytes, str] | None:
@@ -557,6 +573,9 @@ class _Handler(BaseHTTPRequestHandler):
             page = _levels_page(self.server.folder)
             self._send(HTTPStatus.OK, page.encode("utf-8"), "text/html; charset=utf-8")
             return
+        if path == "/api/levels":
+            self._send(HTTPStatus.OK, _json_bytes(_levels_document(self.server.folder)), "application/json")
+            return
         name, slash, rest = path[1:].partition("/")
         if name in level_runs(self.server.folder):
             if not slash:
@@ -575,7 +594,8 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/":
             path = "/index.html"
         if path == "/api/progress":
-            self._send(HTTPStatus.OK, _json_bytes(progress(folder, time.time())), "application/json")
+            document = {**progress(folder, time.time()), "asset_version": assets.version()}
+            self._send(HTTPStatus.OK, _json_bytes(document), "application/json")
         elif path == "/api/metrics":
             self._send(HTTPStatus.OK, _json_bytes(metrics_document(folder)), "application/json")
         elif path == "/api/stages":
@@ -608,12 +628,12 @@ class _Handler(BaseHTTPRequestHandler):
         if path not in names:
             self._map_data(name)
             return True
-        target = root / path[1:]
-        if not target.is_file():
+        body = self.server.viewer_file(path[1:])
+        if body is None:
             self._missing()
             return True
         kind = "text/html" if path.endswith(".html") else "text/javascript"
-        self._send(HTTPStatus.OK, target.read_bytes(), f"{kind}; charset=utf-8")
+        self._send(HTTPStatus.OK, body, f"{kind}; charset=utf-8")
         return True
 
     def _map_data(self, name: str) -> None:
@@ -680,6 +700,8 @@ class LiveServer(ThreadingHTTPServer):
         self.map_cache = cache_dir if cache_dir is not None else map_cache.default_folder()
         self.map_names: frozenset[str] = frozenset()
         self.map_lock = threading.Lock()
+        self._viewer_lock = threading.Lock()
+        self._viewer_version = ""
         # The viewer page lives in a temporary folder of this machine; the data of a map is made on request.
         self._viewer_files = tempfile.TemporaryDirectory(prefix="map3d-") if maps_dir is not None else None
         self.viewer_folder = Path(self._viewer_files.name) if self._viewer_files is not None else None
@@ -687,6 +709,7 @@ class LiveServer(ThreadingHTTPServer):
             try:
                 names = map3d.viewer_maps(maps_dir)
                 self.map_names = frozenset(names)
+                self._viewer_version = assets.version()
                 map3d.write_page(names, self.viewer_folder, dashboard=True)
             except BaseException:
                 self.server_close()
@@ -698,6 +721,17 @@ class LiveServer(ThreadingHTTPServer):
         self._serving = False
         if not self.levels:
             self.cache = PageCache(folder, viewer=maps_dir is not None)
+
+    def viewer_file(self, name: str) -> bytes | None:
+        """A file of the 3D viewer, written again first when the assets changed since it was written."""
+        assert self.viewer_folder is not None
+        with self._viewer_lock:  # no request reads a file while it is written
+            version = assets.version()
+            if version != self._viewer_version:
+                map3d.write_page(sorted(self.map_names), self.viewer_folder, dashboard=True)
+                self._viewer_version = version
+            target = self.viewer_folder / name
+            return target.read_bytes() if target.is_file() else None
 
     def level_cache(self, name: str) -> PageCache:
         with self._level_lock:

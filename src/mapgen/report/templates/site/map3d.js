@@ -2,12 +2,30 @@
 // The 3D map viewer. Map data arrives through MAP3D.register (one script file per map); text from the data is
 // written with textContent only. `window.map3d` exposes the state for the browser tests.
 (function () {
+  // A node that the page lacks (an older or newer page than this script) is stood in for by a detached one, so no
+  // step throws. The check boxes that a fresh page ticks are ticked in the stand-in too.
+  var TICKED = ["show-mesh", "show-props", "show-areas", "show-regions", "show-path-route", "show-path-bot",
+    "show-path-target", "cut-on", "cut-auto"];
+  var stubs = {};
+  function byId(id) {
+    var node = document.getElementById(id) || stubs[id];
+    if (node) { return node; }
+    node = stubs[id] = document.createElement(id === "pick-map" ? "select" : /^(info|cut-value)$/.test(id) ? "span" : "input");
+    if (node.tagName === "INPUT") {
+      node.type = id === "cut-height" ? "range" : "checkbox";
+      node.checked = TICKED.indexOf(id) >= 0;
+    }
+    // Some steps go to the parent and write the text after the node, so it has both.
+    var parent = document.createElement("div");
+    parent.appendChild(node); parent.appendChild(document.createTextNode(""));
+    return node;
+  }
   var maps = {};
   window.MAP3D = { register: function (name, doc) { maps[name] = doc; if (window.map3d) { window.map3d.onData(name); } } };
   var holder = document.getElementById("view");
   if (!holder || !window.THREE) { return; }
   var T = window.THREE;
-  var info = document.getElementById("info");
+  var info = byId("info");
   var renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   holder.appendChild(renderer.domElement);
@@ -40,22 +58,22 @@
   var BOX_MARGIN = 150;
   var regionIds = []; // the area indices of each entry of state.regions
   renderer.localClippingEnabled = true;
-  function cutOn() { return document.getElementById("cut-on").checked; }
-  function onTop() { return document.getElementById("areas-on-top").checked; }
+  function cutOn() { return byId("cut-on").checked; }
+  function onTop() { return byId("areas-on-top").checked; }
   // With every player in the replay the automatic cut, to the floor of the followed one, is kept apart from the
   // slider: it applies while the camera follows or looks through a player, and the slider keeps its value.
   function autoCut() {
-    return coreMode && document.getElementById("cut-auto").checked && replay.autoZ !== null && !replay.focus &&
+    return coreMode && byId("cut-auto").checked && replay.autoZ !== null && !replay.focus &&
       (replay.mode === "follow" || replay.mode === "eye");
   }
   function applyCut() {
-    var slider = document.getElementById("cut-height");
+    var slider = byId("cut-height");
     var height = autoCut() ? replay.autoZ : parseFloat(slider.value);
     cutPlane.constant = cutOn() ? height : 1e9;
-    document.getElementById("cut-value").textContent = Math.round(height);
+    byId("cut-value").textContent = Math.round(height);
   }
   function setCut(z) {
-    var slider = document.getElementById("cut-height");
+    var slider = byId("cut-height");
     slider.value = Math.max(parseFloat(slider.min), Math.min(parseFloat(slider.max), z));
     applyCut();
   }
@@ -108,7 +126,7 @@
     all.setAttribute("position", new T.BufferAttribute(positions, 3));
     all.computeBoundingBox();
     meshBox = all.boundingBox;
-    var slider = document.getElementById("cut-height");
+    var slider = byId("cut-height");
     slider.min = Math.floor(meshBox.min.z); slider.max = Math.ceil(meshBox.max.z);
     setCut(meshBox.max.z);
     return meshBox;
@@ -137,7 +155,7 @@
       opacity: 0.85, depthWrite: false }));
     mesh.userData.base = col.slice();
     groups.areas = mesh;
-    mesh.visible = document.getElementById("show-areas").checked;
+    mesh.visible = byId("show-areas").checked;
     scene.add(mesh);
     applyOnTop();
     state.areaCount = n;
@@ -198,7 +216,7 @@
         anchorIndex: index[region.anchor] });
       regionIds.push(region.area_ids.map(function (id) { return index[id]; }));
     });
-    group.visible = document.getElementById("show-regions").checked;
+    group.visible = byId("show-regions").checked;
     groups.regions = group;
     scene.add(group);
   }
@@ -314,13 +332,36 @@
   // The data of a map is a script file, added to the page the first time the map is picked; a plain file page
   // cannot fetch, but it can load a script.
   var requested = {};
+  // Said over the view when the data file of a map does not arrive, with a button that asks for it again.
+  function clearFailure() {
+    var old = document.querySelector("#map-error");
+    if (old) { old.remove(); }
+  }
+  function loadFailed(name) {
+    var box = document.createElement("div"), retry = document.createElement("button");
+    clearFailure();
+    box.id = "map-error";
+    box.style.cssText = "position:absolute;top:.6rem;left:.6rem;z-index:20;color:#fff;background:#14161a;padding:.4rem .6rem";
+    box.textContent = "Could not load " + name + ". ";
+    retry.type = "button"; retry.textContent = "Retry";
+    retry.addEventListener("click", function () { load(name); });
+    box.appendChild(retry);
+    holder.appendChild(box);
+    say("");
+  }
   function load(name) {
     var doc = maps[name];
+    clearFailure();
     if (!doc) {
       if (!requested[name] && /^[A-Za-z0-9_.-]+$/.test(name)) {
         requested[name] = true;
         var tag = document.createElement("script");
         tag.src = "map3d-data/" + name + ".js";
+        tag.onerror = function () {
+          requested[name] = false;
+          tag.remove();
+          if (byId("pick-map").value === name) { loadFailed(name); }
+        };
         document.body.appendChild(tag);
         say("Loading " + name + "...");
       }
@@ -332,8 +373,8 @@
       edgeCounts: {}, rayResult: null, regions: [] };
     rows = { data: decode(doc.sight, Uint8Array), stride: doc.sight_row_bytes };
     buildMesh(doc);
-    groups.mesh.visible = document.getElementById("show-mesh").checked;
-    groups.props.visible = document.getElementById("show-props").checked;
+    groups.mesh.visible = byId("show-mesh").checked;
+    groups.props.visible = byId("show-props").checked;
     buildAreas(doc);
     buildEdges(doc);
     buildRegions(doc);
@@ -378,7 +419,7 @@
     });
   }
   function applyHideOutside(region) {
-    var on = document.getElementById("hide-outside").checked && region, b = region ? regionBox(region).box : null;
+    var on = byId("hide-outside").checked && region, b = region ? regionBox(region).box : null;
     var far = 1e9;
     boxPlanes[0].constant = on ? -(b.min.x - BOX_MARGIN) : far; boxPlanes[1].constant = on ? b.max.x + BOX_MARGIN : far;
     boxPlanes[2].constant = on ? -(b.min.y - BOX_MARGIN) : far; boxPlanes[3].constant = on ? b.max.y + BOX_MARGIN : far;
@@ -412,7 +453,7 @@
       if (cornersOnScreen(points, 0.92)) { break; }
       view.dist *= 1.12;
     }
-    document.getElementById("cut-on").checked = true;
+    byId("cut-on").checked = true;
     setCut(info.top + CUT_ABOVE_FLOOR);
     applyHideOutside(region);
     state.focused = index === undefined ? 0 : index;
@@ -430,7 +471,7 @@
     var gap = Math.hypot(q[0] - p[0], q[1] - p[1]);
     view.target.set(p[0], p[1], p[2] + 40); view.dist = Math.max(350, Math.min(900, gap * 0.6));
     view.yaw = Math.atan2(p[1] - q[1], p[0] - q[0]); view.pitch = 0.5;
-    document.getElementById("cut-on").checked = true;
+    byId("cut-on").checked = true;
     placeCamera();
     // A replay on a region opens in the region view; it follows the bot once it plays.
     replay.focus = false;
@@ -512,7 +553,7 @@
       var endMark = new T.Mesh(new T.BoxGeometry(14, 14, 14), new T.MeshBasicMaterial({ color: cols[cols.length - 1] }));
       endMark.position.set(last[0], last[1], last[2] + 4);
       holder.add(startMark); holder.add(endMark);
-      holder.visible = document.getElementById("show-path-" + path.key).checked;
+      holder.visible = byId("show-path-" + path.key).checked;
       parent.add(holder);
       return { key: path.key, name: path.name, holder: holder, line: lineObject };
   }
@@ -522,7 +563,7 @@
     if (parts.pathOf === k) { return; }
     parts.pathOf = k;
     var name = parts.ids[k] + " path";
-    document.getElementById("show-path-bot").parentNode.lastChild.textContent = " " + name;
+    byId("show-path-bot").parentNode.lastChild.textContent = " " + name;
     var source = (replay.ep.paths || []).filter(function (p) { return p.key === "bot"; })[0];
     if (!source) { return; }
     parts.paths = parts.paths.filter(function (path) {
@@ -756,7 +797,7 @@
     return w && w.spread > 0 && w.spread < 90 ? w.spread : null;
   }
   function showCone(f) {
-    var cone = replay.parts.cone, spread = document.getElementById("show-cone").checked ? spreadOf(f) : null;
+    var cone = replay.parts.cone, spread = byId("show-cone").checked ? spreadOf(f) : null;
     cone.visible = spread !== null;
     if (spread === null) { return null; }
     var p = replay.ep.players.list[replay.selected], radius = CONE_LENGTH * Math.tan(spread * Math.PI / 180);
@@ -811,7 +852,7 @@
   }
   // Draws every player at frame `f`; returns the shape of each: its stance, or "dead".
   function showPlayers(f) {
-    var parts = replay.parts, pl = replay.ep.players, hideDead = document.getElementById("hide-dead").checked;
+    var parts = replay.parts, pl = replay.ep.players, hideDead = byId("hide-dead").checked;
     showObjectives(f);
     return pl.list.map(function (p, k) {
       var item = parts.players[k], at = p.track[f], alive = !!p.alive[f], stance = stanceName(p, f);
@@ -914,19 +955,19 @@
   var coreMode = false, navShown = null;
   function setCoreMode(on) {
     ["focus-region", "pick-map", "show-regions", "show-path-route", "hide-outside", "hide-dead", "show-cone"].forEach(function (id) {
-      var node = document.getElementById(id);
+      var node = byId(id);
       var coreOnly = id === "hide-dead" || id === "show-cone";
       (id === "focus-region" ? node : node.parentNode).hidden = coreOnly ? !on : on;
     });
-    ["cut-auto", "sight-debug"].forEach(function (id) { document.getElementById(id).parentNode.hidden = !on; });
-    if (!on) { document.getElementById("show-path-bot").parentNode.lastChild.textContent = " learner path"; }
+    ["cut-auto", "sight-debug"].forEach(function (id) { byId(id).parentNode.hidden = !on; });
+    if (!on) { byId("show-path-bot").parentNode.lastChild.textContent = " learner path"; }
     if (on === coreMode) { return; }
     coreMode = on;
-    var boxes = [document.getElementById("show-areas")].concat(
+    var boxes = [byId("show-areas")].concat(
       Array.prototype.slice.call(document.querySelectorAll("[data-kind]")));
     if (on) {
       navShown = boxes.map(function (b) { return b.checked; });
-      document.getElementById("hide-outside").checked = false;
+      byId("hide-outside").checked = false;
     }
     boxes.forEach(function (box, i) {
       box.checked = on ? false : navShown[i];
@@ -943,7 +984,7 @@
     view.target.set(centre[0], centre[1], centre[2] + 40);
     view.dist = Math.max(600, Math.min(6000, reach * 2));
     view.yaw = 0.8; view.pitch = 1.0;
-    document.getElementById("cut-on").checked = true;
+    byId("cut-on").checked = true;
     setCut(Math.max.apply(null, at.map(function (p) { return p[2]; })) + CUT_ABOVE_FLOOR);
     replay.focus = true;
     placeCamera();
@@ -1106,10 +1147,10 @@
     if (m.kind === "episode" && Array.isArray(m.bots) && m.bots.length === 2) {
       if (replay.group) { scene.remove(replay.group); replay.group = null; replay.parts = null; }
       replay.ep = m; replay.frame = 0; replay.mode = "follow"; replay.eyeCam = null; replay.selected = null; replay.autoZ = null;
-      document.getElementById("show-path-target").parentNode.hidden = m.hasTarget === false;
+      byId("show-path-target").parentNode.hidden = m.hasTarget === false;
       setCoreMode(!!m.players);
       replay.region = m.region && typeof m.region.map_name === "string" && Array.isArray(m.region.area_ids) ? m.region : null;
-      var pick = document.getElementById("pick-map");
+      var pick = byId("pick-map");
       var wanted = replay.region ? replay.region.map_name : typeof m.map === "string" ? m.map : null;
       var known = wanted && Array.prototype.some.call(pick.options, function (o) { return o.value === wanted; });
       if (known && state.map !== wanted) { pick.value = wanted; load(wanted); }
@@ -1120,7 +1161,7 @@
       if (["free", "follow", "eye", "top"].indexOf(m.mode) >= 0) { setCamera(m.mode, !!m.snap); }
       placeCamera(); showFrame();
     } else if (m.kind === "cut" && replay.ep) {
-      var cutBox = document.getElementById("cut-on");
+      var cutBox = byId("cut-on");
       cutBox.checked = !cutBox.checked; applyCut(); showFrame();
     } else if (m.kind === "camera" && replay.ep) {
       if (m.mode === "follow" || m.mode === "eye" || m.mode === "free") { replay.mode = m.mode; }
@@ -1178,7 +1219,7 @@
     var onPath = pathPointAt(e);
     if (onPath && window.parent !== window) { window.parent.postMessage({ kind: "jump", frame: onPath.frame }, "*"); return; }
     // A click on the ground of a replay would take the camera away from the players: only on request.
-    if (coreMode && !document.getElementById("sight-debug").checked) { return; }
+    if (coreMode && !byId("sight-debug").checked) { return; }
     var i = areaAt(e);
     if (i === null) { return; }
     if (e.altKey) { pickTarget(i); } else { userMoved("pan"); pickArea(i); }
@@ -1228,34 +1269,34 @@
     requestAnimationFrame(frame);
   }
 
-  document.getElementById("pick-map").addEventListener("change", function (e) { load(e.target.value); });
-  document.getElementById("show-mesh").addEventListener("change", function (e) { if (groups.mesh) { groups.mesh.visible = e.target.checked; } });
-  document.getElementById("show-props").addEventListener("change", function (e) { if (groups.props) { groups.props.visible = e.target.checked; } });
-  document.getElementById("show-areas").addEventListener("change", function (e) { if (groups.areas) { groups.areas.visible = e.target.checked; } });
+  byId("pick-map").addEventListener("change", function (e) { load(e.target.value); });
+  byId("show-mesh").addEventListener("change", function (e) { if (groups.mesh) { groups.mesh.visible = e.target.checked; } });
+  byId("show-props").addEventListener("change", function (e) { if (groups.props) { groups.props.visible = e.target.checked; } });
+  byId("show-areas").addEventListener("change", function (e) { if (groups.areas) { groups.areas.visible = e.target.checked; } });
   ["route", "bot", "target"].forEach(function (key) {
-    document.getElementById("show-path-" + key).addEventListener("change", function (e) {
+    byId("show-path-" + key).addEventListener("change", function (e) {
       ((replay.parts && replay.parts.paths) || []).forEach(function (path) {
         if (path.key === key) { path.holder.visible = e.target.checked; }
       });
     });
   });
-  document.getElementById("show-regions").addEventListener("change", function (e) { if (groups.regions) { groups.regions.visible = e.target.checked; } });
+  byId("show-regions").addEventListener("change", function (e) { if (groups.regions) { groups.regions.visible = e.target.checked; } });
   ["hide-dead", "show-cone"].forEach(function (id) {
-    document.getElementById(id).addEventListener("change", function () { showFrame(); });
+    byId(id).addEventListener("change", function () { showFrame(); });
   });
-  document.getElementById("cut-on").addEventListener("change", function (e) {
+  byId("cut-on").addEventListener("change", function (e) {
     var c = state.area === null ? null : state.doc.areas[state.area].center;
     if (e.target.checked && c) { setCut(c[2] + CUT_ABOVE_FLOOR); } else { applyCut(); }
   });
   // The slider moved by hand wins over the automatic cut.
-  document.getElementById("cut-height").addEventListener("input", function () {
-    document.getElementById("cut-auto").checked = false; applyCut();
+  byId("cut-height").addEventListener("input", function () {
+    byId("cut-auto").checked = false; applyCut();
   });
-  document.getElementById("cut-auto").addEventListener("change", applyCut);
-  document.getElementById("areas-on-top").addEventListener("change", applyOnTop);
-  document.getElementById("reset-view").addEventListener("click", function () { userMoved("pan"); resetView(); });
-  document.getElementById("focus-region").addEventListener("click", function () { replay.focus = focusRegion(0); });
-  document.getElementById("hide-outside").addEventListener("change", function () {
+  byId("cut-auto").addEventListener("change", applyCut);
+  byId("areas-on-top").addEventListener("change", applyOnTop);
+  byId("reset-view").addEventListener("click", function () { userMoved("pan"); resetView(); });
+  byId("focus-region").addEventListener("click", function () { replay.focus = focusRegion(0); });
+  byId("hide-outside").addEventListener("change", function () {
     applyHideOutside(state.focused === undefined ? null : state.regions[state.focused]);
   });
   Array.prototype.forEach.call(document.querySelectorAll("[data-kind]"), function (box) {
@@ -1307,10 +1348,10 @@
       return out;
     },
     drawCalls: function () { return renderer.info.render.calls; },
-    onData: function (name) { var pick = document.getElementById("pick-map"); if (state.map !== name && pick.value === name) { load(name); } }
+    onData: function (name) { var pick = byId("pick-map"); if (state.map !== name && pick.value === name) { load(name); } }
   };
   window.addEventListener("load", function () {
-    var pick = document.getElementById("pick-map");
+    var pick = byId("pick-map");
     var wanted = new URLSearchParams(location.search).get("map");
     if (wanted && Array.prototype.some.call(pick.options, function (o) { return o.value === wanted; })) { pick.value = wanted; }
     if (pick.value) { load(pick.value); }

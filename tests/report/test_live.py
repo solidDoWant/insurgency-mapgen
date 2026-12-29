@@ -73,7 +73,7 @@ def test_the_server_answers_every_page_and_the_script(base_url: str) -> None:
     for page in ("/", "/index.html", "/run.html", "/checkpoints.html", "/metrics.html", "/site.css", "/live.js"):
         assert _get(base_url + page)[0] == 200, page
     assert b"Training progress" in _get(base_url + "/")[1]
-    assert b'src="live.js"' in _get(base_url + "/index.html")[1]
+    assert b'src="live.js?v=' in _get(base_url + "/index.html")[1]
 
 
 def test_the_server_binds_to_the_loopback_address_only(folder: Path) -> None:

@@ -7,6 +7,26 @@
   var page = document.querySelector("main");
   var revision = page ? page.getAttribute("data-revision") : null;
 
+  // The asset version this page was loaded with, from the address of this script.
+  var loaded = document.currentScript ? new URL(document.currentScript.src).searchParams.get("v") : null;
+
+  // Outside `main`, so that a redraw of the page keeps it.
+  function checkVersion(doc) {
+    if (!loaded || !doc.asset_version || doc.asset_version === loaded || document.getElementById("live-reload")) {
+      return;
+    }
+    var note = document.createElement("p"), button = document.createElement("button");
+    note.id = "live-reload";
+    note.className = "panel";
+    note.textContent = "The dashboard was updated. ";
+    button.type = "button";
+    button.className = "btn";
+    button.textContent = "Reload";
+    button.addEventListener("click", function () { location.reload(); });
+    note.appendChild(button);
+    page.parentNode.insertBefore(note, page);
+  }
+
   function get(url) {
     return fetch(url, { cache: "no-store" }).then(function (r) {
       if (!r.ok) { throw new Error(url + " " + r.status); }
@@ -38,17 +58,18 @@
   // Redraw the page only when its own revision changed, and keep the scroll position.
   function pollPage() {
     if (!page || page.querySelector("[data-live=self]")) { return Promise.resolve(); }
-    return fetch(location.href, { cache: "no-store" }).then(function (r) { return r.text(); }).then(function (text) {
+    return fetch(location.href, { cache: "no-store" }).then(function (r) {
+      if (!r.ok) { throw new Error(location.href + " " + r.status); }
+      return r.text();
+    }).then(function (text) {
       var fresh = new DOMParser().parseFromString(text, "text/html").querySelector("main");
       var next = fresh ? fresh.getAttribute("data-revision") : null;
       if (!fresh || next === null || next === revision) { return; }
       // A copy built from half-written files has fewer charts: keep what is drawn and try again. Count the
       // chart figures, not their SVGs: site.js draws most charts in the browser, so the server's HTML has none.
       if (fresh.querySelectorAll("figure.chart").length < page.querySelectorAll("figure.chart").length) {
-        failed(true);
-        return;
+        return false;
       }
-      failed(false);
       if (document.querySelector("input.pick:checked")) { stale(); return; }
       var x = window.scrollX, y = window.scrollY;
       // The reader's open and closed groups stay as they are.
@@ -66,6 +87,7 @@
 
   function pollProgress() {
     return get("api/progress").then(function (doc) {
+      checkVersion(doc);
       Object.keys(doc.text).forEach(function (key) {
         var cell = document.querySelector('[data-field="' + key + '"]');
         if (cell) { cell.removeAttribute("title"); cell.textContent = doc.text[key]; }
@@ -173,10 +195,21 @@
     document.getElementById("smooth").addEventListener("input", function () { if (lastDoc) { drawExplorer(lastDoc); } });
   }
 
-  function tick() {
-    Promise.all([pollProgress(), pollMetrics(), pollPage()]).catch(function () { failed(true); }).then(function () {
-      setTimeout(tick, EVERY_MS);
+  // The list of levels has no run of its own to poll: it asks whether the list changed.
+  function pollLevels() {
+    return get("api/levels").then(function (doc) {
+      checkVersion(doc);
+      return doc.revision === revision ? true : pollPage();
     });
+  }
+
+  function tick() {
+    var work = page && page.hasAttribute("data-levels") ? [pollLevels()] : [pollProgress(), pollMetrics(), pollPage()];
+    // A round without an error takes the failure note away; `false` says a page was left as it was.
+    Promise.all(work).then(
+      function (done) { failed(done.indexOf(false) >= 0); },
+      function () { failed(true); }
+    ).then(function () { setTimeout(tick, EVERY_MS); });
   }
   tick();
 })();
