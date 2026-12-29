@@ -879,3 +879,26 @@ def test_player_data_preserves_time_step_and_full_frame_count(
     assert ckpt["dt"] == pytest.approx(time_step)
     assert len(ckpt["episodes"][0]["bot"]) == frame_count
     assert ckpt["episodes"][0]["score"]["ticks"] == frame_count
+
+
+def test_map3d_player_models_match_measured_stance_hitboxes() -> None:
+    map3d_js = (Path(site.__file__).parent / "templates" / "site" / "map3d.js").read_text(encoding="utf-8")
+    assert "STANCE_HITBOX" in map3d_js
+    assert "stanceHitbox" in map3d_js
+    assert "sightsOf" in map3d_js
+    for snippet in (
+        "head: { r: 3.9, z0: 65, z1: 75 }",
+        "chest: { r: 9.1, z0: 51, z1: 65 }",
+        "stomach: { r: 9.5, z0: 35, z1: 51 }",
+        "legs: { r: 7.0, z0: 0, z1: 35 }",
+        "head: { r: 4.0, z0: 39, z1: 49 }",
+        "chest: { r: 9.8, z0: 27, z1: 39 }",
+        "stomach: { r: 11.8, z0: 13, z1: 27 }",
+        "legs: { r: 11.0, z0: 0, z1: 13 }",
+        "head: { r: 4.0, z0: 52, z1: 61 }",
+        "chest: { r: 9.8, z0: 27, z1: 52 }",
+        "head: { r: 3.7, z0: 15, z1: 21 }",
+        "chest: { r: 12.1, z0: 7, z1: 15 }",
+        "legs: { r: 26.4, z0: 0, z1: 7 }",
+    ):
+        assert snippet in map3d_js

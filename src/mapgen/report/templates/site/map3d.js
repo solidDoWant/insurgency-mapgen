@@ -651,7 +651,7 @@
       return;
     }
     BOT_COLOURS.forEach(function (colour) {
-      var body = new T.Mesh(new T.CylinderGeometry(14, 14, 1, 16), new T.MeshBasicMaterial({ color: colour }));
+      var body = new T.Mesh(new T.CylinderGeometry(1, 1, 1, 16), new T.MeshBasicMaterial({ color: colour }));
       body.rotation.x = Math.PI / 2; // the cylinder runs along z, not y
       var holderBody = new T.Group(); holderBody.add(body);
       var eyeBall = new T.Mesh(new T.SphereGeometry(6, 12, 8), new T.MeshBasicMaterial({ color: 0xffffff }));
@@ -794,34 +794,99 @@
   function solid(geometry, colour) {
     return new T.Mesh(geometry, new T.MeshLambertMaterial({ color: colour, emissive: new T.Color(colour).multiplyScalar(0.3) }));
   }
-  // One player: `upright` (standing or crouched: body, head and a nose along the view), `prone` (a body along the
-  // floor) and `dead` (a flat cross), all in `body`, which stands on the floor and turns with the yaw.
+  function shade(colour, factor) {
+    return new T.Color(colour).multiplyScalar(factor).getHex();
+  }
+  function tint(colour, amount) {
+    return new T.Color(colour).lerp(new T.Color(0xffffff), amount).getHex();
+  }
+  // Measured per-stance hitbox proportions (Hammer units, z from floor).
+  var STANCE_HITBOX = {
+    stand: {
+      head: { r: 3.9, z0: 65, z1: 75 },
+      chest: { r: 9.1, z0: 51, z1: 65 },
+      stomach: { r: 9.5, z0: 35, z1: 51 },
+      legs: { r: 7.0, z0: 0, z1: 35 }
+    },
+    crouch: {
+      head: { r: 4.0, z0: 39, z1: 49 },
+      chest: { r: 9.8, z0: 27, z1: 39 },
+      stomach: { r: 11.8, z0: 13, z1: 27 },
+      legs: { r: 11.0, z0: 0, z1: 13 }
+    },
+    crouchAds: {
+      head: { r: 4.0, z0: 52, z1: 61 },
+      chest: { r: 9.8, z0: 27, z1: 52 },
+      stomach: { r: 11.8, z0: 13, z1: 27 },
+      legs: { r: 11.0, z0: 0, z1: 13 }
+    },
+    prone: {
+      head: { r: 3.7, z0: 15, z1: 21 },
+      chest: { r: 12.1, z0: 7, z1: 15 },
+      legs: { r: 26.4, z0: 0, z1: 7 }
+    }
+  };
+  function fitBand(mesh, band) {
+    var h = band.z1 - band.z0;
+    mesh.scale.set(band.r, h, band.r);
+    mesh.position.z = band.z0 + h / 2;
+  }
+  function sightsOf(p, f) {
+    if (p.sights_up && typeof p.sights_up[f] === "number") { return p.sights_up[f]; }
+    if (p.sights && typeof p.sights[f] === "number") { return p.sights[f]; }
+    if (p.ads && typeof p.ads[f] === "number") { return p.ads[f]; }
+    return 0;
+  }
+  function stanceHitbox(stance, sights) {
+    if (stance === "crouch") { return sights > 0 ? STANCE_HITBOX.crouchAds : STANCE_HITBOX.crouch; }
+    return STANCE_HITBOX[stance] || STANCE_HITBOX.stand;
+  }
+  // One player: `upright` (standing or crouched: legs, stomach, chest, head, facing cone and arms/weapon sized to
+  // measured hitbox bands), `prone` (layered along the floor in z=[0,21]) and `dead` (a flat cross), all in `body`,
+  // which stands on the floor and turns with the yaw.
   function buildPlayer(colour) {
     var body = new T.Group(), upright = new T.Group(), prone = new T.Group(), dead = new T.Group();
-    var torso = solid(new T.CylinderGeometry(1, 1, 1, 16), colour);
-    torso.rotation.x = Math.PI / 2; // the cylinder runs along z, not y
-    var head = solid(new T.SphereGeometry(9, 16, 12), colour);
-    var nose = solid(new T.ConeGeometry(5, 16, 12), 0xffffff);
+    var legs = solid(new T.CylinderGeometry(1, 1, 1, 16), shade(colour, 0.72));
+    legs.rotation.x = Math.PI / 2;
+    var stomach = solid(new T.CylinderGeometry(1, 1, 1, 16), shade(colour, 0.88));
+    stomach.rotation.x = Math.PI / 2;
+    var chest = solid(new T.CylinderGeometry(1, 1, 1, 16), colour);
+    chest.rotation.x = Math.PI / 2;
+    var head = solid(new T.SphereGeometry(1, 16, 12), tint(colour, 0.14));
+    var nose = solid(new T.ConeGeometry(3.0, 9, 12), 0xffffff);
     nose.rotation.z = -Math.PI / 2;
     // The shoulders and the weapon tilt further than the body, so a lean shows from any side.
-    var arms = new T.Group(), shoulders = solid(new T.BoxGeometry(11, 42, 9), colour);
-    var gun = new T.Mesh(new T.BoxGeometry(40, 4, 6), new T.MeshBasicMaterial({ color: 0x15181d }));
-    gun.position.set(24, -8, 4); arms.add(shoulders); arms.add(gun);
-    upright.add(torso); upright.add(head); upright.add(nose); upright.add(arms);
-    var lying = solid(new T.CapsuleGeometry(9, 44, 4, 12), colour);
-    lying.rotation.z = -Math.PI / 2; lying.position.set(-4, 0, 9);
-    var skull = solid(new T.SphereGeometry(8, 16, 12), colour);
-    skull.position.set(34, 0, 10);
-    var muzzle = solid(new T.ConeGeometry(4, 14, 12), 0xffffff);
-    muzzle.rotation.z = -Math.PI / 2; muzzle.position.set(46, 0, 10);
-    prone.add(lying); prone.add(skull); prone.add(muzzle);
+    var arms = new T.Group(), shoulders = solid(new T.BoxGeometry(7, 22, 6), colour);
+    var gun = new T.Mesh(new T.BoxGeometry(28, 3, 4.5), new T.MeshBasicMaterial({ color: 0x15181d }));
+    gun.position.set(16, -6, 2); arms.add(shoulders); arms.add(gun);
+    upright.add(legs); upright.add(stomach); upright.add(chest); upright.add(head); upright.add(nose); upright.add(arms);
+    var pBox = STANCE_HITBOX.prone;
+    var pLegsH = pBox.legs.z1 - pBox.legs.z0, pChestH = pBox.chest.z1 - pBox.chest.z0, pHeadH = pBox.head.z1 - pBox.head.z0;
+    var proneLegs = solid(new T.CylinderGeometry(1, 1, 1, 16), shade(colour, 0.76));
+    proneLegs.rotation.x = Math.PI / 2;
+    proneLegs.scale.set(22, pLegsH, 10);
+    proneLegs.position.set(-4, 0, pBox.legs.z0 + pLegsH / 2);
+    var proneChest = solid(new T.CylinderGeometry(1, 1, 1, 16), colour);
+    proneChest.rotation.x = Math.PI / 2;
+    proneChest.scale.set(pBox.chest.r, pChestH, pBox.chest.r);
+    proneChest.position.set(2, 0, pBox.chest.z0 + pChestH / 2);
+    var skull = solid(new T.SphereGeometry(1, 16, 12), tint(colour, 0.14));
+    skull.scale.set(pBox.head.r, pBox.head.r, pHeadH / 2);
+    skull.position.set(11, 0, pBox.head.z0 + pHeadH / 2);
+    var muzzle = solid(new T.ConeGeometry(3.0, 9, 12), 0xffffff);
+    muzzle.rotation.z = -Math.PI / 2;
+    muzzle.position.set(11 + pBox.head.r + 4.5, 0, pBox.head.z0 + pHeadH / 2);
+    var proneGun = new T.Mesh(new T.BoxGeometry(28, 3, 4), new T.MeshBasicMaterial({ color: 0x15181d }));
+    proneGun.position.set(18, -5, pBox.chest.z0 + pChestH / 2);
+    prone.add(proneLegs); prone.add(proneChest); prone.add(skull); prone.add(muzzle); prone.add(proneGun);
     [Math.PI / 4, -Math.PI / 4].forEach(function (turn) {
       var bar = new T.Mesh(new T.BoxGeometry(52, 9, 3), new T.MeshBasicMaterial({ color: colour, transparent: true,
         opacity: 0.45, depthWrite: false }));
       bar.rotation.z = turn; bar.position.z = 3; dead.add(bar);
     });
     body.add(upright); body.add(prone); body.add(dead);
-    return { body: body, upright: upright, prone: prone, dead: dead, torso: torso, head: head, nose: nose, arms: arms, gun: gun };
+    return { body: body, upright: upright, prone: prone, dead: dead, legs: legs, stomach: stomach, chest: chest,
+      head: head, nose: nose, arms: arms, gun: gun };
   }
   var BEACON_HEIGHT = 130;
   // The tag of an objective: "A · 42%" while it is the active one, "A ✓" once taken, else its letter.
@@ -1054,12 +1119,18 @@
       item.upright.rotation.x = roll;
       item.prone.visible = alive && stance === "prone";
       item.dead.visible = !alive;
-      // Crouched is squat: a wide body with the head clear of it.
-      var radius = stance === "crouch" ? 18 : 12, neck = Math.max(8, baseHeight - (stance === "crouch" ? 13 : 8));
-      item.torso.scale.set(radius, neck, radius); item.torso.position.z = neck / 2;
-      item.head.position.z = baseHeight; item.nose.position.set(13, 0, baseHeight);
-      item.arms.position.z = neck - 6; item.arms.rotation.x = roll * 1.2;
-      item.gun.rotation.y = -p.pitch[f] * Math.PI / 180;
+      var box = stanceHitbox(stance, sightsOf(p, f));
+      if (stance !== "prone") {
+        fitBand(item.legs, box.legs);
+        fitBand(item.stomach, box.stomach);
+        fitBand(item.chest, box.chest);
+        var headH = box.head.z1 - box.head.z0, headZ = box.head.z0 + headH / 2;
+        item.head.scale.set(box.head.r, box.head.r, headH / 2);
+        item.head.position.z = headZ;
+        item.nose.position.set(box.head.r + 4.5, 0, headZ);
+        item.arms.position.z = box.chest.z1 - 4; item.arms.rotation.x = roll * 1.2;
+        item.gun.rotation.y = -p.pitch[f] * Math.PI / 180;
+      }
       setLine(item.view, eye, eye.clone().addScaledVector(dir, 90));
       item.view.visible = alive && mine;
       // A shot stays for a second frame, fainter, so that it can be seen while the replay runs.
@@ -1078,9 +1149,9 @@
       item.text = paintTag(item.tag, { name: parts.ids[k], stance: stance, badge: badgeOf(p, f), colour: teamColour(p), hp: hp,
         alive: alive, big: k === replay.selected, lean: alive ? leanSide(stance === "prone" ? 0 : lean) : "" });
       item.tag.renderOrder = k === replay.selected ? 31 : 30;
-      item.tag.position.set(alive ? eye.x : at[0], alive ? eye.y : at[1], at[2] + (!alive ? 14 : stance === "prone" ? 30 : baseHeight + 20));
+      item.tag.position.set(alive ? eye.x : at[0], alive ? eye.y : at[1], at[2] + (!alive ? 14 : box.head.z1 + 10));
       item.tag.visible = shown;
-      item.halo.position.set(at[0], at[1], at[2] + 40);
+      item.halo.position.set(at[0], at[1], at[2] + (stance === "prone" ? 11 : box.chest.z0));
       item.halo.visible = alive && mine;
       if (item.mark) { item.mark.position.set(at[0], at[1], at[2] + 3); item.mark.visible = alive && mine; }
       return alive ? stance : "dead";
@@ -1312,7 +1383,8 @@
   }
   function bodyOnScreen(k) {
     var item = replay.parts.players[k], at = item.body.position;
-    return onScreen(new T.Vector3(at.x, at.y, at.z + item.head.position.z / 2));
+    var midZ = item.prone.visible ? STANCE_HITBOX.prone.head.z1 / 2 : item.head.position.z / 2;
+    return onScreen(new T.Vector3(at.x, at.y, at.z + midZ));
   }
   function tagBoxOf(k) { return (replay.parts.tagBoxes || []).filter(function (b) { return b.bot === k; })[0]; }
   // The player under the mouse, by its body or its name tag, or null.
@@ -1371,9 +1443,10 @@
       yaws.push(yaw);
       var ry = yaw * Math.PI / 180, rp = pitch * Math.PI / 180;
       dir = new T.Vector3(Math.cos(rp) * Math.cos(ry), Math.cos(rp) * Math.sin(ry), Math.sin(rp));
-      var p = bot.points[f], height = eyes[b].z - p[2];
+      var p = bot.points[f], box = stanceHitbox(look.stance, 0);
+      var height = box.head.z1, radius = box.stomach ? box.stomach.r : box.chest.r;
       parts.bodies[b].holder.position.set(p[0], p[1], p[2] + height / 2);
-      parts.bodies[b].mesh.scale.set(1, height, 1);
+      parts.bodies[b].mesh.scale.set(radius, height, radius);
       parts.eyes[b].position.copy(eyes[b]);
       setLine(parts.views[b], eyes[b], eyes[b].clone().addScaledVector(dir, 90));
       parts.views[b].userData.dir = dir;
