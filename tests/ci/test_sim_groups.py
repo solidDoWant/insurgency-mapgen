@@ -10,7 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from scripts.ci.list_stage_files import filter_pr_affected_files, list_jit_smoke_files, list_sim_unit_files
+from scripts.ci.list_stage_files import (
+    filter_pr_affected_files,
+    list_jit_smoke_files,
+    list_sim_unit_files,
+    shard_files,
+)
 
 from tests.ci import result_cache as rc
 from tests.ci import select_tests as st
@@ -392,7 +397,7 @@ def test_list_stage_files_pr_affected_filtering() -> None:
     all_jit = list_jit_smoke_files(root)
     all_sim = list_sim_unit_files(root)
 
-    # Focused edit on hierarchy.py narrows jit-smoke and sim-unit strictly to importing tests.
+    # Focused edit on hierarchy.py narrows jit-smoke and sim-unit strictly to importing tests + core smoke.
     jit_hier = filter_pr_affected_files(
         all_jit, root=root, base="origin/master", changed=["src/mapgen/sim/core/hierarchy.py"]
     )
@@ -400,9 +405,91 @@ def test_list_stage_files_pr_affected_filtering() -> None:
         all_sim, root=root, base="origin/master", changed=["src/mapgen/sim/core/exams.py"]
     )
     assert 0 < len(jit_hier) < len(all_jit)
+    assert "tests/sim/test_core_step.py" in jit_hier
     assert "tests/sim/test_core_exams.py" in sim_exams
+    assert "tests/sim/test_core_state.py" in sim_exams
     assert len(sim_exams) < len(all_sim)
 
     # Global infra edit falls back to full suite.
     assert filter_pr_affected_files(all_jit, root=root, base="origin/master", changed=["ci.yaml"]) == all_jit
     assert filter_pr_affected_files(all_sim, root=root, base="origin/master", changed=["tests/conftest.py"]) == all_sim
+
+
+def test_list_stage_files_hub_barriers_stop_movement_fanout() -> None:
+    root = sc.ROOT
+    all_jit = list_jit_smoke_files(root)
+    all_sim = list_sim_unit_files(root)
+
+    sim_move = filter_pr_affected_files(
+        all_sim, root=root, base="origin/master", changed=["src/mapgen/sim/core/movement.py"]
+    )
+    jit_move = filter_pr_affected_files(
+        all_jit, root=root, base="origin/master", changed=["src/mapgen/sim/core/movement.py"]
+    )
+
+    # Direct movement tests and core smoke tests run, without exploding through step/adapters/train_runner.
+    assert "tests/sim/test_core_multifloor.py" in sim_move
+    assert "tests/sim/test_core_state.py" in sim_move
+    assert "tests/sim/test_core_movement.py" in jit_move
+    assert "tests/sim/test_core_step.py" in jit_move
+    assert len(sim_move) <= 25, (len(sim_move), sim_move)
+    assert len(jit_move) <= 6, (len(jit_move), jit_move)
+    for unrelated in (
+        "tests/sim/test_core_exams.py",
+        "tests/sim/test_core_checkpoint_and_pfsp_her.py",
+        "tests/sim/test_livematch.py",
+        "tests/sim/test_core_pickup_orders.py",
+    ):
+        assert unrelated not in sim_move, unrelated
+    assert "tests/sim/test_core_calibrator.py" not in jit_move
+
+
+def test_list_stage_files_direct_hub_edits_and_reexports() -> None:
+    root = sc.ROOT
+    all_jit = list_jit_smoke_files(root)
+    all_sim = list_sim_unit_files(root)
+
+    # Directly editing a barrier module still runs its direct importers without pulling in the whole suite.
+    jit_cal = filter_pr_affected_files(
+        all_jit, root=root, base="origin/master", changed=["src/mapgen/sim/core/calibrator.py"]
+    )
+    sim_step = filter_pr_affected_files(
+        all_sim, root=root, base="origin/master", changed=["src/mapgen/sim/core/step.py"]
+    )
+    assert "tests/sim/test_core_calibrator.py" in jit_cal
+    assert "tests/sim/test_core_step.py" in jit_cal
+    assert len(jit_cal) < len(all_jit)
+    assert "tests/sim/test_core_multifloor.py" in sim_step
+    assert len(sim_step) < len(all_sim) // 2
+
+    # Symbol re-exports in core/__init__.py link directly to their defining submodule.
+    jit_policy = filter_pr_affected_files(
+        all_jit, root=root, base="origin/master", changed=["src/mapgen/sim/core/scripted_policy.py"]
+    )
+    assert "tests/sim/test_core_scripted_policy.py" in jit_policy
+    assert "tests/sim/test_core_step.py" in jit_policy
+    assert "tests/sim/test_core_calibrator.py" not in jit_policy
+
+
+def test_shard_files_balances_unmeasured_files_by_test_count(tmp_path: Path) -> None:
+    root = _tree(
+        tmp_path,
+        {
+            "tests/sim/test_heavy_a.py": 20,
+            "tests/sim/test_heavy_b.py": 18,
+            "tests/sim/test_light_a.py": 1,
+            "tests/sim/test_light_b.py": 1,
+        },
+        {},
+    )
+    files = [
+        "tests/sim/test_heavy_a.py",
+        "tests/sim/test_heavy_b.py",
+        "tests/sim/test_light_a.py",
+        "tests/sim/test_light_b.py",
+    ]
+    shard_0 = shard_files(files, 0, 2, root=root, file_seconds={})
+    shard_1 = shard_files(files, 1, 2, root=root, file_seconds={})
+    assert ("tests/sim/test_heavy_a.py" in shard_0) != ("tests/sim/test_heavy_b.py" in shard_0)
+    assert ("tests/sim/test_heavy_a.py" in shard_1) != ("tests/sim/test_heavy_b.py" in shard_1)
+    assert sorted([*shard_0, *shard_1]) == sorted(files)
