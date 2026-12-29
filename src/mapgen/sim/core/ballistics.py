@@ -22,7 +22,7 @@ from mapgen.sim.core.doors import (
     active_door_blocks,
     ray_hits_aabb,
 )
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, CROUCH_ADS_EYE_LIFT, clamp_pitch, wrap_yaw
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, clamp_pitch, wrap_yaw
 from mapgen.sim.core.sight import geometric_los_pairs
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
@@ -59,20 +59,34 @@ _DEFAULT_EYE_STAND: Final = 64.0
 _DEFAULT_EYE_CROUCH: Final = 44.0
 _DEFAULT_EYE_PRONE: Final = 18.0
 
-# Player body cylinder geometry matching Source Engine hull dimensions.
-_BODY_RADIUS: Final = 16.0
+# Player body cylinder geometry fitted to measured per-stance front/side hit-group profiles.
+# Each band tuple is (radius, z_lo, z_hi) in world units above target feet.
 _BODY_HEIGHT_STAND: Final = float(STANCE_HEIGHTS[0])
 _BODY_HEIGHT_CROUCH: Final = float(STANCE_HEIGHTS[1])
 _BODY_HEIGHT_PRONE: Final = float(STANCE_HEIGHTS[2])
-_HEAD_CLEARANCE: Final = 6.0
-_HEAD_BELOW_EYE: Final = 6.0
-_HEAD_MIN_FRAC: Final = 0.65
-_CHEST_MIN_FRAC: Final = 0.40
 _CHEST_AIM_FRAC_STAND: Final = 0.60
 _CHEST_AIM_FRAC_CROUCH: Final = 0.59
 _CHEST_AIM_FRAC_PRONE: Final = 0.525
 CROUCH_ADS_HEAD_Z_LO: Final = 52.0
 CROUCH_ADS_HEAD_Z_HI: Final = 61.0
+
+_STAND_HEAD: Final = (3.9, 65.0, 75.0)
+_STAND_CHEST: Final = (9.1, 51.0, 65.0)
+_STAND_STOMACH: Final = (9.5, 35.0, 51.0)
+_STAND_LEGS: Final = (7.0, 0.0, 35.0)
+
+_CROUCH_HEAD: Final = (4.0, 39.0, 49.0)
+_CROUCH_CHEST: Final = (9.8, 27.0, 39.0)
+_CROUCH_STOMACH: Final = (11.8, 13.0, 27.0)
+_CROUCH_LEGS: Final = (11.0, 0.0, 13.0)
+
+_CROUCH_ADS_HEAD: Final = (4.0, CROUCH_ADS_HEAD_Z_LO, CROUCH_ADS_HEAD_Z_HI)
+_CROUCH_ADS_CHEST: Final = (9.8, 27.0, CROUCH_ADS_HEAD_Z_LO)
+
+_PRONE_HEAD: Final = (3.7, 15.0, 21.0)
+_PRONE_CHEST: Final = (12.1, 7.0, 15.0)
+_PRONE_STOMACH: Final = (0.0, 7.0, 7.0)
+_PRONE_LEGS: Final = (26.4, 0.0, 7.0)
 
 # Engine default friendly-fire damage scales (mp_friendlyfire_damage = 0.25,
 # mp_friendlyfire_damage_spawnarea = 0.0).
@@ -934,10 +948,10 @@ def _intersect_vertical_cylinder(
     *,
     z_lo: jax.Array,
     z_hi: jax.Array,
-    radius: float,
+    radius: float | jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
     """Intersect pairwise rays ``(B, A, 3)`` against vertical cylinders ``cyl_xy[B, A, 2]``."""
-    r = jnp.float32(radius)
+    r = jnp.asarray(radius, dtype=jnp.float32)
     ox = eyes[:, :, None, 0] - cyl_xy[:, None, :, 0]
     oy = eyes[:, :, None, 1] - cyl_xy[:, None, :, 1]
     oz = eyes[:, :, None, 2]
@@ -985,8 +999,38 @@ def _intersect_vertical_cylinder(
 
     t_hit = jnp.maximum(txy_lo, tz_lo)
     t_exit = jnp.minimum(txy_hi, tz_hi)
-    hit = cyl_ok & (t_hit <= t_exit) & (t_exit >= jnp.float32(0.0)) & (t_hit <= jnp.float32(_MAX_BALLISTIC_RANGE))
+    hit = (
+        cyl_ok
+        & (z_hi > z_lo)
+        & (t_hit <= t_exit)
+        & (t_exit >= jnp.float32(0.0))
+        & (t_hit <= jnp.float32(_MAX_BALLISTIC_RANGE))
+    )
     return hit, jnp.maximum(t_hit, jnp.float32(0.0))
+
+
+def _select_band_params(
+    target_stance: jax.Array,
+    crouch_ads: jax.Array,
+    *,
+    stand: tuple[float, float, float],
+    crouch: tuple[float, float, float],
+    crouch_ads_band: tuple[float, float, float],
+    prone: tuple[float, float, float],
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Select per-target ``(radius, z_lo, z_hi)`` arrays with shape ``(B, 1, A)``."""
+    is_prone = (target_stance == STANCE_PRONE)[:, None, :]
+    is_crouch = (target_stance == STANCE_CROUCH)[:, None, :]
+
+    def _pick(idx: int) -> jax.Array:
+        crouch_val = jnp.where(crouch_ads, jnp.float32(crouch_ads_band[idx]), jnp.float32(crouch[idx]))
+        return jnp.where(
+            is_prone,
+            jnp.float32(prone[idx]),
+            jnp.where(is_crouch, crouch_val, jnp.float32(stand[idx])),
+        ).astype(jnp.float32)
+
+    return _pick(0), _pick(1), _pick(2)
 
 
 def _intersect_body_cylinders(
@@ -994,40 +1038,58 @@ def _intersect_body_cylinders(
     shot_dir: jax.Array,
     target_pos: jax.Array,
     target_stance: jax.Array,
-    target_eye_h: jax.Array,
     *,
     target_yaw: jax.Array | None = None,
     target_lean_offsets: jax.Array | None = None,
     target_crouch_ads: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Intersect pairwise rays ``(B, A, 3)`` against vertical torso/limb and lean-shifted head cylinders.
+    """Intersect pairwise rays ``(B, A, 3)`` against per-stance head, chest, stomach, and leg cylinders.
 
-    Returns ``(body_hit[B, A, A], hit_dist[B, A, A], hit_group[B, A, A])`` with radius
-    ``_BODY_RADIUS``. When ``target_lean_offsets`` is non-zero, the head cylinder shifts
+    Returns ``(body_hit[B, A, A], hit_dist[B, A, A], hit_group[B, A, A])``. Head hits map
+    to ``GROUP_HEAD``, chest and stomach hits to ``GROUP_CHEST``, and leg hits to
+    ``GROUP_LIMB``. When ``target_lean_offsets`` is non-zero, the head cylinder shifts
     laterally by ``lean_offsets[..., 2]`` along the target's left axis and vertically by
     ``lean_offsets[..., 1]``. When ``target_crouch_ads`` is true, the head band shifts up
-    to ``[CROUCH_ADS_HEAD_Z_LO, CROUCH_ADS_HEAD_Z_HI]`` while chest/limbs stay unchanged.
+    to ``[CROUCH_ADS_HEAD_Z_LO, CROUCH_ADS_HEAD_Z_HI]`` and the chest stretches up to meet it.
     """
     feet_z = target_pos[:, None, :, 2]
-    eye_h = target_eye_h[:, None, :]
-    body_h = jnp.maximum(stance_body_heights(target_stance)[:, None, :], eye_h + jnp.float32(_HEAD_CLEARANCE))
-    head_lo = jnp.maximum(eye_h - jnp.float32(_HEAD_BELOW_EYE), jnp.float32(_HEAD_MIN_FRAC) * body_h)
-    chest_lo = jnp.float32(_CHEST_MIN_FRAC) * body_h
-    if target_crouch_ads is not None:
-        crouch_ads = target_crouch_ads[:, None, :].astype(jnp.bool_)
-        head_band_lo = jnp.where(crouch_ads, jnp.float32(CROUCH_ADS_HEAD_Z_LO), head_lo)
-        head_band_hi = jnp.where(crouch_ads, jnp.float32(CROUCH_ADS_HEAD_Z_HI), body_h)
-    else:
-        head_band_lo = head_lo
-        head_band_hi = body_h
+    crouch_ads = (
+        jnp.zeros((int(target_stance.shape[0]), 1, int(target_stance.shape[1])), dtype=jnp.bool_)
+        if target_crouch_ads is None
+        else target_crouch_ads[:, None, :].astype(jnp.bool_)
+    )
 
-    torso_hit, torso_t = _intersect_vertical_cylinder(
-        eyes,
-        shot_dir,
-        target_pos[..., :2],
-        z_lo=feet_z,
-        z_hi=feet_z + head_lo,
-        radius=_BODY_RADIUS,
+    head_r, head_band_lo, head_band_hi = _select_band_params(
+        target_stance,
+        crouch_ads,
+        stand=_STAND_HEAD,
+        crouch=_CROUCH_HEAD,
+        crouch_ads_band=_CROUCH_ADS_HEAD,
+        prone=_PRONE_HEAD,
+    )
+    chest_r, chest_lo, chest_hi = _select_band_params(
+        target_stance,
+        crouch_ads,
+        stand=_STAND_CHEST,
+        crouch=_CROUCH_CHEST,
+        crouch_ads_band=_CROUCH_ADS_CHEST,
+        prone=_PRONE_CHEST,
+    )
+    stomach_r, stomach_lo, stomach_hi = _select_band_params(
+        target_stance,
+        crouch_ads,
+        stand=_STAND_STOMACH,
+        crouch=_CROUCH_STOMACH,
+        crouch_ads_band=_CROUCH_STOMACH,
+        prone=_PRONE_STOMACH,
+    )
+    legs_r, legs_lo, legs_hi = _select_band_params(
+        target_stance,
+        crouch_ads,
+        stand=_STAND_LEGS,
+        crouch=_CROUCH_LEGS,
+        crouch_ads_band=_CROUCH_LEGS,
+        prone=_PRONE_LEGS,
     )
 
     if target_yaw is not None and target_lean_offsets is not None:
@@ -1051,18 +1113,52 @@ def _intersect_body_cylinders(
         head_xy,
         z_lo=head_z_lo,
         z_hi=head_z_hi,
-        radius=_BODY_RADIUS,
+        radius=head_r,
+    )
+    chest_hit, chest_t = _intersect_vertical_cylinder(
+        eyes,
+        shot_dir,
+        target_pos[..., :2],
+        z_lo=feet_z + chest_lo,
+        z_hi=feet_z + chest_hi,
+        radius=chest_r,
+    )
+    stomach_hit, stomach_t = _intersect_vertical_cylinder(
+        eyes,
+        shot_dir,
+        target_pos[..., :2],
+        z_lo=feet_z + stomach_lo,
+        z_hi=feet_z + stomach_hi,
+        radius=stomach_r,
+    )
+    legs_hit, legs_t = _intersect_vertical_cylinder(
+        eyes,
+        shot_dir,
+        target_pos[..., :2],
+        z_lo=feet_z + legs_lo,
+        z_hi=feet_z + legs_hi,
+        radius=legs_r,
     )
 
-    oz = eyes[:, :, None, 2]
-    dz = shot_dir[:, :, None, 2]
-    torso_rel_z = jnp.clip(oz + torso_t * dz - feet_z, jnp.float32(0.0), head_lo)
-    torso_group = jnp.where(torso_rel_z >= chest_lo, jnp.int32(GROUP_CHEST), jnp.int32(GROUP_LIMB))
-
-    choose_head = head_hit & ((~torso_hit) | (head_t <= torso_t))
-    body_hit = torso_hit | head_hit
-    t_safe = jnp.where(choose_head, head_t, torso_t)
-    hit_group = jnp.where(choose_head, jnp.int32(GROUP_HEAD), torso_group)
+    inf = jnp.float32(jnp.inf)
+    t_stack = jnp.stack(
+        [
+            jnp.where(head_hit, head_t, inf),
+            jnp.where(chest_hit, chest_t, inf),
+            jnp.where(stomach_hit, stomach_t, inf),
+            jnp.where(legs_hit, legs_t, inf),
+        ],
+        axis=-1,
+    )
+    body_hit = head_hit | chest_hit | stomach_hit | legs_hit
+    best_band = jnp.argmin(t_stack, axis=-1).astype(jnp.int32)
+    t_min = jnp.min(t_stack, axis=-1)
+    t_safe = jnp.where(body_hit, t_min, jnp.float32(0.0))
+    hit_group = jnp.where(
+        best_band == jnp.int32(0),
+        jnp.int32(GROUP_HEAD),
+        jnp.where(best_band == jnp.int32(3), jnp.int32(GROUP_LIMB), jnp.int32(GROUP_CHEST)),
+    )
     return body_hit, t_safe, hit_group
 
 
@@ -1240,6 +1336,44 @@ def _attribute_bullet_damage_and_kills(
     return damage_dealt, damage_taken, team_damage, kills, team_kills
 
 
+def _resolve_hit_visibility(
+    eyes: jax.Array,
+    shot_dir: jax.Array,
+    hit_dist: jax.Array,
+    pre_eligible: jax.Array,
+    pre_near_miss: jax.Array,
+    *,
+    agents: AgentState,
+    tables: SimStaticTables | None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Gate bullet hits by 3D impact-point BVH trace (1 ray per shooter) or eye-LOS fallback."""
+    batch_size, num_agents = agents.alive.shape
+    agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
+    bvh = None if tables is None else tables.sight_bvh
+    if tables is not None and bvh is not None and int(bvh.bmin.shape[0]) > 0:
+        has_body_hit = jnp.any(pre_eligible, axis=-1)
+        nearest_target = jnp.argmin(jnp.where(pre_eligible, hit_dist, jnp.float32(jnp.inf)), axis=-1)
+        nearest_dist = jnp.take_along_axis(hit_dist, nearest_target[:, :, None], axis=-1)[..., 0]
+        impact_pos = eyes + shot_dir * jnp.where(has_body_hit, nearest_dist, jnp.float32(0.0))[..., None]
+        impact_blocked = bvh_segments_blocked(bvh, eyes, impact_pos, active_mask=has_body_hit)
+        eligible = pre_eligible & (~impact_blocked[:, :, None])
+        hit_mask = (has_body_hit & (~impact_blocked))[:, :, None] & (
+            agent_idx[None, None, :] == nearest_target[:, :, None]
+        )
+        near_miss_los = geometric_los_pairs(agents, tables, cand_mask=pre_near_miss)
+        return eligible, hit_mask, near_miss_los
+
+    geom_los = (
+        geometric_los_pairs(agents, tables, cand_mask=pre_eligible | pre_near_miss)
+        if tables is not None
+        else jnp.ones((batch_size, num_agents, num_agents), dtype=jnp.bool_)
+    )
+    eligible = pre_eligible & geom_los
+    best_target = jnp.argmin(jnp.where(eligible, hit_dist, jnp.float32(jnp.inf)), axis=-1)
+    hit_mask = jnp.any(eligible, axis=-1)[:, :, None] & (agent_idx[None, None, :] == best_target[:, :, None])
+    return eligible, hit_mask, geom_los
+
+
 def _resolve_pairwise_hits(
     key: jax.Array,
     agents: AgentState,
@@ -1293,18 +1427,10 @@ def _resolve_pairwise_hits(
         eff_pitch + jnp.rad2deg(jitter_angles[..., 1] * spread_rad),
     )
 
-    eye_h = agent_eye_heights(agents)
     eyes = _eye_positions(agents)
     delta = eyes[:, None, :, :] - eyes[:, :, None, :]
     dist = jnp.linalg.norm(delta, axis=-1)
 
-    crouch_ads_lift = jnp.where(
-        (agents.stance == STANCE_CROUCH) & (agents.motor.eye_height > jnp.float32(0.0)) & jnp.bool_(enable_sights),
-        jnp.float32(CROUCH_ADS_EYE_LIFT)
-        * jnp.clip(agents.weapon.sights_up.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
-        jnp.float32(0.0),
-    )
-    hitbox_eye_h = jnp.maximum(eye_h - crouch_ads_lift, jnp.float32(_DEFAULT_EYE_PRONE))
     target_crouch_ads = (
         (agents.stance == STANCE_CROUCH) & (weapon.sights_up > jnp.float32(0.0)) & jnp.bool_(enable_sights)
     )
@@ -1314,7 +1440,6 @@ def _resolve_pairwise_hits(
         shot_dir,
         agents.pos,
         agents.stance,
-        hitbox_eye_h,
         target_yaw=agents.yaw,
         target_lean_offsets=agents.motor.lean_offsets,
         target_crouch_ads=target_crouch_ads,
@@ -1331,15 +1456,15 @@ def _resolve_pairwise_hits(
     r_sq = jnp.float32(NEAR_MISS_RADIUS * NEAR_MISS_RADIUS)
     pre_near_miss = fired[:, :, None] & not_self & ~same_team & target_alive & (perp_sq <= r_sq)
 
-    geom_los = (
-        geometric_los_pairs(agents, tables, cand_mask=pre_eligible | pre_near_miss)
-        if tables is not None
-        else jnp.ones((batch_size, num_agents, num_agents), dtype=jnp.bool_)
+    eligible, hit_mask, near_miss_los = _resolve_hit_visibility(
+        eyes,
+        shot_dir,
+        hit_dist,
+        pre_eligible,
+        pre_near_miss,
+        agents=agents,
+        tables=tables,
     )
-    eligible = pre_eligible & geom_los
-
-    best_target = jnp.argmin(jnp.where(eligible, hit_dist, jnp.float32(jnp.inf)), axis=-1)
-    hit_mask = jnp.any(eligible, axis=-1)[:, :, None] & (agent_idx[None, None, :] == best_target[:, :, None])
     enemy_pair = (
         not_self
         & (agents.team[:, :, None] != agents.team[:, None, :])
@@ -1404,7 +1529,7 @@ def _resolve_pairwise_hits(
     supp_matrix = jnp.where(
         hit_mask & ~same_team,
         supp_inc,
-        jnp.where(pre_near_miss & geom_los, near_supp, jnp.float32(0.0)),
+        jnp.where(pre_near_miss & near_miss_los, near_supp, jnp.float32(0.0)),
     )
     suppression_added = jnp.minimum(jnp.sum(supp_matrix, axis=1), jnp.float32(MAX_LEVEL))
 

@@ -216,9 +216,9 @@ def test_hit_kill_hitgroup_and_armour_scaling() -> None:
     assert float(out_chest.agents.health[0, 1]) == 60.0
     assert bool(out_chest.agents.alive[0, 1]) is True
 
-    # Headshot (aimed at eye height z=64): 40 * 4 = 160 capped to 100 -> instant kill.
+    # Headshot (aimed at standing head center z=70): 40 * 4 = 160 capped to 100 -> instant kill.
     head_agents = state.agents._replace(
-        pitch=state.agents.pitch.at[:, 0].set(_pitch_to_z(64.0, 64.0, 200.0)),
+        pitch=state.agents.pitch.at[:, 0].set(_pitch_to_z(64.0, 70.0, 200.0)),
     )
     out_head = step_ballistics(key, head_agents, state.perception, act, _make_tables(base_wt, config.caps), config)
     assert float(out_head.damage_dealt[0, 0]) == 100.0
@@ -281,40 +281,184 @@ def test_body_cylinder_hitgroup_bands_and_misses() -> None:
     act = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
     key = jax.random.PRNGKey(8)
 
-    # Distance to the front edge of the 16u cylinder along +x.
-    hit_dist_x = 300.0 - 16.0
+    # Standing bands: head [65, 75] r=3.9, chest [51, 65] r=9.1, stomach [35, 51] r=9.5, legs [0, 35] r=7.0.
     cases = (
-        # (target_z, expected_damage)
-        (74.0, 100.0),  # top of head band -> headshot kill (capped at 100)
-        (64.0, 100.0),  # eye Z -> headshot kill
-        (45.0, 40.0),  # mid-body chest band
-        (35.0, 40.0),  # lower chest band
-        (15.0, 28.0),  # legs band -> 0.7x
-        (2.0, 28.0),  # ankle/lower legs -> 0.7x
-        (77.0, 0.0),  # above head (standing top is 75u)
-        (-2.0, 0.0),  # below feet
+        # (target_z, band_radius, expected_damage)
+        (74.0, 3.9, 100.0),  # top of head band -> headshot kill (capped at 100)
+        (69.0, 3.9, 100.0),  # standing eye Z inside head band -> headshot kill
+        (58.0, 9.1, 40.0),  # chest band
+        (45.0, 9.5, 40.0),  # stomach band -> chest damage group
+        (36.0, 9.5, 40.0),  # lower stomach band
+        (15.0, 7.0, 28.0),  # legs band -> 0.7x
+        (2.0, 7.0, 28.0),  # ankle/lower legs -> 0.7x
+        (77.0, 3.9, 0.0),  # above head (standing top is 75u)
+        (-2.0, 7.0, 0.0),  # below feet
     )
-    for target_z, expected_dmg in cases:
+    for target_z, band_r, expected_dmg in cases:
         agents = state.agents._replace(
-            pitch=state.agents.pitch.at[:, 0].set(_pitch_to_z(64.0, target_z, hit_dist_x)),
+            pitch=state.agents.pitch.at[:, 0].set(_pitch_to_z(64.0, target_z, 300.0 - band_r)),
         )
         out = step_ballistics(key, agents, state.perception, act, tables, config)
         assert float(out.damage_dealt[0, 0]) == expected_dmg, f"target_z={target_z}"
 
-    # Lateral radius checks at chest height (target cylinder radius is 16u).
-    chest_pitch = _pitch_to_z(64.0, 45.0, hit_dist_x)
-    yaw_inside = math.degrees(math.atan2(14.0, 300.0))
-    yaw_outside = math.degrees(math.atan2(18.0, 300.0))
-    ag_in = state.agents._replace(
-        yaw=state.agents.yaw.at[:, 0].set(yaw_inside),
-        pitch=state.agents.pitch.at[:, 0].set(chest_pitch),
+    # Lateral radius checks for standing head (r=3.9): hit at y=3.0, miss at y=5.0 and y=12.0.
+    head_pitch = _pitch_to_z(64.0, 70.0, 300.0)
+    for offset_y, expected_dmg in ((3.0, 100.0), (5.0, 0.0), (12.0, 0.0)):
+        ag = state.agents._replace(
+            yaw=state.agents.yaw.at[:, 0].set(math.degrees(math.atan2(offset_y, 300.0))),
+            pitch=state.agents.pitch.at[:, 0].set(head_pitch),
+        )
+        assert float(step_ballistics(key, ag, state.perception, act, tables, config).damage_dealt[0, 0]) == expected_dmg
+
+    # Lateral radius checks for standing chest (r=9.1): hit at y=8.0, miss at y=10.5.
+    chest_pitch = _pitch_to_z(64.0, 58.0, 300.0)
+    for offset_y, expected_dmg in ((8.0, 40.0), (10.5, 0.0)):
+        ag = state.agents._replace(
+            yaw=state.agents.yaw.at[:, 0].set(math.degrees(math.atan2(offset_y, 300.0))),
+            pitch=state.agents.pitch.at[:, 0].set(chest_pitch),
+        )
+        assert float(step_ballistics(key, ag, state.perception, act, tables, config).damage_dealt[0, 0]) == expected_dmg
+
+
+def test_per_stance_hitbox_radii_and_height_bands() -> None:
+    """Standing, crouched hipfire, crouched ADS, and prone use measured per-band radii and heights."""
+    state, config = _setup_duel(target_pos_x=200.0)
+    wt = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
     )
-    ag_out = state.agents._replace(
-        yaw=state.agents.yaw.at[:, 0].set(yaw_outside),
-        pitch=state.agents.pitch.at[:, 0].set(chest_pitch),
+    tables = _make_tables(wt, config.caps)
+    key = jax.random.PRNGKey(12)
+
+    def _shoot_level(
+        *,
+        target_stance: int,
+        target_ads: bool,
+        shot_z: float,
+        offset_y: float,
+    ) -> float:
+        agents = state.agents._replace(
+            pos=state.agents.pos.at[:, 0, 1].set(offset_y),
+            stance=state.agents.stance.at[:, 1].set(jnp.int8(target_stance)),
+            motor=state.agents.motor._replace(
+                eye_height=state.agents.motor.eye_height.at[:, 0].set(shot_z),
+            ),
+            weapon=state.agents.weapon._replace(
+                sights_up=state.agents.weapon.sights_up.at[:, 1].set(1.0 if target_ads else 0.0),
+            ),
+            yaw=jnp.zeros_like(state.agents.yaw),
+            pitch=jnp.zeros_like(state.agents.pitch),
+        )
+        act = _zero_action(1, 4)._replace(
+            fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True),
+            sights_up=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 1].set(target_ads),
+        )
+        out = step_ballistics(key, agents, state.perception, act, tables, config)
+        return float(out.damage_dealt[0, 0])
+
+    # Crouched hipfire: head [39, 49] r=4.0, chest [27, 39] r=9.8, stomach [13, 27] r=11.8, legs [0, 13] r=11.0.
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=False, shot_z=44.0, offset_y=3.5) == 100.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=False, shot_z=44.0, offset_y=4.5) == 0.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=False, shot_z=54.0, offset_y=0.0) == 0.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=False, shot_z=33.0, offset_y=9.0) == 40.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=False, shot_z=33.0, offset_y=10.5) == 0.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=False, shot_z=20.0, offset_y=11.0) == 40.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=False, shot_z=20.0, offset_y=12.5) == 0.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=False, shot_z=6.0, offset_y=10.0) == 28.0
+
+    # Crouched ADS: head [52, 61] r=4.0, stretched chest [27, 52] r=9.8.
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=True, shot_z=56.0, offset_y=3.5) == 100.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=True, shot_z=56.0, offset_y=4.5) == 0.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=True, shot_z=45.0, offset_y=9.0) == 40.0
+    assert _shoot_level(target_stance=STANCE_CROUCH, target_ads=True, shot_z=45.0, offset_y=10.5) == 0.0
+
+    # Prone: head [15, 21] r=3.7, chest [7, 15] r=12.1, legs/stomach [0, 7] r=26.4.
+    assert _shoot_level(target_stance=STANCE_PRONE, target_ads=False, shot_z=18.0, offset_y=3.0) == 100.0
+    assert _shoot_level(target_stance=STANCE_PRONE, target_ads=False, shot_z=18.0, offset_y=4.5) == 0.0
+    assert _shoot_level(target_stance=STANCE_PRONE, target_ads=False, shot_z=11.0, offset_y=11.0) == 40.0
+    assert _shoot_level(target_stance=STANCE_PRONE, target_ads=False, shot_z=11.0, offset_y=13.0) == 0.0
+    assert _shoot_level(target_stance=STANCE_PRONE, target_ads=False, shot_z=3.0, offset_y=25.0) == 28.0
+    assert _shoot_level(target_stance=STANCE_PRONE, target_ads=False, shot_z=3.0, offset_y=28.0) == 0.0
+
+
+def test_partial_cover_blocks_covered_chest_while_exposed_head_hits() -> None:
+    """When a standing target's eyes peek over a 55u wall, shots to covered chest are blocked while head hits."""
+    from mapgen.sim.core.bvh import build_sight_bvh  # noqa: PLC0415
+
+    # Axis-aligned 55u wall at x in [120, 128], y in [-64, 64], z in [0, 55] between shooter (x=0) and target (x=200).
+    x0, y0, z0, x1, y1, z1 = 120.0, -64.0, 0.0, 128.0, 64.0, 55.0
+    verts = np.asarray(
+        [
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ],
+        dtype=np.float64,
     )
-    assert float(step_ballistics(key, ag_in, state.perception, act, tables, config).damage_dealt[0, 0]) == 40.0
-    assert float(step_ballistics(key, ag_out, state.perception, act, tables, config).damage_dealt[0, 0]) == 0.0
+    faces = np.asarray(
+        [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ],
+        dtype=np.int64,
+    )
+    wall_bvh = build_sight_bvh(verts, faces)
+
+    state, config = _setup_duel(target_pos_x=200.0)
+    wt = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    tables_wall = _make_tables(wt, config.caps)._replace(sight_bvh=wall_bvh)
+    tables_open = _make_tables(wt, config.caps)
+    act = _zero_action(1, 4)._replace(fire=jnp.zeros((1, 4), dtype=jnp.bool_).at[:, 0].set(True))
+    key = jax.random.PRNGKey(13)
+
+    # Both standing with eyes at 69u (clear eye-to-eye LOS over the 55u wall).
+    base_agents = state.agents._replace(
+        motor=state.agents.motor._replace(
+            eye_height=jnp.full((1, 4), 69.0, dtype=jnp.float32),
+        ),
+    )
+
+    # Shot aimed at covered chest/stomach (z=45u): segment crosses the 55u wall -> blocked.
+    chest_agents = base_agents._replace(
+        pitch=base_agents.pitch.at[:, 0].set(_pitch_to_z(69.0, 45.0, 200.0 - 9.5)),
+    )
+    out_chest_wall = step_ballistics(key, chest_agents, state.perception, act, tables_wall, config)
+    assert bool(out_chest_wall.fired[0, 0])
+    assert float(out_chest_wall.damage_dealt[0, 0]) == 0.0
+    assert float(out_chest_wall.agents.health[0, 1]) == 100.0
+
+    # Without a BVH, the same chest shot falls back cleanly and hits.
+    out_chest_open = step_ballistics(key, chest_agents, state.perception, act, tables_open, config)
+    assert float(out_chest_open.damage_dealt[0, 0]) == 40.0
+
+    # Shot aimed at exposed head (z=70u): segment clears the 55u wall -> headshot kill.
+    head_agents = base_agents._replace(
+        pitch=base_agents.pitch.at[:, 0].set(_pitch_to_z(69.0, 70.0, 200.0 - 3.9)),
+    )
+    out_head_wall = step_ballistics(key, head_agents, state.perception, act, tables_wall, config)
+    assert bool(out_head_wall.fired[0, 0])
+    assert float(out_head_wall.damage_dealt[0, 0]) == 100.0
+    assert not bool(out_head_wall.agents.alive[0, 1])
 
 
 def test_crouch_reduces_recoil_compared_to_stand() -> None:
