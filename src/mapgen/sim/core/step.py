@@ -1357,6 +1357,47 @@ def sim_reset(
 _DEFAULT_COUNTERATTACK_RESET_PROB: Final = 0.25
 
 
+def _reposition_agents_for_stage(
+    agents: AgentState,
+    tables: SimStaticTables,
+    stage: jax.Array,
+    *,
+    attacking_team: int,
+    num_stages: int,
+    zone_center: jax.Array,
+) -> AgentState:
+    """Reposition teams to ``stage`` spawn slots (with floor snapping) and face the opposing spawn."""
+    b, a = agents.alive.shape
+    is_att = agents.team == jnp.int8(attacking_team)
+    spawn_pair = _extract_spawn_centers(tables, stage, b, num_stages)
+    slot_pos = select_stage_spawn_slots(tables, stage, is_att)
+    if slot_pos is None and spawn_pair is None:
+        return agents
+    if slot_pos is not None:
+        pos = snap_pos_to_floor_z(slot_pos, tables)
+    else:
+        assert spawn_pair is not None
+        att_spawn, def_spawn = spawn_pair
+        base_pos = jnp.where(is_att[..., None], att_spawn[:, None, :], def_spawn[:, None, :])
+        half = a // 2
+        max_team = max(1, half, a - half)
+        grid_xy = spawn_slot_grid_offsets(max_team)
+        idx = jnp.arange(a, dtype=jnp.int32)
+        team_slot = jnp.clip(jnp.where(is_att, idx[None, :], idx[None, :] - half), 0, max_team - 1)
+        slot_xy = grid_xy[team_slot]
+        slot_xyz = jnp.concatenate([slot_xy, jnp.zeros((b, a, 1), dtype=jnp.float32)], axis=-1)
+        pos = snap_pos_to_floor_z((base_pos + slot_xyz).astype(jnp.float32), tables)
+    if spawn_pair is not None:
+        att_spawn, def_spawn = spawn_pair
+        target_pos = jnp.where(is_att[..., None], def_spawn[:, None, :], att_spawn[:, None, :])
+    else:
+        target_pos = zone_center[:, None, :]
+    look_xy = target_pos[..., :2] - pos[..., :2]
+    yaw = wrap_yaw(jnp.rad2deg(jnp.arctan2(look_xy[..., 1], look_xy[..., 0])))
+    area_idx = _nearest_area_indices(pos, tables)
+    return agents._replace(pos=pos, yaw=yaw, area_idx=area_idx)
+
+
 def randomize_episode_stage(
     key: jax.Array,
     state: SimState,
@@ -1382,35 +1423,20 @@ def randomize_episode_stage(
     if num_stages <= 1:
         return state
 
-    b, a = state.agents.alive.shape
+    b = int(state.agents.alive.shape[0])
     k_stage, k_ctr = jax.random.split(key, 2)
     stage = jax.random.randint(k_stage, (b,), 0, num_stages, dtype=jnp.int32)
 
-    agents = state.agents
-    spawn_pair = _extract_spawn_centers(tables, stage, b, num_stages)
-    if spawn_pair is not None:
-        att_spawn, def_spawn = spawn_pair
-        is_att = agents.team == jnp.int8(rules.attacking_team)
-        slot_pos = select_stage_spawn_slots(tables, stage, is_att)
-        if slot_pos is not None:
-            pos = snap_pos_to_floor_z(slot_pos, tables)
-        else:
-            base_pos = jnp.where(is_att[..., None], att_spawn[:, None, :], def_spawn[:, None, :])
-            half = a // 2
-            max_team = max(1, half, a - half)
-            grid_xy = spawn_slot_grid_offsets(max_team)
-            idx = jnp.arange(a, dtype=jnp.int32)
-            team_slot = jnp.clip(jnp.where(is_att, idx[None, :], idx[None, :] - half), 0, max_team - 1)
-            slot_xy = grid_xy[team_slot]
-            slot_xyz = jnp.concatenate([slot_xy, jnp.zeros((b, a, 1), dtype=jnp.float32)], axis=-1)
-            pos = snap_pos_to_floor_z((base_pos + slot_xyz).astype(jnp.float32), tables)
-        target_pos = jnp.where(is_att[..., None], def_spawn[:, None, :], att_spawn[:, None, :])
-        look_xy = target_pos[..., :2] - pos[..., :2]
-        yaw = wrap_yaw(jnp.rad2deg(jnp.arctan2(look_xy[..., 1], look_xy[..., 0])))
-        area_idx = _nearest_area_indices(pos, tables)
-        agents = agents._replace(pos=pos, yaw=yaw, area_idx=area_idx)
+    zone_center, _, is_cache, _ = _extract_active_zone(tables, stage, b, rules)
+    agents = _reposition_agents_for_stage(
+        state.agents,
+        tables,
+        stage,
+        attacking_team=rules.attacking_team,
+        num_stages=num_stages,
+        zone_center=zone_center,
+    )
 
-    _, _, is_cache, _ = _extract_active_zone(tables, stage, b, rules)
     cache_health = jnp.where(
         is_cache,
         jnp.float32(rules.initial_cache_health),

@@ -35,10 +35,13 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     bucket_caps_for,
 )
-from mapgen.sim.core.train_runner import CoreTrainConfig
+from mapgen.sim.core.step import randomize_episode_stage, sim_reset
+from mapgen.sim.core.train_runner import CoreTrainConfig, _prepare_core_env
+from mapgen.sim.hullfield import CELL
 from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED
 from mapgen.sim.movement import PRONE_SPEED
+from mapgen.sim.rl_trainer_core import TrainerConfig
 
 
 def _make_two_weapon_tables() -> BallisticsTables:
@@ -408,3 +411,106 @@ def test_stage_randomization_false_is_bit_identical_and_single_stage_is_noop() -
     cfg_enabled = CoreTrainConfig(randomize_stage=True)
     assert cfg_default.randomize_stage is False
     assert cfg_enabled.randomize_stage is True
+
+
+def test_randomize_episode_stage_with_spawn_points_and_hull_floor_snapping() -> None:
+    """randomize_episode_stage places teams on per-stage spawn_points snapped to hull_grid floors."""
+    num_stages = 4
+    num_agents = 4
+    spec = _make_multi_stage_map_spec(num_stages=num_stages, num_agents=num_agents, num_rays=0, enable_rays=False)
+
+    # Build a walkable hull_grid with distinct floor elevations per stage.
+    grid_w = int((2 * num_stages * 400.0 + 64.0) // CELL) + 4
+    grid_h = int(128.0 // CELL) + 4
+    floor_z_by_stage = np.asarray([0.0, 64.0, 128.0, 192.0], dtype=np.float32)
+    hull_np = np.full((grid_w, grid_h), np.nan, dtype=np.float32)
+    spawn_points_np = np.zeros((num_stages, 2, 2, 3), dtype=np.float32)
+    for s in range(num_stages):
+        fz = float(floor_z_by_stage[s])
+        att_x = float(2 * s) * 400.0 + 32.0
+        def_x = float(2 * s + 1) * 400.0 + 32.0
+        for slot_i, y_off in enumerate((48.0, 112.0)):
+            spawn_points_np[s, 0, slot_i] = (att_x, y_off, fz + 18.0)
+            spawn_points_np[s, 1, slot_i] = (def_x, y_off, fz + 18.0)
+            for px in (att_x, def_x):
+                gx = int(px // CELL)
+                gy = int(y_off // CELL)
+                hull_np[gx, gy] = fz
+
+    tables_with_sp = spec.tables._replace(
+        spawn_points=jnp.asarray(spawn_points_np),
+        hull_grid=jnp.asarray(hull_np),
+    )
+    tables_sp_only = tables_with_sp._replace(spawn_zones=None)
+
+    jitted_rand = jax.jit(
+        lambda k, st, tbl: randomize_episode_stage(k, st, tbl, spec.rules, config=spec.config),
+    )
+    base_state, _ = sim_reset(jax.random.PRNGKey(0), tables_with_sp, spec.config, batch_size=64, rules=spec.rules)
+
+    for tbl in (tables_with_sp, tables_sp_only):
+        out = jitted_rand(jax.random.PRNGKey(17), base_state, tbl)
+        stage = np.asarray(out.objectives.stage, dtype=np.int32)
+        pos = np.asarray(out.agents.pos, dtype=np.float32)
+        team = np.asarray(out.agents.team, dtype=np.int8)
+        alive = np.asarray(out.agents.alive, dtype=np.bool_)
+        cache_hp = np.asarray(out.objectives.cache_health, dtype=np.float32)
+
+        assert set(stage.tolist()) == {0, 1, 2, 3}
+        assert np.all(alive)
+        expected_cache = np.where(np.asarray(spec.rules.stage_is_cache, dtype=np.bool_)[stage], 100.0, 0.0)
+        assert np.allclose(cache_hp, expected_cache, atol=1e-5)
+        for b in range(stage.shape[0]):
+            s = int(stage[b])
+            att_slot = 0
+            def_slot = 0
+            for a_i in range(num_agents):
+                is_att = int(team[b, a_i]) == TEAM_SECURITY
+                slot_idx = att_slot if is_att else def_slot
+                if is_att:
+                    att_slot += 1
+                else:
+                    def_slot += 1
+                expected_xy = spawn_points_np[s, 0 if is_att else 1, slot_idx, :2]
+                assert np.allclose(pos[b, a_i, :2], expected_xy, atol=1e-4)
+                assert np.isclose(pos[b, a_i, 2], floor_z_by_stage[s], atol=1e-4)
+
+
+def test_pfsp_level1_randomize_stage_enabled_and_disabled() -> None:
+    """PFSP Level-1 resets honor CoreTrainConfig.randomize_stage while Level-0 stays at stage 0."""
+    spec = _make_multi_stage_map_spec(num_stages=4, num_agents=4, num_rays=0, enable_rays=False)
+    rl_cfg = TrainerConfig(hidden_dim=16, horizon=4, num_minibatches=1, num_epochs=1)
+    k_opp = jax.random.PRNGKey(1)
+    k_reset = jax.random.PRNGKey(23)
+
+    cfg_on = CoreTrainConfig(batch_size=32, hidden_dim=16, use_pfsp=True, randomize_stage=True)
+    _, reset_on, _ = _prepare_core_env(
+        "level1", spec, cfg_on, rl_cfg, stride=2, k_opp=k_opp, resolved_npc=None, track_pickups=False
+    )
+    carry_on, obs_on = jax.jit(reset_on)(k_reset, spec.tables)
+    stages_on = np.asarray(carry_on.env_state.objectives.stage, dtype=np.int32)
+    assert bool(jnp.all(jnp.isfinite(obs_on)))
+    assert set(stages_on.tolist()) == {0, 1, 2, 3}
+
+    cfg_off = CoreTrainConfig(batch_size=32, hidden_dim=16, use_pfsp=True, randomize_stage=False)
+    _, reset_off, _ = _prepare_core_env(
+        "level1", spec, cfg_off, rl_cfg, stride=2, k_opp=k_opp, resolved_npc=None, track_pickups=False
+    )
+    carry_off_a, obs_off_a = jax.jit(reset_off)(k_reset, spec.tables)
+    carry_off_b, obs_off_b = jax.jit(reset_off)(k_reset, spec.tables)
+    assert np.all(np.asarray(carry_off_a.env_state.objectives.stage) == 0)
+    assert np.array_equal(np.asarray(obs_off_a), np.asarray(obs_off_b))
+    for leaf_a, leaf_b in zip(
+        jax.tree_util.tree_leaves(carry_off_a.env_state),
+        jax.tree_util.tree_leaves(carry_off_b.env_state),
+        strict=True,
+    ):
+        assert np.array_equal(np.asarray(leaf_a), np.asarray(leaf_b), equal_nan=True)
+
+    spec_l0 = _make_multi_stage_map_spec(num_stages=4, num_agents=4, num_rays=8, enable_rays=True)
+    _, reset_l0, _ = _prepare_core_env(
+        "level0", spec_l0, cfg_on, rl_cfg, stride=1, k_opp=k_opp, resolved_npc=None, track_pickups=False
+    )
+    carry_l0, obs_l0 = jax.jit(reset_l0)(k_reset, spec_l0.tables)
+    assert bool(jnp.all(jnp.isfinite(obs_l0)))
+    assert np.all(np.asarray(carry_l0.env_state.objectives.stage) == 0)
