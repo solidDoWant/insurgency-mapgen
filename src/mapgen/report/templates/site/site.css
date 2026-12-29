@@ -724,13 +724,15 @@ figure.chart { cursor: zoom-in; }
 #card-badge { flex: none; }
 #player #card-badge { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); }
 #card-badge:empty { display: none; }
-.card-gun { position: relative; height: 1.5rem; }
-#card-weapon { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 .75rem/1.3 var(--f-mono); color: var(--ink); background: none; border: 0; padding: .1rem 0; text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+.card-gun { position: relative; height: 1.7rem; display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+#player #card-cone { flex: none; min-height: 1.5rem; padding: 0 .5rem; }
+.btn:disabled { opacity: .5; cursor: default; }
+#card-weapon { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 .75rem/1.3 var(--f-mono); color: var(--ink); background: none; border: 0; padding: .1rem 0; text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 #card-weapon:disabled { color: var(--muted); text-decoration: none; cursor: default; }
 #card-spec { display: none; position: absolute; z-index: 7; left: calc(100% + 1rem); bottom: -2rem; width: max-content; margin: 0; padding: .5rem .7rem; grid-template-columns: max-content 1fr; gap: .15rem .8rem; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: var(--shadow); }
 #card-spec dt { color: var(--muted); }
 #card-spec dd { margin: 0; font-family: var(--f-mono); }
-#card-weapon:enabled:hover + #card-spec, #card-weapon:enabled:focus + #card-spec { display: grid; }
+#card-weapon:enabled:hover ~ #card-spec, #card-weapon:enabled:focus ~ #card-spec { display: grid; }
 .card-actions { display: flex; gap: .3rem; }
 
 /* the side panel: three tabs, each scrolls inside itself */
@@ -747,6 +749,7 @@ figure.chart { cursor: zoom-in; }
 .team > div { display: grid; gap: 2px; }
 #roster button { display: grid; grid-template-columns: 2.1rem 2.6rem 1fr; gap: .4rem; align-items: center; text-align: left; cursor: pointer; font: .72rem var(--f-mono); color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-left: 4px solid var(--attack); border-radius: 4px; padding: .1rem .3rem; white-space: nowrap; }
 #roster button.defender { border-left-color: var(--defend); }
+#roster .id { box-shadow: 0 3px 0 -1px var(--path, transparent); }
 #roster button.model .id { font-weight: 700; text-decoration: underline; }
 #roster button.dead { color: var(--muted); }
 #roster button[aria-pressed=true] { background: var(--signal); color: var(--on-signal); }

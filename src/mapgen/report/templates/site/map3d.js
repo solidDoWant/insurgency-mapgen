@@ -394,7 +394,8 @@
 
   // The replay of an episode, driven by the player page that holds this page in a frame: it sends the episode
   // once ("episode") and the frame to show ("frame"); the page answers with what it shows ("state").
-  var replay = { ep: null, frame: 0, selected: null, group: null, parts: null, last: null, mode: "follow", eyeCam: null, region: null, focus: false };
+  var replay = { ep: null, frame: 0, selected: null, group: null, parts: null, last: null, mode: "follow", eyeCam: null, region: null, focus: false,
+    pathSet: "selected", behind: false };
   var BOT_COLOURS = [0x2f8cff, 0xff3b3b]; // the blue and red of the bot and the target in the top-down view
   function haloTexture(colour) {
     var c = document.createElement("canvas"); c.width = c.height = 64;
@@ -524,37 +525,44 @@
   function buildPaths(parent) {
     return (replay.ep.paths || []).map(function (path) { return buildPath(parent, path); }).filter(Boolean);
   }
-  function buildPath(parent, path) {
+  // `size` scales the thickness and the marks. All chevrons of a path are one mesh.
+  function buildPath(parent, path, size) {
+      size = size || 1;
       var pts = path.points, cols = path.colours.map(function (c) { return new T.Color(c); }), holder = new T.Group();
       if (!pts.length) { return null; }
       var lifted = pts.map(function (p) { return [p[0], p[1], p[2] + 4]; });
       var pos = [], col = [];
       lifted.forEach(function (p, i) { pos.push(p[0], p[1], p[2]); col.push(cols[i].r, cols[i].g, cols[i].b); });
-      // The picking line is not drawn; the tube is what shows.
+      // The line is for the mouse, and keeps a path whole from far away, where the tube is thinner than a pixel.
       var geometry = new T.BufferGeometry();
       geometry.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
-      var lineObject = new T.Line(geometry, new T.LineBasicMaterial({ color: 0xffffff }));
-      lineObject.visible = false; holder.add(lineObject);
+      var lineObject = new T.Line(geometry, new T.LineBasicMaterial({ vertexColors: true, depthTest: false }));
+      lineObject.renderOrder = 18; holder.add(lineObject);
       if (pts.length > 1) {
         var dark = cols.map(function () { return new T.Color(0x0b0b10); });
-        var outline = new T.Mesh(tubeGeometry(lifted, dark, 6.5, 6), new T.MeshBasicMaterial({ vertexColors: true, depthTest: false }));
+        var outline = new T.Mesh(tubeGeometry(lifted, dark, 6.5 * size, 6), new T.MeshBasicMaterial({ vertexColors: true, depthTest: false, depthWrite: false }));
         outline.renderOrder = 17; holder.add(outline);
-        var tube = new T.Mesh(tubeGeometry(lifted, cols, 3.5, 6), new T.MeshBasicMaterial({ vertexColors: true, depthTest: false }));
+        var tube = new T.Mesh(tubeGeometry(lifted, cols, 3.5 * size, 6), new T.MeshBasicMaterial({ vertexColors: true, depthTest: false }));
         tube.renderOrder = 18; holder.add(tube);
       }
-      var travelled = 0, nextAt = CHEVRON_GAP / 2;
+      var travelled = 0, nextAt = CHEVRON_GAP / 2, marks = [];
       for (var k = 1; k < lifted.length; k++) {
         var p = lifted[k - 1], q = lifted[k], seg = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
         if (seg < 1e-6) { continue; }
         while (travelled + seg >= nextAt) {
           var f = (nextAt - travelled) / seg;
-          var chev = new T.Mesh(new T.ConeGeometry(8, 20, 8), new T.MeshBasicMaterial({ color: cols[k], depthTest: false }));
-          chev.position.set(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, p[2] + (q[2] - p[2]) * f);
-          chev.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), new T.Vector3(q[0] - p[0], q[1] - p[1], q[2] - p[2]).normalize());
-          chev.renderOrder = 19; holder.add(chev);
+          marks.push({ colour: cols[k], at: new T.Matrix4().compose(
+            new T.Vector3(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, p[2] + (q[2] - p[2]) * f),
+            new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 1, 0), new T.Vector3(q[0] - p[0], q[1] - p[1], q[2] - p[2]).normalize()),
+            new T.Vector3(size, size, size)) });
           nextAt += CHEVRON_GAP;
         }
         travelled += seg;
+      }
+      if (marks.length) {
+        var chevrons = new T.InstancedMesh(new T.ConeGeometry(8, 20, 8), new T.MeshBasicMaterial({ depthTest: false }), marks.length);
+        marks.forEach(function (m, i) { chevrons.setMatrixAt(i, m.at); chevrons.setColorAt(i, m.colour); });
+        chevrons.renderOrder = 19; chevrons.frustumCulled = false; holder.add(chevrons);
       }
       var first = pts[0], last = pts[pts.length - 1];
       var startMark = new T.Mesh(new T.SphereGeometry(9, 12, 8), new T.MeshBasicMaterial({ color: cols[0], depthTest: false }));
@@ -563,30 +571,53 @@
       var endMark = new T.Mesh(new T.BoxGeometry(14, 14, 14), new T.MeshBasicMaterial({ color: cols[cols.length - 1] }));
       endMark.position.set(last[0], last[1], last[2] + 4);
       holder.add(startMark); holder.add(endMark);
-      holder.visible = byId("show-path-" + path.key).checked;
+      startMark.scale.setScalar(size); endMark.scale.setScalar(size);
+      holder.visible = path.key === "player" || byId("show-path-" + path.key).checked;
       parent.add(holder);
       return { key: path.key, name: path.name, holder: holder, line: lineObject };
   }
-  // With every player in the replay the learner path is the path of the followed one, not always that of player 0.
-  function followPath() {
-    var parts = replay.parts, k = followed();
-    if (parts.pathOf === k) { return; }
-    parts.pathOf = k;
-    var name = parts.ids[k] + " path";
-    byId("show-path-bot").parentNode.lastChild.textContent = " " + name;
-    var source = (replay.ep.paths || []).filter(function (p) { return p.key === "bot"; })[0];
-    if (!source) { return; }
-    parts.paths = parts.paths.filter(function (path) {
-      if (path.key !== "bot") { return true; }
-      replay.group.remove(path.holder);
-      path.holder.traverse(function (o) {
-        if (o.geometry) { o.geometry.dispose(); }
-        if (o.material) { o.material.dispose(); }
-      });
-      return false;
+  // With every player in the replay the player page says whose paths to show. One path alone is shaded from its first
+  // frame to its last. Of several, each has the colour of its player, and the picked one is thick.
+  function pathMembers() {
+    var pl = replay.ep.players, set = replay.pathSet, picked = followed();
+    return pl.list.map(function (_, k) { return k; }).filter(function (k) {
+      var p = pl.list[k], attacks = p.team === pl.attacking_team;
+      return set === "all" || (set === "selected" && k === picked) || (set === "model" && !!p.model) ||
+        (set === "attackers" && attacks) || (set === "defenders" && !attacks);
     });
-    var built = buildPath(replay.group, { key: "bot", name: name, points: replay.ep.players.list[k].track, colours: source.colours });
-    if (built) { parts.paths.push(built); }
+  }
+  // From close by, bodies and walls hide what lies on the floor behind them; from afar it shows through the roofs.
+  function nearView() { return replay.mode === "eye" || (replay.mode === "follow" && replay.behind); }
+  function hideBehindBodies(o) { if (o && o.material) { o.material.depthTest = nearView(); } }
+  // A path is built the first time it is shown and kept until the replay changes.
+  function showPaths() {
+    var parts = replay.parts, ep = replay.ep, members = pathMembers();
+    parts.paths.forEach(function (path) { path.holder.visible = false; });
+    members.forEach(function (k) {
+      var style = replay.pathSet === "selected" ? "shaded" : k === replay.selected ? "thick" : "thin", key = k + style;
+      if (!parts.pathCache[key]) {
+        var source = (ep.paths || []).filter(function (p) { return p.key === "bot"; })[0], own = (ep.pathColours || [])[k];
+        var points = ep.players.list[k].track, plain = own || "#" + new T.Color(teamColour(ep.players.list[k])).getHexString();
+        var path = buildPath(replay.group, { key: "player", name: parts.ids[k] + " path", points: points,
+          colours: style === "shaded" && source ? source.colours : points.map(function () { return plain; }) }, style === "thin" ? 0.8 : 1);
+        if (!path) { return; }
+        parts.pathCache[key] = path; parts.paths.push(path);
+      }
+      parts.pathCache[key].holder.visible = true;
+      parts.pathCache[key].holder.children.forEach(hideBehindBodies);
+    });
+    return members;
+  }
+  // The meshes and pictures of a replay are given back when another one takes its place.
+  function dropReplay() {
+    if (!replay.group) { return; }
+    scene.remove(replay.group);
+    replay.group.traverse(function (o) {
+      if (o.geometry && !o.isSprite) { o.geometry.dispose(); } // three.js shares one geometry between all sprites
+      if (o.material) { if (o.material.map) { o.material.map.dispose(); } o.material.dispose(); }
+      if (o.isInstancedMesh) { o.dispose(); }
+    });
+    replay.group = null; replay.parts = null;
   }
   // The path vertex under the mouse: its layer name and frame, or null.
   function pathPointAt(event) {
@@ -610,7 +641,7 @@
   function buildReplayParts() {
     var g = new T.Group(), parts = { bodies: [], eyes: [], views: [], ring: null, sight: null, shot: null, hit: null };
     if (replay.ep.players) {
-      parts.paths = buildPaths(g);
+      parts.paths = []; parts.pathCache = {};
       buildPlayers(g, parts);
       scene.add(g);
       replay.group = g; replay.parts = parts;
@@ -688,29 +719,75 @@
     var per = 2 * Math.tan(camera.fov * Math.PI / 360) / Math.max(holder.clientHeight, 1);
     replay.parts.tags.forEach(function (t) { t.scale.set(t.userData.w * per, t.userData.h * per, 1); });
   }
-  // The name tag of a player: its name and badge, a bar of its health, and a white frame when the model plays it.
-  function paintTag(sprite, name, badge, colour, hp, model, alive) {
-    var key = [badge, hp, alive].join("|");
-    if (sprite.userData.key === key) { return; }
-    sprite.userData.key = key;
-    var c = sprite.userData.canvas, g = c.getContext("2d"), w = c.width, h = c.height;
-    var text = name + (badge ? " " + badge : "");
-    g.clearRect(0, 0, w, h);
-    g.font = "bold 26px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-    var wide = Math.min(w - 4, Math.max(68, g.measureText(text).width + 20)), left = (w - wide) / 2;
-    g.globalAlpha = alive ? 1 : 0.55;
-    g.fillStyle = "rgba(10,12,16,.82)"; g.fillRect(left, 2, wide, h - 4);
-    g.fillStyle = "#" + ("000000" + colour.toString(16)).slice(-6); g.fillRect(left, 2, 6, h - 4);
-    if (model && alive) { g.strokeStyle = "#fff"; g.lineWidth = 3; g.strokeRect(left, 2, wide, h - 4); }
-    g.fillStyle = !alive ? "#aaa" : badge ? "#ffd60a" : "#fff";
-    g.fillText(text, w / 2 + 2, alive && hp !== null ? h / 2 - 5 : h / 2 + 1);
-    if (alive && hp !== null) {
-      g.fillStyle = "#444"; g.fillRect(left + 10, h - 12, wide - 16, 6);
-      g.fillStyle = hp > 50 ? "#3ddc68" : hp > 25 ? "#ffb020" : "#ff5050";
-      g.fillRect(left + 10, h - 12, (wide - 16) * Math.max(0, Math.min(1, hp / 100)), 6);
+  // The name tag of a player: its name, S, C or P for its stance, L or R in a white field while it leans, and a bar of
+  // its health. The text is yellow while it reloads or has no round; the picked player's tag is larger and says which.
+  // Returns its text.
+  var STANCE_LETTERS = { stand: "S", crouch: "C", prone: "P" };
+  function paintTag(sprite, t) {
+    var text = t.name + (t.alive ? " " + STANCE_LETTERS[t.stance] : ""), extra = t.big && t.badge ? " " + t.badge : "";
+    var key = [text, t.lean, t.badge, t.hp, t.alive, t.big].join("|"), data = sprite.userData;
+    if (data.key === key) { return data.text; }
+    data.key = key; data.text = text + (t.lean ? " " + t.lean : "") + extra;
+    var c = data.canvas, g = c.getContext("2d"), h = c.height, zoom = t.big ? 1 : 0.68, pill = t.lean ? 32 : 0;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, c.width, h);
+    g.setTransform(zoom, 0, 0, zoom, c.width / 2, h * (1 - zoom)); // the tag stands on the lower edge of its canvas
+    g.font = "bold 26px sans-serif"; g.textAlign = "left"; g.textBaseline = "middle";
+    var first = g.measureText(text).width, wide = first + pill + g.measureText(extra).width + 24, left = -wide / 2;
+    var line = t.alive && t.hp !== null ? h / 2 - 5 : h / 2 + 1;
+    g.globalAlpha = t.alive ? 1 : 0.55;
+    g.fillStyle = "rgba(10,12,16,.86)"; g.fillRect(left, 2, wide, h - 4);
+    g.fillStyle = "#" + ("000000" + t.colour.toString(16)).slice(-6); g.fillRect(left, 2, 7, h - 4);
+    if (t.big) { g.strokeStyle = "#19e6ff"; g.lineWidth = 4; g.strokeRect(left, 2, wide, h - 4); }
+    g.fillStyle = !t.alive ? "#aaa" : t.badge ? "#ffd60a" : "#fff";
+    g.fillText(text, left + 14, line); g.fillText(extra, left + 14 + first + pill, line);
+    if (t.lean) {
+      g.fillStyle = "#fff"; g.fillRect(left + 22 + first, line - 14, 22, 27);
+      g.fillStyle = "#111"; g.textAlign = "center"; g.fillText(t.lean, left + 33 + first, line + 1);
+    }
+    if (t.alive && t.hp !== null) {
+      g.fillStyle = "#444"; g.fillRect(left + 12, h - 12, wide - 18, 6);
+      g.fillStyle = t.hp > 50 ? "#3ddc68" : t.hp > 25 ? "#ffb020" : "#ff5050";
+      g.fillRect(left + 12, h - 12, (wide - 18) * Math.max(0, Math.min(1, t.hp / 100)), 6);
     }
     g.globalAlpha = 1;
+    data.wide = wide * zoom / 2; data.high = h * zoom / 2; // in CSS pixels
     sprite.material.map.needsUpdate = true;
+    return data.text;
+  }
+  // The places a tag can move to, nearest first, in steps of its own size: above its player or beside that.
+  var TAG_PLACES = [];
+  for (var row = 0; row < 9; row++) { for (var col = -3; col <= 3; col++) { TAG_PLACES.push([col, row]); } }
+  TAG_PLACES.sort(function (a, b) { return Math.hypot(a[0] * 2.2, a[1]) - Math.hypot(b[0] * 2.2, b[1]); });
+  // Moves tags that would cover each other apart, on the screen, and draws a line from a moved tag to its player. The
+  // objective comes first, then the picked player, the living and the dead.
+  function placeTags() {
+    var parts = replay.parts;
+    if (!parts || !parts.players) { return; }
+    var W = holder.clientWidth, H = holder.clientHeight, placed = [], lines = parts.leaders, at = lines.geometry.getAttribute("position"), n = 0;
+    parts.tagBoxes = placed;
+    var rank = function (k) { return k === replay.selected ? 0 : replay.ep.players.list[k].alive[parts.frame] ? 1 : 2; };
+    var todo = parts.players.map(function (item, k) { return { tag: item.tag, bot: k, rank: rank(k) }; });
+    parts.objectives.forEach(function (o) { todo.push({ tag: o.userData.letter, bot: null, rank: o.userData.active ? -1 : 3 }); });
+    todo.sort(function (a, b) { return a.rank - b.rank; }).forEach(function (t) {
+      if (!t.tag.visible) { return; }
+      var data = t.tag.userData, v = t.tag.position.clone().project(camera);
+      t.tag.center.set(0.5, 0);
+      if (v.z >= 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) { return; }
+      var x = (v.x + 1) / 2 * W, y = (1 - v.y) / 2 * H, w = data.wide + 2, h = data.high + 2, box = null, move = null;
+      TAG_PLACES.some(function (p) {
+        move = [p[0] * w, p[1] * h];
+        box = { x: x + move[0] - w / 2, y: y - move[1] - h, w: w, h: h, bot: t.bot };
+        return !placed.some(function (b) { return box.x < b.x + b.w && b.x < box.x + w && box.y < b.y + b.h && b.y < box.y + h; });
+      });
+      placed.push(box);
+      if (!move[0] && !move[1]) { return; }
+      t.tag.center.set(0.5 - move[0] / data.w, -move[1] / data.h);
+      if (t.bot === null) { return; }
+      var end = new T.Vector3((x + move[0]) / W * 2 - 1, 1 - (y - move[1]) / H * 2, v.z).unproject(camera);
+      at.setXYZ(n++, t.tag.position.x, t.tag.position.y, t.tag.position.z); at.setXYZ(n++, end.x, end.y, end.z);
+    });
+    lines.geometry.setDrawRange(0, n); at.needsUpdate = true; lines.visible = n > 0;
   }
   function solid(geometry, colour) {
     return new T.Mesh(geometry, new T.MeshLambertMaterial({ color: colour, emissive: new T.Color(colour).multiplyScalar(0.3) }));
@@ -724,7 +801,11 @@
     var head = solid(new T.SphereGeometry(9, 16, 12), colour);
     var nose = solid(new T.ConeGeometry(5, 16, 12), 0xffffff);
     nose.rotation.z = -Math.PI / 2;
-    upright.add(torso); upright.add(head); upright.add(nose);
+    // The shoulders and the weapon tilt further than the body, so a lean shows from any side.
+    var arms = new T.Group(), shoulders = solid(new T.BoxGeometry(11, 42, 9), colour);
+    var gun = new T.Mesh(new T.BoxGeometry(40, 4, 6), new T.MeshBasicMaterial({ color: 0x15181d }));
+    gun.position.set(24, -8, 4); arms.add(shoulders); arms.add(gun);
+    upright.add(torso); upright.add(head); upright.add(nose); upright.add(arms);
     var lying = solid(new T.CapsuleGeometry(9, 44, 4, 12), colour);
     lying.rotation.z = -Math.PI / 2; lying.position.set(-4, 0, 9);
     var skull = solid(new T.SphereGeometry(8, 16, 12), colour);
@@ -738,14 +819,33 @@
       bar.rotation.z = turn; bar.position.z = 3; dead.add(bar);
     });
     body.add(upright); body.add(prone); body.add(dead);
-    return { body: body, upright: upright, prone: prone, dead: dead, torso: torso, head: head, nose: nose };
+    return { body: body, upright: upright, prone: prone, dead: dead, torso: torso, head: head, nose: nose, arms: arms, gun: gun };
+  }
+  var BEACON_HEIGHT = 130;
+  // The tag of an objective: "A · 42%" while it is the active one, "A ✓" once taken, else its letter.
+  function paintObjective(o, text, active) {
+    var data = o.userData.letter.userData;
+    o.userData.active = active;
+    if (data.key === text + active) { return text; }
+    data.key = text + active;
+    var c = data.canvas, g = c.getContext("2d"), w = c.width, h = c.height;
+    g.clearRect(0, 0, w, h);
+    g.font = "bold 30px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    var wide = Math.max(h, g.measureText(text).width + 26);
+    g.beginPath(); g.arc(w / 2 - wide / 2 + h / 2, h / 2, h / 2 - 1, Math.PI / 2, 1.5 * Math.PI);
+    g.arc(w / 2 + wide / 2 - h / 2, h / 2, h / 2 - 1, -Math.PI / 2, Math.PI / 2); g.closePath();
+    g.fillStyle = active ? "#ffd60a" : "rgba(40,44,52,.85)"; g.fill();
+    g.fillStyle = active ? "#111" : "#ddd"; g.fillText(text, w / 2, h / 2 + 2);
+    data.wide = wide / 2; data.high = h / 2;
+    o.userData.letter.material.map.needsUpdate = true;
+    return text;
   }
   function buildPlayers(group, parts) {
     var pl = replay.ep.players;
     parts.tags = []; parts.ids = idsOf(pl);
     parts.players = pl.list.map(function (p) {
       var colour = teamColour(p), item = buildPlayer(colour);
-      item.view = segment(colour); item.shot = segment(0xfff36b); item.tag = tag(84, 28);
+      item.view = segment(colour); item.shot = segment(0xfff36b); item.tag = tag(132, 28);
       item.halo = new T.Sprite(new T.SpriteMaterial({ map: haloTexture(colour), depthTest: false, transparent: true, opacity: 0.35 }));
       item.halo.scale.set(36, 36, 1); item.halo.renderOrder = 21;
       item.flash = new T.Mesh(new T.SphereGeometry(7, 10, 8), new T.MeshBasicMaterial({ color: 0xfff36b }));
@@ -760,21 +860,30 @@
     parts.objectives = pl.objectives.map(function (z, k) {
       var o = ring(z[3], 4, 0xffffff);
       o.position.set(z[0], z[1], z[2] + 4); group.add(o);
-      var letter = tag(30, 30), c = letter.userData.canvas, g = c.getContext("2d");
-      letter.position.set(z[0], z[1], z[2] + 130); group.add(letter); parts.tags.push(letter);
-      o.userData = { letter: letter, paint: function (active) {
-        g.clearRect(0, 0, 60, 60);
-        g.beginPath(); g.arc(30, 30, 27, 0, 2 * Math.PI);
-        g.fillStyle = active ? "#ffd60a" : "rgba(40,44,52,.85)"; g.fill();
-        g.font = "bold 36px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-        g.fillStyle = active ? "#111" : "#ddd"; g.fillText(String.fromCharCode(65 + k), 30, 32);
-        letter.material.map.needsUpdate = true;
-      } };
+      var letter = tag(96, 26);
+      letter.position.set(z[0], z[1], z[2] + BEACON_HEIGHT); group.add(letter); parts.tags.push(letter);
+      o.userData = { letter: letter, active: false };
       return o;
     });
-    parts.arc = ring(1, 0.1, 0xffd60a);
-    parts.arc.visible = false; group.add(parts.arc);
-    parts.arcKey = null;
+    // The beacon of the active objective: a clear column with a fuller one in it that rises with the capture, and the
+    // same share as a band on the ground. All have size 1 and are scaled, so a capture makes no new geometry.
+    parts.beacon = new T.Group(); parts.beacon.visible = false; group.add(parts.beacon);
+    var column = function (opacity) {
+      var shape = new T.CylinderGeometry(1, 1, 1, 48, 1, true);
+      shape.rotateX(Math.PI / 2); shape.translate(0, 0, 0.5);
+      var mesh = new T.Mesh(shape, new T.MeshBasicMaterial({ color: 0xffd60a, transparent: true, opacity: opacity,
+        side: T.DoubleSide, depthWrite: false }));
+      parts.beacon.add(mesh);
+      return mesh;
+    };
+    parts.column = column(0.13); parts.fill = column(0.3);
+    parts.arc = new T.Mesh(new T.RingGeometry(1.06, 1.22, 100, 1), new T.MeshBasicMaterial({ color: 0xffd60a,
+      side: T.DoubleSide, depthTest: false, transparent: true }));
+    parts.arc.renderOrder = 22; parts.arc.position.z = 6; parts.beacon.add(parts.arc);
+    parts.leaders = new T.LineSegments(new T.BufferGeometry(), new T.LineBasicMaterial({ color: 0xffffff, depthTest: false,
+      transparent: true, opacity: 0.55 }));
+    parts.leaders.geometry.setAttribute("position", new T.Float32BufferAttribute(new Float32Array(pl.list.length * 6), 3));
+    parts.leaders.frustumCulled = false; parts.leaders.renderOrder = 29; group.add(parts.leaders);
     parts.ring = ring(40, 4, 0x19e6ff);
     parts.ring.visible = false; group.add(parts.ring);
     parts.cone = buildCone();
@@ -808,7 +917,7 @@
   }
   function showCone(f) {
     var cone = replay.parts.cone, spread = byId("show-cone").checked ? spreadOf(f) : null;
-    cone.visible = spread !== null;
+    cone.visible = spread !== null && replay.mode !== "eye"; // the eye view has a circle for it
     if (spread === null) { return null; }
     var p = replay.ep.players.list[replay.selected], radius = CONE_LENGTH * Math.tan(spread * Math.PI / 180);
     cone.position.copy(eyeOf(p, f));
@@ -817,19 +926,21 @@
     return { spread: spread, length: CONE_LENGTH, radius: Math.round(radius * 100) / 100 };
   }
   function showObjectives(f) {
-    var parts = replay.parts, pl = replay.ep.players, stage = pl.stage[f];
-    parts.objectives.forEach(function (o, k) {
-      o.material.color.setHex(k === stage ? 0xffd60a : 0x8a8f99);
-      o.userData.paint(k === stage);
-    });
-    var zone = pl.objectives[stage], progress = zone ? pl.progress[f] : 0;
-    parts.arc.visible = progress > 0;
-    if (progress > 0 && parts.arcKey !== stage + ":" + progress) {
-      parts.arcKey = stage + ":" + progress;
-      parts.arc.geometry.dispose();
-      parts.arc.geometry = new T.TorusGeometry(zone[3] + 16, 9, 6, 64, 2 * Math.PI * Math.min(1, progress));
-      parts.arc.position.set(zone[0], zone[1], zone[2] + 6);
+    var parts = replay.parts, pl = replay.ep.players, stage = pl.stage[f], zone = pl.objectives[stage];
+    var progress = zone ? Math.max(0, Math.min(1, pl.progress[f])) : 0;
+    parts.beacon.visible = !!zone;
+    if (zone) {
+      parts.beacon.position.set(zone[0], zone[1], zone[2]);
+      parts.column.scale.set(zone[3], zone[3], BEACON_HEIGHT);
+      parts.fill.visible = progress > 0; parts.fill.scale.set(zone[3] * 0.98, zone[3] * 0.98, Math.max(1, BEACON_HEIGHT * progress));
+      parts.arc.visible = progress > 0; parts.arc.scale.set(zone[3], zone[3], 1);
+      parts.arc.geometry.setDrawRange(0, Math.round(100 * progress) * 6);
     }
+    return parts.objectives.map(function (o, k) {
+      var letter = String.fromCharCode(65 + k), active = k === stage;
+      o.material.color.setHex(active ? 0xffd60a : 0x8a8f99);
+      return paintObjective(o, active ? letter + " \u00b7 " + Math.round(progress * 100) + "%" : k < stage ? letter + " \u2713" : letter, active);
+    });
   }
   var LEAN_DEADZONE = 0.05;
   function leanOf(p, f) {
@@ -863,7 +974,7 @@
   // Draws every player at frame `f`; returns the shape of each: its stance, or "dead".
   function showPlayers(f) {
     var parts = replay.parts, pl = replay.ep.players, hideDead = byId("hide-dead").checked;
-    showObjectives(f);
+    parts.frame = f; parts.objectiveTexts = showObjectives(f);
     return pl.list.map(function (p, k) {
       var item = parts.players[k], at = p.track[f], alive = !!p.alive[f], stance = stanceName(p, f);
       var eye = eyeOf(p, f), dir = lookOf(p, f);
@@ -883,6 +994,8 @@
       var radius = stance === "crouch" ? 18 : 12, neck = Math.max(8, baseHeight - (stance === "crouch" ? 13 : 8));
       item.torso.scale.set(radius, neck, radius); item.torso.position.z = neck / 2;
       item.head.position.z = baseHeight; item.nose.position.set(13, 0, baseHeight);
+      item.arms.position.z = neck - 6; item.arms.rotation.x = roll * 1.2;
+      item.gun.rotation.y = -p.pitch[f] * Math.PI / 180;
       setLine(item.view, eye, eye.clone().addScaledVector(dir, 90));
       item.view.visible = alive && mine;
       // A shot stays for a second frame, fainter, so that it can be seen while the replay runs.
@@ -898,7 +1011,9 @@
       item.hurt.visible = alive && mine && hurt(p, f);
       item.hurt.position.set(at[0], at[1], at[2] + 6);
       var hp = p.health ? Math.round(p.health[f]) : null;
-      paintTag(item.tag, parts.ids[k], badgeOf(p, f), teamColour(p), hp, p.model, alive);
+      item.text = paintTag(item.tag, { name: parts.ids[k], stance: stance, badge: badgeOf(p, f), colour: teamColour(p), hp: hp,
+        alive: alive, big: k === replay.selected, lean: alive ? leanTag(stance === "prone" ? 0 : lean).slice(-1) : "" });
+      item.tag.renderOrder = k === replay.selected ? 31 : 30;
       item.tag.position.set(alive ? eye.x : at[0], alive ? eye.y : at[1], at[2] + (!alive ? 14 : stance === "prone" ? 30 : baseHeight + 20));
       item.tag.visible = shown;
       item.halo.position.set(at[0], at[1], at[2] + 40);
@@ -910,11 +1025,53 @@
   // The player the camera follows and looks through: the picked one, else player 0.
   function followed() { return replay.selected === null ? 0 : replay.selected; }
   // The frame of a replay that holds every player.
+  // What lies over the picture in the eye view: a cross where the player aims, the circle of the spread, and a panel
+  // with the player's state. It sits at the lower right, because the card of the player page covers the lower left.
+  var hud = null;
+  function buildHud() {
+    hud = { box: document.createElement("div"), spread: null };
+    hud.box.id = "eye-hud"; hud.box.hidden = true;
+    ["eye-circle", "eye-cross", "eye-panel"].forEach(function (id) {
+      var node = document.createElement("div");
+      node.id = id; hud.box.appendChild(node); hud[id.slice(4)] = node;
+    });
+    ["who", "state", "gun"].forEach(function (name) {
+      hud[name] = document.createElement("div"); hud[name].id = "eye-" + name; hud.panel.appendChild(hud[name]);
+    });
+    holder.appendChild(hud.box);
+  }
+  function setText(node, text) { if (node.textContent !== text) { node.textContent = text; } }
+  function showHud(f, cone) {
+    if (!hud) { buildHud(); }
+    hud.box.hidden = replay.mode !== "eye";
+    if (hud.box.hidden) { return; }
+    var pl = replay.ep.players, k = followed(), p = pl.list[k], alive = !!p.alive[f], lean = leanTag(leanOf(p, f));
+    var stance = { stand: "Standing", crouch: "Crouched", prone: "Prone" }[stanceName(p, f)], badge = badgeOf(p, f);
+    var held = p.weapon && pl.weapons && pl.weapons[p.weapon[f]];
+    hud.panel.className = p.team === pl.attacking_team ? "attacker" : "defender";
+    hud.cross.hidden = !alive;
+    hud.spread = alive && cone ? cone.spread : null;
+    setText(hud.who, replay.parts.ids[k] + (!alive ? " \u00b7 dead" : p.health ? " \u00b7 HP " + Math.round(p.health[f]) : ""));
+    setText(hud.state, alive ? stance + (lean ? " \u00b7 " + lean : "") : "");
+    setText(hud.gun, !alive ? "" : [held ? held.name.replace(/^weapon_/, "") : "",
+      p.clip ? p.clip[f] + (p.reserve ? " + " + p.reserve[f] : "") : "",
+      badge === "RLD" ? "reloading" : badge ? "empty" : "", hud.spread ? "spread " + hud.spread + "\u00b0" : ""].filter(Boolean).join(" \u00b7 "));
+    sizeHud();
+  }
+  // The circle is the edge of the spread as the camera sees it.
+  function sizeHud() {
+    if (!hud || hud.box.hidden) { return; }
+    hud.circle.hidden = hud.spread === null;
+    if (hud.spread === null) { return; }
+    var radius = Math.tan(hud.spread * Math.PI / 180) / Math.tan(camera.fov * Math.PI / 360) * holder.clientHeight / 2;
+    hud.circle.style.width = hud.circle.style.height = Math.round(radius * 20) / 10 + "px";
+  }
   function showCore(f) {
     var ep = replay.ep, pl = ep.players, parts = replay.parts, me = pl.list[followed()];
     var shapes = showPlayers(f), cone = showCone(f);
-    followPath();
-    var path = parts.paths.filter(function (p) { return p.key === "bot"; })[0];
+    [parts.ring, parts.arc].concat(parts.objectives, parts.players.map(function (item) { return item.mark; })).forEach(hideBehindBodies);
+    var members = showPaths(), end = me.track[me.track.length - 1];
+    showHud(f, cone);
     parts.ring.visible = replay.selected !== null && replay.mode !== "eye";
     if (replay.selected !== null) {
       var q = pl.list[replay.selected].track[f];
@@ -922,7 +1079,14 @@
     }
     var eye = eyeOf(me, f), pb = me.track[f];
     if (replay.mode === "eye") { replay.eyeCam = { pos: eye.clone(), dir: lookOf(me, f) }; }
-    else if (replay.mode === "follow" && !replay.focus) { view.target.set(pb[0], pb[1], pb[2] + 40); }
+    else if (replay.mode === "follow" && !replay.focus) {
+      view.target.set(pb[0], pb[1], pb[2] + 40);
+      if (replay.behind) {
+        view.target.copy(eye);
+        view.yaw = (me.yaw[f] + 180) * Math.PI / 180;
+        view.pitch = Math.max(-1.2, Math.min(1.4, 0.3 - me.pitch[f] * Math.PI / 180));
+      }
+    }
     replay.autoZ = pb[2] + CUT_ABOVE_FLOOR;
     applyCut();
     placeCamera();
@@ -935,8 +1099,9 @@
       botOnScreen: shown.z < 1 && Math.abs(shown.x) <= 1 && Math.abs(shown.y) <= 1,
       cut: cutOn() ? cutPlane.constant : null, map: state.map, focus: !!replay.focus, regionOnScreen: regionOnScreen(),
       halos: parts.players.length, sight: null, selected: replay.selected, followed: followed(), cone: cone,
-      path: path ? { name: path.name, shown: path.holder.visible,
-        end: Array.prototype.slice.call(path.line.geometry.getAttribute("position").array, -3) } : null,
+      path: { name: parts.ids[followed()] + " path", shown: members.indexOf(followed()) >= 0, end: [end[0], end[1], end[2] + 4] },
+      paths: members.map(function (k) { return parts.ids[k]; }), behind: replay.behind,
+      tags: parts.players.map(function (item) { return item.text; }), objectives: parts.objectiveTexts,
       hidden: parts.players.map(function (item) { return !item.body.visible; }), stances: [stanceName(me, f)], fired: !!me.shot[f],
       players: pl.list.map(function (p) { return p.track[f].concat(p.alive[f]); }), ids: parts.ids, shapes: shapes,
       badges: pl.list.map(function (p) { return badgeOf(p, f); }),
@@ -969,8 +1134,10 @@
       var coreOnly = id === "hide-dead" || id === "show-cone";
       (id === "focus-region" ? node : node.parentNode).hidden = coreOnly ? !on : on;
     });
+    // The player page chooses the paths of such a replay.
+    byId("show-path-bot").parentNode.hidden = on;
+    if (hud) { hud.box.hidden = true; }
     ["cut-auto", "sight-debug"].forEach(function (id) { byId(id).parentNode.hidden = !on; });
-    if (!on) { byId("show-path-bot").parentNode.lastChild.textContent = " learner path"; }
     if (on === coreMode) { return; }
     coreMode = on;
     var boxes = [byId("show-areas")].concat(
@@ -1028,10 +1195,30 @@
       setCut(box.max.z + CUT_ABOVE_FLOOR);
     }
   }
+  var BEHIND_DIST = 220;
+  // Behind the aim: the camera turns with the view of the player it follows. Off, the hand turns it.
+  function setBehind(on) {
+    if (replay.behind === on) { return; }
+    replay.behind = on;
+    view.dist = on ? BEHIND_DIST : FOLLOW_DIST;
+  }
+  function focusObjective() {
+    var pl = replay.ep.players, f = Math.min(replay.frame, pl.stage.length - 1);
+    var zone = pl.objectives[Math.min(pl.stage[f], pl.objectives.length - 1)];
+    if (!zone) { return; }
+    setCamera("free", true);
+    view.target.set(zone[0], zone[1], zone[2] + 40);
+    view.dist = Math.max(700, zone[3] * 5); view.pitch = 0.9;
+    setCut(zone[2] + BEACON_HEIGHT);
+  }
   // A move of the camera by hand wins: it ends whatever would move the camera back.
   function userMoved(kind) {
     if (!coreMode || !replay.ep || replay.mode === "free") { return; }
     var mode = replay.mode;
+    if (kind === "orbit" && mode === "follow" && replay.behind) {
+      replay.behind = false;
+      if (window.parent !== window) { window.parent.postMessage({ kind: "behind", on: false }, "*"); }
+    }
     if (kind === "pan" || (kind === "orbit" && mode !== "follow") || (kind === "wheel" && mode === "eye")) {
       setCamera("free");
       if (window.parent !== window) { window.parent.postMessage({ kind: "mode", mode: "free" }, "*"); }
@@ -1046,15 +1233,18 @@
     var item = replay.parts.players[k], at = item.body.position;
     return onScreen(new T.Vector3(at.x, at.y, at.z + item.head.position.z / 2));
   }
+  function tagBoxOf(k) { return (replay.parts.tagBoxes || []).filter(function (b) { return b.bot === k; })[0]; }
   // The player under the mouse, by its body or its name tag, or null.
   function botAt(event) {
     if (!coreMode || !replay.parts || !replay.parts.players) { return null; }
     var best = null;
     replay.parts.players.forEach(function (item, k) {
-      var body = item.body.visible ? bodyOnScreen(k) : null, label = item.tag.visible ? onScreen(item.tag.position) : null;
+      var body = item.body.visible ? bodyOnScreen(k) : null, label = item.tag.visible ? tagBoxOf(k) : null;
       var d = body ? Math.hypot(body.x - event.clientX, body.y - event.clientY) : 1e9;
       if (d > 18) {
-        d = label && Math.abs(label.x - event.clientX) <= 36 && label.y >= event.clientY && label.y - event.clientY <= 28 ? 18 : 1e9;
+        var left = canvas.getBoundingClientRect().left, top = canvas.getBoundingClientRect().top;
+        d = label && event.clientX - left >= label.x && event.clientX - left <= label.x + label.w &&
+          event.clientY - top >= label.y && event.clientY - top <= label.y + label.h ? 0 : 1e9;
       }
       if (d <= 18 && (best === null || d < best.d)) { best = { d: d, bot: k }; }
     });
@@ -1156,7 +1346,7 @@
     var m = e.data;
     if (!m || typeof m !== "object" || e.source !== window.parent) { return; }
     if (m.kind === "episode" && Array.isArray(m.bots) && m.bots.length === 2) {
-      if (replay.group) { scene.remove(replay.group); replay.group = null; replay.parts = null; }
+      dropReplay();
       replay.ep = m; replay.frame = 0; replay.mode = "follow"; replay.eyeCam = null; replay.selected = null; replay.autoZ = null;
       byId("show-path-target").parentNode.hidden = m.hasTarget === false;
       setCoreMode(!!m.players);
@@ -1169,8 +1359,19 @@
       frameEpisode();
     } else if (m.kind === "camera" && replay.ep && replay.ep.players) {
       if (m.focus === "region" || m.focus === "target") { return; }
-      if (["free", "follow", "eye", "top"].indexOf(m.mode) >= 0) { setCamera(m.mode, !!m.snap); }
+      if (typeof m.behind === "boolean") { setBehind(m.behind); }
+      if (m.focus === "objective") { focusObjective(); }
+      else if (["free", "follow", "eye", "top"].indexOf(m.mode) >= 0) {
+        setCamera(m.mode, !!m.snap);
+        if (m.snap && m.mode === "follow" && replay.behind) { view.dist = BEHIND_DIST; }
+      }
       placeCamera(); showFrame();
+    } else if (m.kind === "layers") {
+      if (typeof m.paths === "string") { replay.pathSet = m.paths; }
+      if (typeof m.cone === "boolean") { byId("show-cone").checked = m.cone; }
+      showFrame();
+    } else if (m.kind === "reset") {
+      byId("reset-view").click();
     } else if (m.kind === "cut" && replay.ep) {
       var cutBox = byId("cut-on");
       cutBox.checked = !cutBox.checked; applyCut(); showFrame();
@@ -1247,7 +1448,7 @@
   }, { passive: false });
   var held = {};
   // The player page that holds this viewer in a frame handles the playback keys.
-  var PLAYBACK_KEYS = /^( |,|\.|<|>|\?|[0-9]|k|j|l|\[|\]|v|n|p|c|Home|End|ArrowLeft|ArrowRight)$/i;
+  var PLAYBACK_KEYS = /^( |,|\.|<|>|\?|[0-9]|k|j|l|\[|\]|v|n|p|c|o|m|r|Home|End|ArrowLeft|ArrowRight)$/i;
   window.addEventListener("keydown", function (e) {
     var tag = e.target && e.target.tagName;
     if (window.parent !== window && !e.ctrlKey && !e.metaKey && !e.altKey && tag !== "INPUT" && tag !== "SELECT" &&
@@ -1278,7 +1479,8 @@
     fly();
     if (stale) {
       stale = false;
-      sizeTags();
+      sizeTags(); sizeHud();
+      camera.updateMatrixWorld(); placeTags();
       renderer.render(scene, camera);
     }
     requestAnimationFrame(frame);
@@ -1304,6 +1506,9 @@
   byId("show-regions").addEventListener("change", function (e) { if (groups.regions) { groups.regions.visible = e.target.checked; } });
   ["hide-dead", "show-cone"].forEach(function (id) {
     byId(id).addEventListener("change", function () { showFrame(); });
+  });
+  byId("show-cone").addEventListener("change", function (e) {
+    if (window.parent !== window) { window.parent.postMessage({ kind: "cone", on: e.target.checked }, "*"); }
   });
   byId("cut-on").addEventListener("change", function (e) {
     var c = state.area === null ? null : state.doc.areas[state.area].center;
@@ -1333,6 +1538,8 @@
     worldShown: function () { return groups.mesh.visible; },
     cameraMode: function () { return replay.mode; },
     botScreen: bodyOnScreen,
+    tagBoxes: function () { return (replay.parts && replay.parts.tagBoxes) || []; },
+    geometries: function () { return renderer.info.memory.geometries; },
     cameraPosition: function () { return [camera.position.x, camera.position.y, camera.position.z]; },
     cameraTarget: function () { return [view.target.x, view.target.y, view.target.z]; },
     setView: function (yaw, pitch, dist) { view.yaw = yaw; view.pitch = pitch; view.dist = dist; placeCamera(); },

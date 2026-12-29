@@ -123,7 +123,8 @@ def test_the_card_keeps_its_height_and_its_buttons_show_what_is_on(browser: Brow
         page.click("[data-card=eye]")
         assert page.evaluate(pressed.format("[data-cam=free]")) == "true"
         page.click("#card-path")
-        assert page.evaluate("document.getElementById('layer-bot').checked") is False
+        assert page.evaluate("document.getElementById('path-set').value") == "none"
+        assert page.evaluate(pressed.format("#card-path")) == "false"
         page.click("#card-close")
         assert page.count("#bot-card") == 0
 
