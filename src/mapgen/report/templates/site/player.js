@@ -914,13 +914,19 @@
     return boundsOf.box;
   }
   function measureBounds() {
-    var xs = [], ys = [];
+    var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    function include(x, y) {
+      if (x < x0) { x0 = x; }
+      if (x > x1) { x1 = x; }
+      if (y < y0) { y0 = y; }
+      if (y > y1) { y1 = y; }
+    }
     ["a", "b"].forEach(function (side) {
       var ep = views[side].ep;
       if (!ep) { return; }
       [ep.bot, ep.target, ep.route, ep.goal ? [ep.goal] : []].concat(ep.players ?
         ep.players.list.map(function (p) { return p.track; }) : []).forEach(function (track) {
-        track.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
+        track.forEach(function (p) { include(p[0], p[1]); });
       });
       if (ep.players && ep.players.objective_polygons) {
         ep.players.objective_polygons.forEach(function (stagePolys) {
@@ -931,15 +937,13 @@
       }
       var ground = groundOf(views[side]);
       if (ground) {
-        ground.areas.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
+        ground.areas.forEach(function (p) { include(p[0], p[1]); });
         (ground.outside || []).concat(ground.outline || []).forEach(function (r) {
-          xs.push(r[0], r[2]); ys.push(r[1], r[3]);
+          include(r[0], r[1]); include(r[2], r[3]);
         });
       }
     });
-    if (!xs.length) { return { x0: 0, y0: 0, x1: 1, y1: 1 }; }
-    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
-    var y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    if (x0 === Infinity) { return { x0: 0, y0: 0, x1: 1, y1: 1 }; }
     var pad = Math.max(x1 - x0, y1 - y0, 1) * 0.08;
     return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
   }
@@ -1771,7 +1775,8 @@
     [["health", "#2a5db0"], ["magazine", "#e08a00"]].forEach(function (pair) {
       if (ep.full.fields.indexOf(pair[0]) < 0) { return; }
       var values = ep.full.ticks.map(function (tick) { return Number(tick[state.bot][pair[0]]) || 0; });
-      var top = Math.max.apply(null, values.concat([1]));
+      var top = 1;
+      for (var vi = 0; vi < values.length; vi++) { if (values[vi] > top) { top = values[vi]; } }
       line(g, values.map(function (v, t) { return [x(t), h - 14 - v / top * (h - 30)]; }), pair[1], 2);
     });
     // The buttons stay while the marks are the same, so a click while the replay plays still meets its button.
