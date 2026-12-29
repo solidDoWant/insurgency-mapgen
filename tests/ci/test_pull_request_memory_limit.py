@@ -138,3 +138,8 @@ def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
             assert plans[first] + plans[second] > budget, (first, second, plans, budget)
     assert plans["sim-unit-a"] + _pull_request_plan_mib("ci-tests") > budget
     assert plans["sim-unit-b"] + _pull_request_plan_mib("ci-tests") > budget
+    unit_plan = _pull_request_plan_mib("unit")
+    for overlap_stage in ("sim-jit-smoke", "build-unit", "ci-tests"):
+        assert unit_plan + _pull_request_plan_mib(overlap_stage) <= budget, (unit_plan, overlap_stage, budget)
+    for serial_stage in ("sim-unit-a", "sim-unit-b"):
+        assert unit_plan + _pull_request_plan_mib(serial_stage) > budget, (unit_plan, serial_stage, budget)
