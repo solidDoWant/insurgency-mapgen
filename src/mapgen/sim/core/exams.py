@@ -27,6 +27,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM  # noqa: F401
 from mapgen.sim.core.checkpoint import load_core_policy
 from mapgen.sim.core.exams_eval import (
     _decode_per_agent_flat_actions,  # noqa: F401
@@ -122,6 +123,7 @@ from mapgen.sim.core.exams_metrics import (
     _tick_stuck_walk_counts,  # noqa: F401
     _write_exam_json,
 )
+from mapgen.sim.core.hierarchy import empty_l1_directive  # noqa: F401
 from mapgen.sim.core.map_bridge import MapSpec
 
 
