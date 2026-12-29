@@ -250,24 +250,16 @@ def _gather_multifloor_layers(grid: jax.Array, gx: jax.Array, gy: jax.Array) -> 
     return jnp.moveaxis(grid[:, gx, gy], 0, -1).astype(jnp.float32)
 
 
-def _sample_hullfield_floor(
-    hull_grid: jax.Array,
-    hull_free: jax.Array,
+def _hullfield_footprint_cells(
     xy: jax.Array,
-    cur_z: jax.Array,
     *,
     origin_xy: jax.Array,
     cell_size: float,
     body_radius: float,
-    max_step_up: float | jax.Array,
-    body_height: jax.Array | None,
-) -> tuple[jax.Array, jax.Array]:
-    """Sample a multi-floor ``HullField`` over every cell whose center lies in ``(xy - r, xy + r]``.
-
-    Avoids both the 0.5-cell wall over-thickening of rounded perimeter probes and thin-wall
-    tunneling across single-cell walls.
-    """
-    grid_w, grid_h = hull_grid.shape[-2], hull_grid.shape[-1]
+    grid_w: int,
+    grid_h: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute cell masks and clipped indices for every cell whose center lies in ``(xy - r, xy + r]``."""
     inv_cell = jnp.float32(1.0 / cell_size)
     r = jnp.float32(body_radius)
     span = max(1, round(2.0 * float(body_radius) / float(cell_size)) + 1)
@@ -292,6 +284,35 @@ def _sample_hullfield_floor(
     )
     inside = (gx_f >= 0) & (gx_f < grid_w) & (gy_f >= 0) & (gy_f < grid_h)
     gx, gy = jnp.clip(gx_f, 0, grid_w - 1), jnp.clip(gy_f, 0, grid_h - 1)
+    return near, inside, gx, gy
+
+
+def _sample_hullfield_floor(
+    hull_grid: jax.Array,
+    hull_free: jax.Array,
+    xy: jax.Array,
+    cur_z: jax.Array,
+    *,
+    origin_xy: jax.Array,
+    cell_size: float,
+    body_radius: float,
+    max_step_up: float | jax.Array,
+    body_height: jax.Array | None,
+) -> tuple[jax.Array, jax.Array]:
+    """Sample a multi-floor ``HullField`` over every cell whose center lies in ``(xy - r, xy + r]``.
+
+    Avoids both the 0.5-cell wall over-thickening of rounded perimeter probes and thin-wall
+    tunneling across single-cell walls.
+    """
+    grid_w, grid_h = hull_grid.shape[-2], hull_grid.shape[-1]
+    near, inside, gx, gy = _hullfield_footprint_cells(
+        xy,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+        body_radius=body_radius,
+        grid_w=grid_w,
+        grid_h=grid_h,
+    )
 
     layers_f = _gather_multifloor_layers(hull_grid, gx, gy)
     layers_free = _gather_multifloor_layers(hull_free, gx, gy)
@@ -299,12 +320,102 @@ def _sample_hullfield_floor(
     limit_z = (cur_z.astype(jnp.float32) + jnp.asarray(max_step_up, dtype=jnp.float32))[..., None, None]
     body_h = jnp.float32(STANCE_HEIGHTS[0]) if body_height is None else body_height.astype(jnp.float32)[..., None, None]
     reachable = inside[..., None] & jnp.isfinite(layers_f) & (layers_f <= limit_z)
-    clears_body = jnp.isfinite(layers_free) & ((layers_f + layers_free) >= (jnp.maximum(cur_z_exp, layers_f) + body_h))
+    clears_body = jnp.isfinite(layers_free) & (
+        (layers_f + layers_free) + jnp.float32(AIR_TOUCH_TOLERANCE) >= (jnp.maximum(cur_z_exp, layers_f) + body_h)
+    )
     point_floor = jnp.max(jnp.where(reachable & clears_body, layers_f, jnp.float32(-jnp.inf)), axis=-1)
     cell_ok = jnp.isfinite(point_floor)
     support = jnp.max(jnp.where(near & cell_ok, point_floor, jnp.float32(-jnp.inf)), axis=-1)
     all_ok = jnp.all((~near) | cell_ok, axis=-1) & jnp.isfinite(support)
     return all_ok, jnp.where(jnp.isfinite(support), support, cur_z).astype(jnp.float32)
+
+
+def _sample_grid_ceiling_and_headroom(
+    hull_grid: jax.Array,
+    hull_free: jax.Array,
+    xy: jax.Array,
+    cur_z: jax.Array,
+    *,
+    origin_xy: jax.Array,
+    cell_size: float,
+    body_radius: float,
+    max_step_up: float | jax.Array = STEP_HEIGHT,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(ceiling_z, headroom)`` over the ``HullField`` footprint cells for the active floor layer.
+
+    Checks the exact same cells as ``_sample_hullfield_floor`` (cell centers in ``(xy - r, xy + r]``),
+    picking at each cell the highest finite floor layer ``<= cur_z + max_step_up`` whose ceiling
+    ``floor + free`` lies strictly above ``cur_z`` so lower storeys never constrain upper storeys.
+    Returns ``+inf`` where no finite layer constrains the footprint.
+    """
+    grid_w, grid_h = hull_grid.shape[-2], hull_grid.shape[-1]
+    near, inside, gx, gy = _hullfield_footprint_cells(
+        xy,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+        body_radius=body_radius,
+        grid_w=grid_w,
+        grid_h=grid_h,
+    )
+    layers_f = _gather_multifloor_layers(hull_grid, gx, gy)
+    layers_free = _gather_multifloor_layers(hull_free, gx, gy)
+    step_tol = jnp.asarray(max_step_up, dtype=jnp.float32)
+    cur_z_f = cur_z.astype(jnp.float32)
+    cur_z_exp = cur_z_f[..., None, None]
+    limit_z = (cur_z_f + step_tol)[..., None, None]
+    layer_ceil_all = layers_f + layers_free
+    valid_layer = (
+        near[..., None]
+        & inside[..., None]
+        & jnp.isfinite(layers_f)
+        & (layers_f <= limit_z)
+        & (layer_ceil_all > cur_z_exp)
+    )
+
+    masked_f = jnp.where(valid_layer, layers_f, jnp.float32(-jnp.inf))
+    best_idx = jnp.argmax(masked_f, axis=-1, keepdims=True)
+    has_layer = jnp.any(valid_layer, axis=-1)
+    best_floor = jnp.take_along_axis(layers_f, best_idx, axis=-1)[..., 0]
+    best_free = jnp.take_along_axis(layers_free, best_idx, axis=-1)[..., 0]
+
+    layer_ceil = best_floor + best_free
+    layer_headroom = layer_ceil - jnp.maximum(cur_z_f[..., None], best_floor)
+    point_ceil = jnp.where(has_layer, layer_ceil, jnp.float32(jnp.inf))
+    point_headroom = jnp.where(has_layer, layer_headroom, jnp.float32(jnp.inf))
+    ceiling_z = jnp.min(point_ceil, axis=-1).astype(jnp.float32)
+    headroom = jnp.min(point_headroom, axis=-1).astype(jnp.float32)
+    return ceiling_z, headroom
+
+
+def _query_ceiling_and_headroom(
+    tables: SimStaticTables,
+    xy: jax.Array,
+    cur_z: jax.Array,
+    on_ground: jax.Array,
+    *,
+    origin_xy: jax.Array,
+    cell_size: float,
+    body_radius: float,
+) -> tuple[jax.Array, jax.Array] | None:
+    """Query ``(ceiling_z, headroom)`` when multi-floor height and clearance grids are present."""
+    if (
+        tables.hull_grid is None
+        or tables.hull_free is None
+        or tables.hull_grid.ndim < 3
+        or not bool(jnp.issubdtype(tables.hull_grid.dtype, jnp.floating))
+    ):
+        return None
+    max_rise = jnp.where(on_ground, jnp.float32(STEP_HEIGHT), jnp.float32(AIR_TOUCH_TOLERANCE))
+    return _sample_grid_ceiling_and_headroom(
+        tables.hull_grid,
+        tables.hull_free,
+        xy,
+        cur_z,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+        body_radius=body_radius,
+        max_step_up=max_rise,
+    )
 
 
 def _sample_grid_floor(
@@ -710,6 +821,8 @@ def _update_stance_and_eye(
     config: SimConfig,
     live: jax.Array,
     dt_f: jax.Array,
+    *,
+    headroom: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Advance stance, transition timer, prone cooldown, prone yaw anchor, crouch_frac, and eye_height."""
     motor = agents.motor
@@ -722,6 +835,23 @@ def _update_stance_and_eye(
     rising = want_stance < cur_stance
     blocked_prone = rising & (cur_stance == STANCE_PRONE) & ((prone_cd > jnp.float32(TIME_SLACK)) | ~agents.on_ground)
     blocked_crouch = rising & (cur_stance == STANCE_CROUCH) & (prone_cd > jnp.float32(TIME_SLACK))
+    # Prevent rising into a taller stance when ceiling headroom is insufficient;
+    # a prone-to-stand request under a crouch-high ceiling falls back to crouch.
+    if headroom is not None:
+        stance_height_table = jnp.asarray(STANCE_HEIGHTS, dtype=jnp.float32)
+        avail_headroom = headroom + jnp.float32(AIR_TOUCH_TOLERANCE)
+        prone_stand_fallback = (
+            (cur_stance == STANCE_PRONE)
+            & (want_stance == STANCE_STAND)
+            & (avail_headroom < jnp.float32(STANCE_HEIGHTS[STANCE_STAND]))
+            & (avail_headroom >= jnp.float32(STANCE_HEIGHTS[STANCE_CROUCH]))
+        )
+        eff_want_stance = jnp.where(prone_stand_fallback, jnp.int8(STANCE_CROUCH), want_stance).astype(jnp.int8)
+        target_body_h = stance_height_table[eff_want_stance.astype(jnp.int32)]
+        blocked_headroom = rising & (avail_headroom < target_body_h)
+    else:
+        eff_want_stance = want_stance
+        blocked_headroom = jnp.zeros_like(rising)
     # Cannot enter prone from standing or crouching while looking more than 10 degrees upward
     # or while airborne.
     blocked_enter_prone = (
@@ -732,9 +862,9 @@ def _update_stance_and_eye(
     # Ignore new stance-change orders while a stance transition is still running.
     blocked_transition = motor.stance_timer > jnp.float32(TIME_SLACK)
     target_stance = jnp.where(
-        blocked_prone | blocked_crouch | blocked_enter_prone | blocked_transition,
+        blocked_prone | blocked_crouch | blocked_headroom | blocked_enter_prone | blocked_transition,
         cur_stance,
-        want_stance,
+        eff_want_stance,
     ).astype(jnp.int8)
 
     changed = live & (target_stance != cur_stance)
@@ -933,9 +1063,28 @@ def _integrate_substeps(
         tracked_fall = jnp.where(jnp.isfinite(fall_start_z), jnp.maximum(fall_start_z, cur_z), cur_z)
         fall_start_z = jnp.where(drops_off, cur_z, jnp.where(in_air, tracked_fall, fall_start_z))
 
+        hit_ceiling = jnp.zeros_like(in_air)
+        ceil_info = _query_ceiling_and_headroom(
+            tables,
+            new_xy,
+            cur_z,
+            on_ground,
+            origin_xy=origin,
+            cell_size=cell_size,
+            body_radius=body_radius,
+        )
+        if ceil_info is not None:
+            ceiling_z, _ = ceil_info
+            body_h = jnp.float32(STANCE_HEIGHTS[0]) if body_height is None else body_height.astype(jnp.float32)
+            ceil_cap_z = ceiling_z - body_h
+            hit_ceiling = in_air & jnp.isfinite(ceiling_z) & (pred_z_air > cur_z) & (pred_z_air > ceil_cap_z)
+            pred_z_air = jnp.where(hit_ceiling, jnp.maximum(cur_z, jnp.minimum(pred_z_air, ceil_cap_z)), pred_z_air)
+            next_vz_air = jnp.where(hit_ceiling, jnp.minimum(next_vz_air, jnp.float32(0.0)), next_vz_air)
+
         lands = in_air & (next_vz_air <= jnp.float32(0.0)) & (pred_z_air <= floor_z)
         drop_h = jnp.maximum(cur_z - floor_z, jnp.float32(0.0))
-        impact_speed = jnp.sqrt(jnp.maximum(vz * vz + jnp.float32(2.0 * GRAVITY) * drop_h, jnp.float32(0.0)))
+        eff_vz = jnp.where(hit_ceiling, jnp.minimum(vz, jnp.float32(0.0)), vz)
+        impact_speed = jnp.sqrt(jnp.maximum(eff_vz * eff_vz + jnp.float32(2.0 * GRAVITY) * drop_h, jnp.float32(0.0)))
         raw_dmg = jumping.fall_damage(impact_speed, settings.GAME_VALUES).astype(jnp.float32)
         total_fall_dmg = total_fall_dmg + jnp.where(lands & live, raw_dmg, jnp.float32(0.0))
 
@@ -1178,6 +1327,15 @@ def step_movement(
         agents, action, firing, live
     )
 
+    ceil_info = _query_ceiling_and_headroom(
+        tables,
+        agents.pos[..., :2].astype(jnp.float32),
+        agents.pos[..., 2].astype(jnp.float32),
+        agents.on_ground,
+        origin_xy=origin,
+        cell_size=cell_size,
+        body_radius=body_radius,
+    )
     (
         next_stance,
         next_stance_from,
@@ -1186,7 +1344,14 @@ def step_movement(
         prone_yaw_after_stance,
         next_crouch_frac,
         next_eye,
-    ) = _update_stance_and_eye(agents, effective_action, config, live, dt_f)
+    ) = _update_stance_and_eye(
+        agents,
+        effective_action,
+        config,
+        live,
+        dt_f,
+        headroom=None if ceil_info is None else ceil_info[1],
+    )
 
     on_ladder = live & (agents.on_ladder if ladder_mask is None else (agents.on_ladder | ladder_mask.astype(jnp.bool_)))
     sprinting, next_sprint_time, next_slide_ticks, in_slide, slide_speed = _update_sprint_slide(
