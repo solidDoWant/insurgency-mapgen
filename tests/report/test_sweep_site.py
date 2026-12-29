@@ -53,7 +53,7 @@ def test_the_overview_gives_the_counts_the_best_trial_and_the_gpu(sweep: Path, t
     text = _read(tmp_path / "out" / "index.html")
     assert STAGE in text
     assert "5 done · 1 running · 1 pruned · 1 failed" in text
-    assert "9000 of 24000 MB" in text
+    assert "9000 / 24000 MB" in text
     assert "1 h 02 min" in text  # elapsed
     status = json.loads(_read(sweep / "status.json"))
     best = status["best"]
@@ -128,7 +128,7 @@ def test_the_driver_status_carries_the_parameter_importance(tmp_path: Path) -> N
 
 def _alert(tmp_path: Path, scores: list[float], seeds: tuple[int, ...] = (1,)) -> bool:
     folder = make_sweep(tmp_path / "a", states=("done",) * len(scores), seeds=seeds, scores=scores)
-    return "not improving" in sweep_site.pages(folder, sweep_site.read_status(folder))["index.html"]
+    return "Search stalled:" in sweep_site.pages(folder, sweep_site.read_status(folder))["index.html"]
 
 
 def test_an_alert_needs_a_long_flat_stretch(tmp_path: Path) -> None:
@@ -273,13 +273,13 @@ def test_a_finished_sweep_says_finished_with_its_end_time_and_no_estimate(tmp_pa
     text = _read(tmp_path / "out" / "index.html")
     assert "finished" in text
     assert re.search(r"ended \d{4}-\d\d-\d\d \d\d:\d\d UTC", text)
-    assert "an estimate" not in text
+    assert "estimated" not in text
 
 
 def test_a_running_sweep_still_shows_the_estimate_of_time_left(sweep: Path, tmp_path: Path) -> None:
     sweep_site.write(sweep, tmp_path / "out")
     text = _read(tmp_path / "out" / "index.html")
-    assert "an estimate" in text
+    assert "estimated" in text
     assert "finished" not in text
 
 
@@ -287,7 +287,7 @@ def test_one_seed_is_not_written_as_plural_and_the_best_trial_tile_has_labels(tm
     folder = make_sweep(tmp_path / "sweep", seeds=(1,))
     sweep_site.write(folder, tmp_path / "out")
     text = _read(tmp_path / "out" / "index.html")
-    assert "run with 1 seed;" in text
+    assert "runs 1 seed;" in text
     assert "1 seeds" not in text
     best = json.loads(_read(folder / "status.json"))["best"]
     assert re.search(rf"trial <a href=\"trials.html#trial-{best}\">{best}</a>, score ", text)
@@ -348,7 +348,7 @@ def test_the_overview_shows_the_chosen_trial_and_the_size_comparison(tmp_path: P
     assert "Chosen:" in first
     assert 'trials.html#trial-0"' in first
     assert 'id="size-comparison"' in first
-    assert "a tie, so the smaller is kept" in first
+    assert "tie — kept smaller" in first
     sweep_site.write(folder, tmp_path / "b")
     second = _read(tmp_path / "b" / "index.html")
     assert first == second

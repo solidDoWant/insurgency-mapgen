@@ -37,7 +37,7 @@ def _event(kind: str, tick: int, bot: int, **more: int) -> dict[str, object]:
 CASES: dict[str, tuple[Sequence[dict[str, object]], list[str]]] = {
     "the damage of the killer is part of the kill, that of another player is not": (
         [_event("hit", 5, 8), _event("hit", 5, 1), _event("kill", 5, 8, victim=1), _event("death", 5, 1, killer=8)],
-        ["A1 did damage", "D0 killed A1"],
+        ["A1 dealt damage", "D0 killed A1"],
     ),
     "one kill event stands for two deaths": (
         [_event("kill", 5, 2), _event("death", 5, 8, killer=2), _event("death", 5, 10, killer=2)],
@@ -63,7 +63,7 @@ CASES: dict[str, tuple[Sequence[dict[str, object]], list[str]]] = {
     ),
     "several kills that the replay does not match": (
         [_event("kill", 5, 2), _event("kill", 5, 7), _event("death", 5, 9), _event("death", 5, 15)],
-        ["A2 killed a player", "A7 killed a player", "D1 died, killer unknown", "D7 died, killer unknown"],
+        ["A2 killed a player", "A7 killed a player", "D1 died (killer unknown)", "D7 died (killer unknown)"],
     ),
     "a matched and an unmatched kill of one player in one frame": (
         [
@@ -73,28 +73,28 @@ CASES: dict[str, tuple[Sequence[dict[str, object]], list[str]]] = {
             _event("death", 5, 10),
             _event("death", 5, 3),
         ],
-        ["A2 killed D0", "A2 killed a player", "D2 died, killer unknown", "A3 died, killer unknown"],
+        ["A2 killed D0", "A2 killed a player", "D2 died (killer unknown)", "A3 died (killer unknown)"],
     ),
     "only one of the two events names the other player": (
         [_event("kill", 5, 2, victim=8), _event("death", 5, 8), _event("death", 6, 3, killer=9)],
         ["A2 killed D0", "D1 killed A3"],
     ),
-    "a death without a killer": ([_event("death", 5, 7)], ["A7 died, killer unknown"]),
+    "a death without a killer": ([_event("death", 5, 7)], ["A7 died (killer unknown)"]),
     "a team kill": (
         [_event("kill", 5, 2, victim=3), _event("death", 5, 3, killer=2)],
         ["A2 killed A3TK"],
     ),
     "a suicide is no team kill": (
         [_event("kill", 5, 2, victim=2), _event("death", 5, 2, killer=2)],
-        ["A2 killed itself"],
+        ["A2 self-killed"],
     ),
     "damage without a kill, twice in one frame": (
         [_event("hit", 5, 2), _event("hit", 5, 2)],
-        ["A2 did damage \u00d72"],
+        ["A2 dealt damage \u00d72"],
     ),
     "a kill and its death in two ticks are not joined": (
         [_event("kill", 5, 2, victim=8), _event("death", 6, 8)],
-        ["A2 killed D0", "D0 died, killer unknown"],
+        ["A2 killed D0", "D0 died (killer unknown)"],
     ),
     "a player that is not in the list": ([_event("kill", 5, 2, victim=99)], ["A2 killed a player"]),
 }
@@ -121,9 +121,9 @@ def test_the_filters_of_the_log(browser: Browser, tmp_path: Path) -> None:
         _event("death", 12, 11, killer=10),
         _event("death", 14, 3), _event("switch", 15, 12),
     ]  # fmt: skip
-    kill, damage, mate = "1.0 sA0 killed D1", "0.6 sD1 did damage", "1.2 sD2 killed D3TK"
-    died, capture = "1.4 sA3 died, killer unknown", "2.0 sObjective A captured"
-    reload, switch = "0.4 sA1 started a reload", "1.5 sD4 switched to m4a1"
+    kill, damage, mate = "1.0 sA0 killed D1", "0.6 sD1 dealt damage", "1.2 sD2 killed D3TK"
+    died, capture = "1.4 sA3 died (killer unknown)", "2.0 sObjective A captured"
+    reload, switch = "0.4 sA1 reloaded", "1.5 sD4 switched to m4a1"
     with browser.open(_player_page(tmp_path, more_events=more).as_uri(), 1440, 900) as page:
         page.settle(1500)
         page.click("#tab-events")
@@ -139,7 +139,7 @@ def test_the_filters_of_the_log(browser: Browser, tmp_path: Path) -> None:
             assert page.evaluate(ROWS) == expected, name
             pressed = "Array.from(document.querySelectorAll('#log-filter [aria-pressed=true]'), b => b.dataset.filter)"
             assert page.evaluate(pressed) == [name]
-        assert page.text("#log-note") == "Pick a player to see its events."
+        assert page.text("#log-note") == WORDS["log_pick"]
         page.evaluate("playerKey(']')")  # the list follows the pick
         assert page.evaluate(ROWS) == [kill]
         page.evaluate("playerKey(']')")

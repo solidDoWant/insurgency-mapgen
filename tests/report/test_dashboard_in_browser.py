@@ -272,7 +272,7 @@ def test_no_page_says_mock_up_and_every_replay_link_lands_on_the_player(
     assert any(name.startswith("stage-") for name, _ in links)
     with browser.open(f"{served_replay_site}/stage-level1-skill-choice.html", 1440, 900) as page:
         labels = page.evaluate("[...document.querySelectorAll('.replays a.btn')].map(a => a.textContent)")
-        assert "download replay data" in labels
+        assert "Download JSON" in labels
         assert not any(label.endswith(".json") for label in labels)
     for name, href in sorted(links):
         with browser.open(f"{served_replay_site}/{href}", 1440, 900) as page:
@@ -419,8 +419,8 @@ def test_the_grenade_stage_page_says_it_has_no_replay_and_links_none(tmp_path: P
     out = tmp_path / "site"
     site.write_site(run, out)
     page = (out / f"stage-{GRENADES}.html").read_text(encoding="utf-8")
-    assert "Grenade episodes are single throws, so this stage has no replay." in page
-    assert "watch in the player" not in page
+    assert "No replays for grenade stages (single-throw episodes)." in page
+    assert "Open in player" not in page
 
 
 def test_a_noisy_run_shows_at_most_three_alerts_and_the_timeline_in_the_first_screen(
@@ -516,7 +516,7 @@ def test_rules_not_used_at_level_zero_are_listed_apart_greyed_and_never_counted_
     browser: Browser, margins_site: Path
 ) -> None:
     with browser.open((margins_site / "stage-level0-1-movement.html").as_uri(), 1440, 900) as page:
-        assert "this run has ladder training off" in page.text(".unused")
+        assert "ladder training disabled" in page.text(".unused")
         assert page.evaluate("document.querySelectorAll('.unused li').length") == 3
         assert page.evaluate("document.querySelectorAll('table.rules tbody tr').length") == page.evaluate(
             "document.querySelectorAll('table.rules .pill').length"
@@ -662,7 +662,7 @@ def test_switch_labels_stay_inside_the_plot_and_clear_of_other_labels(
         )
         assert outside == 0
         assert page.evaluate(OVERLAPS) == []
-        assert page.evaluate("document.querySelector('.switch-line title').textContent").startswith("Left of the line")
+        assert page.evaluate("document.querySelector('.switch-line title').textContent").startswith("Left: behavior")
 
 
 def test_the_long_warm_start_label_is_used_only_when_it_fits(
@@ -674,8 +674,8 @@ def test_the_long_warm_start_label_is_used_only_when_it_fits(
         chart = line_chart("c", [Series("hold", points)], [], better="higher", switch=switch)
         with _open_chart(browser, tmp_path, built_site, chart) as page:
             texts.append(page.evaluate("[...document.querySelectorAll('.switch-label')].map(e => e.textContent)"))
-    assert texts[0] == ["cloning", "PPO"]
-    assert texts[1] == ["warm start: cloning the scripted controller", "PPO"]
+    assert texts[0] == ["BC", "PPO"]
+    assert texts[1] == ["Warm start: behavior cloning (BC)", "PPO"]
 
 
 def test_the_legend_lists_only_series_that_have_points(browser: Browser, tmp_path: Path, built_site: Path) -> None:

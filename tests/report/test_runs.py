@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from mapgen.report import copy as texts
 from mapgen.report import core_alerts, core_run, live, player, runs
 
 ODD = "v9 <b>&#?% 'q'"
@@ -81,7 +82,7 @@ def test_a_new_run_appears_and_a_vanished_one_breaks_nothing(tmp_path: Path) -> 
         assert _get(url + "/v1/l0/index.html")[0] == 404
         assert _get(url + "/index.html")[0] == 200
         shutil.rmtree(tmp_path / "v2")
-        assert "No run here yet" in _get(url + "/index.html")[2]
+        assert texts.RUNS["none"] in _get(url + "/index.html")[2]
 
 
 def test_the_switcher_keeps_the_page_and_escapes_names(tmp_path: Path) -> None:

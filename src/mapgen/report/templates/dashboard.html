@@ -3,17 +3,17 @@
 {% block body %}
 <h1>Training: {{ title }}</h1>
 <table>
-<tr><th>Curriculum stage</th><td>{{ summary.stage or "not known" }}</td></tr>
+<tr><th>Curriculum stage</th><td>{{ summary.stage or "unknown" }}</td></tr>
 <tr><th>Steps</th><td>{{ summary.steps or "none yet" }}</td></tr>
-<tr><th>Rounds per minute</th><td>{{ summary.rounds_per_minute or "not known" }}</td></tr>
-<tr><th>Workers</th><td>{{ summary.workers or "not known" }}</td></tr>
+<tr><th>Rounds per minute</th><td>{{ summary.rounds_per_minute or "unknown" }}</td></tr>
+<tr><th>Workers</th><td>{{ summary.workers or "unknown" }}</td></tr>
 {% for pin in pins %}
-<tr><th>{{ pin.label }}</th><td>{% if pin.sha256 %}sha256 <code>{{ pin.sha256 }}</code>{% else %}{{ pin.source or "not known" }}{% endif %}{% if pin.badge %} <strong>[{{ pin.badge }}]</strong>{% endif %}</td></tr>
+<tr><th>{{ pin.label }}</th><td>{% if pin.sha256 %}sha256 <code>{{ pin.sha256 }}</code>{% else %}{{ pin.source or "unknown" }}{% endif %}{% if pin.badge %} <strong>[{{ pin.badge }}]</strong>{% endif %}</td></tr>
 {% if pin.fingerprint %}
 <tr><th>Fingerprint</th><td><code>{{ pin.fingerprint }}</code></td></tr>
 {% endif %}
 {% if pin.fields %}
-<tr><th>Fields that differ</th><td>{{ pin.fields }}</td></tr>
+<tr><th>Changed fields</th><td>{{ pin.fields }}</td></tr>
 {% endif %}
 {% if pin.reason %}
 <tr><th>Reason</th><td>{{ pin.reason }}</td></tr>
@@ -27,7 +27,7 @@
 <h2>Exam scores</h2>
 {% if exams %}
 <table>
-<tr><th>Exam</th><th>Checkpoint</th><th>Stage</th><th>Scores</th><th>Elo against the benchmarks</th></tr>
+<tr><th>Exam</th><th>Checkpoint</th><th>Stage</th><th>Scores</th><th>Benchmark Elo</th></tr>
 {% for exam in exams %}
 <tr>
 <td>{{ exam.name }}</td><td>{{ exam.checkpoint }}</td><td>{{ exam.stage }}</td>

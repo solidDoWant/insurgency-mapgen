@@ -135,7 +135,7 @@ def test_page_shows_no_badge_for_a_current_lower_checkpoint(tmp_path: Path) -> N
 def test_page_badges_a_lower_checkpoint_refused_for_its_layout(tmp_path: Path) -> None:
     page = _page_of_pin(tmp_path, lambda d: d["layout"]["action_heads"].update(move=99), _never)
     assert "[stale]" in page
-    assert "<th>Fields that differ</th><td>action_heads</td>" in page
+    assert "<th>Changed fields</th><td>action_heads</td>" in page
     assert "[re-examined]" not in page
 
 
@@ -150,7 +150,7 @@ def test_page_badges_a_lower_checkpoint_whose_exams_failed_as_stale(tmp_path: Pa
 def test_page_badges_a_re_examined_lower_checkpoint(tmp_path: Path) -> None:
     page = _page_of_pin(tmp_path, lambda d: d["models"].update(gun=d["models"]["gun"] + 1), lambda path: [])
     assert "[re-examined]" in page
-    assert "<th>Fields that differ</th><td>gun</td>" in page
+    assert "<th>Changed fields</th><td>gun</td>" in page
     assert "[stale]" not in page
 
 

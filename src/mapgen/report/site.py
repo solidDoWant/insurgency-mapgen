@@ -113,7 +113,7 @@ def compiles(folder: Path) -> list[tuple[int, int, float, dict[str, int]]]:
 def _compile_table(folder: Path) -> str:
     rows = compiles(folder)
     if not rows:
-        return "<p>No compiles are recorded.</p>"
+        return "<p>No JIT compiles recorded.</p>"
     body = "".join(
         f"<tr><td>{step}</td><td>{count}</td><td>{seconds:.1f}</td>"
         f"<td><code>{escape(', '.join(f'{n} x{c}' for n, c in names.items()))}</code></td></tr>"
@@ -375,9 +375,9 @@ class Regression:
     def text(self) -> str:
         arrow = ARROW[self.better]
         return (
-            f"{self.label} is {number(self.value)} at step {self.step}, {number(abs(self.value - self.best))} "
-            f"{'below' if self.better == 'higher' else 'above'} the best checkpoint "
-            f"(step {self.best_step}, {number(self.best)}); better {arrow}"
+            f"{self.label} regressed to {number(self.value)} at step {self.step} "
+            f"({number(abs(self.value - self.best))} {'below' if self.better == 'higher' else 'above'} "
+            f"best {number(self.best)} at step {self.best_step}; better {arrow})"
         )
 
 
@@ -489,8 +489,8 @@ def unchanged_keys(rows: Sequence[dict[str, Any]], watched: frozenset[str]) -> l
 
 def stalled_alert(key: str) -> str:
     return (
-        f'<div class="alert" role="listitem"><span class="ico">⚠ Stalled</span><div>Stalled metric: '
-        f"<code>{escape(key)}</code> has not changed for the last {STALL_POINTS} points.</div></div>"
+        f'<div class="alert" role="listitem"><span class="ico">⚠ Stalled</span><div>'
+        f"<code>{escape(key)}</code> unchanged for the last {STALL_POINTS} logs.</div></div>"
     )
 
 
@@ -602,9 +602,9 @@ def _timeline(run: Run) -> str:
             if st.get("started"):
                 facts.append(("Started:", escape(str(st["started"])), " wide"))
             if base._is_number(st.get("duration_seconds")):
-                facts.append(("Took:", _duration(float(st["duration_seconds"])), ""))
+                facts.append(("Duration:", _duration(float(st["duration_seconds"])), ""))
             if base._is_number(st.get("checkpoint")):
-                facts.append(("Exam checkpoint:", f"step {int(st['checkpoint'])}", ""))
+                facts.append(("Checkpoint:", f"step {int(st['checkpoint'])}", ""))
             if base._is_number(st.get("margin")):
                 margin = float(st["margin"])
                 chip = f'<span class="margin-chip {"ok" if margin >= 0 else "no"}">{margin:+.2f}</span>'
@@ -616,7 +616,7 @@ def _timeline(run: Run) -> str:
             facts_html = (
                 f'<dl class="facts">{listing}</dl>'
                 if listing
-                else '<div class="muted small">Waiting for the stages before it.</div>'
+                else '<div class="muted small">Waiting on prior stages.</div>'
             )
             badge = _badge(state, st.get("continued") is True, st.get("activity"))
             cards.append(
@@ -644,18 +644,18 @@ def _duration(seconds: float) -> str:
 
 def _trend(values: list[float], better: str) -> str:
     if len(values) < 4:
-        return "has too few points yet"
+        return "too few points"
     sign = 1.0 if better == "higher" else -1.0
     tail = values[-max(2, len(values) // 4) :]
     span = (max(values) - min(values)) or 1.0
     if span < REGRESSION_DROP * max(abs(v) for v in values):  # inside the noise of the exam: not a trend
-        return "has levelled off"
+        return "plateaued"
     change = sign * (tail[-1] - tail[0]) / span
     if change > 0.02:
-        return "is still improving"
+        return "improving"
     if change < -0.02:
-        return "is getting worse"
-    return "has levelled off"
+        return "declining"
+    return "plateaued"
 
 
 def _delta(values: list[float], step_before: float | None) -> str:
@@ -708,12 +708,12 @@ def _stage_header(run: Run, current: str, names: list[str]) -> tuple[str, str]:
             eta = float(run.status["eta_seconds"])
         if eta is not None and eta > 0:
             left = _duration(eta)
-            where += f" · {left if left.startswith('under') else 'about ' + left} left for this stage"
-            stats += _stat("Left for this stage", f"≈ {left}")
+            where += f" · {left if left.startswith('under') else '~' + left} remaining"
+            stats += _stat("Stage ETA", f"≈ {left}")
         else:
-            stats += _stat("Left for this stage", "unknown")
+            stats += _stat("Stage ETA", "unknown")
         if rate is not None:
-            stats += _stat("Rate", f"{rate:.0f} episodes per minute")
+            stats += _stat("Rate", f"{rate:.0f} ep/min")
     return where, stats
 
 
@@ -726,14 +726,14 @@ def overview(run: Run) -> str:
     notes = ""
     if is_smoke(run):
         notes += (
-            '<p class="note smoke"><strong>Smoke run.</strong> Stages stop at their step cap to check the plumbing, '
-            "so a capped stage was not trained to a result. It is not an exam failure.</p>"
+            '<p class="note smoke"><strong>Smoke run.</strong> Stages stop early at their step cap to verify pipeline '
+            "health; capped stages are not exam failures.</p>"
         )
     continued = _continued(run)
     if continued:
         notes += (
-            '<p class="note continued"><strong>The run failed.</strong> It went on past these failed stages: '
-            f"{escape(', '.join(continued))}. A later stage that passed does not undo the failure.</p>"
+            '<p class="note continued"><strong>Run failed.</strong> Training continued past failed stages: '
+            f"{escape(', '.join(continued))}. Subsequent passes do not clear the failure.</p>"
         )
     if unbuilt in names:
         unbuilt_level = next(int(s.get("level", 0)) for s in run.stages if s["name"] == unbuilt)
@@ -747,17 +747,17 @@ def overview(run: Run) -> str:
         if reg is not None:
             alerts.append(
                 f'<div class="alert bad" role="listitem"><span class="ico">✘ Regression</span><div>'
-                f"{escape(reg.text)}, for the last {ALERT_EXAMS} exams. "
-                f'<a href="stage-{slug(reg.stage)}.html">All regressions of this stage</a>.</div></div>'
+                f"{escape(reg.text)} across the last {ALERT_EXAMS} exams. "
+                f'<a href="stage-{slug(reg.stage)}.html">View all stage regressions</a>.</div></div>'
             )
         alerts += [stalled_alert(key) for key in _stalled(run, str(current))]
     elo = [(float(e["step"]), float(e["elo"])) for e in run.exams if base._is_number(e.get("elo"))]
     chart = ""
     if len(elo) >= 2:
-        verdict = "up" if elo[-1][1] > elo[0][1] else "not up"
+        verdict = "up" if elo[-1][1] > elo[0][1] else "flat/down"
         stats += _stat("Elo", number(elo[-1][1]), _delta([p[1] for p in elo], elo[-2][0]))
         chart = line_chart(
-            f"Elo is {verdict}: {number(elo[0][1])} to {number(elo[-1][1])}",
+            f"Elo ({verdict}): {number(elo[0][1])} → {number(elo[-1][1])}",
             [Series("train", tuple(elo))],
             [],
         )
@@ -774,8 +774,8 @@ def overview(run: Run) -> str:
             _section(
                 "RATING",
                 "Rating",
-                '<p class="muted">Elo of the policy at each exam: a rating from games against earlier checkpoints. '
-                f'It should go up.</p><div class="charts wide">{chart}</div>',
+                '<p class="muted">Policy Elo across exams against prior checkpoints (higher is better).</p>'
+                f'<div class="charts wide">{chart}</div>',
             )
             if chart
             else ""
@@ -836,7 +836,7 @@ def _margin_text(c: dict[str, Any]) -> str:
 def _verdict_text(c: dict[str, Any]) -> str:
     text = _verdict_core(c)
     # The verdict stays what the rule gives; the mark says it rests on too few distinct ladders.
-    return f"{text} (too small a sample: few distinct ladders)" if c.get("small_sample") else text
+    return f"{text} (small sample: few distinct ladders)" if c.get("small_sample") else text
 
 
 def _verdict_core(c: dict[str, Any]) -> str:
@@ -844,7 +844,7 @@ def _verdict_core(c: dict[str, Any]) -> str:
         # The rule is judged against the floor (or ceiling); the flaw stays visible so a weak benchmark is noticed.
         verdict = "✔ holds" if c["ok"] else "✘ fails"
         line = "ceiling" if c.get("better") == "lower" else "floor"
-        return f"{verdict}: flawed benchmark, judged against its {line} {number(c['judged_at'])} ({escape(c['flaw'])})"
+        return f"{verdict} (flawed benchmark; judged against {line} {number(c['judged_at'])}: {escape(c['flaw'])})"
     if c.get("tie"):
         gap = c["got"] - c["ref"]
         return f"✓ tie within noise ({gap:+.3f}, band ±{number(c['tie_band'])})".replace("-", "\u2212")
@@ -853,17 +853,17 @@ def _verdict_core(c: dict[str, Any]) -> str:
 
 def _urgency_sections(st: dict[str, Any]) -> list[str]:
     margins = st.get("urgency_margins")
-    return [_section("03", "Does it pass at every urgency?", _urgency_table(margins))] if margins else []
+    return [_section("03", "Urgency breakdown", _urgency_table(margins))] if margins else []
 
 
 def _weapon_sections(st: dict[str, Any]) -> list[str]:
     rows = st.get("weapon_rows")
-    return [_section("03b", "Does it pass on every held-out weapon?", _weapon_table(rows))] if rows else []
+    return [_section("03b", "Held-out weapons", _weapon_table(rows))] if rows else []
 
 
 def _class_sections(st: dict[str, Any]) -> list[str]:
     rows = st.get("class_rows")
-    return [_section("03c", "Does it pass on every weapon class?", _weapon_table(rows, "class"))] if rows else []
+    return [_section("03c", "Weapon classes", _weapon_table(rows, "class"))] if rows else []
 
 
 def _weapon_table(rows: list[dict[str, Any]], key: str = "weapon") -> str:
@@ -951,24 +951,21 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
     if unused:
         items = "".join(f"<li>{escape(c['rule']['text'])}</li>" for c in unused)
         unused_html = (
-            '<div class="unused"><p>Not used: this run has ladder training off. '
-            f"These rules are not counted above.</p><ul>{items}</ul></div>"
+            '<div class="unused"><p>Unused (ladder training disabled; excluded from pass count):</p>'
+            f"<ul>{items}</ul></div>"
         )
     blocked = any(c.get("not_measured") and not c["ok"] for c in counted)
     state = "no" if holds + unmeasured < total or blocked else ("warn" if unmeasured else "ok")
     return (
         f'<div class="panel"><div class="verdict"><span class="score {state}">'
         f"{summary}</span><span>{tail}</span>"
-        f'<span class="muted">Pass rule: every measured line below must hold on the best checkpoint '
-        f"(step {step}).</span></div>"
+        f'<span class="muted">Every measured rule must pass on the best checkpoint (step {step}).</span></div>'
         '<div class="table-wrap"><table class="rules"><thead><tr><th>Rule</th><th class="num">Policy</th>'
         '<th class="num">Reference</th><th>Margin</th><th>Verdict</th></tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div>{unused_html}"
-        '<p class="scale-note">Margin bar: centred on zero (just passing); red to the left fails, green to the '
-        "right holds. Bar length is the margin as a share of the reference value (or of the noise band when the "
-        "reference is zero), full at ±60%. A statistic that counts bad events and is zero in both shows "
-        "&ldquo;best possible&rdquo; and a full bar. Margins carry their unit: seconds for time, a fraction "
-        "for rates.</p></div>"
+        '<p class="scale-note">Margin bar centers on zero (pass boundary): red left fails, green right passes. '
+        "Width scales to ±60% of the reference value (or noise band if reference is zero). Zero bad events in both "
+        "policy and reference shows &ldquo;best possible&rdquo; with a full bar.</p></div>"
     )
 
 
@@ -1005,19 +1002,19 @@ def _no_training_reason(run: Run, state: str, rows: list[dict[str, Any]]) -> str
     if state == "not started":
         return "stage not started"
     if not run.rows:
-        return "no training metrics: this run writes no metrics.jsonl"
+        return "no metrics.jsonl in run folder"
     if not rows:
-        return "no training metrics for this stage: metrics.jsonl has no row with this stage's name"
-    return "no training metrics for this metric: no row of this stage holds it"
+        return "no rows for this stage in metrics.jsonl"
+    return "metric not logged for this stage"
 
 
 def _no_exam_reason(run: Run, name: str, state: str) -> str:
     """Why a stage has no exam to show."""
     if run.exams:
-        return f"no exam for this stage yet: exams.json holds {len(run.exams)} exam(s), none for {name}"
+        return f"no exams for {name} yet ({len(run.exams)} logged for other stages)"
     if state == "not started":
         return "stage not started"
-    return "no exam for this stage yet: exams.json holds no exam"
+    return "no exams logged yet"
 
 
 def _empty_group(items: list[tuple[str, str]]) -> str:
@@ -1026,7 +1023,7 @@ def _empty_group(items: list[tuple[str, str]]) -> str:
         return ""
     lines = "".join(f"<li><strong>{escape(label)}</strong>: {escape(why)}</li>" for label, why in items)
     return (
-        f'<details class="empty-group"><summary>{len(items)} chart(s) have no data</summary>'
+        f'<details class="empty-group"><summary>{len(items)} empty chart(s)</summary>'
         f'<ul class="empty">{lines}</ul></details>'
     )
 
@@ -1042,19 +1039,15 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
     )
     if scripted is not None and "return" in metrics:
         learn.append(
-            '<p class="muted">The line "scripted controller (exam episodes)" on the return chart is the scripted '
-            "controller's return on the held-out exam episodes, from the newest exam that has one. The "
-            "training return is "
-            "measured on training episodes, so the comparison is approximate.</p>"
+            '<p class="muted">Reference line shows the scripted controller\'s latest hold-out exam return '
+            "(approximate comparison against training rollouts).</p>"
         )
     # The last cloning row is where PPO takes over; a stage that does not clone has none.
     cloned = [float(r["step"]) for r in rows if r.get("phase") == "bc" and base._is_number(r.get("step"))]
     switch = max(cloned) if cloned else None
     if switch is not None:
         learn.append(
-            '<p class="muted">Up to the dashed line the policy copies the scripted controller (behaviour cloning). '
-            "The return there is measured, not optimised: it is the cloned policy's score, and PPO starts to "
-            "raise it after the line.</p>"
+            '<p class="muted">Dashed line marks the transition from behavior cloning (BC) warm-start to PPO.</p>'
         )
     groups: dict[str, list[str]] = {}
     unfilled: list[tuple[str, str]] = []
@@ -1070,13 +1063,9 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
         if not points and not (rows and exam_points):
             unfilled.append((name_, _no_training_reason(run, state, rows)))
             continue
-        title = f"{name_} {_trend([p[1] for p in (points or exam_points)], metric['better'])}"
+        title = f"{name_} ({_trend([p[1] for p in (points or exam_points)], metric['better'])})"
         if key == "return" and points:
-            title += (
-                " (training: own-stage episodes, sampled actions)"
-                if _has_own_return(rows)
-                else " (training: whole batch, older run)"
-            )
+            title += " — own-stage rollouts" if _has_own_return(rows) else " — full batch (legacy)"
         chart = line_chart(
             title,
             [Series("train", points, bad=_bad(_marks(run, stage, key))), Series("exam", exam_points)],
@@ -1117,12 +1106,11 @@ def _regression_list(run: Run, name: str) -> str:
     if not every:
         return ""
     items = "".join(
-        f'<li>{escape(r.text)}. <a href="checkpoints.html#ckpt-{r.step}">See the checkpoint</a>'
-        f"{_watch(run, r.step)}.</li>"
+        f'<li>{escape(r.text)}. <a href="checkpoints.html#ckpt-{r.step}">View checkpoint</a>{_watch(run, r.step)}.</li>'
         for r in every
     )
     return (
-        f'<details class="regression-list"><summary>All {len(every)} drops below the best checkpoint</summary>'
+        f'<details class="regression-list"><summary>{len(every)} regression(s) vs. best checkpoint</summary>'
         f"<ul>{items}</ul></details>"
     )
 
@@ -1134,12 +1122,12 @@ def _retention_section(st: dict[str, Any]) -> str:
     note = ""
     if rehearsal:
         stages = ", ".join(f"{stage_title(n)} ({count} per batch)" for n, count in rehearsal["episodes"].items())
-        note = f"<p>Each training batch holds episodes of the earlier stages: {escape(stages)}.</p>"
+        note = f"<p>Rehearsal episodes per training batch: {escape(stages)}.</p>"
     if not kept:
-        return _section("01b", "Did it forget the earlier stages?", note) if note else ""
+        return _section("01b", "Retention check", note) if note else ""
     rows: list[str] = []
     for r in kept:
-        verdict = "still passes" if r["passes"] else "within its noise band" if r["within_noise_band"] else "forgotten"
+        verdict = "still passes" if r["passes"] else "within noise band" if r["within_noise_band"] else "forgotten"
         if r["retained"] and r["passes"] is False and not r["within_noise_band"]:
             verdict = "kept"
         value = "" if r["value"] is None else number(r["value"])
@@ -1159,10 +1147,10 @@ def _retention_section(st: dict[str, Any]) -> str:
                 f'{"ok" if rule["retained"] else "no"}">{rv_text}</span></td></tr>'
             )
     table = (
-        "<table><thead><tr><th>Earlier stage</th><th>Main metric now</th><th>Its own best</th><th>Verdict</th>"
+        "<table><thead><tr><th>Earlier stage</th><th>Current</th><th>Stage best</th><th>Verdict</th>"
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"
     )
-    return _section("01b", "Did it forget the earlier stages?", note + table)
+    return _section("01b", "Retention check", note + table)
 
 
 def _retention_charts(run: Run, name: str) -> str:
@@ -1176,12 +1164,12 @@ def _retention_charts(run: Run, name: str) -> str:
         own, band = rows[-1].get("own_best"), rows[-1].get("band")
         lines: list[HLine] = []
         if base._is_number(own):
-            lines.append(HLine("bench", float(own or 0.0), "its own best"))
+            lines.append(HLine("bench", float(own or 0.0), "stage best"))
             if base._is_number(band):
                 decl = next((d for d in run.stages if d["name"] == stage), {})
                 main = next((m for m in decl.get("metrics", []) if m["key"] == rows[-1].get("metric")), None)
                 sign = -1.0 if main is None or main["better"] == "higher" else 1.0
-                lines.append(HLine("thr", float(own or 0.0) + sign * float(band or 0.0), "edge of the noise band"))
+                lines.append(HLine("thr", float(own or 0.0) + sign * float(band or 0.0), "noise band limit"))
         forgot = tuple((float(r["step"]), "forgot") for r in rows if r.get("retained") is False)
         title = f"{stage_title(stage)}: " + (f"forgotten at {len(forgot)} checkpoint(s)" if forgot else "kept")
         charts.append(line_chart(title, [Series("hold", points, bad=forgot)], lines))
@@ -1189,7 +1177,7 @@ def _retention_charts(run: Run, name: str) -> str:
         return ""
     return _section(
         "01c",
-        "Earlier skills on this stage's checkpoints",
+        "Earlier stage retention over time",
         f'<div class="charts spaced">{"".join(charts)}</div>',
     )
 
@@ -1256,7 +1244,7 @@ def _end_stage_command(run: Run, name: str, state: str) -> str:
         return ""
     command = f"mapgen sim train end-stage --run-dir {run.folder} --stage {name}"
     return (
-        '<p class="muted">End this stage at its next checkpoint and go on to the next one:</p>'
+        '<p class="muted">Advance to the next stage at the next checkpoint:</p>'
         f'<div class="codebox"><code>{escape(command)}</code><button class="btn copy" type="button">Copy</button></div>'
     )
 
@@ -1267,12 +1255,12 @@ def _pinned_section(run: Run) -> str:
     for pin in base.pins_of(run.info):
         kind = "regression" if pin["badge"] == "stale" else "pending"
         badge = f' <span class="badge {kind}">[{escape(pin["badge"])}]</span>' if pin["badge"] else ""
-        what = f"sha256 <code>{escape(pin['sha256'])}</code>" if pin["sha256"] else escape(pin["source"] or "not known")
+        what = f"sha256 <code>{escape(pin['sha256'])}</code>" if pin["sha256"] else escape(pin["source"] or "unknown")
         detail = "".join(
             f"<dt>{title}</dt><dd>{escape(pin[key])}</dd>"
             for title, key in (
                 ("Fingerprint", "fingerprint"),
-                ("Fields that differ", "fields"),
+                ("Changed fields", "fields"),
                 ("Reason", "reason"),
                 ("Failing exam rules", "failing"),
             )
@@ -1282,7 +1270,7 @@ def _pinned_section(run: Run) -> str:
     if not rows:
         return ""
     return _section(
-        "PIN", "Pinned lower-level checkpoint", f'<div class="panel"><dl class="kv">{"".join(rows)}</dl></div>'
+        "PIN", "Pinned lower-level checkpoints", f'<div class="panel"><dl class="kv">{"".join(rows)}</dl></div>'
     )
 
 
@@ -1304,7 +1292,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         _end_stage_command(run, name, state),
         _pinned_section(run),
     ]
-    body.append(_section("01", "Is it still learning?", _learning(run, state, metrics, rows, name)))
+    body.append(_section("01", "Learning curves", _learning(run, state, metrics, rows, name)))
     body.append(_regression_list(run, name))
     body.append(_retention_section(st))
     body.append(_retention_charts(run, name))
@@ -1313,7 +1301,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         body.append(
             _section(
                 "02",
-                "Did this stage really pass, and by how much?",
+                "Pass verdict & margins",
                 f'<p class="empty">{escape(_no_exam_reason(run, name, state))}</p>',
             )
         )
@@ -1332,8 +1320,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
                 empty_exam.append(
                     (
                         metric["label"],
-                        f"the {len(exams)} exam(s) of this stage hold no value for `{key}` "
-                        "(the exam played no episode of this kind)",
+                        f"not measured in {len(exams)} exam(s) (no matching episodes for `{key}`)",
                     )
                 )
                 continue
@@ -1351,17 +1338,17 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
             elif check and check["ref"] is not None:
                 sign = 1.0 if metric["better"] == "higher" else -1.0
                 lines.append(HLine("thr", check["ref"] + sign * rule["margin"], "pass threshold"))
-            verdict = "passes" if check and check["ok"] else "does not pass"
+            verdict = "passes" if check and check["ok"] else "fails"
             gap = ""
             if train and hold:
                 worse = (hold[-1][1] < train[-1][1]) == (metric["better"] == "higher")
-                gap = f"; hold-out is {abs(train[-1][1] - hold[-1][1]):.3g} {'below' if worse else 'above'} training"
+                gap = f" (hold-out {abs(train[-1][1] - hold[-1][1]):.3g} {'below' if worse else 'above'} train)"
             series = [Series("train", train, bad=_bad(_marks(run, name, key))), Series("hold", hold)]
             info = help_for(key)
             shown = info.variant_label if info else str(metric["label"])
             charts.append(
                 line_chart(
-                    f"{shown}: {verdict} its rule{gap}",
+                    f"{shown} — {verdict}{gap}",
                     series,
                     lines,
                     better=metric["better"],
@@ -1371,7 +1358,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         body.append(
             _section(
                 "02",
-                "Did this stage really pass, and by how much?",
+                "Pass verdict & margins",
                 (f'<p class="empty">{escape(str(st["not_passed_reason"]))}</p>' if st.get("not_passed_reason") else "")
                 + _rules_table(checks, int(last["step"]))
                 + f'<div class="charts spaced">{"".join(charts)}</div>'
@@ -1387,11 +1374,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
             _observations_section(run, decl),
             _concentration_section(rows, decl),
             _balance_section(run, decl),
-            *(
-                [_section("07", "How does it do at each range?", table)]
-                if exams and (table := _ranges(exams[-1]))
-                else []
-            ),
+            *([_section("07", "Range breakdown", table)] if exams and (table := _ranges(exams[-1])) else []),
             _league_section(run, decl),
         ]
     )
@@ -1483,7 +1466,7 @@ def _ranges(exam: dict[str, Any]) -> str:
         return ""
     head = "".join(f"<th>{escape(label)}</th>" for _, label, _ in RANGE_COLUMNS)
     return (
-        '<p class="muted">The range is the distance from the bot to its target (or goal) when the episode began.</p>'
+        '<p class="muted">Range buckets by initial distance to target or goal.</p>'
         f"<table><thead><tr><th>Range</th><th>Bot</th><th>Episodes</th>{head}"
         "<th>Drawn</th><th>Fell back</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
@@ -1493,37 +1476,33 @@ def _ranges(exam: dict[str, Any]) -> str:
 def _extra_sections(exams: list[dict[str, Any]], decl: dict[str, Any]) -> list[str]:
     stop, skills = _stopping(exams), _skills(exams[-1], decl)
     return [
-        *([_section("03", "How near does the bot stop to its goal?", stop)] if stop else []),
-        *([_section("04", "Which skill settings are weak?", skills)] if skills else []),
+        *([_section("03", "Stopping distance", stop)] if stop else []),
+        *([_section("04", "Skill breakdown", skills)] if skills else []),
     ]
 
 
 def _balance_section(run: Run, decl: dict[str, Any]) -> str:
     """How lopsided each level-1 setup is, when the run folder holds the exam's balance."""
     table = balance_section(run.folder) if int(decl.get("level", 0)) == 1 else ""
-    return _section("09", "Which setups are lopsided? (scripted win share by side)", table) if table else ""
+    return _section("09", "Setup balance (scripted vs. scripted)", table) if table else ""
 
 
 def _observations_section(run: Run, decl: dict[str, Any]) -> str:
     """The exam observations of a level-1 stage, when the run folder holds them."""
     table = observations_section(run.folder) if int(decl.get("level", 0)) == 1 else ""
-    return _section("06", "What did the bots do? (exam observations)", table) if table else ""
+    return _section("06", "Exam observations", table) if table else ""
 
 
 def _concentration_section(rows: list[dict[str, Any]], decl: dict[str, Any]) -> str:
     """The damage-concentration charts of a level-1 stage, when its rows hold them."""
     charts = concentration_charts(rows) if int(decl.get("level", 0)) == 1 else ""
-    return (
-        _section("10", "Did the damage focus on the kill? (share of damage into enemies who died)", charts)
-        if charts
-        else ""
-    )
+    return _section("10", "Damage concentration", charts) if charts else ""
 
 
 def _league_section(run: Run, decl: dict[str, Any]) -> str:
     """The win rate against each league member of a level-1 stage, when the run folder holds it."""
     table = league_section(run.folder) if int(decl.get("level", 0)) == 1 else ""
-    return _section("08", "Does the league cycle? (win rate against each pool member)", table) if table else ""
+    return _section("08", "League win rates", table) if table else ""
 
 
 def _skills(exam: dict[str, Any], decl: dict[str, Any]) -> str:
@@ -1580,7 +1559,7 @@ def _best_mark(run: Run, stage: str, step: int) -> str:
 
 def _replay_links(run: Run, exams: list[dict[str, Any]], stage: str = "") -> str:
     if stage in NO_REPLAY_STAGES:
-        return '<p class="empty">Grenade episodes are single throws, so this stage has no replay.</p>'
+        return '<p class="empty">No replays for grenade stages (single-throw episodes).</p>'
     items = []
     best = _best_step(run, stage)
     for exam in exams:
@@ -1597,7 +1576,7 @@ def _replay_links(run: Run, exams: list[dict[str, Any]], stage: str = "") -> str
         return '<p class="empty">No replays yet.</p>'
     jump = ""
     if best is not None and any(int(e["step"]) == best for e in exams):
-        jump = '<p><a href="#best-replays">best checkpoint\'s replays</a></p>'
+        jump = '<p><a href="#best-replays">Jump to best checkpoint</a></p>'
     return f'{jump}<ul class="replays">{"".join(items)}</ul>'
 
 
@@ -1605,7 +1584,7 @@ def _watch(run: Run, step: int) -> str:
     """A link to the replay in the player, once the checkpoint has one."""
     if step not in run.replay_steps:
         return ""
-    return f' · <a href="{player.link(step)}">watch the replay</a>'
+    return f' · <a href="{player.link(step)}">Watch replay</a>'
 
 
 def episode_ids(run: Run, stem: str) -> list[str]:
@@ -1637,11 +1616,11 @@ def _replay_files(run: Run, stem: str) -> list[str]:
     links = []
     step = int(stem[5:])
     if step in run.replay_steps:
-        links.append(f'<a class="btn" href="{player.link(step)}">watch in the player</a>')
+        links.append(f'<a class="btn" href="{player.link(step)}">Open in player</a>')
     for suffix in (".gif", ".mp4", ".json"):
         path = run.folder / "replays" / f"{stem}{suffix}"
         if path.is_file():
-            label = "download replay data" if suffix == ".json" else path.name
+            label = "Download JSON" if suffix == ".json" else path.name
             links.append(
                 f'<a class="btn" href="{_link(path, run)}" title="{escape(path.name, quote=True)}">{escape(label)}</a>'
             )
@@ -1695,18 +1674,18 @@ def _replay_cell(run: Run, step: int) -> str:
     """A link to the replay, or the reason why there is none."""
     if step in run.replay_steps:
         return (
-            f'<a class="play" href="{player.link(step)}" title="Watch this checkpoint\'s replay" '
-            f'aria-label="Watch the replay of step {step}">▶</a>'
+            f'<a class="play" href="{player.link(step)}" title="Open replay" '
+            f'aria-label="Open replay for step {step}">▶</a>'
         )
     path = run.folder / "replays" / f"step-{step:08d}.json"
     size = path.stat().st_size if path.is_file() else 0
     if size > player.MAX_BYTES:
         mib = 1 << 20
         return (
-            f'<span class="muted" title="The player opens files up to {player.MAX_BYTES // mib} MiB. '
-            f'Tick the checkpoint to download the file.">too large ({size / mib:.0f} MiB)</span>'
+            f'<span class="muted" title="Exceeds {player.MAX_BYTES // mib} MiB player limit; '
+            f'select checkpoint to download.">too large ({size / mib:.0f} MiB)</span>'
         )
-    return f'<span class="muted">{"not readable" if size else "none"}</span>'
+    return f'<span class="muted">{"unreadable" if size else "none"}</span>'
 
 
 def _stage_group(run: Run, stage: str, exams: list[dict[str, Any]], is_open: bool) -> str:
@@ -1808,13 +1787,13 @@ def _hold_out_gaps(run: Run) -> tuple[list[tuple[float, float]], list[tuple[floa
 def _gap_section(run: Run) -> str:
     gaps, marks, skipped = _hold_out_gaps(run)
     left_out = (
-        f"{skipped} checkpoint{' has' if skipped == 1 else 's have'} no gap (n/a): the training score is zero or "
-        "within its noise of zero."
+        f"{skipped} checkpoint{' has' if skipped == 1 else 's have'} no gap (n/a): training score is zero or "
+        "within noise."
         if skipped
         else ""
     )
     if not gaps:
-        return _section("GAP", "Is the bot memorising maps?", f'<p class="empty">{left_out}</p>') if skipped else ""
+        return _section("GAP", "Train vs. hold-out gap", f'<p class="empty">{left_out}</p>') if skipped else ""
     chart = line_chart(
         f"Hold-out differs from training by {gaps[-1][1]:.1f}% at step {gaps[-1][0]:.0f}",
         [Series("hold", tuple(gaps), bad=tuple(marks))],
@@ -1823,13 +1802,12 @@ def _gap_section(run: Run) -> str:
         unit="%",
         better="lower",
         sub=(
-            "Exam score on maps the bot trains on against maps it never sees, as the gap in % of the training "
-            "score. If the training score rises and the hold-out score does not, the bot is memorising maps, "
-            "not learning. A falling line is good: hold-out is keeping up with training. " + left_out
+            "Percentage gap between training and hold-out exam scores (lower is better; a rising gap indicates "
+            "overfitting to training maps). " + left_out
         ).strip(),
         floor_zero=True,
     )
-    return _section("GAP", "Is the bot memorising maps?", f'<div class="charts wide">{chart}</div>')
+    return _section("GAP", "Train vs. hold-out gap", f'<div class="charts wide">{chart}</div>')
 
 
 def _checkpoint_card(run: Run, exam: dict[str, Any], decl: dict[str, Any] | None, regressed: bool) -> str:
@@ -1867,9 +1845,8 @@ def _checkpoints(run: Run) -> str:
     )
     body = (
         '<div class="page-head"><span class="eyebrow">Checkpoint explorer</span><h1>Checkpoints</h1>'
-        '<p class="lede">Open a stage and tick checkpoints to see all their scores side by side. A red mark is a '
-        "regression: the stage's main metric falls below its best so far by more than chance. The checkpoints after "
-        "it have no mark until there is a new best.</p></div>"
+        '<p class="lede">Expand a stage and select checkpoints to compare scores side by side. Red marks indicate a '
+        "regression beyond exam noise from the best prior checkpoint.</p></div>"
         f"{_stage_groups(run)}"
         '<div class="compare-bar"><span class="status"></span>'
         '<button id="clear-picks" class="btn" type="button">Clear</button></div>'
@@ -1926,8 +1903,8 @@ def _run_info(run: Run) -> str:
         + _section(
             "COMP",
             "Compiles per checkpoint",
-            f'<div class="panel">{_compile_table(run.folder)}<p>After the first checkpoint of a stage this '
-            "should show nothing: a later compile means a program is built again.</p></div>",
+            f'<div class="panel">{_compile_table(run.folder)}<p>Should stay empty after a stage\'s first checkpoint; '
+            "later entries indicate JAX recompilation.</p></div>",
         )
         + _section("CFG", "Config", f'<div class="panel"><table class="config">{cfg}</table></div>'),
     )
@@ -1939,7 +1916,7 @@ def _episode_redirect(run: Run, step: int, k: str) -> str:
     body = (
         '<div class="page-head"><span class="eyebrow">Replay</span>'
         f"<h1>Step {step}, episode {escape(k)}</h1></div>"
-        f'<p>This episode plays in the replay player. <a class="btn primary" href="{target}">Open the player</a></p>'
+        f'<p>Redirecting to the replay player… <a class="btn primary" href="{target}">Open player</a></p>'
     )
     return _page(
         run, "Replay episode", "checkpoints.html", body, head=f'<meta http-equiv="refresh" content="0; url={target}">'

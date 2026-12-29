@@ -106,16 +106,16 @@ def _flawed_page(root: Path, ok: bool) -> str:
 
 def test_a_flawed_rule_judged_against_the_floor_says_so_when_it_holds_and_when_it_fails(tmp_path: Path) -> None:
     held = _flawed_page(tmp_path / "a", True)
-    assert "✔ holds: flawed benchmark, judged against its floor 0.05 (benchmark flawed)" in held
+    assert "✔ holds (flawed benchmark; judged against floor 0.05: benchmark flawed)" in held
     # The page text has no tags: the policy's rate, then the floor the rule was judged at, in the reference column.
     assert "0.9934 0.05 " in held
     failed = _flawed_page(tmp_path / "b", False)
-    assert "✘ fails: flawed benchmark, judged against its floor 0.05 (benchmark flawed)" in failed
+    assert "✘ fails (flawed benchmark; judged against floor 0.05: benchmark flawed)" in failed
 
 
 def test_a_flawed_rule_that_wants_a_lower_rate_says_ceiling() -> None:
     check = {"flaw": "x", "judged_at": 0.95, "ok": True, "better": "lower"}
-    assert "judged against its ceiling 0.95" in site._verdict_text(check)
+    assert "judged against ceiling 0.95" in site._verdict_text(check)
 
 
 def test_a_ladder_training_run_that_failed_its_ladder_rules_renders_as_failing(tmp_path: Path) -> None:

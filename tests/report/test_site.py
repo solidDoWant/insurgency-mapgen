@@ -332,7 +332,7 @@ def _exam(step: int, value: float, kinds: tuple[str, ...] | None = None) -> dict
 
 def test_stage_page_draws_the_exams_of_a_curriculum_written_run(tmp_path: Path) -> None:
     page = _movement_run(tmp_path, exams=[_exam(3, 0.4), _exam(6, 0.5)], state="training", metrics=None)
-    section = page[page.index("Did this stage really pass") :]
+    section = page[page.index("Pass verdict &amp; margins") :]
     assert section.count('data-kind="line"') == 16
     assert "No exam yet" not in page
     assert "No data yet" not in page
@@ -340,37 +340,37 @@ def test_stage_page_draws_the_exams_of_a_curriculum_written_run(tmp_path: Path) 
 
 def test_empty_training_boxes_name_the_missing_metrics_file(tmp_path: Path) -> None:
     page = _movement_run(tmp_path, exams=[_exam(3, 0.4)], state="training", metrics=None)
-    assert "no training metrics: this run writes no metrics.jsonl" in page
+    assert "no metrics.jsonl in run folder" in page
     assert page.count('<details class="empty-group">') == 1
 
 
 def test_empty_training_boxes_name_a_metrics_file_without_this_stage(tmp_path: Path) -> None:
     other = [{"stage": "level0-2-aim", "step": 1, "return": 1.0}]
     page = _movement_run(tmp_path, exams=[_exam(3, 0.4)], state="training", metrics=other)
-    assert "has no row with this stage" in page
+    assert "no rows for this stage in metrics.jsonl" in page
 
 
 def test_empty_training_boxes_name_a_stage_that_has_not_started(tmp_path: Path) -> None:
     page = _movement_run(tmp_path, exams=None, state="not started", metrics=None)
     assert "stage not started" in page
-    assert "writes no metrics.jsonl" not in page
+    assert "no metrics.jsonl" not in page
 
 
 def test_exam_section_says_the_exams_belong_to_other_stages(tmp_path: Path) -> None:
     other = {**_exam(3, 0.4), "stage": "level0-2-aim"}
     page = _movement_run(tmp_path, exams=[other], state="training", metrics=None)
-    assert "no exam for this stage yet: exams.json holds 1 exam(s), none for level0-1-movement" in page
+    assert "no exams for level0-1-movement yet (1 logged for other stages)" in page
 
 
 def test_exam_section_says_the_exam_file_holds_no_exam(tmp_path: Path) -> None:
     page = _movement_run(tmp_path, exams=[], state="training", metrics=None)
-    assert "no exam for this stage yet: exams.json holds no exam" in page
+    assert "no exams logged yet" in page
 
 
 def test_exam_boxes_without_values_say_the_exam_played_no_such_episode(tmp_path: Path) -> None:
     page = _movement_run(tmp_path, exams=[_exam(3, 0.4, kinds=("flat", "slope"))], state="training", metrics=None)
-    section = page[page.index("Did this stage really pass") :]
-    assert "hold no value for `reach_rate_drop`" in section
+    section = page[page.index("Pass verdict &amp; margins") :]
+    assert "not measured in 1 exam(s) (no matching episodes for `reach_rate_drop`)" in section
     assert section.count('data-kind="line"') == 7
 
 
@@ -430,7 +430,7 @@ def test_no_page_links_to_an_episode_page_or_says_mock_up(built: Path) -> None:
 def test_rules_table_judges_the_best_checkpoint_not_the_last(tmp_path: Path) -> None:
     exams = [_exam(3, 0.4), _exam(6, 0.95), _exam(9, 0.3)]
     page = _movement_run(tmp_path, exams=exams, state="training", metrics=None)
-    assert "must hold on the best checkpoint (step 6)" in page
+    assert "must pass on the best checkpoint (step 6)" in page
     assert "latest exam" not in page
 
 
@@ -455,7 +455,7 @@ def test_unmeasured_drop_rules_read_not_measured_even_from_an_old_curriculum_fil
 def test_ladder_rules_read_not_used_on_these_maps_and_are_not_counted(tmp_path: Path) -> None:
     page = _movement_run(tmp_path, exams=[_exam(3, 0.9)], state="training", metrics=None)
     text = _plain(page)
-    assert text.count("Not used: this run has ladder training off") == 1
+    assert text.count("Unused (ladder training disabled; excluded from pass count):") == 1
     assert "not measured: reach_rate_ladder" not in page
     movement = next(s for s in CURRICULUM if s.name == "level0-1-movement")
     assert f" of {len(movement.rules) - 3} rules pass" in text
@@ -491,7 +491,7 @@ def test_stage_page_draws_the_stopping_distance_with_the_reach_radius(tmp_path: 
     for split in ("training", "holdout"):
         exam[split]["policy"].update({"final_distance_flat": 21.5, "reach_radius": 48.0})
     page = _movement_run(tmp_path, exams=[exam], state="training", metrics=None)
-    section = page[page.index("How near does the bot stop") :]
+    section = page[page.index("Stopping distance") :]
     assert "reach radius 48" in section
     assert "Final distance to goal" in section
 
@@ -512,11 +512,11 @@ def test_level1_stage_page_shows_the_exam_observations_and_names_the_missing_fie
     pages = [_text(out / f"stage-{site.slug(n)}.html") for n in level1]
     assert pages, "the synthetic curriculum has a level-1 stage"
     html = pages[0]
-    assert "exam observations" in html
+    assert "Exam observations" in html
     assert "fired within window: 3" in html
     assert "not measured: damage below a kill &lt;b&gt;" in html
     level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
-    assert "exam observations" not in _text(out / f"stage-{site.slug(level0[0])}.html")
+    assert "Exam observations" not in _text(out / f"stage-{site.slug(level0[0])}.html")
 
 
 def test_level1_stage_page_shows_the_win_share_of_each_side_per_setup(tmp_path: Path) -> None:
@@ -533,11 +533,11 @@ def test_level1_stage_page_shows_the_win_share_of_each_side_per_setup(tmp_path: 
     site.write_site(folder, out)
     level1 = [d["name"] for d in _curriculum() if d.get("level") == 1]
     html = _text(out / f"stage-{site.slug(level1[0])}.html")
-    assert "lopsided" in html
+    assert "asymmetric setup" in html
     assert "ministry &lt;b&gt;" in html
     assert "take 25%, hold 62%" in html or "take 25%, hold 63%" in html
     level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
-    assert "lopsided" not in _text(out / f"stage-{site.slug(level0[0])}.html")
+    assert "asymmetric setup" not in _text(out / f"stage-{site.slug(level0[0])}.html")
 
 
 def _movement_decl() -> dict[str, Any]:
@@ -659,14 +659,14 @@ def test_stage_charts_mark_where_cloning_hands_over_to_ppo(tmp_path: Path) -> No
     ]
     page = _movement_run(tmp_path, exams=[_exam(4, 0.4)], state="training", metrics=rows)
     assert 'data-switch="4"' in page
-    assert "measured, not optimised" in page
+    assert "behavior cloning (BC) warm-start to PPO" in page
 
 
 def test_stage_charts_have_no_switch_mark_without_cloning(tmp_path: Path) -> None:
     rows = [{"stage": "level0-1-movement", "step": s, "phase": "ppo", "return": float(s)} for s in (2, 4)]
     page = _movement_run(tmp_path, exams=[_exam(4, 0.4)], state="training", metrics=rows)
     assert "data-switch" not in page
-    assert "measured, not optimised" not in page
+    assert "behavior cloning (BC) warm-start to PPO" not in page
 
 
 def _with_scripted_return(step: int, scripted: float | None) -> dict[str, Any]:
@@ -684,14 +684,14 @@ def test_return_chart_draws_the_latest_scripted_exam_return(tmp_path: Path) -> N
     page = _movement_run(tmp_path, exams=exams, state="training", metrics=rows)
     assert 'data-ref-bench="-7.5"' in page
     assert 'data-ref-bench-label="scripted controller (exam episodes)"' in page
-    assert "comparison is approximate" in page
+    assert "approximate comparison against training rollouts" in page
 
 
 def test_return_chart_has_no_scripted_line_without_a_scripted_return(tmp_path: Path) -> None:
     rows = [{"stage": "level0-1-movement", "step": s, "return": -50.0} for s in (2, 4)]
     page = _movement_run(tmp_path, exams=[_with_scripted_return(4, None)], state="training", metrics=rows)
     assert "scripted controller (exam episodes)" not in page
-    assert "comparison is approximate" not in page
+    assert "approximate comparison against training rollouts" not in page
 
 
 def test_level1_stage_page_shows_the_league_win_rates_and_escapes_names(tmp_path: Path) -> None:
@@ -707,12 +707,12 @@ def test_level1_stage_page_shows_the_league_win_rates_and_escapes_names(tmp_path
     site.write_site(folder, out)
     level1 = [d["name"] for d in _curriculum() if d.get("level") == 1]
     html = _text(out / f"stage-{site.slug(level1[0])}.html")
-    assert "win rate against each pool member" in html
+    assert "League win rates" in html
     assert "<td>25%</td>" in html
     assert "<td>75%</td>" in html
     assert "ckpt-&lt;b&gt;" in html
     level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
-    assert "win rate against each pool member" not in _text(out / f"stage-{site.slug(level0[0])}.html")
+    assert "League win rates" not in _text(out / f"stage-{site.slug(level0[0])}.html")
 
 
 def test_level1_stage_page_plots_the_damage_concentration_by_ratio_over_training(tmp_path: Path) -> None:
@@ -728,13 +728,13 @@ def test_level1_stage_page_plots_the_damage_concentration_by_ratio_over_training
     out = tmp_path / "site"
     site.write_site(folder, out)
     html = _text(out / f"stage-{site.slug(level1[0])}.html")
-    assert "Share of damage into enemies who died, at even numbers" in html
-    assert "Share of damage into enemies who died, when outnumbered" in html
-    assert "when outnumbering the enemy" not in html
+    assert "Damage concentration (even numbers)" in html
+    assert "Damage concentration (outnumbered)" in html
+    assert "Damage concentration (outnumbering)" not in html
     assert "<tr><td>10</td><td>0.25</td><td>0.5</td></tr>" in html
     assert "<tr><td>20</td><td>0.75</td><td></td></tr>" in html
     level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
-    assert "enemies who died" not in _text(out / f"stage-{site.slug(level0[0])}.html")
+    assert "Damage concentration" not in _text(out / f"stage-{site.slug(level0[0])}.html")
 
 
 def _pinned_stage_page(tmp_path: Path, edit: Any, examiner: Any) -> str:
@@ -767,7 +767,7 @@ def test_stage_page_shows_a_current_pinned_checkpoint_without_a_badge(tmp_path: 
 def test_stage_page_badges_a_refused_pinned_checkpoint_as_stale(tmp_path: Path) -> None:
     page = _pinned_stage_page(tmp_path, lambda d: d["layout"]["action_heads"].update(move=99), _never)
     assert '<span class="badge regression">[stale]</span>' in page
-    assert "<dt>Fields that differ</dt><dd>action_heads</dd>" in page
+    assert "<dt>Changed fields</dt><dd>action_heads</dd>" in page
 
 
 def test_stage_page_badges_a_pinned_checkpoint_whose_exams_failed_as_stale(tmp_path: Path) -> None:
@@ -902,7 +902,7 @@ def test_the_replay_column_links_to_the_player_or_says_why_there_is_no_replay(
     cells = dict(re.findall(r'data-row="(\d+)".*?<td>((?:(?!<td>).)*)</td></tr>', html))
     assert f'href="{player.link(4000)}"' in cells.pop("4000")
     assert "too large (3 MiB)" in cells.pop("4500")
-    assert "download replay data" in html
+    assert "Download JSON" in html
     assert cells
     assert all(">none<" in cell for cell in cells.values())
 
@@ -920,11 +920,11 @@ def test_stage_page_lists_each_weapon_class_with_its_scores_and_verdict(tmp_path
     out = tmp_path / "site"
     site.write_site(run, out)
     page = _plain(_text(out / "stage-level0-moving-targets.html"))
-    assert "Does it pass on every weapon class?" in page
+    assert "Weapon classes" in page
     assert "Class Learner Benchmark Verdict" in page
     assert "lmg 0.25 0.5 does not pass" in page
     assert "rifle 0.75 0.5 passes" in page
-    assert "Does it pass on every weapon class?" not in _plain(_text(built_page(tmp_path)))
+    assert "Weapon classes" not in _plain(_text(built_page(tmp_path)))
 
 
 def built_page(tmp_path: Path) -> Path:

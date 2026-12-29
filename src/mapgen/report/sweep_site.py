@@ -179,9 +179,9 @@ def _choice_html(status: dict[str, Any]) -> str:
     for c in found:
         small, large = c["smaller"], c["larger"]
         verdict = {
-            "larger won": "the larger won by more than the band",
-            "smaller won": "the smaller won by more than the band",
-            "tie": "a tie, so the smaller is kept",
+            "larger won": "larger won (> noise band)",
+            "smaller won": "smaller won (> noise band)",
+            "tie": "tie — kept smaller",
         }[c["outcome"]]
         rows.append(
             f"<tr><td>{escape(c['setting'])}</td>"
@@ -214,9 +214,9 @@ def alert(status: dict[str, Any]) -> str | None:
     noise = 0.0 if found is None else found[1]
     if max(float(t["score"]) for t in recent) <= float(top["score"]) + noise:
         return (
-            f"The search is not improving: the last {STALL_TRIALS} finished trials did not beat trial "
-            f"{top['number']} ({sweep_charts.number(float(top['score']))}) by more than its seed spread "
-            f"({sweep_charts.number(noise)})."
+            f"Search stalled: the last {STALL_TRIALS} finished trials failed to beat trial "
+            f"{top['number']} ({sweep_charts.number(float(top['score']))}) beyond its "
+            f"±{sweep_charts.number(noise)} seed spread."
         )
     return None
 
@@ -270,16 +270,16 @@ def _overview(status: dict[str, Any], up: str | None, ended: str = "") -> str:
     if _is_finished(status):
         tiles += site._stat("Status", "finished", f"<span data-when>{escape(f'ended {ended}')}</span>" if ended else "")
     else:
-        tiles += site._stat("Left", _seconds(status.get("remaining_seconds")), "an estimate")
+        tiles += site._stat("ETA", _seconds(status.get("remaining_seconds")), "estimated")
     raw_gpu = status.get("gpu")
     gpu: dict[str, Any] = raw_gpu if isinstance(raw_gpu, dict) else {}
     used, total = _num(gpu.get("memory_used_mb")), _num(gpu.get("memory_total_mb"))
-    memory = "" if used is None or total is None else f"{used:.0f} of {total:.0f} MB"
+    memory = "" if used is None or total is None else f"{used:.0f} / {total:.0f} MB"
     tiles += site._stat("GPU", escape(str(gpu.get("state", "unknown"))), escape(memory))
     stopped = status.get("stopped_because")
     note = (
         f'<p class="note smoke"><strong>Stopped:</strong> {escape(str(stopped))}. '
-        "Run the same start command to continue.</p>"
+        "Re-run the start command to resume.</p>"
         if stopped
         else ""
     )
@@ -290,11 +290,11 @@ def _overview(status: dict[str, Any], up: str | None, ended: str = "") -> str:
         if warning
         else ""
     )
+    seeds = _seeds_text(len(status.get("seeds") or []))
     head = (
         f'<div class="page-head"><span class="eyebrow">Sweep</span><h1>{escape(str(status.get("stage", "")))}</h1>'
-        '<p class="lede">Tuning one stage. Each trial is one setting run with '
-        f"{_seeds_text(len(status.get('seeds') or []))}; "
-        f"its score is the median over its seeds.</p>{note}</div>"
+        f'<p class="lede">Hyperparameter sweep for this stage. Each trial runs {seeds}; '
+        f"scored by median across seeds.</p>{note}</div>"
     )
     points = [(t["number"], float(t["score"])) for t in _finished(status)]
     chart = sweep_charts.best_over_trials(_best_title(points), points)
@@ -338,7 +338,7 @@ def _trials(folder: Path, status: dict[str, Any], seen: set[str]) -> str:
                 "Time",
                 *(f"{label} (last / worst)" for label in PPO_LABELS.values()),
                 *names,
-                "Why",
+                "Reason",
                 "Run pages",
             ]
         )
@@ -390,10 +390,10 @@ def _trials(folder: Path, status: dict[str, Any], seen: set[str]) -> str:
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
     return (
-        '<div class="page-head"><span class="eyebrow">Trials</span><h1>Every trial</h1>'
-        '<p class="lede">Click a column name to sort. Tick two or more trials and open the comparison. '
-        "A seed link opens that run's own dashboard.</p></div>"
-        '<p><a class="button" id="compare-link" href="compare.html">Compare the ticked trials</a></p>' + table
+        '<div class="page-head"><span class="eyebrow">Trials</span><h1>Trials</h1>'
+        '<p class="lede">Click column headers to sort. Select two or more trials to compare, or click a seed link '
+        "to open its run dashboard.</p></div>"
+        '<p><a class="button" id="compare-link" href="compare.html">Compare selected trials</a></p>' + table
     )
 
 
@@ -413,13 +413,13 @@ def _charts(status: dict[str, Any]) -> str:
     lead = ""
     if clean:
         top = max(clean.items(), key=lambda kv: (kv[1], kv[0]))
-        lead = f"Parameter importance: {top[0]} matters most"
+        lead = f"Parameter importance (top: {top[0]})"
     else:
         lead = "Parameter importance"
     return (
-        '<div class="page-head"><span class="eyebrow">Charts</span><h1>Which settings matter</h1>'
-        '<p class="lede">Each dot is a finished trial; the ringed dot is the best. Importance is computed by Optuna '
-        "(PED-ANOVA) and stored in the status file.</p></div>"
+        '<div class="page-head"><span class="eyebrow">Charts</span><h1>Parameter importance</h1>'
+        '<p class="lede">Each dot is a completed trial (ringed = chosen). Importance computed via Optuna '
+        "PED-ANOVA.</p></div>"
         f'<div class="charts wide">{sweep_charts.importance_bars(lead, clean)}</div>'
         f'<div class="charts" style="margin-top:1rem">{"".join(parts)}</div>'
     )
@@ -500,8 +500,8 @@ def _compare(folder: Path, status: dict[str, Any]) -> str:
     chart = sweep_charts.curves(f"Learning curves: {key or 'exam metric'} on the hold-out maps", series, key or "value")
     return (
         '<div class="page-head"><span class="eyebrow">Compare</span><h1>Trials side by side</h1>'
-        '<p class="lede">Pick two or more trials. Exam numbers are the last exam on the hold-out maps, averaged '
-        "over the trial's seeds. The curves are the same metric at each exam.</p></div>"
+        '<p class="lede">Select two or more trials. Scores show the final hold-out exam averaged across seeds; '
+        "curves track that metric over training.</p></div>"
         f'<div class="picks" id="picks">{picks}</div>'
         f'<div class="charts wide" id="compare-chart">{chart}</div>'
         '<section class="section"><div class="section-head"><span class="qnum">EXAMS</span><h2>Exam results</h2></div>'
@@ -622,7 +622,7 @@ def _root_page(rows: list[tuple[str, str, str]]) -> str:
         '<link rel="stylesheet" href="site.css"></head><body>'
         '<header class="top"><span class="brand">Training</span><nav><a href="index.html" aria-current="page">'
         'Sweeps and runs</a></nav><button class="theme-toggle" type="button">Theme: auto</button></header>'
-        '<main><div class="page-head"><span class="eyebrow">Top level</span><h1>Sweeps and runs</h1></div>'
+        '<main><div class="page-head"><span class="eyebrow">Dashboard</span><h1>Sweeps and runs</h1></div>'
         f'<div class="scroll"><table class="data"><tr><th>Name</th><th>Kind</th><th>State</th></tr>{body}</table></div>'
         '</main><script src="site.js"></script></body></html>\n'
     )

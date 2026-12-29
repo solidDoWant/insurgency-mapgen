@@ -155,7 +155,7 @@ def score_against_setting(title: str, name: str, points: list[tuple[float, float
 def importance_bars(title: str, importance: dict[str, float]) -> str:
     """Horizontal bars of how much each setting explains the score, the largest first."""
     if not importance:
-        return empty(title, "Not enough finished trials yet.")
+        return empty(title, "Not enough completed trials yet.")
     items = sorted(importance.items(), key=lambda kv: (-kv[1], kv[0]))
     peak = max(v for _, v in items) or 1.0
     row_h = 24

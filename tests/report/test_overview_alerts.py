@@ -161,7 +161,7 @@ def test_settings_that_never_change_raise_no_stall_alert(tmp_path: Path) -> None
 def test_an_equal_return_or_exam_score_raises_a_stall_alert(tmp_path: Path) -> None:
     for key in ("return", "hit_rate", "policy_loss"):
         page = site.overview(_overview_run(tmp_path, _rows(**{key: 1.0, "epochs": 4.0})))
-        assert f"<code>{key}</code> has not changed" in page
+        assert f"<code>{key}</code> unchanged for the last 3 logs." in page
         assert "<code>epochs</code>" not in page
 
 
