@@ -238,7 +238,7 @@ def test_the_return_of_an_episode_comes_from_the_trajectory_file(run: Path, tmp_
 
 def test_the_legend_names_every_mark_the_map_draws(run: Path, tmp_path: Path) -> None:
     page = _page(run, tmp_path)
-    legend = page[page.index('id="legend"') : page.index('id="inspector"')]
+    legend = page[page.index('id="legend"') : page.index('id="keys-button"')]
     for name in ("Path taken", "Scripted path", "Aim line", "Target", "Start", "Goal", "Walls and height"):
         assert f"{name}:" in legend
     assert legend.count("title=") == len(player.LEGEND)
@@ -378,13 +378,12 @@ def test_outside_areas_and_outline_reach_the_page_and_malformed_rows_are_dropped
     assert checkpoint["maps"]["0"]["outline"] == [[-32.0, -32.0, 32.0, 32.0]]
 
 
-def test_the_view_switch_is_in_the_control_bar_and_the_3d_frame_sits_beside_the_2d_views(run: Path) -> None:
+def test_the_page_is_a_strip_the_views_the_side_panel_and_a_dock(run: Path) -> None:
     body = player.page_body(run, live=False)
-    bar = body[body.index('id="player-bar"') : body.index('id="stage"')]
-    assert 'id="mode-both"' in bar
-    assert 'id="play"' in bar
-    stage = body[body.index('id="stage"') :]
-    assert stage.index('id="views"') < stage.index('id="view3d"') < stage.index('id="legend"')
+    places = [f'id="{name}"' for name in ("player-top", "mode-both", "stage", "views", "view3d", "side", "player-bar",
+                                          "scrub", "play", "legend")]  # fmt: skip
+    found = [body.index(place) for place in places]
+    assert found == sorted(found)  # the strip, the views, the side panel, the dock
 
 
 def test_the_legend_names_walls_drops_and_heights() -> None:

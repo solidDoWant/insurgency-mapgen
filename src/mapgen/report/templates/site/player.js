@@ -9,7 +9,7 @@
     "pick-bot": ["select"], "pick-side": ["select"], "log-player": ["select"], "wall-pin": ["select"],
     speed: ["select"], scrub: ["input", "range"], "past-end": ["input", "checkbox"], "show-shots": ["input", "checkbox"],
     "cam-eye": ["input", "checkbox"], "cam-follow": ["input", "checkbox", true], "layer-route": ["input", "checkbox", true],
-    "layer-bot": ["input", "checkbox", true], "layer-target": ["input", "checkbox", true] };
+    "layer-bot": ["input", "checkbox", true], "layer-target": ["input", "checkbox", true], legend: ["details"] };
   var stubs = {};
   function byId(id) {
     var node = document.getElementById(id) || stubs[id];
@@ -174,62 +174,95 @@
     });
     return points;
   }
-  // The match banner and the card of the picked player sit above both views, so they show in 3D alone too.
-  function matchText(view, i) {
+  // How the match stands at frame `i`, short: it goes in the strip at the top and, when two are compared, above each map.
+  function matchParts(view, i) {
     var pl = view.ep.players, n = pl.objectives.length, stage = pl.stage[i];
     var count = function (side) {
       var all = pl.list.filter(function (p) { return sideOf(pl, p) === side; });
       return all.filter(function (p) { return p.alive[i]; }).length + "/" + all.length;
     };
-    return (stage < n ? "Objective " + String.fromCharCode(65 + stage) + " of " + n + ": " +
-      Math.round(pl.progress[i] * 100) + "%" : "All objectives taken") + " · attackers " + count("attacker") +
-      " alive · defenders " + count("defender") + " alive · " + (i * view.ck.dt).toFixed(1) + " s" +
-      (i >= view.ep.bot.length - 1 ? " · " + pl.outcome : "");
+    return [["", stage < n ? "Objective " + String.fromCharCode(65 + stage) + " of " + n + ": " +
+      Math.round(pl.progress[i] * 100) + "%" : "All objectives taken"],
+    ["attacker", "Attackers " + count("attacker")], ["defender", "Defenders " + count("defender")]].concat(
+      i >= view.ep.bot.length - 1 ? [["", pl.outcome]] : []);
   }
-  // The held weapon and its basic stats; "" when the replay names no weapon for the player's row.
-  function weaponText(pl, p, i) {
+  // The held weapon: its name and its basic stats as [name, value]; null when the replay names no weapon for the
+  // player's row.
+  function weaponOf(pl, p, i) {
     var w = p.weapon && pl.weapons && pl.weapons[p.weapon[i]];
-    if (!w) { return ""; }
+    if (!w) { return null; }
     var stats = [];
-    if (w["class"]) { stats.push(w["class"].replace(/_/g, " ")); }
-    if (w.ammo) { stats.push(w.ammo); }
-    if (w.clip) { stats.push("clip " + w.clip); }
-    if (w.rpm) { stats.push(w.rpm + " RPM"); }
-    if (w.fire_modes) { stats.push(w.fire_modes.join("/")); }
-    if (w.pellets > 1) { stats.push(w.pellets + " pellets"); }
-    if (w.spread !== undefined) { stats.push("spread " + w.spread + "°"); }
-    return w.name.replace(/^weapon_/, "") + (stats.length ? " (" + stats.join(", ") + ")" : "");
+    if (w["class"]) { stats.push(["Class", w["class"].replace(/_/g, " ")]); }
+    if (w.ammo) { stats.push(["Ammo", w.ammo]); }
+    if (w.clip) { stats.push(["Magazine", String(w.clip)]); }
+    if (w.rpm) { stats.push(["Rate", w.rpm + " RPM"]); }
+    if (w.fire_modes) { stats.push(["Fire modes", w.fire_modes.join(", ")]); }
+    if (w.pellets > 1) { stats.push(["Pellets", String(w.pellets)]); }
+    if (w.spread !== undefined) { stats.push(["Spread", w.spread + "°"]); }
+    return { name: w.name.replace(/^weapon_/, ""), stats: stats };
   }
-  function cardText(ep, k, i) {
-    var p = ep.players.list[k], parts = [namesOf(ep)[k]], badge = badgeOf(p, i), lean = leanLabel(p, i);
-    if (!p.alive[i]) { parts.push("dead"); return parts.join(" · "); }
-    if (p.health) { parts.push("HP " + Math.round(p.health[i])); }
-    var gun = weaponText(ep.players, p, i);
-    if (gun) { parts.push(gun); }
-    if (p.clip) { parts.push("ammo " + p.clip[i] + (p.reserve ? " + " + p.reserve[i] : "")); }
-    parts.push(STANCE_NAMES[p.stance[i]] || "standing");
-    if (lean) { parts.push(lean); }
-    if (p.speed) { parts.push("speed " + Math.round(p.speed[i])); }
-    if (badge) { parts.push(badge === "RLD" ? "reloading" : "magazine empty"); }
-    return parts.join(" · ");
+  function setText(node, text) { if (node.textContent !== text) { node.textContent = text; } }
+  function setMeter(id, share, text) {
+    var box = byId(id), fill = box.querySelector(".fill"), value = box.querySelector(".v");
+    if (!fill || !value) { return; }
+    fill.style.width = Math.round(Math.max(0, Math.min(1, share)) * 100) + "%";
+    setText(value, text);
+  }
+  var card = byId("bot-card"), cardSpec = byId("card-spec"), specOf = "";
+  function drawCard(ep, k, i) {
+    var pl = ep.players, p = pl.list[k], alive = !!p.alive[i], badge = badgeOf(p, i), lean = leanLabel(p, i);
+    setText(byId("card-id"), idsOf(pl)[k]);
+    setText(byId("card-team"), sideOf(pl, p) === "attacker" ? "Attacker" : "Defender");
+    card.className = sideOf(pl, p) + (alive ? "" : " dead");
+    byId("card-model").hidden = !p.model;
+    setMeter("card-hp", alive && p.health ? p.health[i] / 100 : 0,
+      !alive ? "dead" : p.health ? String(Math.round(p.health[i])) : "not recorded");
+    var clip = p.clip ? p.clip[i] : null, size = p.clip_size ? p.clip_size[i] : 0;
+    setMeter("card-ammo", alive && clip !== null && size ? clip / size : 0,
+      clip === null ? "not recorded" : !alive ? "" : clip + (size ? "/" + size : "") + (p.reserve ? " + " + p.reserve[i] : ""));
+    setText(byId("card-stance"), alive ? STANCE_NAMES[p.stance[i]] || "standing" : "dead");
+    setText(byId("card-lean"), lean || "No lean");
+    byId("card-lean").classList.toggle("off", !lean);
+    setText(byId("card-speed"), "speed " + (p.speed && alive ? Math.round(p.speed[i]) : "–"));
+    setText(byId("card-badge"), badge === "RLD" ? "reloading" : badge ? "empty" : "");
+    var gun = weaponOf(pl, p, i), key = JSON.stringify(gun);
+    if (specOf === key) { return; }
+    specOf = key;
+    setText(byId("card-weapon"), gun ? gun.name : "weapon not recorded");
+    byId("card-weapon").disabled = !gun || !gun.stats.length;
+    cardSpec.replaceChildren();
+    (gun ? gun.stats : []).forEach(function (stat) {
+      var dt = document.createElement("dt"), dd = document.createElement("dd");
+      dt.textContent = stat[0]; dd.textContent = stat[1];
+      cardSpec.appendChild(dt); cardSpec.appendChild(dd);
+    });
+  }
+  // The buttons of the card show what is on: the camera that the 3D view uses, and the path on the map.
+  function syncCard() {
+    Array.prototype.forEach.call(document.querySelectorAll("[data-card]"), function (b) {
+      b.setAttribute("aria-pressed", String(shows3d() && camMode === b.getAttribute("data-card")));
+    });
+    byId("card-path").setAttribute("aria-pressed", String(layerOn("bot")));
+  }
+  function showMatch(box, view) {
+    var parts = view.ep && view.ep.players ?
+      matchParts(view, Math.min(Math.floor(state.frame), view.ep.bot.length - 1)) : [];
+    while (box.children.length > parts.length) { box.removeChild(box.lastChild); }
+    parts.forEach(function (part, k) {
+      var node = box.children[k] || box.appendChild(document.createElement("span"));
+      node.className = part[0];
+      setText(node, part[1]);
+    });
+    return parts.map(function (part) { return part[1]; }).join(" · ");
   }
   function drawBanner() {
-    var lines = [];
-    ["a", "b"].forEach(function (side) {
-      var v = views[side];
-      if (!v.ep || !v.ep.players) { return; }
-      var i = Math.min(Math.floor(state.frame), v.ep.bot.length - 1);
-      lines.push((views.b.ep ? "Step " + v.ck.step + ": " : "") + matchText(v, i));
-    });
-    var box = byId("match-banner"), card = byId("bot-card");
+    var banner = byId("match-banner"), match = byId("match-line");
+    match.title = showMatch(match, views.a);
+    banner.hidden = !match.title;
+    ["a", "b"].forEach(function (side) { showMatch(byId("now-" + side), views[side]); });
     var ep = views[state.side].ep, chosen = !!(state.picked && ep && ep.players);
-    var changed = box.hidden !== !lines.length || card.hidden !== !chosen;
-    box.hidden = !lines.length;
-    byId("match-line").textContent = lines.join("  |  ");
     card.hidden = !chosen;
-    byId("bot-card-text").textContent =
-      chosen ? cardText(ep, state.bot, Math.min(Math.floor(state.frame), ep.bot.length - 1)) : "";
-    if (changed) { fitStage(); }
+    if (chosen) { drawCard(ep, state.bot, Math.min(Math.floor(state.frame), ep.bot.length - 1)); syncCard(); }
   }
   var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
   var views = {
@@ -320,6 +353,7 @@
   function showCamera(mode) {
     camMode = mode;
     camButtons.forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-cam") === mode)); });
+    syncCard();
   }
   function setCamera(mode) { showCamera(mode); sendCamera(null, true); }
   camButtons.forEach(function (b) {
@@ -328,10 +362,14 @@
   Array.prototype.forEach.call(document.querySelectorAll("[data-card]"), function (b) {
     b.addEventListener("click", function () {
       // The card may be of the second checkpoint; the 3D view shows the first, with the same players.
+      var on = b.getAttribute("aria-pressed") === "true";
       if (!shows3d()) { setMode("both"); }
-      setCamera(b.getAttribute("data-card"));
+      setCamera(on ? "free" : b.getAttribute("data-card"));
     });
   });
+  byId("card-path").addEventListener("click", function () { byId("layer-bot").click(); });
+  byId("card-inspect").addEventListener("click", function () { openDrawer(true); showTab("inspector"); });
+  byId("card-close").addEventListener("click", function () { state.picked = false; fillBots(); draw(); inspect(); });
   // Pick a player, and with `camera` also move the 3D camera to it.
   function choosePlayer(bot, side, camera) {
     state.bot = bot; state.side = side; state.picked = true; fillBots(); draw(); inspect();
@@ -362,6 +400,7 @@
       byId("mode-" + m).setAttribute("aria-pressed", String(m === mode));
     });
     byId("camera-tools").hidden = mode === "2d";
+    syncCard();
     if (shows3d() && !view3d.frame.getAttribute("src")) {
       var address = viewerAddress();
       if (address) { view3d.frame.setAttribute("src", address); }
@@ -409,7 +448,7 @@
   function drawEnd() {
     var end = endOf(), last = frames() - 1;
     endStrip.hidden = !end;
-    endNote.textContent = end ? endText(end) : "";
+    endNote.textContent = endNote.title = end ? endText(end) : "";
     if (!end) { return; }
     var share = last > 0 ? Math.min(end.tick, last) / last * 100 : 100;
     endLive.style.width = share + "%";
@@ -525,8 +564,9 @@
     ["a", "b"].forEach(function (side) {
       var v = views[side];
       v.title.textContent = v.ck ? "Step " + v.ck.step + ", episode " + state.episode : "";
+      v.score.hidden = !v.ck;
       v.note.textContent = v.ck && !v.ep ? "This checkpoint has no episode " + state.episode + "." : "";
-      v.score.textContent = v.ep ? scoreText(v) : "";
+      v.score.textContent = v.ep ? (views.b.ck ? "Step " + v.ck.step + ". " : "") + scoreText(v) : "";
     });
     if (views.a.ep && views.b.ep && views.a.ep.seed !== null && views.b.ep.seed !== null &&
         views.a.ep.seed !== views.b.ep.seed) {
@@ -898,18 +938,63 @@
   function fitCanvas(canvas) {
     if (window.innerWidth <= 1000) { canvas.width = 960; canvas.height = 640; return; }
     var w = Math.round(canvas.clientWidth), h = Math.round(canvas.clientHeight);
-    if (w >= 200 && h >= 200 && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
+    if (w >= 50 && h >= 50 && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
   }
-  // The views take the viewport height below the header and the control bar, so no scrolling is needed to see them.
-  function fitStage() {
-    var stage = byId("stage");
-    if (window.innerWidth <= 1000) { stage.style.height = ""; sideColumn.style.height = ""; return; }
-    var top = stage.getBoundingClientRect().top + window.scrollY;
-    stage.style.height = Math.max(420, window.innerHeight - top - 10) + "px";
-    sideColumn.style.height = stage.style.height;
+  // The style sheet gives the views the height that the strip and the dock leave. A map whose box changes its size
+  // (the window, the side panel, a note above the page) is drawn again.
+  if (window.ResizeObserver) {
+    var fitted = new ResizeObserver(function () { draw(); });
+    ["a", "b"].forEach(function (side) { fitted.observe(views[side].canvas); });
+    fitted.observe(timeline);
   }
-  window.fitStage = fitStage;
-  window.addEventListener("resize", function () { fitStage(); draw(); });
+  window.addEventListener("resize", function () { draw(); });
+
+  // The panel beside the views: three tabs, and a button that hides it.
+  var sideColumn = byId("side"), drawerToggle = byId("drawer-toggle");
+  var tabs = Array.prototype.slice.call(document.querySelectorAll("#tabs [role=tab]"));
+  function openDrawer(open) {
+    sideColumn.hidden = !open;
+    drawerToggle.setAttribute("aria-expanded", String(open));
+    draw();
+  }
+  function showTab(name) {
+    tabs.forEach(function (tab) {
+      var on = tab.id === "tab-" + name;
+      tab.setAttribute("aria-selected", String(on));
+      tab.tabIndex = on ? 0 : -1;
+      byId(tab.getAttribute("aria-controls")).hidden = !on;
+    });
+    draw();
+  }
+  drawerToggle.addEventListener("click", function () { openDrawer(sideColumn.hidden); });
+  tabs.forEach(function (tab, k) {
+    tab.addEventListener("click", function () { showTab(tab.id.slice(4)); });
+    tab.addEventListener("keydown", function (e) {
+      var to = { ArrowLeft: k - 1, ArrowRight: k + 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (to === undefined) { return; }
+      e.preventDefault(); e.stopPropagation(); // these keys move the timeline elsewhere
+      to = tabs[(to + tabs.length) % tabs.length];
+      to.focus(); showTab(to.id.slice(4));
+    });
+  });
+  // The menus of the dock: one is open at a time, and Escape or a click beside it closes it.
+  var menus = Array.prototype.slice.call(document.querySelectorAll("#player-bar details.pop"));
+  menus.forEach(function (menu) {
+    menu.addEventListener("toggle", function () {
+      if (menu.open) { menus.forEach(function (other) { if (other !== menu) { other.open = false; } }); keysHelp.hidden = true; }
+    });
+  });
+  document.addEventListener("pointerdown", function (e) {
+    menus.forEach(function (menu) { if (!menu.contains(e.target)) { menu.open = false; } });
+  });
+  window.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") { return; }
+    menus.forEach(function (menu) {
+      if (menu.open && menu.contains(document.activeElement)) { menu.firstElementChild.focus(); }
+      menu.open = false;
+    });
+    keysHelp.hidden = true;
+  });
   // Controls and legend marks that belong to the target are hidden when no episode on show has one.
   function showTargetControls() {
     var any = ["a", "b"].some(function (side) {
@@ -924,8 +1009,7 @@
     document.querySelectorAll("[data-old-only]").forEach(function (node) { node.hidden = allMany; });
     pickSide.hidden = allMany && state.stepB === null;
   }
-  var sideColumn = byId("side");
-  // The side roster of a replay with every player: A0.. and D0.., each with its health, stance and state.
+  // The roster of a replay with every player: A0.. and D0.., each with its health, stance and state.
   var roster = byId("roster"), rosterRows = [], rosterOf = null;
   function span(parent, name) {
     var node = document.createElement("span");
@@ -951,7 +1035,7 @@
   }
   function drawRoster() {
     var ep = views[state.side].ep, pl = ep && ep.players;
-    sideColumn.hidden = !pl;
+    roster.hidden = !pl;
     if (!pl) { return; }
     if (rosterOf !== pl) { rosterOf = pl; buildRoster(pl); }
     var i = Math.min(Math.floor(state.frame), ep.bot.length - 1);
@@ -965,14 +1049,13 @@
       parts.row.setAttribute("aria-pressed", String(state.picked && state.bot === k));
     });
   }
-  roster.addEventListener("toggle", function () { draw(); });
 
   // The log of the match beside the views: every event the replay holds, in order of time, filtered by type and
   // player. The rows of the latest moment at or before the frame are marked and kept in sight.
   var logRows = byId("log-rows"), logNote = byId("log-note");
   var logPlayer = byId("log-player");
   var logTypes = Array.prototype.slice.call(document.querySelectorAll("[data-log]"));
-  var logOf = null, logDt = 0, logShown = [], logNow = [0, 0];
+  var logSeen = false, logOf = null, logDt = 0, logShown = [], logNow = [0, 0];
   function logText(ep, e, weapons) {
     var pl = ep.players, ids = idsOf(pl), name = function (k) { return ids[k] || "a player"; };
     if (e.type === "capture") {
@@ -1022,8 +1105,13 @@
       "This replay holds no events.";
   }
   function drawLog() {
-    var view = views[state.side], ep = view.ep;
-    if (!ep || !ep.players) { return; }
+    var view = views[state.side], ep = view.ep, core = !!(ep && ep.players);
+    byId("log-types").hidden = byId("log-who").hidden = !core;
+    if (!core) {
+      logOf = null; logShown = []; logNow = [0, 0]; logRows.replaceChildren();
+      logNote.textContent = "This replay has no list of events. The Inspector shows the events of a bot.";
+      return;
+    }
     if (logOf !== ep) {
       logOf = ep; logDt = view.ck.dt;
       var chosen = logPlayer.value;
@@ -1041,12 +1129,15 @@
     }
     var from = low;
     while (from > 0 && logShown[from - 1].tick === logShown[low - 1].tick) { from -= 1; }
-    if (from === logNow[0] && low === logNow[1]) { return; }
+    // A hidden list has no place to scroll to, so it catches up when its tab opens.
+    var seen = logRows.clientHeight > 0;
+    if (from === logNow[0] && low === logNow[1] && logSeen === seen) { return; }
+    logSeen = seen;
     logShown.slice(logNow[0], logNow[1]).forEach(function (item) { item.row.removeAttribute("aria-current"); });
     logNow = [from, low];
     logShown.slice(from, low).forEach(function (item) { item.row.setAttribute("aria-current", "true"); });
     // Only the list scrolls, never the page.
-    if (low > from) {
+    if (low > from && seen) {
       var box = logRows.getBoundingClientRect(), top = logShown[from].row.getBoundingClientRect().top;
       var bottom = logShown[low - 1].row.getBoundingClientRect().bottom;
       if (top < box.top || bottom > box.bottom) { logRows.scrollTop += top - box.top - box.height / 3; }
@@ -1056,8 +1147,8 @@
   logTypes.forEach(function (box) { box.addEventListener("change", refilter); });
   logPlayer.addEventListener("change", refilter);
 
-  // The kills, deaths and captures of the whole match, under the frame slider.
-  var eventBox = byId("event-marks"), eventsOf = null;
+  // The kills, deaths and captures of the whole match, under the timeline.
+  var eventBox = byId("event-marks"), eventsOf = null, eventsLast = 0;
   var MATCH_EVENTS = ["kill", "death", "capture"];
   function matchEvents() {
     var ep = views[state.side].ep;
@@ -1074,13 +1165,12 @@
     return name(e.bot) + " died" + (e.killer === undefined ? "" : ", killed by " + name(e.killer)) + when;
   }
   function drawEvents() {
-    var ep = views[state.side].ep, pl = ep && ep.players, bar = byId("player-bar");
-    bar.classList.toggle("core", !!pl);
+    var ep = views[state.side].ep, pl = ep && ep.players;
     eventBox.hidden = !pl;
     if (!pl) { return; }
     var last = Math.max(frames() - 1, 1);
-    if (eventsOf !== pl) {
-      eventsOf = pl;
+    if (eventsOf !== pl || eventsLast !== last) {
+      eventsOf = pl; eventsLast = last;
       eventBox.replaceChildren();
       matchEvents().forEach(function (e) {
         var mark = document.createElement("button"), who = pl.list[e.bot];
@@ -1090,14 +1180,11 @@
         mark.setAttribute("aria-label", mark.title);
         mark.setAttribute("data-frame", String(e.tick));
         mark.style.setProperty("--at", Math.max(0, Math.min(1, e.tick / last)));
-        mark.addEventListener("click", function () { stop(); jump(e.tick); });
+        // The timeline takes the focus, so that Space plays from here and does not press the mark again.
+        mark.addEventListener("click", function () { stop(); jump(e.tick); scrub.focus(); });
         eventBox.appendChild(mark);
       });
     }
-    // Laid out under the slider, wherever the bar has put it.
-    eventBox.style.left = scrub.offsetLeft + "px";
-    eventBox.style.top = (scrub.offsetTop + scrub.offsetHeight) + "px";
-    eventBox.style.width = scrub.offsetWidth + "px";
   }
   function toEvent(direction) {
     var here = Math.floor(state.frame);
@@ -1180,7 +1267,7 @@
       if (v.ep.players) {
         drawObjectives(g, v.ep.players, i, to, Math.min(v.canvas.width / (b.x1 - b.x0), v.canvas.height / (b.y1 - b.y0)));
         points = drawPlayers(g, v.ep.players, i, to);
-        v.score.textContent = playersText(v.ep, i);
+        setText(v.score, (views.b.ck ? "Step " + v.ck.step + ". " : "") + playersText(v.ep, i));
       } else { dot(g, bot, "#2a5db0", 6, false); }
       if (hasTarget && v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
       var chosen = state.picked && state.side === side ? points[state.bot] : null;
@@ -1198,12 +1285,15 @@
       ]).concat(goal ? [{ p: goal, text: v.ep.goal ? "Goal: the point the route is scored to" : "Goal: end of the drawn route (goal not recorded)" }] : []);
     });
     scrub.value = String(Math.floor(state.frame));
+    byId("track").style.setProperty("--now", frames() > 1 ? Math.floor(state.frame) / (frames() - 1) : 0);
     var dtNow = (views.a.ck || views.b.ck || { dt: 0.1 }).dt;
     var endNow = endOf();
     frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1) + " · " +
       (Math.floor(state.frame) * dtNow).toFixed(1) + " s · " + speed.options[speed.selectedIndex].text +
       (endNow && Math.floor(state.frame) === endNow.tick ? " (" + (endNow.kind === "goal" ? "goal reached, episode over" :
         "time limit") + ")" : endNow && endNow.kind === "goal" && state.frame > endNow.tick ? " (frozen: episode over)" : "");
+    scrub.setAttribute("aria-valuetext", "frame " + Math.floor(state.frame) + ", " +
+      (Math.floor(state.frame) * dtNow).toFixed(1) + " s");
     drawEnd();
     drawTimeline();
     sync3d();
@@ -1279,14 +1369,15 @@
     return ep.players && !showShots.checked ? list.filter(function (m) { return m.type !== "shot"; }) : list;
   }
   showShots.addEventListener("change", function () { drawTimeline(); });
+  var marksOn = "";
   function drawTimeline() {
+    if (timeline.clientWidth > 0) { timeline.width = timeline.clientWidth; }
     var g = timeline.getContext("2d");
     var w = timeline.width, h = timeline.height;
     g.clearRect(0, 0, w, h);
     g.fillStyle = css("--panel-2", "#fafafa"); g.fillRect(0, 0, w, h);
     var ep = current();
-    marksBox.replaceChildren();
-    if (!ep || !state.picked) { return; }
+    if (!ep || !state.picked) { marksBox.replaceChildren(); marksOn = ""; return; }
     showShots.parentNode.hidden = !ep.players;
     var shown = (ep.marks[String(state.bot)] || []).length > 0 ||
       ["health", "magazine"].some(function (name) { return ep.full.fields.indexOf(name) >= 0; });
@@ -1300,8 +1391,12 @@
       var top = Math.max.apply(null, values.concat([1]));
       line(g, values.map(function (v, t) { return [x(t), h - 14 - v / top * (h - 30)]; }), pair[1], 2);
     });
-    marksOf(ep).forEach(function (mark) {
+    // The buttons stay while the marks are the same, so a click while the replay plays still meets its button.
+    var marks = marksOf(ep), key = JSON.stringify(marks), fresh = key !== marksOn;
+    if (fresh) { marksBox.replaceChildren(); marksOn = key; }
+    marks.forEach(function (mark) {
       g.fillStyle = "#c33"; g.fillRect(x(mark.frame) - 1, h - 12, 3, 12);
+      if (!fresh) { return; }
       var b = document.createElement("button");
       b.type = "button";
       b.textContent = mark.type + " at tick " + mark.frame;
@@ -1429,7 +1524,10 @@
   }
   window.playerKey = handleKey;
   var keysHelp = byId("keys-help");
-  byId("keys-button").addEventListener("click", function () { keysHelp.hidden = !keysHelp.hidden; });
+  byId("keys-button").addEventListener("click", function () {
+    keysHelp.hidden = !keysHelp.hidden;
+    if (!keysHelp.hidden) { menus.forEach(function (menu) { menu.open = false; }); }
+  });
   window.addEventListener("keydown", function (e) {
     var tag = e.target && e.target.tagName;
     if (e.ctrlKey || e.metaKey || e.altKey || tag === "SELECT" || tag === "TEXTAREA" ||
@@ -1532,6 +1630,5 @@
       .forEach(function (button) { button.disabled = true; button.title = "No 3D maps on this page."; });
   }
   setMode("both");
-  fitStage();
   draw();
 })();
