@@ -252,7 +252,7 @@ FAMILIES: Final[tuple[Family, ...]] = (
     Family(
         "lead",
         "Target lead",
-        "Mean degrees aimed ahead of a moving target (diagnostic only — bullets are hitscan){scope}",
+        "Mean degrees aimed ahead of a moving target (diagnostic only; bullets are hitscan){scope}",
         "higher",
     ),
     Family(

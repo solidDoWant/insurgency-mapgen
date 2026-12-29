@@ -50,7 +50,7 @@ mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview
 
 A `run.json` with `schema: "core_train_run"` identifies a unified-core run (ignoring any adjacent `curriculum.json` or `phase.json`). `mapgen.report.core_site` builds `index.html`, `checkpoints.html`, and `run.html`. Overview shows stages, gameplay performance, exam tables, and a collapsed "PPO & optimizer health" section with `metrics.jsonl` curves. Passing a parent directory containing multiple core runs (e.g. `l0`, `l1`, `l2`) generates a top-level comparison page.
 
-A stage is marked `passed` only when `exams.json` confirms it — overriding `"passed"` in `stages.json`. Exam tables show model scores alongside scripted and random baselines and list every `pass.*` condition with failures highlighted. Without an exam, a completed stage displays as `finished, no exam`. `stages.json` and `heartbeat.json` are optional. Truncated `metrics.jsonl` lines are skipped and counted; `NaN` and `Infinity` values are omitted from charts.
+A stage is marked `passed` only when `exams.json` confirms it, overriding `"passed"` in `stages.json`. Exam tables show model scores alongside scripted and random baselines and list every `pass.*` condition with failures highlighted. Without an exam, a completed stage displays as `finished, no exam`. `stages.json` and `heartbeat.json` are optional. Truncated `metrics.jsonl` lines are skipped and counted; `NaN` and `Infinity` values are omitted from charts.
 
 "Gameplay performance" reads `scores` from `exams.json`, keeping each stage separate so 1v1 and 8v8 exams are never mixed on one chart. Each stage section renders:
 
@@ -145,7 +145,7 @@ Metric labels, descriptions, and directions live in `FAMILIES` in `mapgen.sim.me
 | `ordered_fire_rate` | Ordered fire rate | ↑ | Rounds per second while in sight with fire ordered (excluding lowered weapon) |
 | `rounds_against_order` | Hold-fire rounds | ↓ | Mean rounds per episode fired during a hold-fire order |
 | `bad_reload_seconds` | Poor reload timing (s) | ↓ | Mean avoidable downtime (s) in sight: wasted firing time from premature reloads plus time spent empty without reloading |
-| `lead` | Target lead | ↑ | Mean degrees aimed ahead of a moving target (diagnostic only — bullets are hitscan) |
+| `lead` | Target lead | ↑ | Mean degrees aimed ahead of a moving target (diagnostic only; bullets are hitscan) |
 | `exposed_seconds` | Exposure time | ↓ | Mean seconds spent in the target's line of sight (per kind: `KIND scenario only`) |
 | `success` | Grenades on target | ↑ | Fraction of grenade throws detonating near the target (per kind: `KIND throws only`) |
 | `error` | Grenade landing error | ↓ | Mean detonation distance (units) from the target (per kind: `KIND throws only`) |
@@ -273,7 +273,7 @@ mapgen sim dashboard RUN_DIR --serve --host 0.0.0.0 --allow-host gpu-box --allow
 
 Use `--allow-host` alone behind a local reverse proxy. From Windows to WSL, try `http://localhost:8000/` first before binding to the WSL IP. Host matching is exact, case-insensitive, port-stripped, and accepts IPv6 with or without brackets.
 
-The server has no authentication — binding to a network address exposes run files to anyone who can reach the port. `Host` validation defends browsers against DNS rebinding; avoid `--allow-all-hosts` in favor of `--allow-host`.
+The server has no authentication. Binding to a network address exposes run files to anyone who can reach the port. `Host` validation defends browsers against DNS rebinding; avoid `--allow-all-hosts` in favor of `--allow-host`.
 
 ## Sweep dashboard
 
@@ -303,7 +303,7 @@ The viewer displays the collision mesh (separating static props when marked), he
 - **Mesh decimation:** `mapgen.report.map3d.reduce_marked_mesh` merges vertices within 0.5 u, strips degenerate/duplicate faces, and caps display meshes at 400,000 largest faces (visibility matrices still use exact geometry).
 - **Interior visibility:** Height cut (on by default; snaps to 72 u above a clicked area) clips roofs while keeping areas, rays, and bots visible; `areas on top` disables depth testing for overlays.
 
-`map3d-data/` contains game-derived geometry — keep viewer outputs local and never commit or publish them. Bundled `three.min.js` (MIT) is unmodified.
+`map3d-data/` contains game-derived geometry. Keep viewer outputs local and never commit or publish them. Bundled `three.min.js` (MIT) is unmodified.
 
 Passing `--maps EXPORT_DIR` to `mapgen sim dashboard` adds a `3D map` link to the site nav (`--site` writes viewer files into `SITE_DIR`; `--serve` generates map data on first request and caches it under `mapgen/map3d` or `--map-cache DIR`). `--maps` is not supported for sweep folders.
 
