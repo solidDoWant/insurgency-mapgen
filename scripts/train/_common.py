@@ -1,0 +1,882 @@
+"""Shared helpers for reproducible, parameterized L0/L1/L2 unified-core training scripts.
+
+This module performs no JAX array allocation at import time and keeps JAX imports lazy so
+``--dry-run``, CLI parsing, checkpoint gating, and dashboard sync remain fast and CPU-safe.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hashlib
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
+
+if TYPE_CHECKING:
+    from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
+    from mapgen.sim.core.map_bridge import MapSpec
+    from mapgen.sim.core.train_runner import CoreTrainConfig
+
+MAP_SUFFIX: Final[str] = ".simmap.json"
+GENERATED_MAP_PREFIX: Final[str] = "mg_"
+SNAPSHOT_PREFIX: Final[str] = "snap_step_"
+BEST_SYMLINK_NAME: Final[str] = "best"
+LATEST_CHECKPOINT_NAME: Final[str] = "latest"
+EXAMS_FILENAME: Final[str] = "exams.json"
+SUMMARY_FILENAME: Final[str] = "summary.json"
+BASELINE_CACHE_FILENAME: Final[str] = "exam_baselines.json"
+DEFAULT_JAX_CACHE_DIR: Final[Path] = Path.home() / ".cache" / "mapgen-jax"
+
+# Nine stock Checkpoint maps used for training (fit set).
+FIT_MAP_NAMES: Final[tuple[str, ...]] = (
+    "buhriz_coop",
+    "contact_coop",
+    "district_coop",
+    "drycanal_coop",
+    "embassy_coop",
+    "market_coop",
+    "ministry_coop",
+    "sinjar_coop",
+    "tell_coop",
+)
+
+# Four held-out stock Checkpoint maps used for hold-out exams.
+EXAM_MAP_NAMES: Final[tuple[str, ...]] = (
+    "heights_coop",
+    "revolt_coop",
+    "siege_coop",
+    "verticality_coop",
+)
+
+# Held-out maps used for 8v8 team exams.
+EXAM_8V8_MAP_NAMES: Final[tuple[str, ...]] = (
+    "heights_coop",
+    "revolt_coop",
+    "siege_coop",
+    "verticality_coop",
+)
+
+# Optional forward-compatible CoreTrainConfig fields accepted by CLI flags when present.
+_OPTIONAL_CORE_CONFIG_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "obs_min_std",
+        "defender_ratio",
+        "reinforcement_waves",
+    }
+)
+
+
+def configure_jax_cache(cache_dir: Path | None) -> Path | None:
+    """Configure ``JAX_COMPILATION_CACHE_DIR`` before importing JAX."""
+    if cache_dir is None:
+        return None
+    resolved = cache_dir.expanduser().resolve()
+    resolved.mkdir(parents=True, exist_ok=True)
+    os.environ["JAX_COMPILATION_CACHE_DIR"] = str(resolved)
+    os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "1")
+    return resolved
+
+
+def parse_csv_names(raw: str | None, default: Sequence[str]) -> tuple[str, ...]:
+    """Parse a comma-separated list of map names, falling back to ``default`` when empty."""
+    if raw is None or not raw.strip():
+        return tuple(default)
+    parsed = tuple(part.strip() for part in raw.split(",") if part.strip())
+    if not parsed:
+        return tuple(default)
+    return parsed
+
+
+def parse_float_schedule(raw: str, *, name: str = "schedule") -> tuple[float, ...]:
+    """Parse a non-empty comma-separated schedule of finite non-negative floats."""
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        raise ValueError(f"{name} must contain at least one float value")
+    values: list[float] = []
+    for part in parts:
+        val = float(part)
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"{name} values must be finite and >= 0.0, got {val!r}")
+        values.append(val)
+    return tuple(values)
+
+
+def schedule_value_for_pass(schedule: Sequence[float], pass_index: int) -> float:
+    """Return the scheduled value for ``pass_index``, clamping to the final entry."""
+    if not schedule:
+        raise ValueError("schedule must be non-empty")
+    idx = max(0, min(pass_index, len(schedule) - 1))
+    return float(schedule[idx])
+
+
+def discover_maps(
+    maps_dir: Path,
+    names: Sequence[str],
+    *,
+    require_all: bool = False,
+) -> list[Path]:
+    """Resolve ``<name>.simmap.json`` paths under ``maps_dir``, refusing generated maps."""
+    generated = sorted({name for name in names if name.startswith(GENERATED_MAP_PREFIX)})
+    if generated:
+        raise ValueError(f"Generated maps are for evaluation only, never training: {generated}")
+
+    base = maps_dir.expanduser()
+    found: list[Path] = []
+    missing: list[str] = []
+    for name in names:
+        candidate = base / f"{name}{MAP_SUFFIX}"
+        if candidate.is_file():
+            found.append(candidate)
+        else:
+            missing.append(candidate.name)
+
+    if require_all and missing:
+        raise FileNotFoundError(f"Missing required maps in {base}: {', '.join(missing)}")
+    if not found:
+        raise FileNotFoundError(f"No matching *{MAP_SUFFIX} files found in {base} for {list(names)}")
+    return found
+
+
+def resolve_checkpoint_path(checkpoint_dir: Path, *, label: str = "checkpoint") -> Path:
+    """Resolve symlinks and verify that ``checkpoint_dir/meta.json`` exists."""
+    resolved = checkpoint_dir.expanduser().resolve()
+    if not (resolved / "meta.json").is_file():
+        raise FileNotFoundError(f"{label} does not contain meta.json: {resolved}")
+    return resolved
+
+
+def build_core_train_config(**kwargs: Any) -> CoreTrainConfig:
+    """Instantiate :class:`CoreTrainConfig`, filtering optional forward-compatible fields."""
+    from mapgen.sim.core.train_runner import CoreTrainConfig
+
+    valid_fields = {field.name for field in dataclasses.fields(CoreTrainConfig)}
+    filtered: dict[str, Any] = {}
+    for key, value in kwargs.items():
+        if key in valid_fields:
+            filtered[key] = value
+        elif key in _OPTIONAL_CORE_CONFIG_FIELDS:
+            continue
+        else:
+            raise TypeError(f"Unexpected CoreTrainConfig argument: {key!r}")
+    return CoreTrainConfig(**filtered)
+
+
+def resolve_defender_bounds(
+    *,
+    num_agents: int,
+    defender_ratio: float,
+    min_defenders: int | None = None,
+    max_defenders: int | None = None,
+) -> tuple[int | None, int | None]:
+    """Translate ``defender_ratio`` into ``(min_defenders, max_defenders)`` when not overridden."""
+    if defender_ratio <= 0.0 or not math.isfinite(defender_ratio):
+        raise ValueError(f"defender_ratio must be finite and > 0.0, got {defender_ratio}")
+    if min_defenders is not None or max_defenders is not None:
+        return min_defenders, max_defenders
+    # Core state splits active agents evenly into attackers and defenders by default.
+    avail_def = max(1, num_agents // 2)
+    attackers = max(1, num_agents - avail_def)
+    scaled_hi = min(avail_def, max(1, round(attackers * defender_ratio)))
+    scaled_lo = min(scaled_hi, max(1, round(scaled_hi * 0.5)))
+    return scaled_lo, scaled_hi
+
+
+def load_map_specs_with_rules(
+    map_paths: Sequence[Path],
+    *,
+    num_agents: int,
+    num_rays: int,
+    enable_rays: bool,
+    map_cache_dir: Path | None = None,
+    counterattack_disable: bool | None = None,
+    capture_respawns: bool | None = None,
+) -> list[MapSpec]:
+    """Load cached :class:`MapSpec` instances and apply optional :class:`ObjectiveRules` overrides."""
+    from mapgen.sim.core.map_bridge import map_spec_from_simmap
+    from mapgen.sim.core.map_cache import load_or_build_map_spec
+    from mapgen.sim.map import read_sim_map
+
+    specs: list[MapSpec] = []
+    for path in map_paths:
+        spec = load_or_build_map_spec(
+            path,
+            cache_dir=map_cache_dir,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            enable_rays=enable_rays,
+            read_sim_map_fn=read_sim_map,
+            map_spec_from_simmap_fn=map_spec_from_simmap,
+        )
+        rule_updates: dict[str, Any] = {}
+        if counterattack_disable is not None:
+            rule_updates["counterattack_disable"] = bool(counterattack_disable)
+        if capture_respawns is not None:
+            rule_updates["capture_respawns"] = bool(capture_respawns)
+        if rule_updates:
+            spec = spec._replace(rules=dataclasses.replace(spec.rules, **rule_updates))
+        specs.append(spec)
+    return specs
+
+
+def _atomic_write_text(path: Path, text: str) -> Path:
+    """Write ``text`` to ``path`` atomically using a temporary sibling file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{time.time_ns()}"
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _json_default(value: Any) -> Any:
+    """JSON fallback serializer for ``Path`` and dataclass objects."""
+    if isinstance(value, Path):
+        return str(value)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def write_summary_json(out_path: Path, payload: Mapping[str, Any]) -> Path:
+    """Atomically write a sorted, indented summary JSON document."""
+    rendered = json.dumps(dict(payload), indent=2, sort_keys=True, default=_json_default) + "\n"
+    return _atomic_write_text(out_path, rendered)
+
+
+def _snapshot_best(
+    checkpoints_dir: Path,
+    source_dir: Path,
+    *,
+    step: int,
+    score: float,
+    best_score: float,
+    always_snapshot: bool = False,
+) -> tuple[bool, float, Path | None]:
+    """Create an immutable ``snap_step_NNNNNN`` snapshot and update ``best`` symlink on improvement.
+
+    Existing ``snap_step_NNNNNN`` directories are never overwritten so historical snapshots remain
+    immutable. When ``score > best_score``, ``checkpoints_dir/best`` is atomically pointed to the
+    relative target ``snap_step_NNNNNN``.
+    """
+    if step < 0:
+        raise ValueError(f"step must be >= 0, got {step}")
+    if not source_dir.is_dir():
+        raise FileNotFoundError(f"Checkpoint source directory not found: {source_dir}")
+
+    improved = score > best_score
+    if not improved and not always_snapshot:
+        return False, best_score, None
+
+    checkpoints_dir.mkdir(parents=True, exist_ok=True)
+    snap_name = f"{SNAPSHOT_PREFIX}{step:06d}"
+    snap_dir = checkpoints_dir / snap_name
+
+    if not snap_dir.exists():
+        tmp_dir = checkpoints_dir / f".{snap_name}.tmp.{os.getpid()}.{time.time_ns()}"
+        try:
+            shutil.copytree(source_dir, tmp_dir, symlinks=False)
+            tmp_dir.replace(snap_dir)
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+
+    if improved:
+        best_link = checkpoints_dir / BEST_SYMLINK_NAME
+        tmp_link = checkpoints_dir / f".{BEST_SYMLINK_NAME}.tmp.{os.getpid()}.{time.time_ns()}"
+        try:
+            os.symlink(snap_name, tmp_link)
+            os.replace(tmp_link, best_link)
+        except Exception:
+            tmp_link.unlink(missing_ok=True)
+            raise
+        return True, float(score), snap_dir
+
+    return False, best_score, snap_dir
+
+
+snapshot_best = _snapshot_best
+
+
+def _load_existing_exam_entries(path: Path) -> list[dict[str, Any]]:
+    """Read existing exam entries from ``exams.json`` across legacy and canonical formats."""
+    if not path.is_file():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        exams = raw.get("exams")
+        if isinstance(exams, list):
+            return [dict(item) for item in exams if isinstance(item, dict)]
+        if {"passed", "scores"} & raw.keys():
+            return [dict(raw)]
+        return []
+    if isinstance(raw, list):
+        return [dict(item) for item in raw if isinstance(item, dict)]
+    return []
+
+
+def _sync_dashboard_exams(
+    run_dir: Path,
+    entry: Mapping[str, Any],
+    *,
+    extra_dashboard_dirs: Sequence[Path] = (),
+) -> Path:
+    """Atomically append/update ``entry`` in ``run_dir/exams.json`` and mirror to dashboard dirs."""
+    normalized = dict(entry)
+    if "step" not in normalized or not isinstance(normalized["step"], (int, float)):
+        raise ValueError("Exam entry must include a numeric 'step' field for dashboard compatibility")
+    normalized["step"] = int(normalized["step"])
+
+    target = run_dir / EXAMS_FILENAME
+    entries = _load_existing_exam_entries(target)
+    key = (normalized.get("checkpoint"), normalized.get("stage"), normalized["step"])
+    replaced = False
+    for idx, existing in enumerate(entries):
+        if (existing.get("checkpoint"), existing.get("stage"), existing.get("step")) == key:
+            entries[idx] = normalized
+            replaced = True
+            break
+    if not replaced:
+        entries.append(normalized)
+
+    payload = {"exams": entries}
+    rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    _atomic_write_text(target, rendered)
+
+    for mirror_dir in extra_dashboard_dirs:
+        mirror_target = mirror_dir / EXAMS_FILENAME
+        if mirror_target.resolve() != target.resolve():
+            _atomic_write_text(mirror_target, rendered)
+
+    return target
+
+
+sync_dashboard_exams = _sync_dashboard_exams
+
+
+def exam_gate_score(entry: Mapping[str, Any]) -> float:
+    """Compute a deterministic scalar checkpoint-gating score from an exam entry."""
+    scores = entry.get("scores")
+    if not isinstance(scores, Mapping):
+        return -math.inf
+    win_rate = float(scores.get("win_rate", 0.0))
+    mean_reward = float(scores.get("mean_reward", 0.0))
+    return win_rate * 10.0 + mean_reward
+
+
+@dataclass(frozen=True, slots=True)
+class BaselineMetricsBundle:
+    """Cached scripted, random, and idle exam metrics for one exam configuration."""
+
+    scripted: CoreExamMetrics
+    random: CoreExamMetrics
+    idle: CoreExamMetrics
+
+
+def _metrics_to_dict(metrics: CoreExamMetrics) -> dict[str, Any]:
+    """Serialize :class:`CoreExamMetrics` into a plain JSON-safe dict."""
+    return asdict(metrics)
+
+
+def _metrics_from_dict(data: Mapping[str, Any]) -> CoreExamMetrics:
+    """Deserialize :class:`CoreExamMetrics` from a cached JSON dict."""
+    from mapgen.sim.core.exams_metrics import CoreExamMetrics
+
+    valid = {field.name for field in dataclasses.fields(CoreExamMetrics)}
+    return CoreExamMetrics(**{k: v for k, v in data.items() if k in valid})
+
+
+class ExamBaselineCache:
+    """In-memory and optional on-disk cache for deterministic scripted/random/idle exam baselines.
+
+    Computing the three reference baselines once per exam configuration avoids repeating 3 of 4
+    rollout sets on every training pass.
+    """
+
+    def __init__(self, cache_path: Path | None = None) -> None:
+        self._cache_path = cache_path
+        self._memory: dict[str, BaselineMetricsBundle] = {}
+        self._disk_raw: dict[str, dict[str, Any]] = {}
+        if cache_path is not None and cache_path.is_file():
+            try:
+                loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    self._disk_raw = {str(k): v for k, v in loaded.items() if isinstance(v, dict)}
+            except (OSError, json.JSONDecodeError):
+                self._disk_raw = {}
+
+    @staticmethod
+    def make_key(payload: Mapping[str, Any]) -> str:
+        """Build a stable SHA-256 key from exam baseline parameters."""
+        encoded = json.dumps(dict(payload), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _get(self, key: str) -> BaselineMetricsBundle | None:
+        if key in self._memory:
+            return self._memory[key]
+        raw = self._disk_raw.get(key)
+        if raw is None:
+            return None
+        try:
+            bundle = BaselineMetricsBundle(
+                scripted=_metrics_from_dict(raw["scripted"]),
+                random=_metrics_from_dict(raw["random"]),
+                idle=_metrics_from_dict(raw["idle"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+        self._memory[key] = bundle
+        return bundle
+
+    def _put(self, key: str, bundle: BaselineMetricsBundle) -> None:
+        self._memory[key] = bundle
+        if self._cache_path is not None:
+            self._disk_raw[key] = {
+                "scripted": _metrics_to_dict(bundle.scripted),
+                "random": _metrics_to_dict(bundle.random),
+                "idle": _metrics_to_dict(bundle.idle),
+            }
+            _atomic_write_text(
+                self._cache_path,
+                json.dumps(self._disk_raw, indent=2, sort_keys=True) + "\n",
+            )
+
+    def get_or_compute_team_baselines(
+        self,
+        map_specs: Sequence[MapSpec],
+        *,
+        cfg: CoreExamConfig,
+        controlled_agent: int = 0,
+        control_full_team: bool = True,
+    ) -> BaselineMetricsBundle:
+        """Return cached scripted/random/idle team exam baselines, computing them on cache miss."""
+        from mapgen.sim.core.exams_eval import evaluate_policy_on_map
+        from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+
+        key = self.make_key(
+            {
+                "kind": "team",
+                "maps": [spec.map_name for spec in map_specs],
+                "counterattack_disable": [bool(spec.rules.counterattack_disable) for spec in map_specs],
+                "agents": [int(spec.config.caps.agents) for spec in map_specs],
+                "episodes_per_map": int(cfg.episodes_per_map),
+                "max_ticks": int(cfg.max_ticks),
+                "seed": int(cfg.seed),
+                "controlled_agent": int(controlled_agent),
+                "control_full_team": bool(control_full_team),
+            }
+        )
+        cached = self._get(key)
+        if cached is not None:
+            return cached
+
+        scripted_list = []
+        random_list = []
+        idle_list = []
+        for idx, map_spec in enumerate(map_specs):
+            map_cfg = CoreExamConfig(
+                episodes_per_map=cfg.episodes_per_map,
+                max_ticks=cfg.max_ticks,
+                seed=cfg.seed + idx,
+                pass_win_margin=cfg.pass_win_margin,
+                pass_reward_margin=cfg.pass_reward_margin,
+                min_kill_margin=cfg.min_kill_margin,
+                min_objective_margin=cfg.min_objective_margin,
+            )
+            scripted_list.append(
+                evaluate_policy_on_map(
+                    map_spec,
+                    None,
+                    cfg=map_cfg,
+                    mode="scripted",
+                    controlled_agent=controlled_agent,
+                    control_full_team=control_full_team,
+                )
+            )
+            random_list.append(
+                evaluate_policy_on_map(
+                    map_spec,
+                    None,
+                    cfg=map_cfg,
+                    mode="random",
+                    controlled_agent=controlled_agent,
+                    control_full_team=control_full_team,
+                )
+            )
+            idle_list.append(
+                evaluate_policy_on_map(
+                    map_spec,
+                    None,
+                    cfg=map_cfg,
+                    mode="idle",
+                    controlled_agent=controlled_agent,
+                    control_full_team=control_full_team,
+                )
+            )
+
+        bundle = BaselineMetricsBundle(
+            scripted=_aggregate_exam_metrics(scripted_list),
+            random=_aggregate_exam_metrics(random_list),
+            idle=_aggregate_exam_metrics(idle_list),
+        )
+        self._put(key, bundle)
+        return bundle
+
+    def get_or_compute_l0_combat_baselines(
+        self,
+        map_specs: Sequence[MapSpec],
+        *,
+        cfg: CoreExamConfig,
+        controlled_agent: int = 0,
+        max_ticks: int = 300,
+    ) -> BaselineMetricsBundle:
+        """Return cached scripted/random/idle L0 1v1 combat duel baselines."""
+        from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
+        from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+
+        key = self.make_key(
+            {
+                "kind": "l0_combat",
+                "maps": [spec.map_name for spec in map_specs],
+                "episodes_per_map": int(cfg.episodes_per_map),
+                "max_ticks": int(max_ticks),
+                "seed": int(cfg.seed),
+                "controlled_agent": int(controlled_agent),
+            }
+        )
+        cached = self._get(key)
+        if cached is not None:
+            return cached
+
+        scripted_list = []
+        random_list = []
+        idle_list = []
+        for idx, map_spec in enumerate(map_specs):
+            map_cfg = CoreExamConfig(
+                episodes_per_map=cfg.episodes_per_map,
+                max_ticks=max_ticks,
+                seed=cfg.seed + idx,
+                pass_win_margin=cfg.pass_win_margin,
+                pass_reward_margin=cfg.pass_reward_margin,
+                min_kill_margin=cfg.min_kill_margin,
+                min_objective_margin=cfg.min_objective_margin,
+            )
+            scripted_list.append(
+                evaluate_l0_combat_on_map(
+                    map_spec, None, cfg=map_cfg, mode="scripted", controlled_agent=controlled_agent, max_ticks=max_ticks
+                )
+            )
+            random_list.append(
+                evaluate_l0_combat_on_map(
+                    map_spec, None, cfg=map_cfg, mode="random", controlled_agent=controlled_agent, max_ticks=max_ticks
+                )
+            )
+            idle_list.append(
+                evaluate_l0_combat_on_map(
+                    map_spec, None, cfg=map_cfg, mode="idle", controlled_agent=controlled_agent, max_ticks=max_ticks
+                )
+            )
+
+        bundle = BaselineMetricsBundle(
+            scripted=_aggregate_exam_metrics(scripted_list),
+            random=_aggregate_exam_metrics(random_list),
+            idle=_aggregate_exam_metrics(idle_list),
+        )
+        self._put(key, bundle)
+        return bundle
+
+
+def _format_exam_entry(
+    *,
+    checkpoint_name: str,
+    stage: str,
+    step: int,
+    policy_m: CoreExamMetrics,
+    baselines: BaselineMetricsBundle,
+    cfg: CoreExamConfig,
+) -> dict[str, Any]:
+    """Build a dashboard-compatible ``exams.json`` entry from policy and baseline metrics."""
+    from mapgen.sim.core.exams_metrics import _anchored_elo, _evaluate_exam_pass
+
+    passed, beats_random, beats_idle, beats_scripted, has_combat_skill = _evaluate_exam_pass(
+        policy_m,
+        baselines.scripted,
+        baselines.random,
+        baselines.idle,
+        cfg,
+    )
+    return {
+        "checkpoint": checkpoint_name,
+        "stage": stage,
+        "step": int(step),
+        "summary": (
+            f"win_rate={policy_m.win_rate:.2f} "
+            f"(scripted={baselines.scripted.win_rate:.2f}, "
+            f"random={baselines.random.win_rate:.2f}, idle={baselines.idle.win_rate:.2f}), "
+            f"lives_ratio={policy_m.lives_ratio:.2f}"
+        ),
+        "scores": {
+            "win_rate": policy_m.win_rate,
+            "mean_reward": policy_m.mean_reward,
+            "lives_ratio": policy_m.lives_ratio,
+            "kills_per_episode": policy_m.kills_per_episode,
+            "team_kills_per_episode": policy_m.team_kills_per_episode,
+            "deaths_per_episode": policy_m.deaths_per_episode,
+            "objectives_per_round": policy_m.objectives_per_round,
+            "damage_dealt_per_episode": policy_m.damage_dealt_per_episode,
+            "aim_yaw_error_deg": policy_m.aim_yaw_error_deg,
+            "aim_pitch_error_deg": policy_m.aim_pitch_error_deg,
+            "stuck_walk_frac": policy_m.stuck_walk_frac,
+            "directive_progress_u": policy_m.directive_progress_u,
+            "baseline.scripted.win_rate": baselines.scripted.win_rate,
+            "baseline.scripted.mean_reward": baselines.scripted.mean_reward,
+            "baseline.random.win_rate": baselines.random.win_rate,
+            "baseline.random.mean_reward": baselines.random.mean_reward,
+            "baseline.idle.win_rate": baselines.idle.win_rate,
+            "baseline.idle.mean_reward": baselines.idle.mean_reward,
+            "pass.beats_random": 1.0 if beats_random else 0.0,
+            "pass.beats_scripted": 1.0 if beats_scripted else 0.0,
+            "pass.beats_idle": 1.0 if beats_idle else 0.0,
+            "pass.has_combat_skill": 1.0 if has_combat_skill else 0.0,
+        },
+        "elo": _anchored_elo(policy_m.win_rate, baselines.scripted.win_rate),
+        "passed": passed,
+    }
+
+
+def evaluate_cached_team_exam(
+    checkpoint_dir: Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    stage: str,
+    step: int,
+    cfg: CoreExamConfig,
+    baseline_cache: ExamBaselineCache,
+    lower_checkpoint: Path | None = None,
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
+    fixed_objective_directive: bool = False,
+) -> dict[str, Any]:
+    """Run a hold-out team exam using cached scripted/random/idle baselines."""
+    from mapgen.sim.core.checkpoint import load_core_policy
+    from mapgen.sim.core.exams_eval import evaluate_policy_on_map
+    from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+
+    policy = load_core_policy(checkpoint_dir)
+    lower_policy = load_core_policy(lower_checkpoint) if lower_checkpoint is not None else None
+    baselines = baseline_cache.get_or_compute_team_baselines(
+        map_specs,
+        cfg=cfg,
+        controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
+    )
+
+    policy_results = []
+    for idx, map_spec in enumerate(map_specs):
+        map_cfg = CoreExamConfig(
+            episodes_per_map=cfg.episodes_per_map,
+            max_ticks=cfg.max_ticks,
+            seed=cfg.seed + idx,
+            pass_win_margin=cfg.pass_win_margin,
+            pass_reward_margin=cfg.pass_reward_margin,
+            min_kill_margin=cfg.min_kill_margin,
+            min_objective_margin=cfg.min_objective_margin,
+        )
+        policy_results.append(
+            evaluate_policy_on_map(
+                map_spec,
+                policy,
+                cfg=map_cfg,
+                lower_policy=lower_policy,
+                mode="policy",
+                controlled_agent=controlled_agent,
+                control_full_team=control_full_team,
+                fixed_objective_directive=fixed_objective_directive,
+            )
+        )
+
+    policy_m = _aggregate_exam_metrics(policy_results)
+    return _format_exam_entry(
+        checkpoint_name=f"{SNAPSHOT_PREFIX}{step:06d}",
+        stage=stage,
+        step=step,
+        policy_m=policy_m,
+        baselines=baselines,
+        cfg=cfg,
+    )
+
+
+def evaluate_cached_l0_combat_exam(
+    checkpoint_dir: Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    stage: str,
+    step: int,
+    cfg: CoreExamConfig,
+    baseline_cache: ExamBaselineCache,
+    controlled_agent: int = 0,
+    max_ticks: int = 300,
+) -> dict[str, Any]:
+    """Run a hold-out L0 1v1 combat duel exam using cached scripted/random/idle baselines."""
+    from mapgen.sim.core.checkpoint import load_core_policy
+    from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
+    from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+
+    policy = load_core_policy(checkpoint_dir)
+    baselines = baseline_cache.get_or_compute_l0_combat_baselines(
+        map_specs,
+        cfg=cfg,
+        controlled_agent=controlled_agent,
+        max_ticks=max_ticks,
+    )
+
+    policy_results = []
+    for idx, map_spec in enumerate(map_specs):
+        map_cfg = CoreExamConfig(
+            episodes_per_map=cfg.episodes_per_map,
+            max_ticks=max_ticks,
+            seed=cfg.seed + idx,
+            pass_win_margin=cfg.pass_win_margin,
+            pass_reward_margin=cfg.pass_reward_margin,
+            min_kill_margin=cfg.min_kill_margin,
+            min_objective_margin=cfg.min_objective_margin,
+        )
+        policy_results.append(
+            evaluate_l0_combat_on_map(
+                map_spec,
+                policy,
+                cfg=map_cfg,
+                mode="policy",
+                controlled_agent=controlled_agent,
+                max_ticks=max_ticks,
+            )
+        )
+
+    policy_m = _aggregate_exam_metrics(policy_results)
+    return _format_exam_entry(
+        checkpoint_name=f"{SNAPSHOT_PREFIX}{step:06d}",
+        stage=stage,
+        step=step,
+        policy_m=policy_m,
+        baselines=baselines,
+        cfg=cfg,
+    )
+
+
+def export_replays_cpu(
+    run_dir: Path,
+    maps_dir: Path,
+    *,
+    checkpoint: str = BEST_SYMLINK_NAME,
+    l0_checkpoint: Path | None = None,
+    held_out: Sequence[str] = EXAM_MAP_NAMES,
+    episodes: int = 16,
+    keep: int = 2,
+    max_ticks: int = 1800,
+    seed: int = 42,
+) -> int:
+    """Export dashboard replays in a CPU-only subprocess so GPU memory is never contended."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "mapgen.sim.core_replays",
+        str(run_dir),
+        str(maps_dir),
+        "--checkpoint",
+        checkpoint,
+        "--episodes",
+        str(episodes),
+        "--keep",
+        str(keep),
+        "--max-ticks",
+        str(max_ticks),
+        "--seed",
+        str(seed),
+        "--held-out",
+        *held_out,
+    ]
+    if l0_checkpoint is not None:
+        cmd.extend(["--l0", str(l0_checkpoint)])
+
+    env = {
+        **os.environ,
+        "JAX_PLATFORMS": "cpu",
+        "MAPGEN_SIM_DEVICE": "cpu",
+    }
+    completed = subprocess.run(cmd, env=env, check=False)
+    return int(completed.returncode)
+
+
+def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
+    """Register shared CLI options across L0, L1, and L2 training scripts."""
+    parser.add_argument(
+        "--maps-dir",
+        type=Path,
+        required=True,
+        help="Directory containing *.simmap.json files.",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        required=True,
+        help="Output run directory for checkpoints, metrics.jsonl, exams.json, and summary.json.",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=DEFAULT_JAX_CACHE_DIR,
+        help=f"Directory for XLA compilation cache, MapSpec cache, and exam baselines (default: {DEFAULT_JAX_CACHE_DIR}).",
+    )
+    parser.add_argument(
+        "--fit-maps",
+        type=str,
+        default=None,
+        help="Comma-separated training map names (default: 9 stock fit maps).",
+    )
+    parser.add_argument(
+        "--exam-maps",
+        type=str,
+        default=None,
+        help="Comma-separated hold-out exam map names (default: 4 stock exam maps).",
+    )
+    parser.add_argument(
+        "--dashboard-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="Optional extra dashboard directory to mirror exams.json into (repeatable).",
+    )
+    parser.add_argument("--seed", type=int, default=1, help="Base PRNG seed (default: 1).")
+    parser.add_argument("--num-agents", type=int, default=16, help="Total padded agent slots (default: 16).")
+    parser.add_argument("--num-rays", type=int, default=32, help="Per-agent ray count (default: 32).")
+    parser.add_argument(
+        "--obs-min-std",
+        type=float,
+        default=0.01,
+        help="Minimum observation normalization std floor when supported by CoreTrainConfig (default: 0.01).",
+    )
+    parser.add_argument(
+        "--export-replays",
+        action="store_true",
+        default=False,
+        help="Export CPU-only dashboard replays after training completes.",
+    )
+    parser.add_argument("--replay-episodes", type=int, default=16, help="Episodes per map for replay export.")
+    parser.add_argument("--replay-keep", type=int, default=2, help="Episodes kept per map for replay export.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Print the resolved JSON execution plan and exit without importing JAX or training.",
+    )
