@@ -203,8 +203,13 @@
     });
   }
 
+  // The player asks for its list of replays itself; the page script loads after this one.
+  function pollReplays() {
+    return window.playerRefresh ? window.playerRefresh() : Promise.resolve();
+  }
+
   function tick() {
-    var work = page && page.hasAttribute("data-levels") ? [pollLevels()] : [pollProgress(), pollMetrics(), pollPage()];
+    var work = page && page.hasAttribute("data-levels") ? [pollLevels()] : [pollProgress(), pollMetrics(), pollPage(), pollReplays()];
     // A round without an error takes the failure note away; `false` says a page was left as it was.
     Promise.all(work).then(
       function (done) { failed(done.indexOf(false) >= 0); },

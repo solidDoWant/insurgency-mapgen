@@ -235,8 +235,10 @@ def _run_page(folder: Path) -> str:
     return _head(folder, "Run info") + note + f'<section class="panel"><dl class="kv">{rows}</dl></section>'
 
 
-def build_pages(folder: Path, crumb: tuple[str, str] | None = None, viewer: bool = False) -> dict[str, str]:
-    """Every page of the site by file name."""
+def build_pages(
+    folder: Path, crumb: tuple[str, str] | None = None, viewer: bool = False, lazy: bool = False
+) -> dict[str, str]:
+    """Every page of the site by file name. With `lazy` the player page embeds no replay (the live server)."""
     metrics = core_run.read_metrics(folder)
     stages = core_run.stages(folder, time.time(), metrics.rows)
     bodies = {
@@ -258,7 +260,8 @@ def build_pages(folder: Path, crumb: tuple[str, str] | None = None, viewer: bool
             crumb,
             "Replay player",
             "checkpoints.html",
-            player.page_body(folder, False, has_3d=viewer),  # no re-simulation: a core replay holds every field
+            # No re-simulation: a core replay holds every field.
+            player.page_body(folder, False, has_3d=viewer, lazy=lazy),
             viewer=viewer,
         )
         script = f'<script src="site.js"></script><script src="{player.SCRIPT}"></script>'

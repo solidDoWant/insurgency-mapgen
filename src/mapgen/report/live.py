@@ -51,6 +51,7 @@ SCHEMA: Final = 1
 FILE_FOLDERS: Final = ("replays", "checkpoints")
 LIVE_SECONDS: Final = 30.0  # a run that wrote nothing for longer than this (and 3 log intervals) has stopped
 POLL_SECONDS: Final = 1.0  # how often the page cache looks for a changed run folder
+REPLAYS_KEPT: Final = 4  # checkpoints whose JSON the server holds in memory
 # What the trainer writes when it computes it; the page says "not recorded" for the ones a folder lacks.
 EXPECTED_METRICS: Final = (
     "bc_loss",
@@ -203,6 +204,27 @@ def _texts(doc: dict[str, Any]) -> dict[str, str]:
 
 def _revision(folder: Path) -> str:
     """A short hash of the sizes and times of the files the pages come from: it changes when the pages do."""
+    return hashlib.sha256(f"{_metrics_revision(folder)} {_replay_revision(folder)}".encode()).hexdigest()[:16]
+
+
+def _replay_revision(folder: Path) -> str:
+    """The part of `_revision` that comes from the replays and checkpoints."""
+    digest = hashlib.sha256()
+    digest.update(f"assets:{assets.version()}\n".encode())
+    for name in FILE_FOLDERS:
+        entries = []
+        for path in sorted((folder / name).iterdir()) if (folder / name).is_dir() else ():
+            try:
+                stat = path.stat()
+            except OSError:  # renamed or removed since the listing
+                continue
+            entries.append((path.name, stat.st_size if path.is_file() else 0, stat.st_mtime_ns))
+        digest.update(f"{name}:{entries}\n".encode())
+    return digest.hexdigest()[:16]
+
+
+def _metrics_revision(folder: Path) -> str:
+    """The part of `_revision` that comes from what the trainer logs: metrics, stages, exams and state."""
     digest = hashlib.sha256()
     digest.update(f"assets:{assets.version()}\n".encode())
     for name in (
@@ -219,9 +241,6 @@ def _revision(folder: Path) -> str:
         path = folder / name
         stat = path.stat() if path.is_file() else None
         digest.update(f"{name}:{stat.st_size}:{stat.st_mtime_ns}\n".encode() if stat else f"{name}:-\n".encode())
-    for name in FILE_FOLDERS:
-        entries = sorted(p.name for p in (folder / name).iterdir()) if (folder / name).is_dir() else []
-        digest.update(f"{name}:{entries}\n".encode())
     if core_run.is_core_run(folder):  # a heartbeat that goes stale changes the state while no file changes
         digest.update(f"{[s.state for s in core_run.stages(folder, time.time())]}\n".encode())
     return digest.hexdigest()[:16]
@@ -369,7 +388,7 @@ def render_pages(folder: Path, viewer: bool = False, crumb: tuple[str, str] | No
     """Every live page drawn from the folder now, by file name."""
     if core_run.is_core_run(folder):
         return _render_core(folder, viewer, crumb)
-    run = replace(site._load(folder, folder / "_live", live=True), viewer=viewer)
+    run = replace(site._load(folder, folder / "_live", live=True), viewer=viewer, lazy_replays=True)
     pages = site.build_pages(run)
     name = str(run.config.get("name", run.folder.resolve().name))
     pages["metrics.html"] = _metrics_page(name, run.viewer)
@@ -402,7 +421,7 @@ def _live_page(page: str, extra: str, live_panel: bool) -> str:
 
 
 def _render_core(folder: Path, viewer: bool, crumb: tuple[str, str] | None = None) -> dict[str, str]:
-    pages = core_site.build_pages(folder, crumb, viewer=viewer)
+    pages = core_site.build_pages(folder, crumb, viewer=viewer, lazy=True)
     pages["metrics.html"] = _metrics_page(folder.resolve().name, viewer, crumb)
     panel = _panel(
         _core_progress(folder, time.time()),
@@ -524,6 +543,9 @@ def _asset(path: str) -> tuple[bytes, str] | None:
     return source.read_bytes(), f"{kind}; charset=utf-8"
 
 
+_DOCUMENTS: Final = {"/api/metrics": metrics_document, "/api/stages": stages_document}
+
+
 def _json_bytes(document: Any) -> bytes:
     return json.dumps(document, sort_keys=True).encode("utf-8")
 
@@ -597,10 +619,10 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/progress":
             document = {**progress(folder, time.time()), "asset_version": assets.version()}
             self._send(HTTPStatus.OK, _json_bytes(document), "application/json")
-        elif path == "/api/metrics":
-            self._send(HTTPStatus.OK, _json_bytes(metrics_document(folder)), "application/json")
-        elif path == "/api/stages":
-            self._send(HTTPStatus.OK, _json_bytes(stages_document(folder)), "application/json")
+        elif path in _DOCUMENTS:
+            self._send(HTTPStatus.OK, _json_bytes(_DOCUMENTS[path](folder)), "application/json")
+        elif path.startswith("/api/replays/"):
+            self._replays(folder, path.removeprefix("/api/replays/"))
         elif path == "/api/resim":
             self._resim(folder, urlsplit(self.path).query)
         elif (asset := _asset(path)) is not None:
@@ -617,6 +639,18 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
         else:
             self._file(folder, path)
+
+    def _replays(self, folder: Path, name: str) -> None:
+        """The list of replays (`index.json`) or one checkpoint (`step-N.json`); the step is digits only."""
+        if name == "index.json":
+            self._send(HTTPStatus.OK, _json_bytes(player.replay_index(folder)), "application/json")
+            return
+        found = re.fullmatch(r"step-([0-9]{1,8})\.json", name)
+        body = self.server.replay(folder, int(found.group(1))) if found else None
+        if body is None:
+            self._missing()
+        else:
+            self._send(HTTPStatus.OK, body, "application/json")
 
     def _viewer(self, path: str) -> bool:
         """Answer a request for a 3D viewer file; False when `path` is not one."""
@@ -702,6 +736,9 @@ class LiveServer(ThreadingHTTPServer):
         self.map_names: frozenset[str] = frozenset()
         self.map_lock = threading.Lock()
         self._viewer_lock = threading.Lock()
+        # The bytes of the checkpoints asked for last, with the `rev` they were made at.
+        self._replays: dict[tuple[Path, int], tuple[str, bytes]] = {}
+        self._replay_lock = threading.Lock()
         self._viewer_version = ""
         # The viewer page lives in a temporary folder of this machine; the data of a map is made on request.
         self._viewer_files = tempfile.TemporaryDirectory(prefix="map3d-") if maps_dir is not None else None
@@ -722,6 +759,20 @@ class LiveServer(ThreadingHTTPServer):
         self._serving = False
         if not self.levels:
             self.cache = PageCache(folder, viewer=maps_dir is not None)
+
+    def replay(self, folder: Path, step: int) -> bytes | None:
+        """One checkpoint of the player as JSON, or None when the step has no replay."""
+        with self._replay_lock:  # one at a time: a large replay takes much memory
+            rev = player.replay_revision(folder, step)
+            if rev is None:
+                return None
+            known = self._replays.pop((folder, step), None)
+            if known is None or known[0] != rev:
+                known = (rev, _json_bytes(player.checkpoint_data(folder, step)))
+            self._replays[(folder, step)] = known
+            if len(self._replays) > REPLAYS_KEPT:
+                del self._replays[next(iter(self._replays))]
+            return known[1]
 
     def viewer_file(self, name: str) -> bytes | None:
         """A file of the 3D viewer, written again first when the assets changed since it was written."""

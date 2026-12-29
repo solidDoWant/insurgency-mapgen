@@ -67,17 +67,22 @@
       (replay.mode === "follow" || replay.mode === "eye");
   }
   function applyCut() {
+    redraw();
     var slider = byId("cut-height");
     var height = autoCut() ? replay.autoZ : parseFloat(slider.value);
     cutPlane.constant = cutOn() ? height : 1e9;
     byId("cut-value").textContent = Math.round(height);
   }
+  // A picture is drawn only after something changed it: `redraw` asks for the next frame to draw.
+  var stale = true;
+  function redraw() { stale = true; }
   function setCut(z) {
     var slider = byId("cut-height");
     slider.value = Math.max(parseFloat(slider.min), Math.min(parseFloat(slider.max), z));
     applyCut();
   }
   function applyOnTop() {
+    redraw();
     if (groups.areas) { groups.areas.material.depthTest = !onTop(); groups.areas.renderOrder = onTop() ? 10 : 0; }
     if (groups.ray) { groups.ray.material.depthTest = !onTop(); groups.ray.renderOrder = 11; }
   }
@@ -238,6 +243,7 @@
   function say(text) { info.textContent = text; }
 
   function pickArea(i) {
+    redraw();
     if (!state.doc || i === null || i < 0 || i >= state.doc.areas.length) { return; }
     clear("ray");
     state.area = i; state.target = null; state.rayResult = null;
@@ -267,6 +273,7 @@
     return !(hits.length > 0 && hits[0].distance < dist - 1);
   }
   function pickTarget(j) {
+    redraw();
     if (state.area === null || j === state.area) { return; }
     clear("ray");
     state.target = j;
@@ -310,6 +317,7 @@
   }
 
   function placeCamera() {
+    redraw();
     if (replay.mode === "eye" && replay.eyeCam) {
       camera.position.copy(replay.eyeCam.pos);
       camera.lookAt(replay.eyeCam.pos.clone().add(replay.eyeCam.dir));
@@ -381,6 +389,7 @@
     resetView();
     say(doc.areas.length + " areas, " + state.meshFaces + " faces. Click an area to see what it sees.");
     if (replay.ep) { frameEpisode(); showFrame(); }
+    redraw();
   }
 
   // The replay of an episode, driven by the player page that holds this page in a frame: it sends the episode
@@ -440,6 +449,7 @@
   // Frame a region: its box from above and aside, the roof cut away over its height band, and (when the switch is on)
   // the ground outside it hidden.
   function focusRegion(index) {
+    redraw();
     var region = state.regions[index === undefined ? 0 : index];
     if (!region || !regionIds[state.regions.indexOf(region)].length) { return false; }
     var info = regionBox(region), centre = info.box.getCenter(new T.Vector3()), rect = canvas.getBoundingClientRect();
@@ -1067,6 +1077,7 @@
     return Math.atan2(q[1] - p[1], q[0] - p[0]) * 180 / Math.PI;
   }
   function showFrame() {
+    redraw();
     var ep = replay.ep;
     if (!ep) { return; }
     if (!replay.parts) { buildReplayParts(); }
@@ -1262,12 +1273,22 @@
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      redraw();
     }
     fly();
-    sizeTags();
-    renderer.render(scene, camera);
+    if (stale) {
+      stale = false;
+      sizeTags();
+      renderer.render(scene, camera);
+    }
     requestAnimationFrame(frame);
   }
+  // Every switch, button, message from the player and finished data file may change the scene; the camera moves
+  // through `placeCamera`. These listeners run before the handlers, and the picture is drawn after them.
+  ["change", "input", "click", "dblclick", "message", "load"].forEach(function (type) {
+    window.addEventListener(type, redraw, true);
+  });
+  canvas.addEventListener("webglcontextrestored", redraw);
 
   byId("pick-map").addEventListener("change", function (e) { load(e.target.value); });
   byId("show-mesh").addEventListener("change", function (e) { if (groups.mesh) { groups.mesh.visible = e.target.checked; } });
