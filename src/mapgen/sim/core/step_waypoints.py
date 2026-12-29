@@ -33,6 +33,7 @@ WAYPOINT_MAX_Z_DIFF: Final[float] = 96.0
 WAYPOINT_MAX_XY_DIST: Final[float] = 600.0
 WAYPOINT_SEGMENT_MAX_XY_STEP: Final[float] = 128.0
 WAYPOINT_STUCK_MIN_PROGRESS: Final[float] = 48.0
+WAYPOINT_STUCK_MIN_Z_PROGRESS: Final[float] = 72.0
 WAYPOINT_STUCK_TICKS: Final[int] = 40
 WAYPOINT_STUCK_MIN_MOVE_CMD: Final[float] = 0.05
 WAYPOINT_STUCK_RECOVERED: Final[int] = -1
@@ -155,11 +156,13 @@ def _apply_stuck_recovery(
     in_obj_zone: jax.Array,
     moving: jax.Array,
 ) -> WaypointStepOut:
-    """Apply per-agent 3D progress tracking and one-shot stuck-waypoint recovery."""
+    """Apply per-agent XY/Z progress tracking and one-shot stuck-waypoint recovery."""
     prev_anchor = agents.waypoint_anchor_pos.astype(jnp.float32)
     anchor_valid = jnp.all(jnp.isfinite(prev_anchor), axis=-1)
-    anchor_dist_3d = jnp.linalg.norm(pos - prev_anchor, axis=-1)
-    made_progress = anchor_valid & (anchor_dist_3d >= jnp.float32(WAYPOINT_STUCK_MIN_PROGRESS))
+    made_progress = anchor_valid & (
+        (jnp.linalg.norm((pos - prev_anchor)[..., :2], axis=-1) >= jnp.float32(WAYPOINT_STUCK_MIN_PROGRESS))
+        | (jnp.abs(pos[..., 2] - prev_anchor[..., 2]) >= jnp.float32(WAYPOINT_STUCK_MIN_Z_PROGRESS))
+    )
 
     prev_stuck = agents.waypoint_stuck_ticks.astype(jnp.int32)
     already_recovered = prev_stuck < jnp.int32(0)

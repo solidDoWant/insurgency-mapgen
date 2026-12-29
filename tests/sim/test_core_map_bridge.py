@@ -1930,7 +1930,8 @@ def test_waypoint_progress_above_threshold_never_triggers_stuck_recovery() -> No
         )
         prev_pos = cur_pos
 
-    # 2) Pure vertical Z progress (e.g. climbing a ladder >=48u with zero XY delta) resets stuck ticks.
+    # 2) Pure vertical Z progress (e.g. climbing a ladder >=72u with zero XY delta) resets stuck ticks,
+    # whereas jumping in place (~50u < 72u) does NOT count as progress and still triggers recovery.
     ladder_start = jnp.asarray([[(50.0, 50.0, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
     ag_z = state.agents._replace(
         pos=ladder_start,
@@ -1941,8 +1942,8 @@ def test_waypoint_progress_above_threshold_never_triggers_stuck_recovery() -> No
     )
     prev_z = ladder_start
     for tick in range(1, WAYPOINT_STUCK_TICKS + 15):
-        # Climb 2u/tick vertically within WAYPOINT_MAX_Z_DIFF (96u): oscillates 0 -> 50 -> 0 in Z.
-        z_val = float(min(tick % 50, 50 - (tick % 50)) * 2.0)
+        # Climb 3u/tick vertically up to 75u (>= 72u ladder threshold) and back down.
+        z_val = float(min(tick % 50, 50 - (tick % 50)) * 3.0)
         cur_z = jnp.asarray([[(50.0, 50.0, z_val), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
         ag_z = ag_z._replace(pos=cur_z)
         wp_out = advance_waypoint_state(ag_z, spec.tables, stage0, prev_pos=prev_z)
@@ -1954,6 +1955,32 @@ def test_waypoint_progress_above_threshold_never_triggers_stuck_recovery() -> No
             waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
         )
         prev_z = cur_z
+
+    ag_jump = state.agents._replace(
+        pos=ladder_start,
+        area_idx=jnp.asarray([[0, 2]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+        waypoint_anchor_pos=ladder_start,
+        waypoint_stuck_ticks=jnp.zeros((1, 2), dtype=jnp.int32),
+    )
+    prev_jump = ladder_start
+    recovered_while_jumping = False
+    for tick in range(1, WAYPOINT_STUCK_TICKS + 2):
+        # Oscillate Z between 0 and 50u (a jump against an obstacle, below 72u).
+        z_jump = 50.0 if (tick % 4) in (1, 2) else 0.0
+        cur_jump = jnp.asarray([[(50.0, 50.0, z_jump), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+        ag_jump = ag_jump._replace(pos=cur_jump)
+        wp_out = advance_waypoint_state(ag_jump, spec.tables, stage0, prev_pos=prev_jump)
+        if int(wp_out.waypoint_area_idx[0, 0]) == 0:
+            recovered_while_jumping = True
+            break
+        ag_jump = ag_jump._replace(
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
+        )
+        prev_jump = cur_jump
+    assert recovered_while_jumping
 
 
 def test_stuck_waypoint_recovery_skips_objective_zone_idle_and_repeat_loops() -> None:
