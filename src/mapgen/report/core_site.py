@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 from typing import Any, Final
 
-from mapgen.report import core_play, core_run, player, site
+from mapgen.report import core_alerts, core_play, core_run, player, site
 from mapgen.report.site_charts import Series, line_chart, number
 from mapgen.sim.metric_help import help_for
 
@@ -200,6 +200,7 @@ def _overview(folder: Path, metrics: core_run.Metrics, stages: list[core_run.Sta
     exams = core_run.read_exams(folder)
     return (
         _head(folder, folder.resolve().name)
+        + core_alerts.alerts(folder, metrics.rows, exams)
         + site._section("01", "Stages", _stage_table(stages))
         + site._section("02", "How well it plays", core_play.play(exams))
         + site._section("03", "Exams", _exam_tables(exams))
