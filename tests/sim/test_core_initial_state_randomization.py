@@ -640,3 +640,71 @@ def test_apply_low_ammo_reset_empty_clip_and_secondary_split() -> None:
         np.asarray(updated.other_slot_clip[:, 1:]),
         np.asarray(base_weapon.other_slot_clip[:, 1:]),
     )
+
+
+def test_l0_combat_full_reset_preserves_empty_mag_starts_with_randomize_initial_state() -> None:
+    """Full L0 reset with randomize_initial_state=True preserves empty-mag curriculum starts and spare ammo."""
+    batch_size = 512
+    spec = _make_multi_stage_map_spec(
+        num_stages=2,
+        num_agents=4,
+        num_rays=16,
+        enable_rays=True,
+        with_secondary_slot=True,
+    )
+    _, reset_half, _ = make_l0_combat_env_from_map_spec(
+        spec,
+        engagement_range=(200.0, 800.0),
+        batch_size=batch_size,
+        controlled_agent=0,
+        randomize_initial_state=True,
+        low_ammo_prob=0.5,
+    )
+    state_half, obs_half = jax.jit(reset_half)(jax.random.PRNGKey(19), spec.tables)
+    assert bool(jnp.all(jnp.isfinite(obs_half)))
+    w_half = state_half.agents.weapon
+    clip_half = np.asarray(w_half.ammo_in_clip[:, 0])
+    est_half = np.asarray(w_half.ammo_estimate[:, 0])
+    res_half = np.asarray(w_half.ammo_reserve[:, 0])
+    spares_half = np.asarray(w_half.spare_mags[:, 0, :])
+    other_half = np.asarray(w_half.other_slot_clip[:, 0])
+
+    np.testing.assert_allclose(est_half, clip_half.astype(np.float32), atol=1e-5)
+    np.testing.assert_array_equal(res_half, np.sum(spares_half.astype(np.int32), axis=-1))
+
+    # low_ammo_prob=0.5 -> ~25% empty from curriculum (+ ~1-3% from uniform randomization on the other 50%).
+    empty_half = clip_half == 0
+    empty_frac = float(np.mean(empty_half))
+    assert 0.20 <= empty_frac <= 0.36
+    # Nearly all empty starts have spare ammo; ~half of curriculum empty starts also clear other_slot_clip.
+    assert float(np.mean(res_half[empty_half] > 0)) >= 0.95
+    other_empty_frac = float(np.mean(other_half[empty_half] == 0))
+    assert 0.32 <= other_empty_frac <= 0.65
+    assert bool(np.any(other_half[empty_half] > 0))
+    assert bool(np.any(other_half[empty_half] == 0))
+
+    # With low_ammo_prob=1.0 and randomize_initial_state=True, 100% of empty starts have a filled spare mag.
+    _, reset_all, _ = make_l0_combat_env_from_map_spec(
+        spec,
+        engagement_range=(200.0, 800.0),
+        batch_size=batch_size,
+        controlled_agent=0,
+        randomize_initial_state=True,
+        low_ammo_prob=1.0,
+    )
+    state_all, _ = jax.jit(reset_all)(jax.random.PRNGKey(23), spec.tables)
+    w_all = state_all.agents.weapon
+    clip_all = np.asarray(w_all.ammo_in_clip[:, 0])
+    wid_all = np.asarray(w_all.weapon_id[:, 0])
+    res_all = np.asarray(w_all.ammo_reserve[:, 0])
+    spares_all = np.asarray(w_all.spare_mags[:, 0, :])
+    other_all = np.asarray(w_all.other_slot_clip[:, 0])
+    clip_cap = np.where(wid_all == 1, 15, 30)
+
+    empty_all = clip_all == 0
+    assert 0.40 <= float(np.mean(empty_all)) <= 0.60
+    assert bool(np.all(res_all >= 1))
+    assert bool(np.all(np.max(spares_all, axis=-1) >= 1))
+    assert bool(np.all(res_all <= np.maximum(clip_cap, res_all)))
+    np.testing.assert_array_equal(res_all, np.sum(spares_all.astype(np.int32), axis=-1))
+    assert 0.35 <= float(np.mean(other_all[empty_all] == 0)) <= 0.65

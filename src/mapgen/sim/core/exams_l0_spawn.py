@@ -369,17 +369,34 @@ def _apply_low_ammo_reset(
     is_ctrl: jax.Array,
     *,
     low_ammo_prob: float,
+    tables: SimStaticTables | None = None,
 ) -> Any:
     """Randomly set controlled agent clip to low/empty ammo for ``low_ammo_prob`` of duels.
 
     Within low-ammo duels, 50% start with an empty active clip (``0`` rounds) and 50% start
-    with ``[1, _LOW_AMMO_MAX_ROUNDS]`` rounds. Among empty-clip duels, 50% keep
-    ``other_slot_clip`` loaded (rewarding a quick weapon swap) and 50% also clear
-    ``other_slot_clip`` to ``0`` while preserving spare magazines and reserve ammo so
-    reloading is required to shoot.
+    with ``[1, _LOW_AMMO_MAX_ROUNDS]`` rounds. Guarantees at least one filled spare magazine
+    for low-ammo duels (even after uniform initial-state randomization may have drawn zero
+    reserve ammo). Among empty-clip duels, 50% keep ``other_slot_clip`` loaded (rewarding a
+    quick weapon swap) and 50% also clear ``other_slot_clip`` to ``0`` while preserving spare
+    magazines and reserve ammo so reloading is required to shoot.
     """
     batch_size = int(state.agents.alive.shape[0])
     k_mask, k_empty, k_val, k_other = jax.random.split(key, 4)
+    w = state.agents.weapon
+    wt = (
+        tables.weapon_tables
+        if (tables is not None and isinstance(tables.weapon_tables, BallisticsTables))
+        else default_ballistics_tables()
+    )
+    num_weapons = int(wt.clip_size.shape[0])
+    wid_safe = jnp.clip(w.weapon_id, 0, num_weapons - 1)
+    clip_size = wt.clip_size[wid_safe].astype(jnp.int16)
+    is_single = (
+        jnp.zeros_like(w.weapon_id, dtype=jnp.bool_)
+        if wt.single_round is None
+        else wt.single_round[wid_safe].astype(jnp.bool_)
+    )
+
     is_low_ammo = jax.random.uniform(k_mask, (batch_size,), dtype=jnp.float32) < jnp.float32(low_ammo_prob)
     is_empty_clip = jax.random.uniform(k_empty, (batch_size,), dtype=jnp.float32) < jnp.float32(0.5)
     nonzero_rounds = jax.random.randint(
@@ -393,23 +410,41 @@ def _apply_low_ammo_reset(
     apply_low_ammo = is_ctrl & is_low_ammo[:, None]
     new_ammo_in_clip = jnp.where(
         apply_low_ammo,
-        jnp.minimum(low_ammo_rounds[:, None], state.agents.weapon.ammo_in_clip),
-        state.agents.weapon.ammo_in_clip,
+        jnp.minimum(low_ammo_rounds[:, None], clip_size),
+        w.ammo_in_clip,
     ).astype(jnp.int16)
     new_ammo_estimate = jnp.where(
         apply_low_ammo,
         new_ammo_in_clip.astype(jnp.float32),
-        state.agents.weapon.ammo_estimate,
+        w.ammo_estimate,
     ).astype(jnp.float32)
+
+    min_mag = jnp.maximum(clip_size, jnp.int16(1))
+    needs_spare_mag = apply_low_ammo & (~is_single) & (jnp.max(w.spare_mags, axis=-1) <= jnp.int16(0))
+    new_spare_mags = jnp.where(
+        needs_spare_mag[..., None],
+        w.spare_mags.at[..., 0].set(min_mag),
+        w.spare_mags,
+    ).astype(jnp.int16)
+    reserve_after_mag = jnp.where(
+        needs_spare_mag,
+        jnp.sum(new_spare_mags.astype(jnp.int32), axis=-1).astype(jnp.int16),
+        w.ammo_reserve,
+    ).astype(jnp.int16)
+    needs_single_res = apply_low_ammo & is_single & (w.ammo_reserve <= jnp.int16(0))
+    new_ammo_reserve = jnp.where(needs_single_res, min_mag, reserve_after_mag).astype(jnp.int16)
+
     empty_other_slot = jax.random.uniform(k_other, (batch_size,), dtype=jnp.float32) < jnp.float32(0.5)
     clear_other_slot = apply_low_ammo & (new_ammo_in_clip == jnp.int16(0)) & empty_other_slot[:, None]
     new_other_slot_clip = jnp.where(
         clear_other_slot,
         jnp.int16(0),
-        state.agents.weapon.other_slot_clip,
+        w.other_slot_clip,
     ).astype(jnp.int16)
-    return state.agents.weapon._replace(
+    return w._replace(
         ammo_in_clip=new_ammo_in_clip,
+        ammo_reserve=new_ammo_reserve,
+        spare_mags=new_spare_mags,
         ammo_estimate=new_ammo_estimate,
         other_slot_clip=new_other_slot_clip,
     )
@@ -933,19 +968,15 @@ def _reposition_for_combat(
         off_axis_prob=off_axis_prob,
         pitch_stop_prob=pitch_stop_prob,
     )
-    new_vel = jnp.zeros_like(state.agents.vel)
-    new_weapon = _apply_low_ammo_reset(k_ammo, state, is_ctrl, low_ammo_prob=low_ammo_prob)
-
     agents = state.agents._replace(
         pos=new_pos,
-        vel=new_vel,
+        vel=jnp.zeros_like(state.agents.vel),
         yaw=new_yaw,
         pitch=new_pitch,
         health=new_health,
         alive=new_alive,
         area_idx=new_area,
         active_mask=new_active_mask,
-        weapon=new_weapon,
     )
     rand_supp: jax.Array | None = None
     rand_supp_hold: jax.Array | None = None
@@ -959,6 +990,14 @@ def _reposition_for_combat(
             is_ctrl=is_ctrl,
             controlled_agent=controlled_agent,
         )
+    new_weapon = _apply_low_ammo_reset(
+        k_ammo,
+        state._replace(agents=agents),
+        is_ctrl,
+        low_ammo_prob=low_ammo_prob,
+        tables=tables,
+    )
+    agents = agents._replace(weapon=new_weapon)
     perc = _refresh_combat_perception(
         k_perc,
         state,

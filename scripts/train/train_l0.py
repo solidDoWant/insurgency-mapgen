@@ -301,6 +301,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Use bfloat16 mixed precision for PPO updates (default: False).",
     )
+    parser.add_argument(
+        "--reload-log-std",
+        type=float,
+        default=None,
+        help="Optional override for pi_log_std[10] (reload action log_std) on init or resume (default: None).",
+    )
     return parser
 
 
@@ -342,6 +348,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "randomize_round_clock": bool(args.randomize_round_clock),
             "pickup_order_prob": float(args.pickup_order_prob),
             "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
+            "reload_log_std": float(args.reload_log_std) if args.reload_log_std is not None else None,
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),
@@ -391,6 +398,7 @@ def _train_l0_curriculum_pass(
         _run_training_loop,
         _set_stage_phase,
         _write_stages_status,
+        apply_reload_log_std_override,
     )
     from mapgen.sim.env_contract import ArraySpec, RolloutCarry
     from mapgen.sim.heartbeat import FINISHED, Heartbeat
@@ -486,6 +494,7 @@ def _train_l0_curriculum_pass(
                 loaded = load_core_checkpoint(active_cfg.resume_from, train_state)
                 train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
                 last_step = start_step
+            train_state = apply_reload_log_std_override(train_state, active_cfg.reload_log_std)
 
             train_steps = _compile_map_train_steps(
                 env_specs,
@@ -561,6 +570,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"--passes must be >= 1, got {args.passes}")
     if args.iterations_per_pass < 1:
         raise ValueError(f"--iterations-per-pass must be >= 1, got {args.iterations_per_pass}")
+    if args.reload_log_std is not None and not math.isfinite(args.reload_log_std):
+        raise ValueError(f"--reload-log-std must be finite, got {args.reload_log_std}")
 
     plan = build_plan(args)
     if args.dry_run:
@@ -635,6 +646,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 include_l1_directive=args.include_l1_directive,
                 directive_renew_ticks=args.directive_renew_ticks,
                 obs_min_std=args.obs_min_std,
+                reload_log_std=args.reload_log_std if pass_idx == 0 else None,
             )
             result = _train_l0_curriculum_pass(fit_specs, out_dir, cfg, stage)
             fixed_directive = bool(args.include_l1_directive)
@@ -662,6 +674,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 include_l1_directive=args.include_l1_directive,
                 directive_renew_ticks=args.directive_renew_ticks,
                 obs_min_std=args.obs_min_std,
+                reload_log_std=args.reload_log_std if pass_idx == 0 else None,
             )
             result = train_level0_core(fit_specs, out_dir, cfg)
             fixed_directive = bool(args.include_l1_directive)

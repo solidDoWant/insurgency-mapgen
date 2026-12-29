@@ -12,6 +12,7 @@ from mapgen.sim.core.ballistics import RELOAD_NONE
 from mapgen.sim.core.checkpoint import load_core_policy
 from mapgen.sim.core.exams import (
     _DRY_FIRE_PENALTY,
+    _EMPTY_GUN_IDLE_COST,
     CoreExamConfig,
     _empty_reload_and_dry_fire_shaping,
     evaluate_l0_directive_on_map,
@@ -89,7 +90,7 @@ def test_empty_reload_and_dry_fire_shaping() -> None:
     action = jnp.zeros((3, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 9].set(1.0)
 
     rew = _empty_reload_and_dry_fire_shaping(prev_state, next_state, action, controlled_agent=0)
-    assert abs(float(rew[0]) - _DRY_FIRE_PENALTY) < 1e-6
+    assert abs(float(rew[0]) - (_DRY_FIRE_PENALTY + _EMPTY_GUN_IDLE_COST)) < 1e-6
     assert float(rew[1]) == 0.0
     assert float(rew[2]) == 0.0
 
