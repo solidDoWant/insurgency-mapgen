@@ -11,8 +11,12 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import jax
+import jax.numpy as jnp
+import numpy as np
 import pytest
 
+import mapgen.sim.core.adapters as adapters_mod
 import mapgen.sim.core.checkpoint as ckpt_mod
 import mapgen.sim.core.exams_l0 as exams_l0_mod
 import mapgen.sim.core.hierarchy as hierarchy_mod
@@ -938,3 +942,98 @@ def test_exam_gate_score_ranks_partial_progress_when_win_rate_is_zero() -> None:
     assert full_win > higher_obj
     assert full_win > higher_kills
     assert full_win > higher_progress
+
+
+def test_train_l0_reload_log_std_flag_and_override(tmp_path: Path) -> None:
+    """--reload-log-std parses into build_plan and overrides pi_log_std[10] on init and checkpoint resume."""
+    train_l0 = _load_script_module("train_l0")
+    args = train_l0.build_parser().parse_args(
+        [
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "out"),
+            "--reload-log-std",
+            "-1.9",
+            "--dry-run",
+        ]
+    )
+    assert args.reload_log_std == pytest.approx(-1.9)
+    plan = train_l0.build_plan(args)
+    assert plan["hyperparams"]["reload_log_std"] == pytest.approx(-1.9)
+
+    with pytest.raises(ValueError, match="finite"):
+        runner_mod.CoreTrainConfig(reload_log_std=float("nan"))
+
+    # End-to-end init + resume override via train_level0_core (0 iterations isolates init/resume state).
+    map_spec = runner_mod.default_training_map_spec()
+    init_dir = tmp_path / "init_run"
+    init_res = runner_mod.train_level0_core(
+        [map_spec],
+        init_dir,
+        runner_mod.CoreTrainConfig(
+            iterations=0,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            reload_log_std=-1.9,
+            seed=11,
+        ),
+    )
+    assert init_res.checkpoint_path is not None
+
+    env_spec, reset_fn, _ = adapters_mod.make_level0_env_from_map_spec(map_spec, batch_size=2)
+    template = rl_core_mod.init_train_state(
+        jax.random.PRNGKey(0),
+        env_spec,
+        reset_fn,
+        map_spec.tables,
+        runner_mod.CoreTrainConfig(batch_size=2, horizon=4, hidden_dim=16, num_minibatches=2).to_rl_trainer_config(
+            level="level0"
+        ),
+    )
+    loaded_init = ckpt_mod.load_core_checkpoint(init_res.checkpoint_path, template)
+    assert loaded_init.train_state.params.pi_log_std is not None
+    log_std_init = np.asarray(jax.device_get(loaded_init.train_state.params.pi_log_std), dtype=np.float32)
+    assert float(log_std_init[runner_mod.ACTION_RELOAD_INDEX]) == pytest.approx(-1.9, abs=1e-5)
+    # Other channels remain at their initial 0.0 value.
+    other_mask = np.arange(log_std_init.shape[0]) != runner_mod.ACTION_RELOAD_INDEX
+    np.testing.assert_allclose(log_std_init[other_mask], 0.0, atol=1e-6)
+
+    # Save a checkpoint with a different reload log_std (-0.89), then resume with reload_log_std=-2.1.
+    seeded_state = runner_mod.apply_reload_log_std_override(loaded_init.train_state, -0.89)
+    seeded_ckpt = tmp_path / "seeded_ckpt"
+    ckpt_mod.save_core_checkpoint(
+        seeded_ckpt,
+        seeded_state,
+        level="level0",
+        obs_dim=int(np.prod(env_spec.obs_spec.shape)),
+        action_dim=int(np.prod(env_spec.action_spec.shape)),
+        config=runner_mod.CoreTrainConfig(batch_size=2, horizon=4, hidden_dim=16, num_minibatches=2),
+        step=5,
+        prng_key=jax.random.PRNGKey(3),
+    )
+    resume_dir = tmp_path / "resume_run"
+    resume_res = runner_mod.train_level0_core(
+        [map_spec],
+        resume_dir,
+        runner_mod.CoreTrainConfig(
+            iterations=0,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            resume_from=seeded_ckpt,
+            reload_log_std=-2.1,
+            seed=12,
+        ),
+    )
+    assert resume_res.checkpoint_path is not None
+    loaded_resume = ckpt_mod.load_core_checkpoint(resume_res.checkpoint_path, template)
+    assert loaded_resume.train_state.params.pi_log_std is not None
+    log_std_resume = np.asarray(jax.device_get(loaded_resume.train_state.params.pi_log_std), dtype=np.float32)
+    assert float(log_std_resume[runner_mod.ACTION_RELOAD_INDEX]) == pytest.approx(-2.1, abs=1e-5)
+    assert jnp.isfinite(loaded_resume.train_state.params.pi_log_std).all()

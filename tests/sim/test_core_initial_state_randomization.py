@@ -13,7 +13,11 @@ from mapgen.sim.core.adapters import (
     make_level2_env_from_map_spec,
 )
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
-from mapgen.sim.core.exams import make_l0_combat_env_from_map_spec
+from mapgen.sim.core.exams import (
+    _LOW_AMMO_MAX_ROUNDS,
+    _apply_low_ammo_reset,
+    make_l0_combat_env_from_map_spec,
+)
 from mapgen.sim.core.hierarchy import make_level2_commander_env_from_map_spec
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.movement import (
@@ -566,3 +570,141 @@ def test_randomize_episode_stage_respects_counterattack_disable() -> None:
     is_cache_enabled = np.asarray(spec_enabled.rules.stage_is_cache, dtype=np.bool_)[stage_enabled]
     assert int(np.sum(ctr_enabled)) > 0
     assert not np.any(ctr_enabled & is_cache_enabled)
+
+
+def test_apply_low_ammo_reset_empty_clip_and_secondary_split() -> None:
+    """Low-ammo resets split 50/50 between empty and low clips, and 50/50 on secondary clip when empty."""
+    batch_size = 512
+    spec = _make_multi_stage_map_spec(
+        num_stages=2,
+        num_agents=4,
+        num_rays=0,
+        enable_rays=False,
+        with_secondary_slot=True,
+    )
+    state, _ = sim_reset(
+        jax.random.PRNGKey(0),
+        spec.tables,
+        spec.config,
+        batch_size=batch_size,
+        rules=spec.rules,
+    )
+    # Give every agent a loaded secondary clip and spare mags so we can verify exact preservation.
+    base_weapon = state.agents.weapon._replace(
+        other_slot_clip=jnp.full_like(state.agents.weapon.other_slot_clip, jnp.int16(15)),
+    )
+    state = state._replace(agents=state.agents._replace(weapon=base_weapon))
+
+    is_ctrl = jnp.zeros((batch_size, 4), dtype=jnp.bool_).at[:, 0].set(True)
+    updated = _apply_low_ammo_reset(
+        jax.random.PRNGKey(7),
+        state,
+        is_ctrl,
+        low_ammo_prob=1.0,
+    )
+
+    ctrl_clip = np.asarray(updated.ammo_in_clip[:, 0])
+    ctrl_est = np.asarray(updated.ammo_estimate[:, 0])
+    ctrl_other = np.asarray(updated.other_slot_clip[:, 0])
+
+    # 50% empty clip, 50% in [1, _LOW_AMMO_MAX_ROUNDS].
+    empty_mask = ctrl_clip == 0
+    nonzero_mask = (ctrl_clip >= 1) & (ctrl_clip <= _LOW_AMMO_MAX_ROUNDS)
+    assert bool(np.all(empty_mask | nonzero_mask))
+    empty_frac = float(np.mean(empty_mask))
+    assert 0.40 <= empty_frac <= 0.60
+    np.testing.assert_array_equal(ctrl_est, ctrl_clip.astype(np.float32))
+
+    # Among empty-clip lanes, ~50% keep other_slot_clip loaded and ~50% clear it to 0.
+    other_on_empty = ctrl_other[empty_mask]
+    empty_other_frac = float(np.mean(other_on_empty == 0))
+    assert 0.35 <= empty_other_frac <= 0.65
+    assert bool(np.any(other_on_empty > 0))
+    assert bool(np.any(other_on_empty == 0))
+
+    # Non-empty low-ammo lanes keep other_slot_clip loaded.
+    assert bool(np.all(ctrl_other[nonzero_mask] == 15))
+
+    # Spare mags and reserve ammo are preserved intact for both active and inactive slots.
+    np.testing.assert_array_equal(np.asarray(updated.ammo_reserve), np.asarray(base_weapon.ammo_reserve))
+    np.testing.assert_array_equal(np.asarray(updated.spare_mags), np.asarray(base_weapon.spare_mags))
+    np.testing.assert_array_equal(np.asarray(updated.other_slot_reserve), np.asarray(base_weapon.other_slot_reserve))
+    np.testing.assert_array_equal(
+        np.asarray(updated.other_slot_spare_mags),
+        np.asarray(base_weapon.other_slot_spare_mags),
+    )
+
+    # Non-controlled agents are untouched.
+    np.testing.assert_array_equal(np.asarray(updated.ammo_in_clip[:, 1:]), np.asarray(base_weapon.ammo_in_clip[:, 1:]))
+    np.testing.assert_array_equal(
+        np.asarray(updated.other_slot_clip[:, 1:]),
+        np.asarray(base_weapon.other_slot_clip[:, 1:]),
+    )
+
+
+def test_l0_combat_full_reset_preserves_empty_mag_starts_with_randomize_initial_state() -> None:
+    """Full L0 reset with randomize_initial_state=True preserves empty-mag curriculum starts and spare ammo."""
+    batch_size = 512
+    spec = _make_multi_stage_map_spec(
+        num_stages=2,
+        num_agents=4,
+        num_rays=16,
+        enable_rays=True,
+        with_secondary_slot=True,
+    )
+    _, reset_half, _ = make_l0_combat_env_from_map_spec(
+        spec,
+        engagement_range=(200.0, 800.0),
+        batch_size=batch_size,
+        controlled_agent=0,
+        randomize_initial_state=True,
+        low_ammo_prob=0.5,
+    )
+    state_half, obs_half = jax.jit(reset_half)(jax.random.PRNGKey(19), spec.tables)
+    assert bool(jnp.all(jnp.isfinite(obs_half)))
+    w_half = state_half.agents.weapon
+    clip_half = np.asarray(w_half.ammo_in_clip[:, 0])
+    est_half = np.asarray(w_half.ammo_estimate[:, 0])
+    res_half = np.asarray(w_half.ammo_reserve[:, 0])
+    spares_half = np.asarray(w_half.spare_mags[:, 0, :])
+    other_half = np.asarray(w_half.other_slot_clip[:, 0])
+
+    np.testing.assert_allclose(est_half, clip_half.astype(np.float32), atol=1e-5)
+    np.testing.assert_array_equal(res_half, np.sum(spares_half.astype(np.int32), axis=-1))
+
+    # low_ammo_prob=0.5 -> ~25% empty from curriculum (+ ~1-3% from uniform randomization on the other 50%).
+    empty_half = clip_half == 0
+    empty_frac = float(np.mean(empty_half))
+    assert 0.20 <= empty_frac <= 0.36
+    # Nearly all empty starts have spare ammo; ~half of curriculum empty starts also clear other_slot_clip.
+    assert float(np.mean(res_half[empty_half] > 0)) >= 0.95
+    other_empty_frac = float(np.mean(other_half[empty_half] == 0))
+    assert 0.32 <= other_empty_frac <= 0.65
+    assert bool(np.any(other_half[empty_half] > 0))
+    assert bool(np.any(other_half[empty_half] == 0))
+
+    # With low_ammo_prob=1.0 and randomize_initial_state=True, 100% of empty starts have a filled spare mag.
+    _, reset_all, _ = make_l0_combat_env_from_map_spec(
+        spec,
+        engagement_range=(200.0, 800.0),
+        batch_size=batch_size,
+        controlled_agent=0,
+        randomize_initial_state=True,
+        low_ammo_prob=1.0,
+    )
+    state_all, _ = jax.jit(reset_all)(jax.random.PRNGKey(23), spec.tables)
+    w_all = state_all.agents.weapon
+    clip_all = np.asarray(w_all.ammo_in_clip[:, 0])
+    wid_all = np.asarray(w_all.weapon_id[:, 0])
+    res_all = np.asarray(w_all.ammo_reserve[:, 0])
+    spares_all = np.asarray(w_all.spare_mags[:, 0, :])
+    other_all = np.asarray(w_all.other_slot_clip[:, 0])
+    clip_cap = np.where(wid_all == 1, 15, 30)
+
+    empty_all = clip_all == 0
+    assert 0.40 <= float(np.mean(empty_all)) <= 0.60
+    assert bool(np.all(res_all >= 1))
+    assert bool(np.all(np.max(spares_all, axis=-1) >= 1))
+    assert bool(np.all(res_all <= np.maximum(clip_cap, res_all)))
+    np.testing.assert_array_equal(res_all, np.sum(spares_all.astype(np.int32), axis=-1))
+    assert 0.35 <= float(np.mean(other_all[empty_all] == 0)) <= 0.65
