@@ -521,6 +521,8 @@ class SimStaticTables(NamedTuple):
     objective_area_idx: jax.Array | None = None
     # Optional per-stage nav-area capture-zone membership mask: bool[S, N_areas] or [B, S, N_areas].
     objective_area_mask: jax.Array | None = None
+    # Optional per-area eye light level from BSP lighting: float32[N_areas] or [B, N_areas] (300.0 = full light).
+    area_light: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -544,6 +546,8 @@ class SimConfig:
     enable_sound_perception: bool = True
     enable_gear_toggles: bool = False
     is_night_map: bool = False
+    enable_low_light: bool = True
+    enable_glare: bool = False
 
     def __post_init__(self) -> None:
         if self.dt <= 0.0:
