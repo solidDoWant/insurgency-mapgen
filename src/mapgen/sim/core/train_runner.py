@@ -40,6 +40,7 @@ from mapgen.sim.core.train_runner_config import (
     _RARE_TRIGGER_CHANNELS,  # noqa: F401
     _RARE_TRIGGER_INIT_BIAS,  # noqa: F401
     _USE_DEFAULT_NPC,
+    ACTION_RELOAD_INDEX,
     CHECKPOINTS_DIR_NAME,
     DEFAULT_PFSP_EMA_ALPHA,
     DEFAULT_STRIDES,
@@ -67,6 +68,7 @@ from mapgen.sim.core.train_runner_config import (
     _tables_cache_signature,  # noqa: F401
     _validate_mix_weights,  # noqa: F401
     _write_stages_status,
+    apply_reload_log_std_override,
     core_config_from_train_config,
     default_flat_action_init_bias,
     default_training_map_spec,
@@ -223,6 +225,7 @@ def _train_core(
                 loaded = load_core_checkpoint(cfg.resume_from, train_state)
                 train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
                 last_step = start_step
+            train_state = apply_reload_log_std_override(train_state, cfg.reload_log_std)
 
             train_steps = _compile_map_train_steps(env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg)
             map_carries: list[RolloutCarry] | None = None
@@ -332,6 +335,7 @@ def train_level2_core(
 
 
 __all__ = [
+    "ACTION_RELOAD_INDEX",
     "CHECKPOINTS_DIR_NAME",
     "DEFAULT_OBS_MIN_STD",
     "DEFAULT_PFSP_EMA_ALPHA",
@@ -347,6 +351,7 @@ __all__ = [
     "CoreTrainConfig",
     "CoreTrainResult",
     "MapSource",
+    "apply_reload_log_std_override",
     "build_differential_lr_optimizer",
     "core_config_from_train_config",
     "default_flat_action_init_bias",

@@ -224,7 +224,11 @@ def test_shooting_teammate_counts_teamkill_not_enemy_kill_and_penalizes_reward()
         attacking_team=TEAM_SECURITY,
         shaping=DEFAULT_DENSE_SHAPING,
     )
-    expected_penalty = DEFAULT_DENSE_SHAPING.team_damage_penalty * 25.0 + DEFAULT_DENSE_SHAPING.team_kill_penalty * 1.0
+    expected_penalty = (
+        DEFAULT_DENSE_SHAPING.team_damage_penalty * 25.0
+        + DEFAULT_DENSE_SHAPING.team_kill_penalty * 1.0
+        - DEFAULT_DENSE_SHAPING.ammo_round_cost * 1.0
+    )
     assert float(dense_single[0]) < 0.0
     assert float(dense_single[0]) == pytest.approx(expected_penalty, abs=1e-5)
     assert float(dense_per_agent[0, 0]) < 0.0
@@ -268,7 +272,11 @@ def test_shooting_enemy_counts_enemy_kill_and_rewards_positively() -> None:
         attacking_team=TEAM_SECURITY,
         shaping=DEFAULT_DENSE_SHAPING,
     )
-    expected_reward = DEFAULT_DENSE_SHAPING.damage_scale * 100.0 + DEFAULT_DENSE_SHAPING.kill_reward * 1.0
+    expected_reward = (
+        DEFAULT_DENSE_SHAPING.damage_scale * 100.0
+        + DEFAULT_DENSE_SHAPING.kill_reward * 1.0
+        - DEFAULT_DENSE_SHAPING.ammo_round_cost * 1.0
+    )
     assert float(dense_single[0]) > 0.0
     assert float(dense_single[0]) == pytest.approx(expected_reward, abs=1e-5)
     assert float(dense_per_agent[0, 0]) > 0.0

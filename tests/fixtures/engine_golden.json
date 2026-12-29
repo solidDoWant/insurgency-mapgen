@@ -1830,6 +1830,12 @@
     },
     {
       "expected": 1214.5,
+      "name": "grenade.weapon_anm14.overhand_aim.0.0.distance",
+      "status": "measured",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 578.5,
       "name": "grenade.weapon_anm14.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 0.1
@@ -1848,6 +1854,12 @@
     },
     {
       "expected": 1263.3,
+      "name": "grenade.weapon_f1.overhand_aim.0.0.distance",
+      "status": "measured",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 578.5,
       "name": "grenade.weapon_f1.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 0.1
@@ -1866,6 +1878,12 @@
     },
     {
       "expected": 1366.4,
+      "name": "grenade.weapon_m18.overhand_aim.0.0.distance",
+      "status": "measured",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 599.1,
       "name": "grenade.weapon_m18.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 0.1
@@ -1884,6 +1902,12 @@
     },
     {
       "expected": 1262.6,
+      "name": "grenade.weapon_m67.overhand_aim.0.0.distance",
+      "status": "measured",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 546.3,
       "name": "grenade.weapon_m67.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 0.1
@@ -1902,6 +1926,12 @@
     },
     {
       "expected": 1160.1,
+      "name": "grenade.weapon_m84.overhand_aim.0.0.distance",
+      "status": "measured",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 587.9,
       "name": "grenade.weapon_m84.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 0.1
@@ -1920,6 +1950,12 @@
     },
     {
       "expected": 461.8,
+      "name": "grenade.weapon_molotov.overhand_aim.0.0.distance",
+      "status": "measured",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 419.2,
       "name": "grenade.weapon_molotov.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 0.1

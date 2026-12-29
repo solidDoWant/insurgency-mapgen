@@ -51,6 +51,16 @@ PICKUP_NONE: Final = 0
 PICKUP_FIREARM: Final = 1
 PICKUP_GRENADE: Final = 2
 
+# Underbarrel launcher attachment kind codes shared by WeaponSubState and PickupState.
+UNDERBARREL_NONE: Final = 0
+UNDERBARREL_M203_HE: Final = 1
+UNDERBARREL_M203_SMOKE: Final = 2
+UNDERBARREL_M203_INCID: Final = 3
+UNDERBARREL_GP25_HE: Final = 4
+UNDERBARREL_GP25_SMOKE: Final = 5
+UNDERBARREL_RIFLE_GRENADE: Final = 6
+NUM_UNDERBARREL_KINDS: Final = 7
+
 # Breakable kind codes shared by SimStaticTables.breakable_kind.
 BREAKABLE_WINDOW: Final = 0
 BREAKABLE_CRATE: Final = 1
@@ -75,7 +85,7 @@ SPAWN_SLOT_MIN_SPACING: Final[float] = 2.0 * float(HULL_HALF_WIDTH) + 8.0
 SPAWN_FLOOR_MAX_ABOVE_Z: Final[float] = 16.0
 SPAWN_FLOOR_MAX_BELOW_Z: Final[float] = 64.0
 # Default width of per-agent ordnance stock vector matching ordnance kind codes.
-DEFAULT_ORD_STOCK_KINDS: Final = 7
+DEFAULT_ORD_STOCK_KINDS: Final = 9
 # Default starting frag grenade stock per agent matching standard kit loadout.
 DEFAULT_FRAG_STOCK: Final = 1
 
@@ -339,6 +349,8 @@ class WeaponSubState(NamedTuple):
     racked: jax.Array  # bool[B, A]  gun racked since spawn or resupply
     uncocked: jax.Array  # bool[B, A]  bolt or pump needs cycling after draw
     swing_timer: jax.Array  # float32[B, A]  seconds until active melee swing lands
+    underbarrel_kind: jax.Array  # int8[B, A]  underbarrel launcher attached to primary rifle (0 = none)
+    underbarrel_ammo: jax.Array  # int16[B, A]  rounds loaded/attached in primary rifle's underbarrel launcher
 
 
 class AgentState(NamedTuple):
@@ -435,6 +447,9 @@ class PickupState(NamedTuple):
     order_ordnance_kind: jax.Array  # int8[B]  ordered ordnance kind code
     order_completed: jax.Array  # bool[B]  True once the ordered pickup succeeded
     order_announced: jax.Array  # bool[B]  True once pickup_ordered was emitted
+    item_weapon_id: jax.Array  # int32[B, K_pick]  weapon table index for firearm items (-1 if unset)
+    item_underbarrel_kind: jax.Array  # int8[B, K_pick]  attached underbarrel kind for firearm items (0 = none)
+    item_underbarrel_ammo: jax.Array  # int16[B, K_pick]  rounds in attached underbarrel for firearm items
 
 
 class GearToggleState(NamedTuple):
@@ -635,6 +650,8 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         racked=jnp.zeros((b, a), dtype=jnp.bool_),
         uncocked=jnp.zeros((b, a), dtype=jnp.bool_),
         swing_timer=jnp.zeros((b, a), dtype=jnp.float32),
+        underbarrel_kind=jnp.full((b, a), UNDERBARREL_NONE, dtype=jnp.int8),
+        underbarrel_ammo=jnp.zeros((b, a), dtype=jnp.int16),
     )
 
     agents = AgentState(
@@ -743,6 +760,9 @@ def init_pickup_state(
         order_ordnance_kind=jnp.zeros((b,), dtype=jnp.int8),
         order_completed=jnp.zeros((b,), dtype=jnp.bool_),
         order_announced=jnp.zeros((b,), dtype=jnp.bool_),
+        item_weapon_id=jnp.full((b, k_pick), NO_INDEX, dtype=jnp.int32),
+        item_underbarrel_kind=jnp.full((b, k_pick), UNDERBARREL_NONE, dtype=jnp.int8),
+        item_underbarrel_ammo=jnp.zeros((b, k_pick), dtype=jnp.int16),
     )
 
 

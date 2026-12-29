@@ -113,6 +113,8 @@ def _compute_hier_step_reward(
     attacking_team: int,
     reward_shaping: DenseRewardShaping | None,
     controlled_mask: jax.Array | None = None,
+    tables: SimStaticTables | None = None,
+    move_xy: jax.Array | None = None,
 ) -> jax.Array:
     """Compute per-tick reward combining outcome reward and optional dense shaping."""
     step_reward = out.reward[:, controlled_agent].astype(jnp.float32)
@@ -126,6 +128,8 @@ def _compute_hier_step_reward(
         attacking_team=attacking_team,
         shaping=reward_shaping,
         controlled_mask=controlled_mask,
+        tables=tables,
+        move_xy=move_xy,
     )
 
 
@@ -424,6 +428,7 @@ def _make_level1_hierarchical_team_env(
                         shaping=reward_shaping,
                         tables=params,
                         max_ticks=resolved_max_ticks,
+                        move_xy=tick_action.move.move_xy,
                     )[:, :n_att]
                 )
             next_carry = _HierStrideCarry(
@@ -628,6 +633,8 @@ def make_level1_hierarchical_env(
                 attacking_team=active_rules.attacking_team,
                 reward_shaping=reward_shaping,
                 controlled_mask=None,
+                tables=params,
+                move_xy=tick_action.move.move_xy,
             )
             next_carry = _update_hier_stride_carry(
                 carry,

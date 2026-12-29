@@ -55,9 +55,10 @@ AIR_TOUCH_TOLERANCE: Final = 1e-3
 DEFAULT_SEPARATION_Z_BAND: Final = 75.0
 ENGINE_TICKS_PER_SECOND: Final = 64
 
-# Eye heights above feet (units) per stance.
+# Eye heights above feet (units) per stance and crouched ADS lift.
 STAND_EYE_HEIGHT: Final = float(EYE_HEIGHT)
 CROUCH_EYE_HEIGHT: Final = 44.0
+CROUCH_ADS_EYE_LIFT: Final = 9.0
 PRONE_EYE_HEIGHT: Final = 16.0
 STANCE_EYE_HEIGHTS: Final[tuple[float, float, float]] = (
     STAND_EYE_HEIGHT,
@@ -817,6 +818,37 @@ def _normalize_origin(origin_xy: jax.Array | None, batch_size: int) -> jax.Array
     return arr
 
 
+def _stance_eye_height(stance: jax.Array, sights_frac: jax.Array) -> jax.Array:
+    """Return eye height above feet for ``stance``, including crouched ADS lift."""
+    crouch_eye = jnp.float32(CROUCH_EYE_HEIGHT) + jnp.float32(CROUCH_ADS_EYE_LIFT) * sights_frac
+    return jnp.where(
+        stance == STANCE_PRONE,
+        jnp.float32(PRONE_EYE_HEIGHT),
+        jnp.where(stance == STANCE_CROUCH, crouch_eye, jnp.float32(STAND_EYE_HEIGHT)),
+    ).astype(jnp.float32)
+
+
+def _stance_transition_duration(from_stance: jax.Array, to_stance: jax.Array) -> jax.Array:
+    """Return the transition duration in seconds from ``from_stance`` to ``to_stance``."""
+    return jnp.where(
+        to_stance == STANCE_PRONE,
+        jnp.where(
+            from_stance == STANCE_CROUCH,
+            jnp.float32(PRONE_FROM_CROUCH_SECONDS),
+            jnp.float32(PRONE_DOWN_SECONDS),
+        ),
+        jnp.where(
+            from_stance == STANCE_PRONE,
+            jnp.where(
+                to_stance == STANCE_CROUCH,
+                jnp.float32(PRONE_TO_CROUCH_SECONDS),
+                jnp.float32(PRONE_UP_SECONDS),
+            ),
+            jnp.where(to_stance == STANCE_CROUCH, jnp.float32(CROUCH_SECONDS), jnp.float32(STAND_UP_SECONDS)),
+        ),
+    ).astype(jnp.float32)
+
+
 def _update_stance_and_eye(
     agents: AgentState,
     action: MoveAction,
@@ -885,19 +917,7 @@ def _update_stance_and_eye(
     )
     next_stance_from = jnp.where(changed, cur_stance, motor.stance_from).astype(jnp.int8)
 
-    trans_dur = jnp.where(
-        target_stance == STANCE_PRONE,
-        jnp.where(cur_stance == STANCE_CROUCH, jnp.float32(PRONE_FROM_CROUCH_SECONDS), jnp.float32(PRONE_DOWN_SECONDS)),
-        jnp.where(
-            cur_stance == STANCE_PRONE,
-            jnp.where(
-                target_stance == STANCE_CROUCH,
-                jnp.float32(PRONE_TO_CROUCH_SECONDS),
-                jnp.float32(PRONE_UP_SECONDS),
-            ),
-            jnp.where(target_stance == STANCE_CROUCH, jnp.float32(CROUCH_SECONDS), jnp.float32(STAND_UP_SECONDS)),
-        ),
-    )
+    trans_dur = _stance_transition_duration(cur_stance, target_stance)
     next_stance_timer = jnp.where(
         changed,
         trans_dur,
@@ -915,12 +935,27 @@ def _update_stance_and_eye(
     crouch_delta = jnp.clip(target_crouch_frac - motor.crouch_frac, -crouch_rate, crouch_rate)
     next_crouch_frac = jnp.clip(motor.crouch_frac + crouch_delta, jnp.float32(0.0), jnp.float32(1.0))
 
-    eye_table = jnp.asarray(STANCE_EYE_HEIGHTS, dtype=jnp.float32)
-    target_eye = eye_table[next_stance.astype(jnp.int32)]
-    base_eye = jnp.where(motor.eye_height > jnp.float32(0.0), motor.eye_height, target_eye)
-    eye_speed = jnp.float32((STAND_EYE_HEIGHT - CROUCH_EYE_HEIGHT) / max(CROUCH_SECONDS, TIME_SLACK))
-    eye_delta = jnp.clip(target_eye - base_eye, -eye_speed * dt_f, eye_speed * dt_f)
-    next_eye = jnp.where(live, base_eye + eye_delta, motor.eye_height).astype(jnp.float32)
+    sights_frac = (
+        jnp.clip(agents.weapon.sights_up.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
+        if config.enable_sights
+        else jnp.zeros_like(motor.eye_height, dtype=jnp.float32)
+    )
+    target_eye = _stance_eye_height(next_stance, sights_frac)
+    from_eye = _stance_eye_height(next_stance_from, sights_frac)
+    active_dur = _stance_transition_duration(next_stance_from, next_stance)
+    in_transition = (
+        (next_stance_timer > jnp.float32(0.0))
+        & (next_stance != next_stance_from)
+        & (active_dur > jnp.float32(TIME_SLACK))
+    )
+    blend = jnp.clip(
+        jnp.float32(1.0)
+        - jnp.maximum(next_stance_timer - dt_f, jnp.float32(0.0)) / jnp.maximum(active_dur, jnp.float32(TIME_SLACK)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    desired_eye = jnp.where(in_transition, from_eye + (target_eye - from_eye) * blend, target_eye)
+    next_eye = jnp.where(live, desired_eye, motor.eye_height).astype(jnp.float32)
 
     return (
         next_stance,
@@ -1720,6 +1755,7 @@ __all__ = [
     "ADS_SPEED_SCALE",
     "CRAWL_LOWER_SECONDS",
     "CRAWL_MIN_SPEED",
+    "CROUCH_ADS_EYE_LIFT",
     "CROUCH_EYE_HEIGHT",
     "CROUCH_SECONDS",
     "LEAN_BOX_HALF",

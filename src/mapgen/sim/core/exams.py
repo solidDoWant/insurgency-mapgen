@@ -47,6 +47,8 @@ from mapgen.sim.core.exams_eval import (
 )
 from mapgen.sim.core.exams_l0 import (
     _DRY_FIRE_PENALTY,  # noqa: F401
+    _EMPTY_GRENADE_ORDER_COST,  # noqa: F401
+    _EMPTY_GUN_IDLE_COST,  # noqa: F401
     _SHOT_FIRED_COST,  # noqa: F401
     _TACTICAL_RELOAD_START_COST,  # noqa: F401
     _CombatExamCarry,  # noqa: F401

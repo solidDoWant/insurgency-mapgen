@@ -32,6 +32,8 @@ from mapgen.sim.core import (
 from mapgen.sim.core.ballistics import RELOAD_DRY, RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.exams import (
     _DRY_FIRE_PENALTY,
+    _EMPTY_GRENADE_ORDER_COST,
+    _EMPTY_GUN_IDLE_COST,
     _SHOT_FIRED_COST,
     _TACTICAL_RELOAD_START_COST,
     DEFAULT_EXAM_MAX_TICKS,
@@ -40,6 +42,7 @@ from mapgen.sim.core.exams import (
     EarlyStopConfig,
     EarlyStopTracker,
     _aggregate_exam_metrics,
+    _compute_duel_step_outcome,
     _empty_reload_and_dry_fire_shaping,
     _evaluate_exam_pass,
     _loaded_reload_flags,
@@ -50,8 +53,9 @@ from mapgen.sim.core.exams import (
     run_core_exam,
 )
 from mapgen.sim.core.map_bridge import _build_ballistics_from_weapon_stats, resolve_weapon_stats_doc
-from mapgen.sim.core.state import TEAM_SECURITY
+from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
 from mapgen.sim.core.step import sim_reset
+from mapgen.sim.env_contract import make_step_out
 
 _EXPECTED_SCORE_KEYS: frozenset[str] = frozenset(
     {
@@ -1925,7 +1929,7 @@ def test_l0_ammo_tactical_reload_and_dry_fire_shaping(distant_map_4: MapSpec) ->
             0.0,
             0.0,
             0.0,
-            _DRY_FIRE_PENALTY,
+            _DRY_FIRE_PENALTY + _EMPTY_GUN_IDLE_COST,
             0.0,
             0.0,
         ],
@@ -2010,3 +2014,147 @@ def test_l0_ammo_tactical_reload_and_dry_fire_shaping(distant_map_4: MapSpec) ->
     after_dry_start, out_dry_start = jitted_step(jax.random.PRNGKey(26), state_empty, reload_act, distant_map_4.tables)
     assert np.all(np.asarray(jax.device_get(after_dry_start.agents.weapon.reload_kind[:, 0])) == RELOAD_DRY)
     np.testing.assert_allclose(np.asarray(jax.device_get(out_dry_start.reward)), 0.0, atol=1e-6)
+
+
+def test_l0_empty_gun_idle_tactical_reload_friendly_fire_and_empty_grenade_costs(distant_map_4: MapSpec) -> None:
+    """Verify neutral empty-gun idle cost, tactical reload -0.05, friendly-fire penalty, and empty grenade cost."""
+    assert float(_TACTICAL_RELOAD_START_COST) == pytest.approx(-0.05)
+    assert float(_EMPTY_GUN_IDLE_COST) == pytest.approx(-0.005)
+    assert float(_EMPTY_GRENADE_ORDER_COST) == pytest.approx(-0.02)
+
+    base, _ = sim_reset(jax.random.PRNGKey(31), distant_map_4.tables, distant_map_4.config, batch_size=8)
+    alive_all = jnp.ones_like(base.agents.alive)
+    base_w = base.agents.weapon._replace(
+        ammo_in_clip=jnp.zeros_like(base.agents.weapon.ammo_in_clip),
+        ammo_reserve=jnp.zeros_like(base.agents.weapon.ammo_reserve),
+        spare_mags=jnp.zeros_like(base.agents.weapon.spare_mags),
+        other_slot_clip=jnp.zeros_like(base.agents.weapon.other_slot_clip),
+        slot=jnp.zeros_like(base.agents.weapon.slot),
+        reload_kind=jnp.full_like(base.agents.weapon.reload_kind, jnp.int8(RELOAD_NONE)),
+        draw_timer=jnp.zeros_like(base.agents.weapon.draw_timer),
+    )
+    # Lane 0: empty clip, idle, has reserve ammo -> _EMPTY_GUN_IDLE_COST
+    # Lane 1: empty clip, idle, no reserve but other_slot_clip > 0 -> _EMPTY_GUN_IDLE_COST
+    # Lane 2: empty clip, idle, no reserve and other_slot_clip == 0 -> 0.0 (no way to shoot)
+    # Lane 3: empty clip, starts dry reload (NONE -> DRY) -> 0.0 immediately
+    # Lane 4: empty clip, swaps to loaded secondary (slot 0 -> 1, draw_timer > 0) -> 0.0 immediately
+    # Lane 5: empty clip, still drawing weapon (draw_timer > 0) -> 0.0
+    # Lane 6: loaded clip, frag_stock == 0, orders frag throw (act[:, 12] = 1.0) -> _EMPTY_GRENADE_ORDER_COST
+    # Lane 7: loaded clip, frag_stock == 1, orders frag throw (act[:, 12] = 1.0) -> 0.0
+    prev_clip = base_w.ammo_in_clip.at[6:8, 0].set(jnp.int16(30))
+    next_clip = prev_clip.at[4, 0].set(jnp.int16(15))
+    reserve = base_w.ammo_reserve.at[0, 0].set(jnp.int16(30)).at[3, 0].set(jnp.int16(30)).at[5, 0].set(jnp.int16(30))
+    other_clip = base_w.other_slot_clip.at[1, 0].set(jnp.int16(15)).at[4, 0].set(jnp.int16(15))
+    next_rk = base_w.reload_kind.at[3, 0].set(jnp.int8(RELOAD_DRY))
+    next_slot = base_w.slot.at[4, 0].set(jnp.int8(1))
+    next_draw = base_w.draw_timer.at[4, 0].set(jnp.float32(0.5)).at[5, 0].set(jnp.float32(0.2))
+    frag_stock = jnp.zeros_like(base.agents.frag_stock).at[7, 0].set(jnp.int16(1))
+
+    prev_state = base._replace(
+        agents=base.agents._replace(
+            alive=alive_all,
+            frag_stock=frag_stock,
+            weapon=base_w._replace(ammo_in_clip=prev_clip, ammo_reserve=reserve, other_slot_clip=other_clip),
+        )
+    )
+    next_state = base._replace(
+        agents=base.agents._replace(
+            alive=alive_all,
+            frag_stock=frag_stock,
+            weapon=base_w._replace(
+                ammo_in_clip=next_clip,
+                ammo_reserve=reserve,
+                other_slot_clip=other_clip,
+                reload_kind=next_rk,
+                slot=next_slot,
+                draw_timer=next_draw,
+            ),
+        )
+    )
+    act = jnp.zeros((8, FLAT_ACTION_DIM), dtype=jnp.float32).at[6:8, 12].set(1.0)
+    rew = np.asarray(
+        jax.device_get(_empty_reload_and_dry_fire_shaping(prev_state, next_state, act, controlled_agent=0)),
+        dtype=np.float32,
+    )
+    expected = np.asarray(
+        [
+            _EMPTY_GUN_IDLE_COST,
+            _EMPTY_GUN_IDLE_COST,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            _EMPTY_GRENADE_ORDER_COST,
+            0.0,
+        ],
+        dtype=np.float32,
+    )
+    np.testing.assert_allclose(rew, expected, atol=1e-6)
+
+    # Friendly-fire penalty in _compute_duel_step_outcome: -0.01 * team_damage - 0.5 * team_kills.
+    ff_base, _ = sim_reset(jax.random.PRNGKey(32), distant_map_4.tables, distant_map_4.config, batch_size=1)
+    n_agents = int(ff_base.agents.alive.shape[1])
+    team_arr = jnp.full((1, n_agents), jnp.int8(TEAM_INSURGENT), dtype=jnp.int8).at[0, 0].set(jnp.int8(TEAM_SECURITY))
+    ff_state = ff_base._replace(
+        agents=ff_base.agents._replace(
+            alive=jnp.ones((1, n_agents), dtype=jnp.bool_),
+            active_mask=jnp.ones((1, n_agents), dtype=jnp.bool_),
+            team=team_arr,
+        )
+    )
+    dummy_out = make_step_out(
+        obs=jnp.zeros((1, n_agents, 1), dtype=jnp.float32),
+        reward=jnp.zeros((1, n_agents), dtype=jnp.float32),
+        terminated=jnp.zeros((1,), dtype=jnp.bool_),
+        truncated=jnp.zeros((1,), dtype=jnp.bool_),
+        info={
+            "damage_dealt": jnp.zeros((1, n_agents), dtype=jnp.float32),
+            "kills": jnp.zeros((1, n_agents), dtype=jnp.int32),
+            "deaths": jnp.zeros((1, n_agents), dtype=jnp.int32),
+            "team_damage": jnp.zeros((1, n_agents), dtype=jnp.float32).at[0, 0].set(jnp.float32(40.0)),
+            "team_kills": jnp.zeros((1, n_agents), dtype=jnp.int32).at[0, 0].set(jnp.int32(1)),
+        },
+    )
+    duel_out = _compute_duel_step_outcome(
+        ff_state,
+        ff_state,
+        dummy_out,
+        controlled_agent=0,
+        damage_reward_scale=0.01,
+        kill_reward=1.0,
+        death_penalty=-0.25,
+    )
+    np.testing.assert_allclose(
+        np.asarray(jax.device_get(duel_out.shaped_reward)), [-0.01 * 40.0 - 0.5 * 1.0], atol=1e-6
+    )
+
+    # End-to-end L0 combat env: idling with empty clip costs -0.005, while reload and swap both immediately yield 0.0.
+    _, reset_env, step_env = make_l0_combat_env_from_map_spec(
+        distant_map_4,
+        engagement_range=(200.0, 700.0),
+        max_ticks=120,
+        batch_size=3,
+        auto_reset=False,
+        npc_policy=_idle_npc_policy,
+        aim_jitter_deg=0.0,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        low_ammo_prob=0.0,
+    )
+    s0, _ = jax.jit(reset_env)(jax.random.PRNGKey(33), distant_map_4.tables)
+    w0 = s0.agents.weapon._replace(
+        ammo_in_clip=jnp.zeros_like(s0.agents.weapon.ammo_in_clip),
+        other_slot_clip=jnp.full_like(s0.agents.weapon.other_slot_clip, jnp.int16(15)),
+        other_slot_weapon_id=jnp.zeros_like(s0.agents.weapon.other_slot_weapon_id),
+    )
+    s_empty = s0._replace(agents=s0.agents._replace(weapon=w0))
+    # Lane 0: idle, Lane 1: reload (idx 10 = 1.0), Lane 2: switch to secondary (idx 14 = 1.0).
+    e2e_act = jnp.zeros((3, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, 10].set(1.0).at[2, 14].set(1.0)
+    s1, out1 = jax.jit(step_env)(jax.random.PRNGKey(34), s_empty, e2e_act, distant_map_4.tables)
+    assert int(np.asarray(jax.device_get(s1.agents.weapon.reload_kind[1, 0]))) == RELOAD_DRY
+    assert int(np.asarray(jax.device_get(s1.agents.weapon.slot[2, 0]))) == 1
+    np.testing.assert_allclose(
+        np.asarray(jax.device_get(out1.reward)),
+        [_EMPTY_GUN_IDLE_COST, 0.0, 0.0],
+        atol=1e-6,
+    )

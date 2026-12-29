@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import (
+    _THROW_THRESHOLD,
     FLAT_ACTION_DIM,
     NpcPolicyFn,
     _finalize_step_info,
@@ -77,7 +78,9 @@ from mapgen.sim.rl_trainer_core import ActorCriticParams
 
 _DRY_FIRE_PENALTY: Final[float] = -0.002
 _SHOT_FIRED_COST: Final[float] = -0.001
-_TACTICAL_RELOAD_START_COST: Final[float] = -0.005
+_TACTICAL_RELOAD_START_COST: Final[float] = -0.05
+_EMPTY_GUN_IDLE_COST: Final[float] = -0.005
+_EMPTY_GRENADE_ORDER_COST: Final[float] = -0.02
 
 
 def _empty_reload_and_dry_fire_shaping(
@@ -87,9 +90,10 @@ def _empty_reload_and_dry_fire_shaping(
     *,
     controlled_agent: int,
 ) -> jax.Array:
-    """Apply per-round ammo cost, tactical reload start cost, and dry-fire penalty."""
+    """Apply ammo, tactical-reload, dry-fire, neutral empty-gun idle, and empty-grenade costs."""
     prev_w = prev_state.agents.weapon
     next_w = next_state.agents.weapon
+    act_f = jnp.asarray(action, dtype=jnp.float32)
     alive = prev_state.agents.alive[:, controlled_agent] & next_state.agents.alive[:, controlled_agent]
     prev_clip = prev_w.ammo_in_clip[:, controlled_agent]
     next_clip = next_w.ammo_in_clip[:, controlled_agent]
@@ -99,12 +103,16 @@ def _empty_reload_and_dry_fire_shaping(
     has_spare = (jnp.max(prev_w.spare_mags[:, controlled_agent, :], axis=-1) > jnp.int16(0)) | (
         prev_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
     )
+    has_next_spare = (jnp.max(next_w.spare_mags[:, controlled_agent, :], axis=-1) > jnp.int16(0)) | (
+        next_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
+    )
+    has_other_loaded = next_w.other_slot_clip[:, controlled_agent] > jnp.int16(0)
     dry_fire = (
         alive
         & (prev_clip <= jnp.int16(0))
         & has_spare
         & (prev_reload == jnp.int8(RELOAD_NONE))
-        & (jnp.asarray(action, dtype=jnp.float32)[:, 9] > jnp.float32(0.0))
+        & (act_f[:, 9] > jnp.float32(0.0))
     )
     rounds_fired = jnp.where(
         alive & same_slot & (prev_reload == jnp.int8(RELOAD_NONE)) & (next_reload == jnp.int8(RELOAD_NONE)),
@@ -118,10 +126,26 @@ def _empty_reload_and_dry_fire_shaping(
         & (prev_reload == jnp.int8(RELOAD_NONE))
         & (next_reload == jnp.int8(RELOAD_TACTICAL))
     )
+    not_switching = same_slot & (next_w.draw_timer[:, controlled_agent] <= jnp.float32(0.0))
+    empty_gun_idle = (
+        alive
+        & (prev_clip <= jnp.int16(0))
+        & (next_clip <= jnp.int16(0))
+        & (next_reload == jnp.int8(RELOAD_NONE))
+        & not_switching
+        & (has_next_spare | has_other_loaded)
+    )
+    empty_grenade_order = (
+        alive
+        & (prev_state.agents.frag_stock[:, controlled_agent] <= jnp.int16(0))
+        & (act_f[:, 12] > jnp.float32(_THROW_THRESHOLD))
+    )
     return (
         jnp.where(dry_fire, jnp.float32(_DRY_FIRE_PENALTY), jnp.float32(0.0))
         + rounds_fired.astype(jnp.float32) * jnp.float32(_SHOT_FIRED_COST)
         + jnp.where(tactical_reload_start, jnp.float32(_TACTICAL_RELOAD_START_COST), jnp.float32(0.0))
+        + jnp.where(empty_gun_idle, jnp.float32(_EMPTY_GUN_IDLE_COST), jnp.float32(0.0))
+        + jnp.where(empty_grenade_order, jnp.float32(_EMPTY_GRENADE_ORDER_COST), jnp.float32(0.0))
     ).astype(jnp.float32)
 
 
@@ -144,6 +168,8 @@ def _compute_duel_step_outcome(
     damage_reward_scale: float,
     kill_reward: float,
     death_penalty: float,
+    team_damage_penalty: float = -0.01,
+    team_kill_penalty: float = -0.5,
 ) -> _DuelStepOutcome:
     """Compute duel termination, sparse win/loss outcome reward, and dense combat shaping."""
     ctrl_team = next_state.agents.team[:, controlled_agent : controlled_agent + 1]
@@ -182,11 +208,21 @@ def _compute_duel_step_outcome(
     dmg = out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32)
     kills = out.info["kills"][:, controlled_agent].astype(jnp.float32)
     deaths = out.info["deaths"][:, controlled_agent].astype(jnp.float32)
+    raw_team_dmg = out.info.get("team_damage")
+    raw_team_kills = out.info.get("team_kills")
+    team_dmg = (
+        raw_team_dmg[:, controlled_agent].astype(jnp.float32) if raw_team_dmg is not None else jnp.zeros_like(dmg)
+    )
+    team_kills = (
+        raw_team_kills[:, controlled_agent].astype(jnp.float32) if raw_team_kills is not None else jnp.zeros_like(kills)
+    )
     shaped_reward = (
         outcome_reward
         + jnp.float32(damage_reward_scale) * dmg
         + jnp.float32(kill_reward) * kills
         + jnp.float32(death_penalty) * deaths
+        + jnp.float32(team_damage_penalty) * team_dmg
+        + jnp.float32(team_kill_penalty) * team_kills
     ).astype(jnp.float32)
     return _DuelStepOutcome(
         outcome_reward=outcome_reward,
@@ -212,6 +248,8 @@ def _validate_combat_env_args(
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
     pitch_stop_prob: float = 0.0,
     max_contact_delay_ticks: int = 0,
+    team_damage_penalty: float = -0.01,
+    team_kill_penalty: float = -0.5,
 ) -> tuple[float, float]:
     """Validate common L0 combat duel arguments and return ``(lo, hi)``."""
     lo, hi = float(engagement_range[0]), float(engagement_range[1])
@@ -227,6 +265,10 @@ def _validate_combat_env_args(
         raise ValueError(f"num_allies must be >= 0 or None, got {num_allies}")
     if num_enemies is not None and num_enemies < 1:
         raise ValueError(f"num_enemies must be >= 1 or None, got {num_enemies}")
+    if team_damage_penalty > 0.0 or not math.isfinite(team_damage_penalty):
+        raise ValueError(f"team_damage_penalty must be finite and <= 0.0, got {team_damage_penalty}")
+    if team_kill_penalty > 0.0 or not math.isfinite(team_kill_penalty):
+        raise ValueError(f"team_kill_penalty must be finite and <= 0.0, got {team_kill_penalty}")
     for name, prob in (
         ("off_axis_prob", off_axis_prob),
         ("occluded_prob", occluded_prob),
@@ -258,6 +300,8 @@ def make_l0_combat_env_from_map_spec(
     damage_reward_scale: float = 0.01,
     kill_reward: float = 1.0,
     death_penalty: float = -0.25,
+    team_damage_penalty: float = -0.01,
+    team_kill_penalty: float = -0.5,
     aim_jitter_deg: float = 20.0,
     enemy_spawn_jitter: float = 16.0,
     num_allies: int | None = 0,
@@ -304,6 +348,8 @@ def make_l0_combat_env_from_map_spec(
         long_range_prob=long_range_prob,
         pitch_stop_prob=pitch_stop_prob,
         max_contact_delay_ticks=max_contact_delay_ticks,
+        team_damage_penalty=team_damage_penalty,
+        team_kill_penalty=team_kill_penalty,
     )
 
     config = replace(map_spec.config, enable_gear_toggles=True)
@@ -411,6 +457,8 @@ def make_l0_combat_env_from_map_spec(
             damage_reward_scale=damage_reward_scale,
             kill_reward=kill_reward,
             death_penalty=death_penalty,
+            team_damage_penalty=team_damage_penalty,
+            team_kill_penalty=team_kill_penalty,
         )
         reload_shaping = _empty_reload_and_dry_fire_shaping(
             state,
@@ -496,6 +544,8 @@ class _CombatExamCarry(NamedTuple):
         "damage_reward_scale",
         "kill_reward",
         "death_penalty",
+        "team_damage_penalty",
+        "team_kill_penalty",
         "policy_meta",
         "lower_meta",
     ),
@@ -528,6 +578,8 @@ def _eval_l0_combat_rollout_jit(
     damage_reward_scale: float,
     kill_reward: float,
     death_penalty: float,
+    team_damage_penalty: float = -0.01,
+    team_kill_penalty: float = -0.5,
     policy_meta: _PolicyStaticMeta | None,
     lower_meta: _PolicyStaticMeta | None,
 ) -> _ExamBatchOut:
@@ -659,6 +711,8 @@ def _eval_l0_combat_rollout_jit(
             damage_reward_scale=damage_reward_scale,
             kill_reward=kill_reward,
             death_penalty=death_penalty,
+            team_damage_penalty=team_damage_penalty,
+            team_kill_penalty=team_kill_penalty,
         )
         active_lane = ~carry.done
         lane_f = active_lane.astype(jnp.float32)
@@ -785,6 +839,8 @@ def evaluate_l0_combat_on_map(
     damage_reward_scale: float = 0.01,
     kill_reward: float = 1.0,
     death_penalty: float = -0.25,
+    team_damage_penalty: float = -0.01,
+    team_kill_penalty: float = -0.5,
     aim_jitter_deg: float = 20.0,
     enemy_spawn_jitter: float = 16.0,
     off_axis_prob: float = 0.5,
@@ -810,6 +866,8 @@ def evaluate_l0_combat_on_map(
         low_ammo_prob=low_ammo_prob,
         long_range_prob=long_range_prob,
         pitch_stop_prob=pitch_stop_prob,
+        team_damage_penalty=team_damage_penalty,
+        team_kill_penalty=team_kill_penalty,
     )
 
     if mode == "policy":
@@ -862,6 +920,8 @@ def evaluate_l0_combat_on_map(
         damage_reward_scale=float(damage_reward_scale),
         kill_reward=float(kill_reward),
         death_penalty=float(death_penalty),
+        team_damage_penalty=float(team_damage_penalty),
+        team_kill_penalty=float(team_kill_penalty),
         policy_meta=policy_meta,
         lower_meta=lower_meta,
     )

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,8 +102,27 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
 
 # Negative pre-tanh bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
 # throw_frag=12, detonate_c4=13) so untrained policies do not spam triggers at tick 0.
+ACTION_RELOAD_INDEX: Final[int] = 10
 _RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13})
 _RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
+
+
+def apply_reload_log_std_override[T](train_state: T, reload_log_std: float | None) -> T:
+    """Override ``pi_log_std[ACTION_RELOAD_INDEX]`` in ``train_state.params`` when requested."""
+    if reload_log_std is None:
+        return train_state
+    if not math.isfinite(reload_log_std):
+        raise ValueError(f"reload_log_std must be finite, got {reload_log_std}")
+    params = getattr(train_state, "params", None)
+    if params is None:
+        return train_state
+    log_std = getattr(params, "pi_log_std", None)
+    if log_std is None:
+        return train_state
+    if int(log_std.shape[-1]) <= ACTION_RELOAD_INDEX:
+        raise ValueError(f"pi_log_std shape {log_std.shape} is too narrow for reload index {ACTION_RELOAD_INDEX}")
+    new_log_std = log_std.at[ACTION_RELOAD_INDEX].set(jnp.float32(reload_log_std))
+    return cast(T, cast(Any, train_state)._replace(params=params._replace(pi_log_std=new_log_std)))
 
 
 def default_flat_action_init_bias(action_dim: int = FLAT_ACTION_DIM) -> tuple[float, ...]:
@@ -184,6 +204,7 @@ class CoreTrainConfig:
     map_rotate_every: int = 0
     map_cache_dir: Path | None = None
     action_init_bias: tuple[float, ...] | None = None
+    reload_log_std: float | None = None
     include_l1_directive: bool = False
     directive_renew_ticks: int = 0
     unfreeze_lower_lr_scale: float = 0.0
@@ -201,6 +222,8 @@ class CoreTrainConfig:
             raise ValueError(f"directive_renew_ticks must be >= 0, got {self.directive_renew_ticks}")
         if self.unfreeze_lower_lr_scale < 0.0:
             raise ValueError(f"unfreeze_lower_lr_scale must be >= 0.0, got {self.unfreeze_lower_lr_scale}")
+        if self.reload_log_std is not None and not math.isfinite(self.reload_log_std):
+            raise ValueError(f"reload_log_std must be finite, got {self.reload_log_std}")
         if self.obs_min_std is not None:
             validate_obs_min_std(self.obs_min_std)
 

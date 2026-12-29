@@ -176,6 +176,38 @@ def _weapons(value: Any) -> dict[str, dict[str, Any]]:
     return found
 
 
+OBJECTIVE_KINDS: Final = frozenset({"capture_zone", "cache"})
+
+
+def _objective_polygons(value: Any, count: int) -> list[list[list[list[float]]]] | None:
+    """Per-stage 3D nav-area quad polygons for capture zones; None when absent or mismatched."""
+    if not isinstance(value, list) or len(value) != count:
+        return None
+    stages: list[list[list[list[float]]]] = []
+    for stage_entry in value:
+        if not isinstance(stage_entry, list):
+            return None
+        polys: list[list[list[float]]] = []
+        for poly in stage_entry:
+            if (
+                isinstance(poly, list)
+                and len(poly) >= 3
+                and all(isinstance(pt, list) and len(pt) == 3 and all(_is_num(v) for v in pt) for pt in poly)
+            ):
+                polys.append([[round(float(v), 1) for v in pt] for pt in poly])
+        stages.append(polys)
+    return stages
+
+
+def _objective_kinds(value: Any, count: int) -> list[str] | None:
+    """Per-stage objective kinds (`capture_zone` or `cache`); None when absent or malformed."""
+    if not isinstance(value, list) or len(value) != count:
+        return None
+    if not all(isinstance(k, str) and k in OBJECTIVE_KINDS for k in value):
+        return None
+    return list(value)
+
+
 def _players(value: Any, index: int, length: int) -> dict[str, Any] | None:
     """Every player, the objectives and the outcome of episode `index` of a core run; None for a replay without
     them or with a malformed block."""
@@ -191,16 +223,22 @@ def _players(value: Any, index: int, length: int) -> dict[str, Any] | None:
     outcome = block.get("outcome")
     if not found or None in found or stage is None or progress is None or not isinstance(outcome, str):
         return None
-    return {
+    objectives = _boxes(block.get("objectives"), 4)
+    out: dict[str, Any] = {
         "attacking_team": block["attacking_team"],
         "outcome": outcome,
-        "objectives": _boxes(block.get("objectives"), 4),
+        "objectives": objectives,
         "stage": stage,
         "progress": progress,
         "list": found,
         "events": _player_events(block.get("events")),
         "weapons": _weapons(block.get("weapons")),
     }
+    if (polygons := _objective_polygons(block.get("objective_polygons"), len(objectives))) is not None:
+        out["objective_polygons"] = polygons
+    if (kinds := _objective_kinds(block.get("objective_kinds"), len(objectives))) is not None:
+        out["objective_kinds"] = kinds
+    return out
 
 
 def stage_kind(stage: str | None) -> str:
