@@ -531,7 +531,11 @@ def test_the_player_page_has_a_roster_event_marks_and_keys(browser: Browser, tmp
         assert page.count("#roster button") == 16
         assert page.count("#event-marks .ev") == 3  # no mark for the shot
         page.click("#roster-a button:nth-child(1)")
-        assert "m4a1 (clip 30, full/semi)" in page.text("#bot-card-text")
+        assert page.text("#card-weapon") == "m4a1"
+        assert page.count("#card-spec") == 0
+        page.evaluate("document.getElementById('card-weapon').focus()")
+        assert page.count("#card-spec") == 1
+        assert page.text("#card-spec").split() == ["Magazine", "30", "Fire", "modes", "full,", "semi"]
         key = "document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'KEY', bubbles: true}))"
         frame = "Number(document.getElementById('scrub').value)"
         page.evaluate(key.replace("KEY", "n"))
@@ -605,8 +609,9 @@ def test_the_card_and_the_cone_switch_fit_a_narrow_screen(browser: Browser, tmp_
     with browser.open(_player_page(tmp_path, weapon).as_uri(), width, 900) as page:
         page.settle(4000)
         page.click("#roster-a button:nth-child(1)")
-        assert "spread 0.22" in page.text("#bot-card-text")
-        right = "Math.max(...['bot-card', 'bot-card-text', 'match-banner'].map("
+        page.evaluate("document.getElementById('card-weapon').focus()")
+        assert "0.22°" in page.text("#card-spec")
+        right = "Math.max(...['bot-card', 'card-spec', 'match-banner', 'player-top', 'player-bar'].map("
         right += "id => document.getElementById(id).getBoundingClientRect().right))"
         assert page.evaluate(right) <= width
         assert page.evaluate("document.getElementById('match-banner').scrollWidth <= "
@@ -661,6 +666,7 @@ def test_the_event_log_fits_a_narrow_screen(browser: Browser, tmp_path: Path) ->
         page.settle(4000)
         right = "Math.max(...Array.from(document.querySelectorAll('#event-log, #event-log *'), "
         right += "n => n.getBoundingClientRect().right))"
+        page.click("#tab-events")
         assert page.evaluate("document.querySelectorAll('#log-rows button').length") == 3
         assert page.evaluate("document.getElementById('log-rows').getBoundingClientRect().height") > 0
         assert page.evaluate(right) <= width
@@ -671,6 +677,7 @@ def test_the_event_log_keeps_the_current_moment_in_sight(browser: Browser, tmp_p
     more = [{"type": "reload", "tick": t, "bot": b} for t in range(21, 29) for b in range(16)]
     with browser.open(_player_page(tmp_path, more_events=more).as_uri(), width, 950) as page:
         page.settle(4000)
+        page.click("#tab-events")
         page.evaluate("(() => { const s = document.getElementById('scrub'); s.value = '27';"
                       "s.dispatchEvent(new Event('input')); })()")  # fmt: skip
         # The first row of the moment lies inside the list, and the list inside its panel: the list is what scrolls.

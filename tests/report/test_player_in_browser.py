@@ -143,19 +143,21 @@ def test_both_views_and_the_control_bar_fill_the_screen_without_scrolling(
         assert abs(two_d["y"] - three_d["y"]) < 80
         assert min(two_d["h"], three_d["h"]) >= 0.7 * 1080 - 160  # tall, below the site header and the bar
         assert max(two_d["y"] + two_d["h"], three_d["y"] + three_d["h"]) <= 1080
-        assert bar["y"] + bar["h"] <= two_d["y"] + 1
-        assert bar["y"] >= 0
+        assert max(two_d["y"] + two_d["h"], three_d["y"] + three_d["h"]) <= bar["y"] + 1  # the dock is below
+        assert bar["y"] + bar["h"] <= 1080
         page.screenshot(1920, 1080, tmp_path / "player-both.png")
 
 
 def test_the_control_bar_stays_in_view_when_the_page_scrolls(browser: Browser, player_with_3d: str) -> None:
-    with browser.open(player_with_3d, 1920, 1080) as page:
+    with browser.open(player_with_3d, 900, 800) as page:  # narrow: the parts lie below each other
         page.settle(1500)
-        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-        page.settle(300)
-        bar = _rect(page, "#player-bar")
-        assert page.evaluate("window.scrollY") > 0
-        assert 0 <= bar["y"] < 120
+        for where in ("0", "400"):
+            page.evaluate(f"window.scrollTo(0, {where})")
+            page.settle(300)
+            assert page.evaluate("window.scrollY") == int(where)
+            bar = _rect(page, "#player-bar")
+            assert bar["y"] > 400
+            assert bar["y"] + bar["h"] <= 801
 
 
 def test_space_plays_and_the_comma_and_period_keys_step_a_frame(browser: Browser, player_with_3d: str) -> None:
@@ -368,6 +370,8 @@ def test_the_2d_view_draws_outside_areas_the_region_outline_and_walls_with_a_leg
         assert counts["outline"] > 100
         assert counts["wall"] > 100
         assert counts["outside"] > 1000
+        assert page.evaluate("document.getElementById('legend').open") is False
+        page.click("#legend summary")
         legend = page.text("#legend")
         assert "Walkable, outside this episode's region" in legend
         assert "Region outline" in legend
@@ -410,8 +414,11 @@ def test_the_views_fit_the_screen_and_the_3d_toolbar_stays_on_one_row(
         stage = _rect(page, "#stage")
         bar = _rect(page, "#player-bar")
         assert stage["y"] + stage["h"] <= height  # both views end inside the viewport
-        assert stage["h"] >= 0.55 * height
-        assert bar["y"] + bar["h"] <= stage["y"] + 1
+        assert stage["h"] >= 0.7 * height
+        assert stage["y"] + stage["h"] <= bar["y"] + 1
+        assert bar["y"] + bar["h"] <= height
+        root = "document.documentElement"
+        assert page.evaluate(f"[{root}.scrollWidth, {root}.scrollHeight]") == [width, height]  # nothing scrolls
         toolbar = page.evaluate(
             "document.getElementById('view3d').contentDocument.getElementById('help').getBoundingClientRect().height"
         )
@@ -490,6 +497,8 @@ def test_keyboard_shortcuts_seek_step_pause_and_change_the_speed(browser: Browse
         assert page.evaluate("document.getElementById('play').textContent") == "Play"
         _press(page, "?")
         assert page.evaluate("document.getElementById('keys-help').hidden") is False
+        _press(page, "Escape")
+        assert page.evaluate("document.getElementById('keys-help').hidden") is True
 
 
 def test_shortcuts_are_ignored_while_typing_in_a_field(browser: Browser, player_page: Path) -> None:

@@ -120,6 +120,8 @@ TARGET_MARKS: Final = frozenset({"tpath", "aim", "target", "hit", "height"})
 
 
 CAMERA_MODES: Final = (("free", "Free"), ("follow", "Follow 3P"), ("eye", "1P Eye"), ("top", "Top-Down"))
+# The tabs of the panel beside the views: (key, name).
+DRAWER_TABS: Final = (("match", "Match & Roster"), ("events", "Events"), ("inspector", "Inspector"))
 # The event types of the log beside the views, in the order of its filter. Shots start switched off: they are most of
 # the events.
 LOG_TYPES: Final = (
@@ -220,7 +222,7 @@ PLAYER_LEGEND: Final = (
     (
         "#c9d1d9",
         "Timeline marks",
-        "under the frame slider: a triangle is a kill and a cross a death, in that player's team colour, "
+        "below the timeline: a triangle is a kill and a cross a death, in that player's team colour, "
         "and a yellow diamond is a capture; click one to jump to it",
     ),
     ("#ffd60a", "Objective", "the yellow circle is the active objective, the arc round it its capture progress"),
@@ -846,69 +848,28 @@ def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False
     data = {**_header(folder), "checkpoints": []} if lazy else player_data(folder)
     if not (replay_steps(folder) if lazy else data["checkpoints"]):
         return '<h1>Replay player</h1><p class="muted">No replays yet.</p>'
-    controls = (
-        '<button type="button" class="btn primary" id="play">Play</button> '
-        '<button type="button" class="btn" id="back" aria-label="Previous frame">◀|</button> '
-        '<button type="button" class="btn" id="forward" aria-label="Next frame">|▶</button> '
-        '<label id="scrub-label">Frame <input type="range" id="scrub" min="0" max="0" value="0"></label> '
-        '<span id="event-marks" role="group" aria-label="Events of the match" hidden></span>'
-        '<span id="frame-text"></span> '
-        '<label data-old-only><input type="checkbox" id="past-end"> Play past the end</label> '
-        '<label data-old-only>Walls <select id="wall-pin">'
-        '<option value="follow">follow the bot</option></select></label> '
+    # The dock at the bottom: the timeline over the whole width, and one row of controls below it.
+    timeline = (
+        '<div id="track"><input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame">'
+        '<div id="track-inner"><div id="end-strip" hidden><div class="live" id="end-live"></div>'
+        '<div class="frozen" id="end-frozen"></div></div><div id="playhead" aria-hidden="true"></div>'
+        '<div id="event-marks" role="group" aria-label="Events of the match" hidden></div></div></div>'
+    )
+    transport = (
+        '<span class="seg"><button type="button" class="btn primary" id="play">Play</button>'
+        '<button type="button" class="btn" id="back" aria-label="Previous frame">◀|</button>'
+        '<button type="button" class="btn" id="forward" aria-label="Next frame">|▶</button></span>'
         '<label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>'
         '<option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>'
-        "</select></label> "
-        '<button type="button" class="btn" id="keys-button" aria-label="Keyboard shortcuts">?</button>'
+        "</select></label>"
+        '<span id="frame-text"></span><span id="end-note" class="muted"></span>'
+        '<label data-old-only><input type="checkbox" id="past-end"> Play past the end</label>'
     )
-    keys_help = (
-        '<div class="panel" id="keys-help" hidden><h2>Keyboard shortcuts</h2><ul>'
-        + "".join(f"<li><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in SHORTCUTS)
-        + "".join(f"<li data-needs-players hidden><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in PLAYER_SHORTCUTS)
-        + "</ul></div>"
-    )
-    end_strip = (
-        '<div id="end-strip" hidden><div class="live" id="end-live"></div>'
-        '<div class="frozen" id="end-frozen"></div></div>'
-        '<p id="end-note" class="muted"></p>'
-    )
-    header = (
-        '<div class="panel" id="player-header"><p id="header-line"></p><p id="header-task"></p>'
-        '<p id="header-result"></p></div>'
-    )
-    # A lazy page does not know yet; the entries are hidden until the script finds an episode with players.
-    many = lazy or any("players" in e for ck in data["checkpoints"] for e in ck["episodes"])
-    legend = (
-        '<div class="panel" id="legend"><h2>Legend</h2><ul>'
-        + "".join(
-            f'<li title="{escape(text)}"{_needs_target(css)}{_old_only(css)}>'
-            f'<span class="swatch {css}"{_ramp_style(css)}></span> '
-            f"{escape(name)}: {escape(text)}</li>"
-            for css, name, text in LEGEND
-        )
-        + "".join(
-            f'<li title="{escape(text)}" data-needs-players hidden>'
-            f'<span class="swatch" style="background:{colour};border:1px solid gray"></span> '
-            f"{escape(name)}: {escape(text)}</li>"
-            for colour, name, text in (PLAYER_LEGEND if many else ())
-        )
-        + "</ul></div>"
-    )
-    pickers = (
-        '<label>Checkpoint <select id="pick-a"></select></label> '
-        '<label>Compare with <select id="pick-b"></select></label> '
-        '<label>Episode <select id="pick-episode"></select></label> '
-        '<label>Map <select id="pick-map-filter"></select></label>'
-    )
-    modes = (
-        '<span class="seg" role="group" aria-label="Views">'
-        '<button type="button" class="btn" id="mode-2d" aria-pressed="false">2D</button>'
-        '<button type="button" class="btn" id="mode-3d" aria-pressed="false">3D</button>'
-        '<button type="button" class="btn" id="mode-both" aria-pressed="true">Both</button></span>'
+    camera = (
         '<span id="camera-tools" class="seg" role="group" aria-label="3D camera">'
         '<label data-old-only><input type="checkbox" id="cam-follow" checked> Follow</label>'
         '<label data-old-only><input type="checkbox" id="cam-eye"> Bot\'s eye</label>'
-        '<span id="cam-modes" data-needs-players hidden>'
+        '<span id="cam-modes" class="seg" data-needs-players hidden>'
         + "".join(
             f'<button type="button" class="btn" data-cam="{mode}" aria-pressed="{str(mode == "follow").lower()}">'
             f"{name}</button>"
@@ -920,67 +881,150 @@ def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False
         '<button type="button" class="btn" id="focus-target" data-needs-target>Focus target</button></span>'
     )
     layers = (
-        '<span id="layer-tools" class="seg" role="group" aria-label="Path layers">'
+        '<details class="pop" id="layer-tools"><summary class="btn">Layers</summary>'
+        '<div class="pop-body" role="group" aria-label="Map layers">'
         + "".join(
             f"<label{' data-needs-target' if key == 'target' else ''}"
             f"{' data-old-only' if key == 'route' else ''}>"
             f'<input type="checkbox" id="layer-{key}" checked> {escape(name)}</label>'
             for key, name, _stops in PATH_LAYERS
         )
-        + "</span>"
+        + '<label data-old-only>Walls <select id="wall-pin">'
+        '<option value="follow">follow the bot</option></select></label></div></details>'
     )
-    bar = f'<div id="player-bar" class="panel">{controls}{pickers}{modes}{layers}</div>'
+    # A lazy page does not know yet; the entries are hidden until the script finds an episode with players.
+    many = lazy or any("players" in e for ck in data["checkpoints"] for e in ck["episodes"])
+    legend = (
+        '<details class="pop" id="legend"><summary class="btn">Legend</summary><div class="pop-body"><ul>'
+        + "".join(
+            f'<li title="{escape(text)}"{_needs_target(css)}{_old_only(css)}>'
+            f'<span class="swatch {css}"{_ramp_style(css)}></span> '
+            f"<span><b>{escape(name)}:</b> {escape(text)}</span></li>"
+            for css, name, text in LEGEND
+        )
+        + "".join(
+            f'<li title="{escape(text)}" data-needs-players hidden>'
+            f'<span class="swatch" style="background:{colour};border:1px solid gray"></span> '
+            f"<span><b>{escape(name)}:</b> {escape(text)}</span></li>"
+            for colour, name, text in (PLAYER_LEGEND if many else ())
+        )
+        + "</ul></div></details>"
+    )
+    keys_help = (
+        '<div class="pop-body" id="keys-help" hidden><h2>Keyboard shortcuts</h2><ul>'
+        + "".join(f"<li><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in SHORTCUTS)
+        + "".join(f"<li data-needs-players hidden><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in PLAYER_SHORTCUTS)
+        + "</ul></div>"
+    )
+    dock = (
+        f'<div id="player-bar" class="panel">{timeline}<div id="transport">{transport}'
+        f'<span id="view-tools" class="seg">{camera}{layers}{legend}<span class="pop">'
+        '<button type="button" class="btn" id="keys-button" aria-label="Keyboard shortcuts">?</button>'
+        f"{keys_help}</span></span></div></div>"
+    )
+    # The strip at the top: what is on show, how the match stands, and which views.
+    strip = (
+        '<div id="player-top" class="panel">'
+        '<label>Checkpoint <select id="pick-a"></select></label>'
+        '<label>Compare <select id="pick-b"></select></label>'
+        '<label>Episode <select id="pick-episode"></select></label>'
+        '<label>Map <select id="pick-map-filter"></select></label>'
+        '<div id="match-banner" hidden><p id="match-line"></p></div>'
+        '<span class="seg" id="view-modes" role="group" aria-label="Views">'
+        '<button type="button" class="btn" id="mode-2d" aria-pressed="false">2D</button>'
+        '<button type="button" class="btn" id="mode-3d" aria-pressed="false">3D</button>'
+        '<button type="button" class="btn" id="mode-both" aria-pressed="true">Both</button></span>'
+        '<button type="button" class="btn" id="drawer-toggle" aria-expanded="true" aria-controls="side">'
+        "Panel</button></div>"
+    )
     views = (
         '<div id="views" class="charts">'
-        '<figure class="view"><figcaption id="title-a"></figcaption><canvas id="canvas-a" width="960" height="640" '
-        'aria-label="Replay of the first checkpoint"></canvas><p id="score-a"></p>'
+        '<figure class="view"><figcaption><b id="title-a"></b> <span id="now-a"></span></figcaption>'
+        '<canvas id="canvas-a" width="960" height="640" aria-label="Replay of the first checkpoint"></canvas>'
         '<p id="note-a" class="note"></p></figure>'
-        '<figure class="view" id="view-b" hidden><figcaption id="title-b"></figcaption><canvas id="canvas-b" '
-        'width="960" height="640" aria-label="Replay of the second checkpoint"></canvas><p id="score-b"></p>'
+        '<figure class="view" id="view-b" hidden><figcaption><b id="title-b"></b> <span id="now-b"></span></figcaption>'
+        '<canvas id="canvas-b" width="960" height="640" aria-label="Replay of the second checkpoint"></canvas>'
         '<p id="note-b" class="note"></p></figure></div>'
     )
     view3d = (
         '<div id="view3d-box"><iframe id="view3d" title="3D replay"></iframe>'
         '<p id="view3d-note" class="muted"></p></div>'
     )
-    rebuild_button = (
-        '<button type="button" class="btn" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""
+    # The card of the picked player. Every part has its place whatever the values are, so it never changes its height.
+    card = (
+        '<section id="bot-card" hidden aria-label="Picked player"><div class="card-head">'
+        '<b id="card-id"></b><span id="card-team"></span><span id="card-model" class="chip">model</span>'
+        '<span class="chip" id="card-badge"></span>'
+        '<button type="button" class="btn" id="card-close" aria-label="Clear the pick" title="Clear the pick">'
+        "\u00d7</button></div>"
+        + "".join(
+            f'<div class="meter" id="card-{key}"><span class="k">{name}</span><span class="bar-box">'
+            f'<span class="fill"></span></span><span class="v"></span></div>'
+            for key, name in (("hp", "HP"), ("ammo", "Ammo"))
+        )
+        + '<div class="card-chips"><span class="chip" id="card-stance"></span><span class="chip" id="card-lean"></span>'
+        '<span class="chip" id="card-speed"></span></div>'
+        '<div class="card-gun"><button type="button" id="card-weapon" aria-describedby="card-spec"></button>'
+        '<dl id="card-spec" role="tooltip"></dl></div>'
+        '<div class="card-actions" role="group" aria-label="Actions for the picked player">'
+        '<button type="button" class="btn" data-card="follow" aria-pressed="false">Follow 3P</button>'
+        '<button type="button" class="btn" data-card="eye" aria-pressed="false">1P Eye</button>'
+        '<button type="button" class="btn" id="card-path" aria-pressed="true">Path</button>'
+        '<button type="button" class="btn" id="card-inspect">Inspect</button></div></section>'
     )
-    inspector = (
-        '<div class="panel" id="inspector"><h2>Bot inspector</h2>'
-        '<p class="hint" id="inspect-hint">Click a bot on the map to inspect it, or pick it: '
-        '<select id="pick-bot"></select> '
-        '<select id="pick-side"><option value="a">first checkpoint</option>'
-        '<option value="b">second checkpoint</option></select> '
-        f"{rebuild_button}</p>"
-        '<p id="inspector-note" class="muted"></p><div id="inspector-fields"></div>'
-        '<div id="timeline-box" hidden><h3>Timeline</h3>'
-        '<label hidden><input type="checkbox" id="show-shots"> show shots</label>'
-        '<canvas id="timeline" width="960" height="120" aria-label="Health, ammo and events"></canvas>'
-        '<div id="marks"></div></div></div>'
+    roster = (
+        '<div id="roster" hidden><div class="team"><h3>Attackers</h3><div id="roster-a"></div></div>'
+        '<div class="team"><h3>Defenders</h3><div id="roster-d"></div></div></div>'
+        '<div id="player-header"><p id="score-a"></p><p id="score-b"></p><p id="header-line"></p>'
+        '<p id="header-task"></p><p id="header-result"></p></div>'
     )
     event_log = (
-        '<div class="panel" id="event-log"><h2>Events</h2>'
         '<div id="log-types" role="group" aria-label="Event types">'
         + "".join(
             f'<label><input type="checkbox" data-log="{kind}"{"" if kind == "shot" else " checked"}> {name}</label>'
             for kind, name in LOG_TYPES
         )
-        + '</div><label>Player <select id="log-player"></select></label>'
-        '<p id="log-note" class="muted"></p><div id="log-rows"></div></div>'
+        + '</div><label id="log-who">Player <select id="log-player"></select></label>'
+        '<p id="log-note" class="muted"></p><div id="log-rows"></div>'
+    )
+    rebuild_button = (
+        '<button type="button" class="btn" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""
+    )
+    inspector = (
+        '<p class="hint" id="inspect-hint">Click a bot on the map to inspect it, or pick it: '
+        '<select id="pick-bot"></select> '
+        '<select id="pick-side"><option value="a">first checkpoint</option>'
+        '<option value="b">second checkpoint</option></select> '
+        f"{rebuild_button}</p>"
+        '<p id="inspector-note" class="muted"></p>'
+        '<div id="timeline-box" hidden><h3>Health, ammo and events</h3>'
+        '<canvas id="timeline" width="960" height="90" aria-label="Health, ammo and events"></canvas>'
+        '<label hidden><input type="checkbox" id="show-shots"> show shots</label>'
+        '<div id="marks"></div></div><div id="inspector-fields"></div>'
+    )
+    panels = {"match": roster, "events": event_log, "inspector": inspector}
+    ids = {"match": "match-panel", "events": "event-log", "inspector": "inspector"}
+    drawer = (
+        '<aside id="side" class="panel" aria-label="Side panel"><div id="tabs" role="tablist">'
+        + "".join(
+            f'<button type="button" role="tab" id="tab-{key}" aria-controls="{ids[key]}" '
+            f'aria-selected="{str(key == "match").lower()}" tabindex="{0 if key == "match" else -1}">'
+            f"{escape(name)}</button>"
+            for key, name in DRAWER_TABS
+        )
+        + "</div>"
+        + "".join(
+            f'<div id="{ids[key]}" class="tab-panel" role="tabpanel" aria-labelledby="tab-{key}"'
+            f"{'' if key == 'match' else ' hidden'}>{panels[key]}</div>"
+            for key, _name in DRAWER_TABS
+        )
+        + "</aside>"
     )
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}" '
         f'data-has-3d="{"yes" if has_3d else "no"}" data-lazy="{"yes" if lazy else "no"}">'
-        f'{header}<p class="panel" id="load-note" hidden></p>{bar}{keys_help}{end_strip}'
-        '<div class="panel" id="match-banner" hidden><p id="match-line"></p><p id="bot-card" hidden>'
-        '<span id="bot-card-text"></span> <button type="button" class="btn" data-card="follow">Follow 3P</button> '
-        '<button type="button" class="btn" data-card="eye">1P Eye</button></p></div>'
-        f'<div id="stage-row"><div id="stage" data-mode="both">{views}{view3d}</div>'
-        '<div id="side" hidden><details class="panel" id="roster" open><summary>Players</summary>'
-        '<div class="teams"><div id="roster-a"></div><div id="roster-d"></div></div></details>'
-        f"{event_log}</div></div>"
-        f"{legend}{inspector}</div>"
+        f'{strip}<div id="stage-row"><div id="stage-box"><div id="stage" data-mode="both">{views}{view3d}</div>'
+        f'{card}<p class="panel" id="load-note" role="status" hidden></p></div>{drawer}</div>{dock}</div>'
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )
