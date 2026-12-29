@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import functools
 import tempfile
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -44,22 +45,23 @@ class _ConfigArg:
 
 
 class _BoundReset:
-    """Binds a static prefix to a module-level `jax.jit` reset while forwarding `lower` and `trace`."""
+    """Binds a static prefix (resolved on each call) to a module-level `jax.jit` reset while forwarding `lower` and
+    `trace`."""
 
     __slots__ = ("_fn", "_prefix")
 
-    def __init__(self, fn: Any, *prefix: Any) -> None:
+    def __init__(self, fn: Any, prefix: Callable[[], tuple[Any, ...]]) -> None:
         self._fn = fn
         self._prefix = prefix
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn(*self._prefix, *args, **kwargs)
+        return self._fn(*self._prefix(), *args, **kwargs)
 
     def lower(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.lower(*self._prefix, *args, **kwargs)
+        return self._fn.lower(*self._prefix(), *args, **kwargs)
 
     def trace(self, *args: Any, **kwargs: Any) -> Any:
-        return self._fn.trace(*self._prefix, *args, **kwargs)
+        return self._fn.trace(*self._prefix(), *args, **kwargs)
 
 
 @functools.partial(jax.jit, static_argnums=(0, 1, 4, 5, 6, 7), static_argnames=("guns", "cells"))
@@ -111,7 +113,7 @@ class SkillEnvironment(Rehearsing):
             self.trainer = Trainer(Path(folder), stage_name=source_named(name).stage)
         self.train_config = self.skill.stage_environment(self.trainer.env)
         # One compiled reset per batch shape: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = _BoundReset(_jit_draw, _ConfigArg(self.train_config), self.skill.name)
+        self._reset = _BoundReset(_jit_draw, lambda: (_ConfigArg(self.train_config), self.skill.name))
         self.base = jax.random.key(config.seed + 1)
 
     def _drawn_config(self, config: Level0Config) -> Level0Config:
