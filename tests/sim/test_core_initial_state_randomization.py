@@ -71,6 +71,7 @@ def _make_multi_stage_map_spec(
     num_rays: int = 0,
     enable_rays: bool = False,
     with_secondary_slot: bool = False,
+    counterattack_disable: bool = False,
 ) -> MapSpec:
     """Build a compact walkable multi-stage MapSpec with distinct per-stage spawns and zones."""
     n_areas = max(4, num_stages * 2)
@@ -132,6 +133,7 @@ def _make_multi_stage_map_spec(
         num_stages=num_stages,
         stage_is_cache=stage_is_cache,
         attacking_team=TEAM_SECURITY,
+        counterattack_disable=counterattack_disable,
         counterattack_duration_ticks=650,
         round_time_ticks=9000,
         initial_cache_health=100.0,
@@ -514,3 +516,53 @@ def test_pfsp_level1_randomize_stage_enabled_and_disabled() -> None:
     carry_l0, obs_l0 = jax.jit(reset_l0)(k_reset, spec_l0.tables)
     assert bool(jnp.all(jnp.isfinite(obs_l0)))
     assert np.all(np.asarray(carry_l0.env_state.objectives.stage) == 0)
+
+
+def test_randomize_episode_stage_respects_counterattack_disable() -> None:
+    """randomize_episode_stage never starts counterattacks when rules.counterattack_disable is True."""
+    batch_size = 256
+    spec_disabled = _make_multi_stage_map_spec(
+        num_stages=4, num_agents=4, num_rays=0, enable_rays=False, counterattack_disable=True
+    )
+    base_disabled, _ = sim_reset(
+        jax.random.PRNGKey(0),
+        spec_disabled.tables,
+        spec_disabled.config,
+        batch_size=batch_size,
+        rules=spec_disabled.rules,
+    )
+    for prob_kwargs in ({}, {"counterattack_prob": 1.0}):
+        out = randomize_episode_stage(
+            jax.random.PRNGKey(42),
+            base_disabled,
+            spec_disabled.tables,
+            spec_disabled.rules,
+            config=spec_disabled.config,
+            **prob_kwargs,
+        )
+        assert int(np.sum(np.asarray(out.objectives.counterattack, dtype=np.bool_))) == 0
+        assert np.allclose(np.asarray(out.objectives.capture_progress, dtype=np.float32), 0.0, atol=1e-5)
+        assert np.all(np.asarray(out.objectives.counter_ticks, dtype=np.int32) == spec_disabled.rules.round_time_ticks)
+
+    spec_enabled = _make_multi_stage_map_spec(
+        num_stages=4, num_agents=4, num_rays=0, enable_rays=False, counterattack_disable=False
+    )
+    base_enabled, _ = sim_reset(
+        jax.random.PRNGKey(0),
+        spec_enabled.tables,
+        spec_enabled.config,
+        batch_size=batch_size,
+        rules=spec_enabled.rules,
+    )
+    out_enabled = randomize_episode_stage(
+        jax.random.PRNGKey(42),
+        base_enabled,
+        spec_enabled.tables,
+        spec_enabled.rules,
+        config=spec_enabled.config,
+    )
+    ctr_enabled = np.asarray(out_enabled.objectives.counterattack, dtype=np.bool_)
+    stage_enabled = np.asarray(out_enabled.objectives.stage, dtype=np.int32)
+    is_cache_enabled = np.asarray(spec_enabled.rules.stage_is_cache, dtype=np.bool_)[stage_enabled]
+    assert int(np.sum(ctr_enabled)) > 0
+    assert not np.any(ctr_enabled & is_cache_enabled)

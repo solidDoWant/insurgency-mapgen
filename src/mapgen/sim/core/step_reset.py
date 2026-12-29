@@ -449,7 +449,9 @@ def randomize_episode_stage(
     only a single stage exists. Updates ``agents.pos``, ``agents.yaw``,
     ``agents.area_idx``, ``objectives.stage``, ``objectives.cache_health``,
     ``objectives.capture_progress``, ``objectives.counterattack``, and
-    ``objectives.counter_ticks``.
+    ``objectives.counter_ticks``. When ``rules.counterattack_disable`` is ``True``,
+    the effective ``counterattack_prob`` is forced to ``0.0`` so resets never start
+    in a counterattack.
     """
     zones = tables.objective_zones
     if zones is not None:
@@ -478,7 +480,8 @@ def randomize_episode_stage(
         jnp.float32(rules.initial_cache_health),
         jnp.float32(0.0),
     ).astype(jnp.float32)
-    ctr_draw = jax.random.uniform(k_ctr, (b,), dtype=jnp.float32) < jnp.float32(counterattack_prob)
+    effective_counterattack_prob = 0.0 if rules.counterattack_disable else counterattack_prob
+    ctr_draw = jax.random.uniform(k_ctr, (b,), dtype=jnp.float32) < jnp.float32(effective_counterattack_prob)
     counterattack = (~is_cache) & ctr_draw
     ctr_ticks = jnp.int32(max(1, int(rules.counterattack_duration_ticks)))
     counter_ticks = jnp.where(
