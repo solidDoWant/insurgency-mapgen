@@ -26,8 +26,9 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.env_contract import ArraySpec
 
-# Per-ordnance-kind carry limits indexed by ORD_* codes (none, frag, smoke, flash, incendiary, c4, rocket).
-DEFAULT_GRENADE_CARRY_LIMITS: Final[tuple[int, ...]] = (0, 4, 4, 4, 2, 1, 1)
+# Per-ordnance-kind carry limits indexed by ORD_* codes
+# (none, frag, smoke, flash, incendiary, c4, rocket, gl_40mm, gl_40mm_smoke).
+DEFAULT_GRENADE_CARRY_LIMITS: Final[tuple[int, ...]] = (0, 4, 4, 4, 2, 1, 1, 4, 4)
 
 
 class PickupStepOut(NamedTuple):
@@ -290,7 +291,10 @@ def _sim_action_spec(num_agents: int) -> SimAction:
             aim_group=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.int8, low=0.0, high=2.0)),
         ),
         ordnance=OrdnanceAction(
-            throw_kind=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.int8, low=0.0, high=6.0)),
+            throw_kind=cast(
+                jax.Array,
+                ArraySpec(shape=(num_agents,), dtype=jnp.int8, low=0.0, high=float(NUM_ORD_KINDS - 1)),
+            ),
             throw_vel=cast(jax.Array, ArraySpec(shape=(num_agents, 3), dtype=jnp.float32)),
             detonate_c4=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
         ),

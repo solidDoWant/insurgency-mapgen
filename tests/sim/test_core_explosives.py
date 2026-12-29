@@ -7,10 +7,14 @@ import jax.numpy as jnp
 import numpy as np
 
 import mapgen.sim.core.explosives as explosives_mod
+from mapgen.sim.core.adapters_actions import FLAT_ACTION_DIM
 from mapgen.sim.core.explosives import (
+    NUM_ORD_KINDS,
     ORD_C4,
     ORD_FLASH,
     ORD_FRAG,
+    ORD_GL_40MM,
+    ORD_GL_40MM_SMOKE,
     ORD_INCENDIARY,
     ORD_NONE,
     ORD_ROCKET,
@@ -29,12 +33,14 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimState,
     SimStaticTables,
+    WorldDynamicState,
     init_empty_state,
 )
 from mapgen.sim.core.step import (
     GUNSHOT_MAX_DIST,
     _build_hearing_obs,
     idle_sim_action,
+    obs_dim,
     sim_reset,
     sim_step,
 )
@@ -619,3 +625,209 @@ def test_spawn_area_frag_friendly_fire_protection() -> None:
 
     # 4. Enemy victim inside enemy spawn (x=2000) still takes full 1.0x damage (~180.0).
     np.testing.assert_allclose(_run_frag(1700.0, 2000.0, 2000.0, victim_team=TEAM_INSURGENT), 180.0, atol=0.2)
+
+
+def test_gl_40mm_gravity_arc_drops_unlike_rocket() -> None:
+    """Launched 40mm grenades arc downward under gravity while rockets fly flat."""
+    state, config = _setup_state(batch_size=1)
+    # Elevate both shooters so neither projectile hits the floor during the 3-tick flight check.
+    pos = state.agents.pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 200.0])).at[0, 1].set(jnp.asarray([0.0, 100.0, 200.0]))
+    agents = state.agents._replace(pos=pos)
+    tables = _make_tables(default_explosives_tables(), config.caps)
+    act = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_GL_40MM, ORD_ROCKET, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32)
+        .at[0, 0]
+        .set(jnp.asarray([600.0, 0.0, 0.0]))
+        .at[0, 1]
+        .set(jnp.asarray([600.0, 0.0, 0.0])),
+    )
+    key = jax.random.PRNGKey(101)
+    out = step_explosives(key, agents, state.perception, state.world, act, tables, config)
+    idle = _zero_action(1)
+    for _ in range(2):
+        out = step_explosives(key, out.agents, out.perception, out.world, idle, tables, config)
+
+    assert bool(out.world.ordnance_active[0, 0]) is True
+    assert bool(out.world.ordnance_active[0, 1]) is True
+    # Rocket maintains zero vertical velocity; 40mm round accelerates downward under gravity.
+    np.testing.assert_allclose(float(out.world.ordnance_vel[0, 1, 2]), 0.0, atol=1e-4)
+    assert float(out.world.ordnance_vel[0, 0, 2]) < -150.0
+    assert float(out.world.ordnance_pos[0, 0, 2]) < float(out.world.ordnance_pos[0, 1, 2]) - 20.0
+
+
+def test_gl_40mm_minimum_arming_distance_duds_early_and_detonates_when_armed() -> None:
+    """40mm HE grenades dud on impact before arming and detonate with blast/cache damage once armed."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()._replace(
+        gl_arming_ticks=jnp.asarray(3, dtype=jnp.int16),
+        cache_pos=jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32),
+    )
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(102)
+
+    # 1. Impact on tick 1 (elapsed=1 < 3): duds without exploding or dealing blast/cache damage.
+    short_act = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_GL_40MM, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([0.0, 0.0, -1000.0])),
+    )
+    out_dud = step_explosives(key, state.agents, state.perception, state.world, short_act, tables, config)
+    assert bool(out_dud.world.ordnance_active[0, 0]) is False
+    assert float(out_dud.blast_damage[0, 1]) == 0.0
+    assert float(out_dud.cache_damage[0]) == 0.0
+    assert bool(out_dud.agents.alive[0, 1]) is True
+
+    # 2. Launch upward so flight lasts >= 3 ticks before hitting the floor near agent 1 and cache.
+    target_x = 120.0
+    et_armed = et._replace(cache_pos=jnp.asarray([target_x, 0.0, 0.0], dtype=jnp.float32))
+    tables_armed = _make_tables(et_armed, config.caps)
+    pos_armed = state.agents.pos.at[0, 1].set(jnp.asarray([target_x, 0.0, 0.0]))
+    agents_armed = state.agents._replace(pos=pos_armed)
+    arc_act = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_GL_40MM, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([240.0, 0.0, 140.0])),
+    )
+    out = step_explosives(key, agents_armed, state.perception, state.world, arc_act, tables_armed, config)
+    idle = _zero_action(1)
+    detonated_tick = -1
+    max_blast = float(out.blast_damage[0, 1])
+    max_cache = float(out.cache_damage[0])
+    for tick in range(2, 12):
+        out = step_explosives(key, out.agents, out.perception, out.world, idle, tables_armed, config)
+        max_blast = max(max_blast, float(out.blast_damage[0, 1]))
+        max_cache = max(max_cache, float(out.cache_damage[0]))
+        if not bool(out.world.ordnance_active[0, 0]):
+            detonated_tick = tick
+            break
+    assert detonated_tick >= 3
+    assert max_blast > 100.0
+    assert max_cache > 100.0
+    assert bool(out.agents.alive[0, 1]) is False
+
+    # 3. 40mm smoke round impacts and spawns a smoke cloud without dealing blast damage.
+    smoke_act = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_GL_40MM_SMOKE, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([0.0, 0.0, -1000.0])),
+    )
+    out_smoke = step_explosives(key, state.agents, state.perception, state.world, smoke_act, tables, config)
+    assert bool(out_smoke.world.ordnance_active[0, 0]) is False
+    assert bool(out_smoke.world.smoke_active[0, 0]) is True
+    assert float(out_smoke.blast_damage[0, 1]) == 0.0
+
+
+def test_incendiary_impact_detonation_and_fuse_fallback() -> None:
+    """Thrown incendiaries detonate on impact when enabled, or bounce on fuse when disabled."""
+    state, config = _setup_state(batch_size=1)
+    # Place agent 1 close to impact point [20, 0, 0] to verify fire pool DoT on spawn tick.
+    pos = state.agents.pos.at[0, 1].set(jnp.asarray([20.0, 0.0, 0.0]))
+    agents = state.agents._replace(pos=pos)
+    act = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([200.0, 0.0, -1000.0])),
+    )
+    key = jax.random.PRNGKey(103)
+
+    # Default incendiary_impact_detonate=True: shatters immediately on floor impact and spawns fire pool.
+    tables_impact = _make_tables(default_explosives_tables(), config.caps)
+    out_impact = step_explosives(key, agents, state.perception, state.world, act, tables_impact, config)
+    assert bool(out_impact.world.ordnance_active[0, 0]) is False
+    assert bool(out_impact.world.fire_active[0, 0]) is True
+    np.testing.assert_allclose(float(out_impact.world.fire_pos[0, 0, 2]), 0.0, atol=1e-4)
+    assert float(out_impact.blast_damage[0, 1]) > 0.0
+
+    # With incendiary_impact_detonate=False: bounces off floor without detonating while fuse > 0.
+    et_fuse = default_explosives_tables()._replace(incendiary_impact_detonate=False)
+    tables_fuse = _make_tables(et_fuse, config.caps)
+    out_fuse = step_explosives(key, agents, state.perception, state.world, act, tables_fuse, config)
+    assert bool(out_fuse.world.ordnance_active[0, 0]) is True
+    assert bool(out_fuse.world.fire_active[0, 0]) is False
+    assert int(out_fuse.world.ordnance_fuse[0, 0]) == 24
+
+
+def test_rocket_angular_dispersion_and_deterministic_zero_spread() -> None:
+    """Rocket dispersion adds bounded angular spread when >0 and exact straight flight when 0."""
+    batch_size = 16
+    state, config = _setup_state(batch_size=batch_size)
+    pos = state.agents.pos.at[:, 0].set(jnp.asarray([0.0, 0.0, 200.0]))
+    agents = state.agents._replace(pos=pos)
+    nominal_vel = jnp.asarray([1000.0, 0.0, 0.0], dtype=jnp.float32)
+    act = _zero_action(batch_size)._replace(
+        throw_kind=jnp.full((batch_size, 4), ORD_NONE, dtype=jnp.int8).at[:, 0].set(ORD_ROCKET),
+        throw_vel=jnp.zeros((batch_size, 4, 3), dtype=jnp.float32).at[:, 0].set(nominal_vel),
+    )
+    key = jax.random.PRNGKey(104)
+
+    # 1. Zero dispersion: exact straight flight across all lanes.
+    tables_det = _make_tables(default_explosives_tables(), config.caps)
+    out_det = step_explosives(key, agents, state.perception, state.world, act, tables_det, config)
+    vel_det = np.asarray(out_det.world.ordnance_vel[:, 0, :], dtype=np.float32)
+    np.testing.assert_allclose(vel_det, np.broadcast_to(np.asarray([1000.0, 0.0, 0.0]), vel_det.shape), atol=0.0)
+
+    # 2. Nonzero dispersion: bounded cone spread preserving speed, zero while_loop, strictly <=32-bit.
+    max_deg = 3.0
+    et_disp = default_explosives_tables()._replace(rocket_dispersion_deg=jnp.asarray(max_deg, dtype=jnp.float32))
+    tables_disp = _make_tables(et_disp, config.caps)
+    jaxpr = jax.make_jaxpr(lambda k, a, p, w, u: step_explosives(k, a, p, w, u, tables_disp, config))(
+        key, agents, state.perception, state.world, act
+    )
+    assert "while" not in str(jaxpr)
+
+    out_disp = jax.jit(lambda k, a, p, w, u: step_explosives(k, a, p, w, u, tables_disp, config))(
+        key, agents, state.perception, state.world, act
+    )
+    vel_disp = np.asarray(out_disp.world.ordnance_vel[:, 0, :], dtype=np.float32)
+    speeds = np.linalg.norm(vel_disp, axis=-1)
+    np.testing.assert_allclose(speeds, 1000.0, atol=1e-2)
+    cos_angles = np.clip(vel_disp[:, 0] / speeds, -1.0, 1.0)
+    angles_deg = np.rad2deg(np.arccos(cos_angles))
+    assert float(np.max(angles_deg)) <= max_deg + 1e-3
+    assert float(np.std(vel_disp[:, 1])) > 1.0
+    assert float(np.std(vel_disp[:, 2])) > 1.0
+    for leaf in jax.tree_util.tree_leaves(out_disp):
+        assert np.dtype(leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
+
+
+def test_ordnance_extensions_preserve_obs_action_dims_and_legacy_tables() -> None:
+    """New ordnance kinds keep obs_dim, FLAT_ACTION_DIM, WorldDynamicState fields, and 7-kind tables compatible."""
+    caps = BucketCaps(agents=4, ordnance=8, smoke=4, fire=4, rays=32)
+    assert FLAT_ACTION_DIM == 16
+    assert obs_dim(caps) == obs_dim(BucketCaps(agents=4, ordnance=8, smoke=4, fire=4, rays=32))
+    assert NUM_ORD_KINDS == 9
+    assert WorldDynamicState._fields == (
+        "ordnance_active",
+        "ordnance_pos",
+        "ordnance_vel",
+        "ordnance_kind",
+        "ordnance_fuse",
+        "ordnance_owner",
+        "smoke_active",
+        "smoke_pos",
+        "smoke_ttl",
+        "fire_active",
+        "fire_pos",
+        "fire_ttl",
+        "door_open",
+        "breakable_hp",
+    )
+
+    # Legacy 7-element fuse_ticks/blast_radius/blast_damage tables remain fully functional under jit.
+    state, config = _setup_state(batch_size=1)
+    legacy_et = default_explosives_tables()._replace(
+        fuse_ticks=jnp.asarray([0, 1, 30, 15, 25, 0, 100], dtype=jnp.int16),
+        blast_radius=jnp.asarray([0.0, 350.0, 0.0, 1500.0, 180.0, 420.0, 300.0], dtype=jnp.float32),
+        blast_damage=jnp.asarray([0.0, 180.0, 0.0, 0.0, 30.0, 260.0, 220.0], dtype=jnp.float32),
+        gl_arming_ticks=None,
+        rocket_dispersion_deg=None,
+    )
+    tables = _make_tables(legacy_et, config.caps)
+    world = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[0, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[0, 0].set(jnp.asarray([100.0, 0.0, 0.0])),
+        ordnance_kind=state.world.ordnance_kind.at[0, 0].set(ORD_FRAG),
+        ordnance_fuse=state.world.ordnance_fuse.at[0, 0].set(1),
+        ordnance_owner=state.world.ordnance_owner.at[0, 0].set(0),
+    )
+    out = jax.jit(lambda k, a, p, w, u: step_explosives(k, a, p, w, u, tables, config))(
+        jax.random.PRNGKey(105), state.agents, state.perception, world, _zero_action(1)
+    )
+    assert bool(out.agents.alive[0, 1]) is False
