@@ -909,6 +909,7 @@ def _advance_live_waypoints_jit(
     prev_pos: jax.Array,
     prev_anchor_pos: jax.Array,
     prev_stuck_ticks: jax.Array,
+    moving_mask: jax.Array,
     tables: SimStaticTables,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Advance per-puppet held nav waypoint and stuck-recovery state using core's ``advance_waypoint_state``."""
@@ -933,6 +934,7 @@ def _advance_live_waypoints_jit(
         stage.astype(jnp.int32),
         reset_mask=reset_mask,
         prev_pos=prev_pos[:, None, :].astype(jnp.float32),
+        moving_mask=moving_mask[:, None].astype(jnp.bool_),
     )
     return out.waypoint_area_idx[:, 0], out.waypoint_anchor_pos[:, 0, :], out.waypoint_stuck_ticks[:, 0]
 
@@ -947,6 +949,7 @@ def advance_live_waypoints(
     prev_pos: npt.NDArray[np.float32] | None = None,
     prev_anchor_pos: npt.NDArray[np.float32] | None = None,
     prev_stuck_ticks: npt.NDArray[np.int32] | None = None,
+    moving_mask: npt.NDArray[np.bool_] | None = None,
 ) -> tuple[
     npt.NDArray[np.int32],
     npt.NDArray[np.int32],
@@ -972,6 +975,9 @@ def advance_live_waypoints(
         if prev_stuck_ticks is None
         else np.asarray(prev_stuck_ticks, dtype=np.int32)
     )
+    moving_arr = (
+        np.ones(len(observations), dtype=np.bool_) if moving_mask is None else np.asarray(moving_mask, dtype=np.bool_)
+    )
     next_wp, next_anchor, next_stuck = _advance_live_waypoints_jit(
         jnp.asarray(pos),
         jnp.asarray(stage),
@@ -982,6 +988,7 @@ def advance_live_waypoints(
         prev_pos=jnp.asarray(prev_pos_arr, dtype=jnp.float32),
         prev_anchor_pos=jnp.asarray(prev_anchor_arr, dtype=jnp.float32),
         prev_stuck_ticks=jnp.asarray(prev_stuck_arr, dtype=jnp.int32),
+        moving_mask=jnp.asarray(moving_arr, dtype=jnp.bool_),
         tables=spec.tables,
     )
     return (
