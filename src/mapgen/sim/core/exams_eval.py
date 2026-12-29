@@ -74,7 +74,7 @@ from mapgen.sim.core.step import (
 )
 from mapgen.sim.env_contract import PRNGKey
 from mapgen.sim.rl_dist import tanh_gaussian_mode
-from mapgen.sim.rl_norm import RunningStats, normalize_obs, obs_min_std_from_meta
+from mapgen.sim.rl_norm import ObsMinStd, RunningStats, normalize_obs, obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock
 from mapgen.sim.rl_trainer_core import ActorCriticParams
 
@@ -92,7 +92,7 @@ class _PolicyStaticMeta:
     level: str
     decision_stride: int
     obs_zero_mask: tuple[int, ...] = ()
-    obs_min_std: float = 0.0
+    obs_min_std: ObsMinStd = 0.0
 
 
 class _ExamCarry(NamedTuple):

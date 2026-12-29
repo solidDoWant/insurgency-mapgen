@@ -8,11 +8,13 @@ stable under vectorized rollouts.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
+
+type ObsMinStd = float | tuple[float, ...]
 
 DEFAULT_OBS_MIN_STD: Final[float] = 0.1
 
@@ -130,42 +132,76 @@ def update_running_stats(
     return RunningStats(mean=new_mean, var=new_var, count=new_count)
 
 
+def _resolve_min_std_array(
+    min_std: float | jax.Array | Sequence[float],
+    target_shape: tuple[int, ...],
+) -> jax.Array:
+    """Convert scalar or per-channel ``min_std`` to a float32 array broadcastable to ``target_shape``."""
+    if isinstance(min_std, jax.Array):
+        arr = min_std.astype(jnp.float32)
+    elif isinstance(min_std, Sequence):
+        arr = jnp.asarray(min_std, dtype=jnp.float32)
+    else:
+        return jnp.float32(min_std)
+    if arr.ndim == 0:
+        return arr
+    if target_shape and arr.ndim == 1:
+        target_dim = target_shape[-1]
+        cur_dim = int(arr.shape[0])
+        if cur_dim < target_dim:
+            arr = jnp.pad(arr, (0, target_dim - cur_dim), constant_values=jnp.float32(0.0))
+        elif cur_dim > target_dim:
+            arr = arr[:target_dim]
+    return arr
+
+
+def validate_obs_min_std(value: ObsMinStd) -> None:
+    """Validate that scalar or per-channel ``obs_min_std`` values are finite and non-negative."""
+    if isinstance(value, tuple):
+        if not all(not isinstance(v, bool) and math.isfinite(float(v)) and float(v) >= 0.0 for v in value):
+            raise ValueError("obs_min_std entries must all be finite and >= 0.0")
+        return
+    if isinstance(value, bool) or not math.isfinite(float(value)) or float(value) < 0.0:
+        raise ValueError(f"obs_min_std must be finite and >= 0.0, got {value}")
+
+
 def normalize_obs(
     obs: jax.Array,
     stats: RunningStats,
     *,
     clip: float = 10.0,
     eps: float = 1e-8,
-    min_std: float = 0.0,
+    min_std: float | jax.Array | Sequence[float] = 0.0,
 ) -> jax.Array:
     """Standardize `obs` using `stats` and clip symmetrically to `[-clip, clip]`."""
-    std = jnp.maximum(jnp.sqrt(jnp.maximum(stats.var, 0.0) + eps), jnp.float32(min_std))
+    min_std_arr = _resolve_min_std_array(min_std, stats.var.shape)
+    std = jnp.maximum(jnp.sqrt(jnp.maximum(stats.var, 0.0) + eps), min_std_arr)
     normed = (obs.astype(jnp.float32) - stats.mean) / std
     return jnp.clip(normed, -clip, clip)
 
 
-def obs_min_std_from_meta(meta: Mapping[str, Any] | None) -> float:
+def _sanitize_nonneg_float(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return 0.0
+    val = float(value)
+    return max(0.0, val) if math.isfinite(val) else 0.0
+
+
+def obs_min_std_from_meta(meta: Mapping[str, Any] | None) -> ObsMinStd:
     """Extract ``obs_min_std`` from checkpoint ``meta``, ``meta['extra_meta']``, or ``meta['config']``.
 
     Returns ``0.0`` when absent or ``None`` so older checkpoints preserve legacy normalization.
+    Supports both scalar floats and per-channel float lists/tuples.
     """
     if not isinstance(meta, Mapping):
         return 0.0
     raw: Any = meta.get("obs_min_std")
-    if raw is None:
-        extra = meta.get("extra_meta")
-        if isinstance(extra, Mapping):
-            raw = extra.get("obs_min_std")
-    if raw is None:
-        cfg = meta.get("config")
-        if isinstance(cfg, Mapping):
-            raw = cfg.get("obs_min_std")
-    if raw is None or isinstance(raw, bool):
-        return 0.0
-    val = float(raw)
-    if not math.isfinite(val):
-        return 0.0
-    return max(0.0, val)
+    for section in ("extra_meta", "config"):
+        if raw is None and isinstance((sub := meta.get(section)), Mapping):
+            raw = sub.get("obs_min_std")
+    if isinstance(raw, list | tuple):
+        return tuple(_sanitize_nonneg_float(item) for item in raw) if raw else 0.0
+    return _sanitize_nonneg_float(raw)
 
 
 def symlog(x: jax.Array) -> jax.Array:
