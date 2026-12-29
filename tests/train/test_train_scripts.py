@@ -13,7 +13,12 @@ from typing import Any
 
 import pytest
 
-from mapgen.sim.core.exams_metrics import CoreExamMetrics
+import mapgen.sim.core.checkpoint as ckpt_mod
+import mapgen.sim.core.exams_l0 as exams_l0_mod
+import mapgen.sim.core.hierarchy as hierarchy_mod
+import mapgen.sim.core.train_runner as runner_mod
+import mapgen.sim.rl_trainer_core as rl_core_mod
+from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_SCRIPTS_DIR = REPO_ROOT / "scripts" / "train"
@@ -102,49 +107,51 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
 
     curriculum = plan["curriculum"]
     assert len(curriculum) == 5
-    assert [row["name"] for row in curriculum] == ["sight_in", "ramp", "combat_mid", "combat_full", "polish"]
-
-    p1, p2, p3, p4, p5 = curriculum
-    assert p1["num_allies"] == 0
-    assert p1["num_enemies"] == 1
-    assert p1["aim_jitter_deg"] == pytest.approx(3.0)
-    assert p1["engagement_range"] == [150.0, 600.0]
-    assert p1["max_contact_delay_ticks"] == 0
-    assert p1["horizon"] == 64
-    assert p1["learning_rate"] == pytest.approx(3e-4)
-    assert p1["clip_eps"] == pytest.approx(0.20)
-    assert p1["ent_coef"] == pytest.approx(0.001)
-    assert p1["occluded_prob"] == pytest.approx(0.15)
-
-    assert p2["num_allies"] == 1
-    assert p2["num_enemies"] == 3
-    assert p2["randomize_initial_state"] is True
-    assert p2["aim_jitter_deg"] == pytest.approx(12.0)
-    assert p2["engagement_range"] == [150.0, 1400.0]
-    assert p2["max_contact_delay_ticks"] == 20
-    assert p2["horizon"] == 96
-    assert p2["learning_rate"] == pytest.approx(1.5e-4)
-    assert p2["clip_eps"] == pytest.approx(0.15)
-    assert p2["ent_coef"] == pytest.approx(0.0012)
-    assert p2["occluded_prob"] == pytest.approx(0.25)
-
-    assert p3["num_allies"] == 2
-    assert p3["num_enemies"] == 5
-    assert p3["max_contact_delay_ticks"] == 40
-    assert p3["horizon"] == 128
-    assert p3["learning_rate"] == pytest.approx(8e-5)
-
-    assert p4["num_allies"] == 3
-    assert p4["num_enemies"] == 6
-    assert p4["max_contact_delay_ticks"] == 60
-    assert p4["horizon"] == 128
-    assert p4["learning_rate"] == pytest.approx(5e-5)
-
-    assert p5["num_allies"] == 3
-    assert p5["num_enemies"] == 6
-    assert p5["max_contact_delay_ticks"] == 80
-    assert p5["horizon"] == 160
-    assert p5["learning_rate"] == pytest.approx(2.5e-5)
+    expected_passes = [
+        ("sight_in", 0, 1, 3.0, [150.0, 600.0], 0, 64, 3e-4, 0.20, 0.001, 0.15, 0.0, 0.0, 0.0, 0.0),
+        ("ramp", 1, 3, 12.0, [150.0, 1400.0], 20, 96, 1.5e-4, 0.15, 0.0012, 0.25, 0.20, 0.25, 0.20, 0.20),
+        ("combat_mid", 2, 5, 20.0, [150.0, 1800.0], 40, 128, 8e-5, 0.12, 0.0008, 0.25, 0.40, 0.45, 0.35, 0.35),
+        ("combat_full", 3, 6, 25.0, [150.0, 2000.0], 60, 128, 5e-5, 0.10, 0.0005, 0.25, 0.45, 0.50, 0.45, 0.40),
+        ("polish", 3, 6, 30.0, [150.0, 2200.0], 80, 160, 2.5e-5, 0.08, 0.0003, 0.25, 0.45, 0.45, 0.45, 0.40),
+    ]
+    for row, exp in zip(curriculum, expected_passes, strict=True):
+        (
+            name,
+            allies,
+            enemies,
+            jitter,
+            rng,
+            delay,
+            horizon,
+            lr,
+            clip,
+            ent,
+            occ,
+            off_axis,
+            low_ammo,
+            long_range,
+            pitch_stop,
+        ) = exp
+        assert row["name"] == name
+        assert (row["num_allies"], row["num_enemies"], row["max_contact_delay_ticks"], row["horizon"]) == (
+            allies,
+            enemies,
+            delay,
+            horizon,
+        )
+        assert row["engagement_range"] == rng
+        assert row["aim_jitter_deg"] == pytest.approx(jitter)
+        assert row["learning_rate"] == pytest.approx(lr)
+        assert row["clip_eps"] == pytest.approx(clip)
+        assert row["ent_coef"] == pytest.approx(ent)
+        assert [
+            row["occluded_prob"],
+            row["off_axis_prob"],
+            row["low_ammo_prob"],
+            row["long_range_prob"],
+            row["pitch_stop_prob"],
+        ] == pytest.approx([occ, off_axis, low_ammo, long_range, pitch_stop])
+    assert curriculum[1]["randomize_initial_state"] is True
 
     # Disabling the curriculum and overriding obs_min_std works cleanly.
     rc_off, plan_off, stderr_off = _run_cli(
@@ -540,3 +547,153 @@ def test_common_helpers_map_discovery_cache_and_config(tmp_path: Path, monkeypat
 
     with pytest.raises(TypeError, match="Unexpected CoreTrainConfig argument"):
         common.build_core_train_config(not_a_real_field=123)
+
+
+def test_format_exam_entry_includes_combat_diagnostics() -> None:
+    common = _load_script_module("_common")
+    policy_m = CoreExamMetrics(
+        win_rate=0.6,
+        mean_reward=1.5,
+        kills_per_episode=4.0,
+        deaths_per_episode=1.0,
+        lives_ratio=0.8,
+        objectives_per_round=1.2,
+        damage_dealt_per_episode=320.0,
+        episodes=32,
+        fire_order_frac=0.14,
+        no_vis_fire_frac=0.08,
+        loaded_reload_frac=0.03,
+        no_vis_median_pitch_deg=-4.5,
+    )
+    baseline = CoreExamMetrics(
+        win_rate=0.2,
+        mean_reward=0.1,
+        kills_per_episode=1.0,
+        deaths_per_episode=2.0,
+        lives_ratio=0.4,
+        objectives_per_round=0.2,
+        damage_dealt_per_episode=80.0,
+        episodes=32,
+    )
+    entry = common._format_exam_entry(
+        checkpoint_name="snap_step_000100",
+        stage="level0-8v8",
+        step=100,
+        policy_m=policy_m,
+        baselines=common.BaselineMetricsBundle(scripted=baseline, random=baseline, idle=baseline),
+        cfg=CoreExamConfig(episodes_per_map=32, max_ticks=300),
+    )
+    scores = entry["scores"]
+    assert scores["fire_order_frac"] == pytest.approx(0.14)
+    assert scores["no_vis_fire_frac"] == pytest.approx(0.08)
+    assert scores["loaded_reload_frac"] == pytest.approx(0.03)
+    assert scores["no_vis_median_pitch_deg"] == pytest.approx(-4.5)
+
+
+def _install_curriculum_pass_spies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Spy on env/directive construction and stub the heavy JIT training loop."""
+    combat_calls: list[dict[str, Any]] = []
+    orig_make_combat = exams_l0_mod.make_l0_combat_env_from_map_spec
+
+    def _spy_make_combat(*args: Any, **kwargs: Any) -> Any:
+        combat_calls.append(dict(kwargs))
+        return orig_make_combat(*args, **kwargs)
+
+    wrapper_calls: list[dict[str, Any]] = []
+    orig_wrap = hierarchy_mod.wrap_level0_env_with_synthetic_directives
+
+    def _spy_wrap(*args: Any, **kwargs: Any) -> Any:
+        wrapper_calls.append(dict(kwargs))
+        return orig_wrap(*args, **kwargs)
+
+    saved_ckpt: dict[str, Any] = {}
+
+    def _stub_training_loop(
+        train_state: Any,
+        *_args: Any,
+        loop_key: Any,
+        **_kwargs: Any,
+    ) -> tuple[Any, Any, dict[str, float]]:
+        return train_state, loop_key, {"mean_reward": 0.5}
+
+    def _stub_save_ckpt(path: Path, *_args: Any, **kwargs: Any) -> Path:
+        saved_ckpt.update(kwargs)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    monkeypatch.setattr(exams_l0_mod, "make_l0_combat_env_from_map_spec", _spy_make_combat)
+    monkeypatch.setattr(hierarchy_mod, "wrap_level0_env_with_synthetic_directives", _spy_wrap)
+    monkeypatch.setattr(rl_core_mod, "init_train_state", lambda *_a, **_kw: object())
+    monkeypatch.setattr(runner_mod, "_compile_map_train_steps", lambda *_a, **_kw: [object()])
+    monkeypatch.setattr(runner_mod, "_run_training_loop", _stub_training_loop)
+    monkeypatch.setattr(ckpt_mod, "save_core_checkpoint", _stub_save_ckpt)
+    return combat_calls, wrapper_calls, saved_ckpt
+
+
+@pytest.mark.parametrize("include_l1_directive", [True, False])
+def test_train_l0_curriculum_pass_wires_directives_and_spawn_probabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    include_l1_directive: bool,
+) -> None:
+    train_l0 = _load_script_module("train_l0")
+    common = _load_script_module("_common")
+
+    map_spec = runner_mod.default_training_map_spec(num_agents=16, num_rays=32)
+    stage = train_l0.curriculum_pass_for_index(1)
+    combat_calls, wrapper_calls, saved_ckpt = _install_curriculum_pass_spies(monkeypatch)
+
+    cfg = common.build_core_train_config(
+        iterations=1,
+        batch_size=4,
+        horizon=stage.horizon,
+        hidden_dim=16,
+        num_minibatches=1,
+        num_epochs=1,
+        learning_rate=stage.learning_rate,
+        clip_eps=stage.clip_eps,
+        ent_coef=stage.ent_coef,
+        num_agents=16,
+        num_rays=32,
+        max_ticks=stage.max_ticks,
+        seed=7,
+        include_l1_directive=include_l1_directive,
+        directive_renew_ticks=60 if include_l1_directive else 0,
+    )
+
+    out_dir = tmp_path / f"run_dir_{include_l1_directive}"
+    train_l0._train_l0_curriculum_pass([map_spec], out_dir, cfg, stage)
+
+    assert len(combat_calls) == 1
+    call = combat_calls[0]
+    assert call["auto_reset"] is (not include_l1_directive)
+    assert [
+        call["off_axis_prob"],
+        call["occluded_prob"],
+        call["low_ammo_prob"],
+        call["long_range_prob"],
+        call["pitch_stop_prob"],
+    ] == pytest.approx(
+        [
+            stage.off_axis_prob,
+            stage.occluded_prob,
+            stage.low_ammo_prob,
+            stage.long_range_prob,
+            stage.pitch_stop_prob,
+        ]
+    )
+
+    expected_obs_dim = 200 if include_l1_directive else 192
+    assert saved_ckpt["obs_dim"] == expected_obs_dim
+    extra_meta = saved_ckpt["extra_meta"]
+    assert extra_meta["include_l1_directive"] is include_l1_directive
+
+    if include_l1_directive:
+        assert len(wrapper_calls) == 1
+        assert wrapper_calls[0]["controlled_agent"] == cfg.controlled_agent
+        assert wrapper_calls[0]["auto_reset"] is True
+        assert wrapper_calls[0]["directive_renew_ticks"] == 60
+    else:
+        assert wrapper_calls == []

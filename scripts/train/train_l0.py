@@ -66,6 +66,10 @@ class L0CurriculumPass:
     ent_coef: float
     max_ticks: int
     occluded_prob: float = 0.25
+    off_axis_prob: float = 0.5
+    low_ammo_prob: float = 0.3
+    long_range_prob: float = 0.3
+    pitch_stop_prob: float = 0.0
 
     def to_dict(self, *, pass_num: int) -> dict[str, Any]:
         """Serialize this curriculum pass for ``--dry-run`` plans and summary JSON."""
@@ -86,6 +90,10 @@ class L0CurriculumPass:
             "ent_coef": float(self.ent_coef),
             "max_ticks": int(self.max_ticks),
             "occluded_prob": float(self.occluded_prob),
+            "off_axis_prob": float(self.off_axis_prob),
+            "low_ammo_prob": float(self.low_ammo_prob),
+            "long_range_prob": float(self.long_range_prob),
+            "pitch_stop_prob": float(self.pitch_stop_prob),
         }
 
 
@@ -106,6 +114,10 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         ent_coef=0.001,
         max_ticks=300,
         occluded_prob=0.15,
+        off_axis_prob=0.0,
+        low_ammo_prob=0.0,
+        long_range_prob=0.0,
+        pitch_stop_prob=0.0,
     ),
     L0CurriculumPass(
         name="ramp",
@@ -122,6 +134,11 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         clip_eps=0.15,
         ent_coef=0.0012,
         max_ticks=400,
+        occluded_prob=0.25,
+        off_axis_prob=0.20,
+        low_ammo_prob=0.25,
+        long_range_prob=0.20,
+        pitch_stop_prob=0.20,
     ),
     L0CurriculumPass(
         name="combat_mid",
@@ -138,6 +155,11 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         clip_eps=0.12,
         ent_coef=0.0008,
         max_ticks=500,
+        occluded_prob=0.25,
+        off_axis_prob=0.40,
+        low_ammo_prob=0.45,
+        long_range_prob=0.35,
+        pitch_stop_prob=0.35,
     ),
     L0CurriculumPass(
         name="combat_full",
@@ -154,6 +176,11 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         clip_eps=0.10,
         ent_coef=0.0005,
         max_ticks=600,
+        occluded_prob=0.25,
+        off_axis_prob=0.45,
+        low_ammo_prob=0.50,
+        long_range_prob=0.45,
+        pitch_stop_prob=0.40,
     ),
     L0CurriculumPass(
         name="polish",
@@ -170,6 +197,11 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         clip_eps=0.08,
         ent_coef=0.0003,
         max_ticks=600,
+        occluded_prob=0.25,
+        off_axis_prob=0.45,
+        low_ammo_prob=0.45,
+        long_range_prob=0.45,
+        pitch_stop_prob=0.40,
     ),
 )
 
@@ -340,6 +372,7 @@ def _train_l0_curriculum_pass(
         save_core_checkpoint,
     )
     from mapgen.sim.core.exams_l0 import make_l0_combat_env_from_map_spec
+    from mapgen.sim.core.hierarchy import wrap_level0_env_with_synthetic_directives
     from mapgen.sim.core.scripted_policy import scripted_sim_action
     from mapgen.sim.core.train_runner import (
         CHECKPOINTS_DIR_NAME,
@@ -382,17 +415,30 @@ def _train_l0_curriculum_pass(
             max_ticks=stage.max_ticks,
             batch_size=active_cfg.batch_size,
             controlled_agent=active_cfg.controlled_agent,
-            auto_reset=True,
+            auto_reset=not active_cfg.include_l1_directive,
             npc_policy=scripted_sim_action,
             aim_jitter_deg=stage.aim_jitter_deg,
             num_allies=stage.num_allies,
             num_enemies=stage.num_enemies,
+            off_axis_prob=stage.off_axis_prob,
             occluded_prob=stage.occluded_prob,
+            low_ammo_prob=stage.low_ammo_prob,
+            long_range_prob=stage.long_range_prob,
+            pitch_stop_prob=stage.pitch_stop_prob,
             randomize_initial_state=stage.randomize_initial_state,
             randomize_team_sizes=stage.randomize_team_sizes,
             scatter_enemies=stage.scatter_enemies,
             max_contact_delay_ticks=stage.max_contact_delay_ticks,
         )
+        if active_cfg.include_l1_directive:
+            es_i, rfn_i, sfn_i = wrap_level0_env_with_synthetic_directives(
+                es_i,
+                rfn_i,
+                sfn_i,
+                controlled_agent=active_cfg.controlled_agent,
+                auto_reset=True,
+                directive_renew_ticks=active_cfg.directive_renew_ticks,
+            )
         env_specs.append(es_i)
         reset_fns.append(rfn_i)
         step_fns.append(sfn_i)
@@ -581,12 +627,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 randomize_round_clock=False,
                 map_rotate_every=args.map_rotate_every,
                 map_cache_dir=map_cache_dir,
-                include_l1_directive=False,
-                directive_renew_ticks=0,
+                include_l1_directive=args.include_l1_directive,
+                directive_renew_ticks=args.directive_renew_ticks,
                 obs_min_std=args.obs_min_std,
             )
             result = _train_l0_curriculum_pass(fit_specs, out_dir, cfg, stage)
-            fixed_directive = False
+            fixed_directive = bool(args.include_l1_directive)
         else:
             cfg = build_core_train_config(
                 iterations=args.iterations_per_pass,
