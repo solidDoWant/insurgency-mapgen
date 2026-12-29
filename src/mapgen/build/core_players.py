@@ -45,6 +45,7 @@ from mapgen.sim.core.hierarchy import (
 )
 from mapgen.sim.core.map_bridge import MapSpec, load_blocked_links_sidecar, map_spec_from_simmap
 from mapgen.sim.core.state import NO_INDEX, TEAM_SECURITY
+from mapgen.sim.core.step_waypoints import WAYPOINT_STUCK_MIN_MOVE_CMD
 from mapgen.sim.core.train_runner import _compute_single_map_digest
 from mapgen.sim.intent import Intent
 from mapgen.sim.map import SimMap, read_sim_map, source_stamp_path
@@ -89,8 +90,16 @@ class CorePlayers:
             nobody = Observation(0.0, 0, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 0)
             everybody, fresh = [nobody] * ROWS, np.ones(ROWS, np.bool_)
             wp0 = np.full(ROWS, NO_INDEX, np.int32)
+            nan_pos = np.full((ROWS, 3), np.nan, np.float32)
             self.advance_waypoints(
-                everybody, wp0, wp0, np.zeros(ROWS, np.bool_), np.full((ROWS, 3), np.nan, np.float32)
+                everybody,
+                wp0,
+                wp0,
+                np.zeros(ROWS, np.bool_),
+                prev_pos=nan_pos,
+                prev_anchor_pos=nan_pos,
+                prev_stuck_ticks=np.zeros(ROWS, np.int32),
+                moving_mask=np.ones(ROWS, np.bool_),
             )
             actions, _ = self.decide(everybody, self.no_memory(), fresh)
             if model.lower is not None:
@@ -137,12 +146,24 @@ class CorePlayers:
         prev_waypoint: np.ndarray,
         prev_stage: np.ndarray,
         prev_alive: np.ndarray,
+        *,
         prev_pos: np.ndarray | None = None,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Advance per-puppet held nav waypoints using core's exact hysteresis rule."""
+        prev_anchor_pos: np.ndarray | None = None,
+        prev_stuck_ticks: np.ndarray | None = None,
+        moving_mask: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Advance per-puppet held nav waypoints using core's exact hysteresis and stuck-recovery rule."""
         with jax.default_device(jax.devices("cpu")[0]):
             return advance_live_waypoints(
-                observations, prev_waypoint, prev_stage, prev_alive, self.spec, prev_pos=prev_pos
+                observations,
+                prev_waypoint,
+                prev_stage,
+                prev_alive,
+                self.spec,
+                prev_pos=prev_pos,
+                prev_anchor_pos=prev_anchor_pos,
+                prev_stuck_ticks=prev_stuck_ticks,
+                moving_mask=moving_mask,
             )
 
     def decide(
@@ -292,6 +313,9 @@ class CoreTeam:
         self._waypoint_stage = np.full(ROWS, NO_INDEX, np.int32)
         self._waypoint_alive = np.zeros(ROWS, np.bool_)
         self._waypoint_pos = np.full((ROWS, 3), np.nan, np.float32)
+        self._waypoint_anchor_pos = np.full((ROWS, 3), np.nan, np.float32)
+        self._waypoint_stuck_ticks = np.zeros(ROWS, np.int32)
+        self._waypoint_moving = np.ones(ROWS, np.bool_)
         self._last: list[Observation | None] = [None] * ROWS
         self._due = np.zeros(ROWS)
         self._held: np.ndarray | None = None
@@ -328,6 +352,9 @@ class CoreTeam:
         self._waypoint_stage[row] = NO_INDEX
         self._waypoint_alive[row] = False
         self._waypoint_pos[row] = np.nan
+        self._waypoint_anchor_pos[row] = np.nan
+        self._waypoint_stuck_ticks[row] = 0
+        self._waypoint_moving[row] = True
         self._last[row] = None
         return row
 
@@ -373,14 +400,22 @@ class CoreTeam:
         # The requests don't come exactly on the ticks of core: the nearest one counts.
         due = used & (self._fresh | (now >= self._due - REQUEST_SECONDS / 2))
         timed = [replace(o, time=now) for o in seen]
-        self._waypoint, self._waypoint_stage, self._waypoint_alive, self._waypoint_pos = (
-            self._players.advance_waypoints(
-                timed,
-                self._waypoint,
-                self._waypoint_stage,
-                self._waypoint_alive,
-                self._waypoint_pos,
-            )
+        (
+            self._waypoint,
+            self._waypoint_stage,
+            self._waypoint_alive,
+            self._waypoint_pos,
+            self._waypoint_anchor_pos,
+            self._waypoint_stuck_ticks,
+        ) = self._players.advance_waypoints(
+            timed,
+            self._waypoint,
+            self._waypoint_stage,
+            self._waypoint_alive,
+            prev_pos=self._waypoint_pos,
+            prev_anchor_pos=self._waypoint_anchor_pos,
+            prev_stuck_ticks=self._waypoint_stuck_ticks,
+            moving_mask=self._waypoint_moving,
         )
         fresh = self._fresh
         self._players._active_waypoints = self._waypoint
@@ -409,6 +444,10 @@ class CoreTeam:
                 actions, self._lower_hidden = self._players.act_lower(
                     timed, self._lower_hidden, fresh, self._held_directive
                 )
+            move_xy = np.clip(actions[:, :2].astype(np.float32), -1.0, 1.0)
+            self._waypoint_moving = (move_xy[:, 0] ** 2 + move_xy[:, 1] ** 2) > np.float32(
+                WAYPOINT_STUCK_MIN_MOVE_CMD**2
+            )
         finally:
             self._players._active_waypoints = None
         # All rows, the asked ones first: the decoder is compiled for one size only.

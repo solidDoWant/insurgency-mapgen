@@ -1582,6 +1582,8 @@ def test_waypoint_hysteresis_prevents_boundary_oscillation_and_matches_live_infe
     live_stage = np.asarray([NO_INDEX], dtype=np.int32)
     live_alive = np.asarray([False], dtype=np.bool_)
     live_pos: np.ndarray | None = None
+    live_anchor: np.ndarray | None = None
+    live_stuck: np.ndarray | None = None
     core_prev_pos: jax.Array | None = None
 
     core_seq: list[int] = []
@@ -1606,8 +1608,15 @@ def test_waypoint_hysteresis_prevents_boundary_oscillation_and_matches_live_infe
             health=100,
             objective=LiveObjective(0, (20.0, 140.0, 0.0), 0.0, False),
         )
-        live_wp, live_stage, live_alive, live_pos = advance_live_waypoints(
-            [obs], live_wp, live_stage, live_alive, spec_live, prev_pos=live_pos
+        live_wp, live_stage, live_alive, live_pos, live_anchor, live_stuck = advance_live_waypoints(
+            [obs],
+            live_wp,
+            live_stage,
+            live_alive,
+            spec_live,
+            prev_pos=live_pos,
+            prev_anchor_pos=live_anchor,
+            prev_stuck_ticks=live_stuck,
         )
         live_seq.append(int(live_wp[0]))
 
@@ -1701,7 +1710,7 @@ def test_waypoint_segment_reach_catches_sprint_overshoot_and_guards_teleport() -
         health=100,
         objective=LiveObjective(0, (200.0, 0.0, 0.0), 0.0, False),
     )
-    live_wp, _, _, live_pos = advance_live_waypoints(
+    live_wp, _, _, live_pos, _, _ = advance_live_waypoints(
         [obs_after_sprint],
         np.asarray([1], dtype=np.int32),
         np.asarray([0], dtype=np.int32),
@@ -1731,7 +1740,7 @@ def test_waypoint_segment_reach_catches_sprint_overshoot_and_guards_teleport() -
         health=100,
         objective=LiveObjective(0, (200.0, 0.0, 0.0), 0.0, False),
     )
-    live_tp_wp, _, _, _ = advance_live_waypoints(
+    live_tp_wp, _, _, _, _, _ = advance_live_waypoints(
         [obs_after_tp],
         np.asarray([1], dtype=np.int32),
         np.asarray([0], dtype=np.int32),
@@ -1751,7 +1760,7 @@ def test_waypoint_segment_reach_catches_sprint_overshoot_and_guards_teleport() -
         health=100,
         objective=LiveObjective(0, (200.0, 0.0, 0.0), 0.0, False),
     )
-    live_respawn_wp, _, _, _ = advance_live_waypoints(
+    live_respawn_wp, _, _, _, _, _ = advance_live_waypoints(
         [obs_respawn],
         np.asarray([2], dtype=np.int32),
         np.asarray([0], dtype=np.int32),
@@ -1760,3 +1769,423 @@ def test_waypoint_segment_reach_catches_sprint_overshoot_and_guards_teleport() -
         prev_pos=np.asarray([[200.0, 0.0, 0.0]], dtype=np.float32),
     )
     assert int(live_respawn_wp[0]) == 1
+
+
+def _stuck_recovery_simmap() -> SimMap:
+    """Two-stage corridor map A (0,0) -> B (200,0) -> C (400,0) for stuck-waypoint recovery tests."""
+    areas = (
+        SimArea(
+            id=1,
+            center=(0.0, 0.0, 0.0),
+            attributes=0,
+            corners=((-60.0, -60.0, 0.0), (60.0, -60.0, 0.0), (60.0, 60.0, 0.0), (-60.0, 60.0, 0.0)),
+            place="start",
+        ),
+        SimArea(
+            id=2,
+            center=(200.0, 0.0, 0.0),
+            attributes=0,
+            corners=((140.0, -60.0, 0.0), (260.0, -60.0, 0.0), (260.0, 60.0, 0.0), (140.0, 60.0, 0.0)),
+            place="mid",
+        ),
+        SimArea(
+            id=3,
+            center=(400.0, 0.0, 0.0),
+            attributes=0,
+            corners=((340.0, -60.0, 0.0), (460.0, -60.0, 0.0), (460.0, 60.0, 0.0), (340.0, 60.0, 0.0)),
+            place="goal",
+        ),
+    )
+    edges = (
+        SimEdge(source=1, target=2, distance=200.0, seconds=1.0, kind="walk"),
+        SimEdge(source=2, target=1, distance=200.0, seconds=1.0, kind="walk"),
+        SimEdge(source=2, target=3, distance=200.0, seconds=1.0, kind="walk"),
+        SimEdge(source=3, target=2, distance=200.0, seconds=1.0, kind="walk"),
+    )
+    ids = [a.id for a in areas]
+    return SimMap(
+        map_name="test_waypoint_stuck_recovery",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(400.0, 0.0, 0.0), nav_areas=(3,)),
+                attacker_spawn=SimZone(
+                    name="att0", team=TEAM_SECURITY, spawn_points=((0.0, 0.0, 0.0),), nav_areas=(1,)
+                ),
+                defender_spawn=SimZone(
+                    name="def0", team=TEAM_INSURGENT, spawn_points=((400.0, 0.0, 0.0),), nav_areas=(3,)
+                ),
+            ),
+            SimStage(
+                index=1,
+                objective=SimObjective(kind="capture_zone", position=(0.0, 0.0, 0.0), nav_areas=(1,)),
+                attacker_spawn=SimZone(
+                    name="att1", team=TEAM_SECURITY, spawn_points=((400.0, 0.0, 0.0),), nav_areas=(3,)
+                ),
+                defender_spawn=SimZone(
+                    name="def1", team=TEAM_INSURGENT, spawn_points=((0.0, 0.0, 0.0),), nav_areas=(1,)
+                ),
+            ),
+        ),
+    )
+
+
+def test_stuck_waypoint_recovery_reacquires_area_center_and_resumes_chaining() -> None:
+    """An agent stuck with <48u 3D progress for 40 ticks re-acquires its own area center once and resumes chaining."""
+    from mapgen.sim.core.step import (  # noqa: PLC0415
+        WAYPOINT_STUCK_RECOVERED,
+        WAYPOINT_STUCK_TICKS,
+        advance_waypoint_state,
+    )
+
+    spec = map_spec_from_simmap(_stuck_recovery_simmap(), num_agents=2, num_rays=0, shift_to_origin=False)
+    state, _ = sim_reset(jax.random.key(11), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    stage0 = jnp.asarray([0], dtype=jnp.int32)
+
+    # Start swung out at (50, 50) in area 0 while holding downstream waypoint area 1 (200, 0).
+    stuck_pos = jnp.asarray([[(50.0, 50.0, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+    ag = state.agents._replace(
+        pos=stuck_pos,
+        area_idx=jnp.asarray([[0, 2]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+        waypoint_anchor_pos=stuck_pos,
+        waypoint_stuck_ticks=jnp.zeros((1, 2), dtype=jnp.int32),
+    )
+
+    # For ticks 1..39, small jitter (<48u from anchor) increments stuck_ticks without triggering recovery.
+    prev_pos = stuck_pos
+    for tick in range(1, WAYPOINT_STUCK_TICKS):
+        jitter_pos = jnp.asarray([[(50.0 + float(tick % 2) * 5.0, 50.0, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+        ag = ag._replace(pos=jitter_pos)
+        wp_out = advance_waypoint_state(ag, spec.tables, stage0, prev_pos=prev_pos)
+        assert int(wp_out.waypoint_area_idx[0, 0]) == 1
+        assert int(wp_out.waypoint_stuck_ticks[0, 0]) == tick
+        ag = ag._replace(
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
+        )
+        prev_pos = jitter_pos
+
+    # On tick 40, recovery triggers: re-acquires current area_idx (0), anchors at stuck_pos, and sets sentinel (-1).
+    ag = ag._replace(pos=stuck_pos)
+    wp_recover = advance_waypoint_state(ag, spec.tables, stage0, prev_pos=prev_pos)
+    assert int(wp_recover.waypoint_area_idx[0, 0]) == 0
+    assert int(wp_recover.waypoint_stuck_ticks[0, 0]) == WAYPOINT_STUCK_RECOVERED
+    assert np.allclose(np.asarray(wp_recover.waypoint_anchor_pos[0, 0]), [50.0, 50.0, 0.0])
+
+    # Reaching area 0's center (10, 0) moves 64u (>48u) from (50, 50), clearing the sentinel and resuming to area 1.
+    ag_at_center = ag._replace(
+        pos=jnp.asarray([[(10.0, 0.0, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32),
+        waypoint_area_idx=wp_recover.waypoint_area_idx,
+        waypoint_anchor_pos=wp_recover.waypoint_anchor_pos,
+        waypoint_stuck_ticks=wp_recover.waypoint_stuck_ticks,
+    )
+    wp_resumed = advance_waypoint_state(ag_at_center, spec.tables, stage0, prev_pos=stuck_pos)
+    assert int(wp_resumed.waypoint_area_idx[0, 0]) == 1
+    assert int(wp_resumed.waypoint_stuck_ticks[0, 0]) == 0
+
+
+def test_waypoint_progress_above_threshold_never_triggers_stuck_recovery() -> None:
+    """An agent making >=48u 3D progress (horizontal or vertical ladder climb) never triggers stuck recovery."""
+    from mapgen.sim.core.step import (  # noqa: PLC0415
+        WAYPOINT_STUCK_MIN_PROGRESS,
+        WAYPOINT_STUCK_TICKS,
+        advance_waypoint_state,
+    )
+
+    spec = map_spec_from_simmap(_stuck_recovery_simmap(), num_agents=2, num_rays=0, shift_to_origin=False)
+    state, _ = sim_reset(jax.random.key(12), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    stage0 = jnp.asarray([0], dtype=jnp.int32)
+
+    # 1) Horizontal XY progress >=48u every 15 ticks never triggers recovery.
+    start_pos = jnp.asarray([[(0.0, -30.0, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+    ag = state.agents._replace(
+        pos=start_pos,
+        area_idx=jnp.asarray([[0, 2]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+        waypoint_anchor_pos=start_pos,
+        waypoint_stuck_ticks=jnp.zeros((1, 2), dtype=jnp.int32),
+    )
+    prev_pos = start_pos
+    y_val = -30.0
+    direction = 1.0
+    for tick in range(WAYPOINT_STUCK_TICKS * 2 + 5):
+        if tick > 0 and tick % 15 == 0:
+            y_val += direction * (WAYPOINT_STUCK_MIN_PROGRESS + 2.0)
+            direction *= -1.0
+        cur_pos = jnp.asarray([[(0.0, y_val, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+        ag = ag._replace(pos=cur_pos)
+        wp_out = advance_waypoint_state(ag, spec.tables, stage0, prev_pos=prev_pos)
+        assert int(wp_out.waypoint_area_idx[0, 0]) == 1
+        assert int(wp_out.waypoint_stuck_ticks[0, 0]) < WAYPOINT_STUCK_TICKS
+        ag = ag._replace(
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
+        )
+        prev_pos = cur_pos
+
+    # 2) Pure vertical Z progress (e.g. climbing a ladder >=72u with zero XY delta) resets stuck ticks,
+    # whereas jumping in place (~50u < 72u) does NOT count as progress and still triggers recovery.
+    ladder_start = jnp.asarray([[(50.0, 50.0, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+    ag_z = state.agents._replace(
+        pos=ladder_start,
+        area_idx=jnp.asarray([[0, 2]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+        waypoint_anchor_pos=ladder_start,
+        waypoint_stuck_ticks=jnp.zeros((1, 2), dtype=jnp.int32),
+    )
+    prev_z = ladder_start
+    for tick in range(1, WAYPOINT_STUCK_TICKS + 15):
+        # Climb 3u/tick vertically up to 75u (>= 72u ladder threshold) and back down.
+        z_val = float(min(tick % 50, 50 - (tick % 50)) * 3.0)
+        cur_z = jnp.asarray([[(50.0, 50.0, z_val), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+        ag_z = ag_z._replace(pos=cur_z)
+        wp_out = advance_waypoint_state(ag_z, spec.tables, stage0, prev_pos=prev_z)
+        assert int(wp_out.waypoint_area_idx[0, 0]) == 1
+        assert 0 <= int(wp_out.waypoint_stuck_ticks[0, 0]) < WAYPOINT_STUCK_TICKS
+        ag_z = ag_z._replace(
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
+        )
+        prev_z = cur_z
+
+    ag_jump = state.agents._replace(
+        pos=ladder_start,
+        area_idx=jnp.asarray([[0, 2]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+        waypoint_anchor_pos=ladder_start,
+        waypoint_stuck_ticks=jnp.zeros((1, 2), dtype=jnp.int32),
+    )
+    prev_jump = ladder_start
+    recovered_while_jumping = False
+    for tick in range(1, WAYPOINT_STUCK_TICKS + 2):
+        # Oscillate Z between 0 and 50u (a jump against an obstacle, below 72u).
+        z_jump = 50.0 if (tick % 4) in (1, 2) else 0.0
+        cur_jump = jnp.asarray([[(50.0, 50.0, z_jump), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+        ag_jump = ag_jump._replace(pos=cur_jump)
+        wp_out = advance_waypoint_state(ag_jump, spec.tables, stage0, prev_pos=prev_jump)
+        if int(wp_out.waypoint_area_idx[0, 0]) == 0:
+            recovered_while_jumping = True
+            break
+        ag_jump = ag_jump._replace(
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
+        )
+        prev_jump = cur_jump
+    assert recovered_while_jumping
+
+
+def test_stuck_waypoint_recovery_skips_objective_zone_idle_and_repeat_loops() -> None:
+    """Stuck recovery does not fire inside the objective zone, while idle, or a second time at the same spot."""
+    from mapgen.build.core_policy import advance_live_waypoints  # noqa: PLC0415
+    from mapgen.sim.core.step import (  # noqa: PLC0415
+        WAYPOINT_STUCK_RECOVERED,
+        WAYPOINT_STUCK_TICKS,
+        advance_waypoint_state,
+    )
+    from mapgen.sim.policy import ObjectiveState as LiveObjective  # noqa: PLC0415
+    from mapgen.sim.policy import Observation  # noqa: PLC0415
+
+    spec = map_spec_from_simmap(_stuck_recovery_simmap(), num_agents=2, num_rays=0, shift_to_origin=False)
+    spec_live = spec._replace(origin_xy=jnp.zeros((2,), dtype=jnp.float32))
+    state, _ = sim_reset(jax.random.key(14), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    stage0 = jnp.asarray([0], dtype=jnp.int32)
+
+    # 1) Inside the objective zone (area 2 at (400, 0)): never increments stuck_ticks or fires recovery.
+    in_zone_pos = jnp.asarray([[(380.0, 0.0, 0.0), (0.0, 0.0, 0.0)]], dtype=jnp.float32)
+    ag_zone = state.agents._replace(
+        pos=in_zone_pos,
+        area_idx=jnp.asarray([[2, 0]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 1]], dtype=jnp.int32),
+        waypoint_anchor_pos=in_zone_pos,
+        waypoint_stuck_ticks=jnp.zeros((1, 2), dtype=jnp.int32),
+    )
+    for _ in range(WAYPOINT_STUCK_TICKS + 5):
+        wp_out = advance_waypoint_state(ag_zone, spec.tables, stage0, prev_pos=in_zone_pos)
+        assert int(wp_out.waypoint_area_idx[0, 0]) == 1
+        assert int(wp_out.waypoint_stuck_ticks[0, 0]) == 0
+        ag_zone = ag_zone._replace(
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
+        )
+
+    # 2) Standing still on purpose (moving_mask=False): neither core nor live inference fires recovery.
+    idle_pos = jnp.asarray([[(50.0, 50.0, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+    ag_idle = state.agents._replace(
+        pos=idle_pos,
+        area_idx=jnp.asarray([[0, 2]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+        waypoint_anchor_pos=idle_pos,
+        waypoint_stuck_ticks=jnp.zeros((1, 2), dtype=jnp.int32),
+    )
+    live_wp = np.asarray([1], dtype=np.int32)
+    live_stage = np.asarray([0], dtype=np.int32)
+    live_alive = np.asarray([True], dtype=np.bool_)
+    live_pos = np.asarray([[50.0, 50.0, 0.0]], dtype=np.float32)
+    live_anchor = np.asarray([[50.0, 50.0, 0.0]], dtype=np.float32)
+    live_stuck = np.asarray([0], dtype=np.int32)
+    obs_idle = Observation(
+        time=0.1,
+        player=1,
+        position=(50.0, 50.0, 0.0),
+        nav_area=1,
+        view=(0.0, 0.0),
+        health=100,
+        objective=LiveObjective(0, (400.0, 0.0, 0.0), 0.0, False),
+    )
+    for _ in range(WAYPOINT_STUCK_TICKS + 5):
+        wp_out = advance_waypoint_state(
+            ag_idle, spec.tables, stage0, prev_pos=idle_pos, moving_mask=jnp.zeros((1, 2), dtype=jnp.bool_)
+        )
+        live_wp, live_stage, live_alive, live_pos, live_anchor, live_stuck = advance_live_waypoints(
+            [obs_idle],
+            live_wp,
+            live_stage,
+            live_alive,
+            spec_live,
+            prev_pos=live_pos,
+            prev_anchor_pos=live_anchor,
+            prev_stuck_ticks=live_stuck,
+            moving_mask=np.asarray([False], dtype=np.bool_),
+        )
+        assert int(wp_out.waypoint_area_idx[0, 0]) == 1
+        assert int(wp_out.waypoint_stuck_ticks[0, 0]) == 0
+        assert int(live_wp[0]) == 1
+        assert int(live_stuck[0]) == 0
+
+    # 3) No endless recovery loop at the same spot (even when spot is <24u from area_idx center):
+    # Stuck at (15, 0) in area 0 holding wp=1 -> tick 40 recovers to wp=0 with sentinel -1 ->
+    # tick 41 immediately reaches area 0 (<24u) -> advances back to wp=1 while KEEPING sentinel -1 ->
+    # ticks 42..100 NEVER fire recovery again while staying at (15, 0).
+    loop_pos = jnp.asarray([[(15.0, 0.0, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+    ag_loop = state.agents._replace(
+        pos=loop_pos,
+        area_idx=jnp.asarray([[0, 2]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+        waypoint_anchor_pos=loop_pos,
+        waypoint_stuck_ticks=jnp.zeros((1, 2), dtype=jnp.int32),
+    )
+    recoveries = 0
+    for _ in range(WAYPOINT_STUCK_TICKS * 2 + 10):
+        wp_out = advance_waypoint_state(ag_loop, spec.tables, stage0, prev_pos=loop_pos)
+        if int(wp_out.waypoint_area_idx[0, 0]) == 0:
+            recoveries += 1
+        ag_loop = ag_loop._replace(
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
+        )
+    assert recoveries == 1
+    assert int(ag_loop.waypoint_area_idx[0, 0]) == 1
+    assert int(ag_loop.waypoint_stuck_ticks[0, 0]) == WAYPOINT_STUCK_RECOVERED
+
+
+def test_live_waypoints_match_core_across_stuck_recovery_respawn_and_stage_change() -> None:
+    """advance_live_waypoints matches advance_waypoint_state identically on stuck, respawn, and stage change."""
+    from mapgen.build.core_policy import advance_live_waypoints  # noqa: PLC0415
+    from mapgen.sim.core.step import WAYPOINT_STUCK_TICKS, advance_waypoint_state  # noqa: PLC0415
+    from mapgen.sim.policy import ObjectiveState as LiveObjective  # noqa: PLC0415
+    from mapgen.sim.policy import Observation  # noqa: PLC0415
+
+    spec = map_spec_from_simmap(_stuck_recovery_simmap(), num_agents=2, num_rays=0, shift_to_origin=False)
+    spec_live = spec._replace(origin_xy=jnp.zeros((2,), dtype=jnp.float32))
+    state, _ = sim_reset(jax.random.key(13), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+
+    # Sequence: (pos, stage, alive)
+    # 0: initial spawn at (50, 50) stage 0 -> acquires wp=1
+    # 1..20: stuck at (50, 50) -> tick 20 triggers recovery to wp=0
+    # 21..25: stay stuck 5 ticks -> stuck_ticks builds up to 5
+    # 26: die -> wp=-1, stuck_ticks=0
+    # 27: respawn at (0, 0) -> resets to wp=1, stuck_ticks=0
+    # 28..35: hold at (50, 50) for 8 ticks -> stuck_ticks=8
+    # 36: stage changes 0 -> 1 at (350, 50) -> resets to wp=1 (toward stage 1 goal area 0), stuck_ticks=0
+    # 37..56: stuck at (350, 50) for 20 ticks -> tick 56 triggers recovery to wp=2 (area_idx=2)
+    steps: list[tuple[tuple[float, float, float], int, bool]] = [
+        ((50.0, 50.0, 0.0), 0, True),
+        *[((50.0, 50.0, 0.0), 0, True)] * (WAYPOINT_STUCK_TICKS + 5),
+        ((50.0, 50.0, 0.0), 0, False),
+        ((0.0, 0.0, 0.0), 0, True),
+        *[((50.0, 50.0, 0.0), 0, True)] * 8,
+        ((350.0, 50.0, 0.0), 1, True),
+        *[((350.0, 50.0, 0.0), 1, True)] * WAYPOINT_STUCK_TICKS,
+    ]
+
+    core_wp = jnp.full((1, 2), NO_INDEX, dtype=jnp.int32)
+    core_anchor = jnp.full((1, 2, 3), jnp.nan, dtype=jnp.float32)
+    core_stuck = jnp.zeros((1, 2), dtype=jnp.int32)
+    core_prev_stage, core_prev_alive = NO_INDEX, False
+    core_prev_pos = jnp.full((1, 2, 3), jnp.nan, dtype=jnp.float32)
+
+    live_wp = np.asarray([NO_INDEX], dtype=np.int32)
+    live_stage = np.asarray([NO_INDEX], dtype=np.int32)
+    live_alive = np.asarray([False], dtype=np.bool_)
+    live_pos: np.ndarray | None = None
+    live_anchor: np.ndarray | None = None
+    live_stuck: np.ndarray | None = None
+
+    centers = np.asarray(spec.tables.area_centers[: int(spec.tables.num_areas)])
+    obj_positions = [(400.0, 0.0, 0.0), (0.0, 0.0, 0.0)]
+
+    core_wps: list[int] = []
+    for idx, (pos, stage, alive) in enumerate(steps):
+        nearest_area = int(np.argmin(np.sum((centers - np.asarray(pos, dtype=np.float32)) ** 2, axis=-1)))
+        pos_arr = jnp.asarray([[pos, (400.0, 0.0, 0.0)]], dtype=jnp.float32)
+        reset_0 = (stage != core_prev_stage) or (not alive) or (alive and not core_prev_alive)
+        ag = state.agents._replace(
+            pos=pos_arr,
+            alive=jnp.asarray([[alive, True]], dtype=jnp.bool_),
+            area_idx=jnp.asarray([[nearest_area, 2]], dtype=jnp.int32),
+            waypoint_area_idx=core_wp,
+            waypoint_anchor_pos=core_anchor,
+            waypoint_stuck_ticks=core_stuck,
+        )
+        wp_out = advance_waypoint_state(
+            ag,
+            spec.tables,
+            jnp.asarray([stage], dtype=jnp.int32),
+            reset_mask=jnp.asarray([[reset_0, False]], dtype=jnp.bool_),
+            prev_pos=core_prev_pos,
+        )
+        core_wp, core_anchor, core_stuck = wp_out
+        core_prev_stage, core_prev_alive, core_prev_pos = stage, alive, pos_arr
+
+        obs = Observation(
+            time=0.1 * (idx + 1),
+            player=1,
+            position=pos,
+            nav_area=nearest_area + 1,
+            view=(0.0, 0.0),
+            health=100 if alive else 0,
+            objective=LiveObjective(stage, obj_positions[stage], 0.0, False),
+        )
+        live_wp, live_stage, live_alive, live_pos, live_anchor, live_stuck = advance_live_waypoints(
+            [obs],
+            live_wp,
+            live_stage,
+            live_alive,
+            spec_live,
+            prev_pos=live_pos,
+            prev_anchor_pos=live_anchor,
+            prev_stuck_ticks=live_stuck,
+        )
+
+        assert int(live_wp[0]) == int(core_wp[0, 0]), f"waypoint mismatch at step {idx}"
+        assert int(live_stuck[0]) == int(core_stuck[0, 0]), f"stuck_ticks mismatch at step {idx}"
+        assert np.allclose(live_anchor[0], np.asarray(core_anchor[0, 0])), f"anchor_pos mismatch at step {idx}"
+        core_wps.append(int(core_wp[0, 0]))
+
+    assert core_wps[0] == 1
+    assert core_wps[WAYPOINT_STUCK_TICKS] == 0
+    assert core_wps[WAYPOINT_STUCK_TICKS + 6] == NO_INDEX
+    assert core_wps[WAYPOINT_STUCK_TICKS + 7] == 1
+    assert core_wps[WAYPOINT_STUCK_TICKS + 16] == 1
+    assert core_wps[-1] == 2

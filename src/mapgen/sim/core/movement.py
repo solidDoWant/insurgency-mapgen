@@ -1711,6 +1711,8 @@ def step_movement(
         resupply_count=agents.resupply_count,
         left_resupply_zone=agents.left_resupply_zone,
         waypoint_area_idx=agents.waypoint_area_idx,
+        waypoint_anchor_pos=agents.waypoint_anchor_pos,
+        waypoint_stuck_ticks=agents.waypoint_stuck_ticks,
     )
 
 

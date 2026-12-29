@@ -121,6 +121,11 @@ from mapgen.sim.core.step_waypoints import (
     WAYPOINT_MAX_Z_DIFF,
     WAYPOINT_REACH_RADIUS,
     WAYPOINT_SEGMENT_MAX_XY_STEP,
+    WAYPOINT_STUCK_MIN_MOVE_CMD,
+    WAYPOINT_STUCK_MIN_PROGRESS,
+    WAYPOINT_STUCK_RECOVERED,
+    WAYPOINT_STUCK_TICKS,
+    WaypointStepOut,
     _build_objective_waypoint_obs,  # noqa: F401
     _ego_dir_and_dist,  # noqa: F401
     _next_waypoint_obs,  # noqa: F401
@@ -129,6 +134,7 @@ from mapgen.sim.core.step_waypoints import (
     _update_step_waypoints,
     _waypoint_segment_reach_xy,  # noqa: F401
     advance_waypoint_area_idx,
+    advance_waypoint_state,
 )
 from mapgen.sim.env_contract import (
     ArraySpec,
@@ -513,7 +519,7 @@ def sim_step(
         )
 
     # 5e. Advance per-agent held nav waypoint with reach hysteresis (reset on stage change or death/respawn).
-    work_state = _update_step_waypoints(state, work_state, tables)
+    work_state = _update_step_waypoints(state, work_state, tables, move_xy=action.move.move_xy)
 
     # 6. Increment tick, freeze already-terminal lanes, compute outcome-only reward & obs.
     next_tick = state.tick + jnp.int32(1)
@@ -639,11 +645,17 @@ __all__ = [
     "WAYPOINT_MAX_Z_DIFF",
     "WAYPOINT_REACH_RADIUS",
     "WAYPOINT_SEGMENT_MAX_XY_STEP",
+    "WAYPOINT_STUCK_MIN_MOVE_CMD",
+    "WAYPOINT_STUCK_MIN_PROGRESS",
+    "WAYPOINT_STUCK_RECOVERED",
+    "WAYPOINT_STUCK_TICKS",
     "WEAPON_OBS_COLUMNS",
     "WEAPON_OBS_DIM",
     "PickupStepOut",
     "SimAction",
+    "WaypointStepOut",
     "advance_waypoint_area_idx",
+    "advance_waypoint_state",
     "build_obs",
     "default_core_obs_min_std",
     "idle_sim_action",

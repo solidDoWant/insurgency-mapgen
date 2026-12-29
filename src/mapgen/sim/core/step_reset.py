@@ -45,7 +45,7 @@ from mapgen.sim.core.state import (
     valid_mask,
 )
 from mapgen.sim.core.step_obs import build_obs
-from mapgen.sim.core.step_waypoints import advance_waypoint_area_idx
+from mapgen.sim.core.step_waypoints import advance_waypoint_state
 from mapgen.sim.stamina import stamina_max
 
 _DEFAULT_COUNTERATTACK_RESET_PROB: Final = 0.25
@@ -368,14 +368,17 @@ def sim_reset(
         tick=state.tick,
         gear=state.gear,
     )
+    wp_out = advance_waypoint_state(
+        state.agents,
+        tables,
+        state.objectives.stage,
+        reset_mask=jnp.ones((b, a), dtype=jnp.bool_),
+    )
     state = state._replace(
         agents=state.agents._replace(
-            waypoint_area_idx=advance_waypoint_area_idx(
-                state.agents,
-                tables,
-                state.objectives.stage,
-                reset_mask=jnp.ones((b, a), dtype=jnp.bool_),
-            )
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
         ),
         perception=perc_init,
     )
@@ -426,6 +429,8 @@ def _reposition_agents_for_stage(
         yaw=yaw,
         area_idx=area_idx,
         waypoint_area_idx=jnp.full((b, a), NO_INDEX, dtype=jnp.int32),
+        waypoint_anchor_pos=jnp.copy(pos),
+        waypoint_stuck_ticks=jnp.zeros((b, a), dtype=jnp.int32),
     )
 
 
@@ -490,14 +495,17 @@ def randomize_episode_stage(
         counterattack=counterattack,
         counter_ticks=counter_ticks,
     )
+    wp_out = advance_waypoint_state(
+        agents,
+        tables,
+        stage,
+        reset_mask=jnp.ones(agents.alive.shape, dtype=jnp.bool_),
+    )
     next_state = state._replace(
         agents=agents._replace(
-            waypoint_area_idx=advance_waypoint_area_idx(
-                agents,
-                tables,
-                stage,
-                reset_mask=jnp.ones(agents.alive.shape, dtype=jnp.bool_),
-            )
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
         ),
         objectives=objectives,
     )
