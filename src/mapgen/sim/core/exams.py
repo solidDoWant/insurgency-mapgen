@@ -98,6 +98,9 @@ from mapgen.sim.core.exams_metrics import (
     _ELO_SCALE,  # noqa: F401
     _EXTREME_PITCH_DEG,  # noqa: F401
     _LIVES_RATIO_EPS,  # noqa: F401
+    _PITCH_HIST_BINS,  # noqa: F401
+    _PITCH_HIST_MAX_DEG,  # noqa: F401
+    _PITCH_HIST_MIN_DEG,  # noqa: F401
     _STUCK_WALK_BASE_SPEED,  # noqa: F401
     _STUCK_WALK_CMD_THRESHOLD,  # noqa: F401
     _STUCK_WALK_MIN_SPEED,  # noqa: F401
@@ -117,9 +120,14 @@ from mapgen.sim.core.exams_metrics import (
     _empty_mag_reload_flags,  # noqa: F401
     _evaluate_exam_pass,
     _ExamBatchOut,  # noqa: F401
+    _loaded_reload_flags,  # noqa: F401
+    _median_pitch_from_hist,  # noqa: F401
     _metrics_from_batch_out,  # noqa: F401
     _nearest_visible_enemy_errors,  # noqa: F401
+    _no_vis_pitch_hist_increment,  # noqa: F401
+    _sees_any_enemy,  # noqa: F401
     _tick_aim_and_reload_diagnostics,  # noqa: F401
+    _tick_fire_reload_pitch_diagnostics,  # noqa: F401
     _tick_stuck_walk_counts,  # noqa: F401
     _write_exam_json,
 )

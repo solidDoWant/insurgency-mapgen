@@ -147,6 +147,10 @@ def _rollout(
         empty_mag_ticks=zero,
         stuck_walk_ticks=zero,
         walk_cmd_ticks=zero,
+        fire_order_ticks=zero,
+        no_vis_fire_ticks=zero,
+        loaded_reload_ticks=zero,
+        no_vis_pitch_hist=jnp.zeros((episodes, exams._PITCH_HIST_BINS), dtype=jnp.int32),
     )
 
     def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:

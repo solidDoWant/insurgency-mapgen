@@ -29,6 +29,7 @@ from mapgen.sim.core.exams_metrics import (
     _AIM_VISIBLE_MIN_SECONDS,
     _DEFAULT_LEVEL1_STRIDE,
     _EXTREME_PITCH_DEG,
+    _PITCH_HIST_BINS,
     _VALID_EXAM_MODES,
     DEFAULT_EXAM_CONFIG,
     CoreExamConfig,
@@ -36,7 +37,9 @@ from mapgen.sim.core.exams_metrics import (
     ExamMode,
     _ExamBatchOut,
     _metrics_from_batch_out,
+    _sees_any_enemy,
     _tick_aim_and_reload_diagnostics,
+    _tick_fire_reload_pitch_diagnostics,
     _tick_stuck_walk_counts,
 )
 from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, OrdnanceAction
@@ -121,6 +124,10 @@ class _ExamCarry(NamedTuple):
     empty_mag_ticks: jax.Array  # float32[B]
     stuck_walk_ticks: jax.Array  # float32[B]
     walk_cmd_ticks: jax.Array  # float32[B]
+    fire_order_ticks: jax.Array  # float32[B]
+    no_vis_fire_ticks: jax.Array  # float32[B]
+    loaded_reload_ticks: jax.Array  # float32[B]
+    no_vis_pitch_hist: jax.Array  # int32[B, 181]
 
 
 def _fixed_objective_l1_directive(state: SimState, tables: SimStaticTables) -> L1Directive:
@@ -669,6 +676,10 @@ def _eval_exam_rollout_jit(
         empty_mag_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         stuck_walk_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         walk_cmd_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_order_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_fire_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        loaded_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
     )
 
     tick_keys = jax.random.split(k_scan, max_ticks)
@@ -735,6 +746,14 @@ def _eval_exam_rollout_jit(
             min_visible_ticks=min_visible_ticks,
         )
         tick_stuck, tick_walk_cmd = _tick_stuck_walk_counts(next_state, action, alive_ctrl=alive_ctrl)
+        no_vis_alive_ctrl = alive_ctrl & (~_sees_any_enemy(next_state))
+        tick_fire, tick_no_vis_fire, tick_loaded_reload, tick_no_vis_pitch_hist = _tick_fire_reload_pitch_diagnostics(
+            carry.state,
+            next_state,
+            action,
+            alive_ctrl=alive_ctrl,
+            no_vis_alive_ctrl=no_vis_alive_ctrl,
+        )
         if control_full_team:
             tick_reward = jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
             tick_kills = jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
@@ -771,6 +790,10 @@ def _eval_exam_rollout_jit(
             empty_mag_ticks=carry.empty_mag_ticks + tick_empty,
             stuck_walk_ticks=carry.stuck_walk_ticks + tick_stuck,
             walk_cmd_ticks=carry.walk_cmd_ticks + tick_walk_cmd,
+            fire_order_ticks=carry.fire_order_ticks + tick_fire,
+            no_vis_fire_ticks=carry.no_vis_fire_ticks + tick_no_vis_fire,
+            loaded_reload_ticks=carry.loaded_reload_ticks + tick_loaded_reload,
+            no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
         )
         return next_carry, None
 
@@ -800,6 +823,10 @@ def _eval_exam_rollout_jit(
         stuck_walk_ticks=final_carry.stuck_walk_ticks,
         walk_cmd_ticks=final_carry.walk_cmd_ticks,
         directive_progress_u=(init_obj_dist - final_obj_dist).astype(jnp.float32),
+        fire_order_ticks=final_carry.fire_order_ticks,
+        no_vis_fire_ticks=final_carry.no_vis_fire_ticks,
+        loaded_reload_ticks=final_carry.loaded_reload_ticks,
+        no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
     )
 
 

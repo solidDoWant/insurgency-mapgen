@@ -42,6 +42,7 @@ from mapgen.sim.core.exams_l0_spawn import (
 from mapgen.sim.core.exams_metrics import (
     _AIM_VISIBLE_MIN_SECONDS,
     _EXTREME_PITCH_DEG,
+    _PITCH_HIST_BINS,
     _VALID_EXAM_MODES,
     DEFAULT_EXAM_CONFIG,
     CoreExamConfig,
@@ -49,8 +50,11 @@ from mapgen.sim.core.exams_metrics import (
     ExamMode,
     _empty_mag_reload_flags,
     _ExamBatchOut,
+    _loaded_reload_flags,
     _metrics_from_batch_out,
     _nearest_visible_enemy_errors,
+    _no_vis_pitch_hist_increment,
+    _sees_any_enemy,
 )
 from mapgen.sim.core.hierarchy import L1Directive, empty_l1_directive
 from mapgen.sim.core.map_bridge import MapSpec
@@ -446,6 +450,10 @@ class _CombatExamCarry(NamedTuple):
     aim_visible_ticks: jax.Array  # float32[B]
     empty_mag_reload_ticks: jax.Array  # float32[B]
     empty_mag_ticks: jax.Array  # float32[B]
+    fire_order_ticks: jax.Array  # float32[B]
+    no_vis_fire_ticks: jax.Array  # float32[B]
+    loaded_reload_ticks: jax.Array  # float32[B]
+    no_vis_pitch_hist: jax.Array  # int32[B, 181]
 
 
 @functools.partial(
@@ -562,6 +570,10 @@ def _eval_l0_combat_rollout_jit(
         aim_visible_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         empty_mag_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         empty_mag_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_order_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_fire_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        loaded_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
     )
 
     tick_keys = jax.random.split(k_scan, max_ticks)
@@ -591,6 +603,10 @@ def _eval_l0_combat_rollout_jit(
             empty_mag_ticks=carry.empty_mag_ticks,
             stuck_walk_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
             walk_cmd_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            fire_order_ticks=carry.fire_order_ticks,
+            no_vis_fire_ticks=carry.no_vis_fire_ticks,
+            loaded_reload_ticks=carry.loaded_reload_ticks,
+            no_vis_pitch_hist=carry.no_vis_pitch_hist,
         )
         step_key, action, next_pol_h, next_low_h, next_last_pol, next_dir = _select_exam_policy_action(
             exam_view,
@@ -662,6 +678,14 @@ def _eval_l0_combat_rollout_jit(
         needs_empty_all, ordered_empty_all = _empty_mag_reload_flags(carry.state, action)
         empty_ctrl = active_lane & needs_empty_all[:, controlled_agent]
         empty_rel_ctrl = active_lane & ordered_empty_all[:, controlled_agent]
+        prev_sees_ctrl = _sees_any_enemy(carry.state)[:, controlled_agent]
+        fire_ctrl = alive_ctrl & action.combat.fire[:, controlled_agent].astype(jnp.bool_)
+        no_vis_fire_ctrl = fire_ctrl & (~prev_sees_ctrl)
+        loaded_reload_ctrl = alive_ctrl & _loaded_reload_flags(carry.state, action)[:, controlled_agent]
+        tick_no_vis_pitch_hist = _no_vis_pitch_hist_increment(
+            next_state.agents.pitch[:, controlled_agent],
+            no_vis_alive_ctrl,
+        )
         tick_won = duel_out.duel_win | (out.terminated & (duel_out.outcome_reward > jnp.float32(0.0)))
         next_won = carry.won | (active_lane & tick_won)
         next_done = carry.done | duel_out.duel_terminated | duel_out.duel_truncated
@@ -697,6 +721,10 @@ def _eval_l0_combat_rollout_jit(
             aim_visible_ticks=carry.aim_visible_ticks + aim_eligible.astype(jnp.float32),
             empty_mag_reload_ticks=carry.empty_mag_reload_ticks + empty_rel_ctrl.astype(jnp.float32),
             empty_mag_ticks=carry.empty_mag_ticks + empty_ctrl.astype(jnp.float32),
+            fire_order_ticks=carry.fire_order_ticks + fire_ctrl.astype(jnp.float32),
+            no_vis_fire_ticks=carry.no_vis_fire_ticks + no_vis_fire_ctrl.astype(jnp.float32),
+            loaded_reload_ticks=carry.loaded_reload_ticks + loaded_reload_ctrl.astype(jnp.float32),
+            no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
         )
         return next_carry, None
 
@@ -718,6 +746,10 @@ def _eval_l0_combat_rollout_jit(
         aim_visible_ticks=final_carry.aim_visible_ticks,
         empty_mag_reload_ticks=final_carry.empty_mag_reload_ticks,
         empty_mag_ticks=final_carry.empty_mag_ticks,
+        fire_order_ticks=final_carry.fire_order_ticks,
+        no_vis_fire_ticks=final_carry.no_vis_fire_ticks,
+        loaded_reload_ticks=final_carry.loaded_reload_ticks,
+        no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
     )
 
 
