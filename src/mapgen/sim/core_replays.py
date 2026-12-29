@@ -170,6 +170,7 @@ def _rollout(
         after, out = sim_step(step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks)
         frame = _snapshot(after, keep, tables) | {
             "kills": out.info["kills"][:keep],
+            "team_kills": out.info["team_kills"][:keep],
             "deaths": out.info["deaths"][:keep],
             "damage": out.info["damage_dealt"][:keep],
             "captured": out.info["stage_captured"][:keep],
@@ -205,34 +206,69 @@ def _layout(meta: dict[str, Any]) -> dict[str, Any]:
     return extra
 
 
+def _killers(
+    kills: np.ndarray[Any, Any],
+    team_kills: np.ndarray[Any, Any],
+    deaths: np.ndarray[Any, Any],
+    team: np.ndarray[Any, Any],
+) -> tuple[dict[int, np.ndarray[Any, Any]], bool]:
+    """One tick's killers by the team of the dead (a kill's victim is of another team, a team kill's of the killer's
+    own), and whether the counts account for every death: then no death has another cause."""
+    killers, answered = {}, True
+    for side in np.unique(team):
+        credit = np.where(team == side, team_kills, kills)
+        killers[int(side)] = np.flatnonzero(credit > 0)
+        answered = answered and int(credit.sum()) == int(deaths[team == side].sum())
+    return killers, answered
+
+
 def _events(
     frames: dict[str, np.ndarray[Any, Any]],
     shot: np.ndarray[Any, Any],
     full: dict[str, np.ndarray[Any, Any]],
     frame_of: Any,
+    team: np.ndarray[Any, Any],
 ) -> list[dict[str, Any]]:
     """The events of a lane, by agent. `full` holds the state before the first tick and after each one: a reload
     starts where the player's reload kind leaves none, and a switch where the weapon in its hands changes, both
-    only for a player that lives through the tick. A kill names its victim and a
-    death its killer only where the tick's counts leave one answer; a capture is the team's, not a bot's."""
+    only for a player that lives through the tick. A kill names its victim and a death its killer only where the
+    tick's counts leave one answer. A team kill is a kill whose victim is of the killer's team; one whose killer and
+    victim both stay open is left out, so that it does not pass for a kill of an enemy. A capture is the team's, not
+    a bot's."""
     events: list[dict[str, Any]] = []
     alive, reloading, weapon = full["alive"], full["reload_kind"] > 0, full["weapon"]
     lived = alive[:-1] & alive[1:]
-    for kind, flags in (("shot", shot), ("hit", frames["damage"] > 0), ("kill", frames["kills"] > 0),
+    killed = (frames["kills"] > 0) | (frames["team_kills"] > 0)
+    for kind, flags in (("shot", shot), ("hit", frames["damage"] > 0), ("kill", killed),
                         ("death", frames["deaths"] > 0), ("reload", lived & ~reloading[:-1] & reloading[1:]),
                         ("switch", lived & (weapon[:-1] != weapon[1:]))):  # fmt: skip
         for t, b in np.argwhere(flags):
             event = {"type": kind, "tick": frame_of(int(t) + 1), "bot": int(b)}
-            if kind in ("kill", "death"):
-                killers = np.flatnonzero(frames["kills"][t] > 0)
-                dead = np.flatnonzero(frames["deaths"][t] > 0)
-                # One killer with as many kills as there are dead: no death of this tick has another cause.
-                if killers.size == 1 and int(frames["kills"][t].sum()) == int(frames["deaths"][t].sum()):
-                    if kind == "death":
-                        event["killer"] = int(killers[0])
-                    elif dead.size == 1:
-                        event["victim"] = int(dead[0])
-            events.append(event)
+            if kind not in ("kill", "death"):
+                events.append(event)
+                continue
+            dead = frames["deaths"][t] > 0
+            killers, answered = _killers(frames["kills"][t], frames["team_kills"][t], frames["deaths"][t], team)
+            if kind == "death":
+                found = killers[int(team[b])]
+                if answered and found.size == 1:
+                    event["killer"] = int(found[0])
+                events.append(event)
+                continue
+            mine: list[dict[str, Any]] = []  # one player can kill an enemy and a teammate in one tick
+            for side, found in killers.items():
+                if b not in found:
+                    continue
+                one = dict(event)
+                victims = np.flatnonzero(dead & (team == side))
+                if answered and found.size == 1:
+                    if victims.size == 1:
+                        one["victim"] = int(victims[0])
+                elif side == team[b]:
+                    continue
+                if one not in mine:
+                    mine.append(one)
+            events.extend(mine)
     for t in np.flatnonzero(frames["captured"]):
         events.append({"type": "capture", "tick": frame_of(int(t) + 1), "bot": -1, "stage": int(full["stage"][t])})
     return events
@@ -312,7 +348,7 @@ def episode(
         "progress": np.round(full["progress"][picked].astype(np.float64), 3),
         "outcome": OUTCOMES.get(last, "still running at the last tick"),
         "reward": float(frames["reward"].sum()),
-        "events": _of_players(_events(frames, shot, full, frame_of), active),
+        "events": _of_players(_events(frames, shot, full, frame_of, first["team"]), active),
     }
 
 

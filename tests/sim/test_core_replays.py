@@ -41,6 +41,7 @@ def _lane(ticks: int, end: int) -> tuple[dict[str, Any], dict[str, Any]]:
     }
     frames = {k: np.repeat(np.asarray(v)[None], ticks, axis=0) for k, v in state.items()}
     frames["kills"] = np.zeros((ticks, agents), np.int32)
+    frames["team_kills"] = np.zeros((ticks, agents), np.int32)
     frames["deaths"] = np.zeros((ticks, agents), np.int32)
     frames["damage"] = np.zeros((ticks, agents), np.float32)
     frames["captured"] = np.zeros(ticks, bool)
@@ -108,6 +109,82 @@ def test_a_kill_names_its_victim_only_when_the_tick_leaves_one_answer_and_a_capt
     marks = player.timeline_marks({"events": events}, 0)
     assert {"type": "capture", "frame": 4} in marks
     assert {"type": "kill", "frame": 1} not in marks
+
+
+def _squads(ticks: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    """`_lane` with two players a team: agents 0 and 1 against agents 2 and 3."""
+    first, frames = _lane(ticks=ticks, end=ticks)
+    first = {k: v if np.ndim(v) == 0 else np.concatenate([v, v]) for k, v in first.items()}
+    first["team"] = np.array([2, 2, 3, 3], np.int8)
+    return first, {k: v if v.ndim == 1 else np.concatenate([v, v], axis=1) for k, v in frames.items()}
+
+
+def _combat(kills: dict[int, int], team_kills: dict[int, int], dead: list[int]) -> list[tuple[str, int, int | None]]:
+    """The kills and deaths of one tick as `(type, bot, victim or killer)`."""
+    first, frames = _squads(ticks=1)
+    for bot, count in kills.items():
+        frames["kills"][0, bot] = count
+    for bot, count in team_kills.items():
+        frames["team_kills"][0, bot] = count
+    frames["deaths"][0, dead] = 1
+    events = core_replays.episode(first, frames, (0.0, 0.0))["events"]
+    return [(e["type"], e["bot"], e.get("victim", e.get("killer"))) for e in events if e["type"] in ("kill", "death")]
+
+
+@pytest.mark.parametrize(
+    ("kills", "team_kills", "dead", "expected"),
+    [
+        pytest.param({}, {0: 1}, [1], [("kill", 0, 1), ("death", 1, 0)], id="a team kill alone names both"),
+        pytest.param(
+            {0: 1}, {2: 1}, [2, 3],  # both dead are of one team, so which one was the team kill is open
+            [("kill", 0, None), ("death", 2, None), ("death", 3, None)],
+            id="a team kill and a kill of the same team's players",
+        ),
+        pytest.param(
+            {0: 1}, {0: 1}, [1, 2], [("kill", 0, 1), ("kill", 0, 2), ("death", 1, 0), ("death", 2, 0)],
+            id="one grenade takes an enemy and a teammate",
+        ),
+        pytest.param(
+            {}, {0: 1}, [0, 1], [("death", 0, None), ("death", 1, None)],
+            id="the thrower dies with the teammate it killed",
+        ),
+        pytest.param(
+            {0: 1}, {3: 1}, [1, 2], [("kill", 0, None), ("death", 1, None), ("death", 2, None)],
+            id="counts that do not fit the teams of the dead",
+        ),
+        pytest.param(
+            {0: 1, 2: 1}, {}, [1, 2], [("kill", 0, 2), ("kill", 2, 1), ("death", 1, 2), ("death", 2, 0)],
+            id="a trade between the teams",
+        ),
+        pytest.param(
+            {}, {0: 1, 1: 1}, [0, 1], [("death", 0, None), ("death", 1, None)],
+            id="two team killers in one team",
+        ),
+        pytest.param({}, {}, [0], [("death", 0, None)], id="a suicide, a fall or a fire: core counts no kill"),
+        pytest.param(
+            {}, {0: 1}, [1, 2], [("death", 1, None), ("death", 2, None)], id="a team kill and a death of another cause"
+        ),
+    ],
+)  # fmt: skip
+def test_the_counts_and_the_team_of_the_dead_say_who_killed_whom(
+    kills: dict[int, int], team_kills: dict[int, int], dead: list[int], expected: list[tuple[str, int, int | None]]
+) -> None:
+    assert _combat(kills, team_kills, dead) == expected
+
+
+def test_a_replay_with_a_team_kill_loads(tmp_path: Path) -> None:
+    first, frames = _squads(ticks=2)
+    frames["team_kills"][1, 0] = frames["deaths"][1, 1] = 1
+    frames["alive"][1:, 1] = False
+    one = core_replays.episode(first, frames, (0.0, 0.0))
+
+    path = core_replays.write_replays(tmp_path, 1, "level0", played=[(one, 0, 1, [], 2, 0)], area_maps=[], dt=0.1)
+    found = player._players(json.loads(path.read_text(encoding="utf-8"))["players"], 0, 3)
+
+    assert found is not None
+    assert {"type": "kill", "tick": 2, "bot": 0, "victim": 1} in found["events"]
+    assert {"type": "death", "tick": 2, "bot": 1, "killer": 0} in found["events"]
+    assert found["list"][0]["team"] == found["list"][1]["team"]
 
 
 def test_reloads_and_weapon_switches_are_events_of_the_living() -> None:
