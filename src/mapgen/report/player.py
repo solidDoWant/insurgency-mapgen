@@ -25,7 +25,14 @@ from typing import Any, Final
 
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.report.episode_schema import CORE_FIELDS, EVENT_TYPES, EpisodeSchemaError, validate_full, validate_light
+from mapgen.report.episode_schema import (
+    CORE_FIELDS,
+    CORE_LEGACY_FIELDS,
+    EVENT_TYPES,
+    EpisodeSchemaError,
+    validate_full,
+    validate_light,
+)
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS
 
 PAGE: Final = "player.html"
@@ -226,7 +233,7 @@ def _series(value: Any, length: int) -> list[float] | None:
 
 
 PLAYER_OPTIONAL_SERIES: Final = (
-    "health", "clip", "reserve", "clip_size", "weapon", "speed", "reload_kind", "reload_timer",
+    "lean", "health", "clip", "reserve", "clip_size", "weapon", "speed", "reload_kind", "reload_timer",
 )  # fmt: skip
 
 
@@ -543,9 +550,19 @@ def _full(
     if document is None:
         state = "not-built" if step in checkpoints else "cannot-rebuild"
         return {"state": state, "full": None}
-    try:
-        validate_full(document, declared.get(str(document.get("stage")), ()))
-    except EpisodeSchemaError:
+    stage = str(document.get("stage"))
+    candidates: tuple[tuple[str, ...], ...] = (
+        (CORE_FIELDS, CORE_LEGACY_FIELDS) if stage in ("core-level0", "core-level1") else (declared.get(stage, ()),)
+    )
+    valid = False
+    for fields in candidates:
+        try:
+            validate_full(document, fields)
+            valid = True
+            break
+        except EpisodeSchemaError:
+            continue
+    if not valid:
         return {"state": "not-built", "full": None}
     if document["resim"].get("source_sha256") not in (None, hashlib.sha256(light_raw).hexdigest()):
         return {"state": "not-built", "full": None}

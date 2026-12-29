@@ -780,9 +780,30 @@
       parts.arc.position.set(zone[0], zone[1], zone[2] + 6);
     }
   }
+  var LEAN_DEADZONE = 0.05;
+  function leanOf(p, f) {
+    return p.lean && typeof p.lean[f] === "number" ? p.lean[f] : 0;
+  }
+  function leanTag(lean) {
+    if (lean < -LEAN_DEADZONE) { return "Lean L"; }
+    if (lean > LEAN_DEADZONE) { return "Lean R"; }
+    return "";
+  }
+  // Matches sim/core/movement.py LEAN_SHOT_LEFT / LEAN_SHOT_RIGHT: (left-axis y, z) by stance.
+  function leanOffset(lean, stance) {
+    if (stance === "prone" || Math.abs(lean) <= LEAN_DEADZONE) { return { y: 0, z: 0 }; }
+    var crouch = stance === "crouch", mag = Math.abs(lean), left = lean < 0;
+    var shotY = (left ? (crouch ? 11 : 14) : (crouch ? -25 : -27)) * mag;
+    var shotZ = (crouch ? -2 : -11) * mag;
+    return { y: shotY, z: shotZ };
+  }
   function eyeOf(p, f) {
-    var at = p.track[f], heights = replay.ep.eyeHeights;
-    return new T.Vector3(at[0], at[1], at[2] + (heights[stanceName(p, f)] || heights.stand));
+    var at = p.track[f], heights = replay.ep.eyeHeights, stance = stanceName(p, f);
+    var baseH = heights[stance] || heights.stand;
+    var off = leanOffset(leanOf(p, f), stance);
+    if (!off.y && !off.z) { return new T.Vector3(at[0], at[1], at[2] + baseH); }
+    var ry = p.yaw[f] * Math.PI / 180;
+    return new T.Vector3(at[0] - Math.sin(ry) * off.y, at[1] + Math.cos(ry) * off.y, at[2] + baseH + off.z);
   }
   function lookOf(p, f) {
     var ry = p.yaw[f] * Math.PI / 180, rp = p.pitch[f] * Math.PI / 180;
@@ -794,19 +815,23 @@
     showObjectives(f);
     return pl.list.map(function (p, k) {
       var item = parts.players[k], at = p.track[f], alive = !!p.alive[f], stance = stanceName(p, f);
-      var eye = eyeOf(p, f), dir = lookOf(p, f), height = eye.z - at[2];
+      var eye = eyeOf(p, f), dir = lookOf(p, f);
+      var baseHeight = replay.ep.eyeHeights[stance] || replay.ep.eyeHeights.stand;
+      var lean = alive ? leanOf(p, f) : 0, off = leanOffset(lean, stance);
+      var roll = alive && stance !== "prone" && Math.abs(lean) > LEAN_DEADZONE ? Math.atan2(-off.y, Math.max(baseHeight, 20)) : 0;
       var mine = !(k === followed() && replay.mode === "eye");  // the eye view hides whoever it looks through
       var shown = mine && (alive || !hideDead);
       item.body.position.set(at[0], at[1], at[2]);
       item.body.rotation.z = p.yaw[f] * Math.PI / 180;
       item.body.visible = shown;
       item.upright.visible = alive && stance !== "prone";
+      item.upright.rotation.x = roll;
       item.prone.visible = alive && stance === "prone";
       item.dead.visible = !alive;
       // Crouched is squat: a wide body with the head clear of it.
-      var radius = stance === "crouch" ? 18 : 12, neck = Math.max(8, height - (stance === "crouch" ? 13 : 8));
+      var radius = stance === "crouch" ? 18 : 12, neck = Math.max(8, baseHeight - (stance === "crouch" ? 13 : 8));
       item.torso.scale.set(radius, neck, radius); item.torso.position.z = neck / 2;
-      item.head.position.z = height; item.nose.position.set(13, 0, height);
+      item.head.position.z = baseHeight; item.nose.position.set(13, 0, baseHeight);
       setLine(item.view, eye, eye.clone().addScaledVector(dir, 90));
       item.view.visible = alive && mine;
       // A shot stays for a second frame, fainter, so that it can be seen while the replay runs.
@@ -823,7 +848,7 @@
       item.hurt.position.set(at[0], at[1], at[2] + 6);
       var hp = p.health ? Math.round(p.health[f]) : null;
       paintTag(item.tag, parts.ids[k], badgeOf(p, f), teamColour(p), hp, p.model, alive);
-      item.tag.position.set(at[0], at[1], at[2] + (!alive ? 14 : stance === "prone" ? 30 : height + 20));
+      item.tag.position.set(alive ? eye.x : at[0], alive ? eye.y : at[1], at[2] + (!alive ? 14 : stance === "prone" ? 30 : baseHeight + 20));
       item.tag.visible = shown;
       item.halo.position.set(at[0], at[1], at[2] + 40);
       item.halo.visible = alive && mine;
@@ -863,7 +888,10 @@
         end: Array.prototype.slice.call(path.line.geometry.getAttribute("position").array, -3) } : null,
       hidden: parts.players.map(function (item) { return !item.body.visible; }), stances: [stanceName(me, f)], fired: !!me.shot[f],
       players: pl.list.map(function (p) { return p.track[f].concat(p.alive[f]); }), ids: parts.ids, shapes: shapes,
-      badges: pl.list.map(function (p) { return badgeOf(p, f); }), hit: !!ep.hits[f], yaw: [me.yaw[f]],
+      badges: pl.list.map(function (p) { return badgeOf(p, f); }),
+      leans: pl.list.map(function (p) { return leanOf(p, f); }),
+      rolls: parts.players.map(function (item) { return Math.round(item.upright.rotation.x * 1000) / 1000; }),
+      hit: !!ep.hits[f], yaw: [me.yaw[f]],
       turn: Math.round(turn * 100) / 100,
       eyes: [[eye.x, eye.y, eye.z].map(function (v) { return Math.round(v * 100) / 100; })] };
     if (window.parent !== window) { window.parent.postMessage(replay.last, "*"); }
@@ -878,8 +906,9 @@
   function botText(k, f) {
     var p = replay.ep.players.list[k], name = replay.parts.ids[k];
     if (!p.alive[f]) { return name + " is dead"; }
+    var lean = leanTag(leanOf(p, f));
     return name + ": " + (p.health ? "HP " + Math.round(p.health[f]) + ", " : "") +
-      { stand: "standing", crouch: "crouched", prone: "prone" }[stanceName(p, f)];
+      { stand: "standing", crouch: "crouched", prone: "prone" }[stanceName(p, f)] + (lean ? ", " + lean : "");
   }
   // A replay with every player hides what belongs to the two-bot replays, and starts without the nav overlay.
   var coreMode = false, navShown = null;

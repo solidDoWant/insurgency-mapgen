@@ -26,6 +26,7 @@ def _lane(ticks: int, end: int) -> tuple[dict[str, Any], dict[str, Any]]:
         "yaw": np.zeros(agents, np.float32),
         "pitch": np.zeros(agents, np.float32),
         "stance": np.zeros(agents, np.int8),
+        "lean": np.zeros(agents, np.float32),
         "health": np.full(agents, 100.0, np.float32),
         "alive": np.ones(agents, bool),
         "weapon": np.zeros(agents, np.int32),
@@ -60,6 +61,7 @@ def test_the_player_data_takes_every_player_and_leaves_old_replays_alone() -> No
     assert found is not None
     assert found["list"][0]["track"] == [[0.0, 0.0, 5.0], [1.0, 0.0, 5.0]]
     assert "health" not in found["list"][0]  # a replay from before these fields
+    assert "lean" not in found["list"][0]
     assert found["events"] == []
     assert found["weapons"] == {}  # a replay from before the names: none, not a wrong one
     assert player._players(None, 0, 2) is None
@@ -130,6 +132,7 @@ def test_every_player_of_the_models_team_is_marked_and_carries_its_state(tmp_pat
     first["team"] = np.array([2, 3, 2, 3], np.int8)
     frames = {k: v if v.ndim == 1 else np.concatenate([v, v], axis=1) for k, v in frames.items()}
     frames["reload_kind"][1, 2], frames["reload_timer"][1, 2] = 2, 1.25
+    frames["lean"][0, 0], frames["lean"][1, 2], frames["lean"][2, 1] = -0.754, 1.0, 1.5
     one = core_replays.episode(first, frames, (0.0, 0.0))
 
     path = core_replays.write_replays(tmp_path, 1, "level0", played=[(one, 0, 1, [], 2, 0)], area_maps=[], dt=0.1)
@@ -141,6 +144,14 @@ def test_every_player_of_the_models_team_is_marked_and_carries_its_state(tmp_pat
     third = found["list"][2]
     assert (third["health"][2], third["clip"][2], third["reserve"][2], third["clip_size"][2]) == (100, 30, 90, 30)
     assert (third["reload_kind"][2], third["reload_timer"][2], third["speed"][2], third["weapon"][2]) == (2, 1.25, 0, 0)
+    assert found["list"][0]["lean"] == [0.0, -0.75, 0.0, 0.0]
+    assert found["list"][1]["lean"] == [0.0, 0.0, 0.0, 1.0]
+    assert third["lean"] == [0.0, 0.0, 1.0, 0.0]
+    full_doc = json.loads((tmp_path / "replays" / "step-00000001.episode-0.full.json").read_text(encoding="utf-8"))
+    assert "lean" in full_doc["fields"]
+    assert full_doc["ticks"][1][0]["lean"] == -0.75
+    assert full_doc["ticks"][2][2]["lean"] == 1.0
+    assert full_doc["ticks"][3][1]["lean"] == 1.0
     assert found["events"] == one["events"]
     assert found["weapons"] == core_replays.weapons_held(np.array([0]))
     assert found["weapons"]["0"]["name"].startswith("weapon_")

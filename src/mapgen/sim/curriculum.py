@@ -65,6 +65,7 @@ INSPECTOR_FIELDS: Final[dict[str, tuple[str, str]]] = {
     "position": ("state", "Position"),
     "speed": ("state", "Speed"),
     "stance": ("state", "Stance"),
+    "lean": ("state", "Lean"),
     "health": ("state", "Health"),
     "armour": ("state", "Armour"),
     "weapon": ("state", "Weapon"),

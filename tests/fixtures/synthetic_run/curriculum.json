@@ -130,6 +130,7 @@
     "position",
     "speed",
     "stance",
+    "lean",
     "health",
     "armour",
     "weapon",
