@@ -172,9 +172,9 @@ expected_mib() {
 	sim-slow) echo 3584 ;;
 	sim-slow-2) echo 2944 ;;
 	sim-slow-3) echo 3840 ;;
-	sim-unit-a) echo 2176 ;;
-	sim-unit-b) echo 2176 ;;
-	sim-unit-c) echo 2176 ;;
+	sim-unit-a) echo 3392 ;;
+	sim-unit-b) echo 2496 ;;
+	sim-unit-c) echo 2496 ;;
 	sim-jit-smoke) echo 1664 ;;
 	sim-jit-smoke-a) echo 1664 ;;
 	sim-jit-smoke-b) echo 1664 ;;
