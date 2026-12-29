@@ -29,6 +29,7 @@ from mapgen.sim.core import (
     train_level0_core,
     train_level1_core,
 )
+from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.exams import (
     DEFAULT_EXAM_MAX_TICKS,
     CoreExamConfig,
@@ -37,12 +38,16 @@ from mapgen.sim.core.exams import (
     EarlyStopTracker,
     _aggregate_exam_metrics,
     _evaluate_exam_pass,
+    _loaded_reload_flags,
+    _median_pitch_from_hist,
+    _no_vis_pitch_hist_increment,
     evaluate_policy_on_map,
     make_l0_combat_env_from_map_spec,
     run_core_exam,
 )
 from mapgen.sim.core.map_bridge import _build_ballistics_from_weapon_stats, resolve_weapon_stats_doc
 from mapgen.sim.core.state import TEAM_SECURITY
+from mapgen.sim.core.step import sim_reset
 
 _EXPECTED_SCORE_KEYS: frozenset[str] = frozenset(
     {
@@ -222,6 +227,10 @@ def _assert_metrics_close(a: CoreExamMetrics, b: CoreExamMetrics) -> None:
     assert np.isclose(a.damage_dealt_per_episode, b.damage_dealt_per_episode, atol=1e-3)
     assert np.isclose(a.extreme_pitch_frac, b.extreme_pitch_frac, atol=1e-5)
     assert np.isclose(a.no_vis_extreme_pitch_frac, b.no_vis_extreme_pitch_frac, atol=1e-5)
+    assert np.isclose(a.fire_order_frac, b.fire_order_frac, atol=1e-5)
+    assert np.isclose(a.no_vis_fire_frac, b.no_vis_fire_frac, atol=1e-5)
+    assert np.isclose(a.loaded_reload_frac, b.loaded_reload_frac, atol=1e-5)
+    assert np.isclose(a.no_vis_median_pitch_deg, b.no_vis_median_pitch_deg, atol=1e-5)
 
 
 def test_evaluate_policy_on_map_modes_jit_and_eager_parity(
@@ -1619,3 +1628,200 @@ def test_no_vis_extreme_pitch_frac_diagnostic_and_aggregation(
     assert 0.0 <= idle_stop_combat.no_vis_extreme_pitch_frac <= 1.0
     assert np.isclose(idle_stop_combat.no_vis_extreme_pitch_frac, 1.0, atol=1e-5)
     assert np.isclose(idle_stop_combat.extreme_pitch_frac, 1.0, atol=1e-5)
+
+
+def test_fire_reload_and_no_vis_pitch_helpers_and_aggregation(distant_map_4: MapSpec) -> None:
+    """Verify serialization, episode-weighted aggregation, pitch median, and loaded-reload flags."""
+    m1 = CoreExamMetrics(
+        win_rate=0.5,
+        mean_reward=0.0,
+        kills_per_episode=1.0,
+        deaths_per_episode=0.5,
+        lives_ratio=2.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=50.0,
+        episodes=10,
+        fire_order_frac=0.2,
+        no_vis_fire_frac=0.8,
+        loaded_reload_frac=0.1,
+        no_vis_median_pitch_deg=-20.0,
+    )
+    m2 = CoreExamMetrics(
+        win_rate=0.5,
+        mean_reward=0.0,
+        kills_per_episode=1.0,
+        deaths_per_episode=0.5,
+        lives_ratio=2.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=50.0,
+        episodes=30,
+        fire_order_frac=0.6,
+        no_vis_fire_frac=0.4,
+        loaded_reload_frac=0.5,
+        no_vis_median_pitch_deg=20.0,
+    )
+    d1 = asdict(m1)
+    assert d1["fire_order_frac"] == 0.2
+    assert d1["no_vis_fire_frac"] == 0.8
+    assert d1["loaded_reload_frac"] == 0.1
+    assert d1["no_vis_median_pitch_deg"] == -20.0
+    agg = _aggregate_exam_metrics([m1, m2])
+    assert np.isclose(agg.fire_order_frac, 0.5)
+    assert np.isclose(agg.no_vis_fire_frac, 0.5)
+    assert np.isclose(agg.loaded_reload_frac, 0.4)
+    assert np.isclose(agg.no_vis_median_pitch_deg, 10.0)
+
+    empty_hist = np.zeros((2, 181), dtype=np.int32)
+    assert _median_pitch_from_hist(empty_hist) == 0.0
+    odd_hist = np.asarray(
+        jax.device_get(
+            _no_vis_pitch_hist_increment(
+                jnp.asarray([[-25.0, -25.0, 40.0]], dtype=jnp.float32),
+                jnp.asarray([[True, True, True]], dtype=jnp.bool_),
+            )
+        )
+    )
+    assert np.isclose(_median_pitch_from_hist(odd_hist), -25.0)
+    even_hist = np.asarray(
+        jax.device_get(
+            _no_vis_pitch_hist_increment(
+                jnp.asarray([[-30.0, 50.0]], dtype=jnp.float32),
+                jnp.asarray([[True, True]], dtype=jnp.bool_),
+            )
+        )
+    )
+    assert np.isclose(_median_pitch_from_hist(even_hist), 10.0)
+
+    state0, _ = sim_reset(jax.random.PRNGKey(123), distant_map_4.tables, distant_map_4.config, batch_size=2)
+    base_act = idle_sim_action(2, distant_map_4.config.caps.agents)
+    reload_act = base_act._replace(combat=base_act.combat._replace(reload=jnp.ones_like(base_act.combat.reload)))
+    loaded_state = state0._replace(
+        agents=state0.agents._replace(
+            weapon=state0.agents.weapon._replace(
+                ammo_in_clip=jnp.full_like(state0.agents.weapon.ammo_in_clip, jnp.int16(15)),
+                reload_kind=jnp.full_like(state0.agents.weapon.reload_kind, jnp.int8(RELOAD_NONE)),
+            )
+        )
+    )
+    empty_state = loaded_state._replace(
+        agents=loaded_state.agents._replace(
+            weapon=loaded_state.agents.weapon._replace(
+                ammo_in_clip=jnp.zeros_like(loaded_state.agents.weapon.ammo_in_clip),
+            )
+        )
+    )
+    reloading_state = loaded_state._replace(
+        agents=loaded_state.agents._replace(
+            weapon=loaded_state.agents.weapon._replace(
+                reload_kind=jnp.full_like(loaded_state.agents.weapon.reload_kind, jnp.int8(RELOAD_TACTICAL)),
+            )
+        )
+    )
+    assert bool(np.all(np.asarray(jax.device_get(_loaded_reload_flags(loaded_state, reload_act)))[:, 0]))
+    assert not bool(np.any(np.asarray(jax.device_get(_loaded_reload_flags(empty_state, reload_act)))))
+    assert not bool(np.any(np.asarray(jax.device_get(_loaded_reload_flags(reloading_state, reload_act)))))
+    assert not bool(np.any(np.asarray(jax.device_get(_loaded_reload_flags(loaded_state, base_act)))))
+
+
+def test_fire_reload_and_no_vis_pitch_rollout_diagnostics(
+    tiny_l0_and_l1_checkpoints: tuple[Path, Path],
+    distant_map_4: MapSpec,
+) -> None:
+    """Verify blind vs visible fire, loaded reload, and signed no-vis pitch median in team and L0 combat exams."""
+    l0_ckpt, _ = tiny_l0_and_l1_checkpoints
+    base_pol = load_core_policy(l0_ckpt)
+    zero_pi_w = jnp.zeros_like(base_pol.params.pi_w)
+
+    def _const_action_policy(action_idx: int, bias: float) -> Any:
+        pi_b = jnp.zeros_like(base_pol.params.pi_b).at[action_idx].set(jnp.float32(bias))
+        return base_pol.__class__(
+            params=base_pol.params._replace(pi_w=zero_pi_w, pi_b=pi_b),
+            obs_norm=base_pol.obs_norm,
+            popart_state=base_pol.popart_state,
+            meta=base_pol.meta,
+            act_fn=base_pol.act_fn,
+        )
+
+    fire_pol = _const_action_policy(9, 10.0)
+    reload_pol = _const_action_policy(10, 10.0)
+    pitch_up_pol = _const_action_policy(3, 10.0)
+    pitch_down_pol = _const_action_policy(3, -10.0)
+
+    # Team exam on distant_map_4 (no enemy visible at spawn):
+    cfg_short = CoreExamConfig(episodes_per_map=2, max_ticks=15, seed=707)
+    idle_team = evaluate_policy_on_map(distant_map_4, None, cfg=cfg_short, mode="idle")
+    assert idle_team.fire_order_frac == 0.0
+    assert idle_team.no_vis_fire_frac == 0.0
+    assert idle_team.loaded_reload_frac == 0.0
+    assert abs(idle_team.no_vis_median_pitch_deg) <= 1.0
+
+    fire_team = evaluate_policy_on_map(distant_map_4, fire_pol, cfg=cfg_short, mode="policy")
+    assert np.isclose(fire_team.fire_order_frac, 1.0, atol=1e-5)
+    assert np.isclose(fire_team.no_vis_fire_frac, 1.0, atol=1e-5)
+
+    reload_team = evaluate_policy_on_map(
+        distant_map_4,
+        reload_pol,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=1, seed=707),
+        mode="policy",
+    )
+    assert np.isclose(reload_team.loaded_reload_frac, 1.0, atol=1e-5)
+
+    up_team = evaluate_policy_on_map(distant_map_4, pitch_up_pol, cfg=cfg_short, mode="policy")
+    down_team = evaluate_policy_on_map(distant_map_4, pitch_down_pol, cfg=cfg_short, mode="policy")
+    assert up_team.no_vis_median_pitch_deg > 20.0
+    assert down_team.no_vis_median_pitch_deg < -20.0
+
+    # L0 1v1 combat exam: visible fire has no_vis_fire_frac == 0.0; occluded pitch-up/down have +/- median pitch.
+    fire_vis_combat = evaluate_l0_combat_on_map(
+        distant_map_4,
+        fire_pol,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=2, seed=708),
+        mode="policy",
+        engagement_range=(200.0, 700.0),
+        max_ticks=2,
+        aim_jitter_deg=0.0,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        low_ammo_prob=0.0,
+    )
+    assert np.isclose(fire_vis_combat.fire_order_frac, 1.0, atol=1e-5)
+    assert np.isclose(fire_vis_combat.no_vis_fire_frac, 0.0, atol=1e-5)
+
+    reload_combat = evaluate_l0_combat_on_map(
+        distant_map_4,
+        reload_pol,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=1, seed=708),
+        mode="policy",
+        engagement_range=(200.0, 700.0),
+        max_ticks=1,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        low_ammo_prob=0.0,
+    )
+    assert np.isclose(reload_combat.loaded_reload_frac, 1.0, atol=1e-5)
+
+    up_combat = evaluate_l0_combat_on_map(
+        distant_map_4,
+        pitch_up_pol,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=10, seed=709),
+        mode="policy",
+        engagement_range=(200.0, 1000.0),
+        max_ticks=10,
+        off_axis_prob=0.0,
+        occluded_prob=1.0,
+        low_ammo_prob=0.0,
+    )
+    down_combat = evaluate_l0_combat_on_map(
+        distant_map_4,
+        pitch_down_pol,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=10, seed=709),
+        mode="policy",
+        engagement_range=(200.0, 1000.0),
+        max_ticks=10,
+        off_axis_prob=0.0,
+        occluded_prob=1.0,
+        low_ammo_prob=0.0,
+    )
+    assert up_combat.no_vis_median_pitch_deg > 10.0
+    assert down_combat.no_vis_median_pitch_deg < -10.0

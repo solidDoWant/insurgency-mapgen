@@ -38,6 +38,9 @@ _STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
 _STUCK_WALK_SPEED_FRAC: Final[float] = 0.25
 _STUCK_WALK_BASE_SPEED: Final[float] = 145.0
 _STUCK_WALK_MIN_SPEED: Final[float] = 20.0
+_PITCH_HIST_MIN_DEG: Final[int] = -90
+_PITCH_HIST_MAX_DEG: Final[int] = 90
+_PITCH_HIST_BINS: Final[int] = _PITCH_HIST_MAX_DEG - _PITCH_HIST_MIN_DEG + 1
 DEFAULT_EXAM_MAX_TICKS: Final[int] = 1800
 
 
@@ -73,7 +76,20 @@ DEFAULT_EXAM_CONFIG: Final = CoreExamConfig()
 
 @dataclass(frozen=True, slots=True)
 class CoreExamMetrics:
-    """Aggregated episode metrics returned by hold-out exam evaluation."""
+    """Aggregated episode metrics returned by hold-out exam evaluation.
+
+    Diagnostic field notes:
+
+    - ``fire_order_frac``: share of alive ticks where the evaluated bot ordered fire.
+    - ``no_vis_fire_frac``: share of alive fire-order ticks where no enemy was visible
+      to the firing bot at action time (``0.0`` if the bot never ordered fire).
+    - ``loaded_reload_frac``: share of alive ticks where the evaluated bot ordered reload
+      while holding a weapon with ``ammo_in_clip > 0`` and ``reload_kind == RELOAD_NONE``.
+    - ``no_vis_median_pitch_deg``: 1-degree-binned median view pitch (deg) across alive
+      ticks with no enemy visible (``0.0`` if none). Uses the simulator view-pitch sign
+      convention in ``[-89, +89]`` degrees where positive pitch looks up (``+Z``) and
+      negative pitch looks down (``-Z``).
+    """
 
     win_rate: float
     mean_reward: float
@@ -91,6 +107,10 @@ class CoreExamMetrics:
     team_kills_per_episode: float = 0.0
     stuck_walk_frac: float = 0.0
     directive_progress_u: float = 0.0
+    fire_order_frac: float = 0.0
+    no_vis_fire_frac: float = 0.0
+    loaded_reload_frac: float = 0.0
+    no_vis_median_pitch_deg: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,6 +331,10 @@ class _ExamBatchOut(NamedTuple):
     stuck_walk_ticks: jax.Array | None = None  # float32[B]
     walk_cmd_ticks: jax.Array | None = None  # float32[B]
     directive_progress_u: jax.Array | None = None  # float32[B]
+    fire_order_ticks: jax.Array | None = None  # float32[B]
+    no_vis_fire_ticks: jax.Array | None = None  # float32[B]
+    loaded_reload_ticks: jax.Array | None = None  # float32[B]
+    no_vis_pitch_hist: jax.Array | None = None  # int32[B, 181]
 
 
 def _tick_stuck_walk_counts(
@@ -364,6 +388,85 @@ def _nearest_visible_enemy_errors(state: SimState) -> tuple[jax.Array, jax.Array
     abs_yaw_err = jnp.abs(wrap_yaw(agents.yaw.astype(jnp.float32) - target_yaw)).astype(jnp.float32)
     abs_pitch_err = jnp.abs(agents.pitch.astype(jnp.float32) - target_pitch).astype(jnp.float32)
     return sees_enemy, abs_yaw_err, abs_pitch_err
+
+
+def _sees_any_enemy(state: SimState) -> jax.Array:
+    """Return ``bool[B, A]`` indicating whether each agent currently sees at least one live enemy."""
+    agents = state.agents
+    enemy_pair = (
+        state.perception.sight_matrix
+        & (agents.team[:, :, None] != agents.team[:, None, :])
+        & (agents.team[:, :, None] != TEAM_NONE)
+        & (agents.team[:, None, :] != TEAM_NONE)
+        & agents.active_mask[:, None, :]
+        & agents.alive[:, None, :]
+    )
+    return jnp.any(enemy_pair, axis=-1)
+
+
+def _loaded_reload_flags(
+    prev_state: SimState,
+    action: SimAction,
+) -> jax.Array:
+    """Return ``bool[B, A]`` where an alive agent orders reload with ``ammo_in_clip > 0`` and not reloading."""
+    w = prev_state.agents.weapon
+    return (
+        prev_state.agents.active_mask
+        & prev_state.agents.alive
+        & (w.weapon_id >= jnp.int32(0))
+        & (w.ammo_in_clip > jnp.int16(0))
+        & (w.reload_kind == jnp.int8(RELOAD_NONE))
+        & action.combat.reload.astype(jnp.bool_)
+    )
+
+
+def _no_vis_pitch_hist_increment(
+    pitch: jax.Array,
+    no_vis_alive: jax.Array,
+) -> jax.Array:
+    """Return ``int32[B, 181]`` 1-degree ``[-90..+90]`` pitch histogram counts for alive no-vis ticks."""
+    bin_idx = jnp.clip(
+        jnp.rint(pitch.astype(jnp.float32)).astype(jnp.int32) - jnp.int32(_PITCH_HIST_MIN_DEG),
+        jnp.int32(0),
+        jnp.int32(_PITCH_HIST_BINS - 1),
+    )
+    one_hot = jax.nn.one_hot(bin_idx, _PITCH_HIST_BINS, dtype=jnp.int32)
+    if pitch.ndim == 2:
+        masked = jnp.where(no_vis_alive[..., None], one_hot, jnp.int32(0))
+        return jnp.sum(masked, axis=1, dtype=jnp.int32)
+    return jnp.where(no_vis_alive[..., None], one_hot, jnp.int32(0))
+
+
+def _median_pitch_from_hist(hist_np: np.ndarray) -> float:
+    """Return the median pitch in degrees from a 1-degree ``[-90..+90]`` count histogram, or ``0.0`` if empty."""
+    counts = np.sum(np.asarray(hist_np, dtype=np.int64), axis=0)
+    total = int(np.sum(counts))
+    if total <= 0:
+        return 0.0
+    cdf = np.cumsum(counts)
+    lo_bin = int(np.searchsorted(cdf, (total - 1) // 2, side="right"))
+    hi_bin = int(np.searchsorted(cdf, total // 2, side="right"))
+    return 0.5 * float(lo_bin + hi_bin) + float(_PITCH_HIST_MIN_DEG)
+
+
+def _tick_fire_reload_pitch_diagnostics(
+    prev_state: SimState,
+    next_state: SimState,
+    action: SimAction,
+    *,
+    alive_ctrl: jax.Array,
+    no_vis_alive_ctrl: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return ``(fire_ticks[B], no_vis_fire_ticks[B], loaded_reload_ticks[B], no_vis_pitch_hist[B, 181])``."""
+    prev_sees_enemy = _sees_any_enemy(prev_state)
+    fire_ordered = alive_ctrl & action.combat.fire.astype(jnp.bool_)
+    no_vis_fire = fire_ordered & (~prev_sees_enemy)
+    loaded_reload = alive_ctrl & _loaded_reload_flags(prev_state, action)
+    tick_fire = jnp.sum(fire_ordered.astype(jnp.float32), axis=-1)
+    tick_no_vis_fire = jnp.sum(no_vis_fire.astype(jnp.float32), axis=-1)
+    tick_loaded_reload = jnp.sum(loaded_reload.astype(jnp.float32), axis=-1)
+    tick_pitch_hist = _no_vis_pitch_hist_increment(next_state.agents.pitch, no_vis_alive_ctrl)
+    return tick_fire, tick_no_vis_fire, tick_loaded_reload, tick_pitch_hist
 
 
 def _empty_mag_reload_flags(
@@ -421,6 +524,46 @@ def _tick_aim_and_reload_diagnostics(
     )
 
 
+def _sum_optional_f32(arr: jax.Array | None) -> float:
+    """Transfer an optional float32 JAX array to host and return its scalar sum, or ``0.0``."""
+    if arr is None:
+        return 0.0
+    return float(np.sum(np.asarray(jax.device_get(arr), dtype=np.float32)))
+
+
+def _optional_batch_diagnostics(
+    batch_out: _ExamBatchOut,
+    total_alive: float,
+) -> tuple[float, float, float, float, float, float]:
+    """Summarize optional movement, directive, fire, reload, and no-vis pitch diagnostics."""
+    total_walk = _sum_optional_f32(batch_out.walk_cmd_ticks)
+    stuck_walk_frac = _sum_optional_f32(batch_out.stuck_walk_ticks) / total_walk if total_walk > 0.0 else 0.0
+    directive_progress_u = (
+        float(np.mean(np.asarray(jax.device_get(batch_out.directive_progress_u), dtype=np.float32)))
+        if batch_out.directive_progress_u is not None
+        else 0.0
+    )
+    total_fire_orders = _sum_optional_f32(batch_out.fire_order_ticks)
+    fire_order_frac = total_fire_orders / total_alive if total_alive > 0.0 else 0.0
+    no_vis_fire_frac = (
+        _sum_optional_f32(batch_out.no_vis_fire_ticks) / total_fire_orders if total_fire_orders > 0.0 else 0.0
+    )
+    loaded_reload_frac = _sum_optional_f32(batch_out.loaded_reload_ticks) / total_alive if total_alive > 0.0 else 0.0
+    no_vis_median_pitch_deg = (
+        _median_pitch_from_hist(np.asarray(jax.device_get(batch_out.no_vis_pitch_hist), dtype=np.int32))
+        if batch_out.no_vis_pitch_hist is not None
+        else 0.0
+    )
+    return (
+        stuck_walk_frac,
+        directive_progress_u,
+        fire_order_frac,
+        no_vis_fire_frac,
+        loaded_reload_frac,
+        no_vis_median_pitch_deg,
+    )
+
+
 def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExamMetrics:
     """Transfer raw per-lane rollout vectors to host and summarize into :class:`CoreExamMetrics`."""
     won_np = np.asarray(jax.device_get(batch_out.won), dtype=np.float32)
@@ -454,18 +597,14 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
     aim_pitch_error_deg = float(np.sum(aim_pitch_np)) / total_aim_vis if total_aim_vis > 0.0 else 0.0
     total_empty = float(np.sum(empty_np))
     empty_mag_reload_frac = float(np.sum(empty_rel_np)) / total_empty if total_empty > 0.0 else 0.0
-    if batch_out.stuck_walk_ticks is not None and batch_out.walk_cmd_ticks is not None:
-        stuck_np = np.asarray(jax.device_get(batch_out.stuck_walk_ticks), dtype=np.float32)
-        walk_np = np.asarray(jax.device_get(batch_out.walk_cmd_ticks), dtype=np.float32)
-        total_walk = float(np.sum(walk_np))
-        stuck_walk_frac = float(np.sum(stuck_np)) / total_walk if total_walk > 0.0 else 0.0
-    else:
-        stuck_walk_frac = 0.0
-    directive_progress_u = (
-        float(np.mean(np.asarray(jax.device_get(batch_out.directive_progress_u), dtype=np.float32)))
-        if batch_out.directive_progress_u is not None
-        else 0.0
-    )
+    (
+        stuck_walk_frac,
+        directive_progress_u,
+        fire_order_frac,
+        no_vis_fire_frac,
+        loaded_reload_frac,
+        no_vis_median_pitch_deg,
+    ) = _optional_batch_diagnostics(batch_out, total_alive)
     return CoreExamMetrics(
         win_rate=float(np.mean(won_np)),
         mean_reward=float(np.mean(rew_np)),
@@ -483,6 +622,10 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         team_kills_per_episode=float(np.mean(team_kills_np)),
         stuck_walk_frac=float(stuck_walk_frac),
         directive_progress_u=float(directive_progress_u),
+        fire_order_frac=float(fire_order_frac),
+        no_vis_fire_frac=float(no_vis_fire_frac),
+        loaded_reload_frac=float(loaded_reload_frac),
+        no_vis_median_pitch_deg=float(no_vis_median_pitch_deg),
     )
 
 
@@ -505,6 +648,10 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     empty_mag_reload_frac = sum(m.empty_mag_reload_frac * m.episodes for m in items) / total_ep
     stuck_walk_frac = sum(m.stuck_walk_frac * m.episodes for m in items) / total_ep
     directive_progress_u = sum(m.directive_progress_u * m.episodes for m in items) / total_ep
+    fire_order_frac = sum(m.fire_order_frac * m.episodes for m in items) / total_ep
+    no_vis_fire_frac = sum(m.no_vis_fire_frac * m.episodes for m in items) / total_ep
+    loaded_reload_frac = sum(m.loaded_reload_frac * m.episodes for m in items) / total_ep
+    no_vis_median_pitch_deg = sum(m.no_vis_median_pitch_deg * m.episodes for m in items) / total_ep
     lives_ratio = kills_ep / max(deaths_ep, _LIVES_RATIO_EPS)
     return CoreExamMetrics(
         win_rate=float(win_rate),
@@ -523,6 +670,10 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         team_kills_per_episode=float(team_kills_ep),
         stuck_walk_frac=float(stuck_walk_frac),
         directive_progress_u=float(directive_progress_u),
+        fire_order_frac=float(fire_order_frac),
+        no_vis_fire_frac=float(no_vis_fire_frac),
+        loaded_reload_frac=float(loaded_reload_frac),
+        no_vis_median_pitch_deg=float(no_vis_median_pitch_deg),
     )
 
 
