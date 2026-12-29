@@ -81,6 +81,7 @@ from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
 from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.movement import PRONE_SPEED
 from mapgen.sim.policy import CarriedGun, Contact, GunCount, Observation, Sound, Vec3
+from mapgen.sim.rl_norm import obs_min_std_from_meta
 from mapgen.sim.sight import IDLE_CONE
 
 log = logging.getLogger(__name__)
@@ -331,6 +332,7 @@ class CoreModel:
     digest: str  # of its files and of those of `lower`, so that a recording can name the model
     lower: CoreModel | None = None  # the level-0 model whose actions this one only shifts
     obs_zero_mask: tuple[int, ...] = ()  # scalar channel indices zeroed at inference time
+    obs_min_std: float = 0.0  # lower bound on running-std during obs normalization
 
 
 def _named(meta: Mapping[str, object], name: str) -> object:
@@ -536,6 +538,7 @@ def load_core_model(path: Path) -> CoreModel:
         digest.hexdigest(),
         lower,
         obs_zero_mask_from_meta(meta),
+        obs_min_std_from_meta(meta),
     )
 
 

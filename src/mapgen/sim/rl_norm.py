@@ -7,10 +7,14 @@ stable under vectorized rollouts.
 
 from __future__ import annotations
 
-from typing import NamedTuple
+import math
+from collections.abc import Mapping
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
+
+DEFAULT_OBS_MIN_STD: Final[float] = 0.1
 
 
 class RunningStats(NamedTuple):
@@ -132,11 +136,36 @@ def normalize_obs(
     *,
     clip: float = 10.0,
     eps: float = 1e-8,
+    min_std: float = 0.0,
 ) -> jax.Array:
     """Standardize `obs` using `stats` and clip symmetrically to `[-clip, clip]`."""
-    std = jnp.sqrt(jnp.maximum(stats.var, 0.0) + eps)
+    std = jnp.maximum(jnp.sqrt(jnp.maximum(stats.var, 0.0) + eps), jnp.float32(min_std))
     normed = (obs.astype(jnp.float32) - stats.mean) / std
     return jnp.clip(normed, -clip, clip)
+
+
+def obs_min_std_from_meta(meta: Mapping[str, Any] | None) -> float:
+    """Extract ``obs_min_std`` from checkpoint ``meta``, ``meta['extra_meta']``, or ``meta['config']``.
+
+    Returns ``0.0`` when absent or ``None`` so older checkpoints preserve legacy normalization.
+    """
+    if not isinstance(meta, Mapping):
+        return 0.0
+    raw: Any = meta.get("obs_min_std")
+    if raw is None:
+        extra = meta.get("extra_meta")
+        if isinstance(extra, Mapping):
+            raw = extra.get("obs_min_std")
+    if raw is None:
+        cfg = meta.get("config")
+        if isinstance(cfg, Mapping):
+            raw = cfg.get("obs_min_std")
+    if raw is None or isinstance(raw, bool):
+        return 0.0
+    val = float(raw)
+    if not math.isfinite(val):
+        return 0.0
+    return max(0.0, val)
 
 
 def symlog(x: jax.Array) -> jax.Array:

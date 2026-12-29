@@ -86,6 +86,7 @@ class TrainerConfig:
     twohot_low: float = -20.0
     twohot_high: float = 20.0
     obs_clip: float = 10.0
+    obs_min_std: float = 0.0
     normalize_advantages: bool = True
     log_std_min: float = -5.0
     log_std_max: float = 0.5
@@ -108,6 +109,8 @@ class TrainerConfig:
             raise ValueError(f"chunk_len ({self.chunk_len}) must divide horizon ({self.horizon})")
         if self.action_init_bias is not None and not all(math.isfinite(float(v)) for v in self.action_init_bias):
             raise ValueError("action_init_bias entries must all be finite")
+        if not math.isfinite(self.obs_min_std) or self.obs_min_std < 0.0:
+            raise ValueError(f"obs_min_std must be finite and >= 0.0, got {self.obs_min_std}")
 
     # fmt: off
     def ppo_hyperparams(self) -> PPOHyperParams:
@@ -295,7 +298,7 @@ class RecurrentActorCritic:
 
     def _norm_obs(self, obs: jax.Array, obs_stats: RunningStats) -> jax.Array:
         return (
-            normalize_obs(obs, obs_stats, clip=self.config.obs_clip)
+            normalize_obs(obs, obs_stats, clip=self.config.obs_clip, min_std=self.config.obs_min_std)
             if self.config.use_obs_norm
             else obs.astype(jnp.float32)
         )

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -121,7 +122,7 @@ from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.map import SimMap, read_sim_map
 from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
-from mapgen.sim.rl_norm import RunningStats, init_running_stats
+from mapgen.sim.rl_norm import DEFAULT_OBS_MIN_STD, RunningStats, init_running_stats
 from mapgen.sim.rl_rnn import init_gru_carry
 from mapgen.sim.rl_trainer_core import (
     ActionDistMode,
@@ -206,6 +207,7 @@ class CoreTrainConfig:
     chunk_len: int | None = None
     popart_beta: float | None = None
     obs_clip: float = 10.0
+    obs_min_std: float = DEFAULT_OBS_MIN_STD
     num_agents: int = DEFAULT_AGENTS
     num_rays: int = DEFAULT_RAYS
     max_ticks: int | None = None
@@ -255,6 +257,8 @@ class CoreTrainConfig:
             raise ValueError(f"directive_renew_ticks must be >= 0, got {self.directive_renew_ticks}")
         if self.unfreeze_lower_lr_scale < 0.0:
             raise ValueError(f"unfreeze_lower_lr_scale must be >= 0.0, got {self.unfreeze_lower_lr_scale}")
+        if not math.isfinite(self.obs_min_std) or self.obs_min_std < 0.0:
+            raise ValueError(f"obs_min_std must be finite and >= 0.0, got {self.obs_min_std}")
 
     def __post_init__(self) -> None:
         if self.iterations < 0:
@@ -318,6 +322,7 @@ class CoreTrainConfig:
             chunk_len=self.chunk_len,
             popart_beta=self.popart_beta,
             obs_clip=self.obs_clip,
+            obs_min_std=self.obs_min_std,
             action_init_bias=resolved_bias,
         )
 
@@ -506,6 +511,7 @@ def core_config_from_train_config(
         use_obs_norm=bool(getattr(train_cfg, "use_obs_norm", True)),
         popart_beta=getattr(train_cfg, "popart_beta", None),
         obs_clip=float(getattr(train_cfg, "obs_clip", 10.0)),
+        obs_min_std=float(getattr(train_cfg, "obs_min_std", DEFAULT_OBS_MIN_STD)),
         num_rays=num_rays,
         decision_stride=DEFAULT_STRIDES[level],
         seed=int(getattr(train_cfg, "seed", 1)),
@@ -1496,6 +1502,7 @@ def _build_checkpoint_extra_meta(
     partial_control_prob = 0.0 if cfg is None else float(cfg.partial_control_prob)
     include_l1_directive = False if cfg is None else bool(cfg.include_l1_directive)
     unfreeze_lower_lr_scale = 0.0 if cfg is None else float(cfg.unfreeze_lower_lr_scale)
+    obs_min_std = DEFAULT_OBS_MIN_STD if cfg is None else float(cfg.obs_min_std)
     if is_commander:
         action_space = "commander_orders"
     elif level == "level1" and lower_checkpoint is not None:
@@ -1527,6 +1534,7 @@ def _build_checkpoint_extra_meta(
         "partial_control_prob": partial_control_prob,
         "include_l1_directive": include_l1_directive,
         "unfreeze_lower_lr_scale": unfreeze_lower_lr_scale,
+        "obs_min_std": obs_min_std,
         "action_space": action_space,
     }
     if level == "level0":
@@ -1573,6 +1581,7 @@ def _build_run_info(
         "value_mode": cfg.value_mode,
         "action_dist": cfg.action_dist,
         "use_obs_norm": cfg.use_obs_norm,
+        "obs_min_std": float(cfg.obs_min_std),
         "use_pfsp": cfg.use_pfsp,
         "pfsp_mode": cfg.pfsp_mode,
         "pfsp_pool_size": cfg.pfsp_pool_size,
@@ -2028,6 +2037,7 @@ def train_level2_core(
 
 __all__ = [
     "CHECKPOINTS_DIR_NAME",
+    "DEFAULT_OBS_MIN_STD",
     "DEFAULT_PFSP_EMA_ALPHA",
     "DEFAULT_STRIDES",
     "LATEST_CHECKPOINT_NAME",
