@@ -514,6 +514,8 @@ class SimStaticTables(NamedTuple):
     sight_bvh: SightBVH | None = None
     # Optional per-agent non-overlapping floor-snapped spawn slots: float32[S, 2, K, 3] or [B, S, 2, K, 3].
     spawn_points: jax.Array | None = None
+    # Optional precomputed reachable nav area index per stage objective: int32[S] or [B, S].
+    objective_area_idx: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -247,6 +247,8 @@ def _resolve_objective_areas_unbatched(
 
 def _compute_objective_areas(tables: SimStaticTables) -> jax.Array | None:
     """Compute per-stage reachable nav area indices ``int32[S]`` or ``int32[B, S]`` from ``tables``."""
+    if tables.objective_area_idx is not None and int(tables.objective_area_idx.shape[-1]) > 0:
+        return tables.objective_area_idx.astype(jnp.int32)
     obj_zones = tables.objective_zones
     if obj_zones is None or int(tables.area_centers.shape[-2]) == 0:
         return None

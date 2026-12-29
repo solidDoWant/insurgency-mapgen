@@ -52,6 +52,7 @@ from mapgen.sim.core.map_bridge_hull import (
     _eval_area_z,  # noqa: F401
     _extract_hull_grids,  # noqa: F401
     _extract_hull_grids_with_free,  # noqa: F401
+    _filter_hull_passable_links,
     _fit_area_plane,  # noqa: F401
     _footprint_fits_on_floor,  # noqa: F401
     _hullfield_footprint_fits_np,  # noqa: F401
@@ -85,14 +86,16 @@ from mapgen.sim.core.map_bridge_nav import (
     _build_nav_reachability,  # noqa: F401
     _build_spawn_slots,  # noqa: F401
     _build_zones_and_rules,
-    _collect_nav_target_indices,
+    _collect_nav_target_indices,  # noqa: F401
     _compute_walk_matrices,  # noqa: F401
     _compute_walk_matrices_jax,
     _count_doors_and_breakables,
     _forward_reachable,  # noqa: F401
     _is_exact_int,  # noqa: F401
+    _pad_nav_edges,
     _pick_nearest_area,  # noqa: F401
     _read_blocked_links_file,  # noqa: F401
+    _resolve_nav_targets_and_objective_areas,
     _ring_grid_offsets,  # noqa: F401
     _scatter_walk_dist_impl,  # noqa: F401
     _scatter_walk_next_impl,  # noqa: F401
@@ -371,6 +374,7 @@ def map_spec_from_world(
         edge_flags_pad,
         edge_src_raw,
         edge_dst_raw,
+        edge_flags_raw,
         edge_dist_raw,
         valid_edges,
     ) = _build_nav_arrays(
@@ -391,6 +395,31 @@ def map_spec_from_world(
     )
     if num_areas > 0:
         centers_pad[:num_areas] = centers_valid
+    if free_grid is not None and valid_edges > 0 and num_areas > 0:
+        keep_edges = _filter_hull_passable_links(
+            centers_valid,
+            edge_src_raw,
+            edge_dst_raw,
+            edge_flags_raw,
+            ladder_flag=EDGE_FLAG_LADDER,
+            floor_grid=floor_grid,
+            free_grid=free_grid,
+            origin_xy=raw_origin,
+            origin_shift=origin_shift,
+            cell_size=cell_size,
+        )
+        if not bool(np.all(keep_edges)):
+            edge_src_raw = edge_src_raw[keep_edges]
+            edge_dst_raw = edge_dst_raw[keep_edges]
+            edge_flags_raw = edge_flags_raw[keep_edges]
+            edge_dist_raw = edge_dist_raw[keep_edges]
+            valid_edges = int(edge_src_raw.size)
+            edge_src_pad, edge_dst_pad, edge_flags_pad = _pad_nav_edges(
+                edge_src_raw,
+                edge_dst_raw,
+                edge_flags_raw,
+                resolved_caps.edges,
+            )
     sight_table_j = jnp.asarray(_build_sight_table(sim_map, num_areas, resolved_caps.areas), dtype=jnp.bool_)
     obj_zones, spawn_zones, spawn_points, resupply_zones, rules = _build_zones_and_rules(
         sim_map,
@@ -410,17 +439,16 @@ def map_spec_from_world(
     if hull_from_simmesh:
         gc.collect()
         trim_heap()
-    target_indices = (
-        _collect_nav_target_indices(
-            centers_valid,
-            obj_zones,
-            spawn_zones,
-            edge_src=edge_src_raw,
-            edge_dst=edge_dst_raw,
-        )
-        if num_areas > max_all_pairs_areas
-        else None
+    objective_area_idx, all_target_indices = _resolve_nav_targets_and_objective_areas(
+        sim_map,
+        area_id_to_idx,
+        centers_valid,
+        obj_zones,
+        spawn_zones,
+        edge_src=edge_src_raw,
+        edge_dst=edge_dst_raw,
     )
+    target_indices = all_target_indices if num_areas > max_all_pairs_areas else None
     walk_next_j, walk_dist_j = _compute_walk_matrices_jax(
         num_areas,
         edge_src_raw,
@@ -470,6 +498,7 @@ def map_spec_from_world(
         breakable_valid=None if brk_valid is None else jnp.asarray(brk_valid, dtype=jnp.bool_),
         sight_bvh=sight_bvh,
         spawn_points=jnp.asarray(spawn_points, dtype=jnp.float32),
+        objective_area_idx=jnp.asarray(objective_area_idx, dtype=jnp.int32),
     )
 
     return MapSpec(
