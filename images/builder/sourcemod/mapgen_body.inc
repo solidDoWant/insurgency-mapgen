@@ -32,6 +32,7 @@
 // - `has_light`: the gun in the hands has a flashlight, by the game's own CINSWeapon::HasFlashlight: an upgrade of the gun,
 //   or the gun itself, gives it that ability in the theater. A laser is another ability and no light.
 // - `light_on`: that light is switched on (CINSWeapon::IsFlashlightOn). False without a light.
+// - `has_laser`, `laser_on`: the same for a laser sight (CINSWeapon::HasLasersights and IsLasersightsOn).
 
 // The bit of m_iPlayerFlags that says that the sights are up or on their way up.
 #define BODY_SIGHTS_FLAG (1 << 0)
@@ -325,6 +326,19 @@ void BodyAddHands(JSONObject body, int client, bool prone)
         bool light = weapon != -1 && HasEntProp(weapon, Prop_Send, "m_bFlashlightOn") && SDKCall(g_orderHasFlashlight, weapon);
         body.SetBool("has_light", light);
         body.SetBool("light_on", light && SDKCall(g_orderFlashlightOn, weapon));
+    }
+    if (g_orderHasLaser != null && g_orderLaserOn != null && g_orderParentWeapon != null)
+    {
+        // The game reads the laser of the entity it is asked about: with a launcher in the hands that must be the gun.
+        int gun = -1;
+        if (weapon != -1 && HasEntProp(weapon, Prop_Send, "m_bFlashlightOn"))
+        {
+            int parent = SDKCall(g_orderParentWeapon, weapon);
+            gun = parent > 0 ? parent : weapon;
+        }
+        bool laser = gun != -1 && SDKCall(g_orderHasLaser, gun);
+        body.SetBool("has_laser", laser);
+        body.SetBool("laser_on", laser && SDKCall(g_orderLaserOn, gun));
     }
     if (weapon == -1)
     {

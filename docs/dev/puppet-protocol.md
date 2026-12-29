@@ -379,7 +379,7 @@ The plugin sends this document. `schema_version` is the version of the wire form
     "crouch_share": 0.0, "sights": 0.0, "frags": 1, "throw_left": 0.0, "blind": 0.0, "deaf": 0.0,
     "deaf_share": 1.0, "suppression": 0.0, "on_ladder": false, "stance_changing": false, "gun_lowered": false,
     "fire_left": 0.0, "reload_time": 0.0, "crawl_blocks_reload": false, "in_zone": false,
-    "has_light": true, "light_on": false},
+    "has_light": true, "light_on": false, "has_laser": false, "laser_on": false},
    "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
 ```
 
@@ -445,6 +445,8 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
   - `light_on`: that flashlight is switched on now (`CINSWeapon::IsFlashlightOn`), whatever the last order was. It is
     false without a flashlight. The value is the switch of the gun: during a draw or a holster it can be true while the
     game shows no beam yet or any more.
+  - `has_laser`, `laser_on`: the same for a laser sight (`CINSWeapon::HasLasersights`, `CINSWeapon::IsLasersightsOn`).
+    With a launcher under a barrel in the hands, the plugin asks its gun.
 - A contact can have a `stance`, with the numbers of the `stance` of `body`.
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.
 - An observation can have a `team` field (2 is Security, 3 is Insurgents). An observation without it takes the `team` of the request. Any other value is refused with status 400. So one request can carry puppets of both teams. The plugin writes the `team` of the puppet in each observation, and the request's `team` is always 2. `allies` are the players of the team of the puppet, and `enemies` are the players of the other team.
