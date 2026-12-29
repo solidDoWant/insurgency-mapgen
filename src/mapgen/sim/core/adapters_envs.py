@@ -378,6 +378,8 @@ def _make_single_step_fn(
                 attacking_team=active_rules.attacking_team,
                 shaping=reward_shaping,
                 controlled_mask=active_mask,
+                tables=params,
+                move_xy=sim_action.move.move_xy,
             )
         info = _finalize_step_info(out.info, ctrl_obs, active_mask)
         if enable_pickups:
@@ -599,6 +601,8 @@ def _make_flat_env(
                     attacking_team=active_rules.attacking_team,
                     shaping=reward_shaping,
                     controlled_mask=active_mask,
+                    tables=params,
+                    move_xy=tick_action.move.move_xy,
                 )
             next_state = _select_lane_mask(was_done, carry.state, stepped_state)
             next_obs = jnp.where(was_done[:, None], carry.final_obs, step_obs)
@@ -941,6 +945,8 @@ def _make_flat_team_env(
                         out.info,
                         attacking_team=active_rules.attacking_team,
                         shaping=reward_shaping,
+                        tables=params,
+                        move_xy=tick_action.move.move_xy,
                     )[:, :n_att]
                 )
             next_carry = _StrideCarry(

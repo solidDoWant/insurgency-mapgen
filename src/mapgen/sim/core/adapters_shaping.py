@@ -16,12 +16,14 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.core.ballistics import RELOAD_NONE
 from mapgen.sim.core.state import (
     OUTCOME_ONGOING,
     TEAM_NONE,
     SimState,
     SimStaticTables,
 )
+from mapgen.sim.core.step_waypoints import _objective_zone_obs_flags
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +39,8 @@ class DenseRewardShaping:
     team_kill_penalty: float = -0.25
     nav_progress_scale: float = 0.0
     stage_time_bonus_scale: float = 0.0
+    ammo_round_cost: float = 0.001
+    stuck_wall_cost: float = 0.002
 
     def __post_init__(self) -> None:
         if self.damage_scale < 0.0:
@@ -57,11 +61,53 @@ class DenseRewardShaping:
             raise ValueError(f"nav_progress_scale must be >= 0.0, got {self.nav_progress_scale}")
         if self.stage_time_bonus_scale < 0.0:
             raise ValueError(f"stage_time_bonus_scale must be >= 0.0, got {self.stage_time_bonus_scale}")
+        if self.ammo_round_cost < 0.0:
+            raise ValueError(f"ammo_round_cost must be >= 0.0, got {self.ammo_round_cost}")
+        if self.stuck_wall_cost < 0.0:
+            raise ValueError(f"stuck_wall_cost must be >= 0.0, got {self.stuck_wall_cost}")
 
 
 DEFAULT_DENSE_SHAPING: Final = DenseRewardShaping()
 _NAV_PROGRESS_DELTA_CLIP: Final[float] = 120.0
 _NAV_DIST_FINITE_LIMIT: Final[float] = 1e8
+_STUCK_WALL_MIN_MOVE_CMD: Final[float] = 0.25
+_STUCK_WALL_MAX_HORIZ_SPEED: Final[float] = 10.0
+
+
+def _stuck_wall_per_agent(
+    prev_state: SimState,
+    next_state: SimState,
+    move_xy: jax.Array,
+    tables: SimStaticTables | None,
+) -> jax.Array:
+    """Return ``float32[B, A]`` indicator (1.0/0.0) for alive agents wedged into walls outside the objective."""
+    both_alive = prev_state.agents.alive & next_state.agents.alive
+    in_capture_zone, _, _ = _objective_zone_obs_flags(next_state, tables)
+    m = move_xy.astype(jnp.float32)
+    move_mag = jnp.hypot(m[..., 0], m[..., 1])
+    vel_xy = next_state.agents.vel[..., :2].astype(jnp.float32)
+    horiz_speed = jnp.hypot(vel_xy[..., 0], vel_xy[..., 1])
+    is_stuck = (
+        both_alive
+        & (~in_capture_zone)
+        & (move_mag > jnp.float32(_STUCK_WALL_MIN_MOVE_CMD))
+        & (horiz_speed < jnp.float32(_STUCK_WALL_MAX_HORIZ_SPEED))
+    )
+    return is_stuck.astype(jnp.float32)
+
+
+def _rounds_fired_per_agent(prev_state: SimState, next_state: SimState) -> jax.Array:
+    """Count rounds fired per agent ``[B, A]`` on ticks without reload or weapon slot change."""
+    prev_w = prev_state.agents.weapon
+    next_w = next_state.agents.weapon
+    both_alive = prev_state.agents.alive & next_state.agents.alive
+    same_slot = prev_w.slot == next_w.slot
+    no_reload = (prev_w.reload_kind == jnp.int8(RELOAD_NONE)) & (next_w.reload_kind == jnp.int8(RELOAD_NONE))
+    clip_delta = jnp.maximum(
+        prev_w.ammo_in_clip.astype(jnp.int32) - next_w.ammo_in_clip.astype(jnp.int32),
+        jnp.int32(0),
+    )
+    return jnp.where(both_alive & same_slot & no_reload, clip_delta, jnp.int32(0)).astype(jnp.float32)
 
 
 def _objective_nav_progress_per_agent(
@@ -138,6 +184,20 @@ def _objective_nav_progress_per_agent(
     return jnp.where(valid, delta, jnp.float32(0.0)).astype(jnp.float32)
 
 
+def _reduce_controlled_metric(
+    values_ba: jax.Array,
+    *,
+    controlled_agent: int,
+    controlled_mask: jax.Array | None,
+) -> jax.Array:
+    """Slice ``controlled_agent`` or average ``values_ba`` over ``controlled_mask`` to ``float32[B]``."""
+    vals = values_ba.astype(jnp.float32)
+    if controlled_mask is None:
+        return vals[:, controlled_agent]
+    mask_f = controlled_mask.astype(jnp.float32)
+    return jnp.sum(vals * mask_f, axis=-1) / jnp.maximum(jnp.sum(mask_f, axis=-1), jnp.float32(1.0))
+
+
 def compute_dense_step_shaping(
     prev_state: SimState,
     next_state: SimState,
@@ -149,6 +209,7 @@ def compute_dense_step_shaping(
     controlled_mask: jax.Array | None = None,
     tables: SimStaticTables | None = None,
     max_ticks: int | None = None,
+    move_xy: jax.Array | None = None,
 ) -> jax.Array:
     """Compute branchless float32 per-tick dense combat and objective shaping reward ``[B]``."""
     was_terminal = prev_state.objectives.outcome != jnp.int8(OUTCOME_ONGOING)
@@ -156,34 +217,25 @@ def compute_dense_step_shaping(
 
     raw_team_dmg = step_info.get("team_damage")
     raw_team_kills = step_info.get("team_kills")
-    if controlled_mask is None:
-        dmg = step_info["damage_dealt"][:, controlled_agent].astype(jnp.float32)
-        kills = step_info["kills"][:, controlled_agent].astype(jnp.float32)
-        deaths = step_info["deaths"][:, controlled_agent].astype(jnp.float32)
-        team_dmg = (
-            raw_team_dmg[:, controlled_agent].astype(jnp.float32) if raw_team_dmg is not None else jnp.zeros_like(dmg)
-        )
-        team_kills = (
-            raw_team_kills[:, controlled_agent].astype(jnp.float32)
-            if raw_team_kills is not None
-            else jnp.zeros_like(kills)
-        )
-    else:
-        mask_f = controlled_mask.astype(jnp.float32)
-        denom = jnp.maximum(jnp.sum(mask_f, axis=-1), jnp.float32(1.0))
-        dmg = jnp.sum(step_info["damage_dealt"].astype(jnp.float32) * mask_f, axis=-1) / denom
-        kills = jnp.sum(step_info["kills"].astype(jnp.float32) * mask_f, axis=-1) / denom
-        deaths = jnp.sum(step_info["deaths"].astype(jnp.float32) * mask_f, axis=-1) / denom
-        team_dmg = (
-            jnp.sum(raw_team_dmg.astype(jnp.float32) * mask_f, axis=-1) / denom
-            if raw_team_dmg is not None
-            else jnp.zeros_like(dmg)
-        )
-        team_kills = (
-            jnp.sum(raw_team_kills.astype(jnp.float32) * mask_f, axis=-1) / denom
-            if raw_team_kills is not None
-            else jnp.zeros_like(kills)
-        )
+    dmg = _reduce_controlled_metric(
+        step_info["damage_dealt"], controlled_agent=controlled_agent, controlled_mask=controlled_mask
+    )
+    kills = _reduce_controlled_metric(
+        step_info["kills"], controlled_agent=controlled_agent, controlled_mask=controlled_mask
+    )
+    deaths = _reduce_controlled_metric(
+        step_info["deaths"], controlled_agent=controlled_agent, controlled_mask=controlled_mask
+    )
+    team_dmg = (
+        _reduce_controlled_metric(raw_team_dmg, controlled_agent=controlled_agent, controlled_mask=controlled_mask)
+        if raw_team_dmg is not None
+        else jnp.zeros_like(dmg)
+    )
+    team_kills = (
+        _reduce_controlled_metric(raw_team_kills, controlled_agent=controlled_agent, controlled_mask=controlled_mask)
+        if raw_team_kills is not None
+        else jnp.zeros_like(kills)
+    )
 
     is_att = prev_state.agents.team[:, controlled_agent] == jnp.int8(attacking_team)
     team_sign = jnp.where(is_att, jnp.float32(1.0), jnp.float32(-1.0))
@@ -199,14 +251,11 @@ def compute_dense_step_shaping(
 
     nav_rew = jnp.zeros_like(dmg)
     if shaping.nav_progress_scale > 0.0 and tables is not None:
-        nav_delta_ba = _objective_nav_progress_per_agent(prev_state, next_state, tables)
-        if controlled_mask is None:
-            nav_delta = nav_delta_ba[:, controlled_agent]
-        else:
-            mask_f = controlled_mask.astype(jnp.float32)
-            nav_delta = jnp.sum(nav_delta_ba * mask_f, axis=-1) / jnp.maximum(
-                jnp.sum(mask_f, axis=-1), jnp.float32(1.0)
-            )
+        nav_delta = _reduce_controlled_metric(
+            _objective_nav_progress_per_agent(prev_state, next_state, tables),
+            controlled_agent=controlled_agent,
+            controlled_mask=controlled_mask,
+        )
         nav_rew = jnp.float32(shaping.nav_progress_scale) * jnp.where(is_att, nav_delta, jnp.float32(0.0))
 
     time_bonus = jnp.zeros_like(dmg)
@@ -218,6 +267,24 @@ def compute_dense_step_shaping(
         )
         time_bonus = jnp.float32(shaping.stage_time_bonus_scale) * team_sign * stage_cap.astype(jnp.float32) * rem_frac
 
+    ammo_cost = jnp.zeros_like(dmg)
+    if shaping.ammo_round_cost > 0.0:
+        rounds_fired = _reduce_controlled_metric(
+            _rounds_fired_per_agent(prev_state, next_state),
+            controlled_agent=controlled_agent,
+            controlled_mask=controlled_mask,
+        )
+        ammo_cost = jnp.float32(shaping.ammo_round_cost) * rounds_fired
+
+    stuck_cost = jnp.zeros_like(dmg)
+    if shaping.stuck_wall_cost > 0.0 and move_xy is not None:
+        stuck = _reduce_controlled_metric(
+            _stuck_wall_per_agent(prev_state, next_state, move_xy, tables),
+            controlled_agent=controlled_agent,
+            controlled_mask=controlled_mask,
+        )
+        stuck_cost = jnp.float32(shaping.stuck_wall_cost) * stuck
+
     shaped = (
         jnp.float32(shaping.damage_scale) * dmg
         + jnp.float32(shaping.kill_reward) * kills
@@ -228,6 +295,8 @@ def compute_dense_step_shaping(
         + jnp.float32(shaping.stage_complete_reward) * team_sign * stage_cap.astype(jnp.float32)
         + nav_rew
         + time_bonus
+        - ammo_cost
+        - stuck_cost
     )
     return (active_lane * shaped).astype(jnp.float32)
 
@@ -241,6 +310,7 @@ def compute_dense_step_shaping_per_agent(
     shaping: DenseRewardShaping,
     tables: SimStaticTables | None = None,
     max_ticks: int | None = None,
+    move_xy: jax.Array | None = None,
 ) -> jax.Array:
     """Compute branchless float32 per-agent combat and shared objective shaping ``[B, A]``."""
     was_terminal = prev_state.objectives.outcome != jnp.int8(OUTCOME_ONGOING)
@@ -281,6 +351,16 @@ def compute_dense_step_shaping_per_agent(
         )[:, None]
         time_bonus = jnp.float32(shaping.stage_time_bonus_scale) * team_sign * stage_cap.astype(jnp.float32) * rem_frac
 
+    ammo_cost = jnp.zeros_like(dmg)
+    if shaping.ammo_round_cost > 0.0:
+        ammo_cost = jnp.float32(shaping.ammo_round_cost) * _rounds_fired_per_agent(prev_state, next_state)
+
+    stuck_cost = jnp.zeros_like(dmg)
+    if shaping.stuck_wall_cost > 0.0 and move_xy is not None:
+        stuck_cost = jnp.float32(shaping.stuck_wall_cost) * _stuck_wall_per_agent(
+            prev_state, next_state, move_xy, tables
+        )
+
     shaped = (
         jnp.float32(shaping.damage_scale) * dmg
         + jnp.float32(shaping.kill_reward) * kills
@@ -291,6 +371,8 @@ def compute_dense_step_shaping_per_agent(
         + jnp.float32(shaping.stage_complete_reward) * team_sign * stage_cap.astype(jnp.float32)
         + nav_rew
         + time_bonus
+        - ammo_cost
+        - stuck_cost
     )
     active_agent = (prev_state.agents.active_mask & prev_state.agents.alive).astype(jnp.float32)
     return (active_lane * active_agent * shaped).astype(jnp.float32)
