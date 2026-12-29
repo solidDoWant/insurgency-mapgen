@@ -64,7 +64,14 @@ from mapgen.sim.core.state import (
     SimState,
     SimStaticTables,
 )
-from mapgen.sim.core.step import SimAction, _build_obs, sim_reset, sim_step
+from mapgen.sim.core.step import (
+    SimAction,
+    _build_obs,
+    mask_obs_indices,
+    obs_zero_mask_from_meta,
+    sim_reset,
+    sim_step,
+)
 from mapgen.sim.env_contract import PRNGKey
 from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_norm import RunningStats, normalize_obs
@@ -84,6 +91,7 @@ class _PolicyStaticMeta:
     action_dist: str
     level: str
     decision_stride: int
+    obs_zero_mask: tuple[int, ...] = ()
 
 
 class _ExamCarry(NamedTuple):
@@ -173,6 +181,7 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         action_dist=str(cfg.get("action_dist", "tanh_gaussian")),
         level=level,
         decision_stride=stride,
+        obs_zero_mask=obs_zero_mask_from_meta(meta),
     )
 
 
@@ -190,7 +199,8 @@ def _eval_policy_step(
     p = jax.lax.stop_gradient(params)
     norm_stats = jax.lax.stop_gradient(obs_norm)
     gru = GRUCellBlock(hidden_size=p_meta.hidden_dim)
-    flat_obs = _align_lower_obs(obs_b, p_meta.obs_dim, suffix=suffix_b)
+    obs_in = mask_obs_indices(obs_b, p_meta.obs_zero_mask) if p_meta.obs_zero_mask else obs_b
+    flat_obs = _align_lower_obs(obs_in, p_meta.obs_dim, suffix=suffix_b)
     normed = normalize_obs(flat_obs, norm_stats, clip=p_meta.obs_clip) if p_meta.use_obs_norm else flat_obs
     enc = jnp.tanh(jnp.tanh(normed @ p.enc_w1 + p.enc_b1) @ p.enc_w2 + p.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(p.gru, hidden_b, enc, done_b))

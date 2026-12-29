@@ -155,7 +155,7 @@ class CorePlayers:
         yaw = np.asarray([o.view[0] for o in observations], np.float32)
         lower_obs_dim = int(self.model.lower.policy.meta["obs_dim"])
         with jax.default_device(jax.devices("cpu")[0]):
-            vectors = input_vectors(observations, self.model.team, self.spec, self.model)
+            vectors = input_vectors(observations, self.model.team, self.spec, self.model.lower)
             if int(vectors.shape[-1]) + L1_DIRECTIVE_DIM == lower_obs_dim:
                 dir_obs = self._project_directive(directive, jnp.asarray(pos_xy), jnp.asarray(yaw))
                 l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)

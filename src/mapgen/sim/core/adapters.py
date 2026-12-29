@@ -81,6 +81,7 @@ from mapgen.sim.core.step import (
     _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
+    mask_l0_macro_obs,
     obs_dim,
     randomize_episode_round_clock,
     randomize_episode_stage,
@@ -1299,6 +1300,7 @@ def _make_reset_fn(
     max_defenders: int | None = None,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    mask_l0_macro: bool = False,
 ) -> ResetFn[SimState, jax.Array, SimStaticTables]:
     """Build the flat-adapter reset closure handling mask, pickup, gear, and defender-count setup."""
     enable_pickups = pickup_order_prob > 0.0
@@ -1358,6 +1360,8 @@ def _make_reset_fn(
             include_pickup_obs=enable_pickups,
             include_gear_obs=gear_toggles,
         )
+        if mask_l0_macro:
+            obs = mask_l0_macro_obs(obs)
         return state, obs
 
     return reset_fn
@@ -1489,6 +1493,7 @@ def _make_single_step_fn(
     pickup_reward: float,
     enable_gear_toggles: bool = False,
     reward_shaping: DenseRewardShaping | None = None,
+    mask_l0_macro: bool = False,
 ) -> StepFn[SimState, jax.Array, SimStaticTables]:
     """Build the single-tick flat step closure with optional pickup-order and gear-toggle tracking."""
 
@@ -1542,6 +1547,8 @@ def _make_single_step_fn(
             include_pickup_obs=enable_pickups,
             include_gear_obs=enable_gear_toggles,
         )
+        if mask_l0_macro:
+            ctrl_obs = mask_l0_macro_obs(ctrl_obs)
         ctrl_reward = out.reward[:, controlled_agent].astype(jnp.float32)
         if reward_shaping is not None:
             ctrl_reward = ctrl_reward + compute_dense_step_shaping(
@@ -1594,6 +1601,7 @@ def _make_flat_env(
     reward_shaping: DenseRewardShaping | None = None,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    mask_l0_macro: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
     if decision_stride < 1:
@@ -1656,6 +1664,7 @@ def _make_flat_env(
         max_defenders=max_defenders,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
+        mask_l0_macro=mask_l0_macro,
     )
 
     _raw_single_step = _make_single_step_fn(
@@ -1675,6 +1684,7 @@ def _make_flat_env(
         pickup_reward=pickup_reward,
         enable_gear_toggles=gear_toggles,
         reward_shaping=reward_shaping,
+        mask_l0_macro=mask_l0_macro,
     )
 
     def _raw_strided_step(
@@ -1741,12 +1751,24 @@ def _make_flat_env(
             )
             was_done = carry.done
             active = ~was_done
-            step_obs = _extract_commander_obs(
-                out.obs,
-                stepped_state,
-                controlled_agent=controlled_agent,
-                controlled_mask=active_mask,
-                include_gear_obs=gear_toggles,
+            step_obs = (
+                mask_l0_macro_obs(
+                    _extract_commander_obs(
+                        out.obs,
+                        stepped_state,
+                        controlled_agent=controlled_agent,
+                        controlled_mask=active_mask,
+                        include_gear_obs=gear_toggles,
+                    )
+                )
+                if mask_l0_macro
+                else _extract_commander_obs(
+                    out.obs,
+                    stepped_state,
+                    controlled_agent=controlled_agent,
+                    controlled_mask=active_mask,
+                    include_gear_obs=gear_toggles,
+                )
             )
             step_reward = out.reward[:, controlled_agent].astype(jnp.float32)
             if reward_shaping is not None:
@@ -1870,6 +1892,7 @@ def make_level0_env(
             pickup_reward=pickup_reward,
             gear_toggles=gear_toggles,
             randomize_round_clock=randomize_round_clock,
+            mask_l0_macro=True,
         )
         return wrap_level0_env_with_synthetic_directives(
             base_spec,
@@ -1895,6 +1918,7 @@ def make_level0_env(
         pickup_reward=pickup_reward,
         gear_toggles=gear_toggles,
         randomize_round_clock=randomize_round_clock,
+        mask_l0_macro=True,
     )
 
 
