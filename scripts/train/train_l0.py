@@ -7,7 +7,6 @@ import argparse
 import dataclasses
 import json
 import math
-import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -31,6 +30,7 @@ from _common import (  # noqa: E402
     LATEST_CHECKPOINT_NAME,
     SUMMARY_FILENAME,
     ExamBaselineCache,
+    ReplayExportHandle,
     _snapshot_best,
     _sync_dashboard_exams,
     add_common_cli_args,
@@ -606,7 +606,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_score = -math.inf
     best_step = 0
     pass_records: list[dict[str, Any]] = []
-    replay_exports: list[tuple[str, subprocess.Popen[bytes]]] = []
+    replay_exports: list[tuple[str, ReplayExportHandle]] = []
 
     for pass_idx in range(args.passes):
         stage: L0CurriculumPass | None = curriculum_pass_for_index(pass_idx) if args.use_curriculum else None
