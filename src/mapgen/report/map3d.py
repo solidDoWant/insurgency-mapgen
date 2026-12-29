@@ -24,6 +24,7 @@ from typing import Final, NamedTuple
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.report import assets
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.sim.map import MAX_RANGE, SimMap
 from mapgen.sim.regions import (
@@ -259,7 +260,7 @@ def write_page(names: Sequence[str], out: Path, dashboard: bool = False) -> list
         (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")
         written.append(out / asset)
     written.extend(write_icons(out))
-    (out / PAGE).write_text(page_html(names, dashboard), encoding="utf-8")
+    (out / PAGE).write_text(assets.stamp(page_html(names, dashboard)), encoding="utf-8")
     written.append(out / PAGE)
     return written
 

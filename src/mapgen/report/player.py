@@ -753,8 +753,10 @@ def embed(document: Any) -> str:
     return text
 
 
-def page_body(folder: Path, live: bool) -> str:
-    """The body of the player page; the script reads the embedded data and the query of the address."""
+def page_body(folder: Path, live: bool, has_3d: bool = False) -> str:
+    """The body of the player page; the script reads the embedded data and the query of the address.
+
+    Without `has_3d` there is no 3D viewer beside the page, and the script never loads one."""
     data = player_data(folder)
     if not data["checkpoints"]:
         return '<h1>Replay player</h1><p class="muted">No replays yet.</p>'
@@ -881,7 +883,8 @@ def page_body(folder: Path, live: bool) -> str:
         '<p id="log-note" class="muted"></p><div id="log-rows"></div></div>'
     )
     return (
-        f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
+        f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}" '
+        f'data-has-3d="{"yes" if has_3d else "no"}">'
         f"{header}{bar}{keys_help}{end_strip}"
         '<div class="panel" id="match-banner" hidden><p id="match-line"></p><p id="bot-card" hidden>'
         '<span id="bot-card-text"></span> <button type="button" class="btn" data-card="follow">Follow 3P</button> '

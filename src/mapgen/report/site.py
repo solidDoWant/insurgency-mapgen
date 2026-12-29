@@ -29,8 +29,8 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import quote
 
+from mapgen.report import assets, map3d, player
 from mapgen.report import dashboard as base
-from mapgen.report import map3d, player
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.report.site_concentration import concentration_charts
@@ -1949,7 +1949,7 @@ def _episode_redirect(run: Run, step: int, k: str) -> str:
 
 
 def player_page(run: Run, live: bool = False) -> str:
-    page = _page(run, "Replay player", "checkpoints.html", player.page_body(run.folder, live))
+    page = _page(run, "Replay player", "checkpoints.html", player.page_body(run.folder, live, has_3d=run.viewer))
     return page.replace(
         '<script src="site.js"></script>', f'<script src="site.js"></script><script src="{player.SCRIPT}"></script>', 1
     )
@@ -1992,7 +1992,7 @@ def write_site(
     out.mkdir(parents=True, exist_ok=True)
     written = []
     for name, text in sorted(files.items()):
-        (out / name).write_text(text, encoding="utf-8")
+        (out / name).write_text(assets.stamp(text), encoding="utf-8")
         written.append(out / name)
     for asset in ASSETS:
         (out / asset).write_text(

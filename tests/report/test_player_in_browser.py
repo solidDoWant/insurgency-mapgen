@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -513,3 +514,40 @@ def test_a_key_pressed_in_the_3d_frame_moves_both_views(browser: Browser, player
         page.settle(400)
         assert _frame(page) == 1
         assert page.evaluate("window.view3dState")["frame"] == 1
+
+
+ERRORS = '<script>window.errors=[];addEventListener("error",function(e){errors.push(e.message)})</script>'
+
+
+def test_the_3d_viewer_with_missing_nodes_throws_nothing(browser: Browser, tmp_path: Path) -> None:
+    from mapgen.report import map3d  # noqa: PLC0415
+    from tests.report.map3d_fixture import write_export  # noqa: PLC0415
+
+    write_export(tmp_path / "export")
+    map3d.write_viewer(tmp_path / "export", tmp_path / "viewer")
+    path = tmp_path / "viewer" / map3d.PAGE
+    text = re.sub(r' id="(?!view")', ' data-gone="', path.read_text(encoding="utf-8"))
+    path.write_text(text.replace("<head>", f"<head>{ERRORS}", 1), encoding="utf-8")
+    with browser.open(path.as_uri(), 1280, 800) as page:
+        page.settle(1500)
+        assert page.evaluate("window.errors") == []
+        assert page.evaluate("typeof window.map3d") == "object"
+
+
+def test_a_map_that_does_not_arrive_can_be_asked_for_again(browser: Browser, tmp_path: Path) -> None:
+    from mapgen.report import map3d  # noqa: PLC0415
+    from tests.report.map3d_fixture import write_export  # noqa: PLC0415
+
+    write_export(tmp_path / "export")
+    map3d.write_viewer(tmp_path / "export", tmp_path / "viewer")
+    (data,) = (tmp_path / "viewer" / map3d.DATA_FOLDER).glob("*.js")
+    held = data.read_bytes()
+    data.unlink()
+    with browser.open((tmp_path / "viewer" / map3d.PAGE).as_uri(), 1280, 800) as page:
+        page.settle(1500)
+        assert page.count("#map-error button") == 1
+        data.write_bytes(held)
+        page.click("#map-error button")
+        page.settle(1500)
+        assert page.count("#map-error") == 0
+        assert page.evaluate("map3d.state().meshFaces") == 4

@@ -464,7 +464,7 @@ def _player_page(
             "checkpoints": [{"step": 1, "dt": 0.1, "stage": "level0", "kind": "aim", "task": "", "maps": {},
                              "episodes": [episode]}]}  # fmt: skip
     with mock.patch.object(player, "player_data", return_value=data):
-        body = player.page_body(tmp_path, False)
+        body = player.page_body(tmp_path, False, has_3d=True)
     script = Path(player.__file__).parent / "templates" / "site" / "player.js"
     (tmp_path / "site" / "player.js").write_text(script.read_text(encoding="utf-8"), encoding="utf-8")
     page = tmp_path / "site" / "player.html"

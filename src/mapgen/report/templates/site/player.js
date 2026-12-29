@@ -2,35 +2,58 @@
 // The replay player. All data comes from the JSON embedded in the page; every text from the run folder is
 // written with textContent, never built into markup. Compare mode draws two checkpoints with one clock.
 (function () {
+  // A node that the page lacks (an older or newer page than this script) is stood in for by a detached one of the
+  // same kind, so no step throws. The stand-in starts like the node of a fresh page.
+  var STUBS = { "canvas-a": ["canvas"], "canvas-b": ["canvas"], timeline: ["canvas"], view3d: ["iframe"],
+    "pick-a": ["select"], "pick-b": ["select"], "pick-episode": ["select"], "pick-map-filter": ["select"],
+    "pick-bot": ["select"], "pick-side": ["select"], "log-player": ["select"], "wall-pin": ["select"],
+    speed: ["select"], scrub: ["input", "range"], "past-end": ["input", "checkbox"], "show-shots": ["input", "checkbox"],
+    "cam-eye": ["input", "checkbox"], "cam-follow": ["input", "checkbox", true], "layer-route": ["input", "checkbox", true],
+    "layer-bot": ["input", "checkbox", true], "layer-target": ["input", "checkbox", true] };
+  var stubs = {};
+  function byId(id) {
+    var node = document.getElementById(id) || stubs[id];
+    if (node) { return node; }
+    var kind = STUBS[id] || ["div"];
+    node = stubs[id] = document.createElement(kind[0]);
+    if (kind[1]) { node.type = kind[1]; node.checked = !!kind[2]; }
+    if (id === "speed") { node.add(new Option("1x", "1", true, true)); }
+    // Some steps go to the parent and write the text after the node, so it has both.
+    var parent = document.createElement("div");
+    parent.appendChild(node); parent.appendChild(document.createTextNode(""));
+    return node;
+  }
   var holder = document.getElementById("player-data");
   var root = document.getElementById("player");
   if (!holder || !root) { return; }
   var DATA = JSON.parse(holder.textContent);
   var CAN_REBUILD = root.getAttribute("data-rebuild") === "yes";
   var query = new URLSearchParams(location.search);
+  // Without a 3D viewer beside the page only the 2D view is offered; `viewer=` in the address names one.
+  var HAS_3D = root.getAttribute("data-has-3d") !== "no" || query.has("viewer");
   var checkpoints = DATA.checkpoints;
-  var picks = { a: document.getElementById("pick-a"), b: document.getElementById("pick-b"),
-    episode: document.getElementById("pick-episode"), map: document.getElementById("pick-map-filter") };
-  var scrub = document.getElementById("scrub");
-  var speed = document.getElementById("speed");
-  var playButton = document.getElementById("play");
-  var frameText = document.getElementById("frame-text");
-  var pickBot = document.getElementById("pick-bot");
-  var pickSide = document.getElementById("pick-side");
+  var picks = { a: byId("pick-a"), b: byId("pick-b"),
+    episode: byId("pick-episode"), map: byId("pick-map-filter") };
+  var scrub = byId("scrub");
+  var speed = byId("speed");
+  var playButton = byId("play");
+  var frameText = byId("frame-text");
+  var pickBot = byId("pick-bot");
+  var pickSide = byId("pick-side");
   var rebuild = document.getElementById("rebuild");
-  var inspectorNote = document.getElementById("inspector-note");
-  var fieldsBox = document.getElementById("inspector-fields");
-  var timelineBox = document.getElementById("timeline-box");
-  var headerLine = document.getElementById("header-line");
-  var headerTask = document.getElementById("header-task");
-  var headerResult = document.getElementById("header-result");
-  var timeline = document.getElementById("timeline");
-  var marksBox = document.getElementById("marks");
-  var pastEnd = document.getElementById("past-end");
-  var endStrip = document.getElementById("end-strip");
-  var endLive = document.getElementById("end-live");
-  var endFrozen = document.getElementById("end-frozen");
-  var endNote = document.getElementById("end-note");
+  var inspectorNote = byId("inspector-note");
+  var fieldsBox = byId("inspector-fields");
+  var timelineBox = byId("timeline-box");
+  var headerLine = byId("header-line");
+  var headerTask = byId("header-task");
+  var headerResult = byId("header-result");
+  var timeline = byId("timeline");
+  var marksBox = byId("marks");
+  var pastEnd = byId("past-end");
+  var endStrip = byId("end-strip");
+  var endLive = byId("end-live");
+  var endFrozen = byId("end-frozen");
+  var endNote = byId("end-note");
   var BOT_NAMES = ["Bot 0 (learner)", "Bot 1 (target)"];
   function namesOf(ep) {
     if (!ep || !ep.players) { return BOT_NAMES; }
@@ -194,30 +217,30 @@
       var i = Math.min(Math.floor(state.frame), v.ep.bot.length - 1);
       lines.push((views.b.ep ? "Step " + v.ck.step + ": " : "") + matchText(v, i));
     });
-    var box = document.getElementById("match-banner"), card = document.getElementById("bot-card");
+    var box = byId("match-banner"), card = byId("bot-card");
     var ep = views[state.side].ep, chosen = !!(state.picked && ep && ep.players);
     var changed = box.hidden !== !lines.length || card.hidden !== !chosen;
     box.hidden = !lines.length;
-    document.getElementById("match-line").textContent = lines.join("  |  ");
+    byId("match-line").textContent = lines.join("  |  ");
     card.hidden = !chosen;
-    document.getElementById("bot-card-text").textContent =
+    byId("bot-card-text").textContent =
       chosen ? cardText(ep, state.bot, Math.min(Math.floor(state.frame), ep.bot.length - 1)) : "";
     if (changed) { fitStage(); }
   }
   var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
   var views = {
-    a: { canvas: document.getElementById("canvas-a"), title: document.getElementById("title-a"),
-      score: document.getElementById("score-a"), note: document.getElementById("note-a"),
-      box: document.getElementById("canvas-a").parentNode, ep: null, ck: null },
-    b: { canvas: document.getElementById("canvas-b"), title: document.getElementById("title-b"),
-      score: document.getElementById("score-b"), note: document.getElementById("note-b"),
-      box: document.getElementById("view-b"), ep: null, ck: null }
+    a: { canvas: byId("canvas-a"), title: byId("title-a"),
+      score: byId("score-a"), note: byId("note-a"),
+      box: byId("canvas-a").parentNode, ep: null, ck: null },
+    b: { canvas: byId("canvas-b"), title: byId("title-b"),
+      score: byId("score-b"), note: byId("note-b"),
+      box: byId("view-b"), ep: null, ck: null }
   };
 
   // The 3D view: the 3D map viewer in a frame. The player sends it the episode once and the frame on every draw;
   // the viewer sends back what it shows, kept in `window.view3dState` for the browser tests.
-  var view3d = { box: document.getElementById("view3d-box"), frame: document.getElementById("view3d"),
-    stage: document.getElementById("stage"), ready: false, sent: null, mode: "both" };
+  var view3d = { box: byId("view3d-box"), frame: byId("view3d"),
+    stage: byId("stage"), ready: false, sent: null, mode: "both" };
   window.view3dState = null;
   function viewerAddress() {
     var wanted = query.get("viewer") || "map3d.html";
@@ -280,7 +303,7 @@
     }
   });
   view3d.frame.addEventListener("load", function () { view3d.ready = true; view3d.sent = null; sync3d(); });
-  var camFollow = document.getElementById("cam-follow"), camEye = document.getElementById("cam-eye");
+  var camFollow = byId("cam-follow"), camEye = byId("cam-eye");
   // A replay with every player has its camera modes here; a two-bot replay has the two checkboxes.
   var camMode = "follow", CAMERA_ORDER = ["free", "follow", "eye", "top"];
   var camButtons = Array.prototype.slice.call(document.querySelectorAll("[data-cam]"));
@@ -312,13 +335,13 @@
   }
   camFollow.addEventListener("change", function () { if (camFollow.checked) { camEye.checked = false; } sendCamera(); });
   camEye.addEventListener("change", function () { if (camEye.checked) { camFollow.checked = false; } sendCamera(); });
-  document.getElementById("focus-bot").addEventListener("click", function () {
+  byId("focus-bot").addEventListener("click", function () {
     camEye.checked = false; camFollow.checked = true; sendCamera("bot");
   });
-  document.getElementById("focus-region").addEventListener("click", function () {
+  byId("focus-region").addEventListener("click", function () {
     camEye.checked = false; camFollow.checked = false; sendCamera("region");
   });
-  document.getElementById("focus-target").addEventListener("click", function () {
+  byId("focus-target").addEventListener("click", function () {
     camEye.checked = false; camFollow.checked = false; sendCamera("target");
   });
   // Switch the 3D camera to following the bot (or off); other code on the page can call this.
@@ -328,21 +351,22 @@
     sendCamera(on ? "bot" : null);
   };
   function setMode(mode) {
+    if (!HAS_3D) { mode = "2d"; }
     view3d.mode = mode;
     view3d.stage.setAttribute("data-mode", mode);
     ["2d", "3d", "both"].forEach(function (m) {
-      document.getElementById("mode-" + m).setAttribute("aria-pressed", String(m === mode));
+      byId("mode-" + m).setAttribute("aria-pressed", String(m === mode));
     });
-    document.getElementById("camera-tools").hidden = mode === "2d";
+    byId("camera-tools").hidden = mode === "2d";
     if (shows3d() && !view3d.frame.getAttribute("src")) {
       var address = viewerAddress();
       if (address) { view3d.frame.setAttribute("src", address); }
-      else { document.getElementById("view3d-note").textContent = "The viewer address is not usable."; }
+      else { byId("view3d-note").textContent = "The viewer address is not usable."; }
     }
     sync3d();
   }
   ["2d", "3d", "both"].forEach(function (m) {
-    document.getElementById("mode-" + m).addEventListener("click", function () { setMode(m); });
+    byId("mode-" + m).addEventListener("click", function () { setMode(m); });
   });
   function option(select, value, text) {
     var o = document.createElement("option");
@@ -613,12 +637,12 @@
     return best;
   }
   function wallPin() {
-    var pin = document.getElementById("wall-pin");
+    var pin = byId("wall-pin");
     return pin && pin.value !== "follow" ? Number(pin.value) : null;
   }
   // Fills the pin choice with the slice heights of the maps on screen; "follow the bot" is the default.
   function fillWallPin() {
-    var pin = document.getElementById("wall-pin");
+    var pin = byId("wall-pin");
     if (!pin) { return; }
     var heights = [];
     ["a", "b"].forEach(function (side) {
@@ -641,7 +665,7 @@
     });
     pin.value = heights.map(String).indexOf(keep) >= 0 ? keep : "follow";
   }
-  document.getElementById("wall-pin").addEventListener("change", function () { draw(); });
+  byId("wall-pin").addEventListener("change", function () { draw(); });
   function strokeSlice(g, slice, to, color, width) {
     g.strokeStyle = color; g.lineWidth = width;
     g.beginPath();
@@ -717,7 +741,7 @@
   // The three path layers. Each point of a path is shaded by its frame over the whole episode, from light to dark,
   // so the order of overlapping segments shows and one shade is one moment on every path.
   var LAYERS = DATA.path_layers;
-  function layerOn(key) { return document.getElementById("layer-" + key).checked; }
+  function layerOn(key) { return byId("layer-" + key).checked; }
   function shadeAt(layer, frame, count) {
     var ramp = layer.ramp, t = count > 1 ? frame / (count - 1) : 0;
     return ramp[Math.max(0, Math.min(ramp.length - 1, Math.round(t * (ramp.length - 1))))];
@@ -782,7 +806,7 @@
     return hit.name + ": frame " + hit.frame + ", " + (hit.frame * dt).toFixed(1) + " s (click to jump here)";
   }
   LAYERS.forEach(function (layer) {
-    document.getElementById("layer-" + layer.key).addEventListener("change", function () { draw(); });
+    byId("layer-" + layer.key).addEventListener("change", function () { draw(); });
   });
 
   // On a wide screen the map canvas takes the pixels of its box, so the map fills it with no empty band.
@@ -793,7 +817,7 @@
   }
   // The views take the viewport height below the header and the control bar, so no scrolling is needed to see them.
   function fitStage() {
-    var stage = document.getElementById("stage");
+    var stage = byId("stage");
     if (window.innerWidth <= 1000) { stage.style.height = ""; sideColumn.style.height = ""; return; }
     var top = stage.getBoundingClientRect().top + window.scrollY;
     stage.style.height = Math.max(420, window.innerHeight - top - 10) + "px";
@@ -804,7 +828,7 @@
   // Controls and legend marks that belong to the target are hidden when no episode on show has one.
   function showTargetControls() {
     var any = ["a", "b"].some(function (side) {
-      var shown = side === "a" || !document.getElementById("view-b").hidden;
+      var shown = side === "a" || !byId("view-b").hidden;
       return shown && views[side].ep && views[side].ep.has_target !== false;
     });
     document.querySelectorAll("[data-needs-target]").forEach(function (node) { node.hidden = !any; });
@@ -815,16 +839,16 @@
     document.querySelectorAll("[data-old-only]").forEach(function (node) { node.hidden = allMany; });
     pickSide.hidden = allMany && state.stepB === null;
   }
-  var sideColumn = document.getElementById("side");
+  var sideColumn = byId("side");
   // The side roster of a replay with every player: A0.. and D0.., each with its health, stance and state.
-  var roster = document.getElementById("roster"), rosterRows = [], rosterOf = null;
+  var roster = byId("roster"), rosterRows = [], rosterOf = null;
   function span(parent, name) {
     var node = document.createElement("span");
     node.className = name; parent.appendChild(node);
     return node;
   }
   function buildRoster(pl) {
-    var boxes = [document.getElementById("roster-a"), document.getElementById("roster-d")], ids = idsOf(pl);
+    var boxes = [byId("roster-a"), byId("roster-d")], ids = idsOf(pl);
     boxes.forEach(function (box) { box.replaceChildren(); });
     rosterRows = pl.list.map(function (p, k) {
       var row = document.createElement("button");
@@ -860,8 +884,8 @@
 
   // The log of the match beside the views: every event the replay holds, in order of time, filtered by type and
   // player. The rows of the latest moment at or before the frame are marked and kept in sight.
-  var logRows = document.getElementById("log-rows"), logNote = document.getElementById("log-note");
-  var logPlayer = document.getElementById("log-player");
+  var logRows = byId("log-rows"), logNote = byId("log-note");
+  var logPlayer = byId("log-player");
   var logTypes = Array.prototype.slice.call(document.querySelectorAll("[data-log]"));
   var logOf = null, logDt = 0, logShown = [], logNow = [0, 0];
   function logText(ep, e, weapons) {
@@ -948,7 +972,7 @@
   logPlayer.addEventListener("change", refilter);
 
   // The kills, deaths and captures of the whole match, under the frame slider.
-  var eventBox = document.getElementById("event-marks"), eventsOf = null;
+  var eventBox = byId("event-marks"), eventsOf = null;
   var MATCH_EVENTS = ["kill", "death", "capture"];
   function matchEvents() {
     var ep = views[state.side].ep;
@@ -965,7 +989,7 @@
     return name(e.bot) + " died" + (e.killer === undefined ? "" : ", killed by " + name(e.killer)) + when;
   }
   function drawEvents() {
-    var ep = views[state.side].ep, pl = ep && ep.players, bar = document.getElementById("player-bar");
+    var ep = views[state.side].ep, pl = ep && ep.players, bar = byId("player-bar");
     bar.classList.toggle("core", !!pl);
     eventBox.hidden = !pl;
     if (!pl) { return; }
@@ -1003,7 +1027,7 @@
     drawEvents();
     drawLog();
     LAYERS.forEach(function (layer) {
-      document.getElementById("layer-" + layer.key).parentNode.lastChild.textContent = " " + pathName(views[state.side].ep, layer);
+      byId("layer-" + layer.key).parentNode.lastChild.textContent = " " + pathName(views[state.side].ep, layer);
     });
     var b = bounds();
     ["a", "b"].forEach(function (side) {
@@ -1163,7 +1187,7 @@
 
   // The marks of the picked player. Of a replay with every player the shots are left out unless asked for: there
   // are far too many of them to read.
-  var showShots = document.getElementById("show-shots");
+  var showShots = byId("show-shots");
   function marksOf(ep) {
     var list = ep.marks[String(state.bot)] || [];
     return ep.players && !showShots.checked ? list.filter(function (m) { return m.type !== "shot"; }) : list;
@@ -1277,8 +1301,8 @@
   });
   picks.episode.addEventListener("change", function () { state.episode = parseInt(picks.episode.value, 10); select(); });
   scrub.addEventListener("input", function () { jump(parseInt(scrub.value, 10)); });
-  document.getElementById("back").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) - 1); });
-  document.getElementById("forward").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) + 1); });
+  byId("back").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) - 1); });
+  byId("forward").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) + 1); });
 
 
   // Keyboard controls, as in a video player; the 3D viewer forwards the same keys from its frame, so both views
@@ -1318,8 +1342,8 @@
     return true;
   }
   window.playerKey = handleKey;
-  var keysHelp = document.getElementById("keys-help");
-  document.getElementById("keys-button").addEventListener("click", function () { keysHelp.hidden = !keysHelp.hidden; });
+  var keysHelp = byId("keys-help");
+  byId("keys-button").addEventListener("click", function () { keysHelp.hidden = !keysHelp.hidden; });
   window.addEventListener("keydown", function (e) {
     var tag = e.target && e.target.tagName;
     if (e.ctrlKey || e.metaKey || e.altKey || tag === "SELECT" || tag === "TEXTAREA" ||
@@ -1374,6 +1398,10 @@
 
   fillPickers();
   select();
+  if (!HAS_3D) {
+    [byId("mode-3d"), byId("mode-both")].concat(Array.prototype.slice.call(document.querySelectorAll("[data-card]")))
+      .forEach(function (button) { button.disabled = true; button.title = "No 3D maps on this page."; });
+  }
   setMode("both");
   fitStage();
   draw();

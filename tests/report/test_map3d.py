@@ -5,13 +5,15 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
+import urllib.request
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from mapgen.geometry import collision
-from mapgen.report import map3d
+from mapgen.report import assets, live, map3d
 from mapgen.sim.record import write_npz
 from mapgen.sim.regions import MESH_SCHEMA, MESH_VERSION, RegionError, load_exported_sources
 from tests.report.map3d_fixture import NAME, PROP_FACES, SEES, write_export
@@ -218,3 +220,23 @@ def test_an_anchor_that_is_not_an_area_is_an_error(tmp_path: Path) -> None:
     write_export(tmp_path / "export")
     with pytest.raises(RegionError):
         map3d.write_viewer(tmp_path / "export", tmp_path / "v", [map3d.RegionRequest(0, NAME, 12345)])
+
+
+def test_the_served_viewer_is_written_again_when_the_assets_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_export(tmp_path / "export")
+    server = live.make_server(RUN, 0, maps_dir=tmp_path / "export")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/{map3d.PAGE}"
+    try:
+        with urllib.request.urlopen(url) as response:
+            assert f"map3d.js?v={assets.version()}".encode() in response.read()
+        monkeypatch.setattr(assets, "version", lambda: "changed")
+        with urllib.request.urlopen(url) as response:
+            assert b"map3d.js?v=changed" in response.read()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

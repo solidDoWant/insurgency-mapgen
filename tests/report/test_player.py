@@ -184,7 +184,7 @@ def test_the_live_server_serves_the_player_and_its_script(base_url: str) -> None
     status, page = _get(base_url + "/player.html?a=4000")
     assert status == 200
     assert b'data-rebuild="yes"' in page
-    assert b'src="player.js"' in page
+    assert b'src="player.js?v=' in page
     assert _get(base_url + "/player.js")[0] == 200
 
 

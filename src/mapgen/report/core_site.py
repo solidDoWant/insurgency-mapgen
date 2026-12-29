@@ -258,7 +258,7 @@ def build_pages(folder: Path, crumb: tuple[str, str] | None = None, viewer: bool
             crumb,
             "Replay player",
             "checkpoints.html",
-            player.page_body(folder, False),  # no re-simulation: a core replay already holds every field
+            player.page_body(folder, False, has_3d=viewer),  # no re-simulation: a core replay holds every field
             viewer=viewer,
         )
         script = f'<script src="site.js"></script><script src="{player.SCRIPT}"></script>'
