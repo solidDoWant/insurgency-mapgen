@@ -6,7 +6,7 @@ JAX array allocation at import time.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -32,6 +32,16 @@ WAYPOINT_REACH_RADIUS: Final[float] = 24.0
 WAYPOINT_MAX_Z_DIFF: Final[float] = 96.0
 WAYPOINT_MAX_XY_DIST: Final[float] = 600.0
 WAYPOINT_SEGMENT_MAX_XY_STEP: Final[float] = 128.0
+WAYPOINT_STUCK_MIN_XY_PROGRESS: Final[float] = 48.0
+WAYPOINT_STUCK_TICKS: Final[int] = 20
+
+
+class WaypointStepOut(NamedTuple):
+    """Updated per-agent held nav waypoint and stuck-recovery progress state."""
+
+    waypoint_area_idx: jax.Array  # int32[B, A]
+    waypoint_anchor_pos: jax.Array  # float32[B, A, 3]
+    waypoint_stuck_ticks: jax.Array  # int32[B, A]
 
 
 def _ego_dir_and_dist(
@@ -129,33 +139,83 @@ def _waypoint_segment_reach_xy(
     return jnp.where(seg_valid, seg_d_xy, d_xy)
 
 
-def advance_waypoint_area_idx(
+def _apply_stuck_recovery(
+    agents: AgentState,
+    *,
+    pos: jax.Array,
+    cur_area: jax.Array,
+    area_cap: int,
+    prev_wp: jax.Array,
+    fresh_wp: jax.Array,
+    need_new: jax.Array,
+    live: jax.Array,
+) -> WaypointStepOut:
+    """Apply per-agent XY progress tracking and stuck-waypoint recovery."""
+    prev_anchor = agents.waypoint_anchor_pos.astype(jnp.float32)
+    anchor_valid = jnp.all(jnp.isfinite(prev_anchor), axis=-1)
+    anchor_dist_xy = jnp.linalg.norm(pos[..., :2] - prev_anchor[..., :2], axis=-1)
+    made_progress = anchor_valid & (anchor_dist_xy >= jnp.float32(WAYPOINT_STUCK_MIN_XY_PROGRESS))
+    cand_stuck = jnp.where(
+        made_progress | (~anchor_valid),
+        jnp.int32(0),
+        agents.waypoint_stuck_ticks.astype(jnp.int32) + jnp.int32(1),
+    )
+    stuck_trigger = live & (~need_new) & (cand_stuck >= jnp.int32(WAYPOINT_STUCK_TICKS))
+
+    cur_area_valid = (cur_area >= 0) & (cur_area < area_cap)
+    recover_wp = jnp.where(cur_area_valid, cur_area, fresh_wp)
+    next_wp = jnp.where(stuck_trigger, recover_wp, jnp.where(need_new, fresh_wp, prev_wp))
+    next_wp = jnp.where(live, next_wp, jnp.int32(NO_INDEX)).astype(jnp.int32)
+
+    reset_tracker = (~live) | need_new | stuck_trigger | made_progress | (~anchor_valid)
+    return WaypointStepOut(
+        waypoint_area_idx=next_wp,
+        waypoint_anchor_pos=jnp.where(reset_tracker[..., None], pos, prev_anchor).astype(jnp.float32),
+        waypoint_stuck_ticks=jnp.where(reset_tracker, jnp.int32(0), cand_stuck).astype(jnp.int32),
+    )
+
+
+def advance_waypoint_state(
     agents: AgentState,
     tables: SimStaticTables | None,
     stage: jax.Array,
     *,
     reset_mask: jax.Array | None = None,
     prev_pos: jax.Array | None = None,
-) -> jax.Array:
-    """Update per-agent held nav waypoint ``int32[B, A]`` with reach hysteresis.
+) -> WaypointStepOut:
+    """Update per-agent held nav waypoint and stuck-recovery state.
 
     Holds the current ``walk_next`` waypoint until the agent (or, when ``prev_pos`` is
     provided for a non-teleport tick, the 2D XY movement segment ``prev_pos -> pos``)
     comes within ``WAYPOINT_REACH_RADIUS`` in XY, changes floor beyond
     ``WAYPOINT_MAX_Z_DIFF``, drifts beyond ``WAYPOINT_MAX_XY_DIST``, or is reset
-    (stage change / respawn). Eliminates back-and-forth waypoint oscillation across
-    Voronoi area boundaries without reading ``walk_dist`` so live inference and
-    training stay identical.
+    (stage change / respawn).
+
+    If an alive agent holds the same waypoint for ``WAYPOINT_STUCK_TICKS`` consecutive
+    ticks without moving at least ``WAYPOINT_STUCK_MIN_XY_PROGRESS`` in XY from its
+    ``waypoint_anchor_pos``, recovery re-acquires the agent's current nav area center
+    (``area_idx``) and resets the progress anchor so normal ``walk_next`` chaining
+    resumes cleanly once the agent clears the obstacle.
     """
     batch_size, num_agents = agents.alive.shape
+    pos = agents.pos.astype(jnp.float32)
     unset = jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int32)
+    zero_ticks = jnp.zeros((batch_size, num_agents), dtype=jnp.int32)
     if tables is None or tables.objective_zones is None or int(tables.objective_zones.shape[-2]) == 0:
-        return unset
+        return WaypointStepOut(
+            waypoint_area_idx=unset,
+            waypoint_anchor_pos=jnp.copy(pos),
+            waypoint_stuck_ticks=zero_ticks,
+        )
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
     walk_cap = int(tables.walk_next.shape[-1])
     if area_cap == 0 or walk_cap == 0:
-        return unset
+        return WaypointStepOut(
+            waypoint_area_idx=unset,
+            waypoint_anchor_pos=jnp.copy(pos),
+            waypoint_stuck_ticks=zero_ticks,
+        )
 
     zones = tables.objective_zones
     stage_idx = stage.astype(jnp.int32)
@@ -191,7 +251,6 @@ def advance_waypoint_area_idx(
     safe_prev = jnp.clip(prev_wp, 0, area_cap - 1)
     prev_center = centers[b_idx, safe_prev, :] if centers.ndim == 3 else centers[safe_prev, :]
 
-    pos = agents.pos.astype(jnp.float32)
     diff = prev_center - pos
     d_xy = jnp.linalg.norm(diff[..., :2], axis=-1)
     dz = jnp.abs(diff[..., 2])
@@ -202,9 +261,35 @@ def advance_waypoint_area_idx(
         | (dz > jnp.float32(WAYPOINT_MAX_Z_DIFF))
         | (d_xy > jnp.float32(WAYPOINT_MAX_XY_DIST))
     )
-    next_wp = jnp.where(need_new, fresh_wp, prev_wp)
     live = agents.active_mask & agents.alive & has_obj[:, None]
-    return jnp.where(live, next_wp, jnp.int32(NO_INDEX)).astype(jnp.int32)
+    return _apply_stuck_recovery(
+        agents,
+        pos=pos,
+        cur_area=cur_area,
+        area_cap=area_cap,
+        prev_wp=prev_wp,
+        fresh_wp=fresh_wp,
+        need_new=need_new,
+        live=live,
+    )
+
+
+def advance_waypoint_area_idx(
+    agents: AgentState,
+    tables: SimStaticTables | None,
+    stage: jax.Array,
+    *,
+    reset_mask: jax.Array | None = None,
+    prev_pos: jax.Array | None = None,
+) -> jax.Array:
+    """Return updated per-agent held nav waypoint ``int32[B, A]`` with reach hysteresis and stuck recovery."""
+    return advance_waypoint_state(
+        agents,
+        tables,
+        stage,
+        reset_mask=reset_mask,
+        prev_pos=prev_pos,
+    ).waypoint_area_idx
 
 
 def _next_waypoint_obs(
@@ -370,14 +455,20 @@ def _update_step_waypoints(prev_state: SimState, work_state: SimState, tables: S
         | (~work_state.agents.alive)
         | (work_state.agents.alive & (~prev_state.agents.alive))
     )
-    next_wp = advance_waypoint_area_idx(
+    wp_out = advance_waypoint_state(
         work_state.agents,
         tables,
         work_state.objectives.stage,
         reset_mask=wp_reset,
         prev_pos=prev_state.agents.pos,
     )
-    return work_state._replace(agents=work_state.agents._replace(waypoint_area_idx=next_wp))
+    return work_state._replace(
+        agents=work_state.agents._replace(
+            waypoint_area_idx=wp_out.waypoint_area_idx,
+            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
+        )
+    )
 
 
 __all__ = [
@@ -386,5 +477,9 @@ __all__ = [
     "WAYPOINT_MAX_Z_DIFF",
     "WAYPOINT_REACH_RADIUS",
     "WAYPOINT_SEGMENT_MAX_XY_STEP",
+    "WAYPOINT_STUCK_MIN_XY_PROGRESS",
+    "WAYPOINT_STUCK_TICKS",
+    "WaypointStepOut",
     "advance_waypoint_area_idx",
+    "advance_waypoint_state",
 ]

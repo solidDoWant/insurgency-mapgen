@@ -366,6 +366,8 @@ class AgentState(NamedTuple):
     resupply_count: jax.Array  # int16[B, A]  resupplies used in current life
     left_resupply_zone: jax.Array  # bool[B, A]  True once agent has left own resupply zone this life
     waypoint_area_idx: jax.Array  # int32[B, A]  held nav waypoint area (-1 if unset)
+    waypoint_anchor_pos: jax.Array  # float32[B, A, 3]  progress anchor position for stuck-waypoint recovery
+    waypoint_stuck_ticks: jax.Array  # int32[B, A]  consecutive ticks without waypoint XY progress
 
 
 class PerceptionState(NamedTuple):
@@ -658,6 +660,8 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         resupply_count=jnp.zeros((b, a), dtype=jnp.int16),
         left_resupply_zone=jnp.zeros((b, a), dtype=jnp.bool_),
         waypoint_area_idx=jnp.full((b, a), NO_INDEX, dtype=jnp.int32),
+        waypoint_anchor_pos=jnp.zeros((b, a, 3), dtype=jnp.float32),
+        waypoint_stuck_ticks=jnp.zeros((b, a), dtype=jnp.int32),
     )
 
     perception = PerceptionState(

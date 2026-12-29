@@ -121,6 +121,9 @@ from mapgen.sim.core.step_waypoints import (
     WAYPOINT_MAX_Z_DIFF,
     WAYPOINT_REACH_RADIUS,
     WAYPOINT_SEGMENT_MAX_XY_STEP,
+    WAYPOINT_STUCK_MIN_XY_PROGRESS,
+    WAYPOINT_STUCK_TICKS,
+    WaypointStepOut,
     _build_objective_waypoint_obs,  # noqa: F401
     _ego_dir_and_dist,  # noqa: F401
     _next_waypoint_obs,  # noqa: F401
@@ -129,6 +132,7 @@ from mapgen.sim.core.step_waypoints import (
     _update_step_waypoints,
     _waypoint_segment_reach_xy,  # noqa: F401
     advance_waypoint_area_idx,
+    advance_waypoint_state,
 )
 from mapgen.sim.env_contract import (
     ArraySpec,
@@ -639,11 +643,15 @@ __all__ = [
     "WAYPOINT_MAX_Z_DIFF",
     "WAYPOINT_REACH_RADIUS",
     "WAYPOINT_SEGMENT_MAX_XY_STEP",
+    "WAYPOINT_STUCK_MIN_XY_PROGRESS",
+    "WAYPOINT_STUCK_TICKS",
     "WEAPON_OBS_COLUMNS",
     "WEAPON_OBS_DIM",
     "PickupStepOut",
     "SimAction",
+    "WaypointStepOut",
     "advance_waypoint_area_idx",
+    "advance_waypoint_state",
     "build_obs",
     "default_core_obs_min_std",
     "idle_sim_action",

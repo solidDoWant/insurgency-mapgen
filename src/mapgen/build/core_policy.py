@@ -73,7 +73,7 @@ from mapgen.sim.core.step_obs import (
     obs_dim,
     obs_zero_mask_from_meta,
 )
-from mapgen.sim.core.step_waypoints import advance_waypoint_area_idx
+from mapgen.sim.core.step_waypoints import advance_waypoint_state
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
 from mapgen.sim.guns import stat_row
 from mapgen.sim.intent import Intent
@@ -907,9 +907,11 @@ def _advance_live_waypoints_jit(
     prev_stage: jax.Array,
     prev_alive: jax.Array,
     prev_pos: jax.Array,
+    prev_anchor_pos: jax.Array,
+    prev_stuck_ticks: jax.Array,
     tables: SimStaticTables,
-) -> jax.Array:
-    """Advance per-puppet held nav waypoint using core's exact ``advance_waypoint_area_idx``."""
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Advance per-puppet held nav waypoint and stuck-recovery state using core's ``advance_waypoint_state``."""
     rows = pos.shape[0]
     empty = init_empty_state(jax.random.key(0), rows, BucketCaps(agents=1, rays=0))
     far = jnp.arange(tables.area_centers.shape[0]) >= tables.num_areas
@@ -921,15 +923,18 @@ def _advance_live_waypoints_jit(
         active_mask=jnp.ones((rows, 1), dtype=jnp.bool_),
         area_idx=area[:, None],
         waypoint_area_idx=prev_waypoint[:, None].astype(jnp.int32),
+        waypoint_anchor_pos=prev_anchor_pos[:, None, :].astype(jnp.float32),
+        waypoint_stuck_ticks=prev_stuck_ticks[:, None].astype(jnp.int32),
     )
     reset_mask = ((stage != prev_stage) | (~alive) | (alive & (~prev_alive)))[:, None]
-    return advance_waypoint_area_idx(
+    out = advance_waypoint_state(
         agents,
         tables,
         stage.astype(jnp.int32),
         reset_mask=reset_mask,
         prev_pos=prev_pos[:, None, :].astype(jnp.float32),
-    )[:, 0]
+    )
+    return out.waypoint_area_idx[:, 0], out.waypoint_anchor_pos[:, 0, :], out.waypoint_stuck_ticks[:, 0]
 
 
 def advance_live_waypoints(
@@ -940,8 +945,17 @@ def advance_live_waypoints(
     spec: MapSpec,
     *,
     prev_pos: npt.NDArray[np.float32] | None = None,
-) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.bool_], npt.NDArray[np.float32]]:
-    """Update per-puppet held nav waypoints for live inference with exact core parity."""
+    prev_anchor_pos: npt.NDArray[np.float32] | None = None,
+    prev_stuck_ticks: npt.NDArray[np.int32] | None = None,
+) -> tuple[
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.bool_],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.int32],
+]:
+    """Update per-puppet held nav waypoints and stuck-recovery trackers for live inference with exact core parity."""
     origin = np.asarray(spec.origin_xy, dtype=np.float64)
     pos = np.asarray(
         [[o.position[0] - origin[0], o.position[1] - origin[1], o.position[2]] for o in observations],
@@ -950,7 +964,15 @@ def advance_live_waypoints(
     stage = np.asarray([0 if o.objective is None else o.objective.index for o in observations], dtype=np.int32)
     alive = np.asarray([o.health > 0 for o in observations], dtype=np.bool_)
     prev_pos_arr = np.full_like(pos, np.nan) if prev_pos is None else np.asarray(prev_pos, dtype=np.float32)
-    next_wp = _advance_live_waypoints_jit(
+    prev_anchor_arr = (
+        np.full_like(pos, np.nan) if prev_anchor_pos is None else np.asarray(prev_anchor_pos, dtype=np.float32)
+    )
+    prev_stuck_arr = (
+        np.zeros(len(observations), dtype=np.int32)
+        if prev_stuck_ticks is None
+        else np.asarray(prev_stuck_ticks, dtype=np.int32)
+    )
+    next_wp, next_anchor, next_stuck = _advance_live_waypoints_jit(
         jnp.asarray(pos),
         jnp.asarray(stage),
         jnp.asarray(alive),
@@ -958,9 +980,18 @@ def advance_live_waypoints(
         prev_stage=jnp.asarray(prev_stage, dtype=jnp.int32),
         prev_alive=jnp.asarray(prev_alive, dtype=jnp.bool_),
         prev_pos=jnp.asarray(prev_pos_arr, dtype=jnp.float32),
+        prev_anchor_pos=jnp.asarray(prev_anchor_arr, dtype=jnp.float32),
+        prev_stuck_ticks=jnp.asarray(prev_stuck_arr, dtype=jnp.int32),
         tables=spec.tables,
     )
-    return np.array(next_wp, dtype=np.int32, copy=True), stage, alive, pos
+    return (
+        np.array(next_wp, dtype=np.int32, copy=True),
+        stage,
+        alive,
+        pos,
+        np.array(next_anchor, dtype=np.float32, copy=True),
+        np.array(next_stuck, dtype=np.int32, copy=True),
+    )
 
 
 @partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks", "obs_zero_mask"))
