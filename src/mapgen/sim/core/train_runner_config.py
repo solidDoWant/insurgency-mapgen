@@ -1,0 +1,759 @@
+"""Configuration, map-spec resolution, and run/checkpoint metadata helpers for core RL training.
+
+Provides :class:`CoreTrainConfig`, :class:`CoreTrainResult`, synthetic/cached :class:`MapSpec`
+resolution, deterministic map digests, and JSON metadata builders for ``run.json``,
+``stages.json``, and checkpoint ``extra_meta``.
+
+This module performs no JAX array allocation at import time and contains zero imports of legacy
+simulator modules.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final, Literal, cast
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.atomic import write_text_atomic
+from mapgen.sim.core.adapters import (
+    DEFAULT_DENSE_SHAPING,
+    DEFAULT_PICKUP_GRENADE_PROB,
+    DEFAULT_PICKUP_REWARD,
+    DEFAULT_PICKUP_SPAWN_RADIUS,
+    FLAT_ACTION_DIM,
+    PICKUP_ACTION_DIM,
+    DenseRewardShaping,
+    NpcPolicyFn,
+    _validate_defender_range,
+    pickup_order_obs_dim,
+)
+from mapgen.sim.core.checkpoint import (
+    LoadedCorePolicy,
+    compute_checkpoint_digest,
+    load_core_policy,
+)
+from mapgen.sim.core.hierarchy import (
+    HIERARCHY_VERSION,
+    L1_ACTION_DIM,
+    L1_DIRECTIVE_DIM,
+)
+from mapgen.sim.core.map_bridge import (
+    USE_DEFAULT_WEAPON_STATS,
+    MapSpec,
+    _build_ballistics_from_weapon_stats,
+    map_spec_from_simmap,
+    resolve_weapon_stats_doc,
+)
+from mapgen.sim.core.map_cache import load_or_build_map_spec
+from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.scripted_policy import (
+    ScriptedPolicyParams,
+    default_l1_opponent_mix,
+    make_opponent_mix_npc_policy,
+    scripted_sim_action,
+)
+from mapgen.sim.core.state import (
+    DEFAULT_AGENTS,
+    DEFAULT_RAYS,
+    TEAM_SECURITY,
+    BucketCaps,
+    SimConfig,
+    SimStaticTables,
+    bucket_caps_for,
+)
+from mapgen.sim.core.step import (
+    L0_MACRO_OBS_INDICES,
+    OBS_LAYOUT_VERSION,
+    default_core_obs_min_std,
+    obs_dim,
+)
+from mapgen.sim.map import SimMap, read_sim_map
+from mapgen.sim.rl_league import HERStrategy, PFSPMode
+from mapgen.sim.rl_norm import ObsMinStd, validate_obs_min_std
+from mapgen.sim.rl_trainer_core import ActionDistMode, TrainerConfig, ValueMode
+
+type CoreLevel = Literal["level0", "level1", "level2"]
+type MapSource = SimMap | MapSpec | Path | Sequence[SimMap | MapSpec | Path]
+
+RUN_INFO_NAME: Final = "run.json"
+METRICS_NAME: Final = "metrics.jsonl"
+STAGES_NAME: Final = "stages.json"
+STAGES_SCHEMA_VERSION: Final = 1
+CHECKPOINTS_DIR_NAME: Final = "checkpoints"
+LATEST_CHECKPOINT_NAME: Final = "latest"
+RUN_SCHEMA: Final = "core_train_run"
+RUN_SCHEMA_VERSION: Final = 1
+DEFAULT_PFSP_EMA_ALPHA: Final = 0.2
+
+DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
+    "level0": 1,
+    "level1": 6,
+    "level2": 10,
+}
+
+# Negative pre-tanh bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
+# throw_frag=12, detonate_c4=13) so untrained policies do not spam triggers at tick 0.
+_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13})
+_RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
+
+
+def default_flat_action_init_bias(action_dim: int = FLAT_ACTION_DIM) -> tuple[float, ...]:
+    """Return initial actor bias vector with negative bias on rare flat-action trigger channels."""
+    if action_dim < 1:
+        raise ValueError(f"action_dim must be >= 1, got {action_dim}")
+    return tuple(_RARE_TRIGGER_INIT_BIAS if idx in _RARE_TRIGGER_CHANNELS else 0.0 for idx in range(action_dim))
+
+
+_USE_DEFAULT_NPC: Final = object()
+
+
+def _validate_mix_weights(weights: tuple[float, ...] | None) -> None:
+    """Validate optional L1 opponent-mix weights."""
+    if weights is None:
+        return
+    if len(weights) == 0:
+        raise ValueError("l1_opponent_mix_weights must be non-empty")
+    if any(w < 0.0 for w in weights) or sum(weights) <= 0.0:
+        raise ValueError(f"l1_opponent_mix_weights must be non-negative with positive sum, got {weights}")
+
+
+@dataclass(frozen=True, slots=True)
+class CoreTrainConfig:
+    """Configuration for a unified-core L0/L1/L2 recurrent PPO training run."""
+
+    iterations: int = 10
+    batch_size: int = 8
+    horizon: int = 32
+    hidden_dim: int = 64
+    num_minibatches: int = 4
+    num_epochs: int = 4
+    learning_rate: float = 3e-4
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip_eps: float = 0.2
+    vf_clip_eps: float = 0.2
+    vf_coef: float = 0.5
+    ent_coef: float = 0.01
+    max_grad_norm: float = 0.5
+    target_kl: float | None = 0.015
+    use_bf16: bool = False
+    value_mode: ValueMode = "popart"
+    action_dist: ActionDistMode = "tanh_gaussian"
+    use_obs_norm: bool = True
+    chunk_len: int | None = None
+    popart_beta: float | None = None
+    obs_clip: float = 10.0
+    obs_min_std: ObsMinStd | None = None
+    num_agents: int = DEFAULT_AGENTS
+    num_rays: int = DEFAULT_RAYS
+    max_ticks: int | None = None
+    decision_stride: int | None = None
+    controlled_agent: int = 0
+    seed: int = 1
+    use_pfsp: bool = False
+    pfsp_mode: PFSPMode = "hard"
+    pfsp_pool_size: int = 4
+    use_her: bool = False
+    her_strategy: HERStrategy = "future"
+    pickup_order_prob: float = 0.0
+    pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB
+    pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS
+    pickup_reward: float = DEFAULT_PICKUP_REWARD
+    checkpoint_every: int = 50
+    resume_from: Path | None = None
+    lower_checkpoint: Path | None = None
+    l0_checkpoint: Path | None = None
+    partial_control_prob: float = 0.0
+    min_controlled_bots: int = 1
+    min_defenders: int | None = None
+    max_defenders: int | None = None
+    l1_opponent_mix_weights: tuple[float, ...] | None = None
+    use_dense_shaping: bool = True
+    dense_shaping: DenseRewardShaping = DEFAULT_DENSE_SHAPING
+    control_full_team: bool = False
+    randomize_stage: bool = False
+    randomize_round_clock: bool = True
+    map_rotate_every: int = 0
+    map_cache_dir: Path | None = None
+    action_init_bias: tuple[float, ...] | None = None
+    include_l1_directive: bool = False
+    directive_renew_ticks: int = 0
+    unfreeze_lower_lr_scale: float = 0.0
+
+    def _validate_hierarchy(self) -> None:
+        if not (0.0 <= self.partial_control_prob <= 1.0):
+            raise ValueError(f"partial_control_prob must be in [0.0, 1.0], got {self.partial_control_prob}")
+        if self.min_controlled_bots < 1:
+            raise ValueError(f"min_controlled_bots must be >= 1, got {self.min_controlled_bots}")
+        if self.control_full_team and self.num_agents < 2:
+            raise ValueError(f"control_full_team requires num_agents >= 2, got {self.num_agents}")
+        if self.map_rotate_every < 0:
+            raise ValueError(f"map_rotate_every must be >= 0, got {self.map_rotate_every}")
+        if self.directive_renew_ticks < 0:
+            raise ValueError(f"directive_renew_ticks must be >= 0, got {self.directive_renew_ticks}")
+        if self.unfreeze_lower_lr_scale < 0.0:
+            raise ValueError(f"unfreeze_lower_lr_scale must be >= 0.0, got {self.unfreeze_lower_lr_scale}")
+        if self.obs_min_std is not None:
+            validate_obs_min_std(self.obs_min_std)
+
+    def __post_init__(self) -> None:
+        if self.iterations < 0:
+            raise ValueError(f"iterations must be >= 0, got {self.iterations}")
+        if self.batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {self.batch_size}")
+        if self.horizon < 1:
+            raise ValueError(f"horizon must be >= 1, got {self.horizon}")
+        if self.num_agents < 1:
+            raise ValueError(f"num_agents must be >= 1, got {self.num_agents}")
+        if self.num_rays < 1:
+            raise ValueError(f"num_rays must be >= 1, got {self.num_rays}")
+        if self.decision_stride is not None and self.decision_stride < 1:
+            raise ValueError(f"decision_stride must be >= 1, got {self.decision_stride}")
+        if self.controlled_agent < 0 or self.controlled_agent >= self.num_agents:
+            raise ValueError(f"controlled_agent must be in [0, {self.num_agents}), got {self.controlled_agent}")
+        if self.pfsp_pool_size < 1:
+            raise ValueError(f"pfsp_pool_size must be >= 1, got {self.pfsp_pool_size}")
+        if not (0.0 <= self.pickup_order_prob <= 1.0):
+            raise ValueError(f"pickup_order_prob must be in [0.0, 1.0], got {self.pickup_order_prob}")
+        if not (0.0 <= self.pickup_grenade_prob <= 1.0):
+            raise ValueError(f"pickup_grenade_prob must be in [0.0, 1.0], got {self.pickup_grenade_prob}")
+        if self.pickup_spawn_radius < 0.0:
+            raise ValueError(f"pickup_spawn_radius must be >= 0.0, got {self.pickup_spawn_radius}")
+        if self.checkpoint_every < 0:
+            raise ValueError(f"checkpoint_every must be >= 0, got {self.checkpoint_every}")
+        self._validate_hierarchy()
+        _validate_defender_range(self.min_defenders, self.max_defenders)
+        _validate_mix_weights(self.l1_opponent_mix_weights)
+
+    def to_rl_trainer_config(
+        self,
+        *,
+        level: CoreLevel | None = None,
+        action_dim: int | None = None,
+        obs_width: int | None = None,
+        num_rays: int | None = None,
+    ) -> TrainerConfig:
+        """Build the matching :class:`~mapgen.sim.rl_trainer_core.TrainerConfig`."""
+        resolved_bias = self.action_init_bias
+        if resolved_bias is None and level != "level2":
+            dim = FLAT_ACTION_DIM if action_dim is None else action_dim
+            if dim >= FLAT_ACTION_DIM:
+                resolved_bias = default_flat_action_init_bias(dim)
+        resolved_min_std: ObsMinStd
+        if self.obs_min_std is not None:
+            resolved_min_std = self.obs_min_std
+        elif level == "level2":
+            resolved_min_std = 0.0
+        else:
+            rays = self.num_rays if num_rays is None else num_rays
+            width = obs_dim(BucketCaps(rays=rays)) if obs_width is None else obs_width
+            resolved_min_std = default_core_obs_min_std(width, num_rays=rays)
+        return TrainerConfig(
+            horizon=self.horizon,
+            hidden_dim=self.hidden_dim,
+            value_mode=self.value_mode,
+            action_dist=self.action_dist,
+            use_bf16=self.use_bf16,
+            num_minibatches=self.num_minibatches,
+            num_epochs=self.num_epochs,
+            target_kl=self.target_kl,
+            clip_eps=self.clip_eps,
+            vf_clip_eps=self.vf_clip_eps,
+            vf_coef=self.vf_coef,
+            ent_coef=self.ent_coef,
+            gamma=self.gamma,
+            gae_lambda=self.gae_lambda,
+            max_grad_norm=self.max_grad_norm,
+            learning_rate=self.learning_rate,
+            use_obs_norm=self.use_obs_norm,
+            chunk_len=self.chunk_len,
+            popart_beta=self.popart_beta,
+            obs_clip=self.obs_clip,
+            obs_min_std=resolved_min_std,
+            action_init_bias=resolved_bias,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CoreTrainResult:
+    """Summary returned after a unified-core training run completes."""
+
+    level: CoreLevel
+    run_dir: Path
+    steps_completed: int
+    final_metrics: dict[str, float]
+    run_info_path: Path
+    metrics_path: Path
+    elapsed_seconds: float
+    checkpoint_path: Path | None = None
+
+
+def default_training_map_spec(
+    *,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    enable_rays: bool = True,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+) -> MapSpec:
+    """Build a minimal walkable two-area :class:`MapSpec` for synthetic/smoke training runs."""
+    caps = bucket_caps_for(areas=2, edges=2, agents=num_agents, rays=num_rays)
+    centers = jnp.zeros((caps.areas, 3), dtype=jnp.float32)
+    centers = centers.at[0].set(jnp.asarray([-200.0, 0.0, 0.0], dtype=jnp.float32))
+    centers = centers.at[1].set(jnp.asarray([200.0, 0.0, 0.0], dtype=jnp.float32))
+    rects = jnp.zeros((caps.areas, 4), dtype=jnp.float32)
+    rects = rects.at[0].set(jnp.asarray([-300.0, -100.0, -100.0, 100.0], dtype=jnp.float32))
+    rects = rects.at[1].set(jnp.asarray([100.0, -100.0, 300.0, 100.0], dtype=jnp.float32))
+    edge_src = jnp.zeros((caps.edges,), dtype=jnp.int32).at[0].set(0).at[1].set(1)
+    edge_dst = jnp.zeros((caps.edges,), dtype=jnp.int32).at[0].set(1).at[1].set(0)
+    edge_flags = jnp.zeros((caps.edges,), dtype=jnp.int16).at[0].set(1).at[1].set(1)
+    walk_next = jnp.full((caps.areas, caps.areas), -1, dtype=jnp.int32)
+    walk_next = walk_next.at[0, 0].set(0).at[0, 1].set(1).at[1, 0].set(0).at[1, 1].set(1)
+    walk_dist = jnp.full((caps.areas, caps.areas), jnp.inf, dtype=jnp.float32)
+    walk_dist = walk_dist.at[0, 0].set(0.0).at[0, 1].set(400.0).at[1, 0].set(400.0).at[1, 1].set(0.0)
+    weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(weapon_stats_doc))
+    tables = SimStaticTables(
+        area_centers=centers,
+        area_rects=rects,
+        area_heights=jnp.zeros((caps.areas, 2), dtype=jnp.float32),
+        edge_src=edge_src,
+        edge_dst=edge_dst,
+        edge_flags=edge_flags,
+        walk_next=walk_next,
+        walk_dist=walk_dist,
+        num_areas=jnp.asarray(2, dtype=jnp.int32),
+        num_edges=jnp.asarray(2, dtype=jnp.int32),
+        num_doors=jnp.asarray(0, dtype=jnp.int32),
+        num_breakables=jnp.asarray(0, dtype=jnp.int32),
+        weapon_tables=weapon_tables,
+        objective_zones=jnp.asarray([[200.0, 0.0, 0.0, 96.0, 0.0]], dtype=jnp.float32),
+        spawn_zones=jnp.asarray([[[-200.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32),
+    )
+    config = SimConfig(caps=caps, enable_rays=enable_rays, enable_gear_toggles=True)
+    rules = ObjectiveRules(
+        num_stages=1,
+        stage_is_cache=(False,),
+        attacking_team=TEAM_SECURITY,
+    )
+    return MapSpec(
+        map_name="synthetic_arena",
+        tables=tables,
+        config=config,
+        rules=rules,
+        origin_xy=jnp.zeros((2,), dtype=jnp.float32),
+        cell_size=16.0,
+        wall_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        cover_flags=jnp.zeros((4, 4), dtype=jnp.bool_),
+        valid_area_count=2,
+        valid_edge_count=2,
+        valid_door_count=0,
+        valid_breakable_count=0,
+    )
+
+
+def _resolve_map_specs(
+    maps: MapSource | None,
+    *,
+    num_agents: int,
+    num_rays: int,
+    enable_rays: bool,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    map_cache_dir: Path | None = None,
+    read_sim_map_fn: Callable[[Path], SimMap] = read_sim_map,
+    map_spec_from_simmap_fn: Callable[..., MapSpec] = map_spec_from_simmap,
+) -> list[MapSpec]:
+    """Resolve a ``SimMap``, ``MapSpec``, ``Path``, or sequence into a non-empty list of :class:`MapSpec`."""
+    if maps is None:
+        return [
+            default_training_map_spec(
+                num_agents=num_agents,
+                num_rays=num_rays,
+                enable_rays=enable_rays,
+                weapon_stats_doc=weapon_stats_doc,
+            )
+        ]
+
+    items: list[SimMap | MapSpec | Path]
+    if isinstance(maps, (SimMap, MapSpec, Path)):
+        items = [maps]
+    else:
+        if len(maps) == 0:
+            raise ValueError("maps sequence must be non-empty")
+        items = list(maps)
+
+    resolved: list[MapSpec] = []
+    for item in items:
+        if isinstance(item, MapSpec):
+            if enable_rays and (not item.config.enable_rays or item.config.caps.rays < 1):
+                raise ValueError("MapSpec passed to level0 training must have enable_rays=True and caps.rays >= 1")
+            spec = item
+        elif isinstance(item, Path):
+            spec = load_or_build_map_spec(
+                item,
+                cache_dir=map_cache_dir,
+                num_agents=num_agents,
+                num_rays=num_rays,
+                enable_rays=enable_rays,
+                weapon_stats_doc=weapon_stats_doc,
+                read_sim_map_fn=read_sim_map_fn,
+                map_spec_from_simmap_fn=map_spec_from_simmap_fn,
+            )
+        else:
+            spec = map_spec_from_simmap_fn(
+                item,
+                weapon_stats_doc=weapon_stats_doc,
+                num_agents=num_agents,
+                num_rays=num_rays,
+            )
+        resolved.append(spec)
+
+    ref_caps = resolved[0].config.caps
+    ref_obs = obs_dim(ref_caps)
+    for spec in resolved[1:]:
+        cur_caps = spec.config.caps
+        if obs_dim(cur_caps) != ref_obs or cur_caps.agents != ref_caps.agents or cur_caps.rays != ref_caps.rays:
+            raise ValueError(
+                f"All maps in a training run must share agent/ray capacities; "
+                f"expected agents={ref_caps.agents}, rays={ref_caps.rays} ({resolved[0].map_name}), "
+                f"got agents={cur_caps.agents}, rays={cur_caps.rays} ({spec.map_name})"
+            )
+    return resolved
+
+
+def core_config_from_train_config(
+    train_cfg: Any,
+    *,
+    level: CoreLevel = "level0",
+) -> CoreTrainConfig:
+    """Translate a duck-typed ``TrainConfig`` into :class:`CoreTrainConfig` without legacy imports."""
+    iterations = int(getattr(train_cfg, "ppo_iterations", 10))
+    batch_size = max(1, int(getattr(train_cfg, "rollout_episodes", 8)))
+    horizon = int(getattr(train_cfg, "auto_reset_horizon", None) or 32)
+    hidden_dim = int(getattr(train_cfg, "gru_hidden", 0) or getattr(train_cfg, "hidden", 64))
+    num_minibatches = max(1, int(getattr(train_cfg, "ppo_minibatches", 1)))
+    if (horizon * batch_size) % num_minibatches != 0:
+        num_minibatches = 1
+    num_epochs = max(1, int(getattr(train_cfg, "ppo_epochs", 4)))
+    raw_dist = str(getattr(train_cfg, "action_dist", "tanh_gaussian"))
+    action_dist: ActionDistMode = "beta" if raw_dist == "beta" else "tanh_gaussian"
+    value_mode: ValueMode = "symlog" if bool(getattr(train_cfg, "use_symlog_value", False)) else "popart"
+    rays_cfg = int(getattr(train_cfg, "rays", 0))
+    num_rays = rays_cfg if rays_cfg > 0 else DEFAULT_RAYS
+    return CoreTrainConfig(
+        iterations=iterations,
+        batch_size=batch_size,
+        horizon=horizon,
+        hidden_dim=hidden_dim,
+        num_minibatches=num_minibatches,
+        num_epochs=num_epochs,
+        learning_rate=float(getattr(train_cfg, "ppo_learning_rate", 3e-4)),
+        gamma=float(getattr(train_cfg, "gamma", 0.99)),
+        gae_lambda=float(getattr(train_cfg, "gae_lambda", 0.95)),
+        clip_eps=float(getattr(train_cfg, "clip_epsilon", 0.2)),
+        vf_clip_eps=float(getattr(train_cfg, "value_clip", None) or 0.2),
+        vf_coef=float(getattr(train_cfg, "value_coef", 0.5)),
+        ent_coef=float(getattr(train_cfg, "entropy_coef", 0.01)),
+        max_grad_norm=float(getattr(train_cfg, "max_grad_norm", 0.5)),
+        target_kl=getattr(train_cfg, "target_kl", 0.015),
+        use_bf16=bool(getattr(train_cfg, "use_bf16", False)),
+        value_mode=value_mode,
+        action_dist=action_dist,
+        use_obs_norm=bool(getattr(train_cfg, "use_obs_norm", True)),
+        popart_beta=getattr(train_cfg, "popart_beta", None),
+        obs_clip=float(getattr(train_cfg, "obs_clip", 10.0)),
+        obs_min_std=getattr(train_cfg, "obs_min_std", None),
+        num_rays=num_rays,
+        decision_stride=DEFAULT_STRIDES[level],
+        seed=int(getattr(train_cfg, "seed", 1)),
+    )
+
+
+def _tables_cache_signature(spec: MapSpec) -> tuple[Any, ...]:
+    """Return a hashable compile-cache key capturing config, rules, and static table shapes/dtypes."""
+    leaf_sigs = tuple(
+        (leaf.shape, str(leaf.dtype)) if isinstance(leaf, (jax.Array, np.ndarray)) else type(leaf).__name__
+        for leaf in jax.tree_util.tree_leaves(spec.tables)
+    )
+    return (spec.config, spec.rules, leaf_sigs)
+
+
+def _clone_tree[T](tree: T) -> T:
+    """Copy every JAX array leaf in ``tree`` so donated updates never alias pool snapshots."""
+    return jax.tree.map(lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x, tree)
+
+
+def _select_tree[T](flag: jax.Array, on_true: T, on_false: T) -> T:
+    """Branchlessly select between two PyTrees based on a scalar boolean array."""
+    return jax.tree.map(lambda a, b: jnp.where(flag, a, b), on_true, on_false)
+
+
+def _write_stages_status(run_dir: Path, stage: str, state: str, step: int) -> None:
+    """Atomically write ``stages.json`` so the live dashboard tracks run progress."""
+    doc: dict[str, Any] = {
+        "schema": STAGES_SCHEMA_VERSION,
+        "current": stage,
+        "step": int(step),
+        "stages": {stage: {"state": state}},
+    }
+    write_text_atomic(run_dir / STAGES_NAME, json.dumps(doc, indent=2, sort_keys=True) + "\n")
+
+
+def _compute_single_map_digest(map_spec: MapSpec) -> str:
+    """Compute a deterministic SHA-256 hex digest covering ``map_spec`` metadata and static tables."""
+    hasher = hashlib.sha256()
+    header = {
+        "map_name": map_spec.map_name,
+        "cell_size": float(map_spec.cell_size),
+        "origin_xy": [float(v) for v in np.asarray(jax.device_get(map_spec.origin_xy), dtype=np.float32).reshape(-1)],
+        "valid_area_count": int(map_spec.valid_area_count),
+        "valid_edge_count": int(map_spec.valid_edge_count),
+        "valid_door_count": int(map_spec.valid_door_count),
+        "valid_breakable_count": int(map_spec.valid_breakable_count),
+    }
+    hasher.update(json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    for path, leaf in jax.tree_util.tree_leaves_with_path(map_spec.tables):
+        hasher.update(jax.tree_util.keystr(path).encode("utf-8"))
+        if isinstance(leaf, (jax.Array, np.ndarray)):
+            arr = np.ascontiguousarray(np.asarray(jax.device_get(leaf)))
+            hasher.update(f"{arr.dtype}:{arr.shape}".encode())
+            hasher.update(arr.tobytes())
+        else:
+            hasher.update(repr(leaf).encode("utf-8"))
+    return hasher.hexdigest()
+
+
+def _combine_map_digests(digests: Sequence[str]) -> str:
+    """Combine ordered per-map SHA-256 hex digests into one deterministic digest."""
+    if len(digests) == 1:
+        return digests[0]
+    hasher = hashlib.sha256()
+    for digest in digests:
+        hasher.update(digest.encode("utf-8"))
+        hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
+def _compute_maps_digest(map_specs: Sequence[MapSpec]) -> str:
+    """Compute a deterministic SHA-256 hex digest covering one or more ``MapSpec`` entries in order."""
+    return _combine_map_digests([_compute_single_map_digest(spec) for spec in map_specs])
+
+
+def _build_checkpoint_extra_meta(
+    map_specs: Sequence[MapSpec],
+    *,
+    stride: int,
+    max_ticks: int,
+    level: CoreLevel = "level0",
+    cfg: CoreTrainConfig | None = None,
+    obs_width: int | None = None,
+    lower_checkpoint_digest: str | None = None,
+    l0_checkpoint_digest: str | None = None,
+) -> dict[str, Any]:
+    """Build loader-verification metadata stored in checkpoint ``extra_meta``."""
+    primary = map_specs[0]
+    origin_xy = np.asarray(jax.device_get(primary.origin_xy), dtype=np.float32).reshape(-1)
+    caps = primary.config.caps
+    is_commander = level == "level2"
+    lower_checkpoint = None if cfg is None or cfg.lower_checkpoint is None else str(cfg.lower_checkpoint)
+    l0_checkpoint = None if cfg is None or cfg.l0_checkpoint is None else str(cfg.l0_checkpoint)
+    resolved_lower_digest = lower_checkpoint_digest
+    if resolved_lower_digest is None and cfg is not None and cfg.lower_checkpoint is not None:
+        resolved_lower_digest = compute_checkpoint_digest(cfg.lower_checkpoint)
+    resolved_l0_digest = l0_checkpoint_digest
+    if resolved_l0_digest is None and cfg is not None and cfg.l0_checkpoint is not None:
+        resolved_l0_digest = compute_checkpoint_digest(cfg.l0_checkpoint)
+    per_map_digests = [_compute_single_map_digest(spec) for spec in map_specs]
+    map_digests = {spec.map_name: digest for spec, digest in zip(map_specs, per_map_digests, strict=True)}
+    partial_control_prob = 0.0 if cfg is None else float(cfg.partial_control_prob)
+    include_l1_directive = False if cfg is None else bool(cfg.include_l1_directive)
+    unfreeze_lower_lr_scale = 0.0 if cfg is None else float(cfg.unfreeze_lower_lr_scale)
+    resolved_width = (
+        obs_width if obs_width is not None else obs_dim(caps) + (L1_DIRECTIVE_DIM if include_l1_directive else 0)
+    )
+    obs_min_std_meta: float | list[float]
+    if cfg is not None and cfg.obs_min_std is not None:
+        obs_min_std_meta = list(cfg.obs_min_std) if isinstance(cfg.obs_min_std, tuple) else float(cfg.obs_min_std)
+    elif is_commander:
+        obs_min_std_meta = [0.0] * resolved_width
+    else:
+        obs_min_std_meta = list(default_core_obs_min_std(resolved_width, num_rays=int(caps.rays)))
+    if is_commander:
+        action_space = "commander_orders"
+    elif level == "level1" and lower_checkpoint is not None:
+        action_space = "l1_directive"
+    else:
+        action_space = "flat_bot"
+    extra: dict[str, Any] = {
+        "obs_layout_version": OBS_LAYOUT_VERSION,
+        "hierarchy_version": HIERARCHY_VERSION,
+        "maps": [spec.map_name for spec in map_specs],
+        "map_digest": _combine_map_digests(per_map_digests),
+        "map_digests": map_digests,
+        "origin": [float(origin_xy[0]), float(origin_xy[1])],
+        "stride": int(stride),
+        "max_ticks": int(max_ticks),
+        "dt": float(primary.config.dt),
+        "caps": {
+            "areas": int(caps.areas),
+            "edges": int(caps.edges),
+            "agents": int(caps.agents),
+            "rays": int(caps.rays),
+        },
+        "team": int(primary.rules.attacking_team),
+        "commander_mode": is_commander,
+        "lower_checkpoint": lower_checkpoint,
+        "lower_checkpoint_digest": resolved_lower_digest,
+        "l0_checkpoint": l0_checkpoint,
+        "l0_checkpoint_digest": resolved_l0_digest,
+        "partial_control_prob": partial_control_prob,
+        "include_l1_directive": include_l1_directive,
+        "unfreeze_lower_lr_scale": unfreeze_lower_lr_scale,
+        "obs_min_std": obs_min_std_meta,
+        "action_space": action_space,
+    }
+    if level == "level0":
+        extra["obs_zero_mask"] = list(L0_MACRO_OBS_INDICES)
+    return extra
+
+
+def _build_run_info(
+    level: CoreLevel,
+    map_specs: Sequence[MapSpec],
+    cfg: CoreTrainConfig,
+    *,
+    stride: int,
+    map_digest: str,
+    map_digests: Mapping[str, str],
+    lower_checkpoint_digest: str | None = None,
+    l0_checkpoint_digest: str | None = None,
+    resolved_npc: NpcPolicyFn | None,
+    opponent_mix_count: int = 0,
+) -> dict[str, Any]:
+    """Build the JSON metadata dict written to ``run.json``."""
+    primary = map_specs[0]
+    run_info: dict[str, Any] = {
+        "schema": RUN_SCHEMA,
+        "version": RUN_SCHEMA_VERSION,
+        "hierarchy_version": HIERARCHY_VERSION,
+        "backend": "core",
+        "level": level,
+        "include_l1_directive": cfg.include_l1_directive,
+        "unfreeze_lower_lr_scale": cfg.unfreeze_lower_lr_scale,
+        "map_name": primary.map_name,
+        "maps": [spec.map_name for spec in map_specs],
+        "map_digest": map_digest,
+        "map_digests": dict(map_digests),
+        "seed": cfg.seed,
+        "iterations": cfg.iterations,
+        "batch_size": cfg.batch_size,
+        "horizon": cfg.horizon,
+        "decision_stride": stride,
+        "hidden_dim": cfg.hidden_dim,
+        "num_agents": int(primary.config.caps.agents),
+        "num_rays": int(primary.config.caps.rays),
+        "use_bf16": cfg.use_bf16,
+        "value_mode": cfg.value_mode,
+        "action_dist": cfg.action_dist,
+        "use_obs_norm": cfg.use_obs_norm,
+        "obs_min_std": (
+            None
+            if cfg.obs_min_std is None
+            else (list(cfg.obs_min_std) if isinstance(cfg.obs_min_std, tuple) else float(cfg.obs_min_std))
+        ),
+        "use_pfsp": cfg.use_pfsp,
+        "pfsp_mode": cfg.pfsp_mode,
+        "pfsp_pool_size": cfg.pfsp_pool_size,
+        "use_her": cfg.use_her,
+        "her_strategy": cfg.her_strategy,
+        "checkpoint_every": cfg.checkpoint_every,
+        "resume_from": None if cfg.resume_from is None else str(cfg.resume_from),
+        "commander_mode": level == "level2",
+        "action_space": "commander_orders" if level == "level2" else "flat_bot",
+        "lower_checkpoint": None if cfg.lower_checkpoint is None else str(cfg.lower_checkpoint),
+        "lower_checkpoint_digest": lower_checkpoint_digest,
+        "l0_checkpoint": None if cfg.l0_checkpoint is None else str(cfg.l0_checkpoint),
+        "l0_checkpoint_digest": l0_checkpoint_digest,
+        "partial_control_prob": float(cfg.partial_control_prob),
+        "min_controlled_bots": int(cfg.min_controlled_bots),
+        "control_full_team": bool(cfg.control_full_team),
+        "randomize_stage": bool(cfg.randomize_stage),
+        "randomize_round_clock": bool(cfg.randomize_round_clock),
+        "npc_policy": (
+            "none" if resolved_npc is None else getattr(resolved_npc, "__name__", type(resolved_npc).__name__)
+        ),
+    }
+    if level == "level0":
+        run_info["pickup_order_prob"] = cfg.pickup_order_prob
+    elif level == "level1" and opponent_mix_count > 0:
+        run_info["opponent_mix_count"] = opponent_mix_count
+    elif level == "level2":
+        run_info["min_defenders"] = cfg.min_defenders
+        run_info["max_defenders"] = cfg.max_defenders
+    return run_info
+
+
+def _resolve_train_npc_policy(
+    level: CoreLevel,
+    cfg: CoreTrainConfig,
+    npc_policy: NpcPolicyFn | object | None,
+    opponent_mix: Sequence[ScriptedPolicyParams] | None,
+    opponent_mix_weights: Sequence[float] | None,
+) -> tuple[NpcPolicyFn | None, int]:
+    """Resolve the active NPC policy and optional L1 opponent-mix profile count."""
+    if opponent_mix is not None:
+        if npc_policy is not _USE_DEFAULT_NPC and npc_policy is not None:
+            raise ValueError("Provide at most one of npc_policy and opponent_mix")
+        mix_profiles = tuple(opponent_mix)
+        weights = cfg.l1_opponent_mix_weights if opponent_mix_weights is None else opponent_mix_weights
+        return make_opponent_mix_npc_policy(mix_profiles, weights=weights), len(mix_profiles)
+    if level == "level1" and npc_policy is _USE_DEFAULT_NPC and cfg.l1_opponent_mix_weights is not None:
+        mix_profiles = default_l1_opponent_mix()
+        return make_opponent_mix_npc_policy(mix_profiles, weights=cfg.l1_opponent_mix_weights), len(mix_profiles)
+    resolved: NpcPolicyFn | None = (
+        scripted_sim_action if npc_policy is _USE_DEFAULT_NPC else cast(NpcPolicyFn | None, npc_policy)
+    )
+    return resolved, 0
+
+
+def _load_lower_policies(
+    cfg: CoreTrainConfig,
+) -> tuple[LoadedCorePolicy | None, str | None, LoadedCorePolicy | None, str | None]:
+    """Load optional frozen lower/l0 checkpoints and compute their deterministic SHA-256 digests."""
+    lower_policy = load_core_policy(cfg.lower_checkpoint) if cfg.lower_checkpoint is not None else None
+    lower_digest = None if cfg.lower_checkpoint is None else compute_checkpoint_digest(cfg.lower_checkpoint)
+    l0_policy = load_core_policy(cfg.l0_checkpoint) if cfg.l0_checkpoint is not None else None
+    l0_digest = None if cfg.l0_checkpoint is None else compute_checkpoint_digest(cfg.l0_checkpoint)
+    return lower_policy, lower_digest, l0_policy, l0_digest
+
+
+def _resolve_train_rl_config(
+    level: CoreLevel,
+    cfg: CoreTrainConfig,
+    primary_caps: BucketCaps,
+    *,
+    track_pickups: bool,
+) -> TrainerConfig:
+    """Build ``TrainerConfig`` with resolved action width and per-channel ``obs_min_std``."""
+    resolved_action_dim = (
+        L1_ACTION_DIM
+        if (level == "level1" and cfg.lower_checkpoint is not None)
+        else (PICKUP_ACTION_DIM if track_pickups else FLAT_ACTION_DIM)
+    )
+    if track_pickups:
+        expected_obs_width = pickup_order_obs_dim(primary_caps)
+    elif level == "level0" and cfg.include_l1_directive:
+        expected_obs_width = obs_dim(primary_caps) + L1_DIRECTIVE_DIM
+    else:
+        expected_obs_width = obs_dim(primary_caps)
+    return cfg.to_rl_trainer_config(
+        level=level,
+        action_dim=resolved_action_dim,
+        obs_width=expected_obs_width,
+        num_rays=int(primary_caps.rays),
+    )
