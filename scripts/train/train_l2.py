@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -34,6 +35,10 @@ from _common import (  # noqa: E402
     parse_csv_names,
     resolve_checkpoint_path,
     resolve_defender_bounds,
+    resolve_pass_checkpoint_name,
+    spawn_pass_replay_export,
+    summarize_replay_exit_code,
+    wait_for_replay_exports,
     write_summary_json,
 )
 
@@ -279,6 +284,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_score = -math.inf
     best_step = 0
     pass_records: list[dict[str, Any]] = []
+    replay_exports: list[tuple[str, subprocess.Popen[bytes]]] = []
 
     for pass_idx in range(args.passes):
         cfg = build_core_train_config(
@@ -333,6 +339,25 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         if improved:
             best_step = result.steps_completed
 
+        if args.export_replays:
+            ckpt_name = resolve_pass_checkpoint_name(
+                checkpoints_dir,
+                step=result.steps_completed,
+                snap_dir=snap_dir,
+            )
+            proc = spawn_pass_replay_export(
+                out_dir,
+                args.maps_dir,
+                checkpoint=ckpt_name,
+                l0_checkpoint=l0_ckpt,
+                held_out=plan["exam_maps"],
+                episodes=args.replay_episodes,
+                keep=args.replay_keep,
+                max_ticks=args.exam_max_ticks,
+            )
+            if proc is not None:
+                replay_exports.append((ckpt_name, proc))
+
         pass_records.append(
             {
                 "pass": pass_idx + 1,
@@ -345,6 +370,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             }
         )
 
+    replay_exit_codes = wait_for_replay_exports(replay_exports)
+    replay_rc = summarize_replay_exit_code(replay_exit_codes)
+
     summary: dict[str, Any] = {
         "level": "level2",
         "plan": plan,
@@ -352,6 +380,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "best_score": best_score,
         "best_checkpoint": str(checkpoints_dir / BEST_SYMLINK_NAME),
         "elapsed_seconds": round(time.perf_counter() - t0, 2),
+        "replay_exit_code": replay_rc,
+        "replay_exit_codes": replay_exit_codes,
         "passes": pass_records,
     }
     write_summary_json(out_dir / SUMMARY_FILENAME, summary)

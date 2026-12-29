@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -32,12 +33,15 @@ from _common import (  # noqa: E402
     discover_maps,
     evaluate_cached_team_exam,
     exam_gate_score,
-    export_replays_cpu,
     load_map_specs_with_rules,
     parse_csv_names,
     parse_float_schedule,
     resolve_checkpoint_path,
+    resolve_pass_checkpoint_name,
     schedule_value_for_pass,
+    spawn_pass_replay_export,
+    summarize_replay_exit_code,
+    wait_for_replay_exports,
     write_summary_json,
 )
 
@@ -246,6 +250,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_score = -math.inf
     best_step = 0
     pass_records: list[dict[str, Any]] = []
+    replay_exports: list[tuple[str, subprocess.Popen[bytes]]] = []
 
     for pass_idx, nav_scale in enumerate(plan["nav_progress_schedule"]):
         shaping = DenseRewardShaping(
@@ -309,6 +314,25 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         if improved:
             best_step = result.steps_completed
 
+        if args.export_replays:
+            ckpt_name = resolve_pass_checkpoint_name(
+                checkpoints_dir,
+                step=result.steps_completed,
+                snap_dir=snap_dir,
+            )
+            proc = spawn_pass_replay_export(
+                out_dir,
+                args.maps_dir,
+                checkpoint=ckpt_name,
+                l0_checkpoint=l0_ckpt,
+                held_out=plan["exam_maps"],
+                episodes=args.replay_episodes,
+                keep=args.replay_keep,
+                max_ticks=args.exam_max_ticks,
+            )
+            if proc is not None:
+                replay_exports.append((ckpt_name, proc))
+
         pass_records.append(
             {
                 "pass": pass_idx + 1,
@@ -322,18 +346,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             }
         )
 
-    replay_rc: int | None = None
-    if args.export_replays:
-        replay_rc = export_replays_cpu(
-            out_dir,
-            args.maps_dir,
-            checkpoint=BEST_SYMLINK_NAME,
-            l0_checkpoint=l0_ckpt,
-            held_out=plan["exam_maps"],
-            episodes=args.replay_episodes,
-            keep=args.replay_keep,
-            max_ticks=args.exam_max_ticks,
-        )
+    replay_exit_codes = wait_for_replay_exports(replay_exports)
+    replay_rc = summarize_replay_exit_code(replay_exit_codes)
 
     summary: dict[str, Any] = {
         "level": "level1",
@@ -343,6 +357,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "best_checkpoint": str(checkpoints_dir / BEST_SYMLINK_NAME),
         "elapsed_seconds": round(time.perf_counter() - t0, 2),
         "replay_exit_code": replay_rc,
+        "replay_exit_codes": replay_exit_codes,
         "passes": pass_records,
     }
     write_summary_json(out_dir / SUMMARY_FILENAME, summary)
