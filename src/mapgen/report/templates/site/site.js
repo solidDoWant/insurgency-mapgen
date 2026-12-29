@@ -196,6 +196,14 @@
     });
     svgEl("text", { x: m.l + pw, y: m.t + ph + 31, "text-anchor": "end" }, gGrid, d.xName.split(" ")[0] + " →");
 
+    // shaded spans of the step axis (plateaus of the metrics page)
+    JSON.parse(ds.bands || "[]").forEach(function (b) {
+      var from = X(Math.max(b.from, xmin)), to = X(Math.min(b.to, xmax));
+      if (to <= from) return;
+      var band = svgEl("rect", { "class": "band", x: from, y: m.t, width: to - from, height: ph }, gGrid);
+      svgEl("title", {}, band, b.text);
+    });
+
     // pass zone
     var thr = refs.filter(function (r) { return r.kinds.indexOf("thr") >= 0; })[0];
     if (thr && (ds.better === "higher" || ds.better === "lower")) {
@@ -406,13 +414,10 @@
   // size; any other chart (server-drawn SVG, live explorer) is shown as vector graphics scaled up.
   // The URL fragment "#view=<id>" names the open chart, so Back closes it and a link reopens it.
   (function () {
-    var SELECTOR = "figure.chart, #metric-charts > div";
+    var SELECTOR = "figure.chart";
     var overlay = null, openId = null, pushed = false, viewRo = null;
     function chartId(el) {
-      var id = el.getAttribute("data-chart-id");
-      if (id) return id;
-      var h = el.querySelector("h3");
-      return h ? "metric-" + h.textContent.trim() : null;
+      return el.getAttribute("data-chart-id");
     }
     function find(id) {
       var all = document.querySelectorAll(SELECTOR);

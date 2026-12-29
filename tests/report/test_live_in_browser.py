@@ -192,3 +192,13 @@ def test_a_setting_up_stage_shows_the_time_since_it_began(browser: Browser, serv
         (run / "phase.json").write_text(json.dumps(document), encoding="utf-8")
         shown = "((document.querySelector('.badge.training') || {}).textContent || '')"
         assert _wait(page, f"/^▶ training: setting up, 2 min \\d\\d s$/.test({shown})")
+
+
+def test_the_metrics_page_draws_with_the_chart_code_of_the_site(browser: Browser, served: tuple[Path, str]) -> None:
+    _, url = served
+    drawn = "document.querySelectorAll('#metric-charts figure.chart .plot svg').length"
+    with browser.open(f"{url}/metrics.html", 1280, 800) as page:
+        assert _wait(page, f"{drawn} === 2")
+        assert page.evaluate("document.querySelector('#metric-charts figure .sub').textContent.startsWith('min ')")
+        page.evaluate("document.querySelector('#metric-list input').click()")
+        assert _wait(page, f"{drawn} === 1")

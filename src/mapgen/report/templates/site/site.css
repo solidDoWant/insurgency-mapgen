@@ -705,7 +705,7 @@ svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); str
 #bot-card { color: var(--ink-2); }
 
 /* ---------- full-window chart view ---------- */
-figure.chart, #metric-charts > div { cursor: zoom-in; }
+figure.chart { cursor: zoom-in; }
 .chart-open { overflow: hidden; }
 .chart-overlay { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, .6); display: flex; align-items: center; justify-content: center; }
 .chart-overlay-panel { position: relative; width: 96vw; height: 94vh; background: var(--panel); border-radius: var(--r); padding: 1rem 1.2rem; display: flex; flex-direction: column; box-sizing: border-box; overflow: auto; }
@@ -773,3 +773,10 @@ figure.chart, #metric-charts > div { cursor: zoom-in; }
   #log-rows { flex: none; max-height: 40vh; }
   #roster .teams { grid-template-columns: 1fr 1fr; }
 }
+
+/* ---------- runs and levels ---------- */
+.switcher { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; padding: .4rem 1rem; font-size: .85rem; border-bottom: 1px solid var(--line); }
+.switcher a { margin-right: .7rem; white-space: nowrap; }
+.switcher a[aria-current] { font-weight: 700; }
+.switcher .runs { display: flex; flex-wrap: wrap; max-height: 30vh; overflow: auto; }
+svg .band { fill: currentColor; opacity: .12; }

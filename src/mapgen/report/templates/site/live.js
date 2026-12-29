@@ -3,7 +3,6 @@
 // with textContent or parsed from server-escaped HTML, never built into markup here.
 (function () {
   var EVERY_MS = 3000;
-  var SVG = "http://www.w3.org/2000/svg";
   var page = document.querySelector("main");
   var revision = page ? page.getAttribute("data-revision") : null;
 
@@ -55,6 +54,15 @@
     page.insertBefore(note, page.firstChild);
   }
 
+  // The list of runs grows while the page is open.
+  function swapSwitcher(fresh) {
+    var old = document.querySelector("nav.switcher");
+    if (!old || !fresh || old.innerHTML === fresh.innerHTML) { return; }
+    var list = old.querySelector("details"), next = fresh.querySelector("details");
+    if (list && next) { next.open = list.open; }
+    if (old.innerHTML !== fresh.innerHTML) { old.replaceWith(fresh); }
+  }
+
   // Redraw the page only when its own revision changed, and keep the scroll position.
   function pollPage() {
     if (!page || page.querySelector("[data-live=self]")) { return Promise.resolve(); }
@@ -62,7 +70,9 @@
       if (!r.ok) { throw new Error(location.href + " " + r.status); }
       return r.text();
     }).then(function (text) {
-      var fresh = new DOMParser().parseFromString(text, "text/html").querySelector("main");
+      var parsed = new DOMParser().parseFromString(text, "text/html");
+      swapSwitcher(parsed.querySelector("nav.switcher"));
+      var fresh = parsed.querySelector("main");
       var next = fresh ? fresh.getAttribute("data-revision") : null;
       if (!fresh || next === null || next === revision) { return; }
       // A copy built from half-written files has fewer charts: keep what is drawn and try again. Count the
@@ -100,12 +110,13 @@
   var explorer = document.getElementById("metric-explorer");
   var chosen = {};
   var lastDoc = null;
+  var lastDrawn = "";
 
-  function smooth(values, window) {
+  function smooth(values, width) {
     var out = [];
     for (var i = 0; i < values.length; i++) {
       var sum = 0, n = 0;
-      for (var j = Math.max(0, i - window + 1); j <= i; j++) {
+      for (var j = Math.max(0, i - width + 1); j <= i; j++) {
         if (values[j] !== null) { sum += values[j]; n++; }
       }
       out.push(values[i] === null || n === 0 ? null : sum / n);
@@ -113,50 +124,57 @@
     return out;
   }
 
-  function el(name, attrs, text) {
-    var node = document.createElementNS(SVG, name);
-    Object.keys(attrs).forEach(function (k) { node.setAttribute(k, attrs[k]); });
-    if (text !== undefined) { node.textContent = text; }
-    return node;
+  function node(name, text, parent) {
+    var made = document.createElement(name);
+    if (text !== null) { made.textContent = text; }
+    if (parent) { parent.appendChild(made); }
+    return made;
   }
 
-  function chart(doc, key, window) {
-    var w = 420, h = 160, pad = 10;
-    var values = smooth(doc.series[key], window);
-    var xs = doc.steps;
-    var points = [];
-    for (var i = 0; i < xs.length; i++) { if (values[i] !== null) { points.push([xs[i], values[i]]); } }
-    var svg = el("svg", { viewBox: "0 0 " + w + " " + h, width: w, height: h, role: "img" });
-    svg.appendChild(el("title", {}, key));
-    if (!points.length) { return svg; }
-    var x0 = xs[0], x1 = xs[xs.length - 1];
-    var ys = points.map(function (p) { return p[1]; });
-    var y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
-    function sx(x) { return pad + (w - 2 * pad) * (x1 === x0 ? 0.5 : (x - x0) / (x1 - x0)); }
-    function sy(y) { return h - pad - (h - 2 * pad) * (y1 === y0 ? 0.5 : (y - y0) / (y1 - y0)); }
-    doc.plateaus.forEach(function (p) {
-      var a = sx(Math.max(p.from, x0)), b = sx(Math.min(p.to, x1));
-      if (b > a) {
-        var band = el("rect", { x: a, y: pad, width: b - a, height: h - 2 * pad, fill: "currentColor", opacity: "0.12" });
-        band.appendChild(el("title", {}, "plateau of " + p.stage));
-        svg.appendChild(band);
-      }
+  // A figure that site.js draws from its table of values, like the charts of the other pages.
+  function chart(doc, key, width) {
+    var values = smooth(doc.series[key], width);
+    var figure = node("figure", null);
+    figure.className = "chart";
+    figure.setAttribute("data-chart-id", "metric-" + key);
+    node("figcaption", key, figure);
+    var found = values.filter(function (v) { return v !== null; });
+    if (!found.length) {
+      node("div", "No data yet.", figure).className = "empty-chart";
+      return figure;
+    }
+    var low = found.reduce(function (a, b) { return Math.min(a, b); });
+    var high = found.reduce(function (a, b) { return Math.max(a, b); });
+    node("p", "min " + low.toPrecision(4) + ", max " + high.toPrecision(4), figure).className = "sub";
+    figure.setAttribute("data-kind", "line");
+    figure.setAttribute("data-bands", JSON.stringify(doc.plateaus.map(function (p) {
+      return { from: p.from, to: p.to, text: "plateau of " + p.stage };
+    })));
+    node("div", null, figure).className = "plot";
+    var details = node("details", null, figure);
+    details.className = "values";
+    node("summary", "Values", details);
+    var scroll = node("div", null, details);
+    scroll.className = "scroll";
+    var table = node("table", null, scroll);
+    table.className = "data";
+    var head = table.insertRow();
+    node("th", "step", head);
+    node("th", key, head).setAttribute("data-s", "train");
+    doc.steps.forEach(function (step, i) {
+      var row = table.insertRow();
+      node("td", String(step), row);
+      node("td", values[i] === null ? "" : String(values[i]), row);
     });
-    svg.appendChild(el("polyline", {
-      points: points.map(function (p) { return sx(p[0]).toFixed(1) + "," + sy(p[1]).toFixed(1); }).join(" "),
-      fill: "none", stroke: "currentColor", "stroke-width": "1.5"
-    }));
-    svg.appendChild(el("text", { x: pad, y: 12, "font-size": "10" }, "max " + y1.toPrecision(4)));
-    svg.appendChild(el("text", { x: pad, y: h - 2, "font-size": "10" }, "min " + y0.toPrecision(4)));
-    return svg;
+    return figure;
   }
 
   function drawExplorer(doc) {
     lastDoc = doc;
     var list = document.getElementById("metric-list");
     var charts = document.getElementById("metric-charts");
-    var window = parseInt(document.getElementById("smooth").value, 10) || 1;
-    document.getElementById("smooth-value").textContent = String(window);
+    var width = parseInt(document.getElementById("smooth").value, 10) || 1;
+    document.getElementById("smooth-value").textContent = String(width);
     if (!list.childNodes.length) {
       doc.keys.forEach(function (key) {
         var label = document.createElement("label");
@@ -169,16 +187,17 @@
         list.appendChild(label);
       });
     }
-    charts.replaceChildren();
-    doc.keys.forEach(function (key) {
-      if (chosen[key] === false) { return; }
-      var box = document.createElement("div");
-      var title = document.createElement("h3");
-      title.textContent = key;
-      box.appendChild(title);
-      box.appendChild(chart(doc, key, window));
-      charts.appendChild(box);
-    });
+    var drawn = JSON.stringify([doc.steps, doc.series, doc.plateaus, chosen, width]);
+    // An unchanged set is left alone, so that a poll does not take the pointer's tooltip away.
+    if (drawn !== lastDrawn) {
+      lastDrawn = drawn;
+      charts.className = "charts";
+      charts.replaceChildren();
+      doc.keys.forEach(function (key) {
+        if (chosen[key] !== false) { charts.appendChild(chart(doc, key, width)); }
+      });
+      window.siteRefresh(charts);
+    }
     document.getElementById("metric-missing").textContent =
       doc.missing.length ? "Not recorded in this folder: " + doc.missing.join(", ") : "";
   }

@@ -18,7 +18,7 @@ from mapgen.report import core_play, core_run, player, site
 AUDIT_FILE: Final = "collision_audit.json"
 _AUDIT_SCHEMA: Final = "collision_audit/1"
 # The training values that are meant to move. Settings and counts are never watched.
-_WATCHED: Final = site.WATCHED_METRICS | {"mean_reward", "her_mean_reward"}
+WATCHED: Final = site.WATCHED_METRICS | {"mean_reward", "her_mean_reward"}
 # An exam script writes 0.0 for these when it has no value, so a zero says nothing.
 _ZERO_IS_NO_VALUE: Final = frozenset({"stuck_walk_frac", "directive_progress_u"})
 _SHOWN_FINDINGS: Final = 5  # the others are in a closed list
@@ -27,7 +27,7 @@ _MAX_FINDINGS: Final = 200
 _OTHER_EXAMS: Final = "exams_raw.json"
 _NOT_CHECKED: Final = (
     '<div class="alert" role="listitem"><span class="ico">⚠ Not checked</span><div>'
-    "This run's exams are in another file, so no regression alert can be raised.</div></div>"
+    "The exam file of this run cannot be read, so no regression alert can be raised.</div></div>"
 )
 
 
@@ -142,15 +142,23 @@ def _card(finding: Finding, steps: Sequence[int]) -> str:
     return _alert(finding.kind, body)
 
 
+def is_audit(document: object) -> bool:
+    return isinstance(document, dict) and document.get("schema") == _AUDIT_SCHEMA
+
+
+def regression_count(exams: list[core_run.Exam]) -> int:
+    return sum(len(_drops(own)) for _, own in core_play.by_stage(exams))
+
+
 def _box(cards: list[str]) -> str:
     return f'<section class="alerts" aria-label="Alerts" role="list">{"".join(cards)}</section>'
 
 
 def alerts(folder: Path, rows: list[dict[str, Any]], exams: list[core_run.Exam]) -> str:
     """The alert boxes of the overview, or nothing."""
-    unread = (folder / _OTHER_EXAMS).is_file() and not (folder / "exams.json").exists()
+    unread = (folder / _OTHER_EXAMS).is_file() and not exams and not (folder / "exams.json").exists()
     cards = [_NOT_CHECKED] if unread else _regressions(exams)
-    cards += [site.stalled_alert(key) for key in site.unchanged_keys(rows, _WATCHED)]
+    cards += [site.stalled_alert(key) for key in site.unchanged_keys(rows, WATCHED)]
     found = findings(folder)
     steps = player.replay_steps(folder) if found else []
     cards += [_card(f, steps) for f in found[:_SHOWN_FINDINGS]]
