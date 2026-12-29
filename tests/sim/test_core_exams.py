@@ -29,14 +29,18 @@ from mapgen.sim.core import (
     train_level0_core,
     train_level1_core,
 )
-from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
+from mapgen.sim.core.ballistics import RELOAD_DRY, RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.exams import (
+    _DRY_FIRE_PENALTY,
+    _SHOT_FIRED_COST,
+    _TACTICAL_RELOAD_START_COST,
     DEFAULT_EXAM_MAX_TICKS,
     CoreExamConfig,
     CoreExamMetrics,
     EarlyStopConfig,
     EarlyStopTracker,
     _aggregate_exam_metrics,
+    _empty_reload_and_dry_fire_shaping,
     _evaluate_exam_pass,
     _loaded_reload_flags,
     _median_pitch_from_hist,
@@ -384,13 +388,23 @@ def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward(distan
     total_deaths = np.zeros((batch_size,), dtype=np.float32)
     cur_state = state
     for t in range(64):
+        prev_state = cur_state
         cur_state, out = jitted_step(jax.random.PRNGKey(1000 + t), cur_state, fire_act, map_spec.tables)
         step_dmg = np.asarray(jax.device_get(out.info["damage_dealt"][:, 0]), dtype=np.float32)
         step_kills = np.asarray(jax.device_get(out.info["kills"][:, 0]), dtype=np.float32)
         step_deaths = np.asarray(jax.device_get(out.info["deaths"][:, 0]), dtype=np.float32)
         step_outcome = np.asarray(jax.device_get(out.info["outcome_reward"]), dtype=np.float32)
         step_rew = np.asarray(jax.device_get(out.reward), dtype=np.float32)
-        expected_rew = step_outcome + 0.005 * step_dmg + 1.0 * step_kills - 1.0 * step_deaths
+        step_done = np.asarray(jax.device_get(out.terminated | out.truncated))
+        step_shaping = np.where(
+            step_done,
+            np.float32(0.0),
+            np.asarray(
+                jax.device_get(_empty_reload_and_dry_fire_shaping(prev_state, cur_state, fire_act, controlled_agent=0)),
+                dtype=np.float32,
+            ),
+        )
+        expected_rew = step_outcome + 0.005 * step_dmg + 1.0 * step_kills - 1.0 * step_deaths + step_shaping
         assert np.allclose(step_rew, expected_rew, atol=1e-5)
         total_dmg += step_dmg
         total_rew += step_rew
@@ -870,9 +884,11 @@ def test_combat_env_eliminating_defender_terminates_duel_with_win_reward(distant
     total_rew = np.zeros((batch_size,), dtype=np.float32)
     total_kills = np.zeros((batch_size,), dtype=np.float32)
     total_dmg = np.zeros((batch_size,), dtype=np.float32)
+    total_shaping = np.zeros((batch_size,), dtype=np.float32)
 
     cur_state = state
     for t in range(120):
+        prev_state = cur_state
         cur_state, out = jitted_step(jax.random.PRNGKey(400 + t), cur_state, fire_act, map_spec.tables)
         term = np.asarray(jax.device_get(out.terminated))
         trunc = np.asarray(jax.device_get(out.truncated))
@@ -880,11 +896,17 @@ def test_combat_env_eliminating_defender_terminates_duel_with_win_reward(distant
         out_rew = np.asarray(jax.device_get(out.info["outcome_reward"]), dtype=np.float32)
         kills = np.asarray(jax.device_get(out.info["kills"][:, 0]), dtype=np.float32)
         dmg = np.asarray(jax.device_get(out.info["damage_dealt"][:, 0]), dtype=np.float32)
+        shaping = np.asarray(
+            jax.device_get(_empty_reload_and_dry_fire_shaping(prev_state, cur_state, fire_act, controlled_agent=0)),
+            dtype=np.float32,
+        )
         for b in range(batch_size):
             if won_tick[b] < 0:
                 total_rew[b] += rew[b]
                 total_kills[b] += kills[b]
                 total_dmg[b] += dmg[b]
+                if not (term[b] or trunc[b]):
+                    total_shaping[b] += shaping[b]
                 if term[b]:
                     won_tick[b] = t
                     win_outcome_rew[b] = out_rew[b]
@@ -900,7 +922,8 @@ def test_combat_env_eliminating_defender_terminates_duel_with_win_reward(distant
     np.testing.assert_allclose(win_outcome_rew, 1.0, atol=1e-5)
     np.testing.assert_allclose(total_kills, 1.0, atol=1e-5)
     assert bool(np.all(total_dmg >= 100.0))
-    expected_total = 1.0 + 1.0 * total_kills + 0.01 * total_dmg
+    assert bool(np.all(total_shaping <= 0.0))
+    expected_total = 1.0 + 1.0 * total_kills + 0.01 * total_dmg + total_shaping
     np.testing.assert_allclose(total_rew, expected_total, atol=1e-4)
 
 
@@ -1825,3 +1848,165 @@ def test_fire_reload_and_no_vis_pitch_rollout_diagnostics(
     )
     assert up_combat.no_vis_median_pitch_deg > 10.0
     assert down_combat.no_vis_median_pitch_deg < -10.0
+
+
+def test_l0_ammo_tactical_reload_and_dry_fire_shaping(distant_map_4: MapSpec) -> None:
+    """Verify per-round cost, tactical reload start cost, dry-fire penalty, and removed empty-reload bonus."""
+    # 1. Direct helper checks across 8 synthetic lanes covering every transition case.
+    base, _ = sim_reset(jax.random.PRNGKey(11), distant_map_4.tables, distant_map_4.config, batch_size=8)
+    alive_all = jnp.ones_like(base.agents.alive)
+    base_w = base.agents.weapon._replace(
+        ammo_in_clip=jnp.full_like(base.agents.weapon.ammo_in_clip, jnp.int16(30)),
+        ammo_reserve=jnp.full_like(base.agents.weapon.ammo_reserve, jnp.int16(60)),
+        slot=jnp.zeros_like(base.agents.weapon.slot),
+        reload_kind=jnp.full_like(base.agents.weapon.reload_kind, jnp.int8(RELOAD_NONE)),
+    )
+    # Lane 0: fires 1 round (30 -> 29, RELOAD_NONE -> RELOAD_NONE) => _SHOT_FIRED_COST
+    # Lane 1: tactical reload starts with rounds left (20 -> 20, NONE -> TACTICAL) => _TACTICAL_RELOAD_START_COST
+    # Lane 2: tactical reload continues (20 -> 20, TACTICAL -> TACTICAL) => 0.0
+    # Lane 3: dry reload starts (0 -> 0, NONE -> DRY) => 0.0
+    # Lane 4: empty reload completes (0 -> 30, DRY -> NONE) => 0.0 (bonus removed)
+    # Lane 5: dry-fire empty clip with spare mags => _DRY_FIRE_PENALTY
+    # Lane 6: tactical mag-swap completion to smaller spare mag (15 -> 10, TACTICAL -> NONE) => 0.0 (not fired)
+    # Lane 7: slot switch with smaller clip in new slot (30 -> 15, slot 0 -> 1) => 0.0 (not fired)
+    prev_clip = base_w.ammo_in_clip.at[:, 0].set(jnp.asarray([30, 20, 20, 0, 0, 0, 15, 30], dtype=jnp.int16))
+    next_clip = base_w.ammo_in_clip.at[:, 0].set(jnp.asarray([29, 20, 20, 0, 30, 0, 10, 15], dtype=jnp.int16))
+    prev_rk = base_w.reload_kind.at[:, 0].set(
+        jnp.asarray(
+            [
+                RELOAD_NONE,
+                RELOAD_NONE,
+                RELOAD_TACTICAL,
+                RELOAD_NONE,
+                RELOAD_DRY,
+                RELOAD_NONE,
+                RELOAD_TACTICAL,
+                RELOAD_NONE,
+            ],
+            dtype=jnp.int8,
+        )
+    )
+    next_rk = base_w.reload_kind.at[:, 0].set(
+        jnp.asarray(
+            [
+                RELOAD_NONE,
+                RELOAD_TACTICAL,
+                RELOAD_TACTICAL,
+                RELOAD_DRY,
+                RELOAD_NONE,
+                RELOAD_NONE,
+                RELOAD_NONE,
+                RELOAD_NONE,
+            ],
+            dtype=jnp.int8,
+        )
+    )
+    next_slot = base_w.slot.at[7, 0].set(jnp.int8(1))
+    prev_state = base._replace(
+        agents=base.agents._replace(
+            alive=alive_all, weapon=base_w._replace(ammo_in_clip=prev_clip, reload_kind=prev_rk)
+        )
+    )
+    next_state = base._replace(
+        agents=base.agents._replace(
+            alive=alive_all,
+            weapon=base_w._replace(ammo_in_clip=next_clip, reload_kind=next_rk, slot=next_slot),
+        )
+    )
+    act = jnp.zeros((8, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 9].set(1.0).at[5, 9].set(1.0)
+    rew = np.asarray(
+        jax.device_get(_empty_reload_and_dry_fire_shaping(prev_state, next_state, act, controlled_agent=0)),
+        dtype=np.float32,
+    )
+    expected = np.asarray(
+        [
+            _SHOT_FIRED_COST,
+            _TACTICAL_RELOAD_START_COST,
+            0.0,
+            0.0,
+            0.0,
+            _DRY_FIRE_PENALTY,
+            0.0,
+            0.0,
+        ],
+        dtype=np.float32,
+    )
+    np.testing.assert_allclose(rew, expected, atol=1e-6)
+
+    # 2. End-to-end L0 combat env checks:
+    #    - Per-round fired cost is identical with enemy visible vs not visible.
+    #    - Full-mag no-op reload order incurs 0.0 cost.
+    #    - Tactical reload after firing 1 round incurs _TACTICAL_RELOAD_START_COST only on the start tick.
+    #    - Dry reload from empty incurs 0.0 cost on start and 0.0 bonus on completion.
+    _, reset_env, step_env = make_l0_combat_env_from_map_spec(
+        distant_map_4,
+        engagement_range=(200.0, 700.0),
+        max_ticks=120,
+        batch_size=2,
+        auto_reset=False,
+        npc_policy=_idle_npc_policy,
+        aim_jitter_deg=0.0,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        low_ammo_prob=0.0,
+    )
+    state0, _ = jax.jit(reset_env)(jax.random.PRNGKey(21), distant_map_4.tables)
+    # Turn lane 0 90 deg away (enemy still in sight_matrix but shot misses -> 0 damage)
+    # and clear sight_matrix on lane 1 (no enemy visible) so we compare visible vs non-visible fire cleanly.
+    miss_yaw = state0.agents.yaw.at[:, 0].add(jnp.float32(90.0))
+    sight_no_vis = state0.perception.sight_matrix.at[1, 0, :].set(False)
+    state_vis_split = state0._replace(
+        agents=state0.agents._replace(yaw=miss_yaw),
+        perception=state0.perception._replace(sight_matrix=sight_no_vis),
+    )
+    fire_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0)
+    reload_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 10].set(1.0)
+    jitted_step = jax.jit(step_env)
+
+    # Full-mag reload order does nothing on a closed-bolt full mag? Check clip == max_capacity first:
+    full_clip_cap = int(np.asarray(jax.device_get(state0.agents.weapon.ammo_in_clip[0, 0])))
+    state_topped = state_vis_split._replace(
+        agents=state_vis_split.agents._replace(
+            weapon=state_vis_split.agents.weapon._replace(
+                ammo_in_clip=jnp.full_like(state_vis_split.agents.weapon.ammo_in_clip, jnp.int16(full_clip_cap + 1))
+            )
+        )
+    )
+    after_noop_reload, out_noop = jitted_step(jax.random.PRNGKey(22), state_topped, reload_act, distant_map_4.tables)
+    assert np.all(np.asarray(jax.device_get(after_noop_reload.agents.weapon.reload_kind[:, 0])) == RELOAD_NONE)
+    np.testing.assert_allclose(np.asarray(jax.device_get(out_noop.reward)), 0.0, atol=1e-6)
+
+    # Firing 1 round costs _SHOT_FIRED_COST identically on lane 0 (enemy visible) and lane 1 (no enemy visible).
+    after_fire, out_fire = jitted_step(jax.random.PRNGKey(23), state_vis_split, fire_act, distant_map_4.tables)
+    np.testing.assert_allclose(np.asarray(jax.device_get(out_fire.info["damage_dealt"][:, 0])), 0.0, atol=1e-6)
+    np.testing.assert_allclose(
+        np.asarray(jax.device_get(out_fire.reward)),
+        np.full((2,), _SHOT_FIRED_COST, dtype=np.float32),
+        atol=1e-6,
+    )
+
+    # Tactical reload start on partially spent mag costs _TACTICAL_RELOAD_START_COST on start tick, 0.0 on next tick.
+    after_tac_start, out_tac_start = jitted_step(jax.random.PRNGKey(24), after_fire, reload_act, distant_map_4.tables)
+    assert np.all(np.asarray(jax.device_get(after_tac_start.agents.weapon.reload_kind[:, 0])) == RELOAD_TACTICAL)
+    np.testing.assert_allclose(
+        np.asarray(jax.device_get(out_tac_start.reward)),
+        np.full((2,), _TACTICAL_RELOAD_START_COST, dtype=np.float32),
+        atol=1e-6,
+    )
+    after_tac_cont, out_tac_cont = jitted_step(
+        jax.random.PRNGKey(25), after_tac_start, reload_act, distant_map_4.tables
+    )
+    assert np.all(np.asarray(jax.device_get(after_tac_cont.agents.weapon.reload_kind[:, 0])) == RELOAD_TACTICAL)
+    np.testing.assert_allclose(np.asarray(jax.device_get(out_tac_cont.reward)), 0.0, atol=1e-6)
+
+    # Dry reload from empty clip costs 0.0 on start tick.
+    state_empty = state_vis_split._replace(
+        agents=state_vis_split.agents._replace(
+            weapon=state_vis_split.agents.weapon._replace(
+                ammo_in_clip=jnp.zeros_like(state_vis_split.agents.weapon.ammo_in_clip)
+            )
+        )
+    )
+    after_dry_start, out_dry_start = jitted_step(jax.random.PRNGKey(26), state_empty, reload_act, distant_map_4.tables)
+    assert np.all(np.asarray(jax.device_get(after_dry_start.agents.weapon.reload_kind[:, 0])) == RELOAD_DRY)
+    np.testing.assert_allclose(np.asarray(jax.device_get(out_dry_start.reward)), 0.0, atol=1e-6)
