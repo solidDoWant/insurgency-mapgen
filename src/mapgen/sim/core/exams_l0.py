@@ -548,6 +548,7 @@ class _CombatExamCarry(NamedTuple):
         "team_kill_penalty",
         "policy_meta",
         "lower_meta",
+        "deterministic",
     ),
 )
 def _eval_l0_combat_rollout_jit(
@@ -582,6 +583,7 @@ def _eval_l0_combat_rollout_jit(
     team_kill_penalty: float = -0.5,
     policy_meta: _PolicyStaticMeta | None,
     lower_meta: _PolicyStaticMeta | None,
+    deterministic: bool = True,
 ) -> _ExamBatchOut:
     """Module-level compiled batched L0 1v1 combat duel rollout (zero nested ``jax.jit``)."""
     k_reset, k_combat, k_scan = jax.random.split(key, 3)
@@ -693,6 +695,7 @@ def _eval_l0_combat_rollout_jit(
             lower_params=lower_params,
             lower_obs_norm=lower_obs_norm,
             lower_meta=lower_meta,
+            deterministic=deterministic,
         )
         next_state, out = sim_step(
             step_key,
@@ -924,6 +927,7 @@ def evaluate_l0_combat_on_map(
         team_kill_penalty=float(team_kill_penalty),
         policy_meta=policy_meta,
         lower_meta=lower_meta,
+        deterministic=cfg.deterministic,
     )
 
     return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)

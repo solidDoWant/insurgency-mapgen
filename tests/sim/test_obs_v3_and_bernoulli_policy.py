@@ -27,6 +27,7 @@ from mapgen.sim.core.checkpoint import (
     save_core_checkpoint,
 )
 from mapgen.sim.core.exams_eval import _eval_policy_step, _extract_policy_meta, evaluate_policy_on_map
+from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
 from mapgen.sim.core.exams_metrics import CoreExamConfig
 from mapgen.sim.core.hierarchy import (
     eval_frozen_policy_single,
@@ -484,6 +485,15 @@ def test_exam_sampled_vs_deterministic_binary_rate_visibility(tmp_path: Path) ->
     )
     assert det_metrics.fire_order_frac == 0.0
     assert 0.05 < samp_metrics.fire_order_frac < 0.6
+
+    l0_det_metrics = evaluate_l0_combat_on_map(
+        spec, pol, cfg=CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=1, deterministic=True), max_ticks=30
+    )
+    l0_samp_metrics = evaluate_l0_combat_on_map(
+        spec, pol, cfg=CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=1, deterministic=False), max_ticks=30
+    )
+    assert l0_det_metrics.fire_order_frac == 0.0
+    assert 0.05 < l0_samp_metrics.fire_order_frac < 0.6
 
 
 def test_l0_l1_l2_smoke_pipeline_obs_v3_hybrid_bernoulli(tmp_path: Path) -> None:
