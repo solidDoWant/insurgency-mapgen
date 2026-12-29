@@ -155,10 +155,32 @@ def _scores(entry: dict[str, Any]) -> dict[str, Any]:
     return scores
 
 
+def _raw_exams(document: Any) -> list[dict[str, Any]]:
+    """The results of `exams_raw.json` in the form of `exams.json`. It records no pass verdict."""
+    entries = document.get("exams") if isinstance(document, dict) else None
+    found = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("policy"), dict):
+            continue
+        scores = dict(entry["policy"])
+        baselines = entry.get("baselines")
+        for who, values in baselines.items() if isinstance(baselines, dict) else ():
+            if isinstance(values, dict):
+                scores.update({f"baseline.{who}.{k}": v for k, v in values.items()})
+        step = _whole(entry.get("step"))
+        checkpoint = "" if step is None else f"step_{step:06d}"
+        rated = {k: entry[k] for k in ("stage", "elo", "gate_score") if k in entry}
+        found.append({**rated, "checkpoint": checkpoint, "scores": scores})
+    return found
+
+
 def read_exams(folder: Path) -> list[Exam]:
-    """The results in `exams.json`, oldest first. This is the one place that knows the file's format, which is
-    that of `run_core_exam` in `mapgen.sim.core.exams`: one result, a list of them, or `{"exams": [...]}`."""
+    """The results in `exams.json`, oldest first; in a folder without that file, those of `exams_raw.json`.
+    This is the one place that knows the files' formats. `exams.json` has that of `run_core_exam` in
+    `mapgen.sim.core.exams`: one result, a list of them, or `{"exams": [...]}`."""
     document = _document(folder / "exams.json")
+    if not (folder / "exams.json").exists():
+        document = _raw_exams(_document(folder / "exams_raw.json"))
     entries = document.get("exams", [document]) if isinstance(document, dict) else document
     if not isinstance(entries, list):
         return []

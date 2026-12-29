@@ -2322,9 +2322,9 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
         hosts = host_rule.for_command(arguments.serve, arguments.host, arguments.allow_host, arguments.allow_all_hosts)
         above_runs = sweep_site.is_sweep(arguments.run_dir) or sweep_site.is_root(arguments.run_dir)
         if arguments.serve and above_runs:
-            from mapgen.report import live  # noqa: PLC0415
+            from mapgen.report import runs  # noqa: PLC0415
 
-            above_runs = not live.is_level_root(arguments.run_dir)  # the levels of one training are served live
+            above_runs = not runs.serves_live(arguments.run_dir)  # several levels and runs are served live
         if arguments.maps is not None and above_runs:
             raise dashboard.DashboardError("--maps works on one run folder, not on a sweep")
         if arguments.serve and above_runs:

@@ -14,7 +14,7 @@ _HERE: Final = Path(__file__).parent
 _TEMPLATES: Final = _HERE / "templates" / "site"
 FILES: tuple[Path, ...] = (
     *(_TEMPLATES / name for name in ("site.css", "site.js", "live.js", "player.js", "map3d.js")),
-    *(_HERE / name for name in ("map3d.py", "player.py", "site.py", "core_site.py")),
+    *(_HERE / name for name in ("map3d.py", "player.py", "site.py", "core_site.py", "runs.py")),
 )
 # The asset tags that get the version. Run-folder text is escaped in the pages, so it cannot match.
 _TAGS: Final = (

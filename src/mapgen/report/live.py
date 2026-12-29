@@ -30,9 +30,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Final
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from mapgen.report import assets, core_alerts, core_run, core_site, map3d, map_cache, player, site, sweep_site
+from mapgen.report import assets, core_alerts, core_run, core_site, map3d, map_cache, player, runs, site
 from mapgen.report import dashboard as base
 from mapgen.report.host_rule import HostRule
 from mapgen.report.icons import icon_bytes
@@ -52,6 +52,7 @@ FILE_FOLDERS: Final = ("replays", "checkpoints")
 LIVE_SECONDS: Final = 30.0  # a run that wrote nothing for longer than this (and 3 log intervals) has stopped
 POLL_SECONDS: Final = 1.0  # how often the page cache looks for a changed run folder
 REPLAYS_KEPT: Final = 4  # checkpoints whose JSON the server holds in memory
+MAX_LEVEL_CACHES: Final = 8
 # What the trainer writes when it computes it; the page says "not recorded" for the ones a folder lacks.
 EXPECTED_METRICS: Final = (
     "bc_loss",
@@ -233,6 +234,7 @@ def _metrics_revision(folder: Path) -> str:
         "timing.jsonl",
         "stages.json",
         "exams.json",
+        "exams_raw.json",
         core_alerts.AUDIT_FILE,
         "run.json",
         heartbeat.PHASE_NAME,
@@ -492,40 +494,32 @@ class PageCache:
             self.refresh()
 
 
-def level_runs(folder: Path) -> list[str]:
-    """The names of the run folders below `folder` when it is not a run itself: the levels of one training."""
-    if not folder.is_dir() or sweep_site.is_run(folder) or sweep_site.is_sweep(folder):
-        return []
-    return [
-        child.name
-        for child in sorted(folder.iterdir())
-        if sweep_site.SAFE_NAME.fullmatch(child.name) and child.is_dir() and core_run.is_core_run(child)
-    ]
-
-
 def is_level_root(folder: Path) -> bool:
     """Whether `folder` holds core runs and nothing else that a sweep page would list."""
-    levels = level_runs(folder)
-    return bool(levels) and levels == [name for _, name, _ in sweep_site._children(folder)]
+    return runs.serves_live(folder) and not any(run.name for run in runs.discover(folder))
 
 
-def _levels_page(folder: Path) -> str:
-    rows = [("run", name, sweep_site._core_detail(folder / name)) for name in level_runs(folder)]
-    page = sweep_site._root_page(rows).replace("Sweeps and runs", "Levels")
-    if exams := core_run.read_exams(folder):
-        section = site._section("02", "Exams", core_site._exam_tables(exams))
-        page = page.replace("</main>", f"{section}</main>", 1)
-    # `live.js` asks `/api/levels` whether this page changed, and redraws it in place when it did.
+def _levels_page(folder: Path, run: str = "") -> str:
+    """The overview of all runs below `folder`, or of the run named `run`."""
+    found = runs.discover(folder)
+    only = next((r for r in found if r.name == run), None) if run else None
+    nested = only is None and any(r.name for r in found)
+    body = runs.comparison(found, folder.resolve().name, only)
+    if exams := core_run.read_exams(folder / run):
+        body += site._section("02", "Exams", core_site._exam_tables(exams))
+    page = runs.root_shell("Runs" if nested else "Levels", "../index.html" if run else None, body)
+    # `live.js` asks `api/levels` whether this page changed, and redraws it in place when it did.
     return assets.stamp(_live_page(page, "", True).replace("<main ", "<main data-levels ", 1))
 
 
-def _levels_document(folder: Path) -> dict[str, Any]:
-    page = _levels_page(folder)
+def _levels_document(folder: Path, run: str = "") -> dict[str, Any]:
+    page = _levels_page(folder, run)
     found = re.search(r'data-revision="([0-9a-f]+)"', page)
     assert found is not None  # `_levels_page` always sets it
+    listed = [r for r in runs.discover(folder) if not run or r.name == run]
     return {
         "schema": SCHEMA,
-        "levels": level_runs(folder),
+        "levels": runs.names(listed),
         "revision": found.group(1),
         "asset_version": assets.version(),
     }
@@ -590,30 +584,53 @@ class _Handler(BaseHTTPRequestHandler):
                 "text/plain; charset=utf-8",
             )
 
-    def _level(self, path: str) -> None:
-        """A parent of runs: its own page lists the levels, and each level is served below its name."""
-        if path in ("/", "/index.html"):
-            page = _levels_page(self.server.folder)
-            self._send(HTTPStatus.OK, page.encode("utf-8"), "text/html; charset=utf-8")
-            return
-        if path == "/api/levels":
-            self._send(HTTPStatus.OK, _json_bytes(_levels_document(self.server.folder)), "application/json")
-            return
-        name, slash, rest = path[1:].partition("/")
-        if name in level_runs(self.server.folder):
-            if not slash:
-                self.send_response(HTTPStatus.MOVED_PERMANENTLY)
-                self.send_header("Location", f"/{name}/")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            self._route(self.server.folder / name, f"/{rest}", self.server.level_cache(name))
-        elif (asset := _asset(path)) is not None:
-            self._send(HTTPStatus.OK, *asset)
-        else:
-            self._missing()
+    def _redirect(self, location: str) -> None:
+        self.send_response(HTTPStatus.FOUND)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
-    def _route(self, folder: Path, path: str, cache: PageCache) -> None:
+    def _overview(self, path: str, run: str = "") -> bool:
+        """Answer the page or document of a parent folder; False when `path` is neither."""
+        if path in ("/", "/index.html"):
+            page = _levels_page(self.server.folder, run)
+            self._send(HTTPStatus.OK, page.encode("utf-8"), "text/html; charset=utf-8")
+        elif path == "/api/levels":
+            document = _levels_document(self.server.folder, run)
+            self._send(HTTPStatus.OK, _json_bytes(document), "application/json")
+        else:
+            return False
+        return True
+
+    def _level(self, path: str) -> None:
+        """A parent of runs: its own page compares them, and each level is served below its names."""
+        if self._overview(path):
+            return
+        root = self.server.folder
+        found = runs.discover(root)
+        match = runs.resolve(found, path)
+        if match is None:
+            if (asset := _asset(path)) is not None:
+                self._send(HTTPStatus.OK, *asset)
+            else:
+                self._missing()
+            return
+        run, level, rest = match
+        if rest is None:
+            self._redirect(quote(path, safe="/") + "/")
+        elif level is None:
+            if self._overview(rest, run.name):
+                return
+            if (asset := _asset(rest)) is not None:
+                self._send(HTTPStatus.OK, *asset)
+            else:
+                self._missing()
+        else:
+            page = "index.html" if rest == "/" else rest[1:]
+            bar = runs.switcher(found, root.resolve().name, run, level, page)
+            self._route(level.folder, rest, self.server.level_cache(level.folder, bar_depth=bool(run.name)), bar)
+
+    def _route(self, folder: Path, path: str, cache: PageCache, bar: str = "") -> None:
         if path == "/":
             path = "/index.html"
         if path == "/api/progress":
@@ -627,16 +644,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._resim(folder, urlsplit(self.path).query)
         elif (asset := _asset(path)) is not None:
             self._send(HTTPStatus.OK, *asset)
-        elif self.server.viewer_folder is not None and self._viewer(path):
+        elif self.server.viewer_folder is not None and self._viewer(path, bar):
             return
         elif re.fullmatch(r"/[A-Za-z0-9_.-]+\.html", path):
-            html = cache.pages.get(path[1:])
-            if cache.error is not None:
-                raise base.DashboardError(cache.error)
-            if html is None:
-                self._missing()
-            else:
-                self._send(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
+            self._built(cache, path[1:], bar)
         else:
             self._file(folder, path)
 
@@ -652,7 +663,20 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._send(HTTPStatus.OK, body, "application/json")
 
-    def _viewer(self, path: str) -> bool:
+    def _built(self, cache: PageCache, name: str, bar: str) -> None:
+        """A page of the latest build, with the bar of runs and levels when there is one."""
+        html = cache.pages.get(name)
+        if cache.error is not None:
+            raise base.DashboardError(cache.error)
+        if html is None and bar:  # a switch to a level that lacks this page
+            self._redirect("index.html")
+        elif html is None:
+            self._missing()
+        else:
+            html = runs.add_switcher(html, bar) if bar else html
+            self._send(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _viewer(self, path: str, bar: str = "") -> bool:
         """Answer a request for a 3D viewer file; False when `path` is not one."""
         root = self.server.viewer_folder
         assert root is not None
@@ -667,6 +691,8 @@ class _Handler(BaseHTTPRequestHandler):
         if body is None:
             self._missing()
             return True
+        if bar and path.endswith(".html"):
+            body = runs.add_switcher(body.decode("utf-8"), bar).encode("utf-8")
         kind = "text/html" if path.endswith(".html") else "text/javascript"
         self._send(HTTPStatus.OK, body, f"{kind}; charset=utf-8")
         return True
@@ -753,8 +779,8 @@ class LiveServer(ThreadingHTTPServer):
                 self.server_close()
                 raise
         # A parent of runs has one page cache for each level, made when the level is first opened.
-        self.levels = bool(level_runs(folder))
-        self._level_caches: dict[str, PageCache] = {}
+        self.levels = runs.holds_runs(folder)
+        self._level_caches: dict[Path, PageCache] = {}
         self._level_lock = threading.Lock()
         self._serving = False
         if not self.levels:
@@ -785,15 +811,19 @@ class LiveServer(ThreadingHTTPServer):
             target = self.viewer_folder / name
             return target.read_bytes() if target.is_file() else None
 
-    def level_cache(self, name: str) -> PageCache:
+    def level_cache(self, folder: Path, bar_depth: bool = False) -> PageCache:
+        """The page cache of a level. Only the levels opened last keep theirs, so that the threads stay few."""
         with self._level_lock:
-            if name not in self._level_caches:
-                crumb = ("../index.html", "All levels")
-                cache = PageCache(self.folder / name, viewer=self.maps_dir is not None, crumb=crumb)
+            cache = self._level_caches.pop(folder, None)
+            if cache is None:
+                crumb = ("../../index.html", "All runs") if bar_depth else ("../index.html", "All levels")
+                cache = PageCache(folder, viewer=self.maps_dir is not None, crumb=crumb)
                 if self._serving:
                     cache.start()
-                self._level_caches[name] = cache
-            return self._level_caches[name]
+            self._level_caches[folder] = cache  # last: the one used last
+            while len(self._level_caches) > MAX_LEVEL_CACHES:
+                self._level_caches.pop(next(iter(self._level_caches))).stop()
+            return cache
 
     def server_close(self) -> None:
         super().server_close()

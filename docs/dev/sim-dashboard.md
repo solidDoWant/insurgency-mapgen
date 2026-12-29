@@ -67,7 +67,7 @@ The overview starts with alerts (`mapgen.report.core_alerts`). There are three k
 - Stalled. `mean_reward`, `her_mean_reward`, `value_loss`, `policy_loss` or another of `WATCHED_METRICS` is the same in the last three rows of `metrics.jsonl`.
 - Clip or Freeze. The findings of the collision check, from `collision_audit.json` in the level folder. Ticks in a row of one bot are one finding. Five are shown and the others are in a closed list.
 
-A level folder with `exams_raw.json` and no `exams.json` shows a note in place of regression alerts.
+A level folder with `exams_raw.json` and no `exams.json` is checked from that file. When the file cannot be read, a note takes the place of the regression alerts.
 
 To write that file for the replays of a run, use `scripts/sim/fuzz-collision.py MAPS_DIR --replay RUN/replays/step-00000000.json --json-out RUN/collision_audit.json`. Give `--replay` once for each file. If all four values are known and the step has a replay, a finding links to `player.html?a=<step>&episode=<k>&tick=<t>&bot=<b>`. The player does not read `tick` and `bot` yet. A finding of the movement test (no `--replay`) has no step and no link. A missing or broken file shows nothing.
 
@@ -94,6 +94,8 @@ Other files the site reads, all optional:
 | `run.json` | `commit`, `device` and `resume_command`. A level-1 run also has `level0`: `source` (`scripted` or `checkpoint`) and, for a checkpoint, `path`, `sha256`, `fingerprint`, `check` (`ok` or `reexamined`) and, after a re-examination, `models_changed`. |
 
 A metric of a stage regressed at a checkpoint when its training-split exam value is more than 5 % worse than the best earlier exam of the same stage. Worse means lower for a "better ↑" metric and higher for a "better ↓" one (path error, fall rate). A mark is drawn only on the chart of the metric and the stage that regressed, only inside that chart's step range. Its tooltip says what regressed, by how much and against which best checkpoint. Every chart says its better direction on the plot. A trend whose whole range is inside 5 % of its largest value reads "has levelled off", and the y axis spans at least 10 % of the largest value, so exam noise is not zoomed into a trend. A metric has stalled when its last three values in the stage are equal. Only metrics meant to improve are watched: the return, the losses (`WATCHED_METRICS` in `mapgen.report.site`) and the metrics the stage declares. Settings, schedules and quantities a stage fixes (`epochs`, `learning_rate`, `episode_length`) and any new logged field are never watched.
+
+A level folder without `exams.json` is read from `exams_raw.json`. It gives the scores, the baselines, the Elo and the gate score, but no pass verdict. `best_checkpoint.json` shows in the comparison of runs only.
 
 ### Exam metric labels
 
@@ -225,11 +227,27 @@ MAPGEN_BROWSER="$(scripts/dashboard-browser.sh)" ./scripts/agents/pytest-capped.
 
 ## The live server
 
-`mapgen sim dashboard RUN_DIR --serve [--port 8000] [--host ADDRESS] [--allow-host HOST] [--allow-all-hosts]` serves the same pages from a local server (`mapgen.report.live`) instead of writing files. See `docs/dev/sim-trainer.md` for the commands. The server builds all pages once at start. A background thread checks the folder every second and builds the pages again only when it changed. A request only reads the latest build, so it stays fast on a folder with thousands of replay files. `live.js` polls `/api/progress` every 3 seconds. When the folder changed (the `revision` in that answer), it swaps the page body in place. The checkpoints page keeps its ticked checkpoints, and the metrics page draws itself from `/api/metrics`. Only the live server adds the progress panel, the stage facts and `live.js`. The next good poll removes the failure note.
+`mapgen sim dashboard RUN_DIR --serve [--port 8000] [--host ADDRESS] [--allow-host HOST] [--allow-all-hosts]` serves the same pages from a local server (`mapgen.report.live`) instead of writing files. See `docs/dev/sim-trainer.md` for the commands. The server builds all pages once at start. A background thread checks the folder every second and builds the pages again only when it changed. A request only reads the latest build, so it stays fast on a folder with thousands of replay files. `live.js` polls `/api/progress` every 3 seconds. When the folder changed (the `revision` in that answer), it swaps the page body in place. The checkpoints page keeps its ticked checkpoints, and the metrics page draws itself from `/api/metrics` with the chart code of `site.js`. Each chart shows its minimum and maximum, its plateaus as shaded bands and a table of its values. Only the live server adds the progress panel, the stage facts and `live.js`. The next good poll removes the failure note.
 
 Pages ask for their scripts and style sheet as `name?v=VERSION` (`mapgen.report.assets`). The version is a hash of those files and of the page code. It also goes into the `asset_version` field of `/api/progress`. A new version makes the server build the pages and the 3D viewer again. An open page then shows a note with a Reload button.
 
-`--serve` also takes the parent folder of one training, with `l0/`, `l1/` and `l2/`. Choose the level on its first page. A level that appears while the server runs is listed too. That page also shows the results in the parent's `exams.json`. It polls `/api/levels`. A change in the list or the results redraws the page.
+One command serves every run:
+
+```sh
+mapgen sim dashboard ~/cal --serve --maps EXPORT_DIR
+```
+
+The folder holds one folder for each run, and each run holds its levels (`l0/`, `l1/`, `l2/`). The parent of one training, with the level folders directly in it, works the same way. The code is `mapgen.report.runs`.
+
+- The first page compares the runs, the highest name first. Each run has one column for each level, and `L0`, `L1` and `L2` are always there. The three first runs are open and the others are folded. A score is never compared across levels.
+- A level without readable exams reads "not checked". So does a level without a collision audit, in the collision row.
+- A bar below the header switches the run and the level. It keeps the page. A level that lacks the page shows its overview.
+- A new run or level appears at the next request, without a restart. A folder that vanished is no longer listed. A request reaches a run only by its listed name.
+- One set of map data serves every run.
+- The eight levels opened last are kept built. The server reads a level's column again after a file or the heartbeat of that level changes.
+- A folder that holds a sweep is served by the sweep dashboard. So does a folder that holds old runs and core runs, none of them with levels.
+
+A folder with levels also shows the results in its own `exams.json`. The first page polls `/api/levels`. After a change of the list or a result, it draws itself again.
 
 The live player asks `/api/replays/index.json` for the checkpoints and their episodes. After you choose a checkpoint, it asks `/api/replays/step-N.json` for it. The server keeps what it read of each replay file. It reads a file again after that file changes. A new line in `metrics.jsonl` parses no replay. An open player asks for the list every 3 seconds. A new checkpoint appears in the pickers. The player loads a shown checkpoint again after the trainer writes it again.
 

@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 from html import escape
 from pathlib import Path
 from typing import Any, Final
@@ -399,7 +400,20 @@ def replay_steps(folder: Path) -> list[int]:
 
 # What the list of replays needs of each file, by path, with the size and time it was read at. A replay is read
 # again only when its file changed, so a new line of `metrics.jsonl` reads none.
-_summaries: dict[str, tuple[tuple[int, int], list[dict[str, Any]] | None]] = {}
+# By replay folder, the folder used last at the end. Only those opened last are kept, so that a server over many
+# runs does not grow with each one.
+REPLAY_FOLDERS_KEPT: Final = 8
+_summaries: dict[Path, dict[str, tuple[tuple[int, int], list[dict[str, Any]] | None]]] = {}
+_summaries_lock: Final = threading.Lock()
+
+
+def _known_in(replays: Path) -> dict[str, tuple[tuple[int, int], list[dict[str, Any]] | None]]:
+    with _summaries_lock:
+        found = _summaries.pop(replays, {})
+        _summaries[replays] = found
+        while len(_summaries) > REPLAY_FOLDERS_KEPT:
+            del _summaries[next(iter(_summaries))]
+    return found
 
 
 def _summary(path: Path, folder: Path) -> list[dict[str, Any]] | None:
@@ -409,14 +423,15 @@ def _summary(path: Path, folder: Path) -> list[dict[str, Any]] | None:
     except OSError:
         return None
     signature = (stat.st_size, stat.st_mtime_ns)
-    known = _summaries.get(str(path))
+    kept = _known_in(path.parent)
+    known = kept.get(path.name)
     if known is not None and known[0] == signature:
         return known[1]
     document = _read(path, folder)
     episodes = _episodes(document)
     maps = _area_maps(document) if episodes else {}
     found = [{"index": e["index"], "map_name": maps.get(e["map"] or "", {}).get("map_name")} for e in episodes] or None
-    _summaries[str(path)] = (signature, found)
+    kept[path.name] = (signature, found)
     return found
 
 
