@@ -71,6 +71,8 @@ _CHEST_MIN_FRAC: Final = 0.40
 _CHEST_AIM_FRAC_STAND: Final = 0.60
 _CHEST_AIM_FRAC_CROUCH: Final = 0.59
 _CHEST_AIM_FRAC_PRONE: Final = 0.525
+CROUCH_ADS_HEAD_Z_LO: Final = 52.0
+CROUCH_ADS_HEAD_Z_HI: Final = 61.0
 
 # Engine default friendly-fire damage scales (mp_friendlyfire_damage = 0.25,
 # mp_friendlyfire_damage_spawnarea = 0.0).
@@ -959,19 +961,28 @@ def _intersect_body_cylinders(
     *,
     target_yaw: jax.Array | None = None,
     target_lean_offsets: jax.Array | None = None,
+    target_crouch_ads: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Intersect pairwise rays ``(B, A, 3)`` against vertical torso/limb and lean-shifted head cylinders.
 
     Returns ``(body_hit[B, A, A], hit_dist[B, A, A], hit_group[B, A, A])`` with radius
     ``_BODY_RADIUS``. When ``target_lean_offsets`` is non-zero, the head cylinder shifts
     laterally by ``lean_offsets[..., 2]`` along the target's left axis and vertically by
-    ``lean_offsets[..., 1]``.
+    ``lean_offsets[..., 1]``. When ``target_crouch_ads`` is true, the head band shifts up
+    to ``[CROUCH_ADS_HEAD_Z_LO, CROUCH_ADS_HEAD_Z_HI]`` while chest/limbs stay unchanged.
     """
     feet_z = target_pos[:, None, :, 2]
     eye_h = target_eye_h[:, None, :]
     body_h = jnp.maximum(stance_body_heights(target_stance)[:, None, :], eye_h + jnp.float32(_HEAD_CLEARANCE))
     head_lo = jnp.maximum(eye_h - jnp.float32(_HEAD_BELOW_EYE), jnp.float32(_HEAD_MIN_FRAC) * body_h)
     chest_lo = jnp.float32(_CHEST_MIN_FRAC) * body_h
+    if target_crouch_ads is not None:
+        crouch_ads = target_crouch_ads[:, None, :].astype(jnp.bool_)
+        head_band_lo = jnp.where(crouch_ads, jnp.float32(CROUCH_ADS_HEAD_Z_LO), head_lo)
+        head_band_hi = jnp.where(crouch_ads, jnp.float32(CROUCH_ADS_HEAD_Z_HI), body_h)
+    else:
+        head_band_lo = head_lo
+        head_band_hi = body_h
 
     torso_hit, torso_t = _intersect_vertical_cylinder(
         eyes,
@@ -990,12 +1001,12 @@ def _intersect_body_cylinders(
             [target_pos[..., 0] - jnp.sin(rad) * head_y, target_pos[..., 1] + jnp.cos(rad) * head_y],
             axis=-1,
         )
-        head_z_lo = jnp.maximum(feet_z, feet_z + head_lo + shot_z)
-        head_z_hi = jnp.maximum(head_z_lo + jnp.float32(1.0), feet_z + body_h + shot_z)
+        head_z_lo = jnp.maximum(feet_z, feet_z + head_band_lo + shot_z)
+        head_z_hi = jnp.maximum(head_z_lo + jnp.float32(1.0), feet_z + head_band_hi + shot_z)
     else:
         head_xy = target_pos[..., :2]
-        head_z_lo = feet_z + head_lo
-        head_z_hi = feet_z + body_h
+        head_z_lo = feet_z + head_band_lo
+        head_z_hi = feet_z + head_band_hi
 
     head_hit, head_t = _intersect_vertical_cylinder(
         eyes,
@@ -1257,6 +1268,9 @@ def _resolve_pairwise_hits(
         jnp.float32(0.0),
     )
     hitbox_eye_h = jnp.maximum(eye_h - crouch_ads_lift, jnp.float32(_DEFAULT_EYE_PRONE))
+    target_crouch_ads = (
+        (agents.stance == STANCE_CROUCH) & (weapon.sights_up > jnp.float32(0.0)) & jnp.bool_(enable_sights)
+    )
 
     body_hit, hit_dist, hit_group = _intersect_body_cylinders(
         eyes,
@@ -1266,6 +1280,7 @@ def _resolve_pairwise_hits(
         hitbox_eye_h,
         target_yaw=agents.yaw,
         target_lean_offsets=agents.motor.lean_offsets,
+        target_crouch_ads=target_crouch_ads,
     )
 
     agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
@@ -1462,6 +1477,8 @@ def step_ballistics(  # noqa: PLR0917
 
 __all__ = [
     "BARREL_BLOCK_DISTANCE",
+    "CROUCH_ADS_HEAD_Z_HI",
+    "CROUCH_ADS_HEAD_Z_LO",
     "DEFAULT_FRIENDLY_FIRE_SCALE",
     "DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE",
     "GROUP_CHEST",

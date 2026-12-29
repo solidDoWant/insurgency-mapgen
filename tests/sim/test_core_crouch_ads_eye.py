@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 
 from mapgen.sim.core.ballistics import (
+    CROUCH_ADS_HEAD_Z_HI,
+    CROUCH_ADS_HEAD_Z_LO,
     CombatAction,
     default_ballistics_tables,
     step_ballistics,
@@ -330,30 +332,93 @@ def test_crouch_ads_sees_and_shoots_over_48u_wall_but_blocked_by_54u_wall(
     assert (float(combat.damage_taken[0, 1]) > 0.0) is expect_clear
 
 
-def test_crouch_ads_keeps_head_hitbox_unchanged() -> None:
-    """Raising sights while crouched lifts the eye to 53u without raising the target head hitbox."""
-    tables = _open_tables()
+@pytest.mark.parametrize(
+    ("shot_z", "target_sights_up", "expect_hit"),
+    [
+        (56.0, 1.0, True),  # crouched ADS head (52..61u) exposed above 50u wall
+        (44.0, 1.0, False),  # 44u blocked by 50u wall and below raised head band
+        (56.0, 0.0, False),  # crouched hipfire head (<=50u) stays behind 50u wall
+        (44.0, 0.0, False),  # crouched hipfire at 44u blocked by 50u wall
+    ],
+)
+def test_crouch_ads_head_hitbox_exposed_over_50u_wall(
+    shot_z: float,
+    target_sights_up: float,
+    expect_hit: bool,
+) -> None:
+    """Crouched ADS shifts the head hitbox to 52..61u so a bot behind a 50u wall can be headshot at z=56u."""
+    assert CROUCH_ADS_HEAD_Z_LO == 52.0
+    assert CROUCH_ADS_HEAD_Z_HI == 61.0
+
+    # Target (1) at x=260 crouched behind a 50u wall at x in [236, 244]; shooter (0) at x=144.
+    wall_bvh = _box_bvh((236.0, 64.0, 0.0, 244.0, 192.0, 50.0))
     wt = default_ballistics_tables()._replace(
         spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
         spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
     )
-    tables = tables._replace(weapon_tables=wt)
+    tables = _open_tables(sight_bvh=wall_bvh)._replace(weapon_tables=wt)
 
-    # Shooter (0) at z=0 with eye_height=55u fires level (+X) at crouched ADS target (1) whose
-    # eye is 53u. Unchanged crouched body/head top is max(49, 44+6) = 50u, so z=55u must miss.
-    state, config = _make_state(stance=STANCE_STAND, sights_up=0.0, eye_height=55.0)
+    target_eye = CROUCH_EYE_HEIGHT + CROUCH_ADS_EYE_LIFT * target_sights_up
+    state, config = _make_state(stance=STANCE_STAND, sights_up=0.0, eye_height=shot_z)
     agents = state.agents._replace(
         stance=jnp.asarray([[STANCE_STAND, STANCE_CROUCH]], dtype=jnp.int8),
         motor=state.agents.motor._replace(
-            eye_height=jnp.asarray([[55.0, CROUCH_EYE_HEIGHT + CROUCH_ADS_EYE_LIFT]], dtype=jnp.float32),
+            eye_height=jnp.asarray([[shot_z, target_eye]], dtype=jnp.float32),
         ),
         weapon=state.agents.weapon._replace(
-            sights_up=jnp.asarray([[0.0, 1.0]], dtype=jnp.float32),
+            sights_up=jnp.asarray([[0.0, target_sights_up]], dtype=jnp.float32),
         ),
     )
     fire_act = _zero_combat_action(1, 2)._replace(
         fire=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        sights_up=jnp.asarray([[False, target_sights_up > 0.0]], dtype=jnp.bool_),
     )
     combat = step_ballistics(jax.random.PRNGKey(3), agents, state.perception, fire_act, tables, config)
     assert bool(combat.fired[0, 0])
-    assert float(combat.damage_taken[0, 1]) == 0.0
+    assert (float(combat.damage_taken[0, 1]) > 0.0) is expect_hit
+    if expect_hit:
+        # Headshot kills a full-health target in one shot (unlike a chest hit).
+        assert not bool(combat.agents.alive[0, 1])
+
+
+@pytest.mark.parametrize(
+    ("shot_z", "expect_hit", "expect_headshot"),
+    [
+        (30.0, True, False),  # chest/torso band stays unchanged
+        (44.0, False, False),  # gap between torso top (38u) and raised head bottom (52u)
+        (56.0, True, True),  # raised head band (52..61u) snaps up in a single tick
+        (62.0, False, False),  # above raised head top (61u)
+    ],
+)
+def test_crouch_ads_head_band_snaps_on_aim_tick_and_preserves_torso(
+    shot_z: float,
+    expect_hit: bool,
+    expect_headshot: bool,
+) -> None:
+    """Pressing ADS while crouched snaps the head hitbox to 52..61u on tick 1 while chest/limbs stay unchanged."""
+    wt = default_ballistics_tables()._replace(
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    tables = _open_tables()._replace(weapon_tables=wt)
+
+    # Target (1) starts with sights_up=0.0 and presses sights_up=True on this single tick.
+    state, config = _make_state(stance=STANCE_STAND, sights_up=0.0, eye_height=shot_z)
+    agents = state.agents._replace(
+        stance=jnp.asarray([[STANCE_STAND, STANCE_CROUCH]], dtype=jnp.int8),
+        motor=state.agents.motor._replace(
+            eye_height=jnp.asarray([[shot_z, CROUCH_EYE_HEIGHT]], dtype=jnp.float32),
+        ),
+        weapon=state.agents.weapon._replace(
+            sights_up=jnp.asarray([[0.0, 0.0]], dtype=jnp.float32),
+        ),
+    )
+    fire_act = _zero_combat_action(1, 2)._replace(
+        fire=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        sights_up=jnp.asarray([[False, True]], dtype=jnp.bool_),
+    )
+    combat = step_ballistics(jax.random.PRNGKey(4), agents, state.perception, fire_act, tables, config)
+    assert bool(combat.fired[0, 0])
+    assert (float(combat.damage_taken[0, 1]) > 0.0) is expect_hit
+    if expect_hit:
+        assert (not bool(combat.agents.alive[0, 1])) is expect_headshot
