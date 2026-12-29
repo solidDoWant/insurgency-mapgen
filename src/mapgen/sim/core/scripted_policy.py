@@ -85,6 +85,10 @@ _WALL_REPULSE_DIST: Final = 0.15
 _WALL_AVOID_WEIGHT: Final = 0.45
 _STALL_SPEED_THRESHOLD: Final = 5.0
 _STALL_NUDGE_PERIOD: Final = 15
+# Alternating window (3.0 s at 0.1 s/tick) for held-waypoint steering fallback to break Voronoi area flipping.
+_HELD_WAYPOINT_PHASE_TICKS: Final = 30
+# Vertical tolerance (Hammer units) for considering an agent on the same floor as its nav goal area.
+_GOAL_FLOOR_MAX_Z_DIFF: Final = 64.0
 # Cache ordnance throw geometry matching mapgen.sim.core.explosives launch height and C4 reach.
 _CACHE_THROW_RANGE: Final = 320.0
 _CACHE_HOLD_RADIUS: Final = 305.0
@@ -1171,8 +1175,8 @@ def _select_defender_patrol_goal(
     enemy_pos: jax.Array,
     attacking_team: int,
     stage_idx: jax.Array | None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Select ``(goal_area, goal_xyz, has_goal, use_patrol_hold)`` for all agents including patrol defenders."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Select ``(goal_area, goal_xyz, has_goal, use_patrol_hold, use_anchor_spread)`` for all agents."""
     agents = state.agents
     batch_size, num_agents = agents.alive.shape
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
@@ -1291,7 +1295,89 @@ def _select_defender_patrol_goal(
     )
     has_goal = jnp.where(use_custom_goal, jnp.ones_like(has_obj_bc), has_obj_bc)
     use_patrol_hold = use_custom_goal & (~use_rally_obj)
-    return goal_area, goal_xyz, has_goal, use_patrol_hold
+    return goal_area, goal_xyz, has_goal, use_patrol_hold, use_anchor_spread
+
+
+def _resolve_nav_hop_target(
+    state: SimState,
+    tables: SimStaticTables,
+    *,
+    cur_area: jax.Array,
+    goal_area: jax.Array,
+    obj_goal_area: jax.Array,
+    goal_xy: jax.Array,
+    pos_xy: jax.Array,
+    b_idx: jax.Array,
+    area_cap: int,
+    use_patrol_hold: jax.Array,
+    use_anchor_spread: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Resolve ``(nav_target_xy, hop_z, has_hop_for_jump, goal_area_z)`` with objective and held-waypoint fallbacks."""
+    agents = state.agents
+    centers = tables.area_centers.astype(jnp.float32)
+    safe_goal = jnp.clip(goal_area.astype(jnp.int32), 0, area_cap - 1)
+    safe_obj_goal = jnp.clip(obj_goal_area.astype(jnp.int32), 0, area_cap - 1)
+    if tables.walk_next.ndim == 3:
+        raw_next = tables.walk_next[b_idx, cur_area, safe_goal]
+        raw_obj_next = tables.walk_next[b_idx, cur_area, safe_obj_goal]
+    else:
+        raw_next = tables.walk_next[cur_area, safe_goal]
+        raw_obj_next = tables.walk_next[cur_area, safe_obj_goal]
+    direct_next = jnp.where((goal_area >= 0) & (goal_area < area_cap), raw_next, jnp.int32(NO_INDEX))
+    obj_next = jnp.where((obj_goal_area >= 0) & (obj_goal_area < area_cap), raw_obj_next, jnp.int32(NO_INDEX))
+
+    # Compressed walk_next tables on large maps only populate full routes to objective and spawn areas.
+    # When an anchor defender's spread post has no direct walk_next entry, route via the objective area
+    # until reaching the objective or a direct neighbor of the post.
+    has_direct_next = (direct_next >= 0) & (direct_next < area_cap)
+    has_obj_next = (obj_next >= 0) & (obj_next < area_cap)
+    use_obj_fallback = (
+        use_anchor_spread & (~has_direct_next) & (cur_area != safe_goal) & (cur_area != safe_obj_goal) & has_obj_next
+    )
+    next_area = jnp.where(use_obj_fallback, obj_next, direct_next)
+
+    safe_next = jnp.clip(next_area, 0, area_cap - 1)
+    valid_hop = (agents.area_idx >= 0) & (next_area >= 0) & (next_area < area_cap) & (next_area != cur_area)
+    hop_xyz = centers[b_idx, safe_next, :] if centers.ndim == 3 else centers[safe_next, :]
+    goal_area_z = centers[b_idx, safe_goal, 2] if centers.ndim == 3 else centers[safe_goal, 2]
+
+    hop_target_xy = _portal_hop_target(
+        pos_xy,
+        hop_xyz[..., :2],
+        rects=tables.area_rects.astype(jnp.float32),
+        b_idx=b_idx,
+        cur_area=cur_area,
+        safe_next=safe_next,
+        valid_hop=valid_hop,
+    )
+
+    # Alternate to the held waypoint center every 3 s while routing toward the objective so agents
+    # break Voronoi area-flipping loops without pulling backward to stale waypoints.
+    routing_via_obj = (~use_patrol_hold) | use_obj_fallback
+    in_held_wp_phase = (
+        (state.tick[:, None].astype(jnp.int32) // jnp.int32(_HELD_WAYPOINT_PHASE_TICKS)) % jnp.int32(2)
+    ) == jnp.int32(1)
+    held_wp = agents.waypoint_area_idx.astype(jnp.int32)
+    held_wp_valid = (agents.area_idx >= 0) & (cur_area != safe_obj_goal) & (held_wp >= 0) & (held_wp < area_cap)
+    safe_held = jnp.clip(held_wp, 0, area_cap - 1)
+    wd_cur = (
+        tables.walk_dist[b_idx, cur_area, safe_obj_goal]
+        if tables.walk_dist.ndim == 3
+        else tables.walk_dist[cur_area, safe_obj_goal]
+    )
+    wd_held = (
+        tables.walk_dist[b_idx, safe_held, safe_obj_goal]
+        if tables.walk_dist.ndim == 3
+        else tables.walk_dist[safe_held, safe_obj_goal]
+    )
+    held_is_forward = jnp.isfinite(wd_held) & ((~jnp.isfinite(wd_cur)) | (wd_held <= wd_cur))
+    use_held_wp = routing_via_obj & in_held_wp_phase & held_wp_valid & held_is_forward
+    held_wp_xyz = centers[b_idx, safe_held, :] if centers.ndim == 3 else centers[safe_held, :]
+
+    direct_target_xy = jnp.where(valid_hop[..., None], hop_target_xy, goal_xy)
+    nav_target_xy = jnp.where(use_held_wp[..., None], held_wp_xyz[..., :2], direct_target_xy)
+    hop_z = jnp.where(use_held_wp, held_wp_xyz[..., 2], hop_xyz[..., 2])
+    return nav_target_xy, hop_z, valid_hop | use_held_wp, goal_area_z
 
 
 def _nav_goal_direction(
@@ -1325,8 +1411,7 @@ def _nav_goal_direction(
     has_obj_bc = jnp.broadcast_to(has_obj[:, None], (batch_size, num_agents))
     is_cache_bc = jnp.broadcast_to(is_cache[:, None], (batch_size, num_agents))
 
-    centers = tables.area_centers.astype(jnp.float32)
-    area_cap = int(centers.shape[-2])
+    area_cap = int(tables.area_centers.shape[-2])
     cur_area = jnp.clip(agents.area_idx, 0, area_cap - 1)
     obj_goal_area = _resolve_goal_area(
         tables,
@@ -1339,7 +1424,7 @@ def _nav_goal_direction(
         area_cap=area_cap,
         stage_idx=stage_idx,
     )
-    goal_area, goal_xyz, has_goal, use_patrol_hold = _select_defender_patrol_goal(
+    goal_area, goal_xyz, has_goal, use_patrol_hold, use_anchor_spread = _select_defender_patrol_goal(
         state,
         tables,
         config,
@@ -1356,33 +1441,19 @@ def _nav_goal_direction(
         stage_idx=stage_idx,
     )
     goal_xy = goal_xyz[..., :2]
-
-    safe_goal = jnp.clip(goal_area.astype(jnp.int32), 0, area_cap - 1)
-    if tables.walk_next.ndim == 3:
-        raw_next = tables.walk_next[b_idx, cur_area, safe_goal]
-    else:
-        raw_next = tables.walk_next[cur_area, safe_goal]
-    next_area = jnp.where((goal_area >= 0) & (goal_area < area_cap), raw_next, jnp.int32(NO_INDEX))
-
-    safe_next = jnp.clip(next_area, 0, area_cap - 1)
-    valid_hop = (agents.area_idx >= 0) & (next_area >= 0) & (next_area < area_cap) & (next_area != cur_area)
-    if centers.ndim == 3:
-        hop_xy = centers[b_idx, safe_next, :2]
-        nxt_center_z = centers[b_idx, safe_next, 2]
-    else:
-        hop_xy = centers[safe_next, :2]
-        nxt_center_z = centers[safe_next, 2]
-
-    hop_target_xy = _portal_hop_target(
-        pos_xy,
-        hop_xy,
-        rects=tables.area_rects.astype(jnp.float32),
-        b_idx=b_idx,
+    nav_target_xy, hop_z, has_hop_for_jump, goal_area_z = _resolve_nav_hop_target(
+        state,
+        tables,
         cur_area=cur_area,
-        safe_next=safe_next,
-        valid_hop=valid_hop,
+        goal_area=goal_area,
+        obj_goal_area=obj_goal_area,
+        goal_xy=goal_xy,
+        pos_xy=pos_xy,
+        b_idx=b_idx,
+        area_cap=area_cap,
+        use_patrol_hold=use_patrol_hold,
+        use_anchor_spread=use_anchor_spread,
     )
-    nav_target_xy = jnp.where(valid_hop[..., None], hop_target_xy, goal_xy)
 
     to_goal_dir, dist_to_hop = _normalize_xy(nav_target_xy - pos_xy)
     to_cache_dir, dist_to_obj = _normalize_xy(obj_xy - pos_xy)
@@ -1401,13 +1472,18 @@ def _nav_goal_direction(
     # Step back slightly when an attacker starts inside the C4 blast margin of a cache.
     retreat = has_obj_bc & is_att & is_cache_bc & (dist_to_obj < jnp.float32(_CACHE_RETREAT_RADIUS))
     move_dir = jnp.where(retreat[..., None], -to_cache_dir, to_goal_dir)
-    need_move = has_goal & (retreat | ((dist_to_goal > hold_r) & (dist_to_hop > jnp.float32(1e-3))))
+    wrong_floor = (
+        (goal_area >= 0)
+        & (goal_area < area_cap)
+        & (jnp.abs(goal_area_z - agents.pos[..., 2]) > jnp.float32(_GOAL_FLOOR_MAX_Z_DIFF))
+    )
+    not_arrived = (dist_to_goal > hold_r) | wrong_floor
+    need_move = has_goal & (retreat | (not_arrived & (dist_to_hop > jnp.float32(1e-3))))
     want_jump = (
         need_move
-        & valid_hop
-        & (next_area != cur_area)
+        & has_hop_for_jump
         & agents.on_ground
-        & ((nxt_center_z - agents.pos[..., 2]) > jnp.float32(_LEDGE_JUMP_DELTA_Z))
+        & ((hop_z - agents.pos[..., 2]) > jnp.float32(_LEDGE_JUMP_DELTA_Z))
     )
     return move_dir, need_move, want_jump
 

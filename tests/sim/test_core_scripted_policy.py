@@ -19,6 +19,7 @@ from mapgen.sim.core import (
 from mapgen.sim.core.ballistics import CombatAction, default_ballistics_tables, step_ballistics
 from mapgen.sim.core.explosives import ORD_C4
 from mapgen.sim.core.state import (
+    NO_INDEX,
     OUTCOME_ATTACK_WIN,
     STANCE_CROUCH,
     STANCE_STAND,
@@ -533,3 +534,237 @@ def test_eight_vs_eight_scripted_defenders_zero_deaths_against_passive_attackers
     # Defenders actively engaged the passive attackers, and zero defenders died.
     assert int(jnp.sum(fired_per_tick)) > 0
     assert int(jnp.sum(final_state.agents.alive[0, 8:])) == 8
+
+
+def test_anchor_defender_falls_back_to_objective_route_when_post_missing_from_walk_next() -> None:
+    """When compressed walk_next has no route to a spread post, anchor defenders route via the objective area."""
+    # L-shaped corridor:
+    # 0: attacker spawn (-1000, 0) -- far enough that 20% spawn-dist cap >= 160u spread radius
+    # 1: objective (0, 0)
+    # 2: spread post next to objective (160, 0) -- no direct edge from defender spawn
+    # 3: detour hall (0, 240)
+    # 4: defender spawn (160, 240) -- wall separates (160, 240) from (160, 0)
+    areas = (
+        _tile(200, -1000.0, 0.0, 0.0, half=80.0, place="att_spawn"),
+        _tile(201, 0.0, 0.0, 0.0, half=80.0, place="objective"),
+        _tile(202, 160.0, 0.0, 0.0, half=80.0, place="post"),
+        _tile(203, 0.0, 240.0, 0.0, half=80.0, place="detour"),
+        _tile(204, 160.0, 240.0, 0.0, half=80.0, place="def_spawn"),
+    )
+    links = ((200, 201), (201, 202), (201, 203), (203, 204))
+    edges = tuple(
+        edge
+        for u, v in links
+        for edge in (
+            SimEdge(source=u, target=v, distance=240.0, seconds=1.0, kind="walk"),
+            SimEdge(source=v, target=u, distance=240.0, seconds=1.0, kind="walk"),
+        )
+    )
+    ids = [a.id for a in areas]
+    sim_map = SimMap(
+        map_name="test_compressed_walk_next_anchor_fallback",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, {i: [i] for i in ids}),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(0.0, 0.0, 0.0), nav_areas=(201,)),
+                attacker_spawn=SimZone(
+                    name="att",
+                    team=TEAM_SECURITY,
+                    spawn_points=((-1000.0, 0.0, 0.0),),
+                    nav_areas=(200,),
+                ),
+                defender_spawn=SimZone(
+                    name="def",
+                    team=TEAM_INSURGENT,
+                    spawn_points=((160.0, 240.0, 0.0),),
+                    nav_areas=(204,),
+                ),
+            ),
+        ),
+    )
+    spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=0, shift_to_origin=False)
+    # Simulate compressed walk_next on large maps: clear non-direct multi-hop entries to post (area 2),
+    # keeping direct 1-hop edges (1 -> 2) and full routes to objective (area 1).
+    compressed_wn = spec.tables.walk_next.at[4, 2].set(jnp.int32(NO_INDEX)).at[3, 2].set(jnp.int32(NO_INDEX))
+    tables = spec.tables._replace(walk_next=compressed_wn)
+    params = default_scripted_params(tables, spec.rules)._replace(
+        defender_anchor_frac=1.0,
+        defender_anchor_spread_radius=160.0,
+    )
+    state, _ = sim_reset(jax.random.key(80), tables, spec.config, batch_size=1, rules=spec.rules)
+    # Slots 0..1 = attackers at area 0; slots 2..3 = defenders at def_spawn (area 4).
+    # Defender rank 1 (slot 3) gets spread post area 2 at (160, 0) (directly -y from def_spawn).
+    st_at_spawn = state._replace(
+        agents=state.agents._replace(
+            pos=jnp.asarray(
+                [[[-1000.0, 0.0, 0.0], [-1000.0, 0.0, 0.0], [160.0, 240.0, 0.0], [160.0, 240.0, 0.0]]],
+                dtype=jnp.float32,
+            ),
+            vel=jnp.asarray(
+                [[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [-50.0, 0.0, 0.0], [-50.0, 0.0, 0.0]]],
+                dtype=jnp.float32,
+            ),
+            area_idx=jnp.asarray([[0, 0, 4, 4]], dtype=jnp.int32),
+        ),
+        perception=state.perception._replace(sight_matrix=jnp.zeros((1, 4, 4), dtype=jnp.bool_)),
+    )
+    act_spawn = scripted_sim_action(
+        jax.random.key(81), st_at_spawn, tables, spec.config, rules=spec.rules, params=params
+    )
+    # Without the objective fallback, slot 3 would walk straight -y into the wall toward (160, 0).
+    # With the fallback, slot 3 follows walk_next[4, 1] = 3 (detour hall at -x).
+    assert float(act_spawn.move.move_xy[0, 3, 0]) < -0.5
+
+    # Once slot 3 reaches the objective area (area 1), walk_next[1, 2] = 2 is a direct hop (+x) to the post.
+    st_at_obj = st_at_spawn._replace(
+        agents=st_at_spawn.agents._replace(
+            pos=st_at_spawn.agents.pos.at[0, 3].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32)),
+            area_idx=st_at_spawn.agents.area_idx.at[0, 3].set(jnp.int32(1)),
+        )
+    )
+    act_obj = scripted_sim_action(jax.random.key(82), st_at_obj, tables, spec.config, rules=spec.rules, params=params)
+    assert float(act_obj.move.move_xy[0, 3, 0]) > 0.5
+
+
+def test_scripted_agent_does_not_stop_on_wrong_floor_below_goal() -> None:
+    """An agent directly below its goal on a lower floor keeps moving along the stair route."""
+    areas = (
+        _tile(300, 0.0, 0.0, 0.0, half=80.0, place="lower_under_obj"),
+        _tile(301, 240.0, 0.0, 64.0, half=80.0, place="stairs"),
+        _tile(302, 0.0, 0.0, 128.0, half=80.0, place="upper_obj"),
+        _tile(303, -240.0, 0.0, 128.0, half=80.0, place="def_spawn"),
+    )
+    links = ((300, 301), (301, 302), (302, 303))
+    edges = tuple(
+        edge
+        for u, v in links
+        for edge in (
+            SimEdge(source=u, target=v, distance=250.0, seconds=1.0, kind="walk"),
+            SimEdge(source=v, target=u, distance=250.0, seconds=1.0, kind="walk"),
+        )
+    )
+    ids = [a.id for a in areas]
+    sim_map = SimMap(
+        map_name="test_wrong_floor_arrival",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, {i: [i] for i in ids}),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(0.0, 0.0, 128.0), nav_areas=(302,)),
+                attacker_spawn=SimZone(
+                    name="att",
+                    team=TEAM_SECURITY,
+                    spawn_points=((0.0, 0.0, 0.0),),
+                    nav_areas=(300,),
+                ),
+                defender_spawn=SimZone(
+                    name="def",
+                    team=TEAM_INSURGENT,
+                    spawn_points=((-240.0, 0.0, 128.0),),
+                    nav_areas=(303,),
+                ),
+            ),
+        ),
+    )
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    params = default_scripted_params(spec.tables, spec.rules)
+    state, _ = sim_reset(jax.random.key(90), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    # Attacker stands at exact same XY (0, 0) as objective, but 128u below on ground floor (area 0).
+    st = state._replace(
+        agents=state.agents._replace(
+            pos=jnp.asarray([[[0.0, 0.0, 0.0], [-240.0, 0.0, 128.0]]], dtype=jnp.float32),
+            vel=jnp.asarray([[[50.0, 0.0, 0.0], [0.0, 0.0, 0.0]]], dtype=jnp.float32),
+            area_idx=jnp.asarray([[0, 3]], dtype=jnp.int32),
+        ),
+        perception=state.perception._replace(sight_matrix=jnp.zeros((1, 2, 2), dtype=jnp.bool_)),
+    )
+    act = scripted_sim_action(jax.random.key(91), st, spec.tables, spec.config, rules=spec.rules, params=params)
+    # Must steer +x toward the stairs (area 1) rather than stopping at XY distance 0.
+    assert float(act.move.move_xy[0, 0, 0]) > 0.5
+
+
+def test_held_waypoint_alternating_phase_breaks_area_flip_without_backtracking() -> None:
+    """During the held-waypoint phase, agents steer to a forward held waypoint center and ignore stale ones."""
+    # Linear corridor along +x: 0 (x=0) -> 1 (x=160) -> 2 (x=320) -> 3 (x=480, obj).
+    areas = (
+        _tile(400, 0.0, 0.0, 0.0, half=80.0, place="a0"),
+        _tile(401, 160.0, 0.0, 0.0, half=80.0, place="a1"),
+        _tile(402, 320.0, 160.0, 0.0, half=80.0, place="a2"),
+        _tile(403, 480.0, 160.0, 0.0, half=80.0, place="obj"),
+    )
+    links = ((400, 401), (401, 402), (402, 403))
+    edges = tuple(
+        edge
+        for u, v in links
+        for edge in (
+            SimEdge(source=u, target=v, distance=226.0, seconds=1.0, kind="walk"),
+            SimEdge(source=v, target=u, distance=226.0, seconds=1.0, kind="walk"),
+        )
+    )
+    ids = [a.id for a in areas]
+    sim_map = SimMap(
+        map_name="test_held_waypoint_phase",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, {i: [i] for i in ids}),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(480.0, 160.0, 0.0), nav_areas=(403,)),
+                attacker_spawn=SimZone(
+                    name="att",
+                    team=TEAM_SECURITY,
+                    spawn_points=((0.0, 0.0, 0.0),),
+                    nav_areas=(400,),
+                ),
+                defender_spawn=SimZone(
+                    name="def",
+                    team=TEAM_INSURGENT,
+                    spawn_points=((480.0, 160.0, 0.0),),
+                    nav_areas=(403,),
+                ),
+            ),
+        ),
+    )
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    params = default_scripted_params(spec.tables, spec.rules)
+    state, _ = sim_reset(jax.random.key(95), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+
+    # Simulate an area-flipping walk_next entry where area 2 points back to area 1, while held waypoint is area 2.
+    flip_tables = spec.tables._replace(walk_next=spec.tables.walk_next.at[2, 3].set(jnp.int32(1)))
+    # Agent sits at south edge of area 2 (320, 90), away from area 2 center (320, 160).
+    st_flip = state._replace(
+        tick=jnp.asarray([30], dtype=jnp.int32),
+        agents=state.agents._replace(
+            pos=jnp.asarray([[[320.0, 90.0, 0.0], [480.0, 160.0, 0.0]]], dtype=jnp.float32),
+            vel=jnp.asarray([[[0.0, 50.0, 0.0], [0.0, 0.0, 0.0]]], dtype=jnp.float32),
+            area_idx=jnp.asarray([[2, 3]], dtype=jnp.int32),
+            waypoint_area_idx=jnp.asarray([[2, 3]], dtype=jnp.int32),
+        ),
+        perception=state.perception._replace(sight_matrix=jnp.zeros((1, 2, 2), dtype=jnp.bool_)),
+    )
+    act_held = scripted_sim_action(
+        jax.random.key(96), st_flip, flip_tables, spec.config, rules=spec.rules, params=params
+    )
+    # In the held-waypoint phase (tick=30), steer +y toward area 2 center instead of flipping to area 1.
+    assert float(act_held.move.move_xy[0, 0, 1]) > 0.7
+
+    # Stale backward held waypoint (area 0, farther from obj than area 2) is ignored even during tick=30.
+    st_stale = st_flip._replace(
+        agents=st_flip.agents._replace(
+            waypoint_area_idx=jnp.asarray([[0, 3]], dtype=jnp.int32),
+        )
+    )
+    act_stale = scripted_sim_action(
+        jax.random.key(97), st_stale, spec.tables, spec.config, rules=spec.rules, params=params
+    )
+    # Follows normal forward route (+x toward area 3 at x=480) instead of backtracking to area 0 at x=0.
+    assert float(act_stale.move.move_xy[0, 0, 0]) > 0.5
