@@ -122,9 +122,10 @@ def _resolve_map_specs(
     enable_rays: bool,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     map_cache_dir: Path | None = None,
+    aim_obs_noise_scale: float = 0.0,
 ) -> list[MapSpec]:
     """Resolve a ``SimMap``, ``MapSpec``, ``Path``, or sequence into a non-empty list of :class:`MapSpec`."""
-    return _resolve_map_specs_impl(
+    specs = _resolve_map_specs_impl(
         maps,
         num_agents=num_agents,
         num_rays=num_rays,
@@ -134,6 +135,9 @@ def _resolve_map_specs(
         read_sim_map_fn=read_sim_map,
         map_spec_from_simmap_fn=map_spec_from_simmap,
     )
+    if aim_obs_noise_scale > 0.0:
+        return [spec._replace(config=replace(spec.config, aim_obs_noise_scale=aim_obs_noise_scale)) for spec in specs]
+    return specs
 
 
 def _train_core(
@@ -163,6 +167,7 @@ def _train_core(
         enable_rays=level == "level0" or cfg.num_rays > 0,
         weapon_stats_doc=weapon_stats_doc,
         map_cache_dir=cfg.map_cache_dir,
+        aim_obs_noise_scale=cfg.aim_obs_noise_scale,
     )
     num_maps = len(map_specs)
 

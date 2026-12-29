@@ -20,7 +20,7 @@ from mapgen.sim.core.ballistics import (
     default_ballistics_tables,
 )
 from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS, ORD_FRAG
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, wrap_yaw
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
 from mapgen.sim.core.state import (
     DEFAULT_RAYS,
     STANCE_PRONE,
@@ -98,6 +98,16 @@ FOOTSTEP_MIN_SPEED: Final = 10.0
 # Directional gunshot attenuation curve (linear falloff to zero at GUNSHOT_MAX_DIST; shorter when suppressed).
 GUNSHOT_MAX_DIST: Final = 2800.0
 GUNSHOT_SUPPRESSED_SCALE: Final = 0.35
+# Human aim-center & horizon pitch observation noise constants (degrees; speed ref in world units/s).
+AIM_OBS_NOISE_MOVE_SPEED_REF: Final[float] = 150.0
+AIM_OBS_NOISE_HIP_BASE_DEG: Final[float] = 2.5
+AIM_OBS_NOISE_HIP_MOVE_DEG: Final[float] = 1.5
+AIM_OBS_NOISE_LASER_BASE_DEG: Final[float] = 0.5
+AIM_OBS_NOISE_LASER_MOVE_DEG: Final[float] = 1.2
+AIM_OBS_NOISE_ADS_BASE_DEG: Final[float] = 0.15
+AIM_OBS_NOISE_ADS_MOVE_DEG: Final[float] = 0.4
+AIM_OBS_NOISE_SELF_PITCH_DEG: Final[float] = 1.5
+_AIM_OBS_NOISE_KEY_SALT: Final[int] = 94721
 
 
 def obs_dim(caps: BucketCaps) -> int:
@@ -130,12 +140,61 @@ def default_core_obs_min_std(width: int, *, num_rays: int = DEFAULT_RAYS) -> tup
     return tuple(floor)
 
 
+def _sample_aim_obs_noise_deg(
+    state: SimState,
+    config: SimConfig,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Sample deterministic per-tick Gaussian aim-center & horizon pitch noise (degrees).
+
+    Returns ``(yaw_noise_deg, pitch_noise_deg, self_pitch_noise_deg)`` each shaped
+    ``float32[B, A]``, derived deterministically from ``(state.rng_key, state.tick)``
+    with zero additional state fields.
+    """
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+
+    vel_xy = agents.vel[..., :2].astype(jnp.float32)
+    horiz_speed = jnp.sqrt(jnp.maximum(jnp.sum(vel_xy * vel_xy, axis=-1), jnp.float32(0.0)))
+    move_frac = jnp.clip(
+        horiz_speed / jnp.float32(AIM_OBS_NOISE_MOVE_SPEED_REF),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+
+    if state.gear is not None:
+        laser_active = state.gear.has_laser.astype(jnp.bool_) & state.gear.laser_on.astype(jnp.bool_)
+    else:
+        laser_active = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+
+    hip_bare_std = jnp.float32(AIM_OBS_NOISE_HIP_BASE_DEG) + jnp.float32(AIM_OBS_NOISE_HIP_MOVE_DEG) * move_frac
+    hip_laser_std = jnp.float32(AIM_OBS_NOISE_LASER_BASE_DEG) + jnp.float32(AIM_OBS_NOISE_LASER_MOVE_DEG) * move_frac
+    hip_std = jnp.where(laser_active, hip_laser_std, hip_bare_std)
+    ads_std = jnp.float32(AIM_OBS_NOISE_ADS_BASE_DEG) + jnp.float32(AIM_OBS_NOISE_ADS_MOVE_DEG) * move_frac
+    sights_blend = jnp.clip(agents.weapon.sights_up.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
+
+    scale = jnp.float32(config.aim_obs_noise_scale)
+    aim_std_deg = (hip_std + sights_blend * (ads_std - hip_std)) * scale
+    self_pitch_std_deg = jnp.float32(AIM_OBS_NOISE_SELF_PITCH_DEG) * scale
+
+    def _sample_lane(lane_key: jax.Array, lane_tick: jax.Array) -> jax.Array:
+        k_obs = jax.random.fold_in(jax.random.fold_in(lane_key, jnp.int32(_AIM_OBS_NOISE_KEY_SALT)), lane_tick)
+        return jax.random.normal(k_obs, (num_agents, 3), dtype=jnp.float32)
+
+    z = jax.vmap(_sample_lane)(state.rng_key, state.tick.astype(jnp.int32))
+    yaw_noise_deg = z[..., 0] * aim_std_deg
+    pitch_noise_deg = z[..., 1] * aim_std_deg
+    self_pitch_noise_deg = z[..., 2] * self_pitch_std_deg
+    return yaw_noise_deg, pitch_noise_deg, self_pitch_noise_deg
+
+
 def _build_visible_enemy_obs(
     state: SimState,
     *,
     enemy_pair: jax.Array,
     fwd_xy: jax.Array,
     right_xy: jax.Array,
+    yaw_noise_deg: jax.Array | None = None,
+    pitch_noise_deg: jax.Array | None = None,
 ) -> jax.Array:
     """Build ``float32[B, A, ENEMY_OBS_DIM]`` for the nearest currently visible living enemy.
 
@@ -160,10 +219,16 @@ def _build_visible_enemy_obs(
     range_denom = jnp.float32(max(float(MAX_RANGE), 1.0))
     dist_norm = jnp.clip(dist / range_denom, jnp.float32(0.0), jnp.float32(1.0))
     target_yaw_deg = jnp.rad2deg(jnp.arctan2(diff[..., 1], diff[..., 0]))
-    yaw_err_norm = wrap_yaw(target_yaw_deg - agents.yaw.astype(jnp.float32)) / jnp.float32(180.0)
+    raw_yaw_err = target_yaw_deg - agents.yaw.astype(jnp.float32)
+    if yaw_noise_deg is not None:
+        raw_yaw_err = raw_yaw_err + yaw_noise_deg.astype(jnp.float32)
+    yaw_err_norm = wrap_yaw(raw_yaw_err) / jnp.float32(180.0)
     target_pitch_deg = jnp.rad2deg(jnp.arctan2(diff[..., 2], jnp.maximum(dist_xy, jnp.float32(1e-4))))
+    raw_pitch_err = target_pitch_deg - agents.pitch.astype(jnp.float32)
+    if pitch_noise_deg is not None:
+        raw_pitch_err = raw_pitch_err + pitch_noise_deg.astype(jnp.float32)
     pitch_err_norm = jnp.clip(
-        (target_pitch_deg - agents.pitch.astype(jnp.float32)) / jnp.float32(90.0),
+        raw_pitch_err / jnp.float32(90.0),
         jnp.float32(-1.0),
         jnp.float32(1.0),
     )
@@ -549,6 +614,18 @@ def build_obs(
     round_time_rem_bc = jnp.broadcast_to(round_time_rem[:, None], (batch_size, num_agents))
     ctr_time_rem_bc = jnp.broadcast_to(ctr_time_rem[:, None], (batch_size, num_agents))
 
+    if config.aim_obs_noise_scale > 0.0:
+        yaw_noise_deg, pitch_noise_deg, self_pitch_noise_deg = _sample_aim_obs_noise_deg(state, config)
+        self_pitch_obs = jnp.clip(
+            agents.pitch.astype(jnp.float32) + self_pitch_noise_deg,
+            jnp.float32(-MAX_VIEW_PITCH),
+            jnp.float32(MAX_VIEW_PITCH),
+        ) / jnp.float32(90.0)
+    else:
+        yaw_noise_deg = None
+        pitch_noise_deg = None
+        self_pitch_obs = agents.pitch / jnp.float32(90.0)
+
     scalars = jnp.stack(
         [
             vel_fwd,
@@ -556,7 +633,7 @@ def build_obs(
             vel_up,
             sin_yaw,
             cos_yaw,
-            agents.pitch / jnp.float32(90.0),
+            self_pitch_obs,
             agents.stance.astype(jnp.float32) / jnp.float32(2.0),
             agents.health / jnp.float32(FULL_HEALTH),
             agents.alive.astype(jnp.float32),
@@ -613,7 +690,16 @@ def build_obs(
         rays_flat = perc.ray_ring.reshape(batch_size, num_agents, config.caps.rays * 3).astype(jnp.float32)
         parts.append(rays_flat)
 
-    parts.append(_build_visible_enemy_obs(state, enemy_pair=enemy_pair, fwd_xy=fwd_xy, right_xy=right_xy))
+    parts.append(
+        _build_visible_enemy_obs(
+            state,
+            enemy_pair=enemy_pair,
+            fwd_xy=fwd_xy,
+            right_xy=right_xy,
+            yaw_noise_deg=yaw_noise_deg,
+            pitch_noise_deg=pitch_noise_deg,
+        )
+    )
     parts.append(_build_objective_waypoint_obs(state, tables, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(_build_hearing_obs(state, config, fired=fired, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(_build_weapon_obs(state, tables))
@@ -664,6 +750,14 @@ def obs_zero_mask_from_meta(meta: Mapping[str, Any]) -> tuple[int, ...]:
 
 
 __all__ = [
+    "AIM_OBS_NOISE_ADS_BASE_DEG",
+    "AIM_OBS_NOISE_ADS_MOVE_DEG",
+    "AIM_OBS_NOISE_HIP_BASE_DEG",
+    "AIM_OBS_NOISE_HIP_MOVE_DEG",
+    "AIM_OBS_NOISE_LASER_BASE_DEG",
+    "AIM_OBS_NOISE_LASER_MOVE_DEG",
+    "AIM_OBS_NOISE_MOVE_SPEED_REF",
+    "AIM_OBS_NOISE_SELF_PITCH_DEG",
     "BASE_OBS_DIM",
     "ENEMY_OBS_DIM",
     "FOOTSTEP_ATTEN_EXP",
