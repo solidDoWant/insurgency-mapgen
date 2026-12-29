@@ -1141,6 +1141,12 @@ JSONArray Vector(const float v[3])
     return array;
 }
 
+// Only the world: for a trace that asks about the walls alone (mapgen_damage.inc).
+public bool TraceWorldOnly(int entity, int mask)
+{
+    return entity == 0;
+}
+
 // CBreakable's m_Material values of glass, the CBaseEntity effect that draws nothing, and the Source
 // SDK's collision groups of what lies or flies about and hides nobody.
 #define MATERIAL_GLASS 0
