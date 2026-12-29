@@ -2337,6 +2337,21 @@ def test_the_plugin_s_grenade_lines_read_as_the_reader_s_grenade_rows() -> None:
     ] == [("weapon_molotov", "yes", 12.5, 0.6, "yes", 40)]
 
 
+def test_the_measured_throws_press_the_attack_the_aim_and_the_bipod_input() -> None:
+    source = (PLUGIN.parent / "mapgen_grenade.inc").read_text()
+    assert 'MEASURE_GRENADE_MODES[][] = {"overhand", "overhand_aim", "underhand"};' in source
+    for number, mode in enumerate(("OVERHAND", "OVERHAND_AIM", "UNDERHAND")):
+        assert f"#define MEASURE_GRENADE_{mode} {number}\n" in source
+    pressed = _function(source, "GrenadeInput")
+    assert "return INS_ATTACK1;" in pressed
+    assert "return mode == MEASURE_GRENADE_OVERHAND_AIM ? INS_AIM : INS_BIPOD;" in pressed
+    # Each try releases all three inputs before it presses its own.
+    throw = _function(source, "GrenadeThrowAct")
+    assert throw.index("buttons &= ~(INS_ATTACK1 | INS_AIM | INS_BIPOD);") < throw.index("buttons |= input;")
+    add = _function(source, "GrenadeAddTries")
+    assert "for (int mode = MEASURE_GRENADE_OVERHAND_AIM; mode <= MEASURE_GRENADE_UNDERHAND; mode++)" in add
+
+
 def test_a_throwable_that_did_not_go_off_logs_minus_one_for_its_times() -> None:
     source = (PLUGIN.parent / "mapgen_grenade.inc").read_text()
     seconds = _function(source, "GrenadeSeconds")
