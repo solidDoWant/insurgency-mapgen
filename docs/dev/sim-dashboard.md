@@ -61,6 +61,16 @@ Some scores have a card and a table row in every stage: round win rate, Elo, gat
 
 A baseline line shows only where an exam has a `scripted_`, `random_` or `idle_` value (or `baseline.scripted.` and so on) for that score. An exam whose checkpoint is not `step_NNNNNN`, such as `latest`, is not on the charts. The page says so.
 
+The overview starts with alerts (`mapgen.report.core_alerts`). There are three kinds.
+
+- Regression. A tracked score is worse than its best earlier value at each of the last three exams. The drop must be more than 5 % of the best value. Each stage is checked on its own, and it needs four measured exams with a step. A missing score is left out. If an exam script has no value for walking but stuck or progress to the objective, it writes zero. The check leaves such a zero out.
+- Stalled. `mean_reward`, `her_mean_reward`, `value_loss`, `policy_loss` or another of `WATCHED_METRICS` is the same in the last three rows of `metrics.jsonl`.
+- Clip or Freeze. The findings of the collision check, from `collision_audit.json` in the level folder. Ticks in a row of one bot are one finding. Five are shown and the others are in a closed list.
+
+A level folder with `exams_raw.json` and no `exams.json` shows a note in place of regression alerts.
+
+To write that file for the replays of a run, use `scripts/sim/fuzz-collision.py MAPS_DIR --replay RUN/replays/step-00000000.json --json-out RUN/collision_audit.json`. Give `--replay` once for each file. If all four values are known and the step has a replay, a finding links to `player.html?a=<step>&episode=<k>&tick=<t>&bot=<b>`. The player does not read `tick` and `bot` yet. A finding of the movement test (no `--replay`) has no step and no link. A missing or broken file shows nothing.
+
 ### Replays of a core run
 
 `python -m mapgen.sim.core_replays RUN_DIR MAPS_DIR` plays the exam's held-out maps again from a saved checkpoint. RUN_DIR is a level folder or the folder above `l0` and `l1`. It plays the whole exam batch and records the first lanes. The options `--held-out`, `--episodes`, `--max-ticks` and `--seed` must match the exam.
