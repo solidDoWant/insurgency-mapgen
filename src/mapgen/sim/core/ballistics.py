@@ -16,12 +16,13 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.bvh import bvh_segments_blocked
 from mapgen.sim.core.doors import (
     active_breakable_blocks,
     active_door_blocks,
     ray_hits_aabb,
 )
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, clamp_pitch, wrap_yaw
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, CROUCH_ADS_EYE_LIFT, clamp_pitch, wrap_yaw
 from mapgen.sim.core.sight import geometric_los_pairs
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
@@ -70,6 +71,8 @@ _CHEST_MIN_FRAC: Final = 0.40
 _CHEST_AIM_FRAC_STAND: Final = 0.60
 _CHEST_AIM_FRAC_CROUCH: Final = 0.59
 _CHEST_AIM_FRAC_PRONE: Final = 0.525
+CROUCH_ADS_HEAD_Z_LO: Final = 52.0
+CROUCH_ADS_HEAD_Z_HI: Final = 61.0
 
 # Engine default friendly-fire damage scales (mp_friendlyfire_damage = 0.25,
 # mp_friendlyfire_damage_spawnarea = 0.0).
@@ -359,14 +362,15 @@ def _sample_sdf_bilinear_batched(
     return jnp.where(inside, val, jnp.float32(-cell_size)).astype(jnp.float32)
 
 
-def _barrel_wall_blocked(
+def _barrel_wall_blocked_2d(
     agents: AgentState,
     tables: SimStaticTables,
+    fwd: jax.Array,
     *,
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
 ) -> jax.Array:
-    """Return ``bool[B, A]`` when the forward barrel ray hits solid geometry within ``BARREL_BLOCK_DISTANCE``."""
+    """2D clearance-SDF / hull-grid fallback for ``_barrel_wall_blocked`` when no 3D BVH is present."""
     batch_size, num_agents = agents.alive.shape
     if tables.hull_sdf_stand is None and tables.hull_grid is None:
         return jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
@@ -378,7 +382,6 @@ def _barrel_wall_blocked(
     else:
         orig = origin_xy.astype(jnp.float32)
 
-    fwd = _view_forward(agents.yaw, agents.pitch)
     dists = jnp.asarray([1.0 / 3.0, 2.0 / 3.0, 1.0], dtype=jnp.float32) * jnp.float32(BARREL_BLOCK_DISTANCE)
     sample_xy = agents.pos[..., None, :2].astype(jnp.float32) + (dists[None, None, :, None] * fwd[..., None, :2])
 
@@ -420,6 +423,29 @@ def _barrel_wall_blocked(
     else:
         walkable = inside & (raw.astype(jnp.int32) > 0)
     return jnp.any(~walkable, axis=-1)
+
+
+def _barrel_wall_blocked(
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    origin_xy: jax.Array | None = None,
+    cell_size: float = CELL,
+) -> jax.Array:
+    """Return ``bool[B, A]`` when the forward barrel ray hits solid geometry within ``BARREL_BLOCK_DISTANCE``.
+
+    When ``tables.sight_bvh`` is present and non-empty, traces the 3D segment from the
+    agent's eye position forward by ``BARREL_BLOCK_DISTANCE`` so firing over waist-high
+    cover (e.g. crouched ADS at 53u over a 48u wall) is not blocked by 2D walkability.
+    Otherwise falls back to the 2D clearance SDF / hull grid.
+    """
+    fwd = _view_forward(agents.yaw, agents.pitch)
+    if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
+        eyes = _eye_positions(agents)
+        barrel_end = eyes + fwd * jnp.float32(BARREL_BLOCK_DISTANCE)
+        active = agents.alive & agents.active_mask
+        return bvh_segments_blocked(tables.sight_bvh, eyes, barrel_end, active_mask=active)
+    return _barrel_wall_blocked_2d(agents, tables, fwd, origin_xy=origin_xy, cell_size=cell_size)
 
 
 def _distance_falloff(
@@ -972,19 +998,28 @@ def _intersect_body_cylinders(
     *,
     target_yaw: jax.Array | None = None,
     target_lean_offsets: jax.Array | None = None,
+    target_crouch_ads: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Intersect pairwise rays ``(B, A, 3)`` against vertical torso/limb and lean-shifted head cylinders.
 
     Returns ``(body_hit[B, A, A], hit_dist[B, A, A], hit_group[B, A, A])`` with radius
     ``_BODY_RADIUS``. When ``target_lean_offsets`` is non-zero, the head cylinder shifts
     laterally by ``lean_offsets[..., 2]`` along the target's left axis and vertically by
-    ``lean_offsets[..., 1]``.
+    ``lean_offsets[..., 1]``. When ``target_crouch_ads`` is true, the head band shifts up
+    to ``[CROUCH_ADS_HEAD_Z_LO, CROUCH_ADS_HEAD_Z_HI]`` while chest/limbs stay unchanged.
     """
     feet_z = target_pos[:, None, :, 2]
     eye_h = target_eye_h[:, None, :]
     body_h = jnp.maximum(stance_body_heights(target_stance)[:, None, :], eye_h + jnp.float32(_HEAD_CLEARANCE))
     head_lo = jnp.maximum(eye_h - jnp.float32(_HEAD_BELOW_EYE), jnp.float32(_HEAD_MIN_FRAC) * body_h)
     chest_lo = jnp.float32(_CHEST_MIN_FRAC) * body_h
+    if target_crouch_ads is not None:
+        crouch_ads = target_crouch_ads[:, None, :].astype(jnp.bool_)
+        head_band_lo = jnp.where(crouch_ads, jnp.float32(CROUCH_ADS_HEAD_Z_LO), head_lo)
+        head_band_hi = jnp.where(crouch_ads, jnp.float32(CROUCH_ADS_HEAD_Z_HI), body_h)
+    else:
+        head_band_lo = head_lo
+        head_band_hi = body_h
 
     torso_hit, torso_t = _intersect_vertical_cylinder(
         eyes,
@@ -1003,12 +1038,12 @@ def _intersect_body_cylinders(
             [target_pos[..., 0] - jnp.sin(rad) * head_y, target_pos[..., 1] + jnp.cos(rad) * head_y],
             axis=-1,
         )
-        head_z_lo = jnp.maximum(feet_z, feet_z + head_lo + shot_z)
-        head_z_hi = jnp.maximum(head_z_lo + jnp.float32(1.0), feet_z + body_h + shot_z)
+        head_z_lo = jnp.maximum(feet_z, feet_z + head_band_lo + shot_z)
+        head_z_hi = jnp.maximum(head_z_lo + jnp.float32(1.0), feet_z + head_band_hi + shot_z)
     else:
         head_xy = target_pos[..., :2]
-        head_z_lo = feet_z + head_lo
-        head_z_hi = feet_z + body_h
+        head_z_lo = feet_z + head_band_lo
+        head_z_hi = feet_z + head_band_hi
 
     head_hit, head_t = _intersect_vertical_cylinder(
         eyes,
@@ -1219,6 +1254,7 @@ def _resolve_pairwise_hits(
     tables: SimStaticTables | None = None,
     attacking_team: int = TEAM_SECURITY,
     stage_idx: jax.Array | None = None,
+    enable_sights: bool = True,
 ) -> tuple[
     jax.Array,
     jax.Array,
@@ -1262,14 +1298,26 @@ def _resolve_pairwise_hits(
     delta = eyes[:, None, :, :] - eyes[:, :, None, :]
     dist = jnp.linalg.norm(delta, axis=-1)
 
+    crouch_ads_lift = jnp.where(
+        (agents.stance == STANCE_CROUCH) & (agents.motor.eye_height > jnp.float32(0.0)) & jnp.bool_(enable_sights),
+        jnp.float32(CROUCH_ADS_EYE_LIFT)
+        * jnp.clip(agents.weapon.sights_up.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(0.0),
+    )
+    hitbox_eye_h = jnp.maximum(eye_h - crouch_ads_lift, jnp.float32(_DEFAULT_EYE_PRONE))
+    target_crouch_ads = (
+        (agents.stance == STANCE_CROUCH) & (weapon.sights_up > jnp.float32(0.0)) & jnp.bool_(enable_sights)
+    )
+
     body_hit, hit_dist, hit_group = _intersect_body_cylinders(
         eyes,
         shot_dir,
         agents.pos,
         agents.stance,
-        eye_h,
+        hitbox_eye_h,
         target_yaw=agents.yaw,
         target_lean_offsets=agents.motor.lean_offsets,
+        target_crouch_ads=target_crouch_ads,
     )
 
     agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
@@ -1423,6 +1471,7 @@ def step_ballistics(  # noqa: PLR0917
             tables=tables,
             attacking_team=attacking_team,
             stage_idx=stage_idx,
+            enable_sights=config.enable_sights,
         )
     )
 
@@ -1465,6 +1514,8 @@ def step_ballistics(  # noqa: PLR0917
 
 __all__ = [
     "BARREL_BLOCK_DISTANCE",
+    "CROUCH_ADS_HEAD_Z_HI",
+    "CROUCH_ADS_HEAD_Z_LO",
     "DEFAULT_FRIENDLY_FIRE_SCALE",
     "DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE",
     "GROUP_CHEST",
