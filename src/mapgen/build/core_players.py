@@ -89,7 +89,9 @@ class CorePlayers:
             nobody = Observation(0.0, 0, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 0)
             everybody, fresh = [nobody] * ROWS, np.ones(ROWS, np.bool_)
             wp0 = np.full(ROWS, NO_INDEX, np.int32)
-            self.advance_waypoints(everybody, wp0, wp0, np.zeros(ROWS, np.bool_))
+            self.advance_waypoints(
+                everybody, wp0, wp0, np.zeros(ROWS, np.bool_), np.full((ROWS, 3), np.nan, np.float32)
+            )
             actions, _ = self.decide(everybody, self.no_memory(), fresh)
             if model.lower is not None:
                 directives = self.anchor_directives(everybody, actions)
@@ -135,10 +137,13 @@ class CorePlayers:
         prev_waypoint: np.ndarray,
         prev_stage: np.ndarray,
         prev_alive: np.ndarray,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        prev_pos: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Advance per-puppet held nav waypoints using core's exact hysteresis rule."""
         with jax.default_device(jax.devices("cpu")[0]):
-            return advance_live_waypoints(observations, prev_waypoint, prev_stage, prev_alive, self.spec)
+            return advance_live_waypoints(
+                observations, prev_waypoint, prev_stage, prev_alive, self.spec, prev_pos=prev_pos
+            )
 
     def decide(
         self,
@@ -286,6 +291,7 @@ class CoreTeam:
         self._waypoint = np.full(ROWS, NO_INDEX, np.int32)
         self._waypoint_stage = np.full(ROWS, NO_INDEX, np.int32)
         self._waypoint_alive = np.zeros(ROWS, np.bool_)
+        self._waypoint_pos = np.full((ROWS, 3), np.nan, np.float32)
         self._last: list[Observation | None] = [None] * ROWS
         self._due = np.zeros(ROWS)
         self._held: np.ndarray | None = None
@@ -321,6 +327,7 @@ class CoreTeam:
         self._waypoint[row] = NO_INDEX
         self._waypoint_stage[row] = NO_INDEX
         self._waypoint_alive[row] = False
+        self._waypoint_pos[row] = np.nan
         self._last[row] = None
         return row
 
@@ -366,8 +373,14 @@ class CoreTeam:
         # The requests don't come exactly on the ticks of core: the nearest one counts.
         due = used & (self._fresh | (now >= self._due - REQUEST_SECONDS / 2))
         timed = [replace(o, time=now) for o in seen]
-        self._waypoint, self._waypoint_stage, self._waypoint_alive = self._players.advance_waypoints(
-            timed, self._waypoint, self._waypoint_stage, self._waypoint_alive
+        self._waypoint, self._waypoint_stage, self._waypoint_alive, self._waypoint_pos = (
+            self._players.advance_waypoints(
+                timed,
+                self._waypoint,
+                self._waypoint_stage,
+                self._waypoint_alive,
+                self._waypoint_pos,
+            )
         )
         fresh = self._fresh
         self._players._active_waypoints = self._waypoint

@@ -907,6 +907,7 @@ def _advance_live_waypoints_jit(
     prev_waypoint: jax.Array,
     prev_stage: jax.Array,
     prev_alive: jax.Array,
+    prev_pos: jax.Array,
     tables: SimStaticTables,
 ) -> jax.Array:
     """Advance per-puppet held nav waypoint using core's exact ``advance_waypoint_area_idx``."""
@@ -923,7 +924,13 @@ def _advance_live_waypoints_jit(
         waypoint_area_idx=prev_waypoint[:, None].astype(jnp.int32),
     )
     reset_mask = ((stage != prev_stage) | (~alive) | (alive & (~prev_alive)))[:, None]
-    return advance_waypoint_area_idx(agents, tables, stage.astype(jnp.int32), reset_mask=reset_mask)[:, 0]
+    return advance_waypoint_area_idx(
+        agents,
+        tables,
+        stage.astype(jnp.int32),
+        reset_mask=reset_mask,
+        prev_pos=prev_pos[:, None, :].astype(jnp.float32),
+    )[:, 0]
 
 
 def advance_live_waypoints(
@@ -932,7 +939,9 @@ def advance_live_waypoints(
     prev_stage: npt.NDArray[np.int32],
     prev_alive: npt.NDArray[np.bool_],
     spec: MapSpec,
-) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.bool_]]:
+    *,
+    prev_pos: npt.NDArray[np.float32] | None = None,
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.bool_], npt.NDArray[np.float32]]:
     """Update per-puppet held nav waypoints for live inference with exact core parity."""
     origin = np.asarray(spec.origin_xy, dtype=np.float64)
     pos = np.asarray(
@@ -941,6 +950,7 @@ def advance_live_waypoints(
     )
     stage = np.asarray([0 if o.objective is None else o.objective.index for o in observations], dtype=np.int32)
     alive = np.asarray([o.health > 0 for o in observations], dtype=np.bool_)
+    prev_pos_arr = np.full_like(pos, np.nan) if prev_pos is None else np.asarray(prev_pos, dtype=np.float32)
     next_wp = _advance_live_waypoints_jit(
         jnp.asarray(pos),
         jnp.asarray(stage),
@@ -948,9 +958,10 @@ def advance_live_waypoints(
         prev_waypoint=jnp.asarray(prev_waypoint, dtype=jnp.int32),
         prev_stage=jnp.asarray(prev_stage, dtype=jnp.int32),
         prev_alive=jnp.asarray(prev_alive, dtype=jnp.bool_),
+        prev_pos=jnp.asarray(prev_pos_arr, dtype=jnp.float32),
         tables=spec.tables,
     )
-    return np.array(next_wp, dtype=np.int32, copy=True), stage, alive
+    return np.array(next_wp, dtype=np.int32, copy=True), stage, alive, pos
 
 
 @partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks", "obs_zero_mask"))

@@ -1581,16 +1581,20 @@ def test_waypoint_hysteresis_prevents_boundary_oscillation_and_matches_live_infe
     live_wp = np.asarray([NO_INDEX], dtype=np.int32)
     live_stage = np.asarray([NO_INDEX], dtype=np.int32)
     live_alive = np.asarray([False], dtype=np.bool_)
+    live_pos: np.ndarray | None = None
+    core_prev_pos: jax.Array | None = None
 
     core_seq: list[int] = []
     live_seq: list[int] = []
     for pos, area in zip(positions, cur_areas, strict=True):
+        pos_arr = jnp.asarray([[pos, (20.0, 140.0, 0.0)]], dtype=jnp.float32)
         ag = state.agents._replace(
-            pos=jnp.asarray([[pos, (20.0, 140.0, 0.0)]], dtype=jnp.float32),
+            pos=pos_arr,
             area_idx=jnp.asarray([[area, 2]], dtype=jnp.int32),
             waypoint_area_idx=core_wp,
         )
-        core_wp = advance_waypoint_area_idx(ag, spec.tables, jnp.asarray([0], dtype=jnp.int32))
+        core_wp = advance_waypoint_area_idx(ag, spec.tables, jnp.asarray([0], dtype=jnp.int32), prev_pos=core_prev_pos)
+        core_prev_pos = pos_arr
         core_seq.append(int(core_wp[0, 0]))
 
         obs = Observation(
@@ -1602,9 +1606,157 @@ def test_waypoint_hysteresis_prevents_boundary_oscillation_and_matches_live_infe
             health=100,
             objective=LiveObjective(0, (20.0, 140.0, 0.0), 0.0, False),
         )
-        live_wp, live_stage, live_alive = advance_live_waypoints([obs], live_wp, live_stage, live_alive, spec_live)
+        live_wp, live_stage, live_alive, live_pos = advance_live_waypoints(
+            [obs], live_wp, live_stage, live_alive, spec_live, prev_pos=live_pos
+        )
         live_seq.append(int(live_wp[0]))
 
-    # At A -> wp=B (1); within 48u of B -> advances to C (2); stepping back into A's Voronoi cell holds C (2)!
+    # At A -> wp=B (1); within 24u of B -> advances to C (2); stepping back into A's Voronoi cell holds C (2)!
     assert core_seq == [1, 2, 2]
     assert live_seq == core_seq
+
+
+def test_waypoint_segment_reach_catches_sprint_overshoot_and_guards_teleport() -> None:
+    """2D segment check advances waypoints swept by a sprint tick and ignores teleport/respawn jumps."""
+    from mapgen.build.core_policy import advance_live_waypoints  # noqa: PLC0415
+    from mapgen.sim.core.step import advance_waypoint_area_idx  # noqa: PLC0415
+    from mapgen.sim.policy import ObjectiveState as LiveObjective  # noqa: PLC0415
+    from mapgen.sim.policy import Observation  # noqa: PLC0415
+
+    # Chain A (-200, 0) -> B (0, 0) -> C (200, 0).
+    areas = (
+        SimArea(
+            id=1,
+            center=(-200.0, 0.0, 0.0),
+            attributes=0,
+            corners=((-260.0, -50.0, 0.0), (-140.0, -50.0, 0.0), (-140.0, 50.0, 0.0), (-260.0, 50.0, 0.0)),
+            place="start",
+        ),
+        SimArea(
+            id=2,
+            center=(0.0, 0.0, 0.0),
+            attributes=0,
+            corners=((-60.0, -50.0, 0.0), (60.0, -50.0, 0.0), (60.0, 50.0, 0.0), (-60.0, 50.0, 0.0)),
+            place="mid",
+        ),
+        SimArea(
+            id=3,
+            center=(200.0, 0.0, 0.0),
+            attributes=0,
+            corners=((140.0, -50.0, 0.0), (260.0, -50.0, 0.0), (260.0, 50.0, 0.0), (140.0, 50.0, 0.0)),
+            place="goal",
+        ),
+    )
+    edges = (
+        SimEdge(source=1, target=2, distance=200.0, seconds=1.0, kind="walk"),
+        SimEdge(source=2, target=1, distance=200.0, seconds=1.0, kind="walk"),
+        SimEdge(source=2, target=3, distance=200.0, seconds=1.0, kind="walk"),
+        SimEdge(source=3, target=2, distance=200.0, seconds=1.0, kind="walk"),
+    )
+    ids = [a.id for a in areas]
+    sim_map = SimMap(
+        map_name="test_waypoint_segment_reach",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=visibility_matrix(ids, dict.fromkeys(ids, ids)),
+        stages=(
+            SimStage(
+                index=0,
+                objective=SimObjective(kind="capture_zone", position=(200.0, 0.0, 0.0), nav_areas=(3,)),
+                attacker_spawn=SimZone(
+                    name="att", team=TEAM_SECURITY, spawn_points=((-200.0, 0.0, 0.0),), nav_areas=(1,)
+                ),
+                defender_spawn=SimZone(
+                    name="def", team=TEAM_INSURGENT, spawn_points=((200.0, 0.0, 0.0),), nav_areas=(3,)
+                ),
+            ),
+        ),
+    )
+    spec = map_spec_from_simmap(sim_map, num_agents=2, num_rays=0, shift_to_origin=False)
+    spec_live = spec._replace(origin_xy=jnp.zeros((2,), dtype=jnp.float32))
+    state, _ = sim_reset(jax.random.key(7), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    stage0 = jnp.asarray([0], dtype=jnp.int32)
+
+    # 1) Sprint tick from (-25, 0) to (+25, 0) across waypoint B (0, 0): both endpoints > 24u away.
+    ag_after_sprint = state.agents._replace(
+        pos=jnp.asarray([[(25.0, 0.0, 0.0), (200.0, 0.0, 0.0)]], dtype=jnp.float32),
+        area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+    )
+    prev_sprint = jnp.asarray([[(-25.0, 0.0, 0.0), (200.0, 0.0, 0.0)]], dtype=jnp.float32)
+    # Point-only holds B (1); segment-to-point advances to C (2).
+    wp_point_only = advance_waypoint_area_idx(ag_after_sprint, spec.tables, stage0, prev_pos=None)
+    wp_segment = advance_waypoint_area_idx(ag_after_sprint, spec.tables, stage0, prev_pos=prev_sprint)
+    assert int(wp_point_only[0, 0]) == 1
+    assert int(wp_segment[0, 0]) == 2
+
+    # Live inference matches core on the exact same sprint-overshoot transition.
+    obs_after_sprint = Observation(
+        time=0.2,
+        player=1,
+        position=(25.0, 0.0, 0.0),
+        nav_area=2,
+        view=(0.0, 0.0),
+        health=100,
+        objective=LiveObjective(0, (200.0, 0.0, 0.0), 0.0, False),
+    )
+    live_wp, _, _, live_pos = advance_live_waypoints(
+        [obs_after_sprint],
+        np.asarray([1], dtype=np.int32),
+        np.asarray([0], dtype=np.int32),
+        np.asarray([True], dtype=np.bool_),
+        spec_live,
+        prev_pos=np.asarray([[-25.0, 0.0, 0.0]], dtype=np.float32),
+    )
+    assert int(live_wp[0]) == 2
+    assert np.allclose(live_pos[0], [25.0, 0.0, 0.0])
+
+    # 2) Teleport jump from (-200, 0) to (+120, 0) across B (0, 0): > 128u XY step must NOT trigger segment reach.
+    ag_after_tp = state.agents._replace(
+        pos=jnp.asarray([[(120.0, 0.0, 0.0), (200.0, 0.0, 0.0)]], dtype=jnp.float32),
+        area_idx=jnp.asarray([[2, 2]], dtype=jnp.int32),
+        waypoint_area_idx=jnp.asarray([[1, 2]], dtype=jnp.int32),
+    )
+    prev_tp = jnp.asarray([[(-200.0, 0.0, 0.0), (200.0, 0.0, 0.0)]], dtype=jnp.float32)
+    wp_tp = advance_waypoint_area_idx(ag_after_tp, spec.tables, stage0, prev_pos=prev_tp)
+    assert int(wp_tp[0, 0]) == 1
+
+    obs_after_tp = Observation(
+        time=0.3,
+        player=1,
+        position=(120.0, 0.0, 0.0),
+        nav_area=3,
+        view=(0.0, 0.0),
+        health=100,
+        objective=LiveObjective(0, (200.0, 0.0, 0.0), 0.0, False),
+    )
+    live_tp_wp, _, _, _ = advance_live_waypoints(
+        [obs_after_tp],
+        np.asarray([1], dtype=np.int32),
+        np.asarray([0], dtype=np.int32),
+        np.asarray([True], dtype=np.bool_),
+        spec_live,
+        prev_pos=np.asarray([[-200.0, 0.0, 0.0]], dtype=np.float32),
+    )
+    assert int(live_tp_wp[0]) == 1
+
+    # 3) Respawn transition (prev_alive=False) resets cleanly to fresh waypoint at respawn area without segment reach.
+    obs_respawn = Observation(
+        time=0.4,
+        player=1,
+        position=(-200.0, 0.0, 0.0),
+        nav_area=1,
+        view=(0.0, 0.0),
+        health=100,
+        objective=LiveObjective(0, (200.0, 0.0, 0.0), 0.0, False),
+    )
+    live_respawn_wp, _, _, _ = advance_live_waypoints(
+        [obs_respawn],
+        np.asarray([2], dtype=np.int32),
+        np.asarray([0], dtype=np.int32),
+        np.asarray([False], dtype=np.bool_),
+        spec_live,
+        prev_pos=np.asarray([[200.0, 0.0, 0.0]], dtype=np.float32),
+    )
+    assert int(live_respawn_wp[0]) == 1

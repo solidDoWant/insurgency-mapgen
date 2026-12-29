@@ -467,9 +467,10 @@ def _build_visible_enemy_obs(
     return jnp.where(has_enemy[..., None], packed, jnp.float32(0.0))
 
 
-WAYPOINT_REACH_RADIUS: Final[float] = 48.0
+WAYPOINT_REACH_RADIUS: Final[float] = 24.0
 WAYPOINT_MAX_Z_DIFF: Final[float] = 96.0
 WAYPOINT_MAX_XY_DIST: Final[float] = 600.0
+WAYPOINT_SEGMENT_MAX_XY_STEP: Final[float] = 128.0
 
 
 def _resolve_stage_goal_area(
@@ -516,20 +517,51 @@ def _resolve_stage_goal_area(
     return fallback_goal
 
 
+def _waypoint_segment_reach_xy(
+    pos: jax.Array,
+    prev_pos: jax.Array,
+    prev_center: jax.Array,
+    d_xy: jax.Array,
+) -> jax.Array:
+    """Return 2D XY distance from ``prev_center`` to segment ``prev_pos -> pos`` (point-only on teleports)."""
+    prev_p = prev_pos.astype(jnp.float32)
+    seg_xy = pos[..., :2] - prev_p[..., :2]
+    seg_len2 = seg_xy[..., 0] ** 2 + seg_xy[..., 1] ** 2
+    seg_dz = jnp.abs(pos[..., 2] - prev_p[..., 2])
+    seg_valid = (
+        jnp.all(jnp.isfinite(prev_p), axis=-1)
+        & (seg_len2 > jnp.float32(1e-6))
+        & (seg_len2 <= jnp.float32(WAYPOINT_SEGMENT_MAX_XY_STEP**2))
+        & (seg_dz <= jnp.float32(WAYPOINT_MAX_Z_DIFF))
+    )
+    ap_xy = prev_center[..., :2] - prev_p[..., :2]
+    t = jnp.clip(
+        (ap_xy[..., 0] * seg_xy[..., 0] + ap_xy[..., 1] * seg_xy[..., 1]) / jnp.maximum(seg_len2, jnp.float32(1e-6)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    closest_xy = prev_p[..., :2] + t[..., None] * seg_xy
+    seg_d_xy = jnp.linalg.norm(prev_center[..., :2] - closest_xy, axis=-1)
+    return jnp.where(seg_valid, seg_d_xy, d_xy)
+
+
 def advance_waypoint_area_idx(
     agents: AgentState,
     tables: SimStaticTables | None,
     stage: jax.Array,
     *,
     reset_mask: jax.Array | None = None,
+    prev_pos: jax.Array | None = None,
 ) -> jax.Array:
     """Update per-agent held nav waypoint ``int32[B, A]`` with reach hysteresis.
 
-    Holds the current ``walk_next`` waypoint until the agent comes within
-    ``WAYPOINT_REACH_RADIUS`` in XY, changes floor beyond ``WAYPOINT_MAX_Z_DIFF``,
-    drifts beyond ``WAYPOINT_MAX_XY_DIST``, or is reset (stage change / respawn).
-    Eliminates back-and-forth waypoint oscillation across Voronoi area boundaries
-    without reading ``walk_dist`` so live inference and training stay identical.
+    Holds the current ``walk_next`` waypoint until the agent (or, when ``prev_pos`` is
+    provided for a non-teleport tick, the 2D XY movement segment ``prev_pos -> pos``)
+    comes within ``WAYPOINT_REACH_RADIUS`` in XY, changes floor beyond
+    ``WAYPOINT_MAX_Z_DIFF``, drifts beyond ``WAYPOINT_MAX_XY_DIST``, or is reset
+    (stage change / respawn). Eliminates back-and-forth waypoint oscillation across
+    Voronoi area boundaries without reading ``walk_dist`` so live inference and
+    training stay identical.
     """
     batch_size, num_agents = agents.alive.shape
     unset = jnp.full((batch_size, num_agents), NO_INDEX, dtype=jnp.int32)
@@ -579,9 +611,10 @@ def advance_waypoint_area_idx(
     diff = prev_center - pos
     d_xy = jnp.linalg.norm(diff[..., :2], axis=-1)
     dz = jnp.abs(diff[..., 2])
+    reach_d_xy = d_xy if prev_pos is None else _waypoint_segment_reach_xy(pos, prev_pos, prev_center, d_xy)
     need_new = (
         (~prev_valid)
-        | (d_xy < jnp.float32(WAYPOINT_REACH_RADIUS))
+        | (reach_d_xy < jnp.float32(WAYPOINT_REACH_RADIUS))
         | (dz > jnp.float32(WAYPOINT_MAX_Z_DIFF))
         | (d_xy > jnp.float32(WAYPOINT_MAX_XY_DIST))
     )
@@ -1982,7 +2015,13 @@ def _update_step_waypoints(prev_state: SimState, work_state: SimState, tables: S
         | (~work_state.agents.alive)
         | (work_state.agents.alive & (~prev_state.agents.alive))
     )
-    next_wp = advance_waypoint_area_idx(work_state.agents, tables, work_state.objectives.stage, reset_mask=wp_reset)
+    next_wp = advance_waypoint_area_idx(
+        work_state.agents,
+        tables,
+        work_state.objectives.stage,
+        reset_mask=wp_reset,
+        prev_pos=prev_state.agents.pos,
+    )
     return work_state._replace(agents=work_state.agents._replace(waypoint_area_idx=next_wp))
 
 
