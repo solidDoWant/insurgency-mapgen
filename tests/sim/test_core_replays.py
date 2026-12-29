@@ -305,7 +305,7 @@ def test_objective_positions_anchor_on_floor_objective_area() -> None:
     floor_centers = np.asarray(spec.tables.area_centers, dtype=np.float32).copy()
     floor_centers[0] = np.array([10.0, 20.0, -1034.0], dtype=np.float32)
     floating_zones = np.asarray(spec.tables.objective_zones, dtype=np.float32).copy()
-    floating_zones[0] = np.array([-45.0, -120.0, -859.0, 160.0, 1.0], dtype=np.float32)
+    floating_zones[0] = np.array([-45.0, -120.0, -859.0, 160.0, 0.0], dtype=np.float32)
     tables_with_idx = spec.tables._replace(
         area_centers=jax.numpy.asarray(floor_centers),
         objective_zones=jax.numpy.asarray(floating_zones),
@@ -315,6 +315,11 @@ def test_objective_positions_anchor_on_floor_objective_area() -> None:
     patched = spec._replace(tables=tables_with_idx, origin_xy=origin_xy)
     anchored = core_replays._objective_positions(patched)
     assert anchored[0] == [55.0, -170.0, -1034.0, 160.0]
+
+    cache_zones = floating_zones.copy()
+    cache_zones[0, 4] = 1.0
+    cache_spec = patched._replace(tables=tables_with_idx._replace(objective_zones=jax.numpy.asarray(cache_zones)))
+    assert core_replays._objective_positions(cache_spec)[0] == [55.0, -170.0, -1034.0, 40.0]
 
     fallback_tables = tables_with_idx._replace(objective_area_idx=None)
     fallback_spec = spec._replace(tables=fallback_tables, origin_xy=origin_xy)

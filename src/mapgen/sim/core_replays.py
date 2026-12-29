@@ -517,6 +517,9 @@ def _lower_checkpoint(folder: Path, info: dict[str, Any], given: Path | None) ->
     raise CoreReplayError(f"level 1 needs its frozen level 0, not found at {', '.join(map(str, tried))}: give --l0")
 
 
+_CACHE_MARKER_RADIUS: Final[float] = 40.0
+
+
 def _objective_positions(spec: MapSpec) -> list[list[float]]:
     """World-space `[x, y, z, radius]` for each stage, keeping zone XY and anchoring Z on the floor objective area."""
     origin = (float(spec.origin_xy[0]), float(spec.origin_xy[1]))
@@ -529,7 +532,8 @@ def _objective_positions(spec: MapSpec) -> list[list[float]]:
     )
     out: list[list[float]] = []
     for stage_idx, z in enumerate(zones.tolist()):
-        radius = round(z[3], 1)
+        is_cache = z[4] > 0.5
+        radius = _CACHE_MARKER_RADIUS if is_cache else round(z[3], 1)
         floor_z = z[2]
         if obj_area_idx is not None and stage_idx < len(obj_area_idx):
             area_idx = int(obj_area_idx[stage_idx])
