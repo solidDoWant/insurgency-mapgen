@@ -513,6 +513,36 @@ def _lower_checkpoint(folder: Path, info: dict[str, Any], given: Path | None) ->
     raise CoreReplayError(f"level 1 needs its frozen level 0, not found at {', '.join(map(str, tried))}: give --l0")
 
 
+def _objective_positions(spec: MapSpec) -> list[list[float]]:
+    """World-space `[x, y, z, radius]` for each stage, anchored on the floor objective area when available."""
+    origin = (float(spec.origin_xy[0]), float(spec.origin_xy[1]))
+    zones = np.asarray(spec.tables.objective_zones, dtype=np.float64).reshape(-1, 5)[: spec.rules.num_stages]
+    area_centers = np.asarray(spec.tables.area_centers, dtype=np.float64)
+    obj_area_idx = (
+        None
+        if spec.tables.objective_area_idx is None
+        else np.asarray(spec.tables.objective_area_idx, dtype=np.int64).reshape(-1)
+    )
+    out: list[list[float]] = []
+    for stage_idx, z in enumerate(zones.tolist()):
+        radius = round(z[3], 1)
+        if obj_area_idx is not None and stage_idx < len(obj_area_idx):
+            area_idx = int(obj_area_idx[stage_idx])
+            if 0 <= area_idx < len(area_centers):
+                center = area_centers[area_idx]
+                out.append(
+                    [
+                        round(float(center[0]) + origin[0], 1),
+                        round(float(center[1]) + origin[1], 1),
+                        round(float(center[2]), 1),
+                        radius,
+                    ]
+                )
+                continue
+        out.append([round(z[0] + origin[0], 1), round(z[1] + origin[1], 1), round(z[2], 1), radius])
+    return out
+
+
 def export_level(
     folder: Path,
     maps_dir: Path,
@@ -572,11 +602,7 @@ def export_level(
             )
         )
         origin = (float(spec.origin_xy[0]), float(spec.origin_xy[1]))
-        zones = np.asarray(spec.tables.objective_zones, dtype=np.float64).reshape(-1, 5)[: spec.rules.num_stages]
-        objectives = [
-            [round(z[0] + origin[0], 1), round(z[1] + origin[1], 1), round(z[2], 1), round(z[3], 1)]
-            for z in zones.tolist()
-        ]
+        objectives = _objective_positions(spec)
         area_maps.append(_area_map(sim_map, spec.map_name))
         dt = float(spec.config.dt)
         for lane in range(keep):
