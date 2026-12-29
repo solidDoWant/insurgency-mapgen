@@ -73,7 +73,7 @@ stages:
       - "tests/conftest.py"
       - "tests/paused_model_tests.txt"
   sim-unit-a:
-    # Shard 0/2 of fast simulator rule tests and lightweight JAX-importing unit tests
+    # Shard 0/3 of fast simulator rule tests and lightweight JAX-importing unit tests
     # in a single warm shared-process pytest run (balanced by tests/ci/file_seconds.json).
     run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-unit-a JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 1500 make test-sim-unit-a || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-unit-a stage stopped after its hang guard of 1500 s" >&2; exit "$rc"; }
     run-pull-request: '[ -n "$(MAPGEN_CI_PR_BASE=origin/master make -s list-sim-unit-a)" ] || { echo "sim-unit-a: no affected files on PR"; exit 0; }; MAPGEN_CI_PR_BASE=origin/master MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-unit-a JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_PLAN=pull-request MEMORY_BUDGET_PERCENT=70 ./scripts/ci/memory-gate.sh sim-unit-a timeout -s INT -k 10 1500 make test-sim-unit-a || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-unit-a stage stopped after its hang guard of 1500 s" >&2; exit "$rc"; }'
@@ -90,10 +90,27 @@ stages:
       - "tests/**"
       - "uv.lock"
   sim-unit-b:
-    # Shard 1/2 of fast simulator rule tests and lightweight JAX-importing unit tests
+    # Shard 1/3 of fast simulator rule tests and lightweight JAX-importing unit tests
     # in a single warm shared-process pytest run (balanced by tests/ci/file_seconds.json).
     run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-unit-b JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 1500 make test-sim-unit-b || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-unit-b stage stopped after its hang guard of 1500 s" >&2; exit "$rc"; }
     run-pull-request: '[ -n "$(MAPGEN_CI_PR_BASE=origin/master make -s list-sim-unit-b)" ] || { echo "sim-unit-b: no affected files on PR"; exit 0; }; MAPGEN_CI_PR_BASE=origin/master MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-unit-b JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_PLAN=pull-request MEMORY_BUDGET_PERCENT=70 ./scripts/ci/memory-gate.sh sim-unit-b timeout -s INT -k 10 1500 make test-sim-unit-b || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-unit-b stage stopped after its hang guard of 1500 s" >&2; exit "$rc"; }'
+    paths:
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-unit-c:
+    # Shard 2/3 of fast simulator rule tests and lightweight JAX-importing unit tests
+    # in a single warm shared-process pytest run (balanced by tests/ci/file_seconds.json).
+    run: MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-unit-c JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 timeout -s INT -k 10 1500 make test-sim-unit-c || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-unit-c stage stopped after its hang guard of 1500 s" >&2; exit "$rc"; }
+    run-pull-request: '[ -n "$(MAPGEN_CI_PR_BASE=origin/master make -s list-sim-unit-c)" ] || { echo "sim-unit-c: no affected files on PR"; exit 0; }; MAPGEN_CI_PR_BASE=origin/master MAPGEN_TEST_EAGER=0 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-unit-c JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/shared" MAPGEN_JAX_CACHE_LIMIT_BYTES=3500000000 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_PLAN=pull-request MEMORY_BUDGET_PERCENT=70 ./scripts/ci/memory-gate.sh sim-unit-c timeout -s INT -k 10 1500 make test-sim-unit-c || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-unit-c stage stopped after its hang guard of 1500 s" >&2; exit "$rc"; }'
     paths:
       - ".tekton/pull-request.yaml"
       - ".tekton/push.yaml"

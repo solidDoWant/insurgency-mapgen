@@ -174,6 +174,7 @@ expected_mib() {
 	sim-slow-3) echo 3840 ;;
 	sim-unit-a) echo 2176 ;;
 	sim-unit-b) echo 2176 ;;
+	sim-unit-c) echo 2176 ;;
 	sim-jit-smoke) echo 1664 ;;
 	build-unit) echo 1408 ;;
 	ci-tests) echo 768 ;;
@@ -303,6 +304,7 @@ expected_seconds() {
 	sim-slow) echo 1320 ;;
 	sim-unit-a) echo 300 ;;
 	sim-unit-b) echo 300 ;;
+	sim-unit-c) echo 300 ;;
 	sim-jit-smoke) echo 300 ;;
 	build-unit) echo 240 ;;
 	ci-tests) echo 180 ;;
@@ -325,7 +327,7 @@ expected_seconds() {
 # `sim-3` and `sim-slow-2` had one run, `sim-10` three, `sim-pipeline` and `sim-slow-3` four. `unit` runs only
 # non-JAX single-process core unit tests (`make test-unit-core`, measured 768 MiB peak RSS) and plans 1,088 MiB
 # (+42% headroom, rounded up to 64 MiB), allowing it to overlap with `sim-jit-smoke` (1,664 MiB), `build-unit`
-# (1,408 MiB), or `ci-tests` (768 MiB) inside the 2,867 MiB PR budget while staying serialized with `sim-unit-a`/`b`
+# (1,408 MiB), or `ci-tests` (768 MiB) inside the 2,867 MiB PR budget while staying serialized with `sim-unit-a`/`b`/`c`
 # (2,176 MiB each). The runs: the
 # `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. `docs` plans the highest
 # `stage-docs=` sample of the stage-memory lines in the 146 pull request runs from 2026-12-15 12:00Z
@@ -443,6 +445,7 @@ pull_request_mib() {
 	sim-3) echo 3161 ;;
 	sim-unit-a) echo 2176 ;;
 	sim-unit-b) echo 2176 ;;
+	sim-unit-c) echo 2176 ;;
 	sim-jit-smoke) echo 1664 ;;
 	build-unit) echo 1408 ;;
 	ci-tests) echo 768 ;;
