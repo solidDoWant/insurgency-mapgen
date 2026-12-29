@@ -315,6 +315,19 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
     assert "g_VisibilityBlockers" in names
 
 
+def test_a_solid_thing_that_hides_a_player_stops_the_sight_of_a_puppet() -> None:
+    source = puppet_source()
+    assert "MASK_VISIBLE, RayType_EndPoint, TraceSightBlockers)" in _body(source, "\nbool Sees(")
+    blockers = _body(source, "\npublic bool TraceSightBlockers(")
+    assert "if (entity == 0)" in blockers
+    assert "entity <= MaxClients" in blockers
+    # Told by the entity's properties, so a map's own classes and models are judged too.
+    assert "Classname" not in blockers
+    assert "ModelName" not in blockers
+    for passed in ("m_ragAngles", "m_flNextPrimaryAttack", "m_bIsBroken", "m_Material", "EF_NODRAW"):
+        assert passed in blockers
+
+
 def test_smoke_hides_a_player_from_a_puppet_by_the_game_s_own_test() -> None:
     source = puppet_source()
     text = (SOURCEMOD / "mapgen_body.inc").read_text()
