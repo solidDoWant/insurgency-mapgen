@@ -477,6 +477,19 @@ def test_list_stage_files_pr_affected_filtering() -> None:
     assert filter_pr_affected_files(all_sim, root=root, base="origin/master", changed=["tests/conftest.py"]) == all_sim
 
 
+def test_list_stage_files_selects_ray_words_when_sim_source_changes() -> None:
+    root = sc.ROOT
+    all_sim = list_sim_unit_files(root)
+    assert "tests/sim/test_ray_words.py" in all_sim
+    selected = filter_pr_affected_files(
+        all_sim,
+        root=root,
+        base="origin/master",
+        changed=["src/mapgen/sim/core/map_bridge_hull.py"],
+    )
+    assert "tests/sim/test_ray_words.py" in selected
+
+
 def test_list_stage_files_hub_barriers_stop_movement_fanout() -> None:
     root = sc.ROOT
     all_jit = list_jit_smoke_files(root)

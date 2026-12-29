@@ -73,6 +73,8 @@ _CORE_SMOKE_FILES: tuple[str, ...] = (
     "tests/sim/test_core_state.py",
     "tests/sim/test_core_step.py",
 )
+# Source-scanning tests that inspect src/mapgen/sim/ as text rather than importing every module.
+_SIM_TEXT_SCAN_FILES: tuple[str, ...] = ("tests/sim/test_ray_words.py",)
 
 
 def _read_path_list(path: Path) -> set[str]:
@@ -372,6 +374,8 @@ def filter_pr_affected_files(
 
     if any(c.startswith("src/mapgen/sim/core/") for c in changed_set):
         affected.update(_CORE_SMOKE_FILES)
+    if any(c.startswith("src/mapgen/sim/") for c in changed_set):
+        affected.update(_SIM_TEXT_SCAN_FILES)
 
     return [rel for rel in all_files if rel in affected]
 

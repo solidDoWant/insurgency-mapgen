@@ -70,10 +70,12 @@ def test_every_memory_gated_pull_request_stage_plans_at_its_pull_request_peak() 
 
 
 def test_every_pull_request_stage_that_runs_the_python_environment_is_in_the_memory_gate() -> None:
-    # Collapsed rescue layout: lint, unit, solve, and docs run directly without memory-gate.sh waits.
+    # Collapsed rescue layout: lint and solve run directly; unit starts immediately via MEMORY_GATE_NOWAIT=1.
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
-    for name in ("lint", "unit", "solve"):
+    for name in ("lint", "solve"):
         assert "memory-gate.sh" not in stages[name]["run"], name
+    assert "MEMORY_GATE_NOWAIT=1" in stages["unit"]["run"]
+    assert "./scripts/ci/memory-gate.sh unit " in stages["unit"]["run"]
 
 
 def test_the_stages_every_pull_request_runs_start_at_once() -> None:
@@ -159,3 +161,53 @@ def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
         assert unit_plan + _pull_request_plan_mib(overlap_stage) <= budget, (unit_plan, overlap_stage, budget)
     for serial_stage in ("sim-unit-a", "sim-unit-b", "sim-unit-c"):
         assert unit_plan + _pull_request_plan_mib(serial_stage) > budget, (unit_plan, serial_stage, budget)
+
+
+def _push_dind_limit_mib() -> int:
+    doc = yaml.safe_load((ROOT / ".tekton" / "push.yaml").read_text())
+    (spec,) = [t for t in doc["spec"]["taskRunSpecs"] if t["pipelineTaskName"] == "ci"]
+    (dind,) = [s for s in spec["sidecarSpecs"] if s["name"] == "dind"]
+    value = dind["computeResources"]["limits"]["memory"]
+    match = re.fullmatch(r"(\d+)Gi", value)
+    assert match, value
+    return int(match.group(1)) * 1024
+
+
+def _push_plan_mib(label: str) -> int:
+    text = (ROOT / "scripts" / "ci" / "memory-gate.sh").read_text()
+    section = text.split("expected_mib() {", 1)[1].split("\n}", 1)[0]
+    match = re.search(rf"^\s*{re.escape(label)}\) echo (\d+) ;;", section, re.MULTILINE)
+    assert match, f"{label}: missing from expected_mib in scripts/ci/memory-gate.sh"
+    return int(match.group(1))
+
+
+def test_push_test_stages_are_gated_under_the_push_dind_limit() -> None:
+    stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
+    limit = _push_dind_limit_mib()
+    gated_stages = (
+        "unit",
+        "build-unit",
+        "ci-tests",
+        "sim-unit-a",
+        "sim-unit-b",
+        "sim-unit-c",
+        "sim-jit-smoke-a",
+        "sim-jit-smoke-b",
+    )
+    budgets: set[int] = set()
+    for name in gated_stages:
+        command = stages[name]["run"]
+        assert f"./scripts/ci/memory-gate.sh {name} " in command, name
+        assert "MEMORY_GATE_PLAN=pull-request" not in command, name
+        assert f"MEMORY_POD_LIMIT_MIB={limit}" in command, name
+        pct_match = re.search(r"MEMORY_BUDGET_PERCENT=(\d+)", command)
+        pct = int(pct_match.group(1)) if pct_match else 80
+        budgets.add(limit * pct // 100)
+        assert _push_plan_mib(name) > 0, name
+    assert len(budgets) == 1, sorted(budgets)
+    budget = budgets.pop()
+    # Leave headroom for dind, OS, and ungated fast stages (lint, solve).
+    assert budget <= limit - 1536, (budget, limit)
+    # All three heavy sim-unit shards must never run simultaneously inside the push pod.
+    sim_unit_total = sum(_push_plan_mib(name) for name in ("sim-unit-a", "sim-unit-b", "sim-unit-c"))
+    assert sim_unit_total > budget, (sim_unit_total, budget)
