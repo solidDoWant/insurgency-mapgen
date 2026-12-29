@@ -75,7 +75,7 @@ def test_train_l0_dry_run_defaults_and_cli_overrides(tmp_path: Path) -> None:
     assert hp["hidden_dim"] == 128
     assert hp["include_l1_directive"] is True
     assert hp["randomize_round_clock"] is True
-    assert hp["obs_min_std"] == pytest.approx(0.01)
+    assert hp["obs_min_std"] == pytest.approx(0.1)
     assert len(plan["fit_maps"]) == 9
     assert len(plan["exam_maps"]) == 4
 

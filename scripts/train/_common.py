@@ -863,7 +863,7 @@ def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--obs-min-std",
         type=float,
-        default=0.01,
+        default=0.1,
         help="Minimum observation normalization std floor when supported by CoreTrainConfig (default: 0.01).",
     )
     parser.add_argument(
