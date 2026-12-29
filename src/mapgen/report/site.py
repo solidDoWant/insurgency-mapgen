@@ -154,6 +154,7 @@ class Run:
     crumb: tuple[str, str] | None = None  # (link, text) back to the sweep this run is a trial of
     viewer: bool = False  # the site has a 3D map page: the nav links to it
     retention: tuple[dict[str, Any], ...] = ()  # the exams of earlier stages on this run's checkpoints
+    lazy_replays: bool = False  # the player page asks the live server for the replays
 
 
 def slug(name: str) -> str:
@@ -1949,7 +1950,8 @@ def _episode_redirect(run: Run, step: int, k: str) -> str:
 
 
 def player_page(run: Run, live: bool = False) -> str:
-    page = _page(run, "Replay player", "checkpoints.html", player.page_body(run.folder, live, has_3d=run.viewer))
+    body = player.page_body(run.folder, live, has_3d=run.viewer, lazy=run.lazy_replays)
+    page = _page(run, "Replay player", "checkpoints.html", body)
     return page.replace(
         '<script src="site.js"></script>', f'<script src="site.js"></script><script src="{player.SCRIPT}"></script>', 1
     )

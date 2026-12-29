@@ -32,6 +32,10 @@
   // Without a 3D viewer beside the page only the 2D view is offered; `viewer=` in the address names one.
   var HAS_3D = root.getAttribute("data-has-3d") !== "no" || query.has("viewer");
   var checkpoints = DATA.checkpoints;
+  // The live server embeds no replay: the list comes from `api/replays/index.json`, each checkpoint from
+  // `api/replays/step-N.json` when it is chosen. A checkpoint of that list is `loaded` once its data is here.
+  var LAZY = root.getAttribute("data-lazy") === "yes";
+  if (!LAZY) { checkpoints.forEach(function (ck) { ck.loaded = true; }); }
   var picks = { a: byId("pick-a"), b: byId("pick-b"),
     episode: byId("pick-episode"), map: byId("pick-map-filter") };
   var scrub = byId("scrub");
@@ -421,16 +425,20 @@
   }
   function mapsLabel(ck) { var n = mapsOf(ck); return n.length ? " (" + n.join(", ") + ")" : ""; }
   function fillMapFilter() {
-    var names = [];
+    var names = [], chosen = picks.map.value;
+    picks.map.replaceChildren();
     checkpoints.forEach(function (ck) { mapsOf(ck).forEach(function (n) { if (names.indexOf(n) < 0) { names.push(n); } }); });
     names.sort();
     option(picks.map, "", "all maps");
     names.forEach(function (n) { option(picks.map, n, n); });
     picks.map.disabled = names.length === 0;
-    picks.map.addEventListener("change", function () { fillEpisodes(); select(); });
+    picks.map.value = names.indexOf(chosen) < 0 ? "" : chosen;
   }
-  function fillPickers() {
+  picks.map.addEventListener("change", function () { fillEpisodes(); select(); });
+  function fillSteps() {
     fillMapFilter();
+    picks.a.replaceChildren();
+    picks.b.replaceChildren();
     checkpoints.forEach(function (ck) {
       var label = "step " + ck.step + mapsLabel(ck);
       option(picks.a, ck.step, label);
@@ -438,12 +446,15 @@
     });
     picks.b.insertBefore(Object.assign(document.createElement("option"), { value: "", textContent: "none" }),
       picks.b.firstChild);
+    picks.a.value = String(state.stepA);
+    picks.b.value = state.stepB === null ? "" : String(state.stepB);
+  }
+  function fillPickers() {
     var a = parseInt(query.get("a"), 10);
     var b = parseInt(query.get("b"), 10);
     state.stepA = byStep(a) ? a : checkpoints[0].step;
     state.stepB = byStep(b) ? b : null;
-    picks.a.value = String(state.stepA);
-    picks.b.value = state.stepB === null ? "" : String(state.stepB);
+    fillSteps();
     var wanted = parseInt(query.get("episode"), 10);
     state.episode = episodeOf(byStep(state.stepA), wanted) ? wanted : (checkpoints[0].episodes[0] || { index: 0 }).index;
     fillEpisodes();
@@ -467,7 +478,45 @@
     }
   }
 
+  function getJson(url) {
+    return fetch(url, { cache: "no-store" }).then(function (r) {
+      if (!r.ok) { throw new Error(url + " " + r.status); }
+      return r.json();
+    });
+  }
+  var loading = {};
+  function load(ck) {
+    if (!loading[ck.step]) {
+      loading[ck.step] = getJson("api/replays/step-" + ck.step + ".json").then(function (data) {
+        delete loading[ck.step];
+        // The list may have been replaced meanwhile, so the step is looked up again.
+        var now = byStep(ck.step);
+        if (now) { Object.assign(now, data, { loaded: true }); }
+      }, function (error) { delete loading[ck.step]; throw error; });
+    }
+    return loading[ck.step];
+  }
+  var loadNote = byId("load-note");
+  // Loads the chosen checkpoints first; until they are here the views keep what they show.
   function select() {
+    var missing = [byStep(state.stepA), byStep(state.stepB)].filter(function (ck) { return ck && !ck.loaded; });
+    if (missing.length) {
+      loadNote.textContent = "Loading step " + missing.map(function (ck) { return ck.step; }).join(" and ") + "…";
+      loadNote.hidden = false;
+      var wanted = state.stepA + " " + state.stepB;
+      Promise.all(missing.map(load)).then(function () {
+        if (wanted === state.stepA + " " + state.stepB) { select(); }
+      }).catch(function () {
+        if (wanted !== state.stepA + " " + state.stepB) { return; }
+        loadNote.textContent = "Could not load the replay. ";
+        var retry = document.createElement("button");
+        retry.type = "button"; retry.className = "btn"; retry.textContent = "Retry";
+        retry.addEventListener("click", select);
+        loadNote.appendChild(retry);
+      });
+      return;
+    }
+    loadNote.hidden = true;
     views.a.ck = byStep(state.stepA);
     views.b.ck = byStep(state.stepB);
     views.a.ep = episodeOf(views.a.ck, state.episode);
@@ -580,7 +629,13 @@
     g.lineCap = "butt";
   }
 
+  var boundsOf = null;
   function bounds() {
+    var a = views.a.ep, b = views.b.ep;
+    if (!boundsOf || boundsOf.a !== a || boundsOf.b !== b) { boundsOf = { a: a, b: b, box: measureBounds() }; }
+    return boundsOf.box;
+  }
+  function measureBounds() {
     var xs = [], ys = [];
     ["a", "b"].forEach(function (side) {
       var ep = views[side].ep;
@@ -677,9 +732,13 @@
   }
   // The wall slice nearest to the bot's eye (or the pinned one): its segments are the walls that block the bot.
   // The slices just above and below are drawn faintly, and a label says which slice is on screen.
-  function drawWalls(g, ground, to, z, view) {
-    var slices = (ground.walls || []).slice().sort(function (x, y) { return x.z - y.z; });
-    if (!slices.length) { return; }
+  function wallSlicesOf(ground) {
+    return (ground.walls || []).slice().sort(function (x, y) { return x.z - y.z; });
+  }
+  // The slice to draw at bot eye height `z`, or null on a map without walls.
+  function wallIndex(ground, z, view) {
+    var slices = wallSlicesOf(ground);
+    if (!slices.length) { return null; }
     var pin = wallPin(), index;
     if (pin !== null) {
       index = pickSlice(slices, pin, null);
@@ -687,15 +746,41 @@
       index = pickSlice(slices, z, view.wallSlice);
     }
     view.wallSlice = index;
+    return index;
+  }
+  function drawWalls(g, ground, to, index) {
+    var slices = wallSlicesOf(ground);
     if (index > 0) { strokeSlice(g, slices[index - 1], to, "rgba(242,193,78,.18)", 1.5); }
     if (index + 1 < slices.length) { strokeSlice(g, slices[index + 1], to, "rgba(242,193,78,.18)", 1.5); }
     strokeSlice(g, slices[index], to, "#f2c14e", 2.5);
+  }
+  function drawWallLabel(g, ground, index, z, view) {
+    var slices = wallSlicesOf(ground), pin = wallPin();
     var text = "walls at z = " + Math.round(slices[index].z) + (pin !== null ? " (pinned)" : "") +
       " \u00b7 bot eye " + Math.round(z);
     view.wallLabel = text;
     g.font = "600 12px sans-serif"; g.textBaseline = "top"; g.textAlign = "left";
     g.fillStyle = "rgba(0,0,0,.55)"; g.fillRect(6, 6, g.measureText(text).width + 10, 20);
     g.fillStyle = "#f2c14e"; g.fillText(text, 11, 10);
+  }
+  // The ground, its walls and drops, drawn once on a canvas of their own and copied from there. It is drawn
+  // again when the map, the canvas size, the part of the map on show or the wall slice changes.
+  function groundLayer(view, ground, to, b, index) {
+    var w = view.canvas.width, h = view.canvas.height;
+    var key = [w, h, b.x0, b.y0, b.x1, b.y1, index].join(",");
+    if (view.layer && view.layerGround === ground && view.layerKey === key) { return view.layer; }
+    var layer = view.layer || document.createElement("canvas");
+    layer.width = w; layer.height = h;
+    var g = layer.getContext("2d");
+    g.fillStyle = "#2c302b"; g.fillRect(0, 0, w, h);
+    drawOutside(g, ground, to);
+    drawGround(g, ground, to, Math.min(w / (b.x1 - b.x0), h / (b.y1 - b.y0)));
+    drawOutline(g, ground, to);
+    if (index !== null) { drawWalls(g, ground, to, index); }
+    drawDrops(g, ground, to);
+    view.layer = layer; view.layerGround = ground; view.layerKey = key;
+    view.canvas._layerBuilds = (view.canvas._layerBuilds || 0) + 1;
+    return layer;
   }
   // Walkable areas the region leaves out, faint, so that empty space only means nothing is walkable.
   function drawOutside(g, ground, to) {
@@ -1037,19 +1122,20 @@
       g.clearRect(0, 0, v.canvas.width, v.canvas.height);
       var ground = groundOf(v);
       fillWallPin();
-      g.fillStyle = ground ? "#2c302b" : css("--panel-2", "#fafafa");
-      g.fillRect(0, 0, v.canvas.width, v.canvas.height);
-      if (!v.ep) { return; }
-      var to = project(v, b);
-      if (ground) {
-        drawOutside(g, ground, to);
-        drawGround(g, ground, to, Math.min(v.canvas.width / (b.x1 - b.x0), v.canvas.height / (b.y1 - b.y0)));
+      if (!v.ep) {
+        g.fillStyle = ground ? "#2c302b" : css("--panel-2", "#fafafa");
+        g.fillRect(0, 0, v.canvas.width, v.canvas.height);
+        return;
       }
+      var to = project(v, b);
       var i = Math.min(Math.floor(state.frame), v.ep.bot.length - 1);
       if (ground) {
-        drawOutline(g, ground, to);
-        drawWalls(g, ground, to, v.ep.bot_z[i] + (DATA.eye_heights.stand || 0), v);
-        drawDrops(g, ground, to);
+        var eye = v.ep.bot_z[i] + (DATA.eye_heights.stand || 0), slice = wallIndex(ground, eye, v);
+        g.drawImage(groundLayer(v, ground, to, b, slice), 0, 0);
+        if (slice !== null) { drawWallLabel(g, ground, slice, eye, v); }
+      } else {
+        g.fillStyle = css("--panel-2", "#fafafa");
+        g.fillRect(0, 0, v.canvas.width, v.canvas.height);
       }
       var count = v.ep.bot.length, drawn = pathsOf(v.ep), hot = [];
       var targetShown = v.ep.has_target !== false;
@@ -1377,6 +1463,7 @@
   }
   playButton.addEventListener("click", function () {
     if (state.playing) { stop(); return; }
+    if (!views.a.ck && !views.b.ck) { return; } // nothing is loaded yet
     if (state.frame >= stopFrame()) { state.frame = 0; }
     state.playing = true; playButton.textContent = "Pause"; state.last = performance.now();
     requestAnimationFrame(tickLoop);
@@ -1396,8 +1483,50 @@
     });
   }); }
 
-  fillPickers();
-  select();
+  // The live page asks this every few seconds (`live.js`): the list again, and a shown checkpoint whose files
+  // changed is loaded again. Nothing is drawn when the list is the same. `false` keeps the failure note.
+  var listed = null, asking = null;
+  function refreshList() {
+    return getJson("api/replays/index.json").then(function (doc) {
+      if (doc.revision === listed) { return true; }
+      // Keep what is shown while the folder briefly holds no replay.
+      if (!doc.checkpoints.length) { return false; }
+      var old = {};
+      checkpoints.forEach(function (ck) { old[ck.step] = ck; });
+      var next = doc.checkpoints.map(function (ck) {
+        var had = old[ck.step];
+        return had && had.rev === ck.rev ? had : ck;
+      });
+      var first = listed === null;
+      listed = doc.revision;
+      checkpoints.length = 0;
+      Array.prototype.push.apply(checkpoints, next);
+      if (first) { fillPickers(); select(); return true; }
+      if (!byStep(state.stepA)) { state.stepA = checkpoints[0].step; }
+      if (state.stepB !== null && !byStep(state.stepB)) { state.stepB = null; state.side = "a"; }
+      fillSteps();
+      fillEpisodes();
+      var changed = byStep(state.stepA) !== views.a.ck || byStep(state.stepB) !== views.b.ck;
+      if (changed) { select(); }
+      return true;
+    });
+  }
+  window.playerRefresh = LAZY ? function () {
+    if (!asking) {
+      asking = refreshList().then(function (ok) { asking = null; return ok; },
+        function (error) { asking = null; throw error; });
+    }
+    return asking;
+  } : null;
+
+  if (LAZY) {
+    loadNote.textContent = "Loading the replay list…";
+    loadNote.hidden = false;
+    window.playerRefresh().catch(function () { loadNote.textContent = "Could not load the replay list. Retrying."; });
+  } else {
+    fillPickers();
+    select();
+  }
   if (!HAS_3D) {
     [byId("mode-3d"), byId("mode-both")].concat(Array.prototype.slice.call(document.querySelectorAll("[data-card]")))
       .forEach(function (button) { button.disabled = true; button.title = "No 3D maps on this page."; });

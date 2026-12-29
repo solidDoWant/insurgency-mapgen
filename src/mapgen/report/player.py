@@ -25,6 +25,7 @@ from typing import Any, Final
 
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.spawnsafety import EYE_HEIGHT
+from mapgen.report import assets
 from mapgen.report.episode_schema import (
     CORE_FIELDS,
     CORE_LEGACY_FIELDS,
@@ -389,8 +390,31 @@ def replay_steps(folder: Path) -> list[int]:
     found = []
     for path in sorted((folder / REPLAY_DIR).glob("step-????????.json")):
         match = _STEP_FILE.match(path.name)
-        if match and _episodes(_read(path, folder)):
+        if match and _summary(path, folder) is not None:
             found.append(int(match.group(1)))
+    return found
+
+
+# What the list of replays needs of each file, by path, with the size and time it was read at. A replay is read
+# again only when its file changed, so a new line of `metrics.jsonl` reads none.
+_summaries: dict[str, tuple[tuple[int, int], list[dict[str, Any]] | None]] = {}
+
+
+def _summary(path: Path, folder: Path) -> list[dict[str, Any]] | None:
+    """The episodes of a replay file as {index, map_name}, or None when the file holds no usable episode."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    signature = (stat.st_size, stat.st_mtime_ns)
+    known = _summaries.get(str(path))
+    if known is not None and known[0] == signature:
+        return known[1]
+    document = _read(path, folder)
+    episodes = _episodes(document)
+    maps = _area_maps(document) if episodes else {}
+    found = [{"index": e["index"], "map_name": maps.get(e["map"] or "", {}).get("map_name")} for e in episodes] or None
+    _summaries[str(path)] = (signature, found)
     return found
 
 
@@ -661,88 +685,149 @@ def _scores(episode: dict[str, Any], kind: str = "aim") -> dict[str, Any]:
     return {"hits": sum(episode["hits"]), "first_hit": first, "ticks": len(episode["bot"])}
 
 
-def player_data(folder: Path) -> dict[str, Any]:
-    """Everything the page needs: for each checkpoint its episodes, and for each episode its tracks and score."""
-    declared = _declared(folder)
-    stage_rows = _stage_rows(folder)
-    kept = _checkpoints(folder)
-    checkpoints = []
-    for step in replay_steps(folder):
-        document = _read(folder / REPLAY_DIR / f"step-{step:08d}.json", folder)
-        dt = float(document["time_step"]) if _is_num(document.get("time_step")) and document["time_step"] > 0 else 0.1
-        episodes = []
-        returns = document.get("returns")
-        for episode in _episodes(document):
-            k = episode["index"]
-            light_path = folder / REPLAY_DIR / f"step-{step:08d}.episode-{k}.light.json"
-            light = _read(light_path, folder)
-            entry: dict[str, Any] = {**episode, "seed": None, "aim": [], "end": None}
-            entry["goal_reached"] = _goal_reached(episode)
-            if players := _players(document.get("players"), k, len(episode["bot"])):
-                entry["players"] = players
-            ret = returns[k] if isinstance(returns, list) and k < len(returns) else None
-            entry["return"] = round(float(ret), 3) if isinstance(ret, int | float) and _is_num(ret) else None
-            try:
-                validate_light(light)
-                raw = light_path.read_bytes()
-            except (EpisodeSchemaError, OSError):
-                light = None
-            if light is not None:
-                entry["seed"] = light["seed"]
-                entry["end"] = light.get("end")
-                # The recorded height of every tick, not a line between the keyframes.
-                recorded = _recorded_heights(light, len(episode["bot"]))
-                if recorded is not None:
-                    entry["bot_z"], entry["target_z"] = recorded
-                # The policy always aims at the target by turning its view; the line marks the ticks it fires,
-                # bit 0 of an action code (`mapgen.sim.episode_record`).
-                entry["aim"] = [tick[0] & 1 for tick in light["actions"]][: len(episode["bot"])]
-                # Where the learner's view points (yaw, pitch) and whether the target is in its sight, per tick.
-                entry["view"] = light["views"][: len(episode["bot"])] if "views" in light else None
-                entry["seen"] = light["seen"][: len(episode["bot"])] if "seen" in light else None
-                entry.update(_full(folder, step, k, raw, declared, checkpoints=kept))
-            else:
-                entry.update({"state": "no-record", "full": None})
-            episodes.append(entry)
-        recorded = document.get("stage")
-        stage = (
-            (recorded if isinstance(recorded, str) else None)
-            or next((e["full"]["stage"] for e in episodes if e.get("full")), None)
-            or _stage_at(stage_rows, step)
-        )
-        kind = stage_kind(stage)
-        maps = _area_maps(document)
-        for entry in episodes:
-            source = maps.get(entry["map"] or "", {})
-            entry["map_name"] = source.get("map_name")
-            entry["anchor"] = source.get("anchor")
-            _fill_heights(entry, source.get("areas", []))
-            # A movement stage has no target unless it was spawned as an obstacle (the replay says so).
-            obstacle = bool(document.get("target_obstacle"))
-            entry["has_target"] = (kind != "movement" or obstacle) and not _parked_target(entry)
-            if kind == "movement":
-                entry["hits"] = [0] * len(entry["bot"])
-            entry["score"] = _scores(entry, kind)
-        checkpoints.append(
-            {
-                "step": step,
-                "dt": dt,
-                "stage": stage,
-                "kind": kind,
-                "task": task_text(stage),
-                "maps": maps,
-                "episodes": episodes,
-            }
-        )
+def _checkpoint(
+    folder: Path,
+    step: int,
+    declared: dict[str, tuple[str, ...]],
+    stage_rows: list[tuple[int, str]],
+    kept: frozenset[int],
+) -> dict[str, Any]:
+    """One checkpoint of the player: the replay file of `step` with its episodes' records."""
+    document = _read(folder / REPLAY_DIR / f"step-{step:08d}.json", folder)
+    dt = float(document["time_step"]) if _is_num(document.get("time_step")) and document["time_step"] > 0 else 0.1
+    episodes = []
+    returns = document.get("returns")
+    for episode in _episodes(document):
+        k = episode["index"]
+        light_path = folder / REPLAY_DIR / f"step-{step:08d}.episode-{k}.light.json"
+        light = _read(light_path, folder)
+        entry: dict[str, Any] = {**episode, "seed": None, "aim": [], "end": None}
+        entry["goal_reached"] = _goal_reached(episode)
+        if players := _players(document.get("players"), k, len(episode["bot"])):
+            entry["players"] = players
+        ret = returns[k] if isinstance(returns, list) and k < len(returns) else None
+        entry["return"] = round(float(ret), 3) if isinstance(ret, int | float) and _is_num(ret) else None
+        try:
+            validate_light(light)
+            raw = light_path.read_bytes()
+        except (EpisodeSchemaError, OSError):
+            light = None
+        if light is not None:
+            entry["seed"] = light["seed"]
+            entry["end"] = light.get("end")
+            # The recorded height of every tick, not a line between the keyframes.
+            recorded = _recorded_heights(light, len(episode["bot"]))
+            if recorded is not None:
+                entry["bot_z"], entry["target_z"] = recorded
+            # The policy always aims at the target by turning its view; the line marks the ticks it fires,
+            # bit 0 of an action code (`mapgen.sim.episode_record`).
+            entry["aim"] = [tick[0] & 1 for tick in light["actions"]][: len(episode["bot"])]
+            # Where the learner's view points (yaw, pitch) and whether the target is in its sight, per tick.
+            entry["view"] = light["views"][: len(episode["bot"])] if "views" in light else None
+            entry["seen"] = light["seen"][: len(episode["bot"])] if "seen" in light else None
+            entry.update(_full(folder, step, k, raw, declared, checkpoints=kept))
+        else:
+            entry.update({"state": "no-record", "full": None})
+        episodes.append(entry)
+    recorded = document.get("stage")
+    stage = (
+        (recorded if isinstance(recorded, str) else None)
+        or next((e["full"]["stage"] for e in episodes if e.get("full")), None)
+        or _stage_at(stage_rows, step)
+    )
+    kind = stage_kind(stage)
+    maps = _area_maps(document)
+    for entry in episodes:
+        source = maps.get(entry["map"] or "", {})
+        entry["map_name"] = source.get("map_name")
+        entry["anchor"] = source.get("anchor")
+        _fill_heights(entry, source.get("areas", []))
+        # A movement stage has no target unless it was spawned as an obstacle (the replay says so).
+        obstacle = bool(document.get("target_obstacle"))
+        entry["has_target"] = (kind != "movement" or obstacle) and not _parked_target(entry)
+        if kind == "movement":
+            entry["hits"] = [0] * len(entry["bot"])
+        entry["score"] = _scores(entry, kind)
+    return {
+        "step": step,
+        "dt": dt,
+        "stage": stage,
+        "kind": kind,
+        "task": task_text(stage),
+        "maps": maps,
+        "episodes": episodes,
+    }
+
+
+def _header(folder: Path) -> dict[str, Any]:
+    """What the page needs besides the checkpoints."""
     return {
         "schema": DATA_SCHEMA,
         "run": folder.resolve().name,
-        "checkpoints": checkpoints,
         "fields": {name: list(info) for name, info in INSPECTOR_FIELDS.items()},
         "groups": list(GROUPS),
         "eye_heights": EYE_HEIGHTS,
         "path_layers": [{"key": k, "name": n, "ramp": path_ramp(stops)} for k, n, stops in PATH_LAYERS],
     }
+
+
+def player_data(folder: Path) -> dict[str, Any]:
+    """Everything the page needs: for each checkpoint its episodes, and for each episode its tracks and score."""
+    declared = _declared(folder)
+    stage_rows = _stage_rows(folder)
+    kept = _checkpoints(folder)
+    checkpoints = [_checkpoint(folder, step, declared, stage_rows, kept) for step in replay_steps(folder)]
+    return {**_header(folder), "checkpoints": checkpoints}
+
+
+def _step_revisions(folder: Path, steps: list[int]) -> dict[int, str]:
+    """For each step a short hash that changes when its checkpoint data may: the files of the step, whether the
+    checkpoint is still there, the stage its metrics row names and the page code."""
+    files: dict[str, list[str]] = {}
+    replays = folder / REPLAY_DIR
+    for path in sorted(replays.iterdir()) if replays.is_dir() else ():
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        files.setdefault(path.name.split(".")[0], []).append(f"{path.name}:{stat.st_size}:{stat.st_mtime_ns}")
+    curriculum = folder / "curriculum.json"
+    declared = curriculum.stat().st_mtime_ns if curriculum.is_file() else 0
+    stage_rows = _stage_rows(folder)
+    kept = _checkpoints(folder)
+    found = {}
+    for step in steps:
+        text = f"{assets.version()} {declared} {step in kept} {_stage_at(stage_rows, step)} "
+        text += " ".join(files.get(f"step-{step:08d}", []))
+        found[step] = hashlib.sha256(text.encode()).hexdigest()[:16]
+    return found
+
+
+def replay_index(folder: Path) -> dict[str, Any]:
+    """The checkpoints that have replays, without their data: step, episodes with their maps, and `rev`."""
+    steps = replay_steps(folder)
+    revisions = _step_revisions(folder, steps)
+    checkpoints = []
+    for step in steps:
+        episodes = _summary(folder / REPLAY_DIR / f"step-{step:08d}.json", folder)
+        if episodes is not None:
+            checkpoints.append({"step": step, "episodes": episodes, "rev": revisions[step]})
+    revision = hashlib.sha256(json.dumps(checkpoints, sort_keys=True).encode()).hexdigest()[:16]
+    return {"schema": DATA_SCHEMA, "revision": revision, "checkpoints": checkpoints}
+
+
+def replay_revision(folder: Path, step: int) -> str | None:
+    """The `rev` of the checkpoint data of `step`, or None when there is no usable replay of that step."""
+    if _summary(folder / REPLAY_DIR / f"step-{step:08d}.json", folder) is None:
+        return None
+    return _step_revisions(folder, [step])[step]
+
+
+def checkpoint_data(folder: Path, step: int) -> dict[str, Any]:
+    """The data of one checkpoint, as `player_data` holds it, with its `rev`."""
+    rev = replay_revision(folder, step)
+    data = _checkpoint(folder, step, _declared(folder), _stage_rows(folder), _checkpoints(folder))
+    return {**data, "rev": rev}
 
 
 def embed(document: Any) -> str:
@@ -753,12 +838,13 @@ def embed(document: Any) -> str:
     return text
 
 
-def page_body(folder: Path, live: bool, has_3d: bool = False) -> str:
+def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False) -> str:
     """The body of the player page; the script reads the embedded data and the query of the address.
 
-    Without `has_3d` there is no 3D viewer beside the page, and the script never loads one."""
-    data = player_data(folder)
-    if not data["checkpoints"]:
+    Without `has_3d` there is no 3D viewer beside the page, and the script never loads one. With `lazy` (the live
+    server) no replay is embedded: the script asks `api/replays/` for the list and then for the chosen step."""
+    data = {**_header(folder), "checkpoints": []} if lazy else player_data(folder)
+    if not (replay_steps(folder) if lazy else data["checkpoints"]):
         return '<h1>Replay player</h1><p class="muted">No replays yet.</p>'
     controls = (
         '<button type="button" class="btn primary" id="play">Play</button> '
@@ -790,7 +876,8 @@ def page_body(folder: Path, live: bool, has_3d: bool = False) -> str:
         '<div class="panel" id="player-header"><p id="header-line"></p><p id="header-task"></p>'
         '<p id="header-result"></p></div>'
     )
-    many = any("players" in e for ck in data["checkpoints"] for e in ck["episodes"])
+    # A lazy page does not know yet; the entries are hidden until the script finds an episode with players.
+    many = lazy or any("players" in e for ck in data["checkpoints"] for e in ck["episodes"])
     legend = (
         '<div class="panel" id="legend"><h2>Legend</h2><ul>'
         + "".join(
@@ -884,8 +971,8 @@ def page_body(folder: Path, live: bool, has_3d: bool = False) -> str:
     )
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}" '
-        f'data-has-3d="{"yes" if has_3d else "no"}">'
-        f"{header}{bar}{keys_help}{end_strip}"
+        f'data-has-3d="{"yes" if has_3d else "no"}" data-lazy="{"yes" if lazy else "no"}">'
+        f'{header}<p class="panel" id="load-note" hidden></p>{bar}{keys_help}{end_strip}'
         '<div class="panel" id="match-banner" hidden><p id="match-line"></p><p id="bot-card" hidden>'
         '<span id="bot-card-text"></span> <button type="button" class="btn" data-card="follow">Follow 3P</button> '
         '<button type="button" class="btn" data-card="eye">1P Eye</button></p></div>'
