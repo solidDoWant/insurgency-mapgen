@@ -73,6 +73,7 @@ from mapgen.sim.core.objectives import (
 )
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
+    DEFAULT_RAYS,
     NO_INDEX,
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
@@ -133,6 +134,11 @@ BASE_OBS_DIM: Final = 45
 #   43: objective_contested
 #   44: is_cache_ba
 L0_MACRO_OBS_INDICES: Final[tuple[int, ...]] = (13, 36, 37, 38, 39, 40, 41, 42, 43, 44)
+# Sparse binary flag scalar indices protected by a 1.0 std floor during obs normalization:
+#   11: on_ladder, 30: blind, 31: deaf.
+L0_CONSTANT_FLAG_OBS_INDICES: Final[tuple[int, ...]] = (11, 30, 31)
+OBS_FLAG_MIN_STD: Final[float] = 1.0
+OBS_RAY_CROUCH_MIN_STD: Final[float] = 0.25
 # Flat observation indices for normalized frag stock and throw hand-busy timer.
 OBS_FRAG_STOCK_IDX: Final = 34
 OBS_THROW_BUSY_IDX: Final = 35
@@ -364,6 +370,31 @@ def idle_sim_action(batch_size: int, num_agents: int) -> SimAction:
 def obs_dim(caps: BucketCaps) -> int:
     """Return the flattened per-agent observation vector width for ``caps``."""
     return BASE_OBS_DIM + caps.rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM
+
+
+def default_core_obs_min_std(width: int, *, num_rays: int = DEFAULT_RAYS) -> tuple[float, ...]:
+    """Return the per-channel observation std floor vector for a unified-core observation layout.
+
+    Protects sparse binary flags (``on_ladder``, ``blind``, ``deaf``) and teammate channels with
+    ``1.0`` and ray-crouch channels with ``0.25``, while leaving aiming, movement, and weapon
+    channels at ``0.0`` for full precision.
+    """
+    if width < 0:
+        raise ValueError(f"width must be >= 0, got {width}")
+    if num_rays < 0:
+        raise ValueError(f"num_rays must be >= 0, got {num_rays}")
+    floor = [0.0] * width
+    for idx in L0_CONSTANT_FLAG_OBS_INDICES:
+        if idx < width:
+            floor[idx] = OBS_FLAG_MIN_STD
+    for ray_i in range(num_rays):
+        crouch_idx = BASE_OBS_DIM + ray_i * 3 + 2
+        if crouch_idx < width:
+            floor[crouch_idx] = OBS_RAY_CROUCH_MIN_STD
+    teammate_start = BASE_OBS_DIM + num_rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM
+    for idx in range(teammate_start, min(teammate_start + TEAMMATE_OBS_DIM, width)):
+        floor[idx] = OBS_FLAG_MIN_STD
+    return tuple(floor)
 
 
 def _ego_dir_and_dist(
@@ -2115,10 +2146,13 @@ __all__ = [
     "GUNSHOT_MAX_DIST",
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
+    "L0_CONSTANT_FLAG_OBS_INDICES",
     "L0_MACRO_OBS_INDICES",
     "OBJECTIVE_OBS_DIM",
+    "OBS_FLAG_MIN_STD",
     "OBS_FRAG_STOCK_IDX",
     "OBS_LAYOUT_VERSION",
+    "OBS_RAY_CROUCH_MIN_STD",
     "OBS_THROW_BUSY_IDX",
     "TACTICAL_OBS_DIM",
     "TEAMMATE_OBS_DIM",
@@ -2128,6 +2162,7 @@ __all__ = [
     "PickupStepOut",
     "SimAction",
     "build_obs",
+    "default_core_obs_min_std",
     "idle_sim_action",
     "make_sim_env",
     "mask_l0_macro_obs",

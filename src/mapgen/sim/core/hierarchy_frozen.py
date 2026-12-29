@@ -43,7 +43,7 @@ from mapgen.sim.core.step import (
     obs_zero_mask_from_meta,
 )
 from mapgen.sim.rl_dist import tanh_gaussian_mode
-from mapgen.sim.rl_norm import normalize_obs
+from mapgen.sim.rl_norm import normalize_obs, obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock
 
 
@@ -193,9 +193,10 @@ def _eval_frozen_forward(
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
     obs_zero_mask = obs_zero_mask_from_meta(policy.meta)
+    obs_min_std = obs_min_std_from_meta(policy.meta)
     obs_in = mask_obs_indices(obs_b, obs_zero_mask) if obs_zero_mask else obs_b
     flat_obs = _align_lower_obs(obs_in, target_obs_dim, suffix=suffix_b)
-    normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip) if use_obs_norm else flat_obs
+    normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip, min_std=obs_min_std) if use_obs_norm else flat_obs
     enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
     pi_raw = (feat @ params.pi_w + params.pi_b).astype(jnp.float32)

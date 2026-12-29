@@ -30,7 +30,7 @@ import numpy as np
 from mapgen.sim.core.step import mask_obs_indices, obs_zero_mask_from_meta
 from mapgen.sim.env_contract import PRNGKey
 from mapgen.sim.rl_dist import beta_sample, tanh_gaussian_mode, tanh_gaussian_sample
-from mapgen.sim.rl_norm import PopArtState, RunningStats, normalize_obs
+from mapgen.sim.rl_norm import PopArtState, RunningStats, normalize_obs, obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock, init_gru_carry
 from mapgen.sim.rl_trainer_core import ActorCriticParams, TrainState
 
@@ -435,6 +435,7 @@ def _make_policy_act_fn(
     hidden_dim = int(params.enc_b1.shape[0])
     use_obs_norm = bool(cfg.get("use_obs_norm", True))
     obs_clip = float(cfg.get("obs_clip", 10.0))
+    obs_min_std = obs_min_std_from_meta(meta)
     action_dist = str(cfg.get("action_dist", "tanh_gaussian"))
     obs_zero_mask = obs_zero_mask_from_meta(meta)
     gru = GRUCellBlock(hidden_size=hidden_dim)
@@ -453,7 +454,11 @@ def _make_policy_act_fn(
         flat_obs = obs_b.reshape((batch_size, obs_dim))
         if obs_zero_mask:
             flat_obs = mask_obs_indices(flat_obs, obs_zero_mask)
-        normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip) if use_obs_norm else flat_obs.astype(jnp.float32)
+        normed = (
+            normalize_obs(flat_obs, obs_norm, clip=obs_clip, min_std=obs_min_std)
+            if use_obs_norm
+            else flat_obs.astype(jnp.float32)
+        )
 
         hidden_b = (
             init_gru_carry(batch_size, hidden_dim, jnp.float32)

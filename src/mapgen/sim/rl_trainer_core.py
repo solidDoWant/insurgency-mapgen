@@ -37,6 +37,7 @@ from mapgen.sim.rl_dist import (
 )
 from mapgen.sim.rl_league import HERStrategy, PFSPMode, her_relabel, pfsp_sample, pfsp_weights
 from mapgen.sim.rl_norm import (
+    ObsMinStd,
     PopArtState,
     RunningStats,
     init_popart,
@@ -48,6 +49,7 @@ from mapgen.sim.rl_norm import (
     twohot_decode,
     twohot_encode,
     update_running_stats,
+    validate_obs_min_std,
 )
 from mapgen.sim.rl_ppo import PPOHyperParams, cast_bf16, cast_fp32, compute_gae, make_donated_update
 from mapgen.sim.rl_rnn import GRUCellBlock, gru_scan, init_gru_carry, shuffle_trajectory_chunks
@@ -86,6 +88,7 @@ class TrainerConfig:
     twohot_low: float = -20.0
     twohot_high: float = 20.0
     obs_clip: float = 10.0
+    obs_min_std: ObsMinStd = 0.0
     normalize_advantages: bool = True
     log_std_min: float = -5.0
     log_std_max: float = 0.5
@@ -108,6 +111,7 @@ class TrainerConfig:
             raise ValueError(f"chunk_len ({self.chunk_len}) must divide horizon ({self.horizon})")
         if self.action_init_bias is not None and not all(math.isfinite(float(v)) for v in self.action_init_bias):
             raise ValueError("action_init_bias entries must all be finite")
+        validate_obs_min_std(self.obs_min_std)
 
     # fmt: off
     def ppo_hyperparams(self) -> PPOHyperParams:
@@ -295,7 +299,7 @@ class RecurrentActorCritic:
 
     def _norm_obs(self, obs: jax.Array, obs_stats: RunningStats) -> jax.Array:
         return (
-            normalize_obs(obs, obs_stats, clip=self.config.obs_clip)
+            normalize_obs(obs, obs_stats, clip=self.config.obs_clip, min_std=self.config.obs_min_std)
             if self.config.use_obs_norm
             else obs.astype(jnp.float32)
         )

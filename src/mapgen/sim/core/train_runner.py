@@ -51,6 +51,7 @@ from mapgen.sim.core.adapters import (
 )
 from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
+    _read_checkpoint_meta,
     compute_checkpoint_digest,
     load_core_checkpoint,
     load_core_policy,
@@ -59,6 +60,7 @@ from mapgen.sim.core.checkpoint import (
 from mapgen.sim.core.hierarchy import (
     HIERARCHY_VERSION,
     L1_ACTION_DIM,
+    L1_DIRECTIVE_DIM,
     build_differential_lr_optimizer,
     decode_l1_directive,
     eval_frozen_policy_single,
@@ -90,6 +92,7 @@ from mapgen.sim.core.state import (
     OUTCOME_DEFEND_WIN,
     OUTCOME_TIMEOUT,
     TEAM_SECURITY,
+    BucketCaps,
     SimConfig,
     SimState,
     SimStaticTables,
@@ -100,6 +103,7 @@ from mapgen.sim.core.step import (
     OBS_LAYOUT_VERSION,
     _build_obs,
     _resolve_rules_and_max_ticks,
+    default_core_obs_min_std,
     mask_l0_macro_obs,
     obs_dim,
     randomize_episode_round_clock,
@@ -121,7 +125,14 @@ from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.map import SimMap, read_sim_map
 from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
-from mapgen.sim.rl_norm import RunningStats, init_running_stats
+from mapgen.sim.rl_norm import (
+    DEFAULT_OBS_MIN_STD,
+    ObsMinStd,
+    RunningStats,
+    init_running_stats,
+    obs_min_std_from_meta,
+    validate_obs_min_std,
+)
 from mapgen.sim.rl_rnn import init_gru_carry
 from mapgen.sim.rl_trainer_core import (
     ActionDistMode,
@@ -206,6 +217,7 @@ class CoreTrainConfig:
     chunk_len: int | None = None
     popart_beta: float | None = None
     obs_clip: float = 10.0
+    obs_min_std: ObsMinStd | None = None
     num_agents: int = DEFAULT_AGENTS
     num_rays: int = DEFAULT_RAYS
     max_ticks: int | None = None
@@ -255,6 +267,8 @@ class CoreTrainConfig:
             raise ValueError(f"directive_renew_ticks must be >= 0, got {self.directive_renew_ticks}")
         if self.unfreeze_lower_lr_scale < 0.0:
             raise ValueError(f"unfreeze_lower_lr_scale must be >= 0.0, got {self.unfreeze_lower_lr_scale}")
+        if self.obs_min_std is not None:
+            validate_obs_min_std(self.obs_min_std)
 
     def __post_init__(self) -> None:
         if self.iterations < 0:
@@ -290,6 +304,8 @@ class CoreTrainConfig:
         *,
         level: CoreLevel | None = None,
         action_dim: int | None = None,
+        obs_width: int | None = None,
+        num_rays: int | None = None,
     ) -> TrainerConfig:
         """Build the matching :class:`~mapgen.sim.rl_trainer_core.TrainerConfig`."""
         resolved_bias = self.action_init_bias
@@ -297,6 +313,15 @@ class CoreTrainConfig:
             dim = FLAT_ACTION_DIM if action_dim is None else action_dim
             if dim >= FLAT_ACTION_DIM:
                 resolved_bias = default_flat_action_init_bias(dim)
+        resolved_min_std: ObsMinStd
+        if self.obs_min_std is not None:
+            resolved_min_std = self.obs_min_std
+        elif level == "level2":
+            resolved_min_std = 0.0
+        else:
+            rays = self.num_rays if num_rays is None else num_rays
+            width = obs_dim(BucketCaps(rays=rays)) if obs_width is None else obs_width
+            resolved_min_std = default_core_obs_min_std(width, num_rays=rays)
         return TrainerConfig(
             horizon=self.horizon,
             hidden_dim=self.hidden_dim,
@@ -318,6 +343,7 @@ class CoreTrainConfig:
             chunk_len=self.chunk_len,
             popart_beta=self.popart_beta,
             obs_clip=self.obs_clip,
+            obs_min_std=resolved_min_std,
             action_init_bias=resolved_bias,
         )
 
@@ -506,6 +532,7 @@ def core_config_from_train_config(
         use_obs_norm=bool(getattr(train_cfg, "use_obs_norm", True)),
         popart_beta=getattr(train_cfg, "popart_beta", None),
         obs_clip=float(getattr(train_cfg, "obs_clip", 10.0)),
+        obs_min_std=getattr(train_cfg, "obs_min_std", None),
         num_rays=num_rays,
         decision_stride=DEFAULT_STRIDES[level],
         seed=int(getattr(train_cfg, "seed", 1)),
@@ -1475,6 +1502,7 @@ def _build_checkpoint_extra_meta(
     max_ticks: int,
     level: CoreLevel = "level0",
     cfg: CoreTrainConfig | None = None,
+    obs_width: int | None = None,
     lower_checkpoint_digest: str | None = None,
     l0_checkpoint_digest: str | None = None,
 ) -> dict[str, Any]:
@@ -1496,6 +1524,16 @@ def _build_checkpoint_extra_meta(
     partial_control_prob = 0.0 if cfg is None else float(cfg.partial_control_prob)
     include_l1_directive = False if cfg is None else bool(cfg.include_l1_directive)
     unfreeze_lower_lr_scale = 0.0 if cfg is None else float(cfg.unfreeze_lower_lr_scale)
+    resolved_width = (
+        obs_width if obs_width is not None else obs_dim(caps) + (L1_DIRECTIVE_DIM if include_l1_directive else 0)
+    )
+    obs_min_std_meta: float | list[float]
+    if cfg is not None and cfg.obs_min_std is not None:
+        obs_min_std_meta = list(cfg.obs_min_std) if isinstance(cfg.obs_min_std, tuple) else float(cfg.obs_min_std)
+    elif is_commander:
+        obs_min_std_meta = [0.0] * resolved_width
+    else:
+        obs_min_std_meta = list(default_core_obs_min_std(resolved_width, num_rays=int(caps.rays)))
     if is_commander:
         action_space = "commander_orders"
     elif level == "level1" and lower_checkpoint is not None:
@@ -1527,6 +1565,7 @@ def _build_checkpoint_extra_meta(
         "partial_control_prob": partial_control_prob,
         "include_l1_directive": include_l1_directive,
         "unfreeze_lower_lr_scale": unfreeze_lower_lr_scale,
+        "obs_min_std": obs_min_std_meta,
         "action_space": action_space,
     }
     if level == "level0":
@@ -1573,6 +1612,11 @@ def _build_run_info(
         "value_mode": cfg.value_mode,
         "action_dist": cfg.action_dist,
         "use_obs_norm": cfg.use_obs_norm,
+        "obs_min_std": (
+            None
+            if cfg.obs_min_std is None
+            else (list(cfg.obs_min_std) if isinstance(cfg.obs_min_std, tuple) else float(cfg.obs_min_std))
+        ),
         "use_pfsp": cfg.use_pfsp,
         "pfsp_mode": cfg.pfsp_mode,
         "pfsp_pool_size": cfg.pfsp_pool_size,
@@ -1824,6 +1868,33 @@ def _load_lower_policies(
     return lower_policy, lower_digest, l0_policy, l0_digest
 
 
+def _resolve_train_rl_config(
+    level: CoreLevel,
+    cfg: CoreTrainConfig,
+    primary_caps: BucketCaps,
+    *,
+    track_pickups: bool,
+) -> TrainerConfig:
+    """Build ``TrainerConfig`` with resolved action width and per-channel ``obs_min_std``."""
+    resolved_action_dim = (
+        L1_ACTION_DIM
+        if (level == "level1" and cfg.lower_checkpoint is not None)
+        else (PICKUP_ACTION_DIM if track_pickups else FLAT_ACTION_DIM)
+    )
+    if track_pickups:
+        expected_obs_width = pickup_order_obs_dim(primary_caps)
+    elif level == "level0" and cfg.include_l1_directive:
+        expected_obs_width = obs_dim(primary_caps) + L1_DIRECTIVE_DIM
+    else:
+        expected_obs_width = obs_dim(primary_caps)
+    return cfg.to_rl_trainer_config(
+        level=level,
+        action_dim=resolved_action_dim,
+        obs_width=expected_obs_width,
+        num_rays=int(primary_caps.rays),
+    )
+
+
 def _train_core(
     level: CoreLevel,
     maps: MapSource | None,
@@ -1837,6 +1908,8 @@ def _train_core(
 ) -> CoreTrainResult:
     """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
     cfg = CoreTrainConfig() if config is None else config
+    if cfg.resume_from is not None:
+        cfg = replace(cfg, obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(cfg.resume_from)))
     resolved_npc, opponent_mix_count = _resolve_train_npc_policy(
         level, cfg, npc_policy, opponent_mix, opponent_mix_weights
     )
@@ -1852,15 +1925,7 @@ def _train_core(
     )
     num_maps = len(map_specs)
 
-    resolved_action_dim = (
-        L1_ACTION_DIM
-        if (level == "level1" and cfg.lower_checkpoint is not None)
-        else (PICKUP_ACTION_DIM if track_pickups else FLAT_ACTION_DIM)
-    )
-    rl_cfg = cfg.to_rl_trainer_config(
-        level=level,
-        action_dim=resolved_action_dim,
-    )
+    rl_cfg = _resolve_train_rl_config(level, cfg, map_specs[0].config.caps, track_pickups=track_pickups)
     lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(cfg)
     k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
     env_specs, reset_fns, step_fns = _prepare_map_envs(
@@ -1887,6 +1952,7 @@ def _train_core(
         map_specs,
         level=level,
         cfg=cfg,
+        obs_width=obs_width,
         stride=stride,
         max_ticks=resolved_max_ticks,
         lower_checkpoint_digest=lower_checkpoint_digest,
@@ -2028,6 +2094,7 @@ def train_level2_core(
 
 __all__ = [
     "CHECKPOINTS_DIR_NAME",
+    "DEFAULT_OBS_MIN_STD",
     "DEFAULT_PFSP_EMA_ALPHA",
     "DEFAULT_STRIDES",
     "LATEST_CHECKPOINT_NAME",
