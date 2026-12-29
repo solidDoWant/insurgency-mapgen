@@ -1076,9 +1076,9 @@ def _integrate_substeps(
         if ceil_info is not None:
             ceiling_z, _ = ceil_info
             body_h = jnp.float32(STANCE_HEIGHTS[0]) if body_height is None else body_height.astype(jnp.float32)
-            max_air_z = jnp.maximum(ceiling_z - body_h, floor_z)
-            hit_ceiling = in_air & jnp.isfinite(ceiling_z) & (pred_z_air > max_air_z)
-            pred_z_air = jnp.where(hit_ceiling, max_air_z, pred_z_air)
+            ceil_cap_z = ceiling_z - body_h
+            hit_ceiling = in_air & jnp.isfinite(ceiling_z) & (pred_z_air > cur_z) & (pred_z_air > ceil_cap_z)
+            pred_z_air = jnp.where(hit_ceiling, jnp.maximum(cur_z, jnp.minimum(pred_z_air, ceil_cap_z)), pred_z_air)
             next_vz_air = jnp.where(hit_ceiling, jnp.minimum(next_vz_air, jnp.float32(0.0)), next_vz_air)
 
         lands = in_air & (next_vz_air <= jnp.float32(0.0)) & (pred_z_air <= floor_z)

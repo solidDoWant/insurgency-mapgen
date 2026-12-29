@@ -955,3 +955,105 @@ def test_jump_under_low_ceiling_clamps_head_and_lands_cleanly() -> None:
     assert "while" not in jaxpr_text
     assert "cond" not in jaxpr_text
     assert "float64" not in jaxpr_text
+
+
+def test_two_storey_ledge_ceiling_never_blocks_upper_storey_or_pulls_down() -> None:
+    """Two-storey ledge: lower-storey ceiling never blocks upper-storey jumps/stand-up or pulls airborne bots down."""
+    cell = CELL
+    floor_grid = np.full((2, 24, 24), np.float32(np.nan), dtype=np.float32)
+    free_grid = np.full((2, 24, 24), np.float32(np.nan), dtype=np.float32)
+    # Layer 0 (lower storey): z=0 with ceiling at z=120 everywhere.
+    floor_grid[0, :, :], free_grid[0, :, :] = 0.0, 120.0
+    # Layer 1 (upper storey): z=144 for y_idx >= 12 (y >= 96), open headroom 200u, plus 56u overhang at x_idx >= 18.
+    floor_grid[1, :, 12:], free_grid[1, :, 12:] = 144.0, 200.0
+    free_grid[1, 18:, 12:] = 56.0
+
+    caps = BucketCaps(areas=1, edges=1, agents=1)
+    tables = _empty_tables(jnp.asarray(floor_grid, dtype=jnp.float32), caps)._replace(
+        hull_free=jnp.asarray(free_grid, dtype=jnp.float32),
+    )
+    config = SimConfig(dt=0.05, max_move_substeps=2, caps=caps, enable_jump=True, enable_prone=True)
+    base_agents = init_empty_state(jax.random.PRNGKey(23), 1, caps).agents._replace(
+        vel=jnp.zeros((1, 1, 3), dtype=jnp.float32),
+        alive=jnp.ones((1, 1), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 1), dtype=jnp.bool_),
+        on_ground=jnp.ones((1, 1), dtype=jnp.bool_),
+    )
+    idle_act = idle_move_action(1, 1)
+    stand_act = idle_act._replace(want_stance=jnp.asarray([[STANCE_STAND]], dtype=jnp.int8))
+    crouch_idle = idle_act._replace(want_stance=jnp.asarray([[STANCE_CROUCH]], dtype=jnp.int8))
+
+    # 1. Standing bot near upper-storey ledge (y=112.5) reaches full jump apex without lower-storey interference.
+    ledge_agents = base_agents._replace(
+        pos=jnp.asarray([[[64.0, 112.5, 144.0]]], dtype=jnp.float32),
+        stance=jnp.asarray([[STANCE_STAND]], dtype=jnp.int8),
+    )
+    cur = step_movement(
+        ledge_agents, idle_act._replace(want_jump=jnp.ones((1, 1), dtype=jnp.bool_)), tables, config, cell_size=cell
+    )
+    peak_z = float(cur.pos[0, 0, 2])
+    for _ in range(15):
+        cur = step_movement(cur, idle_act, tables, config, cell_size=cell)
+        peak_z = max(peak_z, float(cur.pos[0, 0, 2]))
+    assert peak_z >= 144.0 + 45.0, f"Upper-storey jump near ledge cut by lower storey: peak_z={peak_z:.2f}"
+    assert bool(cur.on_ground[0, 0])
+    assert abs(float(cur.pos[0, 0, 2]) - 144.0) < 1e-2
+
+    # 2. Crouched bot at the same ledge position can stand up without being blocked by the lower storey.
+    crouch_ledge = ledge_agents._replace(
+        stance=jnp.asarray([[STANCE_CROUCH]], dtype=jnp.int8),
+        motor=base_agents.motor._replace(crouch_frac=jnp.ones((1, 1), dtype=jnp.float32)),
+    )
+    assert int(step_movement(crouch_ledge, stand_act, tables, config, cell_size=cell).stance[0, 0]) == STANCE_STAND
+
+    # 3. Airborne bot near the ledge above lower storey's 120u ceiling drops only by normal gravity and rises freely;
+    #    even when already above ceiling - body_h under the 56u overhang, the clamp never pulls downward.
+    air_falling = base_agents._replace(
+        pos=jnp.asarray([[[64.0, 112.5, 160.0]]], dtype=jnp.float32),
+        stance=jnp.asarray([[STANCE_STAND]], dtype=jnp.int8),
+        on_ground=jnp.zeros((1, 1), dtype=jnp.bool_),
+    )
+    drop_1tick = 160.0 - float(step_movement(air_falling, idle_act, tables, config, cell_size=cell).pos[0, 0, 2])
+    assert 0.0 < drop_1tick < 2.0, f"Airborne bot snapped downward over ledge: drop_1tick={drop_1tick:.2f}"
+    after_rise = step_movement(
+        air_falling._replace(vel=jnp.asarray([[[0.0, 0.0, 120.0]]], dtype=jnp.float32)),
+        idle_act,
+        tables,
+        config,
+        cell_size=cell,
+    )
+    assert float(after_rise.pos[0, 0, 2]) > 160.0
+
+    overhang_above = base_agents._replace(
+        pos=jnp.asarray([[[168.0, 144.0, 155.0]]], dtype=jnp.float32),
+        vel=jnp.asarray([[[0.0, 0.0, 120.0]]], dtype=jnp.float32),
+        stance=jnp.asarray([[STANCE_CROUCH]], dtype=jnp.int8),
+        on_ground=jnp.zeros((1, 1), dtype=jnp.bool_),
+    )
+    after_above = step_movement(overhang_above, crouch_idle, tables, config, cell_size=cell)
+    assert 153.0 <= float(after_above.pos[0, 0, 2]) <= 155.0 + 1e-4
+
+    # 4. Real low overhang (56u) on upper storey still clamps crouched jumps and falls back prone->crouch.
+    overhang_prone = base_agents._replace(
+        pos=jnp.asarray([[[168.0, 144.0, 144.0]]], dtype=jnp.float32),
+        stance=jnp.asarray([[STANCE_PRONE]], dtype=jnp.int8),
+        motor=base_agents.motor._replace(prone_cooldown=jnp.zeros((1, 1), dtype=jnp.float32)),
+    )
+    assert int(step_movement(overhang_prone, stand_act, tables, config, cell_size=cell).stance[0, 0]) == STANCE_CROUCH
+
+    overhang_crouch = overhang_prone._replace(
+        stance=jnp.asarray([[STANCE_CROUCH]], dtype=jnp.int8),
+        motor=base_agents.motor._replace(crouch_frac=jnp.ones((1, 1), dtype=jnp.float32)),
+    )
+    assert int(step_movement(overhang_crouch, stand_act, tables, config, cell_size=cell).stance[0, 0]) == STANCE_CROUCH
+
+    cur_oh = overhang_crouch._replace(
+        vel=jnp.asarray([[[0.0, 0.0, 268.0]]], dtype=jnp.float32),
+        on_ground=jnp.zeros((1, 1), dtype=jnp.bool_),
+    )
+    max_overhang_z = 144.0 + 56.0 - float(STANCE_HEIGHTS[1])
+    for _ in range(15):
+        cur_oh = step_movement(cur_oh, crouch_idle, tables, config, cell_size=cell)
+        assert float(cur_oh.pos[0, 0, 2]) <= max_overhang_z + 1e-3
+    assert bool(cur_oh.on_ground[0, 0])
+    assert abs(float(cur_oh.pos[0, 0, 2]) - 144.0) < 1e-2
