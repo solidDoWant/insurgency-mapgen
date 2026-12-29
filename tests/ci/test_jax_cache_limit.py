@@ -20,6 +20,7 @@ MB = 1_000_000
 FULL_RUN_MB = {
     "sim-unit-a": 60,
     "sim-unit-b": 60,
+    "sim-unit-c": 60,
     "sim-jit-smoke": 60,
     "daily-check": 60,
 }

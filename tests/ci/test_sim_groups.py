@@ -327,21 +327,28 @@ def test_list_stage_files_shards_partition_sim_unit_exactly_and_balanced() -> No
         cwd=root,
     )
     shard_a_run = subprocess.run(
-        [sys.executable, str(script), "sim-unit", "--shard", "0/2", "--extra", *extras],
+        [sys.executable, str(script), "sim-unit", "--shard", "0/3", "--extra", *extras],
         capture_output=True,
         text=True,
         check=True,
         cwd=root,
     )
     shard_b_run = subprocess.run(
-        [sys.executable, str(script), "sim-unit", "--shard", "1/2", "--extra", *extras],
+        [sys.executable, str(script), "sim-unit", "--shard", "1/3", "--extra", *extras],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    )
+    shard_c_run = subprocess.run(
+        [sys.executable, str(script), "sim-unit", "--shard", "2/3", "--extra", *extras],
         capture_output=True,
         text=True,
         check=True,
         cwd=root,
     )
     shard_a_repeat = subprocess.run(
-        [sys.executable, str(script), "sim-unit", "--shard", "0/2", "--extra", *extras],
+        [sys.executable, str(script), "sim-unit", "--shard", "0/3", "--extra", *extras],
         capture_output=True,
         text=True,
         check=True,
@@ -351,20 +358,22 @@ def test_list_stage_files_shards_partition_sim_unit_exactly_and_balanced() -> No
     full = full_run.stdout.splitlines()
     shard_a = shard_a_run.stdout.splitlines()
     shard_b = shard_b_run.stdout.splitlines()
+    shard_c = shard_c_run.stdout.splitlines()
 
     assert shard_a == shard_a_repeat.stdout.splitlines()
-    assert shard_a == sorted(set(shard_a))
-    assert shard_b == sorted(set(shard_b))
-    assert shard_a
-    assert shard_b
+    for shard in (shard_a, shard_b, shard_c):
+        assert shard == sorted(set(shard))
+        assert shard
     assert set(shard_a).isdisjoint(set(shard_b))
-    assert sorted(set(shard_a) | set(shard_b)) == full
-    assert "tests/ci/test_sim_groups.py" in set(shard_a) | set(shard_b)
+    assert set(shard_a).isdisjoint(set(shard_c))
+    assert set(shard_b).isdisjoint(set(shard_c))
+    union = set(shard_a) | set(shard_b) | set(shard_c)
+    assert sorted(union) == full
+    assert "tests/ci/test_sim_groups.py" in union
 
     file_seconds = json.loads((root / "tests" / "ci" / "file_seconds.json").read_text(encoding="utf-8"))
-    secs_a = sum(float(file_seconds.get(rel, 0.0)) for rel in shard_a)
-    secs_b = sum(float(file_seconds.get(rel, 0.0)) for rel in shard_b)
-    assert abs(secs_a - secs_b) <= 0.1 * max(secs_a, secs_b), (secs_a, secs_b)
+    secs = [sum(float(file_seconds.get(rel, 0.0)) for rel in shard) for shard in (shard_a, shard_b, shard_c)]
+    assert max(secs) - min(secs) <= 0.1 * max(secs), secs
 
 
 def test_list_stage_files_rejects_invalid_shard_spec() -> None:
@@ -386,7 +395,7 @@ def test_sim_unit_stage_runs_sim_groups_guard_on_sim_test_changes() -> None:
     extra_def = re.search(r"^SIM_UNIT_EXTRA_TESTS\s*:=\s*(.*)$", makefile, re.M)
     assert extra_def is not None
     assert "tests/ci/test_sim_groups.py" in extra_def.group(1)
-    for target_name in ("test-sim-unit-a", "test-sim-unit-b", "test-sim-unit-fast"):
+    for target_name in ("test-sim-unit-a", "test-sim-unit-b", "test-sim-unit-c", "test-sim-unit-fast"):
         target = re.search(rf"^{target_name}:.*\n((?:\t.*\n)+)", makefile, re.M)
         assert target is not None, target_name
         assert "$(SIM_UNIT_EXTRA_TESTS)" in target.group(1), target_name

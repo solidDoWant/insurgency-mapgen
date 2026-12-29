@@ -10,6 +10,7 @@ from tests.ci import stage_closure as sc
 STAGES = [
     "sim-unit-a",
     "sim-unit-b",
+    "sim-unit-c",
     "sim-jit-smoke",
     "solve",
 ]
