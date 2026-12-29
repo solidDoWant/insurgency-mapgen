@@ -37,6 +37,7 @@ from mapgen.sim.core.ballistics import CombatAction, CombatStepOut, step_ballist
 from mapgen.sim.core.bvh import SightBVH, build_sight_bvh, bvh_segments_blocked
 from mapgen.sim.core.calibrator import (
     DEFAULT_PARAM_SPECS,
+    SCRIPTED_DEFENDER_PARAM_SPECS,
     CalibrationParamSpec,
     DefenderEngagementSummary,
     EngineMapStats,
@@ -45,6 +46,7 @@ from mapgen.sim.core.calibrator import (
     MapSpecSource,
     SimMapMetrics,
     calibrate_maps_gpu,
+    calibrate_scripted_defenders_from_parquet,
     compute_kendall_tau,
     discover_map_paths_from_cache,
     load_engine_dataset,
@@ -55,6 +57,7 @@ from mapgen.sim.core.calibrator import (
     load_parquet_trace_map_stats,
     make_map_spec_loaders_from_cache,
     read_cache_num_stages,
+    scripted_policy_params_from_calibration,
     summarize_defender_engagement_from_parquet,
 )
 from mapgen.sim.core.checkpoint import (
@@ -324,6 +327,7 @@ __all__ = [
     "PICKUP_ORDER_OBS_DIM",
     "PICKUP_RANGE",
     "RAY_KINDS",
+    "SCRIPTED_DEFENDER_PARAM_SPECS",
     "TEAMMATE_OBS_DIM",
     "TEAMMATE_OBS_STRIDE",
     "USE_DEFAULT_WEAPON_STATS",
@@ -412,6 +416,7 @@ __all__ = [
     "build_sight_bvh",
     "bvh_segments_blocked",
     "calibrate_maps_gpu",
+    "calibrate_scripted_defenders_from_parquet",
     "commander_obs_dim",
     "compose_extensions",
     "compute_checkpoint_digest",
@@ -497,6 +502,7 @@ __all__ = [
     "save_map_spec_cache",
     "scripted_action_from_obs",
     "scripted_flat_action_from_obs",
+    "scripted_policy_params_from_calibration",
     "scripted_sim_action",
     "sim_reset",
     "sim_step",
