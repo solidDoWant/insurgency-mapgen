@@ -86,6 +86,72 @@ def test_an_episode_ends_with_the_round_is_thinned_and_lies_in_world_coordinates
     assert {"type": "death", "tick": 2, "bot": 0} in one["events"]
 
 
+@pytest.mark.parametrize("max_frames", [None, 0])
+def test_an_episode_records_every_sim_tick_by_default(tmp_path: Path, max_frames: int | None) -> None:
+    ticks = 600
+    first, frames = _lane(ticks=ticks, end=ticks)
+    frames["clip"][500:, 0] = 29  # fired at tick 501
+
+    one = core_replays.episode(first, frames, (0.0, 0.0), max_frames=max_frames)
+
+    assert one["stride"] == 1
+    assert one["picked"] == list(range(ticks + 1))
+    assert len(one["track"]) == ticks + 1
+    assert int(one["shot"][501, 0]) == 1
+
+    out_dir = tmp_path / f"mf_{max_frames}"
+    path = core_replays.write_replays(out_dir, 1, "level1", played=[(one, 0, 1, [], 2, 0)], area_maps=[], dt=0.1)
+    step_doc = json.loads(path.read_text(encoding="utf-8"))
+    light_doc = json.loads((out_dir / "replays" / "step-00000001.episode-0.light.json").read_text(encoding="utf-8"))
+    assert step_doc["time_step"] == pytest.approx(0.1)
+    assert light_doc["dt"] == pytest.approx(0.1)
+    assert len(step_doc["bot"][0]) == ticks + 1
+
+
+def test_explicit_max_frames_thins_long_episodes_and_scales_time_step(tmp_path: Path) -> None:
+    ticks = 1800
+    first, frames = _lane(ticks=ticks, end=ticks)
+
+    unthinned = core_replays.episode(first, frames, (0.0, 0.0))
+    assert unthinned["stride"] == 1
+    assert len(unthinned["track"]) == ticks + 1
+
+    thinned = core_replays.episode(first, frames, (0.0, 0.0), max_frames=300)
+    assert thinned["stride"] == 6
+    assert len(thinned["track"]) == 301
+
+    path = core_replays.write_replays(tmp_path, 1, "level1", played=[(thinned, 0, 1, [], 2, 0)], area_maps=[], dt=0.1)
+    step_doc = json.loads(path.read_text(encoding="utf-8"))
+    light_doc = json.loads((tmp_path / "replays" / "step-00000001.episode-0.light.json").read_text(encoding="utf-8"))
+    assert step_doc["time_step"] == pytest.approx(0.6)
+    assert light_doc["dt"] == pytest.approx(0.6)
+
+
+def test_cli_defaults_max_frames_to_none_and_accepts_explicit_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run.json").write_text("{}", encoding="utf-8")
+    maps_dir = tmp_path / "maps"
+    maps_dir.mkdir()
+    dummy_out = run_dir / "replays" / "step-00000001.json"
+    dummy_out.parent.mkdir()
+    dummy_out.write_text("{}", encoding="utf-8")
+
+    seen: list[int | None] = []
+
+    def fake_export_level(folder: Path, maps: Path, **kwargs: Any) -> Path:
+        seen.append(kwargs["max_frames"])
+        return dummy_out
+
+    monkeypatch.setattr(core_replays, "export_level", fake_export_level)
+
+    assert core_replays.main([str(run_dir), str(maps_dir)]) == 0
+    assert core_replays.main([str(run_dir), str(maps_dir), "--max-frames", "300"]) == 0
+    assert seen == [None, 300]
+
+
 def test_a_kill_names_its_victim_only_when_the_tick_leaves_one_answer_and_a_capture_is_the_teams() -> None:
     first, frames = _lane(ticks=4, end=4)
     frames["kills"][0, 1] = frames["deaths"][0, 0] = 1

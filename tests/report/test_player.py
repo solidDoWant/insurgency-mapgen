@@ -829,3 +829,53 @@ def test_viewer_scripts_define_lean_handling_and_pass_syntax_check() -> None:
         for script in (templates / "map3d.js", templates / "player.js"):
             result = subprocess.run([node, "--check", str(script)], capture_output=True, text=True, check=False)
             assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(("time_step", "frame_count"), [(0.1, 601), (0.2, 301), (0.6, 301)])
+def test_player_data_preserves_time_step_and_full_frame_count(
+    tmp_path: Path, time_step: float, frame_count: int
+) -> None:
+    replays = tmp_path / "replays"
+    replays.mkdir()
+    track = [[float(t), 0.0, 0.0] for t in range(frame_count)]
+    step_doc = {
+        "time_step": time_step,
+        "stage": "core-level1",
+        "bot": [track],
+        "target_track": [track],
+        "route_points": [[]],
+        "hits": [[0] * frame_count],
+        "returns": [0.0],
+        "episode_map": [0],
+        "area_maps": [],
+        "players": [
+            {
+                "attacking_team": 2,
+                "outcome": "time ran out",
+                "objectives": [[50.0, 0.0, 0.0, 40.0]],
+                "stage": [0] * frame_count,
+                "progress": [0.0] * frame_count,
+                "events": [],
+                "weapons": {},
+                "list": [
+                    {
+                        "team": 2,
+                        "model": True,
+                        "track": track,
+                        "yaw": [0.0] * frame_count,
+                        "pitch": [0.0] * frame_count,
+                        "stance": [0] * frame_count,
+                        "alive": [1] * frame_count,
+                        "shot": [0] * frame_count,
+                    }
+                ],
+            }
+        ],
+    }
+    (replays / "step-00000001.json").write_text(json.dumps(step_doc), encoding="utf-8")
+
+    data = player.player_data(tmp_path)
+    ckpt = data["checkpoints"][0]
+    assert ckpt["dt"] == pytest.approx(time_step)
+    assert len(ckpt["episodes"][0]["bot"]) == frame_count
+    assert ckpt["episodes"][0]["score"]["ticks"] == frame_count

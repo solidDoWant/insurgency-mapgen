@@ -47,7 +47,7 @@ EXAM_EPISODES: Final = 32
 EXAM_TICKS: Final = 600
 EXAM_SEED: Final = 42
 KEEP: Final = 2
-MAX_FRAMES: Final = 300
+MAX_FRAMES: Final[int | None] = None
 MAP_SUFFIX: Final = ".simmap.json"
 STANCES: Final = ("stand", "crouch", "prone")
 # The per-frame values of each player in the `players` block of `step-N.json`, beside its track.
@@ -292,11 +292,13 @@ def episode(
     first: dict[str, np.ndarray[Any, Any]],
     frames: dict[str, np.ndarray[Any, Any]],
     origin: tuple[float, float],
-    max_frames: int = MAX_FRAMES,
+    max_frames: int | None = MAX_FRAMES,
 ) -> dict[str, Any]:
-    """One lane as the dashboard draws it: ticks up to the round's end, thinned to about `max_frames` frames,
-    positions moved back to world coordinates."""
-    stride = max(1, math.ceil(len(frames["outcome"]) / max_frames))  # from the time limit: one for all episodes
+    """One lane as the dashboard draws it: ticks up to the round's end, optionally thinned to about `max_frames`
+    frames (`None` or `<= 0` records every sim tick with `stride = 1`), positions moved back to world coordinates."""
+    stride = (
+        1 if max_frames is None or max_frames <= 0 else max(1, math.ceil(len(frames["outcome"]) / max_frames))
+    )  # from the time limit: one for all episodes
     over = np.flatnonzero(frames["outcome"] != 0)
     ticks = int(over[0]) + 1 if over.size else len(frames["outcome"])
     frames = {k: v[:ticks] for k, v in frames.items()}
@@ -554,7 +556,7 @@ def export_level(
     keep: int = KEEP,
     max_ticks: int = EXAM_TICKS,
     seed: int = EXAM_SEED,
-    max_frames: int = MAX_FRAMES,
+    max_frames: int | None = MAX_FRAMES,
 ) -> Path:
     """Replays of one level folder; the path of the trajectory file."""
     try:
@@ -636,7 +638,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--keep", type=int, default=KEEP, help="how many of them to record per map")
     parser.add_argument("--max-ticks", type=int, default=EXAM_TICKS, help="length of an exam episode")
     parser.add_argument("--seed", type=int, default=EXAM_SEED, help="the exam's seed")
-    parser.add_argument("--max-frames", type=int, default=MAX_FRAMES, help="thin longer episodes to about this")
+    parser.add_argument(
+        "--max-frames",
+        type=int,
+        default=MAX_FRAMES,
+        help="thin longer episodes to about this many frames (default: unthinned, every sim tick)",
+    )
     a = parser.parse_args(argv)
     status = 0
     try:
