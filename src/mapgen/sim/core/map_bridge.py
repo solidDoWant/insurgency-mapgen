@@ -123,6 +123,7 @@ from mapgen.sim.core.map_bridge_weapons import (
     _DEFAULT_SUPPRESSION,  # noqa: F401
     _DEFAULT_TACTICAL_RELOAD,  # noqa: F401
     _HIP_SPREAD_SCALE,  # noqa: F401
+    DEFAULT_LAUNCHER_TABLE_PATH,
     DEFAULT_WEAPON_STATS_PATH,
     DEFAULT_WEAPON_TIMINGS_PATH,
     USE_DEFAULT_WEAPON_STATS,
@@ -133,12 +134,15 @@ from mapgen.sim.core.map_bridge_weapons import (
     _extract_spread_deg,  # noqa: F401
     _extract_weapon_row,  # noqa: F401
     _interp_curve,  # noqa: F401
+    _load_default_launcher_table_cached,  # noqa: F401
     _load_default_weapon_stats_cached,  # noqa: F401
     _load_default_weapon_timings_cached,  # noqa: F401
     _resolve_fire_interval,  # noqa: F401
     _safe_float,  # noqa: F401
     _sorted_distance_values,  # noqa: F401
     _weapon_flag_enabled,  # noqa: F401
+    build_launcher_tables,
+    default_game_launcher_table_doc,
     default_game_weapon_stats_doc,
     default_game_weapon_timings_doc,
     extract_weapon_row,
@@ -573,6 +577,7 @@ def map_spec_from_simmap(
 
 
 __all__ = [
+    "DEFAULT_LAUNCHER_TABLE_PATH",
     "DEFAULT_MAX_ALL_PAIRS_AREAS",
     "DEFAULT_WEAPON_STATS_PATH",
     "DEFAULT_WEAPON_TIMINGS_PATH",
@@ -586,6 +591,8 @@ __all__ = [
     "USE_DEFAULT_WEAPON_STATS",
     "WEAPON_OBS_COLUMNS",
     "MapSpec",
+    "build_launcher_tables",
+    "default_game_launcher_table_doc",
     "default_game_weapon_stats_doc",
     "default_game_weapon_timings_doc",
     "extract_weapon_row",

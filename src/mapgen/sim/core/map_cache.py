@@ -34,7 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.atomic import write_text_atomic
-from mapgen.sim.core.ballistics import BallisticsTables
+from mapgen.sim.core.ballistics import BallisticsTables, LauncherTables
 from mapgen.sim.core.bvh import SightBVH
 from mapgen.sim.core.explosives import ExplosivesTables
 from mapgen.sim.core.map_bridge import (
@@ -71,6 +71,7 @@ _SAFE_STEM_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]+")
 _NAMEDTUPLE_REGISTRY: Final[dict[str, type[Any]]] = {
     "SimStaticTables": SimStaticTables,
     "BallisticsTables": BallisticsTables,
+    "LauncherTables": LauncherTables,
     "ExplosivesTables": ExplosivesTables,
     "SightBVH": SightBVH,
 }

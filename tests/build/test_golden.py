@@ -343,22 +343,22 @@ def _throw_result(weapon: str, distance: float, mode: str = "overhand", cook: st
 BUILDER_THROWS = [
     ("weapon_anm14", "overhand", "0.0", 1087.7),
     ("weapon_anm14", "overhand", "2.5", 566.0),
-    ("weapon_anm14", "underhand", "0.0", 1214.5),
+    ("weapon_anm14", "overhand_aim", "0.0", 1214.5),
     ("weapon_f1", "overhand", "0.0", 1281.3),
     ("weapon_f1", "overhand", "2.5", 1257.2),
-    ("weapon_f1", "underhand", "0.0", 1263.3),
+    ("weapon_f1", "overhand_aim", "0.0", 1263.3),
     ("weapon_m18", "overhand", "0.0", 1495.9),
     ("weapon_m18", "overhand", "2.5", 1415.5),
-    ("weapon_m18", "underhand", "0.0", 1366.4),
+    ("weapon_m18", "overhand_aim", "0.0", 1366.4),
     ("weapon_m67", "overhand", "0.0", 1284.7),
     ("weapon_m67", "overhand", "2.5", 1272.4),
-    ("weapon_m67", "underhand", "0.0", 1262.6),
+    ("weapon_m67", "overhand_aim", "0.0", 1262.6),
     ("weapon_m84", "overhand", "0.0", 1054.7),
     ("weapon_m84", "overhand", "2.5", 598.1),
-    ("weapon_m84", "underhand", "0.0", 1160.1),
+    ("weapon_m84", "overhand_aim", "0.0", 1160.1),
     ("weapon_molotov", "overhand", "0.0", 461.8),
     ("weapon_molotov", "overhand", "2.5", 461.8),
-    ("weapon_molotov", "underhand", "0.0", 461.8),
+    ("weapon_molotov", "overhand_aim", "0.0", 461.8),
 ]
 
 

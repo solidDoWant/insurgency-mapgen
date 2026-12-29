@@ -16,9 +16,11 @@ from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, Ordnan
 from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.state import (
     NO_INDEX,
+    PICKUP_FIREARM,
     PICKUP_GRENADE,
     PICKUP_NONE,
     PICKUP_RANGE,
+    UNDERBARREL_NONE,
     AgentState,
     GearToggleState,
     PickupState,
@@ -26,8 +28,9 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.env_contract import ArraySpec
 
-# Per-ordnance-kind carry limits indexed by ORD_* codes (none, frag, smoke, flash, incendiary, c4, rocket).
-DEFAULT_GRENADE_CARRY_LIMITS: Final[tuple[int, ...]] = (0, 4, 4, 4, 2, 1, 1)
+# Per-ordnance-kind carry limits indexed by ORD_* codes
+# (none, frag, smoke, flash, incendiary, c4, rocket, gl_40mm, gl_40mm_smoke).
+DEFAULT_GRENADE_CARRY_LIMITS: Final[tuple[int, ...]] = (0, 4, 4, 4, 3, 1, 1, 3, 3)
 
 
 class PickupStepOut(NamedTuple):
@@ -37,6 +40,7 @@ class PickupStepOut(NamedTuple):
     picked_up: jax.Array  # bool[B, A]  True for agents that picked up an item this tick
     pickup_ordered: jax.Array  # bool[B]  True once when a lane's pickup order is first emitted
     pickup_completed: jax.Array  # bool[B]  True once when a lane's ordered pickup succeeds
+    agents: AgentState | None = None  # updated AgentState after firearm/underbarrel swap
 
 
 class SimAction(NamedTuple):
@@ -77,6 +81,100 @@ def step_gear_toggles(
     )
 
 
+def _apply_firearm_pickup_and_drop(
+    agents: AgentState,
+    pickups: PickupState,
+    *,
+    win_matrix: jax.Array,
+    agent_picked: jax.Array,
+    picked_kind: jax.Array,
+    picked_item_mask: jax.Array,
+    next_item_active: jax.Array,
+) -> tuple[AgentState, PickupState]:
+    """Swap primary rifle and bound underbarrel on firearm pickup, dropping the old primary rifle."""
+    is_picked_firearm = agent_picked & (picked_kind == jnp.int8(PICKUP_FIREARM))
+    picked_weapon_id = jnp.sum(
+        jnp.where(win_matrix, pickups.item_weapon_id[:, None, :].astype(jnp.int32), jnp.int32(0)),
+        axis=2,
+    ).astype(jnp.int32)
+    picked_weapon_id = jnp.where(is_picked_firearm, picked_weapon_id, jnp.int32(NO_INDEX))
+    picked_ub_kind = jnp.sum(
+        jnp.where(win_matrix, pickups.item_underbarrel_kind[:, None, :].astype(jnp.int32), jnp.int32(0)),
+        axis=2,
+    ).astype(jnp.int8)
+    picked_ub_ammo = jnp.sum(
+        jnp.where(win_matrix, pickups.item_underbarrel_ammo[:, None, :].astype(jnp.int32), jnp.int32(0)),
+        axis=2,
+    ).astype(jnp.int16)
+
+    w = agents.weapon
+    on_primary = w.slot == jnp.int8(0)
+    old_primary_wid = jnp.where(on_primary, w.weapon_id, w.other_slot_weapon_id).astype(jnp.int32)
+    old_ub_kind = w.underbarrel_kind
+    old_ub_ammo = w.underbarrel_ammo
+
+    replace_primary_wid = is_picked_firearm & (picked_weapon_id >= jnp.int32(0))
+    next_agents = agents._replace(
+        weapon=w._replace(
+            weapon_id=jnp.where(replace_primary_wid & on_primary, picked_weapon_id, w.weapon_id).astype(jnp.int32),
+            other_slot_weapon_id=jnp.where(
+                replace_primary_wid & (~on_primary),
+                picked_weapon_id,
+                w.other_slot_weapon_id,
+            ).astype(jnp.int32),
+            underbarrel_kind=jnp.where(is_picked_firearm, picked_ub_kind, old_ub_kind).astype(jnp.int8),
+            underbarrel_ammo=jnp.where(is_picked_firearm, picked_ub_ammo, old_ub_ammo).astype(jnp.int16),
+        )
+    )
+
+    has_old_primary = (old_primary_wid >= jnp.int32(0)) | (old_ub_kind != jnp.int8(UNDERBARREL_NONE))
+    agent_dropped = is_picked_firearm & has_old_primary
+    drop_rank = jnp.cumsum(agent_dropped.astype(jnp.int32), axis=1) - jnp.int32(1)
+    orig_free = ~pickups.item_active
+    orig_free_count = jnp.sum(orig_free.astype(jnp.int32), axis=1, keepdims=True)
+    slot_rank = jnp.where(
+        orig_free,
+        jnp.cumsum(orig_free.astype(jnp.int32), axis=1) - jnp.int32(1),
+        orig_free_count + jnp.cumsum(picked_item_mask.astype(jnp.int32), axis=1) - jnp.int32(1),
+    )
+    drop_match = (
+        agent_dropped[:, :, None]
+        & (orig_free | picked_item_mask)[:, None, :]
+        & (drop_rank[:, :, None] == slot_rank[:, None, :])
+    )
+    slot_got_drop = jnp.any(drop_match, axis=1)
+
+    dropped_pos = jnp.sum(
+        jnp.where(drop_match[..., None], agents.pos[:, :, None, :].astype(jnp.float32), jnp.float32(0.0)),
+        axis=1,
+    ).astype(jnp.float32)
+    dropped_wid = jnp.sum(
+        jnp.where(drop_match, old_primary_wid[:, :, None].astype(jnp.int32), jnp.int32(0)),
+        axis=1,
+    ).astype(jnp.int32)
+    dropped_ub_kind = jnp.sum(
+        jnp.where(drop_match, old_ub_kind[:, :, None].astype(jnp.int32), jnp.int32(0)),
+        axis=1,
+    ).astype(jnp.int8)
+    dropped_ub_ammo = jnp.sum(
+        jnp.where(drop_match, old_ub_ammo[:, :, None].astype(jnp.int32), jnp.int32(0)),
+        axis=1,
+    ).astype(jnp.int16)
+
+    updated_pickups = pickups._replace(
+        item_pos=jnp.where(slot_got_drop[..., None], dropped_pos, pickups.item_pos).astype(jnp.float32),
+        item_kind=jnp.where(slot_got_drop, jnp.int8(PICKUP_FIREARM), pickups.item_kind).astype(jnp.int8),
+        item_ordnance_kind=jnp.where(slot_got_drop, jnp.int8(ORD_NONE), pickups.item_ordnance_kind).astype(jnp.int8),
+        item_active=next_item_active | slot_got_drop,
+        item_weapon_id=jnp.where(slot_got_drop, dropped_wid, pickups.item_weapon_id).astype(jnp.int32),
+        item_underbarrel_kind=jnp.where(slot_got_drop, dropped_ub_kind, pickups.item_underbarrel_kind).astype(jnp.int8),
+        item_underbarrel_ammo=jnp.where(slot_got_drop, dropped_ub_ammo, pickups.item_underbarrel_ammo).astype(
+            jnp.int16
+        ),
+    )
+    return next_agents, updated_pickups
+
+
 def step_pickups(
     agents: AgentState,
     pickups: PickupState,
@@ -105,6 +203,7 @@ def step_pickups(
             picked_up=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
             pickup_ordered=order_announced_now,
             pickup_completed=jnp.zeros((batch_size,), dtype=jnp.bool_),
+            agents=agents,
         )
 
     want_agent = agents.active_mask & agents.alive & jnp.asarray(want_pickup, dtype=jnp.bool_)
@@ -173,6 +272,16 @@ def step_pickups(
         limit_arr[None, None, :],
     ).astype(jnp.int16)
 
+    next_agents, dropped_pickups = _apply_firearm_pickup_and_drop(
+        agents,
+        pickups,
+        win_matrix=win_matrix,
+        agent_picked=agent_picked,
+        picked_kind=picked_kind,
+        picked_item_mask=picked_item_mask,
+        next_item_active=next_item_active,
+    )
+
     order_match = (
         pickups.order_active[:, None]
         & (~pickups.order_completed[:, None])
@@ -183,8 +292,7 @@ def step_pickups(
     just_completed = jnp.any(order_match, axis=1)
     next_order_completed = pickups.order_completed | just_completed
 
-    next_pickups = pickups._replace(
-        item_active=next_item_active,
+    next_pickups = dropped_pickups._replace(
         grenade_stock=next_grenade_stock,
         order_completed=next_order_completed,
         order_announced=next_order_announced,
@@ -194,6 +302,7 @@ def step_pickups(
         picked_up=agent_picked,
         pickup_ordered=order_announced_now,
         pickup_completed=just_completed,
+        agents=next_agents,
     )
 
 
@@ -261,12 +370,13 @@ def _step_optional_pickups(
     pickups: PickupState | None,
     pickup_action: jax.Array | None,
 ) -> tuple[AgentState, PickupState | None, PickupStepOut | None]:
-    """Advance optional ground pickups and sync picked-up frag counts into ``agents.frag_stock``."""
+    """Advance optional ground pickups and sync picked-up frag counts and underbarrel swaps."""
     if pickups is None:
         return agents, None, None
     pickup_out = step_pickups(agents, pickups, pickup_action)
     next_pickups = pickup_out.pickups
-    return _apply_frag_pickup_stock(agents, pickups, next_pickups), next_pickups, pickup_out
+    agents_after = agents if pickup_out.agents is None else pickup_out.agents
+    return _apply_frag_pickup_stock(agents_after, pickups, next_pickups), next_pickups, pickup_out
 
 
 def _sim_action_spec(num_agents: int) -> SimAction:
@@ -290,7 +400,10 @@ def _sim_action_spec(num_agents: int) -> SimAction:
             aim_group=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.int8, low=0.0, high=2.0)),
         ),
         ordnance=OrdnanceAction(
-            throw_kind=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.int8, low=0.0, high=6.0)),
+            throw_kind=cast(
+                jax.Array,
+                ArraySpec(shape=(num_agents,), dtype=jnp.int8, low=0.0, high=float(NUM_ORD_KINDS - 1)),
+            ),
             throw_vel=cast(jax.Array, ArraySpec(shape=(num_agents, 3), dtype=jnp.float32)),
             detonate_c4=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
         ),

@@ -6,8 +6,9 @@
 // server's theater, so none is written here). Each try gives the puppet the throwable as a reload try
 // gets its weapon, at measure_slide, the long flat lane of fixture_measure, facing +x along it.
 //
-// - grenade: the pin pull is the press of the throw input: attack (overhand) or aim (underhand, the
-//   secondary input). The puppet holds the input for the try's cook, then lets go. The release is the
+// - grenade: the pin pull is the press of the throw input. There are three throws: attack (overhand,
+//   which can cook), aim (overhand_aim: overhand at full speed, without a cook) and bipod (underhand,
+//   which the game's CINSWeapon::ItemPostFrame gives to SecondaryAttack). The puppet holds the input for the try's cook, then lets go. The release is the
 //   game's grenade_thrown event for the puppet; the detonation is its grenade_detonate event, whose
 //   x, y and z give the point (tug2's gg2_stats2.sp reads the same fields). The distance is on the
 //   floor plane, from the puppet's origin at the release. An uncooked try (cook 0) presses for one
@@ -32,9 +33,10 @@
 //   mapgen_puppet_measure_fire logs fire=-1.
 
 #define MEASURE_GRENADE_OVERHAND 0
-#define MEASURE_GRENADE_UNDERHAND 1
+#define MEASURE_GRENADE_OVERHAND_AIM 1
+#define MEASURE_GRENADE_UNDERHAND 2
 #define MEASURE_GRENADE_SWITCH 0
-// The secondary input of Insurgency, which throws a grenade underhand (INS_AIM in tug2's insurgencydy.inc).
+// The aim input of Insurgency (INS_AIM in tug2's insurgencydy.inc).
 #define INS_AIM (1 << 18)
 #define MEASURE_GRENADE_TRIES 3
 #define MEASURE_GRENADE_DEATH_TRIES 2
@@ -69,8 +71,8 @@
 // carries it.
 #define MEASURE_GRENADE_RESERVE 1
 
-// In MEASURE_GRENADE_OVERHAND, MEASURE_GRENADE_UNDERHAND order.
-char MEASURE_GRENADE_MODES[][] = {"overhand", "underhand"};
+// The throws, in the order of the MEASURE_GRENADE_* numbers above.
+char MEASURE_GRENADE_MODES[][] = {"overhand", "overhand_aim", "underhand"};
 // In MEASURE_GRENADE_SWITCH order.
 char MEASURE_GRENADE_INPUTS[][] = {"switch"};
 // The cooks of the overhand throws, in seconds. The game lets go of an overhand throw no sooner than
@@ -133,7 +135,7 @@ void GrenadeAdd(int kind, const float station[3], int input, float cook, const c
 }
 
 // The grenade tries of every throwable of mapgen_puppet_measure_grenades, at measure_slide. One step
-// for each throwable and kind: the throws (every cook overhand, then uncooked underhand), the cancels
+// for each throwable and kind: the throws (every cook overhand, then overhand_aim and underhand without a cook), the cancels
 // and the deaths.
 void GrenadeAddTries()
 {
@@ -162,9 +164,12 @@ void GrenadeAddTries()
                 GrenadeAdd(MEASURE_GRENADE, station, MEASURE_GRENADE_OVERHAND, MEASURE_GRENADE_COOKS[c], weapons[w]);
             }
         }
-        for (int i = 0; i < MEASURE_GRENADE_TRIES; i++)
+        for (int mode = MEASURE_GRENADE_OVERHAND_AIM; mode <= MEASURE_GRENADE_UNDERHAND; mode++)
         {
-            GrenadeAdd(MEASURE_GRENADE, station, MEASURE_GRENADE_UNDERHAND, 0.0, weapons[w]);
+            for (int i = 0; i < MEASURE_GRENADE_TRIES; i++)
+            {
+                GrenadeAdd(MEASURE_GRENADE, station, mode, 0.0, weapons[w]);
+            }
         }
         for (int i = 0; i < MEASURE_GRENADE_CANCEL_TRIES; i++)
         {
@@ -466,15 +471,27 @@ void GrenadeAct(int client, int &buttons, float now, const char[] map, int uid)
     }
 }
 
+// The input that makes the throw `mode` (MEASURE_GRENADE_*).
+int GrenadeInput(int mode)
+{
+    if (mode == MEASURE_GRENADE_OVERHAND)
+    {
+        return INS_ATTACK1;
+    }
+    return mode == MEASURE_GRENADE_OVERHAND_AIM ? INS_AIM : INS_BIPOD;
+}
+
 void GrenadeThrowAct(int client, int &buttons, float now, const char[] map, int uid)
 {
     int t = g_measureTry;
-    int input = g_tryVariant[t] == MEASURE_GRENADE_UNDERHAND ? INS_AIM : INS_ATTACK1;
-    buttons &= ~(INS_ATTACK1 | INS_AIM);
+    int input = GrenadeInput(g_tryVariant[t]);
+    buttons &= ~(INS_ATTACK1 | INS_AIM | INS_BIPOD);
     if (g_measureStep == 0)
     {
         // The settle sent no throw input, so this press is a rising edge: the pin pull.
         g_grenadePinAt = now;
+        // An underhand frag lands near enough to hurt: without full health, the third one kills.
+        SetEntityHealth(client, 100);
         buttons |= input;
         g_measureStep = 1;
         return;

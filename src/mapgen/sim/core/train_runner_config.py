@@ -207,6 +207,7 @@ class CoreTrainConfig:
     include_l1_directive: bool = False
     directive_renew_ticks: int = 0
     unfreeze_lower_lr_scale: float = 0.0
+    aim_obs_noise_scale: float = 0.0
 
     def _validate_hierarchy(self) -> None:
         if not (0.0 <= self.partial_control_prob <= 1.0):
@@ -223,6 +224,8 @@ class CoreTrainConfig:
             raise ValueError(f"unfreeze_lower_lr_scale must be >= 0.0, got {self.unfreeze_lower_lr_scale}")
         if self.reload_log_std is not None and not math.isfinite(self.reload_log_std):
             raise ValueError(f"reload_log_std must be finite, got {self.reload_log_std}")
+        if not math.isfinite(self.aim_obs_noise_scale) or self.aim_obs_noise_scale < 0.0:
+            raise ValueError(f"aim_obs_noise_scale must be finite and >= 0.0, got {self.aim_obs_noise_scale}")
         if self.obs_min_std is not None:
             validate_obs_min_std(self.obs_min_std)
 
