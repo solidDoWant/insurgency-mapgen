@@ -566,6 +566,59 @@ def _weapon_posture_obs_features(
     )
 
 
+def _build_macro_obs(
+    state: SimState,
+    config: SimConfig,
+    tables: SimStaticTables | None,
+) -> jax.Array:
+    """Build ``float32[B, A, MACRO_OBS_DIM]`` trailing team/objective/round channels for L1/L2."""
+    agents = state.agents
+    obj = state.objectives
+    batch_size, num_agents = agents.alive.shape
+    team_code = jnp.where(
+        agents.team == TEAM_SECURITY,
+        jnp.float32(1.0),
+        jnp.where(agents.team == TEAM_INSURGENT, jnp.float32(-1.0), jnp.float32(0.0)),
+    )
+    in_capture_zone, objective_contested, is_cache_ba = _objective_zone_obs_flags(state, tables)
+    stage_bc = jnp.broadcast_to(obj.stage.astype(jnp.float32)[:, None], (batch_size, num_agents))
+    cap_bc = jnp.broadcast_to(obj.capture_progress[:, None], (batch_size, num_agents))
+    cache_bc = jnp.where(
+        is_cache_ba,
+        jnp.broadcast_to((obj.cache_health / jnp.float32(FULL_HEALTH))[:, None], (batch_size, num_agents)),
+        jnp.float32(0.0),
+    )
+    ctr_bc = jnp.broadcast_to(obj.counterattack.astype(jnp.float32)[:, None], (batch_size, num_agents))
+    clock_sec = obj.counter_ticks.astype(jnp.float32) * jnp.float32(config.dt)
+    round_time_rem = jnp.where(
+        ~obj.counterattack,
+        jnp.clip(clock_sec / jnp.float32(900.0), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(0.0),
+    )
+    ctr_time_rem = jnp.where(
+        obj.counterattack,
+        jnp.clip(clock_sec / jnp.float32(120.0), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(0.0),
+    )
+    round_time_rem_bc = jnp.broadcast_to(round_time_rem[:, None], (batch_size, num_agents))
+    ctr_time_rem_bc = jnp.broadcast_to(ctr_time_rem[:, None], (batch_size, num_agents))
+    return jnp.stack(
+        [
+            team_code,
+            stage_bc,
+            cap_bc,
+            cache_bc,
+            ctr_bc,
+            round_time_rem_bc,
+            ctr_time_rem_bc,
+            in_capture_zone.astype(jnp.float32),
+            objective_contested.astype(jnp.float32),
+            is_cache_ba.astype(jnp.float32),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
 def build_obs(
     state: SimState,
     config: SimConfig,
@@ -578,7 +631,6 @@ def build_obs(
     del max_ticks
     agents = state.agents
     perc = state.perception
-    obj = state.objectives
     batch_size, num_agents = agents.alive.shape
 
     yaw_rad = jnp.deg2rad(agents.yaw.astype(jnp.float32))
@@ -593,11 +645,6 @@ def build_obs(
     vel_up = jnp.clip(agents.vel[..., 2].astype(jnp.float32) / jnp.float32(300.0), jnp.float32(-2.0), jnp.float32(2.0))
 
     stam_denom = jnp.maximum(agents.motor.stamina_max, jnp.float32(1.0))
-    team_code = jnp.where(
-        agents.team == TEAM_SECURITY,
-        jnp.float32(1.0),
-        jnp.where(agents.team == TEAM_INSURGENT, jnp.float32(-1.0), jnp.float32(0.0)),
-    )
 
     enemy_pair = (
         (agents.team[:, :, None] != agents.team[:, None, :])
@@ -621,30 +668,6 @@ def build_obs(
         has_laser,
         siderail_on,
     ) = _weapon_posture_obs_features(state, tables)
-
-    in_capture_zone, objective_contested, is_cache_ba = _objective_zone_obs_flags(state, tables)
-
-    stage_bc = jnp.broadcast_to(obj.stage.astype(jnp.float32)[:, None], (batch_size, num_agents))
-    cap_bc = jnp.broadcast_to(obj.capture_progress[:, None], (batch_size, num_agents))
-    cache_bc = jnp.where(
-        is_cache_ba,
-        jnp.broadcast_to((obj.cache_health / jnp.float32(FULL_HEALTH))[:, None], (batch_size, num_agents)),
-        jnp.float32(0.0),
-    )
-    ctr_bc = jnp.broadcast_to(obj.counterattack.astype(jnp.float32)[:, None], (batch_size, num_agents))
-    clock_sec = obj.counter_ticks.astype(jnp.float32) * jnp.float32(config.dt)
-    round_time_rem = jnp.where(
-        ~obj.counterattack,
-        jnp.clip(clock_sec / jnp.float32(900.0), jnp.float32(0.0), jnp.float32(1.0)),
-        jnp.float32(0.0),
-    )
-    ctr_time_rem = jnp.where(
-        obj.counterattack,
-        jnp.clip(clock_sec / jnp.float32(120.0), jnp.float32(0.0), jnp.float32(1.0)),
-        jnp.float32(0.0),
-    )
-    round_time_rem_bc = jnp.broadcast_to(round_time_rem[:, None], (batch_size, num_agents))
-    ctr_time_rem_bc = jnp.broadcast_to(ctr_time_rem[:, None], (batch_size, num_agents))
 
     if config.aim_obs_noise_scale > 0.0:
         yaw_noise_deg, pitch_noise_deg, self_pitch_noise_deg = _sample_aim_obs_noise_deg(state, config)
@@ -709,21 +732,7 @@ def build_obs(
         axis=-1,
     ).astype(jnp.float32)
 
-    macro = jnp.stack(
-        [
-            team_code,
-            stage_bc,
-            cap_bc,
-            cache_bc,
-            ctr_bc,
-            round_time_rem_bc,
-            ctr_time_rem_bc,
-            in_capture_zone.astype(jnp.float32),
-            objective_contested.astype(jnp.float32),
-            is_cache_ba.astype(jnp.float32),
-        ],
-        axis=-1,
-    ).astype(jnp.float32)
+    macro = _build_macro_obs(state, config, tables)
 
     parts = [scalars]
     if config.caps.rays > 0:
