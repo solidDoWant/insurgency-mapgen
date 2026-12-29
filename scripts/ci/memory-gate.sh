@@ -177,7 +177,7 @@ expected_mib() {
 	sim-jit-smoke) echo 1664 ;;
 	build-unit) echo 1408 ;;
 	ci-tests) echo 768 ;;
-	unit) echo 1856 ;;
+	unit) echo 1152 ;;
 	solve) echo 384 ;;
 	lint) echo 768 ;;
 	perf) echo 3264 ;;
@@ -322,9 +322,11 @@ expected_seconds() {
 # pull request runs, plus 10% (rounded up); a stage with no such run keeps its master plan (`sim-8` and `solve` had none).
 # `sim-12` to `sim-101` had none either; they plan the highest pull request plan of the other shards, since their master
 # plan does not fit the pull request pod.
-# `sim-3` and `sim-slow-2` had one run, `sim-10` three, `sim-pipeline` and `sim-slow-3` four. `unit` plans the 2,460 MiB
-# the gate sampled for the `unit` stage alone in a run whose selection reached sim-adjacent unit tests, plus 10%; its
-# stage-table line is not used, since it includes the stages that started beside it. The runs: the
+# `sim-3` and `sim-slow-2` had one run, `sim-10` three, `sim-pipeline` and `sim-slow-3` four. `unit` runs only
+# non-JAX single-process core unit tests (`make test-unit-core`, measured 768 MiB peak RSS) and plans 1,088 MiB
+# (+42% headroom, rounded up to 64 MiB), allowing it to overlap with `sim-jit-smoke` (1,664 MiB), `build-unit`
+# (1,408 MiB), or `ci-tests` (768 MiB) inside the 2,867 MiB PR budget while staying serialized with `sim-unit-a`/`b`
+# (2,176 MiB each). The runs: the
 # `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. `docs` plans the highest
 # `stage-docs=` sample of the stage-memory lines in the 146 pull request runs from 2026-12-15 12:00Z
 # to 2026-12-17 06:35Z (298 MiB), and `lint` the 710 MiB of one local `make lint`, each plus 10%, rounded up to 64 MiB;
@@ -444,7 +446,7 @@ pull_request_mib() {
 	sim-jit-smoke) echo 1664 ;;
 	build-unit) echo 1408 ;;
 	ci-tests) echo 768 ;;
-	unit) echo 2706 ;;
+	unit) echo 1088 ;;
 	*) echo 0 ;;
 	esac
 }
