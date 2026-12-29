@@ -888,7 +888,35 @@ def export_replays_cpu(
     return int(completed.returncode)
 
 
-def spawn_pass_replay_export(
+@dataclass(frozen=True, slots=True)
+class PendingReplayExport:
+    """Deferred CPU replay export queued while an earlier export subprocess is still running."""
+
+    checkpoint: str
+    run_dir: Path
+    maps_dir: Path
+    l0_checkpoint: Path | None = None
+    held_out: tuple[str, ...] = EXAM_MAP_NAMES
+    episodes: int = 16
+    keep: int = 2
+    max_ticks: int = 1800
+    seed: int = 42
+
+
+type ReplayExportEntry = tuple[str, subprocess.Popen[bytes] | PendingReplayExport]
+
+
+def _has_running_replay_export(exports: Sequence[ReplayExportEntry]) -> bool:
+    """Return True if any already-spawned replay export subprocess is still running."""
+    for _, item in exports:
+        if isinstance(item, PendingReplayExport):
+            continue
+        if item.poll() is None:
+            return True
+    return False
+
+
+def _spawn_replay_export_proc(
     run_dir: Path,
     maps_dir: Path,
     *,
@@ -899,23 +927,8 @@ def spawn_pass_replay_export(
     keep: int = 2,
     max_ticks: int = 1800,
     seed: int = 42,
-) -> subprocess.Popen[bytes] | None:
-    """Spawn a non-blocking CPU-only replay export subprocess for one completed pass.
-
-    Returns ``None`` without spawning when the checkpoint's ``meta.json`` declares a level that
-    ``mapgen.sim.core_replays`` does not support (such as ``level2``).
-    """
-    meta_path = run_dir / "checkpoints" / checkpoint / "meta.json"
-    if meta_path.is_file():
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            meta = {}
-        if isinstance(meta, dict):
-            level = meta.get("level")
-            if isinstance(level, str) and level not in _REPLAY_SUPPORTED_LEVELS:
-                return None
-
+) -> subprocess.Popen[bytes]:
+    """Launch a CPU-only replay export subprocess with stdout/stderr redirected to a log file."""
     cmd = build_replay_export_cmd(
         run_dir,
         maps_dir,
@@ -938,26 +951,109 @@ def spawn_pass_replay_export(
         )
 
 
+def spawn_pass_replay_export(
+    run_dir: Path,
+    maps_dir: Path,
+    *,
+    checkpoint: str,
+    l0_checkpoint: Path | None = None,
+    held_out: Sequence[str] = EXAM_MAP_NAMES,
+    episodes: int = 16,
+    keep: int = 2,
+    max_ticks: int = 1800,
+    seed: int = 42,
+    active_exports: Sequence[ReplayExportEntry] = (),
+) -> subprocess.Popen[bytes] | PendingReplayExport | None:
+    """Spawn a non-blocking CPU-only replay export subprocess for one completed pass.
+
+    Returns ``None`` without spawning when the checkpoint's ``meta.json`` declares a level that
+    ``mapgen.sim.core_replays`` does not support (such as ``level2``). When an earlier export in
+    ``active_exports`` is still running, returns a :class:`PendingReplayExport` instead of
+    spawning a concurrent subprocess so at most one CPU replay export runs at a time without
+    blocking GPU training.
+    """
+    meta_path = run_dir / "checkpoints" / checkpoint / "meta.json"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+        if isinstance(meta, dict):
+            level = meta.get("level")
+            if isinstance(level, str) and level not in _REPLAY_SUPPORTED_LEVELS:
+                return None
+
+    if _has_running_replay_export(active_exports):
+        return PendingReplayExport(
+            checkpoint=checkpoint,
+            run_dir=run_dir,
+            maps_dir=maps_dir,
+            l0_checkpoint=l0_checkpoint,
+            held_out=tuple(held_out),
+            episodes=episodes,
+            keep=keep,
+            max_ticks=max_ticks,
+            seed=seed,
+        )
+
+    return _spawn_replay_export_proc(
+        run_dir,
+        maps_dir,
+        checkpoint=checkpoint,
+        l0_checkpoint=l0_checkpoint,
+        held_out=held_out,
+        episodes=episodes,
+        keep=keep,
+        max_ticks=max_ticks,
+        seed=seed,
+    )
+
+
+def _wait_single_replay_proc(proc: subprocess.Popen[bytes], *, deadline: float) -> int | None:
+    """Wait for one replay export subprocess until ``deadline``, terminating on timeout."""
+    remaining = max(0.0, deadline - time.monotonic())
+    try:
+        return int(proc.wait(timeout=remaining))
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5.0)
+        return None
+
+
 def wait_for_replay_exports(
-    exports: Sequence[tuple[str, subprocess.Popen[bytes]]],
+    exports: Sequence[ReplayExportEntry],
     *,
     timeout_s: float = DEFAULT_REPLAY_WAIT_TIMEOUT_S,
 ) -> dict[str, int | None]:
-    """Wait for background replay export subprocesses to finish and return their exit codes."""
+    """Wait for active replay exports, then sequentially drain any deferred exports."""
     results: dict[str, int | None] = {}
     deadline = time.monotonic() + max(0.0, float(timeout_s))
-    for ckpt_name, proc in exports:
-        remaining = max(0.0, deadline - time.monotonic())
-        try:
-            results[ckpt_name] = int(proc.wait(timeout=remaining))
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5.0)
-            results[ckpt_name] = None
+    pending: list[PendingReplayExport] = []
+    for ckpt_name, item in exports:
+        if isinstance(item, PendingReplayExport):
+            pending.append(item)
+            continue
+        results[ckpt_name] = _wait_single_replay_proc(item, deadline=deadline)
+    for job in pending:
+        if deadline - time.monotonic() <= 0.0:
+            results[job.checkpoint] = None
+            continue
+        proc = _spawn_replay_export_proc(
+            job.run_dir,
+            job.maps_dir,
+            checkpoint=job.checkpoint,
+            l0_checkpoint=job.l0_checkpoint,
+            held_out=job.held_out,
+            episodes=job.episodes,
+            keep=job.keep,
+            max_ticks=job.max_ticks,
+            seed=job.seed,
+        )
+        results[job.checkpoint] = _wait_single_replay_proc(proc, deadline=deadline)
     return results
 
 

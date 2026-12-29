@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -25,6 +24,7 @@ from _common import (  # noqa: E402
     LATEST_CHECKPOINT_NAME,
     SUMMARY_FILENAME,
     ExamBaselineCache,
+    ReplayExportEntry,
     _snapshot_best,
     _sync_dashboard_exams,
     add_common_cli_args,
@@ -250,7 +250,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_score = -math.inf
     best_step = 0
     pass_records: list[dict[str, Any]] = []
-    replay_exports: list[tuple[str, subprocess.Popen[bytes]]] = []
+    replay_exports: list[ReplayExportEntry] = []
 
     for pass_idx, nav_scale in enumerate(plan["nav_progress_schedule"]):
         shaping = DenseRewardShaping(
@@ -329,6 +329,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 episodes=args.replay_episodes,
                 keep=args.replay_keep,
                 max_ticks=args.exam_max_ticks,
+                active_exports=replay_exports,
             )
             if proc is not None:
                 replay_exports.append((ckpt_name, proc))

@@ -892,3 +892,97 @@ def test_exam_gate_score_ranks_partial_progress_when_win_rate_is_zero() -> None:
     assert full_win > higher_obj
     assert full_win > higher_kills
     assert full_win > higher_progress
+
+
+def test_serialized_replay_exports_never_exceed_one_concurrent_subprocess(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    common = _load_script_module("_common")
+    run_dir = tmp_path / "run_l0"
+    maps_dir = tmp_path / "maps"
+
+    running = 0
+    max_running = 0
+    spawned_order: list[str] = []
+
+    class _TrackedPopen:
+        def __init__(self, cmd: list[str], **kwargs: Any) -> None:
+            nonlocal running, max_running
+            del kwargs
+            ckpt_idx = cmd.index("--checkpoint") + 1
+            self.checkpoint = cmd[ckpt_idx]
+            spawned_order.append(self.checkpoint)
+            running += 1
+            max_running = max(max_running, running)
+            self._done = False
+            self.returncode = 0
+
+        def poll(self) -> int | None:
+            return self.returncode if self._done else None
+
+        def wait(self, timeout: float | None = None) -> int:
+            nonlocal running
+            del timeout
+            if not self._done:
+                self._done = True
+                running -= 1
+            return self.returncode
+
+    monkeypatch.setattr(subprocess, "Popen", _TrackedPopen)
+
+    exports: list[Any] = []
+    first = common.spawn_pass_replay_export(
+        run_dir,
+        maps_dir,
+        checkpoint="snap_step_000100",
+        active_exports=exports,
+    )
+    assert isinstance(first, _TrackedPopen)
+    exports.append(("snap_step_000100", first))
+    assert running == 1
+
+    # While pass 1 is still running, passes 2 and 3 are queued as PendingReplayExport (0 concurrent spawns).
+    second = common.spawn_pass_replay_export(
+        run_dir,
+        maps_dir,
+        checkpoint="snap_step_000200",
+        active_exports=exports,
+    )
+    assert isinstance(second, common.PendingReplayExport)
+    exports.append(("snap_step_000200", second))
+
+    third = common.spawn_pass_replay_export(
+        run_dir,
+        maps_dir,
+        checkpoint="snap_step_000300",
+        active_exports=exports,
+    )
+    assert isinstance(third, common.PendingReplayExport)
+    exports.append(("snap_step_000300", third))
+
+    assert spawned_order == ["snap_step_000100"]
+    assert max_running == 1
+
+    # wait_for_replay_exports finishes pass 1, then drains passes 2 and 3 sequentially.
+    exit_codes = common.wait_for_replay_exports(exports)
+    assert exit_codes == {
+        "snap_step_000100": 0,
+        "snap_step_000200": 0,
+        "snap_step_000300": 0,
+    }
+    assert spawned_order == ["snap_step_000100", "snap_step_000200", "snap_step_000300"]
+    assert max_running == 1
+    assert running == 0
+
+    # Once all earlier exports have finished, a subsequent pass spawns immediately again.
+    fourth = common.spawn_pass_replay_export(
+        run_dir,
+        maps_dir,
+        checkpoint="snap_step_000400",
+        active_exports=exports,
+    )
+    assert isinstance(fourth, _TrackedPopen)
+    assert common.wait_for_replay_exports([("snap_step_000400", fourth)]) == {"snap_step_000400": 0}
+    assert max_running == 1
+    assert running == 0

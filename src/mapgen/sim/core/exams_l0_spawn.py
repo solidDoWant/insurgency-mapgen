@@ -370,17 +370,26 @@ def _apply_low_ammo_reset(
     *,
     low_ammo_prob: float,
 ) -> Any:
-    """Randomly set controlled agent primary clip to ``[0, 4]`` for ``low_ammo_prob`` of duels."""
+    """Randomly set controlled agent clip to low/empty ammo for ``low_ammo_prob`` of duels.
+
+    Within low-ammo duels, 50% start with an empty active clip (``0`` rounds) and 50% start
+    with ``[1, _LOW_AMMO_MAX_ROUNDS]`` rounds. Among empty-clip duels, 50% keep
+    ``other_slot_clip`` loaded (rewarding a quick weapon swap) and 50% also clear
+    ``other_slot_clip`` to ``0`` while preserving spare magazines and reserve ammo so
+    reloading is required to shoot.
+    """
     batch_size = int(state.agents.alive.shape[0])
-    k_mask, k_val = jax.random.split(key)
+    k_mask, k_empty, k_val, k_other = jax.random.split(key, 4)
     is_low_ammo = jax.random.uniform(k_mask, (batch_size,), dtype=jnp.float32) < jnp.float32(low_ammo_prob)
-    low_ammo_rounds = jax.random.randint(
+    is_empty_clip = jax.random.uniform(k_empty, (batch_size,), dtype=jnp.float32) < jnp.float32(0.5)
+    nonzero_rounds = jax.random.randint(
         k_val,
         (batch_size,),
-        0,
+        1,
         _LOW_AMMO_MAX_ROUNDS + 1,
         dtype=jnp.int32,
     ).astype(jnp.int16)
+    low_ammo_rounds = jnp.where(is_empty_clip, jnp.int16(0), nonzero_rounds)
     apply_low_ammo = is_ctrl & is_low_ammo[:, None]
     new_ammo_in_clip = jnp.where(
         apply_low_ammo,
@@ -392,9 +401,17 @@ def _apply_low_ammo_reset(
         new_ammo_in_clip.astype(jnp.float32),
         state.agents.weapon.ammo_estimate,
     ).astype(jnp.float32)
+    empty_other_slot = jax.random.uniform(k_other, (batch_size,), dtype=jnp.float32) < jnp.float32(0.5)
+    clear_other_slot = apply_low_ammo & (new_ammo_in_clip == jnp.int16(0)) & empty_other_slot[:, None]
+    new_other_slot_clip = jnp.where(
+        clear_other_slot,
+        jnp.int16(0),
+        state.agents.weapon.other_slot_clip,
+    ).astype(jnp.int16)
     return state.agents.weapon._replace(
         ammo_in_clip=new_ammo_in_clip,
         ammo_estimate=new_ammo_estimate,
+        other_slot_clip=new_other_slot_clip,
     )
 
 
