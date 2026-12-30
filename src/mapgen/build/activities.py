@@ -753,6 +753,7 @@ class BuildActivities:
                 cache_range=request.director_cache_range,
                 cache_seconds=request.director_cache_seconds,
                 puppets=_has_puppets(request),
+                puppet_charges=request.puppet_charges,
             )
         except OSError as exc:
             raise infrastructure(f"could not prepare the server clone: {exc}") from exc
@@ -802,6 +803,7 @@ class BuildActivities:
                 cache_range=request.director_cache_range,
                 cache_seconds=request.director_cache_seconds,
                 puppets=_has_puppets(request),
+                puppet_charges=request.puppet_charges,
             )
         except OSError as exc:
             raise infrastructure(f"could not install SourceMod into the server clone: {exc}") from exc

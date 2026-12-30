@@ -315,6 +315,10 @@ mapgen_puppet rack uid=U weapon=W t=S
 
 `U` is the user id of the puppet. `W` is the classname of the weapon. `S` is the round time in seconds when the weapon can fire. `mapgen.build.puppet_rack` reads these lines, and the round summary counts them in `puppet_racks`. The reader does not count a line with a classname over 64 characters or with a time that is not a number of 0 or more.
 
+## Carries line
+
+`mapgen_puppet carries uid=U t=S items=I` lists the explosives of a puppet. The plugin writes it once a life. After each change of the list, it writes the line again. It needs the throwable names of the brain's answer. `I` is `none`, or one word for each item with a space between them. A grenade or a charge is `classname:count`. A launcher is `classname:loaded+spare`. The observations have only the frags, so this line is the record of the other explosives.
+
 ## Stuck line
 
 A puppet is stuck when it wants to walk, but its horizontal speed stays below 20 units per second for 1 second. The game read the speed after the last user command. The puppet then jumps once and walks half to one side for 0.5 seconds. Each time it is stuck again, it goes to the other side. At the start of each recovery, the plugin writes:

@@ -253,6 +253,46 @@ void OrderReadLaunchers(JSONObject answer)
     delete names;
 }
 
+// Logs the explosives that the puppet carries, once a life and again at each change: grenades and charges as
+// `classname:count`, launchers as `classname:loaded+spare`, or `none`. The observations have only the frags.
+void CarriedLog(int client)
+{
+    char items[sizeof(g_carried[])];
+    char name[64];
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon <= 0 || !IsValidEntity(weapon))
+        {
+            continue;
+        }
+        GetEntityClassname(weapon, name, sizeof(name));
+        if (ThrowNamed(g_orderLaunchers, name))
+        {
+            Format(items, sizeof(items), "%s %s:%d+%d", items, name, MeasureClip(weapon), SpareMagazines(client, weapon));
+            continue;
+        }
+        for (int kind = 0; kind < THROW_LAUNCHER; kind++)
+        {
+            if (ThrowIsKind(name, kind))
+            {
+                Format(items, sizeof(items), "%s %s:%d", items, name, MeasureReserve(client, weapon));
+                break;
+            }
+        }
+    }
+    if (items[0] == '\0')
+    {
+        strcopy(items, sizeof(items), " none");
+    }
+    if (!StrEqual(items, g_carried[client]))
+    {
+        strcopy(g_carried[client], sizeof(g_carried[]), items);
+        LogToGame("mapgen_puppet carries uid=%d t=%.2f items=%s", GetClientUserId(client), RoundTime(), items[1]);
+    }
+}
+
 // Writes the classnames of `names` to `list`, each between two spaces.
 void OrderKeepNames(JSONArray names, char[] list, int size)
 {
