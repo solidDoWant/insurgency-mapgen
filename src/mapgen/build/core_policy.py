@@ -45,7 +45,9 @@ from mapgen.sim.core.hierarchy import (
     HIERARCHY_VERSION,
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
+    L2_ORDER_DIM,
     l0_directive_obs_dim,
+    l1_order_obs_dim,
 )
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
@@ -464,11 +466,28 @@ def _without_l1_directive(policy: LoadedCorePolicy) -> LoadedCorePolicy:
     return policy._replace(act_fn=act)
 
 
+def _without_l2_order(policy: LoadedCorePolicy) -> LoadedCorePolicy:
+    """A level-1 model with the inputs of a level-2 order, which then takes them or gets "no order".
+
+    Core puts these inputs last, and all of them are zero when there is no order (`project_l2_order_obs`). They are
+    filled in before the model normalises its inputs, as in core."""
+    expected_dim = int(policy.meta["obs_dim"])
+
+    def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+        if int(obs.shape[-1]) == expected_dim:
+            return policy.act_fn(obs, *args, **kwargs)
+        no_order = jnp.zeros((*obs.shape[:-1], L2_ORDER_DIM), obs.dtype)
+        return policy.act_fn(jnp.concatenate([obs, no_order], axis=-1), *args, **kwargs)
+
+    return policy._replace(act_fn=act)
+
+
 def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int) -> LoadedCorePolicy:
     """The model with the inputs and outputs of a puppet. Refuses numbers of them that core doesn't write."""
     caps, meta = BucketCaps(rays=rays), policy.meta
     # The allowed outputs by the inputs. Core trains level 0 with compact L0 obs (+ optional directives
-    # or pick-up orders), and level 1 with full obs (trailing macro block) and flat or 6-dim directives.
+    # or pick-up orders), and level 1 with full obs (trailing macro block, + optional level-2 orders) and flat or
+    # 6-dim directives.
     if level == "level0":
         sizes: dict[int, tuple[int, ...]] = {
             l0_obs_dim(caps): (FLAT_ACTION_DIM,),
@@ -476,7 +495,7 @@ def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int) 
             pickup_order_obs_dim(caps): (PICKUP_ACTION_DIM,),
         }
     elif level == "level1":
-        sizes = {obs_dim(caps): (FLAT_ACTION_DIM, L1_ACTION_DIM)}
+        sizes = dict.fromkeys((obs_dim(caps), l1_order_obs_dim(caps)), (FLAT_ACTION_DIM, L1_ACTION_DIM))
     else:
         sizes = {obs_dim(caps): (FLAT_ACTION_DIM,)}
     saved = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
@@ -498,6 +517,9 @@ def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int) 
     if level == "level0" and inputs == pickup_order_obs_dim(caps):
         log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
         return _without_pickup_orders(policy)
+    if level == "level1" and inputs == l1_order_obs_dim(caps):
+        log.warning("the model takes orders of a level 2: the brain plays none, so it reads no order")
+        return _without_l2_order(policy)
     return policy
 
 

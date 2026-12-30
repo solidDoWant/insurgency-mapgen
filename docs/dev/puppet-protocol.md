@@ -672,6 +672,9 @@ plays alone reads "no directive".
 
 A level-2 model is refused too. Its outputs are orders for groups of bots, not the actions of one bot.
 
+Some level-1 models have inputs for the orders of a level 2. They load and play. The brain has no level 2, so these
+inputs always say "no order".
+
 ### How the brain plays a model
 
 - All puppets share one copy of the model. Each puppet has its own memory (the hidden state).
