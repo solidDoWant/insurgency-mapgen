@@ -199,13 +199,13 @@ void LoadoutBuy(int client, int slot)
             {
                 FakeClientCommand(client, "inventory_buy_weapon %d -1 0 -1", ids[i]);
             }
-            LogToGame("mapgen_puppet loadout_buy uid=%d item=%s id=%d supply_before=%d supply_after=%d",
+            SetupLog("mapgen_puppet loadout_buy uid=%d item=%s id=%d supply_before=%d supply_after=%d",
                 GetClientUserId(client), g_loadoutName[slot][i], ids[i], before,
                 GetEntProp(client, Prop_Send, "m_nAvailableTokens"));
         }
     }
     FakeClientCommand(client, "inventory_confirm");
-    LogToGame("mapgen_puppet loadout_bought uid=%d slot=%d seconds=%.4f", GetClientUserId(client), slot,
+    SetupLog("mapgen_puppet loadout_bought uid=%d slot=%d seconds=%.4f", GetClientUserId(client), slot,
         GetEngineTime() - began);
 }
 
