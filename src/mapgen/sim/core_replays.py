@@ -2,7 +2,7 @@
 
     python -m mapgen.sim.core_replays RUN_DIR MAPS_DIR
 
-RUN_DIR is a level folder (with `run.json`) or the folder that holds `l0/` and `l1/`. MAPS_DIR holds the
+RUN_DIR is a level folder (with `run.json`) or the folder that holds `l0/`, `l1/` and `l2/`. MAPS_DIR holds the
 `*.simmap.json` files. Each held-out map is played as `mapgen.sim.core.exams` plays it: the model plays every
 agent of agent 0's team, the scripted policy all others. The whole exam batch is played and the first `--keep`
 lanes are recorded, so a replay is one of the episodes the exam scored (on the same device; another device may
@@ -12,7 +12,8 @@ Each level folder gets, in `replays/`: `step-N.json` (the trajectory file of the
 the events and every agent's pose, health, ammunition, reload and weapon, and the names
 and basic stats of the weapons held), and for each episode a light record
 (`episode-light/1`) and a full one (`episode-full/1`), so no re-run is needed. Positions are in world
-coordinates. Level 2 is refused: the core exam can't play a commander.
+coordinates. Level 0, Level 1 (L1 -> L0), and Level 2 (L2 -> L1 -> L0, L2 -> L0, or L2 -> scripted) are all
+supported.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ import json
 import math
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -189,6 +191,152 @@ def _rollout(
             policy_hidden=pol_h,
             lower_hidden=low_h,
             last_policy_action=last,
+            active_directive=next_dir,
+        )
+        return nxt, frame
+
+    _, frames = jax.lax.scan(body, carry, jax.random.split(k_scan, max_ticks))
+    first = _snapshot(state, keep, tables) | {
+        "team": state.agents.team[:keep],
+        "active": state.agents.active_mask[:keep],
+    }
+    return first, frames
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "config",
+        "rules",
+        "episodes",
+        "keep",
+        "max_ticks",
+        "min_defenders",
+        "max_defenders",
+        "min_order_hold_ticks",
+        "l2_meta",
+        "l1_meta",
+        "l0_meta",
+    ),
+)
+def _rollout_level2(
+    key: jax.Array,
+    tables: Any,
+    l2: Any,
+    l1: Any,
+    l0: Any,
+    *,
+    config: Any,
+    rules: Any,
+    episodes: int,
+    keep: int,
+    max_ticks: int,
+    min_defenders: int | None,
+    max_defenders: int | None,
+    min_order_hold_ticks: int,
+    l2_meta: Any,
+    l1_meta: Any,
+    l0_meta: Any,
+) -> tuple[dict[str, jax.Array], dict[str, jax.Array]]:
+    """The Level-2 commander exam rollout (L2 -> L1 -> L0, L2 -> L0, or L2 -> scripted), recording `keep` lanes."""
+    k_reset, k_def, k_scan = jax.random.split(key, 3)
+    state, _ = sim_reset(k_reset, tables, config, batch_size=episodes, rules=rules)
+    if min_defenders is not None or max_defenders is not None:
+        state = exams._apply_variable_defenders(
+            k_def,
+            state,
+            attacking_team=rules.attacking_team,
+            min_defenders=min_defenders,
+            max_defenders=max_defenders,
+        )
+    ctrl_mask = exams._team_control_mask(state, controlled_agent=0, control_full_team=True)
+    state = state._replace(controlled_mask=ctrl_mask)
+    num_agents = config.caps.agents
+    l1_h_dim = 1 if l1_meta is None else l1_meta.hidden_dim
+    l0_h_dim = 1 if l0_meta is None else l0_meta.hidden_dim
+    l1_act_dim = exams.FLAT_ACTION_DIM if l1_meta is None else min(l1_meta.action_dim, exams.FLAT_ACTION_DIM)
+    obs_max_ticks = max(1, int(max_ticks))
+    zero = jnp.zeros((episodes,), dtype=jnp.float32)
+    carry = exams._L2ExamCarry(
+        state=state,
+        l2_hidden=jnp.zeros((episodes, l2_meta.hidden_dim), dtype=jnp.float32),
+        l1_hidden=jnp.zeros((episodes, num_agents, l1_h_dim), dtype=jnp.float32),
+        l0_hidden=jnp.zeros((episodes, num_agents, l0_h_dim), dtype=jnp.float32),
+        active_orders=exams.empty_bot_order(episodes, num_agents),
+        last_l1_action=jnp.zeros((episodes, num_agents, l1_act_dim), dtype=jnp.float32),
+        active_directive=exams.empty_l1_directive(episodes, num_agents),
+        total_reward=zero,
+        kills=zero,
+        team_kills=zero,
+        deaths=zero,
+        objectives=zero,
+        damage_dealt=zero,
+        cache_damage=zero,
+        frags_thrown=zero,
+        extreme_pitch_ticks=zero,
+        alive_ticks=zero,
+        no_vis_extreme_pitch_ticks=zero,
+        no_vis_alive_ticks=zero,
+        visible_enemy_streak=jnp.zeros((episodes, num_agents), dtype=jnp.int32),
+        aim_yaw_error_sum=zero,
+        aim_pitch_error_sum=zero,
+        aim_visible_ticks=zero,
+        empty_mag_reload_ticks=zero,
+        empty_mag_ticks=zero,
+        stuck_walk_ticks=zero,
+        walk_cmd_ticks=zero,
+        fire_order_ticks=zero,
+        no_vis_fire_ticks=zero,
+        loaded_reload_ticks=zero,
+        no_vis_pitch_hist=jnp.zeros((episodes, exams._PITCH_HIST_BINS), dtype=jnp.int32),
+        no_vis_crouch_ticks=zero,
+        no_vis_speed_hist=jnp.zeros((episodes, 1), dtype=jnp.int32),
+    )
+
+    def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:
+        npc_key, act_key, step_key = jax.random.split(tick_key, 3)
+        npc_action = exams.scripted_sim_action(npc_key, c.state, tables, config, rules=rules)
+        ctrl_action, next_l2_h, next_l1_h, next_l0_h, next_orders, next_last_l1, next_dir = (
+            exams._select_l2_exam_ctrl_action(
+                c,
+                act_key,
+                tables,
+                config,
+                rules,
+                obs_max_ticks=obs_max_ticks,
+                controlled_agent=0,
+                ctrl_mask=ctrl_mask,
+                l2_params=l2[0],
+                l2_obs_norm=l2[1],
+                l2_meta=l2_meta,
+                l1_params=None if l1 is None else l1[0],
+                l1_obs_norm=None if l1 is None else l1[1],
+                l1_meta=l1_meta,
+                l0_params=None if l0 is None else l0[0],
+                l0_obs_norm=None if l0 is None else l0[1],
+                l0_meta=l0_meta,
+                deterministic=True,
+                disable_l2_orders=False,
+                min_order_hold_ticks=min_order_hold_ticks,
+            )
+        )
+        action = exams._merge_controlled_action(ctrl_action, npc_action, num_agents, 0, controlled_mask=ctrl_mask)
+        after, out = sim_step(step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+        frame = _snapshot(after, keep, tables) | {
+            "kills": out.info["kills"][:keep],
+            "team_kills": out.info["team_kills"][:keep],
+            "deaths": out.info["deaths"][:keep],
+            "damage": out.info["damage_dealt"][:keep],
+            "captured": out.info["stage_captured"][:keep],
+            "reward": out.reward[:keep, 0],
+        }
+        nxt = c._replace(
+            state=after,
+            l2_hidden=next_l2_h,
+            l1_hidden=next_l1_h,
+            l0_hidden=next_l0_h,
+            active_orders=next_orders,
+            last_l1_action=next_last_l1,
             active_directive=next_dir,
         )
         return nxt, frame
@@ -513,19 +661,139 @@ def write_replays(
     return path
 
 
-def _lower_checkpoint(folder: Path, info: dict[str, Any], given: Path | None) -> Path:
-    """The frozen level 0 of a level 1 run: the given one, else the sibling folder's, else the recorded path."""
+def _warn_digest_mismatch(path: Path, digest: Any, label: str) -> None:
+    if isinstance(digest, str) and digest and compute_checkpoint_digest(path) != digest:
+        print(f"warning: {path} is not the {label} this run was trained on (other digest)", file=sys.stderr)
+
+
+def _checkpoint_level(path: Path) -> str | None:
+    meta_path = path / "meta.json"
+    if not meta_path.is_file():
+        return None
+    try:
+        raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    level = raw.get("level") if isinstance(raw, dict) else None
+    return str(level) if isinstance(level, str) else None
+
+
+def _lower_checkpoint(folder: Path, ckpt_dir: Path, info: dict[str, Any], given: Path | None) -> Path:
+    """The frozen level 0 of a level 1 run: the given one, else nested `lower/`, sibling folder's, or recorded path."""
     recorded = info.get("lower_checkpoint")
     name = Path(recorded).name if isinstance(recorded, str) else "latest"
+    nested = ckpt_dir / "lower"
     sibling = folder.resolve().parent / "l0" / "checkpoints" / name
-    tried = [given] if given else [sibling, Path(recorded)] if recorded else [sibling]
+    tried = [given] if given else ([nested, sibling, Path(recorded)] if recorded else [nested, sibling])
     for path in tried:
         if (path / "meta.json").is_file():
-            digest = info.get("lower_checkpoint_digest")
-            if digest and compute_checkpoint_digest(path) != digest:
-                print(f"warning: {path} is not the level 0 this run was trained on (other digest)", file=sys.stderr)
+            _warn_digest_mismatch(path, info.get("lower_checkpoint_digest"), "level 0")
             return path
     raise CoreReplayError(f"level 1 needs its frozen level 0, not found at {', '.join(map(str, tried))}: give --l0")
+
+
+def _pick_checkpoint_candidate(
+    candidates: Sequence[Path],
+    *,
+    given: Path | None,
+    recorded: Any,
+    digest: Any,
+    label: str,
+    flag: str,
+) -> Path | None:
+    """Resolve an optional frozen checkpoint from an explicit override or ordered fallback candidates."""
+    if given is not None:
+        if not (given / "meta.json").is_file():
+            raise CoreReplayError(f"level 2 {flag} checkpoint not found at {given}")
+        _warn_digest_mismatch(given, digest, label)
+        return given
+    for cand in candidates:
+        if (cand / "meta.json").is_file():
+            _warn_digest_mismatch(cand, digest, label)
+            return cand
+    if isinstance(recorded, str) and recorded:
+        raise CoreReplayError(
+            f"level 2 needs its frozen {label}, not found at {', '.join(map(str, candidates))}: give {flag}"
+        )
+    return None
+
+
+def _resolve_level2_lower_checkpoints(
+    folder: Path,
+    ckpt_dir: Path,
+    extra: Mapping[str, Any],
+    info: Mapping[str, Any],
+    *,
+    given_l1: Path | None,
+    given_l0: Path | None,
+) -> tuple[Path | None, Path | None]:
+    """Resolve optional frozen L1 and L0 checkpoints for a Level-2 run.
+
+    Resolution order:
+    - L1: explicit `--l1`, else `<ckpt>/lower` (when it is a `level1` checkpoint), else sibling `l1/checkpoints/<name>`,
+      else recorded `lower_checkpoint`.
+    - L0: explicit `--l0`, else `<ckpt>/lower/lower`, else `<l1>/lower`, else `<ckpt>/lower` (when it is a direct
+      `level0` checkpoint), else sibling `l0/checkpoints/<name>`, else recorded `l0_checkpoint`.
+    """
+    recorded_l1 = extra.get("lower_checkpoint") or info.get("lower_checkpoint")
+    digest_l1 = extra.get("lower_checkpoint_digest") or info.get("lower_checkpoint_digest")
+    nested_lower = ckpt_dir / "lower"
+    nested_lower_level = _checkpoint_level(nested_lower)
+
+    l1_candidates: list[Path] = []
+    if nested_lower_level == "level1":
+        l1_candidates.append(nested_lower)
+    if isinstance(recorded_l1, str) and recorded_l1:
+        l1_candidates.extend(
+            [folder.resolve().parent / "l1" / "checkpoints" / Path(recorded_l1).name, Path(recorded_l1)]
+        )
+    l1_path = _pick_checkpoint_candidate(
+        l1_candidates, given=given_l1, recorded=recorded_l1, digest=digest_l1, label="level 1", flag="--l1"
+    )
+
+    recorded_l0 = extra.get("l0_checkpoint") or info.get("l0_checkpoint")
+    digest_l0 = extra.get("l0_checkpoint_digest") or info.get("l0_checkpoint_digest")
+    raw_l0_candidates: list[Path | None] = [
+        ckpt_dir / "lower" / "lower",
+        None if l1_path is None else l1_path / "lower",
+        nested_lower if nested_lower_level == "level0" else None,
+    ]
+    if isinstance(recorded_l0, str) and recorded_l0:
+        raw_l0_candidates.extend(
+            [folder.resolve().parent / "l0" / "checkpoints" / Path(recorded_l0).name, Path(recorded_l0)]
+        )
+    l0_candidates = list(dict.fromkeys(c for c in raw_l0_candidates if c is not None))
+    l0_path = _pick_checkpoint_candidate(
+        l0_candidates, given=given_l0, recorded=recorded_l0, digest=digest_l0, label="level 0", flag="--l0"
+    )
+    return l1_path, l0_path
+
+
+def _resolve_min_order_hold_ticks(meta: Mapping[str, Any]) -> int:
+    raw_extra = meta.get("extra_meta")
+    raw_cfg = meta.get("config")
+    raw_hold: Any = None
+    if isinstance(raw_extra, Mapping) and "min_order_hold_ticks" in raw_extra:
+        raw_hold = raw_extra["min_order_hold_ticks"]
+    elif isinstance(raw_cfg, Mapping) and "min_order_hold_ticks" in raw_cfg:
+        raw_hold = raw_cfg["min_order_hold_ticks"]
+    hold = int(raw_hold) if isinstance(raw_hold, int) and not isinstance(raw_hold, bool) else 50
+    if hold < 0:
+        raise CoreReplayError(f"min_order_hold_ticks must be >= 0, got {hold}")
+    return hold
+
+
+def _resolve_optional_int(mapping: Mapping[str, Any], key: str) -> int | None:
+    raw = mapping.get(key)
+    return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def _resolve_attacker_frag_stock_max(extra: Mapping[str, Any], info: Mapping[str, Any]) -> int | None:
+    for src in (extra, info):
+        val = _resolve_optional_int(src, "attacker_frag_stock_max")
+        if val is not None and val > 0:
+            return val
+    return None
 
 
 _CACHE_MARKER_RADIUS: Final[float] = 40.0
@@ -605,12 +873,65 @@ def _objective_polygons(
     return polygons, kinds
 
 
+def _load_replay_lower_policies(
+    folder: Path,
+    ckpt_dir: Path,
+    level: str,
+    extra: Mapping[str, Any],
+    info: dict[str, Any],
+    *,
+    l0: Path | None,
+    l1: Path | None,
+) -> tuple[LoadedCorePolicy | None, LoadedCorePolicy | None, LoadedCorePolicy | None]:
+    """Load and layout-check frozen lower policies for `level1` (`lower`) or `level2` (`l1`, `l0`)."""
+    if level == "level1":
+        lower = load_core_policy(_lower_checkpoint(folder, ckpt_dir, info, l0))
+        _layout(lower.meta)
+        return lower, None, None
+    if level == "level2":
+        l1_path, l0_path = _resolve_level2_lower_checkpoints(folder, ckpt_dir, extra, info, given_l1=l1, given_l0=l0)
+        l1_policy = load_core_policy(l1_path) if l1_path is not None else None
+        l0_policy = load_core_policy(l0_path) if l0_path is not None else None
+        if l1_policy is not None:
+            _layout(l1_policy.meta)
+        if l0_policy is not None:
+            _layout(l0_policy.meta)
+        return None, l1_policy, l0_policy
+    return None, None, None
+
+
+def _validate_level2_replay_spec(
+    folder: Path,
+    spec: MapSpec,
+    policy_meta: Any,
+    l1_policy: LoadedCorePolicy | None,
+    l0_policy: LoadedCorePolicy | None,
+) -> None:
+    try:
+        exams._validate_commander_lower_policies(
+            spec.config.caps, controlled_agent=0, lower_policy=l1_policy, l0_policy=l0_policy
+        )
+        expected_cmd_obs = exams.commander_obs_dim(spec.config.caps)
+        if policy_meta.obs_dim != expected_cmd_obs:
+            raise ValueError(
+                f"Incompatible L2 commander obs_dim={policy_meta.obs_dim}; "
+                f"expected commander_obs_dim={expected_cmd_obs}"
+            )
+        if policy_meta.action_dim != exams.COMMANDER_ACTION_DIM:
+            raise ValueError(
+                f"Incompatible L2 commander action_dim={policy_meta.action_dim}; expected {exams.COMMANDER_ACTION_DIM}"
+            )
+    except ValueError as error:
+        raise CoreReplayError(f"{folder}: {error}") from error
+
+
 def export_level(
     folder: Path,
     maps_dir: Path,
     *,
     checkpoint: str = "latest",
     l0: Path | None = None,
+    l1: Path | None = None,
     held_out: Sequence[str] = HELD_OUT,
     episodes: int = EXAM_EPISODES,
     keep: int = KEEP,
@@ -619,19 +940,19 @@ def export_level(
     max_frames: int | None = MAX_FRAMES,
 ) -> Path:
     """Replays of one level folder; the path of the trajectory file."""
+    ckpt_dir = folder / "checkpoints" / checkpoint
     try:
         info = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-        policy: LoadedCorePolicy = load_core_policy(folder / "checkpoints" / checkpoint)
+        policy: LoadedCorePolicy = load_core_policy(ckpt_dir)
     except (OSError, ValueError) as error:
         raise CoreReplayError(f"{folder}: {error}") from error
     extra = _layout(policy.meta)
     level = str(policy.meta.get("level"))
-    if level not in ("level0", "level1"):
-        raise CoreReplayError(f"{folder}: no replays of {level}: the core exam plays level 0 and level 1 only")
-    lower = None
-    if level == "level1":
-        lower = load_core_policy(_lower_checkpoint(folder, info, l0))
-        _layout(lower.meta)
+    if level not in ("level0", "level1", "level2"):
+        raise CoreReplayError(
+            f"{folder}: no replays of {level}: the core exam plays level 0, level 1, and level 2 only"
+        )
+    lower, l1_policy, l0_policy = _load_replay_lower_policies(folder, ckpt_dir, level, extra, info, l0=l0, l1=l1)
     if not 1 <= keep <= episodes:
         raise CoreReplayError(f"--keep must be from 1 to the exam's {episodes} episodes")
     caps: dict[str, Any] = extra.get("caps") or {}
@@ -642,6 +963,12 @@ def export_level(
         raise CoreReplayError(f"{maps_dir} lacks {', '.join(missing)}")
     policy_meta = exams._extract_policy_meta(policy)
     lower_meta = None if lower is None else exams._extract_policy_meta(lower)
+    l1_meta = None if l1_policy is None else exams._extract_policy_meta(l1_policy)
+    l0_meta = None if l0_policy is None else exams._extract_policy_meta(l0_policy)
+    min_order_hold_ticks = _resolve_min_order_hold_ticks(policy.meta) if level == "level2" else 0
+    min_defenders = _resolve_optional_int(info, "min_defenders") if level == "level2" else None
+    max_defenders = _resolve_optional_int(info, "max_defenders") if level == "level2" else None
+    attacker_frag_stock_max = _resolve_attacker_frag_stock_max(extra, info)
     played, area_maps, dt = [], [], 0.0
     played_polygons: list[list[list[list[list[float]]]]] = []
     played_kinds: list[list[str]] = []
@@ -650,21 +977,46 @@ def export_level(
         spec: MapSpec = train_runner._resolve_map_specs(
             [path], enable_rays=True, num_agents=num_agents, num_rays=num_rays
         )[0]
-        first, frames = jax.device_get(
-            _rollout(
-                jax.random.PRNGKey(seed + index),
-                spec.tables,
-                (policy.params, policy.obs_norm),
-                None if lower is None else (lower.params, lower.obs_norm),
-                config=spec.config,
-                rules=spec.rules,
-                episodes=episodes,
-                keep=keep,
-                max_ticks=max_ticks,
-                policy_meta=policy_meta,
-                lower_meta=lower_meta,
+        if attacker_frag_stock_max is not None:
+            spec = spec._replace(rules=replace(spec.rules, attacker_frag_stock_max=attacker_frag_stock_max))
+        if level == "level2":
+            _validate_level2_replay_spec(folder, spec, policy_meta, l1_policy, l0_policy)
+            first, frames = jax.device_get(
+                _rollout_level2(
+                    jax.random.PRNGKey(seed + index),
+                    spec.tables,
+                    (policy.params, policy.obs_norm),
+                    None if l1_policy is None else (l1_policy.params, l1_policy.obs_norm),
+                    None if l0_policy is None else (l0_policy.params, l0_policy.obs_norm),
+                    config=spec.config,
+                    rules=spec.rules,
+                    episodes=episodes,
+                    keep=keep,
+                    max_ticks=max_ticks,
+                    min_defenders=min_defenders,
+                    max_defenders=max_defenders,
+                    min_order_hold_ticks=min_order_hold_ticks,
+                    l2_meta=policy_meta,
+                    l1_meta=l1_meta,
+                    l0_meta=l0_meta,
+                )
             )
-        )
+        else:
+            first, frames = jax.device_get(
+                _rollout(
+                    jax.random.PRNGKey(seed + index),
+                    spec.tables,
+                    (policy.params, policy.obs_norm),
+                    None if lower is None else (lower.params, lower.obs_norm),
+                    config=spec.config,
+                    rules=spec.rules,
+                    episodes=episodes,
+                    keep=keep,
+                    max_ticks=max_ticks,
+                    policy_meta=policy_meta,
+                    lower_meta=lower_meta,
+                )
+            )
         origin = (float(spec.origin_xy[0]), float(spec.origin_xy[1]))
         objectives = _objective_positions(spec)
         obj_polygons, obj_kinds = _objective_polygons(spec, sim_map)
@@ -703,10 +1055,11 @@ def level_folders(run: Path) -> list[Path]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m mapgen.sim.core_replays", description=__doc__.splitlines()[0])
-    parser.add_argument("run", type=Path, help="a level folder, or the folder that holds l0/ and l1/")
+    parser.add_argument("run", type=Path, help="a level folder, or the folder that holds l0/, l1/ and l2/")
     parser.add_argument("maps", type=Path, help="the folder of the *.simmap.json files")
     parser.add_argument("--checkpoint", default="latest", help="name under checkpoints/ (default: latest)")
-    parser.add_argument("--l0", type=Path, help="the frozen level 0 of a level 1 run")
+    parser.add_argument("--l0", type=Path, help="the frozen level 0 of a level 1 or level 2 run")
+    parser.add_argument("--l1", type=Path, help="the frozen level 1 of a level 2 run")
     parser.add_argument("--held-out", nargs="+", default=list(HELD_OUT), help="the exam's maps")
     parser.add_argument("--episodes", type=int, default=EXAM_EPISODES, help="episodes per map of the exam")
     parser.add_argument("--keep", type=int, default=KEEP, help="how many of them to record per map")
@@ -732,6 +1085,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 a.maps,
                 checkpoint=a.checkpoint,
                 l0=a.l0,
+                l1=a.l1,
                 held_out=a.held_out,
                 episodes=a.episodes,
                 keep=a.keep,

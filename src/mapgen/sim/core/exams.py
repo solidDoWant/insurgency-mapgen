@@ -27,7 +27,12 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM  # noqa: F401
+from mapgen.sim.core.adapters import (
+    FLAT_ACTION_DIM,  # noqa: F401
+    _apply_variable_defenders,  # noqa: F401
+    _merge_controlled_action,  # noqa: F401
+    commander_obs_dim,  # noqa: F401
+)
 from mapgen.sim.core.checkpoint import load_core_policy
 from mapgen.sim.core.exams_eval import (
     _decode_per_agent_flat_actions,  # noqa: F401
@@ -36,11 +41,13 @@ from mapgen.sim.core.exams_eval import (
     _ExamCarry,  # noqa: F401
     _extract_policy_meta,  # noqa: F401
     _fixed_objective_l1_directive,  # noqa: F401
+    _L2ExamCarry,  # noqa: F401
     _mean_objective_dist_xy,  # noqa: F401
     _PolicyStaticMeta,  # noqa: F401
     _resolve_obs_max_ticks,  # noqa: F401
     _select_exam_policy_action,  # noqa: F401
     _select_full_team_flat_actions,  # noqa: F401
+    _select_l2_exam_ctrl_action,  # noqa: F401
     _select_single_agent_flat_actions,  # noqa: F401
     _team_control_mask,  # noqa: F401
     evaluate_level2_commander_exam,
@@ -138,8 +145,14 @@ from mapgen.sim.core.exams_metrics import (
     _tick_stuck_walk_counts,  # noqa: F401
     _write_exam_json,
 )
-from mapgen.sim.core.hierarchy import empty_l1_directive  # noqa: F401
+from mapgen.sim.core.hierarchy import (
+    COMMANDER_ACTION_DIM,  # noqa: F401
+    _validate_commander_lower_policies,  # noqa: F401
+    empty_bot_order,  # noqa: F401
+    empty_l1_directive,  # noqa: F401
+)
 from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.scripted_policy import scripted_sim_action  # noqa: F401
 
 
 def run_core_exam(
