@@ -21,6 +21,7 @@ from mapgen.sim import movement
 BUILDER_MODULES: Final = (
     "mapgen.analyze.climbs",
     "mapgen.analyze.doors",
+    "mapgen.geometry._openings_fast",
     "mapgen.geometry.collision",
     "mapgen.geometry.displacement",
     "mapgen.geometry.materials",
@@ -41,6 +42,7 @@ BUILDER_MODULES: Final = (
     "mapgen.sim.climbs",
     "mapgen.sim.doors",
     "mapgen.sim.fog",
+    "mapgen.sim.gpu_raytrace",
     "mapgen.sim.ground",
     "mapgen.sim.hullfield",
     "mapgen.sim.hullroutes",
