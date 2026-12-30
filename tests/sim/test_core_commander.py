@@ -18,7 +18,13 @@ import pytest
 from mapgen.build.brain import attacker_brain, recorded_answers, replay_recording
 from mapgen.build.core_commander import CommanderTeam
 from mapgen.build.core_players import CorePlayers
-from mapgen.build.core_policy import DEFAULT_ORDER_HOLD_TICKS, LOWER_DIR, CoreModelError, load_core_model
+from mapgen.build.core_policy import (
+    DEFAULT_ORDER_HOLD_TICKS,
+    LOWER_DIR,
+    CoreModelError,
+    input_vectors,
+    load_core_model,
+)
 from mapgen.build.orders_followed import shares
 from mapgen.build.puppet_protocol import PuppetStep, TeamMember, write_request
 from mapgen.sim.core.adapters import commander_obs_dim, extract_commander_obs
@@ -319,6 +325,113 @@ def test_the_default_hold_is_that_of_cores_training() -> None:
     assert inspect.signature(make_level2_commander_env).parameters["min_order_hold_ticks"].default == (
         DEFAULT_ORDER_HOLD_TICKS
     )
+
+
+def _timed(observations: Sequence[Observation], stage: int, counter: bool, left: float) -> tuple[Observation, ...]:
+    """The observations with an objective whose clock has `left` seconds."""
+    objective = ObjectiveState(
+        stage,
+        (0.0, 0.0, 0.0),
+        0.0,
+        contested=False,
+        counterattack=counter,
+        round_left=0.0 if counter else left,
+        counterattack_left=left if counter else 0.0,
+    )
+    return tuple(replace(o, objective=objective) for o in observations)
+
+
+def test_the_clock_of_level_2_is_the_share_of_the_running_clock(players: CorePlayers, spec: MapSpec) -> None:
+    commander = players.model.commander
+    assert commander is not None
+    _, members, observations, _ = _scene(spec, 1, size=8, dead=(), stage=0, counter=False)
+    team = CommanderTeam(commander, players.spec, TEAM_SECURITY, 0.1)
+    # The clock is the one input that differs from the same report at a full clock.
+    seen = {}
+
+    def share(time: float, stage: int, counter: bool, left: float) -> float:
+        now = np.asarray(team.input(_timed(observations, stage, counter, left), members, time)).reshape(-1)
+        full = CommanderTeam(commander, players.spec, TEAM_SECURITY, 0.1)
+        other = np.asarray(full.input(_timed(observations, stage, counter, 1.0), members, 0.0)).reshape(-1)
+        changed = np.flatnonzero(np.abs(now - other) > 1e-4)
+        assert len(changed) <= 1
+        seen.update(dict.fromkeys(changed.tolist()))
+        at = next(iter(seen), None)
+        return 1.0 if at is None or not len(changed) else float(now[at])
+
+    steps = [
+        # time, stage, counterattack, seconds left, share
+        (0.0, 0, False, 0.0, 1.0),  # before the clock runs
+        (1.0, 0, False, 900.0, 1.0),
+        (451.0, 0, False, 450.0, 0.5),
+        (721.0, 0, False, 180.0, 0.2),
+        (722.0, 0, True, 65.0, 1.0),  # the capture starts a counterattack
+        (761.0, 0, True, 26.0, 0.4),
+        (788.0, 1, False, 600.0, 1.0),  # the next stage, past the 6000 ticks of the training
+        (1088.0, 1, False, 300.0, 0.5),
+        (1089.0, 1, False, 500.0, 1.0),  # the clock rose
+        (1339.0, 1, False, 250.0, 0.5),
+        (1589.0, 1, False, 0.0, 0.0),  # it ran out
+    ]
+    for time, stage, counter, left, expected in steps:
+        assert share(time, stage, counter, left) == pytest.approx(expected, abs=1e-5), (time, stage, counter, left)
+    assert len(seen) == 1
+    team.restart()
+    assert share(0.0, 0, False, 120.0) == pytest.approx(1.0)
+
+
+def test_the_clock_inputs_of_levels_1_and_0_are_the_seconds_left(players: CorePlayers, spec: MapSpec) -> None:
+    """A level 2 and its share of the clock change nothing below it: levels 1 and 0 read the seconds that are left, over
+    a fixed length, whatever the time of the round and the length of the training."""
+    model = players.model
+    assert model.lower is not None
+    _, _, observations, _ = _scene(spec, 1, size=8, dead=(), stage=0, counter=False)
+
+    def at(time: float, max_ticks: int, left: float, m=model):  # noqa: ANN001, ANN202
+        rows = tuple(replace(o, time=time) for o in _timed(observations, 0, False, left))
+        return np.asarray(input_vectors(rows, TEAM_SECURITY, players.spec, replace(m, max_ticks=max_ticks)))
+
+    for level in (model, model.lower):
+        base = at(1.0, 6000, 450.0, level)
+        np.testing.assert_array_equal(at(2000.0, 100, 450.0, level), base)
+        other = at(1.0, 6000, 225.0, level)
+        columns = np.flatnonzero((other != base).any(axis=0))
+        if level is model:  # Level 0's cut of the input has no objective.
+            assert len(columns) == 1
+        for column in columns:
+            np.testing.assert_allclose(base[:, column], 450.0 / 900.0, rtol=1e-6)
+            np.testing.assert_allclose(other[:, column], 225.0 / 900.0, rtol=1e-6)
+
+
+@pytest.mark.parametrize("place", ["extra_meta", "config"])
+def test_the_hold_is_read_from_the_file_of_level_2(saved: Path, tmp_path: Path, place: str) -> None:
+    folder = shutil.copytree(saved, tmp_path / "l2")
+
+    def write(value: object) -> None:
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        meta.setdefault(place, {})["min_order_hold_ticks"] = value
+        (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    for value in (0, 30):
+        write(value)
+        commander = load_core_model(folder).commander
+        assert commander is not None
+        assert commander.hold == value
+    for value in (-1, 2.5, "50", True, None):
+        write(value)
+        with pytest.raises(CoreModelError, match="min_order_hold_ticks"):
+            load_core_model(folder)
+
+
+def test_the_hold_of_extra_meta_comes_before_that_of_the_config(saved: Path, tmp_path: Path) -> None:
+    folder = shutil.copytree(saved, tmp_path / "l2")
+    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    for place, value in (("config", 20), ("extra_meta", 70)):
+        meta.setdefault(place, {})["min_order_hold_ticks"] = value
+    (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    commander = load_core_model(folder).commander
+    assert commander is not None
+    assert commander.hold == 70
 
 
 def test_without_the_list_of_the_team_a_dead_puppet_is_remembered(players: CorePlayers, spec: MapSpec) -> None:
