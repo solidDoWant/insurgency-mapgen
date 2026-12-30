@@ -96,6 +96,8 @@ bool g_throwLacks[MAXPLAYERS + 1];
 // When the hands are free again, as `THROW_BUSY_SECONDS` tells, or 0.
 float g_throwBusyUntil[MAXPLAYERS + 1];
 int g_throwUsed[MAXPLAYERS + 1];
+// The explosives of the last `carries` line of this life (`CarriedLog`).
+char g_carried[MAXPLAYERS + 1][256];
 // The time from which the puppet has the trigger of its charge in the hands, or -1, whether it is to press it, the time
 // of the release, and the weapon it had in the hands before.
 float g_chargeSince[MAXPLAYERS + 1] = {-1.0, ...};
@@ -116,6 +118,7 @@ void ThrowSpawn(int client)
 {
     g_throwLacks[client] = false;
     g_throwBusyUntil[client] = 0.0;
+    g_carried[client] = "";
 }
 
 void ThrowReset(int client)
@@ -245,6 +248,7 @@ void ThrowAddBody(JSONObject body, int client)
     }
     bool out = g_throwState[client] != THROW_NONE && g_throwKind[client] == THROW_FRAG && !g_throwReleased[client];
     body.SetInt("frags", out && frags > 0 ? frags - 1 : frags);
+    CarriedLog(client);
 }
 
 // What an observation says of the puppet's throw; false when it makes none.

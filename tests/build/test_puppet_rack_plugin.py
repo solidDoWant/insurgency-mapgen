@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from temporalio.exceptions import ApplicationError
 
 from mapgen import cli
 from mapgen.build import activities as act
@@ -18,8 +20,18 @@ from mapgen.build.gateway import read_baseline_request, read_upload
 from mapgen.build.models import PlaytestInput
 from mapgen.build.puppet_rack import Rack, read_racks
 from mapgen.build.remote import TOKEN_ENV, URL_ENV, RemoteBuildError
-from tests.build.puppet_source import puppet_source
-from tests.build.test_build_activities import BUILD, KILL, MAP, bot_lines, play, server_setup
+from tests.build.puppet_source import SOURCEMOD, puppet_source
+from tests.build.test_build_activities import (
+    BUILD,
+    KILL,
+    MAP,
+    bot_lines,
+    play,
+    run,
+    server_setup,
+    stock_request,
+    stock_setup,
+)
 from tests.build.test_gateway import AUTH, TOKEN, baseline_body, finished, gateway, good_files, make_tar
 from tests.sim.test_scripted import two_route_map
 
@@ -134,13 +146,14 @@ def test_remote_build_sends_puppet_rack_only_when_turned_off(tmp_path: Path, mon
 def test_the_request_record_keeps_puppet_rack_only_when_it_is_off(tmp_path: Path) -> None:
     async def go() -> None:
         async with gateway(tmp_path) as (http, client):
-            for fields in ({}, {"puppet_rack": False}):
+            for fields in ({}, {"puppet_rack": False}, {"puppet_charges": False}):
                 resp = await http.post("/baselines", data=baseline_body(map="ministry", **fields), headers=AUTH)
                 assert resp.status == 202, await resp.text()
                 build_id = (await resp.json())["build_id"]
                 await finished(http, client, build_id)
                 stored = json.loads((tmp_path / build_id / "request.json").read_text())
                 assert stored.get("puppet_rack") == fields.get("puppet_rack")
+                assert stored.get("puppet_charges") == fields.get("puppet_charges")
 
     asyncio.run(go())
 
@@ -168,3 +181,59 @@ def test_a_puppet_round_writes_the_rack_option_into_the_puppet_config(
     assert f"mapgen_puppet_rack {value}\n" in config
     # The build worker's brain is scripted.
     assert "mapgen_puppet_movement_helpers 1\n" in config
+
+
+def test_the_stand_in_charge_is_on_by_default_and_a_request_can_turn_it_off() -> None:
+    assert read_upload(make_tar(good_files()))[0].puppet_charges is True
+    assert read_baseline_request(baseline_body(map="ministry")).puppet_charges is True
+    assert read_upload(make_tar(good_files(puppet_charges=False)))[0].puppet_charges is False
+    assert read_baseline_request(baseline_body(map="ministry", puppet_charges=False)).puppet_charges is False
+
+
+def test_remote_build_sends_puppet_charges_only_when_turned_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: dict[str, Any] = {}
+
+    def capture(name: str, vmf: bytes, script: bytes, options: dict[str, Any]) -> bytes:
+        sent.update(options)
+        raise RemoteBuildError("stop after packing")
+
+    monkeypatch.setenv(URL_ENV, "http://x")
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(submit, "pack_request", capture)
+    args = ["remote-build", "specs/examples/first.yaml", "--out", str(tmp_path / "out"), "--puppets", "4"]
+    assert cli.main([*args, "--no-puppet-charges"]) == 1
+    assert sent["puppet_charges"] is False
+    sent.clear()
+    assert cli.main(args) == 1
+    assert "puppet_charges" not in sent
+
+
+@pytest.mark.parametrize("charges", [True, False])
+def test_a_puppet_round_asks_for_the_stand_in_charge_as_the_request_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, charges: bool
+) -> None:
+    asked: list[bool] = []
+
+    def capture(*args: Any, **kwargs: Any) -> bool:
+        asked.append(kwargs["puppet_charges"])
+        # Nothing after the install matters here.
+        raise OSError("stop")
+
+    monkeypatch.setattr(pt, "install_sourcemod", capture)
+    acts, _ = stock_setup(tmp_path)
+
+    with pytest.raises(ApplicationError):
+        run(acts.baseline, replace(stock_request(), puppets=6, puppet_charges=charges))
+
+    assert asked == [charges]
+
+
+def test_the_plugin_logs_the_explosives_a_puppet_carries_at_each_change() -> None:
+    throw = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    log = _function_body((SOURCEMOD / "mapgen_orders.inc").read_text(), "void CarriedLog(int client)")
+    assert "mapgen_puppet carries uid=%d t=%.2f items=%s" in log
+    assert log.index("!StrEqual(items, g_carried[client])") < log.index("LogToGame(")
+    assert "CarriedLog(client);" in _function_body(throw, "void ThrowAddBody(JSONObject body, int client)")
+    assert 'g_carried[client] = "";' in _function_body(throw, "void ThrowSpawn(int client)")

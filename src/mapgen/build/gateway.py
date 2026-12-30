@@ -236,6 +236,7 @@ class BuildOptions(pydantic.BaseModel):
     puppet_fire: bool = True
     puppet_hold: bool = False
     puppet_rack: bool = True
+    puppet_charges: bool = True
     puppet_intents: bool = False
     puppet_strategy: dict[str, float] | None = None
     puppet_model: str | None = pydantic.Field(default=None, pattern=CORE_MODEL_NAME)
@@ -301,6 +302,7 @@ class BaselineRequest(pydantic.BaseModel):
     puppet_fire: bool = True
     puppet_hold: bool = False
     puppet_rack: bool = True
+    puppet_charges: bool = True
     puppet_intents: bool = False
     puppet_strategy: dict[str, float] | None = None
     puppet_model: str | None = pydantic.Field(default=None, pattern=CORE_MODEL_NAME)
@@ -827,6 +829,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         puppet_fire=baseline.puppet_fire,
         puppet_hold=baseline.puppet_hold,
         puppet_rack=baseline.puppet_rack,
+        puppet_charges=baseline.puppet_charges,
         puppet_intents=baseline.puppet_intents,
         puppet_strategy=baseline.puppet_strategy,
         puppet_model=baseline.puppet_model,
@@ -924,6 +927,8 @@ def _puppet_record(build: BuildInput) -> dict[str, object]:
         stored["puppet_hold"] = True
     if not build.puppet_rack:
         stored["puppet_rack"] = False
+    if not build.puppet_charges:
+        stored["puppet_charges"] = False
     if build.puppet_intents:
         stored["puppet_intents"] = True
     if build.puppet_strategy is not None:

@@ -33,6 +33,7 @@ def request_options(
     puppet_fire: bool = True,
     puppet_hold: bool = False,
     puppet_rack: bool = True,
+    puppet_charges: bool = True,
     puppet_intents: bool = False,
     puppet_strategy: Mapping[str, float] | None = None,
     puppet_model: str | None = None,
@@ -59,8 +60,8 @@ def request_options(
         options["puppet_fire"] = False
     if puppet_hold:
         options["puppet_hold"] = True
-    if not puppet_rack:
-        options["puppet_rack"] = False
+    on_by_default = {"puppet_rack": puppet_rack, "puppet_charges": puppet_charges}
+    options |= {name: False for name, value in on_by_default.items() if not value}
     if puppet_intents:
         options["puppet_intents"] = True
     if puppet_strategy is not None:
