@@ -6,6 +6,7 @@ module turns what the plugin reports into the arrays that they read. It has one 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import replace
 from functools import partial
@@ -35,6 +36,7 @@ from mapgen.sim.core.hierarchy import (
     empty_bot_order,
     project_l2_order_obs,
 )
+from mapgen.sim.core.hierarchy_l2 import _apply_order_hold_gate
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY, BucketCaps, SimStaticTables, init_empty_state
 
 if TYPE_CHECKING:
@@ -167,6 +169,16 @@ class CommanderTeam:
         self._puppets = {**dead, **living}
         return list(self._puppets.values())
 
+    def _gate_tick(self, decision: int) -> int:
+        """The tick that core's hold gate judges the decision `decision` by. Core decides at every stride. After a gap
+        without requests this is the last missed decision at which core would have taken new orders."""
+        stride, hold = self._commander.stride, self._commander.hold
+        if self._decision is None or hold <= 0:
+            return decision * stride
+        period = math.lcm(stride, hold)
+        opening = decision * stride // period * period
+        return opening if opening > self._decision * stride else decision * stride
+
     def _assign(self, team: Sequence[TeamMember]) -> None:
         """Give each new player the lowest slot that no listed player holds, the puppets first: core's training has
         the team in the first slots."""
@@ -247,7 +259,7 @@ class CommanderTeam:
         time: float,
     ) -> None:
         """Decide if the model is due at `time` of its round clock. As in core, it decides every `stride` ticks, and
-        new orders replace the held ones at the first decision, then only at a multiple of `hold` ticks."""
+        core's hold gate says when new orders replace the held ones."""
         self.record = None
         team = self.members(observations, members)
         commander = self._commander
@@ -258,21 +270,20 @@ class CommanderTeam:
         obs = self.input(observations, team, time)
         action, hidden, _ = self._act(obs[None], jnp.asarray(self._hidden), prev_done=jnp.asarray([self._fresh]))
         self._hidden, self._fresh = np.asarray(hidden), False
-        hold = commander.hold
         first = self._decision is None
-        open_ = first or hold <= 0 or decision * commander.stride // hold > self._decision * commander.stride // hold
-        self._decision = decision
         action = np.asarray(action, np.float32)[:, :COMMANDER_ACTION_DIM]
-        new = first
-        if open_:
-            prev = self.orders
-            self.orders = _decode(
-                jnp.asarray(action), jnp.asarray(self._stage), self._spec.tables, prev, total=self._total
-            )
-            # Core keeps the old orders when the model's first output says so.
-            new = first or float(action[0, 0]) > 0.0
-            if new:
-                self._groups = _groups(action, self._stage, self._spec.tables, self._total)
+        prev = self.orders
+        tick = jnp.asarray([self._gate_tick(decision)])
+        self._decision = decision
+        decoded = _decode(jnp.asarray(action), jnp.asarray(self._stage), self._spec.tables, prev, total=self._total)
+        self.orders = _apply_order_hold_gate(decoded, prev, tick, commander.hold)
+        # The gate does not say whether it opened, and new orders can equal the old ones: ask it with marked ones.
+        zero, one = (prev._replace(urgency=jnp.full_like(prev.urgency, v)) for v in (0.0, 1.0))
+        opened = bool(_apply_order_hold_gate(one, zero, tick, commander.hold).urgency[0, 0])
+        # Core keeps the old orders when the model's first output says so.
+        new = first or (opened and float(action[0, 0]) > 0.0)
+        if new:
+            self._groups = _groups(action, self._stage, self._spec.tables, self._total)
         self.record = self._record(team, observations[0].time, new=new)
 
     def _record(self, team: Sequence[TeamMember], time: float, *, new: bool) -> dict[str, object]:

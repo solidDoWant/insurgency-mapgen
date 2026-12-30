@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import shutil
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,7 +18,7 @@ import pytest
 from mapgen.build.brain import attacker_brain, recorded_answers, replay_recording
 from mapgen.build.core_commander import CommanderTeam
 from mapgen.build.core_players import CorePlayers
-from mapgen.build.core_policy import LOWER_DIR, CoreModelError, load_core_model
+from mapgen.build.core_policy import DEFAULT_ORDER_HOLD_TICKS, LOWER_DIR, CoreModelError, load_core_model
 from mapgen.build.orders_followed import shares
 from mapgen.build.puppet_protocol import PuppetStep, TeamMember, write_request
 from mapgen.sim.core.adapters import commander_obs_dim, extract_commander_obs
@@ -29,6 +31,7 @@ from mapgen.sim.core.hierarchy import (
     empty_bot_order,
     project_l2_order_obs,
 )
+from mapgen.sim.core.hierarchy_l2 import make_level2_commander_env
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.movement import _update_area_indices
 from mapgen.sim.core.state import TEAM_SECURITY
@@ -278,6 +281,44 @@ def test_the_team_decides_every_ten_ticks_and_holds_its_orders(players: CorePlay
     assert given[-1]
     assert team.record is not None
     assert team.record["new"]
+
+
+@pytest.mark.parametrize(
+    ("hold", "times", "replaced"),
+    [
+        # A hold that is no multiple of the stride: only a tick that is a multiple of both opens the gate.
+        (25, range(0, 121, 10), [0, 50, 100]),
+        # No requests while all puppets are dead: the orders that core would have taken in between are due.
+        (HOLD, [0, 10, 420, 430, 500], [0, 420, 500]),
+    ],
+)
+def test_orders_are_replaced_when_cores_gate_opens(
+    players: CorePlayers, spec: MapSpec, hold: int, times: Sequence[int], replaced: list[int]
+) -> None:
+    commander = players.model.commander
+    assert commander is not None
+    _, members, observations, _ = _scene(spec, 1, size=8, dead=(), stage=0, counter=False)
+    team = CommanderTeam(replace(commander, hold=hold), players.spec, TEAM_SECURITY, 0.1)
+
+    def act(obs, hidden, *, prev_done):  # noqa: ANN001, ANN202
+        action = np.zeros((1, COMMANDER_ACTION_DIM), np.float32)
+        action[0, 0] = 1.0
+        return action, hidden, action
+
+    team._act = act  # ty: ignore[invalid-assignment]
+    new = []
+    for tick in times:
+        team.step(observations, members, tick * 0.1)
+        assert team.record is not None
+        if team.record["new"]:
+            new.append(tick)
+    assert new == replaced
+
+
+def test_the_default_hold_is_that_of_cores_training() -> None:
+    assert inspect.signature(make_level2_commander_env).parameters["min_order_hold_ticks"].default == (
+        DEFAULT_ORDER_HOLD_TICKS
+    )
 
 
 def test_without_the_list_of_the_team_a_dead_puppet_is_remembered(players: CorePlayers, spec: MapSpec) -> None:
