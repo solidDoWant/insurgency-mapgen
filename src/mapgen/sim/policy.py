@@ -326,6 +326,7 @@ class BodyState:
     # The stock of each ordnance choice of a model (`mapgen.build.puppet_throw.ORDNANCE`), a launcher its loaded and
     # spare rounds, without the one of a running throw.
     ordnance: tuple[int, ...] | None = None
+    charge_out: bool | None = None  # a charge of its own is out and not set off
     throw_left: float | None = None  # seconds until the hands are free of a throw
     blind: float | None = None  # the seconds that a flash still blinds it
     deaf: float | None = None  # the seconds that a flash or a blast still deafens it
@@ -353,7 +354,7 @@ class BodyState:
         d = _mapping(data, where)
         flags: dict[str, bool] = {}
         names = ("on_ground", "on_ladder", "stance_changing", "gun_lowered", "crawl_blocks_reload", "in_zone")
-        for name in (*names, "has_light", "light_on", "has_laser", "laser_on"):
+        for name in (*names, "has_light", "light_on", "has_laser", "laser_on", "charge_out"):
             flag = d.get(name)
             if flag is None:
                 continue

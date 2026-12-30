@@ -105,6 +105,7 @@ def report(sim: SimMap, player: int, time: float, *, stage: int = 0, x: float = 
             crouch_share=0.0,
             sights=0.0,
             frags=1,
+            ordnance=(1, 0, 0, 0, 0, 0, 0, 0),
             throw_left=0.0,
             blind=0.0,
             deaf=0.0,

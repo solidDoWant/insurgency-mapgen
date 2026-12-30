@@ -72,6 +72,8 @@ enum { THROW_NONE, THROW_DRAW, THROW_HOLD, THROW_LET_GO };
 
 char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary", "c4", "launcher"};
 #define THROW_FRAG 0
+#define THROW_FIRE 3
+#define THROW_INCENDIARY 4
 #define THROW_CHARGE 5
 #define THROW_LAUNCHER 6
 // The stock of a request has a count for each ordnance choice of a model, in the order of
@@ -337,6 +339,12 @@ void ThrowAddBody(JSONObject body, int client)
     }
     body.Set("ordnance", ordnance);
     delete ordnance;
+    // The simulator allows no second charge while one is out, from the order on. A puppet with none left needs no word.
+    if (counts[THROW_ORDNANCE[THROW_CHARGE]] > 0)
+    {
+        bool throwing = g_throwState[client] != THROW_NONE && g_throwKind[client] == THROW_CHARGE;
+        body.SetBool("charge_out", throwing || ChargeOwned(client) != -1);
+    }
     body.SetInt("frags", counts[0]);
     CarriedLog(client);
 }
@@ -686,6 +694,12 @@ bool ReadThrow(JSONObject command, int client)
     }
     if (g_throwState[client] == THROW_NONE)
     {
+        // A model has one choice for both fire grenades: without an incendiary it throws the Molotov.
+        if (along && kind == THROW_INCENDIARY && ThrowFind(client, kind) == -1
+            && ThrowFind(client, THROW_FIRE) != -1)
+        {
+            kind = THROW_FIRE;
+        }
         if (along && (g_plantSince[client] >= 0.0
             || (g_throwLacks[client] && ThrowFind(client, kind, launcher, round) == -1)))
         {
