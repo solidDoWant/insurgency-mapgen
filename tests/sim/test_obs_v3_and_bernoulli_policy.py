@@ -533,6 +533,7 @@ def test_l0_l1_l2_smoke_pipeline_obs_v3_hybrid_bernoulli(tmp_path: Path) -> None
             num_rays=8,
             decision_stride=2,
             lower_checkpoint=l0_res.checkpoint_path,
+            include_l2_order=True,
             checkpoint_every=1,
             seed=102,
         ),

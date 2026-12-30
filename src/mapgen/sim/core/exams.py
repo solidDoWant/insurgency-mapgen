@@ -43,6 +43,8 @@ from mapgen.sim.core.exams_eval import (
     _select_full_team_flat_actions,  # noqa: F401
     _select_single_agent_flat_actions,  # noqa: F401
     _team_control_mask,  # noqa: F401
+    evaluate_level2_commander_exam,
+    evaluate_level2_commander_on_map,
     evaluate_policy_on_map,
 )
 from mapgen.sim.core.exams_l0 import (
@@ -280,6 +282,8 @@ __all__ = [
     "ExamMode",
     "evaluate_l0_combat_on_map",
     "evaluate_l0_directive_on_map",
+    "evaluate_level2_commander_exam",
+    "evaluate_level2_commander_on_map",
     "evaluate_policy_on_map",
     "make_l0_combat_env_from_map_spec",
     "run_core_exam",

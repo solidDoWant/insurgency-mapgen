@@ -110,8 +110,12 @@ def _build_level_env(
                 control_full_team=cfg.control_full_team,
                 randomize_stage=cfg.randomize_stage,
                 randomize_round_clock=cfg.randomize_round_clock,
+                include_l2_order=cfg.include_l2_order,
+                l2_order_dropout_prob=cfg.l2_order_dropout_prob,
             )
         else:
+            if cfg.include_l2_order:
+                raise ValueError("include_l2_order=True for level1 requires lower_checkpoint to be set")
             env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
                 map_spec,
                 decision_stride=stride,

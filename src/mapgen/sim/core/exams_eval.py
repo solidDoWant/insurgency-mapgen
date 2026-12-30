@@ -6,8 +6,9 @@ This module performs no JAX array allocation at import time.
 from __future__ import annotations
 
 import functools
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 import jax
@@ -19,15 +20,21 @@ from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     MAX_PITCH_DELTA_DEG,
     MAX_YAW_DELTA_DEG,
+    _apply_variable_defenders,
     _merge_controlled_action,
+    _select_lane_mask,
     _validate_controlled_agent,
+    _validate_defender_range,
+    commander_obs_dim,
     decode_flat_action,
+    extract_commander_obs,
 )
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
     action_dist_from_meta,
     binary_action_indices_from_meta,
+    load_core_policy,
 )
 from mapgen.sim.core.exams_metrics import (
     _AIM_VISIBLE_MIN_SECONDS,
@@ -40,6 +47,7 @@ from mapgen.sim.core.exams_metrics import (
     CoreExamConfig,
     CoreExamMetrics,
     ExamMode,
+    _aggregate_exam_metrics,
     _ExamBatchOut,
     _metrics_from_batch_out,
     _sees_any_enemy,
@@ -50,12 +58,20 @@ from mapgen.sim.core.exams_metrics import (
 )
 from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, OrdnanceAction
 from mapgen.sim.core.hierarchy import (
+    COMMANDER_ACTION_DIM,
     L1_ACTION_DIM,
+    BotOrder,
     L1Directive,
     _align_lower_obs,
+    _bot_order_to_l1_directive,
+    _validate_commander_lower_policies,
+    decode_commander_action,
     decode_l1_directive,
+    empty_bot_order,
     empty_l1_directive,
+    order_following_sim_action,
     project_l1_directive_obs,
+    project_l2_order_obs,
 )
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.movement import MoveAction, wrap_yaw
@@ -189,6 +205,8 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
     raw_stride = cfg.get("decision_stride")
     if isinstance(raw_stride, int) and raw_stride >= 1:
         stride = raw_stride
+    elif level == "level2":
+        stride = 10
     elif level == "level1":
         stride = _DEFAULT_LEVEL1_STRIDE
     else:
@@ -217,6 +235,8 @@ def _eval_policy_step(
     done_b: jax.Array,
     p_meta: _PolicyStaticMeta,
     suffix_b: jax.Array | None = None,
+    require_suffix: bool = False,
+    clip_to_flat: bool = True,
     deterministic: bool = True,
     key: PRNGKey | None = None,
 ) -> tuple[jax.Array, jax.Array]:
@@ -224,7 +244,13 @@ def _eval_policy_step(
     p = jax.lax.stop_gradient(params)
     norm_stats = jax.lax.stop_gradient(obs_norm)
     gru = GRUCellBlock(hidden_size=p_meta.hidden_dim)
-    flat_obs = _align_lower_obs(obs_b, p_meta.obs_dim, suffix=suffix_b, allow_pickup_pad=p_meta.allow_pickup_pad)
+    flat_obs = _align_lower_obs(
+        obs_b,
+        p_meta.obs_dim,
+        suffix=suffix_b,
+        allow_pickup_pad=p_meta.allow_pickup_pad,
+        require_suffix=require_suffix,
+    )
     normed = (
         normalize_obs(flat_obs, norm_stats, clip=p_meta.obs_clip, min_std=p_meta.obs_min_std)
         if p_meta.use_obs_norm
@@ -256,7 +282,7 @@ def _eval_policy_step(
     else:
         ls = jnp.broadcast_to(p.pi_log_std.astype(jnp.float32), pi_raw.shape)
         act, _ = tanh_gaussian_sample(key, pi_raw, ls)
-    if int(act.shape[-1]) > FLAT_ACTION_DIM:
+    if clip_to_flat and int(act.shape[-1]) > FLAT_ACTION_DIM:
         act = act[..., :FLAT_ACTION_DIM]
     return (
         jax.lax.stop_gradient(act.astype(jnp.float32)),
@@ -952,3 +978,554 @@ def evaluate_policy_on_map(
     )
 
     return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+
+
+class _L2ExamCarry(NamedTuple):
+    """Pure-JAX ``jax.lax.scan`` carry for a batched Level-2 Team Commander exam rollout."""
+
+    state: SimState
+    l2_hidden: jax.Array  # float32[B, H_l2]
+    l1_hidden: jax.Array  # float32[B, A, H_l1]
+    l0_hidden: jax.Array  # float32[B, A, H_l0]
+    active_orders: BotOrder
+    last_l1_action: jax.Array  # float32[B, A, D_l1]
+    active_directive: L1Directive
+    total_reward: jax.Array  # float32[B]
+    kills: jax.Array  # float32[B]
+    team_kills: jax.Array  # float32[B]
+    deaths: jax.Array  # float32[B]
+    objectives: jax.Array  # float32[B]
+    damage_dealt: jax.Array  # float32[B]
+    extreme_pitch_ticks: jax.Array  # float32[B]
+    alive_ticks: jax.Array  # float32[B]
+    no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
+    no_vis_alive_ticks: jax.Array  # float32[B]
+    visible_enemy_streak: jax.Array  # int32[B, A]
+    aim_yaw_error_sum: jax.Array  # float32[B]
+    aim_pitch_error_sum: jax.Array  # float32[B]
+    aim_visible_ticks: jax.Array  # float32[B]
+    empty_mag_reload_ticks: jax.Array  # float32[B]
+    empty_mag_ticks: jax.Array  # float32[B]
+    stuck_walk_ticks: jax.Array  # float32[B]
+    walk_cmd_ticks: jax.Array  # float32[B]
+    fire_order_ticks: jax.Array  # float32[B]
+    no_vis_fire_ticks: jax.Array  # float32[B]
+    loaded_reload_ticks: jax.Array  # float32[B]
+    no_vis_pitch_hist: jax.Array  # int32[B, 181]
+    no_vis_crouch_ticks: jax.Array  # float32[B]
+    no_vis_speed_hist: jax.Array  # int32[B, 301]
+
+
+def _eval_l2_lower_stack(
+    carry: _L2ExamCarry,
+    next_orders: BotOrder,
+    obs_flat: jax.Array,
+    done_flat: jax.Array,
+    *,
+    batch_size: int,
+    num_agents: int,
+    k_l1: PRNGKey,
+    k_l0: PRNGKey,
+    l1_params: ActorCriticParams | None,
+    l1_obs_norm: RunningStats | None,
+    l1_meta: _PolicyStaticMeta | None,
+    l0_params: ActorCriticParams | None,
+    l0_obs_norm: RunningStats | None,
+    l0_meta: _PolicyStaticMeta | None,
+    deterministic: bool,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, L1Directive]:
+    """Evaluate frozen L1 -> L0 (or direct L0) lower policies for one Level-2 exam tick."""
+    next_l1_h = carry.l1_hidden
+    next_l0_h = carry.l0_hidden
+    next_last_l1 = carry.last_l1_action
+    next_dir = carry.active_directive
+
+    if l1_params is not None and l1_obs_norm is not None and l1_meta is not None:
+        l2_order_obs = project_l2_order_obs(next_orders, carry.state.agents).reshape(batch_size * num_agents, -1)
+        cand_l1_flat, cand_l1_h_flat = _eval_policy_step(
+            l1_params,
+            l1_obs_norm,
+            obs_flat,
+            carry.l1_hidden.reshape(batch_size * num_agents, -1),
+            done_b=done_flat,
+            p_meta=l1_meta,
+            suffix_b=l2_order_obs,
+            require_suffix=True,
+            deterministic=deterministic,
+            key=k_l1,
+        )
+        cand_l1 = cand_l1_flat.reshape(batch_size, num_agents, int(cand_l1_flat.shape[-1]))
+        cand_l1_h = cand_l1_h_flat.reshape(batch_size, num_agents, -1)
+        l1_stride = max(1, l1_meta.decision_stride)
+        update_l1 = (
+            (carry.state.tick % jnp.int32(l1_stride)) == jnp.int32(0)
+            if l1_stride > 1
+            else jnp.ones((batch_size,), dtype=jnp.bool_)
+        )
+        l1_act = jnp.where(update_l1[:, None, None], cand_l1, carry.last_l1_action) if l1_stride > 1 else cand_l1
+        next_l1_h = jnp.where(update_l1[:, None, None], cand_l1_h, carry.l1_hidden) if l1_stride > 1 else cand_l1_h
+        next_last_l1 = l1_act
+        if l0_params is None or l0_obs_norm is None or l0_meta is None:
+            return l1_act[..., :FLAT_ACTION_DIM], next_l1_h, next_l0_h, next_last_l1, next_dir
+        cand_dir = decode_l1_directive(cand_l1[..., :L1_ACTION_DIM], carry.state.agents)
+        next_dir = _select_lane_mask(update_l1, cand_dir, carry.active_directive) if l1_stride > 1 else cand_dir
+    else:
+        assert l0_params is not None
+        assert l0_obs_norm is not None
+        assert l0_meta is not None
+        next_dir = _bot_order_to_l1_directive(next_orders, carry.state.agents)
+
+    dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
+    l0_flat, next_l0_h_flat = _eval_policy_step(
+        l0_params,
+        l0_obs_norm,
+        obs_flat,
+        carry.l0_hidden.reshape(batch_size * num_agents, -1),
+        done_b=done_flat,
+        p_meta=l0_meta,
+        suffix_b=dir_obs_flat,
+        deterministic=deterministic,
+        key=k_l0,
+    )
+    next_l0_h = next_l0_h_flat.reshape(batch_size, num_agents, -1)
+    flat_ctrl = l0_flat[:, :FLAT_ACTION_DIM].reshape(batch_size, num_agents, FLAT_ACTION_DIM)
+    return flat_ctrl, next_l1_h, next_l0_h, next_last_l1, next_dir
+
+
+def _select_l2_exam_ctrl_action(
+    carry: _L2ExamCarry,
+    act_key: PRNGKey,
+    tables: SimStaticTables,
+    config: SimConfig,
+    rules: ObjectiveRules,
+    *,
+    obs_max_ticks: int,
+    controlled_agent: int,
+    ctrl_mask: jax.Array,
+    l2_params: ActorCriticParams,
+    l2_obs_norm: RunningStats,
+    l2_meta: _PolicyStaticMeta,
+    l1_params: ActorCriticParams | None,
+    l1_obs_norm: RunningStats | None,
+    l1_meta: _PolicyStaticMeta | None,
+    l0_params: ActorCriticParams | None,
+    l0_obs_norm: RunningStats | None,
+    l0_meta: _PolicyStaticMeta | None,
+    deterministic: bool,
+) -> tuple[SimAction, jax.Array, jax.Array, jax.Array, BotOrder, jax.Array, L1Directive]:
+    """Compute one tick's controlled ``SimAction`` and updated carries for the L2 -> (L1 ->) L0 stack."""
+    batch_size = int(carry.state.tick.shape[0])
+    num_agents = config.caps.agents
+    done_b = carry.state.objectives.outcome != jnp.int8(0)
+    k_l2, k_l1, k_l0, k_ord = jax.random.split(act_key, 4)
+
+    obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
+    cmd_obs = extract_commander_obs(
+        obs_all,
+        carry.state,
+        controlled_agent=controlled_agent,
+        controlled_mask=ctrl_mask,
+        team_commander=True,
+        max_ticks=obs_max_ticks,
+        attacking_team=rules.attacking_team,
+        tables=tables,
+    )
+    cand_l2_act, cand_l2_h = _eval_policy_step(
+        l2_params,
+        l2_obs_norm,
+        cmd_obs,
+        carry.l2_hidden,
+        done_b=done_b,
+        p_meta=l2_meta,
+        clip_to_flat=False,
+        deterministic=deterministic,
+        key=k_l2,
+    )
+    cand_orders = decode_commander_action(
+        cand_l2_act[:, :COMMANDER_ACTION_DIM], carry.state, tables, prev_orders=carry.active_orders
+    )
+    l2_stride = max(1, l2_meta.decision_stride)
+    update_l2 = (
+        (carry.state.tick % jnp.int32(l2_stride)) == jnp.int32(0)
+        if l2_stride > 1
+        else jnp.ones((batch_size,), dtype=jnp.bool_)
+    )
+    next_l2_h = jnp.where(update_l2[:, None], cand_l2_h, carry.l2_hidden)
+    next_orders = _select_lane_mask(update_l2, cand_orders, carry.active_orders)
+
+    if l1_params is None and l0_params is None:
+        ctrl_action = order_following_sim_action(k_ord, carry.state, tables, config, next_orders, rules=rules)
+        return (
+            ctrl_action,
+            next_l2_h,
+            carry.l1_hidden,
+            carry.l0_hidden,
+            next_orders,
+            carry.last_l1_action,
+            carry.active_directive,
+        )
+
+    obs_flat = obs_all.reshape(batch_size * num_agents, -1)
+    done_flat = jnp.broadcast_to(done_b[:, None], (batch_size, num_agents)).reshape(batch_size * num_agents)
+    flat_ctrl, next_l1_h, next_l0_h, next_last_l1, next_dir = _eval_l2_lower_stack(
+        carry,
+        next_orders,
+        obs_flat,
+        done_flat,
+        batch_size=batch_size,
+        num_agents=num_agents,
+        k_l1=k_l1,
+        k_l0=k_l0,
+        l1_params=l1_params,
+        l1_obs_norm=l1_obs_norm,
+        l1_meta=l1_meta,
+        l0_params=l0_params,
+        l0_obs_norm=l0_obs_norm,
+        l0_meta=l0_meta,
+        deterministic=deterministic,
+    )
+    ctrl_action = _decode_per_agent_flat_actions(flat_ctrl)
+    if carry.state.gear is None:
+        ctrl_action = ctrl_action._replace(gear_toggles=None)
+    return ctrl_action, next_l2_h, next_l1_h, next_l0_h, next_orders, next_last_l1, next_dir
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "config",
+        "rules",
+        "episodes_per_map",
+        "max_ticks",
+        "obs_max_ticks",
+        "controlled_agent",
+        "min_defenders",
+        "max_defenders",
+        "deterministic",
+        "l2_meta",
+        "l1_meta",
+        "l0_meta",
+    ),
+)
+def _eval_l2_exam_rollout_jit(
+    key: PRNGKey,
+    tables: SimStaticTables,
+    l2_params: ActorCriticParams,
+    l2_obs_norm: RunningStats,
+    *,
+    l1_params: ActorCriticParams | None,
+    l1_obs_norm: RunningStats | None,
+    l0_params: ActorCriticParams | None,
+    l0_obs_norm: RunningStats | None,
+    config: SimConfig,
+    rules: ObjectiveRules,
+    episodes_per_map: int,
+    max_ticks: int,
+    obs_max_ticks: int,
+    controlled_agent: int,
+    min_defenders: int | None,
+    max_defenders: int | None,
+    deterministic: bool,
+    l2_meta: _PolicyStaticMeta,
+    l1_meta: _PolicyStaticMeta | None,
+    l0_meta: _PolicyStaticMeta | None,
+) -> _ExamBatchOut:
+    """Module-level compiled Level-2 Team Commander hold-out exam rollout (zero nested ``jax.jit``)."""
+    k_reset, k_def, k_scan = jax.random.split(key, 3)
+    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
+    if min_defenders is not None or max_defenders is not None:
+        init_state = _apply_variable_defenders(
+            k_def,
+            init_state,
+            attacking_team=rules.attacking_team,
+            min_defenders=min_defenders,
+            max_defenders=max_defenders,
+        )
+    ctrl_team = init_state.agents.team[:, controlled_agent]
+    ctrl_mask = _team_control_mask(init_state, controlled_agent=controlled_agent, control_full_team=True)
+    init_state = init_state._replace(controlled_mask=ctrl_mask)
+    ctrl_mask_f = ctrl_mask.astype(jnp.float32)
+    ctrl_count = jnp.maximum(jnp.sum(ctrl_mask_f, axis=-1), jnp.float32(1.0))
+    num_agents = config.caps.agents
+    l1_h_dim = 1 if l1_meta is None else l1_meta.hidden_dim
+    l0_h_dim = 1 if l0_meta is None else l0_meta.hidden_dim
+    l1_act_dim = FLAT_ACTION_DIM if l1_meta is None else min(l1_meta.action_dim, FLAT_ACTION_DIM)
+    min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
+    init_obj_dist = _mean_objective_dist_xy(init_state, tables, ctrl_mask)
+
+    init_carry = _L2ExamCarry(
+        state=init_state,
+        l2_hidden=jnp.zeros((episodes_per_map, l2_meta.hidden_dim), dtype=jnp.float32),
+        l1_hidden=jnp.zeros((episodes_per_map, num_agents, l1_h_dim), dtype=jnp.float32),
+        l0_hidden=jnp.zeros((episodes_per_map, num_agents, l0_h_dim), dtype=jnp.float32),
+        active_orders=empty_bot_order(episodes_per_map, num_agents),
+        last_l1_action=jnp.zeros((episodes_per_map, num_agents, l1_act_dim), dtype=jnp.float32),
+        active_directive=empty_l1_directive(episodes_per_map, num_agents),
+        total_reward=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        team_kills=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        deaths=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        objectives=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        visible_enemy_streak=jnp.zeros((episodes_per_map, num_agents), dtype=jnp.int32),
+        aim_yaw_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        aim_pitch_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        aim_visible_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        empty_mag_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        empty_mag_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        stuck_walk_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        walk_cmd_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_order_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_fire_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        loaded_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
+        no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
+    )
+
+    def _body(carry: _L2ExamCarry, tick_key: PRNGKey) -> tuple[_L2ExamCarry, None]:
+        npc_key, act_key, step_key = jax.random.split(tick_key, 3)
+        npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
+        ctrl_action, next_l2_h, next_l1_h, next_l0_h, next_orders, next_last_l1, next_dir = _select_l2_exam_ctrl_action(
+            carry,
+            act_key,
+            tables,
+            config,
+            rules,
+            obs_max_ticks=obs_max_ticks,
+            controlled_agent=controlled_agent,
+            ctrl_mask=ctrl_mask,
+            l2_params=l2_params,
+            l2_obs_norm=l2_obs_norm,
+            l2_meta=l2_meta,
+            l1_params=l1_params,
+            l1_obs_norm=l1_obs_norm,
+            l1_meta=l1_meta,
+            l0_params=l0_params,
+            l0_obs_norm=l0_obs_norm,
+            l0_meta=l0_meta,
+            deterministic=deterministic,
+        )
+        action = _merge_controlled_action(
+            ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
+        )
+        next_state, out = sim_step(step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+        was_ongoing = carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
+        died_any = (
+            was_ongoing[:, None]
+            & carry.state.agents.active_mask
+            & carry.state.agents.alive
+            & (~next_state.agents.alive)
+        )
+        tick_deaths_all = jnp.maximum(out.info["deaths"].astype(jnp.int32), died_any.astype(jnp.int32)).astype(
+            jnp.float32
+        )
+        alive_ctrl = was_ongoing[:, None] & ctrl_mask & next_state.agents.alive
+        extreme_ctrl = alive_ctrl & (jnp.abs(next_state.agents.pitch) > jnp.float32(_EXTREME_PITCH_DEG))
+        tick_alive = jnp.sum(alive_ctrl.astype(jnp.float32), axis=-1)
+        tick_extreme = jnp.sum(extreme_ctrl.astype(jnp.float32), axis=-1)
+        (
+            next_streak,
+            tick_aim_yaw,
+            tick_aim_pitch,
+            tick_aim_vis,
+            tick_empty_rel,
+            tick_empty,
+            tick_no_vis_extreme,
+            tick_no_vis_alive,
+        ) = _tick_aim_and_reload_diagnostics(
+            carry.state,
+            next_state,
+            action,
+            carry.visible_enemy_streak,
+            active_ctrl=was_ongoing[:, None] & ctrl_mask,
+            alive_ctrl=alive_ctrl,
+            min_visible_ticks=min_visible_ticks,
+        )
+        tick_stuck, tick_walk_cmd = _tick_stuck_walk_counts(next_state, action, alive_ctrl=alive_ctrl)
+        no_vis_alive_ctrl = alive_ctrl & (~_sees_any_enemy(next_state))
+        tick_fire, tick_no_vis_fire, tick_loaded_reload, tick_no_vis_pitch_hist = _tick_fire_reload_pitch_diagnostics(
+            carry.state, next_state, action, alive_ctrl=alive_ctrl, no_vis_alive_ctrl=no_vis_alive_ctrl
+        )
+        tick_no_vis_crouch, tick_no_vis_speed_hist = _tick_no_vis_crouch_and_speed(
+            next_state, no_vis_alive_ctrl=no_vis_alive_ctrl
+        )
+        tick_reward = jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+        tick_kills = jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+        tick_team_kills = jnp.sum(out.info["team_kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+        tick_deaths = jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count
+        tick_damage = jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+
+        next_carry = _L2ExamCarry(
+            state=next_state,
+            l2_hidden=next_l2_h,
+            l1_hidden=next_l1_h,
+            l0_hidden=next_l0_h,
+            active_orders=next_orders,
+            last_l1_action=next_last_l1,
+            active_directive=next_dir,
+            total_reward=carry.total_reward + tick_reward,
+            kills=carry.kills + tick_kills,
+            team_kills=carry.team_kills + tick_team_kills,
+            deaths=carry.deaths + tick_deaths,
+            objectives=carry.objectives + out.info["stage_captured"].astype(jnp.float32),
+            damage_dealt=carry.damage_dealt + tick_damage,
+            extreme_pitch_ticks=carry.extreme_pitch_ticks + tick_extreme,
+            alive_ticks=carry.alive_ticks + tick_alive,
+            no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks + tick_no_vis_extreme,
+            no_vis_alive_ticks=carry.no_vis_alive_ticks + tick_no_vis_alive,
+            visible_enemy_streak=next_streak,
+            aim_yaw_error_sum=carry.aim_yaw_error_sum + tick_aim_yaw,
+            aim_pitch_error_sum=carry.aim_pitch_error_sum + tick_aim_pitch,
+            aim_visible_ticks=carry.aim_visible_ticks + tick_aim_vis,
+            empty_mag_reload_ticks=carry.empty_mag_reload_ticks + tick_empty_rel,
+            empty_mag_ticks=carry.empty_mag_ticks + tick_empty,
+            stuck_walk_ticks=carry.stuck_walk_ticks + tick_stuck,
+            walk_cmd_ticks=carry.walk_cmd_ticks + tick_walk_cmd,
+            fire_order_ticks=carry.fire_order_ticks + tick_fire,
+            no_vis_fire_ticks=carry.no_vis_fire_ticks + tick_no_vis_fire,
+            loaded_reload_ticks=carry.loaded_reload_ticks + tick_loaded_reload,
+            no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
+            no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
+            no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
+        )
+        return next_carry, None
+
+    final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(k_scan, max_ticks))
+    outcome = final_carry.state.objectives.outcome
+    is_att = ctrl_team == jnp.int8(rules.attacking_team)
+    is_def = (ctrl_team != jnp.int8(rules.attacking_team)) & (ctrl_team != jnp.int8(TEAM_NONE))
+    won = (is_att & (outcome == jnp.int8(OUTCOME_ATTACK_WIN))) | (is_def & (outcome != jnp.int8(OUTCOME_ATTACK_WIN)))
+    final_obj_dist = _mean_objective_dist_xy(final_carry.state, tables, ctrl_mask)
+    return _ExamBatchOut(
+        won=won.astype(jnp.float32),
+        total_reward=final_carry.total_reward,
+        kills=final_carry.kills,
+        team_kills=final_carry.team_kills,
+        deaths=final_carry.deaths,
+        objectives=final_carry.objectives,
+        damage_dealt=final_carry.damage_dealt,
+        extreme_pitch_ticks=final_carry.extreme_pitch_ticks,
+        alive_ticks=final_carry.alive_ticks,
+        no_vis_extreme_pitch_ticks=final_carry.no_vis_extreme_pitch_ticks,
+        no_vis_alive_ticks=final_carry.no_vis_alive_ticks,
+        aim_yaw_error_sum=final_carry.aim_yaw_error_sum,
+        aim_pitch_error_sum=final_carry.aim_pitch_error_sum,
+        aim_visible_ticks=final_carry.aim_visible_ticks,
+        empty_mag_reload_ticks=final_carry.empty_mag_reload_ticks,
+        empty_mag_ticks=final_carry.empty_mag_ticks,
+        stuck_walk_ticks=final_carry.stuck_walk_ticks,
+        walk_cmd_ticks=final_carry.walk_cmd_ticks,
+        directive_progress_u=(init_obj_dist - final_obj_dist).astype(jnp.float32),
+        fire_order_ticks=final_carry.fire_order_ticks,
+        no_vis_fire_ticks=final_carry.no_vis_fire_ticks,
+        loaded_reload_ticks=final_carry.loaded_reload_ticks,
+        no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
+        no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
+        no_vis_speed_hist=final_carry.no_vis_speed_hist,
+    )
+
+
+def evaluate_level2_commander_on_map(
+    map_spec: MapSpec,
+    l2_policy: LoadedCorePolicy,
+    *,
+    cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
+    l1_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+    controlled_agent: int = 0,
+    min_defenders: int | None = None,
+    max_defenders: int | None = None,
+) -> CoreExamMetrics:
+    """Evaluate a Level-2 Team Commander policy over the full L2 -> (L1 ->) L0 stack on one ``MapSpec``."""
+    _validate_defender_range(min_defenders, max_defenders)
+    _validate_commander_lower_policies(
+        map_spec.config.caps,
+        controlled_agent=controlled_agent,
+        lower_policy=l1_policy,
+        l0_policy=l0_policy,
+    )
+    l2_meta = _extract_policy_meta(l2_policy)
+    expected_cmd_obs = commander_obs_dim(map_spec.config.caps)
+    if l2_meta.obs_dim != expected_cmd_obs:
+        raise ValueError(
+            f"Incompatible L2 commander obs_dim={l2_meta.obs_dim}; expected commander_obs_dim={expected_cmd_obs}"
+        )
+    if l2_meta.action_dim != COMMANDER_ACTION_DIM:
+        raise ValueError(f"Incompatible L2 commander action_dim={l2_meta.action_dim}; expected {COMMANDER_ACTION_DIM}")
+    l1_meta = _extract_policy_meta(l1_policy) if l1_policy is not None else None
+    l0_meta = _extract_policy_meta(l0_policy) if l0_policy is not None else None
+    obs_max_ticks = _resolve_obs_max_ticks(l2_policy, map_spec.rules)
+    key = jax.random.PRNGKey(int(cfg.seed))
+    batch_out = _eval_l2_exam_rollout_jit(
+        key,
+        map_spec.tables,
+        l2_policy.params,
+        l2_policy.obs_norm,
+        l1_params=None if l1_policy is None else l1_policy.params,
+        l1_obs_norm=None if l1_policy is None else l1_policy.obs_norm,
+        l0_params=None if l0_policy is None else l0_policy.params,
+        l0_obs_norm=None if l0_policy is None else l0_policy.obs_norm,
+        config=map_spec.config,
+        rules=map_spec.rules,
+        episodes_per_map=cfg.episodes_per_map,
+        max_ticks=cfg.max_ticks,
+        obs_max_ticks=obs_max_ticks,
+        controlled_agent=controlled_agent,
+        min_defenders=min_defenders,
+        max_defenders=max_defenders,
+        deterministic=cfg.deterministic,
+        l2_meta=l2_meta,
+        l1_meta=l1_meta,
+        l0_meta=l0_meta,
+    )
+    return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+
+
+def evaluate_level2_commander_exam(
+    l2_policy: LoadedCorePolicy | Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
+    l1_policy: LoadedCorePolicy | Path | None = None,
+    l0_policy: LoadedCorePolicy | Path | None = None,
+    controlled_agent: int = 0,
+    min_defenders: int | None = None,
+    max_defenders: int | None = None,
+) -> CoreExamMetrics:
+    """Run a pure-JAX held-out Level-2 Team Commander exam across ``map_specs`` and aggregate metrics."""
+    if len(map_specs) == 0:
+        raise ValueError("map_specs must be non-empty")
+    resolved_l2 = load_core_policy(l2_policy) if isinstance(l2_policy, Path) else l2_policy
+    resolved_l1 = load_core_policy(l1_policy) if isinstance(l1_policy, Path) else l1_policy
+    resolved_l0 = load_core_policy(l0_policy) if isinstance(l0_policy, Path) else l0_policy
+
+    per_map: list[CoreExamMetrics] = []
+    for idx, map_spec in enumerate(map_specs):
+        map_cfg = CoreExamConfig(
+            episodes_per_map=cfg.episodes_per_map,
+            max_ticks=cfg.max_ticks,
+            seed=cfg.seed + idx,
+            pass_win_margin=cfg.pass_win_margin,
+            pass_reward_margin=cfg.pass_reward_margin,
+            min_kill_margin=cfg.min_kill_margin,
+            min_objective_margin=cfg.min_objective_margin,
+            deterministic=cfg.deterministic,
+        )
+        per_map.append(
+            evaluate_level2_commander_on_map(
+                map_spec,
+                resolved_l2,
+                cfg=map_cfg,
+                l1_policy=resolved_l1,
+                l0_policy=resolved_l0,
+                controlled_agent=controlled_agent,
+                min_defenders=min_defenders,
+                max_defenders=max_defenders,
+            )
+        )
+    return _aggregate_exam_metrics(per_map)

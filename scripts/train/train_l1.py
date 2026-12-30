@@ -155,6 +155,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.005,
         help="L1 target jump and directive-flicker penalty weight during joint training (default: 0.005).",
     )
+    parser.add_argument(
+        "--include-l2-order",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Append synthetic 10-dim L2 BotOrder conditioning and order-progress reward to L1 (default: False).",
+    )
+    parser.add_argument(
+        "--l2-order-dropout-prob",
+        type=float,
+        default=0.25,
+        help="Fraction of L1 training lanes with has_order=False when --include-l2-order is set (default: 0.25).",
+    )
     parser.add_argument("--map-rotate-every", type=int, default=10, help="Rotate map every N iterations (default: 10).")
     parser.add_argument("--checkpoint-every", type=int, default=50, help="Checkpoint cadence in steps (default: 50).")
     parser.add_argument("--resume-from", type=Path, default=None, help="Optional checkpoint directory to resume from.")
@@ -208,6 +220,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "lower_watch_yaw_reward": float(args.lower_watch_yaw_reward),
             "lower_move_speed_reward": float(args.lower_move_speed_reward),
             "l1_target_jump_penalty": float(args.l1_target_jump_penalty),
+            "include_l2_order": bool(args.include_l2_order),
+            "l2_order_dropout_prob": float(args.l2_order_dropout_prob),
             "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
@@ -317,6 +331,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             lower_watch_yaw_reward=args.lower_watch_yaw_reward,
             lower_move_speed_reward=args.lower_move_speed_reward,
             l1_target_jump_penalty=args.l1_target_jump_penalty,
+            include_l2_order=args.include_l2_order,
+            l2_order_dropout_prob=args.l2_order_dropout_prob,
             obs_min_std=args.obs_min_std,
         )
         result = train_level1_core(fit_specs, out_dir, cfg)

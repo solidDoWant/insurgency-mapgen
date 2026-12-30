@@ -367,6 +367,7 @@ def test_l2_order_projection_and_commander_env_with_l1_l0_under_jit(tmp_path: Pa
             num_rays=8,
             decision_stride=2,
             lower_checkpoint=l0_res.checkpoint_path,
+            include_l2_order=True,
             seed=23,
         ),
     )

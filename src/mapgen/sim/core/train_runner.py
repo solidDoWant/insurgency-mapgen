@@ -31,9 +31,11 @@ from mapgen.sim.core.checkpoint import (
     load_core_checkpoint,
 )
 from mapgen.sim.core.hierarchy import (
+    L2_ORDER_DIM,
     build_differential_lr_optimizer,
     build_lower_trainer_config,
     init_joint_train_state,
+    l1_order_obs_dim,
 )
 from mapgen.sim.core.map_bridge import USE_DEFAULT_WEAPON_STATS, MapSpec, map_spec_from_simmap
 from mapgen.sim.core.map_cache import release_map_spec
@@ -252,12 +254,13 @@ def _init_train_state_and_steps(
     lower_policy: Any,
     lower_rl_cfg: TrainerConfig | None,
     joint_train_steps: list[Any] | None,
+    allow_obs_pad: int = 0,
 ) -> tuple[Any, list[Any], list[RolloutCarry] | None, Any, int]:
     """Initialize or resume train state, compile train steps, and allocate per-map carries."""
     base_train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
     start_step = 0
     if cfg.resume_from is not None:
-        loaded = load_core_checkpoint(cfg.resume_from, base_train_state)
+        loaded = load_core_checkpoint(cfg.resume_from, base_train_state, allow_obs_pad=allow_obs_pad)
         base_train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
     base_train_state = apply_reload_log_std_override(base_train_state, cfg.reload_log_std)
     if is_joint_l1:
@@ -291,8 +294,7 @@ def _train_core(
 ) -> CoreTrainResult:
     """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
     cfg = CoreTrainConfig() if config is None else config
-    if cfg.resume_from is not None:
-        cfg = replace(cfg, obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(cfg.resume_from)))
+    allow_obs_pad = L2_ORDER_DIM if (level == "level1" and cfg.include_l2_order) else 0
     resolved_npc, opponent_mix_count = _resolve_train_npc_policy(
         level, cfg, npc_policy, opponent_mix, opponent_mix_weights
     )
@@ -307,6 +309,16 @@ def _train_core(
         map_cache_dir=cfg.map_cache_dir,
         aim_obs_noise_scale=cfg.aim_obs_noise_scale,
     )
+    if cfg.resume_from is not None:
+        resume_meta = _read_checkpoint_meta(cfg.resume_from)
+        resume_min_std = obs_min_std_from_meta(resume_meta)
+        if (
+            allow_obs_pad > 0
+            and isinstance(resume_min_std, tuple)
+            and len(resume_min_std) + allow_obs_pad == l1_order_obs_dim(map_specs[0].config.caps)
+        ):
+            resume_min_std = (*resume_min_std, *([0.0] * allow_obs_pad))
+        cfg = replace(cfg, obs_min_std=resume_min_std)
 
     rl_cfg = _resolve_train_rl_config(level, cfg, map_specs[0].config.caps, track_pickups=track_pickups)
     lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(cfg)
@@ -377,6 +389,7 @@ def _train_core(
                 lower_policy=lower_policy,
                 lower_rl_cfg=lower_rl_cfg,
                 joint_train_steps=joint_train_steps,
+                allow_obs_pad=allow_obs_pad,
             )
             last_step = start_step
 

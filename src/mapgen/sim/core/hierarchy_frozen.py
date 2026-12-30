@@ -129,7 +129,15 @@ def validate_lower_policy_obs_dim(
     pickup_dim = pickup_order_obs_dim(caps)
     l0_dir_dim = l0_directive_obs_dim(caps)
     l1_ord_dim = l1_order_obs_dim(caps)
-    valid_dims = (base_dim, l0_dim, pickup_dim, l0_dir_dim, l1_ord_dim, l0_dir_dim + PICKUP_ORDER_OBS_DIM)
+    valid_dims = (
+        base_dim,
+        l0_dim,
+        pickup_dim,
+        l0_dir_dim,
+        l1_ord_dim,
+        l0_dir_dim + PICKUP_ORDER_OBS_DIM,
+        l1_ord_dim + PICKUP_ORDER_OBS_DIM,
+    )
     raw_dim = policy.meta.get("obs_dim")
     if raw_dim is None or isinstance(raw_dim, bool) or not isinstance(raw_dim, int):
         raise ValueError(f"Invalid {role} checkpoint obs_dim {raw_dim!r} (expected one of {valid_dims})")
@@ -149,17 +157,20 @@ def _align_lower_obs(
     *,
     suffix: jax.Array | None = None,
     allow_pickup_pad: bool = False,
+    require_suffix: bool = False,
 ) -> jax.Array:
     """Align environment observations (and optional directive/order suffix) to ``target_dim``.
 
     Physically drops the trailing ``MACRO_OBS_DIM`` channels when feeding a full L1/L2 observation
     into a compact Level-0 policy, and zero-pads only recognized trailing suffixes (pickup orders,
     L1 directives, or L2 orders) when the checkpoint expects them and none were supplied.
+    When ``require_suffix=True`` and ``suffix`` is provided, refuses to silently drop ``suffix``.
     """
     obs_f = obs.astype(jnp.float32)
     cur_dim = int(obs_f.shape[-1])
+    is_l2_order_suffix = suffix is not None and int(suffix.shape[-1]) == L2_ORDER_DIM
     candidates: list[tuple[jax.Array, bool]] = [(obs_f, False)]
-    if cur_dim > MACRO_OBS_DIM:
+    if cur_dim > MACRO_OBS_DIM and not is_l2_order_suffix:
         candidates.append((obs_f[..., :-MACRO_OBS_DIM], True))
     if suffix is not None:
         suf_f = suffix.astype(jnp.float32)
@@ -170,6 +181,13 @@ def _align_lower_obs(
                 return combined
             if comb_dim + PICKUP_ORDER_OBS_DIM == target_dim and (not dropped_macro or allow_pickup_pad):
                 return jnp.pad(combined, [(0, 0)] * (combined.ndim - 1) + [(0, PICKUP_ORDER_OBS_DIM)])
+        if require_suffix:
+            suf_dim = int(suf_f.shape[-1])
+            raise ValueError(
+                f"Lower policy obs_dim={target_dim} does not accept the {suf_dim}-dim suffix "
+                f"(base obs_dim={cur_dim}, expected obs_dim={cur_dim + suf_dim}). "
+                "Refusing to silently drop conditioning suffix."
+            )
     valid_pads_full = (PICKUP_ORDER_OBS_DIM, L1_DIRECTIVE_DIM, L2_ORDER_DIM, L1_DIRECTIVE_DIM + PICKUP_ORDER_OBS_DIM)
     valid_pads_macro_drop = valid_pads_full if allow_pickup_pad else (L1_DIRECTIVE_DIM, L2_ORDER_DIM)
     for base, dropped_macro in candidates:
@@ -200,6 +218,7 @@ def _eval_frozen_forward(
     done_b: jax.Array,
     *,
     suffix_b: jax.Array | None = None,
+    require_suffix: bool = False,
 ) -> tuple[jax.Array, jax.Array]:
     """Run one deterministic forward step of a frozen policy with ``stop_gradient``."""
     cfg = policy.meta.get("config", {}) if isinstance(policy.meta.get("config"), dict) else {}
@@ -216,7 +235,13 @@ def _eval_frozen_forward(
     obs_min_std = obs_min_std_from_meta(policy.meta)
     binary_action_indices = binary_action_indices_from_meta(policy.meta)
     allow_pickup_pad = float(cfg.get("pickup_order_prob", 0.0)) > 0.0
-    flat_obs = _align_lower_obs(obs_b, target_obs_dim, suffix=suffix_b, allow_pickup_pad=allow_pickup_pad)
+    flat_obs = _align_lower_obs(
+        obs_b,
+        target_obs_dim,
+        suffix=suffix_b,
+        allow_pickup_pad=allow_pickup_pad,
+        require_suffix=require_suffix,
+    )
     normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip, min_std=obs_min_std) if use_obs_norm else flat_obs
     enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
@@ -252,6 +277,7 @@ def eval_frozen_policy_per_agent(
     prev_done: jax.Array,
     *,
     suffix_all: jax.Array | None = None,
+    require_suffix: bool = False,
 ) -> tuple[jax.Array, jax.Array]:
     """Evaluate a frozen policy across all agent slots ``obs_all[B, A, obs_dim]`` via ``vmap``."""
     done_b = prev_done.astype(jnp.bool_)
@@ -267,7 +293,7 @@ def eval_frozen_policy_per_agent(
         return jnp.swapaxes(act_ab, 0, 1), jnp.swapaxes(next_h_ab, 0, 1)
 
     def _one_agent_with_suffix(obs_a: jax.Array, hidden_a: jax.Array, suf_a: jax.Array) -> tuple[jax.Array, jax.Array]:
-        return _eval_frozen_forward(policy, obs_a, hidden_a, done_b, suffix_b=suf_a)
+        return _eval_frozen_forward(policy, obs_a, hidden_a, done_b, suffix_b=suf_a, require_suffix=require_suffix)
 
     obs_ab = jnp.swapaxes(obs_all, 0, 1)
     hidden_ab = jnp.swapaxes(hidden_all, 0, 1)

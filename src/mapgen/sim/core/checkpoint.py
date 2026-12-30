@@ -423,8 +423,22 @@ def save_core_checkpoint(
     return target
 
 
-def load_core_checkpoint(path: Path, template_train_state: TrainState) -> LoadedCoreCheckpoint:
-    """Load a full checkpoint into ``template_train_state`` for exact resume."""
+def load_core_checkpoint(
+    path: Path,
+    template_train_state: TrainState,
+    *,
+    allow_obs_pad: int = 0,
+) -> LoadedCoreCheckpoint:
+    """Load a full checkpoint into ``template_train_state`` for exact resume.
+
+    When ``allow_obs_pad > 0`` and the checkpoint's ``enc_w1`` / ``obs_norm`` are narrower than
+    ``template_train_state`` by exactly ``allow_obs_pad`` trailing observation channels (for
+    example resuming a standalone Level-1 checkpoint into ``include_l2_order=True``), appends
+    zero-initialized rows to ``enc_w1``, pads ``obs_norm`` with ``mean=0, var=1``, and resets
+    ``opt_state`` cleanly from ``template_train_state``.
+    """
+    if allow_obs_pad < 0:
+        raise ValueError(f"allow_obs_pad must be >= 0, got {allow_obs_pad}")
     ckpt_dir = Path(path)
     meta = _read_checkpoint_meta(ckpt_dir)
 
@@ -442,7 +456,22 @@ def load_core_checkpoint(path: Path, template_train_state: TrainState) -> Loaded
             )
         obs_stats = cast(RunningStats, _deserialize_tree(trees["obs_norm"], archive))
         popart_state = cast(PopArtState, _deserialize_tree(trees["popart_state"], archive))
-        opt_state = _restore_flat_leaves(template_train_state.opt_state, meta["opt_state_leaves"], archive)
+        ckpt_obs_dim = int(params.enc_w1.shape[0])
+        tmpl_obs_dim = int(template_train_state.params.enc_w1.shape[0])
+        if allow_obs_pad > 0 and ckpt_obs_dim + allow_obs_pad == tmpl_obs_dim:
+            pad_rows = jnp.zeros((allow_obs_pad, int(params.enc_w1.shape[1])), dtype=params.enc_w1.dtype)
+            params = params._replace(enc_w1=jnp.concatenate([params.enc_w1, pad_rows], axis=0))
+            obs_stats = RunningStats(
+                mean=jnp.concatenate([obs_stats.mean, jnp.zeros((allow_obs_pad,), dtype=jnp.float32)], axis=0),
+                var=jnp.concatenate([obs_stats.var, jnp.ones((allow_obs_pad,), dtype=jnp.float32)], axis=0),
+                count=obs_stats.count,
+            )
+            opt_state = jax.tree.map(
+                lambda x: jnp.array(x, copy=True) if isinstance(x, jax.Array) else x,
+                template_train_state.opt_state,
+            )
+        else:
+            opt_state = _restore_flat_leaves(template_train_state.opt_state, meta["opt_state_leaves"], archive)
         key_arr = np.asarray(archive["prng_key"], dtype=np.uint32)
 
     key_jnp = jnp.array(key_arr, dtype=jnp.uint32, copy=True)

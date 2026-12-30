@@ -183,6 +183,7 @@ def tiny_l0_and_l1_checkpoints(
             num_rays=8,
             decision_stride=2,
             lower_checkpoint=l0_res.checkpoint_path,
+            include_l2_order=True,
             seed=5,
         ),
     )
@@ -542,7 +543,7 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(
     tiny_l0_and_l1_checkpoints: tuple[Path, Path],
 ) -> None:
     """Checkpoint extra_meta records hierarchy fields and CLI parses lower-checkpoint and partial-control-prob."""
-    l0_ckpt, _ = tiny_l0_and_l1_checkpoints
+    l0_ckpt, l1_ckpt = tiny_l0_and_l1_checkpoints
     l0_meta = json.loads((l0_ckpt / "meta.json").read_text(encoding="utf-8"))
     l0_extra = l0_meta["extra_meta"]
     assert l0_extra["hierarchy_version"] == HIERARCHY_VERSION
@@ -566,7 +567,8 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(
             num_epochs=1,
             num_agents=4,
             num_rays=8,
-            lower_checkpoint=l0_ckpt,
+            lower_checkpoint=l1_ckpt,
+            l0_checkpoint=l0_ckpt,
             partial_control_prob=0.5,
         ),
     )
@@ -574,18 +576,20 @@ def test_checkpoint_extra_meta_and_cli_hierarchy_options(
     l2_meta = json.loads((l2_res.checkpoint_path / "meta.json").read_text(encoding="utf-8"))
     l2_extra = l2_meta["extra_meta"]
     assert l2_extra["commander_mode"] is True
-    assert l2_extra["lower_checkpoint"] == str(l0_ckpt)
+    assert l2_extra["lower_checkpoint"] == str(l1_ckpt)
+    expected_l1_digest = compute_checkpoint_digest(l1_ckpt)
     expected_l0_digest = compute_checkpoint_digest(l0_ckpt)
+    assert len(expected_l1_digest) == 64
     assert len(expected_l0_digest) == 64
-    assert l2_extra["lower_checkpoint_digest"] == expected_l0_digest
-    assert l2_extra["l0_checkpoint"] is None
-    assert l2_extra["l0_checkpoint_digest"] is None
+    assert l2_extra["lower_checkpoint_digest"] == expected_l1_digest
+    assert l2_extra["l0_checkpoint"] == str(l0_ckpt)
+    assert l2_extra["l0_checkpoint_digest"] == expected_l0_digest
     assert l2_extra["partial_control_prob"] == 0.5
     assert l2_extra["action_space"] == "commander_orders"
     assert l2_extra["stride"] == 10
     l2_run = json.loads(l2_res.run_info_path.read_text(encoding="utf-8"))
-    assert l2_run["lower_checkpoint_digest"] == expected_l0_digest
-    assert l2_run["l0_checkpoint_digest"] is None
+    assert l2_run["lower_checkpoint_digest"] == expected_l1_digest
+    assert l2_run["l0_checkpoint_digest"] == expected_l0_digest
 
     # Verify CLI wires --lower-checkpoint, --l0-checkpoint, and --partial-control-prob into CoreTrainConfig.
     captured: list[CoreTrainConfig] = []
