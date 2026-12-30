@@ -65,8 +65,8 @@ GOAL_LEAVE: Final = 3
 _DIRECTIVE_MOVE_PROGRESS_SCALE: Final[float] = 0.0036
 _DIRECTIVE_MOVE_DELTA_CLIP: Final[float] = 35.0
 _DIRECTIVE_LOOK_ALIGN_REWARD: Final[float] = 0.002
-_NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.004
-_NO_VIS_PITCH_LIMIT_DEG: Final[float] = 45.0
+_NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.008
+_NO_VIS_PITCH_LIMIT_DEG: Final[float] = 15.0
 _STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
 _STUCK_WALK_SPEED_FRAC: Final[float] = 0.25
 _STUCK_WALK_BASE_SPEED: Final[float] = 145.0
@@ -495,9 +495,14 @@ def _directive_obedience_shaping(
         jnp.float32(_DIRECTIVE_LOOK_ALIGN_REWARD) * jnp.cos(yaw_rad) * jnp.cos(pitch_rad),
         jnp.float32(0.0),
     )
+    pitch_excess = jnp.clip(
+        (jnp.abs(pitch_deg) - jnp.float32(_NO_VIS_PITCH_LIMIT_DEG)) / jnp.float32(90.0 - _NO_VIS_PITCH_LIMIT_DEG),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
     pitch_pen = jnp.where(
-        no_enemy_vis & (jnp.abs(pitch_deg) > jnp.float32(_NO_VIS_PITCH_LIMIT_DEG)),
-        jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY),
+        no_enemy_vis,
+        jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY) * pitch_excess,
         jnp.float32(0.0),
     )
 

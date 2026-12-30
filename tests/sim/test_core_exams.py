@@ -804,15 +804,33 @@ def test_l0_combat_env_defaults_and_timeout_vs_engagement_balance(distant_map_4:
     jitted_step = jax.jit(step_fn)
 
     total_rew = np.zeros((batch_size,), dtype=np.float32)
+    total_shaping = np.zeros((batch_size,), dtype=np.float32)
     last_out: Any = None
     for t in range(4):
+        prev_state = state
         state, last_out = jitted_step(jax.random.PRNGKey(80 + t), state, zero_act, map_spec.tables)
         total_rew += np.asarray(jax.device_get(last_out.reward), dtype=np.float32)
+        step_done = np.asarray(jax.device_get(last_out.terminated | last_out.truncated))
+        step_shaping = np.where(
+            step_done,
+            np.float32(0.0),
+            np.asarray(
+                jax.device_get(_empty_reload_and_dry_fire_shaping(prev_state, state, zero_act, controlled_agent=0)),
+                dtype=np.float32,
+            ),
+        )
+        total_shaping += step_shaping
 
     assert last_out is not None
     assert bool(np.all(np.asarray(jax.device_get(last_out.truncated))))
     assert not bool(np.any(np.asarray(jax.device_get(last_out.terminated))))
-    np.testing.assert_allclose(total_rew, np.full((batch_size,), -1.0, dtype=np.float32), atol=1e-5)
+    np.testing.assert_allclose(
+        np.asarray(jax.device_get(last_out.info["outcome_reward"]), dtype=np.float32),
+        np.full((batch_size,), -1.0, dtype=np.float32),
+        atol=1e-5,
+    )
+    assert bool(np.all(total_shaping <= 0.0))
+    np.testing.assert_allclose(total_rew, np.full((batch_size,), -1.0, dtype=np.float32) + total_shaping, atol=1e-5)
 
 
 def test_combat_env_solo_1v1_defaults_and_no_teammate_free_riding(distant_map_4: MapSpec) -> None:

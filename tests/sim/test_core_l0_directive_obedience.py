@@ -13,15 +13,20 @@ from mapgen.sim.core.checkpoint import load_core_policy
 from mapgen.sim.core.exams import (
     _DRY_FIRE_PENALTY,
     _EMPTY_GUN_IDLE_COST,
+    _NO_VIS_EXTREME_PITCH_COST,
+    _NO_VIS_PITCH_LIMIT_DEG,
     CoreExamConfig,
     _empty_reload_and_dry_fire_shaping,
     evaluate_l0_directive_on_map,
 )
 from mapgen.sim.core.hierarchy import (
+    _NO_VIS_EXTREME_PITCH_PENALTY,
     L1Directive,
     _directive_obedience_shaping,
+    empty_l1_directive,
 )
 from mapgen.sim.core.state import (
+    TEAM_INSURGENT,
     TEAM_SECURITY,
     BucketCaps,
     init_empty_state,
@@ -93,6 +98,76 @@ def test_empty_reload_and_dry_fire_shaping() -> None:
     assert abs(float(rew[0]) - (_DRY_FIRE_PENALTY + _EMPTY_GUN_IDLE_COST)) < 1e-6
     assert float(rew[1]) == 0.0
     assert float(rew[2]) == 0.0
+
+
+def test_smooth_no_vis_pitch_penalty_in_directive_shaping() -> None:
+    """Directive shaping gives zero pitch penalty within +/-15 deg or with sight, growing smoothly to +/-89 deg."""
+    pitches = [0.0, 15.0, -15.0, 20.0, 45.0, 70.0, 89.0, -89.0, -89.0]
+    batch_size = len(pitches)
+    caps = BucketCaps(agents=2, areas=2, rays=0)
+    base = init_empty_state(jax.random.PRNGKey(2), batch_size=batch_size, caps=caps)
+    teams = jnp.broadcast_to(jnp.asarray([TEAM_SECURITY, TEAM_INSURGENT], dtype=jnp.int8), (batch_size, 2))
+    sight = jnp.zeros((batch_size, 2, 2), dtype=jnp.bool_).at[8, 0, 1].set(True)
+    agents = base.agents._replace(
+        alive=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        team=teams,
+        pitch=jnp.zeros((batch_size, 2), dtype=jnp.float32).at[:, 0].set(jnp.asarray(pitches, dtype=jnp.float32)),
+    )
+    prev_state = base._replace(agents=agents, perception=base.perception._replace(sight_matrix=sight))
+    next_state = prev_state
+    directive = empty_l1_directive(batch_size, 2)
+    action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+
+    rew = _directive_obedience_shaping(prev_state, next_state, directive, action, controlled_agent=0, scale=1.0)
+    vals = [float(v) for v in jax.device_get(rew)]
+
+    assert vals[0] == 0.0
+    assert vals[1] == 0.0
+    assert vals[2] == 0.0
+    assert vals[8] == 0.0
+    assert 0.0 > vals[3] > vals[4] > vals[5] > vals[6]
+    assert abs(vals[6] - vals[7]) < 1e-7
+    expected_89 = _NO_VIS_EXTREME_PITCH_PENALTY * ((89.0 - _NO_VIS_PITCH_LIMIT_DEG) / (90.0 - _NO_VIS_PITCH_LIMIT_DEG))
+    assert abs(vals[6] - expected_89) < 1e-6
+
+
+def test_smooth_no_vis_pitch_penalty_in_l0_combat_shaping() -> None:
+    """L0 combat shaping gives zero pitch penalty within +/-15 deg or with sight, growing smoothly to +/-89 deg."""
+    pitches = [0.0, 15.0, -15.0, 20.0, 45.0, 70.0, 89.0, -89.0, -89.0]
+    batch_size = len(pitches)
+    caps = BucketCaps(agents=2, areas=2, rays=0)
+    base = init_empty_state(jax.random.PRNGKey(3), batch_size=batch_size, caps=caps)
+    teams = jnp.broadcast_to(jnp.asarray([TEAM_SECURITY, TEAM_INSURGENT], dtype=jnp.int8), (batch_size, 2))
+    sight = jnp.zeros((batch_size, 2, 2), dtype=jnp.bool_).at[8, 0, 1].set(True)
+    w = base.agents.weapon._replace(
+        ammo_in_clip=jnp.full((batch_size, 2), jnp.int16(30), dtype=jnp.int16),
+        ammo_reserve=jnp.full((batch_size, 2), jnp.int16(60), dtype=jnp.int16),
+        slot=jnp.zeros((batch_size, 2), dtype=jnp.int8),
+        reload_kind=jnp.full((batch_size, 2), jnp.int8(RELOAD_NONE), dtype=jnp.int8),
+    )
+    agents = base.agents._replace(
+        alive=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        team=teams,
+        pitch=jnp.zeros((batch_size, 2), dtype=jnp.float32).at[:, 0].set(jnp.asarray(pitches, dtype=jnp.float32)),
+        weapon=w,
+    )
+    prev_state = base._replace(agents=agents, perception=base.perception._replace(sight_matrix=sight))
+    next_state = prev_state
+    action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+
+    rew = _empty_reload_and_dry_fire_shaping(prev_state, next_state, action, controlled_agent=0)
+    vals = [float(v) for v in jax.device_get(rew)]
+
+    assert vals[0] == 0.0
+    assert vals[1] == 0.0
+    assert vals[2] == 0.0
+    assert vals[8] == 0.0
+    assert 0.0 > vals[3] > vals[4] > vals[5] > vals[6]
+    assert abs(vals[6] - vals[7]) < 1e-7
+    expected_89 = _NO_VIS_EXTREME_PITCH_COST * ((89.0 - _NO_VIS_PITCH_LIMIT_DEG) / (90.0 - _NO_VIS_PITCH_LIMIT_DEG))
+    assert abs(vals[6] - expected_89) < 1e-6
 
 
 def test_evaluate_l0_directive_on_map_reports_progress_and_stuck_walk(tmp_path: Path) -> None:
