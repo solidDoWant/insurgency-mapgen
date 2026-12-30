@@ -20,7 +20,7 @@ import numpy as np
 
 from mapgen.sim.core.ballistics import RELOAD_NONE, agent_eye_heights, stance_chest_heights
 from mapgen.sim.core.movement import wrap_yaw
-from mapgen.sim.core.state import TEAM_NONE, SimState
+from mapgen.sim.core.state import STANCE_CROUCH, TEAM_NONE, SimState
 from mapgen.sim.core.step_actions import SimAction
 
 type ExamMode = Literal["policy", "scripted", "random", "idle"]
@@ -41,6 +41,8 @@ _STUCK_WALK_MIN_SPEED: Final[float] = 20.0
 _PITCH_HIST_MIN_DEG: Final[int] = -90
 _PITCH_HIST_MAX_DEG: Final[int] = 90
 _PITCH_HIST_BINS: Final[int] = _PITCH_HIST_MAX_DEG - _PITCH_HIST_MIN_DEG + 1
+_SPEED_HIST_MAX_U_S: Final[int] = 300
+_SPEED_HIST_BINS: Final[int] = _SPEED_HIST_MAX_U_S + 1
 DEFAULT_EXAM_MAX_TICKS: Final[int] = 1800
 
 
@@ -119,6 +121,8 @@ class CoreExamMetrics:
     no_vis_fire_frac: float = 0.0
     loaded_reload_frac: float = 0.0
     no_vis_median_pitch_deg: float = 0.0
+    no_vis_crouch_frac: float = 0.0
+    no_vis_median_speed_u_s: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +347,8 @@ class _ExamBatchOut(NamedTuple):
     no_vis_fire_ticks: jax.Array | None = None  # float32[B]
     loaded_reload_ticks: jax.Array | None = None  # float32[B]
     no_vis_pitch_hist: jax.Array | None = None  # int32[B, 181]
+    no_vis_crouch_ticks: jax.Array | None = None  # float32[B]
+    no_vis_speed_hist: jax.Array | None = None  # int32[B, 301]
 
 
 def _tick_stuck_walk_counts(
@@ -455,6 +461,38 @@ def _median_pitch_from_hist(hist_np: np.ndarray) -> float:
     lo_bin = int(np.searchsorted(cdf, (total - 1) // 2, side="right"))
     hi_bin = int(np.searchsorted(cdf, total // 2, side="right"))
     return 0.5 * float(lo_bin + hi_bin) + float(_PITCH_HIST_MIN_DEG)
+
+
+def _median_speed_from_hist(hist_np: np.ndarray) -> float:
+    """Return the median horizontal speed (u/s) from a 1 u/s ``[0..300]`` count histogram, or ``0.0`` if empty."""
+    counts = np.sum(np.asarray(hist_np, dtype=np.int64), axis=0)
+    total = int(np.sum(counts))
+    if total <= 0:
+        return 0.0
+    cdf = np.cumsum(counts)
+    lo_bin = int(np.searchsorted(cdf, (total - 1) // 2, side="right"))
+    hi_bin = int(np.searchsorted(cdf, total // 2, side="right"))
+    return 0.5 * float(lo_bin + hi_bin)
+
+
+def _tick_no_vis_crouch_and_speed(
+    next_state: SimState,
+    *,
+    no_vis_alive_ctrl: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(no_vis_crouch_ticks[B], no_vis_speed_hist[B, 301])`` for alive no-vis ticks."""
+    crouched = no_vis_alive_ctrl & (next_state.agents.stance == jnp.int8(STANCE_CROUCH))
+    tick_crouch = jnp.sum(crouched.astype(jnp.float32), axis=-1)
+    speed_xy = jnp.hypot(next_state.agents.vel[..., 0], next_state.agents.vel[..., 1]).astype(jnp.float32)
+    speed_bin = jnp.clip(
+        jnp.rint(speed_xy).astype(jnp.int32),
+        jnp.int32(0),
+        jnp.int32(_SPEED_HIST_BINS - 1),
+    )
+    one_hot = jax.nn.one_hot(speed_bin, _SPEED_HIST_BINS, dtype=jnp.int32)
+    masked = jnp.where(no_vis_alive_ctrl[..., None], one_hot, jnp.int32(0))
+    tick_speed_hist = jnp.sum(masked, axis=1, dtype=jnp.int32)
+    return tick_crouch, tick_speed_hist
 
 
 def _tick_fire_reload_pitch_diagnostics(
@@ -572,6 +610,22 @@ def _optional_batch_diagnostics(
     )
 
 
+def _no_vis_crouch_and_speed_summary(
+    batch_out: _ExamBatchOut,
+    total_no_vis_alive: float,
+) -> tuple[float, float]:
+    """Summarize optional no-vis crouch fraction and median horizontal speed (u/s)."""
+    no_vis_crouch_frac = (
+        _sum_optional_f32(batch_out.no_vis_crouch_ticks) / total_no_vis_alive if total_no_vis_alive > 0.0 else 0.0
+    )
+    no_vis_median_speed_u_s = (
+        _median_speed_from_hist(np.asarray(jax.device_get(batch_out.no_vis_speed_hist), dtype=np.int32))
+        if batch_out.no_vis_speed_hist is not None
+        else 0.0
+    )
+    return no_vis_crouch_frac, no_vis_median_speed_u_s
+
+
 def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExamMetrics:
     """Transfer raw per-lane rollout vectors to host and summarize into :class:`CoreExamMetrics`."""
     won_np = np.asarray(jax.device_get(batch_out.won), dtype=np.float32)
@@ -613,6 +667,7 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         loaded_reload_frac,
         no_vis_median_pitch_deg,
     ) = _optional_batch_diagnostics(batch_out, total_alive)
+    no_vis_crouch_frac, no_vis_median_speed_u_s = _no_vis_crouch_and_speed_summary(batch_out, total_no_vis_alive)
     return CoreExamMetrics(
         win_rate=float(np.mean(won_np)),
         mean_reward=float(np.mean(rew_np)),
@@ -634,6 +689,8 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         no_vis_fire_frac=float(no_vis_fire_frac),
         loaded_reload_frac=float(loaded_reload_frac),
         no_vis_median_pitch_deg=float(no_vis_median_pitch_deg),
+        no_vis_crouch_frac=float(no_vis_crouch_frac),
+        no_vis_median_speed_u_s=float(no_vis_median_speed_u_s),
     )
 
 
@@ -660,6 +717,8 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     no_vis_fire_frac = sum(m.no_vis_fire_frac * m.episodes for m in items) / total_ep
     loaded_reload_frac = sum(m.loaded_reload_frac * m.episodes for m in items) / total_ep
     no_vis_median_pitch_deg = sum(m.no_vis_median_pitch_deg * m.episodes for m in items) / total_ep
+    no_vis_crouch_frac = sum(m.no_vis_crouch_frac * m.episodes for m in items) / total_ep
+    no_vis_median_speed_u_s = sum(m.no_vis_median_speed_u_s * m.episodes for m in items) / total_ep
     lives_ratio = kills_ep / max(deaths_ep, _LIVES_RATIO_EPS)
     return CoreExamMetrics(
         win_rate=float(win_rate),
@@ -682,6 +741,8 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         no_vis_fire_frac=float(no_vis_fire_frac),
         loaded_reload_frac=float(loaded_reload_frac),
         no_vis_median_pitch_deg=float(no_vis_median_pitch_deg),
+        no_vis_crouch_frac=float(no_vis_crouch_frac),
+        no_vis_median_speed_u_s=float(no_vis_median_speed_u_s),
     )
 
 

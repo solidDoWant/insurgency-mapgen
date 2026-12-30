@@ -34,6 +34,7 @@ from mapgen.sim.core.exams_metrics import (
     _DEFAULT_LEVEL1_STRIDE,
     _EXTREME_PITCH_DEG,
     _PITCH_HIST_BINS,
+    _SPEED_HIST_BINS,
     _VALID_EXAM_MODES,
     DEFAULT_EXAM_CONFIG,
     CoreExamConfig,
@@ -44,6 +45,7 @@ from mapgen.sim.core.exams_metrics import (
     _sees_any_enemy,
     _tick_aim_and_reload_diagnostics,
     _tick_fire_reload_pitch_diagnostics,
+    _tick_no_vis_crouch_and_speed,
     _tick_stuck_walk_counts,
 )
 from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, OrdnanceAction
@@ -137,6 +139,8 @@ class _ExamCarry(NamedTuple):
     no_vis_fire_ticks: jax.Array  # float32[B]
     loaded_reload_ticks: jax.Array  # float32[B]
     no_vis_pitch_hist: jax.Array  # int32[B, 181]
+    no_vis_crouch_ticks: jax.Array  # float32[B]
+    no_vis_speed_hist: jax.Array  # int32[B, 301]
 
 
 def _fixed_objective_l1_directive(state: SimState, tables: SimStaticTables) -> L1Directive:
@@ -726,6 +730,8 @@ def _eval_exam_rollout_jit(
         no_vis_fire_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         loaded_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
+        no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
     )
 
     tick_keys = jax.random.split(k_scan, max_ticks)
@@ -795,24 +801,27 @@ def _eval_exam_rollout_jit(
         tick_stuck, tick_walk_cmd = _tick_stuck_walk_counts(next_state, action, alive_ctrl=alive_ctrl)
         no_vis_alive_ctrl = alive_ctrl & (~_sees_any_enemy(next_state))
         tick_fire, tick_no_vis_fire, tick_loaded_reload, tick_no_vis_pitch_hist = _tick_fire_reload_pitch_diagnostics(
-            carry.state,
-            next_state,
-            action,
-            alive_ctrl=alive_ctrl,
-            no_vis_alive_ctrl=no_vis_alive_ctrl,
+            carry.state, next_state, action, alive_ctrl=alive_ctrl, no_vis_alive_ctrl=no_vis_alive_ctrl
+        )
+        tick_no_vis_crouch, tick_no_vis_speed_hist = _tick_no_vis_crouch_and_speed(
+            next_state, no_vis_alive_ctrl=no_vis_alive_ctrl
         )
         if control_full_team:
-            tick_reward = jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
-            tick_kills = jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
-            tick_team_kills = jnp.sum(out.info["team_kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
-            tick_deaths = jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count
-            tick_damage = jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+            tick_reward, tick_kills, tick_team_kills, tick_deaths, tick_damage = (
+                jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+                jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+                jnp.sum(out.info["team_kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+                jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count,
+                jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+            )
         else:
-            tick_reward = out.reward[:, controlled_agent].astype(jnp.float32)
-            tick_kills = out.info["kills"][:, controlled_agent].astype(jnp.float32)
-            tick_team_kills = out.info["team_kills"][:, controlled_agent].astype(jnp.float32)
-            tick_deaths = tick_deaths_all[:, controlled_agent]
-            tick_damage = out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32)
+            tick_reward, tick_kills, tick_team_kills, tick_deaths, tick_damage = (
+                out.reward[:, controlled_agent].astype(jnp.float32),
+                out.info["kills"][:, controlled_agent].astype(jnp.float32),
+                out.info["team_kills"][:, controlled_agent].astype(jnp.float32),
+                tick_deaths_all[:, controlled_agent],
+                out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32),
+            )
         next_carry = _ExamCarry(
             state=next_state,
             policy_hidden=next_pol_h,
@@ -841,6 +850,8 @@ def _eval_exam_rollout_jit(
             no_vis_fire_ticks=carry.no_vis_fire_ticks + tick_no_vis_fire,
             loaded_reload_ticks=carry.loaded_reload_ticks + tick_loaded_reload,
             no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
+            no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
+            no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
         )
         return next_carry, None
 
@@ -874,6 +885,8 @@ def _eval_exam_rollout_jit(
         no_vis_fire_ticks=final_carry.no_vis_fire_ticks,
         loaded_reload_ticks=final_carry.loaded_reload_ticks,
         no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
+        no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
+        no_vis_speed_hist=final_carry.no_vis_speed_hist,
     )
 
 

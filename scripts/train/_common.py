@@ -32,6 +32,7 @@ GENERATED_MAP_PREFIX: Final[str] = "mg_"
 SNAPSHOT_PREFIX: Final[str] = "snap_step_"
 BEST_SYMLINK_NAME: Final[str] = "best"
 LATEST_CHECKPOINT_NAME: Final[str] = "latest"
+LOWER_CHECKPOINT_SUBDIR: Final[str] = "lower"
 EXAMS_FILENAME: Final[str] = "exams.json"
 SUMMARY_FILENAME: Final[str] = "summary.json"
 BASELINE_CACHE_FILENAME: Final[str] = "exam_baselines.json"
@@ -153,6 +154,15 @@ def resolve_checkpoint_path(checkpoint_dir: Path, *, label: str = "checkpoint") 
     if not (resolved / "meta.json").is_file():
         raise FileNotFoundError(f"{label} does not contain meta.json: {resolved}")
     return resolved
+
+
+def resolve_nested_lower_checkpoint(checkpoint_dir: Path | None, fallback: Path) -> Path:
+    """Return ``checkpoint_dir / 'lower'`` when it holds a valid checkpoint, else ``fallback``."""
+    if checkpoint_dir is not None:
+        candidate = checkpoint_dir.expanduser() / LOWER_CHECKPOINT_SUBDIR
+        if (candidate / "meta.json").is_file():
+            return candidate.resolve()
+    return fallback
 
 
 def build_core_train_config(**kwargs: Any) -> CoreTrainConfig:
@@ -661,6 +671,8 @@ def _format_exam_entry(
             "no_vis_fire_frac": policy_m.no_vis_fire_frac,
             "loaded_reload_frac": policy_m.loaded_reload_frac,
             "no_vis_median_pitch_deg": policy_m.no_vis_median_pitch_deg,
+            "no_vis_crouch_frac": policy_m.no_vis_crouch_frac,
+            "no_vis_median_speed_u_s": policy_m.no_vis_median_speed_u_s,
             "baseline.scripted.win_rate": baselines.scripted.win_rate,
             "baseline.scripted.mean_reward": baselines.scripted.mean_reward,
             "baseline.random.win_rate": baselines.random.win_rate,

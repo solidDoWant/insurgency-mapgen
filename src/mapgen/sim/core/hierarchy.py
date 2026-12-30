@@ -92,6 +92,14 @@ from mapgen.sim.core.hierarchy_frozen import (
     policy_hidden_dim,
     validate_lower_policy_obs_dim,
 )
+from mapgen.sim.core.hierarchy_joint import (
+    JointTrainState,
+    build_lower_actor_critic,
+    build_lower_trainer_config,
+    init_joint_train_state,
+    make_joint_level1_train_step_with_params,
+    resolve_lower_num_minibatches,
+)
 from mapgen.sim.core.hierarchy_l1 import (
     _compute_hier_step_reward,  # noqa: F401
     _finalize_hier_team_step_out,  # noqa: F401
@@ -148,10 +156,13 @@ __all__ = [
     "MAX_COMMANDER_GROUPS",
     "BotOrder",
     "HierarchicalEnvState",
+    "JointTrainState",
     "L0DirectiveEnvState",
     "L1Directive",
     "blend_order_and_lower_action",
     "build_differential_lr_optimizer",
+    "build_lower_actor_critic",
+    "build_lower_trainer_config",
     "decode_commander_action",
     "decode_l1_directive",
     "decode_l1_directive_xy_yaw",
@@ -159,8 +170,10 @@ __all__ = [
     "empty_l1_directive",
     "eval_frozen_policy_per_agent",
     "eval_frozen_policy_single",
+    "init_joint_train_state",
     "l0_directive_obs_dim",
     "l1_order_obs_dim",
+    "make_joint_level1_train_step_with_params",
     "make_level1_hierarchical_env",
     "make_level2_commander_env",
     "make_level2_commander_env_from_map_spec",
@@ -171,6 +184,7 @@ __all__ = [
     "project_l1_directive_obs",
     "project_l1_directive_obs_xy_yaw",
     "project_l2_order_obs",
+    "resolve_lower_num_minibatches",
     "sample_synthetic_l1_directives",
     "validate_lower_policy_obs_dim",
     "wrap_level0_env_with_synthetic_directives",
