@@ -18,7 +18,7 @@ import re
 import shlex
 import shutil
 import struct
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,9 +29,12 @@ from mapgen.build.models import (
     DIRECTOR_CACHE_SECONDS,
     DIRECTOR_WAVE_SECONDS,
     GameRound,
+    LoadoutRefusal,
     RoundResult,
+    SlotLoadout,
     TheaterRecord,
 )
+from mapgen.build.puppet_loadout import LOADOUT_FILE, file_text, read_loadout
 from mapgen.build.puppet_rack import count_puppet_racks
 from mapgen.build.puppet_stuck import Obstacle, is_door_states_line, read_puppet_lines
 from mapgen.build.stuck import count_stuck_episodes
@@ -467,12 +470,16 @@ def write_puppet_config(
     insurgent_count: int = 0,
     rack: bool = True,
     movement_helpers: bool = False,
+    loadout: Mapping[str, SlotLoadout] | None = None,
+    loadout_theater: theater.Theater | None = None,
 ) -> None:
     """Write the puppet plugin's settings for the round server in ``server_root``, ``extra`` lines last.
 
     ``count`` is the Security puppet count, ``insurgent_count`` the Insurgent one. ``rack`` makes each puppet
     rack its firearms after a spawn or a resupply. ``movement_helpers`` is for scripted puppets only:
-    a blocked puppet walks out of the line of fire, and a stuck one jumps and steps aside.
+    a blocked puppet walks out of the line of fire, and a stuck one jumps and steps aside. ``loadout`` is what
+    the Security puppets of each squad slot buy (``mapgen.build.puppet_loadout``), and ``loadout_theater`` the
+    server's theater, which says where to buy the explosives.
 
     A round server folder shares its files with the main clone by hard links, so the old file is removed
     first: writing in place would change every round's settings.
@@ -480,6 +487,12 @@ def write_puppet_config(
     config = server_root / GAME / PUPPET_CONFIG
     config.parent.mkdir(parents=True, exist_ok=True)
     config.unlink(missing_ok=True)
+    loadout_file = server_root / GAME / LOADOUT_FILE
+    loadout_file.unlink(missing_ok=True)
+    if loadout is not None:
+        loadout_file.parent.mkdir(parents=True, exist_ok=True)
+        loadout_file.write_text(file_text(loadout, loadout_theater), encoding="utf-8")
+        extra = ["mapgen_puppet_loadout 1", *extra]
     config.write_text(
         "// Written by the build worker for this round.\n"
         f"mapgen_puppet_count {int(count)}\n"
@@ -791,6 +804,26 @@ def racks_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]])
                 counts[index] += 1
                 break
     return counts
+
+
+def loadouts_by_round(
+    lines: Sequence[str], windows: Sequence[tuple[float, float]], loadout: Mapping[str, SlotLoadout] | None
+) -> list[tuple[int | None, list[LoadoutRefusal] | None]]:
+    """What the plugin read of the puppets' kits in each ``(start, end)`` window: the spawns it read and the
+    items the puppets did not get; ``(None, None)`` without a ``loadout``. A line before the first window's
+    start counts in the first, like a rack line.
+    """
+    if loadout is None:
+        return [(None, None)] * len(windows)
+    parts: list[list[str]] = [[] for _ in windows]
+    for line in lines:
+        if (when := log_epoch(line)) is None:
+            continue
+        for part, (_, end) in zip(parts, windows, strict=True):
+            if when <= math.floor(end):
+                part.append(line)
+                break
+    return [read_loadout(part) for part in parts]
 
 
 def door_states_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -> list[list[str]]:

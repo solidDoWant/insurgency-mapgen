@@ -72,10 +72,30 @@ FailureKind = Literal[
     "nav_failed",
     "map_load_failed",
     "bot_round_failed",
+    "bad_loadout",
     "objective_check_failed",
     "engine_check_failed",
     "infrastructure",
 ]
+
+
+@dataclass
+class SlotLoadout:
+    """The items one squad slot of the Security puppets buys, by theater name (``mapgen.build.puppet_loadout``)."""
+
+    gear: list[str] = field(default_factory=list)
+    weapons: list[str] = field(default_factory=list)
+    explosives: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class LoadoutRefusal:
+    """An item that a puppet of squad slot ``slot`` asked for and did not get: ``got`` of ``wanted``."""
+
+    slot: int
+    item: str
+    wanted: int
+    got: int
 
 
 @dataclass
@@ -119,6 +139,8 @@ class BuildInput:
     puppet_model: str | None = None
     # The aim error of that model's puppets, in degrees; 0 as in its training.
     puppet_model_aim_spread: float = 0.0
+    # What the Security puppets of each squad slot buy; a slot without an entry keeps its class default.
+    puppet_loadout: dict[str, SlotLoadout] | None = None
     mode: RoundMode = "checkpoint"
     # The caller's hash of what the build compiles; the gateway compares it with the one of ``from_build``.
     spec_sha256: str | None = None
@@ -176,6 +198,7 @@ class PlaytestInput:
     puppet_strategy: dict[str, float] | None = None
     puppet_model: str | None = None
     puppet_model_aim_spread: float = 0.0
+    puppet_loadout: dict[str, SlotLoadout] | None = None
     from_build: str | None = None
     schema_version: int = SCHEMA_VERSION
 
@@ -364,6 +387,9 @@ class RoundResult:
     # Weapons the puppets racked after a spawn or a resupply (see ``mapgen.build.puppet_rack``); ``None`` in a
     # summary written before racks were counted.
     puppet_racks: int | None = None
+    # Rounds with a puppet loadout only: the puppet spawns whose kit the plugin read, and what they did not get.
+    puppet_loadout_spawns: int | None = None
+    puppet_loadout_refused: list[LoadoutRefusal] | None = None
     timescale: int = 1
     wall_minutes: float = 0.0
     # Server frame time in milliseconds, from the round's ``stats`` replies; ``None`` without a usable reply.
@@ -475,7 +501,15 @@ class PlaytestResult:
     The workflow retries it once on a fresh clone.
     """
 
-    status: Literal["ok", "unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed", "objective_check_failed"]
+    status: Literal[
+        "ok",
+        "unknown_map",
+        "nav_failed",
+        "map_load_crashed",
+        "bot_round_failed",
+        "objective_check_failed",
+        "bad_loadout",
+    ]
     nav_area_count: int | None = None
     rounds: list[RoundResult] = field(default_factory=list)
     patch_version: str | None = None

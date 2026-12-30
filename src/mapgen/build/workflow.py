@@ -57,7 +57,7 @@ MAP_LOAD_TRIES = 2
 RETRY = RetryPolicy(maximum_attempts=MAX_ATTEMPTS)
 COMPILE_RESULTS = frozenset({"compile_error", "leak"})
 PLAYTEST_RESULTS = frozenset(
-    {"unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed", "objective_check_failed"}
+    {"unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed", "objective_check_failed", "bad_loadout"}
 )
 
 
@@ -241,6 +241,7 @@ async def _play(activity: str, build: BuildInput, summary: BuildSummary) -> None
         puppet_strategy=build.puppet_strategy,
         puppet_model=build.puppet_model,
         puppet_model_aim_spread=build.puppet_model_aim_spread,
+        puppet_loadout=build.puppet_loadout,
         from_build=build.from_build,
     )
     played: PlaytestResult | None = None

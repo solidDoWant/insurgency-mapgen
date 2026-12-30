@@ -45,6 +45,7 @@
 !images/builder/sourcemod/mapgen_body.inc
 !images/builder/sourcemod/mapgen_sound.inc
 !images/builder/sourcemod/mapgen_hitgroup.inc
+!images/builder/sourcemod/mapgen_loadout.inc
 **/*.bsp
 **/*.nav
 **/*.vpk

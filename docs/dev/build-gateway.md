@@ -46,6 +46,7 @@ The gateway starts each kind of workflow on its own Temporal task queue: `mapgen
 - `puppet_strategy`: an object with one number for each parameter of an attackers' genome of `mapgen sim evolve`, inside its bounds. The default is none. The brain then plays the attackers with the layered skills and these parameters, and the option implies `puppet_intents`. The service refuses a genome with a missing, extra or out-of-bounds parameter. `request.json` records it. The CLI flag is `--puppet-strategy FILE`; see [engine confirmation](sim-confirm.md).
 - `puppet_model`: the name of a saved model of the simulator's core. The default is none. The model then plays the Security puppets (see [the puppet protocol](puppet-protocol.md#how-the-brain-plays-a-model)). The model is the folder `core-models/<name>` in the artifacts volume (see [its files](puppet-protocol.md#the-folder-of-a-model)). The gateway has no upload for it, so an operator copies it there. The option needs `puppets_security`. It excludes `puppets_insurgent`, `puppet_intents` and `puppet_strategy`. The gateway refuses a name without a folder. `request.json` records it. The CLI flag is `--puppet-model NAME`.
 - `puppet_model_aim_spread`: from 0 to 10. The default is 0. It is the aim error of the model's puppets in degrees. The CLI flag is `--puppet-model-aim-spread`.
+- `puppet_loadout`: the items that the Security puppets buy, for each squad slot. The default is none, and each puppet keeps the default of its class. The option needs `puppets_security`. See [the loadout of the puppets](#the-loadout-of-the-puppets). It has no CLI flag.
 - `timescale`: from 1 to 16. The default is 4. It speeds up the bot rounds with the server's `host_timescale` (see [the build worker](build-worker.md)).
 - `tickrate`: from 16 to 66. It is optional. If it is not set, the round server gets no `-tickrate` flag and runs at its own rate. If it is set, the server starts with `-tickrate <n>`. `request.json` records it only when it is set.
 
@@ -57,6 +58,28 @@ If the archive is good, the gateway makes the build id `build-<ULID>`. A ULID is
 {"build_id": "build-01M8QH25AYPCQ46S894VSE64K7", "schema_version": 1, "state": "queued"}
 ```
 
+### The loadout of the puppets
+
+`puppet_loadout` is an object. Its keys are squad slots, `"0"` to `"7"`. A slot without a key keeps the default of its class. A slot with a key gets only the items that you list. So list the knife too. Each slot can have these three keys:
+
+- `gear`: a list of theater names of gear, at most 7.
+- `weapons`: a list of theater names of weapons, at most 8.
+- `explosives`: an object from the theater name of an explosive to the number the puppet carries, from 1 to 8.
+
+```json
+{"puppets_security": 8,
+ "puppet_loadout": {
+   "2": {"gear": ["sec_heavy_armor", "sec_chest_carrier"],
+         "weapons": ["weapon_kabar", "weapon_m16a4"],
+         "explosives": {"weapon_m18": 1, "weapon_m67": 2}}}}
+```
+
+The gateway refuses these: a key that is not a slot, an empty slot, a name that appears two times in one slot, and a count outside its limits. The worker then compares the names with the theater of the server, before the rounds. These fail the run with `bad_loadout`: an unknown name, an item in the wrong list, and a count that the gear of the slot cannot give.
+
+A count is the number carried, not the number of buys. Each buy takes the next explosive place. In the stock theater, a chest carrier holds one more explosive in its second place. So with a carrier, one explosive gives 1 and two buys of it give 3. To carry 2 M67, list one other explosive too, for example `{"weapon_m18": 1, "weapon_m67": 2}`. The plugin then buys the smoke first and one M67 into the second place. A chest rig has no extra place, so it gives 2 M67 with two buys. The worker takes the order of the buys from the `extra_ammo` of the gear.
+
+The plugin buys the items as a player does, so the game checks class, slot and supply. An item that the game refuses does not stop the round. The round's summary has it in `puppet_loadout_refused` (see [the build summary](../user/build-summary.md)). The option buys no weapon upgrades, so the weapons have no sights and no attachments. `request.json` records the option.
+
 ## Start a baseline
 
 A baseline plays a stock map with the nav file that ships with the game. Scenario checks compare the stuck rate of our maps with it. A baseline has no compile step and no `nav_generate` step.
@@ -64,7 +87,7 @@ A baseline plays a stock map with the nav file that ships with the game. Scenari
 `POST /baselines` takes a JSON object as the request body. It uses the same token and the same 50 MB limit as `POST /builds`. The object holds these keys:
 
 - `map`: the name of a stock map in the server copy, for example `ministry_coop`. It uses lowercase letters, digits and `_` only, and it cannot start with `mg_`. This key is required.
-- `rounds`, `round_minutes`, `bots_per_team`, `insurgent_bots`, `timescale`, `tickrate`, `director`, `director_wave_seconds`, `director_cache_range`, `director_cache_seconds`, `director_security_bots`, `puppets`, `puppets_security`, `puppets_insurgent`, `puppet_fire`, `puppet_hold`, `puppet_rack`, `puppet_charges`, `puppet_intents`, `puppet_strategy`, `puppet_model` and `puppet_model_aim_spread`: the same values and limits as in `options.json`.
+- `rounds`, `round_minutes`, `bots_per_team`, `insurgent_bots`, `timescale`, `tickrate`, `director`, `director_wave_seconds`, `director_cache_range`, `director_cache_seconds`, `director_security_bots`, `puppets`, `puppets_security`, `puppets_insurgent`, `puppet_fire`, `puppet_hold`, `puppet_rack`, `puppet_charges`, `puppet_intents`, `puppet_strategy`, `puppet_model`, `puppet_model_aim_spread` and `puppet_loadout`: the same values and limits as in `options.json`.
 - `mode`: `checkpoint` (the default) or `push`. `push` starts the stock map in its PvP Push mode, for example `{"map": "ministry", "mode": "push", "rounds": 1}` (send the non-coop name, because the server starts `<map> push`). Push is for stock maps only, so a generated map (`mg_` name) is refused with 400. The recipe is in [build-worker.md](build-worker.md).
 
 The gateway refuses any other body with 400 and stores nothing. If the body is good, the gateway makes a build id, writes `request.json` with `"kind": "baseline"` to the build's folder and starts the `Baseline` workflow. It returns 202 with the same JSON as `POST /builds`. You read the baseline with `GET /builds/<build id>`.

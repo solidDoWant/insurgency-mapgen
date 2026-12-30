@@ -40,6 +40,7 @@ import re
 import shutil
 import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Annotated, Any, cast
@@ -54,6 +55,7 @@ from ulid import ULID
 
 from mapgen.build import engine_check as ec
 from mapgen.build import plugin_source as ps
+from mapgen.build import puppet_loadout as pl
 from mapgen.build.metrics import request_metrics, trace_metrics
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
@@ -184,6 +186,9 @@ def _merged_puppet_counts(options: BuildOptions | BaselineRequest) -> None:
             "puppets_insurgent must be less than the Insurgent count (insurgent_bots, else bots_per_team):"
             " the bots fill the other places"
         )
+    pl.check_slots(options.puppet_loadout)
+    if options.puppet_loadout is not None and not options.puppets:
+        raise ValueError("puppet_loadout gives Security puppets their items: it needs puppets_security")
     if options.puppet_model is None:
         if options.puppet_model_aim_spread:
             raise ValueError("puppet_model_aim_spread needs puppet_model")
@@ -241,6 +246,7 @@ class BuildOptions(pydantic.BaseModel):
     puppet_strategy: dict[str, float] | None = None
     puppet_model: str | None = pydantic.Field(default=None, pattern=CORE_MODEL_NAME)
     puppet_model_aim_spread: float = pydantic.Field(default=0.0, ge=0.0, le=PUPPET_AIM_SPREAD_MAX)
+    puppet_loadout: dict[str, pl.SlotLoadoutOptions] | None = None
 
     @pydantic.field_validator("puppet_strategy")
     @classmethod
@@ -307,6 +313,7 @@ class BaselineRequest(pydantic.BaseModel):
     puppet_strategy: dict[str, float] | None = None
     puppet_model: str | None = pydantic.Field(default=None, pattern=CORE_MODEL_NAME)
     puppet_model_aim_spread: float = pydantic.Field(default=0.0, ge=0.0, le=PUPPET_AIM_SPREAD_MAX)
+    puppet_loadout: dict[str, pl.SlotLoadoutOptions] | None = None
 
     @pydantic.field_validator("puppet_strategy")
     @classmethod
@@ -771,6 +778,11 @@ async def _healthz(request: web.Request) -> web.Response:
     return _json(body, 200 if up and loaded else 503)
 
 
+def _build_fields(options: BuildOptions) -> dict[str, Any]:
+    """The fields of ``BuildInput`` that an upload's options give."""
+    return options.model_dump() | {"puppet_loadout": pl.loadout_input(options.puppet_loadout)}
+
+
 async def _post_build(request: web.Request) -> web.Response:
     try:
         data = await request.read()
@@ -793,7 +805,7 @@ async def _post_build(request: web.Request) -> web.Response:
         store_upload(folder, files)
     except UploadError as exc:
         return _error(400, str(exc))
-    return await _start(request, "BuildMap", folder, BuildInput(build_id=build_id, **options.model_dump()))
+    return await _start(request, "BuildMap", folder, BuildInput(build_id=build_id, **_build_fields(options)))
 
 
 async def _post_baseline(request: web.Request) -> web.Response:
@@ -834,6 +846,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         puppet_strategy=baseline.puppet_strategy,
         puppet_model=baseline.puppet_model,
         puppet_model_aim_spread=baseline.puppet_model_aim_spread,
+        puppet_loadout=pl.loadout_input(baseline.puppet_loadout),
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
@@ -936,6 +949,8 @@ def _puppet_record(build: BuildInput) -> dict[str, object]:
     if build.puppet_model is not None:
         stored["puppet_model"] = build.puppet_model
         stored["puppet_model_aim_spread"] = build.puppet_model_aim_spread
+    if build.puppet_loadout is not None:
+        stored["puppet_loadout"] = {slot: asdict(items) for slot, items in build.puppet_loadout.items()}
     return stored
 
 
