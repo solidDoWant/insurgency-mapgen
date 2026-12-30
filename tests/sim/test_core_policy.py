@@ -473,7 +473,9 @@ def test_the_capture_zone_reads_as_in_core(
         objective = replace(o.objective, contested=contested, is_cache=is_cache)
         seen.append(replace(o, body=replace(o.body, in_zone=inside), objective=objective))
     game = np.asarray(input_vectors(seen, TEAM_SECURITY, spec._replace(tables=tables), model))
-    assert game == pytest.approx(core, abs=1e-4)
+    missing = set(missing_inputs(RAYS))
+    keep = [i for i in range(core.shape[1]) if i not in missing]
+    assert game[:, keep] == pytest.approx(core[:, keep], abs=1e-4)
 
 
 def test_teammates_change_only_their_own_inputs(spec: MapSpec, model: CoreModel, situation: SimState) -> None:

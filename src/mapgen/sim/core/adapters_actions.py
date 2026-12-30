@@ -114,7 +114,7 @@ def flat_binary_action_indices(action_dim: int = FLAT_ACTION_DIM) -> tuple[int, 
     """Return sorted binary trigger channel indices for a flat bot action vector of width ``action_dim``.
 
     Includes :data:`FLAT_BINARY_ACTION_INDICES` plus any appended binary trigger channels
-    (such as pickup trigger at index 24 or gear toggles).
+    (such as pickup trigger at index 25 or gear toggles; indices 16..24 are the 9-way ordnance choice).
     """
     if action_dim < FLAT_ACTION_DIM:
         raise ValueError(f"action_dim must be >= {FLAT_ACTION_DIM}, got {action_dim}")

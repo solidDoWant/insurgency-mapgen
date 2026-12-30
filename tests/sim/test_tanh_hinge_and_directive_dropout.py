@@ -278,14 +278,14 @@ def test_synthetic_directive_dropout_drops_lanes_and_zeros_obs_channels() -> Non
     active_25 = float(np.mean(np.asarray(state_25.directive.has_directive[:, 0])))
     assert active_25 < active_0
 
-    # Every inactive lane has all 8 trailing directive obs channels identically zero; active lanes have channel 0 == 1.
+    # Every inactive lane has all trailing directive obs channels identically zero; active lanes have non-zero obs.
     dir_obs_25 = np.asarray(obs_25[:, -L1_DIRECTIVE_DIM:])
     inactive_mask = ~np.asarray(state_25.directive.has_directive[:, 0])
     active_mask = np.asarray(state_25.directive.has_directive[:, 0])
     assert np.any(inactive_mask)
     assert np.any(active_mask)
     np.testing.assert_array_equal(dir_obs_25[inactive_mask], np.zeros_like(dir_obs_25[inactive_mask]))
-    np.testing.assert_allclose(dir_obs_25[active_mask, 0], 1.0, atol=1e-6)
+    assert np.all(np.any(dir_obs_25[active_mask] != 0.0, axis=-1))
 
     # Confirm project_l1_directive_obs also zeroes dropped lanes directly.
     proj = np.asarray(
@@ -298,7 +298,7 @@ def test_synthetic_directive_dropout_drops_lanes_and_zeros_obs_channels() -> Non
         )
     )
     np.testing.assert_array_equal(proj[~has_dir_lane], np.zeros_like(proj[~has_dir_lane]))
-    np.testing.assert_allclose(proj[has_dir_lane, :, 0], 1.0, atol=1e-6)
+    np.testing.assert_allclose(proj[has_dir_lane, :, 5], 0.75, atol=1e-6)
 
     # directive_dropout_prob=1.0 zeroes all lanes on reset AND on directive renewal tick.
     state_100, obs_100 = jax.jit(reset_100)(jax.random.key(21), map_spec.tables)

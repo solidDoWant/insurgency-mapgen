@@ -319,9 +319,10 @@ def agent_ordnance_stock(
     agents: AgentState,
     pickups: PickupState | None = None,
 ) -> jax.Array:
-    """Return per-agent carried stock ``int16[B, A, NUM_ORD_KINDS]`` across frags, pickups, and underbarrels."""
-    shape = (*agents.alive.shape, NUM_ORD_KINDS)
-    base = pickups.grenade_stock.astype(jnp.int16) if pickups is not None else jnp.zeros(shape, dtype=jnp.int16)
+    """Return per-agent carried stock ``int16[B, A, NUM_ORD_KINDS]`` across agent stock, frags, pickups, and UGLs."""
+    base = agents.ordnance_stock.astype(jnp.int16)
+    if pickups is not None:
+        base = jnp.maximum(base, pickups.grenade_stock.astype(jnp.int16))
     stock = base.at[..., ORD_FRAG].set(jnp.maximum(base[..., ORD_FRAG], agents.frag_stock.astype(jnp.int16)))
     ub_ord = underbarrel_ordnance_kind(agents.weapon.underbarrel_kind)
     ub_ammo = jnp.maximum(agents.weapon.underbarrel_ammo.astype(jnp.int16), jnp.int16(0))
@@ -475,12 +476,13 @@ def _spawn_ordnance(
     et: ExplosivesTables,
     *,
     pickups: PickupState | None = None,
+    enforce_all_stocks: bool = False,
 ) -> tuple[WorldDynamicState, jax.Array, jax.Array]:
     """Insert newly thrown/launched ordnance into free ``ordnance_*`` pool slots.
 
     Returns ``(updated_world, agent_threw[B, A], slot_filled[B, K_ord])``.
     """
-    if pickups is None:
+    if pickups is None and not enforce_all_stocks:
         is_frag = action.throw_kind == jnp.int8(ORD_FRAG)
         has_stock = (~is_frag) | (agents.frag_stock > jnp.int16(0))
     else:
@@ -1488,8 +1490,8 @@ def _consume_ordnance_stocks(
     *,
     agent_threw: jax.Array,
     throw_kind: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, PickupState | None]:
-    """Decrement carried frag, underbarrel, and pickup ordnance stocks for newly deployed items."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, PickupState | None]:
+    """Decrement carried frag, per-kind ordnance, underbarrel, and pickup stocks for newly deployed items."""
     deployed_kind = jnp.where(agent_threw, throw_kind.astype(jnp.int8), jnp.int8(ORD_NONE))
     threw_frag = deployed_kind == jnp.int8(ORD_FRAG)
     new_frag_stock = jnp.where(
@@ -1509,20 +1511,22 @@ def _consume_ordnance_stocks(
         jnp.maximum(agents.weapon.underbarrel_ammo - jnp.int16(1), jnp.int16(0)),
         agents.weapon.underbarrel_ammo,
     ).astype(jnp.int16)
+    safe_dep = jnp.clip(deployed_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
+    decr_oh = jax.nn.one_hot(safe_dep, NUM_ORD_KINDS, dtype=jnp.int16)
+    decr_mask = (agent_threw & (~used_ub))[..., None]
+    decr_delta = jnp.where(decr_mask, decr_oh, jnp.int16(0))
+    new_ord_stock = jnp.maximum(agents.ordnance_stock.astype(jnp.int16) - decr_delta, jnp.int16(0)).astype(jnp.int16)
+    new_ord_stock = new_ord_stock.at[..., ORD_FRAG].set(
+        jnp.where(threw_frag, jnp.minimum(new_ord_stock[..., ORD_FRAG], new_frag_stock), new_ord_stock[..., ORD_FRAG])
+    )
     new_pickups: PickupState | None = pickups
     if pickups is not None:
-        safe_dep = jnp.clip(deployed_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
-        decr_oh = jax.nn.one_hot(safe_dep, NUM_ORD_KINDS, dtype=jnp.int16)
-        decr_mask = (agent_threw & (~used_ub))[..., None]
-        next_gstock = jnp.maximum(
-            pickups.grenade_stock.astype(jnp.int16) - jnp.where(decr_mask, decr_oh, jnp.int16(0)),
-            jnp.int16(0),
-        ).astype(jnp.int16)
+        next_gstock = jnp.maximum(pickups.grenade_stock.astype(jnp.int16) - decr_delta, jnp.int16(0)).astype(jnp.int16)
         next_gstock = next_gstock.at[..., ORD_FRAG].set(
             jnp.where(threw_frag, jnp.minimum(next_gstock[..., ORD_FRAG], new_frag_stock), next_gstock[..., ORD_FRAG])
         )
         new_pickups = pickups._replace(grenade_stock=next_gstock)
-    return deployed_kind, new_frag_stock, new_ub_ammo, new_pickups
+    return deployed_kind, new_frag_stock, new_ord_stock, new_ub_ammo, new_pickups
 
 
 def step_explosives(  # noqa: PLR0917
@@ -1538,6 +1542,7 @@ def step_explosives(  # noqa: PLR0917
     stage_idx: jax.Array | None = None,
     attacking_team: int | None = None,
     pickups: PickupState | None = None,
+    enforce_all_stocks: bool = False,
 ) -> ExplosivesStepOut:
     """Advance ordnance pools, clouds, blasts, flashes, and fire DoT for one tick.
 
@@ -1564,7 +1569,9 @@ def step_explosives(  # noqa: PLR0917
     k_spawn, k_flight = jax.random.split(key)
 
     # 1. Spawn newly thrown/launched ordnance into free pool slots.
-    world_spawned, agent_threw, just_spawned = _spawn_ordnance(k_spawn, world, agents, action, et, pickups=pickups)
+    world_spawned, agent_threw, just_spawned = _spawn_ordnance(
+        k_spawn, world, agents, action, et, pickups=pickups, enforce_all_stocks=enforce_all_stocks
+    )
 
     # 2. Precompute fuse countdown, prior flight ticks, impact-sticking mask, and periodic rocket wobble.
     fuse_ticked, prior_ticks, stick_on_impact = _compute_fuse_and_arming(world_spawned, et)
@@ -1682,7 +1689,7 @@ def step_explosives(  # noqa: PLR0917
         agents,
         died,
     )
-    deployed_kind, new_frag_stock, new_ub_ammo, new_pickups = _consume_ordnance_stocks(
+    deployed_kind, new_frag_stock, new_ord_stock, new_ub_ammo, new_pickups = _consume_ordnance_stocks(
         agents,
         pickups,
         agent_threw=agent_threw,
@@ -1700,6 +1707,7 @@ def step_explosives(  # noqa: PLR0917
         alive=new_alive,
         weapon=agents.weapon._replace(underbarrel_ammo=new_ub_ammo),
         frag_stock=new_frag_stock,
+        ordnance_stock=new_ord_stock,
         throw_busy_timer=new_throw_busy,
     )
 

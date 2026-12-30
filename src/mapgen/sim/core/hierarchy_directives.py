@@ -40,20 +40,20 @@ from mapgen.sim.env_contract import (
 
 # Goal-conditioned hierarchy version and directive/order dimensions.
 HIERARCHY_VERSION: Final[int] = 2
-L1_UTILITY_SLICE: Final[tuple[int, int]] = (5, 5 + NUM_ORD_KINDS)
-L1_ACTION_DIM: Final[int] = 5 + NUM_ORD_KINDS
+L1_UTILITY_SLICE: Final[tuple[int, int]] = (4, 4 + NUM_ORD_KINDS)
+L1_ACTION_DIM: Final[int] = 4 + NUM_ORD_KINDS
 LEGACY_L1_ACTION_DIM: Final[int] = 6
-L1_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = (0,)
+L1_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = ()
 L1_CATEGORICAL_ACTION_SLICES: Final[tuple[tuple[int, int], ...]] = (L1_UTILITY_SLICE,)
-L1_DIRECTIVE_DIM: Final[int] = 7 + (NUM_ORD_KINDS - 1)
+L1_DIRECTIVE_DIM: Final[int] = 6 + (NUM_ORD_KINDS - 1)
 LEGACY_L1_DIRECTIVE_DIM: Final[int] = 8
 L1_TARGET_SCALE: Final[float] = 1024.0
 L2_ORDER_DIM: Final[int] = 10
 L2_ORDER_DIST_SCALE: Final[float] = 2048.0
 
 # Synthetic L1 directive sampling proportions for standalone L0 goal-conditioned training.
-_SYNTH_NO_DIRECTIVE_PROB: Final[float] = 0.30
-_SYNTH_TACTICAL_DIRECTIVE_PROB: Final[float] = 0.35
+_SYNTH_NO_DIRECTIVE_PROB: Final[float] = 0.0
+_SYNTH_TACTICAL_DIRECTIVE_PROB: Final[float] = 0.55
 
 # Composable Team Commander action space layout in [-1.0, 1.0]:
 #   [0]                                 : keep_or_change (> 0.0 applies new orders, <= 0.0 keeps active orders)
@@ -211,16 +211,15 @@ def decode_l1_directive_xy_yaw(
     fwd_xy = jnp.stack([cos_y, sin_y], axis=-1)
     right_xy = jnp.stack([sin_y, -cos_y], axis=-1)
 
-    has_directive = act[..., 0] > jnp.float32(0.0)
-    move_fwd_rel = act[..., 1]
-    move_right_rel = act[..., 2]
+    has_directive = jnp.ones(act.shape[:-1], dtype=jnp.bool_)
+    move_fwd_rel = act[..., 0]
+    move_right_rel = act[..., 1]
     offset_xy = (move_fwd_rel[..., None] * fwd_xy + move_right_rel[..., None] * right_xy) * jnp.float32(L1_TARGET_SCALE)
     target_xy = (pos + offset_xy).astype(jnp.float32)
-    watch_yaw = wrap_yaw(yaw_f + act[..., 3] * jnp.float32(180.0)).astype(jnp.float32)
-    urgency = jnp.clip(jnp.float32(0.5) * (act[..., 4] + jnp.float32(1.0)), jnp.float32(0.0), jnp.float32(1.0))
+    watch_yaw = wrap_yaw(yaw_f + act[..., 2] * jnp.float32(180.0)).astype(jnp.float32)
+    urgency = jnp.clip(jnp.float32(0.5) * (act[..., 3] + jnp.float32(1.0)), jnp.float32(0.0), jnp.float32(1.0))
     u_start, u_end = L1_UTILITY_SLICE
-    raw_kind = jnp.argmax(act[..., u_start:u_end], axis=-1).astype(jnp.int8)
-    utility_kind = jnp.where(has_directive, raw_kind, jnp.int8(ORD_NONE)).astype(jnp.int8)
+    utility_kind = jnp.argmax(act[..., u_start:u_end], axis=-1).astype(jnp.int8)
     utility_intent = utility_kind > jnp.int8(ORD_NONE)
     return L1Directive(
         has_directive=has_directive,
@@ -252,7 +251,6 @@ def project_l1_directive_obs_xy_yaw(
     right_xy = jnp.stack([sin_y, -cos_y], axis=-1)
 
     active = directive.has_directive.astype(jnp.bool_)
-    active_f = active.astype(jnp.float32)
 
     diff_xy = directive.target_xy.astype(jnp.float32) - pos
     dist = jnp.linalg.norm(diff_xy, axis=-1)
@@ -287,7 +285,6 @@ def project_l1_directive_obs_xy_yaw(
 
     scalars = jnp.stack(
         [
-            active_f,
             move_dir_fwd,
             move_dir_right,
             move_dist_norm,
@@ -300,9 +297,30 @@ def project_l1_directive_obs_xy_yaw(
     return jnp.concatenate([scalars, util_one_hot], axis=-1).astype(jnp.float32)
 
 
+def project_l1_directive_obs_xy_yaw_v5(
+    directive: L1Directive,
+    pos_xy: jax.Array,
+    yaw: jax.Array,
+) -> jax.Array:
+    """Project a world-anchored :class:`L1Directive` into legacy v5 8-dim body-frame observation."""
+    v6 = project_l1_directive_obs_xy_yaw(directive, pos_xy, yaw)
+    active_f = directive.has_directive.astype(jnp.float32)[..., None]
+    util_any = jnp.where(
+        directive.has_directive.astype(jnp.bool_),
+        (directive.utility_kind > jnp.int8(ORD_NONE)).astype(jnp.float32),
+        jnp.float32(0.0),
+    )[..., None]
+    return jnp.concatenate([active_f, v6[..., :6], util_any], axis=-1).astype(jnp.float32)
+
+
 def project_l1_directive_obs(directive: L1Directive, agents: Any) -> jax.Array:
-    """Re-project a world-anchored :class:`L1Directive` into ``agents`` body frame ``float32[B, A, 8]``."""
+    """Re-project a world-anchored :class:`L1Directive` into ``agents`` body frame ``float32[B, A, 14]``."""
     return project_l1_directive_obs_xy_yaw(directive, agents.pos[..., :2], agents.yaw)
+
+
+def project_l1_directive_obs_v5(directive: L1Directive, agents: Any) -> jax.Array:
+    """Re-project a world-anchored :class:`L1Directive` into legacy v5 ``float32[B, A, 8]``."""
+    return project_l1_directive_obs_xy_yaw_v5(directive, agents.pos[..., :2], agents.yaw)
 
 
 def project_l2_order_obs(order: BotOrder, agents: Any) -> jax.Array:
@@ -500,26 +518,34 @@ def detect_deployed_ordnance_kind(
     controlled_agent: int | None = None,
 ) -> jax.Array:
     """Detect the ``int8[B, A]`` ordnance kind (``0..8``) deployed by each agent on this tick."""
-    batch_size, num_agents = prev_state.agents.alive.shape
+    _batch_size, num_agents = prev_state.agents.alive.shape
     frag_decr = next_state.agents.frag_stock.astype(jnp.int32) < prev_state.agents.frag_stock.astype(jnp.int32)
-    ub_decr = next_state.agents.weapon.underbarrel_ammo.astype(
-        jnp.int32
-    ) < prev_state.agents.weapon.underbarrel_ammo.astype(jnp.int32)
+    ub_decr = (
+        (
+            next_state.agents.weapon.underbarrel_ammo.astype(jnp.int32)
+            < prev_state.agents.weapon.underbarrel_ammo.astype(jnp.int32)
+        )
+        & (next_state.agents.weapon.underbarrel_kind == prev_state.agents.weapon.underbarrel_kind)
+        & (next_state.agents.weapon.weapon_id == prev_state.agents.weapon.weapon_id)
+    )
     ub_ord = underbarrel_ordnance_kind(prev_state.agents.weapon.underbarrel_kind)
 
+    ag_stock_decr = next_state.agents.ordnance_stock[:, :, 1:NUM_ORD_KINDS].astype(
+        jnp.int32
+    ) < prev_state.agents.ordnance_stock[:, :, 1:NUM_ORD_KINDS].astype(jnp.int32)
     if prev_state.pickups is not None and next_state.pickups is not None:
-        stock_decr = next_state.pickups.grenade_stock[:, :, 1:NUM_ORD_KINDS].astype(
+        pk_stock_decr = next_state.pickups.grenade_stock[:, :, 1:NUM_ORD_KINDS].astype(
             jnp.int32
         ) < prev_state.pickups.grenade_stock[:, :, 1:NUM_ORD_KINDS].astype(jnp.int32)
-        any_stock_decr = jnp.any(stock_decr, axis=-1)
-        stock_kind = jnp.where(
-            any_stock_decr,
-            jnp.argmax(stock_decr.astype(jnp.int32), axis=-1).astype(jnp.int8) + jnp.int8(1),
-            jnp.int8(ORD_NONE),
-        )
+        stock_decr = ag_stock_decr | pk_stock_decr
     else:
-        any_stock_decr = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
-        stock_kind = jnp.zeros((batch_size, num_agents), dtype=jnp.int8)
+        stock_decr = ag_stock_decr
+    any_stock_decr = jnp.any(stock_decr, axis=-1)
+    stock_kind = jnp.where(
+        any_stock_decr,
+        jnp.argmax(stock_decr.astype(jnp.int32), axis=-1).astype(jnp.int8) + jnp.int8(1),
+        jnp.int8(ORD_NONE),
+    )
 
     newly_spawned = (~prev_state.world.ordnance_active) & next_state.world.ordnance_active
     agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :, None]
@@ -560,13 +586,15 @@ def _directive_utility_obedience_term(
     has_dir: jax.Array,
     target_xy: jax.Array,
     utility_kind: jax.Array,
+    next_pitch: jax.Array | None = None,
     already_fulfilled: jax.Array | None = None,
 ) -> jax.Array:
     """Compute unscaled per-agent typed ordnance obedience reward for active L1 directives.
 
     When ``has_dir`` is True and an agent deploys ordnance (``deployed_kind > 0``):
-    - ``utility_kind > 0`` and ``deployed_kind == utility_kind``: ``+0.25 * max(cos(yaw_err), 0)``
-      (at most once per directive when ``already_fulfilled`` is tracked; subsequent throws get 0.0)
+    - ``utility_kind > 0`` and ``deployed_kind == utility_kind``: ``+0.25 * aim_align``
+      (at most once per directive when ``already_fulfilled`` is tracked; zeroed if aimed
+      straight down at feet with ``next_pitch < -45 deg``)
     - ``utility_kind > 0`` and ``deployed_kind != utility_kind``: ``-0.08`` (wrong utility item)
     - ``utility_kind == 0``: ``-0.05`` (uncommanded deployment)
     """
@@ -586,6 +614,14 @@ def _directive_utility_obedience_term(
         jnp.maximum(jnp.cos(throw_yaw_err), jnp.float32(0.0)),
         jnp.float32(1.0),
     )
+    if next_pitch is not None:
+        pitch_f = next_pitch.astype(jnp.float32)
+        pitch_align = jnp.where(
+            pitch_f < jnp.float32(-45.0),
+            jnp.float32(0.0),
+            jnp.maximum(jnp.cos(jnp.deg2rad(pitch_f)), jnp.float32(0.0)),
+        )
+        aim_align = aim_align * pitch_align
     can_reward = (
         jnp.ones_like(exact_match, dtype=jnp.bool_)
         if already_fulfilled is None
@@ -696,6 +732,7 @@ def _directive_obedience_shaping(
         deployed_kind,
         next_pos_xy=next_xy,
         next_yaw=next_ag.yaw[:, controlled_agent],
+        next_pitch=pitch_deg,
         has_dir=has_dir,
         target_xy=target_xy,
         utility_kind=directive.utility_kind[:, controlled_agent],

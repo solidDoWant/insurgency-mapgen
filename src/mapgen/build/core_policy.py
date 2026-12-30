@@ -519,11 +519,31 @@ def _load_lower(path: Path, level: str, rays: int, dt: float, digest: object) ->
     return lower
 
 
+def is_legacy_v5_model(model: CoreModel) -> bool:
+    """Whether ``model`` uses the legacy v5 observation layout (no 7-dim ordnance stock block)."""
+    meta = model.policy.meta
+    layout = _named(meta, "obs_layout_version")
+    if layout is not None:
+        return layout == LEGACY_OBS_LAYOUT_VERSION
+    caps = BucketCaps(rays=model.rays)
+    v6_sizes = _allowed_puppet_sizes(model.level, caps, is_legacy_v5=False)
+    return int(meta["obs_dim"]) not in v6_sizes
+
+
 def takes_directive(lower: CoreModel, own_inputs: int) -> bool:
-    """Whether the level-0 model reads a directive of level 1. Its inputs come after its `own_inputs` ones, or after
-    those of a pick-up order too, which `_without_pickup_orders_and_l1_directive` then puts between them."""
-    more = int(lower.policy.meta["obs_dim"]) - own_inputs
-    return more in (L1_DIRECTIVE_DIM, PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM)
+    """Whether the level-0 model reads a directive of level 1.
+
+    Dispatches strictly on ``is_legacy_v5_model(lower)`` so colliding v5/v6 obs widths
+    (e.g. v5+pickup+directive vs v6+directive) are never misclassified.
+    """
+    if is_legacy_v5_model(lower):
+        base = own_inputs - ORDNANCE_STOCK_OBS_DIM
+        dir_dim = LEGACY_L1_DIRECTIVE_DIM
+    else:
+        base = own_inputs
+        dir_dim = L1_DIRECTIVE_DIM
+    more = int(lower.policy.meta["obs_dim"]) - base
+    return more in (dir_dim, PICKUP_ORDER_OBS_DIM + dir_dim)
 
 
 def _remap_legacy_flat_action(act: jax.Array) -> jax.Array:
@@ -536,12 +556,12 @@ def _remap_legacy_flat_action(act: jax.Array) -> jax.Array:
 
 
 def _remap_legacy_l1_action(act: jax.Array) -> jax.Array:
-    """Remap legacy 6-dim L1 directive actions to the 14-dim 9-way utility_kind layout."""
+    """Remap legacy 6-dim L1 directive actions to the 13-dim 9-way utility_kind layout."""
     act6 = act[..., :LEGACY_L1_ACTION_DIM]
     wants_frag = (act6[..., 0] > jnp.float32(0.0)) & (act6[..., 5] > jnp.float32(0.0))
     util_code = jnp.where(wants_frag, jnp.int32(ORD_FRAG), jnp.int32(ORD_NONE))
     util_oh = jax.nn.one_hot(util_code, NUM_ORD_KINDS, dtype=act6.dtype)
-    return jnp.concatenate([act6[..., 0:5], util_oh], axis=-1)
+    return jnp.concatenate([act6[..., 1:5], util_oh], axis=-1)
 
 
 def _with_legacy_v5_obs_strip(

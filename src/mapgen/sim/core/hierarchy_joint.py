@@ -49,6 +49,7 @@ from mapgen.sim.core.checkpoint import (
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
 )
+from mapgen.sim.core.explosives import ORD_NONE, ordnance_action_mask
 from mapgen.sim.core.hierarchy_directives import (
     _DIRECTIVE_MOVE_DELTA_CLIP,
     _NO_VIS_EXTREME_PITCH_PENALTY,
@@ -69,6 +70,7 @@ from mapgen.sim.core.hierarchy_directives import (
 from mapgen.sim.core.hierarchy_frozen import (
     _align_lower_obs,
     policy_hidden_dim,
+    policy_obs_layout_version,
     validate_lower_policy_obs_dim,
 )
 from mapgen.sim.core.hierarchy_l1 import (
@@ -83,6 +85,7 @@ from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import TEAM_NONE, SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import (
+    OBS_LAYOUT_VERSION,
     _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
@@ -172,6 +175,7 @@ class _LowerTickSample(NamedTuple):
     truncated: jax.Array  # [policy_batch] bool
     prev_done: jax.Array  # [policy_batch] bool
     valid_mask: jax.Array  # [policy_batch] bool
+    ord_mask: jax.Array  # [policy_batch, NUM_ORD_KINDS] bool
 
 
 class _LowerChunkBatch(NamedTuple):
@@ -186,6 +190,7 @@ class _LowerChunkBatch(NamedTuple):
     returns: jax.Array  # [stride, num_chunks]
     prev_done: jax.Array  # [stride, num_chunks]
     valid_mask: jax.Array  # [stride, num_chunks]
+    ord_mask: jax.Array  # [stride, num_chunks, NUM_ORD_KINDS]
     hidden_init: jax.Array  # [num_chunks, lower_h_dim]
 
 
@@ -320,8 +325,9 @@ def _lower_directive_move_and_utility_shaping(
     directive_utility_reward: float,
     n_att: int | None,
     controlled_agent: int,
-) -> jax.Array:
-    """Compute per-agent world-XY progress and ``utility_intent`` frag obedience for unfrozen L0."""
+    already_fulfilled: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute per-agent world-XY progress and typed utility obedience for unfrozen L0."""
     prev_ag, next_ag = prev_state.agents, next_state.agents
     sl: slice | int = slice(None, n_att) if n_att is not None else controlled_agent
     has_dir = directive.has_directive[:, sl]
@@ -347,17 +353,22 @@ def _lower_directive_move_and_utility_shaping(
         move_rew = zero
     if directive_utility_reward > 0.0:
         deployed_kind = detect_deployed_ordnance_kind(prev_state, next_state)[:, sl]
+        uk = directive.utility_kind[:, sl]
         util_rew = jnp.float32(directive_utility_reward) * _directive_utility_obedience_term(
             deployed_kind,
             next_pos_xy=next_xy,
             next_yaw=next_ag.yaw[:, sl].astype(jnp.float32),
             has_dir=has_dir,
             target_xy=target_xy,
-            utility_kind=directive.utility_kind[:, sl],
+            utility_kind=uk,
+            already_fulfilled=already_fulfilled,
+            next_pitch=next_ag.pitch[:, sl].astype(jnp.float32),
         )
+        matched_util = has_dir & (uk > jnp.int8(ORD_NONE)) & (deployed_kind == uk)
     else:
         util_rew = zero
-    return (move_rew + util_rew).astype(jnp.float32)
+        matched_util = jnp.zeros(has_dir.shape, dtype=jnp.bool_)
+    return (move_rew + util_rew).astype(jnp.float32), matched_util
 
 
 def _lower_watch_yaw_and_pitch_shaping(
@@ -371,7 +382,8 @@ def _lower_watch_yaw_and_pitch_shaping(
     directive_utility_reward: float = 0.0,
     n_att: int | None = None,
     controlled_agent: int = 0,
-) -> jax.Array:
+    already_fulfilled: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
     """Compute per-agent directive-obedience, watch-yaw, speed, and pitch shaping for unfrozen L0."""
     prev_ag, next_ag = prev_state.agents, next_state.agents
     sl: slice | int = slice(None, n_att) if n_att is not None else controlled_agent
@@ -422,8 +434,8 @@ def _lower_watch_yaw_and_pitch_shaping(
         )
     else:
         speed_rew = jnp.zeros_like(pitch_deg)
-    dir_obed_rew = (
-        _lower_directive_move_and_utility_shaping(
+    if directive_move_reward > 0.0 or directive_utility_reward > 0.0:
+        dir_obed_rew, matched_util = _lower_directive_move_and_utility_shaping(
             prev_state,
             next_state,
             directive,
@@ -431,10 +443,11 @@ def _lower_watch_yaw_and_pitch_shaping(
             directive_utility_reward=directive_utility_reward,
             n_att=n_att,
             controlled_agent=controlled_agent,
+            already_fulfilled=already_fulfilled,
         )
-        if (directive_move_reward > 0.0 or directive_utility_reward > 0.0)
-        else jnp.zeros_like(pitch_deg)
-    )
+    else:
+        dir_obed_rew = jnp.zeros_like(pitch_deg)
+        matched_util = jnp.zeros(has_dir.shape, dtype=jnp.bool_)
     pitch_excess = jnp.clip(
         (jnp.abs(pitch_deg) - jnp.float32(_NO_VIS_PITCH_LIMIT_DEG)) / jnp.float32(90.0 - _NO_VIS_PITCH_LIMIT_DEG),
         jnp.float32(0.0),
@@ -445,7 +458,8 @@ def _lower_watch_yaw_and_pitch_shaping(
         jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY) * pitch_excess,
         jnp.float32(0.0),
     )
-    return jnp.where(alive, watch_rew + speed_rew + dir_obed_rew + pitch_pen, jnp.float32(0.0)).astype(jnp.float32)
+    shaping = jnp.where(alive, watch_rew + speed_rew + dir_obed_rew + pitch_pen, jnp.float32(0.0)).astype(jnp.float32)
+    return shaping, alive & matched_util
 
 
 def _l1_target_stability_penalty(
@@ -481,12 +495,36 @@ def _l1_target_stability_penalty(
     return jnp.where(has_prev, jnp.float32(penalty_scale) * (jump_pen + flip_pen), jnp.float32(0.0)).astype(jnp.float32)
 
 
+def _categorical_kl_sum(
+    cur_raw: jax.Array,
+    ref_raw: jax.Array,
+    slices: tuple[tuple[int, int], ...],
+    categorical_masks: tuple[jax.Array | None, ...],
+) -> jax.Array:
+    """Sum analytical categorical ``KL(p || q)`` across masked categorical action slices."""
+    total = jnp.zeros(cur_raw.shape[:-1], dtype=jnp.float32)
+    for idx, (s, e) in enumerate(slices):
+        cur_logits = cur_raw[..., s:e]
+        ref_logits = ref_raw[..., s:e]
+        mask = categorical_masks[idx] if idx < len(categorical_masks) else None
+        if mask is not None:
+            m = mask.astype(jnp.bool_)
+            cur_logits = jnp.where(m, cur_logits, jnp.float32(-1e9))
+            ref_logits = jnp.where(m, ref_logits, jnp.float32(-1e9))
+        log_p = jax.nn.log_softmax(cur_logits, axis=-1)
+        log_q = jax.nn.log_softmax(ref_logits, axis=-1)
+        total = total + jnp.maximum(jnp.sum(jnp.exp(log_p) * (log_p - log_q), axis=-1), jnp.float32(0.0))
+    return total
+
+
 def _policy_kl_divergence(
     model: RecurrentActorCritic,
     params: ActorCriticParams,
     pi_raw: jax.Array,
     ref_params: ActorCriticParams,
     ref_pi_raw: jax.Array,
+    *,
+    categorical_masks: tuple[jax.Array | None, ...] = (),
 ) -> jax.Array:
     """Compute exact analytical ``KL(pi || pi_ref)`` summed over the trailing action axis."""
     cfg = model.config
@@ -530,11 +568,10 @@ def _policy_kl_divergence(
             )
             total_kl = total_kl + jnp.sum(jnp.maximum(kl_bin, jnp.float32(0.0)), axis=-1)
 
-        for s, e in model.categorical_action_slices:
-            log_p = jax.nn.log_softmax(cur_raw[..., s:e], axis=-1)
-            log_q = jax.nn.log_softmax(ref_raw[..., s:e], axis=-1)
-            kl_cat = jnp.sum(jnp.exp(log_p) * (log_p - log_q), axis=-1)
-            total_kl = total_kl + jnp.maximum(kl_cat, jnp.float32(0.0))
+        if model.categorical_action_slices:
+            total_kl = total_kl + _categorical_kl_sum(
+                cur_raw, ref_raw, model.categorical_action_slices, categorical_masks
+            )
 
         return total_kl
 
@@ -577,13 +614,24 @@ def _sample_lower_tick(
     target_obs_dim: int,
     allow_pickup_pad: bool,
     use_bf16: bool,
+    ord_mask: jax.Array | None = None,
+    obs_layout_version: int = OBS_LAYOUT_VERSION,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Run one stochastic L0 forward step and return ``(obs_stored, act, raw_act, lp, val, next_h)``."""
-    aligned = _align_lower_obs(raw_obs, target_obs_dim, suffix=suffix, allow_pickup_pad=allow_pickup_pad)
+    aligned = _align_lower_obs(
+        raw_obs,
+        target_obs_dim,
+        suffix=suffix,
+        allow_pickup_pad=allow_pickup_pad,
+        obs_layout_version=obs_layout_version,
+    )
     normed = lower_model._norm_obs(aligned, lower_obs_norm)
     enc = lower_model.encode(lower_params, normed)
     next_h, feat = lower_model.gru_step(lower_params.gru, hidden_in, enc, prev_done)
-    act, lp, raw_act = lower_model._sample_action(key, lower_params, feat)
+    cat_masks: tuple[jax.Array | None, ...] = (
+        (ord_mask,) if (ord_mask is not None and lower_model.categorical_action_slices) else ()
+    )
+    act, lp, raw_act = lower_model._sample_action(key, lower_params, feat, categorical_masks=cat_masks)
     val = lower_model.decode_value(lower_model._raw_value(lower_params, feat), lower_popart)
     obs_stored = normed.astype(jnp.bfloat16) if use_bf16 else normed.astype(jnp.float32)
     return obs_stored, act.astype(jnp.float32), raw_act.astype(jnp.float32), lp, val, next_h.astype(jnp.float32)
@@ -631,6 +679,7 @@ def _make_joint_level1_team_step_fn(
     lower_h_dim: int,
     lower_obs_dim: int,
     allow_pickup_pad: bool,
+    lower_obs_layout_version: int = OBS_LAYOUT_VERSION,
     decision_stride: int,
     resolved_batch: int,
     active_rules: ObjectiveRules,
@@ -716,10 +765,16 @@ def _make_joint_level1_team_step_fn(
             num_agents=num_agents,
         )
 
-        def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, _LowerTickSample]:
+        def _body(
+            scan_carry: tuple[_HierStrideCarry, jax.Array], tick_key: PRNGKey
+        ) -> tuple[tuple[_HierStrideCarry, jax.Array], _LowerTickSample]:
+            carry, util_fulfilled = scan_carry
             k_l0, k_sim = jax.random.split(tick_key)
             obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=tbl)
             dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
+            ord_mask_att = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
+                :, :n_att, :
+            ].reshape((policy_batch, -1))
             done_flat = jnp.broadcast_to(carry.done[:, None], (resolved_batch, n_att)).reshape((policy_batch,))
             obs_stored, l0_act_flat, l0_raw_act, l0_lp, l0_val, next_att_h_flat = _sample_lower_tick(
                 k_l0,
@@ -734,6 +789,8 @@ def _make_joint_level1_team_step_fn(
                 target_obs_dim=lower_obs_dim,
                 allow_pickup_pad=allow_pickup_pad,
                 use_bf16=use_bf16,
+                ord_mask=ord_mask_att,
+                obs_layout_version=lower_obs_layout_version,
             )
             next_lower_h = carry.lower_hidden.at[:, :n_att, :].set(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
@@ -762,7 +819,6 @@ def _make_joint_level1_team_step_fn(
                 step_key, carry.state, tick_action, tbl, config, rules=active_rules, max_ticks=resolved_max_ticks
             )
             was_done = carry.done
-            active = ~was_done
             step_reward = out.reward[:, :n_att].astype(jnp.float32)
             if reward_shaping is not None:
                 step_reward = (
@@ -787,7 +843,7 @@ def _make_joint_level1_team_step_fn(
                 include_l2_order=include_l2_order,
                 n_att=n_att,
             )
-            l0_extra = _lower_watch_yaw_and_pitch_shaping(
+            l0_extra, matched_util = _lower_watch_yaw_and_pitch_shaping(
                 carry.state,
                 stepped_state,
                 anchored_directive,
@@ -796,9 +852,13 @@ def _make_joint_level1_team_step_fn(
                 directive_move_reward=directive_move_reward,
                 directive_utility_reward=directive_utility_reward,
                 n_att=n_att,
+                already_fulfilled=util_fulfilled,
             )
+            next_fulfilled = jnp.where(was_done[:, None], util_fulfilled, util_fulfilled | matched_util)
             l0_reward = jnp.where(was_done[:, None], jnp.float32(0.0), step_reward + l0_extra)
-            l0_valid = active[:, None] & carry.state.agents.active_mask[:, :n_att] & carry.state.agents.alive[:, :n_att]
+            l0_valid = (
+                (~was_done)[:, None] & carry.state.agents.active_mask[:, :n_att] & carry.state.agents.alive[:, :n_att]
+            )
             next_carry = _update_hier_team_stride_carry(
                 carry,
                 stepped_state=stepped_state,
@@ -807,7 +867,7 @@ def _make_joint_level1_team_step_fn(
                 step_reward=l1_step_reward,
                 out=out,
             )
-            sample = _LowerTickSample(
+            return (next_carry, next_fulfilled), _LowerTickSample(
                 obs=obs_stored,
                 action=l0_act_flat,
                 raw_action=l0_raw_act,
@@ -822,10 +882,14 @@ def _make_joint_level1_team_step_fn(
                 ).reshape((policy_batch,)),
                 prev_done=done_flat,
                 valid_mask=l0_valid.reshape((policy_batch,)),
+                ord_mask=ord_mask_att,
             )
-            return next_carry, sample
 
-        final_carry, l0_ticks = jax.lax.scan(_body, init_carry, jax.random.split(scan_key, decision_stride))
+        (final_carry, _), l0_ticks = jax.lax.scan(
+            _body,
+            (init_carry, jnp.zeros((resolved_batch, n_att), dtype=jnp.bool_)),
+            jax.random.split(scan_key, decision_stride),
+        )
         next_orders, refreshed_obs = (
             _maybe_renew_l2_orders(
                 renew_key,
@@ -883,6 +947,7 @@ def _make_joint_level1_single_step_fn(
     lower_h_dim: int,
     lower_obs_dim: int,
     allow_pickup_pad: bool,
+    lower_obs_layout_version: int = OBS_LAYOUT_VERSION,
     decision_stride: int,
     resolved_batch: int,
     active_rules: ObjectiveRules,
@@ -947,9 +1012,7 @@ def _make_joint_level1_single_step_fn(
         action: jax.Array,
         params: _JointEnvParams,
     ) -> tuple[HierarchicalEnvState, StepOut]:
-        tbl = params.tables
-        lp = params.lower_params
-        lpa = params.lower_popart_state
+        tbl, lp, lpa = params.tables, params.lower_params, params.lower_popart_state
         l1_act = jnp.clip(jnp.asarray(action, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
         l1_full = (
             jnp.zeros((resolved_batch, num_agents, L1_ACTION_DIM), dtype=jnp.float32)
@@ -967,10 +1030,16 @@ def _make_joint_level1_single_step_fn(
             num_agents=num_agents,
         )
 
-        def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, _LowerTickSample]:
+        def _body(
+            scan_carry: tuple[_HierStrideCarry, jax.Array], tick_key: PRNGKey
+        ) -> tuple[tuple[_HierStrideCarry, jax.Array], _LowerTickSample]:
+            carry, util_fulfilled = scan_carry
             k_l0, k_sim = jax.random.split(tick_key)
             obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=tbl)
             dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
+            ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
+                :, controlled_agent, :
+            ]
             obs_stored, l0_act, l0_raw_act, l0_lp, l0_val, next_ctrl_h = _sample_lower_tick(
                 k_l0,
                 lower_model=lower_model,
@@ -984,6 +1053,8 @@ def _make_joint_level1_single_step_fn(
                 target_obs_dim=lower_obs_dim,
                 allow_pickup_pad=allow_pickup_pad,
                 use_bf16=use_bf16,
+                ord_mask=ord_mask_ctrl,
+                obs_layout_version=lower_obs_layout_version,
             )
             next_lower_h = carry.lower_hidden.at[:, controlled_agent, :].set(next_ctrl_h)
             ctrl_action = decode_flat_action(
@@ -1035,7 +1106,7 @@ def _make_joint_level1_single_step_fn(
                 controlled_agent=controlled_agent,
             )
             was_done = carry.done
-            l0_extra = _lower_watch_yaw_and_pitch_shaping(
+            l0_extra, matched_util = _lower_watch_yaw_and_pitch_shaping(
                 carry.state,
                 stepped_state,
                 anchored_directive,
@@ -1045,7 +1116,9 @@ def _make_joint_level1_single_step_fn(
                 directive_utility_reward=directive_utility_reward,
                 n_att=None,
                 controlled_agent=controlled_agent,
+                already_fulfilled=util_fulfilled,
             )
+            next_fulfilled = jnp.where(was_done, util_fulfilled, util_fulfilled | matched_util)
             l0_reward = jnp.where(was_done, jnp.float32(0.0), step_reward + l0_extra)
             l0_valid = (
                 (~was_done)
@@ -1061,7 +1134,7 @@ def _make_joint_level1_single_step_fn(
                 step_reward=l1_step_reward,
                 out=out,
             )
-            sample = _LowerTickSample(
+            return (next_carry, next_fulfilled), _LowerTickSample(
                 obs=obs_stored,
                 action=l0_act,
                 raw_action=l0_raw_act,
@@ -1072,10 +1145,14 @@ def _make_joint_level1_single_step_fn(
                 truncated=jnp.where(was_done, jnp.bool_(False), out.truncated),
                 prev_done=carry.done,
                 valid_mask=l0_valid,
+                ord_mask=ord_mask_ctrl,
             )
-            return next_carry, sample
 
-        final_carry, l0_ticks = jax.lax.scan(_body, init_carry, jax.random.split(scan_key, decision_stride))
+        (final_carry, _), l0_ticks = jax.lax.scan(
+            _body,
+            (init_carry, jnp.zeros((resolved_batch,), dtype=jnp.bool_)),
+            jax.random.split(scan_key, decision_stride),
+        )
         next_orders = state.active_orders
         if include_l2_order:
             next_orders, refreshed_obs = _maybe_renew_l2_orders(
@@ -1179,6 +1256,7 @@ def _make_joint_level1_step_fn(
     step_obs_dim = l1_order_obs_dim(config.caps) if include_l2_order else base_obs_dim
     lower_h_dim = policy_hidden_dim(lower_policy)
     lower_obs_dim = int(lower_policy.meta["obs_dim"])
+    lower_obs_layout_version = policy_obs_layout_version(lower_policy, config.caps)
     meta_cfg = lower_policy.meta.get("config", {}) if isinstance(lower_policy.meta.get("config"), dict) else {}
     allow_pickup_pad = float(meta_cfg.get("pickup_order_prob", 0.0)) > 0.0
     lower_obs_norm = jax.lax.stop_gradient(lower_policy.obs_norm)
@@ -1191,6 +1269,7 @@ def _make_joint_level1_step_fn(
             lower_h_dim=lower_h_dim,
             lower_obs_dim=lower_obs_dim,
             allow_pickup_pad=allow_pickup_pad,
+            lower_obs_layout_version=lower_obs_layout_version,
             decision_stride=decision_stride,
             resolved_batch=resolved_batch,
             active_rules=active_rules,
@@ -1220,6 +1299,7 @@ def _make_joint_level1_step_fn(
         lower_h_dim=lower_h_dim,
         lower_obs_dim=lower_obs_dim,
         allow_pickup_pad=allow_pickup_pad,
+        lower_obs_layout_version=lower_obs_layout_version,
         decision_stride=decision_stride,
         resolved_batch=resolved_batch,
         active_rules=active_rules,
@@ -1258,23 +1338,48 @@ def _lower_ppo_chunk_loss(
     cfg = model.config
     h_init = jax.lax.stop_gradient(mb.hidden_init)
     ref_sg = jax.lax.stop_gradient(ref_params)
+    cat_masks: tuple[jax.Array | None, ...] = (mb.ord_mask,) if model.categorical_action_slices else ()
     if hp.use_bf16:
         obs_in = cast_bf16(mb.obs)
         h_in = cast_bf16(h_init)
         lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
-            cast_bf16(p_fp32), h_in, obs_in, mb.action, mb.prev_done, raw_action_seq=mb.raw_action
+            cast_bf16(p_fp32),
+            h_in,
+            obs_in,
+            mb.action,
+            mb.prev_done,
+            raw_action_seq=mb.raw_action,
+            categorical_masks=cat_masks,
         )
         _, _, _, ref_pi_raw = model.eval_sequence_with_raw(
-            cast_bf16(ref_sg), h_in, obs_in, mb.action, mb.prev_done, raw_action_seq=mb.raw_action
+            cast_bf16(ref_sg),
+            h_in,
+            obs_in,
+            mb.action,
+            mb.prev_done,
+            raw_action_seq=mb.raw_action,
+            categorical_masks=cat_masks,
         )
     else:
         obs_in = mb.obs.astype(jnp.float32)
         h_in = h_init.astype(jnp.float32)
         lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
-            p_fp32, h_in, obs_in, mb.action, mb.prev_done, raw_action_seq=mb.raw_action
+            p_fp32,
+            h_in,
+            obs_in,
+            mb.action,
+            mb.prev_done,
+            raw_action_seq=mb.raw_action,
+            categorical_masks=cat_masks,
         )
         _, _, _, ref_pi_raw = model.eval_sequence_with_raw(
-            ref_sg, h_in, obs_in, mb.action, mb.prev_done, raw_action_seq=mb.raw_action
+            ref_sg,
+            h_in,
+            obs_in,
+            mb.action,
+            mb.prev_done,
+            raw_action_seq=mb.raw_action,
+            categorical_masks=cat_masks,
         )
 
     mask = mb.valid_mask.astype(jnp.float32)
@@ -1300,7 +1405,14 @@ def _lower_ppo_chunk_loss(
     approx_kl = _masked_mean((ratio - jnp.float32(1.0)) - log_ratio, mask)
     clip_frac = _masked_mean((jnp.abs(ratio - jnp.float32(1.0)) > hp.clip_eps).astype(jnp.float32), mask)
 
-    kl_ref_per_step = _policy_kl_divergence(model, p_fp32, pi_raw, ref_sg, jax.lax.stop_gradient(ref_pi_raw))
+    kl_ref_per_step = _policy_kl_divergence(
+        model,
+        p_fp32,
+        pi_raw,
+        ref_sg,
+        jax.lax.stop_gradient(ref_pi_raw),
+        categorical_masks=cat_masks,
+    )
     kl_ref_mean = _masked_mean(kl_ref_per_step, mask)
 
     total_loss = (
@@ -1342,6 +1454,7 @@ def _slice_lower_minibatch(batch: _LowerChunkBatch, mb_idx: jax.Array) -> _Lower
         returns=batch.returns[:, mb_idx],
         prev_done=batch.prev_done[:, mb_idx],
         valid_mask=batch.valid_mask[:, mb_idx],
+        ord_mask=batch.ord_mask[:, mb_idx],
         hidden_init=batch.hidden_init[mb_idx],
     )
 
@@ -1487,6 +1600,7 @@ def _update_lower_from_rollout(
         returns=_to_stride_chunks(l0_ret_ppo.reshape((horizon, stride, policy_batch)), horizon, stride, policy_batch),
         prev_done=_to_stride_chunks(l0_ticks.prev_done, horizon, stride, policy_batch),
         valid_mask=_to_stride_chunks(l0_ticks.valid_mask, horizon, stride, policy_batch),
+        ord_mask=_to_stride_chunks(l0_ticks.ord_mask, horizon, stride, policy_batch),
         hidden_init=l0_hidden_init,
     )
     new_l0_p, new_l0_opt, l0_sums, l0_epochs = _run_lower_ppo_epochs(
@@ -1535,11 +1649,11 @@ def make_joint_level1_train_step_with_params(
 ]:
     """Build a donated ``jax.jit`` joint L0+L1 rollout+PPO step for ``unfreeze_lower_lr_scale > 0``."""
     num_agents = config.caps.agents
-    resolved_batch = _resolve_batch_size(tables, cfg.batch_size)
     n_att = num_agents // 2 if cfg.control_full_team else 1
-    policy_batch = resolved_batch * n_att
+    policy_batch = _resolve_batch_size(tables, cfg.batch_size) * n_att
     _, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, cfg.max_ticks)
     lower_obs_dim = int(lower_policy.meta["obs_dim"])
+    lower_obs_layout_version = policy_obs_layout_version(lower_policy, config.caps)
     meta_cfg = lower_policy.meta.get("config", {}) if isinstance(lower_policy.meta.get("config"), dict) else {}
     allow_pickup_pad = float(meta_cfg.get("pickup_order_prob", 0.0)) > 0.0
     lower_obs_norm = jax.lax.stop_gradient(lower_policy.obs_norm)
@@ -1600,7 +1714,13 @@ def make_joint_level1_train_step_with_params(
             raw_obs = obs_all[:, cfg.controlled_agent, :]
             suf = dir_obs_all[:, cfg.controlled_agent, :]
             h_final = final_hier.lower_hidden[:, cfg.controlled_agent, :]
-        aligned = _align_lower_obs(raw_obs, lower_obs_dim, suffix=suf, allow_pickup_pad=allow_pickup_pad)
+        aligned = _align_lower_obs(
+            raw_obs,
+            lower_obs_dim,
+            suffix=suf,
+            allow_pickup_pad=allow_pickup_pad,
+            obs_layout_version=lower_obs_layout_version,
+        )
         return lower_model.predict_value((lower_params, lower_obs_norm, lower_popart), h_final, aligned)
 
     def _joint_train_step(

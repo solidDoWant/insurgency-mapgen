@@ -15,7 +15,7 @@ import jax.numpy as jnp
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.doors import initial_breakable_hp
-from mapgen.sim.core.explosives import sample_kit_frag_stock
+from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_C4, ORD_FRAG, sample_kit_frag_stock
 from mapgen.sim.core.extensions import (
     PluginExtensionSpec,
     SpawnEvent,
@@ -257,6 +257,23 @@ def _initial_spawn_positions(
     return snap_pos_to_floor_z((base_pos + slot_xyz[None, :, :]).astype(jnp.float32), tables)
 
 
+def _initial_ordnance_stock(
+    frag_stock: jax.Array,
+    team: jax.Array,
+    tables: SimStaticTables,
+    *,
+    attacking_team: int,
+) -> jax.Array:
+    """Build initial per-agent ``int16[B, A, NUM_ORD_KINDS]`` ordnance stocks."""
+    b, a = frag_stock.shape
+    ord_stock = jnp.zeros((b, a, NUM_ORD_KINDS), dtype=jnp.int16).at[:, :, ORD_FRAG].set(frag_stock)
+    if tables.objective_zones is not None:
+        has_cache_stage = jnp.any(tables.objective_zones[..., 4] > jnp.float32(0.5))
+        is_att = team == jnp.int8(attacking_team)
+        ord_stock = ord_stock.at[:, :, ORD_C4].set(jnp.where(has_cache_stage & is_att, jnp.int16(1), jnp.int16(0)))
+    return ord_stock
+
+
 def sim_reset(
     key: jax.Array,
     tables: SimStaticTables,
@@ -327,6 +344,7 @@ def sim_reset(
         attacking_team=active_rules.attacking_team,
         attacker_frag_stock_max=active_rules.attacker_frag_stock_max,
     )
+    ord_stock = _initial_ordnance_stock(frag_stock, team, tables, attacking_team=active_rules.attacking_team)
     agents = empty.agents._replace(
         pos=pos,
         yaw=yaw,
@@ -339,6 +357,7 @@ def sim_reset(
         motor=motor,
         weapon=weapon,
         frag_stock=frag_stock,
+        ordnance_stock=ord_stock,
     )
     objectives = empty.objectives._replace(
         cache_health=jnp.full((b,), active_rules.initial_cache_health, dtype=jnp.float32),

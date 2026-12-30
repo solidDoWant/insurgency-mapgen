@@ -33,6 +33,7 @@ from mapgen.sim.core.adapters import (
     extract_commander_obs,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
+from mapgen.sim.core.explosives import ordnance_action_mask
 from mapgen.sim.core.hierarchy_directives import (
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
@@ -461,6 +462,11 @@ def _make_level1_hierarchical_team_env(
                 carry.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim)),
                 jnp.broadcast_to(carry.done[:, None], (resolved_batch, n_att)).reshape((policy_batch,)),
                 suffix=dir_obs_all[:, :n_att, :].reshape((policy_batch, L1_DIRECTIVE_DIM)),
+                categorical_masks=(
+                    ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
+                        :, :n_att, :
+                    ].reshape((policy_batch, -1)),
+                ),
             )
             next_lower_h = carry.lower_hidden.at[:, :n_att, :].set(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
@@ -689,11 +695,17 @@ def make_level1_hierarchical_env(
         def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, None]:
             obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=params)
             dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
-            ctrl_obs_in = obs_all[:, controlled_agent, :]
-            ctrl_dir_in = dir_obs_all[:, controlled_agent, :]
-            cur_h = carry.lower_hidden[:, controlled_agent, :]
             l0_act, next_ctrl_h = eval_frozen_policy_single(
-                lower_policy, ctrl_obs_in, cur_h, carry.done, suffix=ctrl_dir_in
+                lower_policy,
+                obs_all[:, controlled_agent, :],
+                carry.lower_hidden[:, controlled_agent, :],
+                carry.done,
+                suffix=dir_obs_all[:, controlled_agent, :],
+                categorical_masks=(
+                    ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
+                        :, controlled_agent, :
+                    ],
+                ),
             )
             next_lower_h = carry.lower_hidden.at[:, controlled_agent, :].set(next_ctrl_h)
             # Zero action blending: ONLY L0 outputs raw 10 Hz SimAction controls.

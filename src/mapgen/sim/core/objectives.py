@@ -24,7 +24,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
-from mapgen.sim.core.explosives import sample_kit_frag_stock
+from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_C4, ORD_FRAG, sample_kit_frag_stock
 from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
@@ -345,6 +345,23 @@ def _apply_resupply(
         jnp.maximum(agents.frag_stock, jnp.int16(rules.resupply_frag_stock)),
         agents.frag_stock,
     ).astype(jnp.int16)
+    new_ord_stock = agents.ordnance_stock.at[:, :, ORD_FRAG].set(
+        jnp.where(
+            do_resupply,
+            jnp.maximum(agents.ordnance_stock[:, :, ORD_FRAG], new_frag_stock),
+            agents.ordnance_stock[:, :, ORD_FRAG],
+        )
+    )
+    if tables.objective_zones is not None:
+        has_cache_stage = jnp.any(tables.objective_zones[..., 4] > jnp.float32(0.5))
+        is_att = agents.team == jnp.int8(rules.attacking_team)
+        new_ord_stock = new_ord_stock.at[:, :, ORD_C4].set(
+            jnp.where(
+                do_resupply & has_cache_stage & is_att,
+                jnp.maximum(new_ord_stock[:, :, ORD_C4], jnp.int16(1)),
+                new_ord_stock[:, :, ORD_C4],
+            )
+        )
 
     new_count = jnp.where(
         do_resupply,
@@ -372,6 +389,7 @@ def _apply_resupply(
             spare_mags=new_spare_mags,
         ),
         frag_stock=new_frag_stock,
+        ordnance_stock=new_ord_stock,
         life_age=life_age,
         resupply_cooldown=new_cooldown,
         resupply_count=new_count,
@@ -442,8 +460,7 @@ def _apply_capture_heal_and_respawn(
     key: jax.Array | None = None,
 ) -> tuple[AgentState, jax.Array]:
     """Heal living attackers by half missing health and respawn dead agents on stage advance."""
-    missing = jnp.maximum(jnp.float32(FULL_HEALTH) - agents.health, jnp.float32(0.0))
-    heal_amount = jnp.floor(missing * jnp.float32(0.5))
+    heal_amount = jnp.floor(jnp.maximum(jnp.float32(FULL_HEALTH) - agents.health, jnp.float32(0.0)) * jnp.float32(0.5))
     healed_hp = jnp.where(
         heal_event[:, None] & att_alive,
         jnp.minimum(agents.health + heal_amount, jnp.float32(FULL_HEALTH)),
@@ -464,8 +481,10 @@ def _apply_capture_heal_and_respawn(
         jnp.float32(stamina_max(DEFAULT_LOADOUT_WEIGHT)),
     )
     respawn_stamina = jnp.where(do_respawn, full_stamina, agents.stamina).astype(jnp.float32)
-    respawn_on_ground = jnp.where(do_respawn, jnp.bool_(True), agents.on_ground)
-    respawn_on_ladder = jnp.where(do_respawn, jnp.bool_(False), agents.on_ladder)
+    respawn_on_ground, respawn_on_ladder = (
+        jnp.where(do_respawn, jnp.bool_(True), agents.on_ground),
+        jnp.where(do_respawn, jnp.bool_(False), agents.on_ladder),
+    )
 
     clip_cap, is_single_round, base_spread = _weapon_reload_meta(agents, tables, rules.resupply_clip)
     respawn_clip = jnp.where(do_respawn, clip_cap, agents.weapon.ammo_in_clip)
@@ -578,6 +597,16 @@ def _apply_capture_heal_and_respawn(
         else jnp.full_like(agents.frag_stock, jnp.int16(rules.resupply_frag_stock))
     )
     respawn_frag_stock = jnp.where(do_respawn, fresh_frag_stock, agents.frag_stock).astype(jnp.int16)
+    fresh_ord_stock = (
+        jnp.zeros((*agents.alive.shape, NUM_ORD_KINDS), dtype=jnp.int16).at[:, :, ORD_FRAG].set(fresh_frag_stock)
+    )
+    if tables.objective_zones is not None:
+        has_cache_stage = jnp.any(tables.objective_zones[..., 4] > jnp.float32(0.5))
+        is_att = agents.team == jnp.int8(rules.attacking_team)
+        fresh_ord_stock = fresh_ord_stock.at[:, :, ORD_C4].set(
+            jnp.where(has_cache_stage & is_att, jnp.int16(1), jnp.int16(0))
+        )
+    respawn_ord_stock = jnp.where(do_respawn[..., None], fresh_ord_stock, agents.ordnance_stock).astype(jnp.int16)
     respawn_throw_busy = jnp.where(do_respawn, jnp.float32(0.0), agents.throw_busy_timer).astype(jnp.float32)
     respawn_life_age = jnp.where(do_respawn, jnp.float32(0.0), agents.life_age).astype(jnp.float32)
     respawn_resupply_cd = jnp.where(do_respawn, jnp.float32(0.0), agents.resupply_cooldown).astype(jnp.float32)
@@ -597,6 +626,7 @@ def _apply_capture_heal_and_respawn(
         motor=respawn_motor,
         weapon=respawn_weapon,
         frag_stock=respawn_frag_stock,
+        ordnance_stock=respawn_ord_stock,
         throw_busy_timer=respawn_throw_busy,
         life_age=respawn_life_age,
         resupply_cooldown=respawn_resupply_cd,

@@ -80,7 +80,6 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimState,
     SimStaticTables,
-    init_pickup_state,
 )
 from mapgen.sim.core.step import _build_obs, _resolve_batch_size, l0_obs_dim, sim_reset, sim_step, slice_l0_obs
 from mapgen.sim.env_contract import (
@@ -106,17 +105,17 @@ _NO_VIS_EXTREME_PITCH_COST: Final[float] = -0.004
 
 
 # Realistic squad ordnance kits for standalone L0 multi-utility practice.
-# Rows: (frag, smoke, flash, incendiary, c4, rocket, gl_40mm, gl_40mm_smoke) in grenade_stock,
-# plus paired (underbarrel_kind, underbarrel_ammo).
+# Rows: (none, frag, smoke, flash, incendiary, c4, rocket, gl_40mm, gl_40mm_smoke) in ordnance_stock,
+# plus paired (underbarrel_kind, underbarrel_ammo) — 40mm underbarrels only on Demolitions kits.
 _L0_SQUAD_KIT_GRENADE_STOCK: Final[tuple[tuple[int, ...], ...]] = (
     (0, 2, 1, 0, 0, 0, 0, 0, 0),  # Rifleman: frag + smoke
     (0, 1, 0, 2, 0, 1, 0, 0, 0),  # Breacher: frag + flash + C4
     (0, 1, 1, 0, 2, 0, 0, 0, 0),  # Support / Area Denial: frag + smoke + incendiary
-    (0, 1, 0, 0, 0, 1, 1, 0, 0),  # Demolitions / AT: frag + C4 + rocket
-    (0, 1, 1, 0, 0, 0, 0, 0, 0),  # Grenadier HE: frag + smoke + M203 HE (underbarrel)
-    (0, 1, 0, 1, 0, 0, 0, 0, 0),  # Grenadier Smoke: frag + flash + M203 Smoke (underbarrel)
+    (0, 1, 0, 0, 0, 1, 1, 0, 0),  # Demolitions AT: frag + C4 + rocket
+    (0, 1, 1, 0, 0, 0, 0, 0, 0),  # Demolitions GL-HE: frag + smoke + M203 HE (underbarrel)
+    (0, 1, 0, 1, 0, 0, 0, 0, 0),  # Demolitions GL-Smoke: frag + flash + M203 Smoke (underbarrel)
     (0, 0, 2, 2, 0, 0, 0, 0, 0),  # Flanker: smoke + flash
-    (0, 1, 0, 0, 1, 0, 1, 0, 0),  # Heavy Assault: frag + incendiary + rocket
+    (0, 1, 0, 0, 1, 0, 1, 0, 0),  # Demolitions Heavy: frag + incendiary + rocket
 )
 _L0_SQUAD_KIT_UNDERBARREL_KIND: Final[tuple[int, ...]] = (
     UNDERBARREL_NONE,
@@ -139,6 +138,7 @@ def _randomize_controlled_ordnance_loadout(
     controlled_agent: int,
 ) -> SimState:
     """Randomize the controlled agent's carried ordnance across realistic squad kits (all 8 ORD_* kinds)."""
+    del caps
     batch_size = int(state.agents.alive.shape[0])
     kit_stock_tbl = jnp.asarray(_L0_SQUAD_KIT_GRENADE_STOCK, dtype=jnp.int16)
     kit_ub_kind_tbl = jnp.asarray(_L0_SQUAD_KIT_UNDERBARREL_KIND, dtype=jnp.int8)
@@ -150,14 +150,20 @@ def _randomize_controlled_ordnance_loadout(
     chosen_ub_kind = kit_ub_kind_tbl[kit_idx]
     chosen_ub_ammo = kit_ub_ammo_tbl[kit_idx]
 
-    pickups = init_pickup_state(batch_size, caps) if state.pickups is None else state.pickups
-    next_pickups = pickups._replace(grenade_stock=pickups.grenade_stock.at[:, controlled_agent, :].set(chosen_stock))
+    next_pickups = (
+        None
+        if state.pickups is None
+        else state.pickups._replace(
+            grenade_stock=state.pickups.grenade_stock.at[:, controlled_agent, :].set(chosen_stock)
+        )
+    )
     next_weapon = state.agents.weapon._replace(
         underbarrel_kind=state.agents.weapon.underbarrel_kind.at[:, controlled_agent].set(chosen_ub_kind),
         underbarrel_ammo=state.agents.weapon.underbarrel_ammo.at[:, controlled_agent].set(chosen_ub_ammo),
     )
     next_agents = state.agents._replace(
         frag_stock=state.agents.frag_stock.at[:, controlled_agent].set(chosen_frag),
+        ordnance_stock=state.agents.ordnance_stock.at[:, controlled_agent, :].set(chosen_stock),
         weapon=next_weapon,
     )
     return state._replace(agents=next_agents, pickups=next_pickups)

@@ -40,7 +40,7 @@ from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tabl
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
 from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc
 from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_TIMEOUT, SimState
-from mapgen.sim.core.step import OBS_LAYOUT_VERSION, sim_reset, sim_step
+from mapgen.sim.core.step import LEGACY_OBS_LAYOUT_VERSION, OBS_LAYOUT_VERSION, sim_reset, sim_step
 from mapgen.sim.map import SimMap, read_sim_map
 
 # The exam of the training runs: these maps are not trained on, and these are its numbers.
@@ -356,9 +356,10 @@ def _layout(meta: dict[str, Any]) -> dict[str, Any]:
     extra = meta.get("extra_meta")
     extra = extra if isinstance(extra, dict) else meta
     layout = extra.get("obs_layout_version")
-    if layout != OBS_LAYOUT_VERSION:
+    if layout not in (OBS_LAYOUT_VERSION, LEGACY_OBS_LAYOUT_VERSION):
         raise CoreReplayError(
-            f"the checkpoint has input layout {layout!r}, this build plays only layout {OBS_LAYOUT_VERSION}: "
+            f"the checkpoint has input layout {layout!r}, this build plays only layouts "
+            f"{LEGACY_OBS_LAYOUT_VERSION} and {OBS_LAYOUT_VERSION}: "
             "replay it with the commit that trained it, or train it again"
         )
     return extra

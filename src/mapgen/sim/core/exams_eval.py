@@ -15,11 +15,8 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import (
-    _TERNARY_THRESHOLD,
-    _THROW_THRESHOLD,
     FLAT_ACTION_DIM,
-    MAX_PITCH_DELTA_DEG,
-    MAX_YAW_DELTA_DEG,
+    LEGACY_FLAT_ACTION_DIM,
     _apply_variable_defenders,
     _merge_controlled_action,
     _select_lane_mask,
@@ -27,9 +24,9 @@ from mapgen.sim.core.adapters import (
     _validate_defender_range,
     commander_obs_dim,
     decode_flat_action,
+    decode_per_agent_flat_actions,
     extract_commander_obs,
 )
-from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
     action_dist_from_meta,
@@ -57,10 +54,11 @@ from mapgen.sim.core.exams_metrics import (
     _tick_no_vis_crouch_and_speed,
     _tick_stuck_walk_counts,
 )
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, OrdnanceAction
+from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, ordnance_action_mask
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
     L1_ACTION_DIM,
+    LEGACY_L1_ACTION_DIM,
     BotOrder,
     L1Directive,
     _align_lower_obs,
@@ -75,23 +73,21 @@ from mapgen.sim.core.hierarchy import (
     project_l1_directive_obs,
     project_l2_order_obs,
 )
+from mapgen.sim.core.hierarchy_frozen import policy_obs_layout_version
 from mapgen.sim.core.map_bridge import MapSpec
-from mapgen.sim.core.movement import MoveAction, wrap_yaw
+from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.state import (
-    NO_INDEX,
     OUTCOME_ATTACK_WIN,
     OUTCOME_ONGOING,
-    STANCE_CROUCH,
-    STANCE_PRONE,
-    STANCE_STAND,
     TEAM_NONE,
     SimConfig,
     SimState,
     SimStaticTables,
 )
 from mapgen.sim.core.step import (
+    OBS_LAYOUT_VERSION,
     SimAction,
     _build_obs,
     sim_reset,
@@ -126,6 +122,7 @@ class _PolicyStaticMeta:
     binary_action_indices: tuple[int, ...] = ()
     categorical_action_slices: tuple[tuple[int, int], ...] = ()
     allow_pickup_pad: bool = False
+    obs_layout_version: int = OBS_LAYOUT_VERSION
 
 
 class _ExamCarry(NamedTuple):
@@ -245,6 +242,7 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         binary_action_indices=binary_action_indices_from_meta(meta),
         categorical_action_slices=categorical_action_slices_from_meta(meta),
         allow_pickup_pad=float(cfg.get("pickup_order_prob", 0.0)) > 0.0,
+        obs_layout_version=policy_obs_layout_version(policy),
     )
 
 
@@ -273,6 +271,7 @@ def _eval_policy_step(
         suffix=suffix_b,
         allow_pickup_pad=p_meta.allow_pickup_pad,
         require_suffix=require_suffix,
+        obs_layout_version=p_meta.obs_layout_version,
     )
     normed = (
         normalize_obs(flat_obs, norm_stats, clip=p_meta.obs_clip, min_std=p_meta.obs_min_std)
@@ -320,60 +319,33 @@ def _eval_policy_step(
     )
 
 
+def _pad_legacy_flat_action(flat_actions: jax.Array) -> jax.Array:
+    """Pad legacy 16-dim flat actions to ``FLAT_ACTION_DIM`` with zeros in the 9-way ordnance slice."""
+    act = jnp.asarray(flat_actions, dtype=jnp.float32)
+    cur_dim = int(act.shape[-1])
+    if cur_dim == FLAT_ACTION_DIM:
+        return act
+    if cur_dim == LEGACY_FLAT_ACTION_DIM:
+        pad = [(0, 0)] * (act.ndim - 1) + [(0, FLAT_ACTION_DIM - LEGACY_FLAT_ACTION_DIM)]
+        return jnp.pad(act, pad)
+    return act[..., :FLAT_ACTION_DIM]
+
+
+def _normalize_l1_action(l1_act: jax.Array) -> jax.Array:
+    """Convert legacy 6-dim L1 directive actions to the current 13-dim 9-way ``utility_kind`` layout."""
+    act = jnp.asarray(l1_act, dtype=jnp.float32)
+    cur_dim = int(act.shape[-1])
+    if cur_dim == LEGACY_L1_ACTION_DIM:
+        wants_frag = (act[..., 0] > jnp.float32(0.0)) & (act[..., 5] > jnp.float32(0.0))
+        util_code = jnp.where(wants_frag, jnp.int32(ORD_FRAG), jnp.int32(ORD_NONE))
+        util_oh = jax.nn.one_hot(util_code, NUM_ORD_KINDS, dtype=act.dtype)
+        return jnp.concatenate([act[..., 1:5], util_oh], axis=-1)
+    return act[..., :L1_ACTION_DIM]
+
+
 def _decode_per_agent_flat_actions(flat_actions: jax.Array) -> SimAction:
-    """Decode ``float32[B, A, FLAT_ACTION_DIM]`` into a batched per-agent ``SimAction``."""
-    act = jnp.clip(jnp.asarray(flat_actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
-    batch_size, num_agents, _ = act.shape
-    stance_raw = act[..., 4]
-    want_stance = jnp.where(
-        stance_raw < jnp.float32(-_TERNARY_THRESHOLD),
-        jnp.int8(STANCE_CROUCH),
-        jnp.where(
-            stance_raw > jnp.float32(_TERNARY_THRESHOLD),
-            jnp.int8(STANCE_PRONE),
-            jnp.int8(STANCE_STAND),
-        ),
-    )
-    lean_raw = act[..., 5]
-    want_lean = jnp.where(
-        lean_raw < jnp.float32(-_TERNARY_THRESHOLD),
-        jnp.int8(-1),
-        jnp.where(lean_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(0)),
-    )
-    throw_on = act[..., 12] > jnp.float32(_THROW_THRESHOLD)
-    switch_raw = act[..., 14]
-    switch_slot = jnp.where(
-        switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
-        jnp.int8(0),
-        jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
-    )
-    move = MoveAction(
-        move_xy=act[..., 0:2],
-        yaw_delta=act[..., 2] * jnp.float32(MAX_YAW_DELTA_DEG),
-        pitch_delta=act[..., 3] * jnp.float32(MAX_PITCH_DELTA_DEG),
-        want_stance=want_stance,
-        want_sprint=act[..., 6] > jnp.float32(0.0),
-        want_jump=act[..., 7] > jnp.float32(0.0),
-        want_slide=act[..., 8] > jnp.float32(0.0),
-        want_lean=want_lean,
-    )
-    combat = CombatAction(
-        fire=act[..., 9] > jnp.float32(0.0),
-        reload=act[..., 10] > jnp.float32(0.0),
-        switch_slot=switch_slot,
-        sights_up=act[..., 11] > jnp.float32(0.0),
-        aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
-    )
-    ordnance = OrdnanceAction(
-        throw_kind=jnp.where(throw_on, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)),
-        throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
-        detonate_c4=act[..., 13] > jnp.float32(_THROW_THRESHOLD),
-    )
-    siderail_on = act[..., 15] > jnp.float32(0.0)
-    gear_toggles = (
-        jnp.zeros((batch_size, num_agents, 3), dtype=jnp.bool_).at[..., 0].set(siderail_on).at[..., 1].set(siderail_on)
-    )
-    return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=gear_toggles)
+    """Decode ``float32[B, A, FLAT_ACTION_DIM]`` (or legacy 16-dim) into a batched per-agent ``SimAction``."""
+    return decode_per_agent_flat_actions(_pad_legacy_flat_action(flat_actions))
 
 
 def _team_control_mask(state: SimState, *, controlled_agent: int, control_full_team: bool) -> jax.Array:
@@ -440,6 +412,10 @@ def _select_full_team_flat_actions(
     assert policy_meta is not None
     obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
     obs_flat = obs_all.reshape(batch_size * num_agents, -1)
+    ord_mask_flat = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
+        batch_size * num_agents, -1
+    )
+    pol_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if policy_meta.categorical_action_slices else ()
     pol_h_flat = carry.policy_hidden.reshape(batch_size * num_agents, -1)
     done_b = carry.state.objectives.outcome != jnp.int8(0)
     done_flat = jnp.broadcast_to(done_b[:, None], (batch_size, num_agents)).reshape(batch_size * num_agents)
@@ -458,6 +434,7 @@ def _select_full_team_flat_actions(
         suffix_b=fixed_suffix_flat,
         deterministic=deterministic,
         key=pol_key,
+        categorical_masks=pol_cat_masks,
     )
     pol_act_dim = int(cand_pol_act_flat.shape[-1])
     cand_pol_act = cand_pol_act_flat.reshape(batch_size, num_agents, pol_act_dim)
@@ -477,7 +454,7 @@ def _select_full_team_flat_actions(
     next_last_pol = pol_act
 
     if lower_params is not None and lower_obs_norm is not None and lower_meta is not None:
-        cand_dir = decode_l1_directive(cand_pol_act[..., :L1_ACTION_DIM], carry.state.agents)
+        cand_dir = decode_l1_directive(_normalize_l1_action(cand_pol_act), carry.state.agents)
         next_dir = (
             jax.tree.map(
                 lambda a, b: jnp.where(update_pol.reshape((batch_size,) + (1,) * (a.ndim - 1)), a, b),
@@ -489,6 +466,7 @@ def _select_full_team_flat_actions(
         )
         dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
         low_h_flat = carry.lower_hidden.reshape(batch_size * num_agents, -1)
+        low_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if lower_meta.categorical_action_slices else ()
         l0_act_flat, next_low_h_flat = _eval_policy_step(
             lower_params,
             lower_obs_norm,
@@ -499,11 +477,12 @@ def _select_full_team_flat_actions(
             suffix_b=dir_obs_flat,
             deterministic=deterministic,
             key=low_key,
+            categorical_masks=low_cat_masks,
         )
-        flat_ctrl_ba = l0_act_flat[:, :FLAT_ACTION_DIM].reshape(batch_size, num_agents, FLAT_ACTION_DIM)
+        flat_ctrl_ba = _pad_legacy_flat_action(l0_act_flat).reshape(batch_size, num_agents, FLAT_ACTION_DIM)
         next_low_h = next_low_h_flat.reshape(batch_size, num_agents, -1)
     else:
-        flat_ctrl_ba = pol_act[..., :FLAT_ACTION_DIM]
+        flat_ctrl_ba = _pad_legacy_flat_action(pol_act)
     return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol, next_dir
 
 
@@ -551,6 +530,10 @@ def _select_single_agent_flat_actions(
     assert policy_meta is not None
     obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
     ctrl_obs = obs_all[:, controlled_agent, :]
+    ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
+        :, controlled_agent, :
+    ]
+    pol_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_ctrl,) if policy_meta.categorical_action_slices else ()
     done_b = carry.state.objectives.outcome != jnp.int8(0)
     fixed_suffix_ctrl: jax.Array | None = None
     if fixed_objective_directive and lower_params is None:
@@ -567,6 +550,7 @@ def _select_single_agent_flat_actions(
         suffix_b=fixed_suffix_ctrl,
         deterministic=deterministic,
         key=pol_key,
+        categorical_masks=pol_cat_masks,
     )
     stride = max(1, policy_meta.decision_stride)
     update_pol = (
@@ -583,10 +567,11 @@ def _select_single_agent_flat_actions(
     next_last_pol = pol_act
 
     if lower_params is not None and lower_obs_norm is not None and lower_meta is not None:
+        l1_norm = _normalize_l1_action(cand_pol_act)
         l1_full = (
             jnp.zeros((batch_size, num_agents, L1_ACTION_DIM), dtype=jnp.float32)
             .at[:, controlled_agent, :]
-            .set(cand_pol_act[:, :L1_ACTION_DIM])
+            .set(l1_norm)
         )
         cand_dir = decode_l1_directive(l1_full, carry.state.agents)
         next_dir = (
@@ -599,6 +584,7 @@ def _select_single_agent_flat_actions(
             else cand_dir
         )
         ctrl_dir_obs = project_l1_directive_obs(next_dir, carry.state.agents)[:, controlled_agent, :]
+        low_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_ctrl,) if lower_meta.categorical_action_slices else ()
         l0_act, next_low_h = _eval_policy_step(
             lower_params,
             lower_obs_norm,
@@ -609,10 +595,11 @@ def _select_single_agent_flat_actions(
             suffix_b=ctrl_dir_obs,
             deterministic=deterministic,
             key=low_key,
+            categorical_masks=low_cat_masks,
         )
-        flat_ctrl = l0_act[:, :FLAT_ACTION_DIM]
+        flat_ctrl = _pad_legacy_flat_action(l0_act)
     else:
-        flat_ctrl = pol_act[:, :FLAT_ACTION_DIM]
+        flat_ctrl = _pad_legacy_flat_action(pol_act)
     return flat_ctrl, next_pol_h, next_low_h, next_last_pol, next_dir
 
 
@@ -1104,8 +1091,13 @@ def _eval_l2_lower_stack(
     next_last_l1 = carry.last_l1_action
     next_dir = carry.active_directive
 
+    ord_mask_flat = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
+        batch_size * num_agents, -1
+    )
+
     if l1_params is not None and l1_obs_norm is not None and l1_meta is not None:
         l2_order_obs = project_l2_order_obs(next_orders, carry.state.agents).reshape(batch_size * num_agents, -1)
+        l1_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if l1_meta.categorical_action_slices else ()
         cand_l1_flat, cand_l1_h_flat = _eval_policy_step(
             l1_params,
             l1_obs_norm,
@@ -1117,6 +1109,7 @@ def _eval_l2_lower_stack(
             require_suffix=True,
             deterministic=deterministic,
             key=k_l1,
+            categorical_masks=l1_cat_masks,
         )
         cand_l1 = cand_l1_flat.reshape(batch_size, num_agents, int(cand_l1_flat.shape[-1]))
         cand_l1_h = cand_l1_h_flat.reshape(batch_size, num_agents, -1)
@@ -1130,8 +1123,8 @@ def _eval_l2_lower_stack(
         next_l1_h = jnp.where(update_l1[:, None, None], cand_l1_h, carry.l1_hidden) if l1_stride > 1 else cand_l1_h
         next_last_l1 = l1_act
         if l0_params is None or l0_obs_norm is None or l0_meta is None:
-            return l1_act[..., :FLAT_ACTION_DIM], next_l1_h, next_l0_h, next_last_l1, next_dir
-        cand_dir = decode_l1_directive(cand_l1[..., :L1_ACTION_DIM], carry.state.agents)
+            return _pad_legacy_flat_action(l1_act), next_l1_h, next_l0_h, next_last_l1, next_dir
+        cand_dir = decode_l1_directive(_normalize_l1_action(cand_l1), carry.state.agents)
         next_dir = _select_lane_mask(update_l1, cand_dir, carry.active_directive) if l1_stride > 1 else cand_dir
     else:
         assert l0_params is not None
@@ -1140,6 +1133,7 @@ def _eval_l2_lower_stack(
         next_dir = _bot_order_to_l1_directive(next_orders, carry.state.agents)
 
     dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
+    l0_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if l0_meta.categorical_action_slices else ()
     l0_flat, next_l0_h_flat = _eval_policy_step(
         l0_params,
         l0_obs_norm,
@@ -1150,9 +1144,10 @@ def _eval_l2_lower_stack(
         suffix_b=dir_obs_flat,
         deterministic=deterministic,
         key=k_l0,
+        categorical_masks=l0_cat_masks,
     )
     next_l0_h = next_l0_h_flat.reshape(batch_size, num_agents, -1)
-    flat_ctrl = l0_flat[:, :FLAT_ACTION_DIM].reshape(batch_size, num_agents, FLAT_ACTION_DIM)
+    flat_ctrl = _pad_legacy_flat_action(l0_flat).reshape(batch_size, num_agents, FLAT_ACTION_DIM)
     return flat_ctrl, next_l1_h, next_l0_h, next_last_l1, next_dir
 
 

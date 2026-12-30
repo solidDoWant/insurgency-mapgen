@@ -430,9 +430,8 @@ def test_combat_env_pickup_orders_obs_action_reward_and_metrics() -> None:
     assert env_spec_off.obs_spec.shape == (l0_obs_dim(caps),)
     assert env_spec_off.action_spec.shape == (FLAT_ACTION_DIM,)
     st_off, _ = reset_off(jax.random.PRNGKey(0), spec.tables)
-    assert st_off.pickups is not None
-    assert not bool(jnp.any(st_off.pickups.order_active))
-    assert not bool(jnp.any(st_off.pickups.item_active))
+    assert st_off.pickups is None
+    assert int(jnp.sum(st_off.agents.ordnance_stock[:, 0, 1:])) > 0
 
     # Validation checks mirror make_level0_env.
     with pytest.raises(ValueError, match="pickup_order_prob"):

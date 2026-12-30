@@ -80,6 +80,7 @@ from mapgen.sim.core.step_obs import (
     GUNSHOT_SUPPRESSED_SCALE,
     HEARING_OBS_DIM,
     L0_CONSTANT_FLAG_OBS_INDICES,
+    LEGACY_OBS_LAYOUT_VERSION,
     MACRO_OBS_DIM,
     OBJECTIVE_OBS_DIM,
     OBS_FLAG_MIN_STD,
@@ -401,7 +402,9 @@ def sim_step(
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
-    combat_action, will_start_throw = _mask_fire_on_throw_start(agents_moved, action, config, pickups=state.pickups)
+    combat_action, will_start_throw = _mask_fire_on_throw_start(
+        agents_moved, action, config, pickups=state.pickups, enforce_all_stocks=True
+    )
     combat_out = step_ballistics(
         k_ball,
         agents_moved,
@@ -438,6 +441,7 @@ def sim_step(
         stage_idx=state.objectives.stage,
         attacking_team=active_rules.attacking_team,
         pickups=state.pickups,
+        enforce_all_stocks=True,
     )
 
     # 4a. Optional plugin damage and death hooks (zero overhead when extensions is empty).
@@ -640,6 +644,7 @@ __all__ = [
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
     "L0_CONSTANT_FLAG_OBS_INDICES",
+    "LEGACY_OBS_LAYOUT_VERSION",
     "MACRO_OBS_DIM",
     "OBJECTIVE_OBS_DIM",
     "OBS_FLAG_MIN_STD",

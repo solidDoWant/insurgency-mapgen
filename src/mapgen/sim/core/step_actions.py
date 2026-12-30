@@ -12,7 +12,13 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.ballistics import CombatAction
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, OrdnanceAction, agent_ordnance_stock
+from mapgen.sim.core.explosives import (
+    NUM_ORD_KINDS,
+    ORD_FRAG,
+    ORD_NONE,
+    OrdnanceAction,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -331,17 +337,18 @@ def _mask_fire_on_throw_start(
     config: SimConfig,
     *,
     pickups: PickupState | None = None,
+    enforce_all_stocks: bool = False,
 ) -> tuple[CombatAction, jax.Array]:
     """Block firing and return ``will_start_throw`` on the tick an agent initiates a valid ordnance throw."""
     if not config.enable_explosives:
         return action.combat, jnp.zeros_like(agents.alive, dtype=jnp.bool_)
-    if pickups is None:
+    if pickups is None and not enforce_all_stocks:
         is_frag_req = action.ordnance.throw_kind == jnp.int8(ORD_FRAG)
         has_stock = (~is_frag_req) | (agents.frag_stock > jnp.int16(0))
     else:
-        stock = agent_ordnance_stock(agents, pickups)
+        valid_ord = ordnance_action_mask(agents, pickups)
         safe_kind = jnp.clip(action.ordnance.throw_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
-        has_stock = jnp.take_along_axis(stock, safe_kind[..., None], axis=-1)[..., 0] > jnp.int16(0)
+        has_stock = jnp.take_along_axis(valid_ord, safe_kind[..., None], axis=-1)[..., 0]
     cannot_throw = (
         (agents.motor.sprint_time > jnp.float32(0.0)) | (agents.motor.slide_ticks > jnp.int16(0)) | agents.on_ladder
     )
@@ -362,14 +369,18 @@ def _apply_frag_pickup_stock(
     prev_pickups: PickupState,
     next_pickups: PickupState,
 ) -> AgentState:
-    """Increment ``agents.frag_stock`` for newly picked-up ground frag grenades up to the carry cap."""
-    picked_frag_delta = jnp.maximum(
-        next_pickups.grenade_stock[:, :, ORD_FRAG] - prev_pickups.grenade_stock[:, :, ORD_FRAG],
+    """Sync newly picked-up ground ordnance into ``agents.frag_stock`` and ``agents.ordnance_stock``."""
+    picked_delta = jnp.maximum(
+        next_pickups.grenade_stock.astype(jnp.int16) - prev_pickups.grenade_stock.astype(jnp.int16),
         jnp.int16(0),
     )
+    limits = jnp.asarray(DEFAULT_GRENADE_CARRY_LIMITS[:NUM_ORD_KINDS], dtype=jnp.int16)
+    updated_ord_stock = jnp.minimum(
+        agents.ordnance_stock.astype(jnp.int16) + picked_delta, limits[None, None, :]
+    ).astype(jnp.int16)
     max_frag = jnp.int16(DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG])
-    updated_frag_stock = jnp.minimum(agents.frag_stock + picked_frag_delta, max_frag).astype(jnp.int16)
-    return agents._replace(frag_stock=updated_frag_stock)
+    updated_frag_stock = jnp.minimum(agents.frag_stock + picked_delta[:, :, ORD_FRAG], max_frag).astype(jnp.int16)
+    return agents._replace(frag_stock=updated_frag_stock, ordnance_stock=updated_ord_stock)
 
 
 def _step_optional_pickups(

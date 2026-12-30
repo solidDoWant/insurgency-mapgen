@@ -37,6 +37,8 @@ from mapgen.build.core_policy import (
     advance_live_waypoints,
     core_intents,
     input_vectors,
+    is_legacy_v5_model,
+    live_ordnance_mask,
     load_core_model,
     takes_directive,
     unreported,
@@ -48,6 +50,7 @@ from mapgen.sim.core.hierarchy import (
     L1Directive,
     decode_l1_directive_xy_yaw,
     project_l1_directive_obs_xy_yaw,
+    project_l1_directive_obs_xy_yaw_v5,
 )
 from mapgen.sim.core.map_bridge import MapSpec, load_blocked_links_sidecar, map_spec_from_simmap
 from mapgen.sim.core.state import NO_INDEX, TEAM_SECURITY
@@ -95,7 +98,11 @@ class CorePlayers:
             self._act = jax.jit(model.policy.act_fn)
             self._act_lower = None if model.lower is None else jax.jit(model.lower.policy.act_fn)
             self._decode_directive = jax.jit(decode_l1_directive_xy_yaw)
-            self._project_directive = jax.jit(project_l1_directive_obs_xy_yaw)
+            self._project_directive = jax.jit(
+                project_l1_directive_obs_xy_yaw_v5
+                if (model.lower is not None and is_legacy_v5_model(model.lower))
+                else project_l1_directive_obs_xy_yaw
+            )
             # Compile now, so the first request of a round is not late.
             self._active_waypoints: np.ndarray | None = None
             nobody = Observation(0.0, 0, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 0)
@@ -204,7 +211,13 @@ class CorePlayers:
             if orders is not None:
                 assert orders.shape == (ROWS, L2_ORDER_DIM)
                 vectors = jnp.concatenate([vectors, jnp.asarray(orders, vectors.dtype)], axis=-1)
-            actions, after, _ = self._act(vectors, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
+            ord_mask = jnp.asarray(live_ordnance_mask(observations))
+            actions, after, _ = self._act(
+                vectors,
+                jnp.asarray(hidden),
+                prev_done=jnp.asarray(fresh),
+                categorical_masks=(ord_mask,),
+            )
             return np.asarray(actions), np.asarray(after)
 
     def anchor_directives(self, observations: Sequence[Observation], l1_actions: np.ndarray) -> L1Directive:
@@ -240,7 +253,13 @@ class CorePlayers:
                 l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)
             else:
                 l0_in = vectors
-            actions, after, _ = self._act_lower(l0_in, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
+            ord_mask = jnp.asarray(live_ordnance_mask(observations))
+            actions, after, _ = self._act_lower(
+                l0_in,
+                jnp.asarray(hidden),
+                prev_done=jnp.asarray(fresh),
+                categorical_masks=(ord_mask,),
+            )
             return np.asarray(actions), np.asarray(after)
 
 

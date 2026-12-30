@@ -34,6 +34,7 @@ from mapgen.sim.core.adapters import (
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
+from mapgen.sim.core.explosives import ordnance_action_mask
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     decode_l1_directive,
@@ -515,8 +516,16 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
                 assert anchored_directive is not None
                 obs_all = _build_obs(sc.state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
                 dir_obs = project_l1_directive_obs(anchored_directive, sc.state.agents)[:, ctx.controlled_agent, :]
+                ord_mask_ctrl = ordnance_action_mask(sc.state.agents, sc.state.pickups, sc.state.world)[
+                    :, ctx.controlled_agent, :
+                ]
                 l0_act, tick_lower_h = eval_frozen_policy_single(
-                    ctx.lower_policy, obs_all[:, ctx.controlled_agent, :], sc.lower_hidden, sc.done, suffix=dir_obs
+                    ctx.lower_policy,
+                    obs_all[:, ctx.controlled_agent, :],
+                    sc.lower_hidden,
+                    sc.done,
+                    suffix=dir_obs,
+                    categorical_masks=(ord_mask_ctrl,),
                 )
                 tick_ctrl_action = decode_flat_action(
                     l0_act[:, :FLAT_ACTION_DIM],

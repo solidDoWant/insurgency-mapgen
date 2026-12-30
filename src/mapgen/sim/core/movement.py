@@ -1748,6 +1748,7 @@ def step_movement(
         waypoint_area_idx=agents.waypoint_area_idx,
         waypoint_anchor_pos=agents.waypoint_anchor_pos,
         waypoint_stuck_ticks=agents.waypoint_stuck_ticks,
+        ordnance_stock=agents.ordnance_stock,
     )
 
 

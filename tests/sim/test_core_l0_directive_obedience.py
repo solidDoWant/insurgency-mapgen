@@ -40,6 +40,8 @@ from mapgen.sim.core.hierarchy import (
     _NO_VIS_EXTREME_PITCH_PENALTY,
     L1Directive,
     _directive_obedience_shaping,
+    _directive_utility_obedience_term,
+    detect_deployed_ordnance_kind,
     empty_l1_directive,
 )
 from mapgen.sim.core.state import (
@@ -47,6 +49,7 @@ from mapgen.sim.core.state import (
     TEAM_INSURGENT,
     TEAM_SECURITY,
     UNDERBARREL_M203_HE,
+    UNDERBARREL_NONE,
     BucketCaps,
     SimConfig,
     init_empty_state,
@@ -391,6 +394,7 @@ def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
         yaw=jnp.zeros((2, 2), dtype=jnp.float32),
         pitch=jnp.zeros((2, 2), dtype=jnp.float32),
         frag_stock=jnp.zeros((2, 2), dtype=jnp.int16),
+        ordnance_stock=jnp.zeros((2, 2, NUM_ORD_KINDS), dtype=jnp.int16),
     )
     # Stock mask: lane 0 carries SMOKE + C4; lane 1 carries only C4; ORD_NONE always allowed.
     mask0 = ordnance_action_mask(agents, pickups, state.world)
@@ -450,3 +454,36 @@ def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
     v_prone = float(jnp.linalg.norm(expl_out.world.ordnance_vel[1, 0, :2]))
     assert abs(v_stand - DEFAULT_C4_THROW_SPEED) < 5.0
     assert abs(v_prone - PRONE_C4_THROW_SPEED) < 5.0
+
+    # Pitch-down feet-throw guard: throwing while looking straight down (-70 deg) yields 0.0 reward.
+    feet_rew = _directive_utility_obedience_term(
+        jnp.array([ORD_FRAG], dtype=jnp.int8),
+        next_pos_xy=jnp.array([[0.0, 0.0]], dtype=jnp.float32),
+        next_yaw=jnp.array([0.0], dtype=jnp.float32),
+        has_dir=jnp.array([True], dtype=jnp.bool_),
+        target_xy=jnp.array([[200.0, 0.0]], dtype=jnp.float32),
+        utility_kind=jnp.array([ORD_FRAG], dtype=jnp.int8),
+        next_pitch=jnp.array([-70.0], dtype=jnp.float32),
+    )
+    assert float(feet_rew[0]) == 0.0
+
+    # Dropping a loaded M203 on weapon swap must NOT be counted as a 40mm launch.
+    prev_m203 = state._replace(
+        agents=agents._replace(
+            weapon=agents.weapon._replace(
+                weapon_id=jnp.full((2, 2), jnp.int32(3), dtype=jnp.int32),
+                underbarrel_kind=jnp.full((2, 2), jnp.int8(UNDERBARREL_M203_HE), dtype=jnp.int8),
+                underbarrel_ammo=jnp.full((2, 2), jnp.int16(2), dtype=jnp.int16),
+            )
+        )
+    )
+    next_dropped = prev_m203._replace(
+        agents=prev_m203.agents._replace(
+            weapon=prev_m203.agents.weapon._replace(
+                weapon_id=jnp.full((2, 2), jnp.int32(5), dtype=jnp.int32),
+                underbarrel_kind=jnp.full((2, 2), jnp.int8(UNDERBARREL_NONE), dtype=jnp.int8),
+                underbarrel_ammo=jnp.zeros((2, 2), dtype=jnp.int16),
+            )
+        )
+    )
+    assert int(detect_deployed_ordnance_kind(prev_m203, next_dropped)[0, 0]) == ORD_NONE

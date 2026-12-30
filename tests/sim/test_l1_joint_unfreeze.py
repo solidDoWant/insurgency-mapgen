@@ -540,7 +540,7 @@ def test_joint_directive_obedience_config_cli_and_shaping() -> None:
         utility_kind=jnp.zeros((2, 4), dtype=jnp.int8).at[0, 0].set(jnp.int8(1)),
     )
 
-    team_rew = _lower_watch_yaw_and_pitch_shaping(
+    team_rew, team_matched = _lower_watch_yaw_and_pitch_shaping(
         prev_state,
         next_state,
         directive,
@@ -550,11 +550,26 @@ def test_joint_directive_obedience_config_cli_and_shaping() -> None:
         directive_utility_reward=0.5,
         n_att=2,
     )
+    assert bool(team_matched[0, 0])
+    assert not bool(team_matched[0, 1])
     assert float(team_rew[0, 0]) == pytest.approx(0.004 * 20.0 + 0.5 * _DIRECTIVE_UTILITY_THROW_REWARD, abs=1e-6)
     assert float(team_rew[0, 1]) == pytest.approx(0.5 * _DIRECTIVE_UNCOMMANDED_THROW_PENALTY, abs=1e-6)
     assert float(team_rew[1, 0]) == 0.0
+    # 1-throw-per-directive cap: once already_fulfilled=True, a repeat matching throw gets 0 utility reward.
+    team_rew_repeat, _ = _lower_watch_yaw_and_pitch_shaping(
+        prev_state,
+        next_state,
+        directive,
+        watch_yaw_reward=0.0,
+        move_speed_reward=0.0,
+        directive_move_reward=0.004,
+        directive_utility_reward=0.5,
+        n_att=2,
+        already_fulfilled=team_matched,
+    )
+    assert float(team_rew_repeat[0, 0]) == pytest.approx(0.004 * 20.0, abs=1e-6)
 
-    single_rew = _lower_watch_yaw_and_pitch_shaping(
+    single_rew, single_matched = _lower_watch_yaw_and_pitch_shaping(
         prev_state,
         next_state,
         directive,
@@ -565,6 +580,7 @@ def test_joint_directive_obedience_config_cli_and_shaping() -> None:
         n_att=None,
         controlled_agent=0,
     )
+    assert bool(single_matched[0])
     assert float(single_rew[0]) == pytest.approx(0.004 * 20.0 + 0.5 * _DIRECTIVE_UTILITY_THROW_REWARD, abs=1e-6)
     assert float(single_rew[1]) == 0.0
 
