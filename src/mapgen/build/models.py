@@ -302,6 +302,8 @@ class PuppetStuckEpisode:
     seconds: float
     entity: int | None = None
     kind: str | None = None
+    # Where the episode started: x, y and z in whole units.
+    place: list[int] | None = None
 
 
 @dataclass
@@ -346,12 +348,14 @@ class RoundResult:
     # written before episodes were counted.
     stuck_episodes: int | None = None
     stuck_episode_rate: float | None = None
-    # Puppets with a move command that did not move (see ``mapgen.build.puppet_stuck``); kept apart
+    # Puppets with a move order that did not move (see ``mapgen.build.puppet_stuck``); kept apart
     # from the stuck values, which the gate compares with stock baselines that have no puppets.
     puppet_stuck_episodes: int | None = None
     puppet_stuck_seconds: float | None = None
     # The puppet stuck episodes one by one, and the puppets' door lines; ``None`` in a summary written before.
     puppet_stuck: list[PuppetStuckEpisode] | None = None
+    # The episode in ``puppet_stuck`` with the most seconds; ``None`` without an episode.
+    puppet_stuck_longest: PuppetStuckEpisode | None = None
     puppet_doors: PuppetDoors | None = None
     # Weapons the puppets racked after a spawn or a resupply (see ``mapgen.build.puppet_rack``); ``None`` in a
     # summary written before racks were counted.

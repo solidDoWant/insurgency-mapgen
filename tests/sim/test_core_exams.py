@@ -338,6 +338,33 @@ def test_run_core_exam_writes_and_appends_dashboard_json(
     assert len(list_doc) == 2
 
 
+def _aim_and_fire_action(state: Any, *, target_idx: int = 2, target_z: float = 55.0) -> jax.Array:
+    """Build a flat combat action steering agent 0 toward ``target_idx`` chest height with sights up and fire held."""
+    shooter_pos = state.agents.pos[:, 0]
+    target_pos = state.agents.pos[:, target_idx]
+    eye_z = shooter_pos[:, 2] + state.agents.motor.eye_height[:, 0]
+    dx = target_pos[:, 0] - shooter_pos[:, 0]
+    dy = target_pos[:, 1] - shooter_pos[:, 1]
+    dz = (target_pos[:, 2] + jnp.float32(target_z)) - eye_z
+    horiz = jnp.maximum(jnp.hypot(dx, dy), jnp.float32(1e-3))
+    want_yaw = jnp.rad2deg(jnp.arctan2(dy, dx))
+    want_pitch = jnp.rad2deg(jnp.arctan2(dz, horiz))
+    yaw_err = ((want_yaw - state.agents.yaw[:, 0] + jnp.float32(180.0)) % jnp.float32(360.0)) - jnp.float32(180.0)
+    pitch_err = want_pitch - state.agents.pitch[:, 0]
+    batch_size = int(shooter_pos.shape[0])
+    return (
+        jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+        .at[:, 2]
+        .set(jnp.clip(yaw_err / jnp.float32(15.0), -1.0, 1.0))
+        .at[:, 3]
+        .set(jnp.clip(pitch_err / jnp.float32(10.0), -1.0, 1.0))
+        .at[:, 9]
+        .set(1.0)
+        .at[:, 11]
+        .set(1.0)
+    )
+
+
 def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward(distant_map_4: MapSpec) -> None:
     """Combat reset spawns mutually visible enemies in [200, 700]u and yields damage/reward within 64 ticks."""
     map_spec = distant_map_4
@@ -382,8 +409,7 @@ def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward(distan
     assert np.all(np.abs(yaw_err) <= 15.0)
     assert bool(np.all(np.asarray(jax.device_get(state.perception.sight_matrix[:, 0, 2]))))
 
-    # Fire straight ahead for 64 ticks and confirm non-zero damage and combat reward.
-    fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
+    # Aim at the enemy chest (compensating for recoil) and fire for 64 ticks to confirm non-zero damage and reward.
     jitted_step = jax.jit(step_fn)
 
     total_dmg = np.zeros((batch_size,), dtype=np.float32)
@@ -393,6 +419,7 @@ def test_combat_env_spawns_within_engagement_range_and_gives_dense_reward(distan
     cur_state = state
     for t in range(64):
         prev_state = cur_state
+        fire_act = _aim_and_fire_action(cur_state)
         cur_state, out = jitted_step(jax.random.PRNGKey(1000 + t), cur_state, fire_act, map_spec.tables)
         step_dmg = np.asarray(jax.device_get(out.info["damage_dealt"][:, 0]), dtype=np.float32)
         step_kills = np.asarray(jax.device_get(out.info["kills"][:, 0]), dtype=np.float32)
@@ -880,7 +907,6 @@ def test_combat_env_eliminating_defender_terminates_duel_with_win_reward(distant
         low_ammo_prob=0.0,
     )
     state, _ = jax.jit(reset_fn)(jax.random.PRNGKey(303), map_spec.tables)
-    fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
     jitted_step = jax.jit(step_fn)
 
     won_tick = np.full((batch_size,), -1, dtype=np.int32)
@@ -893,6 +919,7 @@ def test_combat_env_eliminating_defender_terminates_duel_with_win_reward(distant
     cur_state = state
     for t in range(120):
         prev_state = cur_state
+        fire_act = _aim_and_fire_action(cur_state)
         cur_state, out = jitted_step(jax.random.PRNGKey(400 + t), cur_state, fire_act, map_spec.tables)
         term = np.asarray(jax.device_get(out.terminated))
         trunc = np.asarray(jax.device_get(out.truncated))
@@ -949,10 +976,10 @@ def test_combat_env_auto_resets_lane_on_defender_elimination(distant_map_4: MapS
         low_ammo_prob=0.0,
     )
     auto_state, _ = jax.jit(reset_auto)(jax.random.PRNGKey(303), map_spec.tables)
-    fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
     jitted_auto_step = jax.jit(step_auto)
     saw_reset = False
     for t in range(120):
+        fire_act = _aim_and_fire_action(auto_state)
         auto_state, out = jitted_auto_step(jax.random.PRNGKey(400 + t), auto_state, fire_act, map_spec.tables)
         term = np.asarray(jax.device_get(out.terminated))
         if np.any(term):

@@ -1,16 +1,21 @@
-"""Puppet stuck episodes: a puppet with a move command whose position does not change.
+"""Puppet stuck episodes: a puppet with a move order whose position does not change.
 
 The puppets write no ``stuck`` lines, so ``mapgen.build.stuck`` cannot see one that stands still.
 This module reads two kinds of line instead. The plugin's ``mapgen_puppet input`` line (once a
-game second, only for living puppets) gives the move command and the round time. The
+game second, only for living puppets) gives the move order and the round time. The
 ``mapgen_telemetry pos`` line gives the position (every few game seconds). The position lines are
 the source because the input lines carry no position. Only uids that have an input line count, so
 bots and players are ignored.
 
-An episode starts at a position line when the puppet's command has been a move for at least
+A puppet has a move order when its command is a key move (``move=`` is not ``stop``) or when the
+plugin set a move input for it (``vel=`` is not zero on the floor plan). The second case covers a
+command with an intent: its target is in the intent, so ``move=`` always reads ``stop``. A puppet
+that is ordered to stand, or has reached its target, has neither.
+
+An episode starts at a position line when the puppet has had a move order for at least
 ``WINDOW_SECONDS`` and its position is less than ``MOVE_UNITS`` from its position that long ago. It
 ends when the puppet is ``MOVE_UNITS`` or more from the episode's start, when it dies, when its
-command is no longer a move, when the round time runs backwards (a round restart), or at the end
+move order ends, when the round time runs backwards (a round restart), or at the end
 of the lines. The seconds of an episode run from its start to its end.
 
 An episode is at a door or window when its start position is within ``NEAR_UNITS`` of the entity's
@@ -31,13 +36,20 @@ from mapgen.build.models import PuppetDoors, PuppetStuckEpisode
 
 # Same distance as for the bots' stuck episodes.
 MOVE_UNITS = 64.0
-# Game seconds a puppet must have kept a move command without moving that far.
+# Game seconds a puppet must have kept a move order without moving that far.
 WINDOW_SECONDS = 10.0
 
 _STAMP = r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: "
 _NUMBER = r"-?\d+(?:\.\d+)?"
 _INPUT = re.compile(
-    _STAMP + r"mapgen_puppet input uid=(?P<uid>\d{1,10}) move=(?P<move>\S+) .*?\bt=(?P<t>" + _NUMBER + r")\s*$"
+    _STAMP
+    + r"mapgen_puppet input uid=(?P<uid>\d{1,10}) move=(?P<move>\S+)(?:.*? vel=(?P<vx>"
+    + _NUMBER
+    + r"),(?P<vy>"
+    + _NUMBER
+    + r"),)?.*?\bt=(?P<t>"
+    + _NUMBER
+    + r")\s*$"
 )
 _POS = re.compile(
     _STAMP
@@ -108,7 +120,7 @@ def entity_at(obstacles: Iterable[Obstacle], here: Point) -> Obstacle | None:
 @dataclass
 class _Puppet:
     last_t: float = 0.0
-    # Round time since which the command has been a move; ``None`` while it is not.
+    # Round time since which the puppet has had a move order; ``None`` while it is not.
     moving_since: float | None = None
     # (time, position) samples since ``moving_since``, oldest first.
     samples: list[tuple[float, Point]] = field(default_factory=list)
@@ -141,18 +153,19 @@ class _Counter:
                     seconds=round(seconds, 2),
                     entity=None if hit is None else hit.entity,
                     kind=None if hit is None else hit.kind,
+                    place=[round(v) for v in puppet.episode[1]],
                 )
             )
         puppet.episode = None
         puppet.moving_since = None
         puppet.samples.clear()
 
-    def command(self, uid: int, move: str, t: float) -> None:
+    def command(self, uid: int, ordered: bool, t: float) -> None:
         puppet = self.puppets.setdefault(uid, _Puppet(uid=uid))
         if t < puppet.last_t:
             self.close(puppet, puppet.last_t)
         puppet.last_t = t
-        if move == "stop":
+        if not ordered:
             self.close(puppet, t)
         elif puppet.moving_since is None:
             puppet.moving_since = t
@@ -199,7 +212,8 @@ def read_puppet_lines(
         if (m := _INPUT.match(line)) is not None:
             t = float(m["t"])
             if math.isfinite(t):
-                counter.command(int(m["uid"]), m["move"], t)
+                pushed = float(m["vx"] or 0) != 0.0 or float(m["vy"] or 0) != 0.0
+                counter.command(int(m["uid"]), m["move"] != "stop" or pushed, t)
         elif (m := _POS.match(line)) is not None:
             t = float(m["t"])
             here = (float(m["x"]), float(m["y"]), float(m["z"]))

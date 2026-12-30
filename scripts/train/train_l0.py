@@ -731,7 +731,6 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 episodes=args.replay_episodes,
                 keep=args.replay_keep,
                 max_ticks=args.exam_max_ticks,
-                active_exports=replay_exports,
             )
             if proc is not None:
                 replay_exports.append((ckpt_name, proc))

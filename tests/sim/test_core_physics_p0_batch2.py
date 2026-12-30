@@ -276,10 +276,10 @@ def test_lean_offsets_shift_bullet_origin_and_head_hitbox() -> None:
         aim_group=jnp.zeros((1, 4), dtype=jnp.int8),
     )
 
-    # 1. Muzzle origin shifts with shooter lean: shooter at (0, 0, 0) facing +X, target at (200, 28, 0).
-    # Without lean, ray at y=0 misses cylinder of radius 16 centered at y=28.
+    # 1. Muzzle origin shifts with shooter lean: shooter at (0, 0, 0) facing +X, target at (200, 20, 0).
+    # Without lean, ray at y=0 misses standing chest cylinder (r=9.1) centered at y=20.
     pos_muzzle = jnp.asarray(
-        [[[0.0, 0.0, 0.0], [200.0, 28.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]],
+        [[[0.0, 0.0, 0.0], [200.0, 20.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]],
         dtype=jnp.float32,
     )
     agents_unleaned = state.agents._replace(
@@ -293,18 +293,18 @@ def test_lean_offsets_shift_bullet_origin_and_head_hitbox() -> None:
     out_miss = step_ballistics(jax.random.PRNGKey(9), agents_unleaned, perc, fire_act, tables, config)
     assert float(out_miss.damage_taken[0, 1]) == 0.0
 
-    # With left lean (shot_y=+14), bullet starts at y=+14 and enters the radius-16 cylinder at y=28.
+    # With left lean (shot_y=+14, shot_z=-11), bullet starts at y=+14, z=53 and hits chest (r=9.1) at y=20.
     lean_shooter = agents_unleaned.motor.lean_offsets.at[0, 0].set(jnp.asarray([14.0, -11.0, 16.73], dtype=jnp.float32))
     agents_leaned = agents_unleaned._replace(motor=agents_unleaned.motor._replace(lean_offsets=lean_shooter))
     out_hit = step_ballistics(jax.random.PRNGKey(9), agents_leaned, perc, fire_act, tables, config)
     assert float(out_hit.damage_taken[0, 1]) > 0.0
 
     # 2. Target head hitbox shifts with target lean: target at (200, 0, 0) facing -X (yaw=180) leans right
-    # (head_y=-29.66, shot_z=-11.0). For yaw=180, left=(0, -1), so head moves to world y = +29.66, z in [47, 59].
+    # (head_y=-29.66, shot_z=-11.0). For yaw=180, left=(0, -1), so head moves to world y = +29.66, z in [54, 64].
     target_lean = state.agents.motor.lean_offsets.at[0, 1].set(jnp.asarray([-27.0, -11.0, -29.66], dtype=jnp.float32))
-    # Shooter at (0, 29.66, -11.0) aiming straight +X at z=53 hits the leaned head (headshot = 4x -> lethal 100).
+    # Shooter at (0, 29.66, -5.0) aiming straight +X at z=59 hits the leaned head (headshot = 4x -> lethal 100).
     pos_head_hit = jnp.asarray(
-        [[[0.0, 29.66, -11.0], [200.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]],
+        [[[0.0, 29.66, -5.0], [200.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]],
         dtype=jnp.float32,
     )
     agents_head_hit = agents_unleaned._replace(
@@ -315,9 +315,9 @@ def test_lean_offsets_shift_bullet_origin_and_head_hitbox() -> None:
     assert float(out_head.damage_taken[0, 1]) >= 100.0
     assert bool(out_head.agents.alive[0, 1]) is False
 
-    # Aiming at the unleaned head position (y=0, z=64) misses the leaned-away head completely.
+    # Aiming at the unleaned head position (y=0, z=70) misses the leaned-away head completely.
     pos_head_miss = jnp.asarray(
-        [[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]],
+        [[[0.0, 0.0, 6.0], [200.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]],
         dtype=jnp.float32,
     )
     agents_head_miss = agents_unleaned._replace(
