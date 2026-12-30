@@ -670,10 +670,38 @@ the directive into the view of the puppet, as extra inputs of the level-0 model.
 It decides at each request, with a memory of its own. Without the folder `lower`, the model is refused. A level-0 model that
 plays alone reads "no directive".
 
-A level-2 model is refused too. Its outputs are orders for groups of bots, not the actions of one bot.
+#### A level 2 (commander)
 
-Some level-1 models have inputs for the orders of a level 2. They load and play. The brain has no level 2, so these
-inputs always say "no order".
+A level-2 model gives orders to the puppets of a team. Its folder holds three models. The level 1 lies in `lower`, and the
+level 0 of that level 1 lies in `lower/lower`. Each `meta.json` names the digest of the model below it. The brain checks
+both digests and refuses a wrong pair.
+
+Some level-1 models have inputs for the orders of a level 2. Without a level 2 these inputs always say "no order".
+
+- The level 2 decides every 10 ticks, the level 1 every 6 and the level 0 at each tick. The files of the models name
+  these numbers.
+- One memory serves the whole team. It starts empty in each round, and so do the orders. While all puppets are dead, no
+  request comes. The memory and the orders stay.
+- A new order replaces the old one at the first decision. After that it can only do so every 50 ticks, or the number
+  that the training names (`min_order_hold_ticks`). The model can also keep its orders.
+- The input of the model and the decoding of its orders are the functions of the simulator.
+- The team is the list `team_members` of the request. Without the list, the team is the puppets that report, plus those
+  that reported before, as dead.
+- The simulator has 16 slots for teammates. Each player keeps its slot for the round. The puppets get the first slots.
+  The training had at most 8 teammates.
+- A human is a teammate that the model does not command. It gets no order.
+- What a human sees is not reported. So the model reads that a human sees nobody, and an enemy that only a human sees is
+  not known to the team.
+- The plugin's sight test has no darkness, glare or fire. The brain adds the view cone and the range.
+
+The recording of such a game has `models`, the digest of the checkpoint of each level. Each round has `orders`, one
+entry for each decision of the level 2. An entry has the `time` of the request and `new`. `new` is `false` when the
+puppets keep their orders. Each order names the `player`, its `slot` and `group`, the `kind` (`move`, `take`, `hold` or
+`leave`), the `target` in world units, the `urgency`, the wish to throw (`utility`) and whether the puppet is `alive`.
+
+`python -m mapgen.build.orders_followed RECORDING` gives the share of followed orders for each kind. An order counts as
+followed when the puppet came 64 units nearer to its target (for `leave`: farther), or ended at the target. The tool
+asks the same of the puppets that had another target then. Compare the two shares.
 
 ### How the brain plays a model
 

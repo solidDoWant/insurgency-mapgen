@@ -10,6 +10,7 @@ the model and say what the plugin lacks.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import random
@@ -26,9 +27,11 @@ import numpy.typing as npt
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
+    COMMANDER_TEAMMATE_STRIDE,
     FLAT_ACTION_DIM,
     PICKUP_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
+    commander_obs_dim,
     decode_flat_action,
     pickup_order_obs_dim,
 )
@@ -42,6 +45,8 @@ from mapgen.sim.core.checkpoint import (
 )
 from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS, ORD_FRAG
 from mapgen.sim.core.hierarchy import (
+    COMMANDER_ACTION_DIM,
+    COMMANDER_ASSIGN_SLOTS,
     HIERARCHY_VERSION,
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
@@ -111,6 +116,8 @@ LOWER_DIR: Final = "lower"
 MOST_FRAGS: Final = DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG]
 # Core's health of a new cache.
 FULL_CACHE: Final = 100.0
+# The ticks that a level-2 model holds an order, when its file does not say.
+DEFAULT_ORDER_HOLD_TICKS: Final = 50
 # The `reported` inputs that belong to the active objective.
 OF_THE_OBJECTIVE: Final = frozenset(
     {"counterattack", "cache_health", "is_cache", "round_time_rem", "counterattack_time_rem"}
@@ -335,6 +342,18 @@ def unreported(observations: Sequence[Observation]) -> set[str]:
 
 
 @dataclass(frozen=True)
+class CoreCommander:
+    """A saved level-2 model: it gives orders to the puppets of a team."""
+
+    policy: LoadedCorePolicy
+    agents: int  # the slots of teammates in its input
+    stride: int  # ticks between two decisions
+    hold: int  # ticks that an order is held at least
+    max_ticks: int | None  # of a round in its training; None: the rules of the map
+    digests: Mapping[str, str]  # core's digest of the checkpoint of each level: level2, level1, level0
+
+
+@dataclass(frozen=True)
 class CoreModel:
     """A saved model that fits the puppets."""
 
@@ -350,6 +369,7 @@ class CoreModel:
     digest: str  # of its files and of those of `lower`, so that a recording can name the model
     lower: CoreModel | None = None  # the level-0 model whose actions this one only shifts
     obs_min_std: ObsMinStd = 0.0  # lower bound on running-std during obs normalization
+    commander: CoreCommander | None = None  # the level-2 model that gives this level-1 model its orders
 
 
 def _named(meta: Mapping[str, object], name: str) -> object:
@@ -400,13 +420,13 @@ def _check_layout(meta: Mapping[str, object]) -> None:
     log.warning("the model names no layout of its inputs: only their number is checked")
 
 
-def _check_level(meta: Mapping[str, object], level: str) -> None:
+def _check_level(meta: Mapping[str, object]) -> None:
     """Refuse a model whose outputs are not the actions of one bot, before their number is looked at."""
     space = _named(meta, "action_space")
-    if level == "level2" or _named(meta, "commander_mode") or space == "commander_orders":
+    if _named(meta, "commander_mode") or space == "commander_orders":
         raise CoreModelError(
-            "the model commands a team (level 2): its outputs are orders for groups of bots, not the actions of one "
-            "bot. The brain plays models of level 0 and level 1"
+            "the model commands a team (level 2), but its file names another level: its outputs are not the actions "
+            "of one bot"
         )
     if space not in (None, "flat_bot", "l1_directive"):
         raise CoreModelError(f"the model's action_space is {space!r}, a puppet takes 'flat_bot' or 'l1_directive'")
@@ -482,7 +502,7 @@ def _without_l2_order(policy: LoadedCorePolicy) -> LoadedCorePolicy:
     return policy._replace(act_fn=act)
 
 
-def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int) -> LoadedCorePolicy:
+def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int, *, commanded: bool) -> LoadedCorePolicy:
     """The model with the inputs and outputs of a puppet. Refuses numbers of them that core doesn't write."""
     caps, meta = BucketCaps(rays=rays), policy.meta
     # The allowed outputs by the inputs. Core trains level 0 with compact L0 obs (+ optional directives
@@ -518,13 +538,109 @@ def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int) 
         log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
         return _without_pickup_orders(policy)
     if level == "level1" and inputs == l1_order_obs_dim(caps):
-        log.warning("the model takes orders of a level 2: the brain plays none, so it reads no order")
+        if not commanded:
+            log.warning("the model takes orders of a level 2 and none is loaded: it reads no order")
         return _without_l2_order(policy)
     return policy
 
 
-def load_core_model(path: Path) -> CoreModel:
-    """Load a checkpoint of core. Raises `CoreModelError` for a model that can't play a puppet."""
+def _rays(path: Path, meta: Mapping[str, object]) -> int:
+    caps = _named(meta, "caps")
+    rays = caps.get("rays") if isinstance(caps, Mapping) else _setting(meta, "num_rays")
+    rays = DEFAULT_RAYS if rays is None else rays
+    if isinstance(rays, bool) or not isinstance(rays, int) or rays < 0:
+        raise CoreModelError(f"{path}: num_rays is {rays!r}, expected a whole number from 0")
+    return rays
+
+
+def _check_pair(path: Path, meta: Mapping[str, object], level: int) -> None:
+    """Refuse a level-2 or level-1 checkpoint under a level 2 whose `lower` folder holds another model than the one
+    that it names."""
+    lower = path / LOWER_DIR
+    if not (lower / META_NAME).is_file():
+        raise CoreModelError(f"the level-{level} model needs the level-{level - 1} model that it steers in {lower}")
+    named = _named(meta, "lower_checkpoint_digest")
+    if named is None:
+        raise CoreModelError(
+            f"{path}: the level-{level} model names no digest of its level-{level - 1} model, so the pair in "
+            f"{lower} can't be checked"
+        )
+    found = compute_checkpoint_digest(lower)
+    if named != found:
+        raise CoreModelError(
+            f"{lower} is not the level-{level - 1} model that the level-{level} model was trained on: it needs the "
+            f"checkpoint with the digest {named}, this one has {found}"
+        )
+
+
+def _load_commanded(path: Path, policy: LoadedCorePolicy) -> CoreModel:
+    """A level-2 model in `path`, with its level 1 in `lower` and that one's level 0 in `lower/lower`. The result is
+    the level-1 model, which plays the puppets, with the level 2 as its `commander`."""
+    meta = policy.meta
+    _check_layout(meta)
+    caps_meta = _named(meta, "caps")
+    agents = caps_meta.get("agents") if isinstance(caps_meta, Mapping) else None
+    agents = BucketCaps().agents if agents is None else int(agents)
+    caps = BucketCaps(agents=agents, rays=_rays(path, meta))
+    inputs, outputs = commander_obs_dim(caps), COMMANDER_ACTION_DIM
+    heads = 2 if _setting(meta, "action_dist") == "beta" else 1
+    saved_in = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
+    saved_out = {int(meta["action_dim"]), int(policy.params.pi_w.shape[1]) // heads}
+    if saved_in != {inputs} or saved_out != {outputs} or agents != COMMANDER_ASSIGN_SLOTS:
+        raise CoreModelError(
+            f"{path}: the level-2 model has {sorted(saved_in)} inputs, {sorted(saved_out)} outputs and {agents} slots "
+            f"of {COMMANDER_TEAMMATE_STRIDE} inputs, expected {inputs}, {outputs} and {COMMANDER_ASSIGN_SLOTS}"
+        )
+    _check_pair(path, meta, 2)
+    _check_pair(path / LOWER_DIR, _read_meta(path / LOWER_DIR), 1)
+    digests = {
+        "level2": compute_checkpoint_digest(path),
+        "level1": compute_checkpoint_digest(path / LOWER_DIR),
+        "level0": compute_checkpoint_digest(path / LOWER_DIR / LOWER_DIR),
+    }
+    named_l0 = _named(meta, "l0_checkpoint_digest")
+    if named_l0 is not None and named_l0 != digests["level0"]:
+        raise CoreModelError(
+            f"{path / LOWER_DIR / LOWER_DIR} is not the level-0 model that the level-2 model was trained on: it needs "
+            f"the checkpoint with the digest {named_l0}, this one has {digests['level0']}"
+        )
+    lower = load_core_model(path / LOWER_DIR, commanded=True)
+    if lower.level != "level1" or lower.lower is None:
+        raise CoreModelError(f"{path / LOWER_DIR}: a level 2 needs a level-1 model that steers a level-0 model")
+    if int(lower.policy.meta["obs_dim"]) != l1_order_obs_dim(BucketCaps(rays=lower.rays)):
+        raise CoreModelError(f"{path / LOWER_DIR}: the level-1 model has no inputs for the orders of a level 2")
+    dt = _positive("dt", _named(meta, "dt")) or DEFAULT_DT
+    team = _ticks("team", _named(meta, "team"))
+    if (caps.rays, dt) != (lower.rays, lower.dt) or (team is not None and team != lower.team):
+        raise CoreModelError(f"{path}: the rays, ticks or team of the level 2 are not those of its level 1")
+    stride = _ticks("stride", _named(meta, "stride") or _setting(meta, "decision_stride"))
+    if stride is None:
+        stride = DEFAULT_STRIDES["level2"]
+        log.warning("the level-2 model names no stride: %d ticks", stride)
+    hold = _setting(meta, "min_order_hold_ticks")
+    hold = DEFAULT_ORDER_HOLD_TICKS if hold is None else int(hold)  # ty: ignore[invalid-argument-type]
+    max_ticks = _ticks("max_ticks", _named(meta, "max_ticks") or _setting(meta, "max_ticks"))
+    commander = CoreCommander(policy, agents, stride, hold, max_ticks, digests)
+    digest = hashlib.sha256()
+    for name in (META_NAME, WEIGHTS_NAME):
+        digest.update((path / name).read_bytes())
+    digest.update(lower.digest.encode())
+    return replace(lower, commander=commander, digest=digest.hexdigest())
+
+
+def _read_meta(path: Path) -> Mapping[str, object]:
+    try:
+        meta = json.loads((path / META_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise CoreModelError(f"{path / META_NAME}: {e}") from e
+    if not isinstance(meta, Mapping):
+        raise CoreModelError(f"{path / META_NAME}: not an object")
+    return meta
+
+
+def load_core_model(path: Path, *, commanded: bool = False) -> CoreModel:
+    """Load a checkpoint of core. Raises `CoreModelError` for a model that can't play a puppet. `commanded`: a level 2
+    gives the model its orders."""
     try:
         policy = load_core_policy(path)
     except (ValueError, KeyError) as e:
@@ -533,13 +649,11 @@ def load_core_model(path: Path) -> CoreModel:
     level = str(meta.get("level"))
     if level not in DEFAULT_STRIDES:
         raise CoreModelError(f"{path}: level {level!r} is not one of {sorted(DEFAULT_STRIDES)}")
-    _check_level(meta, level)
-    caps = _named(meta, "caps")
-    rays = caps.get("rays") if isinstance(caps, Mapping) else _setting(meta, "num_rays")
-    rays = DEFAULT_RAYS if rays is None else rays
-    if isinstance(rays, bool) or not isinstance(rays, int) or rays < 0:
-        raise CoreModelError(f"{path}: num_rays is {rays!r}, expected a whole number from 0")
-    policy = _fit_to_puppet(path, policy, level, rays)
+    if level == "level2":
+        return _load_commanded(path, policy)
+    _check_level(meta)
+    rays = _rays(path, meta)
+    policy = _fit_to_puppet(path, policy, level, rays, commanded=commanded)
     _check_layout(meta)
     dt = _positive("dt", _named(meta, "dt"))
     if dt is None:

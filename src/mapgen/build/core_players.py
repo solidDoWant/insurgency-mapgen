@@ -7,6 +7,9 @@ until the round runs, and its round clock starts at 0 then. The plugin sends not
 goes on with the last report of it, with no health and nobody in sight. The model decides every `stride` ticks and the
 puppet repeats the action in between.
 
+With a level-2 model, one copy of it per team gives the orders that the level-1 model reads
+(`mapgen.build.core_commander`).
+
 A level-1 model that was trained above a level-0 model outputs 6-dim tactical directives anchored in world frame
 at each L1 stride tick and re-projected into each puppet's body frame at every 0.1 s tick for the level-0 model,
 which alone outputs the raw 10 Hz controls (zero action blending).
@@ -27,6 +30,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.build.brain import GameMap
+from mapgen.build.core_commander import CommanderTeam
 from mapgen.build.core_policy import (
     CoreModel,
     CoreModelError,
@@ -36,9 +40,11 @@ from mapgen.build.core_policy import (
     load_core_model,
     unreported,
 )
+from mapgen.build.puppet_protocol import TeamMember
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
+    L2_ORDER_DIM,
     L1Directive,
     decode_l1_directive_xy_yaw,
     project_l1_directive_obs_xy_yaw,
@@ -73,8 +79,13 @@ class CorePlayers:
             raise CoreModelError(f"the lower model decides every {model.dt:.3f} s, not every {REQUEST_SECONDS} s")
         if model.team != TEAM_SECURITY:
             raise CoreModelError(f"the model plays team {model.team}; the puppets of a model are Security players")
+        commander = model.commander
+        if commander is not None and commander.stride * model.dt < REQUEST_SECONDS - 1e-6:
+            raise CoreModelError("the level-2 model decides more often than a puppet is asked")
         self.model = model
         self.digest = model.digest
+        # Of the checkpoint of each level, for the recording; None without a level 2.
+        self.digests = None if commander is None else dict(commander.digests)
         # The map of the brain: doors, stages and areas.
         self.sim_map = sim_map
         with jax.default_device(jax.devices("cpu")[0]):
@@ -101,7 +112,12 @@ class CorePlayers:
                 prev_stuck_ticks=np.zeros(ROWS, np.int32),
                 moving_mask=np.ones(ROWS, np.bool_),
             )
-            actions, _ = self.decide(everybody, self.no_memory(), fresh)
+            orders = None
+            if commander is not None:
+                first = CommanderTeam(commander, self.spec, model.team, model.dt)
+                first.step([nobody], None, 0.0)
+                orders = first.order_inputs(everybody, [None] * ROWS)
+            actions, _ = self.decide(everybody, self.no_memory(), fresh, orders=orders)
             if model.lower is not None:
                 directives = self.anchor_directives(everybody, actions)
                 actions, _ = self.act_lower(everybody, self.no_memory(model.lower), fresh, directives)
@@ -112,6 +128,11 @@ class CorePlayers:
         self._places = {s.index: s.objective.position for s in sim_map.stages if s.objective is not None}
         self._checked: set[int] = set()
         self._unreported: set[str] = set()
+
+    def check(self, observations: Sequence[Observation]) -> None:
+        """Warn of what is wrong with a request."""
+        self.check_stage(observations[0])
+        self.check_reports(observations)
 
     def check_reports(self, observations: Sequence[Observation]) -> None:
         """Warn once for each input that the plugin could report and does not."""
@@ -173,11 +194,16 @@ class CorePlayers:
         fresh: np.ndarray,
         *,
         waypoint_area_idx: np.ndarray | None = None,
+        orders: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """The actions and the next hidden states of `ROWS` puppets. A `fresh` row starts with an empty memory."""
+        """The actions and the next hidden states of `ROWS` puppets. A `fresh` row starts with an empty memory.
+        `orders` are the inputs of a level-2 order, `ROWS` rows of `L2_ORDER_DIM`."""
         wp = self._active_waypoints if waypoint_area_idx is None else waypoint_area_idx
         with jax.default_device(jax.devices("cpu")[0]):
             vectors = input_vectors(observations, self.model.team, self.spec, self.model, waypoint_area_idx=wp)
+            if orders is not None:
+                assert orders.shape == (ROWS, L2_ORDER_DIM)
+                vectors = jnp.concatenate([vectors, jnp.asarray(orders, vectors.dtype)], axis=-1)
             actions, after, _ = self._act(vectors, jnp.asarray(hidden), prev_done=jnp.asarray(fresh))
             return np.asarray(actions), np.asarray(after)
 
@@ -300,10 +326,18 @@ class CoreTeam:
     def __init__(self, players: CorePlayers) -> None:
         self._players = players
         self._period = players.model.stride * players.model.dt
+        model = players.model
+        self._commander = (
+            None if model.commander is None else CommanderTeam(model.commander, players.spec, model.team, model.dt)
+        )
+        self._records: list[dict[str, object]] = []
         self.restart()
 
     def restart(self) -> None:
         """A new round: nobody has a memory."""
+        if self._commander is not None:
+            self._commander.restart()
+        self._records = []
         self._rows: dict[int, int] = {}  # by user id
         self._hidden = self._players.no_memory()
         lower = self._players.model.lower
@@ -362,16 +396,45 @@ class CoreTeam:
         last = self._last[row]
         return -1.0 if last is None else last.time
 
-    def intents(self, observations: Sequence[Observation], running: bool | None = None) -> list[Intent] | None:
+    def take_orders(self) -> list[dict[str, object]]:
+        """The decisions of the level 2 since the last call, for the recording."""
+        records, self._records = self._records, []
+        return records
+
+    def _command(self, observations: Sequence[Observation], members: Sequence[TeamMember] | None, time: float) -> None:
+        """Let the level 2 decide at `time` of the round clock, when it is due."""
+        if self._commander is None:
+            return
+        with jax.default_device(jax.devices("cpu")[0]):
+            self._commander.step(observations, members, time)
+        if self._commander.record is not None:
+            self._records.append(self._commander.record)
+
+    def _order_inputs(self, observations: Sequence[Observation]) -> dict[str, np.ndarray]:
+        """What `CorePlayers.decide` takes of the orders: nothing without a level 2."""
+        if self._commander is None:
+            return {}
+        names: list[int | None] = [None] * ROWS
+        for user, row in self._rows.items():
+            names[row] = user
+        with jax.default_device(jax.devices("cpu")[0]):
+            return {"orders": self._commander.order_inputs(observations, names)}
+
+    def intents(
+        self,
+        observations: Sequence[Observation],
+        running: bool | None = None,
+        members: Sequence[TeamMember] | None = None,
+    ) -> list[Intent] | None:
         """The orders of the puppets that the plugin reports, in their order; None for no orders, while the round does
-        not run yet. `running` is what the plugin says of the round, None when it does not say."""
+        not run yet. `running` is what the plugin says of the round, None when it does not say, and `members` its list
+        of the team, None when it sends none."""
         if not observations:
             return []
         now = self._clock(observations[0].time, running)
         if now is None:
             return None
-        self._players.check_stage(observations[0])
-        self._players.check_reports(observations)
+        self._players.check(observations)
         present = {o.player for o in observations}
         rows = [self._row(o.player, present) for o in observations]
         reports = dict(zip(rows, observations, strict=True))
@@ -417,11 +480,12 @@ class CoreTeam:
             prev_stuck_ticks=self._waypoint_stuck_ticks,
             moving_mask=self._waypoint_moving,
         )
+        self._command(observations, members, now)
         fresh = self._fresh
         self._players._active_waypoints = self._waypoint
         try:
             if due.any():
-                actions, after = self._players.decide(timed, self._hidden, self._fresh)
+                actions, after = self._players.decide(timed, self._hidden, self._fresh, **self._order_inputs(timed))
                 self._held = actions if self._held is None else np.where(due[:, None], actions, self._held)
                 if self._lower_hidden is not None:
                     cand_dir = self._players.anchor_directives(timed, actions)
