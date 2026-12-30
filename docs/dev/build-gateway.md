@@ -60,7 +60,7 @@ If the archive is good, the gateway makes the build id `build-<ULID>`. A ULID is
 
 ### The loadout of the puppets
 
-`puppet_loadout` is an object. Its keys are squad slots, `"0"` to `"7"`. A slot without a key keeps the default of its class. A slot with a key gets only the items that you list, also no knife if you do not list it. Each slot can have these three keys:
+`puppet_loadout` is an object. Its keys are squad slots, `"0"` to `"7"`. A slot without a key keeps the default of its class. A slot with a key gets only the items that you list. So list the knife too. Each slot can have these three keys:
 
 - `gear`: a list of theater names of gear, at most 7.
 - `weapons`: a list of theater names of weapons, at most 8.
@@ -74,7 +74,7 @@ If the archive is good, the gateway makes the build id `build-<ULID>`. A ULID is
          "explosives": {"weapon_m67": 2}}}}
 ```
 
-The gateway refuses a key that is not a slot, an empty slot, a name that appears two times in one slot and a count outside its limits. The worker then compares the names with the theater of the server, before the rounds. An unknown name, or an item in the wrong list, fails the run with `bad_loadout`.
+The gateway refuses these: a key that is not a slot, an empty slot, a name that appears two times in one slot, and a count outside its limits. The worker then compares the names with the theater of the server, before the rounds. An unknown name, or an item in the wrong list, fails the run with `bad_loadout`.
 
 The plugin buys the items as a player does, so the game checks class, slot and supply. An item that the game refuses does not stop the round. The round's summary has it in `puppet_loadout_refused` (see [the build summary](../user/build-summary.md)). The option buys no weapon upgrades, so the weapons have no sights and no attachments. `request.json` records the option.
 

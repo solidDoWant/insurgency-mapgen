@@ -321,7 +321,7 @@ mapgen_puppet rack uid=U weapon=W t=S
 
 ## Loadout lines
 
-With `mapgen_puppet_loadout 1`, the Security puppets buy the items of `addons/sourcemod/data/mapgen_loadout.txt`. The worker writes this file, one `slot gear|weapon name count` line for each item. The plugin reads the kit of each puppet 0.5 game seconds after each spawn. If the puppet did not buy the kit of its slot yet, or lost an item that the game gave it, the plugin buys the kit and spawns the puppet again. These are the lines:
+With `mapgen_puppet_loadout 1`, the Security puppets buy the items of `addons/sourcemod/data/mapgen_loadout.txt`. The worker writes this file, one `slot gear|weapon name count` line for each item. The plugin reads the kit of each puppet 0.5 game seconds after each spawn. A puppet can lack the kit of its slot: it did not buy the kit yet, or it lost an item that the game gave it. The plugin then buys the kit and spawns the puppet again. These are the lines:
 
 ```text
 mapgen_puppet loadout_buy uid=U item=NAME id=I supply_before=A supply_after=B
@@ -331,7 +331,7 @@ mapgen_puppet loadout_refused uid=U slot=S item=NAME wanted=N got=M
 mapgen_puppet loadout_failed reason=R
 ```
 
-`id` is the theater id of the item in the game, or -1 when the game does not give the item. `items` holds each item that the request asked for. `carried` holds every weapon and grenade in the puppet's hands, read from the game. `mapgen.build.puppet_loadout` reads the `loadout` and `loadout_refused` lines.
+`id` is the theater id of the item in the game. It is -1 for an item that the game does not give. `items` holds each item that the request asked for. `carried` holds every weapon and grenade in the puppet's hands, read from the game. `mapgen.build.puppet_loadout` reads the `loadout` and `loadout_refused` lines.
 
 ## Stuck line
 
