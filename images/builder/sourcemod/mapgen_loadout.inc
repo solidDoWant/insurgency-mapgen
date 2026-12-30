@@ -1,8 +1,8 @@
 // The loadout that a match gives the Security puppets of each squad slot (mapgen_puppet_loadout 1).
 // Included by mapgen_puppet.sp. The worker writes data/mapgen_loadout.txt, one item a line:
-// `slot gear name count places` or `slot weapon name count places`, with theater names, in the order
-// of the buys. `count` is what the puppet then carries, `places` the place of each buy (-1: the game's
-// choice). A carrier gives one more explosive in its second place, so the buys can be fewer than the count.
+// `slot gear name count buys` or `slot weapon name count buys`, with theater names, in the order of
+// the buys. `count` is what the puppet then carries. A carrier gives one more explosive in its second
+// place, so the buys can be fewer than the count.
 // The puppets buy with the commands of a player, so the game checks class, slot and supply. A short
 // time after each spawn the plugin reads what the puppet carries. A kit that the puppet has not
 // bought yet, or one that lacks an item the game gave it before, is sold, bought again and taken with
@@ -12,8 +12,6 @@
 // The squad slots, and the items of one of them: 7 gear places, 8 weapons and 8 explosives.
 #define LOADOUT_SLOTS 8
 #define LOADOUT_ITEMS 23
-// The places an explosive can be bought into.
-#define LOADOUT_PLACES 8
 // Game seconds from a spawn to the reading of the kit, so that the game has handed it out.
 #define LOADOUT_CHECK_SECONDS 0.5
 
@@ -24,7 +22,6 @@ char g_loadoutName[LOADOUT_SLOTS][LOADOUT_ITEMS][64];
 bool g_loadoutGear[LOADOUT_SLOTS][LOADOUT_ITEMS];
 int g_loadoutWanted[LOADOUT_SLOTS][LOADOUT_ITEMS];
 int g_loadoutBuys[LOADOUT_SLOTS][LOADOUT_ITEMS];
-int g_loadoutPlace[LOADOUT_SLOTS][LOADOUT_ITEMS][LOADOUT_PLACES];
 // The game's theater id of each item name, as far as a puppet asked for it on this map.
 StringMap g_loadoutIds = null;
 // The slot whose kit the puppet bought, -1 for none; whether the next reading is the first after the
@@ -88,12 +85,7 @@ void LoadoutRead()
         g_loadoutGear[slot][item] = StrEqual(parts[1], "gear");
         strcopy(g_loadoutName[slot][item], sizeof(g_loadoutName[][]), parts[2]);
         g_loadoutWanted[slot][item] = StringToInt(parts[3]);
-        char places[LOADOUT_PLACES][4];
-        g_loadoutBuys[slot][item] = ExplodeString(parts[4], ",", places, sizeof(places), sizeof(places[]));
-        for (int n = 0; n < g_loadoutBuys[slot][item]; n++)
-        {
-            g_loadoutPlace[slot][item][n] = StringToInt(places[n]);
-        }
+        g_loadoutBuys[slot][item] = StringToInt(parts[4]);
     }
     delete file;
 }
@@ -212,10 +204,10 @@ void LoadoutBuy(int client, int slot)
             }
             else if (ids[i] != -1)
             {
-                FakeClientCommand(client, "inventory_buy_weapon %d %d 0 -1", ids[i], g_loadoutPlace[slot][i][n]);
+                FakeClientCommand(client, "inventory_buy_weapon %d -1 0 -1", ids[i]);
             }
-            SetupLog("mapgen_puppet loadout_buy uid=%d item=%s id=%d place=%d supply_before=%d supply_after=%d",
-                GetClientUserId(client), g_loadoutName[slot][i], ids[i], g_loadoutPlace[slot][i][n], before,
+            SetupLog("mapgen_puppet loadout_buy uid=%d item=%s id=%d supply_before=%d supply_after=%d",
+                GetClientUserId(client), g_loadoutName[slot][i], ids[i], before,
                 GetEntProp(client, Prop_Send, "m_nAvailableTokens"));
         }
     }

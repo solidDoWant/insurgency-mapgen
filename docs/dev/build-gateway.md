@@ -71,12 +71,12 @@ If the archive is good, the gateway makes the build id `build-<ULID>`. A ULID is
  "puppet_loadout": {
    "2": {"gear": ["sec_heavy_armor", "sec_chest_carrier"],
          "weapons": ["weapon_kabar", "weapon_m16a4"],
-         "explosives": {"weapon_m67": 2}}}}
+         "explosives": {"weapon_m18": 1, "weapon_m67": 2}}}}
 ```
 
 The gateway refuses these: a key that is not a slot, an empty slot, a name that appears two times in one slot, and a count outside its limits. The worker then compares the names with the theater of the server, before the rounds. These fail the run with `bad_loadout`: an unknown name, an item in the wrong list, and a count that the gear of the slot cannot give.
 
-A count is the number carried, not the number of buys. In the stock theater, a chest carrier holds one more explosive in its second place. So the plugin buys one M67 into that place for a count of 2. With a chest rig it buys two. The worker takes the places from the `extra_ammo` of the gear.
+A count is the number carried, not the number of buys. Each buy takes the next explosive place. In the stock theater, a chest carrier holds one more explosive in its second place. So with a carrier, one explosive gives 1 and two buys of it give 3. To carry 2 M67, list one other explosive too, for example `{"weapon_m18": 1, "weapon_m67": 2}`. The plugin then buys the smoke first and one M67 into the second place. A chest rig has no extra place, so it gives 2 M67 with two buys. The worker takes the order of the buys from the `extra_ammo` of the gear.
 
 The plugin buys the items as a player does, so the game checks class, slot and supply. An item that the game refuses does not stop the round. The round's summary has it in `puppet_loadout_refused` (see [the build summary](../user/build-summary.md)). The option buys no weapon upgrades, so the weapons have no sights and no attachments. `request.json` records the option.
 

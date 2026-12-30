@@ -2,9 +2,9 @@
 
 The request names items by their theater names: gear (a definition of ``player_gear``), weapons, and
 explosives with the number the puppet carries (both definitions of ``weapons``; an explosive has
-``weapon_slot`` ``explosive``). Gear can give one more explosive in a place of its own
-(``extra_ammo``/``explosive``), so the number bought can be smaller than the number carried;
-:func:`buy_places` chooses the places.
+``weapon_slot`` ``explosive``). Each buy of an explosive takes the next explosive place. Gear can give one
+more explosive in one place (``extra_ammo``/``explosive``), so the number bought can be smaller than the
+number carried, and the order of the buys counts; :func:`buy_order` chooses both.
 The worker writes them into :data:`LOADOUT_FILE`, and the ``mapgen_puppet`` plugin buys them for the
 puppet in that slot with the commands of a player, so the game checks class, slot and supply. A slot
 that the request does not name keeps the default of its class. A named slot gets exactly the listed items.
@@ -33,10 +33,8 @@ NAME: Final = re.compile(r"[a-z0-9_]{1,63}")
 MAX_GEAR: Final = 7
 MAX_NAMES: Final = 8
 MAX_COUNT: Final = 8
-# The explosive places a buy can name; the game refuses a place that the gear does not give.
+# The explosive places the plan looks at; the game refuses a buy without a free place.
 PLACES: Final = 8
-# The place of a buy that leaves the choice to the game.
-ANY_PLACE: Final = -1
 
 # Relative to the server's game folder.
 LOADOUT_FILE: Final = "addons/sourcemod/data/mapgen_loadout.txt"
@@ -113,49 +111,52 @@ def _extra_explosives(gear: Iterable[th.Node]) -> list[int]:
     return extra
 
 
-def buy_places(items: SlotLoadout, theater: th.Theater) -> dict[str, list[int] | None]:
-    """For each explosive of ``items``, the places to buy it into so that the puppet carries its count.
+def buy_order(items: SlotLoadout, theater: th.Theater) -> list[tuple[str, int]] | None:
+    """The explosives of ``items`` in the order to buy them, each with its number of buys, so that the puppet
+    carries exactly the count of each. ``None`` when no order gives the counts.
 
-    The fewest buys win, then the lowest places. ``None`` when no choice of places gives the count.
+    The game fills the explosive places in the order of the buys. So a place with one more explosive can be
+    reached only after the places before it are full.
     """
     gear = _definitions(theater, "player_gear")
     extra = _extra_explosives(gear[name] for name in items.gear if name in gear)
-    free = list(range(PLACES))
-    chosen: dict[str, list[int] | None] = {}
-    for name, count in items.explosives.items():
-        options = (
-            list(places)
-            for buys in range(1, min(count, len(free)) + 1)
-            for places in itertools.combinations(free, buys)
-            if sum(1 + extra[place] for place in places) == count
-        )
-        places = next(options, None)
-        chosen[name] = places
-        free = [place for place in free if places is None or place not in places]
-    return chosen
+    for order in itertools.permutations(sorted(items.explosives)):
+        place = 0
+        plan = []
+        for name in order:
+            count, held, first = items.explosives[name], 0, place
+            while held < count and place < PLACES:
+                held += 1 + extra[place]
+                place += 1
+            if held != count:
+                break
+            plan.append((name, place - first))
+        else:
+            return plan
+    return None
 
 
 def file_text(loadout: Mapping[str, SlotLoadout], theater: th.Theater | None = None) -> str:
-    """:data:`LOADOUT_FILE`: one ``slot kind name count places`` line for each item, in the order of the buys.
+    """:data:`LOADOUT_FILE`: one ``slot kind name count buys`` line for each item, in the order of the buys.
 
-    ``count`` is what the puppet then carries and ``places`` the place of each buy, :data:`ANY_PLACE` for
-    the game's choice. Without a ``theater`` each explosive is bought ``count`` times into any place. Gear
-    comes first, because a vest or a carrier gives the places that explosives take.
+    ``count`` is what the puppet then carries and ``buys`` how often the plugin buys the item. Without a
+    ``theater`` each explosive is bought ``count`` times. Gear comes first, because a vest or a carrier
+    gives the places that explosives take.
     """
     lines = []
     for slot, items in sorted(loadout.items()):
-        lines += [f"{slot} gear {name} 1 {ANY_PLACE}" for name in items.gear]
-        lines += [f"{slot} weapon {name} 1 {ANY_PLACE}" for name in items.weapons]
-        chosen = {} if theater is None else buy_places(items, theater)
-        for name, count in items.explosives.items():
-            places = chosen.get(name) or [ANY_PLACE] * count
-            lines.append(f"{slot} weapon {name} {count} {','.join(map(str, places))}")
+        lines += [f"{slot} gear {name} 1 1" for name in items.gear]
+        lines += [f"{slot} weapon {name} 1 1" for name in items.weapons]
+        order = None if theater is None else buy_order(items, theater)
+        if order is None:
+            order = sorted(items.explosives.items())
+        lines += [f"{slot} weapon {name} {items.explosives[name]} {buys}" for name, buys in order]
     return "".join(line + "\n" for line in lines)
 
 
 def check_theater(loadout: Mapping[str, SlotLoadout], theater: th.Theater) -> list[str]:
     """One message for each item of ``loadout`` that ``theater`` does not define as what it is listed as, and
-    for each explosive whose count no choice of places gives with the slot's gear.
+    for each slot whose gear cannot give the counts of its explosives.
 
     Whether the class of a slot may buy an item, and whether the supply is enough, the game decides.
     """
@@ -173,11 +174,9 @@ def check_theater(loadout: Mapping[str, SlotLoadout], theater: th.Theater) -> li
             if explosive != (listed == "explosives"):
                 right = "explosives" if explosive else "weapons"
                 errors.append(f"{at}: {name!r} belongs in {right!r}, not in {listed!r}")
-        errors += [
-            f"{at}: the gear of the slot cannot give exactly {items.explosives[name]} of {name!r}"
-            for name, places in buy_places(items, theater).items()
-            if places is None
-        ]
+        if buy_order(items, theater) is None:
+            wanted = ", ".join(f"{count} of {name!r}" for name, count in sorted(items.explosives.items()))
+            errors.append(f"{at}: the gear of the slot cannot give exactly {wanted}")
     return errors
 
 
