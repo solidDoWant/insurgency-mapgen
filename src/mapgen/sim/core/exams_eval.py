@@ -24,7 +24,11 @@ from mapgen.sim.core.adapters import (
     decode_flat_action,
 )
 from mapgen.sim.core.ballistics import CombatAction
-from mapgen.sim.core.checkpoint import LoadedCorePolicy
+from mapgen.sim.core.checkpoint import (
+    LoadedCorePolicy,
+    action_dist_from_meta,
+    binary_action_indices_from_meta,
+)
 from mapgen.sim.core.exams_metrics import (
     _AIM_VISIBLE_MIN_SECONDS,
     _DEFAULT_LEVEL1_STRIDE,
@@ -70,13 +74,17 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step import (
     SimAction,
     _build_obs,
-    mask_obs_indices,
-    obs_zero_mask_from_meta,
     sim_reset,
     sim_step,
 )
 from mapgen.sim.env_contract import PRNGKey
-from mapgen.sim.rl_dist import tanh_gaussian_mode
+from mapgen.sim.rl_dist import (
+    beta_sample,
+    hybrid_bernoulli_mode,
+    hybrid_bernoulli_sample_with_raw,
+    tanh_gaussian_mode,
+    tanh_gaussian_sample,
+)
 from mapgen.sim.rl_norm import ObsMinStd, RunningStats, normalize_obs, obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock
 from mapgen.sim.rl_trainer_core import ActorCriticParams
@@ -94,8 +102,9 @@ class _PolicyStaticMeta:
     action_dist: str
     level: str
     decision_stride: int
-    obs_zero_mask: tuple[int, ...] = ()
     obs_min_std: ObsMinStd = 0.0
+    binary_action_indices: tuple[int, ...] = ()
+    allow_pickup_pad: bool = False
 
 
 class _ExamCarry(NamedTuple):
@@ -186,11 +195,12 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         hidden_dim=int(policy.params.enc_b1.shape[0]),
         use_obs_norm=bool(cfg.get("use_obs_norm", True)),
         obs_clip=float(cfg.get("obs_clip", 10.0)),
-        action_dist=str(cfg.get("action_dist", "tanh_gaussian")),
+        action_dist=action_dist_from_meta(meta),
         level=level,
         decision_stride=stride,
-        obs_zero_mask=obs_zero_mask_from_meta(meta),
         obs_min_std=obs_min_std_from_meta(meta),
+        binary_action_indices=binary_action_indices_from_meta(meta),
+        allow_pickup_pad=float(cfg.get("pickup_order_prob", 0.0)) > 0.0,
     )
 
 
@@ -203,13 +213,14 @@ def _eval_policy_step(
     done_b: jax.Array,
     p_meta: _PolicyStaticMeta,
     suffix_b: jax.Array | None = None,
+    deterministic: bool = True,
+    key: PRNGKey | None = None,
 ) -> tuple[jax.Array, jax.Array]:
-    """Run one deterministic forward step of a frozen policy with ``stop_gradient``."""
+    """Run one deterministic or sampled forward step of a frozen policy with ``stop_gradient``."""
     p = jax.lax.stop_gradient(params)
     norm_stats = jax.lax.stop_gradient(obs_norm)
     gru = GRUCellBlock(hidden_size=p_meta.hidden_dim)
-    obs_in = mask_obs_indices(obs_b, p_meta.obs_zero_mask) if p_meta.obs_zero_mask else obs_b
-    flat_obs = _align_lower_obs(obs_in, p_meta.obs_dim, suffix=suffix_b)
+    flat_obs = _align_lower_obs(obs_b, p_meta.obs_dim, suffix=suffix_b, allow_pickup_pad=p_meta.allow_pickup_pad)
     normed = (
         normalize_obs(flat_obs, norm_stats, clip=p_meta.obs_clip, min_std=p_meta.obs_min_std)
         if p_meta.use_obs_norm
@@ -218,13 +229,29 @@ def _eval_policy_step(
     enc = jnp.tanh(jnp.tanh(normed @ p.enc_w1 + p.enc_b1) @ p.enc_w2 + p.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(p.gru, hidden_b, enc, done_b))
     pi_raw = (feat @ p.pi_w + p.pi_b).astype(jnp.float32)
-    if p_meta.action_dist == "beta":
+    if p_meta.action_dist == "hybrid_bernoulli":
+        if deterministic or key is None or p.pi_log_std is None:
+            act = hybrid_bernoulli_mode(pi_raw, p_meta.binary_action_indices)
+        else:
+            act, _, _ = hybrid_bernoulli_sample_with_raw(
+                key,
+                pi_raw,
+                p.pi_log_std.astype(jnp.float32),
+                p_meta.binary_action_indices,
+            )
+    elif p_meta.action_dist == "beta":
         a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
         alpha = jax.nn.softplus(a_raw) + jnp.float32(1.0)
         beta = jax.nn.softplus(b_raw) + jnp.float32(1.0)
-        act = jnp.float32(2.0) * (alpha / (alpha + beta)) - jnp.float32(1.0)
-    else:
+        if deterministic or key is None:
+            act = jnp.float32(2.0) * (alpha / (alpha + beta)) - jnp.float32(1.0)
+        else:
+            act = jnp.float32(2.0) * beta_sample(key, alpha, beta) - jnp.float32(1.0)
+    elif deterministic or key is None or p.pi_log_std is None:
         act = tanh_gaussian_mode(pi_raw)
+    else:
+        ls = jnp.broadcast_to(p.pi_log_std.astype(jnp.float32), pi_raw.shape)
+        act, _ = tanh_gaussian_sample(key, pi_raw, ls)
     if int(act.shape[-1]) > FLAT_ACTION_DIM:
         act = act[..., :FLAT_ACTION_DIM]
     return (
@@ -282,8 +309,10 @@ def _decode_per_agent_flat_actions(flat_actions: jax.Array) -> SimAction:
         throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
         detonate_c4=act[..., 13] > jnp.float32(_THROW_THRESHOLD),
     )
-    light_on = act[..., 15] > jnp.float32(0.0)
-    gear_toggles = jnp.zeros((batch_size, num_agents, 3), dtype=jnp.bool_).at[..., 0].set(light_on)
+    siderail_on = act[..., 15] > jnp.float32(0.0)
+    gear_toggles = (
+        jnp.zeros((batch_size, num_agents, 3), dtype=jnp.bool_).at[..., 0].set(siderail_on).at[..., 1].set(siderail_on)
+    )
     return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=gear_toggles)
 
 
@@ -323,6 +352,7 @@ def _select_full_team_flat_actions(
     lower_obs_norm: RunningStats | None,
     lower_meta: _PolicyStaticMeta | None,
     fixed_objective_directive: bool = False,
+    deterministic: bool = True,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute ``(flat_ctrl[B, A, D], next_pol_h, next_low_h, next_last_pol, next_dir)`` for full-team mode."""
     batch_size = int(carry.state.tick.shape[0])
@@ -357,6 +387,7 @@ def _select_full_team_flat_actions(
     if fixed_objective_directive and lower_params is None:
         obj_dir = _fixed_objective_l1_directive(carry.state, tables)
         fixed_suffix_flat = project_l1_directive_obs(obj_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
+    pol_key, low_key = jax.random.split(act_key)
     cand_pol_act_flat, cand_pol_h_flat = _eval_policy_step(
         policy_params,
         policy_obs_norm,
@@ -365,6 +396,8 @@ def _select_full_team_flat_actions(
         done_b=done_flat,
         p_meta=policy_meta,
         suffix_b=fixed_suffix_flat,
+        deterministic=deterministic,
+        key=pol_key,
     )
     pol_act_dim = int(cand_pol_act_flat.shape[-1])
     cand_pol_act = cand_pol_act_flat.reshape(batch_size, num_agents, pol_act_dim)
@@ -404,6 +437,8 @@ def _select_full_team_flat_actions(
             done_b=done_flat,
             p_meta=lower_meta,
             suffix_b=dir_obs_flat,
+            deterministic=deterministic,
+            key=low_key,
         )
         flat_ctrl_ba = l0_act_flat[:, :FLAT_ACTION_DIM].reshape(batch_size, num_agents, FLAT_ACTION_DIM)
         next_low_h = next_low_h_flat.reshape(batch_size, num_agents, -1)
@@ -428,6 +463,7 @@ def _select_single_agent_flat_actions(
     lower_obs_norm: RunningStats | None,
     lower_meta: _PolicyStaticMeta | None,
     fixed_objective_directive: bool = False,
+    deterministic: bool = True,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute ``(flat_ctrl[B, D], next_pol_h, next_low_h, next_last_pol, next_dir)`` for single-agent mode."""
     batch_size = int(carry.state.tick.shape[0])
@@ -460,6 +496,7 @@ def _select_single_agent_flat_actions(
     if fixed_objective_directive and lower_params is None:
         obj_dir = _fixed_objective_l1_directive(carry.state, tables)
         fixed_suffix_ctrl = project_l1_directive_obs(obj_dir, carry.state.agents)[:, controlled_agent, :]
+    pol_key, low_key = jax.random.split(act_key)
     cand_pol_act, cand_pol_h = _eval_policy_step(
         policy_params,
         policy_obs_norm,
@@ -468,6 +505,8 @@ def _select_single_agent_flat_actions(
         done_b=done_b,
         p_meta=policy_meta,
         suffix_b=fixed_suffix_ctrl,
+        deterministic=deterministic,
+        key=pol_key,
     )
     stride = max(1, policy_meta.decision_stride)
     update_pol = (
@@ -508,6 +547,8 @@ def _select_single_agent_flat_actions(
             done_b=done_b,
             p_meta=lower_meta,
             suffix_b=ctrl_dir_obs,
+            deterministic=deterministic,
+            key=low_key,
         )
         flat_ctrl = l0_act[:, :FLAT_ACTION_DIM]
     else:
@@ -533,6 +574,7 @@ def _select_exam_policy_action(
     lower_obs_norm: RunningStats | None,
     lower_meta: _PolicyStaticMeta | None,
     fixed_objective_directive: bool = False,
+    deterministic: bool = True,
 ) -> tuple[PRNGKey, Any, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute merged multi-agent action and updated policy carries for one exam tick."""
     batch_size = int(carry.state.tick.shape[0])
@@ -568,6 +610,7 @@ def _select_exam_policy_action(
             lower_obs_norm=lower_obs_norm,
             lower_meta=lower_meta,
             fixed_objective_directive=fixed_objective_directive,
+            deterministic=deterministic,
         )
         ctrl_action = _decode_per_agent_flat_actions(flat_ctrl_ba)
         if carry.state.gear is None:
@@ -592,6 +635,7 @@ def _select_exam_policy_action(
         lower_obs_norm=lower_obs_norm,
         lower_meta=lower_meta,
         fixed_objective_directive=fixed_objective_directive,
+        deterministic=deterministic,
     )
     ctrl_action = decode_flat_action(flat_ctrl, batch_size, num_agents, controlled_agent=controlled_agent)
     if carry.state.gear is None:
@@ -612,6 +656,7 @@ def _select_exam_policy_action(
         "controlled_agent",
         "control_full_team",
         "fixed_objective_directive",
+        "deterministic",
         "policy_meta",
         "lower_meta",
     ),
@@ -633,6 +678,7 @@ def _eval_exam_rollout_jit(
     controlled_agent: int,
     control_full_team: bool = True,
     fixed_objective_directive: bool = False,
+    deterministic: bool = True,
     policy_meta: _PolicyStaticMeta | None,
     lower_meta: _PolicyStaticMeta | None,
 ) -> _ExamBatchOut:
@@ -702,6 +748,7 @@ def _eval_exam_rollout_jit(
             lower_obs_norm=lower_obs_norm,
             lower_meta=lower_meta,
             fixed_objective_directive=fixed_objective_directive,
+            deterministic=deterministic,
         )
         next_state, out = sim_step(
             step_key,
@@ -886,6 +933,7 @@ def evaluate_policy_on_map(
         controlled_agent=controlled_agent,
         control_full_team=control_full_team,
         fixed_objective_directive=fixed_objective_directive,
+        deterministic=cfg.deterministic,
         policy_meta=policy_meta,
         lower_meta=lower_meta,
     )

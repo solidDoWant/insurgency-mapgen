@@ -36,6 +36,7 @@ from mapgen.sim.core.adapters_actions import (
     _TERNARY_THRESHOLD,  # noqa: F401
     _THROW_THRESHOLD,  # noqa: F401
     FLAT_ACTION_DIM,
+    FLAT_BINARY_ACTION_INDICES,
     GEAR_TOGGLE_DIM,
     MAX_PITCH_DELTA_DEG,
     MAX_YAW_DELTA_DEG,
@@ -55,6 +56,7 @@ from mapgen.sim.core.adapters_actions import (
     _StrideCarry,  # noqa: F401
     decode_flat_action,
     decode_per_agent_flat_actions,
+    flat_binary_action_indices,
 )
 from mapgen.sim.core.adapters_envs import (
     _apply_variable_defenders,  # noqa: F401
@@ -123,6 +125,7 @@ __all__ = [
     "DEFAULT_PICKUP_REWARD",
     "DEFAULT_PICKUP_SPAWN_RADIUS",
     "FLAT_ACTION_DIM",
+    "FLAT_BINARY_ACTION_INDICES",
     "GEAR_OBS_DIM",
     "GEAR_TOGGLE_DIM",
     "MAX_PITCH_DELTA_DEG",
@@ -140,6 +143,7 @@ __all__ = [
     "decode_flat_action",
     "decode_per_agent_flat_actions",
     "extract_commander_obs",
+    "flat_binary_action_indices",
     "gear_toggle_obs_dim",
     "make_level0_env",
     "make_level0_env_from_map_spec",

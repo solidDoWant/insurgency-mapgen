@@ -29,7 +29,7 @@ from mapgen.sim.core.state import (
     init_empty_state,
     init_gear_state,
 )
-from mapgen.sim.core.step import idle_sim_action, obs_dim, sim_reset, sim_step, step_gear_toggles
+from mapgen.sim.core.step import idle_sim_action, l0_obs_dim, obs_dim, sim_reset, sim_step, step_gear_toggles
 from mapgen.sim.map import MAX_RANGE
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -243,19 +243,19 @@ def test_adapters_gear_toggles_flag_and_backward_compat(use_jit: bool) -> None:
     # Backward compatibility when gear_toggles=False (default).
     spec_off, reset_off, step_off = make_level0_env(tables, config, batch_size=2, max_ticks=32)
     assert spec_off.action_spec.shape == (FLAT_ACTION_DIM,)
-    assert spec_off.obs_spec.shape == (obs_dim(caps),)
+    assert spec_off.obs_spec.shape == (l0_obs_dim(caps),)
     state_off, obs_off = reset_off(jax.random.PRNGKey(20), tables)
-    assert obs_off.shape == (2, obs_dim(caps))
+    assert obs_off.shape == (2, l0_obs_dim(caps))
     assert state_off.gear is None
     act_off = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
     next_off, out_off = step_off(jax.random.PRNGKey(21), state_off, act_off, tables)
-    assert out_off.obs.shape == (2, obs_dim(caps))
+    assert out_off.obs.shape == (2, l0_obs_dim(caps))
     assert next_off.gear is None
 
     # Enabled mode appends 3 action channels and 3 obs flags.
     spec_on, reset_on, step_on = make_level0_env(tables, config, batch_size=2, max_ticks=32, gear_toggles=True)
     assert spec_on.action_spec.shape == (FLAT_ACTION_DIM + GEAR_TOGGLE_DIM,)
-    assert spec_on.obs_spec.shape == (gear_toggle_obs_dim(caps),)
+    assert spec_on.obs_spec.shape == (l0_obs_dim(caps) + GEAR_OBS_DIM,)
     assert gear_toggle_obs_dim(caps) == obs_dim(caps) + GEAR_OBS_DIM
 
     def _run_three_steps(key: jax.Array, *, jit_calls: bool) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:

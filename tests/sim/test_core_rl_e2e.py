@@ -18,6 +18,7 @@ from mapgen.sim.core import (
     SimConfig,
     SimStaticTables,
     decode_flat_action,
+    l0_obs_dim,
     make_level0_env,
     make_level1_env,
     make_level2_env,
@@ -236,8 +237,8 @@ def test_mid_stride_termination_and_truncation_preserve_final_obs() -> None:
     # Controlled agent alive flag (index 8) is 0 in final_obs and 1 after reset for lane 0.
     assert float(final_obs[0, 8]) == 0.0
     assert float(out.obs[0, 8]) == 1.0
-    # Remaining round clock (index 40) ticked down in final_obs and was restored after reset for lane 1.
-    assert float(final_obs[1, 40]) < float(out.obs[1, 40])
+    # Remaining round clock (trailing macro block offset 5, index -5) ticked down in final_obs and restored after reset.
+    assert float(final_obs[1, -5]) < float(out.obs[1, -5])
 
 
 @pytest.mark.parametrize(
@@ -290,7 +291,8 @@ def test_rl_trainer_core_e2e_all_tiers(
     assert isinstance(reset_fn, ResetFn)
     assert isinstance(step_fn, StepFn)
     assert spec.action_spec.shape == (FLAT_ACTION_DIM,)
-    assert spec.obs_spec.shape == (obs_dim(caps),)
+    expected_obs_dim = l0_obs_dim(caps) if tier == "level0" else obs_dim(caps)
+    assert spec.obs_spec.shape == (expected_obs_dim,)
 
     trainer_cfg = TrainerConfig(
         horizon=4,

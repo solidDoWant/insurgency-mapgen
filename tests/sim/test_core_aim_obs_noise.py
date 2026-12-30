@@ -300,9 +300,9 @@ def test_occluded_enemy_stays_zero_and_missing_laser_falls_back_to_hipfire() -> 
 def test_obs_schema_unchanged_and_jit_pure_32bit() -> None:
     """Zero obs_dim/layout/action schema changes; build_obs and sim_step trace cleanly in 32-bit JAX."""
     caps = BucketCaps(agents=2, rays=16)
-    assert OBS_LAYOUT_VERSION == 4
+    assert OBS_LAYOUT_VERSION == 5
     assert FLAT_ACTION_DIM == 16
-    assert obs_dim(caps) == 144
+    assert obs_dim(caps) == 156
 
     tables = _make_tables(caps)
     cfg = SimConfig(caps=caps, enable_rays=False, aim_obs_noise_scale=1.0)

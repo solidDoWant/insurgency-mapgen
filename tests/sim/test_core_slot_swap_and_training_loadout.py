@@ -296,7 +296,7 @@ def test_training_reset_initializes_secondary_weapons_and_lights_mix() -> None:
     # Controlled agent 0 observations match initialized secondary weapon & flashlight state.
     np.testing.assert_array_equal(np.asarray(obs_l0[:, 21]), has_other[:, 0].astype(np.float32))
     np.testing.assert_array_equal(np.asarray(obs_l0[:, 28]), has_light[:, 0].astype(np.float32))
-    np.testing.assert_array_equal(np.asarray(obs_l0[:, 29]), np.zeros((batch_size,), dtype=np.float32))
+    np.testing.assert_array_equal(np.asarray(obs_l0[:, 30]), np.zeros((batch_size,), dtype=np.float32))
 
     # Same mix holds through make_l0_combat_env_from_map_spec.
     _, reset_combat, _ = make_l0_combat_env_from_map_spec(map_spec, batch_size=batch_size, max_ticks=64)
@@ -336,7 +336,7 @@ def test_training_env_policy_orders_switch_slot_and_toggle_light() -> None:
         assert int(state1.agents.weapon.slot[lane, 0]) == 1
         assert float(out1.obs[lane, 20]) == 1.0
         assert bool(state1.gear.light_on[lane, 0]) is True
-        assert float(out1.obs[lane, 29]) == 1.0
+        assert float(out1.obs[lane, 30]) == 1.0
 
         # Empty secondary slot refuses switch; unequipped light stays OFF.
         assert int(state1.agents.weapon.slot[int(no_other_lanes[0]), 0]) == 0
@@ -349,7 +349,7 @@ def test_training_env_policy_orders_switch_slot_and_toggle_light() -> None:
         assert int(state2.agents.weapon.slot[lane, 0]) == 0
         assert float(out2.obs[lane, 20]) == 0.0
         assert bool(state2.gear.light_on[lane, 0]) is False
-        assert float(out2.obs[lane, 29]) == 0.0
+        assert float(out2.obs[lane, 30]) == 0.0
 
 
 def test_pfsp_training_env_switches_slot_and_toggles_light() -> None:
@@ -390,14 +390,14 @@ def test_pfsp_training_env_switches_slot_and_toggles_light() -> None:
     assert carry1.env_state.gear is not None
     assert int(carry1.env_state.agents.weapon.slot[lane, 0]) == 1
     assert bool(carry1.env_state.gear.light_on[lane, 0]) is True
-    assert float(out1.obs[lane, 29]) == 1.0
+    assert float(out1.obs[lane, 30]) == 1.0
 
     act_off = jnp.zeros((cfg.batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 14].set(-1.0).at[:, 15].set(-1.0)
     carry2, out2 = step_fn(jax.random.PRNGKey(52), carry1, act_off, map_spec.tables)
     assert carry2.env_state.gear is not None
     assert int(carry2.env_state.agents.weapon.slot[lane, 0]) == 0
     assert bool(carry2.env_state.gear.light_on[lane, 0]) is False
-    assert float(out2.obs[lane, 29]) == 0.0
+    assert float(out2.obs[lane, 30]) == 0.0
 
 
 def test_sim_reset_draws_slot1_only_from_secondary_weapons() -> None:

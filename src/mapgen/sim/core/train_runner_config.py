@@ -34,6 +34,7 @@ from mapgen.sim.core.adapters import (
     DenseRewardShaping,
     NpcPolicyFn,
     _validate_defender_range,
+    flat_binary_action_indices,
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.bvh import SightBVH
@@ -72,9 +73,9 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
 )
 from mapgen.sim.core.step import (
-    L0_MACRO_OBS_INDICES,
     OBS_LAYOUT_VERSION,
     default_core_obs_min_std,
+    l0_obs_dim,
     obs_dim,
 )
 from mapgen.sim.map import SimMap, read_sim_map
@@ -167,7 +168,7 @@ class CoreTrainConfig:
     target_kl: float | None = 0.015
     use_bf16: bool = False
     value_mode: ValueMode = "popart"
-    action_dist: ActionDistMode = "tanh_gaussian"
+    action_dist: ActionDistMode = "hybrid_bernoulli"
     use_obs_norm: bool = True
     chunk_len: int | None = None
     popart_beta: float | None = None
@@ -270,10 +271,16 @@ class CoreTrainConfig:
     ) -> TrainerConfig:
         """Build the matching :class:`~mapgen.sim.rl_trainer_core.TrainerConfig`."""
         resolved_bias = self.action_init_bias
-        if resolved_bias is None and level != "level2":
-            dim = FLAT_ACTION_DIM if action_dim is None else action_dim
-            if dim >= FLAT_ACTION_DIM:
-                resolved_bias = default_flat_action_init_bias(dim)
+        dim = FLAT_ACTION_DIM if action_dim is None else action_dim
+        if resolved_bias is None and level != "level2" and dim >= FLAT_ACTION_DIM:
+            resolved_bias = default_flat_action_init_bias(dim)
+        resolved_dist: ActionDistMode = self.action_dist
+        binary_indices: tuple[int, ...] = ()
+        if resolved_dist == "hybrid_bernoulli":
+            if level != "level2" and dim >= FLAT_ACTION_DIM:
+                binary_indices = flat_binary_action_indices(dim)
+            else:
+                resolved_dist = "tanh_gaussian"
         resolved_min_std: ObsMinStd
         if self.obs_min_std is not None:
             resolved_min_std = self.obs_min_std
@@ -281,13 +288,14 @@ class CoreTrainConfig:
             resolved_min_std = 0.0
         else:
             rays = self.num_rays if num_rays is None else num_rays
-            width = obs_dim(BucketCaps(rays=rays)) if obs_width is None else obs_width
+            default_width = l0_obs_dim(BucketCaps(rays=rays)) if level == "level0" else obs_dim(BucketCaps(rays=rays))
+            width = default_width if obs_width is None else obs_width
             resolved_min_std = default_core_obs_min_std(width, num_rays=rays)
         return TrainerConfig(
             horizon=self.horizon,
             hidden_dim=self.hidden_dim,
             value_mode=self.value_mode,
-            action_dist=self.action_dist,
+            action_dist=resolved_dist,
             use_bf16=self.use_bf16,
             num_minibatches=self.num_minibatches,
             num_epochs=self.num_epochs,
@@ -306,6 +314,7 @@ class CoreTrainConfig:
             obs_clip=self.obs_clip,
             obs_min_std=resolved_min_std,
             action_init_bias=resolved_bias,
+            binary_action_indices=binary_indices,
         )
 
 
@@ -468,8 +477,10 @@ def core_config_from_train_config(
     if (horizon * batch_size) % num_minibatches != 0:
         num_minibatches = 1
     num_epochs = max(1, int(getattr(train_cfg, "ppo_epochs", 4)))
-    raw_dist = str(getattr(train_cfg, "action_dist", "tanh_gaussian"))
-    action_dist: ActionDistMode = "beta" if raw_dist == "beta" else "tanh_gaussian"
+    raw_dist = str(getattr(train_cfg, "action_dist", "hybrid_bernoulli"))
+    action_dist: ActionDistMode = (
+        "beta" if raw_dist == "beta" else ("tanh_gaussian" if raw_dist == "tanh_gaussian" else "hybrid_bernoulli")
+    )
     value_mode: ValueMode = "symlog" if bool(getattr(train_cfg, "use_symlog_value", False)) else "popart"
     rays_cfg = int(getattr(train_cfg, "rays", 0))
     num_rays = rays_cfg if rays_cfg > 0 else DEFAULT_RAYS
@@ -606,6 +617,24 @@ def _compute_maps_digest(map_specs: Sequence[MapSpec]) -> str:
     return _combine_map_digests([_compute_single_map_digest(spec) for spec in map_specs])
 
 
+def _resolve_checkpoint_action_dist_meta(
+    cfg: CoreTrainConfig | None,
+    *,
+    level: CoreLevel,
+    action_space: str,
+) -> tuple[str | None, list[int]]:
+    """Return ``(resolved_action_dist, binary_action_indices)`` for checkpoint ``extra_meta``."""
+    if cfg is None:
+        return None, []
+    if action_space == "flat_bot" and cfg.action_dist == "hybrid_bernoulli":
+        has_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
+        act_dim_meta = PICKUP_ACTION_DIM if has_pickups else FLAT_ACTION_DIM
+        return "hybrid_bernoulli", list(flat_binary_action_indices(act_dim_meta))
+    if cfg.action_dist == "hybrid_bernoulli":
+        return "tanh_gaussian", []
+    return cfg.action_dist, []
+
+
 def _build_checkpoint_extra_meta(
     map_specs: Sequence[MapSpec],
     *,
@@ -635,8 +664,9 @@ def _build_checkpoint_extra_meta(
     partial_control_prob = 0.0 if cfg is None else float(cfg.partial_control_prob)
     include_l1_directive = False if cfg is None else bool(cfg.include_l1_directive)
     unfreeze_lower_lr_scale = 0.0 if cfg is None else float(cfg.unfreeze_lower_lr_scale)
+    base_width = l0_obs_dim(caps) if level == "level0" else obs_dim(caps)
     resolved_width = (
-        obs_width if obs_width is not None else obs_dim(caps) + (L1_DIRECTIVE_DIM if include_l1_directive else 0)
+        obs_width if obs_width is not None else base_width + (L1_DIRECTIVE_DIM if include_l1_directive else 0)
     )
     obs_min_std_meta: float | list[float]
     if cfg is not None and cfg.obs_min_std is not None:
@@ -651,6 +681,9 @@ def _build_checkpoint_extra_meta(
         action_space = "l1_directive"
     else:
         action_space = "flat_bot"
+    resolved_action_dist, binary_action_indices_meta = _resolve_checkpoint_action_dist_meta(
+        cfg, level=level, action_space=action_space
+    )
     extra: dict[str, Any] = {
         "obs_layout_version": OBS_LAYOUT_VERSION,
         "hierarchy_version": HIERARCHY_VERSION,
@@ -679,8 +712,10 @@ def _build_checkpoint_extra_meta(
         "obs_min_std": obs_min_std_meta,
         "action_space": action_space,
     }
-    if level == "level0":
-        extra["obs_zero_mask"] = list(L0_MACRO_OBS_INDICES)
+    if resolved_action_dist is not None:
+        extra["action_dist"] = resolved_action_dist
+    if binary_action_indices_meta:
+        extra["binary_action_indices"] = binary_action_indices_meta
     return extra
 
 
@@ -810,7 +845,9 @@ def _resolve_train_rl_config(
     if track_pickups:
         expected_obs_width = pickup_order_obs_dim(primary_caps)
     elif level == "level0" and cfg.include_l1_directive:
-        expected_obs_width = obs_dim(primary_caps) + L1_DIRECTIVE_DIM
+        expected_obs_width = l0_obs_dim(primary_caps) + L1_DIRECTIVE_DIM
+    elif level == "level0":
+        expected_obs_width = l0_obs_dim(primary_caps)
     else:
         expected_obs_width = obs_dim(primary_caps)
     return cfg.to_rl_trainer_config(

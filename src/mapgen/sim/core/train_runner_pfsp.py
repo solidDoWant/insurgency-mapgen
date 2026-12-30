@@ -56,12 +56,13 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step import (
     _build_obs,
     _resolve_rules_and_max_ticks,
-    mask_l0_macro_obs,
+    l0_obs_dim,
     obs_dim,
     randomize_episode_round_clock,
     randomize_episode_stage,
     sim_reset,
     sim_step,
+    slice_l0_obs,
 )
 from mapgen.sim.core.train_runner_config import (
     DEFAULT_PFSP_EMA_ALPHA,
@@ -79,7 +80,7 @@ from mapgen.sim.env_contract import (
     StepOut,
     make_step_out,
 )
-from mapgen.sim.rl_dist import tanh_gaussian_mode
+from mapgen.sim.rl_dist import hybrid_bernoulli_mode, tanh_gaussian_mode
 from mapgen.sim.rl_league import PFSPMode
 from mapgen.sim.rl_norm import RunningStats
 from mapgen.sim.rl_trainer_core import (
@@ -208,7 +209,9 @@ def _eval_pfsp_opponent_actions(
         no_done = jnp.zeros((batch_size,), dtype=jnp.bool_)
         next_h, feat = model.gru_step(opp_params.gru, hidden_a, enc, no_done)
         pi_raw = (feat @ opp_params.pi_w + opp_params.pi_b).astype(jnp.float32)
-        if model.config.action_dist == "beta":
+        if model.config.action_dist == "hybrid_bernoulli":
+            act = hybrid_bernoulli_mode(pi_raw, model.binary_action_indices)
+        elif model.config.action_dist == "beta":
             a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
             alpha = jax.nn.softplus(a_raw) + 1.0
             beta = jax.nn.softplus(b_raw) + 1.0
@@ -253,7 +256,7 @@ class _PfspEnvCtx:
     reward_shaping: DenseRewardShaping | None = None
     randomize_stage: bool = False
     randomize_round_clock: bool = False
-    mask_l0_macro: bool = False
+    drop_macro_obs: bool = False
 
 
 def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
@@ -291,15 +294,14 @@ def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> 
             pickup_spawn_radius=ctx.pickup_spawn_radius,
         )
         sim_state = sim_state._replace(pickups=pickups)
+    base_obs = slice_l0_obs(full_obs, ctx.config.caps) if ctx.drop_macro_obs else full_obs
     ctrl_obs = _extract_commander_obs(
-        full_obs,
+        base_obs,
         sim_state,
         controlled_agent=ctx.controlled_agent,
         controlled_mask=None,
         include_pickup_obs=ctx.enable_pickups,
     )
-    if ctx.mask_l0_macro:
-        ctrl_obs = mask_l0_macro_obs(ctrl_obs)
     return sim_state, ctrl_obs
 
 
@@ -319,8 +321,8 @@ def _pfsp_compute_opp_action(
         else ctx.npc_policy(npc_key, sim_state, params, ctx.config, rules=ctx.active_rules)
     )
     obs_all = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
-    if ctx.mask_l0_macro:
-        obs_all = mask_l0_macro_obs(obs_all)
+    if ctx.drop_macro_obs:
+        obs_all = slice_l0_obs(obs_all, ctx.config.caps)
     if ctx.enable_pickups:
         pad = jnp.zeros((ctx.batch_size, ctx.num_agents, pickup_order_obs_dim(ctx.config.caps)), dtype=jnp.float32)
         obs_all = jnp.concatenate([obs_all, pad], axis=-1)
@@ -407,15 +409,14 @@ def _make_pfsp_single_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, Si
         post_state, out = sim_step(
             k_sim, state.env_state, merged, params, ctx.config, rules=ctx.active_rules, max_ticks=ctx.resolved_max
         )
+        base_obs = slice_l0_obs(out.obs, ctx.config.caps) if ctx.drop_macro_obs else out.obs
         final_obs = _extract_commander_obs(
-            out.obs,
+            base_obs,
             post_state,
             controlled_agent=ctx.controlled_agent,
             controlled_mask=None,
             include_pickup_obs=ctx.enable_pickups,
         )
-        if ctx.mask_l0_macro:
-            final_obs = mask_l0_macro_obs(final_obs)
         ctrl_reward = out.reward[:, ctx.controlled_agent]
         info = _finalize_step_info(out.info, final_obs, None)
         if ctx.enable_pickups:
@@ -651,7 +652,12 @@ def _build_pfsp_env(
     num_agents = int(caps.agents)
     active_rules, resolved_max = _resolve_rules_and_max_ticks(map_spec.rules, cfg.max_ticks)
     enable_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
-    step_obs_dim = pickup_order_obs_dim(caps) if enable_pickups else obs_dim(caps)
+    if enable_pickups:
+        step_obs_dim = pickup_order_obs_dim(caps)
+    elif level == "level0":
+        step_obs_dim = l0_obs_dim(caps)
+    else:
+        step_obs_dim = obs_dim(caps)
     if level == "level1" and lower_policy is not None:
         step_action_dim = L1_ACTION_DIM
     else:
@@ -689,7 +695,7 @@ def _build_pfsp_env(
         reward_shaping=cfg.dense_shaping if (level != "level0" and cfg.use_dense_shaping) else None,
         randomize_stage=cfg.randomize_stage and level != "level0",
         randomize_round_clock=cfg.randomize_round_clock,
-        mask_l0_macro=(level == "level0"),
+        drop_macro_obs=(level == "level0"),
     )
 
     def pfsp_reset(key: PRNGKey, params: SimStaticTables) -> tuple[_PfspCarry, jax.Array]:

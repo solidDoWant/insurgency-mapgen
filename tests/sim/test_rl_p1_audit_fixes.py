@@ -135,21 +135,21 @@ def test_exam_obs_max_ticks_decoupled_from_rollout_cap() -> None:
     assert _resolve_obs_max_ticks(policy_without_meta, rules) == 9000
     assert _resolve_obs_max_ticks(None, rules) == 9000
 
-    # Verify obs_v2 remaining round clock (channel 40) is invariant to rollout max_ticks cap.
+    # Verify remaining round clock (macro offset 5, index -5) is invariant to rollout max_ticks cap.
     map_spec = default_training_map_spec(num_agents=2, num_rays=4, enable_rays=True)
     state, _ = sim_reset(jax.random.key(6), map_spec.tables, map_spec.config, batch_size=1, rules=rules)
     state_at_900 = state._replace(tick=jnp.asarray([900], dtype=jnp.int32))
     obs_9000 = _build_obs(state_at_900, map_spec.config, max_ticks=9000, tables=map_spec.tables)
     obs_1800 = _build_obs(state_at_900, map_spec.config, max_ticks=1800, tables=map_spec.tables)
-    assert float(obs_9000[0, 0, 40]) == pytest.approx(1.0, abs=1e-5)
-    assert float(obs_1800[0, 0, 40]) == pytest.approx(1.0, abs=1e-5)
+    assert float(obs_9000[0, 0, -5]) == pytest.approx(1.0, abs=1e-5)
+    assert float(obs_1800[0, 0, -5]) == pytest.approx(1.0, abs=1e-5)
 
     # Confirm _select_single_agent_flat_actions accepts obs_max_ticks with invariant remaining clock.
     full_obs_dim = int(obs_9000.shape[-1])
     p_spec = _dummy_spec(FLAT_ACTION_DIM, obs_dim=full_obs_dim)
     p_model = RecurrentActorCritic.from_spec(p_spec, TrainerConfig(horizon=4, hidden_dim=8, use_obs_norm=False))
     p_params = p_model.init_params(jax.random.key(7))
-    clock_enc_w1 = jnp.zeros_like(p_params.enc_w1).at[40, :].set(1.0)
+    clock_enc_w1 = jnp.zeros_like(p_params.enc_w1).at[-5, :].set(1.0)
     p_params = p_params._replace(enc_w1=clock_enc_w1, pi_w=p_params.pi_w * jnp.float32(100.0))
     p_meta = _PolicyStaticMeta(
         obs_dim=full_obs_dim,

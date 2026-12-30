@@ -319,8 +319,8 @@ def test_final_obs_preserved_on_termination_and_truncation() -> None:
     # Lane 0 attackers died -> alive flag (index 8) is 0 in final_obs and 1 in reset obs.
     assert float(final_obs[0, 0, 8]) == 0.0
     assert float(out.obs[0, 0, 8]) == 1.0
-    # Lane 1 round clock ticked down in final_obs and reset back to full in reset obs.
-    assert float(final_obs[1, 0, 40]) < float(out.obs[1, 0, 40])
+    # Lane 1 round clock (trailing macro block offset 5, index -5) ticked down in final_obs and reset back to full.
+    assert float(final_obs[1, 0, -5]) < float(out.obs[1, 0, -5])
 
 
 def test_terminal_lane_freeze_and_outcome_only_rewards() -> None:

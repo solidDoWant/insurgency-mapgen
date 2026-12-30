@@ -55,7 +55,7 @@ from mapgen.sim.env_contract import PRNGKey
 #  12: throw_frag       > 0.5 -> ORD_FRAG along the agent's 3D view direction (yaw, pitch)
 #  13: detonate_c4      > 0.5 -> True
 #  14: switch_slot      < -1/3 slot 0 (primary), > 1/3 slot 1 (secondary), else -1 (keep)
-#  15: light_on         > 0.0 -> True (weapon flashlight desired state)
+#  15: siderail_on      > 0.0 -> True (shared flashlight/laser siderail toggle; gated by has_light/has_laser)
 FLAT_ACTION_DIM: Final = 16
 
 # Scaling constants for continuous view deltas and discrete action thresholds.
@@ -68,6 +68,24 @@ _THROW_THRESHOLD: Final = 0.5
 GEAR_TOGGLE_DIM: Final = 3
 # Action width when L0 pickup orders are enabled (appended pickup trigger > 0.0).
 PICKUP_ACTION_DIM: Final = FLAT_ACTION_DIM + 1
+
+# Binary trigger indices in FLAT_ACTION_DIM that use independent Bernoulli (sigmoid) heads
+# under the hybrid_bernoulli action distribution:
+#   6: sprint, 7: jump, 8: slide, 9: fire, 10: reload, 11: sights_up,
+#  12: throw_frag, 13: detonate_c4, 15: siderail_on.
+FLAT_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = (6, 7, 8, 9, 10, 11, 12, 13, 15)
+
+
+def flat_binary_action_indices(action_dim: int = FLAT_ACTION_DIM) -> tuple[int, ...]:
+    """Return sorted binary trigger channel indices for a flat bot action vector of width ``action_dim``.
+
+    Includes :data:`FLAT_BINARY_ACTION_INDICES` plus any appended binary trigger channels
+    (such as pickup trigger at index 16 or gear toggles).
+    """
+    if action_dim < FLAT_ACTION_DIM:
+        raise ValueError(f"action_dim must be >= {FLAT_ACTION_DIM}, got {action_dim}")
+    extra = tuple(range(FLAT_ACTION_DIM, action_dim))
+    return FLAT_BINARY_ACTION_INDICES + extra
 
 
 class _StrideCarry(NamedTuple):
@@ -217,7 +235,7 @@ def decode_flat_action(
         jnp.int8(0),
         jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
     )
-    light_one = act[:, 15] > jnp.float32(0.0)
+    siderail_one = act[:, 15] > jnp.float32(0.0)
 
     base_move = idle_move_action(batch_size, num_agents)
     move = MoveAction(
@@ -246,8 +264,14 @@ def decode_flat_action(
         throw_vel=throw_vel_grid,
         detonate_c4=jnp.where(slot_mask, detonate_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)),
     )
-    light_grid = jnp.where(slot_mask, light_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_))
-    gear_toggles = jnp.zeros((batch_size, num_agents, GEAR_TOGGLE_DIM), dtype=jnp.bool_).at[..., 0].set(light_grid)
+    siderail_grid = jnp.where(slot_mask, siderail_one[:, None], jnp.zeros((batch_size, num_agents), dtype=jnp.bool_))
+    gear_toggles = (
+        jnp.zeros((batch_size, num_agents, GEAR_TOGGLE_DIM), dtype=jnp.bool_)
+        .at[..., 0]
+        .set(siderail_grid)
+        .at[..., 1]
+        .set(siderail_grid)
+    )
     return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=gear_toggles)
 
 
@@ -307,9 +331,13 @@ def decode_per_agent_flat_actions(
         detonate_c4=act[..., 13] > jnp.float32(_THROW_THRESHOLD),
     )
     if gear_toggles is None:
-        light_on = act[..., 15] > jnp.float32(0.0)
+        siderail_on = act[..., 15] > jnp.float32(0.0)
         resolved_gear: jax.Array | None = (
-            jnp.zeros((batch_size, num_agents, GEAR_TOGGLE_DIM), dtype=jnp.bool_).at[..., 0].set(light_on)
+            jnp.zeros((batch_size, num_agents, GEAR_TOGGLE_DIM), dtype=jnp.bool_)
+            .at[..., 0]
+            .set(siderail_on)
+            .at[..., 1]
+            .set(siderail_on)
         )
     else:
         resolved_gear = gear_toggles

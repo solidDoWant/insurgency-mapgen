@@ -44,7 +44,7 @@ from mapgen.sim.core.hierarchy import (
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.scripted_policy import scripted_sim_action, server_bot_scripted_params
 from mapgen.sim.core.state import DEFAULT_RAYS, SimState
-from mapgen.sim.core.step import SimAction, build_obs, mask_obs_indices, sim_reset, sim_step
+from mapgen.sim.core.step import SimAction, build_obs, sim_reset, sim_step, slice_l0_obs
 from mapgen.sim.map import read_sim_map
 from mapgen.sim.settings import GameSettings
 from mapgen_trace.record import SAMPLE_SECONDS
@@ -191,7 +191,7 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
     batch, agents = c.state.agents.alive.shape
     seen = build_obs(c.state, spec.config, max_ticks=_max_ticks(model, spec), tables=spec.tables)
     seen_flat = seen.reshape(batch * agents, -1)
-    top_in = mask_obs_indices(seen_flat, model.obs_zero_mask) if model.obs_zero_mask else seen_flat
+    top_in = slice_l0_obs(seen_flat, spec.config.caps) if model.level == "level0" else seen_flat
     tick = jnp.repeat(c.state.tick, agents)
     fresh = tick == 0
     wanted, after, _ = model.policy.act_fn(top_in, c.hidden, prev_done=fresh)
@@ -207,7 +207,7 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
             c.directive,
         )
         lower_obs_dim = int(model.lower.policy.meta["obs_dim"])
-        lower_seen = mask_obs_indices(seen_flat, model.lower.obs_zero_mask) if model.lower.obs_zero_mask else seen_flat
+        lower_seen = slice_l0_obs(seen_flat, spec.config.caps)
         if int(lower_seen.shape[-1]) + L1_DIRECTIVE_DIM == lower_obs_dim:
             dir_obs = project_l1_directive_obs(directive, c.state.agents).reshape(batch * agents, L1_DIRECTIVE_DIM)
             l0_in = jnp.concatenate([lower_seen, dir_obs], axis=-1)

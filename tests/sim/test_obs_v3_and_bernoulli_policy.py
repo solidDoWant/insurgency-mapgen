@@ -1,0 +1,590 @@
+"""Tests for obs_v3 compact L0 layout and Policy v2 hybrid Tanh-Gaussian + Bernoulli action heads."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim.core.adapters import (
+    FLAT_ACTION_DIM,
+    FLAT_BINARY_ACTION_INDICES,
+    PICKUP_ACTION_DIM,
+    decode_flat_action,
+    decode_per_agent_flat_actions,
+    flat_binary_action_indices,
+)
+from mapgen.sim.core.checkpoint import (
+    META_NAME,
+    POLICY_VERSION,
+    load_core_checkpoint,
+    load_core_policy,
+    save_core_checkpoint,
+)
+from mapgen.sim.core.exams_eval import _eval_policy_step, _extract_policy_meta, evaluate_policy_on_map
+from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
+from mapgen.sim.core.exams_metrics import CoreExamConfig
+from mapgen.sim.core.hierarchy import (
+    eval_frozen_policy_single,
+    make_level1_hierarchical_env,
+    make_level2_commander_env_from_map_spec,
+)
+from mapgen.sim.core.state import BucketCaps, init_gear_state
+from mapgen.sim.core.step import (
+    BASE_OBS_DIM,
+    ENEMY_LIGHT_SPOT_DIM,
+    MACRO_OBS_DIM,
+    OBS_LAYOUT_VERSION,
+    build_obs,
+    l0_obs_dim,
+    obs_dim,
+    sim_reset,
+    sim_step,
+)
+from mapgen.sim.core.train_runner import (
+    CoreTrainConfig,
+    default_training_map_spec,
+    train_level0_core,
+    train_level1_core,
+    train_level2_core,
+)
+from mapgen.sim.core.train_runner_pfsp import _eval_pfsp_opponent_actions
+from mapgen.sim.env_contract import ArraySpec, EnvSpec
+from mapgen.sim.rl_dist import (
+    bernoulli_entropy,
+    bernoulli_log_prob,
+    bernoulli_mode,
+    bernoulli_sample,
+    hybrid_bernoulli_entropy_from_raw,
+    hybrid_bernoulli_log_prob,
+    hybrid_bernoulli_mode,
+    hybrid_bernoulli_sample_with_raw,
+    tanh_gaussian_entropy_from_raw,
+    tanh_gaussian_log_prob,
+    tanh_gaussian_mode,
+)
+from mapgen.sim.rl_trainer_core import RecurrentActorCritic, TrainerConfig, init_train_state
+
+
+def test_obs_v3_dimensions_and_binary_action_indices() -> None:
+    """Verify obs_v3 layout constants and flat binary trigger index mapping."""
+    assert OBS_LAYOUT_VERSION == 5
+    assert POLICY_VERSION == 2
+    assert BASE_OBS_DIM == 37
+    assert ENEMY_LIGHT_SPOT_DIM == 10
+    assert MACRO_OBS_DIM == 10
+    assert FLAT_BINARY_ACTION_INDICES == (6, 7, 8, 9, 10, 11, 12, 13, 15)
+    assert flat_binary_action_indices(FLAT_ACTION_DIM) == FLAT_BINARY_ACTION_INDICES
+    assert flat_binary_action_indices(PICKUP_ACTION_DIM) == (*FLAT_BINARY_ACTION_INDICES, 16)
+
+    caps = BucketCaps(rays=32)
+    assert l0_obs_dim(caps) == 194
+    assert obs_dim(caps) == 204
+    assert obs_dim(caps) - l0_obs_dim(caps) == MACRO_OBS_DIM
+
+
+def test_magazine_empty_and_reserved_enemy_light_spot_channels() -> None:
+    """obs_v3 exposes crisp magazine_empty (clip <= 0) at idx 19 and 10 zero-reserved enemy_light_spot floats."""
+    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    state, _ = sim_reset(jax.random.PRNGKey(60), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    weapon = state.agents.weapon._replace(
+        ammo_in_clip=jnp.asarray([[0, 5, 0, 30]], dtype=jnp.int16),
+    )
+    obs = build_obs(
+        state._replace(agents=state.agents._replace(weapon=weapon)),
+        spec.config,
+        max_ticks=100,
+        tables=spec.tables,
+    )
+    # Channel 19 is magazine_empty (1.0 when clip <= 0, 0.0 when clip > 0).
+    np.testing.assert_allclose(np.asarray(obs[0, :, 19]), [1.0, 0.0, 1.0, 0.0], atol=1e-6)
+    # Trailing 10 floats of the L0 prefix are reserved zero enemy_light_spot channels.
+    l0_end = l0_obs_dim(spec.config.caps)
+    spots = np.asarray(obs[0, :, l0_end - ENEMY_LIGHT_SPOT_DIM : l0_end])
+    assert spots.shape == (4, ENEMY_LIGHT_SPOT_DIM)
+    assert np.all(spots == 0.0)
+
+
+def test_siderail_obs_and_shared_toggle_drives_light_or_laser() -> None:
+    """Single siderail_on binary channel drives light_on (if has_light) or laser_on (if has_laser)."""
+    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    state, _ = sim_reset(jax.random.PRNGKey(50), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    # Agent 0 has flashlight only; agent 1 has laser only; agent 2 has neither.
+    gear = init_gear_state(
+        1,
+        spec.config.caps,
+        has_light=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        has_laser=jnp.asarray([[False, True, False, False]], dtype=jnp.bool_),
+    )
+    s0 = state._replace(gear=gear)
+    # Toggle siderail ON for all agents via act[15] = 1.0.
+    act_on = jnp.zeros((1, spec.config.caps.agents, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, :, 15].set(1.0)
+    s1, out1 = sim_step(jax.random.PRNGKey(51), s0, decode_per_agent_flat_actions(act_on), spec.tables, spec.config)
+    assert s1.gear is not None
+    assert bool(s1.gear.light_on[0, 0])
+    assert not bool(s1.gear.laser_on[0, 0])
+    assert not bool(s1.gear.light_on[0, 1])
+    assert bool(s1.gear.laser_on[0, 1])
+    assert not bool(s1.gear.light_on[0, 2])
+    assert not bool(s1.gear.laser_on[0, 2])
+
+    obs1 = build_obs(s1, spec.config, max_ticks=100, tables=spec.tables)
+    # Channels 28=has_light, 29=has_laser, 30=siderail_on.
+    np.testing.assert_allclose(np.asarray(obs1[0, 0, 28:31]), [1.0, 0.0, 1.0], atol=1e-6)
+    np.testing.assert_allclose(np.asarray(obs1[0, 1, 28:31]), [0.0, 1.0, 1.0], atol=1e-6)
+    np.testing.assert_allclose(np.asarray(obs1[0, 2, 28:31]), [0.0, 0.0, 0.0], atol=1e-6)
+
+    # Toggle siderail OFF via act[15] = 0.0.
+    act_off = jnp.zeros((1, spec.config.caps.agents, FLAT_ACTION_DIM), dtype=jnp.float32)
+    s2, _ = sim_step(jax.random.PRNGKey(52), s1, decode_per_agent_flat_actions(act_off), spec.tables, spec.config)
+    assert s2.gear is not None
+    assert not bool(s2.gear.light_on[0, 0])
+    assert not bool(s2.gear.laser_on[0, 1])
+    obs2 = build_obs(s2, spec.config, max_ticks=100, tables=spec.tables)
+    np.testing.assert_allclose(np.asarray(obs2[0, 0, 28:31]), [1.0, 0.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(np.asarray(obs2[0, 1, 28:31]), [0.0, 1.0, 0.0], atol=1e-6)
+    assert out1.obs.shape[-1] == obs_dim(spec.config.caps)
+
+
+def test_bernoulli_primitives_exact_log_prob_entropy_and_gradients() -> None:
+    """Bernoulli log_prob, entropy, mode, and gradients match exact formulas without NaN at extreme logits."""
+    logits = jnp.asarray([[-100.0, -2.0, 0.0, 2.0, 100.0]], dtype=jnp.float32)
+    sample, lp_sample = bernoulli_sample(jax.random.PRNGKey(0), logits)
+    assert set(np.asarray(sample).reshape(-1).tolist()).issubset({0.0, 1.0})
+    np.testing.assert_allclose(np.asarray(lp_sample), np.asarray(bernoulli_log_prob(logits, sample)), atol=1e-6)
+
+    # Mode is strictly (logit > 0) in {0.0, 1.0}.
+    mode = bernoulli_mode(logits)
+    np.testing.assert_array_equal(np.asarray(mode), np.asarray([[0.0, 0.0, 0.0, 1.0, 1.0]], dtype=np.float32))
+
+    # Exact closed-form entropy: H(0) = ln(2), H(+-100) = 0, finite gradients everywhere.
+    ent_zero = float(bernoulli_entropy(jnp.zeros((1, 1), dtype=jnp.float32))[0])
+    np.testing.assert_allclose(ent_zero, math.log(2.0), atol=1e-6)
+    ent_extreme = float(bernoulli_entropy(jnp.asarray([[100.0, -100.0]], dtype=jnp.float32))[0])
+    assert np.isfinite(ent_extreme)
+    assert ent_extreme < 1e-6
+
+    # Gradients w.r.t. logits are exact: d/dz log p(a|z) = a - sigmoid(z).
+    test_logits = jnp.asarray([-3.0, -0.5, 0.0, 0.7, 4.0], dtype=jnp.float32)
+    test_action = jnp.asarray([0.0, 1.0, 0.0, 1.0, 1.0], dtype=jnp.float32)
+    grad_lp = jax.grad(lambda z: bernoulli_log_prob(z, test_action))(test_logits)
+    expected_grad_lp = test_action - jax.nn.sigmoid(test_logits)
+    np.testing.assert_allclose(np.asarray(grad_lp), np.asarray(expected_grad_lp), atol=1e-6)
+
+    # Entropy gradient: d/dz H(z) = -z * p * (1 - p).
+    grad_ent = jax.grad(bernoulli_entropy)(test_logits)
+    p = jax.nn.sigmoid(test_logits)
+    expected_grad_ent = -test_logits * p * (1.0 - p)
+    np.testing.assert_allclose(np.asarray(grad_ent), np.asarray(expected_grad_ent), atol=1e-6)
+
+    # Extreme logits produce finite gradients (zero NaN).
+    extreme_grad_lp = jax.grad(lambda z: bernoulli_log_prob(z, jnp.asarray([1.0, 0.0])))(
+        jnp.asarray([100.0, -100.0], dtype=jnp.float32)
+    )
+    extreme_grad_ent = jax.grad(bernoulli_entropy)(jnp.asarray([100.0, -100.0], dtype=jnp.float32))
+    assert np.all(np.isfinite(np.asarray(extreme_grad_lp)))
+    assert np.all(np.isfinite(np.asarray(extreme_grad_ent)))
+
+
+def test_hybrid_bernoulli_sampling_exact_log_prob_entropy_and_decode_parity() -> None:
+    """Hybrid sampling produces exact {0,1} binary triggers, exact log_prob/entropy sum, and valid SimAction."""
+    bin_idx = FLAT_BINARY_ACTION_INDICES
+    cont_idx = tuple(i for i in range(FLAT_ACTION_DIM) if i not in set(bin_idx))
+    assert len(cont_idx) == 7
+    assert len(bin_idx) == 9
+
+    pi_raw = jax.random.normal(jax.random.PRNGKey(1), (8, FLAT_ACTION_DIM), dtype=jnp.float32)
+    cont_log_std = jnp.linspace(-1.0, 0.2, len(cont_idx), dtype=jnp.float32)
+
+    act, raw_u, lp_sample = hybrid_bernoulli_sample_with_raw(
+        jax.random.PRNGKey(2),
+        pi_raw,
+        cont_log_std,
+        bin_idx,
+        log_std_min=-5.0,
+        log_std_max=0.5,
+    )
+    assert act.shape == (8, FLAT_ACTION_DIM)
+    # Binary channels are strictly in {0.0, 1.0}; continuous channels strictly in (-1.0, 1.0).
+    bin_vals = np.asarray(act[:, list(bin_idx)])
+    assert set(bin_vals.reshape(-1).tolist()).issubset({0.0, 1.0})
+    cont_vals = np.asarray(act[:, list(cont_idx)])
+    assert np.all(cont_vals > -1.0)
+    assert np.all(cont_vals < 1.0)
+
+    # Exact log_prob equals sum(TanhGaussian.log_prob(cont)) + sum(Bernoulli.log_prob(bin)).
+    lp_eval = hybrid_bernoulli_log_prob(
+        pi_raw,
+        cont_log_std,
+        act,
+        bin_idx,
+        raw_action=raw_u,
+        log_std_min=-5.0,
+        log_std_max=0.5,
+    )
+    cont_ls_bc = jnp.broadcast_to(cont_log_std[None, :], (8, len(cont_idx)))
+    ref_lp = tanh_gaussian_log_prob(
+        pi_raw[:, list(cont_idx)],
+        cont_ls_bc,
+        act[:, list(cont_idx)],
+        raw_action=raw_u[:, list(cont_idx)],
+        log_std_min=-5.0,
+        log_std_max=0.5,
+    ) + bernoulli_log_prob(pi_raw[:, list(bin_idx)], act[:, list(bin_idx)])
+    np.testing.assert_allclose(np.asarray(lp_sample), np.asarray(lp_eval), atol=1e-5)
+    np.testing.assert_allclose(np.asarray(lp_eval), np.asarray(ref_lp), atol=1e-5)
+
+    # Exact entropy equals sum(TanhGaussian.entropy(cont)) + sum(Bernoulli.entropy(bin)).
+    ent_eval = hybrid_bernoulli_entropy_from_raw(
+        pi_raw,
+        cont_log_std,
+        act,
+        bin_idx,
+        raw_action=raw_u,
+        log_std_min=-5.0,
+        log_std_max=0.5,
+    )
+    ref_ent = tanh_gaussian_entropy_from_raw(
+        pi_raw[:, list(cont_idx)],
+        cont_ls_bc,
+        act[:, list(cont_idx)],
+        raw_action=raw_u[:, list(cont_idx)],
+        log_std_min=-5.0,
+        log_std_max=0.5,
+    ) + bernoulli_entropy(pi_raw[:, list(bin_idx)])
+    np.testing.assert_allclose(np.asarray(ent_eval), np.asarray(ref_ent), atol=1e-5)
+
+    # Deterministic mode maps continuous -> tanh(mean) and binary -> {0.0, 1.0} matching decode_flat_action.
+    det = hybrid_bernoulli_mode(pi_raw, bin_idx)
+    np.testing.assert_allclose(
+        np.asarray(det[:, list(cont_idx)]),
+        np.asarray(tanh_gaussian_mode(pi_raw[:, list(cont_idx)])),
+        atol=1e-6,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(det[:, list(bin_idx)]),
+        np.asarray((pi_raw[:, list(bin_idx)] > 0.0).astype(jnp.float32)),
+    )
+
+    # Every binary channel == 1.0 activates its SimAction flag (including >0.5 throw_frag and detonate_c4).
+    all_on = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, list(bin_idx)].set(1.0)
+    all_off = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32)
+    sim_on = decode_flat_action(all_on, 1, 2, controlled_agent=0)
+    sim_off = decode_flat_action(all_off, 1, 2, controlled_agent=0)
+    assert bool(sim_on.move.want_sprint[0, 0])
+    assert not bool(sim_off.move.want_sprint[0, 0])
+    assert bool(sim_on.move.want_jump[0, 0])
+    assert not bool(sim_off.move.want_jump[0, 0])
+    assert bool(sim_on.move.want_slide[0, 0])
+    assert not bool(sim_off.move.want_slide[0, 0])
+    assert bool(sim_on.combat.fire[0, 0])
+    assert not bool(sim_off.combat.fire[0, 0])
+    assert bool(sim_on.combat.reload[0, 0])
+    assert not bool(sim_off.combat.reload[0, 0])
+    assert bool(sim_on.combat.sights_up[0, 0])
+    assert not bool(sim_off.combat.sights_up[0, 0])
+    assert int(sim_on.ordnance.throw_kind[0, 0]) > 0
+    assert int(sim_off.ordnance.throw_kind[0, 0]) == 0
+    assert bool(sim_on.ordnance.detonate_c4[0, 0])
+    assert not bool(sim_off.ordnance.detonate_c4[0, 0])
+    assert sim_on.gear_toggles is not None
+    assert sim_off.gear_toggles is not None
+    assert bool(sim_on.gear_toggles[0, 0, 0])
+    assert not bool(sim_off.gear_toggles[0, 0, 0])
+
+
+def test_hybrid_policy_params_log_std_shape_and_inference_parity(tmp_path: Path) -> None:
+    """pi_log_std stores only continuous channels and deterministic inference matches across all paths."""
+    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    res = train_level0_core(
+        spec,
+        tmp_path / "l0_hybrid",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            checkpoint_every=1,
+            seed=7,
+        ),
+    )
+    assert res.checkpoint_path is not None
+    pol = load_core_policy(res.checkpoint_path)
+    meta = pol.meta
+
+    assert meta["policy_version"] == POLICY_VERSION
+    assert meta["obs_dim"] == l0_obs_dim(spec.config.caps)
+    assert meta["action_dim"] == FLAT_ACTION_DIM
+    assert meta["extra_meta"]["action_dist"] == "hybrid_bernoulli"
+    assert meta["extra_meta"]["binary_action_indices"] == list(FLAT_BINARY_ACTION_INDICES)
+    # pi_log_std has ONLY the 7 continuous channels (zero Gaussian noise parameter for binary heads).
+    assert pol.params.pi_log_std is not None
+    assert pol.params.pi_log_std.shape == (FLAT_ACTION_DIM - len(FLAT_BINARY_ACTION_INDICES),)
+
+    # Deterministic inference matches bit-for-bit across checkpoint, hierarchy_frozen, exams_eval, and PFSP.
+    obs_l0 = jax.random.normal(jax.random.PRNGKey(21), (3, l0_obs_dim(spec.config.caps)), dtype=jnp.float32)
+    hidden = jnp.zeros((3, 16), dtype=jnp.float32)
+    done = jnp.zeros((3,), dtype=jnp.bool_)
+
+    act_ckpt, h_ckpt, pi_raw = pol.act_fn(obs_l0, hidden, prev_done=done, deterministic=True)
+    act_hier, h_hier = eval_frozen_policy_single(pol, obs_l0, hidden, done)
+    p_meta = _extract_policy_meta(pol)
+    act_exam, h_exam = _eval_policy_step(
+        pol.params, pol.obs_norm, obs_l0, hidden, done_b=done, p_meta=p_meta, deterministic=True
+    )
+
+    np.testing.assert_allclose(np.asarray(act_ckpt), np.asarray(act_hier), atol=1e-6)
+    np.testing.assert_allclose(np.asarray(act_ckpt), np.asarray(act_exam), atol=1e-6)
+    np.testing.assert_allclose(np.asarray(h_ckpt), np.asarray(h_hier), atol=1e-6)
+    np.testing.assert_allclose(np.asarray(h_ckpt), np.asarray(h_exam), atol=1e-6)
+
+    # PFSP opponent evaluation also matches.
+    num_rays = int(spec.config.caps.rays)
+    rl_cfg = CoreTrainConfig(hidden_dim=16, num_rays=num_rays).to_rl_trainer_config(
+        level="level0", action_dim=FLAT_ACTION_DIM, obs_width=l0_obs_dim(spec.config.caps), num_rays=num_rays
+    )
+    env_spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(l0_obs_dim(spec.config.caps),), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
+        batch_size=3,
+        num_agents=1,
+        max_episode_steps=4,
+    )
+    model = RecurrentActorCritic.from_spec(env_spec, rl_cfg)
+    act_pfsp, _ = _eval_pfsp_opponent_actions(model, pol.params, pol.obs_norm, hidden[:, None, :], obs_l0[:, None, :])
+    np.testing.assert_allclose(np.asarray(act_pfsp[:, 0, :]), np.asarray(act_ckpt), atol=1e-6)
+
+    # Stochastic sampling via act_fn(deterministic=False) emits exact {0.0, 1.0} on binary channels.
+    act_samp, _, _ = pol.act_fn(obs_l0, hidden, prev_done=done, deterministic=False, key=jax.random.PRNGKey(99))
+    assert set(np.asarray(act_samp[:, list(FLAT_BINARY_ACTION_INDICES)]).reshape(-1).tolist()).issubset({0.0, 1.0})
+    assert pi_raw.shape == (3, FLAT_ACTION_DIM)
+
+
+def test_checkpoint_fail_fast_on_old_policy_version_and_log_std_mismatch(tmp_path: Path) -> None:
+    """Old checkpoints without policy_version=2 or with mismatched pi_log_std shape fail fast."""
+    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    res = train_level0_core(
+        spec,
+        tmp_path / "l0_v2",
+        CoreTrainConfig(
+            iterations=0,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=8,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            checkpoint_every=1,
+        ),
+    )
+    assert res.checkpoint_path is not None
+    meta_path = res.checkpoint_path / META_NAME
+    orig_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+
+    # Missing policy_version (simulating pre-cutover obs_v2 checkpoint) fails fast.
+    no_pv = {k: v for k, v in orig_meta.items() if k != "policy_version"}
+    meta_path.write_text(json.dumps(no_pv), encoding="utf-8")
+    with pytest.raises(ValueError, match="policy_version"):
+        load_core_policy(res.checkpoint_path)
+
+    # Old policy_version=1 fails fast.
+    old_pv = {**orig_meta, "policy_version": 1}
+    meta_path.write_text(json.dumps(old_pv), encoding="utf-8")
+    with pytest.raises(ValueError, match="policy_version"):
+        load_core_policy(res.checkpoint_path)
+
+    # Mismatched action_dist vs pi_log_std shape (claiming tanh_gaussian with 7-dim pi_log_std) fails fast.
+    bad_dist = {
+        **orig_meta,
+        "extra_meta": {**orig_meta["extra_meta"], "action_dist": "tanh_gaussian"},
+    }
+    meta_path.write_text(json.dumps(bad_dist), encoding="utf-8")
+    with pytest.raises(ValueError, match="pi_log_std"):
+        load_core_policy(res.checkpoint_path)
+
+    # Restore valid meta and verify resume mismatch against tanh_gaussian template fails fast.
+    meta_path.write_text(json.dumps(orig_meta), encoding="utf-8")
+    l0_w = l0_obs_dim(spec.config.caps)
+    env = EnvSpec(
+        obs_spec=ArraySpec(shape=(l0_w,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
+        batch_size=2,
+        num_agents=1,
+        max_episode_steps=4,
+    )
+
+    def _reset(key: jax.Array, params: None) -> tuple[jax.Array, jax.Array]:
+        del key, params
+        return jnp.zeros((2,), dtype=jnp.float32), jnp.zeros((2, l0_w), dtype=jnp.float32)
+
+    tg_template = init_train_state(
+        jax.random.PRNGKey(5), env, _reset, None, TrainerConfig(hidden_dim=8, action_dist="tanh_gaussian")
+    )
+    with pytest.raises(ValueError, match="pi_log_std"):
+        load_core_checkpoint(res.checkpoint_path, tg_template)
+
+
+def test_exam_sampled_vs_deterministic_binary_rate_visibility(tmp_path: Path) -> None:
+    """CoreExamConfig(deterministic=False) exposes sampled binary trigger rates vs deterministic logit > 0."""
+    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    l0_w = l0_obs_dim(spec.config.caps)
+    env = EnvSpec(
+        obs_spec=ArraySpec(shape=(l0_w,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
+        batch_size=1,
+        num_agents=1,
+        max_episode_steps=4,
+    )
+
+    def _reset(key: jax.Array, params: None) -> tuple[jax.Array, jax.Array]:
+        del key, params
+        return jnp.zeros((1,), dtype=jnp.float32), jnp.zeros((1, l0_w), dtype=jnp.float32)
+
+    rl_cfg = TrainerConfig(
+        hidden_dim=8,
+        action_dist="hybrid_bernoulli",
+        binary_action_indices=FLAT_BINARY_ACTION_INDICES,
+    )
+    state = init_train_state(jax.random.PRNGKey(33), env, _reset, None, rl_cfg)
+    # Zero pi_w and set fire (idx 9) logit bias to -1.1 (p ~ 0.25): deterministic=0%, sampled ~25%.
+    pi_b = jnp.full((FLAT_ACTION_DIM,), -4.0, dtype=jnp.float32).at[9].set(-1.1)
+    state = state._replace(params=state.params._replace(pi_w=jnp.zeros_like(state.params.pi_w), pi_b=pi_b))
+    ckpt_dir = tmp_path / "fire_25pct"
+    save_core_checkpoint(
+        ckpt_dir,
+        state,
+        level="level0",
+        obs_dim=l0_w,
+        action_dim=FLAT_ACTION_DIM,
+        config=CoreTrainConfig(num_rays=8, hidden_dim=8, action_dist="hybrid_bernoulli"),
+        step=1,
+        prng_key=jax.random.PRNGKey(34),
+        extra_meta={
+            "obs_layout_version": OBS_LAYOUT_VERSION,
+            "action_dist": "hybrid_bernoulli",
+            "binary_action_indices": list(FLAT_BINARY_ACTION_INDICES),
+        },
+    )
+    pol = load_core_policy(ckpt_dir)
+
+    det_metrics = evaluate_policy_on_map(
+        spec, pol, cfg=CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=1, deterministic=True)
+    )
+    samp_metrics = evaluate_policy_on_map(
+        spec, pol, cfg=CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=1, deterministic=False)
+    )
+    assert det_metrics.fire_order_frac == 0.0
+    assert 0.05 < samp_metrics.fire_order_frac < 0.6
+
+    l0_det_metrics = evaluate_l0_combat_on_map(
+        spec, pol, cfg=CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=1, deterministic=True), max_ticks=30
+    )
+    l0_samp_metrics = evaluate_l0_combat_on_map(
+        spec, pol, cfg=CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=1, deterministic=False), max_ticks=30
+    )
+    assert l0_det_metrics.fire_order_frac == 0.0
+    assert 0.05 < l0_samp_metrics.fire_order_frac < 0.6
+
+
+def test_l0_l1_l2_smoke_pipeline_obs_v3_hybrid_bernoulli(tmp_path: Path) -> None:
+    """End-to-end L0 -> L1 -> L2 training and hierarchical rollout smoke test with obs_v3 + hybrid_bernoulli."""
+    spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+
+    l0_res = train_level0_core(
+        spec,
+        tmp_path / "l0",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            include_l1_directive=True,
+            checkpoint_every=1,
+            seed=101,
+        ),
+    )
+    assert l0_res.checkpoint_path is not None
+
+    l1_res = train_level1_core(
+        spec,
+        tmp_path / "l1",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            decision_stride=2,
+            lower_checkpoint=l0_res.checkpoint_path,
+            checkpoint_every=1,
+            seed=102,
+        ),
+    )
+    assert l1_res.checkpoint_path is not None
+
+    l2_res = train_level2_core(
+        spec,
+        tmp_path / "l2",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            decision_stride=2,
+            lower_checkpoint=l1_res.checkpoint_path,
+            l0_checkpoint=l0_res.checkpoint_path,
+            checkpoint_every=1,
+            seed=103,
+        ),
+    )
+    assert l2_res.checkpoint_path is not None
+
+    l0_pol = load_core_policy(l0_res.checkpoint_path)
+    l1_pol = load_core_policy(l1_res.checkpoint_path)
+    l2_pol = load_core_policy(l2_res.checkpoint_path)
+    assert l0_pol.meta["extra_meta"]["action_dist"] == "hybrid_bernoulli"
+    assert l1_pol.meta["extra_meta"]["action_dist"] == "tanh_gaussian"
+    assert l2_pol.meta["extra_meta"]["action_dist"] == "tanh_gaussian"
+
+    # Verify hierarchical L1->L0 and L2->L1->L0 envs step cleanly.
+    _, h1_reset, h1_step = make_level1_hierarchical_env(
+        spec.tables, spec.config, lower_policy=l0_pol, decision_stride=2, batch_size=2, rules=spec.rules, max_ticks=12
+    )
+    s1, o1 = h1_reset(jax.random.PRNGKey(201), spec.tables)
+    assert o1.shape == (2, obs_dim(spec.config.caps))
+    _, out1 = h1_step(jax.random.PRNGKey(202), s1, jnp.zeros((2, 6), dtype=jnp.float32), spec.tables)
+    assert np.all(np.isfinite(np.asarray(out1.obs)))
+
+    cmd_spec, h2_reset, h2_step = make_level2_commander_env_from_map_spec(
+        spec, lower_policy=l1_pol, l0_policy=l0_pol, decision_stride=2, batch_size=2, max_ticks=12
+    )
+    s2, o2 = h2_reset(jax.random.PRNGKey(203), spec.tables)
+    assert o2.shape == (2, cmd_spec.obs_spec.shape[0])
+    _, out2 = h2_step(
+        jax.random.PRNGKey(204),
+        s2,
+        jnp.zeros((2, cmd_spec.action_spec.shape[0]), dtype=jnp.float32),
+        spec.tables,
+    )
+    assert np.all(np.isfinite(np.asarray(out2.obs)))

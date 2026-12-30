@@ -36,6 +36,7 @@ ALWAYS = ("tests/ci", "tests/test_corpus_map_selection.py")
 # them. A pull request that changes a file under SIM_SOURCE_PREFIX runs each of them, whatever the graph says.
 # A paused file (tests/paused_model_tests.txt) is left out like any other until it is unpaused.
 SIM_PINNED_TESTS = (
+    "tests/sim/test_core_physics_p0_parity.py",
     "tests/sim/test_drops_off_digest.py",
     "tests/sim/test_fingerprint.py",
     "tests/sim/test_fingerprint_file.py",

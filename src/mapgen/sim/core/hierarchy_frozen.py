@@ -24,7 +24,11 @@ from mapgen.sim.core.adapters import (
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import CombatAction
-from mapgen.sim.core.checkpoint import LoadedCorePolicy
+from mapgen.sim.core.checkpoint import (
+    LoadedCorePolicy,
+    action_dist_from_meta,
+    binary_action_indices_from_meta,
+)
 from mapgen.sim.core.explosives import ORD_NONE, OrdnanceAction
 from mapgen.sim.core.hierarchy_directives import (
     HIERARCHY_VERSION,
@@ -36,13 +40,13 @@ from mapgen.sim.core.hierarchy_directives import (
 from mapgen.sim.core.movement import MoveAction
 from mapgen.sim.core.state import BucketCaps
 from mapgen.sim.core.step import (
+    MACRO_OBS_DIM,
     OBS_LAYOUT_VERSION,
     SimAction,
-    mask_obs_indices,
+    l0_obs_dim,
     obs_dim,
-    obs_zero_mask_from_meta,
 )
-from mapgen.sim.rl_dist import tanh_gaussian_mode
+from mapgen.sim.rl_dist import hybrid_bernoulli_mode, tanh_gaussian_mode
 from mapgen.sim.rl_norm import normalize_obs, obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock
 
@@ -121,44 +125,61 @@ def validate_lower_policy_obs_dim(
                 f"but environment expects {expected_hierarchy_version!r}"
             )
     base_dim = obs_dim(caps)
+    l0_dim = l0_obs_dim(caps)
     pickup_dim = pickup_order_obs_dim(caps)
     l0_dir_dim = l0_directive_obs_dim(caps)
     l1_ord_dim = l1_order_obs_dim(caps)
-    valid_dims = (base_dim, pickup_dim, l0_dir_dim, l1_ord_dim, l0_dir_dim + PICKUP_ORDER_OBS_DIM)
+    valid_dims = (base_dim, l0_dim, pickup_dim, l0_dir_dim, l1_ord_dim, l0_dir_dim + PICKUP_ORDER_OBS_DIM)
     raw_dim = policy.meta.get("obs_dim")
     if raw_dim is None or isinstance(raw_dim, bool) or not isinstance(raw_dim, int):
         raise ValueError(f"Invalid {role} checkpoint obs_dim {raw_dim!r} (expected one of {valid_dims})")
     if raw_dim not in valid_dims:
         raise ValueError(
             f"Incompatible {role} checkpoint obs_dim: checkpoint has obs_dim={raw_dim}, "
-            f"but environment expects obs_dim={base_dim} (or {l0_dir_dim} with L1 directive, "
+            f"but environment expects obs_dim={l0_dim} or {base_dim} (or {l0_dir_dim} with L1 directive, "
             f"{l1_ord_dim} with L2 order, or {pickup_dim} with pickup orders; "
             f"agents={caps.agents}, rays={caps.rays})"
         )
     return raw_dim
 
 
-def _align_lower_obs(obs: jax.Array, target_dim: int, *, suffix: jax.Array | None = None) -> jax.Array:
+def _align_lower_obs(
+    obs: jax.Array,
+    target_dim: int,
+    *,
+    suffix: jax.Array | None = None,
+    allow_pickup_pad: bool = False,
+) -> jax.Array:
     """Align environment observations (and optional directive/order suffix) to ``target_dim``.
 
-    Zero-pads only recognized trailing suffixes (pickup orders, L1 directives, or L2 orders) when
-    the checkpoint expects them and none were supplied.
+    Physically drops the trailing ``MACRO_OBS_DIM`` channels when feeding a full L1/L2 observation
+    into a compact Level-0 policy, and zero-pads only recognized trailing suffixes (pickup orders,
+    L1 directives, or L2 orders) when the checkpoint expects them and none were supplied.
     """
     obs_f = obs.astype(jnp.float32)
     cur_dim = int(obs_f.shape[-1])
+    candidates: list[tuple[jax.Array, bool]] = [(obs_f, False)]
+    if cur_dim > MACRO_OBS_DIM:
+        candidates.append((obs_f[..., :-MACRO_OBS_DIM], True))
     if suffix is not None:
         suf_f = suffix.astype(jnp.float32)
-        suf_dim = int(suf_f.shape[-1])
-        if cur_dim + suf_dim == target_dim:
-            return jnp.concatenate([obs_f, suf_f], axis=-1)
-        if cur_dim + suf_dim + PICKUP_ORDER_OBS_DIM == target_dim:
-            combined = jnp.concatenate([obs_f, suf_f], axis=-1)
-            return jnp.pad(combined, [(0, 0)] * (combined.ndim - 1) + [(0, PICKUP_ORDER_OBS_DIM)])
-    if cur_dim == target_dim:
-        return obs_f
-    pad_needed = target_dim - cur_dim
-    if pad_needed in (PICKUP_ORDER_OBS_DIM, L1_DIRECTIVE_DIM, L2_ORDER_DIM, L1_DIRECTIVE_DIM + PICKUP_ORDER_OBS_DIM):
-        return jnp.pad(obs_f, [(0, 0)] * (obs_f.ndim - 1) + [(0, pad_needed)])
+        for base, dropped_macro in candidates:
+            combined = jnp.concatenate([base, suf_f], axis=-1)
+            comb_dim = int(combined.shape[-1])
+            if comb_dim == target_dim:
+                return combined
+            if comb_dim + PICKUP_ORDER_OBS_DIM == target_dim and (not dropped_macro or allow_pickup_pad):
+                return jnp.pad(combined, [(0, 0)] * (combined.ndim - 1) + [(0, PICKUP_ORDER_OBS_DIM)])
+    valid_pads_full = (PICKUP_ORDER_OBS_DIM, L1_DIRECTIVE_DIM, L2_ORDER_DIM, L1_DIRECTIVE_DIM + PICKUP_ORDER_OBS_DIM)
+    valid_pads_macro_drop = valid_pads_full if allow_pickup_pad else (L1_DIRECTIVE_DIM, L2_ORDER_DIM)
+    for base, dropped_macro in candidates:
+        base_dim = int(base.shape[-1])
+        if base_dim == target_dim:
+            return base
+        pad_needed = target_dim - base_dim
+        allowed = valid_pads_macro_drop if dropped_macro else valid_pads_full
+        if pad_needed in allowed:
+            return jnp.pad(base, [(0, 0)] * (base.ndim - 1) + [(0, pad_needed)])
     raise ValueError(
         f"Incompatible lower policy observation width: checkpoint expects obs_dim={target_dim}, "
         f"but environment produced obs_dim={cur_dim} (expected exact match or recognized suffix)"
@@ -186,21 +207,23 @@ def _eval_frozen_forward(
     hidden_dim = int(policy.params.enc_b1.shape[0])
     use_obs_norm = bool(cfg.get("use_obs_norm", True))
     obs_clip = float(cfg.get("obs_clip", 10.0))
-    action_dist = str(cfg.get("action_dist", "tanh_gaussian"))
+    action_dist = action_dist_from_meta(policy.meta)
 
     params = jax.lax.stop_gradient(policy.params)
     obs_norm = jax.lax.stop_gradient(policy.obs_norm)
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
-    obs_zero_mask = obs_zero_mask_from_meta(policy.meta)
     obs_min_std = obs_min_std_from_meta(policy.meta)
-    obs_in = mask_obs_indices(obs_b, obs_zero_mask) if obs_zero_mask else obs_b
-    flat_obs = _align_lower_obs(obs_in, target_obs_dim, suffix=suffix_b)
+    binary_action_indices = binary_action_indices_from_meta(policy.meta)
+    allow_pickup_pad = float(cfg.get("pickup_order_prob", 0.0)) > 0.0
+    flat_obs = _align_lower_obs(obs_b, target_obs_dim, suffix=suffix_b, allow_pickup_pad=allow_pickup_pad)
     normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip, min_std=obs_min_std) if use_obs_norm else flat_obs
     enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
     pi_raw = (feat @ params.pi_w + params.pi_b).astype(jnp.float32)
-    if action_dist == "beta":
+    if action_dist == "hybrid_bernoulli":
+        act = hybrid_bernoulli_mode(pi_raw, binary_action_indices)
+    elif action_dist == "beta":
         a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
         alpha = jax.nn.softplus(a_raw) + jnp.float32(1.0)
         beta = jax.nn.softplus(b_raw) + jnp.float32(1.0)

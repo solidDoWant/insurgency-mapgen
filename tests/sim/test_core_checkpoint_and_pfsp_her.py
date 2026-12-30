@@ -524,10 +524,11 @@ def test_pfsp_env_switches_between_scripted_and_learned_opponent() -> None:
         max_episode_steps=16,
     )
     del probe_spec
-    # Build once via non-PFSP path to obtain exact obs width for the opponent parameter tree.
-    from mapgen.sim.core.step import obs_dim  # noqa: PLC0415
+    # Build once via non-PFSP path to obtain exact compact L0 obs width for the opponent parameter tree.
+    from mapgen.sim.core.step import l0_obs_dim  # noqa: PLC0415
 
-    full_obs_dim = obs_dim(map_spec.config.caps)
+    full_obs_dim = l0_obs_dim(map_spec.config.caps)
+    rl_cfg = cfg.to_rl_trainer_config(level="level0", obs_width=full_obs_dim)
     env_spec_tmp = EnvSpec(
         obs_spec=ArraySpec(shape=(full_obs_dim,), dtype=jnp.float32),
         action_spec=ArraySpec(shape=(16,), dtype=jnp.float32, low=-1.0, high=1.0),

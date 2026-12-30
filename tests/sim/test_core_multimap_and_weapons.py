@@ -399,7 +399,7 @@ def test_sim_reset_assigns_distinct_weapons_across_agents() -> None:
 
 def test_weapon_stats_in_obs_and_second_gun_mutation_changes_rollout_and_training(tmp_path: Path) -> None:
     """Changing the second gun's stats measurably changes obs, rollout behavior, and trained weights."""
-    assert OBS_LAYOUT_VERSION == 4
+    assert OBS_LAYOUT_VERSION == 5
     assert WEAPON_OBS_DIM == 10
 
     doc_low = _two_gun_weapon_doc(gun_b_damage=35.0, gun_b_rpm=300.0, gun_b_clip=10.0)

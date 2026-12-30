@@ -68,6 +68,9 @@ from mapgen.sim.core.step_actions import (
 )
 from mapgen.sim.core.step_obs import (
     BASE_OBS_DIM,
+    ENEMY_LIGHT_SPOT_DIM,
+    ENEMY_LIGHT_SPOT_K,
+    ENEMY_LIGHT_SPOT_STRIDE,
     ENEMY_OBS_DIM,
     FOOTSTEP_ATTEN_EXP,
     FOOTSTEP_HALF_DIST,
@@ -77,7 +80,7 @@ from mapgen.sim.core.step_obs import (
     GUNSHOT_SUPPRESSED_SCALE,
     HEARING_OBS_DIM,
     L0_CONSTANT_FLAG_OBS_INDICES,
-    L0_MACRO_OBS_INDICES,
+    MACRO_OBS_DIM,
     OBJECTIVE_OBS_DIM,
     OBS_FLAG_MIN_STD,
     OBS_FRAG_STOCK_IDX,
@@ -97,10 +100,9 @@ from mapgen.sim.core.step_obs import (
     _weapon_posture_obs_features,  # noqa: F401
     build_obs,
     default_core_obs_min_std,
-    mask_l0_macro_obs,
-    mask_obs_indices,
+    l0_obs_dim,
     obs_dim,
-    obs_zero_mask_from_meta,
+    slice_l0_obs,
 )
 from mapgen.sim.core.step_reset import (
     _DEFAULT_COUNTERATTACK_RESET_PROB,  # noqa: F401
@@ -622,6 +624,9 @@ def make_sim_env(
 __all__ = [
     "BASE_OBS_DIM",
     "DEFAULT_GRENADE_CARRY_LIMITS",
+    "ENEMY_LIGHT_SPOT_DIM",
+    "ENEMY_LIGHT_SPOT_K",
+    "ENEMY_LIGHT_SPOT_STRIDE",
     "ENEMY_OBS_DIM",
     "FOOTSTEP_ATTEN_EXP",
     "FOOTSTEP_HALF_DIST",
@@ -631,7 +636,7 @@ __all__ = [
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
     "L0_CONSTANT_FLAG_OBS_INDICES",
-    "L0_MACRO_OBS_INDICES",
+    "MACRO_OBS_DIM",
     "OBJECTIVE_OBS_DIM",
     "OBS_FLAG_MIN_STD",
     "OBS_FRAG_STOCK_IDX",
@@ -659,15 +664,14 @@ __all__ = [
     "build_obs",
     "default_core_obs_min_std",
     "idle_sim_action",
+    "l0_obs_dim",
     "make_sim_env",
-    "mask_l0_macro_obs",
-    "mask_obs_indices",
     "obs_dim",
-    "obs_zero_mask_from_meta",
     "randomize_episode_round_clock",
     "randomize_episode_stage",
     "sim_reset",
     "sim_step",
+    "slice_l0_obs",
     "step_doors_and_breakables",
     "step_gear_toggles",
     "step_pickups",
