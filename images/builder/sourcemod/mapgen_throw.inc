@@ -58,6 +58,9 @@
 // The game says `m_bPinPulled` as it takes the press. A frag leaves the hand 1.78 s later, and 0.13 s after the button comes up if
 // that is later. So a throw along an ordered view takes the view this long after the press, in time for the turn.
 #define THROW_AIM_SECONDS 1.2
+// A charge has no pin and leaves the hand 0.94 s after the press, whether the button is still down or not. So a throw of
+// a charge along an ordered view takes the view this long after the press.
+#define THROW_CHARGE_AIM_SECONDS 0.4
 
 enum { THROW_NONE, THROW_DRAW, THROW_HOLD, THROW_LET_GO };
 
@@ -65,12 +68,23 @@ char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary", "c4", "l
 #define THROW_FRAG 0
 #define THROW_CHARGE 5
 #define THROW_LAUNCHER 6
+// The stock of a request has a count for each ordnance choice of a model, in the order of
+// `mapgen.build.puppet_throw.ORDNANCE`. Each thrown kind of THROW_KINDS counts in the place that THROW_ORDNANCE gives (a
+// molotov is an incendiary). A launcher counts as a 40 mm one unless the brain names it a rocket or a smoke launcher.
+#define ORDNANCE_KINDS 8
+#define ORDNANCE_ROCKET 5
+#define ORDNANCE_ROUND 6
+#define ORDNANCE_SMOKE_ROUND 7
+int THROW_ORDNANCE[THROW_LAUNCHER] = {0, 1, 2, 3, 3, 4};
 // The classnames of the theater's throwables of each kind, each between two spaces, in the order of THROW_KINDS. The
 // brain's answers name them (`throwables`), so that a new grenade needs no other plugin. A launcher has none here: the
 // order names it.
 char g_throwClasses[sizeof(THROW_KINDS)][512];
 // The classnames of the charges out of the hand, in the same form (`charges`).
 char g_throwCharges[256];
+// The classnames of the launchers that fire a rocket, and of those that fire smoke (`rockets`, `smoke_launchers`).
+char g_throwRockets[256];
+char g_throwSmokeLaunchers[256];
 // Whether a charge sticks to a surface: the theater's `AllowPlant`, which the C4 has and the IED has not.
 Handle g_throwAllowsPlant = null;
 bool g_throwNamed;
@@ -160,6 +174,19 @@ void ThrowReadClasses(JSONObject answer)
         OrderKeepNames(charges, g_throwCharges, sizeof(g_throwCharges));
         delete charges;
     }
+    ThrowKeepNames(answer, "rockets", g_throwRockets, sizeof(g_throwRockets));
+    ThrowKeepNames(answer, "smoke_launchers", g_throwSmokeLaunchers, sizeof(g_throwSmokeLaunchers));
+}
+
+// Keeps the list of names `key` of `answer`, when it has one.
+void ThrowKeepNames(JSONObject answer, const char[] key, char[] list, int size)
+{
+    JSONArray names = answer.HasKey(key) ? view_as<JSONArray>(answer.Get(key)) : null;
+    if (names != null)
+    {
+        OrderKeepNames(names, list, size);
+        delete names;
+    }
 }
 
 // Whether `name` is among the names that OrderKeepNames wrote to `list`.
@@ -201,8 +228,10 @@ bool ThrowWalks(int client)
 // Whether the running throw has the view of the puppet.
 bool ThrowAims(int client)
 {
+    bool charge = g_throwKind[client] == THROW_CHARGE && g_throwState[client] == THROW_HOLD;
     return g_throwState[client] != THROW_NONE && (!g_throwFree[client] || g_throwState[client] == THROW_LET_GO
-        || (g_throwPin[client] && GetGameTime() - g_throwSince[client] >= THROW_AIM_SECONDS));
+        || (g_throwPin[client] && GetGameTime() - g_throwSince[client] >= THROW_AIM_SECONDS)
+        || (charge && GetGameTime() - g_throwSince[client] >= THROW_CHARGE_AIM_SECONDS));
 }
 
 // The seconds until the hands are free again after a throw, 0 with free hands. A throw that takes longer than
@@ -223,8 +252,35 @@ float ThrowLeft(int client)
     return left > 0.1 ? left : 0.1;
 }
 
-// Adds the frags that the puppet carries and the time left of its throw to `body`. The simulator takes the frag at the
-// order, so the one of a running throw does not count.
+// The place of `weapon` in the stock of a request, and in `left` what it still has to throw or fire: a launcher its
+// loaded round and its spare ones. -1 for a weapon that is no ordnance.
+int ThrowStock(int client, int weapon, int &left)
+{
+    char name[64];
+    GetEntityClassname(weapon, name, sizeof(name));
+    if (OrderIsLauncher(weapon))
+    {
+        int clip = MeasureClip(weapon);
+        int spares = SpareMagazines(client, weapon);
+        left = (clip > 0 ? clip : 0) + (spares > 0 ? spares : 0);
+        return ThrowNamed(g_throwRockets, name) ? ORDNANCE_ROCKET
+            : ThrowNamed(g_throwSmokeLaunchers, name) ? ORDNANCE_SMOKE_ROUND : ORDNANCE_ROUND;
+    }
+    for (int kind = 0; kind < THROW_LAUNCHER; kind++)
+    {
+        if (ThrowIsKind(name, kind))
+        {
+            int reserve = MeasureReserve(client, weapon);
+            left = reserve > 0 ? reserve : 0;
+            return THROW_ORDNANCE[kind];
+        }
+    }
+    return -1;
+}
+
+// Adds the ordnance that the puppet carries and the time left of its throw to `body`: `ordnance` the stock of each
+// choice of a model, `frags` that of the first. The simulator takes it at the order, so the one of a running throw does
+// not count.
 void ThrowAddBody(JSONObject body, int client)
 {
     body.SetFloat("throw_left", ThrowLeft(client));
@@ -232,8 +288,8 @@ void ThrowAddBody(JSONObject body, int client)
     {
         return;
     }
-    int frags = 0;
-    char name[64];
+    int counts[ORDNANCE_KINDS];
+    int left = 0;
     int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
     for (int i = 0; i < slots; i++)
     {
@@ -242,12 +298,29 @@ void ThrowAddBody(JSONObject body, int client)
         {
             continue;
         }
-        GetEntityClassname(weapon, name, sizeof(name));
-        int left = ThrowIsKind(name, THROW_FRAG) ? MeasureReserve(client, weapon) : 0;
-        frags += left > 0 ? left : 0;
+        int place = ThrowStock(client, weapon, left);
+        if (place >= 0)
+        {
+            counts[place] += left;
+        }
     }
-    bool out = g_throwState[client] != THROW_NONE && g_throwKind[client] == THROW_FRAG && !g_throwReleased[client];
-    body.SetInt("frags", out && frags > 0 ? frags - 1 : frags);
+    // A launcher has spent its round once it has shot (`g_throwPin`).
+    int thrown = g_throwState[client] != THROW_NONE && !g_throwReleased[client]
+        && !(g_throwKind[client] == THROW_LAUNCHER && g_throwPin[client])
+        ? EntRefToEntIndex(g_throwWeapon[client]) : INVALID_ENT_REFERENCE;
+    int place = thrown == INVALID_ENT_REFERENCE ? -1 : ThrowStock(client, thrown, left);
+    if (place >= 0 && counts[place] > 0)
+    {
+        counts[place]--;
+    }
+    JSONArray ordnance = new JSONArray();
+    for (int i = 0; i < ORDNANCE_KINDS; i++)
+    {
+        ordnance.PushInt(counts[i]);
+    }
+    body.Set("ordnance", ordnance);
+    delete ordnance;
+    body.SetInt("frags", counts[0]);
     CarriedLog(client);
 }
 
