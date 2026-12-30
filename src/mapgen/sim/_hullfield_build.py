@@ -1019,25 +1019,39 @@ def _same_whole_and_sight(
     inside_cache: _InsideCache,
 ) -> bool:
     """Whether `sight` on shift `k` produces identical hits, inside-solids, and real spans as `whole`."""
-    if (
-        len(grids.clipped[0]) > 0
-        or len(whole_tile.rays) != len(sight_tile.rays)
-        or len(whole_tile.walls.rays) != len(sight_tile.walls.rays)
-    ):
+    # `_derive_sight_tiles` reuses `whole_tile.rays` by reference only when every hit triangle of `whole` is kept
+    # unchanged in `sight` and `sight` has no extra non-wall triangles; otherwise hits may differ despite equal length.
+    same_rays = len(whole_tile.rays) == len(sight_tile.rays) and (
+        len(whole_tile.rays) == 0 or whole_tile.rays is sight_tile.rays
+    )
+    same_walls = len(whole_tile.walls.rays) == len(sight_tile.walls.rays) and (
+        len(whole_tile.walls.rays) == 0
+        or (
+            np.array_equal(whole_tile.walls.rays, sight_tile.walls.rays)
+            and np.array_equal(whole_tile.walls.low, sight_tile.walls.low)
+            and np.array_equal(whole_tile.walls.high, sight_tile.walls.high)
+        )
+    )
+    if len(grids.clipped[0]) > 0 or not same_rays or not same_walls:
         return False
     mesh = whole.mesh
     if mesh is None:
         return True
     has_see_through = bool(mesh.see_through_faces.any())
+    has_no_floor = bool(mesh.no_floor_faces.any())
     for z_span in windows:
         entry = inside_cache.get((k, z_span))
         if entry is None or (len(entry) > 1 and (entry[1] >= 0).any()):
             return False
-        if has_see_through:
+        if has_see_through or has_no_floor:
             view_in = entry[0]
             pos = view_in >= 0
-            if pos.any() and mesh.see_through_faces[view_in[pos]].any():
-                return False
+            if pos.any():
+                faces_in = view_in[pos]
+                if (has_see_through and mesh.see_through_faces[faces_in].any()) or (
+                    has_no_floor and mesh.no_floor_faces[faces_in].any()
+                ):
+                    return False
     return True
 
 

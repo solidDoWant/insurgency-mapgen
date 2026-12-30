@@ -1006,3 +1006,64 @@ def test_with_openings_in_process_cache_reuses_exact_result_and_invalidates(monk
     np.testing.assert_array_equal(opened1.openings.high, opened3.openings.high)
     np.testing.assert_array_equal(opened1.openings.mask, opened3.openings.mask)
     np.testing.assert_array_equal(opened1.openings.clip, opened3.openings.clip)
+
+
+def test_same_whole_and_sight_rejects_equal_length_distinct_hits() -> None:
+    """`_same_whole_and_sight` does not skip `sight` when `whole` and `sight` merely have equal hit counts."""
+
+    def quad(x0: float, y0: float, x1: float, y1: float, z: float, *, up: bool) -> tuple[np.ndarray, np.ndarray]:
+        v = np.array([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], np.float64)
+        f = np.array([[0, 1, 2], [0, 2, 3]], np.int64) if up else np.array([[0, 3, 2], [0, 2, 1]], np.int64)
+        return v, f
+
+    # `glass` is in `whole` and excluded from `sight`; `no_floor` is excluded from `whole` and in `sight`.
+    # Both have identical footprint size so both tiles have the exact same `len(rays)` on every shift.
+    v1, f1 = quad(0.0, 0.0, 8.0, 8.0, 64.0, up=True)
+    v2, f2 = quad(0.0, 0.0, 8.0, 8.0, 32.0, up=False)
+    v3, f3 = quad(16.0, 0.0, 24.0, 8.0, 10.0, up=True)
+    verts = np.vstack([v1, v2, v3])
+    faces = np.vstack([f1, f2 + 4, f3 + 8])
+    mesh = CollisionMesh(
+        verts,
+        faces,
+        np.zeros(6, np.bool_),
+        np.zeros(6, np.bool_),
+        np.array([False, False, False, False, True, True]),
+        no_floor_faces=np.array([False, False, False, False, True, True]),
+        glass_faces=np.array([False, False, True, True, False, False]),
+    )
+    box = np.array([-8.0, -8.0, 32.0, 16.0])
+    windows = ((-64.0, 128.0), (-64.0, 256.0))
+    tris = hfb.mesh_triangles(mesh)
+    sight = hfb.sight_triangles(tris)
+    part = hfb._parts(box, hfb.PART_SIDE)[0]
+    grids = hfb._half_cell_grids(part.box, [], [])
+    boxes = [part.box + np.tile(shift, 2) for shift in grids.shifts]
+    whole_tiles = hfb.tile_hits_many(tris, boxes, hfb.CELL, workers=1)
+    sight_tiles = hfb._derive_sight_tiles(tris, sight, whole_tiles, boxes, hfb.CELL, workers=1)
+    inside_cache = hfb._part_inside_cache(tris, whole_tiles, windows, workers=1)
+
+    assert len(whole_tiles[0].rays) == len(sight_tiles[0].rays) > 0
+    assert not hfb._same_whole_and_sight(
+        tris,
+        0,
+        whole_tile=whole_tiles[0],
+        sight_tile=sight_tiles[0],
+        grids=grids,
+        windows=windows,
+        inside_cache=inside_cache,
+    )
+
+
+def test_empty_rows_preserves_canonical_interval_order_on_truncated_key_collision() -> None:
+    """`_empty_rows` falls back to exact sort when `lo_ord >> 8` ties while `hi_ord >> 8` differs."""
+    # Two spans in cell 0 producing gaps whose float32 `gap_low` values share the top 24 order bits
+    # (100000.0 and 100000.5) while `gap_high` differs in opposite order.
+    col = np.array([0, 0, 1, 1], np.int64)
+    lo = np.array([0.0, 102000.0, 0.0, 101500.0], np.float64)
+    hi = np.array([100000.0, 103000.0, 100000.5, 103000.0], np.float64)
+    cell, gap_low, gap_high, _ = _empty_rows((col, lo, hi), count=1, merged=True)
+    # Rows within cell 0 must be sorted strictly by (gap_low, gap_high).
+    for i in range(len(cell) - 1):
+        if cell[i] == cell[i + 1]:
+            assert (float(gap_low[i]), float(gap_high[i])) <= (float(gap_low[i + 1]), float(gap_high[i + 1]))

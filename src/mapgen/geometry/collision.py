@@ -1471,14 +1471,14 @@ def _empty_rows(
             | (hi_ord >> np.uint64(8))
         )
         order = np.argsort(key, kind="quicksort")
-        sk = key[order]
+        cell_s = cell[order]
         gl = gap_low[order]
         gh = gap_high[order]
-        tie = sk[1:] == sk[:-1]
-        if np.any(tie & ((gl[1:] < gl[:-1]) | ((gl[1:] == gl[:-1]) & (gh[1:] < gh[:-1])))):
+        same_cell = cell_s[1:] == cell_s[:-1]
+        if np.any(same_cell & ((gl[1:] < gl[:-1]) | ((gl[1:] == gl[:-1]) & (gh[1:] < gh[:-1])))):
             order = np.lexsort((gap_high, gap_low, cell))
-            gl, gh = gap_low[order], gap_high[order]
-        cell, inner, gap_low, gap_high = cell[order], inner[order], gl, gh
+            cell_s, gl, gh = cell[order], gap_low[order], gap_high[order]
+        cell, inner, gap_low, gap_high = cell_s, inner[order], gl, gh
     else:
         order = np.lexsort((gap_high, gap_low, cell))
         cell, inner, gap_low, gap_high = cell[order], inner[order], gap_low[order], gap_high[order]

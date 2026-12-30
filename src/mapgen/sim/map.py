@@ -732,7 +732,6 @@ def build_sim_map(
     from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415 - reuse one opened BSP across build steps
 
     world = open_bsp(bsp_path)
-    world.read()
     entities = merge_script_entities(read_bsp_entities(bsp_path, name, bsp=world), script)
     objectives = build_objective_graph(entities, script, nav)
     from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415 - ground builds on this module
