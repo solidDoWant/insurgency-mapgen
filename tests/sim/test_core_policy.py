@@ -570,6 +570,11 @@ def test_the_slot_and_the_light_orders_go_to_the_gun_that_has_them(spec: MapSpec
     assert orders(1.0, 1.0) == [(1, True), (None, False), (None, False)]
     assert orders(-1.0, -1.0) == [(None, False), (0, False), (None, False)]
     assert orders(0.0, 0.0) == [(None, False)] * 3
+    # A laser is enough for the order, without a flashlight.
+    assert seen[1].body is not None
+    seen[1] = replace(seen[1], body=replace(seen[1].body, has_laser=True))
+    assert orders(-1.0, 1.0)[1][1] is True
+    assert orders(-1.0, -1.0)[1][1] is False
 
 
 def test_a_flash_hides_the_enemies_as_often_as_in_core(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
