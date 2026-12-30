@@ -34,6 +34,7 @@ class DenseRewardShaping:
     kill_reward: float = 0.5
     death_penalty: float = -0.5
     capture_progress_scale: float = 0.5
+    cache_damage_scale: float = 0.005
     stage_complete_reward: float = 1.0
     team_damage_penalty: float = -0.002
     team_kill_penalty: float = -0.25
@@ -51,6 +52,8 @@ class DenseRewardShaping:
             raise ValueError(f"death_penalty must be <= 0.0, got {self.death_penalty}")
         if self.capture_progress_scale < 0.0:
             raise ValueError(f"capture_progress_scale must be >= 0.0, got {self.capture_progress_scale}")
+        if self.cache_damage_scale < 0.0:
+            raise ValueError(f"cache_damage_scale must be >= 0.0, got {self.cache_damage_scale}")
         if self.stage_complete_reward < 0.0:
             raise ValueError(f"stage_complete_reward must be >= 0.0, got {self.stage_complete_reward}")
         if self.team_damage_penalty > 0.0:
@@ -248,6 +251,15 @@ def compute_dense_step_shaping(
         jnp.maximum(jnp.float32(1.0) - prev_prog, jnp.float32(0.0)),
         next_prog - prev_prog,
     )
+    raw_cache_dmg = step_info.get("cache_damage")
+    eff_cache_dmg = (
+        jnp.minimum(
+            jnp.maximum(raw_cache_dmg.astype(jnp.float32), jnp.float32(0.0)),
+            jnp.maximum(prev_state.objectives.cache_health.astype(jnp.float32), jnp.float32(0.0)),
+        )
+        if raw_cache_dmg is not None
+        else jnp.zeros_like(dmg)
+    )
 
     nav_rew = jnp.zeros_like(dmg)
     if shaping.nav_progress_scale > 0.0 and tables is not None:
@@ -292,6 +304,7 @@ def compute_dense_step_shaping(
         + jnp.float32(shaping.team_damage_penalty) * team_dmg
         + jnp.float32(shaping.team_kill_penalty) * team_kills
         + jnp.float32(shaping.capture_progress_scale) * team_sign * cap_delta
+        + jnp.float32(shaping.cache_damage_scale) * team_sign * eff_cache_dmg
         + jnp.float32(shaping.stage_complete_reward) * team_sign * stage_cap.astype(jnp.float32)
         + nav_rew
         + time_bonus
@@ -336,6 +349,15 @@ def compute_dense_step_shaping_per_agent(
         jnp.maximum(jnp.float32(1.0) - prev_prog, jnp.float32(0.0)),
         next_prog - prev_prog,
     )
+    raw_cache_dmg = step_info.get("cache_damage")
+    eff_cache_dmg = (
+        jnp.minimum(
+            jnp.maximum(raw_cache_dmg.astype(jnp.float32)[:, None], jnp.float32(0.0)),
+            jnp.maximum(prev_state.objectives.cache_health.astype(jnp.float32)[:, None], jnp.float32(0.0)),
+        )
+        if raw_cache_dmg is not None
+        else jnp.zeros_like(dmg)
+    )
 
     nav_rew = jnp.zeros_like(dmg)
     if shaping.nav_progress_scale > 0.0 and tables is not None:
@@ -368,6 +390,7 @@ def compute_dense_step_shaping_per_agent(
         + jnp.float32(shaping.team_damage_penalty) * team_dmg
         + jnp.float32(shaping.team_kill_penalty) * team_kills
         + jnp.float32(shaping.capture_progress_scale) * team_sign * cap_delta
+        + jnp.float32(shaping.cache_damage_scale) * team_sign * eff_cache_dmg
         + jnp.float32(shaping.stage_complete_reward) * team_sign * stage_cap.astype(jnp.float32)
         + nav_rew
         + time_bonus

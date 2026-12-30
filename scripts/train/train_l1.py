@@ -114,6 +114,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Dense reward weight for capture zone progress (default: 1.5).",
     )
     parser.add_argument(
+        "--cache-damage-scale",
+        type=float,
+        default=0.005,
+        help="Dense reward weight per unit of weapon-cache damage (default: 0.005).",
+    )
+    parser.add_argument(
         "--stage-complete-reward",
         type=float,
         default=2.0,
@@ -213,6 +219,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "randomize_round_clock": bool(args.randomize_round_clock),
             "control_full_team": bool(args.control_full_team),
             "capture_progress_scale": float(args.capture_progress_scale),
+            "cache_damage_scale": float(args.cache_damage_scale),
             "stage_complete_reward": float(args.stage_complete_reward),
             "counterattack_disable": bool(args.counterattack_disable),
             "unfreeze_lower_lr_scale": float(args.unfreeze_lower_lr_scale),
@@ -298,6 +305,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     for pass_idx, nav_scale in enumerate(plan["nav_progress_schedule"]):
         shaping = DenseRewardShaping(
             capture_progress_scale=float(args.capture_progress_scale),
+            cache_damage_scale=float(args.cache_damage_scale),
             stage_complete_reward=float(args.stage_complete_reward),
             nav_progress_scale=float(nav_scale),
         )

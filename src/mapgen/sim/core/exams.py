@@ -251,6 +251,7 @@ def run_core_exam(
             "deaths_per_episode": policy_m.deaths_per_episode,
             "objectives_per_round": policy_m.objectives_per_round,
             "damage_dealt_per_episode": policy_m.damage_dealt_per_episode,
+            "cache_damage_per_episode": policy_m.cache_damage_per_episode,
             "baseline.scripted.win_rate": scripted_m.win_rate,
             "baseline.scripted.mean_reward": scripted_m.mean_reward,
             "baseline.random.win_rate": random_m.win_rate,

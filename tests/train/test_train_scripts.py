@@ -210,6 +210,7 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
     assert hp["num_minibatches"] == 8
     assert hp["randomize_stage"] is True
     assert hp["capture_progress_scale"] == pytest.approx(1.5)
+    assert hp["cache_damage_scale"] == pytest.approx(0.005)
     assert hp["counterattack_disable"] is False
     assert hp["obs_min_std"] is None
 
@@ -288,6 +289,7 @@ def test_train_l2_dry_run_defaults_and_defender_ratio(tmp_path: Path) -> None:
     assert hp["min_defenders"] is not None
     assert hp["max_defenders"] is not None
     assert hp["min_defenders"] <= hp["max_defenders"]
+    assert hp["cache_damage_scale"] == pytest.approx(0.015)
     assert hp["obs_min_std"] is None
 
     rc_std, plan_std, stderr_std = _run_cli(
@@ -605,6 +607,7 @@ def test_format_exam_entry_includes_combat_diagnostics() -> None:
         objectives_per_round=1.2,
         damage_dealt_per_episode=320.0,
         episodes=32,
+        cache_damage_per_episode=85.0,
         fire_order_frac=0.14,
         no_vis_fire_frac=0.08,
         loaded_reload_frac=0.03,
@@ -629,6 +632,7 @@ def test_format_exam_entry_includes_combat_diagnostics() -> None:
         cfg=CoreExamConfig(episodes_per_map=32, max_ticks=300),
     )
     scores = entry["scores"]
+    assert scores["cache_damage_per_episode"] == pytest.approx(85.0)
     assert scores["fire_order_frac"] == pytest.approx(0.14)
     assert scores["no_vis_fire_frac"] == pytest.approx(0.08)
     assert scores["loaded_reload_frac"] == pytest.approx(0.03)
