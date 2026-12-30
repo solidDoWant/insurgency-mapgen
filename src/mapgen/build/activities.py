@@ -27,6 +27,7 @@ import os
 import re
 import secrets
 import shutil
+import struct
 import tempfile
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -44,6 +45,7 @@ from mapgen.build import leader_spots, telemetry
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
 from mapgen.build import plugin_source as ps
+from mapgen.build import puppet_loadout as pl
 from mapgen.build import theater as th
 from mapgen.build import theater_classes as tc
 from mapgen.build import theater_compare as tcmp
@@ -74,6 +76,7 @@ from mapgen.build.models import (
     EngineCheckResult,
     EngineRunResult,
     EngineRunStatus,
+    LoadoutRefusal,
     ObjectiveCheck,
     ObjectiveStage,
     PlaytestInput,
@@ -759,6 +762,7 @@ class BuildActivities:
             raise infrastructure(f"could not prepare the server clone: {exc}") from exc
         found, why = pt.theater_record(root, self.paths.client_root)
         result = PlaytestResult(status="ok", patch_version=pt.patch_version(root), theater=found, theater_error=why)
+        self.check_loadout(request, result)
         nav = await self.make_nav(request, folder, result)
         if nav is None:
             if result.status == "ok":
@@ -779,6 +783,24 @@ class BuildActivities:
             raise map_result(result)
         return result
 
+    def check_loadout(self, request: PlaytestInput, result: PlaytestResult) -> None:
+        """Raise the ``bad_loadout`` map result when the server's theater lacks an item of the puppet loadout.
+
+        A server whose theater does not read plays on: the plugin reports each item the puppets do not get.
+        """
+        if request.puppet_loadout is None or result.theater is None:
+            return
+        try:
+            theater = th.load_path(Path(result.theater.source), request.mode)
+            errors = pl.check_theater(request.puppet_loadout, theater)
+        except (OSError, ValueError, struct.error) as exc:
+            LOG.warning("the puppet loadout was not checked against the theater: %s", exc)
+            return
+        if errors:
+            result.status = "bad_loadout"
+            result.errors += errors
+            raise map_result(result)
+
     @activity.defn(name="baseline")
     @stamp_start
     async def baseline(self, request: PlaytestInput) -> PlaytestResult:
@@ -794,6 +816,7 @@ class BuildActivities:
             result.status = "unknown_map"
             result.errors.append(f"{request.map_name} is not a stock map with a nav in the server clone")
             raise map_result(result)
+        self.check_loadout(request, result)
         folder.mkdir(parents=True, exist_ok=True)
         try:
             pt.install_sourcemod(
@@ -1129,6 +1152,7 @@ class BuildActivities:
                     insurgent_count=request.puppets_insurgent,
                     rack=request.puppet_rack,
                     movement_helpers=brain.brain.movement_helpers,
+                    loadout=request.puppet_loadout,
                 )
                 result.puppet_aim = puppet_aim(request)
                 result.files.append(recording_name(number))
@@ -1211,6 +1235,9 @@ class BuildActivities:
         parts = pt.split_rounds(log_lines, windows)
         reported_tick = pt.reported_tick_interval(log_lines)
         racks = pt.racks_by_round(log_lines, windows)
+        loadouts: list[tuple[int | None, list[LoadoutRefusal] | None]] = [(None, None)] * len(windows)
+        if request.puppet_loadout is not None:
+            loadouts = [pl.read_loadout(part) for part in pt.lines_by_round(log_lines, windows)]
         result.rounds = [
             replace(
                 pt.round_result(
@@ -1225,13 +1252,15 @@ class BuildActivities:
                 tick_interval=reported_tick,
                 # The first spawn's racks come before the round is timed; they still belong to it.
                 puppet_racks=rack_count,
+                puppet_loadout_spawns=spawns,
+                puppet_loadout_refused=refused,
                 # The replies carry no time stamp, so they were read while the round ran.
                 frame_time_min_ms=rnd.frame_time_min_ms,
                 frame_time_avg_ms=rnd.frame_time_avg_ms,
                 frame_time_max_ms=rnd.frame_time_max_ms,
             )
-            for part, rnd, rack_count, doors in zip(
-                parts, result.rounds, racks, pt.door_states_by_round(log_lines, windows), strict=True
+            for part, rnd, rack_count, doors, (spawns, refused) in zip(
+                parts, result.rounds, racks, pt.door_states_by_round(log_lines, windows), loadouts, strict=True
             )
         ]
         result.files.append(log_name)

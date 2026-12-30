@@ -520,6 +520,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_body.inc"
 #include "mapgen_sound.inc"
 #include "mapgen_door_state.inc"
+#include "mapgen_loadout.inc"
 
 public void OnPluginStart()
 {
@@ -540,6 +541,7 @@ public void OnPluginStart()
     MeasureCreateConVars();
     FireControlCreateConVars();
     RackCreateConVars();
+    LoadoutCreateConVars();
     MeasurePrepareSwitch();
     MeasurePrepareMagazines();
     g_movementHelpers = CreateConVar("mapgen_puppet_movement_helpers", "0", "1: a puppet that a teammate blocks steps out of the line of fire, and a stuck puppet jumps and steps aside. For scripted puppets only: a bot that a model plays moves as it decides", _, true, 0.0, true, 1.0);
@@ -717,6 +719,7 @@ public void OnMapStart()
     g_createFailed = false;
     g_roundLive = false;
     g_inFlight = false;
+    LoadoutMapStart();
     for (int client = 0; client <= MaxClients; client++)
     {
         ForgetSquad(client);
@@ -731,6 +734,7 @@ void ForgetSquad(int client)
     g_chosenSlot[client] = -1;
     g_squadTry[client] = 0;
     g_spawned[client] = false;
+    LoadoutForget(client);
 }
 
 public void OnClientPutInServer(int client)
@@ -1076,6 +1080,7 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
     {
         ArmRack(client);
         ThrowSpawn(client);
+        LoadoutSpawned(client);
     }
     RoundRulesEvent("spawn", client, 0);
 }
