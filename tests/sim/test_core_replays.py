@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,8 @@ from mapgen.report import player
 from mapgen.sim import core_replays
 from mapgen.sim.core import exams, train_runner
 from mapgen.sim.core.checkpoint import load_core_policy
-from mapgen.sim.core.train_runner import CoreTrainConfig, train_level0_core
+from mapgen.sim.core.train_runner import CoreTrainConfig, train_level0_core, train_level1_core, train_level2_core
+from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix, write_sim_map
 
 
 def _lane(ticks: int, end: int) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -500,3 +502,165 @@ def test_player_data_preserves_objective_polygons_and_keeps_old_replays_compatib
     assert sanitized is not None
     assert "objective_polygons" not in sanitized
     assert "objective_kinds" not in sanitized
+
+
+def _write_tiny_simmap(maps_dir: Path, name: str = "tiny_coop") -> Path:
+    """Write a minimal 4-area `.simmap.json` suitable for fast CPU replay export tests."""
+    areas = tuple(
+        SimArea(
+            i + 1,
+            (i * 120.0, 0.0, 0.0),
+            0,
+            (
+                (i * 120.0 - 50.0, -50.0, 0.0),
+                (i * 120.0 + 50.0, -50.0, 0.0),
+                (i * 120.0 + 50.0, 50.0, 0.0),
+                (i * 120.0 - 50.0, 50.0, 0.0),
+            ),
+            None,
+        )
+        for i in range(4)
+    )
+    edges = tuple(
+        SimEdge(areas[i].id, areas[j].id, 120.0, 1.0, "walk")
+        for i, j in ((0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2))
+    )
+    sees = {a.id: [b.id for b in areas] for a in areas}
+    vis = visibility_matrix([a.id for a in areas], sees)
+    sim_map = replace(SimMap(name, None, areas, edges, vis, ()), ray_visibility=vis)
+    return write_sim_map(sim_map, maps_dir)
+
+
+def _train_tiny_l2_stack(tmp_path: Path, spec: Any) -> tuple[Path, Path, Path, Path]:
+    """Train tiny 1-iteration L0, L1 (with L2 order suffix), and L2 checkpoints for replay tests."""
+    common: dict[str, Any] = {
+        "iterations": 1,
+        "batch_size": 2,
+        "horizon": 4,
+        "hidden_dim": 16,
+        "num_minibatches": 2,
+        "num_epochs": 1,
+        "num_agents": 4,
+        "num_rays": 8,
+    }
+    l0_res = train_level0_core([spec], tmp_path / "l0", CoreTrainConfig(**common, include_l1_directive=True, seed=3))
+    assert l0_res.checkpoint_path is not None
+    l1_res = train_level1_core(
+        [spec],
+        tmp_path / "l1",
+        CoreTrainConfig(
+            **common, decision_stride=4, lower_checkpoint=l0_res.checkpoint_path, include_l2_order=True, seed=4
+        ),
+    )
+    assert l1_res.checkpoint_path is not None
+    l2_dir = tmp_path / "l2"
+    l2_res = train_level2_core(
+        [spec],
+        l2_dir,
+        CoreTrainConfig(
+            **common,
+            decision_stride=5,
+            min_order_hold_ticks=10,
+            attacker_frag_stock_max=2,
+            lower_checkpoint=l1_res.checkpoint_path,
+            l0_checkpoint=l0_res.checkpoint_path,
+            seed=5,
+        ),
+    )
+    assert l2_res.checkpoint_path is not None
+    return l2_dir, l2_res.checkpoint_path, l1_res.checkpoint_path, l0_res.checkpoint_path
+
+
+def test_level2_three_level_replay_export_end_to_end_and_nested_resolution(tmp_path: Path) -> None:
+    """Full 3-level (L2 -> L1 -> L0) replay export works via metadata, nested lower/lower/, and CLI --l1/--l0."""
+    maps_dir = tmp_path / "maps"
+    map_path = _write_tiny_simmap(maps_dir, "tiny_coop")
+    spec = train_runner._resolve_map_specs([map_path], enable_rays=True, num_agents=4, num_rays=8)[0]
+    l2_dir, l2_ckpt, l1_ckpt, l0_ckpt = _train_tiny_l2_stack(tmp_path, spec)
+
+    # 1. Export via metadata recorded in run.json / meta.json.
+    out_path = core_replays.export_level(
+        l2_dir, maps_dir, checkpoint="latest", held_out=["tiny_coop"], episodes=2, keep=1, max_ticks=20, seed=7
+    )
+    assert out_path == l2_dir / "replays" / "step-00000001.json"
+    step_doc = json.loads(out_path.read_text(encoding="utf-8"))
+    assert step_doc["stage"] == "core-level2"
+    assert len(step_doc["bot"]) == 1
+    assert len(step_doc["bot"][0]) >= 2
+    full_doc = json.loads((l2_dir / "replays" / "step-00000001.episode-0.full.json").read_text(encoding="utf-8"))
+    assert full_doc["stage"] == "core-level2"
+    assert len(full_doc["ticks"]) == len(step_doc["bot"][0])
+    light_doc = json.loads((l2_dir / "replays" / "step-00000001.episode-0.light.json").read_text(encoding="utf-8"))
+    assert len(light_doc["actions"]) == len(step_doc["bot"][0])
+    loaded_players = player._players(step_doc["players"], 0, len(step_doc["bot"][0]))
+    assert loaded_players is not None
+    assert len(loaded_players["list"]) > 0
+
+    # 2. Verify _rollout_level2 matches evaluate_level2_commander_on_map on the same seed.
+    l2_pol, l1_pol, l0_pol = load_core_policy(l2_ckpt), load_core_policy(l1_ckpt), load_core_policy(l0_ckpt)
+    spec_frag = spec._replace(rules=replace(spec.rules, attacker_frag_stock_max=2))
+    exam_m = exams.evaluate_level2_commander_on_map(
+        spec_frag,
+        l2_pol,
+        cfg=exams.CoreExamConfig(episodes_per_map=2, max_ticks=20, seed=7),
+        l1_policy=l1_pol,
+        l0_policy=l0_pol,
+        min_order_hold_ticks=10,
+    )
+    first_all, frames_all = jax.device_get(
+        core_replays._rollout_level2(
+            jax.random.PRNGKey(7),
+            spec_frag.tables,
+            (l2_pol.params, l2_pol.obs_norm),
+            (l1_pol.params, l1_pol.obs_norm),
+            (l0_pol.params, l0_pol.obs_norm),
+            config=spec_frag.config,
+            rules=spec_frag.rules,
+            episodes=2,
+            keep=2,
+            max_ticks=20,
+            min_defenders=None,
+            max_defenders=None,
+            min_order_hold_ticks=10,
+            l2_meta=exams._extract_policy_meta(l2_pol),
+            l1_meta=exams._extract_policy_meta(l1_pol),
+            l0_meta=exams._extract_policy_meta(l0_pol),
+        )
+    )
+    played = [
+        core_replays.episode(
+            {k: np.asarray(v[i]) for k, v in first_all.items()},
+            {k: np.asarray(v[:, i]) for k, v in frames_all.items()},
+            (0.0, 0.0),
+        )
+        for i in range(2)
+    ]
+    attackers = spec_frag.rules.attacking_team
+    won = [e["outcome"] == ("attackers won" if e["teams"][0] == attackers else "defenders won") for e in played]
+    assert exam_m.win_rate == pytest.approx(np.mean(won))
+
+    # 3. Export from a standalone relocated L2 folder using nested <ckpt>/lower/ and <ckpt>/lower/lower/.
+    relocated = tmp_path / "relocated_l2"
+    shutil.copytree(l2_dir, relocated)
+    shutil.rmtree(relocated / "replays")
+    run_info = json.loads((relocated / "run.json").read_text(encoding="utf-8"))
+    run_info["lower_checkpoint"], run_info["l0_checkpoint"] = "/nonexistent/l1", "/nonexistent/l0"
+    (relocated / "run.json").write_text(json.dumps(run_info), encoding="utf-8")
+    nested_l1 = relocated / "checkpoints" / "latest" / "lower"
+    shutil.copytree(l1_ckpt, nested_l1)
+    shutil.copytree(l0_ckpt, nested_l1 / "lower")
+
+    nested_out = core_replays.export_level(
+        relocated, maps_dir, checkpoint="latest", held_out=["tiny_coop"], episodes=2, keep=1, max_ticks=20, seed=7
+    )
+    assert nested_out.is_file()
+    assert json.loads(nested_out.read_text(encoding="utf-8"))["stage"] == "core-level2"
+
+    # 4. CLI --l1 and --l0 override flags work cleanly.
+    rc = core_replays.main(
+        [
+            str(l2_dir), str(maps_dir), "--checkpoint", "latest", "--l1", str(l1_ckpt), "--l0", str(l0_ckpt),
+            "--held-out", "tiny_coop", "--episodes", "2", "--keep", "1", "--max-ticks", "15", "--seed", "9",
+        ]
+    )  # fmt: skip
+    assert rc == 0

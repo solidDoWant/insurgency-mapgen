@@ -379,7 +379,7 @@ def test_train_pipeline_dry_run_wires_best_checkpoints(tmp_path: Path) -> None:
     assert l0_best in stage_l2["argv"]
     assert "--l1-checkpoint" in stage_l2["argv"]
     assert l1_best in stage_l2["argv"]
-    assert "--export-replays" not in stage_l2["argv"]
+    assert "--export-replays" in stage_l2["argv"]
 
 
 def test_train_pipeline_requires_external_checkpoint_when_skipping_earlier_level(tmp_path: Path) -> None:
@@ -829,18 +829,20 @@ def test_spawn_pass_replay_export_runs_in_process_and_writes_log_file(
         *,
         checkpoint: str = "latest",
         l0: Path | None = None,
+        l1: Path | None = None,
         held_out: Any = (),
         episodes: int = 32,
         keep: int = 2,
         max_ticks: int = 600,
         seed: int = 42,
-        max_frames: int = 300,
+        max_frames: int | None = None,
     ) -> Path:
         del max_frames
         captured["folder"] = folder
         captured["maps"] = maps
         captured["checkpoint"] = checkpoint
         captured["l0"] = l0
+        captured["l1"] = l1
         captured["held_out"] = tuple(held_out)
         captured["episodes"] = episodes
         captured["keep"] = keep
@@ -880,6 +882,7 @@ def test_spawn_pass_replay_export_runs_in_process_and_writes_log_file(
         "maps": maps_dir,
         "checkpoint": "snap_step_000100",
         "l0": l0_ckpt,
+        "l1": None,
         "held_out": ("heights_coop", "revolt_coop"),
         "episodes": 16,
         "keep": 2,
@@ -923,31 +926,74 @@ def test_spawn_pass_replay_export_logs_traceback_without_crashing_on_error(
     assert common.summarize_replay_exit_code(exit_codes) == 1
 
 
-def test_spawn_pass_replay_export_skips_level2_checkpoint(
+def test_spawn_pass_replay_export_supports_level2_and_skips_unknown_level(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     common = _load_script_module("_common")
+    assert "level2" in common._REPLAY_SUPPORTED_LEVELS
+
     run_dir = tmp_path / "run_l2"
     ckpt_dir = run_dir / "checkpoints" / "snap_step_000100"
     ckpt_dir.mkdir(parents=True)
     (ckpt_dir / "meta.json").write_text(json.dumps({"level": "level2", "step": 100}), encoding="utf-8")
+    l1_ckpt = tmp_path / "l1" / "checkpoints" / "best"
+    l0_ckpt = tmp_path / "l0" / "checkpoints" / "best"
+    expected_out = run_dir / "replays" / "step-00000100.json"
 
-    def _fail_export(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("export_level must not be called for unsupported level2 checkpoints")
+    captured: dict[str, Any] = {}
 
-    def _fail_popen(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("Popen must not be called for unsupported level2 checkpoints")
+    def _fake_export(
+        folder: Path,
+        maps: Path,
+        *,
+        checkpoint: str = "latest",
+        l0: Path | None = None,
+        l1: Path | None = None,
+        **_kwargs: Any,
+    ) -> Path:
+        captured.update({"folder": folder, "maps": maps, "checkpoint": checkpoint, "l0": l0, "l1": l1})
+        expected_out.parent.mkdir(parents=True, exist_ok=True)
+        expected_out.write_text("{}", encoding="utf-8")
+        return expected_out
 
-    monkeypatch.setattr(core_replays_mod, "export_level", _fail_export)
-    monkeypatch.setattr(subprocess, "Popen", _fail_popen)
+    monkeypatch.setattr(core_replays_mod, "export_level", _fake_export)
     handle = common.spawn_pass_replay_export(
         run_dir,
         tmp_path / "maps",
         checkpoint="snap_step_000100",
+        l1_checkpoint=l1_ckpt,
+        l0_checkpoint=l0_ckpt,
     )
-    assert handle is None
-    assert not (run_dir / "replays_export_snap_step_000100.log").exists()
+    assert isinstance(handle, common.ReplayExportHandle)
+    assert handle.returncode == 0
+    assert captured["l1"] == l1_ckpt
+    assert captured["l0"] == l0_ckpt
+
+    cmd = common.build_replay_export_cmd(
+        run_dir,
+        tmp_path / "maps",
+        checkpoint="snap_step_000100",
+        l1_checkpoint=l1_ckpt,
+        l0_checkpoint=l0_ckpt,
+    )
+    assert "--l1" in cmd
+    assert str(l1_ckpt) in cmd
+    assert "--l0" in cmd
+    assert str(l0_ckpt) in cmd
+
+    # Unknown / unsupported levels are still skipped without calling export_level.
+    bad_dir = tmp_path / "run_unknown"
+    bad_ckpt = bad_dir / "checkpoints" / "snap_step_000100"
+    bad_ckpt.mkdir(parents=True)
+    (bad_ckpt / "meta.json").write_text(json.dumps({"level": "level99", "step": 100}), encoding="utf-8")
+
+    def _fail_export(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("export_level must not be called for unsupported levels")
+
+    monkeypatch.setattr(core_replays_mod, "export_level", _fail_export)
+    assert common.spawn_pass_replay_export(bad_dir, tmp_path / "maps", checkpoint="snap_step_000100") is None
+    assert not (bad_dir / "replays_export_snap_step_000100.log").exists()
 
 
 def test_resolve_pass_checkpoint_name_prefers_snapshot_then_step_then_latest(tmp_path: Path) -> None:

@@ -187,8 +187,7 @@ def build_pipeline_plan(args: argparse.Namespace) -> dict[str, Any]:
             assert l0_ckpt is not None and l1_ckpt is not None
             cmd.extend(["--l0-checkpoint", str(l0_ckpt), "--l1-checkpoint", str(l1_ckpt)])
         if args.export_replays:
-            if level in ("l0", "l1"):
-                cmd.append("--export-replays")
+            cmd.append("--export-replays")
         else:
             cmd.append("--no-export-replays")
         cmd.extend(extra_by_level[level])

@@ -430,6 +430,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 out_dir,
                 args.maps_dir,
                 checkpoint=ckpt_name,
+                l1_checkpoint=l1_ckpt,
                 l0_checkpoint=l0_ckpt,
                 held_out=plan["exam_maps"],
                 episodes=args.replay_episodes,

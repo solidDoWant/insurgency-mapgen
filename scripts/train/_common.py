@@ -821,7 +821,7 @@ def evaluate_cached_l0_combat_exam(
 
 
 DEFAULT_REPLAY_WAIT_TIMEOUT_S: Final[float] = 1800.0
-_REPLAY_SUPPORTED_LEVELS: Final[frozenset[str]] = frozenset({"level0", "level1"})
+_REPLAY_SUPPORTED_LEVELS: Final[frozenset[str]] = frozenset({"level0", "level1", "level2"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -846,6 +846,7 @@ def build_replay_export_cmd(
     *,
     checkpoint: str = BEST_SYMLINK_NAME,
     l0_checkpoint: Path | None = None,
+    l1_checkpoint: Path | None = None,
     held_out: Sequence[str] = EXAM_MAP_NAMES,
     episodes: int = 16,
     keep: int = 2,
@@ -872,6 +873,8 @@ def build_replay_export_cmd(
         "--held-out",
         *held_out,
     ]
+    if l1_checkpoint is not None:
+        cmd.extend(["--l1", str(l1_checkpoint)])
     if l0_checkpoint is not None:
         cmd.extend(["--l0", str(l0_checkpoint)])
     return cmd
@@ -907,6 +910,7 @@ def export_replays_cpu(
     *,
     checkpoint: str = BEST_SYMLINK_NAME,
     l0_checkpoint: Path | None = None,
+    l1_checkpoint: Path | None = None,
     held_out: Sequence[str] = EXAM_MAP_NAMES,
     episodes: int = 16,
     keep: int = 2,
@@ -919,6 +923,7 @@ def export_replays_cpu(
         maps_dir,
         checkpoint=checkpoint,
         l0_checkpoint=l0_checkpoint,
+        l1_checkpoint=l1_checkpoint,
         held_out=held_out,
         episodes=episodes,
         keep=keep,
@@ -935,6 +940,7 @@ def spawn_pass_replay_export(
     *,
     checkpoint: str,
     l0_checkpoint: Path | None = None,
+    l1_checkpoint: Path | None = None,
     held_out: Sequence[str] = EXAM_MAP_NAMES,
     episodes: int = 16,
     keep: int = 2,
@@ -949,7 +955,7 @@ def spawn_pass_replay_export(
     ``replays_export_<checkpoint>.log`` so a replay error never aborts a training run.
 
     Returns ``None`` without importing JAX when the checkpoint's ``meta.json`` declares a level
-    that ``mapgen.sim.core_replays`` does not support (such as ``level2``).
+    that ``mapgen.sim.core_replays`` does not support.
     """
     meta_path = run_dir / "checkpoints" / checkpoint / "meta.json"
     if meta_path.is_file():
@@ -973,6 +979,7 @@ def spawn_pass_replay_export(
             maps_dir,
             checkpoint=checkpoint,
             l0=l0_checkpoint,
+            l1=l1_checkpoint,
             held_out=held_out,
             episodes=episodes,
             keep=keep,
