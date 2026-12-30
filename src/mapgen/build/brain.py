@@ -38,7 +38,7 @@ import math
 import tempfile
 import weakref
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -68,6 +68,7 @@ from mapgen.build.puppet_protocol import (
     DoorMapEntry,
     PlantedCharge,
     PuppetStep,
+    TeamMember,
     WireCommand,
     next_area,
     next_waypoint,
@@ -140,6 +141,24 @@ class ModelTeam(Protocol):
 
     def intents(self, observations: Sequence[Observation], running: bool | None = None) -> list[Intent] | None:
         """None: no orders for these puppets."""
+        ...
+
+
+@runtime_checkable
+class CommandedTeam(Protocol):
+    """A `ModelTeam` that may have a level-2 model."""
+
+    def intents(
+        self,
+        observations: Sequence[Observation],
+        running: bool | None = None,
+        members: Sequence[TeamMember] | None = None,
+    ) -> list[Intent] | None:
+        """As `ModelTeam.intents`, with the plugin's list of the team."""
+        ...
+
+    def take_orders(self) -> list[dict[str, object]]:
+        """The level-2 decisions since the last call."""
         ...
 
 
@@ -227,6 +246,8 @@ class _Tape:
 class _Round:
     # The places of each request and its answer on the tape.
     steps: list[tuple[tuple[int, int], tuple[int, int]]]
+    # The decisions of a level-2 model.
+    orders: list[dict[str, object]] = field(default_factory=list)
 
 
 def within_sight_range(observation: Observation) -> Observation:
@@ -699,13 +720,23 @@ class PuppetBrain:
         return _spaced(intent, observation) if self.movement_helpers else intent
 
     def _decided(
-        self, team: int, observations: Sequence[Observation], running: bool | None
+        self,
+        team: int,
+        observations: Sequence[Observation],
+        running: bool | None,
+        members: Sequence[TeamMember] | None = None,
     ) -> tuple[list[Command], list[Intent] | None] | None:
         """What one team's policy or model decides, with the game's user ids; None when a model gives no orders."""
         if self._model is not None:
             if team not in self._model_teams:
                 self._model_teams[team] = self._model.team(team)
-            orders = self._model_teams[team].intents(observations, running)
+            model_team = self._model_teams[team]
+            if isinstance(model_team, CommandedTeam):
+                # The plugin's list of the team: only a level-2 model reads it.
+                orders = model_team.intents(observations, running, members)
+                self._rounds[-1].orders.extend(model_team.take_orders())
+            else:
+                orders = model_team.intents(observations, running)
             return None if orders is None else ([Command() for _ in observations], orders)
         policy = self._policy(team)
         if team not in self._restarted:
@@ -724,7 +755,7 @@ class PuppetBrain:
         if team not in self._aim_errors:
             self._aim_errors[team] = AimErrors(derive_seed(self._round_base, team) + 2, self.knobs.aim_spread)
         aim_errors = self._aim_errors[team]
-        decided = self._decided(team, observations, step.running)
+        decided = self._decided(team, observations, step.running, step.team_members)
         if decided is None:
             return None
         commands, intents = decided
@@ -879,15 +910,19 @@ class PuppetBrain:
         """
         model = {} if self._model is None else {"aim_spread": self.knobs.aim_spread, "model": self._model.digest}
         read = self._tape.read
+        digests = getattr(self._model, "digests", None)
+        if digests is not None:
+            model["models"] = digests
         dump(
             {
                 **model,
                 "rounds": [
                     {
+                        **({} if digests is None else {"orders": r.orders}),
                         "steps": (
                             {"request": read(request).decode("utf-8"), "response": json.loads(read(response))}
                             for request, response in r.steps
-                        )
+                        ),
                     }
                     for r in self._rounds
                 ],

@@ -16,9 +16,15 @@ import pytest
 
 from mapgen.build.core_policy import LOWER_DIR, CoreModelError, load_core_model
 from mapgen.sim.core import train_runner
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, commander_obs_dim
 from mapgen.sim.core.checkpoint import META_NAME, compute_checkpoint_digest, load_core_policy
-from mapgen.sim.core.hierarchy import L2_ORDER_DIM, empty_bot_order, eval_frozen_policy_single, project_l2_order_obs
+from mapgen.sim.core.hierarchy import (
+    COMMANDER_ACTION_DIM,
+    L2_ORDER_DIM,
+    empty_bot_order,
+    eval_frozen_policy_single,
+    project_l2_order_obs,
+)
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.state import BucketCaps, init_empty_state
 from mapgen.sim.core.step_obs import OBS_LAYOUT_VERSION
@@ -61,7 +67,7 @@ def test_a_beta_model_loads_only_with_a_layout(tmp_path: Path, spec: MapSpec) ->
     [
         (lambda m: m.update(schema_version=99), "schema_version"),
         (lambda m: m.update(level="level7"), "level7"),
-        (lambda m: m.update(level="level2"), "commands a team"),
+        (lambda m: m.update(level="level2"), "level-2 model has"),
         (lambda m: m.update(extra_meta={"commander_mode": True}), "commands a team"),
         (lambda m: m.update(extra_meta={"action_space": "commander_orders"}), "commands a team"),
         (lambda m: m.update(extra_meta={"action_space": "other"}), "action_space is 'other'"),
@@ -180,10 +186,14 @@ def test_order_inputs_of_another_width_or_level_are_refused(tmp_path: Path, leve
         load_core_model(folder)
 
 
-def test_a_commander_that_core_saves_is_refused(tmp_path: Path, spec: MapSpec) -> None:
+def test_a_commander_without_its_level_1_is_refused(tmp_path: Path, spec: MapSpec) -> None:
     extra = _build_checkpoint_extra_meta([spec], stride=10, max_ticks=1200, level="level2")
-    with pytest.raises(CoreModelError, match="commands a team"):
-        load_core_model(save_model(tmp_path / "latest", extra, level="level2"))
+    # The tables of this test are small, a level 2 has the 16 slots of the training.
+    extra["caps"]["agents"] = BucketCaps().agents
+    inputs = commander_obs_dim(BucketCaps(rays=RAYS))
+    folder = save_model(tmp_path / "latest", extra, level="level2", sizes=(inputs, COMMANDER_ACTION_DIM))
+    with pytest.raises(CoreModelError, match="needs the level-1 model"):
+        load_core_model(folder)
 
 
 def test_a_level_0_model_with_a_lower_checkpoint_is_refused(tmp_path: Path) -> None:
