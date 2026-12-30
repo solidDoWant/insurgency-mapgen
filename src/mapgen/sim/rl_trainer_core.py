@@ -877,6 +877,8 @@ def _build_train_step_body[StateT, EnvParamsT](
             "epochs_run": epochs_run,
             "mean_reward": jnp.mean(traj.reward.astype(jnp.float32)),
         }
+        if "cache_damage" in traj.info:
+            metrics["train_cache_damage"] = jnp.sum(traj.info["cache_damage"].astype(jnp.float32))
         metrics |= her_metrics
         return TrainState(new_p, new_opt, new_obs_stats, new_pa, final_carry, state.step + jnp.int32(1)), metrics
 

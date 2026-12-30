@@ -704,8 +704,8 @@ def _build_pfsp_env(
         max_defenders=cfg.max_defenders if level == "level2" else None,
         reward_shaping=cfg.dense_shaping if (level != "level0" and cfg.use_dense_shaping) else None,
         randomize_stage=cfg.randomize_stage and level != "level0",
-        cache_stage_prob=cfg.cache_stage_prob if level != "level0" else 0.0,
-        cache_near_spawn_prob=cfg.cache_near_spawn_prob if level != "level0" else 0.0,
+        cache_stage_prob=cfg.cache_stage_prob,
+        cache_near_spawn_prob=cfg.cache_near_spawn_prob,
         randomize_round_clock=cfg.randomize_round_clock,
         drop_macro_obs=(level == "level0"),
     )

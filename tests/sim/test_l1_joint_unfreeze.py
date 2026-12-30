@@ -153,10 +153,12 @@ def test_joint_l1_unfreeze_updates_lower_logs_metrics_and_saves_loadable_ckpt(
         "lower_kl_ref",
         "lower_approx_kl",
         "directive_active_frac",
+        "train_cache_damage",
     ):
         assert metric_key in res.final_metrics, f"missing metric {metric_key}"
         assert math.isfinite(res.final_metrics[metric_key]), f"non-finite {metric_key}"
     assert res.final_metrics["lower_kl_ref"] >= 0.0
+    assert res.final_metrics["train_cache_damage"] >= 0.0
     assert 0.0 <= res.final_metrics["directive_active_frac"] <= 1.0
 
     # Both periodic step checkpoint and latest checkpoint must contain a loadable lower/ subdir,
