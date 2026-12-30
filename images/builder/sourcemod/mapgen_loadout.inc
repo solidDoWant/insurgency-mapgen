@@ -147,6 +147,8 @@ public Action Timer_Loadout(Handle timer, int userid)
 
 // The game's theater id of item `item` of `slot`, -1 when the game does not give the item. Learning an
 // id gives the puppet the item for a moment and takes all its gear off, so the caller buys a new kit.
+// The game gives no second weapon of a kind that a player holds, so the caller takes the weapons away
+// first.
 int LoadoutId(int client, int slot, int item)
 {
     if (g_loadoutIds == null)
@@ -180,6 +182,7 @@ int LoadoutId(int client, int slot, int item)
 void LoadoutBuy(int client, int slot)
 {
     float began = GetEngineTime();
+    MeasureStripWeapons(client);
     int ids[LOADOUT_ITEMS];
     for (int i = 0; i < g_loadoutItems[slot]; i++)
     {
