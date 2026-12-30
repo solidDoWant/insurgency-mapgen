@@ -26,6 +26,7 @@ from mapgen.sim.core import (
     L2_ORDER_DIST_SCALE,
     BotOrder,
     CoreTrainConfig,
+    DenseRewardShaping,
     L0DirectiveEnvState,
     L1Directive,
     build_differential_lr_optimizer,
@@ -35,6 +36,7 @@ from mapgen.sim.core import (
     l0_obs_dim,
     l1_order_obs_dim,
     load_core_policy,
+    make_level0_env,
     make_level0_env_from_map_spec,
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
@@ -445,3 +447,108 @@ def test_differential_lr_optimizer_and_config_validation() -> None:
     updates_3 = cast(dict[str, jax.Array], raw_3)
     np.testing.assert_allclose(np.asarray(updates_3["l1"]), 0.1 * np.asarray(updates_3["l2"]), rtol=1e-5, atol=1e-7)
     np.testing.assert_allclose(np.asarray(updates_3["l0"]), 0.1 * np.asarray(updates_3["l2"]), rtol=1e-5, atol=1e-7)
+
+
+def test_l0_synthetic_directive_cache_utility_intent() -> None:
+    """Cache stages set tactical utility_intent iff targeting the objective within 450u; non-cache stays ~15%."""
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    batch_size = 256
+    sim_state, _ = sim_reset(jax.random.key(0), map_spec.tables, map_spec.config, batch_size=batch_size)
+
+    # Stage 0: non-cache (col 4 = 0.0); Stage 1: cache (col 4 = 1.0) at (1000, 0).
+    zones = jnp.array(
+        [
+            [0.0, 0.0, 0.0, 128.0, 0.0],
+            [1000.0, 0.0, 0.0, 128.0, 1.0],
+        ],
+        dtype=jnp.float32,
+    )
+    tables_cache = map_spec.tables._replace(objective_zones=zones)
+    key = jax.random.key(123)
+    k_mode, k_tac, *_ = jax.random.split(key, 10)
+    u_mode = jax.random.uniform(k_mode, (batch_size, 4), dtype=jnp.float32)
+    is_tactical = np.asarray((u_mode >= 0.30) & (u_mode < 0.65))
+    tac_is_obj = np.asarray(jax.random.uniform(k_tac, (batch_size, 4), dtype=jnp.float32) < 0.40)
+
+    # Cache stage, agents within 450u (at x=800 -> dist=200u < 450u).
+    pos_near = sim_state.agents.pos.at[:, :, 0].set(800.0).at[:, :, 1].set(0.0)
+    state_near = sim_state._replace(
+        agents=sim_state.agents._replace(pos=pos_near),
+        objectives=sim_state.objectives._replace(stage=jnp.ones((batch_size,), dtype=jnp.int32)),
+    )
+    dir_near = jax.jit(sample_synthetic_l1_directives)(key, state_near, tables_cache)
+    util_near = np.asarray(dir_near.utility_intent)
+    assert np.all(util_near[is_tactical & tac_is_obj])
+    assert not np.any(util_near[is_tactical & (~tac_is_obj)])
+
+    # Cache stage, agents beyond 450u (at x=400 -> dist=600u > 450u).
+    pos_far = sim_state.agents.pos.at[:, :, 0].set(400.0).at[:, :, 1].set(0.0)
+    state_far = state_near._replace(agents=state_near.agents._replace(pos=pos_far))
+    dir_far = jax.jit(sample_synthetic_l1_directives)(key, state_far, tables_cache)
+    util_far = np.asarray(dir_far.utility_intent)
+    assert not np.any(util_far[is_tactical])
+
+    # Non-cache stage (stage 0) preserves ~15% tactical utility_intent regardless of distance.
+    state_noncache = state_near._replace(
+        objectives=sim_state.objectives._replace(stage=jnp.zeros((batch_size,), dtype=jnp.int32)),
+    )
+    dir_noncache = jax.jit(sample_synthetic_l1_directives)(key, state_noncache, tables_cache)
+    tac_util_rate = float(np.mean(np.asarray(dir_noncache.utility_intent)[is_tactical]))
+    assert 0.08 <= tac_util_rate <= 0.25, f"Expected ~15% non-cache tactical utility_intent, got {tac_util_rate:.3f}"
+
+
+def test_level0_env_cache_curriculum_shaping_and_train_cache_damage(tmp_path: Path) -> None:
+    """make_level0_env accepts cache curriculum + shaping kwargs and training logs train_cache_damage."""
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    shaping = DenseRewardShaping()
+
+    for include_dir in (False, True):
+        env_spec, reset_fn, step_fn = make_level0_env(
+            map_spec.tables,
+            map_spec.config,
+            batch_size=4,
+            rules=map_spec.rules,
+            max_ticks=16,
+            auto_reset=False,
+            include_l1_directive=include_dir,
+            randomize_stage=True,
+            cache_stage_prob=0.5,
+            cache_near_spawn_prob=0.5,
+            reward_shaping=shaping,
+        )
+        st0, obs0 = jax.jit(reset_fn)(jax.random.key(11), map_spec.tables)
+        assert obs0.shape == (4, env_spec.obs_spec.shape[0])
+        _, out1 = jax.jit(step_fn)(
+            jax.random.key(12),
+            st0,
+            jnp.zeros((4, FLAT_ACTION_DIM), dtype=jnp.float32),
+            map_spec.tables,
+        )
+        assert bool(jnp.all(jnp.isfinite(out1.obs)))
+        assert bool(jnp.all(jnp.isfinite(out1.reward)))
+        assert "cache_damage" in out1.info
+
+    # Standalone train_level0_core with cache curriculum + shaping logs train_cache_damage.
+    res = train_level0_core(
+        map_spec,
+        tmp_path / "l0_cache_diag",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=2,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            include_l1_directive=True,
+            randomize_stage=True,
+            cache_stage_prob=0.5,
+            cache_near_spawn_prob=0.5,
+            use_dense_shaping=True,
+            seed=19,
+        ),
+    )
+    assert "train_cache_damage" in res.final_metrics
+    assert np.isfinite(res.final_metrics["train_cache_damage"])
+    assert res.final_metrics["train_cache_damage"] >= 0.0

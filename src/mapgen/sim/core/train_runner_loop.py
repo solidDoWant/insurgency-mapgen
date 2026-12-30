@@ -77,6 +77,7 @@ def _build_level_env(
     if cfg.control_full_team and level != "level1":
         raise ValueError(f"control_full_team is only supported for level1, got {level!r}")
     if level == "level0":
+        shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
         env_spec, raw_reset_fn, raw_step_fn = make_level0_env_from_map_spec(
             map_spec,
             batch_size=cfg.batch_size,
@@ -90,6 +91,10 @@ def _build_level_env(
             pickup_reward=cfg.pickup_reward,
             include_l1_directive=cfg.include_l1_directive,
             directive_renew_ticks=cfg.directive_renew_ticks,
+            reward_shaping=shaping,
+            randomize_stage=cfg.randomize_stage,
+            cache_stage_prob=cfg.cache_stage_prob,
+            cache_near_spawn_prob=cfg.cache_near_spawn_prob,
             randomize_round_clock=cfg.randomize_round_clock,
         )
     elif level == "level1":

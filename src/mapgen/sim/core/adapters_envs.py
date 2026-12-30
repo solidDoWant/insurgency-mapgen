@@ -698,7 +698,11 @@ def make_level0_env(
     gear_toggles: bool = False,
     include_l1_directive: bool = False,
     directive_renew_ticks: int = 0,
+    reward_shaping: DenseRewardShaping | None = None,
+    randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
 ) -> tuple[EnvSpec, ResetFn[Any, jax.Array, SimStaticTables], StepFn[Any, jax.Array, SimStaticTables]]:
     """Build a single-tick flat-action environment with local ray ring enabled."""
     if not config.enable_rays or config.caps.rays < 1:
@@ -724,8 +728,12 @@ def make_level0_env(
             pickup_spawn_radius=pickup_spawn_radius,
             pickup_reward=pickup_reward,
             gear_toggles=gear_toggles,
+            reward_shaping=reward_shaping,
+            randomize_stage=randomize_stage,
             randomize_round_clock=randomize_round_clock,
             drop_macro_obs=True,
+            cache_stage_prob=cache_stage_prob,
+            cache_near_spawn_prob=cache_near_spawn_prob,
         )
         return wrap_level0_env_with_synthetic_directives(
             base_spec,
@@ -750,8 +758,12 @@ def make_level0_env(
         pickup_spawn_radius=pickup_spawn_radius,
         pickup_reward=pickup_reward,
         gear_toggles=gear_toggles,
+        reward_shaping=reward_shaping,
+        randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
         drop_macro_obs=True,
+        cache_stage_prob=cache_stage_prob,
+        cache_near_spawn_prob=cache_near_spawn_prob,
     )
 
 
@@ -1135,7 +1147,11 @@ def make_level0_env_from_map_spec(
     gear_toggles: bool = False,
     include_l1_directive: bool = False,
     directive_renew_ticks: int = 0,
+    reward_shaping: DenseRewardShaping | None = None,
+    randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
 ) -> tuple[EnvSpec, ResetFn[Any, jax.Array, SimStaticTables], StepFn[Any, jax.Array, SimStaticTables]]:
     """Build a level-0 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level0_env(
@@ -1154,7 +1170,11 @@ def make_level0_env_from_map_spec(
         gear_toggles=gear_toggles,
         include_l1_directive=include_l1_directive,
         directive_renew_ticks=directive_renew_ticks,
+        reward_shaping=reward_shaping,
+        randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
+        cache_stage_prob=cache_stage_prob,
+        cache_near_spawn_prob=cache_near_spawn_prob,
     )
 
 

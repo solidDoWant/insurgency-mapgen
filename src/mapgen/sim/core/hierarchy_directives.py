@@ -379,6 +379,24 @@ def _resolve_synth_objective_and_nav_xy(
     return jnp.broadcast_to(obj_xy_b[:, None, :], (batch_size, num_agents, 2)), nav_xy
 
 
+def _active_stage_is_cache(
+    state: SimState,
+    tables: SimStaticTables,
+) -> jax.Array:
+    """Return ``bool[B, A]`` indicating whether each lane's active objective stage is a cache stage."""
+    batch_size, num_agents = state.agents.alive.shape
+    zones = tables.objective_zones
+    if zones is None or int(zones.shape[-1]) < 5:
+        return jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+    if zones.ndim == 3:
+        safe_stage = jnp.clip(state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[1]) - 1)
+        is_cache_b = zones[jnp.arange(batch_size, dtype=jnp.int32), safe_stage, 4] > jnp.float32(0.5)
+    else:
+        safe_stage = jnp.clip(state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[0]) - 1)
+        is_cache_b = zones[safe_stage, 4] > jnp.float32(0.5)
+    return jnp.broadcast_to(is_cache_b[:, None], (batch_size, num_agents))
+
+
 def sample_synthetic_l1_directives(
     key: PRNGKey,
     state: SimState,
@@ -421,7 +439,11 @@ def sample_synthetic_l1_directives(
     )
     tac_watch_yaw = wrap_yaw(jnp.where(tac_is_obj | tac_is_nav, tac_move_yaw, hold_angle_yaw))
     tac_urgency = jax.random.uniform(k_tac_urg, shape, dtype=jnp.float32, minval=0.3, maxval=1.0)
-    tac_utility = jax.random.uniform(k_tac_util, shape, dtype=jnp.float32) < jnp.float32(0.15)
+    is_cache_ba = _active_stage_is_cache(state, tables)
+    dist_to_obj = jnp.hypot(to_obj_diff[..., 0], to_obj_diff[..., 1])
+    tac_utility_default = jax.random.uniform(k_tac_util, shape, dtype=jnp.float32) < jnp.float32(0.15)
+    tac_utility_cache = tac_is_obj & (dist_to_obj < jnp.float32(450.0))
+    tac_utility = jnp.where(is_cache_ba, tac_utility_cache, tac_utility_default)
 
     # Noisy/random directives for robustness to early untrained L1 outputs.
     rand_target_xy = pos_xy + jax.random.uniform(

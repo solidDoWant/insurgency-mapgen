@@ -1605,6 +1605,8 @@ def make_joint_level1_train_step_with_params(
             "mean_reward": jnp.mean(traj.reward.astype(jnp.float32)),
             "directive_active_frac": _masked_mean(traj.info["directive_active"].astype(jnp.float32), l1_valid),
         }
+        if "cache_damage" in traj.info:
+            metrics["train_cache_damage"] = jnp.sum(traj.info["cache_damage"].astype(jnp.float32))
         metrics |= l0_metrics
 
         next_state = JointTrainState(
