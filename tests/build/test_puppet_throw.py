@@ -58,7 +58,7 @@ from mapgen.sim.grenadeenv import (
     THROW_SPEED,
     TRIGGER_READY,
 )
-from mapgen.sim.intent import Intent
+from mapgen.sim.intent import LAUNCHER_ROUNDS, Intent
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.jaxscripted import JaxTeamPolicy
 from mapgen.sim.launcher_flight import RoundValues, round_values, row_of
@@ -269,7 +269,7 @@ def test_the_plugin_fires_the_launcher_that_the_order_names() -> None:
     assert not any(weapon in source for weapon in launcher_weapons())
     read = source[source.index("bool ReadThrow(") : source.index("bool ThrowClear(")]
     assert 'order.GetString("weapon", launcher, sizeof(launcher))' in read
-    assert "ThrowFind(client, kind, launcher)" in read
+    assert "ThrowFind(client, kind, launcher, round)" in read
     # The game refuses a change to the weapon in the hands.
     assert "(held != weapon && MeasureSwitch(client, weapon) == -1)" in read
     # A launcher under the barrel that is out already gives the hands back to its gun.
@@ -281,6 +281,23 @@ def test_the_plugin_fires_the_launcher_that_the_order_names() -> None:
     press = step.index("= THROW_HOLD;", step.index("> THROW_STILL_SPEED"))
     assert step.index("- g_cmdAim[client][0]) > THROW_AIM_DEGREES") < press
     assert step.index("- g_cmdAim[client][1], 180.0)) > THROW_AIM_DEGREES") < press
+
+
+def test_the_plugin_turns_a_launcher_to_an_ordered_view_once_it_is_ready() -> None:
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    step = source[source.index("bool ThrowStep(") :]
+    # The view turns once the launcher is drawn and loaded, and the press waits for it and for the command before.
+    turns = step.index("g_throwTurns[client] = MeasureRackReady(client, weapon) && MeasureClip(weapon) > 0;")
+    line = "ThrowViewOn(view, g_throwArc[client][0]) && ThrowViewOn(g_cmdAim[client], g_throwArc[client][0])"
+    assert turns < step.index(line) < step.index("g_throwState[client] = THROW_HOLD;")
+    aims = source[source.index("bool ThrowAims(") : source.index("float ThrowLeft(")]
+    assert aims.index("return g_throwTurns[client];") < aims.index("THROW_AIM_SECONDS")
+    # After the shot the view is free, and a spare round goes in before the old weapon comes back.
+    shot = source[source.index("bool LauncherStep(") : source.index("bool ThrowViewOn(")]
+    assert shot.index("g_throwTurns[client] = false;") < shot.index("INS_RELOAD") < shot.index('"fired"')
+    # A launcher of its own goes before one under a barrel, as `launcher_to_fire` picks it.
+    find = source[source.index("int ThrowFind(") : source.index("int ChargeOwned(")]
+    assert "if (!OrderUnderBarrel(weapon))" in find
 
 
 def _step(
@@ -416,6 +433,45 @@ def test_a_charge_along_a_view_has_its_own_speed() -> None:
     assert {view_throw(kind, (0.0, 0.0, 0.0)).speed for kind in THROWN if kind != "c4"} == {THROW_SPEED}
 
 
+@pytest.mark.parametrize("kind", LAUNCHER_ROUNDS)
+def test_a_launcher_along_a_view_is_ordered_by_its_round(kind: str) -> None:
+    ahead: Vec3 = (30.0, -12.5, 0.0)
+    intent = Intent(throw_kind=kind, throw_view=ahead)
+    assert Intent.from_dict(json.loads(json.dumps(intent.to_dict())), "intent") == intent
+    with pytest.raises(PolicyFormatError, match="is not one of"):
+        Intent(throw_kind=kind, throw_area=3)
+    orders = ThrowOrders()
+    throw = orders.step(7, intent, None, time=0.0, position=(0.0, 0.0, 0.0), center=lambda _: THERE)
+    assert throw == view_throw(kind, ahead)
+    assert throw is not None
+    assert (throw.kind, throw.round, throw.weapon, throw.along_view) == (LAUNCHER, kind, None, True)
+    (arc,) = throw.arcs
+    assert (arc.yaw, arc.pitch, arc.cook, arc.flight) == (30.0, -12.5, 0.0, 0.0)
+    wire = throw.to_dict()
+    assert (wire["round"], "weapon" in wire) == (kind, False)
+    command = WireCommand(7, "stop", "stand", None, False, throw=throw)
+    assert read_response(write_response([command])) == [command]
+    # The one that runs gets no second order.
+    assert orders.step(7, intent, DRAWING, time=0.1, position=(0.0, 0.0, 0.0), center=lambda _: THERE) is None
+
+
+def test_the_plugin_names_the_rounds_as_the_brain_does() -> None:
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    rounds = re.search(r"char THROW_ROUNDS\[\]\[\] = \{(.*)\};", source)
+    assert rounds is not None
+    assert tuple(name.strip('" ') for name in rounds[1].split(",")) == LAUNCHER_ROUNDS
+    # They follow each other in the stock from `ORDNANCE_ROCKET` on.
+    first = ORDNANCE.index(LAUNCHER_ROUNDS[0])
+    assert ORDNANCE[first:] == LAUNCHER_ROUNDS
+
+
+@pytest.mark.parametrize("kind", [LAUNCHER, "bundle"])
+def test_a_view_order_of_no_throw_and_no_round_sends_nothing(kind: str) -> None:
+    orders = ThrowOrders()
+    intent = Intent(throw_kind=kind, throw_view=(0.0, 0.0, 0.0))
+    assert orders.step(7, intent, None, time=0.0, position=(0.0, 0.0, 0.0), center=lambda _: THERE) is None
+
+
 def test_a_request_gives_the_stock_of_each_ordnance_choice_of_a_model() -> None:
     # The choices and their order are those of core.
     ids = [getattr(core_explosives, f"ORD_{name.upper()}") for name in ORDNANCE]
@@ -492,7 +548,7 @@ def test_a_throw_along_the_view_and_its_intent_survive_their_json() -> None:
 def test_an_order_along_the_view_that_can_not_start_changes_nothing() -> None:
     source = (SOURCEMOD / "mapgen_throw.inc").read_text()
     read = source[source.index("bool ReadThrow(") : source.index("bool ThrowClear(")]
-    empty = read.index("(g_throwLacks[client] && ThrowFind(client, kind) == -1)")
+    empty = read.index("(g_throwLacks[client] && ThrowFind(client, kind, launcher, round) == -1)")
     assert empty < read.index("MeasureSwitch(client, weapon)") < read.index("= THROW_DRAW;")
     # An empty kit has one line a life.
     assert read.index("if (along && g_throwLacks[client])") < read.index("g_throwLacks[client] = along;")

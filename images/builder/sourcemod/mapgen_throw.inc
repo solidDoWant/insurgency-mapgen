@@ -13,6 +13,10 @@
 // game refuses a throw in one. Its view goes to the line of the throw shortly before the release (`THROW_AIM_SECONDS`), and it lets go there. No wall in the
 // way stops the throw (an arc with no flight). An order that can't start changes nothing: the puppet walks and shoots on. An
 // empty kit gets one log line a life.
+//
+// A launcher along a view is ordered by the kind of its round (`round`). The puppet takes such a launcher out, reloads it
+// when it is empty, turns its view to the line once it is ready, and fires. With a spare round left it reloads before it
+// draws its old weapon again.
 
 #define THROW_ARCS 2
 // As the simulator's check of an arc (`mapgen.sim.explosives`): the grenade starts THROW_FORWARD along the view, and
@@ -27,6 +31,8 @@
 #define THROW_RELEASE_SECONDS 3.0
 // A rocket leaves the tube this long after the shot (measured: 0.31 s); the view stays on the line until then.
 #define THROW_ROCKET_SECONDS 0.5
+// The longest the reload of a launcher after its shot may take.
+#define THROW_RELOAD_SECONDS 10.0
 // A charge (C4 or IED) goes off for its owner's trigger, which is the weapon that threw it. The weapon turns into the
 // trigger in the hands, ready this long after the release (`grenadeenv.TRIGGER_READY`). Put away before, it does that
 // after its next draw, which then takes 1.9 s instead of 1.2.
@@ -76,6 +82,8 @@ char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary", "c4", "l
 #define ORDNANCE_ROUND 6
 #define ORDNANCE_SMOKE_ROUND 7
 int THROW_ORDNANCE[THROW_LAUNCHER] = {0, 1, 2, 3, 3, 4};
+// The names that an order gives the kind of a launcher round, in the places from ORDNANCE_ROCKET on.
+char THROW_ROUNDS[][] = {"rocket", "gl_40mm", "gl_40mm_smoke"};
 // The classnames of the theater's throwables of each kind, each between two spaces, in the order of THROW_KINDS. The
 // brain's answers name them (`throwables`), so that a new grenade needs no other plugin. A launcher has none here: the
 // order names it.
@@ -105,6 +113,10 @@ int g_throwOld[MAXPLAYERS + 1];
 bool g_throwReleased[MAXPLAYERS + 1];
 bool g_throwPin[MAXPLAYERS + 1];
 bool g_throwFree[MAXPLAYERS + 1];
+// The place in the stock of the round that a launcher order along a view names, or -1.
+int g_throwRound[MAXPLAYERS + 1] = {-1, ...};
+// Whether that launcher is ready and the view is to turn to its line.
+bool g_throwTurns[MAXPLAYERS + 1];
 // Whether the log has already said that an order along the view found nothing to throw or no switch.
 bool g_throwLacks[MAXPLAYERS + 1];
 // When the hands are free again, as `THROW_BUSY_SECONDS` tells, or 0.
@@ -139,6 +151,7 @@ void ThrowReset(int client)
 {
     g_throwState[client] = THROW_NONE;
     g_throwReleased[client] = false;
+    g_throwTurns[client] = false;
     g_chargeSince[client] = -1.0;
     g_plantSince[client] = -1.0;
     g_plantUntil[client] = 0.0;
@@ -228,6 +241,10 @@ bool ThrowWalks(int client)
 // Whether the running throw has the view of the puppet.
 bool ThrowAims(int client)
 {
+    if (g_throwState[client] != THROW_NONE && g_throwFree[client] && g_throwKind[client] == THROW_LAUNCHER)
+    {
+        return g_throwTurns[client];
+    }
     bool charge = g_throwKind[client] == THROW_CHARGE && g_throwState[client] == THROW_HOLD;
     return g_throwState[client] != THROW_NONE && (!g_throwFree[client] || g_throwState[client] == THROW_LET_GO
         || (g_throwPin[client] && GetGameTime() - g_throwSince[client] >= THROW_AIM_SECONDS)
@@ -332,9 +349,11 @@ bool ThrowStateName(int client, char[] name, int size)
 }
 
 // The first throwable of `kind` that `client` holds with one left to throw, or -1. A launcher goes by its class name
-// `launcher`. It counts with a spare round too, which it loads before the shot.
-int ThrowFind(int client, int kind, const char[] launcher = "")
+// `launcher`, or for a `round` of 0 or more by the place of its round in the stock. Then one of its own goes before one
+// under a barrel, as in the simulator. It counts with a spare round too, which it loads before the shot.
+int ThrowFind(int client, int kind, const char[] launcher = "", int round = -1)
 {
+    int underBarrel = -1;
     int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
     for (int i = 0; i < slots; i++)
     {
@@ -345,6 +364,19 @@ int ThrowFind(int client, int kind, const char[] launcher = "")
         }
         char name[64];
         GetEntityClassname(weapon, name, sizeof(name));
+        if (kind == THROW_LAUNCHER && round >= 0)
+        {
+            int left = 0;
+            if (OrderIsLauncher(weapon) && ThrowStock(client, weapon, left) == round && left > 0)
+            {
+                if (!OrderUnderBarrel(weapon))
+                {
+                    return weapon;
+                }
+                underBarrel = weapon;
+            }
+            continue;
+        }
         if (kind == THROW_LAUNCHER)
         {
             if (StrEqual(name, launcher) && (MeasureClip(weapon) > 0 || SpareMagazines(client, weapon) > 0))
@@ -358,7 +390,7 @@ int ThrowFind(int client, int kind, const char[] launcher = "")
             return weapon;
         }
     }
-    return -1;
+    return underBarrel;
 }
 
 // The charge of `client` that is out of the hand, or -1.
@@ -569,10 +601,22 @@ bool ChargeStep(int client, int &buttons)
     return true;
 }
 
+// The kind of the running throw as the log names it: the round of a launcher that was ordered by it.
+void ThrowKindName(int client, char[] name, int size)
+{
+    if (g_throwKind[client] == THROW_LAUNCHER && g_throwRound[client] >= 0)
+    {
+        strcopy(name, size, THROW_ROUNDS[g_throwRound[client] - ORDNANCE_ROCKET]);
+        return;
+    }
+    strcopy(name, size, THROW_KINDS[g_throwKind[client]]);
+}
+
 void ThrowEnd(int client, const char[] result)
 {
-    LogToGame("mapgen_puppet throw uid=%d kind=%s result=%s t=%.2f", GetClientUserId(client),
-        THROW_KINDS[g_throwKind[client]], result, RoundTime());
+    char kind[16];
+    ThrowKindName(client, kind, sizeof(kind));
+    LogToGame("mapgen_puppet throw uid=%d kind=%s result=%s t=%.2f", GetClientUserId(client), kind, result, RoundTime());
     int old = EntRefToEntIndex(g_throwOld[client]);
     if (old != INVALID_ENT_REFERENCE && GetEntPropEnt(old, Prop_Send, "m_hOwnerEntity") == client)
     {
@@ -602,7 +646,16 @@ bool ReadThrow(JSONObject command, int client)
     float arcs[THROW_ARCS][4];
     int count = 0;
     char launcher[64];
-    if (kind == THROW_LAUNCHER)
+    int round = -1;
+    if (kind == THROW_LAUNCHER && along && order.HasKey("round"))
+    {
+        char fired[16];
+        ok = ok && order.GetString("round", fired, sizeof(fired));
+        int of = ok ? IndexOf(fired, THROW_ROUNDS, sizeof(THROW_ROUNDS)) : -1;
+        ok = of >= 0;
+        round = ORDNANCE_ROCKET + of;
+    }
+    else if (kind == THROW_LAUNCHER)
     {
         ok = ok && order.GetString("weapon", launcher, sizeof(launcher));
     }
@@ -621,7 +674,8 @@ bool ReadThrow(JSONObject command, int client)
         }
         delete list;
     }
-    if (!ok || kind < 0 || count == 0 || speed <= 0.0)
+    // A round along a view has no flight to check, so it needs no speed.
+    if (!ok || kind < 0 || count == 0 || (speed <= 0.0 && round < 0))
     {
         return false;
     }
@@ -632,12 +686,14 @@ bool ReadThrow(JSONObject command, int client)
     }
     if (g_throwState[client] == THROW_NONE)
     {
-        if (along && (g_plantSince[client] >= 0.0 || (g_throwLacks[client] && ThrowFind(client, kind) == -1)))
+        if (along && (g_plantSince[client] >= 0.0
+            || (g_throwLacks[client] && ThrowFind(client, kind, launcher, round) == -1)))
         {
             return true;
         }
-        int weapon = kind == THROW_CHARGE && ChargeOwned(client) != -1 ? -1 : ThrowFind(client, kind, launcher);
+        int weapon = kind == THROW_CHARGE && ChargeOwned(client) != -1 ? -1 : ThrowFind(client, kind, launcher, round);
         g_throwKind[client] = kind;
+        g_throwRound[client] = round;
         int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
         g_throwOld[client] = held > 0 && IsValidEntity(held) ? EntIndexToEntRef(held) : INVALID_ENT_REFERENCE;
         if (weapon != -1 && held == weapon && OrderUnderBarrel(weapon))
@@ -734,10 +790,24 @@ bool LauncherStep(int client, int weapon, float now, const float view[3], const 
 {
     if (g_throwPin[client])
     {
-        if (now - g_throwSince[client] >= THROW_ROCKET_SECONDS)
+        float since = now - g_throwSince[client];
+        if (since < THROW_ROCKET_SECONDS)
         {
-            ThrowEnd(client, "fired");
+            return true;
         }
+        // The round has left: the model has its view again.
+        g_throwTurns[client] = false;
+        // An order by the round leaves the launcher loaded, when a spare round is left.
+        if (g_throwRound[client] >= 0 && weapon != INVALID_ENT_REFERENCE && since < THROW_RELOAD_SECONDS
+            && (InReload(weapon) || (MeasureClip(weapon) == 0 && SpareMagazines(client, weapon) > 0)))
+        {
+            if (!InReload(weapon) && GetGameTickCount() % 4 < 2)
+            {
+                buttons |= INS_RELOAD;
+            }
+            return true;
+        }
+        ThrowEnd(client, "fired");
         return true;
     }
     if (weapon != INVALID_ENT_REFERENCE && MeasureClip(weapon) > 0)
@@ -756,9 +826,18 @@ bool LauncherStep(int client, int weapon, float now, const float view[3], const 
     }
     g_throwPin[client] = true;
     g_throwSince[client] = now;
-    LogToGame("mapgen_puppet throw uid=%d kind=launcher result=shot pitch=%.2f yaw=%.2f eye=%.1f,%.1f,%.1f t=%.2f",
-        GetClientUserId(client), view[0], view[1], eye[0], eye[1], eye[2], RoundTime());
+    char kind[16];
+    ThrowKindName(client, kind, sizeof(kind));
+    LogToGame("mapgen_puppet throw uid=%d kind=%s result=shot pitch=%.2f yaw=%.2f eye=%.1f,%.1f,%.1f t=%.2f",
+        GetClientUserId(client), kind, view[0], view[1], eye[0], eye[1], eye[2], RoundTime());
     return true;
+}
+
+// Whether `view` is on the line of `arc` (pitch, yaw).
+bool ThrowViewOn(const float view[3], const float[] arc)
+{
+    return FloatAbs(view[0] - arc[0]) <= THROW_AIM_DEGREES
+        && FloatAbs(TurnToward(0.0, arc[1] - view[1], 180.0)) <= THROW_AIM_DEGREES;
 }
 
 // One user command of a throw: turns `view` and sets `buttons`. True while the puppet throws; it then stands still and
@@ -795,6 +874,27 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
         while (arc < g_throwArcs[client] && !ThrowClear(client, arc, eye))
         {
             arc++;
+        }
+        if (g_throwFree[client] && g_throwKind[client] == THROW_LAUNCHER)
+        {
+            // The view turns once the launcher is drawn and loaded. The press waits until it, and the view of the
+            // command before (`g_cmdAim`), are on the line.
+            g_throwTurns[client] = MeasureRackReady(client, weapon) && MeasureClip(weapon) > 0;
+            if (!g_throwTurns[client])
+            {
+                return true;
+            }
+            float turn = TurnStep(client, GetTickInterval());
+            view[0] = TurnToward(view[0], g_throwArc[client][0][0], turn);
+            view[1] = TurnToward(view[1], g_throwArc[client][0][1], turn);
+            view[2] = 0.0;
+            if (ThrowViewOn(view, g_throwArc[client][0]) && ThrowViewOn(g_cmdAim[client], g_throwArc[client][0]))
+            {
+                g_throwView[client] = view;
+                g_throwSince[client] = now;
+                g_throwState[client] = THROW_HOLD;
+            }
+            return true;
         }
         if (g_throwFree[client])
         {
