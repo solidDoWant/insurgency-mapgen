@@ -2141,6 +2141,8 @@ float g_dropThrownAt = -1.0;
 int g_dropStartTick = 0;
 float g_dropLast[3];
 float g_dropStillSince = -1.0;
+// Whether the detour of mapgen_bounce.inc set the spin of the grenade of the running bounce try.
+bool g_bounceSpun;
 // The client whose damage the drop tries block, 0 for none.
 int g_dropSheltered = 0;
 
@@ -2293,6 +2295,7 @@ void DropAct(int client, int &buttons, float now, const char[] map, int uid)
         g_dropItem = INVALID_ENT_REFERENCE;
         g_dropThrownAt = -1.0;
         g_dropStillSince = -1.0;
+        g_bounceSpun = false;
         g_measureTriggerDown = false;
         int stale;
         while ((stale = GrenadeOwned(client)) != -1)
@@ -2365,6 +2368,11 @@ void DropAct(int client, int &buttons, float now, const char[] map, int uid)
             {
                 MeasureFail(client, "no_item");
             }
+            return;
+        }
+        if (BounceKind(g_tryKind[t]) && !g_bounceSpun)
+        {
+            MeasureFail(client, "no_spin");
             return;
         }
         g_dropItem = EntIndexToEntRef(grenade);

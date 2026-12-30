@@ -16,6 +16,12 @@
 //
 //   mapgen_puppet bounce map=M uid=U item=I surface=S try=N tick=T x=X y=Y z=Z settled=F
 //
+// The game gives every thrown grenade a spin of (600, RandomInt(-1200, 1200), 0) degrees per second
+// (CINSGrenadeBase::ThrowGrenade, a static read). The spin turns the grenade's origin around its centre of
+// mass and changes how it leaves the floor, so two throws that are otherwise the same end far apart. A
+// bounce try therefore throws with the one spin of BOUNCE_SPIN_SIDE, and its path repeats. Only a bounce
+// try does this: a puppet in a round and a player keep the game's draw.
+//
 // The line has no "measure" word, so the reader of the measurement lines (mapgen.build.measure) leaves
 // it alone: the figures come from the log, not from a parser that was written before the numbers
 // were seen. The step's own "measure step" line counts the tries.
@@ -29,7 +35,15 @@ char BOUNCE_SURFACES[][] = {"concrete", "dirt", "wood", "metal", "wall"};
 #define BOUNCE_MOVE_STATION "measure_bounce_concrete"
 #define BOUNCE_MOVE_SPEED 150
 
+// The spin of a bounce try in degrees per second: the part the game always gives, and the part it draws,
+// here the value that the game drew for most tries of the runs that the golden values come from.
+#define BOUNCE_SPIN_FORWARD 600.0
+#define BOUNCE_SPIN_SIDE 359.0
+
 ConVar g_measureBounce;
+// The detour on the call that spins a new grenade; g_bounceSpun (mapgen_pickup.inc) says that it set the
+// spin of the running try.
+DynamicDetour g_bounceSpinDetour;
 // The try number of each try within its case (item and surface).
 int g_tryBounceTry[MEASURE_MAX_TRIES];
 
@@ -47,6 +61,46 @@ bool BounceKind(int kind)
 float BounceMoveTurn(int t)
 {
     return BounceKind(g_tryKind[t]) && g_tryVariant[t] == BOUNCE_MOVE_VARIANT ? 90.0 : 0.0;
+}
+
+// Sets the spin of the grenade that the running bounce try throws, in the place of the game's draw.
+public MRESReturn BounceSpin(int entity, DHookParam params)
+{
+    char name[64];
+    if (g_bounceSpun || g_measureState != MEASURE_ACT || !BounceKind(g_tryKind[g_measureTry])
+        || !GetEntityClassname(entity, name, sizeof(name)) || StrContains(name, "grenade_") != 0)
+    {
+        return MRES_Ignored;
+    }
+    float spin[3];
+    spin[0] = BOUNCE_SPIN_FORWARD;
+    spin[1] = BOUNCE_SPIN_SIDE;
+    params.SetVector(1, spin);
+    g_bounceSpun = true;
+    return MRES_ChangedHandled;
+}
+
+// Detours the spin call, once, and only when a run has bounce tries. False when that fails: the tries
+// would then draw their spin, and no value of theirs would repeat.
+bool BounceHookSpin()
+{
+    if (g_bounceSpinDetour != null)
+    {
+        return true;
+    }
+    GameData conf = new GameData("mapgen_director.games");
+    if (conf == null)
+    {
+        return false;
+    }
+    DynamicDetour detour = DynamicDetour.FromConf(conf, "CBaseEntity::ApplyLocalAngularVelocityImpulse");
+    delete conf;
+    if (detour == null || !detour.Enable(Hook_Pre, BounceSpin))
+    {
+        return false;
+    }
+    g_bounceSpinDetour = detour;
+    return true;
 }
 
 // The BOUNCE_TRIES tries of variant `input` at `station`. A try's height is the speed of the puppet.
@@ -73,6 +127,11 @@ void BounceAddTries()
     float station[3];
     g_measureBounce.GetString(text, sizeof(text));
     int count = ExplodeString(text, ",", names, MEASURE_MAX_WEAPONS, sizeof(names[]));
+    if (text[0] != '\0' && !BounceHookSpin())
+    {
+        LogError("mapgen_puppet measure: no detour on the grenade spin, so no bounce try is added");
+        return;
+    }
     for (int w = 0; w < count; w++)
     {
         TrimString(names[w]);
