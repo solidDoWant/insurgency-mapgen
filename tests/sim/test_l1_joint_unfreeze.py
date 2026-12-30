@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim.core.checkpoint import load_core_policy
+from mapgen.sim.core.checkpoint import compute_checkpoint_digest, load_core_policy
 from mapgen.sim.core.exams_eval import evaluate_policy_on_map
 from mapgen.sim.core.exams_metrics import CoreExamConfig
 from mapgen.sim.core.hierarchy_joint import resolve_lower_num_minibatches
@@ -138,23 +138,35 @@ def test_joint_l1_unfreeze_updates_lower_logs_metrics_and_saves_loadable_ckpt(
     res = train_level1_core(spec, l1_dir, cfg, npc_policy=None)
     assert res.checkpoint_path is not None
 
-    # Verify required joint L0 metrics are logged and finite.
+    # Verify required joint L0 metrics and directive_active_frac are logged and finite.
     for metric_key in (
         "lower_policy_loss",
         "lower_value_loss",
         "lower_entropy",
         "lower_kl_ref",
         "lower_approx_kl",
+        "directive_active_frac",
     ):
         assert metric_key in res.final_metrics, f"missing metric {metric_key}"
         assert math.isfinite(res.final_metrics[metric_key]), f"non-finite {metric_key}"
     assert res.final_metrics["lower_kl_ref"] >= 0.0
+    assert 0.0 <= res.final_metrics["directive_active_frac"] <= 1.0
 
-    # Both periodic step checkpoint and latest checkpoint must contain a loadable lower/ subdir.
-    step_lower = l1_dir / "checkpoints" / "step_000001" / "lower"
+    # Both periodic step checkpoint and latest checkpoint must contain a loadable lower/ subdir,
+    # and the parent L1 checkpoint's lower_checkpoint_digest must match the co-adapted lower/ digest.
+    initial_l0_digest = compute_checkpoint_digest(l0_ckpt)
+    step_ckpt = l1_dir / "checkpoints" / "step_000001"
+    step_lower = step_ckpt / "lower"
     latest_lower = res.checkpoint_path / "lower"
     assert (step_lower / "meta.json").is_file()
     assert (latest_lower / "meta.json").is_file()
+
+    step_l1_meta = load_core_policy(step_ckpt).meta["extra_meta"]
+    latest_l1_meta = load_core_policy(res.checkpoint_path).meta["extra_meta"]
+    assert step_l1_meta["lower_checkpoint_digest"] == compute_checkpoint_digest(step_lower)
+    assert step_l1_meta["lower_checkpoint_digest"] != initial_l0_digest
+    assert latest_l1_meta["lower_checkpoint_digest"] == compute_checkpoint_digest(latest_lower)
+    assert latest_l1_meta["lower_checkpoint_digest"] != initial_l0_digest
 
     updated_l0 = load_core_policy(latest_lower)
     assert updated_l0.meta["level"] == "level0"

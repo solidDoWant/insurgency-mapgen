@@ -11,6 +11,9 @@ simulator modules.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -23,7 +26,7 @@ from mapgen.sim.core.adapters import (
     make_level0_env_from_map_spec,
     make_level1_env_from_map_spec,
 )
-from mapgen.sim.core.checkpoint import LoadedCorePolicy, save_core_checkpoint
+from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, save_core_checkpoint
 from mapgen.sim.core.hierarchy import (
     JointTrainState,
     make_joint_level1_train_step_with_params,
@@ -341,17 +344,33 @@ def _compile_joint_level1_train_steps(
     return env_specs, reset_fns, train_steps
 
 
-def _save_joint_lower_checkpoint(
+def _save_core_and_joint_lower_checkpoint(
     ckpt_dir: Path,
     train_state: Any,
     lower_policy: LoadedCorePolicy | None,
     *,
+    level: CoreLevel,
+    obs_dim: int,
+    action_dim: int,
+    config: CoreTrainConfig,
     step: int,
     prng_key: jax.Array,
-) -> Path | None:
-    """Save co-adapted L0 weights into ``ckpt_dir / 'lower'`` when ``train_state`` is joint."""
+    extra_meta: dict[str, Any],
+) -> Path:
+    """Atomically save a core checkpoint, plus ``ckpt_dir / 'lower'`` with matching digest for joint runs."""
     if not isinstance(train_state, JointTrainState) or lower_policy is None:
-        return None
+        return save_core_checkpoint(
+            ckpt_dir,
+            train_state,
+            level=level,
+            obs_dim=obs_dim,
+            action_dim=action_dim,
+            config=config,
+            step=step,
+            prng_key=prng_key,
+            extra_meta=extra_meta,
+        )
+
     lower_view = TrainState(
         params=train_state.lower_params,
         opt_state=train_state.lower_opt_state,
@@ -362,17 +381,39 @@ def _save_joint_lower_checkpoint(
     )
     meta = lower_policy.meta
     raw_extra = meta.get("extra_meta")
-    return save_core_checkpoint(
-        ckpt_dir / "lower",
-        lower_view,
-        level=str(meta.get("level", "level0")),
-        obs_dim=int(meta["obs_dim"]),
-        action_dim=int(meta["action_dim"]),
-        config=meta.get("config", {}),
-        step=step,
-        prng_key=prng_key,
-        extra_meta=raw_extra if isinstance(raw_extra, dict) else None,
-    )
+    ckpt_dir.parent.mkdir(parents=True, exist_ok=True)
+    tmp_lower = ckpt_dir.parent / f".{ckpt_dir.name}.lower.tmp.{os.getpid()}.{time.time_ns()}"
+    try:
+        save_core_checkpoint(
+            tmp_lower,
+            lower_view,
+            level=str(meta.get("level", "level0")),
+            obs_dim=int(meta["obs_dim"]),
+            action_dim=int(meta["action_dim"]),
+            config=meta.get("config", {}),
+            step=step,
+            prng_key=prng_key,
+            extra_meta=raw_extra if isinstance(raw_extra, dict) else None,
+        )
+        updated_lower_digest = compute_checkpoint_digest(tmp_lower)
+        updated_extra_meta = {**extra_meta, "lower_checkpoint_digest": updated_lower_digest}
+        saved_dir = save_core_checkpoint(
+            ckpt_dir,
+            train_state,
+            level=level,
+            obs_dim=obs_dim,
+            action_dim=action_dim,
+            config=config,
+            step=step,
+            prng_key=prng_key,
+            extra_meta=updated_extra_meta,
+        )
+        tmp_lower.replace(saved_dir / "lower")
+        return saved_dir
+    except Exception:
+        if tmp_lower.exists():
+            shutil.rmtree(tmp_lower, ignore_errors=True)
+        raise
 
 
 def _run_training_loop(
@@ -434,9 +475,10 @@ def _run_training_loop(
             if league is not None:
                 league.record_and_snapshot(row, train_state, step_idx, map_idx=map_idx)
             if cfg.checkpoint_every > 0 and step_idx % cfg.checkpoint_every == 0:
-                step_ckpt_dir = save_core_checkpoint(
+                _save_core_and_joint_lower_checkpoint(
                     checkpoints_dir / f"step_{step_idx:06d}",
                     train_state,
+                    lower_policy,
                     level=level,
                     obs_dim=obs_width,
                     action_dim=act_width,
@@ -444,13 +486,6 @@ def _run_training_loop(
                     step=step_idx,
                     prng_key=loop_key,
                     extra_meta=ckpt_extra_meta,
-                )
-                _save_joint_lower_checkpoint(
-                    step_ckpt_dir,
-                    train_state,
-                    lower_policy,
-                    step=step_idx,
-                    prng_key=loop_key,
                 )
             if heartbeat is not None:
                 heartbeat.update(phase="training", step=step_idx)

@@ -771,7 +771,12 @@ def _make_joint_level1_team_step_fn(
             reset_fn=team_reset_fn,
             params=tbl,
         )
-        info = {**out.info, "l0_ticks": l0_ticks, "l0_hidden_init": l0_hidden_init}
+        info = {
+            **out.info,
+            "l0_ticks": l0_ticks,
+            "l0_hidden_init": l0_hidden_init,
+            "directive_active": anchored_directive.has_directive[:, :n_att].reshape((policy_batch,)),
+        }
         return next_hier, make_step_out(out.obs, out.reward, out.terminated, out.truncated, info=info)
 
     return spec, team_reset_fn, team_step_fn
@@ -997,6 +1002,7 @@ def _make_joint_level1_single_step_fn(
             "terminal_timeout": final_carry.truncated,
             "l0_ticks": l0_ticks,
             "l0_hidden_init": l0_hidden_init,
+            "directive_active": anchored_directive.has_directive[:, controlled_agent],
         }
         info = _finalize_step_info(base_info, final_carry.final_obs, None)
         return next_hier, make_step_out(
@@ -1523,6 +1529,7 @@ def make_joint_level1_train_step_with_params(
             "explained_variance": _explained_variance(l1_returns, l1_old_v, l1_valid),
             "epochs_run": l1_epochs,
             "mean_reward": jnp.mean(traj.reward.astype(jnp.float32)),
+            "directive_active_frac": _masked_mean(traj.info["directive_active"].astype(jnp.float32), l1_valid),
         }
         metrics |= l0_metrics
 

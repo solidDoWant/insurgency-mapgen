@@ -29,7 +29,6 @@ from mapgen.sim.core.adapters import NpcPolicyFn
 from mapgen.sim.core.checkpoint import (
     _read_checkpoint_meta,
     load_core_checkpoint,
-    save_core_checkpoint,
 )
 from mapgen.sim.core.hierarchy import (
     build_differential_lr_optimizer,
@@ -88,7 +87,7 @@ from mapgen.sim.core.train_runner_loop import (
     _prepare_core_env,  # noqa: F401
     _prepare_map_envs,
     _run_training_loop,
-    _save_joint_lower_checkpoint,
+    _save_core_and_joint_lower_checkpoint,
     _select_map_idx,  # noqa: F401
     _set_stage_phase,
 )
@@ -405,9 +404,10 @@ def _train_core(
             )
             last_step = end_step
 
-            latest_ckpt_path = save_core_checkpoint(
+            latest_ckpt_path = _save_core_and_joint_lower_checkpoint(
                 checkpoints_dir / LATEST_CHECKPOINT_NAME,
                 train_state,
+                lower_policy,
                 level=level,
                 obs_dim=obs_width,
                 action_dim=act_width,
@@ -415,13 +415,6 @@ def _train_core(
                 step=end_step,
                 prng_key=loop_key,
                 extra_meta=ckpt_extra_meta,
-            )
-            _save_joint_lower_checkpoint(
-                latest_ckpt_path,
-                train_state,
-                lower_policy,
-                step=end_step,
-                prng_key=loop_key,
             )
             beat.update(phase="training", step=end_step)
             _write_stages_status(run_dir, level, "passed", end_step)
