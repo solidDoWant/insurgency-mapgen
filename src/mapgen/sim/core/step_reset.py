@@ -24,7 +24,12 @@ from mapgen.sim.core.extensions import (
     run_on_spawn,
 )
 from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT, wrap_yaw
-from mapgen.sim.core.objectives import ObjectiveRules, _extract_active_zone, _extract_spawn_centers
+from mapgen.sim.core.objectives import (
+    ObjectiveRules,
+    _cache_flags_array,
+    _extract_active_zone,
+    _extract_spawn_centers,
+)
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -441,9 +446,10 @@ def randomize_episode_stage(
     rules: ObjectiveRules,
     *,
     counterattack_prob: float = _DEFAULT_COUNTERATTACK_RESET_PROB,
+    cache_stage_prob: float = 0.0,
     config: SimConfig | None = None,
 ) -> SimState:
-    """Uniformly sample an active objective stage and reposition teams to its spawns.
+    """Sample an active objective stage and reposition teams to its spawns.
 
     Pure JAX, branchless across lanes and agents, returning ``state`` unchanged when
     only a single stage exists. Updates ``agents.pos``, ``agents.yaw``,
@@ -451,7 +457,9 @@ def randomize_episode_stage(
     ``objectives.capture_progress``, ``objectives.counterattack``, and
     ``objectives.counter_ticks``. When ``rules.counterattack_disable`` is ``True``,
     the effective ``counterattack_prob`` is forced to ``0.0`` so resets never start
-    in a counterattack.
+    in a counterattack. When ``cache_stage_prob > 0.0`` and the map has at least one
+    weapon-cache stage, samples uniformly among cache stages with probability
+    ``cache_stage_prob`` (falling back to uniform random across all stages otherwise).
     """
     zones = tables.objective_zones
     if zones is not None:
@@ -464,6 +472,26 @@ def randomize_episode_stage(
     b = int(state.agents.alive.shape[0])
     k_stage, k_ctr = jax.random.split(key, 2)
     stage = jax.random.randint(k_stage, (b,), 0, num_stages, dtype=jnp.int32)
+    if cache_stage_prob > 0.0:
+        if zones is not None and int(zones.shape[-1]) >= 5:
+            if zones.ndim == 3:
+                stage_is_cache = zones[:, :, 4] > jnp.float32(0.5)
+            else:
+                stage_is_cache = jnp.broadcast_to((zones[:, 4] > jnp.float32(0.5))[None, :], (b, num_stages))
+        else:
+            stage_is_cache = jnp.broadcast_to(_cache_flags_array(num_stages, rules)[None, :], (b, num_stages))
+        has_cache_stage = jnp.any(stage_is_cache, axis=-1)
+        k_cache_draw = jax.random.fold_in(key, 2)
+        k_cache_pick = jax.random.fold_in(key, 3)
+        cache_scores = jax.random.uniform(k_cache_pick, (b, num_stages), dtype=jnp.float32)
+        cache_stage = jnp.argmax(
+            jnp.where(stage_is_cache, cache_scores, jnp.float32(-1.0)),
+            axis=-1,
+        ).astype(jnp.int32)
+        pick_cache = has_cache_stage & (
+            jax.random.uniform(k_cache_draw, (b,), dtype=jnp.float32) < jnp.float32(cache_stage_prob)
+        )
+        stage = jnp.where(pick_cache, cache_stage, stage)
 
     zone_center, _, is_cache, _ = _extract_active_zone(tables, stage, b, rules)
     agents = _reposition_agents_for_stage(

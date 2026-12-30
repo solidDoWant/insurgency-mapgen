@@ -121,7 +121,7 @@ def test_cache_destruction_advances_stage() -> None:
     assert bool(out.stage_captured[0]) is True
     assert int(out.objectives.stage[0]) == 1
     assert bool(out.objectives.counterattack[0]) is False
-    assert float(out.objectives.cache_health[0]) == 100.0
+    assert float(out.objectives.cache_health[0]) == 200.0
     assert int(out.objectives.outcome[0]) == OUTCOME_ONGOING
 
 

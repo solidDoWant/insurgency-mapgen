@@ -170,6 +170,7 @@ def _make_reset_fn(
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
     drop_macro_obs: bool = False,
+    cache_stage_prob: float = 0.0,
 ) -> ResetFn[SimState, jax.Array, SimStaticTables]:
     """Build the flat-adapter reset closure handling mask, pickup, gear, and defender-count setup."""
     enable_pickups = pickup_order_prob > 0.0
@@ -181,7 +182,9 @@ def _make_reset_fn(
         obs_dirty = False
         if randomize_stage and active_rules.num_stages > 1:
             k_stage = jax.random.fold_in(key, 7)
-            state = randomize_episode_stage(k_stage, state, params, active_rules, config=config)
+            state = randomize_episode_stage(
+                k_stage, state, params, active_rules, cache_stage_prob=cache_stage_prob, config=config
+            )
             obs_dirty = True
         if randomize_round_clock:
             k_clock = jax.random.fold_in(key, 8)
@@ -422,6 +425,7 @@ def _make_flat_env(
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
     drop_macro_obs: bool = False,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
     if decision_stride < 1:
@@ -493,6 +497,7 @@ def _make_flat_env(
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
         drop_macro_obs=drop_macro_obs,
+        cache_stage_prob=cache_stage_prob,
     )
 
     _raw_single_step = _make_single_step_fn(
@@ -832,6 +837,7 @@ def _make_flat_team_env(
     reward_shaping: DenseRewardShaping | None = None,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a parameter-shared full-team attacking-side flat-action environment.
 
@@ -870,7 +876,9 @@ def _make_flat_team_env(
         obs_dirty = False
         if randomize_stage and active_rules.num_stages > 1:
             k_stage = jax.random.fold_in(key, 7)
-            state = randomize_episode_stage(k_stage, state, params, active_rules, config=config)
+            state = randomize_episode_stage(
+                k_stage, state, params, active_rules, cache_stage_prob=cache_stage_prob, config=config
+            )
             obs_dirty = True
         if randomize_round_clock:
             k_clock = jax.random.fold_in(key, 8)
@@ -1003,6 +1011,7 @@ def make_level1_env(
     control_full_team: bool = False,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a multi-tick (default 6-tick stride, 0.6 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     resolved_npc = _resolve_level1_npc_policy(npc_policy, opponent_mix, opponent_mix_weights)
@@ -1021,6 +1030,7 @@ def make_level1_env(
             reward_shaping=reward_shaping,
             randomize_stage=randomize_stage,
             randomize_round_clock=randomize_round_clock,
+            cache_stage_prob=cache_stage_prob,
         )
     return _make_flat_env(
         tables,
@@ -1037,6 +1047,7 @@ def make_level1_env(
         reward_shaping=reward_shaping,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
+        cache_stage_prob=cache_stage_prob,
     )
 
 
@@ -1061,6 +1072,7 @@ def make_level2_env(
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a multi-tick (default 10 ticks, 1.0 s at dt=0.1 s) flat-action environment with inner ``lax.scan``."""
     return _make_flat_env(
@@ -1083,6 +1095,7 @@ def make_level2_env(
         reward_shaping=reward_shaping,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
+        cache_stage_prob=cache_stage_prob,
     )
 
 
@@ -1141,6 +1154,7 @@ def make_level1_env_from_map_spec(
     control_full_team: bool = False,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-1 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level1_env(
@@ -1161,6 +1175,7 @@ def make_level1_env_from_map_spec(
         control_full_team=control_full_team,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
+        cache_stage_prob=cache_stage_prob,
     )
 
 
@@ -1183,6 +1198,7 @@ def make_level2_env_from_map_spec(
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a level-2 flat-action environment directly from a real-map :class:`MapSpec`."""
     return make_level2_env(
@@ -1205,4 +1221,5 @@ def make_level2_env_from_map_spec(
         reward_shaping=reward_shaping,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
+        cache_stage_prob=cache_stage_prob,
     )

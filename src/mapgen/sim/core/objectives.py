@@ -68,6 +68,7 @@ DEFAULT_RESUPPLY_GRACE_WINDOW: Final = 15.0
 DEFAULT_RESUPPLY_GRACE_INITIAL_WINDOW: Final = 30.0
 # Minimum life age (seconds) before a resupply restores health.
 DEFAULT_RESUPPLY_HEALTH_MIN_AGE: Final = 60.0
+DEFAULT_INITIAL_CACHE_HEALTH: Final = 200.0
 # Float32 tolerance for exact tick multiples against cooldown and life-age thresholds.
 _TIMER_EPS: Final = 1e-5
 
@@ -87,7 +88,7 @@ class ObjectiveRules:
     counterattack_disable: bool = True
     counterattack_duration_ticks: int = 650
     round_time_ticks: int = 9000
-    initial_cache_health: float = 100.0
+    initial_cache_health: float = DEFAULT_INITIAL_CACHE_HEALTH
     default_zone_radius: float = DEFAULT_ZONE_RADIUS
     capture_respawns: bool = True
     resupply_clip: int = 30

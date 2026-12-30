@@ -218,7 +218,7 @@ def build_lower_trainer_config(
         clip_eps=cfg.clip_eps,
         vf_clip_eps=cfg.vf_clip_eps,
         vf_coef=cfg.vf_coef,
-        ent_coef=cfg.ent_coef,
+        ent_coef=cfg.lower_ent_coef,
         gamma=cfg.gamma,
         gae_lambda=cfg.gae_lambda,
         max_grad_norm=cfg.max_grad_norm,
@@ -586,6 +586,7 @@ def _make_joint_level1_team_step_fn(
     use_bf16: bool,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -620,6 +621,7 @@ def _make_joint_level1_team_step_fn(
             randomize_round_clock=randomize_round_clock,
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
+            cache_stage_prob=cache_stage_prob,
             n_att=n_att,
         )
 
@@ -831,6 +833,7 @@ def _make_joint_level1_single_step_fn(
     use_bf16: bool,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -861,6 +864,7 @@ def _make_joint_level1_single_step_fn(
             randomize_round_clock=randomize_round_clock,
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
+            cache_stage_prob=cache_stage_prob,
             n_att=None,
             controlled_agent=controlled_agent,
         )
@@ -1082,6 +1086,7 @@ def _make_joint_level1_step_fn(
     use_bf16: bool,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1126,6 +1131,7 @@ def _make_joint_level1_step_fn(
             use_bf16=use_bf16,
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
+            cache_stage_prob=cache_stage_prob,
         )
     return _make_joint_level1_single_step_fn(
         config,
@@ -1152,6 +1158,7 @@ def _make_joint_level1_step_fn(
         use_bf16=use_bf16,
         include_l2_order=include_l2_order,
         l2_order_dropout_prob=l2_order_dropout_prob,
+        cache_stage_prob=cache_stage_prob,
     )
 
 
@@ -1476,6 +1483,7 @@ def make_joint_level1_train_step_with_params(
         use_bf16=cfg.use_bf16,
         include_l2_order=cfg.include_l2_order,
         l2_order_dropout_prob=cfg.l2_order_dropout_prob,
+        cache_stage_prob=cfg.cache_stage_prob,
     )
 
     l1_model = RecurrentActorCritic.from_spec(spec, rl_cfg)

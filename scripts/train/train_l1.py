@@ -90,6 +90,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Randomize starting objective stage on reset (default: True).",
     )
     parser.add_argument(
+        "--cache-stage-prob",
+        type=float,
+        default=0.0,
+        help="Probability of sampling a weapon-cache stage on reset when --randomize-stage is enabled (default: 0.0).",
+    )
+    parser.add_argument(
         "--randomize-round-clock",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -136,6 +142,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help="Optional differential LR scale for fine-tuning L0 (default: 0.0 = frozen).",
+    )
+    parser.add_argument(
+        "--lower-ent-coef",
+        type=float,
+        default=0.0012,
+        help="Entropy bonus coefficient for unfrozen L0 during joint training (default: 0.0012).",
     )
     parser.add_argument(
         "--lower-kl-coef",
@@ -216,6 +228,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "num_rays": int(args.num_rays),
             "max_ticks": int(args.max_ticks),
             "randomize_stage": bool(args.randomize_stage),
+            "cache_stage_prob": float(args.cache_stage_prob),
             "randomize_round_clock": bool(args.randomize_round_clock),
             "control_full_team": bool(args.control_full_team),
             "capture_progress_scale": float(args.capture_progress_scale),
@@ -223,6 +236,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "stage_complete_reward": float(args.stage_complete_reward),
             "counterattack_disable": bool(args.counterattack_disable),
             "unfreeze_lower_lr_scale": float(args.unfreeze_lower_lr_scale),
+            "lower_ent_coef": float(args.lower_ent_coef),
             "lower_kl_coef": float(args.lower_kl_coef),
             "lower_watch_yaw_reward": float(args.lower_watch_yaw_reward),
             "lower_move_speed_reward": float(args.lower_move_speed_reward),
@@ -331,10 +345,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             dense_shaping=shaping,
             control_full_team=args.control_full_team,
             randomize_stage=args.randomize_stage,
+            cache_stage_prob=args.cache_stage_prob,
             randomize_round_clock=args.randomize_round_clock,
             map_rotate_every=args.map_rotate_every,
             map_cache_dir=map_cache_dir,
             unfreeze_lower_lr_scale=args.unfreeze_lower_lr_scale,
+            lower_ent_coef=args.lower_ent_coef,
             lower_kl_coef=args.lower_kl_coef,
             lower_watch_yaw_reward=args.lower_watch_yaw_reward,
             lower_move_speed_reward=args.lower_move_speed_reward,

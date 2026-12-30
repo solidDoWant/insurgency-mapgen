@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -19,9 +21,11 @@ from mapgen.sim.core.exams_metrics import (
     _ExamBatchOut,
     _metrics_from_batch_out,
 )
+from mapgen.sim.core.hierarchy_joint import build_lower_trainer_config
+from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH, ObjectiveRules
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
-from mapgen.sim.core.step import sim_reset
-from mapgen.sim.core.train_runner import default_training_map_spec
+from mapgen.sim.core.step import randomize_episode_stage, sim_reset
+from mapgen.sim.core.train_runner import CoreTrainConfig, default_training_map_spec
 
 
 def _zero_step_info(batch_size: int, num_agents: int) -> dict[str, jax.Array]:
@@ -206,3 +210,87 @@ def test_exam_metrics_summarizes_and_aggregates_cache_damage_per_episode() -> No
     )
     agg = _aggregate_exam_metrics([m1, m2])
     assert agg.cache_damage_per_episode == pytest.approx((75.0 * 2 + 15.0 * 6) / 8)
+
+
+def test_default_initial_cache_health_is_200() -> None:
+    """Default weapon-cache health matches real Insurgency (200 HP = 2 frags or 1 incendiary/C4)."""
+    assert float(DEFAULT_INITIAL_CACHE_HEALTH) == pytest.approx(200.0)
+    assert ObjectiveRules().initial_cache_health == pytest.approx(200.0)
+
+
+def test_lower_ent_coef_defaults_validation_and_joint_trainer_wiring() -> None:
+    """CoreTrainConfig defaults lower_ent_coef=0.0012 and wires it into build_lower_trainer_config."""
+    cfg = CoreTrainConfig(ent_coef=0.01)
+    assert cfg.lower_ent_coef == pytest.approx(0.0012)
+    assert cfg.cache_stage_prob == pytest.approx(0.0)
+
+    with pytest.raises(ValueError, match="lower_ent_coef"):
+        CoreTrainConfig(lower_ent_coef=-0.001)
+    with pytest.raises(ValueError, match="cache_stage_prob"):
+        CoreTrainConfig(cache_stage_prob=-0.1)
+    with pytest.raises(ValueError, match="cache_stage_prob"):
+        CoreTrainConfig(cache_stage_prob=1.1)
+
+    stub_policy = SimpleNamespace(
+        meta={
+            "config": {
+                "value_mode": "popart",
+                "action_dist": "hybrid_bernoulli",
+                "binary_action_indices": [6, 7, 8, 9, 10, 11, 12, 13],
+            }
+        },
+        params=SimpleNamespace(
+            enc_b1=jnp.zeros((16,), dtype=jnp.float32),
+            v_b=jnp.zeros((1,), dtype=jnp.float32),
+        ),
+    )
+
+    lower_cfg = build_lower_trainer_config(stub_policy, cfg, stride=6)  # ty: ignore[invalid-argument-type]
+    assert lower_cfg.ent_coef == pytest.approx(0.0012)
+
+    custom_cfg = CoreTrainConfig(ent_coef=0.01, lower_ent_coef=0.0005)
+    lower_cfg_custom = build_lower_trainer_config(stub_policy, custom_cfg, stride=6)  # ty: ignore[invalid-argument-type]
+    assert lower_cfg_custom.ent_coef == pytest.approx(0.0005)
+
+
+def test_randomize_episode_stage_cache_stage_prob_curriculum() -> None:
+    """cache_stage_prob=1.0 always selects cache stages; 0.0 keeps uniform sampling; no-cache maps fall back."""
+    spec = default_training_map_spec(num_agents=4, num_rays=8)
+    # 4 stages: stages 0 & 2 are capture zones (0.0), stages 1 & 3 are weapon caches (1.0).
+    obj_zones = jnp.asarray(
+        [
+            [0.0, 0.0, 0.0, 150.0, 0.0],
+            [200.0, 0.0, 0.0, 150.0, 1.0],
+            [400.0, 0.0, 0.0, 150.0, 0.0],
+            [600.0, 0.0, 0.0, 150.0, 1.0],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = spec.tables._replace(objective_zones=obj_zones)
+    rules = ObjectiveRules(num_stages=4, stage_is_cache=(False, True, False, True))
+    base, _ = sim_reset(jax.random.PRNGKey(3), tables, spec.config, batch_size=64, rules=rules)
+
+    # cache_stage_prob=1.0 -> every lane lands on stage 1 or 3 with cache_health == 200.0.
+    always_cache = randomize_episode_stage(
+        jax.random.PRNGKey(11), base, tables, rules, cache_stage_prob=1.0, config=spec.config
+    )
+    stages_1 = np.asarray(always_cache.objectives.stage)
+    assert set(stages_1.tolist()) == {1, 3}
+    np.testing.assert_allclose(np.asarray(always_cache.objectives.cache_health), 200.0, atol=1e-5)
+
+    # cache_stage_prob=0.0 -> uniform across all 4 stages.
+    uniform = randomize_episode_stage(
+        jax.random.PRNGKey(11), base, tables, rules, cache_stage_prob=0.0, config=spec.config
+    )
+    stages_0 = np.asarray(uniform.objectives.stage)
+    assert set(stages_0.tolist()) == {0, 1, 2, 3}
+
+    # Map with no cache stages falls back cleanly to uniform random even when cache_stage_prob=1.0.
+    no_cache_zones = obj_zones.at[:, 4].set(0.0)
+    no_cache_tables = spec.tables._replace(objective_zones=no_cache_zones)
+    no_cache_rules = ObjectiveRules(num_stages=4, stage_is_cache=(False, False, False, False))
+    fallback = randomize_episode_stage(
+        jax.random.PRNGKey(11), base, no_cache_tables, no_cache_rules, cache_stage_prob=1.0, config=spec.config
+    )
+    assert set(np.asarray(fallback.objectives.stage).tolist()) == {0, 1, 2, 3}
+    np.testing.assert_allclose(np.asarray(fallback.objectives.cache_health), 0.0, atol=1e-5)
