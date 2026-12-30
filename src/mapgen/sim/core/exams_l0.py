@@ -695,6 +695,8 @@ def _eval_l0_combat_rollout_jit(
             no_vis_fire_ticks=carry.no_vis_fire_ticks,
             loaded_reload_ticks=carry.loaded_reload_ticks,
             no_vis_pitch_hist=carry.no_vis_pitch_hist,
+            no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            no_vis_speed_hist=jnp.zeros((episodes_per_map, 1), dtype=jnp.int32),
         )
         step_key, action, next_pol_h, next_low_h, next_last_pol, next_dir = _select_exam_policy_action(
             exam_view,

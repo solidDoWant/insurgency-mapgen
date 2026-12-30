@@ -37,6 +37,7 @@ from _common import (  # noqa: E402
     parse_csv_names,
     parse_float_schedule,
     resolve_checkpoint_path,
+    resolve_nested_lower_checkpoint,
     resolve_pass_checkpoint_name,
     schedule_value_for_pass,
     spawn_pass_replay_export,
@@ -130,6 +131,30 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="Optional differential LR scale for fine-tuning L0 (default: 0.0 = frozen).",
     )
+    parser.add_argument(
+        "--lower-kl-coef",
+        type=float,
+        default=0.05,
+        help="KL anchor penalty coefficient toward initial L0 weights during joint training (default: 0.05).",
+    )
+    parser.add_argument(
+        "--lower-watch-yaw-reward",
+        type=float,
+        default=0.015,
+        help="No-enemy-visible watch_yaw alignment reward weight for L0 during joint training (default: 0.015).",
+    )
+    parser.add_argument(
+        "--lower-move-speed-reward",
+        type=float,
+        default=0.015,
+        help="No-enemy-visible velocity-toward-target reward weight for L0 during joint training (default: 0.015).",
+    )
+    parser.add_argument(
+        "--l1-target-jump-penalty",
+        type=float,
+        default=0.005,
+        help="L1 target jump and directive-flicker penalty weight during joint training (default: 0.005).",
+    )
     parser.add_argument("--map-rotate-every", type=int, default=10, help="Rotate map every N iterations (default: 10).")
     parser.add_argument("--checkpoint-every", type=int, default=50, help="Checkpoint cadence in steps (default: 50).")
     parser.add_argument("--resume-from", type=Path, default=None, help="Optional checkpoint directory to resume from.")
@@ -179,6 +204,10 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "stage_complete_reward": float(args.stage_complete_reward),
             "counterattack_disable": bool(args.counterattack_disable),
             "unfreeze_lower_lr_scale": float(args.unfreeze_lower_lr_scale),
+            "lower_kl_coef": float(args.lower_kl_coef),
+            "lower_watch_yaw_reward": float(args.lower_watch_yaw_reward),
+            "lower_move_speed_reward": float(args.lower_move_speed_reward),
+            "l1_target_jump_penalty": float(args.l1_target_jump_penalty),
             "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
@@ -284,11 +313,16 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             map_rotate_every=args.map_rotate_every,
             map_cache_dir=map_cache_dir,
             unfreeze_lower_lr_scale=args.unfreeze_lower_lr_scale,
+            lower_kl_coef=args.lower_kl_coef,
+            lower_watch_yaw_reward=args.lower_watch_yaw_reward,
+            lower_move_speed_reward=args.lower_move_speed_reward,
+            l1_target_jump_penalty=args.l1_target_jump_penalty,
             obs_min_std=args.obs_min_std,
         )
         result = train_level1_core(fit_specs, out_dir, cfg)
         latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
         resume_from = latest_dir
+        exam_l0_ckpt = resolve_nested_lower_checkpoint(latest_dir, l0_ckpt)
 
         team_exam = evaluate_cached_team_exam(
             latest_dir,
@@ -297,7 +331,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             step=result.steps_completed,
             cfg=exam_cfg,
             baseline_cache=baseline_cache,
-            lower_checkpoint=l0_ckpt,
+            lower_checkpoint=exam_l0_ckpt,
             control_full_team=bool(args.control_full_team),
         )
         _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
@@ -320,11 +354,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 step=result.steps_completed,
                 snap_dir=snap_dir,
             )
+            replay_l0_ckpt = resolve_nested_lower_checkpoint(checkpoints_dir / ckpt_name, l0_ckpt)
             proc = spawn_pass_replay_export(
                 out_dir,
                 args.maps_dir,
                 checkpoint=ckpt_name,
-                l0_checkpoint=l0_ckpt,
+                l0_checkpoint=replay_l0_ckpt,
                 held_out=plan["exam_maps"],
                 episodes=args.replay_episodes,
                 keep=args.replay_keep,

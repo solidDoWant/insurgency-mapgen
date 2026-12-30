@@ -25,6 +25,8 @@ from mapgen.sim.core.adapters import (
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, save_core_checkpoint
 from mapgen.sim.core.hierarchy import (
+    JointTrainState,
+    make_joint_level1_train_step_with_params,
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
 )
@@ -52,6 +54,7 @@ from mapgen.sim.rl_trainer_core import (
     RecurrentActorCritic,
     RecurrentPolicyState,
     TrainerConfig,
+    TrainState,
     make_train_step_with_params,
 )
 
@@ -298,6 +301,80 @@ def _compile_map_train_steps(
     return train_steps
 
 
+def _compile_joint_level1_train_steps(
+    map_specs: Sequence[MapSpec],
+    *,
+    lower_policy: LoadedCorePolicy,
+    rl_cfg: TrainerConfig,
+    lower_rl_cfg: TrainerConfig,
+    cfg: CoreTrainConfig,
+    stride: int,
+    resolved_npc: NpcPolicyFn | None,
+) -> tuple[list[Any], list[Any], list[Any]]:
+    """Compile bucket-deduplicated joint L0+L1 donated PPO steps across ``map_specs``."""
+    shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
+    compiled_by_sig: dict[tuple[Any, ...], tuple[Any, Any, Any]] = {}
+    env_specs: list[Any] = []
+    reset_fns: list[Any] = []
+    train_steps: list[Any] = []
+    for map_spec in map_specs:
+        sig = _tables_cache_signature(map_spec)
+        cached = compiled_by_sig.get(sig)
+        if cached is None:
+            cached = make_joint_level1_train_step_with_params(
+                map_spec.tables,
+                map_spec.config,
+                lower_policy=lower_policy,
+                rl_cfg=rl_cfg,
+                lower_rl_cfg=lower_rl_cfg,
+                cfg=cfg,
+                stride=stride,
+                rules=map_spec.rules,
+                npc_policy=resolved_npc,
+                reward_shaping=shaping,
+            )
+            compiled_by_sig[sig] = cached
+        es_i, rfn_i, step_i = cached
+        env_specs.append(es_i)
+        reset_fns.append(rfn_i)
+        train_steps.append(step_i)
+    return env_specs, reset_fns, train_steps
+
+
+def _save_joint_lower_checkpoint(
+    ckpt_dir: Path,
+    train_state: Any,
+    lower_policy: LoadedCorePolicy | None,
+    *,
+    step: int,
+    prng_key: jax.Array,
+) -> Path | None:
+    """Save co-adapted L0 weights into ``ckpt_dir / 'lower'`` when ``train_state`` is joint."""
+    if not isinstance(train_state, JointTrainState) or lower_policy is None:
+        return None
+    lower_view = TrainState(
+        params=train_state.lower_params,
+        opt_state=train_state.lower_opt_state,
+        obs_stats=lower_policy.obs_norm,
+        popart_state=train_state.lower_popart_state,
+        carry=train_state.carry,
+        step=jnp.int32(step),
+    )
+    meta = lower_policy.meta
+    raw_extra = meta.get("extra_meta")
+    return save_core_checkpoint(
+        ckpt_dir / "lower",
+        lower_view,
+        level=str(meta.get("level", "level0")),
+        obs_dim=int(meta["obs_dim"]),
+        action_dim=int(meta["action_dim"]),
+        config=meta.get("config", {}),
+        step=step,
+        prng_key=prng_key,
+        extra_meta=raw_extra if isinstance(raw_extra, dict) else None,
+    )
+
+
 def _run_training_loop(
     train_state: Any,
     train_steps: Sequence[Any],
@@ -316,6 +393,7 @@ def _run_training_loop(
     ckpt_extra_meta: dict[str, Any],
     track_pickups: bool,
     heartbeat: Heartbeat | None = None,
+    lower_policy: LoadedCorePolicy | None = None,
 ) -> tuple[Any, PRNGKey, dict[str, float]]:
     """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints."""
     run_dir = metrics_path.parent
@@ -356,7 +434,7 @@ def _run_training_loop(
             if league is not None:
                 league.record_and_snapshot(row, train_state, step_idx, map_idx=map_idx)
             if cfg.checkpoint_every > 0 and step_idx % cfg.checkpoint_every == 0:
-                save_core_checkpoint(
+                step_ckpt_dir = save_core_checkpoint(
                     checkpoints_dir / f"step_{step_idx:06d}",
                     train_state,
                     level=level,
@@ -366,6 +444,13 @@ def _run_training_loop(
                     step=step_idx,
                     prng_key=loop_key,
                     extra_meta=ckpt_extra_meta,
+                )
+                _save_joint_lower_checkpoint(
+                    step_ckpt_dir,
+                    train_state,
+                    lower_policy,
+                    step=step_idx,
+                    prng_key=loop_key,
                 )
             if heartbeat is not None:
                 heartbeat.update(phase="training", step=step_idx)

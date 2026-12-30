@@ -210,6 +210,11 @@ class CoreTrainConfig:
     include_l1_directive: bool = False
     directive_renew_ticks: int = 0
     unfreeze_lower_lr_scale: float = 0.0
+    lower_kl_coef: float = 0.05
+    lower_watch_yaw_reward: float = 0.015
+    lower_move_speed_reward: float = 0.015
+    l1_target_jump_penalty: float = 0.005
+    lower_num_minibatches: int | None = None
     aim_obs_noise_scale: float = 0.0
     action_mean_hinge_coef: float = 0.0
     action_mean_hinge_limit: float = 2.0
@@ -225,8 +230,21 @@ class CoreTrainConfig:
             raise ValueError(f"map_rotate_every must be >= 0, got {self.map_rotate_every}")
         if self.directive_renew_ticks < 0:
             raise ValueError(f"directive_renew_ticks must be >= 0, got {self.directive_renew_ticks}")
+        self._validate_joint_and_obs()
+
+    def _validate_joint_and_obs(self) -> None:
         if self.unfreeze_lower_lr_scale < 0.0:
             raise ValueError(f"unfreeze_lower_lr_scale must be >= 0.0, got {self.unfreeze_lower_lr_scale}")
+        if not math.isfinite(self.lower_kl_coef) or self.lower_kl_coef < 0.0:
+            raise ValueError(f"lower_kl_coef must be finite and >= 0.0, got {self.lower_kl_coef}")
+        if not math.isfinite(self.lower_watch_yaw_reward) or self.lower_watch_yaw_reward < 0.0:
+            raise ValueError(f"lower_watch_yaw_reward must be finite and >= 0.0, got {self.lower_watch_yaw_reward}")
+        if not math.isfinite(self.lower_move_speed_reward) or self.lower_move_speed_reward < 0.0:
+            raise ValueError(f"lower_move_speed_reward must be finite and >= 0.0, got {self.lower_move_speed_reward}")
+        if not math.isfinite(self.l1_target_jump_penalty) or self.l1_target_jump_penalty < 0.0:
+            raise ValueError(f"l1_target_jump_penalty must be finite and >= 0.0, got {self.l1_target_jump_penalty}")
+        if self.lower_num_minibatches is not None and self.lower_num_minibatches < 1:
+            raise ValueError(f"lower_num_minibatches must be >= 1, got {self.lower_num_minibatches}")
         if self.reload_log_std is not None and not math.isfinite(self.reload_log_std):
             raise ValueError(f"reload_log_std must be finite, got {self.reload_log_std}")
         if not math.isfinite(self.aim_obs_noise_scale) or self.aim_obs_noise_scale < 0.0:
@@ -750,6 +768,10 @@ def _build_run_info(
         "level": level,
         "include_l1_directive": cfg.include_l1_directive,
         "unfreeze_lower_lr_scale": cfg.unfreeze_lower_lr_scale,
+        "lower_kl_coef": cfg.lower_kl_coef,
+        "lower_watch_yaw_reward": cfg.lower_watch_yaw_reward,
+        "lower_move_speed_reward": cfg.lower_move_speed_reward,
+        "l1_target_jump_penalty": cfg.l1_target_jump_penalty,
         "map_name": primary.map_name,
         "maps": [spec.map_name for spec in map_specs],
         "map_digest": map_digest,

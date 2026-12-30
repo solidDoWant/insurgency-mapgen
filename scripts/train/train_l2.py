@@ -21,6 +21,7 @@ from _common import (  # noqa: E402
     EXAM_8V8_MAP_NAMES,
     FIT_MAP_NAMES,
     LATEST_CHECKPOINT_NAME,
+    LOWER_CHECKPOINT_SUBDIR,
     SNAPSHOT_PREFIX,
     SUMMARY_FILENAME,
     ReplayExportHandle,
@@ -35,6 +36,7 @@ from _common import (  # noqa: E402
     parse_csv_names,
     resolve_checkpoint_path,
     resolve_defender_bounds,
+    resolve_nested_lower_checkpoint,
     resolve_pass_checkpoint_name,
     spawn_pass_replay_export,
     summarize_replay_exit_code,
@@ -53,8 +55,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--l0-checkpoint",
         type=Path,
-        required=True,
-        help="Path to the frozen Level-0 checkpoint directory (for example, l0/checkpoints/best).",
+        default=None,
+        help=(
+            "Path to the frozen Level-0 checkpoint directory (e.g. l0/checkpoints/best or "
+            "l1_joint/checkpoints/best/lower). When omitted, automatically resolves "
+            "<l1-checkpoint>/lower if present."
+        ),
     )
     parser.add_argument(
         "--l1-checkpoint",
@@ -153,6 +159,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def resolve_l2_l0_checkpoint(
+    l0_checkpoint: Path | None,
+    l1_checkpoint: Path,
+    *,
+    verify: bool = True,
+) -> Path:
+    """Resolve the L0 checkpoint for L2 training, falling back to ``<l1_checkpoint>/lower``."""
+    if l0_checkpoint is not None:
+        return resolve_checkpoint_path(l0_checkpoint, label="--l0-checkpoint") if verify else l0_checkpoint
+    nested = resolve_nested_lower_checkpoint(l1_checkpoint, l1_checkpoint / LOWER_CHECKPOINT_SUBDIR)
+    if verify:
+        return resolve_checkpoint_path(nested, label="--l0-checkpoint (or <l1-checkpoint>/lower)")
+    return nested
+
+
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     """Construct the serializable execution plan for L2 Team Commander training."""
     fit_names = parse_csv_names(args.fit_maps, FIT_MAP_NAMES)
@@ -163,9 +184,10 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         min_defenders=args.min_defenders,
         max_defenders=args.max_defenders,
     )
+    resolved_l0 = resolve_l2_l0_checkpoint(args.l0_checkpoint, args.l1_checkpoint, verify=False)
     return {
         "level": "level2",
-        "l0_checkpoint": str(args.l0_checkpoint),
+        "l0_checkpoint": str(resolved_l0),
         "l1_checkpoint": str(args.l1_checkpoint),
         "maps_dir": str(args.maps_dir),
         "out_dir": str(args.out_dir),
@@ -251,8 +273,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     resolved_cache = configure_jax_cache(args.cache_dir)
     map_cache_dir = None if resolved_cache is None else resolved_cache / "mapspecs"
 
-    l0_ckpt = resolve_checkpoint_path(args.l0_checkpoint, label="--l0-checkpoint")
     l1_ckpt = resolve_checkpoint_path(args.l1_checkpoint, label="--l1-checkpoint")
+    l0_ckpt = resolve_l2_l0_checkpoint(args.l0_checkpoint, l1_ckpt, verify=True)
     fit_paths = discover_maps(args.maps_dir, plan["fit_maps"])
 
     from mapgen.sim.core.adapters import DenseRewardShaping

@@ -31,7 +31,11 @@ from mapgen.sim.core.checkpoint import (
     load_core_checkpoint,
     save_core_checkpoint,
 )
-from mapgen.sim.core.hierarchy import build_differential_lr_optimizer
+from mapgen.sim.core.hierarchy import (
+    build_differential_lr_optimizer,
+    build_lower_trainer_config,
+    init_joint_train_state,
+)
 from mapgen.sim.core.map_bridge import USE_DEFAULT_WEAPON_STATS, MapSpec, map_spec_from_simmap
 from mapgen.sim.core.map_cache import release_map_spec
 from mapgen.sim.core.scripted_policy import ScriptedPolicyParams
@@ -78,11 +82,13 @@ from mapgen.sim.core.train_runner_config import (
 )
 from mapgen.sim.core.train_runner_loop import (
     _build_level_env,  # noqa: F401
+    _compile_joint_level1_train_steps,
     _compile_map_train_steps,
     _init_map_carry,
     _prepare_core_env,  # noqa: F401
     _prepare_map_envs,
     _run_training_loop,
+    _save_joint_lower_checkpoint,
     _select_map_idx,  # noqa: F401
     _set_stage_phase,
 )
@@ -111,7 +117,7 @@ from mapgen.sim.env_contract import ArraySpec, RolloutCarry
 from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.map import read_sim_map
 from mapgen.sim.rl_norm import DEFAULT_OBS_MIN_STD, obs_min_std_from_meta
-from mapgen.sim.rl_trainer_core import init_train_state
+from mapgen.sim.rl_trainer_core import TrainerConfig, TrainState, init_train_state
 
 
 def _resolve_map_specs(
@@ -138,6 +144,139 @@ def _resolve_map_specs(
     if aim_obs_noise_scale > 0.0:
         return [spec._replace(config=replace(spec.config, aim_obs_noise_scale=aim_obs_noise_scale)) for spec in specs]
     return specs
+
+
+def _validate_joint_unfreeze(
+    level: CoreLevel,
+    cfg: CoreTrainConfig,
+    lower_policy: Any,
+) -> bool:
+    """Validate ``unfreeze_lower_lr_scale`` and return True when joint L0+L1 training is active."""
+    if cfg.unfreeze_lower_lr_scale <= 0.0:
+        return False
+    if level == "level0":
+        raise ValueError("unfreeze_lower_lr_scale > 0.0 is invalid for level0 (no lower policy exists)")
+    if level == "level2":
+        raise NotImplementedError(
+            "unfreeze_lower_lr_scale > 0.0 is not yet implemented for level2 Team Commander; "
+            "set unfreeze_lower_lr_scale=0.0"
+        )
+    if lower_policy is None:
+        raise ValueError("unfreeze_lower_lr_scale > 0.0 for level1 requires lower_checkpoint to be set")
+    if cfg.use_pfsp:
+        raise NotImplementedError("unfreeze_lower_lr_scale > 0.0 is not supported with use_pfsp=True")
+    if cfg.use_her:
+        raise NotImplementedError("unfreeze_lower_lr_scale > 0.0 is not supported with use_her=True")
+    return True
+
+
+def _build_joint_state_with_resume(
+    base_train_state: TrainState,
+    lower_policy: Any,
+    lower_rl_cfg: TrainerConfig,
+    resume_from: Path | None,
+) -> Any:
+    """Initialize :class:`JointTrainState` and restore ``resume_from / 'lower'`` when present."""
+    joint_state = init_joint_train_state(base_train_state, lower_policy, lower_rl_cfg)
+    if resume_from is not None and (resume_from / "lower" / "meta.json").is_file():
+        lower_tmpl = TrainState(
+            params=joint_state.lower_params,
+            opt_state=joint_state.lower_opt_state,
+            obs_stats=lower_policy.obs_norm,
+            popart_state=joint_state.lower_popart_state,
+            carry=joint_state.carry,
+            step=joint_state.step,
+        )
+        loaded_lower = load_core_checkpoint(resume_from / "lower", lower_tmpl)
+        joint_state = joint_state._replace(
+            lower_params=loaded_lower.train_state.params,
+            lower_opt_state=loaded_lower.train_state.opt_state,
+            lower_popart_state=loaded_lower.train_state.popart_state,
+        )
+    return joint_state
+
+
+def _prepare_train_env_and_steps(
+    level: CoreLevel,
+    map_specs: Sequence[MapSpec],
+    cfg: CoreTrainConfig,
+    rl_cfg: TrainerConfig,
+    *,
+    stride: int,
+    k_opp: Any,
+    resolved_npc: NpcPolicyFn | None,
+    track_pickups: bool,
+    lower_policy: Any,
+    l0_policy: Any,
+    is_joint_l1: bool,
+) -> tuple[list[Any], list[Any], list[Any], TrainerConfig | None, list[Any] | None]:
+    """Prepare map envs and optionally pre-compiled joint L0+L1 steps."""
+    if is_joint_l1:
+        assert lower_policy is not None
+        lower_rl_cfg = build_lower_trainer_config(lower_policy, cfg, stride=stride)
+        env_specs, reset_fns, joint_steps = _compile_joint_level1_train_steps(
+            map_specs,
+            lower_policy=lower_policy,
+            rl_cfg=rl_cfg,
+            lower_rl_cfg=lower_rl_cfg,
+            cfg=cfg,
+            stride=stride,
+            resolved_npc=resolved_npc,
+        )
+        return env_specs, reset_fns, [], lower_rl_cfg, joint_steps
+    env_specs, reset_fns, step_fns = _prepare_map_envs(
+        level,
+        map_specs,
+        cfg,
+        rl_cfg,
+        stride=stride,
+        k_opp=k_opp,
+        resolved_npc=resolved_npc,
+        track_pickups=track_pickups,
+        lower_policy=lower_policy,
+        l0_policy=l0_policy,
+    )
+    return env_specs, reset_fns, step_fns, None, None
+
+
+def _init_train_state_and_steps(
+    k_init: Any,
+    env_specs: Sequence[Any],
+    reset_fns: Sequence[Any],
+    step_fns: Sequence[Any],
+    map_specs: Sequence[MapSpec],
+    *,
+    rl_cfg: TrainerConfig,
+    cfg: CoreTrainConfig,
+    loop_key: Any,
+    is_joint_l1: bool,
+    lower_policy: Any,
+    lower_rl_cfg: TrainerConfig | None,
+    joint_train_steps: list[Any] | None,
+) -> tuple[Any, list[Any], list[RolloutCarry] | None, Any, int]:
+    """Initialize or resume train state, compile train steps, and allocate per-map carries."""
+    base_train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
+    start_step = 0
+    if cfg.resume_from is not None:
+        loaded = load_core_checkpoint(cfg.resume_from, base_train_state)
+        base_train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
+    base_train_state = apply_reload_log_std_override(base_train_state, cfg.reload_log_std)
+    if is_joint_l1:
+        assert lower_policy is not None
+        assert lower_rl_cfg is not None
+        assert joint_train_steps is not None
+        train_state: Any = _build_joint_state_with_resume(base_train_state, lower_policy, lower_rl_cfg, cfg.resume_from)
+        train_steps = joint_train_steps
+    else:
+        train_state = base_train_state
+        train_steps = _compile_map_train_steps(env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg)
+    map_carries: list[RolloutCarry] | None = None
+    if len(map_specs) > 1:
+        map_carries = [train_state.carry] + [
+            _init_map_carry(jax.random.fold_in(k_init, i + 1), reset_fns[i], map_specs[i].tables, cfg)
+            for i in range(1, len(map_specs))
+        ]
+    return train_state, train_steps, map_carries, loop_key, start_step
 
 
 def _train_core(
@@ -169,12 +308,13 @@ def _train_core(
         map_cache_dir=cfg.map_cache_dir,
         aim_obs_noise_scale=cfg.aim_obs_noise_scale,
     )
-    num_maps = len(map_specs)
 
     rl_cfg = _resolve_train_rl_config(level, cfg, map_specs[0].config.caps, track_pickups=track_pickups)
     lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(cfg)
+    is_joint_l1 = _validate_joint_unfreeze(level, cfg, lower_policy)
+
     k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
-    env_specs, reset_fns, step_fns = _prepare_map_envs(
+    env_specs, reset_fns, step_fns, lower_rl_cfg, joint_train_steps = _prepare_train_env_and_steps(
         level,
         map_specs,
         cfg,
@@ -185,6 +325,7 @@ def _train_core(
         track_pickups=track_pickups,
         lower_policy=lower_policy,
         l0_policy=l0_policy,
+        is_joint_l1=is_joint_l1,
     )
 
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -224,21 +365,21 @@ def _train_core(
         try:
             _set_stage_phase(beat, run_dir, level, "setup", 0)
 
-            train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
-            start_step = 0
-            if cfg.resume_from is not None:
-                loaded = load_core_checkpoint(cfg.resume_from, train_state)
-                train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
-                last_step = start_step
-            train_state = apply_reload_log_std_override(train_state, cfg.reload_log_std)
-
-            train_steps = _compile_map_train_steps(env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg)
-            map_carries: list[RolloutCarry] | None = None
-            if num_maps > 1:
-                map_carries = [train_state.carry] + [
-                    _init_map_carry(jax.random.fold_in(k_init, i + 1), reset_fns[i], map_specs[i].tables, cfg)
-                    for i in range(1, num_maps)
-                ]
+            train_state, train_steps, map_carries, loop_key, start_step = _init_train_state_and_steps(
+                k_init,
+                env_specs,
+                reset_fns,
+                step_fns,
+                map_specs,
+                rl_cfg=rl_cfg,
+                cfg=cfg,
+                loop_key=loop_key,
+                is_joint_l1=is_joint_l1,
+                lower_policy=lower_policy,
+                lower_rl_cfg=lower_rl_cfg,
+                joint_train_steps=joint_train_steps,
+            )
+            last_step = start_step
 
             end_step = start_step + cfg.iterations
             _set_stage_phase(beat, run_dir, level, "training", start_step)
@@ -260,6 +401,7 @@ def _train_core(
                 ckpt_extra_meta=ckpt_extra_meta,
                 track_pickups=track_pickups,
                 heartbeat=beat,
+                lower_policy=lower_policy,
             )
             last_step = end_step
 
@@ -273,6 +415,13 @@ def _train_core(
                 step=end_step,
                 prng_key=loop_key,
                 extra_meta=ckpt_extra_meta,
+            )
+            _save_joint_lower_checkpoint(
+                latest_ckpt_path,
+                train_state,
+                lower_policy,
+                step=end_step,
+                prng_key=loop_key,
             )
             beat.update(phase="training", step=end_step)
             _write_stages_status(run_dir, level, "passed", end_step)
