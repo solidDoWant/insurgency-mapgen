@@ -900,6 +900,7 @@ def round_result(
         puppet_stuck_episodes=len(puppet_found),
         puppet_stuck_seconds=puppet_seconds,
         puppet_stuck=puppet_found,
+        puppet_stuck_longest=max(puppet_found, key=lambda e: e.seconds, default=None),
         puppet_doors=puppet_doors,
         puppet_racks=count_puppet_racks(round_lines),
         bots=sum(teams.values()),

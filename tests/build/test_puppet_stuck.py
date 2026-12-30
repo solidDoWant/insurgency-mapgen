@@ -28,6 +28,11 @@ def inp(uid: int, t: float, move: str = "point") -> str:
     )
 
 
+def intent(uid: int, t: float, vel: str) -> str:
+    """The line of a puppet that runs an intent: ``move=`` is ``stop`` whatever the intent orders."""
+    return inp(uid, t, "stop").replace(" vel=0.0,0.0,0.0 ", f" vel={vel} ")
+
+
 def pos(uid: int, t: float, x: float, y: float = 0.0) -> str:
     return f"{STAMP}mapgen_telemetry pos uid={uid} team=2 x={x} y={y} z=32.0 pitch=0.0 yaw=0.0 t={t:.2f}"
 
@@ -188,7 +193,9 @@ def test_round_result_lists_episodes_and_doors_and_is_byte_identical() -> None:
     first = round_result(lines, lines, 1.0, "time", obstacles=obstacles)
     second = round_result(lines, lines, 1.0, "time", obstacles=obstacles)
     assert json.dumps(asdict(first), sort_keys=True) == json.dumps(asdict(second), sort_keys=True)
-    assert first.puppet_stuck == [PuppetStuckEpisode(uid=8, start=10.0, seconds=50.0, entity=7, kind="door")]
+    assert first.puppet_stuck == [
+        PuppetStuckEpisode(uid=8, start=10.0, seconds=50.0, entity=7, kind="door", place=[100, 0, 32])
+    ]
     assert first.puppet_doors == PuppetDoors(total=1, modes={"use": 1})
 
 
@@ -219,3 +226,24 @@ def test_a_log_without_a_door_states_line_leaves_the_watched_count_unset() -> No
     _, _, doors = read_puppet_lines([])
     assert doors.watched is None
     assert doors.states is None
+
+
+def test_an_intent_with_a_move_target_is_a_move_order_and_a_stand_order_is_not() -> None:
+    lines: list[str] = []
+    for t in range(61):
+        # uid 8 pushes into a corner, uid 9 is ordered to stand, uid 10 walks.
+        lines += [intent(8, t, "150.0,-60.0,0.0"), intent(9, t, "-0.0,0.0,0.0"), intent(10, t, "200.0,0.0,0.0")]
+        if t % 5 == 0:
+            lines += [pos(8, t, -100.4, 20.6), pos(9, t, 500.0), pos(10, t, 50.0 * t)]
+    result = round_result(lines, lines, 1.0, "time")
+    assert result.puppet_stuck is not None
+    assert [e.uid for e in result.puppet_stuck] == [8]
+    assert result.puppet_stuck_longest == PuppetStuckEpisode(uid=8, start=10.0, seconds=50.0, place=[-100, 21, 32])
+
+
+def test_the_longest_episode_is_the_one_with_the_most_seconds() -> None:
+    lines = second_by_second(8, 20, lambda t: 0.0) + second_by_second(9, 60, lambda t: 300.0)
+    longest = round_result(lines, lines, 1.0, "time").puppet_stuck_longest
+    assert longest is not None
+    assert (longest.uid, longest.seconds, longest.place) == (9, 50.0, [300, 0, 32])
+    assert round_result([], [], 1.0, "time").puppet_stuck_longest is None
