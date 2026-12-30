@@ -839,6 +839,7 @@ def _build_run_info(
         "control_full_team": bool(cfg.control_full_team),
         "randomize_stage": bool(cfg.randomize_stage),
         "cache_stage_prob": float(cfg.cache_stage_prob),
+        "cache_damage_scale": float(cfg.dense_shaping.cache_damage_scale),
         "attacker_frag_stock_max": int(cfg.attacker_frag_stock_max),
         "min_order_hold_ticks": int(cfg.min_order_hold_ticks),
         "randomize_round_clock": bool(cfg.randomize_round_clock),
