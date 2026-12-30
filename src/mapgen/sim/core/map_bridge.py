@@ -16,7 +16,8 @@ public facade over :mod:`mapgen.sim.core.map_bridge_hull`,
 from __future__ import annotations
 
 import gc
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -153,6 +154,7 @@ from mapgen.sim.core.sight import DEFAULT_FULL_LIGHT
 from mapgen.sim.core.state import (
     DEFAULT_AGENTS,
     DEFAULT_RAYS,
+    NO_INDEX,
     BucketCaps,
     SimConfig,
     SimStaticTables,
@@ -576,6 +578,175 @@ def map_spec_from_simmap(
     )
 
 
+def _pad_nd_jax(
+    arr: jax.Array,
+    target_shape: tuple[int, ...],
+    *,
+    fill_value: float | int | bool,
+) -> jax.Array:
+    """Pad a JAX array along each axis up to ``target_shape`` with ``fill_value``."""
+    cur = tuple(int(d) for d in arr.shape)
+    if cur == target_shape:
+        return arr
+    pad_width = [(0, t - c) for c, t in zip(cur, target_shape, strict=True)]
+    return jnp.pad(arr, pad_width, mode="constant", constant_values=fill_value).astype(arr.dtype)
+
+
+def _pad_optional_table_field(
+    tables_list: Sequence[SimStaticTables],
+    attr: str,
+    *,
+    fill_value: float | int | bool,
+    min_shape: tuple[int, ...] | None = None,
+) -> list[jax.Array | None]:
+    """Pad an optional ``SimStaticTables`` array field across maps to its common max shape."""
+    vals = [getattr(t, attr) for t in tables_list]
+    if any(v is None for v in vals):
+        return vals
+    ndims = {int(v.ndim) for v in vals}
+    if len(ndims) != 1:
+        return vals
+    ndim = next(iter(ndims))
+    target = tuple(
+        max([int(v.shape[ax]) for v in vals] + ([int(min_shape[ax])] if min_shape is not None else []))
+        for ax in range(ndim)
+    )
+    return [_pad_nd_jax(v, target, fill_value=fill_value) for v in vals]
+
+
+def _pad_sight_bvh_list(tables_list: Sequence[SimStaticTables]) -> list[SightBVH | None]:
+    """Pad ``SightBVH`` node and leaf arrays across maps with inert ``-1`` escape pointers."""
+    bvhs: list[SightBVH | None] = [t.sight_bvh for t in tables_list]
+    if any(b is None for b in bvhs):
+        return bvhs
+    concrete = [b for b in bvhs if b is not None]
+    max_nodes = max(int(b.bmin.shape[0]) for b in concrete)
+    max_leaves = max(int(b.leaf_v0.shape[0]) for b in concrete)
+    leaf_size = int(concrete[0].leaf_v0.shape[1])
+    out: list[SightBVH | None] = []
+    for b in concrete:
+        out.append(
+            SightBVH(
+                origin=b.origin,
+                bmin=_pad_nd_jax(b.bmin, (max_nodes, 3), fill_value=0.0),
+                bmax=_pad_nd_jax(b.bmax, (max_nodes, 3), fill_value=0.0),
+                miss_next=_pad_nd_jax(b.miss_next, (max_nodes,), fill_value=NO_INDEX),
+                leaf_idx=_pad_nd_jax(b.leaf_idx, (max_nodes,), fill_value=NO_INDEX),
+                leaf_v0=_pad_nd_jax(b.leaf_v0, (max_leaves, leaf_size, 3), fill_value=0.0),
+                leaf_e1=_pad_nd_jax(b.leaf_e1, (max_leaves, leaf_size, 3), fill_value=0.0),
+                leaf_e2=_pad_nd_jax(b.leaf_e2, (max_leaves, leaf_size, 3), fill_value=0.0),
+            )
+        )
+    return out
+
+
+def pad_map_specs_to_common_shape(
+    map_specs: Sequence[MapSpec],
+    *,
+    unify_rules: bool = False,
+) -> list[MapSpec]:
+    """Pad ``SimStaticTables`` and ``BucketCaps`` across maps to a common max shape.
+
+    Allows multi-map training loops to share a single compiled XLA executable across all maps
+    instead of compiling one executable per map geometry shape. Padding uses strictly inert
+    sentinels (``NO_INDEX``, ``inf``, ``False``, ``NaN`` floor cells, ``-CELL`` SDF walls,
+    and unreachable ``-1`` BVH nodes) so simulation outputs are bit-identical.
+    """
+    specs = list(map_specs)
+    if len(specs) <= 1:
+        return specs
+
+    tables_list = [s.tables for s in specs]
+    max_caps = BucketCaps(
+        areas=max(s.config.caps.areas for s in specs),
+        edges=max(s.config.caps.edges for s in specs),
+        doors=max(s.config.caps.doors for s in specs),
+        breakables=max(s.config.caps.breakables for s in specs),
+        agents=max(s.config.caps.agents for s in specs),
+        ordnance=max(s.config.caps.ordnance for s in specs),
+        smoke=max(s.config.caps.smoke for s in specs),
+        fire=max(s.config.caps.fire for s in specs),
+        rays=max(s.config.caps.rays for s in specs),
+        pickups=max(s.config.caps.pickups for s in specs),
+    )
+
+    hull_grids = _pad_optional_table_field(tables_list, "hull_grid", fill_value=float("nan"))
+    hull_frees = _pad_optional_table_field(tables_list, "hull_free", fill_value=float("nan"))
+    sdf_stands = _pad_optional_table_field(tables_list, "hull_sdf_stand", fill_value=-float(CELL))
+    sdf_crouches = _pad_optional_table_field(tables_list, "hull_sdf_crouch", fill_value=-float(CELL))
+    sight_grids = _pad_optional_table_field(tables_list, "sight_grid", fill_value=False)
+    sight_tables = _pad_optional_table_field(
+        tables_list, "sight_table", fill_value=False, min_shape=(max_caps.areas, max_caps.areas)
+    )
+    obj_zones = _pad_optional_table_field(tables_list, "objective_zones", fill_value=0.0)
+    spawn_zones = _pad_optional_table_field(tables_list, "spawn_zones", fill_value=0.0)
+    resupply_zones = _pad_optional_table_field(tables_list, "resupply_zones", fill_value=0.0)
+    door_bounds = _pad_optional_table_field(tables_list, "door_bounds", fill_value=0.0, min_shape=(max_caps.doors, 6))
+    door_valid = _pad_optional_table_field(tables_list, "door_valid", fill_value=False, min_shape=(max_caps.doors,))
+    door_openable = _pad_optional_table_field(
+        tables_list, "door_player_openable", fill_value=False, min_shape=(max_caps.doors,)
+    )
+    brk_bounds = _pad_optional_table_field(
+        tables_list, "breakable_bounds", fill_value=0.0, min_shape=(max_caps.breakables, 6)
+    )
+    brk_kind = _pad_optional_table_field(tables_list, "breakable_kind", fill_value=0, min_shape=(max_caps.breakables,))
+    brk_valid = _pad_optional_table_field(
+        tables_list, "breakable_valid", fill_value=False, min_shape=(max_caps.breakables,)
+    )
+    bvhs = _pad_sight_bvh_list(tables_list)
+    spawn_points = _pad_optional_table_field(tables_list, "spawn_points", fill_value=0.0)
+    obj_area_idx = _pad_optional_table_field(tables_list, "objective_area_idx", fill_value=NO_INDEX)
+    obj_area_mask = _pad_optional_table_field(
+        tables_list, "objective_area_mask", fill_value=False, min_shape=(1, max_caps.areas)
+    )
+    area_lights = _pad_optional_table_field(
+        tables_list, "area_light", fill_value=float(DEFAULT_FULL_LIGHT), min_shape=(max_caps.areas,)
+    )
+
+    max_stages = max(s.rules.num_stages for s in specs)
+    unified_rules = (
+        replace(specs[0].rules, num_stages=max_stages, stage_is_cache=(False,) * max_stages) if unify_rules else None
+    )
+
+    padded: list[MapSpec] = []
+    for i, spec in enumerate(specs):
+        t = spec.tables
+        new_tables = t._replace(
+            area_centers=_pad_nd_jax(t.area_centers, (max_caps.areas, 3), fill_value=0.0),
+            area_rects=_pad_nd_jax(t.area_rects, (max_caps.areas, 4), fill_value=0.0),
+            area_heights=_pad_nd_jax(t.area_heights, (max_caps.areas, 2), fill_value=0.0),
+            edge_src=_pad_nd_jax(t.edge_src, (max_caps.edges,), fill_value=NO_INDEX),
+            edge_dst=_pad_nd_jax(t.edge_dst, (max_caps.edges,), fill_value=NO_INDEX),
+            edge_flags=_pad_nd_jax(t.edge_flags, (max_caps.edges,), fill_value=0),
+            walk_next=_pad_nd_jax(t.walk_next, (max_caps.areas, max_caps.areas), fill_value=NO_INDEX),
+            walk_dist=_pad_nd_jax(t.walk_dist, (max_caps.areas, max_caps.areas), fill_value=float("inf")),
+            hull_grid=hull_grids[i],
+            hull_free=hull_frees[i],
+            hull_sdf_stand=sdf_stands[i],
+            hull_sdf_crouch=sdf_crouches[i],
+            sight_grid=sight_grids[i],
+            sight_table=sight_tables[i],
+            objective_zones=obj_zones[i],
+            spawn_zones=spawn_zones[i],
+            resupply_zones=resupply_zones[i],
+            door_bounds=door_bounds[i],
+            door_valid=door_valid[i],
+            door_player_openable=door_openable[i],
+            breakable_bounds=brk_bounds[i],
+            breakable_kind=brk_kind[i],
+            breakable_valid=brk_valid[i],
+            sight_bvh=bvhs[i],
+            spawn_points=spawn_points[i],
+            objective_area_idx=obj_area_idx[i],
+            objective_area_mask=obj_area_mask[i],
+            area_light=area_lights[i],
+        )
+        new_cfg = replace(spec.config, caps=max_caps)
+        new_rules = spec.rules if unified_rules is None else unified_rules
+        padded.append(spec._replace(tables=new_tables, config=new_cfg, rules=new_rules))
+    return padded
+
+
 __all__ = [
     "DEFAULT_LAUNCHER_TABLE_PATH",
     "DEFAULT_MAX_ALL_PAIRS_AREAS",
@@ -599,5 +770,6 @@ __all__ = [
     "load_blocked_links_sidecar",
     "map_spec_from_simmap",
     "map_spec_from_world",
+    "pad_map_specs_to_common_shape",
     "resolve_weapon_stats_doc",
 ]

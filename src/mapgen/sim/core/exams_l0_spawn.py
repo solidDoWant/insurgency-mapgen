@@ -30,7 +30,9 @@ from mapgen.sim.core.state import (
     MAX_SPARE_MAGS,
     STANCE_CROUCH,
     STANCE_PRONE,
+    TEAM_INSURGENT,
     TEAM_NONE,
+    TEAM_SECURITY,
     AgentState,
     SimConfig,
     SimState,
@@ -142,14 +144,16 @@ def _build_engagement_pair_masks(
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Build ``(pair_diff, pair_in_range, pair_vis_in_range, pair_occ_in_range, pair_vis_long)`` masks."""
     area_cap = int(area_valid.shape[-1])
+    lo_f = jnp.asarray(lo, dtype=jnp.float32)
+    hi_f = jnp.asarray(hi, dtype=jnp.float32)
     pair_valid = area_valid[:, :, None] & area_valid[:, None, :]
     eye = jnp.eye(area_cap, dtype=jnp.bool_)[None, :, :]
     pair_diff = pair_valid & (~eye) & jnp.isfinite(walk_dist)
-    pair_in_range = pair_diff & (walk_dist >= jnp.float32(lo)) & (walk_dist <= jnp.float32(hi))
+    pair_in_range = pair_diff & (walk_dist >= lo_f) & (walk_dist <= hi_f)
     pair_vis_in_range = pair_in_range & sight_b if sight_b is not None else jnp.zeros_like(pair_in_range)
     pair_occ_in_range = pair_in_range & (~sight_b) if sight_b is not None else jnp.zeros_like(pair_in_range)
-    long_lo = jnp.maximum(jnp.float32(lo), jnp.float32(_LONG_RANGE_MIN_DIST))
-    long_hi = jnp.minimum(jnp.float32(hi), jnp.float32(_LONG_RANGE_MAX_DIST))
+    long_lo = jnp.maximum(lo_f, jnp.float32(_LONG_RANGE_MIN_DIST))
+    long_hi = jnp.minimum(hi_f, jnp.float32(_LONG_RANGE_MAX_DIST))
     pair_vis_long = (
         pair_vis_in_range & (long_lo <= long_hi) & (walk_dist >= long_lo) & (walk_dist <= long_hi)
         if sight_b is not None
@@ -326,15 +330,21 @@ def _sample_combat_view_angles(
     batch_size, num_agents = state.agents.alive.shape
     k_aim, k_off_m, k_off_y, k_off_p = jax.random.split(key, 4)
     base_yaw, base_pitch = _look_angles_toward(new_pos, look_target)
-    yaw_jit = jax.random.uniform(
-        k_aim,
-        (batch_size, num_agents),
-        dtype=jnp.float32,
-        minval=-aim_jitter_deg,
-        maxval=aim_jitter_deg,
+    jitter_f = jnp.asarray(aim_jitter_deg, dtype=jnp.float32)
+    yaw_jit = (
+        jax.random.uniform(
+            k_aim,
+            (batch_size, num_agents),
+            dtype=jnp.float32,
+            minval=-1.0,
+            maxval=1.0,
+        )
+        * jitter_f
     )
     aligned_yaw = wrap_yaw(base_yaw + yaw_jit)
-    is_off_axis = jax.random.uniform(k_off_m, (batch_size,), dtype=jnp.float32) < jnp.float32(off_axis_prob)
+    is_off_axis = jax.random.uniform(k_off_m, (batch_size,), dtype=jnp.float32) < jnp.asarray(
+        off_axis_prob, dtype=jnp.float32
+    )
     rand_yaw = jax.random.uniform(k_off_y, (batch_size,), dtype=jnp.float32, minval=-180.0, maxval=180.0)
     rand_pitch = jax.random.uniform(
         k_off_p,
@@ -346,17 +356,20 @@ def _sample_combat_view_angles(
     apply_off_axis = is_ctrl & is_off_axis[:, None]
     target_yaw = jnp.where(apply_off_axis, rand_yaw[:, None], aligned_yaw)
     target_pitch = jnp.where(apply_off_axis, rand_pitch[:, None], base_pitch)
-    k_ps_m, k_ps_s = jax.random.split(jax.random.fold_in(key, 1), 2)
-    is_pitch_stop = jax.random.uniform(k_ps_m, (batch_size,), dtype=jnp.float32) < jnp.float32(pitch_stop_prob)
-    ps_sign = jnp.where(
-        jax.random.uniform(k_ps_s, (batch_size,), dtype=jnp.float32) < jnp.float32(0.5),
-        jnp.float32(-1.0),
-        jnp.float32(1.0),
-    )
-    pitch_stop_val = ps_sign * jnp.float32(_PITCH_STOP_DEG)
-    apply_pitch_stop = is_ctrl & is_pitch_stop[:, None]
-    target_yaw = jnp.where(apply_pitch_stop, aligned_yaw, target_yaw)
-    target_pitch = jnp.where(apply_pitch_stop, pitch_stop_val[:, None], target_pitch)
+    if isinstance(pitch_stop_prob, jax.Array) or pitch_stop_prob > 0.0:
+        k_ps_m, k_ps_s = jax.random.split(jax.random.fold_in(key, 1), 2)
+        is_pitch_stop = jax.random.uniform(k_ps_m, (batch_size,), dtype=jnp.float32) < jnp.asarray(
+            pitch_stop_prob, dtype=jnp.float32
+        )
+        ps_sign = jnp.where(
+            jax.random.uniform(k_ps_s, (batch_size,), dtype=jnp.float32) < jnp.float32(0.5),
+            jnp.float32(-1.0),
+            jnp.float32(1.0),
+        )
+        pitch_stop_val = ps_sign * jnp.float32(_PITCH_STOP_DEG)
+        apply_pitch_stop = is_ctrl & is_pitch_stop[:, None]
+        target_yaw = jnp.where(apply_pitch_stop, aligned_yaw, target_yaw)
+        target_pitch = jnp.where(apply_pitch_stop, pitch_stop_val[:, None], target_pitch)
     new_yaw = jnp.where(active_duelists, target_yaw, state.agents.yaw).astype(jnp.float32)
     new_pitch = jnp.where(active_duelists, target_pitch, state.agents.pitch).astype(jnp.float32)
     return new_yaw, new_pitch
@@ -659,24 +672,40 @@ def _select_combat_team_masks(
     raw_ally: jax.Array,
     raw_enemy: jax.Array,
     *,
-    num_allies: int | None,
-    num_enemies: int | None,
-    randomize_team_sizes: bool,
+    num_allies: int | jax.Array | None,
+    num_enemies: int | jax.Array | None,
+    randomize_team_sizes: bool | jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
     """Select active ``(keep_ally[B, A], keep_enemy[B, A])`` masks, optionally sampling team sizes per lane."""
     ally_rank = jnp.cumsum(raw_ally.astype(jnp.int32), axis=1)
     enemy_rank = jnp.cumsum(raw_enemy.astype(jnp.int32), axis=1)
-    if not randomize_team_sizes:
-        keep_ally = raw_ally & (ally_rank <= jnp.int32(num_allies)) if num_allies is not None else raw_ally
-        keep_enemy = raw_enemy & (enemy_rank <= jnp.int32(num_enemies)) if num_enemies is not None else raw_enemy
-        return keep_ally, keep_enemy
+    if num_allies is None:
+        fixed_ally = raw_ally
+    else:
+        na_i = jnp.asarray(num_allies, dtype=jnp.int32)
+        fixed_ally = raw_ally & jnp.where(na_i >= jnp.int32(0), ally_rank <= na_i, jnp.bool_(True))
+    if num_enemies is None:
+        fixed_enemy = raw_enemy
+    else:
+        ne_i = jnp.asarray(num_enemies, dtype=jnp.int32)
+        fixed_enemy = raw_enemy & jnp.where(ne_i >= jnp.int32(0), enemy_rank <= ne_i, jnp.bool_(True))
+    if not isinstance(randomize_team_sizes, jax.Array) and not randomize_team_sizes:
+        return fixed_ally, fixed_enemy
 
     batch_size = int(raw_ally.shape[0])
     k_ally, k_enemy = jax.random.split(jax.random.fold_in(key, 3), 2)
     avail_allies = jnp.sum(raw_ally.astype(jnp.int32), axis=1)
     avail_enemies = jnp.sum(raw_enemy.astype(jnp.int32), axis=1)
-    max_allies = jnp.minimum(avail_allies, jnp.int32(num_allies)) if num_allies is not None else avail_allies
-    max_enemies = jnp.minimum(avail_enemies, jnp.int32(num_enemies)) if num_enemies is not None else avail_enemies
+    if num_allies is None:
+        max_allies = avail_allies
+    else:
+        na_i = jnp.asarray(num_allies, dtype=jnp.int32)
+        max_allies = jnp.where(na_i >= jnp.int32(0), jnp.minimum(avail_allies, na_i), avail_allies)
+    if num_enemies is None:
+        max_enemies = avail_enemies
+    else:
+        ne_i = jnp.asarray(num_enemies, dtype=jnp.int32)
+        max_enemies = jnp.where(ne_i >= jnp.int32(0), jnp.minimum(avail_enemies, ne_i), avail_enemies)
 
     u_ally = jax.random.uniform(k_ally, (batch_size,), dtype=jnp.float32, minval=0.0, maxval=1.0)
     lane_allies = jnp.clip(
@@ -692,7 +721,12 @@ def _select_combat_team_masks(
         min_enemies,
         max_enemies,
     )
-    return raw_ally & (ally_rank <= lane_allies[:, None]), raw_enemy & (enemy_rank <= lane_enemies[:, None])
+    rand_ally = raw_ally & (ally_rank <= lane_allies[:, None])
+    rand_enemy = raw_enemy & (enemy_rank <= lane_enemies[:, None])
+    if isinstance(randomize_team_sizes, jax.Array):
+        use_rand = randomize_team_sizes.astype(jnp.bool_)
+        return jnp.where(use_rand, rand_ally, fixed_ally), jnp.where(use_rand, rand_enemy, fixed_enemy)
+    return rand_ally, rand_enemy
 
 
 def _compute_lane_delay_ticks_np(batch_size: int, max_contact_delay_ticks: int) -> np.ndarray:
@@ -704,6 +738,14 @@ def _compute_lane_delay_ticks_np(batch_size: int, max_contact_delay_ticks: int) 
     return (
         (np.arange(batch_size, dtype=np.int32) * np.int32(max_contact_delay_ticks)) // np.int32(batch_size - 1)
     ).astype(np.int32)
+
+
+def _compute_lane_delay_ticks_jax(batch_size: int, max_contact_delay_ticks: int | jax.Array) -> jax.Array:
+    """Pure-JAX stratified uniform per-lane contact delay ticks in ``[0, max_contact_delay_ticks]``."""
+    delay = jnp.maximum(jnp.asarray(max_contact_delay_ticks, dtype=jnp.int32), jnp.int32(0))
+    if batch_size <= 1:
+        return jnp.full((batch_size,), delay, dtype=jnp.int32)
+    return ((jnp.arange(batch_size, dtype=jnp.int32) * delay) // jnp.int32(batch_size - 1)).astype(jnp.int32)
 
 
 def _mask_sim_action_idle(action: SimAction, idle_mask: jax.Array) -> SimAction:
@@ -768,14 +810,15 @@ def _place_combat_enemies(
     hi: float | jax.Array,
     occluded_prob: float | jax.Array,
     long_range_prob: float | jax.Array,
-    scatter_enemies: bool,
+    scatter_enemies: bool | jax.Array,
     force_occluded_mask: jax.Array | None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Return ``(enemy_pos[B, A, 3], enemy_area_ba[B, A], ctrl_look_target[B, 3])``."""
     batch_size, num_agents = is_enemy.shape
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)
-    if scatter_enemies:
-        enemy_areas = _select_scattered_enemy_areas(
+    is_dynamic_scatter = isinstance(scatter_enemies, jax.Array)
+    if is_dynamic_scatter or scatter_enemies:
+        enemy_areas_sc = _select_scattered_enemy_areas(
             jax.random.fold_in(key, 4),
             ctrl_area,
             walk_dist,
@@ -789,12 +832,14 @@ def _place_combat_enemies(
             long_range_prob=long_range_prob,
             force_occluded_mask=force_occluded_mask,
         )
-        enemy_centers_ba = centers[b_idx[:, None], enemy_areas, :]
-        enemy_rects_ba = rects[b_idx[:, None], enemy_areas, :]
-        enemy_xy = _clamp_xy_to_rect(enemy_centers_ba[..., :2] + jitter_xy, enemy_rects_ba)
-        enemy_pos = jnp.concatenate([enemy_xy, enemy_centers_ba[..., 2:3]], axis=-1)
+        enemy_centers_ba = centers[b_idx[:, None], enemy_areas_sc, :]
+        enemy_rects_ba = rects[b_idx[:, None], enemy_areas_sc, :]
+        enemy_xy_sc = _clamp_xy_to_rect(enemy_centers_ba[..., :2] + jitter_xy, enemy_rects_ba)
+        enemy_pos_sc = jnp.concatenate([enemy_xy_sc, enemy_centers_ba[..., 2:3]], axis=-1)
         first_enemy_idx = jnp.argmax(is_enemy, axis=1)
-        return enemy_pos, enemy_areas, enemy_centers_ba[b_idx, first_enemy_idx, :]
+        ctrl_look_sc = enemy_centers_ba[b_idx, first_enemy_idx, :]
+        if not is_dynamic_scatter:
+            return enemy_pos_sc, enemy_areas_sc, ctrl_look_sc
 
     enemy_center = centers[b_idx, enemy_area, :]
     enemy_rect = rects[b_idx, enemy_area, :]
@@ -803,7 +848,78 @@ def _place_combat_enemies(
         [enemy_xy, jnp.broadcast_to(enemy_center[:, None, 2:3], (batch_size, num_agents, 1))], axis=-1
     )
     enemy_area_ba = jnp.broadcast_to(enemy_area[:, None], (batch_size, num_agents))
+    if is_dynamic_scatter:
+        use_sc = scatter_enemies.astype(jnp.bool_)
+        return (
+            jnp.where(use_sc, enemy_pos_sc, enemy_pos),
+            jnp.where(use_sc, enemy_areas_sc, enemy_area_ba),
+            jnp.where(use_sc, ctrl_look_sc, enemy_center),
+        )
     return enemy_pos, enemy_area_ba, enemy_center
+
+
+def _promote_spare_allies_to_enemies(
+    team: jax.Array,
+    ctrl_team: jax.Array,
+    raw_ally: jax.Array,
+    raw_enemy: jax.Array,
+    *,
+    num_allies: int | jax.Array | None,
+    num_enemies: int | jax.Array | None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Promote excess unused ally slots to enemy team when compact ``caps.agents`` needs more enemies."""
+    num_agents = int(team.shape[1])
+    enemy_team = jnp.where(
+        ctrl_team == jnp.int8(TEAM_SECURITY),
+        jnp.int8(TEAM_INSURGENT),
+        jnp.int8(TEAM_SECURITY),
+    )
+    req_enemies_cap = jnp.int32(0) if num_enemies is None else jnp.maximum(jnp.asarray(num_enemies, dtype=jnp.int32), 0)
+    req_allies_cap = (
+        jnp.int32(num_agents)
+        if num_allies is None
+        else jnp.where(
+            jnp.asarray(num_allies, dtype=jnp.int32) >= jnp.int32(0),
+            jnp.asarray(num_allies, dtype=jnp.int32),
+            jnp.int32(num_agents),
+        )
+    )
+    avail_enemies = jnp.sum(raw_enemy.astype(jnp.int32), axis=1, keepdims=True)
+    need_extra = jnp.maximum(req_enemies_cap - avail_enemies, jnp.int32(0))
+    spare_ally = raw_ally & (jnp.cumsum(raw_ally.astype(jnp.int32), axis=1) > req_allies_cap)
+    promote = spare_ally & (jnp.cumsum(spare_ally.astype(jnp.int32), axis=1) <= need_extra)
+    return jnp.where(promote, enemy_team, team).astype(jnp.int8), raw_ally & (~promote), raw_enemy | promote
+
+
+def _maybe_randomize_initial_state(
+    key: PRNGKey,
+    agents: AgentState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    is_ctrl: jax.Array,
+    controlled_agent: int,
+    randomize_initial_state: bool | jax.Array,
+) -> tuple[AgentState, jax.Array | None, jax.Array | None]:
+    """Optionally apply uniform initial-state randomization (supporting traced ``jax.Array`` flags)."""
+    if not isinstance(randomize_initial_state, jax.Array) and not randomize_initial_state:
+        return agents, None, None
+    rand_agents, r_supp, r_supp_hold = _apply_uniform_initial_state_randomization(
+        jax.random.fold_in(key, 2),
+        agents,
+        tables,
+        config,
+        is_ctrl=is_ctrl,
+        controlled_agent=controlled_agent,
+    )
+    if isinstance(randomize_initial_state, jax.Array):
+        use_rand = randomize_initial_state.astype(jnp.bool_)
+        return (
+            jax.tree.map(lambda r, b: jnp.where(use_rand, r, b), rand_agents, agents),
+            jnp.where(use_rand, r_supp, jnp.zeros_like(r_supp)),
+            jnp.where(use_rand, r_supp_hold, jnp.zeros_like(r_supp_hold)),
+        )
+    return rand_agents, r_supp, r_supp_hold
 
 
 def _reposition_for_combat(
@@ -818,16 +934,16 @@ def _reposition_for_combat(
     aim_jitter_deg: float | jax.Array,
     enemy_spawn_jitter: float | jax.Array,
     max_ticks: int | jax.Array,
-    num_allies: int | None = 0,
-    num_enemies: int | None = 1,
+    num_allies: int | jax.Array | None = 0,
+    num_enemies: int | jax.Array | None = 1,
     off_axis_prob: float | jax.Array = 0.5,
     occluded_prob: float | jax.Array = 0.25,
     low_ammo_prob: float | jax.Array = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float | jax.Array = _DEFAULT_LONG_RANGE_PROB,
     pitch_stop_prob: float | jax.Array = 0.0,
-    randomize_initial_state: bool = False,
-    randomize_team_sizes: bool = False,
-    scatter_enemies: bool = False,
+    randomize_initial_state: bool | jax.Array = False,
+    randomize_team_sizes: bool | jax.Array = False,
+    scatter_enemies: bool | jax.Array = False,
     force_occluded_mask: jax.Array | None = None,
 ) -> tuple[SimState, jax.Array]:
     """Reposition active duelists to walkable engagement-range areas and refresh tick-0 perception."""
@@ -857,7 +973,14 @@ def _reposition_for_combat(
 
     agent_idx = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
     is_ctrl = raw_ctrl_team & (agent_idx == jnp.int32(controlled_agent))
-    raw_ally = raw_ctrl_team & (~is_ctrl)
+    new_team, raw_ally, raw_enemy = _promote_spare_allies_to_enemies(
+        state.agents.team,
+        ctrl_team,
+        raw_ctrl_team & (~is_ctrl),
+        raw_enemy,
+        num_allies=num_allies,
+        num_enemies=num_enemies,
+    )
     keep_ally, keep_enemy = _select_combat_team_masks(
         key,
         raw_ally,
@@ -947,10 +1070,9 @@ def _reposition_for_combat(
             max_step_up=float(STEP_HEIGHT),
             body_height=body_h_stand,
         )
-        fits_both = fits_pos & fits_settled
         snapped_pos = jnp.concatenate([new_pos[..., :2], sup_z[..., None]], axis=-1)
         new_pos = jnp.where(
-            (keep_mask & (~fits_both))[..., None],
+            (keep_mask & (~(fits_pos & fits_settled)))[..., None],
             fallback_pos,
             jnp.where(keep_mask[..., None], snapped_pos, new_pos),
         ).astype(jnp.float32)
@@ -975,20 +1097,18 @@ def _reposition_for_combat(
         health=new_health,
         alive=new_alive,
         area_idx=new_area,
+        team=new_team,
         active_mask=new_active_mask,
     )
-    rand_supp: jax.Array | None = None
-    rand_supp_hold: jax.Array | None = None
-    if randomize_initial_state:
-        k_init_rand = jax.random.fold_in(key, 2)
-        agents, rand_supp, rand_supp_hold = _apply_uniform_initial_state_randomization(
-            k_init_rand,
-            agents,
-            tables,
-            config,
-            is_ctrl=is_ctrl,
-            controlled_agent=controlled_agent,
-        )
+    agents, rand_supp, rand_supp_hold = _maybe_randomize_initial_state(
+        key,
+        agents,
+        tables,
+        config,
+        is_ctrl=is_ctrl,
+        controlled_agent=controlled_agent,
+        randomize_initial_state=randomize_initial_state,
+    )
     new_weapon = _apply_low_ammo_reset(
         k_ammo,
         state._replace(agents=agents),
