@@ -684,8 +684,8 @@ Some level-1 models have inputs for the orders of a level 2. Without a level 2 t
   request comes. The memory and the orders stay.
 - A new order replaces the old one at the first decision. After that it can only do so at a decision whose tick is a
   multiple of 50. The files of the model can name another number (`min_order_hold_ticks`). The model can also keep its
-  orders. The gate is the function of the simulator. After a gap in the requests, the first decision opens the gate if
-  the simulator opens it in that time.
+  orders. The gate is the function of the simulator. A gap in the requests can hide such a
+  decision. In that case the first decision after the gap opens the gate.
 - The input of the model and the decoding of its orders are the functions of the simulator.
 - The team is the list `team_members` of the request. Without the list, the team is the puppets that report, plus those
   that reported before, as dead.
