@@ -21,11 +21,13 @@ from mapgen.sim.core.exams_metrics import (
     _ExamBatchOut,
     _metrics_from_batch_out,
 )
+from mapgen.sim.core.explosives import sample_kit_frag_stock
 from mapgen.sim.core.hierarchy_joint import build_lower_trainer_config
 from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH, ObjectiveRules
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
 from mapgen.sim.core.step import randomize_episode_stage, sim_reset
 from mapgen.sim.core.train_runner import CoreTrainConfig, default_training_map_spec
+from mapgen.sim.core.train_runner_config import _build_checkpoint_extra_meta
 
 
 def _zero_step_info(batch_size: int, num_agents: int) -> dict[str, jax.Array]:
@@ -294,3 +296,51 @@ def test_randomize_episode_stage_cache_stage_prob_curriculum() -> None:
     )
     assert set(np.asarray(fallback.objectives.stage).tolist()) == {0, 1, 2, 3}
     np.testing.assert_allclose(np.asarray(fallback.objectives.cache_health), 0.0, atol=1e-5)
+
+
+def test_attacker_frag_stock_max_and_min_order_hold_ticks_meta() -> None:
+    """attacker_frag_stock_max=2 samples {0,1,2} with Support slot 6 <= 1; 0 keeps legacy; meta stores hold ticks."""
+    spec = default_training_map_spec(num_agents=16, num_rays=8)
+    teams = jnp.broadcast_to(
+        jnp.asarray([TEAM_SECURITY] * 8 + [TEAM_INSURGENT] * 8, dtype=jnp.int8)[None, :],
+        (256, 16),
+    )
+
+    stock_max2 = np.asarray(
+        sample_kit_frag_stock(
+            jax.random.PRNGKey(19),
+            teams,
+            spec.tables,
+            attacking_team=TEAM_SECURITY,
+            attacker_frag_stock_max=2,
+        )
+    )
+    # Non-Support attackers (slots 0..5, 7) cover {0, 1, 2}.
+    non_support_att = np.concatenate([stock_max2[:, :6], stock_max2[:, 7:8]], axis=-1)
+    assert set(non_support_att.ravel().tolist()) == {0, 1, 2}
+    # Support slot 6 is capped at 1 -> {0, 1}.
+    assert set(stock_max2[:, 6].tolist()) == {0, 1}
+
+    # attacker_frag_stock_max=0 preserves legacy kit_shares.json (0 or 1, never 2).
+    stock_legacy = np.asarray(
+        sample_kit_frag_stock(
+            jax.random.PRNGKey(19),
+            teams,
+            spec.tables,
+            attacking_team=TEAM_SECURITY,
+            attacker_frag_stock_max=0,
+        )
+    )
+    assert set(stock_legacy[:, :8].ravel().tolist()).issubset({0, 1})
+
+    # ObjectiveRules & CoreTrainConfig reject negative attacker_frag_stock_max.
+    with pytest.raises(ValueError, match="attacker_frag_stock_max"):
+        ObjectiveRules(attacker_frag_stock_max=-1)
+    with pytest.raises(ValueError, match="attacker_frag_stock_max"):
+        CoreTrainConfig(attacker_frag_stock_max=-1)
+
+    # Checkpoint extra_meta persists min_order_hold_ticks and attacker_frag_stock_max.
+    cfg = CoreTrainConfig(min_order_hold_ticks=75, attacker_frag_stock_max=2)
+    extra = _build_checkpoint_extra_meta([spec], stride=10, max_ticks=6000, level="level2", cfg=cfg)
+    assert extra["min_order_hold_ticks"] == 75
+    assert extra["attacker_frag_stock_max"] == 2

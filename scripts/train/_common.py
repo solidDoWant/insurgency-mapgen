@@ -210,6 +210,7 @@ def load_map_specs_with_rules(
     map_cache_dir: Path | None = None,
     counterattack_disable: bool | None = None,
     capture_respawns: bool | None = None,
+    attacker_frag_stock_max: int | None = None,
 ) -> list[MapSpec]:
     """Load cached :class:`MapSpec` instances and apply optional :class:`ObjectiveRules` overrides."""
     from mapgen.sim.core.map_bridge import map_spec_from_simmap
@@ -232,6 +233,8 @@ def load_map_specs_with_rules(
             rule_updates["counterattack_disable"] = bool(counterattack_disable)
         if capture_respawns is not None:
             rule_updates["capture_respawns"] = bool(capture_respawns)
+        if attacker_frag_stock_max is not None:
+            rule_updates["attacker_frag_stock_max"] = int(attacker_frag_stock_max)
         if rule_updates:
             spec = spec._replace(rules=dataclasses.replace(spec.rules, **rule_updates))
         specs.append(spec)
@@ -497,6 +500,7 @@ class ExamBaselineCache:
                 "kind": "team",
                 "maps": [spec.map_name for spec in map_specs],
                 "counterattack_disable": [bool(spec.rules.counterattack_disable) for spec in map_specs],
+                "attacker_frag_stock_max": [int(spec.rules.attacker_frag_stock_max) for spec in map_specs],
                 "agents": [int(spec.config.caps.agents) for spec in map_specs],
                 "episodes_per_map": int(cfg.episodes_per_map),
                 "max_ticks": int(cfg.max_ticks),

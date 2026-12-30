@@ -210,6 +210,7 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
     assert hp["num_minibatches"] == 8
     assert hp["randomize_stage"] is True
     assert hp["cache_stage_prob"] == pytest.approx(0.0)
+    assert hp["attacker_frag_stock_max"] == 0
     assert hp["lower_ent_coef"] == pytest.approx(0.0012)
     assert hp["capture_progress_scale"] == pytest.approx(1.5)
     assert hp["cache_damage_scale"] == pytest.approx(0.005)
@@ -291,6 +292,7 @@ def test_train_l2_dry_run_defaults_and_defender_ratio(tmp_path: Path) -> None:
     assert hp["min_defenders"] is not None
     assert hp["max_defenders"] is not None
     assert hp["min_defenders"] <= hp["max_defenders"]
+    assert hp["attacker_frag_stock_max"] == 0
     assert hp["cache_damage_scale"] == pytest.approx(0.015)
     assert hp["obs_min_std"] is None
 

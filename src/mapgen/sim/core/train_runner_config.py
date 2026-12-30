@@ -205,6 +205,7 @@ class CoreTrainConfig:
     control_full_team: bool = False
     randomize_stage: bool = False
     cache_stage_prob: float = 0.0
+    attacker_frag_stock_max: int = 0
     randomize_round_clock: bool = True
     map_rotate_every: int = 0
     map_cache_dir: Path | None = None
@@ -243,6 +244,8 @@ class CoreTrainConfig:
             raise ValueError(f"min_order_hold_ticks must be >= 0, got {self.min_order_hold_ticks}")
         if not math.isfinite(self.cache_stage_prob) or not (0.0 <= self.cache_stage_prob <= 1.0):
             raise ValueError(f"cache_stage_prob must be in [0.0, 1.0], got {self.cache_stage_prob}")
+        if self.attacker_frag_stock_max < 0:
+            raise ValueError(f"attacker_frag_stock_max must be >= 0, got {self.attacker_frag_stock_max}")
         self._validate_joint_and_obs()
 
     def _validate_joint_and_obs(self) -> None:
@@ -754,6 +757,8 @@ def _build_checkpoint_extra_meta(
         "include_l1_directive": include_l1_directive,
         "include_l2_order": include_l2_order,
         "l2_order_dropout_prob": l2_order_dropout_prob,
+        "min_order_hold_ticks": 50 if cfg is None else int(cfg.min_order_hold_ticks),
+        "attacker_frag_stock_max": 0 if cfg is None else int(cfg.attacker_frag_stock_max),
         "unfreeze_lower_lr_scale": unfreeze_lower_lr_scale,
         "obs_min_std": obs_min_std_meta,
         "action_space": action_space,
@@ -834,6 +839,8 @@ def _build_run_info(
         "control_full_team": bool(cfg.control_full_team),
         "randomize_stage": bool(cfg.randomize_stage),
         "cache_stage_prob": float(cfg.cache_stage_prob),
+        "attacker_frag_stock_max": int(cfg.attacker_frag_stock_max),
+        "min_order_hold_ticks": int(cfg.min_order_hold_ticks),
         "randomize_round_clock": bool(cfg.randomize_round_clock),
         "npc_policy": (
             "none" if resolved_npc is None else getattr(resolved_npc, "__name__", type(resolved_npc).__name__)

@@ -104,6 +104,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Randomize starting objective stage on reset (default: True).",
     )
     parser.add_argument(
+        "--attacker-frag-stock-max",
+        type=int,
+        default=0,
+        help="Max M67 frag stock per attacker on reset/respawn (0 = kit_shares.json default; 2 = uniform [0, 2] with Support slot 6 capped at 1).",
+    )
+    parser.add_argument(
         "--randomize-round-clock",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -224,6 +230,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "num_rays": int(args.num_rays),
             "max_ticks": int(args.max_ticks),
             "randomize_stage": bool(args.randomize_stage),
+            "attacker_frag_stock_max": int(args.attacker_frag_stock_max),
             "randomize_round_clock": bool(args.randomize_round_clock),
             "counterattack_disable": bool(args.counterattack_disable),
             "defender_ratio": float(args.defender_ratio),
@@ -314,6 +321,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         map_cache_dir=map_cache_dir,
         counterattack_disable=bool(args.counterattack_disable),
         capture_respawns=bool(args.reinforcement_waves),
+        attacker_frag_stock_max=int(args.attacker_frag_stock_max),
     )
     exam_specs = load_map_specs_with_rules(
         exam_paths,
@@ -323,6 +331,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         map_cache_dir=map_cache_dir,
         counterattack_disable=bool(args.counterattack_disable),
         capture_respawns=bool(args.reinforcement_waves),
+        attacker_frag_stock_max=int(args.attacker_frag_stock_max),
     )
 
     exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
@@ -370,6 +379,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             use_dense_shaping=True,
             dense_shaping=shaping,
             randomize_stage=args.randomize_stage,
+            attacker_frag_stock_max=args.attacker_frag_stock_max,
             randomize_round_clock=args.randomize_round_clock,
             map_rotate_every=args.map_rotate_every,
             map_cache_dir=map_cache_dir,

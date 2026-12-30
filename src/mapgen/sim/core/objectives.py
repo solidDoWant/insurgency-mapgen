@@ -94,6 +94,7 @@ class ObjectiveRules:
     resupply_clip: int = 30
     resupply_reserve: int = 120
     resupply_frag_stock: int = DEFAULT_FRAG_STOCK
+    attacker_frag_stock_max: int = 0
     resupply_heal: bool = True
     resupply_delay: float = DEFAULT_RESUPPLY_DELAY
     resupply_delay_max: float = DEFAULT_RESUPPLY_DELAY_MAX
@@ -119,6 +120,8 @@ class ObjectiveRules:
             raise ValueError(f"ObjectiveRules.resupply_grace_count must be >= 0, got {self.resupply_grace_count}")
         if self.resupply_grace_delay < 0.0:
             raise ValueError(f"ObjectiveRules.resupply_grace_delay must be >= 0, got {self.resupply_grace_delay}")
+        if self.attacker_frag_stock_max < 0:
+            raise ValueError(f"ObjectiveRules.attacker_frag_stock_max must be >= 0, got {self.attacker_frag_stock_max}")
         if self.resupply_grace_window < 0.0:
             raise ValueError(f"ObjectiveRules.resupply_grace_window must be >= 0, got {self.resupply_grace_window}")
         if self.resupply_grace_initial_window < 0.0:
@@ -564,7 +567,13 @@ def _apply_capture_heal_and_respawn(
     ).astype(jnp.int32)
 
     fresh_frag_stock = (
-        sample_kit_frag_stock(key, agents.team, tables, attacking_team=rules.attacking_team)
+        sample_kit_frag_stock(
+            key,
+            agents.team,
+            tables,
+            attacking_team=rules.attacking_team,
+            attacker_frag_stock_max=rules.attacker_frag_stock_max,
+        )
         if key is not None
         else jnp.full_like(agents.frag_stock, jnp.int16(rules.resupply_frag_stock))
     )

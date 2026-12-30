@@ -1503,8 +1503,13 @@ def evaluate_level2_commander_on_map(
     if l2_meta.action_dim != COMMANDER_ACTION_DIM:
         raise ValueError(f"Incompatible L2 commander action_dim={l2_meta.action_dim}; expected {COMMANDER_ACTION_DIM}")
     if min_order_hold_ticks is None:
+        raw_extra = l2_policy.meta.get("extra_meta")
         raw_cfg = l2_policy.meta.get("config")
-        raw_hold = raw_cfg.get("min_order_hold_ticks", 50) if isinstance(raw_cfg, Mapping) else 50
+        raw_hold: Any = None
+        if isinstance(raw_extra, Mapping) and "min_order_hold_ticks" in raw_extra:
+            raw_hold = raw_extra["min_order_hold_ticks"]
+        elif isinstance(raw_cfg, Mapping) and "min_order_hold_ticks" in raw_cfg:
+            raw_hold = raw_cfg["min_order_hold_ticks"]
         resolved_hold_ticks = int(raw_hold) if isinstance(raw_hold, int) and not isinstance(raw_hold, bool) else 50
     else:
         resolved_hold_ticks = int(min_order_hold_ticks)

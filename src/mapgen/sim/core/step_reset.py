@@ -314,7 +314,13 @@ def sim_reset(
         num_agents=a,
         resupply_reserve=active_rules.resupply_reserve,
     )
-    frag_stock = sample_kit_frag_stock(k_kit, team, tables, attacking_team=active_rules.attacking_team)
+    frag_stock = sample_kit_frag_stock(
+        k_kit,
+        team,
+        tables,
+        attacking_team=active_rules.attacking_team,
+        attacker_frag_stock_max=active_rules.attacker_frag_stock_max,
+    )
     agents = empty.agents._replace(
         pos=pos,
         yaw=yaw,
