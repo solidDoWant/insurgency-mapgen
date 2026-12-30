@@ -728,6 +728,9 @@ figure.chart { cursor: zoom-in; }
 .meter .fill { display: block; height: 100%; background: var(--s-health); }
 #card-ammo .fill { background: var(--s-ammo); }
 .card-chips { display: flex; gap: .3rem; height: 1.35rem; overflow: hidden; }
+.card-orders { display: flex; flex-wrap: wrap; gap: .3rem; }
+#player #card-utility { border-color: #f59e0b; color: #f59e0b; }
+#player #card-pickup { border-color: #00d4aa; color: #00d4aa; }
 #card-lean.off { opacity: .55; }
 #card-badge { flex: none; }
 #player #card-badge { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); }

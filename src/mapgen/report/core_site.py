@@ -17,6 +17,7 @@ MAIN_CURVES: Final = (
     "mean_reward",
     "explained_variance",
     "pickup_completion_rate",
+    "train_cache_damage",
     "pfsp_opponent_win_rate",
     "her_mean_reward",
     "entropy",
@@ -172,7 +173,9 @@ def _one_exam(exam: core_run.Exam) -> str:
     if exam.elo is not None:
         shown.add("elo")  # in the heading
     rest = [
-        [escape(EXAM_LABELS.get(str(k), str(k))), _score(exam, k)] for k in sorted(exam.scores) if str(k) not in shown
+        [escape(texts.EXAM_SCORES.get(str(k), str(k))), _score(exam, k)]
+        for k in sorted(exam.scores)
+        if str(k) not in shown
     ]
     compared_head = [texts.CORE[f"head_{k}"] for k in ("measure", "model", "scripted", "random")]
     met = [[escape(label), core_play.condition_met(exam, key)] for key, label in gates]

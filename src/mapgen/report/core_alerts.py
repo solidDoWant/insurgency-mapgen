@@ -41,7 +41,8 @@ def _drops(exams: list[core_run.Exam]) -> list[str]:
     measures = {m.key: m for _, group in core_play.GROUPS for m in group}
     stepped = sorted({step: e for e in exams if (step := core_play._step(e)) is not None}.items())
     found = []
-    for key in (name for names in core_play.TRACKED for name in names):
+    tracked = core_play.tracked_for(exams[-1].stage)
+    for key in (name for names in tracked for name in names):
         points = [
             (step, v)
             for step, e in stepped

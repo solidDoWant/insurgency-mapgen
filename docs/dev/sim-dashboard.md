@@ -178,6 +178,7 @@ Unified-core runs log these fields per iteration. Metrics without a fixed good/b
 | `her_mean_reward` | HER step reward | none | Step reward after HER relabeling (1 on achieved goal, 0 otherwise) |
 | `her_relabeled_frac` | HER relabeled fraction | none | Fraction of rollout steps relabeled with a future achieved goal |
 | `pickup_completion_rate` | Pickup completion rate | ↑ | Cumulative completed / issued pickup orders (0 if none issued) |
+| `train_cache_damage` | Training cache damage | ↑ | Total explosive damage dealt to weapon caches during the rollout iteration |
 | `pickup_ordered` | Pickup orders (iter) | none | Pickup orders issued this iteration |
 | `pickup_completed` | Pickups completed (iter) | none | Pickup orders completed this iteration |
 | `pickup_ordered_total` | Pickup orders (total) | none | Cumulative pickup orders issued |

@@ -31,6 +31,7 @@ from mapgen.report import copy as texts
 from mapgen.report.episode_schema import (
     CORE_FIELDS,
     CORE_LEGACY_FIELDS,
+    CORE_UTILITY_FIELDS,
     EVENT_TYPES,
     EpisodeSchemaError,
     validate_full,
@@ -117,6 +118,8 @@ PLAYER_LEGEND_COLOURS: Final = {
     "hit": "#ff9d00",
     "marks": "#c9d1d9",
     "objective": "#ffd60a",
+    "ordnance": "#ff595e",
+    "pickup": "#00d4aa",
 }
 
 
@@ -128,6 +131,7 @@ def _series(value: Any, length: int) -> list[float] | None:
 
 PLAYER_OPTIONAL_SERIES: Final = (
     "lean", "health", "clip", "reserve", "clip_size", "weapon", "speed", "reload_kind", "reload_timer",
+    "directive_utility_kind",
 )  # fmt: skip
 
 
@@ -177,6 +181,78 @@ def _weapons(value: Any) -> dict[str, dict[str, Any]]:
 
 
 OBJECTIVE_KINDS: Final = frozenset({"capture_zone", "cache"})
+ORDNANCE_KIND_NAMES: Final = frozenset(
+    {"frag", "smoke", "flash", "incendiary", "c4", "rocket", "gl_40mm_he", "gl_40mm_smoke"}
+)
+PICKUP_STATUSES: Final = frozenset({"active", "completed"})
+
+
+def _point3(value: Any) -> list[float] | None:
+    if not isinstance(value, list) or len(value) != 3 or not all(_is_num(v) for v in value):
+        return None
+    return [round(float(v), 1) for v in value]
+
+
+def _ordnance_frames(value: Any, length: int, *, with_owner: bool = True) -> list[list[dict[str, Any]]] | None:
+    """Per-frame active ordnance or detonation lists; None when absent or malformed. Missing `kind` defaults to frag."""
+    if not isinstance(value, list) or len(value) != length:
+        return None
+    frames: list[list[dict[str, Any]]] = []
+    for frame in value:
+        if not isinstance(frame, list):
+            return None
+        items: list[dict[str, Any]] = []
+        for raw in frame:
+            if not isinstance(raw, dict):
+                continue
+            pos = _point3(raw.get("pos"))
+            if pos is None:
+                continue
+            raw_kind = raw.get("kind")
+            kind = raw_kind if isinstance(raw_kind, str) and raw_kind in ORDNANCE_KIND_NAMES else "frag"
+            entry: dict[str, Any] = {"kind": kind, "pos": pos}
+            if with_owner and _is_num(raw.get("owner")):
+                entry["owner"] = int(raw["owner"])
+            items.append(entry)
+        frames.append(items)
+    return frames if any(frames) else None
+
+
+def _cloud_frames(value: Any, length: int) -> list[list[list[float]]] | None:
+    """Per-frame smoke or fire position lists; None when absent or malformed."""
+    if not isinstance(value, list) or len(value) != length:
+        return None
+    frames: list[list[list[float]]] = []
+    for frame in value:
+        if not isinstance(frame, list):
+            return None
+        pts = [pt for raw in frame if (pt := _point3(raw)) is not None]
+        frames.append(pts)
+    return frames if any(frames) else None
+
+
+def _pickup_order_frames(value: Any, length: int) -> list[dict[str, Any] | None] | None:
+    """Per-frame pickup order status; None when absent or malformed."""
+    if not isinstance(value, list) or len(value) != length:
+        return None
+    orders: list[dict[str, Any] | None] = []
+    for raw in value:
+        if raw is None:
+            orders.append(None)
+            continue
+        if not isinstance(raw, dict) or raw.get("status") not in PICKUP_STATUSES:
+            return None
+        order: dict[str, Any] = {
+            "status": str(raw["status"]),
+            "item_kind": str(raw.get("item_kind") or "item"),
+        }
+        raw_ord = raw.get("ordnance_kind")
+        if isinstance(raw_ord, str) and raw_ord in ORDNANCE_KIND_NAMES:
+            order["ordnance_kind"] = raw_ord
+        if (pos := _point3(raw.get("pos"))) is not None:
+            order["pos"] = pos
+        orders.append(order)
+    return orders if any(o is not None for o in orders) else None
 
 
 def _objective_polygons(value: Any, count: int) -> list[list[list[list[float]]]] | None:
@@ -238,6 +314,16 @@ def _players(value: Any, index: int, length: int) -> dict[str, Any] | None:
         out["objective_polygons"] = polygons
     if (kinds := _objective_kinds(block.get("objective_kinds"), len(objectives))) is not None:
         out["objective_kinds"] = kinds
+    if (ordnance := _ordnance_frames(block.get("ordnance"), length, with_owner=True)) is not None:
+        out["ordnance"] = ordnance
+    if (explosions := _ordnance_frames(block.get("explosions"), length, with_owner=False)) is not None:
+        out["explosions"] = explosions
+    if (smokes := _cloud_frames(block.get("smokes"), length)) is not None:
+        out["smokes"] = smokes
+    if (fires := _cloud_frames(block.get("fires"), length)) is not None:
+        out["fires"] = fires
+    if (pickup_order := _pickup_order_frames(block.get("pickup_order"), length)) is not None:
+        out["pickup_order"] = pickup_order
     return out
 
 
@@ -500,7 +586,7 @@ def _declared(folder: Path) -> dict[str, tuple[str, ...]]:
             return {str(s["name"]): tuple(s["fields"]) for s in stages}
     except (ValueError, KeyError, TypeError, OSError):
         pass
-    core = {f"core-level{n}": CORE_FIELDS for n in (0, 1)}
+    core = {f"core-level{n}": CORE_FIELDS for n in (0, 1, 2)}
     return core | {d.stage.name: tuple(d.fields) for d in CURRICULUM}
 
 
@@ -521,7 +607,9 @@ def _full(
         return {"state": state, "full": None}
     stage = str(document.get("stage"))
     candidates: tuple[tuple[str, ...], ...] = (
-        (CORE_FIELDS, CORE_LEGACY_FIELDS) if stage in ("core-level0", "core-level1") else (declared.get(stage, ()),)
+        (CORE_UTILITY_FIELDS, CORE_FIELDS, CORE_LEGACY_FIELDS)
+        if stage in ("core-level0", "core-level1", "core-level2")
+        else (declared.get(stage, ()),)
     )
     valid = False
     for fields in candidates:
@@ -926,6 +1014,9 @@ def page_body(folder: Path, live: bool, has_3d: bool = False, lazy: bool = False
         )
         + '<div class="card-chips"><span class="chip" id="card-stance"></span><span class="chip" id="card-lean"></span>'
         '<span class="chip" id="card-speed"></span></div>'
+        '<div class="card-orders" id="card-orders" hidden>'
+        '<span class="chip" id="card-utility" hidden></span>'
+        '<span class="chip" id="card-pickup" hidden></span></div>'
         '<div class="card-gun"><button type="button" id="card-weapon" aria-describedby="card-spec"></button>'
         f'<button type="button" class="btn" id="card-cone" aria-pressed="false">{card_text["cone"]}</button>'
         '<dl id="card-spec" role="tooltip"></dl></div>'

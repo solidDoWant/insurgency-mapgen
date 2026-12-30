@@ -43,6 +43,7 @@ GROUPS: Final = (
             _measure("damage_dealt_per_episode", "higher"),
             _measure("damage_taken_per_attacker", "lower"),
             _measure("team_kills_per_episode", "lower"),
+            _measure("frags_thrown_per_episode", "higher"),
         ),
     ),
     (
@@ -50,7 +51,24 @@ GROUPS: Final = (
         (
             _measure("objectives_per_round", "higher"),
             _measure("win_rate", "higher"),
+            _measure("cache_damage_per_episode", "higher"),
             _measure("directive_progress_u", "higher"),
+            _measure("target_route_angle_deg", "lower", "°"),
+        ),
+    ),
+    (
+        texts.EXAM_GROUPS["obedience"],
+        (
+            _measure("directive_move_progress_u", "higher"),
+            _measure("directive_move_angle_deg", "lower", "°"),
+            _measure("directive_watch_yaw_error_deg", "lower", "°"),
+            _measure("utility_exact_compliance_rate", "higher"),
+            _measure("utility_wrong_kind_rate", "lower"),
+            _measure("utility_uncommanded_rate", "lower"),
+            _measure("pickup_completion_rate", "higher"),
+            _measure("l2_order_target_angle_deg", "lower", "°"),
+            _measure("l2_order_hold_within_200u_frac", "higher"),
+            _measure("l2_order_leave_progress_u", "higher"),
         ),
     ),
     (
@@ -91,8 +109,39 @@ TRACKED: Final = (
     ("aim_yaw_deg",),
     ("aim_pitch_deg",),
 )
+# Stage-specific tracked metrics for dedicated obedience exam stages.
+STAGE_TRACKED: Final[dict[str, tuple[tuple[str, ...], ...]]] = {
+    "level0-obedience": (
+        ("directive_move_progress_u",),
+        ("directive_move_angle_deg",),
+        ("directive_watch_yaw_error_deg",),
+        ("utility_exact_compliance_rate",),
+        ("utility_wrong_kind_rate",),
+        ("utility_uncommanded_rate",),
+        ("pickup_completion_rate",),
+    ),
+    "level1-obedience": (
+        ("l2_order_target_angle_deg",),
+        ("l2_order_hold_within_200u_frac",),
+        ("l2_order_leave_progress_u",),
+    ),
+}
+
+
+def tracked_for(stage: str) -> tuple[tuple[str, ...], ...]:
+    """The tracked score groups for `stage`: stage-specific for obedience exams, else the default set."""
+    return STAGE_TRACKED.get(stage, TRACKED)
+
+
 # Cards that only show when the latest exam records them.
-MORE_CARDS: Final = ("deaths_per_attacker", "deaths_per_episode", "extreme_pitch_frac")
+MORE_CARDS: Final = (
+    "deaths_per_attacker",
+    "deaths_per_episode",
+    "extreme_pitch_frac",
+    "frags_thrown_per_episode",
+    "cache_damage_per_episode",
+    "target_route_angle_deg",
+)
 # The conditions of a pass, as `run_core_exam` records them. Any other `pass.` key is shown under its own name.
 CONDITIONS: Final = tuple(texts.EXAM_CONDITIONS.items())
 NOT_MEASURED: Final = texts.NOT_MEASURED
@@ -183,12 +232,14 @@ def _shown_key(exams: list[core_run.Exam], names: tuple[str, ...]) -> str:
     return names[-1]
 
 
-def _cards(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str:
+def _cards(exams: list[core_run.Exam], measures: dict[str, Measure], stage: str = "") -> str:
     latest = exams[-1]
     previous = exams[-2] if len(exams) > 1 else None
     cards = []
-    keys = [_shown_key(exams, names) for names in TRACKED]
-    keys += [k for k in MORE_CARDS if _value(latest, k) is not None]
+    tracked = tracked_for(stage)
+    keys = [_shown_key(exams, names) for names in tracked]
+    if stage not in STAGE_TRACKED:
+        keys += [k for k in MORE_CARDS if _value(latest, k) is not None]
     for key in keys:
         value = _value(latest, key)
         measure = measures[key]
@@ -219,7 +270,7 @@ def _cards(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str:
     return f'<div class="stats kpis play">{"".join(cards)}</div>'
 
 
-def _comparison(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str:
+def _comparison(exams: list[core_run.Exam], measures: dict[str, Measure], stage: str = "") -> str:
     """One row for each tracked measure and pass condition, one column for each exam, oldest first."""
     many = len(exams) > 1
     head = [
@@ -228,7 +279,13 @@ def _comparison(exams: list[core_run.Exam], measures: dict[str, Measure]) -> str
         *([texts.EXAMS["head_change"]] if many else []),
     ]
     rows = []
-    for names in TRACKED:
+    tracked = tracked_for(stage)
+    extra = (
+        tuple((k,) for k in MORE_CARDS if any(_value(e, k) is not None for e in exams))
+        if stage not in STAGE_TRACKED
+        else ()
+    )
+    for names in (*tracked, *extra):
         for key in [n for n in names if any(_value(e, n) is not None for e in exams)] or [names[-1]]:
             measure = measures[key]
             unit = measure.unit or ""
@@ -338,7 +395,7 @@ def _stage(name: str, exams: list[core_run.Exam], many: bool) -> str:
     heading = f'<h3 class="play">{escape(name or texts.EXAMS["exam"])}</h3>' if many else ""
     said = texts.EXAMS["latest"].format(checkpoint=latest.checkpoint or texts.EXAMS["unknown_checkpoint"])
     out = heading + f'<p class="muted">{escape(said)}</p>'
-    out += _cards(exams, measures) + _comparison(exams, measures)
+    out += _cards(exams, measures, name) + _comparison(exams, measures, name)
     off = [e.checkpoint or texts.EXAMS["unnamed"] for e in exams if _step(e) is None]
     if off:
         said = texts.EXAMS["no_step"].format(count=len(off), names=", ".join(off))
