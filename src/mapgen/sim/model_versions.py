@@ -29,7 +29,7 @@ LADDERS_VERSION: Final = 2
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
 TURN_AIM_LIMITS_VERSION: Final = 18
 # The weapon lowered near a wall, and the time until it is ready.
-WEAPON_LOWERING_VERSION: Final = 90
+WEAPON_LOWERING_VERSION: Final = 91
 # Which dropped item a use press picks up (`jaxdrops.py`): the reach, the aim rule, the item's box and the sight test
 # from the eye that the engagement hook plays; and how long a picked-up gun waits before it fires.
 PICKUP_VERSION: Final = 19
@@ -313,6 +313,7 @@ NO_RULE: Final = {
     "episode_record": "writes recordings",
     "export_check": "checks exported maps",
     "features": "the switches of a stage, which the run's own config records",
+    "gpu_raytrace": "GPU raytrace acceleration backend for map geometry (bit-identical to CPU)",
     "items": "makes the item tables and refuses mixed ones",
     "jaxcache": "compiles",
     "mapparts": "shares the work on one map among processes",
