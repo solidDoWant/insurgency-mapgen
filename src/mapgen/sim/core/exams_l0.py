@@ -81,6 +81,8 @@ _SHOT_FIRED_COST: Final[float] = -0.001
 _TACTICAL_RELOAD_START_COST: Final[float] = -0.05
 _EMPTY_GUN_IDLE_COST: Final[float] = -0.005
 _EMPTY_GRENADE_ORDER_COST: Final[float] = -0.02
+_NO_VIS_PITCH_LIMIT_DEG: Final[float] = 15.0
+_NO_VIS_EXTREME_PITCH_COST: Final[float] = -0.004
 
 
 def _empty_reload_and_dry_fire_shaping(
@@ -90,7 +92,7 @@ def _empty_reload_and_dry_fire_shaping(
     *,
     controlled_agent: int,
 ) -> jax.Array:
-    """Apply ammo, tactical-reload, dry-fire, neutral empty-gun idle, and empty-grenade costs."""
+    """Apply ammo, tactical-reload, dry-fire, neutral empty-gun idle, empty-grenade, and no-vis pitch costs."""
     prev_w = prev_state.agents.weapon
     next_w = next_state.agents.weapon
     act_f = jnp.asarray(action, dtype=jnp.float32)
@@ -140,12 +142,27 @@ def _empty_reload_and_dry_fire_shaping(
         & (prev_state.agents.frag_stock[:, controlled_agent] <= jnp.int16(0))
         & (act_f[:, 12] > jnp.float32(_THROW_THRESHOLD))
     )
+    pitch_excess = jnp.clip(
+        (
+            jnp.abs(next_state.agents.pitch[:, controlled_agent].astype(jnp.float32))
+            - jnp.float32(_NO_VIS_PITCH_LIMIT_DEG)
+        )
+        / jnp.float32(90.0 - _NO_VIS_PITCH_LIMIT_DEG),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    no_vis_pitch_pen = jnp.where(
+        alive & (~_sees_any_enemy(next_state)[:, controlled_agent]),
+        jnp.float32(_NO_VIS_EXTREME_PITCH_COST) * pitch_excess,
+        jnp.float32(0.0),
+    )
     return (
         jnp.where(dry_fire, jnp.float32(_DRY_FIRE_PENALTY), jnp.float32(0.0))
         + rounds_fired.astype(jnp.float32) * jnp.float32(_SHOT_FIRED_COST)
         + jnp.where(tactical_reload_start, jnp.float32(_TACTICAL_RELOAD_START_COST), jnp.float32(0.0))
         + jnp.where(empty_gun_idle, jnp.float32(_EMPTY_GUN_IDLE_COST), jnp.float32(0.0))
         + jnp.where(empty_grenade_order, jnp.float32(_EMPTY_GRENADE_ORDER_COST), jnp.float32(0.0))
+        + no_vis_pitch_pen
     ).astype(jnp.float32)
 
 
