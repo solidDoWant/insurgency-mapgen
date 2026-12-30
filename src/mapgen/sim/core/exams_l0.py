@@ -15,13 +15,21 @@ import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import (
     _THROW_THRESHOLD,
+    DEFAULT_PICKUP_GRENADE_PROB,
+    DEFAULT_PICKUP_REWARD,
+    DEFAULT_PICKUP_SPAWN_RADIUS,
     FLAT_ACTION_DIM,
+    PICKUP_ACTION_DIM,
     NpcPolicyFn,
+    _attach_pickup_reward_and_info,
+    _decode_step_action,
     _finalize_step_info,
     _resolve_tick_action,
+    _sample_l0_pickup_state,
     _validate_controlled_agent,
-    decode_flat_action,
+    _validate_pickup_config,
     extract_commander_obs,
+    pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
@@ -332,6 +340,10 @@ def make_l0_combat_env_from_map_spec(
     randomize_team_sizes: bool = False,
     scatter_enemies: bool = False,
     max_contact_delay_ticks: int = 0,
+    pickup_order_prob: float = 0.0,
+    pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
+    pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
+    pickup_reward: float = DEFAULT_PICKUP_REWARD,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a pure-JAX L0 combat duel env spawning opponents within ``engagement_range``.
 
@@ -370,12 +382,20 @@ def make_l0_combat_env_from_map_spec(
     )
 
     config = replace(map_spec.config, enable_gear_toggles=True)
+    enable_pickups = _validate_pickup_config(
+        config,
+        decision_stride=1,
+        pickup_order_prob=pickup_order_prob,
+        pickup_grenade_prob=pickup_grenade_prob,
+        pickup_spawn_radius=pickup_spawn_radius,
+    )
     rules = map_spec.rules
     num_agents = config.caps.agents
     _validate_controlled_agent(controlled_agent, num_agents)
     resolved_batch = _resolve_batch_size(map_spec.tables, batch_size)
     active_npc: NpcPolicyFn = scripted_sim_action if npc_policy is None else npc_policy
-    step_obs_dim = l0_obs_dim(config.caps)
+    step_obs_dim = pickup_order_obs_dim(config.caps) if enable_pickups else l0_obs_dim(config.caps)
+    step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
     lane_delay_np = (
         _compute_lane_delay_ticks_np(resolved_batch, int(max_contact_delay_ticks))
         if max_contact_delay_ticks > 0
@@ -384,7 +404,7 @@ def make_l0_combat_env_from_map_spec(
 
     spec = EnvSpec(
         obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
-        action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
+        action_spec=ArraySpec(shape=(step_action_dim,), dtype=jnp.float32, low=-1.0, high=1.0),
         batch_size=resolved_batch,
         num_agents=1,
         max_episode_steps=int(max_ticks),
@@ -418,9 +438,25 @@ def make_l0_combat_env_from_map_spec(
             scatter_enemies=scatter_enemies,
             force_occluded_mask=force_occ,
         )
-        ctrl_obs = slice_l0_obs(
-            extract_commander_obs(full_obs, combat_state, controlled_agent=controlled_agent, controlled_mask=None),
-            config.caps,
+        if enable_pickups:
+            k_pickup = jax.random.fold_in(key, 9)
+            pickups = _sample_l0_pickup_state(
+                k_pickup,
+                combat_state,
+                config.caps,
+                controlled_agent=controlled_agent,
+                pickup_order_prob=pickup_order_prob,
+                pickup_grenade_prob=pickup_grenade_prob,
+                pickup_spawn_radius=pickup_spawn_radius,
+            )
+            combat_state = combat_state._replace(pickups=pickups)
+        base_obs = slice_l0_obs(full_obs, config.caps)
+        ctrl_obs = extract_commander_obs(
+            base_obs,
+            combat_state,
+            controlled_agent=controlled_agent,
+            controlled_mask=None,
+            include_pickup_obs=enable_pickups,
         )
         return combat_state, ctrl_obs
 
@@ -430,9 +466,17 @@ def make_l0_combat_env_from_map_spec(
         action: jax.Array,
         params: SimStaticTables,
     ) -> tuple[SimState, StepOut]:
-        ctrl_action = decode_flat_action(action, resolved_batch, num_agents, controlled_agent=controlled_agent)
-        if state.gear is None:
-            ctrl_action = ctrl_action._replace(gear_toggles=None)
+        ctrl_action = _decode_step_action(
+            action,
+            resolved_batch=resolved_batch,
+            step_action_dim=step_action_dim,
+            num_agents=num_agents,
+            controlled_agent=controlled_agent,
+            active_mask=None,
+            enable_pickups=enable_pickups,
+            enable_gear_toggles=False,
+            has_gear=state.gear is not None,
+        )
         step_key, sim_action = _resolve_tick_action(
             key,
             state,
@@ -462,9 +506,13 @@ def make_l0_combat_env_from_map_spec(
             rules=rules,
             max_ticks=max_ticks,
         )
-        ctrl_obs = slice_l0_obs(
-            extract_commander_obs(out.obs, next_state, controlled_agent=controlled_agent, controlled_mask=None),
-            config.caps,
+        base_obs = slice_l0_obs(out.obs, config.caps)
+        ctrl_obs = extract_commander_obs(
+            base_obs,
+            next_state,
+            controlled_agent=controlled_agent,
+            controlled_mask=None,
+            include_pickup_obs=enable_pickups,
         )
         duel_out = _compute_duel_step_outcome(
             state,
@@ -489,6 +537,16 @@ def make_l0_combat_env_from_map_spec(
             reload_shaping,
         )
         info = _finalize_step_info(out.info, ctrl_obs, None)
+        if enable_pickups:
+            shaped_reward = _attach_pickup_reward_and_info(
+                shaped_reward,
+                info,
+                step_info=out.info,
+                pre_state=state,
+                next_state=next_state,
+                resolved_batch=resolved_batch,
+                pickup_reward=pickup_reward,
+            )
         info["outcome_reward"] = duel_out.outcome_reward
         info["combat_reward"] = shaped_reward
         info["terminal_timeout"] = duel_out.duel_truncated

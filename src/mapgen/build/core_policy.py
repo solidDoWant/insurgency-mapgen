@@ -487,6 +487,26 @@ def _without_l1_directive(policy: LoadedCorePolicy) -> LoadedCorePolicy:
     return policy._replace(act_fn=act)
 
 
+def _without_pickup_orders_and_l1_directive(policy: LoadedCorePolicy, *, base_dim: int) -> LoadedCorePolicy:
+    """Allow an L0 model trained with both pickup orders and L1 directives to run with or without a directive."""
+    expected_dim = int(policy.meta["obs_dim"])
+
+    def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+        cur_dim = int(obs.shape[-1])
+        if cur_dim == expected_dim:
+            aligned = obs
+        elif cur_dim == base_dim + L1_DIRECTIVE_DIM:
+            no_order = jnp.zeros((*obs.shape[:-1], PICKUP_ORDER_OBS_DIM), obs.dtype)
+            aligned = jnp.concatenate([obs[..., :base_dim], no_order, obs[..., base_dim:]], axis=-1)
+        else:
+            pad = jnp.zeros((*obs.shape[:-1], PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM), obs.dtype)
+            aligned = jnp.concatenate([obs, pad], axis=-1)
+        actions, hidden, raw = policy.act_fn(aligned, *args, **kwargs)
+        return actions[..., :FLAT_ACTION_DIM], hidden, raw
+
+    return policy._replace(act_fn=act)
+
+
 def _without_l2_order(policy: LoadedCorePolicy) -> LoadedCorePolicy:
     """A level-1 model with the inputs of a level-2 order, which then takes them or gets "no order".
 
@@ -514,6 +534,7 @@ def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int, 
             l0_obs_dim(caps): (FLAT_ACTION_DIM,),
             l0_directive_obs_dim(caps): (FLAT_ACTION_DIM,),
             pickup_order_obs_dim(caps): (PICKUP_ACTION_DIM,),
+            pickup_order_obs_dim(caps) + L1_DIRECTIVE_DIM: (PICKUP_ACTION_DIM,),
         }
     elif level == "level1":
         sizes = dict.fromkeys((obs_dim(caps), l1_order_obs_dim(caps)), (FLAT_ACTION_DIM, L1_ACTION_DIM))
@@ -535,6 +556,9 @@ def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int, 
         )
     if level == "level0" and inputs == l0_directive_obs_dim(caps):
         return _without_l1_directive(policy)
+    if level == "level0" and inputs == pickup_order_obs_dim(caps) + L1_DIRECTIVE_DIM:
+        log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
+        return _without_pickup_orders_and_l1_directive(policy, base_dim=l0_obs_dim(caps))
     if level == "level0" and inputs == pickup_order_obs_dim(caps):
         log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
         return _without_pickup_orders(policy)

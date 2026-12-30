@@ -85,6 +85,7 @@ def test_train_l0_dry_run_defaults_and_cli_overrides(tmp_path: Path) -> None:
     assert hp["hidden_dim"] == 128
     assert hp["include_l1_directive"] is True
     assert hp["randomize_round_clock"] is True
+    assert hp["pickup_order_prob"] == pytest.approx(0.15)
     assert hp["obs_min_std"] is None
     assert plan["use_curriculum"] is True
     assert len(plan["curriculum"]) == 4
@@ -692,10 +693,12 @@ def _install_curriculum_pass_spies(
 
 
 @pytest.mark.parametrize("include_l1_directive", [True, False])
+@pytest.mark.parametrize("pickup_order_prob", [0.0, 0.15])
 def test_train_l0_curriculum_pass_wires_directives_and_spawn_probabilities(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     include_l1_directive: bool,
+    pickup_order_prob: float,
 ) -> None:
     train_l0 = _load_script_module("train_l0")
     common = _load_script_module("_common")
@@ -718,16 +721,21 @@ def test_train_l0_curriculum_pass_wires_directives_and_spawn_probabilities(
         num_rays=32,
         max_ticks=stage.max_ticks,
         seed=7,
+        pickup_order_prob=pickup_order_prob,
         include_l1_directive=include_l1_directive,
         directive_renew_ticks=60 if include_l1_directive else 0,
     )
 
-    out_dir = tmp_path / f"run_dir_{include_l1_directive}"
+    out_dir = tmp_path / f"run_dir_{include_l1_directive}_{pickup_order_prob}"
     train_l0._train_l0_curriculum_pass([map_spec], out_dir, cfg, stage)
 
     assert len(combat_calls) == 1
     call = combat_calls[0]
     assert call["auto_reset"] is (not include_l1_directive)
+    assert call["pickup_order_prob"] == pytest.approx(pickup_order_prob)
+    assert call["pickup_grenade_prob"] == pytest.approx(cfg.pickup_grenade_prob)
+    assert call["pickup_spawn_radius"] == pytest.approx(cfg.pickup_spawn_radius)
+    assert call["pickup_reward"] == pytest.approx(cfg.pickup_reward)
     assert [
         call["off_axis_prob"],
         call["occluded_prob"],
@@ -744,8 +752,10 @@ def test_train_l0_curriculum_pass_wires_directives_and_spawn_probabilities(
         ]
     )
 
-    expected_obs_dim = 202 if include_l1_directive else 194
+    expected_obs_dim = 194 + (7 if pickup_order_prob > 0.0 else 0) + (8 if include_l1_directive else 0)
+    expected_act_dim = 17 if pickup_order_prob > 0.0 else 16
     assert saved_ckpt["obs_dim"] == expected_obs_dim
+    assert saved_ckpt["action_dim"] == expected_act_dim
     extra_meta = saved_ckpt["extra_meta"]
     assert extra_meta["include_l1_directive"] is include_l1_directive
 
