@@ -863,6 +863,57 @@ def test_openings_among_spatial_and_crack_optimizations_match_reference() -> Non
     np.testing.assert_array_equal(got.clip, expected.clip)
 
 
+def test_openings_among_vectorized_multi_bucket_and_sparse_border_parity() -> None:
+    """Vectorized plane-bucketed solids, sparse missing-neighbor borders, and crack-only clips match reference."""
+    rng = np.random.default_rng(123)
+    view_solids: list[Solid] = []
+    # Axis-aligned boxes spanning negative and positive coordinates with a 0.5-unit crack.
+    for lo_l, hi_l in (
+        ([-24.0, -24.0, 0.0], [32.0, 48.0, 24.0]),
+        ([32.5, -16.0, 0.0], [80.0, 48.0, 32.0]),
+        ([8.0, 8.0, 40.0], [56.0, 40.0, 72.0]),
+    ):
+        s, _, _ = _synthetic_box_solid_and_mesh(np.array(lo_l), np.array(hi_l))
+        view_solids.append(s)
+    # Convex solids across all plane-count buckets (<=12, 13..24, >24 planes).
+    for n_pts, center in ((10, [12.0, 12.0, 28.0]), (22, [44.0, 20.0, 36.0]), (40, [24.0, -4.0, 30.0])):
+        pts = rng.normal(size=(n_pts, 3))
+        pts = pts / np.linalg.norm(pts, axis=1, keepdims=True) * 14.0 + np.array(center)
+        eq = np.unique(ConvexHull(pts).equations.round(9), axis=0)
+        view_solids.append(Solid(eq[:, :3], -eq[:, 3], pts.min(axis=0), pts.max(axis=0)))
+    # Clip solid placed adjacent to a cell border so it contributes via neighbor/diagonal cracks.
+    clip_box, _, _ = _synthetic_box_solid_and_mesh(np.array([79.5, -16.0, 8.0]), np.array([96.0, 48.0, 48.0]))
+    clip_solids = [clip_box]
+
+    # Sparse non-contiguous cells across negative and positive coordinates (exercises missing-neighbor borders).
+    xs, ys = np.meshgrid(np.arange(-3, 12), np.arange(-3, 8))
+    all_cells = np.column_stack([xs.ravel(), ys.ravel()]).astype(np.int64)
+    cells = all_cells[rng.choice(len(all_cells), size=len(all_cells) // 2, replace=False)]
+
+    got = openings_among(view_solids, clip_solids, cells, each=hullroutes._shared_out)
+
+    canon = cells[np.argsort(_cell_keys(cells))]
+    side = np.arange(OPENING_CELL)
+    offsets = np.stack(np.meshgrid(side, side, indexing="ij"), axis=-1).reshape(-1, 2).astype(np.float64) + 0.5
+    seen = solid_spans(view_solids, canon, offsets)
+    clipped = solid_spans(clip_solids, canon, offsets)
+    cracks, all_cracks = crack_spans(view_solids, clip_solids, canon, offsets, _exclude_self=False)
+    ref_parts = []
+    for is_clip, spans in (
+        (False, both_spans(seen, cracks)),
+        (True, both_spans(both_spans(seen, clipped), all_cracks)),
+    ):
+        cell_i, low_i, high_i, mask_i = _empty_rows(spans, len(canon), merged=False)
+        ref_parts.append((_cell_keys(canon[cell_i]), low_i, high_i, mask_i, np.full(len(cell_i), is_clip)))
+    expected = Openings(*(np.concatenate(col) for col in zip(*ref_parts, strict=True)))
+
+    np.testing.assert_array_equal(got.keys, expected.keys)
+    np.testing.assert_array_equal(got.low, expected.low)
+    np.testing.assert_array_equal(got.high, expected.high)
+    np.testing.assert_array_equal(got.mask, expected.mask)
+    np.testing.assert_array_equal(got.clip, expected.clip)
+
+
 def test_opening_cells_and_unended_columns_active_parts_match_full_scan() -> None:
     """Part-filtered `unended_columns` with shared `MeshTriangles` matches full standalone scan exactly."""
     view_solids = []

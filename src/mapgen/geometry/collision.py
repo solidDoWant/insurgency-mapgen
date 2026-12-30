@@ -92,6 +92,7 @@ from srctools.filesys import FileSystem, RawFileSystem, ZipFileSystem
 from srctools.math import Angle, Matrix, Vec
 from srctools.mdl import Model
 
+from mapgen.geometry._openings_fast import SolidIndex, opening_rows_indexed
 from mapgen.geometry.displacement import NO_HULL_COLLISION, NO_RAY_COLLISION, Displacement, read_displacements
 from mapgen.geometry.materials import NAMES, UNKNOWN, MaterialReader
 from mapgen.geometry.phy import ConvexPiece, PhyError, read_phy
@@ -1275,19 +1276,21 @@ def _merge_spans(spans: Spans) -> Spans:
     same = col[1:] == col[:-1]
     if not np.any(same & (lo[1:] <= hi[:-1])):
         return col, lo, hi
-    # Only columns with >=2 spans can overlap; compute running max top on those rows alone.
+    # Only columns with >=2 spans can overlap; compute segmented running max top via prefix doubling.
     multi = np.zeros(n, np.bool_)
     multi[:-1] |= same
     multi[1:] |= same
     m_idx = np.flatnonzero(multi)
     m_col = col[m_idx]
-    m_hi = hi[m_idx]
+    m_top = hi[m_idx].copy()
+    step = 1
     m = len(m_idx)
-    by_height = np.argsort(m_hi, kind="stable")
-    rank = np.empty(m, np.int64)
-    rank[by_height] = np.arange(m)
-    lift = m_col * m
-    m_top = m_hi[by_height[np.maximum.accumulate(rank + lift) - lift]]
+    while step < m:
+        same_step = m_col[step:] == m_col[:-step]
+        if not np.any(same_step):
+            break
+        np.maximum(m_top[step:], np.where(same_step, m_top[:-step], -np.inf), out=m_top[step:])
+        step <<= 1
     top = hi.copy()
     top[m_idx] = m_top
     fresh = np.ones(n, np.bool_)
@@ -1427,6 +1430,12 @@ def solid_spans(
     return np.concatenate(columns), np.concatenate(lows), np.concatenate(highs)
 
 
+def _f32_order_bits(values: NDArray[np.float32]) -> NDArray[np.uint32]:
+    """Order-preserving unsigned 32-bit key for IEEE-754 float32 values."""
+    bits = np.ascontiguousarray(values, dtype=np.float32).view(np.uint32)
+    return np.where((bits >> np.uint32(31)).astype(np.bool_), ~bits, bits ^ np.uint32(1 << 31))
+
+
 def _empty_rows(
     spans: Spans, count: int, *, merged: bool = False
 ) -> tuple[NDArray[np.int64], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint64]]:
@@ -1453,8 +1462,26 @@ def _empty_rows(
     gap_low, gap_high = gap_low[keep].astype(np.float32), gap_high[keep].astype(np.float32)
     if not len(cell):
         return cell, gap_low, gap_high, np.zeros(0, np.uint64)
-    order = np.lexsort((gap_high, gap_low, cell))
-    cell, inner, gap_low, gap_high = cell[order], inner[order], gap_low[order], gap_high[order]
+    if count < (1 << 16):
+        lo_ord = _f32_order_bits(gap_low).astype(np.uint64)
+        hi_ord = _f32_order_bits(gap_high).astype(np.uint64)
+        key = (
+            (cell.astype(np.uint64) << np.uint64(48))
+            | ((lo_ord >> np.uint64(8)) << np.uint64(24))
+            | (hi_ord >> np.uint64(8))
+        )
+        order = np.argsort(key, kind="quicksort")
+        sk = key[order]
+        gl = gap_low[order]
+        gh = gap_high[order]
+        tie = sk[1:] == sk[:-1]
+        if np.any(tie & ((gl[1:] < gl[:-1]) | ((gl[1:] == gl[:-1]) & (gh[1:] < gh[:-1])))):
+            order = np.lexsort((gap_high, gap_low, cell))
+            gl, gh = gap_low[order], gap_high[order]
+        cell, inner, gap_low, gap_high = cell[order], inner[order], gl, gh
+    else:
+        order = np.lexsort((gap_high, gap_low, cell))
+        cell, inner, gap_low, gap_high = cell[order], inner[order], gap_low[order], gap_high[order]
     new = np.ones(len(cell), np.bool_)
     new[1:] = (cell[1:] != cell[:-1]) | (gap_low[1:] != gap_low[:-1]) | (gap_high[1:] != gap_high[:-1])
     first = np.flatnonzero(new)
@@ -1584,7 +1611,7 @@ def solids_over(solids: Sequence[Solid], cells: NDArray[np.int64]) -> list[Solid
 
 
 type _OpeningRows = dict[bool, tuple[NDArray[Any], ...]]
-type _TwoSolids = tuple[Sequence[Solid], Sequence[Solid]]
+type _TwoSolids = tuple[Sequence[Solid] | SolidIndex, Sequence[Solid] | SolidIndex]
 
 
 def _each(
@@ -1627,7 +1654,8 @@ def openings_among(
         empty = np.zeros(0, np.float32)
         return Openings(np.zeros(0, np.int64), empty, empty, np.zeros(0, np.uint64), np.zeros(0, np.bool_))
     parts = _spatial_cell_parts(cells)
-    rows = list(each(_opening_rows, parts, (view, clips)))
+    indexed = (SolidIndex(view), SolidIndex(clips))
+    rows = list(each(_opening_rows, parts, indexed))
     # Those of a view first, then those of a mover, each sorted by cell key (preserving per-cell interval order).
     cols_by_clip: list[tuple[NDArray[Any], ...]] = []
     for clip in (False, True):
@@ -1642,22 +1670,19 @@ def openings_among(
 
 def _opening_rows(solids: _TwoSolids, part: NDArray[np.int64]) -> _OpeningRows:
     """The rows of `Openings` of the cells `part`, those of a view (False) and those of a mover (True)."""
-    side = np.arange(OPENING_CELL)
-    offsets = np.stack(np.meshgrid(side, side, indexing="ij"), axis=-1).reshape(-1, 2).astype(np.float64) + 0.5
-    grid = _cell_grid(part)
-    seen, clipped = (solid_spans(solids_over(some, part), part, offsets, _grid=grid) for some in solids)
-    cracks, all_cracks = crack_spans(*solids, part, offsets, _grid=grid, _exclude_self=True)
-    view_spans = _merge_spans(both_spans(seen, cracks))
-    mover_spans = (
-        view_spans
-        if not len(clipped[0]) and all_cracks is cracks
-        else _merge_spans(both_spans(both_spans(view_spans, clipped), all_cracks))
+    v_idx = solids[0] if isinstance(solids[0], SolidIndex) else SolidIndex(solids[0])
+    c_idx = solids[1] if isinstance(solids[1], SolidIndex) else SolidIndex(solids[1])
+    return opening_rows_indexed(
+        v_idx,
+        c_idx,
+        part,
+        cell_grid_fn=_cell_grid,
+        merge_spans_fn=_merge_spans,
+        shared_spans_fn=_shared_spans,
+        both_spans_fn=both_spans,
+        empty_rows_fn=_empty_rows,
+        cell_keys_fn=_cell_keys,
     )
-    rows: _OpeningRows = {}
-    for clip, spans in ((False, view_spans), (True, mover_spans)):
-        cell, low, high, mask = _empty_rows(spans, len(part), merged=True)
-        rows[clip] = _cell_keys(part[cell]), low, high, mask, np.full(len(cell), clip)
-    return rows
 
 
 def map_solids(bsp: BSP, models_root: Path | None) -> tuple[list[Solid], list[Solid]]:
