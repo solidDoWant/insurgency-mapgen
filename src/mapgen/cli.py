@@ -1160,6 +1160,9 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
 
 
 def _sim_map(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import jaxcache  # noqa: PLC0415 - lazy JAX import
+
+    jaxcache.configure()
     try:
         sim = build_sim_map(arguments.bsp)
         target = write_sim_map(sim, arguments.out or sim_cache_dir())
@@ -1633,6 +1636,7 @@ def _sim_export_regions(arguments: argparse.Namespace) -> int:
             maps=outside,
             hull_links=not arguments.no_hull_links,
             jobs=arguments.jobs,
+            map_workers=arguments.map_workers,
             game_dir=arguments.game_dir,
             missing_models=arguments.allow_missing_models,
         )
@@ -1692,6 +1696,15 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
         metavar="N",
         help="export N maps at once, one process each (default: as many as the cores, "
         "the free memory and the GPU's memory allow). "
+        "The files are the same as with 1",
+    )
+    parser.add_argument(
+        "--map-workers",
+        type=int,
+        default=None,
+        metavar="N",
+        help="export up to N maps concurrently in-process (overlapping CPU parsing/writing with serialized GPU "
+        "kernels; defaults to 2 when GPU raytracing is active, otherwise follows --jobs). "
         "The files are the same as with 1",
     )
     parser.add_argument(

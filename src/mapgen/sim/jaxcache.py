@@ -20,6 +20,7 @@ stored program, under a lock that every read takes too.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import threading
 import time
@@ -31,6 +32,8 @@ from jax._src import compilation_cache
 from jax._src.lru_cache import LRUCache
 
 from mapgen.analyze.cache import default_cache_dir
+
+logger = logging.getLogger(__name__)
 
 JAX_CACHE_ENV: Final = "MAPGEN_JAX_CACHE"
 # JAX's own variable for the directory; a directory set through it is kept.
@@ -78,8 +81,11 @@ class ProgramStore(LRUCache):  # type: ignore[misc, unused-ignore]  # JAX has no
         try:
             part.write_bytes(value)
             part.replace(program)
+        except OSError:
+            return
         finally:
-            part.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
 
 
 PROGRAM_SUFFIX: Final = "-cache"  # JAX's own name for a program's file
@@ -110,10 +116,26 @@ def prune(directory: Path, limit_bytes: int) -> int:
     return dropped
 
 
-def configure() -> None:
-    """Point JAX's persistent compilation cache at `jax_cache_dir()`, and keep its programs in a `ProgramStore`."""
+def configure() -> Path | None:
+    """Point JAX's persistent compilation cache at `jax_cache_dir()`, and keep its programs in a `ProgramStore`.
+
+    Returns the configured cache directory, or `None` when the directory cannot be created or read (never raises on
+    read-only or unavailable paths).
+    """
+    target = jax_cache_dir()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        logger.warning("JAX compilation cache directory %s is unavailable; running without persistent cache", target)
+        return None
+    if not os.access(target, os.R_OK):
+        logger.warning("JAX compilation cache directory %s is not readable; running without persistent cache", target)
+        return None
     setattr(compilation_cache, "LRUCache", ProgramStore)  # noqa: B010 - the types take no other class here
-    jax.config.update("jax_compilation_cache_dir", str(jax_cache_dir()))
+    jax.config.update("jax_compilation_cache_dir", str(target))
+    if "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS" not in os.environ:
+        jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)
+    return target
 
 
 _HIT_EVENT: Final = "/jax/compilation_cache/cache_hits"

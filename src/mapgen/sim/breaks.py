@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Final
 
 import numpy as np
+from srctools.bsp import BSP
 from srctools.math import Matrix, Vec
 from srctools.vmf import VMF, Entity
 
@@ -91,9 +92,11 @@ def stage_broken_areas(
     return tuple(out)
 
 
-def bsp_brush_reader(bsp_path: Path) -> tuple[VMF, Callable[[Entity], Sequence[BrushPlanes]]]:
+def bsp_brush_reader(
+    bsp_path: Path, *, bsp: BSP | None = None
+) -> tuple[VMF, Callable[[Entity], Sequence[BrushPlanes]]]:
     """The BSP's entities and a function giving a brush entity's brushes, placed in the world."""
-    bsp = open_bsp(bsp_path)
+    bsp = open_bsp(bsp_path) if bsp is None else bsp
 
     def brushes_of(ent: Entity) -> Sequence[BrushPlanes]:
         model = bsp.bmodels.get(ent)

@@ -212,6 +212,7 @@ READERS: Final[dict[str, str]] = {
     "sim/map.py SimMap.ray_agreement ray_sees_pairs": "view",
     "sim/map.py SimMap.ray_sees ray_sees_pairs": "view",
     "sim/map.py _ray_matrix.cast_from visible_many": "view",
+    "sim/map.py _ray_matrix_gpu.flush visible_many": "view",
     "sim/map.py cached_sim_map ray_visibility": HANDS_ON,
     "sim/map.py cached_sim_map with_ray_visibility": HANDS_ON,
     "sim/map.py write_sim_map ray_visibility": HANDS_ON,
