@@ -659,7 +659,21 @@ def _respawn_on_tick(
         idle_check_timer=idle_timer,
         idle_last_pos=jnp.where(chosen[..., None], spawn_pos, idle_pos),
     )
-    return state._replace(agents=next_agents, objectives=state.objectives._replace(counterattack=ca_active)), next_ext
+    next_pickups = (
+        None
+        if state.pickups is None
+        else state.pickups._replace(
+            grenade_stock=jnp.where(
+                chosen[..., None], jnp.zeros_like(state.pickups.grenade_stock), state.pickups.grenade_stock
+            )
+        )
+    )
+    return (
+        state._replace(
+            agents=next_agents, pickups=next_pickups, objectives=state.objectives._replace(counterattack=ca_active)
+        ),
+        next_ext,
+    )
 
 
 def make_respawn_extension(

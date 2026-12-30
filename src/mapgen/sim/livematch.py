@@ -201,7 +201,8 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
     held, hidden, lower = jnp.where(due, wanted, c.held), jnp.where(due, after, c.hidden), c.lower
     directive = c.directive
     if model.lower is not None:
-        cand_dir = decode_l1_directive(wanted[:, :L1_ACTION_DIM].reshape(batch, agents, L1_ACTION_DIM), c.state.agents)
+        l1_dim = min(int(wanted.shape[-1]), L1_ACTION_DIM)
+        cand_dir = decode_l1_directive(wanted[:, :l1_dim].reshape(batch, agents, l1_dim), c.state.agents)
         due_b = (c.state.tick % model.stride) == 0
         directive = jax.tree.map(
             lambda a, b: jnp.where(due_b.reshape((batch,) + (1,) * (a.ndim - 1)), a, b),

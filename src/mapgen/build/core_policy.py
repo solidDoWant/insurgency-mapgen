@@ -700,8 +700,7 @@ def _wrap_fitted_policy(
         policy = _with_legacy_v5_obs_strip(policy, has_macro=(level != "level0"), base_l0_v6=l0_v6)
     if outputs in (LEGACY_FLAT_ACTION_DIM, LEGACY_PICKUP_ACTION_DIM):
         return _with_legacy_action_remap(policy, is_l1_directive=False)
-    if outputs == LEGACY_L1_ACTION_DIM:
-        return _with_legacy_action_remap(policy, is_l1_directive=True)
+    # Legacy 6-dim L1 actions stay un-remapped so decode_l1_directive_xy_yaw preserves output 0 (has_directive).
     return policy
 
 

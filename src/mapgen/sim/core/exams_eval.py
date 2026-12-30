@@ -17,6 +17,7 @@ import jax.numpy as jnp
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     LEGACY_FLAT_ACTION_DIM,
+    LEGACY_PICKUP_ACTION_DIM,
     _apply_variable_defenders,
     _merge_controlled_action,
     _select_lane_mask,
@@ -54,7 +55,7 @@ from mapgen.sim.core.exams_metrics import (
     _tick_no_vis_crouch_and_speed,
     _tick_stuck_walk_counts,
 )
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, ordnance_action_mask
+from mapgen.sim.core.explosives import NUM_ORD_KINDS, ordnance_action_mask
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
     L1_ACTION_DIM,
@@ -320,26 +321,23 @@ def _eval_policy_step(
 
 
 def _pad_legacy_flat_action(flat_actions: jax.Array) -> jax.Array:
-    """Pad legacy 16-dim flat actions to ``FLAT_ACTION_DIM`` with zeros in the 9-way ordnance slice."""
+    """Pad legacy 16/17-dim flat actions to ``FLAT_ACTION_DIM`` with zeros in the 9-way ordnance slice."""
     act = jnp.asarray(flat_actions, dtype=jnp.float32)
     cur_dim = int(act.shape[-1])
     if cur_dim == FLAT_ACTION_DIM:
         return act
-    if cur_dim == LEGACY_FLAT_ACTION_DIM:
-        pad = [(0, 0)] * (act.ndim - 1) + [(0, FLAT_ACTION_DIM - LEGACY_FLAT_ACTION_DIM)]
-        return jnp.pad(act, pad)
+    if cur_dim in (LEGACY_FLAT_ACTION_DIM, LEGACY_PICKUP_ACTION_DIM):
+        act16 = act[..., :LEGACY_FLAT_ACTION_DIM]
+        pad = [(0, 0)] * (act16.ndim - 1) + [(0, FLAT_ACTION_DIM - LEGACY_FLAT_ACTION_DIM)]
+        return jnp.pad(act16, pad)
     return act[..., :FLAT_ACTION_DIM]
 
 
 def _normalize_l1_action(l1_act: jax.Array) -> jax.Array:
-    """Convert legacy 6-dim L1 directive actions to the current 13-dim 9-way ``utility_kind`` layout."""
+    """Return L1 directive actions (preserving legacy 6-dim ``has_directive`` intact for ``decode_l1_directive``)."""
     act = jnp.asarray(l1_act, dtype=jnp.float32)
-    cur_dim = int(act.shape[-1])
-    if cur_dim == LEGACY_L1_ACTION_DIM:
-        wants_frag = (act[..., 0] > jnp.float32(0.0)) & (act[..., 5] > jnp.float32(0.0))
-        util_code = jnp.where(wants_frag, jnp.int32(ORD_FRAG), jnp.int32(ORD_NONE))
-        util_oh = jax.nn.one_hot(util_code, NUM_ORD_KINDS, dtype=act.dtype)
-        return jnp.concatenate([act[..., 1:5], util_oh], axis=-1)
+    if int(act.shape[-1]) == LEGACY_L1_ACTION_DIM:
+        return act
     return act[..., :L1_ACTION_DIM]
 
 
@@ -568,11 +566,8 @@ def _select_single_agent_flat_actions(
 
     if lower_params is not None and lower_obs_norm is not None and lower_meta is not None:
         l1_norm = _normalize_l1_action(cand_pol_act)
-        l1_full = (
-            jnp.zeros((batch_size, num_agents, L1_ACTION_DIM), dtype=jnp.float32)
-            .at[:, controlled_agent, :]
-            .set(l1_norm)
-        )
+        l1_dim = int(l1_norm.shape[-1])
+        l1_full = jnp.zeros((batch_size, num_agents, l1_dim), dtype=jnp.float32).at[:, controlled_agent, :].set(l1_norm)
         cand_dir = decode_l1_directive(l1_full, carry.state.agents)
         next_dir = (
             jax.tree.map(

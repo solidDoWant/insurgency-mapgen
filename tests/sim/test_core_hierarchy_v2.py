@@ -191,6 +191,14 @@ def test_inactive_l1_directive_and_l2_order_produce_all_zeros() -> None:
         np.zeros((1, 2, 8), dtype=np.float32),
     )
 
+    # Legacy 6-dim L1 actions preserve output 0 as has_directive (> 0.0) so v10e/v6 play bit-identically.
+    legacy_l1 = jnp.array([[[-0.5, 0.5, 0.0, 0.0, 1.0, 1.0], [0.5, 0.5, 0.0, 0.0, 1.0, 1.0]]], dtype=jnp.float32)
+    decoded_legacy = decode_l1_directive(legacy_l1, agents)
+    assert not bool(decoded_legacy.has_directive[0, 0])
+    assert bool(decoded_legacy.has_directive[0, 1])
+    assert int(decoded_legacy.utility_kind[0, 0]) == 0
+    assert int(decoded_legacy.utility_kind[0, 1]) == 1
+
     # Inactive BotOrder -> all 10 channels zero.
     inactive_order = BotOrder(
         goal_kind=jnp.full((1, 2), GOAL_TAKE, dtype=jnp.int8),

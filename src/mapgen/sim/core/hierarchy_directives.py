@@ -199,10 +199,13 @@ def decode_l1_directive_xy_yaw(
     pos_xy: jax.Array,
     yaw: jax.Array,
 ) -> L1Directive:
-    """Decode L1 directive ``[..., L1_ACTION_DIM]`` into a world-anchored :class:`L1Directive`."""
+    """Decode L1 directive (13-dim current or 6-dim legacy) into a world-anchored :class:`L1Directive`."""
     act = jnp.clip(jnp.asarray(action, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
-    if act.shape[-1] != L1_ACTION_DIM:
-        raise ValueError(f"Expected trailing L1 action dim {L1_ACTION_DIM}, got shape {act.shape}")
+    act_dim = int(act.shape[-1])
+    if act_dim not in (L1_ACTION_DIM, LEGACY_L1_ACTION_DIM):
+        raise ValueError(
+            f"Expected trailing L1 action dim {L1_ACTION_DIM} or {LEGACY_L1_ACTION_DIM}, got shape {act.shape}"
+        )
     pos = jnp.asarray(pos_xy, dtype=jnp.float32)
     yaw_f = jnp.asarray(yaw, dtype=jnp.float32)
     yaw_rad = jnp.deg2rad(yaw_f)
@@ -211,15 +214,27 @@ def decode_l1_directive_xy_yaw(
     fwd_xy = jnp.stack([cos_y, sin_y], axis=-1)
     right_xy = jnp.stack([sin_y, -cos_y], axis=-1)
 
-    has_directive = jnp.ones(act.shape[:-1], dtype=jnp.bool_)
-    move_fwd_rel = act[..., 0]
-    move_right_rel = act[..., 1]
+    if act_dim == LEGACY_L1_ACTION_DIM:
+        has_directive = act[..., 0] > jnp.float32(0.0)
+        move_fwd_rel = act[..., 1]
+        move_right_rel = act[..., 2]
+        watch_delta = act[..., 3]
+        urgency_raw = act[..., 4]
+        wants_frag = has_directive & (act[..., 5] > jnp.float32(0.0))
+        utility_kind = jnp.where(wants_frag, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE))
+    else:
+        has_directive = jnp.ones(act.shape[:-1], dtype=jnp.bool_)
+        move_fwd_rel = act[..., 0]
+        move_right_rel = act[..., 1]
+        watch_delta = act[..., 2]
+        urgency_raw = act[..., 3]
+        u_start, u_end = L1_UTILITY_SLICE
+        utility_kind = jnp.argmax(act[..., u_start:u_end], axis=-1).astype(jnp.int8)
+
     offset_xy = (move_fwd_rel[..., None] * fwd_xy + move_right_rel[..., None] * right_xy) * jnp.float32(L1_TARGET_SCALE)
     target_xy = (pos + offset_xy).astype(jnp.float32)
-    watch_yaw = wrap_yaw(yaw_f + act[..., 2] * jnp.float32(180.0)).astype(jnp.float32)
-    urgency = jnp.clip(jnp.float32(0.5) * (act[..., 3] + jnp.float32(1.0)), jnp.float32(0.0), jnp.float32(1.0))
-    u_start, u_end = L1_UTILITY_SLICE
-    utility_kind = jnp.argmax(act[..., u_start:u_end], axis=-1).astype(jnp.int8)
+    watch_yaw = wrap_yaw(yaw_f + watch_delta * jnp.float32(180.0)).astype(jnp.float32)
+    urgency = jnp.clip(jnp.float32(0.5) * (urgency_raw + jnp.float32(1.0)), jnp.float32(0.0), jnp.float32(1.0))
     utility_intent = utility_kind > jnp.int8(ORD_NONE)
     return L1Directive(
         has_directive=has_directive,
