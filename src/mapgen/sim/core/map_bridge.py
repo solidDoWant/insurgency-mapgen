@@ -584,12 +584,14 @@ def _pad_nd_jax(
     *,
     fill_value: float | int | bool,
 ) -> jax.Array:
-    """Pad a JAX array along each axis up to ``target_shape`` with ``fill_value``."""
+    """Pad a JAX array along each axis up to ``target_shape`` on host CPU to avoid GPU VRAM bloat."""
+    cpu = jax.devices("cpu")[0]
     cur = tuple(int(d) for d in arr.shape)
     if cur == target_shape:
-        return arr
+        return jax.device_put(arr, cpu)
     pad_width = [(0, t - c) for c, t in zip(cur, target_shape, strict=True)]
-    return jnp.pad(arr, pad_width, mode="constant", constant_values=fill_value).astype(arr.dtype)
+    padded = np.pad(np.asarray(arr), pad_width, mode="constant", constant_values=fill_value).astype(arr.dtype)
+    return jax.device_put(padded, cpu)
 
 
 def _pad_optional_table_field(
