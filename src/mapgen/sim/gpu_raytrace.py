@@ -28,6 +28,10 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.sim import jaxcache
+
+jaxcache.configure()
+
 # Environment variable controlling JAX BVH raytracing: "auto" (default), "1"/"on"/"true", or "0"/"off"/"false".
 GPU_RAYTRACE_ENV: Final = "MAPGEN_GPU_RAYTRACE"
 _SIM_DEVICE_ENV: Final = "MAPGEN_SIM_DEVICE"
@@ -42,7 +46,8 @@ MIN_RAY_BATCH: Final = 64
 MIN_BVH_NODES: Final = 64
 MIN_BVH_LEAVES: Final = 64
 # Serializes JAX device uploads and kernel launches so worker threads never race on the accelerator.
-_JAX_LOCK: Final = threading.Lock()
+JAX_DEVICE_LOCK: Final = threading.RLock()
+_JAX_LOCK: Final = JAX_DEVICE_LOCK
 # Auto-mode minimum batch size to amortize BVH build and device launch latency (large sight batches only).
 AUTO_MIN_RAYS: Final = 32_768
 # Segment endpoint inset matching `mapgen.geometry.collision._RAY_EPSILON`.
@@ -569,6 +574,7 @@ class JaxRayIntersector:
 __all__ = [
     "AUTO_MIN_RAYS",
     "GPU_RAYTRACE_ENV",
+    "JAX_DEVICE_LOCK",
     "LEAF_SIZE",
     "MIN_BVH_LEAVES",
     "MIN_BVH_NODES",

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import shutil
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
 
 import jax
 import numpy as np
@@ -11,10 +15,11 @@ import numpy.typing as npt
 import pytest
 import trimesh
 
+from mapgen.cli import main as cli_main
 from mapgen.geometry.collision import CollisionMesh, Solid
 from mapgen.model.nav import AreaAttribute
 from mapgen.sim import _hullfield_build as hfb
-from mapgen.sim import borderledges, hullfield, hullroutes, sightfield
+from mapgen.sim import borderledges, hullfield, hullroutes, jaxcache, regions, sightfield
 from mapgen.sim.gpu_raytrace import (
     AUTO_MIN_RAYS,
     GPU_RAYTRACE_ENV,
@@ -605,3 +610,137 @@ def test_tile_field_workers_default_and_streaming_ram_bounds(monkeypatch: pytest
     monkeypatch.setenv(hfb._TILE_WORKERS_ENV, "2")
     threaded_blocked = hullroutes.blocked_links(sim, mesh, exact=True)
     assert threaded_blocked == serial_blocked
+
+
+def test_jax_compilation_cache_configure_env_default_and_unwritable_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved_dir = jax.config.jax_compilation_cache_dir
+    saved_min_secs = jax.config.jax_persistent_cache_min_compile_time_secs
+    try:
+        for var in ("MAPGEN_JAX_CACHE", "JAX_COMPILATION_CACHE_DIR", "MAPGEN_CACHE_DIR", "XDG_CACHE_HOME"):
+            monkeypatch.delenv(var, raising=False)
+
+        # Respects existing JAX_COMPILATION_CACHE_DIR.
+        explicit = tmp_path / "explicit-jax-cache"
+        monkeypatch.setenv("JAX_COMPILATION_CACHE_DIR", str(explicit))
+        configured = jaxcache.configure()
+        assert configured == explicit
+        assert explicit.is_dir()
+        assert jax.config.jax_compilation_cache_dir == str(explicit)
+
+        # Falls back to default cache dir when env vars are unset.
+        monkeypatch.delenv("JAX_COMPILATION_CACHE_DIR", raising=False)
+        monkeypatch.setenv("MAPGEN_CACHE_DIR", str(tmp_path / "mapgen-cache"))
+        fallback = jaxcache.configure()
+        expected_fallback = tmp_path / "mapgen-cache" / "jax"
+        assert fallback == expected_fallback
+        assert expected_fallback.is_dir()
+        assert jax.config.jax_compilation_cache_dir == str(expected_fallback)
+
+        # Unwritable / invalid cache path (parent is a regular file) falls back gracefully without raising.
+        blocker = tmp_path / "not_a_directory"
+        blocker.write_text("file", encoding="utf-8")
+        monkeypatch.setenv("JAX_COMPILATION_CACHE_DIR", str(blocker / "jax"))
+        assert jaxcache.configure() is None
+        assert jax.config.jax_compilation_cache_dir == str(expected_fallback)
+
+        # ProgramStore.put ignores OSError (e.g. read-only cache dir) without raising.
+        store = jaxcache.ProgramStore(str(expected_fallback), max_size=-1)
+
+        def deny_write(self: Path, data: bytes) -> int:
+            raise PermissionError("read-only cache")
+
+        monkeypatch.setattr(Path, "write_bytes", deny_write)
+        store.put("readonly_entry", b"payload")
+        assert store.get("readonly_entry") is None
+    finally:
+        jax.config.update("jax_compilation_cache_dir", saved_dir)
+        jax.config.update("jax_persistent_cache_min_compile_time_secs", saved_min_secs)
+
+
+def test_resolve_map_workers_bounds_and_gpu_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert regions.resolve_map_workers(1, map_workers=3) == 1
+    assert regions.resolve_map_workers(4, map_workers=2) == 2
+    assert regions.resolve_map_workers(4, map_workers=1) == 1
+    with pytest.raises(regions.RegionError, match="map_workers"):
+        regions.resolve_map_workers(4, map_workers=0)
+
+    # Explicit jobs takes precedence over implicit map_workers default.
+    monkeypatch.setattr(regions, "gpu_raytrace_enabled", lambda: True)
+    assert regions.resolve_map_workers(4, jobs=1) == 1
+    assert regions.resolve_map_workers(4, jobs=3) == 1
+    assert regions.resolve_map_workers(4) == regions.DEFAULT_GPU_MAP_WORKERS == 2
+    assert regions.resolve_map_workers(1) == 1
+
+    monkeypatch.setattr(regions, "gpu_raytrace_enabled", lambda: False)
+    assert regions.resolve_map_workers(4) == 1
+
+
+def test_concurrent_map_workers_export_matches_serial_byte_for_byte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    fixtures = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint"
+    monkeypatch.setenv("MAPGEN_SIM_CACHE", str(tmp_path / "sim-cache"))
+    corpus = tmp_path / "corpus"
+    shutil.copytree(fixtures, corpus / "fixture_checkpoint")
+
+    def copy_outside(name: str) -> Path:
+        dest = tmp_path / "outside" / name
+        shutil.copytree(fixtures, dest)
+        for path in dest.iterdir():
+            path.rename(path.with_name(path.name.replace("fixture_checkpoint", name)))
+        return dest / f"{name}.bsp"
+
+    outside = [copy_outside("fixture_worker_a"), copy_outside("fixture_worker_b")]
+
+    # Force JAX BVH raytracing on CPU so concurrent map threads exercise both GPU raytrace and hullroutes locks.
+    with _raytrace_env(monkeypatch, "1"):
+        serial_out = tmp_path / "serial"
+        serial_files = regions.export_sources(
+            corpus, serial_out, ["fixture_checkpoint"], maps=outside, hull_links=True, map_workers=1
+        )
+
+        seen_threads: set[int] = set()
+        orig_export_one = regions._export_one
+
+        def tracked_export_one(*args: Any, **kwargs: Any) -> Any:
+            seen_threads.add(threading.get_ident())
+            return orig_export_one(*args, **kwargs)
+
+        monkeypatch.setattr(regions, "_export_one", tracked_export_one)
+        caplog.set_level("INFO", logger="mapgen.export")
+        concurrent_out = tmp_path / "concurrent"
+        concurrent_files = regions.export_sources(
+            corpus, concurrent_out, ["fixture_checkpoint"], maps=outside, hull_links=True, map_workers=2
+        )
+
+        assert len(seen_threads) >= 2
+        assert any("map_workers=2" in message for message in caplog.messages)
+        assert [p.name for p in concurrent_files] == [p.name for p in serial_files]
+        assert [p.read_bytes() for p in concurrent_files] == [p.read_bytes() for p in serial_files]
+
+        # Verify CLI --map-workers flag wires cleanly and matches byte-for-byte.
+        cli_out = tmp_path / "cli"
+        rc = cli_main(
+            [
+                "sim",
+                "export-regions",
+                "--corpus",
+                str(corpus),
+                "--out",
+                str(cli_out),
+                "--maps",
+                "fixture_checkpoint",
+                "--map",
+                str(outside[0]),
+                "--map",
+                str(outside[1]),
+                "--map-workers",
+                "2",
+            ]
+        )
+        assert rc == 0
+        cli_files = sorted(p for p in cli_out.rglob("*") if p.is_file())
+        assert [p.name for p in cli_files] == [p.name for p in serial_files]
+        assert [p.read_bytes() for p in cli_files] == [p.read_bytes() for p in serial_files]

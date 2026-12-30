@@ -42,13 +42,16 @@ import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import OPENING_CELL, CollisionMesh, map_solids, openings_among
-from mapgen.sim import boxwalk, hullfield, setuptiming
+from mapgen.sim import boxwalk, hullfield, jaxcache, setuptiming
 from mapgen.sim.doors import player_can_open
+from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
 from mapgen.sim.mapparts import in_parts
 from mapgen.sim.startup import Ticker
 from mapgen.workerpool import trim_heap, worker_pool
+
+jaxcache.configure()
 
 logger = logging.getLogger(__name__)
 
@@ -178,29 +181,30 @@ def mover_passes(
     can pass a corner the mover cannot. A call walks at least `least` rows, empty ones included."""
     if len(starts) == 0:
         return np.zeros(0, np.bool_)
-    floors, free, origin = _bucketed(grid)
     longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
     ticks = _SLACK * math.ceil(longest / step) + 2
     ticks = 1 << (ticks - 1).bit_length()
     reaches = np.broadcast_to(np.asarray(reach, np.float32), len(starts))
     out = np.zeros(len(starts), np.bool_)
-    for first in range(0, len(starts), _CHUNK):
-        count = min(_CHUNK, len(starts) - first)
-        size = max(least, 1 << max(count - 1, 0).bit_length())
-        pad = ((0, size - count), (0, 0))
-        part = slice(first, first + count)
-        result = _mover_walk_links(
-            floors,
-            free,
-            origin,
-            jax.device_put(np.pad(starts[part], pad)),
-            jax.device_put(np.pad(ends[part], pad)),
-            jnp.float32(step),
-            jax.device_put(np.pad(reaches[part], (0, size - count))),
-            jnp.float32(most_fall),
-            ticks=ticks,
-        )
-        out[part] = np.asarray(result)[:count]
+    with JAX_DEVICE_LOCK:
+        floors, free, origin = _bucketed(grid)
+        for first in range(0, len(starts), _CHUNK):
+            count = min(_CHUNK, len(starts) - first)
+            size = max(least, 1 << max(count - 1, 0).bit_length())
+            pad = ((0, size - count), (0, 0))
+            part = slice(first, first + count)
+            result = _mover_walk_links(
+                floors,
+                free,
+                origin,
+                jax.device_put(np.pad(starts[part], pad)),
+                jax.device_put(np.pad(ends[part], pad)),
+                jnp.float32(step),
+                jax.device_put(np.pad(reaches[part], (0, size - count))),
+                jnp.float32(most_fall),
+                ticks=ticks,
+            )
+            out[part] = np.asarray(result)[:count]
     return out
 
 
@@ -274,39 +278,37 @@ def mover_passes_jobs(
             stack = members[first : first + most]
             count = 1 << (len(stack) - 1).bit_length()
             empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
-            floors, free = jax.device_put(
-                (
-                    np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack))),
-                    np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack))),
-                )
-            )
+            stacked_floors = np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack)))
+            stacked_free = np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack)))
             which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
             origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
             starts = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
             ends = np.concatenate([jobs[j][2] for j in stack]).astype(np.float32)
             reaches = np.concatenate([reaches_list[j] for j in stack]).astype(np.float32)
             passes = np.zeros(len(starts), np.bool_)
-            for begin in range(0, len(starts), _CHUNK):
-                n = min(_CHUNK, len(starts) - begin)
-                links = max(least, 1 << max(n - 1, 0).bit_length())
-                part = slice(begin, begin + n)
+            with JAX_DEVICE_LOCK:
+                floors, free = jax.device_put((stacked_floors, stacked_free))
+                for begin in range(0, len(starts), _CHUNK):
+                    n = min(_CHUNK, len(starts) - begin)
+                    links = max(least, 1 << max(n - 1, 0).bit_length())
+                    part = slice(begin, begin + n)
 
-                def padded_rows(
-                    a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
-                ) -> npt.NDArray[Any]:
-                    return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
+                    def padded_rows(
+                        a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
+                    ) -> npt.NDArray[Any]:
+                        return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
 
-                put = jax.device_put(
-                    (
-                        padded_rows(origins),
-                        padded_rows(which),
-                        padded_rows(starts),
-                        padded_rows(ends),
-                        padded_rows(reaches),
+                    put = jax.device_put(
+                        (
+                            padded_rows(origins),
+                            padded_rows(which),
+                            padded_rows(starts),
+                            padded_rows(ends),
+                            padded_rows(reaches),
+                        )
                     )
-                )
-                result = _mover_walk_stacked(floors, free, *put[:4], step_f32, put[4], fall_f32, ticks=ticks)
-                passes[part] = np.asarray(result)[:n]
+                    result = _mover_walk_stacked(floors, free, *put[:4], step_f32, put[4], fall_f32, ticks=ticks)
+                    passes[part] = np.asarray(result)[:n]
             at = 0
             for j in stack:
                 out[j] = passes[at : at + len(jobs[j][1])]
@@ -323,9 +325,10 @@ def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
     floors, free, origin = (np.asarray(g) for g in grid)
     nx, ny = floors.shape[:2]
     pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
-    moved: tuple[jax.Array, jax.Array, jax.Array] = jax.device_put(
-        (np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin)
-    )
+    with JAX_DEVICE_LOCK:
+        moved: tuple[jax.Array, jax.Array, jax.Array] = jax.device_put(
+            (np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin)
+        )
     return moved
 
 
@@ -338,16 +341,17 @@ def _walked(
     compiled = 1 << (strides - 1).bit_length()
     moves = jnp.int32(strides)
     passes = np.zeros(len(starts), np.bool_)
-    floors, free, origin = _bucketed(grid)
-    for first in range(0, len(starts), _CHUNK):
-        count = min(_CHUNK, len(starts) - first)
-        # Batches are padded to a power of two, so the walk compiles for few sizes.
-        size = max(_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
-        pad = ((0, size - count), (0, 0))
-        part = slice(first, first + count)
-        here, there = jax.device_put((np.pad(starts[part], pad), np.pad(ends[part], pad)))
-        out = _walk_links(floors, free, origin, here, there, moves, strides=compiled)
-        passes[first : first + count] = np.asarray(out)[:count]
+    with JAX_DEVICE_LOCK:
+        floors, free, origin = _bucketed(grid)
+        for first in range(0, len(starts), _CHUNK):
+            count = min(_CHUNK, len(starts) - first)
+            # Batches are padded to a power of two, so the walk compiles for few sizes.
+            size = max(_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
+            pad = ((0, size - count), (0, 0))
+            part = slice(first, first + count)
+            here, there = jax.device_put((np.pad(starts[part], pad), np.pad(ends[part], pad)))
+            out = _walk_links(floors, free, origin, here, there, moves, strides=compiled)
+            passes[first : first + count] = np.asarray(out)[:count]
     return passes
 
 
@@ -421,31 +425,31 @@ def _walk_jobs(
             stack = members[first : first + most]
             count = 1 << (len(stack) - 1).bit_length()
             empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
-            floors, free = jax.device_put(
-                (
-                    np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack))),
-                    np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack))),
-                )
-            )
+            stacked_floors = np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack)))
+            stacked_free = np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack)))
             which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
             origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
             starts = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
             ends = np.concatenate([jobs[j][2] for j in stack]).astype(np.float32)
             passes = np.zeros(len(starts), np.bool_)
-            for begin in range(0, len(starts), _CHUNK):
-                n = min(_CHUNK, len(starts) - begin)
-                links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
-                part = slice(begin, begin + n)
+            with JAX_DEVICE_LOCK:
+                floors, free = jax.device_put((stacked_floors, stacked_free))
+                for begin in range(0, len(starts), _CHUNK):
+                    n = min(_CHUNK, len(starts) - begin)
+                    links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
+                    part = slice(begin, begin + n)
 
-                def padded_rows(
-                    a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
-                ) -> npt.NDArray[Any]:
-                    return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
+                    def padded_rows(
+                        a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
+                    ) -> npt.NDArray[Any]:
+                        return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
 
-                # One transfer for the four arrays of a call.
-                put = jax.device_put((padded_rows(origins), padded_rows(which), padded_rows(starts), padded_rows(ends)))
-                result = _walk_stacked(floors, free, *put, strides=strides)
-                passes[part] = np.asarray(result)[:n]
+                    # One transfer for the four arrays of a call.
+                    put = jax.device_put(
+                        (padded_rows(origins), padded_rows(which), padded_rows(starts), padded_rows(ends))
+                    )
+                    result = _walk_stacked(floors, free, *put, strides=strides)
+                    passes[part] = np.asarray(result)[:n]
             at = 0
             for j in stack:
                 out[j] = passes[at : at + len(jobs[j][1])]
@@ -467,10 +471,11 @@ def _fit_at(floors: jax.Array, free: jax.Array, origin: jax.Array, feet: jax.Arr
 
 def _standing(grid: tuple[Any, ...], feet: npt.NDArray[np.float32]) -> npt.NDArray[np.bool_]:
     """Whether a standing hull fits with its feet at each of `feet` on the field `grid`."""
-    floors, free, origin = _bucketed(grid)
     size = max(_MIN_BATCH, 1 << max(len(feet) - 1, 0).bit_length())
     padded = np.pad(feet, ((0, size - len(feet)), (0, 0)))
-    return np.asarray(_fit_at(floors, free, origin, jax.device_put(padded)))[: len(feet)]
+    with JAX_DEVICE_LOCK:
+        floors, free, origin = _bucketed(grid)
+        return np.asarray(_fit_at(floors, free, origin, jax.device_put(padded)))[: len(feet)]
 
 
 @jax.jit
@@ -513,28 +518,26 @@ def _standing_jobs(jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32]
             stack = members[first : first + most]
             count = 1 << (len(stack) - 1).bit_length()
             empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
-            floors, free = jax.device_put(
-                (
-                    np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack))),
-                    np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack))),
-                )
-            )
+            stacked_floors = np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack)))
+            stacked_free = np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack)))
             which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
             origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
             feet = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
             fits = np.zeros(len(feet), np.bool_)
-            for begin in range(0, len(feet), _CHUNK):
-                n = min(_CHUNK, len(feet) - begin)
-                links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
-                part = slice(begin, begin + n)
+            with JAX_DEVICE_LOCK:
+                floors, free = jax.device_put((stacked_floors, stacked_free))
+                for begin in range(0, len(feet), _CHUNK):
+                    n = min(_CHUNK, len(feet) - begin)
+                    links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
+                    part = slice(begin, begin + n)
 
-                def padded_rows(
-                    a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
-                ) -> npt.NDArray[Any]:
-                    return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
+                    def padded_rows(
+                        a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
+                    ) -> npt.NDArray[Any]:
+                        return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
 
-                put = jax.device_put((padded_rows(origins), padded_rows(which), padded_rows(feet)))
-                fits[part] = np.asarray(_fit_stacked(floors, free, *put))[:n]
+                    put = jax.device_put((padded_rows(origins), padded_rows(which), padded_rows(feet)))
+                    fits[part] = np.asarray(_fit_stacked(floors, free, *put))[:n]
             at = 0
             for j in stack:
                 out[j] = fits[at : at + len(jobs[j][1])]

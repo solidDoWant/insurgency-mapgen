@@ -31,6 +31,7 @@ batch looks through that grid (`view_grid_of`). The width of a cell is part of e
 from __future__ import annotations
 
 import math
+import threading
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -260,6 +261,7 @@ class _Plate:
 
 
 _PLATES: weakref.WeakKeyDictionary[CollisionMesh, dict[str | None, list[_Plate]]] = weakref.WeakKeyDictionary()
+_PLATES_LOCK: Final = threading.Lock()
 
 
 def _plates(mesh: CollisionMesh | None, mark: str | None) -> list[_Plate]:
@@ -267,21 +269,23 @@ def _plates(mesh: CollisionMesh | None, mark: str | None) -> list[_Plate]:
     with None of those that stop a view. Found once for each mesh, because many fields are built over one."""
     if mesh is None:
         return []
-    known = _PLATES.setdefault(mesh, {})
-    if mark not in known:
-        faces = ~(mesh.clip_faces | mesh.see_through_faces | mesh.sheet_faces) if mark is None else _marked(mesh, mark)
-        found: list[_Plate] = []
-        rest: list[npt.NDArray[np.float64]] = []
-        for solid in _convex_solids(mesh, faces):
-            plate = _plate(solid)
-            if plate is None:
-                rest.append(solid)
-            else:
-                found.append(plate)
-        if rest:
-            found += _face_plates(mesh, faces, np.concatenate(rest), alone=mark is not None)
-        known[mark] = found
-    return known[mark]
+    with _PLATES_LOCK:
+        cached = _PLATES.setdefault(mesh, {}).get(mark)
+    if cached is not None:
+        return cached
+    faces = ~(mesh.clip_faces | mesh.see_through_faces | mesh.sheet_faces) if mark is None else _marked(mesh, mark)
+    found: list[_Plate] = []
+    rest: list[npt.NDArray[np.float64]] = []
+    for solid in _convex_solids(mesh, faces):
+        plate = _plate(solid)
+        if plate is None:
+            rest.append(solid)
+        else:
+            found.append(plate)
+    if rest:
+        found += _face_plates(mesh, faces, np.concatenate(rest), alone=mark is not None)
+    with _PLATES_LOCK:
+        return _PLATES.setdefault(mesh, {}).setdefault(mark, found)
 
 
 def _face_plates(

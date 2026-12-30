@@ -26,6 +26,7 @@ from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, hullroutes, setuptiming
+from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK
 from mapgen.sim.map import SimArea, SimMap, sim_cache_dir
 
 logger = logging.getLogger(__name__)
@@ -70,8 +71,12 @@ def _settled(grids: Sequence[tuple[Any, ...]], feet: _Points) -> _Points:
 
     rows = ((0, _TOGETHER - len(grids)), (0, 0))
     origins = np.pad(np.stack([np.asarray(g[2]) for g in grids]), rows)
-    heights = _floors_at(stacked(0, -np.inf), stacked(1, 0.0), origins, np.pad(feet, (*rows, (0, 0))))
-    z = np.asarray(heights)[: len(grids)]
+    stacked_floors = stacked(0, -np.inf)
+    stacked_free = stacked(1, 0.0)
+    padded_feet = np.pad(feet, (*rows, (0, 0)))
+    with JAX_DEVICE_LOCK:
+        heights = _floors_at(stacked_floors, stacked_free, origins, padded_feet)
+        z = np.asarray(heights)[: len(grids)]
     return np.concatenate([feet[..., :2], np.where(np.isfinite(z), z, feet[..., 2])[..., None]], axis=-1)
 
 

@@ -35,7 +35,7 @@ import resource
 import sys
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Final, cast
@@ -51,10 +51,11 @@ from mapgen.corpus.roles import STOCK_MAPS, WORKSHOP_MAPS
 from mapgen.geometry.collision import CollisionMesh, Openings
 from mapgen.hashing import file_sha256
 from mapgen.model.mapscript import read_map_script
-from mapgen.sim import foliage, hullroutes, setuptiming
+from mapgen.sim import foliage, hullroutes, jaxcache, setuptiming
 from mapgen.sim.borderledges import border_ledges_path, without_border_ledges
 from mapgen.sim.builderhash import running_builder
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
+from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled
 from mapgen.sim.hullroutes import (
     export_pool,
     hull_links_path,
@@ -1124,6 +1125,28 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
 
 
 _EXPORT_LOG = logging.getLogger("mapgen.export")
+# Default concurrent map threads when GPU raytracing is active: overlaps one map's CPU parsing/writing with
+# another map's serialized GPU kernels while keeping peak host RAM and VRAM strictly bounded.
+DEFAULT_GPU_MAP_WORKERS: Final = 2
+
+
+def resolve_map_workers(maps: int, *, map_workers: int | None = None, jobs: int | None = None) -> int:
+    """Bounded in-process map-export worker threads for `maps` maps.
+
+    When `map_workers` is given, returns `min(map_workers, maps)` (raising `RegionError` if `< 1`).
+    When `map_workers` is omitted and `jobs` is omitted, defaults to `DEFAULT_GPU_MAP_WORKERS` when GPU
+    raytracing is active and `maps > 1`, so CPU stages overlap with serialized GPU kernels without spawning
+    extra CUDA processes; otherwise returns 1 (leaving `export_pool` in charge of process-level parallelism).
+    """
+    if map_workers is not None:
+        if map_workers < 1:
+            raise RegionError(f"map_workers must be at least 1, got {map_workers}")
+        return min(map_workers, max(1, maps))
+    if maps <= 1 or jobs is not None:
+        return 1
+    if gpu_raytrace_enabled():
+        return min(DEFAULT_GPU_MAP_WORKERS, maps)
+    return 1
 
 
 def _refuse_missing_models(corpus: Path, bsps: Mapping[str, Path]) -> None:
@@ -1162,6 +1185,7 @@ def _export_one(
     from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
     from mapgen.sim.export_check import check_export, failures, processor_name  # noqa: PLC0415 - it imports this module
 
+    jaxcache.configure()
     seconds: list[tuple[str, float]] = []
     began = time.monotonic()
 
@@ -1224,11 +1248,28 @@ def _export_item(item: _ExportItem) -> tuple[str, list[Path], list[str], list[tu
     )
 
 
+def _run_exports_threaded(
+    work: Mapping[str, _ExportItem],
+    map_workers: int,
+    keep: Callable[[str, tuple[str, list[Path], list[str], list[tuple[str, float]], int]], None],
+    broken: dict[str, BaseException],
+) -> None:
+    """Export maps concurrently in-process across up to `map_workers` threads."""
+    with ThreadPoolExecutor(max_workers=min(map_workers, len(work))) as pool:
+        futures = {pool.submit(_export_item, item): name for name, item in work.items()}
+        for future in as_completed(futures):
+            name = futures[future]
+            try:
+                keep(name, future.result())
+            except Exception as error:
+                broken[name] = error
+
+
 def _run_exports(
-    work: Mapping[str, _ExportItem], processes: int, device: int | None
+    work: Mapping[str, _ExportItem], processes: int, device: int | None, *, map_workers: int = 1
 ) -> tuple[dict[str, tuple[list[Path], list[str]]], dict[str, BaseException]]:
-    """Export every map in `work`, `processes` at a time: the files and check failures of each map that ended, and
-    the error of each map that did not."""
+    """Export every map in `work`, `processes` processes or `map_workers` in-process threads at a time: the files
+    and check failures of each map that ended, and the error of each map that did not."""
     results: dict[str, tuple[list[Path], list[str]]] = {}
     broken: dict[str, BaseException] = {}
 
@@ -1251,7 +1292,9 @@ def _run_exports(
         )
         _EXPORT_LOG.info("export %s: process peak %.2f GiB", name, result[4] / 1024**3)
 
-    if processes == 1:
+    if map_workers > 1:
+        _run_exports_threaded(work, map_workers, keep, broken)
+    elif processes == 1:
         for name, item in work.items():
             try:
                 keep(name, _export_item(item))
@@ -1299,6 +1342,7 @@ def export_sources(
     maps: Collection[Path] = (),
     hull_links: bool = True,
     jobs: int | None = None,
+    map_workers: int | None = None,
     game_dir: Path | None = None,
     missing_models: bool = False,
 ) -> list[Path]:
@@ -1340,18 +1384,24 @@ def export_sources(
     if not missing_models:
         # A map that is not there is named by its own export.
         _refuse_missing_models(corpus, {name: bsp for name, bsp in bsps.items() if bsp.is_file()})
-    processes, device = export_pool(len(names_sorted), jobs, uses_device=hull_links)
+    jaxcache.configure()
+    threads = resolve_map_workers(len(names_sorted), map_workers=map_workers, jobs=jobs)
+    if threads > 1 or (map_workers == 1 and jobs is None):
+        processes, device = 1, None
+    else:
+        processes, device = export_pool(len(names_sorted), jobs, uses_device=hull_links)
     work = {
         name: (corpus, out, name, bsps[name], name in outside, hull_links, game_dir, missing_models)
         for name in names_sorted
     }
     started = time.monotonic()
-    results, broken = _run_exports(work, processes, device)
+    results, broken = _run_exports(work, processes, device, map_workers=threads)
     _EXPORT_LOG.info(
-        "export summary: maps=%d jobs=%d wall_s=%.2f",
+        "export summary: maps=%d jobs=%d wall_s=%.2f map_workers=%d",
         len(names_sorted),
         processes,
         time.monotonic() - started,
+        threads,
     )
     written: list[Path] = []
     reasons: list[str] = []
@@ -1615,6 +1665,7 @@ __all__ = [
     "CALIBRATION_HELD_OUT_MAPS",
     "CHECK_SUFFIX",
     "COMMUNITY_HELD_OUT_MAPS",
+    "DEFAULT_GPU_MAP_WORKERS",
     "LONG_MAX_AREAS",
     "LONG_RADIUS",
     "MAX_AREAS",
@@ -1639,6 +1690,7 @@ __all__ = [
     "load_sources",
     "read_mesh",
     "refuse_stale_export",
+    "resolve_map_workers",
     "sample_long_regions",
     "sample_regions",
     "shared_sources",
