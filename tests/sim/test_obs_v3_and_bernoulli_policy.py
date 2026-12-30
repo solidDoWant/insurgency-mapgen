@@ -42,6 +42,7 @@ from mapgen.sim.core.step import (
     ENEMY_LIGHT_SPOT_DIM,
     MACRO_OBS_DIM,
     OBS_LAYOUT_VERSION,
+    ORDNANCE_STOCK_OBS_DIM,
     build_obs,
     l0_obs_dim,
     obs_dim,
@@ -107,9 +108,10 @@ def test_magazine_empty_and_reserved_enemy_light_spot_channels() -> None:
     )
     # Channel 19 is magazine_empty (1.0 when clip <= 0, 0.0 when clip > 0).
     np.testing.assert_allclose(np.asarray(obs[0, :, 19]), [1.0, 0.0, 1.0, 0.0], atol=1e-6)
-    # Trailing 10 floats of the L0 prefix are reserved zero enemy_light_spot channels.
+    # 10 zero-reserved enemy_light_spot channels precede the trailing ordnance-stock block.
     l0_end = l0_obs_dim(spec.config.caps)
-    spots = np.asarray(obs[0, :, l0_end - ENEMY_LIGHT_SPOT_DIM : l0_end])
+    spots_end = l0_end - ORDNANCE_STOCK_OBS_DIM
+    spots = np.asarray(obs[0, :, spots_end - ENEMY_LIGHT_SPOT_DIM : spots_end])
     assert spots.shape == (4, ENEMY_LIGHT_SPOT_DIM)
     assert np.all(spots == 0.0)
 
