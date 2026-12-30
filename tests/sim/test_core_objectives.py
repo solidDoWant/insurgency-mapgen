@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import mapgen.sim.core.objectives as objectives_mod
-from mapgen.sim.core.objectives import ObjectiveRules, step_objectives
+from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH, ObjectiveRules, step_objectives
 from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
@@ -121,7 +121,9 @@ def test_cache_destruction_advances_stage() -> None:
     assert bool(out.stage_captured[0]) is True
     assert int(out.objectives.stage[0]) == 1
     assert bool(out.objectives.counterattack[0]) is False
-    assert float(out.objectives.cache_health[0]) == 100.0
+    assert float(out.objectives.cache_health[0]) == 200.0
+    assert float(DEFAULT_INITIAL_CACHE_HEALTH) == 200.0
+    assert ObjectiveRules().initial_cache_health == 200.0
     assert int(out.objectives.outcome[0]) == OUTCOME_ONGOING
 
 

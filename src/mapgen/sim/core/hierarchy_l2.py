@@ -720,6 +720,7 @@ def _reset_commander_sim_state(
     var_defenders: bool,
     randomize_stage: bool,
     randomize_round_clock: bool = False,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[SimState, jax.Array]:
     """Reset the underlying simulator state for the Level-2 commander environment."""
     k_reset, k_def, k_mask = jax.random.split(key, 3)
@@ -727,7 +728,9 @@ def _reset_commander_sim_state(
     obs_dirty = False
     if randomize_stage and ctx.active_rules.num_stages > 1:
         k_stage = jax.random.fold_in(key, 7)
-        sim_state = randomize_episode_stage(k_stage, sim_state, params, ctx.active_rules, config=ctx.config)
+        sim_state = randomize_episode_stage(
+            k_stage, sim_state, params, ctx.active_rules, cache_stage_prob=cache_stage_prob, config=ctx.config
+        )
         obs_dirty = True
     if randomize_round_clock:
         k_clock = jax.random.fold_in(key, 8)
@@ -803,6 +806,7 @@ def make_level2_commander_env(
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
     min_order_hold_ticks: int = 50,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -877,6 +881,7 @@ def make_level2_commander_env(
             var_defenders=var_defenders,
             randomize_stage=randomize_stage,
             randomize_round_clock=randomize_round_clock,
+            cache_stage_prob=cache_stage_prob,
         )
         hier_state = HierarchicalEnvState(
             sim_state=sim_state,
@@ -1056,6 +1061,7 @@ def make_level2_commander_env_from_map_spec(
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
     min_order_hold_ticks: int = 50,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1085,4 +1091,5 @@ def make_level2_commander_env_from_map_spec(
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
         min_order_hold_ticks=min_order_hold_ticks,
+        cache_stage_prob=cache_stage_prob,
     )

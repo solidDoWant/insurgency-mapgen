@@ -204,6 +204,8 @@ class CoreTrainConfig:
     dense_shaping: DenseRewardShaping = DEFAULT_DENSE_SHAPING
     control_full_team: bool = False
     randomize_stage: bool = False
+    cache_stage_prob: float = 0.0
+    attacker_frag_stock_max: int = 0
     randomize_round_clock: bool = True
     map_rotate_every: int = 0
     map_cache_dir: Path | None = None
@@ -215,6 +217,7 @@ class CoreTrainConfig:
     l2_order_dropout_prob: float = 0.25
     min_order_hold_ticks: int = 50
     unfreeze_lower_lr_scale: float = 0.0
+    lower_ent_coef: float = 0.0012
     lower_kl_coef: float = 0.05
     lower_watch_yaw_reward: float = 0.015
     lower_move_speed_reward: float = 0.015
@@ -239,11 +242,17 @@ class CoreTrainConfig:
             raise ValueError(f"l2_order_dropout_prob must be in [0.0, 1.0], got {self.l2_order_dropout_prob}")
         if self.min_order_hold_ticks < 0:
             raise ValueError(f"min_order_hold_ticks must be >= 0, got {self.min_order_hold_ticks}")
+        if not math.isfinite(self.cache_stage_prob) or not (0.0 <= self.cache_stage_prob <= 1.0):
+            raise ValueError(f"cache_stage_prob must be in [0.0, 1.0], got {self.cache_stage_prob}")
+        if self.attacker_frag_stock_max < 0:
+            raise ValueError(f"attacker_frag_stock_max must be >= 0, got {self.attacker_frag_stock_max}")
         self._validate_joint_and_obs()
 
     def _validate_joint_and_obs(self) -> None:
         if self.unfreeze_lower_lr_scale < 0.0:
             raise ValueError(f"unfreeze_lower_lr_scale must be >= 0.0, got {self.unfreeze_lower_lr_scale}")
+        if not math.isfinite(self.lower_ent_coef) or self.lower_ent_coef < 0.0:
+            raise ValueError(f"lower_ent_coef must be finite and >= 0.0, got {self.lower_ent_coef}")
         if not math.isfinite(self.lower_kl_coef) or self.lower_kl_coef < 0.0:
             raise ValueError(f"lower_kl_coef must be finite and >= 0.0, got {self.lower_kl_coef}")
         if not math.isfinite(self.lower_watch_yaw_reward) or self.lower_watch_yaw_reward < 0.0:
@@ -748,6 +757,8 @@ def _build_checkpoint_extra_meta(
         "include_l1_directive": include_l1_directive,
         "include_l2_order": include_l2_order,
         "l2_order_dropout_prob": l2_order_dropout_prob,
+        "min_order_hold_ticks": 50 if cfg is None else int(cfg.min_order_hold_ticks),
+        "attacker_frag_stock_max": 0 if cfg is None else int(cfg.attacker_frag_stock_max),
         "unfreeze_lower_lr_scale": unfreeze_lower_lr_scale,
         "obs_min_std": obs_min_std_meta,
         "action_space": action_space,
@@ -784,6 +795,7 @@ def _build_run_info(
         "include_l2_order": cfg.include_l2_order,
         "l2_order_dropout_prob": float(cfg.l2_order_dropout_prob),
         "unfreeze_lower_lr_scale": cfg.unfreeze_lower_lr_scale,
+        "lower_ent_coef": cfg.lower_ent_coef,
         "lower_kl_coef": cfg.lower_kl_coef,
         "lower_watch_yaw_reward": cfg.lower_watch_yaw_reward,
         "lower_move_speed_reward": cfg.lower_move_speed_reward,
@@ -826,6 +838,10 @@ def _build_run_info(
         "min_controlled_bots": int(cfg.min_controlled_bots),
         "control_full_team": bool(cfg.control_full_team),
         "randomize_stage": bool(cfg.randomize_stage),
+        "cache_stage_prob": float(cfg.cache_stage_prob),
+        "cache_damage_scale": float(cfg.dense_shaping.cache_damage_scale),
+        "attacker_frag_stock_max": int(cfg.attacker_frag_stock_max),
+        "min_order_hold_ticks": int(cfg.min_order_hold_ticks),
         "randomize_round_clock": bool(cfg.randomize_round_clock),
         "npc_policy": (
             "none" if resolved_npc is None else getattr(resolved_npc, "__name__", type(resolved_npc).__name__)

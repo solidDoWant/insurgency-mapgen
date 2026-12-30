@@ -109,6 +109,7 @@ class CoreExamMetrics:
     objectives_per_round: float
     damage_dealt_per_episode: float
     episodes: int
+    cache_damage_per_episode: float = 0.0
     extreme_pitch_frac: float = 0.0
     no_vis_extreme_pitch_frac: float = 0.0
     aim_yaw_error_deg: float = 0.0
@@ -353,6 +354,7 @@ class _ExamBatchOut(NamedTuple):
     no_vis_pitch_hist: jax.Array | None = None  # int32[B, 181]
     no_vis_crouch_ticks: jax.Array | None = None  # float32[B]
     no_vis_speed_hist: jax.Array | None = None  # int32[B, 301]
+    cache_damage: jax.Array | None = None  # float32[B]
 
 
 def _tick_stuck_walk_counts(
@@ -672,6 +674,11 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         no_vis_median_pitch_deg,
     ) = _optional_batch_diagnostics(batch_out, total_alive)
     no_vis_crouch_frac, no_vis_median_speed_u_s = _no_vis_crouch_and_speed_summary(batch_out, total_no_vis_alive)
+    cache_damage_ep = (
+        float(np.mean(np.asarray(jax.device_get(batch_out.cache_damage), dtype=np.float32)))
+        if batch_out.cache_damage is not None
+        else 0.0
+    )
     return CoreExamMetrics(
         win_rate=float(np.mean(won_np)),
         mean_reward=float(np.mean(rew_np)),
@@ -681,6 +688,7 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         objectives_per_round=float(np.mean(obj_np)),
         damage_dealt_per_episode=float(np.mean(dmg_np)),
         episodes=int(episodes),
+        cache_damage_per_episode=float(cache_damage_ep),
         extreme_pitch_frac=float(extreme_pitch_frac),
         no_vis_extreme_pitch_frac=float(no_vis_extreme_pitch_frac),
         aim_yaw_error_deg=float(aim_yaw_error_deg),
@@ -710,6 +718,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     deaths_ep = sum(m.deaths_per_episode * m.episodes for m in items) / total_ep
     obj_ep = sum(m.objectives_per_round * m.episodes for m in items) / total_ep
     dmg_ep = sum(m.damage_dealt_per_episode * m.episodes for m in items) / total_ep
+    cache_dmg_ep = sum(m.cache_damage_per_episode * m.episodes for m in items) / total_ep
     extreme_pitch_frac = sum(m.extreme_pitch_frac * m.episodes for m in items) / total_ep
     no_vis_extreme_pitch_frac = sum(m.no_vis_extreme_pitch_frac * m.episodes for m in items) / total_ep
     aim_yaw_error_deg = sum(m.aim_yaw_error_deg * m.episodes for m in items) / total_ep
@@ -737,6 +746,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         objectives_per_round=float(obj_ep),
         damage_dealt_per_episode=float(dmg_ep),
         episodes=int(total_ep),
+        cache_damage_per_episode=float(cache_dmg_ep),
         extreme_pitch_frac=float(extreme_pitch_frac),
         no_vis_extreme_pitch_frac=float(no_vis_extreme_pitch_frac),
         aim_yaw_error_deg=float(aim_yaw_error_deg),

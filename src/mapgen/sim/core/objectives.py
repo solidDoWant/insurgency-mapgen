@@ -68,6 +68,7 @@ DEFAULT_RESUPPLY_GRACE_WINDOW: Final = 15.0
 DEFAULT_RESUPPLY_GRACE_INITIAL_WINDOW: Final = 30.0
 # Minimum life age (seconds) before a resupply restores health.
 DEFAULT_RESUPPLY_HEALTH_MIN_AGE: Final = 60.0
+DEFAULT_INITIAL_CACHE_HEALTH: Final = 200.0
 # Float32 tolerance for exact tick multiples against cooldown and life-age thresholds.
 _TIMER_EPS: Final = 1e-5
 
@@ -87,12 +88,13 @@ class ObjectiveRules:
     counterattack_disable: bool = True
     counterattack_duration_ticks: int = 650
     round_time_ticks: int = 9000
-    initial_cache_health: float = 100.0
+    initial_cache_health: float = DEFAULT_INITIAL_CACHE_HEALTH
     default_zone_radius: float = DEFAULT_ZONE_RADIUS
     capture_respawns: bool = True
     resupply_clip: int = 30
     resupply_reserve: int = 120
     resupply_frag_stock: int = DEFAULT_FRAG_STOCK
+    attacker_frag_stock_max: int = 0
     resupply_heal: bool = True
     resupply_delay: float = DEFAULT_RESUPPLY_DELAY
     resupply_delay_max: float = DEFAULT_RESUPPLY_DELAY_MAX
@@ -118,6 +120,8 @@ class ObjectiveRules:
             raise ValueError(f"ObjectiveRules.resupply_grace_count must be >= 0, got {self.resupply_grace_count}")
         if self.resupply_grace_delay < 0.0:
             raise ValueError(f"ObjectiveRules.resupply_grace_delay must be >= 0, got {self.resupply_grace_delay}")
+        if self.attacker_frag_stock_max < 0:
+            raise ValueError(f"ObjectiveRules.attacker_frag_stock_max must be >= 0, got {self.attacker_frag_stock_max}")
         if self.resupply_grace_window < 0.0:
             raise ValueError(f"ObjectiveRules.resupply_grace_window must be >= 0, got {self.resupply_grace_window}")
         if self.resupply_grace_initial_window < 0.0:
@@ -563,7 +567,13 @@ def _apply_capture_heal_and_respawn(
     ).astype(jnp.int32)
 
     fresh_frag_stock = (
-        sample_kit_frag_stock(key, agents.team, tables, attacking_team=rules.attacking_team)
+        sample_kit_frag_stock(
+            key,
+            agents.team,
+            tables,
+            attacking_team=rules.attacking_team,
+            attacker_frag_stock_max=rules.attacker_frag_stock_max,
+        )
         if key is not None
         else jnp.full_like(agents.frag_stock, jnp.int16(rules.resupply_frag_stock))
     )

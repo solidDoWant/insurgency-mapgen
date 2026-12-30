@@ -6,6 +6,7 @@ import importlib.util
 import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import jax
@@ -15,8 +16,14 @@ import pytest
 
 from mapgen.sim.core.checkpoint import compute_checkpoint_digest, load_core_policy
 from mapgen.sim.core.exams_eval import evaluate_policy_on_map
-from mapgen.sim.core.exams_metrics import CoreExamConfig
-from mapgen.sim.core.hierarchy_joint import resolve_lower_num_minibatches
+from mapgen.sim.core.exams_metrics import (
+    CoreExamConfig,
+    CoreExamMetrics,
+    _aggregate_exam_metrics,
+    _ExamBatchOut,
+    _metrics_from_batch_out,
+)
+from mapgen.sim.core.hierarchy_joint import build_lower_trainer_config, resolve_lower_num_minibatches
 from mapgen.sim.core.train_runner import (
     CoreTrainConfig,
     default_training_map_spec,
@@ -379,3 +386,78 @@ def test_exam_diagnostics_report_no_vis_crouch_and_speed() -> None:
     )
     assert "no_vis_crouch_frac" in entry["scores"]
     assert "no_vis_median_speed_u_s" in entry["scores"]
+
+
+def test_lower_ent_coef_defaults_validation_and_joint_trainer_wiring() -> None:
+    """CoreTrainConfig defaults lower_ent_coef=0.0012 and wires it into build_lower_trainer_config."""
+    cfg = CoreTrainConfig(ent_coef=0.01)
+    assert cfg.lower_ent_coef == pytest.approx(0.0012)
+    assert cfg.cache_stage_prob == pytest.approx(0.0)
+
+    with pytest.raises(ValueError, match="lower_ent_coef"):
+        CoreTrainConfig(lower_ent_coef=-0.001)
+    with pytest.raises(ValueError, match="cache_stage_prob"):
+        CoreTrainConfig(cache_stage_prob=-0.1)
+    with pytest.raises(ValueError, match="cache_stage_prob"):
+        CoreTrainConfig(cache_stage_prob=1.1)
+
+    stub_policy = SimpleNamespace(
+        meta={
+            "config": {
+                "value_mode": "popart",
+                "action_dist": "hybrid_bernoulli",
+                "binary_action_indices": [6, 7, 8, 9, 10, 11, 12, 13],
+            }
+        },
+        params=SimpleNamespace(
+            enc_b1=jnp.zeros((16,), dtype=jnp.float32),
+            v_b=jnp.zeros((1,), dtype=jnp.float32),
+        ),
+    )
+
+    lower_cfg = build_lower_trainer_config(stub_policy, cfg, stride=6)  # ty: ignore[invalid-argument-type]
+    assert lower_cfg.ent_coef == pytest.approx(0.0012)
+
+    custom_cfg = CoreTrainConfig(ent_coef=0.01, lower_ent_coef=0.0005)
+    lower_cfg_custom = build_lower_trainer_config(stub_policy, custom_cfg, stride=6)  # ty: ignore[invalid-argument-type]
+    assert lower_cfg_custom.ent_coef == pytest.approx(0.0005)
+
+
+def test_exam_metrics_summarizes_and_aggregates_cache_damage_per_episode() -> None:
+    """CoreExamMetrics computes and episode-weight-averages cache_damage_per_episode."""
+    zeros = jnp.zeros((2,), dtype=jnp.float32)
+    batch = _ExamBatchOut(
+        won=zeros,
+        total_reward=zeros,
+        kills=zeros,
+        team_kills=zeros,
+        deaths=zeros,
+        objectives=zeros,
+        damage_dealt=zeros,
+        extreme_pitch_ticks=zeros,
+        alive_ticks=jnp.ones((2,), dtype=jnp.float32),
+        no_vis_extreme_pitch_ticks=zeros,
+        no_vis_alive_ticks=zeros,
+        aim_yaw_error_sum=zeros,
+        aim_pitch_error_sum=zeros,
+        aim_visible_ticks=zeros,
+        empty_mag_reload_ticks=zeros,
+        empty_mag_ticks=zeros,
+        cache_damage=jnp.asarray([100.0, 50.0], dtype=jnp.float32),
+    )
+    m1 = _metrics_from_batch_out(batch, episodes=2)
+    assert m1.cache_damage_per_episode == pytest.approx(75.0)
+
+    m2 = CoreExamMetrics(
+        win_rate=0.0,
+        mean_reward=0.0,
+        kills_per_episode=0.0,
+        deaths_per_episode=0.0,
+        lives_ratio=0.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=0.0,
+        episodes=6,
+        cache_damage_per_episode=15.0,
+    )
+    agg = _aggregate_exam_metrics([m1, m2])
+    assert agg.cache_damage_per_episode == pytest.approx((75.0 * 2 + 15.0 * 6) / 8)

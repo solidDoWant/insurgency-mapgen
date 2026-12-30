@@ -139,6 +139,7 @@ class _ExamCarry(NamedTuple):
     deaths: jax.Array  # float32[B]
     objectives: jax.Array  # float32[B]
     damage_dealt: jax.Array  # float32[B]
+    cache_damage: jax.Array  # float32[B]
     extreme_pitch_ticks: jax.Array  # float32[B]
     alive_ticks: jax.Array  # float32[B]
     no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
@@ -740,6 +741,7 @@ def _eval_exam_rollout_jit(
         deaths=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         objectives=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        cache_damage=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -848,6 +850,14 @@ def _eval_exam_rollout_jit(
                 tick_deaths_all[:, controlled_agent],
                 out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32),
             )
+        tick_cache_damage = jnp.where(
+            was_ongoing,
+            jnp.minimum(
+                jnp.maximum(out.info["cache_damage"].astype(jnp.float32), jnp.float32(0.0)),
+                jnp.maximum(carry.state.objectives.cache_health.astype(jnp.float32), jnp.float32(0.0)),
+            ),
+            jnp.float32(0.0),
+        )
         next_carry = _ExamCarry(
             state=next_state,
             policy_hidden=next_pol_h,
@@ -860,6 +870,7 @@ def _eval_exam_rollout_jit(
             deaths=carry.deaths + tick_deaths,
             objectives=carry.objectives + out.info["stage_captured"].astype(jnp.float32),
             damage_dealt=carry.damage_dealt + tick_damage,
+            cache_damage=carry.cache_damage + tick_cache_damage,
             extreme_pitch_ticks=carry.extreme_pitch_ticks + tick_extreme,
             alive_ticks=carry.alive_ticks + tick_alive,
             no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks + tick_no_vis_extreme,
@@ -913,6 +924,7 @@ def _eval_exam_rollout_jit(
         no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
         no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
+        cache_damage=final_carry.cache_damage,
     )
 
 
@@ -996,6 +1008,7 @@ class _L2ExamCarry(NamedTuple):
     deaths: jax.Array  # float32[B]
     objectives: jax.Array  # float32[B]
     damage_dealt: jax.Array  # float32[B]
+    cache_damage: jax.Array  # float32[B]
     extreme_pitch_ticks: jax.Array  # float32[B]
     alive_ticks: jax.Array  # float32[B]
     no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
@@ -1284,6 +1297,7 @@ def _eval_l2_exam_rollout_jit(
         deaths=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         objectives=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        cache_damage=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -1379,6 +1393,14 @@ def _eval_l2_exam_rollout_jit(
         tick_deaths = jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count
         tick_damage = jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
 
+        tick_cache_damage = jnp.where(
+            was_ongoing,
+            jnp.minimum(
+                jnp.maximum(out.info["cache_damage"].astype(jnp.float32), jnp.float32(0.0)),
+                jnp.maximum(carry.state.objectives.cache_health.astype(jnp.float32), jnp.float32(0.0)),
+            ),
+            jnp.float32(0.0),
+        )
         next_carry = _L2ExamCarry(
             state=next_state,
             l2_hidden=next_l2_h,
@@ -1393,6 +1415,7 @@ def _eval_l2_exam_rollout_jit(
             deaths=carry.deaths + tick_deaths,
             objectives=carry.objectives + out.info["stage_captured"].astype(jnp.float32),
             damage_dealt=carry.damage_dealt + tick_damage,
+            cache_damage=carry.cache_damage + tick_cache_damage,
             extreme_pitch_ticks=carry.extreme_pitch_ticks + tick_extreme,
             alive_ticks=carry.alive_ticks + tick_alive,
             no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks + tick_no_vis_extreme,
@@ -1446,6 +1469,7 @@ def _eval_l2_exam_rollout_jit(
         no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
         no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
+        cache_damage=final_carry.cache_damage,
     )
 
 
@@ -1479,8 +1503,13 @@ def evaluate_level2_commander_on_map(
     if l2_meta.action_dim != COMMANDER_ACTION_DIM:
         raise ValueError(f"Incompatible L2 commander action_dim={l2_meta.action_dim}; expected {COMMANDER_ACTION_DIM}")
     if min_order_hold_ticks is None:
+        raw_extra = l2_policy.meta.get("extra_meta")
         raw_cfg = l2_policy.meta.get("config")
-        raw_hold = raw_cfg.get("min_order_hold_ticks", 50) if isinstance(raw_cfg, Mapping) else 50
+        raw_hold: Any = None
+        if isinstance(raw_extra, Mapping) and "min_order_hold_ticks" in raw_extra:
+            raw_hold = raw_extra["min_order_hold_ticks"]
+        elif isinstance(raw_cfg, Mapping) and "min_order_hold_ticks" in raw_cfg:
+            raw_hold = raw_cfg["min_order_hold_ticks"]
         resolved_hold_ticks = int(raw_hold) if isinstance(raw_hold, int) and not isinstance(raw_hold, bool) else 50
     else:
         resolved_hold_ticks = int(min_order_hold_ticks)

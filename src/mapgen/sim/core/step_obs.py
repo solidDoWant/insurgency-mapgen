@@ -20,6 +20,7 @@ from mapgen.sim.core.ballistics import (
 )
 from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS, ORD_FRAG
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
+from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
 from mapgen.sim.core.state import (
     DEFAULT_RAYS,
     STANCE_PRONE,
@@ -585,7 +586,10 @@ def _build_macro_obs(
     cap_bc = jnp.broadcast_to(obj.capture_progress[:, None], (batch_size, num_agents))
     cache_bc = jnp.where(
         is_cache_ba,
-        jnp.broadcast_to((obj.cache_health / jnp.float32(FULL_HEALTH))[:, None], (batch_size, num_agents)),
+        jnp.broadcast_to(
+            (obj.cache_health / jnp.float32(DEFAULT_INITIAL_CACHE_HEALTH))[:, None],
+            (batch_size, num_agents),
+        ),
         jnp.float32(0.0),
     )
     ctr_bc = jnp.broadcast_to(obj.counterattack.astype(jnp.float32)[:, None], (batch_size, num_agents))

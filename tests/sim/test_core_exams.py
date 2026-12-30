@@ -67,6 +67,7 @@ _EXPECTED_SCORE_KEYS: frozenset[str] = frozenset(
         "deaths_per_episode",
         "objectives_per_round",
         "damage_dealt_per_episode",
+        "cache_damage_per_episode",
         "baseline.scripted.win_rate",
         "baseline.scripted.mean_reward",
         "baseline.random.win_rate",

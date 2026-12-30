@@ -176,14 +176,32 @@ def sample_kit_frag_stock(
     tables: SimStaticTables,
     *,
     attacking_team: int = TEAM_SECURITY,
+    attacker_frag_stock_max: int = 0,
 ) -> jax.Array:
-    """Draw pure-JAX ``int16[B, A]`` starting frag stock from ``tables.kit_table`` or ``kit_shares.json``."""
+    """Draw pure-JAX ``int16[B, A]`` starting frag stock from ``tables.kit_table`` or ``kit_shares.json``.
+
+    When ``attacker_frag_stock_max > 0``, attackers draw a uniform integer in
+    ``[0, attacker_frag_stock_max]`` per slot (with Support slot 6 capped at
+    ``min(1, attacker_frag_stock_max)``). When ``0`` (default), uses ``kit_shares.json``.
+    """
     kt = tables.kit_table if isinstance(tables.kit_table, KitFragTable) else default_kit_frag_table()
     shape = team.shape
     k_att, k_def = jax.random.split(key)
 
     u_att = jax.random.uniform(k_att, shape, dtype=jnp.float32)
-    att_stock = (u_att < kt.attacker_frag_prob.astype(jnp.float32)).astype(jnp.int16)
+    if attacker_frag_stock_max > 0:
+        slot_idx = jnp.arange(shape[-1], dtype=jnp.int32)[None, :]
+        slot_cap = jnp.where(
+            slot_idx == jnp.int32(6),
+            jnp.int32(min(1, attacker_frag_stock_max)),
+            jnp.int32(attacker_frag_stock_max),
+        )
+        att_stock = jnp.minimum(
+            jnp.floor(u_att * (slot_cap + jnp.int32(1)).astype(jnp.float32)).astype(jnp.int16),
+            slot_cap.astype(jnp.int16),
+        )
+    else:
+        att_stock = (u_att < kt.attacker_frag_prob.astype(jnp.float32)).astype(jnp.int16)
 
     u_def = jax.random.uniform(k_def, shape, dtype=jnp.float32)
     cdf = jnp.cumsum(kt.defender_class_weights.astype(jnp.float32))
@@ -201,6 +219,8 @@ def sample_kit_frag_stock(
         if per_agent.ndim == 1:
             per_agent = per_agent[None, :]
         has_override = per_agent >= jnp.float32(0.0)
+        if attacker_frag_stock_max > 0:
+            has_override = has_override & (~is_att)
         override_stock = (u_att < per_agent).astype(jnp.int16)
         stock = jnp.where(has_override, override_stock, stock)
     return stock.astype(jnp.int16)

@@ -275,13 +275,16 @@ def _reset_level1_sim_state(
     resolved_max_ticks: int,
     randomize_stage: bool,
     randomize_round_clock: bool,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[SimState, jax.Array]:
     """Reset the underlying simulator state for Level-1 hierarchical environments."""
     sim_state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
     obs_dirty = False
     if randomize_stage and active_rules.num_stages > 1:
         k_stage = jax.random.fold_in(key, 7)
-        sim_state = randomize_episode_stage(k_stage, sim_state, params, active_rules, config=config)
+        sim_state = randomize_episode_stage(
+            k_stage, sim_state, params, active_rules, cache_stage_prob=cache_stage_prob, config=config
+        )
         obs_dirty = True
     if randomize_round_clock:
         k_clock = jax.random.fold_in(key, 8)
@@ -307,6 +310,7 @@ def _build_l1_reset_state_and_obs(
     l2_order_dropout_prob: float,
     n_att: int | None,
     controlled_agent: int = 0,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[HierarchicalEnvState, jax.Array]:
     """Reset sim state, sample optional synthetic L2 orders, and build initial L1 state and obs."""
     num_agents = config.caps.agents
@@ -320,6 +324,7 @@ def _build_l1_reset_state_and_obs(
         resolved_max_ticks=resolved_max_ticks,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
+        cache_stage_prob=cache_stage_prob,
     )
     if include_l2_order:
         orders = sample_synthetic_l2_orders(k_ord, sim_state, params, dropout_prob=l2_order_dropout_prob)
@@ -362,6 +367,7 @@ def _make_level1_hierarchical_team_env(
     randomize_round_clock: bool = False,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -403,6 +409,7 @@ def _make_level1_hierarchical_team_env(
             randomize_round_clock=randomize_round_clock,
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
+            cache_stage_prob=cache_stage_prob,
             n_att=n_att,
         )
 
@@ -573,6 +580,7 @@ def make_level1_hierarchical_env(
     randomize_round_clock: bool = False,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
+    cache_stage_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -598,6 +606,7 @@ def make_level1_hierarchical_env(
             randomize_round_clock=randomize_round_clock,
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
+            cache_stage_prob=cache_stage_prob,
         )
     num_agents = config.caps.agents
     _validate_controlled_agent(controlled_agent, num_agents)
@@ -631,6 +640,7 @@ def make_level1_hierarchical_env(
             randomize_round_clock=randomize_round_clock,
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
+            cache_stage_prob=cache_stage_prob,
             n_att=None,
             controlled_agent=controlled_agent,
         )

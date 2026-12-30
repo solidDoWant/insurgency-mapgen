@@ -210,12 +210,18 @@ def load_map_specs_with_rules(
     map_cache_dir: Path | None = None,
     counterattack_disable: bool | None = None,
     capture_respawns: bool | None = None,
+    attacker_frag_stock_max: int | None = None,
+    initial_cache_health: float | None = None,
 ) -> list[MapSpec]:
     """Load cached :class:`MapSpec` instances and apply optional :class:`ObjectiveRules` overrides."""
     from mapgen.sim.core.map_bridge import map_spec_from_simmap
     from mapgen.sim.core.map_cache import load_or_build_map_spec
+    from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
     from mapgen.sim.map import read_sim_map
 
+    resolved_cache_health = (
+        float(DEFAULT_INITIAL_CACHE_HEALTH) if initial_cache_health is None else float(initial_cache_health)
+    )
     specs: list[MapSpec] = []
     for path in map_paths:
         spec = load_or_build_map_spec(
@@ -227,11 +233,13 @@ def load_map_specs_with_rules(
             read_sim_map_fn=read_sim_map,
             map_spec_from_simmap_fn=map_spec_from_simmap,
         )
-        rule_updates: dict[str, Any] = {}
+        rule_updates: dict[str, Any] = {"initial_cache_health": resolved_cache_health}
         if counterattack_disable is not None:
             rule_updates["counterattack_disable"] = bool(counterattack_disable)
         if capture_respawns is not None:
             rule_updates["capture_respawns"] = bool(capture_respawns)
+        if attacker_frag_stock_max is not None:
+            rule_updates["attacker_frag_stock_max"] = int(attacker_frag_stock_max)
         if rule_updates:
             spec = spec._replace(rules=dataclasses.replace(spec.rules, **rule_updates))
         specs.append(spec)
@@ -497,6 +505,8 @@ class ExamBaselineCache:
                 "kind": "team",
                 "maps": [spec.map_name for spec in map_specs],
                 "counterattack_disable": [bool(spec.rules.counterattack_disable) for spec in map_specs],
+                "attacker_frag_stock_max": [int(spec.rules.attacker_frag_stock_max) for spec in map_specs],
+                "initial_cache_health": [float(spec.rules.initial_cache_health) for spec in map_specs],
                 "agents": [int(spec.config.caps.agents) for spec in map_specs],
                 "episodes_per_map": int(cfg.episodes_per_map),
                 "max_ticks": int(cfg.max_ticks),
@@ -663,6 +673,7 @@ def _format_exam_entry(
             "deaths_per_episode": policy_m.deaths_per_episode,
             "objectives_per_round": policy_m.objectives_per_round,
             "damage_dealt_per_episode": policy_m.damage_dealt_per_episode,
+            "cache_damage_per_episode": policy_m.cache_damage_per_episode,
             "aim_yaw_error_deg": policy_m.aim_yaw_error_deg,
             "aim_pitch_error_deg": policy_m.aim_pitch_error_deg,
             "stuck_walk_frac": policy_m.stuck_walk_frac,

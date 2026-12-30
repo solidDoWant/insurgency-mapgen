@@ -56,6 +56,7 @@ from mapgen.sim.core.hierarchy import (
 )
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
+from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
 from mapgen.sim.core.sight import DEFAULT_FLASH_FULL_TICKS, cast_ray_ring_sdf
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
@@ -115,7 +116,7 @@ LOWER_DIR: Final = "lower"
 # The most frags that a player of core carries: its input counts them as a share of this.
 MOST_FRAGS: Final = DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG]
 # Core's health of a new cache.
-FULL_CACHE: Final = 100.0
+FULL_CACHE: Final = DEFAULT_INITIAL_CACHE_HEALTH
 # The ticks that a level-2 model holds an order, when its file does not say.
 DEFAULT_ORDER_HOLD_TICKS: Final = 50
 # The `reported` inputs that belong to the active objective.

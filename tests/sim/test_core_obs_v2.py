@@ -270,7 +270,7 @@ def test_clock_and_objective_zone_cache_obs_channels() -> None:
     ticks_per_sec = round(1.0 / cfg.dt)
     objectives = state.objectives._replace(
         stage=jnp.asarray([0, 0, 1], dtype=jnp.int16),
-        cache_health=jnp.asarray([FULL_HEALTH, FULL_HEALTH, 50.0], dtype=jnp.float32),
+        cache_health=jnp.asarray([FULL_HEALTH, FULL_HEALTH, 100.0], dtype=jnp.float32),
         counterattack=jnp.asarray([False, True, False], dtype=jnp.bool_),
         counter_ticks=jnp.asarray([450 * ticks_per_sec, 60 * ticks_per_sec, 0], dtype=jnp.int32),
     )

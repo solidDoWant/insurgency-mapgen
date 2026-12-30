@@ -5,6 +5,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.adapters import (
@@ -18,6 +19,7 @@ from mapgen.sim.core.exams import (
     _apply_low_ammo_reset,
     make_l0_combat_env_from_map_spec,
 )
+from mapgen.sim.core.explosives import sample_kit_frag_stock
 from mapgen.sim.core.hierarchy import make_level2_commander_env_from_map_spec
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.movement import (
@@ -33,6 +35,7 @@ from mapgen.sim.core.state import (
     STANCE_CROUCH,
     STANCE_PRONE,
     STANCE_STAND,
+    TEAM_INSURGENT,
     TEAM_SECURITY,
     SimConfig,
     SimState,
@@ -40,7 +43,8 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
 )
 from mapgen.sim.core.step import randomize_episode_stage, sim_reset
-from mapgen.sim.core.train_runner import CoreTrainConfig, _prepare_core_env
+from mapgen.sim.core.train_runner import CoreTrainConfig, _prepare_core_env, default_training_map_spec
+from mapgen.sim.core.train_runner_config import _build_checkpoint_extra_meta
 from mapgen.sim.hullfield import CELL
 from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED
@@ -708,3 +712,82 @@ def test_l0_combat_full_reset_preserves_empty_mag_starts_with_randomize_initial_
     assert bool(np.all(res_all <= np.maximum(clip_cap, res_all)))
     np.testing.assert_array_equal(res_all, np.sum(spares_all.astype(np.int32), axis=-1))
     assert 0.35 <= float(np.mean(other_all[empty_all] == 0)) <= 0.65
+
+
+def test_randomize_episode_stage_cache_stage_prob_curriculum() -> None:
+    """cache_stage_prob=1.0 always selects cache stages; 0.0 keeps uniform sampling; no-cache maps fall back."""
+    spec = default_training_map_spec(num_agents=4, num_rays=8)
+    obj_zones = jnp.asarray(
+        [
+            [0.0, 0.0, 0.0, 150.0, 0.0],
+            [200.0, 0.0, 0.0, 150.0, 1.0],
+            [400.0, 0.0, 0.0, 150.0, 0.0],
+            [600.0, 0.0, 0.0, 150.0, 1.0],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = spec.tables._replace(objective_zones=obj_zones)
+    rules = ObjectiveRules(num_stages=4, stage_is_cache=(False, True, False, True))
+    base, _ = sim_reset(jax.random.PRNGKey(3), tables, spec.config, batch_size=64, rules=rules)
+
+    always_cache = randomize_episode_stage(
+        jax.random.PRNGKey(11), base, tables, rules, cache_stage_prob=1.0, config=spec.config
+    )
+    assert set(np.asarray(always_cache.objectives.stage).tolist()) == {1, 3}
+    np.testing.assert_allclose(np.asarray(always_cache.objectives.cache_health), 200.0, atol=1e-5)
+
+    uniform = randomize_episode_stage(
+        jax.random.PRNGKey(11), base, tables, rules, cache_stage_prob=0.0, config=spec.config
+    )
+    assert set(np.asarray(uniform.objectives.stage).tolist()) == {0, 1, 2, 3}
+
+    no_cache_tables = spec.tables._replace(objective_zones=obj_zones.at[:, 4].set(0.0))
+    no_cache_rules = ObjectiveRules(num_stages=4, stage_is_cache=(False, False, False, False))
+    fallback = randomize_episode_stage(
+        jax.random.PRNGKey(11), base, no_cache_tables, no_cache_rules, cache_stage_prob=1.0, config=spec.config
+    )
+    assert set(np.asarray(fallback.objectives.stage).tolist()) == {0, 1, 2, 3}
+    np.testing.assert_allclose(np.asarray(fallback.objectives.cache_health), 0.0, atol=1e-5)
+
+
+def test_attacker_frag_stock_max_and_min_order_hold_ticks_meta() -> None:
+    """attacker_frag_stock_max=2 samples {0,1,2} with Support slot 6 <= 1; 0 keeps legacy; meta stores hold ticks."""
+    spec = default_training_map_spec(num_agents=16, num_rays=8)
+    teams = jnp.broadcast_to(
+        jnp.asarray([TEAM_SECURITY] * 8 + [TEAM_INSURGENT] * 8, dtype=jnp.int8)[None, :],
+        (256, 16),
+    )
+
+    stock_max2 = np.asarray(
+        sample_kit_frag_stock(
+            jax.random.PRNGKey(19),
+            teams,
+            spec.tables,
+            attacking_team=TEAM_SECURITY,
+            attacker_frag_stock_max=2,
+        )
+    )
+    non_support_att = np.concatenate([stock_max2[:, :6], stock_max2[:, 7:8]], axis=-1)
+    assert set(non_support_att.ravel().tolist()) == {0, 1, 2}
+    assert set(stock_max2[:, 6].tolist()) == {0, 1}
+
+    stock_legacy = np.asarray(
+        sample_kit_frag_stock(
+            jax.random.PRNGKey(19),
+            teams,
+            spec.tables,
+            attacking_team=TEAM_SECURITY,
+            attacker_frag_stock_max=0,
+        )
+    )
+    assert set(stock_legacy[:, :8].ravel().tolist()).issubset({0, 1})
+
+    with pytest.raises(ValueError, match="attacker_frag_stock_max"):
+        ObjectiveRules(attacker_frag_stock_max=-1)
+    with pytest.raises(ValueError, match="attacker_frag_stock_max"):
+        CoreTrainConfig(attacker_frag_stock_max=-1)
+
+    cfg = CoreTrainConfig(min_order_hold_ticks=75, attacker_frag_stock_max=2)
+    extra = _build_checkpoint_extra_meta([spec], stride=10, max_ticks=6000, level="level2", cfg=cfg)
+    assert extra["min_order_hold_ticks"] == 75
+    assert extra["attacker_frag_stock_max"] == 2

@@ -109,6 +109,7 @@ def _build_level_env(
                 reward_shaping=shaping,
                 control_full_team=cfg.control_full_team,
                 randomize_stage=cfg.randomize_stage,
+                cache_stage_prob=cfg.cache_stage_prob,
                 randomize_round_clock=cfg.randomize_round_clock,
                 include_l2_order=cfg.include_l2_order,
                 l2_order_dropout_prob=cfg.l2_order_dropout_prob,
@@ -127,6 +128,7 @@ def _build_level_env(
                 reward_shaping=shaping,
                 control_full_team=cfg.control_full_team,
                 randomize_stage=cfg.randomize_stage,
+                cache_stage_prob=cfg.cache_stage_prob,
                 randomize_round_clock=cfg.randomize_round_clock,
             )
     else:
@@ -147,6 +149,7 @@ def _build_level_env(
             max_defenders=cfg.max_defenders,
             reward_shaping=shaping,
             randomize_stage=cfg.randomize_stage,
+            cache_stage_prob=cfg.cache_stage_prob,
             randomize_round_clock=cfg.randomize_round_clock,
             min_order_hold_ticks=cfg.min_order_hold_ticks,
         )
