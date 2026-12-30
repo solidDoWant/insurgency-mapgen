@@ -709,7 +709,8 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         "light_on",
         "laser_on",
     }
-    assert of_body | shares == {f.name for f in dataclasses.fields(BodyState)}
+    # `ordnance` is no input of core's model yet.
+    assert of_body | shares | {"ordnance"} == {f.name for f in dataclasses.fields(BodyState)}
     # A rested puppet on the ground, not an exhausted one in the air, with its whole team.
     whole = {"stamina", "on_ground", "cache_health", "own_team_alive_frac"}
     assert {name for name in names if places[name][1].stand_in == 1.0} == whole

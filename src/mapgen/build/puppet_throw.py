@@ -33,14 +33,13 @@ from mapgen.sim.grenadeenv import (
     GRAVITIES,
     OPEN,
     OVER,
-    THROW_SPEED,
     Episode,
     landing_time,
     scripted_policy,
     throw_speeds,
 )
 from mapgen.sim.intent import Intent
-from mapgen.sim.launcher_flight import flight_times, round_values, travelled
+from mapgen.sim.launcher_flight import acts_as, flight_times, round_values, travelled
 from mapgen.sim.launchers import load_table
 from mapgen.sim.policy import CarriedGun, Vec3
 from mapgen.sim.theater_reads import load_items
@@ -56,6 +55,9 @@ THROWN: Final[dict[str, str]] = {
     # A charge (C4 or IED) lies where it was thrown until `Intent.detonate` sets it off.
     "c4": "c4",
 }
+# The ordnance choices 1 to 8 of a model of the simulator's core, in the order of its numbers. A request gives the
+# stock of each in this order (`BodyState.ordnance`).
+ORDNANCE: Final = ("frag", "smoke", "flash", "incendiary", "c4", "rocket", "gl_40mm", "gl_40mm_smoke")
 # The kind that is fired and not thrown: the round of a launcher, at the middle of the area. Each launcher has its row
 # in the launcher table (`mapgen.sim.launchers`), and its round flies as in the simulator (`launcher_flight.travelled`).
 LAUNCHER: Final = "launcher"
@@ -114,6 +116,17 @@ def charges() -> tuple[str, ...]:
     """The classnames that the theater's charges have out of the hand."""
     weapons = load_items()["weapons"]
     return tuple(sorted({weapons[name]["entity"] for name in throwables()["c4"]}))
+
+
+@cache
+def launcher_rounds() -> Mapping[str, tuple[str, ...]]:
+    """The classnames of the launchers that fire a rocket and of those that fire smoke, from what the launcher table
+    says of each round. The plugin counts every other launcher as a 40 mm one with a round that blows up or burns."""
+    rows = load_table().values()
+    return {
+        "rockets": tuple(sorted({row["weapon"] for row in rows if row["entity_class"] == "rocket"})),
+        "smoke_launchers": tuple(sorted({row["weapon"] for row in rows if acts_as(row) == "smoke"})),
+    }
 
 
 def launcher_to_fire(guns: Sequence[CarriedGun] | None) -> str | None:
@@ -199,10 +212,11 @@ def _shot(weapon: str, position: Vec3, target: Vec3) -> WireThrow | None:
 
 
 def view_throw(kind: str, view: Vec3) -> WireThrow:
-    """The overhand throw of `kind` along `view`, the yaw and the pitch (up) in degrees."""
+    """The overhand throw of `kind` along `view`, the yaw and the pitch (up) in degrees. A charge leaves the hand at its
+    own speed."""
     arc = ThrowArc(round(view[0], FLOAT_PLACES), round(view[1], FLOAT_PLACES), 0.0, 0.0)
-    gravity = GRAVITIES[list(ENTITIES).index(THROWN[kind])]
-    return WireThrow(kind, (arc,), THROW_SPEED, gravity, along_view=True)
+    index = list(ENTITIES).index(THROWN[kind])
+    return WireThrow(kind, (arc,), float(throw_speeds(index, False)), GRAVITIES[index], along_view=True)
 
 
 @dataclass
