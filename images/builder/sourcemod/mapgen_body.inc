@@ -243,6 +243,71 @@ void AddSenses(JSONObject body, int client)
     }
 }
 
+// Where each client was last seen alive, or where it died: a dead player's origin can move with its spectator camera.
+float g_teamPos[MAXPLAYERS + 1][3];
+bool g_teamPosKnown[MAXPLAYERS + 1];
+
+void TeamForget(int client)
+{
+    g_teamPosKnown[client] = false;
+}
+
+void TeamDied(int client)
+{
+    if (IsClientInGame(client))
+    {
+        GetClientAbsOrigin(client, g_teamPos[client]);
+        g_teamPosKnown[client] = true;
+    }
+}
+
+// Every client of the puppets' team, puppets and humans, living and dead, by client index. With puppets on both teams,
+// this is the team of the request (Security).
+void AddTeamMembers(JSONObject request)
+{
+    int team = INSURGENT_TEAM;
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        if (g_puppetTeam[i] == SECURITY_TEAM)
+        {
+            team = SECURITY_TEAM;
+            break;
+        }
+    }
+    JSONArray members = new JSONArray();
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!IsClientInGame(client) || GetClientTeam(client) != team)
+        {
+            continue;
+        }
+        bool alive = IsPlayerAlive(client);
+        float position[3];
+        GetClientAbsOrigin(client, position);
+        if (alive)
+        {
+            g_teamPos[client] = position;
+            g_teamPosKnown[client] = true;
+        }
+        else if (g_teamPosKnown[client])
+        {
+            position = g_teamPos[client];
+        }
+        JSONObject member = new JSONObject();
+        member.SetInt("id", GetClientUserId(client));
+        member.SetBool("puppet", IsPuppet(client));
+        member.SetBool("alive", alive);
+        member.SetInt("health", alive ? GetClientHealth(client) : 0);
+        JSONArray v = Vector(position);
+        member.Set("position", v);
+        delete v;
+        members.Push(member);
+        delete member;
+    }
+    request.Set("team_members", members);
+    delete members;
+}
+
 // Reads what is the same for all puppets of one request.
 void BodyStep()
 {

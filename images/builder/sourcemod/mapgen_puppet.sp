@@ -736,6 +736,7 @@ void ForgetSquad(int client)
 public void OnClientPutInServer(int client)
 {
     ForgetSquad(client);
+    TeamForget(client);
     BulletHookClient(client);
 }
 
@@ -1117,6 +1118,7 @@ public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast
     if (victim != 0)
     {
         g_spawned[victim] = false;
+        TeamDied(victim);
         RoundRulesEvent("death", victim, 0);
         DisarmRack(victim);
         char cause[64];
@@ -1462,6 +1464,7 @@ public Action Timer_Step(Handle timer)
     AddCharge(request);
     AddDoors(request);
     AddSounds(request);
+    AddTeamMembers(request);
     delete observations;
     char url[256];
     g_url.GetString(url, sizeof(url));

@@ -6,7 +6,7 @@ import math
 import re
 import urllib.error
 import urllib.request
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 
 import networkx as nx
@@ -41,6 +41,7 @@ from mapgen.build.puppet_protocol import (
     PluginSkill,
     PuppetStep,
     StandInBrain,
+    TeamMember,
     WireCommand,
     next_waypoint,
     read_request,
@@ -2548,3 +2549,30 @@ def test_a_wrong_new_field_is_refused(
 ) -> None:
     with pytest.raises(PolicyFormatError):
         read_request(_obs_v2_request(body, objective, **counts), lambda _: 7)
+
+
+def test_a_request_lists_the_team_of_the_puppets() -> None:
+    body = json.loads(_obs_v2_request(OBS_V2_BODY, OBS_V2_OBJECTIVE, team_alive=1, team_size=2))
+    assert read_request(json.dumps(body).encode(), lambda _: 7).team_members is None
+    body["team_members"] = [
+        {"id": 12, "puppet": True, "alive": True, "health": 100, "position": [1.0, 2.0, 3.0]},
+        {"id": 3, "puppet": False, "alive": False, "health": 0, "position": [4.0, 5.0, 6.0]},
+    ]
+    step = read_request(json.dumps(body).encode(), lambda _: 7)
+    assert step.team_members == (
+        TeamMember(12, True, True, 100, (1.0, 2.0, 3.0)),
+        TeamMember(3, False, False, 0, (4.0, 5.0, 6.0)),
+    )
+    assert read_request(write_request(step), lambda _: 7).team_members == step.team_members
+    for name in ("id", "puppet", "alive", "health", "position"):
+        broken = {**body, "team_members": [{k: v for k, v in body["team_members"][0].items() if k != name}]}
+        with pytest.raises(PolicyFormatError, match=name):
+            read_request(json.dumps(broken).encode(), lambda _: 7)
+
+
+def test_the_plugin_reports_the_names_the_brain_reads() -> None:
+    body = (PLUGIN.parent / "mapgen_body.inc").read_text()
+    sent = re.findall(r'member\.Set\w*\("(\w+)"', body) + re.findall(r'member\.Set\("(\w+)"', body)
+    assert set(sent) == {f.name for f in fields(TeamMember)}
+    assert 'request.Set("team_members", members);' in body
+    assert "AddTeamMembers(request);" in PLUGIN.read_text()
