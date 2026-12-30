@@ -61,17 +61,20 @@ ORD_GL_40MM: Final = 7
 ORD_GL_40MM_SMOKE: Final = 8
 NUM_ORD_KINDS: Final = 9
 
-# Minimum flight ticks before launched 40mm rounds arm at default 0.1s tick:
-# measured ~0.165s for HE (2 ticks at 0.1s) and ~0.1s for smoke (1 tick at 0.1s).
+# Minimum travel distance (world units) before launched 40mm HE rounds arm:
+# measured dud at ~430 u and explosion at 537 u; 40mm smoke requires no arming distance.
+DEFAULT_GL_ARMING_DISTANCE: Final = 480.0
 DEFAULT_GL_ARMING_TICKS: Final = 2
-DEFAULT_GL_SMOKE_ARMING_TICKS: Final = 1
+DEFAULT_GL_SMOKE_ARMING_TICKS: Final = 0
 # Stock-theater 40mm launcher ballistics (measured: 3000 u/s launch, 675 gravity, 92 drag).
 DEFAULT_GL_LAUNCH_SPEED: Final = 3000.0
 DEFAULT_GL_GRAVITY: Final = 675.0
 DEFAULT_GL_DRAG: Final = 92.0
-# Stock-theater rocket ballistics: 200 u/s start, +25,600 u/s^2 accel up to 3500 u/s, ±1 deg wobble every ~0.25s.
+# Stock-theater rocket ballistics: 200 u/s start, +25,600 u/s^2 accel up to 3500 u/s (AT4) / 2600 u/s (RPG-7),
+# with ±1 deg wobble every ~0.25s.
 DEFAULT_ROCKET_START_SPEED: Final = 200.0
 DEFAULT_ROCKET_MAX_SPEED: Final = 3500.0
+DEFAULT_RPG_MAX_SPEED: Final = 2600.0
 DEFAULT_ROCKET_ACCEL: Final = 25600.0
 DEFAULT_ROCKET_DISPERSION_DEG: Final = 1.0
 ROCKET_WOBBLE_INTERVAL_SECONDS: Final = 0.25
@@ -87,8 +90,15 @@ DEFAULT_RESTITUTION: Final = 0.45
 DEFAULT_FRICTION: Final = 0.65
 DEFAULT_FRIENDLY_FIRE_SCALE: Final = 0.25
 DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE: Final = 0.0
-# Measured overhand frag pin pull + release (1.80 s) plus gun holster and redraw (~0.55 s each).
+# Measured order-to-rifle-ready busy durations (seconds):
+# hand grenades/C4 (2.90 s), AT4 (4.40 s), RPG-7 (4.20 s last / 7.00 s with reload),
+# M203 40mm HE/Smoke (2.30 s last / 5.20 s with reload).
 DEFAULT_THROW_BUSY_SECONDS: Final = 2.90
+DEFAULT_AT4_BUSY_SECONDS: Final = 4.40
+DEFAULT_RPG_BUSY_SECONDS: Final = 4.20
+DEFAULT_RPG_RELOAD_BUSY_SECONDS: Final = 7.00
+DEFAULT_GL_BUSY_SECONDS: Final = 2.30
+DEFAULT_GL_RELOAD_BUSY_SECONDS: Final = 5.20
 # Engine overhand throw speeds (world units/s): standing/crouch 1000, prone 620.
 DEFAULT_THROW_SPEED: Final = 1000.0
 PRONE_THROW_SPEED: Final = 620.0
@@ -361,6 +371,7 @@ class ExplosivesTables(NamedTuple):
     incendiary_impact_detonate: bool = True  # if True, ORD_INCENDIARY detonates on floor/wall impact (no air fuse)
     rocket_dispersion_deg: jax.Array | float | None = None  # float32[]  ±deg yaw/pitch wobble for ORD_ROCKET
     gl_smoke_arming_ticks: jax.Array | int | None = None  # int16[]  minimum flight ticks before ORD_GL_40MM_SMOKE arms
+    gl_arming_distance: jax.Array | float | None = None  # float32[]  min travel distance (u) before ORD_GL_40MM arms
 
 
 class OrdnanceAction(NamedTuple):
@@ -842,12 +853,13 @@ def _step_projectile_velocity(
     is_gl: jax.Array,
     et: ExplosivesTables,
     sub_dt: jax.Array,
+    rocket_max_speed: jax.Array | float = DEFAULT_ROCKET_MAX_SPEED,
 ) -> jax.Array:
     """Advance projectile velocity for one substep (rocket accel, 40mm gravity+drag, grenade gravity)."""
     r_speed = jnp.linalg.norm(vel, axis=-1)
     r_new_speed = jnp.minimum(
         r_speed + jnp.float32(DEFAULT_ROCKET_ACCEL) * sub_dt,
-        jnp.float32(DEFAULT_ROCKET_MAX_SPEED),
+        jnp.asarray(rocket_max_speed, dtype=jnp.float32),
     )
     r_scale = jnp.where(
         r_speed > jnp.float32(1e-6),
@@ -936,6 +948,37 @@ def _collide_floor_and_bounds(
     return pos_out, vel_out, hit_any
 
 
+def _rocket_max_speeds_and_prior_dist(
+    world: WorldDynamicState,
+    agents: AgentState,
+    et: ExplosivesTables,
+    *,
+    is_rocket: jax.Array,
+    is_gl: jax.Array,
+    prior_ticks: jax.Array,
+    dt: float,
+    attacking_team: jax.Array | None,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(rocket_max_speed, prior_dist_traveled)`` per ordnance slot."""
+    batch_size, num_agents = agents.alive.shape
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    owner_i32 = world.ordnance_owner.astype(jnp.int32)
+    valid_owner = (owner_i32 >= 0) & (owner_i32 < num_agents)
+    safe_owner = jnp.clip(owner_i32, 0, num_agents - 1)
+    att_code = et.attacking_team if attacking_team is None else attacking_team
+    is_rpg = is_rocket & valid_owner & (agents.team[b_idx, safe_owner] != att_code)
+    rocket_max_speed = jnp.where(
+        is_rpg,
+        jnp.float32(DEFAULT_RPG_MAX_SPEED),
+        jnp.float32(DEFAULT_ROCKET_MAX_SPEED),
+    )
+    prior_t = prior_ticks.astype(jnp.float32) * jnp.float32(dt)
+    start_speed = jnp.linalg.norm(world.ordnance_vel, axis=-1)
+    prior_avg_speed = jnp.where(is_gl, start_speed + jnp.float32(0.5 * DEFAULT_GL_DRAG) * prior_t, start_speed)
+    dist_traveled = jnp.where(prior_ticks > jnp.int16(0), prior_avg_speed * prior_t, jnp.float32(0.0))
+    return rocket_max_speed, dist_traveled
+
+
 def _advance_ballistics(
     world: WorldDynamicState,
     et: ExplosivesTables,
@@ -948,10 +991,12 @@ def _advance_ballistics(
     stick_on_impact: jax.Array | None = None,
     hull_grid: jax.Array | None = None,
     hull_sdf_stand: jax.Array | None = None,
-) -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    attacking_team: jax.Array | None = None,
+) -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Integrate active ordnance with statically unrolled bounce substeps.
 
-    Returns ``(updated_world, any_impact, impact_flight_ticks, any_body_hit, body_hit_agent, body_hit_speed)``.
+    Returns ``(updated_world, any_impact, impact_flight_ticks, impact_dist, any_body_hit,
+    body_hit_agent, body_hit_speed)``.
     """
     sub_dt = jnp.asarray(dt / float(substeps), dtype=jnp.float32)
     active = world.ordnance_active
@@ -962,22 +1007,32 @@ def _advance_ballistics(
     stick_mask = (is_c4 | is_rocket) if stick_on_impact is None else stick_on_impact
     stop_on_impact = stick_mask | is_gl
     pos, vel = world.ordnance_pos, world.ordnance_vel
-    any_impact = jnp.zeros_like(active)
+    any_impact, any_body_hit = jnp.zeros_like(active), jnp.zeros_like(active)
     impact_flight_ticks = prior_ticks.astype(jnp.float32) + jnp.float32(1.0)
-    any_body_hit = jnp.zeros_like(active)
     body_hit_agent = jnp.zeros(active.shape, dtype=jnp.int32)
     body_hit_speed = jnp.zeros(active.shape, dtype=jnp.float32)
     has_interior_grid = (hull_grid is not None) or (hull_sdf_stand is not None)
 
-    # Precompute alive agent AABBs for rocket and 40mm body collision checks.
     num_agents = int(agents.alive.shape[1])
     agent_h = jnp.asarray(STANCE_HEIGHTS, dtype=jnp.float32)[jnp.clip(agents.stance.astype(jnp.int32), 0, 2)]
     half_xy = jnp.asarray([HULL_HALF_WIDTH, HULL_HALF_WIDTH, 0.0], dtype=jnp.float32)
     box_min = agents.pos - half_xy
     box_max = agents.pos + half_xy + jnp.stack([jnp.zeros_like(agent_h), jnp.zeros_like(agent_h), agent_h], axis=-1)
-    owner_i32 = world.ordnance_owner.astype(jnp.int32)
-    exclude_thrower = just_spawned[:, :, None] & (owner_i32[:, :, None] == jnp.arange(num_agents, dtype=jnp.int32))
+    exclude_thrower = just_spawned[:, :, None] & (
+        world.ordnance_owner.astype(jnp.int32)[:, :, None] == jnp.arange(num_agents, dtype=jnp.int32)
+    )
     base_body_target = (agents.active_mask & agents.alive)[:, None, :] & (~exclude_thrower)
+    rocket_max_speed, dist_traveled = _rocket_max_speeds_and_prior_dist(
+        world,
+        agents,
+        et,
+        is_rocket=is_rocket,
+        is_gl=is_gl,
+        prior_ticks=prior_ticks,
+        dt=dt,
+        attacking_team=attacking_team,
+    )
+    impact_dist = jnp.zeros_like(dist_traveled)
 
     # Static Python unroll of bounded bounce substeps (zero while_loop in jaxpr).
     for substep_i in range(substeps):
@@ -989,6 +1044,7 @@ def _advance_ballistics(
             is_gl=is_gl,
             et=et,
             sub_dt=sub_dt,
+            rocket_max_speed=rocket_max_speed,
         )
         pos_next = jnp.where(still_flying[..., None], pos + vel_step * sub_dt, pos)
 
@@ -1029,9 +1085,12 @@ def _advance_ballistics(
         )
         env_hit = env_hit | floor_or_bounds_hit
 
+        step_dist = jnp.where(still_flying, jnp.linalg.norm(pos_next - pos, axis=-1), jnp.float32(0.0))
+        dist_traveled = dist_traveled + step_dist
         new_impact = still_flying & (body_hit | env_hit)
         substep_ticks = prior_ticks.astype(jnp.float32) + jnp.float32((substep_i + 1) / float(substeps))
         impact_flight_ticks = jnp.where((~any_impact) & new_impact, substep_ticks, impact_flight_ticks)
+        impact_dist = jnp.where((~any_impact) & new_impact, dist_traveled, impact_dist)
         first_body = (~any_body_hit) & body_hit
         body_hit_agent = jnp.where(first_body, hit_agent, body_hit_agent)
         body_hit_speed = jnp.where(first_body, hit_speed, body_hit_speed)
@@ -1040,10 +1099,12 @@ def _advance_ballistics(
         pos = pos_next
         vel = jnp.where(still_flying[..., None], vel_next, vel)
 
+    impact_dist = jnp.where(any_impact, impact_dist, dist_traveled)
     return (
         world._replace(ordnance_pos=pos, ordnance_vel=vel),
         any_impact,
         impact_flight_ticks,
+        impact_dist,
         any_body_hit,
         body_hit_agent,
         body_hit_speed,
@@ -1531,6 +1592,7 @@ def _compute_detonation_masks(
     *,
     fuse_ticked: jax.Array,
     impact_flight_ticks: jax.Array,
+    impact_dist: jax.Array,
     any_impact: jax.Array,
     et: ExplosivesTables,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -1543,17 +1605,21 @@ def _compute_detonation_masks(
     is_gl_he = world.ordnance_kind == ORD_GL_40MM
     is_gl_smoke = world.ordnance_kind == ORD_GL_40MM_SMOKE
 
-    gl_arming_ticks = (
-        jnp.float32(DEFAULT_GL_ARMING_TICKS)
-        if et.gl_arming_ticks is None
-        else jnp.asarray(et.gl_arming_ticks, dtype=jnp.float32)
-    )
+    if et.gl_arming_ticks is not None:
+        gl_arming_ticks = jnp.asarray(et.gl_arming_ticks, dtype=jnp.float32)
+        gl_he_armed = impact_flight_ticks >= (gl_arming_ticks - jnp.float32(1e-4))
+    else:
+        gl_arming_dist = (
+            jnp.float32(DEFAULT_GL_ARMING_DISTANCE)
+            if et.gl_arming_distance is None
+            else jnp.asarray(et.gl_arming_distance, dtype=jnp.float32)
+        )
+        gl_he_armed = impact_dist >= (gl_arming_dist - jnp.float32(1e-3))
     gl_smoke_arming_ticks = (
         jnp.float32(DEFAULT_GL_SMOKE_ARMING_TICKS)
         if et.gl_smoke_arming_ticks is None
         else jnp.asarray(et.gl_smoke_arming_ticks, dtype=jnp.float32)
     )
-    gl_he_armed = impact_flight_ticks >= (gl_arming_ticks - jnp.float32(1e-4))
     gl_smoke_armed = impact_flight_ticks >= (gl_smoke_arming_ticks - jnp.float32(1e-4))
 
     no_air_fuse = is_c4 | (is_incendiary if et.incendiary_impact_detonate else jnp.zeros_like(is_incendiary))
@@ -1624,6 +1690,41 @@ def _consume_ordnance_stocks(
     return deployed_kind, new_frag_stock, new_ord_stock, new_ub_ammo, new_pickups
 
 
+def _ordnance_busy_seconds(
+    deployed_kind: jax.Array,
+    agent_team: jax.Array,
+    attacking_team: jax.Array,
+    remaining_stock: jax.Array,
+) -> jax.Array:
+    """Return per-agent hands-busy duration (seconds) for the ordnance kind deployed this tick."""
+    is_rocket = deployed_kind == jnp.int8(ORD_ROCKET)
+    is_at4 = is_rocket & (agent_team == attacking_team)
+    is_rpg = is_rocket & (agent_team != attacking_team)
+    is_gl = (deployed_kind == jnp.int8(ORD_GL_40MM)) | (deployed_kind == jnp.int8(ORD_GL_40MM_SMOKE))
+    safe_kind = jnp.clip(deployed_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
+    rem_for_kind = jnp.take_along_axis(remaining_stock, safe_kind[..., None], axis=-1)[..., 0]
+    has_reload = rem_for_kind > jnp.int16(0)
+    rpg_busy = jnp.where(
+        has_reload,
+        jnp.float32(DEFAULT_RPG_RELOAD_BUSY_SECONDS),
+        jnp.float32(DEFAULT_RPG_BUSY_SECONDS),
+    )
+    gl_busy = jnp.where(
+        has_reload,
+        jnp.float32(DEFAULT_GL_RELOAD_BUSY_SECONDS),
+        jnp.float32(DEFAULT_GL_BUSY_SECONDS),
+    )
+    return jnp.where(
+        is_at4,
+        jnp.float32(DEFAULT_AT4_BUSY_SECONDS),
+        jnp.where(
+            is_rpg,
+            rpg_busy,
+            jnp.where(is_gl, gl_busy, jnp.float32(DEFAULT_THROW_BUSY_SECONDS)),
+        ),
+    ).astype(jnp.float32)
+
+
 def step_explosives(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -1683,17 +1784,21 @@ def step_explosives(  # noqa: PLR0917
     )
 
     # 3. Bounded static-unroll ballistic integration, body collision, and bounce damping.
-    world_moved, any_impact, impact_flight_ticks, any_body_hit, body_hit_agent, body_hit_speed = _advance_ballistics(
-        world_spawned,
-        et,
-        config.dt,
-        substeps,
-        agents=agents,
-        just_spawned=just_spawned,
-        prior_ticks=prior_ticks,
-        stick_on_impact=stick_on_impact,
-        hull_grid=tables.hull_grid,
-        hull_sdf_stand=tables.hull_sdf_stand,
+    att_team = et.attacking_team if attacking_team is None else jnp.asarray(attacking_team, dtype=jnp.int8)
+    world_moved, any_impact, impact_flight_ticks, impact_dist, any_body_hit, body_hit_agent, body_hit_speed = (
+        _advance_ballistics(
+            world_spawned,
+            et,
+            config.dt,
+            substeps,
+            agents=agents,
+            just_spawned=just_spawned,
+            prior_ticks=prior_ticks,
+            stick_on_impact=stick_on_impact,
+            hull_grid=tables.hull_grid,
+            hull_sdf_stand=tables.hull_sdf_stand,
+            attacking_team=att_team,
+        )
     )
 
     # 4. Fuse, impact, arming-distance, and manual C4 detonation resolution.
@@ -1703,12 +1808,12 @@ def step_explosives(  # noqa: PLR0917
         action,
         fuse_ticked=fuse_ticked,
         impact_flight_ticks=impact_flight_ticks,
+        impact_dist=impact_dist,
         any_impact=any_impact,
         et=et,
     )
 
     # 5. Dense masked (B, K_ord, A) blast, direct-hit, flash, suppression, cache, and breakable damage.
-    att_team = et.attacking_team if attacking_team is None else jnp.asarray(attacking_team, dtype=jnp.int8)
     ord_blast_dmg, owner_dmg_aa, blind_add, deaf_add, deaf_scale, deaf_event, supp_add, flash_hit_any, cache_dmg = (
         _resolve_detonations(
             agents,
@@ -1790,11 +1895,20 @@ def step_explosives(  # noqa: PLR0917
         agent_threw=agent_threw,
         throw_kind=action.throw_kind,
     )
+    post_agents_stock = agent_ordnance_stock(
+        agents._replace(
+            frag_stock=new_frag_stock,
+            ordnance_stock=new_ord_stock,
+            weapon=agents.weapon._replace(underbarrel_ammo=new_ub_ammo),
+        ),
+        new_pickups,
+    )
+    throw_busy_sec = _ordnance_busy_seconds(deployed_kind, agents.team, att_team, post_agents_stock)
     raw_decayed_busy = agents.throw_busy_timer - jnp.float32(config.dt)
     decayed_busy = jnp.where(raw_decayed_busy <= jnp.float32(1e-4), jnp.float32(0.0), raw_decayed_busy)
     new_throw_busy = jnp.where(
         new_alive,
-        jnp.where(agent_threw, jnp.float32(DEFAULT_THROW_BUSY_SECONDS), decayed_busy),
+        jnp.where(agent_threw, throw_busy_sec, decayed_busy),
         jnp.float32(0.0),
     ).astype(jnp.float32)
     new_agents = agents._replace(
@@ -1845,12 +1959,16 @@ def step_explosives(  # noqa: PLR0917
 
 
 __all__ = [
+    "DEFAULT_AT4_BUSY_SECONDS",
     "DEFAULT_C4_THROW_SPEED",
     "DEFAULT_FRICTION",
+    "DEFAULT_GL_ARMING_DISTANCE",
     "DEFAULT_GL_ARMING_TICKS",
+    "DEFAULT_GL_BUSY_SECONDS",
     "DEFAULT_GL_DRAG",
     "DEFAULT_GL_GRAVITY",
     "DEFAULT_GL_LAUNCH_SPEED",
+    "DEFAULT_GL_RELOAD_BUSY_SECONDS",
     "DEFAULT_GL_SMOKE_ARMING_TICKS",
     "DEFAULT_GRAVITY",
     "DEFAULT_RESTITUTION",
@@ -1858,6 +1976,9 @@ __all__ = [
     "DEFAULT_ROCKET_DISPERSION_DEG",
     "DEFAULT_ROCKET_MAX_SPEED",
     "DEFAULT_ROCKET_START_SPEED",
+    "DEFAULT_RPG_BUSY_SECONDS",
+    "DEFAULT_RPG_MAX_SPEED",
+    "DEFAULT_RPG_RELOAD_BUSY_SECONDS",
     "DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE",
     "DEFAULT_SUPPRESSION_RESISTANCE",
     "DEFAULT_THROW_BUSY_SECONDS",

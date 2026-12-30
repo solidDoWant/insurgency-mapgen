@@ -1629,6 +1629,31 @@ def _update_lower_from_rollout(
     return new_l0_p, new_l0_opt, new_l0_pa, metrics
 
 
+def _make_l1_policy_kwargs_fn(
+    l1_model: RecurrentActorCritic,
+    *,
+    control_full_team: bool,
+    controlled_agent: int,
+    n_att: int,
+    policy_batch: int,
+) -> Callable[[Any], dict[str, Any]] | None:
+    """Build an optional ``rollout_scan`` kwargs callback supplying L1's exact ordnance action mask."""
+    if not l1_model.categorical_action_slices:
+        return None
+
+    def _l1_policy_kwargs(env_state: Any) -> dict[str, Any]:
+        sim_s = env_state.sim_state
+        mask_all = ordnance_action_mask(sim_s.agents, sim_s.pickups, sim_s.world)
+        mask = (
+            mask_all[:, :n_att, :].reshape((policy_batch, -1))
+            if control_full_team
+            else mask_all[:, controlled_agent, :]
+        )
+        return {"categorical_masks": (mask,)}
+
+    return _l1_policy_kwargs
+
+
 def make_joint_level1_train_step_with_params(
     tables: SimStaticTables,
     config: SimConfig,
@@ -1744,6 +1769,13 @@ def make_joint_level1_train_step_with_params(
             policy_fn=l1_model.step,
             horizon=rl_cfg.horizon,
             reset_policy_state_fn=_reset_recurrent_state,
+            policy_kwargs_fn=_make_l1_policy_kwargs_fn(
+                l1_model,
+                control_full_team=cfg.control_full_team,
+                controlled_agent=cfg.controlled_agent,
+                n_att=n_att,
+                policy_batch=policy_batch,
+            ),
         )
 
         # --- L1 PPO Update ---

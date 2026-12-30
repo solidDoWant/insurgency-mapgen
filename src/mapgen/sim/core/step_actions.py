@@ -31,6 +31,7 @@ from mapgen.sim.core.state import (
     GearToggleState,
     PickupState,
     SimConfig,
+    WorldDynamicState,
 )
 from mapgen.sim.env_contract import ArraySpec
 
@@ -337,6 +338,7 @@ def _mask_fire_on_throw_start(
     config: SimConfig,
     *,
     pickups: PickupState | None = None,
+    world: WorldDynamicState | None = None,
     enforce_all_stocks: bool = False,
 ) -> tuple[CombatAction, jax.Array]:
     """Block firing and return ``will_start_throw`` on the tick an agent initiates a valid ordnance throw."""
@@ -346,7 +348,7 @@ def _mask_fire_on_throw_start(
         is_frag_req = action.ordnance.throw_kind == jnp.int8(ORD_FRAG)
         has_stock = (~is_frag_req) | (agents.frag_stock > jnp.int16(0))
     else:
-        valid_ord = ordnance_action_mask(agents, pickups)
+        valid_ord = ordnance_action_mask(agents, pickups, world)
         safe_kind = jnp.clip(action.ordnance.throw_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
         has_stock = jnp.take_along_axis(valid_ord, safe_kind[..., None], axis=-1)[..., 0]
     cannot_throw = (
