@@ -695,13 +695,14 @@ Some level-1 models have inputs for the orders of a level 2. Without a level 2 t
 - The plugin's sight test has no darkness, glare or fire. The brain adds the view cone and the range.
 
 The recording of such a game has `models`, the digest of the checkpoint of each level. Each round has `orders`, one
-entry for each decision of the level 2. An entry has the `time` of the request and `new`. `new` is `false` when the
-puppets keep their orders. Each order names the `player`, its `slot` and `group`, the `kind` (`move`, `take`, `hold` or
-`leave`), the `target` in world units, the `urgency`, the wish to throw (`utility`) and whether the puppet is `alive`.
+entry for each decision of the level 2. An entry has the `time` of the request and `new`. If the puppets keep their
+orders, `new` is `false`. Each order names the `player`, its `slot` and its `group`. It has the `kind` (`move`, `take`,
+`hold` or `leave`) and the `target` in world units. It also has the `urgency`, the wish to throw (`utility`) and whether
+the puppet is `alive`.
 
-`python -m mapgen.build.orders_followed RECORDING` gives the share of followed orders for each kind. An order counts as
-followed when the puppet came 64 units nearer to its target (for `leave`: farther), or ended at the target. The tool
-asks the same of the puppets that had another target then. Compare the two shares.
+`python -m mapgen.build.orders_followed RECORDING` gives the share of followed orders for each kind. To follow an order,
+the puppet must come 64 units nearer to its target (for `leave`: farther) or end at the target. The tool asks the same of
+the puppets that had another target then. Compare the two shares.
 
 ### How the brain plays a model
 
