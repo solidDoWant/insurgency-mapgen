@@ -670,8 +670,11 @@ def _train_l0_curriculum_pass(
     last_step = 0
     with Heartbeat(out_dir) as beat:
         try:
+            default_dev = jax.devices()[0]
             _set_stage_phase(beat, out_dir, "level0", f"curriculum:{stage.name}:setup", 0)
-            train_state = init_train_state(k_init, env_specs[0], reset_fns[0], env_params_list[0], rl_cfg)
+            train_state = init_train_state(
+                k_init, env_specs[0], reset_fns[0], jax.device_put(env_params_list[0], default_dev), rl_cfg
+            )
             start_step = 0
             if active_cfg.resume_from is not None:
                 loaded = load_core_checkpoint(active_cfg.resume_from, train_state)
@@ -682,7 +685,12 @@ def _train_l0_curriculum_pass(
             map_carries: list[RolloutCarry] | None = None
             if num_maps > 1:
                 map_carries = [train_state.carry] + [
-                    _init_map_carry(jax.random.fold_in(k_init, i + 1), reset_fns[i], env_params_list[i], active_cfg)
+                    _init_map_carry(
+                        jax.random.fold_in(k_init, i + 1),
+                        reset_fns[i],
+                        jax.device_put(env_params_list[i], default_dev),
+                        active_cfg,
+                    )
                     for i in range(1, num_maps)
                 ]
 
