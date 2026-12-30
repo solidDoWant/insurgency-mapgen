@@ -18,7 +18,12 @@ from mapgen.sim.core.ballistics import (
     BallisticsTables,
     default_ballistics_tables,
 )
-from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS, ORD_FRAG
+from mapgen.sim.core.explosives import (
+    DEFAULT_THROW_BUSY_SECONDS,
+    NUM_ORD_KINDS,
+    ORD_FRAG,
+    agent_ordnance_stock,
+)
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
 from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
 from mapgen.sim.core.state import (
@@ -43,7 +48,8 @@ from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.map import MAX_RANGE
 
 # Observation layout version; increment whenever observation channel order, width, or semantics change.
-OBS_LAYOUT_VERSION: Final[int] = 5
+OBS_LAYOUT_VERSION: Final[int] = 6
+LEGACY_OBS_LAYOUT_VERSION: Final[int] = 5
 # Fixed count of non-ray local scalar features emitted per agent before the ray ring.
 BASE_OBS_DIM: Final = 37
 # Trailing macro/objective/team scalar block appended only for full (L1/L2) observations:
@@ -82,6 +88,9 @@ TEAMMATE_OBS_DIM: Final = 2 + TEAMMATE_OBS_K * 6
 ENEMY_LIGHT_SPOT_K: Final = 2
 ENEMY_LIGHT_SPOT_STRIDE: Final = 5
 ENEMY_LIGHT_SPOT_DIM: Final = ENEMY_LIGHT_SPOT_K * ENEMY_LIGHT_SPOT_STRIDE
+# Per-kind non-frag ordnance stock block appended after light spots (before trailing macro block):
+# normalized carried stock for ORD_SMOKE(2)..ORD_GL_40MM_SMOKE(8) in [0, 1].
+ORDNANCE_STOCK_OBS_DIM: Final = NUM_ORD_KINDS - 2
 # Column names corresponding to the normalized weapon features appended by ``_build_weapon_obs``.
 WEAPON_OBS_COLUMNS: Final[tuple[str, ...]] = (
     "base_damage",
@@ -117,7 +126,15 @@ _AIM_OBS_NOISE_KEY_SALT: Final[int] = 94721
 
 def l0_obs_dim(caps: BucketCaps) -> int:
     """Return the compact Level-0 per-agent observation vector width (excluding trailing macro block)."""
-    return BASE_OBS_DIM + caps.rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM + ENEMY_LIGHT_SPOT_DIM
+    return (
+        BASE_OBS_DIM
+        + caps.rays * 3
+        + TACTICAL_OBS_DIM
+        + WEAPON_OBS_DIM
+        + TEAMMATE_OBS_DIM
+        + ENEMY_LIGHT_SPOT_DIM
+        + ORDNANCE_STOCK_OBS_DIM
+    )
 
 
 def obs_dim(caps: BucketCaps) -> int:
@@ -758,6 +775,12 @@ def build_obs(
     parts.append(_build_weapon_obs(state, tables))
     parts.append(_build_teammate_obs(state, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(jnp.zeros((batch_size, num_agents, ENEMY_LIGHT_SPOT_DIM), dtype=jnp.float32))
+    ord_stock = agent_ordnance_stock(agents, state.pickups)[..., 2:NUM_ORD_KINDS].astype(jnp.float32)
+    ord_limits = jnp.asarray(
+        [max(DEFAULT_GRENADE_CARRY_LIMITS[k], 1) for k in range(2, NUM_ORD_KINDS)],
+        dtype=jnp.float32,
+    )
+    parts.append(jnp.clip(ord_stock / ord_limits[None, None, :], jnp.float32(0.0), jnp.float32(1.0)))
     parts.append(macro)
 
     obs = jnp.concatenate(parts, axis=-1)
@@ -790,6 +813,7 @@ __all__ = [
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
     "L0_CONSTANT_FLAG_OBS_INDICES",
+    "LEGACY_OBS_LAYOUT_VERSION",
     "MACRO_OBS_DIM",
     "OBJECTIVE_OBS_DIM",
     "OBS_FLAG_MIN_STD",
@@ -797,6 +821,7 @@ __all__ = [
     "OBS_LAYOUT_VERSION",
     "OBS_RAY_CROUCH_MIN_STD",
     "OBS_THROW_BUSY_IDX",
+    "ORDNANCE_STOCK_OBS_DIM",
     "TACTICAL_OBS_DIM",
     "TEAMMATE_OBS_DIM",
     "TEAMMATE_OBS_K",

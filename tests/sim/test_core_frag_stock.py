@@ -303,7 +303,7 @@ def test_throw_follows_view_yaw_and_pitch_regardless_of_walk_input() -> None:
         speed=DEFAULT_THROW_SPEED,
     )
     np.testing.assert_allclose(np.asarray(decoded_with_view.ordnance.throw_vel[0, 0]), np.asarray(expected), atol=1e-4)
-    assert OBS_LAYOUT_VERSION == 5
+    assert OBS_LAYOUT_VERSION == 6
 
 
 def test_kit_frag_stock_matches_kit_shares_on_reset() -> None:

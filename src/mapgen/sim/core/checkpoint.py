@@ -291,21 +291,41 @@ def binary_action_indices_from_meta(meta: Mapping[str, Any]) -> tuple[int, ...]:
     return tuple(sorted(int(i) for i in raw))
 
 
+def categorical_action_slices_from_meta(meta: Mapping[str, Any]) -> tuple[tuple[int, int], ...]:
+    """Extract ``categorical_action_slices`` ``((start, end), ...)`` from checkpoint metadata."""
+    cfg = meta.get("config")
+    raw: Any = cfg.get("categorical_action_slices") if isinstance(cfg, Mapping) else None
+    if not raw:
+        extra = meta.get("extra_meta")
+        if isinstance(extra, Mapping):
+            raw = extra.get("categorical_action_slices")
+    if not isinstance(raw, list | tuple) or not raw:
+        return ()
+    return tuple((int(pair[0]), int(pair[1])) for pair in raw)
+
+
 def _validate_policy_params_metadata(params: ActorCriticParams, meta: Mapping[str, Any], path: Path) -> None:
-    """Validate that loaded ``params.pi_log_std`` matches ``action_dist`` and ``binary_action_indices``."""
+    """Validate that loaded ``params.pi_log_std`` matches ``action_dist`` and hybrid head metadata."""
     action_dist = action_dist_from_meta(meta)
     action_dim = int(meta["action_dim"])
     bin_indices = binary_action_indices_from_meta(meta)
+    cat_slices = categorical_action_slices_from_meta(meta)
     if action_dist == "hybrid_bernoulli":
-        if not bin_indices:
+        if not bin_indices and not cat_slices:
             raise ValueError(
-                f"Checkpoint {path} has action_dist='hybrid_bernoulli' without binary_action_indices metadata"
+                f"Checkpoint {path} has action_dist='hybrid_bernoulli' without binary_action_indices "
+                "or categorical_action_slices metadata"
             )
         if any(i < 0 or i >= action_dim for i in bin_indices):
             raise ValueError(
                 f"Checkpoint {path} has out-of-range binary_action_indices {bin_indices} for action_dim={action_dim}"
             )
-        expected_cont = action_dim - len(bin_indices)
+        if any(s < 0 or e > action_dim or e - s < 2 for s, e in cat_slices):
+            raise ValueError(
+                f"Checkpoint {path} has out-of-range categorical_action_slices {cat_slices} for action_dim={action_dim}"
+            )
+        cat_count = sum(e - s for s, e in cat_slices)
+        expected_cont = action_dim - len(bin_indices) - cat_count
         if params.pi_log_std is None or tuple(params.pi_log_std.shape) != (expected_cont,):
             actual = None if params.pi_log_std is None else tuple(params.pi_log_std.shape)
             raise ValueError(
@@ -503,6 +523,8 @@ def _select_policy_action(
     *,
     action_dist: str,
     binary_action_indices: tuple[int, ...] = (),
+    categorical_action_slices: tuple[tuple[int, int], ...] = (),
+    categorical_masks: tuple[jax.Array | None, ...] = (),
     deterministic: bool,
     key: PRNGKey | None,
 ) -> jax.Array:
@@ -511,7 +533,12 @@ def _select_policy_action(
         raise ValueError("key must be provided when deterministic=False")
     if action_dist == "hybrid_bernoulli":
         if deterministic:
-            return hybrid_bernoulli_mode(pi_raw_b, binary_action_indices)
+            return hybrid_bernoulli_mode(
+                pi_raw_b,
+                binary_action_indices,
+                categorical_slices=categorical_action_slices,
+                categorical_masks=categorical_masks,
+            )
         if log_std is None:
             raise ValueError("hybrid_bernoulli policy requires continuous pi_log_std for sampling")
         assert key is not None
@@ -520,6 +547,8 @@ def _select_policy_action(
             pi_raw_b,
             log_std.astype(jnp.float32),
             binary_action_indices,
+            categorical_slices=categorical_action_slices,
+            categorical_masks=categorical_masks,
         )
         return act_b
     if action_dist == "beta":
@@ -556,6 +585,7 @@ def _make_policy_act_fn(
     obs_min_std = obs_min_std_from_meta(meta)
     action_dist = action_dist_from_meta(meta)
     binary_action_indices = binary_action_indices_from_meta(meta)
+    categorical_action_slices = categorical_action_slices_from_meta(meta)
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
     def _act_fn(
@@ -565,6 +595,7 @@ def _make_policy_act_fn(
         key: PRNGKey | None = None,
         prev_done: jax.Array | None = None,
         deterministic: bool = True,
+        categorical_masks: tuple[jax.Array | None, ...] = (),
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         unbatched = obs.ndim == 1
         obs_b = obs[None, :] if unbatched else obs
@@ -595,6 +626,8 @@ def _make_policy_act_fn(
             params.pi_log_std,
             action_dist=action_dist,
             binary_action_indices=binary_action_indices,
+            categorical_action_slices=categorical_action_slices,
+            categorical_masks=categorical_masks,
             deterministic=deterministic,
             key=key,
         )
@@ -635,6 +668,7 @@ __all__ = [
     "LoadedCorePolicy",
     "action_dist_from_meta",
     "binary_action_indices_from_meta",
+    "categorical_action_slices_from_meta",
     "compute_checkpoint_digest",
     "load_core_checkpoint",
     "load_core_policy",

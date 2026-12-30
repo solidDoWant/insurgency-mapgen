@@ -27,8 +27,12 @@ import numpy.typing as npt
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
     COMMANDER_TEAMMATE_STRIDE,
     FLAT_ACTION_DIM,
+    LEGACY_ACTION_LAYOUT_VERSION,
+    LEGACY_FLAT_ACTION_DIM,
+    LEGACY_PICKUP_ACTION_DIM,
     PICKUP_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
     commander_obs_dim,
@@ -43,7 +47,16 @@ from mapgen.sim.core.checkpoint import (
     compute_checkpoint_digest,
     load_core_policy,
 )
-from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS, ORD_FRAG
+from mapgen.sim.core.explosives import (
+    DEFAULT_THROW_BUSY_SECONDS,
+    NUM_ORD_KINDS,
+    ORD_C4,
+    ORD_FLASH,
+    ORD_FRAG,
+    ORD_INCENDIARY,
+    ORD_NONE,
+    ORD_SMOKE,
+)
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
     COMMANDER_ASSIGN_SLOTS,
@@ -51,6 +64,8 @@ from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
     L2_ORDER_DIM,
+    LEGACY_L1_ACTION_DIM,
+    LEGACY_L1_DIRECTIVE_DIM,
     l0_directive_obs_dim,
     l1_order_obs_dim,
 )
@@ -76,7 +91,10 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step_actions import DEFAULT_GRENADE_CARRY_LIMITS, SimAction
 from mapgen.sim.core.step_obs import (
     ENEMY_LIGHT_SPOT_DIM,
+    LEGACY_OBS_LAYOUT_VERSION,
+    MACRO_OBS_DIM,
     OBS_LAYOUT_VERSION,
+    ORDNANCE_STOCK_OBS_DIM,
     build_obs,
     l0_obs_dim,
     obs_dim,
@@ -242,6 +260,20 @@ TEAMMATE_INPUTS: Final = (
 LIGHT_SPOT_INPUTS: Final = (
     InputField("enemy_light_spot", ENEMY_LIGHT_SPOT_DIM, gap="reserved for enemy light/laser spot detection"),
 )
+# Per-kind non-frag ordnance stock block (ORD_SMOKE..ORD_GL_40MM_SMOKE) placed before the trailing macro block.
+ORDNANCE_STOCK_INPUTS: Final = (
+    InputField("ordnance_stock", ORDNANCE_STOCK_OBS_DIM, gap="only frag stock is reported today"),
+)
+
+# Mapping from thrown core ORD_* codes (1..5) to Intent.throw_kind strings supported by puppet_throw.THROWN.
+# Launchers (ORD_ROCKET, ORD_GL_40MM, ORD_GL_40MM_SMOKE) are aimed weapons rather than thrown grenades.
+_ORD_KIND_TO_INTENT: Final[dict[int, str]] = {
+    ORD_FRAG: "frag",
+    ORD_SMOKE: "smoke",
+    ORD_FLASH: "flash",
+    ORD_INCENDIARY: "incendiary",
+    ORD_C4: "c4",
+}
 
 # In the order of the vector.
 CORE_OUTPUTS: Final = (
@@ -260,12 +292,25 @@ CORE_OUTPUTS: Final = (
     OutputField(
         "throw_frag",
         ("throw_kind", "throw_view"),
-        "the frag leaves the hand after the draw and the pull, not at once, and no puppet sprints until then",
+        "legacy frag trigger; leaves the hand after draw and pull, and no puppet sprints until then",
     ),
     OutputField("detonate", ("detonate",)),
     OutputField("switch_slot", ("weapon_place",)),
     # Only with a flashlight or laser on the gun: without one, the same key takes out a launcher.
     OutputField("siderail_on", ("siderail",)),
+    OutputField("ord_none", ("throw_kind", "throw_view")),
+    OutputField(
+        "ord_frag",
+        ("throw_kind", "throw_view"),
+        "the frag leaves the hand after the draw and the pull, not at once, and no puppet sprints until then",
+    ),
+    OutputField("ord_smoke", ("throw_kind", "throw_view")),
+    OutputField("ord_flash", ("throw_kind", "throw_view")),
+    OutputField("ord_incendiary", ("throw_kind", "throw_view")),
+    OutputField("ord_c4", ("throw_kind", "throw_view")),
+    OutputField("ord_rocket", (), "live launcher aim-and-fire support is pending"),
+    OutputField("ord_gl_40mm", (), "live launcher aim-and-fire support is pending"),
+    OutputField("ord_gl_40mm_smoke", (), "live launcher aim-and-fire support is pending"),
 )
 
 
@@ -273,7 +318,16 @@ def core_inputs(rays: int, *, include_macro: bool = True) -> tuple[InputField, .
     """Every input of a model with `rays` rays, in the order of the vector."""
     ring = (InputField("rays", 3 * rays),) if rays else ()
     macro = MACRO_INPUTS if include_macro else ()
-    return (*BODY_INPUTS, *ring, *TACTICAL_INPUTS, *WEAPON_INPUTS, *TEAMMATE_INPUTS, *LIGHT_SPOT_INPUTS, *macro)
+    return (
+        *BODY_INPUTS,
+        *ring,
+        *TACTICAL_INPUTS,
+        *WEAPON_INPUTS,
+        *TEAMMATE_INPUTS,
+        *LIGHT_SPOT_INPUTS,
+        *ORDNANCE_STOCK_INPUTS,
+        *macro,
+    )
 
 
 def missing_inputs(rays: int) -> dict[int, InputField]:
@@ -406,9 +460,14 @@ def _check_layout(meta: Mapping[str, object]) -> None:
     hier = _named(meta, "hierarchy_version")
     if hier is not None and hier != HIERARCHY_VERSION:
         raise CoreModelError(f"the model has hierarchy_version {hier!r}, this build expects {HIERARCHY_VERSION}")
+    act_layout = _named(meta, "action_layout_version")
+    if act_layout is not None and act_layout not in (ACTION_LAYOUT_VERSION, LEGACY_ACTION_LAYOUT_VERSION):
+        raise CoreModelError(
+            f"the model has action_layout_version {act_layout!r}, this build expects {ACTION_LAYOUT_VERSION}"
+        )
     layout = _named(meta, "obs_layout_version")
     if layout is not None:
-        if layout != OBS_LAYOUT_VERSION:
+        if layout not in (OBS_LAYOUT_VERSION, LEGACY_OBS_LAYOUT_VERSION):
             raise CoreModelError(
                 f"the model has layout {layout!r} of the inputs, this build makes {OBS_LAYOUT_VERSION}"
             )
@@ -467,7 +526,57 @@ def takes_directive(lower: CoreModel, own_inputs: int) -> bool:
     return more in (L1_DIRECTIVE_DIM, PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM)
 
 
-def _without_pickup_orders(policy: LoadedCorePolicy) -> LoadedCorePolicy:
+def _remap_legacy_flat_action(act: jax.Array) -> jax.Array:
+    """Remap legacy 16-dim flat actions to the 25-dim layout (0..15 preserved + 16..24 9-way ordnance)."""
+    act16 = act[..., :LEGACY_FLAT_ACTION_DIM]
+    throw_frag = act16[..., 12] > jnp.float32(0.5)
+    ord_code = jnp.where(throw_frag, jnp.int32(ORD_FRAG), jnp.int32(ORD_NONE))
+    ord_oh = jax.nn.one_hot(ord_code, NUM_ORD_KINDS, dtype=act16.dtype)
+    return jnp.concatenate([act16, ord_oh], axis=-1)
+
+
+def _remap_legacy_l1_action(act: jax.Array) -> jax.Array:
+    """Remap legacy 6-dim L1 directive actions to the 14-dim 9-way utility_kind layout."""
+    act6 = act[..., :LEGACY_L1_ACTION_DIM]
+    wants_frag = (act6[..., 0] > jnp.float32(0.0)) & (act6[..., 5] > jnp.float32(0.0))
+    util_code = jnp.where(wants_frag, jnp.int32(ORD_FRAG), jnp.int32(ORD_NONE))
+    util_oh = jax.nn.one_hot(util_code, NUM_ORD_KINDS, dtype=act6.dtype)
+    return jnp.concatenate([act6[..., 0:5], util_oh], axis=-1)
+
+
+def _with_legacy_v5_obs_strip(
+    policy: LoadedCorePolicy,
+    *,
+    has_macro: bool,
+    base_l0_v6: int,
+) -> LoadedCorePolicy:
+    """Strip the 7-dim ``ORDNANCE_STOCK_OBS_DIM`` channels when running a v5 checkpoint on v6 inputs."""
+    cut_start = base_l0_v6 - ORDNANCE_STOCK_OBS_DIM
+    cut_end = base_l0_v6
+
+    def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+        cur_dim = int(obs.shape[-1])
+        if cur_dim >= base_l0_v6 + (MACRO_OBS_DIM if has_macro else 0):
+            stripped = jnp.concatenate([obs[..., :cut_start], obs[..., cut_end:]], axis=-1)
+        else:
+            stripped = obs
+        return policy.act_fn(stripped, *args, **kwargs)
+
+    return policy._replace(act_fn=act)
+
+
+def _with_legacy_action_remap(policy: LoadedCorePolicy, *, is_l1_directive: bool) -> LoadedCorePolicy:
+    """Remap legacy 16-dim flat or 6-dim L1 actions to current action widths."""
+
+    def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+        actions, hidden, raw = policy.act_fn(obs, *args, **kwargs)
+        remapped = _remap_legacy_l1_action(actions) if is_l1_directive else _remap_legacy_flat_action(actions)
+        return remapped, hidden, raw
+
+    return policy._replace(act_fn=act)
+
+
+def _without_pickup_orders(policy: LoadedCorePolicy, *, flat_dim: int = FLAT_ACTION_DIM) -> LoadedCorePolicy:
     """A level-0 model with pick-up orders, which then takes and gives the same numbers as one without them.
 
     Core puts the inputs of the order last and leaves them at zero when there is none. The last action only says "pick
@@ -476,25 +585,31 @@ def _without_pickup_orders(policy: LoadedCorePolicy) -> LoadedCorePolicy:
     def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
         no_order = jnp.zeros((*obs.shape[:-1], PICKUP_ORDER_OBS_DIM), obs.dtype)
         actions, hidden, raw = policy.act_fn(jnp.concatenate([obs, no_order], axis=-1), *args, **kwargs)
-        return actions[..., :FLAT_ACTION_DIM], hidden, raw
+        return actions[..., :flat_dim], hidden, raw
 
     return policy._replace(act_fn=act)
 
 
-def _without_l1_directive(policy: LoadedCorePolicy) -> LoadedCorePolicy:
+def _without_l1_directive(policy: LoadedCorePolicy, *, dir_dim: int = L1_DIRECTIVE_DIM) -> LoadedCorePolicy:
     """Allow a goal-conditioned level-0 model to run standalone (zeroed directive) or with a directive suffix."""
     expected_dim = int(policy.meta["obs_dim"])
 
     def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
         if int(obs.shape[-1]) == expected_dim:
             return policy.act_fn(obs, *args, **kwargs)
-        no_dir = jnp.zeros((*obs.shape[:-1], L1_DIRECTIVE_DIM), obs.dtype)
+        no_dir = jnp.zeros((*obs.shape[:-1], dir_dim), obs.dtype)
         return policy.act_fn(jnp.concatenate([obs, no_dir], axis=-1), *args, **kwargs)
 
     return policy._replace(act_fn=act)
 
 
-def _without_pickup_orders_and_l1_directive(policy: LoadedCorePolicy, *, base_dim: int) -> LoadedCorePolicy:
+def _without_pickup_orders_and_l1_directive(
+    policy: LoadedCorePolicy,
+    *,
+    base_dim: int,
+    dir_dim: int = L1_DIRECTIVE_DIM,
+    flat_dim: int = FLAT_ACTION_DIM,
+) -> LoadedCorePolicy:
     """Allow an L0 model trained with both pickup orders and L1 directives to run with or without a directive."""
     expected_dim = int(policy.meta["obs_dim"])
 
@@ -502,14 +617,14 @@ def _without_pickup_orders_and_l1_directive(policy: LoadedCorePolicy, *, base_di
         cur_dim = int(obs.shape[-1])
         if cur_dim == expected_dim:
             aligned = obs
-        elif cur_dim == base_dim + L1_DIRECTIVE_DIM:
+        elif cur_dim == base_dim + dir_dim:
             no_order = jnp.zeros((*obs.shape[:-1], PICKUP_ORDER_OBS_DIM), obs.dtype)
             aligned = jnp.concatenate([obs[..., :base_dim], no_order, obs[..., base_dim:]], axis=-1)
         else:
-            pad = jnp.zeros((*obs.shape[:-1], PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM), obs.dtype)
+            pad = jnp.zeros((*obs.shape[:-1], PICKUP_ORDER_OBS_DIM + dir_dim), obs.dtype)
             aligned = jnp.concatenate([obs, pad], axis=-1)
         actions, hidden, raw = policy.act_fn(aligned, *args, **kwargs)
-        return actions[..., :FLAT_ACTION_DIM], hidden, raw
+        return actions[..., :flat_dim], hidden, raw
 
     return policy._replace(act_fn=act)
 
@@ -530,29 +645,92 @@ def _without_l2_order(policy: LoadedCorePolicy) -> LoadedCorePolicy:
     return policy._replace(act_fn=act)
 
 
+def _wrap_fitted_policy(
+    policy: LoadedCorePolicy,
+    *,
+    level: str,
+    caps: BucketCaps,
+    inputs: int,
+    outputs: int,
+    is_legacy_v5: bool,
+    commanded: bool,
+) -> LoadedCorePolicy:
+    """Wrap a validated policy with observation/action adapters for legacy or suffixed layouts."""
+    l0_v6 = l0_obs_dim(caps)
+    l0_v5 = l0_v6 - ORDNANCE_STOCK_OBS_DIM
+    full_v5 = obs_dim(caps) - ORDNANCE_STOCK_OBS_DIM
+    dir_dim = LEGACY_L1_DIRECTIVE_DIM if is_legacy_v5 else L1_DIRECTIVE_DIM
+    base_l0 = l0_v5 if is_legacy_v5 else l0_v6
+    flat_dim = (
+        LEGACY_FLAT_ACTION_DIM if outputs in (LEGACY_FLAT_ACTION_DIM, LEGACY_PICKUP_ACTION_DIM) else FLAT_ACTION_DIM
+    )
+    if level == "level0" and inputs == base_l0 + dir_dim:
+        policy = _without_l1_directive(policy, dir_dim=dir_dim)
+    elif level == "level0" and inputs == base_l0 + PICKUP_ORDER_OBS_DIM + dir_dim:
+        log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
+        policy = _without_pickup_orders_and_l1_directive(policy, base_dim=base_l0, dir_dim=dir_dim, flat_dim=flat_dim)
+    elif level == "level0" and inputs == base_l0 + PICKUP_ORDER_OBS_DIM:
+        log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
+        policy = _without_pickup_orders(policy, flat_dim=flat_dim)
+    elif level == "level1" and inputs in (l1_order_obs_dim(caps), full_v5 + L2_ORDER_DIM):
+        if not commanded:
+            log.warning("the model takes orders of a level 2 and none is loaded: it reads no order")
+        policy = _without_l2_order(policy)
+    if is_legacy_v5:
+        policy = _with_legacy_v5_obs_strip(policy, has_macro=(level != "level0"), base_l0_v6=l0_v6)
+    if outputs in (LEGACY_FLAT_ACTION_DIM, LEGACY_PICKUP_ACTION_DIM):
+        return _with_legacy_action_remap(policy, is_l1_directive=False)
+    if outputs == LEGACY_L1_ACTION_DIM:
+        return _with_legacy_action_remap(policy, is_l1_directive=True)
+    return policy
+
+
+def _allowed_puppet_sizes(level: str, caps: BucketCaps, *, is_legacy_v5: bool) -> dict[int, tuple[int, ...]]:
+    """Return allowed ``obs_dim -> tuple[action_dim, ...]`` mapping for v6 or legacy v5 layouts."""
+    flat_outs = (FLAT_ACTION_DIM, LEGACY_FLAT_ACTION_DIM)
+    pickup_outs = (PICKUP_ACTION_DIM, LEGACY_PICKUP_ACTION_DIM)
+    l1_outs = (FLAT_ACTION_DIM, LEGACY_FLAT_ACTION_DIM, L1_ACTION_DIM, LEGACY_L1_ACTION_DIM)
+    if is_legacy_v5:
+        l0_v5 = l0_obs_dim(caps) - ORDNANCE_STOCK_OBS_DIM
+        full_v5 = obs_dim(caps) - ORDNANCE_STOCK_OBS_DIM
+        if level == "level0":
+            return {
+                l0_v5: flat_outs,
+                l0_v5 + LEGACY_L1_DIRECTIVE_DIM: flat_outs,
+                l0_v5 + PICKUP_ORDER_OBS_DIM: pickup_outs,
+                l0_v5 + PICKUP_ORDER_OBS_DIM + LEGACY_L1_DIRECTIVE_DIM: pickup_outs,
+            }
+        if level == "level1":
+            return dict.fromkeys((full_v5, full_v5 + L2_ORDER_DIM), l1_outs)
+        return {full_v5: flat_outs}
+    if level == "level0":
+        return {
+            l0_obs_dim(caps): flat_outs,
+            l0_directive_obs_dim(caps): flat_outs,
+            pickup_order_obs_dim(caps): pickup_outs,
+            pickup_order_obs_dim(caps) + L1_DIRECTIVE_DIM: pickup_outs,
+        }
+    if level == "level1":
+        return dict.fromkeys((obs_dim(caps), l1_order_obs_dim(caps)), l1_outs)
+    return {obs_dim(caps): flat_outs}
+
+
 def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int, *, commanded: bool) -> LoadedCorePolicy:
     """The model with the inputs and outputs of a puppet. Refuses numbers of them that core doesn't write."""
     caps, meta = BucketCaps(rays=rays), policy.meta
-    # The allowed outputs by the inputs. Core trains level 0 with compact L0 obs (+ optional directives
-    # or pick-up orders), and level 1 with full obs (trailing macro block, + optional level-2 orders) and flat or
-    # 6-dim directives.
-    if level == "level0":
-        sizes: dict[int, tuple[int, ...]] = {
-            l0_obs_dim(caps): (FLAT_ACTION_DIM,),
-            l0_directive_obs_dim(caps): (FLAT_ACTION_DIM,),
-            pickup_order_obs_dim(caps): (PICKUP_ACTION_DIM,),
-            pickup_order_obs_dim(caps) + L1_DIRECTIVE_DIM: (PICKUP_ACTION_DIM,),
-        }
-    elif level == "level1":
-        sizes = dict.fromkeys((obs_dim(caps), l1_order_obs_dim(caps)), (FLAT_ACTION_DIM, L1_ACTION_DIM))
-    else:
-        sizes = {obs_dim(caps): (FLAT_ACTION_DIM,)}
+    layout = _named(meta, "obs_layout_version")
+    is_legacy_v5 = layout == LEGACY_OBS_LAYOUT_VERSION
+    sizes = _allowed_puppet_sizes(level, caps, is_legacy_v5=is_legacy_v5)
     saved = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
+    if layout is None and len(saved) == 1 and not (saved <= sizes.keys()):
+        v5_sizes = _allowed_puppet_sizes(level, caps, is_legacy_v5=True)
+        if saved <= v5_sizes.keys():
+            is_legacy_v5 = True
+            sizes = v5_sizes
     if len(saved) != 1 or not saved <= sizes.keys():
         expected = " or ".join(map(str, sizes))
         raise CoreModelError(f"{path}: the model has {sorted(saved)} inputs, expected {expected} for {level}")
     (inputs,) = saved
-    # A beta model has two numbers for each output.
     heads = 2 if _setting(meta, "action_dist") == "beta" else 1
     saved = {int(meta["action_dim"]), int(policy.params.pi_w.shape[1]) // heads}
     allowed_out = sizes[inputs]
@@ -561,19 +739,16 @@ def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int, 
         raise CoreModelError(
             f"{path}: the model has {sorted(saved)} outputs, expected {expected_out} for its {inputs} inputs"
         )
-    if level == "level0" and inputs == l0_directive_obs_dim(caps):
-        return _without_l1_directive(policy)
-    if level == "level0" and inputs == pickup_order_obs_dim(caps) + L1_DIRECTIVE_DIM:
-        log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
-        return _without_pickup_orders_and_l1_directive(policy, base_dim=l0_obs_dim(caps))
-    if level == "level0" and inputs == pickup_order_obs_dim(caps):
-        log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
-        return _without_pickup_orders(policy)
-    if level == "level1" and inputs == l1_order_obs_dim(caps):
-        if not commanded:
-            log.warning("the model takes orders of a level 2 and none is loaded: it reads no order")
-        return _without_l2_order(policy)
-    return policy
+    (outputs,) = saved
+    return _wrap_fitted_policy(
+        policy,
+        level=level,
+        caps=caps,
+        inputs=inputs,
+        outputs=outputs,
+        is_legacy_v5=is_legacy_v5,
+        commanded=commanded,
+    )
 
 
 def _rays(path: Path, meta: Mapping[str, object]) -> int:
@@ -1267,6 +1442,23 @@ def _decoded(actions: jax.Array, rows: int) -> SimAction:
     return decode_flat_action(actions, rows, 2)
 
 
+def live_ordnance_mask(observations: Sequence[Observation]) -> npt.NDArray[np.bool_]:
+    """Return ``bool[len(observations), NUM_ORD_KINDS]`` valid 9-way ordnance mask for live inference.
+
+    Follows the same rule as :func:`mapgen.sim.core.explosives.ordnance_action_mask`:
+    ``0 = ORD_NONE`` is always allowed, and ``k in 1..8`` is allowed only when carried stock > 0
+    (with ``ORD_C4`` also requiring no active own C4 deployed). When ``body.frags`` is unreported
+    (``None``), ``ORD_FRAG`` stays allowed to match legacy stand-in semantics.
+    """
+    mask = np.zeros((len(observations), NUM_ORD_KINDS), dtype=np.bool_)
+    mask[:, ORD_NONE] = True
+    for row, o in enumerate(observations):
+        frags = None if o.body is None else o.body.frags
+        if frags is None or frags > 0:
+            mask[row, ORD_FRAG] = True
+    return mask
+
+
 def core_intents(
     actions: jax.Array | npt.NDArray[np.float32], observations: Sequence[Observation], ticks: float = 1.0
 ) -> list[Intent]:
@@ -1282,7 +1474,8 @@ def core_intents(
         fast = MAX_SPEED if move.want_sprint[row, 0] else RUN_SPEED
         cap = {STANCE_CROUCH: MAX_CROUCH_SPEED, STANCE_PRONE: PRONE_SPEED}.get(stance, fast)
         point, speed = _walk(o, move.move_xy[row, 0], cap)
-        throws = int(ordnance.throw_kind[row, 0]) == ORD_FRAG
+        ord_code = int(ordnance.throw_kind[row, 0])
+        throw_kind = _ORD_KIND_TO_INTENT.get(ord_code)
         # -1 keeps the gun.
         to = int(combat.switch_slot[row, 0])
         gun = None if to < 0 else _gun_slots(o)[1:][to]
@@ -1304,8 +1497,8 @@ def core_intents(
                 fire_along_view=True,
                 reload=bool(combat.reload[row, 0]),
                 sights=bool(combat.sights_up[row, 0]),
-                throw_kind="frag" if throws else None,
-                throw_view=(yaw, pitch, 0.0) if throws else None,
+                throw_kind=throw_kind,
+                throw_view=(yaw, pitch, 0.0) if throw_kind is not None else None,
                 detonate=bool(ordnance.detonate_c4[row, 0]),
                 weapon_place=None if gun is None or gun.held else gun.place,
                 siderail=has_siderail and bool(action.gear_toggles[row, 0, 0]),

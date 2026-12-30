@@ -210,7 +210,11 @@ def _eval_pfsp_opponent_actions(
         next_h, feat = model.gru_step(opp_params.gru, hidden_a, enc, no_done)
         pi_raw = (feat @ opp_params.pi_w + opp_params.pi_b).astype(jnp.float32)
         if model.config.action_dist == "hybrid_bernoulli":
-            act = hybrid_bernoulli_mode(pi_raw, model.binary_action_indices)
+            act = hybrid_bernoulli_mode(
+                pi_raw,
+                model.binary_action_indices,
+                categorical_slices=model.categorical_action_slices,
+            )
         elif model.config.action_dist == "beta":
             a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
             alpha = jax.nn.softplus(a_raw) + 1.0

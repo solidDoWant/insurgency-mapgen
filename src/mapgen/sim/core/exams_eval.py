@@ -34,6 +34,7 @@ from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
     action_dist_from_meta,
     binary_action_indices_from_meta,
+    categorical_action_slices_from_meta,
     load_core_policy,
 )
 from mapgen.sim.core.exams_metrics import (
@@ -56,7 +57,7 @@ from mapgen.sim.core.exams_metrics import (
     _tick_no_vis_crouch_and_speed,
     _tick_stuck_walk_counts,
 )
-from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, OrdnanceAction
+from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, OrdnanceAction
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
     L1_ACTION_DIM,
@@ -67,6 +68,7 @@ from mapgen.sim.core.hierarchy import (
     _validate_commander_lower_policies,
     decode_commander_action,
     decode_l1_directive,
+    detect_deployed_ordnance_kind,
     empty_bot_order,
     empty_l1_directive,
     order_following_sim_action,
@@ -122,6 +124,7 @@ class _PolicyStaticMeta:
     decision_stride: int
     obs_min_std: ObsMinStd = 0.0
     binary_action_indices: tuple[int, ...] = ()
+    categorical_action_slices: tuple[tuple[int, int], ...] = ()
     allow_pickup_pad: bool = False
 
 
@@ -141,6 +144,7 @@ class _ExamCarry(NamedTuple):
     damage_dealt: jax.Array  # float32[B]
     cache_damage: jax.Array  # float32[B]
     frags_thrown: jax.Array  # float32[B]
+    ordnance_thrown: jax.Array  # float32[B, 8] per-kind throws for ORD_FRAG..ORD_GL_40MM_SMOKE
     extreme_pitch_ticks: jax.Array  # float32[B]
     alive_ticks: jax.Array  # float32[B]
     no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
@@ -159,6 +163,20 @@ class _ExamCarry(NamedTuple):
     no_vis_pitch_hist: jax.Array  # int32[B, 181]
     no_vis_crouch_ticks: jax.Array  # float32[B]
     no_vis_speed_hist: jax.Array  # int32[B, 301]
+
+
+def _tick_ordnance_thrown_by_kind(
+    prev_state: SimState,
+    next_state: SimState,
+    *,
+    was_ongoing: jax.Array,
+    ctrl_mask: jax.Array,
+) -> jax.Array:
+    """Count per-kind ordnance deployments ``float32[B, 8]`` for alive controlled agents on this tick."""
+    dep_kind = detect_deployed_ordnance_kind(prev_state, next_state)
+    dep_valid = was_ongoing[:, None] & prev_state.agents.alive & ctrl_mask & (dep_kind > jnp.int8(0))
+    dep_oh = jax.nn.one_hot(jnp.maximum(dep_kind.astype(jnp.int32) - 1, 0), NUM_ORD_KINDS - 1, dtype=jnp.float32)
+    return jnp.sum(jnp.where(dep_valid[..., None], dep_oh, jnp.float32(0.0)), axis=1)
 
 
 def _fixed_objective_l1_directive(state: SimState, tables: SimStaticTables) -> L1Directive:
@@ -186,6 +204,7 @@ def _fixed_objective_l1_directive(state: SimState, tables: SimStaticTables) -> L
         watch_yaw=watch_yaw,
         urgency=jnp.ones(shape, dtype=jnp.float32),
         utility_intent=jnp.zeros(shape, dtype=jnp.bool_),
+        utility_kind=jnp.zeros(shape, dtype=jnp.int8),
     )
 
 
@@ -224,6 +243,7 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         decision_stride=stride,
         obs_min_std=obs_min_std_from_meta(meta),
         binary_action_indices=binary_action_indices_from_meta(meta),
+        categorical_action_slices=categorical_action_slices_from_meta(meta),
         allow_pickup_pad=float(cfg.get("pickup_order_prob", 0.0)) > 0.0,
     )
 
@@ -241,6 +261,7 @@ def _eval_policy_step(
     clip_to_flat: bool = True,
     deterministic: bool = True,
     key: PRNGKey | None = None,
+    categorical_masks: tuple[jax.Array | None, ...] = (),
 ) -> tuple[jax.Array, jax.Array]:
     """Run one deterministic or sampled forward step of a frozen policy with ``stop_gradient``."""
     p = jax.lax.stop_gradient(params)
@@ -263,13 +284,20 @@ def _eval_policy_step(
     pi_raw = (feat @ p.pi_w + p.pi_b).astype(jnp.float32)
     if p_meta.action_dist == "hybrid_bernoulli":
         if deterministic or key is None or p.pi_log_std is None:
-            act = hybrid_bernoulli_mode(pi_raw, p_meta.binary_action_indices)
+            act = hybrid_bernoulli_mode(
+                pi_raw,
+                p_meta.binary_action_indices,
+                categorical_slices=p_meta.categorical_action_slices,
+                categorical_masks=categorical_masks,
+            )
         else:
             act, _, _ = hybrid_bernoulli_sample_with_raw(
                 key,
                 pi_raw,
                 p.pi_log_std.astype(jnp.float32),
                 p_meta.binary_action_indices,
+                categorical_slices=p_meta.categorical_action_slices,
+                categorical_masks=categorical_masks,
             )
     elif p_meta.action_dist == "beta":
         a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
@@ -744,6 +772,7 @@ def _eval_exam_rollout_jit(
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         cache_damage=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         frags_thrown=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        ordnance_thrown=jnp.zeros((episodes_per_map, NUM_ORD_KINDS - 1), dtype=jnp.float32),
         extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -871,6 +900,9 @@ def _eval_exam_rollout_jit(
             ).astype(jnp.float32),
             axis=-1,
         )
+        tick_ord_thrown = _tick_ordnance_thrown_by_kind(
+            carry.state, next_state, was_ongoing=was_ongoing, ctrl_mask=ctrl_mask
+        )
         next_carry = _ExamCarry(
             state=next_state,
             policy_hidden=next_pol_h,
@@ -885,6 +917,7 @@ def _eval_exam_rollout_jit(
             damage_dealt=carry.damage_dealt + tick_damage,
             cache_damage=carry.cache_damage + tick_cache_damage,
             frags_thrown=carry.frags_thrown + tick_frags_thrown,
+            ordnance_thrown=carry.ordnance_thrown + tick_ord_thrown,
             extreme_pitch_ticks=carry.extreme_pitch_ticks + tick_extreme,
             alive_ticks=carry.alive_ticks + tick_alive,
             no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks + tick_no_vis_extreme,
@@ -940,6 +973,7 @@ def _eval_exam_rollout_jit(
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
         cache_damage=final_carry.cache_damage,
         frags_thrown=final_carry.frags_thrown,
+        ordnance_thrown=final_carry.ordnance_thrown,
     )
 
 
@@ -1025,6 +1059,7 @@ class _L2ExamCarry(NamedTuple):
     damage_dealt: jax.Array  # float32[B]
     cache_damage: jax.Array  # float32[B]
     frags_thrown: jax.Array  # float32[B]
+    ordnance_thrown: jax.Array  # float32[B, 8] per-kind throws for ORD_FRAG..ORD_GL_40MM_SMOKE
     extreme_pitch_ticks: jax.Array  # float32[B]
     alive_ticks: jax.Array  # float32[B]
     no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
@@ -1317,6 +1352,7 @@ def _eval_l2_exam_rollout_jit(
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         cache_damage=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         frags_thrown=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        ordnance_thrown=jnp.zeros((episodes_per_map, NUM_ORD_KINDS - 1), dtype=jnp.float32),
         extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -1431,6 +1467,9 @@ def _eval_l2_exam_rollout_jit(
             ).astype(jnp.float32),
             axis=-1,
         )
+        tick_ord_thrown = _tick_ordnance_thrown_by_kind(
+            carry.state, next_state, was_ongoing=was_ongoing, ctrl_mask=ctrl_mask
+        )
         next_carry = _L2ExamCarry(
             state=next_state,
             l2_hidden=next_l2_h,
@@ -1447,6 +1486,7 @@ def _eval_l2_exam_rollout_jit(
             damage_dealt=carry.damage_dealt + tick_damage,
             cache_damage=carry.cache_damage + tick_cache_damage,
             frags_thrown=carry.frags_thrown + tick_frags_thrown,
+            ordnance_thrown=carry.ordnance_thrown + tick_ord_thrown,
             extreme_pitch_ticks=carry.extreme_pitch_ticks + tick_extreme,
             alive_ticks=carry.alive_ticks + tick_alive,
             no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks + tick_no_vis_extreme,
@@ -1502,6 +1542,7 @@ def _eval_l2_exam_rollout_jit(
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
         cache_damage=final_carry.cache_damage,
         frags_thrown=final_carry.frags_thrown,
+        ordnance_thrown=final_carry.ordnance_thrown,
     )
 
 

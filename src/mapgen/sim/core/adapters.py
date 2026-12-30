@@ -35,9 +35,15 @@ from __future__ import annotations
 from mapgen.sim.core.adapters_actions import (
     _TERNARY_THRESHOLD,  # noqa: F401
     _THROW_THRESHOLD,  # noqa: F401
+    ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
     FLAT_BINARY_ACTION_INDICES,
+    FLAT_CATEGORICAL_ACTION_SLICES,
+    FLAT_ORDNANCE_SLICE,
     GEAR_TOGGLE_DIM,
+    LEGACY_ACTION_LAYOUT_VERSION,
+    LEGACY_FLAT_ACTION_DIM,
+    LEGACY_PICKUP_ACTION_DIM,
     MAX_PITCH_DELTA_DEG,
     MAX_YAW_DELTA_DEG,
     PICKUP_ACTION_DIM,
@@ -55,8 +61,10 @@ from mapgen.sim.core.adapters_actions import (
     _select_lane_mask,  # noqa: F401
     _StrideCarry,  # noqa: F401
     decode_flat_action,
+    decode_flat_ordnance_kind,
     decode_per_agent_flat_actions,
     flat_binary_action_indices,
+    flat_categorical_action_slices,
 )
 from mapgen.sim.core.adapters_envs import (
     _apply_variable_defenders,  # noqa: F401
@@ -117,6 +125,7 @@ from mapgen.sim.core.adapters_shaping import (
 )
 
 __all__ = [
+    "ACTION_LAYOUT_VERSION",
     "COMMANDER_ENEMY_SUMMARY_DIM",
     "COMMANDER_GLOBAL_DIM",
     "COMMANDER_TEAMMATE_STRIDE",
@@ -126,8 +135,13 @@ __all__ = [
     "DEFAULT_PICKUP_SPAWN_RADIUS",
     "FLAT_ACTION_DIM",
     "FLAT_BINARY_ACTION_INDICES",
+    "FLAT_CATEGORICAL_ACTION_SLICES",
+    "FLAT_ORDNANCE_SLICE",
     "GEAR_OBS_DIM",
     "GEAR_TOGGLE_DIM",
+    "LEGACY_ACTION_LAYOUT_VERSION",
+    "LEGACY_FLAT_ACTION_DIM",
+    "LEGACY_PICKUP_ACTION_DIM",
     "MAX_PITCH_DELTA_DEG",
     "MAX_YAW_DELTA_DEG",
     "PICKUP_ACTION_DIM",
@@ -141,9 +155,11 @@ __all__ = [
     "compute_dense_step_shaping",
     "compute_dense_step_shaping_per_agent",
     "decode_flat_action",
+    "decode_flat_ordnance_kind",
     "decode_per_agent_flat_actions",
     "extract_commander_obs",
     "flat_binary_action_indices",
+    "flat_categorical_action_slices",
     "gear_toggle_obs_dim",
     "make_level0_env",
     "make_level0_env_from_map_spec",

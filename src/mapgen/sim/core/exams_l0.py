@@ -14,7 +14,6 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import (
-    _THROW_THRESHOLD,
     DEFAULT_PICKUP_GRENADE_PROB,
     DEFAULT_PICKUP_REWARD,
     DEFAULT_PICKUP_SPAWN_RADIUS,
@@ -28,6 +27,7 @@ from mapgen.sim.core.adapters import (
     _sample_l0_pickup_state,
     _validate_controlled_agent,
     _validate_pickup_config,
+    decode_flat_ordnance_kind,
     extract_commander_obs,
     pickup_order_obs_dim,
 )
@@ -65,12 +65,24 @@ from mapgen.sim.core.exams_metrics import (
     _no_vis_pitch_hist_increment,
     _sees_any_enemy,
 )
+from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, agent_ordnance_stock
 from mapgen.sim.core.hierarchy import L1Directive, empty_l1_directive
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
-from mapgen.sim.core.state import OUTCOME_ONGOING, TEAM_NONE, SimConfig, SimState, SimStaticTables
-from mapgen.sim.core.step import _resolve_batch_size, l0_obs_dim, sim_reset, sim_step, slice_l0_obs
+from mapgen.sim.core.state import (
+    OUTCOME_ONGOING,
+    TEAM_NONE,
+    UNDERBARREL_M203_HE,
+    UNDERBARREL_M203_SMOKE,
+    UNDERBARREL_NONE,
+    BucketCaps,
+    SimConfig,
+    SimState,
+    SimStaticTables,
+    init_pickup_state,
+)
+from mapgen.sim.core.step import _build_obs, _resolve_batch_size, l0_obs_dim, sim_reset, sim_step, slice_l0_obs
 from mapgen.sim.env_contract import (
     ArraySpec,
     EnvSpec,
@@ -91,6 +103,64 @@ _EMPTY_GUN_IDLE_COST: Final[float] = -0.005
 _EMPTY_GRENADE_ORDER_COST: Final[float] = -0.02
 _NO_VIS_PITCH_LIMIT_DEG: Final[float] = 15.0
 _NO_VIS_EXTREME_PITCH_COST: Final[float] = -0.004
+
+
+# Realistic squad ordnance kits for standalone L0 multi-utility practice.
+# Rows: (frag, smoke, flash, incendiary, c4, rocket, gl_40mm, gl_40mm_smoke) in grenade_stock,
+# plus paired (underbarrel_kind, underbarrel_ammo).
+_L0_SQUAD_KIT_GRENADE_STOCK: Final[tuple[tuple[int, ...], ...]] = (
+    (0, 2, 1, 0, 0, 0, 0, 0, 0),  # Rifleman: frag + smoke
+    (0, 1, 0, 2, 0, 1, 0, 0, 0),  # Breacher: frag + flash + C4
+    (0, 1, 1, 0, 2, 0, 0, 0, 0),  # Support / Area Denial: frag + smoke + incendiary
+    (0, 1, 0, 0, 0, 1, 1, 0, 0),  # Demolitions / AT: frag + C4 + rocket
+    (0, 1, 1, 0, 0, 0, 0, 0, 0),  # Grenadier HE: frag + smoke + M203 HE (underbarrel)
+    (0, 1, 0, 1, 0, 0, 0, 0, 0),  # Grenadier Smoke: frag + flash + M203 Smoke (underbarrel)
+    (0, 0, 2, 2, 0, 0, 0, 0, 0),  # Flanker: smoke + flash
+    (0, 1, 0, 0, 1, 0, 1, 0, 0),  # Heavy Assault: frag + incendiary + rocket
+)
+_L0_SQUAD_KIT_UNDERBARREL_KIND: Final[tuple[int, ...]] = (
+    UNDERBARREL_NONE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_M203_HE,
+    UNDERBARREL_M203_SMOKE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_NONE,
+)
+_L0_SQUAD_KIT_UNDERBARREL_AMMO: Final[tuple[int, ...]] = (0, 0, 0, 0, 2, 2, 0, 0)
+
+
+def _randomize_controlled_ordnance_loadout(
+    key: PRNGKey,
+    state: SimState,
+    caps: BucketCaps,
+    *,
+    controlled_agent: int,
+) -> SimState:
+    """Randomize the controlled agent's carried ordnance across realistic squad kits (all 8 ORD_* kinds)."""
+    batch_size = int(state.agents.alive.shape[0])
+    kit_stock_tbl = jnp.asarray(_L0_SQUAD_KIT_GRENADE_STOCK, dtype=jnp.int16)
+    kit_ub_kind_tbl = jnp.asarray(_L0_SQUAD_KIT_UNDERBARREL_KIND, dtype=jnp.int8)
+    kit_ub_ammo_tbl = jnp.asarray(_L0_SQUAD_KIT_UNDERBARREL_AMMO, dtype=jnp.int16)
+    kit_idx = jax.random.randint(key, (batch_size,), 0, len(_L0_SQUAD_KIT_GRENADE_STOCK), dtype=jnp.int32)
+
+    chosen_stock = kit_stock_tbl[kit_idx]  # int16[B, NUM_ORD_KINDS]
+    chosen_frag = chosen_stock[:, ORD_FRAG]
+    chosen_ub_kind = kit_ub_kind_tbl[kit_idx]
+    chosen_ub_ammo = kit_ub_ammo_tbl[kit_idx]
+
+    pickups = init_pickup_state(batch_size, caps) if state.pickups is None else state.pickups
+    next_pickups = pickups._replace(grenade_stock=pickups.grenade_stock.at[:, controlled_agent, :].set(chosen_stock))
+    next_weapon = state.agents.weapon._replace(
+        underbarrel_kind=state.agents.weapon.underbarrel_kind.at[:, controlled_agent].set(chosen_ub_kind),
+        underbarrel_ammo=state.agents.weapon.underbarrel_ammo.at[:, controlled_agent].set(chosen_ub_ammo),
+    )
+    next_agents = state.agents._replace(
+        frag_stock=state.agents.frag_stock.at[:, controlled_agent].set(chosen_frag),
+        weapon=next_weapon,
+    )
+    return state._replace(agents=next_agents, pickups=next_pickups)
 
 
 def _empty_reload_and_dry_fire_shaping(
@@ -145,11 +215,18 @@ def _empty_reload_and_dry_fire_shaping(
         & not_switching
         & (has_next_spare | has_other_loaded)
     )
-    empty_grenade_order = (
-        alive
-        & (prev_state.agents.frag_stock[:, controlled_agent] <= jnp.int16(0))
-        & (act_f[:, 12] > jnp.float32(_THROW_THRESHOLD))
-    )
+    req_ord = decode_flat_ordnance_kind(act_f[:, :FLAT_ACTION_DIM])
+    if prev_state.pickups is not None:
+        ctrl_stock = agent_ordnance_stock(prev_state.agents, prev_state.pickups)[:, controlled_agent, :]
+        safe_req = jnp.clip(req_ord.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
+        has_req_stock = jnp.take_along_axis(ctrl_stock, safe_req[:, None], axis=-1)[:, 0] > jnp.int16(0)
+        empty_grenade_order = alive & (req_ord > jnp.int8(ORD_NONE)) & (~has_req_stock)
+    else:
+        empty_grenade_order = (
+            alive
+            & (req_ord == jnp.int8(ORD_FRAG))
+            & (prev_state.agents.frag_stock[:, controlled_agent] <= jnp.int16(0))
+        )
     pitch_excess = jnp.clip(
         (
             jnp.abs(next_state.agents.pitch[:, controlled_agent].astype(jnp.float32))
@@ -450,6 +527,14 @@ def make_l0_combat_env_from_map_spec(
                 pickup_spawn_radius=pickup_spawn_radius,
             )
             combat_state = combat_state._replace(pickups=pickups)
+        k_loadout = jax.random.fold_in(key, 10)
+        combat_state = _randomize_controlled_ordnance_loadout(
+            k_loadout,
+            combat_state,
+            config.caps,
+            controlled_agent=controlled_agent,
+        )
+        full_obs = _build_obs(combat_state, config, max_ticks=max_ticks, tables=params)
         base_obs = slice_l0_obs(full_obs, config.caps)
         ctrl_obs = extract_commander_obs(
             base_obs,
@@ -739,6 +824,7 @@ def _eval_l0_combat_rollout_jit(
             damage_dealt=carry.damage_dealt,
             cache_damage=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
             frags_thrown=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            ordnance_thrown=jnp.zeros((episodes_per_map, NUM_ORD_KINDS - 1), dtype=jnp.float32),
             extreme_pitch_ticks=carry.extreme_pitch_ticks,
             alive_ticks=carry.alive_ticks,
             no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks,

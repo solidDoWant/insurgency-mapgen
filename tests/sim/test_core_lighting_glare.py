@@ -346,8 +346,8 @@ def test_flashlight_glare_blinding_distance_angle_and_carrier_exemption() -> Non
 
 def test_lighting_and_glare_jit_eager_parity_and_non_breaking_dims() -> None:
     caps = BucketCaps(areas=64, edges=256, agents=4, rays=16)
-    assert OBS_LAYOUT_VERSION == 5
-    assert FLAT_ACTION_DIM == 16
+    assert OBS_LAYOUT_VERSION == 6
+    assert FLAT_ACTION_DIM == 25
     assert obs_dim(caps) > 0
 
     area_light = jnp.full((caps.areas,), DEFAULT_FULL_LIGHT, dtype=jnp.float32).at[1].set(50.0)

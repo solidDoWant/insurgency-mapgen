@@ -537,6 +537,7 @@ def test_joint_directive_obedience_config_cli_and_shaping() -> None:
         watch_yaw=jnp.zeros((2, 4), dtype=jnp.float32),
         urgency=jnp.ones((2, 4), dtype=jnp.float32),
         utility_intent=jnp.zeros((2, 4), dtype=jnp.bool_).at[0, 0].set(True),
+        utility_kind=jnp.zeros((2, 4), dtype=jnp.int8).at[0, 0].set(jnp.int8(1)),
     )
 
     team_rew = _lower_watch_yaw_and_pitch_shaping(
@@ -639,11 +640,9 @@ def test_joint_step_directive_obedience_rewards_l0_without_contaminating_l1(
     )
 
     state, _ = reset_base(jax.random.PRNGKey(41), spec.tables)
-    # Issue an active directive (act[0]=1.0, move_fwd=1.0, urgency=1.0, utility_intent=1.0).
-    l1_action = jnp.broadcast_to(
-        jnp.asarray([1.0, 1.0, 0.0, 0.0, 1.0, 1.0], dtype=jnp.float32),
-        (policy_batch, L1_ACTION_DIM),
-    )
+    # Issue an active directive (act[0]=1.0, move_fwd=1.0, urgency=1.0, utility_kind=ORD_FRAG at index 6).
+    l1_vec = jnp.zeros((L1_ACTION_DIM,), dtype=jnp.float32).at[0].set(1.0).at[1].set(1.0).at[4].set(1.0).at[6].set(1.0)
+    l1_action = jnp.broadcast_to(l1_vec, (policy_batch, L1_ACTION_DIM))
     joint_params = _JointEnvParams(
         tables=spec.tables,
         lower_params=lower_policy.params,

@@ -28,6 +28,7 @@ from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
     action_dist_from_meta,
     binary_action_indices_from_meta,
+    categorical_action_slices_from_meta,
 )
 from mapgen.sim.core.explosives import ORD_NONE, OrdnanceAction
 from mapgen.sim.core.hierarchy_directives import (
@@ -220,6 +221,7 @@ def _eval_frozen_forward(
     *,
     suffix_b: jax.Array | None = None,
     require_suffix: bool = False,
+    categorical_masks: tuple[jax.Array | None, ...] = (),
 ) -> tuple[jax.Array, jax.Array]:
     """Run one deterministic forward step of a frozen policy with ``stop_gradient``."""
     cfg = policy.meta.get("config", {}) if isinstance(policy.meta.get("config"), dict) else {}
@@ -235,6 +237,7 @@ def _eval_frozen_forward(
 
     obs_min_std = obs_min_std_from_meta(policy.meta)
     binary_action_indices = binary_action_indices_from_meta(policy.meta)
+    categorical_action_slices = categorical_action_slices_from_meta(policy.meta)
     allow_pickup_pad = float(cfg.get("pickup_order_prob", 0.0)) > 0.0
     flat_obs = _align_lower_obs(
         obs_b,
@@ -248,7 +251,12 @@ def _eval_frozen_forward(
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
     pi_raw = (feat @ params.pi_w + params.pi_b).astype(jnp.float32)
     if action_dist == "hybrid_bernoulli":
-        act = hybrid_bernoulli_mode(pi_raw, binary_action_indices)
+        act = hybrid_bernoulli_mode(
+            pi_raw,
+            binary_action_indices,
+            categorical_slices=categorical_action_slices,
+            categorical_masks=categorical_masks,
+        )
     elif action_dist == "beta":
         a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
         alpha = jax.nn.softplus(a_raw) + jnp.float32(1.0)

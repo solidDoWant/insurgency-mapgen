@@ -97,6 +97,7 @@ class TrainerConfig:
     log_std_max: float = 0.5
     action_init_bias: tuple[float, ...] | None = None
     binary_action_indices: tuple[int, ...] = ()
+    categorical_action_slices: tuple[tuple[int, int], ...] = ()
     action_mean_hinge_coef: float = 0.0
     action_mean_hinge_limit: float = 2.0
 
@@ -107,8 +108,28 @@ class TrainerConfig:
             raise ValueError(f"binary_action_indices must be non-negative, got {self.binary_action_indices}")
         if len(set(self.binary_action_indices)) != len(self.binary_action_indices):
             raise ValueError(f"binary_action_indices must not contain duplicates, got {self.binary_action_indices}")
-        if self.action_dist == "hybrid_bernoulli" and not self.binary_action_indices:
-            raise ValueError("action_dist='hybrid_bernoulli' requires non-empty binary_action_indices")
+        seen_cat: set[int] = set()
+        for start, end in self.categorical_action_slices:
+            if start < 0 or end - start < 2:
+                raise ValueError(
+                    f"categorical_action_slices entries must satisfy 0 <= start and end - start >= 2, "
+                    f"got {(start, end)}"
+                )
+            span = set(range(start, end))
+            if seen_cat & span or (set(self.binary_action_indices) & span):
+                raise ValueError(
+                    f"categorical_action_slices {self.categorical_action_slices} overlap each other or "
+                    f"binary_action_indices {self.binary_action_indices}"
+                )
+            seen_cat |= span
+        if (
+            self.action_dist == "hybrid_bernoulli"
+            and not self.binary_action_indices
+            and not self.categorical_action_slices
+        ):
+            raise ValueError(
+                "action_dist='hybrid_bernoulli' requires non-empty binary_action_indices or categorical_action_slices"
+            )
         if not math.isfinite(self.action_mean_hinge_coef) or self.action_mean_hinge_coef < 0.0:
             raise ValueError(f"action_mean_hinge_coef must be finite and >= 0.0, got {self.action_mean_hinge_coef}")
         if not math.isfinite(self.action_mean_hinge_limit) or self.action_mean_hinge_limit < 0.0:
@@ -251,6 +272,7 @@ class RecurrentActorCritic:
     action_low: int = 0
     beta_signed: bool = False
     binary_action_indices: tuple[int, ...] = ()
+    categorical_action_slices: tuple[tuple[int, int], ...] = ()
     cont_action_dim: int = 0
 
     @classmethod
@@ -261,6 +283,7 @@ class RecurrentActorCritic:
         obs_shape, act = spec.obs_spec.shape, spec.action_spec
         is_disc = bool(jnp.issubdtype(act.dtype, jnp.integer))
         bin_indices: tuple[int, ...] = ()
+        cat_slices: tuple[tuple[int, int], ...] = ()
         cont_dim = 0
         if is_disc:
             if act.low is None or act.high is None:
@@ -280,13 +303,17 @@ class RecurrentActorCritic:
             )
             if config.action_dist == "hybrid_bernoulli":
                 bin_indices = tuple(sorted(int(i) for i in config.binary_action_indices))
+                cat_slices = tuple((int(s), int(e)) for s, e in config.categorical_action_slices)
                 if any(i < 0 or i >= dim for i in bin_indices):
                     raise ValueError(f"binary_action_indices {bin_indices} out of range for action_dim={dim}")
-                cont_dim = dim - len(bin_indices)
+                if any(s < 0 or e > dim or e - s < 2 for s, e in cat_slices):
+                    raise ValueError(f"categorical_action_slices {cat_slices} out of range for action_dim={dim}")
+                cat_count = sum(e - s for s, e in cat_slices)
+                cont_dim = dim - len(bin_indices) - cat_count
                 if cont_dim < 1:
                     raise ValueError(
                         f"hybrid_bernoulli requires at least one continuous channel, got action_dim={dim}, "
-                        f"binary_action_indices={bin_indices}"
+                        f"binary_action_indices={bin_indices}, categorical_action_slices={cat_slices}"
                     )
             else:
                 cont_dim = dim
@@ -301,6 +328,7 @@ class RecurrentActorCritic:
             low,
             beta_signed,
             bin_indices,
+            cat_slices,
             cont_dim,
         )
 
@@ -397,6 +425,7 @@ class RecurrentActorCritic:
                 pi_raw.astype(jnp.float32),
                 params.pi_log_std.astype(jnp.float32),
                 self.binary_action_indices,
+                categorical_slices=self.categorical_action_slices,
                 log_std_min=self.config.log_std_min,
                 log_std_max=self.config.log_std_max,
             )
@@ -447,6 +476,7 @@ class RecurrentActorCritic:
                 params.pi_log_std.astype(jnp.float32),
                 flat_act,
                 self.binary_action_indices,
+                categorical_slices=self.categorical_action_slices,
                 raw_action=raw_flat,
                 log_std_min=self.config.log_std_min,
                 log_std_max=self.config.log_std_max,
@@ -456,6 +486,7 @@ class RecurrentActorCritic:
                 params.pi_log_std.astype(jnp.float32),
                 flat_act,
                 self.binary_action_indices,
+                categorical_slices=self.categorical_action_slices,
                 raw_action=raw_flat,
                 log_std_min=self.config.log_std_min,
                 log_std_max=self.config.log_std_max,
@@ -626,8 +657,10 @@ def _ppo_chunk_loss(
         and cfg.action_dist in ("tanh_gaussian", "hybrid_bernoulli")
     ):
         if cfg.action_dist == "hybrid_bernoulli":
-            bin_set = set(model.binary_action_indices)
-            cont_idx = jnp.asarray([i for i in range(model.action_dim) if i not in bin_set], dtype=jnp.int32)
+            non_cont = set(model.binary_action_indices)
+            for s, e in model.categorical_action_slices:
+                non_cont.update(range(s, e))
+            cont_idx = jnp.asarray([i for i in range(model.action_dim) if i not in non_cont], dtype=jnp.int32)
             cont_mean = jnp.take(pi_raw, cont_idx, axis=-1)
         else:
             cont_mean = pi_raw

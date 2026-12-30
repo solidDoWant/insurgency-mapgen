@@ -129,7 +129,7 @@ def save_model(
     *,
     sizes: tuple[int, int] | None = None,
     pickup_order_prob: float = 0.0,
-    bias: float = 0.0,
+    bias: float | jax.Array = 0.0,
 ) -> Path:
     """A tiny untrained model in core's own format."""
     inputs, outputs = (PLAIN if level == "level0" else L1_PLAIN) if sizes is None else sizes

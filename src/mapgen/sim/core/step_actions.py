@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.ballistics import CombatAction
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, OrdnanceAction
+from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, OrdnanceAction, agent_ordnance_stock
 from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -329,12 +329,19 @@ def _mask_fire_on_throw_start(
     agents: AgentState,
     action: SimAction,
     config: SimConfig,
+    *,
+    pickups: PickupState | None = None,
 ) -> tuple[CombatAction, jax.Array]:
     """Block firing and return ``will_start_throw`` on the tick an agent initiates a valid ordnance throw."""
     if not config.enable_explosives:
         return action.combat, jnp.zeros_like(agents.alive, dtype=jnp.bool_)
-    is_frag_req = action.ordnance.throw_kind == jnp.int8(ORD_FRAG)
-    has_frag_stock = (~is_frag_req) | (agents.frag_stock > jnp.int16(0))
+    if pickups is None:
+        is_frag_req = action.ordnance.throw_kind == jnp.int8(ORD_FRAG)
+        has_stock = (~is_frag_req) | (agents.frag_stock > jnp.int16(0))
+    else:
+        stock = agent_ordnance_stock(agents, pickups)
+        safe_kind = jnp.clip(action.ordnance.throw_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
+        has_stock = jnp.take_along_axis(stock, safe_kind[..., None], axis=-1)[..., 0] > jnp.int16(0)
     cannot_throw = (
         (agents.motor.sprint_time > jnp.float32(0.0)) | (agents.motor.slide_ticks > jnp.int16(0)) | agents.on_ladder
     )
@@ -344,7 +351,7 @@ def _mask_fire_on_throw_start(
         & (agents.throw_busy_timer <= jnp.float32(0.0))
         & (action.ordnance.throw_kind > jnp.int8(ORD_NONE))
         & (action.ordnance.throw_kind < jnp.int8(NUM_ORD_KINDS))
-        & has_frag_stock
+        & has_stock
         & (~cannot_throw)
     )
     return action.combat._replace(fire=action.combat.fire & ~will_start_throw), will_start_throw

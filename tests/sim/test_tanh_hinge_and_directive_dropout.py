@@ -222,6 +222,7 @@ def test_synthetic_directive_dropout_drops_lanes_and_zeros_obs_channels() -> Non
         watch_yaw=jnp.full((batch_size, num_agents), 45.0, dtype=jnp.float32),
         urgency=jnp.full((batch_size, num_agents), 0.75, dtype=jnp.float32),
         utility_intent=jnp.ones((batch_size, num_agents), dtype=jnp.bool_),
+        utility_kind=jnp.ones((batch_size, num_agents), dtype=jnp.int8),
     )
 
     # 0.0 keeps 100% of active directives untouched.

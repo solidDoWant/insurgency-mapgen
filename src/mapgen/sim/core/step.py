@@ -87,6 +87,7 @@ from mapgen.sim.core.step_obs import (
     OBS_LAYOUT_VERSION,
     OBS_RAY_CROUCH_MIN_STD,
     OBS_THROW_BUSY_IDX,
+    ORDNANCE_STOCK_OBS_DIM,
     TACTICAL_OBS_DIM,
     TEAMMATE_OBS_DIM,
     TEAMMATE_OBS_K,
@@ -400,7 +401,7 @@ def sim_step(
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
-    combat_action, will_start_throw = _mask_fire_on_throw_start(agents_moved, action, config)
+    combat_action, will_start_throw = _mask_fire_on_throw_start(agents_moved, action, config, pickups=state.pickups)
     combat_out = step_ballistics(
         k_ball,
         agents_moved,
@@ -436,6 +437,7 @@ def sim_step(
         decay_timers=False,
         stage_idx=state.objectives.stage,
         attacking_team=active_rules.attacking_team,
+        pickups=state.pickups,
     )
 
     # 4a. Optional plugin damage and death hooks (zero overhead when extensions is empty).
@@ -481,7 +483,9 @@ def sim_step(
     )
 
     # 5b. Optional ground item pickups and per-episode pickup-order tracking.
-    agents_post_pickup, next_pickups, pickup_out = _step_optional_pickups(obj_out.agents, state.pickups, action.pickup)
+    agents_post_pickup, next_pickups, pickup_out = _step_optional_pickups(
+        obj_out.agents, state.pickups if expl_out.pickups is None else expl_out.pickups, action.pickup
+    )
 
     # 5c. Optional weapon light, laser, and NVG toggles (alive agents only).
     next_gear: GearToggleState | None = (
@@ -643,6 +647,7 @@ __all__ = [
     "OBS_LAYOUT_VERSION",
     "OBS_RAY_CROUCH_MIN_STD",
     "OBS_THROW_BUSY_IDX",
+    "ORDNANCE_STOCK_OBS_DIM",
     "TACTICAL_OBS_DIM",
     "TEAMMATE_OBS_DIM",
     "TEAMMATE_OBS_K",

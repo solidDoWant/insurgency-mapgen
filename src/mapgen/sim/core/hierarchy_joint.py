@@ -47,6 +47,7 @@ from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
     action_dist_from_meta,
     binary_action_indices_from_meta,
+    categorical_action_slices_from_meta,
 )
 from mapgen.sim.core.hierarchy_directives import (
     _DIRECTIVE_MOVE_DELTA_CLIP,
@@ -61,6 +62,7 @@ from mapgen.sim.core.hierarchy_directives import (
     _HierStrideCarry,
     _maybe_renew_l2_orders,
     decode_l1_directive,
+    detect_deployed_ordnance_kind,
     l1_order_obs_dim,
     project_l1_directive_obs,
 )
@@ -206,6 +208,7 @@ def build_lower_trainer_config(
         "hybrid_bernoulli" if raw_dist == "hybrid_bernoulli" else ("beta" if raw_dist == "beta" else "tanh_gaussian")
     )
     binary_indices = binary_action_indices_from_meta(meta)
+    cat_slices = categorical_action_slices_from_meta(meta)
     obs_min_std = obs_min_std_from_meta(meta)
 
     return TrainerConfig(
@@ -235,6 +238,7 @@ def build_lower_trainer_config(
         log_std_min=float(meta_cfg.get("log_std_min", -5.0)),
         log_std_max=float(meta_cfg.get("log_std_max", 0.5)),
         binary_action_indices=binary_indices,
+        categorical_action_slices=cat_slices,
         action_mean_hinge_coef=cfg.action_mean_hinge_coef,
         action_mean_hinge_limit=cfg.action_mean_hinge_limit,
     )
@@ -342,14 +346,14 @@ def _lower_directive_move_and_utility_shaping(
     else:
         move_rew = zero
     if directive_utility_reward > 0.0:
+        deployed_kind = detect_deployed_ordnance_kind(prev_state, next_state)[:, sl]
         util_rew = jnp.float32(directive_utility_reward) * _directive_utility_obedience_term(
-            prev_ag.frag_stock[:, sl],
-            next_ag.frag_stock[:, sl],
+            deployed_kind,
             next_pos_xy=next_xy,
             next_yaw=next_ag.yaw[:, sl].astype(jnp.float32),
             has_dir=has_dir,
             target_xy=target_xy,
-            utility_intent=directive.utility_intent[:, sl],
+            utility_kind=directive.utility_kind[:, sl],
         )
     else:
         util_rew = zero
@@ -498,26 +502,41 @@ def _policy_kl_divergence(
         assert params.pi_log_std is not None
         assert ref_params.pi_log_std is not None
         bin_set = set(model.binary_action_indices)
-        cont_idx = jnp.asarray([i for i in range(model.action_dim) if i not in bin_set], dtype=jnp.int32)
+        cat_set: set[int] = set()
+        for s, e in model.categorical_action_slices:
+            cat_set.update(range(s, e))
+        cont_idx = jnp.asarray(
+            [i for i in range(model.action_dim) if i not in bin_set and i not in cat_set], dtype=jnp.int32
+        )
         bin_idx = jnp.asarray(list(model.binary_action_indices), dtype=jnp.int32)
 
-        mu = jnp.take(cur_raw, cont_idx, axis=-1)
-        mu_ref = jnp.take(ref_raw, cont_idx, axis=-1)
-        ls = jnp.clip(params.pi_log_std.astype(jnp.float32), cfg.log_std_min, cfg.log_std_max)
-        ls_ref = jnp.clip(ref_params.pi_log_std.astype(jnp.float32), cfg.log_std_min, cfg.log_std_max)
-        var = jnp.exp(jnp.float32(2.0) * ls)
-        var_ref = jnp.exp(jnp.float32(2.0) * ls_ref)
-        kl_cont = (ls_ref - ls) + (var + jnp.square(mu - mu_ref)) / (jnp.float32(2.0) * var_ref) - jnp.float32(0.5)
+        total_kl = jnp.zeros(cur_raw.shape[:-1], dtype=jnp.float32)
+        if int(cont_idx.shape[0]) > 0:
+            mu = jnp.take(cur_raw, cont_idx, axis=-1)
+            mu_ref = jnp.take(ref_raw, cont_idx, axis=-1)
+            ls = jnp.clip(params.pi_log_std.astype(jnp.float32), cfg.log_std_min, cfg.log_std_max)
+            ls_ref = jnp.clip(ref_params.pi_log_std.astype(jnp.float32), cfg.log_std_min, cfg.log_std_max)
+            var = jnp.exp(jnp.float32(2.0) * ls)
+            var_ref = jnp.exp(jnp.float32(2.0) * ls_ref)
+            kl_cont = (ls_ref - ls) + (var + jnp.square(mu - mu_ref)) / (jnp.float32(2.0) * var_ref) - jnp.float32(0.5)
+            total_kl = total_kl + jnp.sum(jnp.maximum(kl_cont, jnp.float32(0.0)), axis=-1)
 
-        b_cur = jnp.take(cur_raw, bin_idx, axis=-1)
-        b_ref = jnp.take(ref_raw, bin_idx, axis=-1)
-        p_cur = jax.nn.sigmoid(b_cur)
-        kl_bin = p_cur * (jax.nn.log_sigmoid(b_cur) - jax.nn.log_sigmoid(b_ref)) + (jnp.float32(1.0) - p_cur) * (
-            jax.nn.log_sigmoid(-b_cur) - jax.nn.log_sigmoid(-b_ref)
-        )
-        return jnp.sum(jnp.maximum(kl_cont, jnp.float32(0.0)), axis=-1) + jnp.sum(
-            jnp.maximum(kl_bin, jnp.float32(0.0)), axis=-1
-        )
+        if int(bin_idx.shape[0]) > 0:
+            b_cur = jnp.take(cur_raw, bin_idx, axis=-1)
+            b_ref = jnp.take(ref_raw, bin_idx, axis=-1)
+            p_cur = jax.nn.sigmoid(b_cur)
+            kl_bin = p_cur * (jax.nn.log_sigmoid(b_cur) - jax.nn.log_sigmoid(b_ref)) + (jnp.float32(1.0) - p_cur) * (
+                jax.nn.log_sigmoid(-b_cur) - jax.nn.log_sigmoid(-b_ref)
+            )
+            total_kl = total_kl + jnp.sum(jnp.maximum(kl_bin, jnp.float32(0.0)), axis=-1)
+
+        for s, e in model.categorical_action_slices:
+            log_p = jax.nn.log_softmax(cur_raw[..., s:e], axis=-1)
+            log_q = jax.nn.log_softmax(ref_raw[..., s:e], axis=-1)
+            kl_cat = jnp.sum(jnp.exp(log_p) * (log_p - log_q), axis=-1)
+            total_kl = total_kl + jnp.maximum(kl_cat, jnp.float32(0.0))
+
+        return total_kl
 
     if cfg.action_dist == "tanh_gaussian":
         assert params.pi_log_std is not None
@@ -1293,8 +1312,10 @@ def _lower_ppo_chunk_loss(
         and cfg.action_dist in ("tanh_gaussian", "hybrid_bernoulli")
     ):
         if cfg.action_dist == "hybrid_bernoulli":
-            bin_set = set(model.binary_action_indices)
-            cont_idx = jnp.asarray([i for i in range(model.action_dim) if i not in bin_set], dtype=jnp.int32)
+            non_cont = set(model.binary_action_indices)
+            for s, e in model.categorical_action_slices:
+                non_cont.update(range(s, e))
+            cont_idx = jnp.asarray([i for i in range(model.action_dim) if i not in non_cont], dtype=jnp.int32)
             cont_mean = jnp.take(pi_raw, cont_idx, axis=-1)
         else:
             cont_mean = pi_raw
