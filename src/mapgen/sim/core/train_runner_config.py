@@ -222,6 +222,8 @@ class CoreTrainConfig:
     lower_kl_coef: float = 0.05
     lower_watch_yaw_reward: float = 0.015
     lower_move_speed_reward: float = 0.015
+    lower_directive_move_reward: float = 0.0
+    lower_directive_utility_reward: float = 0.0
     l1_target_jump_penalty: float = 0.005
     lower_num_minibatches: int | None = None
     aim_obs_noise_scale: float = 0.0
@@ -254,26 +256,25 @@ class CoreTrainConfig:
     def _validate_joint_and_obs(self) -> None:
         if self.unfreeze_lower_lr_scale < 0.0:
             raise ValueError(f"unfreeze_lower_lr_scale must be >= 0.0, got {self.unfreeze_lower_lr_scale}")
-        if not math.isfinite(self.lower_ent_coef) or self.lower_ent_coef < 0.0:
-            raise ValueError(f"lower_ent_coef must be finite and >= 0.0, got {self.lower_ent_coef}")
-        if not math.isfinite(self.lower_kl_coef) or self.lower_kl_coef < 0.0:
-            raise ValueError(f"lower_kl_coef must be finite and >= 0.0, got {self.lower_kl_coef}")
-        if not math.isfinite(self.lower_watch_yaw_reward) or self.lower_watch_yaw_reward < 0.0:
-            raise ValueError(f"lower_watch_yaw_reward must be finite and >= 0.0, got {self.lower_watch_yaw_reward}")
-        if not math.isfinite(self.lower_move_speed_reward) or self.lower_move_speed_reward < 0.0:
-            raise ValueError(f"lower_move_speed_reward must be finite and >= 0.0, got {self.lower_move_speed_reward}")
-        if not math.isfinite(self.l1_target_jump_penalty) or self.l1_target_jump_penalty < 0.0:
-            raise ValueError(f"l1_target_jump_penalty must be finite and >= 0.0, got {self.l1_target_jump_penalty}")
+        for name in (
+            "lower_ent_coef",
+            "lower_kl_coef",
+            "lower_watch_yaw_reward",
+            "lower_move_speed_reward",
+            "lower_directive_move_reward",
+            "lower_directive_utility_reward",
+            "l1_target_jump_penalty",
+            "aim_obs_noise_scale",
+            "action_mean_hinge_coef",
+            "action_mean_hinge_limit",
+        ):
+            val = float(getattr(self, name))
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError(f"{name} must be finite and >= 0.0, got {val}")
         if self.lower_num_minibatches is not None and self.lower_num_minibatches < 1:
             raise ValueError(f"lower_num_minibatches must be >= 1, got {self.lower_num_minibatches}")
         if self.reload_log_std is not None and not math.isfinite(self.reload_log_std):
             raise ValueError(f"reload_log_std must be finite, got {self.reload_log_std}")
-        if not math.isfinite(self.aim_obs_noise_scale) or self.aim_obs_noise_scale < 0.0:
-            raise ValueError(f"aim_obs_noise_scale must be finite and >= 0.0, got {self.aim_obs_noise_scale}")
-        if not math.isfinite(self.action_mean_hinge_coef) or self.action_mean_hinge_coef < 0.0:
-            raise ValueError(f"action_mean_hinge_coef must be finite and >= 0.0, got {self.action_mean_hinge_coef}")
-        if not math.isfinite(self.action_mean_hinge_limit) or self.action_mean_hinge_limit < 0.0:
-            raise ValueError(f"action_mean_hinge_limit must be finite and >= 0.0, got {self.action_mean_hinge_limit}")
         if self.obs_min_std is not None:
             validate_obs_min_std(self.obs_min_std)
 
@@ -802,6 +803,8 @@ def _build_run_info(
         "lower_kl_coef": cfg.lower_kl_coef,
         "lower_watch_yaw_reward": cfg.lower_watch_yaw_reward,
         "lower_move_speed_reward": cfg.lower_move_speed_reward,
+        "lower_directive_move_reward": cfg.lower_directive_move_reward,
+        "lower_directive_utility_reward": cfg.lower_directive_utility_reward,
         "l1_target_jump_penalty": cfg.l1_target_jump_penalty,
         "map_name": primary.map_name,
         "maps": [spec.map_name for spec in map_specs],

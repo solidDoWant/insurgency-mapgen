@@ -180,6 +180,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="No-enemy-visible velocity-toward-target reward weight for L0 during joint training (default: 0.015).",
     )
     parser.add_argument(
+        "--lower-directive-move-reward",
+        type=float,
+        default=0.0,
+        help="Per-unit world-XY progress reward weight toward L1 target_xy (weighted by 0.5 + 0.5*urgency) for unfrozen L0 during joint training (default: 0.0).",
+    )
+    parser.add_argument(
+        "--lower-directive-utility-reward",
+        type=float,
+        default=0.0,
+        help="Scale multiplier on L0 utility_intent frag-throw obedience shaping (+0.25*max(cos(yaw_err),0) when utility_intent=True, -0.05 when False) for unfrozen L0 during joint training (default: 0.0).",
+    )
+    parser.add_argument(
         "--l1-target-jump-penalty",
         type=float,
         default=0.005,
@@ -254,6 +266,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "lower_kl_coef": float(args.lower_kl_coef),
             "lower_watch_yaw_reward": float(args.lower_watch_yaw_reward),
             "lower_move_speed_reward": float(args.lower_move_speed_reward),
+            "lower_directive_move_reward": float(args.lower_directive_move_reward),
+            "lower_directive_utility_reward": float(args.lower_directive_utility_reward),
             "l1_target_jump_penalty": float(args.l1_target_jump_penalty),
             "include_l2_order": bool(args.include_l2_order),
             "l2_order_dropout_prob": float(args.l2_order_dropout_prob),
@@ -372,6 +386,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             lower_kl_coef=args.lower_kl_coef,
             lower_watch_yaw_reward=args.lower_watch_yaw_reward,
             lower_move_speed_reward=args.lower_move_speed_reward,
+            lower_directive_move_reward=args.lower_directive_move_reward,
+            lower_directive_utility_reward=args.lower_directive_utility_reward,
             l1_target_jump_penalty=args.l1_target_jump_penalty,
             include_l2_order=args.include_l2_order,
             l2_order_dropout_prob=args.l2_order_dropout_prob,

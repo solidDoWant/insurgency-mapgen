@@ -23,7 +23,21 @@ from mapgen.sim.core.exams_metrics import (
     _ExamBatchOut,
     _metrics_from_batch_out,
 )
-from mapgen.sim.core.hierarchy_joint import build_lower_trainer_config, resolve_lower_num_minibatches
+from mapgen.sim.core.hierarchy_directives import (
+    _DIRECTIVE_UNCOMMANDED_THROW_PENALTY,
+    _DIRECTIVE_UTILITY_THROW_REWARD,
+    L1_ACTION_DIM,
+    L1Directive,
+)
+from mapgen.sim.core.hierarchy_joint import (
+    _JointEnvParams,
+    _lower_watch_yaw_and_pitch_shaping,
+    _make_joint_level1_step_fn,
+    build_lower_actor_critic,
+    build_lower_trainer_config,
+    resolve_lower_num_minibatches,
+)
+from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY, BucketCaps, init_empty_state
 from mapgen.sim.core.train_runner import (
     CoreTrainConfig,
     default_training_map_spec,
@@ -463,3 +477,188 @@ def test_exam_metrics_summarizes_and_aggregates_cache_damage_per_episode() -> No
     )
     agg = _aggregate_exam_metrics([m1, m2])
     assert agg.cache_damage_per_episode == pytest.approx((75.0 * 2 + 15.0 * 6) / 8)
+
+
+def test_joint_directive_obedience_config_cli_and_shaping() -> None:
+    """CoreTrainConfig, train_l1 CLI, and joint L0 shaping wire directive move and utility obedience cleanly."""
+    cfg = CoreTrainConfig()
+    assert cfg.lower_directive_move_reward == 0.0
+    assert cfg.lower_directive_utility_reward == 0.0
+    with pytest.raises(ValueError, match="lower_directive_move_reward"):
+        CoreTrainConfig(lower_directive_move_reward=-0.001)
+    with pytest.raises(ValueError, match="lower_directive_utility_reward"):
+        CoreTrainConfig(lower_directive_utility_reward=-0.1)
+
+    train_l1 = _load_train_script_module("train_l1")
+    args = train_l1.build_parser().parse_args(
+        [
+            "--l0-checkpoint",
+            "/tmp/l0",
+            "--maps-dir",
+            "/tmp/maps",
+            "--out-dir",
+            "/tmp/out",
+            "--lower-directive-move-reward",
+            "0.0036",
+            "--lower-directive-utility-reward",
+            "1.0",
+        ]
+    )
+    plan = train_l1.build_plan(args)
+    assert plan["hyperparams"]["lower_directive_move_reward"] == pytest.approx(0.0036)
+    assert plan["hyperparams"]["lower_directive_utility_reward"] == pytest.approx(1.0)
+
+    # Verify _lower_watch_yaw_and_pitch_shaping computes directive move + utility terms in team & single modes.
+    caps = BucketCaps(agents=4, areas=2, rays=0)
+    base = init_empty_state(jax.random.PRNGKey(31), batch_size=2, caps=caps)
+    teams = jnp.broadcast_to(
+        jnp.asarray([TEAM_SECURITY, TEAM_SECURITY, TEAM_INSURGENT, TEAM_INSURGENT], dtype=jnp.int8), (2, 4)
+    )
+    # Mark enemy visible so watch_yaw and pitch terms are zero, isolating directive_move + directive_utility.
+    sight = jnp.zeros((2, 4, 4), dtype=jnp.bool_).at[:, :2, 2].set(True)
+    prev_ag = base.agents._replace(
+        alive=jnp.ones((2, 4), dtype=jnp.bool_),
+        active_mask=jnp.ones((2, 4), dtype=jnp.bool_),
+        team=teams,
+        pos=jnp.zeros((2, 4, 3), dtype=jnp.float32),
+        vel=jnp.zeros((2, 4, 3), dtype=jnp.float32),
+        yaw=jnp.zeros((2, 4), dtype=jnp.float32),
+        pitch=jnp.zeros((2, 4), dtype=jnp.float32),
+        frag_stock=jnp.ones((2, 4), dtype=jnp.int16),
+    )
+    prev_state = base._replace(agents=prev_ag, perception=base.perception._replace(sight_matrix=sight))
+    # Agent 0 advances 20u toward +X and throws frag; agent 1 stays put and throws frag uncommanded.
+    next_pos = prev_ag.pos.at[0, 0, 0].set(20.0)
+    next_frag = prev_ag.frag_stock.at[0, 0].set(0).at[0, 1].set(0)
+    next_state = prev_state._replace(agents=prev_ag._replace(pos=next_pos, frag_stock=next_frag))
+    directive = L1Directive(
+        has_directive=jnp.ones((2, 4), dtype=jnp.bool_),
+        target_xy=jnp.broadcast_to(jnp.asarray([500.0, 0.0], dtype=jnp.float32), (2, 4, 2)),
+        watch_yaw=jnp.zeros((2, 4), dtype=jnp.float32),
+        urgency=jnp.ones((2, 4), dtype=jnp.float32),
+        utility_intent=jnp.zeros((2, 4), dtype=jnp.bool_).at[0, 0].set(True),
+    )
+
+    team_rew = _lower_watch_yaw_and_pitch_shaping(
+        prev_state,
+        next_state,
+        directive,
+        watch_yaw_reward=0.0,
+        move_speed_reward=0.0,
+        directive_move_reward=0.004,
+        directive_utility_reward=0.5,
+        n_att=2,
+    )
+    assert float(team_rew[0, 0]) == pytest.approx(0.004 * 20.0 + 0.5 * _DIRECTIVE_UTILITY_THROW_REWARD, abs=1e-6)
+    assert float(team_rew[0, 1]) == pytest.approx(0.5 * _DIRECTIVE_UNCOMMANDED_THROW_PENALTY, abs=1e-6)
+    assert float(team_rew[1, 0]) == 0.0
+
+    single_rew = _lower_watch_yaw_and_pitch_shaping(
+        prev_state,
+        next_state,
+        directive,
+        watch_yaw_reward=0.0,
+        move_speed_reward=0.0,
+        directive_move_reward=0.004,
+        directive_utility_reward=0.5,
+        n_att=None,
+        controlled_agent=0,
+    )
+    assert float(single_rew[0]) == pytest.approx(0.004 * 20.0 + 0.5 * _DIRECTIVE_UTILITY_THROW_REWARD, abs=1e-6)
+    assert float(single_rew[1]) == 0.0
+
+
+@pytest.mark.parametrize("control_full_team", [True, False])
+def test_joint_step_directive_obedience_rewards_l0_without_contaminating_l1(
+    tmp_path: Path,
+    control_full_team: bool,
+) -> None:
+    """Enabling lower_directive_move/utility_reward changes L0 tick rewards while leaving L1 rewards identical."""
+    spec, l0_ckpt = _train_tiny_l0_checkpoint(tmp_path)
+    lower_policy = load_core_policy(l0_ckpt)
+    cfg = CoreTrainConfig(
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_agents=4,
+        num_rays=8,
+        decision_stride=2,
+        max_ticks=32,
+        control_full_team=control_full_team,
+        unfreeze_lower_lr_scale=0.5,
+    )
+    lower_rl_cfg = build_lower_trainer_config(lower_policy, cfg, stride=2)
+    policy_batch = 4 if control_full_team else 2
+    lower_model = build_lower_actor_critic(lower_policy, lower_rl_cfg, policy_batch=policy_batch)
+
+    _, reset_base, step_base = _make_joint_level1_step_fn(
+        spec.tables,
+        spec.config,
+        lower_policy=lower_policy,
+        lower_model=lower_model,
+        decision_stride=2,
+        batch_size=2,
+        rules=spec.rules,
+        max_ticks=32,
+        controlled_agent=0,
+        npc_policy=None,
+        throw_policy=None,
+        reward_shaping=None,
+        control_full_team=control_full_team,
+        randomize_stage=False,
+        randomize_round_clock=False,
+        watch_yaw_reward=0.0,
+        move_speed_reward=0.0,
+        l1_target_jump_penalty=0.0,
+        use_bf16=False,
+        directive_move_reward=0.0,
+        directive_utility_reward=0.0,
+    )
+    _, _, step_obed = _make_joint_level1_step_fn(
+        spec.tables,
+        spec.config,
+        lower_policy=lower_policy,
+        lower_model=lower_model,
+        decision_stride=2,
+        batch_size=2,
+        rules=spec.rules,
+        max_ticks=32,
+        controlled_agent=0,
+        npc_policy=None,
+        throw_policy=None,
+        reward_shaping=None,
+        control_full_team=control_full_team,
+        randomize_stage=False,
+        randomize_round_clock=False,
+        watch_yaw_reward=0.0,
+        move_speed_reward=0.0,
+        l1_target_jump_penalty=0.0,
+        use_bf16=False,
+        directive_move_reward=0.01,
+        directive_utility_reward=1.0,
+    )
+
+    state, _ = reset_base(jax.random.PRNGKey(41), spec.tables)
+    # Issue an active directive (act[0]=1.0, move_fwd=1.0, urgency=1.0, utility_intent=1.0).
+    l1_action = jnp.broadcast_to(
+        jnp.asarray([1.0, 1.0, 0.0, 0.0, 1.0, 1.0], dtype=jnp.float32),
+        (policy_batch, L1_ACTION_DIM),
+    )
+    joint_params = _JointEnvParams(
+        tables=spec.tables,
+        lower_params=lower_policy.params,
+        lower_popart_state=lower_policy.popart_state,
+    )
+    step_key = jax.random.PRNGKey(42)
+    _, out_base = step_base(step_key, state, l1_action, joint_params)
+    _, out_obed = step_obed(step_key, state, l1_action, joint_params)
+
+    # L1 reward must be 100% uncontaminated by L0 directive-obedience shaping.
+    np.testing.assert_array_equal(
+        np.asarray(jax.device_get(out_base.reward)),
+        np.asarray(jax.device_get(out_obed.reward)),
+    )
+    # L0 tick rewards must reflect the added directive-obedience shaping.
+    l0_rew_base = np.asarray(jax.device_get(out_base.info["l0_ticks"].reward))
+    l0_rew_obed = np.asarray(jax.device_get(out_obed.info["l0_ticks"].reward))
+    assert float(np.max(np.abs(l0_rew_obed - l0_rew_base))) > 0.0

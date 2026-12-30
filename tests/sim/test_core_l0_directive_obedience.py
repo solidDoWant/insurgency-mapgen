@@ -20,6 +20,8 @@ from mapgen.sim.core.exams import (
     evaluate_l0_directive_on_map,
 )
 from mapgen.sim.core.hierarchy import (
+    _DIRECTIVE_UNCOMMANDED_THROW_PENALTY,
+    _DIRECTIVE_UTILITY_THROW_REWARD,
     _NO_VIS_EXTREME_PITCH_PENALTY,
     L1Directive,
     _directive_obedience_shaping,
@@ -196,3 +198,62 @@ def test_evaluate_l0_directive_on_map_reports_progress_and_stuck_walk(tmp_path: 
     assert metrics.episodes == 2
     assert 0.0 <= metrics.stuck_walk_frac <= 1.0
     assert isinstance(metrics.directive_progress_u, float)
+
+
+def test_directive_obedience_shaping_utility_intent_frag_throw() -> None:
+    """Directive shaping rewards aimed frag throws when utility_intent=True and penalizes uncommanded throws."""
+    batch_size = 6
+    caps = BucketCaps(agents=2, areas=2, rays=0)
+    base = init_empty_state(jax.random.PRNGKey(4), batch_size=batch_size, caps=caps)
+    teams = jnp.broadcast_to(jnp.asarray([TEAM_SECURITY, TEAM_INSURGENT], dtype=jnp.int8), (batch_size, 2))
+    # Mark enemy visible so no-vis look_rew and pitch_pen are zero, isolating utility_intent obedience cleanly.
+    sight = jnp.zeros((batch_size, 2, 2), dtype=jnp.bool_).at[:, 0, 1].set(True)
+    # Lanes 0..5:
+    # 0: has_dir=True, utility_intent=True, threw aimed at target (yaw=0 deg toward +X) -> +0.25
+    # 1: has_dir=True, utility_intent=True, threw aimed 45 deg off target -> +0.25 * cos(45 deg)
+    # 2: has_dir=True, utility_intent=True, threw aimed 180 deg away from target -> 0.0
+    # 3: has_dir=True, utility_intent=False, threw uncommanded -> -0.05
+    # 4: has_dir=False, utility_intent=False, threw with no active directive -> 0.0
+    # 5: has_dir=True, utility_intent=True, did not throw -> 0.0
+    yaws = jnp.asarray([0.0, 45.0, 180.0, 0.0, 0.0, 0.0], dtype=jnp.float32)
+    prev_frag = jnp.full((batch_size, 2), jnp.int16(1), dtype=jnp.int16)
+    next_frag = jnp.asarray([[0, 1], [0, 1], [0, 1], [0, 1], [0, 1], [1, 1]], dtype=jnp.int16)
+    agents = base.agents._replace(
+        alive=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        team=teams,
+        pos=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        vel=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32).at[:, 0].set(yaws),
+        pitch=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        frag_stock=prev_frag,
+    )
+    prev_state = base._replace(agents=agents, perception=base.perception._replace(sight_matrix=sight))
+    next_state = prev_state._replace(agents=agents._replace(frag_stock=next_frag))
+    has_dir = (
+        jnp.zeros((batch_size, 2), dtype=jnp.bool_)
+        .at[:, 0]
+        .set(jnp.asarray([True, True, True, True, False, True], dtype=jnp.bool_))
+    )
+    util_intent = (
+        jnp.zeros((batch_size, 2), dtype=jnp.bool_)
+        .at[:, 0]
+        .set(jnp.asarray([True, True, True, False, False, True], dtype=jnp.bool_))
+    )
+    directive = L1Directive(
+        has_directive=has_dir,
+        target_xy=jnp.broadcast_to(jnp.asarray([500.0, 0.0], dtype=jnp.float32), (batch_size, 2, 2)),
+        watch_yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        urgency=jnp.ones((batch_size, 2), dtype=jnp.float32),
+        utility_intent=util_intent,
+    )
+    action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+
+    rew = _directive_obedience_shaping(prev_state, next_state, directive, action, controlled_agent=0, scale=0.5)
+    vals = [float(v) for v in jax.device_get(rew)]
+    assert abs(vals[0] - 0.5 * _DIRECTIVE_UTILITY_THROW_REWARD) < 1e-6
+    assert abs(vals[1] - 0.5 * _DIRECTIVE_UTILITY_THROW_REWARD * float(jnp.cos(jnp.deg2rad(45.0)))) < 1e-6
+    assert vals[2] == 0.0
+    assert abs(vals[3] - 0.5 * _DIRECTIVE_UNCOMMANDED_THROW_PENALTY) < 1e-6
+    assert vals[4] == 0.0
+    assert vals[5] == 0.0

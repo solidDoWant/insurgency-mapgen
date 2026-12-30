@@ -35,6 +35,8 @@ from mapgen.sim.core.hierarchy_directives import (
     _DIRECTIVE_LOOK_ALIGN_REWARD,  # noqa: F401
     _DIRECTIVE_MOVE_DELTA_CLIP,  # noqa: F401
     _DIRECTIVE_MOVE_PROGRESS_SCALE,  # noqa: F401
+    _DIRECTIVE_UNCOMMANDED_THROW_PENALTY,  # noqa: F401
+    _DIRECTIVE_UTILITY_THROW_REWARD,  # noqa: F401
     _NO_VIS_EXTREME_PITCH_PENALTY,  # noqa: F401
     _NO_VIS_PITCH_LIMIT_DEG,  # noqa: F401
     _STUCK_WALK_BASE_SPEED,  # noqa: F401
@@ -66,6 +68,7 @@ from mapgen.sim.core.hierarchy_directives import (
     L1Directive,
     _bot_order_to_l1_directive,  # noqa: F401
     _directive_obedience_shaping,  # noqa: F401
+    _directive_utility_obedience_term,  # noqa: F401
     _HierStrideCarry,  # noqa: F401
     _l2_order_progress_reward,  # noqa: F401
     _resolve_synth_objective_and_nav_xy,  # noqa: F401

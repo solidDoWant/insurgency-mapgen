@@ -49,6 +49,7 @@ from mapgen.sim.core.checkpoint import (
     binary_action_indices_from_meta,
 )
 from mapgen.sim.core.hierarchy_directives import (
+    _DIRECTIVE_MOVE_DELTA_CLIP,
     _NO_VIS_EXTREME_PITCH_PENALTY,
     _NO_VIS_PITCH_LIMIT_DEG,
     L1_ACTION_DIM,
@@ -56,6 +57,7 @@ from mapgen.sim.core.hierarchy_directives import (
     HierarchicalEnvState,
     L1Directive,
     _apply_l2_order_step_obs_and_reward,
+    _directive_utility_obedience_term,
     _HierStrideCarry,
     _maybe_renew_l2_orders,
     decode_l1_directive,
@@ -305,6 +307,55 @@ def resolve_lower_num_minibatches(
     return num_chunks
 
 
+def _lower_directive_move_and_utility_shaping(
+    prev_state: SimState,
+    next_state: SimState,
+    directive: L1Directive,
+    *,
+    directive_move_reward: float,
+    directive_utility_reward: float,
+    n_att: int | None,
+    controlled_agent: int,
+) -> jax.Array:
+    """Compute per-agent world-XY progress and ``utility_intent`` frag obedience for unfrozen L0."""
+    prev_ag, next_ag = prev_state.agents, next_state.agents
+    sl: slice | int = slice(None, n_att) if n_att is not None else controlled_agent
+    has_dir = directive.has_directive[:, sl]
+    target_xy = directive.target_xy[:, sl, :].astype(jnp.float32)
+    prev_xy = prev_ag.pos[:, sl, :2].astype(jnp.float32)
+    next_xy = next_ag.pos[:, sl, :2].astype(jnp.float32)
+    zero = jnp.zeros(has_dir.shape, dtype=jnp.float32)
+    if directive_move_reward > 0.0:
+        prev_dist = jnp.hypot(prev_xy[..., 0] - target_xy[..., 0], prev_xy[..., 1] - target_xy[..., 1])
+        next_dist = jnp.hypot(next_xy[..., 0] - target_xy[..., 0], next_xy[..., 1] - target_xy[..., 1])
+        dist_delta = jnp.clip(
+            prev_dist - next_dist,
+            jnp.float32(-_DIRECTIVE_MOVE_DELTA_CLIP),
+            jnp.float32(_DIRECTIVE_MOVE_DELTA_CLIP),
+        )
+        urg = jnp.clip(directive.urgency[:, sl].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
+        move_rew = jnp.where(
+            has_dir,
+            jnp.float32(directive_move_reward) * dist_delta * (jnp.float32(0.5) + jnp.float32(0.5) * urg),
+            jnp.float32(0.0),
+        )
+    else:
+        move_rew = zero
+    if directive_utility_reward > 0.0:
+        util_rew = jnp.float32(directive_utility_reward) * _directive_utility_obedience_term(
+            prev_ag.frag_stock[:, sl],
+            next_ag.frag_stock[:, sl],
+            next_pos_xy=next_xy,
+            next_yaw=next_ag.yaw[:, sl].astype(jnp.float32),
+            has_dir=has_dir,
+            target_xy=target_xy,
+            utility_intent=directive.utility_intent[:, sl],
+        )
+    else:
+        util_rew = zero
+    return (move_rew + util_rew).astype(jnp.float32)
+
+
 def _lower_watch_yaw_and_pitch_shaping(
     prev_state: SimState,
     next_state: SimState,
@@ -312,16 +363,18 @@ def _lower_watch_yaw_and_pitch_shaping(
     *,
     watch_yaw_reward: float,
     move_speed_reward: float = 0.0,
+    directive_move_reward: float = 0.0,
+    directive_utility_reward: float = 0.0,
     n_att: int | None = None,
     controlled_agent: int = 0,
 ) -> jax.Array:
-    """Compute per-agent no-vis ``watch_yaw``, velocity-toward-target, and pitch shaping for L0."""
-    prev_ag = prev_state.agents
-    next_ag = next_state.agents
+    """Compute per-agent directive-obedience, watch-yaw, speed, and pitch shaping for unfrozen L0."""
+    prev_ag, next_ag = prev_state.agents, next_state.agents
+    sl: slice | int = slice(None, n_att) if n_att is not None else controlled_agent
+    alive = prev_ag.alive[:, sl] & next_ag.alive[:, sl] & prev_ag.active_mask[:, sl]
+    ctrl_team = next_ag.team[:, sl]
+    sight = next_state.perception.sight_matrix[:, sl, :]
     if n_att is not None:
-        alive = prev_ag.alive[:, :n_att] & next_ag.alive[:, :n_att] & prev_ag.active_mask[:, :n_att]
-        ctrl_team = next_ag.team[:, :n_att]
-        sight = next_state.perception.sight_matrix[:, :n_att, :]
         enemy_vis = (
             sight
             & next_ag.active_mask[:, None, :]
@@ -329,22 +382,7 @@ def _lower_watch_yaw_and_pitch_shaping(
             & (next_ag.team[:, None, :] != ctrl_team[:, :, None])
             & (next_ag.team[:, None, :] != jnp.int8(TEAM_NONE))
         )
-        no_enemy_vis = ~jnp.any(enemy_vis, axis=-1)
-        has_dir = directive.has_directive[:, :n_att]
-        yaw_err = wrap_yaw(
-            next_ag.yaw[:, :n_att].astype(jnp.float32) - directive.watch_yaw[:, :n_att].astype(jnp.float32)
-        )
-        pitch_deg = next_ag.pitch[:, :n_att].astype(jnp.float32)
-        diff_xy = directive.target_xy[:, :n_att, :].astype(jnp.float32) - next_ag.pos[:, :n_att, :2].astype(jnp.float32)
-        vel_xy = next_ag.vel[:, :n_att, :2].astype(jnp.float32)
     else:
-        alive = (
-            prev_ag.alive[:, controlled_agent]
-            & next_ag.alive[:, controlled_agent]
-            & prev_ag.active_mask[:, controlled_agent]
-        )
-        ctrl_team = next_ag.team[:, controlled_agent]
-        sight = next_state.perception.sight_matrix[:, controlled_agent, :]
         enemy_vis = (
             sight
             & next_ag.active_mask
@@ -352,24 +390,17 @@ def _lower_watch_yaw_and_pitch_shaping(
             & (next_ag.team != ctrl_team[:, None])
             & (next_ag.team != jnp.int8(TEAM_NONE))
         )
-        no_enemy_vis = ~jnp.any(enemy_vis, axis=-1)
-        has_dir = directive.has_directive[:, controlled_agent]
-        yaw_err = wrap_yaw(
-            next_ag.yaw[:, controlled_agent].astype(jnp.float32)
-            - directive.watch_yaw[:, controlled_agent].astype(jnp.float32)
-        )
-        pitch_deg = next_ag.pitch[:, controlled_agent].astype(jnp.float32)
-        diff_xy = directive.target_xy[:, controlled_agent, :].astype(jnp.float32) - next_ag.pos[
-            :, controlled_agent, :2
-        ].astype(jnp.float32)
-        vel_xy = next_ag.vel[:, controlled_agent, :2].astype(jnp.float32)
+    no_enemy_vis = ~jnp.any(enemy_vis, axis=-1)
+    has_dir = directive.has_directive[:, sl]
+    yaw_err = wrap_yaw(next_ag.yaw[:, sl].astype(jnp.float32) - directive.watch_yaw[:, sl].astype(jnp.float32))
+    pitch_deg = next_ag.pitch[:, sl].astype(jnp.float32)
+    diff_xy = directive.target_xy[:, sl, :].astype(jnp.float32) - next_ag.pos[:, sl, :2].astype(jnp.float32)
+    vel_xy = next_ag.vel[:, sl, :2].astype(jnp.float32)
 
-    yaw_rad = jnp.deg2rad(yaw_err)
-    pitch_rad = jnp.deg2rad(pitch_deg)
     watch_rew = (
         jnp.where(
             has_dir & no_enemy_vis,
-            jnp.float32(watch_yaw_reward) * jnp.cos(yaw_rad) * jnp.cos(pitch_rad),
+            jnp.float32(watch_yaw_reward) * jnp.cos(jnp.deg2rad(yaw_err)) * jnp.cos(jnp.deg2rad(pitch_deg)),
             jnp.float32(0.0),
         )
         if watch_yaw_reward > 0.0
@@ -377,17 +408,29 @@ def _lower_watch_yaw_and_pitch_shaping(
     )
     if move_speed_reward > 0.0:
         dist = jnp.hypot(diff_xy[..., 0], diff_xy[..., 1])
-        has_dist = dist >= jnp.float32(16.0)
         unit_xy = diff_xy / jnp.maximum(dist, jnp.float32(1.0))[..., None]
         proj_speed = jnp.sum(vel_xy * unit_xy, axis=-1)
         speed_rew = jnp.where(
-            has_dir & no_enemy_vis & has_dist,
+            has_dir & no_enemy_vis & (dist >= jnp.float32(16.0)),
             jnp.float32(move_speed_reward)
             * jnp.clip(proj_speed / jnp.float32(145.0), jnp.float32(0.0), jnp.float32(1.5)),
             jnp.float32(0.0),
         )
     else:
         speed_rew = jnp.zeros_like(pitch_deg)
+    dir_obed_rew = (
+        _lower_directive_move_and_utility_shaping(
+            prev_state,
+            next_state,
+            directive,
+            directive_move_reward=directive_move_reward,
+            directive_utility_reward=directive_utility_reward,
+            n_att=n_att,
+            controlled_agent=controlled_agent,
+        )
+        if (directive_move_reward > 0.0 or directive_utility_reward > 0.0)
+        else jnp.zeros_like(pitch_deg)
+    )
     pitch_excess = jnp.clip(
         (jnp.abs(pitch_deg) - jnp.float32(_NO_VIS_PITCH_LIMIT_DEG)) / jnp.float32(90.0 - _NO_VIS_PITCH_LIMIT_DEG),
         jnp.float32(0.0),
@@ -398,7 +441,7 @@ def _lower_watch_yaw_and_pitch_shaping(
         jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY) * pitch_excess,
         jnp.float32(0.0),
     )
-    return jnp.where(alive, watch_rew + speed_rew + pitch_pen, jnp.float32(0.0)).astype(jnp.float32)
+    return jnp.where(alive, watch_rew + speed_rew + dir_obed_rew + pitch_pen, jnp.float32(0.0)).astype(jnp.float32)
 
 
 def _l1_target_stability_penalty(
@@ -584,6 +627,8 @@ def _make_joint_level1_team_step_fn(
     move_speed_reward: float,
     l1_target_jump_penalty: float,
     use_bf16: bool,
+    directive_move_reward: float = 0.0,
+    directive_utility_reward: float = 0.0,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
@@ -729,6 +774,8 @@ def _make_joint_level1_team_step_fn(
                 anchored_directive,
                 watch_yaw_reward=watch_yaw_reward,
                 move_speed_reward=move_speed_reward,
+                directive_move_reward=directive_move_reward,
+                directive_utility_reward=directive_utility_reward,
                 n_att=n_att,
             )
             l0_reward = jnp.where(was_done[:, None], jnp.float32(0.0), step_reward + l0_extra)
@@ -833,6 +880,8 @@ def _make_joint_level1_single_step_fn(
     move_speed_reward: float,
     l1_target_jump_penalty: float,
     use_bf16: bool,
+    directive_move_reward: float = 0.0,
+    directive_utility_reward: float = 0.0,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
@@ -973,6 +1022,8 @@ def _make_joint_level1_single_step_fn(
                 anchored_directive,
                 watch_yaw_reward=watch_yaw_reward,
                 move_speed_reward=move_speed_reward,
+                directive_move_reward=directive_move_reward,
+                directive_utility_reward=directive_utility_reward,
                 n_att=None,
                 controlled_agent=controlled_agent,
             )
@@ -1088,6 +1139,8 @@ def _make_joint_level1_step_fn(
     move_speed_reward: float,
     l1_target_jump_penalty: float,
     use_bf16: bool,
+    directive_move_reward: float = 0.0,
+    directive_utility_reward: float = 0.0,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
@@ -1134,6 +1187,8 @@ def _make_joint_level1_step_fn(
             move_speed_reward=move_speed_reward,
             l1_target_jump_penalty=l1_target_jump_penalty,
             use_bf16=use_bf16,
+            directive_move_reward=directive_move_reward,
+            directive_utility_reward=directive_utility_reward,
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
             cache_stage_prob=cache_stage_prob,
@@ -1162,6 +1217,8 @@ def _make_joint_level1_step_fn(
         move_speed_reward=move_speed_reward,
         l1_target_jump_penalty=l1_target_jump_penalty,
         use_bf16=use_bf16,
+        directive_move_reward=directive_move_reward,
+        directive_utility_reward=directive_utility_reward,
         include_l2_order=include_l2_order,
         l2_order_dropout_prob=l2_order_dropout_prob,
         cache_stage_prob=cache_stage_prob,
@@ -1488,6 +1545,8 @@ def make_joint_level1_train_step_with_params(
         move_speed_reward=cfg.lower_move_speed_reward,
         l1_target_jump_penalty=cfg.l1_target_jump_penalty,
         use_bf16=cfg.use_bf16,
+        directive_move_reward=cfg.lower_directive_move_reward,
+        directive_utility_reward=cfg.lower_directive_utility_reward,
         include_l2_order=cfg.include_l2_order,
         l2_order_dropout_prob=cfg.l2_order_dropout_prob,
         cache_stage_prob=cfg.cache_stage_prob,
