@@ -721,6 +721,7 @@ def _reset_commander_sim_state(
     randomize_stage: bool,
     randomize_round_clock: bool = False,
     cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
 ) -> tuple[SimState, jax.Array]:
     """Reset the underlying simulator state for the Level-2 commander environment."""
     k_reset, k_def, k_mask = jax.random.split(key, 3)
@@ -729,7 +730,13 @@ def _reset_commander_sim_state(
     if randomize_stage and ctx.active_rules.num_stages > 1:
         k_stage = jax.random.fold_in(key, 7)
         sim_state = randomize_episode_stage(
-            k_stage, sim_state, params, ctx.active_rules, cache_stage_prob=cache_stage_prob, config=ctx.config
+            k_stage,
+            sim_state,
+            params,
+            ctx.active_rules,
+            cache_stage_prob=cache_stage_prob,
+            cache_near_spawn_prob=cache_near_spawn_prob,
+            config=ctx.config,
         )
         obs_dirty = True
     if randomize_round_clock:
@@ -765,6 +772,8 @@ def _reset_commander_sim_state(
         max_ticks=ctx.resolved_max_ticks,
         attacking_team=ctx.active_rules.attacking_team,
         tables=params,
+        round_time_ticks=ctx.active_rules.round_time_ticks,
+        counterattack_duration_ticks=ctx.active_rules.counterattack_duration_ticks,
     )
     return sim_state, obs
 
@@ -807,6 +816,7 @@ def make_level2_commander_env(
     randomize_round_clock: bool = False,
     min_order_hold_ticks: int = 50,
     cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -882,6 +892,7 @@ def make_level2_commander_env(
             randomize_stage=randomize_stage,
             randomize_round_clock=randomize_round_clock,
             cache_stage_prob=cache_stage_prob,
+            cache_near_spawn_prob=cache_near_spawn_prob,
         )
         hier_state = HierarchicalEnvState(
             sim_state=sim_state,
@@ -977,6 +988,8 @@ def make_level2_commander_env(
                 max_ticks=resolved_max_ticks,
                 attacking_team=active_rules.attacking_team,
                 tables=params,
+                round_time_ticks=active_rules.round_time_ticks,
+                counterattack_duration_ticks=active_rules.counterattack_duration_ticks,
             )
             next_carry = _update_hier_stride_carry(
                 carry,
@@ -1062,6 +1075,7 @@ def make_level2_commander_env_from_map_spec(
     randomize_round_clock: bool = False,
     min_order_hold_ticks: int = 50,
     cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1092,4 +1106,5 @@ def make_level2_commander_env_from_map_spec(
         randomize_round_clock=randomize_round_clock,
         min_order_hold_ticks=min_order_hold_ticks,
         cache_stage_prob=cache_stage_prob,
+        cache_near_spawn_prob=cache_near_spawn_prob,
     )

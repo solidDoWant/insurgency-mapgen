@@ -96,6 +96,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Probability of sampling a weapon-cache stage on reset when --randomize-stage is enabled (default: 0.0).",
     )
     parser.add_argument(
+        "--cache-near-spawn-prob",
+        type=float,
+        default=0.0,
+        help="Probability of spawning attackers near the active weapon cache on cache lanes (default: 0.0).",
+    )
+    parser.add_argument(
         "--attacker-frag-stock-max",
         type=int,
         default=0,
@@ -235,6 +241,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "max_ticks": int(args.max_ticks),
             "randomize_stage": bool(args.randomize_stage),
             "cache_stage_prob": float(args.cache_stage_prob),
+            "cache_near_spawn_prob": float(args.cache_near_spawn_prob),
             "attacker_frag_stock_max": int(args.attacker_frag_stock_max),
             "randomize_round_clock": bool(args.randomize_round_clock),
             "control_full_team": bool(args.control_full_team),
@@ -355,6 +362,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             control_full_team=args.control_full_team,
             randomize_stage=args.randomize_stage,
             cache_stage_prob=args.cache_stage_prob,
+            cache_near_spawn_prob=args.cache_near_spawn_prob,
             attacker_frag_stock_max=args.attacker_frag_stock_max,
             randomize_round_clock=args.randomize_round_clock,
             map_rotate_every=args.map_rotate_every,

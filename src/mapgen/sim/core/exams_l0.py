@@ -680,6 +680,7 @@ def _eval_l0_combat_rollout_jit(
             objectives=carry.objectives,
             damage_dealt=carry.damage_dealt,
             cache_damage=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            frags_thrown=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
             extreme_pitch_ticks=carry.extreme_pitch_ticks,
             alive_ticks=carry.alive_ticks,
             no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks,

@@ -275,6 +275,8 @@ def _commander_global_summary(
     max_ticks: int,
     attacking_team: int,
     tables: SimStaticTables | None,
+    round_time_ticks: int | None = None,
+    counterattack_duration_ticks: int | None = None,
 ) -> jax.Array:
     """Build objective, counts, clock, and side summary for the team commander view."""
     batch_size = int(state.agents.alive.shape[0])
@@ -302,11 +304,30 @@ def _commander_global_summary(
         if int(row.shape[-1]) >= 5:
             obj_is_cache = (row[:, 4] > jnp.float32(0.5)).astype(jnp.float32)
 
-    clock_rem = jnp.clip(
+    fallback_clock_rem = jnp.clip(
         jnp.float32(1.0) - state.tick.astype(jnp.float32) / jnp.float32(max(max_ticks, 1)),
         jnp.float32(0.0),
         jnp.float32(1.0),
     )
+    if round_time_ticks is not None or counterattack_duration_ticks is not None:
+        round_denom = jnp.float32(max(int(round_time_ticks) if round_time_ticks is not None else max_ticks, 1))
+        ctr_denom = jnp.float32(
+            max(
+                int(counterattack_duration_ticks)
+                if counterattack_duration_ticks is not None
+                else (int(round_time_ticks) if round_time_ticks is not None else max_ticks),
+                1,
+            )
+        )
+        running_denom = jnp.where(obj.counterattack, ctr_denom, round_denom)
+        running_clock_rem = jnp.clip(
+            obj.counter_ticks.astype(jnp.float32) / running_denom,
+            jnp.float32(0.0),
+            jnp.float32(1.0),
+        )
+        clock_rem = jnp.where(obj.counter_ticks > jnp.int32(0), running_clock_rem, fallback_clock_rem)
+    else:
+        clock_rem = fallback_clock_rem
     is_att_side = jnp.where(
         cmd_team[:, 0] == jnp.int8(attacking_team),
         jnp.float32(1.0),
@@ -339,6 +360,8 @@ def _build_team_commander_obs(
     max_ticks: int,
     attacking_team: int,
     tables: SimStaticTables | None = None,
+    round_time_ticks: int | None = None,
+    counterattack_duration_ticks: int | None = None,
 ) -> jax.Array:
     """Build leak-free ``float32[B, commander_obs_dim]`` team-level commander observation."""
     agents = state.agents
@@ -421,6 +444,8 @@ def _build_team_commander_obs(
         max_ticks=max_ticks,
         attacking_team=attacking_team,
         tables=tables,
+        round_time_ticks=round_time_ticks,
+        counterattack_duration_ticks=counterattack_duration_ticks,
     )
     combined = jnp.concatenate([teammate_block, enemy_summary, global_summary], axis=-1)
     return jnp.nan_to_num(combined, nan=0.0, posinf=0.0, neginf=0.0).astype(jnp.float32)
@@ -438,6 +463,8 @@ def extract_commander_obs(
     max_ticks: int = 1,
     attacking_team: int = TEAM_SECURITY,
     tables: SimStaticTables | None = None,
+    round_time_ticks: int | None = None,
+    counterattack_duration_ticks: int | None = None,
 ) -> jax.Array:
     """Extract commander observation, supporting both flat-bot and team-commander views."""
     if team_commander:
@@ -448,6 +475,8 @@ def extract_commander_obs(
             max_ticks=max_ticks,
             attacking_team=attacking_team,
             tables=tables,
+            round_time_ticks=round_time_ticks,
+            counterattack_duration_ticks=counterattack_duration_ticks,
         )
     parts = [full_obs[:, controlled_agent, :]]
     if controlled_mask is not None:

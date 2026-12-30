@@ -210,6 +210,7 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
     assert hp["num_minibatches"] == 8
     assert hp["randomize_stage"] is True
     assert hp["cache_stage_prob"] == pytest.approx(0.0)
+    assert hp["cache_near_spawn_prob"] == pytest.approx(0.0)
     assert hp["attacker_frag_stock_max"] == 0
     assert hp["lower_ent_coef"] == pytest.approx(0.0012)
     assert hp["capture_progress_scale"] == pytest.approx(1.5)
@@ -230,10 +231,13 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
             str(tmp_path / "cache"),
             "--obs-min-std",
             "0.05",
+            "--cache-near-spawn-prob",
+            "0.35",
             "--dry-run",
         ],
     )
     assert rc_std == 0, stderr_std
+    assert plan_std["hyperparams"]["cache_near_spawn_prob"] == pytest.approx(0.35)
     assert plan_std["hyperparams"]["obs_min_std"] == pytest.approx(0.05)
 
     rc_ord, plan_ord, stderr_ord = _run_cli(
@@ -612,6 +616,7 @@ def test_format_exam_entry_includes_combat_diagnostics() -> None:
         damage_dealt_per_episode=320.0,
         episodes=32,
         cache_damage_per_episode=85.0,
+        frags_thrown_per_episode=2.25,
         fire_order_frac=0.14,
         no_vis_fire_frac=0.08,
         loaded_reload_frac=0.03,
@@ -637,6 +642,7 @@ def test_format_exam_entry_includes_combat_diagnostics() -> None:
     )
     scores = entry["scores"]
     assert scores["cache_damage_per_episode"] == pytest.approx(85.0)
+    assert scores["frags_thrown_per_episode"] == pytest.approx(2.25)
     assert scores["fire_order_frac"] == pytest.approx(0.14)
     assert scores["no_vis_fire_frac"] == pytest.approx(0.08)
     assert scores["loaded_reload_frac"] == pytest.approx(0.03)

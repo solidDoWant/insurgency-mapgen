@@ -45,8 +45,10 @@ from mapgen.sim.core.exams import (
     _compute_duel_step_outcome,
     _empty_reload_and_dry_fire_shaping,
     _evaluate_exam_pass,
+    _ExamBatchOut,
     _loaded_reload_flags,
     _median_pitch_from_hist,
+    _metrics_from_batch_out,
     _no_vis_pitch_hist_increment,
     evaluate_policy_on_map,
     make_l0_combat_env_from_map_spec,
@@ -68,6 +70,7 @@ _EXPECTED_SCORE_KEYS: frozenset[str] = frozenset(
         "objectives_per_round",
         "damage_dealt_per_episode",
         "cache_damage_per_episode",
+        "frags_thrown_per_episode",
         "baseline.scripted.win_rate",
         "baseline.scripted.mean_reward",
         "baseline.random.win_rate",
@@ -2204,3 +2207,52 @@ def test_l0_empty_gun_idle_tactical_reload_friendly_fire_and_empty_grenade_costs
         [_EMPTY_GUN_IDLE_COST, 0.0, 0.0],
         atol=1e-6,
     )
+
+
+def test_exam_metrics_tracks_frags_thrown_per_episode(default_map_4: MapSpec) -> None:
+    """CoreExamMetrics summarizes and episode-weight-averages frags_thrown_per_episode."""
+    zeros = jnp.zeros((2,), dtype=jnp.float32)
+    batch_out = _ExamBatchOut(
+        won=zeros,
+        total_reward=zeros,
+        kills=zeros,
+        team_kills=zeros,
+        deaths=zeros,
+        objectives=zeros,
+        damage_dealt=zeros,
+        extreme_pitch_ticks=zeros,
+        alive_ticks=jnp.ones((2,), dtype=jnp.float32),
+        no_vis_extreme_pitch_ticks=zeros,
+        no_vis_alive_ticks=zeros,
+        aim_yaw_error_sum=zeros,
+        aim_pitch_error_sum=zeros,
+        aim_visible_ticks=zeros,
+        empty_mag_reload_ticks=zeros,
+        empty_mag_ticks=zeros,
+        cache_damage=jnp.asarray([100.0, 50.0], dtype=jnp.float32),
+        frags_thrown=jnp.asarray([2.0, 1.0], dtype=jnp.float32),
+    )
+    m1 = _metrics_from_batch_out(batch_out, episodes=2)
+    assert m1.frags_thrown_per_episode == pytest.approx(1.5)
+    m2 = CoreExamMetrics(
+        win_rate=0.0,
+        mean_reward=0.0,
+        kills_per_episode=0.0,
+        deaths_per_episode=0.0,
+        lives_ratio=0.0,
+        objectives_per_round=0.0,
+        damage_dealt_per_episode=0.0,
+        episodes=6,
+        frags_thrown_per_episode=0.5,
+    )
+    agg = _aggregate_exam_metrics([m1, m2])
+    assert agg.frags_thrown_per_episode == pytest.approx((1.5 * 2 + 0.5 * 6) / 8)
+
+    # End-to-end idle exam throws zero frags.
+    idle_m = evaluate_policy_on_map(
+        default_map_4,
+        None,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=20, seed=5),
+        mode="idle",
+    )
+    assert idle_m.frags_thrown_per_episode == pytest.approx(0.0)
