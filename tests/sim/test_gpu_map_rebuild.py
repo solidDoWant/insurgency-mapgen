@@ -6,6 +6,7 @@ import shutil
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +15,22 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 import trimesh
+from scipy.spatial import ConvexHull
 
 from mapgen.cli import main as cli_main
-from mapgen.geometry.collision import CollisionMesh, Solid
+from mapgen.geometry.collision import (
+    OPENING_CELL,
+    CollisionMesh,
+    Openings,
+    Solid,
+    _cell_keys,
+    _empty_rows,
+    both_spans,
+    crack_spans,
+    load_collision_mesh,
+    openings_among,
+    solid_spans,
+)
 from mapgen.model.nav import AreaAttribute
 from mapgen.sim import _hullfield_build as hfb
 from mapgen.sim import borderledges, hullfield, hullroutes, jaxcache, regions, sightfield
@@ -31,7 +45,7 @@ from mapgen.sim.gpu_raytrace import (
     gpu_raytrace_enabled,
     gpu_raytrace_mode,
 )
-from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.map import SimArea, SimEdge, SimMap, build_sim_map, visibility_matrix
 from mapgen.sim.movement import RUN_SPEED
 
 
@@ -744,3 +758,200 @@ def test_concurrent_map_workers_export_matches_serial_byte_for_byte(
         cli_files = sorted(p for p in cli_out.rglob("*") if p.is_file())
         assert [p.name for p in cli_files] == [p.name for p in serial_files]
         assert [p.read_bytes() for p in cli_files] == [p.read_bytes() for p in serial_files]
+
+
+def _synthetic_box_solid_and_mesh(
+    lo: npt.NDArray[np.float64], hi: npt.NDArray[np.float64], *, drop_bottom: bool = False
+) -> tuple[Solid, npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    normals = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=np.float64)
+    dists = np.array([hi[0], -lo[0], hi[1], -lo[1], hi[2], -lo[2]], dtype=np.float64)
+    solid = Solid(normals, dists, lo.astype(np.float64), hi.astype(np.float64))
+    x0, y0, z0 = lo
+    x1, y1, z1 = hi
+    verts = np.array(
+        [
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array(
+        [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ],
+        dtype=np.int64,
+    )
+    if drop_bottom:
+        faces = faces[2:]
+    return solid, verts, faces
+
+
+def test_openings_among_spatial_and_crack_optimizations_match_reference() -> None:
+    """Spatial tiling, axis-box exterior-shell cracks, and span merging match unmerged reference bit-for-bit."""
+    view_solids: list[Solid] = []
+    clip_solids: list[Solid] = []
+    # Two adjacent walls separated by a 0.5-unit crack plus overlapping multi-floor boxes.
+    boxes = [
+        ([0.0, 0.0, 0.0], [128.0, 128.0, 16.0]),
+        ([0.0, 0.0, 16.0], [32.0, 128.0, 96.0]),
+        ([32.5, 0.0, 16.0], [64.0, 128.0, 96.0]),
+        ([16.0, 16.0, 48.0], [80.0, 80.0, 80.0]),
+        ([512.0, 512.0, 0.0], [640.0, 640.0, 64.0]),
+    ]
+    for lo_l, hi_l in boxes:
+        s, _, _ = _synthetic_box_solid_and_mesh(np.array(lo_l), np.array(hi_l))
+        view_solids.append(s)
+    # Add a rotated non-axis-aligned convex prism to exercise the general plane path.
+    ang = np.deg2rad(30.0)
+    rot = np.array([[np.cos(ang), -np.sin(ang), 0.0], [np.sin(ang), np.cos(ang), 0.0], [0.0, 0.0, 1.0]])
+    base_pts = np.array(
+        [[0, 0, 0], [40, 0, 0], [40, 20, 0], [0, 20, 0], [0, 0, 40], [40, 0, 40], [40, 20, 40], [0, 20, 40]],
+        dtype=np.float64,
+    )
+    rot_pts = base_pts @ rot.T + np.array([70.0, 40.0, 16.0])
+    eq = np.unique(ConvexHull(rot_pts).equations.round(9), axis=0)
+    view_solids.append(Solid(eq[:, :3], -eq[:, 3], rot_pts.min(axis=0), rot_pts.max(axis=0)))
+    clip_s, _, _ = _synthetic_box_solid_and_mesh(np.array([28.0, 0.0, 16.0]), np.array([40.0, 64.0, 64.0]))
+    clip_solids.append(clip_s)
+
+    # Cells across two distant tiles to test spatial grouping + canonical key sorting.
+    xs1, ys1 = np.meshgrid(np.arange(-1, 18), np.arange(-1, 18))
+    xs2, ys2 = np.meshgrid(np.arange(63, 81), np.arange(63, 81))
+    cells = np.vstack(
+        [np.column_stack([xs1.ravel(), ys1.ravel()]), np.column_stack([xs2.ravel(), ys2.ravel()])]
+    ).astype(np.int64)
+
+    got = openings_among(view_solids, clip_solids, cells, each=hullroutes._shared_out)
+
+    # Reference: canonical order, unmerged single-chunk solid_spans + full crack_spans (_exclude_self=False).
+    canon = cells[np.argsort(_cell_keys(cells))]
+    side = np.arange(OPENING_CELL)
+    offsets = np.stack(np.meshgrid(side, side, indexing="ij"), axis=-1).reshape(-1, 2).astype(np.float64) + 0.5
+    seen = solid_spans(view_solids, canon, offsets)
+    clipped = solid_spans(clip_solids, canon, offsets)
+    cracks, all_cracks = crack_spans(view_solids, clip_solids, canon, offsets, _exclude_self=False)
+    ref_parts = []
+    for is_clip, spans in (
+        (False, both_spans(seen, cracks)),
+        (True, both_spans(both_spans(seen, clipped), all_cracks)),
+    ):
+        cell_i, low_i, high_i, mask_i = _empty_rows(spans, len(canon), merged=False)
+        ref_parts.append((_cell_keys(canon[cell_i]), low_i, high_i, mask_i, np.full(len(cell_i), is_clip)))
+    expected = Openings(*(np.concatenate(col) for col in zip(*ref_parts, strict=True)))
+
+    np.testing.assert_array_equal(got.keys, expected.keys)
+    np.testing.assert_array_equal(got.low, expected.low)
+    np.testing.assert_array_equal(got.high, expected.high)
+    np.testing.assert_array_equal(got.mask, expected.mask)
+    np.testing.assert_array_equal(got.clip, expected.clip)
+
+
+def test_opening_cells_and_unended_columns_active_parts_match_full_scan() -> None:
+    """Part-filtered `unended_columns` with shared `MeshTriangles` matches full standalone scan exactly."""
+    view_solids = []
+    verts_list = []
+    faces_list = []
+    v_off = 0
+    # Room 1 (dirty: dropped underside), Room 2 far away (clean: closed boxes across multiple floors).
+    specs = [
+        ([32.0, 32.0, 32.0], [160.0, 160.0, 96.0], True),
+        ([32.0, 32.0, 128.0], [160.0, 160.0, 160.0], False),
+        ([1200.0, 1200.0, 0.0], [1400.0, 1400.0, 64.0], False),
+        ([1220.0, 1220.0, 96.0], [1360.0, 1360.0, 144.0], False),
+    ]
+    for lo_l, hi_l, drop in specs:
+        s, v, f = _synthetic_box_solid_and_mesh(np.array(lo_l), np.array(hi_l), drop_bottom=drop)
+        view_solids.append(s)
+        verts_list.append(v)
+        faces_list.append(f + v_off)
+        v_off += len(v)
+
+    mesh = CollisionMesh(np.vstack(verts_list), np.vstack(faces_list))
+    box = np.array([0.0, 0.0, 1500.0, 1500.0])
+    windows = ((-64.0, 256.0), (-64.0, 512.0))
+    solids = (view_solids, [])
+
+    tris = hullfield.mesh_triangles(mesh)
+    cells_fast, active = hullfield.opening_cells_with_parts(mesh, box, windows, solids, triangles=tris)
+    cells_ref = hullfield.opening_cells(mesh, box, windows, solids)
+    np.testing.assert_array_equal(cells_fast, cells_ref)
+    assert any(active)
+    assert not all(active)
+
+    # Before openings are applied, both fast and full unended_columns find the exact same unended columns.
+    left_before_fast = hullfield.unended_columns(
+        mesh, box, windows, solids, triangles=tris, active_parts=active, opening_cell_coords=cells_fast
+    )
+    left_before_ref = hullfield.unended_columns(mesh, box, windows, solids)
+    np.testing.assert_array_equal(left_before_fast, left_before_ref)
+    assert len(left_before_fast) > 0
+
+    # After openings are applied, both report zero unended columns.
+    mesh.openings = openings_among(*solids, cells_fast, each=hullroutes._shared_out)
+    tris_op = replace(tris, mesh=mesh, sight=None if tris.sight is None else replace(tris.sight, mesh=mesh))
+    left_after_fast = hullfield.unended_columns(
+        mesh, box, windows, solids, triangles=tris_op, active_parts=active, opening_cell_coords=cells_fast
+    )
+    left_after_ref = hullfield.unended_columns(mesh, box, windows, solids)
+    np.testing.assert_array_equal(left_after_fast, left_after_ref)
+    assert len(left_after_fast) == 0
+
+
+def test_with_openings_in_process_cache_reuses_exact_result_and_invalidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`with_openings` reuses cached `Openings` on back-to-back calls for the same BSP/mesh/extent."""
+    bsp = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    hullroutes._OPENINGS_CACHE.clear()
+    hullroutes._SOLIDS_CACHE.clear()
+
+    sim = build_sim_map(bsp)
+    mesh = load_collision_mesh(bsp, player_clip=True)
+
+    calls = 0
+    orig_openings_among = hullroutes.openings_among
+
+    def counted_openings_among(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig_openings_among(*args, **kwargs)
+
+    monkeypatch.setattr(hullroutes, "openings_among", counted_openings_among)
+
+    # First call after build_sim_map hits the cache populated inside build_sim_map (identical extent and mesh).
+    opened1 = hullroutes.with_openings(sim, mesh, bsp, None)
+    assert calls == 0
+    assert opened1.openings is not None
+
+    # Second call also hits cache and produces identical openings.
+    opened2 = hullroutes.with_openings(sim, mesh, bsp, None)
+    assert calls == 0
+    assert opened2.openings is not None
+    np.testing.assert_array_equal(opened1.openings.keys, opened2.openings.keys)
+    np.testing.assert_array_equal(opened1.openings.mask, opened2.openings.mask)
+
+    # Clearing cache forces recomputation and produces identical openings.
+    hullroutes._OPENINGS_CACHE.clear()
+    opened3 = hullroutes.with_openings(sim, mesh, bsp, None)
+    assert calls == 1
+    assert opened3.openings is not None
+    np.testing.assert_array_equal(opened1.openings.keys, opened3.openings.keys)
+    np.testing.assert_array_equal(opened1.openings.low, opened3.openings.low)
+    np.testing.assert_array_equal(opened1.openings.high, opened3.openings.high)
+    np.testing.assert_array_equal(opened1.openings.mask, opened3.openings.mask)
+    np.testing.assert_array_equal(opened1.openings.clip, opened3.openings.clip)

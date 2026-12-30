@@ -26,7 +26,9 @@ import logging
 import math
 import multiprocessing
 import os
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
@@ -41,7 +43,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
-from mapgen.geometry.collision import OPENING_CELL, CollisionMesh, map_solids, openings_among
+from mapgen.geometry.collision import OPENING_CELL, CollisionMesh, Openings, Solid, map_solids, openings_among
 from mapgen.sim import boxwalk, hullfield, jaxcache, setuptiming
 from mapgen.sim.doors import player_can_open
 from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK
@@ -1144,7 +1146,7 @@ def _shared_out(work: Callable[[Any, Any], Any], parts: Sequence[Any], given: tu
     from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
 
     if map_workers() <= 1:
-        n_workers = min(hullfield._tile_field_workers(), len(parts))
+        n_workers = min(hullfield._raster_workers(), 4, len(parts))
         if n_workers > 1:
             with ThreadPoolExecutor(max_workers=n_workers) as pool:
                 return list(pool.map(lambda part: work(given, part), parts))
@@ -1156,24 +1158,112 @@ def _as_given(given: Any) -> Any:
     return given
 
 
-def with_openings(sim: SimMap, mesh: CollisionMesh, bsp: Path, models_root: Path | None) -> CollisionMesh:
+_OPENINGS_CACHE_LOCK: Final = threading.Lock()
+_OPENINGS_CACHE_MAX: Final = 4
+_OPENINGS_CACHE: OrderedDict[tuple[Any, ...], Openings] = OrderedDict()
+_SOLIDS_CACHE_MAX: Final = 2
+_SOLIDS_CACHE: OrderedDict[tuple[Any, ...], tuple[list[Solid], list[Solid]]] = OrderedDict()
+
+
+def _bsp_cache_token(bsp: Path, models_root: Path | None) -> tuple[str, int, int, str | None] | None:
+    """Stable file-identity token `(resolved_path, mtime_ns, size, models_root)` for in-process opening reuse."""
+    try:
+        st = bsp.stat()
+    except OSError:
+        return None
+    root_key = None if models_root is None else str(models_root.resolve())
+    return str(bsp.resolve()), st.st_mtime_ns, st.st_size, root_key
+
+
+def _cached_map_solids(
+    bsp: Path, models_root: Path | None, *, bsp_obj: Any | None = None
+) -> tuple[list[Solid], list[Solid]]:
+    """`map_solids` with a tiny bounded in-process LRU so back-to-back calls on the same BSP skip re-parsing."""
+    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415 - only the export reads the BSP
+
+    token = _bsp_cache_token(bsp, models_root)
+    if token is not None:
+        with _OPENINGS_CACHE_LOCK:
+            cached = _SOLIDS_CACHE.get(token)
+            if cached is not None:
+                _SOLIDS_CACHE.move_to_end(token)
+                return cached
+    loaded = open_bsp(bsp) if bsp_obj is None else bsp_obj
+    solids = map_solids(loaded, models_root)
+    if token is not None:
+        with _OPENINGS_CACHE_LOCK:
+            _SOLIDS_CACHE[token] = solids
+            _SOLIDS_CACHE.move_to_end(token)
+            while len(_SOLIDS_CACHE) > _SOLIDS_CACHE_MAX:
+                _SOLIDS_CACHE.popitem(last=False)
+    return solids
+
+
+def with_openings(
+    sim: SimMap,
+    mesh: CollisionMesh,
+    bsp: Path,
+    models_root: Path | None,
+    *,
+    bsp_obj: Any | None = None,
+) -> CollisionMesh:
     """`mesh` of the map at `bsp` with the empty intervals that its fields may open, from the map's brushes and prop
     pieces (`collision.Openings`). A field that still holds a solid that nothing ends is a fault of the build."""
-    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415 - only the export reads the BSP
     from mapgen.sim.sightfield import top_of  # noqa: PLC0415 - builds on the hull field
 
     box, heights = map_extent(sim)
     box += np.array([-1, -1, 1, 1]) * OPENING_CELL
     windows = heights, (heights[0], top_of(heights))
-    solids = map_solids(open_bsp(bsp), models_root)
+    token = _bsp_cache_token(bsp, models_root)
+    cache_key: tuple[Any, ...] | None = None
+    if token is not None:
+        cache_key = (
+            token,
+            tuple(box.tolist()),
+            windows,
+            len(mesh.faces),
+            len(mesh.vertices),
+            int(mesh.clip_faces.sum()),
+            int(mesh.sheet_faces.sum()),
+            int(mesh.see_through_faces.sum()),
+            int(mesh.no_floor_faces.sum()),
+        )
+        with _OPENINGS_CACHE_LOCK:
+            cached_openings = _OPENINGS_CACHE.get(cache_key)
+            if cached_openings is not None:
+                _OPENINGS_CACHE.move_to_end(cache_key)
+                opened = copy.copy(mesh)
+                opened.walked = walked_areas(sim)
+                opened.openings = cached_openings
+                return opened
+
+    solids = _cached_map_solids(bsp, models_root, bsp_obj=bsp_obj)
     opened = copy.copy(mesh)
     opened.walked = walked_areas(sim)
-    opened.openings = openings_among(*solids, hullfield.opening_cells(mesh, box, windows, solids), each=_shared_out)
-    left = hullfield.unended_columns(opened, box, windows, solids)
+    triangles = hullfield.mesh_triangles(mesh)
+    cells, active_parts = hullfield.opening_cells_with_parts(mesh, box, windows, solids, triangles=triangles)
+    opened.openings = openings_among(*solids, cells, each=_shared_out)
+    opened_sight = None if triangles.sight is None else replace(triangles.sight, mesh=opened)
+    opened_triangles = replace(triangles, mesh=opened, sight=opened_sight)
+    left = hullfield.unended_columns(
+        opened,
+        box,
+        windows,
+        solids,
+        triangles=opened_triangles,
+        active_parts=active_parts,
+        opening_cell_coords=cells,
+    )
     if len(left):
         raise HullLinksError(
             f"{sim.map_name}: nothing ends a solid of a field in {len(left)} columns, the first {left[:3].tolist()}"
         )
+    if cache_key is not None:
+        with _OPENINGS_CACHE_LOCK:
+            _OPENINGS_CACHE[cache_key] = opened.openings
+            _OPENINGS_CACHE.move_to_end(cache_key)
+            while len(_OPENINGS_CACHE) > _OPENINGS_CACHE_MAX:
+                _OPENINGS_CACHE.popitem(last=False)
     return opened
 
 

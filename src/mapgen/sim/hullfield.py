@@ -116,6 +116,7 @@ from mapgen.sim._hullfield_build import (
     hits_over_many,
     mesh_triangles,
     opening_cells,  # noqa: F401
+    opening_cells_with_parts,  # noqa: F401
     sheet_columns,  # noqa: F401
     sight_triangles,  # noqa: F401
     solid_stretches,  # noqa: F401

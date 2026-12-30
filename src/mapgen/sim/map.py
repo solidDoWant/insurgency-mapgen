@@ -728,36 +728,47 @@ def build_sim_map(
     nav_bytes = (bsp_path.with_suffix(".nav") if nav_path is None else nav_path).read_bytes()
     nav = read_nav(nav_bytes)
     script = read_map_script(bsp_path.with_suffix(".txt") if script_path is None else script_path, name)
-    entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
+    from mapgen.geometry.collision import _packs_models  # noqa: PLC0415 - internal check for packed prop reuse
+    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415 - reuse one opened BSP across build steps
+
+    world = open_bsp(bsp_path)
+    world.read()
+    entities = merge_script_entities(read_bsp_entities(bsp_path, name, bsp=world), script)
     objectives = build_objective_graph(entities, script, nav)
     from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415 - ground builds on this module
 
     # The ground, the added links and the sight of a stand-in area: players walk on props and player clip, and
     # props stop sight (player clip does not).
-    clip_mesh = load_collision_mesh(bsp_path, models_folder(bsp_path, models_root), player_clip=True)
+    models_dir = models_folder(bsp_path, models_root)
+    clip_mesh = load_collision_mesh(bsp_path, models_dir, player_clip=True, bsp=world)
     grounded, _ = snap_to_ground(
         sim_map_from_parts(name, nav, objectives, bsp_path, hashlib.sha256(nav_bytes).hexdigest()), clip_mesh
     )
     sim = with_broken_areas(
         grounded,
         objectives,
-        *bsp_brush_reader(bsp_path),
+        *bsp_brush_reader(bsp_path, bsp=world),
     )
     ladders = read_ladders(bsp_path)
     match_nav_ladders(ladders, nav)
-    # Light is cast without the props (see `mapgen.sim.lighting`).
-    lit = with_lighting(sim, BSP(bsp_path), load_collision_mesh(bsp_path))
-    lit = with_fog(replace(lit, doors=read_doors(bsp_path, nav)), bsp_path)
-    from mapgen.sim.hullroutes import with_openings  # noqa: PLC0415 - builds on this module
+    from mapgen.sim.hullroutes import with_faces, with_openings  # noqa: PLC0415 - builds on this module
     from mapgen.sim.inferlinks import with_inferred_walk_links  # noqa: PLC0415 - builds on this module
     from mapgen.sim.reach import with_reachable_objectives  # noqa: PLC0415 - reach builds on this module
 
-    opened = with_openings(lit, clip_mesh, bsp_path, models_folder(bsp_path, models_root))
+    # Light is cast without the props (see `mapgen.sim.lighting`). When the BSP packs no models of its own,
+    # dropping props and clip faces from `clip_mesh` yields the exact same sight mesh without rebuilding it.
+    light_mesh = (
+        load_collision_mesh(bsp_path, bsp=world)
+        if _packs_models(world)
+        else with_faces(clip_mesh, ~clip_mesh.prop_faces & ~clip_mesh.clip_faces)
+    )
+    lit = with_lighting(sim, world, light_mesh)
+    lit = with_fog(replace(lit, doors=read_doors(bsp_path, nav)), bsp_path)
+    opened = with_openings(lit, clip_mesh, bsp_path, models_dir, bsp_obj=world)
     linked = with_inferred_walk_links(lit, opened)
-    world = BSP(bsp_path)
     surfaces = reachable_surfaces(clip_mesh, nav, hurt_volumes(world), OutsideWorld(world.vis_tree()))
     built = with_climbs(with_reachable_objectives(linked, clip_mesh), ladders, surfaces)
-    return with_water(built, [(w.low, w.high) for w in water_volumes(BSP(bsp_path))])
+    return with_water(built, [(w.low, w.high) for w in water_volumes(world)])
 
 
 def _finite(values: object, size: int) -> tuple[float, ...] | None:

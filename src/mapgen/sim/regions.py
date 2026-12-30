@@ -1177,6 +1177,7 @@ def _export_one(
     hull_links: bool,
     game_dir: Path | None,
     missing_models: bool = False,
+    models_checked: bool = False,
 ) -> tuple[str, list[Path], list[str], list[tuple[str, float]], int]:
     """Export one map: the files written, the export check's failures, the seconds each part took and the most memory
     (bytes) this process has held."""
@@ -1197,7 +1198,7 @@ def _export_one(
 
     mesh_path = _map_file(out, name, MESH_SUFFIX)
     check_path = _map_file(out, name, CHECK_SUFFIX)
-    if not missing_models:
+    if not missing_models and not models_checked:
         _refuse_missing_models(corpus, {name: bsp})
     sim, mesh = _outside_source(bsp, corpus, game_dir) if is_outside else _corpus_source(corpus, name, game_dir)
     lap("read map")
@@ -1231,11 +1232,11 @@ def _export_one(
 
 
 # A map's arguments for `_export_one`, in its order.
-_ExportItem = tuple[Path, Path, str, Path, bool, bool, Path | None, bool]
+_ExportItem = tuple[Path, Path, str, Path, bool, bool, Path | None, bool, bool]
 
 
 def _export_item(item: _ExportItem) -> tuple[str, list[Path], list[str], list[tuple[str, float]], int]:
-    corpus, out, name, bsp, is_outside, hull_links, game_dir, missing_models = item
+    corpus, out, name, bsp, is_outside, hull_links, game_dir, missing_models, models_checked = item
     return _export_one(
         corpus,
         out,
@@ -1245,6 +1246,7 @@ def _export_item(item: _ExportItem) -> tuple[str, list[Path], list[str], list[tu
         hull_links=hull_links,
         game_dir=game_dir,
         missing_models=missing_models,
+        models_checked=models_checked,
     )
 
 
@@ -1381,9 +1383,10 @@ def export_sources(
         outside[name] = bsp
     bsps.update(outside)
     names_sorted = sorted(bsps)
+    checked_bsps = {name for name, bsp in bsps.items() if bsp.is_file()}
     if not missing_models:
         # A map that is not there is named by its own export.
-        _refuse_missing_models(corpus, {name: bsp for name, bsp in bsps.items() if bsp.is_file()})
+        _refuse_missing_models(corpus, {name: bsps[name] for name in checked_bsps})
     jaxcache.configure()
     threads = resolve_map_workers(len(names_sorted), map_workers=map_workers, jobs=jobs)
     if threads > 1 or (map_workers == 1 and jobs is None):
@@ -1391,7 +1394,17 @@ def export_sources(
     else:
         processes, device = export_pool(len(names_sorted), jobs, uses_device=hull_links)
     work = {
-        name: (corpus, out, name, bsps[name], name in outside, hull_links, game_dir, missing_models)
+        name: (
+            corpus,
+            out,
+            name,
+            bsps[name],
+            name in outside,
+            hull_links,
+            game_dir,
+            missing_models,
+            name in checked_bsps,
+        )
         for name in names_sorted
     }
     started = time.monotonic()
