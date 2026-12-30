@@ -290,8 +290,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--pickup-order-prob",
         type=float,
-        default=0.0,
-        help="Probability of pickup orders during L0 training (default: 0.0).",
+        default=0.15,
+        help="Probability of pickup orders during L0 training (default: 0.15).",
     )
     parser.add_argument("--map-rotate-every", type=int, default=10, help="Rotate map every N iterations (default: 10).")
     parser.add_argument("--checkpoint-every", type=int, default=50, help="Checkpoint cadence in steps (default: 50).")
@@ -411,6 +411,7 @@ def _train_l0_curriculum_pass(
         _resolve_train_rl_config,
         _run_training_loop,
         _set_stage_phase,
+        _wrap_pickup_metrics,
         _write_stages_status,
         apply_reload_log_std_override,
     )
@@ -428,7 +429,8 @@ def _train_l0_curriculum_pass(
 
     map_specs = list(fit_specs)
     num_maps = len(map_specs)
-    rl_cfg = _resolve_train_rl_config("level0", active_cfg, map_specs[0].config.caps, track_pickups=False)
+    track_pickups = active_cfg.pickup_order_prob > 0.0
+    rl_cfg = _resolve_train_rl_config("level0", active_cfg, map_specs[0].config.caps, track_pickups=track_pickups)
     k_init, loop_key = jax.random.split(jax.random.key(active_cfg.seed), 2)
 
     env_specs: list[Any] = []
@@ -455,6 +457,10 @@ def _train_l0_curriculum_pass(
             randomize_team_sizes=stage.randomize_team_sizes,
             scatter_enemies=stage.scatter_enemies,
             max_contact_delay_ticks=stage.max_contact_delay_ticks,
+            pickup_order_prob=active_cfg.pickup_order_prob,
+            pickup_grenade_prob=active_cfg.pickup_grenade_prob,
+            pickup_spawn_radius=active_cfg.pickup_spawn_radius,
+            pickup_reward=active_cfg.pickup_reward,
         )
         if active_cfg.include_l1_directive:
             es_i, rfn_i, sfn_i = wrap_level0_env_with_synthetic_directives(
@@ -466,6 +472,8 @@ def _train_l0_curriculum_pass(
                 directive_renew_ticks=active_cfg.directive_renew_ticks,
                 directive_dropout_prob=stage.directive_dropout_prob,
             )
+        if track_pickups:
+            rfn_i, sfn_i = _wrap_pickup_metrics(rfn_i, sfn_i, active_cfg.batch_size)
         env_specs.append(es_i)
         reset_fns.append(rfn_i)
         step_fns.append(sfn_i)
@@ -544,7 +552,7 @@ def _train_l0_curriculum_pass(
                 obs_width=obs_width,
                 act_width=act_width,
                 ckpt_extra_meta=ckpt_extra_meta,
-                track_pickups=False,
+                track_pickups=track_pickups,
                 heartbeat=beat,
             )
             last_step = end_step
@@ -652,7 +660,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 num_rays=args.num_rays,
                 max_ticks=stage.max_ticks,
                 seed=args.seed + pass_idx,
-                pickup_order_prob=0.0,
+                pickup_order_prob=args.pickup_order_prob,
                 checkpoint_every=args.checkpoint_every,
                 resume_from=resume_from,
                 randomize_round_clock=False,

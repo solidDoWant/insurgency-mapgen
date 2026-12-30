@@ -911,7 +911,9 @@ def _resolve_train_rl_config(
         if (level == "level1" and cfg.lower_checkpoint is not None)
         else (PICKUP_ACTION_DIM if track_pickups else FLAT_ACTION_DIM)
     )
-    if track_pickups:
+    if track_pickups and level == "level0" and cfg.include_l1_directive:
+        expected_obs_width = pickup_order_obs_dim(primary_caps) + L1_DIRECTIVE_DIM
+    elif track_pickups:
         expected_obs_width = pickup_order_obs_dim(primary_caps)
     elif level == "level0" and cfg.include_l1_directive:
         expected_obs_width = l0_obs_dim(primary_caps) + L1_DIRECTIVE_DIM

@@ -2,14 +2,30 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim.core.adapters import (
+    FLAT_ACTION_DIM,
+    PICKUP_ACTION_DIM,
+    PICKUP_ORDER_OBS_DIM,
+    pickup_order_obs_dim,
+)
 from mapgen.sim.core.ballistics import CombatAction, default_ballistics_tables
+from mapgen.sim.core.checkpoint import load_core_policy
 from mapgen.sim.core.exams import make_l0_combat_env_from_map_spec
 from mapgen.sim.core.explosives import ORD_NONE, OrdnanceAction
+from mapgen.sim.core.hierarchy import (
+    L1_DIRECTIVE_DIM,
+    _align_lower_obs,
+    eval_frozen_policy_single,
+    make_level1_hierarchical_env,
+    validate_lower_policy_obs_dim,
+)
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.movement import MoveAction, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
@@ -23,7 +39,8 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     bucket_caps_for,
 )
-from mapgen.sim.core.step import SimAction
+from mapgen.sim.core.step import SimAction, idle_sim_action, l0_obs_dim, obs_dim
+from mapgen.sim.core.train_runner import CoreTrainConfig, train_level0_core
 from mapgen.sim.env_contract import PRNGKey
 
 
@@ -385,3 +402,162 @@ def test_negative_max_contact_delay_ticks_raises() -> None:
     spec = _make_ring_combat_map_spec()
     with pytest.raises(ValueError, match="max_contact_delay_ticks"):
         make_l0_combat_env_from_map_spec(spec, max_contact_delay_ticks=-1)
+
+
+def _idle_npc_policy(
+    key: PRNGKey,
+    state: SimState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    rules: ObjectiveRules | None = None,
+) -> SimAction:
+    """Idle NPC policy so pickup reward assertions are isolated from combat deaths."""
+    del key, tables, config, rules
+    batch_size, num_agents = state.agents.alive.shape
+    return idle_sim_action(batch_size, num_agents)
+
+
+def test_combat_env_pickup_orders_obs_action_reward_and_metrics() -> None:
+    """make_l0_combat_env_from_map_spec appends pickup obs/action and rewards completed pickups."""
+    spec = _make_ring_combat_map_spec(num_agents=8, num_areas=8, num_rays=8)
+    caps = spec.config.caps
+    batch_size = 16
+
+    # Default pickup_order_prob=0.0 keeps obs/action unchanged and pickups=None.
+    env_spec_off, reset_off, _ = make_l0_combat_env_from_map_spec(spec, batch_size=batch_size, max_ticks=32)
+    assert env_spec_off.obs_spec.shape == (l0_obs_dim(caps),)
+    assert env_spec_off.action_spec.shape == (FLAT_ACTION_DIM,)
+    st_off, _ = reset_off(jax.random.PRNGKey(0), spec.tables)
+    assert st_off.pickups is None
+
+    # Validation checks mirror make_level0_env.
+    with pytest.raises(ValueError, match="pickup_order_prob"):
+        make_l0_combat_env_from_map_spec(spec, pickup_order_prob=1.5)
+    with pytest.raises(ValueError, match="pickup_spawn_radius"):
+        make_l0_combat_env_from_map_spec(spec, pickup_order_prob=0.5, pickup_spawn_radius=-1.0)
+
+    # Fractional pickup_order_prob=0.5 appends pickup obs (+PICKUP_ORDER_OBS_DIM) and action (+1).
+    env_spec_half, reset_half, _ = make_l0_combat_env_from_map_spec(
+        spec,
+        batch_size=32,
+        max_ticks=32,
+        pickup_order_prob=0.5,
+        auto_reset=False,
+    )
+    assert env_spec_half.obs_spec.shape == (pickup_order_obs_dim(caps),)
+    assert env_spec_half.action_spec.shape == (PICKUP_ACTION_DIM,)
+    st_half, obs_half = reset_half(jax.random.PRNGKey(1), spec.tables)
+    assert st_half.pickups is not None
+    ordered_count = int(jnp.sum(st_half.pickups.order_active))
+    assert 0 < ordered_count < 32
+    assert obs_half.shape == (32, pickup_order_obs_dim(caps))
+
+    # Full pickup_order_prob=1.0 with spawn_radius=0.0 and idle NPCs: pressing pickup completes and rewards once.
+    env_spec, reset_fn, step_fn = make_l0_combat_env_from_map_spec(
+        spec,
+        batch_size=batch_size,
+        max_ticks=64,
+        auto_reset=False,
+        npc_policy=_idle_npc_policy,
+        pickup_order_prob=1.0,
+        pickup_grenade_prob=1.0,
+        pickup_spawn_radius=0.0,
+        pickup_reward=1.5,
+    )
+    assert env_spec.obs_spec.shape == (pickup_order_obs_dim(caps),)
+    assert env_spec.action_spec.shape == (PICKUP_ACTION_DIM,)
+
+    j_reset = jax.jit(reset_fn)
+    j_step = jax.jit(step_fn)
+    st0, obs0 = j_reset(jax.random.PRNGKey(11), spec.tables)
+    assert st0.pickups is not None
+    tail0 = np.asarray(obs0[:, -PICKUP_ORDER_OBS_DIM:])
+    assert np.allclose(tail0[:, 0], 1.0)
+    assert np.allclose(tail0[:, 4], 1.0)
+    assert np.allclose(tail0[:, 6], 1.0)
+
+    no_pickup = jnp.zeros((batch_size, PICKUP_ACTION_DIM), dtype=jnp.float32)
+    st1, out1 = j_step(jax.random.PRNGKey(12), st0, no_pickup, spec.tables)
+    assert bool(jnp.all(out1.info["pickup_ordered"]))
+    assert not bool(jnp.any(out1.info["pickup_completed"]))
+    assert bool(jnp.all(out1.info["pickup_active"]))
+
+    do_pickup = jnp.zeros((batch_size, PICKUP_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_ACTION_DIM].set(1.0)
+    st2, out2 = j_step(jax.random.PRNGKey(13), st1, do_pickup, spec.tables)
+    assert bool(jnp.all(out2.info["pickup_completed"]))
+    assert bool(jnp.all(out2.info["pickup_grenade_completed"]))
+    assert not bool(jnp.any(out2.info["pickup_active"]))
+    np.testing.assert_allclose(np.asarray(out2.obs[:, -PICKUP_ORDER_OBS_DIM:]), 0.0)
+    # Reward includes +1.5 pickup bonus compared to the no-pickup tick.
+    assert float(jnp.mean(out2.reward - out1.reward)) >= 1.4
+
+    # Subsequent pickup press yields no double-completion.
+    _, out3 = j_step(jax.random.PRNGKey(14), st2, do_pickup, spec.tables)
+    assert not bool(jnp.any(out3.info["pickup_completed"]))
+
+
+def test_l0_checkpoint_with_pickup_and_directive_loads_under_l1(tmp_path: Path) -> None:
+    """An L0 checkpoint trained with pickup_order_prob > 0 + include_l1_directive loads cleanly under L1."""
+    spec = _make_ring_combat_map_spec(num_agents=4, num_areas=8, num_rays=8)
+    caps = spec.config.caps
+    cfg = CoreTrainConfig(
+        iterations=1,
+        batch_size=2,
+        horizon=2,
+        hidden_dim=16,
+        num_minibatches=1,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        decision_stride=1,
+        include_l1_directive=True,
+        pickup_order_prob=0.5,
+        max_ticks=8,
+        seed=23,
+    )
+    res = train_level0_core(spec, tmp_path / "l0_pickup_dir", cfg)
+    assert res.checkpoint_path is not None
+    policy = load_core_policy(res.checkpoint_path)
+
+    expected_dim = pickup_order_obs_dim(caps) + L1_DIRECTIVE_DIM
+    assert validate_lower_policy_obs_dim(policy, caps) == expected_dim
+
+    # Verify _align_lower_obs places zeroed pickup features BEFORE the L1 directive suffix.
+    raw_full = jnp.ones((2, obs_dim(caps)), dtype=jnp.float32)
+    directive_suf = jnp.full((2, L1_DIRECTIVE_DIM), 3.0, dtype=jnp.float32)
+    aligned = _align_lower_obs(raw_full, expected_dim, suffix=directive_suf, allow_pickup_pad=True)
+    assert aligned.shape == (2, expected_dim)
+    l0_w = l0_obs_dim(caps)
+    np.testing.assert_allclose(np.asarray(aligned[:, :l0_w]), 1.0)
+    np.testing.assert_allclose(np.asarray(aligned[:, l0_w : l0_w + PICKUP_ORDER_OBS_DIM]), 0.0)
+    np.testing.assert_allclose(np.asarray(aligned[:, l0_w + PICKUP_ORDER_OBS_DIM :]), 3.0)
+
+    # Verify frozen single-step eval and L1 hierarchy env run cleanly with this L0 checkpoint.
+    act, next_h = eval_frozen_policy_single(
+        policy,
+        raw_full,
+        jnp.zeros((2, 16), dtype=jnp.float32),
+        jnp.zeros((2,), dtype=jnp.bool_),
+        suffix=directive_suf,
+    )
+    assert act.shape == (2, PICKUP_ACTION_DIM)
+    assert next_h.shape == (2, 16)
+    assert np.all(np.isfinite(np.asarray(act)))
+
+    l1_spec, l1_reset, l1_step = make_level1_hierarchical_env(
+        spec.tables,
+        spec.config,
+        lower_policy=policy,
+        rules=spec.rules,
+        batch_size=2,
+        max_ticks=8,
+        decision_stride=2,
+        auto_reset=False,
+    )
+    st, obs = l1_reset(jax.random.PRNGKey(31), spec.tables)
+    l1_act = jnp.zeros((2, l1_spec.action_spec.shape[0]), dtype=jnp.float32)
+    _, out = l1_step(jax.random.PRNGKey(32), st, l1_act, spec.tables)
+    assert obs.shape[0] == 2
+    assert np.all(np.isfinite(np.asarray(out.obs)))
+    assert np.all(np.isfinite(np.asarray(out.reward)))

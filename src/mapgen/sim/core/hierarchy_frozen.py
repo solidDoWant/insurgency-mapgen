@@ -180,7 +180,8 @@ def _align_lower_obs(
             if comb_dim == target_dim:
                 return combined
             if comb_dim + PICKUP_ORDER_OBS_DIM == target_dim and (not dropped_macro or allow_pickup_pad):
-                return jnp.pad(combined, [(0, 0)] * (combined.ndim - 1) + [(0, PICKUP_ORDER_OBS_DIM)])
+                zeros = jnp.zeros((*base.shape[:-1], PICKUP_ORDER_OBS_DIM), dtype=jnp.float32)
+                return jnp.concatenate([base, zeros, suf_f], axis=-1)
         if require_suffix:
             suf_dim = int(suf_f.shape[-1])
             raise ValueError(
