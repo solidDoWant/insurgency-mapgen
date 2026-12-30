@@ -576,28 +576,34 @@ def scripted_flat_action_from_obs(
     switch_val = jnp.zeros((batch_size,), dtype=jnp.float32)
     light_val = jnp.full((batch_size,), -1.0, dtype=jnp.float32)
 
-    out = jnp.stack(
-        [
-            move_xy[..., 0],
-            move_xy[..., 1],
-            yaw_norm,
-            pitch_norm,
-            stance_val,
-            lean_val,
-            sprint_val,
-            jump_val,
-            slide_val,
-            fire_val,
-            reload_val,
-            sights_val,
-            throw_val,
-            det_val,
-            switch_val,
-            light_val,
-        ],
-        axis=-1,
-    )
-    return jnp.clip(out, jnp.float32(-1.0), jnp.float32(1.0)).astype(jnp.float32)
+    base = jnp.clip(
+        jnp.stack(
+            [
+                move_xy[..., 0],
+                move_xy[..., 1],
+                yaw_norm,
+                pitch_norm,
+                stance_val,
+                lean_val,
+                sprint_val,
+                jump_val,
+                slide_val,
+                fire_val,
+                reload_val,
+                sights_val,
+                throw_val,
+                det_val,
+                switch_val,
+                light_val,
+            ],
+            axis=-1,
+        ),
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    ).astype(jnp.float32)
+    ord_dim = FLAT_ACTION_DIM - base.shape[-1]
+    ord_none_onehot = jnp.zeros((batch_size, ord_dim), dtype=jnp.float32).at[:, 0].set(jnp.float32(1.0))
+    return jnp.concatenate([base, ord_none_onehot], axis=-1)
 
 
 def make_scripted_sim_policy(
