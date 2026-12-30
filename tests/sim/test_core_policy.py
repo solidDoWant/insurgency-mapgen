@@ -128,6 +128,8 @@ def save_model(
     seed: int = 0,
     *,
     sizes: tuple[int, int] | None = None,
+    pickup_order_prob: float = 0.0,
+    bias: float = 0.0,
 ) -> Path:
     """A tiny untrained model in core's own format."""
     inputs, outputs = (PLAIN if level == "level0" else L1_PLAIN) if sizes is None else sizes
@@ -139,6 +141,7 @@ def save_model(
         ENV, obs_spec=replace(ENV.obs_spec, shape=(inputs,)), action_spec=replace(ENV.action_spec, shape=(outputs,))
     )
     state = init_train_state(jax.random.key(seed), env, reset, None, TrainerConfig(hidden_dim=8, action_dist=dist))
+    state = state._replace(params=state.params._replace(pi_b=state.params.pi_b + bias))
     # Inputs whose mean in the training is not 0, as after a real run.
     mean = jnp.linspace(-0.5, 0.5, inputs)
     state = state._replace(obs_stats=state.obs_stats._replace(mean=mean, var=jnp.full(inputs, 0.25)))
@@ -148,7 +151,7 @@ def save_model(
         level=level,
         obs_dim=inputs,
         action_dim=outputs,
-        config=CoreTrainConfig(num_rays=RAYS, hidden_dim=8, action_dist=dist),
+        config=CoreTrainConfig(num_rays=RAYS, hidden_dim=8, action_dist=dist, pickup_order_prob=pickup_order_prob),
         step=1,
         prng_key=jax.random.key(1),
         extra_meta=extra,

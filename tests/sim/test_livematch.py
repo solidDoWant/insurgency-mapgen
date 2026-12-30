@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mapgen.build.core_policy import load_core_model
+from mapgen.sim import livematch
+from mapgen.sim.core.hierarchy import L1_DIRECTIVE_DIM
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.livematch import METRICS, LiveMatchError, Round, compare, game_round, game_rounds, simulate, table_text
 from mapgen_trace.record import SAMPLE_SECONDS
@@ -102,20 +105,36 @@ def spec() -> MapSpec:
     return corridor._replace(rules=replace(corridor.rules, round_time_ticks=60))
 
 
-@pytest.mark.parametrize(
-    "player", ["scripted", "level0", "level1 above level0", "level1 above level0 with pick-up orders"]
-)
-def test_the_simulator_plays_rounds_to_their_end(spec: MapSpec, tmp_path: Path, player: str) -> None:
+# The inputs and outputs of the level-0 model under level 1.
+LOWER = {
+    "level1 above level0": PLAIN,
+    "level1 above level0 with pick-up orders": PICKUP,
+    "level1 above level0 with a directive": (PLAIN[0] + L1_DIRECTIVE_DIM, PLAIN[1]),
+    "level1 above level0 with pick-up orders and a directive": (PICKUP[0] + L1_DIRECTIVE_DIM, PICKUP[1]),
+}
+
+
+@pytest.mark.parametrize("player", ["scripted", "level0", *LOWER])
+def test_the_simulator_plays_rounds_to_their_end(
+    spec: MapSpec, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, player: str
+) -> None:
+    project, directed = livematch.project_l1_directive_obs, []
+
+    def spy(*arguments: Any) -> Any:
+        directed.append(True)
+        return project(*arguments)
+
+    monkeypatch.setattr(livematch, "project_l1_directive_obs", spy)
     model = None
     if player == "level0":
         model = load_core_model(save_model(tmp_path / "m", {"stride": 1}, level="level0"))
     elif player != "scripted":
         save_model(tmp_path / "m", {"stride": 6, "lower_checkpoint": "l0"})
-        sizes = PICKUP if "pick-up" in player else PLAIN
-        save_model(tmp_path / "m" / "lower", {"stride": 1}, level="level0", seed=1, sizes=sizes)
+        save_model(tmp_path / "m" / "lower", {"stride": 1}, level="level0", seed=1, sizes=LOWER[player])
         model = load_core_model(tmp_path / "m")
         assert model.lower is not None
     played = simulate(spec, model, attackers=1, defenders=2, rounds=3)
+    assert bool(directed) == ("a directive" in player), "level 0 gets the directive that it reads"
     assert len(played.rounds) == 3
     assert (played.attackers, played.defenders) == (1, 2)
     longest = spec.rules.round_time_ticks * spec.rules.num_stages * spec.config.dt
