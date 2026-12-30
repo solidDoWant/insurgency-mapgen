@@ -211,6 +211,8 @@ class CoreTrainConfig:
     directive_renew_ticks: int = 0
     unfreeze_lower_lr_scale: float = 0.0
     aim_obs_noise_scale: float = 0.0
+    action_mean_hinge_coef: float = 0.0
+    action_mean_hinge_limit: float = 2.0
 
     def _validate_hierarchy(self) -> None:
         if not (0.0 <= self.partial_control_prob <= 1.0):
@@ -229,6 +231,10 @@ class CoreTrainConfig:
             raise ValueError(f"reload_log_std must be finite, got {self.reload_log_std}")
         if not math.isfinite(self.aim_obs_noise_scale) or self.aim_obs_noise_scale < 0.0:
             raise ValueError(f"aim_obs_noise_scale must be finite and >= 0.0, got {self.aim_obs_noise_scale}")
+        if not math.isfinite(self.action_mean_hinge_coef) or self.action_mean_hinge_coef < 0.0:
+            raise ValueError(f"action_mean_hinge_coef must be finite and >= 0.0, got {self.action_mean_hinge_coef}")
+        if not math.isfinite(self.action_mean_hinge_limit) or self.action_mean_hinge_limit < 0.0:
+            raise ValueError(f"action_mean_hinge_limit must be finite and >= 0.0, got {self.action_mean_hinge_limit}")
         if self.obs_min_std is not None:
             validate_obs_min_std(self.obs_min_std)
 
@@ -315,6 +321,8 @@ class CoreTrainConfig:
             obs_min_std=resolved_min_std,
             action_init_bias=resolved_bias,
             binary_action_indices=binary_indices,
+            action_mean_hinge_coef=self.action_mean_hinge_coef,
+            action_mean_hinge_limit=self.action_mean_hinge_limit,
         )
 
 

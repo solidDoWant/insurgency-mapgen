@@ -25,6 +25,8 @@ class PPOHyperParams:
     num_epochs: int = 4
     max_grad_norm: float = 0.5
     use_bf16: bool = False
+    action_mean_hinge_coef: float = 0.0
+    action_mean_hinge_limit: float = 2.0
 
 
 class PPOBatch(NamedTuple):

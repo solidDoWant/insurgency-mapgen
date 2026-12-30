@@ -74,6 +74,7 @@ class L0CurriculumPass:
     low_ammo_prob: float = 0.3
     long_range_prob: float = 0.3
     pitch_stop_prob: float = 0.0
+    directive_dropout_prob: float = 0.0
 
     def to_dict(self, *, pass_num: int) -> dict[str, Any]:
         """Serialize this curriculum pass for ``--dry-run`` plans and summary JSON."""
@@ -98,6 +99,7 @@ class L0CurriculumPass:
             "low_ammo_prob": float(self.low_ammo_prob),
             "long_range_prob": float(self.long_range_prob),
             "pitch_stop_prob": float(self.pitch_stop_prob),
+            "directive_dropout_prob": float(self.directive_dropout_prob),
         }
 
 
@@ -122,6 +124,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         low_ammo_prob=0.25,
         long_range_prob=0.0,
         pitch_stop_prob=0.0,
+        directive_dropout_prob=0.0,
     ),
     L0CurriculumPass(
         name="ramp",
@@ -143,6 +146,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         low_ammo_prob=0.25,
         long_range_prob=0.20,
         pitch_stop_prob=0.20,
+        directive_dropout_prob=0.20,
     ),
     L0CurriculumPass(
         name="combat_mid",
@@ -164,6 +168,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         low_ammo_prob=0.45,
         long_range_prob=0.35,
         pitch_stop_prob=0.35,
+        directive_dropout_prob=0.20,
     ),
     L0CurriculumPass(
         name="combat_full",
@@ -185,6 +190,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         low_ammo_prob=0.50,
         long_range_prob=0.45,
         pitch_stop_prob=0.40,
+        directive_dropout_prob=0.20,
     ),
     L0CurriculumPass(
         name="polish",
@@ -206,6 +212,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         low_ammo_prob=0.45,
         long_range_prob=0.45,
         pitch_stop_prob=0.40,
+        directive_dropout_prob=0.20,
     ),
 )
 
@@ -307,6 +314,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional override for pi_log_std[10] (reload action log_std) on init or resume (default: None).",
     )
+    parser.add_argument(
+        "--action-mean-hinge-coef",
+        type=float,
+        default=0.01,
+        help="Quadratic hinge penalty coefficient on pre-tanh continuous action means (default: 0.01).",
+    )
     return parser
 
 
@@ -349,6 +362,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "pickup_order_prob": float(args.pickup_order_prob),
             "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
             "reload_log_std": float(args.reload_log_std) if args.reload_log_std is not None else None,
+            "action_mean_hinge_coef": float(args.action_mean_hinge_coef),
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),
@@ -450,6 +464,7 @@ def _train_l0_curriculum_pass(
                 controlled_agent=active_cfg.controlled_agent,
                 auto_reset=True,
                 directive_renew_ticks=active_cfg.directive_renew_ticks,
+                directive_dropout_prob=stage.directive_dropout_prob,
             )
         env_specs.append(es_i)
         reset_fns.append(rfn_i)
@@ -647,6 +662,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 directive_renew_ticks=args.directive_renew_ticks,
                 obs_min_std=args.obs_min_std,
                 reload_log_std=args.reload_log_std if pass_idx == 0 else None,
+                action_mean_hinge_coef=args.action_mean_hinge_coef,
             )
             result = _train_l0_curriculum_pass(fit_specs, out_dir, cfg, stage)
             fixed_directive = bool(args.include_l1_directive)
@@ -675,6 +691,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 directive_renew_ticks=args.directive_renew_ticks,
                 obs_min_std=args.obs_min_std,
                 reload_log_std=args.reload_log_std if pass_idx == 0 else None,
+                action_mean_hinge_coef=args.action_mean_hinge_coef,
             )
             result = train_level0_core(fit_specs, out_dir, cfg)
             fixed_directive = bool(args.include_l1_directive)

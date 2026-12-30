@@ -97,6 +97,22 @@ class TrainerConfig:
     log_std_max: float = 0.5
     action_init_bias: tuple[float, ...] | None = None
     binary_action_indices: tuple[int, ...] = ()
+    action_mean_hinge_coef: float = 0.0
+    action_mean_hinge_limit: float = 2.0
+
+    def _validate_action_config(self) -> None:
+        if self.action_init_bias is not None and not all(math.isfinite(float(v)) for v in self.action_init_bias):
+            raise ValueError("action_init_bias entries must all be finite")
+        if any(i < 0 for i in self.binary_action_indices):
+            raise ValueError(f"binary_action_indices must be non-negative, got {self.binary_action_indices}")
+        if len(set(self.binary_action_indices)) != len(self.binary_action_indices):
+            raise ValueError(f"binary_action_indices must not contain duplicates, got {self.binary_action_indices}")
+        if self.action_dist == "hybrid_bernoulli" and not self.binary_action_indices:
+            raise ValueError("action_dist='hybrid_bernoulli' requires non-empty binary_action_indices")
+        if not math.isfinite(self.action_mean_hinge_coef) or self.action_mean_hinge_coef < 0.0:
+            raise ValueError(f"action_mean_hinge_coef must be finite and >= 0.0, got {self.action_mean_hinge_coef}")
+        if not math.isfinite(self.action_mean_hinge_limit) or self.action_mean_hinge_limit < 0.0:
+            raise ValueError(f"action_mean_hinge_limit must be finite and >= 0.0, got {self.action_mean_hinge_limit}")
 
     def __post_init__(self) -> None:
         if self.horizon < 1 or self.hidden_dim < 1:
@@ -113,14 +129,7 @@ class TrainerConfig:
             raise ValueError(f"log_std_max ({self.log_std_max}) must exceed log_std_min ({self.log_std_min})")
         if self.chunk_len is not None and (self.chunk_len < 1 or self.horizon % self.chunk_len != 0):
             raise ValueError(f"chunk_len ({self.chunk_len}) must divide horizon ({self.horizon})")
-        if self.action_init_bias is not None and not all(math.isfinite(float(v)) for v in self.action_init_bias):
-            raise ValueError("action_init_bias entries must all be finite")
-        if any(i < 0 for i in self.binary_action_indices):
-            raise ValueError(f"binary_action_indices must be non-negative, got {self.binary_action_indices}")
-        if len(set(self.binary_action_indices)) != len(self.binary_action_indices):
-            raise ValueError(f"binary_action_indices must not contain duplicates, got {self.binary_action_indices}")
-        if self.action_dist == "hybrid_bernoulli" and not self.binary_action_indices:
-            raise ValueError("action_dist='hybrid_bernoulli' requires non-empty binary_action_indices")
+        self._validate_action_config()
         validate_obs_min_std(self.obs_min_std)
 
     # fmt: off
@@ -129,6 +138,7 @@ class TrainerConfig:
         return PPOHyperParams(
             self.clip_eps, self.vf_clip_eps, self.vf_coef, self.ent_coef, self.target_kl,
             self.num_minibatches, self.num_epochs, self.max_grad_norm, self.use_bf16,
+            self.action_mean_hinge_coef, self.action_mean_hinge_limit,
         )
     # fmt: on
 
@@ -414,14 +424,14 @@ class RecurrentActorCritic:
             raw_u = flat_act.astype(jnp.float32)
         return flat_act.astype(self.action_dtype).reshape((*lead, *self.action_shape)), lp, raw_u
 
-    def _action_stats(
+    def _action_stats_from_pi_raw(
         self,
         params: ActorCriticParams,
-        feat: jax.Array,
+        pi_raw: jax.Array,
+        lead: tuple[int, ...],
         action: jax.Array,
         raw_action: jax.Array | None = None,
     ) -> tuple[jax.Array, jax.Array]:
-        pi_raw, lead = feat @ params.pi_w + params.pi_b, feat.shape[:-1]
         if self.is_discrete:
             log_probs = jax.nn.log_softmax(pi_raw.astype(jnp.float32), axis=-1)
             idx = jnp.clip(action.astype(jnp.int32) - jnp.int32(self.action_low), 0, self.action_dim - 1).reshape(lead)
@@ -480,6 +490,16 @@ class RecurrentActorCritic:
             return beta_log_prob(alpha, beta, u) - log_jac, _beta_entropy(alpha, beta) + log_jac
         return beta_log_prob(alpha, beta, flat_act), _beta_entropy(alpha, beta)
 
+    def _action_stats(
+        self,
+        params: ActorCriticParams,
+        feat: jax.Array,
+        action: jax.Array,
+        raw_action: jax.Array | None = None,
+    ) -> tuple[jax.Array, jax.Array]:
+        pi_raw = feat @ params.pi_w + params.pi_b
+        return self._action_stats_from_pi_raw(params, pi_raw, feat.shape[:-1], action, raw_action=raw_action)
+
     def step(
         self, key: PRNGKey, policy_params: PolicyBundle, policy_state: RecurrentPolicyState, obs: jax.Array
     ) -> tuple[jax.Array, RecurrentPolicyState, dict[str, jax.Array]]:
@@ -506,6 +526,24 @@ class RecurrentActorCritic:
         _, feat = self.gru_step(params.gru, hidden, self.encode(params, self._norm_obs(obs, obs_stats)), no_done)
         return self.decode_value(self._raw_value(params, feat), popart_state)
 
+    def eval_sequence_with_raw(
+        self,
+        params: ActorCriticParams,
+        hidden_init: jax.Array,
+        obs_seq: jax.Array,
+        action_seq: jax.Array,
+        prev_done_seq: jax.Array,
+        *,
+        raw_action_seq: jax.Array | None = None,
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        """Evaluate a ``(T, B, ...)`` sequence chunk, also returning raw actor outputs ``pi_raw``."""
+        _, feats = gru_scan(self._gru.apply, params.gru, hidden_init, self.encode(params, obs_seq), prev_done_seq)
+        pi_raw = feats @ params.pi_w + params.pi_b
+        lp, ent = self._action_stats_from_pi_raw(
+            params, pi_raw, feats.shape[:-1], action_seq, raw_action=raw_action_seq
+        )
+        return lp, self._raw_value(params, feats), ent, pi_raw
+
     def eval_sequence(
         self,
         params: ActorCriticParams,
@@ -517,9 +555,15 @@ class RecurrentActorCritic:
         raw_action_seq: jax.Array | None = None,
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         """Evaluate a ``(T, B, ...)`` sequence chunk with exact GRU reset masking."""
-        _, feats = gru_scan(self._gru.apply, params.gru, hidden_init, self.encode(params, obs_seq), prev_done_seq)
-        lp, ent = self._action_stats(params, feats, action_seq, raw_action=raw_action_seq)
-        return lp, self._raw_value(params, feats), ent
+        lp, v_raw, ent, _ = self.eval_sequence_with_raw(
+            params,
+            hidden_init,
+            obs_seq,
+            action_seq,
+            prev_done_seq,
+            raw_action_seq=raw_action_seq,
+        )
+        return lp, v_raw, ent
 
 
 def _reset_recurrent_state(ps: RecurrentPolicyState, reset_mask: jax.Array) -> RecurrentPolicyState:
@@ -536,7 +580,7 @@ def _ppo_chunk_loss(
 ) -> tuple[jax.Array, LossAux]:
     cfg, h_init = model.config, jax.lax.stop_gradient(chunk.hidden_in[0])
     if hp.use_bf16:
-        lp_raw, v_raw, ent_raw = model.eval_sequence(
+        lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
             cast_bf16(p_fp32),
             cast_bf16(h_init),
             cast_bf16(chunk.obs),
@@ -545,7 +589,7 @@ def _ppo_chunk_loss(
             raw_action_seq=chunk.raw_action,
         )
     else:
-        lp_raw, v_raw, ent_raw = model.eval_sequence(
+        lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
             p_fp32,
             h_init,
             chunk.obs,
@@ -575,7 +619,25 @@ def _ppo_chunk_loss(
     approx_kl = _masked_mean((ratio - 1.0) - log_ratio, mask)
     clip_frac = _masked_mean((jnp.abs(ratio - 1.0) > hp.clip_eps).astype(jnp.float32), mask)
     aux: LossAux = (pg_loss, v_loss, ent_mean, approx_kl, clip_frac)
-    return pg_loss + hp.value_coef * v_loss - hp.entropy_coef * ent_mean, aux
+    total_loss = pg_loss + hp.value_coef * v_loss - hp.entropy_coef * ent_mean
+    if (
+        hp.action_mean_hinge_coef > 0.0
+        and not model.is_discrete
+        and cfg.action_dist in ("tanh_gaussian", "hybrid_bernoulli")
+    ):
+        if cfg.action_dist == "hybrid_bernoulli":
+            bin_set = set(model.binary_action_indices)
+            cont_idx = jnp.asarray([i for i in range(model.action_dim) if i not in bin_set], dtype=jnp.int32)
+            cont_mean = jnp.take(pi_raw, cont_idx, axis=-1)
+        else:
+            cont_mean = pi_raw
+        excess = jnp.maximum(
+            jnp.abs(cont_mean.astype(jnp.float32)) - jnp.float32(hp.action_mean_hinge_limit),
+            jnp.float32(0.0),
+        )
+        hinge_loss = _masked_mean(jnp.mean(jnp.square(excess), axis=-1), mask)
+        total_loss = total_loss + jnp.float32(hp.action_mean_hinge_coef) * hinge_loss
+    return total_loss, aux
 
 
 def _run_ppo_epochs(
