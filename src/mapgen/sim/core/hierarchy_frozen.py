@@ -143,7 +143,13 @@ def validate_lower_policy_obs_dim(
     return raw_dim
 
 
-def _align_lower_obs(obs: jax.Array, target_dim: int, *, suffix: jax.Array | None = None) -> jax.Array:
+def _align_lower_obs(
+    obs: jax.Array,
+    target_dim: int,
+    *,
+    suffix: jax.Array | None = None,
+    allow_pickup_pad: bool = False,
+) -> jax.Array:
     """Align environment observations (and optional directive/order suffix) to ``target_dim``.
 
     Physically drops the trailing ``MACRO_OBS_DIM`` channels when feeding a full L1/L2 observation
@@ -152,25 +158,27 @@ def _align_lower_obs(obs: jax.Array, target_dim: int, *, suffix: jax.Array | Non
     """
     obs_f = obs.astype(jnp.float32)
     cur_dim = int(obs_f.shape[-1])
-    candidates = [obs_f]
+    candidates: list[tuple[jax.Array, bool]] = [(obs_f, False)]
     if cur_dim > MACRO_OBS_DIM:
-        candidates.append(obs_f[..., :-MACRO_OBS_DIM])
+        candidates.append((obs_f[..., :-MACRO_OBS_DIM], True))
     if suffix is not None:
         suf_f = suffix.astype(jnp.float32)
-        for base in candidates:
+        for base, dropped_macro in candidates:
             combined = jnp.concatenate([base, suf_f], axis=-1)
             comb_dim = int(combined.shape[-1])
             if comb_dim == target_dim:
                 return combined
-            if comb_dim + PICKUP_ORDER_OBS_DIM == target_dim:
+            if comb_dim + PICKUP_ORDER_OBS_DIM == target_dim and (not dropped_macro or allow_pickup_pad):
                 return jnp.pad(combined, [(0, 0)] * (combined.ndim - 1) + [(0, PICKUP_ORDER_OBS_DIM)])
-    valid_pads = (PICKUP_ORDER_OBS_DIM, L1_DIRECTIVE_DIM, L2_ORDER_DIM, L1_DIRECTIVE_DIM + PICKUP_ORDER_OBS_DIM)
-    for base in candidates:
+    valid_pads_full = (PICKUP_ORDER_OBS_DIM, L1_DIRECTIVE_DIM, L2_ORDER_DIM, L1_DIRECTIVE_DIM + PICKUP_ORDER_OBS_DIM)
+    valid_pads_macro_drop = valid_pads_full if allow_pickup_pad else (L1_DIRECTIVE_DIM, L2_ORDER_DIM)
+    for base, dropped_macro in candidates:
         base_dim = int(base.shape[-1])
         if base_dim == target_dim:
             return base
         pad_needed = target_dim - base_dim
-        if pad_needed in valid_pads:
+        allowed = valid_pads_macro_drop if dropped_macro else valid_pads_full
+        if pad_needed in allowed:
             return jnp.pad(base, [(0, 0)] * (base.ndim - 1) + [(0, pad_needed)])
     raise ValueError(
         f"Incompatible lower policy observation width: checkpoint expects obs_dim={target_dim}, "
@@ -207,7 +215,8 @@ def _eval_frozen_forward(
 
     obs_min_std = obs_min_std_from_meta(policy.meta)
     binary_action_indices = binary_action_indices_from_meta(policy.meta)
-    flat_obs = _align_lower_obs(obs_b, target_obs_dim, suffix=suffix_b)
+    allow_pickup_pad = float(cfg.get("pickup_order_prob", 0.0)) > 0.0
+    flat_obs = _align_lower_obs(obs_b, target_obs_dim, suffix=suffix_b, allow_pickup_pad=allow_pickup_pad)
     normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip, min_std=obs_min_std) if use_obs_norm else flat_obs
     enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))

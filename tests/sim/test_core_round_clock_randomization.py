@@ -34,6 +34,7 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step import (
     build_obs,
     idle_sim_action,
+    l0_obs_dim,
     randomize_episode_round_clock,
     randomize_episode_stage,
     sim_reset,
@@ -41,8 +42,9 @@ from mapgen.sim.core.step import (
 )
 from mapgen.sim.core.train_runner import CoreTrainConfig, train_level1_core
 
-_OBS_ROUND_TIME_REM_IDX = 40
-_OBS_COUNTERATTACK_IDX = 39
+# Macro channels are appended after the compact L0 prefix in obs_v3:
+# [team_code, stage, cap, cache, counterattack, round_time_rem, ...].
+_MACRO_ROUND_TIME_REM_OFFSET = 5
 
 
 def _make_test_map_spec(
@@ -139,8 +141,9 @@ def test_randomize_episode_round_clock_spans_range_without_premature_timeout() -
     assert int(ticks.min()) >= max_ticks + 1
     assert int(ticks.max()) <= spec.rules.round_time_ticks
 
+    round_time_idx = l0_obs_dim(spec.config.caps) + _MACRO_ROUND_TIME_REM_OFFSET
     obs = build_obs(rand_state, spec.config, max_ticks=max_ticks, tables=spec.tables)
-    rem = np.asarray(obs[:, 0, _OBS_ROUND_TIME_REM_IDX], dtype=np.float32)
+    rem = np.asarray(obs[:, 0, round_time_idx], dtype=np.float32)
     assert float(rem.min()) < 0.12
     assert float(rem.max()) > 0.95
     assert 0.22 <= float(rem.std()) <= 0.31
@@ -158,7 +161,7 @@ def test_randomize_episode_round_clock_spans_range_without_premature_timeout() -
         k: jax.Array,
     ) -> tuple[SimState, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]:
         next_st, out = sim_step(k, carry, idle_act, spec.tables, spec.config, rules=spec.rules, max_ticks=short_max)
-        rem_obs = out.obs[:, 0, _OBS_ROUND_TIME_REM_IDX]
+        rem_obs = out.obs[:, 0, round_time_idx]
         return next_st, (out.terminated, out.truncated, next_st.objectives.outcome, rem_obs)
 
     _, (term_hist, trunc_hist, outcome_hist, rem_hist) = jax.lax.scan(
@@ -227,18 +230,18 @@ def test_adapters_round_clock_randomization_and_deterministic_default() -> None:
     )
     s_def, o_def = jax.jit(reset_l0_def)(key, spec.tables)
     s_off, o_off = jax.jit(reset_l0_off)(key, spec.tables)
+    round_time_idx = l0_obs_dim(spec.config.caps) + _MACRO_ROUND_TIME_REM_OFFSET
     assert np.array_equal(np.asarray(o_def), np.asarray(o_off))
     assert np.array_equal(np.asarray(s_def.objectives.counter_ticks), np.asarray(s_off.objectives.counter_ticks))
     assert np.all(np.asarray(s_def.objectives.counter_ticks) == spec.rules.round_time_ticks)
-    assert np.all(np.asarray(o_def[:, _OBS_ROUND_TIME_REM_IDX]) == 0.0)
+    assert o_def.shape[-1] == l0_obs_dim(spec.config.caps)
 
-    # L0 with randomize_round_clock=True still randomizes state counter_ticks while masking macro obs to 0.
+    # L0 with randomize_round_clock=True randomizes state counter_ticks while excluding trailing macro obs.
     _, reset_l0_on, step_l0_on = make_level0_env_from_map_spec(
         spec, batch_size=batch_size, max_ticks=max_ticks, randomize_round_clock=True
     )
     s_l0, o_l0 = jax.jit(reset_l0_on)(key, spec.tables)
-    rem_l0 = np.asarray(o_l0[:, _OBS_ROUND_TIME_REM_IDX], dtype=np.float32)
-    assert np.all(rem_l0 == 0.0)
+    assert o_l0.shape[-1] == l0_obs_dim(spec.config.caps)
     assert float(np.std(np.asarray(s_l0.objectives.counter_ticks, dtype=np.float32) * 0.1 / 900.0)) > 0.22
     assert int(jnp.min(s_l0.objectives.counter_ticks)) >= max_ticks + 1
     # Step once to verify step_fn works cleanly with randomized clock.
@@ -253,7 +256,7 @@ def test_adapters_round_clock_randomization_and_deterministic_default() -> None:
         spec, batch_size=batch_size, max_ticks=max_ticks, randomize_round_clock=True
     )
     _, o_l1 = jax.jit(reset_l1)(key, spec.tables)
-    assert float(np.std(np.asarray(o_l1[:, _OBS_ROUND_TIME_REM_IDX]))) > 0.22
+    assert float(np.std(np.asarray(o_l1[:, round_time_idx]))) > 0.22
 
     _, reset_l1_team, _ = make_level1_env(
         spec.tables,
@@ -265,14 +268,14 @@ def test_adapters_round_clock_randomization_and_deterministic_default() -> None:
         randomize_round_clock=True,
     )
     _, o_l1_team = jax.jit(reset_l1_team)(key, spec.tables)
-    assert float(np.std(np.asarray(o_l1_team[:, _OBS_ROUND_TIME_REM_IDX]))) > 0.22
+    assert float(np.std(np.asarray(o_l1_team[:, round_time_idx]))) > 0.22
 
     # L2 flat and commander with randomize_round_clock=True.
     _, reset_l2_flat, _ = make_level2_env_from_map_spec(
         spec, batch_size=batch_size, max_ticks=max_ticks, randomize_round_clock=True
     )
     _, o_l2_flat = jax.jit(reset_l2_flat)(key, spec.tables)
-    assert float(np.std(np.asarray(o_l2_flat[:, _OBS_ROUND_TIME_REM_IDX]))) > 0.22
+    assert float(np.std(np.asarray(o_l2_flat[:, round_time_idx]))) > 0.22
 
     _, reset_l2_cmd, _ = make_level2_commander_env_from_map_spec(
         spec, batch_size=batch_size, max_ticks=max_ticks, randomize_round_clock=True
@@ -322,7 +325,8 @@ def test_core_train_config_defaults_and_training_obs_stats(tmp_path: Path) -> No
 
     pol_on = load_core_policy(res_on.checkpoint_path)
     pol_off = load_core_policy(res_off.checkpoint_path)
-    on_std = float(np.sqrt(np.asarray(pol_on.obs_norm.var)[_OBS_ROUND_TIME_REM_IDX]))
-    off_std = float(np.sqrt(np.asarray(pol_off.obs_norm.var)[_OBS_ROUND_TIME_REM_IDX]))
+    round_time_idx = l0_obs_dim(spec.config.caps) + _MACRO_ROUND_TIME_REM_OFFSET
+    on_std = float(np.sqrt(np.asarray(pol_on.obs_norm.var)[round_time_idx]))
+    off_std = float(np.sqrt(np.asarray(pol_off.obs_norm.var)[round_time_idx]))
     assert on_std > 0.18
     assert off_std < 0.01

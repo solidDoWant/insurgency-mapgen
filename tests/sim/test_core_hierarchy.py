@@ -31,6 +31,7 @@ from mapgen.sim.core import (
     decode_commander_action,
     default_training_map_spec,
     extract_commander_obs,
+    l0_obs_dim,
     load_core_policy,
     make_level1_env_from_map_spec,
     make_level1_hierarchical_env,
@@ -644,13 +645,14 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(
     """Mismatched ray count, obs_dim, or obs_layout_version raises ValueError; pickup suffix is zero-padded."""
     l0_ckpt, _ = tiny_l0_and_l1_checkpoints
     l0_pol = load_core_policy(l0_ckpt)
-    l0_obs_dim = int(l0_pol.meta["obs_dim"])
+    ckpt_l0_obs_dim = int(l0_pol.meta["obs_dim"])
 
     # Loading a 16-ray-bucket lower policy into a 32-ray L1 env must fail with ValueError naming both widths.
     spec_32 = default_training_map_spec(num_agents=4, num_rays=32, enable_rays=True)
-    expected_32 = obs_dim(spec_32.config.caps)
-    assert expected_32 != l0_obs_dim
-    with pytest.raises(ValueError, match=rf"obs_dim={l0_obs_dim}.*obs_dim={expected_32}"):
+    expected_32_l0 = l0_obs_dim(spec_32.config.caps)
+    expected_32_full = obs_dim(spec_32.config.caps)
+    assert expected_32_l0 != ckpt_l0_obs_dim
+    with pytest.raises(ValueError, match=rf"obs_dim={ckpt_l0_obs_dim}.*obs_dim={expected_32_l0} or {expected_32_full}"):
         make_level1_hierarchical_env(
             spec_32.tables,
             spec_32.config,
@@ -660,7 +662,7 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(
             rules=spec_32.rules,
         )
 
-    with pytest.raises(ValueError, match=rf"obs_dim={l0_obs_dim}.*obs_dim={expected_32}"):
+    with pytest.raises(ValueError, match=rf"obs_dim={ckpt_l0_obs_dim}.*obs_dim={expected_32_l0} or {expected_32_full}"):
         train_level1_core(
             spec_32,
             tmp_path / "l1_mismatch",
@@ -678,7 +680,7 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(
             ),
         )
 
-    with pytest.raises(ValueError, match=rf"obs_dim={l0_obs_dim}.*obs_dim={expected_32}"):
+    with pytest.raises(ValueError, match=rf"obs_dim={ckpt_l0_obs_dim}.*obs_dim={expected_32_l0} or {expected_32_full}"):
         make_level2_commander_env_from_map_spec(
             spec_32,
             decision_stride=4,
@@ -702,7 +704,7 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(
         )
 
     # Direct frozen evaluation refuses incompatible observation widths instead of slicing or padding arbitrarily.
-    bad_obs = jnp.zeros((2, l0_obs_dim + 3), dtype=jnp.float32)
+    bad_obs = jnp.zeros((2, ckpt_l0_obs_dim + 3), dtype=jnp.float32)
     h0 = jnp.zeros((2, 16), dtype=jnp.float32)
     d0 = jnp.zeros((2,), dtype=jnp.bool_)
     with pytest.raises(ValueError, match="observation width"):
@@ -729,7 +731,7 @@ def test_lower_checkpoint_obs_dim_mismatch_raises_and_pickup_suffix_allowed(
     l0_pickup_pol = load_core_policy(l0_pickup_res.checkpoint_path)
     expected_pickup_dim = pickup_order_obs_dim(spec_8.config.caps)
     assert int(l0_pickup_pol.meta["obs_dim"]) == expected_pickup_dim
-    assert expected_pickup_dim == obs_dim(spec_8.config.caps) + PICKUP_ORDER_OBS_DIM
+    assert expected_pickup_dim == l0_obs_dim(spec_8.config.caps) + PICKUP_ORDER_OBS_DIM
 
     _, rst_p, step_p = make_level1_hierarchical_env(
         spec_8.tables,

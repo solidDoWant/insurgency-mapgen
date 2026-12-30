@@ -104,6 +104,7 @@ class _PolicyStaticMeta:
     decision_stride: int
     obs_min_std: ObsMinStd = 0.0
     binary_action_indices: tuple[int, ...] = ()
+    allow_pickup_pad: bool = False
 
 
 class _ExamCarry(NamedTuple):
@@ -199,6 +200,7 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         decision_stride=stride,
         obs_min_std=obs_min_std_from_meta(meta),
         binary_action_indices=binary_action_indices_from_meta(meta),
+        allow_pickup_pad=float(cfg.get("pickup_order_prob", 0.0)) > 0.0,
     )
 
 
@@ -218,7 +220,7 @@ def _eval_policy_step(
     p = jax.lax.stop_gradient(params)
     norm_stats = jax.lax.stop_gradient(obs_norm)
     gru = GRUCellBlock(hidden_size=p_meta.hidden_dim)
-    flat_obs = _align_lower_obs(obs_b, p_meta.obs_dim, suffix=suffix_b)
+    flat_obs = _align_lower_obs(obs_b, p_meta.obs_dim, suffix=suffix_b, allow_pickup_pad=p_meta.allow_pickup_pad)
     normed = (
         normalize_obs(flat_obs, norm_stats, clip=p_meta.obs_clip, min_std=p_meta.obs_min_std)
         if p_meta.use_obs_norm
