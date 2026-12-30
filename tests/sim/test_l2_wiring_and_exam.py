@@ -29,6 +29,7 @@ from mapgen.sim.core import (
     train_level1_core,
     train_level2_core,
 )
+from mapgen.sim.core.adapters import COMMANDER_GLOBAL_DIM, extract_commander_obs
 from mapgen.sim.core.exams import CoreExamConfig
 from mapgen.sim.core.exams_eval import evaluate_level2_commander_exam, evaluate_policy_on_map
 from mapgen.sim.core.hierarchy import eval_frozen_policy_per_agent, sample_synthetic_l2_orders
@@ -504,3 +505,98 @@ def test_l2_min_order_hold_ticks_prevents_order_thrashing(tiny_map_4: Any) -> No
     assert bool(jnp.all(st0.active_orders.goal_kind == jnp.int8(GOAL_TAKE)))
     st0, _ = jax.jit(step_0)(jax.random.key(73), st0, cmd_leave, tiny_map_4.tables)
     assert bool(jnp.all(st0.active_orders.goal_kind == jnp.int8(GOAL_LEAVE)))
+
+
+def test_l2_commander_obs_reports_running_stage_and_counterattack_clock(tiny_map_4: Any) -> None:
+    """L2 clock channel reports counter_ticks share of stage/counterattack clock, falling back only when untimed."""
+    clock_idx = -COMMANDER_GLOBAL_DIM + 7
+    round_ticks = 3000
+    ctr_ticks = 450
+    base, full_obs = sim_reset(jax.random.key(81), tiny_map_4.tables, tiny_map_4.config, batch_size=2)
+
+    # Normal stage at start: counter_ticks == round_ticks -> 1.0 even when episode tick > 0.
+    st_stage_start = base._replace(
+        tick=jnp.asarray([500, 1000], dtype=jnp.int32),
+        objectives=base.objectives._replace(
+            counterattack=jnp.asarray([False, False], dtype=jnp.bool_),
+            counter_ticks=jnp.asarray([round_ticks, round_ticks // 2], dtype=jnp.int32),
+        ),
+    )
+    obs_stage = extract_commander_obs(
+        full_obs,
+        st_stage_start,
+        controlled_agent=0,
+        controlled_mask=None,
+        team_commander=True,
+        max_ticks=6000,
+        attacking_team=tiny_map_4.rules.attacking_team,
+        tables=tiny_map_4.tables,
+        round_time_ticks=round_ticks,
+        counterattack_duration_ticks=ctr_ticks,
+    )
+    np.testing.assert_allclose(np.asarray(obs_stage[:, clock_idx]), [1.0, 0.5], atol=1e-5)
+
+    # Counterattack active: normalized by counterattack_duration_ticks.
+    st_ctr = base._replace(
+        tick=jnp.asarray([1200, 1400], dtype=jnp.int32),
+        objectives=base.objectives._replace(
+            counterattack=jnp.asarray([True, True], dtype=jnp.bool_),
+            counter_ticks=jnp.asarray([ctr_ticks, ctr_ticks // 2], dtype=jnp.int32),
+        ),
+    )
+    obs_ctr = extract_commander_obs(
+        full_obs,
+        st_ctr,
+        controlled_agent=0,
+        controlled_mask=None,
+        team_commander=True,
+        max_ticks=6000,
+        attacking_team=tiny_map_4.rules.attacking_team,
+        tables=tiny_map_4.tables,
+        round_time_ticks=round_ticks,
+        counterattack_duration_ticks=ctr_ticks,
+    )
+    np.testing.assert_allclose(np.asarray(obs_ctr[:, clock_idx]), [1.0, 0.5], atol=1e-5)
+
+    # Untimed fallback (counter_ticks == 0): falls back to 1 - tick / max_ticks.
+    st_untimed = base._replace(
+        tick=jnp.asarray([1500, 4500], dtype=jnp.int32),
+        objectives=base.objectives._replace(
+            counterattack=jnp.asarray([False, False], dtype=jnp.bool_),
+            counter_ticks=jnp.asarray([0, 0], dtype=jnp.int32),
+        ),
+    )
+    obs_untimed = extract_commander_obs(
+        full_obs,
+        st_untimed,
+        controlled_agent=0,
+        controlled_mask=None,
+        team_commander=True,
+        max_ticks=6000,
+        attacking_team=tiny_map_4.rules.attacking_team,
+        tables=tiny_map_4.tables,
+        round_time_ticks=round_ticks,
+        counterattack_duration_ticks=ctr_ticks,
+    )
+    np.testing.assert_allclose(np.asarray(obs_untimed[:, clock_idx]), [0.75, 0.25], atol=1e-5)
+
+    # End-to-end L2 env uses rules.round_time_ticks even when max_ticks differs.
+    _, reset_env, step_env = make_level2_commander_env_from_map_spec(
+        tiny_map_4,
+        decision_stride=10,
+        batch_size=2,
+        max_ticks=200,
+        auto_reset=False,
+        npc_policy=None,
+        randomize_round_clock=False,
+    )
+    env_st, env_obs0 = jax.jit(reset_env)(jax.random.key(82), tiny_map_4.tables)
+    np.testing.assert_allclose(np.asarray(env_obs0[:, clock_idx]), [1.0, 1.0], atol=1e-5)
+    zero_cmd = jnp.zeros((2, COMMANDER_ACTION_DIM), dtype=jnp.float32)
+    env_st1, step_out1 = jax.jit(step_env)(jax.random.key(83), env_st, zero_cmd, tiny_map_4.tables)
+    expected_after_10 = float(env_st1.sim_state.objectives.counter_ticks[0]) / float(tiny_map_4.rules.round_time_ticks)
+    np.testing.assert_allclose(
+        np.asarray(step_out1.obs[:, clock_idx]),
+        [expected_after_10, expected_after_10],
+        atol=1e-5,
+    )

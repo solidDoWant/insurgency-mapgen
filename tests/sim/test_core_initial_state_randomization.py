@@ -791,3 +791,118 @@ def test_attacker_frag_stock_max_and_min_order_hold_ticks_meta() -> None:
     extra = _build_checkpoint_extra_meta([spec], stride=10, max_ticks=6000, level="level2", cfg=cfg)
     assert extra["min_order_hold_ticks"] == 75
     assert extra["attacker_frag_stock_max"] == 2
+
+
+def test_randomize_episode_stage_cache_near_spawn_prob_curriculum() -> None:
+    """cache_near_spawn_prob relocates attackers near cache, faces cache, guarantees frags, and falls back."""
+    spec = default_training_map_spec(num_agents=16, num_rays=8)
+    cache_center = np.array([1000.0, 0.0, 0.0], dtype=np.float32)
+    area_centers = np.zeros_like(np.asarray(spec.tables.area_centers))
+    # Area 0: attacker far spawn; Area 1 & 2: inside [150, 320] of cache; Area 3: defender far spawn.
+    area_centers[0] = [0.0, 0.0, 0.0]
+    area_centers[1] = [800.0, 0.0, 0.0]  # 200u from cache
+    area_centers[2] = [1000.0, 260.0, 0.0]  # 260u from cache
+    area_centers[3] = [1800.0, 0.0, 0.0]  # 800u from cache
+    obj_zones = jnp.asarray(
+        [
+            [200.0, 0.0, 0.0, 150.0, 0.0],
+            [cache_center[0], cache_center[1], cache_center[2], 150.0, 1.0],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = spec.tables._replace(
+        area_centers=jnp.asarray(area_centers, dtype=jnp.float32),
+        num_areas=jnp.int32(4),
+        objective_zones=obj_zones,
+    )
+    rules = ObjectiveRules(num_stages=2, stage_is_cache=(False, True), attacker_frag_stock_max=2)
+    base, _ = sim_reset(jax.random.PRNGKey(21), tables, spec.config, batch_size=32, rules=rules)
+    # Zero out attacker frag_stock to verify near-cache lanes top up frag_stock >= min(2, slot_cap).
+    base_zero_frags = base._replace(
+        agents=base.agents._replace(frag_stock=jnp.zeros_like(base.agents.frag_stock)),
+    )
+
+    ref = randomize_episode_stage(
+        jax.random.PRNGKey(29),
+        base_zero_frags,
+        tables,
+        rules,
+        cache_stage_prob=1.0,
+        cache_near_spawn_prob=0.0,
+        config=spec.config,
+    )
+    near = randomize_episode_stage(
+        jax.random.PRNGKey(29),
+        base_zero_frags,
+        tables,
+        rules,
+        cache_stage_prob=1.0,
+        cache_near_spawn_prob=1.0,
+        config=spec.config,
+    )
+
+    att_pos = np.asarray(near.agents.pos[:, :8, :])
+    att_dist = np.linalg.norm(att_pos - cache_center[None, None, :], axis=-1)
+    assert bool(np.all((att_dist >= 150.0 - 1e-3) & (att_dist <= 320.0 + 1e-3)))
+
+    # Attackers face generally toward the cache (within +/-15 deg jitter).
+    to_cache = cache_center[None, None, :2] - att_pos[..., :2]
+    expected_yaw = np.rad2deg(np.arctan2(to_cache[..., 1], to_cache[..., 0]))
+    yaw_diff = ((np.asarray(near.agents.yaw[:, :8]) - expected_yaw + 180.0) % 360.0) - 180.0
+    assert float(np.max(np.abs(yaw_diff))) <= 15.0 + 1e-3
+
+    # Attackers guaranteed >= 2 frags for non-Support slots and >= 1 for Support slot 6.
+    att_frags = np.asarray(near.agents.frag_stock[:, :8])
+    non_support = np.concatenate([att_frags[:, :6], att_frags[:, 7:8]], axis=-1)
+    assert bool(np.all(non_support >= 2))
+    assert bool(np.all(att_frags[:, 6] >= 1))
+
+    # Defenders keep exact original spawn and frag stock.
+    np.testing.assert_allclose(np.asarray(near.agents.pos[:, 8:, :]), np.asarray(ref.agents.pos[:, 8:, :]), atol=1e-5)
+    np.testing.assert_array_equal(np.asarray(near.agents.frag_stock[:, 8:]), np.asarray(ref.agents.frag_stock[:, 8:]))
+
+    # Fallback band: no nav area in [150, 320], closest within 450u is at 400u.
+    fb_centers = area_centers.copy()
+    fb_centers[1] = [600.0, 0.0, 0.0]  # 400u from cache
+    fb_centers[2] = [1420.0, 0.0, 0.0]  # 420u from cache
+    fb_tables = tables._replace(area_centers=jnp.asarray(fb_centers, dtype=jnp.float32))
+    fb_near = randomize_episode_stage(
+        jax.random.PRNGKey(29),
+        base_zero_frags,
+        fb_tables,
+        rules,
+        cache_stage_prob=1.0,
+        cache_near_spawn_prob=1.0,
+        config=spec.config,
+    )
+    fb_dist = np.linalg.norm(np.asarray(fb_near.agents.pos[:, :8, :]) - cache_center[None, None, :], axis=-1)
+    np.testing.assert_allclose(fb_dist, 400.0, atol=1e-3)
+
+    # Non-cache stages preserve exact original spawn even when cache_near_spawn_prob=1.0.
+    no_cache_tables = tables._replace(objective_zones=obj_zones.at[:, 4].set(0.0))
+    no_cache_rules = ObjectiveRules(num_stages=2, stage_is_cache=(False, False))
+    nc_ref = randomize_episode_stage(
+        jax.random.PRNGKey(31),
+        base_zero_frags,
+        no_cache_tables,
+        no_cache_rules,
+        cache_near_spawn_prob=0.0,
+        config=spec.config,
+    )
+    nc_near = randomize_episode_stage(
+        jax.random.PRNGKey(31),
+        base_zero_frags,
+        no_cache_tables,
+        no_cache_rules,
+        cache_near_spawn_prob=1.0,
+        config=spec.config,
+    )
+    np.testing.assert_allclose(np.asarray(nc_near.agents.pos), np.asarray(nc_ref.agents.pos), atol=1e-6)
+    np.testing.assert_array_equal(np.asarray(nc_near.agents.frag_stock), np.asarray(nc_ref.agents.frag_stock))
+
+    # Validation checks in both randomize_episode_stage and CoreTrainConfig.
+    for bad_prob in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError, match="cache_near_spawn_prob"):
+            randomize_episode_stage(jax.random.PRNGKey(1), base, tables, rules, cache_near_spawn_prob=bad_prob)
+        with pytest.raises(ValueError, match="cache_near_spawn_prob"):
+            CoreTrainConfig(cache_near_spawn_prob=bad_prob)

@@ -205,6 +205,7 @@ class CoreTrainConfig:
     control_full_team: bool = False
     randomize_stage: bool = False
     cache_stage_prob: float = 0.0
+    cache_near_spawn_prob: float = 0.0
     attacker_frag_stock_max: int = 0
     randomize_round_clock: bool = True
     map_rotate_every: int = 0
@@ -244,6 +245,8 @@ class CoreTrainConfig:
             raise ValueError(f"min_order_hold_ticks must be >= 0, got {self.min_order_hold_ticks}")
         if not math.isfinite(self.cache_stage_prob) or not (0.0 <= self.cache_stage_prob <= 1.0):
             raise ValueError(f"cache_stage_prob must be in [0.0, 1.0], got {self.cache_stage_prob}")
+        if not math.isfinite(self.cache_near_spawn_prob) or not (0.0 <= self.cache_near_spawn_prob <= 1.0):
+            raise ValueError(f"cache_near_spawn_prob must be in [0.0, 1.0], got {self.cache_near_spawn_prob}")
         if self.attacker_frag_stock_max < 0:
             raise ValueError(f"attacker_frag_stock_max must be >= 0, got {self.attacker_frag_stock_max}")
         self._validate_joint_and_obs()
@@ -839,6 +842,7 @@ def _build_run_info(
         "control_full_team": bool(cfg.control_full_team),
         "randomize_stage": bool(cfg.randomize_stage),
         "cache_stage_prob": float(cfg.cache_stage_prob),
+        "cache_near_spawn_prob": float(cfg.cache_near_spawn_prob),
         "cache_damage_scale": float(cfg.dense_shaping.cache_damage_scale),
         "attacker_frag_stock_max": int(cfg.attacker_frag_stock_max),
         "min_order_hold_ticks": int(cfg.min_order_hold_ticks),

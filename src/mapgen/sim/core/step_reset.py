@@ -6,6 +6,7 @@ in a strictly acyclic DAG and performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+import math
 from typing import Final
 
 import jax
@@ -37,6 +38,7 @@ from mapgen.sim.core.state import (
     TEAM_SECURITY,
     AgentState,
     GearToggleState,
+    ObjectiveState,
     SimConfig,
     SimState,
     SimStaticTables,
@@ -54,6 +56,10 @@ from mapgen.sim.core.step_waypoints import advance_waypoint_state
 from mapgen.sim.stamina import stamina_max
 
 _DEFAULT_COUNTERATTACK_RESET_PROB: Final = 0.25
+_CACHE_NEAR_MIN_DIST: Final = 150.0
+_CACHE_NEAR_MAX_DIST: Final = 320.0
+_CACHE_NEAR_FALLBACK_MAX_DIST: Final = 450.0
+_CACHE_NEAR_YAW_JITTER_DEG: Final = 15.0
 
 
 def _select_spawn_centers(
@@ -445,6 +451,141 @@ def _reposition_agents_for_stage(
     )
 
 
+def _apply_near_cache_spawn(
+    key: jax.Array,
+    agents: AgentState,
+    tables: SimStaticTables,
+    rules: ObjectiveRules,
+    *,
+    zone_center: jax.Array,
+    is_cache: jax.Array,
+    cache_near_spawn_prob: float,
+) -> AgentState:
+    """Place attackers on walkable nav areas near active weapon caches on sampled curriculum lanes."""
+    b, a = agents.alive.shape
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    area_valid = valid_mask(tables.num_areas, area_cap)
+    if centers.ndim == 2:
+        centers_b = jnp.broadcast_to(centers[None, :, :], (b, area_cap, 3))
+        valid_b = jnp.broadcast_to(area_valid[None, :], (b, area_cap))
+    else:
+        centers_b = centers
+        valid_b = area_valid
+
+    dist = jnp.linalg.norm(centers_b - zone_center[:, None, :], axis=-1)
+    in_band = valid_b & (dist >= jnp.float32(_CACHE_NEAR_MIN_DIST)) & (dist <= jnp.float32(_CACHE_NEAR_MAX_DIST))
+    in_fallback = valid_b & (dist <= jnp.float32(_CACHE_NEAR_FALLBACK_MAX_DIST))
+    has_band = jnp.any(in_band, axis=-1)
+    has_fallback = jnp.any(in_fallback, axis=-1)
+    has_candidate = has_band | has_fallback
+
+    k_draw = jax.random.fold_in(key, 4)
+    k_pick = jax.random.fold_in(key, 5)
+    k_yaw = jax.random.fold_in(key, 6)
+    use_near = is_cache & (jax.random.uniform(k_draw, (b,), dtype=jnp.float32) < jnp.float32(cache_near_spawn_prob))
+    apply_lane = use_near & has_candidate
+
+    band_scores = jax.random.uniform(k_pick, (b, a, area_cap), dtype=jnp.float32)
+    band_idx = jnp.argmax(
+        jnp.where(in_band[:, None, :], band_scores, jnp.float32(-1.0)),
+        axis=-1,
+    ).astype(jnp.int32)
+    fallback_idx = jnp.argmin(
+        jnp.where(in_fallback, dist, jnp.float32(jnp.inf)),
+        axis=-1,
+    ).astype(jnp.int32)
+    picked_area = jnp.where(has_band[:, None], band_idx, fallback_idx[:, None])
+
+    b_idx = jnp.arange(b, dtype=jnp.int32)[:, None]
+    near_pos = snap_pos_to_floor_z(centers_b[b_idx, picked_area, :], tables)
+    to_cache_xy = zone_center[:, None, :2] - near_pos[..., :2]
+    base_yaw = jnp.rad2deg(jnp.arctan2(to_cache_xy[..., 1], to_cache_xy[..., 0]))
+    yaw_jitter = jax.random.uniform(
+        k_yaw,
+        (b, a),
+        minval=-_CACHE_NEAR_YAW_JITTER_DEG,
+        maxval=_CACHE_NEAR_YAW_JITTER_DEG,
+        dtype=jnp.float32,
+    )
+    near_yaw = wrap_yaw(base_yaw + yaw_jitter)
+
+    is_att = agents.team == jnp.int8(rules.attacking_team)
+    apply_att = apply_lane[:, None] & is_att
+
+    slot_idx = jnp.arange(a, dtype=jnp.int32)[None, :]
+    if rules.attacker_frag_stock_max > 0:
+        max_for_slot = jnp.where(
+            slot_idx == jnp.int32(6),
+            jnp.int32(min(1, rules.attacker_frag_stock_max)),
+            jnp.int32(rules.attacker_frag_stock_max),
+        )
+    else:
+        max_for_slot = jnp.where(slot_idx == jnp.int32(6), jnp.int32(1), jnp.int32(2))
+    min_near_frag = jnp.minimum(jnp.int32(2), max_for_slot).astype(jnp.int16)
+
+    new_pos = jnp.where(apply_att[..., None], near_pos, agents.pos).astype(jnp.float32)
+    new_yaw = jnp.where(apply_att, near_yaw, agents.yaw).astype(jnp.float32)
+    new_area = jnp.where(apply_att, picked_area, agents.area_idx).astype(jnp.int32)
+    new_frag_stock = jnp.where(
+        apply_att,
+        jnp.maximum(agents.frag_stock, min_near_frag),
+        agents.frag_stock,
+    ).astype(jnp.int16)
+    return agents._replace(
+        pos=new_pos,
+        yaw=new_yaw,
+        area_idx=new_area,
+        frag_stock=new_frag_stock,
+        waypoint_area_idx=jnp.where(apply_att, jnp.int32(NO_INDEX), agents.waypoint_area_idx),
+        waypoint_anchor_pos=jnp.copy(new_pos),
+        waypoint_stuck_ticks=jnp.where(apply_att, jnp.int32(0), agents.waypoint_stuck_ticks),
+    )
+
+
+def _finalize_stage_state(
+    key: jax.Array,
+    state: SimState,
+    agents: AgentState,
+    tables: SimStaticTables,
+    stage: jax.Array,
+    *,
+    objectives: ObjectiveState | None = None,
+    config: SimConfig | None = None,
+) -> SimState:
+    """Refresh waypoints and optional perception after stage or near-cache repositioning."""
+    wp_out = advance_waypoint_state(
+        agents,
+        tables,
+        stage,
+        reset_mask=jnp.ones(agents.alive.shape, dtype=jnp.bool_),
+    )
+    updated_agents = agents._replace(
+        waypoint_area_idx=wp_out.waypoint_area_idx,
+        waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
+        waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
+    )
+    next_state = (
+        state._replace(agents=updated_agents)
+        if objectives is None
+        else state._replace(agents=updated_agents, objectives=objectives)
+    )
+    if config is not None:
+        k_perc = jax.random.fold_in(key, 1)
+        perc_updated = step_perception(
+            k_perc,
+            next_state.agents,
+            next_state.perception,
+            next_state.world,
+            tables,
+            config,
+            tick=next_state.tick,
+            gear=next_state.gear,
+        )
+        next_state = next_state._replace(perception=perc_updated)
+    return next_state
+
+
 def randomize_episode_stage(
     key: jax.Array,
     state: SimState,
@@ -453,37 +594,59 @@ def randomize_episode_stage(
     *,
     counterattack_prob: float = _DEFAULT_COUNTERATTACK_RESET_PROB,
     cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
     config: SimConfig | None = None,
 ) -> SimState:
     """Sample an active objective stage and reposition teams to its spawns.
 
     Pure JAX, branchless across lanes and agents, returning ``state`` unchanged when
-    only a single stage exists. Updates ``agents.pos``, ``agents.yaw``,
-    ``agents.area_idx``, ``objectives.stage``, ``objectives.cache_health``,
-    ``objectives.capture_progress``, ``objectives.counterattack``, and
-    ``objectives.counter_ticks``. When ``rules.counterattack_disable`` is ``True``,
-    the effective ``counterattack_prob`` is forced to ``0.0`` so resets never start
-    in a counterattack. When ``cache_stage_prob > 0.0`` and the map has at least one
-    weapon-cache stage, samples uniformly among cache stages with probability
-    ``cache_stage_prob`` (falling back to uniform random across all stages otherwise).
+    only a single stage exists and ``cache_near_spawn_prob == 0.0``. Updates
+    ``agents.pos``, ``agents.yaw``, ``agents.area_idx``, ``objectives.stage``,
+    ``objectives.cache_health``, ``objectives.capture_progress``,
+    ``objectives.counterattack``, and ``objectives.counter_ticks``. When
+    ``rules.counterattack_disable`` is ``True``, the effective ``counterattack_prob``
+    is forced to ``0.0`` so resets never start in a counterattack. When
+    ``cache_stage_prob > 0.0`` and the map has at least one weapon-cache stage,
+    samples uniformly among cache stages with probability ``cache_stage_prob``
+    (falling back to uniform random across all stages otherwise). When
+    ``cache_near_spawn_prob > 0.0``, on cache lanes with probability
+    ``cache_near_spawn_prob``, relocates attackers to walkable nav areas within
+    ``[150, 320]`` u of the cache center (falling back to the closest walkable area
+    within ``450`` u), facing toward the cache, with ``frag_stock >= min(2, slot_cap)``.
     """
+    if not math.isfinite(cache_near_spawn_prob) or not (0.0 <= cache_near_spawn_prob <= 1.0):
+        raise ValueError(f"cache_near_spawn_prob must be in [0.0, 1.0], got {cache_near_spawn_prob}")
     zones = tables.objective_zones
-    if zones is not None:
-        num_stages = int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
-    else:
-        num_stages = int(rules.num_stages)
+    num_stages = (
+        int(zones.shape[1] if zones.ndim == 3 else zones.shape[0]) if zones is not None else int(rules.num_stages)
+    )
     if num_stages <= 1:
-        return state
+        if cache_near_spawn_prob <= 0.0:
+            return state
+        b = int(state.agents.alive.shape[0])
+        stage = state.objectives.stage.astype(jnp.int32)
+        zone_center, _, is_cache, _ = _extract_active_zone(tables, stage, b, rules)
+        agents = _apply_near_cache_spawn(
+            key,
+            state.agents,
+            tables,
+            rules,
+            zone_center=zone_center,
+            is_cache=is_cache,
+            cache_near_spawn_prob=cache_near_spawn_prob,
+        )
+        return _finalize_stage_state(key, state, agents, tables, stage, config=config)
 
     b = int(state.agents.alive.shape[0])
     k_stage, k_ctr = jax.random.split(key, 2)
     stage = jax.random.randint(k_stage, (b,), 0, num_stages, dtype=jnp.int32)
     if cache_stage_prob > 0.0:
         if zones is not None and int(zones.shape[-1]) >= 5:
-            if zones.ndim == 3:
-                stage_is_cache = zones[:, :, 4] > jnp.float32(0.5)
-            else:
-                stage_is_cache = jnp.broadcast_to((zones[:, 4] > jnp.float32(0.5))[None, :], (b, num_stages))
+            stage_is_cache = (
+                zones[:, :, 4] > jnp.float32(0.5)
+                if zones.ndim == 3
+                else jnp.broadcast_to((zones[:, 4] > jnp.float32(0.5))[None, :], (b, num_stages))
+            )
         else:
             stage_is_cache = jnp.broadcast_to(_cache_flags_array(num_stages, rules)[None, :], (b, num_stages))
         has_cache_stage = jnp.any(stage_is_cache, axis=-1)
@@ -508,6 +671,16 @@ def randomize_episode_stage(
         num_stages=num_stages,
         zone_center=zone_center,
     )
+    if cache_near_spawn_prob > 0.0:
+        agents = _apply_near_cache_spawn(
+            key,
+            agents,
+            tables,
+            rules,
+            zone_center=zone_center,
+            is_cache=is_cache,
+            cache_near_spawn_prob=cache_near_spawn_prob,
+        )
 
     cache_health = jnp.where(
         is_cache,
@@ -532,34 +705,7 @@ def randomize_episode_stage(
         counterattack=counterattack,
         counter_ticks=counter_ticks,
     )
-    wp_out = advance_waypoint_state(
-        agents,
-        tables,
-        stage,
-        reset_mask=jnp.ones(agents.alive.shape, dtype=jnp.bool_),
-    )
-    next_state = state._replace(
-        agents=agents._replace(
-            waypoint_area_idx=wp_out.waypoint_area_idx,
-            waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
-            waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
-        ),
-        objectives=objectives,
-    )
-    if config is not None:
-        k_perc = jax.random.fold_in(key, 1)
-        perc_updated = step_perception(
-            k_perc,
-            next_state.agents,
-            next_state.perception,
-            next_state.world,
-            tables,
-            config,
-            tick=next_state.tick,
-            gear=next_state.gear,
-        )
-        next_state = next_state._replace(perception=perc_updated)
-    return next_state
+    return _finalize_stage_state(key, state, agents, tables, stage, objectives=objectives, config=config)
 
 
 def randomize_episode_round_clock(

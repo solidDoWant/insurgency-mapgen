@@ -136,6 +136,7 @@ def _rollout(
         objectives=zero,
         damage_dealt=zero,
         cache_damage=zero,
+        frags_thrown=zero,
         extreme_pitch_ticks=zero,
         alive_ticks=zero,
         no_vis_extreme_pitch_ticks=zero,

@@ -587,6 +587,7 @@ def _make_joint_level1_team_step_fn(
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -622,6 +623,7 @@ def _make_joint_level1_team_step_fn(
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
             cache_stage_prob=cache_stage_prob,
+            cache_near_spawn_prob=cache_near_spawn_prob,
             n_att=n_att,
         )
 
@@ -834,6 +836,7 @@ def _make_joint_level1_single_step_fn(
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -865,6 +868,7 @@ def _make_joint_level1_single_step_fn(
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
             cache_stage_prob=cache_stage_prob,
+            cache_near_spawn_prob=cache_near_spawn_prob,
             n_att=None,
             controlled_agent=controlled_agent,
         )
@@ -1087,6 +1091,7 @@ def _make_joint_level1_step_fn(
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1132,6 +1137,7 @@ def _make_joint_level1_step_fn(
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
             cache_stage_prob=cache_stage_prob,
+            cache_near_spawn_prob=cache_near_spawn_prob,
         )
     return _make_joint_level1_single_step_fn(
         config,
@@ -1159,6 +1165,7 @@ def _make_joint_level1_step_fn(
         include_l2_order=include_l2_order,
         l2_order_dropout_prob=l2_order_dropout_prob,
         cache_stage_prob=cache_stage_prob,
+        cache_near_spawn_prob=cache_near_spawn_prob,
     )
 
 
@@ -1484,6 +1491,7 @@ def make_joint_level1_train_step_with_params(
         include_l2_order=cfg.include_l2_order,
         l2_order_dropout_prob=cfg.l2_order_dropout_prob,
         cache_stage_prob=cfg.cache_stage_prob,
+        cache_near_spawn_prob=cfg.cache_near_spawn_prob,
     )
 
     l1_model = RecurrentActorCritic.from_spec(spec, rl_cfg)

@@ -140,6 +140,7 @@ class _ExamCarry(NamedTuple):
     objectives: jax.Array  # float32[B]
     damage_dealt: jax.Array  # float32[B]
     cache_damage: jax.Array  # float32[B]
+    frags_thrown: jax.Array  # float32[B]
     extreme_pitch_ticks: jax.Array  # float32[B]
     alive_ticks: jax.Array  # float32[B]
     no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
@@ -742,6 +743,7 @@ def _eval_exam_rollout_jit(
         objectives=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         cache_damage=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        frags_thrown=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -858,6 +860,17 @@ def _eval_exam_rollout_jit(
             ),
             jnp.float32(0.0),
         )
+        tick_frags_thrown = jnp.sum(
+            jnp.where(
+                was_ongoing[:, None] & carry.state.agents.alive & ctrl_mask,
+                jnp.maximum(
+                    carry.state.agents.frag_stock.astype(jnp.int32) - next_state.agents.frag_stock.astype(jnp.int32),
+                    jnp.int32(0),
+                ),
+                jnp.int32(0),
+            ).astype(jnp.float32),
+            axis=-1,
+        )
         next_carry = _ExamCarry(
             state=next_state,
             policy_hidden=next_pol_h,
@@ -871,6 +884,7 @@ def _eval_exam_rollout_jit(
             objectives=carry.objectives + out.info["stage_captured"].astype(jnp.float32),
             damage_dealt=carry.damage_dealt + tick_damage,
             cache_damage=carry.cache_damage + tick_cache_damage,
+            frags_thrown=carry.frags_thrown + tick_frags_thrown,
             extreme_pitch_ticks=carry.extreme_pitch_ticks + tick_extreme,
             alive_ticks=carry.alive_ticks + tick_alive,
             no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks + tick_no_vis_extreme,
@@ -925,6 +939,7 @@ def _eval_exam_rollout_jit(
         no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
         cache_damage=final_carry.cache_damage,
+        frags_thrown=final_carry.frags_thrown,
     )
 
 
@@ -1009,6 +1024,7 @@ class _L2ExamCarry(NamedTuple):
     objectives: jax.Array  # float32[B]
     damage_dealt: jax.Array  # float32[B]
     cache_damage: jax.Array  # float32[B]
+    frags_thrown: jax.Array  # float32[B]
     extreme_pitch_ticks: jax.Array  # float32[B]
     alive_ticks: jax.Array  # float32[B]
     no_vis_extreme_pitch_ticks: jax.Array  # float32[B]
@@ -1148,6 +1164,8 @@ def _select_l2_exam_ctrl_action(
             max_ticks=obs_max_ticks,
             attacking_team=rules.attacking_team,
             tables=tables,
+            round_time_ticks=rules.round_time_ticks,
+            counterattack_duration_ticks=rules.counterattack_duration_ticks,
         )
         cand_l2_act, cand_l2_h = _eval_policy_step(
             l2_params,
@@ -1298,6 +1316,7 @@ def _eval_l2_exam_rollout_jit(
         objectives=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         damage_dealt=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         cache_damage=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        frags_thrown=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_extreme_pitch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
@@ -1401,6 +1420,17 @@ def _eval_l2_exam_rollout_jit(
             ),
             jnp.float32(0.0),
         )
+        tick_frags_thrown = jnp.sum(
+            jnp.where(
+                was_ongoing[:, None] & carry.state.agents.alive & ctrl_mask,
+                jnp.maximum(
+                    carry.state.agents.frag_stock.astype(jnp.int32) - next_state.agents.frag_stock.astype(jnp.int32),
+                    jnp.int32(0),
+                ),
+                jnp.int32(0),
+            ).astype(jnp.float32),
+            axis=-1,
+        )
         next_carry = _L2ExamCarry(
             state=next_state,
             l2_hidden=next_l2_h,
@@ -1416,6 +1446,7 @@ def _eval_l2_exam_rollout_jit(
             objectives=carry.objectives + out.info["stage_captured"].astype(jnp.float32),
             damage_dealt=carry.damage_dealt + tick_damage,
             cache_damage=carry.cache_damage + tick_cache_damage,
+            frags_thrown=carry.frags_thrown + tick_frags_thrown,
             extreme_pitch_ticks=carry.extreme_pitch_ticks + tick_extreme,
             alive_ticks=carry.alive_ticks + tick_alive,
             no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks + tick_no_vis_extreme,
@@ -1470,6 +1501,7 @@ def _eval_l2_exam_rollout_jit(
         no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
         cache_damage=final_carry.cache_damage,
+        frags_thrown=final_carry.frags_thrown,
     )
 
 

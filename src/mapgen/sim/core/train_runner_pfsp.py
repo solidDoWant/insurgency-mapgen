@@ -256,6 +256,7 @@ class _PfspEnvCtx:
     reward_shaping: DenseRewardShaping | None = None
     randomize_stage: bool = False
     cache_stage_prob: float = 0.0
+    cache_near_spawn_prob: float = 0.0
     randomize_round_clock: bool = False
     drop_macro_obs: bool = False
 
@@ -268,7 +269,13 @@ def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> 
     if ctx.randomize_stage and ctx.active_rules.num_stages > 1:
         k_stage = jax.random.fold_in(key, 7)
         sim_state = randomize_episode_stage(
-            k_stage, sim_state, params, ctx.active_rules, cache_stage_prob=ctx.cache_stage_prob, config=ctx.config
+            k_stage,
+            sim_state,
+            params,
+            ctx.active_rules,
+            cache_stage_prob=ctx.cache_stage_prob,
+            cache_near_spawn_prob=ctx.cache_near_spawn_prob,
+            config=ctx.config,
         )
         obs_dirty = True
     if ctx.randomize_round_clock:
@@ -698,6 +705,7 @@ def _build_pfsp_env(
         reward_shaping=cfg.dense_shaping if (level != "level0" and cfg.use_dense_shaping) else None,
         randomize_stage=cfg.randomize_stage and level != "level0",
         cache_stage_prob=cfg.cache_stage_prob if level != "level0" else 0.0,
+        cache_near_spawn_prob=cfg.cache_near_spawn_prob if level != "level0" else 0.0,
         randomize_round_clock=cfg.randomize_round_clock,
         drop_macro_obs=(level == "level0"),
     )

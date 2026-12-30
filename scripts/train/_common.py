@@ -674,6 +674,7 @@ def _format_exam_entry(
             "objectives_per_round": policy_m.objectives_per_round,
             "damage_dealt_per_episode": policy_m.damage_dealt_per_episode,
             "cache_damage_per_episode": policy_m.cache_damage_per_episode,
+            "frags_thrown_per_episode": policy_m.frags_thrown_per_episode,
             "aim_yaw_error_deg": policy_m.aim_yaw_error_deg,
             "aim_pitch_error_deg": policy_m.aim_pitch_error_deg,
             "stuck_walk_frac": policy_m.stuck_walk_frac,
