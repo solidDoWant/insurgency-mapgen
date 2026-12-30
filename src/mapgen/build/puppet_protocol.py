@@ -96,6 +96,17 @@ class DoorMapEntry:
 
 
 @dataclass(frozen=True)
+class TeamMember:
+    """One client of the puppets' team, puppet or human, living or dead."""
+
+    id: int  # the user id, as in the observations and contact lists
+    puppet: bool
+    alive: bool
+    health: int  # 0 when dead
+    position: Vec3  # the feet; of a dead client, where it died or was last seen alive
+
+
+@dataclass(frozen=True)
 class PluginSkill:
     """The level-0 skill knobs that the plugin itself plays for every puppet, in the simulator's names and units
     (`mapgen.sim.level0io.SKILLS`). A level-0 network reads them as part of its input, so they come from the plugin that
@@ -122,6 +133,8 @@ class PuppetStep:
     skill: PluginSkill = PluginSkill()
     # Whether the round runs: false in the freeze before it and after its end. None from a plugin that does not say.
     running: bool | None = None
+    # The puppets' team by client index. None from a plugin that does not report it.
+    team_members: tuple[TeamMember, ...] | None = None
 
     def team_of(self, index: int) -> int:
         """The team (2 or 3) of the puppet that observation `index` belongs to."""
@@ -225,7 +238,28 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         throw_states=tuple(throws) if any(throws) else (),
         skill=_read_skill(document.get("skill"), "request.skill"),
         running=running,
+        team_members=_read_team_members(document.get("team_members"), "request.team_members"),
     )
+
+
+def _read_team_members(raw: object, where: str) -> tuple[TeamMember, ...] | None:
+    if raw is None:
+        return None
+    members = []
+    for i, item in enumerate(_list(raw, where)):
+        at = f"{where}[{i}]"
+        if not isinstance(item, Mapping):
+            raise PolicyFormatError(f"{at}: expected an object")
+        members.append(
+            TeamMember(
+                id=_int(item.get("id"), f"{at}.id"),
+                puppet=_read_flag(item, "puppet", at, required=True),
+                alive=_read_flag(item, "alive", at, required=True),
+                health=_int(item.get("health"), f"{at}.health"),
+                position=_vec(item.get("position"), f"{at}.position"),
+            )
+        )
+    return tuple(members)
 
 
 def _read_skill(raw: object, where: str) -> PluginSkill:
@@ -321,6 +355,8 @@ def write_request(step: PuppetStep) -> bytes:
         ]
     if step.running is not None:
         document["running"] = step.running
+    if step.team_members is not None:
+        document["team_members"] = [asdict(member) for member in step.team_members]
     if step.charge is not None:
         document["charge"] = {"position": list(step.charge.position), "radius": step.charge.radius}
     if step.doors:
