@@ -21,6 +21,7 @@ from typing import Any, Final, Literal, cast
 import jax
 import jax.numpy as jnp
 import numpy as np
+import numpy.typing as npt
 
 from mapgen.atomic import write_text_atomic
 from mapgen.sim.core.adapters import (
@@ -35,6 +36,7 @@ from mapgen.sim.core.adapters import (
     _validate_defender_range,
     pickup_order_obs_dim,
 )
+from mapgen.sim.core.bvh import SightBVH
 from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
     compute_checkpoint_digest,
@@ -530,6 +532,30 @@ def _write_stages_status(run_dir: Path, stage: str, state: str, step: int) -> No
     write_text_atomic(run_dir / STAGES_NAME, json.dumps(doc, indent=2, sort_keys=True) + "\n")
 
 
+def _canonical_sight_bvh_arrays(bvh: SightBVH) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """Return ``(origin, sorted_triangles)`` for ``bvh`` invariant to triangle and BVH ordering.
+
+    BVH node bounds and leaf layout depend on ``np.argpartition`` tie-breaking and input face
+    order even when two builds represent the exact same triangle set. Hashing only the
+    recentering ``origin`` and the lexicographically sorted non-padding ``(v0, e1, e2)``
+    triangle rows keeps the digest invariant to triangle ordering while remaining sensitive to
+    any geometry change.
+    """
+    origin = np.array(jax.device_get(bvh.origin), dtype="<f4", copy=True, order="C")
+    origin += np.float32(0.0)
+    v0 = np.asarray(jax.device_get(bvh.leaf_v0), dtype="<f4").reshape(-1, 3)
+    e1 = np.asarray(jax.device_get(bvh.leaf_e1), dtype="<f4").reshape(-1, 3)
+    e2 = np.asarray(jax.device_get(bvh.leaf_e2), dtype="<f4").reshape(-1, 3)
+    tris = np.concatenate((v0, e1, e2), axis=1)
+    tris = tris[np.any(tris != 0.0, axis=1)]
+    tris = np.ascontiguousarray(tris, dtype="<f4")
+    if tris.shape[0] > 0:
+        tris += np.float32(0.0)
+        row_dtype = np.dtype((np.void, tris.shape[1] * tris.dtype.itemsize))
+        tris.view(row_dtype).ravel().sort()
+    return origin, tris
+
+
 def _compute_single_map_digest(map_spec: MapSpec) -> str:
     """Compute a deterministic SHA-256 hex digest covering ``map_spec`` metadata and static tables."""
     hasher = hashlib.sha256()
@@ -543,7 +569,9 @@ def _compute_single_map_digest(map_spec: MapSpec) -> str:
         "valid_breakable_count": int(map_spec.valid_breakable_count),
     }
     hasher.update(json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-    for path, leaf in jax.tree_util.tree_leaves_with_path(map_spec.tables):
+    sight_bvh = map_spec.tables.sight_bvh
+    tables_without_bvh = map_spec.tables._replace(sight_bvh=None) if sight_bvh is not None else map_spec.tables
+    for path, leaf in jax.tree_util.tree_leaves_with_path(tables_without_bvh):
         hasher.update(jax.tree_util.keystr(path).encode("utf-8"))
         if isinstance(leaf, (jax.Array, np.ndarray)):
             arr = np.ascontiguousarray(np.asarray(jax.device_get(leaf)))
@@ -551,6 +579,14 @@ def _compute_single_map_digest(map_spec: MapSpec) -> str:
             hasher.update(arr.tobytes())
         else:
             hasher.update(repr(leaf).encode("utf-8"))
+    if sight_bvh is not None:
+        origin, tris = _canonical_sight_bvh_arrays(sight_bvh)
+        hasher.update(b".sight_bvh.origin")
+        hasher.update(f"{origin.dtype}:{origin.shape}".encode())
+        hasher.update(origin.tobytes())
+        hasher.update(b".sight_bvh.triangles")
+        hasher.update(f"{tris.dtype}:{tris.shape}".encode())
+        hasher.update(tris.tobytes())
     return hasher.hexdigest()
 
 

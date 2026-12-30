@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -33,6 +34,7 @@ from mapgen.sim.core import (
     train_level0_core,
 )
 from mapgen.sim.core.adapters import _extract_commander_obs
+from mapgen.sim.core.bvh import build_sight_bvh
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import TEAM_SECURITY
@@ -815,3 +817,83 @@ def test_compute_checkpoint_digest_and_multi_map_digests_and_live_status(tmp_pat
     weights_path = res.checkpoint_path / WEIGHTS_NAME
     weights_path.write_bytes(weights_path.read_bytes() + b"\x00")
     assert compute_checkpoint_digest(res.checkpoint_path) != d1
+
+
+def test_single_map_digest_invariant_to_sight_bvh_triangle_order() -> None:
+    """Map digest is invariant to sight BVH triangle ordering, sensitive to edits, and fast."""
+    base_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    rng = np.random.default_rng(12345)
+
+    # Construct triangles with tied centroids across a grid so np.argpartition splits depend on input order.
+    num_tris = 128
+    centers = np.stack(
+        [
+            (np.arange(num_tris) % 4).astype(np.float32) * 100.0,
+            ((np.arange(num_tris) // 4) % 4).astype(np.float32) * 100.0,
+            np.zeros(num_tris, dtype=np.float32),
+        ],
+        axis=1,
+    )
+    d1 = rng.uniform(1.0, 25.0, size=(num_tris, 3)).astype(np.float32)
+    d2 = rng.uniform(-25.0, -1.0, size=(num_tris, 3)).astype(np.float32)
+    # Place vertices symmetrically around each cell center so triangles in the same cell share a centroid.
+    v0 = centers - (d1 + d2) / np.float32(3.0)
+    v1 = v0 + d1
+    v2 = v0 + d2
+    verts = np.concatenate([v0, v1, v2], axis=0)
+    faces = np.stack(
+        [
+            np.arange(num_tris, dtype=np.int64),
+            np.arange(num_tris, 2 * num_tris, dtype=np.int64),
+            np.arange(2 * num_tris, 3 * num_tris, dtype=np.int64),
+        ],
+        axis=1,
+    )
+
+    perm = rng.permutation(num_tris)
+    bvh_a = build_sight_bvh(verts, faces)
+    bvh_b = build_sight_bvh(verts, faces[perm])
+    # Confirm the two BVHs genuinely differ in raw leaf ordering.
+    assert not np.array_equal(np.asarray(bvh_a.leaf_v0), np.asarray(bvh_b.leaf_v0))
+
+    spec_a = base_spec._replace(tables=base_spec.tables._replace(sight_bvh=bvh_a))
+    spec_b = base_spec._replace(tables=base_spec.tables._replace(sight_bvh=bvh_b))
+    digest_a = _compute_single_map_digest(spec_a)
+    digest_b = _compute_single_map_digest(spec_b)
+    assert digest_a == digest_b
+
+    # Modifying any single triangle coordinate must change the digest.
+    verts_edited = verts.copy()
+    verts_edited[0, 1] += np.float32(0.125)
+    bvh_edited = build_sight_bvh(verts_edited, faces)
+    spec_edited = base_spec._replace(tables=base_spec.tables._replace(sight_bvh=bvh_edited))
+    assert _compute_single_map_digest(spec_edited) != digest_a
+
+    # Empty BVH is handled cleanly and differs from having no BVH.
+    empty_bvh = build_sight_bvh(np.zeros((0, 3), dtype=np.float32), np.zeros((0, 3), dtype=np.int64))
+    spec_empty = base_spec._replace(tables=base_spec.tables._replace(sight_bvh=empty_bvh))
+    assert _compute_single_map_digest(spec_empty) != _compute_single_map_digest(base_spec)
+
+    # Realistic triangle count (20k triangles) hashes quickly.
+    large_n = 20_000
+    lv0 = rng.uniform(-2000.0, 2000.0, size=(large_n, 3)).astype(np.float32)
+    lv1 = lv0 + rng.uniform(1.0, 50.0, size=(large_n, 3)).astype(np.float32)
+    lv2 = lv0 + rng.uniform(-50.0, -1.0, size=(large_n, 3)).astype(np.float32)
+    large_verts = np.concatenate([lv0, lv1, lv2], axis=0)
+    large_faces = np.stack(
+        [
+            np.arange(large_n, dtype=np.int64),
+            np.arange(large_n, 2 * large_n, dtype=np.int64),
+            np.arange(2 * large_n, 3 * large_n, dtype=np.int64),
+        ],
+        axis=1,
+    )
+    large_bvh = build_sight_bvh(large_verts, large_faces)
+    spec_large = base_spec._replace(tables=base_spec.tables._replace(sight_bvh=large_bvh))
+    # Materialize any lazy device buffers before timing the digest.
+    jax.block_until_ready(spec_large.tables.sight_bvh)
+    t0 = time.perf_counter()
+    large_digest = _compute_single_map_digest(spec_large)
+    elapsed = time.perf_counter() - t0
+    assert len(large_digest) == 64
+    assert elapsed < 0.1, f"20k-triangle map digest took {elapsed:.3f}s (expected < 0.1s)"
