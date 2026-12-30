@@ -11,7 +11,8 @@ from where it will stand when the order comes, and it needs time to draw the gre
 and sends new arcs with every answer until the plugin says that the pin is out (`ARMED`).
 
 A model of the simulator's core orders a view in place of an area (`Intent.throw_view`). The puppet then throws overhand
-along that view (`view_throw`), and walks on meanwhile. Nothing checks the way: the model decides.
+along that view (`view_throw`), and walks on meanwhile. Nothing checks the way: the model decides. It orders a launcher
+by the kind of its round (`LAUNCHER_ROUNDS`), and the plugin picks a launcher of the puppet with such a round.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from mapgen.sim.grenadeenv import (
     scripted_policy,
     throw_speeds,
 )
-from mapgen.sim.intent import Intent
+from mapgen.sim.intent import LAUNCHER_ROUNDS, Intent
 from mapgen.sim.launcher_flight import acts_as, flight_times, round_values, travelled
 from mapgen.sim.launchers import load_table
 from mapgen.sim.policy import CarriedGun, Vec3
@@ -57,7 +58,7 @@ THROWN: Final[dict[str, str]] = {
 }
 # The ordnance choices 1 to 8 of a model of the simulator's core, in the order of its numbers. A request gives the
 # stock of each in this order (`BodyState.ordnance`).
-ORDNANCE: Final = ("frag", "smoke", "flash", "incendiary", "c4", "rocket", "gl_40mm", "gl_40mm_smoke")
+ORDNANCE: Final = ("frag", "smoke", "flash", "incendiary", "c4", *LAUNCHER_ROUNDS)
 # The kind that is fired and not thrown: the round of a launcher, at the middle of the area. Each launcher has its row
 # in the launcher table (`mapgen.sim.launchers`), and its round flies as in the simulator (`launcher_flight.travelled`).
 LAUNCHER: Final = "launcher"
@@ -92,10 +93,14 @@ class WireThrow:
     weapon: str | None = None  # the class name of the launcher to fire, for the kind `LAUNCHER` alone
     # An order of a model of the simulator's core: the puppet walks on, and the plugin looks for no wall in the way.
     along_view: bool = False
+    # One of `LAUNCHER_ROUNDS` in place of `weapon`: the plugin picks the launcher. Only along a view, where it looks
+    # along no flight and `speed` is 0.
+    round: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
             **({} if self.weapon is None else {"weapon": self.weapon}),
+            **({} if self.round is None else {"round": self.round}),
             "arcs": [{"cook": a.cook, "flight": a.flight, "pitch": a.pitch, "yaw": a.yaw} for a in self.arcs],
             "gravity": self.gravity,
             "kind": self.kind,
@@ -213,8 +218,10 @@ def _shot(weapon: str, position: Vec3, target: Vec3) -> WireThrow | None:
 
 def view_throw(kind: str, view: Vec3) -> WireThrow:
     """The overhand throw of `kind` along `view`, the yaw and the pitch (up) in degrees. A charge leaves the hand at its
-    own speed."""
+    own speed. For one of `LAUNCHER_ROUNDS` it is the shot of a launcher along `view`."""
     arc = ThrowArc(round(view[0], FLOAT_PLACES), round(view[1], FLOAT_PLACES), 0.0, 0.0)
+    if kind in LAUNCHER_ROUNDS:
+        return WireThrow(LAUNCHER, (arc,), 0.0, along_view=True, round=kind)
     index = list(ENTITIES).index(THROWN[kind])
     return WireThrow(kind, (arc,), float(throw_speeds(index, False)), GRAVITIES[index], along_view=True)
 
@@ -268,5 +275,8 @@ class ThrowOrders:
         if running is not None:
             return wire_throw(running.kind, position, center(running.area), guns)
         if kind is None or intent.throw_view is None or state is not None:
+            return None
+        # A launcher along a view is ordered by its round, and a bundle is not thrown.
+        if kind not in THROWN and kind not in LAUNCHER_ROUNDS:
             return None
         return view_throw(kind, intent.throw_view)

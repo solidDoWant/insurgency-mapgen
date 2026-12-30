@@ -24,6 +24,8 @@ PRIMITIVES = (PIE_CORNER, PEEK, STRAFE_SHOOT)
 FIRE_MODES = ("auto", "semi", "burst")
 # The order to go back to the mode that the gun starts in (`jaxmotor.FIRE_WEAPON`).
 OWN_MODE = "own"
+# The kinds of launcher round that an order along a view names (`Intent.throw_view`).
+LAUNCHER_ROUNDS = ("rocket", "gl_40mm", "gl_40mm_smoke")
 FLAGS = (
     "prone",
     "switch",
@@ -74,7 +76,8 @@ class Intent:
     `mapgen.sim.explosive_use.KINDS` or `FIRE_KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
     on that area; they come together, and level 0 refuses a throw the bot cannot make. `throw_view` stands in place
     of the area: the yaw and the pitch (up, the third number is 0) of the view along which it leaves the hand. Only a
-    puppet's brain reads it, and the order counts for as long as it stands. `prone` overrides `crouch`.
+    puppet's brain reads it, and the order counts for as long as it stands. With a view, `throw_kind` may also be one
+    of `LAUNCHER_ROUNDS`: fire a launcher with that kind of round along it. `prone` overrides `crouch`.
     `lean` is -1 (left), 0 or 1 (right). `fire_mode` is one of `FIRE_MODES`, or
     `OWN_MODE` for the mode that the gun starts in; None orders none. `weapon_place` takes
     out the gun at that place of the gun list (0 the primary, 1 the secondary), `switch` takes the launcher out or puts
@@ -131,7 +134,7 @@ class Intent:
             raise PolicyFormatError("intent: throw_kind comes with either throw_area or throw_view")
         if self.throw_kind is None and self.throw_area is not None:
             raise PolicyFormatError("intent: throw_area without throw_kind")
-        kinds = (*KINDS, *FIRE_KINDS)
+        kinds = (*KINDS, *FIRE_KINDS, *(() if self.throw_view is None else LAUNCHER_ROUNDS))
         if self.throw_kind is not None and self.throw_kind not in kinds:
             raise PolicyFormatError(f"intent.throw_kind: {self.throw_kind!r} is not one of {kinds}")
         if self.fire_mode is not None and self.fire_mode not in (*FIRE_MODES, OWN_MODE):
@@ -270,6 +273,7 @@ class IntentPolicy(Protocol):
 __all__ = [
     "FIRE_MODES",
     "INTENT_SCHEMA_VERSION",
+    "LAUNCHER_ROUNDS",
     "OWN_MODE",
     "PEEK",
     "PIE_CORNER",

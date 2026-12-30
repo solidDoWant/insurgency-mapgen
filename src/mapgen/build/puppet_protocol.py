@@ -500,6 +500,7 @@ def _read_throw(raw: object, where: str) -> WireThrow | None:
     if not arcs:
         raise PolicyFormatError(f"{where}.arcs: expected an arc")
     weapon = raw.get("weapon")
+    fired = raw.get("round")
     return WireThrow(
         str(raw["kind"]),
         tuple(arcs),
@@ -507,6 +508,7 @@ def _read_throw(raw: object, where: str) -> WireThrow | None:
         _number(raw.get("gravity"), where),
         None if weapon is None else str(weapon),
         along_view=raw.get("along_view") is True,
+        round=None if fired is None else str(fired),
     )
 
 
