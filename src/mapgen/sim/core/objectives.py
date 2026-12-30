@@ -24,7 +24,11 @@ import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_C4, ORD_FRAG, sample_kit_frag_stock
+from mapgen.sim.core.explosives import (
+    DEFAULT_UNDERBARREL_AMMO,
+    sample_kit_frag_stock,
+    squad_ordnance_kits,
+)
 from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
@@ -345,23 +349,24 @@ def _apply_resupply(
         jnp.maximum(agents.frag_stock, jnp.int16(rules.resupply_frag_stock)),
         agents.frag_stock,
     ).astype(jnp.int16)
-    new_ord_stock = agents.ordnance_stock.at[:, :, ORD_FRAG].set(
-        jnp.where(
-            do_resupply,
-            jnp.maximum(agents.ordnance_stock[:, :, ORD_FRAG], new_frag_stock),
-            agents.ordnance_stock[:, :, ORD_FRAG],
-        )
+    kit_ord_stock, _, _ = squad_ordnance_kits(
+        None,
+        new_frag_stock,
+        agents.team,
+        tables,
+        attacking_team=rules.attacking_team,
+        existing_ub_kind=agents.weapon.underbarrel_kind,
     )
-    if tables.objective_zones is not None:
-        has_cache_stage = jnp.any(tables.objective_zones[..., 4] > jnp.float32(0.5))
-        is_att = agents.team == jnp.int8(rules.attacking_team)
-        new_ord_stock = new_ord_stock.at[:, :, ORD_C4].set(
-            jnp.where(
-                do_resupply & has_cache_stage & is_att,
-                jnp.maximum(new_ord_stock[:, :, ORD_C4], jnp.int16(1)),
-                new_ord_stock[:, :, ORD_C4],
-            )
-        )
+    new_ord_stock = jnp.where(
+        do_resupply[..., None],
+        jnp.maximum(agents.ordnance_stock, kit_ord_stock),
+        agents.ordnance_stock,
+    ).astype(jnp.int16)
+    new_ub_ammo = jnp.where(
+        do_resupply & (agents.weapon.underbarrel_kind > jnp.int8(0)),
+        jnp.maximum(agents.weapon.underbarrel_ammo, jnp.int16(DEFAULT_UNDERBARREL_AMMO)),
+        agents.weapon.underbarrel_ammo,
+    ).astype(jnp.int16)
 
     new_count = jnp.where(
         do_resupply,
@@ -387,6 +392,7 @@ def _apply_resupply(
             ammo_in_clip=new_clip,
             ammo_reserve=new_reserve,
             spare_mags=new_spare_mags,
+            underbarrel_ammo=new_ub_ammo,
         ),
         frag_stock=new_frag_stock,
         ordnance_stock=new_ord_stock,
@@ -539,6 +545,11 @@ def _apply_capture_heal_and_respawn(
         trigger_held=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.trigger_held),
         load_stop=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.load_stop),
         swing_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.swing_timer),
+        underbarrel_ammo=jnp.where(
+            do_respawn & (agents.weapon.underbarrel_kind > jnp.int8(0)),
+            jnp.int16(DEFAULT_UNDERBARREL_AMMO),
+            agents.weapon.underbarrel_ammo,
+        ).astype(jnp.int16),
     )
 
     m = agents.motor
@@ -597,15 +608,15 @@ def _apply_capture_heal_and_respawn(
         else jnp.full_like(agents.frag_stock, jnp.int16(rules.resupply_frag_stock))
     )
     respawn_frag_stock = jnp.where(do_respawn, fresh_frag_stock, agents.frag_stock).astype(jnp.int16)
-    fresh_ord_stock = (
-        jnp.zeros((*agents.alive.shape, NUM_ORD_KINDS), dtype=jnp.int16).at[:, :, ORD_FRAG].set(fresh_frag_stock)
+    kit_key = None if key is None else jax.random.fold_in(key, 1)
+    fresh_ord_stock, _, _ = squad_ordnance_kits(
+        kit_key,
+        fresh_frag_stock,
+        agents.team,
+        tables,
+        attacking_team=rules.attacking_team,
+        existing_ub_kind=agents.weapon.underbarrel_kind,
     )
-    if tables.objective_zones is not None:
-        has_cache_stage = jnp.any(tables.objective_zones[..., 4] > jnp.float32(0.5))
-        is_att = agents.team == jnp.int8(rules.attacking_team)
-        fresh_ord_stock = fresh_ord_stock.at[:, :, ORD_C4].set(
-            jnp.where(has_cache_stage & is_att, jnp.int16(1), jnp.int16(0))
-        )
     respawn_ord_stock = jnp.where(do_respawn[..., None], fresh_ord_stock, agents.ordnance_stock).astype(jnp.int16)
     respawn_throw_busy = jnp.where(do_respawn, jnp.float32(0.0), agents.throw_busy_timer).astype(jnp.float32)
     respawn_life_age = jnp.where(do_respawn, jnp.float32(0.0), agents.life_age).astype(jnp.float32)

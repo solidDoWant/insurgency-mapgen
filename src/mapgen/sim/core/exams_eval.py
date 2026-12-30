@@ -410,8 +410,12 @@ def _select_full_team_flat_actions(
     assert policy_meta is not None
     obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
     obs_flat = obs_all.reshape(batch_size * num_agents, -1)
-    ord_mask_flat = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
-        batch_size * num_agents, -1
+    ord_mask_flat = (
+        ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
+            batch_size * num_agents, -1
+        )
+        if (policy_meta.categorical_action_slices or (lower_meta is not None and lower_meta.categorical_action_slices))
+        else None
     )
     pol_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if policy_meta.categorical_action_slices else ()
     pol_h_flat = carry.policy_hidden.reshape(batch_size * num_agents, -1)
@@ -528,9 +532,14 @@ def _select_single_agent_flat_actions(
     assert policy_meta is not None
     obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
     ctrl_obs = obs_all[:, controlled_agent, :]
-    ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
-        :, controlled_agent, :
-    ]
+    need_ord_mask = bool(policy_meta.categorical_action_slices) or (
+        lower_meta is not None and bool(lower_meta.categorical_action_slices)
+    )
+    ord_mask_ctrl = (
+        ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[:, controlled_agent, :]
+        if need_ord_mask
+        else None
+    )
     pol_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_ctrl,) if policy_meta.categorical_action_slices else ()
     done_b = carry.state.objectives.outcome != jnp.int8(0)
     fixed_suffix_ctrl: jax.Array | None = None
@@ -1086,8 +1095,15 @@ def _eval_l2_lower_stack(
     next_last_l1 = carry.last_l1_action
     next_dir = carry.active_directive
 
-    ord_mask_flat = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
-        batch_size * num_agents, -1
+    need_ord_mask = (l1_meta is not None and bool(l1_meta.categorical_action_slices)) or (
+        l0_meta is not None and bool(l0_meta.categorical_action_slices)
+    )
+    ord_mask_flat = (
+        ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
+            batch_size * num_agents, -1
+        )
+        if need_ord_mask
+        else None
     )
 
     if l1_params is not None and l1_obs_norm is not None and l1_meta is not None:

@@ -15,7 +15,7 @@ import jax.numpy as jnp
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.doors import initial_breakable_hp
-from mapgen.sim.core.explosives import ORD_C4, ORD_FRAG, sample_kit_frag_stock
+from mapgen.sim.core.explosives import sample_kit_frag_stock, squad_ordnance_kits
 from mapgen.sim.core.extensions import (
     PluginExtensionSpec,
     SpawnEvent,
@@ -36,9 +36,6 @@ from mapgen.sim.core.state import (
     NO_INDEX,
     TEAM_INSURGENT,
     TEAM_SECURITY,
-    UNDERBARREL_M203_HE,
-    UNDERBARREL_M203_SMOKE,
-    UNDERBARREL_NONE,
     AgentState,
     GearToggleState,
     ObjectiveState,
@@ -260,77 +257,6 @@ def _initial_spawn_positions(
     return snap_pos_to_floor_z((base_pos + slot_xyz[None, :, :]).astype(jnp.float32), tables)
 
 
-# Stock Insurgency 8-bot squad ordnance kits (ORD_NONE..ORD_GL_40MM_SMOKE).
-# ORD_FRAG is populated from sample_kit_frag_stock so attacker_frag_stock_max overrides remain exact.
-_SQUAD_ATT_ORDNANCE_KITS: Final[tuple[tuple[int, ...], ...]] = (
-    (0, 0, 1, 0, 0, 0, 0, 0, 0),  # Slot 0 Rifleman: frag + smoke
-    (0, 0, 0, 2, 0, 1, 0, 0, 0),  # Slot 1 Breacher: frag + flash + C4
-    (0, 0, 0, 0, 0, 1, 1, 0, 0),  # Slot 2 Demolitions AT/HE: frag + C4 + rocket + M203 HE
-    (0, 0, 1, 1, 0, 0, 0, 0, 0),  # Slot 3 Specialist: frag + smoke + flash
-    (0, 0, 1, 0, 2, 0, 0, 0, 0),  # Slot 4 Support / Area Denial: frag + smoke + incendiary
-    (0, 0, 0, 1, 0, 0, 0, 0, 0),  # Slot 5 Demolitions Smoke: frag + flash + M203 Smoke
-    (0, 0, 2, 1, 0, 0, 0, 0, 0),  # Slot 6 Flanker: frag + smoke + flash
-    (0, 0, 0, 0, 1, 0, 1, 0, 0),  # Slot 7 Heavy Fire Support: frag + incendiary + rocket
-)
-_SQUAD_ATT_UB_KIND: Final[tuple[int, ...]] = (
-    UNDERBARREL_NONE,
-    UNDERBARREL_NONE,
-    UNDERBARREL_M203_HE,
-    UNDERBARREL_NONE,
-    UNDERBARREL_NONE,
-    UNDERBARREL_M203_SMOKE,
-    UNDERBARREL_NONE,
-    UNDERBARREL_NONE,
-)
-_SQUAD_ATT_UB_AMMO: Final[tuple[int, ...]] = (0, 0, 2, 0, 0, 2, 0, 0)
-_SQUAD_DEF_ORDNANCE_KITS: Final[tuple[tuple[int, ...], ...]] = (
-    (0, 0, 1, 0, 0, 0, 0, 0, 0),  # Slot 0 Fighter: F1 frag + M18 smoke
-    (0, 0, 0, 0, 1, 0, 0, 0, 0),  # Slot 1 Militant: F1 frag + Molotov
-    (0, 0, 0, 0, 0, 0, 1, 0, 0),  # Slot 2 RPG Bomber: F1 frag + RPG-7
-    (0, 0, 1, 0, 0, 0, 0, 0, 0),  # Slot 3 Machinegunner: F1 frag + M18 smoke
-    (0, 0, 0, 0, 2, 0, 0, 0, 0),  # Slot 4 Sapper: F1 frag + Molotov
-    (0, 0, 2, 0, 0, 0, 0, 0, 0),  # Slot 5 Skirmisher: F1 frag + M18 smoke
-    (0, 0, 0, 0, 0, 0, 1, 0, 0),  # Slot 6 RPG Specialist: F1 frag + RPG-7
-    (0, 0, 0, 0, 1, 0, 0, 0, 0),  # Slot 7 Fighter: F1 frag + Molotov
-)
-
-
-def _initial_ordnance_kits(
-    frag_stock: jax.Array,
-    team: jax.Array,
-    tables: SimStaticTables,
-    *,
-    attacking_team: int,
-    half: int,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Build initial ``(ordnance_stock[B, A, 9], underbarrel_kind[B, A], underbarrel_ammo[B, A])``."""
-    _b, a = frag_stock.shape
-    idx = jnp.arange(a, dtype=jnp.int32)
-    is_att_slot = idx < half
-    team_slot = jnp.where(is_att_slot, idx, idx - half) % jnp.int32(len(_SQUAD_ATT_ORDNANCE_KITS))
-
-    att_kits = jnp.asarray(_SQUAD_ATT_ORDNANCE_KITS, dtype=jnp.int16)[team_slot]
-    def_kits = jnp.asarray(_SQUAD_DEF_ORDNANCE_KITS, dtype=jnp.int16)[team_slot]
-    is_att = team == jnp.int8(attacking_team)
-    ord_stock = (
-        jnp.where(is_att[..., None], att_kits[None, :, :], def_kits[None, :, :]).at[:, :, ORD_FRAG].set(frag_stock)
-    )
-    if tables.objective_zones is not None:
-        has_cache_stage = jnp.any(tables.objective_zones[..., 4] > jnp.float32(0.5))
-        ord_stock = ord_stock.at[:, :, ORD_C4].set(
-            jnp.where(
-                has_cache_stage & is_att,
-                jnp.maximum(ord_stock[:, :, ORD_C4], jnp.int16(1)),
-                ord_stock[:, :, ORD_C4],
-            )
-        )
-    att_ub_kind = jnp.asarray(_SQUAD_ATT_UB_KIND, dtype=jnp.int8)[team_slot]
-    att_ub_ammo = jnp.asarray(_SQUAD_ATT_UB_AMMO, dtype=jnp.int16)[team_slot]
-    ub_kind = jnp.where(is_att, att_ub_kind[None, :], jnp.int8(UNDERBARREL_NONE))
-    ub_ammo = jnp.where(is_att, att_ub_ammo[None, :], jnp.int16(0))
-    return ord_stock.astype(jnp.int16), ub_kind.astype(jnp.int8), ub_ammo.astype(jnp.int16)
-
-
 def sim_reset(
     key: jax.Array,
     tables: SimStaticTables,
@@ -401,8 +327,13 @@ def sim_reset(
         attacking_team=active_rules.attacking_team,
         attacker_frag_stock_max=active_rules.attacker_frag_stock_max,
     )
-    ord_stock, ub_kind, ub_ammo = _initial_ordnance_kits(
-        frag_stock, team, tables, attacking_team=active_rules.attacking_team, half=half
+    ord_stock, ub_kind, ub_ammo = squad_ordnance_kits(
+        jax.random.fold_in(k_kit, 1),
+        frag_stock,
+        team,
+        tables,
+        attacking_team=active_rules.attacking_team,
+        half=half,
     )
     agents = empty.agents._replace(
         pos=pos,

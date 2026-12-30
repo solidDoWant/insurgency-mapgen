@@ -34,6 +34,7 @@ from mapgen.sim.core.state import (
     UNDERBARREL_M203_HE,
     UNDERBARREL_M203_INCID,
     UNDERBARREL_M203_SMOKE,
+    UNDERBARREL_NONE,
     UNDERBARREL_RIFLE_GRENADE,
     AgentState,
     PerceptionState,
@@ -234,6 +235,100 @@ def sample_kit_frag_stock(
         override_stock = (u_att < per_agent).astype(jnp.int16)
         stock = jnp.where(has_override, override_stock, stock)
     return stock.astype(jnp.int16)
+
+
+# Stock Insurgency 8-bot fireteam ordnance kits (ORD_NONE..ORD_GL_40MM_SMOKE), strictly legal per
+# src/mapgen/sim/class_limits.json (fireteam_alpha order: recon, specialist, rifleman, breacher,
+# demolitions, designated_marksman, support, sniper). ORD_FRAG is overwritten by sample_kit_frag_stock.
+_SQUAD_ATT_ORDNANCE_KITS: Final[tuple[tuple[int, ...], ...]] = (
+    (0, 0, 1, 1, 1, 0, 0, 0, 0),  # Slot 0 Recon: M67 frag, M18 smoke, M84 flash, AN-M14
+    (0, 0, 1, 1, 1, 0, 0, 0, 0),  # Slot 1 Specialist: M67 frag, M18 smoke, M84 flash, AN-M14 (NO C4)
+    (0, 0, 1, 1, 0, 0, 0, 0, 0),  # Slot 2 Rifleman: M67 frag, M18 smoke, M84 flash (NO C4/AT4/M203)
+    (0, 0, 1, 1, 1, 1, 0, 0, 0),  # Slot 3 Breacher: M67 frag, M18 smoke, M84 flash, AN-M14, C4
+    (0, 0, 0, 0, 1, 1, 0, 0, 0),  # Slot 4 Demolitions: M67 frag, AN-M14, C4 + random {AT4, M203 HE, M203 Smoke}
+    (0, 0, 1, 0, 1, 0, 0, 0, 0),  # Slot 5 Designated Marksman: M67 frag, M18 smoke, AN-M14 (NO M84/M203)
+    (0, 0, 1, 0, 1, 0, 0, 0, 0),  # Slot 6 Support: M67 frag, M18 smoke, AN-M14 (NO M84)
+    (0, 0, 1, 0, 1, 0, 0, 0, 0),  # Slot 7 Sniper: M67 frag, M18 smoke, AN-M14 (NO AT4)
+)
+_SQUAD_DEF_ORDNANCE_KITS: Final[tuple[tuple[int, ...], ...]] = (
+    (0, 0, 1, 0, 0, 0, 0, 0, 0),  # Slot 0 Specialist/Fighter: F1 frag, M18 smoke
+    (0, 0, 0, 0, 1, 0, 0, 0, 0),  # Slot 1 Fighter: F1 frag, Molotov
+    (0, 0, 0, 0, 0, 0, 1, 0, 0),  # Slot 2 RPG Bomber: F1 frag, RPG-7
+    (0, 0, 1, 0, 0, 0, 0, 0, 0),  # Slot 3 Machinegunner: F1 frag, M18 smoke
+    (0, 0, 0, 0, 2, 0, 0, 0, 0),  # Slot 4 Sapper: F1 frag, Molotov
+    (0, 0, 2, 0, 0, 0, 0, 0, 0),  # Slot 5 Fighter: F1 frag, M18 smoke
+    (0, 0, 0, 0, 0, 0, 1, 0, 0),  # Slot 6 RPG Specialist: F1 frag, RPG-7
+    (0, 0, 0, 0, 1, 0, 0, 0, 0),  # Slot 7 Sharpshooter: F1 frag, Molotov
+)
+_DEMOLITIONS_SLOT: Final[int] = 4
+DEFAULT_UNDERBARREL_AMMO: Final[int] = 2
+
+
+def squad_ordnance_kits(
+    key: jax.Array | None,
+    frag_stock: jax.Array,
+    team: jax.Array,
+    tables: SimStaticTables,
+    *,
+    attacking_team: int = TEAM_SECURITY,
+    half: int | None = None,
+    existing_ub_kind: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Build class-legal ``(ordnance_stock[B, A, 9], underbarrel_kind[B, A], underbarrel_ammo[B, A])``.
+
+    Matches ``src/mapgen/sim/class_limits.json`` fireteam slots for attackers and defenders.
+    Demolitions (slot 4) draws per-lane among ``{AT4 rocket, M203 HE, M203 Smoke}`` when ``key``
+    is provided; when ``existing_ub_kind`` is provided (respawn/resupply), preserves the agent's
+    launcher variant (AT4 rocket if ``underbarrel_kind == 0``, otherwise M203 HE/Smoke refill).
+    """
+    b, a = frag_stock.shape
+    eff_half = a // 2 if half is None else half
+    idx = jnp.arange(a, dtype=jnp.int32)
+    team_slot = jnp.where(idx < eff_half, idx, idx - eff_half) % jnp.int32(len(_SQUAD_ATT_ORDNANCE_KITS))
+
+    att_kits = jnp.asarray(_SQUAD_ATT_ORDNANCE_KITS, dtype=jnp.int16)[team_slot]
+    def_kits = jnp.asarray(_SQUAD_DEF_ORDNANCE_KITS, dtype=jnp.int16)[team_slot]
+    is_att = team == jnp.int8(attacking_team)
+    ord_stock = (
+        jnp.where(is_att[..., None], att_kits[None, :, :], def_kits[None, :, :]).at[:, :, ORD_FRAG].set(frag_stock)
+    )
+
+    is_demo = is_att & (team_slot[None, :] == jnp.int32(_DEMOLITIONS_SLOT))
+    if existing_ub_kind is not None:
+        ub_kind = existing_ub_kind.astype(jnp.int8)
+        ord_stock = ord_stock.at[:, :, ORD_ROCKET].set(
+            jnp.where(is_demo & (ub_kind == jnp.int8(UNDERBARREL_NONE)), jnp.int16(1), ord_stock[:, :, ORD_ROCKET])
+        )
+    else:
+        # Demolitions (slot 4): draw per-lane among {0: AT4 rocket, 1: M203 HE, 2: M203 Smoke}.
+        demo_choice = (
+            jax.random.randint(key, (b,), 0, 3, dtype=jnp.int32) if key is not None else jnp.ones((b,), dtype=jnp.int32)
+        )
+        ord_stock = ord_stock.at[:, :, ORD_ROCKET].set(
+            jnp.where(is_demo & (demo_choice[:, None] == jnp.int32(0)), jnp.int16(1), ord_stock[:, :, ORD_ROCKET])
+        )
+        ub_kind = jnp.where(
+            is_demo & (demo_choice[:, None] == jnp.int32(1)),
+            jnp.int8(UNDERBARREL_M203_HE),
+            jnp.where(
+                is_demo & (demo_choice[:, None] == jnp.int32(2)),
+                jnp.int8(UNDERBARREL_M203_SMOKE),
+                jnp.int8(UNDERBARREL_NONE),
+            ),
+        )
+    ub_ammo = jnp.where(ub_kind > jnp.int8(UNDERBARREL_NONE), jnp.int16(DEFAULT_UNDERBARREL_AMMO), jnp.int16(0))
+
+    # On tiny test squads (half < 4, no Breacher/Demolitions slot) with cache stages, give attackers C4.
+    if eff_half < 4 and tables.objective_zones is not None:
+        has_cache_stage = jnp.any(tables.objective_zones[..., 4] > jnp.float32(0.5))
+        ord_stock = ord_stock.at[:, :, ORD_C4].set(
+            jnp.where(
+                has_cache_stage & is_att,
+                jnp.maximum(ord_stock[:, :, ORD_C4], jnp.int16(1)),
+                ord_stock[:, :, ORD_C4],
+            )
+        )
+    return ord_stock.astype(jnp.int16), ub_kind.astype(jnp.int8), ub_ammo.astype(jnp.int16)
 
 
 class ExplosivesTables(NamedTuple):

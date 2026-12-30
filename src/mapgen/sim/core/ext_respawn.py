@@ -19,7 +19,11 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, sample_kit_frag_stock
+from mapgen.sim.core.explosives import (
+    DEFAULT_UNDERBARREL_AMMO,
+    sample_kit_frag_stock,
+    squad_ordnance_kits,
+)
 from mapgen.sim.core.extensions import (
     DeathEvent,
     HookContext,
@@ -636,14 +640,25 @@ def _respawn_on_tick(
         ctx.tables,
     )
     fresh_frag_stock = sample_kit_frag_stock(k_kit, agents.team, ctx.tables, attacking_team=attacker_team)
-    fresh_ord_stock = (
-        jnp.zeros((*agents.alive.shape, NUM_ORD_KINDS), dtype=jnp.int16).at[:, :, ORD_FRAG].set(fresh_frag_stock)
+    fresh_ord_stock, _, _ = squad_ordnance_kits(
+        jax.random.fold_in(key, 1),
+        fresh_frag_stock,
+        agents.team,
+        ctx.tables,
+        attacking_team=attacker_team,
+        existing_ub_kind=agents.weapon.underbarrel_kind,
     )
+    next_ub_ammo = jnp.where(
+        chosen & (agents.weapon.underbarrel_kind > jnp.int8(0)),
+        jnp.int16(DEFAULT_UNDERBARREL_AMMO),
+        agents.weapon.underbarrel_ammo,
+    ).astype(jnp.int16)
     next_agents = agents._replace(
         pos=jnp.where(chosen[..., None], spawn_pos, agents.pos),
         vel=jnp.where(chosen[..., None], jnp.zeros_like(agents.vel), agents.vel),
         alive=jnp.where(chosen, jnp.bool_(True), next_alive),
         health=jnp.where(chosen, jnp.float32(FULL_HEALTH), next_health),
+        weapon=agents.weapon._replace(underbarrel_ammo=next_ub_ammo),
         frag_stock=jnp.where(chosen, fresh_frag_stock, agents.frag_stock).astype(jnp.int16),
         ordnance_stock=jnp.where(chosen[..., None], fresh_ord_stock, agents.ordnance_stock).astype(jnp.int16),
         throw_busy_timer=jnp.where(chosen, jnp.float32(0.0), agents.throw_busy_timer).astype(jnp.float32),
