@@ -97,7 +97,8 @@ async def _run_with_summary(
 
 async def _write_summary(summary: BuildSummary) -> None:
     # An engine check writes its summary as a local activity: the worker that played it takes no further
-    # activity task, but still runs this workflow. A workflow that was started before keeps the activity task.
+    # activity task, but still runs this workflow. The patch keeps the activity task only where the history
+    # already holds one; a check that runs across a deploy writes locally if a new worker takes this step.
     local = summary.kind == "engine_check" and workflow.patched("engine-check-local-summary")
     execute = workflow.execute_local_activity if local else workflow.execute_activity
     await execute(

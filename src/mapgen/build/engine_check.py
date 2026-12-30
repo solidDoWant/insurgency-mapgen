@@ -485,15 +485,18 @@ CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
 # The steps whose cost scales with the weapon class.
 SCALED_STEPS = (*RELOAD_STEPS, "slide")
 AIM_SECONDS = 131
-# Measured: the play of the aim-distance run on a build-service engine check.
-AIM_RANGE_SECONDS = 110
+# Measured: the aim-distance run took at most 81 s from the server start to its end in three build-service
+# engine checks. A few seconds more, less ``RUN_START_SECONDS``.
+AIM_RANGE_SECONDS = 76
 # Not yet measured: the burst run, per weapon 100 tries (20 bursts at each of the 5 walls) of a settle of 2
 # game seconds and a burst of at most 2, about 100 seconds at TIMESCALE.
 AIM_BURST_SECONDS = 100
 # Not yet measured: the view-kick run, per weapon 20 bursts of a settle of 2 game seconds, a burst of at most 2 and
 # half a second of watching, over TIMESCALE.
 VIEW_KICK_SECONDS = 23 * len(VIEW_KICK_WEAPONS)
-FIRE_CONTROL_SECONDS = 71
+# Measured: the fire-control run took at most 49 s in the same three checks. A few seconds more, less
+# ``RUN_START_SECONDS``.
+FIRE_CONTROL_SECONDS = 44
 # Measured: the play of the grenade run on a build-service engine check.
 GRENADE_SECONDS = 241
 # Not yet measured: the flash step of the pickup run, 24 tries of a settle of 2 game seconds and the
