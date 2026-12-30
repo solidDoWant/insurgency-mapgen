@@ -148,3 +148,20 @@ def test_each_throwable_is_also_thrown_by_a_puppet_that_moves_across_the_throw()
     # The engine's frag touches the floor on tick 27 of 64 a second, so the whole flight stays over the pad.
     sideways = int(defines["BOUNCE_MOVE_SPEED"]) * 27 / 64
     assert 40 < sideways < pad[1].y - station.y
+
+
+def test_a_bounce_try_throws_with_one_fixed_spin_and_no_other_grenade_does() -> None:
+    source = _bounce_source()
+    # The game draws the second part from -1200 to 1200; the golden values come from a draw of 359.
+    assert "#define BOUNCE_SPIN_FORWARD 600.0\n#define BOUNCE_SPIN_SIDE 359.0\n" in source
+    spin = _function(source, "BounceSpin")
+    assert "g_measureState != MEASURE_ACT || !BounceKind(g_tryKind[g_measureTry])" in spin
+    # The detour goes in only when the run has throwables for this step, so a round never has it.
+    assert source.count("detour.Enable(Hook_Pre, BounceSpin)") == 1
+    assert "text[0] != '\\0' && !BounceHookSpin()" in _function(source, "BounceAddTries")
+    # A try whose grenade kept the game's draw fails, so no such path becomes a value.
+    pickup = (SOURCEMOD / "mapgen_pickup.inc").read_text()
+    assert "!g_bounceSpun" in _function(pickup, "DropAct")
+    name = "CBaseEntity::ApplyLocalAngularVelocityImpulse"
+    assert (SOURCEMOD / "mapgen_director.games.txt").read_text().count(f'"{name}"') == 3
+    assert f'DynamicDetour.FromConf(conf, "{name}")' in source

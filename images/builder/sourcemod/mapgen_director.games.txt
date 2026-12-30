@@ -41,6 +41,12 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSPlayer6DeafenEf"
 			}
+			// Detoured by mapgen_puppet's grenade_bounce tries: the call that gives a new grenade its spin.
+			"CBaseEntity::ApplyLocalAngularVelocityImpulse"
+			{
+				"library"	"server"
+				"linux"		"@_ZN11CBaseEntity32ApplyLocalAngularVelocityImpulseERK6Vector"
+			}
 			// The game deafens a player that a blast damaged: mapgen_puppet reads when.
 			"CINSPlayer::QueueDeafnessEffect"
 			{
@@ -359,6 +365,20 @@
 				"callconv"	"thiscall"
 				"return"	"void"
 				"this"		"entity"
+			}
+			"CBaseEntity::ApplyLocalAngularVelocityImpulse"
+			{
+				"signature"	"CBaseEntity::ApplyLocalAngularVelocityImpulse"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"entity"
+				"arguments"
+				{
+					"impulse"
+					{
+						"type"	"vectorptr"
+					}
+				}
 			}
 			"CINSPlayer::Deafen"
 			{
