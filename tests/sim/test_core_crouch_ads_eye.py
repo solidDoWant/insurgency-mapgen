@@ -384,8 +384,8 @@ def test_crouch_ads_head_hitbox_exposed_over_50u_wall(
 @pytest.mark.parametrize(
     ("shot_z", "expect_hit", "expect_headshot"),
     [
-        (30.0, True, False),  # chest/torso band stays unchanged
-        (44.0, False, False),  # gap between torso top (38u) and raised head bottom (52u)
+        (30.0, True, False),  # lower chest band (27..52u) stays chest
+        (44.0, True, False),  # stretched chest band (27..52u) bridges up to raised head
         (56.0, True, True),  # raised head band (52..61u) snaps up in a single tick
         (62.0, False, False),  # above raised head top (61u)
     ],
@@ -395,7 +395,7 @@ def test_crouch_ads_head_band_snaps_on_aim_tick_and_preserves_torso(
     expect_hit: bool,
     expect_headshot: bool,
 ) -> None:
-    """Pressing ADS while crouched snaps the head hitbox to 52..61u on tick 1 while chest/limbs stay unchanged."""
+    """Pressing ADS while crouched snaps the head hitbox to 52..61u and stretches chest to 27..52u."""
     wt = default_ballistics_tables()._replace(
         spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
         spread_ads=jnp.asarray([0.0], dtype=jnp.float32),

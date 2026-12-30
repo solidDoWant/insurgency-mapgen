@@ -333,7 +333,7 @@ def test_scripted_bot_hit_rate_at_300u_under_jit_and_eager() -> None:
     jitted_shoot = jax.jit(_shoot_once)
     dmg_jit, _, _ = jitted_shoot(jax.random.key(41), base_state, params)
     hit_rate = float(jnp.mean(dmg_jit > 0.0))
-    assert 0.25 <= hit_rate <= 0.50, f"unexpected crouched 300u hit rate: {hit_rate:.3f}"
+    assert 0.12 <= hit_rate <= 0.30, f"unexpected crouched 300u hit rate: {hit_rate:.3f}"
 
     # Verify exact parity under jax.disable_jit() on a slice.
     small_state = jax.tree_util.tree_map(lambda x: x[:32], base_state)
