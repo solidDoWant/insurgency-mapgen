@@ -309,15 +309,15 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert result.status == "ok", result.errors
     assert [run.name for run in result.runs] == [
         "measure-1",
-        "suppression",
         "measure-2",
+        "pickup",
+        "suppression",
+        "grenade",
         "light",
         "aim",
-        "aim-range",
-        "grenade",
         "ladder",
+        "aim-range",
         "fire-control",
-        "pickup",
     ]
     assert all(run.status == "ok" for run in result.runs)
     seen = {entry["run"]: entry["cfg"] for entry in _seen(tmp_path)}
@@ -404,8 +404,8 @@ def test_a_puppet_that_the_game_takes_for_a_bot_fails_the_check(tmp_path: Path) 
     result = _check(acts)
     assert result.status == "runs_failed"
     assert result.errors == [
-        "grenade: the game takes puppet 3 for a bot (FL_FAKECLIENT is set)",
         "pickup: the plugin could not ask whether puppet 2 is a bot",
+        "grenade: the game takes puppet 3 for a bot (FL_FAKECLIENT is set)",
     ]
 
 
@@ -428,15 +428,15 @@ def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:
     ports = {entry["run"]: entry["port"] for entry in _seen(tmp_path)}
     assert ports == {
         "measure-1": "27015",
-        "suppression": "27015",
         "measure-2": "27016",
-        "light": "27016",
-        "aim": "27017",
-        "aim-range": "27017",
+        "pickup": "27017",
+        "suppression": "27017",
         "grenade": "27018",
-        "ladder": "27018",
+        "light": "27018",
+        "aim": "27019",
+        "ladder": "27019",
+        "aim-range": "27019",
         "fire-control": "27019",
-        "pickup": "27019",
     }
 
 

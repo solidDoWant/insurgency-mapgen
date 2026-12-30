@@ -54,11 +54,21 @@ def test_the_check_uses_five_round_servers_with_the_fixed_runs_balanced() -> Non
     assert len(lanes) == 5
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
-        ["measure-2", "suppression"],
-        ["aim", "aim-range", "light"],
-        ["grenade", "ladder"],
-        ["fire-control", "pickup"],
+        ["measure-2"],
+        ["pickup", "suppression"],
+        ["grenade", "light"],
+        ["aim", "ladder", "aim-range", "fire-control"],
     ]
+
+
+def test_every_run_of_the_check_is_in_exactly_one_lane() -> None:
+    names = [run.name for lane in plan(WEAPONS, light_rounds=30, cache=True, burst=True) for run in lane]
+    assert sorted(names) == sorted(
+        [
+            *("measure-1", "measure-2", "aim", "aim-range", "fire-control", "pickup", "grenade", "ladder"),
+            *("suppression", "light", "light-2", "light-3", "cache-attacker", "aim-burst", "view-kick"),
+        ]
+    )
 
 
 def test_each_weapon_is_measured_in_exactly_one_measurement_run() -> None:
@@ -138,10 +148,10 @@ def test_a_sniper_or_shotgun_costs_more_to_plan_than_a_rifle() -> None:
 def test_one_weapon_needs_only_one_measurement_round_server() -> None:
     lanes = plan({"weapon_m4a1": "rifle"})
     assert [[run.name for run in lane] for lane in lanes] == [
-        ["measure-1", "light"],
-        ["aim", "aim-range", "suppression"],
-        ["grenade", "ladder"],
-        ["fire-control", "pickup"],
+        ["measure-1"],
+        ["pickup", "suppression"],
+        ["grenade", "light"],
+        ["aim", "ladder", "aim-range", "fire-control"],
     ]
 
 
