@@ -123,6 +123,10 @@ class CoreExamMetrics:
     no_vis_median_pitch_deg: float = 0.0
     no_vis_crouch_frac: float = 0.0
     no_vis_median_speed_u_s: float = 0.0
+    no_order_win_rate: float = 0.0
+    no_order_objectives_per_round: float = 0.0
+    order_win_rate_delta: float = 0.0
+    order_obj_delta: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -719,6 +723,10 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     no_vis_median_pitch_deg = sum(m.no_vis_median_pitch_deg * m.episodes for m in items) / total_ep
     no_vis_crouch_frac = sum(m.no_vis_crouch_frac * m.episodes for m in items) / total_ep
     no_vis_median_speed_u_s = sum(m.no_vis_median_speed_u_s * m.episodes for m in items) / total_ep
+    no_order_win_rate = sum(m.no_order_win_rate * m.episodes for m in items) / total_ep
+    no_order_objectives_per_round = sum(m.no_order_objectives_per_round * m.episodes for m in items) / total_ep
+    order_win_rate_delta = sum(m.order_win_rate_delta * m.episodes for m in items) / total_ep
+    order_obj_delta = sum(m.order_obj_delta * m.episodes for m in items) / total_ep
     lives_ratio = kills_ep / max(deaths_ep, _LIVES_RATIO_EPS)
     return CoreExamMetrics(
         win_rate=float(win_rate),
@@ -743,6 +751,10 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         no_vis_median_pitch_deg=float(no_vis_median_pitch_deg),
         no_vis_crouch_frac=float(no_vis_crouch_frac),
         no_vis_median_speed_u_s=float(no_vis_median_speed_u_s),
+        no_order_win_rate=float(no_order_win_rate),
+        no_order_objectives_per_round=float(no_order_objectives_per_round),
+        order_win_rate_delta=float(order_win_rate_delta),
+        order_obj_delta=float(order_obj_delta),
     )
 
 

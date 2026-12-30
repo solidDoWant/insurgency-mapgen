@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -1112,6 +1112,8 @@ def _select_l2_exam_ctrl_action(
     l0_obs_norm: RunningStats | None,
     l0_meta: _PolicyStaticMeta | None,
     deterministic: bool,
+    disable_l2_orders: bool = False,
+    min_order_hold_ticks: int = 50,
 ) -> tuple[SimAction, jax.Array, jax.Array, jax.Array, BotOrder, jax.Array, L1Directive]:
     """Compute one tick's controlled ``SimAction`` and updated carries for the L2 -> (L1 ->) L0 stack."""
     batch_size = int(carry.state.tick.shape[0])
@@ -1120,38 +1122,49 @@ def _select_l2_exam_ctrl_action(
     k_l2, k_l1, k_l0, k_ord = jax.random.split(act_key, 4)
 
     obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
-    cmd_obs = extract_commander_obs(
-        obs_all,
-        carry.state,
-        controlled_agent=controlled_agent,
-        controlled_mask=ctrl_mask,
-        team_commander=True,
-        max_ticks=obs_max_ticks,
-        attacking_team=rules.attacking_team,
-        tables=tables,
-    )
-    cand_l2_act, cand_l2_h = _eval_policy_step(
-        l2_params,
-        l2_obs_norm,
-        cmd_obs,
-        carry.l2_hidden,
-        done_b=done_b,
-        p_meta=l2_meta,
-        clip_to_flat=False,
-        deterministic=deterministic,
-        key=k_l2,
-    )
-    cand_orders = decode_commander_action(
-        cand_l2_act[:, :COMMANDER_ACTION_DIM], carry.state, tables, prev_orders=carry.active_orders
-    )
-    l2_stride = max(1, l2_meta.decision_stride)
-    update_l2 = (
-        (carry.state.tick % jnp.int32(l2_stride)) == jnp.int32(0)
-        if l2_stride > 1
-        else jnp.ones((batch_size,), dtype=jnp.bool_)
-    )
-    next_l2_h = jnp.where(update_l2[:, None], cand_l2_h, carry.l2_hidden)
-    next_orders = _select_lane_mask(update_l2, cand_orders, carry.active_orders)
+    if disable_l2_orders:
+        next_l2_h = carry.l2_hidden
+        next_orders = empty_bot_order(batch_size, num_agents)
+    else:
+        cmd_obs = extract_commander_obs(
+            obs_all,
+            carry.state,
+            controlled_agent=controlled_agent,
+            controlled_mask=ctrl_mask,
+            team_commander=True,
+            max_ticks=obs_max_ticks,
+            attacking_team=rules.attacking_team,
+            tables=tables,
+        )
+        cand_l2_act, cand_l2_h = _eval_policy_step(
+            l2_params,
+            l2_obs_norm,
+            cmd_obs,
+            carry.l2_hidden,
+            done_b=done_b,
+            p_meta=l2_meta,
+            clip_to_flat=False,
+            deterministic=deterministic,
+            key=k_l2,
+        )
+        cand_orders = decode_commander_action(
+            cand_l2_act[:, :COMMANDER_ACTION_DIM], carry.state, tables, prev_orders=carry.active_orders
+        )
+        l2_stride = max(1, l2_meta.decision_stride)
+        update_l2 = (
+            (carry.state.tick % jnp.int32(l2_stride)) == jnp.int32(0)
+            if l2_stride > 1
+            else jnp.ones((batch_size,), dtype=jnp.bool_)
+        )
+        next_l2_h = jnp.where(update_l2[:, None], cand_l2_h, carry.l2_hidden)
+        if min_order_hold_ticks > 0:
+            can_replace = (~carry.active_orders.has_order) | (
+                (carry.state.tick % jnp.int32(min_order_hold_ticks)) == jnp.int32(0)
+            )
+            update_orders = update_l2 & can_replace
+        else:
+            update_orders = update_l2
+        next_orders = _select_lane_mask(update_orders, cand_orders, carry.active_orders)
 
     if l1_params is None and l0_params is None:
         ctrl_action = order_following_sim_action(k_ord, carry.state, tables, config, next_orders, rules=rules)
@@ -1202,6 +1215,8 @@ def _select_l2_exam_ctrl_action(
         "min_defenders",
         "max_defenders",
         "deterministic",
+        "disable_l2_orders",
+        "min_order_hold_ticks",
         "l2_meta",
         "l1_meta",
         "l0_meta",
@@ -1226,6 +1241,8 @@ def _eval_l2_exam_rollout_jit(
     min_defenders: int | None,
     max_defenders: int | None,
     deterministic: bool,
+    disable_l2_orders: bool,
+    min_order_hold_ticks: int,
     l2_meta: _PolicyStaticMeta,
     l1_meta: _PolicyStaticMeta | None,
     l0_meta: _PolicyStaticMeta | None,
@@ -1309,6 +1326,8 @@ def _eval_l2_exam_rollout_jit(
             l0_obs_norm=l0_obs_norm,
             l0_meta=l0_meta,
             deterministic=deterministic,
+            disable_l2_orders=disable_l2_orders,
+            min_order_hold_ticks=min_order_hold_ticks,
         )
         action = _merge_controlled_action(
             ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
@@ -1440,6 +1459,8 @@ def evaluate_level2_commander_on_map(
     controlled_agent: int = 0,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
+    disable_l2_orders: bool = False,
+    min_order_hold_ticks: int | None = None,
 ) -> CoreExamMetrics:
     """Evaluate a Level-2 Team Commander policy over the full L2 -> (L1 ->) L0 stack on one ``MapSpec``."""
     _validate_defender_range(min_defenders, max_defenders)
@@ -1457,9 +1478,19 @@ def evaluate_level2_commander_on_map(
         )
     if l2_meta.action_dim != COMMANDER_ACTION_DIM:
         raise ValueError(f"Incompatible L2 commander action_dim={l2_meta.action_dim}; expected {COMMANDER_ACTION_DIM}")
+    if min_order_hold_ticks is None:
+        raw_cfg = l2_policy.meta.get("config")
+        raw_hold = raw_cfg.get("min_order_hold_ticks", 50) if isinstance(raw_cfg, Mapping) else 50
+        resolved_hold_ticks = int(raw_hold) if isinstance(raw_hold, int) and not isinstance(raw_hold, bool) else 50
+    else:
+        resolved_hold_ticks = int(min_order_hold_ticks)
+    if resolved_hold_ticks < 0:
+        raise ValueError(f"min_order_hold_ticks must be >= 0, got {resolved_hold_ticks}")
     l1_meta = _extract_policy_meta(l1_policy) if l1_policy is not None else None
     l0_meta = _extract_policy_meta(l0_policy) if l0_policy is not None else None
-    obs_max_ticks = _resolve_obs_max_ticks(l2_policy, map_spec.rules)
+    # Scale round-clock observations against the exam's max_ticks so long full-round exams
+    # (e.g. 9000 ticks vs 6000-tick training) do not clamp remaining time to 0.0 mid-round.
+    obs_max_ticks = max(1, int(cfg.max_ticks))
     key = jax.random.PRNGKey(int(cfg.seed))
     batch_out = _eval_l2_exam_rollout_jit(
         key,
@@ -1479,6 +1510,8 @@ def evaluate_level2_commander_on_map(
         min_defenders=min_defenders,
         max_defenders=max_defenders,
         deterministic=cfg.deterministic,
+        disable_l2_orders=disable_l2_orders,
+        min_order_hold_ticks=resolved_hold_ticks,
         l2_meta=l2_meta,
         l1_meta=l1_meta,
         l0_meta=l0_meta,
@@ -1496,8 +1529,16 @@ def evaluate_level2_commander_exam(
     controlled_agent: int = 0,
     min_defenders: int | None = None,
     max_defenders: int | None = None,
+    include_no_order_comparison: bool = True,
+    min_order_hold_ticks: int | None = None,
 ) -> CoreExamMetrics:
-    """Run a pure-JAX held-out Level-2 Team Commander exam across ``map_specs`` and aggregate metrics."""
+    """Run a pure-JAX held-out Level-2 Team Commander exam across ``map_specs`` and aggregate metrics.
+
+    When ``include_no_order_comparison=True``, also runs the exact same seeds, map specs,
+    defender bounds, and tick cap with L2 orders disabled (``has_order=False``) and populates
+    ``no_order_win_rate``, ``no_order_objectives_per_round``, ``order_win_rate_delta``, and
+    ``order_obj_delta``.
+    """
     if len(map_specs) == 0:
         raise ValueError("map_specs must be non-empty")
     resolved_l2 = load_core_policy(l2_policy) if isinstance(l2_policy, Path) else l2_policy
@@ -1505,6 +1546,7 @@ def evaluate_level2_commander_exam(
     resolved_l0 = load_core_policy(l0_policy) if isinstance(l0_policy, Path) else l0_policy
 
     per_map: list[CoreExamMetrics] = []
+    per_map_no_order: list[CoreExamMetrics] = []
     for idx, map_spec in enumerate(map_specs):
         map_cfg = CoreExamConfig(
             episodes_per_map=cfg.episodes_per_map,
@@ -1526,6 +1568,33 @@ def evaluate_level2_commander_exam(
                 controlled_agent=controlled_agent,
                 min_defenders=min_defenders,
                 max_defenders=max_defenders,
+                disable_l2_orders=False,
+                min_order_hold_ticks=min_order_hold_ticks,
             )
         )
-    return _aggregate_exam_metrics(per_map)
+        if include_no_order_comparison:
+            per_map_no_order.append(
+                evaluate_level2_commander_on_map(
+                    map_spec,
+                    resolved_l2,
+                    cfg=map_cfg,
+                    l1_policy=resolved_l1,
+                    l0_policy=resolved_l0,
+                    controlled_agent=controlled_agent,
+                    min_defenders=min_defenders,
+                    max_defenders=max_defenders,
+                    disable_l2_orders=True,
+                    min_order_hold_ticks=min_order_hold_ticks,
+                )
+            )
+    agg = _aggregate_exam_metrics(per_map)
+    if not include_no_order_comparison:
+        return agg
+    no_order_agg = _aggregate_exam_metrics(per_map_no_order)
+    return replace(
+        agg,
+        no_order_win_rate=float(no_order_agg.win_rate),
+        no_order_objectives_per_round=float(no_order_agg.objectives_per_round),
+        order_win_rate_delta=float(agg.win_rate - no_order_agg.win_rate),
+        order_obj_delta=float(agg.objectives_per_round - no_order_agg.objectives_per_round),
+    )

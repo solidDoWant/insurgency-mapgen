@@ -766,6 +766,19 @@ def _reset_commander_sim_state(
     return sim_state, obs
 
 
+def _apply_order_hold_gate(
+    cand_orders: BotOrder,
+    prev_orders: BotOrder,
+    tick: jax.Array,
+    min_order_hold_ticks: int,
+) -> BotOrder:
+    """Enforce minimum order hold duration while allowing the initial tick-0 order immediately."""
+    if min_order_hold_ticks <= 0:
+        return cand_orders
+    can_replace = (~prev_orders.has_order) | ((tick % jnp.int32(min_order_hold_ticks)) == jnp.int32(0))
+    return _select_lane_mask(can_replace, cand_orders, prev_orders)
+
+
 def make_level2_commander_env(
     tables: SimStaticTables,
     config: SimConfig,
@@ -789,6 +802,7 @@ def make_level2_commander_env(
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    min_order_hold_ticks: int = 50,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -797,6 +811,8 @@ def make_level2_commander_env(
     """Build a Level-2 Team Commander environment with multi-bot order execution and partial control."""
     if decision_stride < 1:
         raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
+    if min_order_hold_ticks < 0:
+        raise ValueError(f"min_order_hold_ticks must be >= 0, got {min_order_hold_ticks}")
     resolved_lower_stride = _resolve_lower_policy_stride(lower_policy, lower_stride)
     var_defenders = _validate_defender_range(min_defenders, max_defenders)
     num_agents = config.caps.agents
@@ -882,7 +898,8 @@ def make_level2_commander_env(
         if sim_state.controlled_mask is None:
             raise ValueError("sim_state.controlled_mask is None; reset via reset_fn before stepping")
         active_mask = sim_state.controlled_mask & sim_state.agents.active_mask
-        orders = decode_commander_action(action, sim_state, params, prev_orders=state.active_orders)
+        cand_orders = decode_commander_action(action, sim_state, params, prev_orders=state.active_orders)
+        orders = _apply_order_hold_gate(cand_orders, state.active_orders, sim_state.tick, min_order_hold_ticks)
         sub_keys = jax.random.split(key, decision_stride)
         init_carry = _init_hier_stride_carry(
             state,
@@ -1038,6 +1055,7 @@ def make_level2_commander_env_from_map_spec(
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    min_order_hold_ticks: int = 50,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1066,4 +1084,5 @@ def make_level2_commander_env_from_map_spec(
         reward_shaping=reward_shaping,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
+        min_order_hold_ticks=min_order_hold_ticks,
     )

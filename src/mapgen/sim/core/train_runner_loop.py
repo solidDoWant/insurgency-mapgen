@@ -148,6 +148,7 @@ def _build_level_env(
             reward_shaping=shaping,
             randomize_stage=cfg.randomize_stage,
             randomize_round_clock=cfg.randomize_round_clock,
+            min_order_hold_ticks=cfg.min_order_hold_ticks,
         )
     if track_pickups:
         reset_fn, step_fn = _wrap_pickup_metrics(

@@ -419,6 +419,11 @@ def test_evaluate_level2_commander_exam_returns_real_metrics_for_l1_l0_and_direc
     assert math.isfinite(m_full.deaths_per_episode)
     assert math.isfinite(m_full.damage_dealt_per_episode)
     assert math.isfinite(m_full.team_kills_per_episode)
+    # Same-seed no_order comparison deltas are populated and exact.
+    assert 0.0 <= m_full.no_order_win_rate <= 1.0
+    assert m_full.no_order_objectives_per_round >= 0.0
+    assert m_full.order_win_rate_delta == pytest.approx(m_full.win_rate - m_full.no_order_win_rate)
+    assert m_full.order_obj_delta == pytest.approx(m_full.objectives_per_round - m_full.no_order_objectives_per_round)
 
     # Direct L2 -> L0 exam (no L1).
     m_direct = evaluate_level2_commander_exam(
@@ -443,3 +448,59 @@ def test_evaluate_level2_commander_exam_returns_real_metrics_for_l1_l0_and_direc
             l1_policy=plain_l1_ckpt,
             l0_policy=l0_ckpt,
         )
+
+
+def test_l2_min_order_hold_ticks_prevents_order_thrashing(tiny_map_4: Any) -> None:
+    """min_order_hold_ticks applies the tick-0 order immediately and holds it until tick % hold == 0."""
+    _, reset_fn, step_fn = make_level2_commander_env_from_map_spec(
+        tiny_map_4,
+        decision_stride=10,
+        batch_size=2,
+        max_ticks=200,
+        auto_reset=False,
+        npc_policy=None,
+        min_order_hold_ticks=50,
+    )
+    cmd_take = (
+        jnp.zeros((2, COMMANDER_ACTION_DIM), dtype=jnp.float32).at[:, 0].set(1.0).at[:, 1].set(0.9).at[:, 21:].set(-1.0)
+    )
+    cmd_leave = (
+        jnp.zeros((2, COMMANDER_ACTION_DIM), dtype=jnp.float32)
+        .at[:, 0]
+        .set(1.0)
+        .at[:, 1]
+        .set(-0.9)
+        .at[:, 21:]
+        .set(-1.0)
+    )
+
+    st, _ = jax.jit(reset_fn)(jax.random.key(61), tiny_map_4.tables)
+    # Tick 0 -> first order applies immediately.
+    st, _ = jax.jit(step_fn)(jax.random.key(62), st, cmd_take, tiny_map_4.tables)
+    assert bool(jnp.all(st.active_orders.has_order))
+    assert bool(jnp.all(st.active_orders.goal_kind == jnp.int8(GOAL_TAKE)))
+
+    # Ticks 10, 20, 30, 40 -> attempting GOAL_LEAVE is held at GOAL_TAKE.
+    for i in range(4):
+        st, _ = jax.jit(step_fn)(jax.random.key(63 + i), st, cmd_leave, tiny_map_4.tables)
+        assert bool(jnp.all(st.active_orders.goal_kind == jnp.int8(GOAL_TAKE)))
+
+    # Tick 50 (50 % 50 == 0) -> GOAL_LEAVE now replaces GOAL_TAKE.
+    st, _ = jax.jit(step_fn)(jax.random.key(70), st, cmd_leave, tiny_map_4.tables)
+    assert bool(jnp.all(st.active_orders.goal_kind == jnp.int8(GOAL_LEAVE)))
+
+    # With min_order_hold_ticks=0, replacement applies immediately at tick 10.
+    _, reset_0, step_0 = make_level2_commander_env_from_map_spec(
+        tiny_map_4,
+        decision_stride=10,
+        batch_size=2,
+        max_ticks=200,
+        auto_reset=False,
+        npc_policy=None,
+        min_order_hold_ticks=0,
+    )
+    st0, _ = jax.jit(reset_0)(jax.random.key(71), tiny_map_4.tables)
+    st0, _ = jax.jit(step_0)(jax.random.key(72), st0, cmd_take, tiny_map_4.tables)
+    assert bool(jnp.all(st0.active_orders.goal_kind == jnp.int8(GOAL_TAKE)))
+    st0, _ = jax.jit(step_0)(jax.random.key(73), st0, cmd_leave, tiny_map_4.tables)
+    assert bool(jnp.all(st0.active_orders.goal_kind == jnp.int8(GOAL_LEAVE)))

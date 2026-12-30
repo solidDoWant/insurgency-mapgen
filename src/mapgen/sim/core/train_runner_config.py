@@ -213,6 +213,7 @@ class CoreTrainConfig:
     directive_renew_ticks: int = 0
     include_l2_order: bool = False
     l2_order_dropout_prob: float = 0.25
+    min_order_hold_ticks: int = 50
     unfreeze_lower_lr_scale: float = 0.0
     lower_kl_coef: float = 0.05
     lower_watch_yaw_reward: float = 0.015
@@ -236,6 +237,8 @@ class CoreTrainConfig:
             raise ValueError(f"directive_renew_ticks must be >= 0, got {self.directive_renew_ticks}")
         if not math.isfinite(self.l2_order_dropout_prob) or not (0.0 <= self.l2_order_dropout_prob <= 1.0):
             raise ValueError(f"l2_order_dropout_prob must be in [0.0, 1.0], got {self.l2_order_dropout_prob}")
+        if self.min_order_hold_ticks < 0:
+            raise ValueError(f"min_order_hold_ticks must be >= 0, got {self.min_order_hold_ticks}")
         self._validate_joint_and_obs()
 
     def _validate_joint_and_obs(self) -> None:

@@ -251,7 +251,7 @@ def _build_l2_exam_entry(
     exam_cfg: Any,
 ) -> dict[str, Any]:
     """Build a dashboard-compatible ``level2-commander`` exam entry from real held-out rollout metrics."""
-    return _format_exam_entry(
+    entry = _format_exam_entry(
         checkpoint_name=f"{SNAPSHOT_PREFIX}{step:06d}",
         stage="level2-commander",
         step=int(step),
@@ -259,6 +259,11 @@ def _build_l2_exam_entry(
         baselines=baselines,
         cfg=exam_cfg,
     )
+    entry["scores"]["no_order_win_rate"] = float(policy_m.no_order_win_rate)
+    entry["scores"]["no_order_objectives_per_round"] = float(policy_m.no_order_objectives_per_round)
+    entry["scores"]["order_win_rate_delta"] = float(policy_m.order_win_rate_delta)
+    entry["scores"]["order_obj_delta"] = float(policy_m.order_obj_delta)
+    return entry
 
 
 def run_training(args: argparse.Namespace) -> dict[str, Any]:
