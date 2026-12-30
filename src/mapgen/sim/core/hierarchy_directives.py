@@ -10,6 +10,7 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Final, NamedTuple, cast
 
 import jax
@@ -524,6 +525,20 @@ def _directive_obedience_shaping(
     return jnp.where(alive, total, jnp.float32(0.0)).astype(jnp.float32)
 
 
+def _apply_directive_dropout(
+    key: PRNGKey,
+    directive: L1Directive,
+    dropout_prob: float,
+) -> L1Directive:
+    """Randomly drop active directives on ``dropout_prob`` of lanes, zeroing all directive fields."""
+    if dropout_prob <= 0.0:
+        return directive
+    batch_size = int(directive.has_directive.shape[0])
+    num_agents = int(directive.has_directive.shape[1])
+    drop_lane = jax.random.uniform(key, (batch_size,), dtype=jnp.float32) < jnp.float32(dropout_prob)
+    return _select_lane_mask(drop_lane, empty_l1_directive(batch_size, num_agents), directive)
+
+
 def wrap_level0_env_with_synthetic_directives(
     base_spec: EnvSpec,
     base_reset: ResetFn[SimState, jax.Array, SimStaticTables],
@@ -533,6 +548,7 @@ def wrap_level0_env_with_synthetic_directives(
     auto_reset: bool = True,
     directive_renew_ticks: int = 0,
     directive_reward_scale: float = 1.0,
+    directive_dropout_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[L0DirectiveEnvState, jax.Array, SimStaticTables],
@@ -543,6 +559,8 @@ def wrap_level0_env_with_synthetic_directives(
         raise ValueError(f"directive_renew_ticks must be >= 0, got {directive_renew_ticks}")
     if directive_reward_scale < 0.0:
         raise ValueError(f"directive_reward_scale must be >= 0.0, got {directive_reward_scale}")
+    if not math.isfinite(directive_dropout_prob) or not (0.0 <= directive_dropout_prob <= 1.0):
+        raise ValueError(f"directive_dropout_prob must be in [0.0, 1.0], got {directive_dropout_prob}")
     base_obs_spec = cast(ArraySpec, base_spec.obs_spec)
     new_obs_dim = int(base_obs_spec.shape[0]) + L1_DIRECTIVE_DIM
     spec = EnvSpec(
@@ -557,7 +575,15 @@ def wrap_level0_env_with_synthetic_directives(
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[L0DirectiveEnvState, jax.Array]:
         k_env, k_dir = jax.random.split(key)
         sim_state, base_obs = base_reset(k_env, params)
-        directive = sample_synthetic_l1_directives(k_dir, sim_state, params)
+        if directive_dropout_prob > 0.0:
+            k_dir, k_drop = jax.random.split(k_dir)
+            directive = _apply_directive_dropout(
+                k_drop,
+                sample_synthetic_l1_directives(k_dir, sim_state, params),
+                directive_dropout_prob,
+            )
+        else:
+            directive = sample_synthetic_l1_directives(k_dir, sim_state, params)
         dir_obs = project_l1_directive_obs(directive, sim_state.agents)[:, controlled_agent, :]
         obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         return L0DirectiveEnvState(sim_state=sim_state, directive=directive), obs
@@ -586,7 +612,15 @@ def wrap_level0_env_with_synthetic_directives(
             renew = (next_sim_state.tick > jnp.int32(0)) & (
                 (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
             )
-            fresh_dir = sample_synthetic_l1_directives(k_dir, next_sim_state, params)
+            if directive_dropout_prob > 0.0:
+                k_dir, k_drop = jax.random.split(k_dir)
+                fresh_dir = _apply_directive_dropout(
+                    k_drop,
+                    sample_synthetic_l1_directives(k_dir, next_sim_state, params),
+                    directive_dropout_prob,
+                )
+            else:
+                fresh_dir = sample_synthetic_l1_directives(k_dir, next_sim_state, params)
             next_directive = _select_lane_mask(renew, fresh_dir, state.directive)
         else:
             next_directive = state.directive
