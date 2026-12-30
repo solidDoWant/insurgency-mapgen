@@ -271,9 +271,10 @@ def test_the_damage_step_costs_are_the_measured_seconds_of_a_weapon_and_armour_i
 
 
 def test_the_runs_after_a_run_with_bots_on_its_lane_play_without_its_nav(tmp_path: Path) -> None:
-    # The damage runs play after the light run, whose stock bot needs the fixture's nav mesh.
+    # A damage run plays after the light run, whose stock bot needs the fixture's nav mesh. 17 guns make
+    # three damage runs, so that one of them goes on the light run's lane.
     runs = dict(RUNS)
-    for number, index in ((1, 1), (2, 8)):
+    for number, index in ((1, 1), (2, 8), (3, 16)):
         weapon = f"weapon_g{index:02d}"
         runs[f"damage-{number}"] = [
             _damage_line(weapon, f"ammo{index:02d}"),
@@ -283,7 +284,7 @@ def test_the_runs_after_a_run_with_bots_on_its_lane_play_without_its_nav(tmp_pat
     acts, _ = _setup(tmp_path, runs)
     archive = VPK(tmp_path / "server" / "insurgency" / "insurgency_misc_dir.vpk", mode="w")
     archive.add_file(
-        "scripts/theaters/default_checkpoint.theater", theater_text(_guns(9), ["gear_a"]).encode("latin-1")
+        "scripts/theaters/default_checkpoint.theater", theater_text(_guns(17), ["gear_a"]).encode("latin-1")
     )
     archive.write_dirfile()
     result = _check(acts, damage=True)

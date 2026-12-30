@@ -23,8 +23,8 @@ play at the same time (a lane plays its runs one after the other):
 - ``pickup``: the pickup and drop steps (``PICKUP_STEPS``)
   of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets. Then the
   flash step: one ``FLASHBANG`` set off at the fixture's flashbang point for each flash station and view
-  angle, which logs the flash the game set on the puppet. It rides in this run because its lane is the
-  shortest of the fixed lanes; after the grenade run, that lane would become the longest of the check.
+  angle, which logs the flash the game set on the puppet. It rides in this run and not in ``grenade``, because
+  that lane would become the longest of the check.
   Then the grenade_bounce step: each of ``BOUNCE_THROWABLES`` thrown onto each floor pad of the fixture
   and against its wall, and by a thrower who moves across the throw, with the grenade's position logged on
   every tick (``mapgen_puppet bounce`` lines).
@@ -73,17 +73,16 @@ play at the same time (a lane plays its runs one after the other):
 - ``counterattack``: beside ``round-rules``, on a round server of its own (``counterattack_run``). The same plugin
   and map take an objective many times with a set number of attackers alive, and the game's own draw says whether a
   counterattack starts. Its counts go to ``COUNTERATTACK_FILE`` (``mapgen.build.counterattack``).
-- ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
-  with the kit of ``aim_range_weapon``.
+- ``ladder``: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``), with the kit of
+  ``aim_range_weapon``.
 - ``light``: one stock Insurgent bot (``LIGHT_BOTS``) and one puppet. In each lit room of the fixture, the
   plugin moves the bot to the room's bot station, facing the puppet, and logs the seconds to its first
-  shot. The run needs the fixture's nav mesh and goes on the lane with the least planned time, before the
-  damage and magazine runs.
+  shot. The run needs the fixture's nav mesh and follows ``grenade`` on its lane. The further light runs of a
+  check with many ``light_rounds`` go on the lane with the least planned time, before the damage and magazine runs.
 - ``suppression``: two puppets. The measuring puppet fires one weapon (``SUPPRESSION_WEAPON``) past the
   other, which the plugin makes an enemy for the try, at each miss distance and through a wall, and logs the
   rise of the target's suppression level and its fall; then it fires at the aim wall with its own level
-  held at 0, 50 and 100 and logs the spread. The run goes on the lane with the least planned time, after the
-  light runs.
+  held at 0, 50 and 100 and logs the spread. The run follows ``pickup`` on its lane.
 - ``cache-attacker``: only when the check asks for it (``cache``). The cache step: each try makes a new
   weapon cache in the fixture's flashbang lane and damages it once with one source of ``CACHE_BLAST`` or
   ``CACHE_FIRE``, from the run's one puppet, on Security. Only the defending side has caches, and only
@@ -486,15 +485,18 @@ CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
 # The steps whose cost scales with the weapon class.
 SCALED_STEPS = (*RELOAD_STEPS, "slide")
 AIM_SECONDS = 131
-# Measured: the play of the aim-distance run on a build-service engine check.
-AIM_RANGE_SECONDS = 110
+# Measured: the aim-distance run took at most 81 s from the server start to its end in three build-service
+# engine checks. A few seconds more, less ``RUN_START_SECONDS``.
+AIM_RANGE_SECONDS = 76
 # Not yet measured: the burst run, per weapon 100 tries (20 bursts at each of the 5 walls) of a settle of 2
 # game seconds and a burst of at most 2, about 100 seconds at TIMESCALE.
 AIM_BURST_SECONDS = 100
 # Not yet measured: the view-kick run, per weapon 20 bursts of a settle of 2 game seconds, a burst of at most 2 and
 # half a second of watching, over TIMESCALE.
 VIEW_KICK_SECONDS = 23 * len(VIEW_KICK_WEAPONS)
-FIRE_CONTROL_SECONDS = 71
+# Measured: the fire-control run took at most 49 s in the same three checks. A few seconds more, less
+# ``RUN_START_SECONDS``.
+FIRE_CONTROL_SECONDS = 44
 # Measured: the play of the grenade run on a build-service engine check.
 GRENADE_SECONDS = 241
 # Not yet measured: the flash step of the pickup run, 24 tries of a settle of 2 game seconds and the
@@ -1142,16 +1144,16 @@ def plan(
             ("mapgen_puppet_measure_bounce", ",".join(BOUNCE_THROWABLES)),
         ),
     )
-    # The three fixed lanes carry the measured play times (aim 141 s and aim-distance 118 s, grenade 249 s,
-    # fire-control 78 s and pickup 195 s) in about equal parts; aim, aim-distance and fire-control on one
-    # server would be the longest lane of the check by far.
-    lanes.append([aim, aim_range])
-    # The ladder run follows the grenade run, which leaves that lane shorter than the measurement lanes.
+    # The fixed runs share three lanes by their measured play times with the server start: pickup 246 s and
+    # suppression 74 s; grenade 252 s and light 67 s; aim 104 s, ladder 89 s, aim-distance 79 s and fire-control
+    # 45 s. That is about 320 s each, beside measure-1 (314 s) and measure-2 (280 s). Every run still has a
+    # round server of its own. ``planned_seconds`` places only the runs that a check asks for.
     ladder = _measure_run(LADDER_RUN, LADDER_STEPS, [aim_range_weapon(weapons)], names, slots)
-    lanes.append([grenade, ladder])
-    lanes.append([fire_control, pickup])
-    # The light runs are fixed work too, so they go on their lanes before the optional runs.
-    for run in [*light, _suppression_run(), *(_cache_runs() if cache else [])]:
+    lanes.append([pickup, _suppression_run()])
+    lanes.append([grenade, light[0]])
+    lanes.append([aim, ladder, aim_range, fire_control])
+    # The further light runs of a check that asks for many rounds, then the cache runs.
+    for run in [*light[1:], *(_cache_runs() if cache else [])]:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
     for run in _damage_runs(damage) if damage is not None else []:

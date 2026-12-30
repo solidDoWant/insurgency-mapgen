@@ -91,13 +91,22 @@ async def _run_with_summary(
         _fail(summary, "infrastructure", [activity_error_reason(exc)])
     # If this fails too, the result stays in the return value for the gateway.
     with contextlib.suppress(ActivityError):
-        await workflow.execute_activity(
-            "write_summary",
-            SummaryInput(summary=summary),
-            start_to_close_timeout=timedelta(minutes=5),
-            retry_policy=RETRY,
-        )
+        await _write_summary(summary)
     return summary
+
+
+async def _write_summary(summary: BuildSummary) -> None:
+    # An engine check writes its summary as a local activity: the worker that played it takes no further
+    # activity task, but still runs this workflow. The patch keeps the activity task only where the history
+    # already holds one; a check that runs across a deploy writes locally if a new worker takes this step.
+    local = summary.kind == "engine_check" and workflow.patched("engine-check-local-summary")
+    execute = workflow.execute_local_activity if local else workflow.execute_activity
+    await execute(
+        "write_summary",
+        SummaryInput(summary=summary),
+        start_to_close_timeout=timedelta(minutes=5),
+        retry_policy=RETRY,
+    )
 
 
 @workflow.defn(name="BuildMap")
