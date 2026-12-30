@@ -574,11 +574,13 @@ def _check_pair(path: Path, meta: Mapping[str, object], level: int) -> None:
 
 
 def _order_hold(meta: Mapping[str, object]) -> int:
-    """The `min_order_hold_ticks` of a level-2 model: a key of its file, or one of the training's values in it. 0 takes
-    new orders at every decision."""
-    values = (meta.get("min_order_hold_ticks"), _named(meta, "min_order_hold_ticks"))
-    values = (*values, _setting(meta, "min_order_hold_ticks"))
-    value = next((v for v in values if v is not None), DEFAULT_ORDER_HOLD_TICKS)
+    """The `min_order_hold_ticks` of a level-2 model, from the place where core's exam reads it: `extra_meta`, then
+    `config`. 0 takes new orders at every decision."""
+    value: object = DEFAULT_ORDER_HOLD_TICKS
+    for place in (meta.get("extra_meta"), meta.get("config")):
+        if isinstance(place, Mapping) and "min_order_hold_ticks" in place:
+            value = place["min_order_hold_ticks"]
+            break
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise CoreModelError(f"the model's min_order_hold_ticks is {value!r}, expected a whole number of 0 or more")
     return value

@@ -403,13 +403,13 @@ def test_the_clock_inputs_of_levels_1_and_0_are_the_seconds_left(players: CorePl
             np.testing.assert_allclose(other[:, column], 225.0 / 900.0, rtol=1e-6)
 
 
-@pytest.mark.parametrize("place", ["top", "extra_meta", "config"])
+@pytest.mark.parametrize("place", ["extra_meta", "config"])
 def test_the_hold_is_read_from_the_file_of_level_2(saved: Path, tmp_path: Path, place: str) -> None:
     folder = shutil.copytree(saved, tmp_path / "l2")
 
     def write(value: object) -> None:
         meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-        (meta if place == "top" else meta.setdefault(place, {}))["min_order_hold_ticks"] = value
+        meta.setdefault(place, {})["min_order_hold_ticks"] = value
         (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
     for value in (0, 30):
@@ -417,10 +417,21 @@ def test_the_hold_is_read_from_the_file_of_level_2(saved: Path, tmp_path: Path, 
         commander = load_core_model(folder).commander
         assert commander is not None
         assert commander.hold == value
-    for value in (-1, 2.5, "50", True):
+    for value in (-1, 2.5, "50", True, None):
         write(value)
         with pytest.raises(CoreModelError, match="min_order_hold_ticks"):
             load_core_model(folder)
+
+
+def test_the_hold_of_extra_meta_comes_before_that_of_the_config(saved: Path, tmp_path: Path) -> None:
+    folder = shutil.copytree(saved, tmp_path / "l2")
+    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    for place, value in (("config", 20), ("extra_meta", 70)):
+        meta.setdefault(place, {})["min_order_hold_ticks"] = value
+    (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    commander = load_core_model(folder).commander
+    assert commander is not None
+    assert commander.hold == 70
 
 
 def test_without_the_list_of_the_team_a_dead_puppet_is_remembered(players: CorePlayers, spec: MapSpec) -> None:
