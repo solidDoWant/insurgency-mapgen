@@ -18,8 +18,10 @@ from mapgen.build.core_policy import LOWER_DIR, CoreModelError, load_core_model
 from mapgen.sim.core import train_runner
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
 from mapgen.sim.core.checkpoint import META_NAME, compute_checkpoint_digest, load_core_policy
-from mapgen.sim.core.hierarchy import eval_frozen_policy_single
+from mapgen.sim.core.hierarchy import L2_ORDER_DIM, empty_bot_order, eval_frozen_policy_single, project_l2_order_obs
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
+from mapgen.sim.core.state import BucketCaps, init_empty_state
+from mapgen.sim.core.step_obs import OBS_LAYOUT_VERSION
 from mapgen.sim.core.train_runner import CoreLevel, _build_checkpoint_extra_meta
 from mapgen.sim.rl_trainer_core import ActionDistMode, RecurrentActorCritic, TrainerConfig
 from tests.sim.test_core_map_bridge import _corridor_simmap
@@ -130,6 +132,52 @@ def test_a_model_with_half_of_the_pickup_orders_is_refused(
 ) -> None:
     with pytest.raises(CoreModelError, match=message):
         load_core_model(save_model(tmp_path / "latest", level=level, sizes=sizes))
+
+
+@pytest.mark.parametrize("dist", ["tanh_gaussian", "beta"])
+def test_a_level_1_model_with_order_inputs_reads_no_order_as_in_core(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, dist: ActionDistMode
+) -> None:
+    # Random weights and a mean other than 0 on the order inputs, so that what the brain puts there shows.
+    folder = save_model(tmp_path / "latest", dist=dist, sizes=(WIDTH + L2_ORDER_DIM, FLAT_ACTION_DIM))
+    if dist == "beta":
+        meta = json.loads((folder / META_NAME).read_text())
+        meta["extra_meta"] = {"obs_layout_version": OBS_LAYOUT_VERSION}
+        (folder / META_NAME).write_text(json.dumps(meta))
+    model = load_core_model(folder)
+    assert model.level == "level1"
+    assert "reads no order" in caplog.text
+
+    seen = jax.random.normal(jax.random.key(2), (4, WIDTH))
+    hidden = jax.random.normal(jax.random.key(3), (4, 8))
+    fresh = jnp.asarray([True, False, False, True])
+    # What core's level 1 reads while no order stands.
+    agents = init_empty_state(jax.random.key(0), 4, BucketCaps(agents=1, rays=RAYS)).agents
+    no_order = project_l2_order_obs(empty_bot_order(4, 1), agents)[:, 0]
+    actions, after, _ = model.policy.act_fn(seen, hidden, prev_done=fresh)
+    wanted, wanted_after = eval_frozen_policy_single(load_core_policy(folder), seen, hidden, fresh, suffix=no_order)
+    np.testing.assert_allclose(actions, wanted, atol=1e-6)
+    np.testing.assert_allclose(after, wanted_after, atol=1e-6)
+
+    # A caller that has orders gives them with the other inputs, and they reach the model.
+    ordered = jnp.concatenate([seen, jnp.ones((4, L2_ORDER_DIM))], axis=-1)
+    assert not np.allclose(model.policy.act_fn(ordered, hidden, prev_done=fresh)[1], after)
+
+
+@pytest.mark.parametrize(
+    ("level", "width"),
+    [
+        ("level1", WIDTH + L2_ORDER_DIM - 1),
+        ("level1", WIDTH + L2_ORDER_DIM + 1),
+        ("level1", WIDTH + 2 * L2_ORDER_DIM),
+        ("level0", L0_WIDTH + L2_ORDER_DIM),
+        ("level0", WIDTH + L2_ORDER_DIM),
+    ],
+)
+def test_order_inputs_of_another_width_or_level_are_refused(tmp_path: Path, level: CoreLevel, width: int) -> None:
+    folder = save_model(tmp_path / "latest", level=level, sizes=(width, FLAT_ACTION_DIM))
+    with pytest.raises(CoreModelError, match=rf"has \[{width}\] inputs, expected .* for {level}"):
+        load_core_model(folder)
 
 
 def test_a_commander_that_core_saves_is_refused(tmp_path: Path, spec: MapSpec) -> None:

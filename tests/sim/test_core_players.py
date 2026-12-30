@@ -21,9 +21,11 @@ from mapgen.build.puppet_level0 import AimKnobs
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
+from mapgen.sim.core.checkpoint import META_NAME, WEIGHTS_NAME
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
+    L2_ORDER_DIM,
     decode_l1_directive_xy_yaw,
     eval_frozen_policy_single,
     policy_hidden_dim,
@@ -153,6 +155,34 @@ def by_hand(players: CorePlayers, reports: Sequence[Observation]) -> tuple[float
     turn = core_intents(action, [reports[-1]])[0].view_change
     assert turn is not None
     return turn
+
+
+def with_order_inputs(folder: Path, to: Path) -> Path:
+    """The level-1 model of `folder` with inputs for level-2 orders that weigh nothing."""
+    shutil.copytree(folder, to)
+    meta = json.loads((to / META_NAME).read_text())
+    width = meta["obs_dim"]
+    with np.load(to / WEIGHTS_NAME) as saved_arrays:
+        arrays = dict(saved_arrays)
+    for name, array in arrays.items():
+        if array.ndim and array.shape[0] == width:
+            arrays[name] = np.concatenate([array, np.zeros((L2_ORDER_DIM, *array.shape[1:]), array.dtype)])
+    np.savez(to / WEIGHTS_NAME, **arrays)
+    (to / META_NAME).write_text(json.dumps(meta | {"obs_dim": width + L2_ORDER_DIM}))
+    return to
+
+
+def test_a_level_1_model_with_order_inputs_orders_its_puppets_as_without_them(
+    players: CorePlayers, saved: Path, sim: SimMap, tmp_path: Path
+) -> None:
+    wide = CorePlayers(load_core_model(with_order_inputs(saved, tmp_path / "wide")), sim)
+    reports = [report(sim, 1, 0.0), report(sim, 2, 0.0, x=90.0)]
+    fresh = np.ones(2, np.bool_)
+    wanted, wanted_memory = players.decide(reports, players.no_memory()[:2], fresh)
+    actions, memory = wide.decide(reports, wide.no_memory()[:2], fresh)
+    np.testing.assert_allclose(actions, wanted, atol=1e-6)
+    np.testing.assert_allclose(memory, wanted_memory, atol=1e-6)
+    assert core_intents(actions, reports) == core_intents(wanted, reports)
 
 
 def test_a_death_and_a_new_stage_keep_the_memory_and_a_new_round_clears_it(players: CorePlayers, sim: SimMap) -> None:
