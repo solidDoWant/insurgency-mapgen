@@ -319,6 +319,20 @@ mapgen_puppet rack uid=U weapon=W t=S
 
 `mapgen_puppet carries uid=U t=S items=I` lists the explosives of a puppet. The plugin writes it once a life. After each change of the list, it writes the line again. It needs the throwable names of the brain's answer. `I` is `none`, or one word for each item with a space between them. A grenade or a charge is `classname:count`. A launcher is `classname:loaded+spare`. The observations have only the frags, so this line is the record of the other explosives.
 
+## Loadout lines
+
+With `mapgen_puppet_loadout 1`, the Security puppets buy the items of `addons/sourcemod/data/mapgen_loadout.txt`. The worker writes this file, one `slot gear|weapon name count` line for each item. The plugin reads the kit of each puppet 0.5 game seconds after each spawn. If the puppet did not buy the kit of its slot yet, or lost an item that the game gave it, the plugin buys the kit and spawns the puppet again. These are the lines:
+
+```text
+mapgen_puppet loadout_buy uid=U item=NAME id=I supply_before=A supply_after=B
+mapgen_puppet loadout_bought uid=U slot=S seconds=T
+mapgen_puppet loadout uid=U slot=S items=NAME:GOT/WANTED,... carried=CLASSNAME:COUNT,... supply=P t=T
+mapgen_puppet loadout_refused uid=U slot=S item=NAME wanted=N got=M
+mapgen_puppet loadout_failed reason=R
+```
+
+`id` is the theater id of the item in the game, or -1 when the game does not give the item. `items` holds each item that the request asked for. `carried` holds every weapon and grenade in the puppet's hands, read from the game. `mapgen.build.puppet_loadout` reads the `loadout` and `loadout_refused` lines.
+
 ## Stuck line
 
 A puppet is stuck when it wants to walk, but its horizontal speed stays below 20 units per second for 1 second. The game read the speed after the last user command. The puppet then jumps once and walks half to one side for 0.5 seconds. Each time it is stuck again, it goes to the other side. At the start of each recovery, the plugin writes:

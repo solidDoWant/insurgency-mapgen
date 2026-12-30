@@ -76,7 +76,6 @@ from mapgen.build.models import (
     EngineCheckResult,
     EngineRunResult,
     EngineRunStatus,
-    LoadoutRefusal,
     ObjectiveCheck,
     ObjectiveStage,
     PlaytestInput,
@@ -1235,9 +1234,6 @@ class BuildActivities:
         parts = pt.split_rounds(log_lines, windows)
         reported_tick = pt.reported_tick_interval(log_lines)
         racks = pt.racks_by_round(log_lines, windows)
-        loadouts: list[tuple[int | None, list[LoadoutRefusal] | None]] = [(None, None)] * len(windows)
-        if request.puppet_loadout is not None:
-            loadouts = [pl.read_loadout(part) for part in pt.lines_by_round(log_lines, windows)]
         result.rounds = [
             replace(
                 pt.round_result(
@@ -1260,7 +1256,12 @@ class BuildActivities:
                 frame_time_max_ms=rnd.frame_time_max_ms,
             )
             for part, rnd, rack_count, doors, (spawns, refused) in zip(
-                parts, result.rounds, racks, pt.door_states_by_round(log_lines, windows), loadouts, strict=True
+                parts,
+                result.rounds,
+                racks,
+                pt.door_states_by_round(log_lines, windows),
+                pt.loadouts_by_round(log_lines, windows, request.puppet_loadout),
+                strict=True,
             )
         ]
         result.files.append(log_name)

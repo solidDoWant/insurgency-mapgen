@@ -502,7 +502,13 @@ class PlaytestResult:
     """
 
     status: Literal[
-        "ok", "unknown_map", "nav_failed", "map_load_crashed", "bot_round_failed", "objective_check_failed", "bad_loadout"
+        "ok",
+        "unknown_map",
+        "nav_failed",
+        "map_load_crashed",
+        "bot_round_failed",
+        "objective_check_failed",
+        "bad_loadout",
     ]
     nav_area_count: int | None = None
     rounds: list[RoundResult] = field(default_factory=list)

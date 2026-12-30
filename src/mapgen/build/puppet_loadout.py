@@ -68,7 +68,7 @@ def check_slots(loadout: Mapping[str, SlotLoadoutOptions] | None) -> None:
     unknown = sorted(set(loadout) - set(slots))
     if unknown or not loadout:
         raise ValueError(
-            f"the keys of puppet_loadout are squad slots, \"0\" to \"{SLOTS - 1}\", at least one; got {unknown}"
+            f'the keys of puppet_loadout are squad slots, "0" to "{SLOTS - 1}", at least one; got {unknown}'
         )
 
 

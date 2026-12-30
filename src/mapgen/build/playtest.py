@@ -18,7 +18,7 @@ import re
 import shlex
 import shutil
 import struct
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,11 +29,12 @@ from mapgen.build.models import (
     DIRECTOR_CACHE_SECONDS,
     DIRECTOR_WAVE_SECONDS,
     GameRound,
+    LoadoutRefusal,
     RoundResult,
     SlotLoadout,
     TheaterRecord,
 )
-from mapgen.build.puppet_loadout import LOADOUT_FILE, file_text
+from mapgen.build.puppet_loadout import LOADOUT_FILE, file_text, read_loadout
 from mapgen.build.puppet_rack import count_puppet_racks
 from mapgen.build.puppet_stuck import Obstacle, is_door_states_line, read_puppet_lines
 from mapgen.build.stuck import count_stuck_episodes
@@ -803,8 +804,15 @@ def racks_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]])
     return counts
 
 
-def lines_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -> list[list[str]]:
-    """The stamped lines of each ``(start, end)`` window, a line before the first window's start in the first."""
+def loadouts_by_round(
+    lines: Sequence[str], windows: Sequence[tuple[float, float]], loadout: Mapping[str, SlotLoadout] | None
+) -> list[tuple[int | None, list[LoadoutRefusal] | None]]:
+    """What the plugin read of the puppets' kits in each ``(start, end)`` window: the spawns it read and the
+    items the puppets did not get; ``(None, None)`` without a ``loadout``. A line before the first window's
+    start counts in the first, like a rack line.
+    """
+    if loadout is None:
+        return [(None, None)] * len(windows)
     parts: list[list[str]] = [[] for _ in windows]
     for line in lines:
         if (when := log_epoch(line)) is None:
@@ -813,7 +821,7 @@ def lines_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]])
             if when <= math.floor(end):
                 part.append(line)
                 break
-    return parts
+    return [read_loadout(part) for part in parts]
 
 
 def door_states_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -> list[list[str]]:
