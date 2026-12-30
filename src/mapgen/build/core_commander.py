@@ -46,6 +46,10 @@ if TYPE_CHECKING:
 # The slots for the enemies that the team sees, after those of the teammates.
 ENEMY_SLOTS: Final = SLOTS
 KINDS: Final = {GOAL_MOVE: "move", GOAL_TAKE: "take", GOAL_HOLD: "hold", GOAL_LEAVE: "leave"}
+# Core reads its clock as `1 - tick / max_ticks`. The share of the clock is passed to it in steps of one in this many.
+_CLOCK_STEPS: Final = 1_000_000
+# Seconds by which the game's clock must rise to count as set anew.
+_CLOCK_RISE: Final = 1.0
 
 
 class _Slots(NamedTuple):
@@ -63,10 +67,8 @@ class _Slots(NamedTuple):
     tick: jax.Array
 
 
-@partial(jax.jit, static_argnames=("team", "agents", "max_ticks", "attacking_team"))
-def _team_input(
-    slots: _Slots, tables: SimStaticTables, *, team: int, agents: int, max_ticks: int, attacking_team: int
-) -> jax.Array:
+@partial(jax.jit, static_argnames=("team", "agents", "attacking_team"))
+def _team_input(slots: _Slots, tables: SimStaticTables, *, team: int, agents: int, attacking_team: int) -> jax.Array:
     """Core's team input from a state of one row."""
     position, used, alive, health, controlled, sight, stage, capture, counter, tick = slots
     total = position.shape[0]
@@ -99,7 +101,7 @@ def _team_input(
         controlled_agent=0,
         controlled_mask=controlled[None],
         team_commander=True,
-        max_ticks=max_ticks,
+        max_ticks=_CLOCK_STEPS,
         attacking_team=attacking_team,
         tables=tables,
     )[0]
@@ -159,6 +161,9 @@ class CommanderTeam:
         self._decision: int | None = None  # the number of the last decision, its tick over the stride
         self._stage, self._capture, self._counter = 0, 0.0, False
         self.record: dict[str, object] | None = None  # of the last step, None when the model did not decide
+        self._time_share: float | None = None  # of the game's clock that is left, None while no clock was reported
+        self._time_full, self._time_left = 0.0, 0.0  # seconds: the length of the running clock and what was last read
+        self._time_of: tuple[int, bool] | None = None  # the stage and counterattack that the clock belongs to
 
     def members(self, observations: Sequence[Observation], members: Sequence[TeamMember] | None) -> list[TeamMember]:
         """The team. Without the plugin's list: the puppets that report, and those that did before, as dead."""
@@ -192,6 +197,20 @@ class CommanderTeam:
                 continue
             self.slots = {i: s for i, s in self.slots.items() if s != slot}
             self.slots[m.id] = slot
+
+    def _read_clock(self, left: float) -> None:
+        """Take the seconds that the game's clock has left. The game reports no length, so the length of a clock is the
+        most that it showed since it was set anew: at another stage, at the start or end of a counterattack, or when it
+        rose. Before the clock first runs it reads 0, and all of the time is left."""
+        if left <= 0:
+            self._time_share = 1.0 if self._time_full <= 0 else 0.0
+            return
+        clock = (self._stage, self._counter)
+        if clock != self._time_of or left > self._time_left + _CLOCK_RISE:
+            self._time_full = left
+        self._time_full = max(self._time_full, left)
+        self._time_of, self._time_left = clock, left
+        self._time_share = left / self._time_full
 
     def input(self, observations: Sequence[Observation], team: Sequence[TeamMember], time: float) -> jax.Array:
         """The model's input at the time `time` of its round clock. What a human sees is not reported, so it is left
@@ -229,8 +248,14 @@ class CommanderTeam:
         if objective is not None:
             self._stage, self._capture = objective.index, objective.captured_fraction
             self._counter = bool(objective.counterattack)
-        max_ticks = self._commander.max_ticks
-        max_ticks = spec.rules.round_time_ticks if max_ticks is None else max_ticks
+            left = objective.counterattack_left if self._counter else objective.round_left
+            if left is not None:
+                self._read_clock(left)
+        share = self._time_share
+        if share is None:  # No clock is reported: the time of the round against that of the training.
+            max_ticks = self._commander.max_ticks
+            max_ticks = spec.rules.round_time_ticks if max_ticks is None else max_ticks
+            share = max(0.0, 1.0 - round(time / self._dt) / max_ticks)
         slots = _Slots(
             position=jnp.asarray(position),
             used=jnp.asarray(used),
@@ -241,14 +266,13 @@ class CommanderTeam:
             stage=jnp.asarray(self._stage),
             capture=jnp.asarray(self._capture, jnp.float32),
             counter=jnp.asarray(self._counter),
-            tick=jnp.asarray(round(time / self._dt)),
+            tick=jnp.asarray(round((1.0 - share) * _CLOCK_STEPS)),
         )
         return _team_input(
             slots,
             spec.tables,
             team=self._team,
             agents=agents,
-            max_ticks=int(max_ticks),
             attacking_team=int(spec.rules.attacking_team),
         )
 

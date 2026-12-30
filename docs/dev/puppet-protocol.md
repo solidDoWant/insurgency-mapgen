@@ -696,10 +696,16 @@ Some level-1 models have inputs for the orders of a level 2. Without a level 2 t
 - One memory serves the whole team. It starts empty in each round, and so do the orders. While all puppets are dead, no
   request comes. The memory and the orders stay.
 - A new order replaces the old one at the first decision. After that it can only do so at a decision whose tick is a
-  multiple of 50. The files of the model can name another number (`min_order_hold_ticks`). The model can also keep its
-  orders. The gate is the function of the simulator. A gap in the requests can hide such a
+  multiple of 50. The `meta.json` of the level 2 can name another number as `min_order_hold_ticks`, a whole number of
+  0 or more. The model can also keep its orders. The gate is the function of the simulator. A gap in the requests can hide such a
   decision. In that case the first decision after the gap opens the gate.
 - The input of the model and the decoding of its orders are the functions of the simulator.
+- The clock input is the share of the running clock that is left: `round_left`, or `counterattack_left` in a
+  counterattack. The request gives no length. The brain takes the most seconds that the clock showed since it was set
+  anew. That happens at another stage, at the start or end of a counterattack, and when the clock rises. So the input is 1
+  again after a capture. In the exam of the simulator, it falls over the whole round. Without a reported clock, the brain
+  takes the time of the round against `max_ticks` of the training.
+- Levels 1 and 0 read the seconds that are left, over a fixed length, as in the simulator.
 - The team is the list `team_members` of the request. Without the list, the team is the puppets that report, plus those
   that reported before, as dead.
 - The simulator has 16 slots for teammates. Each player keeps its slot for the round. The puppets get the first slots.

@@ -573,6 +573,17 @@ def _check_pair(path: Path, meta: Mapping[str, object], level: int) -> None:
         )
 
 
+def _order_hold(meta: Mapping[str, object]) -> int:
+    """The `min_order_hold_ticks` of a level-2 model: a key of its file, or one of the training's values in it. 0 takes
+    new orders at every decision."""
+    values = (meta.get("min_order_hold_ticks"), _named(meta, "min_order_hold_ticks"))
+    values = (*values, _setting(meta, "min_order_hold_ticks"))
+    value = next((v for v in values if v is not None), DEFAULT_ORDER_HOLD_TICKS)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise CoreModelError(f"the model's min_order_hold_ticks is {value!r}, expected a whole number of 0 or more")
+    return value
+
+
 def _load_commanded(path: Path, policy: LoadedCorePolicy) -> CoreModel:
     """A level-2 model in `path`, with its level 1 in `lower` and that one's level 0 in `lower/lower`. The result is
     the level-1 model, which plays the puppets, with the level 2 as its `commander`."""
@@ -617,8 +628,7 @@ def _load_commanded(path: Path, policy: LoadedCorePolicy) -> CoreModel:
     if stride is None:
         stride = DEFAULT_STRIDES["level2"]
         log.warning("the level-2 model names no stride: %d ticks", stride)
-    hold = _setting(meta, "min_order_hold_ticks")
-    hold = DEFAULT_ORDER_HOLD_TICKS if hold is None else int(hold)  # ty: ignore[invalid-argument-type]
+    hold = _order_hold(meta)
     max_ticks = _ticks("max_ticks", _named(meta, "max_ticks") or _setting(meta, "max_ticks"))
     commander = CoreCommander(policy, agents, stride, hold, max_ticks, digests)
     digest = hashlib.sha256()
