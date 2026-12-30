@@ -66,6 +66,8 @@ GOAL_LEAVE: Final = 3
 _DIRECTIVE_MOVE_PROGRESS_SCALE: Final[float] = 0.0036
 _DIRECTIVE_MOVE_DELTA_CLIP: Final[float] = 35.0
 _DIRECTIVE_LOOK_ALIGN_REWARD: Final[float] = 0.002
+_DIRECTIVE_UTILITY_THROW_REWARD: Final[float] = 0.25
+_DIRECTIVE_UNCOMMANDED_THROW_PENALTY: Final[float] = -0.05
 _NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.008
 _NO_VIS_PITCH_LIMIT_DEG: Final[float] = 15.0
 _STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
@@ -421,7 +423,7 @@ def sample_synthetic_l1_directives(
     )
     tac_watch_yaw = wrap_yaw(jnp.where(tac_is_obj | tac_is_nav, tac_move_yaw, hold_angle_yaw))
     tac_urgency = jax.random.uniform(k_tac_urg, shape, dtype=jnp.float32, minval=0.3, maxval=1.0)
-    tac_utility = jax.random.uniform(k_tac_util, shape, dtype=jnp.float32) < jnp.float32(0.15)
+    tac_utility = jax.random.uniform(k_tac_util, shape, dtype=jnp.float32) < jnp.float32(0.20)
 
     # Noisy/random directives for robustness to early untrained L1 outputs.
     rand_target_xy = pos_xy + jax.random.uniform(
@@ -448,6 +450,41 @@ def sample_synthetic_l1_directives(
     )
 
 
+def _directive_utility_obedience_term(
+    prev_frag_stock: jax.Array,
+    next_frag_stock: jax.Array,
+    *,
+    next_pos_xy: jax.Array,
+    next_yaw: jax.Array,
+    has_dir: jax.Array,
+    target_xy: jax.Array,
+    utility_intent: jax.Array,
+) -> jax.Array:
+    """Compute unscaled per-agent frag-throw obedience reward for active L1 directives.
+
+    Rewards deploying a frag grenade aimed toward ``target_xy`` when ``utility_intent`` is
+    ``True``, and applies a small penalty for uncommanded frag deployment when ``utility_intent``
+    is ``False`` under an active directive.
+    """
+    threw_frag = next_frag_stock.astype(jnp.int32) < prev_frag_stock.astype(jnp.int32)
+    diff_xy = target_xy.astype(jnp.float32) - next_pos_xy.astype(jnp.float32)
+    dist = jnp.hypot(diff_xy[..., 0], diff_xy[..., 1])
+    to_target_yaw = jnp.rad2deg(jnp.arctan2(diff_xy[..., 1], diff_xy[..., 0]))
+    throw_yaw_err = jnp.deg2rad(wrap_yaw(next_yaw.astype(jnp.float32) - to_target_yaw))
+    aim_align = jnp.where(
+        dist >= jnp.float32(1e-3),
+        jnp.maximum(jnp.cos(throw_yaw_err), jnp.float32(0.0)),
+        jnp.float32(1.0),
+    )
+    commanded_rew = jnp.float32(_DIRECTIVE_UTILITY_THROW_REWARD) * aim_align
+    raw = jnp.where(
+        utility_intent.astype(jnp.bool_),
+        commanded_rew,
+        jnp.float32(_DIRECTIVE_UNCOMMANDED_THROW_PENALTY),
+    )
+    return jnp.where(has_dir.astype(jnp.bool_) & threw_frag, raw, jnp.float32(0.0)).astype(jnp.float32)
+
+
 def _directive_obedience_shaping(
     prev_state: SimState,
     next_state: SimState,
@@ -459,9 +496,9 @@ def _directive_obedience_shaping(
 ) -> jax.Array:
     """Compute per-lane dense obedience shaping for standalone goal-conditioned L0 training.
 
-    Rewards world-XY progress toward ``directive.target_xy`` and watch-yaw / level-pitch
-    alignment when no enemy is visible, while penalizing extreme pitch without visible
-    enemies and commanding movement while stuck below 5 u/s.
+    Rewards world-XY progress toward ``directive.target_xy``, watch-yaw / level-pitch
+    alignment when no enemy is visible, and frag-throw obedience to ``directive.utility_intent``,
+    while penalizing extreme pitch without visible enemies and commanding movement while stuck.
     """
     prev_ag = prev_state.agents
     next_ag = next_state.agents
@@ -529,7 +566,16 @@ def _directive_obedience_shaping(
         jnp.float32(_STUCK_WALK_PENALTY),
         jnp.float32(0.0),
     )
-    total = (move_rew + look_rew + pitch_pen + stuck_pen) * jnp.float32(scale)
+    util_rew = _directive_utility_obedience_term(
+        prev_ag.frag_stock[:, controlled_agent],
+        next_ag.frag_stock[:, controlled_agent],
+        next_pos_xy=next_xy,
+        next_yaw=next_ag.yaw[:, controlled_agent],
+        has_dir=has_dir,
+        target_xy=target_xy,
+        utility_intent=directive.utility_intent[:, controlled_agent],
+    )
+    total = (move_rew + look_rew + pitch_pen + stuck_pen + util_rew) * jnp.float32(scale)
     return jnp.where(alive, total, jnp.float32(0.0)).astype(jnp.float32)
 
 
