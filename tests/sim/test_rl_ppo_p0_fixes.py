@@ -25,6 +25,7 @@ from mapgen.sim.core.exams import make_l0_combat_env_from_map_spec
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
     L1_ACTION_DIM,
+    l1_order_obs_dim,
     make_level1_hierarchical_env,
     make_level2_commander_env,
 )
@@ -433,7 +434,7 @@ def test_timeout_emits_terminal_timeout_and_suppresses_gae_bootstrap() -> None:
 def test_level2_commander_gates_inner_l1_policy_on_lower_stride() -> None:
     """Level-2 Team Commander steps frozen L1 policy only on tick % lower_stride == 0."""
     map_spec = _tiny_map_spec(num_agents=4)
-    l1_obs_size = obs_dim(map_spec.config.caps)
+    l1_obs_size = l1_order_obs_dim(map_spec.config.caps)
     l1_policy = _make_dummy_loaded_policy(l1_obs_size, level="level1", stride=6)
 
     _, reset_fn, step_fn = make_level2_commander_env(

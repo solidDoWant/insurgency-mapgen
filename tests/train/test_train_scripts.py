@@ -232,6 +232,27 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
     assert rc_std == 0, stderr_std
     assert plan_std["hyperparams"]["obs_min_std"] == pytest.approx(0.05)
 
+    rc_ord, plan_ord, stderr_ord = _run_cli(
+        "train_l1.py",
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l1_ord"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--include-l2-order",
+            "--l2-order-dropout-prob",
+            "0.3",
+            "--dry-run",
+        ],
+    )
+    assert rc_ord == 0, stderr_ord
+    assert plan_ord["hyperparams"]["include_l2_order"] is True
+    assert plan_ord["hyperparams"]["l2_order_dropout_prob"] == pytest.approx(0.3)
+
 
 def test_train_l2_dry_run_defaults_and_defender_ratio(tmp_path: Path) -> None:
     l0_ckpt = tmp_path / "l0" / "checkpoints" / "best"
@@ -289,6 +310,25 @@ def test_train_l2_dry_run_defaults_and_defender_ratio(tmp_path: Path) -> None:
     )
     assert rc_std == 0, stderr_std
     assert plan_std["hyperparams"]["obs_min_std"] == pytest.approx(0.05)
+
+    # Omitting --l1-checkpoint is allowed for direct L2 -> L0 execution.
+    rc_direct, plan_direct, stderr_direct = _run_cli(
+        "train_l2.py",
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l2_direct"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--dry-run",
+        ],
+    )
+    assert rc_direct == 0, stderr_direct
+    assert plan_direct["l0_checkpoint"] == str(l0_ckpt)
+    assert plan_direct["l1_checkpoint"] is None
 
 
 def test_train_pipeline_dry_run_wires_best_checkpoints(tmp_path: Path) -> None:

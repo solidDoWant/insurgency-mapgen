@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 from mapgen.sim.core.adapters import (
     DEFAULT_DENSE_SHAPING,
     FLAT_ACTION_DIM,
+    PICKUP_ORDER_OBS_DIM,
     ControlledMaskFn,
     DenseRewardShaping,
     NpcPolicyFn,
@@ -54,6 +55,7 @@ from mapgen.sim.core.hierarchy_directives import (
     GOAL_MOVE,
     GOAL_TAKE,
     L1_ACTION_DIM,
+    L2_ORDER_DIM,
     MAX_COMMANDER_GROUPS,
     BotOrder,
     HierarchicalEnvState,
@@ -63,6 +65,7 @@ from mapgen.sim.core.hierarchy_directives import (
     decode_l1_directive,
     empty_bot_order,
     empty_l1_directive,
+    l1_order_obs_dim,
     project_l1_directive_obs,
     project_l2_order_obs,
 )
@@ -615,7 +618,7 @@ def _commander_tick_ctrl_action(
     if ctx.lower_policy is not None:
         l2_order_obs = project_l2_order_obs(orders, carry.state.agents)
         cand_l1_act, cand_lower_h = eval_frozen_policy_per_agent(
-            ctx.lower_policy, obs_all, carry.lower_hidden, carry.done, suffix_all=l2_order_obs
+            ctx.lower_policy, obs_all, carry.lower_hidden, carry.done, suffix_all=l2_order_obs, require_suffix=True
         )
         if ctx.l0_policy is not None:
             cand_directive = decode_l1_directive(cand_l1_act[..., :L1_ACTION_DIM], carry.state.agents)
@@ -689,7 +692,16 @@ def _validate_commander_lower_policies(
     """Validate controlled agent index and optional frozen lower policies for Level-2 Team Commander."""
     _validate_controlled_agent(controlled_agent, caps.agents)
     if lower_policy is not None:
-        validate_lower_policy_obs_dim(lower_policy, caps, role="lower policy")
+        raw_dim = validate_lower_policy_obs_dim(lower_policy, caps, role="lower policy")
+        expected_l1_ord_dim = l1_order_obs_dim(caps)
+        valid_l2_lower_dims = (expected_l1_ord_dim, expected_l1_ord_dim + PICKUP_ORDER_OBS_DIM)
+        if raw_dim not in valid_l2_lower_dims:
+            raise ValueError(
+                f"lower_policy has obs_dim={raw_dim}, which does not include the {L2_ORDER_DIM}-dim L2 order suffix "
+                f"(expected obs_dim={expected_l1_ord_dim}). Level-2 commander orders would be silently dropped. "
+                "Train Level-1 with --include-l2-order (include_l2_order=True) or pass lower_policy=None "
+                "(omit --l1-checkpoint) for direct L2 -> L0 execution."
+            )
         lower_act_dim = int(lower_policy.meta.get("action_dim", FLAT_ACTION_DIM))
         if l0_policy is None and lower_act_dim == L1_ACTION_DIM:
             raise ValueError(
@@ -754,6 +766,19 @@ def _reset_commander_sim_state(
     return sim_state, obs
 
 
+def _apply_order_hold_gate(
+    cand_orders: BotOrder,
+    prev_orders: BotOrder,
+    tick: jax.Array,
+    min_order_hold_ticks: int,
+) -> BotOrder:
+    """Enforce minimum order hold duration while allowing the initial tick-0 order immediately."""
+    if min_order_hold_ticks <= 0:
+        return cand_orders
+    can_replace = (~prev_orders.has_order) | ((tick % jnp.int32(min_order_hold_ticks)) == jnp.int32(0))
+    return _select_lane_mask(can_replace, cand_orders, prev_orders)
+
+
 def make_level2_commander_env(
     tables: SimStaticTables,
     config: SimConfig,
@@ -777,6 +802,7 @@ def make_level2_commander_env(
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    min_order_hold_ticks: int = 50,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -785,6 +811,8 @@ def make_level2_commander_env(
     """Build a Level-2 Team Commander environment with multi-bot order execution and partial control."""
     if decision_stride < 1:
         raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
+    if min_order_hold_ticks < 0:
+        raise ValueError(f"min_order_hold_ticks must be >= 0, got {min_order_hold_ticks}")
     resolved_lower_stride = _resolve_lower_policy_stride(lower_policy, lower_stride)
     var_defenders = _validate_defender_range(min_defenders, max_defenders)
     num_agents = config.caps.agents
@@ -870,7 +898,8 @@ def make_level2_commander_env(
         if sim_state.controlled_mask is None:
             raise ValueError("sim_state.controlled_mask is None; reset via reset_fn before stepping")
         active_mask = sim_state.controlled_mask & sim_state.agents.active_mask
-        orders = decode_commander_action(action, sim_state, params, prev_orders=state.active_orders)
+        cand_orders = decode_commander_action(action, sim_state, params, prev_orders=state.active_orders)
+        orders = _apply_order_hold_gate(cand_orders, state.active_orders, sim_state.tick, min_order_hold_ticks)
         sub_keys = jax.random.split(key, decision_stride)
         init_carry = _init_hier_stride_carry(
             state,
@@ -1026,6 +1055,7 @@ def make_level2_commander_env_from_map_spec(
     reward_shaping: DenseRewardShaping | None = DEFAULT_DENSE_SHAPING,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
+    min_order_hold_ticks: int = 50,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1054,4 +1084,5 @@ def make_level2_commander_env_from_map_spec(
         reward_shaping=reward_shaping,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
+        min_order_hold_ticks=min_order_hold_ticks,
     )

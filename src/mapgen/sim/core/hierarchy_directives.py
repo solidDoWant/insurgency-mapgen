@@ -74,6 +74,14 @@ _STUCK_WALK_BASE_SPEED: Final[float] = 145.0
 _STUCK_WALK_MIN_SPEED: Final[float] = 20.0
 _STUCK_WALK_PENALTY: Final[float] = -0.003
 
+# Synthetic L2 order sampling and outcome-based order-progress shaping for L1 training.
+_L2_ORDER_PROGRESS_SCALE: Final[float] = 0.002
+_L2_ORDER_DELTA_CLIP: Final[float] = 35.0
+_L2_ORDER_HOLD_BONUS: Final[float] = 0.002
+_L2_ORDER_ARRIVE_RADIUS: Final[float] = 128.0
+_L2_ORDER_LEAVE_MAX_DIST: Final[float] = 1024.0
+_L2_ORDER_RENEW_TICKS: Final[int] = 180
+
 
 class L1Directive(NamedTuple):
     """World-anchored per-agent tactical directive issued by Level-1 to Level-0."""
@@ -637,3 +645,190 @@ def wrap_level0_env_with_synthetic_directives(
         auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step
     )
     return spec, reset_fn, step_fn
+
+
+def sample_synthetic_l2_orders(
+    key: PRNGKey,
+    state: SimState,
+    tables: SimStaticTables,
+    *,
+    dropout_prob: float | jax.Array = 0.25,
+) -> BotOrder:
+    """Sample world-anchored synthetic :class:`BotOrder` directives for L2-order-conditioned L1 training.
+
+    With probability ``dropout_prob`` per lane, sets ``has_order = False`` and zeroes all order
+    fields so L1 remains playable standalone without a Level-2 commander. Active lanes sample
+    per-agent orders across ``GOAL_TAKE`` (40%, active objective), ``GOAL_MOVE`` (30%, reachable
+    nav waypoint), ``GOAL_HOLD`` (20%, nearby flank offset), and ``GOAL_LEAVE`` (10%, retreat
+    from active objective).
+    """
+    if isinstance(dropout_prob, (int, float)) and (not math.isfinite(dropout_prob) or not (0.0 <= dropout_prob <= 1.0)):
+        raise ValueError(f"dropout_prob must be in [0.0, 1.0], got {dropout_prob}")
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    shape = (batch_size, num_agents)
+    pos_xy = agents.pos[..., :2].astype(jnp.float32)
+    k_drop, k_kind, k_nav, k_hold, k_urg, k_util = jax.random.split(key, 6)
+
+    has_order = jax.random.uniform(k_drop, (batch_size,), dtype=jnp.float32) >= jnp.float32(dropout_prob)
+    has_order_ba = has_order[:, None]
+
+    obj_xy, nav_xy = _resolve_synth_objective_and_nav_xy(k_nav, state, tables)
+    hold_offset = jax.random.uniform(
+        k_hold, (batch_size, num_agents, 2), dtype=jnp.float32, minval=-192.0, maxval=192.0
+    )
+    hold_xy = pos_xy + hold_offset
+
+    u_kind = jax.random.uniform(k_kind, shape, dtype=jnp.float32)
+    is_take = u_kind < jnp.float32(0.40)
+    is_move = (~is_take) & (u_kind < jnp.float32(0.70))
+    is_hold = (~is_take) & (~is_move) & (u_kind < jnp.float32(0.90))
+
+    goal_kind = jnp.where(
+        is_take,
+        jnp.int8(GOAL_TAKE),
+        jnp.where(is_move, jnp.int8(GOAL_MOVE), jnp.where(is_hold, jnp.int8(GOAL_HOLD), jnp.int8(GOAL_LEAVE))),
+    )
+    target_xy = jnp.where(
+        is_move[..., None],
+        nav_xy,
+        jnp.where(is_hold[..., None], hold_xy, obj_xy),
+    ).astype(jnp.float32)
+    urgency = jax.random.uniform(k_urg, shape, dtype=jnp.float32, minval=0.2, maxval=1.0)
+    utility_intent = jax.random.uniform(k_util, shape, dtype=jnp.float32) < jnp.float32(0.15)
+
+    return BotOrder(
+        goal_kind=jnp.where(has_order_ba, goal_kind, jnp.zeros(shape, dtype=jnp.int8)),
+        target_xy=jnp.where(
+            has_order_ba[..., None], target_xy, jnp.zeros((batch_size, num_agents, 2), dtype=jnp.float32)
+        ),
+        urgency=jnp.where(has_order_ba, urgency, jnp.zeros(shape, dtype=jnp.float32)),
+        utility_intent=has_order_ba & utility_intent,
+        has_order=has_order,
+    )
+
+
+def _l2_order_progress_reward(
+    prev_state: SimState,
+    next_state: SimState,
+    orders: BotOrder,
+    *,
+    n_att: int | None = None,
+    controlled_agent: int = 0,
+    scale: float = 1.0,
+) -> jax.Array:
+    """Compute per-tick outcome-based order-progress reward for L2-order-conditioned L1 training.
+
+    Returns ``float32[B, n_att]`` when ``n_att is not None`` or ``float32[B]`` in single-agent
+    mode. Zero when ``orders.has_order`` is ``False`` or the agent is not alive.
+    """
+    prev_ag = prev_state.agents
+    next_ag = next_state.agents
+    if n_att is not None:
+        alive = prev_ag.alive[:, :n_att] & next_ag.alive[:, :n_att] & prev_ag.active_mask[:, :n_att]
+        has_order = orders.has_order[:, None]
+        goal_kind = orders.goal_kind[:, :n_att]
+        target_xy = orders.target_xy[:, :n_att, :].astype(jnp.float32)
+        urgency = orders.urgency[:, :n_att].astype(jnp.float32)
+        prev_xy = prev_ag.pos[:, :n_att, :2].astype(jnp.float32)
+        next_xy = next_ag.pos[:, :n_att, :2].astype(jnp.float32)
+    else:
+        alive = (
+            prev_ag.alive[:, controlled_agent]
+            & next_ag.alive[:, controlled_agent]
+            & prev_ag.active_mask[:, controlled_agent]
+        )
+        has_order = orders.has_order
+        goal_kind = orders.goal_kind[:, controlled_agent]
+        target_xy = orders.target_xy[:, controlled_agent, :].astype(jnp.float32)
+        urgency = orders.urgency[:, controlled_agent].astype(jnp.float32)
+        prev_xy = prev_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
+        next_xy = next_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
+
+    prev_dist = jnp.hypot(prev_xy[..., 0] - target_xy[..., 0], prev_xy[..., 1] - target_xy[..., 1])
+    next_dist = jnp.hypot(next_xy[..., 0] - target_xy[..., 0], next_xy[..., 1] - target_xy[..., 1])
+    dist_delta = jnp.clip(
+        prev_dist - next_dist,
+        jnp.float32(-_L2_ORDER_DELTA_CLIP),
+        jnp.float32(_L2_ORDER_DELTA_CLIP),
+    )
+    urg_weight = jnp.float32(0.5) + jnp.float32(0.5) * jnp.clip(urgency, jnp.float32(0.0), jnp.float32(1.0))
+
+    is_take = goal_kind == jnp.int8(GOAL_TAKE)
+    is_hold = goal_kind == jnp.int8(GOAL_HOLD)
+    is_leave = goal_kind == jnp.int8(GOAL_LEAVE)
+
+    approach_rew = jnp.float32(_L2_ORDER_PROGRESS_SCALE) * dist_delta * urg_weight
+    take_bonus = jnp.where(
+        is_take & (next_dist <= jnp.float32(_L2_ORDER_ARRIVE_RADIUS)),
+        jnp.float32(_L2_ORDER_HOLD_BONUS),
+        jnp.float32(0.0),
+    )
+    hold_rew = jnp.where(
+        next_dist <= jnp.float32(_L2_ORDER_ARRIVE_RADIUS),
+        jnp.float32(_L2_ORDER_HOLD_BONUS),
+        jnp.float32(_L2_ORDER_PROGRESS_SCALE) * dist_delta,
+    )
+    leave_rew = jnp.where(
+        next_dist < jnp.float32(_L2_ORDER_LEAVE_MAX_DIST),
+        jnp.float32(_L2_ORDER_PROGRESS_SCALE) * (-dist_delta) * urg_weight,
+        jnp.float32(0.0),
+    )
+
+    raw_rew = jnp.where(
+        is_leave,
+        leave_rew,
+        jnp.where(is_hold, hold_rew, approach_rew + take_bonus),
+    )
+    return jnp.where(alive & has_order, raw_rew * jnp.float32(scale), jnp.float32(0.0)).astype(jnp.float32)
+
+
+def _maybe_renew_l2_orders(
+    key: PRNGKey,
+    next_state: SimState,
+    prev_orders: BotOrder,
+    *,
+    prev_tick: jax.Array,
+    final_obs: jax.Array,
+    tables: SimStaticTables,
+    base_obs_dim: int,
+    dropout_prob: float,
+    n_att: int | None = None,
+    controlled_agent: int = 0,
+) -> tuple[BotOrder, jax.Array]:
+    """Periodically renew synthetic L2 orders across ``_L2_ORDER_RENEW_TICKS`` boundaries and refresh obs."""
+    renew_mask = (next_state.tick > jnp.int32(0)) & (
+        (next_state.tick // jnp.int32(_L2_ORDER_RENEW_TICKS)) != (prev_tick // jnp.int32(_L2_ORDER_RENEW_TICKS))
+    )
+    fresh_orders = sample_synthetic_l2_orders(key, next_state, tables, dropout_prob=dropout_prob)
+    next_orders = _select_lane_mask(renew_mask, fresh_orders, prev_orders)
+    proj = project_l2_order_obs(next_orders, next_state.agents)
+    ord_obs = proj[:, :n_att, :] if n_att is not None else proj[:, controlled_agent, :]
+    refreshed_obs = jnp.concatenate([final_obs[..., :base_obs_dim], ord_obs], axis=-1)
+    return next_orders, refreshed_obs
+
+
+def _apply_l2_order_step_obs_and_reward(
+    prev_state: SimState,
+    stepped_state: SimState,
+    orders: BotOrder,
+    *,
+    base_obs: jax.Array,
+    base_reward: jax.Array,
+    include_l2_order: bool,
+    n_att: int | None,
+    controlled_agent: int = 0,
+) -> tuple[jax.Array, jax.Array]:
+    """Append projected L2 order suffix to obs and add order-progress reward when enabled."""
+    if not include_l2_order:
+        return base_obs, base_reward
+    order_rew = _l2_order_progress_reward(
+        prev_state,
+        stepped_state,
+        orders,
+        n_att=n_att,
+        controlled_agent=controlled_agent,
+    )
+    proj = project_l2_order_obs(orders, stepped_state.agents)
+    ord_obs = proj[:, :n_att, :] if n_att is not None else proj[:, controlled_agent, :]
+    return jnp.concatenate([base_obs, ord_obs], axis=-1), base_reward + order_rew

@@ -47,6 +47,8 @@ from mapgen.sim.core.hierarchy import (
     HIERARCHY_VERSION,
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
+    L2_ORDER_DIM,
+    l1_order_obs_dim,
 )
 from mapgen.sim.core.map_bridge import (
     USE_DEFAULT_WEAPON_STATS,
@@ -209,6 +211,9 @@ class CoreTrainConfig:
     reload_log_std: float | None = None
     include_l1_directive: bool = False
     directive_renew_ticks: int = 0
+    include_l2_order: bool = False
+    l2_order_dropout_prob: float = 0.25
+    min_order_hold_ticks: int = 50
     unfreeze_lower_lr_scale: float = 0.0
     lower_kl_coef: float = 0.05
     lower_watch_yaw_reward: float = 0.015
@@ -230,6 +235,10 @@ class CoreTrainConfig:
             raise ValueError(f"map_rotate_every must be >= 0, got {self.map_rotate_every}")
         if self.directive_renew_ticks < 0:
             raise ValueError(f"directive_renew_ticks must be >= 0, got {self.directive_renew_ticks}")
+        if not math.isfinite(self.l2_order_dropout_prob) or not (0.0 <= self.l2_order_dropout_prob <= 1.0):
+            raise ValueError(f"l2_order_dropout_prob must be in [0.0, 1.0], got {self.l2_order_dropout_prob}")
+        if self.min_order_hold_ticks < 0:
+            raise ValueError(f"min_order_hold_ticks must be >= 0, got {self.min_order_hold_ticks}")
         self._validate_joint_and_obs()
 
     def _validate_joint_and_obs(self) -> None:
@@ -689,11 +698,14 @@ def _build_checkpoint_extra_meta(
     map_digests = {spec.map_name: digest for spec, digest in zip(map_specs, per_map_digests, strict=True)}
     partial_control_prob = 0.0 if cfg is None else float(cfg.partial_control_prob)
     include_l1_directive = False if cfg is None else bool(cfg.include_l1_directive)
+    include_l2_order = False if cfg is None else bool(cfg.include_l2_order)
+    l2_order_dropout_prob = 0.25 if cfg is None else float(cfg.l2_order_dropout_prob)
     unfreeze_lower_lr_scale = 0.0 if cfg is None else float(cfg.unfreeze_lower_lr_scale)
     base_width = l0_obs_dim(caps) if level == "level0" else obs_dim(caps)
-    resolved_width = (
-        obs_width if obs_width is not None else base_width + (L1_DIRECTIVE_DIM if include_l1_directive else 0)
+    extra_suffix_width = (L1_DIRECTIVE_DIM if include_l1_directive else 0) + (
+        L2_ORDER_DIM if (level == "level1" and include_l2_order) else 0
     )
+    resolved_width = obs_width if obs_width is not None else base_width + extra_suffix_width
     obs_min_std_meta: float | list[float]
     if cfg is not None and cfg.obs_min_std is not None:
         obs_min_std_meta = list(cfg.obs_min_std) if isinstance(cfg.obs_min_std, tuple) else float(cfg.obs_min_std)
@@ -734,6 +746,8 @@ def _build_checkpoint_extra_meta(
         "l0_checkpoint_digest": resolved_l0_digest,
         "partial_control_prob": partial_control_prob,
         "include_l1_directive": include_l1_directive,
+        "include_l2_order": include_l2_order,
+        "l2_order_dropout_prob": l2_order_dropout_prob,
         "unfreeze_lower_lr_scale": unfreeze_lower_lr_scale,
         "obs_min_std": obs_min_std_meta,
         "action_space": action_space,
@@ -767,6 +781,8 @@ def _build_run_info(
         "backend": "core",
         "level": level,
         "include_l1_directive": cfg.include_l1_directive,
+        "include_l2_order": cfg.include_l2_order,
+        "l2_order_dropout_prob": float(cfg.l2_order_dropout_prob),
         "unfreeze_lower_lr_scale": cfg.unfreeze_lower_lr_scale,
         "lower_kl_coef": cfg.lower_kl_coef,
         "lower_watch_yaw_reward": cfg.lower_watch_yaw_reward,
@@ -878,6 +894,8 @@ def _resolve_train_rl_config(
         expected_obs_width = l0_obs_dim(primary_caps) + L1_DIRECTIVE_DIM
     elif level == "level0":
         expected_obs_width = l0_obs_dim(primary_caps)
+    elif level == "level1" and cfg.include_l2_order:
+        expected_obs_width = l1_order_obs_dim(primary_caps)
     else:
         expected_obs_width = obs_dim(primary_caps)
     return cfg.to_rl_trainer_config(

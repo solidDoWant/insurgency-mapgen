@@ -17,6 +17,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 from _common import (  # noqa: E402
+    BASELINE_CACHE_FILENAME,
     BEST_SYMLINK_NAME,
     EXAM_8V8_MAP_NAMES,
     FIT_MAP_NAMES,
@@ -24,7 +25,9 @@ from _common import (  # noqa: E402
     LOWER_CHECKPOINT_SUBDIR,
     SNAPSHOT_PREFIX,
     SUMMARY_FILENAME,
+    ExamBaselineCache,
     ReplayExportHandle,
+    _format_exam_entry,
     _snapshot_best,
     _sync_dashboard_exams,
     add_common_cli_args,
@@ -65,8 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--l1-checkpoint",
         type=Path,
-        required=True,
-        help="Path to the frozen Level-1 checkpoint directory (for example, l1/checkpoints/best).",
+        default=None,
+        help=(
+            "Optional path to the frozen Level-1 checkpoint directory (trained with --include-l2-order). "
+            "Omit for direct L2 -> L0 execution (when --l0-checkpoint is provided) or scripted lower."
+        ),
     )
     parser.add_argument("--batch-size", type=int, default=256, help="Parallel rollout lanes (default: 256).")
     parser.add_argument("--num-minibatches", type=int, default=8, help="PPO minibatches per epoch (default: 8).")
@@ -161,13 +167,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def resolve_l2_l0_checkpoint(
     l0_checkpoint: Path | None,
-    l1_checkpoint: Path,
+    l1_checkpoint: Path | None,
     *,
     verify: bool = True,
-) -> Path:
+) -> Path | None:
     """Resolve the L0 checkpoint for L2 training, falling back to ``<l1_checkpoint>/lower``."""
     if l0_checkpoint is not None:
         return resolve_checkpoint_path(l0_checkpoint, label="--l0-checkpoint") if verify else l0_checkpoint
+    if l1_checkpoint is None:
+        return None
     nested = resolve_nested_lower_checkpoint(l1_checkpoint, l1_checkpoint / LOWER_CHECKPOINT_SUBDIR)
     if verify:
         return resolve_checkpoint_path(nested, label="--l0-checkpoint (or <l1-checkpoint>/lower)")
@@ -187,8 +195,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     resolved_l0 = resolve_l2_l0_checkpoint(args.l0_checkpoint, args.l1_checkpoint, verify=False)
     return {
         "level": "level2",
-        "l0_checkpoint": str(resolved_l0),
-        "l1_checkpoint": str(args.l1_checkpoint),
+        "l0_checkpoint": str(resolved_l0) if resolved_l0 is not None else None,
+        "l1_checkpoint": str(args.l1_checkpoint) if args.l1_checkpoint is not None else None,
         "maps_dir": str(args.maps_dir),
         "out_dir": str(args.out_dir),
         "cache_dir": str(args.cache_dir) if args.cache_dir is not None else None,
@@ -236,29 +244,30 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _build_l2_exam_entry(step: int, final_metrics: dict[str, float]) -> dict[str, Any]:
-    """Build a dashboard-compatible exam summary entry from Level-2 rollout metrics."""
-    mean_reward = float(final_metrics.get("episode_return", final_metrics.get("mean_reward", 0.0)))
-    win_rate = float(final_metrics.get("win_rate", 0.0))
-    return {
-        "checkpoint": f"{SNAPSHOT_PREFIX}{step:06d}",
-        "stage": "level2-commander",
-        "step": int(step),
-        "summary": f"win_rate={win_rate:.2f}, mean_reward={mean_reward:.3f}",
-        "scores": {
-            "win_rate": win_rate,
-            "mean_reward": mean_reward,
-            "entropy": float(final_metrics.get("entropy", 0.0)),
-            "approx_kl": float(final_metrics.get("approx_kl", 0.0)),
-            "explained_variance": float(final_metrics.get("explained_variance", 0.0)),
-        },
-        "elo": 1000.0,
-        "passed": win_rate > 0.0 or mean_reward > 0.0,
-    }
+def _build_l2_exam_entry(
+    step: int,
+    policy_m: Any,
+    baselines: Any,
+    exam_cfg: Any,
+) -> dict[str, Any]:
+    """Build a dashboard-compatible ``level2-commander`` exam entry from real held-out rollout metrics."""
+    entry = _format_exam_entry(
+        checkpoint_name=f"{SNAPSHOT_PREFIX}{step:06d}",
+        stage="level2-commander",
+        step=int(step),
+        policy_m=policy_m,
+        baselines=baselines,
+        cfg=exam_cfg,
+    )
+    entry["scores"]["no_order_win_rate"] = float(policy_m.no_order_win_rate)
+    entry["scores"]["no_order_objectives_per_round"] = float(policy_m.no_order_objectives_per_round)
+    entry["scores"]["order_win_rate_delta"] = float(policy_m.order_win_rate_delta)
+    entry["scores"]["order_obj_delta"] = float(policy_m.order_obj_delta)
+    return entry
 
 
 def run_training(args: argparse.Namespace) -> dict[str, Any]:
-    """Execute the multi-pass Level-2 Team Commander training loop."""
+    """Execute the multi-pass Level-2 Team Commander training and held-out exam loop."""
     if args.passes < 1:
         raise ValueError(f"--passes must be >= 1, got {args.passes}")
     if args.iterations_per_pass < 1:
@@ -272,12 +281,18 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     t0 = time.perf_counter()
     resolved_cache = configure_jax_cache(args.cache_dir)
     map_cache_dir = None if resolved_cache is None else resolved_cache / "mapspecs"
+    baseline_cache_path = None if resolved_cache is None else resolved_cache / BASELINE_CACHE_FILENAME
 
-    l1_ckpt = resolve_checkpoint_path(args.l1_checkpoint, label="--l1-checkpoint")
+    l1_ckpt = (
+        resolve_checkpoint_path(args.l1_checkpoint, label="--l1-checkpoint") if args.l1_checkpoint is not None else None
+    )
     l0_ckpt = resolve_l2_l0_checkpoint(args.l0_checkpoint, l1_ckpt, verify=True)
     fit_paths = discover_maps(args.maps_dir, plan["fit_maps"])
+    exam_paths = discover_maps(args.maps_dir, plan["exam_maps"])
 
     from mapgen.sim.core.adapters import DenseRewardShaping
+    from mapgen.sim.core.exams_eval import evaluate_level2_commander_exam
+    from mapgen.sim.core.exams_metrics import CoreExamConfig
     from mapgen.sim.core.train_runner import train_level2_core
 
     out_dir: Path = args.out_dir.expanduser().resolve()
@@ -293,6 +308,18 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         counterattack_disable=bool(args.counterattack_disable),
         capture_respawns=bool(args.reinforcement_waves),
     )
+    exam_specs = load_map_specs_with_rules(
+        exam_paths,
+        num_agents=args.num_agents,
+        num_rays=args.num_rays,
+        enable_rays=args.num_rays > 0,
+        map_cache_dir=map_cache_dir,
+        counterattack_disable=bool(args.counterattack_disable),
+        capture_respawns=bool(args.reinforcement_waves),
+    )
+
+    exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
+    baseline_cache = ExamBaselineCache(baseline_cache_path)
 
     hp = plan["hyperparams"]
     shaping = DenseRewardShaping(
@@ -346,7 +373,21 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
         resume_from = latest_dir
 
-        eval_entry = _build_l2_exam_entry(result.steps_completed, result.final_metrics)
+        l2_metrics = evaluate_level2_commander_exam(
+            latest_dir,
+            exam_specs,
+            cfg=exam_cfg,
+            l1_policy=l1_ckpt,
+            l0_policy=l0_ckpt,
+            min_defenders=hp["min_defenders"],
+            max_defenders=hp["max_defenders"],
+        )
+        baselines = baseline_cache.get_or_compute_team_baselines(
+            exam_specs,
+            cfg=exam_cfg,
+            control_full_team=True,
+        )
+        eval_entry = _build_l2_exam_entry(result.steps_completed, l2_metrics, baselines, exam_cfg)
         _sync_dashboard_exams(out_dir, eval_entry, extra_dashboard_dirs=args.dashboard_dir)
 
         score = exam_gate_score(eval_entry)

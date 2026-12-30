@@ -67,6 +67,7 @@ from mapgen.sim.core.hierarchy_directives import (
     _bot_order_to_l1_directive,  # noqa: F401
     _directive_obedience_shaping,  # noqa: F401
     _HierStrideCarry,  # noqa: F401
+    _l2_order_progress_reward,  # noqa: F401
     _resolve_synth_objective_and_nav_xy,  # noqa: F401
     decode_l1_directive,
     decode_l1_directive_xy_yaw,
@@ -78,6 +79,7 @@ from mapgen.sim.core.hierarchy_directives import (
     project_l1_directive_obs_xy_yaw,
     project_l2_order_obs,
     sample_synthetic_l1_directives,
+    sample_synthetic_l2_orders,
     wrap_level0_env_with_synthetic_directives,
 )
 from mapgen.sim.core.hierarchy_frozen import (
@@ -186,6 +188,7 @@ __all__ = [
     "project_l2_order_obs",
     "resolve_lower_num_minibatches",
     "sample_synthetic_l1_directives",
+    "sample_synthetic_l2_orders",
     "validate_lower_policy_obs_dim",
     "wrap_level0_env_with_synthetic_directives",
 ]
