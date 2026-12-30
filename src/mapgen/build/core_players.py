@@ -38,12 +38,12 @@ from mapgen.build.core_policy import (
     core_intents,
     input_vectors,
     load_core_model,
+    takes_directive,
     unreported,
 )
 from mapgen.build.puppet_protocol import TeamMember
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
-    L1_DIRECTIVE_DIM,
     L2_ORDER_DIM,
     L1Directive,
     decode_l1_directive_xy_yaw,
@@ -232,11 +232,10 @@ class CorePlayers:
         assert self.model.lower is not None
         pos_xy = np.asarray([[o.position[0], o.position[1]] for o in observations], np.float32)
         yaw = np.asarray([o.view[0] for o in observations], np.float32)
-        lower_obs_dim = int(self.model.lower.policy.meta["obs_dim"])
         wp = self._active_waypoints if waypoint_area_idx is None else waypoint_area_idx
         with jax.default_device(jax.devices("cpu")[0]):
             vectors = input_vectors(observations, self.model.team, self.spec, self.model.lower, waypoint_area_idx=wp)
-            if int(vectors.shape[-1]) + L1_DIRECTIVE_DIM == lower_obs_dim:
+            if takes_directive(self.model.lower, int(vectors.shape[-1])):
                 dir_obs = self._project_directive(directive, jnp.asarray(pos_xy), jnp.asarray(yaw))
                 l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)
             else:

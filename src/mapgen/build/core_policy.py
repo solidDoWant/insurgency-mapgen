@@ -460,6 +460,13 @@ def _load_lower(path: Path, level: str, rays: int, dt: float, digest: object) ->
     return lower
 
 
+def takes_directive(lower: CoreModel, own_inputs: int) -> bool:
+    """Whether the level-0 model reads a directive of level 1. Its inputs come after its `own_inputs` ones, or after
+    those of a pick-up order too, which `_without_pickup_orders_and_l1_directive` then puts between them."""
+    more = int(lower.policy.meta["obs_dim"]) - own_inputs
+    return more in (L1_DIRECTIVE_DIM, PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM)
+
+
 def _without_pickup_orders(policy: LoadedCorePolicy) -> LoadedCorePolicy:
     """A level-0 model with pick-up orders, which then takes and gives the same numbers as one without them.
 

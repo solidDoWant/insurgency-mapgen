@@ -20,7 +20,7 @@ from mapgen.build.core_policy import LOWER_DIR, CoreModelError, core_intents, in
 from mapgen.build.puppet_level0 import AimKnobs
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, PICKUP_ACTION_DIM, PICKUP_ORDER_OBS_DIM
 from mapgen.sim.core.checkpoint import META_NAME, WEIGHTS_NAME
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
@@ -264,16 +264,37 @@ def test_the_model_waits_for_the_round_and_its_clock_starts_there(
         assert [t for t, _, _ in asked] == pytest.approx([0.0, 0.2, 0.4])
 
 
+# The level-0 model's inputs beyond its own and its outputs, and the share of pick-up orders in its training: without
+# and with pick-up orders.
+@pytest.mark.parametrize(
+    "lower_shape",
+    [
+        (L1_DIRECTIVE_DIM, FLAT_ACTION_DIM, 0.0),
+        (PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM, PICKUP_ACTION_DIM, 0.15),
+    ],
+    ids=["directive", "pickup-orders-and-directive"],
+)
 def test_a_level_1_model_directs_its_level_0_model(
-    sim: SimMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    sim: SimMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lower_shape: tuple[int, int, float]
 ) -> None:
+    more, outputs, pickups = lower_shape
     monkeypatch.setattr(core_players, "ROWS", 2)
+    act_lower, played = CorePlayers.act_lower, []
+
+    def recorded(self: CorePlayers, *arguments: object) -> tuple[np.ndarray, np.ndarray]:
+        actions, after = act_lower(self, *arguments)  # ty: ignore[invalid-argument-type]
+        played.append(actions)
+        return actions, after
+
+    monkeypatch.setattr(CorePlayers, "act_lower", recorded)
     extra = {"dt": 0.1, "stride": STRIDE, "max_ticks": 900, "action_space": "l1_directive"}
     base_obs_width = obs_dim(BucketCaps(rays=RAYS))
     folder = save_model(
         tmp_path / "latest",
         {**extra, "lower_checkpoint": "/runs/level0/latest"},
         sizes=(base_obs_width, L1_ACTION_DIM),
+        # Every output high: a directive that is on and asks for a throw.
+        bias=3.0,
     )
     # Another length of the round: the level-0 model reads compact L0 obs plus L1 directive suffix.
     save_model(
@@ -281,7 +302,8 @@ def test_a_level_1_model_directs_its_level_0_model(
         {"dt": 0.1, "stride": 1, "max_ticks": 500},
         level="level0",
         seed=5,
-        sizes=(l0_obs_dim(BucketCaps(rays=RAYS)) + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
+        sizes=(l0_obs_dim(BucketCaps(rays=RAYS)) + more, outputs),
+        pickup_order_prob=pickups,
     )
     players = load_players(folder, game_of(sim))
     upper, lower = players.model.policy, players.model.lower
@@ -305,13 +327,18 @@ def test_a_level_1_model_directs_its_level_0_model(
                 orders, memory, _ = upper.act_fn(vectors, memory, prev_done=new)
                 directive = decode_l1_directive_xy_yaw(orders, pos_xy, yaw)
             assert directive is not None
+            assert directive.has_directive.all()
+            assert directive.utility_intent.all()
             dir_obs = project_l1_directive_obs_xy_yaw(directive, pos_xy, yaw)
             # Zero action blending: L0 alone outputs the raw 10 Hz controls conditioned on the projected directive.
+            # Core puts the zeros of "no pick-up order" before the directive, and no puppet gets the pick-up output.
             act, lower_memory = eval_frozen_policy_single(lower.policy, vectors, lower_memory, new, suffix=dir_obs)
+            act = act[:, :FLAT_ACTION_DIM]
             want = core_intents(act, [o])[0].view_change
             assert want is not None
             got = turns(brain, sent.time, [sent], running=True if round_ else None)[5]
             np.testing.assert_allclose(got, want, atol=1e-4, err_msg=f"{round_} {step}")
+            np.testing.assert_allclose(played[-1][0], act[0], atol=1e-5, err_msg=f"{round_} {step}")
     other = save_model(
         tmp_path / "other",
         {**extra, "lower_checkpoint": "/runs/level0/latest"},

@@ -29,7 +29,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.build.core_policy import CoreModel, load_core_model
+from mapgen.build.core_policy import CoreModel, load_core_model, takes_directive
 from mapgen.build.playtest import round_file
 from mapgen.build.telemetry import parse_round
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
@@ -206,9 +206,8 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
             cand_dir,
             c.directive,
         )
-        lower_obs_dim = int(model.lower.policy.meta["obs_dim"])
         lower_seen = slice_l0_obs(seen_flat, spec.config.caps)
-        if int(lower_seen.shape[-1]) + L1_DIRECTIVE_DIM == lower_obs_dim:
+        if takes_directive(model.lower, int(lower_seen.shape[-1])):
             dir_obs = project_l1_directive_obs(directive, c.state.agents).reshape(batch * agents, L1_DIRECTIVE_DIM)
             l0_in = jnp.concatenate([lower_seen, dir_obs], axis=-1)
         else:
