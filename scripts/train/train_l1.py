@@ -32,6 +32,7 @@ from _common import (  # noqa: E402
     configure_jax_cache,
     discover_maps,
     evaluate_cached_team_exam,
+    evaluate_l1_obedience_exam_entry,
     exam_gate_score,
     load_map_specs_with_rules,
     parse_csv_names,
@@ -200,8 +201,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--include-l2-order",
         action=argparse.BooleanOptionalAction,
-        default=False,
-        help="Append synthetic 10-dim L2 BotOrder conditioning and order-progress reward to L1 (default: False).",
+        default=True,
+        help="Append synthetic 10-dim L2 BotOrder conditioning and order-progress reward to L1 (default: True).",
     )
     parser.add_argument(
         "--l2-order-dropout-prob",
@@ -410,6 +411,18 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         )
         _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
 
+        obedience_exam: dict[str, Any] | None = None
+        if args.include_l2_order:
+            obedience_exam = evaluate_l1_obedience_exam_entry(
+                latest_dir,
+                exam_specs,
+                lower_checkpoint=exam_l0_ckpt,
+                stage="level1-obedience",
+                step=result.steps_completed,
+                control_full_team=bool(args.control_full_team),
+            )
+            _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
+
         score = exam_gate_score(team_exam)
         improved, best_score, snap_dir = _snapshot_best(
             checkpoints_dir,
@@ -451,6 +464,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 "improved_best": improved,
                 "snapshot": str(snap_dir) if snap_dir is not None else None,
                 "team_exam": team_exam,
+                "obedience_exam": obedience_exam,
                 "final_metrics": result.final_metrics,
             }
         )

@@ -218,7 +218,26 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
     assert hp["capture_progress_scale"] == pytest.approx(1.5)
     assert hp["cache_damage_scale"] == pytest.approx(0.005)
     assert hp["counterattack_disable"] is False
+    assert hp["include_l2_order"] is True
     assert hp["obs_min_std"] is None
+
+    rc_no_ord, plan_no_ord, stderr_no_ord = _run_cli(
+        "train_l1.py",
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l1_no_ord"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--no-include-l2-order",
+            "--dry-run",
+        ],
+    )
+    assert rc_no_ord == 0, stderr_no_ord
+    assert plan_no_ord["hyperparams"]["include_l2_order"] is False
 
     rc_std, plan_std, stderr_std = _run_cli(
         "train_l1.py",
@@ -623,6 +642,7 @@ def test_format_exam_entry_includes_combat_diagnostics() -> None:
         no_vis_fire_frac=0.08,
         loaded_reload_frac=0.03,
         no_vis_median_pitch_deg=-4.5,
+        target_route_angle_deg=27.5,
     )
     baseline = CoreExamMetrics(
         win_rate=0.2,
@@ -649,6 +669,7 @@ def test_format_exam_entry_includes_combat_diagnostics() -> None:
     assert scores["no_vis_fire_frac"] == pytest.approx(0.08)
     assert scores["loaded_reload_frac"] == pytest.approx(0.03)
     assert scores["no_vis_median_pitch_deg"] == pytest.approx(-4.5)
+    assert scores["target_route_angle_deg"] == pytest.approx(27.5)
 
 
 def _install_curriculum_pass_spies(
