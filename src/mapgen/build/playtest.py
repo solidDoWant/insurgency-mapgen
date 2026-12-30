@@ -471,13 +471,15 @@ def write_puppet_config(
     rack: bool = True,
     movement_helpers: bool = False,
     loadout: Mapping[str, SlotLoadout] | None = None,
+    loadout_theater: theater.Theater | None = None,
 ) -> None:
     """Write the puppet plugin's settings for the round server in ``server_root``, ``extra`` lines last.
 
     ``count`` is the Security puppet count, ``insurgent_count`` the Insurgent one. ``rack`` makes each puppet
     rack its firearms after a spawn or a resupply. ``movement_helpers`` is for scripted puppets only:
     a blocked puppet walks out of the line of fire, and a stuck one jumps and steps aside. ``loadout`` is what
-    the Security puppets of each squad slot buy (``mapgen.build.puppet_loadout``).
+    the Security puppets of each squad slot buy (``mapgen.build.puppet_loadout``), and ``loadout_theater`` the
+    server's theater, which says where to buy the explosives.
 
     A round server folder shares its files with the main clone by hard links, so the old file is removed
     first: writing in place would change every round's settings.
@@ -489,7 +491,7 @@ def write_puppet_config(
     loadout_file.unlink(missing_ok=True)
     if loadout is not None:
         loadout_file.parent.mkdir(parents=True, exist_ok=True)
-        loadout_file.write_text(file_text(loadout), encoding="utf-8")
+        loadout_file.write_text(file_text(loadout, loadout_theater), encoding="utf-8")
         extra = ["mapgen_puppet_loadout 1", *extra]
     config.write_text(
         "// Written by the build worker for this round.\n"

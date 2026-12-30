@@ -321,10 +321,10 @@ mapgen_puppet rack uid=U weapon=W t=S
 
 ## Loadout lines
 
-With `mapgen_puppet_loadout 1`, the Security puppets buy the items of `addons/sourcemod/data/mapgen_loadout.txt`. The worker writes this file, one `slot gear|weapon name count` line for each item. The plugin reads the kit of each puppet 0.5 game seconds after each spawn. A puppet can lack the kit of its slot: it did not buy the kit yet, or it lost an item that the game gave it. The plugin then buys the kit and spawns the puppet again. These are the lines:
+With `mapgen_puppet_loadout 1`, the Security puppets buy the items of `addons/sourcemod/data/mapgen_loadout.txt`. The worker writes this file, one `slot gear|weapon name count places` line for each item. `count` is the number that the puppet then carries. `places` is the explosive place of each buy, or -1 for the choice of the game. The plugin reads the kit of each puppet 0.5 game seconds after each spawn. A puppet can lack the kit of its slot: it did not buy the kit yet, or it lost an item that the game gave it. The plugin then buys the kit and spawns the puppet again. These are the lines:
 
 ```text
-mapgen_puppet loadout_buy uid=U item=NAME id=I supply_before=A supply_after=B
+mapgen_puppet loadout_buy uid=U item=NAME id=I place=C supply_before=A supply_after=B
 mapgen_puppet loadout_bought uid=U slot=S seconds=T
 mapgen_puppet loadout uid=U slot=S items=NAME:GOT/WANTED,... carried=CLASSNAME:COUNT,... supply=P t=T
 mapgen_puppet loadout_refused uid=U slot=S item=NAME wanted=N got=M

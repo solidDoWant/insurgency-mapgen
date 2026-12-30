@@ -782,20 +782,25 @@ class BuildActivities:
             raise map_result(result)
         return result
 
+    def loadout_theater(self, request: PlaytestInput, result: PlaytestResult) -> th.Theater | None:
+        """The theater a round with a puppet loadout plays; ``None`` without a loadout or when it does not read."""
+        if request.puppet_loadout is None or result.theater is None:
+            return None
+        try:
+            return th.load_path(Path(result.theater.source), request.mode)
+        except (OSError, ValueError, struct.error) as exc:
+            LOG.warning("the theater of the puppet loadout does not read: %s", exc)
+            return None
+
     def check_loadout(self, request: PlaytestInput, result: PlaytestResult) -> None:
-        """Raise the ``bad_loadout`` map result when the server's theater lacks an item of the puppet loadout.
+        """Raise the ``bad_loadout`` map result when the server's theater cannot give the puppet loadout.
 
         A server whose theater does not read plays on: the plugin reports each item the puppets do not get.
         """
-        if request.puppet_loadout is None or result.theater is None:
+        theater = self.loadout_theater(request, result)
+        if request.puppet_loadout is None or theater is None:
             return
-        try:
-            theater = th.load_path(Path(result.theater.source), request.mode)
-            errors = pl.check_theater(request.puppet_loadout, theater)
-        except (OSError, ValueError, struct.error) as exc:
-            LOG.warning("the puppet loadout was not checked against the theater: %s", exc)
-            return
-        if errors:
+        if errors := pl.check_theater(request.puppet_loadout, theater):
             result.status = "bad_loadout"
             result.errors += errors
             raise map_result(result)
@@ -1152,6 +1157,7 @@ class BuildActivities:
                     rack=request.puppet_rack,
                     movement_helpers=brain.brain.movement_helpers,
                     loadout=request.puppet_loadout,
+                    loadout_theater=self.loadout_theater(request, result),
                 )
                 result.puppet_aim = puppet_aim(request)
                 result.files.append(recording_name(number))

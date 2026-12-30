@@ -56,7 +56,7 @@ def test_the_server_config_holds_the_loadout_only_when_asked(tmp_path: Path) -> 
     loadout = {"2": SlotLoadout(["vest_a"], ["rifle_a"], {"bang_a": 2})}
     pt.write_puppet_config(tmp_path, 8, "http://127.0.0.1:1/step", loadout=loadout)
     file = tmp_path / pt.GAME / pl.LOADOUT_FILE
-    assert file.read_text() == "2 gear vest_a 1\n2 weapon rifle_a 1\n2 weapon bang_a 2\n"
+    assert file.read_text() == "2 gear vest_a 1 -1\n2 weapon rifle_a 1 -1\n2 weapon bang_a 2 -1,-1\n"
     config = tmp_path / pt.GAME / pt.PUPPET_CONFIG
     assert "mapgen_puppet_loadout 1\n" in config.read_text()
     pt.write_puppet_config(tmp_path, 8, "http://127.0.0.1:1/step")
@@ -64,19 +64,23 @@ def test_the_server_config_holds_the_loadout_only_when_asked(tmp_path: Path) -> 
     assert "loadout" not in config.read_text()
 
 
+def block(name: str, *lines: str) -> str:
+    return "\n".join([f'"{name}"', "{", *lines, "}"])
+
+
 def theater() -> th.Theater:
-    text = """"theater"
-    {
-        "weapons"
-        {
-            "rifle_a" { "weapon_slot" "primary" }
-            "bang_a" { "weapon_slot" "explosive" }
-        }
-        "player_gear"
-        {
-            "vest_a" { "gear_slot" "vest" }
-        }
-    }"""
+    def weapon(name: str, slot: str) -> str:
+        return block(name, f'"weapon_slot" "{slot}"')
+
+    weapons = block(
+        "weapons", weapon("rifle_a", "primary"), weapon("bang_a", "explosive"), weapon("bang_b", "explosive")
+    )
+    gear = block(
+        "player_gear",
+        block("vest_a", block("extra_ammo", '"explosive" "0"')),
+        block("vest_b", block("extra_ammo", block("explosive", '"1" "1"'))),
+    )
+    text = block("theater", weapons, gear)
     return th.load(lambda name: text.encode() if name == "default.theater" else None, "default.theater")
 
 
@@ -90,6 +94,23 @@ def test_the_theater_says_what_each_item_is() -> None:
         "puppet_loadout slot 1: 'gone' is not a weapon of the server's theater",
         "puppet_loadout slot 1: 'rifle_a' belongs in 'weapons', not in 'explosives'",
     ]
+
+
+@pytest.mark.parametrize(
+    ("gear", "count", "places"),
+    [("vest_a", 1, [0]), ("vest_a", 2, [0, 1]), ("vest_b", 1, [0]), ("vest_b", 2, [1]), ("vest_b", 3, [0, 1])],
+)
+def test_the_places_of_the_buys_give_the_number_carried(gear: str, count: int, places: list[int]) -> None:
+    items = SlotLoadout([gear], [], {"bang_a": count})
+    assert pl.buy_places(items, theater()) == {"bang_a": places}
+    assert pl.file_text({"1": items}, theater()).splitlines()[-1] == (
+        f"1 weapon bang_a {count} {','.join(map(str, places))}"
+    )
+
+
+def test_two_explosives_of_a_slot_take_different_places() -> None:
+    items = SlotLoadout(["vest_b"], [], {"bang_a": 2, "bang_b": 1})
+    assert pl.buy_places(items, theater()) == {"bang_a": [1], "bang_b": [0]}
 
 
 def test_the_log_gives_the_spawns_read_and_each_shortfall_once() -> None:
