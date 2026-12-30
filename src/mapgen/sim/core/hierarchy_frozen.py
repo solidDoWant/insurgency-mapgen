@@ -199,10 +199,12 @@ def validate_lower_policy_obs_dim(
     if raw_dim is None or isinstance(raw_dim, bool) or not isinstance(raw_dim, int):
         raise ValueError(f"Invalid {role} checkpoint obs_dim {raw_dim!r} (expected one of {valid_dims})")
     if raw_dim not in valid_dims:
+        exp_base = base_dim - ORDNANCE_STOCK_OBS_DIM if resolved_layout == LEGACY_OBS_LAYOUT_VERSION else base_dim
+        exp_l0 = l0_dim - ORDNANCE_STOCK_OBS_DIM if resolved_layout == LEGACY_OBS_LAYOUT_VERSION else l0_dim
         raise ValueError(
             f"Incompatible {role} checkpoint obs_dim: checkpoint has obs_dim={raw_dim} "
-            f"(obs_layout_version={resolved_layout}), expected one of {valid_dims} "
-            f"(agents={caps.agents}, rays={caps.rays})"
+            f"(obs_layout_version={resolved_layout}), but environment expects obs_dim={exp_l0} or {exp_base} "
+            f"(valid={valid_dims}; agents={caps.agents}, rays={caps.rays})"
         )
     return raw_dim
 
