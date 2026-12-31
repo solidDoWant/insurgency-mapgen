@@ -1021,14 +1021,14 @@
   }
   var ORD_NAMES = ["none", "frag", "smoke", "flash", "incendiary", "c4", "rocket", "gl_40mm_he", "gl_40mm_smoke"];
   var ORD_STYLES = {
-    frag: { hex: 0xff595e, css: "#ff595e", label: "FRG" },
-    smoke: { hex: 0xb8c4cc, css: "#b8c4cc", label: "SMK" },
-    flash: { hex: 0xfff066, css: "#fff066", label: "FLS" },
-    incendiary: { hex: 0xff7b00, css: "#ff7b00", label: "INC" },
-    c4: { hex: 0xd946ef, css: "#d946ef", label: "C4" },
-    rocket: { hex: 0xff2e63, css: "#ff2e63", label: "RKT" },
-    gl_40mm_he: { hex: 0xf59e0b, css: "#f59e0b", label: "40HE" },
-    gl_40mm_smoke: { hex: 0x7dd3fc, css: "#7dd3fc", label: "40SMK" }
+    frag: { hex: 0xff595e, css: "#ff595e", label: "FRG", radius: 750, damage: 160 },
+    smoke: { hex: 0xb8c4cc, css: "#b8c4cc", label: "SMK", radius: 160, damage: 0 },
+    flash: { hex: 0xfff066, css: "#fff066", label: "FLS", radius: 600, damage: 0 },
+    incendiary: { hex: 0xff7b00, css: "#ff7b00", label: "INC", radius: 240, damage: 100 },
+    c4: { hex: 0xd946ef, css: "#d946ef", label: "C4", radius: 420, damage: 260 },
+    rocket: { hex: 0xff2e63, css: "#ff2e63", label: "RKT", radius: 1000, damage: 230 },
+    gl_40mm_he: { hex: 0xf59e0b, css: "#f59e0b", label: "40HE", radius: 600, damage: 170 },
+    gl_40mm_smoke: { hex: 0x7dd3fc, css: "#7dd3fc", label: "40SMK", radius: 160, damage: 0 }
   };
   function ordStyle(kind) { return ORD_STYLES[kind] || ORD_STYLES.frag; }
   function ordTitle(kind) { return TEXT["ord_" + kind] || kind; }
@@ -1103,21 +1103,34 @@
       slot.position.set(item.pos[0], item.pos[1], item.pos[2] + 6);
       slot.visible = true;
     });
-    // Detonation bursts.
+    // Detonation bursts (scaled to true blast radius + inner lethal-damage core sphere).
     var expList = (pl.explosions && pl.explosions[f]) || [];
     parts.explosionPool.forEach(function (o) { o.visible = false; });
     expList.forEach(function (ex, idx) {
-      var st = ordStyle(ex.kind);
-      var mesh = parts.explosionPool[idx];
-      if (!mesh) {
-        mesh = new T.Mesh(new T.SphereGeometry(56, 16, 12),
-          new T.MeshBasicMaterial({ color: st.hex, transparent: true, opacity: 0.35, depthWrite: false }));
-        grp.add(mesh);
-        parts.explosionPool.push(mesh);
+      var st = ordStyle(ex.kind), rad = st.radius || 56;
+      var entry = parts.explosionPool[idx];
+      if (!entry) {
+        entry = new T.Group();
+        var outer = new T.Mesh(new T.SphereGeometry(1, 20, 14),
+          new T.MeshBasicMaterial({ color: st.hex, transparent: true, opacity: 0.15, depthWrite: false }));
+        var lethal = new T.Mesh(new T.SphereGeometry(1, 16, 12),
+          new T.MeshBasicMaterial({ color: 0xff2020, transparent: true, opacity: 0.28, depthWrite: false }));
+        entry.add(outer);
+        entry.add(lethal);
+        entry.userData = { outer: outer, lethal: lethal };
+        grp.add(entry);
+        parts.explosionPool.push(entry);
       }
-      mesh.material.color.setHex(st.hex);
-      mesh.position.set(ex.pos[0], ex.pos[1], ex.pos[2] + 12);
-      mesh.visible = true;
+      entry.userData.outer.material.color.setHex(st.hex);
+      entry.userData.outer.scale.setScalar(rad);
+      if (st.damage > 100) {
+        entry.userData.lethal.scale.setScalar(rad * (1 - 100 / st.damage));
+        entry.userData.lethal.visible = true;
+      } else {
+        entry.userData.lethal.visible = false;
+      }
+      entry.position.set(ex.pos[0], ex.pos[1], ex.pos[2] + 12);
+      entry.visible = true;
     });
     // Smoke clouds.
     var smkList = (pl.smokes && pl.smokes[f]) || [];
