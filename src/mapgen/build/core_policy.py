@@ -46,6 +46,7 @@ from mapgen.sim.core.checkpoint import (
     WEIGHTS_NAME,
     LoadedCorePolicy,
     compute_checkpoint_digest,
+    enemy_set_spec_from_meta,
     load_core_policy,
 )
 from mapgen.sim.core.explosives import (
@@ -94,18 +95,24 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step_actions import DEFAULT_GRENADE_CARRY_LIMITS, SimAction
 from mapgen.sim.core.step_obs import (
+    BASE_OBS_DIM,
     COOKING_OBS_DIM,
     ENEMY_LIGHT_SPOT_DIM,
+    ENEMY_SET_DIM,
     L1_C4_ACTIVE_OBS_DIM,
     LEGACY_OBS_LAYOUT_VERSION,
     LEGACY_V6_OBS_LAYOUT_VERSION,
+    LEGACY_V7_ENEMY_OBS_DIM,
+    LEGACY_V7_OBS_LAYOUT_VERSION,
     MACRO_OBS_DIM,
     OBS_LAYOUT_VERSION,
     ORDNANCE_STOCK_OBS_DIM,
     build_obs,
+    build_visible_enemy_set_obs,
     l0_obs_dim,
     obs_dim,
     slice_l0_obs,
+    v8_enemy_set_to_v7_nearest,
 )
 from mapgen.sim.core.step_waypoints import advance_waypoint_state
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
@@ -245,11 +252,7 @@ MACRO_INPUTS: Final = (
 # A `reported` value that is no input of its own: it changes what the model hears while it is deaf.
 SENSE_VALUES: Final = (InputField("deaf_share", reported=True),)
 TACTICAL_INPUTS: Final = (
-    InputField("enemy_direction", 3),
-    InputField("enemy_distance"),
-    InputField("enemy_yaw_error"),
-    InputField("enemy_pitch_error"),
-    InputField("enemy_stance", reported=True),
+    InputField("enemies", ENEMY_SET_DIM, reported=True),
     InputField("objective", 4),
     InputField("way_point", 4),
     InputField("loudest_shot", 3, reported=True),
@@ -349,8 +352,8 @@ def _report(o: Observation, name: str) -> Any:  # noqa: PLR0911
         return None if o.objective is None else getattr(o.objective, OBJECTIVE_FIELDS.get(name, name))
     if name in ("loudest_shot", "loudest_footstep"):
         return o.sounds
-    if name in ("enemy_stance", "teammates"):
-        contacts = o.enemies if name == "enemy_stance" else o.allies
+    if name in ("enemies", "teammates"):
+        contacts = o.enemies if name == "enemies" else o.allies
         return None if any(c.stance is None for c in contacts) else contacts
     if name == "own_team_alive_frac":
         return None if o.team_alive is None or not o.team_size else min(o.team_alive / o.team_size, 1.0)
@@ -471,7 +474,12 @@ def _check_layout(meta: Mapping[str, object]) -> None:
         )
     layout = _named(meta, "obs_layout_version")
     if layout is not None:
-        if layout not in (OBS_LAYOUT_VERSION, LEGACY_V6_OBS_LAYOUT_VERSION, LEGACY_OBS_LAYOUT_VERSION):
+        if layout not in (
+            OBS_LAYOUT_VERSION,
+            LEGACY_V7_OBS_LAYOUT_VERSION,
+            LEGACY_V6_OBS_LAYOUT_VERSION,
+            LEGACY_OBS_LAYOUT_VERSION,
+        ):
             raise CoreModelError(
                 f"the model has layout {layout!r} of the inputs, this build makes {OBS_LAYOUT_VERSION}"
             )
@@ -523,8 +531,11 @@ def _load_lower(path: Path, level: str, rays: int, dt: float, digest: object) ->
     return lower
 
 
+_ENEMY_OBS_DELTA: Final[int] = ENEMY_SET_DIM - LEGACY_V7_ENEMY_OBS_DIM
+
+
 def _model_obs_layout_version(model: CoreModel) -> int:
-    """Return ``OBS_LAYOUT_VERSION`` (7), ``LEGACY_V6_OBS_LAYOUT_VERSION`` (6), or ``LEGACY_OBS_LAYOUT_VERSION`` (5)."""
+    """Return ``OBS_LAYOUT_VERSION`` (8) or legacy v7/v6/v5 layout version."""
     meta = model.policy.meta
     layout = _named(meta, "obs_layout_version")
     if isinstance(layout, int) and not isinstance(layout, bool):
@@ -533,6 +544,8 @@ def _model_obs_layout_version(model: CoreModel) -> int:
     obs_w = int(meta["obs_dim"])
     if obs_w in _allowed_puppet_sizes(model.level, caps, obs_layout=OBS_LAYOUT_VERSION):
         return OBS_LAYOUT_VERSION
+    if obs_w in _allowed_puppet_sizes(model.level, caps, obs_layout=LEGACY_V7_OBS_LAYOUT_VERSION):
+        return LEGACY_V7_OBS_LAYOUT_VERSION
     if obs_w in _allowed_puppet_sizes(model.level, caps, obs_layout=LEGACY_V6_OBS_LAYOUT_VERSION):
         return LEGACY_V6_OBS_LAYOUT_VERSION
     return LEGACY_OBS_LAYOUT_VERSION
@@ -560,16 +573,20 @@ def model_action_layout_version(model: CoreModel) -> int:
 def takes_directive(lower: CoreModel, own_inputs: int) -> bool:
     """Whether the level-0 model reads a directive of level 1.
 
-    Dispatches strictly on ``_model_obs_layout_version(lower)`` so colliding v5/v6/v7 obs widths
-    are never misclassified.
+    Dispatches strictly on ``_model_obs_layout_version(lower)`` so colliding v5/v6/v7/v8 obs
+    widths are never misclassified.
     """
     layout = _model_obs_layout_version(lower)
-    l0_v7 = l0_obs_dim(BucketCaps(rays=lower.rays))
+    l0_v8 = l0_obs_dim(BucketCaps(rays=lower.rays))
+    l0_v7 = l0_v8 - _ENEMY_OBS_DELTA
     if layout == LEGACY_OBS_LAYOUT_VERSION:
         base = l0_v7 - COOKING_OBS_DIM
         dir_dim = LEGACY_L1_DIRECTIVE_DIM
     elif layout == LEGACY_V6_OBS_LAYOUT_VERSION:
         base = l0_v7 - COOKING_OBS_DIM + ORDNANCE_STOCK_OBS_DIM
+        dir_dim = L1_DIRECTIVE_DIM
+    elif layout == LEGACY_V7_OBS_LAYOUT_VERSION:
+        base = l0_v7
         dir_dim = L1_DIRECTIVE_DIM
     else:
         base = own_inputs
@@ -583,46 +600,63 @@ def _with_legacy_obs_adapter(
     *,
     obs_layout: int,
     has_macro: bool,
-    base_l0_v7: int,
+    base_l0_v8: int,
+    num_rays: int,
 ) -> LoadedCorePolicy:
-    """Convert v7 inputs to legacy v5 or v6 layout before running ``policy.act_fn``."""
+    """Convert v8 inputs to legacy v7, v6, or v5 layout before running ``policy.act_fn``."""
+    e_start = BASE_OBS_DIM + num_rays * 3
+    e_end = e_start + ENEMY_SET_DIM
+    base_l0_v7 = base_l0_v8 - _ENEMY_OBS_DELTA
     cook_start = base_l0_v7 - COOKING_OBS_DIM
     ord_start = base_l0_v7
     ord_end = ord_start + ORDNANCE_STOCK_OBS_DIM
     macro_start = ord_end + L1_C4_ACTIVE_OBS_DIM
     l0_v6 = cook_start + ORDNANCE_STOCK_OBS_DIM
+    l0_v6_with_v8_enemies = l0_v6 + _ENEMY_OBS_DELTA
 
-    def _adapt_v6(obs: jax.Array, cur_dim: int) -> jax.Array:
+    def _to_v7_enemies(obs: jax.Array) -> jax.Array:
+        v7_enemy = v8_enemy_set_to_v7_nearest(obs[..., e_start:e_end])
+        return jnp.concatenate([obs[..., :e_start], v7_enemy, obs[..., e_end:]], axis=-1)
+
+    def _adapt_v6(obs_v7: jax.Array, cur_dim: int) -> jax.Array:
         if has_macro:
             if cur_dim >= macro_start + MACRO_OBS_DIM:
                 return jnp.concatenate(
-                    [obs[..., :cook_start], obs[..., ord_start:ord_end], obs[..., macro_start:]], axis=-1
+                    [obs_v7[..., :cook_start], obs_v7[..., ord_start:ord_end], obs_v7[..., macro_start:]], axis=-1
                 )
-            return obs
+            return obs_v7
         if cur_dim in (l0_v6, l0_v6 + L1_DIRECTIVE_DIM):
-            # Already in v6 L0 layout with real ordnance stock from input_vectors.
-            return obs
+            return obs_v7
         if cur_dim >= macro_start + MACRO_OBS_DIM:
             return jnp.concatenate(
-                [obs[..., :cook_start], obs[..., ord_start:ord_end], obs[..., macro_start + MACRO_OBS_DIM :]],
+                [obs_v7[..., :cook_start], obs_v7[..., ord_start:ord_end], obs_v7[..., macro_start + MACRO_OBS_DIM :]],
                 axis=-1,
             )
         if cur_dim >= base_l0_v7:
-            zeros_ord = jnp.zeros((*obs.shape[:-1], ORDNANCE_STOCK_OBS_DIM), dtype=obs.dtype)
-            return jnp.concatenate([obs[..., :cook_start], zeros_ord, obs[..., base_l0_v7:]], axis=-1)
-        return obs
+            zeros_ord = jnp.zeros((*obs_v7.shape[:-1], ORDNANCE_STOCK_OBS_DIM), dtype=obs_v7.dtype)
+            return jnp.concatenate([obs_v7[..., :cook_start], zeros_ord, obs_v7[..., base_l0_v7:]], axis=-1)
+        return obs_v7
 
     def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
-        cur_dim = int(obs.shape[-1])
-        if obs_layout == LEGACY_OBS_LAYOUT_VERSION:
+        raw_dim = int(obs.shape[-1])
+        is_v8_shaped = raw_dim >= base_l0_v8 or (
+            obs_layout == LEGACY_V6_OBS_LAYOUT_VERSION
+            and not has_macro
+            and raw_dim in (l0_v6_with_v8_enemies, l0_v6_with_v8_enemies + L1_DIRECTIVE_DIM)
+        )
+        obs_v7 = _to_v7_enemies(obs) if is_v8_shaped else obs
+        cur_dim = int(obs_v7.shape[-1])
+        if obs_layout == LEGACY_V7_OBS_LAYOUT_VERSION:
+            adapted = obs_v7
+        elif obs_layout == LEGACY_OBS_LAYOUT_VERSION:
             if has_macro and cur_dim >= macro_start + MACRO_OBS_DIM:
-                adapted = jnp.concatenate([obs[..., :cook_start], obs[..., macro_start:]], axis=-1)
+                adapted = jnp.concatenate([obs_v7[..., :cook_start], obs_v7[..., macro_start:]], axis=-1)
             elif not has_macro and cur_dim >= base_l0_v7:
-                adapted = jnp.concatenate([obs[..., :cook_start], obs[..., base_l0_v7:]], axis=-1)
+                adapted = jnp.concatenate([obs_v7[..., :cook_start], obs_v7[..., base_l0_v7:]], axis=-1)
             else:
-                adapted = obs
+                adapted = obs_v7
         elif obs_layout == LEGACY_V6_OBS_LAYOUT_VERSION:
-            adapted = _adapt_v6(obs, cur_dim)
+            adapted = _adapt_v6(obs_v7, cur_dim)
         else:
             adapted = obs
         return policy.act_fn(adapted, *args, **kwargs)
@@ -710,7 +744,9 @@ def _wrap_fitted_policy(
     commanded: bool,
 ) -> LoadedCorePolicy:
     """Wrap a validated policy with observation/action adapters for legacy or suffixed layouts."""
-    l0_v7 = l0_obs_dim(caps)
+    l0_v8 = l0_obs_dim(caps)
+    l0_v7 = l0_v8 - _ENEMY_OBS_DELTA
+    full_v7 = obs_dim(caps) - _ENEMY_OBS_DELTA
     l0_v5 = l0_v7 - COOKING_OBS_DIM
     full_v5 = l0_v5 + MACRO_OBS_DIM
     l0_v6 = l0_v5 + ORDNANCE_STOCK_OBS_DIM
@@ -719,7 +755,8 @@ def _wrap_fitted_policy(
     base_l0 = {
         LEGACY_OBS_LAYOUT_VERSION: l0_v5,
         LEGACY_V6_OBS_LAYOUT_VERSION: l0_v6,
-    }.get(obs_layout, l0_v7)
+        LEGACY_V7_OBS_LAYOUT_VERSION: l0_v7,
+    }.get(obs_layout, l0_v8)
     flat_dim = (
         LEGACY_V2_FLAT_ACTION_DIM
         if outputs in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM)
@@ -733,19 +770,28 @@ def _wrap_fitted_policy(
     elif level == "level0" and inputs == base_l0 + PICKUP_ORDER_OBS_DIM:
         log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
         policy = _without_pickup_orders(policy, flat_dim=flat_dim)
-    elif level == "level1" and inputs in (l1_order_obs_dim(caps), full_v6 + L2_ORDER_DIM, full_v5 + L2_ORDER_DIM):
+    elif level == "level1" and inputs in (
+        l1_order_obs_dim(caps),
+        full_v7 + L2_ORDER_DIM,
+        full_v6 + L2_ORDER_DIM,
+        full_v5 + L2_ORDER_DIM,
+    ):
         if not commanded:
             log.warning("the model takes orders of a level 2 and none is loaded: it reads no order")
         policy = _without_l2_order(policy)
-    if obs_layout in (LEGACY_OBS_LAYOUT_VERSION, LEGACY_V6_OBS_LAYOUT_VERSION):
+    if obs_layout in (LEGACY_OBS_LAYOUT_VERSION, LEGACY_V6_OBS_LAYOUT_VERSION, LEGACY_V7_OBS_LAYOUT_VERSION):
         policy = _with_legacy_obs_adapter(
-            policy, obs_layout=obs_layout, has_macro=(level != "level0"), base_l0_v7=l0_v7
+            policy,
+            obs_layout=obs_layout,
+            has_macro=(level != "level0"),
+            base_l0_v8=l0_v8,
+            num_rays=int(caps.rays),
         )
     return policy
 
 
 def _allowed_puppet_sizes(level: str, caps: BucketCaps, *, obs_layout: int) -> dict[int, tuple[int, ...]]:
-    """Return allowed ``obs_dim -> tuple[action_dim, ...]`` mapping for v7, v6, or v5 layouts."""
+    """Return allowed ``obs_dim -> tuple[action_dim, ...]`` mapping for v8, v7, v6, or v5 layouts."""
     flat_outs = (FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM)
     pickup_outs = (PICKUP_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM)
     l1_outs = (
@@ -755,15 +801,20 @@ def _allowed_puppet_sizes(level: str, caps: BucketCaps, *, obs_layout: int) -> d
         LEGACY_V2_L1_ACTION_DIM,
         LEGACY_L1_ACTION_DIM,
     )
-    l0_v7 = l0_obs_dim(caps)
+    l0_v8 = l0_obs_dim(caps)
+    full_v8 = obs_dim(caps)
+    l0_v7 = l0_v8 - _ENEMY_OBS_DELTA
+    full_v7 = full_v8 - _ENEMY_OBS_DELTA
     l0_v5 = l0_v7 - COOKING_OBS_DIM
     if obs_layout == LEGACY_OBS_LAYOUT_VERSION:
         base_l0, base_full, dir_dim = l0_v5, l0_v5 + MACRO_OBS_DIM, LEGACY_L1_DIRECTIVE_DIM
     elif obs_layout == LEGACY_V6_OBS_LAYOUT_VERSION:
         base_l0 = l0_v5 + ORDNANCE_STOCK_OBS_DIM
         base_full, dir_dim = base_l0 + MACRO_OBS_DIM, L1_DIRECTIVE_DIM
+    elif obs_layout == LEGACY_V7_OBS_LAYOUT_VERSION:
+        base_l0, base_full, dir_dim = l0_v7, full_v7, L1_DIRECTIVE_DIM
     else:
-        base_l0, base_full, dir_dim = l0_v7, obs_dim(caps), L1_DIRECTIVE_DIM
+        base_l0, base_full, dir_dim = l0_v8, full_v8, L1_DIRECTIVE_DIM
     if level == "level0":
         return {
             base_l0: flat_outs,
@@ -782,12 +833,17 @@ def _fit_to_puppet(path: Path, policy: LoadedCorePolicy, level: str, rays: int, 
     layout = _named(meta, "obs_layout_version")
     resolved_layout = layout if isinstance(layout, int) and not isinstance(layout, bool) else OBS_LAYOUT_VERSION
     sizes = _allowed_puppet_sizes(level, caps, obs_layout=resolved_layout)
-    saved = {int(meta["obs_dim"]), int(policy.params.enc_w1.shape[0])}
+    enemy_set_k, enemy_slot_dim, _ = enemy_set_spec_from_meta(meta)
+    has_attn = policy.params.enemy_attn is not None and enemy_set_k > 0 and enemy_slot_dim > 0
+    enc_effective_in = int(policy.params.enc_w1.shape[0]) + (enemy_set_k * enemy_slot_dim if has_attn else 0)
+    saved = {int(meta["obs_dim"]), enc_effective_in}
     if layout is None and len(saved) == 1 and not (saved <= sizes.keys()):
-        v5_sizes = _allowed_puppet_sizes(level, caps, obs_layout=LEGACY_OBS_LAYOUT_VERSION)
-        if saved <= v5_sizes.keys():
-            resolved_layout = LEGACY_OBS_LAYOUT_VERSION
-            sizes = v5_sizes
+        for cand_layout in (LEGACY_V7_OBS_LAYOUT_VERSION, LEGACY_V6_OBS_LAYOUT_VERSION, LEGACY_OBS_LAYOUT_VERSION):
+            cand_sizes = _allowed_puppet_sizes(level, caps, obs_layout=cand_layout)
+            if saved <= cand_sizes.keys():
+                resolved_layout = cand_layout
+                sizes = cand_sizes
+                break
     if len(saved) != 1 or not saved <= sizes.keys():
         expected = " or ".join(map(str, sizes))
         raise CoreModelError(f"{path}: the model has {sorted(saved)} inputs, expected {expected} for {level}")
@@ -1184,6 +1240,9 @@ class _Known(NamedTuple):
     silenced: npt.NDArray[np.bool_]  # rows x ROW
     speed: npt.NDArray[np.float32]  # rows x ROW: over the ground, for the steps of an enemy
     stance: npt.NDArray[np.int8]  # rows x ROW: of those that it sees
+    enemy_yaw: npt.NDArray[np.float32]  # rows x ROW: facing yaw of visible enemies when reported
+    enemy_yaw_known: npt.NDArray[np.bool_]  # rows x ROW: True when contact.yaw was reported
+    enemy_weapon: npt.NDArray[np.int32]  # rows x ROW: weapon_id of visible enemies (-1 when unknown)
     yaw: npt.NDArray[np.float32]
     pitch: npt.NDArray[np.float32]  # up
     health: npt.NDArray[np.float32]
@@ -1225,11 +1284,21 @@ def _known(
     used, dead, zone_marker, seen, shooting, silenced = (np.zeros((rows, ROW), np.bool_) for _ in range(6))
     speed = np.zeros((rows, ROW), np.float32)
     stance = np.zeros((rows, ROW), np.int8)
+    enemy_yaw = np.zeros((rows, ROW), np.float32)
+    enemy_yaw_known = np.zeros((rows, ROW), np.bool_)
+    enemy_weapon = np.full((rows, ROW), -1, np.int32)
+    w_ids = weapon_ids()
     for row, o in enumerate(observations):
         blinded = _blinded(o)
         contacts = [] if blinded else _in_view(o, o.enemies, SLOTS - 1)
         places = [o.position, *(c.position for c in contacts)]
         stance[row, 1 : len(places)] = [c.stance or 0 for c in contacts]
+        for slot_i, c in enumerate(contacts, 1):
+            if c.yaw is not None:
+                enemy_yaw[row, slot_i] = float(c.yaw)
+                enemy_yaw_known[row, slot_i] = True
+            if c.weapon is not None:
+                enemy_weapon[row, slot_i] = w_ids.get(c.weapon, -1)
         seen[row, 1 : len(places)] = True
         near = sorted(o.sounds or (), key=lambda s: math.dist(o.position, s.position))
         for slot, sound in enumerate(near[: SLOTS - len(places)], len(places)):
@@ -1265,6 +1334,9 @@ def _known(
         silenced=silenced,
         speed=speed,
         stance=stance,
+        enemy_yaw=enemy_yaw,
+        enemy_yaw_known=enemy_yaw_known,
+        enemy_weapon=enemy_weapon,
         yaw=np.asarray([o.view[0] for o in observations], np.float32),
         # The plugin's pitch is the engine's, which grows downward.
         pitch=np.asarray([-o.view[1] for o in observations], np.float32),
@@ -1316,7 +1388,7 @@ def _core_state(
     a, body = empty.agents, known.body
     agents = a._replace(
         pos=position,
-        yaw=mine(known.yaw, a.yaw),
+        yaw=mine(known.yaw, jnp.asarray(known.enemy_yaw, a.yaw.dtype)),
         pitch=mine(known.pitch, a.pitch),
         health=mine(known.health, jnp.full_like(a.health, 100.0)),
         alive=mine(known.health > 0, jnp.asarray(known.used) & ~jnp.asarray(known.dead)),
@@ -1360,7 +1432,7 @@ def _core_state(
                 body["weapon_ready"] * READY_SECONDS, jnp.asarray(known.shooting).astype(a.weapon.fire_cooldown.dtype)
             ),
             suppressed_weapon=jnp.asarray(known.silenced),
-            weapon_id=mine(known.weapon, a.weapon.weapon_id),
+            weapon_id=mine(known.weapon, jnp.asarray(known.enemy_weapon, a.weapon.weapon_id.dtype)),
             ammo_in_clip=mine(known.rounds, a.weapon.ammo_in_clip),
             ammo_reserve=mine(known.spare_rounds, a.weapon.ammo_reserve),
             reload_kind=mine(known.reloading, a.weapon.reload_kind),
@@ -1570,17 +1642,90 @@ def _vectors(
     keep_v6_ord_stock: bool = False,
 ) -> jax.Array:
     state = _core_state(known, team, tables, config, cell_size, waypoint_area_idx=waypoint_area_idx)
-    obs = build_obs(state, config, max_ticks=max_ticks, tables=_as_reported(known, tables))[:, 0]
+    obs = build_obs(
+        state,
+        config,
+        max_ticks=max_ticks,
+        tables=_as_reported(known, tables),
+        enemy_yaw_known=jnp.asarray(known.enemy_yaw_known),
+    )[:, 0]
     # Core looks for the charge in its world, which is empty here.
     c4 = l0_obs_dim(config.caps) + ORDNANCE_STOCK_OBS_DIM
     obs = obs.at[:, c4].set(jnp.asarray(known.hands[:, 3], obs.dtype))
     if not drop_macro_obs:
         return obs
     if keep_v6_ord_stock:
-        l0_v7 = l0_obs_dim(config.caps)
-        cook_start = l0_v7 - COOKING_OBS_DIM
-        return jnp.concatenate([obs[..., :cook_start], obs[..., l0_v7 : l0_v7 + ORDNANCE_STOCK_OBS_DIM]], axis=-1)
+        l0_v8 = l0_obs_dim(config.caps)
+        cook_start = l0_v8 - COOKING_OBS_DIM
+        e_start = BASE_OBS_DIM + int(config.caps.rays) * 3
+        e_end = e_start + ENEMY_SET_DIM
+        v7_enemy = v8_enemy_set_to_v7_nearest(obs[..., e_start:e_end])
+        return jnp.concatenate(
+            [
+                obs[..., :e_start],
+                v7_enemy,
+                obs[..., e_end:cook_start],
+                obs[..., l0_v8 : l0_v8 + ORDNANCE_STOCK_OBS_DIM],
+            ],
+            axis=-1,
+        )
     return slice_l0_obs(obs, config.caps)
+
+
+@partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_slots"))
+def _live_enemy_slots_jit(
+    known: _Known,
+    tables: SimStaticTables,
+    *,
+    team: int,
+    config: SimConfig,
+    cell_size: float,
+    max_slots: int,
+) -> jax.Array:
+    state = _core_state(known, team, tables, config, cell_size)
+    agents = state.agents
+    yaw_rad = jnp.deg2rad(agents.yaw.astype(jnp.float32))
+    fwd_xy = jnp.stack([jnp.cos(yaw_rad), jnp.sin(yaw_rad)], axis=-1)
+    right_xy = jnp.stack([jnp.sin(yaw_rad), -jnp.cos(yaw_rad)], axis=-1)
+    enemy_pair = (
+        (agents.team[:, :, None] != agents.team[:, None, :]) & agents.active_mask[:, None, :] & agents.alive[:, None, :]
+    )
+    slots = build_visible_enemy_set_obs(
+        state,
+        enemy_pair=enemy_pair,
+        fwd_xy=fwd_xy,
+        right_xy=right_xy,
+        tables=tables,
+        max_slots=max_slots,
+        enemy_yaw_known=jnp.asarray(known.enemy_yaw_known),
+    )
+    return slots[:, 0]
+
+
+def live_enemy_set_slots(
+    observations: Sequence[Observation],
+    team: int,
+    spec: MapSpec,
+    model: CoreModel,
+    *,
+    max_slots: int = SLOTS - 1,
+) -> jax.Array:
+    """Build ``float32[B, max_slots, ENEMY_SLOT_DIM]`` for all visible enemy contacts (up to ``SLOTS - 1``)."""
+    max_ticks = spec.rules.round_time_ticks if model.max_ticks is None else model.max_ticks
+    return _live_enemy_slots_jit(
+        _known(
+            observations,
+            np.asarray(spec.origin_xy, np.float64),
+            model.dt,
+            max_ticks,
+            np.asarray(spec.tables.weapon_tables.fire_interval),
+        ),
+        spec.tables,
+        team=team,
+        config=replace(spec.config, dt=model.dt, caps=replace(spec.config.caps, agents=ROW, rays=model.rays)),
+        cell_size=spec.cell_size,
+        max_slots=max_slots,
+    )
 
 
 def input_vectors(

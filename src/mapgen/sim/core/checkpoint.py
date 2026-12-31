@@ -35,9 +35,15 @@ from mapgen.sim.rl_dist import (
     tanh_gaussian_mode,
     tanh_gaussian_sample,
 )
-from mapgen.sim.rl_norm import PopArtState, RunningStats, normalize_obs, obs_min_std_from_meta
+from mapgen.sim.rl_norm import PopArtState, RunningStats, obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock, init_gru_carry
-from mapgen.sim.rl_trainer_core import ActorCriticParams, TrainState
+from mapgen.sim.rl_trainer_core import (
+    ActorCriticParams,
+    EnemyAttentionParams,
+    TrainState,
+    encode_actor_critic_obs,
+    normalize_actor_critic_obs,
+)
 
 CHECKPOINT_SCHEMA_VERSION: Final[int] = 1
 POLICY_VERSION: Final[int] = 2
@@ -46,6 +52,7 @@ META_NAME: Final[str] = "meta.json"
 
 _NAMEDTUPLE_REGISTRY: Final[dict[str, type[Any]]] = {
     "ActorCriticParams": ActorCriticParams,
+    "EnemyAttentionParams": EnemyAttentionParams,
     "RunningStats": RunningStats,
     "PopArtState": PopArtState,
 }
@@ -302,6 +309,27 @@ def categorical_action_slices_from_meta(meta: Mapping[str, Any]) -> tuple[tuple[
     if not isinstance(raw, list | tuple) or not raw:
         return ()
     return tuple((int(pair[0]), int(pair[1])) for pair in raw)
+
+
+def enemy_set_spec_from_meta(meta: Mapping[str, Any]) -> tuple[int, int, int | None]:
+    """Extract ``(enemy_set_k, enemy_slot_dim, enemy_set_start)`` from checkpoint metadata."""
+    extra = meta.get("extra_meta")
+    cfg = meta.get("config")
+    raw_k = extra.get("enemy_set_k") if isinstance(extra, Mapping) else None
+    if raw_k is None and isinstance(cfg, Mapping):
+        raw_k = cfg.get("enemy_set_k")
+    raw_d = extra.get("enemy_slot_dim") if isinstance(extra, Mapping) else None
+    if raw_d is None and isinstance(cfg, Mapping):
+        raw_d = cfg.get("enemy_slot_dim")
+    raw_s = extra.get("enemy_set_start") if isinstance(extra, Mapping) else None
+    if raw_s is None and isinstance(cfg, Mapping):
+        raw_s = cfg.get("enemy_set_start")
+    k = int(raw_k) if isinstance(raw_k, int) and not isinstance(raw_k, bool) else 0
+    d = int(raw_d) if isinstance(raw_d, int) and not isinstance(raw_d, bool) else 0
+    s = int(raw_s) if isinstance(raw_s, int) and not isinstance(raw_s, bool) else None
+    if k <= 0 or d <= 0:
+        return 0, 0, None
+    return k, d, s
 
 
 def _validate_policy_params_metadata(params: ActorCriticParams, meta: Mapping[str, Any], path: Path) -> None:
@@ -586,6 +614,7 @@ def _make_policy_act_fn(
     action_dist = action_dist_from_meta(meta)
     binary_action_indices = binary_action_indices_from_meta(meta)
     categorical_action_slices = categorical_action_slices_from_meta(meta)
+    enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
     def _act_fn(
@@ -596,15 +625,21 @@ def _make_policy_act_fn(
         prev_done: jax.Array | None = None,
         deterministic: bool = True,
         categorical_masks: tuple[jax.Array | None, ...] = (),
+        enemy_slots: jax.Array | None = None,
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         unbatched = obs.ndim == 1
         obs_b = obs[None, :] if unbatched else obs
         batch_size = int(obs_b.shape[0])
         flat_obs = obs_b.reshape((batch_size, obs_dim))
-        normed = (
-            normalize_obs(flat_obs, obs_norm, clip=obs_clip, min_std=obs_min_std)
-            if use_obs_norm
-            else flat_obs.astype(jnp.float32)
+        normed = normalize_actor_critic_obs(
+            flat_obs,
+            obs_norm,
+            use_obs_norm=use_obs_norm,
+            obs_clip=obs_clip,
+            obs_min_std=obs_min_std,
+            enemy_set_k=enemy_set_k,
+            enemy_slot_dim=enemy_slot_dim,
+            enemy_set_start=enemy_set_start,
         )
 
         hidden_b = (
@@ -617,8 +652,20 @@ def _make_policy_act_fn(
             if prev_done is None
             else (prev_done[None] if unbatched and prev_done.ndim == 0 else prev_done.astype(jnp.bool_))
         )
+        slots_b = (
+            None
+            if enemy_slots is None
+            else (enemy_slots[None, ...] if unbatched and enemy_slots.ndim == 2 else enemy_slots)
+        )
 
-        enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+        enc = encode_actor_critic_obs(
+            params,
+            normed,
+            enemy_set_k=enemy_set_k,
+            enemy_slot_dim=enemy_slot_dim,
+            enemy_set_start=enemy_set_start,
+            enemy_slots_override=slots_b,
+        )
         next_hidden_b, feat_b = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
         pi_raw_b = (feat_b @ params.pi_w + params.pi_b).astype(jnp.float32)
         act_b = _select_policy_action(
@@ -670,6 +717,7 @@ __all__ = [
     "binary_action_indices_from_meta",
     "categorical_action_slices_from_meta",
     "compute_checkpoint_digest",
+    "enemy_set_spec_from_meta",
     "load_core_checkpoint",
     "load_core_policy",
     "save_core_checkpoint",

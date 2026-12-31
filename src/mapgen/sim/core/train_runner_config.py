@@ -79,11 +79,14 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
 )
 from mapgen.sim.core.step import (
+    ENEMY_SET_K,
+    ENEMY_SLOT_DIM,
     L1_C4_ACTIVE_OBS_DIM,
     OBS_FRAG_STOCK_IDX,
     OBS_LAYOUT_VERSION,
     ORDNANCE_STOCK_OBS_DIM,
     default_core_obs_min_std,
+    enemy_set_obs_start,
     l0_obs_dim,
     obs_dim,
 )
@@ -397,6 +400,9 @@ class CoreTrainConfig:
             categorical_mask_obs_indices=cat_mask_obs_indices,
             action_mean_hinge_coef=self.action_mean_hinge_coef,
             action_mean_hinge_limit=self.action_mean_hinge_limit,
+            enemy_set_k=0 if level == "level2" else ENEMY_SET_K,
+            enemy_slot_dim=0 if level == "level2" else ENEMY_SLOT_DIM,
+            enemy_set_start=None if level == "level2" else enemy_set_obs_start(rays),
         )
 
 
@@ -785,6 +791,9 @@ def _build_checkpoint_extra_meta(
         "obs_layout_version": OBS_LAYOUT_VERSION,
         "action_layout_version": ACTION_LAYOUT_VERSION,
         "hierarchy_version": HIERARCHY_VERSION,
+        "enemy_set_k": 0 if is_commander else ENEMY_SET_K,
+        "enemy_slot_dim": 0 if is_commander else ENEMY_SLOT_DIM,
+        "enemy_set_start": None if is_commander else enemy_set_obs_start(int(caps.rays)),
         "maps": [spec.map_name for spec in map_specs],
         "map_digest": _combine_map_digests(per_map_digests),
         "map_digests": map_digests,

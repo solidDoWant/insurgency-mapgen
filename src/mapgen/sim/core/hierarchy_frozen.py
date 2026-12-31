@@ -28,6 +28,7 @@ from mapgen.sim.core.checkpoint import (
     action_dist_from_meta,
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
+    enemy_set_spec_from_meta,
 )
 from mapgen.sim.core.explosives import ORD_NONE, make_ordnance_action
 from mapgen.sim.core.hierarchy_directives import (
@@ -41,20 +42,26 @@ from mapgen.sim.core.hierarchy_directives import (
 from mapgen.sim.core.movement import MoveAction
 from mapgen.sim.core.state import BucketCaps
 from mapgen.sim.core.step import (
+    BASE_OBS_DIM,
     COOKING_OBS_DIM,
+    ENEMY_SET_DIM,
     L1_C4_ACTIVE_OBS_DIM,
     LEGACY_OBS_LAYOUT_VERSION,
     LEGACY_V6_OBS_LAYOUT_VERSION,
+    LEGACY_V7_ENEMY_OBS_DIM,
+    LEGACY_V7_OBS_LAYOUT_VERSION,
     MACRO_OBS_DIM,
     OBS_LAYOUT_VERSION,
     ORDNANCE_STOCK_OBS_DIM,
     SimAction,
     l0_obs_dim,
     obs_dim,
+    v8_enemy_set_to_v7_nearest,
 )
 from mapgen.sim.rl_dist import hybrid_bernoulli_mode, tanh_gaussian_mode
-from mapgen.sim.rl_norm import normalize_obs, obs_min_std_from_meta
+from mapgen.sim.rl_norm import obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock
+from mapgen.sim.rl_trainer_core import encode_actor_critic_obs, normalize_actor_critic_obs
 
 
 def build_differential_lr_optimizer(
@@ -102,8 +109,11 @@ def build_differential_lr_optimizer(
     return optax.multi_transform({"upper": upper_tx, "lower": lower_tx}, _label_params)
 
 
+_ENEMY_OBS_DELTA = ENEMY_SET_DIM - LEGACY_V7_ENEMY_OBS_DIM
+
+
 def policy_obs_layout_version(policy: LoadedCorePolicy, caps: BucketCaps | None = None) -> int:
-    """Return checkpoint ``obs_layout_version``, defaulting cleanly for legacy v5/v6 checkpoints."""
+    """Return checkpoint ``obs_layout_version``, defaulting cleanly for legacy v5/v6/v7 checkpoints."""
     extra = policy.meta.get("extra_meta")
     if isinstance(extra, Mapping) and "obs_layout_version" in extra:
         raw = extra["obs_layout_version"]
@@ -112,18 +122,31 @@ def policy_obs_layout_version(policy: LoadedCorePolicy, caps: BucketCaps | None 
     if caps is not None:
         raw_dim = policy.meta.get("obs_dim")
         if isinstance(raw_dim, int) and not isinstance(raw_dim, bool):
-            l0_v7 = l0_obs_dim(caps)
-            full_v7 = obs_dim(caps)
-            v7_dims = {
-                full_v7,
-                l0_v7,
+            l0_v8 = l0_obs_dim(caps)
+            full_v8 = obs_dim(caps)
+            v8_dims = {
+                full_v8,
+                l0_v8,
                 pickup_order_obs_dim(caps),
                 l0_directive_obs_dim(caps),
                 l1_order_obs_dim(caps),
                 l0_directive_obs_dim(caps) + PICKUP_ORDER_OBS_DIM,
                 l1_order_obs_dim(caps) + PICKUP_ORDER_OBS_DIM,
             }
-            if raw_dim not in v7_dims:
+            if raw_dim not in v8_dims:
+                l0_v7 = l0_v8 - _ENEMY_OBS_DELTA
+                full_v7 = full_v8 - _ENEMY_OBS_DELTA
+                v7_dims = {
+                    full_v7,
+                    l0_v7,
+                    l0_v7 + PICKUP_ORDER_OBS_DIM,
+                    l0_v7 + L1_DIRECTIVE_DIM,
+                    full_v7 + L2_ORDER_DIM,
+                    l0_v7 + PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM,
+                    full_v7 + L2_ORDER_DIM + PICKUP_ORDER_OBS_DIM,
+                }
+                if raw_dim in v7_dims:
+                    return LEGACY_V7_OBS_LAYOUT_VERSION
                 l0_v5 = l0_v7 - COOKING_OBS_DIM
                 full_v5 = l0_v5 + MACRO_OBS_DIM
                 v5_dims = {
@@ -160,18 +183,23 @@ def validate_lower_policy_obs_dim(
 ) -> int:
     """Validate that a frozen lower-level checkpoint matches ``caps``, obs layout, and hierarchy version.
 
-    Supports current v7 (``OBS_LAYOUT_VERSION``) and legacy v6/v5 checkpoints, dispatching
+    Supports current v8 (``OBS_LAYOUT_VERSION``) and legacy v7/v6/v5 checkpoints, dispatching
     strictly on ``obs_layout_version`` so colliding widths are never misclassified.
     """
     extra = policy.meta.get("extra_meta")
     ckpt_layout: int | None = None
+    allowed_layouts = (
+        OBS_LAYOUT_VERSION,
+        LEGACY_V7_OBS_LAYOUT_VERSION,
+        LEGACY_V6_OBS_LAYOUT_VERSION,
+        LEGACY_OBS_LAYOUT_VERSION,
+    )
     if isinstance(extra, dict) and "obs_layout_version" in extra:
         raw_layout = extra["obs_layout_version"]
-        if raw_layout not in (OBS_LAYOUT_VERSION, LEGACY_V6_OBS_LAYOUT_VERSION, LEGACY_OBS_LAYOUT_VERSION):
+        if raw_layout not in allowed_layouts:
             raise ValueError(
                 f"Incompatible {role} checkpoint obs_layout_version: checkpoint has {raw_layout!r}, "
-                f"but environment expects {OBS_LAYOUT_VERSION!r}, {LEGACY_V6_OBS_LAYOUT_VERSION!r}, "
-                f"or {LEGACY_OBS_LAYOUT_VERSION!r}"
+                f"but environment expects one of {allowed_layouts}"
             )
         ckpt_layout = int(raw_layout)
     if isinstance(extra, dict) and "hierarchy_version" in extra:
@@ -184,7 +212,9 @@ def validate_lower_policy_obs_dim(
     resolved_layout = ckpt_layout if ckpt_layout is not None else policy_obs_layout_version(policy, caps)
     base_dim = obs_dim(caps)
     l0_dim = l0_obs_dim(caps)
-    l0_v5 = l0_dim - COOKING_OBS_DIM
+    l0_v7 = l0_dim - _ENEMY_OBS_DELTA
+    base_v7 = base_dim - _ENEMY_OBS_DELTA
+    l0_v5 = l0_v7 - COOKING_OBS_DIM
     if resolved_layout == LEGACY_OBS_LAYOUT_VERSION:
         base_v5 = l0_v5 + MACRO_OBS_DIM
         valid_dims = (
@@ -210,6 +240,17 @@ def validate_lower_policy_obs_dim(
             base_v6 + L2_ORDER_DIM + PICKUP_ORDER_OBS_DIM,
         )
         exp_base, exp_l0 = base_v6, l0_v6
+    elif resolved_layout == LEGACY_V7_OBS_LAYOUT_VERSION:
+        valid_dims = (
+            base_v7,
+            l0_v7,
+            l0_v7 + PICKUP_ORDER_OBS_DIM,
+            l0_v7 + L1_DIRECTIVE_DIM,
+            base_v7 + L2_ORDER_DIM,
+            l0_v7 + PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM,
+            base_v7 + L2_ORDER_DIM + PICKUP_ORDER_OBS_DIM,
+        )
+        exp_base, exp_l0 = base_v7, l0_v7
     else:
         pickup_dim = pickup_order_obs_dim(caps)
         l0_dir_dim = l0_directive_obs_dim(caps)
@@ -237,25 +278,43 @@ def validate_lower_policy_obs_dim(
 
 
 _L1_TAIL_OBS_DIM = ORDNANCE_STOCK_OBS_DIM + L1_C4_ACTIVE_OBS_DIM + MACRO_OBS_DIM
+_ZERO_RAY_FULL_V8_DIM = obs_dim(BucketCaps(rays=0))
+
+
+def _v8_to_v7_full(obs: jax.Array) -> jax.Array:
+    """Convert v8 full obs (with 8x13 enemy set) to v7 full obs (with 7-float nearest enemy)."""
+    cur_dim = int(obs.shape[-1])
+    ray_span = cur_dim - _ZERO_RAY_FULL_V8_DIM
+    if ray_span < 0 or ray_span % 3 != 0:
+        return obs
+    e_start = BASE_OBS_DIM + ray_span
+    e_end = e_start + ENEMY_SET_DIM
+    v7_enemy = v8_enemy_set_to_v7_nearest(obs[..., e_start:e_end])
+    return jnp.concatenate([obs[..., :e_start], v7_enemy, obs[..., e_end:]], axis=-1)
 
 
 def _convert_v7_obs_to_layout(obs: jax.Array, *, obs_layout_version: int) -> tuple[jax.Array, jax.Array]:
-    """Return ``(full_obs, l0_obs)`` converted from v7 full obs to ``obs_layout_version`` (7, 6, or 5)."""
+    """Return ``(full_obs, l0_obs)`` converted from v8 full obs to ``obs_layout_version`` (8, 7, 6, or 5)."""
     cur_dim = int(obs.shape[-1])
     if obs_layout_version == OBS_LAYOUT_VERSION:
         l0_part = obs[..., :-_L1_TAIL_OBS_DIM] if cur_dim > _L1_TAIL_OBS_DIM else obs
         return obs, l0_part
-    cook_end = cur_dim - _L1_TAIL_OBS_DIM
+    v7_full = _v8_to_v7_full(obs)
+    v7_dim = int(v7_full.shape[-1])
+    if obs_layout_version == LEGACY_V7_OBS_LAYOUT_VERSION:
+        l0_v7 = v7_full[..., :-_L1_TAIL_OBS_DIM] if v7_dim > _L1_TAIL_OBS_DIM else v7_full
+        return v7_full, l0_v7
+    cook_end = v7_dim - _L1_TAIL_OBS_DIM
     cook_start = cook_end - COOKING_OBS_DIM
     ord_start = cook_end
     ord_end = ord_start + ORDNANCE_STOCK_OBS_DIM
-    macro_start = cur_dim - MACRO_OBS_DIM
+    macro_start = v7_dim - MACRO_OBS_DIM
     if obs_layout_version == LEGACY_V6_OBS_LAYOUT_VERSION:
-        l0_v6 = jnp.concatenate([obs[..., :cook_start], obs[..., ord_start:ord_end]], axis=-1)
-        full_v6 = jnp.concatenate([l0_v6, obs[..., macro_start:]], axis=-1)
+        l0_v6 = jnp.concatenate([v7_full[..., :cook_start], v7_full[..., ord_start:ord_end]], axis=-1)
+        full_v6 = jnp.concatenate([l0_v6, v7_full[..., macro_start:]], axis=-1)
         return full_v6, l0_v6
-    l0_v5 = obs[..., :cook_start]
-    full_v5 = jnp.concatenate([l0_v5, obs[..., macro_start:]], axis=-1)
+    l0_v5 = v7_full[..., :cook_start]
+    full_v5 = jnp.concatenate([l0_v5, v7_full[..., macro_start:]], axis=-1)
     return full_v5, l0_v5
 
 
@@ -361,6 +420,7 @@ def _eval_frozen_forward(
     obs_min_std = obs_min_std_from_meta(policy.meta)
     binary_action_indices = binary_action_indices_from_meta(policy.meta)
     categorical_action_slices = categorical_action_slices_from_meta(policy.meta)
+    enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(policy.meta)
     allow_pickup_pad = float(cfg.get("pickup_order_prob", 0.0)) > 0.0
     obs_layout_ver = policy_obs_layout_version(policy)
     flat_obs = _align_lower_obs(
@@ -371,8 +431,23 @@ def _eval_frozen_forward(
         require_suffix=require_suffix,
         obs_layout_version=obs_layout_ver,
     )
-    normed = normalize_obs(flat_obs, obs_norm, clip=obs_clip, min_std=obs_min_std) if use_obs_norm else flat_obs
-    enc = jnp.tanh(jnp.tanh(normed @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+    normed = normalize_actor_critic_obs(
+        flat_obs,
+        obs_norm,
+        use_obs_norm=use_obs_norm,
+        obs_clip=obs_clip,
+        obs_min_std=obs_min_std,
+        enemy_set_k=enemy_set_k,
+        enemy_slot_dim=enemy_slot_dim,
+        enemy_set_start=enemy_set_start,
+    )
+    enc = encode_actor_critic_obs(
+        params,
+        normed,
+        enemy_set_k=enemy_set_k,
+        enemy_slot_dim=enemy_slot_dim,
+        enemy_set_start=enemy_set_start,
+    )
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
     pi_raw = (feat @ params.pi_w + params.pi_b).astype(jnp.float32)
     if action_dist == "hybrid_bernoulli":

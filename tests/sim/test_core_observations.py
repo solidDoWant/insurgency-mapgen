@@ -116,7 +116,7 @@ def _collect_primitive_names(closed_jaxpr: Any) -> set[str]:
 
 
 def test_obs_dim_preserves_scalar_and_ray_offsets() -> None:
-    assert OBS_LAYOUT_VERSION == 7
+    assert OBS_LAYOUT_VERSION == 8
     assert BASE_OBS_DIM == 37
     assert ENEMY_LIGHT_SPOT_DIM == 10
     assert COOKING_OBS_DIM == 2
@@ -165,11 +165,19 @@ def test_visible_enemy_ego_direction_distance_and_stance() -> None:
     )
     obs = np.asarray(_build_obs(st, config, max_ticks=100, tables=tables))
     enemy_obs = obs[0, 0, e_sl]
-    np.testing.assert_allclose(enemy_obs[:3], [1.0, 0.0, 0.0], atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[3], 200.0 / MAX_RANGE, atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[4], 0.0, atol=1e-5)
+    # Slot 0 is nearest enemy (agent 2 at 200u, crouched); slot layout:
+    # [present, dir_fwd, dir_right, dir_up, tanh(dist/800), yaw_err, pitch_err, stance, facing_me_cos, weapon_props(4)]
+    np.testing.assert_allclose(enemy_obs[0], 1.0, atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[1:4], [1.0, 0.0, 0.0], atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[4], np.tanh(200.0 / 800.0), atol=1e-5)
     np.testing.assert_allclose(enemy_obs[5], 0.0, atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[6], STANCE_CROUCH / 2.0, atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[6], 0.0, atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[7], STANCE_CROUCH / 2.0, atol=1e-5)
+    # Slot 1 is farther visible enemy (agent 3 at 600u, prone).
+    np.testing.assert_allclose(enemy_obs[13], 1.0, atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[14:17], [1.0, 0.0, 0.0], atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[17], np.tanh(600.0 / 800.0), atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[20], STANCE_PRONE / 2.0, atol=1e-5)
 
     # To the right (negative Y when facing +X in Z-up right-handed coordinates).
     pos_right = pos.at[0, 2].set(jnp.asarray([0.0, -200.0, 0.0], dtype=jnp.float32))
@@ -179,9 +187,10 @@ def test_visible_enemy_ego_direction_distance_and_stance() -> None:
         perception=st.perception._replace(sight_matrix=sight_only_2),
     )
     obs_right = np.asarray(_build_obs(st_right, config, max_ticks=100, tables=tables))[0, 0, e_sl]
-    np.testing.assert_allclose(obs_right[:3], [0.0, 1.0, 0.0], atol=1e-5)
-    np.testing.assert_allclose(obs_right[3], 200.0 / MAX_RANGE, atol=1e-5)
-    np.testing.assert_allclose(obs_right[4], -0.5, atol=1e-5)
+    np.testing.assert_allclose(obs_right[0], 1.0, atol=1e-5)
+    np.testing.assert_allclose(obs_right[1:4], [0.0, 1.0, 0.0], atol=1e-5)
+    np.testing.assert_allclose(obs_right[4], np.tanh(200.0 / 800.0), atol=1e-5)
+    np.testing.assert_allclose(obs_right[5], -0.5, atol=1e-5)
 
     # Behind and elevated at (-100, 0, +100).
     pos_behind = pos.at[0, 2].set(jnp.asarray([-100.0, 0.0, 100.0], dtype=jnp.float32))
@@ -192,10 +201,10 @@ def test_visible_enemy_ego_direction_distance_and_stance() -> None:
     )
     obs_behind = np.asarray(_build_obs(st_behind, config, max_ticks=100, tables=tables))[0, 0, e_sl]
     inv_sqrt2 = float(1.0 / np.sqrt(2.0))
-    np.testing.assert_allclose(obs_behind[:3], [-inv_sqrt2, 0.0, inv_sqrt2], atol=1e-5)
-    np.testing.assert_allclose(abs(obs_behind[4]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(obs_behind[5], 0.5, atol=1e-5)
-    np.testing.assert_allclose(obs_behind[6], STANCE_PRONE / 2.0, atol=1e-5)
+    np.testing.assert_allclose(obs_behind[1:4], [-inv_sqrt2, 0.0, inv_sqrt2], atol=1e-5)
+    np.testing.assert_allclose(abs(obs_behind[5]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(obs_behind[6], 0.5, atol=1e-5)
+    np.testing.assert_allclose(obs_behind[7], STANCE_PRONE / 2.0, atol=1e-5)
 
     # Facing +Y (yaw=90 deg), enemy at (0, +150, 0) is straight ahead.
     pos_y = pos.at[0, 2].set(jnp.asarray([0.0, 150.0, 0.0], dtype=jnp.float32))
@@ -204,8 +213,8 @@ def test_visible_enemy_ego_direction_distance_and_stance() -> None:
         perception=st.perception._replace(sight_matrix=sight_only_2),
     )
     obs_yaw90 = np.asarray(_build_obs(st_yaw90, config, max_ticks=100, tables=tables))[0, 0, e_sl]
-    np.testing.assert_allclose(obs_yaw90[:3], [1.0, 0.0, 0.0], atol=1e-5)
-    np.testing.assert_allclose(obs_yaw90[4], 0.0, atol=1e-5)
+    np.testing.assert_allclose(obs_yaw90[1:4], [1.0, 0.0, 0.0], atol=1e-5)
+    np.testing.assert_allclose(obs_yaw90[5], 0.0, atol=1e-5)
 
 
 def test_occluded_enemy_and_teammate_emit_all_zeros() -> None:

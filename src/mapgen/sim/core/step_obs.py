@@ -54,7 +54,8 @@ from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.map import MAX_RANGE
 
 # Observation layout version; increment whenever observation channel order, width, or semantics change.
-OBS_LAYOUT_VERSION: Final[int] = 7
+OBS_LAYOUT_VERSION: Final[int] = 8
+LEGACY_V7_OBS_LAYOUT_VERSION: Final[int] = 7
 LEGACY_V6_OBS_LAYOUT_VERSION: Final[int] = 6
 LEGACY_OBS_LAYOUT_VERSION: Final[int] = 5
 # Fixed count of non-ray local scalar features emitted per agent before the ray ring.
@@ -81,7 +82,15 @@ OBS_FRAG_STOCK_IDX: Final = 35
 OBS_THROW_BUSY_IDX: Final = 36
 # Appended ego-relative tactical and directional hearing feature block widths (placed after the ray ring
 # so existing scalar indices and ray-ring start offset remain unchanged).
-ENEMY_OBS_DIM: Final = 7
+MAX_VISIBLE_ENEMY_SLOTS: Final[int] = 8
+ENEMY_SET_K: Final[int] = MAX_VISIBLE_ENEMY_SLOTS
+ENEMY_WEAPON_PROP_DIM: Final[int] = 4
+ENEMY_SLOT_DIM: Final[int] = 9 + ENEMY_WEAPON_PROP_DIM
+ENEMY_SET_DIM: Final[int] = ENEMY_SET_K * ENEMY_SLOT_DIM
+LEGACY_V7_ENEMY_OBS_DIM: Final[int] = 7
+ENEMY_OBS_DIM: Final[int] = ENEMY_SET_DIM
+ENEMY_DIST_SCALE: Final[float] = 800.0
+ENEMY_COUNT_TANH_SCALE: Final[float] = 4.0
 HEARING_OBS_DIM: Final = 6
 TACTICAL_OBS_DIM: Final = ENEMY_OBS_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM
 # Normalized scalar stat features for each agent's equipped weapon appended after the tactical block.
@@ -133,6 +142,11 @@ AIM_OBS_NOISE_ADS_BASE_DEG: Final[float] = 0.15
 AIM_OBS_NOISE_ADS_MOVE_DEG: Final[float] = 0.4
 AIM_OBS_NOISE_SELF_PITCH_DEG: Final[float] = 1.5
 _AIM_OBS_NOISE_KEY_SALT: Final[int] = 94721
+
+
+def enemy_set_obs_start(num_rays: int = DEFAULT_RAYS) -> int:
+    """Return the starting channel index of the visible-enemy set block for ``num_rays``."""
+    return BASE_OBS_DIM + num_rays * 3
 
 
 def l0_obs_dim(caps: BucketCaps) -> int:
@@ -235,58 +249,233 @@ def _sample_aim_obs_noise_deg(
     return yaw_noise_deg, pitch_noise_deg, self_pitch_noise_deg
 
 
+def enemy_weapon_props_for_tables(wt: BallisticsTables) -> jax.Array:
+    """Return ``float32[W, ENEMY_WEAPON_PROP_DIM]`` raw normalized theater weapon properties.
+
+    Columns (all smoothly bounded in ``[0, 1)`` via ``tanh`` for modded-theater generalization):
+      0: ``tanh(base_damage / 100.0)``
+      1: ``tanh(falloff_end / 5000.0)``
+      2: ``tanh((1.0 / max(fire_interval, 1e-3)) / 10.0)`` (normalized rounds/sec)
+      3: ``tanh(clip_size / 30.0)``
+    """
+    dmg_norm = jnp.tanh(wt.base_damage.astype(jnp.float32) / jnp.float32(100.0))
+    range_norm = jnp.tanh(wt.falloff_end.astype(jnp.float32) / jnp.float32(5000.0))
+    rps = jnp.float32(1.0) / jnp.maximum(wt.fire_interval.astype(jnp.float32), jnp.float32(1e-3))
+    rof_norm = jnp.tanh(rps / jnp.float32(10.0))
+    clip_norm = jnp.tanh(wt.clip_size.astype(jnp.float32) / jnp.float32(30.0))
+    return jnp.stack([dmg_norm, range_norm, rof_norm, clip_norm], axis=-1).astype(jnp.float32)
+
+
+def agent_enemy_weapon_props(
+    state: SimState,
+    tables: SimStaticTables | None,
+) -> jax.Array:
+    """Return ``float32[B, A, ENEMY_WEAPON_PROP_DIM]`` raw normalized theater weapon properties per agent.
+
+    Agents with ``weapon_id < 0`` emit zeros (matching ``_build_weapon_obs``).
+    """
+    wt = (
+        tables.weapon_tables
+        if (tables is not None and isinstance(tables.weapon_tables, BallisticsTables))
+        else default_ballistics_tables()
+    )
+    prop_table = enemy_weapon_props_for_tables(wt)
+    num_weapons = int(prop_table.shape[0])
+    raw_wid = state.agents.weapon.weapon_id.astype(jnp.int32)
+    has_weapon = raw_wid >= 0
+    wid = jnp.clip(raw_wid, 0, max(0, num_weapons - 1))
+    return jnp.where(has_weapon[..., None], prop_table[wid], jnp.float32(0.0)).astype(jnp.float32)
+
+
+def _enemy_facing_me_cos(
+    agents_yaw: jax.Array,
+    top_idx: jax.Array,
+    rel_diff: jax.Array,
+    dist_xy: jax.Array,
+    *,
+    enemy_yaw_known: jax.Array | None = None,
+) -> jax.Array:
+    """Return ``dot(enemy_fwd_xy, unit_dir_from_enemy_to_me)`` in ``[-1, 1]`` for selected enemy slots."""
+    batch_size, num_agents = agents_yaw.shape
+    enemy_yaw_bc = jnp.broadcast_to(agents_yaw[:, None, :].astype(jnp.float32), (batch_size, num_agents, num_agents))
+    enemy_yaw_rad = jnp.deg2rad(jnp.take_along_axis(enemy_yaw_bc, top_idx, axis=2))
+    has_xy = dist_xy > jnp.float32(1e-4)
+    safe_xy = jnp.maximum(dist_xy, jnp.float32(1e-4))
+    dir_e2m_x = jnp.where(has_xy, -rel_diff[..., 0] / safe_xy, jnp.float32(0.0))
+    dir_e2m_y = jnp.where(has_xy, -rel_diff[..., 1] / safe_xy, jnp.float32(0.0))
+    facing = jnp.clip(
+        jnp.cos(enemy_yaw_rad) * dir_e2m_x + jnp.sin(enemy_yaw_rad) * dir_e2m_y,
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    )
+    if enemy_yaw_known is None:
+        return facing
+    yaw_known_bc = jnp.broadcast_to(enemy_yaw_known[:, None, :].astype(jnp.bool_), (batch_size, num_agents, num_agents))
+    return jnp.where(jnp.take_along_axis(yaw_known_bc, top_idx, axis=2), facing, jnp.float32(0.0))
+
+
+def build_visible_enemy_set_obs(
+    state: SimState,
+    *,
+    enemy_pair: jax.Array,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+    tables: SimStaticTables | None = None,
+    yaw_noise_deg: jax.Array | None = None,
+    pitch_noise_deg: jax.Array | None = None,
+    max_slots: int = ENEMY_SET_K,
+    enemy_yaw_known: jax.Array | None = None,
+) -> jax.Array:
+    """Build ``float32[B, A, max_slots, ENEMY_SLOT_DIM]`` features for visible living enemies.
+
+    Strictly gated by ``perception.sight_matrix`` so occluded, heard, or remembered enemies and
+    unused slots emit all zeros (``present == 0.0``).
+
+    Slot layout (13 floats, all bounded in ``[-1, 1]``):
+      0: ``present`` (0.0 or 1.0)
+      1: ``dir_fwd``
+      2: ``dir_right``
+      3: ``dir_up``
+      4: ``dist_norm`` (``tanh(dist / 800.0)``)
+      5: ``yaw_err_norm`` (``wrap_yaw(target_yaw - self_yaw + noise) / 180.0``)
+      6: ``pitch_err_norm`` (``clip((target_pitch - self_pitch + noise) / 90.0, -1, 1)``)
+      7: ``stance_norm`` (``stance / 2.0``)
+      8: ``facing_me_cos`` (``dot(enemy_fwd_xy, unit_dir_from_enemy_to_me)``)
+      9: ``weapon_damage_norm`` (``tanh(base_damage / 100.0)``)
+      10: ``weapon_range_norm`` (``tanh(falloff_end / 5000.0)``)
+      11: ``weapon_rof_norm`` (``tanh((1 / fire_interval) / 10.0)``)
+      12: ``weapon_clip_norm`` (``tanh(clip_size / 30.0)``)
+    """
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    vis_enemy = state.perception.sight_matrix & enemy_pair
+    diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
+    dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
+    masked_d2 = jnp.where(vis_enemy, dist_sq_aa, jnp.float32(jnp.inf))
+    order = jnp.argsort(masked_d2, axis=-1).astype(jnp.int32)
+
+    k_take = min(max_slots, num_agents)
+    top_idx = order[..., :k_take]
+    present = jnp.take_along_axis(vis_enemy, top_idx, axis=-1)
+
+    pos_bc = jnp.broadcast_to(agents.pos[:, None, :, :].astype(jnp.float32), (batch_size, num_agents, num_agents, 3))
+    target_pos = jnp.take_along_axis(pos_bc, top_idx[..., None], axis=2)
+    rel_diff = target_pos - agents.pos[:, :, None, :].astype(jnp.float32)
+    dir_fwd, dir_right, dir_up, dist, dist_xy = _ego_dir_and_dist(
+        rel_diff,
+        fwd_xy[:, :, None, :],
+        right_xy[:, :, None, :],
+    )
+
+    dist_norm = jnp.tanh(dist / jnp.float32(ENEMY_DIST_SCALE))
+    target_yaw_deg = jnp.rad2deg(jnp.arctan2(rel_diff[..., 1], rel_diff[..., 0]))
+    raw_yaw_err = target_yaw_deg - agents.yaw[:, :, None].astype(jnp.float32)
+    if yaw_noise_deg is not None:
+        raw_yaw_err = raw_yaw_err + yaw_noise_deg[:, :, None].astype(jnp.float32)
+    yaw_err_norm = wrap_yaw(raw_yaw_err) / jnp.float32(180.0)
+
+    target_pitch_deg = jnp.rad2deg(jnp.arctan2(rel_diff[..., 2], jnp.maximum(dist_xy, jnp.float32(1e-4))))
+    raw_pitch_err = target_pitch_deg - agents.pitch[:, :, None].astype(jnp.float32)
+    if pitch_noise_deg is not None:
+        raw_pitch_err = raw_pitch_err + pitch_noise_deg[:, :, None].astype(jnp.float32)
+    pitch_err_norm = jnp.clip(
+        raw_pitch_err / jnp.float32(90.0),
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    )
+
+    stance_bc = jnp.broadcast_to(agents.stance[:, None, :].astype(jnp.float32), (batch_size, num_agents, num_agents))
+    target_stance = jnp.take_along_axis(stance_bc, top_idx, axis=2)
+    stance_norm = target_stance / jnp.float32(2.0)
+
+    facing_me_cos = _enemy_facing_me_cos(
+        agents.yaw,
+        top_idx,
+        rel_diff,
+        dist_xy,
+        enemy_yaw_known=enemy_yaw_known,
+    )
+
+    weapon_props_ba = agent_enemy_weapon_props(state, tables)
+    props_bc = jnp.broadcast_to(
+        weapon_props_ba[:, None, :, :], (batch_size, num_agents, num_agents, ENEMY_WEAPON_PROP_DIM)
+    )
+    weapon_props = jnp.take_along_axis(props_bc, top_idx[..., None], axis=2)
+
+    geom_feats = jnp.stack(
+        [
+            present.astype(jnp.float32),
+            dir_fwd,
+            dir_right,
+            dir_up,
+            dist_norm,
+            yaw_err_norm,
+            pitch_err_norm,
+            stance_norm,
+            facing_me_cos,
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+    slot_feats = jnp.concatenate([geom_feats, weapon_props], axis=-1).astype(jnp.float32)
+    slot_feats = jnp.where(present[..., None], slot_feats, jnp.float32(0.0))
+    if k_take < max_slots:
+        slot_feats = jnp.pad(slot_feats, [(0, 0), (0, 0), (0, max_slots - k_take), (0, 0)])
+    return slot_feats
+
+
 def _build_visible_enemy_obs(
     state: SimState,
     *,
     enemy_pair: jax.Array,
     fwd_xy: jax.Array,
     right_xy: jax.Array,
+    tables: SimStaticTables | None = None,
     yaw_noise_deg: jax.Array | None = None,
     pitch_noise_deg: jax.Array | None = None,
+    enemy_yaw_known: jax.Array | None = None,
 ) -> jax.Array:
-    """Build ``float32[B, A, ENEMY_OBS_DIM]`` for the nearest currently visible living enemy.
-
-    Strictly gated by ``perception.sight_matrix`` so occluded enemies emit all zeros.
-    Layout: ``[dir_fwd, dir_right, dir_up, dist_norm, yaw_err_norm, pitch_err_norm, stance_norm]``.
-    """
-    agents = state.agents
-    batch_size = int(agents.alive.shape[0])
-    vis_enemy = state.perception.sight_matrix & enemy_pair
-    diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
-    dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
-    masked_d2 = jnp.where(vis_enemy, dist_sq_aa, jnp.float32(jnp.inf))
-    has_enemy = jnp.any(vis_enemy, axis=-1)
-    nearest_idx = jnp.argmin(masked_d2, axis=-1).astype(jnp.int32)
-
-    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    target_pos = agents.pos[b_idx, nearest_idx, :].astype(jnp.float32)
-    target_stance = agents.stance[b_idx, nearest_idx].astype(jnp.float32)
-    diff = target_pos - agents.pos.astype(jnp.float32)
-    dir_fwd, dir_right, dir_up, dist, dist_xy = _ego_dir_and_dist(diff, fwd_xy, right_xy)
-
-    range_denom = jnp.float32(max(float(MAX_RANGE), 1.0))
-    dist_norm = jnp.clip(dist / range_denom, jnp.float32(0.0), jnp.float32(1.0))
-    target_yaw_deg = jnp.rad2deg(jnp.arctan2(diff[..., 1], diff[..., 0]))
-    raw_yaw_err = target_yaw_deg - agents.yaw.astype(jnp.float32)
-    if yaw_noise_deg is not None:
-        raw_yaw_err = raw_yaw_err + yaw_noise_deg.astype(jnp.float32)
-    yaw_err_norm = wrap_yaw(raw_yaw_err) / jnp.float32(180.0)
-    target_pitch_deg = jnp.rad2deg(jnp.arctan2(diff[..., 2], jnp.maximum(dist_xy, jnp.float32(1e-4))))
-    raw_pitch_err = target_pitch_deg - agents.pitch.astype(jnp.float32)
-    if pitch_noise_deg is not None:
-        raw_pitch_err = raw_pitch_err + pitch_noise_deg.astype(jnp.float32)
-    pitch_err_norm = jnp.clip(
-        raw_pitch_err / jnp.float32(90.0),
-        jnp.float32(-1.0),
-        jnp.float32(1.0),
+    """Build flattened ``float32[B, A, ENEMY_SET_DIM]`` padded enemy-set block."""
+    batch_size, num_agents = state.agents.alive.shape
+    slots = build_visible_enemy_set_obs(
+        state,
+        enemy_pair=enemy_pair,
+        fwd_xy=fwd_xy,
+        right_xy=right_xy,
+        tables=tables,
+        yaw_noise_deg=yaw_noise_deg,
+        pitch_noise_deg=pitch_noise_deg,
+        max_slots=ENEMY_SET_K,
+        enemy_yaw_known=enemy_yaw_known,
     )
-    stance_norm = target_stance / jnp.float32(2.0)
+    return slots.reshape((batch_size, num_agents, ENEMY_SET_DIM))
 
-    packed = jnp.stack(
-        [dir_fwd, dir_right, dir_up, dist_norm, yaw_err_norm, pitch_err_norm, stance_norm],
+
+def v8_enemy_set_to_v7_nearest(enemy_set_flat: jax.Array) -> jax.Array:
+    """Project a v8 flattened ``[..., ENEMY_SET_DIM]`` block to legacy v7 7-float nearest-enemy obs."""
+    lead = enemy_set_flat.shape[:-1]
+    slots = enemy_set_flat.reshape((*lead, ENEMY_SET_K, ENEMY_SLOT_DIM)).astype(jnp.float32)
+    present = slots[..., 0] > jnp.float32(0.5)
+    has_any = jnp.any(present, axis=-1, keepdims=True)
+    dist_key = jnp.where(present, slots[..., 4], jnp.float32(jnp.inf))
+    nearest_i = jnp.argmin(dist_key, axis=-1)[..., None, None]
+    nearest = jnp.take_along_axis(slots, nearest_i, axis=-2).squeeze(-2)
+    dist_tanh = jnp.clip(nearest[..., 4], jnp.float32(0.0), jnp.float32(1.0 - 1e-6))
+    dist_u = jnp.float32(ENEMY_DIST_SCALE) * jnp.arctanh(dist_tanh)
+    range_denom = jnp.float32(max(float(MAX_RANGE), 1.0))
+    v7_dist_norm = jnp.clip(dist_u / range_denom, jnp.float32(0.0), jnp.float32(1.0))
+    v7 = jnp.stack(
+        [
+            nearest[..., 1],
+            nearest[..., 2],
+            nearest[..., 3],
+            v7_dist_norm,
+            nearest[..., 5],
+            nearest[..., 6],
+            nearest[..., 7],
+        ],
         axis=-1,
     ).astype(jnp.float32)
-    return jnp.where(has_enemy[..., None], packed, jnp.float32(0.0))
+    return jnp.where(has_any, v7, jnp.float32(0.0))
 
 
 def _build_hearing_obs(
@@ -461,7 +650,7 @@ def _build_teammate_obs(
     ally_pair = same_team & not_self & agents.alive[:, None, :]
     vis_ally = state.perception.sight_matrix & ally_pair
     vis_allies = jnp.sum(vis_ally.astype(jnp.float32), axis=-1)
-    vis_allies_count_norm = jnp.clip(vis_allies / jnp.float32(16.0), jnp.float32(0.0), jnp.float32(1.0))
+    vis_allies_count_norm = jnp.tanh(vis_allies / jnp.float32(ENEMY_COUNT_TANH_SCALE))
 
     diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
     dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
@@ -700,6 +889,7 @@ def build_obs(
     max_ticks: int | jax.Array,
     tables: SimStaticTables | None = None,
     fired: jax.Array | None = None,
+    enemy_yaw_known: jax.Array | None = None,
 ) -> jax.Array:
     """Build a finite ``float32[B, A, obs_dim]`` observation array with fresh buffers."""
     del max_ticks
@@ -728,7 +918,7 @@ def build_obs(
         & agents.alive[:, None, :]
     )
     vis_enemies = jnp.sum((perc.sight_matrix & enemy_pair).astype(jnp.float32), axis=-1)
-    vis_enemies_count_norm = jnp.clip(vis_enemies / jnp.float32(16.0), jnp.float32(0.0), jnp.float32(1.0))
+    vis_enemies_count_norm = jnp.tanh(vis_enemies / jnp.float32(ENEMY_COUNT_TANH_SCALE))
 
     (
         has_other_slot,
@@ -819,8 +1009,10 @@ def build_obs(
             enemy_pair=enemy_pair,
             fwd_xy=fwd_xy,
             right_xy=right_xy,
+            tables=tables,
             yaw_noise_deg=yaw_noise_deg,
             pitch_noise_deg=pitch_noise_deg,
+            enemy_yaw_known=enemy_yaw_known,
         )
     )
     parts.append(_build_objective_waypoint_obs(state, tables, fwd_xy=fwd_xy, right_xy=right_xy))
@@ -850,10 +1042,16 @@ __all__ = [
     "AIM_OBS_NOISE_SELF_PITCH_DEG",
     "BASE_OBS_DIM",
     "COOKING_OBS_DIM",
+    "ENEMY_COUNT_TANH_SCALE",
+    "ENEMY_DIST_SCALE",
     "ENEMY_LIGHT_SPOT_DIM",
     "ENEMY_LIGHT_SPOT_K",
     "ENEMY_LIGHT_SPOT_STRIDE",
     "ENEMY_OBS_DIM",
+    "ENEMY_SET_DIM",
+    "ENEMY_SET_K",
+    "ENEMY_SLOT_DIM",
+    "ENEMY_WEAPON_PROP_DIM",
     "FOOTSTEP_ATTEN_EXP",
     "FOOTSTEP_HALF_DIST",
     "FOOTSTEP_MAX_DIST",
@@ -865,7 +1063,10 @@ __all__ = [
     "L1_C4_ACTIVE_OBS_DIM",
     "LEGACY_OBS_LAYOUT_VERSION",
     "LEGACY_V6_OBS_LAYOUT_VERSION",
+    "LEGACY_V7_ENEMY_OBS_DIM",
+    "LEGACY_V7_OBS_LAYOUT_VERSION",
     "MACRO_OBS_DIM",
+    "MAX_VISIBLE_ENEMY_SLOTS",
     "OBJECTIVE_OBS_DIM",
     "OBS_FLAG_MIN_STD",
     "OBS_FRAG_STOCK_IDX",
@@ -878,9 +1079,14 @@ __all__ = [
     "TEAMMATE_OBS_K",
     "WEAPON_OBS_COLUMNS",
     "WEAPON_OBS_DIM",
+    "agent_enemy_weapon_props",
     "build_obs",
+    "build_visible_enemy_set_obs",
     "default_core_obs_min_std",
+    "enemy_set_obs_start",
+    "enemy_weapon_props_for_tables",
     "l0_obs_dim",
     "obs_dim",
     "slice_l0_obs",
+    "v8_enemy_set_to_v7_nearest",
 ]
