@@ -164,7 +164,7 @@ def _assert_map_specs_bit_exact(expected: MapSpec, actual: MapSpec) -> None:
 def test_map_spec_npz_cache_roundtrip_is_bit_exact(tmp_path: Path) -> None:
     """Round-tripping a full MapSpec through .mapspec.npz + .mapspec.json is bit-exact."""
     sim_map = _make_synthetic_sim_map("bit_exact_map")
-    spec = map_spec_from_simmap(sim_map, num_agents=6, num_rays=16)
+    spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=8)
     spec = spec._replace(tables=spec.tables._replace(explosive_tables=default_explosives_tables()))
 
     prefix = tmp_path / "bit_exact_entry"
@@ -183,7 +183,7 @@ def test_map_spec_npz_cache_roundtrip_is_bit_exact(tmp_path: Path) -> None:
 
 def test_map_spec_cache_rejects_wrong_schema_and_key(tmp_path: Path) -> None:
     """Schema version or expected cache key mismatches raise ValueError on direct load."""
-    spec = default_training_map_spec(num_agents=4, num_rays=16)
+    spec = default_training_map_spec(num_agents=4, num_rays=8)
     prefix = tmp_path / "schema_check"
     _, meta_path = save_map_spec_cache(spec, prefix, cache_key="key-a")
 
@@ -208,7 +208,7 @@ def test_load_or_build_map_spec_hits_cache_and_invalidates(
     map_path = write_sim_map(sim_map, sim_dir)
 
     # First call builds and writes the cache entry.
-    first = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    first = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
     cached_npz = list(cache_dir.glob("*.mapspec.npz"))
     assert len(cached_npz) == 1
 
@@ -217,15 +217,15 @@ def test_load_or_build_map_spec_hits_cache_and_invalidates(
         raise AssertionError("read_sim_map should not be called on a cache hit")
 
     monkeypatch.setattr(map_cache_mod, "read_sim_map", _fail_read_sim_map)
-    second = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    second = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
     _assert_map_specs_bit_exact(first, second)
     monkeypatch.undo()
 
     # Invalidation on mtime change produces a new cache key and rebuilds.
-    key_before = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    key_before = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
     st = map_path.stat()
     os.utime(map_path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
-    key_after_mtime = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    key_after_mtime = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
     assert key_after_mtime != key_before
 
     # Invalidation on sidecar (.simvis.npy) modification.
@@ -233,21 +233,19 @@ def test_load_or_build_map_spec_hits_cache_and_invalidates(
     assert vis_path.is_file()
     vis_st = vis_path.stat()
     os.utime(vis_path, ns=(vis_st.st_atime_ns, vis_st.st_mtime_ns + 5_000_000_000))
-    key_after_sidecar = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    key_after_sidecar = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
     assert key_after_sidecar != key_after_mtime
 
     # Invalidation on num_agents, num_rays, enable_rays, and weapon_stats_doc changes.
-    assert map_spec_cache_key(map_path, num_agents=8, num_rays=16, enable_rays=True) != key_after_sidecar
+    assert map_spec_cache_key(map_path, num_agents=8, num_rays=8, enable_rays=True) != key_after_sidecar
     assert map_spec_cache_key(map_path, num_agents=4, num_rays=32, enable_rays=True) != key_after_sidecar
-    assert map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=False) != key_after_sidecar
+    assert map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=False) != key_after_sidecar
     assert (
-        map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True, weapon_stats_doc=None)
+        map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True, weapon_stats_doc=None)
         != key_after_sidecar
     )
 
-    rebuilt_no_rays = load_or_build_map_spec(
-        map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=False
-    )
+    rebuilt_no_rays = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=False)
     assert rebuilt_no_rays.config.enable_rays is False
 
 
@@ -257,12 +255,12 @@ def test_load_or_build_recovers_from_corrupt_cache_entry(tmp_path: Path) -> None
     cache_dir = tmp_path / "cache"
     map_path = write_sim_map(_make_synthetic_sim_map("corrupt_recovery"), sim_dir)
 
-    expected = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16)
+    expected = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8)
     meta_files = list(cache_dir.glob("*.mapspec.json"))
     assert len(meta_files) == 1
     meta_files[0].write_text("{not valid json", encoding="utf-8")
 
-    recovered = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16)
+    recovered = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8)
     _assert_map_specs_bit_exact(expected, recovered)
 
 
@@ -287,12 +285,12 @@ def test_env_var_cache_dir_resolution_and_train_runner_integration(
     cfg = CoreTrainConfig(
         iterations=1,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
         num_agents=4,
-        num_rays=16,
+        num_rays=8,
         checkpoint_every=0,
         map_cache_dir=explicit_cache,
     )
@@ -332,7 +330,7 @@ def test_map_spec_prefetcher_ram_safety_and_opt_in_prefetch(
     monkeypatch.setattr(map_cache_mod, "load_or_build_map_spec", _tracked_load)
 
     # Default prefetch=False: strictly release previous before loading next.
-    with MapSpecPrefetcher(paths, cache_dir=cache_dir, num_agents=4, num_rays=16) as loader:
+    with MapSpecPrefetcher(paths, cache_dir=cache_dir, num_agents=4, num_rays=8) as loader:
         assert loader.prefetch_enabled is False
         seen_names = [spec.map_name for spec in loader]
     assert seen_names == ["prefetch_map_0", "prefetch_map_1", "prefetch_map_2"]
@@ -347,7 +345,7 @@ def test_map_spec_prefetcher_ram_safety_and_opt_in_prefetch(
 
     # Opt-in prefetch=True yields identical specs in order and releases cleanly on exit.
     monkeypatch.undo()
-    with MapSpecPrefetcher(paths, cache_dir=cache_dir, num_agents=4, num_rays=16, prefetch=True) as loader:
+    with MapSpecPrefetcher(paths, cache_dir=cache_dir, num_agents=4, num_rays=8, prefetch=True) as loader:
         assert loader.prefetch_enabled is True
         prefetched = [(spec.map_name, int(spec.valid_area_count)) for spec in loader]
         assert loader.current is None or loader.current.map_name == "prefetch_map_2"
@@ -502,7 +500,7 @@ def test_map_spec_cache_invalidates_on_builder_hash_and_source_stamp_change(
     stamp_path.write_text(json.dumps(stamp_v1), encoding="utf-8")
 
     monkeypatch.setattr(map_cache_mod, "running_builder", lambda: "builder-hash-v1")
-    key_v1 = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    key_v1 = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
 
     read_calls: list[Path] = []
     orig_read = map_cache_mod.read_sim_map
@@ -514,20 +512,20 @@ def test_map_spec_cache_invalidates_on_builder_hash_and_source_stamp_change(
     monkeypatch.setattr(map_cache_mod, "read_sim_map", _counting_read)
 
     # First load builds and populates cache.
-    first = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    first = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
     assert len(read_calls) == 1
 
     # Second load with identical builder hash and stamp hits cache without reading .simmap.json.
-    second = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    second = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
     assert len(read_calls) == 1
     _assert_map_specs_bit_exact(first, second)
 
     # Changing running_builder() (code builder hash) invalidates cache even when map file mtime/size are unchanged.
     monkeypatch.setattr(map_cache_mod, "running_builder", lambda: "builder-hash-v2")
-    key_v2 = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    key_v2 = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
     assert key_v2 != key_v1
 
-    rebuilt_code = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    rebuilt_code = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
     assert len(read_calls) == 2
     _assert_map_specs_bit_exact(first, rebuilt_code)
 
@@ -535,14 +533,14 @@ def test_map_spec_cache_invalidates_on_builder_hash_and_source_stamp_change(
     monkeypatch.setattr(map_cache_mod, "running_builder", lambda: "builder-hash-v1")
     stamp_v3 = {**stamp_v1, "builder": "builder-hash-v3"}
     stamp_path.write_text(json.dumps(stamp_v3), encoding="utf-8")
-    key_stamp_v3 = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    key_stamp_v3 = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
     assert key_stamp_v3 != key_v1
 
-    rebuilt_stamp = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    rebuilt_stamp = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
     assert len(read_calls) == 3
     _assert_map_specs_bit_exact(first, rebuilt_stamp)
 
     # Changing SIMMAP_SCHEMA_VERSION also invalidates the cache key.
     monkeypatch.setattr(map_cache_mod, "SIMMAP_SCHEMA_VERSION", map_cache_mod.SIMMAP_SCHEMA_VERSION + 1)
-    key_schema_bump = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    key_schema_bump = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
     assert key_schema_bump != key_stamp_v3

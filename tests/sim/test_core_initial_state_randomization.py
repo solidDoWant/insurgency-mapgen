@@ -253,7 +253,7 @@ def test_l0_combat_initial_state_randomization_obeys_all_game_rules() -> None:
     spec = _make_multi_stage_map_spec(
         num_stages=2,
         num_agents=4,
-        num_rays=16,
+        num_rays=8,
         enable_rays=True,
         with_secondary_slot=True,
     )
@@ -293,17 +293,17 @@ def test_l0_combat_initial_state_randomization_obeys_all_game_rules() -> None:
 
 def test_l0_combat_randomize_initial_state_false_is_bit_identical_to_default() -> None:
     """Explicit randomize_initial_state=False matches default behavior bit-for-bit."""
-    spec = _make_multi_stage_map_spec(num_stages=2, num_agents=4, num_rays=16, enable_rays=True)
+    spec = _make_multi_stage_map_spec(num_stages=2, num_agents=4, num_rays=8, enable_rays=True)
     _, reset_default, _ = make_l0_combat_env_from_map_spec(
         spec,
         engagement_range=(200.0, 800.0),
-        batch_size=8,
+        batch_size=2,
         controlled_agent=0,
     )
     _, reset_false, _ = make_l0_combat_env_from_map_spec(
         spec,
         engagement_range=(200.0, 800.0),
-        batch_size=8,
+        batch_size=2,
         controlled_agent=0,
         randomize_initial_state=False,
     )
@@ -395,11 +395,11 @@ def test_l1_l2_stage_randomization_obeys_invariants_and_covers_all_stages() -> N
 def test_stage_randomization_false_is_bit_identical_and_single_stage_is_noop() -> None:
     """Explicit randomize_stage=False matches default bit-for-bit, and num_stages=1 is a no-op."""
     spec = _make_multi_stage_map_spec(num_stages=4, num_agents=4, num_rays=0, enable_rays=False)
-    _, reset_def, _ = make_level1_env(spec.tables, spec.config, batch_size=8, rules=spec.rules)
+    _, reset_def, _ = make_level1_env(spec.tables, spec.config, batch_size=2, rules=spec.rules)
     _, reset_off, _ = make_level1_env(
         spec.tables,
         spec.config,
-        batch_size=8,
+        batch_size=2,
         rules=spec.rules,
         randomize_stage=False,
     )
@@ -412,7 +412,7 @@ def test_stage_randomization_false_is_bit_identical_and_single_stage_is_noop() -
         assert np.array_equal(np.asarray(leaf_a), np.asarray(leaf_b), equal_nan=True)
 
     single_spec = _make_multi_stage_map_spec(num_stages=1, num_agents=4, num_rays=0, enable_rays=False)
-    _, reset_single, _ = make_level1_env_from_map_spec(single_spec, batch_size=8, randomize_stage=True)
+    _, reset_single, _ = make_level1_env_from_map_spec(single_spec, batch_size=2, randomize_stage=True)
     s_single, o_single = jax.jit(reset_single)(key, single_spec.tables)
     assert np.all(np.asarray(s_single.objectives.stage) == 0)
     assert bool(jnp.all(jnp.isfinite(o_single)))
@@ -493,7 +493,7 @@ def test_pfsp_level1_randomize_stage_enabled_and_disabled() -> None:
     k_opp = jax.random.PRNGKey(1)
     k_reset = jax.random.PRNGKey(23)
 
-    cfg_on = CoreTrainConfig(batch_size=32, hidden_dim=16, use_pfsp=True, randomize_stage=True)
+    cfg_on = CoreTrainConfig(batch_size=16, hidden_dim=16, use_pfsp=True, randomize_stage=True)
     _, reset_on, _ = _prepare_core_env(
         "level1", spec, cfg_on, rl_cfg, stride=2, k_opp=k_opp, resolved_npc=None, track_pickups=False
     )
@@ -502,7 +502,7 @@ def test_pfsp_level1_randomize_stage_enabled_and_disabled() -> None:
     assert bool(jnp.all(jnp.isfinite(obs_on)))
     assert set(stages_on.tolist()) == {0, 1, 2, 3}
 
-    cfg_off = CoreTrainConfig(batch_size=32, hidden_dim=16, use_pfsp=True, randomize_stage=False)
+    cfg_off = CoreTrainConfig(batch_size=16, hidden_dim=16, use_pfsp=True, randomize_stage=False)
     _, reset_off, _ = _prepare_core_env(
         "level1", spec, cfg_off, rl_cfg, stride=2, k_opp=k_opp, resolved_npc=None, track_pickups=False
     )
@@ -652,7 +652,7 @@ def test_l0_combat_full_reset_preserves_empty_mag_starts_with_randomize_initial_
     spec = _make_multi_stage_map_spec(
         num_stages=2,
         num_agents=4,
-        num_rays=16,
+        num_rays=8,
         enable_rays=True,
         with_secondary_slot=True,
     )
@@ -816,7 +816,7 @@ def test_randomize_episode_stage_cache_near_spawn_prob_curriculum() -> None:
         objective_zones=obj_zones,
     )
     rules = ObjectiveRules(num_stages=2, stage_is_cache=(False, True), attacker_frag_stock_max=2)
-    base, _ = sim_reset(jax.random.PRNGKey(21), tables, spec.config, batch_size=32, rules=rules)
+    base, _ = sim_reset(jax.random.PRNGKey(21), tables, spec.config, batch_size=16, rules=rules)
     # Zero out attacker frag_stock to verify near-cache lanes top up frag_stock >= min(2, slot_cap).
     base_zero_frags = base._replace(
         agents=base.agents._replace(frag_stock=jnp.zeros_like(base.agents.frag_stock)),

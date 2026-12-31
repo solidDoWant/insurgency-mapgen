@@ -17,9 +17,17 @@ from mapgen.sim.core.adapters import (
     make_level2_env_from_map_spec,
 )
 from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
-from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY, SimState
 from mapgen.sim.core.step import sim_reset
 from mapgen.sim.core.train_runner import default_training_map_spec
+
+
+def _reset_tiled(key: jax.Array, spec: MapSpec, target_batch: int) -> SimState:
+    """Reset with canonical batch_size=2 and tile to ``target_batch`` lanes to avoid extra sim_reset compiles."""
+    base2, _ = sim_reset(key, spec.tables, spec.config, batch_size=2, rules=spec.rules)
+    idx = jnp.arange(target_batch) % 2
+    return jax.tree.map(lambda x: x[idx] if getattr(x, "ndim", 0) >= 1 and x.shape[0] == 2 else x, base2)
 
 
 def _zero_step_info(batch_size: int, num_agents: int) -> dict[str, jax.Array]:
@@ -51,7 +59,7 @@ def test_dense_shaping_ammo_and_stuck_defaults_and_validation() -> None:
 def test_compute_dense_shaping_per_round_ammo_cost_and_edge_cases() -> None:
     """Per-round ammo cost scales linearly with rounds fired and ignores reloads, slot switches, and deaths."""
     spec = default_training_map_spec(num_agents=4, num_rays=8)
-    base, _ = sim_reset(jax.random.PRNGKey(1), spec.tables, spec.config, batch_size=5, rules=spec.rules)
+    base = _reset_tiled(jax.random.PRNGKey(1), spec, 5)
     alive_all = jnp.ones_like(base.agents.alive)
     base_w = base.agents.weapon._replace(
         ammo_in_clip=jnp.full_like(base.agents.weapon.ammo_in_clip, jnp.int16(30)),
@@ -193,7 +201,7 @@ def test_stuck_wall_penalty_conditions_and_disable() -> None:
     """Stuck-wall penalty applies only when alive, outside objective, commanding move, and slow."""
     spec = default_training_map_spec(num_agents=4, num_rays=8)
     # Objective zone in default_training_map_spec is at (200, 0, 0) with radius 96.
-    base, _ = sim_reset(jax.random.PRNGKey(20), spec.tables, spec.config, batch_size=5, rules=spec.rules)
+    base = _reset_tiled(jax.random.PRNGKey(20), spec, 5)
     alive_all = jnp.ones_like(base.agents.alive)
 
     # Lane 0: outside objective (-200, 0, 0), move_mag=1.0, horiz_speed=3.5 => stuck (-0.002)
@@ -293,7 +301,7 @@ def test_cache_damage_scale_default_and_validation() -> None:
 def test_cache_damage_shaping_attacker_defender_clamping_and_zero_scale() -> None:
     """Cache damage pays signed outcome reward clamped to remaining cache_health in single and per-agent shaping."""
     spec = default_training_map_spec(num_agents=4, num_rays=8)
-    base, _ = sim_reset(jax.random.PRNGKey(7), spec.tables, spec.config, batch_size=4, rules=spec.rules)
+    base = _reset_tiled(jax.random.PRNGKey(7), spec, 4)
     teams = jnp.broadcast_to(
         jnp.asarray([TEAM_SECURITY, TEAM_SECURITY, TEAM_INSURGENT, TEAM_INSURGENT], dtype=jnp.int8)[None, :],
         (4, 4),

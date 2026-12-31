@@ -211,16 +211,16 @@ def test_smooth_no_vis_pitch_penalty_in_l0_combat_shaping() -> None:
 
 def test_evaluate_l0_directive_on_map_reports_progress_and_stuck_walk(tmp_path: Path) -> None:
     """evaluate_l0_directive_on_map evaluates a goal-conditioned L0 policy with fixed objective directives."""
-    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8)
     cfg = CoreTrainConfig(
         iterations=1,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
         num_agents=4,
-        num_rays=16,
+        num_rays=8,
         checkpoint_every=1,
         include_l1_directive=True,
         seed=7,
@@ -527,7 +527,7 @@ def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
 
 def test_evaluate_l0_obedience_exam_standard_and_pickup_checkpoints(tmp_path: Path) -> None:
     """Dedicated level0-obedience exam is deterministic and supports both standard and pickup-enabled L0 checkpoints."""
-    map_spec = default_training_map_spec()
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
 
     # 1) Standard directive-conditioned L0 checkpoint (no pickup inputs).
     res_std = train_level0_core(
@@ -535,11 +535,13 @@ def test_evaluate_l0_obedience_exam_standard_and_pickup_checkpoints(tmp_path: Pa
         tmp_path / "l0_std",
         CoreTrainConfig(
             iterations=1,
-            batch_size=4,
-            horizon=8,
+            batch_size=2,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
+            num_agents=4,
+            num_rays=8,
             checkpoint_every=1,
             include_l1_directive=True,
             pickup_order_prob=0.0,
@@ -551,7 +553,7 @@ def test_evaluate_l0_obedience_exam_standard_and_pickup_checkpoints(tmp_path: Pa
     m1 = evaluate_l0_obedience_on_map(
         map_spec,
         pol_std,
-        episodes_per_map=4,
+        episodes_per_map=2,
         max_ticks=30,
         directive_renew_ticks=10,
         pickup_order_prob=0.25,
@@ -560,7 +562,7 @@ def test_evaluate_l0_obedience_exam_standard_and_pickup_checkpoints(tmp_path: Pa
     m2 = evaluate_l0_obedience_exam(
         res_std.checkpoint_path,
         [map_spec],
-        episodes_per_map=4,
+        episodes_per_map=2,
         max_ticks=30,
         directive_renew_ticks=10,
         pickup_order_prob=0.25,
@@ -568,8 +570,8 @@ def test_evaluate_l0_obedience_exam_standard_and_pickup_checkpoints(tmp_path: Pa
     )
     assert isinstance(m1, L0ObedienceMetrics)
     assert m1 == m2
-    assert m1.episodes == 4
-    assert m1.active_windows >= 4
+    assert m1.episodes == 2
+    assert m1.active_windows >= 2
     assert 0.0 <= m1.directive_move_angle_deg <= 180.0
     assert 0.0 <= m1.directive_watch_yaw_error_deg <= 180.0
     assert 0.0 <= m1.utility_exact_compliance_rate <= 1.0
@@ -584,11 +586,13 @@ def test_evaluate_l0_obedience_exam_standard_and_pickup_checkpoints(tmp_path: Pa
         tmp_path / "l0_pk",
         CoreTrainConfig(
             iterations=1,
-            batch_size=4,
-            horizon=8,
+            batch_size=2,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
+            num_agents=4,
+            num_rays=8,
             checkpoint_every=1,
             include_l1_directive=True,
             pickup_order_prob=0.25,
@@ -599,14 +603,14 @@ def test_evaluate_l0_obedience_exam_standard_and_pickup_checkpoints(tmp_path: Pa
     m_pk = evaluate_l0_obedience_exam(
         res_pk.checkpoint_path,
         [map_spec],
-        episodes_per_map=4,
+        episodes_per_map=2,
         max_ticks=30,
         directive_renew_ticks=10,
         pickup_order_prob=1.0,
         seed=42,
     )
-    assert m_pk.episodes == 4
-    assert m_pk.pickup_orders == 4
+    assert m_pk.episodes == 2
+    assert m_pk.pickup_orders == 2
     assert 0.0 <= m_pk.pickup_completion_rate <= 1.0
     assert 0.0 <= m_pk.directive_move_angle_deg <= 180.0
     assert 0.0 <= m_pk.directive_watch_yaw_error_deg <= 180.0

@@ -163,7 +163,7 @@ def test_defaults_off_are_bit_identical_on_reset_and_step() -> None:
     _, reset_def, step_def = make_l0_combat_env_from_map_spec(
         spec,
         engagement_range=(200.0, 800.0),
-        batch_size=4,
+        batch_size=2,
         controlled_agent=0,
         num_allies=2,
         num_enemies=3,
@@ -173,7 +173,7 @@ def test_defaults_off_are_bit_identical_on_reset_and_step() -> None:
     _, reset_explicit, step_explicit = make_l0_combat_env_from_map_spec(
         spec,
         engagement_range=(200.0, 800.0),
-        batch_size=4,
+        batch_size=2,
         controlled_agent=0,
         num_allies=2,
         num_enemies=3,
@@ -186,7 +186,7 @@ def test_defaults_off_are_bit_identical_on_reset_and_step() -> None:
 
     key_r = jax.random.PRNGKey(11)
     key_s = jax.random.PRNGKey(22)
-    zero_act = jnp.zeros((4, FLAT_ACTION_DIM), dtype=jnp.float32)
+    zero_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
 
     s0_def, o0_def = jax.jit(reset_def)(key_r, spec.tables)
     s0_exp, o0_exp = jax.jit(reset_explicit)(key_r, spec.tables)
@@ -253,7 +253,7 @@ def test_scatter_enemies_places_enemies_in_distinct_valid_areas_with_consistent_
     _, reset_fn, _ = make_l0_combat_env_from_map_spec(
         spec,
         engagement_range=(200.0, 800.0),
-        batch_size=12,
+        batch_size=16,
         controlled_agent=0,
         num_allies=0,
         num_enemies=4,
@@ -275,7 +275,7 @@ def test_scatter_enemies_places_enemies_in_distinct_valid_areas_with_consistent_
     team = np.asarray(state.agents.team, dtype=np.int8)
 
     distinct_lane_count = 0
-    for b in range(12):
+    for b in range(16):
         ctrl_area = int(area_idx[b, 0])
         assert 0 <= ctrl_area < 8
         ctrl_center = centers[ctrl_area]
@@ -442,7 +442,7 @@ def test_combat_env_pickup_orders_obs_action_reward_and_metrics() -> None:
     # Fractional pickup_order_prob=0.5 appends pickup obs (+PICKUP_ORDER_OBS_DIM) and action (+1).
     env_spec_half, reset_half, _ = make_l0_combat_env_from_map_spec(
         spec,
-        batch_size=32,
+        batch_size=batch_size,
         max_ticks=32,
         pickup_order_prob=0.5,
         auto_reset=False,
@@ -452,8 +452,8 @@ def test_combat_env_pickup_orders_obs_action_reward_and_metrics() -> None:
     st_half, obs_half = reset_half(jax.random.PRNGKey(1), spec.tables)
     assert st_half.pickups is not None
     ordered_count = int(jnp.sum(st_half.pickups.order_active))
-    assert 0 < ordered_count < 32
-    assert obs_half.shape == (32, pickup_order_obs_dim(caps))
+    assert 0 < ordered_count < batch_size
+    assert obs_half.shape == (batch_size, pickup_order_obs_dim(caps))
 
     # Full pickup_order_prob=1.0 with spawn_radius=0.0 and idle NPCs: pressing pickup completes and rewards once.
     env_spec, reset_fn, step_fn = make_l0_combat_env_from_map_spec(

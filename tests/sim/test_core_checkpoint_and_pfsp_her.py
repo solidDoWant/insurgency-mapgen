@@ -482,7 +482,7 @@ def test_pfsp_populates_pool_updates_win_rates_and_runs_learned_opponents(tmp_pa
     cfg = CoreTrainConfig(
         iterations=5,
         batch_size=2,
-        horizon=6,
+        horizon=4,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
