@@ -202,6 +202,7 @@ class BallisticsTables(NamedTuple):
     recoil_bipod_scale: jax.Array | None = None  # float32[W]  RecoilBipodFracByWeight when bipod deployed
     secondary_weapon_ids: jax.Array | None = None  # int32[S_sec]  weapon indices eligible for slot 1 (secondary)
     launcher_tables: Any = None  # optional LauncherTables per-launcher physical and host-compatibility tables
+    pellets: jax.Array | None = None  # float32[W]  pellets fired per round (1.0 for single-projectile firearms)
 
 
 class CombatAction(NamedTuple):
@@ -271,6 +272,7 @@ def default_ballistics_tables() -> BallisticsTables:
         recoil_prone_scale=jnp.asarray([_PRONE_RECOIL_SCALE], dtype=jnp.float32),
         recoil_max_scale=jnp.asarray([_DEFAULT_RECOIL_MAX_SCALE], dtype=jnp.float32),
         recoil_bipod_scale=jnp.asarray([_BIPOD_RECOIL_SCALE], dtype=jnp.float32),
+        pellets=jnp.asarray([1.0], dtype=jnp.float32),
     )
 
 

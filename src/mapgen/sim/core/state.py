@@ -572,6 +572,7 @@ class SimConfig:
     enable_low_light: bool = True
     enable_glare: bool = False
     aim_obs_noise_scale: float = 0.0
+    enemy_weapon_unknown_prob: float = 0.0
 
     def __post_init__(self) -> None:
         if self.dt <= 0.0:
@@ -582,6 +583,10 @@ class SimConfig:
             raise ValueError(f"SimConfig.max_bounce_substeps must be >= 1, got {self.max_bounce_substeps}")
         if not math.isfinite(self.aim_obs_noise_scale) or self.aim_obs_noise_scale < 0.0:
             raise ValueError(f"SimConfig.aim_obs_noise_scale must be finite and >= 0, got {self.aim_obs_noise_scale}")
+        if not math.isfinite(self.enemy_weapon_unknown_prob) or not (0.0 <= self.enemy_weapon_unknown_prob <= 1.0):
+            raise ValueError(
+                f"SimConfig.enemy_weapon_unknown_prob must be in [0.0, 1.0], got {self.enemy_weapon_unknown_prob}"
+            )
 
 
 def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimState:

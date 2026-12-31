@@ -37,6 +37,7 @@ from mapgen.sim.core.checkpoint import (
     action_dist_from_meta,
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
+    enemy_set_spec_from_meta,
     load_core_policy,
 )
 from mapgen.sim.core.exams_metrics import (
@@ -123,9 +124,9 @@ from mapgen.sim.rl_dist import (
     tanh_gaussian_mode,
     tanh_gaussian_sample,
 )
-from mapgen.sim.rl_norm import ObsMinStd, RunningStats, normalize_obs, obs_min_std_from_meta
+from mapgen.sim.rl_norm import ObsMinStd, RunningStats, obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock
-from mapgen.sim.rl_trainer_core import ActorCriticParams
+from mapgen.sim.rl_trainer_core import ActorCriticParams, encode_actor_critic_obs, normalize_actor_critic_obs
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +147,9 @@ class _PolicyStaticMeta:
     allow_pickup_pad: bool = False
     obs_layout_version: int = OBS_LAYOUT_VERSION
     action_layout_version: int = ACTION_LAYOUT_VERSION
+    enemy_set_k: int = 0
+    enemy_slot_dim: int = 0
+    enemy_set_start: int | None = None
 
 
 class _ExamCarry(NamedTuple):
@@ -337,6 +341,7 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         act_ver = LEGACY_ACTION_LAYOUT_VERSION
     else:
         act_ver = ACTION_LAYOUT_VERSION
+    enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
     return _PolicyStaticMeta(
         obs_dim=int(meta["obs_dim"]),
         action_dim=act_dim,
@@ -352,6 +357,9 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         allow_pickup_pad=float(cfg.get("pickup_order_prob", 0.0)) > 0.0,
         obs_layout_version=obs_ver,
         action_layout_version=act_ver,
+        enemy_set_k=enemy_set_k,
+        enemy_slot_dim=enemy_slot_dim,
+        enemy_set_start=enemy_set_start,
     )
 
 
@@ -382,12 +390,23 @@ def _eval_policy_step(
         require_suffix=require_suffix,
         obs_layout_version=p_meta.obs_layout_version,
     )
-    normed = (
-        normalize_obs(flat_obs, norm_stats, clip=p_meta.obs_clip, min_std=p_meta.obs_min_std)
-        if p_meta.use_obs_norm
-        else flat_obs
+    normed = normalize_actor_critic_obs(
+        flat_obs,
+        norm_stats,
+        use_obs_norm=p_meta.use_obs_norm,
+        obs_clip=p_meta.obs_clip,
+        obs_min_std=p_meta.obs_min_std,
+        enemy_set_k=p_meta.enemy_set_k,
+        enemy_slot_dim=p_meta.enemy_slot_dim,
+        enemy_set_start=p_meta.enemy_set_start,
     )
-    enc = jnp.tanh(jnp.tanh(normed @ p.enc_w1 + p.enc_b1) @ p.enc_w2 + p.enc_b2)
+    enc = encode_actor_critic_obs(
+        p,
+        normed,
+        enemy_set_k=p_meta.enemy_set_k,
+        enemy_slot_dim=p_meta.enemy_slot_dim,
+        enemy_set_start=p_meta.enemy_set_start,
+    )
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(p.gru, hidden_b, enc, done_b))
     pi_raw = (feat @ p.pi_w + p.pi_b).astype(jnp.float32)
     if p_meta.action_dist == "hybrid_bernoulli":

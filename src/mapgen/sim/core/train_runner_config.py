@@ -79,11 +79,14 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
 )
 from mapgen.sim.core.step import (
+    ENEMY_SET_K,
+    ENEMY_SLOT_DIM,
     L1_C4_ACTIVE_OBS_DIM,
     OBS_FRAG_STOCK_IDX,
     OBS_LAYOUT_VERSION,
     ORDNANCE_STOCK_OBS_DIM,
     default_core_obs_min_std,
+    enemy_set_obs_start,
     l0_obs_dim,
     obs_dim,
 )
@@ -247,6 +250,7 @@ class CoreTrainConfig:
     l1_target_jump_penalty: float = 0.005
     lower_num_minibatches: int | None = None
     aim_obs_noise_scale: float = 0.0
+    enemy_weapon_unknown_prob: float = 0.08
     action_mean_hinge_coef: float = 0.0
     action_mean_hinge_limit: float = 2.0
 
@@ -293,6 +297,8 @@ class CoreTrainConfig:
             val = float(getattr(self, name))
             if not math.isfinite(val) or val < 0.0:
                 raise ValueError(f"{name} must be finite and >= 0.0, got {val}")
+        if not math.isfinite(self.enemy_weapon_unknown_prob) or not (0.0 <= self.enemy_weapon_unknown_prob <= 1.0):
+            raise ValueError(f"enemy_weapon_unknown_prob must be in [0.0, 1.0], got {self.enemy_weapon_unknown_prob}")
         if self.lower_num_minibatches is not None and self.lower_num_minibatches < 1:
             raise ValueError(f"lower_num_minibatches must be >= 1, got {self.lower_num_minibatches}")
         if self.reload_log_std is not None and not math.isfinite(self.reload_log_std):
@@ -403,6 +409,9 @@ class CoreTrainConfig:
             categorical_mask_obs_indices=cat_mask_obs_indices,
             action_mean_hinge_coef=self.action_mean_hinge_coef,
             action_mean_hinge_limit=self.action_mean_hinge_limit,
+            enemy_set_k=0 if level == "level2" else ENEMY_SET_K,
+            enemy_slot_dim=0 if level == "level2" else ENEMY_SLOT_DIM,
+            enemy_set_start=None if level == "level2" else enemy_set_obs_start(rays),
         )
 
 
@@ -791,6 +800,9 @@ def _build_checkpoint_extra_meta(
         "obs_layout_version": OBS_LAYOUT_VERSION,
         "action_layout_version": ACTION_LAYOUT_VERSION,
         "hierarchy_version": HIERARCHY_VERSION,
+        "enemy_set_k": 0 if is_commander else ENEMY_SET_K,
+        "enemy_slot_dim": 0 if is_commander else ENEMY_SLOT_DIM,
+        "enemy_set_start": None if is_commander else enemy_set_obs_start(int(caps.rays)),
         "maps": [spec.map_name for spec in map_specs],
         "map_digest": _combine_map_digests(per_map_digests),
         "map_digests": map_digests,

@@ -133,6 +133,7 @@ def _resolve_map_specs(
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     map_cache_dir: Path | None = None,
     aim_obs_noise_scale: float = 0.0,
+    enemy_weapon_unknown_prob: float = 0.0,
 ) -> list[MapSpec]:
     """Resolve a ``SimMap``, ``MapSpec``, ``Path``, or sequence into a non-empty list of :class:`MapSpec`."""
     specs = _resolve_map_specs_impl(
@@ -145,8 +146,17 @@ def _resolve_map_specs(
         read_sim_map_fn=read_sim_map,
         map_spec_from_simmap_fn=map_spec_from_simmap,
     )
-    if aim_obs_noise_scale > 0.0:
-        return [spec._replace(config=replace(spec.config, aim_obs_noise_scale=aim_obs_noise_scale)) for spec in specs]
+    if aim_obs_noise_scale > 0.0 or enemy_weapon_unknown_prob > 0.0:
+        return [
+            spec._replace(
+                config=replace(
+                    spec.config,
+                    aim_obs_noise_scale=aim_obs_noise_scale,
+                    enemy_weapon_unknown_prob=enemy_weapon_unknown_prob,
+                )
+            )
+            for spec in specs
+        ]
     return specs
 
 
@@ -311,6 +321,7 @@ def _train_core(
         weapon_stats_doc=weapon_stats_doc,
         map_cache_dir=cfg.map_cache_dir,
         aim_obs_noise_scale=cfg.aim_obs_noise_scale,
+        enemy_weapon_unknown_prob=cfg.enemy_weapon_unknown_prob,
     )
     if cfg.resume_from is not None:
         resume_meta = _read_checkpoint_meta(cfg.resume_from)

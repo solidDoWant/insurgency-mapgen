@@ -108,7 +108,7 @@ def _make_config(caps: BucketCaps) -> SimConfig:
 
 
 def test_obs_layout_constants_and_width() -> None:
-    assert OBS_LAYOUT_VERSION == 7
+    assert OBS_LAYOUT_VERSION == 8
     assert BASE_OBS_DIM == 37
     assert ENEMY_LIGHT_SPOT_DIM == 10
     assert COOKING_OBS_DIM == 2
@@ -121,8 +121,8 @@ def test_obs_layout_constants_and_width() -> None:
 
     for rays in (0, 16, 32):
         caps = BucketCaps(rays=rays)
-        assert l0_obs_dim(caps) == 100 + 3 * rays
-        assert obs_dim(caps) == 118 + 3 * rays
+        assert l0_obs_dim(caps) == 205 + 3 * rays
+        assert obs_dim(caps) == 223 + 3 * rays
         assert (
             obs_dim(caps)
             == BASE_OBS_DIM
@@ -361,7 +361,7 @@ def test_teammate_obs_nearest_three_sorted_and_team_status() -> None:
 
     # 5 of 6 active security agents alive; 4 living visible non-self allies.
     np.testing.assert_allclose(tm[0], 5.0 / 6.0, atol=1e-5)
-    np.testing.assert_allclose(tm[1], 4.0 / 16.0, atol=1e-5)
+    np.testing.assert_allclose(tm[1], np.tanh(4.0 / 4.0), atol=1e-5)
 
     # Slot 0: agent 2 (dist 100, fwd=1, right=0, up=0, stance=0)
     np.testing.assert_allclose(tm[2:8], [1.0, 1.0, 0.0, 0.0, 100.0 / MAX_RANGE, 0.0], atol=1e-5)
@@ -509,9 +509,9 @@ def test_per_agent_decoder_and_level0_env_spec() -> None:
     assert bool(decoded_pa.gear_toggles[0, 0, 0]) is False
     assert bool(decoded_pa.gear_toggles[0, 1, 0]) is True
 
-    # Level-0 env spec uses FLAT_ACTION_DIM == 16 and compact l0_obs_dim == 100 + 3 * rays.
+    # Level-0 env spec uses FLAT_ACTION_DIM == 16 and compact l0_obs_dim == 205 + 3 * rays.
     caps_rays = BucketCaps(agents=2, rays=16)
     cfg_rays = SimConfig(caps=caps_rays, enable_rays=True)
     spec, _, _ = make_level0_env(_make_tables(caps_rays), cfg_rays, batch_size=1, max_ticks=16)
     assert spec.action_spec.shape == (FLAT_ACTION_DIM,)
-    assert spec.obs_spec.shape == (100 + 3 * 16,)
+    assert spec.obs_spec.shape == (205 + 3 * 16,)

@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -101,6 +101,9 @@ class TrainerConfig:
     categorical_mask_obs_indices: tuple[tuple[int, ...], ...] = ()
     action_mean_hinge_coef: float = 0.0
     action_mean_hinge_limit: float = 2.0
+    enemy_set_k: int = 0
+    enemy_slot_dim: int = 0
+    enemy_set_start: int | None = None
 
     def _validate_action_config(self) -> None:
         if self.action_init_bias is not None and not all(math.isfinite(float(v)) for v in self.action_init_bias):
@@ -152,6 +155,16 @@ class TrainerConfig:
         if self.chunk_len is not None and (self.chunk_len < 1 or self.horizon % self.chunk_len != 0):
             raise ValueError(f"chunk_len ({self.chunk_len}) must divide horizon ({self.horizon})")
         self._validate_action_config()
+        if self.enemy_set_k < 0 or self.enemy_slot_dim < 0:
+            raise ValueError(
+                f"enemy_set_k ({self.enemy_set_k}) and enemy_slot_dim ({self.enemy_slot_dim}) must be >= 0"
+            )
+        if (self.enemy_set_k == 0) != (self.enemy_slot_dim == 0):
+            raise ValueError(
+                f"enemy_set_k ({self.enemy_set_k}) and enemy_slot_dim ({self.enemy_slot_dim}) must both be 0 or > 0"
+            )
+        if self.enemy_set_start is not None and self.enemy_set_start < 0:
+            raise ValueError(f"enemy_set_start must be >= 0, got {self.enemy_set_start}")
         validate_obs_min_std(self.obs_min_std)
 
     # fmt: off
@@ -194,6 +207,23 @@ class RecurrentPolicyState(NamedTuple):
     prev_done: jax.Array
 
 
+ENEMY_ATTN_DIM: Final[int] = 32
+ENEMY_ATTN_HEADS: Final[int] = 2
+
+
+class EnemyAttentionParams(NamedTuple):
+    """Pure-JAX 2-head cross-attention parameters over variable-size visible enemy sets."""
+
+    q_w: jax.Array
+    q_b: jax.Array
+    k_w: jax.Array
+    k_b: jax.Array
+    v_w: jax.Array
+    v_b: jax.Array
+    out_w: jax.Array
+    out_b: jax.Array
+
+
 class ActorCriticParams(NamedTuple):
     """Explicit pure-JAX parameter PyTree for :class:`RecurrentActorCritic`."""
 
@@ -207,6 +237,7 @@ class ActorCriticParams(NamedTuple):
     pi_log_std: jax.Array | None
     v_w: jax.Array
     v_b: jax.Array
+    enemy_attn: EnemyAttentionParams | None = None
 
 
 class TrainState(NamedTuple):
@@ -242,6 +273,117 @@ def _clone_distinct_buffers[T](tree: T) -> T:
 def _init_linear(key: PRNGKey, in_dim: int, out_dim: int, gain: float) -> tuple[jax.Array, jax.Array]:
     w = jax.nn.initializers.orthogonal(scale=gain)(key, (in_dim, out_dim), jnp.float32)
     return w, jnp.zeros((out_dim,), jnp.float32)
+
+
+def resolve_enemy_set_slice(
+    obs_dim: int,
+    enemy_set_k: int,
+    enemy_slot_dim: int,
+    enemy_set_start: int | None,
+) -> tuple[int, int]:
+    """Return ``(start, end)`` slice bounds for the enemy-set block within a flat observation vector."""
+    if enemy_set_k <= 0 or enemy_slot_dim <= 0:
+        return 0, 0
+    width = enemy_set_k * enemy_slot_dim
+    start = obs_dim - width if enemy_set_start is None else enemy_set_start
+    end = start + width
+    if start < 0 or end > obs_dim:
+        raise ValueError(
+            f"Enemy-set slice [{start}:{end}] (k={enemy_set_k}, slot_dim={enemy_slot_dim}) "
+            f"out of bounds for obs_dim={obs_dim}"
+        )
+    return start, end
+
+
+def normalize_actor_critic_obs(
+    obs: jax.Array,
+    obs_stats: RunningStats,
+    *,
+    use_obs_norm: bool,
+    obs_clip: float,
+    obs_min_std: ObsMinStd,
+    enemy_set_k: int = 0,
+    enemy_slot_dim: int = 0,
+    enemy_set_start: int | None = None,
+) -> jax.Array:
+    """Normalize observations while keeping structured enemy-set slots raw and permutation-invariant."""
+    if not use_obs_norm:
+        return obs.astype(jnp.float32)
+    normed = normalize_obs(obs, obs_stats, clip=obs_clip, min_std=obs_min_std)
+    if enemy_set_k > 0 and enemy_slot_dim > 0:
+        obs_w = int(obs.shape[-1])
+        s, e = resolve_enemy_set_slice(obs_w, enemy_set_k, enemy_slot_dim, enemy_set_start)
+        normed = normed.at[..., s:e].set(obs[..., s:e].astype(jnp.float32))
+    return normed
+
+
+def encode_enemy_set(
+    attn: EnemyAttentionParams,
+    self_embed: jax.Array,
+    enemy_slots: jax.Array,
+    *,
+    num_heads: int = ENEMY_ATTN_HEADS,
+) -> jax.Array:
+    """Permutation-invariant multi-head cross-attention over ``enemy_slots[..., K, D_slot]``.
+
+    Queried by ``self_embed[..., H]`` and strictly masked by ``enemy_slots[..., 0] > 0.5``
+    (``present`` flag). Weights are independent of ``K`` so policies trained with ``K = 8``
+    attend natively over arbitrary ``K`` visible enemies at inference time.
+    """
+    dtype = self_embed.dtype
+    lead = self_embed.shape[:-1]
+    k_slots = int(enemy_slots.shape[-2])
+    attn_dim = int(attn.q_b.shape[0])
+    d_head = attn_dim // num_heads
+
+    slots_f = enemy_slots.astype(dtype)
+    present = enemy_slots[..., 0].astype(jnp.float32) > jnp.float32(0.5)
+    any_present = jnp.any(present, axis=-1, keepdims=True)
+
+    q = (self_embed @ attn.q_w + attn.q_b).reshape((*lead, num_heads, d_head))
+    k = (slots_f @ attn.k_w + attn.k_b).reshape((*lead, k_slots, num_heads, d_head))
+    v = (slots_f @ attn.v_w + attn.v_b).reshape((*lead, k_slots, num_heads, d_head))
+
+    scores = jnp.einsum("...hd,...khd->...hk", q.astype(jnp.float32), k.astype(jnp.float32)) / jnp.float32(
+        math.sqrt(d_head)
+    )
+    mask_hk = present[..., None, :]
+    masked_scores = jnp.where(mask_hk, scores, jnp.float32(-1e9))
+    weights = jax.nn.softmax(masked_scores, axis=-1)
+    weights = jnp.where(mask_hk, weights, jnp.float32(0.0))
+
+    pooled = jnp.einsum("...hk,...khd->...hd", weights.astype(dtype), v).reshape((*lead, attn_dim))
+    out = jnp.tanh(pooled @ attn.out_w + attn.out_b)
+    return jnp.where(any_present, out, jnp.zeros_like(out))
+
+
+def encode_actor_critic_obs(
+    params: ActorCriticParams,
+    obs: jax.Array,
+    *,
+    enemy_set_k: int = 0,
+    enemy_slot_dim: int = 0,
+    enemy_set_start: int | None = None,
+    enemy_slots_override: jax.Array | None = None,
+) -> jax.Array:
+    """Encode flat observations with optional 2-head cross-attention over visible enemy slots."""
+    if params.enemy_attn is None or enemy_set_k <= 0 or enemy_slot_dim <= 0:
+        return jnp.tanh(jnp.tanh(obs @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+    obs_w = int(obs.shape[-1])
+    s, e = resolve_enemy_set_slice(obs_w, enemy_set_k, enemy_slot_dim, enemy_set_start)
+    if e == obs_w:
+        self_obs = obs[..., :s]
+    elif s == 0:
+        self_obs = obs[..., e:]
+    else:
+        self_obs = jnp.concatenate([obs[..., :s], obs[..., e:]], axis=-1)
+    self_h = jnp.tanh(jnp.tanh(self_obs @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+    if enemy_slots_override is not None:
+        slots = enemy_slots_override
+    else:
+        slots = obs[..., s:e].reshape((*obs.shape[:-1], enemy_set_k, enemy_slot_dim))
+    enemy_ctx = encode_enemy_set(params.enemy_attn, self_h, slots)
+    return jnp.concatenate([self_h, enemy_ctx], axis=-1)
 
 
 def _resolve_chunk_len(horizon: int, batch_size: int, num_minibatches: int, requested: int | None) -> int:
@@ -387,12 +529,35 @@ class RecurrentActorCritic:
 
     def init_params(self, key: PRNGKey) -> ActorCriticParams:
         """Initialize all actor-critic parameters in float32."""
-        k_e1, k_e2, k_gru, k_pi, k_v = jax.random.split(key, 5)
+        k_e1, k_e2, k_gru, k_pi, k_v, k_attn = jax.random.split(key, 6)
         h = self.config.hidden_dim
         pi_d = 2 * self.action_dim if (not self.is_discrete and self.config.action_dist == "beta") else self.action_dim
         v_d = 1 if self.config.value_mode == "popart" else self.config.twohot_bins
+        has_enemy_attn = self.config.enemy_set_k > 0 and self.config.enemy_slot_dim > 0
+        if has_enemy_attn:
+            s, e = resolve_enemy_set_slice(
+                self.obs_dim,
+                self.config.enemy_set_k,
+                self.config.enemy_slot_dim,
+                self.config.enemy_set_start,
+            )
+            self_obs_dim = self.obs_dim - (e - s)
+            k_q, k_k, k_val, k_o = jax.random.split(k_attn, 4)
+            qw, qb = _init_linear(k_q, h, ENEMY_ATTN_DIM, 1.0)
+            kw, kb = _init_linear(k_k, self.config.enemy_slot_dim, ENEMY_ATTN_DIM, 1.0)
+            vw_a, vb_a = _init_linear(k_val, self.config.enemy_slot_dim, ENEMY_ATTN_DIM, 1.0)
+            ow, ob = _init_linear(k_o, ENEMY_ATTN_DIM, ENEMY_ATTN_DIM, 1.0)
+            enemy_attn: EnemyAttentionParams | None = EnemyAttentionParams(qw, qb, kw, kb, vw_a, vb_a, ow, ob)
+            gru_in_dim = h + ENEMY_ATTN_DIM
+        else:
+            self_obs_dim = self.obs_dim
+            enemy_attn = None
+            gru_in_dim = h
         gru_init = self._gru.init(
-            k_gru, init_gru_carry(1, h, jnp.float32), jnp.zeros((1, h), jnp.float32), jnp.zeros((1,), jnp.bool_)
+            k_gru,
+            init_gru_carry(1, h, jnp.float32),
+            jnp.zeros((1, gru_in_dim), jnp.float32),
+            jnp.zeros((1,), jnp.bool_),
         )
         gru_params = jax.tree.map(lambda x: jnp.asarray(x, dtype=jnp.float32), gru_init)
         is_tg = not self.is_discrete and self.config.action_dist == "tanh_gaussian"
@@ -403,7 +568,7 @@ class RecurrentActorCritic:
             log_std = jnp.zeros((self.cont_action_dim,), jnp.float32)
         else:
             log_std = None
-        ew1, eb1 = _init_linear(k_e1, self.obs_dim, h, math.sqrt(2.0))
+        ew1, eb1 = _init_linear(k_e1, self_obs_dim, h, math.sqrt(2.0))
         ew2, eb2 = _init_linear(k_e2, h, h, math.sqrt(2.0))
         pw, pb = _init_linear(k_pi, h, pi_d, 0.01)
         if self.config.action_init_bias is not None:
@@ -418,19 +583,37 @@ class RecurrentActorCritic:
             else:
                 pb = bias_arr
         vw, vb = _init_linear(k_v, h, v_d, 1.0)
-        return ActorCriticParams(ew1, eb1, ew2, eb2, gru_params, pw, pb, log_std, vw, vb)
+        return ActorCriticParams(ew1, eb1, ew2, eb2, gru_params, pw, pb, log_std, vw, vb, enemy_attn)
 
     def _norm_obs(self, obs: jax.Array, obs_stats: RunningStats) -> jax.Array:
-        return (
-            normalize_obs(obs, obs_stats, clip=self.config.obs_clip, min_std=self.config.obs_min_std)
-            if self.config.use_obs_norm
-            else obs.astype(jnp.float32)
+        return normalize_actor_critic_obs(
+            obs,
+            obs_stats,
+            use_obs_norm=self.config.use_obs_norm,
+            obs_clip=self.config.obs_clip,
+            obs_min_std=self.config.obs_min_std,
+            enemy_set_k=self.config.enemy_set_k,
+            enemy_slot_dim=self.config.enemy_slot_dim,
+            enemy_set_start=self.config.enemy_set_start,
         )
 
-    def encode(self, params: ActorCriticParams, obs: jax.Array) -> jax.Array:
-        """Flatten trailing observation axes and apply the two-layer tanh MLP encoder."""
+    def encode(
+        self,
+        params: ActorCriticParams,
+        obs: jax.Array,
+        *,
+        enemy_slots_override: jax.Array | None = None,
+    ) -> jax.Array:
+        """Flatten trailing observation axes and apply the MLP + optional enemy-set attention encoder."""
         flat = obs.reshape((*obs.shape[: obs.ndim - len(self.obs_shape)], self.obs_dim))
-        return jnp.tanh(jnp.tanh(flat @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+        return encode_actor_critic_obs(
+            params,
+            flat,
+            enemy_set_k=self.config.enemy_set_k,
+            enemy_slot_dim=self.config.enemy_slot_dim,
+            enemy_set_start=self.config.enemy_set_start,
+            enemy_slots_override=enemy_slots_override,
+        )
 
     def _raw_value(self, params: ActorCriticParams, feat: jax.Array) -> jax.Array:
         raw = feat @ params.v_w + params.v_b

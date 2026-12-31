@@ -50,6 +50,7 @@ from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOM
 from mapgen.sim.core.step import (
     LEGACY_OBS_LAYOUT_VERSION,
     LEGACY_V6_OBS_LAYOUT_VERSION,
+    LEGACY_V7_OBS_LAYOUT_VERSION,
     OBS_LAYOUT_VERSION,
     sim_reset,
     sim_step,
@@ -404,10 +405,16 @@ def _layout(meta: dict[str, Any]) -> dict[str, Any]:
     extra = meta.get("extra_meta")
     extra = extra if isinstance(extra, dict) else meta
     layout = extra.get("obs_layout_version")
-    if layout not in (OBS_LAYOUT_VERSION, LEGACY_V6_OBS_LAYOUT_VERSION, LEGACY_OBS_LAYOUT_VERSION):
+    if layout not in (
+        OBS_LAYOUT_VERSION,
+        LEGACY_V7_OBS_LAYOUT_VERSION,
+        LEGACY_V6_OBS_LAYOUT_VERSION,
+        LEGACY_OBS_LAYOUT_VERSION,
+    ):
         raise CoreReplayError(
             f"the checkpoint has input layout {layout!r}, this build plays only layouts "
-            f"{LEGACY_OBS_LAYOUT_VERSION}, {LEGACY_V6_OBS_LAYOUT_VERSION}, and {OBS_LAYOUT_VERSION}: "
+            f"{LEGACY_OBS_LAYOUT_VERSION}, {LEGACY_V6_OBS_LAYOUT_VERSION}, "
+            f"{LEGACY_V7_OBS_LAYOUT_VERSION}, and {OBS_LAYOUT_VERSION}: "
             "replay it with the commit that trained it, or train it again"
         )
     return extra

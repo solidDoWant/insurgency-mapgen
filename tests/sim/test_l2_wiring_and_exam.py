@@ -150,12 +150,14 @@ def test_resume_plain_l1_into_include_l2_order_expands_weights_for_frozen_and_jo
     assert expanded_res.checkpoint_path is not None
     expanded_pol = load_core_policy(expanded_res.checkpoint_path)
     assert int(expanded_pol.meta["obs_dim"]) == expected_w
+    plain_enc_in = int(plain_l1_pol.params.enc_w1.shape[0])
+    assert expanded_pol.params.enc_w1.shape == (plain_enc_in + L2_ORDER_DIM, 16)
     np.testing.assert_array_equal(
-        np.asarray(expanded_pol.params.enc_w1[:base_w]),
+        np.asarray(expanded_pol.params.enc_w1[:plain_enc_in]),
         np.asarray(plain_l1_pol.params.enc_w1),
     )
     np.testing.assert_array_equal(
-        np.asarray(expanded_pol.params.enc_w1[base_w:]),
+        np.asarray(expanded_pol.params.enc_w1[plain_enc_in:]),
         np.zeros((L2_ORDER_DIM, 16), dtype=np.float32),
     )
     np.testing.assert_array_equal(
