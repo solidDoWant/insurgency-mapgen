@@ -439,6 +439,110 @@ def _build_objective_waypoint_obs(
     return jnp.concatenate([obj_feats, wp_feats], axis=-1).astype(jnp.float32)
 
 
+def _next_waypoint_obs_single(
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    agent_idx: int,
+    safe_stage: jax.Array,
+    safe_obj_xyz: jax.Array,
+    has_obj: jax.Array,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+    range_denom: jax.Array,
+) -> jax.Array:
+    """Build ``float32[B, 4]`` ego-relative direction and distance to next ``walk_next`` waypoint for one agent."""
+    batch_size = int(agents.alive.shape[0])
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    walk_cap = int(tables.walk_next.shape[-1])
+    if area_cap == 0 or walk_cap == 0:
+        return jnp.zeros((batch_size, 4), dtype=jnp.float32)
+
+    goal_area = _resolve_stage_goal_area(tables, safe_stage, safe_obj_xyz, batch_size)
+
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+    cur_area = agents.area_idx[:, agent_idx].astype(jnp.int32)
+    cur_valid = (cur_area >= 0) & (cur_area < walk_cap)
+    goal_valid = (goal_area >= 0) & (goal_area < walk_cap)
+    safe_cur = jnp.clip(cur_area, 0, walk_cap - 1)
+    safe_goal = jnp.clip(goal_area, 0, walk_cap - 1)
+
+    if tables.walk_next.ndim == 3:
+        direct_next = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
+    else:
+        direct_next = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+
+    held_wp = agents.waypoint_area_idx[:, agent_idx].astype(jnp.int32)
+    held_valid = (held_wp >= 0) & (held_wp < area_cap)
+    raw_next = jnp.where(held_valid, held_wp, direct_next)
+
+    next_valid = (raw_next >= 0) & (raw_next < area_cap)
+    safe_next = jnp.clip(raw_next, 0, area_cap - 1)
+    at_goal = safe_cur == safe_goal
+    wp_center = centers[b_idx, safe_next, :] if centers.ndim == 3 else centers[safe_next, :]
+    wp_xyz = jnp.where(at_goal[..., None], safe_obj_xyz, wp_center)
+    has_wp = has_obj & cur_valid & goal_valid & (next_valid | at_goal)
+
+    wp_diff = wp_xyz - agents.pos[:, agent_idx, :].astype(jnp.float32)
+    wp_fwd, wp_right, wp_up, wp_dist, _ = _ego_dir_and_dist(wp_diff, fwd_xy, right_xy)
+    wp_dist_norm = jnp.clip(wp_dist / range_denom, jnp.float32(0.0), jnp.float32(1.0))
+    return jnp.where(
+        has_wp[..., None],
+        jnp.stack([wp_fwd, wp_right, wp_up, wp_dist_norm], axis=-1),
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
+
+
+def _build_objective_waypoint_obs_single(
+    state: SimState,
+    tables: SimStaticTables | None,
+    *,
+    agent_idx: int,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+) -> jax.Array:
+    """Build ``float32[B, OBJECTIVE_OBS_DIM]`` for the active objective and next nav waypoint for one agent."""
+    agents = state.agents
+    batch_size = int(agents.alive.shape[0])
+    if tables is None or tables.objective_zones is None or int(tables.objective_zones.shape[-2]) == 0:
+        return jnp.zeros((batch_size, OBJECTIVE_OBS_DIM), dtype=jnp.float32)
+
+    zones = tables.objective_zones
+    stage_idx = state.objectives.stage.astype(jnp.int32)
+    if zones.ndim == 3:
+        safe_stage = jnp.clip(stage_idx, 0, int(zones.shape[1]) - 1)
+        obj_xyz = zones[jnp.arange(batch_size, dtype=jnp.int32), safe_stage, :3].astype(jnp.float32)
+    else:
+        safe_stage = jnp.clip(stage_idx, 0, int(zones.shape[0]) - 1)
+        obj_xyz = zones[safe_stage, :3].astype(jnp.float32)
+
+    has_obj = jnp.all(jnp.isfinite(obj_xyz), axis=-1)
+    safe_obj_xyz = jnp.where(has_obj[:, None], obj_xyz, jnp.float32(0.0))
+    range_denom = jnp.float32(max(float(MAX_RANGE), 1.0))
+
+    obj_diff = safe_obj_xyz - agents.pos[:, agent_idx, :].astype(jnp.float32)
+    obj_fwd, obj_right, obj_up, obj_dist, _ = _ego_dir_and_dist(obj_diff, fwd_xy, right_xy)
+    obj_dist_norm = jnp.clip(obj_dist / range_denom, jnp.float32(0.0), jnp.float32(1.0))
+    obj_feats = jnp.where(
+        has_obj[:, None],
+        jnp.stack([obj_fwd, obj_right, obj_up, obj_dist_norm], axis=-1),
+        jnp.float32(0.0),
+    )
+    wp_feats = _next_waypoint_obs_single(
+        agents,
+        tables,
+        agent_idx=agent_idx,
+        safe_stage=safe_stage,
+        safe_obj_xyz=safe_obj_xyz,
+        has_obj=has_obj,
+        fwd_xy=fwd_xy,
+        right_xy=right_xy,
+        range_denom=range_denom,
+    )
+    return jnp.concatenate([obj_feats, wp_feats], axis=-1).astype(jnp.float32)
+
+
 def _objective_zone_obs_flags(
     state: SimState,
     tables: SimStaticTables | None,

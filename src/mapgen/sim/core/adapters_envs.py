@@ -67,13 +67,13 @@ from mapgen.sim.core.step import (
     _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
+    build_obs_single,
     l0_obs_dim,
     obs_dim,
     randomize_episode_round_clock,
     randomize_episode_stage,
     sim_reset,
     sim_step,
-    slice_l0_obs,
 )
 from mapgen.sim.env_contract import (
     ArraySpec,
@@ -205,15 +205,14 @@ def _make_reset_fn(
             run_stage_rand=run_stage_rand,
             cache_near_spawn_prob=cache_near_spawn_prob,
         )
-        obs_dirty = run_stage_rand or randomize_round_clock or var_defenders
-        state, full_obs = sim_reset(
+        state, _ = sim_reset(
             k_reset,
             params,
             config,
             batch_size=resolved_batch,
             rules=active_rules,
             skip_perception=stage_refreshes_perc,
-            skip_obs=obs_dirty,
+            skip_obs=True,
         )
         if run_stage_rand:
             k_stage = jax.random.fold_in(key, 7)
@@ -237,8 +236,14 @@ def _make_reset_fn(
                 min_defenders=min_defenders,
                 max_defenders=max_defenders,
             )
-        if obs_dirty:
-            full_obs = _build_obs(state, config, max_ticks=resolved_max_ticks, tables=params)
+        base_obs = build_obs_single(
+            state,
+            config,
+            agent_idx=controlled_agent,
+            max_ticks=resolved_max_ticks,
+            tables=params,
+            l0_only=drop_macro_obs,
+        )
         if controlled_mask_fn is not None:
             sampled = _resolve_controlled_mask_tensor(
                 controlled_mask_fn(k_mask, state, params, config),
@@ -262,7 +267,6 @@ def _make_reset_fn(
             state = state._replace(pickups=pickups)
         if gear_toggles:
             state = state._replace(gear=init_gear_state(resolved_batch, config.caps))
-        base_obs = slice_l0_obs(full_obs, config.caps) if drop_macro_obs else full_obs
         obs = _extract_commander_obs(
             base_obs,
             state,
@@ -401,10 +405,11 @@ def _make_single_step_fn(
             config,
             rules=active_rules,
             max_ticks=resolved_max_ticks,
+            obs_agent_idx=controlled_agent,
+            obs_l0_only=drop_macro_obs,
         )
-        base_obs = slice_l0_obs(out.obs, config.caps) if drop_macro_obs else out.obs
         ctrl_obs = _extract_commander_obs(
-            base_obs,
+            out.obs,
             next_state,
             controlled_agent=controlled_agent,
             controlled_mask=active_mask,
@@ -633,12 +638,13 @@ def _make_flat_env(
                 config,
                 rules=active_rules,
                 max_ticks=resolved_max_ticks,
+                obs_agent_idx=controlled_agent,
+                obs_l0_only=drop_macro_obs,
             )
             was_done = carry.done
             active = ~was_done
-            step_base_obs = slice_l0_obs(out.obs, config.caps) if drop_macro_obs else out.obs
             step_obs = _extract_commander_obs(
-                step_base_obs,
+                out.obs,
                 stepped_state,
                 controlled_agent=controlled_agent,
                 controlled_mask=active_mask,

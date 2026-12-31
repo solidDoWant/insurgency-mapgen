@@ -118,6 +118,7 @@ from mapgen.sim.core.step_obs import (
     _weapon_posture_obs_features,  # noqa: F401
     agent_enemy_weapon_props,
     build_obs,
+    build_obs_single,
     build_visible_enemy_set_obs,
     default_core_obs_min_std,
     enemy_launcher_props_for_tables,
@@ -379,8 +380,36 @@ def _step_optional_explosives(
     attacking_team: int,
     pickups: Any,
 ) -> ExplosivesStepOut:
-    """Run ``step_explosives`` when enabled on ``config``, or return zero outputs at trace time."""
-    if config.enable_explosives:
+    """Run ``step_explosives`` when enabled on ``config``, short-circuiting idle ticks via ``lax.cond``."""
+    batch_size, num_agents = agents.alive.shape
+
+    def _skip_explosives() -> ExplosivesStepOut:
+        zeros_ba_f32 = jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
+        zeros_ba_i32 = jnp.zeros((batch_size, num_agents), dtype=jnp.int32)
+        breakable_damage = (
+            None
+            if (not config.enable_explosives or tables.breakable_bounds is None)
+            else jnp.zeros((batch_size, int(tables.breakable_bounds.shape[-2])), dtype=jnp.float32)
+        )
+        return ExplosivesStepOut(
+            agents=agents,
+            perception=perception,
+            world=world,
+            blast_damage=zeros_ba_f32,
+            cache_damage=jnp.zeros((batch_size,), dtype=jnp.float32),
+            damage_dealt=zeros_ba_f32,
+            team_damage=zeros_ba_f32,
+            kills=zeros_ba_i32,
+            team_kills=zeros_ba_i32,
+            breakable_damage=breakable_damage,
+            pickups=pickups,
+            deployed_kind=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
+        )
+
+    if not config.enable_explosives:
+        return _skip_explosives()
+
+    def _run_explosives() -> ExplosivesStepOut:
         return step_explosives(
             k_expl,
             agents,
@@ -395,23 +424,20 @@ def _step_optional_explosives(
             pickups=pickups,
             enforce_all_stocks=True,
         )
-    batch_size, num_agents = agents.alive.shape
-    zeros_ba_f32 = jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
-    zeros_ba_i32 = jnp.zeros((batch_size, num_agents), dtype=jnp.int32)
-    return ExplosivesStepOut(
-        agents=agents,
-        perception=perception,
-        world=world,
-        blast_damage=zeros_ba_f32,
-        cache_damage=jnp.zeros((batch_size,), dtype=jnp.float32),
-        damage_dealt=zeros_ba_f32,
-        team_damage=zeros_ba_f32,
-        kills=zeros_ba_i32,
-        team_kills=zeros_ba_i32,
-        breakable_damage=None,
-        pickups=pickups,
-        deployed_kind=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
+
+    has_explosives_work = (
+        jnp.any(world.ordnance_active)
+        | jnp.any(world.smoke_active)
+        | jnp.any(world.smoke_ttl != jnp.int16(0))
+        | jnp.any(world.fire_active)
+        | jnp.any(world.fire_ttl != jnp.int16(0))
+        | jnp.any(agents.throw_busy_timer != jnp.float32(0.0))
+        | jnp.any(agents.cooking_kind != jnp.int8(0))
+        | jnp.any(agents.cooking_hold_ticks != jnp.int16(0))
+        | jnp.any(agents.cooking_underhand)
+        | jnp.any(ordnance_action.throw_kind > jnp.int8(0))
     )
+    return jax.lax.cond(has_explosives_work, _run_explosives, _skip_explosives)
 
 
 def _step_optional_world_subsystems(
@@ -496,14 +522,18 @@ def sim_step(
     max_ticks: int | jax.Array | None = None,
     extensions: tuple[PluginExtensionSpec, ...] = (),
     full_refresh_mask: jax.Array | None = None,
+    obs_agent_idx: int | None = None,
+    obs_l0_only: bool = False,
 ) -> tuple[SimState, StepOut]:
     """Advance all parallel lanes by one fused tick and return ``(next_state, StepOut)``.
 
-    Executes movement, perception, ballistics, explosives, and objectives in sequence
-    without ``while_loop``, ``lax.cond``, 64-bit arithmetic, or host callbacks. Lanes
-    whose ``objectives.outcome`` was already non-zero before the step remain frozen.
-    When ``extensions`` is empty, an exact zero-overhead fast path runs with no extra
-    extension buffers, RNG splits, or operations.
+    Executes movement, perception, ballistics, explosives (short-circuited via ``lax.cond``
+    when idle), and objectives in sequence without ``while_loop``, 64-bit arithmetic, or
+    host callbacks. Lanes whose ``objectives.outcome`` was already non-zero before the step
+    remain frozen. When ``extensions`` is empty, an exact zero-overhead fast path runs with
+    no extra extension buffers, RNG splits, or operations. When ``obs_agent_idx`` is set,
+    builds observations only for that observer (``float32[B, obs_dim]`` or ``l0_obs_dim``
+    when ``obs_l0_only=True``).
     """
     active_rules, resolved_max = _resolve_rules_and_max_ticks(rules, max_ticks)
     batch_size = int(state.tick.shape[0])
@@ -703,7 +733,19 @@ def sim_step(
 
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING
     truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
-    obs = _build_obs(next_state, config, max_ticks=resolved_max, tables=tables, fired=active_fired)
+    obs = (
+        build_obs_single(
+            next_state,
+            config,
+            agent_idx=obs_agent_idx,
+            max_ticks=resolved_max,
+            tables=tables,
+            fired=active_fired,
+            l0_only=obs_l0_only,
+        )
+        if obs_agent_idx is not None
+        else _build_obs(next_state, config, max_ticks=resolved_max, tables=tables, fired=active_fired)
+    )
     died_any = active_lane[:, None] & state.agents.active_mask & state.agents.alive & (~agents_post_combat.alive)
     all_deaths = jnp.maximum(
         jnp.where(active_lane[:, None], combat_out.deaths, jnp.int32(0)),
@@ -834,6 +876,7 @@ __all__ = [
     "advance_waypoint_state",
     "agent_enemy_weapon_props",
     "build_obs",
+    "build_obs_single",
     "build_visible_enemy_set_obs",
     "default_core_obs_min_std",
     "enemy_launcher_props_for_tables",

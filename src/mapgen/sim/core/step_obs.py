@@ -50,6 +50,7 @@ from mapgen.sim.core.step_actions import DEFAULT_GRENADE_CARRY_LIMITS
 from mapgen.sim.core.step_waypoints import (
     OBJECTIVE_OBS_DIM,
     _build_objective_waypoint_obs,
+    _build_objective_waypoint_obs_single,
     _ego_dir_and_dist,
     _objective_zone_obs_flags,
 )
@@ -1147,6 +1148,775 @@ def build_obs(
 _build_obs = build_obs
 
 
+def _sample_aim_obs_noise_deg_single(
+    state: SimState,
+    config: SimConfig,
+    *,
+    agent_idx: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Sample deterministic per-tick Gaussian aim-center & horizon pitch noise for one agent.
+
+    Preserves bit-exact parity with ``_sample_aim_obs_noise_deg(state, config)[...][:, agent_idx]``.
+    """
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+
+    vel_xy = agents.vel[:, agent_idx, :2].astype(jnp.float32)
+    horiz_speed = jnp.sqrt(jnp.maximum(jnp.sum(vel_xy * vel_xy, axis=-1), jnp.float32(0.0)))
+    move_frac = jnp.clip(
+        horiz_speed / jnp.float32(AIM_OBS_NOISE_MOVE_SPEED_REF),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+
+    if state.gear is not None:
+        laser_active = state.gear.has_laser[:, agent_idx].astype(jnp.bool_) & state.gear.laser_on[:, agent_idx].astype(
+            jnp.bool_
+        )
+    else:
+        laser_active = jnp.zeros((batch_size,), dtype=jnp.bool_)
+
+    hip_bare_std = jnp.float32(AIM_OBS_NOISE_HIP_BASE_DEG) + jnp.float32(AIM_OBS_NOISE_HIP_MOVE_DEG) * move_frac
+    hip_laser_std = jnp.float32(AIM_OBS_NOISE_LASER_BASE_DEG) + jnp.float32(AIM_OBS_NOISE_LASER_MOVE_DEG) * move_frac
+    hip_std = jnp.where(laser_active, hip_laser_std, hip_bare_std)
+    ads_std = jnp.float32(AIM_OBS_NOISE_ADS_BASE_DEG) + jnp.float32(AIM_OBS_NOISE_ADS_MOVE_DEG) * move_frac
+    sights_blend = jnp.clip(
+        agents.weapon.sights_up[:, agent_idx].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)
+    )
+
+    scale = jnp.float32(config.aim_obs_noise_scale)
+    aim_std_deg = (hip_std + sights_blend * (ads_std - hip_std)) * scale
+    self_pitch_std_deg = jnp.float32(AIM_OBS_NOISE_SELF_PITCH_DEG) * scale
+
+    def _sample_lane(lane_key: jax.Array, lane_tick: jax.Array) -> jax.Array:
+        k_obs = jax.random.fold_in(jax.random.fold_in(lane_key, jnp.int32(_AIM_OBS_NOISE_KEY_SALT)), lane_tick)
+        return jax.random.normal(k_obs, (num_agents, 3), dtype=jnp.float32)[agent_idx]
+
+    z = jax.vmap(_sample_lane)(state.rng_key, state.tick.astype(jnp.int32))
+    yaw_noise_deg = z[:, 0] * aim_std_deg
+    pitch_noise_deg = z[:, 1] * aim_std_deg
+    self_pitch_noise_deg = z[:, 2] * self_pitch_std_deg
+    return yaw_noise_deg, pitch_noise_deg, self_pitch_noise_deg
+
+
+def _sample_enemy_weapon_dropout_mask_single(
+    state: SimState,
+    *,
+    agent_idx: int,
+    num_slots: int,
+    prob: float,
+) -> jax.Array:
+    """Sample deterministic ``bool[B, K]`` weapon-blanking mask matching full ``[B, A, K][:, agent_idx, :]``."""
+    num_agents = int(state.agents.alive.shape[1])
+
+    def _sample_lane(lane_key: jax.Array, lane_tick: jax.Array) -> jax.Array:
+        k_drop = jax.random.fold_in(
+            jax.random.fold_in(lane_key, jnp.int32(_ENEMY_WEAPON_DROPOUT_KEY_SALT)),
+            lane_tick,
+        )
+        return jax.random.uniform(k_drop, (num_agents, num_slots), dtype=jnp.float32)[agent_idx] < jnp.float32(prob)
+
+    return jax.vmap(_sample_lane)(state.rng_key, state.tick.astype(jnp.int32))
+
+
+def _build_visible_enemy_obs_single(
+    state: SimState,
+    *,
+    agent_idx: int,
+    sight_1a: jax.Array,
+    enemy_pair_1a: jax.Array,
+    obs_pos: jax.Array,
+    dist_sq_a: jax.Array,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+    tables: SimStaticTables | None = None,
+    yaw_noise_deg: jax.Array | None = None,
+    pitch_noise_deg: jax.Array | None = None,
+    enemy_yaw_known: jax.Array | None = None,
+    weapon_unknown_prob: float = 0.0,
+) -> jax.Array:
+    """Build flattened ``float32[B, ENEMY_SET_DIM]`` padded enemy-set block for one observer."""
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    vis_enemy = sight_1a & enemy_pair_1a
+    masked_d2 = jnp.where(vis_enemy, dist_sq_a, jnp.float32(jnp.inf))
+    order = jnp.argsort(masked_d2, axis=-1).astype(jnp.int32)
+
+    k_take = min(ENEMY_SET_K, num_agents)
+    top_idx = order[:, :k_take]
+    present = jnp.take_along_axis(vis_enemy, top_idx, axis=-1)
+
+    target_pos = jnp.take_along_axis(agents.pos.astype(jnp.float32), top_idx[..., None], axis=1)
+    rel_diff = target_pos - obs_pos[:, None, :]
+    dir_fwd, dir_right, dir_up, dist, dist_xy = _ego_dir_and_dist(
+        rel_diff,
+        fwd_xy[:, None, :],
+        right_xy[:, None, :],
+    )
+
+    dist_norm = jnp.tanh(dist / jnp.float32(ENEMY_DIST_SCALE))
+    target_yaw_deg = jnp.rad2deg(jnp.arctan2(rel_diff[..., 1], rel_diff[..., 0]))
+    raw_yaw_err = target_yaw_deg - agents.yaw[:, agent_idx : agent_idx + 1].astype(jnp.float32)
+    if yaw_noise_deg is not None:
+        raw_yaw_err = raw_yaw_err + yaw_noise_deg[:, None].astype(jnp.float32)
+    yaw_err_norm = wrap_yaw(raw_yaw_err) / jnp.float32(180.0)
+
+    target_pitch_deg = jnp.rad2deg(jnp.arctan2(rel_diff[..., 2], jnp.maximum(dist_xy, jnp.float32(1e-4))))
+    raw_pitch_err = target_pitch_deg - agents.pitch[:, agent_idx : agent_idx + 1].astype(jnp.float32)
+    if pitch_noise_deg is not None:
+        raw_pitch_err = raw_pitch_err + pitch_noise_deg[:, None].astype(jnp.float32)
+    pitch_err_norm = jnp.clip(
+        raw_pitch_err / jnp.float32(90.0),
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    )
+
+    target_stance = jnp.take_along_axis(agents.stance.astype(jnp.float32), top_idx, axis=1)
+    stance_norm = target_stance / jnp.float32(2.0)
+
+    enemy_yaw_rad = jnp.deg2rad(jnp.take_along_axis(agents.yaw.astype(jnp.float32), top_idx, axis=1))
+    has_xy = dist_xy > jnp.float32(1e-4)
+    safe_xy = jnp.maximum(dist_xy, jnp.float32(1e-4))
+    dir_e2m_x = jnp.where(has_xy, -rel_diff[..., 0] / safe_xy, jnp.float32(0.0))
+    dir_e2m_y = jnp.where(has_xy, -rel_diff[..., 1] / safe_xy, jnp.float32(0.0))
+    facing_me_cos = jnp.clip(
+        jnp.cos(enemy_yaw_rad) * dir_e2m_x + jnp.sin(enemy_yaw_rad) * dir_e2m_y,
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    )
+    if enemy_yaw_known is not None:
+        facing_me_cos = jnp.where(
+            jnp.take_along_axis(enemy_yaw_known.astype(jnp.bool_), top_idx, axis=1),
+            facing_me_cos,
+            jnp.float32(0.0),
+        )
+
+    weapon_known_ba, weapon_props_ba = agent_enemy_weapon_props(state, tables)
+    weapon_known = jnp.take_along_axis(weapon_known_ba, top_idx, axis=1) & present
+    weapon_props = jnp.take_along_axis(weapon_props_ba, top_idx[..., None], axis=1)
+    if weapon_unknown_prob > 0.0:
+        blanked = _sample_enemy_weapon_dropout_mask_single(
+            state,
+            agent_idx=agent_idx,
+            num_slots=k_take,
+            prob=weapon_unknown_prob,
+        )
+        weapon_known = weapon_known & (~blanked)
+    weapon_props = jnp.where(weapon_known[..., None], weapon_props, jnp.float32(0.0))
+
+    geom_feats = jnp.stack(
+        [
+            present.astype(jnp.float32),
+            dir_fwd,
+            dir_right,
+            dir_up,
+            dist_norm,
+            yaw_err_norm,
+            pitch_err_norm,
+            stance_norm,
+            facing_me_cos,
+            weapon_known.astype(jnp.float32),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+    slot_feats = jnp.concatenate([geom_feats, weapon_props], axis=-1).astype(jnp.float32)
+    slot_feats = jnp.where(present[..., None], slot_feats, jnp.float32(0.0))
+    if k_take < ENEMY_SET_K:
+        slot_feats = jnp.pad(slot_feats, [(0, 0), (0, ENEMY_SET_K - k_take), (0, 0)])
+    return slot_feats.reshape((batch_size, ENEMY_SET_DIM))
+
+
+def _build_hearing_obs_single(
+    state: SimState,
+    config: SimConfig,
+    *,
+    agent_idx: int,
+    diff_a: jax.Array,
+    fired: jax.Array | None,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+) -> jax.Array:
+    """Build ``float32[B, HEARING_OBS_DIM]`` for the loudest enemy gunshot and footstep for one listener."""
+    agents = state.agents
+    batch_size = int(agents.alive.shape[0])
+    if not config.enable_sound_perception:
+        return jnp.zeros((batch_size, HEARING_OBS_DIM), dtype=jnp.float32)
+
+    obs_team = agents.team[:, agent_idx : agent_idx + 1]
+    is_enemy_active = (
+        (obs_team != agents.team) & (obs_team != TEAM_NONE) & (agents.team != TEAM_NONE) & agents.active_mask
+    )
+    hearing_scale = jnp.where(
+        state.perception.deaf_ticks[:, agent_idx] > jnp.int16(0),
+        jnp.clip(
+            state.perception.deaf_hearing_scale[:, agent_idx].astype(jnp.float32),
+            jnp.float32(0.0),
+            jnp.float32(1.0),
+        ),
+        jnp.float32(1.0),
+    )
+    listener_ok = agents.active_mask[:, agent_idx] & agents.alive[:, agent_idx] & (hearing_scale > jnp.float32(0.0))
+
+    dx = diff_a[..., 0]
+    dy = diff_a[..., 1]
+    dz = diff_a[..., 2]
+    dist_a = jnp.sqrt(jnp.maximum(dx * dx + dy * dy + dz * dz, jnp.float32(0.0)))
+    dist_xy_a = jnp.sqrt(jnp.maximum(dx * dx + dy * dy, jnp.float32(0.0)))
+    safe_xy = jnp.maximum(dist_xy_a, jnp.float32(1e-4))
+    has_xy = dist_xy_a > jnp.float32(1e-4)
+    ux_a = jnp.where(has_xy, dx / safe_xy, jnp.float32(0.0))
+    uy_a = jnp.where(has_xy, dy / safe_xy, jnp.float32(0.0))
+    dir_fwd_a = ux_a * fwd_xy[:, None, 0] + uy_a * fwd_xy[:, None, 1]
+    dir_right_a = ux_a * right_xy[:, None, 0] + uy_a * right_xy[:, None, 1]
+
+    recent_fire = agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0)
+    if fired is not None:
+        fired_mask = jnp.asarray(fired, dtype=jnp.bool_)
+        src_shooting = fired_mask | (agents.alive & recent_fire)
+    else:
+        src_shooting = agents.alive & recent_fire
+    shot_max_per_src = jnp.where(
+        agents.weapon.suppressed_weapon,
+        jnp.float32(GUNSHOT_MAX_DIST * GUNSHOT_SUPPRESSED_SCALE),
+        jnp.float32(GUNSHOT_MAX_DIST),
+    )
+    shot_raw = jnp.clip(
+        jnp.float32(1.0) - dist_a / jnp.maximum(shot_max_per_src * hearing_scale[:, None], jnp.float32(1.0)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    shot_valid = is_enemy_active & src_shooting & listener_ok[:, None]
+    shot_intensity_a = jnp.where(shot_valid, shot_raw, jnp.float32(0.0))
+    loudest_shot = jnp.argmax(shot_intensity_a, axis=-1).astype(jnp.int32)
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+    shot_int = shot_intensity_a[b_idx, loudest_shot]
+    has_shot = shot_int > jnp.float32(0.0)
+    shot_fwd = jnp.where(has_shot, dir_fwd_a[b_idx, loudest_shot], jnp.float32(0.0))
+    shot_right = jnp.where(has_shot, dir_right_a[b_idx, loudest_shot], jnp.float32(0.0))
+
+    vel_xy = agents.vel[..., :2].astype(jnp.float32)
+    horiz_speed = jnp.sqrt(jnp.maximum(jnp.sum(vel_xy * vel_xy, axis=-1), jnp.float32(0.0)))
+    src_stepping = agents.alive & agents.on_ground & (horiz_speed > jnp.float32(FOOTSTEP_MIN_SPEED))
+    eff_step_max = jnp.float32(FOOTSTEP_MAX_DIST) * hearing_scale[:, None]
+    step_lin = jnp.clip(
+        jnp.float32(1.0) - dist_a / jnp.maximum(eff_step_max, jnp.float32(1.0)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    step_raw = jnp.where(
+        dist_a < eff_step_max,
+        jnp.power(jnp.maximum(step_lin, jnp.float32(1e-6)), jnp.float32(FOOTSTEP_ATTEN_EXP)),
+        jnp.float32(0.0),
+    )
+    step_valid = is_enemy_active & src_stepping & listener_ok[:, None]
+    step_intensity_a = jnp.where(step_valid, step_raw, jnp.float32(0.0))
+    loudest_step = jnp.argmax(step_intensity_a, axis=-1).astype(jnp.int32)
+    step_int = step_intensity_a[b_idx, loudest_step]
+    has_step = step_int > jnp.float32(0.0)
+    step_fwd = jnp.where(has_step, dir_fwd_a[b_idx, loudest_step], jnp.float32(0.0))
+    step_right = jnp.where(has_step, dir_right_a[b_idx, loudest_step], jnp.float32(0.0))
+
+    return jnp.stack(
+        [shot_fwd, shot_right, shot_int, step_fwd, step_right, step_int],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
+def _build_weapon_obs_single(
+    state: SimState,
+    tables: SimStaticTables | None,
+    *,
+    agent_idx: int,
+) -> jax.Array:
+    """Build ``float32[B, WEAPON_OBS_DIM]`` normalized stat features for one agent's equipped weapon."""
+    wt = (
+        tables.weapon_tables
+        if (tables is not None and isinstance(tables.weapon_tables, BallisticsTables))
+        else default_ballistics_tables()
+    )
+    num_weapons = int(wt.clip_size.shape[0])
+    raw_wid = state.agents.weapon.weapon_id[:, agent_idx].astype(jnp.int32)
+    has_weapon = (raw_wid >= 0) & (raw_wid < num_weapons)
+    wid = jnp.clip(raw_wid, 0, max(0, num_weapons - 1))
+    feats = jnp.stack(
+        [
+            wt.base_damage[wid].astype(jnp.float32) / jnp.float32(100.0),
+            wt.fire_interval[wid].astype(jnp.float32),
+            wt.clip_size[wid].astype(jnp.float32) / jnp.float32(100.0),
+            wt.reload_time_tactical[wid].astype(jnp.float32) / jnp.float32(5.0),
+            wt.reload_time_dry[wid].astype(jnp.float32) / jnp.float32(5.0),
+            wt.spread_hip[wid].astype(jnp.float32) * jnp.float32(10.0),
+            wt.spread_ads[wid].astype(jnp.float32) * jnp.float32(100.0),
+            wt.recoil_pitch_per_shot[wid].astype(jnp.float32) / jnp.float32(5.0),
+            wt.falloff_start[wid].astype(jnp.float32) / jnp.float32(2500.0),
+            wt.falloff_end[wid].astype(jnp.float32) / jnp.float32(5000.0),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+    return jnp.where(has_weapon[..., None], feats, jnp.float32(0.0))
+
+
+def _build_teammate_obs_single(
+    state: SimState,
+    *,
+    agent_idx: int,
+    sight_1a: jax.Array,
+    obs_pos: jax.Array,
+    dist_sq_a: jax.Array,
+    fwd_xy: jax.Array,
+    right_xy: jax.Array,
+) -> jax.Array:
+    """Build ``float32[B, TEAMMATE_OBS_DIM]`` team status and nearest-3 visible teammates for one observer."""
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+
+    obs_team = agents.team[:, agent_idx : agent_idx + 1]
+    same_team = (obs_team == agents.team) & (obs_team != TEAM_NONE) & agents.active_mask
+    own_team_total = jnp.sum(same_team.astype(jnp.float32), axis=-1)
+    own_team_alive = jnp.sum((same_team & agents.alive).astype(jnp.float32), axis=-1)
+    own_team_alive_frac = jnp.clip(
+        own_team_alive / jnp.maximum(own_team_total, jnp.float32(1.0)),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+
+    not_self = jnp.arange(num_agents, dtype=jnp.int32)[None, :] != jnp.int32(agent_idx)
+    ally_pair = same_team & not_self & agents.alive
+    vis_ally = sight_1a & ally_pair
+    vis_allies = jnp.sum(vis_ally.astype(jnp.float32), axis=-1)
+    vis_allies_count_norm = jnp.tanh(vis_allies / jnp.float32(ENEMY_COUNT_TANH_SCALE))
+
+    masked_d2 = jnp.where(vis_ally, dist_sq_a, jnp.float32(jnp.inf))
+    order = jnp.argsort(masked_d2, axis=-1).astype(jnp.int32)
+
+    k_take = min(TEAMMATE_OBS_K, num_agents)
+    top_idx = order[:, :k_take]
+    present = jnp.take_along_axis(vis_ally, top_idx, axis=-1)
+
+    target_pos = jnp.take_along_axis(agents.pos.astype(jnp.float32), top_idx[..., None], axis=1)
+    rel_diff = target_pos - obs_pos[:, None, :]
+    dir_fwd, dir_right, dir_up, dist, _ = _ego_dir_and_dist(rel_diff, fwd_xy[:, None, :], right_xy[:, None, :])
+    range_denom = jnp.float32(max(float(MAX_RANGE), 1.0))
+    dist_norm = jnp.clip(dist / range_denom, jnp.float32(0.0), jnp.float32(1.0))
+
+    target_stance = jnp.take_along_axis(agents.stance.astype(jnp.float32), top_idx, axis=1)
+    stance_norm = target_stance / jnp.float32(2.0)
+
+    slot_feats = jnp.stack(
+        [present.astype(jnp.float32), dir_fwd, dir_right, dir_up, dist_norm, stance_norm],
+        axis=-1,
+    ).astype(jnp.float32)
+    slot_feats = jnp.where(present[..., None], slot_feats, jnp.float32(0.0))
+    if k_take < TEAMMATE_OBS_K:
+        slot_feats = jnp.pad(slot_feats, [(0, 0), (0, TEAMMATE_OBS_K - k_take), (0, 0)])
+    slot_flat = slot_feats.reshape((batch_size, TEAMMATE_OBS_K * 6))
+    return jnp.concatenate(
+        [own_team_alive_frac[..., None], vis_allies_count_norm[..., None], slot_flat],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
+def _weapon_posture_obs_features_single(
+    state: SimState,
+    tables: SimStaticTables | None,
+    *,
+    agent_idx: int,
+) -> tuple[
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
+    """Return weapon slot, reload, readiness, posture-lowering, and siderail scalar features for one agent."""
+    agents = state.agents
+    batch_size = int(agents.alive.shape[0])
+
+    has_other_slot = agents.weapon.other_slot_weapon_id[:, agent_idx] >= jnp.int32(0)
+    other_slot_ammo_norm = jnp.where(
+        has_other_slot,
+        agents.weapon.other_slot_clip[:, agent_idx].astype(jnp.float32) / jnp.float32(30.0),
+        jnp.float32(0.0),
+    )
+    is_reloading = agents.weapon.reload_kind[:, agent_idx] > jnp.int8(0)
+    reload_elapsed_norm = jnp.where(
+        is_reloading,
+        jnp.clip(
+            agents.weapon.reload_elapsed[:, agent_idx].astype(jnp.float32) / jnp.float32(10.0),
+            jnp.float32(0.0),
+            jnp.float32(1.0),
+        ),
+        jnp.float32(0.0),
+    )
+    weapon_ready_norm = jnp.where(
+        is_reloading,
+        jnp.float32(0.0),
+        jnp.clip(
+            jnp.maximum(
+                agents.weapon.draw_timer[:, agent_idx].astype(jnp.float32),
+                agents.weapon.fire_cooldown[:, agent_idx].astype(jnp.float32),
+            )
+            / jnp.float32(3.0),
+            jnp.float32(0.0),
+            jnp.float32(1.0),
+        ),
+    )
+
+    stance_i = agents.stance[:, agent_idx]
+    is_crawling = (stance_i == STANCE_PRONE) & (
+        (agents.motor.crawl_time[:, agent_idx] >= jnp.float32(CRAWL_LOWER_SECONDS))
+        | (agents.motor.weapon_ready_timer[:, agent_idx] > jnp.float32(0.0))
+    )
+    prone_floor_blocked = (stance_i == STANCE_PRONE) & (
+        agents.pitch[:, agent_idx].astype(jnp.float32) < jnp.float32(PRONE_FLOOR_BLOCK_PITCH_DEG)
+    )
+    gun_lowered = (
+        (agents.motor.weapon_ready_timer[:, agent_idx] > jnp.float32(0.0))
+        | (agents.weapon.draw_timer[:, agent_idx] > jnp.float32(0.0))
+        | agents.motor.wall_blocked[:, agent_idx]
+        | agents.on_ladder[:, agent_idx]
+        | (agents.motor.sprint_time[:, agent_idx] > jnp.float32(0.0))
+        | (~agents.on_ground[:, agent_idx])
+        | is_crawling
+        | prone_floor_blocked
+    )
+    wt = (
+        tables.weapon_tables
+        if (tables is not None and isinstance(tables.weapon_tables, BallisticsTables))
+        else default_ballistics_tables()
+    )
+    num_weapons = int(wt.clip_size.shape[0])
+    wid = jnp.clip(agents.weapon.weapon_id[:, agent_idx].astype(jnp.int32), 0, max(0, num_weapons - 1))
+    allow_crawl = (
+        jnp.zeros_like(wid, dtype=jnp.bool_)
+        if wt.can_reload_crawl is None
+        else wt.can_reload_crawl[wid].astype(jnp.bool_)
+    )
+    crawl_blocks_reload = is_crawling & (~allow_crawl)
+
+    if state.gear is not None:
+        has_light = state.gear.has_light[:, agent_idx].astype(jnp.float32)
+        has_laser = state.gear.has_laser[:, agent_idx].astype(jnp.float32)
+        siderail_on = (state.gear.light_on[:, agent_idx] | state.gear.laser_on[:, agent_idx]).astype(jnp.float32)
+    else:
+        has_light = jnp.zeros((batch_size,), dtype=jnp.float32)
+        has_laser = jnp.zeros((batch_size,), dtype=jnp.float32)
+        siderail_on = jnp.zeros((batch_size,), dtype=jnp.float32)
+
+    return (
+        has_other_slot,
+        other_slot_ammo_norm,
+        is_reloading,
+        reload_elapsed_norm,
+        weapon_ready_norm,
+        gun_lowered,
+        crawl_blocks_reload,
+        has_light,
+        has_laser,
+        siderail_on,
+    )
+
+
+def _build_macro_obs_single(
+    state: SimState,
+    config: SimConfig,
+    tables: SimStaticTables | None,
+    *,
+    agent_idx: int,
+) -> jax.Array:
+    """Build ``float32[B, MACRO_OBS_DIM]`` trailing team/objective/round channels for one agent."""
+    agents = state.agents
+    obj = state.objectives
+    team_i = agents.team[:, agent_idx]
+    team_code = jnp.where(
+        team_i == TEAM_SECURITY,
+        jnp.float32(1.0),
+        jnp.where(team_i == TEAM_INSURGENT, jnp.float32(-1.0), jnp.float32(0.0)),
+    )
+    in_capture_zone_ba, objective_contested_ba, is_cache_ba = _objective_zone_obs_flags(state, tables)
+    in_capture_zone = in_capture_zone_ba[:, agent_idx]
+    objective_contested = objective_contested_ba[:, agent_idx]
+    is_cache = is_cache_ba[:, agent_idx]
+    stage_b = obj.stage.astype(jnp.float32)
+    cap_b = obj.capture_progress.astype(jnp.float32)
+    cache_b = jnp.where(
+        is_cache,
+        obj.cache_health / jnp.float32(DEFAULT_INITIAL_CACHE_HEALTH),
+        jnp.float32(0.0),
+    )
+    ctr_b = obj.counterattack.astype(jnp.float32)
+    clock_sec = obj.counter_ticks.astype(jnp.float32) * jnp.float32(config.dt)
+    round_time_rem = jnp.where(
+        ~obj.counterattack,
+        jnp.clip(clock_sec / jnp.float32(900.0), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(0.0),
+    )
+    ctr_time_rem = jnp.where(
+        obj.counterattack,
+        jnp.clip(clock_sec / jnp.float32(120.0), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(0.0),
+    )
+    return jnp.stack(
+        [
+            team_code,
+            stage_b,
+            cap_b,
+            cache_b,
+            ctr_b,
+            round_time_rem,
+            ctr_time_rem,
+            in_capture_zone.astype(jnp.float32),
+            objective_contested.astype(jnp.float32),
+            is_cache.astype(jnp.float32),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
+def _build_cooking_and_ordnance_obs_single(
+    state: SimState,
+    config: SimConfig,
+    tables: SimStaticTables | None,
+    *,
+    agent_idx: int,
+    l0_only: bool,
+) -> tuple[jax.Array, jax.Array | None, jax.Array | None]:
+    """Build ``(cooking_obs[B, 2], ord_stock_obs[B, 7] | None, c4_active_obs[B, 1] | None)`` for one agent."""
+    agents = state.agents
+    et = (
+        tables.explosive_tables
+        if (tables is not None and isinstance(tables.explosive_tables, ExplosivesTables))
+        else default_explosives_tables()
+    )
+    fuse_max_idx = max(int(et.fuse_ticks.shape[0]) - 1, 0)
+    ck_i = agents.cooking_kind[:, agent_idx]
+    safe_ck = jnp.clip(ck_i.astype(jnp.int32), 0, fuse_max_idx)
+    max_cook_fuse = jnp.maximum(et.fuse_ticks[safe_ck].astype(jnp.float32), jnp.float32(1.0))
+    rem_cook_fuse = cooking_remaining_fuse_ticks(agents, et, config.dt)[:, agent_idx].astype(jnp.float32)
+    is_cooking = ck_i > jnp.int8(ORD_NONE)
+    cooking_obs = jnp.stack(
+        [
+            is_cooking.astype(jnp.float32),
+            jnp.where(
+                is_cooking,
+                jnp.clip(rem_cook_fuse / max_cook_fuse, jnp.float32(0.0), jnp.float32(1.0)),
+                jnp.float32(0.0),
+            ),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+    if l0_only:
+        return cooking_obs, None, None
+
+    ord_stock = agent_ordnance_stock(agents, state.pickups)[:, agent_idx, 2:NUM_ORD_KINDS].astype(jnp.float32)
+    ord_limits = jnp.asarray(
+        [max(DEFAULT_GRENADE_CARRY_LIMITS[k], 1) for k in range(2, NUM_ORD_KINDS)],
+        dtype=jnp.float32,
+    )
+    ord_stock_obs = jnp.clip(ord_stock / ord_limits[None, :], jnp.float32(0.0), jnp.float32(1.0))
+    c4_active_obs = has_active_own_c4(agents, state.world, max_range=C4_DETONATE_MAX_RANGE)[:, agent_idx].astype(
+        jnp.float32
+    )[..., None]
+    return cooking_obs, ord_stock_obs, c4_active_obs
+
+
+def build_obs_single(
+    state: SimState,
+    config: SimConfig,
+    *,
+    agent_idx: int = 0,
+    max_ticks: int | jax.Array,
+    tables: SimStaticTables | None = None,
+    fired: jax.Array | None = None,
+    enemy_yaw_known: jax.Array | None = None,
+    l0_only: bool = False,
+) -> jax.Array:
+    """Build a finite ``float32[B, obs_dim]`` (or ``l0_obs_dim`` when ``l0_only=True``) observation for one agent.
+
+    Avoids ``[B, A, A]`` pairwise work across all observers by computing only ``[B, A]``
+    relations for ``agent_idx``. Bit-exact with ``build_obs(state, config, ...)[:, agent_idx, :]``
+    (or ``slice_l0_obs(build_obs(...), config.caps)[:, agent_idx, :]`` when ``l0_only=True``).
+    """
+    del max_ticks
+    agents = state.agents
+    perc = state.perception
+    batch_size, num_agents = agents.alive.shape
+    if agent_idx < 0 or agent_idx >= num_agents:
+        raise ValueError(f"agent_idx must be in [0, {num_agents}), got {agent_idx}")
+
+    yaw_rad = jnp.deg2rad(agents.yaw[:, agent_idx].astype(jnp.float32))
+    sin_yaw = jnp.sin(yaw_rad)
+    cos_yaw = jnp.cos(yaw_rad)
+    fwd_xy = jnp.stack([cos_yaw, sin_yaw], axis=-1)
+    right_xy = jnp.stack([sin_yaw, -cos_yaw], axis=-1)
+
+    vel_xy = agents.vel[:, agent_idx, :2].astype(jnp.float32)
+    vel_fwd = jnp.clip(jnp.sum(vel_xy * fwd_xy, axis=-1) / jnp.float32(300.0), jnp.float32(-1.0), jnp.float32(1.0))
+    vel_right = jnp.clip(jnp.sum(vel_xy * right_xy, axis=-1) / jnp.float32(300.0), jnp.float32(-1.0), jnp.float32(1.0))
+    vel_up = jnp.clip(
+        agents.vel[:, agent_idx, 2].astype(jnp.float32) / jnp.float32(300.0), jnp.float32(-2.0), jnp.float32(2.0)
+    )
+
+    stam_denom = jnp.maximum(agents.motor.stamina_max[:, agent_idx], jnp.float32(1.0))
+
+    obs_team = agents.team[:, agent_idx : agent_idx + 1]
+    enemy_pair_1a = (
+        (obs_team != agents.team)
+        & (obs_team != TEAM_NONE)
+        & (agents.team != TEAM_NONE)
+        & agents.active_mask
+        & agents.alive
+    )
+    sight_1a = perc.sight_matrix[:, agent_idx, :]
+    vis_enemies = jnp.sum((sight_1a & enemy_pair_1a).astype(jnp.float32), axis=-1)
+    vis_enemies_count_norm = jnp.tanh(vis_enemies / jnp.float32(ENEMY_COUNT_TANH_SCALE))
+
+    (
+        has_other_slot,
+        other_slot_ammo_norm,
+        is_reloading,
+        reload_elapsed_norm,
+        weapon_ready_norm,
+        gun_lowered,
+        crawl_blocks_reload,
+        has_light,
+        has_laser,
+        siderail_on,
+    ) = _weapon_posture_obs_features_single(state, tables, agent_idx=agent_idx)
+
+    if config.aim_obs_noise_scale > 0.0:
+        yaw_noise_deg, pitch_noise_deg, self_pitch_noise_deg = _sample_aim_obs_noise_deg_single(
+            state, config, agent_idx=agent_idx
+        )
+        self_pitch_obs = jnp.clip(
+            agents.pitch[:, agent_idx].astype(jnp.float32) + self_pitch_noise_deg,
+            jnp.float32(-MAX_VIEW_PITCH),
+            jnp.float32(MAX_VIEW_PITCH),
+        ) / jnp.float32(90.0)
+    else:
+        yaw_noise_deg = None
+        pitch_noise_deg = None
+        self_pitch_obs = agents.pitch[:, agent_idx] / jnp.float32(90.0)
+
+    scalars = jnp.stack(
+        [
+            vel_fwd,
+            vel_right,
+            vel_up,
+            sin_yaw,
+            cos_yaw,
+            self_pitch_obs,
+            agents.stance[:, agent_idx].astype(jnp.float32) / jnp.float32(2.0),
+            agents.health[:, agent_idx] / jnp.float32(FULL_HEALTH),
+            agents.alive[:, agent_idx].astype(jnp.float32),
+            agents.stamina[:, agent_idx] / stam_denom,
+            agents.on_ground[:, agent_idx].astype(jnp.float32),
+            agents.on_ladder[:, agent_idx].astype(jnp.float32),
+            (agents.motor.stance_timer[:, agent_idx] > jnp.float32(0.0)).astype(jnp.float32),
+            agents.active_mask[:, agent_idx].astype(jnp.float32),
+            agents.motor.lean[:, agent_idx],
+            agents.motor.crouch_frac[:, agent_idx],
+            agents.weapon.sights_up[:, agent_idx],
+            agents.weapon.ammo_in_clip[:, agent_idx].astype(jnp.float32) / jnp.float32(30.0),
+            agents.weapon.ammo_reserve[:, agent_idx].astype(jnp.float32) / jnp.float32(120.0),
+            (agents.weapon.ammo_in_clip[:, agent_idx] <= jnp.int16(0)).astype(jnp.float32),
+            (agents.weapon.slot[:, agent_idx] > jnp.int8(0)).astype(jnp.float32),
+            has_other_slot.astype(jnp.float32),
+            other_slot_ammo_norm,
+            is_reloading.astype(jnp.float32),
+            reload_elapsed_norm,
+            weapon_ready_norm,
+            gun_lowered.astype(jnp.float32),
+            crawl_blocks_reload.astype(jnp.float32),
+            has_light,
+            has_laser,
+            siderail_on,
+            (perc.blind_ticks[:, agent_idx] > 0).astype(jnp.float32),
+            (perc.deaf_ticks[:, agent_idx] > 0).astype(jnp.float32),
+            perc.suppression[:, agent_idx] / jnp.float32(MAX_LEVEL),
+            vis_enemies_count_norm,
+            jnp.clip(
+                agents.frag_stock[:, agent_idx].astype(jnp.float32)
+                / jnp.float32(max(DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG], 1)),
+                jnp.float32(0.0),
+                jnp.float32(1.0),
+            ),
+            jnp.clip(
+                agents.throw_busy_timer[:, agent_idx].astype(jnp.float32) / jnp.float32(DEFAULT_THROW_BUSY_SECONDS),
+                jnp.float32(0.0),
+                jnp.float32(1.0),
+            ),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+    obs_pos = agents.pos[:, agent_idx, :].astype(jnp.float32)
+    diff_a = agents.pos.astype(jnp.float32) - obs_pos[:, None, :]
+    dist_sq_a = jnp.sum(diff_a * diff_a, axis=-1)
+
+    parts: list[jax.Array] = [scalars]
+    if config.caps.rays > 0:
+        parts.append(perc.ray_ring[:, agent_idx, :, :].reshape(batch_size, config.caps.rays * 3).astype(jnp.float32))
+
+    cooking_obs, ord_stock_obs, c4_active_obs = _build_cooking_and_ordnance_obs_single(
+        state, config, tables, agent_idx=agent_idx, l0_only=l0_only
+    )
+    parts.extend(
+        (
+            _build_visible_enemy_obs_single(
+                state,
+                agent_idx=agent_idx,
+                sight_1a=sight_1a,
+                enemy_pair_1a=enemy_pair_1a,
+                obs_pos=obs_pos,
+                dist_sq_a=dist_sq_a,
+                fwd_xy=fwd_xy,
+                right_xy=right_xy,
+                tables=tables,
+                yaw_noise_deg=yaw_noise_deg,
+                pitch_noise_deg=pitch_noise_deg,
+                enemy_yaw_known=enemy_yaw_known,
+                weapon_unknown_prob=config.enemy_weapon_unknown_prob,
+            ),
+            _build_objective_waypoint_obs_single(state, tables, agent_idx=agent_idx, fwd_xy=fwd_xy, right_xy=right_xy),
+            _build_hearing_obs_single(
+                state,
+                config,
+                agent_idx=agent_idx,
+                diff_a=diff_a,
+                fired=fired,
+                fwd_xy=fwd_xy,
+                right_xy=right_xy,
+            ),
+            _build_weapon_obs_single(state, tables, agent_idx=agent_idx),
+            _build_teammate_obs_single(
+                state,
+                agent_idx=agent_idx,
+                sight_1a=sight_1a,
+                obs_pos=obs_pos,
+                dist_sq_a=dist_sq_a,
+                fwd_xy=fwd_xy,
+                right_xy=right_xy,
+            ),
+            jnp.zeros((batch_size, ENEMY_LIGHT_SPOT_DIM), dtype=jnp.float32),
+            cooking_obs,
+        )
+    )
+    if not l0_only and ord_stock_obs is not None and c4_active_obs is not None:
+        parts.extend(
+            (ord_stock_obs, c4_active_obs, _build_macro_obs_single(state, config, tables, agent_idx=agent_idx))
+        )
+
+    obs = jnp.concatenate(parts, axis=-1)
+    obs = jnp.where(agents.active_mask[:, agent_idx : agent_idx + 1], obs, jnp.float32(0.0))
+    return jnp.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0).astype(jnp.float32)
+
+
 __all__ = [
     "AIM_OBS_NOISE_ADS_BASE_DEG",
     "AIM_OBS_NOISE_ADS_MOVE_DEG",
@@ -1199,6 +1969,7 @@ __all__ = [
     "WEAPON_OBS_DIM",
     "agent_enemy_weapon_props",
     "build_obs",
+    "build_obs_single",
     "build_visible_enemy_set_obs",
     "default_core_obs_min_std",
     "enemy_launcher_props_for_tables",
