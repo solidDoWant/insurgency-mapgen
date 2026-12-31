@@ -661,6 +661,27 @@ def test_the_slot_and_the_light_orders_go_to_the_gun_that_has_them(spec: MapSpec
     assert orders(-1.0, -1.0)[1][1] is False
 
 
+def test_a_held_melee_weapon_has_its_own_slot(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    me = reports(situation, spec)[0]
+    first = CarriedGun("weapon_m4a1", GunCount(9, 3, 30, False), place=0)
+    second = CarriedGun("weapon_m9", GunCount(15, 2, 15, False), place=1)
+    gun_out = replace(me, gun=first.count, guns=(replace(first, held=True), second), melee="carried")
+    knife_out = replace(me, gun=None, guns=(first, second), melee="held")
+    vectors = np.asarray(input_vectors([gun_out, replace(gun_out, melee=None), knife_out], TEAM_SECURITY, spec, model))
+    at = [f.name for f in core_inputs(RAYS) for _ in range(f.width)].index("active_slot")
+    assert vectors[0].tolist() == vectors[1].tolist()
+    assert vectors[0][at] == 0.0
+    assert vectors[2][at] == 1.0
+    # The weapon and its rounds stay those of the first gun, as in core.
+    assert np.delete(vectors[2], at).tolist() == np.delete(vectors[0], at).tolist()
+    # A model of an older layout reads the request as before.
+    old = replace(
+        model, policy=model.policy._replace(meta={**model.policy.meta, "extra_meta": {"obs_layout_version": 7}})
+    )
+    without = input_vectors([replace(knife_out, melee=None)], TEAM_SECURITY, spec, old)
+    assert np.asarray(input_vectors([knife_out], TEAM_SECURITY, spec, old)).tolist() == np.asarray(without).tolist()
+
+
 def test_a_flash_hides_the_enemies_as_often_as_in_core(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
     seen = reports(situation, spec)[0]
 

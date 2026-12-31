@@ -391,7 +391,8 @@ The plugin sends this document. `schema_version` is the version of the wire form
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
    "health": 100, "team_alive": 6, "team_size": 8, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
    "guns": [{"weapon": "weapon_m4a1", "place": 0, "under_barrel": false, "held": true, "pellets": 1, "rounds": 29, ...}],
-  "enemies": [{"id": 4, "position": [x, y, z], "stance": 1, "yaw": -90.0, "weapon": "weapon_ak74"}], "allies": [],
+  "melee": "carried",
+   "enemies": [{"id": 4, "position": [x, y, z], "stance": 1, "yaw": -90.0, "weapon": "weapon_ak74", "melee": false}], "allies": [],
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false,
     "counterattack": false, "cache_health": 1.0, "is_cache": false, "round_left": 412.5, "counterattack_left": 0.0},
    "body": {"velocity": [x, y, z], "stance": 0, "on_ground": true, "stamina": 1.0, "lean": 0.0,
@@ -427,6 +428,7 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
   - `under_barrel`: `true` for a launcher under the barrel of another gun. The game holds it as a weapon of its own.
   - `held`: `true` for the gun in the hands.
   - `pellets`: how many pellets one round of the loaded ammunition has. A bullet has 1. If the value is missing, the brain takes 1.
+- `melee` tells of the weapon in the melee slot of the game: `"none"` without one, `"held"` in the hands, and `"carried"` otherwise. The plugin finds it by its slot, not by its name. Without the field, the brain does not know it. A model of input layout 8 reads a held melee weapon as slot 2 of core. Its weapon and rounds stay those of the gun at place 0. Older layouts do not read the field.
 
   Knives and grenades are not in the list. An empty list means that the puppet holds no gun. If the field is missing, the brain orders no change of the gun by itself. With an enemy in sight, a scripted puppet takes the first gun of the list that has a round. The rule is `mapgen.sim.policy.gun_to_take`, the same as for the bots of the simulator. So a puppet with a dry gun and no spare takes its second gun.
 - `body` is what the game says of the puppet's own body (`mapgen_body.inc`), in the units of the simulator. The game's
@@ -479,6 +481,7 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
     torso and the gun turn with it. The legs can point elsewhere, so it is not the yaw of the body. For a puppet, it has
     the aim offset in it, which the plugin takes out of the puppet's own `view`.
   - `weapon`: the classname of the weapon that the game holds as active, as `guns[].weapon` has it. It can also be a knife,
+  - `melee`: `true` when that weapon is the one of its melee slot. It comes with `weapon`.
     a grenade or a charge. A launcher under a barrel has its own classname while it is in use. During a draw or a
     holster, it is the value of the game, which changes at one moment of the change. The field is not there while a player
     holds no weapon.

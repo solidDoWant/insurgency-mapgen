@@ -86,6 +86,22 @@ def _check_version(document: Mapping[str, object], where: str) -> None:
         raise PolicyFormatError(f"{where}: schema_version must be {SCHEMA_VERSION}")
 
 
+# `Observation.melee`: no weapon in the melee slot, one that is not in the hands, or one in the hands.
+MELEE: Final = ("none", "carried", "held")
+
+
+def _melee(value: object, where: str) -> str:
+    if value not in MELEE:
+        raise PolicyFormatError(f"{where}: expected one of {', '.join(MELEE)}")
+    return str(value)
+
+
+def _bool(value: object, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise PolicyFormatError(f"{where}: expected a boolean")
+    return value
+
+
 def _stance(value: object, where: str) -> int | None:
     if value is None:
         return None
@@ -103,9 +119,10 @@ class Contact:
     stance: int | None = None  # 0 standing, 1 crouched, 2 prone; None where the world does not tell it
     yaw: float | None = None  # view yaw in degrees, as `Observation.view`; None where the world does not tell it
     weapon: str | None = None  # classname of the weapon in the hands; None without one or where the world does not tell
+    melee: bool | None = None  # the weapon in the hands is that of its melee slot; None where the world does not tell
 
     def to_dict(self) -> dict[str, object]:
-        optional = {"stance": self.stance, "yaw": self.yaw, "weapon": self.weapon}
+        optional = {"stance": self.stance, "yaw": self.yaw, "weapon": self.weapon, "melee": self.melee}
         known = {key: value for key, value in optional.items() if value is not None}
         return {"id": self.id, "position": list(self.position), **known}
 
@@ -118,6 +135,7 @@ class Contact:
             stance=_stance(d.get("stance"), f"{where}.stance"),
             yaw=None if d.get("yaw") is None else _number(d.get("yaw"), f"{where}.yaw"),
             weapon=None if d.get("weapon") is None else _str(d.get("weapon"), f"{where}.weapon"),
+            melee=_optional(d.get("melee"), f"{where}.melee", _bool),
         )
 
 
@@ -481,6 +499,8 @@ class Observation:
     gun: GunCount | None = None  # None where the world does not count the rounds, or with no gun in the hands
     guns: tuple[CarriedGun, ...] | None = None  # None where the world does not list them
     body: BodyState | None = None  # None where the world tells nothing of it
+    # The weapon of the melee slot, one of `MELEE`. None where the world does not tell.
+    melee: str | None = None
     # What the enemies do that can be heard, None where the world tells no sounds. Not in the JSON form: a request holds
     # one list for all its players.
     sounds: tuple[Sound, ...] | None = None
@@ -488,11 +508,12 @@ class Observation:
     team_size: int | None = None  # the players of its team, living and dead, itself too; None as above
 
     def to_dict(self) -> dict[str, object]:
-        """The JSON form. `gun`, `guns`, `body`, `team_alive` and `team_size` appear only when they are known."""
+        """The JSON form. `gun`, `guns`, `melee`, `body` and the team counts appear only when they are known."""
         return {
             **({} if self.body is None else {"body": self.body.to_dict()}),
             **({} if self.gun is None else {"gun": self.gun.to_dict()}),
             **({} if self.guns is None else {"guns": [g.to_dict() for g in self.guns]}),
+            **({} if self.melee is None else {"melee": self.melee}),
             **({} if self.team_alive is None else {"team_alive": self.team_alive}),
             **({} if self.team_size is None else {"team_size": self.team_size}),
             "allies": [c.to_dict() for c in self.allies],
@@ -538,6 +559,7 @@ class Observation:
             guns=None
             if d.get("guns") is None
             else tuple(CarriedGun.from_dict(g, f"{where}.guns") for g in _list(d["guns"], f"{where}.guns")),
+            melee=_optional(d.get("melee"), f"{where}.melee", _melee),
             body=None if d.get("body") is None else BodyState.from_dict(d["body"], f"{where}.body"),
             team_alive=_optional(d.get("team_alive"), f"{where}.team_alive", _count),
             team_size=_optional(d.get("team_size"), f"{where}.team_size", _count),

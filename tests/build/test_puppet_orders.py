@@ -789,6 +789,15 @@ def test_the_guns_that_a_puppet_holds_reach_the_brain() -> None:
     assert read_request(old, lambda position: 0).observations[0].guns is None
 
 
+def test_the_melee_weapon_reaches_the_brain() -> None:
+    seen = replace(SEEN, melee="held", enemies=(Contact(4, (1.0, 2.0, 3.0), melee=True),))
+    body = write_request(PuppetStep(ATTACK, 0.1, (seen, SEEN)))
+    held, unknown = read_request(body, lambda position: 0).observations
+    assert (held.melee, held.enemies[0].melee) == ("held", True)
+    assert unknown.melee is None
+    assert "melee" not in json.loads(body)["observations"][1]
+
+
 def test_a_gun_of_a_plugin_that_tells_no_pellets_fires_bullets() -> None:
     document = json.loads(write_request(PuppetStep(ATTACK, 0.1, (replace(SEEN, guns=(_gun(0, 5, 0),)),))))
     del document["observations"][0]["guns"][0]["pellets"]

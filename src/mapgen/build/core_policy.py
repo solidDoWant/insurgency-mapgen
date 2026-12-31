@@ -346,6 +346,18 @@ def _gun_slots(o: Observation) -> tuple[int, CarriedGun | None, CarriedGun | Non
     return int(second is not None and second.held), guns.get(0), second
 
 
+# Core's slot of the melee weapon. Layout 8 has a value of its own for it.
+KNIFE_SLOT: Final = 2
+
+
+def _behind_melee(o: Observation) -> Observation:
+    """With the melee weapon in the hands, core's weapon and its rounds stay those of the first gun."""
+    first = next((g for g in o.guns or () if g.place == 0 and not g.under_barrel), None)
+    if o.melee != "held" or first is None:
+        return o
+    return replace(o, gun=first.count, guns=tuple(replace(g, held=g is first) for g in o.guns or ()))
+
+
 def _report(o: Observation, name: str) -> Any:  # noqa: PLR0911
     """What the plugin says of a `reported` input, or None."""
     if name in OF_THE_OBJECTIVE:
@@ -1256,6 +1268,7 @@ class _Known(NamedTuple):
     stance: npt.NDArray[np.int8]  # rows x ROW: of those that it sees
     enemy_yaw: npt.NDArray[np.float32]  # rows x ROW: facing yaw of visible enemies when reported
     enemy_yaw_known: npt.NDArray[np.bool_]  # rows x ROW: True when contact.yaw was reported
+    enemy_slot: npt.NDArray[np.int8]  # rows x ROW: KNIFE_SLOT of an enemy with its melee weapon out, else 0
     enemy_weapon: npt.NDArray[np.int32]  # rows x ROW: weapon_id of visible enemies (-1 when unknown)
     yaw: npt.NDArray[np.float32]
     pitch: npt.NDArray[np.float32]  # up
@@ -1284,7 +1297,7 @@ def _reports(observations: Sequence[Observation]) -> dict[str, npt.NDArray[Any]]
     return values
 
 
-def _known(
+def _known(  # noqa: PLR0915
     observations: Sequence[Observation],
     origin: npt.NDArray[np.float64],
     dt: float,
@@ -1292,8 +1305,15 @@ def _known(
     intervals: npt.NDArray[np.float32],
     *,
     hands: npt.NDArray[np.int16] | None = None,
+    melee: bool = False,
 ) -> _Known:
+    """`melee`: the model's inputs know the melee slot."""
     rows = len(observations)
+    body = _reports(observations)
+    enemy_slot = np.zeros((rows, ROW), np.int8)
+    if melee:
+        body["active_slot"][[o.melee == "held" for o in observations]] = KNIFE_SLOT
+        observations = [_behind_melee(o) for o in observations]
     position = np.zeros((rows, ROW, 3), np.float32)
     used, dead, zone_marker, seen, shooting, silenced = (np.zeros((rows, ROW), np.bool_) for _ in range(6))
     speed = np.zeros((rows, ROW), np.float32)
@@ -1313,6 +1333,8 @@ def _known(
             if c.yaw is not None:
                 enemy_yaw[row, slot_i] = float(c.yaw)
                 enemy_yaw_known[row, slot_i] = True
+            if melee and c.melee:
+                enemy_slot[row, slot_i] = KNIFE_SLOT
             if c.weapon is not None:
                 if c.weapon in w_ids:
                     enemy_weapon[row, slot_i] = w_ids[c.weapon]
@@ -1368,7 +1390,8 @@ def _known(
         capture_progress=np.asarray(
             [0.0 if o.objective is None else o.objective.captured_fraction for o in observations], np.float32
         ),
-        body=_reports(observations),
+        body=body,
+        enemy_slot=enemy_slot,
         # A round of the training ends at its last tick, so the model never saw a later time.
         tick=np.asarray([min(round(o.time / dt), last) for o in observations], np.int32),
     )
@@ -1456,7 +1479,7 @@ def _core_state(
             ammo_reserve=mine(known.spare_rounds, a.weapon.ammo_reserve),
             reload_kind=mine(known.reloading, a.weapon.reload_kind),
             reload_elapsed=mine(body["reload_elapsed"] * RELOAD_SECONDS, a.weapon.reload_elapsed),
-            slot=mine(body["active_slot"], a.weapon.slot),
+            slot=mine(body["active_slot"], jnp.asarray(known.enemy_slot, a.weapon.slot.dtype)),
             # Core only asks whether it is a weapon.
             other_slot_weapon_id=mine(body["has_other_slot"] - 1, a.weapon.other_slot_weapon_id),
             other_slot_clip=mine(jnp.round(body["other_slot_ammo"] * OTHER_CLIP), a.weapon.other_slot_clip),
@@ -1731,6 +1754,7 @@ def live_enemy_set_slots(
             model.dt,
             max_ticks,
             np.asarray(spec.tables.weapon_tables.fire_interval),
+            melee=_model_obs_layout_version(model) == OBS_LAYOUT_VERSION,
         ),
         spec.tables,
         team=team,
@@ -1765,6 +1789,7 @@ def input_vectors(
             max_ticks,
             np.asarray(spec.tables.weapon_tables.fire_interval),
             hands=hands,
+            melee=_model_obs_layout_version(model) == OBS_LAYOUT_VERSION,
         ),
         spec.tables,
         wp,
