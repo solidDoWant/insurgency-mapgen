@@ -112,7 +112,10 @@ def test_the_simulator_keeps_its_programs_in_the_store_that_processes_can_share(
     assert compilation_cache.LRUCache is ProgramStore
 
 
-def test_a_program_is_read_whole_or_not_at_all_while_it_is_written(tmp_path: Path) -> None:
+def test_a_program_is_read_whole_or_not_at_all_while_it_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MAPGEN_JAX_CACHE_S3_DISABLE", "1")
     value = os.urandom(4_000_000)
     stores = [ProgramStore(str(tmp_path), max_size=-1) for _ in range(4)]
     seen: list[bytes | None] = []
@@ -137,6 +140,7 @@ def test_a_program_is_read_whole_or_not_at_all_while_it_is_written(tmp_path: Pat
 
 
 def test_a_write_that_is_stopped_leaves_no_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAPGEN_JAX_CACHE_S3_DISABLE", "1")
     store = ProgramStore(str(tmp_path), max_size=-1)
 
     def stopped(self: Path, target: Path) -> None:
@@ -151,7 +155,8 @@ def test_a_write_that_is_stopped_leaves_no_program(tmp_path: Path, monkeypatch: 
     assert store.get("a") == b"whole"
 
 
-def test_pruning_drops_what_was_not_used_for_the_longest_time(tmp_path: Path) -> None:
+def test_pruning_drops_what_was_not_used_for_the_longest_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAPGEN_JAX_CACHE_S3_DISABLE", "1")
     store = ProgramStore(str(tmp_path), max_size=-1)
     for age, name in enumerate(("new", "middle", "old", "oldest")):
         store.put(name, b"x" * 100)
