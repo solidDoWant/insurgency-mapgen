@@ -1253,6 +1253,10 @@ void AddContacts(JSONObject observation, int puppet)
         {
             contact.SetString("weapon", name);
         }
+        if (weapon > 0)
+        {
+            contact.SetBool("melee", weapon == GetPlayerWeaponSlot(other, ORDER_SLOT_MELEE));
+        }
         if (team == PuppetTeam(puppet))
         {
             allies.Push(contact);
@@ -1389,6 +1393,14 @@ void AddGuns(JSONObject observation, int client)
     delete guns;
 }
 
+// The weapon of the melee slot: "none" without one, "held" in the hands, else "carried".
+void AddMelee(JSONObject observation, int client)
+{
+    int weapon = GetPlayerWeaponSlot(client, ORDER_SLOT_MELEE);
+    observation.SetString("melee", weapon == -1 ? "none"
+        : weapon == GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") ? "held" : "carried");
+}
+
 JSONObject Observe(int client, float t)
 {
     JSONObject observation = new JSONObject();
@@ -1413,6 +1425,7 @@ JSONObject Observe(int client, float t)
     observation.SetInt("team_size", g_bodySize[PuppetTeam(client)]);
     AddGun(observation, client);
     AddGuns(observation, client);
+    AddMelee(observation, client);
     AddBody(observation, client);
     char throwing[16];
     if (ThrowStateName(client, throwing, sizeof(throwing)))
