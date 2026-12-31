@@ -549,6 +549,10 @@ class SimStaticTables(NamedTuple):
     # Optional precomputed bit-packed multi-floor ray grid: int32[W, H, L_pad] (power-of-2 L_pad),
     # packing (floor_i16, free_i16) at 0.25u fixed-point into one coalesced cache-line load per cell.
     hull_ray_packed: jax.Array | None = None
+    # Optional uniform 2D spatial grid of K nearest nav area indices per cell: int32[G, G, K] or
+    # [B, G, G, K], paired with area_grid_meta float32[3] or [B, 3] = (min_x, min_y, inv_cell_size).
+    area_grid: jax.Array | None = None
+    area_grid_meta: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)
