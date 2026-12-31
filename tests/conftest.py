@@ -207,7 +207,7 @@ def free_compiled_loops() -> Iterator[None]:
 # of the module. Modules of many tests that each compile their own loops (parametrized policies, stages, maps) grew a
 # CI stage's single test process from 0.6 GiB to over 4 GiB before the module ended. 0 turns it off.
 RELEASE_ENV = "MAPGEN_TEST_RELEASE_OVER_MIB"
-DEFAULT_RELEASE_OVER_MIB = 3072
+DEFAULT_RELEASE_OVER_MIB = 2048
 
 _log = logging.getLogger(__name__)
 

@@ -1560,6 +1560,11 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
             view = seen;
         }
         fire = false;
+        if (ThrowLoads(client) && GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE)
+        {
+            dx = 0.0;
+            dy = 0.0;
+        }
     }
     else if (throwing)
     {

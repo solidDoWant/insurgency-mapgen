@@ -617,7 +617,10 @@ def test_a_puppet_of_a_model_walks_during_its_throw_and_lets_go_on_the_line() ->
     drive = (SOURCEMOD / "mapgen_drive.inc").read_text()
     walks = drive[drive.index("    if (walks)\n") : drive.index("    else if (throwing)\n")]
     assert walks.index("if (ThrowAims(client))") < walks.index("view = seen;") < walks.index("fire = false;")
-    assert "dx" not in walks
+    # It stands only for a launcher that takes its round while prone.
+    assert walks.count("dx = 0.0;") == 1 == walks.count("dy = 0.0;")
+    still = 'ThrowLoads(client) && GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE'
+    assert walks.index(f"if ({still})") < walks.index("dx = 0.0;")
     # The game refuses a throw in a sprint. The aim key and the bipod key are other throws.
     keys = drive[drive.index("bool walks = throwing && ThrowWalks(client);") :]
     run = keys.index("OrderRunButtons(client")
@@ -625,6 +628,14 @@ def test_a_puppet_of_a_model_walks_during_its_throw_and_lets_go_on_the_line() ->
     aim = keys.index("OrderBipodKey(client)")
     assert "if (!throwing)\n" in keys[aim - 60 : aim]
     assert "!prone && (!throwing || walks)" in keys
+
+
+def test_a_prone_puppet_lies_still_while_its_launcher_takes_a_round() -> None:
+    # The game starts no reload of a player who crawls.
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    loads = source[source.index("bool ThrowLoads(") : source.index("bool ThrowClear(")]
+    assert "g_throwKind[client] != THROW_LAUNCHER" in loads
+    assert "MeasureClip(weapon) == 0 && SpareMagazines(client, weapon) > 0" in loads
 
 
 def test_the_plugin_reports_the_frags_and_the_rest_of_the_throw() -> None:
