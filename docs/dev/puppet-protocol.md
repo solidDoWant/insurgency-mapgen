@@ -654,10 +654,12 @@ ways on the same situation. All other inputs must be equal. `CORE_OUTPUTS` names
 
 The guns come from `guns`. The `place` of a gun is its slot in core: 0 or 1. A gun alone has place 0, also a pistol. A
 second gun of one weapon slot and a launcher under a barrel are not the other gun of the model. With one of them, a knife
-or a grenade in the hands, the model reads slot 0. The other gun is then the one at place 1.
+or a grenade in the hands, the model reads slot 0. The other gun is then the one at place 1. A model of input layout 8 or
+later reads a held melee weapon as a slot of its own.
 
 The output `switch_slot` orders the `place` of that gun as `weapon_place`. If the puppet lacks that gun or holds it,
-there is no order. Without `has_light`, the output `light_on` gives no `siderail` order. On a gun without a flashlight, the same key
+there is no order. From action layout 4 on, the model can also choose the melee weapon, which is the order `knife`. A
+later choice of a gun takes that gun out with `weapon_place`. Without `has_light`, the output `light_on` gives no `siderail` order. On a gun without a flashlight, the same key
 switches a laser or takes out a launcher.
 
 Of the `allies`, the model sees those that core shows: in the view cone and the sight range, and none while a flash
