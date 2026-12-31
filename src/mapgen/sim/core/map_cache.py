@@ -44,6 +44,7 @@ from mapgen.sim.core.map_bridge import (
     map_spec_from_simmap,
     resolve_weapon_stats_doc,
 )
+from mapgen.sim.core.map_bridge_weapons import DEFAULT_WEAPON_SWITCH_PATH
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
     DEFAULT_AGENTS,
@@ -61,7 +62,7 @@ from mapgen.sim.map import (
     source_stamp_path,
 )
 
-MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 14
+MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 15
 MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
 MAPSPEC_NPZ_SUFFIX: Final[str] = ".mapspec.npz"
 MAPSPEC_META_SUFFIX: Final[str] = ".mapspec.json"
@@ -164,6 +165,14 @@ def _weapon_stats_digest(weapon_stats_doc: Mapping[str, Any] | object | None) ->
     return hashlib.sha256(payload).hexdigest()
 
 
+def _weapon_switch_digest(path: Path | None = None) -> str:
+    """Compute a deterministic SHA-256 digest of the committed ``weapon_switch.json`` table."""
+    target = DEFAULT_WEAPON_SWITCH_PATH if path is None else path
+    if not target.is_file():
+        return "none"
+    return hashlib.sha256(target.read_bytes()).hexdigest()
+
+
 def _source_map_stem(map_path: Path) -> str:
     """Return the logical map stem for a ``*.simmap.json`` path."""
     name = map_path.name
@@ -234,6 +243,7 @@ def map_spec_cache_key(
         "num_rays": int(num_rays),
         "enable_rays": bool(enable_rays),
         "weapon_stats_digest": _weapon_stats_digest(weapon_stats_doc),
+        "weapon_switch_digest": _weapon_switch_digest(),
     }
     raw = json.dumps(key_doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()

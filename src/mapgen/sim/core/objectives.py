@@ -500,6 +500,34 @@ def _respawn_other_slot_ammo(
     return respawn_other_clip, respawn_other_reserve, respawn_other_spares
 
 
+def _respawn_primary_slot(
+    agents: AgentState,
+    do_respawn: jax.Array,
+    tables: SimStaticTables,
+    resupply_clip: int,
+) -> tuple[AgentState, jax.Array, jax.Array, jax.Array]:
+    """Return agents restored to slot 0 (primary weapon in hand) on respawn plus reload metadata."""
+    swap_to_primary = (
+        do_respawn & (agents.weapon.slot == jnp.int8(1)) & (agents.weapon.other_slot_weapon_id >= jnp.int32(0))
+    )
+    respawn_slot = jnp.where(do_respawn, jnp.int8(0), agents.weapon.slot).astype(jnp.int8)
+    respawn_wid = jnp.where(swap_to_primary, agents.weapon.other_slot_weapon_id, agents.weapon.weapon_id).astype(
+        jnp.int32
+    )
+    respawn_other_wid = jnp.where(swap_to_primary, agents.weapon.weapon_id, agents.weapon.other_slot_weapon_id).astype(
+        jnp.int32
+    )
+    agents_for_refill = agents._replace(
+        weapon=agents.weapon._replace(
+            slot=respawn_slot,
+            weapon_id=respawn_wid,
+            other_slot_weapon_id=respawn_other_wid,
+        )
+    )
+    clip_cap, is_single_round, base_spread = _weapon_reload_meta(agents_for_refill, tables, resupply_clip)
+    return agents_for_refill, clip_cap, is_single_round, base_spread
+
+
 def _apply_capture_heal_and_respawn(
     agents: AgentState,
     tables: SimStaticTables,
@@ -540,7 +568,9 @@ def _apply_capture_heal_and_respawn(
         jnp.where(do_respawn, jnp.bool_(False), agents.on_ladder),
     )
 
-    clip_cap, is_single_round, base_spread = _weapon_reload_meta(agents, tables, rules.resupply_clip)
+    agents_for_refill, clip_cap, is_single_round, base_spread = _respawn_primary_slot(
+        agents, do_respawn, tables, rules.resupply_clip
+    )
     respawn_clip = jnp.where(do_respawn, clip_cap, agents.weapon.ammo_in_clip)
     raw_respawn_reserve = jnp.where(do_respawn, jnp.int16(rules.resupply_reserve), agents.weapon.ammo_reserve)
     fresh_respawn_spares = init_spare_mags(
@@ -563,12 +593,15 @@ def _apply_capture_heal_and_respawn(
         raw_respawn_reserve,
     )
     respawn_other_clip, respawn_other_reserve, respawn_other_spares = _respawn_other_slot_ammo(
-        agents,
+        agents_for_refill,
         tables,
         do_respawn=do_respawn,
         resupply_clip=rules.resupply_clip,
     )
     respawn_weapon = agents.weapon._replace(
+        slot=agents_for_refill.weapon.slot,
+        weapon_id=agents_for_refill.weapon.weapon_id,
+        other_slot_weapon_id=agents_for_refill.weapon.other_slot_weapon_id,
         ammo_in_clip=respawn_clip,
         ammo_reserve=respawn_reserve,
         spare_mags=respawn_spares,

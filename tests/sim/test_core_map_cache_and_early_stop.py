@@ -197,6 +197,29 @@ def test_map_spec_cache_rejects_wrong_schema_and_key(tmp_path: Path) -> None:
         load_map_spec_cache(prefix)
 
 
+def test_map_spec_cache_key_changes_when_weapon_switch_table_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing weapon_switch.json content changes the MapSpec cache key."""
+    sim_map = _make_synthetic_sim_map("switch_digest_map")
+    map_path = write_sim_map(sim_map, tmp_path)
+
+    sw_a = tmp_path / "weapon_switch_a.json"
+    sw_b = tmp_path / "weapon_switch_b.json"
+    sw_a.write_text(json.dumps({"schema_version": 1, "coop_bot_draw_rate": 3.0, "weapons": {}}), encoding="utf-8")
+    sw_b.write_text(
+        json.dumps({"schema_version": 1, "coop_bot_draw_rate": 3.0, "weapons": {"weapon_akm": {"draw": 0.99}}}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(map_cache_mod, "DEFAULT_WEAPON_SWITCH_PATH", sw_a)
+    key_a = map_spec_cache_key(map_path, num_agents=4, num_rays=8)
+    monkeypatch.setattr(map_cache_mod, "DEFAULT_WEAPON_SWITCH_PATH", sw_b)
+    key_b = map_spec_cache_key(map_path, num_agents=4, num_rays=8)
+    assert key_a != key_b
+
+
 def test_load_or_build_map_spec_hits_cache_and_invalidates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
