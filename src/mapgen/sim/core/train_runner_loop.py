@@ -297,7 +297,14 @@ def _make_ordnance_mask_fn(cfg: CoreTrainConfig, policy_batch_size: int) -> Any:
     full_team = bool(cfg.control_full_team)
 
     def _mask_fn(env_state: Any) -> jax.Array:
-        sim_state = env_state.sim_state if hasattr(env_state, "sim_state") else env_state
+        sim_state = env_state
+        for _ in range(4):
+            if hasattr(sim_state, "env_state"):
+                sim_state = sim_state.env_state
+            elif hasattr(sim_state, "sim_state"):
+                sim_state = sim_state.sim_state
+            else:
+                break
         mask = ordnance_action_mask(sim_state.agents, sim_state.pickups, sim_state.world)
         n_att = int(sim_state.agents.alive.shape[1]) // 2
         if full_team and policy_batch_size == int(sim_state.agents.alive.shape[0]) * n_att:
