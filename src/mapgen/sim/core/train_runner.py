@@ -94,6 +94,7 @@ from mapgen.sim.core.train_runner_loop import (
     _set_stage_phase,
 )
 from mapgen.sim.core.train_runner_pfsp import (
+    PfspDefenderPool,
     _build_pfsp_env,  # noqa: F401
     _eval_pfsp_opponent_actions,  # noqa: F401
     _make_pfsp_single_step,  # noqa: F401
@@ -112,6 +113,8 @@ from mapgen.sim.core.train_runner_pfsp import (
     _score_pfsp_outcome,  # noqa: F401
     _unwrap_pfsp_carry,  # noqa: F401
     _wrap_pickup_metrics,  # noqa: F401
+    build_pfsp_defender_npc_policy_from_checkpoint,
+    make_pfsp_defender_npc_policy,
     update_pfsp_win_rate,
 )
 from mapgen.sim.env_contract import ArraySpec, RolloutCarry
@@ -511,11 +514,14 @@ __all__ = [
     "CoreTrainConfig",
     "CoreTrainResult",
     "MapSource",
+    "PfspDefenderPool",
     "apply_reload_log_std_override",
     "build_differential_lr_optimizer",
+    "build_pfsp_defender_npc_policy_from_checkpoint",
     "core_config_from_train_config",
     "default_flat_action_init_bias",
     "default_training_map_spec",
+    "make_pfsp_defender_npc_policy",
     "release_map_spec",
     "train_level0_core",
     "train_level1_core",

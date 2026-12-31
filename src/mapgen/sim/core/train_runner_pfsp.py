@@ -9,8 +9,11 @@ simulator modules.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from typing import Any, NamedTuple, cast
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -31,16 +34,29 @@ from mapgen.sim.core.adapters import (
     _select_lane_mask,
     compute_dense_step_shaping,
     decode_flat_action,
+    decode_per_agent_flat_actions,
+    extract_commander_obs,
     pickup_order_obs_dim,
 )
-from mapgen.sim.core.checkpoint import LoadedCorePolicy
-from mapgen.sim.core.explosives import ORD_DETONATE_C4, latch_ordered_utility_kind, ordnance_action_mask
+from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
+from mapgen.sim.core.explosives import (
+    ORD_DETONATE_C4,
+    l1_utility_action_mask,
+    latch_ordered_utility_kind,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.hierarchy import (
+    COMMANDER_ACTION_DIM,
     L1_ACTION_DIM,
+    _bot_order_to_l1_directive,
+    decode_commander_action,
     decode_l1_directive,
+    eval_frozen_policy_per_agent,
     eval_frozen_policy_single,
+    order_following_sim_action,
     policy_hidden_dim,
     project_l1_directive_obs,
+    project_l2_order_obs,
     validate_lower_policy_obs_dim,
 )
 from mapgen.sim.core.map_bridge import MapSpec
@@ -50,11 +66,14 @@ from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
     OUTCOME_TIMEOUT,
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
     SimConfig,
     SimState,
     SimStaticTables,
 )
 from mapgen.sim.core.step import (
+    SimAction,
     _build_obs,
     _resolve_rules_and_max_ticks,
     l0_obs_dim,
@@ -861,3 +880,400 @@ class _PfspLeagueState:
             else:
                 self.pool[self.next_write] = snapshot
                 self.next_write = 1 + (self.next_write % (self.pool_size - 1))
+
+
+def _resolve_policy_kind(policy: LoadedCorePolicy) -> Literal["level0", "level1", "level2"]:
+    """Classify a loaded checkpoint as flat ``level0``, directive ``level1``, or commander ``level2``."""
+    extra = policy.meta.get("extra_meta")
+    action_space = str(extra.get("action_space", "")) if isinstance(extra, dict) else ""
+    level = str(policy.meta.get("level", ""))
+    action_dim = int(policy.meta.get("action_dim", 0))
+    if action_space == "commander_orders" or level == "level2" or action_dim == COMMANDER_ACTION_DIM:
+        return "level2"
+    if action_space == "l1_directive" or (level == "level1" and action_dim == L1_ACTION_DIM):
+        return "level1"
+    return "level0"
+
+
+def _blend_sim_actions_by_lane(
+    use_learned_lane: jax.Array,
+    learned_act: SimAction,
+    scripted_act: SimAction,
+) -> SimAction:
+    """Branchlessly blend two multi-agent :class:`SimAction` PyTrees per batch lane."""
+    batch_size = int(use_learned_lane.shape[0])
+    learned_core = learned_act._replace(pickup=None, gear_toggles=None)
+    scripted_core = scripted_act._replace(pickup=None, gear_toggles=None)
+    merged_core = jax.tree.map(
+        lambda a, b: jnp.where(
+            use_learned_lane.reshape((batch_size,) + (1,) * (a.ndim - 1)),
+            a,
+            b,
+        ),
+        learned_core,
+        scripted_core,
+    )
+    l_gear = learned_act.gear_toggles
+    s_gear = scripted_act.gear_toggles
+    if l_gear is None and s_gear is None:
+        merged_gear: jax.Array | None = None
+    else:
+        ref_g = l_gear if l_gear is not None else s_gear
+        assert ref_g is not None
+        zeros_g = jnp.zeros_like(ref_g, dtype=jnp.bool_)
+        lg = zeros_g if l_gear is None else l_gear.astype(jnp.bool_)
+        sg = zeros_g if s_gear is None else s_gear.astype(jnp.bool_)
+        merged_gear = jnp.where(use_learned_lane.reshape((batch_size,) + (1,) * (lg.ndim - 1)), lg, sg)
+    l_pickup = learned_act.pickup
+    s_pickup = scripted_act.pickup
+    if l_pickup is None and s_pickup is None:
+        merged_pickup: Any = None
+    else:
+        ref_p = l_pickup if l_pickup is not None else s_pickup
+        assert ref_p is not None
+        zeros_p = jax.tree.map(jnp.zeros_like, ref_p)
+        lp = zeros_p if l_pickup is None else l_pickup
+        sp = zeros_p if s_pickup is None else s_pickup
+        merged_pickup = jax.tree.map(
+            lambda a, b: jnp.where(
+                use_learned_lane.reshape((batch_size,) + (1,) * (a.ndim - 1)),
+                a,
+                b,
+            ),
+            lp,
+            sp,
+        )
+    return merged_core._replace(pickup=merged_pickup, gear_toggles=merged_gear)
+
+
+def _eval_pfsp_defender_l1_action(
+    opponent_policy: LoadedCorePolicy,
+    lower_policy: LoadedCorePolicy,
+    obs_all: jax.Array,
+    state: SimState,
+    *,
+    opp_h_dim: int,
+    lower_h_dim: int,
+    l1_mask_all: jax.Array,
+    ord_mask_all: jax.Array,
+) -> SimAction:
+    """Evaluate a hierarchical L1 -> L0 defender policy across all agent slots."""
+    batch_size, num_agents = state.agents.alive.shape
+    zeros_done = jnp.zeros((batch_size,), dtype=jnp.bool_)
+    l1_h = jnp.zeros((batch_size, num_agents, opp_h_dim), dtype=jnp.float32)
+    l1_act, _ = eval_frozen_policy_per_agent(
+        opponent_policy,
+        obs_all,
+        l1_h,
+        zeros_done,
+        categorical_masks=(l1_mask_all,),
+    )
+    directive = decode_l1_directive(l1_act[..., :L1_ACTION_DIM], state.agents)
+    dir_obs = project_l1_directive_obs(directive, state.agents)
+    l0_h = jnp.zeros((batch_size, num_agents, lower_h_dim), dtype=jnp.float32)
+    l0_flat, _ = eval_frozen_policy_per_agent(
+        lower_policy,
+        obs_all,
+        l0_h,
+        zeros_done,
+        suffix_all=dir_obs,
+        categorical_masks=(ord_mask_all,),
+    )
+    return decode_per_agent_flat_actions(
+        l0_flat[..., :FLAT_ACTION_DIM],
+        ordered_utility_kind=latch_ordered_utility_kind(directive.utility_kind, state.agents.cooking_kind),
+        detonate_c4=(directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
+    )
+
+
+def _eval_pfsp_defender_l2_action(
+    key: PRNGKey,
+    opponent_policy: LoadedCorePolicy,
+    obs_all: jax.Array,
+    state: SimState,
+    *,
+    lower_policy: LoadedCorePolicy | None,
+    l0_policy: LoadedCorePolicy | None,
+    tables: SimStaticTables,
+    config: SimConfig,
+    active_rules: ObjectiveRules,
+    resolved_max: int,
+    opp_h_dim: int,
+    lower_h_dim: int,
+    l0_h_dim: int,
+    l1_mask_all: jax.Array,
+    ord_mask_all: jax.Array,
+) -> SimAction:
+    """Evaluate a level-2 commander defender policy (with optional L1/L0 lower policies)."""
+    batch_size, num_agents = state.agents.alive.shape
+    zeros_done = jnp.zeros((batch_size,), dtype=jnp.bool_)
+    def_team = TEAM_INSURGENT if active_rules.attacking_team == TEAM_SECURITY else TEAM_SECURITY
+    def_mask = state.agents.active_mask & (state.agents.team == jnp.int8(def_team))
+    cmd_obs = extract_commander_obs(
+        obs_all,
+        state,
+        controlled_agent=0,
+        controlled_mask=def_mask,
+        team_commander=True,
+        max_ticks=resolved_max,
+        attacking_team=def_team,
+        tables=tables,
+        round_time_ticks=active_rules.round_time_ticks,
+        counterattack_duration_ticks=active_rules.counterattack_duration_ticks,
+    )
+    l2_h = jnp.zeros((batch_size, opp_h_dim), dtype=jnp.float32)
+    l2_act, _ = eval_frozen_policy_single(opponent_policy, cmd_obs, l2_h, zeros_done)
+    orders = decode_commander_action(l2_act, state, tables)
+    if lower_policy is not None and l0_policy is not None:
+        l2_order_obs = project_l2_order_obs(orders, state.agents)
+        l1_h = jnp.zeros((batch_size, num_agents, lower_h_dim), dtype=jnp.float32)
+        l1_act, _ = eval_frozen_policy_per_agent(
+            lower_policy,
+            obs_all,
+            l1_h,
+            zeros_done,
+            suffix_all=l2_order_obs,
+            require_suffix=True,
+            categorical_masks=(l1_mask_all,),
+        )
+        directive = decode_l1_directive(l1_act[..., :L1_ACTION_DIM], state.agents)
+    elif l0_policy is not None:
+        directive = _bot_order_to_l1_directive(orders, state.agents)
+    else:
+        return order_following_sim_action(key, state, tables, config, orders, rules=active_rules)
+
+    dir_obs = project_l1_directive_obs(directive, state.agents)
+    l0_h = jnp.zeros((batch_size, num_agents, l0_h_dim), dtype=jnp.float32)
+    l0_flat, _ = eval_frozen_policy_per_agent(
+        l0_policy,
+        obs_all,
+        l0_h,
+        zeros_done,
+        suffix_all=dir_obs,
+        categorical_masks=(ord_mask_all,),
+    )
+    return decode_per_agent_flat_actions(
+        l0_flat[..., :FLAT_ACTION_DIM],
+        ordered_utility_kind=latch_ordered_utility_kind(directive.utility_kind, state.agents.cooking_kind),
+        detonate_c4=(directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
+    )
+
+
+def make_pfsp_defender_npc_policy(
+    opponent_policy: LoadedCorePolicy,
+    *,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+    scripted_weight: float = 0.5,
+    base_npc_policy: NpcPolicyFn | None = None,
+    max_ticks: int | None = None,
+) -> NpcPolicyFn:
+    """Build a branchless ``NpcPolicyFn`` mixing a trained PFSP checkpoint with the scripted defender.
+
+    On ``(1.0 - scripted_weight)`` of batch lanes, non-controlled slots execute ``opponent_policy``
+    using the full unified-core observation (hearing, sight, rays, all 8 utility kinds, and
+    counterattack/objective state). The remaining ``scripted_weight`` lanes run ``base_npc_policy``
+    (default :func:`scripted_sim_action`).
+    """
+    if not math.isfinite(scripted_weight) or not (0.0 <= scripted_weight <= 1.0):
+        raise ValueError(f"scripted_weight must be in [0.0, 1.0], got {scripted_weight}")
+
+    kind = _resolve_policy_kind(opponent_policy)
+    if kind == "level1" and lower_policy is None:
+        raise ValueError("level1 directive opponent policy requires lower_policy (L0 checkpoint)")
+
+    fallback_npc: NpcPolicyFn = scripted_sim_action if base_npc_policy is None else base_npc_policy
+    opp_h_dim = policy_hidden_dim(opponent_policy)
+    lower_h_dim = policy_hidden_dim(lower_policy)
+    l0_h_dim = policy_hidden_dim(l0_policy)
+
+    def pfsp_defender_npc_policy(
+        key: PRNGKey,
+        state: SimState,
+        tables: SimStaticTables,
+        config: SimConfig,
+        *,
+        rules: ObjectiveRules | None = None,
+    ) -> SimAction:
+        if scripted_weight >= 1.0:
+            return fallback_npc(key, state, tables, config, rules=rules)
+
+        k_scr, k_opp = jax.random.split(key)
+        batch_size, num_agents = state.agents.alive.shape
+        active_rules, resolved_max = _resolve_rules_and_max_ticks(rules, max_ticks)
+        obs_all = _build_obs(state, config, max_ticks=resolved_max, tables=tables)
+        ord_mask_all = ordnance_action_mask(state.agents, state.pickups, state.world)
+        l1_mask_all = l1_utility_action_mask(state.agents, state.pickups, state.world)
+
+        if kind == "level1":
+            assert lower_policy is not None
+            learned_act = _eval_pfsp_defender_l1_action(
+                opponent_policy,
+                lower_policy,
+                obs_all,
+                state,
+                opp_h_dim=opp_h_dim,
+                lower_h_dim=lower_h_dim,
+                l1_mask_all=l1_mask_all,
+                ord_mask_all=ord_mask_all,
+            )
+        elif kind == "level2":
+            learned_act = _eval_pfsp_defender_l2_action(
+                k_opp,
+                opponent_policy,
+                obs_all,
+                state,
+                lower_policy=lower_policy,
+                l0_policy=l0_policy,
+                tables=tables,
+                config=config,
+                active_rules=active_rules,
+                resolved_max=resolved_max,
+                opp_h_dim=opp_h_dim,
+                lower_h_dim=lower_h_dim,
+                l0_h_dim=l0_h_dim,
+                l1_mask_all=l1_mask_all,
+                ord_mask_all=ord_mask_all,
+            )
+        else:
+            zeros_done = jnp.zeros((batch_size,), dtype=jnp.bool_)
+            opp_h = jnp.zeros((batch_size, num_agents, opp_h_dim), dtype=jnp.float32)
+            l0_flat, _ = eval_frozen_policy_per_agent(
+                opponent_policy,
+                obs_all,
+                opp_h,
+                zeros_done,
+                categorical_masks=(ord_mask_all,),
+            )
+            learned_act = decode_per_agent_flat_actions(l0_flat[..., :FLAT_ACTION_DIM])
+
+        if state.gear is None:
+            learned_act = learned_act._replace(gear_toggles=None)
+        if scripted_weight <= 0.0:
+            return learned_act
+
+        scripted_act = fallback_npc(k_scr, state, tables, config, rules=rules)
+        lane_frac = (jnp.arange(batch_size, dtype=jnp.float32) + jnp.float32(0.5)) / jnp.float32(max(batch_size, 1))
+        use_learned_lane = lane_frac >= jnp.float32(scripted_weight)
+        return _blend_sim_actions_by_lane(use_learned_lane, learned_act, scripted_act)
+
+    return pfsp_defender_npc_policy
+
+
+def build_pfsp_defender_npc_policy_from_checkpoint(
+    opponent_checkpoint: Path,
+    *,
+    default_l1_checkpoint: Path | None = None,
+    default_l0_checkpoint: Path | None = None,
+    scripted_weight: float = 0.5,
+    base_npc_policy: NpcPolicyFn | None = None,
+    max_ticks: int | None = None,
+) -> NpcPolicyFn:
+    """Load ``opponent_checkpoint`` (plus any nested or fallback lower policies) into a PFSP defender NPC policy."""
+    opp_dir = opponent_checkpoint.expanduser().resolve()
+    opp_policy = load_core_policy(opp_dir)
+    kind = _resolve_policy_kind(opp_policy)
+
+    lower_policy: LoadedCorePolicy | None = None
+    l0_policy: LoadedCorePolicy | None = None
+    if kind == "level1":
+        nested_lower = opp_dir / "lower"
+        l0_path = nested_lower if (nested_lower / "meta.json").is_file() else default_l0_checkpoint
+        if l0_path is None:
+            raise ValueError(f"level1 PFSP opponent {opp_dir} requires a nested lower/ or default_l0_checkpoint")
+        lower_policy = load_core_policy(l0_path)
+    elif kind == "level2":
+        if default_l1_checkpoint is not None:
+            lower_policy = load_core_policy(default_l1_checkpoint)
+        if default_l0_checkpoint is not None:
+            l0_policy = load_core_policy(default_l0_checkpoint)
+
+    return make_pfsp_defender_npc_policy(
+        opp_policy,
+        lower_policy=lower_policy,
+        l0_policy=l0_policy,
+        scripted_weight=scripted_weight,
+        base_npc_policy=base_npc_policy,
+        max_ticks=max_ticks,
+    )
+
+
+@dataclass(slots=True)
+class PfspDefenderPool:
+    """Host-side PFSP opponent checkpoint pool for multi-pass self-play defender training."""
+
+    pool_size: int = 8
+    mode: PFSPMode = "hard"
+    scripted_weight: float = 0.5
+    ema_alpha: float = DEFAULT_PFSP_EMA_ALPHA
+    entries: list[Path] = field(default_factory=list)
+    win_rates: list[float] = field(default_factory=list)
+    next_write: int = 0
+
+    def __post_init__(self) -> None:
+        if self.pool_size < 1:
+            raise ValueError(f"pool_size must be >= 1, got {self.pool_size}")
+        if not math.isfinite(self.scripted_weight) or not (0.0 <= self.scripted_weight <= 1.0):
+            raise ValueError(f"scripted_weight must be in [0.0, 1.0], got {self.scripted_weight}")
+        if not math.isfinite(self.ema_alpha) or not (0.0 < self.ema_alpha <= 1.0):
+            raise ValueError(f"ema_alpha must be in (0.0, 1.0], got {self.ema_alpha}")
+        if len(self.entries) != len(self.win_rates):
+            raise ValueError("entries and win_rates must have the same length")
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    @classmethod
+    def create(
+        cls,
+        seed_checkpoints: Sequence[Path] = (),
+        *,
+        pool_size: int = 8,
+        mode: PFSPMode = "hard",
+        scripted_weight: float = 0.5,
+        ema_alpha: float = DEFAULT_PFSP_EMA_ALPHA,
+    ) -> PfspDefenderPool:
+        """Create a pool optionally pre-seeded with existing opponent checkpoints."""
+        pool = cls(
+            pool_size=pool_size,
+            mode=mode,
+            scripted_weight=scripted_weight,
+            ema_alpha=ema_alpha,
+        )
+        for ckpt in seed_checkpoints:
+            pool.add_checkpoint(ckpt)
+        return pool
+
+    def add_checkpoint(self, checkpoint_dir: Path) -> int:
+        """Add ``checkpoint_dir`` to the pool, evicting the oldest slot when full."""
+        resolved = checkpoint_dir.expanduser().resolve()
+        for idx, existing in enumerate(self.entries):
+            if existing == resolved:
+                return idx
+        if len(self.entries) < self.pool_size:
+            self.entries.append(resolved)
+            self.win_rates.append(0.5)
+            return len(self.entries) - 1
+        idx = self.next_write
+        self.entries[idx] = resolved
+        self.win_rates[idx] = 0.5
+        self.next_write = (self.next_write + 1) % self.pool_size
+        return idx
+
+    def select_opponent(self, key: PRNGKey) -> tuple[int, Path]:
+        """Select one opponent checkpoint index and path via PFSP weighting."""
+        if not self.entries:
+            raise ValueError("Cannot select an opponent from an empty PfspDefenderPool")
+        rates = jnp.asarray(self.win_rates, dtype=jnp.float32)
+        opp_idx, _ = pfsp_select_opponent(key, rates, mode=self.mode)
+        idx = int(jax.device_get(opp_idx))
+        return idx, self.entries[idx]
+
+    def update_win_rate(self, opponent_idx: int, observed_win_rate: float) -> float:
+        """Update the EMA win rate for ``opponent_idx`` from observed pass outcomes."""
+        if opponent_idx < 0 or opponent_idx >= len(self.win_rates):
+            raise IndexError(f"opponent_idx {opponent_idx} out of range for pool of size {len(self.win_rates)}")
+        clipped = float(np.clip(observed_win_rate, 0.0, 1.0))
+        updated = (1.0 - self.ema_alpha) * self.win_rates[opponent_idx] + self.ema_alpha * clipped
+        self.win_rates[opponent_idx] = updated
+        return updated

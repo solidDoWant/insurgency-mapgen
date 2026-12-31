@@ -31,12 +31,15 @@ from _common import (  # noqa: E402
     _snapshot_best,
     _sync_dashboard_exams,
     add_common_cli_args,
+    add_pfsp_self_play_cli_args,
     build_core_train_config,
     configure_jax_cache,
+    counterattack_disable_for_pass,
     discover_maps,
     exam_gate_score,
     load_map_specs_with_rules,
     parse_csv_names,
+    parse_csv_paths,
     resolve_checkpoint_path,
     resolve_defender_bounds,
     resolve_nested_lower_checkpoint,
@@ -44,6 +47,7 @@ from _common import (  # noqa: E402
     spawn_pass_replay_export,
     summarize_replay_exit_code,
     wait_for_replay_exports,
+    with_counterattack_disable,
     write_summary_json,
 )
 
@@ -174,6 +178,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Use bfloat16 mixed precision for PPO updates (default: False).",
     )
+    add_pfsp_self_play_cli_args(parser)
     return parser
 
 
@@ -196,6 +201,13 @@ def resolve_l2_l0_checkpoint(
 
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     """Construct the serializable execution plan for L2 Team Commander training."""
+    if not math.isfinite(args.pfsp_scripted_weight) or not (0.0 <= float(args.pfsp_scripted_weight) <= 1.0):
+        raise ValueError(f"--pfsp-scripted-weight must be in [0.0, 1.0], got {args.pfsp_scripted_weight}")
+    if int(args.pfsp_pool_size) < 1:
+        raise ValueError(f"--pfsp-pool-size must be >= 1, got {args.pfsp_pool_size}")
+    if int(args.counterattack_after_pass) < 0:
+        raise ValueError(f"--counterattack-after-pass must be >= 0, got {args.counterattack_after_pass}")
+
     fit_names = parse_csv_names(args.fit_maps, FIT_MAP_NAMES)
     exam_names = parse_csv_names(args.exam_maps, EXAM_8V8_MAP_NAMES)
     min_def, max_def = resolve_defender_bounds(
@@ -205,6 +217,15 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         max_defenders=args.max_defenders,
     )
     resolved_l0 = resolve_l2_l0_checkpoint(args.l0_checkpoint, args.l1_checkpoint, verify=False)
+    per_pass_ca_disable = [
+        counterattack_disable_for_pass(
+            pass_index=idx,
+            counterattack_disable=bool(args.counterattack_disable),
+            counterattack_after_pass=int(args.counterattack_after_pass),
+        )
+        for idx in range(args.passes)
+    ]
+    seed_opponents = [str(p) for p in parse_csv_paths(args.opponent_checkpoints)]
     return {
         "level": "level2",
         "l0_checkpoint": str(resolved_l0) if resolved_l0 is not None else None,
@@ -217,6 +238,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "passes": int(args.passes),
         "iterations_per_pass": int(args.iterations_per_pass),
         "total_iterations": int(args.passes) * int(args.iterations_per_pass),
+        "counterattack_disable_schedule": per_pass_ca_disable,
         "hyperparams": {
             "batch_size": int(args.batch_size),
             "num_minibatches": int(args.num_minibatches),
@@ -233,6 +255,12 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "attacker_frag_stock_max": int(args.attacker_frag_stock_max),
             "randomize_round_clock": bool(args.randomize_round_clock),
             "counterattack_disable": bool(args.counterattack_disable),
+            "counterattack_after_pass": int(args.counterattack_after_pass),
+            "pfsp_self_play": bool(args.pfsp_self_play),
+            "pfsp_scripted_weight": float(args.pfsp_scripted_weight),
+            "pfsp_mode": str(args.pfsp_mode),
+            "pfsp_pool_size": int(args.pfsp_pool_size),
+            "opponent_checkpoints": seed_opponents,
             "defender_ratio": float(args.defender_ratio),
             "min_defenders": min_def,
             "max_defenders": max_def,
@@ -304,14 +332,33 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     fit_paths = discover_maps(args.maps_dir, plan["fit_maps"])
     exam_paths = discover_maps(args.maps_dir, plan["exam_maps"])
 
+    import jax
+
     from mapgen.sim.core.adapters import DenseRewardShaping
     from mapgen.sim.core.exams_eval import evaluate_level2_commander_exam
     from mapgen.sim.core.exams_metrics import CoreExamConfig
-    from mapgen.sim.core.train_runner import train_level2_core
+    from mapgen.sim.core.train_runner import (
+        PfspDefenderPool,
+        build_pfsp_defender_npc_policy_from_checkpoint,
+        train_level2_core,
+    )
 
     out_dir: Path = args.out_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     checkpoints_dir = out_dir / "checkpoints"
+
+    pfsp_pool: PfspDefenderPool | None = None
+    if args.pfsp_self_play:
+        seed_ckpts = [
+            resolve_checkpoint_path(p, label="--opponent-checkpoints")
+            for p in parse_csv_paths(args.opponent_checkpoints)
+        ]
+        pfsp_pool = PfspDefenderPool.create(
+            seed_ckpts,
+            pool_size=int(args.pfsp_pool_size),
+            mode=args.pfsp_mode,
+            scripted_weight=float(args.pfsp_scripted_weight),
+        )
 
     fit_specs = load_map_specs_with_rules(
         fit_paths,
@@ -353,6 +400,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
 
     for pass_idx in range(args.passes):
+        pass_ca_disable = bool(plan["counterattack_disable_schedule"][pass_idx])
+        pass_fit_specs = with_counterattack_disable(fit_specs, pass_ca_disable)
+        pass_exam_specs = with_counterattack_disable(exam_specs, pass_ca_disable)
         cfg = build_core_train_config(
             iterations=args.iterations_per_pass,
             batch_size=args.batch_size,
@@ -387,13 +437,26 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             defender_ratio=args.defender_ratio,
             reinforcement_waves=args.reinforcement_waves,
         )
-        result = train_level2_core(fit_specs, out_dir, cfg)
+        opp_idx: int | None = None
+        opp_ckpt: Path | None = None
+        if pfsp_pool is not None and len(pfsp_pool) > 0:
+            opp_idx, opp_ckpt = pfsp_pool.select_opponent(jax.random.key(args.seed + pass_idx))
+            pass_npc_policy = build_pfsp_defender_npc_policy_from_checkpoint(
+                opp_ckpt,
+                default_l1_checkpoint=l1_ckpt,
+                default_l0_checkpoint=l0_ckpt,
+                scripted_weight=pfsp_pool.scripted_weight,
+                max_ticks=args.max_ticks,
+            )
+            result = train_level2_core(pass_fit_specs, out_dir, cfg, npc_policy=pass_npc_policy)
+        else:
+            result = train_level2_core(pass_fit_specs, out_dir, cfg)
         latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
         resume_from = latest_dir
 
         l2_metrics = evaluate_level2_commander_exam(
             latest_dir,
-            exam_specs,
+            pass_exam_specs,
             cfg=exam_cfg,
             l1_policy=l1_ckpt,
             l0_policy=l0_ckpt,
@@ -401,7 +464,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             max_defenders=hp["max_defenders"],
         )
         baselines = baseline_cache.get_or_compute_team_baselines(
-            exam_specs,
+            pass_exam_specs,
             cfg=exam_cfg,
             control_full_team=True,
         )
@@ -419,6 +482,11 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         )
         if improved:
             best_step = result.steps_completed
+
+        if pfsp_pool is not None:
+            if opp_idx is not None:
+                pfsp_pool.update_win_rate(opp_idx, float(eval_entry["scores"].get("win_rate", 0.0)))
+            pfsp_pool.add_checkpoint(snap_dir if snap_dir is not None else latest_dir)
 
         if args.export_replays:
             ckpt_name = resolve_pass_checkpoint_name(
@@ -444,6 +512,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             {
                 "pass": pass_idx + 1,
                 "step": result.steps_completed,
+                "counterattack_disable": pass_ca_disable,
+                "pfsp_opponent": str(opp_ckpt) if opp_ckpt is not None else None,
+                "pfsp_pool_size": len(pfsp_pool) if pfsp_pool is not None else 0,
                 "gate_score": score,
                 "improved_best": improved,
                 "snapshot": str(snap_dir) if snap_dir is not None else None,
