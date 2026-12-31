@@ -357,6 +357,11 @@ def _gun_slots(o: Observation) -> tuple[int, CarriedGun | None, CarriedGun | Non
 # Core's slot of the melee weapon. Layout 8 has a value of its own for it.
 KNIFE_SLOT: Final = WEAPON_SLOT_KNIFE
 
+# The first layouts that know the melee weapon: of the inputs and of the actions. Fixed numbers, so that a model of
+# these layouts is still served the same way when a newer layout becomes the current one.
+MELEE_INPUT_SINCE: Final = 8
+KNIFE_ORDER_SINCE: Final = 4
+
 
 def _behind_melee(o: Observation) -> Observation:
     """With the melee weapon in the hands, core's weapon and its rounds stay those of the first gun."""
@@ -600,7 +605,8 @@ def model_action_layout_version(model: CoreModel) -> int:
         return LEGACY_ACTION_LAYOUT_VERSION
     if out_w in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
         return LEGACY_V3_ACTION_LAYOUT_VERSION
-    return ACTION_LAYOUT_VERSION
+    # A file without the name is no newer than layout 4, whatever the current layout is.
+    return KNIFE_ORDER_SINCE
 
 
 def takes_directive(lower: CoreModel, own_inputs: int) -> bool:
@@ -1814,7 +1820,7 @@ def live_enemy_set_slots(
             model.dt,
             max_ticks,
             np.asarray(spec.tables.weapon_tables.fire_interval),
-            melee=_model_obs_layout_version(model) == OBS_LAYOUT_VERSION,
+            melee=_model_obs_layout_version(model) >= MELEE_INPUT_SINCE,
         ),
         spec.tables,
         team=team,
@@ -1849,7 +1855,7 @@ def input_vectors(
             max_ticks,
             np.asarray(spec.tables.weapon_tables.fire_interval),
             hands=hands,
-            melee=_model_obs_layout_version(model) == OBS_LAYOUT_VERSION,
+            melee=_model_obs_layout_version(model) >= MELEE_INPUT_SINCE,
         ),
         spec.tables,
         wp,
@@ -1875,10 +1881,11 @@ def _walk(o: Observation, move: npt.NDArray[np.float32], cap: float) -> tuple[Ve
     return point, cap * min(1.0, length)
 
 
-@partial(jax.jit, static_argnames="rows")
+@partial(jax.jit, static_argnames=("rows", "layout"))
 def _decoded(
     actions: jax.Array,
     rows: int,
+    layout: int,
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
 ) -> SimAction:
@@ -1888,6 +1895,7 @@ def _decoded(
         2,
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
+        action_layout_version=layout,
     )
 
 
@@ -1987,7 +1995,7 @@ def core_intents(
     else:
         ord_kind_arr = None if ordered_utility_kind is None else jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
         det_arr = None if detonate_c4 is None else jnp.asarray(detonate_c4, dtype=jnp.bool_)
-        action = jax.device_get(_decoded(act_arr, act_arr.shape[0], ord_kind_arr, det_arr))
+        action = jax.device_get(_decoded(act_arr, act_arr.shape[0], action_layout_version, ord_kind_arr, det_arr))
     move, combat, ordnance = action.move, action.combat, action.ordnance
     intents = []
     for row, o in enumerate(observations):
@@ -2000,9 +2008,9 @@ def core_intents(
         if hand is not None:
             ord_code, hold, under = hand(row, ord_code, bool(ordnance.throw_underhand[row, 0]))
         throw_kind = None if ord_code == ORD_NONE else ORDNANCE[ord_code - ORD_FRAG]
-        # -1 keeps the gun; 2 selects the knife (ACTION_LAYOUT_VERSION >= 4 only).
+        # -1 keeps the gun; 2 selects the knife (action layout 4 and later).
         to = int(combat.switch_slot[row, 0])
-        want_knife = action_layout_version >= ACTION_LAYOUT_VERSION and to == WEAPON_SLOT_KNIFE
+        want_knife = action_layout_version >= KNIFE_ORDER_SINCE and to == WEAPON_SLOT_KNIFE
         gun = None if to < 0 or to == WEAPON_SLOT_KNIFE else _gun_slots(o)[1:][to]
         has_siderail = o.body is not None and (o.body.has_light is True or o.body.has_laser is True)
         # Core throws along the view after the turn of this tick. Its pitch is up, that of the plugin down.

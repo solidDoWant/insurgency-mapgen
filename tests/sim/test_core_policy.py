@@ -15,6 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.build import core_policy
 from mapgen.build.core_players import ROWS, CorePlayers
 from mapgen.build.core_policy import (
     BODY_FIELDS,
@@ -34,6 +35,7 @@ from mapgen.build.core_policy import (
     core_inputs,
     core_intents,
     input_vectors,
+    live_enemy_set_slots,
     live_l1_utility_mask,
     live_ordnance_mask,
     load_core_model,
@@ -690,6 +692,35 @@ def test_a_held_melee_weapon_has_its_own_slot(spec: MapSpec, model: CoreModel, s
     )
     without = input_vectors([replace(knife_out, melee=None)], TEAM_SECURITY, spec, old)
     assert np.asarray(input_vectors([knife_out], TEAM_SECURITY, spec, old)).tolist() == np.asarray(without).tolist()
+
+
+def test_a_newer_current_layout_leaves_the_melee_weapon_of_a_model(
+    monkeypatch: pytest.MonkeyPatch, spec: MapSpec, model: CoreModel, situation: SimState
+) -> None:
+    me = reports(situation, spec)[0]
+    first = CarriedGun("weapon_m4a1", GunCount(9, 3, 30, False), place=0)
+    knife_out = replace(me, gun=None, guns=(first,), melee="held")
+    meta = {**model.policy.meta, "extra_meta": {"obs_layout_version": 8, "action_layout_version": 4}}
+    old = replace(model, policy=model.policy._replace(meta=meta))
+    unnamed_meta = {**model.policy.meta, "extra_meta": {}, "action_dim": FLAT_ACTION_DIM}
+    unnamed = replace(model, policy=model.policy._replace(meta=unnamed_meta))
+    action = np.zeros((1, FLAT_ACTION_DIM), np.float32)
+    action[0, 14 + 3] = 1.0
+
+    def served() -> tuple[Any, ...]:
+        vectors = np.asarray(input_vectors([knife_out], TEAM_SECURITY, spec, old)).tolist()
+        slots = np.asarray(live_enemy_set_slots([knife_out], TEAM_SECURITY, spec, old)).tolist()
+        layout = model_action_layout_version(old)
+        intents = core_intents(action, [knife_out], action_layout_version=layout)
+        return vectors, slots, layout, [i.to_dict() for i in intents]
+
+    before = served()
+    assert before[3][0]["knife"] is True
+    named = model_action_layout_version(unnamed)
+    monkeypatch.setattr(core_policy, "OBS_LAYOUT_VERSION", 9)
+    monkeypatch.setattr(core_policy, "ACTION_LAYOUT_VERSION", 5)
+    assert served() == before
+    assert model_action_layout_version(unnamed) == named == 4
 
 
 def test_a_flash_hides_the_enemies_as_often_as_in_core(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
