@@ -412,3 +412,86 @@ def test_respawn_resets_life_age_resupply_grace_and_cooldown() -> None:
     ):
         assert np.dtype(j_leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
         np.testing.assert_allclose(np.asarray(j_leaf), np.asarray(e_leaf), rtol=1e-5, atol=1e-5)
+
+
+def test_nearest_area_indices_matmul_matches_4d_diff_reference() -> None:
+    rng = np.random.default_rng(77)
+    batch, num_agents, area_cap, num_valid = 3, 6, 32, 24
+    pos = jnp.asarray(rng.uniform(-4000.0, 4000.0, size=(batch, num_agents, 3)), dtype=jnp.float32)
+    centers_2d = jnp.asarray(rng.uniform(-4000.0, 4000.0, size=(area_cap, 3)), dtype=jnp.float32)
+    centers_3d = jnp.asarray(rng.uniform(-4000.0, 4000.0, size=(batch, area_cap, 3)), dtype=jnp.float32)
+    cur_area = jnp.full((batch, num_agents), -1, dtype=jnp.int32)
+    caps = BucketCaps(agents=num_agents, areas=area_cap)
+    base_tables = _make_tables(caps)
+
+    # Unbatched [N, 3] centers
+    tables_2d = base_tables._replace(area_centers=centers_2d, num_areas=jnp.asarray(num_valid, dtype=jnp.int32))
+    got_2d = objectives_mod._nearest_area_indices(pos, cur_area, tables_2d)
+    diff_2d = pos[:, :, None, :] - centers_2d[None, None, :, :]
+    d2_2d = jnp.sum(diff_2d * diff_2d, axis=-1)
+    mask_2d = (jnp.arange(area_cap) < num_valid)[None, None, :]
+    ref_2d = jnp.argmin(jnp.where(mask_2d, d2_2d, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+    np.testing.assert_array_equal(np.asarray(got_2d), np.asarray(ref_2d))
+
+    # Batched [B, N, 3] centers
+    num_areas_b = jnp.asarray([num_valid, 10, 0], dtype=jnp.int32)
+    tables_3d = base_tables._replace(area_centers=centers_3d, num_areas=num_areas_b)
+    got_3d = objectives_mod._nearest_area_indices(pos, cur_area, tables_3d)
+    diff_3d = pos[:, :, None, :] - centers_3d[:, None, :, :]
+    d2_3d = jnp.sum(diff_3d * diff_3d, axis=-1)
+    mask_3d = (jnp.arange(area_cap)[None, :] < num_areas_b[:, None])[:, None, :]
+    has_any = jnp.any(mask_3d, axis=-1)
+    ref_3d = jnp.where(has_any, jnp.argmin(jnp.where(mask_3d, d2_3d, jnp.float32(jnp.inf)), axis=-1), cur_area)
+    np.testing.assert_array_equal(np.asarray(got_3d), np.asarray(ref_3d))
+
+
+def test_step_objectives_cond_fast_path_and_perception_reset() -> None:
+    state, config = _setup_state(batch_size=2)
+    obj_zones = jnp.asarray(
+        [
+            [0.0, 0.0, 0.0, 150.0, 0.0],
+            [500.0, 0.0, 0.0, 150.0, 0.0],
+        ],
+        dtype=jnp.float32,
+    )
+    spawn_zones = jnp.asarray(
+        [
+            [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]],
+            [[250.0, 50.0, 0.0], [650.0, 50.0, 0.0]],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = _make_tables(config.caps, objective_zones=obj_zones, spawn_zones=spawn_zones)
+    rules = ObjectiveRules(num_stages=2, capture_time=10.0)
+    zero_cache = jnp.zeros((2,), dtype=jnp.float32)
+
+    perc = state.perception._replace(
+        blind_ticks=jnp.full((2, 4), 12, dtype=jnp.int16),
+        deaf_ticks=jnp.full((2, 4), 9, dtype=jnp.int16),
+        suppression=jnp.full((2, 4), 0.75, dtype=jnp.float32),
+        suppression_hold_timer=jnp.full((2, 4), 1.5, dtype=jnp.float32),
+        deaf_hearing_scale=jnp.full((2, 4), 0.4, dtype=jnp.float32),
+    )
+
+    # Fast path (no capture, no respawn): perception is untouched.
+    out_fast = jax.jit(lambda a, o, p: step_objectives(a, o, zero_cache, tables, config, rules, perception=p))(
+        state.agents, state.objectives, perc
+    )
+    assert out_fast.perception is not None
+    np.testing.assert_array_equal(np.asarray(out_fast.perception.blind_ticks), np.asarray(perc.blind_ticks))
+    np.testing.assert_array_equal(np.asarray(out_fast.perception.suppression), np.asarray(perc.suppression))
+
+    # Slow path (lane 0 captures stage 0 with dead agent 1): agent 1 perception resets, others preserved.
+    pos = state.agents.pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0]))
+    alive = state.agents.alive.at[0, 1].set(False)
+    agents_cap = state.agents._replace(pos=pos, alive=alive)
+    obj_cap = state.objectives._replace(capture_progress=jnp.asarray([0.995, 0.0], dtype=jnp.float32))
+    out_cap = jax.jit(lambda a, o, p: step_objectives(a, o, zero_cache, tables, config, rules, perception=p))(
+        agents_cap, obj_cap, perc
+    )
+    assert out_cap.perception is not None
+    assert int(out_cap.perception.blind_ticks[0, 1]) == 0
+    assert int(out_cap.perception.deaf_ticks[0, 1]) == 0
+    assert float(out_cap.perception.suppression[0, 1]) == 0.0
+    assert int(out_cap.perception.blind_ticks[0, 0]) == 12
+    assert int(out_cap.perception.blind_ticks[1, 1]) == 12

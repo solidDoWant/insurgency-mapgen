@@ -429,6 +429,7 @@ def cast_ray_ring_sdf(  # noqa: PLR0917
     eps: float = DEFAULT_SDF_EPS,
     sdf_crouch: jax.Array | None = None,
     free_grid: jax.Array | None = None,
+    hull_ray_packed: jax.Array | None = None,
     slots: jax.Array | None = None,
     use_pallas: bool | None = None,
 ) -> jax.Array:
@@ -475,6 +476,7 @@ def cast_ray_ring_sdf(  # noqa: PLR0917
             eps=eps,
             sdf_crouch=sdf_crouch,
             free_grid=free_grid,
+            hull_ray_packed=hull_ray_packed,
         )[0, 0]
         if slots is not None:
             return ring[slots.astype(jnp.int32)]
@@ -813,6 +815,7 @@ def _refresh_ray_rings(
             num_rays,
             sdf_crouch=sdf_crouch,
             free_grid=free_grid,
+            hull_ray_packed=tables.hull_ray_packed,
             alive_mask=live,
         ).astype(jnp.float32)
 
@@ -832,6 +835,7 @@ def _refresh_ray_rings(
                 num_rays,
                 sdf_crouch=sdf_crouch,
                 free_grid=free_grid,
+                hull_ray_packed=tables.hull_ray_packed,
                 slots=slots_b,
             )
         )(pos_b)

@@ -240,18 +240,126 @@ def _weapon_reload_meta(
 def _nearest_area_indices(pos: jax.Array, current_area: jax.Array, tables: SimStaticTables) -> jax.Array:
     """Assign each position its nearest valid nav area index, preserving ``current_area`` if none exist."""
     centers = tables.area_centers.astype(jnp.float32)
+    pos_f = pos.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
     area_valid = valid_mask(tables.num_areas, area_cap)
+    c_sq = jnp.sum(centers * centers, axis=-1)
     if centers.ndim == 2:
-        diff = pos[:, :, None, :] - centers[None, None, :, :]
+        dot = jnp.einsum("bai,ni->ban", pos_f, centers, precision=jax.lax.Precision.HIGHEST)
+        d2_rel = c_sq[None, None, :] - jnp.float32(2.0) * dot
         mask = area_valid[None, None, :]
     else:
-        diff = pos[:, :, None, :] - centers[:, None, :, :]
+        dot = jnp.einsum("bai,bni->ban", pos_f, centers, precision=jax.lax.Precision.HIGHEST)
+        d2_rel = c_sq[:, None, :] - jnp.float32(2.0) * dot
         mask = area_valid[:, None, :]
-    d2 = jnp.sum(diff * diff, axis=-1)
-    masked_d2 = jnp.where(mask, d2, jnp.float32(jnp.inf))
+    masked_d2 = jnp.where(mask, d2_rel, jnp.float32(jnp.inf))
     has_any = jnp.any(mask, axis=-1)
     return jnp.where(has_any, jnp.argmin(masked_d2, axis=-1).astype(jnp.int32), current_area).astype(jnp.int32)
+
+
+def _apply_resupply_refill(
+    cur_agents: AgentState,
+    tables: SimStaticTables,
+    rules: ObjectiveRules,
+    *,
+    do_resupply: jax.Array,
+    clip_cap: jax.Array,
+    is_single_round: jax.Array,
+    can_heal: jax.Array,
+    life_age: jax.Array,
+    resupply_cd: jax.Array,
+    left_resupply_zone: jax.Array,
+) -> AgentState:
+    """Apply ammo, ordnance, health, and cooldown updates for agents triggering resupply."""
+    new_clip = jnp.where(
+        do_resupply,
+        jnp.maximum(cur_agents.weapon.ammo_in_clip, clip_cap),
+        cur_agents.weapon.ammo_in_clip,
+    )
+    raw_reserve = jnp.where(
+        do_resupply,
+        jnp.maximum(cur_agents.weapon.ammo_reserve, jnp.int16(rules.resupply_reserve)),
+        cur_agents.weapon.ammo_reserve,
+    )
+    fresh_spares = init_spare_mags(
+        raw_reserve,
+        clip_cap,
+        max_mags=cur_agents.weapon.spare_mags.shape[-1],
+    )
+    new_spare_mags = jnp.where(
+        (do_resupply & ~is_single_round)[..., None],
+        fresh_spares,
+        cur_agents.weapon.spare_mags,
+    )
+    new_reserve = jnp.where(
+        do_resupply & ~is_single_round,
+        jnp.sum(new_spare_mags.astype(jnp.int32), axis=-1).astype(jnp.int16),
+        raw_reserve,
+    )
+    new_health = jnp.where(do_resupply & can_heal, jnp.float32(FULL_HEALTH), cur_agents.health)
+    new_frag_stock = jnp.where(
+        do_resupply,
+        jnp.maximum(cur_agents.frag_stock, jnp.int16(rules.resupply_frag_stock)),
+        cur_agents.frag_stock,
+    ).astype(jnp.int16)
+    kit_ord_stock, _, _ = squad_ordnance_kits(
+        None,
+        new_frag_stock,
+        cur_agents.team,
+        tables,
+        attacking_team=rules.attacking_team,
+        existing_ub_kind=cur_agents.weapon.underbarrel_kind,
+    )
+    new_ord_stock = jnp.where(
+        do_resupply[..., None],
+        jnp.maximum(cur_agents.ordnance_stock, kit_ord_stock),
+        cur_agents.ordnance_stock,
+    ).astype(jnp.int16)
+    new_inc_impact = jnp.where(
+        do_resupply
+        & (cur_agents.ordnance_stock[..., ORD_INCENDIARY] <= jnp.int16(0))
+        & (kit_ord_stock[..., ORD_INCENDIARY] > jnp.int16(0)),
+        squad_incendiary_impact_detonate(cur_agents.team, attacking_team=rules.attacking_team),
+        cur_agents.incendiary_impact_detonate,
+    )
+    new_ub_ammo = jnp.where(
+        do_resupply & (cur_agents.weapon.underbarrel_kind > jnp.int8(0)),
+        jnp.maximum(cur_agents.weapon.underbarrel_ammo, jnp.int16(DEFAULT_UNDERBARREL_AMMO)),
+        cur_agents.weapon.underbarrel_ammo,
+    ).astype(jnp.int16)
+
+    new_count = jnp.where(
+        do_resupply,
+        (cur_agents.resupply_count.astype(jnp.int32) + jnp.int32(1)).astype(jnp.int16),
+        cur_agents.resupply_count,
+    )
+    in_grace_window = (life_age < jnp.float32(rules.resupply_grace_window)) | (
+        (~left_resupply_zone) & (life_age <= jnp.float32(rules.resupply_grace_initial_window))
+    )
+    use_grace = (new_count.astype(jnp.int32) < jnp.int32(rules.resupply_grace_count)) & in_grace_window
+    eff_max_delay = jnp.float32(max(rules.resupply_delay, rules.resupply_delay_max))
+    slow_delay = jnp.minimum(
+        jnp.float32(rules.resupply_delay) + jnp.float32(rules.resupply_delay_penalty) * new_count.astype(jnp.float32),
+        eff_max_delay,
+    )
+    quick_delay = jnp.minimum(jnp.float32(rules.resupply_grace_delay), slow_delay)
+    next_delay = jnp.where(use_grace, quick_delay, slow_delay)
+    new_cooldown = jnp.where(do_resupply, next_delay, resupply_cd).astype(jnp.float32)
+
+    return cur_agents._replace(
+        health=new_health,
+        weapon=cur_agents.weapon._replace(
+            ammo_in_clip=new_clip,
+            ammo_reserve=new_reserve,
+            spare_mags=new_spare_mags,
+            underbarrel_ammo=new_ub_ammo,
+        ),
+        frag_stock=new_frag_stock,
+        ordnance_stock=new_ord_stock,
+        incendiary_impact_detonate=new_inc_impact,
+        resupply_cooldown=new_cooldown,
+        resupply_count=new_count,
+    )
 
 
 def _apply_resupply(
@@ -319,97 +427,27 @@ def _apply_resupply(
         | (can_heal & (agents.health < jnp.float32(FULL_HEALTH)))
     )
     do_resupply = in_own_resupply & (resupply_cd <= jnp.float32(0.0)) & needs_resupply
-
-    new_clip = jnp.where(
-        do_resupply,
-        jnp.maximum(agents.weapon.ammo_in_clip, clip_cap),
-        agents.weapon.ammo_in_clip,
-    )
-    raw_reserve = jnp.where(
-        do_resupply,
-        jnp.maximum(agents.weapon.ammo_reserve, jnp.int16(rules.resupply_reserve)),
-        agents.weapon.ammo_reserve,
-    )
-    fresh_spares = init_spare_mags(
-        raw_reserve,
-        clip_cap,
-        max_mags=agents.weapon.spare_mags.shape[-1],
-    )
-    new_spare_mags = jnp.where(
-        (do_resupply & ~is_single_round)[..., None],
-        fresh_spares,
-        agents.weapon.spare_mags,
-    )
-    new_reserve = jnp.where(
-        do_resupply & ~is_single_round,
-        jnp.sum(new_spare_mags.astype(jnp.int32), axis=-1).astype(jnp.int16),
-        raw_reserve,
-    )
-    new_health = jnp.where(do_resupply & can_heal, jnp.float32(FULL_HEALTH), agents.health)
-    new_frag_stock = jnp.where(
-        do_resupply,
-        jnp.maximum(agents.frag_stock, jnp.int16(rules.resupply_frag_stock)),
-        agents.frag_stock,
-    ).astype(jnp.int16)
-    kit_ord_stock, _, _ = squad_ordnance_kits(
-        None,
-        new_frag_stock,
-        agents.team,
-        tables,
-        attacking_team=rules.attacking_team,
-        existing_ub_kind=agents.weapon.underbarrel_kind,
-    )
-    new_ord_stock = jnp.where(
-        do_resupply[..., None],
-        jnp.maximum(agents.ordnance_stock, kit_ord_stock),
-        agents.ordnance_stock,
-    ).astype(jnp.int16)
-    new_inc_impact = jnp.where(
-        do_resupply
-        & (agents.ordnance_stock[..., ORD_INCENDIARY] <= jnp.int16(0))
-        & (kit_ord_stock[..., ORD_INCENDIARY] > jnp.int16(0)),
-        squad_incendiary_impact_detonate(agents.team, attacking_team=rules.attacking_team),
-        agents.incendiary_impact_detonate,
-    )
-    new_ub_ammo = jnp.where(
-        do_resupply & (agents.weapon.underbarrel_kind > jnp.int8(0)),
-        jnp.maximum(agents.weapon.underbarrel_ammo, jnp.int16(DEFAULT_UNDERBARREL_AMMO)),
-        agents.weapon.underbarrel_ammo,
-    ).astype(jnp.int16)
-
-    new_count = jnp.where(
-        do_resupply,
-        (agents.resupply_count.astype(jnp.int32) + jnp.int32(1)).astype(jnp.int16),
-        agents.resupply_count,
-    )
-    in_grace_window = (life_age < jnp.float32(rules.resupply_grace_window)) | (
-        (~left_resupply_zone) & (life_age <= jnp.float32(rules.resupply_grace_initial_window))
-    )
-    use_grace = (new_count.astype(jnp.int32) < jnp.int32(rules.resupply_grace_count)) & in_grace_window
-    eff_max_delay = jnp.float32(max(rules.resupply_delay, rules.resupply_delay_max))
-    slow_delay = jnp.minimum(
-        jnp.float32(rules.resupply_delay) + jnp.float32(rules.resupply_delay_penalty) * new_count.astype(jnp.float32),
-        eff_max_delay,
-    )
-    quick_delay = jnp.minimum(jnp.float32(rules.resupply_grace_delay), slow_delay)
-    next_delay = jnp.where(use_grace, quick_delay, slow_delay)
-    new_cooldown = jnp.where(do_resupply, next_delay, resupply_cd).astype(jnp.float32)
-
-    return agents._replace(
-        health=new_health,
-        weapon=agents.weapon._replace(
-            ammo_in_clip=new_clip,
-            ammo_reserve=new_reserve,
-            spare_mags=new_spare_mags,
-            underbarrel_ammo=new_ub_ammo,
-        ),
-        frag_stock=new_frag_stock,
-        ordnance_stock=new_ord_stock,
-        incendiary_impact_detonate=new_inc_impact,
+    base_agents = agents._replace(
         life_age=life_age,
-        resupply_cooldown=new_cooldown,
-        resupply_count=new_count,
+        resupply_cooldown=resupply_cd,
         left_resupply_zone=left_resupply_zone,
+    )
+    return jax.lax.cond(
+        jnp.any(do_resupply),
+        lambda cur_agents: _apply_resupply_refill(
+            cur_agents,
+            tables,
+            rules,
+            do_resupply=do_resupply,
+            clip_cap=clip_cap,
+            is_single_round=is_single_round,
+            can_heal=can_heal,
+            life_age=life_age,
+            resupply_cd=resupply_cd,
+            left_resupply_zone=left_resupply_zone,
+        ),
+        lambda cur_agents: cur_agents,
+        base_agents,
     )
 
 
@@ -771,6 +809,30 @@ def agents_in_objective_zone(
     return jnp.where(has_stage_mask[:, None], area_in_zone, sphere_in_zone)
 
 
+def _reset_respawned_perception(
+    perception: PerceptionState | None,
+    respawned: jax.Array,
+) -> PerceptionState | None:
+    """Clear blind/deaf/suppression timers for agents that respawned on stage advance."""
+    if perception is None:
+        return None
+    return perception._replace(
+        blind_ticks=jnp.where(respawned, jnp.int16(0), perception.blind_ticks).astype(jnp.int16),
+        deaf_ticks=jnp.where(respawned, jnp.int16(0), perception.deaf_ticks).astype(jnp.int16),
+        suppression=jnp.where(respawned, jnp.float32(0.0), perception.suppression).astype(jnp.float32),
+        suppression_hold_timer=jnp.where(
+            respawned,
+            jnp.float32(0.0),
+            perception.suppression_hold_timer,
+        ).astype(jnp.float32),
+        deaf_hearing_scale=jnp.where(
+            respawned,
+            jnp.float32(0.0),
+            perception.deaf_hearing_scale,
+        ).astype(jnp.float32),
+    )
+
+
 def step_objectives(  # noqa: PLR0917
     agents: AgentState,
     objectives: ObjectiveState,
@@ -896,36 +958,44 @@ def step_objectives(  # noqa: PLR0917
         outcome=new_outcome,
     )
 
-    agents_after_cap, respawned = _apply_capture_heal_and_respawn(
-        agents,
-        tables,
-        is_attacker=is_attacker,
-        att_alive=att_alive,
-        heal_event=raw_captured & ~defend_win,
-        advance_stage=advance_stage,
-        new_stage=new_stage,
-        num_stages=num_stages,
-        rules=active_rules,
-        key=key,
+    heal_event = raw_captured & ~defend_win
+    need_cap_event = jnp.any(heal_event) | (
+        jnp.any(advance_stage & jnp.any(agents.active_mask & ~agents.alive, axis=1))
+        if active_rules.capture_respawns
+        else jnp.bool_(False)
+    )
+
+    def _run_cap_event(
+        operand: tuple[AgentState, PerceptionState | None],
+    ) -> tuple[AgentState, jax.Array, PerceptionState | None]:
+        cur_agents, cur_perc = operand
+        next_agents, did_respawn = _apply_capture_heal_and_respawn(
+            cur_agents,
+            tables,
+            is_attacker=is_attacker,
+            att_alive=att_alive,
+            heal_event=heal_event,
+            advance_stage=advance_stage,
+            new_stage=new_stage,
+            num_stages=num_stages,
+            rules=active_rules,
+            key=key,
+        )
+        return next_agents, did_respawn, _reset_respawned_perception(cur_perc, did_respawn)
+
+    def _skip_cap_event(
+        operand: tuple[AgentState, PerceptionState | None],
+    ) -> tuple[AgentState, jax.Array, PerceptionState | None]:
+        cur_agents, cur_perc = operand
+        return cur_agents, jnp.zeros_like(cur_agents.alive), cur_perc
+
+    agents_after_cap, respawned, updated_perception = jax.lax.cond(
+        need_cap_event,
+        _run_cap_event,
+        _skip_cap_event,
+        (agents, perception),
     )
     final_agents = _apply_resupply(agents_after_cap, tables, active_rules, dt=dt, respawned=respawned)
-    updated_perception: PerceptionState | None = None
-    if perception is not None:
-        updated_perception = perception._replace(
-            blind_ticks=jnp.where(respawned, jnp.int16(0), perception.blind_ticks).astype(jnp.int16),
-            deaf_ticks=jnp.where(respawned, jnp.int16(0), perception.deaf_ticks).astype(jnp.int16),
-            suppression=jnp.where(respawned, jnp.float32(0.0), perception.suppression).astype(jnp.float32),
-            suppression_hold_timer=jnp.where(
-                respawned,
-                jnp.float32(0.0),
-                perception.suppression_hold_timer,
-            ).astype(jnp.float32),
-            deaf_hearing_scale=jnp.where(
-                respawned,
-                jnp.float32(0.0),
-                perception.deaf_hearing_scale,
-            ).astype(jnp.float32),
-        )
     round_over = new_outcome != OUTCOME_ONGOING
 
     return ObjectiveStepOut(
