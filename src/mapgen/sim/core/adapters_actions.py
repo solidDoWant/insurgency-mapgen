@@ -75,7 +75,7 @@ LEGACY_ACTION_LAYOUT_VERSION: Final[int] = 1
 #  11: sights_up               > 0.0 -> True
 #  12: deploy_ordered_utility  > 0.0 -> True (gated on L1 directive.utility_kind != ORD_NONE; hold-to-cook grenades)
 #  13: throw_underhand         > 0.0 -> True (underhand lob vs overhand throw)
-#  14: switch_slot             < -1/3 slot 0 (primary), (1/3, 2/3] slot 2 (melee), > 2/3 slot 1 (sec), else -1 (keep)
+#  14: switch_slot             < -1/3 slot 0 (primary), > 1/3 slot 1 (secondary), else -1 (keep)
 #  15: siderail_on             > 0.0 -> True (shared flashlight/laser siderail toggle; gated by has_light/has_laser)
 FLAT_DEPLOY_UTILITY_IDX: Final = 12
 FLAT_THROW_UNDERHAND_IDX: Final = 13
@@ -91,7 +91,6 @@ FLAT_ORDNANCE_SLICE: Final[tuple[int, int]] = (16, 16 + NUM_ORD_KINDS)
 MAX_YAW_DELTA_DEG: Final = 15.0
 MAX_PITCH_DELTA_DEG: Final = 10.0
 _TERNARY_THRESHOLD: Final = 1.0 / 3.0
-_SWITCH_SECONDARY_THRESHOLD: Final = 2.0 / 3.0
 _THROW_THRESHOLD: Final = 0.5
 # Action width appended when light/laser/NVG orders are enabled:
 # action [light_on, laser_on, nvg_on] (> 0.5 sets ON if equipped, <= 0.5 sets OFF).
@@ -437,15 +436,7 @@ def decode_flat_action(
     switch_one = jnp.where(
         switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
         jnp.int8(0),
-        jnp.where(
-            switch_raw > jnp.float32(_SWITCH_SECONDARY_THRESHOLD),
-            jnp.int8(1),
-            jnp.where(
-                switch_raw > jnp.float32(_TERNARY_THRESHOLD),
-                jnp.int8(2),
-                jnp.int8(NO_INDEX),
-            ),
-        ),
+        jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
     )
     siderail_one = act[:, 15] > jnp.float32(0.0)
 
@@ -518,15 +509,7 @@ def decode_per_agent_flat_actions(
     switch_slot = jnp.where(
         switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
         jnp.int8(0),
-        jnp.where(
-            switch_raw > jnp.float32(_SWITCH_SECONDARY_THRESHOLD),
-            jnp.int8(1),
-            jnp.where(
-                switch_raw > jnp.float32(_TERNARY_THRESHOLD),
-                jnp.int8(2),
-                jnp.int8(NO_INDEX),
-            ),
-        ),
+        jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
     )
     move = MoveAction(
         move_xy=act[..., 0:2],

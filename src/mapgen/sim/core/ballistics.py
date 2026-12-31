@@ -10,7 +10,6 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
-import math
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -113,17 +112,6 @@ _MAX_BALLISTIC_RANGE: Final = 4096.0
 # or a forward barrel ray hitting solid geometry within 22 units lowers the weapon.
 PRONE_FLOOR_BLOCK_PITCH_DEG: Final = -38.0
 BARREL_BLOCK_DISTANCE: Final = 22.0
-
-# Melee (knife) weapon slot and combat constants.
-MELEE_SLOT: Final = 2
-MELEE_DRAW_SECONDS: Final = 0.35
-MELEE_SWING_SECONDS: Final = 0.25
-MELEE_COOLDOWN_SECONDS: Final = 0.60
-MELEE_REACH: Final = 64.0
-MELEE_CLOSE_REACH: Final = 36.0
-MELEE_CONE_COS: Final = math.cos(math.radians(45.0))
-MELEE_DAMAGE_FRONT: Final = 65.0
-MELEE_DAMAGE_CLOSE: Final = 100.0
 
 # Launcher carry class codes shared by LauncherTables.carry_kind.
 LAUNCHER_CARRY_SEPARATE: Final = 0
@@ -660,15 +648,10 @@ def _resolve_slot_swap(
 ]:
     """Resolve active/inactive loadout slot switching and return swapped weapon state and metadata."""
     raw_switch = valid_alive & (action.switch_slot >= jnp.int8(0)) & (action.switch_slot != w.slot)
-    to_melee = action.switch_slot == jnp.int8(MELEE_SLOT)
-    from_melee = w.slot == jnp.int8(MELEE_SLOT)
     is_01_swap = ((w.slot == jnp.int8(0)) & (action.switch_slot == jnp.int8(1))) | (
         (w.slot == jnp.int8(1)) & (action.switch_slot == jnp.int8(0))
     )
-    # Invariant: whenever slot == MELEE_SLOT, weapon_id/ammo_* holds slot 0 and other_slot_* holds slot 1.
-    from_melee_to_0 = from_melee & (action.switch_slot == jnp.int8(0)) & (w.weapon_id >= jnp.int32(0))
-    from_melee_to_1 = from_melee & (action.switch_slot == jnp.int8(1)) & (w.other_slot_weapon_id >= jnp.int32(0))
-    has_other_slot = (is_01_swap & (w.other_slot_weapon_id >= jnp.int32(0))) | from_melee_to_1
+    has_other_slot = is_01_swap & (w.other_slot_weapon_id >= jnp.int32(0))
     if wt.slot_weapon_id is not None:
         num_slots = int(wt.slot_weapon_id.shape[0])
         target_slot_i32 = action.switch_slot.astype(jnp.int32)
@@ -676,19 +659,16 @@ def _resolve_slot_swap(
         safe_slot = jnp.clip(target_slot_i32, 0, max(0, num_slots - 1))
         table_wid = wt.slot_weapon_id[safe_slot]
         has_table_weapon = in_table & (table_wid >= jnp.int32(0))
-        has_target_weapon = has_other_slot | from_melee_to_0 | to_melee | has_table_weapon
+        has_target_weapon = has_other_slot | has_table_weapon
     else:
         table_wid = w.weapon_id
-        has_target_weapon = has_other_slot | from_melee_to_0 | to_melee
+        has_target_weapon = has_other_slot
 
     wants_switch = raw_switch & has_target_weapon
     new_slot = jnp.where(wants_switch, action.switch_slot.astype(jnp.int8), w.slot)
-    swap_other = wants_switch & (has_other_slot | ((w.slot == jnp.int8(1)) & to_melee))
-    preserve_primary = wants_switch & (to_melee | from_melee_to_0)
+    swap_other = wants_switch & has_other_slot
     fallback_weapon_id = (
-        jnp.where(wants_switch & (~preserve_primary), table_wid, w.weapon_id)
-        if wt.slot_weapon_id is not None
-        else w.weapon_id
+        jnp.where(wants_switch, table_wid, w.weapon_id) if wt.slot_weapon_id is not None else w.weapon_id
     )
     new_weapon_id = jnp.where(swap_other, w.other_slot_weapon_id, fallback_weapon_id)
     new_other_weapon_id = jnp.where(swap_other, w.weapon_id, w.other_slot_weapon_id)
@@ -727,10 +707,10 @@ def _update_weapon_lifecycle(
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
     will_start_throw: jax.Array | None = None,
-) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Advance switch, draw, reload, sights, melee swing, and recoil/spread recovery timers.
+) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array]:
+    """Advance switch, draw, reload, sights, and recoil/spread recovery timers.
 
-    Returns ``(updated_weapon, wid_safe, fired_mask, melee_swung_mask, wants_switch)``.
+    Returns ``(updated_weapon, wid_safe, fired_mask, wants_switch)``.
     """
     w = agents.weapon
     valid_alive = agents.active_mask & agents.alive
@@ -748,13 +728,10 @@ def _update_weapon_lifecycle(
         has_weapon,
     ) = _resolve_slot_swap(w, action, wt, valid_alive)
     wid = jnp.clip(new_weapon_id, 0, num_weapons - 1)
-    is_melee = new_slot == jnp.int8(MELEE_SLOT)
 
-    draw_time_target = jnp.where(is_melee, jnp.float32(MELEE_DRAW_SECONDS), wt.draw_time[wid])
-    draw_timer = jnp.where(wants_switch, draw_time_target, jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
+    draw_timer = jnp.where(wants_switch, wt.draw_time[wid], jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
     raw_fire_cd = jnp.where(w.fire_cooldown > jnp.float32(0.0), w.fire_cooldown - dt, jnp.float32(0.0))
     fire_cd_ticked = jnp.maximum(raw_fire_cd, jnp.float32(0.0))
-    swing_timer_ticked = jnp.where(wants_switch, jnp.float32(0.0), jnp.maximum(w.swing_timer - dt, jnp.float32(0.0)))
 
     hands_busy = (
         (agents.throw_busy_timer > jnp.float32(0.0))
@@ -787,7 +764,7 @@ def _update_weapon_lifecycle(
         wt,
         wid,
         valid_alive=valid_alive,
-        has_weapon=has_weapon & (~is_melee),
+        has_weapon=has_weapon,
         wants_switch=wants_switch,
         sprint_cancel_reload=extra_cancel_reload,
         reload_blocked_start=reload_blocked_start,
@@ -801,7 +778,6 @@ def _update_weapon_lifecycle(
         sights_blocked = (
             (new_reload_timer > jnp.float32(0.0))
             | is_crawling
-            | is_melee
             | (agents.motor.stance_timer > jnp.float32(0.0))
             | movement_fire_blocked
             | (draw_timer > jnp.float32(0.0))
@@ -845,7 +821,6 @@ def _update_weapon_lifecycle(
     can_fire = (
         valid_alive
         & has_weapon
-        & ~is_melee
         & ~wants_switch
         & ~start_reload
         & ~hands_busy
@@ -857,24 +832,11 @@ def _update_weapon_lifecycle(
         & (clip_after > 0)
     )
     fired = can_fire & action.fire
-    can_melee = (
-        valid_alive
-        & is_melee
-        & ~wants_switch
-        & ~hands_busy
-        & ~movement_fire_blocked
-        & (draw_timer <= jnp.float32(0.0))
-        & (agents.motor.weapon_ready_timer <= jnp.float32(0.0))
-        & (fire_cd_ticked <= jnp.float32(0.0))
-        & (swing_timer_ticked <= jnp.float32(0.0))
-    )
-    melee_swung = can_melee & action.fire
-    new_swing_timer = jnp.where(melee_swung, jnp.float32(MELEE_SWING_SECONDS), swing_timer_ticked)
     new_clip = jnp.where(fired, (clip_after.astype(jnp.int32) - 1).astype(jnp.int16), clip_after)
     new_fire_cd = jnp.where(
         fired,
         jnp.maximum(raw_fire_cd + wt.fire_interval[wid], jnp.float32(0.0)),
-        jnp.where(melee_swung, jnp.float32(MELEE_COOLDOWN_SECONDS), fire_cd_ticked),
+        fire_cd_ticked,
     )
 
     recoil_decay = wt.recoil_recover_rate[wid] * dt
@@ -915,9 +877,8 @@ def _update_weapon_lifecycle(
         sights_up=new_sights,
         bipod_deployed=bipod_active,
         trigger_held=valid_alive & action.fire,
-        swing_timer=new_swing_timer,
     )
-    return updated_weapon, wid, fired, melee_swung, wants_switch
+    return updated_weapon, wid, fired, wants_switch
 
 
 def _compute_damage_matrix(
@@ -1417,48 +1378,6 @@ def _resolve_hit_visibility(
     return eligible, hit_mask, geom_los
 
 
-def _resolve_melee_damage_matrix(
-    agents: AgentState,
-    perception: PerceptionState,
-    wt: BallisticsTables,
-    *,
-    eyes: jax.Array,
-    fwd: jax.Array,
-    delta: jax.Array,
-    dist: jax.Array,
-    melee_swung: jax.Array,
-    not_self: jax.Array,
-    target_alive: jax.Array,
-    same_team: jax.Array,
-    either_in_spawn: jax.Array,
-) -> jax.Array:
-    """Resolve pairwise ``(B, A, A)`` knife/melee damage within reach and forward cone, gated by sight."""
-    num_agents = int(agents.alive.shape[1])
-    agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
-    safe_dist = jnp.maximum(dist, jnp.float32(1e-6))
-    cos_angle = jnp.sum(delta * fwd[:, :, None, :], axis=-1) / safe_dist
-    in_cone = (dist <= jnp.float32(MELEE_REACH)) & (
-        (dist <= jnp.float32(1e-4)) | (cos_angle >= jnp.float32(MELEE_CONE_COS))
-    )
-    melee_cand = melee_swung[:, :, None] & not_self & target_alive & in_cone & perception.sight_matrix
-    nearest_target = jnp.argmin(jnp.where(melee_cand, dist, jnp.float32(jnp.inf)), axis=-1)
-    melee_hit = jnp.any(melee_cand, axis=-1)[:, :, None] & (agent_idx[None, None, :] == nearest_target[:, :, None])
-    raw_melee = jnp.where(
-        dist <= jnp.float32(MELEE_CLOSE_REACH),
-        jnp.float32(MELEE_DAMAGE_CLOSE),
-        jnp.float32(MELEE_DAMAGE_FRONT),
-    )
-    spawn_ff_scale = (
-        jnp.float32(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE)
-        if wt.friendly_fire_spawn_scale is None
-        else wt.friendly_fire_spawn_scale.astype(jnp.float32)
-    )
-    ff_scale = jnp.where(either_in_spawn, spawn_ff_scale, wt.friendly_fire_scale)
-    scaled = jnp.where(same_team, raw_melee * ff_scale, raw_melee)
-    del eyes
-    return jnp.where(melee_hit, _engine_health_taken(scaled), jnp.float32(0.0))
-
-
 def _resolve_pairwise_hits(
     key: jax.Array,
     agents: AgentState,
@@ -1469,7 +1388,6 @@ def _resolve_pairwise_hits(
     wt: BallisticsTables,
     wid: jax.Array,
     fired: jax.Array,
-    melee_swung: jax.Array,
     world: WorldDynamicState | None = None,
     tables: SimStaticTables | None = None,
     attacking_team: int = TEAM_SECURITY,
@@ -1489,7 +1407,7 @@ def _resolve_pairwise_hits(
     jax.Array | None,
 ]:
     """Resolve hits, damage, kills, deaths, suppression, shot recoil kicks, and breakable damage."""
-    del action
+    del action, perception
     batch_size, num_agents = agents.alive.shape
     k_yaw, k_shot = jax.random.split(key)
     is_view_kick = agents.team == jnp.int8(attacking_team)
@@ -1582,7 +1500,7 @@ def _resolve_pairwise_hits(
     )
     either_in_spawn = in_spawn[:, :, None] | in_spawn[:, None, :]
 
-    bullet_dmg_matrix = _compute_damage_matrix(
+    dmg_matrix = _compute_damage_matrix(
         agents,
         wt,
         wid=wid,
@@ -1594,21 +1512,6 @@ def _resolve_pairwise_hits(
         attacking_team=attacking_team,
         pen_scale=pen_scale,
     )
-    melee_dmg_matrix = _resolve_melee_damage_matrix(
-        agents,
-        perception,
-        wt,
-        eyes=eyes,
-        fwd=fwd,
-        delta=delta,
-        dist=dist,
-        melee_swung=melee_swung,
-        not_self=not_self,
-        target_alive=target_alive,
-        same_team=same_team,
-        either_in_spawn=either_in_spawn,
-    )
-    dmg_matrix = bullet_dmg_matrix + melee_dmg_matrix
     damage_taken = jnp.sum(dmg_matrix, axis=1)
     new_health = jnp.where(
         agents.active_mask & agents.alive,
@@ -1672,7 +1575,7 @@ def step_ballistics(  # noqa: PLR0917
     dt = jnp.asarray(config.dt, dtype=jnp.float32)
     wt = _resolve_tables(tables)
 
-    weapon_mid, wid, fired, melee_swung, _ = _update_weapon_lifecycle(
+    weapon_mid, wid, fired, _ = _update_weapon_lifecycle(
         agents,
         action,
         wt,
@@ -1693,7 +1596,6 @@ def step_ballistics(  # noqa: PLR0917
             wt=wt,
             wid=wid,
             fired=fired,
-            melee_swung=melee_swung,
             world=world,
             tables=tables,
             attacking_team=attacking_team,
@@ -1748,15 +1650,6 @@ __all__ = [
     "GROUP_CHEST",
     "GROUP_HEAD",
     "GROUP_LIMB",
-    "MELEE_CLOSE_REACH",
-    "MELEE_CONE_COS",
-    "MELEE_COOLDOWN_SECONDS",
-    "MELEE_DAMAGE_CLOSE",
-    "MELEE_DAMAGE_FRONT",
-    "MELEE_DRAW_SECONDS",
-    "MELEE_REACH",
-    "MELEE_SLOT",
-    "MELEE_SWING_SECONDS",
     "PRONE_FLOOR_BLOCK_PITCH_DEG",
     "RELOAD_DRY",
     "RELOAD_NONE",
