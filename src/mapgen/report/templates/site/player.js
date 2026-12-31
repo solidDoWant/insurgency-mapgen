@@ -1072,7 +1072,7 @@
       if (ep.players && ep.players.objective_polygons) {
         ep.players.objective_polygons.forEach(function (stagePolys) {
           (stagePolys || []).forEach(function (quad) {
-            (quad || []).forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
+            (quad || []).forEach(function (p) { include(p[0], p[1]); });
           });
         });
       }
