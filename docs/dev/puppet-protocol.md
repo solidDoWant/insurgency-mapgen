@@ -474,7 +474,7 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
     With a launcher under a barrel in the hands, the plugin asks its gun.
 - A contact can have a `stance`, with the numbers of the `stance` of `body`.
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.
-- `held` is there only while a puppet holds a grenade that an order told it to hold. It is the time in seconds since the pin came out. It ends when the puppet lets go of the button.
+- `held` is there only while a puppet holds a grenade that an order told it to hold. It is the time in seconds since the pin came out. The field ends at the release of the button.
 - An observation can have a `team` field (2 is Security, 3 is Insurgents). An observation without it takes the `team` of the request. Any other value is refused with status 400. So one request can carry puppets of both teams. The plugin writes the `team` of the puppet in each observation, and the request's `team` is always 2. `allies` are the players of the team of the puppet, and `enemies` are the players of the other team.
 
 `skill` holds the skill knobs that the plugin itself plays, one value for all puppets: the values of its settings `mapgen_puppet_reaction_time`, `mapgen_puppet_tracking_lag` and `mapgen_puppet_turn_rate`. A level-0 network reads the knobs of its bot (`mapgen.sim.level0io.Level0Input.skill`), so it must get the values that really hold. The brain plays the aim spread and the habits, so they are not in the request. A request without `skill`, or with another set of names, is refused with status 400.
