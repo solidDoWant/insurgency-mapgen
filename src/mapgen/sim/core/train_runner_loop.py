@@ -37,6 +37,7 @@ from mapgen.sim.core.hierarchy import (
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.map_cache import release_map_spec
 from mapgen.sim.core.state import SimStaticTables
+from mapgen.sim.core.step import ENEMY_SET_K, ENEMY_SLOT_DIM, enemy_set_obs_start
 from mapgen.sim.core.train_runner_config import (
     CoreLevel,
     CoreTrainConfig,
@@ -53,6 +54,7 @@ from mapgen.sim.core.train_runner_pfsp import (
 from mapgen.sim.env_contract import ArraySpec, PRNGKey, ResetFn, RolloutCarry, StepFn
 from mapgen.sim.heartbeat import Heartbeat
 from mapgen.sim.rl_norm import init_running_stats
+from mapgen.sim.rl_revival import measure_encoder_activity, revive_dormant_encoder_neurons
 from mapgen.sim.rl_rnn import init_gru_carry
 from mapgen.sim.rl_trainer_core import (
     RecurrentActorCritic,
@@ -494,6 +496,46 @@ def _stage_active_env_params(
     return jax.device_put(raw_env_params, default_dev)
 
 
+def _maybe_revive_dormant_neurons(
+    train_state: Any,
+    row: dict[str, float],
+    *,
+    level: CoreLevel,
+    cfg: CoreTrainConfig,
+    step_idx: int,
+) -> Any:
+    """Run exact function-preserving encoder neuron revival on configured step intervals."""
+    if cfg.neuron_revival_every <= 0 or step_idx % cfg.neuron_revival_every != 0:
+        return train_state
+    has_enemy_attn = getattr(train_state.params, "enemy_attn", None) is not None and level != "level2"
+    l1_act, l2_act = measure_encoder_activity(
+        train_state.params,
+        train_state.obs_stats,
+        train_state.carry.obs,
+        use_obs_norm=cfg.use_obs_norm,
+        obs_clip=cfg.obs_clip,
+        obs_min_std=cfg.obs_min_std if cfg.obs_min_std is not None else 0.0,
+        enemy_set_k=ENEMY_SET_K if has_enemy_attn else 0,
+        enemy_slot_dim=ENEMY_SLOT_DIM if has_enemy_attn else 0,
+        enemy_set_start=enemy_set_obs_start(cfg.num_rays) if has_enemy_attn else None,
+    )
+    new_params, new_opt_state, revival_stats = revive_dormant_encoder_neurons(
+        train_state.params,
+        train_state.opt_state,
+        l1_act,
+        l2_act,
+        dormant_threshold=cfg.neuron_revival_threshold,
+    )
+    row["revival_dormant_l1"] = float(revival_stats["dormant_l1"])
+    row["revival_revived_l1"] = float(revival_stats["revived_l1"])
+    if revival_stats["revived_l1"] > 0:
+        return train_state._replace(
+            params=_clone_tree(new_params),
+            opt_state=_clone_tree(new_opt_state),
+        )
+    return train_state
+
+
 def _run_training_loop(
     train_state: Any,
     train_steps: Sequence[Any],
@@ -569,6 +611,13 @@ def _run_training_loop(
                 )
             if league is not None:
                 league.record_and_snapshot(row, train_state, step_idx, map_idx=map_idx)
+            train_state = _maybe_revive_dormant_neurons(
+                train_state,
+                row,
+                level=level,
+                cfg=cfg,
+                step_idx=step_idx,
+            )
             if cfg.checkpoint_every > 0 and step_idx % cfg.checkpoint_every == 0:
                 _save_core_and_joint_lower_checkpoint(
                     checkpoints_dir / f"step_{step_idx:06d}",

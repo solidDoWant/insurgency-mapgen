@@ -1424,6 +1424,30 @@ def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--neuron-revival-every",
+        type=int,
+        default=0,
+        help=(
+            "Run exact function-preserving dormant encoder neuron revival every N PPO iterations "
+            "(0 = disabled by default)."
+        ),
+    )
+    parser.add_argument(
+        "--neuron-revival-threshold",
+        type=float,
+        default=0.01,
+        help="Relative mean-activation cutoff below which an encoder unit is treated as dormant (default: 0.01).",
+    )
+    parser.add_argument(
+        "--staged-bptt-chunks",
+        type=str,
+        default=None,
+        help=(
+            "Optional staged BPTT chunk_len curriculum formatted as '<chunk_len>:<fraction>,...' "
+            "(e.g. '32:0.8,128:0.2'; default: None = single full chunk_len)."
+        ),
+    )
+    parser.add_argument(
         "--export-replays",
         action=argparse.BooleanOptionalAction,
         default=True,

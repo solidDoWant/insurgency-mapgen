@@ -51,6 +51,8 @@ from _common import (  # noqa: E402
     write_summary_json,
 )
 
+from mapgen.sim.rl_bptt_schedule import resolve_staged_bptt_schedule_for_passes  # noqa: E402
+
 
 @dataclass(frozen=True, slots=True)
 class L0CurriculumPass:
@@ -449,18 +451,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     """Construct the serializable execution plan for L0 training."""
+    if int(args.neuron_revival_every) < 0:
+        raise ValueError(f"--neuron-revival-every must be >= 0, got {args.neuron_revival_every}")
+    if not math.isfinite(float(args.neuron_revival_threshold)) or float(args.neuron_revival_threshold) < 0.0:
+        raise ValueError(f"--neuron-revival-threshold must be finite and >= 0.0, got {args.neuron_revival_threshold}")
     fit_names = parse_csv_names(args.fit_maps, FIT_MAP_NAMES)
     exam_names = parse_csv_names(args.exam_maps, EXAM_8V8_MAP_NAMES)
     use_curriculum = bool(args.use_curriculum)
     resolved_horizon = _resolve_horizon(args)
     resolved_train_num_agents = _resolve_train_num_agents(args)
-    curriculum_plan = (
-        [
-            _resolve_curriculum_stage(idx, horizon_override=args.horizon).to_dict(pass_num=idx + 1)
-            for idx in range(int(args.passes))
-        ]
+    curriculum_stages = (
+        [_resolve_curriculum_stage(idx, horizon_override=args.horizon) for idx in range(int(args.passes))]
         if use_curriculum
         else []
+    )
+    curriculum_plan = [stage.to_dict(pass_num=idx + 1) for idx, stage in enumerate(curriculum_stages)]
+    pass_horizons = (
+        [stage.horizon for stage in curriculum_stages] if use_curriculum else [resolved_horizon] * int(args.passes)
+    )
+    bptt_chunk_schedule = resolve_staged_bptt_schedule_for_passes(
+        args.staged_bptt_chunks,
+        passes=int(args.passes),
+        horizons=pass_horizons,
     )
     return {
         "level": "level0",
@@ -474,6 +486,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "total_iterations": int(args.passes) * int(args.iterations_per_pass),
         "use_curriculum": use_curriculum,
         "curriculum": curriculum_plan,
+        "staged_bptt_chunk_schedule": bptt_chunk_schedule,
         "hyperparams": {
             "batch_size": int(args.batch_size),
             "num_minibatches": int(args.num_minibatches),
@@ -495,6 +508,9 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "action_mean_hinge_coef": float(args.action_mean_hinge_coef),
             "l0_no_vis_spin_penalty": float(args.l0_no_vis_spin_penalty),
             "l0_no_vis_transit_crouch_penalty": float(args.l0_no_vis_transit_crouch_penalty),
+            "neuron_revival_every": int(args.neuron_revival_every),
+            "neuron_revival_threshold": float(args.neuron_revival_threshold),
+            "staged_bptt_chunks": args.staged_bptt_chunks,
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),
@@ -885,9 +901,10 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_step = 0
     pass_records: list[dict[str, Any]] = []
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
-    curriculum_sessions: dict[tuple[int, bool, bool, bool, bool], _L0CurriculumSession] = {}
+    curriculum_sessions: dict[tuple[int, bool, bool, bool, bool, int | None], _L0CurriculumSession] = {}
 
     for pass_idx in range(args.passes):
+        pass_chunk_len: int | None = plan["staged_bptt_chunk_schedule"][pass_idx]
         stage: L0CurriculumPass | None = (
             _resolve_curriculum_stage(pass_idx, horizon_override=args.horizon) if args.use_curriculum else None
         )
@@ -906,6 +923,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 clip_eps=stage.clip_eps,
                 ent_coef=stage.ent_coef,
                 use_bf16=args.use_bf16,
+                chunk_len=pass_chunk_len,
                 num_agents=stage_num_agents,
                 num_rays=args.num_rays,
                 max_ticks=stage.max_ticks,
@@ -923,6 +941,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 action_mean_hinge_coef=args.action_mean_hinge_coef,
                 l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
                 l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
+                neuron_revival_every=args.neuron_revival_every,
+                neuron_revival_threshold=args.neuron_revival_threshold,
             )
             session_key = (
                 stage_num_agents,
@@ -930,6 +950,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 stage.enable_pickups,
                 stage.enable_objectives,
                 stage.enable_explosives,
+                pass_chunk_len,
             )
             curriculum_session = curriculum_sessions.get(session_key)
             if curriculum_session is None:
@@ -959,6 +980,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 learning_rate=args.learning_rate,
                 ent_coef=args.ent_coef,
                 use_bf16=args.use_bf16,
+                chunk_len=pass_chunk_len,
                 num_agents=resolved_train_num_agents,
                 num_rays=args.num_rays,
                 max_ticks=args.max_ticks,
@@ -976,6 +998,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 action_mean_hinge_coef=args.action_mean_hinge_coef,
                 l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
                 l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
+                neuron_revival_every=args.neuron_revival_every,
+                neuron_revival_threshold=args.neuron_revival_threshold,
             )
             result = train_level0_core(fit_specs, out_dir, cfg)
             fixed_directive = bool(args.include_l1_directive)
