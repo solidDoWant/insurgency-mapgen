@@ -1048,3 +1048,251 @@ def test_gpu_chunk_ceilings_and_ladders_capped_at_one_million() -> None:
     assert hfg._select_coupled_caps(80_000, 300_000, hfgr._THIN_CUT_LADDER) == (131072, 524288)
     assert hfgr._select_1d_cap(300_000, hfgr._THIN_PAIR_LADDER) == 524288
     assert hfg._select_coupled_caps(80_000, 300_000, hfgr._SHEET_PAIR_LADDER) == (131072, 524288)
+
+
+def test_gpu_vram_pipeline_zero_recompiles_across_varying_batch_counts() -> None:
+    """Varying box/hit/thin/cell counts within a ladder rung must trigger zero new JAX compilations after warmup."""
+    import jax._src.monitoring as jax_mon  # noqa: PLC0415
+
+    from mapgen.sim._hullfield_gpu import fill_fields_batch_gpu_device as _orig_fill  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import build_gpu_field_batch as _orig_build  # noqa: PLC0415
+
+    # Multi-feature mesh: 5 stacked floors (overflow patch), thin wall, upright sheet, and tall clip solid.
+    base_mesh = _box_mesh(
+        [
+            ((-220.0, -220.0, -16.0), (220.0, 220.0, 0.0)),
+            ((-120.0, -120.0, 48.0), (120.0, 120.0, 56.0)),
+            ((-120.0, -120.0, 104.0), (120.0, 120.0, 112.0)),
+            ((-120.0, -120.0, 160.0), (120.0, 120.0, 168.0)),
+            ((-120.0, -120.0, 216.0), (120.0, 120.0, 224.0)),
+            ((60.0, -140.0, 0.0), (63.0, 140.0, 120.0)),
+            ((-200.0, 120.0, -16.0), (-120.0, 200.0, 320.0)),
+        ],
+        clip_mask=[False, False, False, False, False, False, True],
+    )
+    sheet_v = np.array(
+        [
+            [-20.0, -140.0, 0.0],
+            [-20.0, 140.0, 0.0],
+            [-20.0, 140.0, 96.0],
+            [-20.0, -140.0, 96.0],
+        ],
+        dtype=np.float64,
+    )
+    n_v = len(base_mesh.vertices)
+    sheet_f = np.array([[n_v, n_v + 1, n_v + 2], [n_v, n_v + 2, n_v + 3]], dtype=np.int64)
+    mesh = CollisionMesh(
+        np.concatenate([base_mesh.vertices, sheet_v], axis=0),
+        np.concatenate([base_mesh.faces, sheet_f], axis=0),
+        clip_faces=np.concatenate([base_mesh.clip_faces, np.zeros(2, dtype=np.bool_)]),
+        sheet_faces=np.concatenate([np.zeros(len(base_mesh.faces), dtype=np.bool_), np.ones(2, dtype=np.bool_)]),
+    )
+    tris = hullfield.mesh_triangles(mesh)
+
+    def _box(x0: float, y0: float) -> tuple[np.ndarray, tuple[float, float]]:
+        return (np.array([x0, y0, x0 + 176.0, y0 + 176.0], dtype=np.float64), (-32.0, 260.0))
+
+    # 5 batches with 1, 5, 4, 6, 7 boxes at distinct positions -> 5 distinct hit, thin-wall, upright, and cell counts.
+    # Batch 0 warms b_pad=1; Batch 1 warms b_pad=16, g_ray=65536, cells_pad=4096; Batches 2, 3, 4 must compile 0 times!
+    batches = [
+        [_box(-200.0, -200.0)],
+        [
+            _box(-200.0, 32.0),
+            _box(-160.0, -160.0),
+            _box(-96.0, -48.0),
+            _box(-32.0, -136.0),
+            _box(0.0, -32.0),
+        ],
+        [
+            _box(-192.0, -16.0),
+            _box(-112.0, -128.0),
+            _box(-64.0, -64.0),
+            _box(-24.0, -96.0),
+        ],
+        [
+            _box(-200.0, 24.0),
+            _box(-168.0, -152.0),
+            _box(-120.0, -72.0),
+            _box(-72.0, -152.0),
+            _box(-40.0, -24.0),
+            _box(-8.0, -104.0),
+        ],
+        [
+            _box(-200.0, 40.0),
+            _box(-176.0, -144.0),
+            _box(-128.0, -80.0),
+            _box(-80.0, -160.0),
+            _box(-48.0, -16.0),
+            _box(-16.0, -112.0),
+            _box(8.0, -48.0),
+        ],
+    ]
+
+    compile_events: list[str] = []
+
+    def _listener(event: str, **_kw: object) -> None:
+        if "compil" in event:
+            compile_events.append(event)
+
+    jax_mon.register_event_listener(_listener)
+    try:
+        deltas: list[int] = []
+        hit_counts: list[int] = []
+        last_grids: list[tuple[object, object, np.ndarray]] = []
+        with (
+            mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=True),
+            mock.patch("mapgen.sim.hullfield.gpu_hullfield_available", return_value=True),
+            mock.patch(
+                "mapgen.sim._hullfield_gpu_raster.build_gpu_field_batch",
+                side_effect=lambda *args, **kwargs: _orig_build(*args, **kwargs, interpret=True),
+            ),
+            mock.patch(
+                "mapgen.sim.hullfield.fill_fields_batch_gpu_device",
+                side_effect=lambda *args, **kwargs: _orig_fill(*args, **kwargs, interpret=True),
+            ),
+        ):
+            for reqs in batches:
+                before = len(compile_events)
+                parts = hullfield.field_hits_many(tris, reqs, device_resident=True)
+                batch_obj = parts[0]._gpu_batch
+                assert batch_obj is not None
+                hit_counts.append(batch_obj.n_hits)
+                grids = hullfield.device_grids_from_hits(parts)
+                for fl_d, fr_d, _ in grids:
+                    fl_d.block_until_ready()
+                    fr_d.block_until_ready()
+                deltas.append(len(compile_events) - before)
+                last_grids = grids
+    finally:
+        jax_mon.unregister_event_listener(_listener)
+
+    # Confirm the batches actually had distinct dynamic hit counts.
+    assert len(set(hit_counts)) == len(batches), f"Expected 5 distinct hit counts, got {hit_counts}"
+    # After batch 0 (b_pad=1) and batch 1 (b_pad=16) warmup, batches 2, 3, 4 must trigger ZERO new JAX compilations.
+    assert deltas[2:] == [0, 0, 0], f"Unexpected JAX recompilations on post-warmup batches: {deltas}"
+
+    # Verify numerical parity on the 7-box batch against CPU.
+    cpu_parts = hullfield.field_hits_many(tris, batches[-1])
+    cpu_fields = [_field_from_hits_one(p) for p in cpu_parts]
+    for cpu_f, (fl_d, fr_d, orig) in zip(cpu_fields, last_grids, strict=True):
+        fl_np, fr_np = np.asarray(fl_d), np.asarray(fr_d)
+        np.testing.assert_array_equal(np.isfinite(fl_np), np.isfinite(cpu_f.floors))
+        np.testing.assert_array_equal(np.isposinf(fl_np), np.isposinf(cpu_f.floors))
+        np.testing.assert_allclose(fl_np, cpu_f.floors, atol=2e-4, rtol=0.0)
+        np.testing.assert_allclose(fr_np, cpu_f.free, atol=2e-4, rtol=0.0)
+        np.testing.assert_array_equal(orig, cpu_f.origin)
+
+
+def test_grids_for_requests_and_mover_passes_zero_recompiles_varying_tile_shapes() -> None:
+    """`_grids_for_requests` + `mover_passes_jobs` must trigger 0 new compiles across unique `(nx, ny)` tile shapes."""
+    import jax._src.monitoring as jax_mon  # noqa: PLC0415
+
+    from mapgen.sim._hullfield_gpu import fill_fields_batch_gpu_device as _orig_fill  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import build_gpu_field_batch as _orig_build  # noqa: PLC0415
+
+    mesh = _box_mesh(
+        [
+            ((-220.0, -220.0, -16.0), (220.0, 220.0, 0.0)),
+            ((60.0, -140.0, 0.0), (63.0, 140.0, 120.0)),
+            ((-200.0, 120.0, -16.0), (-120.0, 200.0, 240.0)),
+        ],
+        clip_mask=[False, False, True],
+    )
+    tris = hullfield.mesh_triangles(mesh)
+
+    def _req(x0: float, y0: float, w: float, h: float) -> tuple[np.ndarray, tuple[float, float]]:
+        return (np.array([x0, y0, x0 + w, y0 + h], dtype=np.float64), (-32.0, 200.0))
+
+    # Every box across all batches has a distinct unpadded (nx, ny) within _GRID_BUCKET (256).
+    # Batch 0 (3 boxes -> count=4 stack) warms count=4 & (256, 256) extraction;
+    # Batch 1 (5 boxes -> count=8 stack) warms count=8 stack;
+    # Batches 2 (4 boxes -> count=4), 3 (6 boxes -> count=8), 4 (7 boxes -> count=8) must trigger 0 new compiles!
+    batches = [
+        [
+            _req(-160.0, -160.0, 112.0, 152.0),
+            _req(-144.0, -120.0, 168.0, 104.0),
+            _req(-128.0, -144.0, 136.0, 184.0),
+        ],
+        [
+            _req(-176.0, -168.0, 104.0, 144.0),
+            _req(-152.0, -136.0, 160.0, 112.0),
+            _req(-120.0, -152.0, 128.0, 168.0),
+            _req(-96.0, -112.0, 144.0, 120.0),
+            _req(-184.0, -88.0, 120.0, 136.0),
+        ],
+        [
+            _req(-168.0, -152.0, 96.0, 160.0),
+            _req(-136.0, -128.0, 176.0, 96.0),
+            _req(-112.0, -160.0, 152.0, 144.0),
+            _req(-144.0, -104.0, 128.0, 128.0),
+        ],
+        [
+            _req(-160.0, -144.0, 88.0, 168.0),
+            _req(-128.0, -112.0, 184.0, 88.0),
+            _req(-152.0, -168.0, 144.0, 152.0),
+            _req(-104.0, -136.0, 112.0, 136.0),
+            _req(-176.0, -96.0, 136.0, 112.0),
+            _req(-120.0, -88.0, 152.0, 104.0),
+        ],
+        [
+            _req(-168.0, -136.0, 104.0, 176.0),
+            _req(-144.0, -160.0, 168.0, 96.0),
+            _req(-112.0, -120.0, 120.0, 160.0),
+            _req(-160.0, -104.0, 152.0, 120.0),
+            _req(-128.0, -152.0, 136.0, 136.0),
+            _req(-96.0, -144.0, 112.0, 128.0),
+            _req(-184.0, -128.0, 128.0, 112.0),
+        ],
+    ]
+    # Confirm unpadded (nx, ny) shapes actually vary widely across batches.
+    all_shapes = {hfb._grid(box, hfb.CELL)[1:] for reqs in batches for box, _ in reqs}
+    assert len(all_shapes) >= 15
+
+    starts = np.array([[-64.0, -32.0, 0.0], [-48.0, 16.0, 0.0]], dtype=np.float32)
+    ends = np.array([[16.0, -32.0, 0.0], [16.0, 16.0, 0.0]], dtype=np.float32)
+
+    compile_events: list[str] = []
+
+    def _listener(event: str, **_kw: object) -> None:
+        if "compil" in event:
+            compile_events.append(event)
+
+    jax_mon.register_event_listener(_listener)
+    try:
+        deltas: list[int] = []
+        last_passes: list[np.ndarray] = []
+        with (
+            mock.patch.object(hullroutes.jax, "default_backend", return_value="gpu"),
+            mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=True),
+            mock.patch("mapgen.sim.hullfield.gpu_hullfield_available", return_value=True),
+            mock.patch(
+                "mapgen.sim._hullfield_gpu_raster.build_gpu_field_batch",
+                side_effect=lambda *args, **kwargs: _orig_build(*args, **kwargs, interpret=True),
+            ),
+            mock.patch(
+                "mapgen.sim.hullfield.fill_fields_batch_gpu_device",
+                side_effect=lambda *args, **kwargs: _orig_fill(*args, **kwargs, interpret=True),
+            ),
+        ):
+            for reqs in batches:
+                before = len(compile_events)
+                grids = hullroutes._grids_for_requests(tris, reqs)
+                for fl_d, fr_d, _ in grids:
+                    assert fl_d.shape == (hullroutes._GRID_BUCKET, hullroutes._GRID_BUCKET, LAYERS)
+                    assert fr_d.shape == (hullroutes._GRID_BUCKET, hullroutes._GRID_BUCKET, LAYERS)
+                jobs = [(g, starts, ends, 16.0) for g in grids]
+                last_passes = hullroutes.mover_passes_jobs(jobs, step=16.0)
+                deltas.append(len(compile_events) - before)
+    finally:
+        jax_mon.unregister_event_listener(_listener)
+
+    assert deltas[2:] == [0, 0, 0], f"Unexpected JAX recompilations across varying tile shapes: {deltas}"
+
+    # Verify mover_passes_jobs parity against CPU grids on the 7-box batch.
+    cpu_parts = hullfield.field_hits_many(tris, batches[-1])
+    cpu_fields = [_field_from_hits_one(p) for p in cpu_parts]
+    cpu_passes = hullroutes.mover_passes_jobs(
+        [((f.floors, f.free, f.origin), starts, ends, 16.0) for f in cpu_fields], step=16.0
+    )
+    for got, exp in zip(last_passes, cpu_passes, strict=True):
+        np.testing.assert_array_equal(got, exp)

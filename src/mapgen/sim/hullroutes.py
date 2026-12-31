@@ -203,9 +203,9 @@ def mover_passes(
                 origin,
                 jax.device_put(np.pad(starts[part], pad)),
                 jax.device_put(np.pad(ends[part], pad)),
-                jnp.float32(step),
+                np.float32(step),
                 jax.device_put(np.pad(reaches[part], (0, size - count))),
-                jnp.float32(most_fall),
+                np.float32(most_fall),
                 ticks=ticks,
             )
             out[part] = np.asarray(result)[:count]
@@ -247,6 +247,33 @@ def _mover_walk_stacked(  # noqa: PLR0917
     return result
 
 
+@functools.partial(jax.jit, static_argnames=("px", "py"))
+def _pad_grid_pair_gpu(floors: jax.Array, free: jax.Array, *, px: int, py: int) -> tuple[jax.Array, jax.Array]:
+    """Pad a `(nx, ny, LAYERS)` device grid pair by `(px, py)` in a single compiled op."""
+    pad = ((0, px), (0, py), (0, 0))
+    return (
+        jnp.pad(floors, pad, constant_values=jnp.float32(-jnp.inf)),
+        jnp.pad(free, pad, constant_values=jnp.float32(0.0)),
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("shape",))
+def _empty_padded_tile_gpu(*, shape: tuple[int, ...]) -> tuple[jax.Array, jax.Array]:
+    """Allocate one empty padded `(floors, free)` tile on device for power-of-two batch stacking."""
+    return (
+        jnp.full(shape, jnp.float32(-jnp.inf), dtype=jnp.float32),
+        jnp.zeros(shape, dtype=jnp.float32),
+    )
+
+
+@jax.jit
+def _stack_grid_pairs_gpu(
+    floors_tiles: tuple[jax.Array, ...], free_tiles: tuple[jax.Array, ...]
+) -> tuple[jax.Array, jax.Array]:
+    """Stack a power-of-two tuple of same-shape `(floors, free)` device tiles in one compiled op."""
+    return jnp.stack(floors_tiles), jnp.stack(free_tiles)
+
+
 def _pad_grid_for_stack(grid: tuple[Any, ...]) -> tuple[Any, Any, npt.NDArray[np.float32]]:
     """Pad `(floors, free)` to multiples of `_GRID_BUCKET` on device if already `jax.Array`, else on host."""
     raw_floors, raw_free, raw_origin = grid[:3]
@@ -256,13 +283,9 @@ def _pad_grid_for_stack(grid: tuple[Any, ...]) -> tuple[Any, Any, npt.NDArray[np
         px, py = -nx % _GRID_BUCKET, -ny % _GRID_BUCKET
         if px == 0 and py == 0:
             return raw_floors, raw_free, origin
-        pad = ((0, px), (0, py), (0, 0))
         with JAX_DEVICE_LOCK:
-            return (
-                jnp.pad(raw_floors, pad, constant_values=jnp.float32(-jnp.inf)),
-                jnp.pad(raw_free, pad, constant_values=jnp.float32(0.0)),
-                origin,
-            )
+            fl_p, fr_p = _pad_grid_pair_gpu(raw_floors, raw_free, px=px, py=py)
+        return fl_p, fr_p, origin
     floors, free = np.asarray(raw_floors), np.asarray(raw_free)
     nx, ny = floors.shape[:2]
     pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
@@ -278,14 +301,13 @@ def _stack_padded_grids(
     count = 1 << (len(stack) - 1).bit_length()
     pad_count = count - len(stack)
     if all(isinstance(padded[j][0], jax.Array) and isinstance(padded[j][1], jax.Array) for j in stack):
-        fl_stack = jnp.stack([padded[j][0] for j in stack])
-        fr_stack = jnp.stack([padded[j][1] for j in stack])
+        fl_items = [padded[j][0] for j in stack]
+        fr_items = [padded[j][1] for j in stack]
         if pad_count > 0:
-            fl_stack = jnp.pad(
-                fl_stack, ((0, pad_count), (0, 0), (0, 0), (0, 0)), constant_values=jnp.float32(-jnp.inf)
-            )
-            fr_stack = jnp.pad(fr_stack, ((0, pad_count), (0, 0), (0, 0), (0, 0)), constant_values=jnp.float32(0.0))
-        return fl_stack, fr_stack
+            empty_fl, empty_fr = _empty_padded_tile_gpu(shape=shape)
+            fl_items.extend([empty_fl] * pad_count)
+            fr_items.extend([empty_fr] * pad_count)
+        return _stack_grid_pairs_gpu(tuple(fl_items), tuple(fr_items))
     empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
     stacked_floors = np.stack([np.asarray(padded[j][0]) for j in stack] + [empty[0]] * pad_count)
     stacked_free = np.stack([np.asarray(padded[j][1]) for j in stack] + [empty[1]] * pad_count)
@@ -316,8 +338,8 @@ def mover_passes_jobs(
             ticks = _SLACK * math.ceil(longest / step) + 2
             ticks = 1 << (ticks - 1).bit_length()
             groups.setdefault((ticks, tuple(padded[-1][0].shape)), []).append(j)
-    step_f32 = jnp.float32(step)
-    fall_f32 = jnp.float32(most_fall)
+    step_f32 = np.float32(step)
+    fall_f32 = np.float32(most_fall)
     for (ticks, shape), members in sorted(groups.items()):
         size = 2 * int(np.prod(shape)) * 4
         most = 1 << max(0, (max(1, _stack_bytes() // size)).bit_length() - 1)
@@ -382,7 +404,7 @@ def _walked(
     `strides` moves. The walk compiles for `strides` rounded up to a power of two and makes only `strides` of
     those moves, so the result is that of a walk of `strides` moves."""
     compiled = 1 << (strides - 1).bit_length()
-    moves = jnp.int32(strides)
+    moves = np.int32(strides)
     passes = np.zeros(len(starts), np.bool_)
     with JAX_DEVICE_LOCK:
         floors, free, origin = _bucketed(grid)
@@ -762,7 +784,7 @@ def _grids_for_requests(
             if use_vram
             else hullfield.field_hits_many(triangles, batch, cell)
         )
-        out.extend(hullfield.device_grids_from_hits(parts))
+        out.extend(hullfield.device_grids_from_hits(parts, pad_bucket=_GRID_BUCKET))
         del parts
     if len(requests) > batch_size:
         gc.collect()
@@ -945,7 +967,7 @@ def _iter_run_fields(
                 for start in range(0, len(box_items), _GPU_FIELD_BATCH):
                     batch = box_items[start : start + _GPU_FIELD_BATCH]
                     hits_list = hullfield.hits_over_many(triangles, [(box_hits, item[4]) for item in batch])
-                    grids_list = hullfield.device_grids_from_hits(hits_list)
+                    grids_list = hullfield.device_grids_from_hits(hits_list, pad_bucket=_GRID_BUCKET)
                     del hits_list
                     built.extend(
                         _Tile(members, strides, reach, grid)
