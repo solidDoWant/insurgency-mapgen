@@ -26,6 +26,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.build.puppet_throw import ORDNANCE, REFUSED_AFTER, HandIntent
+from mapgen.sim import weapon_switch
 from mapgen.sim.constants import TICK
 from mapgen.sim.core import checkpoint as core_checkpoint
 from mapgen.sim.core.adapters import (
@@ -147,6 +148,8 @@ UNCOUNTED_TEAM: Final = 1
 # The seconds and rounds at which core's inputs are 1.
 RELOAD_SECONDS: Final = 10.0
 READY_SECONDS: Final = 3.0
+# The draw of a weapon that the switch table lacks, as in core.
+DEFAULT_DRAW_SECONDS: Final = 0.55
 OTHER_CLIP: Final = 30.0
 # In the folder of a level-1 model: the level-0 model that it steers.
 LOWER_DIR: Final = "lower"
@@ -361,6 +364,9 @@ KNIFE_SLOT: Final = WEAPON_SLOT_KNIFE
 # these layouts is still served the same way when a newer layout becomes the current one.
 MELEE_INPUT_SINCE: Final = 8
 KNIFE_ORDER_SINCE: Final = 4
+# The first layout of the inputs whose models learn the whole time of a switch. A fixed number: the older models were
+# trained with a short draw from the order on, and they read what the game says, as it is.
+WHOLE_SWITCH_SINCE: Final = 8
 
 
 def _behind_melee(o: Observation) -> Observation:
@@ -1361,6 +1367,37 @@ def _reports(observations: Sequence[Observation]) -> dict[str, npt.NDArray[Any]]
     return values
 
 
+@cache
+def _switch_times() -> Mapping[str, Any]:
+    return weapon_switch.load()
+
+
+def _coming_draw(o: Observation, team: int) -> float:
+    """The seconds of the draw that follows the running put-away (`BodyState.draw_next`)."""
+    body = o.body
+    assert body is not None
+    table = _switch_times()
+    times = table["weapons"].get(body.draw_next, {})
+    seconds = times.get("draw", DEFAULT_DRAW_SECONDS)
+    if o.gun is not None and o.gun.rounds == 0 and "draw_empty" in times:
+        seconds = times["draw_empty"]
+    elif body.draw_first:
+        seconds = times.get("first_draw", seconds)
+    return seconds / (table["coop_bot_draw_rate"] if team == TEAM_INSURGENT else 1.0)
+
+
+def _whole_switch(values: dict[str, npt.NDArray[Any]], observations: Sequence[Observation], team: int) -> None:
+    """Core tells the whole time of a switch from its start and lowers the gun until its end. The game counts the
+    put-away first and the draw only once it runs, and its lowered flag says neither."""
+    for row, o in enumerate(observations):
+        body = o.body
+        if body is None or not (body.drawing or body.draw_next):
+            continue
+        values["gun_lowered"][row] = 1.0
+        if body.draw_next and body.fire_left is not None:
+            values["weapon_ready"][row] = min((body.fire_left + _coming_draw(o, team)) / READY_SECONDS, 1.0)
+
+
 def _known(  # noqa: PLR0915
     observations: Sequence[Observation],
     origin: npt.NDArray[np.float64],
@@ -1370,10 +1407,14 @@ def _known(  # noqa: PLR0915
     *,
     hands: npt.NDArray[np.int16] | None = None,
     melee: bool = False,
+    switch_team: int | None = None,
 ) -> _Known:
-    """`melee`: the model's inputs know the melee slot."""
+    """`melee`: the model's inputs know the melee slot. `switch_team`: the puppets' team, for a model that is told the
+    whole time of a switch (`WHOLE_SWITCH_SINCE`)."""
     rows = len(observations)
     body = _reports(observations)
+    if switch_team is not None:
+        _whole_switch(body, observations, switch_team)
     enemy_slot = np.zeros((rows, ROW), np.int8)
     if melee:
         body["active_slot"][[o.melee == "held" for o in observations]] = KNIFE_SLOT
@@ -1856,6 +1897,7 @@ def input_vectors(
             np.asarray(spec.tables.weapon_tables.fire_interval),
             hands=hands,
             melee=_model_obs_layout_version(model) >= MELEE_INPUT_SINCE,
+            switch_team=team if _model_obs_layout_version(model) >= WHOLE_SWITCH_SINCE else None,
         ),
         spec.tables,
         wp,

@@ -360,6 +360,9 @@ class BodyState:
     gun_lowered: bool | None = None  # the game refuses a shot: a wall, a sprint, a crawl, a stance change, a jump
     fire_left: float | None = None  # seconds until the gun can fire, where the end is known; during a reload its end
     reload_time: float | None = None  # seconds since the reload of the held gun started, 0 without one
+    drawing: bool | None = None  # the held weapon is being drawn
+    draw_next: str | None = None  # the held weapon's classname while the old one is still put away: its draw is to come
+    draw_first: bool | None = None  # that draw is the weapon's first, with the longer animation
     crawl_blocks_reload: bool | None = None  # it crawls, and its gun cannot start a reload meanwhile
     in_zone: bool | None = None  # it touches the capture zone of the active point
     has_light: bool | None = None  # the gun in its hands has a flashlight
@@ -377,7 +380,7 @@ class BodyState:
         d = _mapping(data, where)
         flags: dict[str, bool] = {}
         names = ("on_ground", "on_ladder", "stance_changing", "gun_lowered", "crawl_blocks_reload", "in_zone")
-        for name in (*names, "has_light", "light_on", "has_laser", "laser_on", "charge_out"):
+        for name in (*names, "has_light", "light_on", "has_laser", "laser_on", "charge_out", "drawing", "draw_first"):
             flag = d.get(name)
             if flag is None:
                 continue
@@ -400,7 +403,11 @@ class BodyState:
         frags, left, stock = d.get("frags"), d.get("throw_left"), d.get("ordnance")
         if stock is not None and (not isinstance(stock, list | tuple) or len(stock) != ORDNANCE_KINDS):
             raise PolicyFormatError(f"{where}.ordnance: expected {ORDNANCE_KINDS} counts")
+        draw_next = d.get("draw_next")
+        if draw_next is not None and not isinstance(draw_next, str):
+            raise PolicyFormatError(f"{where}.draw_next: expected a classname")
         return cls(
+            draw_next=draw_next,
             ordnance=None if stock is None else tuple(_count(n, f"{where}.ordnance") for n in stock),
             frags=None if frags is None else _int(frags, f"{where}.frags"),
             throw_left=None if left is None else _number(left, f"{where}.throw_left"),

@@ -27,6 +27,11 @@
 //   draw, and a stance change to or from prone. A wall and a crawl have no end that is known, so they count 0. In a switch
 //   the old weapon is put away first: the new one is already the held one, its own times are old, and only the player's next
 //   attack says that the hands are busy. The draw of the new weapon starts after that, so the value then rises once.
+// - `draw_next`, `draw_first`: only while the old weapon is still put away (the player's netprop m_bWeaponSwitch): the
+//   classname of the held weapon, whose draw is still to come, and whether that is its first draw, with the longer ready
+//   animation (m_bFirstDeploy, which DefaultDeploy clears). The brain adds the time of that draw to `fire_left`.
+// - `drawing`: the draw timer of the held weapon runs. The idle state does not change meanwhile (only ItemPostFrame writes
+//   it), so `gun_lowered` alone does not say it.
 // - `reload_time`: worked out, the seconds since a step first saw the reload. The game keeps no start of it.
 // - `crawl_blocks_reload`: the two tests of CINSWeapon::CanReload for a crawl, by calls of the game's own functions.
 // - `in_zone`: the capture zone that the game says the player touches is the one of the active point. The game writes it to
@@ -426,6 +431,14 @@ void BodyAddHands(JSONObject body, int client, bool prone)
         ready = drawn > ready ? drawn : ready;
         ready = changed > ready ? changed : ready;
         body.SetFloat("fire_left", ready > now ? ready - now : 0.0);
+        body.SetBool("drawing", drawn > now);
+    }
+    if (firearm && HasEntProp(client, Prop_Send, "m_bWeaponSwitch") && GetEntProp(client, Prop_Send, "m_bWeaponSwitch"))
+    {
+        char name[64];
+        GetEntityClassname(weapon, name, sizeof(name));
+        body.SetString("draw_next", name);
+        body.SetBool("draw_first", GetEntProp(weapon, Prop_Send, "m_bFirstDeploy") != 0);
     }
     if (firearm && g_bodyFullyCrawls != null && g_bodyReloadsCrawling != null)
     {
