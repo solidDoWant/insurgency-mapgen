@@ -272,7 +272,7 @@ def _commander_global_summary(
     live_tm_count: jax.Array,
     any_tm_count: jax.Array,
     team_centroid: jax.Array,
-    max_ticks: int,
+    max_ticks: int | jax.Array,
     attacking_team: int,
     tables: SimStaticTables | None,
     round_time_ticks: int | None = None,
@@ -304,20 +304,18 @@ def _commander_global_summary(
         if int(row.shape[-1]) >= 5:
             obj_is_cache = (row[:, 4] > jnp.float32(0.5)).astype(jnp.float32)
 
+    max_ticks_f = jnp.maximum(jnp.asarray(max_ticks, dtype=jnp.float32), jnp.float32(1.0))
     fallback_clock_rem = jnp.clip(
-        jnp.float32(1.0) - state.tick.astype(jnp.float32) / jnp.float32(max(max_ticks, 1)),
+        jnp.float32(1.0) - state.tick.astype(jnp.float32) / max_ticks_f,
         jnp.float32(0.0),
         jnp.float32(1.0),
     )
     if round_time_ticks is not None or counterattack_duration_ticks is not None:
-        round_denom = jnp.float32(max(int(round_time_ticks) if round_time_ticks is not None else max_ticks, 1))
-        ctr_denom = jnp.float32(
-            max(
-                int(counterattack_duration_ticks)
-                if counterattack_duration_ticks is not None
-                else (int(round_time_ticks) if round_time_ticks is not None else max_ticks),
-                1,
-            )
+        round_denom = jnp.float32(max(int(round_time_ticks), 1)) if round_time_ticks is not None else max_ticks_f
+        ctr_denom = (
+            jnp.float32(max(int(counterattack_duration_ticks), 1))
+            if counterattack_duration_ticks is not None
+            else round_denom
         )
         running_denom = jnp.where(obj.counterattack, ctr_denom, round_denom)
         running_clock_rem = jnp.clip(
@@ -357,7 +355,7 @@ def _build_team_commander_obs(
     *,
     controlled_agent: int,
     controlled_mask: jax.Array | None,
-    max_ticks: int,
+    max_ticks: int | jax.Array,
     attacking_team: int,
     tables: SimStaticTables | None = None,
     round_time_ticks: int | None = None,
@@ -460,7 +458,7 @@ def extract_commander_obs(
     include_pickup_obs: bool = False,
     include_gear_obs: bool = False,
     team_commander: bool = False,
-    max_ticks: int = 1,
+    max_ticks: int | jax.Array = 1,
     attacking_team: int = TEAM_SECURITY,
     tables: SimStaticTables | None = None,
     round_time_ticks: int | None = None,

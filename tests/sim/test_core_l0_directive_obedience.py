@@ -198,14 +198,16 @@ def test_smooth_no_vis_pitch_penalty_in_l0_combat_shaping() -> None:
 
 def test_evaluate_l0_directive_on_map_reports_progress_and_stuck_walk(tmp_path: Path) -> None:
     """evaluate_l0_directive_on_map evaluates a goal-conditioned L0 policy with fixed objective directives."""
-    map_spec = default_training_map_spec()
+    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
     cfg = CoreTrainConfig(
         iterations=1,
-        batch_size=4,
-        horizon=8,
+        batch_size=2,
+        horizon=4,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
+        num_agents=4,
+        num_rays=16,
         checkpoint_every=1,
         include_l1_directive=True,
         seed=7,

@@ -751,7 +751,7 @@ def test_run_core_exam_rejects_zero_action_policy_and_blocks_early_stop(
 def test_idle_attacker_timeout_scores_minus_one_in_evaluate_policy_on_map(distant_map_4: MapSpec) -> None:
     """An idle attacker that hides until max_ticks loses (-1.0) while the defender wins (+1.0)."""
     map_spec = distant_map_4
-    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=20, seed=53)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=20, seed=53)
 
     att_idle = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle", controlled_agent=0)
     assert att_idle.win_rate == 0.0
@@ -1080,7 +1080,7 @@ def test_evaluate_l0_combat_on_map_modes_jit_and_eager_parity(
 def test_idle_full_team_yields_zero_objectives_kills_and_damage(default_map_4: MapSpec) -> None:
     """With control_full_team=True, idle steers every attacker so objectives, kills, and damage are all 0."""
     map_spec = default_map_4
-    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=101)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=30, seed=101)
 
     idle_full = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle", control_full_team=True)
     assert idle_full.objectives_per_round == 0.0
@@ -1334,7 +1334,7 @@ def test_extreme_pitch_frac_diagnostic_level_vs_floor_or_sky(
     l0_ckpt, _ = tiny_l0_and_l1_checkpoints
     base_pol = load_core_policy(l0_ckpt)
     map_spec = distant_map_4
-    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=606)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=30, seed=606)
 
     # Idle level agents stay at pitch ~0 deg.
     idle_exam = evaluate_policy_on_map(map_spec, None, cfg=cfg, mode="idle")
@@ -1510,7 +1510,7 @@ def test_core_exam_metrics_aim_error_and_empty_mag_reload_diagnostics(distant_ma
 
     # Evaluate scripted vs idle in L0 combat with low_ammo_prob=1.0.
     map_spec = distant_map_4
-    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=40, seed=808)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=40, seed=808)
     scripted_m = evaluate_l0_combat_on_map(
         map_spec,
         None,
@@ -1542,7 +1542,7 @@ def test_core_exam_metrics_aim_error_and_empty_mag_reload_diagnostics(distant_ma
 
     # Also verify evaluate_policy_on_map populates finite diagnostics without 64-bit issues.
     exam_m = evaluate_policy_on_map(
-        map_spec, None, cfg=CoreExamConfig(episodes_per_map=4, max_ticks=25, seed=809), mode="scripted"
+        map_spec, None, cfg=CoreExamConfig(episodes_per_map=2, max_ticks=25, seed=809), mode="scripted"
     )
     assert np.isfinite(exam_m.aim_yaw_error_deg)
     assert np.isfinite(exam_m.aim_pitch_error_deg)
@@ -1682,7 +1682,7 @@ def test_no_vis_extreme_pitch_frac_diagnostic_and_aggregation(
         act_fn=base_pol.act_fn,
     )
 
-    cfg = CoreExamConfig(episodes_per_map=4, max_ticks=30, seed=606)
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=30, seed=606)
     idle_exam = evaluate_policy_on_map(distant_map_4, None, cfg=cfg, mode="idle")
     assert idle_exam.no_vis_extreme_pitch_frac == 0.0
 

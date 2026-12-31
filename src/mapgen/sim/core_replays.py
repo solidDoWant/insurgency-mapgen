@@ -196,7 +196,8 @@ def _rollout(
         )
         return nxt, frame
 
-    _, frames = jax.lax.scan(body, carry, jax.random.split(k_scan, max_ticks))
+    tick_keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(k_scan, jnp.arange(max_ticks, dtype=jnp.int32))
+    _, frames = jax.lax.scan(body, carry, tick_keys)
     first = _snapshot(state, keep, tables) | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],
@@ -343,7 +344,8 @@ def _rollout_level2(
         )
         return nxt, frame
 
-    _, frames = jax.lax.scan(body, carry, jax.random.split(k_scan, max_ticks))
+    tick_keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(k_scan, jnp.arange(max_ticks, dtype=jnp.int32))
+    _, frames = jax.lax.scan(body, carry, tick_keys)
     first = _snapshot(state, keep, tables) | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],

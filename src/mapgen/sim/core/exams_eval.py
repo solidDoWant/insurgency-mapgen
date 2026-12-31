@@ -9,7 +9,7 @@ import functools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import Any, Final, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -346,14 +346,35 @@ def _decode_per_agent_flat_actions(flat_actions: jax.Array) -> SimAction:
     return decode_per_agent_flat_actions(_pad_legacy_flat_action(flat_actions))
 
 
-def _team_control_mask(state: SimState, *, controlled_agent: int, control_full_team: bool) -> jax.Array:
+_BASELINE_SCRIPTED: Final[int] = 0
+_BASELINE_RANDOM: Final[int] = 1
+_BASELINE_IDLE: Final[int] = 2
+_BASELINE_KIND_MAP: Final[dict[str, int]] = {
+    "scripted": _BASELINE_SCRIPTED,
+    "random": _BASELINE_RANDOM,
+    "idle": _BASELINE_IDLE,
+}
+
+
+def _team_control_mask(
+    state: SimState,
+    *,
+    controlled_agent: int | jax.Array,
+    control_full_team: bool | jax.Array,
+) -> jax.Array:
     """Return ``bool[B, A]`` mask of agent slots steered by the tested mode."""
     batch_size, num_agents = state.agents.alive.shape
-    if not control_full_team:
-        slot = jnp.arange(num_agents, dtype=jnp.int32) == jnp.int32(controlled_agent)
-        return jnp.broadcast_to(slot[None, :], (batch_size, num_agents))
-    ctrl_team = state.agents.team[:, controlled_agent : controlled_agent + 1]
-    return state.agents.active_mask & (state.agents.team == ctrl_team) & (state.agents.team != jnp.int8(TEAM_NONE))
+    slot = jnp.broadcast_to(
+        (jnp.arange(num_agents, dtype=jnp.int32) == jnp.int32(controlled_agent))[None, :],
+        (batch_size, num_agents),
+    )
+    if isinstance(control_full_team, bool) and not control_full_team:
+        return slot
+    ctrl_team = state.agents.team[:, controlled_agent][:, None]
+    team_mask = state.agents.active_mask & (state.agents.team == ctrl_team) & (state.agents.team != jnp.int8(TEAM_NONE))
+    if isinstance(control_full_team, bool):
+        return team_mask
+    return jnp.where(jnp.asarray(control_full_team, dtype=jnp.bool_), team_mask, slot)
 
 
 def _resolve_obs_max_ticks(policy: LoadedCorePolicy | None, rules: ObjectiveRules) -> int:
@@ -614,10 +635,10 @@ def _select_exam_policy_action(
     config: SimConfig,
     rules: ObjectiveRules,
     *,
-    mode: ExamMode,
-    obs_max_ticks: int,
-    controlled_agent: int,
-    control_full_team: bool = True,
+    mode: str,
+    obs_max_ticks: int | jax.Array,
+    controlled_agent: int | jax.Array,
+    control_full_team: bool | jax.Array = True,
     policy_params: ActorCriticParams | None,
     policy_obs_norm: RunningStats | None,
     policy_meta: _PolicyStaticMeta | None,
@@ -626,10 +647,46 @@ def _select_exam_policy_action(
     lower_meta: _PolicyStaticMeta | None,
     fixed_objective_directive: bool = False,
     deterministic: bool = True,
+    baseline_kind: jax.Array | None = None,
 ) -> tuple[PRNGKey, Any, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute merged multi-agent action and updated policy carries for one exam tick."""
     batch_size = int(carry.state.tick.shape[0])
     num_agents = config.caps.agents
+    if mode == "baseline":
+        b_kind = jnp.int32(_BASELINE_SCRIPTED) if baseline_kind is None else baseline_kind
+        npc_key, act_key, step_key = jax.random.split(tick_key, 3)
+        npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
+        flat_rand = jax.random.uniform(
+            act_key,
+            (batch_size, num_agents, FLAT_ACTION_DIM),
+            dtype=jnp.float32,
+            minval=-1.0,
+            maxval=1.0,
+        )
+        flat_idle = jnp.zeros((batch_size, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32)
+        flat_ctrl_ba = jnp.where(b_kind == jnp.int32(_BASELINE_RANDOM), flat_rand, flat_idle)
+        ctrl_action = _decode_per_agent_flat_actions(flat_ctrl_ba)
+        if carry.state.gear is None:
+            ctrl_action = ctrl_action._replace(gear_toggles=None)
+        ctrl_mask = _team_control_mask(
+            carry.state,
+            controlled_agent=controlled_agent,
+            control_full_team=control_full_team,
+        )
+        merged_non_scripted = _merge_controlled_action(
+            ctrl_action, npc_action, num_agents, 0, controlled_mask=ctrl_mask
+        )
+        is_scripted = b_kind == jnp.int32(_BASELINE_SCRIPTED)
+        merged = jax.tree.map(lambda s, m: jnp.where(is_scripted, s, m), npc_action, merged_non_scripted)
+        return (
+            step_key,
+            merged,
+            carry.policy_hidden,
+            carry.lower_hidden,
+            carry.last_policy_action,
+            carry.active_directive,
+        )
+
     if mode == "scripted":
         npc_key, step_key = jax.random.split(tick_key)
         action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
@@ -644,6 +701,8 @@ def _select_exam_policy_action(
 
     npc_key, act_key, step_key = jax.random.split(tick_key, 3)
     npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
+    assert isinstance(controlled_agent, int)
+    assert isinstance(control_full_team, bool)
 
     if control_full_team:
         ctrl_mask = _team_control_mask(carry.state, controlled_agent=controlled_agent, control_full_team=True)
@@ -652,8 +711,8 @@ def _select_exam_policy_action(
             act_key,
             tables,
             config,
-            mode=mode,
-            obs_max_ticks=obs_max_ticks,
+            mode=mode,  # ty: ignore[invalid-argument-type]
+            obs_max_ticks=obs_max_ticks,  # ty: ignore[invalid-argument-type]
             policy_params=policy_params,
             policy_obs_norm=policy_obs_norm,
             policy_meta=policy_meta,
@@ -676,8 +735,8 @@ def _select_exam_policy_action(
         act_key,
         tables,
         config,
-        mode=mode,
-        obs_max_ticks=obs_max_ticks,
+        mode=mode,  # ty: ignore[invalid-argument-type]
+        obs_max_ticks=obs_max_ticks,  # ty: ignore[invalid-argument-type]
         controlled_agent=controlled_agent,
         policy_params=policy_params,
         policy_obs_norm=policy_obs_norm,
@@ -702,8 +761,6 @@ def _select_exam_policy_action(
         "rules",
         "mode",
         "episodes_per_map",
-        "max_ticks",
-        "obs_max_ticks",
         "controlled_agent",
         "control_full_team",
         "fixed_objective_directive",
@@ -722,23 +779,33 @@ def _eval_exam_rollout_jit(
     lower_obs_norm: RunningStats | None,
     config: SimConfig,
     rules: ObjectiveRules,
-    mode: ExamMode,
+    mode: str,
     episodes_per_map: int,
-    max_ticks: int,
-    obs_max_ticks: int | None = None,
+    max_ticks: jax.Array,
+    obs_max_ticks: jax.Array,
     controlled_agent: int,
     control_full_team: bool = True,
     fixed_objective_directive: bool = False,
     deterministic: bool = True,
     policy_meta: _PolicyStaticMeta | None,
     lower_meta: _PolicyStaticMeta | None,
+    baseline_kind: jax.Array | None = None,
+    baseline_controlled_agent: jax.Array | None = None,
+    baseline_full_team: jax.Array | None = None,
 ) -> _ExamBatchOut:
     """Module-level compiled batched exam rollout (zero nested ``jax.jit``)."""
-    resolved_obs_max_ticks = max(1, int(rules.round_time_ticks)) if obs_max_ticks is None else int(obs_max_ticks)
+    eff_ctrl_agent: int | jax.Array = (
+        baseline_controlled_agent
+        if (mode == "baseline" and baseline_controlled_agent is not None)
+        else controlled_agent
+    )
+    eff_full_team: bool | jax.Array = (
+        baseline_full_team if (mode == "baseline" and baseline_full_team is not None) else control_full_team
+    )
     k_reset, k_scan = jax.random.split(key)
     init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
-    ctrl_team = init_state.agents.team[:, controlled_agent]
-    ctrl_mask = _team_control_mask(init_state, controlled_agent=controlled_agent, control_full_team=control_full_team)
+    ctrl_team = init_state.agents.team[:, eff_ctrl_agent]
+    ctrl_mask = _team_control_mask(init_state, controlled_agent=eff_ctrl_agent, control_full_team=eff_full_team)
     ctrl_mask_f = ctrl_mask.astype(jnp.float32)
     ctrl_count = jnp.maximum(jnp.sum(ctrl_mask_f, axis=-1), jnp.float32(1.0))
     num_agents = config.caps.agents
@@ -784,9 +851,8 @@ def _eval_exam_rollout_jit(
         no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
     )
 
-    tick_keys = jax.random.split(k_scan, max_ticks)
-
-    def _body(carry: _ExamCarry, tick_key: PRNGKey) -> tuple[_ExamCarry, None]:
+    def _body(t: jax.Array, carry: _ExamCarry) -> _ExamCarry:
+        tick_key = jax.random.fold_in(k_scan, t)
         step_key, action, next_pol_h, next_low_h, next_last_pol, next_dir = _select_exam_policy_action(
             carry,
             tick_key,
@@ -794,9 +860,9 @@ def _eval_exam_rollout_jit(
             config,
             rules,
             mode=mode,
-            obs_max_ticks=resolved_obs_max_ticks,
-            controlled_agent=controlled_agent,
-            control_full_team=control_full_team,
+            obs_max_ticks=obs_max_ticks,
+            controlled_agent=eff_ctrl_agent,
+            control_full_team=eff_full_team,
             policy_params=policy_params,
             policy_obs_norm=policy_obs_norm,
             policy_meta=policy_meta,
@@ -805,6 +871,7 @@ def _eval_exam_rollout_jit(
             lower_meta=lower_meta,
             fixed_objective_directive=fixed_objective_directive,
             deterministic=deterministic,
+            baseline_kind=baseline_kind,
         )
         next_state, out = sim_step(
             step_key,
@@ -856,22 +923,13 @@ def _eval_exam_rollout_jit(
         tick_no_vis_crouch, tick_no_vis_speed_hist = _tick_no_vis_crouch_and_speed(
             next_state, no_vis_alive_ctrl=no_vis_alive_ctrl
         )
-        if control_full_team:
-            tick_reward, tick_kills, tick_team_kills, tick_deaths, tick_damage = (
-                jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
-                jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
-                jnp.sum(out.info["team_kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
-                jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count,
-                jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
-            )
-        else:
-            tick_reward, tick_kills, tick_team_kills, tick_deaths, tick_damage = (
-                out.reward[:, controlled_agent].astype(jnp.float32),
-                out.info["kills"][:, controlled_agent].astype(jnp.float32),
-                out.info["team_kills"][:, controlled_agent].astype(jnp.float32),
-                tick_deaths_all[:, controlled_agent],
-                out.info["damage_dealt"][:, controlled_agent].astype(jnp.float32),
-            )
+        tick_reward, tick_kills, tick_team_kills, tick_deaths, tick_damage = (
+            jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+            jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+            jnp.sum(out.info["team_kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+            jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count,
+            jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+        )
         tick_cache_damage = jnp.where(
             was_ongoing,
             jnp.minimum(
@@ -928,9 +986,9 @@ def _eval_exam_rollout_jit(
             no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
             no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
         )
-        return next_carry, None
+        return next_carry
 
-    final_carry, _ = jax.lax.scan(_body, init_carry, tick_keys)
+    final_carry = jax.lax.fori_loop(jnp.int32(0), max_ticks, _body, init_carry)
     outcome = final_carry.state.objectives.outcome
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
     is_def = (ctrl_team != jnp.int8(rules.attacking_team)) & (ctrl_team != jnp.int8(TEAM_NONE))
@@ -1008,6 +1066,7 @@ def evaluate_policy_on_map(
 
     obs_max_ticks = _resolve_obs_max_ticks(policy if mode == "policy" else None, map_spec.rules)
     key = jax.random.PRNGKey(int(cfg.seed))
+    is_baseline = mode != "policy"
     batch_out = _eval_exam_rollout_jit(
         key,
         map_spec.tables,
@@ -1017,16 +1076,19 @@ def evaluate_policy_on_map(
         lower_obs_norm=lower_obs_norm,
         config=map_spec.config,
         rules=map_spec.rules,
-        mode=mode,
+        mode="baseline" if is_baseline else mode,
         episodes_per_map=cfg.episodes_per_map,
-        max_ticks=cfg.max_ticks,
-        obs_max_ticks=obs_max_ticks,
-        controlled_agent=controlled_agent,
-        control_full_team=control_full_team,
-        fixed_objective_directive=fixed_objective_directive,
-        deterministic=cfg.deterministic,
+        max_ticks=jnp.int32(cfg.max_ticks),
+        obs_max_ticks=jnp.int32(obs_max_ticks),
+        controlled_agent=0 if is_baseline else controlled_agent,
+        control_full_team=True if is_baseline else control_full_team,
+        fixed_objective_directive=False if is_baseline else fixed_objective_directive,
+        deterministic=True if is_baseline else cfg.deterministic,
         policy_meta=policy_meta,
         lower_meta=lower_meta,
+        baseline_kind=jnp.int32(_BASELINE_KIND_MAP[mode]) if is_baseline else None,
+        baseline_controlled_agent=jnp.int32(controlled_agent) if is_baseline else None,
+        baseline_full_team=jnp.bool_(control_full_team) if is_baseline else None,
     )
 
     return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
@@ -1169,7 +1231,7 @@ def _select_l2_exam_ctrl_action(
     config: SimConfig,
     rules: ObjectiveRules,
     *,
-    obs_max_ticks: int,
+    obs_max_ticks: int | jax.Array,
     controlled_agent: int,
     ctrl_mask: jax.Array,
     l2_params: ActorCriticParams,
@@ -1281,8 +1343,6 @@ def _select_l2_exam_ctrl_action(
         "config",
         "rules",
         "episodes_per_map",
-        "max_ticks",
-        "obs_max_ticks",
         "controlled_agent",
         "min_defenders",
         "max_defenders",
@@ -1307,8 +1367,8 @@ def _eval_l2_exam_rollout_jit(
     config: SimConfig,
     rules: ObjectiveRules,
     episodes_per_map: int,
-    max_ticks: int,
-    obs_max_ticks: int,
+    max_ticks: jax.Array,
+    obs_max_ticks: jax.Array,
     controlled_agent: int,
     min_defenders: int | None,
     max_defenders: int | None,
@@ -1379,8 +1439,8 @@ def _eval_l2_exam_rollout_jit(
         no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
     )
 
-    def _body(carry: _L2ExamCarry, tick_key: PRNGKey) -> tuple[_L2ExamCarry, None]:
-        npc_key, act_key, step_key = jax.random.split(tick_key, 3)
+    def _body(t: jax.Array, carry: _L2ExamCarry) -> _L2ExamCarry:
+        npc_key, act_key, step_key = jax.random.split(jax.random.fold_in(k_scan, t), 3)
         npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
         ctrl_action, next_l2_h, next_l1_h, next_l0_h, next_orders, next_last_l1, next_dir = _select_l2_exam_ctrl_action(
             carry,
@@ -1512,9 +1572,9 @@ def _eval_l2_exam_rollout_jit(
             no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
             no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
         )
-        return next_carry, None
+        return next_carry
 
-    final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(k_scan, max_ticks))
+    final_carry = jax.lax.fori_loop(jnp.int32(0), max_ticks, _body, init_carry)
     outcome = final_carry.state.objectives.outcome
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
     is_def = (ctrl_team != jnp.int8(rules.attacking_team)) & (ctrl_team != jnp.int8(TEAM_NONE))
@@ -1612,8 +1672,8 @@ def evaluate_level2_commander_on_map(
         config=map_spec.config,
         rules=map_spec.rules,
         episodes_per_map=cfg.episodes_per_map,
-        max_ticks=cfg.max_ticks,
-        obs_max_ticks=obs_max_ticks,
+        max_ticks=jnp.int32(cfg.max_ticks),
+        obs_max_ticks=jnp.int32(obs_max_ticks),
         controlled_agent=controlled_agent,
         min_defenders=min_defenders,
         max_defenders=max_defenders,

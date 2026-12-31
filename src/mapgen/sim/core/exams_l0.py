@@ -34,6 +34,7 @@ from mapgen.sim.core.adapters import (
 from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
 from mapgen.sim.core.exams_eval import (
+    _BASELINE_KIND_MAP,
     _ExamCarry,
     _extract_policy_meta,
     _PolicyStaticMeta,
@@ -273,11 +274,11 @@ def _compute_duel_step_outcome(
     out: StepOut,
     *,
     controlled_agent: int,
-    damage_reward_scale: float,
-    kill_reward: float,
-    death_penalty: float,
-    team_damage_penalty: float = -0.01,
-    team_kill_penalty: float = -0.5,
+    damage_reward_scale: float | jax.Array,
+    kill_reward: float | jax.Array,
+    death_penalty: float | jax.Array,
+    team_damage_penalty: float | jax.Array = -0.01,
+    team_kill_penalty: float | jax.Array = -0.5,
 ) -> _DuelStepOutcome:
     """Compute duel termination, sparse win/loss outcome reward, and dense combat shaping."""
     ctrl_team = next_state.agents.team[:, controlled_agent : controlled_agent + 1]
@@ -694,24 +695,9 @@ class _CombatExamCarry(NamedTuple):
         "rules",
         "mode",
         "episodes_per_map",
-        "max_ticks",
         "controlled_agent",
-        "lo",
-        "hi",
-        "aim_jitter_deg",
-        "enemy_spawn_jitter",
         "num_allies",
         "num_enemies",
-        "off_axis_prob",
-        "occluded_prob",
-        "low_ammo_prob",
-        "long_range_prob",
-        "pitch_stop_prob",
-        "damage_reward_scale",
-        "kill_reward",
-        "death_penalty",
-        "team_damage_penalty",
-        "team_kill_penalty",
         "policy_meta",
         "lower_meta",
         "deterministic",
@@ -727,29 +713,30 @@ def _eval_l0_combat_rollout_jit(
     lower_obs_norm: RunningStats | None,
     config: SimConfig,
     rules: ObjectiveRules,
-    mode: ExamMode,
+    mode: str,
     episodes_per_map: int,
-    max_ticks: int,
+    max_ticks: jax.Array,
     controlled_agent: int,
-    lo: float,
-    hi: float,
-    aim_jitter_deg: float,
-    enemy_spawn_jitter: float,
+    lo: jax.Array,
+    hi: jax.Array,
+    aim_jitter_deg: jax.Array,
+    enemy_spawn_jitter: jax.Array,
     num_allies: int | None,
     num_enemies: int | None,
-    off_axis_prob: float,
-    occluded_prob: float,
-    low_ammo_prob: float,
-    long_range_prob: float,
-    pitch_stop_prob: float,
-    damage_reward_scale: float,
-    kill_reward: float,
-    death_penalty: float,
-    team_damage_penalty: float = -0.01,
-    team_kill_penalty: float = -0.5,
+    off_axis_prob: jax.Array,
+    occluded_prob: jax.Array,
+    low_ammo_prob: jax.Array,
+    long_range_prob: jax.Array,
+    pitch_stop_prob: jax.Array,
+    damage_reward_scale: jax.Array,
+    kill_reward: jax.Array,
+    death_penalty: jax.Array,
+    team_damage_penalty: jax.Array,
+    team_kill_penalty: jax.Array,
     policy_meta: _PolicyStaticMeta | None,
     lower_meta: _PolicyStaticMeta | None,
     deterministic: bool = True,
+    baseline_kind: jax.Array | None = None,
 ) -> _ExamBatchOut:
     """Module-level compiled batched L0 1v1 combat duel rollout (zero nested ``jax.jit``)."""
     k_reset, k_combat, k_scan = jax.random.split(key, 3)
@@ -813,9 +800,8 @@ def _eval_l0_combat_rollout_jit(
         no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
     )
 
-    tick_keys = jax.random.split(k_scan, max_ticks)
-
-    def _body(carry: _CombatExamCarry, tick_key: PRNGKey) -> tuple[_CombatExamCarry, None]:
+    def _body(t: jax.Array, carry: _CombatExamCarry) -> _CombatExamCarry:
+        tick_key = jax.random.fold_in(k_scan, t)
         exam_view = _ExamCarry(
             state=carry.state,
             policy_hidden=carry.policy_hidden,
@@ -867,6 +853,7 @@ def _eval_l0_combat_rollout_jit(
             lower_obs_norm=lower_obs_norm,
             lower_meta=lower_meta,
             deterministic=deterministic,
+            baseline_kind=baseline_kind,
         )
         next_state, out = sim_step(
             step_key,
@@ -971,9 +958,9 @@ def _eval_l0_combat_rollout_jit(
             loaded_reload_ticks=carry.loaded_reload_ticks + loaded_reload_ctrl.astype(jnp.float32),
             no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
         )
-        return next_carry, None
+        return next_carry
 
-    final_carry, _ = jax.lax.scan(_body, init_carry, tick_keys)
+    final_carry = jax.lax.fori_loop(jnp.int32(0), max_ticks, _body, init_carry)
     return _ExamBatchOut(
         won=final_carry.won.astype(jnp.float32),
         total_reward=final_carry.total_reward,
@@ -1067,6 +1054,7 @@ def evaluate_l0_combat_on_map(
         lower_meta = None
 
     key = jax.random.PRNGKey(int(cfg.seed))
+    is_baseline = mode != "policy"
     batch_out = _eval_l0_combat_rollout_jit(
         key,
         map_spec.tables,
@@ -1076,29 +1064,30 @@ def evaluate_l0_combat_on_map(
         lower_obs_norm=lower_obs_norm,
         config=map_spec.config,
         rules=map_spec.rules,
-        mode=mode,
+        mode="baseline" if is_baseline else mode,
         episodes_per_map=cfg.episodes_per_map,
-        max_ticks=int(max_ticks),
+        max_ticks=jnp.int32(max_ticks),
         controlled_agent=controlled_agent,
-        lo=lo,
-        hi=hi,
-        aim_jitter_deg=float(aim_jitter_deg),
-        enemy_spawn_jitter=float(enemy_spawn_jitter),
+        lo=jnp.float32(lo),
+        hi=jnp.float32(hi),
+        aim_jitter_deg=jnp.float32(aim_jitter_deg),
+        enemy_spawn_jitter=jnp.float32(enemy_spawn_jitter),
         num_allies=num_allies,
         num_enemies=num_enemies,
-        off_axis_prob=float(off_axis_prob),
-        occluded_prob=float(occluded_prob),
-        low_ammo_prob=float(low_ammo_prob),
-        long_range_prob=float(long_range_prob),
-        pitch_stop_prob=float(pitch_stop_prob),
-        damage_reward_scale=float(damage_reward_scale),
-        kill_reward=float(kill_reward),
-        death_penalty=float(death_penalty),
-        team_damage_penalty=float(team_damage_penalty),
-        team_kill_penalty=float(team_kill_penalty),
+        off_axis_prob=jnp.float32(off_axis_prob),
+        occluded_prob=jnp.float32(occluded_prob),
+        low_ammo_prob=jnp.float32(low_ammo_prob),
+        long_range_prob=jnp.float32(long_range_prob),
+        pitch_stop_prob=jnp.float32(pitch_stop_prob),
+        damage_reward_scale=jnp.float32(damage_reward_scale),
+        kill_reward=jnp.float32(kill_reward),
+        death_penalty=jnp.float32(death_penalty),
+        team_damage_penalty=jnp.float32(team_damage_penalty),
+        team_kill_penalty=jnp.float32(team_kill_penalty),
         policy_meta=policy_meta,
         lower_meta=lower_meta,
-        deterministic=cfg.deterministic,
+        deterministic=True if is_baseline else cfg.deterministic,
+        baseline_kind=jnp.int32(_BASELINE_KIND_MAP[mode]) if is_baseline else None,
     )
 
     return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)

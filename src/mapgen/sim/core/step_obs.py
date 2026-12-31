@@ -644,7 +644,7 @@ def build_obs(
     state: SimState,
     config: SimConfig,
     *,
-    max_ticks: int,
+    max_ticks: int | jax.Array,
     tables: SimStaticTables | None = None,
     fired: jax.Array | None = None,
 ) -> jax.Array:

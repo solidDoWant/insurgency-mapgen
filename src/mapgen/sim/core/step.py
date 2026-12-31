@@ -350,7 +350,7 @@ def sim_step(
     config: SimConfig,
     *,
     rules: ObjectiveRules | None = None,
-    max_ticks: int | None = None,
+    max_ticks: int | jax.Array | None = None,
     extensions: tuple[PluginExtensionSpec, ...] = (),
 ) -> tuple[SimState, StepOut]:
     """Advance all parallel lanes by one fused tick and return ``(next_state, StepOut)``.
@@ -603,7 +603,9 @@ def make_sim_env(
     ``make_jitted_rollout(..., donate_carry=True)``.
     """
     resolved_batch = _resolve_batch_size(tables, batch_size)
-    active_rules, resolved_max = _resolve_rules_and_max_ticks(rules, max_ticks)
+    active_rules, resolved_max_raw = _resolve_rules_and_max_ticks(rules, max_ticks)
+    assert isinstance(resolved_max_raw, int)
+    resolved_max = resolved_max_raw
     num_agents = config.caps.agents
 
     spec = EnvSpec(

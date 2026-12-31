@@ -127,10 +127,12 @@ def _resolve_batch_size(tables: SimStaticTables, batch_size: int | None) -> int:
 
 def _resolve_rules_and_max_ticks(
     rules: ObjectiveRules | None,
-    max_ticks: int | None,
-) -> tuple[ObjectiveRules, int]:
-    """Return concrete ``(ObjectiveRules, max_ticks)`` pair."""
+    max_ticks: int | jax.Array | None,
+) -> tuple[ObjectiveRules, int | jax.Array]:
+    """Return concrete ``(ObjectiveRules, max_ticks)`` pair (accepting traced ``int32`` ``max_ticks``)."""
     active_rules = ObjectiveRules() if rules is None else rules
+    if isinstance(max_ticks, jax.Array):
+        return active_rules, max_ticks
     resolved_max = int(active_rules.round_time_ticks if max_ticks is None else max_ticks)
     if resolved_max < 1:
         raise ValueError(f"max_ticks must be >= 1, got {resolved_max}")
