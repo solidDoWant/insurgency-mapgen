@@ -110,14 +110,15 @@ PRONE_THROW_SPEED: Final = 620.0
 # C4 toss speeds (world units/s): standing/crouch 400, prone 350.
 DEFAULT_C4_THROW_SPEED: Final = 400.0
 PRONE_C4_THROW_SPEED: Final = 350.0
-# Measured Insurgency (2014) hold-to-cook & underhand lob parameters:
-# - Equip phase: 0.0 s -> 1.20 s (12 ticks at 10 Hz) is order -> throw button down (equipping/raising, pin NOT pulled).
-# - Overhand: pin pulled / fuse starts in hand at 1.4 s (14 ticks); earliest release at 1.8 s (18 ticks);
-#   M67/F1 (4.0 s fuse) detonates in hand at 5.4 s (54 ticks); M18 (3.5 s fuse) at 4.9 s (49 ticks);
-#   M84/AN-M14 (1.8 s fuse) detonates in hand at 3.2 s (32 ticks).
-# - Underhand: earliest release at 1.56 s (16 ticks; 2.2 s / 22 ticks for Molotov); NO cooking in hand
+# Measured Insurgency (2014) hold-to-cook & underhand lob parameters (at 10 Hz from order):
+# - Equip phase: 0.0 s -> 1.20 s (12 ticks) is order -> throw button down (equipping/raising, pin NOT pulled).
+#   `cooking_hold_ticks` starts at `1 - equip_ticks` (-11) on order and reaches 0 at tick 12 (button down).
+# - Overhand: pin pulled / fuse starts in hand at 26 ticks (12 + 14); earliest release at 30 ticks (12 + 18);
+#   M84/AN-M14 (1.8 s fuse) detonates in hand at 44 ticks (12 + 32); M18 (3.5 s fuse) at 61 ticks (12 + 49);
+#   M67/F1 (4.0 s fuse) at 66 ticks (12 + 54).
+# - Underhand: earliest release at 28 ticks (12 + 16; 34 ticks / 12 + 22 for Molotov); NO cooking in hand
 #   (fuse starts only at release); velocity = 425 u/s along view + 250 u/s upward (+z).
-#   C4 underhand = 250 u/s along view + 100 u/s upward (+z).
+#   C4 underhand = 250 u/s along view + 100 u/s upward (+z). C4 and launchers are NOT shifted by equip ticks.
 COOK_EQUIP_SECONDS: Final = 1.2
 COOK_FUSE_START_SECONDS: Final = 1.4
 OVERHAND_EARLIEST_RELEASE_SECONDS: Final = 1.8
@@ -803,7 +804,9 @@ def _resolve_cook_and_throw_state(
             jnp.where(still_cooking, agents.cooking_kind, jnp.int8(ORD_NONE)),
         ).astype(jnp.int8)
         new_cooking_hold = jnp.where(
-            start_cook, jnp.int16(1), jnp.where(still_cooking, next_hold_ticks, jnp.int16(0))
+            start_cook,
+            jnp.int16(1 - max(0, round(COOK_EQUIP_SECONDS / float(dt)))),
+            jnp.where(still_cooking, next_hold_ticks, jnp.int16(0)),
         ).astype(jnp.int16)
         new_cooking_underhand = jnp.where(
             start_cook, req_underhand, jnp.where(still_cooking, agents.cooking_underhand, jnp.bool_(False))

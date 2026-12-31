@@ -610,7 +610,7 @@ def test_in_hand_grenade_detonation_earns_zero_obedience_reward() -> None:
     config = SimConfig(dt=0.1, caps=caps)
     key = jax.random.PRNGKey(701)
 
-    for ord_kind, det_ticks in ((ORD_SMOKE, 49), (ORD_FLASH, 32), (ORD_FRAG, 54)):
+    for ord_kind, det_ticks in ((ORD_SMOKE, 61), (ORD_FLASH, 44), (ORD_FRAG, 66)):
         state = init_empty_state(key, 1, caps)
         agents0 = state.agents._replace(
             active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
@@ -683,8 +683,8 @@ def test_l1_utility_order_latched_mid_cook_releases_and_credits_original_kind() 
         flat_hold = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 12].set(1.0)
         flat_release = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 12].set(-1.0)
 
-        # Ticks 0..5: L1 orders ORD_FRAG; Ticks 6..19: L1 withdraws/changes order while L0 keeps holding.
-        for t in range(20):
+        # Ticks 0..5: L1 orders ORD_FRAG; Ticks 6..31: L1 withdraws/changes order while L0 keeps holding.
+        for t in range(32):
             ord_k = ORD_FRAG if t < 6 else updated_kind
             latched_k = latch_ordered_utility_kind(
                 jnp.asarray([ord_k], dtype=jnp.int8), cur_state.agents.cooking_kind[:, 0]
@@ -703,7 +703,7 @@ def test_l1_utility_order_latched_mid_cook_releases_and_credits_original_kind() 
             assert int(cur_state.agents.cooking_kind[0, 0]) == ORD_FRAG
             assert not bool(cur_state.world.ordnance_active[0, 0])
 
-        # Tick 20: L0 releases -> spawns ORD_FRAG cleanly despite L1's updated_kind!
+        # Tick 32: L0 releases -> spawns ORD_FRAG cleanly despite L1's updated_kind!
         latched_rel = latch_ordered_utility_kind(
             jnp.asarray([updated_kind], dtype=jnp.int8), cur_state.agents.cooking_kind[:, 0]
         )

@@ -383,7 +383,7 @@ class AgentState(NamedTuple):
     waypoint_stuck_ticks: jax.Array  # int32[B, A]  consecutive ticks without waypoint XY progress
     ordnance_stock: jax.Array  # int16[B, A, 9]  per-kind carried ordnance stock (ORD_NONE..ORD_GL_40MM_SMOKE)
     cooking_kind: jax.Array  # int8[B, A]  currently held/cooked grenade kind (0 = ORD_NONE)
-    cooking_hold_ticks: jax.Array  # int16[B, A]  ticks elapsed since deploy_ordered_utility press
+    cooking_hold_ticks: jax.Array  # int16[B, A]  ticks since throw button down (<=0 during 1.2s equip phase)
     cooking_underhand: jax.Array  # bool[B, A]  locked on first tick of hold (True=underhand lob, False=overhand)
 
 

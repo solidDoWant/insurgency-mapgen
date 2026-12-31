@@ -1157,38 +1157,38 @@ def test_hold_to_cook_m67_and_m84_exact_timings_in_hand_detonation_and_death_dro
         throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_),
     )
 
-    # 1. Early release before 1.8s (18 ticks): press for 5 ticks, then release -> keeps holding until tick 18!
+    # 1. Early release before 30 ticks (12 equip + 18 overhand): press for 5 ticks, then release -> holds until tick 30!
     ag, perc, w = agents0, state.perception, state.world
-    for t in range(17):
+    for t in range(29):
         act = hold_frag if t < 5 else release_act
         out = step_explosives(key, ag, perc, w, act, tables, config)
         ag, perc, w = out.agents, out.perception, out.world
         assert int(ag.cooking_kind[0, 0]) == ORD_FRAG
-        assert int(ag.cooking_hold_ticks[0, 0]) == t + 1
+        assert int(ag.cooking_hold_ticks[0, 0]) == t + 1 - 12
         assert not bool(w.ordnance_active[0, 0])
-    # Turn agent +90 deg before tick 18 release -> view direction at RELEASE sets throw direction (+Y)!
+    # Turn agent +90 deg before tick 30 release -> view direction at RELEASE sets throw direction (+Y)!
     ag = ag._replace(yaw=ag.yaw.at[0, 0].set(90.0))
     out_rel = step_explosives(key, ag, perc, w, release_act, tables, config)
     assert int(out_rel.agents.cooking_kind[0, 0]) == ORD_NONE
     assert bool(out_rel.world.ordnance_active[0, 0]) is True
-    # Released at 1.8s (0.4s cooked after 1.4s fuse start -> 36 ticks spawn fuse, ticked -1 on spawn tick -> 35).
+    # Released at tick 30 (12 equip + 18 overhand = 4 ticks cooked after tick 26 -> 36 spawn fuse, 35 after spawn tick).
     assert int(out_rel.world.ordnance_fuse[0, 0]) == 35
     # Velocity along +Y (yaw=90 at release), not +X (yaw=0 at press).
     assert float(out_rel.world.ordnance_vel[0, 0, 1]) > 800.0
     assert abs(float(out_rel.world.ordnance_vel[0, 0, 0])) < 10.0
 
-    # 2. Holding M67 for 28 ticks (2.8s) cooks 1.4s (14 ticks) -> released with 26 ticks (25 after spawn tick).
+    # 2. Holding M67 for 40 ticks (12 equip + 28) cooks 1.4s (14 ticks) -> released with 26 ticks (25 after spawn tick).
     ag2, perc2, w2 = agents0, state.perception, state.world
-    for _ in range(27):
+    for _ in range(39):
         out = step_explosives(key, ag2, perc2, w2, hold_frag, tables, config)
         ag2, perc2, w2 = out.agents, out.perception, out.world
     out_cook = step_explosives(key, ag2, perc2, w2, release_act, tables, config)
     assert bool(out_cook.world.ordnance_active[0, 0]) is True
     assert int(out_cook.world.ordnance_fuse[0, 0]) == 25
 
-    # 3. Overcooking M67 to 5.4s (54 ticks) detonates in hand and kills thrower!
+    # 3. Overcooking M67 to 66 ticks (12 equip + 54) detonates in hand and kills thrower!
     ag3, perc3, w3 = agents0, state.perception, state.world
-    for _ in range(53):
+    for _ in range(65):
         out = step_explosives(key, ag3, perc3, w3, hold_frag, tables, config)
         ag3, perc3, w3 = out.agents, out.perception, out.world
         assert bool(ag3.alive[0, 0]) is True
@@ -1199,7 +1199,7 @@ def test_hold_to_cook_m67_and_m84_exact_timings_in_hand_detonation_and_death_dro
 
 
 def test_hold_to_cook_m84_in_hand_detonation_and_death_drop() -> None:
-    """M84 flash overcooks at 3.2s (32 ticks) in hand and dying while cooking drops a live grenade."""
+    """M84/M18 overcook at 44/61 ticks (12 equip + 32/49) in hand and dying after pin pull drops a live grenade."""
     state, config = _setup_state(batch_size=1)
     et = default_explosives_tables()
     tables = _make_tables(et, config.caps)
@@ -1210,7 +1210,12 @@ def test_hold_to_cook_m84_in_hand_detonation_and_death_drop() -> None:
         yaw=jnp.zeros((1, 4), dtype=jnp.float32),
         pitch=jnp.zeros((1, 4), dtype=jnp.float32),
         frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
-        ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2).at[:, :, ORD_FLASH].set(2),
+        ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG]
+        .set(2)
+        .at[:, :, ORD_FLASH]
+        .set(2)
+        .at[:, :, ORD_SMOKE]
+        .set(2),
     )
     hold_frag = OrdnanceAction(
         throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
@@ -1219,10 +1224,10 @@ def test_hold_to_cook_m84_in_hand_detonation_and_death_drop() -> None:
         hold_cook=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
         throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_),
     )
-    # 1. Overcooking M84 flash to 3.2s (32 ticks) detonates in hand and blinds thrower!
+    # 1. Overcooking M84 flash to 44 ticks (12 equip + 32) detonates in hand and blinds thrower!
     hold_flash = hold_frag._replace(throw_kind=jnp.asarray([[ORD_FLASH, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8))
     ag4, perc4, w4 = agents0, state.perception, state.world
-    for _ in range(31):
+    for _ in range(43):
         out = step_explosives(key, ag4, perc4, w4, hold_flash, tables, config)
         ag4, perc4, w4 = out.agents, out.perception, out.world
         assert int(perc4.blind_ticks[0, 0]) == 0
@@ -1230,9 +1235,20 @@ def test_hold_to_cook_m84_in_hand_detonation_and_death_drop() -> None:
     assert int(out_flash.perception.blind_ticks[0, 0]) > 0
     assert int(out_flash.agents.cooking_kind[0, 0]) == ORD_NONE
 
-    # 2. Dying while cooking drops a live grenade at agent's position with remaining fuse!
+    # 1b. Overcooking M18 smoke to 61 ticks (12 equip + 49) detonates in hand and spawns a smoke cloud!
+    hold_smoke = hold_frag._replace(throw_kind=jnp.asarray([[ORD_SMOKE, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8))
+    ag_sm, perc_sm, w_sm = agents0, state.perception, state.world
+    for _ in range(60):
+        out = step_explosives(key, ag_sm, perc_sm, w_sm, hold_smoke, tables, config)
+        ag_sm, perc_sm, w_sm = out.agents, out.perception, out.world
+        assert not bool(jnp.any(w_sm.smoke_active[0]))
+    out_smoke = step_explosives(key, ag_sm, perc_sm, w_sm, hold_smoke, tables, config)
+    assert bool(jnp.any(out_smoke.world.smoke_active[0])) is True
+    assert int(out_smoke.agents.cooking_kind[0, 0]) == ORD_NONE
+
+    # 2. Dying after pin pull (tick 32 = 12 equip + 20) drops a live grenade at agent's position with remaining fuse!
     ag5, perc5, w5 = agents0, state.perception, state.world
-    for _ in range(20):
+    for _ in range(32):
         out = step_explosives(key, ag5, perc5, w5, hold_frag, tables, config)
         ag5, perc5, w5 = out.agents, out.perception, out.world
     ag5_dead = ag5._replace(alive=ag5.alive.at[0, 0].set(False), health=ag5.health.at[0, 0].set(0.0))
@@ -1382,7 +1398,7 @@ def test_killed_during_equip_before_pin_pull_does_not_drop_live_grenade() -> Non
         throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_),
     )
 
-    for kill_tick in (3, 13):
+    for kill_tick in (3, 12, 25):
         ag, perc, w = agents0, state.perception, state.world
         for _ in range(kill_tick):
             out = step_explosives(key, ag, perc, w, hold_frag, tables, config)
@@ -1394,9 +1410,9 @@ def test_killed_during_equip_before_pin_pull_does_not_drop_live_grenade() -> Non
         assert not bool(jnp.any(out_dead.world.ordnance_active[0]))
         assert int(out_dead.agents.frag_stock[0, 0]) == 2
 
-    # Killed at tick 20 (after 1.4s pin pull) DOES drop a live grenade with remaining fuse.
+    # Killed at tick 32 (after tick 26 pin pull) DOES drop a live grenade with remaining fuse.
     ag2, perc2, w2 = agents0, state.perception, state.world
-    for _ in range(20):
+    for _ in range(32):
         out = step_explosives(key, ag2, perc2, w2, hold_frag, tables, config)
         ag2, perc2, w2 = out.agents, out.perception, out.world
     ag2_dead = ag2._replace(alive=ag2.alive.at[0, 0].set(False), health=ag2.health.at[0, 0].set(0.0))
@@ -1404,3 +1420,70 @@ def test_killed_during_equip_before_pin_pull_does_not_drop_live_grenade() -> Non
     assert bool(out_drop.world.ordnance_active[0, 0]) is True
     assert int(out_drop.world.ordnance_kind[0, 0]) == ORD_FRAG
     assert int(out_drop.world.ordnance_fuse[0, 0]) == 33
+
+
+def test_underhand_and_molotov_earliest_release_ticks_and_fire_blocked_during_equip() -> None:
+    """Verify underhand (28) & Molotov (34) earliest release ticks and shooting blocked during the 12 equip ticks."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(603)
+
+    # 1. Underhand frag earliest release = 28 ticks (12 equip + 16).
+    agents0 = state.agents._replace(
+        frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+        ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2).at[:, :, ORD_INCENDIARY].set(2),
+    )
+    hold_u_frag = OrdnanceAction(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((1, 4), dtype=jnp.bool_),
+        hold_cook=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        throw_underhand=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+    )
+    rel_u = hold_u_frag._replace(hold_cook=jnp.zeros((1, 4), dtype=jnp.bool_))
+    ag, perc, w = agents0, state.perception, state.world
+    for t in range(27):
+        out = step_explosives(key, ag, perc, w, hold_u_frag if t == 0 else rel_u, tables, config)
+        ag, perc, w = out.agents, out.perception, out.world
+        assert not bool(w.ordnance_active[0, 0])
+    out_28 = step_explosives(key, ag, perc, w, rel_u, tables, config)
+    assert bool(out_28.world.ordnance_active[0, 0]) is True
+
+    # 2. Underhand Insurgent Molotov earliest release = 34 ticks (12 equip + 22).
+    agents_mol = agents0._replace(team=agents0.team.at[0, 0].set(jnp.int8(TEAM_INSURGENT)))
+    hold_u_mol = hold_u_frag._replace(
+        throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8)
+    )
+    ag_m, perc_m, w_m = agents_mol, state.perception, state.world
+    for t in range(33):
+        out = step_explosives(key, ag_m, perc_m, w_m, hold_u_mol if t == 0 else rel_u, tables, config)
+        ag_m, perc_m, w_m = out.agents, out.perception, out.world
+        assert not bool(w_m.ordnance_active[0, 0])
+    out_34 = step_explosives(key, ag_m, perc_m, w_m, rel_u, tables, config)
+    assert bool(out_34.world.ordnance_active[0, 0]) is True
+
+    # 3. Shooting is blocked throughout all 12 equip ticks when agent starts equipping a grenade.
+    sim_s, _ = sim_reset(key, tables, config, batch_size=1)
+    sim_s = sim_s._replace(
+        agents=sim_s.agents._replace(
+            alive=jnp.ones((1, 4), dtype=jnp.bool_),
+            active_mask=jnp.ones((1, 4), dtype=jnp.bool_),
+            frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+            ordnance_stock=sim_s.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2),
+            weapon=sim_s.agents.weapon._replace(
+                ammo_in_clip=jnp.full((1, 4), 30, dtype=jnp.int16),
+                fire_cooldown=jnp.zeros((1, 4), dtype=jnp.float32),
+            ),
+        )
+    )
+    fire_while_equip = idle_sim_action(1, 4)
+    fire_while_equip = fire_while_equip._replace(
+        combat=fire_while_equip.combat._replace(fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_)),
+        ordnance=hold_u_frag._replace(throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_)),
+    )
+    for t in range(12):
+        sim_s, _ = sim_step(key, sim_s, fire_while_equip, tables, config)
+        assert int(sim_s.agents.cooking_kind[0, 0]) == ORD_FRAG
+        assert int(sim_s.agents.cooking_hold_ticks[0, 0]) == t + 1 - 12
+        assert int(sim_s.agents.weapon.ammo_in_clip[0, 0]) == 30
