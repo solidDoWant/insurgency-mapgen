@@ -25,3 +25,7 @@ tests/sim/test_health.py  # health and damage rules
 tests/sim/test_rays_pallas.py  # compiled Pallas raycast checks
 tests/sim/test_rl_blocks.py  # compiled RL building block checks
 tests/sim/test_rl_trainer_core.py  # compiled core RL trainer checks
+
+tests/sim/test_core_round_clock_randomization.py  # compiled round-clock randomization checks
+tests/sim/test_jit_hoisted.py  # compiled JIT hoisting checks
+tests/sim/test_jit_hoisted_part2.py  # compiled JIT hoisting checks part 2
