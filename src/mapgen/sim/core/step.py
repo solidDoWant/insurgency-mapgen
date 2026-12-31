@@ -495,6 +495,7 @@ def sim_step(
     rules: ObjectiveRules | None = None,
     max_ticks: int | jax.Array | None = None,
     extensions: tuple[PluginExtensionSpec, ...] = (),
+    full_refresh_mask: jax.Array | None = None,
 ) -> tuple[SimState, StepOut]:
     """Advance all parallel lanes by one fused tick and return ``(next_state, StepOut)``.
 
@@ -533,6 +534,7 @@ def sim_step(
     )
 
     # 2. Visibility matrix, obscurants, sight memory, and optional SDF ray ring.
+    effective_full_refresh = state.controlled_mask if full_refresh_mask is None else full_refresh_mask
     perc_updated = step_perception(
         k_perc,
         agents_moved,
@@ -542,6 +544,7 @@ def sim_step(
         config,
         tick=state.tick,
         gear=gear_before,
+        full_refresh_mask=effective_full_refresh,
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.

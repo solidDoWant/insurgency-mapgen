@@ -118,10 +118,13 @@ def pack_hull_ray_grid(
 class _TraceCfg:
     num_agents: int
     num_rays: int
+    chunk_rays: int
+    ray_stride: int
     batched_origin: bool
     has_floor: bool
     has_crouch: bool
     has_alive_mask: bool
+    has_full_mask: bool
     sdf_shape: tuple[int, int]
     floor_shape: tuple[int, int]
     crouch_shape: tuple[int, int]
@@ -137,10 +140,13 @@ class _TraceCfg:
 class _MultifloorTraceCfg:
     num_agents: int
     num_rays: int
+    chunk_rays: int
+    ray_stride: int
     batched_origin: bool
     num_layers: int
     has_free: bool
     has_alive_mask: bool
+    has_full_mask: bool
     use_packed: bool
     grid_shape: tuple[int, int]
     cell_size: float
@@ -169,6 +175,15 @@ def effective_sdf_steps(steps: int | None, max_range: float, cell_size: float) -
 def is_valid_pallas_ray_count(num_rays: int) -> bool:
     """Return ``True`` when ``num_rays`` is a power of two at least ``MIN_PALLAS_RAYS``."""
     return num_rays >= MIN_PALLAS_RAYS and (num_rays & (num_rays - 1)) == 0
+
+
+def is_valid_pallas_ray_stride(num_rays: int, ray_stride: int) -> bool:
+    """Return ``True`` when ``ray_stride`` is a positive power of two dividing ``num_rays``."""
+    if ray_stride < 1 or (ray_stride & (ray_stride - 1)) != 0:
+        return False
+    if num_rays == 0:
+        return True
+    return num_rays >= ray_stride and (num_rays % ray_stride) == 0
 
 
 def pallas_triton_available() -> bool:
@@ -285,9 +300,9 @@ def _trace_ring_vec(
     over_relax = jnp.float32(SDF_OVER_RELAX)
     probe_stride = jnp.float32(max(cfg.cell_size * 0.75, cfg.min_step))
     half = jnp.float32(0.5)
-    t_init = jnp.full((cfg.num_rays,), jnp.float32(0.0), dtype=jnp.float32)
-    alive_init = jnp.full((cfg.num_rays,), True, dtype=jnp.bool_)
-    low_floor_init = jnp.full((cfg.num_rays,), z0, dtype=jnp.float32)
+    t_init = jnp.full((cfg.chunk_rays,), jnp.float32(0.0), dtype=jnp.float32)
+    alive_init = jnp.full((cfg.chunk_rays,), True, dtype=jnp.bool_)
+    low_floor_init = jnp.full((cfg.chunk_rays,), z0, dtype=jnp.float32)
 
     def body(
         carry: tuple[jax.Array, jax.Array, jax.Array],
@@ -352,6 +367,97 @@ def _build_compiler_params(num_rays: int, *, interpret: bool) -> Any:
     return triton_mod.CompilerParams(num_warps=1 if num_rays <= 64 else 4)
 
 
+def _ray_chunk_angles(
+    yaw: jax.Array,
+    chunk_id: jax.Array,
+    *,
+    chunk_rays: int,
+    ray_stride: int,
+    deg_to_rad_f: float,
+    angle_step_f: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute ``(cos, sin)`` unit directions for the active ray chunk."""
+    k = jnp.arange(0, chunk_rays, dtype=jnp.int32)
+    ray_idx = (k * jnp.int32(ray_stride) + chunk_id if ray_stride > 1 else k).astype(jnp.float32)
+    angles = yaw * jnp.float32(deg_to_rad_f) + ray_idx * jnp.float32(angle_step_f)
+    return jnp.cos(angles), jnp.sin(angles)
+
+
+def _prepare_staggered_args(
+    *,
+    batch: int,
+    num_agents: int,
+    num_rays: int,
+    stride: int,
+    prev_ray_ring: jax.Array | None,
+    phase: jax.Array | None,
+    full_refresh_mask: jax.Array | None,
+) -> tuple[
+    int,
+    jax.ShapeDtypeStruct,
+    tuple[int, ...],
+    jax.Array,
+    bool,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
+    """Validate and normalize staggered-refresh buffers and Pallas grid parameters."""
+    if prev_ray_ring is not None and prev_ray_ring.shape != (batch, num_agents, num_rays, 3):
+        raise ValueError(f"prev_ray_ring must have shape {(batch, num_agents, num_rays, 3)}, got {prev_ray_ring.shape}")
+    if full_refresh_mask is not None and full_refresh_mask.shape != (batch, num_agents):
+        raise ValueError(f"full_refresh_mask must have shape {(batch, num_agents)}, got {full_refresh_mask.shape}")
+    if phase is not None and phase.shape not in ((), (batch,)):
+        raise ValueError(f"phase must have shape () or {(batch,)}, got {phase.shape}")
+
+    total_agents = batch * num_agents
+    chunk_rays = num_rays // stride
+    if stride == 1:
+        prev_dummy = jnp.zeros((1, 1, 1), dtype=jnp.float32)
+        return (
+            chunk_rays,
+            jax.ShapeDtypeStruct((total_agents, num_rays), jnp.float32),
+            (total_agents,),
+            jnp.zeros((1,), dtype=jnp.int32),
+            False,
+            jnp.zeros((1,), dtype=jnp.uint8),
+            prev_dummy,
+            prev_dummy,
+            prev_dummy,
+        )
+
+    out_spec = jax.ShapeDtypeStruct((total_agents, chunk_rays, stride), jnp.float32)
+    phase_i32 = (
+        jnp.zeros((batch,), dtype=jnp.int32)
+        if phase is None
+        else jnp.remainder(jnp.broadcast_to(phase.astype(jnp.int32), (batch,)), jnp.int32(stride))
+    )
+    has_full_mask = full_refresh_mask is not None
+    full_u8 = (
+        full_refresh_mask.astype(jnp.uint8).reshape(total_agents)
+        if full_refresh_mask is not None
+        else jnp.zeros((1,), dtype=jnp.uint8)
+    )
+    if prev_ray_ring is None:
+        prev_zero = jnp.zeros((total_agents, chunk_rays, stride), dtype=jnp.float32)
+        prev_dist, prev_floor, prev_low = prev_zero, prev_zero, prev_zero
+    else:
+        prev_f32 = prev_ray_ring.astype(jnp.float32).reshape(total_agents, chunk_rays, stride, 3)
+        prev_dist, prev_floor, prev_low = prev_f32[..., 0], prev_f32[..., 1], prev_f32[..., 2]
+    return (
+        chunk_rays,
+        out_spec,
+        (total_agents, stride),
+        phase_i32,
+        has_full_mask,
+        full_u8,
+        prev_dist,
+        prev_floor,
+        prev_low,
+    )
+
+
 def _make_kernel(cfg: _TraceCfg) -> Any:
     """Create the Pallas-Triton kernel function parameterized only by static Python config."""
     deg_to_rad_f = float(np.pi / 180.0)
@@ -367,11 +473,17 @@ def _make_kernel(cfg: _TraceCfg) -> Any:
         yaw_ref: Any,
         orig_ref: Any,
         alive_ref: Any,
+        phase_ref: Any,
+        full_ref: Any,
+        prev_dist_ref: Any,
+        prev_floor_ref: Any,
+        prev_low_ref: Any,
         out_dist_ref: Any,
         out_floor_ref: Any,
         out_low_ref: Any,
     ) -> None:
         pid = pl.program_id(0)
+        chunk_id = pl.program_id(1) if cfg.ray_stride > 1 else jnp.int32(0)
         zero, one, neg_one = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(-1.0)
         inv_range = jnp.float32(inv_max_range_f)
 
@@ -383,9 +495,14 @@ def _make_kernel(cfg: _TraceCfg) -> Any:
             else:
                 grid_origin = (orig_ref[0], orig_ref[1])
 
-            ray_idx = jnp.arange(0, cfg.num_rays, dtype=jnp.int32).astype(jnp.float32)
-            angles = yaw_ref[pid] * jnp.float32(deg_to_rad_f) + ray_idx * jnp.float32(angle_step_f)
-            dir_xy = (jnp.cos(angles), jnp.sin(angles))
+            dir_xy = _ray_chunk_angles(
+                yaw_ref[pid],
+                chunk_id,
+                chunk_rays=cfg.chunk_rays,
+                ray_stride=cfg.ray_stride,
+                deg_to_rad_f=deg_to_rad_f,
+                angle_step_f=angle_step_f,
+            )
 
             stand_dist, floor_delta = _trace_ring_vec(
                 sdf_ref,
@@ -408,7 +525,7 @@ def _make_kernel(cfg: _TraceCfg) -> Any:
                 )
                 low_cover = jnp.maximum(crouch_dist - stand_dist, zero) * inv_range
             else:
-                low_cover = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
+                low_cover = jnp.full((cfg.chunk_rays,), zero, dtype=jnp.float32)
 
             return (
                 jnp.clip(stand_dist * inv_range, zero, one),
@@ -416,22 +533,43 @@ def _make_kernel(cfg: _TraceCfg) -> Any:
                 jnp.clip(low_cover, zero, one),
             )
 
+        def _copy_prev() -> tuple[jax.Array, jax.Array, jax.Array]:
+            return (
+                prev_dist_ref[pid, :, chunk_id],
+                prev_floor_ref[pid, :, chunk_id],
+                prev_low_ref[pid, :, chunk_id],
+            )
+
         def _skip_trace() -> tuple[jax.Array, jax.Array, jax.Array]:
-            zeros = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
+            zeros = jnp.full((cfg.chunk_rays,), zero, dtype=jnp.float32)
             return zeros, zeros, zeros
+
+        def _run_live() -> tuple[jax.Array, jax.Array, jax.Array]:
+            if cfg.ray_stride == 1:
+                return _run_trace()
+            b_idx = pid // cfg.num_agents
+            need_trace = chunk_id == phase_ref[b_idx]
+            if cfg.has_full_mask:
+                need_trace = need_trace | (full_ref[pid] != jnp.uint8(0))
+            return jax.lax.cond(need_trace, _run_trace, _copy_prev)
 
         if cfg.has_alive_mask:
             out_dist, out_floor, out_low = jax.lax.cond(
                 alive_ref[pid] != jnp.uint8(0),
-                _run_trace,
+                _run_live,
                 _skip_trace,
             )
         else:
-            out_dist, out_floor, out_low = _run_trace()
+            out_dist, out_floor, out_low = _run_live()
 
-        out_dist_ref[pid, :] = out_dist
-        out_floor_ref[pid, :] = out_floor
-        out_low_ref[pid, :] = out_low
+        if cfg.ray_stride > 1:
+            out_dist_ref[pid, :, chunk_id] = out_dist
+            out_floor_ref[pid, :, chunk_id] = out_floor
+            out_low_ref[pid, :, chunk_id] = out_low
+        else:
+            out_dist_ref[pid, :] = out_dist
+            out_floor_ref[pid, :] = out_floor
+            out_low_ref[pid, :] = out_low
 
     return kernel
 
@@ -459,13 +597,13 @@ def _cell_reachable_3d_fused_vec(
     neg_inf = jnp.float32(-1e30)
     step_h = jnp.float32(STEP_HEIGHT)
 
-    stand_any = jnp.full((cfg.num_rays,), False, dtype=jnp.bool_)
-    stand_sup = jnp.full((cfg.num_rays,), neg_inf, dtype=jnp.float32)
+    stand_any = jnp.full((cfg.chunk_rays,), False, dtype=jnp.bool_)
+    stand_sup = jnp.full((cfg.chunk_rays,), neg_inf, dtype=jnp.float32)
     stand_lim = stand_z + step_h
 
     if free_ref is not None:
-        crouch_any = jnp.full((cfg.num_rays,), False, dtype=jnp.bool_)
-        crouch_sup = jnp.full((cfg.num_rays,), neg_inf, dtype=jnp.float32)
+        crouch_any = jnp.full((cfg.chunk_rays,), False, dtype=jnp.bool_)
+        crouch_sup = jnp.full((cfg.chunk_rays,), neg_inf, dtype=jnp.float32)
         crouch_lim = crouch_z + step_h
     else:
         crouch_any = stand_any
@@ -513,7 +651,7 @@ def _cell_reachable_3d_packed_vec(
     cy = jnp.clip(iy, 0, height - 1)
     cell_idx = cx * jnp.int32(height) + cy
     layer_idx = jnp.arange(0, cfg.num_layers, dtype=jnp.int32)
-    mask_2d = jnp.broadcast_to(load_mask[:, None], (cfg.num_rays, cfg.num_layers))
+    mask_2d = jnp.broadcast_to(load_mask[:, None], (cfg.chunk_rays, cfg.num_layers))
     raw = pltriton.load(
         packed_ref.at[cell_idx[:, None], layer_idx[None, :]],
         mask=mask_2d,
@@ -614,8 +752,8 @@ def _init_dda_rays_vec(
 
     gx0 = (x0 - ox) / cs
     gy0 = (y0 - oy) / cs
-    ix0 = jnp.full((cfg.num_rays,), jnp.floor(gx0).astype(jnp.int32), dtype=jnp.int32)
-    iy0 = jnp.full((cfg.num_rays,), jnp.floor(gy0).astype(jnp.int32), dtype=jnp.int32)
+    ix0 = jnp.full((cfg.chunk_rays,), jnp.floor(gx0).astype(jnp.int32), dtype=jnp.int32)
+    iy0 = jnp.full((cfg.chunk_rays,), jnp.floor(gy0).astype(jnp.int32), dtype=jnp.int32)
 
     has_x, has_y = jnp.abs(dx) > eps_dir, jnp.abs(dy) > eps_dir
     step_x = jnp.where(dx > eps_dir, pos_one_i, jnp.where(dx < neg_eps_dir, neg_one_i, zero_i))
@@ -645,7 +783,7 @@ def _trace_multifloor_dda_stand_only_vec(
     """Run stand-only 2D grid DDA when no headroom ``free_grid`` is provided."""
     ix0, iy0, step_x, step_y, t_max_x0, t_max_y0, t_delta_x, t_delta_y = dda_init
     max_r = jnp.float32(cfg.max_range)
-    t_init = jnp.full((cfg.num_rays,), jnp.float32(0.0), dtype=jnp.float32)
+    t_init = jnp.full((cfg.chunk_rays,), jnp.float32(0.0), dtype=jnp.float32)
 
     def body_stand(
         carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
@@ -700,8 +838,8 @@ def _trace_multifloor_dda_fused_vec(
     max_r = jnp.float32(cfg.max_range)
     dda_init = _init_dda_rays_vec((x0, y0), dir_xy, grid_origin, cfg)
     ix0, iy0, step_x, step_y, t_max_x0, t_max_y0, t_delta_x, t_delta_y = dda_init
-    z0_vec = jnp.full((cfg.num_rays,), z0, dtype=jnp.float32)
-    all_true = jnp.full((cfg.num_rays,), True, dtype=jnp.bool_)
+    z0_vec = jnp.full((cfg.chunk_rays,), z0, dtype=jnp.float32)
+    all_true = jnp.full((cfg.chunk_rays,), True, dtype=jnp.bool_)
     s_ok0, s_sup0, c_ok0, c_sup0 = _eval_multifloor_cell_vec(
         floor_ref,
         free_ref,
@@ -729,7 +867,7 @@ def _trace_multifloor_dda_fused_vec(
             cfg=cfg,
         )
 
-    t_init = jnp.full((cfg.num_rays,), jnp.float32(0.0), dtype=jnp.float32)
+    t_init = jnp.full((cfg.chunk_rays,), jnp.float32(0.0), dtype=jnp.float32)
     c_z0 = jnp.where(c_ok0, c_sup0, z0_vec)
 
     def body_fused(
@@ -832,26 +970,36 @@ def _make_multifloor_kernel(cfg: _MultifloorTraceCfg) -> Any:
         yaw_ref: Any,
         orig_ref: Any,
         alive_ref: Any,
+        phase_ref: Any,
+        full_ref: Any,
+        prev_dist_ref: Any,
+        prev_floor_ref: Any,
+        prev_low_ref: Any,
         out_dist_ref: Any,
         out_floor_ref: Any,
         out_low_ref: Any,
     ) -> None:
         pid = pl.program_id(0)
+        chunk_id = pl.program_id(1) if cfg.ray_stride > 1 else jnp.int32(0)
         zero, one, neg_one = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(-1.0)
         inv_range = jnp.float32(inv_max_range_f)
         eff_free = free_ref if cfg.has_free else None
 
         def _run_trace() -> tuple[jax.Array, jax.Array, jax.Array]:
             origin_xyz = (pos_ref[pid, 0], pos_ref[pid, 1], pos_ref[pid, 2])
-            if cfg.batched_origin:
-                b_idx = pid // cfg.num_agents
-                grid_origin = (orig_ref[b_idx, 0], orig_ref[b_idx, 1])
-            else:
-                grid_origin = (orig_ref[0], orig_ref[1])
-
-            ray_idx = jnp.arange(0, cfg.num_rays, dtype=jnp.int32).astype(jnp.float32)
-            angles = yaw_ref[pid] * jnp.float32(deg_to_rad_f) + ray_idx * jnp.float32(angle_step_f)
-            dir_xy = (jnp.cos(angles), jnp.sin(angles))
+            grid_origin = (
+                (orig_ref[pid // cfg.num_agents, 0], orig_ref[pid // cfg.num_agents, 1])
+                if cfg.batched_origin
+                else (orig_ref[0], orig_ref[1])
+            )
+            dir_xy = _ray_chunk_angles(
+                yaw_ref[pid],
+                chunk_id,
+                chunk_rays=cfg.chunk_rays,
+                ray_stride=cfg.ray_stride,
+                deg_to_rad_f=deg_to_rad_f,
+                angle_step_f=angle_step_f,
+            )
 
             stand_dist, floor_delta, crouch_dist = _trace_multifloor_dda_fused_vec(
                 floor_ref,
@@ -863,33 +1011,47 @@ def _make_multifloor_kernel(cfg: _MultifloorTraceCfg) -> Any:
                 crouch_h=jnp.float32(crouch_h_f),
                 cfg=cfg,
             )
-            if cfg.has_free:
-                low_cover = jnp.maximum(crouch_dist - stand_dist, zero) * inv_range
-            else:
-                low_cover = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
-
+            low_cover = (
+                jnp.maximum(crouch_dist - stand_dist, zero) * inv_range
+                if cfg.has_free
+                else jnp.full((cfg.chunk_rays,), zero, dtype=jnp.float32)
+            )
             return (
                 jnp.clip(stand_dist * inv_range, zero, one),
                 jnp.clip(floor_delta * jnp.float32(inv_floor_scale_f), neg_one, one),
                 jnp.clip(low_cover, zero, one),
             )
 
+        def _copy_prev() -> tuple[jax.Array, jax.Array, jax.Array]:
+            return (
+                prev_dist_ref[pid, :, chunk_id],
+                prev_floor_ref[pid, :, chunk_id],
+                prev_low_ref[pid, :, chunk_id],
+            )
+
         def _skip_trace() -> tuple[jax.Array, jax.Array, jax.Array]:
-            zeros = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
+            zeros = jnp.full((cfg.chunk_rays,), zero, dtype=jnp.float32)
             return zeros, zeros, zeros
 
-        if cfg.has_alive_mask:
-            out_dist, out_floor, out_low = jax.lax.cond(
-                alive_ref[pid] != jnp.uint8(0),
-                _run_trace,
-                _skip_trace,
-            )
-        else:
-            out_dist, out_floor, out_low = _run_trace()
+        def _run_live() -> tuple[jax.Array, jax.Array, jax.Array]:
+            if cfg.ray_stride == 1:
+                return _run_trace()
+            need_trace = chunk_id == phase_ref[pid // cfg.num_agents]
+            if cfg.has_full_mask:
+                need_trace = need_trace | (full_ref[pid] != jnp.uint8(0))
+            return jax.lax.cond(need_trace, _run_trace, _copy_prev)
 
-        out_dist_ref[pid, :] = out_dist
-        out_floor_ref[pid, :] = out_floor
-        out_low_ref[pid, :] = out_low
+        out_dist, out_floor, out_low = (
+            jax.lax.cond(alive_ref[pid] != jnp.uint8(0), _run_live, _skip_trace) if cfg.has_alive_mask else _run_live()
+        )
+        if cfg.ray_stride > 1:
+            out_dist_ref[pid, :, chunk_id] = out_dist
+            out_floor_ref[pid, :, chunk_id] = out_floor
+            out_low_ref[pid, :, chunk_id] = out_low
+        else:
+            out_dist_ref[pid, :] = out_dist
+            out_floor_ref[pid, :] = out_floor
+            out_low_ref[pid, :] = out_low
 
     return kernel
 
@@ -911,6 +1073,10 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     free_grid: jax.Array | None = None,
     hull_ray_packed: jax.Array | None = None,
     alive_mask: jax.Array | None = None,
+    prev_ray_ring: jax.Array | None = None,
+    ray_stride: int = 1,
+    phase: jax.Array | None = None,
+    full_refresh_mask: jax.Array | None = None,
     interpret: bool = False,
 ) -> jax.Array:
     """Cast yaw-relative ray rings for a batch of agents via a fused Pallas-Triton kernel.
@@ -919,10 +1085,22 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     and optional ``free_grid`` headroom at the agent's elevation) and 2D SDF sphere tracing
     otherwise. When ``alive_mask`` (``bool[B, A]``) is provided, dead/inactive agent thread
     blocks short-circuit immediately and emit zeros without traversing the grid/SDF.
+
+    When ``ray_stride > 1`` (power of 2 dividing ``num_rays``), launches a 2D
+    ``(B * A, ray_stride)`` grid where each thread block handles ``chunk_rays = num_rays //
+    ray_stride`` interleaved slots ``k * ray_stride + chunk_id``. Inactive chunks skip DDA/SDF
+    traversal entirely and copy their slice directly from ``prev_ray_ring`` (or zeros if
+    omitted). Agents with ``full_refresh_mask[b, a] == True`` trace all ``ray_stride`` chunks
+    (full ring every tick), while ``False`` agents trace only ``chunk_id == phase[b] %
+    ray_stride``.
+
     Returns ``float32`` array of shape ``(B, A, num_rays, 3)`` with channels
     ``(norm_dist, norm_floor_delta, low_cover)``, matching ``cast_ray_ring_sdf``.
     """
     batch, num_agents = _validate_inputs(pos, yaw, origin_xy, num_rays)
+    stride = int(ray_stride)
+    if not is_valid_pallas_ray_stride(num_rays, stride):
+        raise ValueError(f"ray_stride must be a power of 2 dividing num_rays={num_rays}, got {ray_stride}")
     if alive_mask is not None and alive_mask.shape != (batch, num_agents):
         raise ValueError(f"alive_mask must have shape {(batch, num_agents)}, got {alive_mask.shape}")
     if num_rays == 0 or batch == 0 or num_agents == 0:
@@ -930,12 +1108,22 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
 
     total_agents = batch * num_agents
     orig_f32 = origin_xy.astype(jnp.float32)
-    out_spec = jax.ShapeDtypeStruct((total_agents, num_rays), jnp.float32)
     has_alive_mask = alive_mask is not None
     alive_u8 = (
         alive_mask.astype(jnp.uint8).reshape(total_agents)
         if alive_mask is not None
         else jnp.ones((1,), dtype=jnp.uint8)
+    )
+    chunk_rays, out_spec, grid, phase_i32, has_full_mask, full_u8, prev_dist, prev_floor, prev_low = (
+        _prepare_staggered_args(
+            batch=batch,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            stride=stride,
+            prev_ray_ring=prev_ray_ring,
+            phase=phase,
+            full_refresh_mask=full_refresh_mask,
+        )
     )
 
     use_packed = (
@@ -983,10 +1171,13 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
         mf_cfg = _MultifloorTraceCfg(
             num_agents=num_agents,
             num_rays=num_rays,
+            chunk_rays=chunk_rays,
+            ray_stride=stride,
             batched_origin=orig_f32.ndim == 2,
             num_layers=num_layers,
             has_free=has_free,
             has_alive_mask=has_alive_mask,
+            has_full_mask=has_full_mask,
             use_packed=use_packed,
             grid_shape=(width, height),
             cell_size=float(cell_size),
@@ -996,9 +1187,9 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
         norm_dist, norm_floor, norm_low = pl.pallas_call(
             _make_multifloor_kernel(mf_cfg),
             out_shape=(out_spec, out_spec, out_spec),
-            grid=(total_agents,),
+            grid=grid,
             interpret=interpret,
-            compiler_params=_build_compiler_params(num_rays, interpret=interpret),
+            compiler_params=_build_compiler_params(chunk_rays, interpret=interpret),
             name="cast_ray_ring_pallas_multifloor",
         )(
             floor_2d_packed,
@@ -1007,6 +1198,11 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
             yaw.astype(jnp.float32).reshape(total_agents),
             orig_f32,
             alive_u8,
+            phase_i32,
+            full_u8,
+            prev_dist,
+            prev_floor,
+            prev_low,
         )
         return jnp.stack([norm_dist, norm_floor, norm_low], axis=-1).reshape(batch, num_agents, num_rays, 3)
 
@@ -1017,10 +1213,13 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     cfg = _TraceCfg(
         num_agents=num_agents,
         num_rays=num_rays,
+        chunk_rays=chunk_rays,
+        ray_stride=stride,
         batched_origin=orig_f32.ndim == 2,
         has_floor=has_floor,
         has_crouch=has_crouch,
         has_alive_mask=has_alive_mask,
+        has_full_mask=has_full_mask,
         sdf_shape=(int(sdf_2d.shape[0]), int(sdf_2d.shape[1])),
         floor_shape=floor_shape,
         crouch_shape=crouch_shape,
@@ -1034,9 +1233,9 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     norm_dist, norm_floor, norm_low = pl.pallas_call(
         _make_kernel(cfg),
         out_shape=(out_spec, out_spec, out_spec),
-        grid=(total_agents,),
+        grid=grid,
         interpret=interpret,
-        compiler_params=_build_compiler_params(num_rays, interpret=interpret),
+        compiler_params=_build_compiler_params(chunk_rays, interpret=interpret),
         name="cast_ray_ring_pallas",
     )(
         sdf_2d,
@@ -1046,6 +1245,11 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
         yaw.astype(jnp.float32).reshape(total_agents),
         orig_f32,
         alive_u8,
+        phase_i32,
+        full_u8,
+        prev_dist,
+        prev_floor,
+        prev_low,
     )
     return jnp.stack([norm_dist, norm_floor, norm_low], axis=-1).reshape(batch, num_agents, num_rays, 3)
 
@@ -1317,6 +1521,7 @@ __all__ = [
     "cast_ray_ring_pallas",
     "effective_sdf_steps",
     "is_valid_pallas_ray_count",
+    "is_valid_pallas_ray_stride",
     "multifloor_dda_steps",
     "pack_hull_ray_grid",
     "pallas_triton_available",

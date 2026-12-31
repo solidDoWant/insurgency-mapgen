@@ -18,6 +18,7 @@ from mapgen.sim.core.rays_pallas import (
     RAY_KINDS,
     RayKind,
     cast_ray_ring_pallas,
+    is_valid_pallas_ray_stride,
     pack_hull_ray_grid,
     pallas_triton_available,
     ray_open,
@@ -1144,3 +1145,397 @@ def test_packed_multifloor_kernel_jaxpr_triton_invariants_and_single_load() -> N
     # Exactly 2 coalesced masked_loads total (1 for initial cell + 1 inside DDA scan body),
     # down from 2 * 2 * L (12 for L=3, 16 for L=4) in the unpacked kernel.
     assert masked_loads == 2
+
+
+def _reference_staggered(
+    sdf_stand: jax.Array,
+    floor: jax.Array | None,
+    origin_xy: jax.Array,
+    *,
+    cell_size: float,
+    pos: jax.Array,
+    yaw: jax.Array,
+    num_rays: int,
+    prev_ray_ring: jax.Array,
+    ray_stride: int,
+    phase: jax.Array,
+    sdf_crouch: jax.Array | None = None,
+    free_grid: jax.Array | None = None,
+) -> jax.Array:
+    offsets = jnp.arange(0, num_rays, ray_stride, dtype=jnp.int32)
+    phase_mod = jnp.remainder(phase.astype(jnp.int32), jnp.int32(ray_stride))
+    slots = (offsets[None, :] + phase_mod[:, None]) % jnp.int32(num_rays)
+
+    def cast_lane(pos_b: jax.Array, yaw_b: jax.Array, slots_b: jax.Array, prev_b: jax.Array) -> jax.Array:
+        fresh = jax.vmap(
+            lambda p, y: cast_ray_ring_sdf(
+                sdf_stand,
+                floor,
+                origin_xy,
+                cell_size,
+                p,
+                y,
+                num_rays,
+                sdf_crouch=sdf_crouch,
+                free_grid=free_grid,
+                slots=slots_b,
+                use_pallas=False,
+            )
+        )(pos_b, yaw_b)
+        return prev_b.at[:, slots_b, :].set(fresh)
+
+    return jax.vmap(cast_lane)(pos, yaw, slots, prev_ray_ring)
+
+
+@pytest.mark.parametrize("ray_stride", [2, 4, 8])
+def test_pallas_staggered_stride_parity_2d_and_multifloor(ray_stride: int) -> None:
+    """Staggered Pallas kernel matches cast_ray_ring_sdf and preserves unrefreshed prev_ray_ring slots bit-for-bit."""
+    num_rays = 32
+    batch, num_agents = 2, 3
+    rng = np.random.default_rng(100 + ray_stride)
+    prev = jnp.asarray(rng.uniform(-0.75, 0.75, size=(batch, num_agents, num_rays, 3)), dtype=jnp.float32)
+    phase = jnp.asarray([0, ray_stride - 1], dtype=jnp.int32)
+
+    # 1. 2D SDF + floor + crouch.
+    cell_2d = 16.0
+    sdf_2d, crouch_2d, floor_2d = _build_scene(cell_size=cell_2d)
+    origin_2d = jnp.asarray([16.0, -32.0], dtype=jnp.float32)
+    pos_2d, yaw_2d = _build_agents(batch, num_agents, cell_size=cell_2d)
+    got_2d = cast_ray_ring_pallas(
+        sdf_2d,
+        floor_2d,
+        origin_2d,
+        cell_2d,
+        pos_2d,
+        yaw_2d,
+        num_rays=num_rays,
+        sdf_crouch=crouch_2d,
+        prev_ray_ring=prev,
+        ray_stride=ray_stride,
+        phase=phase,
+        interpret=True,
+    )
+    ref_2d = _reference_staggered(
+        sdf_2d,
+        floor_2d,
+        origin_2d,
+        cell_size=cell_2d,
+        pos=pos_2d,
+        yaw=yaw_2d,
+        num_rays=num_rays,
+        prev_ray_ring=prev,
+        ray_stride=ray_stride,
+        phase=phase,
+        sdf_crouch=crouch_2d,
+    )
+    np.testing.assert_allclose(np.asarray(got_2d), np.asarray(ref_2d), atol=1e-3, rtol=1e-3)
+    for b in range(batch):
+        inactive = np.arange(num_rays) % ray_stride != int(phase[b])
+        np.testing.assert_array_equal(np.asarray(got_2d[b, :, inactive, :]), np.asarray(prev[b, :, inactive, :]))
+
+    # 2. 3D multifloor (unpacked and packed).
+    cell_3d = 8.0
+    sdf_3d, floors, free, origin_3d = _build_multifloor_wall_scene(cell_size=cell_3d)
+    packed_np = pack_hull_ray_grid(floors, free)
+    assert packed_np is not None
+    packed = jnp.asarray(packed_np, dtype=jnp.int32)
+    pos_3d = jnp.asarray(
+        [
+            [[224.0, 80.0, 50.0], [240.0, 184.0, 200.0], [100.0, 80.0, 50.0]],
+            [[240.0, 184.0, 50.0], [120.0, 96.0, 50.0], [200.0, 160.0, 50.0]],
+        ],
+        dtype=jnp.float32,
+    )
+    yaw_3d = jnp.asarray([[0.0, 30.0, -60.0], [90.0, -45.0, 180.0]], dtype=jnp.float32)
+
+    ref_3d = _reference_staggered(
+        sdf_3d,
+        floors,
+        origin_3d,
+        cell_size=cell_3d,
+        pos=pos_3d,
+        yaw=yaw_3d,
+        num_rays=num_rays,
+        prev_ray_ring=prev,
+        ray_stride=ray_stride,
+        phase=phase,
+        free_grid=free,
+    )
+    for packed_arg in (None, packed):
+        got_3d = cast_ray_ring_pallas(
+            sdf_3d,
+            floors,
+            origin_3d,
+            cell_3d,
+            pos_3d,
+            yaw_3d,
+            num_rays=num_rays,
+            free_grid=free,
+            hull_ray_packed=packed_arg,
+            prev_ray_ring=prev,
+            ray_stride=ray_stride,
+            phase=phase,
+            interpret=True,
+        )
+        np.testing.assert_allclose(np.asarray(got_3d), np.asarray(ref_3d), atol=1e-5, rtol=1e-5)
+        for b in range(batch):
+            inactive = np.arange(num_rays) % ray_stride != int(phase[b])
+            np.testing.assert_array_equal(np.asarray(got_3d[b, :, inactive, :]), np.asarray(prev[b, :, inactive, :]))
+
+    # 3. Stepping through all phases 0..ray_stride-1 reconstructs the exact full-ring output.
+    full_3d = cast_ray_ring_pallas(
+        sdf_3d,
+        floors,
+        origin_3d,
+        cell_3d,
+        pos_3d,
+        yaw_3d,
+        num_rays=num_rays,
+        free_grid=free,
+        hull_ray_packed=packed,
+        interpret=True,
+    )
+    ring = prev
+    for tick in range(ray_stride):
+        ring = cast_ray_ring_pallas(
+            sdf_3d,
+            floors,
+            origin_3d,
+            cell_3d,
+            pos_3d,
+            yaw_3d,
+            num_rays=num_rays,
+            free_grid=free,
+            hull_ray_packed=packed,
+            prev_ray_ring=ring,
+            ray_stride=ray_stride,
+            phase=jnp.asarray(tick, dtype=jnp.int32),
+            interpret=True,
+        )
+    np.testing.assert_allclose(np.asarray(ring), np.asarray(full_3d), atol=1e-6, rtol=1e-6)
+
+
+def test_pallas_staggered_full_refresh_mask_and_alive_mask() -> None:
+    """full_refresh_mask refreshes all rays for controlled agents, staggered slots for NPCs, and zeros dead agents."""
+    num_rays = 32
+    ray_stride = 4
+    batch, num_agents = 2, 4
+    cell_size = 8.0
+    sdf_stand, floors, free, origin = _build_multifloor_wall_scene(cell_size=cell_size)
+    packed_np = pack_hull_ray_grid(floors, free)
+    assert packed_np is not None
+    packed = jnp.asarray(packed_np, dtype=jnp.int32)
+
+    pos = jnp.asarray(
+        [
+            [[224.0, 80.0, 50.0], [240.0, 184.0, 200.0], [100.0, 80.0, 50.0], [200.0, 120.0, 50.0]],
+            [[240.0, 184.0, 50.0], [120.0, 96.0, 50.0], [200.0, 160.0, 50.0], [150.0, 100.0, 50.0]],
+        ],
+        dtype=jnp.float32,
+    )
+    yaw = jnp.asarray([[0.0, 30.0, -60.0, 90.0], [90.0, -45.0, 180.0, 15.0]], dtype=jnp.float32)
+    alive_mask = jnp.asarray([[True, True, False, True], [True, False, True, True]], dtype=jnp.bool_)
+    # Agent 0 in lane 0 and agents 0, 3 in lane 1 are controlled RL agents; others are NPCs.
+    full_refresh_mask = jnp.asarray([[True, False, True, False], [True, False, False, True]], dtype=jnp.bool_)
+    phase = jnp.asarray([1, 2], dtype=jnp.int32)
+    rng = np.random.default_rng(777)
+    prev = jnp.asarray(rng.uniform(-0.9, 0.9, size=(batch, num_agents, num_rays, 3)), dtype=jnp.float32)
+
+    for floor_arg, free_arg, packed_arg in (
+        (floors[0], None, None),
+        (floors, free, None),
+        (floors, free, packed),
+    ):
+        ref_full = cast_ray_ring_pallas(
+            sdf_stand,
+            floor_arg,
+            origin,
+            cell_size,
+            pos,
+            yaw,
+            num_rays=num_rays,
+            free_grid=free_arg,
+            hull_ray_packed=packed_arg,
+            alive_mask=alive_mask,
+            interpret=True,
+        )
+        got = cast_ray_ring_pallas(
+            sdf_stand,
+            floor_arg,
+            origin,
+            cell_size,
+            pos,
+            yaw,
+            num_rays=num_rays,
+            free_grid=free_arg,
+            hull_ray_packed=packed_arg,
+            alive_mask=alive_mask,
+            prev_ray_ring=prev,
+            ray_stride=ray_stride,
+            phase=phase,
+            full_refresh_mask=full_refresh_mask,
+            interpret=True,
+        )
+        for b in range(batch):
+            active_slots = np.arange(num_rays) % ray_stride == int(phase[b])
+            inactive_slots = ~active_slots
+            for a in range(num_agents):
+                if not bool(alive_mask[b, a]):
+                    np.testing.assert_array_equal(np.asarray(got[b, a]), 0.0)
+                elif bool(full_refresh_mask[b, a]):
+                    np.testing.assert_allclose(np.asarray(got[b, a]), np.asarray(ref_full[b, a]), atol=1e-6, rtol=1e-6)
+                else:
+                    np.testing.assert_allclose(
+                        np.asarray(got[b, a, active_slots]),
+                        np.asarray(ref_full[b, a, active_slots]),
+                        atol=1e-6,
+                        rtol=1e-6,
+                    )
+                    np.testing.assert_array_equal(
+                        np.asarray(got[b, a, inactive_slots]), np.asarray(prev[b, a, inactive_slots])
+                    )
+
+
+def _inspect_triton_jaxpr(inner: Any) -> tuple[bool, list[tuple[int, ...]], set[str], int]:
+    """Walk a Pallas inner jaxpr and return ``(has_f64, non_pow2, seen_prims, masked_loads)``."""
+    seen_prims: set[str] = set()
+    non_pow2: list[tuple[int, ...]] = []
+    has_f64 = False
+    masked_loads = 0
+
+    def _walk(jaxpr: Any) -> None:
+        nonlocal has_f64, masked_loads
+        for var in [*jaxpr.invars, *jaxpr.constvars, *(v for e in jaxpr.eqns for v in e.outvars)]:
+            aval = var.aval
+            if getattr(aval, "dtype", None) == jnp.float64:
+                has_f64 = True
+            if hasattr(aval, "shape") and not isinstance(aval, AbstractRef):
+                size = math.prod(aval.shape) if aval.shape else 1
+                if size == 0 or (size & (size - 1)) != 0:
+                    non_pow2.append(tuple(aval.shape))
+        for eqn in jaxpr.eqns:
+            seen_prims.add(eqn.primitive.name)
+            if eqn.primitive.name == "masked_load":
+                masked_loads += 1
+            for param in eqn.params.values():
+                if hasattr(param, "jaxpr"):
+                    _walk(param.jaxpr)
+                elif hasattr(param, "eqns"):
+                    _walk(param)
+                elif isinstance(param, tuple):
+                    for item in param:
+                        if hasattr(item, "jaxpr"):
+                            _walk(item.jaxpr)
+
+    _walk(inner)
+    return has_f64, non_pow2, seen_prims, masked_loads
+
+
+def test_pallas_staggered_triton_lowering_invariants() -> None:
+    """Staggered 2D and 3D (packed/unpacked) kernels satisfy all Triton lowering invariants."""
+    cell_size = 8.0
+    sdf_stand, floors, free, _ = _build_multifloor_wall_scene(width=53, height=29, cell_size=cell_size)
+    packed_np = pack_hull_ray_grid(floors, free)
+    assert packed_np is not None
+    packed = jnp.asarray(packed_np, dtype=jnp.int32)
+    origin = jnp.asarray([[0.0, 0.0], [8.0, 8.0]], dtype=jnp.float32)
+    pos = jnp.asarray(
+        [[[100.0, 80.0, 50.0], [224.0, 80.0, 50.0]], [[240.0, 184.0, 200.0], [240.0, 184.0, 50.0]]],
+        dtype=jnp.float32,
+    )
+    yaw = jnp.asarray([[0.0, 45.0], [180.0, -90.0]], dtype=jnp.float32)
+    alive_mask = jnp.asarray([[True, False], [True, True]], dtype=jnp.bool_)
+    full_mask = jnp.asarray([[True, False], [True, False]], dtype=jnp.bool_)
+    phase = jnp.asarray([1, 3], dtype=jnp.int32)
+    prev = jnp.zeros((2, 2, 32, 3), dtype=jnp.float32)
+
+    supported = {str(key) for key in triton_lowering.triton_lowering_rules}
+    for floor_arg, free_arg, packed_arg, stride in (
+        (floors[0], None, None, 4),
+        (floors, free, None, 2),
+        (floors, free, packed, 4),
+    ):
+        outer = jax.make_jaxpr(
+            lambda s, fl, fr, pk, o, p, y, al, pr, ph, fm, _st=stride: cast_ray_ring_pallas(
+                s,
+                fl,
+                o,
+                cell_size,
+                p,
+                y,
+                num_rays=32,
+                free_grid=fr,
+                hull_ray_packed=pk,
+                alive_mask=al,
+                prev_ray_ring=pr,
+                ray_stride=_st,
+                phase=ph,
+                full_refresh_mask=fm,
+                interpret=False,
+            )
+        )(sdf_stand, floor_arg, free_arg, packed_arg, origin, pos, yaw, alive_mask, prev, phase, full_mask)
+        pallas_eqns = [eqn for eqn in outer.jaxpr.eqns if eqn.primitive.name == "pallas_call"]
+        assert len(pallas_eqns) == 1
+        assert pallas_eqns[0].params["grid_mapping"].grid == (4, stride)
+        has_f64, non_pow2, seen_prims, masked_loads = _inspect_triton_jaxpr(pallas_eqns[0].params["jaxpr"])
+        assert not has_f64
+        assert non_pow2 == []
+        assert sorted(seen_prims - supported) == []
+        if packed_arg is not None:
+            assert masked_loads == 2
+
+
+def test_pallas_staggered_validation() -> None:
+    """Validate ray_stride, prev_ray_ring, full_refresh_mask, and phase error handling."""
+    cell_size = 8.0
+    sdf_stand, floors, _, origin = _build_multifloor_wall_scene(cell_size=cell_size)
+    pos = jnp.zeros((2, 2, 3), dtype=jnp.float32)
+    yaw = jnp.zeros((2, 2), dtype=jnp.float32)
+
+    assert is_valid_pallas_ray_stride(32, 4)
+    assert not is_valid_pallas_ray_stride(32, 3)
+    assert not is_valid_pallas_ray_stride(32, 64)
+    for bad_stride in (0, -2, 3, 6, 64):
+        with pytest.raises(ValueError, match="ray_stride"):
+            cast_ray_ring_pallas(
+                sdf_stand, floors, origin, cell_size, pos, yaw, num_rays=32, ray_stride=bad_stride, interpret=True
+            )
+    with pytest.raises(ValueError, match="prev_ray_ring"):
+        cast_ray_ring_pallas(
+            sdf_stand,
+            floors,
+            origin,
+            cell_size,
+            pos,
+            yaw,
+            num_rays=32,
+            ray_stride=4,
+            prev_ray_ring=jnp.zeros((2, 2, 16, 3), dtype=jnp.float32),
+            interpret=True,
+        )
+    with pytest.raises(ValueError, match="full_refresh_mask"):
+        cast_ray_ring_pallas(
+            sdf_stand,
+            floors,
+            origin,
+            cell_size,
+            pos,
+            yaw,
+            num_rays=32,
+            ray_stride=4,
+            full_refresh_mask=jnp.ones((2, 3), dtype=jnp.bool_),
+            interpret=True,
+        )
+    with pytest.raises(ValueError, match="phase"):
+        cast_ray_ring_pallas(
+            sdf_stand,
+            floors,
+            origin,
+            cell_size,
+            pos,
+            yaw,
+            num_rays=32,
+            ray_stride=4,
+            phase=jnp.zeros((3,), dtype=jnp.int32),
+            interpret=True,
+        )

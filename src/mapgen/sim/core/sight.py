@@ -43,6 +43,7 @@ from mapgen.sim.core.rays_pallas import (
     cast_ray_ring_pallas,
     effective_sdf_steps,
     is_valid_pallas_ray_count,
+    is_valid_pallas_ray_stride,
     multifloor_dda_steps,
     pallas_triton_available,
     ray_open,
@@ -775,6 +776,7 @@ def _refresh_ray_rings(
     origin_xy: jax.Array | None,
     cell_size: float,
     ray_refresh_stride: int,
+    full_refresh_mask: jax.Array | None = None,
 ) -> jax.Array:
     """Optionally refresh world-aligned SDF ray rings with optional staggered slot strides."""
     if not config.enable_rays or config.caps.rays <= 0 or (tables.hull_sdf_stand is None and tables.hull_grid is None):
@@ -803,7 +805,11 @@ def _refresh_ray_rings(
 
     live = agents.alive & agents.active_mask
     stride = max(1, int(ray_refresh_stride))
-    if stride == 1 and pallas_triton_available() and is_valid_pallas_ray_count(num_rays):
+    if (
+        pallas_triton_available()
+        and is_valid_pallas_ray_count(num_rays)
+        and is_valid_pallas_ray_stride(num_rays, stride)
+    ):
         yaw = jnp.zeros((batch, agents.pos.shape[1]), dtype=jnp.float32)
         return cast_ray_ring_pallas(
             sdf_stand,
@@ -817,11 +823,41 @@ def _refresh_ray_rings(
             free_grid=free_grid,
             hull_ray_packed=tables.hull_ray_packed,
             alive_mask=live,
+            prev_ray_ring=ray_ring if stride > 1 else None,
+            ray_stride=stride,
+            phase=cur_tick if stride > 1 else None,
+            full_refresh_mask=full_refresh_mask if stride > 1 else None,
         ).astype(jnp.float32)
 
     offsets = jnp.arange(0, num_rays, stride, dtype=jnp.int32)
     phase = jnp.remainder(cur_tick.astype(jnp.int32), jnp.int32(stride))
     slots = (offsets[None, :] + phase[:, None]) % jnp.int32(num_rays)  # [B, S]
+
+    if stride > 1 and full_refresh_mask is not None:
+        full_slots = jnp.arange(0, num_rays, dtype=jnp.int32)
+
+        def cast_lane_full(pos_b: jax.Array, orig_b: jax.Array) -> jax.Array:
+            return jax.vmap(
+                lambda p: cast_ray_ring_sdf(
+                    sdf_stand,
+                    floor_grid,
+                    orig_b,
+                    cell_size,
+                    p,
+                    jnp.float32(0.0),
+                    num_rays,
+                    sdf_crouch=sdf_crouch,
+                    free_grid=free_grid,
+                    hull_ray_packed=tables.hull_ray_packed,
+                    slots=full_slots,
+                )
+            )(pos_b)
+
+        full_ring = jax.vmap(cast_lane_full)(agents.pos, orig).astype(jnp.float32)
+        slot_in_phase = jnp.remainder(full_slots[None, None, :], jnp.int32(stride)) == phase[:, None, None]
+        slot_active = full_refresh_mask.astype(jnp.bool_)[..., None] | slot_in_phase
+        refreshed = jnp.where(slot_active[..., None], full_ring, ray_ring).astype(jnp.float32)
+        return jnp.where(live[..., None, None], refreshed, jnp.float32(0.0)).astype(jnp.float32)
 
     def cast_lane(pos_b: jax.Array, orig_b: jax.Array, slots_b: jax.Array, prev_b: jax.Array) -> jax.Array:
         fresh = jax.vmap(
@@ -1211,7 +1247,8 @@ def step_perception(  # noqa: PLR0917
     smoke_life: int = DEFAULT_SMOKE_LIFE_TICKS,
     fire_radius: float = DEFAULT_FIRE_RADIUS,
     flash_full_ticks: int = DEFAULT_FLASH_FULL_TICKS,
-    ray_refresh_stride: int = 1,
+    ray_refresh_stride: int | None = None,
+    full_refresh_mask: jax.Array | None = None,
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
     gear: GearToggleState | None = None,
@@ -1310,6 +1347,12 @@ def step_perception(  # noqa: PLR0917
     next_last_tick = jnp.where(new_sight, cur_tick[:, None, None], perception.last_seen_tick.astype(jnp.int32))
 
     # Optional staggered SDF ray-ring refresh.
+    if ray_refresh_stride is not None:
+        effective_ray_stride = max(1, int(ray_refresh_stride))
+    elif config.npc_ray_refresh_stride > 1 and full_refresh_mask is not None:
+        effective_ray_stride = int(config.npc_ray_refresh_stride)
+    else:
+        effective_ray_stride = int(config.ray_refresh_stride)
     next_ray_ring = _refresh_ray_rings(
         perception.ray_ring.astype(jnp.float32),
         agents,
@@ -1318,7 +1361,8 @@ def step_perception(  # noqa: PLR0917
         cur_tick=cur_tick,
         origin_xy=origin_xy,
         cell_size=cell_size,
-        ray_refresh_stride=ray_refresh_stride,
+        ray_refresh_stride=effective_ray_stride,
+        full_refresh_mask=full_refresh_mask,
     )
 
     return PerceptionState(
