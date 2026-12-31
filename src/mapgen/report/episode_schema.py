@@ -32,6 +32,8 @@ EVENT_TYPES: Final = ("shot", "hit", "kill", "death", "reload", "switch", "captu
 RESIM_STATUS: Final = ("ok", "drifted")
 # The fields of a full record that `mapgen.sim.core_replays` writes, under the stage names "core-levelN".
 CORE_FIELDS: Final = ("position", "speed", "stance", "lean", "health", "magazine", "reserve", "alive", "aim")
+# Extended core fields including L1 directive utility kind and pickup order status.
+CORE_UTILITY_FIELDS: Final = (*CORE_FIELDS, "directive_utility", "pickup_order")
 # Replays exported before `lean` was recorded carry these fields; the player still accepts them.
 CORE_LEGACY_FIELDS: Final = ("position", "speed", "stance", "health", "magazine", "reserve", "alive", "aim")
 

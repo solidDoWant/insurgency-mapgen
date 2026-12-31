@@ -1011,6 +1011,159 @@
     parts.ring.visible = false; group.add(parts.ring);
     parts.cone = buildCone();
     group.add(parts.cone);
+    parts.ordnanceGroup = new T.Group();
+    group.add(parts.ordnanceGroup);
+    parts.ordnancePool = [];
+    parts.explosionPool = [];
+    parts.smokePool = [];
+    parts.firePool = [];
+    parts.pickupMarker = null;
+  }
+  var ORD_NAMES = ["none", "frag", "smoke", "flash", "incendiary", "c4", "rocket", "gl_40mm_he", "gl_40mm_smoke"];
+  var ORD_STYLES = {
+    frag: { hex: 0xff595e, css: "#ff595e", label: "FRG" },
+    smoke: { hex: 0xb8c4cc, css: "#b8c4cc", label: "SMK" },
+    flash: { hex: 0xfff066, css: "#fff066", label: "FLS" },
+    incendiary: { hex: 0xff7b00, css: "#ff7b00", label: "INC" },
+    c4: { hex: 0xd946ef, css: "#d946ef", label: "C4" },
+    rocket: { hex: 0xff2e63, css: "#ff2e63", label: "RKT" },
+    gl_40mm_he: { hex: 0xf59e0b, css: "#f59e0b", label: "40HE" },
+    gl_40mm_smoke: { hex: 0x7dd3fc, css: "#7dd3fc", label: "40SMK" }
+  };
+  function ordStyle(kind) { return ORD_STYLES[kind] || ORD_STYLES.frag; }
+  function ordTitle(kind) { return TEXT["ord_" + kind] || kind; }
+  function buildOrdnanceMesh(kind) {
+    var st = ordStyle(kind), mat = new T.MeshBasicMaterial({ color: st.hex }), mesh;
+    if (kind === "c4") {
+      mesh = new T.Mesh(new T.BoxGeometry(14, 10, 6), mat);
+    } else if (kind === "flash") {
+      mesh = new T.Mesh(new T.OctahedronGeometry(8, 0), mat);
+    } else if (kind === "incendiary") {
+      mesh = new T.Mesh(new T.ConeGeometry(7, 16, 10), mat);
+      mesh.rotation.x = Math.PI / 2;
+    } else if (kind === "rocket") {
+      mesh = new T.Mesh(new T.ConeGeometry(5, 22, 10), mat);
+      mesh.rotation.x = Math.PI / 2;
+    } else if (kind === "gl_40mm_he" || kind === "gl_40mm_smoke") {
+      mesh = new T.Mesh(new T.CylinderGeometry(5, 5, 14, 10), mat);
+      mesh.rotation.x = Math.PI / 2;
+      if (kind === "gl_40mm_smoke") {
+        var band = ring(11, 1.5, st.hex);
+        mesh.add(band);
+      }
+    } else if (kind === "smoke") {
+      mesh = new T.Mesh(new T.SphereGeometry(8, 12, 10),
+        new T.MeshBasicMaterial({ color: st.hex, transparent: true, opacity: 0.85 }));
+    } else {
+      mesh = new T.Mesh(new T.SphereGeometry(7, 12, 10), mat);
+    }
+    var g = new T.Group();
+    g.add(mesh);
+    var lbl = tag(64, 22);
+    paintOrdnanceTag(lbl, st.label, st.css);
+    lbl.position.set(0, 0, 18);
+    g.add(lbl);
+    g.userData.kind = kind;
+    g.userData.label = lbl;
+    return g;
+  }
+  function paintOrdnanceTag(sprite, text, colour) {
+    var c = sprite.material.map.image, g = c.getContext("2d");
+    g.clearRect(0, 0, c.width, c.height);
+    g.fillStyle = "rgba(10,12,16,0.85)";
+    g.fillRect(2, 2, c.width - 4, c.height - 4);
+    g.strokeStyle = colour; g.lineWidth = 2;
+    g.strokeRect(2, 2, c.width - 4, c.height - 4);
+    g.font = "700 13px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillStyle = colour; g.fillText(text, c.width / 2, c.height / 2 + 1);
+    sprite.material.map.needsUpdate = true;
+  }
+  function showOrdnance(f) {
+    var parts = replay.parts, pl = replay.ep.players, grp = parts.ordnanceGroup;
+    if (!grp) { return []; }
+    var activeKinds = [];
+    // Active projectiles (matched by kind so each of the 8 kinds keeps its distinct 3D geometry).
+    var ordList = (pl.ordnance && pl.ordnance[f]) || [];
+    parts.ordnancePool.forEach(function (o) { o.visible = false; });
+    ordList.forEach(function (item) {
+      var kind = item.kind || "frag";
+      activeKinds.push(kind);
+      var slot = null;
+      for (var j = 0; j < parts.ordnancePool.length; j++) {
+        if (!parts.ordnancePool[j].visible && parts.ordnancePool[j].userData.kind === kind) {
+          slot = parts.ordnancePool[j]; break;
+        }
+      }
+      if (!slot) {
+        slot = buildOrdnanceMesh(kind);
+        grp.add(slot);
+        parts.ordnancePool.push(slot);
+        parts.tags.push(slot.userData.label);
+      }
+      slot.position.set(item.pos[0], item.pos[1], item.pos[2] + 6);
+      slot.visible = true;
+    });
+    // Detonation bursts.
+    var expList = (pl.explosions && pl.explosions[f]) || [];
+    parts.explosionPool.forEach(function (o) { o.visible = false; });
+    expList.forEach(function (ex, idx) {
+      var st = ordStyle(ex.kind);
+      var mesh = parts.explosionPool[idx];
+      if (!mesh) {
+        mesh = new T.Mesh(new T.SphereGeometry(56, 16, 12),
+          new T.MeshBasicMaterial({ color: st.hex, transparent: true, opacity: 0.35, depthWrite: false }));
+        grp.add(mesh);
+        parts.explosionPool.push(mesh);
+      }
+      mesh.material.color.setHex(st.hex);
+      mesh.position.set(ex.pos[0], ex.pos[1], ex.pos[2] + 12);
+      mesh.visible = true;
+    });
+    // Smoke clouds.
+    var smkList = (pl.smokes && pl.smokes[f]) || [];
+    parts.smokePool.forEach(function (o) { o.visible = false; });
+    smkList.forEach(function (pt, idx) {
+      var mesh = parts.smokePool[idx];
+      if (!mesh) {
+        mesh = new T.Mesh(new T.SphereGeometry(96, 16, 12),
+          new T.MeshBasicMaterial({ color: 0xb8c4cc, transparent: true, opacity: 0.3, depthWrite: false }));
+        grp.add(mesh);
+        parts.smokePool.push(mesh);
+      }
+      mesh.position.set(pt[0], pt[1], pt[2] + 48);
+      mesh.visible = true;
+    });
+    // Fire patches.
+    var fireList = (pl.fires && pl.fires[f]) || [];
+    parts.firePool.forEach(function (o) { o.visible = false; });
+    fireList.forEach(function (pt, idx) {
+      var mesh = parts.firePool[idx];
+      if (!mesh) {
+        var geo = new T.CylinderGeometry(64, 64, 18, 16);
+        geo.rotateX(Math.PI / 2);
+        mesh = new T.Mesh(geo,
+          new T.MeshBasicMaterial({ color: 0xff6400, transparent: true, opacity: 0.42, depthWrite: false }));
+        grp.add(mesh);
+        parts.firePool.push(mesh);
+      }
+      mesh.position.set(pt[0], pt[1], pt[2] + 10);
+      mesh.visible = true;
+    });
+    // Pickup order marker.
+    var pickup = pl.pickup_order && pl.pickup_order[f];
+    if (pickup && pickup.pos) {
+      if (!parts.pickupMarker) {
+        parts.pickupMarker = new T.Mesh(new T.OctahedronGeometry(14, 0),
+          new T.MeshBasicMaterial({ color: 0x00d4aa, transparent: true, opacity: 0.85 }));
+        grp.add(parts.pickupMarker);
+      }
+      parts.pickupMarker.position.set(pickup.pos[0], pickup.pos[1], pickup.pos[2] + 18);
+      parts.pickupMarker.material.opacity = pickup.status === "completed" ? 0.3 : 0.85;
+      parts.pickupMarker.visible = true;
+    } else if (parts.pickupMarker) {
+      parts.pickupMarker.visible = false;
+    }
+    return activeKinds;
   }
   // A cone of length 1 and end radius 1 from the origin along x: faint sides, with the end circle and four edges
   // drawn through walls.
@@ -1170,7 +1323,7 @@
       var node = document.createElement("div");
       node.id = id; hud.box.appendChild(node); hud[id.slice(4)] = node;
     });
-    ["who", "state", "gun"].forEach(function (name) {
+    ["who", "state", "gun", "order"].forEach(function (name) {
       hud[name] = document.createElement("div"); hud[name].id = "eye-" + name; hud.panel.appendChild(hud[name]);
     });
     holder.appendChild(hud.box);
@@ -1191,6 +1344,19 @@
     setText(hud.gun, !alive ? "" : [held ? held.name.replace(/^weapon_/, "") : "",
       p.clip ? p.clip[f] + (p.reserve ? " + " + p.reserve[f] : "") : "",
       badge === TEXT.tag_reload ? TEXT.reloading : badge ? TEXT.empty : "", hud.spread ? fill(TEXT.hud_spread, { spread: hud.spread }) : ""].filter(Boolean).join(" \u00b7 "));
+    var orderParts = [];
+    var uCode = p.directive_utility_kind ? p.directive_utility_kind[f] : 0;
+    if (uCode > 0 && uCode < ORD_NAMES.length) {
+      orderParts.push(fill(TEXT.card_utility, { kind: ordTitle(ORD_NAMES[uCode]) }));
+    }
+    var pOrd = pl.pickup_order && pl.pickup_order[f];
+    if (pOrd) {
+      var pItem = pOrd.ordnance_kind ? ordTitle(pOrd.ordnance_kind) : pOrd.item_kind;
+      var pStat = pOrd.status === "completed" ? TEXT.pickup_completed : TEXT.pickup_active;
+      orderParts.push(fill(TEXT.card_pickup, { item: pItem, status: pStat }));
+    }
+    hud.order.hidden = !orderParts.length;
+    setText(hud.order, orderParts.join(" \u00b7 "));
     sizeHud();
   }
   // The circle is the edge of the spread as the camera sees it.
@@ -1203,7 +1369,7 @@
   }
   function showCore(f) {
     var ep = replay.ep, pl = ep.players, parts = replay.parts, me = pl.list[followed()];
-    var shapes = showPlayers(f), cone = showCone(f);
+    var shapes = showPlayers(f), cone = showCone(f), activeOrdnance = showOrdnance(f);
     [parts.ring, parts.arc].concat(parts.objectives, parts.players.map(function (item) { return item.mark; })).forEach(hideBehindBodies);
     var members = showPaths(), end = me.track[me.track.length - 1];
     showHud(f, cone);
@@ -1242,6 +1408,7 @@
       badges: pl.list.map(function (p) { return badgeOf(p, f); }),
       leans: pl.list.map(function (p) { return leanOf(p, f); }),
       rolls: parts.players.map(function (item) { return Math.round(item.upright.rotation.x * 1000) / 1000; }),
+      ordnance: activeOrdnance,
       hit: !!ep.hits[f], yaw: [me.yaw[f]],
       turn: Math.round(turn * 100) / 100,
       eyes: [[eye.x, eye.y, eye.z].map(function (v) { return Math.round(v * 100) / 100; })] };

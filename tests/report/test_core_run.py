@@ -454,3 +454,114 @@ def test_several_failed_conditions_read_as_a_list(tmp_path: Path) -> None:
     (folder / "exams.json").write_text(json.dumps(_recorded("step_000100", scores)))
     index = _site(folder, tmp_path / "out")["index.html"]
     assert "Failed: beats random baseline, beats scripted baseline and beats idle baseline." in index
+
+
+def test_training_pickup_and_cache_damage_curves_render_with_clean_labels(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    folder.mkdir(parents=True)
+    (folder / "run.json").write_text(
+        json.dumps({"schema": "core_train_run", "version": 1, "level": "level0", "maps": ["m"], "iterations": 2})
+    )
+    rows = [
+        {"step": 1.0, "mean_reward": 0.2, "pickup_completion_rate": 0.4, "train_cache_damage": 12.5},
+        {"step": 2.0, "mean_reward": 0.5, "pickup_completion_rate": 0.8, "train_cache_damage": 45.0},
+    ]
+    (folder / "metrics.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    index = _site(folder, tmp_path / "out")["index.html"]
+    assert "Pickup completion rate" in index
+    assert "Training cache damage" in index
+
+
+def test_new_combat_and_objective_exam_metrics_render_with_labels_and_units(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    page = _play(
+        folder,
+        _recorded(
+            "step_000100",
+            {
+                "frags_thrown_per_episode": 1.5,
+                "cache_damage_per_episode": 40.0,
+                "directive_progress_u": 120.0,
+                "target_route_angle_deg": 35.0,
+            },
+        ),
+        _recorded(
+            "step_000200",
+            {
+                "frags_thrown_per_episode": 2.5,
+                "cache_damage_per_episode": 80.0,
+                "directive_progress_u": 200.0,
+                "target_route_angle_deg": 20.0,
+            },
+        ),
+    )
+    for key, expected_row in (
+        ("frags_thrown_per_episode", ["1.5", "2.5"]),
+        ("cache_damage_per_episode", ["40", "80"]),
+        ("directive_progress_u", ["120", "200"]),
+        ("target_route_angle_deg", ["35°", "20°"]),
+    ):
+        label = texts.EXAM_SCORES[key]
+        assert _row(page, label)[:2] == expected_row
+        assert _figure(page, label)
+
+
+def test_obedience_exam_stages_render_dedicated_cards_tables_and_charts(tmp_path: Path) -> None:
+    folder = _run(tmp_path / "run")
+    l0_a: dict[str, object] = {
+        "checkpoint": "step_000100",
+        "stage": "level0-obedience",
+        "passed": False,
+        "scores": {
+            "directive_move_progress_u": 50.0,
+            "directive_move_angle_deg": 48.0,
+            "directive_watch_yaw_error_deg": 40.0,
+            "utility_exact_compliance_rate": 0.4,
+            "utility_wrong_kind_rate": 0.3,
+            "utility_uncommanded_rate": 0.2,
+            "pickup_completion_rate": 0.5,
+        },
+    }
+    l0_b: dict[str, object] = {
+        "checkpoint": "step_000200",
+        "stage": "level0-obedience",
+        "passed": True,
+        "scores": {
+            "directive_move_progress_u": 140.0,
+            "directive_move_angle_deg": 22.0,
+            "directive_watch_yaw_error_deg": 18.0,
+            "utility_exact_compliance_rate": 0.85,
+            "utility_wrong_kind_rate": 0.05,
+            "utility_uncommanded_rate": 0.04,
+            "pickup_completion_rate": 0.9,
+        },
+    }
+    l1_a: dict[str, object] = {
+        "checkpoint": "step_000100",
+        "stage": "level1-obedience",
+        "passed": True,
+        "scores": {
+            "l2_order_target_angle_deg": 25.0,
+            "l2_order_hold_within_200u_frac": 0.75,
+            "l2_order_leave_progress_u": 180.0,
+        },
+    }
+    page = _play(folder, l0_a, l0_b, l1_a)
+    assert "Obedience &amp; utility" in page
+    for stage, key in (
+        ("level0-obedience", "directive_move_progress_u"),
+        ("level0-obedience", "directive_move_angle_deg"),
+        ("level0-obedience", "directive_watch_yaw_error_deg"),
+        ("level0-obedience", "utility_exact_compliance_rate"),
+        ("level0-obedience", "utility_wrong_kind_rate"),
+        ("level0-obedience", "utility_uncommanded_rate"),
+        ("level0-obedience", "pickup_completion_rate"),
+        ("level1-obedience", "l2_order_target_angle_deg"),
+        ("level1-obedience", "l2_order_hold_within_200u_frac"),
+        ("level1-obedience", "l2_order_leave_progress_u"),
+    ):
+        label = texts.EXAM_SCORES[key]
+        assert label in page
+        assert _figure(page, f"{label} ({stage})")
+    # Obedience stages do not show unmeasured combat win-rate cards.
+    assert texts.EXAM_SCORES["win_rate"] not in page

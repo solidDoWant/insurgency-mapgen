@@ -79,6 +79,8 @@ INSPECTOR_FIELDS: Final[dict[str, tuple[str, str]]] = {
     "action": ("level 0", "Action"),
     "intent": ("level 0", "Intent"),
     "skill": ("level 1", "Skill"),
+    "directive_utility": ("level 1", "Directive utility"),
+    "pickup_order": ("state", "Pickup order"),
     "command": ("level 2", "Command"),
     "policy_value": ("why", "Policy value"),
     "policy_top_actions": ("why", "Top action probabilities"),

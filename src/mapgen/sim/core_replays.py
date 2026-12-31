@@ -34,7 +34,14 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.build.core_policy import weapon_ids
-from mapgen.report.episode_schema import CORE_FIELDS, FULL_SCHEMA, LIGHT_SCHEMA, validate_full, validate_light
+from mapgen.report.episode_schema import (
+    CORE_FIELDS,
+    CORE_UTILITY_FIELDS,
+    FULL_SCHEMA,
+    LIGHT_SCHEMA,
+    validate_full,
+    validate_light,
+)
 from mapgen.sim.core import exams, train_runner
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
@@ -52,6 +59,18 @@ KEEP: Final = 2
 MAX_FRAMES: Final[int | None] = None
 MAP_SUFFIX: Final = ".simmap.json"
 STANCES: Final = ("stand", "crouch", "prone")
+# Canonical names for ordnance kind codes 0..8 (`ORD_NONE`..`ORD_GL_40MM_SMOKE`).
+ORDNANCE_KINDS: Final[tuple[str, ...]] = (
+    "none",
+    "frag",
+    "smoke",
+    "flash",
+    "incendiary",
+    "c4",
+    "rocket",
+    "gl_40mm_he",
+    "gl_40mm_smoke",
+)
 # The per-frame values of each player in the `players` block of `step-N.json`, beside its track.
 PLAYER_SERIES: Final = (
     "yaw", "pitch", "stance", "lean", "alive", "shot", "health", "clip", "reserve", "clip_size", "weapon", "speed",
@@ -68,14 +87,14 @@ class CoreReplayError(ValueError):
     """A run, checkpoint or map that no replay can be made of."""
 
 
-def _snapshot(state: SimState, keep: int, tables: Any) -> dict[str, jax.Array]:
-    agents, objectives = state.agents, state.objectives
+def _snapshot(state: SimState, keep: int, tables: Any, directive: Any = None) -> dict[str, jax.Array]:
+    agents, objectives, world = state.agents, state.objectives, state.world
     weapons = (
         tables.weapon_tables if isinstance(tables.weapon_tables, BallisticsTables) else default_ballistics_tables()
     )
     weapon = agents.weapon.weapon_id
     clip_size = jnp.where(weapon >= 0, weapons.clip_size[jnp.clip(weapon, 0, weapons.clip_size.shape[0] - 1)], 0)
-    return {
+    snap: dict[str, jax.Array] = {
         name: value[:keep]
         for name, value in (
             ("pos", agents.pos),
@@ -95,8 +114,27 @@ def _snapshot(state: SimState, keep: int, tables: Any) -> dict[str, jax.Array]:
             ("stage", objectives.stage),
             ("progress", objectives.capture_progress),
             ("outcome", objectives.outcome),
+            ("ordnance_active", world.ordnance_active),
+            ("ordnance_pos", world.ordnance_pos),
+            ("ordnance_kind", world.ordnance_kind),
+            ("ordnance_owner", world.ordnance_owner),
+            ("smoke_active", world.smoke_active),
+            ("smoke_pos", world.smoke_pos),
+            ("fire_active", world.fire_active),
+            ("fire_pos", world.fire_pos),
         )
     }
+    if directive is not None:
+        snap["directive_utility_kind"] = jnp.where(
+            directive.has_directive[:keep], directive.utility_kind[:keep], jnp.int8(0)
+        )
+    if state.pickups is not None:
+        snap["pickup_active"] = state.pickups.order_active[:keep]
+        snap["pickup_completed"] = state.pickups.order_completed[:keep]
+        snap["pickup_item_kind"] = state.pickups.order_item_kind[:keep]
+        snap["pickup_ordnance_kind"] = state.pickups.order_ordnance_kind[:keep]
+        snap["pickup_pos"] = state.pickups.order_pos[:keep]
+    return snap
 
 
 @functools.partial(
@@ -179,7 +217,7 @@ def _rollout(
             lower_meta=lower_meta,
         )
         after, out = sim_step(step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks)
-        frame = _snapshot(after, keep, tables) | {
+        frame = _snapshot(after, keep, tables, directive=next_dir) | {
             "kills": out.info["kills"][:keep],
             "team_kills": out.info["team_kills"][:keep],
             "deaths": out.info["deaths"][:keep],
@@ -198,7 +236,7 @@ def _rollout(
 
     tick_keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(k_scan, jnp.arange(max_ticks, dtype=jnp.int32))
     _, frames = jax.lax.scan(body, carry, tick_keys)
-    first = _snapshot(state, keep, tables) | {
+    first = _snapshot(state, keep, tables, directive=carry.active_directive) | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],
     }
@@ -325,7 +363,7 @@ def _rollout_level2(
         )
         action = exams._merge_controlled_action(ctrl_action, npc_action, num_agents, 0, controlled_mask=ctrl_mask)
         after, out = sim_step(step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks)
-        frame = _snapshot(after, keep, tables) | {
+        frame = _snapshot(after, keep, tables, directive=next_dir) | {
             "kills": out.info["kills"][:keep],
             "team_kills": out.info["team_kills"][:keep],
             "deaths": out.info["deaths"][:keep],
@@ -346,7 +384,7 @@ def _rollout_level2(
 
     tick_keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(k_scan, jnp.arange(max_ticks, dtype=jnp.int32))
     _, frames = jax.lax.scan(body, carry, tick_keys)
-    first = _snapshot(state, keep, tables) | {
+    first = _snapshot(state, keep, tables, directive=carry.active_directive) | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],
     }
@@ -445,6 +483,115 @@ def _of_players(events: list[dict[str, Any]], active: list[int]) -> list[dict[st
     ]
 
 
+def _ordnance_kind_name(code: int) -> str:
+    return ORDNANCE_KINDS[code] if 1 <= code < len(ORDNANCE_KINDS) else "frag"
+
+
+def _extract_ordnance_frames(
+    full: dict[str, np.ndarray[Any, Any]],
+    picked: list[int],
+    shift: np.ndarray[Any, Any],
+    owner_map: dict[int, int],
+    frame_of: Any,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if not ({"ordnance_active", "ordnance_pos", "ordnance_kind"} <= full.keys()):
+        return out
+    ord_act = np.asarray(full["ordnance_active"], dtype=bool)
+    ord_pos = np.asarray(full["ordnance_pos"], dtype=np.float64) + shift
+    ord_kind = np.asarray(full["ordnance_kind"], dtype=np.int32)
+    ord_owner = np.asarray(full["ordnance_owner"], dtype=np.int32) if "ordnance_owner" in full else None
+    per_frame: list[list[dict[str, Any]]] = []
+    for t in picked:
+        items: list[dict[str, Any]] = []
+        for slot in np.flatnonzero(ord_act[t]):
+            s = int(slot)
+            entry: dict[str, Any] = {
+                "kind": _ordnance_kind_name(int(ord_kind[t, s])),
+                "pos": [round(float(v), 1) for v in ord_pos[t, s]],
+            }
+            if ord_owner is not None:
+                entry["owner"] = owner_map.get(int(ord_owner[t, s]), -1)
+            items.append(entry)
+        per_frame.append(items)
+    if any(per_frame):
+        out["ordnance"] = per_frame
+    detonations: list[list[dict[str, Any]]] = [[] for _ in picked]
+    for t, slot in np.argwhere(ord_act[:-1] & ~ord_act[1:]):
+        ti, si = int(t), int(slot)
+        detonations[frame_of(ti + 1)].append(
+            {
+                "kind": _ordnance_kind_name(int(ord_kind[ti, si])),
+                "pos": [round(float(v), 1) for v in ord_pos[ti, si]],
+            }
+        )
+    if any(detonations):
+        out["explosions"] = detonations
+    return out
+
+
+def _extract_pickup_orders(
+    full: dict[str, np.ndarray[Any, Any]],
+    picked: list[int],
+    shift: np.ndarray[Any, Any],
+) -> list[dict[str, Any] | None] | None:
+    if not ({"pickup_active", "pickup_completed"} <= full.keys()):
+        return None
+    p_act = np.asarray(full["pickup_active"], dtype=bool)
+    p_done = np.asarray(full["pickup_completed"], dtype=bool)
+    p_kind = np.asarray(full["pickup_item_kind"], dtype=np.int32) if "pickup_item_kind" in full else None
+    p_ord = np.asarray(full["pickup_ordnance_kind"], dtype=np.int32) if "pickup_ordnance_kind" in full else None
+    p_pos = (np.asarray(full["pickup_pos"], dtype=np.float64) + shift) if "pickup_pos" in full else None
+    orders: list[dict[str, Any] | None] = []
+    for t in picked:
+        if not (p_act[t] or p_done[t]):
+            orders.append(None)
+            continue
+        ik = int(p_kind[t]) if p_kind is not None else 0
+        ok = int(p_ord[t]) if p_ord is not None else 0
+        order: dict[str, Any] = {
+            "status": "completed" if p_done[t] else "active",
+            "item_kind": "firearm" if ik == 1 else "grenade" if ik == 2 else "item",
+            "ordnance_kind": ORDNANCE_KINDS[ok] if 1 <= ok < len(ORDNANCE_KINDS) else None,
+        }
+        if p_pos is not None:
+            order["pos"] = [round(float(v), 1) for v in p_pos[t]]
+        orders.append(order)
+    return orders if any(o is not None for o in orders) else None
+
+
+def _extract_world_effects(
+    full: dict[str, np.ndarray[Any, Any]],
+    picked: list[int],
+    origin: tuple[float, float],
+    active: list[int],
+    frame_of: Any,
+) -> dict[str, Any]:
+    """Extract optional per-frame ordnance, explosions, smokes, fires, and pickup orders in world coordinates."""
+    shift = np.array((origin[0], origin[1], 0.0), dtype=np.float64)
+    owner_map = {agent: idx for idx, agent in enumerate(active)}
+    extra = _extract_ordnance_frames(full, picked, shift, owner_map, frame_of)
+    for act_key, pos_key, out_key in (("smoke_active", "smoke_pos", "smokes"), ("fire_active", "fire_pos", "fires")):
+        if act_key in full and pos_key in full:
+            act = np.asarray(full[act_key], dtype=bool)
+            pos = np.asarray(full[pos_key], dtype=np.float64) + shift
+            clouds = [[[round(float(v), 1) for v in pos[t, int(s)]] for s in np.flatnonzero(act[t])] for t in picked]
+            if any(clouds):
+                extra[out_key] = clouds
+    if "directive_utility_kind" in full:
+        extra["directive_utility_kind"] = full["directive_utility_kind"][picked][:, active].astype(int)
+    if (orders := _extract_pickup_orders(full, picked, shift)) is not None:
+        extra["pickup_order"] = orders
+    return extra
+
+
+def _pickup_summary(order: dict[str, Any] | None) -> str:
+    if order is None:
+        return "none"
+    item = order.get("ordnance_kind") or order.get("item_kind") or "item"
+    return f"{item} ({order['status']})"
+
+
 def episode(
     first: dict[str, np.ndarray[Any, Any]],
     frames: dict[str, np.ndarray[Any, Any]],
@@ -512,6 +659,7 @@ def episode(
         "outcome": OUTCOMES.get(last, "still running at the last tick"),
         "reward": float(frames["reward"].sum()),
         "events": _of_players(_events(frames, shot, full, frame_of, first["team"]), active),
+        **_extract_world_effects(full, picked, origin, active, frame_of),
     }
 
 
@@ -611,10 +759,18 @@ def write_replays(
                     "model": e["model"][p],
                     "track": track[:, p].tolist(),
                     **{n: e[n][:, p].tolist() for n in PLAYER_SERIES},
+                    **(
+                        {"directive_utility_kind": e["directive_utility_kind"][:, p].tolist()}
+                        if "directive_utility_kind" in e
+                        else {}
+                    ),
                 }
                 for p in range(players)
             ],
         }
+        for opt_key in ("ordnance", "explosions", "smokes", "fires", "pickup_order"):
+            if e.get(opt_key):
+                player_block[opt_key] = e[opt_key]
         if objective_polygons is not None and k < len(objective_polygons):
             player_block["objective_polygons"] = objective_polygons[k]
         if objective_kinds is not None and k < len(objective_kinds):
@@ -635,10 +791,14 @@ def write_replays(
         }
         validate_light(light)
         _dump(replays / f"step-{step:08d}.episode-{k}.light.json", light)
+        has_utility_meta = "directive_utility_kind" in e or "pickup_order" in e
+        full_fields = CORE_UTILITY_FIELDS if has_utility_meta else CORE_FIELDS
+        dir_util = e.get("directive_utility_kind")
+        pickup_orders = e.get("pickup_order")
         full = {
             "schema": FULL_SCHEMA,
             "stage": stage,
-            "fields": list(CORE_FIELDS),
+            "fields": list(full_fields),
             "ticks": [
                 [
                     {
@@ -651,6 +811,20 @@ def write_replays(
                         "reserve": int(e["reserve"][t, p]),
                         "alive": bool(e["alive"][t, p]),
                         "aim": [float(e["yaw"][t, p]), float(e["pitch"][t, p])],
+                        **(
+                            {
+                                "directive_utility": (
+                                    ORDNANCE_KINDS[int(dir_util[t, p])]
+                                    if dir_util is not None and 0 <= int(dir_util[t, p]) < len(ORDNANCE_KINDS)
+                                    else "none"
+                                ),
+                                "pickup_order": (
+                                    _pickup_summary(pickup_orders[t]) if pickup_orders is not None else "none"
+                                ),
+                            }
+                            if has_utility_meta
+                            else {}
+                        ),
                     }
                     for p in range(players)
                 ]
@@ -659,7 +833,7 @@ def write_replays(
             "events": e["events"],
             "resim": {"status": "ok", "max_keyframe_error": 0.0, "tolerance": 0.0},  # recorded, not re-run
         }
-        validate_full(full, CORE_FIELDS)
+        validate_full(full, full_fields)
         _dump(replays / f"step-{step:08d}.episode-{k}.full.json", full)
     path = replays / f"step-{step:08d}.json"
     _dump(path, out | {"time_step": dt * stride, "stage": stage, "area_maps": area_maps})
