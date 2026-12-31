@@ -26,6 +26,16 @@ from mapgen.sim.core.doors import (
     active_door_blocks,
     footprint_overlaps_aabb,
 )
+from mapgen.sim.core.movement_pallas import (
+    integrate_substeps_pallas,
+    lean_wall_blocked_pallas,
+    sample_headroom_pallas,
+    supports_pallas_area_grid,
+    supports_pallas_multifloor,
+    update_area_indices_pallas,
+    wall_slide_step_pallas,
+)
+from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.state import (
     NO_INDEX,
     STANCE_CROUCH,
@@ -1126,6 +1136,8 @@ def _update_view_and_lean(
     tables: SimStaticTables,
     origin_xy: jax.Array,
     cell_size: float,
+    use_pallas: bool = False,
+    pallas_interpret: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Update lean angle/offsets, turn-rate-limited view yaw/pitch, and prone yaw anchor."""
     motor = agents.motor
@@ -1134,16 +1146,32 @@ def _update_view_and_lean(
     if config.enable_lean:
         req_lean = jnp.clip(action.want_lean.astype(jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
         bipod_active = agents.weapon.bipod_deployed & jnp.bool_(config.enable_bipod)
-        lean_wall_blocked = _lean_wall_blocked(
-            agents.pos,
-            agents.yaw,
-            eye_height=next_eye,
-            req_lean=req_lean,
-            next_stance=next_stance,
-            tables=tables,
-            origin_xy=origin_xy,
-            cell_size=cell_size,
-        )
+        if use_pallas and supports_pallas_multifloor(tables):
+            assert tables.hull_grid is not None
+            assert tables.hull_free is not None
+            lean_wall_blocked = lean_wall_blocked_pallas(
+                tables.hull_grid,
+                tables.hull_free,
+                agents.pos,
+                agents.yaw,
+                eye_height=next_eye,
+                req_lean=req_lean,
+                next_stance=next_stance,
+                origin_xy=origin_xy,
+                cell_size=cell_size,
+                interpret=pallas_interpret,
+            )
+        else:
+            lean_wall_blocked = _lean_wall_blocked(
+                agents.pos,
+                agents.yaw,
+                eye_height=next_eye,
+                req_lean=req_lean,
+                next_stance=next_stance,
+                tables=tables,
+                origin_xy=origin_xy,
+                cell_size=cell_size,
+            )
         lean_refused = (
             (next_stance == STANCE_PRONE)
             | sprinting
@@ -1501,9 +1529,12 @@ def _query_headroom(
     agents: AgentState,
     tables: SimStaticTables,
     *,
+    live: jax.Array,
     origin: jax.Array,
     cell_size: float,
     body_radius: float,
+    use_pallas: bool = False,
+    pallas_interpret: bool = False,
 ) -> jax.Array | None:
     """Query ceiling headroom when multi-floor height and clearance grids are present."""
     if (
@@ -1513,6 +1544,18 @@ def _query_headroom(
         or not bool(jnp.issubdtype(tables.hull_grid.dtype, jnp.floating))
     ):
         return None
+    if use_pallas and supports_pallas_multifloor(tables):
+        return sample_headroom_pallas(
+            tables.hull_grid,
+            tables.hull_free,
+            agents.pos,
+            agents.on_ground,
+            live,
+            origin_xy=origin,
+            cell_size=cell_size,
+            body_radius=body_radius,
+            interpret=pallas_interpret,
+        )
     _, headroom = _sample_grid_ceiling_and_headroom(
         tables.hull_grid,
         tables.hull_free,
@@ -1524,6 +1567,164 @@ def _query_headroom(
         max_step_up=jnp.where(agents.on_ground, jnp.float32(STEP_HEIGHT), jnp.float32(AIR_TOUCH_TOLERANCE)),
     )
     return headroom
+
+
+def _run_substeps(
+    pos: jax.Array,
+    vel_xy: jax.Array,
+    vz: jax.Array,
+    on_ground: jax.Array,
+    airborne_jump: jax.Array,
+    *,
+    fall_start_z: jax.Array,
+    dir_scaled: jax.Array,
+    wish_speed: jax.Array,
+    speed_cap: jax.Array,
+    ladder_climb_speed: jax.Array,
+    on_ladder: jax.Array,
+    live: jax.Array,
+    tables: SimStaticTables,
+    origin: jax.Array,
+    cell_size: float,
+    body_radius: float,
+    substeps: int,
+    h: float,
+    init_on_ground: jax.Array,
+    init_airborne_jump: jax.Array,
+    world: WorldDynamicState | None,
+    body_height: jax.Array,
+    use_pallas: bool,
+    pallas_interpret: bool,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Dispatch movement substeps to fused Pallas-Triton kernel or XLA implementation."""
+    if use_pallas:
+        return integrate_substeps_pallas(
+            pos,
+            vel_xy,
+            vz,
+            on_ground,
+            airborne_jump,
+            fall_start_z=fall_start_z,
+            dir_scaled=dir_scaled,
+            wish_speed=wish_speed,
+            speed_cap=speed_cap,
+            ladder_climb_speed=ladder_climb_speed,
+            on_ladder=on_ladder,
+            live=live,
+            tables=tables,
+            origin=origin,
+            cell_size=cell_size,
+            body_radius=body_radius,
+            substeps=substeps,
+            h=h,
+            init_on_ground=init_on_ground,
+            init_airborne_jump=init_airborne_jump,
+            world=world,
+            body_height=body_height,
+            interpret=pallas_interpret,
+        )
+    return _integrate_substeps(
+        pos,
+        vel_xy,
+        vz,
+        on_ground,
+        airborne_jump,
+        fall_start_z=fall_start_z,
+        dir_scaled=dir_scaled,
+        wish_speed=wish_speed,
+        speed_cap=speed_cap,
+        ladder_climb_speed=ladder_climb_speed,
+        on_ladder=on_ladder,
+        live=live,
+        tables=tables,
+        origin=origin,
+        cell_size=cell_size,
+        body_radius=body_radius,
+        substeps=substeps,
+        h=h,
+        init_on_ground=init_on_ground,
+        init_airborne_jump=init_airborne_jump,
+        world=world,
+        body_height=body_height,
+    )
+
+
+def _apply_separation_and_area(
+    pos: jax.Array,
+    agents: AgentState,
+    on_ground: jax.Array,
+    live: jax.Array,
+    sep_live: jax.Array,
+    *,
+    tables: SimStaticTables,
+    dt: float,
+    origin: jax.Array,
+    cell_size: float,
+    body_radius: float,
+    separation_z_band: float,
+    world: WorldDynamicState | None,
+    body_height: jax.Array,
+    pallas_active: bool,
+    pallas_mf: bool,
+    pallas_interpret: bool,
+) -> tuple[jax.Array, jax.Array]:
+    """Resolve pairwise keepapart separation wall-slide and update nearest nav area indices."""
+    sep_delta = _pairwise_separation(
+        pos,
+        sep_live,
+        agents.team,
+        dt=dt,
+        body_radius=body_radius,
+        z_band=separation_z_band,
+    )
+    if pallas_mf:
+        sep_xy, sep_floor_z = wall_slide_step_pallas(
+            pos[..., :2],
+            sep_delta,
+            pos[..., 2],
+            on_ground,
+            tables,
+            active_mask=sep_live,
+            origin_xy=origin,
+            cell_size=cell_size,
+            body_radius=body_radius,
+            world=world,
+            body_height=body_height,
+            interpret=pallas_interpret,
+        )
+    else:
+        sep_xy, sep_floor_z, _ = _wall_slide_step(
+            pos[..., :2],
+            sep_delta,
+            pos[..., 2],
+            on_ground,
+            tables,
+            origin_xy=origin,
+            cell_size=cell_size,
+            body_radius=body_radius,
+            world=world,
+            body_height=body_height,
+        )
+    sep_pos_xy = jnp.where(sep_live[..., None], sep_xy, pos[..., :2])
+    sep_pos_z = jnp.where(sep_live & on_ground, sep_floor_z, pos[..., 2])
+    out_pos = jnp.concatenate([sep_pos_xy, sep_pos_z[..., None]], axis=-1)
+    if pallas_active and supports_pallas_area_grid(tables):
+        next_area_idx = update_area_indices_pallas(out_pos, agents.area_idx, live, tables, interpret=pallas_interpret)
+    else:
+        next_area_idx = jnp.where(live, _update_area_indices(out_pos, agents.area_idx, tables), agents.area_idx)
+    next_area_idx = jnp.where(agents.active_mask, next_area_idx, jnp.int32(NO_INDEX))
+    return out_pos, next_area_idx
+
+
+def _resolve_use_pallas(use_pallas: bool | None, pallas_interpret: bool) -> bool:
+    """Resolve whether ``step_movement`` should dispatch to fused Pallas-Triton kernels."""
+    if pallas_interpret:
+        return True
+    if use_pallas is False:
+        return False
+    if use_pallas is True:
+        return True
+    return (not bool(jax.config.jax_disable_jit)) and pallas_triton_available()
 
 
 def step_movement(
@@ -1540,16 +1741,22 @@ def step_movement(
     body_radius: float = HULL_HALF_WIDTH,
     separation_z_band: float = DEFAULT_SEPARATION_Z_BAND,
     firing: jax.Array | None = None,
+    use_pallas: bool | None = None,
+    pallas_interpret: bool = False,
 ) -> AgentState:
     """Advance agent view, posture, stamina, velocity, collision, and nav area by one tick.
 
     Pure JAX function with zero ``while_loop``, zero ``lax.cond``, zero ``float64``, and
     zero host callbacks. Compatible with ``jax.jit``, ``donate_argnums``, and ``jax.vmap``.
+    On GPU backends, automatically dispatches multi-floor hull collision, substep integration,
+    and ``area_grid`` lookups to fused Pallas-Triton kernels with XLA fallback on CPU.
     """
     dt = float(config.dt)
     dt_f = jnp.float32(dt)
     substeps = int(config.max_move_substeps)
     h = dt / float(substeps)
+    pallas_active = _resolve_use_pallas(use_pallas, pallas_interpret)
+    pallas_mf = pallas_active and supports_pallas_multifloor(tables)
 
     live = agents.alive & agents.active_mask
     motor = agents.motor
@@ -1561,9 +1768,12 @@ def step_movement(
     headroom = _query_headroom(
         agents,
         tables,
+        live=live,
         origin=origin,
         cell_size=cell_size,
         body_radius=body_radius,
+        use_pallas=pallas_mf,
+        pallas_interpret=pallas_interpret,
     )
     (
         next_stance,
@@ -1614,6 +1824,8 @@ def step_movement(
         tables=tables,
         origin_xy=origin,
         cell_size=cell_size,
+        use_pallas=pallas_mf,
+        pallas_interpret=pallas_interpret,
     )
 
     jump_cd = jnp.maximum(motor.jump_cooldown - dt_f, jnp.float32(0.0))
@@ -1679,7 +1891,7 @@ def step_movement(
         ),
     )
 
-    pos, vel_xy, vz, on_ground, airborne_jump, fall_start_z, total_fall_dmg = _integrate_substeps(
+    pos, vel_xy, vz, on_ground, airborne_jump, fall_start_z, total_fall_dmg = _run_substeps(
         agents.pos.astype(jnp.float32),
         init_vel_xy,
         init_vz.astype(jnp.float32),
@@ -1702,6 +1914,8 @@ def step_movement(
         init_airborne_jump=motor.airborne_jump,
         world=world,
         body_height=body_height,
+        use_pallas=pallas_mf,
+        pallas_interpret=pallas_interpret,
     )
 
     health = agents.health.astype(jnp.float32)
@@ -1709,32 +1923,24 @@ def step_movement(
     next_alive = agents.alive & ((~agents.active_mask) | (next_health > jnp.float32(0.0)))
 
     sep_live = live & next_alive
-    sep_delta = _pairwise_separation(
+    pos, next_area_idx = _apply_separation_and_area(
         pos,
-        sep_live,
-        agents.team,
-        dt=dt,
-        body_radius=body_radius,
-        z_band=separation_z_band,
-    )
-    sep_xy, sep_floor_z, _ = _wall_slide_step(
-        pos[..., :2],
-        sep_delta,
-        pos[..., 2],
+        agents,
         on_ground,
-        tables,
-        origin_xy=origin,
+        live,
+        sep_live,
+        tables=tables,
+        dt=dt,
+        origin=origin,
         cell_size=cell_size,
         body_radius=body_radius,
+        separation_z_band=separation_z_band,
         world=world,
         body_height=body_height,
+        pallas_active=pallas_active,
+        pallas_mf=pallas_mf,
+        pallas_interpret=pallas_interpret,
     )
-    sep_pos_xy = jnp.where(sep_live[..., None], sep_xy, pos[..., :2])
-    sep_pos_z = jnp.where(sep_live & on_ground, sep_floor_z, pos[..., 2])
-    pos = jnp.concatenate([sep_pos_xy, sep_pos_z[..., None]], axis=-1)
-
-    next_area_idx = jnp.where(live, _update_area_indices(pos, agents.area_idx, tables), agents.area_idx)
-    next_area_idx = jnp.where(agents.active_mask, next_area_idx, jnp.int32(NO_INDEX))
     next_vel = jnp.where(
         sep_live[..., None],
         jnp.concatenate([vel_xy, vz[..., None]], axis=-1).astype(jnp.float32),
