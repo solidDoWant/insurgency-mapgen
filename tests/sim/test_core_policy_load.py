@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.build import core_policy
 from mapgen.build.core_policy import LOWER_DIR, CoreModelError, load_core_model
 from mapgen.sim.core import train_runner
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, commander_obs_dim
@@ -42,6 +43,62 @@ def saved(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="module")
 def spec() -> MapSpec:
     return map_spec_from_simmap(replace(_corridor_simmap(), doors=()), num_agents=4, num_rays=RAYS)
+
+
+def _rewrite_meta(folder: Path, change: Callable[[dict[str, Any]], object]) -> None:
+    meta = json.loads((folder / META_NAME).read_text(encoding="utf-8"))
+    change(meta)
+    (folder / META_NAME).write_text(json.dumps(meta), encoding="utf-8")
+
+
+def test_notes_of_the_training_do_not_stop_a_model(tmp_path: Path, saved: Path) -> None:
+    folder = shutil.copytree(saved, tmp_path / "model")
+    _rewrite_meta(folder, lambda m: m["config"].update(a_new_reward=0.5, use_encoder_rmsnorm_silu=False))
+    _rewrite_meta(
+        folder,
+        lambda m: m.update(
+            a_statistic=[1, 2], required_features=[], extra_meta={"obs_zero_mask": [13], "mup_base_width": None}
+        ),
+    )
+    load_core_model(folder)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda m: m.update(required_features=["use_new_layer"]), "doesn't know.*use_new_layer"),
+        (lambda m: m.update(required_features="use_new_layer"), "list of names"),
+        (lambda m: m["config"].update(use_new_gate=True), "doesn't know.*use_new_gate"),
+        (lambda m: m.update(extra_meta={"use_new_gate": 64}), "doesn't know.*use_new_gate"),
+        (lambda m: m["trees"]["params"]["fields"].update(gate_c={"$none": True}), "TypeError.*gate_c"),
+    ],
+)
+def test_an_unknown_option_of_the_network_is_refused(
+    tmp_path: Path,
+    saved: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[dict[str, Any]], object],
+    message: str,
+) -> None:
+    monkeypatch.setitem(core_policy.NETWORK_OPTIONS, "use_new_gate", "new_gate_from_meta")
+    folder = shutil.copytree(saved, tmp_path / "model")
+    _rewrite_meta(folder, change)
+    with pytest.raises(CoreModelError, match=message):
+        load_core_model(folder)
+
+
+@pytest.mark.parametrize("name", ["pi_b", "enc_w1", "gru"])
+def test_arrays_of_wrong_sizes_are_refused(tmp_path: Path, saved: Path, name: str) -> None:
+    folder = shutil.copytree(saved, tmp_path / "model")
+    spec = json.loads((folder / META_NAME).read_text(encoding="utf-8"))["trees"]["params"]["fields"][name]
+    while "$leaf" not in spec:
+        spec = next(iter(spec.get("fields", spec).values()))
+    with np.load(folder / "weights.npz") as archive:
+        arrays = dict(archive)
+    arrays[spec["$leaf"]] = arrays[spec["$leaf"]][..., :-1]
+    np.savez(folder / "weights.npz", **arrays)
+    with pytest.raises(CoreModelError, match=r"(?i)fit|inputs|outputs|shape"):
+        load_core_model(folder)
 
 
 def test_the_values_that_core_writes_are_read(tmp_path: Path, spec: MapSpec) -> None:
