@@ -540,8 +540,11 @@ def _eval_vertical_hit(  # noqa: PLR0917
     v = v2x * vvx + v2y * vvy
     uv = u + v
     bary_eps = jnp.float32(_GPU_BARY_EPS)
+    neg_bary_eps = jnp.float32(-_GPU_BARY_EPS)
+    one_plus_bary_eps = jnp.float32(1.0 + _GPU_BARY_EPS)
+    one_minus_bary_eps = jnp.float32(1.0 - _GPU_BARY_EPS)
     thin_eps = jnp.float32(_GPU_THIN_EPS)
-    bary_hit = (u >= -bary_eps) & (v >= -bary_eps) & (uv <= jnp.float32(1.0) + bary_eps)
+    bary_hit = (u >= neg_bary_eps) & (v >= neg_bary_eps) & (uv <= one_plus_bary_eps)
     thin_hit = (
         thin
         & (~bary_hit)
@@ -552,7 +555,7 @@ def _eval_vertical_hit(  # noqa: PLR0917
     )
     hit = active & (bary_hit | thin_hit)
     within = (~thin) & (u > jnp.float32(edge_f)) & (v > jnp.float32(edge_f)) & (uv < jnp.float32(1.0 - edge_f))
-    needs_refine = hit & (thin_hit | (u <= bary_eps) | (v <= bary_eps) | (uv >= jnp.float32(1.0) - bary_eps))
+    needs_refine = hit & (thin_hit | (u <= bary_eps) | (v <= bary_eps) | (uv >= one_minus_bary_eps))
     flags = within.astype(jnp.uint8) | (needs_refine.astype(jnp.uint8) * jnp.uint8(2))
     return hit.astype(jnp.uint8), flags, u * dz_ca + v * dz_ba
 
