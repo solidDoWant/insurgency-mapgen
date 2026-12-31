@@ -989,7 +989,12 @@ def _eval_exam_rollout_jit(
     pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
     h_prefix = (episodes_per_map, num_agents) if control_full_team else (episodes_per_map,)
-    pol_act_dim = FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, FLAT_ACTION_DIM)
+    pol_act_cap = (
+        LEGACY_V2_FLAT_ACTION_DIM
+        if (policy_meta is not None and policy_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION)
+        else FLAT_ACTION_DIM
+    )
+    pol_act_dim = FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, pol_act_cap)
     min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
     init_obj_dist = _mean_objective_dist_xy(init_state, tables, ctrl_mask)
 

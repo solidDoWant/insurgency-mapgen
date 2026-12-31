@@ -21,6 +21,8 @@ from mapgen.sim.core.adapters import (
     DEFAULT_PICKUP_REWARD,
     DEFAULT_PICKUP_SPAWN_RADIUS,
     FLAT_ACTION_DIM,
+    LEGACY_V2_ACTION_LAYOUT_VERSION,
+    LEGACY_V2_FLAT_ACTION_DIM,
     PICKUP_ACTION_DIM,
     NpcPolicyFn,
     _attach_pickup_reward_and_info,
@@ -953,6 +955,11 @@ def _eval_l0_combat_rollout_jit(
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
     min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
 
+    pol_act_cap = (
+        LEGACY_V2_FLAT_ACTION_DIM
+        if (policy_meta is not None and policy_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION)
+        else FLAT_ACTION_DIM
+    )
     init_carry = _CombatExamCarry(
         state=init_state,
         policy_hidden=jnp.zeros((episodes_per_map, pol_h_dim), dtype=jnp.float32),
@@ -960,7 +967,7 @@ def _eval_l0_combat_rollout_jit(
         last_policy_action=jnp.zeros(
             (
                 episodes_per_map,
-                FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, FLAT_ACTION_DIM),
+                FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, pol_act_cap),
             ),
             dtype=jnp.float32,
         ),
