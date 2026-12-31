@@ -381,6 +381,7 @@ class AgentState(NamedTuple):
     waypoint_area_idx: jax.Array  # int32[B, A]  held nav waypoint area (-1 if unset)
     waypoint_anchor_pos: jax.Array  # float32[B, A, 3]  progress anchor position for stuck-waypoint recovery
     waypoint_stuck_ticks: jax.Array  # int32[B, A]  consecutive ticks without waypoint XY progress
+    ordnance_stock: jax.Array  # int16[B, A, 9]  per-kind carried ordnance stock (ORD_NONE..ORD_GL_40MM_SMOKE)
 
 
 class PerceptionState(NamedTuple):
@@ -687,6 +688,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         waypoint_area_idx=jnp.full((b, a), NO_INDEX, dtype=jnp.int32),
         waypoint_anchor_pos=jnp.zeros((b, a, 3), dtype=jnp.float32),
         waypoint_stuck_ticks=jnp.zeros((b, a), dtype=jnp.int32),
+        ordnance_stock=jnp.zeros((b, a, 9), dtype=jnp.int16).at[:, :, 1].set(jnp.int16(DEFAULT_FRAG_STOCK)),
     )
 
     perception = PerceptionState(

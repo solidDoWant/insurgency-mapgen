@@ -273,13 +273,80 @@ def bernoulli_mode(logits: jax.Array) -> jax.Array:
     return (logits.astype(jnp.float32) > jnp.float32(0.0)).astype(jnp.float32)
 
 
+def _mask_categorical_logits(logits: jax.Array, mask: jax.Array | None) -> jax.Array:
+    """Mask invalid categorical logits to ``-1e9`` (NaN-free in softmax, entropy, and gradients)."""
+    z = logits.astype(jnp.float32)
+    if mask is None:
+        return z
+    return jnp.where(mask.astype(jnp.bool_), z, jnp.float32(-1e9))
+
+
+def categorical_log_prob(
+    logits: jax.Array,
+    action: jax.Array,
+    *,
+    mask: jax.Array | None = None,
+) -> jax.Array:
+    """Exact categorical log-probability for a one-hot (or argmax-encoded) action slice."""
+    z = _mask_categorical_logits(logits, mask)
+    idx = jnp.argmax(action.astype(jnp.float32), axis=-1)
+    log_probs = jax.nn.log_softmax(z, axis=-1)
+    return jnp.take_along_axis(log_probs, idx[..., None], axis=-1)[..., 0]
+
+
+def categorical_sample(
+    key: jax.Array,
+    logits: jax.Array,
+    *,
+    mask: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Sample a one-hot categorical action in ``{0.0, 1.0}^K`` and return ``(one_hot, log_prob)``."""
+    z = _mask_categorical_logits(logits, mask)
+    num_classes = int(z.shape[-1])
+    idx = jax.random.categorical(key, z, axis=-1)
+    one_hot = jax.nn.one_hot(idx, num_classes, dtype=jnp.float32)
+    log_probs = jax.nn.log_softmax(z, axis=-1)
+    lp = jnp.take_along_axis(log_probs, idx[..., None], axis=-1)[..., 0]
+    return one_hot, lp
+
+
+def categorical_entropy(
+    logits: jax.Array,
+    *,
+    mask: jax.Array | None = None,
+) -> jax.Array:
+    """Exact categorical entropy ``-sum(p * log p)`` along the trailing axis."""
+    z = _mask_categorical_logits(logits, mask)
+    log_probs = jax.nn.log_softmax(z, axis=-1)
+    probs = jnp.exp(log_probs)
+    if mask is not None:
+        probs = jnp.where(mask.astype(jnp.bool_), probs, jnp.float32(0.0))
+    return -jnp.sum(probs * log_probs, axis=-1)
+
+
+def categorical_mode(
+    logits: jax.Array,
+    *,
+    mask: jax.Array | None = None,
+) -> jax.Array:
+    """Deterministic categorical mode as a one-hot vector in ``{0.0, 1.0}^K``."""
+    z = _mask_categorical_logits(logits, mask)
+    num_classes = int(z.shape[-1])
+    idx = jnp.argmax(z, axis=-1)
+    return jax.nn.one_hot(idx, num_classes, dtype=jnp.float32)
+
+
 def _split_hybrid_indices(
     action_dim: int,
     binary_indices: Sequence[int],
+    categorical_slices: Sequence[tuple[int, int]] = (),
 ) -> tuple[jax.Array, jax.Array]:
-    """Return ``(cont_idx, bin_idx)`` int32 index arrays partitioning ``range(action_dim)``."""
+    """Return ``(cont_idx, bin_idx)`` int32 index arrays excluding binary and categorical channels."""
     bin_set = {int(i) for i in binary_indices}
-    cont = [i for i in range(action_dim) if i not in bin_set]
+    cat_set: set[int] = set()
+    for start, end in categorical_slices:
+        cat_set.update(range(int(start), int(end)))
+    cont = [i for i in range(action_dim) if i not in bin_set and i not in cat_set]
     bins = sorted(bin_set)
     return jnp.asarray(cont, dtype=jnp.int32), jnp.asarray(bins, dtype=jnp.int32)
 
@@ -290,36 +357,59 @@ def hybrid_bernoulli_sample_with_raw(
     cont_log_std: jax.Array,
     binary_indices: Sequence[int],
     *,
+    categorical_slices: Sequence[tuple[int, int]] = (),
+    categorical_masks: Sequence[jax.Array | None] = (),
     log_std_min: float = -20.0,
     log_std_max: float = 2.0,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Sample ``(action, raw_u, log_prob)`` from a hybrid Tanh-Gaussian + Bernoulli policy.
+    """Sample ``(action, raw_u, log_prob)`` from a hybrid Tanh-Gaussian + Bernoulli + Categorical policy.
 
     Continuous channels are sampled from a tanh-squashed diagonal Gaussian using ``cont_log_std``
     (shaped for continuous channels only). Binary channels in ``binary_indices`` are sampled from
-    independent ``Bernoulli(logits=pi_raw[..., bin_idx])`` in ``{0.0, 1.0}``.
+    independent ``Bernoulli(logits=pi_raw[..., bin_idx])`` in ``{0.0, 1.0}``. Each ``(start, end)``
+    slice in ``categorical_slices`` is sampled from a mutually-exclusive categorical distribution
+    encoded as a one-hot vector in ``{0.0, 1.0}^{end - start}``.
     """
     action_dim = int(pi_raw.shape[-1])
-    cont_idx, bin_idx = _split_hybrid_indices(action_dim, binary_indices)
-    k_cont, k_bin = jax.random.split(key)
+    cont_idx, bin_idx = _split_hybrid_indices(action_dim, binary_indices, categorical_slices)
+    num_keys = 2 + len(categorical_slices)
+    keys = jax.random.split(key, num_keys)
+    k_cont, k_bin = keys[0], keys[1]
 
     pi_f = pi_raw.astype(jnp.float32)
-    cont_mean = jnp.take(pi_f, cont_idx, axis=-1)
-    bin_logits = jnp.take(pi_f, bin_idx, axis=-1)
-    ls = jnp.broadcast_to(cont_log_std.astype(jnp.float32), cont_mean.shape)
+    action = jnp.zeros_like(pi_f)
+    raw_u = jnp.zeros_like(pi_f)
+    total_lp = jnp.zeros(pi_f.shape[:-1], dtype=jnp.float32)
 
-    cont_act, cont_raw_u, cont_lp = tanh_gaussian_sample_with_raw(
-        k_cont,
-        cont_mean,
-        ls,
-        log_std_min=log_std_min,
-        log_std_max=log_std_max,
-    )
-    bin_act, bin_lp = bernoulli_sample(k_bin, bin_logits)
+    if int(cont_idx.shape[0]) > 0:
+        cont_mean = jnp.take(pi_f, cont_idx, axis=-1)
+        ls = jnp.broadcast_to(cont_log_std.astype(jnp.float32), cont_mean.shape)
+        cont_act, cont_raw_u, cont_lp = tanh_gaussian_sample_with_raw(
+            k_cont,
+            cont_mean,
+            ls,
+            log_std_min=log_std_min,
+            log_std_max=log_std_max,
+        )
+        action = action.at[..., cont_idx].set(cont_act)
+        raw_u = raw_u.at[..., cont_idx].set(cont_raw_u)
+        total_lp = total_lp + cont_lp
 
-    action = jnp.zeros_like(pi_f).at[..., cont_idx].set(cont_act).at[..., bin_idx].set(bin_act)
-    raw_u = jnp.zeros_like(pi_f).at[..., cont_idx].set(cont_raw_u).at[..., bin_idx].set(bin_act)
-    return action, raw_u, cont_lp + bin_lp
+    if int(bin_idx.shape[0]) > 0:
+        bin_logits = jnp.take(pi_f, bin_idx, axis=-1)
+        bin_act, bin_lp = bernoulli_sample(k_bin, bin_logits)
+        action = action.at[..., bin_idx].set(bin_act)
+        raw_u = raw_u.at[..., bin_idx].set(bin_act)
+        total_lp = total_lp + bin_lp
+
+    for i, (start, end) in enumerate(categorical_slices):
+        c_mask = categorical_masks[i] if i < len(categorical_masks) else None
+        cat_act, cat_lp = categorical_sample(keys[2 + i], pi_f[..., start:end], mask=c_mask)
+        action = action.at[..., start:end].set(cat_act)
+        raw_u = raw_u.at[..., start:end].set(cat_act)
+        total_lp = total_lp + cat_lp
+
+    return action, raw_u, total_lp
 
 
 def hybrid_bernoulli_log_prob(
@@ -328,35 +418,46 @@ def hybrid_bernoulli_log_prob(
     action: jax.Array,
     binary_indices: Sequence[int],
     *,
+    categorical_slices: Sequence[tuple[int, int]] = (),
+    categorical_masks: Sequence[jax.Array | None] = (),
     raw_action: jax.Array | None = None,
     log_std_min: float = -20.0,
     log_std_max: float = 2.0,
     eps: float = _DEFAULT_EPS,
 ) -> jax.Array:
-    """Exact hybrid log-probability ``sum(TanhGaussian.log_prob(cont)) + sum(Bernoulli.log_prob(bin))``."""
+    """Exact hybrid log-probability summed across continuous, binary, and categorical heads."""
     action_dim = int(pi_raw.shape[-1])
-    cont_idx, bin_idx = _split_hybrid_indices(action_dim, binary_indices)
+    cont_idx, bin_idx = _split_hybrid_indices(action_dim, binary_indices, categorical_slices)
 
     pi_f = pi_raw.astype(jnp.float32)
     act_f = action.astype(jnp.float32)
-    cont_mean = jnp.take(pi_f, cont_idx, axis=-1)
-    bin_logits = jnp.take(pi_f, bin_idx, axis=-1)
-    cont_act = jnp.take(act_f, cont_idx, axis=-1)
-    bin_act = jnp.take(act_f, bin_idx, axis=-1)
-    cont_raw = None if raw_action is None else jnp.take(raw_action.astype(jnp.float32), cont_idx, axis=-1)
-    ls = jnp.broadcast_to(cont_log_std.astype(jnp.float32), cont_mean.shape)
+    total_lp = jnp.zeros(pi_f.shape[:-1], dtype=jnp.float32)
 
-    cont_lp = tanh_gaussian_log_prob(
-        cont_mean,
-        ls,
-        cont_act,
-        raw_action=cont_raw,
-        log_std_min=log_std_min,
-        log_std_max=log_std_max,
-        eps=eps,
-    )
-    bin_lp = bernoulli_log_prob(bin_logits, bin_act)
-    return cont_lp + bin_lp
+    if int(cont_idx.shape[0]) > 0:
+        cont_mean = jnp.take(pi_f, cont_idx, axis=-1)
+        cont_act = jnp.take(act_f, cont_idx, axis=-1)
+        cont_raw = None if raw_action is None else jnp.take(raw_action.astype(jnp.float32), cont_idx, axis=-1)
+        ls = jnp.broadcast_to(cont_log_std.astype(jnp.float32), cont_mean.shape)
+        total_lp = total_lp + tanh_gaussian_log_prob(
+            cont_mean,
+            ls,
+            cont_act,
+            raw_action=cont_raw,
+            log_std_min=log_std_min,
+            log_std_max=log_std_max,
+            eps=eps,
+        )
+
+    if int(bin_idx.shape[0]) > 0:
+        bin_logits = jnp.take(pi_f, bin_idx, axis=-1)
+        bin_act = jnp.take(act_f, bin_idx, axis=-1)
+        total_lp = total_lp + bernoulli_log_prob(bin_logits, bin_act)
+
+    for i, (start, end) in enumerate(categorical_slices):
+        c_mask = categorical_masks[i] if i < len(categorical_masks) else None
+        total_lp = total_lp + categorical_log_prob(pi_f[..., start:end], act_f[..., start:end], mask=c_mask)
+
+    return total_lp
 
 
 def hybrid_bernoulli_entropy_from_raw(
@@ -365,44 +466,64 @@ def hybrid_bernoulli_entropy_from_raw(
     action: jax.Array,
     binary_indices: Sequence[int],
     *,
+    categorical_slices: Sequence[tuple[int, int]] = (),
+    categorical_masks: Sequence[jax.Array | None] = (),
     raw_action: jax.Array | None = None,
     log_std_min: float = -20.0,
     log_std_max: float = 2.0,
     eps: float = _DEFAULT_EPS,
 ) -> jax.Array:
-    """Exact hybrid entropy ``sum(TanhGaussian.entropy(cont)) + sum(Bernoulli.entropy(bin))``."""
+    """Exact hybrid entropy summed across continuous, binary, and categorical heads."""
     action_dim = int(pi_raw.shape[-1])
-    cont_idx, bin_idx = _split_hybrid_indices(action_dim, binary_indices)
+    cont_idx, bin_idx = _split_hybrid_indices(action_dim, binary_indices, categorical_slices)
 
     pi_f = pi_raw.astype(jnp.float32)
     act_f = action.astype(jnp.float32)
-    cont_mean = jnp.take(pi_f, cont_idx, axis=-1)
-    bin_logits = jnp.take(pi_f, bin_idx, axis=-1)
-    cont_act = jnp.take(act_f, cont_idx, axis=-1)
-    cont_raw = None if raw_action is None else jnp.take(raw_action.astype(jnp.float32), cont_idx, axis=-1)
-    ls = jnp.broadcast_to(cont_log_std.astype(jnp.float32), cont_mean.shape)
+    total_ent = jnp.zeros(pi_f.shape[:-1], dtype=jnp.float32)
 
-    cont_ent = tanh_gaussian_entropy_from_raw(
-        cont_mean,
-        ls,
-        cont_act,
-        raw_action=cont_raw,
-        log_std_min=log_std_min,
-        log_std_max=log_std_max,
-        eps=eps,
-    )
-    bin_ent = bernoulli_entropy(bin_logits)
-    return cont_ent + bin_ent
+    if int(cont_idx.shape[0]) > 0:
+        cont_mean = jnp.take(pi_f, cont_idx, axis=-1)
+        cont_act = jnp.take(act_f, cont_idx, axis=-1)
+        cont_raw = None if raw_action is None else jnp.take(raw_action.astype(jnp.float32), cont_idx, axis=-1)
+        ls = jnp.broadcast_to(cont_log_std.astype(jnp.float32), cont_mean.shape)
+        total_ent = total_ent + tanh_gaussian_entropy_from_raw(
+            cont_mean,
+            ls,
+            cont_act,
+            raw_action=cont_raw,
+            log_std_min=log_std_min,
+            log_std_max=log_std_max,
+            eps=eps,
+        )
+
+    if int(bin_idx.shape[0]) > 0:
+        bin_logits = jnp.take(pi_f, bin_idx, axis=-1)
+        total_ent = total_ent + bernoulli_entropy(bin_logits)
+
+    for i, (start, end) in enumerate(categorical_slices):
+        c_mask = categorical_masks[i] if i < len(categorical_masks) else None
+        total_ent = total_ent + categorical_entropy(pi_f[..., start:end], mask=c_mask)
+
+    return total_ent
 
 
 def hybrid_bernoulli_mode(
     pi_raw: jax.Array,
     binary_indices: Sequence[int],
+    *,
+    categorical_slices: Sequence[tuple[int, int]] = (),
+    categorical_masks: Sequence[jax.Array | None] = (),
 ) -> jax.Array:
-    """Deterministic hybrid action: ``tanh(mean)`` for continuous channels, ``(logit > 0)`` in ``{0, 1}`` for binary."""
+    """Deterministic hybrid action: ``tanh(mean)`` continuous, ``(logit > 0)`` binary, ``one_hot(argmax)`` cat."""
     action_dim = int(pi_raw.shape[-1])
-    cont_idx, bin_idx = _split_hybrid_indices(action_dim, binary_indices)
+    cont_idx, bin_idx = _split_hybrid_indices(action_dim, binary_indices, categorical_slices)
     pi_f = pi_raw.astype(jnp.float32)
-    cont_act = tanh_gaussian_mode(jnp.take(pi_f, cont_idx, axis=-1))
-    bin_act = bernoulli_mode(jnp.take(pi_f, bin_idx, axis=-1))
-    return jnp.zeros_like(pi_f).at[..., cont_idx].set(cont_act).at[..., bin_idx].set(bin_act)
+    out = jnp.zeros_like(pi_f)
+    if int(cont_idx.shape[0]) > 0:
+        out = out.at[..., cont_idx].set(tanh_gaussian_mode(jnp.take(pi_f, cont_idx, axis=-1)))
+    if int(bin_idx.shape[0]) > 0:
+        out = out.at[..., bin_idx].set(bernoulli_mode(jnp.take(pi_f, bin_idx, axis=-1)))
+    for i, (start, end) in enumerate(categorical_slices):
+        c_mask = categorical_masks[i] if i < len(categorical_masks) else None
+        out = out.at[..., start:end].set(categorical_mode(pi_f[..., start:end], mask=c_mask))
+    return out

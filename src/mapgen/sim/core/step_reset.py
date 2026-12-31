@@ -7,7 +7,7 @@ in a strictly acyclic DAG and performs no JAX array allocation at import time.
 from __future__ import annotations
 
 import math
-from typing import Final
+from typing import Final, overload
 
 import jax
 import jax.numpy as jnp
@@ -15,7 +15,7 @@ import jax.numpy as jnp
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.doors import initial_breakable_hp
-from mapgen.sim.core.explosives import sample_kit_frag_stock
+from mapgen.sim.core.explosives import sample_kit_frag_stock, squad_ordnance_kits
 from mapgen.sim.core.extensions import (
     PluginExtensionSpec,
     SpawnEvent,
@@ -125,12 +125,35 @@ def _resolve_batch_size(tables: SimStaticTables, batch_size: int | None) -> int:
     return 1
 
 
+@overload
 def _resolve_rules_and_max_ticks(
     rules: ObjectiveRules | None,
     max_ticks: int | None,
-) -> tuple[ObjectiveRules, int]:
-    """Return concrete ``(ObjectiveRules, max_ticks)`` pair."""
+) -> tuple[ObjectiveRules, int]: ...
+
+
+@overload
+def _resolve_rules_and_max_ticks(
+    rules: ObjectiveRules | None,
+    max_ticks: jax.Array,
+) -> tuple[ObjectiveRules, jax.Array]: ...
+
+
+@overload
+def _resolve_rules_and_max_ticks(
+    rules: ObjectiveRules | None,
+    max_ticks: int | jax.Array | None,
+) -> tuple[ObjectiveRules, int | jax.Array]: ...
+
+
+def _resolve_rules_and_max_ticks(
+    rules: ObjectiveRules | None,
+    max_ticks: int | jax.Array | None,
+) -> tuple[ObjectiveRules, int | jax.Array]:
+    """Return concrete ``(ObjectiveRules, max_ticks)`` pair (accepting traced ``int32`` ``max_ticks``)."""
     active_rules = ObjectiveRules() if rules is None else rules
+    if isinstance(max_ticks, jax.Array):
+        return active_rules, max_ticks
     resolved_max = int(active_rules.round_time_ticks if max_ticks is None else max_ticks)
     if resolved_max < 1:
         raise ValueError(f"max_ticks must be >= 1, got {resolved_max}")
@@ -327,6 +350,14 @@ def sim_reset(
         attacking_team=active_rules.attacking_team,
         attacker_frag_stock_max=active_rules.attacker_frag_stock_max,
     )
+    ord_stock, ub_kind, ub_ammo = squad_ordnance_kits(
+        jax.random.fold_in(k_kit, 1),
+        frag_stock,
+        team,
+        tables,
+        attacking_team=active_rules.attacking_team,
+        half=half,
+    )
     agents = empty.agents._replace(
         pos=pos,
         yaw=yaw,
@@ -337,8 +368,9 @@ def sim_reset(
         team=team,
         active_mask=jnp.ones((b, a), dtype=jnp.bool_),
         motor=motor,
-        weapon=weapon,
+        weapon=weapon._replace(underbarrel_kind=ub_kind, underbarrel_ammo=ub_ammo),
         frag_stock=frag_stock,
+        ordnance_stock=ord_stock,
     )
     objectives = empty.objectives._replace(
         cache_health=jnp.full((b,), active_rules.initial_cache_health, dtype=jnp.float32),

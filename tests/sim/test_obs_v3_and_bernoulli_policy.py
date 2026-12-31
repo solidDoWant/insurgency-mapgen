@@ -14,6 +14,7 @@ import pytest
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     FLAT_BINARY_ACTION_INDICES,
+    FLAT_CATEGORICAL_ACTION_SLICES,
     PICKUP_ACTION_DIM,
     decode_flat_action,
     decode_per_agent_flat_actions,
@@ -30,6 +31,7 @@ from mapgen.sim.core.exams_eval import _eval_policy_step, _extract_policy_meta, 
 from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
 from mapgen.sim.core.exams_metrics import CoreExamConfig
 from mapgen.sim.core.hierarchy import (
+    L1_ACTION_DIM,
     eval_frozen_policy_single,
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
@@ -40,6 +42,7 @@ from mapgen.sim.core.step import (
     ENEMY_LIGHT_SPOT_DIM,
     MACRO_OBS_DIM,
     OBS_LAYOUT_VERSION,
+    ORDNANCE_STOCK_OBS_DIM,
     build_obs,
     l0_obs_dim,
     obs_dim,
@@ -60,6 +63,8 @@ from mapgen.sim.rl_dist import (
     bernoulli_log_prob,
     bernoulli_mode,
     bernoulli_sample,
+    categorical_entropy,
+    categorical_log_prob,
     hybrid_bernoulli_entropy_from_raw,
     hybrid_bernoulli_log_prob,
     hybrid_bernoulli_mode,
@@ -72,19 +77,19 @@ from mapgen.sim.rl_trainer_core import RecurrentActorCritic, TrainerConfig, init
 
 
 def test_obs_v3_dimensions_and_binary_action_indices() -> None:
-    """Verify obs_v3 layout constants and flat binary trigger index mapping."""
-    assert OBS_LAYOUT_VERSION == 5
+    """Verify obs_v6 layout constants and flat binary trigger index mapping."""
+    assert OBS_LAYOUT_VERSION == 6
     assert POLICY_VERSION == 2
     assert BASE_OBS_DIM == 37
     assert ENEMY_LIGHT_SPOT_DIM == 10
     assert MACRO_OBS_DIM == 10
     assert FLAT_BINARY_ACTION_INDICES == (6, 7, 8, 9, 10, 11, 12, 13, 15)
     assert flat_binary_action_indices(FLAT_ACTION_DIM) == FLAT_BINARY_ACTION_INDICES
-    assert flat_binary_action_indices(PICKUP_ACTION_DIM) == (*FLAT_BINARY_ACTION_INDICES, 16)
+    assert flat_binary_action_indices(PICKUP_ACTION_DIM) == (*FLAT_BINARY_ACTION_INDICES, FLAT_ACTION_DIM)
 
     caps = BucketCaps(rays=32)
-    assert l0_obs_dim(caps) == 194
-    assert obs_dim(caps) == 204
+    assert l0_obs_dim(caps) == 201
+    assert obs_dim(caps) == 211
     assert obs_dim(caps) - l0_obs_dim(caps) == MACRO_OBS_DIM
 
 
@@ -103,9 +108,10 @@ def test_magazine_empty_and_reserved_enemy_light_spot_channels() -> None:
     )
     # Channel 19 is magazine_empty (1.0 when clip <= 0, 0.0 when clip > 0).
     np.testing.assert_allclose(np.asarray(obs[0, :, 19]), [1.0, 0.0, 1.0, 0.0], atol=1e-6)
-    # Trailing 10 floats of the L0 prefix are reserved zero enemy_light_spot channels.
+    # 10 zero-reserved enemy_light_spot channels precede the trailing ordnance-stock block.
     l0_end = l0_obs_dim(spec.config.caps)
-    spots = np.asarray(obs[0, :, l0_end - ENEMY_LIGHT_SPOT_DIM : l0_end])
+    spots_end = l0_end - ORDNANCE_STOCK_OBS_DIM
+    spots = np.asarray(obs[0, :, spots_end - ENEMY_LIGHT_SPOT_DIM : spots_end])
     assert spots.shape == (4, ENEMY_LIGHT_SPOT_DIM)
     assert np.all(spots == 0.0)
 
@@ -194,9 +200,9 @@ def test_bernoulli_primitives_exact_log_prob_entropy_and_gradients() -> None:
 def test_hybrid_bernoulli_sampling_exact_log_prob_entropy_and_decode_parity() -> None:
     """Hybrid sampling produces exact {0,1} binary triggers, exact log_prob/entropy sum, and valid SimAction."""
     bin_idx = FLAT_BINARY_ACTION_INDICES
-    cont_idx = tuple(i for i in range(FLAT_ACTION_DIM) if i not in set(bin_idx))
-    assert len(cont_idx) == 7
-    assert len(bin_idx) == 9
+    cat_set = {i for s, e in FLAT_CATEGORICAL_ACTION_SLICES for i in range(s, e)}
+    cont_idx = tuple(i for i in range(FLAT_ACTION_DIM) if i not in set(bin_idx) and i not in cat_set)
+    assert (len(cont_idx), len(bin_idx)) == (7, 9)
 
     pi_raw = jax.random.normal(jax.random.PRNGKey(1), (8, FLAT_ACTION_DIM), dtype=jnp.float32)
     cont_log_std = jnp.linspace(-1.0, 0.2, len(cont_idx), dtype=jnp.float32)
@@ -206,6 +212,7 @@ def test_hybrid_bernoulli_sampling_exact_log_prob_entropy_and_decode_parity() ->
         pi_raw,
         cont_log_std,
         bin_idx,
+        categorical_slices=FLAT_CATEGORICAL_ACTION_SLICES,
         log_std_min=-5.0,
         log_std_max=0.5,
     )
@@ -217,46 +224,57 @@ def test_hybrid_bernoulli_sampling_exact_log_prob_entropy_and_decode_parity() ->
     assert np.all(cont_vals > -1.0)
     assert np.all(cont_vals < 1.0)
 
-    # Exact log_prob equals sum(TanhGaussian.log_prob(cont)) + sum(Bernoulli.log_prob(bin)).
+    # Exact log_prob equals sum(TanhGaussian(cont)) + sum(Bernoulli(bin)) + sum(Categorical(cat)).
     lp_eval = hybrid_bernoulli_log_prob(
         pi_raw,
         cont_log_std,
         act,
         bin_idx,
+        categorical_slices=FLAT_CATEGORICAL_ACTION_SLICES,
         raw_action=raw_u,
         log_std_min=-5.0,
         log_std_max=0.5,
     )
     cont_ls_bc = jnp.broadcast_to(cont_log_std[None, :], (8, len(cont_idx)))
-    ref_lp = tanh_gaussian_log_prob(
-        pi_raw[:, list(cont_idx)],
-        cont_ls_bc,
-        act[:, list(cont_idx)],
-        raw_action=raw_u[:, list(cont_idx)],
-        log_std_min=-5.0,
-        log_std_max=0.5,
-    ) + bernoulli_log_prob(pi_raw[:, list(bin_idx)], act[:, list(bin_idx)])
+    cat_s, cat_e = FLAT_CATEGORICAL_ACTION_SLICES[0]
+    ref_lp = (
+        tanh_gaussian_log_prob(
+            pi_raw[:, list(cont_idx)],
+            cont_ls_bc,
+            act[:, list(cont_idx)],
+            raw_action=raw_u[:, list(cont_idx)],
+            log_std_min=-5.0,
+            log_std_max=0.5,
+        )
+        + bernoulli_log_prob(pi_raw[:, list(bin_idx)], act[:, list(bin_idx)])
+        + categorical_log_prob(pi_raw[:, cat_s:cat_e], act[:, cat_s:cat_e])
+    )
     np.testing.assert_allclose(np.asarray(lp_sample), np.asarray(lp_eval), atol=1e-5)
     np.testing.assert_allclose(np.asarray(lp_eval), np.asarray(ref_lp), atol=1e-5)
 
-    # Exact entropy equals sum(TanhGaussian.entropy(cont)) + sum(Bernoulli.entropy(bin)).
+    # Exact entropy equals sum(TanhGaussian(cont)) + sum(Bernoulli(bin)) + sum(Categorical(cat)).
     ent_eval = hybrid_bernoulli_entropy_from_raw(
         pi_raw,
         cont_log_std,
         act,
         bin_idx,
+        categorical_slices=FLAT_CATEGORICAL_ACTION_SLICES,
         raw_action=raw_u,
         log_std_min=-5.0,
         log_std_max=0.5,
     )
-    ref_ent = tanh_gaussian_entropy_from_raw(
-        pi_raw[:, list(cont_idx)],
-        cont_ls_bc,
-        act[:, list(cont_idx)],
-        raw_action=raw_u[:, list(cont_idx)],
-        log_std_min=-5.0,
-        log_std_max=0.5,
-    ) + bernoulli_entropy(pi_raw[:, list(bin_idx)])
+    ref_ent = (
+        tanh_gaussian_entropy_from_raw(
+            pi_raw[:, list(cont_idx)],
+            cont_ls_bc,
+            act[:, list(cont_idx)],
+            raw_action=raw_u[:, list(cont_idx)],
+            log_std_min=-5.0,
+            log_std_max=0.5,
+        )
+        + bernoulli_entropy(pi_raw[:, list(bin_idx)])
+        + categorical_entropy(pi_raw[:, cat_s:cat_e])
+    )
     np.testing.assert_allclose(np.asarray(ent_eval), np.asarray(ref_ent), atol=1e-5)
 
     # Deterministic mode maps continuous -> tanh(mean) and binary -> {0.0, 1.0} matching decode_flat_action.
@@ -326,9 +344,10 @@ def test_hybrid_policy_params_log_std_shape_and_inference_parity(tmp_path: Path)
     assert meta["action_dim"] == FLAT_ACTION_DIM
     assert meta["extra_meta"]["action_dist"] == "hybrid_bernoulli"
     assert meta["extra_meta"]["binary_action_indices"] == list(FLAT_BINARY_ACTION_INDICES)
-    # pi_log_std has ONLY the 7 continuous channels (zero Gaussian noise parameter for binary heads).
+    # pi_log_std has ONLY the 7 continuous channels (excluding binary + 9-way categorical heads).
     assert pol.params.pi_log_std is not None
-    assert pol.params.pi_log_std.shape == (FLAT_ACTION_DIM - len(FLAT_BINARY_ACTION_INDICES),)
+    cat_count = sum(e - s for s, e in FLAT_CATEGORICAL_ACTION_SLICES)
+    assert pol.params.pi_log_std.shape == (FLAT_ACTION_DIM - len(FLAT_BINARY_ACTION_INDICES) - cat_count,)
 
     # Deterministic inference matches bit-for-bit across checkpoint, hierarchy_frozen, exams_eval, and PFSP.
     obs_l0 = jax.random.normal(jax.random.PRNGKey(21), (3, l0_obs_dim(spec.config.caps)), dtype=jnp.float32)
@@ -565,7 +584,7 @@ def test_l0_l1_l2_smoke_pipeline_obs_v3_hybrid_bernoulli(tmp_path: Path) -> None
     l1_pol = load_core_policy(l1_res.checkpoint_path)
     l2_pol = load_core_policy(l2_res.checkpoint_path)
     assert l0_pol.meta["extra_meta"]["action_dist"] == "hybrid_bernoulli"
-    assert l1_pol.meta["extra_meta"]["action_dist"] == "tanh_gaussian"
+    assert l1_pol.meta["extra_meta"]["action_dist"] == "hybrid_bernoulli"
     assert l2_pol.meta["extra_meta"]["action_dist"] == "tanh_gaussian"
 
     # Verify hierarchical L1->L0 and L2->L1->L0 envs step cleanly.
@@ -574,7 +593,7 @@ def test_l0_l1_l2_smoke_pipeline_obs_v3_hybrid_bernoulli(tmp_path: Path) -> None
     )
     s1, o1 = h1_reset(jax.random.PRNGKey(201), spec.tables)
     assert o1.shape == (2, obs_dim(spec.config.caps))
-    _, out1 = h1_step(jax.random.PRNGKey(202), s1, jnp.zeros((2, 6), dtype=jnp.float32), spec.tables)
+    _, out1 = h1_step(jax.random.PRNGKey(202), s1, jnp.zeros((2, L1_ACTION_DIM), dtype=jnp.float32), spec.tables)
     assert np.all(np.isfinite(np.asarray(out1.obs)))
 
     cmd_spec, h2_reset, h2_step = make_level2_commander_env_from_map_spec(

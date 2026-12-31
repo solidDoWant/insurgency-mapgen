@@ -24,6 +24,7 @@ import mapgen.sim.core.train_runner as runner_mod
 import mapgen.sim.core_replays as core_replays_mod
 import mapgen.sim.rl_trainer_core as rl_core_mod
 from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
+from mapgen.sim.core.step import l0_obs_dim
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_SCRIPTS_DIR = REPO_ROOT / "scripts" / "train"
@@ -752,8 +753,12 @@ def test_train_l0_curriculum_pass_wires_directives_and_spawn_probabilities(
         ]
     )
 
-    expected_obs_dim = 194 + (7 if pickup_order_prob > 0.0 else 0) + (8 if include_l1_directive else 0)
-    expected_act_dim = 17 if pickup_order_prob > 0.0 else 16
+    expected_obs_dim = (
+        l0_obs_dim(map_spec.config.caps)
+        + (adapters_mod.PICKUP_ORDER_OBS_DIM if pickup_order_prob > 0.0 else 0)
+        + (hierarchy_mod.L1_DIRECTIVE_DIM if include_l1_directive else 0)
+    )
+    expected_act_dim = adapters_mod.PICKUP_ACTION_DIM if pickup_order_prob > 0.0 else adapters_mod.FLAT_ACTION_DIM
     assert saved_ckpt["obs_dim"] == expected_obs_dim
     assert saved_ckpt["action_dim"] == expected_act_dim
     extra_meta = saved_ckpt["extra_meta"]

@@ -97,6 +97,8 @@ class TrainerConfig:
     log_std_max: float = 0.5
     action_init_bias: tuple[float, ...] | None = None
     binary_action_indices: tuple[int, ...] = ()
+    categorical_action_slices: tuple[tuple[int, int], ...] = ()
+    categorical_mask_obs_indices: tuple[tuple[int, ...], ...] = ()
     action_mean_hinge_coef: float = 0.0
     action_mean_hinge_limit: float = 2.0
 
@@ -107,8 +109,28 @@ class TrainerConfig:
             raise ValueError(f"binary_action_indices must be non-negative, got {self.binary_action_indices}")
         if len(set(self.binary_action_indices)) != len(self.binary_action_indices):
             raise ValueError(f"binary_action_indices must not contain duplicates, got {self.binary_action_indices}")
-        if self.action_dist == "hybrid_bernoulli" and not self.binary_action_indices:
-            raise ValueError("action_dist='hybrid_bernoulli' requires non-empty binary_action_indices")
+        seen_cat: set[int] = set()
+        for start, end in self.categorical_action_slices:
+            if start < 0 or end - start < 2:
+                raise ValueError(
+                    f"categorical_action_slices entries must satisfy 0 <= start and end - start >= 2, "
+                    f"got {(start, end)}"
+                )
+            span = set(range(start, end))
+            if seen_cat & span or (set(self.binary_action_indices) & span):
+                raise ValueError(
+                    f"categorical_action_slices {self.categorical_action_slices} overlap each other or "
+                    f"binary_action_indices {self.binary_action_indices}"
+                )
+            seen_cat |= span
+        if (
+            self.action_dist == "hybrid_bernoulli"
+            and not self.binary_action_indices
+            and not self.categorical_action_slices
+        ):
+            raise ValueError(
+                "action_dist='hybrid_bernoulli' requires non-empty binary_action_indices or categorical_action_slices"
+            )
         if not math.isfinite(self.action_mean_hinge_coef) or self.action_mean_hinge_coef < 0.0:
             raise ValueError(f"action_mean_hinge_coef must be finite and >= 0.0, got {self.action_mean_hinge_coef}")
         if not math.isfinite(self.action_mean_hinge_limit) or self.action_mean_hinge_limit < 0.0:
@@ -187,6 +209,7 @@ class _TrajectoryChunks(NamedTuple):
     hidden_in: jax.Array
     prev_done: jax.Array
     valid_mask: jax.Array
+    cat_mask: jax.Array | None = None
 
 
 def _clone_distinct_buffers[T](tree: T) -> T:
@@ -251,6 +274,8 @@ class RecurrentActorCritic:
     action_low: int = 0
     beta_signed: bool = False
     binary_action_indices: tuple[int, ...] = ()
+    categorical_action_slices: tuple[tuple[int, int], ...] = ()
+    categorical_mask_obs_indices: tuple[tuple[int, ...], ...] = ()
     cont_action_dim: int = 0
 
     @classmethod
@@ -261,6 +286,7 @@ class RecurrentActorCritic:
         obs_shape, act = spec.obs_spec.shape, spec.action_spec
         is_disc = bool(jnp.issubdtype(act.dtype, jnp.integer))
         bin_indices: tuple[int, ...] = ()
+        cat_slices: tuple[tuple[int, int], ...] = ()
         cont_dim = 0
         if is_disc:
             if act.low is None or act.high is None:
@@ -280,13 +306,17 @@ class RecurrentActorCritic:
             )
             if config.action_dist == "hybrid_bernoulli":
                 bin_indices = tuple(sorted(int(i) for i in config.binary_action_indices))
+                cat_slices = tuple((int(s), int(e)) for s, e in config.categorical_action_slices)
                 if any(i < 0 or i >= dim for i in bin_indices):
                     raise ValueError(f"binary_action_indices {bin_indices} out of range for action_dim={dim}")
-                cont_dim = dim - len(bin_indices)
+                if any(s < 0 or e > dim or e - s < 2 for s, e in cat_slices):
+                    raise ValueError(f"categorical_action_slices {cat_slices} out of range for action_dim={dim}")
+                cat_count = sum(e - s for s, e in cat_slices)
+                cont_dim = dim - len(bin_indices) - cat_count
                 if cont_dim < 1:
                     raise ValueError(
                         f"hybrid_bernoulli requires at least one continuous channel, got action_dim={dim}, "
-                        f"binary_action_indices={bin_indices}"
+                        f"binary_action_indices={bin_indices}, categorical_action_slices={cat_slices}"
                     )
             else:
                 cont_dim = dim
@@ -301,8 +331,27 @@ class RecurrentActorCritic:
             low,
             beta_signed,
             bin_indices,
+            cat_slices,
+            tuple(tuple(int(i) for i in group) for group in config.categorical_mask_obs_indices),
             cont_dim,
         )
+
+    def _categorical_masks_from_raw_obs(self, raw_obs: jax.Array) -> tuple[jax.Array | None, ...]:
+        """Derive per-slice boolean masks (``0=none`` always True, ``1..K`` iff obs stock > 0)."""
+        if not self.categorical_mask_obs_indices:
+            return ()
+        obs_f = raw_obs.astype(jnp.float32)
+        obs_w = int(obs_f.shape[-1])
+        lead = obs_f.shape[:-1]
+        masks: list[jax.Array | None] = []
+        for idx_group in self.categorical_mask_obs_indices:
+            if not idx_group or max(idx_group) >= obs_w:
+                masks.append(None)
+                continue
+            stock_pos = jnp.take(obs_f, jnp.asarray(idx_group, dtype=jnp.int32), axis=-1) > jnp.float32(0.0)
+            none_ok = jnp.ones((*lead, 1), dtype=jnp.bool_)
+            masks.append(jnp.concatenate([none_ok, stock_pos], axis=-1))
+        return tuple(masks)
 
     @property
     def _gru(self) -> GRUCellBlock:
@@ -377,7 +426,12 @@ class RecurrentActorCritic:
         return jax.nn.softplus(a_raw) + 1.0, jax.nn.softplus(b_raw) + 1.0
 
     def _sample_action(
-        self, key: PRNGKey, params: ActorCriticParams, feat: jax.Array
+        self,
+        key: PRNGKey,
+        params: ActorCriticParams,
+        feat: jax.Array,
+        *,
+        categorical_masks: tuple[jax.Array | None, ...] = (),
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         pi_raw, lead = feat @ params.pi_w + params.pi_b, feat.shape[:-1]
         if self.is_discrete:
@@ -397,6 +451,8 @@ class RecurrentActorCritic:
                 pi_raw.astype(jnp.float32),
                 params.pi_log_std.astype(jnp.float32),
                 self.binary_action_indices,
+                categorical_slices=self.categorical_action_slices,
+                categorical_masks=categorical_masks,
                 log_std_min=self.config.log_std_min,
                 log_std_max=self.config.log_std_max,
             )
@@ -431,6 +487,8 @@ class RecurrentActorCritic:
         lead: tuple[int, ...],
         action: jax.Array,
         raw_action: jax.Array | None = None,
+        *,
+        categorical_masks: tuple[jax.Array | None, ...] = (),
     ) -> tuple[jax.Array, jax.Array]:
         if self.is_discrete:
             log_probs = jax.nn.log_softmax(pi_raw.astype(jnp.float32), axis=-1)
@@ -447,6 +505,8 @@ class RecurrentActorCritic:
                 params.pi_log_std.astype(jnp.float32),
                 flat_act,
                 self.binary_action_indices,
+                categorical_slices=self.categorical_action_slices,
+                categorical_masks=categorical_masks,
                 raw_action=raw_flat,
                 log_std_min=self.config.log_std_min,
                 log_std_max=self.config.log_std_max,
@@ -456,6 +516,8 @@ class RecurrentActorCritic:
                 params.pi_log_std.astype(jnp.float32),
                 flat_act,
                 self.binary_action_indices,
+                categorical_slices=self.categorical_action_slices,
+                categorical_masks=categorical_masks,
                 raw_action=raw_flat,
                 log_std_min=self.config.log_std_min,
                 log_std_max=self.config.log_std_max,
@@ -508,7 +570,8 @@ class RecurrentActorCritic:
         next_hidden, feat = self.gru_step(
             params.gru, policy_state.hidden, self.encode(params, self._norm_obs(obs, obs_stats)), policy_state.prev_done
         )
-        action, log_prob, raw_action = self._sample_action(key, params, feat)
+        cat_masks = self._categorical_masks_from_raw_obs(obs)
+        action, log_prob, raw_action = self._sample_action(key, params, feat, categorical_masks=cat_masks)
         aux = {
             "log_prob": log_prob,
             "raw_action": raw_action,
@@ -535,12 +598,18 @@ class RecurrentActorCritic:
         prev_done_seq: jax.Array,
         *,
         raw_action_seq: jax.Array | None = None,
+        categorical_masks: tuple[jax.Array | None, ...] = (),
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
         """Evaluate a ``(T, B, ...)`` sequence chunk, also returning raw actor outputs ``pi_raw``."""
         _, feats = gru_scan(self._gru.apply, params.gru, hidden_init, self.encode(params, obs_seq), prev_done_seq)
         pi_raw = feats @ params.pi_w + params.pi_b
         lp, ent = self._action_stats_from_pi_raw(
-            params, pi_raw, feats.shape[:-1], action_seq, raw_action=raw_action_seq
+            params,
+            pi_raw,
+            feats.shape[:-1],
+            action_seq,
+            raw_action=raw_action_seq,
+            categorical_masks=categorical_masks,
         )
         return lp, self._raw_value(params, feats), ent, pi_raw
 
@@ -579,6 +648,7 @@ def _ppo_chunk_loss(
     p_fp32: ActorCriticParams, chunk: _TrajectoryChunks, model: RecurrentActorCritic, hp: PPOHyperParams
 ) -> tuple[jax.Array, LossAux]:
     cfg, h_init = model.config, jax.lax.stop_gradient(chunk.hidden_in[0])
+    cat_masks = (chunk.cat_mask,) if chunk.cat_mask is not None else ()
     if hp.use_bf16:
         lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
             cast_bf16(p_fp32),
@@ -587,6 +657,7 @@ def _ppo_chunk_loss(
             chunk.action,
             chunk.prev_done,
             raw_action_seq=chunk.raw_action,
+            categorical_masks=cat_masks,
         )
     else:
         lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
@@ -596,6 +667,7 @@ def _ppo_chunk_loss(
             chunk.action,
             chunk.prev_done,
             raw_action_seq=chunk.raw_action,
+            categorical_masks=cat_masks,
         )
     mask = chunk.valid_mask.astype(jnp.float32)
     log_ratio = lp_raw.astype(jnp.float32) - chunk.old_log_prob
@@ -626,8 +698,10 @@ def _ppo_chunk_loss(
         and cfg.action_dist in ("tanh_gaussian", "hybrid_bernoulli")
     ):
         if cfg.action_dist == "hybrid_bernoulli":
-            bin_set = set(model.binary_action_indices)
-            cont_idx = jnp.asarray([i for i in range(model.action_dim) if i not in bin_set], dtype=jnp.int32)
+            non_cont = set(model.binary_action_indices)
+            for s, e in model.categorical_action_slices:
+                non_cont.update(range(s, e))
+            cont_idx = jnp.asarray([i for i in range(model.action_dim) if i not in non_cont], dtype=jnp.int32)
             cont_mean = jnp.take(pi_raw, cont_idx, axis=-1)
         else:
             cont_mean = pi_raw
@@ -789,6 +863,8 @@ def _prepare_rollout_chunks(
     else:
         new_pa, p_ppo, old_v_ppo, ret_ppo = state.popart_state, state.params, old_v, returns
     h_in, p_done = traj.policy_aux["hidden_in"].astype(jnp.float32), traj.policy_aux["prev_done"].astype(jnp.bool_)
+    cat_masks = model._categorical_masks_from_raw_obs(traj.obs)
+    cat_mask = cat_masks[0] if cat_masks else None
     chunks = _TrajectoryChunks(
         model._norm_obs(traj.obs, state.obs_stats),
         traj.action,
@@ -800,6 +876,7 @@ def _prepare_rollout_chunks(
         h_in,
         p_done,
         valid_mask,
+        cat_mask,
     )
     return chunks, p_ppo, new_pa, returns, old_v, valid_mask
 

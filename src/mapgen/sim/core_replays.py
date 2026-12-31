@@ -40,7 +40,7 @@ from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tabl
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
 from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc
 from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_TIMEOUT, SimState
-from mapgen.sim.core.step import OBS_LAYOUT_VERSION, sim_reset, sim_step
+from mapgen.sim.core.step import LEGACY_OBS_LAYOUT_VERSION, OBS_LAYOUT_VERSION, sim_reset, sim_step
 from mapgen.sim.map import SimMap, read_sim_map
 
 # The exam of the training runs: these maps are not trained on, and these are its numbers.
@@ -139,6 +139,7 @@ def _rollout(
         damage_dealt=zero,
         cache_damage=zero,
         frags_thrown=zero,
+        ordnance_thrown=jnp.zeros((episodes, 8), dtype=jnp.float32),
         extreme_pitch_ticks=zero,
         alive_ticks=zero,
         no_vis_extreme_pitch_ticks=zero,
@@ -195,7 +196,8 @@ def _rollout(
         )
         return nxt, frame
 
-    _, frames = jax.lax.scan(body, carry, jax.random.split(k_scan, max_ticks))
+    tick_keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(k_scan, jnp.arange(max_ticks, dtype=jnp.int32))
+    _, frames = jax.lax.scan(body, carry, tick_keys)
     first = _snapshot(state, keep, tables) | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],
@@ -273,6 +275,7 @@ def _rollout_level2(
         damage_dealt=zero,
         cache_damage=zero,
         frags_thrown=zero,
+        ordnance_thrown=jnp.zeros((episodes, 8), dtype=jnp.float32),
         extreme_pitch_ticks=zero,
         alive_ticks=zero,
         no_vis_extreme_pitch_ticks=zero,
@@ -341,7 +344,8 @@ def _rollout_level2(
         )
         return nxt, frame
 
-    _, frames = jax.lax.scan(body, carry, jax.random.split(k_scan, max_ticks))
+    tick_keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(k_scan, jnp.arange(max_ticks, dtype=jnp.int32))
+    _, frames = jax.lax.scan(body, carry, tick_keys)
     first = _snapshot(state, keep, tables) | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],
@@ -354,9 +358,10 @@ def _layout(meta: dict[str, Any]) -> dict[str, Any]:
     extra = meta.get("extra_meta")
     extra = extra if isinstance(extra, dict) else meta
     layout = extra.get("obs_layout_version")
-    if layout != OBS_LAYOUT_VERSION:
+    if layout not in (OBS_LAYOUT_VERSION, LEGACY_OBS_LAYOUT_VERSION):
         raise CoreReplayError(
-            f"the checkpoint has input layout {layout!r}, this build plays only layout {OBS_LAYOUT_VERSION}: "
+            f"the checkpoint has input layout {layout!r}, this build plays only layouts "
+            f"{LEGACY_OBS_LAYOUT_VERSION} and {OBS_LAYOUT_VERSION}: "
             "replay it with the commit that trained it, or train it again"
         )
     return extra

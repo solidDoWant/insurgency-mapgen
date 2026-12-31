@@ -37,6 +37,7 @@ from mapgen.sim.core.hierarchy_directives import (
     _DIRECTIVE_MOVE_PROGRESS_SCALE,  # noqa: F401
     _DIRECTIVE_UNCOMMANDED_THROW_PENALTY,  # noqa: F401
     _DIRECTIVE_UTILITY_THROW_REWARD,  # noqa: F401
+    _DIRECTIVE_WRONG_UTILITY_PENALTY,  # noqa: F401
     _NO_VIS_EXTREME_PITCH_PENALTY,  # noqa: F401
     _NO_VIS_PITCH_LIMIT_DEG,  # noqa: F401
     _STUCK_WALK_BASE_SPEED,  # noqa: F401
@@ -57,10 +58,15 @@ from mapgen.sim.core.hierarchy_directives import (
     GOAL_TAKE,
     HIERARCHY_VERSION,
     L1_ACTION_DIM,
+    L1_BINARY_ACTION_INDICES,
+    L1_CATEGORICAL_ACTION_SLICES,
     L1_DIRECTIVE_DIM,
     L1_TARGET_SCALE,
+    L1_UTILITY_SLICE,
     L2_ORDER_DIM,
     L2_ORDER_DIST_SCALE,
+    LEGACY_L1_ACTION_DIM,
+    LEGACY_L1_DIRECTIVE_DIM,
     MAX_COMMANDER_GROUPS,
     BotOrder,
     HierarchicalEnvState,
@@ -74,12 +80,15 @@ from mapgen.sim.core.hierarchy_directives import (
     _resolve_synth_objective_and_nav_xy,  # noqa: F401
     decode_l1_directive,
     decode_l1_directive_xy_yaw,
+    detect_deployed_ordnance_kind,
     empty_bot_order,
     empty_l1_directive,
     l0_directive_obs_dim,
     l1_order_obs_dim,
     project_l1_directive_obs,
+    project_l1_directive_obs_v5,
     project_l1_directive_obs_xy_yaw,
+    project_l1_directive_obs_xy_yaw_v5,
     project_l2_order_obs,
     sample_synthetic_l1_directives,
     sample_synthetic_l2_orders,
@@ -154,10 +163,15 @@ __all__ = [
     "GOAL_TAKE",
     "HIERARCHY_VERSION",
     "L1_ACTION_DIM",
+    "L1_BINARY_ACTION_INDICES",
+    "L1_CATEGORICAL_ACTION_SLICES",
     "L1_DIRECTIVE_DIM",
     "L1_TARGET_SCALE",
+    "L1_UTILITY_SLICE",
     "L2_ORDER_DIM",
     "L2_ORDER_DIST_SCALE",
+    "LEGACY_L1_ACTION_DIM",
+    "LEGACY_L1_DIRECTIVE_DIM",
     "MAX_COMMANDER_GROUPS",
     "BotOrder",
     "HierarchicalEnvState",
@@ -171,6 +185,7 @@ __all__ = [
     "decode_commander_action",
     "decode_l1_directive",
     "decode_l1_directive_xy_yaw",
+    "detect_deployed_ordnance_kind",
     "empty_bot_order",
     "empty_l1_directive",
     "eval_frozen_policy_per_agent",
@@ -187,7 +202,9 @@ __all__ = [
     "order_following_sim_action",
     "policy_hidden_dim",
     "project_l1_directive_obs",
+    "project_l1_directive_obs_v5",
     "project_l1_directive_obs_xy_yaw",
+    "project_l1_directive_obs_xy_yaw_v5",
     "project_l2_order_obs",
     "resolve_lower_num_minibatches",
     "sample_synthetic_l1_directives",

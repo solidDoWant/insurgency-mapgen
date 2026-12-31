@@ -29,8 +29,16 @@ from mapgen.sim.core.state import (
     STANCE_PRONE,
     TEAM_NONE,
     TEAM_SECURITY,
+    UNDERBARREL_GP25_HE,
+    UNDERBARREL_GP25_SMOKE,
+    UNDERBARREL_M203_HE,
+    UNDERBARREL_M203_INCID,
+    UNDERBARREL_M203_SMOKE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_RIFLE_GRENADE,
     AgentState,
     PerceptionState,
+    PickupState,
     SimConfig,
     SimStaticTables,
     WorldDynamicState,
@@ -84,6 +92,9 @@ DEFAULT_THROW_BUSY_SECONDS: Final = 2.90
 # Engine overhand throw speeds (world units/s): standing/crouch 1000, prone 620.
 DEFAULT_THROW_SPEED: Final = 1000.0
 PRONE_THROW_SPEED: Final = 620.0
+# C4 toss speeds (world units/s): standing/crouch 400, prone 350.
+DEFAULT_C4_THROW_SPEED: Final = 400.0
+PRONE_C4_THROW_SPEED: Final = 350.0
 # Player suppression resistance from the live server theater.
 DEFAULT_SUPPRESSION_RESISTANCE: Final = 0.15
 # Measured kit shares JSON path shared by kit_frag_table loaders.
@@ -226,6 +237,100 @@ def sample_kit_frag_stock(
     return stock.astype(jnp.int16)
 
 
+# Stock Insurgency 8-bot fireteam ordnance kits (ORD_NONE..ORD_GL_40MM_SMOKE), strictly legal per
+# src/mapgen/sim/class_limits.json (fireteam_alpha order: recon, specialist, rifleman, breacher,
+# demolitions, designated_marksman, support, sniper). ORD_FRAG is overwritten by sample_kit_frag_stock.
+_SQUAD_ATT_ORDNANCE_KITS: Final[tuple[tuple[int, ...], ...]] = (
+    (0, 0, 1, 1, 1, 0, 0, 0, 0),  # Slot 0 Recon: M67 frag, M18 smoke, M84 flash, AN-M14
+    (0, 0, 1, 1, 1, 0, 0, 0, 0),  # Slot 1 Specialist: M67 frag, M18 smoke, M84 flash, AN-M14 (NO C4)
+    (0, 0, 1, 1, 0, 0, 0, 0, 0),  # Slot 2 Rifleman: M67 frag, M18 smoke, M84 flash (NO C4/AT4/M203)
+    (0, 0, 1, 1, 1, 1, 0, 0, 0),  # Slot 3 Breacher: M67 frag, M18 smoke, M84 flash, AN-M14, C4
+    (0, 0, 0, 0, 1, 1, 0, 0, 0),  # Slot 4 Demolitions: M67 frag, AN-M14, C4 + random {AT4, M203 HE, M203 Smoke}
+    (0, 0, 1, 0, 1, 0, 0, 0, 0),  # Slot 5 Designated Marksman: M67 frag, M18 smoke, AN-M14 (NO M84/M203)
+    (0, 0, 1, 0, 1, 0, 0, 0, 0),  # Slot 6 Support: M67 frag, M18 smoke, AN-M14 (NO M84)
+    (0, 0, 1, 0, 1, 0, 0, 0, 0),  # Slot 7 Sniper: M67 frag, M18 smoke, AN-M14 (NO AT4)
+)
+_SQUAD_DEF_ORDNANCE_KITS: Final[tuple[tuple[int, ...], ...]] = (
+    (0, 0, 1, 0, 0, 0, 0, 0, 0),  # Slot 0 Specialist/Fighter: F1 frag, M18 smoke
+    (0, 0, 0, 0, 1, 0, 0, 0, 0),  # Slot 1 Fighter: F1 frag, Molotov
+    (0, 0, 0, 0, 0, 0, 1, 0, 0),  # Slot 2 RPG Bomber: F1 frag, RPG-7
+    (0, 0, 1, 0, 0, 0, 0, 0, 0),  # Slot 3 Machinegunner: F1 frag, M18 smoke
+    (0, 0, 0, 0, 2, 0, 0, 0, 0),  # Slot 4 Sapper: F1 frag, Molotov
+    (0, 0, 2, 0, 0, 0, 0, 0, 0),  # Slot 5 Fighter: F1 frag, M18 smoke
+    (0, 0, 0, 0, 0, 0, 1, 0, 0),  # Slot 6 RPG Specialist: F1 frag, RPG-7
+    (0, 0, 0, 0, 1, 0, 0, 0, 0),  # Slot 7 Sharpshooter: F1 frag, Molotov
+)
+_DEMOLITIONS_SLOT: Final[int] = 4
+DEFAULT_UNDERBARREL_AMMO: Final[int] = 2
+
+
+def squad_ordnance_kits(
+    key: jax.Array | None,
+    frag_stock: jax.Array,
+    team: jax.Array,
+    tables: SimStaticTables,
+    *,
+    attacking_team: int = TEAM_SECURITY,
+    half: int | None = None,
+    existing_ub_kind: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Build class-legal ``(ordnance_stock[B, A, 9], underbarrel_kind[B, A], underbarrel_ammo[B, A])``.
+
+    Matches ``src/mapgen/sim/class_limits.json`` fireteam slots for attackers and defenders.
+    Demolitions (slot 4) draws per-lane among ``{AT4 rocket, M203 HE, M203 Smoke}`` when ``key``
+    is provided; when ``existing_ub_kind`` is provided (respawn/resupply), preserves the agent's
+    launcher variant (AT4 rocket if ``underbarrel_kind == 0``, otherwise M203 HE/Smoke refill).
+    """
+    b, a = frag_stock.shape
+    eff_half = a // 2 if half is None else half
+    idx = jnp.arange(a, dtype=jnp.int32)
+    team_slot = jnp.where(idx < eff_half, idx, idx - eff_half) % jnp.int32(len(_SQUAD_ATT_ORDNANCE_KITS))
+
+    att_kits = jnp.asarray(_SQUAD_ATT_ORDNANCE_KITS, dtype=jnp.int16)[team_slot]
+    def_kits = jnp.asarray(_SQUAD_DEF_ORDNANCE_KITS, dtype=jnp.int16)[team_slot]
+    is_att = team == jnp.int8(attacking_team)
+    ord_stock = (
+        jnp.where(is_att[..., None], att_kits[None, :, :], def_kits[None, :, :]).at[:, :, ORD_FRAG].set(frag_stock)
+    )
+
+    is_demo = is_att & (team_slot[None, :] == jnp.int32(_DEMOLITIONS_SLOT))
+    if existing_ub_kind is not None:
+        ub_kind = existing_ub_kind.astype(jnp.int8)
+        ord_stock = ord_stock.at[:, :, ORD_ROCKET].set(
+            jnp.where(is_demo & (ub_kind == jnp.int8(UNDERBARREL_NONE)), jnp.int16(1), ord_stock[:, :, ORD_ROCKET])
+        )
+    else:
+        # Demolitions (slot 4): draw per-lane among {0: AT4 rocket, 1: M203 HE, 2: M203 Smoke}.
+        demo_choice = (
+            jax.random.randint(key, (b,), 0, 3, dtype=jnp.int32) if key is not None else jnp.ones((b,), dtype=jnp.int32)
+        )
+        ord_stock = ord_stock.at[:, :, ORD_ROCKET].set(
+            jnp.where(is_demo & (demo_choice[:, None] == jnp.int32(0)), jnp.int16(1), ord_stock[:, :, ORD_ROCKET])
+        )
+        ub_kind = jnp.where(
+            is_demo & (demo_choice[:, None] == jnp.int32(1)),
+            jnp.int8(UNDERBARREL_M203_HE),
+            jnp.where(
+                is_demo & (demo_choice[:, None] == jnp.int32(2)),
+                jnp.int8(UNDERBARREL_M203_SMOKE),
+                jnp.int8(UNDERBARREL_NONE),
+            ),
+        )
+    ub_ammo = jnp.where(ub_kind > jnp.int8(UNDERBARREL_NONE), jnp.int16(DEFAULT_UNDERBARREL_AMMO), jnp.int16(0))
+
+    # On tiny test squads (half < 4, no Breacher/Demolitions slot) with cache stages, give attackers C4.
+    if eff_half < 4 and tables.objective_zones is not None:
+        has_cache_stage = jnp.any(tables.objective_zones[..., 4] > jnp.float32(0.5))
+        ord_stock = ord_stock.at[:, :, ORD_C4].set(
+            jnp.where(
+                has_cache_stage & is_att,
+                jnp.maximum(ord_stock[:, :, ORD_C4], jnp.int16(1)),
+                ord_stock[:, :, ORD_C4],
+            )
+        )
+    return ord_stock.astype(jnp.int16), ub_kind.astype(jnp.int8), ub_ammo.astype(jnp.int16)
+
+
 class ExplosivesTables(NamedTuple):
     """Read-only ordnance physics, damage, cloud, and cache parameters.
 
@@ -280,6 +385,71 @@ class ExplosivesStepOut(NamedTuple):
     kills: jax.Array  # int32[B, A]  enemy blast kills by ordnance owner
     team_kills: jax.Array  # int32[B, A]  friendly-fire blast kills on teammates
     breakable_damage: jax.Array | None = None  # optional float32[B, K_br] blast damage to breakables
+    pickups: PickupState | None = None  # updated PickupState after ordnance stock decrement
+    deployed_kind: jax.Array | None = None  # int8[B, A] ordnance kind spawned by each agent this tick (0=none)
+
+
+def underbarrel_ordnance_kind(ub_kind: jax.Array) -> jax.Array:
+    """Map ``UNDERBARREL_*`` code tensor to the corresponding ``ORD_*`` code (or ``ORD_NONE``)."""
+    uk = ub_kind.astype(jnp.int8)
+    is_he = (
+        (uk == jnp.int8(UNDERBARREL_M203_HE))
+        | (uk == jnp.int8(UNDERBARREL_GP25_HE))
+        | (uk == jnp.int8(UNDERBARREL_RIFLE_GRENADE))
+    )
+    is_smoke = (uk == jnp.int8(UNDERBARREL_M203_SMOKE)) | (uk == jnp.int8(UNDERBARREL_GP25_SMOKE))
+    is_incid = uk == jnp.int8(UNDERBARREL_M203_INCID)
+    return jnp.where(
+        is_he,
+        jnp.int8(ORD_GL_40MM),
+        jnp.where(
+            is_smoke,
+            jnp.int8(ORD_GL_40MM_SMOKE),
+            jnp.where(is_incid, jnp.int8(ORD_INCENDIARY), jnp.int8(ORD_NONE)),
+        ),
+    ).astype(jnp.int8)
+
+
+def agent_ordnance_stock(
+    agents: AgentState,
+    pickups: PickupState | None = None,
+) -> jax.Array:
+    """Return per-agent carried stock ``int16[B, A, NUM_ORD_KINDS]`` across agent stock, frags, pickups, and UGLs."""
+    base = agents.ordnance_stock.astype(jnp.int16)
+    if pickups is not None:
+        base = jnp.maximum(base, pickups.grenade_stock.astype(jnp.int16))
+    stock = base.at[..., ORD_FRAG].set(jnp.maximum(base[..., ORD_FRAG], agents.frag_stock.astype(jnp.int16)))
+    ub_ord = underbarrel_ordnance_kind(agents.weapon.underbarrel_kind)
+    ub_ammo = jnp.maximum(agents.weapon.underbarrel_ammo.astype(jnp.int16), jnp.int16(0))
+    ub_oh = jax.nn.one_hot(ub_ord.astype(jnp.int32), NUM_ORD_KINDS, dtype=jnp.int16)
+    ub_add = jnp.where((ub_ord > jnp.int8(ORD_NONE))[..., None], ub_oh * ub_ammo[..., None], jnp.int16(0))
+    return (stock + ub_add).at[..., ORD_NONE].set(jnp.int16(0)).astype(jnp.int16)
+
+
+def ordnance_action_mask(
+    agents: AgentState,
+    pickups: PickupState | None = None,
+    world: WorldDynamicState | None = None,
+) -> jax.Array:
+    """Return ``bool[B, A, NUM_ORD_KINDS]`` valid 9-way ordnance choices per agent.
+
+    ``0 = ORD_NONE`` is always allowed. Each ``k in 1..8`` is allowed iff the agent carries
+    positive stock of ``k`` (and ``ORD_C4`` additionally requires no active own C4 currently
+    deployed in ``world``). Sprinting and busy-hands are intentionally excluded from the mask.
+    """
+    stock = agent_ordnance_stock(agents, pickups)
+    mask = (stock > jnp.int16(0)).at[..., ORD_NONE].set(jnp.bool_(True))
+    if world is not None:
+        num_agents = int(agents.alive.shape[1])
+        agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :, None]
+        has_own_c4 = jnp.any(
+            world.ordnance_active[:, None, :]
+            & (world.ordnance_kind[:, None, :] == jnp.int8(ORD_C4))
+            & (world.ordnance_owner[:, None, :].astype(jnp.int32) == agent_ids),
+            axis=-1,
+        )
+        mask = mask.at[..., ORD_C4].set(mask[..., ORD_C4] & (~has_own_c4))
+    return mask.astype(jnp.bool_)
 
 
 def default_explosives_tables() -> ExplosivesTables:
@@ -399,13 +569,21 @@ def _spawn_ordnance(
     agents: AgentState,
     action: OrdnanceAction,
     et: ExplosivesTables,
+    *,
+    pickups: PickupState | None = None,
+    enforce_all_stocks: bool = False,
 ) -> tuple[WorldDynamicState, jax.Array, jax.Array]:
     """Insert newly thrown/launched ordnance into free ``ordnance_*`` pool slots.
 
     Returns ``(updated_world, agent_threw[B, A], slot_filled[B, K_ord])``.
     """
-    is_frag = action.throw_kind == jnp.int8(ORD_FRAG)
-    has_stock = (~is_frag) | (agents.frag_stock > jnp.int16(0))
+    if pickups is None and not enforce_all_stocks:
+        is_frag = action.throw_kind == jnp.int8(ORD_FRAG)
+        has_stock = (~is_frag) | (agents.frag_stock > jnp.int16(0))
+    else:
+        valid_ord = ordnance_action_mask(agents, pickups, world)
+        safe_kind = jnp.clip(action.throw_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
+        has_stock = jnp.take_along_axis(valid_ord, safe_kind[..., None], axis=-1)[..., 0]
     not_busy = agents.throw_busy_timer <= jnp.float32(0.0)
     cannot_throw = (
         (agents.motor.sprint_time > jnp.float32(0.0)) | (agents.motor.slide_ticks > jnp.int16(0)) | agents.on_ladder
@@ -427,14 +605,27 @@ def _spawn_ordnance(
 
     # When throw_vel is zero (unspecified), derive per-kind launch velocity from view direction.
     hand_vel = view_throw_velocity(agents.yaw, agents.pitch, agents.stance, thrower_vel=agents.vel)
+    c4_vel = view_throw_velocity(
+        agents.yaw,
+        agents.pitch,
+        agents.stance,
+        speed=DEFAULT_C4_THROW_SPEED,
+        prone_speed=PRONE_C4_THROW_SPEED,
+        thrower_vel=agents.vel,
+    )
     gl_vel = view_throw_velocity(agents.yaw, agents.pitch, speed=DEFAULT_GL_LAUNCH_SPEED)
     rocket_vel = view_throw_velocity(agents.yaw, agents.pitch, speed=DEFAULT_ROCKET_START_SPEED)
     is_gl_kind = (action.throw_kind == jnp.int8(ORD_GL_40MM)) | (action.throw_kind == jnp.int8(ORD_GL_40MM_SMOKE))
     is_rocket_kind = action.throw_kind == jnp.int8(ORD_ROCKET)
+    is_c4_kind = action.throw_kind == jnp.int8(ORD_C4)
     default_vel = jnp.where(
         is_gl_kind[..., None],
         gl_vel,
-        jnp.where(is_rocket_kind[..., None], rocket_vel, hand_vel),
+        jnp.where(
+            is_rocket_kind[..., None],
+            rocket_vel,
+            jnp.where(is_c4_kind[..., None], c4_vel, hand_vel),
+        ),
     )
     vel_sq = jnp.sum(action.throw_vel * action.throw_vel, axis=-1)
     resolved_vel = jnp.where((vel_sq > jnp.float32(1e-6))[..., None], action.throw_vel, default_vel)
@@ -1388,6 +1579,51 @@ def _compute_detonation_masks(
     return detonating, detonating | gl_unarmed_dud, gl_unarmed_dud & any_impact
 
 
+def _consume_ordnance_stocks(
+    agents: AgentState,
+    pickups: PickupState | None,
+    *,
+    agent_threw: jax.Array,
+    throw_kind: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, PickupState | None]:
+    """Decrement carried frag, per-kind ordnance, underbarrel, and pickup stocks for newly deployed items."""
+    deployed_kind = jnp.where(agent_threw, throw_kind.astype(jnp.int8), jnp.int8(ORD_NONE))
+    threw_frag = deployed_kind == jnp.int8(ORD_FRAG)
+    new_frag_stock = jnp.where(
+        threw_frag,
+        jnp.maximum(agents.frag_stock - jnp.int16(1), jnp.int16(0)),
+        agents.frag_stock,
+    ).astype(jnp.int16)
+    ub_ord = underbarrel_ordnance_kind(agents.weapon.underbarrel_kind)
+    used_ub = (
+        agent_threw
+        & (ub_ord > jnp.int8(ORD_NONE))
+        & (ub_ord == deployed_kind)
+        & (agents.weapon.underbarrel_ammo > jnp.int16(0))
+    )
+    new_ub_ammo = jnp.where(
+        used_ub,
+        jnp.maximum(agents.weapon.underbarrel_ammo - jnp.int16(1), jnp.int16(0)),
+        agents.weapon.underbarrel_ammo,
+    ).astype(jnp.int16)
+    safe_dep = jnp.clip(deployed_kind.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
+    decr_oh = jax.nn.one_hot(safe_dep, NUM_ORD_KINDS, dtype=jnp.int16)
+    decr_mask = (agent_threw & (~used_ub))[..., None]
+    decr_delta = jnp.where(decr_mask, decr_oh, jnp.int16(0))
+    new_ord_stock = jnp.maximum(agents.ordnance_stock.astype(jnp.int16) - decr_delta, jnp.int16(0)).astype(jnp.int16)
+    new_ord_stock = new_ord_stock.at[..., ORD_FRAG].set(
+        jnp.where(threw_frag, jnp.minimum(new_ord_stock[..., ORD_FRAG], new_frag_stock), new_ord_stock[..., ORD_FRAG])
+    )
+    new_pickups: PickupState | None = pickups
+    if pickups is not None:
+        next_gstock = jnp.maximum(pickups.grenade_stock.astype(jnp.int16) - decr_delta, jnp.int16(0)).astype(jnp.int16)
+        next_gstock = next_gstock.at[..., ORD_FRAG].set(
+            jnp.where(threw_frag, jnp.minimum(next_gstock[..., ORD_FRAG], new_frag_stock), next_gstock[..., ORD_FRAG])
+        )
+        new_pickups = pickups._replace(grenade_stock=next_gstock)
+    return deployed_kind, new_frag_stock, new_ord_stock, new_ub_ammo, new_pickups
+
+
 def step_explosives(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -1400,6 +1636,8 @@ def step_explosives(  # noqa: PLR0917
     decay_timers: bool = True,
     stage_idx: jax.Array | None = None,
     attacking_team: int | None = None,
+    pickups: PickupState | None = None,
+    enforce_all_stocks: bool = False,
 ) -> ExplosivesStepOut:
     """Advance ordnance pools, clouds, blasts, flashes, and fire DoT for one tick.
 
@@ -1417,6 +1655,8 @@ def step_explosives(  # noqa: PLR0917
             team_damage=jnp.zeros((batch_size, num_agents), dtype=jnp.float32),
             kills=jnp.zeros((batch_size, num_agents), dtype=jnp.int32),
             team_kills=jnp.zeros((batch_size, num_agents), dtype=jnp.int32),
+            pickups=pickups,
+            deployed_kind=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
         )
 
     et = _resolve_tables(tables)
@@ -1424,7 +1664,9 @@ def step_explosives(  # noqa: PLR0917
     k_spawn, k_flight = jax.random.split(key)
 
     # 1. Spawn newly thrown/launched ordnance into free pool slots.
-    world_spawned, agent_threw, just_spawned = _spawn_ordnance(k_spawn, world, agents, action, et)
+    world_spawned, agent_threw, just_spawned = _spawn_ordnance(
+        k_spawn, world, agents, action, et, pickups=pickups, enforce_all_stocks=enforce_all_stocks
+    )
 
     # 2. Precompute fuse countdown, prior flight ticks, impact-sticking mask, and periodic rocket wobble.
     fuse_ticked, prior_ticks, stick_on_impact = _compute_fuse_and_arming(world_spawned, et)
@@ -1542,12 +1784,12 @@ def step_explosives(  # noqa: PLR0917
         agents,
         died,
     )
-    threw_frag = agent_threw & (action.throw_kind == jnp.int8(ORD_FRAG))
-    new_frag_stock = jnp.where(
-        threw_frag,
-        jnp.maximum(agents.frag_stock - jnp.int16(1), jnp.int16(0)),
-        agents.frag_stock,
-    ).astype(jnp.int16)
+    deployed_kind, new_frag_stock, new_ord_stock, new_ub_ammo, new_pickups = _consume_ordnance_stocks(
+        agents,
+        pickups,
+        agent_threw=agent_threw,
+        throw_kind=action.throw_kind,
+    )
     raw_decayed_busy = agents.throw_busy_timer - jnp.float32(config.dt)
     decayed_busy = jnp.where(raw_decayed_busy <= jnp.float32(1e-4), jnp.float32(0.0), raw_decayed_busy)
     new_throw_busy = jnp.where(
@@ -1558,7 +1800,9 @@ def step_explosives(  # noqa: PLR0917
     new_agents = agents._replace(
         health=new_health,
         alive=new_alive,
+        weapon=agents.weapon._replace(underbarrel_ammo=new_ub_ammo),
         frag_stock=new_frag_stock,
+        ordnance_stock=new_ord_stock,
         throw_busy_timer=new_throw_busy,
     )
 
@@ -1595,10 +1839,13 @@ def step_explosives(  # noqa: PLR0917
         kills=blast_kills,
         team_kills=blast_team_kills,
         breakable_damage=brk_blast_dmg,
+        pickups=new_pickups,
+        deployed_kind=deployed_kind,
     )
 
 
 __all__ = [
+    "DEFAULT_C4_THROW_SPEED",
     "DEFAULT_FRICTION",
     "DEFAULT_GL_ARMING_TICKS",
     "DEFAULT_GL_DRAG",
@@ -1625,16 +1872,20 @@ __all__ = [
     "ORD_NONE",
     "ORD_ROCKET",
     "ORD_SMOKE",
+    "PRONE_C4_THROW_SPEED",
     "PRONE_THROW_SPEED",
     "ROCKET_WOBBLE_INTERVAL_SECONDS",
     "ExplosivesStepOut",
     "ExplosivesTables",
     "KitFragTable",
     "OrdnanceAction",
+    "agent_ordnance_stock",
     "default_explosives_tables",
     "default_kit_frag_table",
     "kit_frag_table_for_classes",
+    "ordnance_action_mask",
     "sample_kit_frag_stock",
     "step_explosives",
+    "underbarrel_ordnance_kind",
     "view_throw_velocity",
 ]

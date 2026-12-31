@@ -43,7 +43,7 @@ from mapgen.sim.core.adapters import (
 )
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
-from mapgen.sim.core.explosives import DEFAULT_GRAVITY, ORD_FRAG, ORD_NONE, OrdnanceAction
+from mapgen.sim.core.explosives import DEFAULT_GRAVITY, ORD_FRAG, ORD_NONE, OrdnanceAction, ordnance_action_mask
 from mapgen.sim.core.hierarchy_directives import (
     COMMANDER_ACTION_DIM,
     COMMANDER_ASSIGN_SLOTS,
@@ -610,6 +610,7 @@ def _commander_tick_ctrl_action(
         return order_act, carry.lower_hidden, carry.l0_hidden, carry.last_lower_action, carry.active_directive
 
     obs_all = _build_obs(carry.state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)
+    ord_mask_all = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)
     next_lower_h = carry.lower_hidden
     next_l0_h = carry.l0_hidden
     next_last_lower = carry.last_lower_action
@@ -618,7 +619,13 @@ def _commander_tick_ctrl_action(
     if ctx.lower_policy is not None:
         l2_order_obs = project_l2_order_obs(orders, carry.state.agents)
         cand_l1_act, cand_lower_h = eval_frozen_policy_per_agent(
-            ctx.lower_policy, obs_all, carry.lower_hidden, carry.done, suffix_all=l2_order_obs, require_suffix=True
+            ctx.lower_policy,
+            obs_all,
+            carry.lower_hidden,
+            carry.done,
+            suffix_all=l2_order_obs,
+            require_suffix=True,
+            categorical_masks=(ord_mask_all,),
         )
         if ctx.l0_policy is not None:
             cand_directive = decode_l1_directive(cand_l1_act[..., :L1_ACTION_DIM], carry.state.agents)
@@ -635,7 +642,12 @@ def _commander_tick_ctrl_action(
 
             l1_dir_obs = project_l1_directive_obs(next_directive, carry.state.agents)
             l0_flat, next_l0_h = eval_frozen_policy_per_agent(
-                ctx.l0_policy, obs_all, carry.l0_hidden, carry.done, suffix_all=l1_dir_obs
+                ctx.l0_policy,
+                obs_all,
+                carry.l0_hidden,
+                carry.done,
+                suffix_all=l1_dir_obs,
+                categorical_masks=(ord_mask_all,),
             )
             ctrl_act = _decode_per_agent_flat_actions(
                 l0_flat,
@@ -669,7 +681,12 @@ def _commander_tick_ctrl_action(
     next_directive = _bot_order_to_l1_directive(orders, carry.state.agents)
     l1_dir_obs = project_l1_directive_obs(next_directive, carry.state.agents)
     l0_flat, next_l0_h = eval_frozen_policy_per_agent(
-        ctx.l0_policy, obs_all, carry.l0_hidden, carry.done, suffix_all=l1_dir_obs
+        ctx.l0_policy,
+        obs_all,
+        carry.l0_hidden,
+        carry.done,
+        suffix_all=l1_dir_obs,
+        categorical_masks=(ord_mask_all,),
     )
     l0_act = _decode_per_agent_flat_actions(
         l0_flat,

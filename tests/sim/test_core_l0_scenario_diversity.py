@@ -186,7 +186,7 @@ def test_defaults_off_are_bit_identical_on_reset_and_step() -> None:
 
     key_r = jax.random.PRNGKey(11)
     key_s = jax.random.PRNGKey(22)
-    zero_act = jnp.zeros((4, 16), dtype=jnp.float32)
+    zero_act = jnp.zeros((4, FLAT_ACTION_DIM), dtype=jnp.float32)
 
     s0_def, o0_def = jax.jit(reset_def)(key_r, spec.tables)
     s0_exp, o0_exp = jax.jit(reset_explicit)(key_r, spec.tables)
@@ -351,7 +351,7 @@ def test_contact_delay_holds_unseen_enemies_releases_on_timer_and_engages_early_
                 assert not sight0[b, a, 0]
 
     # Step 1 (state.tick == 0): lane 0 (delay=0) engages immediately; lanes 1..3 (delay=1..3) stay idle in cover.
-    zero_act = jnp.zeros((batch_size, 16), dtype=jnp.float32)
+    zero_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
     state1, _ = jitted_step(jax.random.PRNGKey(100), state0, zero_act, spec.tables)
     pos0 = np.asarray(state0.agents.pos, dtype=np.float32)
     pos1 = np.asarray(state1.agents.pos, dtype=np.float32)
@@ -424,12 +424,14 @@ def test_combat_env_pickup_orders_obs_action_reward_and_metrics() -> None:
     caps = spec.config.caps
     batch_size = 16
 
-    # Default pickup_order_prob=0.0 keeps obs/action unchanged and pickups=None.
+    # Default pickup_order_prob=0.0 keeps obs/action unchanged and has no active ground items/orders
+    # while initializing multi-ordnance squad kits in pickups.grenade_stock.
     env_spec_off, reset_off, _ = make_l0_combat_env_from_map_spec(spec, batch_size=batch_size, max_ticks=32)
     assert env_spec_off.obs_spec.shape == (l0_obs_dim(caps),)
     assert env_spec_off.action_spec.shape == (FLAT_ACTION_DIM,)
     st_off, _ = reset_off(jax.random.PRNGKey(0), spec.tables)
     assert st_off.pickups is None
+    assert int(jnp.sum(st_off.agents.ordnance_stock[:, 0, 1:])) > 0
 
     # Validation checks mirror make_level0_env.
     with pytest.raises(ValueError, match="pickup_order_prob"):

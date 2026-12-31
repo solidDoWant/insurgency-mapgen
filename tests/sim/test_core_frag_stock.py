@@ -11,11 +11,20 @@ from mapgen.sim.core.explosives import (
     DEFAULT_GRAVITY,
     DEFAULT_THROW_BUSY_SECONDS,
     DEFAULT_THROW_SPEED,
+    DEFAULT_UNDERBARREL_AMMO,
     NUM_ORD_KINDS,
+    ORD_C4,
+    ORD_FLASH,
     ORD_FRAG,
+    ORD_GL_40MM,
+    ORD_GL_40MM_SMOKE,
+    ORD_INCENDIARY,
     ORD_NONE,
+    ORD_ROCKET,
+    ORD_SMOKE,
     KitFragTable,
     OrdnanceAction,
+    agent_ordnance_stock,
     default_explosives_tables,
     kit_frag_table_for_classes,
     step_explosives,
@@ -303,7 +312,7 @@ def test_throw_follows_view_yaw_and_pitch_regardless_of_walk_input() -> None:
         speed=DEFAULT_THROW_SPEED,
     )
     np.testing.assert_allclose(np.asarray(decoded_with_view.ordnance.throw_vel[0, 0]), np.asarray(expected), atol=1e-4)
-    assert OBS_LAYOUT_VERSION == 5
+    assert OBS_LAYOUT_VERSION == 6
 
 
 def test_kit_frag_stock_matches_kit_shares_on_reset() -> None:
@@ -474,3 +483,65 @@ def test_thrower_velocity_added_to_grenade_launch() -> None:
     out = step_explosives(jax.random.PRNGKey(61), agents, state.perception, state.world, act, tables, config)
     expected_after_gravity = np.asarray(combined_vel[0]) - np.array([0.0, 0.0, DEFAULT_GRAVITY * config.dt])
     np.testing.assert_allclose(np.asarray(out.world.ordnance_vel[0, 0]), expected_after_gravity, atol=1e-3)
+
+
+def test_squad_ordnance_kits_match_class_limits_and_refill_on_respawn() -> None:
+    """8-bot squad ordnance kits strictly respect class_limits.json and refill on capture respawn."""
+    caps = BucketCaps(agents=16, ordnance=8, smoke=4, fire=4, rays=0, pickups=0)
+    config = SimConfig(dt=0.1, caps=caps, enable_rays=False)
+    obj_zones = jnp.asarray([[0.0, 0.0, 0.0, 200.0, 0.0], [600.0, 0.0, 0.0, 200.0, 0.0]], dtype=jnp.float32)
+    spawn_zones = jnp.asarray(
+        [[[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]], [[300.0, 0.0, 0.0], [800.0, 0.0, 0.0]]], dtype=jnp.float32
+    )
+    tables = _make_tables(caps, objective_zones=obj_zones, spawn_zones=spawn_zones)
+    rules = ObjectiveRules(
+        num_stages=2, capture_time=0.1, counterattack_disable=True, round_time_ticks=200, attacker_frag_stock_max=2
+    )
+    state, _ = sim_reset(jax.random.PRNGKey(77), tables, config, batch_size=32, rules=rules)
+    stock = agent_ordnance_stock(state.agents, None)  # int16[32, 16, 9]
+
+    # All 8 ordnance kinds represented across the attacker squad across lanes.
+    for kind in (ORD_FRAG, ORD_SMOKE, ORD_FLASH, ORD_INCENDIARY, ORD_C4, ORD_ROCKET, ORD_GL_40MM, ORD_GL_40MM_SMOKE):
+        assert int(jnp.sum(stock[:, :8, kind])) > 0, f"ORD kind {kind} missing from attacker squad"
+
+    # Strict class_limits.json checks on fireteam_alpha slots 0..7:
+    # Specialist (1) & Rifleman (2): NO C4; Rifleman (2): NO AT4/M203; Demolitions (4): NO M18 smoke;
+    # Marksman (5), Support (6), Sniper (7): NO M84 flash, NO M203, NO AT4.
+    assert int(jnp.sum(stock[:, 1, ORD_C4])) == 0
+    assert int(jnp.sum(stock[:, 2, ORD_C4])) == 0
+    assert int(jnp.sum(stock[:, 2, ORD_ROCKET])) == 0
+    assert int(jnp.sum(stock[:, 4, ORD_SMOKE])) == 0
+    for slot in (5, 6, 7):
+        assert int(jnp.sum(stock[:, slot, ORD_FLASH])) == 0
+        assert int(jnp.sum(stock[:, slot, ORD_ROCKET])) == 0
+        assert int(jnp.sum(state.agents.weapon.underbarrel_kind[:, slot])) == 0
+
+    # Capture respawn restores slot kit ordnance_stock AND refills Demolitions underbarrel_ammo.
+    depleted_agents = state.agents._replace(
+        pos=state.agents.pos.at[:, 0].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32)),
+        alive=state.agents.alive.at[:, 3].set(False).at[:, 4].set(False),
+        health=state.agents.health.at[:, 3].set(0.0).at[:, 4].set(0.0),
+        ordnance_stock=jnp.zeros_like(state.agents.ordnance_stock),
+        weapon=state.agents.weapon._replace(underbarrel_ammo=jnp.zeros_like(state.agents.weapon.underbarrel_ammo)),
+    )
+    obj_near = state.objectives._replace(capture_progress=jnp.full((32,), 0.95, dtype=jnp.float32))
+    out_obj = step_objectives(
+        depleted_agents,
+        obj_near,
+        jnp.zeros((32,), dtype=jnp.float32),
+        tables,
+        config,
+        rules=rules,
+        key=jax.random.PRNGKey(78),
+    )
+    assert bool(jnp.all(out_obj.agents.alive[:, 3]))
+    assert bool(jnp.all(out_obj.agents.alive[:, 4]))
+    # Breacher (slot 3) gets C4 + flash + smoke back on respawn.
+    assert bool(jnp.all(out_obj.agents.ordnance_stock[:, 3, ORD_C4] == 1))
+    assert bool(jnp.all(out_obj.agents.ordnance_stock[:, 3, ORD_FLASH] == 1))
+    # Demolitions (slot 4) with M203 gets underbarrel_ammo refilled to DEFAULT_UNDERBARREL_AMMO.
+    has_ub = out_obj.agents.weapon.underbarrel_kind[:, 4] > 0
+    assert bool(jnp.any(has_ub))
+    assert bool(
+        jnp.all(jnp.where(has_ub, out_obj.agents.weapon.underbarrel_ammo[:, 4] == DEFAULT_UNDERBARREL_AMMO, True))
+    )

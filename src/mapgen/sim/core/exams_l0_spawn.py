@@ -137,8 +137,8 @@ def _build_engagement_pair_masks(
     area_valid: jax.Array,
     sight_b: jax.Array | None,
     *,
-    lo: float,
-    hi: float,
+    lo: float | jax.Array,
+    hi: float | jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Build ``(pair_diff, pair_in_range, pair_vis_in_range, pair_occ_in_range, pair_vis_long)`` masks."""
     area_cap = int(area_valid.shape[-1])
@@ -148,11 +148,11 @@ def _build_engagement_pair_masks(
     pair_in_range = pair_diff & (walk_dist >= jnp.float32(lo)) & (walk_dist <= jnp.float32(hi))
     pair_vis_in_range = pair_in_range & sight_b if sight_b is not None else jnp.zeros_like(pair_in_range)
     pair_occ_in_range = pair_in_range & (~sight_b) if sight_b is not None else jnp.zeros_like(pair_in_range)
-    long_lo = max(lo, _LONG_RANGE_MIN_DIST)
-    long_hi = min(hi, _LONG_RANGE_MAX_DIST)
+    long_lo = jnp.maximum(jnp.float32(lo), jnp.float32(_LONG_RANGE_MIN_DIST))
+    long_hi = jnp.minimum(jnp.float32(hi), jnp.float32(_LONG_RANGE_MAX_DIST))
     pair_vis_long = (
-        pair_vis_in_range & (walk_dist >= jnp.float32(long_lo)) & (walk_dist <= jnp.float32(long_hi))
-        if (sight_b is not None and long_lo <= long_hi)
+        pair_vis_in_range & (long_lo <= long_hi) & (walk_dist >= long_lo) & (walk_dist <= long_hi)
+        if sight_b is not None
         else jnp.zeros_like(pair_in_range)
     )
     return pair_diff, pair_in_range, pair_vis_in_range, pair_occ_in_range, pair_vis_long
@@ -165,10 +165,10 @@ def _select_engagement_areas(
     sight_b: jax.Array | None,
     *,
     batch_size: int,
-    lo: float,
-    hi: float,
-    occluded_prob: float = 0.25,
-    long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    lo: float | jax.Array,
+    hi: float | jax.Array,
+    occluded_prob: float | jax.Array = 0.25,
+    long_range_prob: float | jax.Array = _DEFAULT_LONG_RANGE_PROB,
     force_occluded_mask: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Select ``(ctrl_area[B], enemy_area[B])`` within ``[lo, hi]``, mixing LOS, long-range LOS, and occluded spawns."""
@@ -253,10 +253,10 @@ def _select_scattered_enemy_areas(
     *,
     batch_size: int,
     num_agents: int,
-    lo: float,
-    hi: float,
-    occluded_prob: float,
-    long_range_prob: float,
+    lo: float | jax.Array,
+    hi: float | jax.Array,
+    occluded_prob: float | jax.Array,
+    long_range_prob: float | jax.Array,
     force_occluded_mask: jax.Array | None = None,
 ) -> jax.Array:
     """Sample an independent valid engagement area ``int32[B, A]`` for each agent slot relative to ``ctrl_area``."""
@@ -318,9 +318,9 @@ def _sample_combat_view_angles(
     *,
     is_ctrl: jax.Array,
     active_duelists: jax.Array,
-    aim_jitter_deg: float,
-    off_axis_prob: float,
-    pitch_stop_prob: float = 0.0,
+    aim_jitter_deg: float | jax.Array,
+    off_axis_prob: float | jax.Array,
+    pitch_stop_prob: float | jax.Array = 0.0,
 ) -> tuple[jax.Array, jax.Array]:
     """Compute initial ``(yaw, pitch)`` for duelists, applying off-axis and pitch-stop start diversity."""
     batch_size, num_agents = state.agents.alive.shape
@@ -346,18 +346,17 @@ def _sample_combat_view_angles(
     apply_off_axis = is_ctrl & is_off_axis[:, None]
     target_yaw = jnp.where(apply_off_axis, rand_yaw[:, None], aligned_yaw)
     target_pitch = jnp.where(apply_off_axis, rand_pitch[:, None], base_pitch)
-    if pitch_stop_prob > 0.0:
-        k_ps_m, k_ps_s = jax.random.split(jax.random.fold_in(key, 1), 2)
-        is_pitch_stop = jax.random.uniform(k_ps_m, (batch_size,), dtype=jnp.float32) < jnp.float32(pitch_stop_prob)
-        ps_sign = jnp.where(
-            jax.random.uniform(k_ps_s, (batch_size,), dtype=jnp.float32) < jnp.float32(0.5),
-            jnp.float32(-1.0),
-            jnp.float32(1.0),
-        )
-        pitch_stop_val = ps_sign * jnp.float32(_PITCH_STOP_DEG)
-        apply_pitch_stop = is_ctrl & is_pitch_stop[:, None]
-        target_yaw = jnp.where(apply_pitch_stop, aligned_yaw, target_yaw)
-        target_pitch = jnp.where(apply_pitch_stop, pitch_stop_val[:, None], target_pitch)
+    k_ps_m, k_ps_s = jax.random.split(jax.random.fold_in(key, 1), 2)
+    is_pitch_stop = jax.random.uniform(k_ps_m, (batch_size,), dtype=jnp.float32) < jnp.float32(pitch_stop_prob)
+    ps_sign = jnp.where(
+        jax.random.uniform(k_ps_s, (batch_size,), dtype=jnp.float32) < jnp.float32(0.5),
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    )
+    pitch_stop_val = ps_sign * jnp.float32(_PITCH_STOP_DEG)
+    apply_pitch_stop = is_ctrl & is_pitch_stop[:, None]
+    target_yaw = jnp.where(apply_pitch_stop, aligned_yaw, target_yaw)
+    target_pitch = jnp.where(apply_pitch_stop, pitch_stop_val[:, None], target_pitch)
     new_yaw = jnp.where(active_duelists, target_yaw, state.agents.yaw).astype(jnp.float32)
     new_pitch = jnp.where(active_duelists, target_pitch, state.agents.pitch).astype(jnp.float32)
     return new_yaw, new_pitch
@@ -368,7 +367,7 @@ def _apply_low_ammo_reset(
     state: SimState,
     is_ctrl: jax.Array,
     *,
-    low_ammo_prob: float,
+    low_ammo_prob: float | jax.Array,
     tables: SimStaticTables | None = None,
 ) -> Any:
     """Randomly set controlled agent clip to low/empty ammo for ``low_ammo_prob`` of duels.
@@ -765,10 +764,10 @@ def _place_combat_enemies(
     area_valid: jax.Array,
     sight_b: jax.Array | None,
     jitter_xy: jax.Array,
-    lo: float,
-    hi: float,
-    occluded_prob: float,
-    long_range_prob: float,
+    lo: float | jax.Array,
+    hi: float | jax.Array,
+    occluded_prob: float | jax.Array,
+    long_range_prob: float | jax.Array,
     scatter_enemies: bool,
     force_occluded_mask: jax.Array | None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -814,18 +813,18 @@ def _reposition_for_combat(
     config: SimConfig,
     *,
     controlled_agent: int,
-    lo: float,
-    hi: float,
-    aim_jitter_deg: float,
-    enemy_spawn_jitter: float,
-    max_ticks: int,
+    lo: float | jax.Array,
+    hi: float | jax.Array,
+    aim_jitter_deg: float | jax.Array,
+    enemy_spawn_jitter: float | jax.Array,
+    max_ticks: int | jax.Array,
     num_allies: int | None = 0,
     num_enemies: int | None = 1,
-    off_axis_prob: float = 0.5,
-    occluded_prob: float = 0.25,
-    low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
-    long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
-    pitch_stop_prob: float = 0.0,
+    off_axis_prob: float | jax.Array = 0.5,
+    occluded_prob: float | jax.Array = 0.25,
+    low_ammo_prob: float | jax.Array = _DEFAULT_LOW_AMMO_PROB,
+    long_range_prob: float | jax.Array = _DEFAULT_LONG_RANGE_PROB,
+    pitch_stop_prob: float | jax.Array = 0.0,
     randomize_initial_state: bool = False,
     randomize_team_sizes: bool = False,
     scatter_enemies: bool = False,

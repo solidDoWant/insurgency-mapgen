@@ -14,7 +14,6 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import (
-    _THROW_THRESHOLD,
     DEFAULT_PICKUP_GRENADE_PROB,
     DEFAULT_PICKUP_REWARD,
     DEFAULT_PICKUP_SPAWN_RADIUS,
@@ -28,12 +27,14 @@ from mapgen.sim.core.adapters import (
     _sample_l0_pickup_state,
     _validate_controlled_agent,
     _validate_pickup_config,
+    decode_flat_ordnance_kind,
     extract_commander_obs,
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
 from mapgen.sim.core.exams_eval import (
+    _BASELINE_KIND_MAP,
     _ExamCarry,
     _extract_policy_meta,
     _PolicyStaticMeta,
@@ -65,12 +66,23 @@ from mapgen.sim.core.exams_metrics import (
     _no_vis_pitch_hist_increment,
     _sees_any_enemy,
 )
+from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, agent_ordnance_stock
 from mapgen.sim.core.hierarchy import L1Directive, empty_l1_directive
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
-from mapgen.sim.core.state import OUTCOME_ONGOING, TEAM_NONE, SimConfig, SimState, SimStaticTables
-from mapgen.sim.core.step import _resolve_batch_size, l0_obs_dim, sim_reset, sim_step, slice_l0_obs
+from mapgen.sim.core.state import (
+    OUTCOME_ONGOING,
+    TEAM_NONE,
+    UNDERBARREL_M203_HE,
+    UNDERBARREL_M203_SMOKE,
+    UNDERBARREL_NONE,
+    BucketCaps,
+    SimConfig,
+    SimState,
+    SimStaticTables,
+)
+from mapgen.sim.core.step import _build_obs, _resolve_batch_size, l0_obs_dim, sim_reset, sim_step, slice_l0_obs
 from mapgen.sim.env_contract import (
     ArraySpec,
     EnvSpec,
@@ -91,6 +103,71 @@ _EMPTY_GUN_IDLE_COST: Final[float] = -0.005
 _EMPTY_GRENADE_ORDER_COST: Final[float] = -0.02
 _NO_VIS_PITCH_LIMIT_DEG: Final[float] = 15.0
 _NO_VIS_EXTREME_PITCH_COST: Final[float] = -0.004
+
+
+# Realistic squad ordnance kits for standalone L0 multi-utility practice.
+# Rows: (none, frag, smoke, flash, incendiary, c4, rocket, gl_40mm, gl_40mm_smoke) in ordnance_stock,
+# plus paired (underbarrel_kind, underbarrel_ammo) — 40mm underbarrels only on Demolitions kits.
+_L0_SQUAD_KIT_GRENADE_STOCK: Final[tuple[tuple[int, ...], ...]] = (
+    (0, 2, 1, 0, 0, 0, 0, 0, 0),  # Rifleman: frag + smoke
+    (0, 1, 0, 2, 0, 1, 0, 0, 0),  # Breacher: frag + flash + C4
+    (0, 1, 1, 0, 2, 0, 0, 0, 0),  # Support / Area Denial: frag + smoke + incendiary
+    (0, 1, 0, 0, 0, 1, 1, 0, 0),  # Demolitions AT: frag + C4 + rocket
+    (0, 1, 1, 0, 0, 0, 0, 0, 0),  # Demolitions GL-HE: frag + smoke + M203 HE (underbarrel)
+    (0, 1, 0, 1, 0, 0, 0, 0, 0),  # Demolitions GL-Smoke: frag + flash + M203 Smoke (underbarrel)
+    (0, 0, 2, 2, 0, 0, 0, 0, 0),  # Flanker: smoke + flash
+    (0, 1, 0, 0, 1, 0, 1, 0, 0),  # Demolitions Heavy: frag + incendiary + rocket
+)
+_L0_SQUAD_KIT_UNDERBARREL_KIND: Final[tuple[int, ...]] = (
+    UNDERBARREL_NONE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_M203_HE,
+    UNDERBARREL_M203_SMOKE,
+    UNDERBARREL_NONE,
+    UNDERBARREL_NONE,
+)
+_L0_SQUAD_KIT_UNDERBARREL_AMMO: Final[tuple[int, ...]] = (0, 0, 0, 0, 2, 2, 0, 0)
+
+
+def _randomize_controlled_ordnance_loadout(
+    key: PRNGKey,
+    state: SimState,
+    caps: BucketCaps,
+    *,
+    controlled_agent: int,
+) -> SimState:
+    """Randomize the controlled agent's carried ordnance across realistic squad kits (all 8 ORD_* kinds)."""
+    del caps
+    batch_size = int(state.agents.alive.shape[0])
+    kit_stock_tbl = jnp.asarray(_L0_SQUAD_KIT_GRENADE_STOCK, dtype=jnp.int16)
+    kit_ub_kind_tbl = jnp.asarray(_L0_SQUAD_KIT_UNDERBARREL_KIND, dtype=jnp.int8)
+    kit_ub_ammo_tbl = jnp.asarray(_L0_SQUAD_KIT_UNDERBARREL_AMMO, dtype=jnp.int16)
+    kit_idx = jax.random.randint(key, (batch_size,), 0, len(_L0_SQUAD_KIT_GRENADE_STOCK), dtype=jnp.int32)
+
+    chosen_stock = kit_stock_tbl[kit_idx]  # int16[B, NUM_ORD_KINDS]
+    chosen_frag = chosen_stock[:, ORD_FRAG]
+    chosen_ub_kind = kit_ub_kind_tbl[kit_idx]
+    chosen_ub_ammo = kit_ub_ammo_tbl[kit_idx]
+
+    next_pickups = (
+        None
+        if state.pickups is None
+        else state.pickups._replace(
+            grenade_stock=state.pickups.grenade_stock.at[:, controlled_agent, :].set(chosen_stock)
+        )
+    )
+    next_weapon = state.agents.weapon._replace(
+        underbarrel_kind=state.agents.weapon.underbarrel_kind.at[:, controlled_agent].set(chosen_ub_kind),
+        underbarrel_ammo=state.agents.weapon.underbarrel_ammo.at[:, controlled_agent].set(chosen_ub_ammo),
+    )
+    next_agents = state.agents._replace(
+        frag_stock=state.agents.frag_stock.at[:, controlled_agent].set(chosen_frag),
+        ordnance_stock=state.agents.ordnance_stock.at[:, controlled_agent, :].set(chosen_stock),
+        weapon=next_weapon,
+    )
+    return state._replace(agents=next_agents, pickups=next_pickups)
 
 
 def _empty_reload_and_dry_fire_shaping(
@@ -145,11 +222,18 @@ def _empty_reload_and_dry_fire_shaping(
         & not_switching
         & (has_next_spare | has_other_loaded)
     )
-    empty_grenade_order = (
-        alive
-        & (prev_state.agents.frag_stock[:, controlled_agent] <= jnp.int16(0))
-        & (act_f[:, 12] > jnp.float32(_THROW_THRESHOLD))
-    )
+    req_ord = decode_flat_ordnance_kind(act_f[:, :FLAT_ACTION_DIM])
+    if prev_state.pickups is not None:
+        ctrl_stock = agent_ordnance_stock(prev_state.agents, prev_state.pickups)[:, controlled_agent, :]
+        safe_req = jnp.clip(req_ord.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
+        has_req_stock = jnp.take_along_axis(ctrl_stock, safe_req[:, None], axis=-1)[:, 0] > jnp.int16(0)
+        empty_grenade_order = alive & (req_ord > jnp.int8(ORD_NONE)) & (~has_req_stock)
+    else:
+        empty_grenade_order = (
+            alive
+            & (req_ord == jnp.int8(ORD_FRAG))
+            & (prev_state.agents.frag_stock[:, controlled_agent] <= jnp.int16(0))
+        )
     pitch_excess = jnp.clip(
         (
             jnp.abs(next_state.agents.pitch[:, controlled_agent].astype(jnp.float32))
@@ -190,11 +274,11 @@ def _compute_duel_step_outcome(
     out: StepOut,
     *,
     controlled_agent: int,
-    damage_reward_scale: float,
-    kill_reward: float,
-    death_penalty: float,
-    team_damage_penalty: float = -0.01,
-    team_kill_penalty: float = -0.5,
+    damage_reward_scale: float | jax.Array,
+    kill_reward: float | jax.Array,
+    death_penalty: float | jax.Array,
+    team_damage_penalty: float | jax.Array = -0.01,
+    team_kill_penalty: float | jax.Array = -0.5,
 ) -> _DuelStepOutcome:
     """Compute duel termination, sparse win/loss outcome reward, and dense combat shaping."""
     ctrl_team = next_state.agents.team[:, controlled_agent : controlled_agent + 1]
@@ -450,6 +534,14 @@ def make_l0_combat_env_from_map_spec(
                 pickup_spawn_radius=pickup_spawn_radius,
             )
             combat_state = combat_state._replace(pickups=pickups)
+        k_loadout = jax.random.fold_in(key, 10)
+        combat_state = _randomize_controlled_ordnance_loadout(
+            k_loadout,
+            combat_state,
+            config.caps,
+            controlled_agent=controlled_agent,
+        )
+        full_obs = _build_obs(combat_state, config, max_ticks=max_ticks, tables=params)
         base_obs = slice_l0_obs(full_obs, config.caps)
         ctrl_obs = extract_commander_obs(
             base_obs,
@@ -603,24 +695,9 @@ class _CombatExamCarry(NamedTuple):
         "rules",
         "mode",
         "episodes_per_map",
-        "max_ticks",
         "controlled_agent",
-        "lo",
-        "hi",
-        "aim_jitter_deg",
-        "enemy_spawn_jitter",
         "num_allies",
         "num_enemies",
-        "off_axis_prob",
-        "occluded_prob",
-        "low_ammo_prob",
-        "long_range_prob",
-        "pitch_stop_prob",
-        "damage_reward_scale",
-        "kill_reward",
-        "death_penalty",
-        "team_damage_penalty",
-        "team_kill_penalty",
         "policy_meta",
         "lower_meta",
         "deterministic",
@@ -636,29 +713,30 @@ def _eval_l0_combat_rollout_jit(
     lower_obs_norm: RunningStats | None,
     config: SimConfig,
     rules: ObjectiveRules,
-    mode: ExamMode,
+    mode: str,
     episodes_per_map: int,
-    max_ticks: int,
+    max_ticks: jax.Array,
     controlled_agent: int,
-    lo: float,
-    hi: float,
-    aim_jitter_deg: float,
-    enemy_spawn_jitter: float,
+    lo: jax.Array,
+    hi: jax.Array,
+    aim_jitter_deg: jax.Array,
+    enemy_spawn_jitter: jax.Array,
     num_allies: int | None,
     num_enemies: int | None,
-    off_axis_prob: float,
-    occluded_prob: float,
-    low_ammo_prob: float,
-    long_range_prob: float,
-    pitch_stop_prob: float,
-    damage_reward_scale: float,
-    kill_reward: float,
-    death_penalty: float,
-    team_damage_penalty: float = -0.01,
-    team_kill_penalty: float = -0.5,
+    off_axis_prob: jax.Array,
+    occluded_prob: jax.Array,
+    low_ammo_prob: jax.Array,
+    long_range_prob: jax.Array,
+    pitch_stop_prob: jax.Array,
+    damage_reward_scale: jax.Array,
+    kill_reward: jax.Array,
+    death_penalty: jax.Array,
+    team_damage_penalty: jax.Array,
+    team_kill_penalty: jax.Array,
     policy_meta: _PolicyStaticMeta | None,
     lower_meta: _PolicyStaticMeta | None,
     deterministic: bool = True,
+    baseline_kind: jax.Array | None = None,
 ) -> _ExamBatchOut:
     """Module-level compiled batched L0 1v1 combat duel rollout (zero nested ``jax.jit``)."""
     k_reset, k_combat, k_scan = jax.random.split(key, 3)
@@ -722,9 +800,8 @@ def _eval_l0_combat_rollout_jit(
         no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
     )
 
-    tick_keys = jax.random.split(k_scan, max_ticks)
-
-    def _body(carry: _CombatExamCarry, tick_key: PRNGKey) -> tuple[_CombatExamCarry, None]:
+    def _body(t: jax.Array, carry: _CombatExamCarry) -> _CombatExamCarry:
+        tick_key = jax.random.fold_in(k_scan, t)
         exam_view = _ExamCarry(
             state=carry.state,
             policy_hidden=carry.policy_hidden,
@@ -739,6 +816,7 @@ def _eval_l0_combat_rollout_jit(
             damage_dealt=carry.damage_dealt,
             cache_damage=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
             frags_thrown=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            ordnance_thrown=jnp.zeros((episodes_per_map, NUM_ORD_KINDS - 1), dtype=jnp.float32),
             extreme_pitch_ticks=carry.extreme_pitch_ticks,
             alive_ticks=carry.alive_ticks,
             no_vis_extreme_pitch_ticks=carry.no_vis_extreme_pitch_ticks,
@@ -775,6 +853,7 @@ def _eval_l0_combat_rollout_jit(
             lower_obs_norm=lower_obs_norm,
             lower_meta=lower_meta,
             deterministic=deterministic,
+            baseline_kind=baseline_kind,
         )
         next_state, out = sim_step(
             step_key,
@@ -879,9 +958,9 @@ def _eval_l0_combat_rollout_jit(
             loaded_reload_ticks=carry.loaded_reload_ticks + loaded_reload_ctrl.astype(jnp.float32),
             no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
         )
-        return next_carry, None
+        return next_carry
 
-    final_carry, _ = jax.lax.scan(_body, init_carry, tick_keys)
+    final_carry = jax.lax.fori_loop(jnp.int32(0), max_ticks, _body, init_carry)
     return _ExamBatchOut(
         won=final_carry.won.astype(jnp.float32),
         total_reward=final_carry.total_reward,
@@ -975,6 +1054,7 @@ def evaluate_l0_combat_on_map(
         lower_meta = None
 
     key = jax.random.PRNGKey(int(cfg.seed))
+    is_baseline = mode != "policy"
     batch_out = _eval_l0_combat_rollout_jit(
         key,
         map_spec.tables,
@@ -984,29 +1064,30 @@ def evaluate_l0_combat_on_map(
         lower_obs_norm=lower_obs_norm,
         config=map_spec.config,
         rules=map_spec.rules,
-        mode=mode,
+        mode="baseline" if is_baseline else mode,
         episodes_per_map=cfg.episodes_per_map,
-        max_ticks=int(max_ticks),
+        max_ticks=jnp.int32(max_ticks),
         controlled_agent=controlled_agent,
-        lo=lo,
-        hi=hi,
-        aim_jitter_deg=float(aim_jitter_deg),
-        enemy_spawn_jitter=float(enemy_spawn_jitter),
+        lo=jnp.float32(lo),
+        hi=jnp.float32(hi),
+        aim_jitter_deg=jnp.float32(aim_jitter_deg),
+        enemy_spawn_jitter=jnp.float32(enemy_spawn_jitter),
         num_allies=num_allies,
         num_enemies=num_enemies,
-        off_axis_prob=float(off_axis_prob),
-        occluded_prob=float(occluded_prob),
-        low_ammo_prob=float(low_ammo_prob),
-        long_range_prob=float(long_range_prob),
-        pitch_stop_prob=float(pitch_stop_prob),
-        damage_reward_scale=float(damage_reward_scale),
-        kill_reward=float(kill_reward),
-        death_penalty=float(death_penalty),
-        team_damage_penalty=float(team_damage_penalty),
-        team_kill_penalty=float(team_kill_penalty),
+        off_axis_prob=jnp.float32(off_axis_prob),
+        occluded_prob=jnp.float32(occluded_prob),
+        low_ammo_prob=jnp.float32(low_ammo_prob),
+        long_range_prob=jnp.float32(long_range_prob),
+        pitch_stop_prob=jnp.float32(pitch_stop_prob),
+        damage_reward_scale=jnp.float32(damage_reward_scale),
+        kill_reward=jnp.float32(kill_reward),
+        death_penalty=jnp.float32(death_penalty),
+        team_damage_penalty=jnp.float32(team_damage_penalty),
+        team_kill_penalty=jnp.float32(team_kill_penalty),
         policy_meta=policy_meta,
         lower_meta=lower_meta,
-        deterministic=cfg.deterministic,
+        deterministic=True if is_baseline else cfg.deterministic,
+        baseline_kind=jnp.int32(_BASELINE_KIND_MAP[mode]) if is_baseline else None,
     )
 
     return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)

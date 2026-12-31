@@ -80,6 +80,7 @@ from mapgen.sim.core.step_obs import (
     GUNSHOT_SUPPRESSED_SCALE,
     HEARING_OBS_DIM,
     L0_CONSTANT_FLAG_OBS_INDICES,
+    LEGACY_OBS_LAYOUT_VERSION,
     MACRO_OBS_DIM,
     OBJECTIVE_OBS_DIM,
     OBS_FLAG_MIN_STD,
@@ -87,6 +88,7 @@ from mapgen.sim.core.step_obs import (
     OBS_LAYOUT_VERSION,
     OBS_RAY_CROUCH_MIN_STD,
     OBS_THROW_BUSY_IDX,
+    ORDNANCE_STOCK_OBS_DIM,
     TACTICAL_OBS_DIM,
     TEAMMATE_OBS_DIM,
     TEAMMATE_OBS_K,
@@ -348,7 +350,7 @@ def sim_step(
     config: SimConfig,
     *,
     rules: ObjectiveRules | None = None,
-    max_ticks: int | None = None,
+    max_ticks: int | jax.Array | None = None,
     extensions: tuple[PluginExtensionSpec, ...] = (),
 ) -> tuple[SimState, StepOut]:
     """Advance all parallel lanes by one fused tick and return ``(next_state, StepOut)``.
@@ -400,7 +402,9 @@ def sim_step(
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
-    combat_action, will_start_throw = _mask_fire_on_throw_start(agents_moved, action, config)
+    combat_action, will_start_throw = _mask_fire_on_throw_start(
+        agents_moved, action, config, pickups=state.pickups, enforce_all_stocks=True
+    )
     combat_out = step_ballistics(
         k_ball,
         agents_moved,
@@ -436,6 +440,8 @@ def sim_step(
         decay_timers=False,
         stage_idx=state.objectives.stage,
         attacking_team=active_rules.attacking_team,
+        pickups=state.pickups,
+        enforce_all_stocks=True,
     )
 
     # 4a. Optional plugin damage and death hooks (zero overhead when extensions is empty).
@@ -481,7 +487,9 @@ def sim_step(
     )
 
     # 5b. Optional ground item pickups and per-episode pickup-order tracking.
-    agents_post_pickup, next_pickups, pickup_out = _step_optional_pickups(obj_out.agents, state.pickups, action.pickup)
+    agents_post_pickup, next_pickups, pickup_out = _step_optional_pickups(
+        obj_out.agents, state.pickups if expl_out.pickups is None else expl_out.pickups, action.pickup
+    )
 
     # 5c. Optional weapon light, laser, and NVG toggles (alive agents only).
     next_gear: GearToggleState | None = (
@@ -595,7 +603,9 @@ def make_sim_env(
     ``make_jitted_rollout(..., donate_carry=True)``.
     """
     resolved_batch = _resolve_batch_size(tables, batch_size)
-    active_rules, resolved_max = _resolve_rules_and_max_ticks(rules, max_ticks)
+    active_rules, resolved_max_raw = _resolve_rules_and_max_ticks(rules, max_ticks)
+    assert isinstance(resolved_max_raw, int)
+    resolved_max = resolved_max_raw
     num_agents = config.caps.agents
 
     spec = EnvSpec(
@@ -636,6 +646,7 @@ __all__ = [
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
     "L0_CONSTANT_FLAG_OBS_INDICES",
+    "LEGACY_OBS_LAYOUT_VERSION",
     "MACRO_OBS_DIM",
     "OBJECTIVE_OBS_DIM",
     "OBS_FLAG_MIN_STD",
@@ -643,6 +654,7 @@ __all__ = [
     "OBS_LAYOUT_VERSION",
     "OBS_RAY_CROUCH_MIN_STD",
     "OBS_THROW_BUSY_IDX",
+    "ORDNANCE_STOCK_OBS_DIM",
     "TACTICAL_OBS_DIM",
     "TEAMMATE_OBS_DIM",
     "TEAMMATE_OBS_K",

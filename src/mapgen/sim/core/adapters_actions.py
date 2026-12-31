@@ -20,8 +20,16 @@ from mapgen.sim.core.adapters_obs import (
 )
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.explosives import (
+    DEFAULT_C4_THROW_SPEED,
+    DEFAULT_GL_LAUNCH_SPEED,
+    DEFAULT_ROCKET_START_SPEED,
+    NUM_ORD_KINDS,
+    ORD_C4,
     ORD_FRAG,
+    ORD_GL_40MM,
+    ORD_GL_40MM_SMOKE,
     ORD_NONE,
+    ORD_ROCKET,
     OrdnanceAction,
     view_throw_velocity,
 )
@@ -39,7 +47,13 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step_actions import SimAction
 from mapgen.sim.env_contract import PRNGKey
 
-# Flat continuous action vector width in [-1.0, 1.0]:
+# Action layout version written to checkpoint meta.json:
+#   1: legacy 16-dim flat / 6-dim L1
+#   2: 25-dim flat (0..15 unchanged, 16..24 9-way ordnance) / 14-dim L1 (5..13 9-way utility_kind)
+ACTION_LAYOUT_VERSION: Final[int] = 2
+LEGACY_ACTION_LAYOUT_VERSION: Final[int] = 1
+
+# Flat action vector width:
 #   0: move_x           [-1, 1] -> lateral/forward input x
 #   1: move_y           [-1, 1] -> lateral/forward input y
 #   2: yaw_delta        [-1, 1] -> scaled by MAX_YAW_DELTA_DEG
@@ -52,11 +66,15 @@ from mapgen.sim.env_contract import PRNGKey
 #   9: fire             > 0.0 -> True
 #  10: reload           > 0.0 -> True
 #  11: sights_up        > 0.0 -> True
-#  12: throw_frag       > 0.5 -> ORD_FRAG along the agent's 3D view direction (yaw, pitch)
+#  12: throw_frag       legacy frag trigger (used only when 16..24 is all-equal/unset)
 #  13: detonate_c4      > 0.5 -> True
 #  14: switch_slot      < -1/3 slot 0 (primary), > 1/3 slot 1 (secondary), else -1 (keep)
 #  15: siderail_on      > 0.0 -> True (shared flashlight/laser siderail toggle; gated by has_light/has_laser)
-FLAT_ACTION_DIM: Final = 16
+#  16..24: ordnance     9-way mutually-exclusive categorical choice (argmax -> ORD_NONE=0 .. ORD_GL_40MM_SMOKE=8)
+FLAT_ORDNANCE_SLICE: Final[tuple[int, int]] = (16, 16 + NUM_ORD_KINDS)
+FLAT_ACTION_DIM: Final = 16 + NUM_ORD_KINDS
+LEGACY_FLAT_ACTION_DIM: Final = 16
+LEGACY_PICKUP_ACTION_DIM: Final = LEGACY_FLAT_ACTION_DIM + 1
 
 # Scaling constants for continuous view deltas and discrete action thresholds.
 MAX_YAW_DELTA_DEG: Final = 15.0
@@ -72,20 +90,43 @@ PICKUP_ACTION_DIM: Final = FLAT_ACTION_DIM + 1
 # Binary trigger indices in FLAT_ACTION_DIM that use independent Bernoulli (sigmoid) heads
 # under the hybrid_bernoulli action distribution:
 #   6: sprint, 7: jump, 8: slide, 9: fire, 10: reload, 11: sights_up,
-#  12: throw_frag, 13: detonate_c4, 15: siderail_on.
+#  12: throw_frag (legacy), 13: detonate_c4, 15: siderail_on.
 FLAT_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = (6, 7, 8, 9, 10, 11, 12, 13, 15)
+# Mutually-exclusive categorical slice(s) in FLAT_ACTION_DIM: 9-way ordnance choice [16:25].
+FLAT_CATEGORICAL_ACTION_SLICES: Final[tuple[tuple[int, int], ...]] = (FLAT_ORDNANCE_SLICE,)
+
+
+def decode_flat_ordnance_kind(flat_action: jax.Array) -> jax.Array:
+    """Decode the 9-way ordnance slice ``[..., 16:25]`` (with slot-12 fallback) into ``0..8``."""
+    start, end = FLAT_ORDNANCE_SLICE
+    ord_slice = flat_action[..., start:end].astype(jnp.float32)
+    has_cat = jnp.max(ord_slice, axis=-1) > jnp.min(ord_slice, axis=-1)
+    cat_kind = jnp.argmax(ord_slice, axis=-1).astype(jnp.int8)
+    legacy_kind = jnp.where(
+        flat_action[..., 12].astype(jnp.float32) > jnp.float32(_THROW_THRESHOLD),
+        jnp.int8(ORD_FRAG),
+        jnp.int8(ORD_NONE),
+    )
+    return jnp.where(has_cat, cat_kind, legacy_kind).astype(jnp.int8)
 
 
 def flat_binary_action_indices(action_dim: int = FLAT_ACTION_DIM) -> tuple[int, ...]:
     """Return sorted binary trigger channel indices for a flat bot action vector of width ``action_dim``.
 
     Includes :data:`FLAT_BINARY_ACTION_INDICES` plus any appended binary trigger channels
-    (such as pickup trigger at index 16 or gear toggles).
+    (such as pickup trigger at index 25 or gear toggles; indices 16..24 are the 9-way ordnance choice).
     """
     if action_dim < FLAT_ACTION_DIM:
         raise ValueError(f"action_dim must be >= {FLAT_ACTION_DIM}, got {action_dim}")
     extra = tuple(range(FLAT_ACTION_DIM, action_dim))
     return FLAT_BINARY_ACTION_INDICES + extra
+
+
+def flat_categorical_action_slices(action_dim: int = FLAT_ACTION_DIM) -> tuple[tuple[int, int], ...]:
+    """Return categorical head slices for a flat bot action vector of width ``action_dim``."""
+    if action_dim < FLAT_ACTION_DIM:
+        raise ValueError(f"action_dim must be >= {FLAT_ACTION_DIM}, got {action_dim}")
+    return FLAT_CATEGORICAL_ACTION_SLICES
 
 
 class _StrideCarry(NamedTuple):
@@ -150,6 +191,49 @@ class ThrowPolicyFn(Protocol):
     ) -> OrdnanceAction: ...
 
 
+def _decode_flat_throw_vel(
+    throw_kind_one: jax.Array,
+    slot_mask: jax.Array,
+    *,
+    batch_size: int,
+    num_agents: int,
+    yaw_deg: jax.Array | None,
+    pitch_deg: jax.Array | None,
+) -> jax.Array:
+    """Compute per-kind 3D launch velocity grid when view angles are provided, else zeros."""
+    if yaw_deg is None and pitch_deg is None:
+        return jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32)
+    yaw_arr = (
+        jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
+        if yaw_deg is None
+        else jnp.broadcast_to(jnp.asarray(yaw_deg, dtype=jnp.float32), (batch_size, num_agents))
+    )
+    pitch_arr = (
+        jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
+        if pitch_deg is None
+        else jnp.broadcast_to(jnp.asarray(pitch_deg, dtype=jnp.float32), (batch_size, num_agents))
+    )
+    hand_vel = view_throw_velocity(yaw_arr, pitch_arr)
+    c4_vel = view_throw_velocity(yaw_arr, pitch_arr, speed=DEFAULT_C4_THROW_SPEED)
+    gl_vel = view_throw_velocity(yaw_arr, pitch_arr, speed=DEFAULT_GL_LAUNCH_SPEED)
+    rocket_vel = view_throw_velocity(yaw_arr, pitch_arr, speed=DEFAULT_ROCKET_START_SPEED)
+    kind_ba = throw_kind_one[:, None]
+    is_gl = (kind_ba == jnp.int8(ORD_GL_40MM)) | (kind_ba == jnp.int8(ORD_GL_40MM_SMOKE))
+    is_rocket = kind_ba == jnp.int8(ORD_ROCKET)
+    is_c4 = kind_ba == jnp.int8(ORD_C4)
+    view_vel = jnp.where(
+        is_gl[..., None],
+        gl_vel,
+        jnp.where(is_rocket[..., None], rocket_vel, jnp.where(is_c4[..., None], c4_vel, hand_vel)),
+    )
+    throw_on = throw_kind_one > jnp.int8(ORD_NONE)
+    return jnp.where(
+        (slot_mask & throw_on[:, None])[..., None],
+        view_vel,
+        jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
+    )
+
+
 def decode_flat_action(
     flat_action: jax.Array,
     batch_size: int,
@@ -207,27 +291,15 @@ def decode_flat_action(
     fire_one = act[:, 9] > jnp.float32(0.0)
     reload_one = act[:, 10] > jnp.float32(0.0)
     sights_one = act[:, 11] > jnp.float32(0.0)
-    throw_on = act[:, 12] > jnp.float32(_THROW_THRESHOLD)
-    throw_kind_one = jnp.where(throw_on, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE))
-    if yaw_deg is not None or pitch_deg is not None:
-        yaw_arr = (
-            jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
-            if yaw_deg is None
-            else jnp.broadcast_to(jnp.asarray(yaw_deg, dtype=jnp.float32), (batch_size, num_agents))
-        )
-        pitch_arr = (
-            jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
-            if pitch_deg is None
-            else jnp.broadcast_to(jnp.asarray(pitch_deg, dtype=jnp.float32), (batch_size, num_agents))
-        )
-        view_vel = view_throw_velocity(yaw_arr, pitch_arr)
-        throw_vel_grid = jnp.where(
-            (slot_mask & throw_on[:, None])[..., None],
-            view_vel,
-            jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
-        )
-    else:
-        throw_vel_grid = jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32)
+    throw_kind_one = decode_flat_ordnance_kind(act)
+    throw_vel_grid = _decode_flat_throw_vel(
+        throw_kind_one,
+        slot_mask,
+        batch_size=batch_size,
+        num_agents=num_agents,
+        yaw_deg=yaw_deg,
+        pitch_deg=pitch_deg,
+    )
     detonate_one = act[:, 13] > jnp.float32(_THROW_THRESHOLD)
     switch_raw = act[:, 14]
     switch_one = jnp.where(
@@ -301,7 +373,6 @@ def decode_per_agent_flat_actions(
         jnp.int8(-1),
         jnp.where(lean_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(0)),
     )
-    throw_on = act[..., 12] > jnp.float32(_THROW_THRESHOLD)
     switch_raw = act[..., 14]
     switch_slot = jnp.where(
         switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
@@ -326,7 +397,7 @@ def decode_per_agent_flat_actions(
         aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
     )
     ordnance = OrdnanceAction(
-        throw_kind=jnp.where(throw_on, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)),
+        throw_kind=decode_flat_ordnance_kind(act),
         throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
         detonate_c4=act[..., 13] > jnp.float32(_THROW_THRESHOLD),
     )

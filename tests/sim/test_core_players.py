@@ -293,8 +293,8 @@ def test_a_level_1_model_directs_its_level_0_model(
         tmp_path / "latest",
         {**extra, "lower_checkpoint": "/runs/level0/latest"},
         sizes=(base_obs_width, L1_ACTION_DIM),
-        # Every output high: a directive that is on and asks for a throw.
-        bias=3.0,
+        # Active directive that asks for ORD_FRAG (ORD_NONE logit at index 5 suppressed).
+        bias=jnp.full((L1_ACTION_DIM,), 3.0, dtype=jnp.float32).at[5].set(-3.0),
     )
     # Another length of the round: the level-0 model reads compact L0 obs plus L1 directive suffix.
     save_model(

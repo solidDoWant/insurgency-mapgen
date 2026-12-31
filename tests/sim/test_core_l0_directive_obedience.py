@@ -7,7 +7,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
 from mapgen.sim.core.ballistics import RELOAD_NONE
 from mapgen.sim.core.checkpoint import load_core_policy
 from mapgen.sim.core.exams import (
@@ -19,25 +19,48 @@ from mapgen.sim.core.exams import (
     _empty_reload_and_dry_fire_shaping,
     evaluate_l0_directive_on_map,
 )
+from mapgen.sim.core.explosives import (
+    DEFAULT_C4_THROW_SPEED,
+    NUM_ORD_KINDS,
+    ORD_C4,
+    ORD_FLASH,
+    ORD_FRAG,
+    ORD_GL_40MM,
+    ORD_NONE,
+    ORD_SMOKE,
+    PRONE_C4_THROW_SPEED,
+    OrdnanceAction,
+    ordnance_action_mask,
+    step_explosives,
+)
 from mapgen.sim.core.hierarchy import (
     _DIRECTIVE_UNCOMMANDED_THROW_PENALTY,
     _DIRECTIVE_UTILITY_THROW_REWARD,
+    _DIRECTIVE_WRONG_UTILITY_PENALTY,
     _NO_VIS_EXTREME_PITCH_PENALTY,
     L1Directive,
     _directive_obedience_shaping,
+    _directive_utility_obedience_term,
+    detect_deployed_ordnance_kind,
     empty_l1_directive,
 )
 from mapgen.sim.core.state import (
+    STANCE_PRONE,
     TEAM_INSURGENT,
     TEAM_SECURITY,
+    UNDERBARREL_M203_HE,
+    UNDERBARREL_NONE,
     BucketCaps,
+    SimConfig,
     init_empty_state,
+    init_pickup_state,
 )
 from mapgen.sim.core.train_runner import (
     CoreTrainConfig,
     default_training_map_spec,
     train_level0_core,
 )
+from mapgen.sim.rl_dist import categorical_mode, categorical_sample
 
 
 def test_directive_obedience_shaping_rewards_progress_and_penalizes_pitch_and_stuck() -> None:
@@ -60,6 +83,7 @@ def test_directive_obedience_shaping_rewards_progress_and_penalizes_pitch_and_st
         watch_yaw=jnp.zeros((2, 4), dtype=jnp.float32),
         urgency=jnp.ones((2, 4), dtype=jnp.float32),
         utility_intent=jnp.zeros((2, 4), dtype=jnp.bool_),
+        utility_kind=jnp.zeros((2, 4), dtype=jnp.int8),
     )
     # Lane 0 moves 20u toward target with level pitch and 200 u/s; lane 1 moves away, stares at floor, and is stuck.
     next_pos = agents.pos.at[0, 0, 0].set(20.0).at[1, 0, 0].set(-20.0)
@@ -174,14 +198,16 @@ def test_smooth_no_vis_pitch_penalty_in_l0_combat_shaping() -> None:
 
 def test_evaluate_l0_directive_on_map_reports_progress_and_stuck_walk(tmp_path: Path) -> None:
     """evaluate_l0_directive_on_map evaluates a goal-conditioned L0 policy with fixed objective directives."""
-    map_spec = default_training_map_spec()
+    map_spec = default_training_map_spec(num_agents=4, num_rays=16)
     cfg = CoreTrainConfig(
         iterations=1,
-        batch_size=4,
-        horizon=8,
+        batch_size=2,
+        horizon=4,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
+        num_agents=4,
+        num_rays=16,
         checkpoint_every=1,
         include_l1_directive=True,
         seed=7,
@@ -246,6 +272,7 @@ def test_directive_obedience_shaping_utility_intent_frag_throw() -> None:
         watch_yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
         urgency=jnp.ones((batch_size, 2), dtype=jnp.float32),
         utility_intent=util_intent,
+        utility_kind=jnp.where(util_intent, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)),
     )
     action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
 
@@ -257,3 +284,208 @@ def test_directive_obedience_shaping_utility_intent_frag_throw() -> None:
     assert abs(vals[3] - 0.5 * _DIRECTIVE_UNCOMMANDED_THROW_PENALTY) < 1e-6
     assert vals[4] == 0.0
     assert vals[5] == 0.0
+
+
+def test_typed_utility_obedience_exact_wrong_uncommanded_and_once_per_directive() -> None:
+    """Typed obedience rewards exact match once per directive, penalizing wrong kind (-0.08) and uncommanded (-0.05)."""
+    batch_size = 5
+    caps = BucketCaps(agents=2, areas=2, rays=0)
+    base = init_empty_state(jax.random.PRNGKey(11), batch_size=batch_size, caps=caps)
+    teams = jnp.broadcast_to(jnp.asarray([TEAM_SECURITY, TEAM_INSURGENT], dtype=jnp.int8), (batch_size, 2))
+    sight = jnp.zeros((batch_size, 2, 2), dtype=jnp.bool_).at[:, 0, 1].set(True)
+    pickups_prev = init_pickup_state(batch_size, caps)
+    gstock_prev = (
+        pickups_prev.grenade_stock.at[0, 0, ORD_SMOKE]
+        .set(1)
+        .at[1, 0, ORD_FRAG]
+        .set(1)
+        .at[2, 0, ORD_FLASH]
+        .set(1)
+        .at[4, 0, ORD_SMOKE]
+        .set(2)
+    )
+    gstock_next = (
+        gstock_prev.at[0, 0, ORD_SMOKE]
+        .set(0)
+        .at[1, 0, ORD_FRAG]
+        .set(0)
+        .at[2, 0, ORD_FLASH]
+        .set(0)
+        .at[4, 0, ORD_SMOKE]
+        .set(1)
+    )
+    weapon_prev = base.agents.weapon._replace(
+        underbarrel_kind=jnp.zeros((batch_size, 2), dtype=jnp.int8).at[3, 0].set(jnp.int8(UNDERBARREL_M203_HE)),
+        underbarrel_ammo=jnp.zeros((batch_size, 2), dtype=jnp.int16).at[3, 0].set(jnp.int16(2)),
+    )
+    weapon_next = weapon_prev._replace(
+        underbarrel_ammo=weapon_prev.underbarrel_ammo.at[3, 0].set(jnp.int16(1)),
+    )
+    agents_prev = base.agents._replace(
+        alive=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        team=teams,
+        pos=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        vel=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        pitch=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        frag_stock=jnp.zeros((batch_size, 2), dtype=jnp.int16).at[1, 0].set(1),
+        weapon=weapon_prev,
+    )
+    agents_next = agents_prev._replace(
+        frag_stock=jnp.zeros((batch_size, 2), dtype=jnp.int16),
+        weapon=weapon_next,
+    )
+    prev_state = base._replace(
+        agents=agents_prev,
+        perception=base.perception._replace(sight_matrix=sight),
+        pickups=pickups_prev._replace(grenade_stock=gstock_prev),
+    )
+    next_state = prev_state._replace(
+        agents=agents_next,
+        pickups=pickups_prev._replace(grenade_stock=gstock_next),
+    )
+    # Lane 0: ordered SMOKE, deployed SMOKE -> +0.25
+    # Lane 1: ordered SMOKE, deployed FRAG -> -0.08 (wrong kind)
+    # Lane 2: ordered NONE, deployed FLASH -> -0.05 (uncommanded)
+    # Lane 3: ordered GL_40MM, fired M203 HE -> +0.25
+    # Lane 4: ordered SMOKE, deployed SMOKE, already_fulfilled=True -> 0.0
+    req_kinds = jnp.asarray([ORD_SMOKE, ORD_SMOKE, ORD_NONE, ORD_GL_40MM, ORD_SMOKE], dtype=jnp.int8)
+    util_kind = jnp.zeros((batch_size, 2), dtype=jnp.int8).at[:, 0].set(req_kinds)
+    directive = L1Directive(
+        has_directive=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        target_xy=jnp.broadcast_to(jnp.asarray([500.0, 0.0], dtype=jnp.float32), (batch_size, 2, 2)),
+        watch_yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        urgency=jnp.ones((batch_size, 2), dtype=jnp.float32),
+        utility_intent=util_kind > jnp.int8(ORD_NONE),
+        utility_kind=util_kind,
+    )
+    fulfilled = jnp.asarray([False, False, False, False, True], dtype=jnp.bool_)
+    action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+
+    rew = _directive_obedience_shaping(
+        prev_state,
+        next_state,
+        directive,
+        action,
+        controlled_agent=0,
+        scale=1.0,
+        already_fulfilled=fulfilled,
+    )
+    vals = [float(v) for v in jax.device_get(rew)]
+    assert abs(vals[0] - _DIRECTIVE_UTILITY_THROW_REWARD) < 1e-6
+    assert abs(vals[1] - _DIRECTIVE_WRONG_UTILITY_PENALTY) < 1e-6
+    assert abs(vals[2] - _DIRECTIVE_UNCOMMANDED_THROW_PENALTY) < 1e-6
+    assert abs(vals[3] - _DIRECTIVE_UTILITY_THROW_REWARD) < 1e-6
+    assert vals[4] == 0.0
+
+
+def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
+    """C4 launches at 400 u/s (350 prone), and stock mask blocks uncarried items and duplicate active C4."""
+    caps = BucketCaps(agents=2, areas=2, rays=0, ordnance=4)
+    state = init_empty_state(jax.random.PRNGKey(21), batch_size=2, caps=caps)
+    pickups = init_pickup_state(2, caps)
+    pickups = pickups._replace(
+        grenade_stock=pickups.grenade_stock.at[:, 0, ORD_C4].set(1).at[0, 0, ORD_SMOKE].set(1),
+    )
+    agents = state.agents._replace(
+        alive=jnp.ones((2, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((2, 2), dtype=jnp.bool_),
+        team=jnp.full((2, 2), jnp.int8(TEAM_SECURITY), dtype=jnp.int8),
+        stance=jnp.zeros((2, 2), dtype=jnp.int8).at[1, 0].set(jnp.int8(STANCE_PRONE)),
+        yaw=jnp.zeros((2, 2), dtype=jnp.float32),
+        pitch=jnp.zeros((2, 2), dtype=jnp.float32),
+        frag_stock=jnp.zeros((2, 2), dtype=jnp.int16),
+        ordnance_stock=jnp.zeros((2, 2, NUM_ORD_KINDS), dtype=jnp.int16),
+    )
+    # Stock mask: lane 0 carries SMOKE + C4; lane 1 carries only C4; ORD_NONE always allowed.
+    mask0 = ordnance_action_mask(agents, pickups, state.world)
+    assert bool(mask0[0, 0, ORD_NONE])
+    assert bool(mask0[0, 0, ORD_SMOKE])
+    assert bool(mask0[0, 0, ORD_C4])
+    assert not bool(mask0[0, 0, ORD_FRAG])
+    assert not bool(mask0[1, 0, ORD_SMOKE])
+
+    # Masked categorical mode & sample never pick uncarried kinds even with huge logits.
+    logits = jnp.full((2, NUM_ORD_KINDS), -10.0, dtype=jnp.float32).at[:, ORD_FRAG].set(50.0).at[:, ORD_C4].set(1.0)
+    mode_oh = categorical_mode(logits, mask=mask0[:, 0, :])
+    assert int(jnp.argmax(mode_oh[0])) == ORD_C4
+    assert int(jnp.argmax(mode_oh[1])) == ORD_C4
+    samp_oh, _ = categorical_sample(jax.random.PRNGKey(22), logits, mask=mask0[:, 0, :])
+    assert bool(mask0[0, 0, int(jnp.argmax(samp_oh[0]))])
+
+    # Decode C4 throw from flat action [16 + ORD_C4] and verify 400 u/s (stand) / 350 u/s (prone).
+    flat = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 16 + ORD_C4].set(1.0)
+    decoded = decode_flat_action(
+        flat,
+        2,
+        2,
+        controlled_agent=0,
+        yaw_deg=jnp.float32(0.0),
+        pitch_deg=jnp.float32(0.0),
+    )
+    assert int(decoded.ordnance.throw_kind[0, 0]) == ORD_C4
+    assert abs(float(jnp.linalg.norm(decoded.ordnance.throw_vel[0, 0])) - DEFAULT_C4_THROW_SPEED) < 1e-3
+
+    # Step explosives with zero throw_vel so step_explosives computes stance-aware C4 speed & decrements stock.
+    map_spec = default_training_map_spec(num_agents=2, num_rays=0, enable_rays=False)
+    ord_act = OrdnanceAction(
+        throw_kind=jnp.zeros((2, 2), dtype=jnp.int8).at[:, 0].set(jnp.int8(ORD_C4)),
+        throw_vel=jnp.zeros((2, 2, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((2, 2), dtype=jnp.bool_),
+    )
+    expl_out = step_explosives(
+        jax.random.PRNGKey(23),
+        agents,
+        state.perception,
+        state.world,
+        ord_act,
+        map_spec.tables,
+        SimConfig(caps=caps, enable_explosives=True),
+        pickups=pickups,
+    )
+    assert expl_out.pickups is not None
+    assert int(expl_out.pickups.grenade_stock[0, 0, ORD_C4]) == 0
+    assert int(expl_out.pickups.grenade_stock[1, 0, ORD_C4]) == 0
+    # Active C4 in world blocks a second C4 in ordnance_action_mask even if agent still had C4 stock.
+    still_has_c4 = pickups._replace(grenade_stock=pickups.grenade_stock.at[:, 0, ORD_C4].set(1))
+    mask_with_active_c4 = ordnance_action_mask(expl_out.agents, still_has_c4, expl_out.world)
+    assert not bool(mask_with_active_c4[0, 0, ORD_C4])
+    # Verify standing C4 speed (~400 u/s) > prone C4 speed (~350 u/s).
+    v_stand = float(jnp.linalg.norm(expl_out.world.ordnance_vel[0, 0, :2]))
+    v_prone = float(jnp.linalg.norm(expl_out.world.ordnance_vel[1, 0, :2]))
+    assert abs(v_stand - DEFAULT_C4_THROW_SPEED) < 5.0
+    assert abs(v_prone - PRONE_C4_THROW_SPEED) < 5.0
+
+    # Pitch-down feet-throw guard: throwing while looking straight down (-70 deg) yields 0.0 reward.
+    feet_rew = _directive_utility_obedience_term(
+        jnp.array([ORD_FRAG], dtype=jnp.int8),
+        next_pos_xy=jnp.array([[0.0, 0.0]], dtype=jnp.float32),
+        next_yaw=jnp.array([0.0], dtype=jnp.float32),
+        has_dir=jnp.array([True], dtype=jnp.bool_),
+        target_xy=jnp.array([[200.0, 0.0]], dtype=jnp.float32),
+        utility_kind=jnp.array([ORD_FRAG], dtype=jnp.int8),
+        next_pitch=jnp.array([-70.0], dtype=jnp.float32),
+    )
+    assert float(feet_rew[0]) == 0.0
+
+    # Dropping a loaded M203 on weapon swap must NOT be counted as a 40mm launch.
+    prev_m203 = state._replace(
+        agents=agents._replace(
+            weapon=agents.weapon._replace(
+                weapon_id=jnp.full((2, 2), jnp.int32(3), dtype=jnp.int32),
+                underbarrel_kind=jnp.full((2, 2), jnp.int8(UNDERBARREL_M203_HE), dtype=jnp.int8),
+                underbarrel_ammo=jnp.full((2, 2), jnp.int16(2), dtype=jnp.int16),
+            )
+        )
+    )
+    next_dropped = prev_m203._replace(
+        agents=prev_m203.agents._replace(
+            weapon=prev_m203.agents.weapon._replace(
+                weapon_id=jnp.full((2, 2), jnp.int32(5), dtype=jnp.int32),
+                underbarrel_kind=jnp.full((2, 2), jnp.int8(UNDERBARREL_NONE), dtype=jnp.int8),
+                underbarrel_ammo=jnp.zeros((2, 2), dtype=jnp.int16),
+            )
+        )
+    )
+    assert int(detect_deployed_ordnance_kind(prev_m203, next_dropped)[0, 0]) == ORD_NONE

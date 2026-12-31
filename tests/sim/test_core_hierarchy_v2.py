@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import jax
@@ -12,7 +13,7 @@ import numpy as np
 import optax
 import pytest
 
-from mapgen.build.core_policy import CoreModelError, load_core_model
+from mapgen.build.core_policy import CoreModelError, load_core_model, takes_directive
 from mapgen.sim.core import (
     COMMANDER_ACTION_DIM,
     FLAT_ACTION_DIM,
@@ -48,7 +49,7 @@ from mapgen.sim.core import (
 )
 from mapgen.sim.core.hierarchy import eval_frozen_policy_single
 from mapgen.sim.core.state import BucketCaps
-from mapgen.sim.core.step import sim_reset
+from mapgen.sim.core.step import LEGACY_OBS_LAYOUT_VERSION, sim_reset
 
 
 def _make_agents_proxy(pos_xy: jax.Array, yaw: jax.Array) -> Any:
@@ -65,11 +66,11 @@ def _make_agents_proxy(pos_xy: jax.Array, yaw: jax.Array) -> Any:
 def test_hierarchy_constants_and_checkpoint_version_validation(tmp_path: Path) -> None:
     """Constants match v2 layout, checkpoints record hierarchy_version=2, and mismatched versions are refused."""
     assert HIERARCHY_VERSION == 2
-    assert L1_ACTION_DIM == 6
-    assert L1_DIRECTIVE_DIM == 8
+    assert L1_ACTION_DIM == 13
+    assert L1_DIRECTIVE_DIM == 14
     assert L2_ORDER_DIM == 10
     assert l0_directive_obs_dim(BucketCaps(rays=32)) == l0_obs_dim(BucketCaps(rays=32)) + L1_DIRECTIVE_DIM
-    assert l0_directive_obs_dim(BucketCaps(rays=32)) == 202
+    assert l0_directive_obs_dim(BucketCaps(rays=32)) == 215
     assert l1_order_obs_dim(BucketCaps(rays=32)) == obs_dim(BucketCaps(rays=32)) + L2_ORDER_DIM
 
     map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
@@ -92,6 +93,7 @@ def test_hierarchy_constants_and_checkpoint_version_validation(tmp_path: Path) -
     assert l0_res.checkpoint_path is not None
     meta = json.loads((l0_res.checkpoint_path / "meta.json").read_text(encoding="utf-8"))
     assert meta["extra_meta"]["hierarchy_version"] == 2
+    assert meta["extra_meta"]["action_layout_version"] == 2
     assert meta["obs_dim"] == l0_directive_obs_dim(map_spec.config.caps)
     assert meta["action_dim"] == FLAT_ACTION_DIM
 
@@ -100,6 +102,17 @@ def test_hierarchy_constants_and_checkpoint_version_validation(tmp_path: Path) -
     bad_pol = l0_pol._replace(meta={**l0_pol.meta, "extra_meta": {**l0_pol.meta["extra_meta"], "hierarchy_version": 1}})
     with pytest.raises(ValueError, match="hierarchy_version"):
         validate_lower_policy_obs_dim(bad_pol, map_spec.config.caps)
+
+    # Legacy v5 checkpoints (obs_layout_version=5) validate cleanly by version, including v5+pickup+directive (209).
+    caps32 = BucketCaps(rays=32)
+    l0_v6_32 = l0_obs_dim(caps32)  # 201
+    for v5_dim, expect_dir in ((194, False), (201, False), (202, True), (209, True)):
+        v5_pol = l0_pol._replace(
+            meta={**l0_pol.meta, "obs_dim": v5_dim, "extra_meta": {"obs_layout_version": LEGACY_OBS_LAYOUT_VERSION}}
+        )
+        assert validate_lower_policy_obs_dim(v5_pol, caps32) == v5_dim
+        stub_model = SimpleNamespace(policy=v5_pol, level="level0", rays=32)
+        assert takes_directive(stub_model, l0_v6_32) is expect_dir  # ty: ignore[invalid-argument-type]
 
     # Also rejected by live puppet loader load_core_model.
     meta_path = l0_res.checkpoint_path / "meta.json"
@@ -116,34 +129,37 @@ def test_world_anchored_l1_directive_reprojection_on_turn() -> None:
     yaw0 = jnp.array([[0.0]], dtype=jnp.float32)
     agents0 = _make_agents_proxy(pos0, yaw0)
 
-    # L1 issues: active, move_fwd=+0.5 (+512 along +X), move_right=0, watch_yaw_delta=0 (watch +X), urgency=0.5, util=1.
-    l1_act = jnp.array([[[1.0, 0.5, 0.0, 0.0, 0.0, 1.0]]], dtype=jnp.float32)
+    # L1 issues: move_fwd=+0.5 (+512 along +X), move_right=0, watch_yaw_delta=0 (watch +X), urgency=0.5 (raw=0.0),
+    # utility_kind=ORD_FRAG (index 4+1=5 in 9-way slice [4:13]).
+    l1_act = jnp.zeros((1, 1, L1_ACTION_DIM), dtype=jnp.float32).at[0, 0, 0].set(0.5).at[0, 0, 5].set(1.0)
     directive = decode_l1_directive(l1_act, agents0)
     assert bool(directive.has_directive[0, 0])
     np.testing.assert_allclose(np.asarray(directive.target_xy[0, 0]), [100.0 + 0.5 * L1_TARGET_SCALE, 200.0], atol=1e-4)
     np.testing.assert_allclose(float(directive.watch_yaw[0, 0]), 0.0, atol=1e-4)
     np.testing.assert_allclose(float(directive.urgency[0, 0]), 0.5, atol=1e-5)
     assert bool(directive.utility_intent[0, 0])
+    assert int(directive.utility_kind[0, 0]) == 1
 
-    # At issue tick (yaw = 0): target and watch are straight ahead (+fwd, 0 right).
+    # At issue tick (yaw = 0): target and watch are straight ahead (+fwd, 0 right), ORD_FRAG one-hot at [6].
+    frag_oh = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     obs0 = np.asarray(project_l1_directive_obs(directive, agents0))[0, 0]
     assert obs0.shape == (L1_DIRECTIVE_DIM,)
-    np.testing.assert_allclose(obs0, [1.0, 1.0, 0.0, 0.5, 1.0, 0.0, 0.5, 1.0], atol=1e-5)
+    np.testing.assert_allclose(obs0, [1.0, 0.0, 0.5, 1.0, 0.0, 0.5, *frag_oh], atol=1e-5)
 
     # Mid-stride: agent turns +90 deg CCW (now facing +Y; world +X is now strictly to agent's RIGHT).
     agents_turned = _make_agents_proxy(pos0, jnp.array([[90.0]], dtype=jnp.float32))
     obs_turned = np.asarray(project_l1_directive_obs(directive, agents_turned))[0, 0]
-    np.testing.assert_allclose(obs_turned, [1.0, 0.0, 1.0, 0.5, 0.0, 1.0, 0.5, 1.0], atol=1e-5)
+    np.testing.assert_allclose(obs_turned, [0.0, 1.0, 0.5, 0.0, 1.0, 0.5, *frag_oh], atol=1e-5)
 
     # Mid-stride: agent moves halfway toward world target (pos=(356, 200), yaw=0) -> dist_norm drops to 0.25.
     agents_moved = _make_agents_proxy(jnp.array([[[356.0, 200.0]]], dtype=jnp.float32), yaw0)
     obs_moved = np.asarray(project_l1_directive_obs(directive, agents_moved))[0, 0]
-    np.testing.assert_allclose(obs_moved, [1.0, 1.0, 0.0, 0.25, 1.0, 0.0, 0.5, 1.0], atol=1e-5)
+    np.testing.assert_allclose(obs_moved, [1.0, 0.0, 0.25, 1.0, 0.0, 0.5, *frag_oh], atol=1e-5)
 
     # At target (dist < 1e-3): move_dir_fwd and move_dir_right are zeroed cleanly without NaN.
     agents_arrived = _make_agents_proxy(directive.target_xy, yaw0)
     obs_arrived = np.asarray(project_l1_directive_obs(directive, agents_arrived))[0, 0]
-    np.testing.assert_allclose(obs_arrived, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 1.0], atol=1e-5)
+    np.testing.assert_allclose(obs_arrived, [0.0, 0.0, 0.0, 1.0, 0.0, 0.5, *frag_oh], atol=1e-5)
 
 
 def test_inactive_l1_directive_and_l2_order_produce_all_zeros() -> None:
@@ -152,25 +168,36 @@ def test_inactive_l1_directive_and_l2_order_produce_all_zeros() -> None:
         jnp.array([[[50.0, -30.0], [10.0, 20.0]]], dtype=jnp.float32),
         jnp.array([[45.0, -90.0]], dtype=jnp.float32),
     )
-    # Non-zero target/watch/urgency/utility but has_directive=False -> all 8 channels must be 0.0.
+    # Non-zero target/watch/urgency/utility but has_directive=False -> all 15 channels must be 0.0.
     inactive_dir = L1Directive(
         has_directive=jnp.zeros((1, 2), dtype=jnp.bool_),
         target_xy=jnp.full((1, 2, 2), 999.0, dtype=jnp.float32),
         watch_yaw=jnp.full((1, 2), 120.0, dtype=jnp.float32),
         urgency=jnp.ones((1, 2), dtype=jnp.float32),
         utility_intent=jnp.ones((1, 2), dtype=jnp.bool_),
+        utility_kind=jnp.ones((1, 2), dtype=jnp.int8),
     )
     dir_obs = np.asarray(project_l1_directive_obs(inactive_dir, agents))
     assert dir_obs.shape == (1, 2, L1_DIRECTIVE_DIM)
     np.testing.assert_array_equal(dir_obs, np.zeros((1, 2, L1_DIRECTIVE_DIM), dtype=np.float32))
 
-    # Also test decode_l1_directive with logit <= 0.0 -> all 8 channels zero.
-    l1_inactive_act = jnp.array([[[-0.5, 1.0, -1.0, 0.7, 1.0, 1.0], [0.0, 0.5, 0.5, 0.5, 1.0, 1.0]]], dtype=jnp.float32)
-    decoded_inactive = decode_l1_directive(l1_inactive_act, agents)
+    # decode_l1_directive always emits active directives (no opt-out button); utility_kind=0 leaves one-hot all zeros.
+    l1_no_util = jnp.zeros((1, 2, L1_ACTION_DIM), dtype=jnp.float32).at[:, :, 4].set(1.0)
+    decoded_active = decode_l1_directive(l1_no_util, agents)
+    assert bool(jnp.all(decoded_active.has_directive))
+    assert not bool(jnp.any(decoded_active.utility_intent))
     np.testing.assert_array_equal(
-        np.asarray(project_l1_directive_obs(decoded_inactive, agents)),
-        np.zeros((1, 2, L1_DIRECTIVE_DIM), dtype=np.float32),
+        np.asarray(project_l1_directive_obs(decoded_active, agents))[..., 6:],
+        np.zeros((1, 2, 8), dtype=np.float32),
     )
+
+    # Legacy 6-dim L1 actions preserve output 0 as has_directive (> 0.0) so v10e/v6 play bit-identically.
+    legacy_l1 = jnp.array([[[-0.5, 0.5, 0.0, 0.0, 1.0, 1.0], [0.5, 0.5, 0.0, 0.0, 1.0, 1.0]]], dtype=jnp.float32)
+    decoded_legacy = decode_l1_directive(legacy_l1, agents)
+    assert not bool(decoded_legacy.has_directive[0, 0])
+    assert bool(decoded_legacy.has_directive[0, 1])
+    assert int(decoded_legacy.utility_kind[0, 0]) == 0
+    assert int(decoded_legacy.utility_kind[0, 1]) == 1
 
     # Inactive BotOrder -> all 10 channels zero.
     inactive_order = BotOrder(
@@ -193,7 +220,7 @@ def test_l0_synthetic_directive_sampler_mix_and_persistence_with_enemies() -> No
     sampled = jax.jit(sample_synthetic_l1_directives)(jax.random.key(42), sim_state, map_spec.tables)
     has_dir = np.asarray(sampled.has_directive)
     no_dir_frac = float(np.mean(~has_dir))
-    assert 0.25 <= no_dir_frac <= 0.35, f"Expected ~30% no-directive, got {no_dir_frac:.3f}"
+    assert no_dir_frac == 0.0, f"Expected 0% no-directive (opt-out removed), got {no_dir_frac:.3f}"
     assert np.all(np.isfinite(np.asarray(sampled.target_xy)))
     assert np.all(np.isfinite(np.asarray(sampled.watch_yaw)))
     assert np.all((np.asarray(sampled.urgency) >= 0.0) & (np.asarray(sampled.urgency) <= 1.0))
@@ -218,11 +245,13 @@ def test_l0_synthetic_directive_sampler_mix_and_persistence_with_enemies() -> No
         watch_yaw=jnp.zeros((4, 4), dtype=jnp.float32),
         urgency=jnp.full((4, 4), 0.8, dtype=jnp.float32),
         utility_intent=jnp.zeros((4, 4), dtype=jnp.bool_),
+        utility_kind=jnp.zeros((4, 4), dtype=jnp.int8),
     )
     all_sight = jnp.ones_like(state0.sim_state.perception.sight_matrix)
     state_with_enemy = L0DirectiveEnvState(
         sim_state=state0.sim_state._replace(perception=state0.sim_state.perception._replace(sight_matrix=all_sight)),
         directive=forced_dir,
+        utility_fulfilled=jnp.zeros((4, 4), dtype=jnp.bool_),
     )
     state1, out1 = jax.jit(step_fn)(
         jax.random.key(8),
@@ -231,7 +260,7 @@ def test_l0_synthetic_directive_sampler_mix_and_persistence_with_enemies() -> No
         map_spec.tables,
     )
     assert bool(jnp.all(state1.directive.has_directive))
-    np.testing.assert_allclose(np.asarray(out1.obs[:, -L1_DIRECTIVE_DIM]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(np.asarray(out1.obs[:, -L1_DIRECTIVE_DIM + 5]), 0.8, atol=1e-5)
 
 
 def test_l1_hierarchical_env_zero_action_blending_under_jit(tmp_path: Path) -> None:

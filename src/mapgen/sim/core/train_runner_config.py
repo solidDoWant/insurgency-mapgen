@@ -25,6 +25,7 @@ import numpy.typing as npt
 
 from mapgen.atomic import write_text_atomic
 from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
     DEFAULT_DENSE_SHAPING,
     DEFAULT_PICKUP_GRENADE_PROB,
     DEFAULT_PICKUP_REWARD,
@@ -35,6 +36,7 @@ from mapgen.sim.core.adapters import (
     NpcPolicyFn,
     _validate_defender_range,
     flat_binary_action_indices,
+    flat_categorical_action_slices,
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.bvh import SightBVH
@@ -46,6 +48,8 @@ from mapgen.sim.core.checkpoint import (
 from mapgen.sim.core.hierarchy import (
     HIERARCHY_VERSION,
     L1_ACTION_DIM,
+    L1_BINARY_ACTION_INDICES,
+    L1_CATEGORICAL_ACTION_SLICES,
     L1_DIRECTIVE_DIM,
     L2_ORDER_DIM,
     l1_order_obs_dim,
@@ -75,7 +79,9 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
 )
 from mapgen.sim.core.step import (
+    OBS_FRAG_STOCK_IDX,
     OBS_LAYOUT_VERSION,
+    ORDNANCE_STOCK_OBS_DIM,
     default_core_obs_min_std,
     l0_obs_dim,
     obs_dim,
@@ -104,10 +110,12 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
     "level2": 10,
 }
 
-# Negative pre-tanh bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
-# throw_frag=12, detonate_c4=13) so untrained policies do not spam triggers at tick 0.
+# Negative pre-tanh/logit bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
+# throw_frag=12, detonate_c4=13, and non-none ordnance choices 17..24) so untrained policies
+# do not spam triggers at tick 0.
 ACTION_RELOAD_INDEX: Final[int] = 10
-_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13})
+_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13, 17, 18, 19, 20, 21, 22, 23, 24})
+_L1_RARE_UTILITY_CHANNELS: Final[frozenset[int]] = frozenset(range(5, L1_ACTION_DIM))
 _RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
 
 
@@ -134,6 +142,13 @@ def default_flat_action_init_bias(action_dim: int = FLAT_ACTION_DIM) -> tuple[fl
     if action_dim < 1:
         raise ValueError(f"action_dim must be >= 1, got {action_dim}")
     return tuple(_RARE_TRIGGER_INIT_BIAS if idx in _RARE_TRIGGER_CHANNELS else 0.0 for idx in range(action_dim))
+
+
+def default_l1_action_init_bias(action_dim: int = L1_ACTION_DIM) -> tuple[float, ...]:
+    """Return initial actor bias vector for L1 directives with negative bias on non-none utility kinds."""
+    if action_dim < 1:
+        raise ValueError(f"action_dim must be >= 1, got {action_dim}")
+    return tuple(_RARE_TRIGGER_INIT_BIAS if idx in _L1_RARE_UTILITY_CHANNELS else 0.0 for idx in range(action_dim))
 
 
 _USE_DEFAULT_NPC: Final = object()
@@ -318,13 +333,27 @@ class CoreTrainConfig:
         """Build the matching :class:`~mapgen.sim.rl_trainer_core.TrainerConfig`."""
         resolved_bias = self.action_init_bias
         dim = FLAT_ACTION_DIM if action_dim is None else action_dim
-        if resolved_bias is None and level != "level2" and dim >= FLAT_ACTION_DIM:
-            resolved_bias = default_flat_action_init_bias(dim)
+        if resolved_bias is None and level != "level2":
+            if dim >= FLAT_ACTION_DIM:
+                resolved_bias = default_flat_action_init_bias(dim)
+            elif level == "level1" and dim == L1_ACTION_DIM:
+                resolved_bias = default_l1_action_init_bias(dim)
         resolved_dist: ActionDistMode = self.action_dist
         binary_indices: tuple[int, ...] = ()
+        cat_slices: tuple[tuple[int, int], ...] = ()
+        cat_mask_obs_indices: tuple[tuple[int, ...], ...] = ()
+        rays = self.num_rays if num_rays is None else num_rays
+        ord_stock_start = l0_obs_dim(BucketCaps(rays=rays)) - ORDNANCE_STOCK_OBS_DIM
+        ord_obs_idx = (OBS_FRAG_STOCK_IDX, *range(ord_stock_start, ord_stock_start + ORDNANCE_STOCK_OBS_DIM))
         if resolved_dist == "hybrid_bernoulli":
             if level != "level2" and dim >= FLAT_ACTION_DIM:
                 binary_indices = flat_binary_action_indices(dim)
+                cat_slices = flat_categorical_action_slices(dim)
+                cat_mask_obs_indices = (ord_obs_idx,)
+            elif level == "level1" and dim == L1_ACTION_DIM:
+                binary_indices = L1_BINARY_ACTION_INDICES
+                cat_slices = L1_CATEGORICAL_ACTION_SLICES
+                cat_mask_obs_indices = (ord_obs_idx,)
             else:
                 resolved_dist = "tanh_gaussian"
         resolved_min_std: ObsMinStd
@@ -333,7 +362,6 @@ class CoreTrainConfig:
         elif level == "level2":
             resolved_min_std = 0.0
         else:
-            rays = self.num_rays if num_rays is None else num_rays
             default_width = l0_obs_dim(BucketCaps(rays=rays)) if level == "level0" else obs_dim(BucketCaps(rays=rays))
             width = default_width if obs_width is None else obs_width
             resolved_min_std = default_core_obs_min_std(width, num_rays=rays)
@@ -361,6 +389,8 @@ class CoreTrainConfig:
             obs_min_std=resolved_min_std,
             action_init_bias=resolved_bias,
             binary_action_indices=binary_indices,
+            categorical_action_slices=cat_slices,
+            categorical_mask_obs_indices=cat_mask_obs_indices,
             action_mean_hinge_coef=self.action_mean_hinge_coef,
             action_mean_hinge_limit=self.action_mean_hinge_limit,
         )
@@ -670,17 +700,27 @@ def _resolve_checkpoint_action_dist_meta(
     *,
     level: CoreLevel,
     action_space: str,
-) -> tuple[str | None, list[int]]:
-    """Return ``(resolved_action_dist, binary_action_indices)`` for checkpoint ``extra_meta``."""
+) -> tuple[str | None, list[int], list[list[int]]]:
+    """Return ``(resolved_action_dist, binary_action_indices, categorical_action_slices)`` for ``extra_meta``."""
     if cfg is None:
-        return None, []
+        return None, [], []
     if action_space == "flat_bot" and cfg.action_dist == "hybrid_bernoulli":
         has_pickups = level == "level0" and cfg.pickup_order_prob > 0.0
         act_dim_meta = PICKUP_ACTION_DIM if has_pickups else FLAT_ACTION_DIM
-        return "hybrid_bernoulli", list(flat_binary_action_indices(act_dim_meta))
+        return (
+            "hybrid_bernoulli",
+            list(flat_binary_action_indices(act_dim_meta)),
+            [list(s) for s in flat_categorical_action_slices(act_dim_meta)],
+        )
+    if action_space == "l1_directive" and cfg.action_dist == "hybrid_bernoulli":
+        return (
+            "hybrid_bernoulli",
+            list(L1_BINARY_ACTION_INDICES),
+            [list(s) for s in L1_CATEGORICAL_ACTION_SLICES],
+        )
     if cfg.action_dist == "hybrid_bernoulli":
-        return "tanh_gaussian", []
-    return cfg.action_dist, []
+        return "tanh_gaussian", [], []
+    return cfg.action_dist, [], []
 
 
 def _build_checkpoint_extra_meta(
@@ -732,11 +772,12 @@ def _build_checkpoint_extra_meta(
         action_space = "l1_directive"
     else:
         action_space = "flat_bot"
-    resolved_action_dist, binary_action_indices_meta = _resolve_checkpoint_action_dist_meta(
+    resolved_action_dist, binary_action_indices_meta, cat_slices_meta = _resolve_checkpoint_action_dist_meta(
         cfg, level=level, action_space=action_space
     )
     extra: dict[str, Any] = {
         "obs_layout_version": OBS_LAYOUT_VERSION,
+        "action_layout_version": ACTION_LAYOUT_VERSION,
         "hierarchy_version": HIERARCHY_VERSION,
         "maps": [spec.map_name for spec in map_specs],
         "map_digest": _combine_map_digests(per_map_digests),
@@ -771,6 +812,8 @@ def _build_checkpoint_extra_meta(
         extra["action_dist"] = resolved_action_dist
     if binary_action_indices_meta:
         extra["binary_action_indices"] = binary_action_indices_meta
+    if cat_slices_meta:
+        extra["categorical_action_slices"] = cat_slices_meta
     return extra
 
 

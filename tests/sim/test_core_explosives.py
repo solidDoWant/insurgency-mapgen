@@ -842,7 +842,7 @@ def test_rocket_angular_dispersion_and_deterministic_zero_spread() -> None:
 def test_ordnance_extensions_preserve_obs_action_dims_and_legacy_tables() -> None:
     """New ordnance kinds keep obs_dim, FLAT_ACTION_DIM, WorldDynamicState fields, and 7-kind tables compatible."""
     caps = BucketCaps(agents=4, ordnance=8, smoke=4, fire=4, rays=32)
-    assert FLAT_ACTION_DIM == 16
+    assert FLAT_ACTION_DIM == 25
     assert obs_dim(caps) == obs_dim(BucketCaps(agents=4, ordnance=8, smoke=4, fire=4, rays=32))
     assert NUM_ORD_KINDS == 9
     assert WorldDynamicState._fields == (

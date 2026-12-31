@@ -32,6 +32,7 @@ from mapgen.sim.core.step import (
     MACRO_OBS_DIM,
     OBJECTIVE_OBS_DIM,
     OBS_LAYOUT_VERSION,
+    ORDNANCE_STOCK_OBS_DIM,
     TACTICAL_OBS_DIM,
     TEAMMATE_OBS_DIM,
     WEAPON_OBS_DIM,
@@ -113,7 +114,7 @@ def _collect_primitive_names(closed_jaxpr: Any) -> set[str]:
 
 
 def test_obs_dim_preserves_scalar_and_ray_offsets() -> None:
-    assert OBS_LAYOUT_VERSION == 5
+    assert OBS_LAYOUT_VERSION == 6
     assert BASE_OBS_DIM == 37
     assert ENEMY_LIGHT_SPOT_DIM == 10
     assert MACRO_OBS_DIM == 10
@@ -124,7 +125,13 @@ def test_obs_dim_preserves_scalar_and_ray_offsets() -> None:
         caps = BucketCaps(agents=4, rays=rays)
         assert (
             l0_obs_dim(caps)
-            == BASE_OBS_DIM + rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM + ENEMY_LIGHT_SPOT_DIM
+            == BASE_OBS_DIM
+            + rays * 3
+            + TACTICAL_OBS_DIM
+            + WEAPON_OBS_DIM
+            + TEAMMATE_OBS_DIM
+            + ENEMY_LIGHT_SPOT_DIM
+            + ORDNANCE_STOCK_OBS_DIM
         )
         assert obs_dim(caps) == l0_obs_dim(caps) + MACRO_OBS_DIM
 

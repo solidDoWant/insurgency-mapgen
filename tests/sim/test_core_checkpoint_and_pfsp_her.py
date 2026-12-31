@@ -518,7 +518,7 @@ def test_pfsp_env_switches_between_scripted_and_learned_opponent() -> None:
     rl_cfg = cfg.to_rl_trainer_config()
     probe_spec = EnvSpec(
         obs_spec=ArraySpec(shape=(1,), dtype=jnp.float32),
-        action_spec=ArraySpec(shape=(16,), dtype=jnp.float32, low=-1.0, high=1.0),
+        action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
         batch_size=cfg.batch_size,
         num_agents=1,
         max_episode_steps=16,
@@ -531,7 +531,7 @@ def test_pfsp_env_switches_between_scripted_and_learned_opponent() -> None:
     rl_cfg = cfg.to_rl_trainer_config(level="level0", obs_width=full_obs_dim)
     env_spec_tmp = EnvSpec(
         obs_spec=ArraySpec(shape=(full_obs_dim,), dtype=jnp.float32),
-        action_spec=ArraySpec(shape=(16,), dtype=jnp.float32, low=-1.0, high=1.0),
+        action_spec=ArraySpec(shape=(FLAT_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
         batch_size=cfg.batch_size,
         num_agents=1,
         max_episode_steps=16,
@@ -555,7 +555,7 @@ def test_pfsp_env_switches_between_scripted_and_learned_opponent() -> None:
 
     k_rst, k_step = jax.random.split(jax.random.key(3))
     base_carry, _ = reset_fn(k_rst, map_spec.tables)
-    zero_act = jnp.zeros((cfg.batch_size, 16), dtype=jnp.float32)
+    zero_act = jnp.zeros((cfg.batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
 
     carry_scripted = base_carry._replace(use_learned_opp=jnp.bool_(False))
     carry_learned = base_carry._replace(use_learned_opp=jnp.bool_(True))

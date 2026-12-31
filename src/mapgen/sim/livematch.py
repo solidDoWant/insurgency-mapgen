@@ -29,17 +29,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.build.core_policy import CoreModel, load_core_model, takes_directive
+from mapgen.build.core_policy import CoreModel, is_legacy_v5_model, load_core_model, takes_directive
 from mapgen.build.playtest import round_file
 from mapgen.build.telemetry import parse_round
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
+from mapgen.sim.core.explosives import ordnance_action_mask
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
-    L1_DIRECTIVE_DIM,
     L1Directive,
     decode_l1_directive,
     empty_l1_directive,
     project_l1_directive_obs,
+    project_l1_directive_obs_v5,
 )
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.scripted_policy import scripted_sim_action, server_bot_scripted_params
@@ -194,12 +195,14 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
     top_in = slice_l0_obs(seen_flat, spec.config.caps) if model.level == "level0" else seen_flat
     tick = jnp.repeat(c.state.tick, agents)
     fresh = tick == 0
-    wanted, after, _ = model.policy.act_fn(top_in, c.hidden, prev_done=fresh)
+    ord_mask_flat = ordnance_action_mask(c.state.agents, c.state.pickups, c.state.world).reshape(batch * agents, -1)
+    wanted, after, _ = model.policy.act_fn(top_in, c.hidden, prev_done=fresh, categorical_masks=(ord_mask_flat,))
     due = (tick % model.stride == 0)[:, None]
     held, hidden, lower = jnp.where(due, wanted, c.held), jnp.where(due, after, c.hidden), c.lower
     directive = c.directive
     if model.lower is not None:
-        cand_dir = decode_l1_directive(wanted[:, :L1_ACTION_DIM].reshape(batch, agents, L1_ACTION_DIM), c.state.agents)
+        l1_dim = min(int(wanted.shape[-1]), L1_ACTION_DIM)
+        cand_dir = decode_l1_directive(wanted[:, :l1_dim].reshape(batch, agents, l1_dim), c.state.agents)
         due_b = (c.state.tick % model.stride) == 0
         directive = jax.tree.map(
             lambda a, b: jnp.where(due_b.reshape((batch,) + (1,) * (a.ndim - 1)), a, b),
@@ -208,11 +211,13 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
         )
         lower_seen = slice_l0_obs(seen_flat, spec.config.caps)
         if takes_directive(model.lower, int(lower_seen.shape[-1])):
-            dir_obs = project_l1_directive_obs(directive, c.state.agents).reshape(batch * agents, L1_DIRECTIVE_DIM)
-            l0_in = jnp.concatenate([lower_seen, dir_obs], axis=-1)
+            proj_fn = project_l1_directive_obs_v5 if is_legacy_v5_model(model.lower) else project_l1_directive_obs
+            dir_obs = proj_fn(directive, c.state.agents)
+            dir_obs_flat = dir_obs.reshape(batch * agents, int(dir_obs.shape[-1]))
+            l0_in = jnp.concatenate([lower_seen, dir_obs_flat], axis=-1)
         else:
             l0_in = lower_seen
-        flat, lower, _ = model.lower.policy.act_fn(l0_in, c.lower, prev_done=fresh)
+        flat, lower, _ = model.lower.policy.act_fn(l0_in, c.lower, prev_done=fresh, categorical_masks=(ord_mask_flat,))
     else:
         flat = held
     each = decode_flat_action(flat[:, :FLAT_ACTION_DIM], batch * agents, 1)

@@ -111,6 +111,7 @@ class CoreExamMetrics:
     episodes: int
     cache_damage_per_episode: float = 0.0
     frags_thrown_per_episode: float = 0.0
+    ordnance_thrown_per_episode: tuple[float, ...] = ()
     extreme_pitch_frac: float = 0.0
     no_vis_extreme_pitch_frac: float = 0.0
     aim_yaw_error_deg: float = 0.0
@@ -129,6 +130,14 @@ class CoreExamMetrics:
     no_order_objectives_per_round: float = 0.0
     order_win_rate_delta: float = 0.0
     order_obj_delta: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.ordnance_thrown_per_episode, tuple):
+            object.__setattr__(
+                self,
+                "ordnance_thrown_per_episode",
+                tuple(float(v) for v in self.ordnance_thrown_per_episode),
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,6 +366,7 @@ class _ExamBatchOut(NamedTuple):
     no_vis_speed_hist: jax.Array | None = None  # int32[B, 301]
     cache_damage: jax.Array | None = None  # float32[B]
     frags_thrown: jax.Array | None = None  # float32[B]
+    ordnance_thrown: jax.Array | None = None  # float32[B, 8] per-kind throws for ORD_FRAG..ORD_GL_40MM_SMOKE
 
 
 def _tick_stuck_walk_counts(
@@ -686,6 +696,13 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         if batch_out.frags_thrown is not None
         else 0.0
     )
+    ord_thrown_ep: tuple[float, ...] = (
+        tuple(
+            float(v) for v in np.mean(np.asarray(jax.device_get(batch_out.ordnance_thrown), dtype=np.float32), axis=0)
+        )
+        if batch_out.ordnance_thrown is not None
+        else ()
+    )
     return CoreExamMetrics(
         win_rate=float(np.mean(won_np)),
         mean_reward=float(np.mean(rew_np)),
@@ -697,6 +714,7 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         episodes=int(episodes),
         cache_damage_per_episode=float(cache_damage_ep),
         frags_thrown_per_episode=float(frags_thrown_ep),
+        ordnance_thrown_per_episode=ord_thrown_ep,
         extreme_pitch_frac=float(extreme_pitch_frac),
         no_vis_extreme_pitch_frac=float(no_vis_extreme_pitch_frac),
         aim_yaw_error_deg=float(aim_yaw_error_deg),
@@ -728,6 +746,19 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     dmg_ep = sum(m.damage_dealt_per_episode * m.episodes for m in items) / total_ep
     cache_dmg_ep = sum(m.cache_damage_per_episode * m.episodes for m in items) / total_ep
     frags_thrown_ep = sum(m.frags_thrown_per_episode * m.episodes for m in items) / total_ep
+    ord_len = max((len(m.ordnance_thrown_per_episode) for m in items), default=0)
+    ord_thrown_ep: tuple[float, ...] = (
+        tuple(
+            sum(
+                (m.ordnance_thrown_per_episode[k] if k < len(m.ordnance_thrown_per_episode) else 0.0) * m.episodes
+                for m in items
+            )
+            / total_ep
+            for k in range(ord_len)
+        )
+        if ord_len > 0
+        else ()
+    )
     extreme_pitch_frac = sum(m.extreme_pitch_frac * m.episodes for m in items) / total_ep
     no_vis_extreme_pitch_frac = sum(m.no_vis_extreme_pitch_frac * m.episodes for m in items) / total_ep
     aim_yaw_error_deg = sum(m.aim_yaw_error_deg * m.episodes for m in items) / total_ep
@@ -757,6 +788,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         episodes=int(total_ep),
         cache_damage_per_episode=float(cache_dmg_ep),
         frags_thrown_per_episode=float(frags_thrown_ep),
+        ordnance_thrown_per_episode=ord_thrown_ep,
         extreme_pitch_frac=float(extreme_pitch_frac),
         no_vis_extreme_pitch_frac=float(no_vis_extreme_pitch_frac),
         aim_yaw_error_deg=float(aim_yaw_error_deg),
