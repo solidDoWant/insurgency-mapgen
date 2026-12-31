@@ -12,6 +12,7 @@ from mapgen.sim.core.adapters_actions import (
     _merge_controlled_action,
     decode_flat_action,
 )
+from mapgen.sim.core.bvh import build_sight_bvh, bvh_raycast_first_hit_with_normal
 from mapgen.sim.core.explosives import (
     DEFAULT_AT4_BUSY_SECONDS,
     DEFAULT_GL_ARMING_DISTANCE,
@@ -45,6 +46,7 @@ from mapgen.sim.core.explosives import (
     step_explosives,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
     TEAM_INSURGENT,
@@ -747,44 +749,63 @@ def test_gl_40mm_minimum_arming_distance_duds_early_and_detonates_when_armed() -
 
 
 def test_incendiary_impact_detonation_and_fuse_fallback() -> None:
-    """Thrown incendiaries detonate on impact when enabled (no air fuse), or bounce on 1.8s fuse when disabled."""
+    """Insurgent Molotov detonates on impact (no air fuse); Security AN-M14 bounces and ignites on fuse expiry."""
     state, config = _setup_state(batch_size=1)
-    # Place agent 1 close to impact point [20, 0, 0] to verify fire pool DoT on spawn tick.
+    # Agent 0 = Security, Agent 1 = Insurgent. Place agent 1 close to impact point [20, 0, 0] and
+    # test an Insurgent thrower (slot 0 swapped to Insurgent, slot 1 to Security) for Molotov impact.
     pos = state.agents.pos.at[0, 1].set(jnp.asarray([20.0, 0.0, 0.0]))
-    agents = state.agents._replace(pos=pos)
+    agents_sec = state.agents._replace(pos=pos)
+    agents_ins = agents_sec._replace(
+        team=agents_sec.team.at[0, 0].set(jnp.int8(TEAM_INSURGENT)).at[0, 1].set(jnp.int8(TEAM_SECURITY))
+    )
     act = _zero_action(1)._replace(
         throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
         throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([200.0, 0.0, -1000.0])),
     )
     key = jax.random.PRNGKey(103)
 
-    # Default incendiary_impact_detonate=True (Molotov): shatters immediately on floor impact and spawns fire pool.
+    # Default incendiary_impact_detonate=True + Insurgent owner (Molotov): shatters immediately on floor impact.
     tables_impact = _make_tables(default_explosives_tables(), config.caps)
-    out_impact = step_explosives(key, agents, state.perception, state.world, act, tables_impact, config)
+    out_impact = step_explosives(key, agents_ins, state.perception, state.world, act, tables_impact, config)
     assert bool(out_impact.world.ordnance_active[0, 0]) is False
     assert bool(out_impact.world.fire_active[0, 0]) is True
     np.testing.assert_allclose(float(out_impact.world.fire_pos[0, 0, 2]), 0.0, atol=1e-4)
     assert float(out_impact.blast_damage[0, 1]) > 0.0
 
-    # Molotov thrown high into open air has NO air fuse and does not burst midair even after 25 ticks.
+    # Insurgent Molotov thrown high into open air has NO air fuse and does not burst midair even after 25 ticks.
     high_act = _zero_action(1)._replace(
         throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
         throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([100.0, 0.0, 2000.0])),
     )
-    out_air = step_explosives(key, agents, state.perception, state.world, high_act, tables_impact, config)
+    out_air = step_explosives(key, agents_ins, state.perception, state.world, high_act, tables_impact, config)
     idle = _zero_action(1)
     for _ in range(25):
         out_air = step_explosives(key, out_air.agents, out_air.perception, out_air.world, idle, tables_impact, config)
     assert bool(out_air.world.ordnance_active[0, 0]) is True
     assert bool(out_air.world.fire_active[0, 0]) is False
 
-    # With incendiary_impact_detonate=False (AN-M14): bounces without detonating (14-tick overhand fuse -> 13).
+    # Security AN-M14 with default incendiary_impact_detonate=True: bounces on impact and ignites on fuse expiry!
+    out_anm14 = step_explosives(key, agents_sec, state.perception, state.world, act, tables_impact, config)
+    assert bool(out_anm14.world.ordnance_active[0, 0]) is True
+    assert bool(out_anm14.world.fire_active[0, 0]) is False
+    assert int(out_anm14.world.ordnance_fuse[0, 0]) == 13
+    ag_a, perc_a, w_a = out_anm14.agents, out_anm14.perception, out_anm14.world
+    for _ in range(12):
+        out_a = step_explosives(key, ag_a, perc_a, w_a, idle, tables_impact, config)
+        ag_a, perc_a, w_a = out_a.agents, out_a.perception, out_a.world
+        assert bool(w_a.ordnance_active[0, 0]) is True
+        assert bool(w_a.fire_active[0, 0]) is False
+    out_det = step_explosives(key, ag_a, perc_a, w_a, idle, tables_impact, config)
+    assert bool(out_det.world.ordnance_active[0, 0]) is False
+    assert bool(out_det.world.fire_active[0, 0]) is True
+
+    # With incendiary_impact_detonate=False: even Insurgent incendiary uses its timed fuse.
     et_fuse = default_explosives_tables()._replace(incendiary_impact_detonate=False)
     tables_fuse = _make_tables(et_fuse, config.caps)
-    out_fuse = step_explosives(key, agents, state.perception, state.world, act, tables_fuse, config)
+    out_fuse = step_explosives(key, agents_ins, state.perception, state.world, act, tables_fuse, config)
     assert bool(out_fuse.world.ordnance_active[0, 0]) is True
     assert bool(out_fuse.world.fire_active[0, 0]) is False
-    assert int(out_fuse.world.ordnance_fuse[0, 0]) == 13
+    assert int(out_fuse.world.ordnance_fuse[0, 0]) == 17
 
 
 def test_rocket_angular_dispersion_and_deterministic_zero_spread() -> None:
@@ -1542,3 +1563,225 @@ def test_immediate_overhand_fuse_matches_earliest_release_while_underhand_and_mo
     )
     out_mol = step_explosives(key, agents_ins, state.perception, state.world, imm_mol, tables, config)
     assert int(out_mol.world.ordnance_fuse[0, 0]) == 17
+
+
+def _quad_mesh(
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    p2: tuple[float, float, float],
+    p3: tuple[float, float, float],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(vertices[4, 3], faces[2, 3])`` for a flat quad split into two triangles."""
+    verts = np.asarray([p0, p1, p2, p3], dtype=np.float64)
+    faces = np.asarray([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    return verts, faces
+
+
+def test_bvh_raycast_first_hit_with_normal_pallas_fallback_and_inactive_slots() -> None:
+    """Closest-hit BVH raycast returns nearest triangle distance/normal, skips inactive rays, and matches Pallas."""
+    # Two parallel walls at x=100 and x=200, plus a horizontal floor at z=-60.
+    v1, f1 = _quad_mesh((200.0, -200.0, -200.0), (200.0, 200.0, -200.0), (200.0, 200.0, 200.0), (200.0, -200.0, 200.0))
+    v2, f2 = _quad_mesh((100.0, -200.0, -200.0), (100.0, 200.0, -200.0), (100.0, 200.0, 200.0), (100.0, -200.0, 200.0))
+    v3, f3 = _quad_mesh((-200.0, -200.0, -60.0), (300.0, -200.0, -60.0), (300.0, 200.0, -60.0), (-200.0, 200.0, -60.0))
+    verts = np.concatenate([v1, v2, v3], axis=0)
+    faces = np.concatenate([f1, f2 + 4, f3 + 8], axis=0)
+    bvh = build_sight_bvh(verts, faces)
+
+    origins = jnp.asarray(
+        [
+            [0.0, 0.0, 0.0],  # 0: hits nearer wall at x=100 (not x=200)
+            [0.0, 0.0, 0.0],  # 1: hits floor at z=-60 (dist=60)
+            [0.0, 0.0, 0.0],  # 2: misses within max_dist=50
+            [0.0, 0.0, 0.0],  # 3: inactive ray (must return False, no NaNs)
+            [0.0, 0.0, 0.0],  # 4: zero max_dist
+            [0.0, 0.0, 0.0],  # 5: zero direction vector
+        ],
+        dtype=jnp.float32,
+    )
+    dirs = jnp.asarray(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        dtype=jnp.float32,
+    )
+    max_dists = jnp.asarray([300.0, 100.0, 50.0, 300.0, 0.0, 100.0], dtype=jnp.float32)
+    active = jnp.asarray([True, True, True, False, True, True], dtype=jnp.bool_)
+
+    use_interpret = not pallas_triton_available()
+    hit_fb, dist_fb, norm_fb = jax.jit(
+        lambda o, d, m, a: bvh_raycast_first_hit_with_normal(bvh, o, d, m, active_mask=a, use_pallas=False)
+    )(origins, dirs, max_dists, active)
+    hit_pl, dist_pl, norm_pl = jax.jit(
+        lambda o, d, m, a: bvh_raycast_first_hit_with_normal(
+            bvh, o, d, m, active_mask=a, use_pallas=True, interpret=use_interpret
+        )
+    )(origins, dirs, max_dists, active)
+
+    for leaf in (hit_fb, dist_fb, norm_fb, hit_pl, dist_pl, norm_pl):
+        assert np.dtype(leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
+        assert bool(jnp.all(jnp.isfinite(leaf)))
+
+    np.testing.assert_array_equal(np.asarray(hit_pl), np.asarray(hit_fb))
+    np.testing.assert_allclose(np.asarray(dist_pl), np.asarray(dist_fb), rtol=1e-5, atol=1e-4)
+    np.testing.assert_allclose(np.asarray(norm_pl), np.asarray(norm_fb), rtol=1e-5, atol=1e-4)
+
+    assert np.asarray(hit_fb).tolist() == [True, True, False, False, False, False]
+    assert np.isclose(float(dist_fb[0]), 100.0, atol=1e-3)
+    assert np.isclose(abs(float(norm_fb[0, 0])), 1.0, atol=1e-4)
+    assert np.isclose(float(dist_fb[1]), 60.0, atol=1e-3)
+    assert np.isclose(abs(float(norm_fb[1, 2])), 1.0, atol=1e-4)
+
+
+def test_frag_grenade_bvh_floor_over_nan_hull_grid_settles_stably() -> None:
+    """Frag thrown over a 3D BVH floor at z=-60 with all-NaN hull_grid and floor_z=-224 never clips through."""
+    state, config = _setup_state(batch_size=1)
+    v_floor, f_floor = _quad_mesh(
+        (-500.0, -500.0, -60.0), (1500.0, -500.0, -60.0), (1500.0, 500.0, -60.0), (-500.0, 500.0, -60.0)
+    )
+    floor_bvh = build_sight_bvh(v_floor, f_floor)
+    et = default_explosives_tables()._replace(
+        floor_z=jnp.asarray(-224.0, dtype=jnp.float32),
+        fuse_ticks=jnp.asarray([0, 60, 35, 18, 18, 0, 100, 100, 100], dtype=jnp.int16),
+    )
+    nan_hull = jnp.full((32, 32), jnp.nan, dtype=jnp.float32)
+    tables = _make_tables(et, config.caps)._replace(hull_grid=nan_hull, sight_bvh=floor_bvh)
+
+    agents = state.agents._replace(
+        pos=state.agents.pos.at[0, 0].set(jnp.asarray([0.0, 0.0, -50.0], dtype=jnp.float32)),
+    )
+    act = _zero_action(1)._replace(
+        throw_kind=jnp.full((1, 4), ORD_NONE, dtype=jnp.int8).at[0, 0].set(ORD_FRAG),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([180.0, 0.0, -80.0])),
+    )
+    key = jax.random.PRNGKey(701)
+    out = step_explosives(key, agents, state.perception, state.world, act, tables, config)
+    ag, perc, w = out.agents, out.perception, out.world
+    idle = _zero_action(1)
+
+    z_history: list[float] = [float(w.ordnance_pos[0, 0, 2])]
+    vz_history: list[float] = [float(w.ordnance_vel[0, 0, 2])]
+    for _ in range(44):
+        out = step_explosives(key, ag, perc, w, idle, tables, config)
+        ag, perc, w = out.agents, out.perception, out.world
+        assert bool(w.ordnance_active[0, 0]) is True
+        z_val = float(w.ordnance_pos[0, 0, 2])
+        assert z_val > -60.0, f"grenade clipped below BVH floor z=-60.0: z={z_val}"
+        z_history.append(z_val)
+        vz_history.append(float(w.ordnance_vel[0, 0, 2]))
+
+    # Over the final 20 ticks the grenade must rest stably just above z=-60.0 with zero vertical vibration.
+    tail_z = np.asarray(z_history[-20:], dtype=np.float32)
+    tail_vz = np.asarray(vz_history[-20:], dtype=np.float32)
+    assert np.all((tail_z > -60.0) & (tail_z < -59.0)), f"unexpected settled z range: {tail_z}"
+    assert float(np.max(tail_z) - np.min(tail_z)) < 1e-3, f"grenade vibrated on BVH floor: {tail_z}"
+    assert float(np.max(np.abs(tail_vz))) < 1e-3, f"non-zero vertical speed while resting: {tail_vz}"
+
+
+def test_frag_grenade_bvh_wall_and_ceiling_reflection() -> None:
+    """Frag reflects horizontally off a 3D BVH vertical wall and downward off a 3D BVH ceiling."""
+    state, config = _setup_state(batch_size=1)
+    # Vertical wall at x=120 and horizontal ceiling at z=100.
+    vw, fw = _quad_mesh((120.0, -300.0, -200.0), (120.0, 300.0, -200.0), (120.0, 300.0, 300.0), (120.0, -300.0, 300.0))
+    vc, fc = _quad_mesh((-300.0, -300.0, 100.0), (300.0, -300.0, 100.0), (300.0, 300.0, 100.0), (-300.0, 300.0, 100.0))
+    bvh = build_sight_bvh(np.concatenate([vw, vc], axis=0), np.concatenate([fw, fc + 4], axis=0))
+    et = default_explosives_tables()._replace(floor_z=jnp.asarray(-500.0, dtype=jnp.float32))
+    tables = _make_tables(et, config.caps)._replace(sight_bvh=bvh)
+
+    # Spawn two active frags: slot 0 heading +X into x=120 wall; slot 1 heading +Z into z=100 ceiling.
+    world = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[0, :2].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[0, 0]
+        .set(jnp.asarray([100.0, 0.0, 20.0], dtype=jnp.float32))
+        .at[0, 1]
+        .set(jnp.asarray([0.0, 0.0, 80.0], dtype=jnp.float32)),
+        ordnance_vel=state.world.ordnance_vel.at[0, 0]
+        .set(jnp.asarray([500.0, 0.0, 0.0], dtype=jnp.float32))
+        .at[0, 1]
+        .set(jnp.asarray([0.0, 0.0, 500.0], dtype=jnp.float32)),
+        ordnance_kind=state.world.ordnance_kind.at[0, :2].set(ORD_FRAG),
+        ordnance_fuse=state.world.ordnance_fuse.at[0, :2].set(20),
+        ordnance_owner=state.world.ordnance_owner.at[0, :2].set(0),
+    )
+    out = step_explosives(
+        jax.random.PRNGKey(702), state.agents, state.perception, world, _zero_action(1), tables, config
+    )
+    # Slot 0 bounced off x=120 wall: x < 120 and vx < 0.
+    assert float(out.world.ordnance_pos[0, 0, 0]) < 120.0
+    assert float(out.world.ordnance_vel[0, 0, 0]) < 0.0
+    # Slot 1 bounced off z=100 ceiling: z < 100 and vz < 0.
+    assert float(out.world.ordnance_pos[0, 1, 2]) < 100.0
+    assert float(out.world.ordnance_vel[0, 1, 2]) < 0.0
+
+
+def test_rocket_gl_and_c4_stop_or_detonate_at_bvh_triangle() -> None:
+    """Rocket, armed 40mm HE, and C4 stop/detonate cleanly at 3D BVH triangles."""
+    state, config = _setup_state(batch_size=1)
+    # Vertical wall at x=200 and floor at z=-60.
+    vw, fw = _quad_mesh((200.0, -300.0, -100.0), (200.0, 300.0, -100.0), (200.0, 300.0, 300.0), (200.0, -300.0, 300.0))
+    vf, ff = _quad_mesh((-300.0, -300.0, -60.0), (300.0, -300.0, -60.0), (300.0, 300.0, -60.0), (-300.0, 300.0, -60.0))
+    bvh = build_sight_bvh(np.concatenate([vw, vf], axis=0), np.concatenate([fw, ff + 4], axis=0))
+    et = default_explosives_tables()._replace(
+        floor_z=jnp.asarray(-224.0, dtype=jnp.float32),
+        gl_arming_ticks=jnp.asarray(0, dtype=jnp.int16),
+    )
+    nan_hull = jnp.full((32, 32), jnp.nan, dtype=jnp.float32)
+    tables = _make_tables(et, config.caps)._replace(hull_grid=nan_hull, sight_bvh=bvh)
+
+    # Enemy agent 1 standing at (160, 0, -60) in front of the x=200 wall.
+    agents = state.agents._replace(
+        pos=state.agents.pos.at[0, 1].set(jnp.asarray([160.0, 0.0, -60.0], dtype=jnp.float32)),
+    )
+    key = jax.random.PRNGKey(703)
+
+    # 1. Rocket flying +X into x=200 wall detonates at the wall and kills agent 1.
+    w_rocket = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[0, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[0, 0].set(jnp.asarray([150.0, 0.0, 40.0], dtype=jnp.float32)),
+        ordnance_vel=state.world.ordnance_vel.at[0, 0].set(jnp.asarray([1500.0, 0.0, 0.0], dtype=jnp.float32)),
+        ordnance_kind=state.world.ordnance_kind.at[0, 0].set(ORD_ROCKET),
+        ordnance_fuse=state.world.ordnance_fuse.at[0, 0].set(50),
+        ordnance_owner=state.world.ordnance_owner.at[0, 0].set(0),
+    )
+    out_r = step_explosives(key, agents, state.perception, w_rocket, _zero_action(1), tables, config)
+    assert bool(out_r.world.ordnance_active[0, 0]) is False
+    assert float(out_r.world.ordnance_pos[0, 0, 0]) < 200.0
+    assert float(out_r.world.ordnance_pos[0, 0, 0]) > 195.0
+    assert bool(out_r.agents.alive[0, 1]) is False
+
+    # 2. Armed 40mm HE flying +X into x=200 wall detonates at the wall and kills agent 1.
+    w_gl = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[0, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[0, 0].set(jnp.asarray([150.0, 0.0, 40.0], dtype=jnp.float32)),
+        ordnance_vel=state.world.ordnance_vel.at[0, 0].set(jnp.asarray([2000.0, 0.0, 0.0], dtype=jnp.float32)),
+        ordnance_kind=state.world.ordnance_kind.at[0, 0].set(ORD_GL_40MM),
+        ordnance_fuse=state.world.ordnance_fuse.at[0, 0].set(50),
+        ordnance_owner=state.world.ordnance_owner.at[0, 0].set(0),
+    )
+    out_gl = step_explosives(key, agents, state.perception, w_gl, _zero_action(1), tables, config)
+    assert bool(out_gl.world.ordnance_active[0, 0]) is False
+    assert float(out_gl.world.ordnance_pos[0, 0, 0]) < 200.0
+    assert float(out_gl.world.ordnance_pos[0, 0, 0]) > 195.0
+    assert bool(out_gl.agents.alive[0, 1]) is False
+
+    # 3. C4 dropped onto the z=-60 BVH floor stops cleanly at z > -60 with zero velocity across 10 ticks.
+    w_c4 = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[0, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[0, 0].set(jnp.asarray([0.0, 0.0, -40.0], dtype=jnp.float32)),
+        ordnance_vel=state.world.ordnance_vel.at[0, 0].set(jnp.asarray([50.0, 0.0, -300.0], dtype=jnp.float32)),
+        ordnance_kind=state.world.ordnance_kind.at[0, 0].set(ORD_C4),
+        ordnance_fuse=state.world.ordnance_fuse.at[0, 0].set(0),
+        ordnance_owner=state.world.ordnance_owner.at[0, 0].set(0),
+    )
+    ag, perc, w = agents, state.perception, w_c4
+    for _ in range(10):
+        out_c4 = step_explosives(key, ag, perc, w, _zero_action(1), tables, config)
+        ag, perc, w = out_c4.agents, out_c4.perception, out_c4.world
+        assert bool(w.ordnance_active[0, 0]) is True
+        assert float(w.ordnance_pos[0, 0, 2]) > -60.0
+    assert float(w.ordnance_pos[0, 0, 2]) < -59.0
+    assert float(jnp.linalg.norm(w.ordnance_vel[0, 0])) < 1e-3
