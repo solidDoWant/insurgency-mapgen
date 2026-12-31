@@ -154,9 +154,9 @@ def test_heavy_pull_request_stages_are_gated_and_bounded_by_pod_budget() -> None
     # Leave headroom for dind, OS, and ungated fast stages (lint, solve).
     assert budget <= limit - 1536, (budget, limit)
     sim_plans = [_pull_request_plan_mib(name) for name in SIM_UNIT_STAGES]
-    # Up to 3 sim-unit shards may run concurrently inside the 8 GiB PR pod, never 4+.
-    assert sum(sim_plans[:3]) <= budget, (sim_plans[:3], budget)
-    assert sum(sim_plans[:4]) > budget, (sim_plans[:4], budget)
+    # Up to 2 sim-unit shards may run concurrently inside the 8 GiB PR pod, never 3+.
+    assert sum(sim_plans[:2]) <= budget, (sim_plans[:2], budget)
+    assert sum(sim_plans[:3]) > budget, (sim_plans[:3], budget)
     # Both sim-jit-smoke shards fit together, and unit overlaps with a sim-unit shard.
     assert _pull_request_plan_mib("sim-jit-smoke-a") + _pull_request_plan_mib("sim-jit-smoke-b") <= budget
     unit_plan = _pull_request_plan_mib("unit")
@@ -207,7 +207,7 @@ def test_push_test_stages_are_gated_under_the_push_dind_limit() -> None:
     budget = budgets.pop()
     # Leave headroom for dind, OS, and ungated fast stages (lint, solve).
     assert budget <= limit - 1536, (budget, limit)
-    # Up to 3 of the 6 sim-unit shards may run concurrently inside the push pod, never 4+.
+    # Up to 2 of the 6 sim-unit shards may run concurrently inside the push pod, never 3+.
     sim_plans = [_push_plan_mib(name) for name in SIM_UNIT_STAGES]
-    assert sum(sim_plans[:3]) <= budget, (sim_plans[:3], budget)
-    assert sum(sim_plans[:4]) > budget, (sim_plans[:4], budget)
+    assert sum(sim_plans[:2]) <= budget, (sim_plans[:2], budget)
+    assert sum(sim_plans[:3]) > budget, (sim_plans[:3], budget)
