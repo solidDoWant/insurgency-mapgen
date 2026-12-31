@@ -254,7 +254,7 @@ void OrderReadLaunchers(JSONObject answer)
 }
 
 // Logs the explosives that the puppet carries, once a life and again at each change: grenades and charges as
-// `classname:count`, launchers as `classname:loaded+spare`, or `none`. The observations have only the frags.
+// `classname:count`, launchers as `classname:loaded+spare`, or `none`. The observations have only the counts by kind.
 void CarriedLog(int client)
 {
     char items[sizeof(g_carried[])];

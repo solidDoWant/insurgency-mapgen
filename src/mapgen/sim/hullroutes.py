@@ -19,15 +19,18 @@ from __future__ import annotations
 import contextlib
 import copy
 import functools
+import gc
 import hashlib
 import json
 import logging
 import math
 import multiprocessing
 import os
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
@@ -40,14 +43,17 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
-from mapgen.geometry.collision import OPENING_CELL, CollisionMesh, map_solids, openings_among
-from mapgen.sim import boxwalk, hullfield, setuptiming
+from mapgen.geometry.collision import OPENING_CELL, CollisionMesh, Openings, Solid, map_solids, openings_among
+from mapgen.sim import boxwalk, hullfield, jaxcache, setuptiming
 from mapgen.sim.doors import player_can_open
+from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
 from mapgen.sim.mapparts import in_parts
 from mapgen.sim.startup import Ticker
 from mapgen.workerpool import trim_heap, worker_pool
+
+jaxcache.configure()
 
 logger = logging.getLogger(__name__)
 
@@ -177,29 +183,138 @@ def mover_passes(
     can pass a corner the mover cannot. A call walks at least `least` rows, empty ones included."""
     if len(starts) == 0:
         return np.zeros(0, np.bool_)
-    floors, free, origin = _bucketed(grid)
     longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
     ticks = _SLACK * math.ceil(longest / step) + 2
     ticks = 1 << (ticks - 1).bit_length()
     reaches = np.broadcast_to(np.asarray(reach, np.float32), len(starts))
     out = np.zeros(len(starts), np.bool_)
-    for first in range(0, len(starts), _CHUNK):
-        count = min(_CHUNK, len(starts) - first)
-        size = max(least, 1 << max(count - 1, 0).bit_length())
-        pad = ((0, size - count), (0, 0))
-        part = slice(first, first + count)
-        result = _mover_walk_links(
-            floors,
-            free,
-            origin,
-            jax.device_put(np.pad(starts[part], pad)),
-            jax.device_put(np.pad(ends[part], pad)),
-            jnp.float32(step),
-            jax.device_put(np.pad(reaches[part], (0, size - count))),
-            jnp.float32(most_fall),
-            ticks=ticks,
-        )
-        out[part] = np.asarray(result)[:count]
+    with JAX_DEVICE_LOCK:
+        floors, free, origin = _bucketed(grid)
+        for first in range(0, len(starts), _CHUNK):
+            count = min(_CHUNK, len(starts) - first)
+            size = max(least, 1 << max(count - 1, 0).bit_length())
+            pad = ((0, size - count), (0, 0))
+            part = slice(first, first + count)
+            result = _mover_walk_links(
+                floors,
+                free,
+                origin,
+                jax.device_put(np.pad(starts[part], pad)),
+                jax.device_put(np.pad(ends[part], pad)),
+                jnp.float32(step),
+                jax.device_put(np.pad(reaches[part], (0, size - count))),
+                jnp.float32(most_fall),
+                ticks=ticks,
+            )
+            out[part] = np.asarray(result)[:count]
+    return out
+
+
+@functools.partial(jax.jit, static_argnames=("ticks",))
+def _mover_walk_stacked(  # noqa: PLR0917
+    floors: jax.Array,
+    free: jax.Array,
+    origins: jax.Array,
+    fields: jax.Array,
+    starts: jax.Array,
+    ends: jax.Array,
+    step: jax.Array,
+    reach: jax.Array,
+    most_fall: jax.Array,
+    *,
+    ticks: int,
+) -> jax.Array:
+    """`_mover_walk_links` of links on several fields of one shape stacked field first: link k is walked on field
+    `fields[k]`, whose origin is `origins[k]`."""
+
+    def one(origin: jax.Array, field: jax.Array, start: jax.Array, end: jax.Array, reach_i: jax.Array) -> jax.Array:
+        grid = (floors, free, origin, field)
+
+        def tick(here: jax.Array, _: None) -> tuple[jax.Array, jax.Array]:
+            offset = end[:2] - here[:2]
+            move = offset * jnp.minimum(1.0, step / jnp.maximum(jnp.linalg.norm(offset), 1e-6))
+            target = here.at[:2].add(move)
+            moved = hullfield.hull_move_substeps(grid, here, target, hullfield.STANCE_HEIGHTS[0])
+            return moved, here[2] - moved[2]
+
+        there, falls = jax.lax.scan(tick, start, None, length=ticks)
+        close: jax.Array = (jnp.linalg.norm((there - end)[:2]) <= reach_i) & (jnp.abs(there[2] - end[2]) < reach_i)
+        return close & (falls.max() <= most_fall)
+
+    result: jax.Array = jax.vmap(one)(origins, fields, starts, ends, reach)
+    return result
+
+
+def mover_passes_jobs(
+    jobs: Sequence[
+        tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], float | npt.NDArray[np.float32]]
+    ],
+    *,
+    step: float,
+    least: int = _MIN_BATCH,
+    most_fall: float = math.inf,
+) -> list[npt.NDArray[np.bool_]]:
+    """`mover_passes` of each job ``(grid, starts, ends, reach)``, with fields of one padded shape and the same
+    compiled tick bucket stacked into few device calls (`_stack_bytes` of fields each)."""
+    out = [np.zeros(len(job[1]), np.bool_) for job in jobs]
+    padded: list[tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]] = []
+    reaches_list: list[npt.NDArray[np.float32]] = []
+    groups: dict[tuple[int, tuple[int, ...]], list[int]] = {}
+    for j, (grid, starts, ends, reach) in enumerate(jobs):
+        floors, free, origin = (np.asarray(g) for g in grid)
+        nx, ny = floors.shape[:2]
+        pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
+        padded.append((np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin))
+        reaches_list.append(np.broadcast_to(np.asarray(reach, np.float32), len(starts)).copy())
+        if len(starts):
+            longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
+            ticks = _SLACK * math.ceil(longest / step) + 2
+            ticks = 1 << (ticks - 1).bit_length()
+            groups.setdefault((ticks, padded[-1][0].shape), []).append(j)
+    step_f32 = jnp.float32(step)
+    fall_f32 = jnp.float32(most_fall)
+    for (ticks, shape), members in sorted(groups.items()):
+        size = 2 * int(np.prod(shape)) * 4
+        most = 1 << max(0, (max(1, _stack_bytes() // size)).bit_length() - 1)
+        for first in range(0, len(members), most):
+            stack = members[first : first + most]
+            count = 1 << (len(stack) - 1).bit_length()
+            empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
+            stacked_floors = np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack)))
+            stacked_free = np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack)))
+            which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
+            origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
+            starts = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
+            ends = np.concatenate([jobs[j][2] for j in stack]).astype(np.float32)
+            reaches = np.concatenate([reaches_list[j] for j in stack]).astype(np.float32)
+            passes = np.zeros(len(starts), np.bool_)
+            with JAX_DEVICE_LOCK:
+                floors, free = jax.device_put((stacked_floors, stacked_free))
+                for begin in range(0, len(starts), _CHUNK):
+                    n = min(_CHUNK, len(starts) - begin)
+                    links = max(least, 1 << max(n - 1, 0).bit_length())
+                    part = slice(begin, begin + n)
+
+                    def padded_rows(
+                        a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
+                    ) -> npt.NDArray[Any]:
+                        return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
+
+                    put = jax.device_put(
+                        (
+                            padded_rows(origins),
+                            padded_rows(which),
+                            padded_rows(starts),
+                            padded_rows(ends),
+                            padded_rows(reaches),
+                        )
+                    )
+                    result = _mover_walk_stacked(floors, free, *put[:4], step_f32, put[4], fall_f32, ticks=ticks)
+                    passes[part] = np.asarray(result)[:n]
+            at = 0
+            for j in stack:
+                out[j] = passes[at : at + len(jobs[j][1])]
+                at += len(jobs[j][1])
     return out
 
 
@@ -212,9 +327,10 @@ def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
     floors, free, origin = (np.asarray(g) for g in grid)
     nx, ny = floors.shape[:2]
     pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
-    moved: tuple[jax.Array, jax.Array, jax.Array] = jax.device_put(
-        (np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin)
-    )
+    with JAX_DEVICE_LOCK:
+        moved: tuple[jax.Array, jax.Array, jax.Array] = jax.device_put(
+            (np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin)
+        )
     return moved
 
 
@@ -227,16 +343,17 @@ def _walked(
     compiled = 1 << (strides - 1).bit_length()
     moves = jnp.int32(strides)
     passes = np.zeros(len(starts), np.bool_)
-    floors, free, origin = _bucketed(grid)
-    for first in range(0, len(starts), _CHUNK):
-        count = min(_CHUNK, len(starts) - first)
-        # Batches are padded to a power of two, so the walk compiles for few sizes.
-        size = max(_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
-        pad = ((0, size - count), (0, 0))
-        part = slice(first, first + count)
-        here, there = jax.device_put((np.pad(starts[part], pad), np.pad(ends[part], pad)))
-        out = _walk_links(floors, free, origin, here, there, moves, strides=compiled)
-        passes[first : first + count] = np.asarray(out)[:count]
+    with JAX_DEVICE_LOCK:
+        floors, free, origin = _bucketed(grid)
+        for first in range(0, len(starts), _CHUNK):
+            count = min(_CHUNK, len(starts) - first)
+            # Batches are padded to a power of two, so the walk compiles for few sizes.
+            size = max(_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
+            pad = ((0, size - count), (0, 0))
+            part = slice(first, first + count)
+            here, there = jax.device_put((np.pad(starts[part], pad), np.pad(ends[part], pad)))
+            out = _walk_links(floors, free, origin, here, there, moves, strides=compiled)
+            passes[first : first + count] = np.asarray(out)[:count]
     return passes
 
 
@@ -310,31 +427,31 @@ def _walk_jobs(
             stack = members[first : first + most]
             count = 1 << (len(stack) - 1).bit_length()
             empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
-            floors, free = jax.device_put(
-                (
-                    np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack))),
-                    np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack))),
-                )
-            )
+            stacked_floors = np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack)))
+            stacked_free = np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack)))
             which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
             origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
             starts = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
             ends = np.concatenate([jobs[j][2] for j in stack]).astype(np.float32)
             passes = np.zeros(len(starts), np.bool_)
-            for begin in range(0, len(starts), _CHUNK):
-                n = min(_CHUNK, len(starts) - begin)
-                links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
-                part = slice(begin, begin + n)
+            with JAX_DEVICE_LOCK:
+                floors, free = jax.device_put((stacked_floors, stacked_free))
+                for begin in range(0, len(starts), _CHUNK):
+                    n = min(_CHUNK, len(starts) - begin)
+                    links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
+                    part = slice(begin, begin + n)
 
-                def padded_rows(
-                    a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
-                ) -> npt.NDArray[Any]:
-                    return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
+                    def padded_rows(
+                        a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
+                    ) -> npt.NDArray[Any]:
+                        return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
 
-                # One transfer for the four arrays of a call.
-                put = jax.device_put((padded_rows(origins), padded_rows(which), padded_rows(starts), padded_rows(ends)))
-                result = _walk_stacked(floors, free, *put, strides=strides)
-                passes[part] = np.asarray(result)[:n]
+                    # One transfer for the four arrays of a call.
+                    put = jax.device_put(
+                        (padded_rows(origins), padded_rows(which), padded_rows(starts), padded_rows(ends))
+                    )
+                    result = _walk_stacked(floors, free, *put, strides=strides)
+                    passes[part] = np.asarray(result)[:n]
             at = 0
             for j in stack:
                 out[j] = passes[at : at + len(jobs[j][1])]
@@ -356,10 +473,11 @@ def _fit_at(floors: jax.Array, free: jax.Array, origin: jax.Array, feet: jax.Arr
 
 def _standing(grid: tuple[Any, ...], feet: npt.NDArray[np.float32]) -> npt.NDArray[np.bool_]:
     """Whether a standing hull fits with its feet at each of `feet` on the field `grid`."""
-    floors, free, origin = _bucketed(grid)
     size = max(_MIN_BATCH, 1 << max(len(feet) - 1, 0).bit_length())
     padded = np.pad(feet, ((0, size - len(feet)), (0, 0)))
-    return np.asarray(_fit_at(floors, free, origin, jax.device_put(padded)))[: len(feet)]
+    with JAX_DEVICE_LOCK:
+        floors, free, origin = _bucketed(grid)
+        return np.asarray(_fit_at(floors, free, origin, jax.device_put(padded)))[: len(feet)]
 
 
 @jax.jit
@@ -402,28 +520,26 @@ def _standing_jobs(jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32]
             stack = members[first : first + most]
             count = 1 << (len(stack) - 1).bit_length()
             empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
-            floors, free = jax.device_put(
-                (
-                    np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack))),
-                    np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack))),
-                )
-            )
+            stacked_floors = np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack)))
+            stacked_free = np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack)))
             which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
             origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
             feet = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
             fits = np.zeros(len(feet), np.bool_)
-            for begin in range(0, len(feet), _CHUNK):
-                n = min(_CHUNK, len(feet) - begin)
-                links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
-                part = slice(begin, begin + n)
+            with JAX_DEVICE_LOCK:
+                floors, free = jax.device_put((stacked_floors, stacked_free))
+                for begin in range(0, len(feet), _CHUNK):
+                    n = min(_CHUNK, len(feet) - begin)
+                    links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
+                    part = slice(begin, begin + n)
 
-                def padded_rows(
-                    a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
-                ) -> npt.NDArray[Any]:
-                    return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
+                    def padded_rows(
+                        a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part
+                    ) -> npt.NDArray[Any]:
+                        return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1))
 
-                put = jax.device_put((padded_rows(origins), padded_rows(which), padded_rows(feet)))
-                fits[part] = np.asarray(_fit_stacked(floors, free, *put))[:n]
+                    put = jax.device_put((padded_rows(origins), padded_rows(which), padded_rows(feet)))
+                    fits[part] = np.asarray(_fit_stacked(floors, free, *put))[:n]
             at = 0
             for j in stack:
                 out[j] = fits[at : at + len(jobs[j][1])]
@@ -580,6 +696,27 @@ def _box_key(box: npt.NDArray[np.float64]) -> tuple[float, float, float, float]:
     return (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
 
 
+def _fields_for_requests(
+    triangles: hullfield.MeshTriangles,
+    requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+    cell: float = hullfield.CELL,
+) -> list[hullfield.HullField]:
+    """Build a `HullField` for each `(box, z_span)` in small batches so `FieldHits` never accumulate across all
+    requests."""
+    if not requests:
+        return []
+    batch_size = max(1, hullfield._tile_field_workers())
+    out: list[hullfield.HullField] = []
+    for start in range(0, len(requests), batch_size):
+        parts = hullfield.field_hits_many(triangles, requests[start : start + batch_size], cell)
+        out.extend(hullfield.fields_from_hits(parts))
+        del parts
+    if len(requests) > batch_size:
+        gc.collect()
+        trim_heap()
+    return out
+
+
 def _walk_tiles(
     tiles: list[_Tile],
     triangles: hullfield.MeshTriangles,
@@ -628,15 +765,15 @@ def _walk_tiles(
                 owners.append((ids, tile.strides))
         if not requests:
             break
-        # The hits of a round are found together, so the device gets few large calls.
-        parts = hullfield.field_hits_many(triangles, requests)
-        # The fields of a round are filled together, so the device gets few large calls.
+        moved_fields = _fields_for_requests(triangles, requests)
         shifted = [
             ((moved.floors, moved.free, moved.origin), starts[ids], ends[ids], strides)
-            for moved, (ids, strides) in zip(_fields(parts), owners, strict=True)
+            for moved, (ids, strides) in zip(moved_fields, owners, strict=True)
         ]
+        del moved_fields
         for (ids, _), result in zip(owners, _walk_jobs(shifted), strict=True):
             passes[ids] = result
+        del shifted
         failed = [[k for k in missed if not passes[k]] for missed in failed]
     # A link the straight walk fails may still be walked through the border of its two areas.
     for fraction in range(len(_PORTAL_FRACTIONS)):
@@ -664,6 +801,7 @@ def _walk_tiles(
             passes[ids] |= out & walked[2 * n + 1]
         failed = [[k for k in missed if not passes[k]] for missed in failed]
     tiles.clear()
+    gc.collect()
     trim_heap()  # else the freed fields and compiler memory of the groups add up to gigabytes
 
 
@@ -710,6 +848,70 @@ def _run_of_tiles(
     return end, run
 
 
+def _build_tile_field(
+    triangles: hullfield.MeshTriangles,
+    tile: hullfield.TileHits,
+    span: tuple[float, float],
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """Build one tile's `(floors, free, origin)` from its `TileHits` and immediately drop `FieldHits`."""
+    hits = hullfield._hits_over_with_inside(triangles, tile, span)
+    try:
+        field = hullfield._field_from_hits_one(hits)
+        return field.floors, field.free, field.origin
+    finally:
+        del hits
+
+
+def _iter_run_fields(
+    triangles: hullfield.MeshTriangles,
+    plan_slice: Sequence[tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]],
+) -> Generator[_Tile]:
+    """Build `_Tile` fields for `plan_slice` one distinct box at a time with bounded worker concurrency.
+
+    Rasterizing one box at a time and freeing its `TileHits` before yielding guarantees that neither `TileHits`
+    nor `FieldHits` accumulate across boxes or remain pinned in memory while `_walk_tiles` runs.
+    """
+    if not plan_slice:
+        return
+    if triangles.mesh is not None:
+        triangles.mesh.warm_inside_casters(clip=triangles.clip)
+    by_box: dict[
+        tuple[float, float, float, float],
+        list[tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]],
+    ] = {}
+    for item in plan_slice:
+        by_box.setdefault(_box_key(item[3]), []).append(item)
+    max_workers = hullfield._tile_field_workers()
+    need_pool = max_workers > 1 and any(len(items) > 1 for items in by_box.values())
+    with contextlib.ExitStack() as stack:
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=max_workers)) if need_pool else None
+        for box_key, box_items in by_box.items():
+            box_hits = hullfield.tile_hits(triangles, np.array(box_key))
+            built: list[_Tile] = []
+            if pool is not None and len(box_items) > 1:
+                for start in range(0, len(box_items), max_workers):
+                    batch = box_items[start : start + max_workers]
+                    grids = list(
+                        pool.map(
+                            lambda item, bh=box_hits: _build_tile_field(triangles, bh, item[4]),
+                            batch,
+                        )
+                    )
+                    built.extend(
+                        _Tile(members, strides, reach, grid)
+                        for (members, strides, reach, _, _), grid in zip(batch, grids, strict=True)
+                    )
+                    del batch, grids
+            else:
+                for members, strides, reach, _, span in box_items:
+                    built.append(_Tile(members, strides, reach, _build_tile_field(triangles, box_hits, span)))
+            del box_hits
+            gc.collect()
+            trim_heap()
+            yield from built
+            del built
+
+
 def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> frozenset[tuple[int, int]]:
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
     on fields over tiles of the map. With `exact`, a link that fails on the field is walked again with the player's
@@ -737,44 +939,27 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> fr
     passes = np.zeros(len(pairs), np.bool_)
     sources, targets = [areas[a] for a, _ in pairs], [areas[b] for _, b in pairs]
     triangles = hullfield.mesh_triangles(mesh)
-    filling: list[tuple[list[int], int, float, hullfield.FieldHits]] = []
     pending: list[_Tile] = []
     held = 0
-
-    def fill() -> None:
-        fields = _fields([hits for *_, hits in filling])
-        pending.extend(
-            _Tile(members, strides, reach, (field.floors, field.free, field.origin))
-            for (members, strides, reach, _), field in zip(filling, fields, strict=True)
-        )
-        filling.clear()
-
     plan = _tile_plan(starts, ends, tiles)
     at = 0
     progress = Ticker(f"hull links of {sim.map_name}, tiles")
     while at < len(plan):
         progress(at, len(plan))
-        # The hits over the boxes of a run of tiles are found together, so the device gets few large calls. A
-        # run holds about `_stack_bytes` of fields. Tiles of one xy cell with several height bands share a box,
-        # so the mesh is rasterised once per box.
-        end, run = _run_of_tiles(plan, at)
-        boxes = [np.array(key) for key in run]
-        shared_hits = hullfield.tile_hits_many(triangles, boxes)
-        for members, strides, reach, box, span in plan[at:end]:
-            hits = hullfield.hits_over(triangles, shared_hits[run[_box_key(box)]], span)
-            filling.append((members, strides, reach, hits))
-            if sum(len(h.rays) for *_, h in filling) >= _fill_hits():
-                fill()
-            held += 2 * hits.nx * hits.ny * hullfield.LAYERS * np.dtype(np.float32).itemsize
+        # Tiles of one xy cell with several height bands share a box, so the mesh is rasterised once per box
+        # and each box's `TileHits` is freed before yielding its compact fields.
+        end, _ = _run_of_tiles(plan, at)
+        for tile in _iter_run_fields(triangles, plan[at:end]):
+            pending.append(tile)
+            floors = tile.grid[0]
+            held += 2 * floors.shape[0] * floors.shape[1] * hullfield.LAYERS * np.dtype(np.float32).itemsize
             # The links of several tiles are walked together, so the device gets few large calls.
             if held >= _stack_bytes():
-                fill()
                 _walk_tiles(
                     pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes
                 )
                 held = 0
         at = end
-    fill()
     if pending:
         _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
     # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
@@ -799,10 +984,8 @@ _STAND_STEP: Final = 4.0
 _LINK_ROWS: Final = 16
 
 
-def _standing_points(grid: tuple[Any, ...], area: SimArea) -> npt.NDArray[np.float32] | None:
-    """The point of `area` nearest its centre where a standing hull fits on the field `grid`, at the centre's height, or
-    None. It is at most `MOVER_REACH - _EXACT_REACH` from the centre, so a bot that comes within `_EXACT_REACH` of it
-    has reached the area's waypoint."""
+def _standing_points_candidates(area: SimArea) -> tuple[npt.NDArray[np.float32], int]:
+    """Candidate feet points inside `area` ordered by distance from its centre, and the full offset count."""
     centre = np.asarray(area.center, np.float64)
     corners = np.asarray(area.corners, np.float64)[:, :2]
     most = MOVER_REACH - _EXACT_REACH
@@ -813,10 +996,19 @@ def _standing_points(grid: tuple[Any, ...], area: SimArea) -> npt.NDArray[np.flo
     inside = ((at >= corners.min(axis=0)) & (at <= corners.max(axis=0))).all(axis=1) & (away > 0) & (away <= most)
     order = np.flatnonzero(inside)[np.argsort(away[inside], kind="stable")]
     if len(order) == 0:
-        return None
+        return np.zeros((0, 3), np.float32), len(offset)
     points = np.column_stack([at[order], np.full(len(order), centre[2])]).astype(np.float32)
+    return points, len(offset)
+
+
+def _standing_points(grid: tuple[Any, ...], area: SimArea) -> npt.NDArray[np.float32] | None:
+    """The point of `area` nearest its centre where a standing hull fits on the field `grid`, at the centre's height, or
+    None. It is at most `MOVER_REACH - _EXACT_REACH` from the centre, so a bot that comes within `_EXACT_REACH` of it
+    has reached the area's waypoint."""
+    points, size = _standing_points_candidates(area)
+    if len(points) == 0:
+        return None
     # One shape for every area, so the test is compiled once.
-    size = len(offset)
     stands = _standing(grid, np.pad(points, ((0, size - len(points)), (0, 0)), mode="edge"))[: len(points)]
     return points[np.argmax(stands)] if stands.any() else None
 
@@ -862,6 +1054,76 @@ def _arrive(grid: tuple[Any, ...], links: Sequence[tuple[SimArea, SimArea]]) -> 
     return good
 
 
+def _room_points_jobs(
+    grids: Sequence[tuple[Any, ...]],
+    links: Sequence[tuple[SimArea, SimArea]],
+    leg_stood: Sequence[npt.NDArray[np.bool_]],
+    n_starts: int,
+) -> dict[tuple[int, int], npt.NDArray[np.float32]]:
+    """Find nearest standing off-centre point for every link endpoint whose centre does not stand."""
+    room_jobs: list[tuple[tuple[Any, ...], npt.NDArray[np.float32]]] = []
+    room_keys: list[tuple[int, int]] = []
+    room_points: list[npt.NDArray[np.float32]] = []
+    for k, (grid, (near, far)) in enumerate(zip(grids, links, strict=True)):
+        for side, area, stands in ((0, near, leg_stood[k][:n_starts]), (1, far, leg_stood[k][n_starts:])):
+            if not stands[0]:
+                pts, _ = _standing_points_candidates(area)
+                if len(pts):
+                    room_jobs.append((grid, pts))
+                    room_keys.append((k, side))
+                    room_points.append(pts)
+    if not room_jobs:
+        return {}
+    room_stood = _standing_jobs(room_jobs)
+    return {
+        key: pts[np.argmax(stands)]
+        for key, pts, stands in zip(room_keys, room_points, room_stood, strict=True)
+        if stands.any()
+    }
+
+
+def _arrive_jobs(grids: Sequence[tuple[Any, ...]], links: Sequence[tuple[SimArea, SimArea]]) -> npt.NDArray[np.bool_]:
+    """Batched `_arrive` for one link per field: stacks all fields into shared `_standing_jobs` and
+    `mover_passes_jobs` device calls instead of launching one call per link."""
+    if not links:
+        return np.zeros(0, np.bool_)
+    leg_jobs = [
+        (grid, np.concatenate([_leg_starts(near), _leg_starts(far)]))
+        for grid, (near, far) in zip(grids, links, strict=True)
+    ]
+    leg_stood = _standing_jobs(leg_jobs)
+    n_starts = len(_leg_starts(links[0][0]))
+    rooms = _room_points_jobs(grids, links, leg_stood, n_starts)
+
+    good = np.zeros(len(links), np.bool_)
+    mover_jobs: list[
+        tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], float | npt.NDArray[np.float32]]
+    ] = []
+    mover_owner: list[int] = []
+    for k, (grid, (near, far)) in enumerate(zip(grids, links, strict=True)):
+        own = _leg_starts(near)
+        on = leg_stood[k][:n_starts].copy()
+        if (point := rooms.get((k, 0))) is not None:
+            own[0], on[0] = point, True
+        good[k] = bool(on.any())
+        if not good[k]:
+            continue
+        beside = rooms.get((k, 1))
+        goals = [(far.center, _EXACT_REACH)] if beside is None else [(beside, _EXACT_REACH), (far.center, MOVER_REACH)]
+        n_on = int(on.sum())
+        starts_k = [own[on] for _ in goals]
+        ends_k = [np.tile(np.asarray(goal, np.float32), (n_on, 1)) for goal, _ in goals]
+        reach_k = [np.full(n_on, close, np.float32) for _, close in goals]
+        mover_jobs.append((grid, np.concatenate(starts_k), np.concatenate(ends_k), np.concatenate(reach_k)))
+        mover_owner.append(k)
+
+    if mover_jobs:
+        moved_list = mover_passes_jobs(mover_jobs, step=RUN_SPEED * MOVER_DT, least=_LINK_ROWS)
+        for k, moved in zip(mover_owner, moved_list, strict=True):
+            good[k] = bool(moved.all())
+    return good
+
+
 class HullLinksError(ValueError):
     """A map whose fields hold solids that the map does not have."""
 
@@ -880,7 +1142,15 @@ def walked_areas(sim: SimMap) -> npt.NDArray[np.float64]:
 
 
 def _shared_out(work: Callable[[Any, Any], Any], parts: Sequence[Any], given: tuple[Any, ...]) -> list[Any]:
-    """`collision.openings_among`'s parts among the processes of `mapparts.map_workers`."""
+    """`collision.openings_among`'s parts across `map_workers` processes, or CPU threads when single-process."""
+    from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
+
+    if map_workers() <= 1:
+        n_workers = min(hullfield._raster_workers(), 4, len(parts))
+        if n_workers > 1:
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                return list(pool.map(lambda part: work(given, part), parts))
+        return [work(given, part) for part in parts]
     return in_parts(work, parts, _as_given, (given,))
 
 
@@ -888,24 +1158,112 @@ def _as_given(given: Any) -> Any:
     return given
 
 
-def with_openings(sim: SimMap, mesh: CollisionMesh, bsp: Path, models_root: Path | None) -> CollisionMesh:
+_OPENINGS_CACHE_LOCK: Final = threading.Lock()
+_OPENINGS_CACHE_MAX: Final = 4
+_OPENINGS_CACHE: OrderedDict[tuple[Any, ...], Openings] = OrderedDict()
+_SOLIDS_CACHE_MAX: Final = 2
+_SOLIDS_CACHE: OrderedDict[tuple[Any, ...], tuple[list[Solid], list[Solid]]] = OrderedDict()
+
+
+def _bsp_cache_token(bsp: Path, models_root: Path | None) -> tuple[str, int, int, str | None] | None:
+    """Stable file-identity token `(resolved_path, mtime_ns, size, models_root)` for in-process opening reuse."""
+    try:
+        st = bsp.stat()
+    except OSError:
+        return None
+    root_key = None if models_root is None else str(models_root.resolve())
+    return str(bsp.resolve()), st.st_mtime_ns, st.st_size, root_key
+
+
+def _cached_map_solids(
+    bsp: Path, models_root: Path | None, *, bsp_obj: Any | None = None
+) -> tuple[list[Solid], list[Solid]]:
+    """`map_solids` with a tiny bounded in-process LRU so back-to-back calls on the same BSP skip re-parsing."""
+    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415 - only the export reads the BSP
+
+    token = _bsp_cache_token(bsp, models_root)
+    if token is not None:
+        with _OPENINGS_CACHE_LOCK:
+            cached = _SOLIDS_CACHE.get(token)
+            if cached is not None:
+                _SOLIDS_CACHE.move_to_end(token)
+                return cached
+    loaded = open_bsp(bsp) if bsp_obj is None else bsp_obj
+    solids = map_solids(loaded, models_root)
+    if token is not None:
+        with _OPENINGS_CACHE_LOCK:
+            _SOLIDS_CACHE[token] = solids
+            _SOLIDS_CACHE.move_to_end(token)
+            while len(_SOLIDS_CACHE) > _SOLIDS_CACHE_MAX:
+                _SOLIDS_CACHE.popitem(last=False)
+    return solids
+
+
+def with_openings(
+    sim: SimMap,
+    mesh: CollisionMesh,
+    bsp: Path,
+    models_root: Path | None,
+    *,
+    bsp_obj: Any | None = None,
+) -> CollisionMesh:
     """`mesh` of the map at `bsp` with the empty intervals that its fields may open, from the map's brushes and prop
     pieces (`collision.Openings`). A field that still holds a solid that nothing ends is a fault of the build."""
-    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415 - only the export reads the BSP
     from mapgen.sim.sightfield import top_of  # noqa: PLC0415 - builds on the hull field
 
     box, heights = map_extent(sim)
     box += np.array([-1, -1, 1, 1]) * OPENING_CELL
     windows = heights, (heights[0], top_of(heights))
-    solids = map_solids(open_bsp(bsp), models_root)
+    token = _bsp_cache_token(bsp, models_root)
+    cache_key: tuple[Any, ...] | None = None
+    if token is not None:
+        cache_key = (
+            token,
+            tuple(box.tolist()),
+            windows,
+            len(mesh.faces),
+            len(mesh.vertices),
+            int(mesh.clip_faces.sum()),
+            int(mesh.sheet_faces.sum()),
+            int(mesh.see_through_faces.sum()),
+            int(mesh.no_floor_faces.sum()),
+        )
+        with _OPENINGS_CACHE_LOCK:
+            cached_openings = _OPENINGS_CACHE.get(cache_key)
+            if cached_openings is not None:
+                _OPENINGS_CACHE.move_to_end(cache_key)
+                opened = copy.copy(mesh)
+                opened.walked = walked_areas(sim)
+                opened.openings = cached_openings
+                return opened
+
+    solids = _cached_map_solids(bsp, models_root, bsp_obj=bsp_obj)
     opened = copy.copy(mesh)
     opened.walked = walked_areas(sim)
-    opened.openings = openings_among(*solids, hullfield.opening_cells(mesh, box, windows, solids), each=_shared_out)
-    left = hullfield.unended_columns(opened, box, windows, solids)
+    triangles = hullfield.mesh_triangles(mesh)
+    cells, active_parts = hullfield.opening_cells_with_parts(mesh, box, windows, solids, triangles=triangles)
+    opened.openings = openings_among(*solids, cells, each=_shared_out)
+    opened_sight = None if triangles.sight is None else replace(triangles.sight, mesh=opened)
+    opened_triangles = replace(triangles, mesh=opened, sight=opened_sight)
+    left = hullfield.unended_columns(
+        opened,
+        box,
+        windows,
+        solids,
+        triangles=opened_triangles,
+        active_parts=active_parts,
+        opening_cell_coords=cells,
+    )
     if len(left):
         raise HullLinksError(
             f"{sim.map_name}: nothing ends a solid of a field in {len(left)} columns, the first {left[:3].tolist()}"
         )
+    if cache_key is not None:
+        with _OPENINGS_CACHE_LOCK:
+            _OPENINGS_CACHE[cache_key] = opened.openings
+            _OPENINGS_CACHE.move_to_end(cache_key)
+            while len(_OPENINGS_CACHE) > _OPENINGS_CACHE_MAX:
+                _OPENINGS_CACHE.popitem(last=False)
     return opened
 
 
@@ -931,7 +1289,7 @@ def _fields_about(
     around = np.concatenate([low[:, :2] - hullfield.PAD, high[:, :2] + hullfield.PAD], axis=1) + np.tile(shift, 2)
     spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
     requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
-    return _fields(hullfield.field_hits_many(triangles, requests))
+    return _fields_for_requests(triangles, requests)
 
 
 def _walked_exactly(
@@ -972,9 +1330,10 @@ def _part_walked_exactly(
         if len(left) == 0:
             break
         ends = np.concatenate([starts[left], centers[left, 1:]], axis=1).astype(np.float64)
-        for k, field in zip(left, _fields_about(triangles, ends, shift), strict=True):
-            a, b = blocked[int(k)]
-            good[k] = _arrive((field.floors, field.free, field.origin), [(areas[a], areas[b])])[0]
+        fields = _fields_about(triangles, ends, shift)
+        grids = [(field.floors, field.free, field.origin) for field in fields]
+        links = [(areas[blocked[int(k)][0]], areas[blocked[int(k)][1]]) for k in left]
+        good[left] = _arrive_jobs(grids, links)
     return frozenset(
         (a, b)
         for (a, b), moved in zip(blocked, good, strict=True)
@@ -1111,6 +1470,8 @@ def _passable_through_doors(
     edges = tuple(e for e in sim.edges if (e.source, e.target) in doored)
     open_mesh = without_doors(sim, mesh, breakables=True)
     still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, exact=exact)
+    del open_mesh
+    trim_heap()
     return (blocked - doored) | still
 
 

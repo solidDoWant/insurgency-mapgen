@@ -383,10 +383,13 @@ def write_response(
     launchers: Sequence[str] = (),
     throwables: Mapping[str, Sequence[str]] | None = None,
     charges: Sequence[str] = (),
+    *,
+    rounds: Mapping[str, Sequence[str]] | None = None,
 ) -> bytes:
     """The brain's answer to one request, as deterministic JSON bytes. `launchers`: the classnames of the theater's
     launchers, and `throwables`: those of its throwables by kind. `charges`: those of its charges out of the
-    hand. The plugin has no list of its own."""
+    hand. `rounds`: the launchers by what they fire (`puppet_throw.launcher_rounds`). The plugin has no list of its
+    own."""
     out = []
     for c in commands:
         aim: object = None
@@ -414,6 +417,7 @@ def write_response(
         document["door_map"] = [{"lump": e.lump, "origin": list(e.origin)} for e in door_map]
     kinds = {kind: list(names) for kind, names in (throwables or {}).items()}
     named = {"launchers": list(launchers), "throwables": kinds, "charges": list(charges)}
+    named.update({key: list(names) for key, names in (rounds or {}).items()})
     document.update({key: names for key, names in named.items() if names})
     return dumps(document)
 
@@ -496,6 +500,7 @@ def _read_throw(raw: object, where: str) -> WireThrow | None:
     if not arcs:
         raise PolicyFormatError(f"{where}.arcs: expected an arc")
     weapon = raw.get("weapon")
+    fired = raw.get("round")
     return WireThrow(
         str(raw["kind"]),
         tuple(arcs),
@@ -503,6 +508,7 @@ def _read_throw(raw: object, where: str) -> WireThrow | None:
         _number(raw.get("gravity"), where),
         None if weapon is None else str(weapon),
         along_view=raw.get("along_view") is True,
+        round=None if fired is None else str(fired),
     )
 
 

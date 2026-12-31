@@ -71,7 +71,9 @@ from __future__ import annotations
 
 import functools
 import itertools
+import os
 import struct
+import threading
 import weakref
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -90,6 +92,7 @@ from srctools.filesys import FileSystem, RawFileSystem, ZipFileSystem
 from srctools.math import Angle, Matrix, Vec
 from srctools.mdl import Model
 
+from mapgen.geometry._openings_fast import SolidIndex, opening_rows_indexed
 from mapgen.geometry.displacement import NO_HULL_COLLISION, NO_RAY_COLLISION, Displacement, read_displacements
 from mapgen.geometry.materials import NAMES, UNKNOWN, MaterialReader
 from mapgen.geometry.phy import ConvexPiece, PhyError, read_phy
@@ -177,6 +180,9 @@ _INSIDE_DIRECTIONS = tuple(
 _TOUCHING: Final = 0.01
 # The most touching solids that one ray goes through before it gives up on the point.
 _MOST_TOUCHING: Final = 16
+# Serializes lazy BVH/intersector construction on CollisionMesh without attaching unpicklable locks to instances.
+_GPU_LOCK: Final = threading.Lock()
+_INSIDE_LOCK: Final = threading.Lock()
 # The faces a ray may leave a solid by, or enter one by: their caster (None for no faces), their places in the mesh,
 # their normals and the part of each normal along the ray.
 _Side = tuple[Any, NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]
@@ -1033,7 +1039,12 @@ def _sight_materials(
 
 
 def load_collision_mesh(
-    bsp_path: Path, models_root: Path | None = None, *, player_clip: bool = False, game_dir: Path | None = None
+    bsp_path: Path,
+    models_root: Path | None = None,
+    *,
+    player_clip: bool = False,
+    game_dir: Path | None = None,
+    bsp: BSP | None = None,
 ) -> CollisionMesh:
     """The collision mesh of a compiled map (see the module docstring for what it holds).
 
@@ -1044,7 +1055,7 @@ def load_collision_mesh(
     on them (a clip ramp over stairs), but sight passes through them. ``game_dir`` is the game install, whose
     files give the material codes; without it every face is unknown, and a folder with no surface properties
     raises ``MaterialError``."""
-    bsp = open_bsp(bsp_path)
+    bsp = open_bsp(bsp_path) if bsp is None else bsp
     labelled = list(labelled_collision_brushes(bsp))
     brushes, brush_sides = _brush_mesh(planes for _, planes in labelled)
     sources = [labelled[brush][0] for brush, _ in brush_sides]
@@ -1240,65 +1251,208 @@ def brush_solid(brush: BrushPlanes) -> Solid | None:
 type Spans = tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]
 
 
-def solid_spans(solids: Sequence[Solid], cells: NDArray[np.int64], offsets: NDArray[np.float64]) -> Spans:
-    """Where columns of `cells` (N x 2, world cells of `OPENING_CELL`) meet the convex `solids`: the column, the bottom
-    and the top of each meeting. Each cell has a column at each of `offsets` (K x 2) from its low corner."""
+def _cell_grid(cells: NDArray[np.int64]) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    """Compact 2D lookup table mapping cell coordinates `(x, y)` to their index in `cells` (-1 where absent)."""
     base = cells.min(axis=0)
     at = np.full(cells.max(axis=0) - base + 1, -1, np.int64)
     at[tuple((cells - base).T)] = np.arange(len(cells))
+    return base, at
+
+
+def _col_z_sort_key(col: NDArray[np.int64], z_val: NDArray[np.float64]) -> NDArray[np.uint64]:
+    """Order-preserving 64-bit sort key packing 24-bit column index and top 40 IEEE-754 bits of `z_val`."""
+    bits = np.ascontiguousarray(z_val, dtype=np.float64).view(np.uint64)
+    z_ord = np.where((bits >> np.uint64(63)).astype(np.bool_), ~bits, bits ^ np.uint64(1 << 63))
+    return (col.astype(np.uint64) << np.uint64(40)) | (z_ord >> np.uint64(24))
+
+
+def _merge_spans(spans: Spans) -> Spans:
+    """Merge overlapping or touching spans in each column into disjoint sorted intervals."""
+    col, lo, hi = spans
+    n = len(col)
+    if n <= 1:
+        return spans
+    if int(col.max()) < (1 << 24):
+        key = _col_z_sort_key(col, lo)
+        order = np.argsort(key, kind="quicksort")
+        sk = key[order]
+        lo_s = lo[order]
+        if np.any((sk[1:] == sk[:-1]) & (lo_s[1:] < lo_s[:-1])):
+            order = np.lexsort((lo, col))
+            lo_s = lo[order]
+        col, lo, hi = col[order], lo_s, hi[order]
+    else:
+        order = np.lexsort((lo, col))
+        col, lo, hi = col[order], lo[order], hi[order]
+    same = col[1:] == col[:-1]
+    if not np.any(same & (lo[1:] <= hi[:-1])):
+        return col, lo, hi
+    # Only columns with >=2 spans can overlap; compute segmented running max top via prefix doubling.
+    multi = np.zeros(n, np.bool_)
+    multi[:-1] |= same
+    multi[1:] |= same
+    m_idx = np.flatnonzero(multi)
+    m_col = col[m_idx]
+    m_top = hi[m_idx].copy()
+    step = 1
+    m = len(m_idx)
+    while step < m:
+        same_step = m_col[step:] == m_col[:-step]
+        if not np.any(same_step):
+            break
+        np.maximum(m_top[step:], np.where(same_step, m_top[:-step], -np.inf), out=m_top[step:])
+        step <<= 1
+    top = hi.copy()
+    top[m_idx] = m_top
+    fresh = np.ones(n, np.bool_)
+    fresh[1:] = (~same) | (lo[1:] > top[:-1])
+    at = np.flatnonzero(fresh)
+    return col[at], lo[at], np.maximum.reduceat(hi, at)
+
+
+def _is_axis_box(
+    normals: NDArray[np.float64], dists: NDArray[np.float64], low: NDArray[np.float64], high: NDArray[np.float64]
+) -> bool:
+    """Whether `normals`/`dists` are purely axis-aligned planes already bounded by `[low, high]`."""
+    if normals.shape != (6, 3):
+        return False
+    abs_n = np.abs(normals)
+    if int(np.count_nonzero(abs_n > 1e-9)) != 6:
+        return False
+    axes = np.argmax(abs_n, axis=1)
+    vals = normals[np.arange(6), axes]
+    expected = np.where(vals > 0, high[axes] * vals, low[axes] * vals)
+    return bool(np.all(np.abs(dists - expected) <= 1e-6 * np.abs(vals)))
+
+
+def _solid_near_cells(
+    at: NDArray[np.int64],
+    base: NDArray[np.int64],
+    at_max: NDArray[np.int64],
+    low: NDArray[np.float64],
+    high: NDArray[np.float64],
+    *,
+    is_box: bool,
+    shift: NDArray[np.float64] | None,
+    exclude_self: bool,
+) -> NDArray[np.int64]:
+    """Indices into `cells` overlapping one solid's shifted XY footprint (excluding interior core for shifted boxes)."""
+    lo_xy = low[:2] if shift is None else low[:2] + shift
+    hi_xy = high[:2] if shift is None else high[:2] + shift
+    first = np.maximum(np.floor(lo_xy / OPENING_CELL).astype(np.int64) - base, 0)
+    last = np.minimum(np.floor(hi_xy / OPENING_CELL).astype(np.int64) - base, at_max)
+    if (last < first).any():
+        return np.zeros(0, np.int64)
+    sub = at[first[0] : last[0] + 1, first[1] : last[1] + 1]
+    if is_box and exclude_self and shift is not None:
+        core_lo = np.maximum(np.floor(low[:2] / OPENING_CELL).astype(np.int64) - base + 1, first)
+        core_hi = np.minimum(np.floor(high[:2] / OPENING_CELL).astype(np.int64) - base - 1, last)
+        if (core_lo <= core_hi).all():
+            sub = sub.copy()
+            sub[
+                core_lo[0] - first[0] : core_hi[0] - first[0] + 1,
+                core_lo[1] - first[1] : core_hi[1] - first[1] + 1,
+            ] = -1
+    near = sub.ravel()
+    return near[near >= 0]
+
+
+def _solid_z_bounds(
+    solid: Solid,
+    column: NDArray[np.int64],
+    xy: NDArray[np.float64],
+) -> tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]] | None:
+    """Clip candidate `(column, xy)` points against a non-axis-box solid's planes."""
+    normals, dists, low, high = solid
+    nz = normals[:, 2]
+    vert = np.abs(nz) <= 1e-9
+    if vert.any():
+        ok = (xy @ normals[vert, :2].T <= dists[vert] + _PLANE_EPSILON).all(axis=1)
+        if not ok.any():
+            return None
+        column, xy = column[ok], xy[ok]
+    bottom = np.full(len(xy), low[2], dtype=np.float64)
+    top = np.full(len(xy), high[2], dtype=np.float64)
+    up = nz > 1e-9
+    if up.any():
+        cand_top = (dists[up] + _PLANE_EPSILON - xy @ normals[up, :2].T) / nz[up]
+        np.minimum(top, cand_top.min(axis=1), out=top)
+    dn = nz < -1e-9
+    if dn.any():
+        cand_bot = (dists[dn] + _PLANE_EPSILON - xy @ normals[dn, :2].T) / nz[dn]
+        np.maximum(bottom, cand_bot.max(axis=1), out=bottom)
+    full = top > bottom
+    return (column[full], bottom[full], top[full]) if full.any() else None
+
+
+def solid_spans(
+    solids: Sequence[Solid],
+    cells: NDArray[np.int64],
+    offsets: NDArray[np.float64],
+    *,
+    _grid: tuple[NDArray[np.int64], NDArray[np.int64]] | None = None,
+    _shift: NDArray[np.float64] | None = None,
+    _exclude_self: bool = False,
+) -> Spans:
+    """Where columns of `cells` (N x 2, world cells of `OPENING_CELL`) meet the convex `solids`: the column, the bottom
+    and the top of each meeting. Each cell has a column at each of `offsets` (K x 2) from its low corner."""
+    if not len(cells) or not solids:
+        return np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
+    base, at = _cell_grid(cells) if _grid is None else _grid
+    at_max = np.array(at.shape, dtype=np.int64) - 1
+    k_off = len(offsets)
+    off_idx = np.arange(k_off, dtype=np.int64)
+    eval_offsets = offsets if _shift is None else offsets - _shift
     columns: list[NDArray[np.int64]] = []
     lows: list[NDArray[np.float64]] = []
     highs: list[NDArray[np.float64]] = []
-    for normals, dists, low, high in solids:
-        first = np.maximum(np.floor(low[:2] / OPENING_CELL).astype(np.int64) - base, 0)
-        last = np.minimum(np.floor(high[:2] / OPENING_CELL).astype(np.int64) - base, np.array(at.shape) - 1)
-        if (last < first).any():
-            continue
-        near = at[first[0] : last[0] + 1, first[1] : last[1] + 1].ravel()
-        near = near[near >= 0]
+    for solid in solids:
+        normals, dists, low, high = solid
+        is_box = _is_axis_box(normals, dists, low, high)
+        near = _solid_near_cells(at, base, at_max, low, high, is_box=is_box, shift=_shift, exclude_self=_exclude_self)
         if not len(near):
             continue
-        column = (near[:, None] * len(offsets) + np.arange(len(offsets))).ravel()
-        xy = (cells[near][:, None] * OPENING_CELL + offsets[None]).reshape(-1, 2)
+        column = (near[:, None] * k_off + off_idx).ravel()
+        xy = (cells[near][:, None] * OPENING_CELL + eval_offsets[None]).reshape(-1, 2)
         keep = ((xy >= low[:2]) & (xy <= high[:2])).all(axis=1)
-        column, xy = column[keep], xy[keep]
-        bottom, top = np.full(len(xy), low[2]), np.full(len(xy), high[2])
-        for row, dist in zip(list(normals), dists.tolist(), strict=True):
-            normal = np.asarray(row, np.float64)
-            left = dist + _PLANE_EPSILON - xy @ normal[:2]
-            if normal[2] > 1e-9:
-                top = np.minimum(top, left / normal[2])
-            elif normal[2] < -1e-9:
-                bottom = np.maximum(bottom, left / normal[2])
+        if not keep.any():
+            continue
+        if is_box:
+            if _exclude_self and _shift is not None:
+                orig_xy = xy[keep] + _shift
+                outside_self = ~((orig_xy >= low[:2]) & (orig_xy <= high[:2])).all(axis=1)
+                if not outside_self.any():
+                    continue
+                column = column[keep][outside_self]
             else:
-                top = np.where(left >= 0, top, -np.inf)
-        full = top > bottom
-        columns.append(column[full])
-        lows.append(bottom[full])
-        highs.append(top[full])
-    return (
-        np.concatenate([np.zeros(0, np.int64), *columns]),
-        np.concatenate([np.zeros(0), *lows]),
-        np.concatenate([np.zeros(0), *highs]),
-    )
+                column = column[keep]
+            if high[2] > low[2]:
+                columns.append(column)
+                lows.append(np.full(len(column), low[2], dtype=np.float64))
+                highs.append(np.full(len(column), high[2], dtype=np.float64))
+            continue
+        clipped = _solid_z_bounds(solid, column[keep], xy[keep])
+        if clipped is not None:
+            columns.append(clipped[0])
+            lows.append(clipped[1])
+            highs.append(clipped[2])
+    if not columns:
+        return np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
+    return np.concatenate(columns), np.concatenate(lows), np.concatenate(highs)
+
+
+def _f32_order_bits(values: NDArray[np.float32]) -> NDArray[np.uint32]:
+    """Order-preserving unsigned 32-bit key for IEEE-754 float32 values."""
+    bits = np.ascontiguousarray(values, dtype=np.float32).view(np.uint32)
+    return np.where((bits >> np.uint32(31)).astype(np.bool_), ~bits, bits ^ np.uint32(1 << 31))
 
 
 def _empty_rows(
-    spans: Spans, count: int
+    spans: Spans, count: int, *, merged: bool = False
 ) -> tuple[NDArray[np.int64], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint64]]:
     """The empty intervals that `spans` leave in the 64 columns of each of `count` cells: rows of cell, low, high and
     mask."""
-    column, low, high = spans
-    order = np.lexsort((low, column))
-    column, low, high = column[order], low[order], high[order]
-    # The highest top so far in the same column, found among the ranks of the tops, those of each column lifted over
-    # those of the column before it. Lifted heights lose their last digits, more in a later column. The top of a thin
-    # solid could then round to its bottom, and the intervals over and under the solid would touch.
-    by_height = np.argsort(high, kind="stable")
-    rank = np.empty(len(high), np.int64)
-    rank[by_height] = np.arange(len(high))
-    lift = column * len(high)
-    top = high[by_height[np.maximum.accumulate(rank + lift) - lift]]
+    column, low, high = spans if merged else _merge_spans(spans)
     start = np.ones(len(column), np.bool_)
     start[1:] = column[1:] != column[:-1]
     end = np.ones(len(column), np.bool_)
@@ -1308,7 +1462,9 @@ def _empty_rows(
     bare[column] = False
     between = np.flatnonzero(~start)
     gap_column = np.concatenate([column[start], column[between], column[end], np.flatnonzero(bare)])
-    gap_low = np.concatenate([np.full(start.sum(), -np.inf), top[between - 1], top[end], np.full(bare.sum(), -np.inf)])
+    gap_low = np.concatenate(
+        [np.full(start.sum(), -np.inf), high[between - 1], high[end], np.full(bare.sum(), -np.inf)]
+    )
     gap_high = np.concatenate([low[start], low[between], np.full(end.sum() + bare.sum(), np.inf)])
     gap_low = np.ceil(gap_low / OPENING_STEP) * OPENING_STEP
     gap_high = np.floor(gap_high / OPENING_STEP) * OPENING_STEP
@@ -1317,8 +1473,26 @@ def _empty_rows(
     gap_low, gap_high = gap_low[keep].astype(np.float32), gap_high[keep].astype(np.float32)
     if not len(cell):
         return cell, gap_low, gap_high, np.zeros(0, np.uint64)
-    order = np.lexsort((gap_high, gap_low, cell))
-    cell, inner, gap_low, gap_high = cell[order], inner[order], gap_low[order], gap_high[order]
+    if count < (1 << 16):
+        lo_ord = _f32_order_bits(gap_low).astype(np.uint64)
+        hi_ord = _f32_order_bits(gap_high).astype(np.uint64)
+        key = (
+            (cell.astype(np.uint64) << np.uint64(48))
+            | ((lo_ord >> np.uint64(8)) << np.uint64(24))
+            | (hi_ord >> np.uint64(8))
+        )
+        order = np.argsort(key, kind="quicksort")
+        cell_s = cell[order]
+        gl = gap_low[order]
+        gh = gap_high[order]
+        same_cell = cell_s[1:] == cell_s[:-1]
+        if np.any(same_cell & ((gl[1:] < gl[:-1]) | ((gl[1:] == gl[:-1]) & (gh[1:] < gh[:-1])))):
+            order = np.lexsort((gap_high, gap_low, cell))
+            cell_s, gl, gh = cell[order], gap_low[order], gap_high[order]
+        cell, inner, gap_low, gap_high = cell_s, inner[order], gl, gh
+    else:
+        order = np.lexsort((gap_high, gap_low, cell))
+        cell, inner, gap_low, gap_high = cell[order], inner[order], gap_low[order], gap_high[order]
     new = np.ones(len(cell), np.bool_)
     new[1:] = (cell[1:] != cell[:-1]) | (gap_low[1:] != gap_low[:-1]) | (gap_high[1:] != gap_high[:-1])
     first = np.flatnonzero(new)
@@ -1343,10 +1517,15 @@ def _moved(solid: Solid, by: NDArray[np.float64]) -> Solid:
     return Solid(solid.normals, solid.dists + solid.normals @ way, solid.low + way, solid.high + way)
 
 
-def _shared_spans(one: Spans, other: Spans) -> Spans:
+def _shared_spans(one: Spans, other: Spans, *, other_sorted: bool = False) -> Spans:
     """The heights that both `one` and `other` fill in the same column."""
-    order = np.argsort(other[0], kind="stable")
-    column, low, high = (values[order] for values in other)
+    if not len(one[0]) or not len(other[0]):
+        return np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
+    if other_sorted:
+        column, low, high = other
+    else:
+        order = np.argsort(other[0], kind="stable")
+        column, low, high = (values[order] for values in other)
     first = np.searchsorted(column, one[0])
     count = np.searchsorted(column, one[0], side="right") - first
     mine = np.repeat(np.arange(len(count)), count)
@@ -1357,43 +1536,117 @@ def _shared_spans(one: Spans, other: Spans) -> Spans:
 
 
 def crack_spans(
-    view: Sequence[Solid], clips: Sequence[Solid], cells: NDArray[np.int64], offsets: NDArray[np.float64]
+    view: Sequence[Solid],
+    clips: Sequence[Solid],
+    cells: NDArray[np.int64],
+    offsets: NDArray[np.float64],
+    *,
+    _grid: tuple[NDArray[np.int64], NDArray[np.int64]] | None = None,
+    _exclude_self: bool = False,
 ) -> tuple[Spans, Spans]:
     """Where columns (as in `solid_spans`) stand in a crack: solids lie within `_CRACK` on two opposite sides. Two
     pieces of one wall rarely touch exactly, and a column down between them meets neither. First the cracks among the
     solids of `view`, then those among all solids."""
     nothing: Spans = (np.zeros(0, np.int64), np.zeros(0), np.zeros(0))
-    seen, every = nothing, nothing
+    if not len(cells):
+        return nothing, nothing
     reach = np.concatenate([cells - 1, cells + 1])
     view, clips = solids_over(view, reach), solids_over(clips, reach)
+    if not view and not clips:
+        return nothing, nothing
+    grid = _cell_grid(cells) if _grid is None else _grid
+    seen_parts: list[Spans] = []
+    every_parts: list[Spans] = []
+    has_clips = bool(clips)
     for way in _ACROSS * _CRACK:
-        ahead, behind = (solid_spans([_moved(solid, by) for solid in view], cells, offsets) for by in (way, -way))
-        seen = both_spans(seen, _shared_spans(ahead, behind))
-        clip_ahead, clip_behind = (
-            solid_spans([_moved(solid, by) for solid in clips], cells, offsets) for by in (way, -way)
+        ahead = _merge_spans(solid_spans(view, cells, offsets, _grid=grid, _shift=way, _exclude_self=_exclude_self))
+        behind = _merge_spans(solid_spans(view, cells, offsets, _grid=grid, _shift=-way, _exclude_self=_exclude_self))
+        shared_view = _shared_spans(ahead, behind, other_sorted=True)
+        if len(shared_view[0]):
+            seen_parts.append(shared_view)
+        if has_clips:
+            clip_ahead = solid_spans(clips, cells, offsets, _grid=grid, _shift=way, _exclude_self=_exclude_self)
+            clip_behind = solid_spans(clips, cells, offsets, _grid=grid, _shift=-way, _exclude_self=_exclude_self)
+            if len(clip_ahead[0]) or len(clip_behind[0]):
+                all_ahead = _merge_spans(both_spans(ahead, clip_ahead)) if len(clip_ahead[0]) else ahead
+                all_behind = _merge_spans(both_spans(behind, clip_behind)) if len(clip_behind[0]) else behind
+                shared_all = _shared_spans(all_ahead, all_behind, other_sorted=True)
+                if len(shared_all[0]):
+                    every_parts.append(shared_all)
+            elif len(shared_view[0]):
+                every_parts.append(shared_view)
+    seen = (
+        _merge_spans(
+            (
+                np.concatenate([p[0] for p in seen_parts]),
+                np.concatenate([p[1] for p in seen_parts]),
+                np.concatenate([p[2] for p in seen_parts]),
+            )
         )
-        every = both_spans(every, _shared_spans(both_spans(ahead, clip_ahead), both_spans(behind, clip_behind)))
+        if seen_parts
+        else nothing
+    )
+    if not has_clips:
+        return seen, seen
+    every = (
+        _merge_spans(
+            (
+                np.concatenate([p[0] for p in every_parts]),
+                np.concatenate([p[1] for p in every_parts]),
+                np.concatenate([p[2] for p in every_parts]),
+            )
+        )
+        if every_parts
+        else nothing
+    )
     return seen, every
 
 
 # The cells whose openings are found at a time: each has 64 columns, and every solid over a column takes a row there.
 _OPENING_PART: Final = 2048
+# Coarse 2D tile side (in world cells) used to group cells spatially before chunking into `_OPENING_PART`.
+_OPENING_TILE: Final = 128
 
 
 def solids_over(solids: Sequence[Solid], cells: NDArray[np.int64]) -> list[Solid]:
     """Those of `solids` whose bounds reach the ground that `cells` lie in."""
-    low, high = cells.min(axis=0) * OPENING_CELL, (cells.max(axis=0) + 1) * OPENING_CELL
-    return [solid for solid in solids if (solid.high[:2] >= low).all() and (solid.low[:2] <= high).all()]
+    if not solids or not len(cells):
+        return []
+    lo_x, lo_y = (cells.min(axis=0) * OPENING_CELL).tolist()
+    hi_x, hi_y = ((cells.max(axis=0) + 1) * OPENING_CELL).tolist()
+    return [
+        solid
+        for solid in solids
+        if solid.high[0] >= lo_x and solid.high[1] >= lo_y and solid.low[0] <= hi_x and solid.low[1] <= hi_y
+    ]
 
 
 type _OpeningRows = dict[bool, tuple[NDArray[Any], ...]]
-type _TwoSolids = tuple[Sequence[Solid], Sequence[Solid]]
+type _TwoSolids = tuple[Sequence[Solid] | SolidIndex, Sequence[Solid] | SolidIndex]
 
 
 def _each(
     work: Callable[[_TwoSolids, NDArray[np.int64]], _OpeningRows], parts: Sequence[NDArray[np.int64]], given: _TwoSolids
 ) -> Iterable[_OpeningRows]:
     return (work(given, part) for part in parts)
+
+
+def _spatial_cell_parts(cells: NDArray[np.int64]) -> list[NDArray[np.int64]]:
+    """Group `cells` into spatially compact 2D tile chunks of at most `_OPENING_PART` cells each."""
+    tile = np.floor_divide(cells, _OPENING_TILE)
+    # Sort by (tile_x, tile_y, cell_key) so cells inside each tile stay in canonical `_cell_keys` order.
+    order = np.lexsort((_cell_keys(cells), tile[:, 1], tile[:, 0]))
+    sorted_cells = cells[order]
+    sorted_tile = tile[order]
+    fresh = np.ones(len(sorted_cells), np.bool_)
+    fresh[1:] = (sorted_tile[1:, 0] != sorted_tile[:-1, 0]) | (sorted_tile[1:, 1] != sorted_tile[:-1, 1])
+    starts = np.flatnonzero(fresh)
+    ends = np.concatenate([starts[1:], [len(sorted_cells)]])
+    parts: list[NDArray[np.int64]] = []
+    for s, e in zip(starts.tolist(), ends.tolist(), strict=True):
+        for first in range(s, e, _OPENING_PART):
+            parts.append(sorted_cells[first : min(first + _OPENING_PART, e)])
+    return parts
 
 
 def openings_among(
@@ -1408,31 +1661,39 @@ def openings_among(
     solids is no opening (`crack_spans`). `each(work, parts, solids)` gives `work(solids, part)` of every part in
     order: this process, one after another, unless the caller shares them out."""
     cells = np.asarray(cells, np.int64).reshape(-1, 2)
-    cells = cells[np.argsort(_cell_keys(cells))]
     if not len(cells):
         empty = np.zeros(0, np.float32)
         return Openings(np.zeros(0, np.int64), empty, empty, np.zeros(0, np.uint64), np.zeros(0, np.bool_))
-    parts = [cells[first : first + _OPENING_PART] for first in range(0, len(cells), _OPENING_PART)]
-    rows = list(each(_opening_rows, parts, (view, clips)))
-    # Those of a view first, then those of a mover.
-    ordered = [part[clip] for clip in (False, True) for part in rows]
-    return Openings(*(np.concatenate(column) for column in zip(*ordered, strict=True)))
+    parts = _spatial_cell_parts(cells)
+    indexed = (SolidIndex(view), SolidIndex(clips))
+    rows = list(each(_opening_rows, parts, indexed))
+    # Those of a view first, then those of a mover, each sorted by cell key (preserving per-cell interval order).
+    cols_by_clip: list[tuple[NDArray[Any], ...]] = []
+    for clip in (False, True):
+        merged_cols = tuple(np.concatenate([part[clip][i] for part in rows]) for i in range(5))
+        keys = merged_cols[0]
+        if len(keys) > 1 and np.any(keys[1:] < keys[:-1]):
+            order = np.argsort(keys, kind="stable")
+            merged_cols = tuple(col[order] for col in merged_cols)
+        cols_by_clip.append(merged_cols)
+    return Openings(*(np.concatenate(column) for column in zip(*cols_by_clip, strict=True)))
 
 
 def _opening_rows(solids: _TwoSolids, part: NDArray[np.int64]) -> _OpeningRows:
     """The rows of `Openings` of the cells `part`, those of a view (False) and those of a mover (True)."""
-    side = np.arange(OPENING_CELL)
-    offsets = np.stack(np.meshgrid(side, side, indexing="ij"), axis=-1).reshape(-1, 2).astype(np.float64) + 0.5
-    seen, clipped = (solid_spans(solids_over(some, part), part, offsets) for some in solids)
-    cracks, all_cracks = crack_spans(*solids, part, offsets)
-    rows: _OpeningRows = {}
-    for clip, spans in (
-        (False, both_spans(seen, cracks)),
-        (True, both_spans(both_spans(seen, clipped), all_cracks)),
-    ):
-        cell, low, high, mask = _empty_rows(spans, len(part))
-        rows[clip] = _cell_keys(part[cell]), low, high, mask, np.full(len(cell), clip)
-    return rows
+    v_idx = solids[0] if isinstance(solids[0], SolidIndex) else SolidIndex(solids[0])
+    c_idx = solids[1] if isinstance(solids[1], SolidIndex) else SolidIndex(solids[1])
+    return opening_rows_indexed(
+        v_idx,
+        c_idx,
+        part,
+        cell_grid_fn=_cell_grid,
+        merge_spans_fn=_merge_spans,
+        shared_spans_fn=_shared_spans,
+        both_spans_fn=both_spans,
+        empty_rows_fn=_empty_rows,
+        cell_keys_fn=_cell_keys,
+    )
 
 
 def map_solids(bsp: BSP, models_root: Path | None) -> tuple[list[Solid], list[Solid]]:
@@ -1504,8 +1765,10 @@ class CollisionMesh:
         self._sight_faces = self.faces[~self.clip_faces & ~self.see_through_faces]
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
+        self._gpu_intersector: Any = None
         self._ground_intersector = self._intersector
         self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
+        self._inside_bounds_cache: dict[bool, tuple[NDArray[np.float64], NDArray[np.float64]] | None] = {}
         ground_faces = self.faces[~self.no_floor_faces]
         if (self.clip_faces.any() or self.no_floor_faces.any() or self.see_through_faces.any()) and len(ground_faces):
             ground = trimesh.Trimesh(self.vertices, ground_faces, process=False, validate=False)
@@ -1537,10 +1800,29 @@ class CollisionMesh:
         player clip alone (`clip_faces`)."""
         return self._inside_hits(points)[1], self._inside_hits(points, clip=True)[1]
 
+    def _inside_bounds(self, *, clip: bool) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+        """Axis-aligned bounding box of all closed solid faces (or clip closed solids when `clip` is True), or None."""
+        if clip not in self._inside_bounds_cache:
+            with _INSIDE_LOCK:
+                if clip not in self._inside_bounds_cache:
+                    faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+                    if len(faces) == 0:
+                        self._inside_bounds_cache[clip] = None
+                    else:
+                        v = self.vertices[self.faces[faces]]
+                        self._inside_bounds_cache[clip] = (v.min(axis=(0, 1)), v.max(axis=(0, 1)))
+        return self._inside_bounds_cache[clip]
+
     def _inside_hits(self, points: ArrayLike, *, clip: bool = False) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
         pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         first = np.full(len(pts), -1, dtype=np.int64)
-        left = np.arange(len(pts))
+        if len(pts) == 0:
+            return first >= 0, first
+        bounds = self._inside_bounds(clip=clip)
+        if bounds is None:
+            return first >= 0, first
+        lo, hi = bounds
+        left = np.flatnonzero(((pts >= lo - _TOUCHING) & (pts <= hi + _TOUCHING)).all(axis=1))
         for n in range(len(_INSIDE_DIRECTIONS)):
             if len(left) == 0:
                 break
@@ -1578,20 +1860,34 @@ class CollisionMesh:
         """The faces of the closed solids (of player clip alone with `clip`) that a ray in direction `n` leaves a solid
         by, and those it enters one by."""
         if (n, clip) not in self._inside_casters:
-            # Displacements are open sheets wound either way, so they say nothing of which side is inside.
-            faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
-            v = self.vertices[self.faces[faces]]
-            normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
-            along = normals @ _INSIDE_DIRECTIONS[n]
+            with _INSIDE_LOCK:
+                if (n, clip) not in self._inside_casters:
+                    # Displacements are open sheets wound either way, so they say nothing of which side is inside.
+                    faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+                    v = self.vertices[self.faces[faces]]
+                    normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+                    along = normals @ _INSIDE_DIRECTIONS[n]
 
-            def side(keep: NDArray[np.bool_]) -> _Side:
-                if not keep.any():
-                    return None, faces[keep], normals[keep], along[keep]
-                part = trimesh.Trimesh(self.vertices, self.faces[faces[keep]], process=False, validate=False)
-                return trimesh.ray.ray_pyembree.RayMeshIntersector(part), faces[keep], normals[keep], along[keep]
+                    def side(keep: NDArray[np.bool_]) -> _Side:
+                        if not keep.any():
+                            return None, faces[keep], normals[keep], along[keep]
+                        part = trimesh.Trimesh(self.vertices, self.faces[faces[keep]], process=False, validate=False)
+                        return (
+                            trimesh.ray.ray_pyembree.RayMeshIntersector(part),
+                            faces[keep],
+                            normals[keep],
+                            along[keep],
+                        )
 
-            self._inside_casters[n, clip] = side(along > 0), side(along < 0)
+                    self._inside_casters[n, clip] = side(along > 0), side(along < 0)
         return self._inside_casters[n, clip]
+
+    def warm_inside_casters(self, *, clip: bool = True) -> None:
+        """Build CPU Embree scenes for `solid_faces` once on the calling thread before parallel worker queries."""
+        for is_clip in (False, True) if clip else (False,):
+            self._inside_bounds(clip=is_clip)
+            for n in range(len(_INSIDE_DIRECTIONS)):
+                self._inside_sides(n, clip=is_clip)
 
     def _first_along(
         self, side: _Side, points: NDArray[np.float64], direction: NDArray[np.float64]
@@ -1623,9 +1919,41 @@ class CollisionMesh:
         result[rays] = locations[:, 2]
         return result
 
+    def _use_gpu_rays(self, ray_count: int) -> bool:
+        """Whether batched JAX BVH raytracing should handle a query of ``ray_count`` rays."""
+        if ray_count == 0:
+            return False
+        raw = os.environ.get("MAPGEN_GPU_RAYTRACE", "").strip().lower()
+        if raw in ("0", "false", "off", "no"):
+            return False
+        try:
+            from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled  # noqa: PLC0415
+        except ImportError:
+            return False
+        return gpu_raytrace_enabled(ray_count=ray_count)
+
+    def _use_gpu_sight(self, ray_count: int) -> bool:
+        """Whether batched JAX BVH raytracing should handle a sight query of ``ray_count`` rays."""
+        if len(self._sight_faces) == 0:
+            return False
+        return self._use_gpu_rays(ray_count)
+
+    def _get_gpu_intersector(self) -> Any:
+        """Lazily build and cache the device-resident BVH intersector for sight faces."""
+        with _GPU_LOCK:
+            if self._gpu_intersector is None:
+                from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+
+                self._gpu_intersector = JaxRayIntersector(self.vertices, self._sight_faces)
+            return self._gpu_intersector
+
     def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each is `visible`."""
-        return self._clear_many(segments, self._intersector)
+        pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
+        if self._use_gpu_sight(len(pairs)):
+            result: NDArray[np.bool_] = self._get_gpu_intersector().visible_many(pairs)
+            return result
+        return self._clear_many(pairs, self._intersector)
 
     def open_many(self, segments: ArrayLike, what: Stops) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3)), whether each crosses no part of the mesh that stops `what`."""

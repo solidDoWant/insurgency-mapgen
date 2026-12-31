@@ -16,6 +16,7 @@ NOT_BUILDER = {
     "mapgen.memory": "memory limits",
     "mapgen.sim": "the package",
     "mapgen.sim.builderhash": "the hash itself",
+    "mapgen.sim.jaxcache": "compilation cache directory setup",
     "mapgen.sim.limits": "constants of the motor; `RUN_SPEED` is in the hash",
     "mapgen.sim.regions": "only the type of a region, which is cut from a finished map",
     "mapgen.sim.settings": "game settings",

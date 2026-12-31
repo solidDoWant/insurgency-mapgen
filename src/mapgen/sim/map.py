@@ -281,17 +281,73 @@ def ray_threads() -> int:
     return container_limits()[0]
 
 
-def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArray[np.uint8]:
-    """Packed rows of the ray visibility of every area pair within `max_range`; the source areas are cast on
-    `ray_threads()` threads."""
-    count = len(sim.areas)
+# Area pairs batched into one GPU ray-visibility call (~51k rays at 5x5 samples, <3 MiB host RAM).
+_GPU_PAIR_BATCH: Final = 2048
+
+
+def _ray_matrix_gpu(
+    centers: npt.NDArray[np.float64],
+    points: npt.NDArray[np.float64],
+    mesh: CollisionMesh,
+    max_range: float,
+) -> npt.NDArray[np.bool_]:
+    """Compute the symmetric ray-visibility matrix in memory-bounded GPU batches."""
+    count = len(centers)
+    samples = points.shape[1]
     rows = np.zeros((count, count), dtype=bool)
+    src_parts: list[npt.NDArray[np.intp]] = []
+    dst_parts: list[npt.NDArray[np.intp]] = []
+    queued = 0
+
+    def flush() -> None:
+        nonlocal queued
+        if queued == 0:
+            return
+        src = np.concatenate(src_parts)
+        dst = np.concatenate(dst_parts)
+        src_parts.clear()
+        dst_parts.clear()
+        queued = 0
+        segments = np.empty((len(src), samples, samples, 2, 3), dtype=np.float64)
+        segments[:, :, :, 0] = points[src][:, :, None, :]
+        segments[:, :, :, 1] = points[dst][:, None, :, :]
+        clear = mesh.visible_many(segments.reshape(-1, 2, 3)).reshape(len(src), -1).any(axis=1)
+        if clear.any():
+            rows[src[clear], dst[clear]] = True
+
+    for i in range(count - 1):
+        near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1
+        if len(near) == 0:
+            continue
+        for start in range(0, len(near), _GPU_PAIR_BATCH):
+            part = near[start : start + _GPU_PAIR_BATCH]
+            src_parts.append(np.full(len(part), i, dtype=np.intp))
+            dst_parts.append(part)
+            queued += len(part)
+            if queued >= _GPU_PAIR_BATCH:
+                flush()
+    flush()
+    rows |= rows.T
+    return rows
+
+
+def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArray[np.uint8]:
+    """Packed rows of the ray visibility of every area pair within `max_range`; cast in GPU batches when
+    JAX GPU raytracing is active, otherwise on `ray_threads()` CPU threads."""
+    count = len(sim.areas)
     if count == 0:
         return np.zeros((0, 0), dtype=np.uint8)
     centers = np.array([a.center for a in sim.areas], dtype=np.float64)
     points = np.stack([_sample_points(a) for a in sim.areas])  # (areas, samples, 3)
     points[:, :, 2] += sim.eye_heights[:, None]
     samples = points.shape[1]
+
+    from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled  # noqa: PLC0415
+
+    if gpu_raytrace_enabled():
+        return np.packbits(_ray_matrix_gpu(centers, points, mesh, max_range), axis=1)
+
+    rows = np.zeros((count, count), dtype=bool)
 
     def cast_from(i: int) -> tuple[int, npt.NDArray[np.intp]]:
         near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1
@@ -672,36 +728,46 @@ def build_sim_map(
     nav_bytes = (bsp_path.with_suffix(".nav") if nav_path is None else nav_path).read_bytes()
     nav = read_nav(nav_bytes)
     script = read_map_script(bsp_path.with_suffix(".txt") if script_path is None else script_path, name)
-    entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
+    from mapgen.geometry.collision import _packs_models  # noqa: PLC0415 - internal check for packed prop reuse
+    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415 - reuse one opened BSP across build steps
+
+    world = open_bsp(bsp_path)
+    entities = merge_script_entities(read_bsp_entities(bsp_path, name, bsp=world), script)
     objectives = build_objective_graph(entities, script, nav)
     from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415 - ground builds on this module
 
     # The ground, the added links and the sight of a stand-in area: players walk on props and player clip, and
     # props stop sight (player clip does not).
-    clip_mesh = load_collision_mesh(bsp_path, models_folder(bsp_path, models_root), player_clip=True)
+    models_dir = models_folder(bsp_path, models_root)
+    clip_mesh = load_collision_mesh(bsp_path, models_dir, player_clip=True, bsp=world)
     grounded, _ = snap_to_ground(
         sim_map_from_parts(name, nav, objectives, bsp_path, hashlib.sha256(nav_bytes).hexdigest()), clip_mesh
     )
     sim = with_broken_areas(
         grounded,
         objectives,
-        *bsp_brush_reader(bsp_path),
+        *bsp_brush_reader(bsp_path, bsp=world),
     )
     ladders = read_ladders(bsp_path)
     match_nav_ladders(ladders, nav)
-    # Light is cast without the props (see `mapgen.sim.lighting`).
-    lit = with_lighting(sim, BSP(bsp_path), load_collision_mesh(bsp_path))
-    lit = with_fog(replace(lit, doors=read_doors(bsp_path, nav)), bsp_path)
-    from mapgen.sim.hullroutes import with_openings  # noqa: PLC0415 - builds on this module
+    from mapgen.sim.hullroutes import with_faces, with_openings  # noqa: PLC0415 - builds on this module
     from mapgen.sim.inferlinks import with_inferred_walk_links  # noqa: PLC0415 - builds on this module
     from mapgen.sim.reach import with_reachable_objectives  # noqa: PLC0415 - reach builds on this module
 
-    opened = with_openings(lit, clip_mesh, bsp_path, models_folder(bsp_path, models_root))
+    # Light is cast without the props (see `mapgen.sim.lighting`). When the BSP packs no models of its own,
+    # dropping props and clip faces from `clip_mesh` yields the exact same sight mesh without rebuilding it.
+    light_mesh = (
+        load_collision_mesh(bsp_path, bsp=world)
+        if _packs_models(world)
+        else with_faces(clip_mesh, ~clip_mesh.prop_faces & ~clip_mesh.clip_faces)
+    )
+    lit = with_lighting(sim, world, light_mesh)
+    lit = with_fog(replace(lit, doors=read_doors(bsp_path, nav)), bsp_path)
+    opened = with_openings(lit, clip_mesh, bsp_path, models_dir, bsp_obj=world)
     linked = with_inferred_walk_links(lit, opened)
-    world = BSP(bsp_path)
     surfaces = reachable_surfaces(clip_mesh, nav, hurt_volumes(world), OutsideWorld(world.vis_tree()))
     built = with_climbs(with_reachable_objectives(linked, clip_mesh), ladders, surfaces)
-    return with_water(built, [(w.low, w.high) for w in water_volumes(BSP(bsp_path))])
+    return with_water(built, [(w.low, w.high) for w in water_volumes(world)])
 
 
 def _finite(values: object, size: int) -> tuple[float, ...] | None:

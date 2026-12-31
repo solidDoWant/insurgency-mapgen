@@ -34,6 +34,8 @@ Vec3 = tuple[float, float, float]
 STANCES = ("stand", "crouch", "prone")
 # Eight compass directions on the map plane (+x is east, +y is north), or stop.
 DIRECTIONS = ("stop", "n", "ne", "e", "se", "s", "sw", "w", "nw")
+# The counts of `BodyState.ordnance`.
+ORDNANCE_KINDS = 8
 # The engagement classes of primary weapons, a category each; the batch form holds an index into this.
 ENGAGEMENT_CLASSES: Final = ("rifle", "smg", "marksman", "sniper", "shotgun", "machine_gun")
 
@@ -321,6 +323,9 @@ class BodyState:
     crouch_share: float | None = None  # 0 standing to 1 down in the crouch, on the way too
     sights: float | None = None  # 0 at the hip to 1 with the sights up, on the way too
     frags: int | None = None  # that it carries, without the one of a running throw
+    # The stock of each ordnance choice of a model (`mapgen.build.puppet_throw.ORDNANCE`), a launcher its loaded and
+    # spare rounds, without the one of a running throw.
+    ordnance: tuple[int, ...] | None = None
     throw_left: float | None = None  # seconds until the hands are free of a throw
     blind: float | None = None  # the seconds that a flash still blinds it
     deaf: float | None = None  # the seconds that a flash or a blast still deafens it
@@ -368,8 +373,11 @@ class BodyState:
                 shares[name] = _number(d[name], f"{where}.{name}")
                 if shares[name] < 0.0:
                     raise PolicyFormatError(f"{where}.{name}: expected a number of seconds")
-        frags, left = d.get("frags"), d.get("throw_left")
+        frags, left, stock = d.get("frags"), d.get("throw_left"), d.get("ordnance")
+        if stock is not None and (not isinstance(stock, list | tuple) or len(stock) != ORDNANCE_KINDS):
+            raise PolicyFormatError(f"{where}.ordnance: expected {ORDNANCE_KINDS} counts")
         return cls(
+            ordnance=None if stock is None else tuple(_count(n, f"{where}.ordnance") for n in stock),
             frags=None if frags is None else _int(frags, f"{where}.frags"),
             throw_left=None if left is None else _number(left, f"{where}.throw_left"),
             velocity=None if d.get("velocity") is None else _vec(d["velocity"], f"{where}.velocity"),

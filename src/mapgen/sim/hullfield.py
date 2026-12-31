@@ -30,6 +30,7 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -46,6 +47,8 @@ if TYPE_CHECKING:
 from mapgen.sim._hullfield_build import (
     _AREA_BLOCK,  # noqa: F401
     _CLIP_BLOCK,  # noqa: F401
+    _DEFAULT_MAX_RASTER_WORKERS,  # noqa: F401
+    _DEFAULT_MAX_TILE_WORKERS,  # noqa: F401
     _EDGE,  # noqa: F401
     _FLAT_NZ,  # noqa: F401
     _HEIGHT_DIGITS,  # noqa: F401
@@ -73,7 +76,7 @@ from mapgen.sim._hullfield_build import (
     _begun,  # noqa: F401
     _chosen,  # noqa: F401
     _depths,  # noqa: F401
-    _faces,
+    _faces,  # noqa: F401
     _fill_layers,
     _floor_materials,
     _grid,  # noqa: F401
@@ -83,15 +86,17 @@ from mapgen.sim._hullfield_build import (
     _hit_order,
     _Hits,  # noqa: F401
     _hits_chunk_np,  # noqa: F401
+    _hits_over_with_inside,  # noqa: F401
     _is_wall,  # noqa: F401
     _joined_walls,  # noqa: F401
     _left_inside,  # noqa: F401
     _may_widen,  # noqa: F401
     _more_than,  # noqa: F401
-    _no_hits,
+    _no_hits,  # noqa: F401
     _open_undersides,  # noqa: F401
     _ordered,  # noqa: F401
     _ranked,  # noqa: F401
+    _raster_workers,  # noqa: F401
     _repeats,  # noqa: F401
     _row_grids,  # noqa: F401
     _scan_layers_np,  # noqa: F401
@@ -99,15 +104,19 @@ from mapgen.sim._hullfield_build import (
     _side_widths,  # noqa: F401
     _split_hits,  # noqa: F401
     _store_kept,  # noqa: F401
+    _tile_field_workers,
     _to_the_bottom,  # noqa: F401
     _upright_walls,  # noqa: F401
     _vertical_hits,  # noqa: F401
     _vertical_hits_many,  # noqa: F401
-    _with_solids,
+    _with_solids,  # noqa: F401
+    batch_tile_inside,  # noqa: F401
     field_hits,
     field_hits_many,  # noqa: F401
+    hits_over_many,
     mesh_triangles,
     opening_cells,  # noqa: F401
+    opening_cells_with_parts,  # noqa: F401
     sheet_columns,  # noqa: F401
     sight_triangles,  # noqa: F401
     solid_stretches,  # noqa: F401
@@ -160,30 +169,7 @@ class HullField:
 
 def hits_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, float]) -> FieldHits:
     """The hits of `field_over(triangles, tile, z_span)`."""
-    take = (triangles.hi[tile.ids, 2] >= z_span[0]) & (triangles.lo[tile.ids, 2] <= z_span[1])
-    walked = None if triangles.mesh is None else triangles.mesh.walked
-    if not take.any():
-        none = _no_hits(triangles, tile.origin, tile.nx, tile.ny)
-        return replace(_with_solids(none, triangles, tile.walls, z_span, tile.cell), cell=tile.cell, walked=walked)
-    crossing, walkable = _faces(triangles.sheet[tile.ids][take], tile.nz[take])
-    renumber = np.cumsum(take) - 1
-    chosen = take[tile.faces]
-    faces = renumber[tile.faces[chosen]]
-    material = None if triangles.material is None else triangles.material[tile.ids][take]
-    heights = tile.heights[chosen]
-    found = FieldHits(
-        tile.origin,
-        tile.nx,
-        tile.ny,
-        tile.rays[chosen],
-        faces,
-        heights,
-        crossing,
-        walkable,
-        material,
-        inner=tile.inner[chosen],
-    )
-    return replace(_with_solids(found, triangles, tile.walls, z_span, tile.cell), cell=tile.cell, walked=walked)
+    return hits_over_many(triangles, [(tile, z_span)])[0]
 
 
 def field_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, float]) -> HullField:
@@ -205,58 +191,49 @@ def build_field(
     return replace(field, sight=build_sight_field(triangles, box, z_span, cell))
 
 
-def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
-    """The field of each of `parts`. The hits of all of them are sorted and scanned together: each part's grid
-    points and faces are numbered after the previous part's, so no two parts share a ray and each field is the
-    one it would be alone."""
-    cells = np.array([p.nx * p.ny for p in parts], np.int64)
-    ray_base = np.concatenate([[0], np.cumsum(cells)[:-1]]).astype(np.int64)
-    face_base = np.concatenate([[0], np.cumsum([len(p.crossing) for p in parts])[:-1]]).astype(np.int64)
-    floors = np.full((int(cells.sum()), 1, LAYERS), -np.inf, np.float32)
-    free = np.zeros((int(cells.sum()), 1, LAYERS), np.float32)
-    if any(len(p.rays) for p in parts):
-        rays = np.concatenate([p.rays + b for p, b in zip(parts, ray_base, strict=True)])
-        faces = np.concatenate([p.faces + b for p, b in zip(parts, face_base, strict=True)])
-        heights = np.concatenate([p.heights for p in parts])
-        crossing = np.concatenate([p.crossing for p in parts])
-        walkable = np.concatenate([p.walkable for p in parts])
-        inner = np.concatenate([np.zeros(len(p.rays), np.bool_) if p.inner is None else p.inner for p in parts])
+def _field_from_hits_one(p: FieldHits) -> HullField:
+    """Build one `HullField` from its `FieldHits`."""
+    floors = np.full((p.nx, p.ny, LAYERS), -np.inf, np.float32)
+    free = np.zeros((p.nx, p.ny, LAYERS), np.float32)
+    if len(p.rays):
+        inner = np.zeros(len(p.rays), np.bool_) if p.inner is None else p.inner
         # Highest hit first; at one height, the faces that leave a solid before those that enter one.
-        order = _hit_order(rays, faces, crossing[faces], heights)
-
-        def from_area(ray: npt.NDArray[np.int64], floor: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-            part = np.searchsorted(ray_base, ray, side="right") - 1
-            out = np.zeros(floor.shape)
-            for k in np.unique(part):
-                own = part == k
-                out[own] = _area_distance(parts[k], ray[own] - ray_base[k], floor[own])
-            return out
-
+        order = _hit_order(p.rays, p.faces, p.crossing[p.faces], p.heights)
         _fill_layers(
             floors=floors,
             free=free,
-            rays=rays[order],
-            heights=heights[order],
-            faces=faces[order],
-            crossing=crossing,
-            walkable=walkable,
-            ny=1,
+            rays=p.rays[order],
+            heights=p.heights[order],
+            faces=p.faces[order],
+            crossing=p.crossing,
+            walkable=p.walkable,
+            ny=p.ny,
             inner=inner[order],
-            from_area=from_area,
+            from_area=lambda ray, floor: _area_distance(p, ray, floor),
         )
-    out = []
-    for p, b in zip(parts, ray_base, strict=True):
-        own = floors[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS)
-        room = free[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS)
-        materials = _floor_materials(p, own)
-        if p.full is not None and len(p.full):
-            # A line that starts inside a solid and meets no floor below it is solid all the way.
-            i, j = np.divmod(p.full, p.ny)
-            closed = ~np.isfinite(own[i, j]).any(axis=1)
-            own[i[closed], j[closed], 0] = np.inf
-            if materials is not None and p.full_material is not None:
-                materials[i[closed], j[closed], 0] = p.full_material[closed]
-        out.append(HullField(p.origin, own, room, materials))
+    materials = _floor_materials(p, floors)
+    if p.full is not None and len(p.full):
+        # A line that starts inside a solid and meets no floor below it is solid all the way.
+        i, j = np.divmod(p.full, p.ny)
+        closed = ~np.isfinite(floors[i, j]).any(axis=1)
+        floors[i[closed], j[closed], 0] = np.inf
+        if materials is not None and p.full_material is not None:
+            materials[i[closed], j[closed], 0] = p.full_material[closed]
+    return HullField(p.origin, floors, free, materials)
+
+
+def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
+    """The field of each of `parts`. Each part is sorted and scanned independently in memory-bounded batches
+    across CPU threads so large tile runs keep peak host RAM strictly bounded."""
+    if len(parts) <= 1:
+        return [_field_from_hits_one(p) for p in parts]
+    n_workers = min(_tile_field_workers(), len(parts))
+    if n_workers <= 1:
+        return [_field_from_hits_one(p) for p in parts]
+    out: list[HullField] = []
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        for start in range(0, len(parts), n_workers):
+            out.extend(pool.map(_field_from_hits_one, parts[start : start + n_workers]))
     return out
 
 
