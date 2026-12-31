@@ -50,6 +50,7 @@ from mapgen.sim.core.explosives import (
     ORD_NONE,
     OrdnanceAction,
     l1_utility_action_mask,
+    latch_ordered_utility_kind,
     ordnance_action_mask,
 )
 from mapgen.sim.core.hierarchy_directives import (
@@ -666,7 +667,9 @@ def _commander_tick_ctrl_action(
                 batch_size=ctx.resolved_batch,
                 num_agents=ctx.num_agents,
                 controlled_agent=ctx.controlled_agent,
-                ordered_utility_kind=next_directive.utility_kind,
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    next_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
                 detonate_c4=(next_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
             )
             if carry.state.gear is None:
@@ -707,7 +710,7 @@ def _commander_tick_ctrl_action(
         batch_size=ctx.resolved_batch,
         num_agents=ctx.num_agents,
         controlled_agent=ctx.controlled_agent,
-        ordered_utility_kind=next_directive.utility_kind,
+        ordered_utility_kind=latch_ordered_utility_kind(next_directive.utility_kind, carry.state.agents.cooking_kind),
         detonate_c4=(next_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
     )
     if carry.state.gear is None:

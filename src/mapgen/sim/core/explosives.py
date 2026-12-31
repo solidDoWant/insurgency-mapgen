@@ -111,10 +111,14 @@ PRONE_THROW_SPEED: Final = 620.0
 DEFAULT_C4_THROW_SPEED: Final = 400.0
 PRONE_C4_THROW_SPEED: Final = 350.0
 # Measured Insurgency (2014) hold-to-cook & underhand lob parameters:
-# - Overhand: fuse starts in hand at 1.4 s; earliest release at 1.8 s; M67/F1 (4.0 s fuse) detonates in hand at 5.4 s;
-#   M84/AN-M14 (1.8 s fuse) detonates in hand at 3.2 s.
-# - Underhand: earliest release at 1.56 s (2.2 s for Molotov); NO cooking in hand (fuse starts only at release);
-#   velocity = 425 u/s along view + 250 u/s upward (+z). C4 underhand = 250 u/s along view + 100 u/s upward (+z).
+# - Equip phase: 0.0 s -> 1.20 s (12 ticks at 10 Hz) is order -> throw button down (equipping/raising, pin NOT pulled).
+# - Overhand: pin pulled / fuse starts in hand at 1.4 s (14 ticks); earliest release at 1.8 s (18 ticks);
+#   M67/F1 (4.0 s fuse) detonates in hand at 5.4 s (54 ticks); M18 (3.5 s fuse) at 4.9 s (49 ticks);
+#   M84/AN-M14 (1.8 s fuse) detonates in hand at 3.2 s (32 ticks).
+# - Underhand: earliest release at 1.56 s (16 ticks; 2.2 s / 22 ticks for Molotov); NO cooking in hand
+#   (fuse starts only at release); velocity = 425 u/s along view + 250 u/s upward (+z).
+#   C4 underhand = 250 u/s along view + 100 u/s upward (+z).
+COOK_EQUIP_SECONDS: Final = 1.2
 COOK_FUSE_START_SECONDS: Final = 1.4
 OVERHAND_EARLIEST_RELEASE_SECONDS: Final = 1.8
 UNDERHAND_EARLIEST_RELEASE_SECONDS: Final = 1.56
@@ -401,6 +405,7 @@ class OrdnanceAction(NamedTuple):
     detonate_c4: jax.Array  # bool[B, A]  manual remote trigger for owned C4 charges
     hold_cook: jax.Array | None = None  # optional bool[B, A]  True=hold/cook cookable grenade; None=immediate throw
     throw_underhand: jax.Array | None = None  # optional bool[B, A]  True=underhand lob, False/None=overhand throw
+    immediate_throw: jax.Array | None = None  # optional bool[B, A]  True=bypass hold-to-cook for mixed-batch NPC slots
 
 
 class ExplosivesStepOut(NamedTuple):
@@ -461,6 +466,13 @@ def is_cookable_ordnance_kind(kind: jax.Array) -> jax.Array:
     """Return ``bool[...]`` True for hand grenades that support hold-to-cook (frag, smoke, flash, incendiary)."""
     k = kind.astype(jnp.int8)
     return (k >= jnp.int8(ORD_FRAG)) & (k <= jnp.int8(ORD_INCENDIARY))
+
+
+def latch_ordered_utility_kind(ordered_utility_kind: jax.Array, cooking_kind: jax.Array) -> jax.Array:
+    """Preserve an in-progress cookable grenade order while L0 holds/cooks across L1 stride updates."""
+    ck = jnp.asarray(cooking_kind, dtype=jnp.int8)
+    is_cooking = (ck > jnp.int8(ORD_NONE)) & (ck < jnp.int8(NUM_ORD_KINDS))
+    return jnp.where(is_cooking, ck, jnp.asarray(ordered_utility_kind, dtype=jnp.int8)).astype(jnp.int8)
 
 
 def has_active_own_c4(
@@ -721,7 +733,6 @@ def _resolve_cook_and_throw_state(
         & (~cannot_throw)
     )
     fuse_max_idx = max(int(et.fuse_ticks.shape[0]) - 1, 0)
-    drop_on_death = (~alive_now) & was_cooking
     req_underhand = (
         jnp.zeros_like(alive_now, dtype=jnp.bool_)
         if action.throw_underhand is None
@@ -733,6 +744,13 @@ def _resolve_cook_and_throw_state(
     next_rem_fuse = cooking_remaining_fuse_ticks(agents, et, dt, hold_ticks=next_hold_ticks)
     is_molotov = (agents.cooking_kind == jnp.int8(ORD_INCENDIARY)) & (agents.team == jnp.int8(TEAM_INSURGENT))
     can_cook_in_hand = (~agents.cooking_underhand) & (~is_molotov)
+    # Only drop a live grenade on death if the pin has actually been pulled (after the 1.2s equip + 0.2s pull phase).
+    drop_on_death = (
+        (~alive_now)
+        & was_cooking
+        & can_cook_in_hand
+        & (agents.cooking_hold_ticks.astype(jnp.int16) >= jnp.int16(max(1, round(COOK_FUSE_START_SECONDS / float(dt)))))
+    )
     min_release_ticks = jnp.where(
         agents.cooking_underhand,
         jnp.where(
@@ -761,7 +779,12 @@ def _resolve_cook_and_throw_state(
         new_cooking_underhand = jnp.where(was_cooking, jnp.bool_(False), agents.cooking_underhand)
     else:
         hold = jnp.asarray(action.hold_cook, dtype=jnp.bool_)
-        req_cookable = is_cookable_ordnance_kind(action.throw_kind)
+        is_imm_slot = (
+            jnp.zeros_like(alive_now, dtype=jnp.bool_)
+            if action.immediate_throw is None
+            else jnp.asarray(action.immediate_throw, dtype=jnp.bool_)
+        )
+        req_cookable = is_cookable_ordnance_kind(action.throw_kind) & (~is_imm_slot)
         start_cook = alive_now & (~was_cooking) & hold & req_cookable & req_valid
         detonate_in_hand = alive_now & was_cooking & can_cook_in_hand & (next_rem_fuse <= jnp.int16(0))
         release_cook = alive_now & was_cooking & (~detonate_in_hand) & (~hold) & can_release_now
@@ -2232,6 +2255,7 @@ def step_explosives(  # noqa: PLR0917
 
 __all__ = [
     "C4_DETONATE_MAX_RANGE",
+    "COOK_EQUIP_SECONDS",
     "COOK_FUSE_START_SECONDS",
     "DEFAULT_AT4_BUSY_SECONDS",
     "DEFAULT_C4_THROW_SPEED",
@@ -2291,6 +2315,7 @@ __all__ = [
     "is_cookable_ordnance_kind",
     "kit_frag_table_for_classes",
     "l1_utility_action_mask",
+    "latch_ordered_utility_kind",
     "ordnance_action_mask",
     "sample_kit_frag_stock",
     "step_explosives",

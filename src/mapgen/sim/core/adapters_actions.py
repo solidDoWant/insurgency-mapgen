@@ -535,6 +535,68 @@ def _select_lane_mask[TreeT](mask: jax.Array, on_true: TreeT, on_false: TreeT) -
     return jax.tree.map(_pick, on_true, on_false)
 
 
+def _merge_ordnance_actions(
+    ctrl_ord: OrdnanceAction,
+    npc_ord: OrdnanceAction,
+    slot_mask: jax.Array,
+) -> OrdnanceAction:
+    """Merge controlled and NPC :class:`OrdnanceAction` leaves, keeping immediate throws when ``hold_cook`` is None."""
+
+    def _merge_opt_bool(
+        c_opt: jax.Array | None,
+        n_opt: jax.Array | None,
+        *,
+        c_default: jax.Array | None = None,
+        n_default: jax.Array | None = None,
+    ) -> jax.Array | None:
+        if c_opt is None and n_opt is None:
+            return None
+        ref_b = c_opt if c_opt is not None else n_opt
+        assert ref_b is not None
+        zeros_b = jnp.zeros_like(ref_b, dtype=jnp.bool_)
+        c_b = (
+            (zeros_b if c_default is None else c_default.astype(jnp.bool_))
+            if c_opt is None
+            else c_opt.astype(jnp.bool_)
+        )
+        n_b = (
+            (zeros_b if n_default is None else n_default.astype(jnp.bool_))
+            if n_opt is None
+            else n_opt.astype(jnp.bool_)
+        )
+        return jnp.where(slot_mask, c_b, n_b)
+
+    c_hc, n_hc = ctrl_ord.hold_cook, npc_ord.hold_cook
+    if (c_hc is None) != (n_hc is None) or ctrl_ord.immediate_throw is not None or npc_ord.immediate_throw is not None:
+        c_imm = (
+            jnp.full_like(ctrl_ord.throw_kind, c_hc is None, dtype=jnp.bool_)
+            if ctrl_ord.immediate_throw is None
+            else ctrl_ord.immediate_throw.astype(jnp.bool_)
+        )
+        n_imm = (
+            jnp.full_like(npc_ord.throw_kind, n_hc is None, dtype=jnp.bool_)
+            if npc_ord.immediate_throw is None
+            else npc_ord.immediate_throw.astype(jnp.bool_)
+        )
+        merged_immediate: jax.Array | None = jnp.where(slot_mask, c_imm, n_imm)
+    else:
+        merged_immediate = None
+
+    return OrdnanceAction(
+        throw_kind=jnp.where(slot_mask, ctrl_ord.throw_kind, npc_ord.throw_kind),
+        throw_vel=jnp.where(slot_mask[..., None], ctrl_ord.throw_vel, npc_ord.throw_vel),
+        detonate_c4=jnp.where(slot_mask, ctrl_ord.detonate_c4, npc_ord.detonate_c4),
+        hold_cook=_merge_opt_bool(
+            c_hc,
+            n_hc,
+            c_default=ctrl_ord.throw_kind > jnp.int8(ORD_NONE),
+            n_default=npc_ord.throw_kind > jnp.int8(ORD_NONE),
+        ),
+        throw_underhand=_merge_opt_bool(ctrl_ord.throw_underhand, npc_ord.throw_underhand),
+        immediate_throw=merged_immediate,
+    )
+
+
 def _merge_controlled_action(
     ctrl_action: SimAction,
     npc_action: SimAction,
@@ -554,23 +616,7 @@ def _merge_controlled_action(
         expanded = slot_mask.reshape(lead_shape + (1,) * (ctrl_leaf.ndim - 2))
         return jnp.where(expanded, ctrl_leaf, npc_leaf)
 
-    def _merge_opt_bool(c_opt: jax.Array | None, n_opt: jax.Array | None) -> jax.Array | None:
-        if c_opt is None and n_opt is None:
-            return None
-        ref_b = c_opt if c_opt is not None else n_opt
-        assert ref_b is not None
-        zeros_b = jnp.zeros_like(ref_b, dtype=jnp.bool_)
-        c_b = zeros_b if c_opt is None else c_opt.astype(jnp.bool_)
-        n_b = zeros_b if n_opt is None else n_opt.astype(jnp.bool_)
-        return jnp.where(slot_mask, c_b, n_b)
-
-    merged_ord = OrdnanceAction(
-        throw_kind=jnp.where(slot_mask, ctrl_action.ordnance.throw_kind, npc_action.ordnance.throw_kind),
-        throw_vel=jnp.where(slot_mask[..., None], ctrl_action.ordnance.throw_vel, npc_action.ordnance.throw_vel),
-        detonate_c4=jnp.where(slot_mask, ctrl_action.ordnance.detonate_c4, npc_action.ordnance.detonate_c4),
-        hold_cook=_merge_opt_bool(ctrl_action.ordnance.hold_cook, npc_action.ordnance.hold_cook),
-        throw_underhand=_merge_opt_bool(ctrl_action.ordnance.throw_underhand, npc_action.ordnance.throw_underhand),
-    )
+    merged_ord = _merge_ordnance_actions(ctrl_action.ordnance, npc_action.ordnance, slot_mask)
     merged_core = jax.tree.map(
         _pick_slot,
         ctrl_action._replace(ordnance=merged_ord, pickup=None, gear_toggles=None),

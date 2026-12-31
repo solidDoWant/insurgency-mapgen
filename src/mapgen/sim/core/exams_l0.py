@@ -76,7 +76,14 @@ from mapgen.sim.core.exams_metrics import (
     _no_vis_pitch_hist_increment,
     _sees_any_enemy,
 )
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, agent_ordnance_stock, ordnance_action_mask
+from mapgen.sim.core.explosives import (
+    NUM_ORD_KINDS,
+    ORD_FRAG,
+    ORD_NONE,
+    agent_ordnance_stock,
+    latch_ordered_utility_kind,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.hierarchy import (
     L1Directive,
     detect_deployed_ordnance_kind,
@@ -1501,7 +1508,10 @@ def _eval_l0_obedience_rollout_jit(
             enable_pickups=enable_pickups,
             enable_gear_toggles=False,
             has_gear=carry.state.gear is not None,
-            ordered_utility_kind=carry.active_directive.utility_kind[:, controlled_agent],
+            ordered_utility_kind=latch_ordered_utility_kind(
+                carry.active_directive.utility_kind[:, controlled_agent],
+                carry.state.agents.cooking_kind[:, controlled_agent],
+            ),
         )
         npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
         action = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)

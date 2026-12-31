@@ -538,6 +538,20 @@ def is_legacy_v5_model(model: CoreModel) -> bool:
     return _model_obs_layout_version(model) == LEGACY_OBS_LAYOUT_VERSION
 
 
+def model_action_layout_version(model: CoreModel) -> int:
+    """Return ``ACTION_LAYOUT_VERSION`` (3), v2 (2), or legacy v1 (1) for ``model``."""
+    meta = model.policy.meta
+    act_layout = _named(meta, "action_layout_version")
+    if isinstance(act_layout, int) and not isinstance(act_layout, bool):
+        return act_layout
+    out_w = int(meta["action_dim"])
+    if out_w in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM, LEGACY_V2_L1_ACTION_DIM):
+        return LEGACY_V2_ACTION_LAYOUT_VERSION
+    if _model_obs_layout_version(model) == LEGACY_OBS_LAYOUT_VERSION:
+        return LEGACY_ACTION_LAYOUT_VERSION
+    return ACTION_LAYOUT_VERSION
+
+
 def takes_directive(lower: CoreModel, own_inputs: int) -> bool:
     """Whether the level-0 model reads a directive of level 1.
 
@@ -545,11 +559,12 @@ def takes_directive(lower: CoreModel, own_inputs: int) -> bool:
     are never misclassified.
     """
     layout = _model_obs_layout_version(lower)
+    l0_v7 = l0_obs_dim(BucketCaps(rays=lower.rays))
     if layout == LEGACY_OBS_LAYOUT_VERSION:
-        base = own_inputs - COOKING_OBS_DIM
+        base = l0_v7 - COOKING_OBS_DIM
         dir_dim = LEGACY_L1_DIRECTIVE_DIM
     elif layout == LEGACY_V6_OBS_LAYOUT_VERSION:
-        base = own_inputs - COOKING_OBS_DIM + ORDNANCE_STOCK_OBS_DIM
+        base = l0_v7 - COOKING_OBS_DIM + ORDNANCE_STOCK_OBS_DIM
         dir_dim = L1_DIRECTIVE_DIM
     else:
         base = own_inputs
@@ -570,6 +585,27 @@ def _with_legacy_obs_adapter(
     ord_start = base_l0_v7
     ord_end = ord_start + ORDNANCE_STOCK_OBS_DIM
     macro_start = ord_end + L1_C4_ACTIVE_OBS_DIM
+    l0_v6 = cook_start + ORDNANCE_STOCK_OBS_DIM
+
+    def _adapt_v6(obs: jax.Array, cur_dim: int) -> jax.Array:
+        if has_macro:
+            if cur_dim >= macro_start + MACRO_OBS_DIM:
+                return jnp.concatenate(
+                    [obs[..., :cook_start], obs[..., ord_start:ord_end], obs[..., macro_start:]], axis=-1
+                )
+            return obs
+        if cur_dim in (l0_v6, l0_v6 + L1_DIRECTIVE_DIM):
+            # Already in v6 L0 layout with real ordnance stock from input_vectors.
+            return obs
+        if cur_dim >= macro_start + MACRO_OBS_DIM:
+            return jnp.concatenate(
+                [obs[..., :cook_start], obs[..., ord_start:ord_end], obs[..., macro_start + MACRO_OBS_DIM :]],
+                axis=-1,
+            )
+        if cur_dim >= base_l0_v7:
+            zeros_ord = jnp.zeros((*obs.shape[:-1], ORDNANCE_STOCK_OBS_DIM), dtype=obs.dtype)
+            return jnp.concatenate([obs[..., :cook_start], zeros_ord, obs[..., base_l0_v7:]], axis=-1)
+        return obs
 
     def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
         cur_dim = int(obs.shape[-1])
@@ -581,28 +617,10 @@ def _with_legacy_obs_adapter(
             else:
                 adapted = obs
         elif obs_layout == LEGACY_V6_OBS_LAYOUT_VERSION:
-            if has_macro and cur_dim >= macro_start + MACRO_OBS_DIM:
-                adapted = jnp.concatenate(
-                    [obs[..., :cook_start], obs[..., ord_start:ord_end], obs[..., macro_start:]], axis=-1
-                )
-            elif not has_macro and cur_dim >= base_l0_v7:
-                zeros_ord = jnp.zeros((*obs.shape[:-1], ORDNANCE_STOCK_OBS_DIM), dtype=obs.dtype)
-                adapted = jnp.concatenate([obs[..., :cook_start], zeros_ord, obs[..., base_l0_v7:]], axis=-1)
-            else:
-                adapted = obs
+            adapted = _adapt_v6(obs, cur_dim)
         else:
             adapted = obs
         return policy.act_fn(adapted, *args, **kwargs)
-
-    return policy._replace(act_fn=act)
-
-
-def _with_legacy_v2_flat_clip(policy: LoadedCorePolicy) -> LoadedCorePolicy:
-    """Slice legacy v2 25-dim flat actions to ``FLAT_ACTION_DIM`` (16) for unified decoding."""
-
-    def act(obs: jax.Array, *args: Any, **kwargs: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
-        actions, hidden, raw = policy.act_fn(obs, *args, **kwargs)
-        return actions[..., :FLAT_ACTION_DIM], hidden, raw
 
     return policy._replace(act_fn=act)
 
@@ -697,7 +715,11 @@ def _wrap_fitted_policy(
         LEGACY_OBS_LAYOUT_VERSION: l0_v5,
         LEGACY_V6_OBS_LAYOUT_VERSION: l0_v6,
     }.get(obs_layout, l0_v7)
-    flat_dim = FLAT_ACTION_DIM
+    flat_dim = (
+        LEGACY_V2_FLAT_ACTION_DIM
+        if outputs in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM)
+        else FLAT_ACTION_DIM
+    )
     if level == "level0" and inputs == base_l0 + dir_dim:
         policy = _without_l1_directive(policy, dir_dim=dir_dim)
     elif level == "level0" and inputs == base_l0 + PICKUP_ORDER_OBS_DIM + dir_dim:
@@ -714,8 +736,6 @@ def _wrap_fitted_policy(
         policy = _with_legacy_obs_adapter(
             policy, obs_layout=obs_layout, has_macro=(level != "level0"), base_l0_v7=l0_v7
         )
-    if outputs in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM):
-        return _with_legacy_v2_flat_clip(policy)
     return policy
 
 
@@ -1417,7 +1437,7 @@ def advance_live_waypoints(
     )
 
 
-@partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks", "drop_macro_obs"))
+@partial(jax.jit, static_argnames=("team", "config", "cell_size", "max_ticks", "drop_macro_obs", "keep_v6_ord_stock"))
 def _vectors(
     known: _Known,
     tables: SimStaticTables,
@@ -1428,10 +1448,17 @@ def _vectors(
     cell_size: float,
     max_ticks: int,
     drop_macro_obs: bool = False,
+    keep_v6_ord_stock: bool = False,
 ) -> jax.Array:
     state = _core_state(known, team, tables, config, cell_size, waypoint_area_idx=waypoint_area_idx)
     obs = build_obs(state, config, max_ticks=max_ticks, tables=_as_reported(known, tables))[:, 0]
-    return slice_l0_obs(obs, config.caps) if drop_macro_obs else obs
+    if not drop_macro_obs:
+        return obs
+    if keep_v6_ord_stock:
+        l0_v7 = l0_obs_dim(config.caps)
+        cook_start = l0_v7 - COOKING_OBS_DIM
+        return jnp.concatenate([obs[..., :cook_start], obs[..., l0_v7 : l0_v7 + ORDNANCE_STOCK_OBS_DIM]], axis=-1)
+    return slice_l0_obs(obs, config.caps)
 
 
 def input_vectors(
@@ -1464,6 +1491,9 @@ def input_vectors(
         cell_size=spec.cell_size,
         max_ticks=max_ticks,
         drop_macro_obs=(model.level == "level0"),
+        keep_v6_ord_stock=(
+            model.level == "level0" and _model_obs_layout_version(model) == LEGACY_V6_OBS_LAYOUT_VERSION
+        ),
     )
 
 
@@ -1492,6 +1522,40 @@ def _decoded(
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
     )
+
+
+@partial(jax.jit, static_argnames="rows")
+def _decoded_legacy_v2(actions: jax.Array, rows: int) -> SimAction:
+    """Decode legacy v2 25-dim flat actions with exact parity (9-way ordnance [16:25] + slot-13 C4 detonate)."""
+    act = jnp.clip(jnp.asarray(actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+    base = decode_flat_action(act[:, :FLAT_ACTION_DIM], rows, 2)
+    ord_slice = act[:, FLAT_ACTION_DIM:LEGACY_V2_FLAT_ACTION_DIM]
+    has_cat = jnp.max(ord_slice, axis=-1) > jnp.min(ord_slice, axis=-1)
+    cat_kind = jnp.argmax(ord_slice, axis=-1).astype(jnp.int8)
+    legacy_kind = jnp.where(act[:, 12] > jnp.float32(0.5), jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE))
+    throw_kind_one = jnp.where(has_cat, cat_kind, legacy_kind).astype(jnp.int8)
+    det_one = act[:, 13] > jnp.float32(0.5)
+    ordnance = base.ordnance._replace(
+        throw_kind=base.ordnance.throw_kind.at[:, 0].set(throw_kind_one),
+        detonate_c4=base.ordnance.detonate_c4.at[:, 0].set(det_one),
+        hold_cook=None,
+        throw_underhand=None,
+    )
+    return base._replace(ordnance=ordnance)
+
+
+@partial(jax.jit, static_argnames="rows")
+def _decoded_legacy_v1(actions: jax.Array, rows: int) -> SimAction:
+    """Decode legacy v1 16-dim flat actions with exact parity (slot-12 throw_frag + slot-13 C4 detonate)."""
+    act = jnp.clip(jnp.asarray(actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
+    base = decode_flat_action(act, rows, 2)
+    det_one = act[:, 13] > jnp.float32(0.5)
+    ordnance = base.ordnance._replace(
+        detonate_c4=base.ordnance.detonate_c4.at[:, 0].set(det_one),
+        hold_cook=None,
+        throw_underhand=None,
+    )
+    return base._replace(ordnance=ordnance)
 
 
 def live_ordnance_mask(observations: Sequence[Observation]) -> npt.NDArray[np.bool_]:
@@ -1531,14 +1595,21 @@ def core_intents(
     *,
     ordered_utility_kind: jax.Array | npt.NDArray[np.int8] | None = None,
     detonate_c4: jax.Array | npt.NDArray[np.bool_] | None = None,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> list[Intent]:
     """The orders of the model's `actions`, whose first rows belong to the observations. Compiles once per number of
     rows. A turn lasts `ticks` ticks of core: those until the next answer of the brain."""
     if not observations:
         return []
-    ord_kind_arr = None if ordered_utility_kind is None else jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
-    det_arr = None if detonate_c4 is None else jnp.asarray(detonate_c4, dtype=jnp.bool_)
-    action = jax.device_get(_decoded(jnp.asarray(actions), actions.shape[0], ord_kind_arr, det_arr))
+    act_arr = jnp.asarray(actions)
+    if int(act_arr.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM:
+        action = jax.device_get(_decoded_legacy_v2(act_arr, act_arr.shape[0]))
+    elif action_layout_version < ACTION_LAYOUT_VERSION:
+        action = jax.device_get(_decoded_legacy_v1(act_arr, act_arr.shape[0]))
+    else:
+        ord_kind_arr = None if ordered_utility_kind is None else jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
+        det_arr = None if detonate_c4 is None else jnp.asarray(detonate_c4, dtype=jnp.bool_)
+        action = jax.device_get(_decoded(act_arr, act_arr.shape[0], ord_kind_arr, det_arr))
     move, combat, ordnance = action.move, action.combat, action.ordnance
     intents = []
     for row, o in enumerate(observations):

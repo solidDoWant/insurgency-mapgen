@@ -33,7 +33,7 @@ from mapgen.sim.core.adapters import (
     extract_commander_obs,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
-from mapgen.sim.core.explosives import ORD_DETONATE_C4, ordnance_action_mask
+from mapgen.sim.core.explosives import ORD_DETONATE_C4, latch_ordered_utility_kind, ordnance_action_mask
 from mapgen.sim.core.hierarchy_directives import (
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
@@ -475,7 +475,9 @@ def _make_level1_hierarchical_team_env(
             l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, FLAT_ACTION_DIM))
             ctrl_action = decode_per_agent_flat_actions(
                 jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
-                ordered_utility_kind=anchored_directive.utility_kind,
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    anchored_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
                 detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
             )
             if carry.state.gear is None:
@@ -718,7 +720,9 @@ def make_level1_hierarchical_env(
                 resolved_batch,
                 num_agents,
                 controlled_agent=controlled_agent,
-                ordered_utility_kind=anchored_directive.utility_kind,
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    anchored_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
                 detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
             )
             if carry.state.gear is None:

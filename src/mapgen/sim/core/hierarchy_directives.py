@@ -23,6 +23,7 @@ from mapgen.sim.core.explosives import (
     ORD_FRAG,
     ORD_NONE,
     agent_ordnance_stock,
+    latch_ordered_utility_kind,
     underbarrel_ordnance_kind,
 )
 from mapgen.sim.core.movement import wrap_yaw
@@ -592,7 +593,15 @@ def detect_deployed_ordnance_kind(
         ctrl_det = detected[:, controlled_agent]
         fallback = jnp.where((ctrl_det == jnp.int8(ORD_NONE)) & newly_busy, req_kind, ctrl_det).astype(jnp.int8)
         detected = detected.at[:, controlled_agent].set(fallback)
-    return detected
+
+    # An in-hand detonation (or death-drop) clears cooking_kind without starting throw_busy_timer;
+    # it is NOT a released throw and must not earn utility obedience credit.
+    in_hand_det = (
+        (prev_state.agents.cooking_kind > jnp.int8(ORD_NONE))
+        & (next_state.agents.cooking_kind == jnp.int8(ORD_NONE))
+        & (next_state.agents.throw_busy_timer <= jnp.float32(0.0))
+    )
+    return jnp.where(in_hand_det, jnp.int8(ORD_NONE), detected).astype(jnp.int8)
 
 
 def _directive_utility_obedience_term(
@@ -745,14 +754,19 @@ def _directive_obedience_shaping(
         action=action,
         controlled_agent=controlled_agent,
     )[:, controlled_agent]
+    # Latch the in-progress grenade order while L0 holds/cooks so L1 stride updates mid-cook
+    # credit the original grenade that L0 started executing instead of penalizing it.
+    prev_ck = prev_ag.cooking_kind[:, controlled_agent].astype(jnp.int8)
+    was_cooking = (prev_ck > jnp.int8(ORD_NONE)) & (prev_ck < jnp.int8(NUM_ORD_KINDS))
+    eff_utility_kind = jnp.where(was_cooking, prev_ck, directive.utility_kind[:, controlled_agent]).astype(jnp.int8)
     util_rew = _directive_utility_obedience_term(
         deployed_kind,
         next_pos_xy=next_xy,
         next_yaw=next_ag.yaw[:, controlled_agent],
         next_pitch=pitch_deg,
-        has_dir=has_dir,
+        has_dir=has_dir | was_cooking,
         target_xy=target_xy,
-        utility_kind=directive.utility_kind[:, controlled_agent],
+        utility_kind=eff_utility_kind,
         already_fulfilled=already_fulfilled,
     )
     total = (move_rew + look_rew + pitch_pen + stuck_pen + util_rew) * jnp.float32(scale)
@@ -843,7 +857,10 @@ def wrap_level0_env_with_synthetic_directives(
                 state.sim_state,
                 action,
                 params,
-                ordered_utility_kind=state.directive.utility_kind[:, controlled_agent],
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    state.directive.utility_kind[:, controlled_agent],
+                    state.sim_state.agents.cooking_kind[:, controlled_agent],
+                ),
             )
         else:
             next_sim_state, out = base_step(k_env, state.sim_state, action, params)
@@ -854,10 +871,13 @@ def wrap_level0_env_with_synthetic_directives(
             action=action,
             controlled_agent=controlled_agent,
         )
+        prev_ck_all = state.sim_state.agents.cooking_kind.astype(jnp.int8)
+        was_cooking_all = (prev_ck_all > jnp.int8(ORD_NONE)) & (prev_ck_all < jnp.int8(NUM_ORD_KINDS))
+        eff_uk_all = jnp.where(was_cooking_all, prev_ck_all, state.directive.utility_kind).astype(jnp.int8)
         matched_util = (
-            state.directive.has_directive
-            & (state.directive.utility_kind > jnp.int8(ORD_NONE))
-            & (deployed_all == state.directive.utility_kind)
+            (state.directive.has_directive | was_cooking_all)
+            & (eff_uk_all > jnp.int8(ORD_NONE))
+            & (deployed_all == eff_uk_all)
         )
         if directive_reward_scale > 0.0:
             done_mask = out.terminated | out.truncated

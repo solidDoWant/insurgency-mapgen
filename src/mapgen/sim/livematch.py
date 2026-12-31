@@ -33,7 +33,12 @@ from mapgen.build.core_policy import CoreModel, is_legacy_v5_model, load_core_mo
 from mapgen.build.playtest import round_file
 from mapgen.build.telemetry import parse_round
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
-from mapgen.sim.core.explosives import ORD_DETONATE_C4, l1_utility_action_mask, ordnance_action_mask
+from mapgen.sim.core.explosives import (
+    ORD_DETONATE_C4,
+    l1_utility_action_mask,
+    latch_ordered_utility_kind,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     L1Directive,
@@ -227,7 +232,9 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
             flat[:, :FLAT_ACTION_DIM],
             batch * agents,
             1,
-            ordered_utility_kind=directive.utility_kind.reshape(batch * agents),
+            ordered_utility_kind=latch_ordered_utility_kind(
+                directive.utility_kind, c.state.agents.cooking_kind
+            ).reshape(batch * agents),
             detonate_c4=(directive.utility_kind == jnp.int8(ORD_DETONATE_C4)).reshape(batch * agents),
         )
     else:

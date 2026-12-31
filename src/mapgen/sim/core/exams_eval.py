@@ -63,6 +63,7 @@ from mapgen.sim.core.explosives import (
     NUM_ORD_KINDS,
     ORD_DETONATE_C4,
     l1_utility_action_mask,
+    latch_ordered_utility_kind,
     ordnance_action_mask,
 )
 from mapgen.sim.core.hierarchy import (
@@ -842,7 +843,9 @@ def _select_exam_policy_action(
         has_dir = lower_params is not None
         ctrl_action = _decode_per_agent_flat_actions(
             flat_ctrl_ba,
-            ordered_utility_kind=next_dir.utility_kind if has_dir else None,
+            ordered_utility_kind=(
+                latch_ordered_utility_kind(next_dir.utility_kind, carry.state.agents.cooking_kind) if has_dir else None
+            ),
             detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if has_dir else None,
         )
         if carry.state.gear is None:
@@ -875,7 +878,9 @@ def _select_exam_policy_action(
         batch_size,
         num_agents,
         controlled_agent=controlled_agent,
-        ordered_utility_kind=next_dir.utility_kind if has_dir else None,
+        ordered_utility_kind=(
+            latch_ordered_utility_kind(next_dir.utility_kind, carry.state.agents.cooking_kind) if has_dir else None
+        ),
         detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if has_dir else None,
     )
     if carry.state.gear is None:
@@ -1477,7 +1482,11 @@ def _select_l2_exam_ctrl_action(
     )
     ctrl_action = _decode_per_agent_flat_actions(
         flat_ctrl,
-        ordered_utility_kind=next_dir.utility_kind if l0_params is not None else None,
+        ordered_utility_kind=(
+            latch_ordered_utility_kind(next_dir.utility_kind, carry.state.agents.cooking_kind)
+            if l0_params is not None
+            else None
+        ),
         detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if l0_params is not None else None,
     )
     if carry.state.gear is None:
@@ -2089,7 +2098,11 @@ def _l1_obedience_select_action(
 
     ctrl_action = _decode_per_agent_flat_actions(
         flat_ctrl,
-        ordered_utility_kind=next_dir.utility_kind if l0_params is not None else None,
+        ordered_utility_kind=(
+            latch_ordered_utility_kind(next_dir.utility_kind, carry.state.agents.cooking_kind)
+            if l0_params is not None
+            else None
+        ),
         detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if l0_params is not None else None,
     )
     if carry.state.gear is None:

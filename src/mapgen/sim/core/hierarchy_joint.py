@@ -51,9 +51,11 @@ from mapgen.sim.core.checkpoint import (
 )
 from mapgen.sim.core.explosives import (
     NUM_L1_UTILITY_CHOICES,
+    NUM_ORD_KINDS,
     ORD_DETONATE_C4,
     ORD_NONE,
     l1_utility_action_mask,
+    latch_ordered_utility_kind,
     ordnance_action_mask,
 )
 from mapgen.sim.core.hierarchy_directives import (
@@ -359,18 +361,21 @@ def _lower_directive_move_and_utility_shaping(
         move_rew = zero
     if directive_utility_reward > 0.0:
         deployed_kind = detect_deployed_ordnance_kind(prev_state, next_state)[:, sl]
-        uk = directive.utility_kind[:, sl]
+        prev_ck = prev_ag.cooking_kind[:, sl].astype(jnp.int8)
+        was_cooking = (prev_ck > jnp.int8(ORD_NONE)) & (prev_ck < jnp.int8(NUM_ORD_KINDS))
+        uk = jnp.where(was_cooking, prev_ck, directive.utility_kind[:, sl]).astype(jnp.int8)
+        eff_has_dir = has_dir | was_cooking
         util_rew = jnp.float32(directive_utility_reward) * _directive_utility_obedience_term(
             deployed_kind,
             next_pos_xy=next_xy,
             next_yaw=next_ag.yaw[:, sl].astype(jnp.float32),
-            has_dir=has_dir,
+            has_dir=eff_has_dir,
             target_xy=target_xy,
             utility_kind=uk,
             already_fulfilled=already_fulfilled,
             next_pitch=next_ag.pitch[:, sl].astype(jnp.float32),
         )
-        matched_util = has_dir & (uk > jnp.int8(ORD_NONE)) & (deployed_kind == uk)
+        matched_util = eff_has_dir & (uk > jnp.int8(ORD_NONE)) & (deployed_kind == uk)
     else:
         util_rew = zero
         matched_util = jnp.zeros(has_dir.shape, dtype=jnp.bool_)
@@ -804,7 +809,9 @@ def _make_joint_level1_team_step_fn(
             l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, FLAT_ACTION_DIM))
             ctrl_action = decode_per_agent_flat_actions(
                 jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
-                ordered_utility_kind=anchored_directive.utility_kind,
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    anchored_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
                 detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
             )
             if carry.state.gear is None:
@@ -1072,7 +1079,9 @@ def _make_joint_level1_single_step_fn(
                 resolved_batch,
                 num_agents,
                 controlled_agent=controlled_agent,
-                ordered_utility_kind=anchored_directive.utility_kind,
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    anchored_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
                 detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
             )
             if carry.state.gear is None:

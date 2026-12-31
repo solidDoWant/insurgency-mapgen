@@ -41,10 +41,12 @@ from mapgen.build.core_policy import (
     live_l1_utility_mask,
     live_ordnance_mask,
     load_core_model,
+    model_action_layout_version,
     takes_directive,
     unreported,
 )
 from mapgen.build.puppet_protocol import TeamMember
+from mapgen.sim.core.adapters import ACTION_LAYOUT_VERSION
 from mapgen.sim.core.explosives import ORD_DETONATE_C4
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
@@ -88,6 +90,7 @@ class CorePlayers:
         if commander is not None and commander.stride * model.dt < REQUEST_SECONDS - 1e-6:
             raise CoreModelError("the level-2 model decides more often than a puppet is asked")
         self.model = model
+        self.action_layout_version = model_action_layout_version(model.lower if model.lower is not None else model)
         self.digest = model.digest
         # Of the checkpoint of each level, for the recording; None without a level 2.
         self.digests = None if commander is None else dict(commander.digests)
@@ -130,7 +133,7 @@ class CorePlayers:
             if model.lower is not None:
                 directives = self.anchor_directives(everybody, actions)
                 actions, _ = self.act_lower(everybody, self.no_memory(model.lower), fresh, directives)
-            core_intents(actions, [nobody])
+            core_intents(actions, [nobody], action_layout_version=self.action_layout_version)
         if model.maps and self.spec.map_name not in model.maps:
             log.warning("the model was trained on %s, this map is %s", ", ".join(model.maps), self.spec.map_name)
 
@@ -259,11 +262,7 @@ class CorePlayers:
                 l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)
             else:
                 l0_in = vectors
-            ord_mask = jnp.asarray(
-                live_l1_utility_mask(observations)
-                if int(self.model.policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
-                else live_ordnance_mask(observations)
-            )
+            ord_mask = jnp.asarray(live_ordnance_mask(observations))
             actions, after, _ = self._act_lower(
                 l0_in,
                 jnp.asarray(hidden),
@@ -548,11 +547,12 @@ class CoreTeam:
             actions[order],
             observations,
             ticks=REQUEST_SECONDS / self._players.model.dt,
+            action_layout_version=self._players.action_layout_version,
             **self._directive_utility_kwargs(order),
         )
 
     def _directive_utility_kwargs(self, order: Sequence[int]) -> dict[str, np.ndarray]:
-        if self._held_directive is None:
+        if self._held_directive is None or self._players.action_layout_version < ACTION_LAYOUT_VERSION:
             return {}
         ord_kind = np.asarray(self._held_directive.utility_kind, np.int8)[list(order)]
         return {"ordered_utility_kind": ord_kind, "detonate_c4": ord_kind == ORD_DETONATE_C4}
