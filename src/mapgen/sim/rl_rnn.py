@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Final
 
 import flax.linen as nn
 import jax
 import jax.numpy as jnp
+
+DEFAULT_GRU_SCAN_UNROLL: Final[int] = 4
 
 
 def _zero_done_carry(carry: jax.Array, prev_done: jax.Array) -> jax.Array:
@@ -47,12 +49,104 @@ class GRUCellBlock(nn.Module):
         return new_carry.astype(carry_dtype), output
 
 
+def _extract_flax_gru_weights(
+    gru_params: Any,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Unpack and fuse ``GRUCellBlock`` input and recurrent matrices without altering the PyTree schema.
+
+    Returns ``(w_i, b_i, w_h, b_hn)`` where ``w_i`` has shape ``(D_in, 3*H)``, ``b_i`` has shape
+    ``(3*H,)``, ``w_h`` has shape ``(H, 3*H)``, and ``b_hn`` has shape ``(H,)``. Gradients
+    differentiate cleanly through ``jnp.concatenate`` back to the original Flax parameter leaves.
+    """
+    cell = gru_params["params"]["GRUCell_0"]
+    w_i = jnp.concatenate(
+        [cell["ir"]["kernel"], cell["iz"]["kernel"], cell["in"]["kernel"]],
+        axis=-1,
+    )
+    b_i = jnp.concatenate(
+        [cell["ir"]["bias"], cell["iz"]["bias"], cell["in"]["bias"]],
+        axis=-1,
+    )
+    w_h = jnp.concatenate(
+        [cell["hr"]["kernel"], cell["hz"]["kernel"], cell["hn"]["kernel"]],
+        axis=-1,
+    )
+    b_hn = cell["hn"]["bias"]
+    return w_i, b_i, w_h, b_hn
+
+
+def _gru_gates_from_proj(
+    h_reset: jax.Array,
+    x_proj: jax.Array,
+    h_proj: jax.Array,
+    b_hn: jax.Array,
+) -> jax.Array:
+    """Apply exact Flax ``nn.GRUCell`` gate equations from fused input and recurrent projections."""
+    x_r, x_z, x_n = jnp.split(x_proj, 3, axis=-1)
+    h_r, h_z, h_n = jnp.split(h_proj, 3, axis=-1)
+    r = jax.nn.sigmoid(x_r + h_r)
+    z = jax.nn.sigmoid(x_z + h_z)
+    n = jnp.tanh(x_n + r * (h_n + b_hn))
+    one = jnp.asarray(1.0, dtype=z.dtype)
+    return (one - z) * n + z * h_reset
+
+
+def fused_gru_step(
+    gru_params: Any,
+    carry: jax.Array,
+    inputs: jax.Array,
+    prev_done: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Run one reset-masked ``GRUCellBlock`` step using two fused GEMMs instead of six."""
+    w_i, b_i, w_h, b_hn = _extract_flax_gru_weights(gru_params)
+    h_reset = _zero_done_carry(carry, prev_done)
+    x_proj = inputs @ w_i + b_i
+    h_proj = h_reset @ w_h
+    new_h = _gru_gates_from_proj(h_reset, x_proj, h_proj, b_hn)
+    return new_h, new_h
+
+
+def fused_gru_scan(
+    gru_params: Any,
+    carry: jax.Array,
+    inputs: jax.Array,
+    prev_done: jax.Array,
+    *,
+    unroll: int | bool = DEFAULT_GRU_SCAN_UNROLL,
+) -> tuple[jax.Array, jax.Array]:
+    """Scan a ``GRUCellBlock`` over ``(T, B, ...)`` with hoisted input GEMM, fused recurrent GEMM, and scan unrolling.
+
+    Mathematically identical to ``gru_scan(GRUCellBlock(...).apply, gru_params, carry, inputs, prev_done)``:
+    - Hoists all three input projections (``ir``, ``iz``, ``in``) out of ``lax.scan`` into a single
+      batched ``(T, B, D_in) @ (D_in, 3*H)`` Tensor-Core GEMM (and single batched backward GEMM).
+    - Fuses all three recurrent projections (``hr``, ``hz``, ``hn``) inside ``lax.scan`` into a single
+      ``(B, H) @ (H, 3*H)`` GEMM per step.
+    - Unrolls the sequential recurrence scan to reduce loop/launch overhead.
+    """
+    w_i, b_i, w_h, b_hn = _extract_flax_gru_weights(gru_params)
+    x_proj_seq = inputs @ w_i + b_i
+    t_len = int(inputs.shape[0])
+    effective_unroll: int | bool = unroll if isinstance(unroll, bool) else min(max(1, int(unroll)), max(1, t_len))
+
+    def _step(c: jax.Array, xs: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        x_proj_t, done_t = xs
+        h_reset = _zero_done_carry(c, done_t)
+        h_proj = h_reset @ w_h
+        new_h = _gru_gates_from_proj(h_reset, x_proj_t, h_proj, b_hn)
+        return new_h, new_h
+
+    final_carry, outputs = jax.lax.scan(_step, carry, (x_proj_seq, prev_done), unroll=effective_unroll)
+    return final_carry, outputs
+
+
 def gru_scan(
     apply_fn: Callable[[Any, jax.Array, jax.Array, jax.Array], Any],
     params: Any,
     carry: jax.Array,
     inputs: jax.Array,
     prev_done: jax.Array,
+    *,
+    unroll: int | bool = 1,
 ) -> tuple[jax.Array, jax.Array]:
     """Scan a recurrent cell over `(T, B, ...)` sequences with strict reset masking.
 
@@ -66,7 +160,7 @@ def gru_scan(
         new_c, out_t = apply_fn(params, c_reset, x_t, done_t)
         return new_c, out_t
 
-    final_carry, outputs = jax.lax.scan(_step, carry, (inputs, prev_done))
+    final_carry, outputs = jax.lax.scan(_step, carry, (inputs, prev_done), unroll=unroll)
     return final_carry, outputs
 
 

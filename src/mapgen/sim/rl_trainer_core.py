@@ -66,7 +66,14 @@ from mapgen.sim.rl_ppo import (
     make_muonh_optimizer,
     project_params_to_hyperball,
 )
-from mapgen.sim.rl_rnn import GRUCellBlock, gru_scan, init_gru_carry, shuffle_trajectory_chunks
+from mapgen.sim.rl_rnn import (
+    DEFAULT_GRU_SCAN_UNROLL,
+    GRUCellBlock,
+    fused_gru_scan,
+    fused_gru_step,
+    init_gru_carry,
+    shuffle_trajectory_chunks,
+)
 
 type ValueMode = Literal["popart", "symlog"]
 type ActionDistMode = Literal["tanh_gaussian", "beta", "hybrid_bernoulli"]
@@ -605,8 +612,8 @@ class RecurrentActorCritic:
     def gru_step(
         self, gru_params: Any, hidden: jax.Array, encoded: jax.Array, prev_done: jax.Array
     ) -> tuple[jax.Array, jax.Array]:
-        """Run one reset-masked ``GRUCellBlock`` step with typed array outputs."""
-        return cast(tuple[jax.Array, jax.Array], self._gru.apply(gru_params, hidden, encoded, prev_done))
+        """Run one reset-masked ``GRUCellBlock`` step with fused input/recurrent projections."""
+        return fused_gru_step(gru_params, hidden, encoded, prev_done)
 
     def init_params(self, key: PRNGKey) -> ActorCriticParams:
         """Initialize all actor-critic parameters in float32."""
@@ -925,12 +932,12 @@ class RecurrentActorCritic:
         categorical_masks: tuple[jax.Array | None, ...] = (),
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
         """Evaluate a ``(T, B, ...)`` sequence chunk, also returning raw actor outputs ``pi_raw``."""
-        _, feats = gru_scan(
-            self._gru.apply,
+        _, feats = fused_gru_scan(
             params.gru,
             hidden_init.astype(jnp.float32),
             self.encode(params, obs_seq),
             prev_done_seq,
+            unroll=DEFAULT_GRU_SCAN_UNROLL,
         )
         pi_raw = self._pi_raw(params, feats)
         lp, ent = self._action_stats_from_pi_raw(
