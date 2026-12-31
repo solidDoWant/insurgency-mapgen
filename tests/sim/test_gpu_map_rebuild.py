@@ -527,9 +527,9 @@ def test_part_batch_size_and_threaded_opening_and_field_parity(monkeypatch: pyte
     assert hfb._part_batch_size(large) == 2
     assert hfb._PART_BATCH == 2
 
-    # Verify solid_faces uses CPU Embree (never JaxRayIntersector) even when MAPGEN_GPU_RAYTRACE=1.
+    # Verify solid_faces never calls per-direction intersects_first (uses fixed-chunk fused inside_solid_faces).
     def fail_if_called(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("solid_faces must stay on CPU Embree, not JaxRayIntersector")
+        raise AssertionError("solid_faces must use fused inside_solid_faces or CPU Embree, not intersects_first")
 
     monkeypatch.setattr(JaxRayIntersector, "intersects_first", fail_if_called)
 

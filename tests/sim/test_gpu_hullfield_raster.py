@@ -11,9 +11,15 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import _hullfield_build as hfb
 from mapgen.sim import hullfield, hullroutes, regions
-from mapgen.sim._hullfield_build import LAYERS, OPEN, FieldHits
-from mapgen.sim._hullfield_gpu import depths_gpu, fill_layers_batch_gpu, vertical_hits_chunk_gpu
-from mapgen.sim.gpu_raytrace import JaxRayIntersector
+from mapgen.sim._hullfield_build import LAYERS, OPEN, FieldHits, ThinWalls
+from mapgen.sim._hullfield_gpu import (
+    depths_gpu,
+    fill_fields_batch_gpu_device,
+    fill_layers_batch_gpu,
+    stand_thin_walls_gpu,
+    vertical_hits_chunk_gpu,
+)
+from mapgen.sim.gpu_raytrace import SOLID_RAY_CHUNK, JaxRayIntersector
 from mapgen.sim.hullfield import _field_from_hits_one, _finish_field_from_layers
 from mapgen.sim.map import SimArea, SimEdge, SimMap
 
@@ -456,10 +462,11 @@ def test_gpu_depths_matches_cpu_with_repeats_ties_and_start() -> None:
     rng = np.random.default_rng(99)
     n_rays = 64
     n_hits = 500
-    crossing = np.array([1, -1, 0, 1, -1], dtype=np.int64)
-    walkable = np.array([True, False, True, False, False], dtype=np.bool_)
+    crossing = rng.choice(np.array([-1, 0, 1], dtype=np.int64), size=n_hits)
+    walkable = rng.choice(np.array([False, True], dtype=np.bool_), size=n_hits)
     rays = rng.integers(0, n_rays, size=n_hits, dtype=np.int64)
-    faces = rng.integers(0, len(crossing), size=n_hits, dtype=np.int64)
+    # Unique face per hit (matching a real mesh where each ray crosses a face at most once).
+    faces = np.arange(n_hits, dtype=np.int64)
     # Quantized heights with deliberate ties at _TIE=3 and negative values.
     heights = rng.choice(np.round(rng.uniform(-250.0, 250.0, size=25), 3), size=n_hits)
     inner = rng.choice(np.array([False, True], dtype=np.bool_), size=n_hits)
@@ -483,3 +490,156 @@ def test_gpu_depths_matches_cpu_with_repeats_ties_and_start() -> None:
             assert gpu_out is not None
             for got, expected in zip(gpu_out, cpu_out, strict=True):
                 np.testing.assert_array_equal(got, expected)
+
+
+def test_fixed_chunk_gpu_solid_faces_pallas_and_xla_match_cpu_embree(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Touching solids + clip solid + corridor room.
+    mesh = _box_mesh(
+        [
+            ((0.0, 0.0, 0.0), (64.0, 64.0, 64.0)),
+            ((64.0, 0.0, 0.0), (128.0, 64.0, 64.0)),
+            ((128.0, 0.0, 0.0), (192.0, 64.0, 64.0)),
+            ((0.0, 80.0, 0.0), (64.0, 144.0, 64.0)),
+            ((64.0, 80.0, 0.0), (128.0, 144.0, 64.0)),
+        ],
+        clip_mask=[False, False, False, True, True],
+    )
+    rng = np.random.default_rng(314)
+    pts = np.vstack(
+        [
+            rng.uniform([-16.0, -16.0, -8.0], [208.0, 160.0, 72.0], size=(210, 3)),
+            np.array([[32.0, 32.0, 32.0], [96.0, 32.0, 32.0], [160.0, 32.0, 32.0], [32.0, 112.0, 32.0]]),
+        ]
+    )
+
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "0")
+    cpu_solid, cpu_clip = mesh.solid_faces(pts)
+
+    # Verify fused Pallas kernel (interpret=True) with tail chunk (inactive blocks exit via n_active).
+    solid_faces_idx = np.flatnonzero(~mesh.clip_faces & ~mesh.sheet_faces)
+    clip_faces_idx = np.flatnonzero(mesh.clip_faces & ~mesh.sheet_faces)
+    solid_bvh = JaxRayIntersector(mesh.vertices, mesh.faces[solid_faces_idx], face_ids=solid_faces_idx.astype(np.int32))
+    clip_bvh = JaxRayIntersector(mesh.vertices, mesh.faces[clip_faces_idx], face_ids=clip_faces_idx.astype(np.int32))
+    from mapgen.geometry.collision import _INSIDE_DIRECTIONS, _MOST_TOUCHING, _TOUCHING  # noqa: PLC0415
+
+    pallas_solid = solid_bvh.inside_solid_faces(
+        pts,
+        _INSIDE_DIRECTIONS,
+        touching=_TOUCHING,
+        most_touching=_MOST_TOUCHING,
+        chunk_size=128,
+        use_pallas=True,
+        interpret=True,
+    )
+    pallas_clip = clip_bvh.inside_solid_faces(
+        pts,
+        _INSIDE_DIRECTIONS,
+        touching=_TOUCHING,
+        most_touching=_MOST_TOUCHING,
+        chunk_size=128,
+        use_pallas=True,
+        interpret=True,
+    )
+    np.testing.assert_array_equal(pallas_solid >= 0, cpu_solid >= 0)
+    np.testing.assert_array_equal(pallas_clip >= 0, cpu_clip >= 0)
+    assert int((cpu_solid >= 0).sum()) > 0
+    assert int((cpu_clip >= 0).sum()) > 0
+
+    # Verify CollisionMesh caches at most 2 static BVHs (clip=False, clip=True) and never calls intersects_first.
+    def fail_intersects_first(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("solid_faces must use fused inside_solid_faces, not intersects_first")
+
+    monkeypatch.setattr(JaxRayIntersector, "intersects_first", fail_intersects_first)
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "1")
+    gpu_solid, gpu_clip = mesh.solid_faces(pts)
+    np.testing.assert_array_equal(gpu_solid >= 0, cpu_solid >= 0)
+    np.testing.assert_array_equal(gpu_clip >= 0, cpu_clip >= 0)
+    assert set(mesh._inside_gpu_intersector.keys()) <= {False, True}
+    assert SOLID_RAY_CHUNK == 65_536
+
+
+def test_gpu_stand_thin_walls_matches_cpu_for_standing_hanging_and_multi_layer() -> None:
+    import jax  # noqa: PLC0415
+
+    nx, ny = 4, 4
+    floors = np.full((nx, ny, LAYERS), -np.inf, dtype=np.float32)
+    free = np.zeros((nx, ny, LAYERS), dtype=np.float32)
+    # Cell (0,0) and open neighbor (0,1): floor at 0 with 200 room, second floor at 220 with 100 room.
+    floors[0, 0, :2] = [0.0, 220.0]
+    free[0, 0, :2] = [200.0, 100.0]
+    floors[0, 1, 0] = 0.0
+    free[0, 1, 0] = 200.0
+    # Cell (1,0): standing wall with open_side via other=-1 (grid border).
+    floors[1, 0, 0] = 10.0
+    free[1, 0, 0] = 120.0
+    # Cell (2,0) with closed neighbor (2,1) (no floor there -> wall should be skipped).
+    floors[2, 0, 0] = 0.0
+    free[2, 0, 0] = 120.0
+    # Cell (3,0): full-height blocking thin wall (high >= roof).
+    floors[3, 0, 0] = 0.0
+    free[3, 0, 0] = 60.0
+
+    # Thin walls:
+    # 1. Hanging wall on (0,0) z=30..60 (low > 0+18, roof-high=140 >= 24 -> lowers roof & inserts floor at 60)
+    # 2. Overlapping/adjacent piece on (0,0) from z=59.995..70 (merges with #1 via _EDGE_GAP -> single span 30..70)
+    # 3. Standing wall on (1,0) from z=10..50 (raises floor to 50, free becomes 80)
+    # 4. Wall on (2,0) with closed neighbor (2,1) -> ignored
+    # 5. Full-blocking wall on (3,0) from z=0..80 -> sets free to 0
+    walls = ThinWalls(
+        rays=np.array([0, 0, 4, 8, 12], dtype=np.int64),
+        other=np.array([1, 1, -1, 9, -1], dtype=np.int64),
+        low=np.array([30.0, 59.995, 10.0, 0.0, 0.0], dtype=np.float64),
+        high=np.array([60.0, 70.0, 50.0, 80.0, 80.0], dtype=np.float64),
+    )
+
+    cpu_fl, cpu_fr = floors.copy(), free.copy()
+    hfb._stand_thin_walls(cpu_fl, cpu_fr, walls, None)
+
+    gpu_fl_d, gpu_fr_d = stand_thin_walls_gpu(jax.device_put(floors), jax.device_put(free), walls, interpret=True)
+    np.testing.assert_allclose(np.asarray(gpu_fl_d), cpu_fl, rtol=0.0, atol=1e-4)
+    np.testing.assert_allclose(np.asarray(gpu_fr_d), cpu_fr, rtol=0.0, atol=1e-4)
+    # Verify hanging wall inserted a new floor at 70.0 in cell (0,0) sorted between 0.0 and 220.0.
+    assert np.isclose(np.asarray(gpu_fl_d)[0, 0, 1], 70.0, atol=1e-3)
+    assert np.isclose(np.asarray(gpu_fl_d)[0, 0, 2], 220.0, atol=1e-3)
+
+
+def test_device_resident_field_handoff_to_walk_jobs_matches_cpu() -> None:
+    import jax  # noqa: PLC0415
+
+    # Corridor with a thin partition wall (4u thick < CELL=8) and full-height outer walls.
+    mesh = _box_mesh(
+        [
+            ((-160.0, -80.0, -16.0), (160.0, 80.0, 0.0)),  # floor
+            ((-160.0, -80.0, 0.0), (160.0, -64.0, 160.0)),  # south wall
+            ((-160.0, 64.0, 0.0), (160.0, 80.0, 160.0)),  # north wall
+            ((-2.0, -64.0, 0.0), (2.0, 16.0, 120.0)),  # thin partition wall (< CELL=8)
+        ]
+    )
+    tris = hullfield.mesh_triangles(mesh)
+    requests = [
+        (np.array([-160.0, -80.0, 160.0, 80.0]), (-32.0, 140.0)),
+        (np.array([-128.0, -80.0, 128.0, 80.0]), (-32.0, 140.0)),
+    ]
+    parts = hullfield.field_hits_many(tris, requests)
+    cpu_fields = [_field_from_hits_one(p) for p in parts]
+    dev_grids = fill_fields_batch_gpu_device(parts, interpret=True)
+
+    for cpu_f, (fl_d, fr_d, orig) in zip(cpu_fields, dev_grids, strict=True):
+        assert isinstance(fl_d, jax.Array)
+        assert isinstance(fr_d, jax.Array)
+        np.testing.assert_allclose(np.asarray(fl_d), cpu_f.floors, rtol=0.0, atol=1e-4)
+        np.testing.assert_allclose(np.asarray(fr_d), cpu_f.free, rtol=0.0, atol=1e-4)
+        np.testing.assert_array_equal(orig, cpu_f.origin)
+
+    # Feed device-resident grids directly into _walk_jobs and _standing_jobs and verify parity with CPU grids.
+    starts = np.array([[-96.0, -24.0, 0.0], [-96.0, 40.0, 0.0]], dtype=np.float32)
+    ends = np.array([[96.0, -24.0, 0.0], [96.0, 40.0, 0.0]], dtype=np.float32)
+    cpu_walk = hullroutes._walk_jobs([((f.floors, f.free, f.origin), starts, ends, 64) for f in cpu_fields])
+    gpu_walk = hullroutes._walk_jobs([(g, starts, ends, 64) for g in dev_grids])
+    for got, exp in zip(gpu_walk, cpu_walk, strict=True):
+        np.testing.assert_array_equal(got, exp)
+
+    cpu_stand = hullroutes._standing_jobs([((f.floors, f.free, f.origin), starts) for f in cpu_fields])
+    gpu_stand = hullroutes._standing_jobs([(g, starts) for g in dev_grids])
+    for got, exp in zip(gpu_stand, cpu_stand, strict=True):
+        np.testing.assert_array_equal(got, exp)

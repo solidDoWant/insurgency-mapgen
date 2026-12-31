@@ -247,6 +247,52 @@ def _mover_walk_stacked(  # noqa: PLR0917
     return result
 
 
+def _pad_grid_for_stack(grid: tuple[Any, ...]) -> tuple[Any, Any, npt.NDArray[np.float32]]:
+    """Pad `(floors, free)` to multiples of `_GRID_BUCKET` on device if already `jax.Array`, else on host."""
+    raw_floors, raw_free, raw_origin = grid[:3]
+    origin = np.asarray(raw_origin, dtype=np.float32)
+    if isinstance(raw_floors, jax.Array) and isinstance(raw_free, jax.Array):
+        nx, ny = raw_floors.shape[:2]
+        px, py = -nx % _GRID_BUCKET, -ny % _GRID_BUCKET
+        if px == 0 and py == 0:
+            return raw_floors, raw_free, origin
+        pad = ((0, px), (0, py), (0, 0))
+        with JAX_DEVICE_LOCK:
+            return (
+                jnp.pad(raw_floors, pad, constant_values=jnp.float32(-jnp.inf)),
+                jnp.pad(raw_free, pad, constant_values=jnp.float32(0.0)),
+                origin,
+            )
+    floors, free = np.asarray(raw_floors), np.asarray(raw_free)
+    nx, ny = floors.shape[:2]
+    pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
+    return np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin
+
+
+def _stack_padded_grids(
+    padded: Sequence[tuple[Any, Any, npt.NDArray[np.float32]]],
+    stack: Sequence[int],
+    shape: tuple[int, ...],
+) -> tuple[jax.Array, jax.Array]:
+    """Stack `stack` padded grids to a power-of-two batch on device (zero host copy when already on device)."""
+    count = 1 << (len(stack) - 1).bit_length()
+    pad_count = count - len(stack)
+    if all(isinstance(padded[j][0], jax.Array) and isinstance(padded[j][1], jax.Array) for j in stack):
+        fl_stack = jnp.stack([padded[j][0] for j in stack])
+        fr_stack = jnp.stack([padded[j][1] for j in stack])
+        if pad_count > 0:
+            fl_stack = jnp.pad(
+                fl_stack, ((0, pad_count), (0, 0), (0, 0), (0, 0)), constant_values=jnp.float32(-jnp.inf)
+            )
+            fr_stack = jnp.pad(fr_stack, ((0, pad_count), (0, 0), (0, 0), (0, 0)), constant_values=jnp.float32(0.0))
+        return fl_stack, fr_stack
+    empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
+    stacked_floors = np.stack([np.asarray(padded[j][0]) for j in stack] + [empty[0]] * pad_count)
+    stacked_free = np.stack([np.asarray(padded[j][1]) for j in stack] + [empty[1]] * pad_count)
+    fl_d, fr_d = jax.device_put((stacked_floors, stacked_free))
+    return fl_d, fr_d
+
+
 def mover_passes_jobs(
     jobs: Sequence[
         tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], float | npt.NDArray[np.float32]]
@@ -259,20 +305,17 @@ def mover_passes_jobs(
     """`mover_passes` of each job ``(grid, starts, ends, reach)``, with fields of one padded shape and the same
     compiled tick bucket stacked into few device calls (`_stack_bytes` of fields each)."""
     out = [np.zeros(len(job[1]), np.bool_) for job in jobs]
-    padded: list[tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]] = []
+    padded: list[tuple[Any, Any, npt.NDArray[np.float32]]] = []
     reaches_list: list[npt.NDArray[np.float32]] = []
     groups: dict[tuple[int, tuple[int, ...]], list[int]] = {}
     for j, (grid, starts, ends, reach) in enumerate(jobs):
-        floors, free, origin = (np.asarray(g) for g in grid)
-        nx, ny = floors.shape[:2]
-        pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
-        padded.append((np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin))
+        padded.append(_pad_grid_for_stack(grid))
         reaches_list.append(np.broadcast_to(np.asarray(reach, np.float32), len(starts)).copy())
         if len(starts):
             longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
             ticks = _SLACK * math.ceil(longest / step) + 2
             ticks = 1 << (ticks - 1).bit_length()
-            groups.setdefault((ticks, padded[-1][0].shape), []).append(j)
+            groups.setdefault((ticks, tuple(padded[-1][0].shape)), []).append(j)
     step_f32 = jnp.float32(step)
     fall_f32 = jnp.float32(most_fall)
     for (ticks, shape), members in sorted(groups.items()):
@@ -280,10 +323,6 @@ def mover_passes_jobs(
         most = 1 << max(0, (max(1, _stack_bytes() // size)).bit_length() - 1)
         for first in range(0, len(members), most):
             stack = members[first : first + most]
-            count = 1 << (len(stack) - 1).bit_length()
-            empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
-            stacked_floors = np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack)))
-            stacked_free = np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack)))
             which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
             origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
             starts = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
@@ -291,7 +330,7 @@ def mover_passes_jobs(
             reaches = np.concatenate([reaches_list[j] for j in stack]).astype(np.float32)
             passes = np.zeros(len(starts), np.bool_)
             with JAX_DEVICE_LOCK:
-                floors, free = jax.device_put((stacked_floors, stacked_free))
+                floors, free = _stack_padded_grids(padded, stack, shape)
                 for begin in range(0, len(starts), _CHUNK):
                     n = min(_CHUNK, len(starts) - begin)
                     links = max(least, 1 << max(n - 1, 0).bit_length())
@@ -412,32 +451,25 @@ def _walk_jobs(
     """`_walked` of each job (field, starts, ends, strides), with the fields of one padded shape and the same
     strides stacked into few device calls (`_stack_bytes` of fields each)."""
     out = [np.zeros(len(job[1]), np.bool_) for job in jobs]
-    padded: list[tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]] = []
+    padded: list[tuple[Any, Any, npt.NDArray[np.float32]]] = []
     groups: dict[tuple[int, tuple[int, ...]], list[int]] = {}
     for j, (grid, starts, _, strides) in enumerate(jobs):
-        floors, free, origin = (np.asarray(g) for g in grid)
-        nx, ny = floors.shape[:2]
-        pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
-        padded.append((np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin))
+        padded.append(_pad_grid_for_stack(grid))
         if len(starts):
-            groups.setdefault((strides, padded[-1][0].shape), []).append(j)
+            groups.setdefault((strides, tuple(padded[-1][0].shape)), []).append(j)
     for (strides, shape), members in sorted(groups.items()):
         size = 2 * int(np.prod(shape)) * 4
         # Whole stacks of a power of two fields, so the call compiles for few shapes.
         most = 1 << max(0, (max(1, _stack_bytes() // size)).bit_length() - 1)
         for first in range(0, len(members), most):
             stack = members[first : first + most]
-            count = 1 << (len(stack) - 1).bit_length()
-            empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
-            stacked_floors = np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack)))
-            stacked_free = np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack)))
             which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
             origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
             starts = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
             ends = np.concatenate([jobs[j][2] for j in stack]).astype(np.float32)
             passes = np.zeros(len(starts), np.bool_)
             with JAX_DEVICE_LOCK:
-                floors, free = jax.device_put((stacked_floors, stacked_free))
+                floors, free = _stack_padded_grids(padded, stack, shape)
                 for begin in range(0, len(starts), _CHUNK):
                     n = min(_CHUNK, len(starts) - begin)
                     links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
@@ -506,30 +538,23 @@ def _standing_jobs(jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32]
     """`_standing` of each job (field, feet), with the fields of one padded shape stacked into few device calls
     (`_stack_bytes` of fields each), so the transfers follow the batches, not the jobs."""
     out = [np.zeros(len(feet), np.bool_) for _, feet in jobs]
-    padded: list[tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]] = []
+    padded: list[tuple[Any, Any, npt.NDArray[np.float32]]] = []
     groups: dict[tuple[int, ...], list[int]] = {}
     for j, (grid, feet) in enumerate(jobs):
-        floors, free, origin = (np.asarray(g) for g in grid)
-        nx, ny = floors.shape[:2]
-        pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
-        padded.append((np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin))
+        padded.append(_pad_grid_for_stack(grid))
         if len(feet):
-            groups.setdefault(padded[-1][0].shape, []).append(j)
+            groups.setdefault(tuple(padded[-1][0].shape), []).append(j)
     for shape, members in sorted(groups.items()):
         size = 2 * int(np.prod(shape)) * 4
         most = 1 << max(0, (max(1, _stack_bytes() // size)).bit_length() - 1)
         for first in range(0, len(members), most):
             stack = members[first : first + most]
-            count = 1 << (len(stack) - 1).bit_length()
-            empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
-            stacked_floors = np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack)))
-            stacked_free = np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack)))
             which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
             origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
             feet = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
             fits = np.zeros(len(feet), np.bool_)
             with JAX_DEVICE_LOCK:
-                floors, free = jax.device_put((stacked_floors, stacked_free))
+                floors, free = _stack_padded_grids(padded, stack, shape)
                 for begin in range(0, len(feet), _CHUNK):
                     n = min(_CHUNK, len(feet) - begin)
                     links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
@@ -719,6 +744,26 @@ def _fields_for_requests(
     return out
 
 
+def _grids_for_requests(
+    triangles: hullfield.MeshTriangles,
+    requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+    cell: float = hullfield.CELL,
+) -> list[tuple[Any, Any, npt.NDArray[np.float32]]]:
+    """Build `(floors, free, origin)` tuples for each `(box, z_span)`, keeping them device-resident on GPU."""
+    if not requests:
+        return []
+    batch_size = _GPU_FIELD_BATCH if jax.default_backend() == "gpu" else max(1, hullfield._tile_field_workers())
+    out: list[tuple[Any, Any, npt.NDArray[np.float32]]] = []
+    for start in range(0, len(requests), batch_size):
+        parts = hullfield.field_hits_many(triangles, requests[start : start + batch_size], cell)
+        out.extend(hullfield.device_grids_from_hits(parts))
+        del parts
+    if len(requests) > batch_size:
+        gc.collect()
+        trim_heap()
+    return out
+
+
 def _walk_tiles(
     tiles: list[_Tile],
     triangles: hullfield.MeshTriangles,
@@ -767,12 +812,11 @@ def _walk_tiles(
                 owners.append((ids, tile.strides))
         if not requests:
             break
-        moved_fields = _fields_for_requests(triangles, requests)
+        moved_grids = _grids_for_requests(triangles, requests)
         shifted = [
-            ((moved.floors, moved.free, moved.origin), starts[ids], ends[ids], strides)
-            for moved, (ids, strides) in zip(moved_fields, owners, strict=True)
+            (grid, starts[ids], ends[ids], strides) for grid, (ids, strides) in zip(moved_grids, owners, strict=True)
         ]
-        del moved_fields
+        del moved_grids
         for (ids, _), result in zip(owners, _walk_jobs(shifted), strict=True):
             passes[ids] = result
         del shifted
@@ -895,13 +939,13 @@ def _iter_run_fields(
                 for start in range(0, len(box_items), _GPU_FIELD_BATCH):
                     batch = box_items[start : start + _GPU_FIELD_BATCH]
                     hits_list = hullfield.hits_over_many(triangles, [(box_hits, item[4]) for item in batch])
-                    fields_list = hullfield.fields_from_hits(hits_list)
+                    grids_list = hullfield.device_grids_from_hits(hits_list)
                     del hits_list
                     built.extend(
-                        _Tile(members, strides, reach, (f.floors, f.free, f.origin))
-                        for (members, strides, reach, _, _), f in zip(batch, fields_list, strict=True)
+                        _Tile(members, strides, reach, grid)
+                        for (members, strides, reach, _, _), grid in zip(batch, grids_list, strict=True)
                     )
-                    del batch, fields_list
+                    del batch, grids_list
             elif pool is not None and len(box_items) > 1:
                 for start in range(0, len(box_items), max_workers):
                     batch = box_items[start : start + max_workers]

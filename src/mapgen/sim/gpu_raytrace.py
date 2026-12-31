@@ -43,6 +43,8 @@ _SIM_DEVICE_ENV: Final = "MAPGEN_SIM_DEVICE"
 LEAF_SIZE: Final = 4
 # Maximum rays traced per compiled device call (bounds VRAM well below 512 MiB).
 RAY_CHUNK: Final = 65_536
+# Fixed chunk size for GPU `solid_faces` queries (1 compiled binary total with runtime `n_active`).
+SOLID_RAY_CHUNK: Final = 65_536
 # Minimum padded ray batch size so XLA compiles only a small set of static shapes.
 MIN_RAY_BATCH: Final = 64
 # Minimum padded BVH node and leaf counts (power-of-two padded on device so similar meshes share one XLA program).
@@ -197,8 +199,11 @@ def _build_bvh_nodes_exact(
     )
 
 
-def build_bvh(vertices: npt.ArrayLike, faces: npt.ArrayLike) -> LinearBVH:
-    """Build a stackless float32 linear BVH from triangle mesh ``vertices`` (V, 3) and ``faces`` (F, 3)."""
+def build_bvh(vertices: npt.ArrayLike, faces: npt.ArrayLike, *, face_ids: npt.ArrayLike | None = None) -> LinearBVH:
+    """Build a stackless float32 linear BVH from triangle mesh ``vertices`` (V, 3) and ``faces`` (F, 3).
+
+    When ``face_ids`` (F,) is provided, leaf entries store those original face indices instead of ``0..F-1``.
+    """
     verts = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
     tris_idx = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
     if len(tris_idx) == 0:
@@ -213,6 +218,7 @@ def build_bvh(vertices: npt.ArrayLike, faces: npt.ArrayLike) -> LinearBVH:
             leaf_e2=np.zeros((0, LEAF_SIZE, 3), dtype=np.float32),
             leaf_faces=np.zeros((0, LEAF_SIZE), dtype=np.int32),
         )
+    mapped_faces = None if face_ids is None else np.asarray(face_ids, dtype=np.int32).reshape(-1)
     tri_world = verts[tris_idx]  # (F, 3, 3) float64
     world_min = tri_world.min(axis=(0, 1))
     world_max = tri_world.max(axis=(0, 1))
@@ -234,7 +240,7 @@ def build_bvh(vertices: npt.ArrayLike, faces: npt.ArrayLike) -> LinearBVH:
         leaf_v0[lid, :k] = v0
         leaf_e1[lid, :k] = tri_local[sub, 1] - v0
         leaf_e2[lid, :k] = tri_local[sub, 2] - v0
-        leaf_faces[lid, :k] = sub
+        leaf_faces[lid, :k] = sub if mapped_faces is None else mapped_faces[sub]
     return LinearBVH(
         origin=origin,
         bmin=bmin,
@@ -660,6 +666,442 @@ def _trace_first_hit_pallas(  # noqa: PLR0917
     return out
 
 
+# Large finite sentinel distance used in fused inside-solid BVH traversal (avoids inf arithmetic in Triton).
+_BIG_T: Final = 1e30
+_BIG_T_HIT: Final = 1e29
+
+
+def _pallas_leaf_dual_hit(
+    leaf_refs: tuple[Any, Any, Any, Any],
+    safe_lidx: jax.Array,
+    test_leaf: jax.Array,
+    best_state: tuple[jax.Array, jax.Array, jax.Array],
+    *,
+    ray_orig: tuple[jax.Array, jax.Array, jax.Array],
+    ray_dir: tuple[jax.Array, jax.Array, jax.Array],
+    load_fn: Any,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Test ``LEAF_SIZE`` triangles and track closest leaving (``det < 0``) and entering (``det > 0``) hits.
+
+    In Moller-Trumbore, ``det = dot(e1, cross(dir, e2)) = -dot(dir, cross(e1, e2)) = -dot(dir, normal)``.
+    Thus ``dot(dir, normal) > 0`` (leaving a solid) corresponds to ``det < -_DET_EPS``, and
+    ``dot(dir, normal) < 0`` (entering a solid) corresponds to ``det > _DET_EPS``.
+    """
+    leaf_v0_ref, leaf_e1_ref, leaf_e2_ref, leaf_faces_ref = leaf_refs
+    ox, oy, oz = ray_orig
+    dx, dy, dz = ray_dir
+    zero, one = jnp.float32(0.0), jnp.float32(1.0)
+    neg_bary, pos_bary = jnp.float32(-_BARY_EPS), jnp.float32(1.0 + _BARY_EPS)
+    pos_det_eps, neg_det_eps = jnp.float32(_DET_EPS), jnp.float32(-_DET_EPS)
+    cur_out_t, cur_out_face, cur_into_t = best_state
+    for k in range(LEAF_SIZE):
+        v0x = load_fn(leaf_v0_ref.at[safe_lidx, k, 0], mask=test_leaf, other=zero)
+        v0y = load_fn(leaf_v0_ref.at[safe_lidx, k, 1], mask=test_leaf, other=zero)
+        v0z = load_fn(leaf_v0_ref.at[safe_lidx, k, 2], mask=test_leaf, other=zero)
+        e1x = load_fn(leaf_e1_ref.at[safe_lidx, k, 0], mask=test_leaf, other=zero)
+        e1y = load_fn(leaf_e1_ref.at[safe_lidx, k, 1], mask=test_leaf, other=zero)
+        e1z = load_fn(leaf_e1_ref.at[safe_lidx, k, 2], mask=test_leaf, other=zero)
+        e2x = load_fn(leaf_e2_ref.at[safe_lidx, k, 0], mask=test_leaf, other=zero)
+        e2y = load_fn(leaf_e2_ref.at[safe_lidx, k, 1], mask=test_leaf, other=zero)
+        e2z = load_fn(leaf_e2_ref.at[safe_lidx, k, 2], mask=test_leaf, other=zero)
+        f_id = load_fn(leaf_faces_ref.at[safe_lidx, k], mask=test_leaf, other=jnp.int32(-1))
+
+        px, py, pz = dy * e2z - dz * e2y, dz * e2x - dx * e2z, dx * e2y - dy * e2x
+        det = e1x * px + e1y * py + e1z * pz
+        is_out = det < neg_det_eps
+        is_into = det > pos_det_eps
+        valid_det = is_out | is_into
+        inv_det = jnp.where(valid_det, one / jnp.where(valid_det, det, one), zero)
+        tx, ty, tz = ox - v0x, oy - v0y, oz - v0z
+        u = (tx * px + ty * py + tz * pz) * inv_det
+        qx, qy, qz = ty * e1z - tz * e1y, tz * e1x - tx * e1z, tx * e1y - ty * e1x
+        v = (dx * qx + dy * qy + dz * qz) * inv_det
+        t = (e2x * qx + e2y * qy + e2z * qz) * inv_det
+        base_hit = test_leaf & valid_det & (u >= neg_bary) & (v >= neg_bary) & (u + v <= pos_bary) & (t >= zero)
+        out_hit = base_hit & is_out & (t < cur_out_t)
+        into_hit = base_hit & is_into & (t < cur_into_t)
+        cur_out_t = jnp.where(out_hit, t, cur_out_t)
+        cur_out_face = jnp.where(out_hit, f_id, cur_out_face)
+        cur_into_t = jnp.where(into_hit, t, cur_into_t)
+    return cur_out_t, cur_out_face, cur_into_t
+
+
+def _pallas_inside_one_dir(
+    bvh_refs: tuple[Any, Any, Any, Any, Any, Any, Any, Any],
+    pts_xyz: tuple[jax.Array, jax.Array, jax.Array],
+    active: jax.Array,
+    ray_dir: tuple[jax.Array, jax.Array, jax.Array],
+    ray_inv: tuple[jax.Array, jax.Array, jax.Array],
+    *,
+    num_nodes: int,
+    touching: float,
+    most_touching: int,
+    load_fn: Any,
+) -> jax.Array:
+    """Trace one inside-solid direction with up to ``most_touching`` touching-solid steps in Pallas-Triton."""
+    bmin_ref, bmax_ref, miss_next_ref, leaf_idx_ref = bvh_refs[:4]
+    leaf_refs = bvh_refs[4:]
+    dx, dy, dz = ray_dir
+    touch = jnp.float32(touching)
+    two_touch = jnp.float32(2.0 * touching)
+    big_t, big_t_hit = jnp.float32(_BIG_T), jnp.float32(_BIG_T_HIT)
+    max_steps = jnp.int32(num_nodes)
+    max_touch_i = jnp.int32(most_touching)
+
+    def _touch_body(
+        t_state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+        cx, cy, cz, still, saved_face, t_step = t_state
+        init_node = jnp.where(still, jnp.int32(0), jnp.int32(-1))
+        init_out_t = jnp.full((PALLAS_RAY_BLOCK,), big_t, dtype=jnp.float32)
+        init_out_face = jnp.full((PALLAS_RAY_BLOCK,), jnp.int32(-1), dtype=jnp.int32)
+        init_into_t = jnp.full((PALLAS_RAY_BLOCK,), big_t, dtype=jnp.float32)
+
+        def _bvh_body(
+            b_state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+        ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+            node, b_out_t, b_out_f, b_into_t, step = b_state
+            b_act = node >= jnp.int32(0)
+            safe_node = jnp.maximum(node, jnp.int32(0))
+            cull_t = jnp.minimum(
+                jnp.maximum(b_out_t, b_into_t),
+                jnp.minimum(b_out_t, b_into_t) + two_touch,
+            )
+            aabb_hit = _pallas_slab_hit_face(
+                bmin_ref,
+                bmax_ref,
+                safe_node,
+                b_act,
+                ray_orig=(cx, cy, cz),
+                ray_inv_dir=ray_inv,
+                best_t=cull_t,
+                load_fn=load_fn,
+            )
+            lidx = load_fn(leaf_idx_ref.at[safe_node], mask=b_act, other=jnp.int32(-1))
+            mnext = load_fn(miss_next_ref.at[safe_node], mask=b_act, other=jnp.int32(-1))
+            is_leaf = lidx >= jnp.int32(0)
+            test_leaf = aabb_hit & is_leaf
+            n_out_t, n_out_f, n_into_t = jax.lax.cond(
+                _any_lane_triton(test_leaf),
+                lambda: _pallas_leaf_dual_hit(
+                    leaf_refs,
+                    jnp.maximum(lidx, jnp.int32(0)),
+                    test_leaf,
+                    (b_out_t, b_out_f, b_into_t),
+                    ray_orig=(cx, cy, cz),
+                    ray_dir=ray_dir,
+                    load_fn=load_fn,
+                ),
+                lambda: (b_out_t, b_out_f, b_into_t),
+            )
+            next_node = jnp.where(~b_act, jnp.int32(-1), jnp.where(aabb_hit & (~is_leaf), node + jnp.int32(1), mnext))
+            return next_node, n_out_t, n_out_f, n_into_t, step + jnp.int32(1)
+
+        _, out_t, out_f, into_t, _ = jax.lax.while_loop(
+            lambda st: _any_lane_triton(st[0] >= jnp.int32(0)) & (st[4] < max_steps),
+            _bvh_body,
+            (init_node, init_out_t, init_out_face, init_into_t, jnp.int32(0)),
+        )
+        out_hit = out_t < big_t_hit
+        touches = still & out_hit & (out_t <= into_t + touch) & (into_t <= out_t + touch)
+        inside = still & out_hit & (out_t < into_t - touch)
+        fresh = (inside | touches) & (saved_face < jnp.int32(0))
+        new_saved = jnp.where(fresh, out_f, saved_face)
+        new_saved = jnp.where(still & (~inside) & (~touches), jnp.int32(-1), new_saved)
+        step_dist = out_t + two_touch
+        return (
+            jnp.where(touches, cx + step_dist * dx, cx),
+            jnp.where(touches, cy + step_dist * dy, cy),
+            jnp.where(touches, cz + step_dist * dz, cz),
+            touches,
+            new_saved,
+            t_step + jnp.int32(1),
+        )
+
+    px0, py0, pz0 = pts_xyz
+    init_saved = jnp.full((PALLAS_RAY_BLOCK,), jnp.int32(-1), dtype=jnp.int32)
+    _, _, _, rem_still, dir_face, _ = jax.lax.while_loop(
+        lambda st: _any_lane_triton(st[3]) & (st[5] < max_touch_i),
+        _touch_body,
+        (px0, py0, pz0, active, init_saved, jnp.int32(0)),
+    )
+    return jnp.where(rem_still, jnp.int32(-1), dir_face)
+
+
+def _make_inside_solid_pallas_kernel(num_rays: int, num_nodes: int, touching: float, most_touching: int) -> Any:
+    """Build a fused Pallas-Triton kernel evaluating 2-direction inside-solid with touching-solid stepping.
+
+    Uses a runtime ``n_active`` scalar so inactive program blocks exit immediately with zero BVH reads,
+    allowing a single fixed ``SOLID_RAY_CHUNK`` compiled binary with zero retracing.
+    """
+    triton_mod = importlib.import_module("jax.experimental.pallas.triton")
+    load_fn = triton_mod.load
+    store_fn = triton_mod.store
+    touch_f = float(touching)
+
+    def kernel(  # noqa: PLR0917
+        bmin_ref: Any,
+        bmax_ref: Any,
+        miss_next_ref: Any,
+        leaf_idx_ref: Any,
+        leaf_v0_ref: Any,
+        leaf_e1_ref: Any,
+        leaf_e2_ref: Any,
+        leaf_faces_ref: Any,
+        points_ref: Any,
+        n_active_ref: Any,
+        dirs_ref: Any,
+        inv_dirs_ref: Any,
+        out_face_ref: Any,
+    ) -> None:
+        pid = pl.program_id(0)
+        block_start = pid * jnp.int32(PALLAS_RAY_BLOCK)
+        n_active = n_active_ref[0]
+        ray_idx = block_start + jnp.arange(0, PALLAS_RAY_BLOCK, dtype=jnp.int32)
+        in_bounds = ray_idx < n_active
+        safe_ray = jnp.minimum(ray_idx, jnp.int32(num_rays - 1))
+        bvh_refs = (
+            bmin_ref,
+            bmax_ref,
+            miss_next_ref,
+            leaf_idx_ref,
+            leaf_v0_ref,
+            leaf_e1_ref,
+            leaf_e2_ref,
+            leaf_faces_ref,
+        )
+
+        def _run_block() -> jax.Array:
+            zero = jnp.float32(0.0)
+            touch = jnp.float32(touch_f)
+            px0 = load_fn(points_ref.at[safe_ray, 0], mask=in_bounds, other=zero)
+            py0 = load_fn(points_ref.at[safe_ray, 1], mask=in_bounds, other=zero)
+            pz0 = load_fn(points_ref.at[safe_ray, 2], mask=in_bounds, other=zero)
+            active = (
+                in_bounds
+                & (px0 >= bmin_ref[0, 0] - touch)
+                & (px0 <= bmax_ref[0, 0] + touch)
+                & (py0 >= bmin_ref[0, 1] - touch)
+                & (py0 <= bmax_ref[0, 1] + touch)
+                & (pz0 >= bmin_ref[0, 2] - touch)
+                & (pz0 <= bmax_ref[0, 2] + touch)
+            )
+            d0_face = _pallas_inside_one_dir(
+                bvh_refs,
+                (px0, py0, pz0),
+                active,
+                (dirs_ref[0, 0], dirs_ref[0, 1], dirs_ref[0, 2]),
+                (inv_dirs_ref[0, 0], inv_dirs_ref[0, 1], inv_dirs_ref[0, 2]),
+                num_nodes=num_nodes,
+                touching=touch_f,
+                most_touching=most_touching,
+                load_fn=load_fn,
+            )
+            active1 = active & (d0_face >= jnp.int32(0))
+            d1_face = _pallas_inside_one_dir(
+                bvh_refs,
+                (px0, py0, pz0),
+                active1,
+                (dirs_ref[1, 0], dirs_ref[1, 1], dirs_ref[1, 2]),
+                (inv_dirs_ref[1, 0], inv_dirs_ref[1, 1], inv_dirs_ref[1, 2]),
+                num_nodes=num_nodes,
+                touching=touch_f,
+                most_touching=most_touching,
+                load_fn=load_fn,
+            )
+            return jnp.where(active1 & (d1_face < jnp.int32(0)), jnp.int32(-1), d0_face)
+
+        def _noop() -> jax.Array:
+            return jnp.full((PALLAS_RAY_BLOCK,), jnp.int32(-1), dtype=jnp.int32)
+
+        final_face = jax.lax.cond(block_start < n_active, _run_block, _noop)
+        store_fn(out_face_ref.at[safe_ray], final_face, mask=in_bounds)
+
+    return kernel
+
+
+@functools.partial(jax.jit, static_argnames=("touching", "most_touching", "interpret"))
+def _trace_inside_solid_pallas(  # noqa: PLR0917
+    bmin: jax.Array,
+    bmax: jax.Array,
+    miss_next: jax.Array,
+    leaf_idx: jax.Array,
+    leaf_v0: jax.Array,
+    leaf_e1: jax.Array,
+    leaf_e2: jax.Array,
+    leaf_faces: jax.Array,
+    points: jax.Array,
+    n_active: jax.Array,
+    dirs: jax.Array,
+    *,
+    touching: float,
+    most_touching: int,
+    interpret: bool = False,
+) -> jax.Array:
+    """Trace fused 2-direction inside-solid faces via Pallas-Triton with fixed chunk shape."""
+    num_rays = int(points.shape[0])
+    num_nodes = int(bmin.shape[0])
+    num_blocks = (num_rays + PALLAS_RAY_BLOCK - 1) // PALLAS_RAY_BLOCK
+    inv_dirs = _safe_inv_dir(dirs)
+    compiler_params = (
+        None
+        if interpret or not _pallas_triton_available()
+        else importlib.import_module("jax.experimental.pallas.triton").CompilerParams(num_warps=2)
+    )
+    out: jax.Array = pl.pallas_call(
+        _make_inside_solid_pallas_kernel(num_rays, num_nodes, touching, most_touching),
+        out_shape=jax.ShapeDtypeStruct((num_rays,), jnp.int32),
+        grid=(num_blocks,),
+        interpret=interpret,
+        compiler_params=compiler_params,
+        name="gpu_raytrace_inside_solid_pallas",
+    )(bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces, points, n_active, dirs, inv_dirs)
+    return out
+
+
+def _xla_dual_bvh_step(
+    bvh: tuple[jax.Array, ...],
+    orig: jax.Array,
+    d: jax.Array,
+    inv_d: jax.Array,
+    b_state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    *,
+    two_touch: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """One stackless BVH iteration tracking closest leaving and entering hits in pure JAX."""
+    bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces = bvh
+    node, b_out_t, b_out_f, b_into_t, step = b_state
+    zero, one = jnp.float32(0.0), jnp.float32(1.0)
+    neg_bary, pos_bary = jnp.float32(-_BARY_EPS), jnp.float32(1.0 + _BARY_EPS)
+    pos_det_eps, neg_det_eps = jnp.float32(_DET_EPS), jnp.float32(-_DET_EPS)
+    big_t = jnp.float32(_BIG_T)
+
+    b_act = node >= jnp.int32(0)
+    safe_node = jnp.maximum(node, jnp.int32(0))
+    cull_t = jnp.minimum(jnp.maximum(b_out_t, b_into_t), jnp.minimum(b_out_t, b_into_t) + two_touch)
+    t0 = (bmin[safe_node] - orig) * inv_d[None, :]
+    t1 = (bmax[safe_node] - orig) * inv_d[None, :]
+    tmin = jnp.maximum(
+        jnp.maximum(jnp.minimum(t0[:, 0], t1[:, 0]), jnp.minimum(t0[:, 1], t1[:, 1])),
+        jnp.minimum(t0[:, 2], t1[:, 2]),
+    )
+    tmax = jnp.minimum(
+        jnp.minimum(jnp.maximum(t0[:, 0], t1[:, 0]), jnp.maximum(t0[:, 1], t1[:, 1])),
+        jnp.maximum(t0[:, 2], t1[:, 2]),
+    )
+    aabb_hit = b_act & (tmax >= jnp.maximum(tmin, zero)) & (tmin <= cull_t)
+    lidx = leaf_idx[safe_node]
+    is_leaf = lidx >= jnp.int32(0)
+    test_leaf = aabb_hit & is_leaf
+    safe_lidx = jnp.maximum(lidx, jnp.int32(0))
+
+    v0, e1, e2 = leaf_v0[safe_lidx], leaf_e1[safe_lidx], leaf_e2[safe_lidx]
+    pvec = jnp.cross(d[None, None, :], e2)
+    det = jnp.sum(e1 * pvec, axis=-1)
+    is_out, is_into = det < neg_det_eps, det > pos_det_eps
+    valid_det = is_out | is_into
+    inv_det = jnp.where(valid_det, one / jnp.where(valid_det, det, one), zero)
+    tvec = orig[:, None, :] - v0
+    u = jnp.sum(tvec * pvec, axis=-1) * inv_det
+    qvec = jnp.cross(tvec, e1)
+    v = jnp.sum(d[None, None, :] * qvec, axis=-1) * inv_det
+    t = jnp.sum(e2 * qvec, axis=-1) * inv_det
+    base_hit = test_leaf[:, None] & valid_det & (u >= neg_bary) & (v >= neg_bary) & (u + v <= pos_bary) & (t >= zero)
+
+    cand_out = jnp.where(base_hit & is_out, t, big_t)
+    out_slot = jnp.argmin(cand_out, axis=-1)
+    min_out_t = jnp.take_along_axis(cand_out, out_slot[:, None], axis=-1)[:, 0]
+    out_imp = min_out_t < b_out_t
+    slot_face = jnp.take_along_axis(leaf_faces[safe_lidx], out_slot[:, None], axis=-1)[:, 0]
+    n_out_t = jnp.where(out_imp, min_out_t, b_out_t)
+    n_out_f = jnp.where(out_imp, slot_face, b_out_f)
+    n_into_t = jnp.minimum(jnp.min(jnp.where(base_hit & is_into, t, big_t), axis=-1), b_into_t)
+    next_node = jnp.where(
+        ~b_act, jnp.int32(-1), jnp.where(aabb_hit & (~is_leaf), node + jnp.int32(1), miss_next[safe_node])
+    )
+    return next_node, n_out_t, n_out_f, n_into_t, step + jnp.int32(1)
+
+
+def _xla_inside_one_dir(
+    bvh: tuple[jax.Array, ...],
+    points: jax.Array,
+    active: jax.Array,
+    d: jax.Array,
+    inv_d: jax.Array,
+    *,
+    touching: float,
+    most_touching: int,
+) -> jax.Array:
+    """Trace one inside-solid direction with up to ``most_touching`` steps in pure JAX."""
+    num_rays = points.shape[0]
+    max_steps = jnp.int32(bvh[0].shape[0])
+    touch, two_touch = jnp.float32(touching), jnp.float32(2.0 * touching)
+    big_t, big_t_hit = jnp.float32(_BIG_T), jnp.float32(_BIG_T_HIT)
+    max_touch_i = jnp.int32(most_touching)
+
+    def _touch_body(
+        t_state: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        orig, still, saved_face, t_step = t_state
+        init_b = (
+            jnp.where(still, jnp.int32(0), jnp.int32(-1)),
+            jnp.full((num_rays,), big_t, dtype=jnp.float32),
+            jnp.full((num_rays,), jnp.int32(-1), dtype=jnp.int32),
+            jnp.full((num_rays,), big_t, dtype=jnp.float32),
+            jnp.int32(0),
+        )
+        _, out_t, out_f, into_t, _ = jax.lax.while_loop(
+            lambda st: jnp.any(st[0] >= jnp.int32(0)) & (st[4] < max_steps),
+            lambda st: _xla_dual_bvh_step(bvh, orig, d, inv_d, st, two_touch=two_touch),
+            init_b,
+        )
+        out_hit = out_t < big_t_hit
+        touches = still & out_hit & (out_t <= into_t + touch) & (into_t <= out_t + touch)
+        inside = still & out_hit & (out_t < into_t - touch)
+        fresh = (inside | touches) & (saved_face < jnp.int32(0))
+        new_saved = jnp.where(fresh, out_f, saved_face)
+        new_saved = jnp.where(still & (~inside) & (~touches), jnp.int32(-1), new_saved)
+        new_orig = jnp.where(touches[:, None], orig + (out_t + two_touch)[:, None] * d[None, :], orig)
+        return new_orig, touches, new_saved, t_step + jnp.int32(1)
+
+    init_saved = jnp.full((num_rays,), jnp.int32(-1), dtype=jnp.int32)
+    _, rem_still, dir_face, _ = jax.lax.while_loop(
+        lambda st: jnp.any(st[1]) & (st[3] < max_touch_i),
+        _touch_body,
+        (points, active, init_saved, jnp.int32(0)),
+    )
+    return jnp.where(rem_still, jnp.int32(-1), dir_face)
+
+
+@functools.partial(jax.jit, static_argnames=("touching", "most_touching"))
+def _trace_inside_solid_xla(  # noqa: PLR0917
+    bmin: jax.Array,
+    bmax: jax.Array,
+    miss_next: jax.Array,
+    leaf_idx: jax.Array,
+    leaf_v0: jax.Array,
+    leaf_e1: jax.Array,
+    leaf_e2: jax.Array,
+    leaf_faces: jax.Array,
+    points: jax.Array,
+    n_active: jax.Array,
+    dirs: jax.Array,
+    *,
+    touching: float,
+    most_touching: int,
+) -> jax.Array:
+    """Pure-JAX XLA fallback for fused 2-direction inside-solid BVH traversal."""
+    bvh = (bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces)
+    inv_dirs = _safe_inv_dir(dirs)
+    touch = jnp.float32(touching)
+    in_bounds = jnp.arange(points.shape[0], dtype=jnp.int32) < n_active[0]
+    active = in_bounds & jnp.all((points >= bmin[0] - touch) & (points <= bmax[0] + touch), axis=-1)
+    d0 = _xla_inside_one_dir(bvh, points, active, dirs[0], inv_dirs[0], touching=touching, most_touching=most_touching)
+    active1 = active & (d0 >= jnp.int32(0))
+    d1 = _xla_inside_one_dir(bvh, points, active1, dirs[1], inv_dirs[1], touching=touching, most_touching=most_touching)
+    return jnp.where(active1 & (d1 < jnp.int32(0)), jnp.int32(-1), d0)
+
+
 def _next_pow2(count: int, minimum: int) -> int:
     """Round ``count`` up to the next power of two, at least ``minimum``."""
     return max(minimum, 1 << max(count - 1, 0).bit_length())
@@ -684,8 +1126,8 @@ def _ray_batch_size(count: int, chunk_size: int, *, fixed_chunk: bool | None = N
 class JaxRayIntersector:
     """Device-resident BVH ray-triangle intersector for batched visibility and closest-hit queries."""
 
-    def __init__(self, vertices: npt.ArrayLike, faces: npt.ArrayLike) -> None:
-        self._bvh = build_bvh(vertices, faces)
+    def __init__(self, vertices: npt.ArrayLike, faces: npt.ArrayLike, *, face_ids: npt.ArrayLike | None = None) -> None:
+        self._bvh = build_bvh(vertices, faces, face_ids=face_ids)
         self._empty = len(self._bvh.bmin) == 0
         self._device_arrays: tuple[jax.Array, ...] | None = None
 
@@ -820,6 +1262,84 @@ class JaxRayIntersector:
         result[rays] = found
         return result
 
+    def inside_solid_faces(
+        self,
+        points: npt.ArrayLike,
+        directions: npt.ArrayLike,
+        *,
+        touching: float = 0.01,
+        most_touching: int = 16,
+        chunk_size: int = SOLID_RAY_CHUNK,
+        use_pallas: bool | None = None,
+        interpret: bool = False,
+    ) -> npt.NDArray[np.int64]:
+        """For N points ``(N, 3)``, return the face index through which direction 0 leaves the solid, or ``-1``.
+
+        Evaluates both directions and up to ``most_touching`` touching-solid steps inside a single fused
+        BVH traversal, streaming in one fixed chunk size with a runtime ``n_active`` count so GPU
+        compilation happens at most once per BVH bucket.
+        """
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        count = len(pts)
+        result = np.full(count, -1, dtype=np.int64)
+        if self._empty or count == 0:
+            return result
+        dirs_arr = np.asarray(directions, dtype=np.float64).reshape(2, 3)
+        dirs_f32 = (dirs_arr / np.linalg.norm(dirs_arr, axis=1, keepdims=True)).astype(np.float32)
+        pts_local = (pts - self._bvh.origin[None, :]).astype(np.float32)
+
+        dispatch_pallas = (
+            ((not bool(jax.config.jax_disable_jit)) and _pallas_triton_available())
+            if use_pallas is None
+            else use_pallas
+        )
+        step = max(1, int(chunk_size))
+        with _JAX_LOCK:
+            bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces = self._arrays()
+            dirs_dev = jax.device_put(dirs_f32)
+            for first in range(0, count, step):
+                n = min(step, count - first)
+                size = _ray_batch_size(n, step)
+                part = slice(first, first + n)
+                pad_n = size - n
+                p_pad = np.pad(pts_local[part], ((0, pad_n), (0, 0))) if pad_n else pts_local[part]
+                p_dev, n_dev = jax.device_put((p_pad, np.array([n], dtype=np.int32)))
+                if dispatch_pallas:
+                    out = _trace_inside_solid_pallas(
+                        bmin,
+                        bmax,
+                        miss_next,
+                        leaf_idx,
+                        leaf_v0,
+                        leaf_e1,
+                        leaf_e2,
+                        leaf_faces,
+                        p_dev,
+                        n_dev,
+                        dirs_dev,
+                        touching=touching,
+                        most_touching=most_touching,
+                        interpret=interpret,
+                    )
+                else:
+                    out = _trace_inside_solid_xla(
+                        bmin,
+                        bmax,
+                        miss_next,
+                        leaf_idx,
+                        leaf_v0,
+                        leaf_e1,
+                        leaf_e2,
+                        leaf_faces,
+                        p_dev,
+                        n_dev,
+                        dirs_dev,
+                        touching=touching,
+                        most_touching=most_touching,
+                    )
+                result[part] = np.asarray(out)[:n].astype(np.int64)
+        return result
+
 
 __all__ = [
     "AUTO_MIN_RAYS",
@@ -831,6 +1351,7 @@ __all__ = [
     "MIN_RAY_BATCH",
     "RAY_CHUNK",
     "RAY_EPSILON",
+    "SOLID_RAY_CHUNK",
     "JaxRayIntersector",
     "LinearBVH",
     "build_bvh",
