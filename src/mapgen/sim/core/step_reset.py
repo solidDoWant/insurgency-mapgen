@@ -7,7 +7,7 @@ in a strictly acyclic DAG and performs no JAX array allocation at import time.
 from __future__ import annotations
 
 import math
-from typing import Final
+from typing import Final, overload
 
 import jax
 import jax.numpy as jnp
@@ -123,6 +123,27 @@ def _resolve_batch_size(tables: SimStaticTables, batch_size: int | None) -> int:
     if tables.area_centers.ndim == 3:
         return int(tables.area_centers.shape[0])
     return 1
+
+
+@overload
+def _resolve_rules_and_max_ticks(
+    rules: ObjectiveRules | None,
+    max_ticks: int | None,
+) -> tuple[ObjectiveRules, int]: ...
+
+
+@overload
+def _resolve_rules_and_max_ticks(
+    rules: ObjectiveRules | None,
+    max_ticks: jax.Array,
+) -> tuple[ObjectiveRules, jax.Array]: ...
+
+
+@overload
+def _resolve_rules_and_max_ticks(
+    rules: ObjectiveRules | None,
+    max_ticks: int | jax.Array | None,
+) -> tuple[ObjectiveRules, int | jax.Array]: ...
 
 
 def _resolve_rules_and_max_ticks(
