@@ -385,6 +385,7 @@ class AgentState(NamedTuple):
     cooking_kind: jax.Array  # int8[B, A]  currently held/cooked grenade kind (0 = ORD_NONE)
     cooking_hold_ticks: jax.Array  # int16[B, A]  ticks since throw button down (<=0 during 1.2s equip phase)
     cooking_underhand: jax.Array  # bool[B, A]  locked on first tick of hold (True=underhand lob, False=overhand)
+    incendiary_impact_detonate: jax.Array  # bool[B, A]  True if carried incendiary bursts on impact (Molotov vs AN-M14)
 
 
 class PerceptionState(NamedTuple):
@@ -412,6 +413,7 @@ class WorldDynamicState(NamedTuple):
     ordnance_kind: jax.Array  # int8[B, K_ord]
     ordnance_fuse: jax.Array  # int16[B, K_ord]
     ordnance_owner: jax.Array  # int16[B, K_ord]
+    ordnance_impact_detonate: jax.Array  # bool[B, K_ord]  True if projectile bursts on impact (e.g. Molotov)
     smoke_active: jax.Array  # bool[B, K_smk]
     smoke_pos: jax.Array  # float32[B, K_smk, 3]
     smoke_ttl: jax.Array  # int16[B, K_smk]
@@ -455,6 +457,7 @@ class PickupState(NamedTuple):
     item_weapon_id: jax.Array  # int32[B, K_pick]  weapon table index for firearm items (-1 if unset)
     item_underbarrel_kind: jax.Array  # int8[B, K_pick]  attached underbarrel kind for firearm items (0 = none)
     item_underbarrel_ammo: jax.Array  # int16[B, K_pick]  rounds in attached underbarrel for firearm items
+    item_impact_detonate: jax.Array  # bool[B, K_pick]  True for impact-detonating ground grenades (e.g. Molotov)
 
 
 class GearToggleState(NamedTuple):
@@ -695,6 +698,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         cooking_kind=jnp.zeros((b, a), dtype=jnp.int8),
         cooking_hold_ticks=jnp.zeros((b, a), dtype=jnp.int16),
         cooking_underhand=jnp.zeros((b, a), dtype=jnp.bool_),
+        incendiary_impact_detonate=jnp.zeros((b, a), dtype=jnp.bool_),
     )
 
     perception = PerceptionState(
@@ -718,6 +722,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         ordnance_kind=jnp.zeros((b, k_ord), dtype=jnp.int8),
         ordnance_fuse=jnp.zeros((b, k_ord), dtype=jnp.int16),
         ordnance_owner=jnp.full((b, k_ord), NO_INDEX, dtype=jnp.int16),
+        ordnance_impact_detonate=jnp.zeros((b, k_ord), dtype=jnp.bool_),
         smoke_active=jnp.zeros((b, k_smk), dtype=jnp.bool_),
         smoke_pos=jnp.zeros((b, k_smk, 3), dtype=jnp.float32),
         smoke_ttl=jnp.zeros((b, k_smk), dtype=jnp.int16),
@@ -779,6 +784,7 @@ def init_pickup_state(
         item_weapon_id=jnp.full((b, k_pick), NO_INDEX, dtype=jnp.int32),
         item_underbarrel_kind=jnp.full((b, k_pick), UNDERBARREL_NONE, dtype=jnp.int8),
         item_underbarrel_ammo=jnp.zeros((b, k_pick), dtype=jnp.int16),
+        item_impact_detonate=jnp.zeros((b, k_pick), dtype=jnp.bool_),
     )
 
 

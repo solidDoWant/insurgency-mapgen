@@ -47,7 +47,7 @@ from mapgen.sim.core.ballistics import (
     LauncherTables,
     step_ballistics,
 )
-from mapgen.sim.core.bvh import SightBVH, build_sight_bvh, bvh_segments_blocked
+from mapgen.sim.core.bvh import SightBVH, build_sight_bvh, bvh_raycast_first_hit_with_normal, bvh_segments_blocked
 from mapgen.sim.core.calibrator import (
     DEFAULT_PARAM_SPECS,
     SCRIPTED_DEFENDER_PARAM_SPECS,
@@ -465,6 +465,7 @@ __all__ = [
     "build_launcher_tables",
     "build_obs",
     "build_sight_bvh",
+    "bvh_raycast_first_hit_with_normal",
     "bvh_segments_blocked",
     "calibrate_maps_gpu",
     "calibrate_scripted_defenders_from_parquet",

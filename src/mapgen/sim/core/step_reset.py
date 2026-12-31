@@ -15,7 +15,11 @@ import jax.numpy as jnp
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.doors import initial_breakable_hp
-from mapgen.sim.core.explosives import sample_kit_frag_stock, squad_ordnance_kits
+from mapgen.sim.core.explosives import (
+    sample_kit_frag_stock,
+    squad_incendiary_impact_detonate,
+    squad_ordnance_kits,
+)
 from mapgen.sim.core.extensions import (
     PluginExtensionSpec,
     SpawnEvent,
@@ -358,6 +362,7 @@ def sim_reset(
         attacking_team=active_rules.attacking_team,
         half=half,
     )
+    inc_impact = squad_incendiary_impact_detonate(team, attacking_team=active_rules.attacking_team, half=half)
     agents = empty.agents._replace(
         pos=pos,
         yaw=yaw,
@@ -371,6 +376,7 @@ def sim_reset(
         weapon=weapon._replace(underbarrel_kind=ub_kind, underbarrel_ammo=ub_ammo),
         frag_stock=frag_stock,
         ordnance_stock=ord_stock,
+        incendiary_impact_detonate=inc_impact,
     )
     objectives = empty.objectives._replace(
         cache_health=jnp.full((b,), active_rules.initial_cache_health, dtype=jnp.float32),
