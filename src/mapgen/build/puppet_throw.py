@@ -222,14 +222,24 @@ def _shot(weapon: str, position: Vec3, target: Vec3) -> WireThrow | None:
     return WireThrow(LAUNCHER, (line,), speed=round(speed, FLOAT_PLACES), gravity=v.gravity, weapon=weapon)
 
 
-def view_throw(kind: str, view: Vec3) -> WireThrow:
-    """The overhand throw of `kind` along `view`, the yaw and the pitch (up) in degrees. A charge leaves the hand at its
-    own speed. For one of `LAUNCHER_ROUNDS` it is the shot of a launcher along `view`."""
+def view_throw(kind: str, view: Vec3, *, hold: bool | None = None, underhand: bool = False) -> WireThrow:
+    """The throw of `kind` along `view`, the yaw and the pitch (up) in degrees. A charge leaves the hand at its
+    own speed. For one of `LAUNCHER_ROUNDS` it is the shot of a launcher along
+    `view`. `hold` and `underhand` are those of `WireThrow`, for a grenade alone."""
     arc = ThrowArc(round(view[0], FLOAT_PLACES), round(view[1], FLOAT_PLACES), 0.0, 0.0)
     if kind in LAUNCHER_ROUNDS:
         return WireThrow(LAUNCHER, (arc,), 0.0, along_view=True, round=kind)
     index = list(ENTITIES).index(THROWN[kind])
-    return WireThrow(kind, (arc,), float(throw_speeds(index, False)), GRAVITIES[index], along_view=True)
+    speed, gravity = float(throw_speeds(index, False)), GRAVITIES[index]
+    return WireThrow(kind, (arc,), speed, gravity, along_view=True, hold=hold, underhand=underhand)
+
+
+@dataclass(frozen=True)
+class HandIntent(Intent):
+    """The order of a grenade that a model of core has in the hand (`Intent.throw_view`): hold it or let go."""
+
+    throw_hold: bool = True
+    underhand: bool = False
 
 
 @dataclass
@@ -262,6 +272,9 @@ class ThrowOrders:
     ) -> WireThrow | None:
         """The throw to send to `player` now; `state` is what the plugin says of its throw, None for no throw. `guns` is
         what the player holds (`Observation.guns`)."""
+        if isinstance(intent, HandIntent) and intent.throw_kind is not None and intent.throw_view is not None:
+            # Each answer says whether to hold, also while the throw runs.
+            return view_throw(intent.throw_kind, intent.throw_view, hold=intent.throw_hold, underhand=intent.underhand)
         kind, area = intent.throw_kind, intent.throw_area
         order = None if kind is None or area is None else (kind, area)
         before = self._last.get(player)
