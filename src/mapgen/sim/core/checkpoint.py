@@ -652,12 +652,16 @@ def _select_policy_action(
     if not deterministic and key is None:
         raise ValueError("key must be provided when deterministic=False")
     if action_dist == "hybrid_bernoulli":
+        matched_masks = tuple(
+            m if (m is not None and int(m.shape[-1]) == (end - start)) else None
+            for (start, end), m in zip(categorical_action_slices, categorical_masks, strict=False)
+        )
         if deterministic:
             return hybrid_bernoulli_mode(
                 pi_raw_b,
                 binary_action_indices,
                 categorical_slices=categorical_action_slices,
-                categorical_masks=categorical_masks,
+                categorical_masks=matched_masks,
             )
         if log_std is None:
             raise ValueError("hybrid_bernoulli policy requires continuous pi_log_std for sampling")
@@ -668,7 +672,7 @@ def _select_policy_action(
             log_std.astype(jnp.float32),
             binary_action_indices,
             categorical_slices=categorical_action_slices,
-            categorical_masks=categorical_masks,
+            categorical_masks=matched_masks,
         )
         return act_b
     if action_dist == "beta":

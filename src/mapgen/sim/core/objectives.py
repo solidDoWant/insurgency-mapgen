@@ -593,6 +593,7 @@ def _apply_capture_heal_and_respawn(
         trigger_held=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.trigger_held),
         load_stop=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.load_stop),
         swing_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.swing_timer),
+        melee_cooldown=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.melee_cooldown),
         underbarrel_ammo=jnp.where(
             do_respawn & (agents.weapon.underbarrel_kind > jnp.int8(0)),
             jnp.int16(DEFAULT_UNDERBARREL_AMMO),

@@ -48,7 +48,10 @@ from mapgen.build.core_policy import (
     unreported,
 )
 from mapgen.build.puppet_protocol import TeamMember
-from mapgen.sim.core.adapters import ACTION_LAYOUT_VERSION
+from mapgen.sim.core.adapters import (
+    LEGACY_V2_ACTION_LAYOUT_VERSION,
+    LEGACY_V3_ACTION_LAYOUT_VERSION,
+)
 from mapgen.sim.core.explosives import ORD_DETONATE_C4
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
@@ -221,16 +224,20 @@ class CorePlayers:
             if orders is not None:
                 assert orders.shape == (ROWS, L2_ORDER_DIM)
                 vectors = jnp.concatenate([vectors, jnp.asarray(orders, vectors.dtype)], axis=-1)
-            ord_mask = jnp.asarray(
-                live_l1_utility_mask(observations, None if hands is None else hands[:, 3] > 0)
-                if int(self.model.policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
-                else live_ordnance_mask(observations)
-            )
+            top_act_dim = int(self.model.policy.meta.get("action_dim", 0))
+            if top_act_dim == L1_ACTION_DIM:
+                top_masks: tuple[jax.Array, ...] = (
+                    jnp.asarray(live_l1_utility_mask(observations, None if hands is None else hands[:, 3] > 0)),
+                )
+            elif model_action_layout_version(self.model) == LEGACY_V2_ACTION_LAYOUT_VERSION:
+                top_masks = (jnp.asarray(live_ordnance_mask(observations)),)
+            else:
+                top_masks = ()
             actions, after, _ = self._act(
                 vectors,
                 jnp.asarray(hidden),
                 prev_done=jnp.asarray(fresh),
-                categorical_masks=(ord_mask,),
+                categorical_masks=top_masks,
             )
             return np.asarray(actions), np.asarray(after)
 
@@ -270,12 +277,16 @@ class CorePlayers:
                 l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)
             else:
                 l0_in = vectors
-            ord_mask = jnp.asarray(live_ordnance_mask(observations))
+            low_masks: tuple[jax.Array, ...] = (
+                (jnp.asarray(live_ordnance_mask(observations)),)
+                if model_action_layout_version(self.model.lower) == LEGACY_V2_ACTION_LAYOUT_VERSION
+                else ()
+            )
             actions, after, _ = self._act_lower(
                 l0_in,
                 jnp.asarray(hidden),
                 prev_done=jnp.asarray(fresh),
-                categorical_masks=(ord_mask,),
+                categorical_masks=low_masks,
             )
             return np.asarray(actions), np.asarray(after)
 
@@ -366,8 +377,8 @@ class CoreTeam:
             None if model.commander is None else CommanderTeam(model.commander, players.spec, model.team, model.dt)
         )
         self._records: list[dict[str, object]] = []
-        # Only a level 0 under a level 1 of today's actions holds a grenade, as in core.
-        self._cooks = model.lower is not None and players.action_layout_version >= ACTION_LAYOUT_VERSION
+        # Only a level 0 under a level 1 of v3+ actions holds a grenade, as in core.
+        self._cooks = model.lower is not None and players.action_layout_version >= LEGACY_V3_ACTION_LAYOUT_VERSION
         self.restart()
 
     def restart(self) -> None:
@@ -594,7 +605,7 @@ class CoreTeam:
         return self._hands.act(rows[at], timed[rows[at]], code, underhand)
 
     def _directive_utility_kwargs(self, order: Sequence[int]) -> dict[str, np.ndarray]:
-        if self._held_directive is None or self._players.action_layout_version < ACTION_LAYOUT_VERSION:
+        if self._held_directive is None or self._players.action_layout_version < LEGACY_V3_ACTION_LAYOUT_VERSION:
             return {}
         ord_kind = np.asarray(self._held_directive.utility_kind, np.int8)[list(order)]
         detonate = ord_kind == ORD_DETONATE_C4

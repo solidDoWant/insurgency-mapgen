@@ -29,8 +29,8 @@ import jax.numpy as jnp
 import optax
 
 from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
     DEFAULT_DENSE_SHAPING,
-    FLAT_ACTION_DIM,
     DenseRewardShaping,
     NpcPolicyFn,
     ThrowPolicyFn,
@@ -39,9 +39,10 @@ from mapgen.sim.core.adapters import (
     _select_lane_mask,
     _validate_controlled_agent,
     compute_dense_step_shaping_per_agent,
-    decode_flat_action,
-    decode_per_agent_flat_actions,
+    decode_flat_action_for_layout,
+    decode_per_agent_flat_actions_for_layout,
     extract_commander_obs,
+    slice_flat_action_for_layout,
 )
 from mapgen.sim.core.adapters_actions import MAX_YAW_DELTA_DEG
 from mapgen.sim.core.checkpoint import (
@@ -85,6 +86,7 @@ from mapgen.sim.core.hierarchy_directives import (
 )
 from mapgen.sim.core.hierarchy_frozen import (
     _align_lower_obs,
+    policy_action_layout_version,
     policy_hidden_dim,
     policy_obs_layout_version,
     validate_lower_policy_obs_dim,
@@ -693,7 +695,14 @@ def _sample_lower_tick(
     enc = lower_model.encode(lower_params, normed)
     next_h, feat = lower_model.gru_step(lower_params.gru, hidden_in, enc, prev_done)
     cat_masks: tuple[jax.Array | None, ...] = (
-        (ord_mask,) if (ord_mask is not None and lower_model.categorical_action_slices) else ()
+        (ord_mask,)
+        if (
+            ord_mask is not None
+            and lower_model.categorical_action_slices
+            and (lower_model.categorical_action_slices[0][1] - lower_model.categorical_action_slices[0][0])
+            == int(ord_mask.shape[-1])
+        )
+        else ()
     )
     act, lp, raw_act = lower_model._sample_action(key, lower_params, feat, categorical_masks=cat_masks)
     val = lower_model.decode_value(lower_model._raw_value(lower_params, feat), lower_popart)
@@ -765,6 +774,7 @@ def _make_joint_level1_team_step_fn(
     lower_obs_dim: int,
     allow_pickup_pad: bool,
     lower_obs_layout_version: int = OBS_LAYOUT_VERSION,
+    lower_action_layout_version: int = ACTION_LAYOUT_VERSION,
     decision_stride: int,
     resolved_batch: int,
     active_rules: ObjectiveRules,
@@ -882,9 +892,12 @@ def _make_joint_level1_team_step_fn(
             next_lower_h = carry.lower_hidden.at[:, :n_att, :].set(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
             )
-            l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, FLAT_ACTION_DIM))
-            ctrl_action = decode_per_agent_flat_actions(
+            l0_att = slice_flat_action_for_layout(
+                l0_act_flat, action_layout_version=lower_action_layout_version
+            ).reshape((resolved_batch, n_att, -1))
+            ctrl_action = decode_per_agent_flat_actions_for_layout(
                 jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
+                action_layout_version=lower_action_layout_version,
                 ordered_utility_kind=latch_ordered_utility_kind(
                     anchored_directive.utility_kind, carry.state.agents.cooking_kind
                 ),
@@ -1050,6 +1063,7 @@ def _make_joint_level1_single_step_fn(
     lower_obs_dim: int,
     allow_pickup_pad: bool,
     lower_obs_layout_version: int = OBS_LAYOUT_VERSION,
+    lower_action_layout_version: int = ACTION_LAYOUT_VERSION,
     decision_stride: int,
     resolved_batch: int,
     active_rules: ObjectiveRules,
@@ -1161,11 +1175,12 @@ def _make_joint_level1_single_step_fn(
                 obs_layout_version=lower_obs_layout_version,
             )
             next_lower_h = carry.lower_hidden.at[:, controlled_agent, :].set(next_ctrl_h)
-            ctrl_action = decode_flat_action(
-                l0_act[:, :FLAT_ACTION_DIM],
+            ctrl_action = decode_flat_action_for_layout(
+                l0_act,
                 resolved_batch,
                 num_agents,
                 controlled_agent=controlled_agent,
+                action_layout_version=lower_action_layout_version,
                 ordered_utility_kind=latch_ordered_utility_kind(
                     anchored_directive.utility_kind, carry.state.agents.cooking_kind
                 ),
@@ -1373,6 +1388,7 @@ def _make_joint_level1_step_fn(
     lower_h_dim = policy_hidden_dim(lower_policy)
     lower_obs_dim = int(lower_policy.meta["obs_dim"])
     lower_obs_layout_version = policy_obs_layout_version(lower_policy, config.caps)
+    lower_action_layout_version = policy_action_layout_version(lower_policy, config.caps)
     meta_cfg = lower_policy.meta.get("config", {}) if isinstance(lower_policy.meta.get("config"), dict) else {}
     allow_pickup_pad = float(meta_cfg.get("pickup_order_prob", 0.0)) > 0.0
     lower_obs_norm = jax.lax.stop_gradient(lower_policy.obs_norm)
@@ -1386,6 +1402,7 @@ def _make_joint_level1_step_fn(
             lower_obs_dim=lower_obs_dim,
             allow_pickup_pad=allow_pickup_pad,
             lower_obs_layout_version=lower_obs_layout_version,
+            lower_action_layout_version=lower_action_layout_version,
             decision_stride=decision_stride,
             resolved_batch=resolved_batch,
             active_rules=active_rules,
@@ -1418,6 +1435,7 @@ def _make_joint_level1_step_fn(
         lower_obs_dim=lower_obs_dim,
         allow_pickup_pad=allow_pickup_pad,
         lower_obs_layout_version=lower_obs_layout_version,
+        lower_action_layout_version=lower_action_layout_version,
         decision_stride=decision_stride,
         resolved_batch=resolved_batch,
         active_rules=active_rules,
@@ -1458,7 +1476,15 @@ def _lower_ppo_chunk_loss(
     cfg = model.config
     h_init = jax.lax.stop_gradient(mb.hidden_init)
     ref_sg = jax.lax.stop_gradient(ref_params)
-    cat_masks: tuple[jax.Array | None, ...] = (mb.ord_mask,) if model.categorical_action_slices else ()
+    cat_masks: tuple[jax.Array | None, ...] = (
+        (mb.ord_mask,)
+        if (
+            model.categorical_action_slices
+            and (model.categorical_action_slices[0][1] - model.categorical_action_slices[0][0])
+            == int(mb.ord_mask.shape[-1])
+        )
+        else ()
+    )
     if hp.use_bf16:
         obs_in = cast_bf16(mb.obs)
         h_in = h_init.astype(jnp.float32)

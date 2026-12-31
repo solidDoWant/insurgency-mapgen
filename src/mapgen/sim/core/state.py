@@ -95,6 +95,11 @@ STANCE_STAND: Final = 0
 STANCE_CROUCH: Final = 1
 STANCE_PRONE: Final = 2
 
+# Loadout weapon slot codes shared by WeaponSubState.slot and CombatAction.switch_slot.
+WEAPON_SLOT_PRIMARY: Final = 0
+WEAPON_SLOT_SECONDARY: Final = 1
+WEAPON_SLOT_KNIFE: Final = 2
+
 # Team codes matching engine team indices.
 TEAM_NONE: Final = 0
 TEAM_SECURITY: Final = 2
@@ -350,6 +355,7 @@ class WeaponSubState(NamedTuple):
     racked: jax.Array  # bool[B, A]  gun racked since spawn or resupply
     uncocked: jax.Array  # bool[B, A]  bolt or pump needs cycling after draw
     swing_timer: jax.Array  # float32[B, A]  seconds until active melee swing lands
+    melee_cooldown: jax.Array  # float32[B, A]  seconds until next melee swing (separate from gun fire_cooldown)
     underbarrel_kind: jax.Array  # int8[B, A]  underbarrel launcher attached to primary rifle (0 = none)
     underbarrel_ammo: jax.Array  # int16[B, A]  rounds loaded/attached in primary rifle's underbarrel launcher
 
@@ -690,6 +696,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         racked=jnp.zeros((b, a), dtype=jnp.bool_),
         uncocked=jnp.zeros((b, a), dtype=jnp.bool_),
         swing_timer=jnp.zeros((b, a), dtype=jnp.float32),
+        melee_cooldown=jnp.zeros((b, a), dtype=jnp.float32),
         underbarrel_kind=jnp.full((b, a), UNDERBARREL_NONE, dtype=jnp.int8),
         underbarrel_ammo=jnp.zeros((b, a), dtype=jnp.int16),
     )

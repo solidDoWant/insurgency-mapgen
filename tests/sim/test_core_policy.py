@@ -45,12 +45,17 @@ from mapgen.build.core_policy import (
 from mapgen.build.puppet_throw import ORDNANCE, REFUSED_AFTER, HandIntent, ThrowOrders, WireThrow
 from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
     FLAT_BINARY_ACTION_INDICES,
     FLAT_CATEGORICAL_ACTION_SLICES,
+    FLAT_SIDERAIL_IDX,
     LEGACY_ACTION_LAYOUT_VERSION,
+    LEGACY_FLAT_ACTION_DIM,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     LEGACY_V2_FLAT_ACTION_DIM,
+    LEGACY_V3_ACTION_LAYOUT_VERSION,
+    LEGACY_V3_FLAT_ACTION_DIM,
     MAX_PITCH_DELTA_DEG,
     MAX_YAW_DELTA_DEG,
     PICKUP_ACTION_DIM,
@@ -109,6 +114,7 @@ from mapgen.sim.core.step_obs import (
     LEGACY_V6_OBS_LAYOUT_VERSION,
     LEGACY_V7_ENEMY_OBS_DIM,
     LEGACY_V7_OBS_LAYOUT_VERSION,
+    OBS_LAYOUT_VERSION,
     ORDNANCE_STOCK_OBS_DIM,
     slice_l0_obs,
 )
@@ -645,20 +651,24 @@ def test_the_slot_and_the_light_orders_go_to_the_gun_that_has_them(spec: MapSpec
     assert seen[1].body is not None
     seen[1] = replace(seen[1], body=replace(seen[1].body, has_light=False))
 
-    def orders(slot: float, light: float) -> list[tuple[int | None, bool]]:
+    def orders(slot_choice: int | None, light: float) -> list[tuple[int | None, bool, bool]]:
         action = np.zeros((3, FLAT_ACTION_DIM), np.float32)
-        action[:, 14], action[:, 15] = slot, light
-        return [(i.weapon_place, i.siderail) for i in core_intents(jnp.asarray(action), seen)]
+        if slot_choice is not None:
+            action[:, 14 + slot_choice] = 1.0
+        action[:, FLAT_SIDERAIL_IDX] = light
+        return [(i.weapon_place, i.siderail, i.knife) for i in core_intents(jnp.asarray(action), seen)]
 
     # The rounds hold the primary with a pistol, the pistol with a primary, and a gun alone.
-    assert orders(1.0, 1.0) == [(1, True), (None, False), (None, False)]
-    assert orders(-1.0, -1.0) == [(None, False), (0, False), (None, False)]
-    assert orders(0.0, 0.0) == [(None, False)] * 3
+    # Choice 2=secondary, 1=primary, 0=keep, 3=knife.
+    assert orders(2, 1.0) == [(1, True, False), (None, False, False), (None, False, False)]
+    assert orders(1, -1.0) == [(None, False, False), (0, False, False), (None, False, False)]
+    assert orders(0, 0.0) == [(None, False, False)] * 3
+    assert orders(3, -1.0) == [(None, False, True)] * 3
     # A laser is enough for the order, without a flashlight.
     assert seen[1].body is not None
     seen[1] = replace(seen[1], body=replace(seen[1].body, has_laser=True))
-    assert orders(-1.0, 1.0)[1][1] is True
-    assert orders(-1.0, -1.0)[1][1] is False
+    assert orders(1, 1.0)[1][1] is True
+    assert orders(1, -1.0)[1][1] is False
 
 
 def test_a_held_melee_weapon_has_its_own_slot(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
@@ -1057,11 +1067,12 @@ def test_a_level_1_and_its_level_0_choose_as_in_core(
     assert model.lower is not None
     players = CorePlayers(model, replace(_corridor_simmap(), doors=()))
     players.spec = spec
-    fed: list[tuple[jax.Array, jax.Array]] = []
+    fed: list[tuple[jax.Array, jax.Array | None]] = []
 
     def spy(act: Callable[..., Any]) -> Callable[..., Any]:
         def inner(obs: jax.Array, hidden: jax.Array, **kwargs: Any) -> Any:
-            fed.append((obs, kwargs["categorical_masks"][0]))
+            masks = kwargs.get("categorical_masks", ())
+            fed.append((obs, masks[0] if masks else None))
             return act(obs, hidden, **kwargs)
 
         return inner
@@ -1087,6 +1098,7 @@ def test_a_level_1_and_its_level_0_choose_as_in_core(
     obs_0 = jnp.concatenate([slice_l0_obs(obs, BucketCaps(rays=RAYS)), dir_obs], axis=-1)
     act_0, _, _ = model.lower.policy.act_fn(obs_0, prev_done=done)
 
+    assert fed[0][1] is not None
     assert np.asarray(fed[0][1][: len(seen)]).tolist() == mask_l1.tolist()
     for (inputs, _masks), core in zip(fed, (obs, obs_0), strict=True):
         assert np.asarray(inputs[: len(seen)]) == pytest.approx(np.asarray(core), abs=1e-4)
@@ -1174,14 +1186,14 @@ def test_legacy_v10e_v6_still_emits_detonate_c4_live(tmp_path: Path, spec: MapSp
         },
         "tanh_gaussian",
         level="level0",
-        sizes=(l0_v5_width, FLAT_ACTION_DIM),
+        sizes=(l0_v5_width, LEGACY_FLAT_ACTION_DIM),
         seed=12,
     )
     loaded = load_core_model(ckpt)
     assert model_action_layout_version(loaded) == LEGACY_ACTION_LAYOUT_VERSION
 
     seen = reports(situation, spec)
-    v1_actions = np.zeros((3, FLAT_ACTION_DIM), dtype=np.float32)
+    v1_actions = np.zeros((3, LEGACY_FLAT_ACTION_DIM), dtype=np.float32)
     v1_actions[0, 13] = 1.0  # detonate_c4 ON
     v1_actions[1, 12] = 1.0  # throw_frag ON, detonate_c4 OFF
     v1_actions[1, 13] = -1.0
@@ -1190,6 +1202,72 @@ def test_legacy_v10e_v6_still_emits_detonate_c4_live(tmp_path: Path, spec: MapSp
     intents = core_intents(v1_actions, seen, action_layout_version=LEGACY_ACTION_LAYOUT_VERSION)
     assert [i.detonate for i in intents] == [True, False, True]
     assert [i.throw_kind for i in intents] == [None, "frag", "frag"]
+    assert all(not i.knife for i in intents)
+
+
+def test_legacy_v3_and_v4_discrete_slot_melee_parity(tmp_path: Path, spec: MapSpec, situation: SimState) -> None:
+    """Verify v3 (16-dim continuous switch_slot) legacy parity and v4 (19-dim 4-way slot + knife) live output."""
+    ckpt_v3 = save_model(
+        tmp_path / "v13_l0",
+        {
+            "obs_layout_version": OBS_LAYOUT_VERSION,
+            "action_layout_version": LEGACY_V3_ACTION_LAYOUT_VERSION,
+            "dt": 0.1,
+            "stride": 1,
+        },
+        "tanh_gaussian",
+        level="level0",
+        sizes=(L0_WIDTH, LEGACY_V3_FLAT_ACTION_DIM),
+        seed=13,
+    )
+    loaded_v3 = load_core_model(ckpt_v3)
+    assert model_action_layout_version(loaded_v3) == LEGACY_V3_ACTION_LAYOUT_VERSION
+
+    seen = reports(situation, spec)
+    # v3: channel 14 continuous switch_slot (< -1/3 -> primary, > 1/3 -> secondary, else keep), channel 15 siderail.
+    v3_actions = np.zeros((3, LEGACY_V3_FLAT_ACTION_DIM), dtype=np.float32)
+    v3_actions[0, 14] = 1.0  # switch to secondary (place=1)
+    v3_actions[0, 15] = 1.0  # siderail ON
+    v3_actions[1, 14] = -1.0  # switch to primary (place=0)
+    v3_actions[2, 14] = 0.0  # keep
+    intents_v3 = core_intents(v3_actions, seen, action_layout_version=LEGACY_V3_ACTION_LAYOUT_VERSION)
+    assert [(i.weapon_place, i.siderail, i.knife) for i in intents_v3] == [
+        (1, True, False),
+        (0, False, False),
+        (None, False, False),
+    ]
+    # Legacy v3 to_dict omits "knife" key completely.
+    assert all("knife" not in i.to_dict() for i in intents_v3)
+
+    # v4: discrete 4-way slot slice [14:18] (0=keep, 1=primary, 2=secondary, 3=knife), channel 18 siderail.
+    v4_actions = np.zeros((3, FLAT_ACTION_DIM), dtype=np.float32)
+    v4_actions[0, 14 + 3] = 1.0  # knife
+    v4_actions[0, 9] = 1.0  # fire strikes with knife
+    v4_actions[1, 14 + 1] = 1.0  # primary
+    v4_actions[2, 14 + 0] = 1.0  # keep
+    intents_v4 = core_intents(v4_actions, seen, action_layout_version=ACTION_LAYOUT_VERSION)
+    assert intents_v4[0].knife is True
+    assert intents_v4[0].weapon_place is None
+    assert intents_v4[0].fire is True
+    assert intents_v4[0].to_dict()["knife"] is True
+    assert intents_v4[1].knife is False
+    assert intents_v4[1].weapon_place == 0
+    assert intents_v4[2].knife is False
+    assert intents_v4[2].weapon_place is None
+
+    # SimAction decoder parity: v4 4-way [keep, primary, secondary, knife] vs v3 continuous.
+    v4_ba = np.zeros((1, 4, FLAT_ACTION_DIM), dtype=np.float32)
+    for idx in range(4):
+        v4_ba[0, idx, 14 + idx] = 1.0
+    act_v4 = _decode_per_agent_flat_actions(jnp.asarray(v4_ba), action_layout_version=ACTION_LAYOUT_VERSION)
+    assert act_v4.combat.switch_slot[0].tolist() == [-1, 0, 1, 2]
+
+    v3_ba = np.zeros((1, 3, LEGACY_V3_FLAT_ACTION_DIM), dtype=np.float32)
+    v3_ba[0, 0, 14] = -1.0
+    v3_ba[0, 1, 14] = 0.0
+    v3_ba[0, 2, 14] = 1.0
+    act_v3 = _decode_per_agent_flat_actions(jnp.asarray(v3_ba), action_layout_version=LEGACY_V3_ACTION_LAYOUT_VERSION)
+    assert act_v3.combat.switch_slot[0].tolist() == [0, -1, 1]
 
 
 def test_exam_decoder_legacy_v12d_and_v10e_parity() -> None:
@@ -1210,7 +1288,7 @@ def test_exam_decoder_legacy_v12d_and_v10e_parity() -> None:
     assert bool(jnp.all(act_v2.ordnance.immediate_throw))
 
     # 2. Legacy v10e/v6 (16-dim, action_layout_version=1): slot-12 throw_frag + slot-13 detonate_c4.
-    v1_ba = np.zeros((1, 2, FLAT_ACTION_DIM), dtype=np.float32)
+    v1_ba = np.zeros((1, 2, LEGACY_FLAT_ACTION_DIM), dtype=np.float32)
     v1_ba[0, 0, 13] = 1.0  # detonate_c4 ON, no frag
     v1_ba[0, 1, 12] = 1.0  # throw_frag ON, detonate_c4 ON
     v1_ba[0, 1, 13] = 1.0

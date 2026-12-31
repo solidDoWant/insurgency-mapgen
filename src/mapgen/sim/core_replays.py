@@ -45,6 +45,7 @@ from mapgen.report.episode_schema import (
 from mapgen.sim.core import exams, train_runner
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
+from mapgen.sim.core.exams_eval import _flat_act_cap
 from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc
 from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_TIMEOUT, SimState
 from mapgen.sim.core.step import (
@@ -173,7 +174,7 @@ def _rollout(
             (episodes, num_agents, 1 if lower_meta is None else lower_meta.hidden_dim), dtype=jnp.float32
         ),
         last_policy_action=jnp.zeros(
-            (episodes, num_agents, min(policy_meta.action_dim, exams.FLAT_ACTION_DIM)), dtype=jnp.float32
+            (episodes, num_agents, min(policy_meta.action_dim, _flat_act_cap(policy_meta))), dtype=jnp.float32
         ),
         active_directive=exams.empty_l1_directive(episodes, num_agents),
         total_reward=zero,

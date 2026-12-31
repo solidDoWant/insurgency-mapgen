@@ -82,6 +82,7 @@ from mapgen.sim.core.hierarchy_directives import (
 from mapgen.sim.core.hierarchy_frozen import (
     _decode_per_agent_flat_actions,
     eval_frozen_policy_per_agent,
+    policy_action_layout_version,
     policy_hidden_dim,
     validate_lower_policy_obs_dim,
 )
@@ -672,6 +673,7 @@ def _commander_tick_ctrl_action(
                     next_directive.utility_kind, carry.state.agents.cooking_kind
                 ),
                 detonate_c4=(next_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
+                action_layout_version=policy_action_layout_version(ctx.l0_policy, ctx.config.caps),
             )
             if carry.state.gear is None:
                 ctrl_act = ctrl_act._replace(gear_toggles=None)
@@ -690,6 +692,7 @@ def _commander_tick_ctrl_action(
             batch_size=ctx.resolved_batch,
             num_agents=ctx.num_agents,
             controlled_agent=ctx.controlled_agent,
+            action_layout_version=policy_action_layout_version(ctx.lower_policy, ctx.config.caps),
         )
         if carry.state.gear is None:
             ctrl_act = ctrl_act._replace(gear_toggles=None)
@@ -713,6 +716,7 @@ def _commander_tick_ctrl_action(
         controlled_agent=ctx.controlled_agent,
         ordered_utility_kind=latch_ordered_utility_kind(next_directive.utility_kind, carry.state.agents.cooking_kind),
         detonate_c4=(next_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
+        action_layout_version=policy_action_layout_version(ctx.l0_policy, ctx.config.caps),
     )
     if carry.state.gear is None:
         l0_act = l0_act._replace(gear_toggles=None)

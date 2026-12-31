@@ -18,8 +18,11 @@ import jax.numpy as jnp
 import optax
 
 from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
+    action_layout_version_from_meta,
+    decode_per_agent_flat_actions_for_layout,
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import CombatAction
@@ -174,6 +177,12 @@ def policy_obs_layout_version(policy: LoadedCorePolicy, caps: BucketCaps | None 
                 if raw_dim in v6_dims:
                     return LEGACY_V6_OBS_LAYOUT_VERSION
     return OBS_LAYOUT_VERSION
+
+
+def policy_action_layout_version(policy: LoadedCorePolicy, caps: BucketCaps | None = None) -> int:
+    """Resolve ``action_layout_version`` for ``policy`` from metadata or legacy action/obs widths."""
+    obs_ver = policy_obs_layout_version(policy, caps)
+    return action_layout_version_from_meta(policy.meta, obs_layout_version=obs_ver)
 
 
 def validate_lower_policy_obs_dim(
@@ -469,11 +478,15 @@ def _eval_frozen_forward(
         pi_proj = pi_proj * jnp.asarray(mup_readout_scale(hidden_dim, mup_base_width), dtype=pi_proj.dtype)
     pi_raw = (pi_proj + params.pi_b).astype(jnp.float32)
     if action_dist == "hybrid_bernoulli":
+        matched_masks = tuple(
+            m if (m is not None and int(m.shape[-1]) == (end - start)) else None
+            for (start, end), m in zip(categorical_action_slices, categorical_masks, strict=False)
+        )
         act = hybrid_bernoulli_mode(
             pi_raw,
             binary_action_indices,
             categorical_slices=categorical_action_slices,
-            categorical_masks=categorical_masks,
+            categorical_masks=matched_masks,
         )
     elif action_dist == "beta":
         a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
@@ -591,7 +604,7 @@ def modulate_l0_action_with_l1(l0_flat: jax.Array, l1_directive: jax.Array) -> j
     mobility = jnp.clip(jnp.float32(0.4) * l0[:, 6:9] + jnp.float32(0.6) * l1[:, 6:9], -1.0, 1.0)
     combat = jnp.clip(jnp.float32(0.65) * l0[:, 9:12] + jnp.float32(0.35) * l1[:, 9:12], -1.0, 1.0)
     utility = jnp.maximum(l0[:, 12:14], l1[:, 12:14])
-    aux = jnp.clip(jnp.float32(0.5) * l0[:, 14:16] + jnp.float32(0.5) * l1[:, 14:16], -1.0, 1.0)
+    aux = jnp.clip(jnp.float32(0.5) * l0[:, 14:] + jnp.float32(0.5) * l1[:, 14:], -1.0, 1.0)
     return jnp.concatenate([move_xy, aim_yp, posture, mobility, combat, utility, aux], axis=-1).astype(jnp.float32)
 
 
@@ -603,13 +616,13 @@ def _decode_per_agent_flat_actions(
     controlled_agent: int,
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> SimAction:
-    """Decode ``float32[B, A, >=FLAT_ACTION_DIM]`` into a batched multi-agent :class:`SimAction`."""
+    """Decode ``float32[B, A, >=flat_dim]`` into a batched multi-agent :class:`SimAction`."""
     del batch_size, num_agents, controlled_agent
-    from mapgen.sim.core.adapters import decode_per_agent_flat_actions  # noqa: PLC0415
-
-    return decode_per_agent_flat_actions(
-        flat_all[..., :FLAT_ACTION_DIM].astype(jnp.float32),
+    return decode_per_agent_flat_actions_for_layout(
+        flat_all.astype(jnp.float32),
+        action_layout_version=action_layout_version,
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
     )

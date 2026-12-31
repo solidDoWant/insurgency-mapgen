@@ -184,8 +184,8 @@ def test_a_level_0_model_acts_as_in_core(
 @pytest.mark.parametrize(
     ("level", "sizes", "message"),
     [
-        ("level0", (PICKUP[0], PLAIN[1]), rf"outputs, expected {PICKUP[1]}(?: or \d+)? for its"),
-        ("level0", (PLAIN[0], PICKUP[1]), rf"outputs, expected {PLAIN[1]}(?: or \d+)? for its"),
+        ("level0", (PICKUP[0], PLAIN[1]), rf"outputs, expected {PICKUP[1]}(?: or \d+)* for its"),
+        ("level0", (PLAIN[0], PICKUP[1]), rf"outputs, expected {PLAIN[1]}(?: or \d+)* for its"),
         ("level0", (WIDTH + 1, PLAIN[1]), "inputs, expected"),
         ("level1", PICKUP, "inputs, expected .* for level1"),
     ],
