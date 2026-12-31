@@ -13,6 +13,8 @@ serves as the stable public facade over :mod:`mapgen.sim.core.step_waypoints`,
 
 from __future__ import annotations
 
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 
@@ -345,6 +347,125 @@ def _run_post_step_ext_hooks(
     return work_state, cur_ext
 
 
+def _step_optional_explosives(
+    *,
+    k_expl: jax.Array,
+    agents: AgentState,
+    perception: PerceptionState,
+    world: WorldDynamicState,
+    ordnance_action: Any,
+    tables: SimStaticTables,
+    config: SimConfig,
+    stage_idx: jax.Array,
+    attacking_team: int,
+    pickups: Any,
+) -> ExplosivesStepOut:
+    """Run ``step_explosives`` when enabled on ``config``, or return zero outputs at trace time."""
+    if config.enable_explosives:
+        return step_explosives(
+            k_expl,
+            agents,
+            perception,
+            world,
+            ordnance_action,
+            tables,
+            config,
+            decay_timers=False,
+            stage_idx=stage_idx,
+            attacking_team=attacking_team,
+            pickups=pickups,
+            enforce_all_stocks=True,
+        )
+    batch_size, num_agents = agents.alive.shape
+    zeros_ba_f32 = jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
+    zeros_ba_i32 = jnp.zeros((batch_size, num_agents), dtype=jnp.int32)
+    return ExplosivesStepOut(
+        agents=agents,
+        perception=perception,
+        world=world,
+        blast_damage=zeros_ba_f32,
+        cache_damage=jnp.zeros((batch_size,), dtype=jnp.float32),
+        damage_dealt=zeros_ba_f32,
+        team_damage=zeros_ba_f32,
+        kills=zeros_ba_i32,
+        team_kills=zeros_ba_i32,
+        breakable_damage=None,
+        pickups=pickups,
+        deployed_kind=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
+    )
+
+
+def _step_optional_world_subsystems(
+    *,
+    k_obj: jax.Array,
+    agents: AgentState,
+    objectives: ObjectiveState,
+    perception: PerceptionState,
+    world: WorldDynamicState,
+    eff_cache_damage: jax.Array,
+    tables: SimStaticTables,
+    config: SimConfig,
+    active_rules: ObjectiveRules,
+    combat_breakable_damage: jax.Array | None,
+    blast_breakable_damage: jax.Array | None,
+    pickups_in: Any,
+    pickup_action: Any,
+) -> tuple[AgentState, ObjectiveState, PerceptionState, WorldDynamicState, Any, PickupStepOut | None, jax.Array]:
+    """Run objectives, doors/breakables, and pickups gated by ``SimConfig`` flags at trace time."""
+    batch_size = int(agents.alive.shape[0])
+    if config.enable_objectives:
+        obj_out = step_objectives(
+            agents,
+            objectives,
+            eff_cache_damage,
+            tables,
+            config,
+            active_rules,
+            key=k_obj,
+            perception=perception,
+        )
+        agents_post_obj = obj_out.agents
+        objectives_post_obj = obj_out.objectives
+        stage_captured = obj_out.stage_captured
+        perc_post_obj = perception if obj_out.perception is None else obj_out.perception
+    else:
+        agents_post_obj = agents
+        objectives_post_obj = objectives
+        stage_captured = jnp.zeros((batch_size,), dtype=jnp.bool_)
+        perc_post_obj = perception
+
+    if config.enable_doors:
+        next_world = step_doors_and_breakables(
+            agents_post_obj,
+            world,
+            tables,
+            stage_advanced=stage_captured,
+            bullet_breakable_damage=combat_breakable_damage,
+            blast_breakable_damage=blast_breakable_damage,
+        )
+    else:
+        next_world = world
+
+    if config.enable_pickups:
+        agents_post_pickup, next_pickups, pickup_out = _step_optional_pickups(
+            agents_post_obj, pickups_in, pickup_action
+        )
+    else:
+        agents_post_pickup = agents_post_obj
+        next_pickups = pickups_in
+        pickup_out = None
+
+    return (
+        agents_post_pickup,
+        objectives_post_obj,
+        perc_post_obj,
+        next_world,
+        next_pickups,
+        pickup_out,
+        stage_captured,
+    )
+
+
 def sim_step(
     key: jax.Array,
     state: SimState,
@@ -405,8 +526,12 @@ def sim_step(
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
-    combat_action, will_start_throw = _mask_fire_on_throw_start(
-        agents_moved, action, config, pickups=state.pickups, world=state.world, enforce_all_stocks=True
+    combat_action, will_start_throw = (
+        _mask_fire_on_throw_start(
+            agents_moved, action, config, pickups=state.pickups, world=state.world, enforce_all_stocks=True
+        )
+        if config.enable_explosives
+        else (action.combat, jnp.zeros(state.agents.alive.shape, dtype=jnp.bool_))
     )
     combat_out = step_ballistics(
         k_ball,
@@ -432,19 +557,17 @@ def sim_step(
 
     # 4. Ordnance pools, smoke/fire clouds, blasts, flashes, and cache damage.
     # Flash timers were already decremented once by step_perception this tick.
-    expl_out = step_explosives(
-        k_expl,
-        combat_out.agents,
-        perc_after_combat,
-        state.world,
-        action.ordnance,
-        tables,
-        config,
-        decay_timers=False,
+    expl_out = _step_optional_explosives(
+        k_expl=k_expl,
+        agents=combat_out.agents,
+        perception=perc_after_combat,
+        world=state.world,
+        ordnance_action=action.ordnance,
+        tables=tables,
+        config=config,
         stage_idx=state.objectives.stage,
         attacking_team=active_rules.attacking_team,
         pickups=state.pickups,
-        enforce_all_stocks=True,
     )
 
     # 4a. Optional plugin damage and death hooks (zero overhead when extensions is empty).
@@ -466,32 +589,29 @@ def sim_step(
         )
     )
 
-    # 5. Checkpoint objectives, respawns, counterattack clock, and round outcome.
-    obj_out = step_objectives(
-        agents_post_combat,
-        obj_post_combat,
-        eff_cache_damage,
-        tables,
-        config,
-        active_rules,
-        key=k_obj,
+    # 5. Checkpoint objectives, doors/breakables, and pickups (trace-time gated by SimConfig).
+    (
+        agents_post_pickup,
+        objectives_post_obj,
+        perc_post_obj,
+        next_world,
+        next_pickups,
+        pickup_out,
+        stage_captured,
+    ) = _step_optional_world_subsystems(
+        k_obj=k_obj,
+        agents=agents_post_combat,
+        objectives=obj_post_combat,
         perception=perc_post_combat,
-    )
-    perc_post_obj = perc_post_combat if obj_out.perception is None else obj_out.perception
-
-    # 5a. Dynamic door opening (proximity / stage advance) and breakable HP updates.
-    next_world = step_doors_and_breakables(
-        obj_out.agents,
-        world_post_combat,
-        tables,
-        stage_advanced=obj_out.stage_captured,
-        bullet_breakable_damage=combat_out.breakable_damage,
+        world=world_post_combat,
+        eff_cache_damage=eff_cache_damage,
+        tables=tables,
+        config=config,
+        active_rules=active_rules,
+        combat_breakable_damage=combat_out.breakable_damage,
         blast_breakable_damage=expl_out.breakable_damage,
-    )
-
-    # 5b. Optional ground item pickups and per-episode pickup-order tracking.
-    agents_post_pickup, next_pickups, pickup_out = _step_optional_pickups(
-        obj_out.agents, state.pickups if expl_out.pickups is None else expl_out.pickups, action.pickup
+        pickups_in=state.pickups if expl_out.pickups is None else expl_out.pickups,
+        pickup_action=action.pickup,
     )
 
     # 5c. Optional weapon light, laser, and NVG toggles (alive agents only).
@@ -509,7 +629,7 @@ def sim_step(
         agents=agents_post_pickup,
         perception=perc_post_obj,
         world=next_world,
-        objectives=obj_out.objectives,
+        objectives=objectives_post_obj,
         controlled_mask=state.controlled_mask,
         pickups=next_pickups,
         gear=next_gear,
@@ -523,7 +643,7 @@ def sim_step(
             work_state=work_state,
             pre_obj_alive=agents_post_combat.alive,
             active_lane=active_lane,
-            stage_captured=obj_out.stage_captured,
+            stage_captured=stage_captured,
             eff_cache_damage=eff_cache_damage,
             active_fired=active_fired,
             cur_ext=cur_ext,
@@ -570,7 +690,7 @@ def sim_step(
     info = {
         "outcome": next_state.objectives.outcome,
         "tick": next_state.tick,
-        "stage_captured": active_lane & obj_out.stage_captured,
+        "stage_captured": active_lane & stage_captured,
         "kills": jnp.where(active_lane[:, None], combat_out.kills + expl_out.kills, jnp.int32(0)),
         "team_kills": jnp.where(active_lane[:, None], combat_out.team_kills + expl_out.team_kills, jnp.int32(0)),
         "deaths": all_deaths,

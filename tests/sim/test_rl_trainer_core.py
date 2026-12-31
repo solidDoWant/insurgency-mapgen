@@ -507,3 +507,59 @@ def test_ppo_loss_mask_parity_when_own_c4_is_active() -> None:
     mismatched_chunks = chunks._replace(cat_mask=stock_only_mask)
     _, (_, _, _, mismatched_kl, _) = _ppo_chunk_loss(p_ppo, mismatched_chunks, model, config.ppo_hyperparams())
     assert float(mismatched_kl) > 1e-4
+
+
+def test_bf16_rollout_buffer_dtypes_and_finite_updates() -> None:
+    """use_bf16=True stores rollout obs and PPO chunk obs in bfloat16 while keeping PPO/GAE stats in float32."""
+    env = SyntheticGridEnv(batch_size=4, grid_size=4, max_episode_steps=8, auto_reset=True)
+    params = env.default_params()
+    config = TrainerConfig(
+        horizon=4,
+        hidden_dim=16,
+        value_mode="popart",
+        action_dist="tanh_gaussian",
+        use_bf16=True,
+        num_minibatches=2,
+        num_epochs=2,
+    )
+    model = RecurrentActorCritic.from_spec(env.spec, config)
+    state = init_train_state(jax.random.key(400), env.spec, env.reset, params, config)
+    bundle = (state.params, state.obs_stats, state.popart_state)
+
+    final_carry, traj = rollout_scan(
+        jax.random.key(401),
+        state.carry,
+        bundle,
+        params,
+        step_fn=env.step,
+        policy_fn=model.step,
+        horizon=config.horizon,
+        reset_policy_state_fn=_reset_recurrent_state,
+        obs_dtype=jnp.bfloat16,
+    )
+    assert final_carry.obs.dtype == jnp.float32
+    assert traj.obs.dtype == jnp.bfloat16
+    assert "final_obs" in traj.info
+    assert traj.info["final_obs"].dtype == jnp.bfloat16
+    assert traj.reward.dtype == jnp.float32
+    assert traj.policy_aux["log_prob"].dtype == jnp.float32
+    assert traj.policy_aux["value"].dtype == jnp.float32
+
+    chunks, _, _, returns, old_v, _ = _prepare_rollout_chunks(state, traj, traj.reward, model=model, config=config)
+    assert chunks.obs.dtype == jnp.bfloat16
+    assert chunks.old_log_prob.dtype == jnp.float32
+    assert chunks.old_value.dtype == jnp.float32
+    assert chunks.advantage.dtype == jnp.float32
+    assert chunks.returns.dtype == jnp.float32
+    assert returns.dtype == jnp.float32
+    assert old_v.dtype == jnp.float32
+
+    train_step = make_train_step(env.spec, env.step, env.reset, params, config)
+    next_state, metrics = train_step(jax.random.key(402), state)
+    assert int(next_state.step) == 1
+    for leaf in jax.tree.leaves(next_state.params):
+        if isinstance(leaf, jax.Array) and jnp.issubdtype(leaf.dtype, jnp.floating):
+            assert leaf.dtype == jnp.float32
+            assert bool(jnp.all(jnp.isfinite(leaf)))
+    for k, v in metrics.items():
+        assert bool(jnp.isfinite(v)), f"non-finite metric {k}: {v}"

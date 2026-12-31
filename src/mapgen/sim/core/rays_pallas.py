@@ -62,6 +62,7 @@ class _TraceCfg:
     min_step: float
     eps: float
     long_refine: bool
+    has_alive_mask: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +76,7 @@ class _MultifloorTraceCfg:
     cell_size: float
     max_range: float
     steps: int
+    has_alive_mask: bool = False
 
 
 def multifloor_dda_steps(steps: int | None, max_range: float, cell_size: float) -> int:
@@ -295,50 +297,72 @@ def _make_kernel(cfg: _TraceCfg) -> Any:
         pos_ref: Any,
         yaw_ref: Any,
         orig_ref: Any,
+        alive_ref: Any,
         out_dist_ref: Any,
         out_floor_ref: Any,
         out_low_ref: Any,
     ) -> None:
         pid = pl.program_id(0)
-        origin_xyz = (pos_ref[pid, 0], pos_ref[pid, 1], pos_ref[pid, 2])
-        if cfg.batched_origin:
-            b_idx = pid // cfg.num_agents
-            grid_origin = (orig_ref[b_idx, 0], orig_ref[b_idx, 1])
-        else:
-            grid_origin = (orig_ref[0], orig_ref[1])
-
-        ray_idx = jnp.arange(0, cfg.num_rays, dtype=jnp.int32).astype(jnp.float32)
-        angles = yaw_ref[pid] * jnp.float32(deg_to_rad_f) + ray_idx * jnp.float32(angle_step_f)
-        dir_xy = (jnp.cos(angles), jnp.sin(angles))
         zero, one, neg_one = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(-1.0)
         inv_range = jnp.float32(inv_max_range_f)
 
-        stand_dist, floor_delta = _trace_ring_vec(
-            sdf_ref,
-            floor_ref if cfg.has_floor else None,
-            origin_xyz=origin_xyz,
-            dir_xy=dir_xy,
-            grid_origin=grid_origin,
-            sdf_shape=cfg.sdf_shape,
-            cfg=cfg,
-        )
-        if cfg.has_crouch:
-            crouch_dist, _ = _trace_ring_vec(
-                crouch_ref,
-                None,
+        def _run_trace() -> tuple[jax.Array, jax.Array, jax.Array]:
+            origin_xyz = (pos_ref[pid, 0], pos_ref[pid, 1], pos_ref[pid, 2])
+            if cfg.batched_origin:
+                b_idx = pid // cfg.num_agents
+                grid_origin = (orig_ref[b_idx, 0], orig_ref[b_idx, 1])
+            else:
+                grid_origin = (orig_ref[0], orig_ref[1])
+
+            ray_idx = jnp.arange(0, cfg.num_rays, dtype=jnp.int32).astype(jnp.float32)
+            angles = yaw_ref[pid] * jnp.float32(deg_to_rad_f) + ray_idx * jnp.float32(angle_step_f)
+            dir_xy = (jnp.cos(angles), jnp.sin(angles))
+
+            stand_dist, floor_delta = _trace_ring_vec(
+                sdf_ref,
+                floor_ref if cfg.has_floor else None,
                 origin_xyz=origin_xyz,
                 dir_xy=dir_xy,
                 grid_origin=grid_origin,
-                sdf_shape=cfg.crouch_shape,
+                sdf_shape=cfg.sdf_shape,
                 cfg=cfg,
             )
-            low_cover = jnp.maximum(crouch_dist - stand_dist, zero) * inv_range
-        else:
-            low_cover = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
+            if cfg.has_crouch:
+                crouch_dist, _ = _trace_ring_vec(
+                    crouch_ref,
+                    None,
+                    origin_xyz=origin_xyz,
+                    dir_xy=dir_xy,
+                    grid_origin=grid_origin,
+                    sdf_shape=cfg.crouch_shape,
+                    cfg=cfg,
+                )
+                low_cover = jnp.maximum(crouch_dist - stand_dist, zero) * inv_range
+            else:
+                low_cover = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
 
-        out_dist_ref[pid, :] = jnp.clip(stand_dist * inv_range, zero, one)
-        out_floor_ref[pid, :] = jnp.clip(floor_delta * jnp.float32(inv_floor_scale_f), neg_one, one)
-        out_low_ref[pid, :] = jnp.clip(low_cover, zero, one)
+            return (
+                jnp.clip(stand_dist * inv_range, zero, one),
+                jnp.clip(floor_delta * jnp.float32(inv_floor_scale_f), neg_one, one),
+                jnp.clip(low_cover, zero, one),
+            )
+
+        def _skip_trace() -> tuple[jax.Array, jax.Array, jax.Array]:
+            zeros = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
+            return zeros, zeros, zeros
+
+        if cfg.has_alive_mask:
+            out_dist, out_floor, out_low = jax.lax.cond(
+                alive_ref[pid] != jnp.uint8(0),
+                _run_trace,
+                _skip_trace,
+            )
+        else:
+            out_dist, out_floor, out_low = _run_trace()
+
+        out_dist_ref[pid, :] = out_dist
+        out_floor_ref[pid, :] = out_floor
+        out_low_ref[pid, :] = out_low
 
     return kernel
 
@@ -470,51 +494,73 @@ def _make_multifloor_kernel(cfg: _MultifloorTraceCfg) -> Any:
         pos_ref: Any,
         yaw_ref: Any,
         orig_ref: Any,
+        alive_ref: Any,
         out_dist_ref: Any,
         out_floor_ref: Any,
         out_low_ref: Any,
     ) -> None:
         pid = pl.program_id(0)
-        origin_xyz = (pos_ref[pid, 0], pos_ref[pid, 1], pos_ref[pid, 2])
-        if cfg.batched_origin:
-            b_idx = pid // cfg.num_agents
-            grid_origin = (orig_ref[b_idx, 0], orig_ref[b_idx, 1])
-        else:
-            grid_origin = (orig_ref[0], orig_ref[1])
-
-        ray_idx = jnp.arange(0, cfg.num_rays, dtype=jnp.int32).astype(jnp.float32)
-        angles = yaw_ref[pid] * jnp.float32(deg_to_rad_f) + ray_idx * jnp.float32(angle_step_f)
-        dir_xy = (jnp.cos(angles), jnp.sin(angles))
         zero, one, neg_one = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(-1.0)
         inv_range = jnp.float32(inv_max_range_f)
         eff_free = free_ref if cfg.has_free else None
 
-        stand_dist, floor_delta = _trace_multifloor_dda_vec(
-            floor_ref,
-            eff_free,
-            origin_xyz=origin_xyz,
-            dir_xy=dir_xy,
-            grid_origin=grid_origin,
-            body_h=jnp.float32(stand_h_f),
-            cfg=cfg,
-        )
-        if cfg.has_free:
-            crouch_dist, _ = _trace_multifloor_dda_vec(
+        def _run_trace() -> tuple[jax.Array, jax.Array, jax.Array]:
+            origin_xyz = (pos_ref[pid, 0], pos_ref[pid, 1], pos_ref[pid, 2])
+            if cfg.batched_origin:
+                b_idx = pid // cfg.num_agents
+                grid_origin = (orig_ref[b_idx, 0], orig_ref[b_idx, 1])
+            else:
+                grid_origin = (orig_ref[0], orig_ref[1])
+
+            ray_idx = jnp.arange(0, cfg.num_rays, dtype=jnp.int32).astype(jnp.float32)
+            angles = yaw_ref[pid] * jnp.float32(deg_to_rad_f) + ray_idx * jnp.float32(angle_step_f)
+            dir_xy = (jnp.cos(angles), jnp.sin(angles))
+
+            stand_dist, floor_delta = _trace_multifloor_dda_vec(
                 floor_ref,
-                free_ref,
+                eff_free,
                 origin_xyz=origin_xyz,
                 dir_xy=dir_xy,
                 grid_origin=grid_origin,
-                body_h=jnp.float32(crouch_h_f),
+                body_h=jnp.float32(stand_h_f),
                 cfg=cfg,
             )
-            low_cover = jnp.maximum(crouch_dist - stand_dist, zero) * inv_range
-        else:
-            low_cover = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
+            if cfg.has_free:
+                crouch_dist, _ = _trace_multifloor_dda_vec(
+                    floor_ref,
+                    free_ref,
+                    origin_xyz=origin_xyz,
+                    dir_xy=dir_xy,
+                    grid_origin=grid_origin,
+                    body_h=jnp.float32(crouch_h_f),
+                    cfg=cfg,
+                )
+                low_cover = jnp.maximum(crouch_dist - stand_dist, zero) * inv_range
+            else:
+                low_cover = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
 
-        out_dist_ref[pid, :] = jnp.clip(stand_dist * inv_range, zero, one)
-        out_floor_ref[pid, :] = jnp.clip(floor_delta * jnp.float32(inv_floor_scale_f), neg_one, one)
-        out_low_ref[pid, :] = jnp.clip(low_cover, zero, one)
+            return (
+                jnp.clip(stand_dist * inv_range, zero, one),
+                jnp.clip(floor_delta * jnp.float32(inv_floor_scale_f), neg_one, one),
+                jnp.clip(low_cover, zero, one),
+            )
+
+        def _skip_trace() -> tuple[jax.Array, jax.Array, jax.Array]:
+            zeros = jnp.full((cfg.num_rays,), zero, dtype=jnp.float32)
+            return zeros, zeros, zeros
+
+        if cfg.has_alive_mask:
+            out_dist, out_floor, out_low = jax.lax.cond(
+                alive_ref[pid] != jnp.uint8(0),
+                _run_trace,
+                _skip_trace,
+            )
+        else:
+            out_dist, out_floor, out_low = _run_trace()
+
+        out_dist_ref[pid, :] = out_dist
+        out_floor_ref[pid, :] = out_floor
+        out_low_ref[pid, :] = out_low
 
     return kernel
 
@@ -534,22 +580,33 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     eps: float = DEFAULT_SDF_EPS,
     sdf_crouch: jax.Array | None = None,
     free_grid: jax.Array | None = None,
+    alive_mask: jax.Array | None = None,
     interpret: bool = False,
 ) -> jax.Array:
     """Cast yaw-relative ray rings for a batch of agents via a fused Pallas-Triton kernel.
 
     Uses multi-floor 3D grid DDA when ``floor_grid`` is 3D ``(L, W, H)`` (checking step height
     and optional ``free_grid`` headroom at the agent's elevation) and 2D SDF sphere tracing
-    otherwise. Returns ``float32`` array of shape ``(B, A, num_rays, 3)`` with channels
+    otherwise. When ``alive_mask`` (``bool[B, A]``) is provided, dead/inactive agent thread
+    blocks short-circuit immediately and emit zeros without traversing the grid/SDF.
+    Returns ``float32`` array of shape ``(B, A, num_rays, 3)`` with channels
     ``(norm_dist, norm_floor_delta, low_cover)``, matching ``cast_ray_ring_sdf``.
     """
     batch, num_agents = _validate_inputs(pos, yaw, origin_xy, num_rays)
+    if alive_mask is not None and alive_mask.shape != (batch, num_agents):
+        raise ValueError(f"alive_mask must have shape {(batch, num_agents)}, got {alive_mask.shape}")
     if num_rays == 0 or batch == 0 or num_agents == 0:
         return jnp.zeros((batch, num_agents, num_rays, 3), dtype=jnp.float32)
 
     total_agents = batch * num_agents
     orig_f32 = origin_xy.astype(jnp.float32)
     out_spec = jax.ShapeDtypeStruct((total_agents, num_rays), jnp.float32)
+    has_alive_mask = alive_mask is not None
+    alive_u8 = (
+        alive_mask.astype(jnp.uint8).reshape(total_agents)
+        if alive_mask is not None
+        else jnp.ones((1,), dtype=jnp.uint8)
+    )
 
     if floor_grid is not None and floor_grid.ndim == 3:
         floor_3d = floor_grid.astype(jnp.float32)
@@ -571,6 +628,7 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
             cell_size=float(cell_size),
             max_range=float(max_range),
             steps=multifloor_dda_steps(steps, float(max_range), float(cell_size)),
+            has_alive_mask=has_alive_mask,
         )
         norm_dist, norm_floor, norm_low = pl.pallas_call(
             _make_multifloor_kernel(mf_cfg),
@@ -585,6 +643,7 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
             pos.astype(jnp.float32).reshape(total_agents, 3),
             yaw.astype(jnp.float32).reshape(total_agents),
             orig_f32,
+            alive_u8,
         )
         return jnp.stack([norm_dist, norm_floor, norm_low], axis=-1).reshape(batch, num_agents, num_rays, 3)
 
@@ -607,6 +666,7 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
         min_step=float(min_step),
         eps=float(eps),
         long_refine=float(max_range) > LONG_LINE_RANGE,
+        has_alive_mask=has_alive_mask,
     )
     norm_dist, norm_floor, norm_low = pl.pallas_call(
         _make_kernel(cfg),
@@ -622,6 +682,7 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
         pos.astype(jnp.float32).reshape(total_agents, 3),
         yaw.astype(jnp.float32).reshape(total_agents),
         orig_f32,
+        alive_u8,
     )
     return jnp.stack([norm_dist, norm_floor, norm_low], axis=-1).reshape(batch, num_agents, num_rays, 3)
 

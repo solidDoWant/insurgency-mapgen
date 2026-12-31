@@ -275,17 +275,29 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
     reset_policy_state_fn: Callable[[PolicyStateT, jax.Array], PolicyStateT] | None = None,
     policy_kwargs_fn: Callable[[StateT], dict[str, Any]] | None = None,
     unroll: int | bool = 1,
+    obs_dtype: Any | None = None,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     """Collect a fixed-horizon trajectory completely on device using ``jax.lax.scan``.
 
     If ``reset_policy_state_fn`` is provided, it resets recurrent policy hidden state on lanes
-    where ``step_out.reset_mask`` is True. Returns ``(final_carry, trajectory)`` where
-    ``final_carry.obs`` is the post-horizon observation for bootstrapping.
+    where ``step_out.reset_mask`` is True. When ``obs_dtype`` is provided (e.g. ``jnp.bfloat16``),
+    stored trajectory ``obs`` and ``info['final_obs']`` floating leaves are cast to ``obs_dtype``
+    to halve rollout HBM footprint while keeping ``carry.obs``, ``reward``, and ``policy_aux``
+    in their original precision. Returns ``(final_carry, trajectory)`` where ``final_carry.obs``
+    is the post-horizon observation for bootstrapping.
     """
     if horizon < 1:
         raise ValueError(f"horizon must be at least 1, got {horizon}")
 
     step_keys = jax.random.split(key, horizon)
+
+    def _cast_obs_tree(tree: Any) -> Any:
+        if obs_dtype is None:
+            return tree
+        return jax.tree.map(
+            lambda x: x.astype(obs_dtype) if isinstance(x, jax.Array) and jnp.issubdtype(x.dtype, jnp.floating) else x,
+            tree,
+        )
 
     def _scan_body(loop_carry: RolloutCarry, step_key: PRNGKey) -> tuple[RolloutCarry, RolloutBatch]:
         policy_key, env_key = jax.random.split(step_key)
@@ -298,14 +310,18 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
             next_policy_state = reset_policy_state_fn(next_policy_state, step_out.reset_mask)
 
         next_carry = RolloutCarry(env_state=next_env_state, obs=step_out.obs, policy_state=next_policy_state)
+        stored_info = step_out.info
+        if obs_dtype is not None and "final_obs" in stored_info:
+            stored_info = dict(stored_info)
+            stored_info["final_obs"] = _cast_obs_tree(stored_info["final_obs"])
         transition = RolloutBatch(
-            obs=loop_carry.obs,
+            obs=_cast_obs_tree(loop_carry.obs),
             action=action,
             reward=step_out.reward,
             terminated=step_out.terminated,
             truncated=step_out.truncated,
             reset_mask=step_out.reset_mask,
-            info=step_out.info,
+            info=stored_info,
             policy_aux=policy_aux,
         )
         return next_carry, transition
@@ -323,6 +339,7 @@ def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark st
     horizon: int,
     reset_policy_state_fn: Any,
     unroll: int | bool,
+    obs_dtype: Any | None,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     return rollout_scan(
         key,
@@ -334,11 +351,12 @@ def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark st
         horizon=horizon,
         reset_policy_state_fn=reset_policy_state_fn,
         unroll=unroll,
+        obs_dtype=obs_dtype,
     )
 
 
-_JIT_ROLLOUT_DONATED = jax.jit(_rollout_scan_entry, donate_argnums=(1,), static_argnums=(4, 5, 6, 7, 8))
-_JIT_ROLLOUT_KEPT = jax.jit(_rollout_scan_entry, static_argnums=(4, 5, 6, 7, 8))
+_JIT_ROLLOUT_DONATED = jax.jit(_rollout_scan_entry, donate_argnums=(1,), static_argnums=(4, 5, 6, 7, 8, 9))
+_JIT_ROLLOUT_KEPT = jax.jit(_rollout_scan_entry, static_argnums=(4, 5, 6, 7, 8, 9))
 
 
 class _BoundRollout:
@@ -368,12 +386,13 @@ def make_jitted_rollout[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvP
     donate_carry: bool = True,
     reset_policy_state_fn: Callable[[PolicyStateT, jax.Array], PolicyStateT] | None = None,
     unroll: int | bool = 1,
+    obs_dtype: Any | None = None,
 ) -> Callable[[PRNGKey, RolloutCarry, PolicyParamsT, EnvParamsT], tuple[RolloutCarry, RolloutBatch]]:
     """Build a ``jax.jit``-compiled fixed-horizon rollout with optional ``donate_argnums`` carry reuse."""
     if horizon < 1:
         raise ValueError(f"horizon must be at least 1, got {horizon}")
     compiled = _JIT_ROLLOUT_DONATED if donate_carry else _JIT_ROLLOUT_KEPT
-    return _BoundRollout(compiled, step_fn, policy_fn, horizon, reset_policy_state_fn, unroll)
+    return _BoundRollout(compiled, step_fn, policy_fn, horizon, reset_policy_state_fn, unroll, obs_dtype)
 
 
 class GridParams(NamedTuple):

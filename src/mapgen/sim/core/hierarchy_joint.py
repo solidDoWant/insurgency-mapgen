@@ -1889,6 +1889,7 @@ def make_joint_level1_train_step_with_params(
                 n_att=n_att,
                 policy_batch=policy_batch,
             ),
+            obs_dtype=jnp.bfloat16 if rl_cfg.use_bf16 else None,
         )
 
         # --- L1 PPO Update ---

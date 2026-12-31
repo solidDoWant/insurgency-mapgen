@@ -681,3 +681,109 @@ def test_multifloor_kernel_jaxpr_satisfies_triton_lowering_invariants() -> None:
     assert not has_f64
     assert non_pow2 == []
     assert sorted(seen_prims - supported) == []
+
+
+def test_alive_mask_early_out_bit_exact_for_living_agents_and_triton_invariants() -> None:
+    """Dead agents return exact zeros while living agents are bit-identical across 2D SDF and 3D multifloor kernels."""
+    cell_size = 8.0
+    sdf_stand, floors, free, _ = _build_multifloor_wall_scene(width=53, height=29, cell_size=cell_size)
+    origin = jnp.asarray([0.0, 0.0], dtype=jnp.float32)
+    pos = jnp.asarray(
+        [
+            [[100.0, 80.0, 50.0], [160.0, 96.0, 50.0], [220.0, 112.0, 50.0], [140.0, 140.0, 50.0]],
+            [[120.0, 88.0, 50.0], [180.0, 104.0, 50.0], [240.0, 120.0, 50.0], [150.0, 150.0, 50.0]],
+        ],
+        dtype=jnp.float32,
+    )
+    yaw = jnp.asarray([[0.0, 45.0, 90.0, 180.0], [-45.0, 15.0, 135.0, -90.0]], dtype=jnp.float32)
+    alive_mask = jnp.asarray([[True, False, True, False], [False, True, False, True]], dtype=jnp.bool_)
+
+    # 1. 2D SDF kernel: bit-exact parity for living agents, exact zeros for dead agents.
+    ref_2d = cast_ray_ring_pallas(
+        sdf_stand,
+        floors[0],
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=16,
+        interpret=True,
+    )
+    masked_2d = cast_ray_ring_pallas(
+        sdf_stand,
+        floors[0],
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=16,
+        alive_mask=alive_mask,
+        interpret=True,
+    )
+    alive_np = np.asarray(alive_mask)
+    np.testing.assert_array_equal(np.asarray(masked_2d)[alive_np], np.asarray(ref_2d)[alive_np])
+    np.testing.assert_array_equal(np.asarray(masked_2d)[~alive_np], 0.0)
+
+    # 2. 3D multifloor kernel: bit-exact parity for living agents, exact zeros for dead agents.
+    ref_3d = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=16,
+        free_grid=free,
+        interpret=True,
+    )
+    masked_3d = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=16,
+        free_grid=free,
+        alive_mask=alive_mask,
+        interpret=True,
+    )
+    np.testing.assert_array_equal(np.asarray(masked_3d)[alive_np], np.asarray(ref_3d)[alive_np])
+    np.testing.assert_array_equal(np.asarray(masked_3d)[~alive_np], 0.0)
+
+    # 3. Verify Triton lowering invariants with alive_mask enabled on both 2D and 3D kernels.
+    supported = {str(key) for key in triton_lowering.triton_lowering_rules}
+    for floor_arg, free_arg in ((floors[0], None), (floors, free)):
+        outer = jax.make_jaxpr(
+            lambda s, fl, o, p, y, a, _fr=free_arg: cast_ray_ring_pallas(
+                s,
+                fl,
+                o,
+                cell_size,
+                p,
+                y,
+                num_rays=32,
+                free_grid=_fr,
+                alive_mask=a,
+                interpret=False,
+            )
+        )(sdf_stand, floor_arg, origin, pos, yaw, alive_mask)
+        pallas_eqns = [eqn for eqn in outer.jaxpr.eqns if eqn.primitive.name == "pallas_call"]
+        assert len(pallas_eqns) == 1
+        seen_prims: set[str] = set()
+
+        def _collect(jaxpr: Any, _seen: set[str] = seen_prims) -> None:
+            for eqn in jaxpr.eqns:
+                _seen.add(eqn.primitive.name)
+                for param in eqn.params.values():
+                    if hasattr(param, "jaxpr"):
+                        _collect(param.jaxpr, _seen)
+                    elif hasattr(param, "eqns"):
+                        _collect(param, _seen)
+                    elif isinstance(param, tuple):
+                        for item in param:
+                            if hasattr(item, "jaxpr"):
+                                _collect(item.jaxpr, _seen)
+
+        _collect(pallas_eqns[0].params["jaxpr"])
+        assert sorted(seen_prims - supported) == []

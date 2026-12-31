@@ -166,6 +166,21 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
             row["pitch_stop_prob"],
         ] == pytest.approx([occ, off_axis, low_ammo, long_range, pitch_stop])
     assert curriculum[1]["randomize_initial_state"] is True
+    assert curriculum[0]["train_num_agents"] == 2
+    assert (
+        curriculum[0]["enable_doors"],
+        curriculum[0]["enable_pickups"],
+        curriculum[0]["enable_objectives"],
+        curriculum[0]["enable_explosives"],
+    ) == (False, False, False, False)
+    for row in curriculum[1:]:
+        assert row["train_num_agents"] is None
+        assert (
+            row["enable_doors"],
+            row["enable_pickups"],
+            row["enable_objectives"],
+            row["enable_explosives"],
+        ) == (True, True, True, True)
 
     # Disabling the curriculum and overriding obs_min_std works cleanly.
     rc_off, plan_off, stderr_off = _run_cli(
@@ -2053,3 +2068,71 @@ def test_lower_checkpoint_motor_gates_l1_speed_floor(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match=r"no_vis_median_speed_u_s=66\.0 < 70\.0"):
         common.check_lower_checkpoint_motor_gates(l1_snap, label="--l1-checkpoint")
+
+
+def test_train_l0_pass1_fast_1v1_mode_and_pass2_checkpoint_handoff(tmp_path: Path) -> None:
+    """Pass 1 (num_agents=2, dead-weight subsystems disabled) hands off cleanly to Pass 2 (num_agents=10, full)."""
+    train_l0 = _load_script_module("train_l0")
+    common = _load_script_module("_common")
+
+    base_spec = runner_mod.default_training_map_spec(num_agents=16, num_rays=32)
+    stage0 = dataclasses.replace(train_l0.curriculum_pass_for_index(0), horizon=4)
+    stage1 = dataclasses.replace(train_l0.curriculum_pass_for_index(1), horizon=4)
+
+    specs_p1, n_p1 = train_l0._configure_map_specs_for_stage([base_spec], stage0, 10)
+    specs_p2, n_p2 = train_l0._configure_map_specs_for_stage([base_spec], stage1, 10)
+    assert n_p1 == 2
+    assert n_p2 == 10
+    assert specs_p1[0].config.caps.agents == 2
+    assert (
+        specs_p1[0].config.enable_doors,
+        specs_p1[0].config.enable_pickups,
+        specs_p1[0].config.enable_objectives,
+        specs_p1[0].config.enable_explosives,
+    ) == (False, False, False, False)
+    assert specs_p2[0].config.caps.agents == 10
+    assert (
+        specs_p2[0].config.enable_doors,
+        specs_p2[0].config.enable_pickups,
+        specs_p2[0].config.enable_objectives,
+        specs_p2[0].config.enable_explosives,
+    ) == (True, True, True, True)
+    assert l0_obs_dim(specs_p1[0].config.caps) == l0_obs_dim(specs_p2[0].config.caps)
+
+    out_dir = tmp_path / "l0_p1_to_p2_handoff"
+    cfg_p1 = common.build_core_train_config(
+        iterations=1,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        learning_rate=stage0.learning_rate,
+        clip_eps=stage0.clip_eps,
+        ent_coef=stage0.ent_coef,
+        use_bf16=True,
+        num_agents=n_p1,
+        num_rays=32,
+        max_ticks=stage0.max_ticks,
+        seed=21,
+        pickup_order_prob=0.15,
+        include_l1_directive=True,
+        directive_renew_ticks=60,
+    )
+    res_p1 = train_l0._train_l0_curriculum_pass(specs_p1, out_dir, cfg_p1, stage0)
+    assert res_p1.steps_completed == 1
+    assert res_p1.checkpoint_path is not None
+
+    cfg_p2 = dataclasses.replace(
+        cfg_p1,
+        learning_rate=stage1.learning_rate,
+        clip_eps=stage1.clip_eps,
+        ent_coef=stage1.ent_coef,
+        num_agents=n_p2,
+        max_ticks=stage1.max_ticks,
+        seed=22,
+        resume_from=res_p1.checkpoint_path,
+    )
+    res_p2 = train_l0._train_l0_curriculum_pass(specs_p2, out_dir, cfg_p2, stage1)
+    assert res_p2.steps_completed == 2
+    assert all(bool(np.isfinite(float(v))) for v in res_p2.final_metrics.values())

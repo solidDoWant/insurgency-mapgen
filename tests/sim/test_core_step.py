@@ -604,3 +604,32 @@ def test_sim_step_prone_fire_key_stand_up_and_freeze() -> None:
     assert int(nxt.agents.stance[0, 3]) == STANCE_PRONE
     assert float(jnp.linalg.norm(nxt.agents.vel[0, 3, :2])) > 0.0
     assert float(nxt.agents.pos[0, 3, 0]) > float(start_x[3])
+
+
+def test_sim_step_subsystem_disable_flags_trace_cleanly() -> None:
+    """Disabling doors/pickups/objectives/explosives on SimConfig traces cleanly under jit with finite outputs."""
+    caps = BucketCaps(agents=2, rays=16)
+    config = SimConfig(
+        dt=0.1,
+        caps=caps,
+        enable_doors=False,
+        enable_pickups=False,
+        enable_objectives=False,
+        enable_explosives=False,
+    )
+    tables = _make_tables(caps)
+    rules = ObjectiveRules(num_stages=1, capture_time=10.0, counterattack_disable=True, round_time_ticks=100)
+    state, _ = sim_reset(jax.random.PRNGKey(80), tables, config, batch_size=2, rules=rules)
+    act = idle_sim_action(2, 2)
+
+    jitted_step = jax.jit(lambda k, s, a: sim_step(k, s, a, tables, config, rules=rules, max_ticks=100))
+    nxt, out = jitted_step(jax.random.PRNGKey(81), state, act)
+
+    assert np.all(np.asarray(nxt.tick) == 1)
+    assert bool(jnp.all(jnp.isfinite(out.obs)))
+    assert not bool(jnp.any(out.info["stage_captured"]))
+    assert "pickup_ordered" not in out.info
+    np.testing.assert_array_equal(np.asarray(nxt.world.door_open), np.asarray(state.world.door_open))
+    np.testing.assert_array_equal(
+        np.asarray(nxt.objectives.capture_progress), np.asarray(state.objectives.capture_progress)
+    )
