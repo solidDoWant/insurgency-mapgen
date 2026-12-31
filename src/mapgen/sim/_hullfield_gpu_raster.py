@@ -63,30 +63,30 @@ from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK, _pallas_triton_available
 _MESH_PAD_LADDER: Final[tuple[int, ...]] = (4096, 16384, 65536, 262144, 1048576)
 # Active (box, tri) compaction ladder for vertical rasterizer.
 _BT_PAD_LADDER: Final[tuple[int, ...]] = (4096, 16384, 65536, 262144, 524288)
-# Coupled (active_bf, total_cuts) ladder for batched GPU `_thin_walls`.
+# Coupled (active_bf, total_cuts) ladder for batched GPU `_thin_walls` (capped at <= 1 << 20 cuts).
 _THIN_CUT_LADDER: Final[tuple[tuple[int, int], ...]] = (
     (4096, 16384),
     (16384, 65536),
     (65536, 262144),
+    (131072, 524288),
     (262144, 1048576),
-    (524288, 4194304),
 )
-# Power-of-four ladder for thin-wall pair expansion.
-_THIN_PAIR_LADDER: Final[tuple[int, ...]] = (4096, 16384, 65536, 262144, 1048576, 4194304)
-# Coupled (active_bs, total_pairs) ladder for batched GPU `_upright_walls`.
+# Ladder for thin-wall pair expansion (capped at <= 1 << 20 pairs).
+_THIN_PAIR_LADDER: Final[tuple[int, ...]] = (4096, 16384, 65536, 262144, 524288, 1048576)
+# Coupled (active_bs, total_pairs) ladder for batched GPU `_upright_walls` (capped at <= 1 << 20 pairs).
 _SHEET_PAIR_LADDER: Final[tuple[tuple[int, int], ...]] = (
     (4096, 16384),
     (16384, 65536),
     (65536, 262144),
+    (131072, 524288),
     (262144, 1048576),
-    (524288, 4194304),
 )
 # Box chunk size for GPU filtering (only 1 for single-box calls or 16 for batched calls).
 _GPU_BOX_CHUNK: Final[int] = 16
-# Maximum cuts per thin-wall expansion chunk to keep VRAM bounded.
-_MAX_GPU_THIN_CUTS: Final[int] = 1 << 22
-# Maximum sheet-cell pairs per upright-wall expansion chunk.
-_MAX_GPU_SHEET_PAIRS: Final[int] = 1 << 22
+# Maximum cuts per thin-wall expansion chunk to keep VRAM bounded (<= 1M elements per launch).
+_MAX_GPU_THIN_CUTS: Final[int] = 1 << 20
+# Maximum sheet-cell pairs per upright-wall expansion chunk (<= 1M elements per launch).
+_MAX_GPU_SHEET_PAIRS: Final[int] = 1 << 20
 # Conservative barycentric tolerance in float32 (shared-edge double hits are deduplicated by `_repeats`).
 _VRAM_BARY_EPS: Final[float] = 1e-6
 _VRAM_THIN_EPS: Final[float] = 1e-5
@@ -263,9 +263,10 @@ def get_gpu_non_wall_mesh(triangles: MeshTriangles, cell: float, *, interpret: b
     """Get or upload the static once-per-(MeshTriangles, cell) non-wall triangle cache in GPU VRAM."""
     cell_f = float(cell)
     key = ("nw", cell_f, interpret)
-    cached: _GpuNonWallMesh | None = triangles._gpu_cache.get(key)
-    if cached is not None:
-        return cached
+    with JAX_DEVICE_LOCK:
+        cached: _GpuNonWallMesh | None = triangles._gpu_cache.get(key)
+        if cached is not None:
+            return cached
 
     nw_ids, nw_nz, nw_lo, nw_hi = _non_wall_index(triangles)
     if len(nw_ids) > 0:
@@ -283,9 +284,13 @@ def get_gpu_non_wall_mesh(triangles: MeshTriangles, cell: float, *, interpret: b
     count = len(ok_idx)
     m_pad = _select_1d_cap(max(count, 1), _MESH_PAD_LADDER, small=256 if interpret else None)
     if count == 0:
-        res = _empty_gpu_non_wall_mesh(m_pad, cell_f)
-        triangles._gpu_cache[key] = res
-        return res
+        with JAX_DEVICE_LOCK:
+            cached = triangles._gpu_cache.get(key)
+            if cached is not None:
+                return cached
+            res = _empty_gpu_non_wall_mesh(m_pad, cell_f)
+            triangles._gpu_cache[key] = res
+            return res
 
     ids_ok, nz_ok, lo_ok, hi_ok = nw_ids[ok_idx], nw_nz[ok_idx], nw_lo[ok_idx], nw_hi[ok_idx]
     a_ok, b_ok, c_ok = a[ok_idx], b[ok_idx], c[ok_idx]
@@ -334,18 +339,22 @@ def get_gpu_non_wall_mesh(triangles: MeshTriangles, cell: float, *, interpret: b
         _pad_1d(ok_idx.astype(np.int32), m_pad, 0),
     )
     with JAX_DEVICE_LOCK:
+        cached = triangles._gpu_cache.get(key)
+        if cached is not None:
+            return cached
         dev = jax.device_put(host_arrays)
-    res = _GpuNonWallMesh(count, m_pad, cell_f, *dev)
-    triangles._gpu_cache[key] = res
+        res = _GpuNonWallMesh(count, m_pad, cell_f, *dev)
+        triangles._gpu_cache[key] = res
     return res
 
 
 def get_gpu_upright_faces(triangles: MeshTriangles, *, interpret: bool = False) -> _GpuUprightFaces:
     """Get or upload the static once-per-MeshTriangles upright faces cache in GPU VRAM for `_thin_walls`."""
     key = ("upright_faces", interpret)
-    cached: _GpuUprightFaces | None = triangles._gpu_cache.get(key)
-    if cached is not None:
-        return cached
+    with JAX_DEVICE_LOCK:
+        cached: _GpuUprightFaces | None = triangles._gpu_cache.get(key)
+        if cached is not None:
+            return cached
 
     faces = triangles.upright
     count = len(faces.ids)
@@ -355,10 +364,13 @@ def get_gpu_upright_faces(triangles: MeshTriangles, *, interpret: bool = False) 
         z_u = np.zeros(u_pad, np.uint8)
         z_v = np.zeros((u_pad, 3), np.float32)
         with JAX_DEVICE_LOCK:
+            cached = triangles._gpu_cache.get(key)
+            if cached is not None:
+                return cached
             zf_d, zu_d, zv_d = jax.device_put((z_f, z_u, z_v))
-        res = _GpuUprightFaces(0, u_pad, zf_d, zf_d, zf_d, zf_d, zu_d, zu_d, zv_d, zv_d, zv_d, zv_d, zv_d)
-        triangles._gpu_cache[key] = res
-        return res
+            res = _GpuUprightFaces(0, u_pad, zf_d, zf_d, zf_d, zf_d, zu_d, zu_d, zv_d, zv_d, zv_d, zv_d, zv_d)
+            triangles._gpu_cache[key] = res
+            return res
 
     tri = triangles.tri[faces.ids]
     normal = faces.normal
@@ -387,9 +399,12 @@ def get_gpu_upright_faces(triangles: MeshTriangles, *, interpret: bool = False) 
         _pad_v3(vz),
     )
     with JAX_DEVICE_LOCK:
+        cached = triangles._gpu_cache.get(key)
+        if cached is not None:
+            return cached
         dev = jax.device_put(host_arrays)
-    res = _GpuUprightFaces(count, u_pad, *dev)
-    triangles._gpu_cache[key] = res
+        res = _GpuUprightFaces(count, u_pad, *dev)
+        triangles._gpu_cache[key] = res
     return res
 
 
@@ -397,9 +412,10 @@ def get_gpu_upright_sheets(triangles: MeshTriangles, cell: float, *, interpret: 
     """Get or upload the static once-per-(MeshTriangles, cell) upright displacement sheets in GPU VRAM."""
     cell_f = float(cell)
     key = ("upright_sheets", cell_f, interpret)
-    cached: _GpuUprightSheets | None = triangles._gpu_cache.get(key)
-    if cached is not None:
-        return cached
+    with JAX_DEVICE_LOCK:
+        cached: _GpuUprightSheets | None = triangles._gpu_cache.get(key)
+        if cached is not None:
+            return cached
 
     u_ids, u_lo, u_hi = _upright_sheet_index(triangles, cell_f)
     count = len(u_ids)
@@ -410,10 +426,13 @@ def get_gpu_upright_sheets(triangles: MeshTriangles, cell: float, *, interpret: 
         z_u = np.zeros(s_pad, np.uint8)
         z_v = np.zeros((s_pad, 3), np.float32)
         with JAX_DEVICE_LOCK:
+            cached = triangles._gpu_cache.get(key)
+            if cached is not None:
+                return cached
             zf_d, zi_d, zu_d, zv_d = jax.device_put((z_f, z_i, z_u, z_v))
-        res = _GpuUprightSheets(0, s_pad, cell_f, zu_d, zf_d, zf_d, zf_d, zf_d, zi_d, zv_d, zv_d, zv_d, zv_d, zv_d)
-        triangles._gpu_cache[key] = res
-        return res
+            res = _GpuUprightSheets(0, s_pad, cell_f, zu_d, zf_d, zf_d, zf_d, zf_d, zi_d, zv_d, zv_d, zv_d, zv_d, zv_d)
+            triangles._gpu_cache[key] = res
+            return res
 
     tri = triangles.tri[u_ids]
     vx_hi, vx_lo = _split_f64_to_f32_pair(tri[:, :, 0])
@@ -438,9 +457,12 @@ def get_gpu_upright_sheets(triangles: MeshTriangles, cell: float, *, interpret: 
         _pad_v3(vz),
     )
     with JAX_DEVICE_LOCK:
+        cached = triangles._gpu_cache.get(key)
+        if cached is not None:
+            return cached
         dev = jax.device_put(host_arrays)
-    res = _GpuUprightSheets(count, s_pad, cell_f, *dev)
-    triangles._gpu_cache[key] = res
+        res = _GpuUprightSheets(count, s_pad, cell_f, *dev)
+        triangles._gpu_cache[key] = res
     return res
 
 
@@ -1387,6 +1409,10 @@ def thin_walls_batch_gpu_vram(
                 tot_pairs = int(tot_p_d)
                 if tot_pairs == 0:
                     continue
+                if tot_pairs > _MAX_GPU_THIN_CUTS:
+                    del chunks[chunk_mark:]
+                    chunks.extend(_thin_walls_cpu_fallback_to_device(triangles, chunk_specs, cell))
+                    break
                 p_cap = _select_1d_cap(tot_pairs, _THIN_PAIR_LADDER, small=1024 if interpret else None)
                 nk_d, o_ray, o_other, o_low, o_high = _expand_thin_pairs_gpu(
                     p_cnt,
