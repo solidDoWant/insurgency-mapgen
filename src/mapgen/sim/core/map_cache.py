@@ -34,6 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.atomic import write_text_atomic
+from mapgen.sim.builderhash import running_builder
 from mapgen.sim.core.ballistics import BallisticsTables, LauncherTables
 from mapgen.sim.core.bvh import SightBVH
 from mapgen.sim.core.explosives import ExplosivesTables
@@ -51,7 +52,14 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimStaticTables,
 )
-from mapgen.sim.map import SimMap, read_sim_map
+from mapgen.sim.map import (
+    SCHEMA_VERSION as SIMMAP_SCHEMA_VERSION,
+)
+from mapgen.sim.map import (
+    SimMap,
+    read_sim_map,
+    source_stamp_path,
+)
 
 MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 12
 MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
@@ -164,8 +172,26 @@ def _source_map_stem(map_path: Path) -> str:
     return map_path.stem
 
 
+def _read_source_stamp(map_path: Path) -> dict[str, Any] | None:
+    """Read the sibling ``.simmap.simsrc.json`` builder stamp when present."""
+    stamp_path = source_stamp_path(map_path)
+    if not stamp_path.is_file():
+        return None
+    try:
+        raw = stamp_path.read_bytes()
+    except OSError:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {"raw_sha256": hashlib.sha256(raw).hexdigest()}
+    if isinstance(doc, dict):
+        return doc
+    return {"raw_sha256": hashlib.sha256(raw).hexdigest()}
+
+
 def _collect_source_fingerprint(map_path: Path) -> dict[str, Any]:
-    """Collect path, mtime_ns, and size for ``map_path`` and any sibling sidecars."""
+    """Collect path, mtime_ns, size, source stamp, and sibling sidecars for ``map_path``."""
     resolved = map_path.resolve()
     st = resolved.stat()
     stem = _source_map_stem(resolved)
@@ -185,6 +211,7 @@ def _collect_source_fingerprint(map_path: Path) -> dict[str, Any]:
         "source_path": str(resolved),
         "source_mtime_ns": int(st.st_mtime_ns),
         "source_size": int(st.st_size),
+        "source_stamp": _read_source_stamp(resolved),
         "sidecars": sidecars,
     }
 
@@ -200,6 +227,8 @@ def map_spec_cache_key(
     """Compute a deterministic SHA-256 cache key for a source ``*.simmap.json`` and build caps."""
     key_doc = {
         "schema_version": MAPSPEC_CACHE_SCHEMA_VERSION,
+        "simmap_schema_version": int(SIMMAP_SCHEMA_VERSION),
+        "builder_hash": running_builder(),
         "source": _collect_source_fingerprint(map_path),
         "num_agents": int(num_agents),
         "num_rays": int(num_rays),
