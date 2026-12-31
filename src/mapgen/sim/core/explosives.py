@@ -24,7 +24,7 @@ from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.core.ballistics import _eye_positions, agent_eye_heights
 from mapgen.sim.core.bvh import bvh_segments_blocked
 from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq
-from mapgen.sim.core.movement import MAX_STEP_UP
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_STEP_UP
 from mapgen.sim.core.state import (
     STANCE_PRONE,
     TEAM_INSURGENT,
@@ -716,6 +716,16 @@ def _apply_rocket_wobble(
     return jnp.where(mask[..., None], perturbed_vel, vel).astype(jnp.float32)
 
 
+def _is_prone_crawling(agents: AgentState) -> jax.Array:
+    """Return ``bool[B, A]`` when an agent is prone and crawling (moving or crawl-lowered)."""
+    horiz_speed_sq = jnp.sum(jnp.square(agents.vel[..., :2].astype(jnp.float32)), axis=-1)
+    return (agents.stance == jnp.int8(STANCE_PRONE)) & (
+        (agents.motor.crawl_time >= jnp.float32(CRAWL_LOWER_SECONDS))
+        | (agents.motor.weapon_ready_timer > jnp.float32(0.0))
+        | (horiz_speed_sq > jnp.float32(1.0))
+    )
+
+
 def _resolve_cook_and_throw_state(
     world: WorldDynamicState,
     agents: AgentState,
@@ -748,7 +758,13 @@ def _resolve_cook_and_throw_state(
         has_stock = jnp.take_along_axis(valid_ord, safe_kind[..., None], axis=-1)[..., 0]
     not_busy = agents.throw_busy_timer <= jnp.float32(0.0)
     cannot_throw = (
-        (agents.motor.sprint_time > jnp.float32(0.0)) | (agents.motor.slide_ticks > jnp.int16(0)) | agents.on_ladder
+        (agents.motor.sprint_time > jnp.float32(0.0))
+        | (agents.motor.slide_ticks > jnp.int16(0))
+        | agents.on_ladder
+        | (
+            _is_prone_crawling(agents)
+            & ((action.throw_kind == jnp.int8(ORD_GL_40MM)) | (action.throw_kind == jnp.int8(ORD_GL_40MM_SMOKE)))
+        )
     )
     alive_now = agents.active_mask & agents.alive
     was_cooking = (

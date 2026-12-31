@@ -112,9 +112,10 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
 }
 
 # Negative pre-tanh/logit bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
-# deploy_ordered_utility=12, throw_underhand=13) so untrained policies do not spam triggers at tick 0.
+# deploy_ordered_utility=12, throw_underhand=13, switch_slot=14) so untrained policies default
+# to their loaded primary weapon and do not spam triggers at tick 0.
 ACTION_RELOAD_INDEX: Final[int] = 10
-_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13})
+_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13, 14})
 _L1_RARE_UTILITY_CHANNELS: Final[frozenset[int]] = frozenset(range(5, L1_ACTION_DIM))
 _RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
 

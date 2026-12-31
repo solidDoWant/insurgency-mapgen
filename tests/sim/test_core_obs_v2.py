@@ -139,7 +139,7 @@ def test_obs_layout_constants_and_width() -> None:
 
     bias = default_flat_action_init_bias()
     assert len(bias) == FLAT_ACTION_DIM
-    assert bias[14] == 0.0
+    assert bias[14] == -1.5
     assert bias[15] == 0.0
 
 

@@ -221,9 +221,15 @@ def _finalize_hier_team_step_out(
     reset_key: PRNGKey,
     reset_fn: ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
     params: SimStaticTables,
+    utility_fulfilled: jax.Array | None = None,
 ) -> tuple[HierarchicalEnvState, StepOut]:
     """Flatten hierarchical full-team stride outputs to ``B * N_att`` lanes with optional auto-reset."""
     policy_batch = resolved_batch * n_att
+    resolved_fulfilled = (
+        jnp.zeros(final_carry.state.agents.alive.shape, dtype=jnp.bool_)
+        if utility_fulfilled is None
+        else utility_fulfilled.astype(jnp.bool_)
+    )
     post_hier = HierarchicalEnvState(
         sim_state=final_carry.state,
         lower_hidden=final_carry.lower_hidden,
@@ -231,6 +237,7 @@ def _finalize_hier_team_step_out(
         active_orders=active_orders,
         last_lower_action=final_carry.last_lower_action,
         active_directive=final_carry.active_directive,
+        utility_fulfilled=resolved_fulfilled,
     )
     final_obs_flat = final_carry.final_obs.reshape((policy_batch, step_obs_dim))
     reward_flat = final_carry.reward.reshape((policy_batch,))
@@ -356,6 +363,7 @@ def _build_l1_reset_state_and_obs(
         active_orders=orders,
         last_lower_action=jnp.zeros((resolved_batch, num_agents, L1_ACTION_DIM), dtype=jnp.float32),
         active_directive=empty_l1_directive(resolved_batch, num_agents),
+        utility_fulfilled=jnp.zeros((resolved_batch, num_agents), dtype=jnp.bool_),
     )
     return hier_state, obs
 
@@ -807,6 +815,7 @@ def make_level1_hierarchical_env(
             active_orders=next_orders,
             last_lower_action=final_carry.last_lower_action,
             active_directive=final_carry.active_directive,
+            utility_fulfilled=jnp.zeros(final_carry.state.agents.alive.shape, dtype=jnp.bool_),
         )
         base_info: dict[str, Any] = {
             "outcome": final_carry.state.objectives.outcome,
