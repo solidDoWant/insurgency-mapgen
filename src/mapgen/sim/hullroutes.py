@@ -51,6 +51,7 @@ from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
 from mapgen.sim.mapparts import in_parts
 from mapgen.sim.startup import Ticker
+from mapgen.sim.xlaflags import EXPORT_AUTOTUNE_FLAG, ensure_xla_flag
 from mapgen.workerpool import trim_heap, worker_pool
 
 jaxcache.configure()
@@ -1816,6 +1817,7 @@ def _worker_environment(
         settings["XLA_PYTHON_CLIENT_MEM_FRACTION"] = f"{min(1.0, worker_bytes / device):.4f}"
         if "TF_GPU_ALLOCATOR" not in os.environ:
             settings["TF_GPU_ALLOCATOR"] = "cuda_malloc_async"
+        settings["XLA_FLAGS"] = ensure_xla_flag(settings["XLA_FLAGS"], EXPORT_AUTOTUNE_FLAG)
     saved = {key: os.environ.get(key) for key in settings}
     os.environ.update(settings)
     try:

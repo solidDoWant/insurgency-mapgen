@@ -16,6 +16,8 @@ GPU_FLAG = "--xla_gpu_force_compilation_parallelism"
 CPU_FLAG = "--xla_cpu_parallel_codegen_split_count"
 COMMAND_BUFFER_FLAG = "--xla_gpu_enable_command_buffer"
 COMMAND_BUFFER_KINDS = "FUSION,CUBLAS,CUSTOM_CALL,WHILE,CONDITIONAL"
+AUTOTUNE_LEVEL_FLAG = "--xla_gpu_autotune_level"
+EXPORT_AUTOTUNE_FLAG = f"{AUTOTUNE_LEVEL_FLAG}=0"
 # The NVIDIA driver's control device on Linux, and the GPU device that WSL2 gives instead (it has no
 # /dev/nvidia*; its libcuda lives in /usr/lib/wsl/lib). A device check works on both and needs no JAX call.
 GPU_DEVICES = (Path("/dev/nvidiactl"), Path("/dev/dxg"))
@@ -104,4 +106,25 @@ def set_command_buffers(environ: MutableMapping[str, str] | None = None, gpu: bo
     value = command_buffer_flags(env.get("XLA_FLAGS", ""), gpu_backend(env) if gpu is None else gpu)
     if value or "XLA_FLAGS" in env:
         env["XLA_FLAGS"] = value
+    return value
+
+
+def ensure_xla_flag(existing: str, flag: str) -> str:
+    """`existing` XLA flags plus `flag` when that flag name is not already set."""
+    name = flag.split("=", 1)[0]
+    flags = existing.split()
+    if not any(f == name or f.startswith(name + "=") for f in flags):
+        flags.append(flag)
+    return " ".join(flags)
+
+
+def default_export_xla_flags(environ: MutableMapping[str, str] | None = None) -> str:
+    """Default ``--xla_gpu_autotune_level=0`` in ``XLA_FLAGS`` for map exports without overriding an explicit setting.
+
+    Hot export kernels are hand-tuned Pallas-Triton kernels; skipping XLA's per-fusion GPU autotuner avoids
+    cold-cache compile overhead without touching RL training runs.
+    """
+    env = os.environ if environ is None else environ
+    value = ensure_xla_flag(env.get("XLA_FLAGS", ""), EXPORT_AUTOTUNE_FLAG)
+    env["XLA_FLAGS"] = value
     return value
