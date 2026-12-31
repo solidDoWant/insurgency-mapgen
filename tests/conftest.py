@@ -371,6 +371,11 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     terminalreporter.write_line(jax_cache_summary(Path(directory), limit))
     if any(_jax_compiles.values()):
         terminalreporter.write_line(jax_compile_summary(_jax_compiles))
+    jaxcache_mod = sys.modules.get("mapgen.sim.jaxcache")
+    if jaxcache_mod is not None:
+        s3_line = jaxcache_mod.s3_cache_summary()
+        if s3_line is not None:
+            terminalreporter.write_line(s3_line)
 
 
 # JAX's compile counts in this process, summed with every xdist worker's on the controller. A stage whose
