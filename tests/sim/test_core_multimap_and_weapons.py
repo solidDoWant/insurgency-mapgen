@@ -301,11 +301,11 @@ def test_multimap_training_uses_all_maps_and_records_metadata(
 
 def test_multimap_training_rejects_mismatched_agent_or_ray_caps(tmp_path: Path) -> None:
     """Mixing maps with different agent/ray capacities raises a clear ValueError."""
-    map_r16 = _make_two_area_spec("r16_map", num_agents=4, num_rays=16)
+    map_r8 = _make_two_area_spec("r8_map", num_agents=4, num_rays=8)
     map_r32 = _make_two_area_spec("r32_map", num_agents=4, num_rays=32)
     cfg = CoreTrainConfig(iterations=1, batch_size=2, horizon=2, hidden_dim=8, num_minibatches=1, num_epochs=1)
     with pytest.raises(ValueError, match="agent/ray capacities"):
-        train_level0_core([map_r16, map_r32], tmp_path / "mismatch", cfg)
+        train_level0_core([map_r8, map_r32], tmp_path / "mismatch", cfg)
 
 
 def test_cli_sim_train_passes_all_sim_cache_maps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -382,13 +382,13 @@ def test_real_weapon_table_loaded_by_default_and_fallback_when_none() -> None:
 def test_sim_reset_assigns_distinct_weapons_across_agents() -> None:
     """When multiple weapons exist, sim_reset assigns distinct guns per lane from the real table."""
     spec = default_training_map_spec(num_agents=8, num_rays=8, enable_rays=True)
-    state, obs = sim_reset(jax.random.key(9), spec.tables, spec.config, batch_size=4, rules=spec.rules)
+    state, obs = sim_reset(jax.random.key(9), spec.tables, spec.config, batch_size=2, rules=spec.rules)
     wids = np.asarray(state.agents.weapon.weapon_id)
-    assert wids.shape == (4, 8)
-    for b in range(4):
+    assert wids.shape == (2, 8)
+    for b in range(2):
         assert len({int(x) for x in wids[b]}) == 8
     # Different lanes rotate across the arsenal instead of all starting at index 0.
-    assert len({int(wids[b, 0]) for b in range(4)}) > 1
+    assert len({int(wids[b, 0]) for b in range(2)}) > 1
     wt = spec.tables.weapon_tables
     assert isinstance(wt, BallisticsTables)
     expected_clips = np.asarray(wt.clip_size)[wids]

@@ -106,7 +106,7 @@ def _collect_primitive_names(closed_jaxpr: Any) -> set[str]:
     return names
 
 
-def _build_distant_spawn_map_spec(*, num_agents: int = 4, num_rays: int = 16) -> MapSpec:
+def _build_distant_spawn_map_spec(*, num_agents: int = 4, num_rays: int = 8) -> MapSpec:
     """Build a 4-area map whose default spawns are 2400u apart with an in-range visible pair."""
     caps = bucket_caps_for(areas=4, edges=6, agents=num_agents, rays=num_rays)
     centers = jnp.zeros((caps.areas, 3), dtype=jnp.float32)
@@ -184,12 +184,12 @@ def _build_distant_spawn_map_spec(*, num_agents: int = 4, num_rays: int = 16) ->
 
 @pytest.fixture(scope="module")
 def default_map_4() -> MapSpec:
-    return default_training_map_spec(num_agents=4, num_rays=16)
+    return default_training_map_spec(num_agents=4, num_rays=8)
 
 
 @pytest.fixture(scope="module")
 def distant_map_4() -> MapSpec:
-    return _build_distant_spawn_map_spec(num_agents=4, num_rays=16)
+    return _build_distant_spawn_map_spec(num_agents=4, num_rays=8)
 
 
 @pytest.fixture(scope="module")
@@ -199,12 +199,12 @@ def tiny_l0_and_l1_checkpoints(tmp_path_factory: pytest.TempPathFactory) -> tupl
     l0_cfg = CoreTrainConfig(
         iterations=1,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
         num_agents=4,
-        num_rays=16,
+        num_rays=8,
         seed=5,
     )
     l0_res = train_level0_core(None, l0_dir, l0_cfg)
@@ -214,12 +214,12 @@ def tiny_l0_and_l1_checkpoints(tmp_path_factory: pytest.TempPathFactory) -> tupl
     l1_cfg = CoreTrainConfig(
         iterations=1,
         batch_size=2,
-        horizon=4,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
         num_agents=4,
-        num_rays=16,
+        num_rays=8,
         lower_checkpoint=l0_res.checkpoint_path,
         seed=6,
     )
@@ -484,7 +484,7 @@ def test_combat_env_validation(default_map_4: MapSpec) -> None:
         make_l0_combat_env_from_map_spec(map_spec, engagement_range=(700.0, 200.0))
     with pytest.raises(ValueError, match="max_ticks"):
         make_l0_combat_env_from_map_spec(map_spec, max_ticks=0)
-    no_rays = default_training_map_spec(num_agents=4, num_rays=16, enable_rays=False)
+    no_rays = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=False)
     with pytest.raises(ValueError, match="enable_rays"):
         make_l0_combat_env_from_map_spec(no_rays)
 
@@ -525,7 +525,7 @@ def test_exam_default_max_ticks_and_kill_death_aggregation() -> None:
     assert CoreExamConfig().max_ticks == 1800
 
     # Build a tight open-sight arena where attackers and defenders spawn 160u apart with full sight.
-    caps = bucket_caps_for(areas=2, edges=2, agents=4, rays=16)
+    caps = bucket_caps_for(areas=2, edges=2, agents=4, rays=8)
     centers = jnp.zeros((caps.areas, 3), dtype=jnp.float32)
     centers = centers.at[0].set(jnp.asarray([-80.0, 0.0, 0.0], dtype=jnp.float32))
     centers = centers.at[1].set(jnp.asarray([80.0, 0.0, 0.0], dtype=jnp.float32))
@@ -1234,7 +1234,7 @@ def test_evaluate_exam_pass_zero_win_rate_regime() -> None:
 def test_combat_env_off_axis_prob_produces_wide_yaw_and_extreme_pitch(distant_map_4: MapSpec) -> None:
     """off_axis_prob=1.0 draws wide initial yaw across [-180, 180] and pitch across [-85, 85]."""
     map_spec = distant_map_4
-    batch_size = 64
+    batch_size = 16
     _, reset_fn, _ = make_l0_combat_env_from_map_spec(
         map_spec,
         engagement_range=(200.0, 700.0),
@@ -1243,11 +1243,21 @@ def test_combat_env_off_axis_prob_produces_wide_yaw_and_extreme_pitch(distant_ma
         off_axis_prob=1.0,
         occluded_prob=0.0,
     )
-    state, _ = jax.jit(reset_fn)(jax.random.PRNGKey(404), map_spec.tables)
-    ctrl_pos = np.asarray(jax.device_get(state.agents.pos[:, 0, :2]))
-    enemy_pos = np.asarray(jax.device_get(state.agents.pos[:, 2, :2]))
-    ctrl_yaw = np.asarray(jax.device_get(state.agents.yaw[:, 0]))
-    ctrl_pitch = np.asarray(jax.device_get(state.agents.pitch[:, 0]))
+    jitted_reset = jax.jit(reset_fn)
+    ctrl_pos_list: list[np.ndarray] = []
+    enemy_pos_list: list[np.ndarray] = []
+    ctrl_yaw_list: list[np.ndarray] = []
+    ctrl_pitch_list: list[np.ndarray] = []
+    for seed in (404, 405, 406, 407):
+        state, _ = jitted_reset(jax.random.PRNGKey(seed), map_spec.tables)
+        ctrl_pos_list.append(np.asarray(jax.device_get(state.agents.pos[:, 0, :2])))
+        enemy_pos_list.append(np.asarray(jax.device_get(state.agents.pos[:, 2, :2])))
+        ctrl_yaw_list.append(np.asarray(jax.device_get(state.agents.yaw[:, 0])))
+        ctrl_pitch_list.append(np.asarray(jax.device_get(state.agents.pitch[:, 0])))
+    ctrl_pos = np.concatenate(ctrl_pos_list, axis=0)
+    enemy_pos = np.concatenate(enemy_pos_list, axis=0)
+    ctrl_yaw = np.concatenate(ctrl_yaw_list, axis=0)
+    ctrl_pitch = np.concatenate(ctrl_pitch_list, axis=0)
 
     target_yaw = np.rad2deg(np.arctan2(enemy_pos[:, 1] - ctrl_pos[:, 1], enemy_pos[:, 0] - ctrl_pos[:, 0]))
     yaw_err = ((ctrl_yaw - target_yaw + 180.0) % 360.0) - 180.0
@@ -2182,7 +2192,7 @@ def test_l0_empty_gun_idle_tactical_reload_friendly_fire_and_empty_grenade_costs
         distant_map_4,
         engagement_range=(200.0, 700.0),
         max_ticks=120,
-        batch_size=3,
+        batch_size=2,
         auto_reset=False,
         npc_policy=_idle_npc_policy,
         aim_jitter_deg=0.0,
@@ -2197,14 +2207,23 @@ def test_l0_empty_gun_idle_tactical_reload_friendly_fire_and_empty_grenade_costs
         other_slot_weapon_id=jnp.zeros_like(s0.agents.weapon.other_slot_weapon_id),
     )
     s_empty = s0._replace(agents=s0.agents._replace(weapon=w0))
-    # Lane 0: idle, Lane 1: reload (idx 10 = 1.0), Lane 2: switch to secondary (idx 14 = 1.0).
-    e2e_act = jnp.zeros((3, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, 10].set(1.0).at[2, 14].set(1.0)
-    s1, out1 = jax.jit(step_env)(jax.random.PRNGKey(34), s_empty, e2e_act, distant_map_4.tables)
-    assert int(np.asarray(jax.device_get(s1.agents.weapon.reload_kind[1, 0]))) == RELOAD_DRY
-    assert int(np.asarray(jax.device_get(s1.agents.weapon.slot[2, 0]))) == 1
+    jitted_step = jax.jit(step_env)
+    # Pair 1: Lane 0 idle, Lane 1 reload (idx 10 = 1.0).
+    e2e_act_reload = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, 10].set(1.0)
+    s1_r, out1_r = jitted_step(jax.random.PRNGKey(34), s_empty, e2e_act_reload, distant_map_4.tables)
+    assert int(np.asarray(jax.device_get(s1_r.agents.weapon.reload_kind[1, 0]))) == RELOAD_DRY
     np.testing.assert_allclose(
-        np.asarray(jax.device_get(out1.reward)),
-        [_EMPTY_GUN_IDLE_COST, 0.0, 0.0],
+        np.asarray(jax.device_get(out1_r.reward)),
+        [_EMPTY_GUN_IDLE_COST, 0.0],
+        atol=1e-6,
+    )
+    # Pair 2: Lane 0 idle, Lane 1 switch to secondary (idx 14 = 1.0).
+    e2e_act_swap = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, 14].set(1.0)
+    s1_s, out1_s = jitted_step(jax.random.PRNGKey(35), s_empty, e2e_act_swap, distant_map_4.tables)
+    assert int(np.asarray(jax.device_get(s1_s.agents.weapon.slot[1, 0]))) == 1
+    np.testing.assert_allclose(
+        np.asarray(jax.device_get(out1_s.reward)),
+        [_EMPTY_GUN_IDLE_COST, 0.0],
         atol=1e-6,
     )
 

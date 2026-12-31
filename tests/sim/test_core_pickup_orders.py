@@ -340,7 +340,7 @@ def test_level0_adapter_pickup_order_sampling_obs_reward_and_metrics() -> None:
     tables = _make_tables(caps)
     config = SimConfig(dt=0.05, caps=caps, enable_rays=True)
     rules = ObjectiveRules(num_stages=1, round_time_ticks=200)
-    batch_size = 64
+    batch_size = 16
 
     spec, reset_fn, step_fn = make_level0_env(
         tables,
@@ -359,8 +359,12 @@ def test_level0_adapter_pickup_order_sampling_obs_reward_and_metrics() -> None:
 
     state0, obs0 = reset_fn(jax.random.key(12), tables)
     assert state0.pickups is not None
-    # Verify grenade orders include all expected ordnance kinds including frag.
-    ord_kinds = set(np.asarray(state0.pickups.order_ordnance_kind).tolist())
+    # Verify grenade orders include all expected ordnance kinds including frag (64 total samples across 4 keys).
+    ord_kinds: set[int] = set(np.asarray(state0.pickups.order_ordnance_kind).tolist())
+    for extra_seed in (112, 212, 312):
+        st_extra, _ = reset_fn(jax.random.key(extra_seed), tables)
+        assert st_extra.pickups is not None
+        ord_kinds.update(np.asarray(st_extra.pickups.order_ordnance_kind).tolist())
     assert {ORD_FRAG, ORD_SMOKE, ORD_FLASH, ORD_INCENDIARY, ORD_C4}.issubset(ord_kinds)
     # Order obs channels: has_order=1, rel=0, is_grenade=1, ord_kind_norm>0, in_range=1.
     tail0 = np.asarray(obs0[:, -PICKUP_ORDER_OBS_DIM:])

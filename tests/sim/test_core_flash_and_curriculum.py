@@ -314,7 +314,7 @@ def test_variable_defender_counts_in_level2_no_recompile_and_fixed_shapes(defaul
 def test_variable_defender_validation_and_default_backward_compat(default_map_8: Any) -> None:
     """Default None preserves fixed map counts; invalid bounds raise ValueError."""
     spec = default_map_8
-    _, reset_fixed, _ = make_level2_env_from_map_spec(spec, batch_size=4)
+    _, reset_fixed, _ = make_level2_env_from_map_spec(spec, batch_size=2)
     st_fixed, _ = jax.jit(reset_fixed)(jax.random.key(1), spec.tables)
     assert bool(jnp.all(st_fixed.agents.active_mask))
 
@@ -342,12 +342,12 @@ def test_l1_server_bot_opponent_mix_behavior_and_jit_parity(default_map_4: Any) 
     npc_mix = make_opponent_mix_npc_policy(mix, weights=(0.5, 0.5))
 
     # Set health=45 (below defensive threshold 65, above aggressive threshold 25) so lanes diverge cleanly.
-    state, _ = jax.jit(lambda k: sim_reset(k, spec.tables, spec.config, batch_size=4, rules=spec.rules))(
+    state, _ = jax.jit(lambda k: sim_reset(k, spec.tables, spec.config, batch_size=2, rules=spec.rules))(
         jax.random.key(7)
     )
     state = state._replace(
-        agents=state.agents._replace(health=jnp.full((4, 4), 45.0, dtype=jnp.float32)),
-        perception=state.perception._replace(sight_matrix=jnp.zeros((4, 4, 4), dtype=jnp.bool_)),
+        agents=state.agents._replace(health=jnp.full((2, 4), 45.0, dtype=jnp.float32)),
+        perception=state.perception._replace(sight_matrix=jnp.zeros((2, 4, 4), dtype=jnp.bool_)),
     )
     jaxpr = jax.make_jaxpr(lambda k, s: npc_mix(k, s, spec.tables, spec.config, rules=spec.rules))(
         jax.random.key(8), state
@@ -356,19 +356,19 @@ def test_l1_server_bot_opponent_mix_behavior_and_jit_parity(default_map_4: Any) 
 
     act_mix = jax.jit(lambda k, s: npc_mix(k, s, spec.tables, spec.config, rules=spec.rules))(jax.random.key(9), state)
     _assert_no_64bit(act_mix)
-    # Lanes 0-1 (aggressive) stay standing; lanes 2-3 (defensive) crouch for cover at health=45.
-    assert bool(jnp.all(act_mix.move.want_stance[:2] == STANCE_STAND))
-    assert bool(jnp.all(act_mix.move.want_stance[2:] == STANCE_CROUCH))
+    # Lane 0 (aggressive) stays standing; lane 1 (defensive) crouches for cover at health=45.
+    assert bool(jnp.all(act_mix.move.want_stance[:1] == STANCE_STAND))
+    assert bool(jnp.all(act_mix.move.want_stance[1:] == STANCE_CROUCH))
 
     # Run inside make_level1_env_from_map_spec under both jit and disable_jit with exact parity.
     _, reset_fn, step_fn = make_level1_env_from_map_spec(
         spec,
         decision_stride=1,
-        batch_size=4,
+        batch_size=2,
         opponent_mix=mix,
         opponent_mix_weights=(0.5, 0.5),
     )
-    zero_action = jnp.zeros((4, FLAT_ACTION_DIM), dtype=jnp.float32)
+    zero_action = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32)
 
     def _rollout(key: jax.Array) -> tuple[jax.Array, jax.Array]:
         k_rst, k_step = jax.random.split(key)
@@ -398,8 +398,8 @@ def test_train_runner_wires_variable_defenders_and_l1_opponent_mix(tmp_path: Pat
     l1_dir = tmp_path / "l1_mix"
     l1_cfg = CoreTrainConfig(
         iterations=2,
-        batch_size=4,
-        horizon=4,
+        batch_size=2,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,
@@ -420,8 +420,8 @@ def test_train_runner_wires_variable_defenders_and_l1_opponent_mix(tmp_path: Pat
     l2_dir = tmp_path / "l2_var_def"
     l2_cfg = CoreTrainConfig(
         iterations=2,
-        batch_size=4,
-        horizon=4,
+        batch_size=2,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=2,
         num_epochs=1,

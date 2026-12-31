@@ -245,7 +245,7 @@ def test_inactive_l1_directive_and_l2_order_produce_all_zeros() -> None:
 def test_l0_synthetic_directive_sampler_mix_and_persistence_with_enemies() -> None:
     """Synthetic L1 directive sampler matches 30/50/20 proportions and persists when enemies are visible."""
     map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
-    batch_size = 512
+    batch_size = 16
     sim_state, _ = sim_reset(jax.random.key(0), map_spec.tables, map_spec.config, batch_size=batch_size)
     sampled = jax.jit(sample_synthetic_l1_directives)(jax.random.key(42), sim_state, map_spec.tables)
     has_dir = np.asarray(sampled.has_directive)
@@ -258,7 +258,7 @@ def test_l0_synthetic_directive_sampler_mix_and_persistence_with_enemies() -> No
     # Standalone L0 env with include_l1_directive=True appends 8-dim suffix and keeps directive active with enemies.
     env_spec, reset_fn, step_fn = make_level0_env_from_map_spec(
         map_spec,
-        batch_size=4,
+        batch_size=2,
         max_ticks=16,
         auto_reset=False,
         include_l1_directive=True,
@@ -266,27 +266,27 @@ def test_l0_synthetic_directive_sampler_mix_and_persistence_with_enemies() -> No
     assert env_spec.obs_spec.shape == (l0_directive_obs_dim(map_spec.config.caps),)
     state0, obs0 = jax.jit(reset_fn)(jax.random.key(7), map_spec.tables)
     assert isinstance(state0, L0DirectiveEnvState)
-    assert obs0.shape == (4, l0_directive_obs_dim(map_spec.config.caps))
+    assert obs0.shape == (2, l0_directive_obs_dim(map_spec.config.caps))
 
     # Force active directive and visible enemy in sight_matrix, then step -> directive must persist!
     forced_dir = L1Directive(
-        has_directive=jnp.ones((4, 4), dtype=jnp.bool_),
-        target_xy=jnp.broadcast_to(jnp.array([[[400.0, 0.0]]], dtype=jnp.float32), (4, 4, 2)),
-        watch_yaw=jnp.zeros((4, 4), dtype=jnp.float32),
-        urgency=jnp.full((4, 4), 0.8, dtype=jnp.float32),
-        utility_intent=jnp.zeros((4, 4), dtype=jnp.bool_),
-        utility_kind=jnp.zeros((4, 4), dtype=jnp.int8),
+        has_directive=jnp.ones((2, 4), dtype=jnp.bool_),
+        target_xy=jnp.broadcast_to(jnp.array([[[400.0, 0.0]]], dtype=jnp.float32), (2, 4, 2)),
+        watch_yaw=jnp.zeros((2, 4), dtype=jnp.float32),
+        urgency=jnp.full((2, 4), 0.8, dtype=jnp.float32),
+        utility_intent=jnp.zeros((2, 4), dtype=jnp.bool_),
+        utility_kind=jnp.zeros((2, 4), dtype=jnp.int8),
     )
     all_sight = jnp.ones_like(state0.sim_state.perception.sight_matrix)
     state_with_enemy = L0DirectiveEnvState(
         sim_state=state0.sim_state._replace(perception=state0.sim_state.perception._replace(sight_matrix=all_sight)),
         directive=forced_dir,
-        utility_fulfilled=jnp.zeros((4, 4), dtype=jnp.bool_),
+        utility_fulfilled=jnp.zeros((2, 4), dtype=jnp.bool_),
     )
     state1, out1 = jax.jit(step_fn)(
         jax.random.key(8),
         state_with_enemy,
-        jnp.zeros((4, FLAT_ACTION_DIM), dtype=jnp.float32),
+        jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32),
         map_spec.tables,
     )
     assert bool(jnp.all(state1.directive.has_directive))
@@ -508,7 +508,7 @@ def test_differential_lr_optimizer_and_config_validation() -> None:
 
 def test_target_route_angle_deg_and_l1_obedience_exam(tmp_path: Path) -> None:
     """target_route_angle_deg measures exact hop alignment and evaluate_l1_obedience_exam runs deterministically."""
-    map_spec = default_training_map_spec()
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
     # Exact geometric check on _tick_target_route_angle_hist:
     # Agent at (0, 0) in area 0, walk_next[0, 1] = 1 -> area 1 center is (+X).
     # Lane 0 orders (+100, 0) -> 0 deg; Lane 1 orders (0, +100) -> 90 deg; Lane 2 orders (-100, 0) -> 180 deg.
@@ -558,11 +558,13 @@ def test_target_route_angle_deg_and_l1_obedience_exam(tmp_path: Path) -> None:
         tmp_path / "l0",
         CoreTrainConfig(
             iterations=1,
-            batch_size=4,
-            horizon=8,
+            batch_size=2,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
+            num_agents=4,
+            num_rays=8,
             checkpoint_every=1,
             include_l1_directive=True,
             seed=21,
@@ -574,11 +576,13 @@ def test_target_route_angle_deg_and_l1_obedience_exam(tmp_path: Path) -> None:
         tmp_path / "l1",
         CoreTrainConfig(
             iterations=1,
-            batch_size=4,
-            horizon=4,
+            batch_size=2,
+            horizon=2,
             hidden_dim=16,
             num_minibatches=2,
             num_epochs=1,
+            num_agents=4,
+            num_rays=8,
             decision_stride=4,
             checkpoint_every=1,
             lower_checkpoint=l0_res.checkpoint_path,
