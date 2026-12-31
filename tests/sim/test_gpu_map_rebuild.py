@@ -660,6 +660,7 @@ def test_jax_compilation_cache_configure_env_default_and_unwritable_fallback(
         assert jax.config.jax_compilation_cache_dir == str(expected_fallback)
 
         # ProgramStore.put ignores OSError (e.g. read-only cache dir) without raising.
+        monkeypatch.setenv("MAPGEN_JAX_CACHE_S3_DISABLE", "1")
         store = jaxcache.ProgramStore(str(expected_fallback), max_size=-1)
 
         def deny_write(self: Path, data: bytes) -> int:
