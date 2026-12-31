@@ -324,6 +324,6 @@ def test_train_l0_defaults_for_hinge_coef_and_curriculum_directive_dropout() -> 
 
     curriculum = train_l0.DEFAULT_L0_CURRICULUM
     assert [stage.name for stage in curriculum] == ["sight_in", "ramp", "combat_mid", "combat_full", "polish"]
-    assert curriculum[0].directive_dropout_prob == pytest.approx(0.0)
+    assert curriculum[0].directive_dropout_prob == pytest.approx(1.0)
     for stage in curriculum[1:]:
         assert stage.directive_dropout_prob == pytest.approx(0.20)
