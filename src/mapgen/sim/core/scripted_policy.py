@@ -43,6 +43,7 @@ from mapgen.sim.core.state import (
     STANCE_STAND,
     TEAM_NONE,
     TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
     AgentState,
     SimConfig,
     SimState,
@@ -1102,7 +1103,11 @@ def _defender_investigation_target(
     # 1. Audible enemy gunshots.
     diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
     dist_aa = jnp.sqrt(jnp.maximum(jnp.sum(diff_aa * diff_aa, axis=-1), jnp.float32(0.0)))
-    src_shooting = agents.alive & (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0))
+    src_shooting = (
+        agents.alive
+        & (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0))
+        & (agents.weapon.slot != jnp.int8(WEAPON_SLOT_KNIFE))
+    )
     shot_max = jnp.where(
         agents.weapon.suppressed_weapon,
         jnp.float32(_PATROL_GUNSHOT_MAX_DIST * _PATROL_GUNSHOT_SUPPRESSED_SCALE),

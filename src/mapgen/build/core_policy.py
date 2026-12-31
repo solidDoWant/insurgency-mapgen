@@ -342,14 +342,24 @@ def missing_inputs(rays: int) -> dict[int, InputField]:
     return places
 
 
+def _is_melee_weapon(name: str | None) -> bool:
+    """Return True when ``name`` is a melee weapon (knife/defib) in game weapon stats."""
+    if not name:
+        return False
+    entry = default_game_weapon_stats_doc()["weapons"].get(name)
+    return isinstance(entry, dict) and entry.get("type") == "melee"
+
+
 def _gun_slots(o: Observation) -> tuple[int, CarriedGun | None, CarriedGun | None]:
-    """Core's active slot, and the guns of its slots: those at the places 0 and 1 of the game.
+    """Core's active slot (0=primary, 1=secondary, 2=knife), and the guns at places 0 and 1.
 
     A gun alone has place 0, also a pistol. So in core it is in slot 0, as in the training. A second gun of one weapon
-    slot has no place, and a launcher under a barrel is no gun of its own here. With one of them, a knife or a grenade
-    in the hands, the active slot is 0."""
+    slot has no place, and a launcher under a barrel is no gun of its own here. A held melee weapon maps to
+    ``WEAPON_SLOT_KNIFE`` (2)."""
     guns = {g.place: g for g in o.guns or () if not g.under_barrel and g.place >= 0}
     second = guns.get(1)
+    if any(g.held and _is_melee_weapon(g.weapon) for g in o.guns or ()):
+        return WEAPON_SLOT_KNIFE, guns.get(0), second
     return int(second is not None and second.held), guns.get(0), second
 
 
@@ -380,7 +390,7 @@ def _report(o: Observation, name: str) -> Any:  # noqa: PLR0911
         if o.guns is None:
             return None
         active, *slots = _gun_slots(o)
-        other = slots[1 - active]
+        other = slots[0] if active == 1 else slots[1]
         if name == "active_slot":
             return active
         if name == "has_other_slot":
@@ -1282,6 +1292,7 @@ class _Known(NamedTuple):
     enemy_yaw_known: npt.NDArray[np.bool_]  # rows x ROW: True when contact.yaw was reported
     enemy_slot: npt.NDArray[np.int8]  # rows x ROW: KNIFE_SLOT of an enemy with its melee weapon out, else 0
     enemy_weapon: npt.NDArray[np.int32]  # rows x ROW: weapon_id of visible enemies (-1 when unknown)
+    enemy_slot: npt.NDArray[np.int8]  # rows x ROW: active slot of visible enemies (2 when holding knife)
     yaw: npt.NDArray[np.float32]
     pitch: npt.NDArray[np.float32]  # up
     health: npt.NDArray[np.float32]
@@ -1333,6 +1344,7 @@ def _known(  # noqa: PLR0915
     enemy_yaw = np.zeros((rows, ROW), np.float32)
     enemy_yaw_known = np.zeros((rows, ROW), np.bool_)
     enemy_weapon = np.full((rows, ROW), -1, np.int32)
+    enemy_slot = np.zeros((rows, ROW), np.int8)
     w_ids = weapon_ids()
     l_ids = launcher_ids()
     num_firearms = len(w_ids)
@@ -1352,6 +1364,8 @@ def _known(  # noqa: PLR0915
                     enemy_weapon[row, slot_i] = w_ids[c.weapon]
                 elif c.weapon in l_ids:
                     enemy_weapon[row, slot_i] = num_firearms + l_ids[c.weapon]
+                elif _is_melee_weapon(c.weapon):
+                    enemy_slot[row, slot_i] = WEAPON_SLOT_KNIFE
         seen[row, 1 : len(places)] = True
         near = sorted(o.sounds or (), key=lambda s: math.dist(o.position, s.position))
         for slot, sound in enumerate(near[: SLOTS - len(places)], len(places)):
@@ -1390,6 +1404,7 @@ def _known(  # noqa: PLR0915
         enemy_yaw=enemy_yaw,
         enemy_yaw_known=enemy_yaw_known,
         enemy_weapon=enemy_weapon,
+        enemy_slot=enemy_slot,
         yaw=np.asarray([o.view[0] for o in observations], np.float32),
         # The plugin's pitch is the engine's, which grows downward.
         pitch=np.asarray([-o.view[1] for o in observations], np.float32),

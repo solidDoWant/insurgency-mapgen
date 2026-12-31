@@ -71,11 +71,16 @@ from mapgen.sim.core.adapters_actions import (
     _resolve_tick_action,  # noqa: F401
     _select_lane_mask,  # noqa: F401
     _StrideCarry,  # noqa: F401
+    action_layout_version_from_meta,
     decode_flat_action,
+    decode_flat_action_for_layout,
     decode_flat_ordnance_kind,
     decode_per_agent_flat_actions,
+    decode_per_agent_flat_actions_for_layout,
+    flat_action_dim_for_layout,
     flat_binary_action_indices,
     flat_categorical_action_slices,
+    slice_flat_action_for_layout,
 )
 from mapgen.sim.core.adapters_envs import (
     _apply_variable_defenders,  # noqa: F401
@@ -173,13 +178,17 @@ __all__ = [
     "DenseRewardShaping",
     "NpcPolicyFn",
     "ThrowPolicyFn",
+    "action_layout_version_from_meta",
     "commander_obs_dim",
     "compute_dense_step_shaping",
     "compute_dense_step_shaping_per_agent",
     "decode_flat_action",
+    "decode_flat_action_for_layout",
     "decode_flat_ordnance_kind",
     "decode_per_agent_flat_actions",
+    "decode_per_agent_flat_actions_for_layout",
     "extract_commander_obs",
+    "flat_action_dim_for_layout",
     "flat_binary_action_indices",
     "flat_categorical_action_slices",
     "gear_toggle_obs_dim",
@@ -191,4 +200,5 @@ __all__ = [
     "make_level2_env_from_map_spec",
     "partial_control_obs_dim",
     "pickup_order_obs_dim",
+    "slice_flat_action_for_layout",
 ]

@@ -18,7 +18,6 @@ import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import (
     DEFAULT_DENSE_SHAPING,
-    FLAT_ACTION_DIM,
     DenseRewardShaping,
     NpcPolicyFn,
     ThrowPolicyFn,
@@ -28,9 +27,10 @@ from mapgen.sim.core.adapters import (
     _validate_controlled_agent,
     compute_dense_step_shaping,
     compute_dense_step_shaping_per_agent,
-    decode_flat_action,
-    decode_per_agent_flat_actions,
+    decode_flat_action_for_layout,
+    decode_per_agent_flat_actions_for_layout,
     extract_commander_obs,
+    slice_flat_action_for_layout,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
 from mapgen.sim.core.explosives import ORD_DETONATE_C4, latch_ordered_utility_kind, ordnance_action_mask
@@ -53,6 +53,7 @@ from mapgen.sim.core.hierarchy_directives import (
 )
 from mapgen.sim.core.hierarchy_frozen import (
     eval_frozen_policy_single,
+    policy_action_layout_version,
     policy_hidden_dim,
     validate_lower_policy_obs_dim,
 )
@@ -403,7 +404,10 @@ def _make_level1_hierarchical_team_env(
     active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
     base_obs_dim = obs_dim(config.caps)
     step_obs_dim = l1_order_obs_dim(config.caps) if include_l2_order else base_obs_dim
-    lower_h_dim = policy_hidden_dim(lower_policy)
+    lower_h_dim, lower_act_ver = (
+        policy_hidden_dim(lower_policy),
+        policy_action_layout_version(lower_policy, config.caps),
+    )
     pad_slots = num_agents - n_att
 
     spec = EnvSpec(
@@ -480,9 +484,12 @@ def _make_level1_hierarchical_team_env(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
             )
             # Zero action blending: ONLY L0 outputs raw 10 Hz SimAction controls; L1 owns utility kind & C4 detonation.
-            l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, -1))
-            ctrl_action = decode_per_agent_flat_actions(
+            l0_att = slice_flat_action_for_layout(l0_act_flat, action_layout_version=lower_act_ver).reshape(
+                (resolved_batch, n_att, -1)
+            )
+            ctrl_action = decode_per_agent_flat_actions_for_layout(
                 jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
+                action_layout_version=lower_act_ver,
                 ordered_utility_kind=latch_ordered_utility_kind(
                     anchored_directive.utility_kind, carry.state.agents.cooking_kind
                 ),
@@ -723,11 +730,12 @@ def make_level1_hierarchical_env(
             )
             next_lower_h = carry.lower_hidden.at[:, controlled_agent, :].set(next_ctrl_h)
             # Zero action blending: ONLY L0 outputs raw 10 Hz SimAction controls; L1 owns utility kind & C4 detonation.
-            ctrl_action = decode_flat_action(
-                l0_act[:, :FLAT_ACTION_DIM],
+            ctrl_action = decode_flat_action_for_layout(
+                l0_act,
                 resolved_batch,
                 num_agents,
                 controlled_agent=controlled_agent,
+                action_layout_version=policy_action_layout_version(lower_policy, config.caps),
                 ordered_utility_kind=latch_ordered_utility_kind(
                     anchored_directive.utility_kind, carry.state.agents.cooking_kind
                 ),

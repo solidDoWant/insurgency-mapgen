@@ -9,6 +9,7 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Final, NamedTuple, Protocol
 
 import jax
@@ -132,6 +133,52 @@ def decode_flat_ordnance_kind(flat_action: jax.Array) -> jax.Array:
         jnp.int8(ORD_FRAG),
         jnp.int8(ORD_NONE),
     ).astype(jnp.int8)
+
+
+def flat_action_dim_for_layout(action_layout_version: int) -> int:
+    """Return the flat motor action width (16 for v1/v3, 25 for v2, 19 for v4+) for ``action_layout_version``."""
+    if action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
+        return LEGACY_V2_FLAT_ACTION_DIM
+    if action_layout_version <= LEGACY_V3_ACTION_LAYOUT_VERSION:
+        return LEGACY_V3_FLAT_ACTION_DIM
+    return FLAT_ACTION_DIM
+
+
+def action_layout_version_from_meta(
+    meta: Mapping[str, Any] | None,
+    *,
+    obs_layout_version: int | None = None,
+) -> int:
+    """Infer ``action_layout_version`` from checkpoint metadata (or legacy ``action_dim``/``obs_layout_version``)."""
+    if not isinstance(meta, Mapping):
+        return ACTION_LAYOUT_VERSION
+    extra_meta = meta.get("extra_meta")
+    raw_act_ver = extra_meta.get("action_layout_version") if isinstance(extra_meta, Mapping) else None
+    if isinstance(raw_act_ver, int) and not isinstance(raw_act_ver, bool):
+        return raw_act_ver
+    act_dim = int(meta.get("action_dim", FLAT_ACTION_DIM))
+    if act_dim in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM, 13):
+        return LEGACY_V2_ACTION_LAYOUT_VERSION
+    if obs_layout_version == 5:
+        return LEGACY_ACTION_LAYOUT_VERSION
+    if act_dim in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
+        return LEGACY_V3_ACTION_LAYOUT_VERSION
+    return ACTION_LAYOUT_VERSION
+
+
+def slice_flat_action_for_layout(
+    raw_action: jax.Array,
+    *,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
+) -> jax.Array:
+    """Slice ``raw_action[..., :flat_dim]`` strictly according to ``action_layout_version``."""
+    flat_dim = flat_action_dim_for_layout(action_layout_version)
+    if int(raw_action.shape[-1]) < flat_dim:
+        raise ValueError(
+            f"Expected action width >= {flat_dim} for action_layout_version={action_layout_version}, "
+            f"got {raw_action.shape}"
+        )
+    return raw_action[..., :flat_dim]
 
 
 def flat_binary_action_indices(action_dim: int = FLAT_ACTION_DIM) -> tuple[int, ...]:
@@ -622,6 +669,54 @@ def decode_per_agent_flat_actions(
     return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=resolved_gear)
 
 
+def decode_flat_action_for_layout(
+    raw_action: jax.Array,
+    batch_size: int,
+    num_agents: int,
+    controlled_agent: int = 0,
+    *,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
+    controlled_mask: jax.Array | None = None,
+    yaw_deg: jax.Array | None = None,
+    pitch_deg: jax.Array | None = None,
+    ordered_utility_kind: jax.Array | None = None,
+    detonate_c4: jax.Array | None = None,
+) -> SimAction:
+    """Slice and decode ``raw_action[B, >=flat_dim]`` strictly by ``action_layout_version``."""
+    sliced = slice_flat_action_for_layout(raw_action, action_layout_version=action_layout_version)
+    return decode_flat_action(
+        sliced,
+        batch_size,
+        num_agents,
+        controlled_agent=controlled_agent,
+        controlled_mask=controlled_mask,
+        yaw_deg=yaw_deg,
+        pitch_deg=pitch_deg,
+        ordered_utility_kind=ordered_utility_kind,
+        detonate_c4=detonate_c4,
+        action_layout_version=action_layout_version,
+    )
+
+
+def decode_per_agent_flat_actions_for_layout(
+    raw_actions: jax.Array,
+    *,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
+    gear_toggles: jax.Array | None = None,
+    ordered_utility_kind: jax.Array | None = None,
+    detonate_c4: jax.Array | None = None,
+) -> SimAction:
+    """Slice and decode ``raw_actions[B, A, >=flat_dim]`` strictly by ``action_layout_version``."""
+    sliced = slice_flat_action_for_layout(raw_actions, action_layout_version=action_layout_version)
+    return decode_per_agent_flat_actions(
+        sliced,
+        gear_toggles=gear_toggles,
+        ordered_utility_kind=ordered_utility_kind,
+        detonate_c4=detonate_c4,
+        action_layout_version=action_layout_version,
+    )
+
+
 def _select_lane_mask[TreeT](mask: jax.Array, on_true: TreeT, on_false: TreeT) -> TreeT:
     """Broadcast lane mask ``bool[B]`` over leading axis of every leaf in ``on_true``/``on_false``."""
     batch_shape = mask.shape
@@ -866,16 +961,19 @@ def _decode_step_action(
     has_gear: bool = True,
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> SimAction:
     """Validate and decode a flat policy action (with optional pickup and gear toggles) into ``SimAction``."""
     act_arr = jnp.asarray(action, dtype=jnp.float32)
     if act_arr.shape != (resolved_batch, step_action_dim):
         raise ValueError(f"Expected action shape {(resolved_batch, step_action_dim)}, got {act_arr.shape}")
-    ctrl_action = decode_flat_action(
-        act_arr[:, :FLAT_ACTION_DIM],
+    flat_dim = flat_action_dim_for_layout(action_layout_version)
+    ctrl_action = decode_flat_action_for_layout(
+        act_arr,
         resolved_batch,
         num_agents,
         controlled_agent=controlled_agent,
+        action_layout_version=action_layout_version,
         controlled_mask=active_mask,
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
@@ -889,7 +987,7 @@ def _decode_step_action(
         if active_mask is None
         else active_mask
     )
-    offset = FLAT_ACTION_DIM
+    offset = flat_dim
     if enable_pickups:
         pickup_flag = jnp.clip(act_arr[:, offset], jnp.float32(-1.0), jnp.float32(1.0)) > jnp.float32(0.0)
         pickup_mask = jnp.where(slot_mask, pickup_flag[:, None], jnp.zeros((resolved_batch, num_agents), jnp.bool_))

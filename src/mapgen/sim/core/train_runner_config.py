@@ -115,13 +115,21 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
 }
 
 # Negative logit bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
-# throw_underhand=13, weapon_slot=secondary(16)/knife(17)) so untrained policies favor
-# keep(14)/primary(15) at init and do not spam triggers or pull pistols/knives at tick 0.
+# throw_underhand=13) and strong keep bias on the 4-way weapon_slot categorical head
+# (keep=14: +2.0, primary=15: -0.5, secondary=16: -2.5, knife=17: -2.5 -> ~90.6% keep,
+# ~7.4% primary, ~1.0% secondary, ~1.0% knife) so untrained policies keep their gun ready
+# >80% of the time at init instead of thrashing between secondary/knife every second.
 # Channel 12 (deploy_ordered_utility) is intentionally left at 0.0 because it is already strictly
 # masked to 0 whenever L1 has not ordered a utility, letting L0 explore obeying L1's utility
 # orders at 50/50 when an order is active.
 ACTION_RELOAD_INDEX: Final[int] = 10
-_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 13, 16, 17})
+_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 13})
+_WEAPON_SLOT_INIT_BIASES: Final[dict[int, float]] = {
+    14: 2.0,  # keep (~90.6%)
+    15: -0.5,  # primary (~7.4%)
+    16: -2.5,  # secondary (~1.0%)
+    17: -2.5,  # knife (~1.0%)
+}
 _L1_RARE_UTILITY_CHANNELS: Final[frozenset[int]] = frozenset(range(5, L1_ACTION_DIM))
 _RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
 
@@ -145,10 +153,13 @@ def apply_reload_log_std_override[T](train_state: T, reload_log_std: float | Non
 
 
 def default_flat_action_init_bias(action_dim: int = FLAT_ACTION_DIM) -> tuple[float, ...]:
-    """Return initial actor bias vector with negative bias on rare flat-action trigger channels."""
+    """Return initial actor bias vector with negative bias on rare triggers and strong keep bias on weapon_slot."""
     if action_dim < 1:
         raise ValueError(f"action_dim must be >= 1, got {action_dim}")
-    return tuple(_RARE_TRIGGER_INIT_BIAS if idx in _RARE_TRIGGER_CHANNELS else 0.0 for idx in range(action_dim))
+    return tuple(
+        _WEAPON_SLOT_INIT_BIASES.get(idx, _RARE_TRIGGER_INIT_BIAS if idx in _RARE_TRIGGER_CHANNELS else 0.0)
+        for idx in range(action_dim)
+    )
 
 
 def default_l1_action_init_bias(action_dim: int = L1_ACTION_DIM) -> tuple[float, ...]:

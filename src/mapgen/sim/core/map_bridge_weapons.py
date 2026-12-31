@@ -31,6 +31,7 @@ from mapgen.sim.core.ballistics import (
     BallisticsTables,
     LauncherTables,
     default_ballistics_tables,
+    resolve_theater_melee_stats,
 )
 from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT
 from mapgen.sim.core.state import (
@@ -547,6 +548,7 @@ def _build_ballistics_from_weapon_stats(
         firearm_names=[name for name, _ in named_rows],
     )
 
+    melee_dmg, melee_behind, melee_rng, has_melee = resolve_theater_melee_stats(weapon_stats_doc)
     n = len(rows)
     return BallisticsTables(
         clip_size=jnp.asarray([r["clip"] for r in rows], dtype=jnp.int16),
@@ -591,4 +593,8 @@ def _build_ballistics_from_weapon_stats(
         secondary_weapon_ids=secondary_weapon_ids,
         launcher_tables=launcher_tables,
         pellets=jnp.asarray([r["pellets"] for r in rows], dtype=jnp.float32),
+        melee_damage=jnp.asarray(melee_dmg, dtype=jnp.float32),
+        melee_behind_bonus=jnp.asarray(melee_behind, dtype=jnp.float32),
+        melee_range=jnp.asarray(melee_rng, dtype=jnp.float32),
+        has_melee=jnp.asarray(has_melee, dtype=jnp.bool_),
     )

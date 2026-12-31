@@ -1330,7 +1330,8 @@ def test_knife_melee_constants_windup_cooldown_and_air_swing() -> None:
     assert float(out0.damage_dealt[0, 0]) == 0.0
     assert not bool(out0.fired[0, 0])  # knife does not trigger gunshot fired flag
     assert np.isclose(float(out0.agents.weapon.swing_timer[0, 0]), 0.19, atol=1e-5)
-    assert np.isclose(float(out0.agents.weapon.fire_cooldown[0, 0]), 0.875, atol=1e-5)
+    assert np.isclose(float(out0.agents.weapon.melee_cooldown[0, 0]), 0.875, atol=1e-5)
+    assert float(out0.agents.weapon.fire_cooldown[0, 0]) == 0.0
 
     # Tick 1 (0.1s): 0.09s windup remaining -> still no hit.
     out1 = step_ballistics(key, out0.agents, state.perception, idle, tables, config)
@@ -1342,7 +1343,7 @@ def test_knife_melee_constants_windup_cooldown_and_air_swing() -> None:
     assert float(out2.damage_dealt[0, 0]) == 60.0
     assert float(out2.agents.health[0, 1]) == 40.0
     assert float(out2.agents.weapon.swing_timer[0, 0]) == 0.0
-    assert float(out2.agents.weapon.fire_cooldown[0, 0]) > 0.6
+    assert float(out2.agents.weapon.melee_cooldown[0, 0]) > 0.6
 
     # Trying to swing again during cooldown is blocked until 0.875s elapses (tick 9 at dt=0.1).
     cur = out2.agents
@@ -1358,12 +1359,12 @@ def test_knife_melee_constants_windup_cooldown_and_air_swing() -> None:
     air_state, air_tables, air_cfg = _make_melee_duel(dist=200.0, dt=0.1)
     air0 = step_ballistics(key, air_state.agents, air_state.perception, fire_0, air_tables, air_cfg)
     assert np.isclose(float(air0.agents.weapon.swing_timer[0, 0]), 0.19, atol=1e-5)
-    assert np.isclose(float(air0.agents.weapon.fire_cooldown[0, 0]), 0.875, atol=1e-5)
+    assert np.isclose(float(air0.agents.weapon.melee_cooldown[0, 0]), 0.875, atol=1e-5)
     air1 = step_ballistics(key, air0.agents, air_state.perception, idle, air_tables, air_cfg)
     air2 = step_ballistics(key, air1.agents, air_state.perception, idle, air_tables, air_cfg)
     assert float(air2.damage_dealt[0, 0]) == 0.0
     assert float(air2.agents.weapon.swing_timer[0, 0]) == 0.0
-    assert float(air2.agents.weapon.fire_cooldown[0, 0]) > 0.6
+    assert float(air2.agents.weapon.melee_cooldown[0, 0]) > 0.6
 
 
 def test_knife_melee_backstab_armor_immunity_friendly_fire_reach_cone_and_prone() -> None:
@@ -1403,11 +1404,13 @@ def test_knife_melee_backstab_armor_immunity_friendly_fire_reach_cone_and_prone(
     assert float(ff_back_out.team_damage[0, 0]) == 65.0
     assert float(ff_back_out.agents.health[0, 1]) == 35.0
 
-    # 4. Reach: 79.0u standing (hits at 78.5u, misses at 79.5u); 85.0u crouched/prone (hits at 84.5u, misses at 85.5u).
+    # 4. Reach: 79.0u standing, 91.0u crouched-on-standing, 85.0u prone.
     assert float(_run_strike(*_make_melee_duel(dist=78.5, attacker_stance=STANCE_STAND)).damage_dealt[0, 0]) == 60.0
     assert float(_run_strike(*_make_melee_duel(dist=79.5, attacker_stance=STANCE_STAND)).damage_dealt[0, 0]) == 0.0
-    assert float(_run_strike(*_make_melee_duel(dist=84.5, attacker_stance=STANCE_CROUCH)).damage_dealt[0, 0]) == 60.0
-    assert float(_run_strike(*_make_melee_duel(dist=85.5, attacker_stance=STANCE_CROUCH)).damage_dealt[0, 0]) == 0.0
+    assert float(_run_strike(*_make_melee_duel(dist=90.5, attacker_stance=STANCE_CROUCH)).damage_dealt[0, 0]) == 60.0
+    assert float(_run_strike(*_make_melee_duel(dist=91.5, attacker_stance=STANCE_CROUCH)).damage_dealt[0, 0]) == 0.0
+    assert float(_run_strike(*_make_melee_duel(dist=84.5, attacker_stance=STANCE_PRONE)).damage_dealt[0, 0]) == 60.0
+    assert float(_run_strike(*_make_melee_duel(dist=85.5, attacker_stance=STANCE_PRONE)).damage_dealt[0, 0]) == 0.0
 
     # 5. Hit cone: 40 deg half-angle around attacker view direction (hits at 39 deg, misses at 41 deg).
     assert float(_run_strike(*_make_melee_duel(dist=50.0, attacker_yaw=39.0)).damage_dealt[0, 0]) == 60.0
@@ -1416,6 +1419,51 @@ def test_knife_melee_backstab_armor_immunity_friendly_fire_reach_cone_and_prone(
     # 6. Prone bot CAN strike with knife even when looking down past PRONE_FLOOR_BLOCK_PITCH_DEG!
     prone_out = _run_strike(*_make_melee_duel(dist=50.0, attacker_stance=STANCE_PRONE, attacker_pitch=-20.0))
     assert float(prone_out.damage_dealt[0, 0]) == 60.0
+
+
+def test_knife_silent_throw_gating_doors_and_no_melee_kit() -> None:
+    """Knife strikes stay silent after gun swap, ignore knife order during throw, and respect doors/has_melee."""
+    state, tables, config = _make_melee_duel(dist=50.0, dt=0.1)
+    key = jax.random.PRNGKey(304)
+
+    # 1. Knife strike sets melee_cooldown (NOT fire_cooldown), so gun swap never triggers flash/sound.
+    fire_0 = _zero_action(1, 2)._replace(fire=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    o_swing = step_ballistics(key, state.agents, state.perception, fire_0, tables, config)
+    assert float(o_swing.agents.weapon.melee_cooldown[0, 0]) > 0.0
+    assert float(o_swing.agents.weapon.fire_cooldown[0, 0]) == 0.0
+    to_pri = _zero_action(1, 2)._replace(switch_slot=jnp.asarray([[0, -1]], dtype=jnp.int8))
+    o_back = step_ballistics(key, o_swing.agents, state.perception, to_pri, tables, config)
+    assert int(o_back.agents.weapon.slot[0, 0]) == 0
+    assert float(o_back.agents.weapon.fire_cooldown[0, 0]) == 0.0
+
+    # 2. Knife order during throw_busy_timer > 0 is ignored (not latched).
+    ag_throwing = state.agents._replace(
+        throw_busy_timer=jnp.asarray([[0.5, 0.0]], dtype=jnp.float32),
+        weapon=state.agents.weapon._replace(slot=jnp.asarray([[0, 0]], dtype=jnp.int8)),
+    )
+    to_knife = _zero_action(1, 2)._replace(switch_slot=jnp.asarray([[WEAPON_SLOT_KNIFE, -1]], dtype=jnp.int8))
+    o_busy = step_ballistics(key, ag_throwing, state.perception, to_knife, tables, config)
+    assert int(o_busy.agents.weapon.slot[0, 0]) == 0
+
+    # 3. Kit with has_melee=False cannot switch to knife.
+    no_melee_wt = default_ballistics_tables()._replace(has_melee=jnp.asarray(False, dtype=jnp.bool_))
+    no_melee_tables = tables._replace(weapon_tables=no_melee_wt)
+    ag_pri = state.agents._replace(weapon=state.agents.weapon._replace(slot=jnp.asarray([[0, 0]], dtype=jnp.int8)))
+    o_no_melee = step_ballistics(key, ag_pri, state.perception, to_knife, no_melee_tables, config)
+    assert int(o_no_melee.agents.weapon.slot[0, 0]) == 0
+
+    # 4. Closed door between attacker and victim blocks knife strike; open door allows it.
+    door_bounds = jnp.asarray([[[20.0, -20.0, 0.0, 30.0, 20.0, 100.0]]], dtype=jnp.float32)
+    tables_door = tables._replace(door_bounds=door_bounds, num_doors=jnp.int32(1))
+    world_closed = state.world._replace(door_open=jnp.zeros((1, 1), dtype=jnp.bool_))
+    world_open = state.world._replace(door_open=jnp.ones((1, 1), dtype=jnp.bool_))
+    ag_ready = state.agents._replace(weapon=state.agents.weapon._replace(swing_timer=jnp.asarray([[0.05, 0.0]])))
+    o_closed = step_ballistics(
+        key, ag_ready, state.perception, _zero_action(1, 2), tables_door, config, world=world_closed
+    )
+    o_open = step_ballistics(key, ag_ready, state.perception, _zero_action(1, 2), tables_door, config, world=world_open)
+    assert float(o_closed.damage_dealt[0, 0]) == 0.0
+    assert float(o_open.damage_dealt[0, 0]) == 60.0
 
 
 def test_knife_slot_switch_draw_delay_and_gun_preservation() -> None:

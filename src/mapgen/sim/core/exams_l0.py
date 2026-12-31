@@ -35,6 +35,7 @@ from mapgen.sim.core.adapters import (
     _validate_pickup_config,
     decode_flat_ordnance_kind,
     extract_commander_obs,
+    flat_action_dim_for_layout,
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
@@ -104,6 +105,7 @@ from mapgen.sim.core.state import (
     UNDERBARREL_M203_HE,
     UNDERBARREL_M203_SMOKE,
     UNDERBARREL_NONE,
+    WEAPON_SLOT_KNIFE,
     BucketCaps,
     SimConfig,
     SimState,
@@ -222,8 +224,11 @@ def _empty_reload_and_dry_fire_shaping(
         next_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
     )
     has_other_loaded = next_w.other_slot_clip[:, controlled_agent] > jnp.int16(0)
+    not_knife_prev = prev_w.slot[:, controlled_agent] != jnp.int8(WEAPON_SLOT_KNIFE)
+    not_knife_next = next_w.slot[:, controlled_agent] != jnp.int8(WEAPON_SLOT_KNIFE)
     dry_fire = (
         alive
+        & not_knife_prev
         & (prev_clip <= jnp.int16(0))
         & has_spare
         & (prev_reload == jnp.int8(RELOAD_NONE))
@@ -244,6 +249,7 @@ def _empty_reload_and_dry_fire_shaping(
     not_switching = same_slot & (next_w.draw_timer[:, controlled_agent] <= jnp.float32(0.0))
     empty_gun_idle = (
         alive
+        & not_knife_next
         & (prev_clip <= jnp.int16(0))
         & (next_clip <= jnp.int16(0))
         & (next_reload == jnp.int8(RELOAD_NONE))
@@ -1587,7 +1593,8 @@ def _eval_l0_obedience_rollout_jit(
         if enable_pickups and init_state.pickups is not None
         else jnp.zeros((episodes_per_map,), dtype=jnp.float32)
     )
-    step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
+    flat_dim = flat_action_dim_for_layout(policy_meta.action_layout_version)
+    step_action_dim = flat_dim + (1 if enable_pickups else 0)
     num_agents = config.caps.agents
     zero_f = jnp.zeros((episodes_per_map,), dtype=jnp.float32)
     zero_b = jnp.zeros((episodes_per_map,), dtype=jnp.bool_)
@@ -1666,6 +1673,7 @@ def _eval_l0_obedience_rollout_jit(
                 carry.active_directive.utility_kind[:, controlled_agent],
                 carry.state.agents.cooking_kind[:, controlled_agent],
             ),
+            action_layout_version=policy_meta.action_layout_version,
         )
         npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
         action = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)

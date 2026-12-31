@@ -18,7 +18,6 @@ import numpy as np
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
-    LEGACY_ACTION_LAYOUT_VERSION,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     LEGACY_V2_FLAT_ACTION_DIM,
     LEGACY_V2_PICKUP_ACTION_DIM,
@@ -30,10 +29,12 @@ from mapgen.sim.core.adapters import (
     _select_lane_mask,
     _validate_controlled_agent,
     _validate_defender_range,
+    action_layout_version_from_meta,
     commander_obs_dim,
     decode_flat_action,
-    decode_per_agent_flat_actions,
+    decode_per_agent_flat_actions_for_layout,
     extract_commander_obs,
+    flat_action_dim_for_layout,
 )
 from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
@@ -117,7 +118,6 @@ from mapgen.sim.core.step import (
     sim_reset,
     sim_step,
 )
-from mapgen.sim.core.step_obs import LEGACY_OBS_LAYOUT_VERSION
 from mapgen.sim.core.step_waypoints import _resolve_stage_goal_area
 from mapgen.sim.env_contract import PRNGKey
 from mapgen.sim.rl_dist import (
@@ -334,18 +334,7 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         stride = 1
     obs_ver = policy_obs_layout_version(policy)
     act_dim = int(meta.get("action_dim", FLAT_ACTION_DIM))
-    extra_meta = meta.get("extra_meta")
-    raw_act_ver = extra_meta.get("action_layout_version") if isinstance(extra_meta, Mapping) else None
-    if isinstance(raw_act_ver, int) and not isinstance(raw_act_ver, bool):
-        act_ver = raw_act_ver
-    elif act_dim in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM, LEGACY_V2_L1_ACTION_DIM):
-        act_ver = LEGACY_V2_ACTION_LAYOUT_VERSION
-    elif obs_ver == LEGACY_OBS_LAYOUT_VERSION:
-        act_ver = LEGACY_ACTION_LAYOUT_VERSION
-    elif act_dim in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
-        act_ver = LEGACY_V3_ACTION_LAYOUT_VERSION
-    else:
-        act_ver = ACTION_LAYOUT_VERSION
+    act_ver = action_layout_version_from_meta(meta, obs_layout_version=obs_ver)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
     return _PolicyStaticMeta(
         obs_dim=int(meta["obs_dim"]),
@@ -444,12 +433,7 @@ def _eval_policy_step(
     else:
         ls = jnp.broadcast_to(p.pi_log_std.astype(jnp.float32), pi_raw.shape)
         act, _ = tanh_gaussian_sample(key, pi_raw, ls)
-    if p_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
-        flat_cap = LEGACY_V2_FLAT_ACTION_DIM
-    elif p_meta.action_layout_version in (LEGACY_V3_ACTION_LAYOUT_VERSION, LEGACY_ACTION_LAYOUT_VERSION):
-        flat_cap = LEGACY_V3_FLAT_ACTION_DIM
-    else:
-        flat_cap = FLAT_ACTION_DIM
+    flat_cap = flat_action_dim_for_layout(p_meta.action_layout_version)
     if clip_to_flat and int(act.shape[-1]) > flat_cap:
         act = act[..., :flat_cap]
     return (
@@ -484,14 +468,9 @@ def _resolve_action_layout_version(meta: _PolicyStaticMeta | None, *, flat_dim: 
 
 def _flat_act_cap(meta: _PolicyStaticMeta | None) -> int:
     """Return flat action width cap for ``meta`` (25 for v2, 16 for v1/v3, 19 for v4)."""
-    if meta is not None and meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
-        return LEGACY_V2_FLAT_ACTION_DIM
-    if meta is not None and meta.action_layout_version in (
-        LEGACY_V3_ACTION_LAYOUT_VERSION,
-        LEGACY_ACTION_LAYOUT_VERSION,
-    ):
-        return LEGACY_V3_FLAT_ACTION_DIM
-    return FLAT_ACTION_DIM
+    if meta is None:
+        return FLAT_ACTION_DIM
+    return flat_action_dim_for_layout(meta.action_layout_version)
 
 
 def _flat_ord_cat_masks(
@@ -525,12 +504,12 @@ def _decode_per_agent_flat_actions(
     detonate_c4: jax.Array | None = None,
     action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> SimAction:
-    """Decode ``float32[B, A, D]`` (v3 16-dim or legacy v2 25-dim / v1 16-dim) into a batched ``SimAction``."""
-    return decode_per_agent_flat_actions(
-        _pad_legacy_flat_action(flat_actions),
+    """Decode ``float32[B, A, D]`` (v4 19-dim, v3/v1 16-dim, or v2 25-dim) into a batched ``SimAction``."""
+    return decode_per_agent_flat_actions_for_layout(
+        flat_actions,
+        action_layout_version=action_layout_version,
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
-        action_layout_version=action_layout_version,
     )
 
 

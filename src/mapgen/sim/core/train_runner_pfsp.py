@@ -34,7 +34,8 @@ from mapgen.sim.core.adapters import (
     _select_lane_mask,
     compute_dense_step_shaping,
     decode_flat_action,
-    decode_per_agent_flat_actions,
+    decode_flat_action_for_layout,
+    decode_per_agent_flat_actions_for_layout,
     extract_commander_obs,
     pickup_order_obs_dim,
 )
@@ -54,6 +55,7 @@ from mapgen.sim.core.hierarchy import (
     eval_frozen_policy_per_agent,
     eval_frozen_policy_single,
     order_following_sim_action,
+    policy_action_layout_version,
     policy_hidden_dim,
     project_l1_directive_obs,
     project_l2_order_obs,
@@ -546,11 +548,12 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
                     suffix=dir_obs,
                     categorical_masks=(ord_mask_ctrl,),
                 )
-                tick_ctrl_action = decode_flat_action(
-                    l0_act[:, :FLAT_ACTION_DIM],
+                tick_ctrl_action = decode_flat_action_for_layout(
+                    l0_act,
                     ctx.batch_size,
                     ctx.num_agents,
                     controlled_agent=ctx.controlled_agent,
+                    action_layout_version=policy_action_layout_version(ctx.lower_policy, ctx.config.caps),
                     ordered_utility_kind=latch_ordered_utility_kind(
                         anchored_directive.utility_kind, sc.state.agents.cooking_kind
                     ),
@@ -979,8 +982,9 @@ def _eval_pfsp_defender_l1_action(
         suffix_all=dir_obs,
         categorical_masks=(ord_mask_all,),
     )
-    return decode_per_agent_flat_actions(
-        l0_flat[..., :FLAT_ACTION_DIM],
+    return decode_per_agent_flat_actions_for_layout(
+        l0_flat,
+        action_layout_version=policy_action_layout_version(lower_policy),
         ordered_utility_kind=latch_ordered_utility_kind(directive.utility_kind, state.agents.cooking_kind),
         detonate_c4=(directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
     )
@@ -1052,8 +1056,9 @@ def _eval_pfsp_defender_l2_action(
         suffix_all=dir_obs,
         categorical_masks=(ord_mask_all,),
     )
-    return decode_per_agent_flat_actions(
-        l0_flat[..., :FLAT_ACTION_DIM],
+    return decode_per_agent_flat_actions_for_layout(
+        l0_flat,
+        action_layout_version=policy_action_layout_version(l0_policy, config.caps),
         ordered_utility_kind=latch_ordered_utility_kind(directive.utility_kind, state.agents.cooking_kind),
         detonate_c4=(directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
     )
@@ -1145,7 +1150,10 @@ def make_pfsp_defender_npc_policy(
                 zeros_done,
                 categorical_masks=(ord_mask_all,),
             )
-            learned_act = decode_per_agent_flat_actions(l0_flat[..., :FLAT_ACTION_DIM])
+            learned_act = decode_per_agent_flat_actions_for_layout(
+                l0_flat,
+                action_layout_version=policy_action_layout_version(opponent_policy, config.caps),
+            )
 
         if state.gear is None:
             learned_act = learned_act._replace(gear_toggles=None)

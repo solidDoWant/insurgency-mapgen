@@ -51,6 +51,7 @@ from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
     STANCE_CROUCH,
     STANCE_PRONE,
+    WEAPON_SLOT_KNIFE,
     AgentState,
     GearToggleState,
     PerceptionState,
@@ -1130,6 +1131,7 @@ def _lighting_and_glare_miss(
             live
             & (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0))
             & (~agents.weapon.suppressed_weapon.astype(jnp.bool_))
+            & (agents.weapon.slot != jnp.int8(WEAPON_SLOT_KNIFE))
         )
         dark_miss = darkness_miss_chance(
             target_area_light,

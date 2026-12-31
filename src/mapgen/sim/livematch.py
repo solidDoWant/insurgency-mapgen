@@ -41,12 +41,9 @@ from mapgen.build.playtest import round_file
 from mapgen.build.telemetry import parse_round
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
-    LEGACY_ACTION_LAYOUT_VERSION,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
-    LEGACY_V2_FLAT_ACTION_DIM,
     LEGACY_V3_ACTION_LAYOUT_VERSION,
-    LEGACY_V3_FLAT_ACTION_DIM,
-    decode_flat_action,
+    decode_flat_action_for_layout,
 )
 from mapgen.sim.core.explosives import (
     ORD_DETONATE_C4,
@@ -233,12 +230,6 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
     directive = c.directive
     leaf_model = model.lower if model.lower is not None else model
     act_ver = model_action_layout_version(leaf_model)
-    if act_ver == LEGACY_V2_ACTION_LAYOUT_VERSION:
-        flat_dim = LEGACY_V2_FLAT_ACTION_DIM
-    elif act_ver in (LEGACY_V3_ACTION_LAYOUT_VERSION, LEGACY_ACTION_LAYOUT_VERSION):
-        flat_dim = LEGACY_V3_FLAT_ACTION_DIM
-    else:
-        flat_dim = FLAT_ACTION_DIM
     if model.lower is not None:
         l1_dim = min(int(wanted.shape[-1]), L1_ACTION_DIM)
         cand_dir = decode_l1_directive(wanted[:, :l1_dim].reshape(batch, agents, l1_dim), c.state.agents)
@@ -260,10 +251,11 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
         low_cat_masks: tuple[jax.Array, ...] = (ord_mask_flat,) if act_ver == LEGACY_V2_ACTION_LAYOUT_VERSION else ()
         flat, lower, _ = model.lower.policy.act_fn(l0_in, c.lower, prev_done=fresh, categorical_masks=low_cat_masks)
         use_l1_util = act_ver >= LEGACY_V3_ACTION_LAYOUT_VERSION
-        each = decode_flat_action(
-            flat[:, :flat_dim],
+        each = decode_flat_action_for_layout(
+            flat,
             batch * agents,
             1,
+            action_layout_version=act_ver,
             ordered_utility_kind=(
                 latch_ordered_utility_kind(directive.utility_kind, c.state.agents.cooking_kind).reshape(batch * agents)
                 if use_l1_util
@@ -272,11 +264,10 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
             detonate_c4=(
                 (directive.utility_kind == jnp.int8(ORD_DETONATE_C4)).reshape(batch * agents) if use_l1_util else None
             ),
-            action_layout_version=act_ver,
         )
     else:
         flat = held
-        each = decode_flat_action(flat[:, :flat_dim], batch * agents, 1, action_layout_version=act_ver)
+        each = decode_flat_action_for_layout(flat, batch * agents, 1, action_layout_version=act_ver)
     action = jax.tree.map(lambda x: x.reshape((batch, agents, *x.shape[2:])), each)
     return action, c._replace(hidden=hidden, lower=lower, held=held, directive=directive)
 

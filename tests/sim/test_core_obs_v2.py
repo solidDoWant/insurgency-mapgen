@@ -8,9 +8,14 @@ import numpy as np
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
+    LEGACY_V2_ACTION_LAYOUT_VERSION,
+    LEGACY_V3_ACTION_LAYOUT_VERSION,
     decode_flat_action,
+    decode_flat_action_for_layout,
     decode_per_agent_flat_actions,
+    decode_per_agent_flat_actions_for_layout,
     make_level0_env,
 )
 from mapgen.sim.core.ballistics import (
@@ -19,6 +24,7 @@ from mapgen.sim.core.ballistics import (
     default_ballistics_tables,
     step_ballistics,
 )
+from mapgen.sim.core.exams_l0 import _empty_reload_and_dry_fire_shaping
 from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS
 from mapgen.sim.core.state import (
@@ -28,6 +34,7 @@ from mapgen.sim.core.state import (
     STANCE_STAND,
     TEAM_INSURGENT,
     TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
     BucketCaps,
     SimConfig,
     SimStaticTables,
@@ -53,6 +60,7 @@ from mapgen.sim.core.step import (
     obs_dim,
     sim_step,
 )
+from mapgen.sim.core.step_obs import OBS_WEAPON_SLOT_IDX, agent_enemy_weapon_props, v8_obs_to_v7_obs
 from mapgen.sim.core.train_runner import default_flat_action_init_bias
 from mapgen.sim.map import MAX_RANGE
 
@@ -140,11 +148,15 @@ def test_obs_layout_constants_and_width() -> None:
     bias = default_flat_action_init_bias()
     assert len(bias) == FLAT_ACTION_DIM
     assert bias[12] == 0.0
-    assert bias[14] == 0.0  # keep
-    assert bias[15] == 0.0  # primary
-    assert bias[16] == -1.5  # secondary
-    assert bias[17] == -1.5  # knife
+    assert bias[14] == 2.0  # keep (~90.6%)
+    assert bias[15] == -0.5  # primary (~7.4%)
+    assert bias[16] == -2.5  # secondary (~1.0%)
+    assert bias[17] == -2.5  # knife (~1.0%)
     assert bias[18] == 0.0  # siderail
+    slot_probs = np.asarray(jax.nn.softmax(jnp.asarray(bias[14:18], dtype=jnp.float32)))
+    assert slot_probs[0] > 0.85  # keep strongly favored at init
+    assert slot_probs[2] < 0.02  # secondary rare
+    assert slot_probs[3] < 0.02  # knife rare
 
 
 def test_ego_velocity_and_translation_invariance() -> None:
@@ -227,7 +239,7 @@ def test_weapon_posture_gear_and_reload_obs_channels() -> None:
     # crawl_blocks_reload=1 (weapon 0 disallows crawl reload), has_light=1, light_on=1.
     np.testing.assert_allclose(float(obs[0, 0, 11]), 1.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 0, 12]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(float(obs[0, 0, 20]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(obs[0, 0, 20]), 0.5, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 0, 21]), 1.0, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 0, 22]), 0.5, atol=1e-5)
     np.testing.assert_allclose(float(obs[0, 0, 23]), 1.0, atol=1e-5)
@@ -480,7 +492,7 @@ def test_flat_action_switch_slot_and_light_on() -> None:
     assert s1.gear is not None
     assert bool(s1.gear.light_on[0, 0]) is True
     assert bool(s1.gear.light_on[0, 1]) is False
-    np.testing.assert_allclose(float(out1.obs[0, 0, 20]), 1.0, atol=1e-5)
+    np.testing.assert_allclose(float(out1.obs[0, 0, 20]), 0.5, atol=1e-5)
     np.testing.assert_allclose(float(out1.obs[0, 0, 28]), 1.0, atol=1e-5)
     np.testing.assert_allclose(float(out1.obs[0, 0, 29]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(out1.obs[0, 0, 30]), 1.0, atol=1e-5)
@@ -518,3 +530,60 @@ def test_per_agent_decoder_and_level0_env_spec() -> None:
     spec, _, _ = make_level0_env(_make_tables(caps_rays), cfg_rays, batch_size=1, max_ticks=16)
     assert spec.action_spec.shape == (FLAT_ACTION_DIM,)
     assert spec.obs_spec.shape == (205 + 3 * 16,)
+
+
+def test_knife_obs_encoding_enemy_props_layout_decoder_and_empty_gun_gating() -> None:
+    """Verify v8 slot encoding (0/0.5/1.0), v7 conversion, enemy knife props, layout decoder, and empty-gun gating."""
+    caps = BucketCaps(agents=3, rays=0)
+    cfg = _make_config(caps)
+    tables = _make_tables(caps)
+    st = init_empty_state(jax.random.PRNGKey(42), 1, caps)
+    agents = st.agents._replace(
+        alive=jnp.ones((1, 3), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 3), dtype=jnp.bool_),
+        team=jnp.asarray([[TEAM_SECURITY, TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8),
+        weapon=st.agents.weapon._replace(
+            slot=jnp.asarray([[0, 1, WEAPON_SLOT_KNIFE]], dtype=jnp.int8),
+            weapon_id=jnp.asarray([[0, 0, 0]], dtype=jnp.int32),
+            ammo_in_clip=jnp.asarray([[0, 0, 0]], dtype=jnp.int16),
+            ammo_reserve=jnp.asarray([[30, 30, 30]], dtype=jnp.int16),
+        ),
+    )
+    st = st._replace(agents=agents)
+
+    # 1. Self weapon slot obs: v8 emits 0.0 / 0.5 / 1.0; v8_obs_to_v7_obs maps > 0.25 -> 1.0.
+    obs_v8 = build_obs(st, cfg, max_ticks=100, tables=tables)
+    np.testing.assert_allclose(np.asarray(obs_v8[0, :, OBS_WEAPON_SLOT_IDX]), [0.0, 0.5, 1.0], atol=1e-5)
+    obs_v7 = v8_obs_to_v7_obs(obs_v8, num_rays=0)
+    np.testing.assert_allclose(np.asarray(obs_v7[0, :, OBS_WEAPON_SLOT_IDX]), [0.0, 1.0, 1.0], atol=1e-5)
+
+    # 2. Enemy holding knife emits knife theater props (not stowed rifle props).
+    w_known, w_props = agent_enemy_weapon_props(st, tables)
+    assert bool(w_known[0, 2]) is True
+    expected_knife = np.asarray(
+        [np.tanh(60.0 / 100.0), np.tanh(79.0 / 15000.0), np.tanh((1.0 / 0.875) / 10.0), 0.0],
+        dtype=np.float32,
+    )
+    np.testing.assert_allclose(np.asarray(w_props[0, 2]), expected_knife, atol=1e-5)
+
+    # 3. Shared version-aware slice & decode helper handles v3 (17->16), v2 (26->25), and v4 (20->19).
+    raw_v3 = jnp.zeros((1, 17), dtype=jnp.float32).at[0, 14].set(0.8).at[0, 15].set(0.9)
+    act_v3 = decode_flat_action_for_layout(raw_v3, 1, 2, action_layout_version=LEGACY_V3_ACTION_LAYOUT_VERSION)
+    assert int(act_v3.combat.switch_slot[0, 0]) == 1
+    assert act_v3.gear_toggles is not None
+    assert bool(act_v3.gear_toggles[0, 0, 0]) is True
+
+    raw_v2 = jnp.zeros((1, 2, 26), dtype=jnp.float32).at[0, 0, 16 + 2].set(1.0)
+    act_v2 = decode_per_agent_flat_actions_for_layout(raw_v2, action_layout_version=LEGACY_V2_ACTION_LAYOUT_VERSION)
+    assert int(act_v2.ordnance.throw_kind[0, 0]) == 2
+
+    raw_v4 = jnp.zeros((1, 20), dtype=jnp.float32).at[0, 17].set(1.0)
+    act_v4 = decode_flat_action_for_layout(raw_v4, 1, 2, action_layout_version=ACTION_LAYOUT_VERSION)
+    assert int(act_v4.combat.switch_slot[0, 0]) == WEAPON_SLOT_KNIFE
+
+    # 4. Empty-gun idle and dry-fire penalties do NOT trigger while holding the knife.
+    fire_act = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 9].set(1.0)
+    pen_gun = float(_empty_reload_and_dry_fire_shaping(st, st, fire_act, controlled_agent=0)[0])
+    pen_knife = float(_empty_reload_and_dry_fire_shaping(st, st, fire_act, controlled_agent=2)[0])
+    assert pen_gun < 0.0
+    assert pen_knife == 0.0

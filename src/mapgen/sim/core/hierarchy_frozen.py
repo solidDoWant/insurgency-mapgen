@@ -18,8 +18,11 @@ import jax.numpy as jnp
 import optax
 
 from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
+    action_layout_version_from_meta,
+    decode_per_agent_flat_actions_for_layout,
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import CombatAction
@@ -171,6 +174,12 @@ def policy_obs_layout_version(policy: LoadedCorePolicy, caps: BucketCaps | None 
                 if raw_dim in v6_dims:
                     return LEGACY_V6_OBS_LAYOUT_VERSION
     return OBS_LAYOUT_VERSION
+
+
+def policy_action_layout_version(policy: LoadedCorePolicy, caps: BucketCaps | None = None) -> int:
+    """Resolve ``action_layout_version`` for ``policy`` from metadata or legacy action/obs widths."""
+    obs_ver = policy_obs_layout_version(policy, caps)
+    return action_layout_version_from_meta(policy.meta, obs_layout_version=obs_ver)
 
 
 def validate_lower_policy_obs_dim(
@@ -596,13 +605,13 @@ def _decode_per_agent_flat_actions(
     controlled_agent: int,
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> SimAction:
-    """Decode ``float32[B, A, >=FLAT_ACTION_DIM]`` into a batched multi-agent :class:`SimAction`."""
+    """Decode ``float32[B, A, >=flat_dim]`` into a batched multi-agent :class:`SimAction`."""
     del batch_size, num_agents, controlled_agent
-    from mapgen.sim.core.adapters import decode_per_agent_flat_actions  # noqa: PLC0415
-
-    return decode_per_agent_flat_actions(
-        flat_all[..., :FLAT_ACTION_DIM].astype(jnp.float32),
+    return decode_per_agent_flat_actions_for_layout(
+        flat_all.astype(jnp.float32),
+        action_layout_version=action_layout_version,
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
     )

@@ -14,6 +14,9 @@ import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import (
+    KNIFE_COOLDOWN_SECONDS,
+    KNIFE_DAMAGE_FRONT,
+    KNIFE_REACH_STAND,
     LAUNCHER_CLASS_ROCKET,
     PRONE_FLOOR_BLOCK_PITCH_DEG,
     BallisticsTables,
@@ -81,7 +84,8 @@ MACRO_OBS_DIM: Final = 10
 L0_CONSTANT_FLAG_OBS_INDICES: Final[tuple[int, ...]] = (11, 31, 32)
 OBS_FLAG_MIN_STD: Final[float] = 1.0
 OBS_RAY_CROUCH_MIN_STD: Final[float] = 0.25
-# Flat observation indices for visible enemy count, normalized frag stock, and throw hand-busy timer.
+# Flat observation indices for active weapon slot, visible enemy count, normalized frag stock, and throw busy.
+OBS_WEAPON_SLOT_IDX: Final = 20
 OBS_VIS_ENEMIES_COUNT_IDX: Final = 34
 OBS_FRAG_STOCK_IDX: Final = 35
 OBS_THROW_BUSY_IDX: Final = 36
@@ -311,6 +315,41 @@ def enemy_launcher_props_for_tables(lt: LauncherTables) -> jax.Array:
     return jnp.stack([dmg_norm, range_norm, rof_norm, clip_norm], axis=-1).astype(jnp.float32)
 
 
+def enemy_knife_props(wt: BallisticsTables | None = None) -> jax.Array:
+    """Return ``float32[ENEMY_WEAPON_PROP_DIM]`` normalized theater melee properties for a held knife.
+
+    Matches :func:`enemy_weapon_props_for_tables` scaling:
+      0: ``tanh(melee_damage / 100.0)`` (60 -> ``tanh(0.6)``)
+      1: ``tanh(stand_reach / 15000.0)`` (79 -> ``tanh(79/15000)``)
+      2: ``tanh((1 / KNIFE_COOLDOWN_SECONDS) / 10.0)`` (``tanh((1/0.875)/10)``)
+      3: ``0.0`` (no magazine clip)
+    """
+    dmg = (
+        jnp.float32(KNIFE_DAMAGE_FRONT)
+        if (wt is None or wt.melee_damage is None)
+        else jnp.asarray(wt.melee_damage, dtype=jnp.float32)
+    )
+    stand_reach = (
+        jnp.float32(KNIFE_REACH_STAND)
+        if (wt is None or wt.melee_range is None)
+        else (jnp.asarray(wt.melee_range, dtype=jnp.float32) + jnp.float32(4.0))
+    )
+    dmg_norm = jnp.tanh(dmg / jnp.float32(100.0))
+    range_norm = jnp.tanh(stand_reach / jnp.float32(ENEMY_WEAPON_RANGE_SCALE))
+    rps = jnp.float32(1.0) / jnp.float32(KNIFE_COOLDOWN_SECONDS)
+    rof_norm = jnp.tanh(rps / jnp.float32(10.0))
+    clip_norm = jnp.zeros_like(dmg_norm, dtype=jnp.float32)
+    return jnp.stack(
+        [
+            dmg_norm,
+            jnp.broadcast_to(range_norm, dmg_norm.shape),
+            jnp.broadcast_to(rof_norm, dmg_norm.shape),
+            clip_norm,
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
 def agent_enemy_weapon_props(
     state: SimState,
     tables: SimStaticTables | None,
@@ -350,6 +389,11 @@ def agent_enemy_weapon_props(
     weapon_known = (resolved_wid >= 0) & (resolved_wid < total_rows)
     wid = jnp.clip(resolved_wid, 0, max(0, total_rows - 1))
     props = jnp.where(weapon_known[..., None], prop_table[wid], jnp.float32(0.0)).astype(jnp.float32)
+
+    is_knife = state.agents.weapon.slot == jnp.int8(WEAPON_SLOT_KNIFE)
+    knife_props = enemy_knife_props(wt)
+    weapon_known = jnp.where(is_knife, jnp.bool_(True), weapon_known)
+    props = jnp.where(is_knife[..., None], knife_props, props).astype(jnp.float32)
     return weapon_known, props
 
 
@@ -587,6 +631,8 @@ def v8_obs_to_v7_obs(obs: jax.Array, *, num_rays: int) -> jax.Array:
     e_end = e_start + ENEMY_SET_DIM
     v7_enemy = v8_enemy_set_to_v7_nearest(obs[..., e_start:e_end])
     v7 = jnp.concatenate([obs[..., :e_start], v7_enemy, obs[..., e_end:]], axis=-1)
+    # Legacy v7/v6/v5 encoded slot as binary (slot > 0) -> 0/1; v8 encodes slot/2.0 -> 0.0/0.5/1.0.
+    v7 = v7.at[..., OBS_WEAPON_SLOT_IDX].set((v7[..., OBS_WEAPON_SLOT_IDX] > jnp.float32(0.25)).astype(jnp.float32))
     v7 = v7.at[..., OBS_VIS_ENEMIES_COUNT_IDX].set(v8_count_tanh_to_legacy_norm(v7[..., OBS_VIS_ENEMIES_COUNT_IDX]))
     v7_vis_allies_idx = e_start + LEGACY_V7_ENEMY_OBS_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM + WEAPON_OBS_DIM + 1
     if v7_vis_allies_idx < int(v7.shape[-1]):
@@ -839,12 +885,16 @@ def _weapon_posture_obs_features(
         ),
         jnp.float32(0.0),
     )
+    active_cd = jnp.where(
+        agents.weapon.slot == jnp.int8(WEAPON_SLOT_KNIFE),
+        agents.weapon.melee_cooldown.astype(jnp.float32),
+        agents.weapon.fire_cooldown.astype(jnp.float32),
+    )
     weapon_ready_norm = jnp.where(
         is_reloading,
         jnp.float32(0.0),
         jnp.clip(
-            jnp.maximum(agents.weapon.draw_timer.astype(jnp.float32), agents.weapon.fire_cooldown.astype(jnp.float32))
-            / jnp.float32(3.0),
+            jnp.maximum(agents.weapon.draw_timer.astype(jnp.float32), active_cd) / jnp.float32(3.0),
             jnp.float32(0.0),
             jnp.float32(1.0),
         ),
@@ -1085,7 +1135,11 @@ def build_obs(
             agents.weapon.ammo_in_clip.astype(jnp.float32) / jnp.float32(30.0),
             agents.weapon.ammo_reserve.astype(jnp.float32) / jnp.float32(120.0),
             (agents.weapon.ammo_in_clip <= jnp.int16(0)).astype(jnp.float32),
-            (agents.weapon.slot > jnp.int8(0)).astype(jnp.float32),
+            jnp.clip(
+                agents.weapon.slot.astype(jnp.float32) / jnp.float32(WEAPON_SLOT_KNIFE),
+                jnp.float32(0.0),
+                jnp.float32(1.0),
+            ),
             has_other_slot.astype(jnp.float32),
             other_slot_ammo_norm,
             is_reloading.astype(jnp.float32),
@@ -1194,6 +1248,7 @@ __all__ = [
     "OBS_RAY_CROUCH_MIN_STD",
     "OBS_THROW_BUSY_IDX",
     "OBS_VIS_ENEMIES_COUNT_IDX",
+    "OBS_WEAPON_SLOT_IDX",
     "ORDNANCE_STOCK_OBS_DIM",
     "TACTICAL_OBS_DIM",
     "TEAMMATE_OBS_DIM",
@@ -1204,6 +1259,7 @@ __all__ = [
     "build_obs",
     "build_visible_enemy_set_obs",
     "default_core_obs_min_std",
+    "enemy_knife_props",
     "enemy_launcher_props_for_tables",
     "enemy_set_obs_start",
     "enemy_weapon_props_for_tables",

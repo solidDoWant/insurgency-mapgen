@@ -10,12 +10,13 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import theater_reads
+from mapgen.sim import theater_reads, weapon_slots
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.bvh import bvh_segments_blocked
 from mapgen.sim.core.doors import (
@@ -116,18 +117,106 @@ _MAX_BALLISTIC_RANGE: Final = 4096.0
 PRONE_FLOOR_BLOCK_PITCH_DEG: Final = -38.0
 BARREL_BLOCK_DISTANCE: Final = 22.0
 
-# Knife melee parameters: read theater-backed values from ``weapon_kabar`` (identical to ``weapon_gurkha``)
-# and pair with live-measured timings/cone/stance-reach constants for values absent from the theater.
-_THEATER_KNIFE_MELEE: Final[dict[str, Any]] = theater_reads.load()["weapons"]["weapon_kabar"]["melee"]
-KNIFE_THEATER_RANGE: Final[float] = float(_THEATER_KNIFE_MELEE["MeleeRange"]["value"])
-KNIFE_DAMAGE_FRONT: Final[float] = float(_THEATER_KNIFE_MELEE["MeleeDamage"]["value"])
-KNIFE_DAMAGE_BEHIND_BONUS: Final[float] = float(_THEATER_KNIFE_MELEE["MeleeDamageBehindBonus"]["value"])
+
+def _default_theater_melee_entry() -> dict[str, Any]:
+    """Select the default combat melee weapon from theater_reads via weapon_slots (not hardcoded to one knife)."""
+    weapons = theater_reads.load().get("weapons", {})
+    slot_map = weapon_slots.load().get("weapons", {})
+    melee_names = sorted(
+        name
+        for name, entry in weapons.items()
+        if isinstance(entry, Mapping)
+        and isinstance(entry.get("melee"), Mapping)
+        and isinstance(slot_map.get(name), Mapping)
+        and slot_map[name].get("slot") == "melee"
+    )
+    # Prefer combat knives (highest damage/backstab) over utility melee (e.g. defib) when multiple exist.
+    if melee_names:
+        best = max(
+            melee_names,
+            key=lambda n: (
+                float(weapons[n]["melee"].get("MeleeDamage", {}).get("value", 0.0)),
+                float(weapons[n]["melee"].get("MeleeDamageBehindBonus", {}).get("value", 0.0)),
+            ),
+        )
+        return dict(weapons[best]["melee"])
+    return {}
+
+
+def _extract_melee_values(entry: Mapping[str, Any]) -> tuple[float, float, float] | None:
+    """Extract ``(damage, behind_bonus, range)`` from a weapon_stats entry, or ``None`` if absent."""
+    vals = entry.get("values")
+    if not isinstance(vals, Mapping) or "melee/meleedamage" not in vals or "melee/meleerange" not in vals:
+        return None
+    return (
+        float(vals["melee/meleedamage"]),
+        float(vals.get("melee/meleedamagebehindbonus", 0.0)),
+        float(vals["melee/meleerange"]),
+    )
+
+
+def resolve_theater_melee_stats(
+    weapon_stats_doc: Mapping[str, Any] | None = None,
+    *,
+    melee_weapon_name: str | None = None,
+) -> tuple[float, float, float, bool]:
+    """Return ``(front_damage, behind_bonus, theater_range, has_melee)`` from a theater's melee slot.
+
+    Pass ``melee_weapon_name=""`` when a kit carries no melee weapon (returns ``has_melee=False``).
+    When ``weapon_stats_doc`` has no melee-slot weapons at all, also returns ``has_melee=False``.
+    """
+    if melee_weapon_name == "":
+        return 0.0, 0.0, 0.0, False
+    if weapon_stats_doc is None:
+        return KNIFE_DAMAGE_FRONT, KNIFE_DAMAGE_BEHIND_BONUS, KNIFE_THEATER_RANGE, True
+    weapons = weapon_stats_doc.get("weapons")
+    if not isinstance(weapons, Mapping):
+        return 0.0, 0.0, 0.0, False
+    if melee_weapon_name is not None:
+        raw = weapons.get(melee_weapon_name)
+        extracted = _extract_melee_values(raw) if isinstance(raw, Mapping) else None
+        return (extracted[0], extracted[1], extracted[2], True) if extracted is not None else (0.0, 0.0, 0.0, False)
+
+    slot_map = weapon_slots.load().get("weapons", {})
+    candidates: list[tuple[int, float, float, float]] = []
+    for name in sorted(weapons):
+        entry = weapons[name]
+        if not isinstance(entry, Mapping):
+            continue
+        is_melee = entry.get("type") == "melee" or entry.get("class") == "melee"
+        if not is_melee and isinstance(slot_map.get(name), Mapping):
+            is_melee = slot_map[name].get("slot") == "melee"
+        extracted = _extract_melee_values(entry) if is_melee else None
+        if extracted is None:
+            continue
+        sounds = entry.get("sounds")
+        is_knife_sound = int(isinstance(sounds, Mapping) and sounds.get("shot_single") == "weapon_knife.single")
+        candidates.append((is_knife_sound, extracted[0], extracted[1], extracted[2]))
+    if not candidates:
+        return 0.0, 0.0, 0.0, False
+    _, dmg, bonus, rng = max(candidates, key=lambda c: (c[0], c[1], c[2]))
+    return dmg, bonus, rng, True
+
+
+# Knife melee parameters: read theater-backed values from the theater's melee slot
+# and pair with live-measured timings/cone/stance-reach offsets for values absent from the theater.
+_THEATER_KNIFE_MELEE: Final[dict[str, Any]] = _default_theater_melee_entry()
+KNIFE_THEATER_RANGE: Final[float] = float(_THEATER_KNIFE_MELEE.get("MeleeRange", {}).get("value", 75.0))
+KNIFE_DAMAGE_FRONT: Final[float] = float(_THEATER_KNIFE_MELEE.get("MeleeDamage", {}).get("value", 60.0))
+KNIFE_DAMAGE_BEHIND_BONUS: Final[float] = float(
+    _THEATER_KNIFE_MELEE.get("MeleeDamageBehindBonus", {}).get("value", 200.0)
+)
 KNIFE_DAMAGE_BACKSTAB: Final[float] = KNIFE_DAMAGE_FRONT + KNIFE_DAMAGE_BEHIND_BONUS
 # Live-measured constants not encoded in theater_reads.json:
 KNIFE_WINDUP_SECONDS: Final[float] = 0.19
 KNIFE_COOLDOWN_SECONDS: Final[float] = 0.875
-KNIFE_REACH_STAND: Final[float] = KNIFE_THEATER_RANGE + 4.0  # 79.0 u center-to-center standing
-KNIFE_REACH_LOW: Final[float] = KNIFE_THEATER_RANGE + 10.0  # 85.0 u center-to-center crouched/prone
+_KNIFE_STAND_REACH_OFFSET: Final[float] = 4.0  # +4 u -> 79.0 u standing
+_KNIFE_CROUCH_ON_STAND_REACH_OFFSET: Final[float] = 16.0  # +16 u -> 91.0 u crouched attacker vs standing target
+_KNIFE_PRONE_REACH_OFFSET: Final[float] = 10.0  # +10 u -> 85.0 u prone (or crouched vs non-standing)
+KNIFE_REACH_STAND: Final[float] = KNIFE_THEATER_RANGE + _KNIFE_STAND_REACH_OFFSET  # 79.0 u
+KNIFE_REACH_CROUCH_ON_STAND: Final[float] = KNIFE_THEATER_RANGE + _KNIFE_CROUCH_ON_STAND_REACH_OFFSET  # 91.0 u
+KNIFE_REACH_PRONE: Final[float] = KNIFE_THEATER_RANGE + _KNIFE_PRONE_REACH_OFFSET  # 85.0 u
+KNIFE_REACH_LOW: Final[float] = KNIFE_REACH_PRONE  # backwards-compatible alias
 KNIFE_HIT_CONE_HALF_DEG: Final[float] = 40.0
 KNIFE_DRAW_TIME: Final[float] = 1.10
 
@@ -221,6 +310,10 @@ class BallisticsTables(NamedTuple):
     secondary_weapon_ids: jax.Array | None = None  # int32[S_sec]  weapon indices eligible for slot 1 (secondary)
     launcher_tables: Any = None  # optional LauncherTables per-launcher physical and host-compatibility tables
     pellets: jax.Array | None = None  # float32[W]  pellets fired per round (1.0 for single-projectile firearms)
+    melee_damage: jax.Array | None = None  # float32[] or float32[B, A]  theater melee front damage
+    melee_behind_bonus: jax.Array | None = None  # float32[] or float32[B, A]  theater melee backstab bonus
+    melee_range: jax.Array | None = None  # float32[] or float32[B, A]  theater MeleeRange (75 u default)
+    has_melee: jax.Array | None = None  # bool[] or bool[B, A]  True when kit/agent carries a melee weapon
 
 
 class CombatAction(NamedTuple):
@@ -655,6 +748,8 @@ def _resolve_slot_swap(
     action: CombatAction,
     wt: BallisticsTables,
     valid_alive: jax.Array,
+    *,
+    hands_busy: jax.Array,
 ) -> tuple[
     WeaponSubState,
     jax.Array,
@@ -670,10 +765,19 @@ def _resolve_slot_swap(
 
     Maintains the invariant that ``weapon_id`` holds slot 0 (primary) whenever ``slot`` is 0 or 2 (knife),
     and holds slot 1 (secondary) whenever ``slot`` is 1, with ``other_slot_weapon_id`` holding the
-    opposite firearm slot. Every agent always carries a knife in ``WEAPON_SLOT_KNIFE``.
+    opposite firearm slot. Knife orders arriving while ``hands_busy`` (grenade throw/cook) are ignored
+    without latching, and kits without a melee weapon (``wt.has_melee == False``) cannot switch to knife.
     """
-    raw_switch = valid_alive & (action.switch_slot >= jnp.int8(0)) & (action.switch_slot != w.slot)
-    to_knife = action.switch_slot == jnp.int8(WEAPON_SLOT_KNIFE)
+    agent_has_melee = (
+        jnp.ones_like(valid_alive, dtype=jnp.bool_)
+        if wt.has_melee is None
+        else jnp.broadcast_to(jnp.asarray(wt.has_melee, dtype=jnp.bool_), valid_alive.shape)
+    )
+    blocked_knife_switch = (action.switch_slot == jnp.int8(WEAPON_SLOT_KNIFE)) & (hands_busy | (~agent_has_melee))
+    raw_switch = (
+        valid_alive & (action.switch_slot >= jnp.int8(0)) & (action.switch_slot != w.slot) & (~blocked_knife_switch)
+    )
+    to_knife = (action.switch_slot == jnp.int8(WEAPON_SLOT_KNIFE)) & (~hands_busy) & agent_has_melee
     from_knife = w.slot == jnp.int8(WEAPON_SLOT_KNIFE)
     to_primary = action.switch_slot == jnp.int8(0)
     to_secondary = action.switch_slot == jnp.int8(1)
@@ -740,20 +844,21 @@ def _step_melee_swing(
     *,
     valid_alive: jax.Array,
     is_knife: jax.Array,
+    has_melee: jax.Array,
     wants_switch: jax.Array,
     hands_busy: jax.Array,
     movement_fire_blocked: jax.Array,
     draw_timer: jax.Array,
-    fire_cd_ticked: jax.Array,
+    melee_cd_ticked: jax.Array,
     dt: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Advance knife windup (0.19s) and swing trigger; prone bots can strike and air swings still cool down."""
-    melee_active_ok = valid_alive & is_knife & (~wants_switch) & (~hands_busy) & (~movement_fire_blocked)
+    melee_active_ok = valid_alive & is_knife & has_melee & (~wants_switch) & (~hands_busy) & (~movement_fire_blocked)
     was_winding = w.swing_timer > jnp.float32(0.0)
     windup_rem = w.swing_timer - dt
     melee_struck = melee_active_ok & was_winding & (windup_rem <= jnp.float32(0.0))
     can_start_melee = (
-        melee_active_ok & (~was_winding) & (draw_timer <= jnp.float32(0.0)) & (fire_cd_ticked <= jnp.float32(0.0))
+        melee_active_ok & (~was_winding) & (draw_timer <= jnp.float32(0.0)) & (melee_cd_ticked <= jnp.float32(0.0))
     )
     start_melee = can_start_melee & action.fire
     new_swing_timer = jnp.where(
@@ -783,6 +888,20 @@ def _update_weapon_lifecycle(
     w = agents.weapon
     valid_alive = agents.active_mask & agents.alive
     num_weapons = int(wt.clip_size.shape[0])
+    hands_busy = (
+        (agents.throw_busy_timer > jnp.float32(0.0))
+        | (agents.cooking_kind > jnp.int8(0))
+        | (
+            jnp.zeros_like(valid_alive)
+            if will_start_throw is None
+            else jnp.broadcast_to(jnp.asarray(will_start_throw, dtype=jnp.bool_), valid_alive.shape)
+        )
+    )
+    agent_has_melee = (
+        jnp.ones_like(valid_alive, dtype=jnp.bool_)
+        if wt.has_melee is None
+        else jnp.broadcast_to(jnp.asarray(wt.has_melee, dtype=jnp.bool_), valid_alive.shape)
+    )
 
     (
         w_swapped,
@@ -794,7 +913,7 @@ def _update_weapon_lifecycle(
         new_other_reserve,
         new_other_spare_mags,
         has_weapon,
-    ) = _resolve_slot_swap(w, action, wt, valid_alive)
+    ) = _resolve_slot_swap(w, action, wt, valid_alive, hands_busy=hands_busy)
     wid = jnp.clip(new_weapon_id, 0, num_weapons - 1)
     is_knife = new_slot == jnp.int8(WEAPON_SLOT_KNIFE)
     was_knife = w.slot == jnp.int8(WEAPON_SLOT_KNIFE)
@@ -803,16 +922,7 @@ def _update_weapon_lifecycle(
     draw_timer = jnp.where(wants_switch, switch_draw_time, jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
     raw_fire_cd = jnp.where(w.fire_cooldown > jnp.float32(0.0), w.fire_cooldown - dt, jnp.float32(0.0))
     fire_cd_ticked = jnp.maximum(raw_fire_cd, jnp.float32(0.0))
-
-    hands_busy = (
-        (agents.throw_busy_timer > jnp.float32(0.0))
-        | (agents.cooking_kind > jnp.int8(0))
-        | (
-            jnp.zeros_like(valid_alive)
-            if will_start_throw is None
-            else jnp.broadcast_to(jnp.asarray(will_start_throw, dtype=jnp.bool_), valid_alive.shape)
-        )
-    )
+    melee_cd_ticked = jnp.maximum(w.melee_cooldown - dt, jnp.float32(0.0))
     movement_fire_blocked = (
         (agents.motor.sprint_time > jnp.float32(0.0))
         | (agents.motor.slide_ticks > jnp.int16(0))
@@ -914,22 +1024,24 @@ def _update_weapon_lifecycle(
         action,
         valid_alive=valid_alive,
         is_knife=is_knife,
+        has_melee=agent_has_melee,
         wants_switch=wants_switch,
         hands_busy=hands_busy,
         movement_fire_blocked=movement_fire_blocked,
         draw_timer=draw_timer,
-        fire_cd_ticked=fire_cd_ticked,
+        melee_cd_ticked=melee_cd_ticked,
         dt=dt,
     )
 
     new_fire_cd = jnp.where(
         fired,
         jnp.maximum(raw_fire_cd + wt.fire_interval[wid], jnp.float32(0.0)),
-        jnp.where(
-            start_melee,
-            jnp.float32(KNIFE_COOLDOWN_SECONDS),
-            fire_cd_ticked,
-        ),
+        fire_cd_ticked,
+    )
+    new_melee_cd = jnp.where(
+        start_melee,
+        jnp.float32(KNIFE_COOLDOWN_SECONDS),
+        melee_cd_ticked,
     )
 
     recoil_decay = wt.recoil_recover_rate[wid] * dt
@@ -971,6 +1083,7 @@ def _update_weapon_lifecycle(
         bipod_deployed=bipod_active,
         trigger_held=valid_alive & action.fire,
         swing_timer=new_swing_timer,
+        melee_cooldown=new_melee_cd,
     )
     return updated_weapon, wid, fired, wants_switch, melee_struck
 
@@ -1472,6 +1585,41 @@ def _resolve_hit_visibility(
     return eligible, hit_mask, geom_los
 
 
+def _melee_blocked_by_dynamic_obstacles(
+    eyes: jax.Array,
+    to_target: jax.Array,
+    dist: jax.Array,
+    *,
+    world: WorldDynamicState | None,
+    tables: SimStaticTables | None,
+) -> jax.Array:
+    """Return ``bool[B, A, A]`` mask of melee segments blocked by closed doors or intact breakables."""
+    batch_size = int(eyes.shape[0])
+    blocked = jnp.zeros(dist.shape, dtype=jnp.bool_)
+    if tables is None or world is None:
+        return blocked
+    melee_dir = to_target / jnp.maximum(dist, jnp.float32(1e-6))[..., None]
+    if tables.door_bounds is not None:
+        door_bounds, door_blocking = active_door_blocks(world, tables, batch_size)
+        door_hit, _ = ray_hits_aabb(
+            eyes[:, :, None, None, :],
+            melee_dir[:, :, :, None, :],
+            dist[:, :, :, None],
+            door_bounds[:, None, None, :, :],
+        )
+        blocked = blocked | jnp.any(door_hit & door_blocking[:, None, None, :], axis=-1)
+    if tables.breakable_bounds is not None:
+        brk_bounds, _, brk_intact = active_breakable_blocks(world, tables, batch_size)
+        brk_hit, _ = ray_hits_aabb(
+            eyes[:, :, None, None, :],
+            melee_dir[:, :, :, None, :],
+            dist[:, :, :, None],
+            brk_bounds[:, None, None, :, :],
+        )
+        blocked = blocked | jnp.any(brk_hit & brk_intact[:, None, None, :], axis=-1)
+    return blocked
+
+
 def _resolve_melee_damage_matrix(
     agents: AgentState,
     wt: BallisticsTables,
@@ -1482,12 +1630,14 @@ def _resolve_melee_damage_matrix(
     target_alive: jax.Array,
     same_team: jax.Array,
     either_in_spawn: jax.Array,
+    world: WorldDynamicState | None = None,
     tables: SimStaticTables | None = None,
 ) -> jax.Array:
     """Compute rounded ``(B, A, A)`` knife melee damage matrix.
 
-    Uses theater-backed front/backstab damage (60 / 260), live-measured reach
-    (79 u standing, 85 u crouched/prone), 40 deg half-angle view cone, armor/hitgroup
+    Uses theater-backed front/backstab damage (60 / 260 by default), live-measured reach
+    (79 u standing, 91 u crouched-on-standing, 85 u prone / crouched-on-low), 40 deg
+    half-angle view cone, closed-door / intact-breakable / BVH blocking, armor/hitgroup
     immunity, and standard friendly-fire scaling (0.25x -> 15 front / 65 behind).
     """
     batch_size, num_agents = agents.alive.shape
@@ -1509,18 +1659,38 @@ def _resolve_melee_damage_matrix(
     to_target = target_pt - eyes[:, :, None, :]
     dist = jnp.linalg.norm(to_target, axis=-1)
 
-    reach = jnp.where(
-        agents.stance == STANCE_STAND,
-        jnp.float32(KNIFE_REACH_STAND),
-        jnp.float32(KNIFE_REACH_LOW),
-    )[:, :, None]
+    base_melee_range = (
+        jnp.float32(KNIFE_THEATER_RANGE)
+        if wt.melee_range is None
+        else jnp.broadcast_to(jnp.asarray(wt.melee_range, dtype=jnp.float32), (batch_size, num_agents))[:, :, None]
+    )
+    attacker_crouch = (agents.stance == STANCE_CROUCH)[:, :, None]
+    target_stand = (agents.stance == STANCE_STAND)[:, None, :]
+    attacker_stand = (agents.stance == STANCE_STAND)[:, :, None]
+    reach = base_melee_range + jnp.where(
+        attacker_crouch & target_stand,
+        jnp.float32(_KNIFE_CROUCH_ON_STAND_REACH_OFFSET),
+        jnp.where(
+            attacker_stand,
+            jnp.float32(_KNIFE_STAND_REACH_OFFSET),
+            jnp.float32(_KNIFE_PRONE_REACH_OFFSET),
+        ),
+    )
     in_reach = dist <= reach
 
     cos_min = jnp.cos(jnp.deg2rad(jnp.float32(KNIFE_HIT_CONE_HALF_DEG)))
     cos_ang = jnp.sum(fwd[:, :, None, :] * to_target, axis=-1) / jnp.maximum(dist, jnp.float32(1e-6))
     in_cone = (dist <= jnp.float32(1e-4)) | (cos_ang >= cos_min)
 
-    pre_melee = melee_struck[:, :, None] & not_self & target_alive & in_reach & in_cone
+    pre_melee = (
+        melee_struck[:, :, None]
+        & not_self
+        & target_alive
+        & in_reach
+        & in_cone
+        & (~_melee_blocked_by_dynamic_obstacles(eyes, to_target, dist, world=world, tables=tables))
+    )
+
     bvh = None if tables is None else tables.sight_bvh
     if tables is not None and bvh is not None and int(bvh.bmin.shape[0]) > 0:
         has_cand = jnp.any(pre_melee, axis=-1)
@@ -1548,11 +1718,19 @@ def _resolve_melee_damage_matrix(
     a2v_y = agents.pos[:, None, :, 1].astype(jnp.float32) - agents.pos[:, :, None, 1].astype(jnp.float32)
     is_backstab = (victim_fwd_x * a2v_x + victim_fwd_y * a2v_y) > jnp.float32(0.0)
 
-    raw_melee_dmg = jnp.where(
-        is_backstab,
-        jnp.float32(KNIFE_DAMAGE_BACKSTAB),
-        jnp.float32(KNIFE_DAMAGE_FRONT),
+    front_dmg = (
+        jnp.float32(KNIFE_DAMAGE_FRONT)
+        if wt.melee_damage is None
+        else jnp.broadcast_to(jnp.asarray(wt.melee_damage, dtype=jnp.float32), (batch_size, num_agents))[:, :, None]
     )
+    behind_bonus = (
+        jnp.float32(KNIFE_DAMAGE_BEHIND_BONUS)
+        if wt.melee_behind_bonus is None
+        else jnp.broadcast_to(jnp.asarray(wt.melee_behind_bonus, dtype=jnp.float32), (batch_size, num_agents))[
+            :, :, None
+        ]
+    )
+    raw_melee_dmg = jnp.where(is_backstab, front_dmg + behind_bonus, front_dmg)
     spawn_ff_scale = (
         jnp.float32(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE)
         if wt.friendly_fire_spawn_scale is None
@@ -1708,6 +1886,7 @@ def _resolve_pairwise_hits(
             target_alive=target_alive,
             same_team=same_team,
             either_in_spawn=either_in_spawn,
+            world=world,
             tables=tables,
         )
     damage_taken = jnp.sum(dmg_matrix, axis=1)
@@ -1855,7 +2034,9 @@ __all__ = [
     "KNIFE_DAMAGE_FRONT",
     "KNIFE_DRAW_TIME",
     "KNIFE_HIT_CONE_HALF_DEG",
+    "KNIFE_REACH_CROUCH_ON_STAND",
     "KNIFE_REACH_LOW",
+    "KNIFE_REACH_PRONE",
     "KNIFE_REACH_STAND",
     "KNIFE_THEATER_RANGE",
     "KNIFE_WINDUP_SECONDS",
@@ -1868,6 +2049,7 @@ __all__ = [
     "CombatStepOut",
     "agent_eye_heights",
     "default_ballistics_tables",
+    "resolve_theater_melee_stats",
     "stance_body_heights",
     "stance_chest_heights",
     "step_ballistics",
