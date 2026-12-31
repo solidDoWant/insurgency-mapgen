@@ -42,6 +42,7 @@ from mapgen.sim.map import (
     SimObjective,
     SimStage,
     SimZone,
+    source_stamp_path,
     visibility_matrix,
     write_sim_map,
 )
@@ -480,3 +481,68 @@ def test_early_stop_tracker_record_exam_and_win_rate_delta() -> None:
     d3 = tracker.record_exam(entry_3, step=300)
     assert d3.should_stop is True
     assert d3.reason == "passed_and_plateaued"
+
+
+def test_map_spec_cache_invalidates_on_builder_hash_and_source_stamp_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing code builder hash, simmap schema version, or .simsrc.json stamp invalidates the spec cache."""
+    sim_dir = tmp_path / "sim_maps"
+    cache_dir = tmp_path / "mapspec_cache"
+    map_path = write_sim_map(_make_synthetic_sim_map("builder_hash_arena"), sim_dir)
+    stamp_path = source_stamp_path(map_path)
+    stamp_v1 = {
+        "bsp_sha256": "a" * 64,
+        "nav_sha256": "b" * 64,
+        "heights": "mesh-ground-props-clip-lod-bbox",
+        "build": "inferred-links-props",
+        "builder": "builder-hash-v1",
+    }
+    stamp_path.write_text(json.dumps(stamp_v1), encoding="utf-8")
+
+    monkeypatch.setattr(map_cache_mod, "running_builder", lambda: "builder-hash-v1")
+    key_v1 = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+
+    read_calls: list[Path] = []
+    orig_read = map_cache_mod.read_sim_map
+
+    def _counting_read(path: Path) -> SimMap:
+        read_calls.append(path)
+        return orig_read(path)
+
+    monkeypatch.setattr(map_cache_mod, "read_sim_map", _counting_read)
+
+    # First load builds and populates cache.
+    first = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    assert len(read_calls) == 1
+
+    # Second load with identical builder hash and stamp hits cache without reading .simmap.json.
+    second = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    assert len(read_calls) == 1
+    _assert_map_specs_bit_exact(first, second)
+
+    # Changing running_builder() (code builder hash) invalidates cache even when map file mtime/size are unchanged.
+    monkeypatch.setattr(map_cache_mod, "running_builder", lambda: "builder-hash-v2")
+    key_v2 = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    assert key_v2 != key_v1
+
+    rebuilt_code = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    assert len(read_calls) == 2
+    _assert_map_specs_bit_exact(first, rebuilt_code)
+
+    # Changing the map's .simmap.simsrc.json builder stamp invalidates cache even if .simmap.json mtime/size match.
+    monkeypatch.setattr(map_cache_mod, "running_builder", lambda: "builder-hash-v1")
+    stamp_v3 = {**stamp_v1, "builder": "builder-hash-v3"}
+    stamp_path.write_text(json.dumps(stamp_v3), encoding="utf-8")
+    key_stamp_v3 = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    assert key_stamp_v3 != key_v1
+
+    rebuilt_stamp = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=16, enable_rays=True)
+    assert len(read_calls) == 3
+    _assert_map_specs_bit_exact(first, rebuilt_stamp)
+
+    # Changing SIMMAP_SCHEMA_VERSION also invalidates the cache key.
+    monkeypatch.setattr(map_cache_mod, "SIMMAP_SCHEMA_VERSION", map_cache_mod.SIMMAP_SCHEMA_VERSION + 1)
+    key_schema_bump = map_spec_cache_key(map_path, num_agents=4, num_rays=16, enable_rays=True)
+    assert key_schema_bump != key_stamp_v3
