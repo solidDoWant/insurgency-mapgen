@@ -117,7 +117,7 @@ from mapgen.sim.core.train_runner_pfsp import (
     make_pfsp_defender_npc_policy,
     update_pfsp_win_rate,
 )
-from mapgen.sim.env_contract import ArraySpec, RolloutCarry
+from mapgen.sim.env_contract import ArraySpec, AutoResetStep, RolloutCarry
 from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.map import read_sim_map
 from mapgen.sim.rl_norm import DEFAULT_OBS_MIN_STD, obs_min_std_from_meta
@@ -270,7 +270,10 @@ def _init_train_state_and_steps(
     allow_obs_pad: int = 0,
 ) -> tuple[Any, list[Any], list[RolloutCarry] | None, Any, int]:
     """Initialize or resume train state, compile train steps, and allocate per-map carries."""
-    base_train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
+    extract_0 = step_fns[0].extract_state_fn if isinstance(step_fns[0], AutoResetStep) else None
+    base_train_state = init_train_state(
+        k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg, extract_state_fn=extract_0
+    )
     start_step = 0
     if cfg.resume_from is not None:
         loaded = load_core_checkpoint(
@@ -290,7 +293,13 @@ def _init_train_state_and_steps(
     map_carries: list[RolloutCarry] | None = None
     if len(map_specs) > 1:
         map_carries = [train_state.carry] + [
-            _init_map_carry(jax.random.fold_in(k_init, i + 1), reset_fns[i], map_specs[i].tables, cfg)
+            _init_map_carry(
+                jax.random.fold_in(k_init, i + 1),
+                reset_fns[i],
+                map_specs[i].tables,
+                cfg,
+                extract_state_fn=step_fns[i].extract_state_fn if isinstance(step_fns[i], AutoResetStep) else None,
+            )
             for i in range(1, len(map_specs))
         ]
     return train_state, train_steps, map_carries, loop_key, start_step

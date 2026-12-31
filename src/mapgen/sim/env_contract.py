@@ -233,6 +233,7 @@ class AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
     raw_step_fn: StepFn[StateT, ActionT, ParamsT]
     reset_fn: ResetFn[Any, ObsT, ParamsT]
     select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None = None
+    extract_state_fn: Callable[[StateT], Any] | None = None
 
     def __call__(self, key: PRNGKey, state: StateT, action: ActionT, params: ParamsT) -> tuple[StateT, StepOut]:
         step_key, reset_key = jax.random.split(key)
@@ -287,12 +288,192 @@ def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
     return AutoResetStep(raw_step_fn=step_fn, reset_fn=reset_fn)
 
 
+DEFAULT_HARD_STATE_MAX_SNAPSHOTS: Final[int] = 32
+_SNAPSHOT_ZERO_FIELDS: Final[frozenset[str]] = frozenset(
+    {"episode_return", "outcome", "done", "terminated", "truncated"}
+)
+
+
+class HardStateRingBuffer(NamedTuple):
+    """Fixed-capacity pure-JAX ring buffer storing pre-failure ``(env_state, obs)`` snapshots.
+
+    Every array leaf in ``states`` and ``obs`` has leading axis ``capacity`` (slot ``0..C-1``),
+    matching the per-lane shape of ``env_state`` and ``obs`` without the rollout batch axis ``B``.
+    """
+
+    states: PyTree
+    obs: PyTree
+    count: jax.Array
+    write_ptr: jax.Array
+
+
+def init_hard_state_buffer(
+    sample_state: PyTree,
+    sample_obs: PyTree,
+    capacity: int = 256,
+) -> HardStateRingBuffer:
+    """Allocate an empty :class:`HardStateRingBuffer` matching the per-lane shapes/dtypes of the sample pair."""
+    if capacity < 1:
+        raise ValueError(f"hard_state_buffer capacity must be >= 1, got {capacity}")
+
+    def _alloc(leaf: Any) -> Any:
+        if not isinstance(leaf, jax.Array):
+            return leaf
+        if leaf.ndim < 1:
+            raise ValueError(
+                f"HardStateRingBuffer requires batched leaves with a leading batch axis, got shape {leaf.shape}"
+            )
+        # Repeat slot 0 so all dtypes (including typed PRNG keys) allocate cleanly with distinct buffers.
+        return jnp.repeat(leaf[:1], capacity, axis=0)
+
+    return HardStateRingBuffer(
+        states=jax.tree.map(_alloc, sample_state),
+        obs=jax.tree.map(_alloc, sample_obs),
+        count=jnp.int32(0),
+        write_ptr=jnp.int32(0),
+    )
+
+
+def _sanitize_hard_snapshot[TreeT](snap_state: TreeT, fresh_state: TreeT) -> TreeT:
+    """Reset per-episode counters/done flags on a snapshot and refresh ``rng_key`` from ``fresh_state``."""
+    raw_fields = getattr(snap_state, "_fields", None)
+    replace_fn = getattr(snap_state, "_replace", None)
+    if (
+        isinstance(snap_state, tuple)
+        and isinstance(raw_fields, tuple)
+        and callable(replace_fn)
+        and type(snap_state) is type(fresh_state)
+    ):
+        updates: dict[str, Any] = {}
+        for field_name in raw_fields:
+            s_val = getattr(snap_state, field_name)
+            f_val = getattr(fresh_state, field_name)
+            if field_name == "rng_key" and isinstance(f_val, jax.Array):
+                updates[field_name] = f_val
+            elif field_name in _SNAPSHOT_ZERO_FIELDS and isinstance(s_val, jax.Array):
+                updates[field_name] = jnp.zeros_like(s_val)
+            elif isinstance(s_val, tuple) and hasattr(s_val, "_fields"):
+                updates[field_name] = _sanitize_hard_snapshot(s_val, f_val)
+        return replace_fn(**updates) if updates else snap_state
+    return snap_state
+
+
+def _detect_failure_mask(traj: RolloutBatch, lead_ticks: int) -> jax.Array:
+    """Return ``bool[T, B]`` marking failure events eligible for ``t - lead_ticks`` snapshotting."""
+    horizon, batch_size = int(traj.reset_mask.shape[0]), int(traj.reset_mask.shape[1])
+    t_idx = jnp.arange(horizon, dtype=jnp.int32)[:, None]
+    t_valid = t_idx >= jnp.int32(lead_ticks)
+    reset_mask = traj.reset_mask.astype(jnp.bool_)
+    neg_step_done = reset_mask & (traj.reward.astype(jnp.float32) < jnp.float32(0.0))
+
+    deaths_raw = traj.info.get("deaths")
+    has_deaths = isinstance(deaths_raw, jax.Array) and deaths_raw.shape == (horizon, batch_size)
+    ep_ret_raw = traj.info.get("episode_return")
+    has_ep_ret = isinstance(ep_ret_raw, jax.Array) and (
+        ep_ret_raw.shape == (horizon, batch_size)
+        or (ep_ret_raw.ndim == 3 and ep_ret_raw.shape[:2] == (horizon, batch_size))
+    )
+
+    if has_deaths or has_ep_ret:
+        raw_fail = neg_step_done
+        if has_deaths:
+            assert isinstance(deaths_raw, jax.Array)
+            raw_fail = raw_fail | (deaths_raw.astype(jnp.float32) > jnp.float32(0.0))
+        if has_ep_ret:
+            assert isinstance(ep_ret_raw, jax.Array)
+            ep_ret_tb = ep_ret_raw if ep_ret_raw.ndim == 2 else ep_ret_raw[:, :, 0]
+            raw_fail = raw_fail | (reset_mask & (ep_ret_tb.astype(jnp.float32) < jnp.float32(0.0)))
+    else:
+        raw_fail = reset_mask
+
+    return t_valid & raw_fail
+
+
+def update_hard_state_buffer(
+    key: PRNGKey,
+    buffer: HardStateRingBuffer,
+    traj_states: PyTree,
+    traj: RolloutBatch,
+    *,
+    lead_ticks: int = 20,
+    max_snapshots: int = DEFAULT_HARD_STATE_MAX_SNAPSHOTS,
+) -> HardStateRingBuffer:
+    """Extract up to ``max_snapshots`` pre-failure ``(state, obs)`` pairs at ``t - lead_ticks`` into ``buffer``."""
+    if lead_ticks < 0:
+        raise ValueError(f"lead_ticks must be >= 0, got {lead_ticks}")
+    if max_snapshots < 1:
+        raise ValueError(f"max_snapshots must be >= 1, got {max_snapshots}")
+    if traj.reset_mask.ndim != 2:
+        raise ValueError(f"update_hard_state_buffer requires 2D (T, B) reset_mask, got shape {traj.reset_mask.shape}")
+
+    horizon, batch_size = int(traj.reset_mask.shape[0]), int(traj.reset_mask.shape[1])
+    capacity = int(jax.tree_util.tree_leaves(buffer.obs)[0].shape[0])
+    n_total = horizon * batch_size
+    m = min(max_snapshots, capacity, n_total)
+
+    fail_mask = _detect_failure_mask(traj, lead_ticks)
+    flat_fail = fail_mask.reshape((n_total,))
+    rand_scores = jax.random.uniform(key, (n_total,), dtype=jnp.float32) + jnp.float32(1.0)
+    scores = jnp.where(flat_fail, rand_scores, jnp.float32(0.0))
+    top_scores, top_flat_idx = jax.lax.top_k(scores, k=m)
+    valid_snap = top_scores > jnp.float32(0.0)
+    n_valid = jnp.sum(valid_snap.astype(jnp.int32), dtype=jnp.int32)
+
+    t_fail = top_flat_idx // jnp.int32(batch_size)
+    b_fail = top_flat_idx % jnp.int32(batch_size)
+    t_snap = jnp.clip(t_fail - jnp.int32(lead_ticks), jnp.int32(0), jnp.int32(horizon - 1))
+
+    snap_states = jax.tree.map(lambda leaf: leaf[t_snap, b_fail], traj_states)
+    snap_obs = jax.tree.map(
+        lambda leaf, buf_leaf: leaf[t_snap, b_fail].astype(buf_leaf.dtype),
+        traj.obs,
+        buffer.obs,
+    )
+
+    dst_slots = (buffer.write_ptr + jnp.arange(m, dtype=jnp.int32)) % jnp.int32(capacity)
+
+    def _scatter_update(buf_leaf: jax.Array, snap_leaf: jax.Array) -> jax.Array:
+        old_at_dst = buf_leaf[dst_slots]
+        mask_exp = valid_snap.reshape((m,) + (1,) * (snap_leaf.ndim - 1))
+        merged = jnp.where(mask_exp, snap_leaf, old_at_dst)
+        return buf_leaf.at[dst_slots].set(merged)
+
+    new_states = jax.tree.map(_scatter_update, buffer.states, snap_states)
+    new_obs = jax.tree.map(_scatter_update, buffer.obs, snap_obs)
+    new_count = jnp.minimum(buffer.count + n_valid, jnp.int32(capacity))
+    new_write_ptr = (buffer.write_ptr + n_valid) % jnp.int32(capacity)
+    return HardStateRingBuffer(states=new_states, obs=new_obs, count=new_count, write_ptr=new_write_ptr)
+
+
+def _mix_hard_states_into_pool[StateT, ObsT](
+    key: PRNGKey,
+    fresh_state: StateT,
+    fresh_obs: ObsT,
+    hard_buffer: HardStateRingBuffer,
+    mix_prob: float,
+) -> tuple[StateT, ObsT]:
+    """Mix sanitized ring-buffer snapshots into a freshly sampled ``B``-lane reset pool."""
+    k_bern, k_idx = jax.random.split(key)
+    batch_size = int(jax.tree_util.tree_leaves(fresh_obs)[0].shape[0])
+    has_entries = hard_buffer.count > jnp.int32(0)
+    use_hard = has_entries & (jax.random.uniform(k_bern, (batch_size,), dtype=jnp.float32) < jnp.float32(mix_prob))
+    safe_count = jnp.maximum(hard_buffer.count, jnp.int32(1))
+    slot_idx = jax.random.randint(k_idx, (batch_size,), minval=0, maxval=safe_count, dtype=jnp.int32)
+    snap_state = jax.tree.map(lambda leaf: leaf[slot_idx], hard_buffer.states)
+    snap_obs = jax.tree.map(lambda leaf: leaf[slot_idx], hard_buffer.obs)
+    sanitized_snap = _sanitize_hard_snapshot(snap_state, fresh_state)
+    mixed_state = _select_by_mask(use_hard, sanitized_snap, fresh_state)
+    mixed_obs = _select_by_mask(use_hard, snap_obs, fresh_obs)
+    return mixed_state, mixed_obs
+
+
 class RolloutCarry(NamedTuple):
     """On-device carry threaded across scan steps and consecutive rollout chunks."""
 
     env_state: PyTree
     obs: PyTree
     policy_state: PyTree
+    hard_state_buffer: HardStateRingBuffer | None = None
 
 
 class RolloutBatch(NamedTuple):
@@ -362,17 +543,36 @@ def _rollout_scan_pooled[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, Env
     reset_fn: ResetFn[Any, ObsT, EnvParamsT],
     select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None,
     cast_obs_tree: Callable[[Any], Any],
+    extract_state_fn: Callable[[StateT], Any] | None = None,
+    hard_state_mix_prob: float = 0.0,
+    hard_state_lead_ticks: int = 20,
+    hard_state_max_snapshots: int = DEFAULT_HARD_STATE_MAX_SNAPSHOTS,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     """Run ``rollout_scan`` using a pre-sampled ``B``-lane reset pool amortized across ticks."""
-    pool_init_key, scan_key = jax.random.split(key)
+    hard_buffer = carry.hard_state_buffer
+    use_hard_states = hard_state_mix_prob > 0.0 and hard_buffer is not None
+    if use_hard_states:
+        pool_init_key, scan_key, extract_key = jax.random.split(key, 3)
+        assert hard_buffer is not None
+
+        def _pool_reset_fn(key: PRNGKey, params: EnvParamsT) -> tuple[Any, ObsT]:
+            k_fresh, k_mix = jax.random.split(key)
+            fresh_s, fresh_o = reset_fn(k_fresh, params)
+            return _mix_hard_states_into_pool(k_mix, fresh_s, fresh_o, hard_buffer, hard_state_mix_prob)
+    else:
+        pool_init_key, scan_key = jax.random.split(key)
+        extract_key = scan_key
+        _pool_reset_fn = reset_fn
+
     step_keys = jax.random.split(scan_key, horizon)
-    init_pool_state, init_pool_obs = reset_fn(pool_init_key, env_params)
+    init_pool_state, init_pool_obs = _pool_reset_fn(pool_init_key, env_params)
     init_cursor = jnp.int32(0)
+    scan_init_carry = RolloutCarry(env_state=carry.env_state, obs=carry.obs, policy_state=carry.policy_state)
 
     def _pooled_scan_body(
         scan_carry: tuple[RolloutCarry, Any, Any, jax.Array],
         step_key: PRNGKey,
-    ) -> tuple[tuple[RolloutCarry, Any, Any, jax.Array], RolloutBatch]:
+    ) -> tuple[tuple[RolloutCarry, Any, Any, jax.Array], Any]:
         loop_carry, pool_state, pool_obs, pool_cursor = scan_carry
         policy_key, env_key = jax.random.split(step_key)
         raw_step_key, refill_key = jax.random.split(env_key)
@@ -393,7 +593,7 @@ def _rollout_scan_pooled[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, Env
             pool_obs,
             pool_cursor,
             env_params=env_params,
-            reset_fn=reset_fn,
+            reset_fn=_pool_reset_fn,
         )
         next_env_state = (
             _select_by_mask(reset_mask, gathered_state, stepped_state)
@@ -417,12 +617,27 @@ def _rollout_scan_pooled[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, Env
             info=stored_info,
             policy_aux=policy_aux,
         )
+        if use_hard_states:
+            snap_state = loop_carry.env_state if extract_state_fn is None else extract_state_fn(loop_carry.env_state)
+            return (next_carry, cur_pool_state, cur_pool_obs, next_cursor), (transition, snap_state)
         return (next_carry, cur_pool_state, cur_pool_obs, next_cursor), transition
 
-    (final_carry, _, _, _), trajectory = jax.lax.scan(
-        _pooled_scan_body, (carry, init_pool_state, init_pool_obs, init_cursor), step_keys, unroll=unroll
+    (final_carry, _, _, _), scan_out = jax.lax.scan(
+        _pooled_scan_body, (scan_init_carry, init_pool_state, init_pool_obs, init_cursor), step_keys, unroll=unroll
     )
-    return final_carry, trajectory
+    if use_hard_states:
+        assert hard_buffer is not None
+        trajectory, traj_states = scan_out
+        updated_buffer = update_hard_state_buffer(
+            extract_key,
+            hard_buffer,
+            traj_states,
+            trajectory,
+            lead_ticks=hard_state_lead_ticks,
+            max_snapshots=hard_state_max_snapshots,
+        )
+        return final_carry._replace(hard_state_buffer=updated_buffer), trajectory
+    return final_carry._replace(hard_state_buffer=hard_buffer), scan_out
 
 
 def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT](
@@ -440,6 +655,10 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
     obs_dtype: Any | None = None,
     reset_fn: ResetFn[Any, ObsT, EnvParamsT] | None = None,
     select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None = None,
+    extract_state_fn: Callable[[StateT], Any] | None = None,
+    hard_state_mix_prob: float = 0.0,
+    hard_state_lead_ticks: int = 20,
+    hard_state_max_snapshots: int = DEFAULT_HARD_STATE_MAX_SNAPSHOTS,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     """Collect a fixed-horizon trajectory completely on device using ``jax.lax.scan``.
 
@@ -450,6 +669,8 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
     in their original precision. When ``reset_fn`` is provided, ``step_fn`` is treated as a raw
     (non-auto-resetting) step function and done lanes are reset from a pre-sampled ``B``-lane
     reset pool refilled via ``jax.lax.cond`` only when the pool cursor would exceed ``B``.
+    When ``hard_state_mix_prob > 0.0`` and ``carry.hard_state_buffer`` is provided, pre-failure
+    states are snapshotted into the ring buffer and mixed into the reset pool.
     Returns ``(final_carry, trajectory)`` where ``final_carry.obs`` is the post-horizon
     observation for bootstrapping.
     """
@@ -465,7 +686,7 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
         )
 
     if reset_fn is not None and _has_per_lane_heterogeneous_params(env_params):
-        step_fn = AutoResetStep(step_fn, reset_fn, select_state_fn=select_state_fn)
+        step_fn = AutoResetStep(step_fn, reset_fn, select_state_fn=select_state_fn, extract_state_fn=extract_state_fn)
         reset_fn = None
 
     if reset_fn is not None:
@@ -484,9 +705,15 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
             reset_fn=reset_fn,
             select_state_fn=select_state_fn,
             cast_obs_tree=_cast_obs_tree,
+            extract_state_fn=extract_state_fn,
+            hard_state_mix_prob=hard_state_mix_prob,
+            hard_state_lead_ticks=hard_state_lead_ticks,
+            hard_state_max_snapshots=hard_state_max_snapshots,
         )
 
     step_keys = jax.random.split(key, horizon)
+    hard_buffer = carry.hard_state_buffer
+    scan_init_carry = RolloutCarry(env_state=carry.env_state, obs=carry.obs, policy_state=carry.policy_state)
 
     def _scan_body(loop_carry: RolloutCarry, step_key: PRNGKey) -> tuple[RolloutCarry, RolloutBatch]:
         policy_key, env_key = jax.random.split(step_key)
@@ -515,7 +742,8 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
         )
         return next_carry, transition
 
-    return jax.lax.scan(_scan_body, carry, step_keys, unroll=unroll)
+    final_carry, trajectory = jax.lax.scan(_scan_body, scan_init_carry, step_keys, unroll=unroll)
+    return final_carry._replace(hard_state_buffer=hard_buffer), trajectory
 
 
 def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark static and donated args
@@ -531,6 +759,10 @@ def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark st
     obs_dtype: Any | None,
     reset_fn: Any = None,
     select_state_fn: Any = None,
+    extract_state_fn: Any = None,
+    hard_state_mix_prob: float = 0.0,
+    hard_state_lead_ticks: int = 20,
+    hard_state_max_snapshots: int = DEFAULT_HARD_STATE_MAX_SNAPSHOTS,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     return rollout_scan(
         key,
@@ -545,11 +777,17 @@ def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark st
         obs_dtype=obs_dtype,
         reset_fn=reset_fn,
         select_state_fn=select_state_fn,
+        extract_state_fn=extract_state_fn,
+        hard_state_mix_prob=hard_state_mix_prob,
+        hard_state_lead_ticks=hard_state_lead_ticks,
+        hard_state_max_snapshots=hard_state_max_snapshots,
     )
 
 
-_JIT_ROLLOUT_DONATED = jax.jit(_rollout_scan_entry, donate_argnums=(1,), static_argnums=(4, 5, 6, 7, 8, 9, 10, 11))
-_JIT_ROLLOUT_KEPT = jax.jit(_rollout_scan_entry, static_argnums=(4, 5, 6, 7, 8, 9, 10, 11))
+_JIT_ROLLOUT_DONATED = jax.jit(
+    _rollout_scan_entry, donate_argnums=(1,), static_argnums=(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+)
+_JIT_ROLLOUT_KEPT = jax.jit(_rollout_scan_entry, static_argnums=(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15))
 
 
 class _BoundRollout:
@@ -582,13 +820,29 @@ def make_jitted_rollout[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvP
     obs_dtype: Any | None = None,
     reset_fn: ResetFn[Any, ObsT, EnvParamsT] | None = None,
     select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None = None,
+    extract_state_fn: Callable[[StateT], Any] | None = None,
+    hard_state_mix_prob: float = 0.0,
+    hard_state_lead_ticks: int = 20,
+    hard_state_max_snapshots: int = DEFAULT_HARD_STATE_MAX_SNAPSHOTS,
 ) -> Callable[[PRNGKey, RolloutCarry, PolicyParamsT, EnvParamsT], tuple[RolloutCarry, RolloutBatch]]:
     """Build a ``jax.jit``-compiled fixed-horizon rollout with optional ``donate_argnums`` carry reuse."""
     if horizon < 1:
         raise ValueError(f"horizon must be at least 1, got {horizon}")
     compiled = _JIT_ROLLOUT_DONATED if donate_carry else _JIT_ROLLOUT_KEPT
     return _BoundRollout(
-        compiled, step_fn, policy_fn, horizon, reset_policy_state_fn, unroll, obs_dtype, reset_fn, select_state_fn
+        compiled,
+        step_fn,
+        policy_fn,
+        horizon,
+        reset_policy_state_fn,
+        unroll,
+        obs_dtype,
+        reset_fn,
+        select_state_fn,
+        extract_state_fn,
+        hard_state_mix_prob,
+        hard_state_lead_ticks,
+        hard_state_max_snapshots,
     )
 
 

@@ -266,6 +266,9 @@ class CoreTrainConfig:
     use_encoder_rmsnorm_silu: bool = False
     optimizer_mode: OptimizerMode = "adam"
     mup_base_width: int | None = None
+    hard_state_mix_prob: float = 0.0
+    hard_state_buffer_size: int = 256
+    hard_state_lead_ticks: int = 20
 
     def _validate_hierarchy(self) -> None:
         if not (0.0 <= self.partial_control_prob <= 1.0):
@@ -289,6 +292,15 @@ class CoreTrainConfig:
         if self.attacker_frag_stock_max < 0:
             raise ValueError(f"attacker_frag_stock_max must be >= 0, got {self.attacker_frag_stock_max}")
         self._validate_joint_and_obs()
+        self._validate_hard_state_config()
+
+    def _validate_hard_state_config(self) -> None:
+        if not math.isfinite(self.hard_state_mix_prob) or not (0.0 <= self.hard_state_mix_prob <= 1.0):
+            raise ValueError(f"hard_state_mix_prob must be finite and in [0.0, 1.0], got {self.hard_state_mix_prob}")
+        if self.hard_state_buffer_size < 1:
+            raise ValueError(f"hard_state_buffer_size must be >= 1, got {self.hard_state_buffer_size}")
+        if self.hard_state_lead_ticks < 0:
+            raise ValueError(f"hard_state_lead_ticks must be >= 0, got {self.hard_state_lead_ticks}")
 
     def _validate_joint_and_obs(self) -> None:
         if self.unfreeze_lower_lr_scale < 0.0:
@@ -436,6 +448,9 @@ class CoreTrainConfig:
             use_encoder_rmsnorm_silu=self.use_encoder_rmsnorm_silu,
             optimizer_mode=self.optimizer_mode,
             mup_base_width=self.mup_base_width,
+            hard_state_mix_prob=self.hard_state_mix_prob,
+            hard_state_buffer_size=self.hard_state_buffer_size,
+            hard_state_lead_ticks=self.hard_state_lead_ticks,
         )
 
 

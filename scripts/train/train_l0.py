@@ -455,6 +455,12 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"--neuron-revival-every must be >= 0, got {args.neuron_revival_every}")
     if not math.isfinite(float(args.neuron_revival_threshold)) or float(args.neuron_revival_threshold) < 0.0:
         raise ValueError(f"--neuron-revival-threshold must be finite and >= 0.0, got {args.neuron_revival_threshold}")
+    if not math.isfinite(float(args.hard_state_mix_prob)) or not (0.0 <= float(args.hard_state_mix_prob) <= 1.0):
+        raise ValueError(f"--hard-state-mix-prob must be finite and in [0.0, 1.0], got {args.hard_state_mix_prob}")
+    if int(args.hard_state_buffer_size) < 1:
+        raise ValueError(f"--hard-state-buffer-size must be >= 1, got {args.hard_state_buffer_size}")
+    if int(args.hard_state_lead_ticks) < 0:
+        raise ValueError(f"--hard-state-lead-ticks must be >= 0, got {args.hard_state_lead_ticks}")
     fit_names = parse_csv_names(args.fit_maps, FIT_MAP_NAMES)
     exam_names = parse_csv_names(args.exam_maps, EXAM_8V8_MAP_NAMES)
     use_curriculum = bool(args.use_curriculum)
@@ -511,6 +517,9 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "neuron_revival_every": int(args.neuron_revival_every),
             "neuron_revival_threshold": float(args.neuron_revival_threshold),
             "staged_bptt_chunks": args.staged_bptt_chunks,
+            "hard_state_mix_prob": float(args.hard_state_mix_prob),
+            "hard_state_buffer_size": int(args.hard_state_buffer_size),
+            "hard_state_lead_ticks": int(args.hard_state_lead_ticks),
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),
@@ -541,6 +550,7 @@ class _L0CurriculumSession:
     train_steps: list[Any]
     rl_cfg: Any
     track_pickups: bool
+    extract_state_fns: list[Any]
 
 
 def _stage_to_combat_params(stage: L0CurriculumPass, *, pickup_order_prob: float = 0.0) -> Any:
@@ -654,12 +664,16 @@ def _build_l0_curriculum_session(
             compiled_by_sig[sig] = compiled
         train_steps.append(compiled)
 
+    from mapgen.sim.env_contract import AutoResetStep
+
+    extract_state_fns = [sfn.extract_state_fn if isinstance(sfn, AutoResetStep) else None for sfn in step_fns]
     return _L0CurriculumSession(
         env_specs=env_specs,
         reset_fns=reset_fns,
         train_steps=train_steps,
         rl_cfg=rl_cfg,
         track_pickups=track_pickups,
+        extract_state_fns=extract_state_fns,
     )
 
 
@@ -718,6 +732,7 @@ def _train_l0_curriculum_pass(
     train_steps = session.train_steps
     rl_cfg = session.rl_cfg
     track_pickups = session.track_pickups
+    extract_state_fns = session.extract_state_fns
 
     stage_params = _stage_to_combat_params(stage, pickup_order_prob=active_cfg.pickup_order_prob)
     env_params_list = [L0CombatEnvParams(tables=ms.tables, stage=stage_params) for ms in map_specs]
@@ -763,7 +778,12 @@ def _train_l0_curriculum_pass(
             default_dev = jax.devices()[0]
             _set_stage_phase(beat, out_dir, "level0", f"curriculum:{stage.name}:setup", 0)
             train_state = init_train_state(
-                k_init, env_specs[0], reset_fns[0], jax.device_put(env_params_list[0], default_dev), rl_cfg
+                k_init,
+                env_specs[0],
+                reset_fns[0],
+                jax.device_put(env_params_list[0], default_dev),
+                rl_cfg,
+                extract_state_fn=extract_state_fns[0],
             )
             start_step = 0
             if active_cfg.resume_from is not None:
@@ -780,6 +800,7 @@ def _train_l0_curriculum_pass(
                         reset_fns[i],
                         jax.device_put(env_params_list[i], default_dev),
                         active_cfg,
+                        extract_state_fn=extract_state_fns[i],
                     )
                     for i in range(1, num_maps)
                 ]
@@ -951,6 +972,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
                 neuron_revival_every=args.neuron_revival_every,
                 neuron_revival_threshold=args.neuron_revival_threshold,
+                hard_state_mix_prob=args.hard_state_mix_prob,
+                hard_state_buffer_size=args.hard_state_buffer_size,
+                hard_state_lead_ticks=args.hard_state_lead_ticks,
             )
             session_key = (
                 stage_num_agents,
@@ -1012,6 +1036,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
                 neuron_revival_every=args.neuron_revival_every,
                 neuron_revival_threshold=args.neuron_revival_threshold,
+                hard_state_mix_prob=args.hard_state_mix_prob,
+                hard_state_buffer_size=args.hard_state_buffer_size,
+                hard_state_lead_ticks=args.hard_state_lead_ticks,
             )
             result = train_level0_core(fit_specs, out_dir, cfg)
             fixed_directive = bool(args.include_l1_directive)
