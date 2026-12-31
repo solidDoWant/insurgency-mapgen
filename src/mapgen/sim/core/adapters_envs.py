@@ -151,6 +151,25 @@ def _resolve_level1_npc_policy(
     return make_opponent_mix_npc_policy(opponent_mix, weights=opponent_mix_weights)
 
 
+def _stage_rand_refreshes_perception(
+    params: SimStaticTables,
+    active_rules: ObjectiveRules,
+    *,
+    run_stage_rand: bool,
+    cache_near_spawn_prob: float,
+) -> bool:
+    """Return True when ``randomize_episode_stage`` will refresh perception on reset."""
+    if not run_stage_rand:
+        return False
+    zones = params.objective_zones
+    eff_stages = (
+        int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
+        if zones is not None
+        else int(active_rules.num_stages)
+    )
+    return eff_stages > 1 or cache_near_spawn_prob > 0.0
+
+
 def _make_reset_fn(
     config: SimConfig,
     *,
@@ -179,9 +198,24 @@ def _make_reset_fn(
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
         k_reset, k_def, k_mask, k_pickup = jax.random.split(key, 4)
-        state, full_obs = sim_reset(k_reset, params, config, batch_size=resolved_batch, rules=active_rules)
-        obs_dirty = False
-        if randomize_stage and active_rules.num_stages > 1:
+        run_stage_rand = randomize_stage and active_rules.num_stages > 1
+        stage_refreshes_perc = _stage_rand_refreshes_perception(
+            params,
+            active_rules,
+            run_stage_rand=run_stage_rand,
+            cache_near_spawn_prob=cache_near_spawn_prob,
+        )
+        obs_dirty = run_stage_rand or randomize_round_clock or var_defenders
+        state, full_obs = sim_reset(
+            k_reset,
+            params,
+            config,
+            batch_size=resolved_batch,
+            rules=active_rules,
+            skip_perception=stage_refreshes_perc,
+            skip_obs=obs_dirty,
+        )
+        if run_stage_rand:
             k_stage = jax.random.fold_in(key, 7)
             state = randomize_episode_stage(
                 k_stage,
@@ -192,11 +226,9 @@ def _make_reset_fn(
                 cache_near_spawn_prob=cache_near_spawn_prob,
                 config=config,
             )
-            obs_dirty = True
         if randomize_round_clock:
             k_clock = jax.random.fold_in(key, 8)
             state = randomize_episode_round_clock(k_clock, state, active_rules, max_ticks=resolved_max_ticks)
-            obs_dirty = True
         if var_defenders:
             state = _apply_variable_defenders(
                 k_def,
@@ -205,7 +237,6 @@ def _make_reset_fn(
                 min_defenders=min_defenders,
                 max_defenders=max_defenders,
             )
-            obs_dirty = True
         if obs_dirty:
             full_obs = _build_obs(state, config, max_ticks=resolved_max_ticks, tables=params)
         if controlled_mask_fn is not None:
@@ -918,9 +949,24 @@ def _make_flat_team_env(
         return att_obs if not gear_toggles else jnp.concatenate([att_obs, _build_team_gear_obs(state, n_att)], axis=-1)
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
-        state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
-        obs_dirty = False
-        if randomize_stage and active_rules.num_stages > 1:
+        run_stage_rand = randomize_stage and active_rules.num_stages > 1
+        stage_refreshes_perc = _stage_rand_refreshes_perception(
+            params,
+            active_rules,
+            run_stage_rand=run_stage_rand,
+            cache_near_spawn_prob=cache_near_spawn_prob,
+        )
+        obs_dirty = run_stage_rand or randomize_round_clock
+        state, full_obs = sim_reset(
+            key,
+            params,
+            config,
+            batch_size=resolved_batch,
+            rules=active_rules,
+            skip_perception=stage_refreshes_perc,
+            skip_obs=obs_dirty,
+        )
+        if run_stage_rand:
             k_stage = jax.random.fold_in(key, 7)
             state = randomize_episode_stage(
                 k_stage,
@@ -931,11 +977,9 @@ def _make_flat_team_env(
                 cache_near_spawn_prob=cache_near_spawn_prob,
                 config=config,
             )
-            obs_dirty = True
         if randomize_round_clock:
             k_clock = jax.random.fold_in(key, 8)
             state = randomize_episode_round_clock(k_clock, state, active_rules, max_ticks=resolved_max_ticks)
-            obs_dirty = True
         if obs_dirty:
             full_obs = _build_obs(state, config, max_ticks=resolved_max_ticks, tables=params)
         if gear_toggles:

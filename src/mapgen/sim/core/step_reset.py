@@ -292,6 +292,8 @@ def sim_reset(
     batch_size: int | None = None,
     rules: ObjectiveRules | None = None,
     extensions: tuple[PluginExtensionSpec, ...] = (),
+    skip_perception: bool = False,
+    skip_obs: bool = False,
 ) -> tuple[SimState, jax.Array]:
     """Allocate and populate a fresh batched ``SimState`` and initial observation.
 
@@ -413,16 +415,20 @@ def sim_reset(
                 composed_ext, k_ext_spawn, state, spawn_ev, ext_state, tables=tables, config=config
             )
         state = state._replace(ext_state=ext_state)
-    perc_init = step_perception(
-        k_perc,
-        state.agents,
-        state.perception,
-        state.world,
-        tables,
-        config,
-        tick=state.tick,
-        ray_refresh_stride=1,
-        gear=state.gear,
+    perc_init = (
+        state.perception
+        if skip_perception
+        else step_perception(
+            k_perc,
+            state.agents,
+            state.perception,
+            state.world,
+            tables,
+            config,
+            tick=state.tick,
+            ray_refresh_stride=1,
+            gear=state.gear,
+        )
     )
     wp_out = advance_waypoint_state(
         state.agents,
@@ -438,7 +444,11 @@ def sim_reset(
         ),
         perception=perc_init,
     )
-    obs = build_obs(state, config, max_ticks=resolved_max, tables=tables)
+    obs = (
+        jnp.zeros((b, a, 0), dtype=jnp.float32)
+        if skip_obs
+        else build_obs(state, config, max_ticks=resolved_max, tables=tables)
+    )
     return state, obs
 
 
@@ -490,6 +500,90 @@ def _reposition_agents_for_stage(
     )
 
 
+def _sample_near_cache_areas(
+    u_pick: jax.Array,
+    tables: SimStaticTables,
+    *,
+    zone_center: jax.Array,
+    stage: jax.Array | None,
+    batch_size: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Sample near-cache walkable area indices ``(picked_area[B, A], near_pos[B, A, 3], has_candidate[B])``."""
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    area_valid = valid_mask(tables.num_areas, area_cap)
+    cdf_dtype = jnp.int16 if area_cap < 32767 else jnp.int32
+    zones = tables.objective_zones
+
+    if (
+        centers.ndim == 2
+        and stage is not None
+        and zones is not None
+        and zones.ndim == 2
+        and int(zones.shape[0]) < batch_size
+    ):
+        num_stages = int(zones.shape[0])
+        safe_stage = jnp.clip(stage.astype(jnp.int32), 0, num_stages - 1)
+        dist_s = jnp.linalg.norm(centers[None, :, :] - zones[:, :3].astype(jnp.float32)[:, None, :], axis=-1)
+        in_band_s = (
+            area_valid[None, :]
+            & (dist_s >= jnp.float32(_CACHE_NEAR_MIN_DIST))
+            & (dist_s <= jnp.float32(_CACHE_NEAR_MAX_DIST))
+        )
+        in_fallback_s = area_valid[None, :] & (dist_s <= jnp.float32(_CACHE_NEAR_FALLBACK_MAX_DIST))
+        band_cdf_s = jnp.cumsum(in_band_s.astype(cdf_dtype), axis=-1)
+        band_count_s = band_cdf_s[:, -1].astype(jnp.int32)
+        fallback_idx_s = jnp.argmin(jnp.where(in_fallback_s, dist_s, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+
+        band_count = band_count_s[safe_stage]
+        has_band = band_count > jnp.int32(0)
+        has_candidate = has_band | jnp.any(in_fallback_s, axis=-1)[safe_stage]
+        safe_count = jnp.maximum(band_count, jnp.int32(1))
+        target_rank = (
+            jnp.minimum(
+                jnp.floor(u_pick * safe_count[:, None].astype(jnp.float32)).astype(jnp.int32),
+                safe_count[:, None] - jnp.int32(1),
+            )
+            + jnp.int32(1)
+        ).astype(cdf_dtype)
+        band_idx = jax.vmap(lambda s, r: jnp.searchsorted(band_cdf_s[s], r, side="left"))(
+            safe_stage, target_rank
+        ).astype(jnp.int32)
+        band_idx = jnp.where(has_band[:, None], jnp.clip(band_idx, 0, area_cap - 1), jnp.int32(0))
+        picked_area = jnp.where(has_band[:, None], band_idx, fallback_idx_s[safe_stage][:, None])
+        return picked_area, snap_pos_to_floor_z(centers[picked_area, :], tables), has_candidate
+
+    diff = (centers[None, :, :] if centers.ndim == 2 else centers) - zone_center[:, None, :]
+    valid_b = jnp.broadcast_to(area_valid[None, :], (batch_size, area_cap)) if centers.ndim == 2 else area_valid
+    dist = jnp.linalg.norm(diff, axis=-1)
+    in_band = valid_b & (dist >= jnp.float32(_CACHE_NEAR_MIN_DIST)) & (dist <= jnp.float32(_CACHE_NEAR_MAX_DIST))
+    in_fallback = valid_b & (dist <= jnp.float32(_CACHE_NEAR_FALLBACK_MAX_DIST))
+    band_cdf = jnp.cumsum(in_band.astype(cdf_dtype), axis=-1)
+    band_count = band_cdf[:, -1].astype(jnp.int32)
+    has_band = band_count > jnp.int32(0)
+    has_candidate = has_band | jnp.any(in_fallback, axis=-1)
+    safe_count = jnp.maximum(band_count, jnp.int32(1))
+    target_rank = (
+        jnp.minimum(
+            jnp.floor(u_pick * safe_count[:, None].astype(jnp.float32)).astype(jnp.int32),
+            safe_count[:, None] - jnp.int32(1),
+        )
+        + jnp.int32(1)
+    ).astype(cdf_dtype)
+    band_idx = jax.vmap(lambda cdf_row, r_row: jnp.searchsorted(cdf_row, r_row, side="left"))(
+        band_cdf, target_rank
+    ).astype(jnp.int32)
+    band_idx = jnp.where(has_band[:, None], jnp.clip(band_idx, 0, area_cap - 1), jnp.int32(0))
+    fallback_idx = jnp.argmin(jnp.where(in_fallback, dist, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+    picked_area = jnp.where(has_band[:, None], band_idx, fallback_idx[:, None])
+    raw_pos = (
+        centers[picked_area, :]
+        if centers.ndim == 2
+        else centers[jnp.arange(batch_size, dtype=jnp.int32)[:, None], picked_area, :]
+    )
+    return picked_area, snap_pos_to_floor_z(raw_pos, tables), has_candidate
+
+
 def _apply_near_cache_spawn(
     key: jax.Array,
     agents: AgentState,
@@ -499,45 +593,23 @@ def _apply_near_cache_spawn(
     zone_center: jax.Array,
     is_cache: jax.Array,
     cache_near_spawn_prob: float,
+    stage: jax.Array | None = None,
 ) -> AgentState:
     """Place attackers on walkable nav areas near active weapon caches on sampled curriculum lanes."""
     b, a = agents.alive.shape
-    centers = tables.area_centers.astype(jnp.float32)
-    area_cap = int(centers.shape[-2])
-    area_valid = valid_mask(tables.num_areas, area_cap)
-    if centers.ndim == 2:
-        centers_b = jnp.broadcast_to(centers[None, :, :], (b, area_cap, 3))
-        valid_b = jnp.broadcast_to(area_valid[None, :], (b, area_cap))
-    else:
-        centers_b = centers
-        valid_b = area_valid
-
-    dist = jnp.linalg.norm(centers_b - zone_center[:, None, :], axis=-1)
-    in_band = valid_b & (dist >= jnp.float32(_CACHE_NEAR_MIN_DIST)) & (dist <= jnp.float32(_CACHE_NEAR_MAX_DIST))
-    in_fallback = valid_b & (dist <= jnp.float32(_CACHE_NEAR_FALLBACK_MAX_DIST))
-    has_band = jnp.any(in_band, axis=-1)
-    has_fallback = jnp.any(in_fallback, axis=-1)
-    has_candidate = has_band | has_fallback
-
     k_draw = jax.random.fold_in(key, 4)
     k_pick = jax.random.fold_in(key, 5)
     k_yaw = jax.random.fold_in(key, 6)
     use_near = is_cache & (jax.random.uniform(k_draw, (b,), dtype=jnp.float32) < jnp.float32(cache_near_spawn_prob))
+    u_pick = jax.random.uniform(k_pick, (b, a), dtype=jnp.float32, minval=0.0, maxval=1.0)
+    picked_area, near_pos, has_candidate = _sample_near_cache_areas(
+        u_pick,
+        tables,
+        zone_center=zone_center,
+        stage=stage,
+        batch_size=b,
+    )
     apply_lane = use_near & has_candidate
-
-    band_scores = jax.random.uniform(k_pick, (b, a, area_cap), dtype=jnp.float32)
-    band_idx = jnp.argmax(
-        jnp.where(in_band[:, None, :], band_scores, jnp.float32(-1.0)),
-        axis=-1,
-    ).astype(jnp.int32)
-    fallback_idx = jnp.argmin(
-        jnp.where(in_fallback, dist, jnp.float32(jnp.inf)),
-        axis=-1,
-    ).astype(jnp.int32)
-    picked_area = jnp.where(has_band[:, None], band_idx, fallback_idx[:, None])
-
-    b_idx = jnp.arange(b, dtype=jnp.int32)[:, None]
-    near_pos = snap_pos_to_floor_z(centers_b[b_idx, picked_area, :], tables)
     to_cache_xy = zone_center[:, None, :2] - near_pos[..., :2]
     base_yaw = jnp.rad2deg(jnp.arctan2(to_cache_xy[..., 1], to_cache_xy[..., 0]))
     yaw_jitter = jax.random.uniform(
@@ -674,6 +746,7 @@ def randomize_episode_stage(
             zone_center=zone_center,
             is_cache=is_cache,
             cache_near_spawn_prob=cache_near_spawn_prob,
+            stage=stage,
         )
         return _finalize_stage_state(key, state, agents, tables, stage, config=config)
 
@@ -720,6 +793,7 @@ def randomize_episode_stage(
             zone_center=zone_center,
             is_cache=is_cache,
             cache_near_spawn_prob=cache_near_spawn_prob,
+            stage=stage,
         )
 
     cache_health = jnp.where(

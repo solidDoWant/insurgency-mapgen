@@ -762,9 +762,25 @@ def _reset_commander_sim_state(
 ) -> tuple[SimState, jax.Array]:
     """Reset the underlying simulator state for the Level-2 commander environment."""
     k_reset, k_def, k_mask = jax.random.split(key, 3)
-    sim_state, full_obs = sim_reset(k_reset, params, ctx.config, batch_size=ctx.resolved_batch, rules=ctx.active_rules)
-    obs_dirty = False
-    if randomize_stage and ctx.active_rules.num_stages > 1:
+    zones = params.objective_zones
+    eff_stages = (
+        int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
+        if zones is not None
+        else int(ctx.active_rules.num_stages)
+    )
+    run_stage_rand = randomize_stage and ctx.active_rules.num_stages > 1
+    stage_refreshes_perc = run_stage_rand and (eff_stages > 1 or cache_near_spawn_prob > 0.0)
+    obs_dirty = run_stage_rand or randomize_round_clock or var_defenders
+    sim_state, full_obs = sim_reset(
+        k_reset,
+        params,
+        ctx.config,
+        batch_size=ctx.resolved_batch,
+        rules=ctx.active_rules,
+        skip_perception=stage_refreshes_perc,
+        skip_obs=obs_dirty,
+    )
+    if run_stage_rand:
         k_stage = jax.random.fold_in(key, 7)
         sim_state = randomize_episode_stage(
             k_stage,
@@ -775,13 +791,11 @@ def _reset_commander_sim_state(
             cache_near_spawn_prob=cache_near_spawn_prob,
             config=ctx.config,
         )
-        obs_dirty = True
     if randomize_round_clock:
         k_clock = jax.random.fold_in(key, 8)
         sim_state = randomize_episode_round_clock(
             k_clock, sim_state, ctx.active_rules, max_ticks=ctx.resolved_max_ticks
         )
-        obs_dirty = True
     if var_defenders:
         sim_state = _apply_variable_defenders(
             k_def,
@@ -790,7 +804,6 @@ def _reset_commander_sim_state(
             min_defenders=ctx.min_defenders,
             max_defenders=ctx.max_defenders,
         )
-        obs_dirty = True
     if obs_dirty:
         full_obs = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)
     sampled_mask = _resolve_controlled_mask_tensor(

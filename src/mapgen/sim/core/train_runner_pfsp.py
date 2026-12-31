@@ -288,9 +288,26 @@ class _PfspEnvCtx:
 def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
     """Reset the underlying ``SimState`` and return ``(sim_state, controlled_obs)``."""
     k_sim, k_def, k_pickup = jax.random.split(key, 3)
-    sim_state, full_obs = sim_reset(k_sim, params, ctx.config, batch_size=ctx.batch_size, rules=ctx.active_rules)
-    obs_dirty = False
-    if ctx.randomize_stage and ctx.active_rules.num_stages > 1:
+    zones = params.objective_zones
+    eff_stages = (
+        int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
+        if zones is not None
+        else int(ctx.active_rules.num_stages)
+    )
+    run_stage_rand = ctx.randomize_stage and ctx.active_rules.num_stages > 1
+    stage_refreshes_perc = run_stage_rand and (eff_stages > 1 or ctx.cache_near_spawn_prob > 0.0)
+    var_def = ctx.min_defenders is not None or ctx.max_defenders is not None
+    obs_dirty = run_stage_rand or ctx.randomize_round_clock or var_def
+    sim_state, full_obs = sim_reset(
+        k_sim,
+        params,
+        ctx.config,
+        batch_size=ctx.batch_size,
+        rules=ctx.active_rules,
+        skip_perception=stage_refreshes_perc,
+        skip_obs=obs_dirty,
+    )
+    if run_stage_rand:
         k_stage = jax.random.fold_in(key, 7)
         sim_state = randomize_episode_stage(
             k_stage,
@@ -301,12 +318,10 @@ def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> 
             cache_near_spawn_prob=ctx.cache_near_spawn_prob,
             config=ctx.config,
         )
-        obs_dirty = True
     if ctx.randomize_round_clock:
         k_clock = jax.random.fold_in(key, 8)
         sim_state = randomize_episode_round_clock(k_clock, sim_state, ctx.active_rules, max_ticks=ctx.resolved_max)
-        obs_dirty = True
-    if ctx.min_defenders is not None or ctx.max_defenders is not None:
+    if var_def:
         sim_state = _apply_variable_defenders(
             k_def,
             sim_state,
@@ -314,7 +329,6 @@ def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> 
             min_defenders=ctx.min_defenders,
             max_defenders=ctx.max_defenders,
         )
-        obs_dirty = True
     if obs_dirty:
         full_obs = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
     if ctx.enable_pickups:
