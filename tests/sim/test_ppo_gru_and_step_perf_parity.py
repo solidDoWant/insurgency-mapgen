@@ -17,19 +17,9 @@ from mapgen.sim.core.sight import (
     step_perception,
 )
 from mapgen.sim.core.state import (
-    TEAM_INSURGENT,
-    TEAM_SECURITY,
     BucketCaps,
     SimConfig,
     SimStaticTables,
-)
-from mapgen.sim.core.step_obs import (
-    ENEMY_SET_K,
-    TEAMMATE_OBS_K,
-    _build_hearing_obs,
-    _build_teammate_obs,
-    build_obs,
-    build_visible_enemy_set_obs,
 )
 from mapgen.sim.core.step_reset import sim_reset
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
@@ -253,84 +243,6 @@ def test_ppo_chunk_loss_and_grad_parity_against_step_by_step_reference(with_enem
     for o_a, r_a in zip(opt_aux[:3], ref_aux, strict=True):
         assert float(jnp.abs(o_a - r_a)) < 1e-5
     assert _max_tree_diff(opt_grads, ref_grads) < 1e-5
-
-
-def test_step_obs_top_k_and_hearing_defer_match_reference() -> None:
-    """Optimized ``build_obs`` (shared ``diff_aa``, ``top_k``, deferred hearing) matches reference."""
-    caps = BucketCaps(agents=16, rays=8, areas=16, ordnance=4, smoke=4, fire=4)
-    cfg = SimConfig(caps=caps, enable_sound_perception=True, aim_obs_noise_scale=0.0)
-    tables = _make_tables(caps)
-    state, _ = sim_reset(jax.random.PRNGKey(7), tables, cfg, batch_size=3)
-
-    k_pos, k_vel, k_yaw, k_sight, k_fire = jax.random.split(jax.random.PRNGKey(8), 5)
-    pos = jax.random.uniform(k_pos, (3, 16, 3), minval=-1000.0, maxval=1000.0, dtype=jnp.float32)
-    vel = jax.random.uniform(k_vel, (3, 16, 3), minval=-200.0, maxval=200.0, dtype=jnp.float32)
-    yaw = jax.random.uniform(k_yaw, (3, 16), minval=-180.0, maxval=180.0, dtype=jnp.float32)
-    team = jnp.broadcast_to(
-        jnp.where(jnp.arange(16) < 8, jnp.int8(TEAM_SECURITY), jnp.int8(TEAM_INSURGENT))[None, :],
-        (3, 16),
-    )
-    sight = jax.random.bernoulli(k_sight, 0.7, (3, 16, 16)) & (~jnp.eye(16, dtype=jnp.bool_)[None, :, :])
-    fired = jax.random.bernoulli(k_fire, 0.35, (3, 16))
-
-    agents = state.agents._replace(
-        pos=pos,
-        vel=vel,
-        yaw=yaw,
-        team=team,
-        alive=jnp.ones((3, 16), dtype=jnp.bool_),
-        active_mask=jnp.ones((3, 16), dtype=jnp.bool_),
-        on_ground=jnp.ones((3, 16), dtype=jnp.bool_),
-    )
-    perc = state.perception._replace(sight_matrix=sight)
-    state = state._replace(agents=agents, perception=perc)
-
-    # Verify standalone vs shared-diff_aa calls match identically.
-    yaw_rad = jnp.deg2rad(yaw)
-    fwd_xy = jnp.stack([jnp.cos(yaw_rad), jnp.sin(yaw_rad)], axis=-1)
-    right_xy = jnp.stack([jnp.sin(yaw_rad), -jnp.cos(yaw_rad)], axis=-1)
-    enemy_pair = (team[:, :, None] != team[:, None, :]) & agents.alive[:, None, :]
-    diff_aa = pos[:, None, :, :] - pos[:, :, None, :]
-    dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
-
-    en_a = build_visible_enemy_set_obs(state, enemy_pair=enemy_pair, fwd_xy=fwd_xy, right_xy=right_xy, tables=tables)
-    en_b = build_visible_enemy_set_obs(
-        state, enemy_pair=enemy_pair, fwd_xy=fwd_xy, right_xy=right_xy, tables=tables, dist_sq_aa=dist_sq_aa
-    )
-    assert float(jnp.max(jnp.abs(en_a - en_b))) == 0.0
-
-    # Verify top_k ordering matches argsort on visible enemies and teammates.
-    masked_en = jnp.where(sight & enemy_pair, dist_sq_aa, jnp.float32(jnp.inf))
-    ref_en_order = jnp.argsort(masked_en, axis=-1)[..., :ENEMY_SET_K]
-    _, opt_en_order = jax.lax.top_k(-masked_en, ENEMY_SET_K)
-    ref_en_d = jnp.take_along_axis(masked_en, ref_en_order, axis=-1)
-    opt_en_d = jnp.take_along_axis(masked_en, opt_en_order, axis=-1)
-    assert bool(jnp.array_equal(jnp.isfinite(ref_en_d), jnp.isfinite(opt_en_d)))
-    finite_en = jnp.isfinite(ref_en_d)
-    assert float(jnp.max(jnp.abs(jnp.where(finite_en, ref_en_d - opt_en_d, 0.0)))) == 0.0
-
-    ally_pair = (team[:, :, None] == team[:, None, :]) & (~jnp.eye(16, dtype=jnp.bool_)[None, :, :])
-    masked_al = jnp.where(sight & ally_pair, dist_sq_aa, jnp.float32(jnp.inf))
-    ref_al_order = jnp.argsort(masked_al, axis=-1)[..., :TEAMMATE_OBS_K]
-    _, opt_al_order = jax.lax.top_k(-masked_al, TEAMMATE_OBS_K)
-    ref_al_d = jnp.take_along_axis(masked_al, ref_al_order, axis=-1)
-    opt_al_d = jnp.take_along_axis(masked_al, opt_al_order, axis=-1)
-    assert bool(jnp.array_equal(jnp.isfinite(ref_al_d), jnp.isfinite(opt_al_d)))
-    finite_al = jnp.isfinite(ref_al_d)
-    assert float(jnp.max(jnp.abs(jnp.where(finite_al, ref_al_d - opt_al_d, 0.0)))) == 0.0
-
-    tm_a = _build_teammate_obs(state, fwd_xy=fwd_xy, right_xy=right_xy)
-    tm_b = _build_teammate_obs(state, fwd_xy=fwd_xy, right_xy=right_xy, dist_sq_aa=dist_sq_aa)
-    assert float(jnp.max(jnp.abs(tm_a - tm_b))) == 0.0
-
-    h_a = _build_hearing_obs(state, cfg, fired=fired, fwd_xy=fwd_xy, right_xy=right_xy)
-    h_b = _build_hearing_obs(
-        state, cfg, fired=fired, fwd_xy=fwd_xy, right_xy=right_xy, diff_aa=diff_aa, dist_sq_aa=dist_sq_aa
-    )
-    assert float(jnp.max(jnp.abs(h_a - h_b))) == 0.0
-
-    full_obs = build_obs(state, cfg, max_ticks=100, tables=tables, fired=fired)
-    assert bool(jnp.all(jnp.isfinite(full_obs)))
 
 
 def test_sight_smoke_factored_math_matches_dense_reference() -> None:

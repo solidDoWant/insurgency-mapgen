@@ -410,7 +410,6 @@ def build_visible_enemy_set_obs(
     max_slots: int = ENEMY_SET_K,
     enemy_yaw_known: jax.Array | None = None,
     weapon_unknown_prob: float = 0.0,
-    dist_sq_aa: jax.Array | None = None,
 ) -> jax.Array:
     """Build ``float32[B, A, max_slots, ENEMY_SLOT_DIM]`` features for visible living enemies.
 
@@ -436,14 +435,13 @@ def build_visible_enemy_set_obs(
     agents = state.agents
     batch_size, num_agents = agents.alive.shape
     vis_enemy = state.perception.sight_matrix & enemy_pair
-    if dist_sq_aa is None:
-        diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
-        dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
+    diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
+    dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
     masked_d2 = jnp.where(vis_enemy, dist_sq_aa, jnp.float32(jnp.inf))
+    order = jnp.argsort(masked_d2, axis=-1).astype(jnp.int32)
 
     k_take = min(max_slots, num_agents)
-    _, top_idx_raw = jax.lax.top_k(-masked_d2, k_take)
-    top_idx = top_idx_raw.astype(jnp.int32)
+    top_idx = order[..., :k_take]
     present = jnp.take_along_axis(vis_enemy, top_idx, axis=-1)
 
     pos_bc = jnp.broadcast_to(agents.pos[:, None, :, :].astype(jnp.float32), (batch_size, num_agents, num_agents, 3))
@@ -529,7 +527,6 @@ def _build_visible_enemy_obs(
     pitch_noise_deg: jax.Array | None = None,
     enemy_yaw_known: jax.Array | None = None,
     weapon_unknown_prob: float = 0.0,
-    dist_sq_aa: jax.Array | None = None,
 ) -> jax.Array:
     """Build flattened ``float32[B, A, ENEMY_SET_DIM]`` padded enemy-set block."""
     batch_size, num_agents = state.agents.alive.shape
@@ -544,7 +541,6 @@ def _build_visible_enemy_obs(
         max_slots=ENEMY_SET_K,
         enemy_yaw_known=enemy_yaw_known,
         weapon_unknown_prob=weapon_unknown_prob,
-        dist_sq_aa=dist_sq_aa,
     )
     return slots.reshape((batch_size, num_agents, ENEMY_SET_DIM))
 
@@ -597,29 +593,6 @@ def v8_obs_to_v7_obs(obs: jax.Array, *, num_rays: int) -> jax.Array:
     return v7
 
 
-def _hearing_ego_dir(
-    diff_aa: jax.Array,
-    *,
-    b_idx: jax.Array,
-    a_idx: jax.Array,
-    src_idx: jax.Array,
-    active: jax.Array,
-    fwd_xy: jax.Array,
-    right_xy: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Compute ego-frame ``(fwd, right)`` unit direction for selected ``[B, A]`` sound sources."""
-    dxy = diff_aa[b_idx, a_idx, src_idx, :2]
-    dx, dy = dxy[..., 0], dxy[..., 1]
-    d_xy = jnp.sqrt(jnp.maximum(dx * dx + dy * dy, jnp.float32(0.0)))
-    has_xy = d_xy > jnp.float32(1e-4)
-    safe_xy = jnp.maximum(d_xy, jnp.float32(1e-4))
-    ux = jnp.where(has_xy, dx / safe_xy, jnp.float32(0.0))
-    uy = jnp.where(has_xy, dy / safe_xy, jnp.float32(0.0))
-    fwd = jnp.where(active, ux * fwd_xy[..., 0] + uy * fwd_xy[..., 1], jnp.float32(0.0))
-    right = jnp.where(active, ux * right_xy[..., 0] + uy * right_xy[..., 1], jnp.float32(0.0))
-    return fwd, right
-
-
 def _build_hearing_obs(
     state: SimState,
     config: SimConfig,
@@ -627,8 +600,6 @@ def _build_hearing_obs(
     fired: jax.Array | None,
     fwd_xy: jax.Array,
     right_xy: jax.Array,
-    diff_aa: jax.Array | None = None,
-    dist_sq_aa: jax.Array | None = None,
 ) -> jax.Array:
     """Build ``float32[B, A, HEARING_OBS_DIM]`` for the loudest enemy gunshot and footstep.
 
@@ -655,11 +626,18 @@ def _build_hearing_obs(
     )
     listener_ok = agents.active_mask & agents.alive & (hearing_scale > jnp.float32(0.0))
 
-    if diff_aa is None:
-        diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
-    if dist_sq_aa is None:
-        dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
-    dist_aa = jnp.sqrt(jnp.maximum(dist_sq_aa, jnp.float32(0.0)))
+    diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
+    dx = diff_aa[..., 0]
+    dy = diff_aa[..., 1]
+    dz = diff_aa[..., 2]
+    dist_aa = jnp.sqrt(jnp.maximum(dx * dx + dy * dy + dz * dz, jnp.float32(0.0)))
+    dist_xy_aa = jnp.sqrt(jnp.maximum(dx * dx + dy * dy, jnp.float32(0.0)))
+    safe_xy = jnp.maximum(dist_xy_aa, jnp.float32(1e-4))
+    has_xy = dist_xy_aa > jnp.float32(1e-4)
+    ux_aa = jnp.where(has_xy, dx / safe_xy, jnp.float32(0.0))
+    uy_aa = jnp.where(has_xy, dy / safe_xy, jnp.float32(0.0))
+    dir_fwd_aa = ux_aa * fwd_xy[:, :, None, 0] + uy_aa * fwd_xy[:, :, None, 1]
+    dir_right_aa = ux_aa * right_xy[:, :, None, 0] + uy_aa * right_xy[:, :, None, 1]
 
     # Gunshots: agents that discharged this tick or remain within their post-shot cooldown window.
     recent_fire = agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0)
@@ -685,15 +663,9 @@ def _build_hearing_obs(
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     a_idx = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
     shot_int = shot_intensity_aa[b_idx, a_idx, loudest_shot]
-    shot_fwd, shot_right = _hearing_ego_dir(
-        diff_aa,
-        b_idx=b_idx,
-        a_idx=a_idx,
-        src_idx=loudest_shot,
-        active=shot_int > jnp.float32(0.0),
-        fwd_xy=fwd_xy,
-        right_xy=right_xy,
-    )
+    has_shot = shot_int > jnp.float32(0.0)
+    shot_fwd = jnp.where(has_shot, dir_fwd_aa[b_idx, a_idx, loudest_shot], jnp.float32(0.0))
+    shot_right = jnp.where(has_shot, dir_right_aa[b_idx, a_idx, loudest_shot], jnp.float32(0.0))
 
     # Footsteps: living grounded moving enemies, half volume at 500u and zero at 1500u.
     vel_xy = agents.vel[..., :2].astype(jnp.float32)
@@ -714,15 +686,9 @@ def _build_hearing_obs(
     step_intensity_aa = jnp.where(step_valid, step_raw, jnp.float32(0.0))
     loudest_step = jnp.argmax(step_intensity_aa, axis=-1).astype(jnp.int32)
     step_int = step_intensity_aa[b_idx, a_idx, loudest_step]
-    step_fwd, step_right = _hearing_ego_dir(
-        diff_aa,
-        b_idx=b_idx,
-        a_idx=a_idx,
-        src_idx=loudest_step,
-        active=step_int > jnp.float32(0.0),
-        fwd_xy=fwd_xy,
-        right_xy=right_xy,
-    )
+    has_step = step_int > jnp.float32(0.0)
+    step_fwd = jnp.where(has_step, dir_fwd_aa[b_idx, a_idx, loudest_step], jnp.float32(0.0))
+    step_right = jnp.where(has_step, dir_right_aa[b_idx, a_idx, loudest_step], jnp.float32(0.0))
 
     return jnp.stack(
         [shot_fwd, shot_right, shot_int, step_fwd, step_right, step_int],
@@ -772,7 +738,6 @@ def _build_teammate_obs(
     *,
     fwd_xy: jax.Array,
     right_xy: jax.Array,
-    dist_sq_aa: jax.Array | None = None,
 ) -> jax.Array:
     """Build ``float32[B, A, TEAMMATE_OBS_DIM]`` team status and nearest-3 visible teammates.
 
@@ -802,14 +767,13 @@ def _build_teammate_obs(
     vis_allies = jnp.sum(vis_ally.astype(jnp.float32), axis=-1)
     vis_allies_count_norm = jnp.tanh(vis_allies / jnp.float32(ENEMY_COUNT_TANH_SCALE))
 
-    if dist_sq_aa is None:
-        diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
-        dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
+    diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
+    dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
     masked_d2 = jnp.where(vis_ally, dist_sq_aa, jnp.float32(jnp.inf))
+    order = jnp.argsort(masked_d2, axis=-1).astype(jnp.int32)
 
     k_take = min(TEAMMATE_OBS_K, num_agents)
-    _, top_idx_raw = jax.lax.top_k(-masked_d2, k_take)
-    top_idx = top_idx_raw.astype(jnp.int32)
+    top_idx = order[..., :k_take]
     present = jnp.take_along_axis(vis_ally, top_idx, axis=-1)
 
     pos_bc = jnp.broadcast_to(agents.pos[:, None, :, :].astype(jnp.float32), (batch_size, num_agents, num_agents, 3))
@@ -1154,10 +1118,6 @@ def build_obs(
         rays_flat = perc.ray_ring.reshape(batch_size, num_agents, config.caps.rays * 3).astype(jnp.float32)
         parts.append(rays_flat)
 
-    pos_f32 = agents.pos.astype(jnp.float32)
-    diff_aa = pos_f32[:, None, :, :] - pos_f32[:, :, None, :]
-    dist_sq_aa = jnp.sum(diff_aa * diff_aa, axis=-1)
-
     parts.append(
         _build_visible_enemy_obs(
             state,
@@ -1169,23 +1129,12 @@ def build_obs(
             pitch_noise_deg=pitch_noise_deg,
             enemy_yaw_known=enemy_yaw_known,
             weapon_unknown_prob=config.enemy_weapon_unknown_prob,
-            dist_sq_aa=dist_sq_aa,
         )
     )
     parts.append(_build_objective_waypoint_obs(state, tables, fwd_xy=fwd_xy, right_xy=right_xy))
-    parts.append(
-        _build_hearing_obs(
-            state,
-            config,
-            fired=fired,
-            fwd_xy=fwd_xy,
-            right_xy=right_xy,
-            diff_aa=diff_aa,
-            dist_sq_aa=dist_sq_aa,
-        )
-    )
+    parts.append(_build_hearing_obs(state, config, fired=fired, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(_build_weapon_obs(state, tables))
-    parts.append(_build_teammate_obs(state, fwd_xy=fwd_xy, right_xy=right_xy, dist_sq_aa=dist_sq_aa))
+    parts.append(_build_teammate_obs(state, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(jnp.zeros((batch_size, num_agents, ENEMY_LIGHT_SPOT_DIM), dtype=jnp.float32))
     cooking_obs, ord_stock_obs, c4_active_obs = _build_cooking_and_ordnance_obs(state, config, tables)
     parts.extend((cooking_obs, ord_stock_obs, c4_active_obs, macro))
