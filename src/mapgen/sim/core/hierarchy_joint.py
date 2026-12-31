@@ -49,7 +49,13 @@ from mapgen.sim.core.checkpoint import (
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
 )
-from mapgen.sim.core.explosives import ORD_NONE, ordnance_action_mask
+from mapgen.sim.core.explosives import (
+    NUM_L1_UTILITY_CHOICES,
+    ORD_DETONATE_C4,
+    ORD_NONE,
+    l1_utility_action_mask,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.hierarchy_directives import (
     _DIRECTIVE_MOVE_DELTA_CLIP,
     _NO_VIS_EXTREME_PITCH_PENALTY,
@@ -796,7 +802,11 @@ def _make_joint_level1_team_step_fn(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
             )
             l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, FLAT_ACTION_DIM))
-            ctrl_action = decode_per_agent_flat_actions(jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]))
+            ctrl_action = decode_per_agent_flat_actions(
+                jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
+                ordered_utility_kind=anchored_directive.utility_kind,
+                detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
+            )
             if carry.state.gear is None:
                 ctrl_action = ctrl_action._replace(gear_toggles=None)
             att_mask = carry.state.agents.active_mask & (
@@ -1062,6 +1072,8 @@ def _make_joint_level1_single_step_fn(
                 resolved_batch,
                 num_agents,
                 controlled_agent=controlled_agent,
+                ordered_utility_kind=anchored_directive.utility_kind,
+                detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
             )
             if carry.state.gear is None:
                 ctrl_action = ctrl_action._replace(gear_toggles=None)
@@ -1637,13 +1649,19 @@ def _make_l1_policy_kwargs_fn(
     n_att: int,
     policy_batch: int,
 ) -> Callable[[Any], dict[str, Any]] | None:
-    """Build an optional ``rollout_scan`` kwargs callback supplying L1's exact ordnance action mask."""
+    """Build an optional ``rollout_scan`` kwargs callback supplying L1's exact utility action mask."""
     if not l1_model.categorical_action_slices:
         return None
+    s0, s1 = l1_model.categorical_action_slices[0]
+    use_l1_10way = (s1 - s0) == NUM_L1_UTILITY_CHOICES
 
     def _l1_policy_kwargs(env_state: Any) -> dict[str, Any]:
         sim_s = env_state.sim_state
-        mask_all = ordnance_action_mask(sim_s.agents, sim_s.pickups, sim_s.world)
+        mask_all = (
+            l1_utility_action_mask(sim_s.agents, sim_s.pickups, sim_s.world)
+            if use_l1_10way
+            else ordnance_action_mask(sim_s.agents, sim_s.pickups, sim_s.world)
+        )
         mask = (
             mask_all[:, :n_att, :].reshape((policy_batch, -1))
             if control_full_team

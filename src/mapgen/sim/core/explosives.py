@@ -27,6 +27,7 @@ from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq
 from mapgen.sim.core.movement import MAX_STEP_UP
 from mapgen.sim.core.state import (
     STANCE_PRONE,
+    TEAM_INSURGENT,
     TEAM_NONE,
     TEAM_SECURITY,
     UNDERBARREL_GP25_HE,
@@ -60,6 +61,10 @@ ORD_ROCKET: Final = 6
 ORD_GL_40MM: Final = 7
 ORD_GL_40MM_SMOKE: Final = 8
 NUM_ORD_KINDS: Final = 9
+# Level-1 10-way utility head extension: index 9 triggers remote C4 detonation directly from L1.
+ORD_DETONATE_C4: Final = 9
+NUM_L1_UTILITY_CHOICES: Final = 10
+C4_DETONATE_MAX_RANGE: Final = 2500.0
 
 # Minimum travel distance (world units) before launched 40mm HE rounds arm:
 # measured dud at ~430 u and explosion at 537 u; 40mm smoke requires no arming distance.
@@ -105,6 +110,19 @@ PRONE_THROW_SPEED: Final = 620.0
 # C4 toss speeds (world units/s): standing/crouch 400, prone 350.
 DEFAULT_C4_THROW_SPEED: Final = 400.0
 PRONE_C4_THROW_SPEED: Final = 350.0
+# Measured Insurgency (2014) hold-to-cook & underhand lob parameters:
+# - Overhand: fuse starts in hand at 1.4 s; earliest release at 1.8 s; M67/F1 (4.0 s fuse) detonates in hand at 5.4 s;
+#   M84/AN-M14 (1.8 s fuse) detonates in hand at 3.2 s.
+# - Underhand: earliest release at 1.56 s (2.2 s for Molotov); NO cooking in hand (fuse starts only at release);
+#   velocity = 425 u/s along view + 250 u/s upward (+z). C4 underhand = 250 u/s along view + 100 u/s upward (+z).
+COOK_FUSE_START_SECONDS: Final = 1.4
+OVERHAND_EARLIEST_RELEASE_SECONDS: Final = 1.8
+UNDERHAND_EARLIEST_RELEASE_SECONDS: Final = 1.56
+MOLOTOV_UNDERHAND_EARLIEST_RELEASE_SECONDS: Final = 2.2
+UNDERHAND_THROW_SPEED: Final = 425.0
+UNDERHAND_UP_VEL: Final = 250.0
+UNDERHAND_C4_THROW_SPEED: Final = 250.0
+UNDERHAND_C4_UP_VEL: Final = 100.0
 # Player suppression resistance from the live server theater.
 DEFAULT_SUPPRESSION_RESISTANCE: Final = 0.15
 # Measured kit shares JSON path shared by kit_frag_table loaders.
@@ -381,6 +399,8 @@ class OrdnanceAction(NamedTuple):
     throw_kind: jax.Array
     throw_vel: jax.Array  # float32[B, A, 3]  initial velocity vector in world units/s
     detonate_c4: jax.Array  # bool[B, A]  manual remote trigger for owned C4 charges
+    hold_cook: jax.Array | None = None  # optional bool[B, A]  True=hold/cook cookable grenade; None=immediate throw
+    throw_underhand: jax.Array | None = None  # optional bool[B, A]  True=underhand lob, False/None=overhand throw
 
 
 class ExplosivesStepOut(NamedTuple):
@@ -437,6 +457,33 @@ def agent_ordnance_stock(
     return (stock + ub_add).at[..., ORD_NONE].set(jnp.int16(0)).astype(jnp.int16)
 
 
+def is_cookable_ordnance_kind(kind: jax.Array) -> jax.Array:
+    """Return ``bool[...]`` True for hand grenades that support hold-to-cook (frag, smoke, flash, incendiary)."""
+    k = kind.astype(jnp.int8)
+    return (k >= jnp.int8(ORD_FRAG)) & (k <= jnp.int8(ORD_INCENDIARY))
+
+
+def has_active_own_c4(
+    agents: AgentState,
+    world: WorldDynamicState,
+    *,
+    max_range: float | None = None,
+) -> jax.Array:
+    """Return ``bool[B, A]`` marking agents with an active own C4 in ``world`` (optionally within ``max_range``)."""
+    num_agents = int(agents.alive.shape[1])
+    agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :, None]
+    is_own_c4 = (
+        world.ordnance_active[:, None, :]
+        & (world.ordnance_kind[:, None, :] == jnp.int8(ORD_C4))
+        & (world.ordnance_owner[:, None, :].astype(jnp.int32) == agent_ids)
+    )
+    if max_range is not None:
+        diff = world.ordnance_pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
+        dist_sq = jnp.sum(diff * diff, axis=-1)
+        is_own_c4 = is_own_c4 & (dist_sq <= jnp.float32(max_range * max_range))
+    return jnp.any(is_own_c4, axis=-1).astype(jnp.bool_)
+
+
 def ordnance_action_mask(
     agents: AgentState,
     pickups: PickupState | None = None,
@@ -451,22 +498,35 @@ def ordnance_action_mask(
     stock = agent_ordnance_stock(agents, pickups)
     mask = (stock > jnp.int16(0)).at[..., ORD_NONE].set(jnp.bool_(True))
     if world is not None:
-        num_agents = int(agents.alive.shape[1])
-        agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :, None]
-        has_own_c4 = jnp.any(
-            world.ordnance_active[:, None, :]
-            & (world.ordnance_kind[:, None, :] == jnp.int8(ORD_C4))
-            & (world.ordnance_owner[:, None, :].astype(jnp.int32) == agent_ids),
-            axis=-1,
-        )
-        mask = mask.at[..., ORD_C4].set(mask[..., ORD_C4] & (~has_own_c4))
+        own_c4 = has_active_own_c4(agents, world)
+        mask = mask.at[..., ORD_C4].set(mask[..., ORD_C4] & (~own_c4))
     return mask.astype(jnp.bool_)
+
+
+def l1_utility_action_mask(
+    agents: AgentState,
+    pickups: PickupState | None = None,
+    world: WorldDynamicState | None = None,
+    *,
+    detonate_range: float = C4_DETONATE_MAX_RANGE,
+) -> jax.Array:
+    """Return ``bool[B, A, NUM_L1_UTILITY_CHOICES]`` valid 10-way L1 utility choices per agent.
+
+    Indices ``0..8`` match :func:`ordnance_action_mask`. Index ``9 = ORD_DETONATE_C4`` is
+    enabled ONLY when the agent has an active own C4 in ``world`` within ``detonate_range``.
+    """
+    base_mask = ordnance_action_mask(agents, pickups, world)
+    if world is None:
+        can_det = jnp.zeros(agents.alive.shape, dtype=jnp.bool_)
+    else:
+        can_det = has_active_own_c4(agents, world, max_range=detonate_range)
+    return jnp.concatenate([base_mask, can_det[..., None]], axis=-1).astype(jnp.bool_)
 
 
 def default_explosives_tables() -> ExplosivesTables:
     """Build default ``ExplosivesTables`` aligned with stock-theater grenade/rocket/40mm values."""
     return ExplosivesTables(
-        fuse_ticks=jnp.asarray([0, 35, 30, 15, 18, 0, 100, 100, 100], dtype=jnp.int16),
+        fuse_ticks=jnp.asarray([0, 40, 35, 18, 18, 0, 100, 100, 100], dtype=jnp.int16),
         blast_radius=jnp.asarray(
             [0.0, 750.0, 0.0, float(FLASH_RADIUS), 240.0, 420.0, 1000.0, 600.0, 0.0],
             dtype=jnp.float32,
@@ -520,8 +580,15 @@ def view_throw_velocity(
     speed: float = DEFAULT_THROW_SPEED,
     prone_speed: float = PRONE_THROW_SPEED,
     thrower_vel: jax.Array | None = None,
+    underhand: jax.Array | None = None,
+    underhand_speed: float = UNDERHAND_THROW_SPEED,
+    underhand_up_vel: float = UNDERHAND_UP_VEL,
 ) -> jax.Array:
-    """Compute 3D grenade launch velocity ``float32[..., 3]`` along view plus optional thrower velocity."""
+    """Compute 3D grenade launch velocity ``float32[..., 3]`` along view plus optional thrower velocity.
+
+    When ``underhand`` is True, applies the measured Insurgency underhand lob velocity:
+    ``underhand_speed`` along the view direction plus ``underhand_up_vel`` along ``+z``.
+    """
     yaw_r = jnp.deg2rad(yaw_deg.astype(jnp.float32))
     pitch_r = jnp.deg2rad(pitch_deg.astype(jnp.float32))
     cos_p = jnp.cos(pitch_r)
@@ -534,10 +601,42 @@ def view_throw_velocity(
             jnp.float32(prone_speed),
             jnp.float32(speed),
         )[..., None]
-    vel = (view_dir * launch_speed).astype(jnp.float32)
+    overhand_vel = (view_dir * launch_speed).astype(jnp.float32)
+    if underhand is not None:
+        u_mask = jnp.asarray(underhand, dtype=jnp.bool_)
+        up_vec = jnp.asarray([0.0, 0.0, underhand_up_vel], dtype=jnp.float32)
+        underhand_vel = (view_dir * jnp.float32(underhand_speed) + up_vec).astype(jnp.float32)
+        vel = jnp.where(u_mask[..., None], underhand_vel, overhand_vel).astype(jnp.float32)
+    else:
+        vel = overhand_vel
     if thrower_vel is not None:
         vel = (vel + thrower_vel.astype(jnp.float32)).astype(jnp.float32)
     return vel
+
+
+def cooking_remaining_fuse_ticks(
+    agents: AgentState,
+    et: ExplosivesTables,
+    dt: float,
+    *,
+    hold_ticks: jax.Array | None = None,
+) -> jax.Array:
+    """Return ``int16[B, A]`` remaining fuse ticks for currently held grenades.
+
+    Overhand cookable grenades (M67/F1, M18, M84, AN-M14) start counting down their fuse
+    ``COOK_FUSE_START_SECONDS`` (1.4 s) after press. Underhand throws and Insurgent Molotovs
+    never cook in hand and retain their full ``et.fuse_ticks`` until release.
+    """
+    fuse_max_idx = max(int(et.fuse_ticks.shape[0]) - 1, 0)
+    safe_ck = jnp.clip(agents.cooking_kind.astype(jnp.int32), 0, fuse_max_idx)
+    base_fuse = et.fuse_ticks[safe_ck].astype(jnp.int16)
+    is_holding = (agents.cooking_kind > jnp.int8(ORD_NONE)) & (agents.cooking_kind < jnp.int8(NUM_ORD_KINDS))
+    is_molotov = (agents.cooking_kind == jnp.int8(ORD_INCENDIARY)) & (agents.team == jnp.int8(TEAM_INSURGENT))
+    can_cook = is_holding & (~agents.cooking_underhand) & (~is_molotov)
+    fuse_start_ticks = jnp.int16(max(1, round(COOK_FUSE_START_SECONDS / float(dt))))
+    h_ticks = agents.cooking_hold_ticks.astype(jnp.int16) if hold_ticks is None else hold_ticks.astype(jnp.int16)
+    cooked = jnp.where(can_cook, jnp.maximum(h_ticks - fuse_start_ticks, jnp.int16(0)), jnp.int16(0))
+    return jnp.where(is_holding, jnp.maximum(base_fuse - cooked, jnp.int16(0)), jnp.int16(0)).astype(jnp.int16)
 
 
 def _apply_rocket_wobble(
@@ -574,20 +673,29 @@ def _apply_rocket_wobble(
     return jnp.where(mask[..., None], perturbed_vel, vel).astype(jnp.float32)
 
 
-def _spawn_ordnance(
-    key: jax.Array,
+def _resolve_cook_and_throw_state(
     world: WorldDynamicState,
     agents: AgentState,
     action: OrdnanceAction,
     et: ExplosivesTables,
     *,
-    pickups: PickupState | None = None,
-    enforce_all_stocks: bool = False,
-) -> tuple[WorldDynamicState, jax.Array, jax.Array]:
-    """Insert newly thrown/launched ordnance into free ``ordnance_*`` pool slots.
-
-    Returns ``(updated_world, agent_threw[B, A], slot_filled[B, K_ord])``.
-    """
+    dt: float,
+    pickups: PickupState | None,
+    enforce_all_stocks: bool,
+) -> tuple[
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
+    """Compute per-agent hold-to-cook transitions and spawn masks for ``_spawn_ordnance``."""
     if pickups is None and not enforce_all_stocks:
         is_frag = action.throw_kind == jnp.int8(ORD_FRAG)
         has_stock = (~is_frag) | (agents.frag_stock > jnp.int16(0))
@@ -599,23 +707,155 @@ def _spawn_ordnance(
     cannot_throw = (
         (agents.motor.sprint_time > jnp.float32(0.0)) | (agents.motor.slide_ticks > jnp.int16(0)) | agents.on_ladder
     )
-    want_throw = (
+    alive_now = agents.active_mask & agents.alive
+    was_cooking = (
         agents.active_mask
-        & agents.alive
-        & (action.throw_kind > ORD_NONE)
-        & (action.throw_kind < NUM_ORD_KINDS)
+        & (agents.cooking_kind > jnp.int8(ORD_NONE))
+        & (agents.cooking_kind < jnp.int8(NUM_ORD_KINDS))
+    )
+    req_valid = (
+        (action.throw_kind > jnp.int8(ORD_NONE))
+        & (action.throw_kind < jnp.int8(NUM_ORD_KINDS))
         & has_stock
         & not_busy
         & (~cannot_throw)
     )
+    fuse_max_idx = max(int(et.fuse_ticks.shape[0]) - 1, 0)
+    drop_on_death = (~alive_now) & was_cooking
+    req_underhand = (
+        jnp.zeros_like(alive_now, dtype=jnp.bool_)
+        if action.throw_underhand is None
+        else jnp.asarray(action.throw_underhand, dtype=jnp.bool_)
+    )
+
+    next_hold_ticks = (agents.cooking_hold_ticks.astype(jnp.int16) + jnp.int16(1)).astype(jnp.int16)
+    cur_rem_fuse = cooking_remaining_fuse_ticks(agents, et, dt)
+    next_rem_fuse = cooking_remaining_fuse_ticks(agents, et, dt, hold_ticks=next_hold_ticks)
+    is_molotov = (agents.cooking_kind == jnp.int8(ORD_INCENDIARY)) & (agents.team == jnp.int8(TEAM_INSURGENT))
+    can_cook_in_hand = (~agents.cooking_underhand) & (~is_molotov)
+    min_release_ticks = jnp.where(
+        agents.cooking_underhand,
+        jnp.where(
+            is_molotov,
+            jnp.int16(max(1, round(MOLOTOV_UNDERHAND_EARLIEST_RELEASE_SECONDS / float(dt)))),
+            jnp.int16(max(1, round(UNDERHAND_EARLIEST_RELEASE_SECONDS / float(dt)))),
+        ),
+        jnp.int16(max(1, round(OVERHAND_EARLIEST_RELEASE_SECONDS / float(dt)))),
+    )
+    can_release_now = next_hold_ticks >= min_release_ticks
+
+    spawn_kind_per_agent = jnp.where(was_cooking, agents.cooking_kind, action.throw_kind).astype(jnp.int8)
+    default_fuse = et.fuse_ticks[jnp.clip(spawn_kind_per_agent.astype(jnp.int32), 0, fuse_max_idx)].astype(jnp.int16)
+    eff_underhand = jnp.where(was_cooking, agents.cooking_underhand, req_underhand)
+
+    if action.hold_cook is None:
+        release_cook, want_immediate = alive_now & was_cooking, alive_now & (~was_cooking) & req_valid
+        want_throw, detonate_in_hand, drop_zero_vel = (
+            want_immediate | release_cook | drop_on_death,
+            jnp.zeros_like(alive_now, dtype=jnp.bool_),
+            drop_on_death,
+        )
+        spawn_fuse_per_agent = jnp.where(was_cooking, cur_rem_fuse, default_fuse).astype(jnp.int16)
+        new_cooking_kind = jnp.where(was_cooking, jnp.int8(ORD_NONE), agents.cooking_kind).astype(jnp.int8)
+        new_cooking_hold = jnp.where(was_cooking, jnp.int16(0), agents.cooking_hold_ticks).astype(jnp.int16)
+        new_cooking_underhand = jnp.where(was_cooking, jnp.bool_(False), agents.cooking_underhand)
+    else:
+        hold = jnp.asarray(action.hold_cook, dtype=jnp.bool_)
+        req_cookable = is_cookable_ordnance_kind(action.throw_kind)
+        start_cook = alive_now & (~was_cooking) & hold & req_cookable & req_valid
+        detonate_in_hand = alive_now & was_cooking & can_cook_in_hand & (next_rem_fuse <= jnp.int16(0))
+        release_cook = alive_now & was_cooking & (~detonate_in_hand) & (~hold) & can_release_now
+        still_cooking = alive_now & was_cooking & (~detonate_in_hand) & (~release_cook)
+        want_immediate = alive_now & (~was_cooking) & hold & (~req_cookable) & req_valid
+        want_throw = want_immediate | release_cook | detonate_in_hand | drop_on_death
+        drop_zero_vel = detonate_in_hand | drop_on_death
+        spawn_fuse_per_agent = jnp.where(
+            detonate_in_hand,
+            jnp.int16(0),
+            jnp.where(release_cook, next_rem_fuse, jnp.where(drop_on_death, cur_rem_fuse, default_fuse)),
+        ).astype(jnp.int16)
+        new_cooking_kind = jnp.where(
+            start_cook,
+            action.throw_kind.astype(jnp.int8),
+            jnp.where(still_cooking, agents.cooking_kind, jnp.int8(ORD_NONE)),
+        ).astype(jnp.int8)
+        new_cooking_hold = jnp.where(
+            start_cook, jnp.int16(1), jnp.where(still_cooking, next_hold_ticks, jnp.int16(0))
+        ).astype(jnp.int16)
+        new_cooking_underhand = jnp.where(
+            start_cook, req_underhand, jnp.where(still_cooking, agents.cooking_underhand, jnp.bool_(False))
+        )
+    start_busy_mask = want_immediate | release_cook
+    return (
+        want_throw,
+        detonate_in_hand,
+        drop_on_death,
+        drop_zero_vel,
+        spawn_kind_per_agent,
+        spawn_fuse_per_agent,
+        start_busy_mask,
+        eff_underhand,
+        new_cooking_kind,
+        new_cooking_hold,
+        new_cooking_underhand,
+    )
+
+
+def _spawn_ordnance(
+    key: jax.Array,
+    world: WorldDynamicState,
+    agents: AgentState,
+    action: OrdnanceAction,
+    et: ExplosivesTables,
+    *,
+    dt: float,
+    pickups: PickupState | None = None,
+    enforce_all_stocks: bool = False,
+) -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Advance hold-to-cook state and insert thrown/dropped/launched ordnance into free pool slots.
+
+    Returns ``(updated_world, agent_threw[B, A], slot_filled[B, K_ord], slot_force_detonate[B, K_ord],
+    spawn_kind_per_agent[B, A], start_busy_mask[B, A], new_cooking_kind[B, A], new_cooking_hold[B, A],
+    new_cooking_underhand[B, A])``.
+    """
+    (
+        want_throw,
+        detonate_in_hand,
+        drop_on_death,
+        drop_zero_vel,
+        spawn_kind_per_agent,
+        spawn_fuse_per_agent,
+        start_busy_mask,
+        eff_underhand,
+        new_cooking_kind,
+        new_cooking_hold,
+        new_cooking_underhand,
+    ) = _resolve_cook_and_throw_state(
+        world,
+        agents,
+        action,
+        et,
+        dt=dt,
+        pickups=pickups,
+        enforce_all_stocks=enforce_all_stocks,
+    )
+
     free_mask = ~world.ordnance_active
     assign = _assign_free_slots(free_mask, want_throw)  # [B, K_ord, A]
     slot_filled = jnp.any(assign, axis=2)  # [B, K_ord]
     agent_threw = jnp.any(assign, axis=1)  # [B, A]
     src_agent = jnp.argmax(assign.astype(jnp.int32), axis=2)  # [B, K_ord]
 
-    # When throw_vel is zero (unspecified), derive per-kind launch velocity from view direction.
-    hand_vel = view_throw_velocity(agents.yaw, agents.pitch, agents.stance, thrower_vel=agents.vel)
+    # When throw_vel is zero (unspecified), derive per-kind launch velocity from view direction at release.
+    hand_vel = view_throw_velocity(
+        agents.yaw,
+        agents.pitch,
+        agents.stance,
+        thrower_vel=agents.vel,
+        underhand=eff_underhand,
+        underhand_speed=UNDERHAND_THROW_SPEED,
+        underhand_up_vel=UNDERHAND_UP_VEL,
+    )
     c4_vel = view_throw_velocity(
         agents.yaw,
         agents.pitch,
@@ -623,12 +863,15 @@ def _spawn_ordnance(
         speed=DEFAULT_C4_THROW_SPEED,
         prone_speed=PRONE_C4_THROW_SPEED,
         thrower_vel=agents.vel,
+        underhand=eff_underhand,
+        underhand_speed=UNDERHAND_C4_THROW_SPEED,
+        underhand_up_vel=UNDERHAND_C4_UP_VEL,
     )
     gl_vel = view_throw_velocity(agents.yaw, agents.pitch, speed=DEFAULT_GL_LAUNCH_SPEED)
     rocket_vel = view_throw_velocity(agents.yaw, agents.pitch, speed=DEFAULT_ROCKET_START_SPEED)
-    is_gl_kind = (action.throw_kind == jnp.int8(ORD_GL_40MM)) | (action.throw_kind == jnp.int8(ORD_GL_40MM_SMOKE))
-    is_rocket_kind = action.throw_kind == jnp.int8(ORD_ROCKET)
-    is_c4_kind = action.throw_kind == jnp.int8(ORD_C4)
+    is_gl_kind = (spawn_kind_per_agent == jnp.int8(ORD_GL_40MM)) | (spawn_kind_per_agent == jnp.int8(ORD_GL_40MM_SMOKE))
+    is_rocket_kind = spawn_kind_per_agent == jnp.int8(ORD_ROCKET)
+    is_c4_kind = spawn_kind_per_agent == jnp.int8(ORD_C4)
     default_vel = jnp.where(
         is_gl_kind[..., None],
         gl_vel,
@@ -641,19 +884,21 @@ def _spawn_ordnance(
     vel_sq = jnp.sum(action.throw_vel * action.throw_vel, axis=-1)
     resolved_vel = jnp.where((vel_sq > jnp.float32(1e-6))[..., None], action.throw_vel, default_vel)
     resolved_vel = _apply_rocket_wobble(key, resolved_vel, is_rocket_kind, et)
+    resolved_vel = jnp.where(drop_zero_vel[..., None], jnp.zeros_like(resolved_vel), resolved_vel)
 
     b_idx = jnp.arange(agents.alive.shape[0], dtype=jnp.int32)[:, None]
     eye_h = agent_eye_heights(agents)
-    src_eye_h = eye_h[b_idx, src_agent]
+    drop_z = jnp.where(drop_on_death, jnp.float32(16.0), eye_h)
+    src_drop_z = drop_z[b_idx, src_agent]
     spawn_pos = agents.pos[b_idx, src_agent] + jnp.stack(
-        [jnp.zeros_like(src_eye_h), jnp.zeros_like(src_eye_h), src_eye_h],
+        [jnp.zeros_like(src_drop_z), jnp.zeros_like(src_drop_z), src_drop_z],
         axis=-1,
     )
     spawn_vel = resolved_vel[b_idx, src_agent]
-    spawn_kind = action.throw_kind[b_idx, src_agent].astype(jnp.int8)
-    fuse_max_idx = max(int(et.fuse_ticks.shape[0]) - 1, 0)
-    spawn_fuse = et.fuse_ticks[jnp.clip(spawn_kind.astype(jnp.int32), 0, fuse_max_idx)]
+    spawn_kind = spawn_kind_per_agent[b_idx, src_agent].astype(jnp.int8)
+    spawn_fuse = spawn_fuse_per_agent[b_idx, src_agent].astype(jnp.int16)
     spawn_owner = src_agent.astype(jnp.int16)
+    slot_force_detonate = slot_filled & detonate_in_hand[b_idx, src_agent]
 
     new_world = world._replace(
         ordnance_active=world.ordnance_active | slot_filled,
@@ -663,7 +908,17 @@ def _spawn_ordnance(
         ordnance_fuse=jnp.where(slot_filled, spawn_fuse, world.ordnance_fuse),
         ordnance_owner=jnp.where(slot_filled, spawn_owner, world.ordnance_owner),
     )
-    return new_world, agent_threw, slot_filled
+    return (
+        new_world,
+        agent_threw,
+        slot_filled,
+        slot_force_detonate,
+        spawn_kind_per_agent,
+        start_busy_mask,
+        new_cooking_kind,
+        new_cooking_hold,
+        new_cooking_underhand,
+    )
 
 
 def _sample_local_floor_z(
@@ -1595,6 +1850,7 @@ def _compute_detonation_masks(
     impact_dist: jax.Array,
     any_impact: jax.Array,
     et: ExplosivesTables,
+    force_detonate: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Return ``(detonating, deactivating, gl_unarmed_impact)`` masks for all active ordnance slots."""
     batch_size, num_agents = agents.alive.shape
@@ -1641,6 +1897,8 @@ def _compute_detonation_masks(
     c4_det = active & is_c4 & valid_owner & can_trigger[b_idx, safe_owner]
 
     detonating = fuse_det | incendiary_impact_det | rocket_det | gl_he_det | gl_smoke_det | c4_det
+    if force_detonate is not None:
+        detonating = detonating | (active & force_detonate)
     gl_unarmed_dud = gl_he_dud | gl_smoke_dud
     return detonating, detonating | gl_unarmed_dud, gl_unarmed_dud & any_impact
 
@@ -1764,9 +2022,19 @@ def step_explosives(  # noqa: PLR0917
     substeps = config.max_bounce_substeps
     k_spawn, k_flight = jax.random.split(key)
 
-    # 1. Spawn newly thrown/launched ordnance into free pool slots.
-    world_spawned, agent_threw, just_spawned = _spawn_ordnance(
-        k_spawn, world, agents, action, et, pickups=pickups, enforce_all_stocks=enforce_all_stocks
+    # 1. Advance hold-to-cook state and spawn thrown/dropped/launched ordnance into free pool slots.
+    (
+        world_spawned,
+        agent_threw,
+        just_spawned,
+        slot_force_detonate,
+        spawn_kind_per_agent,
+        start_busy_mask,
+        new_cooking_kind,
+        new_cooking_hold,
+        new_cooking_underhand,
+    ) = _spawn_ordnance(
+        k_spawn, world, agents, action, et, dt=config.dt, pickups=pickups, enforce_all_stocks=enforce_all_stocks
     )
 
     # 2. Precompute fuse countdown, prior flight ticks, impact-sticking mask, and periodic rocket wobble.
@@ -1811,6 +2079,7 @@ def step_explosives(  # noqa: PLR0917
         impact_dist=impact_dist,
         any_impact=any_impact,
         et=et,
+        force_detonate=slot_force_detonate,
     )
 
     # 5. Dense masked (B, K_ord, A) blast, direct-hit, flash, suppression, cache, and breakable damage.
@@ -1893,7 +2162,7 @@ def step_explosives(  # noqa: PLR0917
         agents,
         pickups,
         agent_threw=agent_threw,
-        throw_kind=action.throw_kind,
+        throw_kind=spawn_kind_per_agent,
     )
     post_agents_stock = agent_ordnance_stock(
         agents._replace(
@@ -1908,7 +2177,7 @@ def step_explosives(  # noqa: PLR0917
     decayed_busy = jnp.where(raw_decayed_busy <= jnp.float32(1e-4), jnp.float32(0.0), raw_decayed_busy)
     new_throw_busy = jnp.where(
         new_alive,
-        jnp.where(agent_threw, throw_busy_sec, decayed_busy),
+        jnp.where(agent_threw & start_busy_mask, throw_busy_sec, decayed_busy),
         jnp.float32(0.0),
     ).astype(jnp.float32)
     new_agents = agents._replace(
@@ -1918,6 +2187,9 @@ def step_explosives(  # noqa: PLR0917
         frag_stock=new_frag_stock,
         ordnance_stock=new_ord_stock,
         throw_busy_timer=new_throw_busy,
+        cooking_kind=new_cooking_kind,
+        cooking_hold_ticks=new_cooking_hold,
+        cooking_underhand=new_cooking_underhand,
     )
 
     # Decay existing flash timers when running standalone, and apply new flash/blast hits.
@@ -1959,6 +2231,8 @@ def step_explosives(  # noqa: PLR0917
 
 
 __all__ = [
+    "C4_DETONATE_MAX_RANGE",
+    "COOK_FUSE_START_SECONDS",
     "DEFAULT_AT4_BUSY_SECONDS",
     "DEFAULT_C4_THROW_SPEED",
     "DEFAULT_FRICTION",
@@ -1983,8 +2257,11 @@ __all__ = [
     "DEFAULT_SUPPRESSION_RESISTANCE",
     "DEFAULT_THROW_BUSY_SECONDS",
     "DEFAULT_THROW_SPEED",
+    "MOLOTOV_UNDERHAND_EARLIEST_RELEASE_SECONDS",
+    "NUM_L1_UTILITY_CHOICES",
     "NUM_ORD_KINDS",
     "ORD_C4",
+    "ORD_DETONATE_C4",
     "ORD_FLASH",
     "ORD_FRAG",
     "ORD_GL_40MM",
@@ -1993,17 +2270,27 @@ __all__ = [
     "ORD_NONE",
     "ORD_ROCKET",
     "ORD_SMOKE",
+    "OVERHAND_EARLIEST_RELEASE_SECONDS",
     "PRONE_C4_THROW_SPEED",
     "PRONE_THROW_SPEED",
     "ROCKET_WOBBLE_INTERVAL_SECONDS",
+    "UNDERHAND_C4_THROW_SPEED",
+    "UNDERHAND_C4_UP_VEL",
+    "UNDERHAND_EARLIEST_RELEASE_SECONDS",
+    "UNDERHAND_THROW_SPEED",
+    "UNDERHAND_UP_VEL",
     "ExplosivesStepOut",
     "ExplosivesTables",
     "KitFragTable",
     "OrdnanceAction",
     "agent_ordnance_stock",
+    "cooking_remaining_fuse_ticks",
     "default_explosives_tables",
     "default_kit_frag_table",
+    "has_active_own_c4",
+    "is_cookable_ordnance_kind",
     "kit_frag_table_for_classes",
+    "l1_utility_action_mask",
     "ordnance_action_mask",
     "sample_kit_frag_stock",
     "step_explosives",

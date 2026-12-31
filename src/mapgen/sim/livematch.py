@@ -33,7 +33,7 @@ from mapgen.build.core_policy import CoreModel, is_legacy_v5_model, load_core_mo
 from mapgen.build.playtest import round_file
 from mapgen.build.telemetry import parse_round
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
-from mapgen.sim.core.explosives import ordnance_action_mask
+from mapgen.sim.core.explosives import ORD_DETONATE_C4, l1_utility_action_mask, ordnance_action_mask
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     L1Directive,
@@ -196,7 +196,12 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
     tick = jnp.repeat(c.state.tick, agents)
     fresh = tick == 0
     ord_mask_flat = ordnance_action_mask(c.state.agents, c.state.pickups, c.state.world).reshape(batch * agents, -1)
-    wanted, after, _ = model.policy.act_fn(top_in, c.hidden, prev_done=fresh, categorical_masks=(ord_mask_flat,))
+    top_mask_flat = (
+        l1_utility_action_mask(c.state.agents, c.state.pickups, c.state.world).reshape(batch * agents, -1)
+        if int(model.policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
+        else ord_mask_flat
+    )
+    wanted, after, _ = model.policy.act_fn(top_in, c.hidden, prev_done=fresh, categorical_masks=(top_mask_flat,))
     due = (tick % model.stride == 0)[:, None]
     held, hidden, lower = jnp.where(due, wanted, c.held), jnp.where(due, after, c.hidden), c.lower
     directive = c.directive
@@ -218,9 +223,16 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
         else:
             l0_in = lower_seen
         flat, lower, _ = model.lower.policy.act_fn(l0_in, c.lower, prev_done=fresh, categorical_masks=(ord_mask_flat,))
+        each = decode_flat_action(
+            flat[:, :FLAT_ACTION_DIM],
+            batch * agents,
+            1,
+            ordered_utility_kind=directive.utility_kind.reshape(batch * agents),
+            detonate_c4=(directive.utility_kind == jnp.int8(ORD_DETONATE_C4)).reshape(batch * agents),
+        )
     else:
         flat = held
-    each = decode_flat_action(flat[:, :FLAT_ACTION_DIM], batch * agents, 1)
+        each = decode_flat_action(flat[:, :FLAT_ACTION_DIM], batch * agents, 1)
     action = jax.tree.map(lambda x: x.reshape((batch, agents, *x.shape[2:])), each)
     return action, c._replace(hidden=hidden, lower=lower, held=held, directive=directive)
 

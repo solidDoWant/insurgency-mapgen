@@ -20,7 +20,6 @@ import optax
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
-    decode_flat_action,
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import CombatAction
@@ -42,7 +41,10 @@ from mapgen.sim.core.hierarchy_directives import (
 from mapgen.sim.core.movement import MoveAction
 from mapgen.sim.core.state import BucketCaps
 from mapgen.sim.core.step import (
+    COOKING_OBS_DIM,
+    L1_C4_ACTIVE_OBS_DIM,
     LEGACY_OBS_LAYOUT_VERSION,
+    LEGACY_V6_OBS_LAYOUT_VERSION,
     MACRO_OBS_DIM,
     OBS_LAYOUT_VERSION,
     ORDNANCE_STOCK_OBS_DIM,
@@ -101,7 +103,7 @@ def build_differential_lr_optimizer(
 
 
 def policy_obs_layout_version(policy: LoadedCorePolicy, caps: BucketCaps | None = None) -> int:
-    """Return checkpoint ``obs_layout_version``, defaulting cleanly for legacy v5 checkpoints."""
+    """Return checkpoint ``obs_layout_version``, defaulting cleanly for legacy v5/v6 checkpoints."""
     extra = policy.meta.get("extra_meta")
     if isinstance(extra, Mapping) and "obs_layout_version" in extra:
         raw = extra["obs_layout_version"]
@@ -110,20 +112,20 @@ def policy_obs_layout_version(policy: LoadedCorePolicy, caps: BucketCaps | None 
     if caps is not None:
         raw_dim = policy.meta.get("obs_dim")
         if isinstance(raw_dim, int) and not isinstance(raw_dim, bool):
-            l0_v6 = l0_obs_dim(caps)
-            full_v6 = obs_dim(caps)
-            v6_dims = {
-                full_v6,
-                l0_v6,
+            l0_v7 = l0_obs_dim(caps)
+            full_v7 = obs_dim(caps)
+            v7_dims = {
+                full_v7,
+                l0_v7,
                 pickup_order_obs_dim(caps),
                 l0_directive_obs_dim(caps),
                 l1_order_obs_dim(caps),
                 l0_directive_obs_dim(caps) + PICKUP_ORDER_OBS_DIM,
                 l1_order_obs_dim(caps) + PICKUP_ORDER_OBS_DIM,
             }
-            if raw_dim not in v6_dims:
-                l0_v5 = l0_v6 - ORDNANCE_STOCK_OBS_DIM
-                full_v5 = full_v6 - ORDNANCE_STOCK_OBS_DIM
+            if raw_dim not in v7_dims:
+                l0_v5 = l0_v7 - COOKING_OBS_DIM
+                full_v5 = l0_v5 + MACRO_OBS_DIM
                 v5_dims = {
                     full_v5,
                     l0_v5,
@@ -134,6 +136,18 @@ def policy_obs_layout_version(policy: LoadedCorePolicy, caps: BucketCaps | None 
                 }
                 if raw_dim in v5_dims:
                     return LEGACY_OBS_LAYOUT_VERSION
+                l0_v6 = l0_v5 + ORDNANCE_STOCK_OBS_DIM
+                full_v6 = l0_v6 + MACRO_OBS_DIM
+                v6_dims = {
+                    full_v6,
+                    l0_v6,
+                    l0_v6 + PICKUP_ORDER_OBS_DIM,
+                    l0_v6 + L1_DIRECTIVE_DIM,
+                    full_v6 + L2_ORDER_DIM,
+                    l0_v6 + PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM,
+                }
+                if raw_dim in v6_dims:
+                    return LEGACY_V6_OBS_LAYOUT_VERSION
     return OBS_LAYOUT_VERSION
 
 
@@ -146,18 +160,18 @@ def validate_lower_policy_obs_dim(
 ) -> int:
     """Validate that a frozen lower-level checkpoint matches ``caps``, obs layout, and hierarchy version.
 
-    Supports both current v6 (``OBS_LAYOUT_VERSION``) and legacy v5 (``LEGACY_OBS_LAYOUT_VERSION``)
-    checkpoints, dispatching strictly on ``obs_layout_version`` so colliding widths are never
-    misclassified. Refuses mismatched ``obs_layout_version`` or ``hierarchy_version``.
+    Supports current v7 (``OBS_LAYOUT_VERSION``) and legacy v6/v5 checkpoints, dispatching
+    strictly on ``obs_layout_version`` so colliding widths are never misclassified.
     """
     extra = policy.meta.get("extra_meta")
     ckpt_layout: int | None = None
     if isinstance(extra, dict) and "obs_layout_version" in extra:
         raw_layout = extra["obs_layout_version"]
-        if raw_layout not in (OBS_LAYOUT_VERSION, LEGACY_OBS_LAYOUT_VERSION):
+        if raw_layout not in (OBS_LAYOUT_VERSION, LEGACY_V6_OBS_LAYOUT_VERSION, LEGACY_OBS_LAYOUT_VERSION):
             raise ValueError(
                 f"Incompatible {role} checkpoint obs_layout_version: checkpoint has {raw_layout!r}, "
-                f"but environment expects {OBS_LAYOUT_VERSION!r} or {LEGACY_OBS_LAYOUT_VERSION!r}"
+                f"but environment expects {OBS_LAYOUT_VERSION!r}, {LEGACY_V6_OBS_LAYOUT_VERSION!r}, "
+                f"or {LEGACY_OBS_LAYOUT_VERSION!r}"
             )
         ckpt_layout = int(raw_layout)
     if isinstance(extra, dict) and "hierarchy_version" in extra:
@@ -170,9 +184,9 @@ def validate_lower_policy_obs_dim(
     resolved_layout = ckpt_layout if ckpt_layout is not None else policy_obs_layout_version(policy, caps)
     base_dim = obs_dim(caps)
     l0_dim = l0_obs_dim(caps)
+    l0_v5 = l0_dim - COOKING_OBS_DIM
     if resolved_layout == LEGACY_OBS_LAYOUT_VERSION:
-        base_v5 = base_dim - ORDNANCE_STOCK_OBS_DIM
-        l0_v5 = l0_dim - ORDNANCE_STOCK_OBS_DIM
+        base_v5 = l0_v5 + MACRO_OBS_DIM
         valid_dims = (
             base_v5,
             l0_v5,
@@ -182,6 +196,20 @@ def validate_lower_policy_obs_dim(
             l0_v5 + PICKUP_ORDER_OBS_DIM + LEGACY_L1_DIRECTIVE_DIM,
             base_v5 + L2_ORDER_DIM + PICKUP_ORDER_OBS_DIM,
         )
+        exp_base, exp_l0 = base_v5, l0_v5
+    elif resolved_layout == LEGACY_V6_OBS_LAYOUT_VERSION:
+        l0_v6 = l0_v5 + ORDNANCE_STOCK_OBS_DIM
+        base_v6 = l0_v6 + MACRO_OBS_DIM
+        valid_dims = (
+            base_v6,
+            l0_v6,
+            l0_v6 + PICKUP_ORDER_OBS_DIM,
+            l0_v6 + L1_DIRECTIVE_DIM,
+            base_v6 + L2_ORDER_DIM,
+            l0_v6 + PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM,
+            base_v6 + L2_ORDER_DIM + PICKUP_ORDER_OBS_DIM,
+        )
+        exp_base, exp_l0 = base_v6, l0_v6
     else:
         pickup_dim = pickup_order_obs_dim(caps)
         l0_dir_dim = l0_directive_obs_dim(caps)
@@ -195,12 +223,11 @@ def validate_lower_policy_obs_dim(
             l0_dir_dim + PICKUP_ORDER_OBS_DIM,
             l1_ord_dim + PICKUP_ORDER_OBS_DIM,
         )
+        exp_base, exp_l0 = base_dim, l0_dim
     raw_dim = policy.meta.get("obs_dim")
     if raw_dim is None or isinstance(raw_dim, bool) or not isinstance(raw_dim, int):
         raise ValueError(f"Invalid {role} checkpoint obs_dim {raw_dim!r} (expected one of {valid_dims})")
     if raw_dim not in valid_dims:
-        exp_base = base_dim - ORDNANCE_STOCK_OBS_DIM if resolved_layout == LEGACY_OBS_LAYOUT_VERSION else base_dim
-        exp_l0 = l0_dim - ORDNANCE_STOCK_OBS_DIM if resolved_layout == LEGACY_OBS_LAYOUT_VERSION else l0_dim
         raise ValueError(
             f"Incompatible {role} checkpoint obs_dim: checkpoint has obs_dim={raw_dim} "
             f"(obs_layout_version={resolved_layout}), but environment expects obs_dim={exp_l0} or {exp_base} "
@@ -209,18 +236,31 @@ def validate_lower_policy_obs_dim(
     return raw_dim
 
 
-def _strip_v6_ordnance_stock(obs: jax.Array, *, has_macro: bool) -> jax.Array:
-    """Strip the 7-dim ``ORDNANCE_STOCK_OBS_DIM`` block placed right before ``MACRO_OBS_DIM``."""
+_L1_TAIL_OBS_DIM = ORDNANCE_STOCK_OBS_DIM + L1_C4_ACTIVE_OBS_DIM + MACRO_OBS_DIM
+
+
+def _convert_v7_obs_to_layout(obs: jax.Array, *, obs_layout_version: int) -> tuple[jax.Array, jax.Array]:
+    """Return ``(full_obs, l0_obs)`` converted from v7 full obs to ``obs_layout_version`` (7, 6, or 5)."""
     cur_dim = int(obs.shape[-1])
-    if has_macro:
-        cut_end = cur_dim - MACRO_OBS_DIM
-        cut_start = cut_end - ORDNANCE_STOCK_OBS_DIM
-        return jnp.concatenate([obs[..., :cut_start], obs[..., cut_end:]], axis=-1)
-    return obs[..., :-ORDNANCE_STOCK_OBS_DIM]
+    if obs_layout_version == OBS_LAYOUT_VERSION:
+        l0_part = obs[..., :-_L1_TAIL_OBS_DIM] if cur_dim > _L1_TAIL_OBS_DIM else obs
+        return obs, l0_part
+    cook_end = cur_dim - _L1_TAIL_OBS_DIM
+    cook_start = cook_end - COOKING_OBS_DIM
+    ord_start = cook_end
+    ord_end = ord_start + ORDNANCE_STOCK_OBS_DIM
+    macro_start = cur_dim - MACRO_OBS_DIM
+    if obs_layout_version == LEGACY_V6_OBS_LAYOUT_VERSION:
+        l0_v6 = jnp.concatenate([obs[..., :cook_start], obs[..., ord_start:ord_end]], axis=-1)
+        full_v6 = jnp.concatenate([l0_v6, obs[..., macro_start:]], axis=-1)
+        return full_v6, l0_v6
+    l0_v5 = obs[..., :cook_start]
+    full_v5 = jnp.concatenate([l0_v5, obs[..., macro_start:]], axis=-1)
+    return full_v5, l0_v5
 
 
 def _coerce_suffix_for_layout(suffix: jax.Array | None, *, is_v5: bool) -> jax.Array | None:
-    """Cast ``suffix`` to float32 and compress v6 14-dim directives to v5 8-dim when needed."""
+    """Cast ``suffix`` to float32 and compress v6/v7 14-dim directives to v5 8-dim when needed."""
     if suffix is None:
         return None
     suf_f = suffix.astype(jnp.float32)
@@ -242,11 +282,9 @@ def _align_lower_obs(
 ) -> jax.Array:
     """Align environment observations (and optional directive/order suffix) to ``target_dim``.
 
-    Physically drops the trailing ``MACRO_OBS_DIM`` channels when feeding a full L1/L2 observation
-    into a compact Level-0 policy, strips the 7-dim ``ORDNANCE_STOCK_OBS_DIM`` block for legacy v5
-    checkpoints, and zero-pads only recognized trailing suffixes (pickup orders, L1 directives, or
-    L2 orders) when the checkpoint expects them and none were supplied.
-    When ``require_suffix=True`` and ``suffix`` is provided, refuses to silently drop ``suffix``.
+    Physically drops the trailing L1 utility & ``MACRO_OBS_DIM`` channels when feeding a full
+    L1/L2 observation into a compact Level-0 policy, adapts v7 inputs for legacy v6/v5
+    checkpoints, and zero-pads only recognized trailing suffixes when expected.
     """
     obs_f = obs.astype(jnp.float32)
     is_v5 = obs_layout_version == LEGACY_OBS_LAYOUT_VERSION
@@ -254,10 +292,10 @@ def _align_lower_obs(
     suf_f = _coerce_suffix_for_layout(suffix, is_v5=is_v5)
     cur_dim = int(obs_f.shape[-1])
     is_l2_order_suffix = suf_f is not None and int(suf_f.shape[-1]) == L2_ORDER_DIM
-    base_obs = _strip_v6_ordnance_stock(obs_f, has_macro=True) if is_v5 else obs_f
-    candidates: list[tuple[jax.Array, bool]] = [(base_obs, False)]
-    if int(base_obs.shape[-1]) > MACRO_OBS_DIM and not is_l2_order_suffix:
-        candidates.append((base_obs[..., :-MACRO_OBS_DIM], True))
+    full_obs, l0_obs = _convert_v7_obs_to_layout(obs_f, obs_layout_version=obs_layout_version)
+    candidates: list[tuple[jax.Array, bool]] = [(full_obs, False)]
+    if int(l0_obs.shape[-1]) < int(full_obs.shape[-1]) and not is_l2_order_suffix:
+        candidates.append((l0_obs, True))
     if suf_f is not None:
         for base, dropped_macro in candidates:
             combined = jnp.concatenate([base, suf_f], axis=-1)
@@ -470,23 +508,18 @@ def _decode_per_agent_flat_actions(
     batch_size: int,
     num_agents: int,
     controlled_agent: int,
+    ordered_utility_kind: jax.Array | None = None,
+    detonate_c4: jax.Array | None = None,
 ) -> SimAction:
     """Decode ``float32[B, A, >=FLAT_ACTION_DIM]`` into a batched multi-agent :class:`SimAction`."""
-    flat_14 = flat_all[..., :FLAT_ACTION_DIM].astype(jnp.float32)
-    all_mask = jnp.ones((batch_size, num_agents), dtype=jnp.bool_)
-    per_agent = jax.vmap(
-        lambda flat_a: decode_flat_action(
-            flat_a,
-            batch_size=batch_size,
-            num_agents=num_agents,
-            controlled_agent=controlled_agent,
-            controlled_mask=all_mask,
-        ),
-        in_axes=1,
-        out_axes=0,
-    )(flat_14)
-    idx = jnp.arange(num_agents, dtype=jnp.int32)
-    return jax.tree.map(lambda leaf: jnp.swapaxes(leaf[idx, :, idx], 0, 1), per_agent)
+    del batch_size, num_agents, controlled_agent
+    from mapgen.sim.core.adapters import decode_per_agent_flat_actions  # noqa: PLC0415
+
+    return decode_per_agent_flat_actions(
+        flat_all[..., :FLAT_ACTION_DIM].astype(jnp.float32),
+        ordered_utility_kind=ordered_utility_kind,
+        detonate_c4=detonate_c4,
+    )
 
 
 def blend_order_and_lower_action(order_act: SimAction, lower_act: SimAction) -> SimAction:

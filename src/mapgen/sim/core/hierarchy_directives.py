@@ -18,6 +18,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import _select_lane_mask, decode_flat_ordnance_kind
 from mapgen.sim.core.explosives import (
+    NUM_L1_UTILITY_CHOICES,
     NUM_ORD_KINDS,
     ORD_FRAG,
     ORD_NONE,
@@ -40,8 +41,9 @@ from mapgen.sim.env_contract import (
 
 # Goal-conditioned hierarchy version and directive/order dimensions.
 HIERARCHY_VERSION: Final[int] = 2
-L1_UTILITY_SLICE: Final[tuple[int, int]] = (4, 4 + NUM_ORD_KINDS)
-L1_ACTION_DIM: Final[int] = 4 + NUM_ORD_KINDS
+L1_UTILITY_SLICE: Final[tuple[int, int]] = (4, 4 + NUM_L1_UTILITY_CHOICES)
+L1_ACTION_DIM: Final[int] = 4 + NUM_L1_UTILITY_CHOICES
+LEGACY_V2_L1_ACTION_DIM: Final[int] = 4 + NUM_ORD_KINDS
 LEGACY_L1_ACTION_DIM: Final[int] = 6
 L1_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = ()
 L1_CATEGORICAL_ACTION_SLICES: Final[tuple[tuple[int, int], ...]] = (L1_UTILITY_SLICE,)
@@ -199,12 +201,13 @@ def decode_l1_directive_xy_yaw(
     pos_xy: jax.Array,
     yaw: jax.Array,
 ) -> L1Directive:
-    """Decode L1 directive (13-dim current or 6-dim legacy) into a world-anchored :class:`L1Directive`."""
+    """Decode L1 directive (14-dim current, 13-dim legacy v2, or 6-dim legacy v1) into :class:`L1Directive`."""
     act = jnp.clip(jnp.asarray(action, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
     act_dim = int(act.shape[-1])
-    if act_dim not in (L1_ACTION_DIM, LEGACY_L1_ACTION_DIM):
+    if act_dim not in (L1_ACTION_DIM, LEGACY_V2_L1_ACTION_DIM, LEGACY_L1_ACTION_DIM):
         raise ValueError(
-            f"Expected trailing L1 action dim {L1_ACTION_DIM} or {LEGACY_L1_ACTION_DIM}, got shape {act.shape}"
+            f"Expected trailing L1 action dim {L1_ACTION_DIM}, {LEGACY_V2_L1_ACTION_DIM}, or "
+            f"{LEGACY_L1_ACTION_DIM}, got shape {act.shape}"
         )
     pos = jnp.asarray(pos_xy, dtype=jnp.float32)
     yaw_f = jnp.asarray(yaw, dtype=jnp.float32)
@@ -228,14 +231,13 @@ def decode_l1_directive_xy_yaw(
         move_right_rel = act[..., 1]
         watch_delta = act[..., 2]
         urgency_raw = act[..., 3]
-        u_start, u_end = L1_UTILITY_SLICE
-        utility_kind = jnp.argmax(act[..., u_start:u_end], axis=-1).astype(jnp.int8)
+        utility_kind = jnp.argmax(act[..., 4:act_dim], axis=-1).astype(jnp.int8)
 
     offset_xy = (move_fwd_rel[..., None] * fwd_xy + move_right_rel[..., None] * right_xy) * jnp.float32(L1_TARGET_SCALE)
     target_xy = (pos + offset_xy).astype(jnp.float32)
     watch_yaw = wrap_yaw(yaw_f + watch_delta * jnp.float32(180.0)).astype(jnp.float32)
     urgency = jnp.clip(jnp.float32(0.5) * (urgency_raw + jnp.float32(1.0)), jnp.float32(0.0), jnp.float32(1.0))
-    utility_intent = utility_kind > jnp.int8(ORD_NONE)
+    utility_intent = (utility_kind > jnp.int8(ORD_NONE)) & (utility_kind < jnp.int8(NUM_ORD_KINDS))
     return L1Directive(
         has_directive=has_directive,
         target_xy=target_xy,
@@ -771,6 +773,19 @@ def _apply_directive_dropout(
     return _select_lane_mask(drop_lane, empty_l1_directive(batch_size, num_agents), directive)
 
 
+def _sample_directive_with_dropout(
+    key: PRNGKey,
+    sim_state: SimState,
+    params: SimStaticTables,
+    dropout_prob: float,
+) -> L1Directive:
+    """Sample synthetic L1 directives with optional lane dropout."""
+    if dropout_prob > 0.0:
+        k_dir, k_drop = jax.random.split(key)
+        return _apply_directive_dropout(k_drop, sample_synthetic_l1_directives(k_dir, sim_state, params), dropout_prob)
+    return sample_synthetic_l1_directives(key, sim_state, params)
+
+
 def wrap_level0_env_with_synthetic_directives(
     base_spec: EnvSpec,
     base_reset: ResetFn[SimState, jax.Array, SimStaticTables],
@@ -807,19 +822,13 @@ def wrap_level0_env_with_synthetic_directives(
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[L0DirectiveEnvState, jax.Array]:
         k_env, k_dir = jax.random.split(key)
         sim_state, base_obs = base_reset(k_env, params)
-        if directive_dropout_prob > 0.0:
-            k_dir, k_drop = jax.random.split(k_dir)
-            directive = _apply_directive_dropout(
-                k_drop,
-                sample_synthetic_l1_directives(k_dir, sim_state, params),
-                directive_dropout_prob,
-            )
-        else:
-            directive = sample_synthetic_l1_directives(k_dir, sim_state, params)
+        directive = _sample_directive_with_dropout(k_dir, sim_state, params, directive_dropout_prob)
         dir_obs = project_l1_directive_obs(directive, sim_state.agents)[:, controlled_agent, :]
         obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         fulfilled = jnp.zeros(sim_state.agents.alive.shape, dtype=jnp.bool_)
         return L0DirectiveEnvState(sim_state=sim_state, directive=directive, utility_fulfilled=fulfilled), obs
+
+    ordered_step = getattr(base_step, "_step_with_ordered_utility", None)
 
     def _raw_step(
         key: PRNGKey,
@@ -828,7 +837,16 @@ def wrap_level0_env_with_synthetic_directives(
         params: SimStaticTables,
     ) -> tuple[L0DirectiveEnvState, StepOut]:
         k_env, k_dir = jax.random.split(key)
-        next_sim_state, out = base_step(k_env, state.sim_state, action, params)
+        if ordered_step is not None:
+            next_sim_state, out = ordered_step(
+                k_env,
+                state.sim_state,
+                action,
+                params,
+                ordered_utility_kind=state.directive.utility_kind[:, controlled_agent],
+            )
+        else:
+            next_sim_state, out = base_step(k_env, state.sim_state, action, params)
         reward = out.reward.astype(jnp.float32)
         deployed_all = detect_deployed_ordnance_kind(
             state.sim_state,
@@ -858,15 +876,7 @@ def wrap_level0_env_with_synthetic_directives(
             renew = (next_sim_state.tick > jnp.int32(0)) & (
                 (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
             )
-            if directive_dropout_prob > 0.0:
-                k_dir, k_drop = jax.random.split(k_dir)
-                fresh_dir = _apply_directive_dropout(
-                    k_drop,
-                    sample_synthetic_l1_directives(k_dir, next_sim_state, params),
-                    directive_dropout_prob,
-                )
-            else:
-                fresh_dir = sample_synthetic_l1_directives(k_dir, next_sim_state, params)
+            fresh_dir = _sample_directive_with_dropout(k_dir, next_sim_state, params, directive_dropout_prob)
             next_directive = _select_lane_mask(renew, fresh_dir, state.directive)
             next_fulfilled = jnp.where(renew[:, None], jnp.bool_(False), next_fulfilled)
         else:

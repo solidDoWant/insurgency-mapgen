@@ -354,14 +354,20 @@ def _mask_fire_on_throw_start(
     cannot_throw = (
         (agents.motor.sprint_time > jnp.float32(0.0)) | (agents.motor.slide_ticks > jnp.int16(0)) | agents.on_ladder
     )
+    is_cooking = agents.cooking_kind > jnp.int8(ORD_NONE)
     will_start_throw = (
         agents.active_mask
         & agents.alive
-        & (agents.throw_busy_timer <= jnp.float32(0.0))
-        & (action.ordnance.throw_kind > jnp.int8(ORD_NONE))
-        & (action.ordnance.throw_kind < jnp.int8(NUM_ORD_KINDS))
-        & has_stock
-        & (~cannot_throw)
+        & (
+            is_cooking
+            | (
+                (agents.throw_busy_timer <= jnp.float32(0.0))
+                & (action.ordnance.throw_kind > jnp.int8(ORD_NONE))
+                & (action.ordnance.throw_kind < jnp.int8(NUM_ORD_KINDS))
+                & has_stock
+                & (~cannot_throw)
+            )
+        )
     )
     return action.combat._replace(fire=action.combat.fire & ~will_start_throw), will_start_throw
 

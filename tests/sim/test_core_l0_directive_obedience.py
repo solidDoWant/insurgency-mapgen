@@ -417,8 +417,8 @@ def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
     samp_oh, _ = categorical_sample(jax.random.PRNGKey(22), logits, mask=mask0[:, 0, :])
     assert bool(mask0[0, 0, int(jnp.argmax(samp_oh[0]))])
 
-    # Decode C4 throw from flat action [16 + ORD_C4] and verify 400 u/s (stand) / 350 u/s (prone).
-    flat = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 16 + ORD_C4].set(1.0)
+    # Decode C4 throw via deploy_ordered_utility (slot 12) + ordered_utility_kind=ORD_C4 -> 400 u/s (stand).
+    flat = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 12].set(1.0)
     decoded = decode_flat_action(
         flat,
         2,
@@ -426,9 +426,30 @@ def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
         controlled_agent=0,
         yaw_deg=jnp.float32(0.0),
         pitch_deg=jnp.float32(0.0),
+        ordered_utility_kind=jnp.full((2,), ORD_C4, dtype=jnp.int8),
     )
     assert int(decoded.ordnance.throw_kind[0, 0]) == ORD_C4
     assert abs(float(jnp.linalg.norm(decoded.ordnance.throw_vel[0, 0])) - DEFAULT_C4_THROW_SPEED) < 1e-3
+
+    # Gating check: when directive.utility_kind == ORD_NONE, deploy_ordered_utility=1.0 produces ZERO throws!
+    gated_off = decode_flat_action(
+        flat,
+        2,
+        2,
+        controlled_agent=0,
+        ordered_utility_kind=jnp.full((2,), ORD_NONE, dtype=jnp.int8),
+    )
+    assert int(gated_off.ordnance.throw_kind[0, 0]) == ORD_NONE
+    assert gated_off.ordnance.hold_cook is not None
+    assert not bool(gated_off.ordnance.hold_cook[0, 0])
+    # JIT parity & zero 64-bit leaves check.
+    jit_decoded = jax.jit(lambda a, k: decode_flat_action(a, 2, 2, controlled_agent=0, ordered_utility_kind=k))(
+        flat, jnp.full((2,), ORD_C4, dtype=jnp.int8)
+    )
+    assert int(jit_decoded.ordnance.throw_kind[0, 0]) == ORD_C4
+    for leaf in jax.tree.leaves(jit_decoded):
+        if leaf is not None:
+            assert leaf.dtype not in (jnp.float64, jnp.int64, jnp.uint64)
 
     # Step explosives with zero throw_vel so step_explosives computes stance-aware C4 speed & decrements stock.
     map_spec = default_training_map_spec(num_agents=2, num_rays=0, enable_rays=False)

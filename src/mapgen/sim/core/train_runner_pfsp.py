@@ -34,7 +34,7 @@ from mapgen.sim.core.adapters import (
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
-from mapgen.sim.core.explosives import ordnance_action_mask
+from mapgen.sim.core.explosives import ORD_DETONATE_C4, ordnance_action_mask
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     decode_l1_directive,
@@ -532,6 +532,8 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
                     ctx.batch_size,
                     ctx.num_agents,
                     controlled_agent=ctx.controlled_agent,
+                    ordered_utility_kind=anchored_directive.utility_kind,
+                    detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
                 )
                 if sc.state.gear is None:
                     tick_ctrl_action = tick_ctrl_action._replace(gear_toggles=None)

@@ -382,6 +382,9 @@ class AgentState(NamedTuple):
     waypoint_anchor_pos: jax.Array  # float32[B, A, 3]  progress anchor position for stuck-waypoint recovery
     waypoint_stuck_ticks: jax.Array  # int32[B, A]  consecutive ticks without waypoint XY progress
     ordnance_stock: jax.Array  # int16[B, A, 9]  per-kind carried ordnance stock (ORD_NONE..ORD_GL_40MM_SMOKE)
+    cooking_kind: jax.Array  # int8[B, A]  currently held/cooked grenade kind (0 = ORD_NONE)
+    cooking_hold_ticks: jax.Array  # int16[B, A]  ticks elapsed since deploy_ordered_utility press
+    cooking_underhand: jax.Array  # bool[B, A]  locked on first tick of hold (True=underhand lob, False=overhand)
 
 
 class PerceptionState(NamedTuple):
@@ -689,6 +692,9 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         waypoint_anchor_pos=jnp.zeros((b, a, 3), dtype=jnp.float32),
         waypoint_stuck_ticks=jnp.zeros((b, a), dtype=jnp.int32),
         ordnance_stock=jnp.zeros((b, a, 9), dtype=jnp.int16).at[:, :, 1].set(jnp.int16(DEFAULT_FRAG_STOCK)),
+        cooking_kind=jnp.zeros((b, a), dtype=jnp.int8),
+        cooking_hold_ticks=jnp.zeros((b, a), dtype=jnp.int16),
+        cooking_underhand=jnp.zeros((b, a), dtype=jnp.bool_),
     )
 
     perception = PerceptionState(

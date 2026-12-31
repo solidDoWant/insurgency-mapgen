@@ -193,6 +193,7 @@ def _empty_reload_and_dry_fire_shaping(
     action: jax.Array,
     *,
     controlled_agent: int,
+    ordered_utility_kind: jax.Array | None = None,
 ) -> jax.Array:
     """Apply ammo, tactical-reload, dry-fire, neutral empty-gun idle, empty-grenade, and no-vis pitch costs."""
     prev_w = prev_state.agents.weapon
@@ -239,8 +240,14 @@ def _empty_reload_and_dry_fire_shaping(
         & not_switching
         & (has_next_spare | has_other_loaded)
     )
-    req_ord = decode_flat_ordnance_kind(act_f[:, :FLAT_ACTION_DIM])
-    if prev_state.pickups is not None:
+    if ordered_utility_kind is not None:
+        deploy_req = act_f[:, 12] > jnp.float32(0.0)
+        ord_k = jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
+        valid_order = (ord_k > jnp.int8(ORD_NONE)) & (ord_k < jnp.int8(NUM_ORD_KINDS))
+        req_ord = jnp.where(deploy_req & valid_order, ord_k, jnp.int8(ORD_NONE))
+    else:
+        req_ord = decode_flat_ordnance_kind(act_f[:, :FLAT_ACTION_DIM])
+    if prev_state.pickups is not None or ordered_utility_kind is not None:
         ctrl_stock = agent_ordnance_stock(prev_state.agents, prev_state.pickups)[:, controlled_agent, :]
         safe_req = jnp.clip(req_ord.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
         has_req_stock = jnp.take_along_axis(ctrl_stock, safe_req[:, None], axis=-1)[:, 0] > jnp.int16(0)
@@ -569,11 +576,13 @@ def make_l0_combat_env_from_map_spec(
         )
         return combat_state, ctrl_obs
 
-    def _raw_step(
+    def _step_with_ordered_utility(
         key: PRNGKey,
         state: SimState,
         action: jax.Array,
         params: SimStaticTables,
+        *,
+        ordered_utility_kind: jax.Array | None = None,
     ) -> tuple[SimState, StepOut]:
         ctrl_action = _decode_step_action(
             action,
@@ -585,6 +594,7 @@ def make_l0_combat_env_from_map_spec(
             enable_pickups=enable_pickups,
             enable_gear_toggles=False,
             has_gear=state.gear is not None,
+            ordered_utility_kind=ordered_utility_kind,
         )
         step_key, sim_action = _resolve_tick_action(
             key,
@@ -639,6 +649,7 @@ def make_l0_combat_env_from_map_spec(
             next_state,
             action,
             controlled_agent=controlled_agent,
+            ordered_utility_kind=ordered_utility_kind,
         )
         shaped_reward = duel_out.shaped_reward + jnp.where(
             duel_out.duel_terminated | duel_out.duel_truncated,
@@ -666,6 +677,16 @@ def make_l0_combat_env_from_map_spec(
             duel_out.duel_truncated,
             info=info,
         )
+
+    def _raw_step(
+        key: PRNGKey,
+        state: SimState,
+        action: jax.Array,
+        params: SimStaticTables,
+    ) -> tuple[SimState, StepOut]:
+        return _step_with_ordered_utility(key, state, action, params, ordered_utility_kind=None)
+
+    _raw_step._step_with_ordered_utility = _step_with_ordered_utility  # ty: ignore[missing-attribute]
 
     step_fn: StepFn[SimState, jax.Array, SimStaticTables] = (
         auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step
@@ -1480,6 +1501,7 @@ def _eval_l0_obedience_rollout_jit(
             enable_pickups=enable_pickups,
             enable_gear_toggles=False,
             has_gear=carry.state.gear is not None,
+            ordered_utility_kind=carry.active_directive.utility_kind[:, controlled_agent],
         )
         npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
         action = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)

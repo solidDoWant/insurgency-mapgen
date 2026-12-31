@@ -124,23 +124,21 @@ def test_decode_flat_action_mapping_clipping_and_idle_opponents() -> None:
     controlled = 2
 
     raw = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
-    # Row 0: saturated out-of-range inputs -> clipped safely, crouch, lean left, fire/throw/detonate.
+    # Row 0: saturated out-of-range inputs -> clipped safely, crouch, lean left, fire/deploy/underhand.
     raw = raw.at[0, :16].set(
         jnp.asarray(
             [5.0, -3.0, 2.0, -2.0, -0.8, -0.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.0, 0.0],
             dtype=jnp.float32,
         )
     )
-    raw = raw.at[0, 16 + ORD_FRAG].set(1.0)
     # Row 1: neutral zeros -> stand, lean center, all booleans False.
-    # Row 2: prone, lean right, no throw/detonate.
+    # Row 2: prone, lean right, no deploy/underhand.
     raw = raw.at[2, :16].set(
         jnp.asarray(
-            [-0.5, 0.25, -0.5, 0.5, 0.8, 0.9, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.2, 0.2, 0.0, 0.0],
+            [-0.5, 0.25, -0.5, 0.5, 0.8, 0.9, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.2, -0.2, 0.0, 0.0],
             dtype=jnp.float32,
         )
     )
-    raw = raw.at[2, 16 + ORD_NONE].set(1.0)
 
     decoded = decode_flat_action(raw, batch_size, num_agents, controlled_agent=controlled)
     _assert_no_64bit_leaves(decoded)
@@ -162,8 +160,9 @@ def test_decode_flat_action_mapping_clipping_and_idle_opponents() -> None:
     assert bool(decoded.combat.sights_up[0, controlled])
     assert int(decoded.ordnance.throw_kind[0, controlled]) == ORD_FRAG
     assert int(decoded.ordnance.throw_kind[2, controlled]) == ORD_NONE
-    assert bool(decoded.ordnance.detonate_c4[0, controlled])
-    assert not bool(decoded.ordnance.detonate_c4[2, controlled])
+    assert decoded.ordnance.throw_underhand is not None
+    assert bool(decoded.ordnance.throw_underhand[0, controlled])
+    assert not bool(decoded.ordnance.throw_underhand[2, controlled])
 
     # Non-controlled slots stay strictly idle.
     for slot in range(num_agents):

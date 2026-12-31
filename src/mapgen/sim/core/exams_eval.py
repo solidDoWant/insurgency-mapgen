@@ -59,7 +59,12 @@ from mapgen.sim.core.exams_metrics import (
     _tick_no_vis_crouch_and_speed,
     _tick_stuck_walk_counts,
 )
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ordnance_action_mask
+from mapgen.sim.core.explosives import (
+    NUM_ORD_KINDS,
+    ORD_DETONATE_C4,
+    l1_utility_action_mask,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
     GOAL_HOLD,
@@ -68,6 +73,7 @@ from mapgen.sim.core.hierarchy import (
     GOAL_TAKE,
     L1_ACTION_DIM,
     LEGACY_L1_ACTION_DIM,
+    LEGACY_V2_L1_ACTION_DIM,
     BotOrder,
     L1Directive,
     _align_lower_obs,
@@ -417,16 +423,25 @@ def _pad_legacy_flat_action(flat_actions: jax.Array) -> jax.Array:
 
 
 def _normalize_l1_action(l1_act: jax.Array) -> jax.Array:
-    """Return L1 directive actions (preserving legacy 6-dim ``has_directive`` intact for ``decode_l1_directive``)."""
+    """Return L1 directive actions (preserving legacy 6/13-dim intact for ``decode_l1_directive``)."""
     act = jnp.asarray(l1_act, dtype=jnp.float32)
-    if int(act.shape[-1]) == LEGACY_L1_ACTION_DIM:
+    if int(act.shape[-1]) in (LEGACY_L1_ACTION_DIM, LEGACY_V2_L1_ACTION_DIM):
         return act
     return act[..., :L1_ACTION_DIM]
 
 
-def _decode_per_agent_flat_actions(flat_actions: jax.Array) -> SimAction:
-    """Decode ``float32[B, A, FLAT_ACTION_DIM]`` (or legacy 16-dim) into a batched per-agent ``SimAction``."""
-    return decode_per_agent_flat_actions(_pad_legacy_flat_action(flat_actions))
+def _decode_per_agent_flat_actions(
+    flat_actions: jax.Array,
+    *,
+    ordered_utility_kind: jax.Array | None = None,
+    detonate_c4: jax.Array | None = None,
+) -> SimAction:
+    """Decode ``float32[B, A, FLAT_ACTION_DIM]`` into a batched per-agent ``SimAction``."""
+    return decode_per_agent_flat_actions(
+        _pad_legacy_flat_action(flat_actions),
+        ordered_utility_kind=ordered_utility_kind,
+        detonate_c4=detonate_c4,
+    )
 
 
 _BASELINE_SCRIPTED: Final[int] = 0
@@ -512,16 +527,30 @@ def _select_full_team_flat_actions(
     assert policy_params is not None
     assert policy_obs_norm is not None
     assert policy_meta is not None
-    obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
-    obs_flat = obs_all.reshape(batch_size * num_agents, -1)
+    obs_flat = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables).reshape(
+        batch_size * num_agents, -1
+    )
+    need_ord = bool(policy_meta.categorical_action_slices) or (
+        lower_meta is not None and bool(lower_meta.categorical_action_slices)
+    )
     ord_mask_flat = (
         ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
             batch_size * num_agents, -1
         )
-        if (policy_meta.categorical_action_slices or (lower_meta is not None and lower_meta.categorical_action_slices))
+        if need_ord
         else None
     )
-    pol_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if policy_meta.categorical_action_slices else ()
+    pol_cat_masks: tuple[jax.Array | None, ...] = (
+        (
+            l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
+                batch_size * num_agents, -1
+            )
+            if policy_meta.action_dim == L1_ACTION_DIM
+            else ord_mask_flat,
+        )
+        if policy_meta.categorical_action_slices
+        else ()
+    )
     pol_h_flat = carry.policy_hidden.reshape(batch_size * num_agents, -1)
     done_b = carry.state.objectives.outcome != jnp.int8(0)
     done_flat = jnp.broadcast_to(done_b[:, None], (batch_size, num_agents)).reshape(batch_size * num_agents)
@@ -644,7 +673,12 @@ def _select_single_agent_flat_actions(
         if need_ord_mask
         else None
     )
-    pol_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_ctrl,) if policy_meta.categorical_action_slices else ()
+    l1_mask_ctrl = (
+        l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[:, controlled_agent, :]
+        if (policy_meta.categorical_action_slices and policy_meta.action_dim == L1_ACTION_DIM)
+        else ord_mask_ctrl
+    )
+    pol_cat_masks: tuple[jax.Array | None, ...] = (l1_mask_ctrl,) if policy_meta.categorical_action_slices else ()
     done_b = carry.state.objectives.outcome != jnp.int8(0)
     fixed_suffix_ctrl: jax.Array | None = None
     if fixed_objective_directive and lower_params is None:
@@ -805,7 +839,12 @@ def _select_exam_policy_action(
             fixed_objective_directive=fixed_objective_directive,
             deterministic=deterministic,
         )
-        ctrl_action = _decode_per_agent_flat_actions(flat_ctrl_ba)
+        has_dir = lower_params is not None
+        ctrl_action = _decode_per_agent_flat_actions(
+            flat_ctrl_ba,
+            ordered_utility_kind=next_dir.utility_kind if has_dir else None,
+            detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if has_dir else None,
+        )
         if carry.state.gear is None:
             ctrl_action = ctrl_action._replace(gear_toggles=None)
         merged = _merge_controlled_action(
@@ -830,7 +869,15 @@ def _select_exam_policy_action(
         fixed_objective_directive=fixed_objective_directive,
         deterministic=deterministic,
     )
-    ctrl_action = decode_flat_action(flat_ctrl, batch_size, num_agents, controlled_agent=controlled_agent)
+    has_dir = lower_params is not None
+    ctrl_action = decode_flat_action(
+        flat_ctrl,
+        batch_size,
+        num_agents,
+        controlled_agent=controlled_agent,
+        ordered_utility_kind=next_dir.utility_kind if has_dir else None,
+        detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if has_dir else None,
+    )
     if carry.state.gear is None:
         ctrl_action = ctrl_action._replace(gear_toggles=None)
     merged = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)
@@ -1260,7 +1307,14 @@ def _eval_l2_lower_stack(
 
     if l1_params is not None and l1_obs_norm is not None and l1_meta is not None:
         l2_order_obs = project_l2_order_obs(next_orders, carry.state.agents).reshape(batch_size * num_agents, -1)
-        l1_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if l1_meta.categorical_action_slices else ()
+        l1_mask_flat = (
+            l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
+                batch_size * num_agents, -1
+            )
+            if l1_meta.action_dim == L1_ACTION_DIM
+            else ord_mask_flat
+        )
+        l1_cat_masks: tuple[jax.Array | None, ...] = (l1_mask_flat,) if l1_meta.categorical_action_slices else ()
         cand_l1_flat, cand_l1_h_flat = _eval_policy_step(
             l1_params,
             l1_obs_norm,
@@ -1421,7 +1475,11 @@ def _select_l2_exam_ctrl_action(
         l0_meta=l0_meta,
         deterministic=deterministic,
     )
-    ctrl_action = _decode_per_agent_flat_actions(flat_ctrl)
+    ctrl_action = _decode_per_agent_flat_actions(
+        flat_ctrl,
+        ordered_utility_kind=next_dir.utility_kind if l0_params is not None else None,
+        detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if l0_params is not None else None,
+    )
     if carry.state.gear is None:
         ctrl_action = ctrl_action._replace(gear_toggles=None)
     return ctrl_action, next_l2_h, next_l1_h, next_l0_h, next_orders, next_last_l1, next_dir
@@ -1971,10 +2029,17 @@ def _l1_obedience_select_action(
     ord_mask_flat = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
         episodes_per_map * num_agents, -1
     )
+    l1_mask_flat = (
+        l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
+            episodes_per_map * num_agents, -1
+        )
+        if l1_meta.action_dim == L1_ACTION_DIM
+        else ord_mask_flat
+    )
     l2_order_obs = project_l2_order_obs(carry.active_orders, carry.state.agents).reshape(
         episodes_per_map * num_agents, -1
     )
-    l1_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if l1_meta.categorical_action_slices else ()
+    l1_cat_masks: tuple[jax.Array | None, ...] = (l1_mask_flat,) if l1_meta.categorical_action_slices else ()
     cand_l1_flat, cand_l1_h_flat = _eval_policy_step(
         l1_params,
         l1_obs_norm,
@@ -2022,7 +2087,11 @@ def _l1_obedience_select_action(
         next_l0_h = carry.l0_hidden
         flat_ctrl = _pad_legacy_flat_action(l1_act)
 
-    ctrl_action = _decode_per_agent_flat_actions(flat_ctrl)
+    ctrl_action = _decode_per_agent_flat_actions(
+        flat_ctrl,
+        ordered_utility_kind=next_dir.utility_kind if l0_params is not None else None,
+        detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if l0_params is not None else None,
+    )
     if carry.state.gear is None:
         ctrl_action = ctrl_action._replace(gear_toggles=None)
     return ctrl_action, next_l1_h, next_l0_h, l1_act, next_dir

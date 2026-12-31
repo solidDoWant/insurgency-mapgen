@@ -38,12 +38,14 @@ from mapgen.build.core_policy import (
     core_intents,
     input_vectors,
     is_legacy_v5_model,
+    live_l1_utility_mask,
     live_ordnance_mask,
     load_core_model,
     takes_directive,
     unreported,
 )
 from mapgen.build.puppet_protocol import TeamMember
+from mapgen.sim.core.explosives import ORD_DETONATE_C4
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     L2_ORDER_DIM,
@@ -211,7 +213,11 @@ class CorePlayers:
             if orders is not None:
                 assert orders.shape == (ROWS, L2_ORDER_DIM)
                 vectors = jnp.concatenate([vectors, jnp.asarray(orders, vectors.dtype)], axis=-1)
-            ord_mask = jnp.asarray(live_ordnance_mask(observations))
+            ord_mask = jnp.asarray(
+                live_l1_utility_mask(observations)
+                if int(self.model.policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
+                else live_ordnance_mask(observations)
+            )
             actions, after, _ = self._act(
                 vectors,
                 jnp.asarray(hidden),
@@ -253,7 +259,11 @@ class CorePlayers:
                 l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)
             else:
                 l0_in = vectors
-            ord_mask = jnp.asarray(live_ordnance_mask(observations))
+            ord_mask = jnp.asarray(
+                live_l1_utility_mask(observations)
+                if int(self.model.policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
+                else live_ordnance_mask(observations)
+            )
             actions, after, _ = self._act_lower(
                 l0_in,
                 jnp.asarray(hidden),
@@ -534,4 +544,15 @@ class CoreTeam:
             self._players._active_waypoints = None
         # All rows, the asked ones first: the decoder is compiled for one size only.
         order = [*rows, *(row for row in range(ROWS) if row not in reports)]
-        return core_intents(actions[order], observations, ticks=REQUEST_SECONDS / self._players.model.dt)
+        return core_intents(
+            actions[order],
+            observations,
+            ticks=REQUEST_SECONDS / self._players.model.dt,
+            **self._directive_utility_kwargs(order),
+        )
+
+    def _directive_utility_kwargs(self, order: Sequence[int]) -> dict[str, np.ndarray]:
+        if self._held_directive is None:
+            return {}
+        ord_kind = np.asarray(self._held_directive.utility_kind, np.int8)[list(order)]
+        return {"ordered_utility_kind": ord_kind, "detonate_c4": ord_kind == ORD_DETONATE_C4}

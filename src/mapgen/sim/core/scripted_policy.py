@@ -44,9 +44,12 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step import (
     BASE_OBS_DIM,
+    COOKING_OBS_DIM,
     ENEMY_LIGHT_SPOT_DIM,
     ENEMY_OBS_DIM,
+    L1_C4_ACTIVE_OBS_DIM,
     MACRO_OBS_DIM,
+    ORDNANCE_STOCK_OBS_DIM,
     TACTICAL_OBS_DIM,
     TEAMMATE_OBS_DIM,
     WEAPON_OBS_DIM,
@@ -350,8 +353,10 @@ def _select_stage_objective_xy(
 
 def _infer_ray_width(obs_width: int) -> tuple[int, bool]:
     """Return ``(ray_width, has_macro_block)`` for either full (L1/L2) or compact (L0) obs vectors."""
-    fixed_l0 = BASE_OBS_DIM + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM + ENEMY_LIGHT_SPOT_DIM
-    extra_full = obs_width - fixed_l0 - MACRO_OBS_DIM
+    fixed_l0 = (
+        BASE_OBS_DIM + TACTICAL_OBS_DIM + WEAPON_OBS_DIM + TEAMMATE_OBS_DIM + ENEMY_LIGHT_SPOT_DIM + COOKING_OBS_DIM
+    )
+    extra_full = obs_width - fixed_l0 - ORDNANCE_STOCK_OBS_DIM - L1_C4_ACTIVE_OBS_DIM - MACRO_OBS_DIM
     if extra_full >= 0 and extra_full % 3 == 0:
         return extra_full, True
     extra_l0 = obs_width - fixed_l0
@@ -576,7 +581,7 @@ def scripted_flat_action_from_obs(
     switch_val = jnp.zeros((batch_size,), dtype=jnp.float32)
     light_val = jnp.full((batch_size,), -1.0, dtype=jnp.float32)
 
-    base = jnp.clip(
+    return jnp.clip(
         jnp.stack(
             [
                 move_xy[..., 0],
@@ -601,9 +606,6 @@ def scripted_flat_action_from_obs(
         jnp.float32(-1.0),
         jnp.float32(1.0),
     ).astype(jnp.float32)
-    ord_dim = FLAT_ACTION_DIM - base.shape[-1]
-    ord_none_onehot = jnp.zeros((batch_size, ord_dim), dtype=jnp.float32).at[:, 0].set(jnp.float32(1.0))
-    return jnp.concatenate([base, ord_none_onehot], axis=-1)
 
 
 def make_scripted_sim_policy(

@@ -43,7 +43,6 @@ from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     FLAT_BINARY_ACTION_INDICES,
     FLAT_CATEGORICAL_ACTION_SLICES,
-    FLAT_ORDNANCE_SLICE,
     MAX_PITCH_DELTA_DEG,
     MAX_YAW_DELTA_DEG,
     PICKUP_ACTION_DIM,
@@ -56,6 +55,7 @@ from mapgen.sim.core.explosives import (
     NUM_ORD_KINDS,
     ORD_C4,
     ORD_FRAG,
+    l1_utility_action_mask,
     ordnance_action_mask,
     view_throw_velocity,
 )
@@ -949,9 +949,9 @@ def test_the_ordnance_mask_is_that_of_core(spec: MapSpec, situation: SimState) -
 @pytest.mark.parametrize("kind", range(1, NUM_ORD_KINDS))
 def test_each_kind_is_a_throw_along_the_view(spec: MapSpec, situation: SimState, kind: int) -> None:
     action = np.zeros((1, FLAT_ACTION_DIM), np.float32)
-    action[0, FLAT_ORDNANCE_SLICE[0] + kind] = 1.0
+    action[0, 12] = 1.0  # deploy_ordered_utility
     o = replace(reports(situation, spec)[0], view=(30.0, 0.0))
-    (intent,) = core_intents(jnp.asarray(action), [o])
+    (intent,) = core_intents(jnp.asarray(action), [o], ordered_utility_kind=np.asarray([kind], dtype=np.int8))
     assert intent.throw_kind == ORDNANCE[kind - 1]
     orders = ThrowOrders()
 
@@ -969,9 +969,9 @@ def test_each_kind_is_a_throw_along_the_view(spec: MapSpec, situation: SimState,
 
 
 def _save_steered(folder: Path) -> Path:
-    """A level 1 with the level 0 that it steers, both with core's ordnance head. None is nearly never chosen, so that
-    the stocks decide."""
-    none_l0 = jnp.zeros(FLAT_ACTION_DIM).at[FLAT_ORDNANCE_SLICE[0]].set(-20.0)
+    """A level 1 with the level 0 that it steers: L1 owns the 10-way utility head (none biased off so stocks decide),
+    and L0 deploys L1's ordered utility via slot 12."""
+    deploy_l0 = jnp.zeros(FLAT_ACTION_DIM).at[12].set(20.0)
     l0 = save_model(
         folder / "l0",
         {"dt": 0.1, "stride": 1},
@@ -979,7 +979,7 @@ def _save_steered(folder: Path) -> Path:
         level="level0",
         sizes=(L0_WIDTH + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
         seed=1,
-        bias=none_l0,
+        bias=deploy_l0,
     )
     meta = {
         "dt": 0.1,
@@ -1023,23 +1023,28 @@ def test_a_level_1_and_its_level_0_choose_as_in_core(
     a = situation.agents
     pos, yaw = a.pos[:, 0, :2], a.yaw[:, 0]
     obs = jnp.asarray(core_vectors(situation, spec.tables))
-    mask = ordnance_action_mask(a, situation.pickups, situation.world)[:, 0]
+    mask_l1 = l1_utility_action_mask(a, situation.pickups, situation.world)[:, 0]
     done = jnp.ones(len(seen), jnp.bool_)
-    act_1, _, _ = model.policy.act_fn(obs, prev_done=done, categorical_masks=(mask,))
+    act_1, _, _ = model.policy.act_fn(obs, prev_done=done, categorical_masks=(mask_l1,))
     order = decode_l1_directive_xy_yaw(act_1, pos, yaw)
     dir_obs = project_l1_directive_obs_xy_yaw(order, pos, yaw)
     obs_0 = jnp.concatenate([slice_l0_obs(obs, BucketCaps(rays=RAYS)), dir_obs], axis=-1)
-    act_0, _, _ = model.lower.policy.act_fn(obs_0, prev_done=done, categorical_masks=(mask,))
+    act_0, _, _ = model.lower.policy.act_fn(obs_0, prev_done=done)
 
-    for (inputs, masks), core in zip(fed, (obs, obs_0), strict=True):
-        assert np.asarray(masks[: len(seen)]).tolist() == mask.tolist()
+    assert np.asarray(fed[0][1][: len(seen)]).tolist() == mask_l1.tolist()
+    for (inputs, _masks), core in zip(fed, (obs, obs_0), strict=True):
         assert np.asarray(inputs[: len(seen)]) == pytest.approx(np.asarray(core), abs=1e-4)
     # The kind of level 1 reaches level 0 as one of eight flags.
     kinds_1 = np.asarray(order.utility_kind)
     assert (kinds_1 > 0).all()
     assert np.asarray(fed[1][0])[: len(seen), -(NUM_ORD_KINDS - 1) :].argmax(axis=-1).tolist() == (kinds_1 - 1).tolist()
-    chosen = np.asarray(decode_flat_action(act_0, len(seen), 1).ordnance.throw_kind)[:, 0]
-    live = [i.throw_kind for i in core_intents(lower, seen)]
+    chosen = np.asarray(
+        decode_flat_action(act_0, len(seen), 1, ordered_utility_kind=order.utility_kind).ordnance.throw_kind
+    )[:, 0]
+    live = [
+        i.throw_kind
+        for i in core_intents(lower, seen, ordered_utility_kind=np.asarray(directive.utility_kind, dtype=np.int8))
+    ]
     assert live == [None if k == 0 else ORDNANCE[k - 1] for k in chosen.tolist()]
     # The stocks differ, so the choices do too, and not all of them are frags.
     assert len(set(live) - {None, "frag"}) >= 1

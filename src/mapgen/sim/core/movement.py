@@ -1749,6 +1749,9 @@ def step_movement(
         waypoint_anchor_pos=agents.waypoint_anchor_pos,
         waypoint_stuck_ticks=agents.waypoint_stuck_ticks,
         ordnance_stock=agents.ordnance_stock,
+        cooking_kind=agents.cooking_kind,
+        cooking_hold_ticks=agents.cooking_hold_ticks,
+        cooking_underhand=agents.cooking_underhand,
     )
 
 

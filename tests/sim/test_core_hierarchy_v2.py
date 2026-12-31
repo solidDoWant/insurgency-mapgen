@@ -56,9 +56,16 @@ from mapgen.sim.core.exams import (
     evaluate_l1_obedience_on_map,
     evaluate_policy_on_map,
 )
+from mapgen.sim.core.explosives import (
+    C4_DETONATE_MAX_RANGE,
+    NUM_L1_UTILITY_CHOICES,
+    ORD_C4,
+    ORD_DETONATE_C4,
+    l1_utility_action_mask,
+)
 from mapgen.sim.core.hierarchy import eval_frozen_policy_single
 from mapgen.sim.core.state import BucketCaps, init_empty_state
-from mapgen.sim.core.step import LEGACY_OBS_LAYOUT_VERSION, sim_reset
+from mapgen.sim.core.step import LEGACY_OBS_LAYOUT_VERSION, LEGACY_V6_OBS_LAYOUT_VERSION, sim_reset
 
 
 def _make_agents_proxy(pos_xy: jax.Array, yaw: jax.Array) -> Any:
@@ -75,11 +82,12 @@ def _make_agents_proxy(pos_xy: jax.Array, yaw: jax.Array) -> Any:
 def test_hierarchy_constants_and_checkpoint_version_validation(tmp_path: Path) -> None:
     """Constants match v2 layout, checkpoints record hierarchy_version=2, and mismatched versions are refused."""
     assert HIERARCHY_VERSION == 2
-    assert L1_ACTION_DIM == 13
+    assert L1_ACTION_DIM == 14
+    assert NUM_L1_UTILITY_CHOICES == 10
     assert L1_DIRECTIVE_DIM == 14
     assert L2_ORDER_DIM == 10
     assert l0_directive_obs_dim(BucketCaps(rays=32)) == l0_obs_dim(BucketCaps(rays=32)) + L1_DIRECTIVE_DIM
-    assert l0_directive_obs_dim(BucketCaps(rays=32)) == 215
+    assert l0_directive_obs_dim(BucketCaps(rays=32)) == 210
     assert l1_order_obs_dim(BucketCaps(rays=32)) == obs_dim(BucketCaps(rays=32)) + L2_ORDER_DIM
 
     map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
@@ -102,7 +110,7 @@ def test_hierarchy_constants_and_checkpoint_version_validation(tmp_path: Path) -
     assert l0_res.checkpoint_path is not None
     meta = json.loads((l0_res.checkpoint_path / "meta.json").read_text(encoding="utf-8"))
     assert meta["extra_meta"]["hierarchy_version"] == 2
-    assert meta["extra_meta"]["action_layout_version"] == 2
+    assert meta["extra_meta"]["action_layout_version"] == 3
     assert meta["obs_dim"] == l0_directive_obs_dim(map_spec.config.caps)
     assert meta["action_dim"] == FLAT_ACTION_DIM
 
@@ -112,16 +120,23 @@ def test_hierarchy_constants_and_checkpoint_version_validation(tmp_path: Path) -
     with pytest.raises(ValueError, match="hierarchy_version"):
         validate_lower_policy_obs_dim(bad_pol, map_spec.config.caps)
 
-    # Legacy v5 checkpoints (obs_layout_version=5) validate cleanly by version, including v5+pickup+directive (209).
+    # Legacy v5 and v6 checkpoints validate cleanly by obs_layout_version.
     caps32 = BucketCaps(rays=32)
-    l0_v6_32 = l0_obs_dim(caps32)  # 201
+    l0_v7_32 = l0_obs_dim(caps32)  # 196
     for v5_dim, expect_dir in ((194, False), (201, False), (202, True), (209, True)):
         v5_pol = l0_pol._replace(
             meta={**l0_pol.meta, "obs_dim": v5_dim, "extra_meta": {"obs_layout_version": LEGACY_OBS_LAYOUT_VERSION}}
         )
         assert validate_lower_policy_obs_dim(v5_pol, caps32) == v5_dim
         stub_model = SimpleNamespace(policy=v5_pol, level="level0", rays=32)
-        assert takes_directive(stub_model, l0_v6_32) is expect_dir  # ty: ignore[invalid-argument-type]
+        assert takes_directive(stub_model, l0_v7_32) is expect_dir  # ty: ignore[invalid-argument-type]
+    for v6_dim, expect_dir in ((201, False), (208, False), (215, True), (222, True)):
+        v6_pol = l0_pol._replace(
+            meta={**l0_pol.meta, "obs_dim": v6_dim, "extra_meta": {"obs_layout_version": LEGACY_V6_OBS_LAYOUT_VERSION}}
+        )
+        assert validate_lower_policy_obs_dim(v6_pol, caps32) == v6_dim
+        stub_model = SimpleNamespace(policy=v6_pol, level="level0", rays=32)
+        assert takes_directive(stub_model, l0_v7_32) is expect_dir  # ty: ignore[invalid-argument-type]
 
     # Also rejected by live puppet loader load_core_model.
     meta_path = l0_res.checkpoint_path / "meta.json"
@@ -605,3 +620,70 @@ def test_target_route_angle_deg_and_l1_obedience_exam(tmp_path: Path) -> None:
     assert 0.0 <= ob1.l2_order_target_angle_deg <= 180.0
     assert 0.0 <= ob1.l2_order_hold_within_200u_frac <= 1.0
     assert np.isfinite(ob1.l2_order_leave_progress_u)
+
+
+def test_l1_10way_utility_mask_and_direct_c4_detonation(tmp_path: Path) -> None:
+    """L1 10-way mask enables ORD_DETONATE_C4 only within 2500u, and selecting it detonates C4 directly."""
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    sim_state, _ = sim_reset(jax.random.PRNGKey(70), map_spec.tables, map_spec.config, batch_size=2)
+
+    # No active C4 -> index 9 (ORD_DETONATE_C4) is masked OFF.
+    mask0 = l1_utility_action_mask(sim_state.agents, sim_state.pickups, sim_state.world)
+    assert mask0.shape == (2, 4, NUM_L1_UTILITY_CHOICES)
+    assert not bool(jnp.any(mask0[:, :, ORD_DETONATE_C4]))
+
+    # Plant own C4 for agent 0: lane 0 within 2500u (300u away), lane 1 beyond 2500u (2600u away).
+    ag0_pos = sim_state.agents.pos[:, 0, :]
+    c4_pos = jnp.stack(
+        [
+            ag0_pos[0] + jnp.asarray([300.0, 0.0, 0.0], dtype=jnp.float32),
+            ag0_pos[1] + jnp.asarray([C4_DETONATE_MAX_RANGE + 100.0, 0.0, 0.0], dtype=jnp.float32),
+        ],
+        axis=0,
+    )
+    world_with_c4 = sim_state.world._replace(
+        ordnance_active=sim_state.world.ordnance_active.at[:, 0].set(True),
+        ordnance_pos=sim_state.world.ordnance_pos.at[:, 0, :].set(c4_pos),
+        ordnance_kind=sim_state.world.ordnance_kind.at[:, 0].set(jnp.int8(ORD_C4)),
+        ordnance_owner=sim_state.world.ordnance_owner.at[:, 0].set(jnp.int16(0)),
+    )
+    mask1 = l1_utility_action_mask(sim_state.agents, sim_state.pickups, world_with_c4)
+    assert bool(mask1[0, 0, ORD_DETONATE_C4]) is True
+    assert bool(mask1[1, 0, ORD_DETONATE_C4]) is False
+    # Other agents cannot detonate agent 0's C4.
+    assert bool(mask1[0, 1, ORD_DETONATE_C4]) is False
+
+    # End-to-end: L1 selects ORD_DETONATE_C4 (slot 4 + 9 = 13) -> detonates C4 directly without L0 detonate action!
+    l0_res = train_level0_core(
+        map_spec,
+        tmp_path / "l0_c4",
+        CoreTrainConfig(
+            iterations=0,
+            batch_size=2,
+            horizon=2,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            include_l1_directive=True,
+            seed=71,
+        ),
+    )
+    assert l0_res.checkpoint_path is not None
+    l0_pol = load_core_policy(l0_res.checkpoint_path)
+    _, reset_h1, step_h1 = make_level1_hierarchical_env(
+        map_spec.tables,
+        map_spec.config,
+        lower_policy=l0_pol,
+        decision_stride=2,
+        batch_size=2,
+        rules=map_spec.rules,
+        auto_reset=False,
+    )
+    st0, _ = jax.jit(reset_h1)(jax.random.PRNGKey(72), map_spec.tables)
+    st0_c4 = st0._replace(sim_state=st0.sim_state._replace(world=world_with_c4))
+    l1_det_act = jnp.full((2, L1_ACTION_DIM), -1.0, dtype=jnp.float32).at[:, 4 + ORD_DETONATE_C4].set(1.0)
+    st1, _ = jax.jit(step_h1)(jax.random.PRNGKey(73), st0_c4, l1_det_act, map_spec.tables)
+    # C4 detonated and cleared from world.ordnance_active!
+    assert not bool(st1.sim_state.world.ordnance_active[0, 0])

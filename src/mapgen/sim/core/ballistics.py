@@ -733,10 +733,14 @@ def _update_weapon_lifecycle(
     raw_fire_cd = jnp.where(w.fire_cooldown > jnp.float32(0.0), w.fire_cooldown - dt, jnp.float32(0.0))
     fire_cd_ticked = jnp.maximum(raw_fire_cd, jnp.float32(0.0))
 
-    hands_busy = (agents.throw_busy_timer > jnp.float32(0.0)) | (
-        jnp.zeros_like(valid_alive)
-        if will_start_throw is None
-        else jnp.broadcast_to(jnp.asarray(will_start_throw, dtype=jnp.bool_), valid_alive.shape)
+    hands_busy = (
+        (agents.throw_busy_timer > jnp.float32(0.0))
+        | (agents.cooking_kind > jnp.int8(0))
+        | (
+            jnp.zeros_like(valid_alive)
+            if will_start_throw is None
+            else jnp.broadcast_to(jnp.asarray(will_start_throw, dtype=jnp.bool_), valid_alive.shape)
+        )
     )
     movement_fire_blocked = (
         (agents.motor.sprint_time > jnp.float32(0.0))

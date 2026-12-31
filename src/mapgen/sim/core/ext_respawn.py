@@ -662,6 +662,9 @@ def _respawn_on_tick(
         frag_stock=jnp.where(chosen, fresh_frag_stock, agents.frag_stock).astype(jnp.int16),
         ordnance_stock=jnp.where(chosen[..., None], fresh_ord_stock, agents.ordnance_stock).astype(jnp.int16),
         throw_busy_timer=jnp.where(chosen, jnp.float32(0.0), agents.throw_busy_timer).astype(jnp.float32),
+        cooking_kind=jnp.where(chosen, jnp.int8(0), agents.cooking_kind).astype(jnp.int8),
+        cooking_hold_ticks=jnp.where(chosen, jnp.int16(0), agents.cooking_hold_ticks).astype(jnp.int16),
+        cooking_underhand=jnp.where(chosen, jnp.bool_(False), agents.cooking_underhand),
     )
     next_ext = RespawnExtState(
         pool_size=rs.pool_size,
