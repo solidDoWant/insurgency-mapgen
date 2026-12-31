@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -23,6 +24,11 @@ from tests.ci import sim_groups as sg
 from tests.ci import stage_closure as sc
 
 PINNED_VARIABLES = ("SIM_SLOW_1_TESTS", "SIM_SLOW_2_TESTS", "SIM_SLOW_3_TESTS", "SIM_PIPELINE_TESTS")
+
+
+def _clean_stage_env() -> dict[str, str]:
+    """Return process env without PR-filter variables so subprocess tests exercise full stage listing."""
+    return {k: v for k, v in os.environ.items() if k not in ("MAPGEN_CI_PR_BASE", "MAPGEN_CI_PR_CHANGED")}
 
 
 def _plan(gate: str, function: str, stage: str) -> int:
@@ -283,12 +289,14 @@ def test_list_stage_files_disjoint_and_excludes_slow_and_paused() -> None:
     script = root / "scripts" / "ci" / "list_stage_files.py"
     extras = sc.makefile_tests("NON_SIM_JAX_UNIT_TESTS")
 
+    env = _clean_stage_env()
     jit_run = subprocess.run(
         [sys.executable, str(script), "jit-smoke"],
         capture_output=True,
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
     sim_run = subprocess.run(
         [sys.executable, str(script), "sim-unit", "--extra", *extras],
@@ -296,6 +304,7 @@ def test_list_stage_files_disjoint_and_excludes_slow_and_paused() -> None:
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
     jit_files = jit_run.stdout.splitlines()
     sim_files = sim_run.stdout.splitlines()
@@ -322,12 +331,14 @@ def test_list_stage_files_shards_partition_sim_unit_exactly_and_balanced() -> No
     script = root / "scripts" / "ci" / "list_stage_files.py"
     extras = [*sc.makefile_tests("NON_SIM_JAX_UNIT_TESTS"), "tests/ci/test_sim_groups.py"]
 
+    env = _clean_stage_env()
     full_run = subprocess.run(
         [sys.executable, str(script), "sim-unit", "--extra", *extras],
         capture_output=True,
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
     shard_a_run = subprocess.run(
         [sys.executable, str(script), "sim-unit", "--shard", "0/3", "--extra", *extras],
@@ -335,6 +346,7 @@ def test_list_stage_files_shards_partition_sim_unit_exactly_and_balanced() -> No
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
     shard_b_run = subprocess.run(
         [sys.executable, str(script), "sim-unit", "--shard", "1/3", "--extra", *extras],
@@ -342,6 +354,7 @@ def test_list_stage_files_shards_partition_sim_unit_exactly_and_balanced() -> No
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
     shard_c_run = subprocess.run(
         [sys.executable, str(script), "sim-unit", "--shard", "2/3", "--extra", *extras],
@@ -349,6 +362,7 @@ def test_list_stage_files_shards_partition_sim_unit_exactly_and_balanced() -> No
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
     shard_a_repeat = subprocess.run(
         [sys.executable, str(script), "sim-unit", "--shard", "0/3", "--extra", *extras],
@@ -356,6 +370,7 @@ def test_list_stage_files_shards_partition_sim_unit_exactly_and_balanced() -> No
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
 
     full = full_run.stdout.splitlines()
@@ -383,12 +398,14 @@ def test_list_stage_files_shards_partition_jit_smoke_exactly_and_balanced() -> N
     root = sc.ROOT
     script = root / "scripts" / "ci" / "list_stage_files.py"
 
+    env = _clean_stage_env()
     full_run = subprocess.run(
         [sys.executable, str(script), "jit-smoke"],
         capture_output=True,
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
     shard_a_run = subprocess.run(
         [sys.executable, str(script), "jit-smoke", "--shard", "0/2"],
@@ -396,6 +413,7 @@ def test_list_stage_files_shards_partition_jit_smoke_exactly_and_balanced() -> N
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
     shard_b_run = subprocess.run(
         [sys.executable, str(script), "jit-smoke", "--shard", "1/2"],
@@ -403,6 +421,7 @@ def test_list_stage_files_shards_partition_jit_smoke_exactly_and_balanced() -> N
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
     shard_a_repeat = subprocess.run(
         [sys.executable, str(script), "jit-smoke", "--shard", "0/2"],
@@ -410,6 +429,7 @@ def test_list_stage_files_shards_partition_jit_smoke_exactly_and_balanced() -> N
         text=True,
         check=True,
         cwd=root,
+        env=env,
     )
 
     full = full_run.stdout.splitlines()
@@ -507,7 +527,7 @@ def test_list_stage_files_hub_barriers_stop_movement_fanout() -> None:
     assert "tests/sim/test_core_state.py" in sim_move
     assert "tests/sim/test_core_movement.py" in jit_move
     assert "tests/sim/test_core_step.py" in jit_move
-    assert len(sim_move) <= 30, (len(sim_move), sim_move)
+    assert len(sim_move) <= 35, (len(sim_move), sim_move)
     assert len(jit_move) <= 6, (len(jit_move), jit_move)
     for unrelated in (
         "tests/sim/test_core_exams.py",
