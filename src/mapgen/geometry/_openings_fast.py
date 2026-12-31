@@ -537,6 +537,19 @@ def _eval_cvx_one_shift(
     lz, hz = z_bounds
     u_buf, d_buf = bufs
     unz, dnz = nzs
+    if int(ok.sum()) < (len(ok) * 3) // 4:
+        ok_idx = np.flatnonzero(ok)
+        cid_ok = cid[ok_idx]
+        top = hz[ok_idx]
+        if u_dot is not None and unz is not None:
+            ct = (bucket.u_d_shifts[s_i][cid_ok] - u_dot[ok_idx]) / unz[ok_idx]
+            top = np.minimum(top, ct.min(axis=1))
+        bot = lz[ok_idx]
+        if d_dot is not None and dnz is not None:
+            cb = (bucket.d_d_shifts[s_i][cid_ok] - d_dot[ok_idx]) / dnz[ok_idx]
+            bot = np.maximum(bot, cb.max(axis=1))
+        full = top > bot
+        return (col[ok_idx[full]], bot[full], top[full]) if np.any(full) else None
     if u_dot is not None and u_buf is not None and unz is not None:
         np.subtract(bucket.u_d_shifts[s_i][cid], u_dot, out=u_buf)
         np.divide(u_buf, unz, out=u_buf)

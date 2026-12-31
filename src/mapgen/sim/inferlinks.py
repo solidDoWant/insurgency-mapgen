@@ -144,8 +144,7 @@ def _walked_out(
     left = walked(hullfield.build_field(triangles, *hullroutes.map_extent(sim)), range(len(pairs)))
     for shift in ((0.0, 0.0), *hullroutes._GRID_SHIFTS):
         if left:
-            fields = hullroutes._fields_about(triangles, ways[left].astype(np.float64), shift)
-            grids = [(f.floors, f.free, f.origin) for f in fields]
+            grids = hullroutes._grids_about(triangles, ways[left].astype(np.float64), shift)
             moved = hullroutes.mover_passes_jobs(
                 [
                     (g, ways[k : k + 1, 0], ways[k : k + 1, 1], hullroutes._EXACT_REACH)
@@ -157,6 +156,7 @@ def _walked_out(
             )
             stood = hullroutes._standing_jobs([(g, ways[k : k + 1, 0]) for g, k in zip(grids, left, strict=True)])
             left = [k for k, m, s in zip(left, moved, stood, strict=True) if bool(m[0] and s[0])]
+    bounds = (triangles.lo, triangles.hi)
     return [
         (a, b)
         for a, b in (pairs[k] for k in left)
@@ -165,6 +165,7 @@ def _walked_out(
             np.asarray(a.corners, np.float64),
             np.asarray(b.corners, np.float64),
             most_fall=hullfield.SAFE_DROP,
+            tri_bounds=bounds,
         )
     ]
 
@@ -193,17 +194,19 @@ def _slides(sim: SimMap, mesh: CollisionMesh, links: Iterable[SimEdge]) -> froze
     middle = np.array([[a.center, b.center] for a, b in down], np.float64)
     middle[:, :, 2] += STEP_HEIGHT + (hullfield.STANCE_HEIGHTS[0] - STEP_HEIGHT) / 2
     held = np.stack(mesh.solid_faces(middle.reshape(-1, 3))).max(axis=0).reshape(-1, 2).max(axis=1) >= 0
-    triangles = hullfield.mesh_triangles(mesh).tri
+    mt = hullfield.mesh_triangles(mesh)
+    bounds = (mt.lo, mt.hi)
     return frozenset(
         (a.id, b.id)
         for (a, b), inside in zip(down, held.tolist(), strict=True)
         if not inside
         and boxwalk.box_walks(
-            triangles,
+            mt.tri,
             np.asarray(a.corners, np.float64),
             np.asarray(b.corners, np.float64),
             most_fall=hullfield.SAFE_DROP,
             most_rise=STEP_HEIGHT,
+            tri_bounds=bounds,
         )
     )
 
