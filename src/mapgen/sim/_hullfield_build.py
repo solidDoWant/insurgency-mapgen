@@ -8,6 +8,7 @@ import os
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any, Final, NamedTuple
 
 import numpy as np
@@ -86,6 +87,39 @@ class MeshTriangles:
     non_wall_lo: npt.NDArray[np.float64] | None = None
     non_wall_hi: npt.NDArray[np.float64] | None = None
     sheet_ids: npt.NDArray[np.int64] | None = None
+
+    @cached_property
+    def upright(self) -> _UprightFaces:
+        """The faces that `_thin_walls` cuts, worked out on the first call. Not a field, so `replace` does not carry
+        it to other triangles."""
+        return _upright_faces(self)
+
+
+class _UprightFaces(NamedTuple):
+    """The faces too steep to stand on that are no displacement: their rows in the mesh's triangles (ascending), their
+    normals and their bounds seen from above."""
+
+    ids: npt.NDArray[np.int64]
+    normal: npt.NDArray[np.float64]
+    lo: npt.NDArray[np.float64]
+    hi: npt.NDArray[np.float64]
+
+
+# Faces whose normals are worked out in one block (`_upright_faces`).
+_NORMAL_BLOCK: Final = 1 << 16
+
+
+def _upright_faces(triangles: MeshTriangles) -> _UprightFaces:
+    ids, normals = [np.zeros(0, np.int64)], [np.zeros((0, 3), np.float64)]
+    for start in range(0, len(triangles.tri), _NORMAL_BLOCK):
+        tri = triangles.tri[start : start + _NORMAL_BLOCK]
+        normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        keep = np.abs(normal[:, 2]) < WALKABLE_NZ * np.linalg.norm(normal, axis=1)
+        keep &= ~triangles.sheet[start : start + _NORMAL_BLOCK]
+        ids.append(start + np.flatnonzero(keep))
+        normals.append(normal[keep])
+    own = np.concatenate(ids)
+    return _UprightFaces(own, np.concatenate(normals), triangles.lo[own, :2], triangles.hi[own, :2])
 
 
 def _non_wall_index(
@@ -215,6 +249,8 @@ class TileHits:
     heights: npt.NDArray[np.float64]
     inner: npt.NDArray[np.bool_]  # the hits well inside their face, not on its edge
     walls: SheetWalls
+    # The box's `_thin_walls`, for a caller that cuts several height spans from these hits (None: found by each cut).
+    thin: ThinWalls | None = None
 
 
 def _shadow_width(tri: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
@@ -1482,16 +1518,19 @@ def _wall_cuts(
     return row[hit], face[hit], middle, bottom, np.where(crosses, z, -np.inf).max(axis=1)
 
 
+def with_thin_walls(triangles: MeshTriangles, tile: TileHits) -> TileHits:
+    """`tile` with its thin walls, which are the same at every height span."""
+    return replace(tile, thin=_thin_walls(triangles, tile.origin, tile.nx, tile.ny, tile.cell))
+
+
 def _thin_walls(triangles: MeshTriangles, origin: npt.NDArray[np.float32], nx: int, ny: int, cell: float) -> ThinWalls:
     """The `ThinWalls` of the grid: along each row of grid points, both ways, a face that a line enters a solid by
     and, less than a cell on, one that it leaves a solid by. Displacements bound no solid."""
     corner = np.asarray(origin, np.float64)
     reach = corner + (np.array([nx, ny]) - 1) * cell
-    near = ~triangles.sheet & np.all(triangles.hi[:, :2] >= corner - cell, axis=1)
-    tri = triangles.tri[near & np.all(triangles.lo[:, :2] <= reach + cell, axis=1)]
-    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    upright = np.abs(normal[:, 2]) < WALKABLE_NZ * np.linalg.norm(normal, axis=1)
-    tri, normal = tri[upright], normal[upright]
+    faces = triangles.upright
+    near = np.all((faces.hi >= corner - cell) & (faces.lo <= reach + cell), axis=1)
+    tri, normal = triangles.tri[faces.ids[near]], faces.normal[near]
     found: list[tuple[npt.NDArray[Any], ...]] = []
     for axis, points, rows in ((0, nx, ny), (1, ny, nx)):
         row, face, at, bottom, top = _wall_cuts(tri, normal, axis=axis, start=corner[1 - axis], cell=cell, rows=rows)
@@ -1727,7 +1766,7 @@ def _hits_over_with_inside(
         _with_solids(raw, triangles, tile.walls, z_span, tile.cell, inside=inside),
         cell=tile.cell,
         walked=walked,
-        thin=_thin_walls(triangles, tile.origin, tile.nx, tile.ny, tile.cell),
+        thin=_thin_walls(triangles, tile.origin, tile.nx, tile.ny, tile.cell) if tile.thin is None else tile.thin,
     )
 
 

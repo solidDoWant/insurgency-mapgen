@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import itertools
 import math
+from dataclasses import replace
 
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import _hullfield_build
 from mapgen.sim.core.map_bridge_hull import _build_tiled_hull_field
-from mapgen.sim.hullfield import CELL, STANCE_HEIGHTS, HullField, build_field, link_passable
+from mapgen.sim.hullfield import (
+    CELL,
+    STANCE_HEIGHTS,
+    HullField,
+    build_field,
+    hits_over,
+    link_passable,
+    mesh_triangles,
+    tile_hits,
+    with_thin_walls,
+)
 
 STAND, CROUCH, _ = STANCE_HEIGHTS
 BOX = np.array([-200.0, -200.0, 200.0, 200.0])
@@ -116,3 +128,29 @@ def test_thin_walls_are_the_same_in_a_field_built_in_tiles(offset: float) -> Non
     tiled = _build_tiled_hull_field(mesh, BOX, (-100.0, 300.0), tile_cells=8)
     np.testing.assert_array_equal(tiled.floors, whole.floors)
     np.testing.assert_array_equal(tiled.free, whole.free)
+
+
+def test_the_faces_of_a_mesh_are_worked_out_once_for_all_tiles(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    found = _hullfield_build._upright_faces
+    monkeypatch.setattr(_hullfield_build, "_upright_faces", lambda t: calls.append(None) or found(t))
+    mesh = _mesh((-12.0, -150.0, 0.0, -9.0, 150.0, 100.0))
+    _build_tiled_hull_field(mesh, BOX, (-100.0, 300.0), tile_cells=8)
+    assert len(calls) == 1
+
+
+def test_changed_triangles_and_a_box_hit_once_give_the_same_thin_walls() -> None:
+    triangles = mesh_triangles(_mesh((-12.0, -150.0, 0.0, -9.0, 150.0, 100.0)))
+    before = triangles.upright
+    # `replace` gives other triangles their own faces: the rows of the old ones would be stale.
+    less = replace(
+        triangles, tri=triangles.tri[:12], lo=triangles.lo[:12], hi=triangles.hi[:12], sheet=triangles.sheet[:12]
+    )
+    assert len(less.upright.ids) < len(before.ids)
+    tile = tile_hits(triangles, BOX)
+    once, each = (hits_over(triangles, t, (-100.0, 300.0)) for t in (with_thin_walls(triangles, tile), tile))
+    assert once.thin is not None
+    assert each.thin is not None
+    assert len(once.thin.rays)
+    for a, b in zip(once.thin, each.thin, strict=True):
+        np.testing.assert_array_equal(a, b)

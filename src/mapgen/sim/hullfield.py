@@ -124,6 +124,7 @@ from mapgen.sim._hullfield_build import (
     tile_hits,  # noqa: F401
     tile_hits_many,  # noqa: F401
     unended_columns,  # noqa: F401
+    with_thin_walls,  # noqa: F401
 )
 
 HULL_SOURCE_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
