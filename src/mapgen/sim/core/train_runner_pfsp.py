@@ -228,7 +228,7 @@ def _eval_pfsp_opponent_actions(
         enc = model.encode(opp_params, normed)
         no_done = jnp.zeros((batch_size,), dtype=jnp.bool_)
         next_h, feat = model.gru_step(opp_params.gru, hidden_a, enc, no_done)
-        pi_raw = (feat @ opp_params.pi_w + opp_params.pi_b).astype(jnp.float32)
+        pi_raw = model._pi_raw(opp_params, feat).astype(jnp.float32)
         if model.config.action_dist == "hybrid_bernoulli":
             act = hybrid_bernoulli_mode(
                 pi_raw,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -13,7 +14,10 @@ import numpy as np
 import optax
 import pytest
 
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM
 from mapgen.sim.core.checkpoint import (
+    CHECKPOINT_SCHEMA_VERSION,
+    META_NAME,
     encoder_rmsnorm_silu_from_meta,
     enemy_qk_norm_gate_from_meta,
     load_core_checkpoint,
@@ -23,6 +27,7 @@ from mapgen.sim.core.checkpoint import (
 )
 from mapgen.sim.core.hierarchy_frozen import eval_frozen_policy_single
 from mapgen.sim.core.train_runner_config import CoreTrainConfig
+from mapgen.sim.core.train_runner_pfsp import _eval_pfsp_opponent_actions
 from mapgen.sim.env_contract import ArraySpec, EnvSpec, StepOut, make_step_out
 from mapgen.sim.rl_dist import tanh_gaussian_mode
 from mapgen.sim.rl_ppo import polar_express_orthogonalize
@@ -523,3 +528,166 @@ def test_core_train_config_and_cli_flags() -> None:
         assert plan["hyperparams"]["use_enemy_qk_norm_gate"] is True
         assert plan["hyperparams"]["use_encoder_rmsnorm_silu"] is True
         assert plan["hyperparams"]["mup_base_width"] == 64
+
+
+def test_pfsp_opponent_actions_match_mup_and_arch_flags() -> None:
+    obs_dim = 24
+    spec, reset_fn, _ = _make_dummy_env(obs_dim=obs_dim, action_dim=FLAT_ACTION_DIM, batch_size=2)
+    cfg = TrainerConfig(
+        horizon=8,
+        hidden_dim=256,
+        num_minibatches=2,
+        num_epochs=1,
+        enemy_set_k=4,
+        enemy_slot_dim=4,
+        use_enemy_qk_norm_gate=True,
+        use_encoder_rmsnorm_silu=True,
+        mup_base_width=64,
+    )
+    model = RecurrentActorCritic.from_spec(spec, cfg)
+    state = init_train_state(jax.random.key(60), spec, reset_fn, None, cfg)
+    # Give pi_w larger weights so skipping mup_readout_scale (0.25) would visibly shift tanh outputs.
+    params = state.params._replace(pi_w=state.params.pi_w * jnp.float32(10.0))
+
+    obs_all = jax.random.normal(jax.random.key(61), (2, 3, obs_dim), dtype=jnp.float32)
+    obs_all = obs_all.at[:, :, 8::4].set(1.0)
+    opp_hidden = jnp.zeros((2, 3, 256), dtype=jnp.float32)
+    pfsp_act, pfsp_h = _eval_pfsp_opponent_actions(model, params, state.obs_stats, opp_hidden, obs_all)
+
+    # Compare agent 0 directly against RecurrentActorCritic._pi_raw.
+    obs0 = obs_all[:, 0, :]
+    normed0 = model._norm_obs(obs0, state.obs_stats)
+    enc0 = model.encode(params, normed0)
+    h0_ref, feat0 = model.gru_step(params.gru, opp_hidden[:, 0, :], enc0, jnp.zeros((2,), dtype=jnp.bool_))
+    act0_ref = tanh_gaussian_mode(model._pi_raw(params, feat0))
+    act0_unscaled = tanh_gaussian_mode(feat0 @ params.pi_w + params.pi_b)
+
+    np.testing.assert_allclose(np.asarray(pfsp_act[:, 0, :]), np.asarray(act0_ref), atol=1e-5)
+    np.testing.assert_allclose(np.asarray(pfsp_h[:, 0, :]), np.asarray(h0_ref), atol=1e-5)
+    assert float(jnp.max(jnp.abs(act0_ref - act0_unscaled))) > 1e-2
+
+
+def test_resume_checkpoint_rejects_arch_mismatch(tmp_path: Path) -> None:
+    obs_dim = 24
+    spec, reset_fn, _ = _make_dummy_env(obs_dim=obs_dim, action_dim=4, batch_size=2)
+    base_cfg = TrainerConfig(
+        horizon=8,
+        hidden_dim=32,
+        num_minibatches=2,
+        num_epochs=1,
+        enemy_set_k=4,
+        enemy_slot_dim=4,
+        use_enemy_qk_norm_gate=True,
+        use_encoder_rmsnorm_silu=True,
+        mup_base_width=16,
+    )
+    state = init_train_state(jax.random.key(70), spec, reset_fn, None, base_cfg)
+    ckpt_dir = save_core_checkpoint(
+        tmp_path / "ckpt_arch_guard",
+        state,
+        level="level0",
+        obs_dim=obs_dim,
+        action_dim=4,
+        config=base_cfg,
+        step=1,
+        prng_key=jax.random.key(71),
+    )
+
+    # Matching config loads cleanly.
+    tmpl_ok = init_train_state(jax.random.key(72), spec, reset_fn, None, base_cfg)
+    loaded = load_core_checkpoint(ckpt_dir, tmpl_ok, expected_config=base_cfg)
+    assert loaded.step == 1
+
+    # Each architecture flag mismatch raises a clear ValueError.
+    for bad_cfg, field_name in (
+        (
+            TrainerConfig(
+                horizon=8,
+                hidden_dim=32,
+                num_minibatches=2,
+                num_epochs=1,
+                enemy_set_k=4,
+                enemy_slot_dim=4,
+                use_enemy_qk_norm_gate=False,
+                use_encoder_rmsnorm_silu=True,
+                mup_base_width=16,
+            ),
+            "use_enemy_qk_norm_gate",
+        ),
+        (
+            TrainerConfig(
+                horizon=8,
+                hidden_dim=32,
+                num_minibatches=2,
+                num_epochs=1,
+                enemy_set_k=4,
+                enemy_slot_dim=4,
+                use_enemy_qk_norm_gate=True,
+                use_encoder_rmsnorm_silu=False,
+                mup_base_width=16,
+            ),
+            "use_encoder_rmsnorm_silu",
+        ),
+        (
+            TrainerConfig(
+                horizon=8,
+                hidden_dim=32,
+                num_minibatches=2,
+                num_epochs=1,
+                enemy_set_k=4,
+                enemy_slot_dim=4,
+                use_enemy_qk_norm_gate=True,
+                use_encoder_rmsnorm_silu=True,
+                mup_base_width=None,
+            ),
+            "mup_base_width",
+        ),
+    ):
+        bad_tmpl = init_train_state(jax.random.key(73), spec, reset_fn, None, bad_cfg)
+        with pytest.raises(ValueError, match=field_name):
+            load_core_checkpoint(ckpt_dir, bad_tmpl, expected_config=bad_cfg)
+
+
+def test_checkpoint_schema_version_v2_and_legacy_v1_compat(tmp_path: Path) -> None:
+    obs_dim = 24
+    spec, reset_fn, _ = _make_dummy_env(obs_dim=obs_dim, action_dim=4, batch_size=2)
+    cfg = TrainerConfig(
+        horizon=8,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        enemy_set_k=4,
+        enemy_slot_dim=4,
+        use_enemy_qk_norm_gate=False,
+    )
+    state = init_train_state(jax.random.key(80), spec, reset_fn, None, cfg)
+    ckpt_dir = save_core_checkpoint(
+        tmp_path / "ckpt_v2",
+        state,
+        level="level0",
+        obs_dim=obs_dim,
+        action_dim=4,
+        config=cfg,
+        step=2,
+        prng_key=jax.random.key(81),
+    )
+    meta_path = ckpt_dir / META_NAME
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["schema_version"] == CHECKPOINT_SCHEMA_VERSION == 2
+    attn_fields = meta["trees"]["params"]["fields"]["enemy_attn"]["fields"]
+    assert "gate_w" not in attn_fields
+    assert "gate_b" not in attn_fields
+
+    # Legacy schema_version=1 checkpoints still load cleanly.
+    meta["schema_version"] = 1
+    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    pol_v1 = load_core_policy(ckpt_dir)
+    assert pol_v1.params.enemy_attn is not None
+    assert pol_v1.params.enemy_attn.gate_w is None
+    assert pol_v1.params.enemy_attn.gate_b is None
+
+    # Unsupported future schema_version raises ValueError.
+    meta["schema_version"] = 99
+    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="schema_version"):
+        load_core_policy(ckpt_dir)

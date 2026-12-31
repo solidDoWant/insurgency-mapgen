@@ -767,7 +767,7 @@ def _train_l0_curriculum_pass(
             )
             start_step = 0
             if active_cfg.resume_from is not None:
-                loaded = load_core_checkpoint(active_cfg.resume_from, train_state)
+                loaded = load_core_checkpoint(active_cfg.resume_from, train_state, expected_config=rl_cfg)
                 train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
                 last_step = start_step
             train_state = apply_reload_log_std_override(train_state, active_cfg.reload_log_std)

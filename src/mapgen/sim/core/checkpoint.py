@@ -46,7 +46,8 @@ from mapgen.sim.rl_trainer_core import (
     normalize_actor_critic_obs,
 )
 
-CHECKPOINT_SCHEMA_VERSION: Final[int] = 1
+CHECKPOINT_SCHEMA_VERSION: Final[int] = 2
+SUPPORTED_CHECKPOINT_SCHEMA_VERSIONS: Final[frozenset[int]] = frozenset({1, 2})
 POLICY_VERSION: Final[int] = 2
 WEIGHTS_NAME: Final[str] = "weights.npz"
 META_NAME: Final[str] = "meta.json"
@@ -145,7 +146,12 @@ def _serialize_tree(
         if cls_name not in _NAMEDTUPLE_REGISTRY:
             raise TypeError(f"Unsupported NamedTuple type in checkpoint tree: {cls_name}")
         fields: tuple[str, ...] = node._fields
-        encoded = {name: _serialize_tree(getattr(node, name), prefix, arrays, counter) for name in fields}
+        encoded: dict[str, Any] = {}
+        for name in fields:
+            val = getattr(node, name)
+            if cls_name == "EnemyAttentionParams" and name in ("gate_w", "gate_b") and val is None:
+                continue
+            encoded[name] = _serialize_tree(val, prefix, arrays, counter)
         return {"$namedtuple": cls_name, "fields": encoded}
     if isinstance(node, (tuple, list)):
         tag = "$tuple" if isinstance(node, tuple) else "$list"
@@ -418,9 +424,10 @@ def _read_checkpoint_meta(ckpt_dir: Path) -> dict[str, Any]:
     if not isinstance(meta, dict):
         raise ValueError(f"Checkpoint metadata must be a JSON object: {meta_path}")
     version = meta.get("schema_version")
-    if version != CHECKPOINT_SCHEMA_VERSION:
+    if version not in SUPPORTED_CHECKPOINT_SCHEMA_VERSIONS:
+        supported = sorted(SUPPORTED_CHECKPOINT_SCHEMA_VERSIONS)
         raise ValueError(
-            f"Unsupported checkpoint schema_version {version!r} (expected {CHECKPOINT_SCHEMA_VERSION}): {meta_path}"
+            f"Unsupported checkpoint schema_version {version!r} (expected one of {supported}): {meta_path}"
         )
     policy_version = meta.get("policy_version")
     if policy_version != POLICY_VERSION:
@@ -506,11 +513,36 @@ def save_core_checkpoint(
     return target
 
 
+def _validate_resume_arch_config(
+    meta: Mapping[str, Any],
+    expected_config: Any,
+    path: Path,
+) -> None:
+    """Validate that architecture settings in ``expected_config`` match checkpoint ``meta``."""
+    mismatches: list[str] = []
+    ckpt_qk = enemy_qk_norm_gate_from_meta(meta)
+    exp_qk = bool(getattr(expected_config, "use_enemy_qk_norm_gate", False))
+    if ckpt_qk != exp_qk:
+        mismatches.append(f"use_enemy_qk_norm_gate (checkpoint={ckpt_qk}, active={exp_qk})")
+    ckpt_rms = encoder_rmsnorm_silu_from_meta(meta)
+    exp_rms = bool(getattr(expected_config, "use_encoder_rmsnorm_silu", False))
+    if ckpt_rms != exp_rms:
+        mismatches.append(f"use_encoder_rmsnorm_silu (checkpoint={ckpt_rms}, active={exp_rms})")
+    ckpt_mup = mup_base_width_from_meta(meta)
+    exp_mup_raw = getattr(expected_config, "mup_base_width", None)
+    exp_mup = int(exp_mup_raw) if isinstance(exp_mup_raw, int) and not isinstance(exp_mup_raw, bool) else None
+    if ckpt_mup != exp_mup:
+        mismatches.append(f"mup_base_width (checkpoint={ckpt_mup}, active={exp_mup})")
+    if mismatches:
+        raise ValueError(f"Checkpoint architecture mismatch on resume ({path}): {', '.join(mismatches)}")
+
+
 def load_core_checkpoint(
     path: Path,
     template_train_state: TrainState,
     *,
     allow_obs_pad: int = 0,
+    expected_config: Any | None = None,
 ) -> LoadedCoreCheckpoint:
     """Load a full checkpoint into ``template_train_state`` for exact resume.
 
@@ -524,11 +556,28 @@ def load_core_checkpoint(
         raise ValueError(f"allow_obs_pad must be >= 0, got {allow_obs_pad}")
     ckpt_dir = Path(path)
     meta = _read_checkpoint_meta(ckpt_dir)
+    if expected_config is not None:
+        _validate_resume_arch_config(meta, expected_config, ckpt_dir)
 
     with np.load(ckpt_dir / WEIGHTS_NAME, allow_pickle=False) as archive:
         trees = meta["trees"]
         params = cast(ActorCriticParams, _deserialize_tree(trees["params"], archive))
         _validate_policy_params_metadata(params, meta, ckpt_dir)
+        tmpl_attn = template_train_state.params.enemy_attn
+        if (params.enemy_attn is None) != (tmpl_attn is None):
+            raise ValueError(
+                f"Checkpoint enemy_attn presence ({params.enemy_attn is not None}) "
+                f"does not match template ({tmpl_attn is not None}): {ckpt_dir}"
+            )
+        if (
+            params.enemy_attn is not None
+            and tmpl_attn is not None
+            and (params.enemy_attn.gate_w is None) != (tmpl_attn.gate_w is None)
+        ):
+            raise ValueError(
+                f"Checkpoint enemy_attn gate_w presence ({params.enemy_attn.gate_w is not None}) "
+                f"does not match template ({tmpl_attn.gate_w is not None}): {ckpt_dir}"
+            )
         tmpl_ls = template_train_state.params.pi_log_std
         if (params.pi_log_std is None) != (tmpl_ls is None) or (
             params.pi_log_std is not None and tmpl_ls is not None and params.pi_log_std.shape != tmpl_ls.shape
@@ -754,6 +803,7 @@ __all__ = [
     "CHECKPOINT_SCHEMA_VERSION",
     "META_NAME",
     "POLICY_VERSION",
+    "SUPPORTED_CHECKPOINT_SCHEMA_VERSIONS",
     "WEIGHTS_NAME",
     "LoadedCoreCheckpoint",
     "LoadedCorePolicy",
