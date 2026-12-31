@@ -1025,3 +1025,26 @@ def test_box_walks_with_tri_bounds_matches_reference() -> None:
     src = np.array([[-90.0, -20.0, 0.0], [-50.0, -20.0, 0.0], [-50.0, 20.0, 0.0], [-90.0, 20.0, 0.0]], dtype=np.float64)
     dst = np.array([[50.0, -20.0, 0.0], [90.0, -20.0, 0.0], [90.0, 20.0, 0.0], [50.0, 20.0, 0.0]], dtype=np.float64)
     assert box_walks(tris.tri, src, dst, tri_bounds=(tris.lo, tris.hi)) == box_walks(tris.tri, src, dst)
+
+
+def test_gpu_chunk_ceilings_and_ladders_capped_at_one_million() -> None:
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    assert hfg._MAX_BATCH_HITS == 1 << 20
+    assert hfg._MAX_GPU_RASTER_PAIRS == 1 << 20
+    assert hfgr._MAX_GPU_THIN_CUTS == 1 << 20
+    assert hfgr._MAX_GPU_SHEET_PAIRS == 1 << 20
+
+    assert max(h for h, _ in hfg._SCAN_LADDER) == 1 << 20
+    assert max(p for _, p in hfg._RASTER_LADDER) == 1 << 20
+    assert max(c for _, c in hfgr._THIN_CUT_LADDER) == 1 << 20
+    assert max(hfgr._THIN_PAIR_LADDER) == 1 << 20
+    assert max(p for _, p in hfgr._SHEET_PAIR_LADDER) == 1 << 20
+
+    # Intermediate 524,288 rung avoids jumping 300k straight to 1,048,576 while keeping ladders compact.
+    assert hfg._select_coupled_caps(300_000, 300_000, hfg._SCAN_LADDER) == (524288, 524288)
+    assert hfg._select_coupled_caps(80_000, 300_000, hfg._RASTER_LADDER) == (131072, 524288)
+    assert hfg._select_coupled_caps(80_000, 300_000, hfgr._THIN_CUT_LADDER) == (131072, 524288)
+    assert hfgr._select_1d_cap(300_000, hfgr._THIN_PAIR_LADDER) == 524288
+    assert hfg._select_coupled_caps(80_000, 300_000, hfgr._SHEET_PAIR_LADDER) == (131072, 524288)

@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
-from mapgen.sim import level0recoil, theater_reads, weapon_stats
+from mapgen.build import theater as theater_files
+from mapgen.sim import level0recoil, theater_reads, weapon_stats, weapon_switch
 from mapgen.sim import mdl_sequences as M
 from mapgen.sim import weapon_timings as T
-from mapgen.sim.guns import GUNS, MEASURED, PISTOLS, stat_row
+from mapgen.sim.guns import BOT_DRAW_RATE, GUNS, MEASURED, PISTOLS, stat_row
 from tests.sim.mdl_builder import build_mdl, reader
 
 
@@ -416,3 +417,103 @@ def test_the_bipod_times_are_the_deploy_sequences_and_every_gun_that_can_have_a_
     fitted = theater_reads.load()["bipod"]["upgrades"].values()
     can = {w for w in GUNS if level0recoil.has_bipod(w)} | {w for up in fitted for w in up["allowed"]}
     assert set(T.load_bipod()) == can
+
+
+_SWITCH_THEATER: Final = """
+"theater"
+{
+    "weapons"
+    {
+        "weapon_base_gun"
+        {
+            "IsBase"    "1"
+            "view_model"    "v_a.mdl"
+        }
+        "weapon_modded"
+        {
+            "import"    "weapon_base_gun"
+        }
+        "weapon_quick"
+        {
+            "import"    "weapon_base_gun"
+            "draw_speed"    "2"
+            "holster_speed"    "4"
+        }
+        "weapon_gone"
+        {
+            "view_model"    "v_gone.mdl"
+        }
+        "weapon_bare"
+        {
+        }
+    }
+}
+"""
+
+
+def test_a_modded_weapon_takes_its_switch_times_from_its_own_models(caplog: pytest.LogCaptureFixture) -> None:
+    files = {
+        "v_a.mdl": build_mdl(
+            [
+                ("ready", "ACT_VM_READY", 30.0, 61, []),
+                ("draw", "ACT_VM_DRAW", 30.0, 22, []),
+                ("put", "ACT_VM_HOLSTER", 30.0, 16, []),
+                ("put_empty", "ACT_VM_HOLSTER_EMPTY", 30.0, 31, []),
+            ],
+            ["v_anims.mdl"],
+        ),
+        "v_anims.mdl": build_mdl([("draw_empty", "ACT_VM_DRAW_EMPTY", 30.0, 22, [])]),
+        "theater/mod.theater": _SWITCH_THEATER.encode(),
+    }
+    doc = weapon_switch.table(theater_files.load(reader(files), "theater/mod.theater"), reader(files))
+    assert doc["coop_bot_draw_rate"] == BOT_DRAW_RATE
+    assert doc["weapons"] == {
+        # The empty draw is as long as the loaded one, so it has no key.
+        "weapon_modded": {"put_away": 0.5, "draw": 0.7, "first_draw": 2.0, "put_away_empty": 1.0},
+        "weapon_quick": {"put_away": 0.125, "draw": 0.35, "first_draw": 1.0, "put_away_empty": 0.25},
+    }
+    # A weapon without its model has no row, and the log says so.
+    assert "weapon_gone: no switch times" in caplog.text
+    assert "weapon_bare: no view_model" in caplog.text
+
+
+# Seconds measured in the game on the build service's round servers: put-away, draw and first draw.
+_MEASURED_SWITCHES: Final = {
+    "m16a4 mk18 m4a1": (0.56, 0.71, 2.25),
+    "galil_sar": (0.56, 0.71, 2.60),
+    "akm aks74u": (0.56, 0.71, 2.03),
+    "ak74": (0.56, 0.71, 2.18),
+    "fal l1a1": (0.56, 0.71, 1.80),
+    "mini14 m14 sks": (0.56, 0.71, 1.50),
+    "m1a1": (0.67, 0.73, 1.50),
+    "mp5 ump45": (0.56, 0.65, 1.17),
+    "mp40": (0.56, 0.69, 1.73),
+    "sterling": (0.67, 0.73, 2.67),
+    "m590 toz": (0.56, 0.71, 2.17),
+    "m249": (0.63, 0.90, 2.60),
+    "rpk": (0.69, 0.94, 2.18),
+    "m40a1": (0.56, 0.71, 2.96),
+    "mosin": (0.56, 0.73, 2.96),
+    "m9": (0.46, 0.46, 1.27),
+    "makarov": (0.46, 0.43, 1.27),
+    "rpg7": (0.91, 1.14, 4.71),
+    "at4": (1.00, 0.97, 3.39),
+    # The knives have no sequence for a first draw.
+    "kabar gurkha": (0.43, 0.63, None),
+}
+
+
+def test_the_committed_switch_times_are_within_a_tick_of_the_measured_ones() -> None:
+    rows = weapon_switch.load()["weapons"]
+    for names, measured in _MEASURED_SWITCHES.items():
+        for name in names.split():
+            row = rows[f"weapon_{name}"]
+            for key, seconds in zip(("put_away", "draw", "first_draw"), measured, strict=True):
+                if seconds is None:
+                    assert key not in row
+                else:
+                    assert row[key] == pytest.approx(seconds, abs=T.TICK), f"{name} {key}"
+    assert rows["weapon_mp40"]["put_away_empty"] == pytest.approx(0.61, abs=T.TICK)
+    assert rows["weapon_mp40"]["draw_empty"] == pytest.approx(0.71, abs=T.TICK)
+    assert rows["weapon_at4"]["put_away_empty"] == pytest.approx(1.29, abs=T.TICK)
+    assert weapon_switch.load()["coop_bot_draw_rate"] == 3.0

@@ -288,26 +288,34 @@ def prune(directory: Path, limit_bytes: int) -> int:
     return dropped
 
 
+_CONFIGURE_LOCK: Final = threading.Lock()
+
+
 def configure() -> Path | None:
     """Point JAX's persistent compilation cache at `jax_cache_dir()`, and keep its programs in a `ProgramStore`.
 
     Returns the configured cache directory, or `None` when the directory cannot be created or read (never raises on
     read-only or unavailable paths).
     """
-    target = jax_cache_dir()
-    try:
-        target.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        logger.warning("JAX compilation cache directory %s is unavailable; running without persistent cache", target)
-        return None
-    if not os.access(target, os.R_OK):
-        logger.warning("JAX compilation cache directory %s is not readable; running without persistent cache", target)
-        return None
-    setattr(compilation_cache, "LRUCache", ProgramStore)  # noqa: B010 - the types take no other class here
-    jax.config.update("jax_compilation_cache_dir", str(target))
-    if "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS" not in os.environ:
-        jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)
-    return target
+    with _CONFIGURE_LOCK:
+        target = jax_cache_dir()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            logger.warning(
+                "JAX compilation cache directory %s is unavailable; running without persistent cache", target
+            )
+            return None
+        if not os.access(target, os.R_OK):
+            logger.warning(
+                "JAX compilation cache directory %s is not readable; running without persistent cache", target
+            )
+            return None
+        setattr(compilation_cache, "LRUCache", ProgramStore)  # noqa: B010 - the types take no other class here
+        jax.config.update("jax_compilation_cache_dir", str(target))
+        if "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS" not in os.environ:
+            jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0)
+        return target
 
 
 _HIT_EVENT: Final = "/jax/compilation_cache/cache_hits"

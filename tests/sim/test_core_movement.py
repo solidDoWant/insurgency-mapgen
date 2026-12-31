@@ -772,3 +772,33 @@ def test_jit_donate_vmap_disable_jit_parity_and_no_anti_patterns() -> None:
         np.testing.assert_allclose(np.asarray(l_jit), l_eager, rtol=1e-5, atol=1e-5, equal_nan=True)
     for l_vmap, l_eager in zip(vmap_leaves, eager_leaves, strict=True):
         np.testing.assert_allclose(l_vmap, l_eager, rtol=1e-5, atol=1e-5, equal_nan=True)
+
+
+def test_area_spatial_grid_matches_bruteforce_area_index_update() -> None:
+    from mapgen.sim.core.map_bridge_nav import build_area_spatial_grid  # noqa: PLC0415
+
+    rng = np.random.default_rng(123)
+    num_areas = 128
+    area_cap = 256
+    centers_np = np.zeros((area_cap, 3), dtype=np.float32)
+    centers_np[:num_areas, :2] = rng.uniform(-1200.0, 1200.0, size=(num_areas, 2)).astype(np.float32)
+    centers_np[:num_areas, 2] = rng.choice(np.asarray([0.0, 128.0, 256.0], dtype=np.float32), size=num_areas)
+    area_grid_np, area_grid_meta_np = build_area_spatial_grid(centers_np, num_areas)
+
+    base_tables = _make_tables(num_areas=num_areas, area_cap=area_cap)._replace(
+        area_centers=jnp.asarray(centers_np, dtype=jnp.float32),
+    )
+    grid_tables = base_tables._replace(
+        area_grid=jnp.asarray(area_grid_np, dtype=jnp.int32),
+        area_grid_meta=jnp.asarray(area_grid_meta_np, dtype=jnp.float32),
+    )
+
+    config, agents = _make_agents(batch=16, num_agents=2)
+    probe_pos = rng.uniform(-1300.0, 1300.0, size=(16, 2, 3)).astype(np.float32)
+    probe_pos[..., 2] = rng.choice(np.asarray([0.0, 128.0, 256.0], dtype=np.float32), size=(16, 2))
+    cur = agents._replace(pos=jnp.asarray(probe_pos, dtype=jnp.float32))
+    act = idle_move_action(16, 2)
+
+    nxt_brute = step_movement(cur, act, base_tables, config)
+    nxt_grid = step_movement(cur, act, grid_tables, config)
+    np.testing.assert_array_equal(np.asarray(nxt_grid.area_idx), np.asarray(nxt_brute.area_idx))

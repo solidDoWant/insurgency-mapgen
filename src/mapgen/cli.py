@@ -1624,6 +1624,7 @@ def _sim_export_regions(arguments: argparse.Namespace) -> int:
 
     keep_little_heap()
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    os.environ.setdefault("TF_GPU_ALLOCATOR", "cuda_malloc_async")
     corpus = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
     outside = arguments.map or []
     # Maps given by path alone export only themselves; the stock maps are the default without either option.
@@ -1698,9 +1699,9 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
         type=int,
         default=None,
         metavar="N",
-        help="export N maps at once, one process each (default: as many as the cores, "
-        "the free memory and the GPU's memory allow). "
-        "The files are the same as with 1",
+        help="export N maps at once (sharing one GPU/JAX process via worker threads when GPU is active, or "
+        "one OS process each on CPU; default: 2 concurrent maps on GPU, or as many as the cores and free "
+        "memory allow on CPU). The files are the same as with 1",
     )
     parser.add_argument(
         "--map-workers",

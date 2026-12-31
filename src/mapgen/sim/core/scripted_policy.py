@@ -34,7 +34,7 @@ from mapgen.sim.core.explosives import (
     OrdnanceAction,
     make_ordnance_action,
 )
-from mapgen.sim.core.movement import MoveAction, wrap_yaw
+from mapgen.sim.core.movement import MoveAction, _lookup_area_grid_candidates, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -662,10 +662,22 @@ def make_scripted_flat_policy(
     return _policy
 
 
-def _nearest_visible_enemy_aim(
+class _LanePolicyOverrides(NamedTuple):
+    """Per-lane ``float32[B, 1]`` overrides enabling single-pass mixed opponent execution."""
+
+    arrive_radius: jax.Array
+    cover_health_threshold: jax.Array
+    cover_suppression_threshold: jax.Array
+    max_yaw_step_deg: jax.Array
+    max_pitch_step_deg: jax.Array
+    fire_angle_deg: jax.Array
+    aim_error_deg: jax.Array
+
+
+def _nearest_visible_enemy_aim_and_pos(
     state: SimState,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Return ``(sees_enemy, aim_yaw_deg, aim_pitch_deg, enemy_dist)`` aiming eye-to-chest."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return ``(sees_enemy, aim_yaw_deg, aim_pitch_deg, enemy_dist, target_pos)`` aiming eye-to-chest."""
     agents = state.agents
     perc = state.perception
     batch_size = agents.alive.shape[0]
@@ -682,7 +694,7 @@ def _nearest_visible_enemy_aim(
     nearest_idx = jnp.argmin(jnp.where(enemy_pair, d2_aa, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
     sees_enemy = jnp.any(enemy_pair, axis=-1)
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    target_pos = agents.pos[b_idx, nearest_idx, :]
+    target_pos = agents.pos[b_idx, nearest_idx, :].astype(jnp.float32)
     target_stance = agents.stance[b_idx, nearest_idx]
     shooter_eye_z = agents.pos[..., 2] + agent_eye_heights(agents)
     target_chest_z = target_pos[..., 2] + stance_chest_heights(target_stance)
@@ -695,11 +707,20 @@ def _nearest_visible_enemy_aim(
         jnp.rad2deg(jnp.arctan2(to_enemy_xy[..., 1], to_enemy_xy[..., 0])),
         jnp.rad2deg(jnp.arctan2(to_enemy_z, enemy_dist_xy)),
         enemy_dist,
+        target_pos,
     )
 
 
+def _nearest_visible_enemy_aim(
+    state: SimState,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return ``(sees_enemy, aim_yaw_deg, aim_pitch_deg, enemy_dist)`` aiming eye-to-chest."""
+    sees_enemy, aim_yaw, aim_pitch, enemy_dist, _ = _nearest_visible_enemy_aim_and_pos(state)
+    return sees_enemy, aim_yaw, aim_pitch, enemy_dist
+
+
 def _effective_aim_error_deg(
-    base_sigma_deg: float,
+    base_sigma_deg: float | jax.Array,
     stance: jax.Array,
     horiz_speed: jax.Array,
     enemy_dist: jax.Array,
@@ -971,6 +992,30 @@ def _resolve_lane_point_area(
     """Resolve Z-weighted 3D-nearest valid nav area ``int32[B]`` reachable from ``anchor_area``."""
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
+    if tables.area_grid is not None and tables.area_grid_meta is not None:
+        cands = _lookup_area_grid_candidates(point_xyz[:, None, :2], tables.area_grid, tables.area_grid_meta)[:, 0, :]
+        num_areas = tables.num_areas.astype(jnp.int32)
+        anchor_valid = (anchor_area >= 0) & (anchor_area < num_areas)
+        anchor_cand = jnp.where(anchor_valid, anchor_area, jnp.int32(NO_INDEX))[:, None]
+        all_cands = jnp.concatenate([cands, anchor_cand], axis=-1)
+        num_areas_bk = num_areas if num_areas.ndim == 0 else num_areas[:, None]
+        cand_valid = (all_cands >= 0) & (all_cands < num_areas_bk)
+        safe_cands = jnp.clip(all_cands, 0, area_cap - 1)
+        b_idx_1d = jnp.arange(batch_size, dtype=jnp.int32)
+        cand_centers = centers[b_idx_1d[:, None], safe_cands, :] if centers.ndim == 3 else centers[safe_cands, :]
+        diff = point_xyz[:, None, :] - cand_centers
+        zw = jnp.float32(_Z_DISTANCE_WEIGHT)
+        d2 = (diff[..., 0] ** 2 + diff[..., 1] ** 2 + (zw * diff[..., 2]) ** 2).astype(jnp.float32)
+        safe_anchor = jnp.clip(anchor_area.astype(jnp.int32), 0, area_cap - 1)
+        if tables.walk_dist.ndim == 3:
+            cand_wd = tables.walk_dist[b_idx_1d[:, None], safe_anchor[:, None], safe_cands]
+        else:
+            cand_wd = tables.walk_dist[safe_anchor[:, None], safe_cands]
+        cand_reach = cand_valid & jnp.isfinite(cand_wd)
+        best_k = _pick_masked_argmin(d2, cand_reach, cand_valid)
+        chosen = jnp.take_along_axis(all_cands, best_k[:, None], axis=-1)[:, 0]
+        return jnp.where(jnp.any(cand_valid, axis=-1), chosen, jnp.int32(0)).astype(jnp.int32)
+
     area_valid = valid_mask(tables.num_areas.astype(jnp.int32), area_cap)
     valid_b = area_valid if area_valid.ndim == 2 else jnp.broadcast_to(area_valid[None, :], (batch_size, area_cap))
     d2 = _weighted_d2_3d(centers, point_xyz) if centers.ndim == 3 else _weighted_d2_3d(centers[None, :, :], point_xyz)
@@ -992,6 +1037,30 @@ def _resolve_agent_point_area(
     """Resolve Z-weighted 3D-nearest valid nav area ``int32[B, A]`` reachable from ``cur_area``."""
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
+    if tables.area_grid is not None and tables.area_grid_meta is not None:
+        cands = _lookup_area_grid_candidates(point_xyz[..., :2], tables.area_grid, tables.area_grid_meta)
+        num_areas = tables.num_areas.astype(jnp.int32)
+        num_areas_ba = num_areas if num_areas.ndim == 0 else num_areas[:, None]
+        cur_valid = (cur_area >= 0) & (cur_area < num_areas_ba)
+        cur_cand = jnp.where(cur_valid, cur_area, jnp.int32(NO_INDEX))[..., None]
+        all_cands = jnp.concatenate([cands, cur_cand], axis=-1)
+        num_areas_bak = num_areas if num_areas.ndim == 0 else num_areas[:, None, None]
+        cand_valid = (all_cands >= 0) & (all_cands < num_areas_bak)
+        safe_cands = jnp.clip(all_cands, 0, area_cap - 1)
+        cand_centers = centers[b_idx[:, :, None], safe_cands, :] if centers.ndim == 3 else centers[safe_cands, :]
+        diff = point_xyz[:, :, None, :] - cand_centers
+        zw = jnp.float32(_Z_DISTANCE_WEIGHT)
+        d2 = (diff[..., 0] ** 2 + diff[..., 1] ** 2 + (zw * diff[..., 2]) ** 2).astype(jnp.float32)
+        safe_cur = jnp.clip(cur_area.astype(jnp.int32), 0, area_cap - 1)
+        if tables.walk_dist.ndim == 3:
+            cand_wd = tables.walk_dist[b_idx[:, :, None], safe_cur[..., None], safe_cands]
+        else:
+            cand_wd = tables.walk_dist[safe_cur[..., None], safe_cands]
+        cand_reach = cand_valid & jnp.isfinite(cand_wd)
+        best_k = _pick_masked_argmin(d2, cand_reach, cand_valid)
+        chosen = jnp.take_along_axis(all_cands, best_k[..., None], axis=-1)[..., 0]
+        return jnp.where(jnp.any(cand_valid, axis=-1), chosen, jnp.int32(0)).astype(jnp.int32)
+
     area_valid = valid_mask(tables.num_areas.astype(jnp.int32), area_cap)
     if centers.ndim == 3:
         d2 = _weighted_d2_3d(centers[:, None, :, :], point_xyz)
@@ -1191,6 +1260,62 @@ def _defender_anchor_spread_goals(
     return anchor_area, anchor_xyz, eff_spread
 
 
+def _resolve_patrol_waypoints_for_lanes(
+    tables: SimStaticTables,
+    cfg: ScriptedPolicyParams,
+    *,
+    obj_xyz: jax.Array,
+    obj_goal_area: jax.Array,
+    att_spawn_xyz: jax.Array,
+    stage_idx: jax.Array | None,
+    batch_size: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Compute per-lane patrol waypoints, indexing loop-invariant stage tables when unbatched."""
+    zones = tables.objective_zones if tables.objective_zones is not None else cfg.objective_zones
+    spawns = tables.spawn_zones if tables.spawn_zones is not None else cfg.spawn_zones
+    if (
+        zones is not None
+        and spawns is not None
+        and cfg.objective_areas is not None
+        and stage_idx is not None
+        and zones.ndim == 2
+        and spawns.ndim == 3
+        and cfg.objective_areas.ndim == 1
+        and tables.area_centers.ndim == 2
+        and tables.walk_dist.ndim == 2
+        and int(zones.shape[0]) > 0
+        and int(spawns.shape[0]) > 0
+        and int(cfg.objective_areas.shape[0]) == int(zones.shape[0])
+    ):
+        num_stages = int(zones.shape[0])
+        stage_spawn_ids = jnp.clip(jnp.arange(num_stages, dtype=jnp.int32), 0, int(spawns.shape[0]) - 1)
+        stage_obj_xyz = zones[:, :3].astype(jnp.float32)
+        stage_att_xyz = spawns[stage_spawn_ids, 0, :3].astype(jnp.float32)
+        stage_obj_areas = cfg.objective_areas.astype(jnp.int32)
+        stage_att_areas = _resolve_lane_point_area(stage_att_xyz, stage_obj_areas, tables, num_stages)
+        stage_wp_areas, stage_wp_xyz, stage_has_route = _patrol_waypoints(
+            tables,
+            obj_area=stage_obj_areas,
+            att_spawn_area=stage_att_areas,
+            obj_xyz=stage_obj_xyz,
+            att_spawn_xyz=stage_att_xyz,
+            batch_size=num_stages,
+        )
+        safe_stage = jnp.clip(stage_idx.astype(jnp.int32), 0, num_stages - 1)
+        return stage_wp_areas[safe_stage], stage_wp_xyz[safe_stage], stage_has_route[safe_stage]
+
+    lane_obj_area = obj_goal_area[:, 0]
+    att_spawn_area = _resolve_lane_point_area(att_spawn_xyz, lane_obj_area, tables, batch_size)
+    return _patrol_waypoints(
+        tables,
+        obj_area=lane_obj_area,
+        att_spawn_area=att_spawn_area,
+        obj_xyz=obj_xyz,
+        att_spawn_xyz=att_spawn_xyz,
+        batch_size=batch_size,
+    )
+
+
 def _select_defender_patrol_goal(
     state: SimState,
     tables: SimStaticTables,
@@ -1207,6 +1332,7 @@ def _select_defender_patrol_goal(
     enemy_pos: jax.Array,
     attacking_team: int,
     stage_idx: jax.Array | None,
+    arrive_radius: float | jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Select ``(goal_area, goal_xyz, has_goal, use_patrol_hold, use_anchor_spread)`` for all agents."""
     agents = state.agents
@@ -1228,10 +1354,9 @@ def _select_defender_patrol_goal(
     is_patrol_def = patrol_enabled & is_def & (def_rank >= anchor_count)
 
     # Rally patrol defenders back to the objective whenever it is being captured or contested.
+    eff_arrive_r = jnp.asarray(cfg.arrive_radius if arrive_radius is None else arrive_radius, dtype=jnp.float32)
     att_dist_obj = jnp.linalg.norm(obj_xyz[:, None, :] - agents.pos.astype(jnp.float32), axis=-1)
-    att_on_obj = (
-        live & is_att & has_obj_bc & (att_dist_obj <= jnp.float32(cfg.arrive_radius * _PATROL_CONTEST_RADIUS_MULT))
-    )
+    att_on_obj = live & is_att & has_obj_bc & (att_dist_obj <= eff_arrive_r * jnp.float32(_PATROL_CONTEST_RADIUS_MULT))
     obj_contested = (
         (state.objectives.capture_progress > jnp.float32(0.0))
         | state.objectives.counterattack
@@ -1241,14 +1366,13 @@ def _select_defender_patrol_goal(
 
     # Staggered forward patrol waypoints between the active objective and attacker spawn.
     att_spawn_xyz, has_att_spawn = _stage_attacker_spawn_xyz(stage_idx, tables, cfg, batch_size)
-    lane_obj_area = obj_goal_area[:, 0]
-    att_spawn_area = _resolve_lane_point_area(att_spawn_xyz, lane_obj_area, tables, batch_size)
-    wp_areas, wp_xyz, has_patrol_route = _patrol_waypoints(
+    wp_areas, wp_xyz, has_patrol_route = _resolve_patrol_waypoints_for_lanes(
         tables,
-        obj_area=lane_obj_area,
-        att_spawn_area=att_spawn_area,
+        cfg,
         obj_xyz=obj_xyz,
+        obj_goal_area=obj_goal_area,
         att_spawn_xyz=att_spawn_xyz,
+        stage_idx=stage_idx,
         batch_size=batch_size,
     )
     period = jnp.maximum(jnp.asarray(cfg.defender_patrol_period_ticks, dtype=jnp.int32), jnp.int32(3))
@@ -1426,6 +1550,7 @@ def _nav_goal_direction(
     enemy_pos: jax.Array,
     attacking_team: int,
     stage_idx: jax.Array | None = None,
+    arrive_radius: float | jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Return ``(to_goal_unit_xy, need_advance, want_jump)`` via ``tables.walk_next``.
 
@@ -1471,6 +1596,7 @@ def _nav_goal_direction(
         enemy_pos=enemy_pos,
         attacking_team=attacking_team,
         stage_idx=stage_idx,
+        arrive_radius=arrive_radius,
     )
     goal_xy = goal_xyz[..., :2]
     nav_target_xy, hop_z, has_hop_for_jump, goal_area_z = _resolve_nav_hop_target(
@@ -1491,14 +1617,15 @@ def _nav_goal_direction(
     to_cache_dir, dist_to_obj = _normalize_xy(obj_xy - pos_xy)
     _, dist_to_goal = _normalize_xy(goal_xy - pos_xy)
     is_att = agents.team == attacking_team
+    eff_arrive_r = jnp.asarray(cfg.arrive_radius if arrive_radius is None else arrive_radius, dtype=jnp.float32)
     def_hold_r = jnp.where(
         use_patrol_hold,
         jnp.float32(_PATROL_HOLD_RADIUS),
-        jnp.float32(cfg.arrive_radius),
+        eff_arrive_r,
     )
     hold_r = jnp.where(
         is_att,
-        jnp.where(is_cache_bc, jnp.float32(_CACHE_HOLD_RADIUS), jnp.float32(cfg.arrive_radius * 0.5)),
+        jnp.where(is_cache_bc, jnp.float32(_CACHE_HOLD_RADIUS), eff_arrive_r * jnp.float32(0.5)),
         def_hold_r,
     )
     # Step back slightly when an attacker starts inside the C4 blast margin of a cache.
@@ -1584,7 +1711,33 @@ def _scripted_gear_toggles(
     return jnp.zeros((batch_size, num_agents, 3), dtype=jnp.bool_)
 
 
-def scripted_sim_action(
+def _resolve_lane_policy_scalars(
+    cfg: ScriptedPolicyParams,
+    lane_overrides: _LanePolicyOverrides | None,
+) -> tuple[float | jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, float | jax.Array]:
+    """Resolve scalar or per-lane ``[B, 1]`` policy thresholds for ``_scripted_sim_action_impl``."""
+    if lane_overrides is None:
+        return (
+            cfg.arrive_radius,
+            jnp.float32(cfg.cover_health_threshold * 100.0),
+            jnp.float32(cfg.cover_suppression_threshold * 100.0),
+            jnp.float32(cfg.max_yaw_step_deg),
+            jnp.float32(cfg.max_pitch_step_deg),
+            jnp.float32(cfg.fire_angle_deg),
+            cfg.aim_error_deg,
+        )
+    return (
+        lane_overrides.arrive_radius,
+        lane_overrides.cover_health_threshold * jnp.float32(100.0),
+        lane_overrides.cover_suppression_threshold * jnp.float32(100.0),
+        lane_overrides.max_yaw_step_deg,
+        lane_overrides.max_pitch_step_deg,
+        lane_overrides.fire_angle_deg,
+        lane_overrides.aim_error_deg,
+    )
+
+
+def _scripted_sim_action_impl(
     key: PRNGKey,
     state: SimState,
     tables: SimStaticTables,
@@ -1592,14 +1745,8 @@ def scripted_sim_action(
     *,
     rules: ObjectiveRules | None = None,
     params: ScriptedPolicyParams | None = None,
+    lane_overrides: _LanePolicyOverrides | None = None,
 ) -> SimAction:
-    """State-aware pure-JAX tactical action selector using LOS, nav hops, and objectives.
-
-    Uses ``state.perception.sight_matrix`` to aim at and engage the nearest visible enemy,
-    ``tables.walk_next`` to step along real shortest-path nav hops toward the active stage
-    objective, C4 throws/detonations to destroy active weapon caches, and suppression cues
-    to crouch, lean, and reload under fire.
-    """
     cfg = default_scripted_params(tables, rules) if params is None else params
     agents = state.agents
     perc = state.perception
@@ -1607,10 +1754,12 @@ def scripted_sim_action(
     live = agents.alive & agents.active_mask
     att_team = TEAM_SECURITY if rules is None else rules.attacking_team
     gear_toggles = _scripted_gear_toggles(state, live, is_night_map=config.is_night_map)
+    arrive_r, cover_hp, cover_sup, max_yaw, max_pitch, fire_ang, aim_err_base = _resolve_lane_policy_scalars(
+        cfg, lane_overrides
+    )
 
     obj_xyz, has_obj, is_cache = _stage_objective_xyz_and_cache(state.objectives.stage, tables, cfg, batch_size)
-    sees_enemy, aim_yaw_enemy, aim_pitch_enemy, enemy_dist = _nearest_visible_enemy_aim(state)
-    enemy_pos = _nearest_visible_enemy_pos(state)
+    sees_enemy, aim_yaw_enemy, aim_pitch_enemy, enemy_dist, enemy_pos = _nearest_visible_enemy_aim_and_pos(state)
     to_goal_dir, need_advance, want_jump = _nav_goal_direction(
         state,
         tables,
@@ -1624,6 +1773,7 @@ def scripted_sim_action(
         enemy_pos=enemy_pos,
         attacking_team=att_team,
         stage_idx=state.objectives.stage,
+        arrive_radius=arrive_r,
     )
     avoid_dir = _ray_wall_avoid_dir(perc.ray_ring, agents.yaw)
     blended_dir, _ = _normalize_xy(to_goal_dir + jnp.float32(_WALL_AVOID_WEIGHT) * avoid_dir)
@@ -1653,17 +1803,13 @@ def scripted_sim_action(
     reloading = agents.weapon.reload_kind > 0
     has_clip = agents.weapon.ammo_in_clip > 0
     has_res = agents.weapon.ammo_reserve > 0
-    want_cover = (
-        (agents.health < jnp.float32(cfg.cover_health_threshold * 100.0))
-        | (perc.suppression > jnp.float32(cfg.cover_suppression_threshold * 100.0))
-        | reloading
-    )
+    want_cover = (agents.health < cover_hp) | (perc.suppression > cover_sup) | reloading
     move_scale = jnp.where(sees_enemy & (~want_cover), jnp.float32(0.25), jnp.float32(1.0))
     raw_move_xy = jnp.where(need_advance[..., None], steer_dir * move_scale[..., None], jnp.zeros_like(steer_dir))
     move_xy = jnp.where(live[..., None], raw_move_xy, jnp.zeros_like(raw_move_xy))
 
     k_yaw, k_pitch = jax.random.split(key)
-    aim_err_deg = _effective_aim_error_deg(cfg.aim_error_deg, agents.stance, horiz_speed, enemy_dist)
+    aim_err_deg = _effective_aim_error_deg(aim_err_base, agents.stance, horiz_speed, enemy_dist)
     yaw_noise = jax.random.normal(k_yaw, (batch_size, num_agents), dtype=jnp.float32) * aim_err_deg
     pitch_noise = jax.random.normal(k_pitch, (batch_size, num_agents), dtype=jnp.float32) * aim_err_deg
     noisy_aim_yaw = wrap_yaw(aim_yaw_enemy + yaw_noise)
@@ -1672,18 +1818,10 @@ def scripted_sim_action(
     move_yaw = jnp.rad2deg(jnp.arctan2(steer_dir[..., 1], steer_dir[..., 0]))
     yaw_err = wrap_yaw(jnp.where(sees_enemy, noisy_aim_yaw, move_yaw) - agents.yaw)
     pitch_err = jnp.where(sees_enemy, noisy_aim_pitch, jnp.float32(0.0)) - agents.pitch
-    yaw_delta = jnp.where(
-        live,
-        jnp.clip(yaw_err, jnp.float32(-cfg.max_yaw_step_deg), jnp.float32(cfg.max_yaw_step_deg)),
-        jnp.float32(0.0),
-    )
-    pitch_delta = jnp.where(
-        live,
-        jnp.clip(pitch_err, jnp.float32(-cfg.max_pitch_step_deg), jnp.float32(cfg.max_pitch_step_deg)),
-        jnp.float32(0.0),
-    )
+    yaw_delta = jnp.where(live, jnp.clip(yaw_err, -max_yaw, max_yaw), jnp.float32(0.0))
+    pitch_delta = jnp.where(live, jnp.clip(pitch_err, -max_pitch, max_pitch), jnp.float32(0.0))
 
-    on_target = jnp.abs(yaw_err) <= jnp.float32(cfg.fire_angle_deg)
+    on_target = jnp.abs(yaw_err) <= fire_ang
     teammate_in_lof = _teammate_in_line_of_fire(agents, enemy_pos, tables)
     fire_cmd = live & sees_enemy & on_target & (~teammate_in_lof) & has_clip & (~reloading) & (perc.blind_ticks <= 0)
     reload_cmd = (
@@ -1712,6 +1850,25 @@ def scripted_sim_action(
         ordnance=ordnance,
         gear_toggles=gear_toggles,
     )
+
+
+def scripted_sim_action(
+    key: PRNGKey,
+    state: SimState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    rules: ObjectiveRules | None = None,
+    params: ScriptedPolicyParams | None = None,
+) -> SimAction:
+    """State-aware pure-JAX tactical action selector using LOS, nav hops, and objectives.
+
+    Uses ``state.perception.sight_matrix`` to aim at and engage the nearest visible enemy,
+    ``tables.walk_next`` to step along real shortest-path nav hops toward the active stage
+    objective, C4 throws/detonations to destroy active weapon caches, and suppression cues
+    to crouch, lean, and reload under fire.
+    """
+    return _scripted_sim_action_impl(key, state, tables, config, rules=rules, params=params)
 
 
 def _quadratic_pitch_roots(
@@ -1998,6 +2155,20 @@ def make_opponent_mix_npc_policy(
         cum_list.append(running)
     cum_probs = tuple(cum_list)
 
+    ref = policy_tuple[0]
+    can_fuse = len(policy_tuple) > 1 and all(
+        p.objective_zones is None
+        and p.spawn_zones is None
+        and p.attacking_team_code is None
+        and p.objective_areas is None
+        and p.defender_patrol_enabled == ref.defender_patrol_enabled
+        and p.defender_anchor_frac == ref.defender_anchor_frac
+        and p.defender_anchor_spread_radius == ref.defender_anchor_spread_radius
+        and p.defender_patrol_period_ticks == ref.defender_patrol_period_ticks
+        and p.defender_investigate_ticks == ref.defender_investigate_ticks
+        for p in policy_tuple
+    )
+
     def opponent_mix_npc_policy(
         key: PRNGKey,
         state: SimState,
@@ -2022,6 +2193,40 @@ def make_opponent_mix_npc_policy(
         lane_choice = jnp.zeros((batch_size,), dtype=jnp.int32)
         for idx in range(len(cum_probs) - 1):
             lane_choice = jnp.where(lane_frac >= jnp.float32(cum_probs[idx]), jnp.int32(idx + 1), lane_choice)
+
+        if can_fuse:
+            overrides = _LanePolicyOverrides(
+                arrive_radius=jnp.asarray([p.arrive_radius for p in policy_tuple], dtype=jnp.float32)[lane_choice][
+                    :, None
+                ],
+                cover_health_threshold=jnp.asarray([p.cover_health_threshold for p in policy_tuple], dtype=jnp.float32)[
+                    lane_choice
+                ][:, None],
+                cover_suppression_threshold=jnp.asarray(
+                    [p.cover_suppression_threshold for p in policy_tuple], dtype=jnp.float32
+                )[lane_choice][:, None],
+                max_yaw_step_deg=jnp.asarray([p.max_yaw_step_deg for p in policy_tuple], dtype=jnp.float32)[
+                    lane_choice
+                ][:, None],
+                max_pitch_step_deg=jnp.asarray([p.max_pitch_step_deg for p in policy_tuple], dtype=jnp.float32)[
+                    lane_choice
+                ][:, None],
+                fire_angle_deg=jnp.asarray([p.fire_angle_deg for p in policy_tuple], dtype=jnp.float32)[lane_choice][
+                    :, None
+                ],
+                aim_error_deg=jnp.asarray([p.aim_error_deg for p in policy_tuple], dtype=jnp.float32)[lane_choice][
+                    :, None
+                ],
+            )
+            return _scripted_sim_action_impl(
+                key,
+                state,
+                tables,
+                config,
+                rules=rules,
+                params=_fill_policy_map_fields(ref, base),
+                lane_overrides=overrides,
+            )
 
         sub_keys = jax.random.split(key, len(policy_tuple))
         acc_action = scripted_sim_action(

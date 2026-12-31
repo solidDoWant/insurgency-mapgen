@@ -1039,7 +1039,8 @@ def blocked_links(
         return blocked | _through_shut_doors(sim, pairs) if exact else blocked
     finally:
         if _top_level:
-            jax.clear_caches()
+            with JAX_DEVICE_LOCK:
+                jax.clear_caches()
             trim_heap()
 
 
@@ -1662,7 +1663,8 @@ def _blocked_links_and_clear(sim: SimMap, mesh: CollisionMesh) -> frozenset[tupl
     try:
         return route_blocks(sim, mesh)
     finally:
-        jax.clear_caches()
+        with JAX_DEVICE_LOCK:
+            jax.clear_caches()
 
 
 def _cgroup_number(path: Path) -> int | None:
@@ -1790,6 +1792,8 @@ def _worker_environment(
     else:
         settings["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
         settings["XLA_PYTHON_CLIENT_MEM_FRACTION"] = f"{min(1.0, worker_bytes / device):.4f}"
+        if "TF_GPU_ALLOCATOR" not in os.environ:
+            settings["TF_GPU_ALLOCATOR"] = "cuda_malloc_async"
     saved = {key: os.environ.get(key) for key in settings}
     os.environ.update(settings)
     try:

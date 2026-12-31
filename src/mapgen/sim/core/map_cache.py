@@ -61,7 +61,7 @@ from mapgen.sim.map import (
     source_stamp_path,
 )
 
-MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 13
+MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 14
 MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
 MAPSPEC_NPZ_SUFFIX: Final[str] = ".mapspec.npz"
 MAPSPEC_META_SUFFIX: Final[str] = ".mapspec.json"

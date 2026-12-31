@@ -390,37 +390,6 @@ def _sample_grid_ceiling_and_headroom(
     return ceiling_z, headroom
 
 
-def _query_ceiling_and_headroom(
-    tables: SimStaticTables,
-    xy: jax.Array,
-    cur_z: jax.Array,
-    on_ground: jax.Array,
-    *,
-    origin_xy: jax.Array,
-    cell_size: float,
-    body_radius: float,
-) -> tuple[jax.Array, jax.Array] | None:
-    """Query ``(ceiling_z, headroom)`` when multi-floor height and clearance grids are present."""
-    if (
-        tables.hull_grid is None
-        or tables.hull_free is None
-        or tables.hull_grid.ndim < 3
-        or not bool(jnp.issubdtype(tables.hull_grid.dtype, jnp.floating))
-    ):
-        return None
-    max_rise = jnp.where(on_ground, jnp.float32(STEP_HEIGHT), jnp.float32(AIR_TOUCH_TOLERANCE))
-    return _sample_grid_ceiling_and_headroom(
-        tables.hull_grid,
-        tables.hull_free,
-        xy,
-        cur_z,
-        origin_xy=origin_xy,
-        cell_size=cell_size,
-        body_radius=body_radius,
-        max_step_up=max_rise,
-    )
-
-
 def _sample_grid_floor(
     hull_grid: jax.Array,
     xy: jax.Array,
@@ -785,6 +754,31 @@ def _pairwise_separation(
     return (soft_push + hard_push).astype(jnp.float32)
 
 
+def _lookup_area_grid_candidates(
+    xy: jax.Array,
+    area_grid: jax.Array,
+    area_grid_meta: jax.Array,
+) -> jax.Array:
+    """Gather ``int32[B, A, K]`` candidate nav area indices from ``area_grid`` at ``xy[B, A, 2]``."""
+    if area_grid.ndim == 4:
+        grid_size = int(area_grid.shape[1])
+        min_x = area_grid_meta[:, None, 0].astype(jnp.float32)
+        min_y = area_grid_meta[:, None, 1].astype(jnp.float32)
+        inv_cell = area_grid_meta[:, None, 2].astype(jnp.float32)
+        ix = jnp.clip(jnp.floor((xy[..., 0] - min_x) * inv_cell).astype(jnp.int32), 0, grid_size - 1)
+        iy = jnp.clip(jnp.floor((xy[..., 1] - min_y) * inv_cell).astype(jnp.int32), 0, grid_size - 1)
+        b_idx = jnp.arange(xy.shape[0], dtype=jnp.int32)[:, None]
+        return area_grid[b_idx, ix, iy].astype(jnp.int32)
+
+    grid_size = int(area_grid.shape[0])
+    min_x = area_grid_meta[0].astype(jnp.float32)
+    min_y = area_grid_meta[1].astype(jnp.float32)
+    inv_cell = area_grid_meta[2].astype(jnp.float32)
+    ix = jnp.clip(jnp.floor((xy[..., 0] - min_x) * inv_cell).astype(jnp.int32), 0, grid_size - 1)
+    iy = jnp.clip(jnp.floor((xy[..., 1] - min_y) * inv_cell).astype(jnp.int32), 0, grid_size - 1)
+    return area_grid[ix, iy].astype(jnp.int32)
+
+
 def _update_area_indices(
     pos: jax.Array,
     current_area: jax.Array,
@@ -793,6 +787,30 @@ def _update_area_indices(
     """Assign each agent the nearest valid nav area center inside bucketed tables."""
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
+
+    if tables.area_grid is not None and tables.area_grid_meta is not None:
+        cands = _lookup_area_grid_candidates(pos[..., :2], tables.area_grid, tables.area_grid_meta)
+        num_areas = tables.num_areas.astype(jnp.int32)
+        num_areas_ba = num_areas if num_areas.ndim == 0 else num_areas[:, None]
+        cur_valid = (current_area >= 0) & (current_area < num_areas_ba)
+        cur_cand = jnp.where(cur_valid, current_area, jnp.int32(NO_INDEX))[..., None]
+        all_cands = jnp.concatenate([cands, cur_cand], axis=-1)
+        num_areas_bak = num_areas if num_areas.ndim == 0 else num_areas[:, None, None]
+        cand_valid = (all_cands >= 0) & (all_cands < num_areas_bak)
+        safe_cands = jnp.clip(all_cands, 0, area_cap - 1)
+        if centers.ndim == 2:
+            cand_centers = centers[safe_cands]
+        else:
+            b_idx3 = jnp.arange(pos.shape[0], dtype=jnp.int32)[:, None, None]
+            cand_centers = centers[b_idx3, safe_cands]
+        diff = pos[:, :, None, :] - cand_centers
+        d2 = jnp.sum(diff * diff, axis=-1)
+        masked_d2 = jnp.where(cand_valid, d2, jnp.float32(jnp.inf))
+        best_k = jnp.argmin(masked_d2, axis=-1)
+        nearest = jnp.take_along_axis(all_cands, best_k[..., None], axis=-1)[..., 0]
+        has_any = jnp.any(cand_valid, axis=-1)
+        return jnp.where(has_any, nearest, current_area).astype(jnp.int32)
+
     area_valid = valid_mask(tables.num_areas, area_cap)
 
     if centers.ndim == 2:
@@ -1211,6 +1229,12 @@ def _integrate_substeps(
     """Run statically unrolled movement substeps with wall-slide, gravity, and fall damage."""
     h_f = jnp.float32(h)
     total_fall_dmg = jnp.zeros_like(vz)
+    has_ceil_grid = (
+        tables.hull_grid is not None
+        and tables.hull_free is not None
+        and tables.hull_grid.ndim >= 3
+        and bool(jnp.issubdtype(tables.hull_grid.dtype, jnp.floating))
+    )
     for _ in range(substeps):
         vel_xy_next = _update_ground_velocity(vel_xy, dir_scaled, wish_speed, speed_cap, on_ground, h=h)
         vel_xy = jnp.where(live[..., None], vel_xy_next, jnp.zeros_like(vel_xy))
@@ -1240,17 +1264,19 @@ def _integrate_substeps(
         fall_start_z = jnp.where(drops_off, cur_z, jnp.where(in_air, tracked_fall, fall_start_z))
 
         hit_ceiling = jnp.zeros_like(in_air)
-        ceil_info = _query_ceiling_and_headroom(
-            tables,
-            new_xy,
-            cur_z,
-            on_ground,
-            origin_xy=origin,
-            cell_size=cell_size,
-            body_radius=body_radius,
-        )
-        if ceil_info is not None:
-            ceiling_z, _ = ceil_info
+        if has_ceil_grid:
+            assert tables.hull_grid is not None
+            assert tables.hull_free is not None
+            ceiling_z, _ = _sample_grid_ceiling_and_headroom(
+                tables.hull_grid,
+                tables.hull_free,
+                new_xy,
+                cur_z,
+                origin_xy=origin,
+                cell_size=cell_size,
+                body_radius=body_radius,
+                max_step_up=jnp.where(on_ground, jnp.float32(STEP_HEIGHT), jnp.float32(AIR_TOUCH_TOLERANCE)),
+            )
             body_h = jnp.float32(STANCE_HEIGHTS[0]) if body_height is None else body_height.astype(jnp.float32)
             ceil_cap_z = ceiling_z - body_h
             hit_ceiling = in_air & jnp.isfinite(ceiling_z) & (pred_z_air > cur_z) & (pred_z_air > ceil_cap_z)
@@ -1471,6 +1497,35 @@ def _update_crawl_and_weapon_ready(
     return next_crawl_time, next_weapon_ready_timer
 
 
+def _query_headroom(
+    agents: AgentState,
+    tables: SimStaticTables,
+    *,
+    origin: jax.Array,
+    cell_size: float,
+    body_radius: float,
+) -> jax.Array | None:
+    """Query ceiling headroom when multi-floor height and clearance grids are present."""
+    if (
+        tables.hull_grid is None
+        or tables.hull_free is None
+        or tables.hull_grid.ndim < 3
+        or not bool(jnp.issubdtype(tables.hull_grid.dtype, jnp.floating))
+    ):
+        return None
+    _, headroom = _sample_grid_ceiling_and_headroom(
+        tables.hull_grid,
+        tables.hull_free,
+        agents.pos[..., :2].astype(jnp.float32),
+        agents.pos[..., 2].astype(jnp.float32),
+        origin_xy=origin,
+        cell_size=cell_size,
+        body_radius=body_radius,
+        max_step_up=jnp.where(agents.on_ground, jnp.float32(STEP_HEIGHT), jnp.float32(AIR_TOUCH_TOLERANCE)),
+    )
+    return headroom
+
+
 def step_movement(
     agents: AgentState,
     action: MoveAction,
@@ -1503,12 +1558,10 @@ def step_movement(
         agents, action, firing, live
     )
 
-    ceil_info = _query_ceiling_and_headroom(
+    headroom = _query_headroom(
+        agents,
         tables,
-        agents.pos[..., :2].astype(jnp.float32),
-        agents.pos[..., 2].astype(jnp.float32),
-        agents.on_ground,
-        origin_xy=origin,
+        origin=origin,
         cell_size=cell_size,
         body_radius=body_radius,
     )
@@ -1526,7 +1579,7 @@ def step_movement(
         config,
         live,
         dt_f,
-        headroom=None if ceil_info is None else ceil_info[1],
+        headroom=headroom,
     )
 
     on_ladder = live & (agents.on_ladder if ladder_mask is None else (agents.on_ladder | ladder_mask.astype(jnp.bool_)))
