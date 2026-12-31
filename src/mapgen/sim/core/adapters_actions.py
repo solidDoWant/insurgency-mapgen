@@ -9,6 +9,7 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Final, NamedTuple, Protocol
 
 import jax
@@ -55,12 +56,14 @@ from mapgen.sim.env_contract import PRNGKey
 # Action layout version written to checkpoint meta.json:
 #   1: legacy 16-dim flat / 6-dim L1
 #   2: legacy 25-dim flat (16..24 9-way ordnance) / 13-dim L1 (4..12 9-way utility_kind)
-#   3: compact 16-dim motor flat (12=deploy_ordered_utility, 13=throw_underhand) / 14-dim L1 (4..13 10-way utility_kind)
-ACTION_LAYOUT_VERSION: Final[int] = 3
+#   3: legacy 16-dim motor flat (12=deploy_ordered_utility, 13=throw_underhand, 14=continuous switch_slot, 15=siderail)
+#   4: 19-dim motor flat (14..17 4-way categorical weapon_slot [keep, primary, secondary, knife], 18=siderail)
+ACTION_LAYOUT_VERSION: Final[int] = 4
+LEGACY_V3_ACTION_LAYOUT_VERSION: Final[int] = 3
 LEGACY_V2_ACTION_LAYOUT_VERSION: Final[int] = 2
 LEGACY_ACTION_LAYOUT_VERSION: Final[int] = 1
 
-# Flat action vector width (compact purely-motor L0 action space):
+# Flat action vector width (compact purely-motor L0 action space, layout v4):
 #   0: move_x                  [-1, 1] -> lateral/forward input x
 #   1: move_y                  [-1, 1] -> lateral/forward input y
 #   2: yaw_delta               [-1, 1] -> scaled by MAX_YAW_DELTA_DEG
@@ -70,22 +73,27 @@ LEGACY_ACTION_LAYOUT_VERSION: Final[int] = 1
 #   6: sprint                  > 0.0 -> True
 #   7: jump                    > 0.0 -> True
 #   8: slide                   > 0.0 -> True
-#   9: fire                    > 0.0 -> True
+#   9: fire                    > 0.0 -> True (fires gun or swings knife when holding slot 2)
 #  10: reload                  > 0.0 -> True
 #  11: sights_up               > 0.0 -> True
 #  12: deploy_ordered_utility  > 0.0 -> True (gated on L1 directive.utility_kind != ORD_NONE; hold-to-cook grenades)
 #  13: throw_underhand         > 0.0 -> True (underhand lob vs overhand throw)
-#  14: switch_slot             < -1/3 slot 0 (primary), > 1/3 slot 1 (secondary), else -1 (keep)
-#  15: siderail_on             > 0.0 -> True (shared flashlight/laser siderail toggle; gated by has_light/has_laser)
+#  14..17: weapon_slot         4-way categorical [0=keep (-1), 1=primary (0), 2=secondary (1), 3=knife (2)]
+#  18: siderail_on             > 0.0 -> True (shared flashlight/laser siderail toggle; gated by has_light/has_laser)
 FLAT_DEPLOY_UTILITY_IDX: Final = 12
 FLAT_THROW_UNDERHAND_IDX: Final = 13
-FLAT_ACTION_DIM: Final = 16
+FLAT_WEAPON_SLOT_SLICE: Final[tuple[int, int]] = (14, 18)
+NUM_WEAPON_SLOT_CHOICES: Final[int] = 4
+FLAT_SIDERAIL_IDX: Final = 18
+FLAT_ACTION_DIM: Final = 19
+LEGACY_V3_FLAT_ACTION_DIM: Final = 16
 LEGACY_FLAT_ACTION_DIM: Final = 16
-LEGACY_V2_FLAT_ACTION_DIM: Final = 16 + NUM_ORD_KINDS
+LEGACY_V2_FLAT_ACTION_DIM: Final = LEGACY_FLAT_ACTION_DIM + NUM_ORD_KINDS
+LEGACY_V3_PICKUP_ACTION_DIM: Final = LEGACY_V3_FLAT_ACTION_DIM + 1
 LEGACY_PICKUP_ACTION_DIM: Final = LEGACY_FLAT_ACTION_DIM + 1
 LEGACY_V2_PICKUP_ACTION_DIM: Final = LEGACY_V2_FLAT_ACTION_DIM + 1
 # Legacy v2 9-way ordnance slice kept for loading v2 checkpoints cleanly.
-FLAT_ORDNANCE_SLICE: Final[tuple[int, int]] = (16, 16 + NUM_ORD_KINDS)
+FLAT_ORDNANCE_SLICE: Final[tuple[int, int]] = (LEGACY_FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM)
 
 # Scaling constants for continuous view deltas and discrete action thresholds.
 MAX_YAW_DELTA_DEG: Final = 15.0
@@ -101,10 +109,10 @@ PICKUP_ACTION_DIM: Final = FLAT_ACTION_DIM + 1
 # Binary trigger indices in FLAT_ACTION_DIM that use independent Bernoulli (sigmoid) heads
 # under the hybrid_bernoulli action distribution:
 #   6: sprint, 7: jump, 8: slide, 9: fire, 10: reload, 11: sights_up,
-#  12: deploy_ordered_utility, 13: throw_underhand, 15: siderail_on.
-FLAT_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = (6, 7, 8, 9, 10, 11, 12, 13, 15)
-# L0 has no categorical heads (L1 owns utility kind selection).
-FLAT_CATEGORICAL_ACTION_SLICES: Final[tuple[tuple[int, int], ...]] = ()
+#  12: deploy_ordered_utility, 13: throw_underhand, 18: siderail_on.
+FLAT_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = (6, 7, 8, 9, 10, 11, 12, 13, 18)
+# L0 owns the discrete 4-way weapon_slot categorical head [keep, primary, secondary, knife].
+FLAT_CATEGORICAL_ACTION_SLICES: Final[tuple[tuple[int, int], ...]] = (FLAT_WEAPON_SLOT_SLICE,)
 
 
 def decode_flat_ordnance_kind(flat_action: jax.Array) -> jax.Array:
@@ -125,6 +133,52 @@ def decode_flat_ordnance_kind(flat_action: jax.Array) -> jax.Array:
         jnp.int8(ORD_FRAG),
         jnp.int8(ORD_NONE),
     ).astype(jnp.int8)
+
+
+def flat_action_dim_for_layout(action_layout_version: int) -> int:
+    """Return the flat motor action width (16 for v1/v3, 25 for v2, 19 for v4+) for ``action_layout_version``."""
+    if action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
+        return LEGACY_V2_FLAT_ACTION_DIM
+    if action_layout_version <= LEGACY_V3_ACTION_LAYOUT_VERSION:
+        return LEGACY_V3_FLAT_ACTION_DIM
+    return FLAT_ACTION_DIM
+
+
+def action_layout_version_from_meta(
+    meta: Mapping[str, Any] | None,
+    *,
+    obs_layout_version: int | None = None,
+) -> int:
+    """Infer ``action_layout_version`` from checkpoint metadata (or legacy ``action_dim``/``obs_layout_version``)."""
+    if not isinstance(meta, Mapping):
+        return ACTION_LAYOUT_VERSION
+    extra_meta = meta.get("extra_meta")
+    raw_act_ver = extra_meta.get("action_layout_version") if isinstance(extra_meta, Mapping) else None
+    if isinstance(raw_act_ver, int) and not isinstance(raw_act_ver, bool):
+        return raw_act_ver
+    act_dim = int(meta.get("action_dim", FLAT_ACTION_DIM))
+    if act_dim in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM, 13):
+        return LEGACY_V2_ACTION_LAYOUT_VERSION
+    if obs_layout_version == 5:
+        return LEGACY_ACTION_LAYOUT_VERSION
+    if act_dim in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
+        return LEGACY_V3_ACTION_LAYOUT_VERSION
+    return ACTION_LAYOUT_VERSION
+
+
+def slice_flat_action_for_layout(
+    raw_action: jax.Array,
+    *,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
+) -> jax.Array:
+    """Slice ``raw_action[..., :flat_dim]`` strictly according to ``action_layout_version``."""
+    flat_dim = flat_action_dim_for_layout(action_layout_version)
+    if int(raw_action.shape[-1]) < flat_dim:
+        raise ValueError(
+            f"Expected action width >= {flat_dim} for action_layout_version={action_layout_version}, "
+            f"got {raw_action.shape}"
+        )
+    return raw_action[..., :flat_dim]
 
 
 def flat_binary_action_indices(action_dim: int = FLAT_ACTION_DIM) -> tuple[int, ...]:
@@ -270,11 +324,37 @@ def _decode_legacy_ordnance_kind(act: jax.Array, *, action_layout_version: int) 
         act[..., 12] > jnp.float32(_THROW_THRESHOLD), jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)
     ).astype(jnp.int8)
     if int(act.shape[-1]) >= LEGACY_V2_FLAT_ACTION_DIM and action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
-        ord_slice = act[..., FLAT_ACTION_DIM:LEGACY_V2_FLAT_ACTION_DIM]
+        ord_slice = act[..., LEGACY_FLAT_ACTION_DIM:LEGACY_V2_FLAT_ACTION_DIM]
         has_cat = jnp.max(ord_slice, axis=-1) > jnp.min(ord_slice, axis=-1)
         cat_kind = jnp.argmax(ord_slice, axis=-1).astype(jnp.int8)
         return jnp.where(has_cat, cat_kind, legacy_frag).astype(jnp.int8)
     return legacy_frag
+
+
+def _decode_flat_weapon_slot_and_siderail(
+    act: jax.Array,
+    *,
+    action_layout_version: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Decode ``(switch_slot[...], siderail_on[...])`` for v4 (4-way discrete slot) or legacy v1/v2/v3."""
+    is_v4 = action_layout_version >= ACTION_LAYOUT_VERSION and int(act.shape[-1]) == FLAT_ACTION_DIM
+    if is_v4:
+        start, end = FLAT_WEAPON_SLOT_SLICE
+        slot_slice = act[..., start:end]
+        has_cat = jnp.max(slot_slice, axis=-1) > jnp.min(slot_slice, axis=-1)
+        cat_choice = jnp.argmax(slot_slice, axis=-1).astype(jnp.int8)
+        # 0 -> -1 (keep/NO_INDEX), 1 -> 0 (primary), 2 -> 1 (secondary), 3 -> 2 (knife)
+        switch_slot = jnp.where(has_cat, cat_choice - jnp.int8(1), jnp.int8(NO_INDEX)).astype(jnp.int8)
+        siderail_on = act[..., FLAT_SIDERAIL_IDX] > jnp.float32(0.0)
+        return switch_slot, siderail_on
+    switch_raw = act[..., 14]
+    switch_slot = jnp.where(
+        switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
+        jnp.int8(0),
+        jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
+    ).astype(jnp.int8)
+    siderail_on = act[..., 15] > jnp.float32(0.0)
+    return switch_slot, siderail_on
 
 
 def _resolve_flat_ordnance_fields(
@@ -289,8 +369,10 @@ def _resolve_flat_ordnance_fields(
     detonate_c4: jax.Array | None,
     action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> OrdnanceAction:
-    """Decode ordnance channels for v3 (deploy/underhand) or legacy v2/v1 (9-way/frag + slot-13 C4 detonate)."""
-    is_legacy = action_layout_version < ACTION_LAYOUT_VERSION or int(act.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM
+    """Decode ordnance channels for v3/v4 (deploy/underhand) or legacy v2/v1 (9-way/frag + slot-13 C4 detonate)."""
+    is_legacy = (
+        action_layout_version < LEGACY_V3_ACTION_LAYOUT_VERSION or int(act.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM
+    )
     if is_legacy:
         eff_ver = (
             LEGACY_V2_ACTION_LAYOUT_VERSION
@@ -385,9 +467,19 @@ def decode_flat_action(
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
 
     act = jnp.clip(jnp.asarray(flat_action, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
-    if act.ndim != 2 or act.shape[0] != batch_size or act.shape[1] not in (FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM):
+    if (
+        act.ndim != 2
+        or act.shape[0] != batch_size
+        or act.shape[1]
+        not in (
+            FLAT_ACTION_DIM,
+            LEGACY_V3_FLAT_ACTION_DIM,
+            LEGACY_V2_FLAT_ACTION_DIM,
+        )
+    ):
         raise ValueError(
-            f"Expected flat_action shape {(batch_size, FLAT_ACTION_DIM)} or {(batch_size, LEGACY_V2_FLAT_ACTION_DIM)}, "
+            f"Expected flat_action shape {(batch_size, FLAT_ACTION_DIM)}, "
+            f"{(batch_size, LEGACY_V3_FLAT_ACTION_DIM)}, or {(batch_size, LEGACY_V2_FLAT_ACTION_DIM)}, "
             f"got {act.shape}"
         )
 
@@ -432,13 +524,7 @@ def decode_flat_action(
         detonate_c4=detonate_c4,
         action_layout_version=action_layout_version,
     )
-    switch_raw = act[:, 14]
-    switch_one = jnp.where(
-        switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
-        jnp.int8(0),
-        jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
-    )
-    siderail_one = act[:, 15] > jnp.float32(0.0)
+    switch_one, siderail_one = _decode_flat_weapon_slot_and_siderail(act, action_layout_version=action_layout_version)
 
     base_move = idle_move_action(batch_size, num_agents)
     move = MoveAction(
@@ -483,10 +569,14 @@ def decode_per_agent_flat_actions(
 ) -> SimAction:
     """Decode ``float32[B, A, FLAT_ACTION_DIM]`` (or legacy v2 25-dim) into a batched multi-agent :class:`SimAction`."""
     act = jnp.clip(jnp.asarray(flat_actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
-    if act.ndim != 3 or act.shape[-1] not in (FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM):
+    if act.ndim != 3 or act.shape[-1] not in (
+        FLAT_ACTION_DIM,
+        LEGACY_V3_FLAT_ACTION_DIM,
+        LEGACY_V2_FLAT_ACTION_DIM,
+    ):
         raise ValueError(
-            f"Expected flat_actions shape (B, A, {FLAT_ACTION_DIM}) or (B, A, {LEGACY_V2_FLAT_ACTION_DIM}), "
-            f"got {act.shape}"
+            f"Expected flat_actions shape (B, A, {FLAT_ACTION_DIM}), (B, A, {LEGACY_V3_FLAT_ACTION_DIM}), "
+            f"or (B, A, {LEGACY_V2_FLAT_ACTION_DIM}), got {act.shape}"
         )
     batch_size, num_agents, _ = act.shape
     stance_raw = act[..., 4]
@@ -505,12 +595,7 @@ def decode_per_agent_flat_actions(
         jnp.int8(-1),
         jnp.where(lean_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(0)),
     )
-    switch_raw = act[..., 14]
-    switch_slot = jnp.where(
-        switch_raw < jnp.float32(-_TERNARY_THRESHOLD),
-        jnp.int8(0),
-        jnp.where(switch_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(NO_INDEX)),
-    )
+    switch_slot, siderail_on = _decode_flat_weapon_slot_and_siderail(act, action_layout_version=action_layout_version)
     move = MoveAction(
         move_xy=act[..., 0:2],
         yaw_delta=act[..., 2] * jnp.float32(MAX_YAW_DELTA_DEG),
@@ -528,7 +613,9 @@ def decode_per_agent_flat_actions(
         sights_up=act[..., 11] > jnp.float32(0.0),
         aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
     )
-    is_legacy = action_layout_version < ACTION_LAYOUT_VERSION or int(act.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM
+    is_legacy = (
+        action_layout_version < LEGACY_V3_ACTION_LAYOUT_VERSION or int(act.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM
+    )
     if is_legacy:
         eff_ver = (
             LEGACY_V2_ACTION_LAYOUT_VERSION
@@ -570,7 +657,6 @@ def decode_per_agent_flat_actions(
             immediate_throw=immediate_ba,
         )
     if gear_toggles is None:
-        siderail_on = act[..., 15] > jnp.float32(0.0)
         resolved_gear: jax.Array | None = (
             jnp.zeros((batch_size, num_agents, GEAR_TOGGLE_DIM), dtype=jnp.bool_)
             .at[..., 0]
@@ -581,6 +667,54 @@ def decode_per_agent_flat_actions(
     else:
         resolved_gear = gear_toggles
     return SimAction(move=move, combat=combat, ordnance=ordnance, gear_toggles=resolved_gear)
+
+
+def decode_flat_action_for_layout(
+    raw_action: jax.Array,
+    batch_size: int,
+    num_agents: int,
+    controlled_agent: int = 0,
+    *,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
+    controlled_mask: jax.Array | None = None,
+    yaw_deg: jax.Array | None = None,
+    pitch_deg: jax.Array | None = None,
+    ordered_utility_kind: jax.Array | None = None,
+    detonate_c4: jax.Array | None = None,
+) -> SimAction:
+    """Slice and decode ``raw_action[B, >=flat_dim]`` strictly by ``action_layout_version``."""
+    sliced = slice_flat_action_for_layout(raw_action, action_layout_version=action_layout_version)
+    return decode_flat_action(
+        sliced,
+        batch_size,
+        num_agents,
+        controlled_agent=controlled_agent,
+        controlled_mask=controlled_mask,
+        yaw_deg=yaw_deg,
+        pitch_deg=pitch_deg,
+        ordered_utility_kind=ordered_utility_kind,
+        detonate_c4=detonate_c4,
+        action_layout_version=action_layout_version,
+    )
+
+
+def decode_per_agent_flat_actions_for_layout(
+    raw_actions: jax.Array,
+    *,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
+    gear_toggles: jax.Array | None = None,
+    ordered_utility_kind: jax.Array | None = None,
+    detonate_c4: jax.Array | None = None,
+) -> SimAction:
+    """Slice and decode ``raw_actions[B, A, >=flat_dim]`` strictly by ``action_layout_version``."""
+    sliced = slice_flat_action_for_layout(raw_actions, action_layout_version=action_layout_version)
+    return decode_per_agent_flat_actions(
+        sliced,
+        gear_toggles=gear_toggles,
+        ordered_utility_kind=ordered_utility_kind,
+        detonate_c4=detonate_c4,
+        action_layout_version=action_layout_version,
+    )
 
 
 def _select_lane_mask[TreeT](mask: jax.Array, on_true: TreeT, on_false: TreeT) -> TreeT:
@@ -827,16 +961,19 @@ def _decode_step_action(
     has_gear: bool = True,
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> SimAction:
     """Validate and decode a flat policy action (with optional pickup and gear toggles) into ``SimAction``."""
     act_arr = jnp.asarray(action, dtype=jnp.float32)
     if act_arr.shape != (resolved_batch, step_action_dim):
         raise ValueError(f"Expected action shape {(resolved_batch, step_action_dim)}, got {act_arr.shape}")
-    ctrl_action = decode_flat_action(
-        act_arr[:, :FLAT_ACTION_DIM],
+    flat_dim = flat_action_dim_for_layout(action_layout_version)
+    ctrl_action = decode_flat_action_for_layout(
+        act_arr,
         resolved_batch,
         num_agents,
         controlled_agent=controlled_agent,
+        action_layout_version=action_layout_version,
         controlled_mask=active_mask,
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
@@ -850,7 +987,7 @@ def _decode_step_action(
         if active_mask is None
         else active_mask
     )
-    offset = FLAT_ACTION_DIM
+    offset = flat_dim
     if enable_pickups:
         pickup_flag = jnp.clip(act_arr[:, offset], jnp.float32(-1.0), jnp.float32(1.0)) > jnp.float32(0.0)
         pickup_mask = jnp.where(slot_mask, pickup_flag[:, None], jnp.zeros((resolved_batch, num_agents), jnp.bool_))

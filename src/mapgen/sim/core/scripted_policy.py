@@ -43,6 +43,7 @@ from mapgen.sim.core.state import (
     STANCE_STAND,
     TEAM_NONE,
     TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
     AgentState,
     SimConfig,
     SimState,
@@ -585,7 +586,8 @@ def scripted_flat_action_from_obs(
     sights_val = jnp.where(sights_up, jnp.float32(1.0), jnp.float32(-1.0))
     throw_val = jnp.full((batch_size,), -1.0, dtype=jnp.float32)
     det_val = jnp.full((batch_size,), -1.0, dtype=jnp.float32)
-    switch_val = jnp.zeros((batch_size,), dtype=jnp.float32)
+    slot_keep = jnp.ones((batch_size,), dtype=jnp.float32)
+    slot_zero = jnp.zeros((batch_size,), dtype=jnp.float32)
     light_val = jnp.full((batch_size,), -1.0, dtype=jnp.float32)
 
     return jnp.clip(
@@ -605,7 +607,10 @@ def scripted_flat_action_from_obs(
                 sights_val,
                 throw_val,
                 det_val,
-                switch_val,
+                slot_keep,
+                slot_zero,
+                slot_zero,
+                slot_zero,
                 light_val,
             ],
             axis=-1,
@@ -1167,7 +1172,11 @@ def _defender_investigation_target(
     # 1. Audible enemy gunshots.
     diff_aa = agents.pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
     dist_aa = jnp.sqrt(jnp.maximum(jnp.sum(diff_aa * diff_aa, axis=-1), jnp.float32(0.0)))
-    src_shooting = agents.alive & (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0))
+    src_shooting = (
+        agents.alive
+        & (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0))
+        & (agents.weapon.slot != jnp.int8(WEAPON_SLOT_KNIFE))
+    )
     shot_max = jnp.where(
         agents.weapon.suppressed_weapon,
         jnp.float32(_PATROL_GUNSHOT_MAX_DIST * _PATROL_GUNSHOT_SUPPRESSED_SCALE),

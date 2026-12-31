@@ -29,8 +29,8 @@ import jax.numpy as jnp
 import optax
 
 from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
     DEFAULT_DENSE_SHAPING,
-    FLAT_ACTION_DIM,
     DenseRewardShaping,
     NpcPolicyFn,
     ThrowPolicyFn,
@@ -39,9 +39,10 @@ from mapgen.sim.core.adapters import (
     _select_lane_mask,
     _validate_controlled_agent,
     compute_dense_step_shaping_per_agent,
-    decode_flat_action,
-    decode_per_agent_flat_actions,
+    decode_flat_action_for_layout,
+    decode_per_agent_flat_actions_for_layout,
     extract_commander_obs,
+    slice_flat_action_for_layout,
 )
 from mapgen.sim.core.adapters_actions import MAX_YAW_DELTA_DEG
 from mapgen.sim.core.checkpoint import (
@@ -49,7 +50,10 @@ from mapgen.sim.core.checkpoint import (
     action_dist_from_meta,
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
+    encoder_rmsnorm_silu_from_meta,
+    enemy_qk_norm_gate_from_meta,
     enemy_set_spec_from_meta,
+    mup_base_width_from_meta,
 )
 from mapgen.sim.core.explosives import (
     NUM_L1_UTILITY_CHOICES,
@@ -82,6 +86,7 @@ from mapgen.sim.core.hierarchy_directives import (
 )
 from mapgen.sim.core.hierarchy_frozen import (
     _align_lower_obs,
+    policy_action_layout_version,
     policy_hidden_dim,
     policy_obs_layout_version,
     validate_lower_policy_obs_dim,
@@ -144,6 +149,7 @@ from mapgen.sim.rl_trainer_core import (
     _reset_recurrent_state,
     _resolve_chunk_len,
     _run_ppo_epochs,
+    cast_params_for_bf16_forward,
 )
 
 # Target max L0 transitions per minibatch when auto-selecting lower_num_minibatches.
@@ -229,6 +235,9 @@ def build_lower_trainer_config(
     cat_slices = categorical_action_slices_from_meta(meta)
     obs_min_std = obs_min_std_from_meta(meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
+    use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(meta)
+    use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(meta)
+    mup_base_width = mup_base_width_from_meta(meta)
 
     return TrainerConfig(
         horizon=max(1, int(stride)),
@@ -263,6 +272,9 @@ def build_lower_trainer_config(
         enemy_set_k=enemy_set_k,
         enemy_slot_dim=enemy_slot_dim,
         enemy_set_start=enemy_set_start,
+        use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
+        use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
+        mup_base_width=mup_base_width,
     )
 
 
@@ -683,7 +695,14 @@ def _sample_lower_tick(
     enc = lower_model.encode(lower_params, normed)
     next_h, feat = lower_model.gru_step(lower_params.gru, hidden_in, enc, prev_done)
     cat_masks: tuple[jax.Array | None, ...] = (
-        (ord_mask,) if (ord_mask is not None and lower_model.categorical_action_slices) else ()
+        (ord_mask,)
+        if (
+            ord_mask is not None
+            and lower_model.categorical_action_slices
+            and (lower_model.categorical_action_slices[0][1] - lower_model.categorical_action_slices[0][0])
+            == int(ord_mask.shape[-1])
+        )
+        else ()
     )
     act, lp, raw_act = lower_model._sample_action(key, lower_params, feat, categorical_masks=cat_masks)
     val = lower_model.decode_value(lower_model._raw_value(lower_params, feat), lower_popart)
@@ -755,6 +774,7 @@ def _make_joint_level1_team_step_fn(
     lower_obs_dim: int,
     allow_pickup_pad: bool,
     lower_obs_layout_version: int = OBS_LAYOUT_VERSION,
+    lower_action_layout_version: int = ACTION_LAYOUT_VERSION,
     decision_stride: int,
     resolved_batch: int,
     active_rules: ObjectiveRules,
@@ -872,9 +892,12 @@ def _make_joint_level1_team_step_fn(
             next_lower_h = carry.lower_hidden.at[:, :n_att, :].set(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
             )
-            l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, FLAT_ACTION_DIM))
-            ctrl_action = decode_per_agent_flat_actions(
+            l0_att = slice_flat_action_for_layout(
+                l0_act_flat, action_layout_version=lower_action_layout_version
+            ).reshape((resolved_batch, n_att, -1))
+            ctrl_action = decode_per_agent_flat_actions_for_layout(
                 jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
+                action_layout_version=lower_action_layout_version,
                 ordered_utility_kind=latch_ordered_utility_kind(
                     anchored_directive.utility_kind, carry.state.agents.cooking_kind
                 ),
@@ -1040,6 +1063,7 @@ def _make_joint_level1_single_step_fn(
     lower_obs_dim: int,
     allow_pickup_pad: bool,
     lower_obs_layout_version: int = OBS_LAYOUT_VERSION,
+    lower_action_layout_version: int = ACTION_LAYOUT_VERSION,
     decision_stride: int,
     resolved_batch: int,
     active_rules: ObjectiveRules,
@@ -1151,11 +1175,12 @@ def _make_joint_level1_single_step_fn(
                 obs_layout_version=lower_obs_layout_version,
             )
             next_lower_h = carry.lower_hidden.at[:, controlled_agent, :].set(next_ctrl_h)
-            ctrl_action = decode_flat_action(
-                l0_act[:, :FLAT_ACTION_DIM],
+            ctrl_action = decode_flat_action_for_layout(
+                l0_act,
                 resolved_batch,
                 num_agents,
                 controlled_agent=controlled_agent,
+                action_layout_version=lower_action_layout_version,
                 ordered_utility_kind=latch_ordered_utility_kind(
                     anchored_directive.utility_kind, carry.state.agents.cooking_kind
                 ),
@@ -1363,6 +1388,7 @@ def _make_joint_level1_step_fn(
     lower_h_dim = policy_hidden_dim(lower_policy)
     lower_obs_dim = int(lower_policy.meta["obs_dim"])
     lower_obs_layout_version = policy_obs_layout_version(lower_policy, config.caps)
+    lower_action_layout_version = policy_action_layout_version(lower_policy, config.caps)
     meta_cfg = lower_policy.meta.get("config", {}) if isinstance(lower_policy.meta.get("config"), dict) else {}
     allow_pickup_pad = float(meta_cfg.get("pickup_order_prob", 0.0)) > 0.0
     lower_obs_norm = jax.lax.stop_gradient(lower_policy.obs_norm)
@@ -1376,6 +1402,7 @@ def _make_joint_level1_step_fn(
             lower_obs_dim=lower_obs_dim,
             allow_pickup_pad=allow_pickup_pad,
             lower_obs_layout_version=lower_obs_layout_version,
+            lower_action_layout_version=lower_action_layout_version,
             decision_stride=decision_stride,
             resolved_batch=resolved_batch,
             active_rules=active_rules,
@@ -1408,6 +1435,7 @@ def _make_joint_level1_step_fn(
         lower_obs_dim=lower_obs_dim,
         allow_pickup_pad=allow_pickup_pad,
         lower_obs_layout_version=lower_obs_layout_version,
+        lower_action_layout_version=lower_action_layout_version,
         decision_stride=decision_stride,
         resolved_batch=resolved_batch,
         active_rules=active_rules,
@@ -1448,12 +1476,20 @@ def _lower_ppo_chunk_loss(
     cfg = model.config
     h_init = jax.lax.stop_gradient(mb.hidden_init)
     ref_sg = jax.lax.stop_gradient(ref_params)
-    cat_masks: tuple[jax.Array | None, ...] = (mb.ord_mask,) if model.categorical_action_slices else ()
+    cat_masks: tuple[jax.Array | None, ...] = (
+        (mb.ord_mask,)
+        if (
+            model.categorical_action_slices
+            and (model.categorical_action_slices[0][1] - model.categorical_action_slices[0][0])
+            == int(mb.ord_mask.shape[-1])
+        )
+        else ()
+    )
     if hp.use_bf16:
         obs_in = cast_bf16(mb.obs)
-        h_in = cast_bf16(h_init)
+        h_in = h_init.astype(jnp.float32)
         lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
-            cast_bf16(p_fp32),
+            cast_params_for_bf16_forward(p_fp32),
             h_in,
             obs_in,
             mb.action,
@@ -1462,7 +1498,7 @@ def _lower_ppo_chunk_loss(
             categorical_masks=cat_masks,
         )
         _, _, _, ref_pi_raw = model.eval_sequence_with_raw(
-            cast_bf16(ref_sg),
+            cast_params_for_bf16_forward(ref_sg),
             h_in,
             obs_in,
             mb.action,

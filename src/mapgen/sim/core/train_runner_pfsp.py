@@ -34,7 +34,8 @@ from mapgen.sim.core.adapters import (
     _select_lane_mask,
     compute_dense_step_shaping,
     decode_flat_action,
-    decode_per_agent_flat_actions,
+    decode_flat_action_for_layout,
+    decode_per_agent_flat_actions_for_layout,
     extract_commander_obs,
     pickup_order_obs_dim,
 )
@@ -54,6 +55,7 @@ from mapgen.sim.core.hierarchy import (
     eval_frozen_policy_per_agent,
     eval_frozen_policy_single,
     order_following_sim_action,
+    policy_action_layout_version,
     policy_hidden_dim,
     project_l1_directive_obs,
     project_l2_order_obs,
@@ -93,11 +95,13 @@ from mapgen.sim.core.train_runner_config import (
 )
 from mapgen.sim.env_contract import (
     ArraySpec,
+    AutoResetStep,
     EnvSpec,
     PRNGKey,
     ResetFn,
     StepFn,
     StepOut,
+    _select_by_mask,
     make_step_out,
 )
 from mapgen.sim.rl_dist import hybrid_bernoulli_mode, tanh_gaussian_mode
@@ -228,7 +232,7 @@ def _eval_pfsp_opponent_actions(
         enc = model.encode(opp_params, normed)
         no_done = jnp.zeros((batch_size,), dtype=jnp.bool_)
         next_h, feat = model.gru_step(opp_params.gru, hidden_a, enc, no_done)
-        pi_raw = (feat @ opp_params.pi_w + opp_params.pi_b).astype(jnp.float32)
+        pi_raw = model._pi_raw(opp_params, feat).astype(jnp.float32)
         if model.config.action_dist == "hybrid_bernoulli":
             act = hybrid_bernoulli_mode(
                 pi_raw,
@@ -247,7 +251,7 @@ def _eval_pfsp_opponent_actions(
     obs_ab = jnp.swapaxes(obs_in, 0, 1)
     hidden_ab = jnp.swapaxes(opp_hidden, 0, 1)
     act_ab, next_h_ab = jax.vmap(_one_agent)(obs_ab, hidden_ab)
-    flat_act = jnp.swapaxes(act_ab, 0, 1)[:, :, :FLAT_ACTION_DIM].reshape((batch_size, num_agents, FLAT_ACTION_DIM))
+    flat_act = jnp.swapaxes(act_ab, 0, 1)[:, :, :FLAT_ACTION_DIM].reshape((batch_size, num_agents, -1))
     next_hidden = jnp.swapaxes(next_h_ab, 0, 1).reshape((batch_size, num_agents, hidden_dim))
     return flat_act, next_hidden
 
@@ -560,11 +564,12 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
                     suffix=dir_obs,
                     categorical_masks=(ord_mask_ctrl,),
                 )
-                tick_ctrl_action = decode_flat_action(
-                    l0_act[:, :FLAT_ACTION_DIM],
+                tick_ctrl_action = decode_flat_action_for_layout(
+                    l0_act,
                     ctx.batch_size,
                     ctx.num_agents,
                     controlled_agent=ctx.controlled_agent,
+                    action_layout_version=policy_action_layout_version(ctx.lower_policy, ctx.config.caps),
                     ordered_utility_kind=latch_ordered_utility_kind(
                         anchored_directive.utility_kind, sc.state.agents.cooking_kind
                     ),
@@ -663,13 +668,11 @@ def _wrap_pickup_metrics[StateT](
         zeros = jnp.zeros((batch_size,), dtype=jnp.float32)
         return _PickupMetricsCarry(env_state=state, ordered=zeros, completed=zeros), obs
 
-    def tracked_step(
-        key: PRNGKey,
+    def _accumulate(
         state: _PickupMetricsCarry,
-        action: jax.Array,
-        params: SimStaticTables,
-    ) -> tuple[_PickupMetricsCarry, StepOut]:
-        next_state, out = step_fn(key, state.env_state, action, params)
+        next_env_state: StateT,
+        out: StepOut,
+    ) -> _PickupMetricsCarry:
         ordered_raw = out.info.get("pickup_ordered")
         completed_raw = out.info.get("pickup_completed")
         delta_ord = (
@@ -682,12 +685,52 @@ def _wrap_pickup_metrics[StateT](
             if completed_raw is None
             else jnp.asarray(completed_raw, dtype=jnp.float32)
         )
-        next_carry = _PickupMetricsCarry(
-            env_state=next_state,
+        return _PickupMetricsCarry(
+            env_state=next_env_state,
             ordered=state.ordered + delta_ord,
             completed=state.completed + delta_comp,
         )
-        return next_carry, out
+
+    if isinstance(step_fn, AutoResetStep):
+        inner_raw_step = step_fn.raw_step_fn
+        inner_reset_fn = step_fn.reset_fn
+        inner_select = step_fn.select_state_fn
+
+        def raw_tracked_step(
+            key: PRNGKey,
+            state: _PickupMetricsCarry,
+            action: jax.Array,
+            params: SimStaticTables,
+        ) -> tuple[_PickupMetricsCarry, StepOut]:
+            next_state, out = inner_raw_step(key, state.env_state, action, params)
+            return _accumulate(state, next_state, out), out
+
+        def select_pickup_state(
+            mask: jax.Array,
+            reset_inner: Any,
+            cur_carry: _PickupMetricsCarry,
+        ) -> _PickupMetricsCarry:
+            next_inner = (
+                _select_by_mask(mask, reset_inner, cur_carry.env_state)
+                if inner_select is None
+                else inner_select(mask, reset_inner, cur_carry.env_state)
+            )
+            return _PickupMetricsCarry(
+                env_state=next_inner,
+                ordered=cur_carry.ordered,
+                completed=cur_carry.completed,
+            )
+
+        return tracked_reset, AutoResetStep(raw_tracked_step, inner_reset_fn, select_state_fn=select_pickup_state)
+
+    def tracked_step(
+        key: PRNGKey,
+        state: _PickupMetricsCarry,
+        action: jax.Array,
+        params: SimStaticTables,
+    ) -> tuple[_PickupMetricsCarry, StepOut]:
+        next_state, out = step_fn(key, state.env_state, action, params)
+        return _accumulate(state, next_state, out), out
 
     return tracked_reset, tracked_step
 
@@ -993,8 +1036,9 @@ def _eval_pfsp_defender_l1_action(
         suffix_all=dir_obs,
         categorical_masks=(ord_mask_all,),
     )
-    return decode_per_agent_flat_actions(
-        l0_flat[..., :FLAT_ACTION_DIM],
+    return decode_per_agent_flat_actions_for_layout(
+        l0_flat,
+        action_layout_version=policy_action_layout_version(lower_policy),
         ordered_utility_kind=latch_ordered_utility_kind(directive.utility_kind, state.agents.cooking_kind),
         detonate_c4=(directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
     )
@@ -1066,8 +1110,9 @@ def _eval_pfsp_defender_l2_action(
         suffix_all=dir_obs,
         categorical_masks=(ord_mask_all,),
     )
-    return decode_per_agent_flat_actions(
-        l0_flat[..., :FLAT_ACTION_DIM],
+    return decode_per_agent_flat_actions_for_layout(
+        l0_flat,
+        action_layout_version=policy_action_layout_version(l0_policy, config.caps),
         ordered_utility_kind=latch_ordered_utility_kind(directive.utility_kind, state.agents.cooking_kind),
         detonate_c4=(directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
     )
@@ -1159,7 +1204,10 @@ def make_pfsp_defender_npc_policy(
                 zeros_done,
                 categorical_masks=(ord_mask_all,),
             )
-            learned_act = decode_per_agent_flat_actions(l0_flat[..., :FLAT_ACTION_DIM])
+            learned_act = decode_per_agent_flat_actions_for_layout(
+                l0_flat,
+                action_layout_version=policy_action_layout_version(opponent_policy, config.caps),
+            )
 
         if state.gear is None:
             learned_act = learned_act._replace(gear_toggles=None)

@@ -48,21 +48,23 @@ from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK, _pallas_triton_available
 PALLAS_SCAN_BLOCK: Final[int] = 128
 # Candidate (triangle, cell) pairs processed per Pallas-Triton program.
 PALLAS_RASTER_BLOCK: Final[int] = 128
-# Coupled (H_cap, R_cap) ladder for `_sort_and_scan_gpu` so XLA/Triton compiles at most 5 binaries total.
+# Coupled (H_cap, R_cap) ladder for `_sort_and_scan_gpu` so XLA/Triton compiles at most 5 binaries total
+# while keeping peak VRAM per kernel bounded to <= 1 << 20 elements.
 _SCAN_LADDER: Final[tuple[tuple[int, int], ...]] = (
     (16384, 16384),
     (65536, 65536),
     (262144, 262144),
-    (1048576, 524288),
-    (4194304, 1048576),
+    (524288, 524288),
+    (1048576, 1048576),
 )
-# Coupled (T_cap, P_cap) ladder for `_raster_pairs_gpu` so XLA/Triton compiles at most 5 binaries total.
+# Coupled (T_cap, P_cap) ladder for `_raster_pairs_gpu` so XLA/Triton compiles at most 5 binaries total
+# while keeping peak VRAM per kernel bounded to <= 1 << 20 pairs.
 _RASTER_LADDER: Final[tuple[tuple[int, int], ...]] = (
     (4096, 16384),
     (16384, 65536),
     (65536, 262144),
-    (262144, 1048576),
-    (524288, 4194304),
+    (131072, 524288),
+    (524288, 1048576),
 )
 _MIN_DEPTHS_PAD: Final[int] = 4096
 # Power-of-four ladder for GPU `_stand_thin_walls_gpu` wall count (and touched cell count).
@@ -72,9 +74,9 @@ _MIN_FLAT_CELLS_PAD: Final[int] = 4096
 _GPU_SCAN_MIN_HITS: Final[int] = 4096
 _GPU_RASTER_MIN_PAIRS: Final[int] = 4096
 _GPU_DEPTHS_MIN_HITS: Final[int] = 4096
-# Maximum total hits / pairs per GPU batch to keep VRAM bounded.
-_MAX_BATCH_HITS: Final[int] = 1 << 22
-_MAX_GPU_RASTER_PAIRS: Final[int] = 1 << 22
+# Maximum total hits / pairs per GPU batch to keep VRAM bounded (<= 1M elements per launch).
+_MAX_BATCH_HITS: Final[int] = 1 << 20
+_MAX_GPU_RASTER_PAIRS: Final[int] = 1 << 20
 # Conservative float32 margins in the GPU rasterizer; near-edge / thin hits are refined in exact float64 on host.
 _GPU_BARY_EPS: Final[float] = 1e-5
 _GPU_THIN_EPS: Final[float] = 1e-4

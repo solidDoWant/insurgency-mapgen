@@ -36,6 +36,9 @@ from mapgen.sim.core.adapters import (
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     LEGACY_V2_FLAT_ACTION_DIM,
     LEGACY_V2_PICKUP_ACTION_DIM,
+    LEGACY_V3_ACTION_LAYOUT_VERSION,
+    LEGACY_V3_FLAT_ACTION_DIM,
+    LEGACY_V3_PICKUP_ACTION_DIM,
     PICKUP_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
     commander_obs_dim,
@@ -88,6 +91,7 @@ from mapgen.sim.core.state import (
     STANCE_PRONE,
     TEAM_INSURGENT,
     TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
     BucketCaps,
     GearToggleState,
     SimConfig,
@@ -302,7 +306,10 @@ CORE_OUTPUTS: Final = (
         "holds/cooks or deploys L1's ordered utility; leaves the hand after draw and pull",
     ),
     OutputField("throw_underhand", (), "read at the first tick of a hold, for a grenade of a model with a level 1"),
-    OutputField("switch_slot", ("weapon_place",)),
+    OutputField("weapon_slot_keep", (), "keeps the active weapon when highest in the 4-way slot head"),
+    OutputField("weapon_slot_primary", (), "selects primary weapon (already held in baseline)"),
+    OutputField("weapon_slot_secondary", ("weapon_place",)),
+    OutputField("weapon_slot_knife", ("knife",)),
     # Only with a flashlight or laser on the gun: without one, the same key takes out a launcher.
     OutputField("siderail_on", ("siderail",)),
 )
@@ -341,14 +348,14 @@ def _gun_slots(o: Observation) -> tuple[int, CarriedGun | None, CarriedGun | Non
 
     A gun alone has place 0, also a pistol. So in core it is in slot 0, as in the training. A second gun of one weapon
     slot has no place, and a launcher under a barrel is no gun of its own here. With one of them, a knife or a grenade
-    in the hands, the active slot is 0."""
+    in the hands, the active slot is 0 (layout 8 overrides it to ``KNIFE_SLOT`` when ``o.melee == "held"``)."""
     guns = {g.place: g for g in o.guns or () if not g.under_barrel and g.place >= 0}
     second = guns.get(1)
     return int(second is not None and second.held), guns.get(0), second
 
 
 # Core's slot of the melee weapon. Layout 8 has a value of its own for it.
-KNIFE_SLOT: Final = 2
+KNIFE_SLOT: Final = WEAPON_SLOT_KNIFE
 
 
 def _behind_melee(o: Observation) -> Observation:
@@ -374,7 +381,7 @@ def _report(o: Observation, name: str) -> Any:  # noqa: PLR0911
         if o.guns is None:
             return None
         active, *slots = _gun_slots(o)
-        other = slots[1 - active]
+        other = slots[0] if active == 1 else slots[1]
         if name == "active_slot":
             return active
         if name == "has_other_slot":
@@ -489,6 +496,7 @@ def _check_layout(meta: Mapping[str, object]) -> None:
     act_layout = _named(meta, "action_layout_version")
     if act_layout is not None and act_layout not in (
         ACTION_LAYOUT_VERSION,
+        LEGACY_V3_ACTION_LAYOUT_VERSION,
         LEGACY_V2_ACTION_LAYOUT_VERSION,
         LEGACY_ACTION_LAYOUT_VERSION,
     ):
@@ -580,7 +588,7 @@ def is_legacy_v5_model(model: CoreModel) -> bool:
 
 
 def model_action_layout_version(model: CoreModel) -> int:
-    """Return ``ACTION_LAYOUT_VERSION`` (3), v2 (2), or legacy v1 (1) for ``model``."""
+    """Return ``ACTION_LAYOUT_VERSION`` (4), v3 (3), v2 (2), or legacy v1 (1) for ``model``."""
     meta = model.policy.meta
     act_layout = _named(meta, "action_layout_version")
     if isinstance(act_layout, int) and not isinstance(act_layout, bool):
@@ -590,6 +598,8 @@ def model_action_layout_version(model: CoreModel) -> int:
         return LEGACY_V2_ACTION_LAYOUT_VERSION
     if _model_obs_layout_version(model) == LEGACY_OBS_LAYOUT_VERSION:
         return LEGACY_ACTION_LAYOUT_VERSION
+    if out_w in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
+        return LEGACY_V3_ACTION_LAYOUT_VERSION
     return ACTION_LAYOUT_VERSION
 
 
@@ -777,11 +787,12 @@ def _wrap_fitted_policy(
         LEGACY_V6_OBS_LAYOUT_VERSION: l0_v6,
         LEGACY_V7_OBS_LAYOUT_VERSION: l0_v7,
     }.get(obs_layout, l0_v8)
-    flat_dim = (
-        LEGACY_V2_FLAT_ACTION_DIM
-        if outputs in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM)
-        else FLAT_ACTION_DIM
-    )
+    if outputs in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM):
+        flat_dim = LEGACY_V2_FLAT_ACTION_DIM
+    elif outputs in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
+        flat_dim = LEGACY_V3_FLAT_ACTION_DIM
+    else:
+        flat_dim = FLAT_ACTION_DIM
     if level == "level0" and inputs == base_l0 + dir_dim:
         policy = _without_l1_directive(policy, dir_dim=dir_dim)
     elif level == "level0" and inputs == base_l0 + PICKUP_ORDER_OBS_DIM + dir_dim:
@@ -812,10 +823,11 @@ def _wrap_fitted_policy(
 
 def _allowed_puppet_sizes(level: str, caps: BucketCaps, *, obs_layout: int) -> dict[int, tuple[int, ...]]:
     """Return allowed ``obs_dim -> tuple[action_dim, ...]`` mapping for v8, v7, v6, or v5 layouts."""
-    flat_outs = (FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM)
-    pickup_outs = (PICKUP_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM)
+    flat_outs = (FLAT_ACTION_DIM, LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM)
+    pickup_outs = (PICKUP_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM)
     l1_outs = (
         FLAT_ACTION_DIM,
+        LEGACY_V3_FLAT_ACTION_DIM,
         LEGACY_V2_FLAT_ACTION_DIM,
         L1_ACTION_DIM,
         LEGACY_V2_L1_ACTION_DIM,
@@ -1424,6 +1436,7 @@ def _known(  # noqa: PLR0915
         enemy_yaw=enemy_yaw,
         enemy_yaw_known=enemy_yaw_known,
         enemy_weapon=enemy_weapon,
+        enemy_slot=enemy_slot,
         yaw=np.asarray([o.view[0] for o in observations], np.float32),
         # The plugin's pitch is the engine's, which grows downward.
         pitch=np.asarray([-o.view[1] for o in observations], np.float32),
@@ -1437,7 +1450,6 @@ def _known(  # noqa: PLR0915
             [0.0 if o.objective is None else o.objective.captured_fraction for o in observations], np.float32
         ),
         body=body,
-        enemy_slot=enemy_slot,
         # A round of the training ends at its last tick, so the model never saw a later time.
         tick=np.asarray([min(round(o.time / dt), last) for o in observations], np.int32),
     )
@@ -1519,6 +1531,7 @@ def _core_state(
             fire_cooldown=mine(
                 body["weapon_ready"] * READY_SECONDS, jnp.asarray(known.shooting).astype(a.weapon.fire_cooldown.dtype)
             ),
+            melee_cooldown=mine(body["weapon_ready"] * READY_SECONDS, a.weapon.melee_cooldown),
             suppressed_weapon=jnp.asarray(known.silenced),
             weapon_id=mine(known.weapon, jnp.asarray(known.enemy_weapon, a.weapon.weapon_id.dtype)),
             ammo_in_clip=mine(known.rounds, a.weapon.ammo_in_clip),
@@ -1879,6 +1892,24 @@ def _decoded(
 
 
 @partial(jax.jit, static_argnames="rows")
+def _decoded_legacy_v3(
+    actions: jax.Array,
+    rows: int,
+    ordered_utility_kind: jax.Array | None = None,
+    detonate_c4: jax.Array | None = None,
+) -> SimAction:
+    """Decode legacy v3 16-dim flat actions with exact parity (continuous switch_slot + L1-owned utility)."""
+    return decode_flat_action(
+        actions,
+        rows,
+        2,
+        ordered_utility_kind=ordered_utility_kind,
+        detonate_c4=detonate_c4,
+        action_layout_version=LEGACY_V3_ACTION_LAYOUT_VERSION,
+    )
+
+
+@partial(jax.jit, static_argnames="rows")
 def _decoded_legacy_v2(actions: jax.Array, rows: int) -> SimAction:
     """Decode legacy v2 25-dim flat actions with exact parity (9-way ordnance [16:25] + slot-13 C4 detonate)."""
     return decode_flat_action(actions, rows, 2, action_layout_version=LEGACY_V2_ACTION_LAYOUT_VERSION)
@@ -1945,8 +1976,14 @@ def core_intents(
     act_arr = jnp.asarray(actions)
     if int(act_arr.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM:
         action = jax.device_get(_decoded_legacy_v2(act_arr, act_arr.shape[0]))
-    elif action_layout_version < ACTION_LAYOUT_VERSION:
+    elif action_layout_version < LEGACY_V3_ACTION_LAYOUT_VERSION:
         action = jax.device_get(_decoded_legacy_v1(act_arr, act_arr.shape[0]))
+    elif (
+        action_layout_version == LEGACY_V3_ACTION_LAYOUT_VERSION or int(act_arr.shape[-1]) == LEGACY_V3_FLAT_ACTION_DIM
+    ):
+        ord_kind_arr = None if ordered_utility_kind is None else jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
+        det_arr = None if detonate_c4 is None else jnp.asarray(detonate_c4, dtype=jnp.bool_)
+        action = jax.device_get(_decoded_legacy_v3(act_arr, act_arr.shape[0], ord_kind_arr, det_arr))
     else:
         ord_kind_arr = None if ordered_utility_kind is None else jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
         det_arr = None if detonate_c4 is None else jnp.asarray(detonate_c4, dtype=jnp.bool_)
@@ -1963,9 +2000,10 @@ def core_intents(
         if hand is not None:
             ord_code, hold, under = hand(row, ord_code, bool(ordnance.throw_underhand[row, 0]))
         throw_kind = None if ord_code == ORD_NONE else ORDNANCE[ord_code - ORD_FRAG]
-        # -1 keeps the gun.
+        # -1 keeps the gun; 2 selects the knife (ACTION_LAYOUT_VERSION >= 4 only).
         to = int(combat.switch_slot[row, 0])
-        gun = None if to < 0 else _gun_slots(o)[1:][to]
+        want_knife = action_layout_version >= ACTION_LAYOUT_VERSION and to == WEAPON_SLOT_KNIFE
+        gun = None if to < 0 or to == WEAPON_SLOT_KNIFE else _gun_slots(o)[1:][to]
         has_siderail = o.body is not None and (o.body.has_light is True or o.body.has_laser is True)
         # Core throws along the view after the turn of this tick. Its pitch is up, that of the plugin down.
         yaw = o.view[0] + float(move.yaw_delta[row, 0])
@@ -1990,6 +2028,7 @@ def core_intents(
                 detonate=bool(ordnance.detonate_c4[row, 0]),
                 weapon_place=None if gun is None or gun.held else gun.place,
                 siderail=has_siderail and bool(action.gear_toggles[row, 0, 0]),
+                knife=want_knife,
             )
         )
     return intents

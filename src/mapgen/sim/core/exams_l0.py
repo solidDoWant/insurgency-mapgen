@@ -22,7 +22,6 @@ from mapgen.sim.core.adapters import (
     DEFAULT_PICKUP_SPAWN_RADIUS,
     FLAT_ACTION_DIM,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
-    LEGACY_V2_FLAT_ACTION_DIM,
     PICKUP_ACTION_DIM,
     NpcPolicyFn,
     _attach_pickup_reward_and_info,
@@ -36,6 +35,7 @@ from mapgen.sim.core.adapters import (
     _validate_pickup_config,
     decode_flat_ordnance_kind,
     extract_commander_obs,
+    flat_action_dim_for_layout,
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
@@ -45,6 +45,7 @@ from mapgen.sim.core.exams_eval import (
     _eval_policy_step,
     _ExamCarry,
     _extract_policy_meta,
+    _flat_act_cap,
     _PolicyStaticMeta,
     _resolve_obs_max_ticks,
     _select_exam_policy_action,
@@ -104,6 +105,7 @@ from mapgen.sim.core.state import (
     UNDERBARREL_M203_HE,
     UNDERBARREL_M203_SMOKE,
     UNDERBARREL_NONE,
+    WEAPON_SLOT_KNIFE,
     BucketCaps,
     SimConfig,
     SimState,
@@ -222,8 +224,11 @@ def _empty_reload_and_dry_fire_shaping(
         next_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
     )
     has_other_loaded = next_w.other_slot_clip[:, controlled_agent] > jnp.int16(0)
+    not_knife_prev = prev_w.slot[:, controlled_agent] != jnp.int8(WEAPON_SLOT_KNIFE)
+    not_knife_next = next_w.slot[:, controlled_agent] != jnp.int8(WEAPON_SLOT_KNIFE)
     dry_fire = (
         alive
+        & not_knife_prev
         & (prev_clip <= jnp.int16(0))
         & has_spare
         & (prev_reload == jnp.int8(RELOAD_NONE))
@@ -244,6 +249,7 @@ def _empty_reload_and_dry_fire_shaping(
     not_switching = same_slot & (next_w.draw_timer[:, controlled_agent] <= jnp.float32(0.0))
     empty_gun_idle = (
         alive
+        & not_knife_next
         & (prev_clip <= jnp.int16(0))
         & (next_clip <= jnp.int16(0))
         & (next_reload == jnp.int8(RELOAD_NONE))
@@ -961,11 +967,7 @@ def _eval_l0_combat_rollout_jit(
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
     min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
 
-    pol_act_cap = (
-        LEGACY_V2_FLAT_ACTION_DIM
-        if (policy_meta is not None and policy_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION)
-        else FLAT_ACTION_DIM
-    )
+    pol_act_cap = _flat_act_cap(policy_meta)
     init_carry = _CombatExamCarry(
         state=init_state,
         policy_hidden=jnp.zeros((episodes_per_map, pol_h_dim), dtype=jnp.float32),
@@ -1597,7 +1599,8 @@ def _eval_l0_obedience_rollout_jit(
         if enable_pickups and init_state.pickups is not None
         else jnp.zeros((episodes_per_map,), dtype=jnp.float32)
     )
-    step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
+    flat_dim = flat_action_dim_for_layout(policy_meta.action_layout_version)
+    step_action_dim = flat_dim + (1 if enable_pickups else 0)
     num_agents = config.caps.agents
     zero_f = jnp.zeros((episodes_per_map,), dtype=jnp.float32)
     zero_b = jnp.zeros((episodes_per_map,), dtype=jnp.bool_)
@@ -1641,7 +1644,14 @@ def _eval_l0_obedience_rollout_jit(
         ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
             :, controlled_agent, :
         ]
-        pol_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_ctrl,) if policy_meta.categorical_action_slices else ()
+        pol_cat_masks: tuple[jax.Array | None, ...] = (
+            (ord_mask_ctrl,)
+            if (
+                policy_meta.categorical_action_slices
+                and policy_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION
+            )
+            else ()
+        )
         raw_act, next_h = _eval_policy_step(
             policy_params,
             policy_obs_norm,
@@ -1669,6 +1679,7 @@ def _eval_l0_obedience_rollout_jit(
                 carry.active_directive.utility_kind[:, controlled_agent],
                 carry.state.agents.cooking_kind[:, controlled_agent],
             ),
+            action_layout_version=policy_meta.action_layout_version,
         )
         npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
         action = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)

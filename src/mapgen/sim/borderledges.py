@@ -99,8 +99,7 @@ def _climbed(
             around += np.tile(shift, 2)
             spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
             requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
-            fields = hullroutes._fields(hullfield.field_hits_many(triangles, requests))
-            grids = [(f.floors, f.free, f.origin) for f in fields]
+            grids = hullroutes._grids_for_requests(triangles, requests)
             count = borders.shape[1]
             near, far = (np.repeat(centers[some, k : k + 1], count, axis=1) for k in (0, 1))
             middle = _settled(grids, borders[some])

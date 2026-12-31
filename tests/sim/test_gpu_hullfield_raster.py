@@ -821,3 +821,230 @@ def test_gpu_vram_field_hits_many_to_device_grids_matches_cpu() -> None:
         np.testing.assert_allclose(fl_np, cpu_f.floors, atol=2e-4, rtol=0.0)
         np.testing.assert_allclose(fr_np, cpu_f.free, atol=2e-4, rtol=0.0)
         np.testing.assert_array_equal(orig, cpu_f.origin)
+
+
+def test_pallas_any_hit_visible_many_matches_xla_and_embree() -> None:
+    """Fused Pallas-Triton any-hit BVH kernel (`_trace_any_hit_pallas`) matches XLA and Embree."""
+    mesh = _box_mesh(
+        [
+            ((-100.0, -64.0, -16.0), (100.0, 64.0, 0.0)),
+            ((-10.0, -40.0, 0.0), (10.0, 40.0, 96.0)),
+            ((40.0, -64.0, 0.0), (52.0, 10.0, 128.0)),
+            ((-60.0, 16.0, 32.0), (-24.0, 64.0, 80.0)),
+        ]
+    )
+    rng = np.random.default_rng(2026)
+    n_rays = 150  # non-power-of-two to exercise tail `n_active` masking
+    starts = np.column_stack(
+        [rng.uniform(-90.0, 90.0, n_rays), rng.uniform(-50.0, 50.0, n_rays), rng.uniform(5.0, 120.0, n_rays)]
+    )
+    ends = np.column_stack(
+        [rng.uniform(-90.0, 90.0, n_rays), rng.uniform(-50.0, 50.0, n_rays), rng.uniform(5.0, 120.0, n_rays)]
+    )
+    segments = np.stack([starts, ends], axis=1)
+
+    intersector = JaxRayIntersector(mesh.vertices, mesh._sight_faces)
+    pallas_vis = intersector.visible_many(segments, chunk_size=128, use_pallas=True, interpret=True)
+    xla_vis = intersector.visible_many(segments, chunk_size=128, use_pallas=False)
+    embree_vis = mesh._clear_many(segments, mesh._intersector)
+
+    np.testing.assert_array_equal(pallas_vis, xla_vis)
+    np.testing.assert_array_equal(pallas_vis, embree_vis)
+
+
+def test_gpu_floor_below_and_walkable_many_match_cpu_embree(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GPU BVH `floor_below` and `walkable_many` match CPU Embree on sloped floors, clip, and no-floor faces."""
+    verts = np.array(
+        [
+            # Flat floor at z=0
+            [-100.0, -100.0, 0.0],
+            [100.0, -100.0, 0.0],
+            [100.0, 100.0, 0.0],
+            [-100.0, 100.0, 0.0],
+            # Sloped ramp from z=10 at x=-40 to z=40 at x=40
+            [-40.0, -40.0, 10.0],
+            [40.0, -40.0, 40.0],
+            [40.0, 40.0, 40.0],
+            [-40.0, 40.0, 10.0],
+            # Clip wall at x=0, z=40..120
+            [0.0, -80.0, 40.0],
+            [0.0, 80.0, 40.0],
+            [0.0, 80.0, 120.0],
+            [0.0, -80.0, 120.0],
+            # No-floor sheet above everything at z=80 (must be skipped by floor_below/walkable)
+            [-100.0, -100.0, 80.0],
+            [100.0, -100.0, 80.0],
+            [100.0, 100.0, 80.0],
+            [-100.0, 100.0, 80.0],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array(
+        [
+            [0, 1, 2],
+            [0, 2, 3],
+            [4, 5, 6],
+            [4, 6, 7],
+            [8, 9, 10],
+            [8, 10, 11],
+            [12, 13, 14],
+            [12, 14, 15],
+        ],
+        dtype=np.int64,
+    )
+    clip = np.array([False, False, False, False, True, True, False, False])
+    no_floor = np.array([False, False, False, False, False, False, True, True])
+    mesh = CollisionMesh(verts, faces, clip_faces=clip, no_floor_faces=no_floor)
+
+    rng = np.random.default_rng(77)
+    pts = np.column_stack(
+        [rng.uniform(-120.0, 120.0, 200), rng.uniform(-120.0, 120.0, 200), rng.uniform(50.0, 100.0, 200)]
+    )
+    segs = np.stack(
+        [
+            np.column_stack(
+                [rng.uniform(-80.0, 80.0, 100), rng.uniform(-80.0, 80.0, 100), rng.uniform(50.0, 100.0, 100)]
+            ),
+            np.column_stack(
+                [rng.uniform(-80.0, 80.0, 100), rng.uniform(-80.0, 80.0, 100), rng.uniform(50.0, 100.0, 100)]
+            ),
+        ],
+        axis=1,
+    )
+
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "0")
+    cpu_floors = mesh.floor_below(pts)
+    cpu_walk = mesh.walkable_many(segs)
+
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "1")
+    gpu_floors = mesh.floor_below(pts)
+    gpu_walk = mesh.walkable_many(segs)
+
+    np.testing.assert_array_equal(np.isnan(gpu_floors), np.isnan(cpu_floors))
+    finite = np.isfinite(cpu_floors)
+    np.testing.assert_allclose(gpu_floors[finite], cpu_floors[finite], atol=1e-9, rtol=0.0)
+    np.testing.assert_array_equal(gpu_walk, cpu_walk)
+
+
+def test_lighting_and_snap_to_ground_gpu_match_cpu_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Single-batch `area_lighting` and `snap_to_ground` produce identical results on CPU and GPU raytrace."""
+    from pathlib import Path  # noqa: PLC0415
+
+    from srctools.bsp import BSP as ReadBsp  # noqa: PLC0415
+
+    from mapgen.geometry.collision import load_collision_mesh  # noqa: PLC0415
+    from mapgen.model.nav import read_nav  # noqa: PLC0415
+    from mapgen.model.navgraph import area_center  # noqa: PLC0415
+    from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415
+    from mapgen.sim.lighting import area_lighting  # noqa: PLC0415
+    from mapgen.sim.map import SimArea, SimMap, visibility_matrix  # noqa: PLC0415
+
+    bsp_path = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    bsp = ReadBsp(bsp_path)
+    nav = read_nav(bsp_path.with_suffix(".nav").read_bytes())
+    mesh = load_collision_mesh(bsp_path, player_clip=True, bsp=bsp)
+    areas = tuple(
+        SimArea(a.id, area_center(a), a.attributes, a.corners, None) for a in sorted(nav.areas, key=lambda a: a.id)
+    )
+    sim = SimMap("fixture_checkpoint", None, areas, (), visibility_matrix([a.id for a in areas], {}), ())
+    eyes = [(a.center[0], a.center[1], a.center[2] + 64.0) for a in areas]
+
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "0")
+    cpu_levels, cpu_glare = area_lighting(bsp, mesh, eyes)
+    cpu_snap, cpu_report = snap_to_ground(sim, mesh)
+
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "1")
+    gpu_levels, gpu_glare = area_lighting(bsp, mesh, eyes)
+    gpu_snap, gpu_report = snap_to_ground(sim, mesh)
+
+    assert gpu_levels == cpu_levels
+    assert gpu_glare == cpu_glare
+    assert gpu_snap.areas == cpu_snap.areas
+    assert gpu_report == cpu_report
+
+
+def test_cached_prop_solid_hull_and_axis_brush_box_match_reference() -> None:
+    """Cached model-space prop ConvexHull transform and axis-box `_brush_box` match exact references."""
+    from scipy.spatial import ConvexHull  # noqa: PLC0415
+    from srctools.bsp import StaticProp  # noqa: PLC0415
+    from srctools.math import Angle, Vec  # noqa: PLC0415
+
+    from mapgen.geometry.collision import (  # noqa: PLC0415
+        BrushPlanes,
+        _brush_box,
+        _place_prop_solid,
+        _prop_piece_hull,
+        place_prop,
+    )
+    from mapgen.geometry.phy import ConvexPiece  # noqa: PLC0415
+
+    # 1. Axis-aligned 6-plane brush box fast path vs exact half-space bounds.
+    normals = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=np.float64)
+    dists = np.array([120.0, 40.0, 80.0, -10.0, 64.0, 16.0], dtype=np.float64)
+    box = _brush_box(BrushPlanes(normals, dists, np.ones(6, dtype=np.bool_)))
+    assert box is not None
+    np.testing.assert_allclose(box[0], [-40.0, 10.0, -16.0], atol=1e-12)
+    np.testing.assert_allclose(box[1], [120.0, 80.0, 64.0], atol=1e-12)
+
+    # 2. Cached model-space prop ConvexHull vs direct world-space ConvexHull on rotated/scaled prop.
+    rng = np.random.default_rng(99)
+    pts = rng.uniform(-20.0, 20.0, size=(16, 3))
+    hull = ConvexHull(pts)
+    piece = ConvexPiece(pts, np.asarray(hull.simplices, dtype=np.int64))
+    hull_data = _prop_piece_hull(piece)
+    assert hull_data is not None
+
+    prop = StaticProp("models/test.mdl", Vec(150.0, -80.0, 32.0), Angle(15.0, 47.0, -10.0), solidity=6, scaling=1.75)
+    fast_solid = _place_prop_solid(prop, hull_data, piece)
+    assert fast_solid is not None
+
+    placed = place_prop(prop, piece.points[np.unique(piece.triangles)])
+    ref_eq = np.unique(ConvexHull(placed).equations.round(9), axis=0)
+    ref_lo, ref_hi = placed.min(axis=0), placed.max(axis=0)
+    np.testing.assert_allclose(fast_solid.low, ref_lo, atol=1e-9)
+    np.testing.assert_allclose(fast_solid.high, ref_hi, atol=1e-9)
+    # Test 500 random points in/around the prop AABB: half-space membership must agree identically.
+    probe = rng.uniform(ref_lo - 5.0, ref_hi + 5.0, size=(500, 3))
+    in_fast = (probe @ fast_solid.normals.T <= fast_solid.dists + 1e-6).all(axis=1)
+    in_ref = (probe @ ref_eq[:, :3].T <= -ref_eq[:, 3] + 1e-6).all(axis=1)
+    np.testing.assert_array_equal(in_fast, in_ref)
+
+
+def test_box_walks_with_tri_bounds_matches_reference() -> None:
+    """`box_walks` with precomputed `tri_bounds` and prepared local triangles matches unindexed reference."""
+    from mapgen.sim.boxwalk import box_walks  # noqa: PLC0415
+
+    mesh = _box_mesh(
+        [
+            ((-120.0, -64.0, -16.0), (120.0, 64.0, 0.0)),
+            ((0.0, -64.0, 0.0), (8.0, -18.0, 128.0)),
+            ((0.0, 18.0, 0.0), (8.0, 64.0, 128.0)),
+        ]
+    )
+    tris = hullfield.mesh_triangles(mesh)
+    src = np.array([[-90.0, -20.0, 0.0], [-50.0, -20.0, 0.0], [-50.0, 20.0, 0.0], [-90.0, 20.0, 0.0]], dtype=np.float64)
+    dst = np.array([[50.0, -20.0, 0.0], [90.0, -20.0, 0.0], [90.0, 20.0, 0.0], [50.0, 20.0, 0.0]], dtype=np.float64)
+    assert box_walks(tris.tri, src, dst, tri_bounds=(tris.lo, tris.hi)) == box_walks(tris.tri, src, dst)
+
+
+def test_gpu_chunk_ceilings_and_ladders_capped_at_one_million() -> None:
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    assert hfg._MAX_BATCH_HITS == 1 << 20
+    assert hfg._MAX_GPU_RASTER_PAIRS == 1 << 20
+    assert hfgr._MAX_GPU_THIN_CUTS == 1 << 20
+    assert hfgr._MAX_GPU_SHEET_PAIRS == 1 << 20
+
+    assert max(h for h, _ in hfg._SCAN_LADDER) == 1 << 20
+    assert max(p for _, p in hfg._RASTER_LADDER) == 1 << 20
+    assert max(c for _, c in hfgr._THIN_CUT_LADDER) == 1 << 20
+    assert max(hfgr._THIN_PAIR_LADDER) == 1 << 20
+    assert max(p for _, p in hfgr._SHEET_PAIR_LADDER) == 1 << 20
+
+    # Intermediate 524,288 rung avoids jumping 300k straight to 1,048,576 while keeping ladders compact.
+    assert hfg._select_coupled_caps(300_000, 300_000, hfg._SCAN_LADDER) == (524288, 524288)
+    assert hfg._select_coupled_caps(80_000, 300_000, hfg._RASTER_LADDER) == (131072, 524288)
+    assert hfg._select_coupled_caps(80_000, 300_000, hfgr._THIN_CUT_LADDER) == (131072, 524288)
+    assert hfgr._select_1d_cap(300_000, hfgr._THIN_PAIR_LADDER) == 524288
+    assert hfg._select_coupled_caps(80_000, 300_000, hfgr._SHEET_PAIR_LADDER) == (131072, 524288)

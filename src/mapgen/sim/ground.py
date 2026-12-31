@@ -97,15 +97,19 @@ def snap_to_ground(sim: SimMap, mesh: CollisionMesh) -> tuple[SimMap, GroundRepo
     count = len(areas)
     points = np.array([[a.center, *a.corners] for a in areas], dtype=np.float64).reshape(count, 5, 3)
     grid = _grid_points(points[:, 1:])
-    ground = _ground_heights(mesh, points.reshape(-1, 3)).reshape(count, 5)
-    offsets = _ground_heights(mesh, grid.reshape(-1, 3)).reshape(count, GRID_SIDE**2) - grid[:, :, 2]
+    spots = np.array([p for a in areas for p in a.hiding_spots], dtype=np.float64).reshape(-1, 3)
+    n_pts = count * 5
+    n_grid = count * GRID_SIDE**2
+    all_pts = np.concatenate([points.reshape(-1, 3), grid.reshape(-1, 3), spots], axis=0)
+    all_ground = _ground_heights(mesh, all_pts)
+    ground = all_ground[:n_pts].reshape(count, 5)
+    offsets = all_ground[n_pts : n_pts + n_grid].reshape(count, GRID_SIDE**2) - grid[:, :, 2]
+    spot_ground = all_ground[n_pts + n_grid :]
     levels = _floor_levels(offsets, np.isfinite(ground[:, 0]))
     floating = np.isnan(levels)
     floor = points[:, 0, 2] + levels
     # NaN (no surface under the centre) compares false, so it takes the grid's floor too.
     centre_ground = np.where(ground[:, 0] >= floor - STEP_HEIGHT, ground[:, 0], floor)
-    spots = np.array([p for a in areas for p in a.hiding_spots], dtype=np.float64).reshape(-1, 3)
-    spot_ground = _ground_heights(mesh, spots)
     moved: list[int] = []
     first_spot = 0
     new_areas: list[SimArea] = []

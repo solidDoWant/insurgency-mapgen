@@ -204,24 +204,39 @@ def _select_by_mask[TreeT](mask: jax.Array, on_true: TreeT, on_false: TreeT) -> 
     return jax.tree.map(_pick, on_true, on_false)
 
 
-def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
-    step_fn: StepFn[StateT, ActionT, ParamsT],
-    reset_fn: ResetFn[StateT, ObsT, ParamsT],
-) -> StepFn[StateT, ActionT, ParamsT]:
-    """Wrap ``step_fn`` so lanes with ``reset_mask`` True are reset on device with zero bleed.
+def _gather_batch_tree[TreeT](tree: TreeT, take_idx: jax.Array, batch_size: int) -> TreeT:
+    """Gather ``take_idx`` along leading axis 0 of every batched leaf in ``tree``."""
 
-    Done lanes receive fresh ``next_state`` and ``StepOut.obs`` from ``reset_fn`` while their
-    pre-reset observation is preserved in ``StepOut.info["final_obs"]``. Continuing lanes keep
-    their post-step state and observation in both ``obs`` and ``info["final_obs"]``.
+    def _gather(leaf: jax.Array) -> jax.Array:
+        if leaf.ndim < 1 or leaf.shape[0] != batch_size:
+            raise ValueError(f"Leaf shape {leaf.shape} does not match reset pool batch size {batch_size}")
+        return leaf[take_idx]
 
-    Guards ``reset_fn`` with ``jax.lax.cond(jnp.any(reset_mask), ...)`` so reset computation is
-    skipped on ticks where zero lanes terminated or truncated while preserving identical PRNG
-    key splitting and exact output parity.
+    return jax.tree.map(_gather, tree)
+
+
+def _has_per_lane_heterogeneous_params(env_params: Any) -> bool:
+    """Return True when ``env_params`` carries per-lane heterogeneous map tables (3D ``area_centers``)."""
+    area_centers = getattr(env_params, "area_centers", None)
+    return isinstance(area_centers, jax.Array) and area_centers.ndim == 3
+
+
+@dataclass(frozen=True)
+class AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
+    """Callable wrapper returned by :func:`auto_reset_step` exposing ``raw_step_fn`` and ``reset_fn``.
+
+    When called directly, resets done lanes on device guarded by ``jax.lax.cond(jnp.any(reset_mask), ...)``.
+    When passed into rollout helpers that support reset pooling, exposing ``raw_step_fn`` and ``reset_fn``
+    allows the rollout scan to amortize ``reset_fn`` across ticks using a pre-sampled reset pool.
     """
 
-    def _wrapped(key: PRNGKey, state: StateT, action: ActionT, params: ParamsT) -> tuple[StateT, StepOut]:
+    raw_step_fn: StepFn[StateT, ActionT, ParamsT]
+    reset_fn: ResetFn[Any, ObsT, ParamsT]
+    select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None = None
+
+    def __call__(self, key: PRNGKey, state: StateT, action: ActionT, params: ParamsT) -> tuple[StateT, StepOut]:
         step_key, reset_key = jax.random.split(key)
-        stepped_state, step_out = step_fn(step_key, state, action, params)
+        stepped_state, step_out = self.raw_step_fn(step_key, state, action, params)
         terminated = jnp.asarray(step_out.terminated, dtype=jnp.bool_)
         truncated = jnp.asarray(step_out.truncated, dtype=jnp.bool_)
         reset_mask = jnp.logical_or(terminated, truncated)
@@ -229,11 +244,13 @@ def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
         final_obs = step_out.obs
 
         def _do_reset() -> tuple[StateT, Any]:
-            reset_state, reset_obs = reset_fn(reset_key, params)
-            return (
-                _select_by_mask(reset_mask, reset_state, stepped_state),
-                _select_by_mask(reset_mask, reset_obs, final_obs),
+            reset_state, reset_obs = self.reset_fn(reset_key, params)
+            next_s = (
+                _select_by_mask(reset_mask, reset_state, stepped_state)
+                if self.select_state_fn is None
+                else self.select_state_fn(reset_mask, reset_state, stepped_state)
             )
+            return next_s, _select_by_mask(reset_mask, reset_obs, final_obs)
 
         def _keep_state() -> tuple[StateT, Any]:
             return stepped_state, final_obs
@@ -252,7 +269,22 @@ def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
         )
         return next_state, next_out
 
-    return _wrapped
+
+def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
+    step_fn: StepFn[StateT, ActionT, ParamsT],
+    reset_fn: ResetFn[StateT, ObsT, ParamsT],
+) -> AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
+    """Wrap ``step_fn`` so lanes with ``reset_mask`` True are reset on device with zero bleed.
+
+    Done lanes receive fresh ``next_state`` and ``StepOut.obs`` from ``reset_fn`` while their
+    pre-reset observation is preserved in ``StepOut.info["final_obs"]``. Continuing lanes keep
+    their post-step state and observation in both ``obs`` and ``info["final_obs"]``.
+
+    Guards ``reset_fn`` with ``jax.lax.cond(jnp.any(reset_mask), ...)`` so reset computation is
+    skipped on ticks where zero lanes terminated or truncated while preserving identical PRNG
+    key splitting and exact output parity.
+    """
+    return AutoResetStep(raw_step_fn=step_fn, reset_fn=reset_fn)
 
 
 class RolloutCarry(NamedTuple):
@@ -276,6 +308,123 @@ class RolloutBatch(NamedTuple):
     policy_aux: PyTree
 
 
+def _take_from_reset_pool[ObsT, EnvParamsT](
+    refill_key: PRNGKey,
+    reset_mask: jax.Array,
+    pool_state: Any,
+    pool_obs: Any,
+    pool_cursor: jax.Array,
+    *,
+    env_params: EnvParamsT,
+    reset_fn: ResetFn[Any, ObsT, EnvParamsT],
+) -> tuple[Any, Any, Any, Any, jax.Array]:
+    """Gather distinct unused fresh lanes from ``(pool_state, pool_obs)``, refilling via ``lax.cond`` if needed."""
+
+    def _refill() -> tuple[Any, Any, jax.Array]:
+        fresh_s, fresh_o = reset_fn(refill_key, env_params)
+        return fresh_s, fresh_o, jnp.int32(0)
+
+    def _keep() -> tuple[Any, Any, jax.Array]:
+        return pool_state, pool_obs, pool_cursor
+
+    if reset_mask.ndim == 0:
+        n_done = reset_mask.astype(jnp.int32)
+        cur_pool_state, cur_pool_obs, cur_cursor = jax.lax.cond((pool_cursor + n_done) > jnp.int32(1), _refill, _keep)
+        return cur_pool_state, cur_pool_obs, cur_pool_state, cur_pool_obs, cur_cursor + n_done
+    if reset_mask.ndim == 1:
+        batch_size = int(reset_mask.shape[0])
+        reset_i32 = reset_mask.astype(jnp.int32)
+        n_done = jnp.sum(reset_i32, dtype=jnp.int32)
+        cur_pool_state, cur_pool_obs, cur_cursor = jax.lax.cond(
+            (pool_cursor + n_done) > jnp.int32(batch_size), _refill, _keep
+        )
+        offset = jnp.cumsum(reset_i32, dtype=jnp.int32) - jnp.int32(1)
+        take_idx = jnp.clip(cur_cursor + offset, jnp.int32(0), jnp.int32(batch_size - 1))
+        gathered_state = _gather_batch_tree(cur_pool_state, take_idx, batch_size)
+        gathered_obs = _gather_batch_tree(cur_pool_obs, take_idx, batch_size)
+        return gathered_state, gathered_obs, cur_pool_state, cur_pool_obs, cur_cursor + n_done
+    raise ValueError(f"Reset pool requires 0D or 1D reset_mask, got shape {reset_mask.shape}")
+
+
+def _rollout_scan_pooled[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT](
+    key: PRNGKey,
+    carry: RolloutCarry,
+    policy_params: PolicyParamsT,
+    env_params: EnvParamsT,
+    *,
+    step_fn: StepFn[StateT, ActionT, EnvParamsT],
+    policy_fn: PolicyFn[ObsT, ActionT, PolicyStateT, PolicyParamsT],
+    horizon: int,
+    reset_policy_state_fn: Callable[[PolicyStateT, jax.Array], PolicyStateT] | None,
+    policy_kwargs_fn: Callable[[StateT], dict[str, Any]] | None,
+    unroll: int | bool,
+    obs_dtype: Any | None,
+    reset_fn: ResetFn[Any, ObsT, EnvParamsT],
+    select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None,
+    cast_obs_tree: Callable[[Any], Any],
+) -> tuple[RolloutCarry, RolloutBatch]:
+    """Run ``rollout_scan`` using a pre-sampled ``B``-lane reset pool amortized across ticks."""
+    pool_init_key, scan_key = jax.random.split(key)
+    step_keys = jax.random.split(scan_key, horizon)
+    init_pool_state, init_pool_obs = reset_fn(pool_init_key, env_params)
+    init_cursor = jnp.int32(0)
+
+    def _pooled_scan_body(
+        scan_carry: tuple[RolloutCarry, Any, Any, jax.Array],
+        step_key: PRNGKey,
+    ) -> tuple[tuple[RolloutCarry, Any, Any, jax.Array], RolloutBatch]:
+        loop_carry, pool_state, pool_obs, pool_cursor = scan_carry
+        policy_key, env_key = jax.random.split(step_key)
+        raw_step_key, refill_key = jax.random.split(env_key)
+        extra_kwargs = policy_kwargs_fn(loop_carry.env_state) if policy_kwargs_fn is not None else {}
+        action, next_policy_state, policy_aux = policy_fn(
+            policy_key, policy_params, loop_carry.policy_state, loop_carry.obs, **extra_kwargs
+        )
+        stepped_state, step_out = step_fn(raw_step_key, loop_carry.env_state, action, env_params)
+        terminated = jnp.asarray(step_out.terminated, dtype=jnp.bool_)
+        truncated = jnp.asarray(step_out.truncated, dtype=jnp.bool_)
+        reset_mask = jnp.logical_or(terminated, truncated)
+        final_obs = step_out.obs
+
+        gathered_state, gathered_obs, cur_pool_state, cur_pool_obs, next_cursor = _take_from_reset_pool(
+            refill_key,
+            reset_mask,
+            pool_state,
+            pool_obs,
+            pool_cursor,
+            env_params=env_params,
+            reset_fn=reset_fn,
+        )
+        next_env_state = (
+            _select_by_mask(reset_mask, gathered_state, stepped_state)
+            if select_state_fn is None
+            else select_state_fn(reset_mask, gathered_state, stepped_state)
+        )
+        next_obs = _select_by_mask(reset_mask, gathered_obs, final_obs)
+        if reset_policy_state_fn is not None:
+            next_policy_state = reset_policy_state_fn(next_policy_state, reset_mask)
+
+        next_carry = RolloutCarry(env_state=next_env_state, obs=next_obs, policy_state=next_policy_state)
+        stored_info = dict(step_out.info)
+        stored_info["final_obs"] = cast_obs_tree(final_obs) if obs_dtype is not None else final_obs
+        transition = RolloutBatch(
+            obs=cast_obs_tree(loop_carry.obs),
+            action=action,
+            reward=step_out.reward,
+            terminated=terminated,
+            truncated=truncated,
+            reset_mask=reset_mask,
+            info=stored_info,
+            policy_aux=policy_aux,
+        )
+        return (next_carry, cur_pool_state, cur_pool_obs, next_cursor), transition
+
+    (final_carry, _, _, _), trajectory = jax.lax.scan(
+        _pooled_scan_body, (carry, init_pool_state, init_pool_obs, init_cursor), step_keys, unroll=unroll
+    )
+    return final_carry, trajectory
+
+
 def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT](
     key: PRNGKey,
     carry: RolloutCarry,
@@ -289,6 +438,8 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
     policy_kwargs_fn: Callable[[StateT], dict[str, Any]] | None = None,
     unroll: int | bool = 1,
     obs_dtype: Any | None = None,
+    reset_fn: ResetFn[Any, ObsT, EnvParamsT] | None = None,
+    select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None = None,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     """Collect a fixed-horizon trajectory completely on device using ``jax.lax.scan``.
 
@@ -296,13 +447,14 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
     where ``step_out.reset_mask`` is True. When ``obs_dtype`` is provided (e.g. ``jnp.bfloat16``),
     stored trajectory ``obs`` and ``info['final_obs']`` floating leaves are cast to ``obs_dtype``
     to halve rollout HBM footprint while keeping ``carry.obs``, ``reward``, and ``policy_aux``
-    in their original precision. Returns ``(final_carry, trajectory)`` where ``final_carry.obs``
-    is the post-horizon observation for bootstrapping.
+    in their original precision. When ``reset_fn`` is provided, ``step_fn`` is treated as a raw
+    (non-auto-resetting) step function and done lanes are reset from a pre-sampled ``B``-lane
+    reset pool refilled via ``jax.lax.cond`` only when the pool cursor would exceed ``B``.
+    Returns ``(final_carry, trajectory)`` where ``final_carry.obs`` is the post-horizon
+    observation for bootstrapping.
     """
     if horizon < 1:
         raise ValueError(f"horizon must be at least 1, got {horizon}")
-
-    step_keys = jax.random.split(key, horizon)
 
     def _cast_obs_tree(tree: Any) -> Any:
         if obs_dtype is None:
@@ -311,6 +463,30 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
             lambda x: x.astype(obs_dtype) if isinstance(x, jax.Array) and jnp.issubdtype(x.dtype, jnp.floating) else x,
             tree,
         )
+
+    if reset_fn is not None and _has_per_lane_heterogeneous_params(env_params):
+        step_fn = AutoResetStep(step_fn, reset_fn, select_state_fn=select_state_fn)
+        reset_fn = None
+
+    if reset_fn is not None:
+        return _rollout_scan_pooled(
+            key,
+            carry,
+            policy_params,
+            env_params,
+            step_fn=step_fn,
+            policy_fn=policy_fn,
+            horizon=horizon,
+            reset_policy_state_fn=reset_policy_state_fn,
+            policy_kwargs_fn=policy_kwargs_fn,
+            unroll=unroll,
+            obs_dtype=obs_dtype,
+            reset_fn=reset_fn,
+            select_state_fn=select_state_fn,
+            cast_obs_tree=_cast_obs_tree,
+        )
+
+    step_keys = jax.random.split(key, horizon)
 
     def _scan_body(loop_carry: RolloutCarry, step_key: PRNGKey) -> tuple[RolloutCarry, RolloutBatch]:
         policy_key, env_key = jax.random.split(step_key)
@@ -353,6 +529,8 @@ def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark st
     reset_policy_state_fn: Any,
     unroll: int | bool,
     obs_dtype: Any | None,
+    reset_fn: Any = None,
+    select_state_fn: Any = None,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     return rollout_scan(
         key,
@@ -365,11 +543,13 @@ def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark st
         reset_policy_state_fn=reset_policy_state_fn,
         unroll=unroll,
         obs_dtype=obs_dtype,
+        reset_fn=reset_fn,
+        select_state_fn=select_state_fn,
     )
 
 
-_JIT_ROLLOUT_DONATED = jax.jit(_rollout_scan_entry, donate_argnums=(1,), static_argnums=(4, 5, 6, 7, 8, 9))
-_JIT_ROLLOUT_KEPT = jax.jit(_rollout_scan_entry, static_argnums=(4, 5, 6, 7, 8, 9))
+_JIT_ROLLOUT_DONATED = jax.jit(_rollout_scan_entry, donate_argnums=(1,), static_argnums=(4, 5, 6, 7, 8, 9, 10, 11))
+_JIT_ROLLOUT_KEPT = jax.jit(_rollout_scan_entry, static_argnums=(4, 5, 6, 7, 8, 9, 10, 11))
 
 
 class _BoundRollout:
@@ -400,12 +580,16 @@ def make_jitted_rollout[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvP
     reset_policy_state_fn: Callable[[PolicyStateT, jax.Array], PolicyStateT] | None = None,
     unroll: int | bool = 1,
     obs_dtype: Any | None = None,
+    reset_fn: ResetFn[Any, ObsT, EnvParamsT] | None = None,
+    select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None = None,
 ) -> Callable[[PRNGKey, RolloutCarry, PolicyParamsT, EnvParamsT], tuple[RolloutCarry, RolloutBatch]]:
     """Build a ``jax.jit``-compiled fixed-horizon rollout with optional ``donate_argnums`` carry reuse."""
     if horizon < 1:
         raise ValueError(f"horizon must be at least 1, got {horizon}")
     compiled = _JIT_ROLLOUT_DONATED if donate_carry else _JIT_ROLLOUT_KEPT
-    return _BoundRollout(compiled, step_fn, policy_fn, horizon, reset_policy_state_fn, unroll, obs_dtype)
+    return _BoundRollout(
+        compiled, step_fn, policy_fn, horizon, reset_policy_state_fn, unroll, obs_dtype, reset_fn, select_state_fn
+    )
 
 
 class GridParams(NamedTuple):

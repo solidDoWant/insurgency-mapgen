@@ -190,19 +190,32 @@ def area_lighting(
     )
     levels = np.zeros(count, dtype=np.float64)
     sources: list[list[LightSource]] = [[] for _ in range(count)]
-    # Batch all point-light sight segments into a single `visible_many` call so large maps
-    # amortize raycaster overhead (and engage GPU BVH raytracing when enabled).
-    light_segments: list[npt.NDArray[np.float64]] = []
+    # Batch all point-light, sun, and sky-ambient sight segments into a single `visible_many` call
+    # so large maps amortize raycaster overhead and engage GPU BVH raytracing in one launch.
+    all_segments: list[npt.NDArray[np.float64]] = []
     light_meta: list[tuple[_PointLight, npt.NDArray[np.int64], npt.NDArray[np.float64]]] = []
     for light in lights:
         share = _point_share(light, points)
         lit = np.flatnonzero(share > 0)
         if len(lit) == 0:
             continue
-        light_segments.append(np.stack([points[lit], np.broadcast_to(light.origin, (len(lit), 3))], axis=1))
+        all_segments.append(np.stack([points[lit], np.broadcast_to(light.origin, (len(lit), 3))], axis=1))
         light_meta.append((light, lit, share))
-    if light_segments:
-        all_visible = mesh.visible_many(np.concatenate(light_segments, axis=0))
+    sky = _sky(bsp.ents.by_class["light_environment"])
+    sun_points: npt.NDArray[np.float64] | None = None
+    has_sun = sky is not None and count > 0 and sky.sun > 0
+    has_ambient = sky is not None and count > 0 and sky.ambient > 0
+    if has_sun:
+        assert sky is not None
+        sun_points = points + sky.to_sun * SUN_DISTANCE
+        all_segments.append(np.stack([points, sun_points], axis=1))
+    if has_ambient:
+        dirs = np.asarray(SKY_DIRECTIONS, dtype=np.float64) * SUN_DISTANCE
+        starts = np.broadcast_to(points[None, :, :], (len(SKY_DIRECTIONS), count, 3))
+        ends = points[None, :, :] + dirs[:, None, :]
+        all_segments.append(np.stack([starts, ends], axis=2).reshape(-1, 2, 3))
+    if all_segments:
+        all_visible = mesh.visible_many(np.concatenate(all_segments, axis=0))
         offset = 0
         for light, lit, share in light_meta:
             end = offset + len(lit)
@@ -212,21 +225,20 @@ def area_lighting(
             position = (float(light.origin[0]), float(light.origin[1]), float(light.origin[2]))
             for i in seen.tolist():
                 sources[i].append(LightSource(light.kind, position, round(float(share[i]), _ROUND)))
-    sky = _sky(bsp.ents.by_class["light_environment"])
-    if sky is not None and count:
-        if sky.sun > 0:
-            sun_points = points + sky.to_sun * SUN_DISTANCE
-            sunlit = np.flatnonzero(mesh.visible_many(np.stack([points, sun_points], axis=1)))
+        if has_sun and sun_points is not None:
+            assert sky is not None
+            sunlit = np.flatnonzero(all_visible[offset : offset + count])
+            offset += count
             levels[sunlit] += sky.sun
             for i in sunlit.tolist():
                 p = sun_points[i]
                 sources[i].append(LightSource("sun", (float(p[0]), float(p[1]), float(p[2])), round(sky.sun, _ROUND)))
-        if sky.ambient > 0:
-            dirs = np.asarray(SKY_DIRECTIONS, dtype=np.float64) * SUN_DISTANCE
-            starts = np.broadcast_to(points[None, :, :], (len(SKY_DIRECTIONS), count, 3))
-            ends = points[None, :, :] + dirs[:, None, :]
-            sky_segs = np.stack([starts, ends], axis=2).reshape(-1, 2, 3)
-            open_rays = mesh.visible_many(sky_segs).reshape(len(SKY_DIRECTIONS), count).sum(axis=0).astype(np.float64)
+        if has_ambient:
+            assert sky is not None
+            n_sky = len(SKY_DIRECTIONS) * count
+            open_rays = (
+                all_visible[offset : offset + n_sky].reshape(len(SKY_DIRECTIONS), count).sum(axis=0).astype(np.float64)
+            )
             levels += sky.ambient * open_rays / len(SKY_DIRECTIONS)
     glare = tuple(
         tuple(sorted(found, key=lambda s: (-s.light, s.kind, s.position))[:GLARE_SOURCES]) for found in sources

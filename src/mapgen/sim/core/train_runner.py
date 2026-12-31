@@ -201,7 +201,7 @@ def _build_joint_state_with_resume(
             carry=joint_state.carry,
             step=joint_state.step,
         )
-        loaded_lower = load_core_checkpoint(resume_from / "lower", lower_tmpl)
+        loaded_lower = load_core_checkpoint(resume_from / "lower", lower_tmpl, expected_config=lower_rl_cfg)
         joint_state = joint_state._replace(
             lower_params=loaded_lower.train_state.params,
             lower_opt_state=loaded_lower.train_state.opt_state,
@@ -273,7 +273,9 @@ def _init_train_state_and_steps(
     base_train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
     start_step = 0
     if cfg.resume_from is not None:
-        loaded = load_core_checkpoint(cfg.resume_from, base_train_state, allow_obs_pad=allow_obs_pad)
+        loaded = load_core_checkpoint(
+            cfg.resume_from, base_train_state, allow_obs_pad=allow_obs_pad, expected_config=rl_cfg
+        )
         base_train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
     base_train_state = apply_reload_log_std_override(base_train_state, cfg.reload_log_std)
     if is_joint_l1:

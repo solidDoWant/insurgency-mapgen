@@ -104,6 +104,7 @@ from mapgen.sim.core.hierarchy_frozen import (
     eval_frozen_policy_per_agent,
     eval_frozen_policy_single,
     modulate_l0_action_with_l1,
+    policy_action_layout_version,
     policy_hidden_dim,
     validate_lower_policy_obs_dim,
 )
@@ -202,6 +203,7 @@ __all__ = [
     "make_partial_control_mask_fn",
     "modulate_l0_action_with_l1",
     "order_following_sim_action",
+    "policy_action_layout_version",
     "policy_hidden_dim",
     "project_l1_directive_obs",
     "project_l1_directive_obs_v5",
