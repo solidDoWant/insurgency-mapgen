@@ -804,6 +804,18 @@ bool ReadThrow(JSONObject command, int client)
     return true;
 }
 
+// Whether a launcher order waits for the launcher to take its round. The game starts no reload of a player who crawls,
+// so a prone puppet lies still until then.
+bool ThrowLoads(int client)
+{
+    if (g_throwState[client] == THROW_NONE || g_throwKind[client] != THROW_LAUNCHER)
+    {
+        return false;
+    }
+    int weapon = EntRefToEntIndex(g_throwWeapon[client]);
+    return weapon != INVALID_ENT_REFERENCE && MeasureClip(weapon) == 0 && SpareMagazines(client, weapon) > 0;
+}
+
 // Whether nothing of the world stands in the way of arc `index` from `eye` to its target.
 bool ThrowClear(int client, int index, const float eye[3])
 {
