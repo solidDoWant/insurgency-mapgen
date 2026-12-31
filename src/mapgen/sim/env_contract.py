@@ -213,6 +213,10 @@ def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
     Done lanes receive fresh ``next_state`` and ``StepOut.obs`` from ``reset_fn`` while their
     pre-reset observation is preserved in ``StepOut.info["final_obs"]``. Continuing lanes keep
     their post-step state and observation in both ``obs`` and ``info["final_obs"]``.
+
+    Guards ``reset_fn`` with ``jax.lax.cond(jnp.any(reset_mask), ...)`` so reset computation is
+    skipped on ticks where zero lanes terminated or truncated while preserving identical PRNG
+    key splitting and exact output parity.
     """
 
     def _wrapped(key: PRNGKey, state: StateT, action: ActionT, params: ParamsT) -> tuple[StateT, StepOut]:
@@ -223,9 +227,18 @@ def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
         reset_mask = jnp.logical_or(terminated, truncated)
 
         final_obs = step_out.obs
-        reset_state, reset_obs = reset_fn(reset_key, params)
-        next_state = _select_by_mask(reset_mask, reset_state, stepped_state)
-        next_obs = _select_by_mask(reset_mask, reset_obs, final_obs)
+
+        def _do_reset() -> tuple[StateT, Any]:
+            reset_state, reset_obs = reset_fn(reset_key, params)
+            return (
+                _select_by_mask(reset_mask, reset_state, stepped_state),
+                _select_by_mask(reset_mask, reset_obs, final_obs),
+            )
+
+        def _keep_state() -> tuple[StateT, Any]:
+            return stepped_state, final_obs
+
+        next_state, next_obs = jax.lax.cond(jnp.any(reset_mask), _do_reset, _keep_state)
 
         next_info = dict(step_out.info)
         next_info["final_obs"] = final_obs
