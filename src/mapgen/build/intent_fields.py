@@ -62,6 +62,9 @@ BESIDE: Final[dict[str, str]] = {"siderail": "siderail", "night_vision": "night_
 # Field of the wire's `Intent` that only a model of the core sets (`mapgen.build.core_policy`): its wire key.
 CORE_ONLY: Final[dict[str, str]] = {"fire_along_view": "fire_along_view", "throw_view": "throw"}
 
+# Wire key that the plugin reads and no field of the wire's `Intent` holds yet, so no brain sends it.
+PLUGIN_ONLY: Final[dict[str, str]] = {"knife": "knife"}
+
 # Field: why no puppet needs it. These steer level 0 itself or the training, not the body.
 NOT_NEEDED: Final[dict[str, str]] = {
     "urgency": "a weight that level 0 reads as an input; the body does nothing with it",

@@ -4,7 +4,8 @@
 // gun in the hands is in that mode; a gun without the mode keeps its own. `own` is the mode that the gun starts in.
 // `weapon_place` takes out the gun at that place of the gun list (0 the primary, 1 the secondary), and `switch` changes
 // between the launcher and the gun that was in the hands before it: one change for each order, however many answers it
-// stands for. Prone is the command's stance.
+// stands for. `knife` takes out the weapon of the melee slot: one change for each order as well. With it in the hands,
+// `fire` strikes and `weapon_place` goes back to a gun. Prone is the command's stance.
 // `detonate` sets the charge of the puppet off, `plant` puts its C4 on the surface in its view, and `take_back` takes the
 // lying charge back into the kit (`mapgen_throw.inc`).
 //
@@ -40,8 +41,11 @@ char ORDER_MODES[][] = {"semi", "burst", "auto", "own"};
 #define ORDER_BIPOD_WAIT 1.0
 #define ORDER_SLOT_PRIMARY 0
 #define ORDER_SLOT_SECONDARY 1
+#define ORDER_SLOT_MELEE 2
 // In the place of a gun: the launcher, or the gun before it.
 #define ORDER_PLACE_LAUNCHER -1
+// In the place of a gun: the weapon of the melee slot.
+#define ORDER_PLACE_KNIFE -2
 // A sprint this long can slide, and the crouch key is held for as long as a slide runs with the stock theater
 // (`mapgen.sim.jaxmotor`). With the TUG theater a slide runs 0.1 s longer. Letting go of the key does not end it: measured,
 // one command with the key slides the whole way.
@@ -82,6 +86,7 @@ int g_orderPlaced[MAXPLAYERS + 1] = {-1, ...};
 // The place that is still to be taken out, or -1: an order lasts one decision, and the hands may be busy for longer.
 int g_orderPlaceWaits[MAXPLAYERS + 1] = {-1, ...};
 bool g_orderTubed[MAXPLAYERS + 1];
+bool g_orderKnifed[MAXPLAYERS + 1];
 bool g_orderSights[MAXPLAYERS + 1];
 // The light or laser and the goggles: whether each is ordered on, and when its key may go down again.
 bool g_orderSwitch[MAXPLAYERS + 1][ORDER_SWITCHES];
@@ -135,6 +140,7 @@ void OrdersReset(int client)
     g_orderPlaced[client] = -1;
     g_orderPlaceWaits[client] = -1;
     g_orderTubed[client] = false;
+    g_orderKnifed[client] = false;
     g_orderSights[client] = false;
     for (int s = 0; s < ORDER_SWITCHES; s++)
     {
@@ -228,6 +234,8 @@ bool ReadOrders(JSONObject intent, int client)
         g_orderPlaceWaits[client] = -1;
     }
     g_orderTubed[client] = tube && (g_orderTubed[client] || OrderSwap(client, ORDER_PLACE_LAUNCHER));
+    bool knife = intent.HasKey("knife") && intent.GetBool("knife");
+    g_orderKnifed[client] = knife && (g_orderKnifed[client] || OrderSwap(client, ORDER_PLACE_KNIFE));
     return true;
 }
 
@@ -386,7 +394,8 @@ int OrderPlaceOf(int client, int weapon)
     return -1;
 }
 
-// Takes out the gun at `place`, or for ORDER_PLACE_LAUNCHER the launcher or the gun before it.
+// Takes out the gun at `place`, or for ORDER_PLACE_LAUNCHER the launcher or the gun before it, or for ORDER_PLACE_KNIFE
+// the weapon of the melee slot.
 // False while the hands are busy, so that the order waits: in a throw, and with a launcher in it. From gun to gun nothing
 // waits: the game changes at once in a reload, which stops and leaves the rounds in the gun as they were.
 // A launcher that has fired its round is not busy: the game puts
@@ -404,8 +413,13 @@ bool OrderSwap(int client, int place)
     {
         return false;
     }
+    bool knife = place == ORDER_PLACE_KNIFE;
     int to = OrderGunAt(client, place);
-    if (launcher)
+    if (knife)
+    {
+        to = GetPlayerWeaponSlot(client, ORDER_SLOT_MELEE);
+    }
+    else if (launcher)
     {
         int before = EntRefToEntIndex(g_orderBefore[client]);
         // By its class and not by its rounds: the launcher in the hands is empty after its shot.
@@ -413,16 +427,16 @@ bool OrderSwap(int client, int place)
     }
     if (to <= 0 || to == held)
     {
-        LogToGame("mapgen_puppet order uid=%d switch=%s result=%s", GetClientUserId(client), launcher ? "launcher" : "gun",
-            to == held ? "in_hand" : "none_held");
+        LogToGame("mapgen_puppet order uid=%d switch=%s result=%s", GetClientUserId(client),
+            launcher ? "launcher" : knife ? "knife" : "gun", to == held ? "in_hand" : "none_held");
         return true;
     }
     g_orderBefore[client] = EntIndexToEntRef(held);
     bool done = MeasureSwitch(client, to) != -1;
     char name[64];
     GetEntityClassname(to, name, sizeof(name));
-    LogToGame("mapgen_puppet order uid=%d switch=%s weapon=%s result=%s", GetClientUserId(client), launcher ? "launcher" : "gun", name,
-        done ? "drawn" : "refused");
+    LogToGame("mapgen_puppet order uid=%d switch=%s weapon=%s result=%s", GetClientUserId(client),
+        launcher ? "launcher" : knife ? "knife" : "gun", name, done ? "drawn" : "refused");
     return true;
 }
 

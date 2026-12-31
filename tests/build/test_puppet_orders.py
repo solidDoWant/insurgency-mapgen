@@ -749,7 +749,10 @@ def test_a_switch_that_stands_for_many_answers_is_one_change() -> None:
     assert "if (place >= 0 && place != g_orderPlaced[client])" in source
     # An order waits for busy hands, also when the next answers do not repeat it.
     assert "g_orderPlaceWaits[client] >= 0 && OrderSwap(client, g_orderPlaceWaits[client])" in source
-    assert source.count("OrderSwap(client,") == 2
+    # The knife: one change for each order, as the launcher.
+    assert 'bool knife = intent.HasKey("knife") && intent.GetBool("knife");' in source
+    assert "g_orderKnifed[client] = knife && (g_orderKnifed[client] || OrderSwap(client, ORDER_PLACE_KNIFE));" in source
+    assert source.count("OrderSwap(client,") == 3
 
 
 SEEN = Observation(time=0.1, player=7, position=(0.0, 0.0, 0.0), nav_area=0, view=(0.0, 0.0), health=100)

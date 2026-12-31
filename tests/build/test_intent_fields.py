@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.build.brain import _intent
-from mapgen.build.intent_fields import BESIDE, CORE_ONLY, MADE_FROM, MISSING, NOT_NEEDED, READ
+from mapgen.build.intent_fields import BESIDE, CORE_ONLY, MADE_FROM, MISSING, NOT_NEEDED, PLUGIN_ONLY, READ
 from mapgen.sim.intent import PRIMITIVES, Intent, LightOrders
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from tests.build.puppet_source import SOURCEMOD, puppet_source
@@ -43,7 +43,7 @@ def test_every_field_of_an_intent_is_read_or_has_a_reason() -> None:
 
 
 def test_the_plugin_reads_just_the_keys_of_the_table() -> None:
-    assert plugin_keys() == {*READ.values(), *BESIDE.values(), *CORE_ONLY.values()}
+    assert plugin_keys() == {*READ.values(), *BESIDE.values(), *CORE_ONLY.values(), *PLUGIN_ONLY.values()}
 
 
 def test_the_brain_passes_on_each_field_the_plugin_reads() -> None:
