@@ -604,9 +604,11 @@ def test_tile_field_workers_default_and_streaming_ram_bounds(monkeypatch: pytest
         m: CollisionMesh | hullfield.MeshTriangles,
         reqs: list[tuple[npt.NDArray[np.float64], tuple[float, float]]],
         cell: float = hullfield.CELL,
-    ) -> list[hullfield.FieldHits]:
+        *,
+        device_resident: bool = False,
+    ) -> object:
         seen_batch_sizes.append(len(reqs))
-        return orig_field_hits_many(m, reqs, cell)
+        return orig_field_hits_many(m, reqs, cell, device_resident=device_resident)
 
     monkeypatch.setattr(hullfield, "field_hits_many", tracked_field_hits_many)
     streamed = hullroutes._fields_for_requests(triangles, requests)
