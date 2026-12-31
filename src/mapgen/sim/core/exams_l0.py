@@ -10,7 +10,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -53,6 +53,7 @@ from mapgen.sim.core.exams_l0_spawn import (
     _DEFAULT_LONG_RANGE_PROB,
     _DEFAULT_LOW_AMMO_PROB,
     _apply_contact_delay_hold,
+    _compute_lane_delay_ticks_jax,
     _compute_lane_delay_ticks_np,
     _reposition_for_combat,
 )
@@ -414,6 +415,130 @@ def _validate_combat_env_args(
     return lo, hi
 
 
+class L0CombatStageParams(NamedTuple):
+    """Dynamic per-stage L0 combat curriculum parameters passed at runtime without XLA recompilation."""
+
+    num_allies: jax.Array  # int32 scalar (-1 = all available)
+    num_enemies: jax.Array  # int32 scalar (-1 = all available)
+    randomize_team_sizes: jax.Array  # bool scalar
+    scatter_enemies: jax.Array  # bool scalar
+    randomize_initial_state: jax.Array  # bool scalar
+    aim_jitter_deg: jax.Array  # float32 scalar
+    engagement_lo: jax.Array  # float32 scalar
+    engagement_hi: jax.Array  # float32 scalar
+    max_contact_delay_ticks: jax.Array  # int32 scalar
+    max_ticks: jax.Array  # int32 scalar
+    occluded_prob: jax.Array  # float32 scalar
+    off_axis_prob: jax.Array  # float32 scalar
+    low_ammo_prob: jax.Array  # float32 scalar
+    long_range_prob: jax.Array  # float32 scalar
+    pitch_stop_prob: jax.Array  # float32 scalar
+    directive_dropout_prob: jax.Array  # float32 scalar
+    pickup_order_prob: jax.Array  # float32 scalar
+
+
+class L0CombatEnvParams(NamedTuple):
+    """Bundled dynamic ``(tables, stage)`` env params for zero-recompile L0 curriculum training."""
+
+    tables: SimStaticTables
+    stage: L0CombatStageParams
+
+
+def make_l0_combat_stage_params(
+    *,
+    num_allies: int | None = 0,
+    num_enemies: int | None = 1,
+    randomize_team_sizes: bool = False,
+    scatter_enemies: bool = False,
+    randomize_initial_state: bool = False,
+    aim_jitter_deg: float = 20.0,
+    engagement_range: tuple[float, float] = _DEFAULT_ENGAGEMENT_RANGE,
+    max_contact_delay_ticks: int = 0,
+    max_ticks: int = 300,
+    occluded_prob: float = 0.25,
+    off_axis_prob: float = 0.5,
+    low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
+    long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    pitch_stop_prob: float = 0.0,
+    directive_dropout_prob: float = 0.0,
+    pickup_order_prob: float = 0.0,
+) -> L0CombatStageParams:
+    """Build a pure-JAX :class:`L0CombatStageParams` PyTree from Python stage scalars."""
+    return L0CombatStageParams(
+        num_allies=jnp.int32(-1 if num_allies is None else int(num_allies)),
+        num_enemies=jnp.int32(-1 if num_enemies is None else int(num_enemies)),
+        randomize_team_sizes=jnp.bool_(bool(randomize_team_sizes)),
+        scatter_enemies=jnp.bool_(bool(scatter_enemies)),
+        randomize_initial_state=jnp.bool_(bool(randomize_initial_state)),
+        aim_jitter_deg=jnp.float32(float(aim_jitter_deg)),
+        engagement_lo=jnp.float32(float(engagement_range[0])),
+        engagement_hi=jnp.float32(float(engagement_range[1])),
+        max_contact_delay_ticks=jnp.int32(int(max_contact_delay_ticks)),
+        max_ticks=jnp.int32(int(max_ticks)),
+        occluded_prob=jnp.float32(float(occluded_prob)),
+        off_axis_prob=jnp.float32(float(off_axis_prob)),
+        low_ammo_prob=jnp.float32(float(low_ammo_prob)),
+        long_range_prob=jnp.float32(float(long_range_prob)),
+        pitch_stop_prob=jnp.float32(float(pitch_stop_prob)),
+        directive_dropout_prob=jnp.float32(float(directive_dropout_prob)),
+        pickup_order_prob=jnp.float32(float(pickup_order_prob)),
+    )
+
+
+def _resolve_combat_reset_params(
+    params: Any,
+    *,
+    dynamic_stage_params: bool,
+    resolved_batch: int,
+    lane_delay_np: Any,
+    static_reposition_kwargs: dict[str, Any],
+) -> tuple[SimStaticTables, dict[str, Any], jax.Array | None]:
+    """Unpack ``(tables, reposition_kwargs, force_occluded_mask)`` for combat env reset."""
+    if dynamic_stage_params:
+        env_params: L0CombatEnvParams = params
+        st = env_params.stage
+        force_occ: jax.Array | None = _compute_lane_delay_ticks_jax(resolved_batch, st.max_contact_delay_ticks) > 0
+        reposition_kwargs: dict[str, Any] = {
+            "lo": st.engagement_lo,
+            "hi": st.engagement_hi,
+            "aim_jitter_deg": st.aim_jitter_deg,
+            "max_ticks": st.max_ticks,
+            "num_allies": st.num_allies,
+            "num_enemies": st.num_enemies,
+            "off_axis_prob": st.off_axis_prob,
+            "occluded_prob": st.occluded_prob,
+            "low_ammo_prob": st.low_ammo_prob,
+            "long_range_prob": st.long_range_prob,
+            "pitch_stop_prob": st.pitch_stop_prob,
+            "randomize_initial_state": st.randomize_initial_state,
+            "randomize_team_sizes": st.randomize_team_sizes,
+            "scatter_enemies": st.scatter_enemies,
+        }
+        return env_params.tables, reposition_kwargs, force_occ
+    force_occ = (jnp.asarray(lane_delay_np, dtype=jnp.int32) > jnp.int32(0)) if lane_delay_np is not None else None
+    return params, static_reposition_kwargs, force_occ
+
+
+def _resolve_combat_step_params(
+    params: Any,
+    *,
+    dynamic_stage_params: bool,
+    resolved_batch: int,
+    static_max_ticks: int,
+    lane_delay_np: Any,
+) -> tuple[SimStaticTables, int | jax.Array, jax.Array | None]:
+    """Unpack ``(tables, max_ticks, lane_delay_ticks)`` for combat env step."""
+    if dynamic_stage_params:
+        env_params: L0CombatEnvParams = params
+        return (
+            env_params.tables,
+            env_params.stage.max_ticks,
+            _compute_lane_delay_ticks_jax(resolved_batch, env_params.stage.max_contact_delay_ticks),
+        )
+    delay = jnp.asarray(lane_delay_np, dtype=jnp.int32) if lane_delay_np is not None else None
+    return params, static_max_ticks, delay
+
+
 def make_l0_combat_env_from_map_spec(
     map_spec: MapSpec,
     *,
@@ -445,7 +570,8 @@ def make_l0_combat_env_from_map_spec(
     pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
     pickup_reward: float = DEFAULT_PICKUP_REWARD,
-) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
+    dynamic_stage_params: bool = False,
+) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, Any], StepFn[SimState, jax.Array, Any]]:
     """Build a pure-JAX L0 combat duel env spawning opponents within ``engagement_range``.
 
     Defaults to a solo 1v1 combat duel (``num_allies=0, num_enemies=1``) so the controlled
@@ -512,53 +638,64 @@ def make_l0_combat_env_from_map_spec(
         feature_mask_dims=config.caps.feature_mask_dims(),
     )
 
-    def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
+    static_reposition_kwargs: dict[str, Any] = {
+        "lo": lo,
+        "hi": hi,
+        "aim_jitter_deg": aim_jitter_deg,
+        "max_ticks": max_ticks,
+        "num_allies": num_allies,
+        "num_enemies": num_enemies,
+        "off_axis_prob": off_axis_prob,
+        "occluded_prob": occluded_prob,
+        "low_ammo_prob": low_ammo_prob,
+        "long_range_prob": long_range_prob,
+        "pitch_stop_prob": pitch_stop_prob,
+        "randomize_initial_state": randomize_initial_state,
+        "randomize_team_sizes": randomize_team_sizes,
+        "scatter_enemies": scatter_enemies,
+    }
+
+    def reset_fn(key: PRNGKey, params: Any) -> tuple[SimState, jax.Array]:
         k_base, k_combat = jax.random.split(key)
-        base_state, _ = sim_reset(k_base, params, config, batch_size=resolved_batch, rules=rules)
-        force_occ = (jnp.asarray(lane_delay_np, dtype=jnp.int32) > jnp.int32(0)) if lane_delay_np is not None else None
+        tables, reposition_kwargs, force_occ = _resolve_combat_reset_params(
+            params,
+            dynamic_stage_params=dynamic_stage_params,
+            resolved_batch=resolved_batch,
+            lane_delay_np=lane_delay_np,
+            static_reposition_kwargs=static_reposition_kwargs,
+        )
+        base_state, _ = sim_reset(k_base, tables, config, batch_size=resolved_batch, rules=rules)
         combat_state, full_obs = _reposition_for_combat(
             k_combat,
             base_state,
-            params,
+            tables,
             config,
             controlled_agent=controlled_agent,
-            lo=lo,
-            hi=hi,
-            aim_jitter_deg=aim_jitter_deg,
             enemy_spawn_jitter=enemy_spawn_jitter,
-            max_ticks=max_ticks,
-            num_allies=num_allies,
-            num_enemies=num_enemies,
-            off_axis_prob=off_axis_prob,
-            occluded_prob=occluded_prob,
-            low_ammo_prob=low_ammo_prob,
-            long_range_prob=long_range_prob,
-            pitch_stop_prob=pitch_stop_prob,
-            randomize_initial_state=randomize_initial_state,
-            randomize_team_sizes=randomize_team_sizes,
-            scatter_enemies=scatter_enemies,
             force_occluded_mask=force_occ,
+            **reposition_kwargs,
         )
         if enable_pickups:
-            k_pickup = jax.random.fold_in(key, 9)
+            eff_pickup_prob: float | jax.Array = (
+                params.stage.pickup_order_prob if isinstance(params, L0CombatEnvParams) else pickup_order_prob
+            )
             pickups = _sample_l0_pickup_state(
-                k_pickup,
+                jax.random.fold_in(key, 9),
                 combat_state,
                 config.caps,
                 controlled_agent=controlled_agent,
-                pickup_order_prob=pickup_order_prob,
+                pickup_order_prob=eff_pickup_prob,
                 pickup_grenade_prob=pickup_grenade_prob,
                 pickup_spawn_radius=pickup_spawn_radius,
             )
             combat_state = combat_state._replace(pickups=pickups)
-        k_loadout = jax.random.fold_in(key, 10)
         combat_state = _randomize_controlled_ordnance_loadout(
-            k_loadout,
+            jax.random.fold_in(key, 10),
             combat_state,
             config.caps,
             controlled_agent=controlled_agent,
         )
-        full_obs = _build_obs(combat_state, config, max_ticks=max_ticks, tables=params)
+        full_obs = _build_obs(combat_state, config, max_ticks=reposition_kwargs["max_ticks"], tables=tables)
         base_obs = slice_l0_obs(full_obs, config.caps)
         ctrl_obs = extract_commander_obs(
             base_obs,
@@ -573,8 +710,15 @@ def make_l0_combat_env_from_map_spec(
         key: PRNGKey,
         state: SimState,
         action: jax.Array,
-        params: SimStaticTables,
+        params: Any,
     ) -> tuple[SimState, StepOut]:
+        tables, eff_max_ticks, dyn_lane_delay = _resolve_combat_step_params(
+            params,
+            dynamic_stage_params=dynamic_stage_params,
+            resolved_batch=resolved_batch,
+            static_max_ticks=max_ticks,
+            lane_delay_np=lane_delay_np,
+        )
         ctrl_action = _decode_step_action(
             action,
             resolved_batch=resolved_batch,
@@ -590,7 +734,7 @@ def make_l0_combat_env_from_map_spec(
             key,
             state,
             ctrl_action,
-            params,
+            tables,
             config=config,
             active_rules=rules,
             num_agents=num_agents,
@@ -599,21 +743,21 @@ def make_l0_combat_env_from_map_spec(
             npc_policy=active_npc,
             throw_policy=None,
         )
-        if lane_delay_np is not None:
+        if dyn_lane_delay is not None:
             sim_action = _apply_contact_delay_hold(
                 state,
                 sim_action,
                 controlled_agent=controlled_agent,
-                lane_delay_ticks=jnp.asarray(lane_delay_np, dtype=jnp.int32),
+                lane_delay_ticks=dyn_lane_delay,
             )
         next_state, out = sim_step(
             step_key,
             state,
             sim_action,
-            params,
+            tables,
             config,
             rules=rules,
-            max_ticks=max_ticks,
+            max_ticks=eff_max_ticks,
         )
         base_obs = slice_l0_obs(out.obs, config.caps)
         ctrl_obs = extract_commander_obs(

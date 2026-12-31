@@ -647,6 +647,8 @@ def _canonical_sight_bvh_arrays(bvh: SightBVH) -> tuple[npt.NDArray[np.float32],
 
 def _compute_single_map_digest(map_spec: MapSpec) -> str:
     """Compute a deterministic SHA-256 hex digest covering ``map_spec`` metadata and static tables."""
+    if map_spec.source_digest is not None:
+        return map_spec.source_digest
     hasher = hashlib.sha256()
     header = {
         "map_name": map_spec.map_name,

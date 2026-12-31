@@ -165,6 +165,28 @@ class TrainerConfig:
     # fmt: on
 
 
+class DynamicPPOHyperParams(NamedTuple):
+    """Dynamic per-step PPO hyperparameters passed at runtime without triggering XLA recompilation."""
+
+    learning_rate: jax.Array  # float32 scalar
+    clip_eps: jax.Array  # float32 scalar
+    ent_coef: jax.Array  # float32 scalar
+
+
+def make_dynamic_ppo_hparams(
+    *,
+    learning_rate: float,
+    clip_eps: float,
+    ent_coef: float,
+) -> DynamicPPOHyperParams:
+    """Build a pure-JAX :class:`DynamicPPOHyperParams` PyTree from Python floats."""
+    return DynamicPPOHyperParams(
+        learning_rate=jnp.float32(float(learning_rate)),
+        clip_eps=jnp.float32(float(clip_eps)),
+        ent_coef=jnp.float32(float(ent_coef)),
+    )
+
+
 class RecurrentPolicyState(NamedTuple):
     """Per-lane recurrent state carried across rollout steps."""
 
@@ -653,9 +675,15 @@ def _make_optimizer(config: TrainerConfig) -> optax.GradientTransformation:
 
 
 def _ppo_chunk_loss(
-    p_fp32: ActorCriticParams, chunk: _TrajectoryChunks, model: RecurrentActorCritic, hp: PPOHyperParams
+    p_fp32: ActorCriticParams,
+    chunk: _TrajectoryChunks,
+    model: RecurrentActorCritic,
+    hp: PPOHyperParams,
+    dyn_hparams: DynamicPPOHyperParams | None = None,
 ) -> tuple[jax.Array, LossAux]:
     cfg, h_init = model.config, jax.lax.stop_gradient(chunk.hidden_in[0])
+    clip_eps = jnp.float32(hp.clip_eps) if dyn_hparams is None else dyn_hparams.clip_eps.astype(jnp.float32)
+    ent_coef = jnp.float32(hp.entropy_coef) if dyn_hparams is None else dyn_hparams.ent_coef.astype(jnp.float32)
     cat_masks = (chunk.cat_mask,) if chunk.cat_mask is not None else ()
     if hp.use_bf16:
         lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
@@ -681,7 +709,10 @@ def _ppo_chunk_loss(
     log_ratio = lp_raw.astype(jnp.float32) - chunk.old_log_prob
     ratio = jnp.exp(jnp.clip(log_ratio, -20.0, 20.0))
     pg_loss = _masked_mean(
-        jnp.maximum(-chunk.advantage * ratio, -chunk.advantage * jnp.clip(ratio, 1.0 - hp.clip_eps, 1.0 + hp.clip_eps)),
+        jnp.maximum(
+            -chunk.advantage * ratio,
+            -chunk.advantage * jnp.clip(ratio, jnp.float32(1.0) - clip_eps, jnp.float32(1.0) + clip_eps),
+        ),
         mask,
     )
     if cfg.value_mode == "popart":
@@ -697,9 +728,9 @@ def _ppo_chunk_loss(
         v_loss = -_masked_mean(jnp.sum(t_probs * jax.nn.log_softmax(v_raw.astype(jnp.float32), axis=-1), axis=-1), mask)
     ent_mean = _masked_mean(ent_raw.astype(jnp.float32), mask)
     approx_kl = _masked_mean((ratio - 1.0) - log_ratio, mask)
-    clip_frac = _masked_mean((jnp.abs(ratio - 1.0) > hp.clip_eps).astype(jnp.float32), mask)
+    clip_frac = _masked_mean((jnp.abs(ratio - jnp.float32(1.0)) > clip_eps).astype(jnp.float32), mask)
     aux: LossAux = (pg_loss, v_loss, ent_mean, approx_kl, clip_frac)
-    total_loss = pg_loss + hp.value_coef * v_loss - hp.entropy_coef * ent_mean
+    total_loss = pg_loss + jnp.float32(hp.value_coef) * v_loss - ent_coef * ent_mean
     if (
         hp.action_mean_hinge_coef > 0.0
         and not model.is_discrete
@@ -731,12 +762,18 @@ def _run_ppo_epochs(
     model: RecurrentActorCritic,
     optimizer: optax.GradientTransformation,
     chunk_len: int,
+    dyn_hparams: DynamicPPOHyperParams | None = None,
 ) -> tuple[ActorCriticParams, optax.OptState, LossAux, jax.Array]:
     cfg, hp = model.config, model.config.ppo_hyperparams()
-    loss_and_grad = jax.value_and_grad(lambda p, mb: _ppo_chunk_loss(p, mb, model, hp), has_aux=True)
+    loss_and_grad = jax.value_and_grad(lambda p, mb: _ppo_chunk_loss(p, mb, model, hp, dyn_hparams), has_aux=True)
     target_kl = float(hp.target_kl) if (hp.target_kl is not None and hp.target_kl > 0.0) else 0.0
     use_kl_stop = jnp.asarray(hp.target_kl is not None and hp.target_kl > 0.0, dtype=jnp.bool_)
     target_kl_arr = jnp.asarray(target_kl, dtype=jnp.float32)
+    lr_scale = (
+        None
+        if dyn_hparams is None
+        else dyn_hparams.learning_rate.astype(jnp.float32) / jnp.float32(max(float(cfg.learning_rate), 1e-12))
+    )
 
     def _mb_step(
         carry: tuple[ActorCriticParams, optax.OptState], mb: _TrajectoryChunks
@@ -744,6 +781,8 @@ def _run_ppo_epochs(
         p, opt_s = carry
         (_, aux), grads = loss_and_grad(p, mb)
         updates, new_opt_s = optimizer.update(cast_fp32(grads), opt_s, cast(optax.Params, p))
+        if lr_scale is not None:
+            updates = jax.tree.map(lambda u: u * lr_scale, updates)
         return (cast(ActorCriticParams, optax.apply_updates(cast(optax.Params, p), updates)), new_opt_s), aux
 
     def _run_epoch(ec: EpochCarry) -> EpochCarry:
@@ -907,8 +946,8 @@ def _build_train_step_body[StateT, EnvParamsT](
     her_achieved_goal_key: str | None = None,
     her_desired_goal_key: str | None = None,
     categorical_mask_fn: Callable[[StateT], jax.Array] | None = None,
-) -> Callable[[PRNGKey, TrainState, EnvParamsT], tuple[TrainState, dict[str, jax.Array]]]:
-    """Build the pure rollout+PPO update function accepting ``env_params`` dynamically."""
+) -> Callable[..., tuple[TrainState, dict[str, jax.Array]]]:
+    """Build the pure rollout+PPO update function accepting ``env_params`` and optional ``dyn_hparams``."""
     model, optimizer = RecurrentActorCritic.from_spec(spec, config), _make_optimizer(config)
     chunk_len = _resolve_chunk_len(config.horizon, spec.batch_size, config.num_minibatches, config.chunk_len)
     wrapped = auto_reset_step(step_fn, reset_fn) if auto_reset else step_fn
@@ -920,7 +959,12 @@ def _build_train_step_body[StateT, EnvParamsT](
 
         policy_kwargs_fn = _policy_kwargs
 
-    def _train_step(key: PRNGKey, state: TrainState, env_params: EnvParamsT) -> tuple[TrainState, dict[str, jax.Array]]:
+    def _train_step(
+        key: PRNGKey,
+        state: TrainState,
+        env_params: EnvParamsT,
+        dyn_hparams: DynamicPPOHyperParams | None = None,
+    ) -> tuple[TrainState, dict[str, jax.Array]]:
         if use_her:
             k_roll, k_her, k_upd = jax.random.split(key, 3)
         else:
@@ -962,7 +1006,14 @@ def _build_train_step_body[StateT, EnvParamsT](
             state, traj, rewards_for_gae, model=model, config=config
         )
         new_p, new_opt, sums, epochs_run = _run_ppo_epochs(
-            k_upd, p_ppo, state.opt_state, full_traj, model=model, optimizer=optimizer, chunk_len=chunk_len
+            k_upd,
+            p_ppo,
+            state.opt_state,
+            full_traj,
+            model=model,
+            optimizer=optimizer,
+            chunk_len=chunk_len,
+            dyn_hparams=dyn_hparams,
         )
         new_obs_stats = (
             update_running_stats(state.obs_stats, traj.obs, mask=valid_mask) if config.use_obs_norm else state.obs_stats
@@ -1013,7 +1064,51 @@ def make_train_step_with_params[StateT, EnvParamsT](
         her_desired_goal_key=her_desired_goal_key,
         categorical_mask_fn=categorical_mask_fn,
     )
-    return make_donated_update(body, donate_argnums=(1,))
+
+    def _step(key: PRNGKey, state: TrainState, env_params: EnvParamsT) -> tuple[TrainState, dict[str, jax.Array]]:
+        return body(key, state, env_params)
+
+    return make_donated_update(_step, donate_argnums=(1,))
+
+
+def make_train_step_with_dynamic_hparams[StateT, EnvParamsT](
+    spec: EnvSpec,
+    step_fn: StepFn[StateT, jax.Array, EnvParamsT],
+    reset_fn: ResetFn[StateT, jax.Array, EnvParamsT],
+    config: TrainerConfig,
+    *,
+    auto_reset: bool = False,
+    use_her: bool = False,
+    her_strategy: HERStrategy = "future",
+    her_relabel_prob: float = 0.8,
+    her_goal_tolerance: float = 1e-3,
+    her_achieved_goal_key: str | None = None,
+    her_desired_goal_key: str | None = None,
+) -> Callable[[PRNGKey, TrainState, EnvParamsT, DynamicPPOHyperParams], tuple[TrainState, dict[str, jax.Array]]]:
+    """Build a donated ``jax.jit`` rollout+update step accepting dynamic ``env_params`` and ``dyn_hparams``."""
+    body = _build_train_step_body(
+        spec,
+        step_fn,
+        reset_fn,
+        config,
+        auto_reset=auto_reset,
+        use_her=use_her,
+        her_strategy=her_strategy,
+        her_relabel_prob=her_relabel_prob,
+        her_goal_tolerance=her_goal_tolerance,
+        her_achieved_goal_key=her_achieved_goal_key,
+        her_desired_goal_key=her_desired_goal_key,
+    )
+
+    def _step(
+        key: PRNGKey,
+        state: TrainState,
+        env_params: EnvParamsT,
+        dyn_hparams: DynamicPPOHyperParams,
+    ) -> tuple[TrainState, dict[str, jax.Array]]:
+        return body(key, state, env_params, dyn_hparams)
+
+    return make_donated_update(_step, donate_argnums=(1,))
 
 
 def make_train_step[StateT, EnvParamsT](

@@ -150,10 +150,10 @@ def _resolve_rules_and_max_ticks(
     rules: ObjectiveRules | None,
     max_ticks: int | jax.Array | None,
 ) -> tuple[ObjectiveRules, int | jax.Array]:
-    """Return concrete ``(ObjectiveRules, max_ticks)`` pair (accepting traced ``int32`` ``max_ticks``)."""
+    """Return concrete ``(ObjectiveRules, max_ticks)`` pair, preserving traced ``jax.Array`` bounds."""
     active_rules = ObjectiveRules() if rules is None else rules
     if isinstance(max_ticks, jax.Array):
-        return active_rules, max_ticks
+        return active_rules, jnp.maximum(max_ticks.astype(jnp.int32), jnp.int32(1))
     resolved_max = int(active_rules.round_time_ticks if max_ticks is None else max_ticks)
     if resolved_max < 1:
         raise ValueError(f"max_ticks must be >= 1, got {resolved_max}")

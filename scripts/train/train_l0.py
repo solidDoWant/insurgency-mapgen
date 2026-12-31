@@ -104,6 +104,9 @@ class L0CurriculumPass:
         }
 
 
+DEFAULT_CURRICULUM_HORIZON: Final[int] = 128
+DEFAULT_FLAT_HORIZON: Final[int] = 64
+
 DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
     L0CurriculumPass(
         name="sight_in",
@@ -115,7 +118,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         aim_jitter_deg=3.0,
         engagement_range=(150.0, 600.0),
         max_contact_delay_ticks=0,
-        horizon=64,
+        horizon=DEFAULT_CURRICULUM_HORIZON,
         learning_rate=3e-4,
         clip_eps=0.20,
         ent_coef=0.001,
@@ -125,7 +128,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         low_ammo_prob=0.25,
         long_range_prob=0.0,
         pitch_stop_prob=0.0,
-        directive_dropout_prob=0.0,
+        directive_dropout_prob=1.0,
     ),
     L0CurriculumPass(
         name="ramp",
@@ -137,7 +140,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         aim_jitter_deg=12.0,
         engagement_range=(150.0, 1400.0),
         max_contact_delay_ticks=20,
-        horizon=96,
+        horizon=DEFAULT_CURRICULUM_HORIZON,
         learning_rate=1.5e-4,
         clip_eps=0.15,
         ent_coef=0.0012,
@@ -159,7 +162,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         aim_jitter_deg=20.0,
         engagement_range=(150.0, 1800.0),
         max_contact_delay_ticks=40,
-        horizon=128,
+        horizon=DEFAULT_CURRICULUM_HORIZON,
         learning_rate=8e-5,
         clip_eps=0.12,
         ent_coef=0.0008,
@@ -181,7 +184,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         aim_jitter_deg=25.0,
         engagement_range=(150.0, 2000.0),
         max_contact_delay_ticks=60,
-        horizon=128,
+        horizon=DEFAULT_CURRICULUM_HORIZON,
         learning_rate=5e-5,
         clip_eps=0.10,
         ent_coef=0.0005,
@@ -203,7 +206,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         aim_jitter_deg=30.0,
         engagement_range=(150.0, 2200.0),
         max_contact_delay_ticks=80,
-        horizon=160,
+        horizon=DEFAULT_CURRICULUM_HORIZON,
         learning_rate=2.5e-5,
         clip_eps=0.08,
         ent_coef=0.0003,
@@ -215,6 +218,10 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         pitch_stop_prob=0.40,
         directive_dropout_prob=0.20,
     ),
+)
+
+DEFAULT_CURRICULUM_TRAIN_NUM_AGENTS: Final[int] = max(
+    1 + stage.num_allies + stage.num_enemies for stage in DEFAULT_L0_CURRICULUM
 )
 
 
@@ -229,6 +236,48 @@ def curriculum_pass_for_index(
     return schedule[idx]
 
 
+def _resolve_curriculum_stage(
+    pass_index: int,
+    *,
+    horizon_override: int | None = None,
+    schedule: Sequence[L0CurriculumPass] = DEFAULT_L0_CURRICULUM,
+) -> L0CurriculumPass:
+    """Return the curriculum stage for ``pass_index`` with optional uniform ``horizon_override``."""
+    stage = curriculum_pass_for_index(pass_index, schedule)
+    if horizon_override is not None:
+        return dataclasses.replace(stage, horizon=int(horizon_override))
+    return stage
+
+
+def _resolve_horizon(args: argparse.Namespace) -> int:
+    """Resolve effective rollout horizon (128 default for curriculum, 64 default for flat mode)."""
+    if args.horizon is not None:
+        return int(args.horizon)
+    return DEFAULT_CURRICULUM_HORIZON if bool(args.use_curriculum) else DEFAULT_FLAT_HORIZON
+
+
+def _resolve_train_num_agents(args: argparse.Namespace) -> int:
+    """Resolve agent slot count for L0 training (10 default for curriculum; exams stay at ``--num-agents``)."""
+    if args.train_num_agents is not None:
+        return int(args.train_num_agents)
+    if bool(args.use_curriculum):
+        return min(int(args.num_agents), DEFAULT_CURRICULUM_TRAIN_NUM_AGENTS)
+    return int(args.num_agents)
+
+
+def _resize_map_specs_agents(map_specs: Sequence[MapSpec], num_agents: int) -> list[MapSpec]:
+    """Return lightweight MapSpec views with ``config.caps.agents == num_agents`` sharing static tables."""
+    resized: list[MapSpec] = []
+    for spec in map_specs:
+        if spec.config.caps.agents == num_agents:
+            resized.append(spec)
+        else:
+            new_caps = dataclasses.replace(spec.config.caps, agents=int(num_agents))
+            new_cfg = dataclasses.replace(spec.config, caps=new_caps)
+            resized.append(spec._replace(config=new_cfg))
+    return resized
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for v2 Level-0 training."""
     parser = argparse.ArgumentParser(
@@ -239,7 +288,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=256, help="Parallel rollout lanes (default: 256).")
     parser.add_argument("--num-minibatches", type=int, default=8, help="PPO minibatches per epoch (default: 8).")
     parser.add_argument("--hidden-dim", type=int, default=128, help="GRU/MLP hidden width (default: 128).")
-    parser.add_argument("--horizon", type=int, default=64, help="Rollout horizon per PPO update (default: 64).")
+    parser.add_argument(
+        "--horizon",
+        type=int,
+        default=None,
+        help="Rollout horizon per PPO update (default: 128 uniform for curriculum, 64 for --no-use-curriculum).",
+    )
+    parser.add_argument(
+        "--train-num-agents",
+        type=int,
+        default=None,
+        help="Agent slot count for L0 training (default: 10 for curriculum, --num-agents otherwise; exams keep --num-agents).",
+    )
     parser.add_argument("--num-epochs", type=int, default=4, help="PPO epochs per update (default: 4).")
     parser.add_argument("--learning-rate", type=float, default=3e-4, help="Adam learning rate (default: 3e-4).")
     parser.add_argument("--ent-coef", type=float, default=0.01, help="Entropy bonus coefficient (default: 0.01).")
@@ -329,8 +389,13 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     fit_names = parse_csv_names(args.fit_maps, FIT_MAP_NAMES)
     exam_names = parse_csv_names(args.exam_maps, EXAM_8V8_MAP_NAMES)
     use_curriculum = bool(args.use_curriculum)
+    resolved_horizon = _resolve_horizon(args)
+    resolved_train_num_agents = _resolve_train_num_agents(args)
     curriculum_plan = (
-        [curriculum_pass_for_index(idx).to_dict(pass_num=idx + 1) for idx in range(int(args.passes))]
+        [
+            _resolve_curriculum_stage(idx, horizon_override=args.horizon).to_dict(pass_num=idx + 1)
+            for idx in range(int(args.passes))
+        ]
         if use_curriculum
         else []
     )
@@ -350,11 +415,12 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "batch_size": int(args.batch_size),
             "num_minibatches": int(args.num_minibatches),
             "hidden_dim": int(args.hidden_dim),
-            "horizon": int(args.horizon),
+            "horizon": resolved_horizon,
             "num_epochs": int(args.num_epochs),
             "learning_rate": float(args.learning_rate),
             "ent_coef": float(args.ent_coef),
             "num_agents": int(args.num_agents),
+            "train_num_agents": resolved_train_num_agents,
             "num_rays": int(args.num_rays),
             "max_ticks": int(args.max_ticks),
             "include_l1_directive": bool(args.include_l1_directive),
@@ -381,58 +447,61 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _train_l0_curriculum_pass(
+@dataclass(frozen=True, slots=True)
+class _L0CurriculumSession:
+    """Compiled multi-map L0 curriculum trainer reused across all stages without XLA recompiles."""
+
+    env_specs: list[Any]
+    reset_fns: list[Any]
+    train_steps: list[Any]
+    rl_cfg: Any
+    track_pickups: bool
+
+
+def _stage_to_combat_params(stage: L0CurriculumPass, *, pickup_order_prob: float = 0.0) -> Any:
+    """Convert an :class:`L0CurriculumPass` into a dynamic :class:`L0CombatStageParams` PyTree."""
+    from mapgen.sim.core.exams_l0 import make_l0_combat_stage_params
+
+    eff_pickup_prob = 0.0 if stage.directive_dropout_prob >= 1.0 else pickup_order_prob
+    return make_l0_combat_stage_params(
+        num_allies=stage.num_allies,
+        num_enemies=stage.num_enemies,
+        randomize_team_sizes=stage.randomize_team_sizes,
+        scatter_enemies=stage.scatter_enemies,
+        randomize_initial_state=stage.randomize_initial_state,
+        aim_jitter_deg=stage.aim_jitter_deg,
+        engagement_range=stage.engagement_range,
+        max_contact_delay_ticks=stage.max_contact_delay_ticks,
+        max_ticks=stage.max_ticks,
+        occluded_prob=stage.occluded_prob,
+        off_axis_prob=stage.off_axis_prob,
+        low_ammo_prob=stage.low_ammo_prob,
+        long_range_prob=stage.long_range_prob,
+        pitch_stop_prob=stage.pitch_stop_prob,
+        directive_dropout_prob=stage.directive_dropout_prob,
+        pickup_order_prob=eff_pickup_prob,
+    )
+
+
+def _build_l0_curriculum_session(
     fit_specs: Sequence[MapSpec],
-    out_dir: Path,
     cfg: CoreTrainConfig,
     stage: L0CurriculumPass,
-) -> CoreTrainResult:
-    """Run one multi-map Level-0 combat curriculum pass over ``make_l0_combat_env_from_map_spec``."""
-    import jax
-    import numpy as np
-
-    from mapgen.atomic import write_text_atomic
-    from mapgen.sim.core.checkpoint import (
-        _read_checkpoint_meta,
-        load_core_checkpoint,
-        save_core_checkpoint,
-    )
+) -> _L0CurriculumSession:
+    """Build and compile bucket-deduplicated dynamic L0 curriculum train steps once for all passes."""
     from mapgen.sim.core.exams_l0 import make_l0_combat_env_from_map_spec
     from mapgen.sim.core.hierarchy import wrap_level0_env_with_synthetic_directives
     from mapgen.sim.core.scripted_policy import scripted_sim_action
     from mapgen.sim.core.train_runner import (
-        CHECKPOINTS_DIR_NAME,
-        METRICS_NAME,
-        RUN_INFO_NAME,
-        CoreTrainResult,
-        _build_checkpoint_extra_meta,
-        _build_run_info,
-        _compile_map_train_steps,
-        _init_map_carry,
         _resolve_train_rl_config,
-        _run_training_loop,
-        _set_stage_phase,
+        _tables_cache_signature,
         _wrap_pickup_metrics,
-        _write_stages_status,
-        apply_reload_log_std_override,
     )
-    from mapgen.sim.env_contract import ArraySpec, RolloutCarry
-    from mapgen.sim.heartbeat import FINISHED, Heartbeat
-    from mapgen.sim.rl_norm import obs_min_std_from_meta
-    from mapgen.sim.rl_trainer_core import init_train_state
-
-    active_cfg = cfg
-    if active_cfg.resume_from is not None:
-        active_cfg = dataclasses.replace(
-            active_cfg,
-            obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(active_cfg.resume_from)),
-        )
+    from mapgen.sim.rl_trainer_core import make_train_step_with_dynamic_hparams
 
     map_specs = list(fit_specs)
-    num_maps = len(map_specs)
-    track_pickups = active_cfg.pickup_order_prob > 0.0
-    rl_cfg = _resolve_train_rl_config("level0", active_cfg, map_specs[0].config.caps, track_pickups=track_pickups)
-    k_init, loop_key = jax.random.split(jax.random.key(active_cfg.seed), 2)
+    track_pickups = cfg.pickup_order_prob > 0.0
+    rl_cfg = _resolve_train_rl_config("level0", cfg, map_specs[0].config.caps, track_pickups=track_pickups)
 
     env_specs: list[Any] = []
     reset_fns: list[Any] = []
@@ -442,9 +511,9 @@ def _train_l0_curriculum_pass(
             map_spec,
             engagement_range=stage.engagement_range,
             max_ticks=stage.max_ticks,
-            batch_size=active_cfg.batch_size,
-            controlled_agent=active_cfg.controlled_agent,
-            auto_reset=not active_cfg.include_l1_directive,
+            batch_size=cfg.batch_size,
+            controlled_agent=cfg.controlled_agent,
+            auto_reset=not cfg.include_l1_directive,
             npc_policy=scripted_sim_action,
             aim_jitter_deg=stage.aim_jitter_deg,
             num_allies=stage.num_allies,
@@ -458,26 +527,119 @@ def _train_l0_curriculum_pass(
             randomize_team_sizes=stage.randomize_team_sizes,
             scatter_enemies=stage.scatter_enemies,
             max_contact_delay_ticks=stage.max_contact_delay_ticks,
-            pickup_order_prob=active_cfg.pickup_order_prob,
-            pickup_grenade_prob=active_cfg.pickup_grenade_prob,
-            pickup_spawn_radius=active_cfg.pickup_spawn_radius,
-            pickup_reward=active_cfg.pickup_reward,
+            pickup_order_prob=cfg.pickup_order_prob,
+            pickup_grenade_prob=cfg.pickup_grenade_prob,
+            pickup_spawn_radius=cfg.pickup_spawn_radius,
+            pickup_reward=cfg.pickup_reward,
+            dynamic_stage_params=True,
         )
-        if active_cfg.include_l1_directive:
+        if cfg.include_l1_directive:
             es_i, rfn_i, sfn_i = wrap_level0_env_with_synthetic_directives(
                 es_i,
                 rfn_i,
                 sfn_i,
-                controlled_agent=active_cfg.controlled_agent,
+                controlled_agent=cfg.controlled_agent,
                 auto_reset=True,
-                directive_renew_ticks=active_cfg.directive_renew_ticks,
+                directive_renew_ticks=cfg.directive_renew_ticks,
                 directive_dropout_prob=stage.directive_dropout_prob,
             )
         if track_pickups:
-            rfn_i, sfn_i = _wrap_pickup_metrics(rfn_i, sfn_i, active_cfg.batch_size)
+            rfn_i, sfn_i = _wrap_pickup_metrics(rfn_i, sfn_i, cfg.batch_size)
         env_specs.append(es_i)
         reset_fns.append(rfn_i)
         step_fns.append(sfn_i)
+
+    compiled_by_sig: dict[tuple[Any, ...], Any] = {}
+    train_steps: list[Any] = []
+    for i, map_spec in enumerate(map_specs):
+        sig = _tables_cache_signature(map_spec)
+        compiled = compiled_by_sig.get(sig)
+        if compiled is None:
+            compiled = make_train_step_with_dynamic_hparams(
+                env_specs[i],
+                step_fns[i],
+                reset_fns[i],
+                rl_cfg,
+                auto_reset=False,
+                use_her=cfg.use_her,
+                her_strategy=cfg.her_strategy,
+            )
+            compiled_by_sig[sig] = compiled
+        train_steps.append(compiled)
+
+    return _L0CurriculumSession(
+        env_specs=env_specs,
+        reset_fns=reset_fns,
+        train_steps=train_steps,
+        rl_cfg=rl_cfg,
+        track_pickups=track_pickups,
+    )
+
+
+def _train_l0_curriculum_pass(
+    fit_specs: Sequence[MapSpec],
+    out_dir: Path,
+    cfg: CoreTrainConfig,
+    stage: L0CurriculumPass,
+    *,
+    compiled_session: _L0CurriculumSession | None = None,
+) -> CoreTrainResult:
+    """Run one multi-map Level-0 combat curriculum pass over ``make_l0_combat_env_from_map_spec``."""
+    import jax
+    import numpy as np
+
+    from mapgen.atomic import write_text_atomic
+    from mapgen.sim.core.checkpoint import (
+        _read_checkpoint_meta,
+        load_core_checkpoint,
+        save_core_checkpoint,
+    )
+    from mapgen.sim.core.exams_l0 import L0CombatEnvParams
+    from mapgen.sim.core.scripted_policy import scripted_sim_action
+    from mapgen.sim.core.train_runner import (
+        CHECKPOINTS_DIR_NAME,
+        METRICS_NAME,
+        RUN_INFO_NAME,
+        CoreTrainResult,
+        _build_checkpoint_extra_meta,
+        _build_run_info,
+        _init_map_carry,
+        _run_training_loop,
+        _set_stage_phase,
+        _write_stages_status,
+        apply_reload_log_std_override,
+    )
+    from mapgen.sim.env_contract import ArraySpec, RolloutCarry
+    from mapgen.sim.heartbeat import FINISHED, Heartbeat
+    from mapgen.sim.rl_norm import obs_min_std_from_meta
+    from mapgen.sim.rl_trainer_core import init_train_state, make_dynamic_ppo_hparams
+
+    active_cfg = cfg
+    if active_cfg.resume_from is not None:
+        active_cfg = dataclasses.replace(
+            active_cfg,
+            obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(active_cfg.resume_from)),
+        )
+
+    map_specs = list(fit_specs)
+    num_maps = len(map_specs)
+    session = (
+        _build_l0_curriculum_session(map_specs, active_cfg, stage) if compiled_session is None else compiled_session
+    )
+    env_specs = session.env_specs
+    reset_fns = session.reset_fns
+    train_steps = session.train_steps
+    rl_cfg = session.rl_cfg
+    track_pickups = session.track_pickups
+
+    stage_params = _stage_to_combat_params(stage, pickup_order_prob=active_cfg.pickup_order_prob)
+    env_params_list = [L0CombatEnvParams(tables=ms.tables, stage=stage_params) for ms in map_specs]
+    dyn_ppo_hparams = make_dynamic_ppo_hparams(
+        learning_rate=stage.learning_rate,
+        clip_eps=stage.clip_eps,
+        ent_coef=stage.ent_coef,
+    )
+    k_init, loop_key = jax.random.split(jax.random.key(active_cfg.seed), 2)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     run_info_path = out_dir / RUN_INFO_NAME
@@ -511,8 +673,11 @@ def _train_l0_curriculum_pass(
     last_step = 0
     with Heartbeat(out_dir) as beat:
         try:
+            default_dev = jax.devices()[0]
             _set_stage_phase(beat, out_dir, "level0", f"curriculum:{stage.name}:setup", 0)
-            train_state = init_train_state(k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg)
+            train_state = init_train_state(
+                k_init, env_specs[0], reset_fns[0], jax.device_put(env_params_list[0], default_dev), rl_cfg
+            )
             start_step = 0
             if active_cfg.resume_from is not None:
                 loaded = load_core_checkpoint(active_cfg.resume_from, train_state)
@@ -520,18 +685,15 @@ def _train_l0_curriculum_pass(
                 last_step = start_step
             train_state = apply_reload_log_std_override(train_state, active_cfg.reload_log_std)
 
-            train_steps = _compile_map_train_steps(
-                env_specs,
-                step_fns,
-                reset_fns,
-                map_specs,
-                rl_cfg=rl_cfg,
-                cfg=active_cfg,
-            )
             map_carries: list[RolloutCarry] | None = None
             if num_maps > 1:
                 map_carries = [train_state.carry] + [
-                    _init_map_carry(jax.random.fold_in(k_init, i + 1), reset_fns[i], map_specs[i].tables, active_cfg)
+                    _init_map_carry(
+                        jax.random.fold_in(k_init, i + 1),
+                        reset_fns[i],
+                        jax.device_put(env_params_list[i], default_dev),
+                        active_cfg,
+                    )
                     for i in range(1, num_maps)
                 ]
 
@@ -555,6 +717,8 @@ def _train_l0_curriculum_pass(
                 ckpt_extra_meta=ckpt_extra_meta,
                 track_pickups=track_pickups,
                 heartbeat=beat,
+                env_params_list=env_params_list,
+                dyn_ppo_hparams=dyn_ppo_hparams,
             )
             last_step = end_step
 
@@ -596,6 +760,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"--iterations-per-pass must be >= 1, got {args.iterations_per_pass}")
     if args.reload_log_std is not None and not math.isfinite(args.reload_log_std):
         raise ValueError(f"--reload-log-std must be finite, got {args.reload_log_std}")
+    if args.train_num_agents is not None and int(args.train_num_agents) < 2:
+        raise ValueError(f"--train-num-agents must be >= 2, got {args.train_num_agents}")
 
     plan = build_plan(args)
     if args.dry_run:
@@ -610,20 +776,30 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     fit_paths = discover_maps(args.maps_dir, plan["fit_maps"])
     exam_paths = discover_maps(args.maps_dir, plan["exam_maps"])
 
+    from mapgen.sim.core.checkpoint import _read_checkpoint_meta
     from mapgen.sim.core.exams_metrics import CoreExamConfig
+    from mapgen.sim.core.map_bridge import pad_map_specs_to_common_shape
     from mapgen.sim.core.train_runner import train_level0_core
+    from mapgen.sim.rl_norm import obs_min_std_from_meta
 
     out_dir: Path = args.out_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     checkpoints_dir = out_dir / "checkpoints"
 
-    fit_specs = load_map_specs_with_rules(
-        fit_paths,
-        num_agents=args.num_agents,
-        num_rays=args.num_rays,
-        enable_rays=True,
-        map_cache_dir=map_cache_dir,
+    resolved_train_num_agents = _resolve_train_num_agents(args)
+    resolved_horizon = _resolve_horizon(args)
+    fit_specs = _resize_map_specs_agents(
+        load_map_specs_with_rules(
+            fit_paths,
+            num_agents=args.num_agents,
+            num_rays=args.num_rays,
+            enable_rays=True,
+            map_cache_dir=map_cache_dir,
+        ),
+        resolved_train_num_agents,
     )
+    if args.use_curriculum:
+        fit_specs = pad_map_specs_to_common_shape(fit_specs, unify_rules=True)
     exam_specs = load_map_specs_with_rules(
         exam_paths,
         num_agents=args.num_agents,
@@ -642,9 +818,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_step = 0
     pass_records: list[dict[str, Any]] = []
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
+    curriculum_session: _L0CurriculumSession | None = None
 
     for pass_idx in range(args.passes):
-        stage: L0CurriculumPass | None = curriculum_pass_for_index(pass_idx) if args.use_curriculum else None
+        stage: L0CurriculumPass | None = (
+            _resolve_curriculum_stage(pass_idx, horizon_override=args.horizon) if args.use_curriculum else None
+        )
         if stage is not None:
             cfg = build_core_train_config(
                 iterations=args.iterations_per_pass,
@@ -657,7 +836,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 clip_eps=stage.clip_eps,
                 ent_coef=stage.ent_coef,
                 use_bf16=args.use_bf16,
-                num_agents=args.num_agents,
+                num_agents=resolved_train_num_agents,
                 num_rays=args.num_rays,
                 max_ticks=stage.max_ticks,
                 seed=args.seed + pass_idx,
@@ -673,20 +852,33 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 reload_log_std=args.reload_log_std if pass_idx == 0 else None,
                 action_mean_hinge_coef=args.action_mean_hinge_coef,
             )
-            result = _train_l0_curriculum_pass(fit_specs, out_dir, cfg, stage)
+            if curriculum_session is None:
+                session_cfg = (
+                    dataclasses.replace(cfg, obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(resume_from)))
+                    if resume_from is not None
+                    else cfg
+                )
+                curriculum_session = _build_l0_curriculum_session(fit_specs, session_cfg, stage)
+            result = _train_l0_curriculum_pass(
+                fit_specs,
+                out_dir,
+                cfg,
+                stage,
+                compiled_session=curriculum_session,
+            )
             fixed_directive = bool(args.include_l1_directive)
         else:
             cfg = build_core_train_config(
                 iterations=args.iterations_per_pass,
                 batch_size=args.batch_size,
-                horizon=args.horizon,
+                horizon=resolved_horizon,
                 hidden_dim=args.hidden_dim,
                 num_minibatches=args.num_minibatches,
                 num_epochs=args.num_epochs,
                 learning_rate=args.learning_rate,
                 ent_coef=args.ent_coef,
                 use_bf16=args.use_bf16,
-                num_agents=args.num_agents,
+                num_agents=resolved_train_num_agents,
                 num_rays=args.num_rays,
                 max_ticks=args.max_ticks,
                 seed=args.seed + pass_idx,

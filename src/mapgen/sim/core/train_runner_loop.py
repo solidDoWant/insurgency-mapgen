@@ -231,11 +231,11 @@ def _prepare_core_env(
 def _init_map_carry(
     key: PRNGKey,
     reset_fn: Any,
-    tables: SimStaticTables,
+    env_params: Any,
     cfg: CoreTrainConfig,
 ) -> RolloutCarry:
     """Allocate a fresh distinct-buffer :class:`RolloutCarry` for an additional training map."""
-    env_state, obs = reset_fn(key, tables)
+    env_state, obs = reset_fn(key, env_params)
     policy_batch = int(obs.shape[0])
     policy_state = RecurrentPolicyState(
         init_gru_carry(policy_batch, cfg.hidden_dim, jnp.float32),
@@ -460,6 +460,22 @@ def _save_core_and_joint_lower_checkpoint(
         raise
 
 
+def _stage_active_env_params(
+    map_specs: Sequence[MapSpec],
+    env_params_list: Sequence[Any] | None,
+    *,
+    map_idx: int,
+    prev_map_idx: int | None,
+    map_rotate_every: int,
+    default_dev: Any,
+) -> Any:
+    """Release the previous map's resident tables (if any) and place the active map's params on ``default_dev``."""
+    if map_rotate_every > 0 and prev_map_idx is not None:
+        release_map_spec(map_specs[prev_map_idx], map_specs[map_idx].config.caps)
+    raw_env_params = map_specs[map_idx].tables if env_params_list is None else env_params_list[map_idx]
+    return jax.device_put(raw_env_params, default_dev)
+
+
 def _run_training_loop(
     train_state: Any,
     train_steps: Sequence[Any],
@@ -479,6 +495,8 @@ def _run_training_loop(
     track_pickups: bool,
     heartbeat: Heartbeat | None = None,
     lower_policy: LoadedCorePolicy | None = None,
+    env_params_list: Sequence[Any] | None = None,
+    dyn_ppo_hparams: Any | None = None,
 ) -> tuple[Any, PRNGKey, dict[str, float]]:
     """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints."""
     run_dir = metrics_path.parent
@@ -489,19 +507,34 @@ def _run_training_loop(
     prev_completed = [0.0] * num_maps
     metrics_mode = "a" if (cfg.resume_from is not None and metrics_path.is_file()) else "w"
     prev_map_idx: int | None = None
+    default_dev = jax.devices()[0]
+    active_env_params: Any = None
 
     with metrics_path.open(metrics_mode, encoding="utf-8") as mf:
         for step_idx in range(start_step + 1, end_step + 1):
             loop_key, step_key, aux_key = jax.random.split(loop_key, 3)
             map_idx = _select_map_idx(step_idx, num_maps, cfg.map_rotate_every)
-            if cfg.map_rotate_every > 0 and prev_map_idx is not None and map_idx != prev_map_idx:
-                release_map_spec(map_specs[prev_map_idx], map_specs[map_idx].config.caps)
-            prev_map_idx = map_idx
+            if map_idx != prev_map_idx:
+                active_env_params = None
+                active_env_params = _stage_active_env_params(
+                    map_specs,
+                    env_params_list,
+                    map_idx=map_idx,
+                    prev_map_idx=prev_map_idx,
+                    map_rotate_every=cfg.map_rotate_every,
+                    default_dev=default_dev,
+                )
+                prev_map_idx = map_idx
             if map_carries is not None:
                 train_state = train_state._replace(carry=map_carries[map_idx])
             if league is not None:
                 train_state = league.inject_opponent(aux_key, train_state)
-            train_state, raw_metrics = train_steps[map_idx](step_key, train_state, map_specs[map_idx].tables)
+            if dyn_ppo_hparams is not None:
+                train_state, raw_metrics = train_steps[map_idx](
+                    step_key, train_state, active_env_params, dyn_ppo_hparams
+                )
+            else:
+                train_state, raw_metrics = train_steps[map_idx](step_key, train_state, active_env_params)
             if map_carries is not None:
                 map_carries[map_idx] = train_state.carry
             row: dict[str, float] = {k: float(v) for k, v in jax.device_get(raw_metrics).items()}
