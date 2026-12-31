@@ -9,9 +9,15 @@ import jax.numpy as jnp
 import numpy as np
 
 import mapgen.sim.core.ballistics as ballistics_mod
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
 from mapgen.sim.core.ballistics import (
     BARREL_BLOCK_DISTANCE,
     GROUP_CHEST,
+    MELEE_COOLDOWN_SECONDS,
+    MELEE_DAMAGE_CLOSE,
+    MELEE_DAMAGE_FRONT,
+    MELEE_SLOT,
+    MELEE_SWING_SECONDS,
     PRONE_FLOOR_BLOCK_PITCH_DEG,
     RELOAD_DRY,
     RELOAD_NONE,
@@ -1248,3 +1254,78 @@ def test_sights_lower_during_reload_crawl_and_stance_change_and_raise_after() ->
         ):
             assert np.dtype(j_leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
             np.testing.assert_allclose(np.asarray(j_leaf), np.asarray(e_leaf), rtol=1e-5, atol=1e-5)
+
+
+def test_melee_slot_swing_damage_reach_cone_zero_ammo_and_cooldown() -> None:
+    """Slot 2 melee swings deal knife damage within 64u forward cone with zero ammo and cooldown."""
+    # Channel 14 in (1/3, 2/3] decodes to MELEE_SLOT (2) without breaking primary/keep/secondary.
+    raw = jnp.zeros((4, FLAT_ACTION_DIM), dtype=jnp.float32)
+    raw = raw.at[0, 14].set(-0.8).at[1, 14].set(0.0).at[2, 14].set(0.5).at[3, 14].set(0.9)
+    decoded = decode_flat_action(raw, 4, 2, controlled_agent=0)
+    assert [int(decoded.combat.switch_slot[i, 0]) for i in range(4)] == [0, -1, MELEE_SLOT, 1]
+
+    wt = default_ballistics_tables()
+    tables = _make_tables(wt)
+    key = jax.random.PRNGKey(99)
+
+    # 1. Front reach (50u <= 64u), zero primary/secondary ammo: deals front knife damage (65), consumes 0 ammo.
+    state, config = _setup_duel(batch_size=1, num_agents=4, target_pos_x=50.0)
+    melee_agents = state.agents._replace(
+        weapon=state.agents.weapon._replace(
+            slot=jnp.full((1, 4), MELEE_SLOT, dtype=jnp.int8),
+            ammo_in_clip=jnp.zeros((1, 4), dtype=jnp.int16),
+            ammo_reserve=jnp.zeros((1, 4), dtype=jnp.int16),
+            other_slot_clip=jnp.zeros((1, 4), dtype=jnp.int16),
+            other_slot_reserve=jnp.zeros((1, 4), dtype=jnp.int16),
+        ),
+    )
+    fire_act = _zero_action(1, 4)._replace(fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    out_front = step_ballistics(key, melee_agents, state.perception, fire_act, tables, config)
+    assert not bool(out_front.fired[0, 0])
+    assert np.isclose(float(out_front.damage_dealt[0, 0]), MELEE_DAMAGE_FRONT, atol=1e-4)
+    assert np.isclose(float(out_front.agents.health[0, 1]), 100.0 - MELEE_DAMAGE_FRONT, atol=1e-4)
+    assert np.isclose(float(out_front.agents.weapon.swing_timer[0, 0]), MELEE_SWING_SECONDS, atol=1e-5)
+    assert np.isclose(float(out_front.agents.weapon.fire_cooldown[0, 0]), MELEE_COOLDOWN_SECONDS, atol=1e-5)
+    assert int(out_front.agents.weapon.ammo_in_clip[0, 0]) == 0
+
+    # 2. Immediate follow-up swing is blocked by swing_timer / fire_cooldown.
+    out_cd = step_ballistics(key, out_front.agents, state.perception, fire_act, tables, config)
+    assert float(out_cd.damage_dealt[0, 0]) == 0.0
+    assert np.isclose(float(out_cd.agents.health[0, 1]), 100.0 - MELEE_DAMAGE_FRONT, atol=1e-4)
+
+    # 3. Close-range (28u <= 36u) is lethal (100 damage, 1 kill).
+    state_close, _ = _setup_duel(batch_size=1, num_agents=4, target_pos_x=28.0)
+    close_agents = state_close.agents._replace(weapon=melee_agents.weapon)
+    out_close = step_ballistics(key, close_agents, state_close.perception, fire_act, tables, config)
+    assert np.isclose(float(out_close.damage_dealt[0, 0]), MELEE_DAMAGE_CLOSE, atol=1e-4)
+    assert int(out_close.kills[0, 0]) == 1
+    assert not bool(out_close.agents.alive[0, 1])
+
+    # 4. Beyond reach (80u > 64u) misses.
+    state_far, _ = _setup_duel(batch_size=1, num_agents=4, target_pos_x=80.0)
+    far_agents = state_far.agents._replace(weapon=melee_agents.weapon)
+    out_far = step_ballistics(key, far_agents, state_far.perception, fire_act, tables, config)
+    assert float(out_far.damage_dealt[0, 0]) == 0.0
+
+    # 5. Enemy behind attacker (yaw=180 deg facing away) misses even within reach.
+    behind_agents = melee_agents._replace(yaw=melee_agents.yaw.at[:, 0].set(jnp.float32(180.0)))
+    out_behind = step_ballistics(key, behind_agents, state.perception, fire_act, tables, config)
+    assert float(out_behind.damage_dealt[0, 0]) == 0.0
+
+    # 6. Switching 0 -> 2 -> 0 preserves primary clip/reserve without corruption.
+    pri_agents = state.agents._replace(
+        weapon=state.agents.weapon._replace(
+            slot=jnp.zeros((1, 4), dtype=jnp.int8),
+            weapon_id=jnp.zeros((1, 4), dtype=jnp.int32),
+            ammo_in_clip=jnp.full((1, 4), 17, dtype=jnp.int16),
+            ammo_reserve=jnp.full((1, 4), 60, dtype=jnp.int16),
+        ),
+    )
+    sw_to_melee = _zero_action(1, 4)._replace(switch_slot=jnp.asarray([[MELEE_SLOT, -1, -1, -1]], dtype=jnp.int8))
+    sw_to_pri = _zero_action(1, 4)._replace(switch_slot=jnp.asarray([[0, -1, -1, -1]], dtype=jnp.int8))
+    after_melee = step_ballistics(key, pri_agents, state.perception, sw_to_melee, tables, config)
+    assert int(after_melee.agents.weapon.slot[0, 0]) == MELEE_SLOT
+    after_back = step_ballistics(key, after_melee.agents, state.perception, sw_to_pri, tables, config)
+    assert int(after_back.agents.weapon.slot[0, 0]) == 0
+    assert int(after_back.agents.weapon.ammo_in_clip[0, 0]) == 17
+    assert int(after_back.agents.weapon.ammo_reserve[0, 0]) == 60

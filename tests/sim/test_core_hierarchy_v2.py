@@ -27,6 +27,7 @@ from mapgen.sim.core import (
     L2_ORDER_DIST_SCALE,
     BotOrder,
     CoreTrainConfig,
+    HierarchicalEnvState,
     L0DirectiveEnvState,
     L1Directive,
     build_differential_lr_optimizer,
@@ -61,9 +62,14 @@ from mapgen.sim.core.explosives import (
     NUM_L1_UTILITY_CHOICES,
     ORD_C4,
     ORD_DETONATE_C4,
+    ORD_FRAG,
+    ORD_NONE,
+    ORD_SMOKE,
     l1_utility_action_mask,
 )
 from mapgen.sim.core.hierarchy import eval_frozen_policy_single
+from mapgen.sim.core.hierarchy_directives import empty_bot_order
+from mapgen.sim.core.hierarchy_joint import _carry_joint_utility_fulfilled
 from mapgen.sim.core.state import BucketCaps, init_empty_state
 from mapgen.sim.core.step import LEGACY_OBS_LAYOUT_VERSION, LEGACY_V6_OBS_LAYOUT_VERSION, sim_reset
 
@@ -687,3 +693,43 @@ def test_l1_10way_utility_mask_and_direct_c4_detonation(tmp_path: Path) -> None:
     st1, _ = jax.jit(step_h1)(jax.random.PRNGKey(73), st0_c4, l1_det_act, map_spec.tables)
     # C4 detonated and cleared from world.ordnance_active!
     assert not bool(st1.sim_state.world.ordnance_active[0, 0])
+
+
+def test_joint_l1_repeating_same_utility_kind_does_not_double_pay_fulfilled() -> None:
+    """Joint L1 carries utility_fulfilled across strides when utility_kind repeats, resetting only on new orders."""
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+    sim_state, _ = sim_reset(jax.random.PRNGKey(80), map_spec.tables, map_spec.config, batch_size=2)
+
+    def _dir(kind: int, active: bool = True) -> L1Directive:
+        return L1Directive(
+            has_directive=jnp.full((2, 4), active, dtype=jnp.bool_),
+            target_xy=jnp.zeros((2, 4, 2), dtype=jnp.float32),
+            watch_yaw=jnp.zeros((2, 4), dtype=jnp.float32),
+            urgency=jnp.ones((2, 4), dtype=jnp.float32),
+            utility_intent=jnp.full((2, 4), kind > ORD_NONE, dtype=jnp.bool_),
+            utility_kind=jnp.full((2, 4), kind, dtype=jnp.int8),
+        )
+
+    fulfilled_true = jnp.zeros((2, 4), dtype=jnp.bool_).at[0, 0].set(True)
+    state_smoke = HierarchicalEnvState(
+        sim_state=sim_state,
+        lower_hidden=jnp.zeros((2, 4, 16), dtype=jnp.float32),
+        l0_hidden=jnp.zeros((2, 4, 1), dtype=jnp.float32),
+        active_orders=empty_bot_order(2, 4),
+        last_lower_action=jnp.zeros((2, 4, L1_ACTION_DIM), dtype=jnp.float32),
+        active_directive=_dir(ORD_SMOKE, active=True),
+        utility_fulfilled=fulfilled_true,
+    )
+
+    # Repeating the exact same utility_kind (ORD_SMOKE -> ORD_SMOKE) preserves utility_fulfilled=True (no double-pay).
+    carried_same = _carry_joint_utility_fulfilled(state_smoke, _dir(ORD_SMOKE, active=True))
+    assert bool(carried_same[0, 0]) is True
+    assert bool(carried_same[1, 0]) is False
+
+    # Changing utility_kind to a NEW order (ORD_SMOKE -> ORD_FRAG) resets utility_fulfilled to False.
+    carried_new = _carry_joint_utility_fulfilled(state_smoke, _dir(ORD_FRAG, active=True))
+    assert not bool(jnp.any(carried_new))
+
+    # Clearing utility_kind (ORD_SMOKE -> ORD_NONE) resets utility_fulfilled to False.
+    carried_none = _carry_joint_utility_fulfilled(state_smoke, _dir(ORD_NONE, active=True))
+    assert not bool(jnp.any(carried_none))

@@ -648,6 +648,27 @@ def _sample_lower_tick(
     return obs_stored, act.astype(jnp.float32), raw_act.astype(jnp.float32), lp, val, next_h.astype(jnp.float32)
 
 
+def _carry_joint_utility_fulfilled(
+    prev_state: HierarchicalEnvState,
+    new_directive: L1Directive,
+) -> jax.Array:
+    """Carry ``utility_fulfilled[B, A]`` across L1 strides; reset only when L1 issues a new utility order."""
+    prev_fulfilled = (
+        jnp.zeros(prev_state.sim_state.agents.alive.shape, dtype=jnp.bool_)
+        if prev_state.utility_fulfilled is None
+        else prev_state.utility_fulfilled.astype(jnp.bool_)
+    )
+    prev_kind = prev_state.active_directive.utility_kind.astype(jnp.int8)
+    new_kind = new_directive.utility_kind.astype(jnp.int8)
+    same_active_order = (
+        prev_state.active_directive.has_directive
+        & new_directive.has_directive
+        & (new_kind > jnp.int8(ORD_NONE))
+        & (new_kind == prev_kind)
+    )
+    return jnp.where(same_active_order, prev_fulfilled, jnp.bool_(False))
+
+
 def _update_hier_team_stride_carry(
     carry: _HierStrideCarry,
     *,
@@ -902,9 +923,10 @@ def _make_joint_level1_team_step_fn(
                 ord_mask=ord_mask_att,
             )
 
-        (final_carry, _), l0_ticks = jax.lax.scan(
+        init_fulfilled_ba = _carry_joint_utility_fulfilled(state, anchored_directive)
+        (final_carry, final_fulfilled_att), l0_ticks = jax.lax.scan(
             _body,
-            (init_carry, jnp.zeros((resolved_batch, n_att), dtype=jnp.bool_)),
+            (init_carry, init_fulfilled_ba[:, :n_att]),
             jax.random.split(scan_key, decision_stride),
         )
         next_orders, refreshed_obs = (
@@ -944,14 +966,20 @@ def _make_joint_level1_team_step_fn(
             reset_key=reset_key,
             reset_fn=team_reset_fn,
             params=tbl,
+            utility_fulfilled=init_fulfilled_ba.at[:, :n_att].set(final_fulfilled_att),
         )
-        info = {
-            **out.info,
-            "l0_ticks": l0_ticks,
-            "l0_hidden_init": l0_hidden_init,
-            "directive_active": anchored_directive.has_directive[:, :n_att].reshape((policy_batch,)),
-        }
-        return next_hier, make_step_out(out.obs, out.reward, out.terminated, out.truncated, info=info)
+        return next_hier, make_step_out(
+            out.obs,
+            out.reward,
+            out.terminated,
+            out.truncated,
+            info={
+                **out.info,
+                "l0_ticks": l0_ticks,
+                "l0_hidden_init": l0_hidden_init,
+                "directive_active": anchored_directive.has_directive[:, :n_att].reshape((policy_batch,)),
+            },
+        )
 
     return spec, team_reset_fn, team_step_fn
 
@@ -1169,9 +1197,10 @@ def _make_joint_level1_single_step_fn(
                 ord_mask=ord_mask_ctrl,
             )
 
-        (final_carry, _), l0_ticks = jax.lax.scan(
+        init_fulfilled_ba = _carry_joint_utility_fulfilled(state, anchored_directive)
+        (final_carry, final_fulfilled_ctrl), l0_ticks = jax.lax.scan(
             _body,
-            (init_carry, jnp.zeros((resolved_batch,), dtype=jnp.bool_)),
+            (init_carry, init_fulfilled_ba[:, controlled_agent]),
             jax.random.split(scan_key, decision_stride),
         )
         next_orders = state.active_orders
@@ -1189,15 +1218,17 @@ def _make_joint_level1_single_step_fn(
                 controlled_agent=controlled_agent,
             )
             final_carry = final_carry._replace(final_obs=refreshed_obs)
-        l1_stab_pen = _l1_target_stability_penalty(
-            state.active_directive,
-            anchored_directive,
-            state.sim_state.tick,
-            penalty_scale=l1_target_jump_penalty,
-            n_att=None,
-            controlled_agent=controlled_agent,
+        final_carry = final_carry._replace(
+            reward=final_carry.reward
+            - _l1_target_stability_penalty(
+                state.active_directive,
+                anchored_directive,
+                state.sim_state.tick,
+                penalty_scale=l1_target_jump_penalty,
+                n_att=None,
+                controlled_agent=controlled_agent,
+            )
         )
-        final_carry = final_carry._replace(reward=final_carry.reward - l1_stab_pen)
         post_hier = HierarchicalEnvState(
             sim_state=final_carry.state,
             lower_hidden=final_carry.lower_hidden,
@@ -1205,6 +1236,7 @@ def _make_joint_level1_single_step_fn(
             active_orders=next_orders,
             last_lower_action=final_carry.last_lower_action,
             active_directive=final_carry.active_directive,
+            utility_fulfilled=init_fulfilled_ba.at[:, controlled_agent].set(final_fulfilled_ctrl),
         )
         done_b = jnp.logical_or(final_carry.terminated, final_carry.truncated)
         reset_hier, reset_obs = single_reset_fn(reset_key, tbl)

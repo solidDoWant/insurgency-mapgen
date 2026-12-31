@@ -777,7 +777,7 @@ def build_obs(
             agents.weapon.ammo_in_clip.astype(jnp.float32) / jnp.float32(30.0),
             agents.weapon.ammo_reserve.astype(jnp.float32) / jnp.float32(120.0),
             (agents.weapon.ammo_in_clip <= jnp.int16(0)).astype(jnp.float32),
-            (agents.weapon.slot > jnp.int8(0)).astype(jnp.float32),
+            jnp.clip(agents.weapon.slot.astype(jnp.float32), jnp.float32(0.0), jnp.float32(2.0)),
             has_other_slot.astype(jnp.float32),
             other_slot_ammo_norm,
             is_reloading.astype(jnp.float32),

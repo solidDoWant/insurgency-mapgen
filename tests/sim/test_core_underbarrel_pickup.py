@@ -46,10 +46,19 @@ from mapgen.sim.core import (
     sim_step,
     step_pickups,
 )
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE
+from mapgen.sim.core.explosives import (
+    DEFAULT_GL_RELOAD_BUSY_SECONDS,
+    NUM_ORD_KINDS,
+    ORD_FRAG,
+    ORD_GL_40MM,
+    ORD_NONE,
+    make_ordnance_action,
+    step_explosives,
+)
 from mapgen.sim.core.map_bridge import _build_ballistics_from_weapon_stats, default_game_weapon_timings_doc
 from mapgen.sim.core.map_bridge_weapons import extract_weapon_row
-from mapgen.sim.core.state import NO_INDEX, TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS
+from mapgen.sim.core.state import NO_INDEX, STANCE_CROUCH, STANCE_PRONE, TEAM_INSURGENT, TEAM_SECURITY
 
 FORBIDDEN_64BIT_DTYPES = {np.dtype("float64"), np.dtype("int64"), np.dtype("uint64")}
 FORBIDDEN_ENV_PRIMITIVES = {
@@ -537,3 +546,52 @@ def test_launcher_tables_builder_fallbacks_and_map_spec_cache_round_trip(tmp_pat
         np.asarray(reloaded.tables.weapon_tables.launcher_tables.host_weapon_mask),
         np.asarray(lt.host_weapon_mask),
     )
+
+
+def test_prone_crawling_blocks_40mm_underbarrel_reload_while_stationary_prone_and_crouch_allow_it() -> None:
+    """Prone crawling blocks starting a 40mm underbarrel launch/reload; stationary prone and crouch allow it."""
+    caps = BucketCaps(agents=2, rays=0, ordnance=4)
+    tables = _make_tables(caps)
+    config = SimConfig(dt=0.1, caps=caps, enable_rays=False)
+    base = _make_live_state(batch_size=3, caps=caps)
+    # Lane 0: prone + crawling (moving & crawl_time >= CRAWL_LOWER_SECONDS) -> blocked.
+    # Lane 1: prone + stationary -> allowed (fires 40mm & starts reload busy timer).
+    # Lane 2: crouched + moving -> allowed (fires 40mm & starts reload busy timer).
+    stance = jnp.asarray([[STANCE_PRONE, 0], [STANCE_PRONE, 0], [STANCE_CROUCH, 0]], dtype=jnp.int8)
+    vel = jnp.zeros((3, 2, 3), dtype=jnp.float32).at[0, 0, 0].set(60.0).at[2, 0, 0].set(90.0)
+    crawl_time = jnp.zeros((3, 2), dtype=jnp.float32).at[0, 0].set(CRAWL_LOWER_SECONDS)
+    agents = base.agents._replace(
+        stance=stance,
+        vel=vel,
+        motor=base.agents.motor._replace(crawl_time=crawl_time),
+        weapon=base.agents.weapon._replace(
+            underbarrel_kind=jnp.full((3, 2), UNDERBARREL_M203_HE, dtype=jnp.int8),
+            underbarrel_ammo=jnp.full((3, 2), 2, dtype=jnp.int16),
+        ),
+    )
+    ord_act = make_ordnance_action(
+        throw_kind=jnp.asarray(
+            [[ORD_GL_40MM, ORD_NONE], [ORD_GL_40MM, ORD_NONE], [ORD_GL_40MM, ORD_NONE]],
+            dtype=jnp.int8,
+        ),
+        throw_vel=jnp.zeros((3, 2, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((3, 2), dtype=jnp.bool_),
+    )
+    out = step_explosives(
+        jax.random.PRNGKey(123),
+        agents,
+        base.perception,
+        base.world,
+        ord_act,
+        tables,
+        config,
+        enforce_all_stocks=True,
+    )
+    # Lane 0 (prone crawling): blocked, ammo untouched, no reload busy timer.
+    assert int(out.agents.weapon.underbarrel_ammo[0, 0]) == 2
+    assert float(out.agents.throw_busy_timer[0, 0]) == 0.0
+    # Lane 1 (stationary prone) & Lane 2 (crouched moving): fired & entered 40mm reload busy timer.
+    assert int(out.agents.weapon.underbarrel_ammo[1, 0]) == 1
+    assert int(out.agents.weapon.underbarrel_ammo[2, 0]) == 1
+    np.testing.assert_allclose(float(out.agents.throw_busy_timer[1, 0]), DEFAULT_GL_RELOAD_BUSY_SECONDS, atol=1e-4)
+    np.testing.assert_allclose(float(out.agents.throw_busy_timer[2, 0]), DEFAULT_GL_RELOAD_BUSY_SECONDS, atol=1e-4)

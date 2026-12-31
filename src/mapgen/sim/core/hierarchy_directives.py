@@ -131,6 +131,7 @@ class HierarchicalEnvState(NamedTuple):
     active_orders: BotOrder
     last_lower_action: jax.Array  # float32[B, A, D_lower]
     active_directive: L1Directive
+    utility_fulfilled: jax.Array | None = None  # bool[B, A]  persisted while L1 repeats same utility_kind
 
 
 class _HierStrideCarry(NamedTuple):
