@@ -792,18 +792,21 @@ def _update_area_indices(
 ) -> jax.Array:
     """Assign each agent the nearest valid nav area center inside bucketed tables."""
     centers = tables.area_centers.astype(jnp.float32)
+    pos_f = pos.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
     area_valid = valid_mask(tables.num_areas, area_cap)
+    c_sq = jnp.sum(centers * centers, axis=-1)
 
     if centers.ndim == 2:
-        diff = pos[:, :, None, :] - centers[None, None, :, :]
+        dot = jnp.einsum("bai,ni->ban", pos_f, centers, precision=jax.lax.Precision.HIGHEST)
+        d2_rel = c_sq[None, None, :] - jnp.float32(2.0) * dot
         mask = area_valid[None, None, :]
     else:
-        diff = pos[:, :, None, :] - centers[:, None, :, :]
+        dot = jnp.einsum("bai,bni->ban", pos_f, centers, precision=jax.lax.Precision.HIGHEST)
+        d2_rel = c_sq[:, None, :] - jnp.float32(2.0) * dot
         mask = area_valid[:, None, :]
 
-    d2 = jnp.sum(diff * diff, axis=-1)
-    masked_d2 = jnp.where(mask, d2, jnp.float32(jnp.inf))
+    masked_d2 = jnp.where(mask, d2_rel, jnp.float32(jnp.inf))
     has_any = jnp.any(mask, axis=-1)
     nearest = jnp.argmin(masked_d2, axis=-1).astype(jnp.int32)
     return jnp.where(has_any, nearest, current_area).astype(jnp.int32)

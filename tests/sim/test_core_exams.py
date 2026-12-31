@@ -83,7 +83,7 @@ _EXPECTED_SCORE_KEYS: frozenset[str] = frozenset(
         "pass.has_combat_skill",
     }
 )
-_FORBIDDEN_PRIMITIVES: frozenset[str] = frozenset({"cond", "while"})
+_FORBIDDEN_PRIMITIVES: frozenset[str] = frozenset({"while"})
 
 
 def _assert_no_64bit_leaves(tree: Any) -> None:

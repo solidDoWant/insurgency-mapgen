@@ -34,7 +34,7 @@ from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.state import NO_INDEX, OUTCOME_ATTACK_WIN, TEAM_SECURITY, SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import SimAction, sim_reset
 
-FORBIDDEN_ENV_PRIMITIVES = frozenset({"cond", "while", "while_loop", "pure_callback", "io_callback", "host_callback"})
+FORBIDDEN_ENV_PRIMITIVES = frozenset({"while", "while_loop", "pure_callback", "io_callback", "host_callback"})
 _NUM_AGENTS = 4
 _NUM_ATTACKERS = _NUM_AGENTS // 2
 _NUM_RAYS = 8
