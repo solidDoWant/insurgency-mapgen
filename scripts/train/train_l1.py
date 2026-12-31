@@ -67,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the frozen Level-0 checkpoint directory (for example, l0/checkpoints/best).",
     )
     parser.add_argument("--batch-size", type=int, default=256, help="Parallel rollout lanes (default: 256).")
-    parser.add_argument("--num-minibatches", type=int, default=8, help="PPO minibatches per epoch (default: 8).")
+    parser.add_argument("--num-minibatches", type=int, default=4, help="PPO minibatches per epoch (default: 4).")
     parser.add_argument("--hidden-dim", type=int, default=128, help="GRU/MLP hidden width (default: 128).")
     parser.add_argument("--horizon", type=int, default=64, help="Rollout horizon per PPO update (default: 64).")
     parser.add_argument("--num-epochs", type=int, default=4, help="PPO epochs per update (default: 4).")

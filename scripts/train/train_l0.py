@@ -337,7 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common_cli_args(parser)
     parser.add_argument("--batch-size", type=int, default=256, help="Parallel rollout lanes (default: 256).")
-    parser.add_argument("--num-minibatches", type=int, default=8, help="PPO minibatches per epoch (default: 8).")
+    parser.add_argument("--num-minibatches", type=int, default=4, help="PPO minibatches per epoch (default: 4).")
     parser.add_argument("--hidden-dim", type=int, default=128, help="GRU/MLP hidden width (default: 128).")
     parser.add_argument(
         "--horizon",

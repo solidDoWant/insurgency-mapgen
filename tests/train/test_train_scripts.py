@@ -86,7 +86,7 @@ def test_train_l0_dry_run_defaults_and_cli_overrides(tmp_path: Path) -> None:
     assert plan["export_replays"] is True
     hp = plan["hyperparams"]
     assert hp["batch_size"] == 256
-    assert hp["num_minibatches"] == 8
+    assert hp["num_minibatches"] == 4
     assert hp["hidden_dim"] == 128
     assert hp["include_l1_directive"] is True
     assert hp["randomize_round_clock"] is True
@@ -231,7 +231,7 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
     assert plan["nav_progress_schedule"] == [0.001, 0.0005, 0.0, 0.0]
     hp = plan["hyperparams"]
     assert hp["batch_size"] == 256
-    assert hp["num_minibatches"] == 8
+    assert hp["num_minibatches"] == 4
     assert hp["randomize_stage"] is True
     assert hp["cache_stage_prob"] == pytest.approx(0.0)
     assert hp["cache_near_spawn_prob"] == pytest.approx(0.0)
