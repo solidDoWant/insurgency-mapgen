@@ -126,6 +126,10 @@ from mapgen.sim._hullfield_build import (
     unended_columns,  # noqa: F401
     with_thin_walls,  # noqa: F401
 )
+from mapgen.sim._hullfield_gpu import (
+    fill_layers_batch_gpu,
+    gpu_hullfield_available,
+)
 
 HULL_SOURCE_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
 # The most walls `walls_on_line` gives for one line. A round stops at the wall after them.
@@ -193,6 +197,23 @@ def build_field(
     return replace(field, sight=build_sight_field(triangles, box, z_span, cell))
 
 
+def _finish_field_from_layers(
+    p: FieldHits, floors: npt.NDArray[np.float32], free: npt.NDArray[np.float32]
+) -> HullField:
+    """Attach materials, solid-from-top cells, and thin walls to `(floors, free)`."""
+    materials = _floor_materials(p, floors)
+    if p.full is not None and len(p.full):
+        # A line that starts inside a solid and meets no floor below it is solid all the way.
+        i, j = np.divmod(p.full, p.ny)
+        closed = ~np.isfinite(floors[i, j]).any(axis=1)
+        floors[i[closed], j[closed], 0] = np.inf
+        if materials is not None and p.full_material is not None:
+            materials[i[closed], j[closed], 0] = p.full_material[closed]
+    if p.thin is not None:
+        _stand_thin_walls(floors, free, p.thin, materials)
+    return HullField(p.origin, floors, free, materials)
+
+
 def _field_from_hits_one(p: FieldHits) -> HullField:
     """Build one `HullField` from its `FieldHits`."""
     floors = np.full((p.nx, p.ny, LAYERS), -np.inf, np.float32)
@@ -213,22 +234,18 @@ def _field_from_hits_one(p: FieldHits) -> HullField:
             inner=inner[order],
             from_area=lambda ray, floor: _area_distance(p, ray, floor),
         )
-    materials = _floor_materials(p, floors)
-    if p.full is not None and len(p.full):
-        # A line that starts inside a solid and meets no floor below it is solid all the way.
-        i, j = np.divmod(p.full, p.ny)
-        closed = ~np.isfinite(floors[i, j]).any(axis=1)
-        floors[i[closed], j[closed], 0] = np.inf
-        if materials is not None and p.full_material is not None:
-            materials[i[closed], j[closed], 0] = p.full_material[closed]
-    if p.thin is not None:
-        _stand_thin_walls(floors, free, p.thin, materials)
-    return HullField(p.origin, floors, free, materials)
+    return _finish_field_from_layers(p, floors, free)
 
 
 def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
-    """The field of each of `parts`. Each part is sorted and scanned independently in memory-bounded batches
+    """The field of each of `parts`. On a GPU with Pallas-Triton available, sorts and scans all parts in
+    batched device calls; on CPU, each part is sorted and scanned independently in memory-bounded batches
     across CPU threads so large tile runs keep peak host RAM strictly bounded."""
+    if not parts:
+        return []
+    if gpu_hullfield_available() and any(len(p.rays) for p in parts):
+        layers = fill_layers_batch_gpu(parts)
+        return [_finish_field_from_layers(p, floors, free) for p, (floors, free) in zip(parts, layers, strict=True)]
     if len(parts) <= 1:
         return [_field_from_hits_one(p) for p in parts]
     n_workers = min(_tile_field_workers(), len(parts))

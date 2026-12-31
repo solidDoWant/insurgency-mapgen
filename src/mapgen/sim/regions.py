@@ -25,16 +25,18 @@ or anything published.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import itertools
 import json
 import logging
 import multiprocessing
+import os
 import re
 import resource
 import sys
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
@@ -91,7 +93,7 @@ from mapgen.sim.spawnpoints import (
     with_points,
     write_points,
 )
-from mapgen.workerpool import worker_pool
+from mapgen.workerpool import keep_little_heap, worker_pool
 
 # Two held-out sets, each pinned by name so that adding a map to the corpus never changes them. Runs and fits made
 # before and after an addition stay comparable. The first is the bot training regions' (the seeded split of the
@@ -1267,6 +1269,29 @@ def _run_exports_threaded(
                 broken[name] = error
 
 
+@contextlib.contextmanager
+def _single_process_hygiene() -> Generator[None]:
+    """Apply single-process threading and JAX preallocation hygiene so single-map exports do not oversubscribe CPU
+    BLAS/OpenMP threads or preallocate the entire GPU."""
+    settings: dict[str, str] = {
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+    }
+    if "XLA_PYTHON_CLIENT_PREALLOCATE" not in os.environ:
+        settings["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+    saved = {key: os.environ.get(key) for key in settings}
+    os.environ.update(settings)
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def _run_exports(
     work: Mapping[str, _ExportItem], processes: int, device: int | None, *, map_workers: int = 1
 ) -> tuple[dict[str, tuple[list[Path], list[str]]], dict[str, BaseException]]:
@@ -1295,13 +1320,15 @@ def _run_exports(
         _EXPORT_LOG.info("export %s: process peak %.2f GiB", name, result[4] / 1024**3)
 
     if map_workers > 1:
-        _run_exports_threaded(work, map_workers, keep, broken)
+        with _single_process_hygiene():
+            _run_exports_threaded(work, map_workers, keep, broken)
     elif processes == 1:
-        for name, item in work.items():
-            try:
-                keep(name, _export_item(item))
-            except Exception as error:
-                raise RegionError(f"the export failed for {name} ({error})") from error
+        with _single_process_hygiene():
+            for name, item in work.items():
+                try:
+                    keep(name, _export_item(item))
+                except Exception as error:
+                    raise RegionError(f"the export failed for {name} ({error})") from error
     else:
         out_of_memory: list[str] = []
         # Workers start fresh (a forked process would carry the parent's device state) and share the device.
@@ -1373,6 +1400,7 @@ def export_sources(
     (`mapgen.export`).
 
     Raises `RegionError`, after writing every map, when the check fails on any map, naming each reason."""
+    keep_little_heap()
     bsps = {name: _map_file(corpus / name, name, ".bsp") for name in names}
     outside = {}
     for bsp in maps:

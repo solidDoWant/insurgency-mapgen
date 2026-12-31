@@ -1419,7 +1419,8 @@ def _batch_solid_faces(
         pts = np.column_stack([xy, np.full(count, top)])
         return mesh.solid_faces(pts) if clip else (mesh.inside_solid_faces(pts),)
 
-    if n_workers > 1:
+    total_points = sum(nx * ny for _, nx, ny, _, _ in specs)
+    if n_workers > 1 and not mesh._use_gpu_inside(total_points):
         mesh.warm_inside_casters(clip=clip)
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             return list(pool.map(eval_one, specs))

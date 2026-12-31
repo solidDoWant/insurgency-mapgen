@@ -180,6 +180,8 @@ _INSIDE_DIRECTIONS = tuple(
 _TOUCHING: Final = 0.01
 # The most touching solids that one ray goes through before it gives up on the point.
 _MOST_TOUCHING: Final = 16
+# Minimum point batch size for auto-mode GPU `solid_faces` / `_inside_hits` raytracing.
+_GPU_INSIDE_MIN_POINTS: Final = 4_096
 # Serializes lazy BVH/intersector construction on CollisionMesh without attaching unpicklable locks to instances.
 _GPU_LOCK: Final = threading.Lock()
 _INSIDE_LOCK: Final = threading.Lock()
@@ -1766,6 +1768,7 @@ class CollisionMesh:
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
         self._gpu_intersector: Any = None
+        self._gpu_inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
         self._ground_intersector = self._intersector
         self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
         self._inside_bounds_cache: dict[bool, tuple[NDArray[np.float64], NDArray[np.float64]] | None] = {}
@@ -1839,12 +1842,16 @@ class CollisionMesh:
         around the point; -1 when it starts in no solid. Where two solids touch, the ray leaves one and enters the next
         at one place. It then goes on behind that place, so the order of the two faces does not matter."""
         direction = _INSIDE_DIRECTIONS[n]
-        sides = self._inside_sides(n, clip=clip)
         face = np.full(len(points), -1, dtype=np.int64)
         start, at = points.copy(), np.arange(len(points))
         for _ in range(_MOST_TOUCHING):
             if len(at) == 0:
                 break
+            sides = (
+                self._gpu_inside_sides(n, clip=clip)
+                if self._use_gpu_inside(len(at))
+                else self._inside_sides(n, clip=clip)
+            )
             (out, out_face), (into, _) = (self._first_along(side, start[at], direction) for side in sides)
             touches = (out <= into + _TOUCHING) & (into <= out + _TOUCHING) & np.isfinite(out)
             inside = out < into - _TOUCHING
@@ -1855,6 +1862,49 @@ class CollisionMesh:
             at = at[touches]
         face[at] = -1
         return face
+
+    def _use_gpu_inside(self, point_count: int) -> bool:
+        """Whether GPU BVH raytracing should handle an `_inside_hits` / `solid_faces` batch of `point_count` points."""
+        if point_count == 0:
+            return False
+        raw = os.environ.get("MAPGEN_GPU_RAYTRACE", "").strip().lower()
+        if raw in ("0", "false", "off", "no"):
+            return False
+        try:
+            from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled, gpu_raytrace_mode  # noqa: PLC0415
+        except ImportError:
+            return False
+        mode = gpu_raytrace_mode()
+        if mode == "on":
+            return True
+        if mode == "off":
+            return False
+        return point_count >= _GPU_INSIDE_MIN_POINTS and gpu_raytrace_enabled(ray_count=None)
+
+    def _gpu_inside_sides(self, n: int, *, clip: bool) -> tuple[_Side, _Side]:
+        """Device-resident BVH casters for the leaving/entering solid faces along `_INSIDE_DIRECTIONS[n]`."""
+        if (n, clip) not in self._gpu_inside_casters:
+            with _GPU_LOCK:
+                if (n, clip) not in self._gpu_inside_casters:
+                    from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+
+                    faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+                    v = self.vertices[self.faces[faces]]
+                    normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+                    along = normals @ _INSIDE_DIRECTIONS[n]
+
+                    def side(keep: NDArray[np.bool_]) -> _Side:
+                        if not keep.any():
+                            return None, faces[keep], normals[keep], along[keep]
+                        return (
+                            JaxRayIntersector(self.vertices, self.faces[faces[keep]]),
+                            faces[keep],
+                            normals[keep],
+                            along[keep],
+                        )
+
+                    self._gpu_inside_casters[n, clip] = side(along > 0), side(along < 0)
+        return self._gpu_inside_casters[n, clip]
 
     def _inside_sides(self, n: int, *, clip: bool) -> tuple[_Side, _Side]:
         """The faces of the closed solids (of player clip alone with `clip`) that a ray in direction `n` leaves a solid

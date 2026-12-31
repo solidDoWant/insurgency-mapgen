@@ -1620,6 +1620,10 @@ def _add_allow_stale_argument(parser: argparse.ArgumentParser) -> None:
 
 
 def _sim_export_regions(arguments: argparse.Namespace) -> int:
+    from mapgen.workerpool import keep_little_heap  # noqa: PLC0415
+
+    keep_little_heap()
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     corpus = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
     outside = arguments.map or []
     # Maps given by path alone export only themselves; the stock maps are the default without either option.
