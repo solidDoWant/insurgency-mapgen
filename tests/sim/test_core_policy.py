@@ -1656,7 +1656,16 @@ def test_a_switch_is_told_as_one_time_tick_by_tick(
     spec: MapSpec, model: CoreModel, situation: SimState, team: int, rate: float
 ) -> None:
     me = reports(situation, spec)[0]
-    body = me.body or BodyState()
+    # A puppet that stands still on the ground: nothing but the switch lowers its gun.
+    body = replace(
+        me.body or BodyState(),
+        velocity=(0.0, 0.0, 0.0),
+        stance=0,
+        on_ground=True,
+        on_ladder=False,
+        stance_changing=False,
+        crawl_blocks_reload=False,
+    )
     meta = {**model.policy.meta, "extra_meta": {"obs_layout_version": 8, "action_layout_version": 4}}
     new_model = replace(model, policy=model.policy._replace(meta=meta))
     names = [field.name for field in core_inputs(model.rays) for _ in range(field.width)]
