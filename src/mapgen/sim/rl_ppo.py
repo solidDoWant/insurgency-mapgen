@@ -3,13 +3,26 @@
 from __future__ import annotations
 
 import functools
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, NamedTuple, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
 import optax
+
+type OptimizerMode = Literal["adam", "adamh", "muonh"]
+
+# 6-step Polar Express minimax quintic coefficients for singular values in [1e-3, 1].
+POLAR_EXPRESS_6_COEFFS: Final[tuple[tuple[float, float, float], ...]] = (
+    (8.156554524902461, -22.48329292557795, 15.878769915207462),
+    (4.042929935166739, -2.808917465908714, 0.5000178451051316),
+    (3.8916678022926607, -2.772484153217685, 0.5060648178503393),
+    (3.285753657755655, -2.3681294933425376, 0.46449024233003106),
+    (2.3465413258596377, -1.7097828382687081, 0.42323551169305323),
+    (1.875, -1.25, 0.375),
+)
 
 
 @dataclass(frozen=True)
@@ -352,3 +365,234 @@ def make_donated_update[**P, R](
     if compiled is None:
         raise ValueError(f"Unsupported donate_argnums for hoisted update wrapper: {donate_argnums}")
     return functools.partial(compiled, update_fn)
+
+
+class _HyperballState(NamedTuple):
+    """Per-leaf initial Frobenius radii for Hyperball sphere projection."""
+
+    radii: Any
+
+
+class _MuonState(NamedTuple):
+    """Per-leaf Nesterov momentum buffers for 2D MuonH matrices."""
+
+    momentum: Any
+
+
+def polar_express_orthogonalize(
+    g: jax.Array,
+    *,
+    coeffs: tuple[tuple[float, float, float], ...] = POLAR_EXPRESS_6_COEFFS,
+    eps: float = 1e-7,
+) -> jax.Array:
+    """Compute approximate matrix sign / polar factor via 6-step Polar Express quintic iteration."""
+    if g.ndim != 2:
+        raise ValueError(f"polar_express_orthogonalize requires a 2D matrix, got shape {g.shape}")
+    x = g.astype(jnp.float32)
+    x = x / (jnp.linalg.norm(x) + jnp.float32(eps))
+    transposed = int(x.shape[0]) > int(x.shape[1])
+    if transposed:
+        x = x.T
+    for a, b, c in coeffs:
+        a_mat = x @ x.T
+        b_mat = jnp.float32(b) * a_mat + jnp.float32(c) * (a_mat @ a_mat)
+        x = jnp.float32(a) * x + b_mat @ x
+    if transposed:
+        x = x.T
+    return x
+
+
+def project_params_to_hyperball[T](
+    params: T,
+    hb_state: Any,
+    hyperball_mask_fn: Callable[[Any], Any],
+    *,
+    eps: float = 1e-8,
+) -> T:
+    """Project masked 2D weight matrices in ``params`` onto the radii stored in ``hb_state``."""
+    state = cast(_HyperballState, hb_state)
+    mask = hyperball_mask_fn(params)
+
+    def _proj(w: Any, r0: jax.Array, is_hb: Any) -> Any:
+        if not (bool(is_hb) and isinstance(w, jax.Array) and w.ndim == 2):
+            return w
+        w_f = w.astype(jnp.float32)
+        w_norm = jnp.maximum(jnp.linalg.norm(w_f), jnp.float32(eps))
+        return (w_f * (r0 / w_norm)).astype(w.dtype)
+
+    return jax.tree.map(_proj, params, state.radii, mask)
+
+
+def _hyperball_project_transform(
+    hyperball_mask_fn: Callable[[Any], Any],
+    *,
+    eps: float = 1e-8,
+) -> optax.GradientTransformation:
+    """Optax transformation projecting masked 2D weight matrices onto their initial Frobenius sphere."""
+
+    def init_fn(params: optax.Params) -> _HyperballState:
+        mask = hyperball_mask_fn(params)
+
+        def _init_radius(w: Any, is_hb: Any) -> jax.Array:
+            if bool(is_hb) and isinstance(w, jax.Array) and w.ndim == 2:
+                return jnp.maximum(jnp.linalg.norm(w.astype(jnp.float32)), jnp.float32(eps))
+            return jnp.float32(0.0)
+
+        return _HyperballState(radii=jax.tree.map(_init_radius, params, mask))
+
+    def update_fn(
+        updates: optax.Updates,
+        state: optax.OptState,
+        params: optax.Params | None = None,
+    ) -> tuple[optax.Updates, _HyperballState]:
+        hb_state = cast(_HyperballState, state)
+        if params is None:
+            raise ValueError("Hyperball projection requires params to be passed to optimizer.update")
+        mask = hyperball_mask_fn(params)
+
+        def _proj(u: Any, w: Any, r0: jax.Array, is_hb: Any) -> Any:
+            if not (bool(is_hb) and isinstance(w, jax.Array) and w.ndim == 2):
+                return u
+            w_f = w.astype(jnp.float32)
+            w_cand = w_f + u.astype(jnp.float32)
+            w_norm = jnp.maximum(jnp.linalg.norm(w_cand), jnp.float32(eps))
+            w_proj = w_cand * (r0 / w_norm)
+            return (w_proj - w_f).astype(u.dtype)
+
+        return jax.tree.map(_proj, updates, params, hb_state.radii, mask), hb_state
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
+def _muon_2d_transform(
+    hyperball_mask_fn: Callable[[Any], Any],
+    *,
+    learning_rate: float,
+    beta: float = 0.95,
+    adam_eps: float = 1e-5,
+) -> optax.GradientTransformation:
+    """Apply Nesterov + 6-step Polar Express Muon to masked 2D matrices and Adam to all other leaves."""
+    adam_tx = optax.adam(learning_rate, eps=adam_eps)
+
+    def init_fn(params: optax.Params) -> tuple[optax.OptState, _MuonState]:
+        mask = hyperball_mask_fn(params)
+        adam_state = adam_tx.init(params)
+
+        def _init_mom(w: Any, is_hb: Any) -> jax.Array:
+            if bool(is_hb) and isinstance(w, jax.Array) and w.ndim == 2:
+                return jnp.zeros_like(w, dtype=jnp.float32)
+            return jnp.float32(0.0)
+
+        return adam_state, _MuonState(momentum=jax.tree.map(_init_mom, params, mask))
+
+    def update_fn(
+        updates: optax.Updates,
+        state: optax.OptState,
+        params: optax.Params | None = None,
+    ) -> tuple[optax.Updates, tuple[optax.OptState, _MuonState]]:
+        adam_state, muon_state = cast(tuple[optax.OptState, _MuonState], state)
+        if params is None:
+            raise ValueError("MuonH requires params to be passed to optimizer.update")
+        mask = hyperball_mask_fn(params)
+        adam_updates, new_adam_state = adam_tx.update(updates, adam_state, params)
+        beta_f = jnp.float32(beta)
+        lr_f = jnp.float32(learning_rate)
+
+        def _step_mom(g: Any, m: jax.Array, is_hb: Any) -> jax.Array:
+            if bool(is_hb) and isinstance(g, jax.Array) and g.ndim == 2:
+                return beta_f * m + g.astype(jnp.float32)
+            return m
+
+        new_mom = jax.tree.map(_step_mom, updates, muon_state.momentum, mask)
+
+        def _muon_or_adam(g: Any, m: jax.Array, adam_u: Any, is_hb: Any) -> Any:
+            if not (bool(is_hb) and isinstance(g, jax.Array) and g.ndim == 2):
+                return adam_u
+            g_nesterov = g.astype(jnp.float32) + beta_f * m
+            ortho = polar_express_orthogonalize(g_nesterov)
+            rms_scale = jnp.float32(0.2 * math.sqrt(max(int(g.shape[0]), int(g.shape[1]))))
+            return (-lr_f * rms_scale * ortho).astype(g.dtype)
+
+        combined = jax.tree.map(_muon_or_adam, updates, new_mom, adam_updates, mask)
+        return combined, (new_adam_state, _MuonState(momentum=new_mom))
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
+def _mup_lr_scale_transform(
+    scale_tree_fn: Callable[[Any], Any],
+) -> optax.GradientTransformation:
+    """Stateless Optax transformation scaling per-leaf updates by a static μP width multiplier tree."""
+
+    def init_fn(params: optax.Params) -> optax.EmptyState:
+        del params
+        return optax.EmptyState()
+
+    def update_fn(
+        updates: optax.Updates,
+        state: optax.OptState,
+        params: optax.Params | None = None,
+    ) -> tuple[optax.Updates, optax.EmptyState]:
+        if params is None:
+            raise ValueError("μP LR scaling requires params to be passed to optimizer.update")
+        scales = scale_tree_fn(params)
+        scaled = jax.tree.map(lambda u, s: (u.astype(jnp.float32) * jnp.float32(s)).astype(u.dtype), updates, scales)
+        return scaled, optax.EmptyState()
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
+def make_adam_optimizer(
+    learning_rate: float,
+    max_grad_norm: float,
+    *,
+    eps: float = 1e-5,
+    lr_scale_fn: Callable[[Any], Any] | None = None,
+) -> optax.GradientTransformation:
+    """Build clipped Adam with optional per-leaf μP width LR scaling."""
+    transforms: list[optax.GradientTransformation] = [
+        optax.clip_by_global_norm(max_grad_norm),
+        optax.adam(learning_rate, eps=eps),
+    ]
+    if lr_scale_fn is not None:
+        transforms.append(_mup_lr_scale_transform(lr_scale_fn))
+    return optax.chain(*transforms)
+
+
+def make_adamh_optimizer(
+    learning_rate: float,
+    max_grad_norm: float,
+    hyperball_mask_fn: Callable[[Any], Any],
+    *,
+    eps: float = 1e-5,
+    lr_scale_fn: Callable[[Any], Any] | None = None,
+) -> optax.GradientTransformation:
+    """Build AdamH: clipped Adam followed by constant-radius Frobenius sphere projection on masked 2D matrices."""
+    transforms: list[optax.GradientTransformation] = [
+        optax.clip_by_global_norm(max_grad_norm),
+        optax.adam(learning_rate, eps=eps),
+    ]
+    if lr_scale_fn is not None:
+        transforms.append(_mup_lr_scale_transform(lr_scale_fn))
+    transforms.append(_hyperball_project_transform(hyperball_mask_fn))
+    return optax.chain(*transforms)
+
+
+def make_muonh_optimizer(
+    learning_rate: float,
+    max_grad_norm: float,
+    hyperball_mask_fn: Callable[[Any], Any],
+    *,
+    beta: float = 0.95,
+    adam_eps: float = 1e-5,
+    lr_scale_fn: Callable[[Any], Any] | None = None,
+) -> optax.GradientTransformation:
+    """Build MuonH: Nesterov + 6-step Polar Express + RMS scaling + sphere projection on masked 2D matrices."""
+    transforms: list[optax.GradientTransformation] = [
+        optax.clip_by_global_norm(max_grad_norm),
+        _muon_2d_transform(hyperball_mask_fn, learning_rate=learning_rate, beta=beta, adam_eps=adam_eps),
+    ]
+    if lr_scale_fn is not None:
+        transforms.append(_mup_lr_scale_transform(lr_scale_fn))
+    transforms.append(_hyperball_project_transform(hyperball_mask_fn))
+    return optax.chain(*transforms)

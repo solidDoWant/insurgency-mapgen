@@ -1448,6 +1448,31 @@ def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--optimizer-mode",
+        type=str,
+        choices=("adam", "adamh", "muonh"),
+        default="adam",
+        help="Optimizer mode: standard adam, Hyperball adamh, or Hyperball muonh with 6-step Polar Express (default: adam).",
+    )
+    parser.add_argument(
+        "--use-enemy-qk-norm-gate",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable QK-RMSNorm and per-head 2*sigmoid output gate in EnemySetEncoder (default: False).",
+    )
+    parser.add_argument(
+        "--use-encoder-rmsnorm-silu",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable RMSNorm + SiLU MLP encoder and unit-RMS pre-GRU fusion (default: False).",
+    )
+    parser.add_argument(
+        "--mup-base-width",
+        type=int,
+        default=None,
+        help="Optional μP base hidden width for zero-shot width transfer (default: None = disabled).",
+    )
+    parser.add_argument(
         "--export-replays",
         action=argparse.BooleanOptionalAction,
         default=True,

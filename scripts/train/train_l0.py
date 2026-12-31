@@ -514,6 +514,10 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),
+            "optimizer_mode": str(args.optimizer_mode),
+            "use_enemy_qk_norm_gate": bool(args.use_enemy_qk_norm_gate),
+            "use_encoder_rmsnorm_silu": bool(args.use_encoder_rmsnorm_silu),
+            "mup_base_width": int(args.mup_base_width) if args.mup_base_width is not None else None,
             "seed": int(args.seed),
         },
         "exam": {
@@ -763,7 +767,7 @@ def _train_l0_curriculum_pass(
             )
             start_step = 0
             if active_cfg.resume_from is not None:
-                loaded = load_core_checkpoint(active_cfg.resume_from, train_state)
+                loaded = load_core_checkpoint(active_cfg.resume_from, train_state, expected_config=rl_cfg)
                 train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
                 last_step = start_step
             train_state = apply_reload_log_std_override(train_state, active_cfg.reload_log_std)
@@ -924,6 +928,10 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 ent_coef=stage.ent_coef,
                 use_bf16=args.use_bf16,
                 chunk_len=pass_chunk_len,
+                optimizer_mode=args.optimizer_mode,
+                use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
+                use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
+                mup_base_width=args.mup_base_width,
                 num_agents=stage_num_agents,
                 num_rays=args.num_rays,
                 max_ticks=stage.max_ticks,
@@ -981,6 +989,10 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 ent_coef=args.ent_coef,
                 use_bf16=args.use_bf16,
                 chunk_len=pass_chunk_len,
+                optimizer_mode=args.optimizer_mode,
+                use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
+                use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
+                mup_base_width=args.mup_base_width,
                 num_agents=resolved_train_num_agents,
                 num_rays=args.num_rays,
                 max_ticks=args.max_ticks,

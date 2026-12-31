@@ -54,7 +54,18 @@ from mapgen.sim.rl_norm import (
     update_running_stats,
     validate_obs_min_std,
 )
-from mapgen.sim.rl_ppo import PPOHyperParams, cast_bf16, cast_fp32, compute_gae, make_donated_update
+from mapgen.sim.rl_ppo import (
+    OptimizerMode,
+    PPOHyperParams,
+    cast_bf16,
+    cast_fp32,
+    compute_gae,
+    make_adam_optimizer,
+    make_adamh_optimizer,
+    make_donated_update,
+    make_muonh_optimizer,
+    project_params_to_hyperball,
+)
 from mapgen.sim.rl_rnn import GRUCellBlock, gru_scan, init_gru_carry, shuffle_trajectory_chunks
 
 type ValueMode = Literal["popart", "symlog"]
@@ -104,6 +115,10 @@ class TrainerConfig:
     enemy_set_k: int = 0
     enemy_slot_dim: int = 0
     enemy_set_start: int | None = None
+    use_enemy_qk_norm_gate: bool = False
+    use_encoder_rmsnorm_silu: bool = False
+    optimizer_mode: OptimizerMode = "adam"
+    mup_base_width: int | None = None
 
     def _validate_action_config(self) -> None:
         if self.action_init_bias is not None and not all(math.isfinite(float(v)) for v in self.action_init_bias):
@@ -165,6 +180,10 @@ class TrainerConfig:
             )
         if self.enemy_set_start is not None and self.enemy_set_start < 0:
             raise ValueError(f"enemy_set_start must be >= 0, got {self.enemy_set_start}")
+        if self.optimizer_mode not in ("adam", "adamh", "muonh"):
+            raise ValueError(f"Unsupported optimizer_mode {self.optimizer_mode!r}")
+        if self.mup_base_width is not None and self.mup_base_width < 1:
+            raise ValueError(f"mup_base_width must be >= 1, got {self.mup_base_width}")
         validate_obs_min_std(self.obs_min_std)
 
     # fmt: off
@@ -222,6 +241,8 @@ class EnemyAttentionParams(NamedTuple):
     v_b: jax.Array
     out_w: jax.Array
     out_b: jax.Array
+    gate_w: jax.Array | None = None
+    gate_b: jax.Array | None = None
 
 
 class ActorCriticParams(NamedTuple):
@@ -317,12 +338,45 @@ def normalize_actor_critic_obs(
     return normed
 
 
+def mup_readout_scale(hidden_dim: int, mup_base_width: int | None) -> float:
+    """Return the μP readout multiplier ``mup_base_width / hidden_dim`` (or ``1.0`` when disabled)."""
+    if mup_base_width is None:
+        return 1.0
+    return float(mup_base_width) / float(hidden_dim)
+
+
+def _rms_norm(x: jax.Array, *, eps: float = 1e-6) -> jax.Array:
+    """Parameter-free RMS normalization along the trailing axis, computed in float32."""
+    xf = x.astype(jnp.float32)
+    inv_rms = jax.lax.rsqrt(jnp.mean(jnp.square(xf), axis=-1, keepdims=True) + jnp.float32(eps))
+    return (xf * inv_rms).astype(x.dtype)
+
+
+def cast_params_for_bf16_forward(params: ActorCriticParams) -> ActorCriticParams:
+    """Cast bulk encoder/GRU/attention weights to bfloat16 while keeping output heads in float32."""
+    return ActorCriticParams(
+        enc_w1=cast_bf16(params.enc_w1),
+        enc_b1=cast_bf16(params.enc_b1),
+        enc_w2=cast_bf16(params.enc_w2),
+        enc_b2=cast_bf16(params.enc_b2),
+        gru=cast_bf16(params.gru),
+        pi_w=cast_fp32(params.pi_w),
+        pi_b=cast_fp32(params.pi_b),
+        pi_log_std=None if params.pi_log_std is None else cast_fp32(params.pi_log_std),
+        v_w=cast_fp32(params.v_w),
+        v_b=cast_fp32(params.v_b),
+        enemy_attn=None if params.enemy_attn is None else cast_bf16(params.enemy_attn),
+    )
+
+
 def encode_enemy_set(
     attn: EnemyAttentionParams,
     self_embed: jax.Array,
     enemy_slots: jax.Array,
     *,
     num_heads: int = ENEMY_ATTN_HEADS,
+    use_qk_norm_gate: bool = False,
+    rms_norm_output: bool = False,
 ) -> jax.Array:
     """Permutation-invariant multi-head cross-attention over ``enemy_slots[..., K, D_slot]``.
 
@@ -344,16 +398,28 @@ def encode_enemy_set(
     k = (slots_f @ attn.k_w + attn.k_b).reshape((*lead, k_slots, num_heads, d_head))
     v = (slots_f @ attn.v_w + attn.v_b).reshape((*lead, k_slots, num_heads, d_head))
 
-    scores = jnp.einsum("...hd,...khd->...hk", q.astype(jnp.float32), k.astype(jnp.float32)) / jnp.float32(
-        math.sqrt(d_head)
-    )
+    q_f = q.astype(jnp.float32)
+    k_f = k.astype(jnp.float32)
+    if use_qk_norm_gate:
+        qk_mult = jnp.float32(1.3)
+        q_f = _rms_norm(q_f, eps=1e-6) * qk_mult
+        k_f = _rms_norm(k_f, eps=1e-6) * qk_mult
+
+    scores = jnp.einsum("...hd,...khd->...hk", q_f, k_f) / jnp.float32(math.sqrt(d_head))
     mask_hk = present[..., None, :]
     masked_scores = jnp.where(mask_hk, scores, jnp.float32(-1e9))
     weights = jax.nn.softmax(masked_scores, axis=-1)
     weights = jnp.where(mask_hk, weights, jnp.float32(0.0))
 
-    pooled = jnp.einsum("...hk,...khd->...hd", weights.astype(dtype), v).reshape((*lead, attn_dim))
+    pooled_heads = jnp.einsum("...hk,...khd->...hd", weights.astype(dtype), v)
+    if use_qk_norm_gate and attn.gate_w is not None and attn.gate_b is not None:
+        gate_logits = (self_embed @ attn.gate_w + attn.gate_b).astype(jnp.float32)
+        gate = (jnp.float32(2.0) * jax.nn.sigmoid(gate_logits)).astype(dtype)
+        pooled_heads = pooled_heads * gate[..., None]
+    pooled = pooled_heads.reshape((*lead, attn_dim))
     out = jnp.tanh(pooled @ attn.out_w + attn.out_b)
+    if rms_norm_output:
+        out = _rms_norm(out, eps=1e-6)
     return jnp.where(any_present, out, jnp.zeros_like(out))
 
 
@@ -365,10 +431,19 @@ def encode_actor_critic_obs(
     enemy_slot_dim: int = 0,
     enemy_set_start: int | None = None,
     enemy_slots_override: jax.Array | None = None,
+    use_enemy_qk_norm_gate: bool = False,
+    use_encoder_rmsnorm_silu: bool = False,
 ) -> jax.Array:
     """Encode flat observations with optional 2-head cross-attention over visible enemy slots."""
+
+    def _mlp(x: jax.Array) -> jax.Array:
+        if use_encoder_rmsnorm_silu:
+            h1 = _rms_norm(jax.nn.silu(x @ params.enc_w1 + params.enc_b1), eps=1e-6)
+            return _rms_norm(jax.nn.silu(h1 @ params.enc_w2 + params.enc_b2), eps=1e-6)
+        return jnp.tanh(jnp.tanh(x @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+
     if params.enemy_attn is None or enemy_set_k <= 0 or enemy_slot_dim <= 0:
-        return jnp.tanh(jnp.tanh(obs @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+        return _mlp(obs)
     obs_w = int(obs.shape[-1])
     s, e = resolve_enemy_set_slice(obs_w, enemy_set_k, enemy_slot_dim, enemy_set_start)
     if e == obs_w:
@@ -377,12 +452,18 @@ def encode_actor_critic_obs(
         self_obs = obs[..., e:]
     else:
         self_obs = jnp.concatenate([obs[..., :s], obs[..., e:]], axis=-1)
-    self_h = jnp.tanh(jnp.tanh(self_obs @ params.enc_w1 + params.enc_b1) @ params.enc_w2 + params.enc_b2)
+    self_h = _mlp(self_obs)
     if enemy_slots_override is not None:
         slots = enemy_slots_override
     else:
         slots = obs[..., s:e].reshape((*obs.shape[:-1], enemy_set_k, enemy_slot_dim))
-    enemy_ctx = encode_enemy_set(params.enemy_attn, self_h, slots)
+    enemy_ctx = encode_enemy_set(
+        params.enemy_attn,
+        self_h,
+        slots,
+        use_qk_norm_gate=use_enemy_qk_norm_gate,
+        rms_norm_output=use_encoder_rmsnorm_silu,
+    )
     return jnp.concatenate([self_h, enemy_ctx], axis=-1)
 
 
@@ -547,7 +628,15 @@ class RecurrentActorCritic:
             kw, kb = _init_linear(k_k, self.config.enemy_slot_dim, ENEMY_ATTN_DIM, 1.0)
             vw_a, vb_a = _init_linear(k_val, self.config.enemy_slot_dim, ENEMY_ATTN_DIM, 1.0)
             ow, ob = _init_linear(k_o, ENEMY_ATTN_DIM, ENEMY_ATTN_DIM, 1.0)
-            enemy_attn: EnemyAttentionParams | None = EnemyAttentionParams(qw, qb, kw, kb, vw_a, vb_a, ow, ob)
+            if self.config.use_enemy_qk_norm_gate:
+                gate_w: jax.Array | None = jnp.zeros((h, ENEMY_ATTN_HEADS), jnp.float32)
+                gate_b: jax.Array | None = jnp.zeros((ENEMY_ATTN_HEADS,), jnp.float32)
+            else:
+                gate_w = None
+                gate_b = None
+            enemy_attn: EnemyAttentionParams | None = EnemyAttentionParams(
+                qw, qb, kw, kb, vw_a, vb_a, ow, ob, gate_w, gate_b
+            )
             gru_in_dim = h + ENEMY_ATTN_DIM
         else:
             self_obs_dim = self.obs_dim
@@ -570,7 +659,10 @@ class RecurrentActorCritic:
             log_std = None
         ew1, eb1 = _init_linear(k_e1, self_obs_dim, h, math.sqrt(2.0))
         ew2, eb2 = _init_linear(k_e2, h, h, math.sqrt(2.0))
-        pw, pb = _init_linear(k_pi, h, pi_d, 0.01)
+        readout_init_mult = (
+            1.0 if self.config.mup_base_width is None else (float(h) / float(self.config.mup_base_width))
+        )
+        pw, pb = _init_linear(k_pi, h, pi_d, 0.01 * readout_init_mult)
         if self.config.action_init_bias is not None:
             if len(self.config.action_init_bias) != self.action_dim:
                 raise ValueError(
@@ -582,7 +674,7 @@ class RecurrentActorCritic:
                 pb = jnp.concatenate([bias_arr, -bias_arr], axis=0)
             else:
                 pb = bias_arr
-        vw, vb = _init_linear(k_v, h, v_d, 1.0)
+        vw, vb = _init_linear(k_v, h, v_d, 1.0 * readout_init_mult)
         return ActorCriticParams(ew1, eb1, ew2, eb2, gru_params, pw, pb, log_std, vw, vb, enemy_attn)
 
     def _norm_obs(self, obs: jax.Array, obs_stats: RunningStats) -> jax.Array:
@@ -613,10 +705,29 @@ class RecurrentActorCritic:
             enemy_slot_dim=self.config.enemy_slot_dim,
             enemy_set_start=self.config.enemy_set_start,
             enemy_slots_override=enemy_slots_override,
+            use_enemy_qk_norm_gate=self.config.use_enemy_qk_norm_gate,
+            use_encoder_rmsnorm_silu=self.config.use_encoder_rmsnorm_silu,
         )
 
+    def _pi_raw(self, params: ActorCriticParams, feat: jax.Array) -> jax.Array:
+        proj = feat.astype(params.pi_w.dtype) @ params.pi_w
+        if self.config.mup_base_width is not None:
+            scale = jnp.asarray(
+                mup_readout_scale(self.config.hidden_dim, self.config.mup_base_width),
+                dtype=proj.dtype,
+            )
+            proj = proj * scale
+        return proj + params.pi_b
+
     def _raw_value(self, params: ActorCriticParams, feat: jax.Array) -> jax.Array:
-        raw = feat @ params.v_w + params.v_b
+        proj = feat.astype(params.v_w.dtype) @ params.v_w
+        if self.config.mup_base_width is not None:
+            scale = jnp.asarray(
+                mup_readout_scale(self.config.hidden_dim, self.config.mup_base_width),
+                dtype=proj.dtype,
+            )
+            proj = proj * scale
+        raw = proj + params.v_b
         return raw.squeeze(-1) if self.config.value_mode == "popart" else raw
 
     def decode_value(self, raw_value: jax.Array, popart_state: PopArtState) -> jax.Array:
@@ -638,7 +749,7 @@ class RecurrentActorCritic:
         *,
         categorical_masks: tuple[jax.Array | None, ...] = (),
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
-        pi_raw, lead = feat @ params.pi_w + params.pi_b, feat.shape[:-1]
+        pi_raw, lead = self._pi_raw(params, feat), feat.shape[:-1]
         if self.is_discrete:
             logits = pi_raw.astype(jnp.float32)
             idx = jax.random.categorical(key, logits, axis=-1)
@@ -764,7 +875,7 @@ class RecurrentActorCritic:
         action: jax.Array,
         raw_action: jax.Array | None = None,
     ) -> tuple[jax.Array, jax.Array]:
-        pi_raw = feat @ params.pi_w + params.pi_b
+        pi_raw = self._pi_raw(params, feat)
         return self._action_stats_from_pi_raw(params, pi_raw, feat.shape[:-1], action, raw_action=raw_action)
 
     def step(
@@ -814,8 +925,14 @@ class RecurrentActorCritic:
         categorical_masks: tuple[jax.Array | None, ...] = (),
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
         """Evaluate a ``(T, B, ...)`` sequence chunk, also returning raw actor outputs ``pi_raw``."""
-        _, feats = gru_scan(self._gru.apply, params.gru, hidden_init, self.encode(params, obs_seq), prev_done_seq)
-        pi_raw = feats @ params.pi_w + params.pi_b
+        _, feats = gru_scan(
+            self._gru.apply,
+            params.gru,
+            hidden_init.astype(jnp.float32),
+            self.encode(params, obs_seq),
+            prev_done_seq,
+        )
+        pi_raw = self._pi_raw(params, feats)
         lp, ent = self._action_stats_from_pi_raw(
             params,
             pi_raw,
@@ -853,8 +970,101 @@ def _reset_recurrent_state(ps: RecurrentPolicyState, reset_mask: jax.Array) -> R
     return RecurrentPolicyState(jnp.where(mask[..., None], jnp.zeros_like(ps.hidden), ps.hidden), mask)
 
 
+def _hyperball_param_mask(params: Any) -> Any:
+    """Return a boolean PyTree marking 2D hidden weight matrices for Hyperball/MuonH updates.
+
+    Includes ``enc_w1``, ``enc_w2``, 2D GRU kernels, and 2D ``EnemyAttentionParams`` projections
+    (``q_w``, ``k_w``, ``v_w``, ``out_w``). Excludes 1D biases, zero-initialized ``gate_w``,
+    output heads (``pi_w``, ``pi_b``, ``pi_log_std``), and PopArt/critic heads (``v_w``, ``v_b``).
+    """
+    p = cast(ActorCriticParams, params)
+    gru_mask = jax.tree.map(lambda x: isinstance(x, jax.Array) and x.ndim == 2, p.gru)
+    attn_mask: EnemyAttentionParams | None
+    if p.enemy_attn is None:
+        attn_mask = None
+    else:
+        attn_mask = EnemyAttentionParams(
+            q_w=cast(Any, True),
+            q_b=cast(Any, False),
+            k_w=cast(Any, True),
+            k_b=cast(Any, False),
+            v_w=cast(Any, True),
+            v_b=cast(Any, False),
+            out_w=cast(Any, True),
+            out_b=cast(Any, False),
+            gate_w=None if p.enemy_attn.gate_w is None else cast(Any, False),
+            gate_b=None if p.enemy_attn.gate_b is None else cast(Any, False),
+        )
+    return ActorCriticParams(
+        enc_w1=cast(Any, True),
+        enc_b1=cast(Any, False),
+        enc_w2=cast(Any, True),
+        enc_b2=cast(Any, False),
+        gru=gru_mask,
+        pi_w=cast(Any, False),
+        pi_b=cast(Any, False),
+        pi_log_std=None if p.pi_log_std is None else cast(Any, False),
+        v_w=cast(Any, False),
+        v_b=cast(Any, False),
+        enemy_attn=attn_mask,
+    )
+
+
+def _mup_lr_scale_tree(params: Any, *, hidden_dim: int, mup_base_width: int) -> Any:
+    """Return per-leaf μP LR multipliers: ``mup_base_width / hidden_dim`` for hidden-to-hidden & readout 2D matrices."""
+    p = cast(ActorCriticParams, params)
+    inv_mult = mup_readout_scale(hidden_dim, mup_base_width)
+    gru_scales = jax.tree.map(lambda x: inv_mult if (isinstance(x, jax.Array) and x.ndim == 2) else 1.0, p.gru)
+    attn_scales: EnemyAttentionParams | None
+    if p.enemy_attn is None:
+        attn_scales = None
+    else:
+        attn_scales = EnemyAttentionParams(
+            q_w=cast(Any, inv_mult),
+            q_b=cast(Any, 1.0),
+            k_w=cast(Any, inv_mult),
+            k_b=cast(Any, 1.0),
+            v_w=cast(Any, inv_mult),
+            v_b=cast(Any, 1.0),
+            out_w=cast(Any, inv_mult),
+            out_b=cast(Any, 1.0),
+            gate_w=None if p.enemy_attn.gate_w is None else cast(Any, 1.0),
+            gate_b=None if p.enemy_attn.gate_b is None else cast(Any, 1.0),
+        )
+    return ActorCriticParams(
+        enc_w1=cast(Any, 1.0),
+        enc_b1=cast(Any, 1.0),
+        enc_w2=cast(Any, inv_mult),
+        enc_b2=cast(Any, 1.0),
+        gru=gru_scales,
+        pi_w=cast(Any, inv_mult),
+        pi_b=cast(Any, 1.0),
+        pi_log_std=None if p.pi_log_std is None else cast(Any, 1.0),
+        v_w=cast(Any, inv_mult),
+        v_b=cast(Any, 1.0),
+        enemy_attn=attn_scales,
+    )
+
+
 def _make_optimizer(config: TrainerConfig) -> optax.GradientTransformation:
-    return optax.chain(optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.learning_rate, eps=1e-5))
+    lr_scale_fn: Callable[[Any], Any] | None = None
+    if config.mup_base_width is not None:
+        base_w = config.mup_base_width
+        h_dim = config.hidden_dim
+
+        def _scale_fn(params: Any) -> Any:
+            return _mup_lr_scale_tree(params, hidden_dim=h_dim, mup_base_width=base_w)
+
+        lr_scale_fn = _scale_fn
+    if config.optimizer_mode == "adamh":
+        return make_adamh_optimizer(
+            config.learning_rate, config.max_grad_norm, _hyperball_param_mask, eps=1e-5, lr_scale_fn=lr_scale_fn
+        )
+    if config.optimizer_mode == "muonh":
+        return make_muonh_optimizer(
+            config.learning_rate, config.max_grad_norm, _hyperball_param_mask, adam_eps=1e-5, lr_scale_fn=lr_scale_fn
+        )
+    return make_adam_optimizer(config.learning_rate, config.max_grad_norm, eps=1e-5, lr_scale_fn=lr_scale_fn)
 
 
 def _ppo_chunk_loss(
@@ -864,14 +1074,14 @@ def _ppo_chunk_loss(
     hp: PPOHyperParams,
     dyn_hparams: DynamicPPOHyperParams | None = None,
 ) -> tuple[jax.Array, LossAux]:
-    cfg, h_init = model.config, jax.lax.stop_gradient(chunk.hidden_in[0])
+    cfg, h_init = model.config, jax.lax.stop_gradient(chunk.hidden_in[0].astype(jnp.float32))
     clip_eps = jnp.float32(hp.clip_eps) if dyn_hparams is None else dyn_hparams.clip_eps.astype(jnp.float32)
     ent_coef = jnp.float32(hp.entropy_coef) if dyn_hparams is None else dyn_hparams.ent_coef.astype(jnp.float32)
     cat_masks = (chunk.cat_mask,) if chunk.cat_mask is not None else ()
     if hp.use_bf16:
         lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
-            cast_bf16(p_fp32),
-            cast_bf16(h_init),
+            cast_params_for_bf16_forward(p_fp32),
+            h_init,
             cast_bf16(chunk.obs),
             chunk.action,
             chunk.prev_done,
@@ -966,7 +1176,11 @@ def _run_ppo_epochs(
         updates, new_opt_s = optimizer.update(cast_fp32(grads), opt_s, cast(optax.Params, p))
         if lr_scale is not None:
             updates = jax.tree.map(lambda u: u * lr_scale, updates)
-        return (cast(ActorCriticParams, optax.apply_updates(cast(optax.Params, p), updates)), new_opt_s), aux
+        new_p = cast(ActorCriticParams, optax.apply_updates(cast(optax.Params, p), updates))
+        if lr_scale is not None and cfg.optimizer_mode in ("adamh", "muonh"):
+            hb_state = cast(tuple[Any, ...], new_opt_s)[-1]
+            new_p = project_params_to_hyperball(new_p, hb_state, _hyperball_param_mask)
+        return (new_p, new_opt_s), aux
 
     def _run_epoch(ec: EpochCarry) -> EpochCarry:
         rng, p, opt_s, _, epochs_run, sums = ec

@@ -37,8 +37,11 @@ from mapgen.sim.core.checkpoint import (
     action_dist_from_meta,
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
+    encoder_rmsnorm_silu_from_meta,
+    enemy_qk_norm_gate_from_meta,
     enemy_set_spec_from_meta,
     load_core_policy,
+    mup_base_width_from_meta,
 )
 from mapgen.sim.core.exams_metrics import (
     _AIM_VISIBLE_MIN_SECONDS,
@@ -126,7 +129,12 @@ from mapgen.sim.rl_dist import (
 )
 from mapgen.sim.rl_norm import ObsMinStd, RunningStats, obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock
-from mapgen.sim.rl_trainer_core import ActorCriticParams, encode_actor_critic_obs, normalize_actor_critic_obs
+from mapgen.sim.rl_trainer_core import (
+    ActorCriticParams,
+    encode_actor_critic_obs,
+    mup_readout_scale,
+    normalize_actor_critic_obs,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +158,9 @@ class _PolicyStaticMeta:
     enemy_set_k: int = 0
     enemy_slot_dim: int = 0
     enemy_set_start: int | None = None
+    use_enemy_qk_norm_gate: bool = False
+    use_encoder_rmsnorm_silu: bool = False
+    mup_base_width: int | None = None
 
 
 class _ExamCarry(NamedTuple):
@@ -360,6 +371,9 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         enemy_set_k=enemy_set_k,
         enemy_slot_dim=enemy_slot_dim,
         enemy_set_start=enemy_set_start,
+        use_enemy_qk_norm_gate=enemy_qk_norm_gate_from_meta(meta),
+        use_encoder_rmsnorm_silu=encoder_rmsnorm_silu_from_meta(meta),
+        mup_base_width=mup_base_width_from_meta(meta),
     )
 
 
@@ -406,9 +420,17 @@ def _eval_policy_step(
         enemy_set_k=p_meta.enemy_set_k,
         enemy_slot_dim=p_meta.enemy_slot_dim,
         enemy_set_start=p_meta.enemy_set_start,
+        use_enemy_qk_norm_gate=p_meta.use_enemy_qk_norm_gate,
+        use_encoder_rmsnorm_silu=p_meta.use_encoder_rmsnorm_silu,
     )
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(p.gru, hidden_b, enc, done_b))
-    pi_raw = (feat @ p.pi_w + p.pi_b).astype(jnp.float32)
+    pi_proj = feat @ p.pi_w
+    if p_meta.mup_base_width is not None:
+        pi_proj = pi_proj * jnp.asarray(
+            mup_readout_scale(p_meta.hidden_dim, p_meta.mup_base_width),
+            dtype=pi_proj.dtype,
+        )
+    pi_raw = (pi_proj + p.pi_b).astype(jnp.float32)
     if p_meta.action_dist == "hybrid_bernoulli":
         if deterministic or key is None or p.pi_log_std is None:
             act = hybrid_bernoulli_mode(

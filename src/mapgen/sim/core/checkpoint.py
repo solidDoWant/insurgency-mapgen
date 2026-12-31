@@ -42,10 +42,12 @@ from mapgen.sim.rl_trainer_core import (
     EnemyAttentionParams,
     TrainState,
     encode_actor_critic_obs,
+    mup_readout_scale,
     normalize_actor_critic_obs,
 )
 
-CHECKPOINT_SCHEMA_VERSION: Final[int] = 1
+CHECKPOINT_SCHEMA_VERSION: Final[int] = 2
+SUPPORTED_CHECKPOINT_SCHEMA_VERSIONS: Final[frozenset[int]] = frozenset({1, 2})
 POLICY_VERSION: Final[int] = 2
 WEIGHTS_NAME: Final[str] = "weights.npz"
 META_NAME: Final[str] = "meta.json"
@@ -144,7 +146,12 @@ def _serialize_tree(
         if cls_name not in _NAMEDTUPLE_REGISTRY:
             raise TypeError(f"Unsupported NamedTuple type in checkpoint tree: {cls_name}")
         fields: tuple[str, ...] = node._fields
-        encoded = {name: _serialize_tree(getattr(node, name), prefix, arrays, counter) for name in fields}
+        encoded: dict[str, Any] = {}
+        for name in fields:
+            val = getattr(node, name)
+            if cls_name == "EnemyAttentionParams" and name in ("gate_w", "gate_b") and val is None:
+                continue
+            encoded[name] = _serialize_tree(val, prefix, arrays, counter)
         return {"$namedtuple": cls_name, "fields": encoded}
     if isinstance(node, (tuple, list)):
         tag = "$tuple" if isinstance(node, tuple) else "$list"
@@ -332,6 +339,40 @@ def enemy_set_spec_from_meta(meta: Mapping[str, Any]) -> tuple[int, int, int | N
     return k, d, s
 
 
+def enemy_qk_norm_gate_from_meta(meta: Mapping[str, Any]) -> bool:
+    """Resolve ``use_enemy_qk_norm_gate`` from checkpoint ``extra_meta`` or ``config``."""
+    extra = meta.get("extra_meta")
+    if isinstance(extra, Mapping) and isinstance(extra.get("use_enemy_qk_norm_gate"), bool):
+        return bool(extra["use_enemy_qk_norm_gate"])
+    cfg = meta.get("config")
+    if isinstance(cfg, Mapping) and isinstance(cfg.get("use_enemy_qk_norm_gate"), bool):
+        return bool(cfg["use_enemy_qk_norm_gate"])
+    return False
+
+
+def encoder_rmsnorm_silu_from_meta(meta: Mapping[str, Any]) -> bool:
+    """Resolve ``use_encoder_rmsnorm_silu`` from checkpoint ``extra_meta`` or ``config``."""
+    extra = meta.get("extra_meta")
+    if isinstance(extra, Mapping) and isinstance(extra.get("use_encoder_rmsnorm_silu"), bool):
+        return bool(extra["use_encoder_rmsnorm_silu"])
+    cfg = meta.get("config")
+    if isinstance(cfg, Mapping) and isinstance(cfg.get("use_encoder_rmsnorm_silu"), bool):
+        return bool(cfg["use_encoder_rmsnorm_silu"])
+    return False
+
+
+def mup_base_width_from_meta(meta: Mapping[str, Any]) -> int | None:
+    """Resolve optional ``mup_base_width`` from checkpoint ``extra_meta`` or ``config``."""
+    extra = meta.get("extra_meta")
+    raw = extra.get("mup_base_width") if isinstance(extra, Mapping) else None
+    if raw is None:
+        cfg = meta.get("config")
+        raw = cfg.get("mup_base_width") if isinstance(cfg, Mapping) else None
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+        return int(raw)
+    return None
+
+
 def _validate_policy_params_metadata(params: ActorCriticParams, meta: Mapping[str, Any], path: Path) -> None:
     """Validate that loaded ``params.pi_log_std`` matches ``action_dist`` and hybrid head metadata."""
     action_dist = action_dist_from_meta(meta)
@@ -383,9 +424,10 @@ def _read_checkpoint_meta(ckpt_dir: Path) -> dict[str, Any]:
     if not isinstance(meta, dict):
         raise ValueError(f"Checkpoint metadata must be a JSON object: {meta_path}")
     version = meta.get("schema_version")
-    if version != CHECKPOINT_SCHEMA_VERSION:
+    if version not in SUPPORTED_CHECKPOINT_SCHEMA_VERSIONS:
+        supported = sorted(SUPPORTED_CHECKPOINT_SCHEMA_VERSIONS)
         raise ValueError(
-            f"Unsupported checkpoint schema_version {version!r} (expected {CHECKPOINT_SCHEMA_VERSION}): {meta_path}"
+            f"Unsupported checkpoint schema_version {version!r} (expected one of {supported}): {meta_path}"
         )
     policy_version = meta.get("policy_version")
     if policy_version != POLICY_VERSION:
@@ -458,6 +500,14 @@ def save_core_checkpoint(
         }
         if extra_meta is not None:
             meta["extra_meta"] = _json_safe(extra_meta)
+        required_features: list[str] = []
+        if mup_base_width_from_meta(meta) is not None:
+            required_features.append("mup_base_width")
+        if encoder_rmsnorm_silu_from_meta(meta):
+            required_features.append("use_encoder_rmsnorm_silu")
+        if enemy_qk_norm_gate_from_meta(meta):
+            required_features.append("use_enemy_qk_norm_gate")
+        meta["required_features"] = required_features
 
         with (tmp_dir / WEIGHTS_NAME).open("wb") as wf:
             np.savez(wf, **cast(Any, arrays))
@@ -471,11 +521,36 @@ def save_core_checkpoint(
     return target
 
 
+def _validate_resume_arch_config(
+    meta: Mapping[str, Any],
+    expected_config: Any,
+    path: Path,
+) -> None:
+    """Validate that architecture settings in ``expected_config`` match checkpoint ``meta``."""
+    mismatches: list[str] = []
+    ckpt_qk = enemy_qk_norm_gate_from_meta(meta)
+    exp_qk = bool(getattr(expected_config, "use_enemy_qk_norm_gate", False))
+    if ckpt_qk != exp_qk:
+        mismatches.append(f"use_enemy_qk_norm_gate (checkpoint={ckpt_qk}, active={exp_qk})")
+    ckpt_rms = encoder_rmsnorm_silu_from_meta(meta)
+    exp_rms = bool(getattr(expected_config, "use_encoder_rmsnorm_silu", False))
+    if ckpt_rms != exp_rms:
+        mismatches.append(f"use_encoder_rmsnorm_silu (checkpoint={ckpt_rms}, active={exp_rms})")
+    ckpt_mup = mup_base_width_from_meta(meta)
+    exp_mup_raw = getattr(expected_config, "mup_base_width", None)
+    exp_mup = int(exp_mup_raw) if isinstance(exp_mup_raw, int) and not isinstance(exp_mup_raw, bool) else None
+    if ckpt_mup != exp_mup:
+        mismatches.append(f"mup_base_width (checkpoint={ckpt_mup}, active={exp_mup})")
+    if mismatches:
+        raise ValueError(f"Checkpoint architecture mismatch on resume ({path}): {', '.join(mismatches)}")
+
+
 def load_core_checkpoint(
     path: Path,
     template_train_state: TrainState,
     *,
     allow_obs_pad: int = 0,
+    expected_config: Any | None = None,
 ) -> LoadedCoreCheckpoint:
     """Load a full checkpoint into ``template_train_state`` for exact resume.
 
@@ -489,6 +564,8 @@ def load_core_checkpoint(
         raise ValueError(f"allow_obs_pad must be >= 0, got {allow_obs_pad}")
     ckpt_dir = Path(path)
     meta = _read_checkpoint_meta(ckpt_dir)
+    if expected_config is not None:
+        _validate_resume_arch_config(meta, expected_config, ckpt_dir)
 
     with np.load(ckpt_dir / WEIGHTS_NAME, allow_pickle=False) as archive:
         trees = meta["trees"]
@@ -501,6 +578,21 @@ def load_core_checkpoint(
             raise ValueError(
                 f"Checkpoint pi_log_std shape {None if params.pi_log_std is None else tuple(params.pi_log_std.shape)} "
                 f"does not match template {None if tmpl_ls is None else tuple(tmpl_ls.shape)}: {ckpt_dir}"
+            )
+        tmpl_attn = template_train_state.params.enemy_attn
+        if (params.enemy_attn is None) != (tmpl_attn is None):
+            raise ValueError(
+                f"Checkpoint enemy_attn presence ({params.enemy_attn is not None}) "
+                f"does not match template ({tmpl_attn is not None}): {ckpt_dir}"
+            )
+        if (
+            params.enemy_attn is not None
+            and tmpl_attn is not None
+            and (params.enemy_attn.gate_w is None) != (tmpl_attn.gate_w is None)
+        ):
+            raise ValueError(
+                f"Checkpoint enemy_attn gate_w presence ({params.enemy_attn.gate_w is not None}) "
+                f"does not match template ({tmpl_attn.gate_w is not None}): {ckpt_dir}"
             )
         obs_stats = cast(RunningStats, _deserialize_tree(trees["obs_norm"], archive))
         popart_state = cast(PopArtState, _deserialize_tree(trees["popart_state"], archive))
@@ -615,6 +707,10 @@ def _make_policy_act_fn(
     binary_action_indices = binary_action_indices_from_meta(meta)
     categorical_action_slices = categorical_action_slices_from_meta(meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
+    use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(meta)
+    use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(meta)
+    mup_base_width = mup_base_width_from_meta(meta)
+    readout_scale = mup_readout_scale(hidden_dim, mup_base_width)
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
     def _act_fn(
@@ -665,9 +761,14 @@ def _make_policy_act_fn(
             enemy_slot_dim=enemy_slot_dim,
             enemy_set_start=enemy_set_start,
             enemy_slots_override=slots_b,
+            use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
+            use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
         )
         next_hidden_b, feat_b = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
-        pi_raw_b = (feat_b @ params.pi_w + params.pi_b).astype(jnp.float32)
+        pi_proj_b = feat_b @ params.pi_w
+        if mup_base_width is not None:
+            pi_proj_b = pi_proj_b * jnp.asarray(readout_scale, dtype=pi_proj_b.dtype)
+        pi_raw_b = (pi_proj_b + params.pi_b).astype(jnp.float32)
         act_b = _select_policy_action(
             pi_raw_b,
             params.pi_log_std,
@@ -710,6 +811,7 @@ __all__ = [
     "CHECKPOINT_SCHEMA_VERSION",
     "META_NAME",
     "POLICY_VERSION",
+    "SUPPORTED_CHECKPOINT_SCHEMA_VERSIONS",
     "WEIGHTS_NAME",
     "LoadedCoreCheckpoint",
     "LoadedCorePolicy",
@@ -717,8 +819,11 @@ __all__ = [
     "binary_action_indices_from_meta",
     "categorical_action_slices_from_meta",
     "compute_checkpoint_digest",
+    "encoder_rmsnorm_silu_from_meta",
+    "enemy_qk_norm_gate_from_meta",
     "enemy_set_spec_from_meta",
     "load_core_checkpoint",
     "load_core_policy",
+    "mup_base_width_from_meta",
     "save_core_checkpoint",
 ]

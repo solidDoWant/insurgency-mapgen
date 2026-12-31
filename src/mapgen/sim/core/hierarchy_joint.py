@@ -49,7 +49,10 @@ from mapgen.sim.core.checkpoint import (
     action_dist_from_meta,
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
+    encoder_rmsnorm_silu_from_meta,
+    enemy_qk_norm_gate_from_meta,
     enemy_set_spec_from_meta,
+    mup_base_width_from_meta,
 )
 from mapgen.sim.core.explosives import (
     NUM_L1_UTILITY_CHOICES,
@@ -144,6 +147,7 @@ from mapgen.sim.rl_trainer_core import (
     _reset_recurrent_state,
     _resolve_chunk_len,
     _run_ppo_epochs,
+    cast_params_for_bf16_forward,
 )
 
 # Target max L0 transitions per minibatch when auto-selecting lower_num_minibatches.
@@ -229,6 +233,9 @@ def build_lower_trainer_config(
     cat_slices = categorical_action_slices_from_meta(meta)
     obs_min_std = obs_min_std_from_meta(meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
+    use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(meta)
+    use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(meta)
+    mup_base_width = mup_base_width_from_meta(meta)
 
     return TrainerConfig(
         horizon=max(1, int(stride)),
@@ -263,6 +270,9 @@ def build_lower_trainer_config(
         enemy_set_k=enemy_set_k,
         enemy_slot_dim=enemy_slot_dim,
         enemy_set_start=enemy_set_start,
+        use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
+        use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
+        mup_base_width=mup_base_width,
     )
 
 
@@ -1451,9 +1461,9 @@ def _lower_ppo_chunk_loss(
     cat_masks: tuple[jax.Array | None, ...] = (mb.ord_mask,) if model.categorical_action_slices else ()
     if hp.use_bf16:
         obs_in = cast_bf16(mb.obs)
-        h_in = cast_bf16(h_init)
+        h_in = h_init.astype(jnp.float32)
         lp_raw, v_raw, ent_raw, pi_raw = model.eval_sequence_with_raw(
-            cast_bf16(p_fp32),
+            cast_params_for_bf16_forward(p_fp32),
             h_in,
             obs_in,
             mb.action,
@@ -1462,7 +1472,7 @@ def _lower_ppo_chunk_loss(
             categorical_masks=cat_masks,
         )
         _, _, _, ref_pi_raw = model.eval_sequence_with_raw(
-            cast_bf16(ref_sg),
+            cast_params_for_bf16_forward(ref_sg),
             h_in,
             obs_in,
             mb.action,
