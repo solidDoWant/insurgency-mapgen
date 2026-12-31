@@ -165,8 +165,9 @@ def test_visible_enemy_ego_direction_distance_and_stance() -> None:
     )
     obs = np.asarray(_build_obs(st, config, max_ticks=100, tables=tables))
     enemy_obs = obs[0, 0, e_sl]
-    # Slot 0 is nearest enemy (agent 2 at 200u, crouched); slot layout:
-    # [present, dir_fwd, dir_right, dir_up, tanh(dist/800), yaw_err, pitch_err, stance, facing_me_cos, weapon_props(4)]
+    # Slot 0 is nearest enemy (agent 2 at 200u, crouched); slot layout (14 floats):
+    # [present, dir_fwd, dir_right, dir_up, tanh(dist/800), yaw_err, pitch_err, stance, facing_me_cos,
+    #  weapon_known, weapon_props(4)]
     np.testing.assert_allclose(enemy_obs[0], 1.0, atol=1e-5)
     np.testing.assert_allclose(enemy_obs[1:4], [1.0, 0.0, 0.0], atol=1e-5)
     np.testing.assert_allclose(enemy_obs[4], np.tanh(200.0 / 800.0), atol=1e-5)
@@ -174,10 +175,10 @@ def test_visible_enemy_ego_direction_distance_and_stance() -> None:
     np.testing.assert_allclose(enemy_obs[6], 0.0, atol=1e-5)
     np.testing.assert_allclose(enemy_obs[7], STANCE_CROUCH / 2.0, atol=1e-5)
     # Slot 1 is farther visible enemy (agent 3 at 600u, prone).
-    np.testing.assert_allclose(enemy_obs[13], 1.0, atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[14:17], [1.0, 0.0, 0.0], atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[17], np.tanh(600.0 / 800.0), atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[20], STANCE_PRONE / 2.0, atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[14], 1.0, atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[15:18], [1.0, 0.0, 0.0], atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[18], np.tanh(600.0 / 800.0), atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[21], STANCE_PRONE / 2.0, atol=1e-5)
 
     # To the right (negative Y when facing +X in Z-up right-handed coordinates).
     pos_right = pos.at[0, 2].set(jnp.asarray([0.0, -200.0, 0.0], dtype=jnp.float32))

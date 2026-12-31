@@ -246,6 +246,7 @@ class CoreTrainConfig:
     l1_target_jump_penalty: float = 0.005
     lower_num_minibatches: int | None = None
     aim_obs_noise_scale: float = 0.0
+    enemy_weapon_unknown_prob: float = 0.08
     action_mean_hinge_coef: float = 0.0
     action_mean_hinge_limit: float = 2.0
 
@@ -290,6 +291,8 @@ class CoreTrainConfig:
             val = float(getattr(self, name))
             if not math.isfinite(val) or val < 0.0:
                 raise ValueError(f"{name} must be finite and >= 0.0, got {val}")
+        if not math.isfinite(self.enemy_weapon_unknown_prob) or not (0.0 <= self.enemy_weapon_unknown_prob <= 1.0):
+            raise ValueError(f"enemy_weapon_unknown_prob must be in [0.0, 1.0], got {self.enemy_weapon_unknown_prob}")
         if self.lower_num_minibatches is not None and self.lower_num_minibatches < 1:
             raise ValueError(f"lower_num_minibatches must be >= 1, got {self.lower_num_minibatches}")
         if self.reload_log_std is not None and not math.isfinite(self.reload_log_std):

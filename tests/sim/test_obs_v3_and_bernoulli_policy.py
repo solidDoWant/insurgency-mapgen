@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import jax
@@ -21,6 +22,7 @@ from mapgen.sim.core.adapters import (
     decode_per_agent_flat_actions,
     flat_binary_action_indices,
 )
+from mapgen.sim.core.ballistics import BallisticsTables, LauncherTables
 from mapgen.sim.core.checkpoint import (
     META_NAME,
     POLICY_VERSION,
@@ -31,12 +33,14 @@ from mapgen.sim.core.checkpoint import (
 from mapgen.sim.core.exams_eval import _eval_policy_step, _extract_policy_meta, evaluate_policy_on_map
 from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
 from mapgen.sim.core.exams_metrics import CoreExamConfig
+from mapgen.sim.core.explosives import ORD_ROCKET
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     eval_frozen_policy_single,
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
 )
+from mapgen.sim.core.hierarchy_frozen import _align_lower_obs
 from mapgen.sim.core.state import BucketCaps, init_gear_state
 from mapgen.sim.core.step import (
     BASE_OBS_DIM,
@@ -46,12 +50,23 @@ from mapgen.sim.core.step import (
     ENEMY_SET_DIM,
     ENEMY_SET_K,
     ENEMY_SLOT_DIM,
+    ENEMY_WEAPON_RANGE_SCALE,
+    HEARING_OBS_DIM,
     L1_C4_ACTIVE_OBS_DIM,
+    LEGACY_OBS_LAYOUT_VERSION,
+    LEGACY_V6_OBS_LAYOUT_VERSION,
+    LEGACY_V7_ENEMY_OBS_DIM,
+    LEGACY_V7_OBS_LAYOUT_VERSION,
     MACRO_OBS_DIM,
+    OBJECTIVE_OBS_DIM,
     OBS_LAYOUT_VERSION,
+    OBS_VIS_ENEMIES_COUNT_IDX,
     ORDNANCE_STOCK_OBS_DIM,
+    WEAPON_OBS_DIM,
     build_obs,
+    enemy_launcher_props_for_tables,
     enemy_set_obs_start,
+    enemy_weapon_props_for_tables,
     l0_obs_dim,
     obs_dim,
     sim_reset,
@@ -99,8 +114,8 @@ def test_obs_v3_dimensions_and_binary_action_indices() -> None:
     assert flat_binary_action_indices(PICKUP_ACTION_DIM) == (*FLAT_BINARY_ACTION_INDICES, FLAT_ACTION_DIM)
 
     caps = BucketCaps(rays=32)
-    assert l0_obs_dim(caps) == 293
-    assert obs_dim(caps) == 311
+    assert l0_obs_dim(caps) == 301
+    assert obs_dim(caps) == 319
     assert obs_dim(caps) - l0_obs_dim(caps) == ORDNANCE_STOCK_OBS_DIM + L1_C4_ACTIVE_OBS_DIM + MACRO_OBS_DIM
 
 
@@ -733,8 +748,9 @@ def test_uncapped_tanh_count_and_distant_sniper_alongside_closer_enemies() -> No
     state, _ = sim_reset(jax.random.PRNGKey(99), spec.tables, spec.config, batch_size=1)
     wt = spec.tables.weapon_tables
     dmg_np = np.asarray(wt.base_damage)
+    pellets_np = np.ones_like(dmg_np) if wt.pellets is None else np.asarray(wt.pellets)
     range_np = np.asarray(wt.falloff_end)
-    pistol_wid = int(np.argmin(dmg_np + range_np * 1e-3))
+    pistol_wid = int(np.argmin(dmg_np * pellets_np + range_np * 1e-3))
     sniper_wid = int(np.argmax(dmg_np * 10.0 + range_np))
 
     pos = jnp.asarray(
@@ -780,5 +796,141 @@ def test_uncapped_tanh_count_and_distant_sniper_alongside_closer_enemies() -> No
     np.testing.assert_array_equal(slots[4:, :], np.zeros((ENEMY_SET_K - 4, ENEMY_SLOT_DIM), dtype=np.float32))
     assert float(slots[3, 8]) == pytest.approx(1.0, abs=1e-4)
     assert float(slots[0, 8]) < -0.9
-    assert float(slots[3, 9]) > float(slots[0, 9])
+    assert float(slots[0, 9]) == pytest.approx(1.0)
+    assert float(slots[3, 9]) == pytest.approx(1.0)
     assert float(slots[3, 10]) > float(slots[0, 10])
+    assert float(slots[3, 11]) > float(slots[0, 11])
+
+
+def test_legacy_v7_v6_v5_models_receive_clip_n_over_16_counts_from_v8_obs() -> None:
+    """Every layout < 8 projection restores both vis_enemies_count_norm and vis_allies_count_norm to clip(n/16,0,1)."""
+    num_rays = 8
+    caps = BucketCaps(rays=num_rays)
+    full_v8 = obs_dim(caps)
+    l0_v8 = l0_obs_dim(caps)
+    delta = ENEMY_SET_DIM - LEGACY_V7_ENEMY_OBS_DIM
+    l0_v7 = l0_v8 - delta
+    l0_v5 = l0_v7 - COOKING_OBS_DIM
+    l0_v6 = l0_v5 + ORDNANCE_STOCK_OBS_DIM
+    v8_allies_idx = (
+        BASE_OBS_DIM + num_rays * 3 + ENEMY_SET_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM + WEAPON_OBS_DIM + 1
+    )
+    v7_allies_idx = (
+        BASE_OBS_DIM + num_rays * 3 + LEGACY_V7_ENEMY_OBS_DIM + OBJECTIVE_OBS_DIM + HEARING_OBS_DIM + WEAPON_OBS_DIM + 1
+    )
+
+    counts = (1, 2, 5, 16)
+    obs_v8 = np.zeros((len(counts), full_v8), dtype=np.float32)
+    for i, n in enumerate(counts):
+        tanh_val = float(np.tanh(n / ENEMY_COUNT_TANH_SCALE))
+        obs_v8[i, OBS_VIS_ENEMIES_COUNT_IDX] = tanh_val
+        obs_v8[i, v8_allies_idx] = tanh_val
+
+    expected = np.asarray([min(n / 16.0, 1.0) for n in counts], dtype=np.float32)
+    for layout_ver, target_dim in (
+        (LEGACY_V7_OBS_LAYOUT_VERSION, l0_v7),
+        (LEGACY_V6_OBS_LAYOUT_VERSION, l0_v6),
+        (LEGACY_OBS_LAYOUT_VERSION, l0_v5),
+    ):
+        aligned = np.asarray(_align_lower_obs(jnp.asarray(obs_v8), target_dim, obs_layout_version=layout_ver))
+        assert aligned.shape == (len(counts), target_dim)
+        np.testing.assert_allclose(aligned[:, OBS_VIS_ENEMIES_COUNT_IDX], expected, atol=1e-5)
+        np.testing.assert_allclose(aligned[:, v7_allies_idx], expected, atol=1e-5)
+
+
+def test_shotgun_pellets_15000_range_scale_and_launcher_props() -> None:
+    """Verify shotgun whole-shot damage, 15000u range scale, and theater launcher property tables."""
+    assert ENEMY_SLOT_DIM == 14
+    assert ENEMY_SET_DIM == 8 * 14 == 112
+    assert ENEMY_WEAPON_RANGE_SCALE == 15000.0
+
+    spec = default_training_map_spec(num_agents=8, num_rays=0, enable_rays=False)
+    wt = spec.tables.weapon_tables
+    assert isinstance(wt, BallisticsTables)
+    assert wt.pellets is not None
+    lt = wt.launcher_tables
+    assert isinstance(lt, LauncherTables)
+
+    pellets_np = np.asarray(wt.pellets)
+    shotgun_indices = np.where(pellets_np > 1.0)[0]
+    assert len(shotgun_indices) > 0
+    sg_i = int(shotgun_indices[0])
+    props_np = np.asarray(enemy_weapon_props_for_tables(wt))
+    expected_sg_dmg = math.tanh(float(wt.base_damage[sg_i]) * float(pellets_np[sg_i]) / 100.0)
+    single_pellet_dmg = math.tanh(float(wt.base_damage[sg_i]) / 100.0)
+    assert float(props_np[sg_i, 0]) == pytest.approx(expected_sg_dmg, abs=1e-5)
+    assert float(props_np[sg_i, 0]) > single_pellet_dmg + 0.1
+    assert float(props_np[sg_i, 1]) == pytest.approx(math.tanh(float(wt.falloff_end[sg_i]) / 15000.0), abs=1e-5)
+
+    l_props = np.asarray(enemy_launcher_props_for_tables(lt))
+    rocket_rows = np.where(np.asarray(lt.blast_damage) >= 200.0)[0]
+    assert len(rocket_rows) > 0
+    rk_i = int(rocket_rows[0])
+    assert float(l_props[rk_i, 0]) == pytest.approx(math.tanh(float(lt.blast_damage[rk_i]) / 100.0), abs=1e-5)
+    assert float(l_props[rk_i, 1]) > 0.3
+    assert float(l_props[rk_i, 3]) == pytest.approx(math.tanh(float(lt.clip_rounds[rk_i]) / 30.0), abs=1e-5)
+
+
+def test_enemy_weapon_known_launchers_and_random_blanking_dropout() -> None:
+    """Verify weapon_known flag, launcher slot stats, ORD_ROCKET fallback, and random weapon-blanking dropout."""
+    spec = default_training_map_spec(num_agents=8, num_rays=0, enable_rays=False)
+    wt = spec.tables.weapon_tables
+    assert isinstance(wt, BallisticsTables)
+    assert wt.pellets is not None
+    lt = wt.launcher_tables
+    assert isinstance(lt, LauncherTables)
+    num_firearms = int(wt.base_damage.shape[0])
+    sg_i = int(np.where(np.asarray(wt.pellets) > 1.0)[0][0])
+    rk_i = int(np.where(np.asarray(lt.blast_damage) >= 200.0)[0][0])
+    props_np = np.asarray(enemy_weapon_props_for_tables(wt))
+    l_props = np.asarray(enemy_launcher_props_for_tables(lt))
+
+    state, _ = sim_reset(jax.random.PRNGKey(123), spec.tables, spec.config, batch_size=1)
+    pos = jnp.asarray(
+        [
+            [
+                [0.0, 0.0, 0.0],
+                [150.0, 0.0, 0.0],
+                [250.0, 0.0, 0.0],
+                [350.0, 0.0, 0.0],
+                [450.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ]
+        ],
+        dtype=jnp.float32,
+    )
+    team = jnp.asarray([[1, 2, 2, 2, 2, 0, 0, 0]], dtype=jnp.int8)
+    active = jnp.asarray([[True, True, True, True, True, False, False, False]], dtype=jnp.bool_)
+    wid = jnp.asarray([[0, sg_i, -1, num_firearms + rk_i, -1, -1, -1, -1]], dtype=jnp.int32)
+    ord_stock = jnp.zeros_like(state.agents.ordnance_stock).at[0, 4, ORD_ROCKET].set(jnp.int16(1))
+    sight = jnp.zeros((1, 8, 8), dtype=jnp.bool_).at[0, 0, 1:5].set(True)
+    st = state._replace(
+        agents=state.agents._replace(
+            pos=pos,
+            team=team,
+            alive=active,
+            active_mask=active,
+            ordnance_stock=ord_stock,
+            weapon=state.agents.weapon._replace(weapon_id=wid),
+        ),
+        perception=state.perception._replace(sight_matrix=sight),
+    )
+
+    obs_det = np.asarray(build_obs(st, spec.config, max_ticks=100, tables=spec.tables))[0, 0]
+    slots = obs_det[BASE_OBS_DIM : BASE_OBS_DIM + ENEMY_SET_DIM].reshape(ENEMY_SET_K, ENEMY_SLOT_DIM)
+    assert float(slots[0, 9]) == pytest.approx(1.0)
+    np.testing.assert_allclose(slots[0, 10:14], props_np[sg_i], atol=1e-5)
+    assert float(slots[1, 9]) == pytest.approx(0.0)
+    np.testing.assert_array_equal(slots[1, 10:14], np.zeros(4, dtype=np.float32))
+    assert float(slots[2, 9]) == pytest.approx(1.0)
+    np.testing.assert_allclose(slots[2, 10:14], l_props[rk_i], atol=1e-5)
+    assert float(slots[3, 9]) == pytest.approx(1.0)
+    assert float(slots[3, 10]) > 0.9
+
+    cfg_drop = replace(spec.config, enemy_weapon_unknown_prob=1.0)
+    obs_drop = np.asarray(build_obs(st, cfg_drop, max_ticks=100, tables=spec.tables))[0, 0]
+    slots_drop = obs_drop[BASE_OBS_DIM : BASE_OBS_DIM + ENEMY_SET_DIM].reshape(ENEMY_SET_K, ENEMY_SLOT_DIM)
+    np.testing.assert_allclose(slots_drop[:4, 0], np.ones(4), atol=1e-6)
+    np.testing.assert_array_equal(slots_drop[:4, 9:14], np.zeros((4, 5), dtype=np.float32))

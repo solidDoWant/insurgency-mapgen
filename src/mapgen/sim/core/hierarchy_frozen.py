@@ -42,7 +42,6 @@ from mapgen.sim.core.hierarchy_directives import (
 from mapgen.sim.core.movement import MoveAction
 from mapgen.sim.core.state import BucketCaps
 from mapgen.sim.core.step import (
-    BASE_OBS_DIM,
     COOKING_OBS_DIM,
     ENEMY_SET_DIM,
     L1_C4_ACTIVE_OBS_DIM,
@@ -56,7 +55,7 @@ from mapgen.sim.core.step import (
     SimAction,
     l0_obs_dim,
     obs_dim,
-    v8_enemy_set_to_v7_nearest,
+    v8_obs_to_v7_obs,
 )
 from mapgen.sim.rl_dist import hybrid_bernoulli_mode, tanh_gaussian_mode
 from mapgen.sim.rl_norm import obs_min_std_from_meta
@@ -281,25 +280,33 @@ _L1_TAIL_OBS_DIM = ORDNANCE_STOCK_OBS_DIM + L1_C4_ACTIVE_OBS_DIM + MACRO_OBS_DIM
 _ZERO_RAY_FULL_V8_DIM = obs_dim(BucketCaps(rays=0))
 
 
-def _v8_to_v7_full(obs: jax.Array) -> jax.Array:
-    """Convert v8 full obs (with 8x13 enemy set) to v7 full obs (with 7-float nearest enemy)."""
+def _v8_to_v7_full(obs: jax.Array, *, num_rays: int | None = None) -> jax.Array:
+    """Convert v8 obs (enemy set + tanh counts) to v7 obs (7-float nearest enemy + clip(n/16) counts)."""
     cur_dim = int(obs.shape[-1])
-    ray_span = cur_dim - _ZERO_RAY_FULL_V8_DIM
-    if ray_span < 0 or ray_span % 3 != 0:
-        return obs
-    e_start = BASE_OBS_DIM + ray_span
-    e_end = e_start + ENEMY_SET_DIM
-    v7_enemy = v8_enemy_set_to_v7_nearest(obs[..., e_start:e_end])
-    return jnp.concatenate([obs[..., :e_start], v7_enemy, obs[..., e_end:]], axis=-1)
+    if num_rays is None:
+        ray_span = cur_dim - _ZERO_RAY_FULL_V8_DIM
+        if ray_span < 0 or ray_span % 3 != 0:
+            return obs
+        resolved_rays = ray_span // 3
+    else:
+        resolved_rays = num_rays
+        if cur_dim < l0_obs_dim(BucketCaps(rays=resolved_rays)):
+            return obs
+    return v8_obs_to_v7_obs(obs, num_rays=resolved_rays)
 
 
-def _convert_v7_obs_to_layout(obs: jax.Array, *, obs_layout_version: int) -> tuple[jax.Array, jax.Array]:
-    """Return ``(full_obs, l0_obs)`` converted from v8 full obs to ``obs_layout_version`` (8, 7, 6, or 5)."""
+def _convert_v7_obs_to_layout(
+    obs: jax.Array,
+    *,
+    obs_layout_version: int,
+    num_rays: int | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(full_obs, l0_obs)`` converted from v8 obs to ``obs_layout_version`` (8, 7, 6, or 5)."""
     cur_dim = int(obs.shape[-1])
     if obs_layout_version == OBS_LAYOUT_VERSION:
         l0_part = obs[..., :-_L1_TAIL_OBS_DIM] if cur_dim > _L1_TAIL_OBS_DIM else obs
         return obs, l0_part
-    v7_full = _v8_to_v7_full(obs)
+    v7_full = _v8_to_v7_full(obs, num_rays=num_rays)
     v7_dim = int(v7_full.shape[-1])
     if obs_layout_version == LEGACY_V7_OBS_LAYOUT_VERSION:
         l0_v7 = v7_full[..., :-_L1_TAIL_OBS_DIM] if v7_dim > _L1_TAIL_OBS_DIM else v7_full

@@ -93,7 +93,7 @@ def test_hierarchy_constants_and_checkpoint_version_validation(tmp_path: Path) -
     assert L1_DIRECTIVE_DIM == 14
     assert L2_ORDER_DIM == 10
     assert l0_directive_obs_dim(BucketCaps(rays=32)) == l0_obs_dim(BucketCaps(rays=32)) + L1_DIRECTIVE_DIM
-    assert l0_directive_obs_dim(BucketCaps(rays=32)) == 307
+    assert l0_directive_obs_dim(BucketCaps(rays=32)) == 315
     assert l1_order_obs_dim(BucketCaps(rays=32)) == obs_dim(BucketCaps(rays=32)) + L2_ORDER_DIM
 
     map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)

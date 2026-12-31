@@ -75,6 +75,7 @@ from mapgen.sim.core.hierarchy import (
     l1_order_obs_dim,
 )
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
+from mapgen.sim.core.map_bridge_weapons import default_game_launcher_table_doc
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
 from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
 from mapgen.sim.core.sight import DEFAULT_FLASH_FULL_TICKS, cast_ray_ring_sdf
@@ -95,7 +96,6 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step_actions import DEFAULT_GRENADE_CARRY_LIMITS, SimAction
 from mapgen.sim.core.step_obs import (
-    BASE_OBS_DIM,
     COOKING_OBS_DIM,
     ENEMY_LIGHT_SPOT_DIM,
     ENEMY_SET_DIM,
@@ -112,7 +112,7 @@ from mapgen.sim.core.step_obs import (
     l0_obs_dim,
     obs_dim,
     slice_l0_obs,
-    v8_enemy_set_to_v7_nearest,
+    v8_obs_to_v7_obs,
 )
 from mapgen.sim.core.step_waypoints import advance_waypoint_state
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
@@ -604,8 +604,6 @@ def _with_legacy_obs_adapter(
     num_rays: int,
 ) -> LoadedCorePolicy:
     """Convert v8 inputs to legacy v7, v6, or v5 layout before running ``policy.act_fn``."""
-    e_start = BASE_OBS_DIM + num_rays * 3
-    e_end = e_start + ENEMY_SET_DIM
     base_l0_v7 = base_l0_v8 - _ENEMY_OBS_DELTA
     cook_start = base_l0_v7 - COOKING_OBS_DIM
     ord_start = base_l0_v7
@@ -615,8 +613,7 @@ def _with_legacy_obs_adapter(
     l0_v6_with_v8_enemies = l0_v6 + _ENEMY_OBS_DELTA
 
     def _to_v7_enemies(obs: jax.Array) -> jax.Array:
-        v7_enemy = v8_enemy_set_to_v7_nearest(obs[..., e_start:e_end])
-        return jnp.concatenate([obs[..., :e_start], v7_enemy, obs[..., e_end:]], axis=-1)
+        return v8_obs_to_v7_obs(obs, num_rays=num_rays)
 
     def _adapt_v6(obs_v7: jax.Array, cur_dim: int) -> jax.Array:
         if has_macro:
@@ -1060,6 +1057,23 @@ def weapon_ids() -> Mapping[str, int]:
     return {name: row for row, name in enumerate(names)}
 
 
+@cache
+def launcher_ids() -> Mapping[str, int]:
+    """Launcher table rows by weapon classname (and full launcher key), matching ``build_launcher_tables``."""
+    doc = default_game_launcher_table_doc()
+    launchers = doc.get("launchers", {})
+    out: dict[str, int] = {}
+    row = 0
+    for key in sorted(launchers):
+        if not isinstance(launchers[key], Mapping):
+            continue
+        out[key] = row
+        base_name = key.split("+", 1)[0]
+        out.setdefault(base_name, row)
+        row += 1
+    return out
+
+
 def _blinded(o: Observation) -> bool:
     """Whether a flash hides everybody at this step. Core draws it at each step: the longer the flash still lasts, the
     more often. The same request gives the same draw."""
@@ -1288,6 +1302,8 @@ def _known(
     enemy_yaw_known = np.zeros((rows, ROW), np.bool_)
     enemy_weapon = np.full((rows, ROW), -1, np.int32)
     w_ids = weapon_ids()
+    l_ids = launcher_ids()
+    num_firearms = len(w_ids)
     for row, o in enumerate(observations):
         blinded = _blinded(o)
         contacts = [] if blinded else _in_view(o, o.enemies, SLOTS - 1)
@@ -1298,7 +1314,10 @@ def _known(
                 enemy_yaw[row, slot_i] = float(c.yaw)
                 enemy_yaw_known[row, slot_i] = True
             if c.weapon is not None:
-                enemy_weapon[row, slot_i] = w_ids.get(c.weapon, -1)
+                if c.weapon in w_ids:
+                    enemy_weapon[row, slot_i] = w_ids[c.weapon]
+                elif c.weapon in l_ids:
+                    enemy_weapon[row, slot_i] = num_firearms + l_ids[c.weapon]
         seen[row, 1 : len(places)] = True
         near = sorted(o.sounds or (), key=lambda s: math.dist(o.position, s.position))
         for slot, sound in enumerate(near[: SLOTS - len(places)], len(places)):
@@ -1655,18 +1674,11 @@ def _vectors(
     if not drop_macro_obs:
         return obs
     if keep_v6_ord_stock:
-        l0_v8 = l0_obs_dim(config.caps)
-        cook_start = l0_v8 - COOKING_OBS_DIM
-        e_start = BASE_OBS_DIM + int(config.caps.rays) * 3
-        e_end = e_start + ENEMY_SET_DIM
-        v7_enemy = v8_enemy_set_to_v7_nearest(obs[..., e_start:e_end])
+        v7_obs = v8_obs_to_v7_obs(obs, num_rays=int(config.caps.rays))
+        l0_v7 = l0_obs_dim(config.caps) - _ENEMY_OBS_DELTA
+        cook_start = l0_v7 - COOKING_OBS_DIM
         return jnp.concatenate(
-            [
-                obs[..., :e_start],
-                v7_enemy,
-                obs[..., e_end:cook_start],
-                obs[..., l0_v8 : l0_v8 + ORDNANCE_STOCK_OBS_DIM],
-            ],
+            [v7_obs[..., :cook_start], v7_obs[..., l0_v7 : l0_v7 + ORDNANCE_STOCK_OBS_DIM]],
             axis=-1,
         )
     return slice_l0_obs(obs, config.caps)

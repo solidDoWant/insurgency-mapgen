@@ -30,6 +30,7 @@ from mapgen.build.core_policy import (
     Hands,
     _gun_slots,
     _in_view,
+    _with_legacy_obs_adapter,
     core_inputs,
     core_intents,
     input_vectors,
@@ -1415,12 +1416,93 @@ def test_contact_yaw_and_weapon_roundtrip_and_legacy_v7_parity(
     assert enemy_slots[1, 0] == pytest.approx(1.0)
     assert enemy_slots[2, 0] == pytest.approx(1.0)
     assert enemy_slots[3, 0] == pytest.approx(0.0)
-    # Slot 0 (nearest, pistol facing away): facing_me_cos ~ -1.0
+    # Slot 0 (nearest, pistol facing away): facing_me_cos ~ -1.0, weapon_known == 1.0
     assert enemy_slots[0, 8] == pytest.approx(-1.0, abs=1e-4)
-    # Slot 1 (unknown yaw & weapon): facing_me_cos == 0.0, weapon props == 0.0
+    assert enemy_slots[0, 9] == pytest.approx(1.0)
+    # Slot 1 (unknown yaw & weapon): facing_me_cos == 0.0, weapon_known == 0.0, weapon props == 0.0
     assert enemy_slots[1, 8] == pytest.approx(0.0, abs=1e-5)
-    assert np.allclose(enemy_slots[1, 9:13], 0.0, atol=1e-6)
-    # Slot 2 (distant sniper facing directly at bot): facing_me_cos ~ +1.0 and higher damage/range than pistol
+    assert np.allclose(enemy_slots[1, 9:14], 0.0, atol=1e-6)
+    # Slot 2 (distant sniper facing directly at bot): facing_me_cos ~ +1.0, weapon_known == 1.0, higher damage/range
     assert enemy_slots[2, 8] == pytest.approx(1.0, abs=1e-4)
-    assert float(enemy_slots[2, 9]) > float(enemy_slots[0, 9])  # higher damage
-    assert float(enemy_slots[2, 10]) > float(enemy_slots[0, 10])  # longer falloff_end range
+    assert enemy_slots[2, 9] == pytest.approx(1.0)
+    assert float(enemy_slots[2, 10]) > float(enemy_slots[0, 10])  # higher damage
+    assert float(enemy_slots[2, 11]) > float(enemy_slots[0, 11])  # longer falloff_end range
+
+
+def test_live_launcher_enemy_slots_and_legacy_count_conversion(
+    tmp_path: Path, spec: MapSpec, situation: SimState
+) -> None:
+    """Live launchers populate enemy weapon stats and legacy v7/v6/v5 adapters restore clip(n/16, 0, 1) counts."""
+    o = reports(situation, spec)[0]
+    x, y, z = o.position
+    yaw_rad = math.radians(o.view[0])
+    fwd = (math.cos(yaw_rad), math.sin(yaw_rad))
+    rpg_c = Contact(
+        20,
+        (x + 250.0 * fwd[0], y + 250.0 * fwd[1], z),
+        stance=0,
+        yaw=(o.view[0] + 180.0) % 360.0,
+        weapon="weapon_rpg7",
+    )
+    m203_c = Contact(
+        21,
+        (x + 350.0 * fwd[0], y + 350.0 * fwd[1], z),
+        stance=1,
+        yaw=(o.view[0] + 180.0) % 360.0,
+        weapon="weapon_m203_he",
+    )
+    obs_launch = replace(o, enemies=(rpg_c, m203_c))
+    vec_launch = np.asarray(
+        input_vectors([obs_launch], TEAM_SECURITY, spec, load_core_model(save_model(tmp_path / "v8_launch")))
+    )[0]
+    l_slots = vec_launch[_places("enemies")].reshape(ENEMY_SET_K, ENEMY_SLOT_DIM)
+    assert l_slots[0, 9] == pytest.approx(1.0)
+    assert l_slots[0, 10] == pytest.approx(math.tanh(230.0 / 100.0), abs=1e-4)
+    assert l_slots[0, 13] == pytest.approx(math.tanh(1.0 / 30.0), abs=1e-4)
+    assert l_slots[1, 9] == pytest.approx(1.0)
+    assert l_slots[1, 10] == pytest.approx(math.tanh(170.0 / 100.0), abs=1e-4)
+    assert l_slots[1, 13] == pytest.approx(math.tanh(1.0 / 30.0), abs=1e-4)
+
+    enemy_delta = ENEMY_SET_DIM - LEGACY_V7_ENEMY_OBS_DIM
+    l0_v7_width = L0_WIDTH - enemy_delta
+    v8_allies_idx = int(_places("vis_allies_count")[0])
+    v7_allies_idx = v8_allies_idx - enemy_delta
+    counts = (1, 2, 5, 16)
+    raw_v8 = np.zeros((len(counts), L0_WIDTH), dtype=np.float32)
+    for i, n in enumerate(counts):
+        raw_v8[i, 34] = float(np.tanh(n / 4.0))
+        raw_v8[i, v8_allies_idx] = float(np.tanh(n / 4.0))
+    expected_counts = np.asarray([min(n / 16.0, 1.0) for n in counts], dtype=np.float32)
+
+    captured: list[np.ndarray] = []
+
+    def _spy_act(obs_in: jax.Array, *_a: object, **_kw: object) -> tuple[jax.Array, jax.Array, jax.Array]:
+        captured.append(np.asarray(obs_in))
+        return jnp.zeros((int(obs_in.shape[0]), FLAT_ACTION_DIM)), jnp.zeros((int(obs_in.shape[0]), 8)), obs_in
+
+    for layout_ver, width in (
+        (LEGACY_V7_OBS_LAYOUT_VERSION, l0_v7_width),
+        (LEGACY_V6_OBS_LAYOUT_VERSION, l0_v7_width - COOKING_OBS_DIM + ORDNANCE_STOCK_OBS_DIM),
+        (LEGACY_OBS_LAYOUT_VERSION, l0_v7_width - COOKING_OBS_DIM),
+    ):
+        captured.clear()
+        ckpt = save_model(
+            tmp_path / f"legacy_counts_v{layout_ver}",
+            {"obs_layout_version": layout_ver, "dt": 0.1, "stride": 1},
+            "tanh_gaussian",
+            level="level0",
+            sizes=(width, FLAT_ACTION_DIM),
+            seed=23 + layout_ver,
+        )
+        m = load_core_model(ckpt)
+        spy = _with_legacy_obs_adapter(
+            m.policy._replace(act_fn=_spy_act),
+            obs_layout=layout_ver,
+            has_macro=False,
+            base_l0_v8=L0_WIDTH,
+            num_rays=m.rays,
+        )
+        spy.act_fn(jnp.asarray(raw_v8))
+        adapted = captured[0]
+        np.testing.assert_allclose(adapted[:, 34], expected_counts, atol=1e-5)
+        np.testing.assert_allclose(adapted[:, v7_allies_idx], expected_counts, atol=1e-5)

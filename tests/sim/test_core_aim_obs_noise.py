@@ -302,7 +302,7 @@ def test_obs_schema_unchanged_and_jit_pure_32bit() -> None:
     caps = BucketCaps(agents=2, rays=16)
     assert OBS_LAYOUT_VERSION == 8
     assert FLAT_ACTION_DIM == 16
-    assert obs_dim(caps) == 263
+    assert obs_dim(caps) == 271
 
     tables = _make_tables(caps)
     cfg = SimConfig(caps=caps, enable_rays=False, aim_obs_noise_scale=1.0)

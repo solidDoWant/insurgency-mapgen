@@ -314,6 +314,7 @@ def extract_weapon_row(
         "supp": max(0.0, _safe_float(ammo.get("suppressionincrement"), _DEFAULT_SUPPRESSION)),
         "closed_bolt": _safe_float(vals.get("closed_bolt"), 1.0) != 0.0,
         "single_round": _safe_float(vals.get("ballistics/singlereload"), 0.0) > 0.0,
+        "pellets": max(1.0, _safe_float(ammo.get("bulletcount"), 1.0)),
         "is_shotgun": (w_entry.get("class") == "shotgun") or (_safe_float(ammo.get("bulletcount"), 1.0) > 1.0),
         "can_reload_crawl": _weapon_flag_enabled(vals, w_entry, "can_reload_crawl"),
         "can_reload_sprint": _weapon_flag_enabled(vals, w_entry, "can_reload_sprint", default=True),
@@ -589,4 +590,5 @@ def _build_ballistics_from_weapon_stats(
         recoil_bipod_scale=jnp.asarray([r["recoil_bipod"] for r in rows], dtype=jnp.float32),
         secondary_weapon_ids=secondary_weapon_ids,
         launcher_tables=launcher_tables,
+        pellets=jnp.asarray([r["pellets"] for r in rows], dtype=jnp.float32),
     )

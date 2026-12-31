@@ -48,6 +48,7 @@ from mapgen.sim.core.checkpoint import (
     action_dist_from_meta,
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
+    enemy_set_spec_from_meta,
 )
 from mapgen.sim.core.explosives import (
     NUM_L1_UTILITY_CHOICES,
@@ -223,6 +224,7 @@ def build_lower_trainer_config(
     binary_indices = binary_action_indices_from_meta(meta)
     cat_slices = categorical_action_slices_from_meta(meta)
     obs_min_std = obs_min_std_from_meta(meta)
+    enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
 
     return TrainerConfig(
         horizon=max(1, int(stride)),
@@ -254,6 +256,9 @@ def build_lower_trainer_config(
         categorical_action_slices=cat_slices,
         action_mean_hinge_coef=cfg.action_mean_hinge_coef,
         action_mean_hinge_limit=cfg.action_mean_hinge_limit,
+        enemy_set_k=enemy_set_k,
+        enemy_slot_dim=enemy_slot_dim,
+        enemy_set_start=enemy_set_start,
     )
 
 
