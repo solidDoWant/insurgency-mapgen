@@ -270,7 +270,7 @@ def _init_train_state_and_steps(
     allow_obs_pad: int = 0,
 ) -> tuple[Any, list[Any], list[RolloutCarry] | None, Any, int]:
     """Initialize or resume train state, compile train steps, and allocate per-map carries."""
-    extract_0 = step_fns[0].extract_state_fn if isinstance(step_fns[0], AutoResetStep) else None
+    extract_0 = step_fns[0].extract_state_fn if (step_fns and isinstance(step_fns[0], AutoResetStep)) else None
     base_train_state = init_train_state(
         k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg, extract_state_fn=extract_0
     )
@@ -298,7 +298,11 @@ def _init_train_state_and_steps(
                 reset_fns[i],
                 map_specs[i].tables,
                 cfg,
-                extract_state_fn=step_fns[i].extract_state_fn if isinstance(step_fns[i], AutoResetStep) else None,
+                extract_state_fn=(
+                    step_fns[i].extract_state_fn
+                    if (i < len(step_fns) and isinstance(step_fns[i], AutoResetStep))
+                    else None
+                ),
             )
             for i in range(1, len(map_specs))
         ]
