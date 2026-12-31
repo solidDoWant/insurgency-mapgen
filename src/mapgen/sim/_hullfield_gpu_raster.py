@@ -49,6 +49,7 @@ from mapgen.sim._hullfield_build import (
 from mapgen.sim._hullfield_gpu import (
     _INT32_LIMIT,
     _MAX_GPU_RASTER_PAIRS,
+    _MIN_FLAT_CELLS_PAD,
     _RASTER_LADDER,
     _SCAN_LADDER,
     _SENTINEL_RAY,
@@ -56,11 +57,14 @@ from mapgen.sim._hullfield_gpu import (
     _next_pow4,
     _pad_1d,
     _select_coupled_caps,
+    _select_thin_cap,
 )
 from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK, _pallas_triton_available
 
 # Static mesh padding ladder (power-of-four) so XLA compiles at most 5 sizes across all maps.
 _MESH_PAD_LADDER: Final[tuple[int, ...]] = (4096, 16384, 65536, 262144, 1048576)
+# Hit-buffer padding ladder matching `_SCAN_LADDER` heights.
+_HITS_PAD_LADDER: Final[tuple[int, ...]] = tuple(h for h, _ in _SCAN_LADDER)
 # Active (box, tri) compaction ladder for vertical rasterizer.
 _BT_PAD_LADDER: Final[tuple[int, ...]] = (4096, 16384, 65536, 262144, 524288)
 # Coupled (active_bf, total_cuts) ladder for batched GPU `_thin_walls` (capped at <= 1 << 20 cuts).
@@ -101,6 +105,60 @@ def _select_1d_cap(count: int, ladder: tuple[int, ...], *, small: int | None = N
         if count <= cap:
             return cap
     return _next_pow4(count, ladder[-1])
+
+
+@functools.partial(jax.jit, static_argnames=("h_cap",))
+def _alloc_empty_hits_gpu(
+    *, h_cap: int
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Allocate a ladder-padded empty 7-tuple of VRAM hit arrays."""
+    return (
+        jnp.full((h_cap,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32),
+        jnp.zeros((h_cap,), dtype=jnp.int32),
+        jnp.zeros((h_cap,), dtype=jnp.int32),
+        jnp.zeros((h_cap,), dtype=jnp.int32),
+        jnp.zeros((h_cap,), dtype=jnp.float32),
+        jnp.zeros((h_cap,), dtype=jnp.uint8),
+        jnp.zeros((h_cap,), dtype=jnp.uint8),
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("w_cap",))
+def _alloc_empty_thin_walls_gpu(*, w_cap: int) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Allocate a ladder-padded empty 4-tuple of VRAM thin-wall arrays."""
+    return (
+        jnp.full((w_cap,), jnp.int32(-1), dtype=jnp.int32),
+        jnp.full((w_cap,), jnp.int32(-1), dtype=jnp.int32),
+        jnp.zeros((w_cap,), dtype=jnp.float32),
+        jnp.zeros((w_cap,), dtype=jnp.float32),
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("uw_cap",))
+def _alloc_empty_upright_walls_gpu(*, uw_cap: int) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Allocate a ladder-padded empty 5-tuple of VRAM upright-wall arrays."""
+    return (
+        jnp.zeros((uw_cap,), dtype=jnp.int32),
+        jnp.zeros((uw_cap,), dtype=jnp.float32),
+        jnp.zeros((uw_cap,), dtype=jnp.float32),
+        jnp.zeros((uw_cap,), dtype=jnp.int32),
+        jnp.zeros((uw_cap,), dtype=jnp.int32),
+    )
+
+
+@jax.jit
+def _append_tuple_at_offset_gpu(
+    dst: tuple[jax.Array, ...],
+    src: tuple[jax.Array, ...],
+    dst_offset: jax.Array,
+    src_count: jax.Array,
+) -> tuple[jax.Array, ...]:
+    """Scatter the first `src_count` elements of ladder-padded `src` into `dst` at runtime `dst_offset`."""
+    dst_cap = dst[0].shape[0]
+    src_cap = src[0].shape[0]
+    idx = jnp.arange(src_cap, dtype=jnp.int32)
+    target = jnp.where(idx < src_count, dst_offset + idx, jnp.int32(dst_cap))
+    return tuple(d.at[target].set(s, mode="drop") for d, s in zip(dst, src, strict=True))
 
 
 def _split_f64_to_f32_pair(arr: npt.NDArray[np.float64]) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
@@ -705,10 +763,9 @@ def _make_static_vertical_hits_pallas_kernel(num_pairs: int, cell_f: float) -> A
 
 @functools.partial(jax.jit, static_argnames=("num_pairs_pad", "cell_f", "interpret"))
 def _raster_static_pairs_gpu(  # noqa: PLR0917
-    bt_ends: jax.Array,
-    bt_starts: jax.Array,
     bt_b: jax.Array,
     bt_t: jax.Array,
+    bt_cnt: jax.Array,
     bt_lo0: jax.Array,
     bt_lo1: jax.Array,
     bt_w1: jax.Array,
@@ -735,6 +792,8 @@ def _raster_static_pairs_gpu(  # noqa: PLR0917
     crossing: jax.Array,
     walk_u8: jax.Array,
     nw_pos: jax.Array,
+    bt_offset: jax.Array,
+    bt_end: jax.Array,
     total_pairs: jax.Array,
     *,
     num_pairs_pad: int,
@@ -742,6 +801,10 @@ def _raster_static_pairs_gpu(  # noqa: PLR0917
     interpret: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Expand `(box, tri, cell)` pairs, rasterize via Pallas-Triton, compact and enrich hits in VRAM."""
+    t_idx = jnp.arange(bt_cnt.shape[0], dtype=jnp.int32)
+    masked_cnt = jnp.where((t_idx >= bt_offset) & (t_idx < bt_end), bt_cnt, jnp.int32(0))
+    bt_ends = jnp.cumsum(masked_cnt, dtype=jnp.int32)
+    bt_starts = bt_ends - masked_cnt
     p_idx = jnp.arange(num_pairs_pad, dtype=jnp.int32)
     raw_bt = jnp.searchsorted(bt_ends, p_idx, side="right").astype(jnp.int32)
     local_bt = jnp.where(
@@ -851,35 +914,17 @@ def _run_raster_bt_chunk(
     box_cy: jax.Array,
     box_ny: jax.Array,
     box_ray_off: jax.Array,
-    n_bt: int,
+    bt_offset: int,
+    bt_end: int,
     total_pairs: int,
+    p_cap: int,
     interpret: bool,
-) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Rasterize one chunk of `<= _MAX_GPU_RASTER_PAIRS` pairs and return enriched VRAM hits."""
-    t_cap, p_cap = _select_coupled_caps(
-        max(n_bt, 1),
-        max(total_pairs, 1),
-        _RASTER_LADDER,
-        small=(256, 4096) if interpret else None,
-    )
-    pad_t = t_cap - int(bt_cnt.shape[0])
-    if pad_t > 0:
-        bt_b = jnp.pad(bt_b, (0, pad_t))
-        bt_t = jnp.pad(bt_t, (0, pad_t))
-        bt_cnt = jnp.pad(bt_cnt, (0, pad_t))
-        bt_lo0 = jnp.pad(bt_lo0, (0, pad_t))
-        bt_lo1 = jnp.pad(bt_lo1, (0, pad_t))
-        bt_w1 = jnp.pad(bt_w1, (0, pad_t), constant_values=1)
-    elif pad_t < 0:
-        bt_b, bt_t, bt_cnt = bt_b[:t_cap], bt_t[:t_cap], bt_cnt[:t_cap]
-        bt_lo0, bt_lo1, bt_w1 = bt_lo0[:t_cap], bt_lo1[:t_cap], bt_w1[:t_cap]
-    bt_ends = jnp.cumsum(bt_cnt, dtype=jnp.int32)
-    bt_starts = bt_ends - bt_cnt
+) -> tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]:
+    """Rasterize one chunk of `<= _MAX_GPU_RASTER_PAIRS` pairs and return ladder-padded VRAM hits."""
     n_hits_d, c_ray, c_q, c_step, c_face, c_z, c_walk, c_inner = _raster_static_pairs_gpu(
-        bt_ends,
-        bt_starts,
         bt_b,
         bt_t,
+        bt_cnt,
         bt_lo0,
         bt_lo1,
         bt_w1,
@@ -906,13 +951,14 @@ def _run_raster_bt_chunk(
         gpu_nw.crossing,
         gpu_nw.walk_u8,
         gpu_nw.nw_pos,
-        jnp.int32(total_pairs),
+        np.int32(bt_offset),
+        np.int32(bt_end),
+        np.int32(total_pairs),
         num_pairs_pad=p_cap,
         cell_f=gpu_nw.cell,
         interpret=interpret,
     )
-    nh = int(n_hits_d)
-    return nh, c_ray[:nh], c_q[:nh], c_step[:nh], c_face[:nh], c_z[:nh], c_walk[:nh], c_inner[:nh]
+    return int(n_hits_d), (c_ray, c_q, c_step, c_face, c_z, c_walk, c_inner)
 
 
 def _raster_box_chunk_vram(
@@ -921,8 +967,8 @@ def _raster_box_chunk_vram(
     inv_cell_d: jax.Array,
     *,
     interpret: bool,
-) -> list[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]:
-    """Rasterize one chunk of up to `_GPU_BOX_CHUNK` boxes and return non-empty hit tuples."""
+) -> list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]]:
+    """Rasterize one chunk of up to `_GPU_BOX_CHUNK` boxes and return non-empty `(n_hits, padded_tuple)` entries."""
     b_pad = 1 if len(chunk_specs) == 1 else _GPU_BOX_CHUNK
     b_act, b_lo_x, b_lo_y, b_hi_x, b_hi_y, b_z_lo, b_z_hi, cx, cy, nx_a, ny_a, r_off = jax.device_put(
         _pack_box_chunk(chunk_specs, b_pad)
@@ -955,7 +1001,12 @@ def _raster_box_chunk_vram(
     n_act, tot_p = int(n_act_d), int(tot_p_d)
     if tot_p == 0:
         return []
-    t_cap = _select_1d_cap(n_act, _BT_PAD_LADDER, small=256 if interpret else None)
+    t_cap, p_cap_all = _select_coupled_caps(
+        max(n_act, 1),
+        max(min(tot_p, _MAX_GPU_RASTER_PAIRS), 1),
+        _RASTER_LADDER,
+        small=(256, 4096) if interpret else None,
+    )
     bt_b, bt_t, bt_cnt, bt_lo0, bt_lo1, bt_w1 = _compact_nw_bt_gpu(
         flat_cnt,
         gpu_nw.lo_m_x,
@@ -970,9 +1021,9 @@ def _raster_box_chunk_vram(
         t_cap=t_cap,
         m_pad=gpu_nw.m_pad,
     )
-    parts: list[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]] = []
+    parts: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]] = []
     if tot_p <= _MAX_GPU_RASTER_PAIRS:
-        nh, *rest = _run_raster_bt_chunk(
+        nh, rest = _run_raster_bt_chunk(
             gpu_nw,
             bt_b=bt_b,
             bt_t=bt_t,
@@ -984,36 +1035,47 @@ def _raster_box_chunk_vram(
             box_cy=cy,
             box_ny=ny_a,
             box_ray_off=r_off,
-            n_bt=n_act,
+            bt_offset=0,
+            bt_end=n_act,
             total_pairs=tot_p,
+            p_cap=p_cap_all,
             interpret=interpret,
         )
         if nh > 0:
-            parts.append(tuple(rest))  # ty: ignore[invalid-argument-type]
+            parts.append((nh, rest))
         return parts
-    cum = np.cumsum(np.asarray(bt_cnt[:n_act], dtype=np.int64))
+    cum = np.cumsum(np.asarray(bt_cnt, dtype=np.int64)[:n_act])
     pos = 0
     while pos < n_act:
         base = int(cum[pos - 1]) if pos > 0 else 0
         end = max(pos + 1, int(np.searchsorted(cum, base + _MAX_GPU_RASTER_PAIRS, side="right")))
-        nh, *rest = _run_raster_bt_chunk(
+        sub_pairs = int(cum[end - 1]) - base
+        _, sub_p_cap = _select_coupled_caps(
+            max(end - pos, 1),
+            max(sub_pairs, 1),
+            _RASTER_LADDER,
+            small=(256, 4096) if interpret else None,
+        )
+        nh, rest = _run_raster_bt_chunk(
             gpu_nw,
-            bt_b=bt_b[pos:end],
-            bt_t=bt_t[pos:end],
-            bt_cnt=bt_cnt[pos:end],
-            bt_lo0=bt_lo0[pos:end],
-            bt_lo1=bt_lo1[pos:end],
-            bt_w1=bt_w1[pos:end],
+            bt_b=bt_b,
+            bt_t=bt_t,
+            bt_cnt=bt_cnt,
+            bt_lo0=bt_lo0,
+            bt_lo1=bt_lo1,
+            bt_w1=bt_w1,
             box_cx=cx,
             box_cy=cy,
             box_ny=ny_a,
             box_ray_off=r_off,
-            n_bt=end - pos,
-            total_pairs=int(cum[end - 1]) - base,
+            bt_offset=pos,
+            bt_end=end,
+            total_pairs=sub_pairs,
+            p_cap=sub_p_cap,
             interpret=interpret,
         )
         if nh > 0:
-            parts.append(tuple(rest))  # ty: ignore[invalid-argument-type]
+            parts.append((nh, rest))
         pos = end
     return parts
 
@@ -1029,11 +1091,11 @@ def vertical_hits_batch_gpu_vram(
     gpu_nw = get_gpu_non_wall_mesh(triangles, cell, interpret=interpret)
     if gpu_nw.count == 0 or not box_specs:
         with JAX_DEVICE_LOCK:
-            e_i, e_f, e_u = jnp.zeros((0,), jnp.int32), jnp.zeros((0,), jnp.float32), jnp.zeros((0,), jnp.uint8)
+            e_i, e_f, e_u = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32), np.zeros(0, np.uint8)))
         return 0, e_i, e_i, e_i, e_i, e_f, e_u, e_u
 
     b_step = 1 if len(box_specs) == 1 else _GPU_BOX_CHUNK
-    chunks: list[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]] = []
+    chunks: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]] = []
     with JAX_DEVICE_LOCK:
         inv_cell_d = jax.device_put(np.float32(1.0 / float(cell)))
         for start in range(0, len(box_specs), b_step):
@@ -1041,15 +1103,20 @@ def vertical_hits_batch_gpu_vram(
                 _raster_box_chunk_vram(gpu_nw, box_specs[start : start + b_step], inv_cell_d, interpret=interpret)
             )
         if not chunks:
-            e_i, e_f, e_u = jnp.zeros((0,), jnp.int32), jnp.zeros((0,), jnp.float32), jnp.zeros((0,), jnp.uint8)
+            e_i, e_f, e_u = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32), np.zeros(0, np.uint8)))
             return 0, e_i, e_i, e_i, e_i, e_f, e_u, e_u
         if len(chunks) == 1:
-            g_ray, q_depth, steps, faces, heights, walk_u8, inner_u8 = chunks[0]
+            total_hits, (g_ray, q_depth, steps, faces, heights, walk_u8, inner_u8) = chunks[0]
         else:
-            g_ray, q_depth, steps, faces, heights, walk_u8, inner_u8 = (
-                jnp.concatenate([c[k] for c in chunks]) for k in range(7)
-            )
-    return int(g_ray.shape[0]), g_ray, q_depth, steps, faces, heights, walk_u8, inner_u8
+            total_hits = sum(nh for nh, _ in chunks)
+            h_cap = _select_1d_cap(max(total_hits, 1), _HITS_PAD_LADDER, small=4096 if interpret else None)
+            out = _alloc_empty_hits_gpu(h_cap=h_cap)
+            cursor = 0
+            for nh, arrs in chunks:
+                out = _append_tuple_at_offset_gpu(out, arrs, np.int32(cursor), np.int32(nh))
+                cursor += nh
+            g_ray, q_depth, steps, faces, heights, walk_u8, inner_u8 = out
+    return total_hits, g_ray, q_depth, steps, faces, heights, walk_u8, inner_u8
 
 
 # ---------------------------------------------------------------------------
@@ -1315,23 +1382,36 @@ def _thin_walls_cpu_fallback_to_device(
     triangles: MeshTriangles,
     chunk_specs: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float], npt.NDArray[np.float64], int, int, int]],
     cell: float,
-) -> list[tuple[jax.Array, jax.Array, jax.Array, jax.Array]]:
-    """Compute CPU `_thin_walls` for an oversized chunk and upload to VRAM."""
-    out: list[tuple[jax.Array, jax.Array, jax.Array, jax.Array]] = []
+    *,
+    interpret: bool,
+) -> list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]]:
+    """Compute CPU `_thin_walls` for an oversized chunk, pad to a ladder cap in NumPy, and upload to VRAM."""
+    r_l: list[npt.NDArray[np.int32]] = []
+    o_l: list[npt.NDArray[np.int32]] = []
+    l_l: list[npt.NDArray[np.float32]] = []
+    h_l: list[npt.NDArray[np.float32]] = []
     for _, _, corner, nx, ny, off in chunk_specs:
         tw_cpu = _thin_walls(triangles, corner.astype(np.float32), nx, ny, cell)
         if len(tw_cpu.rays):
             off_i32 = np.int32(off)
-            cr, co, cl, ch = jax.device_put(
-                (
-                    tw_cpu.rays.astype(np.int32) + off_i32,
-                    np.where(tw_cpu.other >= 0, tw_cpu.other.astype(np.int32) + off_i32, np.int32(-1)),
-                    tw_cpu.low.astype(np.float32),
-                    tw_cpu.high.astype(np.float32),
-                )
-            )
-            out.append((cr, co, cl, ch))
-    return out
+            r_l.append(tw_cpu.rays.astype(np.int32) + off_i32)
+            o_l.append(np.where(tw_cpu.other >= 0, tw_cpu.other.astype(np.int32) + off_i32, np.int32(-1)))
+            l_l.append(tw_cpu.low.astype(np.float32))
+            h_l.append(tw_cpu.high.astype(np.float32))
+    if not r_l:
+        return []
+    r_cat, o_cat, l_cat, h_cat = np.concatenate(r_l), np.concatenate(o_l), np.concatenate(l_l), np.concatenate(h_l)
+    n_fb = len(r_cat)
+    w_cap = _select_thin_cap(n_fb, interpret=interpret)
+    dev = jax.device_put(
+        (
+            _pad_1d(r_cat, w_cap, -1),
+            _pad_1d(o_cat, w_cap, -1),
+            _pad_1d(l_cat, w_cap, 0.0),
+            _pad_1d(h_cat, w_cap, 0.0),
+        )
+    )
+    return [(n_fb, dev)]
 
 
 def thin_walls_batch_gpu_vram(
@@ -1341,15 +1421,15 @@ def thin_walls_batch_gpu_vram(
     *,
     interpret: bool = False,
 ) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute batched `_thin_walls` for all `box_specs` directly in GPU VRAM."""
+    """Compute batched `_thin_walls` for all `box_specs` directly in GPU VRAM (ladder-padded output)."""
     gpu_uf = get_gpu_upright_faces(triangles, interpret=interpret)
     if gpu_uf.count == 0 or not box_specs:
         with JAX_DEVICE_LOCK:
-            e_i, e_f = jnp.zeros((0,), jnp.int32), jnp.zeros((0,), jnp.float32)
+            e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
         return 0, e_i, e_i, e_f, e_f
 
     b_step = 1 if len(box_specs) == 1 else _GPU_BOX_CHUNK
-    chunks: list[tuple[jax.Array, jax.Array, jax.Array, jax.Array]] = []
+    chunks: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]] = []
     with JAX_DEVICE_LOCK:
         cell_d, inv_cell_d = jax.device_put((np.float32(cell), np.float32(1.0 / float(cell))))
         for start in range(0, len(box_specs), b_step):
@@ -1380,7 +1460,7 @@ def thin_walls_batch_gpu_vram(
                     continue
                 if tot_cuts > _MAX_GPU_THIN_CUTS:
                     del chunks[chunk_mark:]
-                    chunks.extend(_thin_walls_cpu_fallback_to_device(triangles, chunk_specs, cell))
+                    chunks.extend(_thin_walls_cpu_fallback_to_device(triangles, chunk_specs, cell, interpret=interpret))
                     break
                 bf_cap, c_cap = _select_coupled_caps(
                     max(n_act, 1), max(tot_cuts, 1), _THIN_CUT_LADDER, small=(256, 4096) if interpret else None
@@ -1400,7 +1480,7 @@ def thin_walls_batch_gpu_vram(
                     ny_a,
                     cell_d,
                     inv_cell_d,
-                    jnp.int32(tot_cuts),
+                    np.int32(tot_cuts),
                     axis=axis,
                     bf_cap=bf_cap,
                     c_cap=c_cap,
@@ -1411,7 +1491,7 @@ def thin_walls_batch_gpu_vram(
                     continue
                 if tot_pairs > _MAX_GPU_THIN_CUTS:
                     del chunks[chunk_mark:]
-                    chunks.extend(_thin_walls_cpu_fallback_to_device(triangles, chunk_specs, cell))
+                    chunks.extend(_thin_walls_cpu_fallback_to_device(triangles, chunk_specs, cell, interpret=interpret))
                     break
                 p_cap = _select_1d_cap(tot_pairs, _THIN_PAIR_LADDER, small=1024 if interpret else None)
                 nk_d, o_ray, o_other, o_low, o_high = _expand_thin_pairs_gpu(
@@ -1429,20 +1509,28 @@ def thin_walls_batch_gpu_vram(
                     ny_a,
                     r_off,
                     inv_cell_d,
-                    jnp.int32(tot_pairs),
+                    np.int32(tot_pairs),
                     axis=axis,
                     p_cap=p_cap,
                 )
                 nk = int(nk_d)
                 if nk > 0:
-                    chunks.append((o_ray[:nk], o_other[:nk], o_low[:nk], o_high[:nk]))
+                    chunks.append((nk, (o_ray, o_other, o_low, o_high)))
         if not chunks:
-            e_i, e_f = jnp.zeros((0,), jnp.int32), jnp.zeros((0,), jnp.float32)
+            e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
             return 0, e_i, e_i, e_f, e_f
-        all_r, all_o, all_l, all_h = (
-            chunks[0] if len(chunks) == 1 else tuple(jnp.concatenate([c[k] for c in chunks]) for k in range(4))
-        )
-    return int(all_r.shape[0]), all_r, all_o, all_l, all_h
+        total_tw = sum(nk for nk, _ in chunks)
+        w_cap = _select_thin_cap(total_tw, interpret=interpret)
+        if len(chunks) == 1 and int(chunks[0][1][0].shape[0]) == w_cap:
+            all_r, all_o, all_l, all_h = chunks[0][1]
+        else:
+            out = _alloc_empty_thin_walls_gpu(w_cap=w_cap)
+            cursor = 0
+            for nk, arrs in chunks:
+                out = _append_tuple_at_offset_gpu(out, arrs, np.int32(cursor), np.int32(nk))
+                cursor += nk
+            all_r, all_o, all_l, all_h = out
+    return total_tw, all_r, all_o, all_l, all_h
 
 
 def thin_walls_batch_gpu(
@@ -1469,10 +1557,10 @@ def thin_walls_batch_gpu(
         empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
         return [ThinWalls(empty_i, empty_i, empty_f, empty_f) for _ in grids]
     with JAX_DEVICE_LOCK:
-        r_np = np.asarray(r_d, dtype=np.int64)
-        o_np = np.asarray(o_d, dtype=np.int64)
-        l_np = np.asarray(l_d, dtype=np.float64)
-        h_np = np.asarray(h_d, dtype=np.float64)
+        r_np = np.asarray(r_d, dtype=np.int64)[:n_tw]
+        o_np = np.asarray(o_d, dtype=np.int64)[:n_tw]
+        l_np = np.asarray(l_d, dtype=np.float64)[:n_tw]
+        h_np = np.asarray(h_d, dtype=np.float64)[:n_tw]
     owner = np.searchsorted(np.asarray(offsets, dtype=np.int64), r_np, side="right") - 1
     out: list[ThinWalls] = []
     for k, off in enumerate(offsets):
@@ -1667,6 +1755,7 @@ def _clip_and_join_sheets_gpu(  # noqa: PLR0917
     half_f32: jax.Array,
     inv_cell: jax.Array,
     tot_pairs: jax.Array,
+    box_offset: jax.Array,
     *,
     bs_cap: int,
     p_cap: int,
@@ -1700,7 +1789,7 @@ def _clip_and_join_sheets_gpu(  # noqa: PLR0917
     low, high = _heights_in_cells_gpu(rx, ry, vz[s], half_f32, p_cap)
     cut = (p_idx < tot_pairs) & (high >= low)
     g_ray = jnp.where(cut, ray_off[b] + i * ny_arr[b] + j, jnp.int32(_SENTINEL_RAY))
-    return _join_sheet_walls_gpu(g_ray, low, high, tri_id[s], b, cut, p_cap)
+    return _join_sheet_walls_gpu(g_ray, low, high, tri_id[s], b + box_offset, cut, p_cap)
 
 
 def _upright_walls_cpu_fallback_to_device(
@@ -1708,23 +1797,44 @@ def _upright_walls_cpu_fallback_to_device(
     chunk_specs: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float], npt.NDArray[np.float64], int, int, int]],
     start_box: int,
     cell: float,
-) -> list[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]:
-    """Compute CPU `_upright_walls` for an oversized chunk and upload to VRAM."""
-    out: list[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]] = []
+    *,
+    interpret: bool,
+) -> list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]]:
+    """Compute CPU `_upright_walls` for an oversized chunk, pad to a ladder cap in NumPy, and upload to VRAM."""
+    r_l: list[npt.NDArray[np.int32]] = []
+    l_l: list[npt.NDArray[np.float32]] = []
+    h_l: list[npt.NDArray[np.float32]] = []
+    t_l: list[npt.NDArray[np.int32]] = []
+    b_l: list[npt.NDArray[np.int32]] = []
     for local_b, (box, _, _, _, _, off) in enumerate(chunk_specs):
         uw_cpu = _upright_walls(triangles, box, cell)
         if len(uw_cpu.rays):
-            cr, cl, ch, ct, cb = jax.device_put(
-                (
-                    uw_cpu.rays.astype(np.int32) + np.int32(off),
-                    uw_cpu.low.astype(np.float32),
-                    uw_cpu.high.astype(np.float32),
-                    uw_cpu.triangle.astype(np.int32),
-                    np.full(len(uw_cpu.rays), start_box + local_b, np.int32),
-                )
-            )
-            out.append((cr, cl, ch, ct, cb))
-    return out
+            r_l.append(uw_cpu.rays.astype(np.int32) + np.int32(off))
+            l_l.append(uw_cpu.low.astype(np.float32))
+            h_l.append(uw_cpu.high.astype(np.float32))
+            t_l.append(uw_cpu.triangle.astype(np.int32))
+            b_l.append(np.full(len(uw_cpu.rays), start_box + local_b, np.int32))
+    if not r_l:
+        return []
+    r_cat, l_cat, h_cat, t_cat, b_cat = (
+        np.concatenate(r_l),
+        np.concatenate(l_l),
+        np.concatenate(h_l),
+        np.concatenate(t_l),
+        np.concatenate(b_l),
+    )
+    n_fb = len(r_cat)
+    uw_cap = _select_1d_cap(n_fb, _THIN_PAIR_LADDER, small=4096 if interpret else None)
+    dev = jax.device_put(
+        (
+            _pad_1d(r_cat, uw_cap, 0),
+            _pad_1d(l_cat, uw_cap, 0.0),
+            _pad_1d(h_cat, uw_cap, 0.0),
+            _pad_1d(t_cat, uw_cap, 0),
+            _pad_1d(b_cat, uw_cap, 0),
+        )
+    )
+    return [(n_fb, dev)]
 
 
 def upright_walls_batch_gpu_vram(
@@ -1734,15 +1844,15 @@ def upright_walls_batch_gpu_vram(
     *,
     interpret: bool = False,
 ) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute batched `_upright_walls` for all `box_specs` directly in GPU VRAM."""
+    """Compute batched `_upright_walls` for all `box_specs` directly in GPU VRAM (ladder-padded output)."""
     gpu_us = get_gpu_upright_sheets(triangles, cell, interpret=interpret)
     if gpu_us.count == 0 or not box_specs:
         with JAX_DEVICE_LOCK:
-            e_i, e_f = jnp.zeros((0,), jnp.int32), jnp.zeros((0,), jnp.float32)
+            e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
         return 0, e_i, e_f, e_f, e_i, e_i
 
     b_step = 1 if len(box_specs) == 1 else _GPU_BOX_CHUNK
-    chunks: list[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]] = []
+    chunks: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]] = []
     with JAX_DEVICE_LOCK:
         cell_d, half_d, inv_cell_d = jax.device_put(
             (np.float32(cell), np.float32(float(cell) / 2.0), np.float32(1.0 / float(cell)))
@@ -1775,7 +1885,9 @@ def upright_walls_batch_gpu_vram(
             if tot_p == 0:
                 continue
             if tot_p > _MAX_GPU_SHEET_PAIRS:
-                chunks.extend(_upright_walls_cpu_fallback_to_device(triangles, chunk_specs, start, cell))
+                chunks.extend(
+                    _upright_walls_cpu_fallback_to_device(triangles, chunk_specs, start, cell, interpret=interpret)
+                )
                 continue
             bs_cap, p_cap = _select_coupled_caps(
                 max(n_act, 1), max(tot_p, 1), _SHEET_PAIR_LADDER, small=(256, 4096) if interpret else None
@@ -1798,21 +1910,30 @@ def upright_walls_batch_gpu_vram(
                 cell_d,
                 half_d,
                 inv_cell_d,
-                jnp.int32(tot_p),
+                np.int32(tot_p),
+                np.int32(start),
                 bs_cap=bs_cap,
                 p_cap=p_cap,
                 s_pad=gpu_us.s_pad,
             )
             nw = int(nw_d)
             if nw > 0:
-                chunks.append((o_ray[:nw], o_low[:nw], o_high[:nw], o_tri[:nw], o_b[:nw] + jnp.int32(start)))
+                chunks.append((nw, (o_ray, o_low, o_high, o_tri, o_b)))
         if not chunks:
-            e_i, e_f = jnp.zeros((0,), jnp.int32), jnp.zeros((0,), jnp.float32)
+            e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
             return 0, e_i, e_f, e_f, e_i, e_i
-        all_r, all_l, all_h, all_t, all_b = (
-            chunks[0] if len(chunks) == 1 else tuple(jnp.concatenate([c[k] for c in chunks]) for k in range(5))
-        )
-    return int(all_r.shape[0]), all_r, all_l, all_h, all_t, all_b
+        if len(chunks) == 1:
+            total_uw, (all_r, all_l, all_h, all_t, all_b) = chunks[0]
+        else:
+            total_uw = sum(nw for nw, _ in chunks)
+            uw_cap = _select_1d_cap(total_uw, _THIN_PAIR_LADDER, small=4096 if interpret else None)
+            out = _alloc_empty_upright_walls_gpu(uw_cap=uw_cap)
+            cursor = 0
+            for nw, arrs in chunks:
+                out = _append_tuple_at_offset_gpu(out, arrs, np.int32(cursor), np.int32(nw))
+                cursor += nw
+            all_r, all_l, all_h, all_t, all_b = out
+    return total_uw, all_r, all_l, all_h, all_t, all_b
 
 
 def upright_walls_batch_gpu(
@@ -1838,11 +1959,11 @@ def upright_walls_batch_gpu(
         empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
         return [SheetWalls(empty_i, empty_f, empty_f, empty_i) for _ in boxes]
     with JAX_DEVICE_LOCK:
-        r_np = np.asarray(r_d, dtype=np.int64)
-        l_np = np.asarray(l_d, dtype=np.float64)
-        h_np = np.asarray(h_d, dtype=np.float64)
-        t_np = np.asarray(t_d, dtype=np.int64)
-        b_np = np.asarray(b_d, dtype=np.int64)
+        r_np = np.asarray(r_d, dtype=np.int64)[:n_uw]
+        l_np = np.asarray(l_d, dtype=np.float64)[:n_uw]
+        h_np = np.asarray(h_d, dtype=np.float64)[:n_uw]
+        t_np = np.asarray(t_d, dtype=np.int64)[:n_uw]
+        b_np = np.asarray(b_d, dtype=np.int64)[:n_uw]
     out: list[SheetWalls] = []
     for k, off in enumerate(offsets):
         sel = np.flatnonzero(b_np == k)
@@ -1859,6 +1980,160 @@ def upright_walls_batch_gpu(
 # ---------------------------------------------------------------------------
 
 
+@jax.jit
+def _count_entered_over_tops_gpu(
+    v_ray: jax.Array,
+    v_z: jax.Array,
+    v_step: jax.Array,
+    tops_d: jax.Array,
+    n_vert: jax.Array,
+) -> jax.Array:
+    """Accumulate `v_step` per cell for hits strictly above each box's `z_span[1] - _WALL_EDGE`."""
+    cells_pad = tops_d.shape[0]
+    idx = jnp.arange(v_ray.shape[0], dtype=jnp.int32)
+    valid = (idx < n_vert) & (v_ray >= jnp.int32(0)) & (v_ray < jnp.int32(cells_pad))
+    safe_ray = jnp.where(valid, v_ray, jnp.int32(0))
+    over = valid & (v_z > (tops_d[safe_ray] - jnp.float32(_WALL_EDGE)))
+    dst = jnp.where(over, safe_ray, jnp.int32(cells_pad))
+    return jnp.zeros((cells_pad,), dtype=jnp.int32).at[dst].add(v_step, mode="drop")
+
+
+@jax.jit
+def _compact_masked_hits_gpu(  # noqa: PLR0917
+    v_ray: jax.Array,
+    v_step: jax.Array,
+    v_face: jax.Array,
+    v_z: jax.Array,
+    v_inner: jax.Array,
+    need_mask_d: jax.Array,
+    n_vert: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compact hits on cells flagged by `need_mask_d` into ladder-sized VRAM buffers."""
+    v_cap = v_ray.shape[0]
+    cells_pad = need_mask_d.shape[0]
+    idx = jnp.arange(v_cap, dtype=jnp.int32)
+    valid = (idx < n_vert) & (v_ray >= jnp.int32(0)) & (v_ray < jnp.int32(cells_pad))
+    safe_ray = jnp.where(valid, v_ray, jnp.int32(0))
+    keep = valid & need_mask_d[safe_ray]
+    keep_i32 = keep.astype(jnp.int32)
+    n_keep = jnp.sum(keep_i32, dtype=jnp.int32)
+    dst = jnp.where(keep, jnp.cumsum(keep_i32) - jnp.int32(1), jnp.int32(v_cap))
+    return (
+        n_keep,
+        jnp.zeros((v_cap,), dtype=jnp.int32).at[dst].set(v_ray, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.int32).at[dst].set(v_step, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.int32).at[dst].set(v_face, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.float32).at[dst].set(v_z, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.uint8).at[dst].set(v_inner, mode="drop"),
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("out_cap",))
+def _upright_wall_hits_gpu(  # noqa: PLR0917
+    uw_ray: jax.Array,
+    uw_low: jax.Array,
+    uw_high: jax.Array,
+    uw_box: jax.Array,
+    n_uw: jax.Array,
+    z_lo: jax.Array,
+    z_hi: jax.Array,
+    face_cursor: jax.Array,
+    *,
+    out_cap: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Filter upright walls overlapping each box's `z_span` and emit top/bottom hits into ladder-padded VRAM."""
+    uw_cap = uw_ray.shape[0]
+    idx = jnp.arange(uw_cap, dtype=jnp.int32)
+    safe_box = jnp.clip(uw_box, jnp.int32(0), jnp.int32(z_lo.shape[0] - 1))
+    keep = (idx < n_uw) & (uw_high >= z_lo[safe_box]) & (uw_low <= z_hi[safe_box])
+    keep_i32 = keep.astype(jnp.int32)
+    pos = jnp.cumsum(keep_i32) - jnp.int32(1)
+    n_kept = jnp.sum(keep_i32, dtype=jnp.int32)
+
+    oob = jnp.int32(out_cap)
+    dst_top = jnp.where(keep, pos, oob)
+    dst_bot = jnp.where(keep, n_kept + pos, oob)
+    z_top = uw_high + jnp.float32(_WALL_EDGE)
+    z_bot = uw_low - jnp.float32(_WALL_EDGE)
+    scale = jnp.float32(-(10**_TIE))
+    q_top = jnp.rint(scale * z_top).astype(jnp.int32)
+    q_bot = jnp.rint(scale * z_bot).astype(jnp.int32)
+
+    w_ray = (
+        jnp.full((out_cap,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32)
+        .at[dst_top]
+        .set(uw_ray, mode="drop")
+        .at[dst_bot]
+        .set(uw_ray, mode="drop")
+    )
+    w_q = jnp.zeros((out_cap,), dtype=jnp.int32).at[dst_top].set(q_top, mode="drop").at[dst_bot].set(q_bot, mode="drop")
+    w_step = (
+        jnp.zeros((out_cap,), dtype=jnp.int32)
+        .at[dst_top]
+        .set(jnp.int32(1), mode="drop")
+        .at[dst_bot]
+        .set(jnp.int32(-1), mode="drop")
+    )
+    w_face = (
+        jnp.zeros((out_cap,), dtype=jnp.int32)
+        .at[dst_top]
+        .set(face_cursor + pos, mode="drop")
+        .at[dst_bot]
+        .set(face_cursor + n_kept + pos, mode="drop")
+    )
+    w_z = (
+        jnp.zeros((out_cap,), dtype=jnp.float32).at[dst_top].set(z_top, mode="drop").at[dst_bot].set(z_bot, mode="drop")
+    )
+    w_walk = jnp.zeros((out_cap,), dtype=jnp.uint8).at[dst_top].set(jnp.uint8(1), mode="drop")
+    w_inner = (
+        jnp.zeros((out_cap,), dtype=jnp.uint8)
+        .at[dst_top]
+        .set(jnp.uint8(1), mode="drop")
+        .at[dst_bot]
+        .set(jnp.uint8(1), mode="drop")
+    )
+    return n_kept * jnp.int32(2), w_ray, w_q, w_step, w_face, w_z, w_walk, w_inner
+
+
+def _download_masked_hits_host(
+    *,
+    v_ray: jax.Array,
+    v_step: jax.Array,
+    v_face: jax.Array,
+    v_z: jax.Array,
+    v_inner: jax.Array,
+    need_mask: npt.NDArray[np.bool_],
+    n_vert: int,
+    cells_pad: int,
+) -> tuple[
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int64],
+    npt.NDArray[np.float64],
+    npt.NDArray[np.bool_],
+]:
+    """Compact and download only hits on `need_mask` cells using ladder-padded GPU buffers."""
+    if n_vert <= 0:
+        empty_i = np.zeros(0, np.int64)
+        return empty_i, empty_i, empty_i, np.zeros(0, np.float64), np.zeros(0, np.bool_)
+    need_pad = _pad_1d(need_mask, cells_pad, False)
+    with JAX_DEVICE_LOCK:
+        n_keep_d, c_ray, c_step, c_face, c_z, c_inner = _compact_masked_hits_gpu(
+            v_ray, v_step, v_face, v_z, v_inner, jax.device_put(need_pad), np.int32(n_vert)
+        )
+        n_keep = int(n_keep_d)
+        if n_keep <= 0:
+            empty_i = np.zeros(0, np.int64)
+            return empty_i, empty_i, empty_i, np.zeros(0, np.float64), np.zeros(0, np.bool_)
+        return (
+            np.asarray(c_ray, dtype=np.int64)[:n_keep],
+            np.asarray(c_step, dtype=np.int64)[:n_keep],
+            np.asarray(c_face, dtype=np.int64)[:n_keep],
+            np.asarray(c_z, dtype=np.float64)[:n_keep],
+            np.asarray(c_inner, dtype=np.bool_)[:n_keep],
+        )
+
+
 def _resolve_sparse_openings_cuts(
     triangles: MeshTriangles,
     *,
@@ -1867,6 +2142,7 @@ def _resolve_sparse_openings_cuts(
     nx_list: Sequence[int],
     ny_list: Sequence[int],
     ray_offsets: Sequence[int],
+    cells_pad: int,
     cell: float,
     need_mask: npt.NDArray[np.bool_],
     per_box_started: Sequence[
@@ -1890,26 +2166,24 @@ def _resolve_sparse_openings_cuts(
     uw_low_np = uw_high_np = np.zeros(0, np.float64)
     if uw_n > 0:
         with JAX_DEVICE_LOCK:
-            uw_rays_np = np.asarray(uw_arrays[0], dtype=np.int64)
-            uw_low_np = np.asarray(uw_arrays[1], dtype=np.float64)
-            uw_high_np = np.asarray(uw_arrays[2], dtype=np.float64)
-            uw_tri_np = np.asarray(uw_arrays[3], dtype=np.int64)
-            uw_box_np = np.asarray(uw_arrays[4], dtype=np.int64)
+            uw_rays_np = np.asarray(uw_arrays[0], dtype=np.int64)[:uw_n]
+            uw_low_np = np.asarray(uw_arrays[1], dtype=np.float64)[:uw_n]
+            uw_high_np = np.asarray(uw_arrays[2], dtype=np.float64)[:uw_n]
+            uw_tri_np = np.asarray(uw_arrays[3], dtype=np.int64)[:uw_n]
+            uw_box_np = np.asarray(uw_arrays[4], dtype=np.int64)[:uw_n]
         need_mask[uw_rays_np] = True
     if not need_mask.any():
         return
-    if n_vert > 0:
-        with JAX_DEVICE_LOCK:
-            sub_idx = jnp.nonzero(jax.device_put(need_mask)[v_ray])[0]
-            s_ray_np = np.asarray(v_ray[sub_idx], dtype=np.int64)
-            s_step_np = np.asarray(v_step[sub_idx], dtype=np.int64)
-            s_face_np = np.asarray(v_face[sub_idx], dtype=np.int64)
-            s_z_np = np.asarray(v_z[sub_idx], dtype=np.float64)
-            s_inner_np = np.asarray(v_inner[sub_idx], dtype=np.bool_)
-    else:
-        s_ray_np = s_step_np = s_face_np = np.zeros(0, np.int64)
-        s_z_np = np.zeros(0, np.float64)
-        s_inner_np = np.zeros(0, np.bool_)
+    s_ray_np, s_step_np, s_face_np, s_z_np, s_inner_np = _download_masked_hits_host(
+        v_ray=v_ray,
+        v_step=v_step,
+        v_face=v_face,
+        v_z=v_z,
+        v_inner=v_inner,
+        need_mask=need_mask,
+        n_vert=n_vert,
+        cells_pad=cells_pad,
+    )
 
     hit_owner = (
         np.searchsorted(np.asarray(ray_offsets, dtype=np.int64), s_ray_np, side="right") - 1
@@ -1974,6 +2248,7 @@ def _build_inside_and_openings_extra_hits(
     v_inner: jax.Array,
     uw_n: int,
     uw_arrays: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    interpret: bool,
 ) -> tuple[
     list[npt.NDArray[np.int32]],
     list[npt.NDArray[np.float32]],
@@ -1996,6 +2271,7 @@ def _build_inside_and_openings_extra_hits(
         for origin, nx, ny, (_, z_span) in zip(origins, nx_list, ny_list, requests, strict=True)
     ]
     inside_list = _batch_solid_faces(triangles.mesh, specs, clip=triangles.clip)
+    cells_pad = 1024 if (interpret and total_cells <= 1024) else _next_pow4(max(total_cells, 1), _MIN_FLAT_CELLS_PAD)
 
     if n_vert > 0:
         box_tops_per_cell = np.concatenate(
@@ -2004,15 +2280,10 @@ def _build_inside_and_openings_extra_hits(
                 for nx, ny, (_, z_span) in zip(nx_list, ny_list, requests, strict=True)
             ]
         )
+        tops_pad = _pad_1d(box_tops_per_cell, cells_pad, 0.0)
         with JAX_DEVICE_LOCK:
-            tops_d = jax.device_put(box_tops_per_cell)
-            over = v_z > (tops_d[v_ray] - jnp.float32(_WALL_EDGE))
-            entered_d = (
-                jnp.zeros((total_cells,), dtype=jnp.int32)
-                .at[jnp.where(over, v_ray, total_cells)]
-                .add(v_step, mode="drop")
-            )
-            entered_all = np.asarray(entered_d, dtype=np.int64)
+            entered_d = _count_entered_over_tops_gpu(v_ray, v_z, v_step, jax.device_put(tops_pad), np.int32(n_vert))
+            entered_all = np.asarray(entered_d, dtype=np.int64)[:total_cells]
     else:
         entered_all = np.zeros(total_cells, np.int64)
 
@@ -2062,6 +2333,7 @@ def _build_inside_and_openings_extra_hits(
             nx_list=nx_list,
             ny_list=ny_list,
             ray_offsets=ray_offsets,
+            cells_pad=cells_pad,
             cell=cell,
             need_mask=need_mask,
             per_box_started=per_box_started,
@@ -2093,8 +2365,10 @@ def _upload_extra_hits(
     extra_step_l: Sequence[npt.NDArray[np.int32]],
     extra_walk_l: Sequence[npt.NDArray[np.uint8]],
     face_cursor: int,
-) -> tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array] | None]:
-    """Upload host extra hits (inside-starts and sparse openings cuts) to VRAM."""
+    *,
+    interpret: bool,
+) -> tuple[int, tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]] | None]:
+    """Pad host extra hits (inside-starts and sparse openings cuts) in NumPy to a ladder cap and upload to VRAM."""
     if not extra_ray_l:
         return face_cursor, None
     er = np.concatenate(extra_ray_l)
@@ -2105,71 +2379,75 @@ def _upload_extra_hits(
     eq = np.rint((-np.round(ez.astype(np.float64), _TIE) + 0.0) * (10**_TIE)).astype(np.int32)
     ef = np.arange(face_cursor, face_cursor + n_ex, dtype=np.int32)
     ei = np.ones(n_ex, np.uint8)
-    dev = jax.device_put((er, eq, es, ef, ez, ew, ei))
-    return face_cursor + n_ex, dev
+    ex_cap = _select_1d_cap(n_ex, _HITS_PAD_LADDER, small=1024 if interpret else None)
+    dev = jax.device_put(
+        (
+            _pad_1d(er, ex_cap, _SENTINEL_RAY),
+            _pad_1d(eq, ex_cap, 0),
+            _pad_1d(es, ex_cap, 0),
+            _pad_1d(ef, ex_cap, 0),
+            _pad_1d(ez, ex_cap, 0.0),
+            _pad_1d(ew, ex_cap, 0),
+            _pad_1d(ei, ex_cap, 0),
+        )
+    )
+    return face_cursor + n_ex, (n_ex, dev)
 
 
 def _upright_wall_vram_hits(
     requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+    n_uw: int,
     uw_arrays: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
     face_cursor: int,
-) -> tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array] | None]:
-    """Convert VRAM upright displacement walls overlapping each box's `z_span` into top/bottom hit entries."""
+    *,
+    interpret: bool,
+) -> tuple[int, tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]] | None]:
+    """Convert VRAM upright displacement walls overlapping each box's `z_span` into ladder-padded top/bottom hits."""
     uw_ray, uw_low, uw_high, _, uw_box = uw_arrays
-    z_lo_arr = jax.device_put(np.array([req[1][0] for req in requests], np.float32))
-    z_hi_arr = jax.device_put(np.array([req[1][1] for req in requests], np.float32))
-    uw_idx = jnp.nonzero((uw_high >= z_lo_arr[uw_box]) & (uw_low <= z_hi_arr[uw_box]))[0]
-    n_uw_k = int(uw_idx.shape[0])
-    if n_uw_k == 0:
+    b_pad = _next_pow4(max(len(requests), 1), _GPU_BOX_CHUNK)
+    z_lo_np = _pad_1d(np.array([req[1][0] for req in requests], np.float32), b_pad, 0.0)
+    z_hi_np = _pad_1d(np.array([req[1][1] for req in requests], np.float32), b_pad, 0.0)
+    z_lo_d, z_hi_d = jax.device_put((z_lo_np, z_hi_np))
+    out_cap = _select_1d_cap(max(2 * n_uw, 1), _HITS_PAD_LADDER, small=1024 if interpret else None)
+    n_hits_d, w_ray, w_q, w_step, w_face, w_z, w_walk, w_inner = _upright_wall_hits_gpu(
+        uw_ray,
+        uw_low,
+        uw_high,
+        uw_box,
+        np.int32(n_uw),
+        z_lo_d,
+        z_hi_d,
+        np.int32(face_cursor),
+        out_cap=out_cap,
+    )
+    n_hits_uw = int(n_hits_d)
+    if n_hits_uw == 0:
         return face_cursor, None
-    kr = uw_ray[uw_idx]
-    w_ray = jnp.concatenate([kr, kr])
-    w_z = jnp.concatenate([uw_high[uw_idx] + jnp.float32(_WALL_EDGE), uw_low[uw_idx] - jnp.float32(_WALL_EDGE)])
-    w_q = jnp.rint(jnp.float32(-(10**_TIE)) * w_z).astype(jnp.int32)
-    w_step = jnp.concatenate([jnp.ones((n_uw_k,), jnp.int32), jnp.full((n_uw_k,), jnp.int32(-1), jnp.int32)])
-    w_face = jnp.arange(face_cursor, face_cursor + 2 * n_uw_k, dtype=jnp.int32)
-    w_walk = jnp.concatenate([jnp.ones((n_uw_k,), jnp.uint8), jnp.zeros((n_uw_k,), jnp.uint8)])
-    w_inner = jnp.ones((2 * n_uw_k,), jnp.uint8)
-    return face_cursor + 2 * n_uw_k, (w_ray, w_q, w_step, w_face, w_z, w_walk, w_inner)
+    return face_cursor + n_hits_uw, (n_hits_uw, (w_ray, w_q, w_step, w_face, w_z, w_walk, w_inner))
 
 
 def _concat_and_pad_vram_hits(
-    parts: Sequence[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]],
+    parts: Sequence[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]],
     total_cells: int,
     *,
     interpret: bool,
 ) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Concatenate VRAM hit tuples and pad to the coupled `_SCAN_LADDER` height."""
-    if not parts:
+    """Assemble ladder-padded VRAM hit tuples into the coupled `_SCAN_LADDER` height with zero dynamic shapes."""
+    n_total = sum(n_k for n_k, _ in parts)
+    if n_total == 0:
         h_cap = 1024 if interpret else _SCAN_LADDER[0][0]
-        return (
-            0,
-            jnp.full((h_cap,), jnp.int32(_SENTINEL_RAY), jnp.int32),
-            jnp.zeros((h_cap,), jnp.int32),
-            jnp.zeros((h_cap,), jnp.int32),
-            jnp.zeros((h_cap,), jnp.int32),
-            jnp.zeros((h_cap,), jnp.float32),
-            jnp.zeros((h_cap,), jnp.uint8),
-            jnp.zeros((h_cap,), jnp.uint8),
-        )
-    merged = parts[0] if len(parts) == 1 else tuple(jnp.concatenate([p[k] for p in parts]) for k in range(7))
-    n_total = int(merged[0].shape[0])
+        return 0, *_alloc_empty_hits_gpu(h_cap=h_cap)
     h_cap, _ = _select_coupled_caps(
         n_total, min(total_cells, n_total), _SCAN_LADDER, small=(1024, 1024) if interpret else None
     )
-    pad_h = h_cap - n_total
-    if pad_h <= 0:
-        return n_total, merged[0], merged[1], merged[2], merged[3], merged[4], merged[5], merged[6]
-    return (
-        n_total,
-        jnp.pad(merged[0], (0, pad_h), constant_values=jnp.int32(_SENTINEL_RAY)),
-        jnp.pad(merged[1], (0, pad_h)),
-        jnp.pad(merged[2], (0, pad_h)),
-        jnp.pad(merged[3], (0, pad_h)),
-        jnp.pad(merged[4], (0, pad_h)),
-        jnp.pad(merged[5], (0, pad_h)),
-        jnp.pad(merged[6], (0, pad_h)),
-    )
+    if len(parts) == 1 and int(parts[0][1][0].shape[0]) == h_cap:
+        return n_total, *parts[0][1]
+    out = _alloc_empty_hits_gpu(h_cap=h_cap)
+    cursor = 0
+    for n_k, arrs in parts:
+        out = _append_tuple_at_offset_gpu(out, arrs, np.int32(cursor), np.int32(n_k))
+        cursor += n_k
+    return n_total, *out
 
 
 def build_gpu_field_batch(
@@ -2228,18 +2506,23 @@ def build_gpu_field_batch(
         v_inner=v_inner,
         uw_n=n_uw,
         uw_arrays=uw_arrays,
+        interpret=interpret,
     )
 
     face_cursor = get_gpu_non_wall_mesh(triangles, cell, interpret=interpret).m_pad
     with JAX_DEVICE_LOCK:
-        hit_parts: list[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]] = []
+        hit_parts: list[
+            tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]
+        ] = []
         if n_vert > 0:
-            hit_parts.append((v_ray, v_q, v_step, v_face, v_z, v_walk, v_inner))
-        face_cursor, ex_part = _upload_extra_hits(extra_ray_l, extra_z_l, extra_step_l, extra_walk_l, face_cursor)
+            hit_parts.append((n_vert, (v_ray, v_q, v_step, v_face, v_z, v_walk, v_inner)))
+        face_cursor, ex_part = _upload_extra_hits(
+            extra_ray_l, extra_z_l, extra_step_l, extra_walk_l, face_cursor, interpret=interpret
+        )
         if ex_part is not None:
             hit_parts.append(ex_part)
         if n_uw > 0:
-            face_cursor, uw_part = _upright_wall_vram_hits(requests, uw_arrays, face_cursor)
+            face_cursor, uw_part = _upright_wall_vram_hits(requests, n_uw, uw_arrays, face_cursor, interpret=interpret)
             if uw_part is not None:
                 hit_parts.append(uw_part)
         if face_cursor > _INT32_LIMIT:
@@ -2376,22 +2659,22 @@ def materialize_gpu_field_batch(batch: GpuFieldBatch) -> list[FieldHits]:
     n = batch.n_hits
     with JAX_DEVICE_LOCK:
         if n > 0:
-            r_np = np.asarray(batch.g_ray[:n], dtype=np.int64)
-            s_np = np.asarray(batch.steps[:n], dtype=np.int64)
-            f_np = np.asarray(batch.faces[:n], dtype=np.int64)
-            z_np = np.round(np.asarray(batch.heights[:n], dtype=np.float64), _HEIGHT_DIGITS)
-            w_np = np.asarray(batch.walk_u8[:n], dtype=np.bool_)
-            i_np = np.asarray(batch.inner_u8[:n], dtype=np.bool_)
+            r_np = np.asarray(batch.g_ray, dtype=np.int64)[:n]
+            s_np = np.asarray(batch.steps, dtype=np.int64)[:n]
+            f_np = np.asarray(batch.faces, dtype=np.int64)[:n]
+            z_np = np.round(np.asarray(batch.heights, dtype=np.float64)[:n], _HEIGHT_DIGITS)
+            w_np = np.asarray(batch.walk_u8, dtype=np.bool_)[:n]
+            i_np = np.asarray(batch.inner_u8, dtype=np.bool_)[:n]
         else:
             r_np = s_np = f_np = np.zeros(0, np.int64)
             z_np = np.zeros(0, np.float64)
             w_np = i_np = np.zeros(0, np.bool_)
-        full_np = np.asarray(batch.full_rays[: batch.n_full], dtype=np.int64) if batch.full_rays is not None else None
+        full_np = np.asarray(batch.full_rays, dtype=np.int64)[: batch.n_full] if batch.full_rays is not None else None
         if batch.n_thin > 0 and batch.thin_ray is not None and batch.thin_other is not None:
-            tr_np = np.asarray(batch.thin_ray, dtype=np.int64)
-            to_np = np.asarray(batch.thin_other, dtype=np.int64)
-            tl_np = np.asarray(batch.thin_low, dtype=np.float64)
-            th_np = np.asarray(batch.thin_high, dtype=np.float64)
+            tr_np = np.asarray(batch.thin_ray, dtype=np.int64)[: batch.n_thin]
+            to_np = np.asarray(batch.thin_other, dtype=np.int64)[: batch.n_thin]
+            tl_np = np.asarray(batch.thin_low, dtype=np.float64)[: batch.n_thin]
+            th_np = np.asarray(batch.thin_high, dtype=np.float64)[: batch.n_thin]
         else:
             tr_np = to_np = np.zeros(0, np.int64)
             tl_np = th_np = np.zeros(0, np.float64)

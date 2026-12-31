@@ -883,6 +883,106 @@ def _cpu_finish_to_device(p: FieldHits) -> tuple[jax.Array, jax.Array, npt.NDArr
     return fl_d, fr_d, p.origin
 
 
+@jax.jit
+def _has_overflow_rays_gpu(found_d: jax.Array) -> jax.Array:
+    """Return scalar bool indicating whether any scanned ray exceeded `LAYERS`."""
+    return jnp.any(found_d > jnp.int32(LAYERS))
+
+
+@functools.partial(jax.jit, static_argnames=("cells_pad",))
+def _alloc_empty_fields_flat_gpu(*, cells_pad: int) -> tuple[jax.Array, jax.Array]:
+    """Allocate empty ladder-padded `(floors, free)` flat GPU buffers."""
+    return (
+        jnp.full((cells_pad, LAYERS), jnp.float32(-jnp.inf), dtype=jnp.float32),
+        jnp.zeros((cells_pad, LAYERS), dtype=jnp.float32),
+    )
+
+
+@jax.jit
+def _compact_overflow_hits_gpu(  # noqa: PLR0917
+    g_ray: jax.Array,
+    steps: jax.Array,
+    faces: jax.Array,
+    heights: jax.Array,
+    walk_u8: jax.Array,
+    inner_u8: jax.Array,
+    mask_d: jax.Array,
+    n_hits: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compact hits belonging to overflow rays into ladder-sized VRAM buffers without dynamic shapes."""
+    h_cap = g_ray.shape[0]
+    cells_pad = mask_d.shape[0]
+    idx = jnp.arange(h_cap, dtype=jnp.int32)
+    valid = (idx < n_hits) & (g_ray >= jnp.int32(0)) & (g_ray < jnp.int32(cells_pad))
+    safe_ray = jnp.where(valid, g_ray, jnp.int32(0))
+    keep = valid & mask_d[safe_ray]
+    keep_i32 = keep.astype(jnp.int32)
+    n_keep = jnp.sum(keep_i32, dtype=jnp.int32)
+    dst = jnp.where(keep, jnp.cumsum(keep_i32) - jnp.int32(1), jnp.int32(h_cap))
+    return (
+        n_keep,
+        jnp.zeros((h_cap,), dtype=jnp.int32).at[dst].set(g_ray, mode="drop"),
+        jnp.zeros((h_cap,), dtype=jnp.int32).at[dst].set(steps, mode="drop"),
+        jnp.zeros((h_cap,), dtype=jnp.int32).at[dst].set(faces, mode="drop"),
+        jnp.zeros((h_cap,), dtype=jnp.float32).at[dst].set(heights, mode="drop"),
+        jnp.zeros((h_cap,), dtype=jnp.uint8).at[dst].set(walk_u8, mode="drop"),
+        jnp.zeros((h_cap,), dtype=jnp.uint8).at[dst].set(inner_u8, mode="drop"),
+    )
+
+
+@jax.jit
+def _apply_overflow_patch_gpu(
+    flat_floors: jax.Array,
+    flat_free: jax.Array,
+    p_idx: jax.Array,
+    p_fl: jax.Array,
+    p_fr: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Scatter ladder-padded CPU overflow-ray patches into flat `(floors, free)` GPU buffers."""
+    oob = jnp.int32(flat_floors.shape[0])
+    dst = jnp.where(p_idx >= jnp.int32(0), p_idx, oob)
+    return (
+        flat_floors.at[dst].set(p_fl, mode="drop"),
+        flat_free.at[dst].set(p_fr, mode="drop"),
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("nx", "ny"))
+def _extract_grid_gpu(
+    flat_floors: jax.Array,
+    flat_free: jax.Array,
+    offset: jax.Array,
+    *,
+    nx: int,
+    ny: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Extract one `(nx, ny, LAYERS)` grid pair from flat VRAM buffers at runtime `offset`."""
+    cells = nx * ny
+    fl = jax.lax.dynamic_slice(flat_floors, (offset, jnp.int32(0)), (cells, LAYERS)).reshape((nx, ny, LAYERS))
+    fr = jax.lax.dynamic_slice(flat_free, (offset, jnp.int32(0)), (cells, LAYERS)).reshape((nx, ny, LAYERS))
+    return fl, fr
+
+
+def _pad_and_apply_overflow_patch_device(
+    flat_floors: jax.Array,
+    flat_free: jax.Array,
+    patch_idx: Sequence[npt.NDArray[np.int32]],
+    patch_fl: Sequence[npt.NDArray[np.float32]],
+    patch_fr: Sequence[npt.NDArray[np.float32]],
+) -> tuple[jax.Array, jax.Array]:
+    """Pad CPU overflow patches in NumPy to a power-of-four ladder size and scatter on GPU."""
+    idx_cat = np.concatenate(patch_idx)
+    fl_cat = np.concatenate(patch_fl)
+    fr_cat = np.concatenate(patch_fr)
+    p_pad = _next_pow4(len(idx_cat), 256)
+    pad_n = p_pad - len(idx_cat)
+    idx_p = _pad_1d(idx_cat, p_pad, -1)
+    fl_p = fl_cat if pad_n <= 0 else np.pad(fl_cat, ((0, pad_n), (0, 0)), constant_values=-np.inf)
+    fr_p = fr_cat if pad_n <= 0 else np.pad(fr_cat, ((0, pad_n), (0, 0)), constant_values=0.0)
+    p_idx_d, p_fl_d, p_fr_d = jax.device_put((idx_p, fl_p, fr_p))
+    return _apply_overflow_patch_gpu(flat_floors, flat_free, p_idx_d, p_fl_d, p_fr_d)
+
+
 def _patch_overflow_rays_device(
     flat_floors: jax.Array,
     flat_free: jax.Array,
@@ -914,10 +1014,7 @@ def _patch_overflow_rays_device(
         patch_fr.append(tmp_fr[i_o, j_o])
     if not patch_idx:
         return flat_floors, flat_free
-    p_idx_d, p_fl_d, p_fr_d = jax.device_put(
-        (np.concatenate(patch_idx), np.concatenate(patch_fl), np.concatenate(patch_fr))
-    )
-    return flat_floors.at[p_idx_d].set(p_fl_d), flat_free.at[p_idx_d].set(p_fr_d)
+    return _pad_and_apply_overflow_patch_device(flat_floors, flat_free, patch_idx, patch_fl, patch_fr)
 
 
 def _gather_chunk_thin_walls(
@@ -995,7 +1092,7 @@ def _run_gpu_chunk_device(
         flat_floors, flat_free = _scatter_layers_flat_gpu(
             ray_ids_d, found_d, kept_z_d, kept_room_d, total_cells_pad=cells_pad
         )
-        if bool(jnp.any(found_d > jnp.int32(LAYERS))):
+        if bool(_has_overflow_rays_gpu(found_d)):
             flat_floors, flat_free = _patch_overflow_rays_device(
                 flat_floors, flat_free, ray_ids_d, found_d, gpu_parts=gpu_parts, ray_offsets=ray_offsets
             )
@@ -1018,12 +1115,8 @@ def _run_gpu_chunk_device(
                 flat_floors, flat_free, *dev_w, c_cap=w_cap, interpret=interpret
             )
         for idx, p, off in zip(gpu_indices, gpu_parts, ray_offsets, strict=True):
-            cells = p.nx * p.ny
-            out_grids[idx] = (
-                flat_floors[off : off + cells].reshape(p.nx, p.ny, LAYERS),
-                flat_free[off : off + cells].reshape(p.nx, p.ny, LAYERS),
-                p.origin,
-            )
+            fl_g, fr_g = _extract_grid_gpu(flat_floors, flat_free, np.int32(off), nx=p.nx, ny=p.ny)
+            out_grids[idx] = (fl_g, fr_g, p.origin)
 
 
 def _patch_overflow_rays_from_vram_batch(
@@ -1040,17 +1133,33 @@ def _patch_overflow_rays_from_vram_batch(
     if len(over_global) == 0:
         return flat_floors, flat_free
 
-    mask_np = np.zeros(batch.total_cells, dtype=np.bool_)
+    cells_pad = int(flat_floors.shape[0])
+    mask_np = np.zeros(cells_pad, dtype=np.bool_)
     mask_np[over_global] = True
     n = batch.n_hits
     mask_d = jax.device_put(mask_np)
-    sub_idx = jnp.nonzero(mask_d[batch.g_ray[:n]])[0]
-    s_ray = np.asarray(batch.g_ray[:n][sub_idx], dtype=np.int64)
-    s_step = np.asarray(batch.steps[:n][sub_idx], dtype=np.int64)
-    s_face = np.asarray(batch.faces[:n][sub_idx], dtype=np.int64)
-    s_z = np.asarray(batch.heights[:n][sub_idx], dtype=np.float64)
-    s_walk = np.asarray(batch.walk_u8[:n][sub_idx], dtype=np.bool_)
-    s_inner = np.asarray(batch.inner_u8[:n][sub_idx], dtype=np.bool_)
+    n_keep_d, c_ray, c_step, c_face, c_z, c_walk, c_inner = _compact_overflow_hits_gpu(
+        batch.g_ray,
+        batch.steps,
+        batch.faces,
+        batch.heights,
+        batch.walk_u8,
+        batch.inner_u8,
+        mask_d,
+        np.int32(n),
+    )
+    n_keep = int(n_keep_d)
+    if n_keep > 0:
+        s_ray = np.asarray(c_ray, dtype=np.int64)[:n_keep]
+        s_step = np.asarray(c_step, dtype=np.int64)[:n_keep]
+        s_face = np.asarray(c_face, dtype=np.int64)[:n_keep]
+        s_z = np.asarray(c_z, dtype=np.float64)[:n_keep]
+        s_walk = np.asarray(c_walk, dtype=np.bool_)[:n_keep]
+        s_inner = np.asarray(c_inner, dtype=np.bool_)[:n_keep]
+    else:
+        s_ray = s_step = s_face = np.zeros(0, dtype=np.int64)
+        s_z = np.zeros(0, dtype=np.float64)
+        s_walk = s_inner = np.zeros(0, dtype=np.bool_)
 
     offsets_np = np.asarray(batch.ray_offsets, dtype=np.int64)
     owner_over = np.searchsorted(offsets_np, over_global, side="right") - 1
@@ -1093,10 +1202,7 @@ def _patch_overflow_rays_from_vram_batch(
         patch_fr.append(tmp_fr[i_o, j_o])
     if not patch_idx:
         return flat_floors, flat_free
-    p_idx_d, p_fl_d, p_fr_d = jax.device_put(
-        (np.concatenate(patch_idx), np.concatenate(patch_fl), np.concatenate(patch_fr))
-    )
-    return flat_floors.at[p_idx_d].set(p_fl_d), flat_free.at[p_idx_d].set(p_fr_d)
+    return _pad_and_apply_overflow_patch_device(flat_floors, flat_free, patch_idx, patch_fl, patch_fr)
 
 
 def fill_fields_from_gpu_batch_device(
@@ -1130,13 +1236,12 @@ def fill_fields_from_gpu_batch_device(
             flat_floors, flat_free = _scatter_layers_flat_gpu(
                 ray_ids_d, found_d, kept_z_d, kept_room_d, total_cells_pad=cells_pad
             )
-            if bool(jnp.any(found_d > jnp.int32(LAYERS))):
+            if bool(_has_overflow_rays_gpu(found_d)):
                 flat_floors, flat_free = _patch_overflow_rays_from_vram_batch(
                     flat_floors, flat_free, ray_ids_d, found_d, batch
                 )
         else:
-            flat_floors = jnp.full((cells_pad, LAYERS), jnp.float32(-jnp.inf), dtype=jnp.float32)
-            flat_free = jnp.zeros((cells_pad, LAYERS), dtype=jnp.float32)
+            flat_floors, flat_free = _alloc_empty_fields_flat_gpu(cells_pad=cells_pad)
 
         if batch.full_rays is not None and batch.n_full > 0:
             flat_floors = _apply_full_flat_gpu(flat_floors, batch.full_rays)
@@ -1148,28 +1253,22 @@ def fill_fields_from_gpu_batch_device(
             and batch.thin_low is not None
             and batch.thin_high is not None
         ):
-            w_cap = _select_thin_cap(batch.n_thin, interpret=interpret)
-            pad_w = w_cap - batch.n_thin
-            w_ray = jnp.pad(batch.thin_ray, (0, pad_w), constant_values=jnp.int32(-1)) if pad_w > 0 else batch.thin_ray
-            w_other = (
-                jnp.pad(batch.thin_other, (0, pad_w), constant_values=jnp.int32(-1)) if pad_w > 0 else batch.thin_other
-            )
-            w_low = jnp.pad(batch.thin_low, (0, pad_w)) if pad_w > 0 else batch.thin_low
-            w_high = jnp.pad(batch.thin_high, (0, pad_w)) if pad_w > 0 else batch.thin_high
+            w_cap = int(batch.thin_ray.shape[0])
             flat_floors, flat_free = _stand_thin_walls_flat_gpu(
-                flat_floors, flat_free, w_ray, w_other, w_low, w_high, c_cap=w_cap, interpret=interpret
+                flat_floors,
+                flat_free,
+                batch.thin_ray,
+                batch.thin_other,
+                batch.thin_low,
+                batch.thin_high,
+                c_cap=w_cap,
+                interpret=interpret,
             )
 
         out: list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]]] = []
         for origin, nx, ny, off in zip(batch.origins, batch.nx_list, batch.ny_list, batch.ray_offsets, strict=True):
-            cells = nx * ny
-            out.append(
-                (
-                    flat_floors[off : off + cells].reshape(nx, ny, LAYERS),
-                    flat_free[off : off + cells].reshape(nx, ny, LAYERS),
-                    origin,
-                )
-            )
+            fl_g, fr_g = _extract_grid_gpu(flat_floors, flat_free, np.int32(off), nx=nx, ny=ny)
+            out.append((fl_g, fr_g, origin))
     return out
 
 
