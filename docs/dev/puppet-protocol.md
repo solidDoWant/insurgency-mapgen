@@ -462,7 +462,7 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
     and a running reload. A switch has two parts. First the old weapon is put away, and the value counts that part only.
     Then the new one is drawn, and the value rises once.
   - `draw_next` and `draw_first`: the plugin sends them only in the first part of a switch. `draw_next` is the classname
-    of the held weapon. `draw_first` is `true` if its coming draw is its first. The brain adds the time of that draw, from
+    of the held weapon. For the first draw of that weapon, `draw_first` is `true`. The brain adds the time of that draw, from
     `weapon_switch.json`, to `fire_left`. An insurgent puppet draws faster. Only a model of input layout 8 or later
     gets this sum.
   - `drawing`: the draw timer of the held weapon runs.
