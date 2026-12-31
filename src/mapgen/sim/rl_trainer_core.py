@@ -18,13 +18,13 @@ import optax
 
 from mapgen.sim.env_contract import (
     ArraySpec,
+    AutoResetStep,
     EnvSpec,
     PRNGKey,
     ResetFn,
     RolloutBatch,
     RolloutCarry,
     StepFn,
-    auto_reset_step,
     make_jitted_rollout,
     rollout_scan,
 )
@@ -1009,6 +1009,24 @@ def init_train_state[StateT, EnvParamsT](
     return _clone_distinct_buffers(TrainState(params, opt_state, obs_s, pa_s, carry, jnp.int32(0)))
 
 
+def _resolve_rollout_reset_pool[StateT, EnvParamsT](
+    step_fn: StepFn[StateT, jax.Array, EnvParamsT],
+    reset_fn: ResetFn[StateT, jax.Array, EnvParamsT],
+    *,
+    auto_reset: bool,
+) -> tuple[
+    StepFn[StateT, jax.Array, EnvParamsT],
+    ResetFn[Any, jax.Array, EnvParamsT] | None,
+    Callable[[jax.Array, Any, StateT], StateT] | None,
+]:
+    """Resolve ``(scan_step_fn, pool_reset_fn, select_state_fn)`` for pre-sampled rollout reset pooling."""
+    if auto_reset:
+        return step_fn, reset_fn, None
+    if isinstance(step_fn, AutoResetStep):
+        return step_fn.raw_step_fn, step_fn.reset_fn, step_fn.select_state_fn
+    return step_fn, None, None
+
+
 def make_rollout_fn[StateT, EnvParamsT](
     spec: EnvSpec,
     step_fn: StepFn[StateT, jax.Array, EnvParamsT],
@@ -1019,14 +1037,16 @@ def make_rollout_fn[StateT, EnvParamsT](
 ) -> Callable[[PRNGKey, RolloutCarry, PolicyBundle, EnvParamsT], tuple[RolloutCarry, RolloutBatch]]:
     """Build a standalone donated ``jax.jit`` rollout function."""
     model = RecurrentActorCritic.from_spec(spec, config)
-    wrapped = auto_reset_step(step_fn, reset_fn) if auto_reset else step_fn
+    scan_step_fn, pool_reset_fn, select_state_fn = _resolve_rollout_reset_pool(step_fn, reset_fn, auto_reset=auto_reset)
     return make_jitted_rollout(
-        wrapped,
+        scan_step_fn,
         model.step,
         horizon=config.horizon,
         donate_carry=True,
         reset_policy_state_fn=_reset_recurrent_state,
         obs_dtype=jnp.bfloat16 if config.use_bf16 else None,
+        reset_fn=pool_reset_fn,
+        select_state_fn=select_state_fn,
     )
 
 
@@ -1139,7 +1159,7 @@ def _build_train_step_body[StateT, EnvParamsT](
     """Build the pure rollout+PPO update function accepting ``env_params`` and optional ``dyn_hparams``."""
     model, optimizer = RecurrentActorCritic.from_spec(spec, config), _make_optimizer(config)
     chunk_len = _resolve_chunk_len(config.horizon, spec.batch_size, config.num_minibatches, config.chunk_len)
-    wrapped = auto_reset_step(step_fn, reset_fn) if auto_reset else step_fn
+    scan_step_fn, pool_reset_fn, select_state_fn = _resolve_rollout_reset_pool(step_fn, reset_fn, auto_reset=auto_reset)
     policy_kwargs_fn: Callable[[StateT], dict[str, Any]] | None = None
     if categorical_mask_fn is not None:
 
@@ -1165,12 +1185,14 @@ def _build_train_step_body[StateT, EnvParamsT](
             state.carry,
             bundle,
             env_params,
-            step_fn=wrapped,
+            step_fn=scan_step_fn,
             policy_fn=model.step,
             horizon=config.horizon,
             reset_policy_state_fn=_reset_recurrent_state,
             policy_kwargs_fn=policy_kwargs_fn,
             obs_dtype=jnp.bfloat16 if config.use_bf16 else None,
+            reset_fn=pool_reset_fn,
+            select_state_fn=select_state_fn,
         )
         rewards_for_gae = traj.reward
         her_metrics: dict[str, jax.Array] = {}
