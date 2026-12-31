@@ -1158,16 +1158,37 @@ def _lighting_and_glare_miss(
     dark_miss_max: float,
     low_light_strength: float,
     glare_scale: float,
-) -> tuple[jax.Array, jax.Array]:
-    """Compute per-pair ``(dark_miss, glare_miss)`` probabilities from area light, flashlights, lasers, and NVG."""
+) -> tuple[jax.Array, jax.Array, bool]:
+    """Compute per-pair ``(dark_miss, glare_miss, statically_zero)`` from area light, flashlights, lasers, and NVG.
+
+    When ``gear is None``, all weapon lights, lasers, and NVGs are statically off, so the
+    ``[B, A, A, A]`` flashlight-beam, weaponlight-reveal, and glare-cone kernels are skipped
+    at trace time with bit-exact zero output.
+    """
     batch, num_agents = agents.pos.shape[0], agents.pos.shape[1]
-    if gear is not None:
-        light_on = live & gear.light_on.astype(jnp.bool_)
-        laser_on = live & gear.laser_on.astype(jnp.bool_)
-        nvg_on = live & gear.nvg_on.astype(jnp.bool_)
-    else:
-        zeros_b = jnp.zeros((batch, num_agents), dtype=jnp.bool_)
-        light_on, laser_on, nvg_on = zeros_b, zeros_b, zeros_b
+    if gear is None:
+        glare_miss = jnp.zeros((batch, num_agents, num_agents), dtype=jnp.float32)
+        if not config.enable_low_light or (tables.area_light is None and full_light >= 1e-6):
+            dark_miss = jnp.zeros((batch, num_agents, num_agents), dtype=jnp.float32)
+            return dark_miss, glare_miss, True
+        target_area_light = _lookup_area_light(agents, tables, full_light)
+        muzzle_flash = (
+            live
+            & (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0))
+            & (~agents.weapon.suppressed_weapon.astype(jnp.bool_))
+            & (agents.weapon.slot != jnp.int8(WEAPON_SLOT_KNIFE))
+        )
+        full = jnp.float32(max(full_light, 1e-6))
+        raw_share = jnp.clip(jnp.float32(1.0) - target_area_light / full, jnp.float32(0.0), jnp.float32(1.0))
+        share = jnp.where(muzzle_flash, jnp.float32(0.0), raw_share)
+        scale = jnp.float32(max(0.0, low_light_strength) * max(0.0, min(1.0, dark_miss_max)))
+        dark_miss_target = jnp.clip(scale * share, jnp.float32(0.0), jnp.float32(1.0)).astype(jnp.float32)
+        dark_miss = jnp.broadcast_to(dark_miss_target[:, None, :], (batch, num_agents, num_agents))
+        return dark_miss, glare_miss, False
+
+    light_on = live & gear.light_on.astype(jnp.bool_)
+    laser_on = live & gear.laser_on.astype(jnp.bool_)
+    nvg_on = live & gear.nvg_on.astype(jnp.bool_)
 
     if config.enable_low_light:
         target_area_light = _lookup_area_light(agents, tables, full_light)
@@ -1206,7 +1227,7 @@ def _lighting_and_glare_miss(
     else:
         glare_miss = jnp.zeros((batch, num_agents, num_agents), dtype=jnp.float32)
 
-    return dark_miss, glare_miss
+    return dark_miss, glare_miss, (not config.enable_low_light) and (not config.enable_glare)
 
 
 def _decay_sensory_timers(
@@ -1242,6 +1263,39 @@ def _decay_sensory_timers(
         jnp.float32(0.0),
     ).astype(jnp.float32)
     return flash_ok, next_blind, next_deaf, next_suppression, next_hold, next_deaf_scale
+
+
+def _update_held_look(
+    key_look: jax.Array,
+    perception: PerceptionState,
+    *,
+    obscured: jax.Array,
+    dark_miss: jax.Array,
+    glare_miss: jax.Array,
+    no_light_glare_miss: bool,
+) -> tuple[jax.Array, jax.Array]:
+    """Update per-pair held obscurant/darkness/glare look draws with ``LOOK_TICKS`` persistence."""
+    dec_ttl = (perception.held_look_ttl.astype(jnp.int16) - jnp.int16(1)).astype(jnp.int16)
+    redraw = dec_ttl <= 0
+    if no_light_glare_miss:
+        has_miss = obscured
+        fresh_ok = jnp.zeros(obscured.shape, dtype=jnp.bool_)
+    else:
+        seen_prob = (jnp.float32(1.0) - dark_miss) * (jnp.float32(1.0) - glare_miss)
+        has_miss = obscured | (seen_prob < jnp.float32(1.0))
+        chance = jnp.where(obscured, jnp.float32(0.0), seen_prob)
+        fresh_ok = jax.random.uniform(key_look, obscured.shape, dtype=jnp.float32) < chance
+    next_held_ok = jnp.where(
+        has_miss,
+        jnp.where(redraw, fresh_ok, perception.held_look_ok.astype(jnp.bool_)),
+        jnp.bool_(True),
+    )
+    next_held_ttl = jnp.where(
+        has_miss,
+        jnp.where(redraw, jnp.int16(LOOK_TICKS), dec_ttl),
+        jnp.int16(0),
+    ).astype(jnp.int16)
+    return next_held_ok, next_held_ttl
 
 
 def step_perception(  # noqa: PLR0917
@@ -1313,7 +1367,7 @@ def step_perception(  # noqa: PLR0917
 
     # Per-area darkness, flashlight illumination/reveal, laser reveal, and flashlight glare.
     base_los = pair_live & area_vis & (~solid_blocked)
-    dark_miss, glare_miss = _lighting_and_glare_miss(
+    dark_miss, glare_miss, no_light_glare_miss = _lighting_and_glare_miss(
         eyes,
         agents,
         tables,
@@ -1329,22 +1383,14 @@ def step_perception(  # noqa: PLR0917
 
     # Held obscurant, darkness, and glare look draws per pair with LOOK_TICKS persistence.
     obscured = smoke_blocked | fire_blocked
-    seen_prob = (jnp.float32(1.0) - dark_miss) * (jnp.float32(1.0) - glare_miss)
-    has_miss = obscured | (seen_prob < jnp.float32(1.0))
-    chance = jnp.where(obscured, jnp.float32(0.0), seen_prob)
-    dec_ttl = (perception.held_look_ttl.astype(jnp.int16) - jnp.int16(1)).astype(jnp.int16)
-    redraw = dec_ttl <= 0
-    fresh_ok = jax.random.uniform(key_look, (batch, num_agents, num_agents), dtype=jnp.float32) < chance
-    next_held_ok = jnp.where(
-        has_miss,
-        jnp.where(redraw, fresh_ok, perception.held_look_ok.astype(jnp.bool_)),
-        jnp.bool_(True),
+    next_held_ok, next_held_ttl = _update_held_look(
+        key_look,
+        perception,
+        obscured=obscured,
+        dark_miss=dark_miss,
+        glare_miss=glare_miss,
+        no_light_glare_miss=no_light_glare_miss,
     )
-    next_held_ttl = jnp.where(
-        has_miss,
-        jnp.where(redraw, jnp.int16(LOOK_TICKS), dec_ttl),
-        jnp.int16(0),
-    ).astype(jnp.int16)
 
     pre_bvh_sight = pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok & next_held_ok
     if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:

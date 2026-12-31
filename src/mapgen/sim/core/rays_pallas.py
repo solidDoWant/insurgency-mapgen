@@ -280,6 +280,11 @@ def _sample_floor_nearest_vec(
     return jnp.where(inside & jnp.isfinite(raw), raw, fallback_z)
 
 
+def _any_lane_triton(mask: jax.Array) -> jax.Array:
+    """Triton-safe reduction equivalent to ``jnp.any(mask)`` using ``reduce_max``."""
+    return jnp.max(mask.astype(jnp.int32)) > jnp.int32(0)
+
+
 def _trace_ring_vec(
     sdf_ref: Any,
     floor_ref: Any | None,
@@ -290,7 +295,7 @@ def _trace_ring_vec(
     sdf_shape: tuple[int, int],
     cfg: _TraceCfg,
 ) -> tuple[jax.Array, jax.Array]:
-    """Run fixed-step SDF sphere tracing across all ``num_rays`` lanes in registers."""
+    """Run SDF sphere tracing across all ``num_rays`` lanes in registers with early exit."""
     x0, y0, z0 = origin_xyz
     dx, dy = dir_xy
     ox, oy = grid_origin
@@ -300,15 +305,19 @@ def _trace_ring_vec(
     over_relax = jnp.float32(SDF_OVER_RELAX)
     probe_stride = jnp.float32(max(cfg.cell_size * 0.75, cfg.min_step))
     half = jnp.float32(0.5)
+    max_steps = jnp.int32(cfg.steps)
     t_init = jnp.full((cfg.chunk_rays,), jnp.float32(0.0), dtype=jnp.float32)
     alive_init = jnp.full((cfg.chunk_rays,), True, dtype=jnp.bool_)
     low_floor_init = jnp.full((cfg.chunk_rays,), z0, dtype=jnp.float32)
 
+    def cond(state: tuple[jax.Array, jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        _, alive, _, step = state
+        return _any_lane_triton(alive) & (step < max_steps)
+
     def body(
-        carry: tuple[jax.Array, jax.Array, jax.Array],
-        _: None,
-    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], None]:
-        t, alive, low_floor = carry
+        state: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        t, alive, low_floor, step = state
         px, py = x0 + dx * t, y0 + dy * t
         d = _sample_sdf_bilinear_vec(sdf_ref, px, py, ox, oy, shape=sdf_shape, cell_size=cfg.cell_size)
         if floor_ref is not None:
@@ -337,9 +346,9 @@ def _trace_ring_vec(
         else:
             next_t = jnp.where(moving, safe_t, t)
         next_alive = moving & (next_t < max_r)
-        return (next_t, next_alive, low_floor), None
+        return next_t, next_alive, low_floor, step + jnp.int32(1)
 
-    (t_out, _, low_floor_out), _ = jax.lax.scan(body, (t_init, alive_init, low_floor_init), xs=None, length=cfg.steps)
+    t_out, _, low_floor_out, _ = jax.lax.while_loop(cond, body, (t_init, alive_init, low_floor_init, jnp.int32(0)))
     return t_out, low_floor_out - z0
 
 
@@ -783,13 +792,48 @@ def _trace_multifloor_dda_stand_only_vec(
     """Run stand-only 2D grid DDA when no headroom ``free_grid`` is provided."""
     ix0, iy0, step_x, step_y, t_max_x0, t_max_y0, t_delta_x, t_delta_y = dda_init
     max_r = jnp.float32(cfg.max_range)
+    max_steps = jnp.int32(cfg.steps)
     t_init = jnp.full((cfg.chunk_rays,), jnp.float32(0.0), dtype=jnp.float32)
 
+    def cond_stand(
+        state: tuple[
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+        ],
+    ) -> jax.Array:
+        return _any_lane_triton(state[5]) & (state[8] < max_steps)
+
     def body_stand(
-        carry: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
-        _: None,
-    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array], None]:
-        ix, iy, tmx, tmy, s_z, s_alive, low_floor, s_t = carry
+        state: tuple[
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+        ],
+    ) -> tuple[
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+    ]:
+        ix, iy, tmx, tmy, s_z, s_alive, low_floor, s_t, step = state
         go_x = tmx <= tmy
         t_next = jnp.minimum(tmx, tmy)
         reached_max = t_next >= max_r
@@ -814,10 +858,10 @@ def _trace_multifloor_dda_stand_only_vec(
         next_s_t = jnp.where(s_alive & reached_max, max_r, jnp.where(s_can_step, t_next, s_t))
         next_s_z = jnp.where(s_stepped, s_sup, s_z)
         next_low = jnp.where(s_stepped, jnp.minimum(low_floor, s_sup), low_floor)
-        return (nx_i, ny_i, ntmx, ntmy, next_s_z, s_stepped, next_low, next_s_t), None
+        return nx_i, ny_i, ntmx, ntmy, next_s_z, s_stepped, next_low, next_s_t, step + jnp.int32(1)
 
-    init_stand = (ix0, iy0, t_max_x0, t_max_y0, s_z0, s_ok0, low0, t_init)
-    (_, _, _, _, _, s_alive_out, low_out, s_t_out), _ = jax.lax.scan(body_stand, init_stand, xs=None, length=cfg.steps)
+    init_stand = (ix0, iy0, t_max_x0, t_max_y0, s_z0, s_ok0, low0, t_init, jnp.int32(0))
+    _, _, _, _, _, s_alive_out, low_out, s_t_out, _ = jax.lax.while_loop(cond_stand, body_stand, init_stand)
     stand_dist = jnp.minimum(max_r, jnp.where(s_alive_out, max_r, s_t_out))
     return stand_dist, low_out - z0, stand_dist
 
@@ -867,11 +911,31 @@ def _trace_multifloor_dda_fused_vec(
             cfg=cfg,
         )
 
+    max_steps = jnp.int32(cfg.steps)
     t_init = jnp.full((cfg.chunk_rays,), jnp.float32(0.0), dtype=jnp.float32)
     c_z0 = jnp.where(c_ok0, c_sup0, z0_vec)
 
+    def cond_fused(
+        state: tuple[
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+            jax.Array,
+        ],
+    ) -> jax.Array:
+        return _any_lane_triton(state[5] | state[9]) & (state[11] < max_steps)
+
     def body_fused(
-        carry: tuple[
+        state: tuple[
+            jax.Array,
             jax.Array,
             jax.Array,
             jax.Array,
@@ -884,24 +948,21 @@ def _trace_multifloor_dda_fused_vec(
             jax.Array,
             jax.Array,
         ],
-        _: None,
     ) -> tuple[
-        tuple[
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-        ],
-        None,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
     ]:
-        ix, iy, tmx, tmy, s_z, s_alive, low_floor, s_t, c_z, c_alive, c_t = carry
+        ix, iy, tmx, tmy, s_z, s_alive, low_floor, s_t, c_z, c_alive, c_t, step = state
         go_x = tmx <= tmy
         t_next = jnp.minimum(tmx, tmy)
         reached_max = t_next >= max_r
@@ -943,11 +1004,12 @@ def _trace_multifloor_dda_fused_vec(
             next_c_z,
             c_stepped,
             next_c_t,
-        ), None
+            step + jnp.int32(1),
+        )
 
-    init_fused = (ix0, iy0, t_max_x0, t_max_y0, s_z0, s_ok0, low0, t_init, c_z0, c_ok0, t_init)
-    (_, _, _, _, _, s_alive_out, low_out, s_t_out, _, c_alive_out, c_t_out), _ = jax.lax.scan(
-        body_fused, init_fused, xs=None, length=cfg.steps
+    init_fused = (ix0, iy0, t_max_x0, t_max_y0, s_z0, s_ok0, low0, t_init, c_z0, c_ok0, t_init, jnp.int32(0))
+    _, _, _, _, _, s_alive_out, low_out, s_t_out, _, c_alive_out, c_t_out, _ = jax.lax.while_loop(
+        cond_fused, body_fused, init_fused
     )
     stand_dist = jnp.minimum(max_r, jnp.where(s_alive_out, max_r, s_t_out))
     crouch_dist = jnp.minimum(max_r, jnp.where(c_alive_out, max_r, c_t_out))
