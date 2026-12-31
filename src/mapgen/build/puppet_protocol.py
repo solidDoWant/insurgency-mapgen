@@ -130,6 +130,8 @@ class PuppetStep:
     doors: tuple[DoorReport, ...] = ()
     # What each observation's puppet does with its throw (`THROW_STATES`), None for no throw. Empty: nobody throws.
     throw_states: tuple[str | None, ...] = ()
+    # The seconds each observation's puppet has held its pulled pin (`held`), None for none. Empty: nobody holds.
+    throw_held: tuple[float | None, ...] = ()
     skill: PluginSkill = PluginSkill()
     # Whether the round runs: false in the freeze before it and after its end. None from a plugin that does not say.
     running: bool | None = None
@@ -207,6 +209,7 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
     observations = []
     teams = []
     throws: list[str | None] = []
+    held: list[float | None] = []
     for i, raw in enumerate(_list(document.get("observations"), "request.observations")):
         where = f"request.observations[{i}]"
         if not isinstance(raw, Mapping):
@@ -222,6 +225,7 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         if throw is not None and throw not in THROW_STATES:
             raise PolicyFormatError(f"{where}.throw: expected one of {THROW_STATES}")
         throws.append(None if throw is None else str(throw))
+        held.append(None if raw.get("held") is None else _number(raw.get("held"), f"{where}.held"))
         full = {**raw, "nav_area": locate_area(position), "schema_version": POLICY_SCHEMA_VERSION}
         heard = None if sounds is None else tuple(s for s in sounds if s.team != own_team)
         observations.append(replace(Observation.from_dict(full, where), sounds=heard))
@@ -236,6 +240,7 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         charge=_read_charge(document.get("charge"), "request.charge"),
         doors=_read_doors(document.get("doors", []), "request.doors"),
         throw_states=tuple(throws) if any(throws) else (),
+        throw_held=tuple(held) if any(h is not None for h in held) else (),
         skill=_read_skill(document.get("skill"), "request.skill"),
         running=running,
         team_members=_read_team_members(document.get("team_members"), "request.team_members"),
@@ -339,6 +344,8 @@ def write_request(step: PuppetStep) -> bytes:
             d["team"] = step.team_of(i)
         if step.throw_states and step.throw_states[i] is not None:
             d["throw"] = step.throw_states[i]
+        if step.throw_held and step.throw_held[i] is not None:
+            d["held"] = step.throw_held[i]
         observations.append(d)
     document: dict[str, object] = {
         "observations": observations,
@@ -509,6 +516,8 @@ def _read_throw(raw: object, where: str) -> WireThrow | None:
         None if weapon is None else str(weapon),
         along_view=raw.get("along_view") is True,
         round=None if fired is None else str(fired),
+        hold=_read_flag(raw, "hold", where) if "hold" in raw else None,
+        underhand=_read_flag(raw, "underhand", where),
     )
 
 

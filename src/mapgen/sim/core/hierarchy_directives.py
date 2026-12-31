@@ -776,34 +776,44 @@ def _directive_obedience_shaping(
 def _apply_directive_dropout(
     key: PRNGKey,
     directive: L1Directive,
-    dropout_prob: float,
+    dropout_prob: float | jax.Array,
 ) -> L1Directive:
     """Randomly drop active directives on ``dropout_prob`` of lanes, zeroing all directive fields."""
-    if dropout_prob <= 0.0:
+    if not isinstance(dropout_prob, jax.Array) and dropout_prob <= 0.0:
         return directive
     batch_size = int(directive.has_directive.shape[0])
     num_agents = int(directive.has_directive.shape[1])
-    drop_lane = jax.random.uniform(key, (batch_size,), dtype=jnp.float32) < jnp.float32(dropout_prob)
+    drop_lane = jax.random.uniform(key, (batch_size,), dtype=jnp.float32) < jnp.asarray(dropout_prob, dtype=jnp.float32)
     return _select_lane_mask(drop_lane, empty_l1_directive(batch_size, num_agents), directive)
 
 
-def _sample_directive_with_dropout(
+def _extract_directive_env_params(
+    params: Any,
+    default_dropout: float,
+) -> tuple[SimStaticTables, float | jax.Array]:
+    """Extract ``(tables, directive_dropout_prob)`` from ``SimStaticTables`` or bundled stage params."""
+    if isinstance(params, SimStaticTables):
+        return params, default_dropout
+    return params.tables, params.stage.directive_dropout_prob
+
+
+def _sample_l1_directives_with_dropout(
     key: PRNGKey,
     sim_state: SimState,
-    params: SimStaticTables,
-    dropout_prob: float,
+    tables: SimStaticTables,
+    dropout_prob: float | jax.Array,
 ) -> L1Directive:
-    """Sample synthetic L1 directives with optional lane dropout."""
-    if dropout_prob > 0.0:
+    """Sample synthetic L1 directives and optionally drop lanes according to ``dropout_prob``."""
+    if isinstance(dropout_prob, jax.Array) or dropout_prob > 0.0:
         k_dir, k_drop = jax.random.split(key)
-        return _apply_directive_dropout(k_drop, sample_synthetic_l1_directives(k_dir, sim_state, params), dropout_prob)
-    return sample_synthetic_l1_directives(key, sim_state, params)
+        return _apply_directive_dropout(k_drop, sample_synthetic_l1_directives(k_dir, sim_state, tables), dropout_prob)
+    return sample_synthetic_l1_directives(key, sim_state, tables)
 
 
 def wrap_level0_env_with_synthetic_directives(
     base_spec: EnvSpec,
-    base_reset: ResetFn[SimState, jax.Array, SimStaticTables],
-    base_step: StepFn[SimState, jax.Array, SimStaticTables],
+    base_reset: ResetFn[SimState, jax.Array, Any],
+    base_step: StepFn[SimState, jax.Array, Any],
     *,
     controlled_agent: int = 0,
     auto_reset: bool = True,
@@ -812,8 +822,8 @@ def wrap_level0_env_with_synthetic_directives(
     directive_dropout_prob: float = 0.0,
 ) -> tuple[
     EnvSpec,
-    ResetFn[L0DirectiveEnvState, jax.Array, SimStaticTables],
-    StepFn[L0DirectiveEnvState, jax.Array, SimStaticTables],
+    ResetFn[L0DirectiveEnvState, jax.Array, Any],
+    StepFn[L0DirectiveEnvState, jax.Array, Any],
 ]:
     """Append synthetic world-anchored L1 directives (projected into body frame each tick) to an L0 env."""
     if directive_renew_ticks < 0:
@@ -833,10 +843,11 @@ def wrap_level0_env_with_synthetic_directives(
         feature_mask_dims=base_spec.feature_mask_dims,
     )
 
-    def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[L0DirectiveEnvState, jax.Array]:
+    def reset_fn(key: PRNGKey, params: Any) -> tuple[L0DirectiveEnvState, jax.Array]:
         k_env, k_dir = jax.random.split(key)
         sim_state, base_obs = base_reset(k_env, params)
-        directive = _sample_directive_with_dropout(k_dir, sim_state, params, directive_dropout_prob)
+        tables, eff_dropout = _extract_directive_env_params(params, directive_dropout_prob)
+        directive = _sample_l1_directives_with_dropout(k_dir, sim_state, tables, eff_dropout)
         dir_obs = project_l1_directive_obs(directive, sim_state.agents)[:, controlled_agent, :]
         obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         fulfilled = jnp.zeros(sim_state.agents.alive.shape, dtype=jnp.bool_)
@@ -848,7 +859,7 @@ def wrap_level0_env_with_synthetic_directives(
         key: PRNGKey,
         state: L0DirectiveEnvState,
         action: jax.Array,
-        params: SimStaticTables,
+        params: Any,
     ) -> tuple[L0DirectiveEnvState, StepOut]:
         k_env, k_dir = jax.random.split(key)
         if ordered_step is not None:
@@ -864,6 +875,7 @@ def wrap_level0_env_with_synthetic_directives(
             )
         else:
             next_sim_state, out = base_step(k_env, state.sim_state, action, params)
+        tables, eff_dropout = _extract_directive_env_params(params, directive_dropout_prob)
         reward = out.reward.astype(jnp.float32)
         deployed_all = detect_deployed_ordnance_kind(
             state.sim_state,
@@ -896,7 +908,7 @@ def wrap_level0_env_with_synthetic_directives(
             renew = (next_sim_state.tick > jnp.int32(0)) & (
                 (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
             )
-            fresh_dir = _sample_directive_with_dropout(k_dir, next_sim_state, params, directive_dropout_prob)
+            fresh_dir = _sample_l1_directives_with_dropout(k_dir, next_sim_state, tables, eff_dropout)
             next_directive = _select_lane_mask(renew, fresh_dir, state.directive)
             next_fulfilled = jnp.where(renew[:, None], jnp.bool_(False), next_fulfilled)
         else:
@@ -912,7 +924,7 @@ def wrap_level0_env_with_synthetic_directives(
             utility_fulfilled=next_fulfilled,
         ), make_step_out(obs, reward, out.terminated, out.truncated, info=info)
 
-    step_fn: StepFn[L0DirectiveEnvState, jax.Array, SimStaticTables] = (
+    step_fn: StepFn[L0DirectiveEnvState, jax.Array, Any] = (
         auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step
     )
     return spec, reset_fn, step_fn

@@ -96,6 +96,10 @@ class WireThrow:
     # One of `LAUNCHER_ROUNDS` in place of `weapon`: the plugin picks the launcher. Only along a view, where it looks
     # along no flight and `speed` is 0.
     round: str | None = None
+    # For a grenade alone. True: the puppet keeps the pin out while each answer says so. False: it lets go of a held
+    # one and starts no throw. None: the order says nothing of it, and the arc's cook decides.
+    hold: bool | None = None
+    underhand: bool = False  # the bipod key's throw, fixed from the start of the throw; only along a view
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -106,6 +110,8 @@ class WireThrow:
             "kind": self.kind,
             "speed": self.speed,
             **({"along_view": True} if self.along_view else {}),
+            **({} if self.hold is None else {"hold": self.hold}),
+            **({"underhand": True} if self.underhand else {}),
         }
 
 

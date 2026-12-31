@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import os
@@ -24,7 +25,9 @@ import mapgen.sim.core.train_runner as runner_mod
 import mapgen.sim.core_replays as core_replays_mod
 import mapgen.sim.rl_trainer_core as rl_core_mod
 from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
+from mapgen.sim.core.map_bridge import pad_map_specs_to_common_shape
 from mapgen.sim.core.step import l0_obs_dim
+from mapgen.sim.core.train_runner_config import _compute_single_map_digest, _tables_cache_signature
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_SCRIPTS_DIR = REPO_ROOT / "scripts" / "train"
@@ -111,15 +114,18 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
     assert plan["passes"] == 5
     assert plan["use_curriculum"] is True
     assert plan["hyperparams"]["obs_min_std"] is None
+    assert plan["hyperparams"]["horizon"] == 128
+    assert plan["hyperparams"]["num_agents"] == 16
+    assert plan["hyperparams"]["train_num_agents"] == 10
 
     curriculum = plan["curriculum"]
     assert len(curriculum) == 5
     expected_passes = [
-        ("sight_in", 0, 1, 3.0, [150.0, 600.0], 0, 64, 3e-4, 0.20, 0.001, 0.15, 0.0, 0.25, 0.0, 0.0),
-        ("ramp", 1, 3, 12.0, [150.0, 1400.0], 20, 96, 1.5e-4, 0.15, 0.0012, 0.25, 0.20, 0.25, 0.20, 0.20),
+        ("sight_in", 0, 1, 3.0, [150.0, 600.0], 0, 128, 3e-4, 0.20, 0.001, 0.15, 0.0, 0.25, 0.0, 0.0),
+        ("ramp", 1, 3, 12.0, [150.0, 1400.0], 20, 128, 1.5e-4, 0.15, 0.0012, 0.25, 0.20, 0.25, 0.20, 0.20),
         ("combat_mid", 2, 5, 20.0, [150.0, 1800.0], 40, 128, 8e-5, 0.12, 0.0008, 0.25, 0.40, 0.45, 0.35, 0.35),
         ("combat_full", 3, 6, 25.0, [150.0, 2000.0], 60, 128, 5e-5, 0.10, 0.0005, 0.25, 0.45, 0.50, 0.45, 0.40),
-        ("polish", 3, 6, 30.0, [150.0, 2200.0], 80, 160, 2.5e-5, 0.08, 0.0003, 0.25, 0.45, 0.45, 0.45, 0.40),
+        ("polish", 3, 6, 30.0, [150.0, 2200.0], 80, 128, 2.5e-5, 0.08, 0.0003, 0.25, 0.45, 0.45, 0.45, 0.40),
     ]
     for row, exp in zip(curriculum, expected_passes, strict=True):
         (
@@ -1177,3 +1183,183 @@ def test_train_l0_reload_log_std_flag_and_override(tmp_path: Path) -> None:
     log_std_resume = np.asarray(jax.device_get(loaded_resume.train_state.params.pi_log_std), dtype=np.float32)
     assert float(log_std_resume[runner_mod.ACTION_RELOAD_INDEX]) == pytest.approx(-2.1, abs=1e-5)
     assert jnp.isfinite(loaded_resume.train_state.params.pi_log_std).all()
+
+
+def test_train_l0_curriculum_reuses_single_compiled_step_across_all_stages(tmp_path: Path) -> None:
+    """All 5 L0 curriculum stages share one compiled XLA executable on compact 10-agent training specs."""
+    train_l0 = _load_script_module("train_l0")
+    common = _load_script_module("_common")
+
+    map_spec_16 = runner_mod.default_training_map_spec(num_agents=16, num_rays=32)
+    fit_specs_10 = train_l0._resize_map_specs_agents([map_spec_16], 10)
+    assert fit_specs_10[0].config.caps.agents == 10
+    assert l0_obs_dim(fit_specs_10[0].config.caps) == l0_obs_dim(map_spec_16.config.caps)
+
+    # Verify compact 10-agent spec accommodates 1 controlled + 3 allies + 6 enemies via spare-slot promotion.
+    _, dyn_reset, _ = exams_l0_mod.make_l0_combat_env_from_map_spec(
+        fit_specs_10[0],
+        batch_size=4,
+        dynamic_stage_params=True,
+    )
+    full_stage_params = exams_l0_mod.make_l0_combat_stage_params(
+        num_allies=3,
+        num_enemies=6,
+        randomize_team_sizes=False,
+        scatter_enemies=False,
+        randomize_initial_state=False,
+        max_ticks=600,
+    )
+    st_full, _ = dyn_reset(
+        jax.random.PRNGKey(0), exams_l0_mod.L0CombatEnvParams(fit_specs_10[0].tables, full_stage_params)
+    )
+    active_counts = np.asarray(jax.device_get(jnp.sum(st_full.agents.active_mask, axis=1)))
+    assert np.all(active_counts == 10)
+    ctrl_team = st_full.agents.team[:, 0:1]
+    enemy_counts = np.asarray(
+        jax.device_get(jnp.sum(st_full.agents.active_mask & (st_full.agents.team != ctrl_team), axis=1))
+    )
+    assert np.all(enemy_counts == 6)
+
+    # Build one compiled curriculum session and run all 5 stages with uniform horizon=4.
+    horizon = 4
+    stage0 = dataclasses.replace(train_l0.curriculum_pass_for_index(0), horizon=horizon)
+    base_cfg = common.build_core_train_config(
+        iterations=1,
+        batch_size=2,
+        horizon=horizon,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        learning_rate=stage0.learning_rate,
+        clip_eps=stage0.clip_eps,
+        ent_coef=stage0.ent_coef,
+        num_agents=10,
+        num_rays=32,
+        max_ticks=stage0.max_ticks,
+        seed=11,
+        pickup_order_prob=0.15,
+        include_l1_directive=True,
+        directive_renew_ticks=60,
+    )
+    session = train_l0._build_l0_curriculum_session(fit_specs_10, base_cfg, stage0)
+    compiled_step = session.train_steps[0]
+    jit_fn = compiled_step.func
+    cache_before = jit_fn._cache_size()
+
+    out_dir = tmp_path / "l0_zero_recompile"
+    resume_from: Path | None = None
+    cache_after_pass0: int | None = None
+    for pass_idx in range(len(train_l0.DEFAULT_L0_CURRICULUM)):
+        stage = dataclasses.replace(train_l0.curriculum_pass_for_index(pass_idx), horizon=horizon)
+        cfg = dataclasses.replace(
+            base_cfg,
+            learning_rate=stage.learning_rate,
+            clip_eps=stage.clip_eps,
+            ent_coef=stage.ent_coef,
+            max_ticks=stage.max_ticks,
+            seed=11 + pass_idx,
+            resume_from=resume_from,
+        )
+        res = train_l0._train_l0_curriculum_pass(fit_specs_10, out_dir, cfg, stage, compiled_session=session)
+        resume_from = res.checkpoint_path
+        cur_cache = jit_fn._cache_size()
+        if pass_idx == 0:
+            assert cur_cache == cache_before + 1
+            cache_after_pass0 = cur_cache
+        else:
+            assert cur_cache == cache_after_pass0, (
+                f"Stage {stage.name} (pass {pass_idx + 1}) triggered an XLA recompile "
+                f"(cache_size={cur_cache}, expected {cache_after_pass0})"
+            )
+
+
+def test_dynamic_ppo_hparams_matches_static_train_step() -> None:
+    """make_train_step_with_dynamic_hparams produces matching updates to make_train_step_with_params."""
+    map_spec = runner_mod.default_training_map_spec(num_agents=10, num_rays=32)
+    env_spec, reset_fn, step_fn = adapters_mod.make_level0_env_from_map_spec(
+        map_spec, batch_size=2, max_ticks=32, auto_reset=True
+    )
+    rl_cfg = runner_mod.CoreTrainConfig(
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        learning_rate=2e-4,
+        clip_eps=0.15,
+        ent_coef=0.002,
+    ).to_rl_trainer_config(level="level0")
+
+    state_static = rl_core_mod.init_train_state(jax.random.PRNGKey(0), env_spec, reset_fn, map_spec.tables, rl_cfg)
+    state_dyn = rl_core_mod.init_train_state(jax.random.PRNGKey(0), env_spec, reset_fn, map_spec.tables, rl_cfg)
+
+    static_step = rl_core_mod.make_train_step_with_params(env_spec, step_fn, reset_fn, rl_cfg)
+    dyn_step = rl_core_mod.make_train_step_with_dynamic_hparams(env_spec, step_fn, reset_fn, rl_cfg)
+    dyn_hp = rl_core_mod.make_dynamic_ppo_hparams(
+        learning_rate=rl_cfg.learning_rate,
+        clip_eps=rl_cfg.clip_eps,
+        ent_coef=rl_cfg.ent_coef,
+    )
+
+    next_static, m_static = static_step(jax.random.PRNGKey(7), state_static, map_spec.tables)
+    next_dyn, m_dyn = dyn_step(jax.random.PRNGKey(7), state_dyn, map_spec.tables, dyn_hp)
+
+    for a, b in zip(jax.tree.leaves(next_static.params), jax.tree.leaves(next_dyn.params), strict=True):
+        np.testing.assert_allclose(np.asarray(jax.device_get(a)), np.asarray(jax.device_get(b)), atol=1e-6, rtol=1e-6)
+    for k in m_static:
+        assert float(jax.device_get(m_dyn[k])) == pytest.approx(float(jax.device_get(m_static[k])), abs=1e-6)
+
+
+def test_pad_map_specs_to_common_shape_unifies_multi_map_compile_signature() -> None:
+    """Padding maps with different nav/grid/stage shapes yields one shared XLA compile signature."""
+    spec_small = runner_mod.default_training_map_spec(num_agents=10, num_rays=32)
+    # Build a second spec with larger area/edge/grid/stage shapes and different rules.
+    bigger_caps = dataclasses.replace(spec_small.config.caps, areas=128, edges=512)
+    t = spec_small.tables
+    spec_big = spec_small._replace(
+        map_name="synthetic_big",
+        config=dataclasses.replace(spec_small.config, caps=bigger_caps),
+        rules=dataclasses.replace(spec_small.rules, num_stages=3, stage_is_cache=(False, True, False)),
+        tables=t._replace(
+            area_centers=jnp.pad(t.area_centers, [(0, 64), (0, 0)]),
+            area_rects=jnp.pad(t.area_rects, [(0, 64), (0, 0)]),
+            area_heights=jnp.pad(t.area_heights, [(0, 64), (0, 0)]),
+            edge_src=jnp.pad(t.edge_src, [(0, 256)], constant_values=-1),
+            edge_dst=jnp.pad(t.edge_dst, [(0, 256)], constant_values=-1),
+            edge_flags=jnp.pad(t.edge_flags, [(0, 256)]),
+            walk_next=jnp.pad(t.walk_next, [(0, 64), (0, 64)], constant_values=-1),
+            walk_dist=jnp.pad(t.walk_dist, [(0, 64), (0, 64)], constant_values=float("inf")),
+            hull_sdf_stand=(
+                None
+                if t.hull_sdf_stand is None
+                else jnp.pad(t.hull_sdf_stand, [(0, 8), (0, 12)], constant_values=-16.0)
+            ),
+            hull_sdf_crouch=(
+                None
+                if t.hull_sdf_crouch is None
+                else jnp.pad(t.hull_sdf_crouch, [(0, 8), (0, 12)], constant_values=-16.0)
+            ),
+            sight_table=None if t.sight_table is None else jnp.pad(t.sight_table, [(0, 64), (0, 64)]),
+            area_light=None if t.area_light is None else jnp.pad(t.area_light, [(0, 64)], constant_values=300.0),
+        ),
+    )
+
+    assert _tables_cache_signature(spec_small) != _tables_cache_signature(spec_big)
+    orig_small_digest = _compute_single_map_digest(spec_small)
+    orig_big_digest = _compute_single_map_digest(spec_big)
+    padded_small, padded_big = pad_map_specs_to_common_shape([spec_small, spec_big], unify_rules=True)
+    assert _tables_cache_signature(padded_small) == _tables_cache_signature(padded_big)
+    assert _compute_single_map_digest(padded_small) == orig_small_digest
+    assert _compute_single_map_digest(padded_big) == orig_big_digest
+
+    # Verify simulation reset and step on padded_small match spec_small bit-identically.
+    _, reset_orig, step_orig = adapters_mod.make_level0_env_from_map_spec(spec_small, batch_size=2, max_ticks=32)
+    _, reset_pad, step_pad = adapters_mod.make_level0_env_from_map_spec(padded_small, batch_size=2, max_ticks=32)
+    st_o, obs_o = reset_orig(jax.random.PRNGKey(3), spec_small.tables)
+    st_p, obs_p = reset_pad(jax.random.PRNGKey(3), padded_small.tables)
+    np.testing.assert_array_equal(np.asarray(jax.device_get(obs_o)), np.asarray(jax.device_get(obs_p)))
+    act = jnp.zeros((2, adapters_mod.FLAT_ACTION_DIM), dtype=jnp.float32)
+    _, out_o = step_orig(jax.random.PRNGKey(4), st_o, act, spec_small.tables)
+    _, out_p = step_pad(jax.random.PRNGKey(4), st_p, act, padded_small.tables)
+    np.testing.assert_array_equal(np.asarray(jax.device_get(out_o.obs)), np.asarray(jax.device_get(out_p.obs)))
+    np.testing.assert_array_equal(np.asarray(jax.device_get(out_o.reward)), np.asarray(jax.device_get(out_p.reward)))
