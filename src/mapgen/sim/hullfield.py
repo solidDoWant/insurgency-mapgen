@@ -261,12 +261,16 @@ def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
 
 def device_grids_from_hits(
     parts: Sequence[FieldHits],
+    *,
+    pad_bucket: int = 1,
 ) -> list[tuple[Any, Any, npt.NDArray[np.float32]]]:
     """Build `(floors, free, origin)` tuples for `parts`, keeping `(floors, free)` device-resident on GPU.
 
     On GPU with Pallas-Triton available (and when no floor material codes are requested), runs layer scan,
     solid-from-top marking, and thin-wall stamping directly on device so callers such as `hullroutes._walk_jobs`
-    never copy `(floors, free)` back and forth between host and device. Falls back to `fields_from_hits` on CPU.
+    never copy `(floors, free)` back and forth between host and device. When `pad_bucket > 1`, grids are
+    extracted directly into `(nx_pad, ny_pad, LAYERS)` multiples of `pad_bucket` on device so downstream
+    stacking incurs zero eager `jnp.pad` retraces. Falls back to `fields_from_hits` on CPU.
     """
     if not parts:
         return []
@@ -276,8 +280,20 @@ def device_grids_from_hits(
         and all(p.material is None for p in parts)
         and (has_gpu_batch or any(len(p.rays) for p in parts))
     ):
-        return list(fill_fields_batch_gpu_device(parts))
-    return [(f.floors, f.free, f.origin) for f in fields_from_hits(parts)]
+        return list(fill_fields_batch_gpu_device(parts, pad_bucket=pad_bucket))
+    fields = fields_from_hits(parts)
+    if pad_bucket <= 1:
+        return [(f.floors, f.free, f.origin) for f in fields]
+    out: list[tuple[Any, Any, npt.NDArray[np.float32]]] = []
+    for f in fields:
+        nx, ny = f.floors.shape[:2]
+        px, py = -nx % pad_bucket, -ny % pad_bucket
+        if px or py:
+            pad = ((0, px), (0, py), (0, 0))
+            out.append((np.pad(f.floors, pad, constant_values=-np.inf), np.pad(f.free, pad), f.origin))
+        else:
+            out.append((f.floors, f.free, f.origin))
+    return out
 
 
 def pack_fields(
