@@ -30,6 +30,16 @@ def test_gated_pull_request_stages_plan_for_the_dind_limit() -> None:
         assert int(found.group(1)) == limit, name
 
 
+SIM_UNIT_STAGES = (
+    "sim-unit-a",
+    "sim-unit-b",
+    "sim-unit-c",
+    "sim-unit-d",
+    "sim-unit-e",
+    "sim-unit-f",
+)
+
+
 def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
     assert set(stages) == {
@@ -37,9 +47,7 @@ def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
         "unit",
         "build-unit",
         "ci-tests",
-        "sim-unit-a",
-        "sim-unit-b",
-        "sim-unit-c",
+        *SIM_UNIT_STAGES,
         "sim-jit-smoke-a",
         "sim-jit-smoke-b",
         "solve",
@@ -48,7 +56,7 @@ def test_split_stages_of_a_pull_request_are_collapsed_to_fast_stages() -> None:
         "chart",
         "daily-check",
     }
-    for name in ("unit", "build-unit", "ci-tests", "sim-unit-a", "sim-unit-b", "sim-unit-c"):
+    for name in ("unit", "build-unit", "ci-tests", *SIM_UNIT_STAGES):
         assert "pytest-each-file.sh" not in stages[name]["run"], name
 
 
@@ -93,14 +101,11 @@ def test_slow_bench_is_excluded_from_per_push_ci() -> None:
     assert "test-unit-core" in stages["unit"]["run"]
     assert "test-build-unit" in stages["build-unit"]["run"]
     assert "test-ci-unit" in stages["ci-tests"]["run"]
-    assert "test-sim-unit-a" in stages["sim-unit-a"]["run"]
-    assert "test-sim-unit-b" in stages["sim-unit-b"]["run"]
-    assert "test-sim-unit-c" in stages["sim-unit-c"]["run"]
+    for name in SIM_UNIT_STAGES:
+        assert f"test-{name}" in stages[name]["run"], name
+        assert "MAPGEN_TEST_EAGER=0" in stages[name]["run"], name
     assert "test-sim-jit-smoke-a" in stages["sim-jit-smoke-a"]["run"]
     assert "test-sim-jit-smoke-b" in stages["sim-jit-smoke-b"]["run"]
-    assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit-a"]["run"]
-    assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit-b"]["run"]
-    assert "MAPGEN_TEST_EAGER=0" in stages["sim-unit-c"]["run"]
     assert "MAPGEN_TEST_EAGER=0" in stages["sim-jit-smoke-a"]["run"]
     assert "MAPGEN_TEST_EAGER=0" in stages["sim-jit-smoke-b"]["run"]
 
@@ -111,7 +116,7 @@ def test_the_cpu_request_is_smaller_than_the_stages_cpu_budget() -> None:
     (cpus,) = [p["value"] for p in doc["spec"]["params"] if p["name"] == "cpus"]
     (spec,) = [t for t in doc["spec"]["taskRunSpecs"] if t["pipelineTaskName"] == "ci"]
     (dind,) = [s for s in spec["sidecarSpecs"] if s["name"] == "dind"]
-    assert cpus == "8"
+    assert cpus == "12"
     assert dind["computeResources"]["requests"]["cpu"] == "2"
     assert "cpu" not in dind["computeResources"]["limits"]
 
@@ -124,13 +129,11 @@ def _pull_request_plan_mib(label: str) -> int:
     return int(match.group(1))
 
 
-def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
+def test_heavy_pull_request_stages_are_gated_and_bounded_by_pod_budget() -> None:
     stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
     limit = _dind_limit_mib()
     gated_stages = (
-        "sim-unit-a",
-        "sim-unit-b",
-        "sim-unit-c",
+        *SIM_UNIT_STAGES,
         "sim-jit-smoke-a",
         "sim-jit-smoke-b",
         "build-unit",
@@ -148,19 +151,17 @@ def test_heavy_pull_request_stages_are_gated_and_do_not_overlap() -> None:
         budgets.add(limit * pct // 100)
     assert len(budgets) == 1, sorted(budgets)
     budget = budgets.pop()
-    heavy = ("sim-unit-a", "sim-unit-b", "sim-unit-c", "sim-jit-smoke-a", "sim-jit-smoke-b", "build-unit")
-    plans = {name: _pull_request_plan_mib(name) for name in heavy}
-    for i, first in enumerate(heavy):
-        for second in heavy[i + 1 :]:
-            assert plans[first] + plans[second] > budget, (first, second, plans, budget)
-    assert plans["sim-unit-a"] + _pull_request_plan_mib("ci-tests") > budget
-    assert plans["sim-unit-b"] + _pull_request_plan_mib("ci-tests") > budget
-    assert plans["sim-unit-c"] + _pull_request_plan_mib("ci-tests") > budget
+    # Leave headroom for dind, OS, and ungated fast stages (lint, solve).
+    assert budget <= limit - 1536, (budget, limit)
+    sim_plans = [_pull_request_plan_mib(name) for name in SIM_UNIT_STAGES]
+    # Up to 3 sim-unit shards may run concurrently inside the 8 GiB PR pod, never 4+.
+    assert sum(sim_plans[:3]) <= budget, (sim_plans[:3], budget)
+    assert sum(sim_plans[:4]) > budget, (sim_plans[:4], budget)
+    # Both sim-jit-smoke shards fit together, and unit overlaps with a sim-unit shard.
+    assert _pull_request_plan_mib("sim-jit-smoke-a") + _pull_request_plan_mib("sim-jit-smoke-b") <= budget
     unit_plan = _pull_request_plan_mib("unit")
-    for overlap_stage in ("sim-jit-smoke-a", "sim-jit-smoke-b", "build-unit", "ci-tests"):
+    for overlap_stage in ("sim-unit-a", "sim-jit-smoke-a", "sim-jit-smoke-b", "build-unit", "ci-tests"):
         assert unit_plan + _pull_request_plan_mib(overlap_stage) <= budget, (unit_plan, overlap_stage, budget)
-    for serial_stage in ("sim-unit-a", "sim-unit-b", "sim-unit-c"):
-        assert unit_plan + _pull_request_plan_mib(serial_stage) > budget, (unit_plan, serial_stage, budget)
 
 
 def _push_dind_limit_mib() -> int:
@@ -188,9 +189,7 @@ def test_push_test_stages_are_gated_under_the_push_dind_limit() -> None:
         "unit",
         "build-unit",
         "ci-tests",
-        "sim-unit-a",
-        "sim-unit-b",
-        "sim-unit-c",
+        *SIM_UNIT_STAGES,
         "sim-jit-smoke-a",
         "sim-jit-smoke-b",
     )
@@ -208,6 +207,7 @@ def test_push_test_stages_are_gated_under_the_push_dind_limit() -> None:
     budget = budgets.pop()
     # Leave headroom for dind, OS, and ungated fast stages (lint, solve).
     assert budget <= limit - 1536, (budget, limit)
-    # All three heavy sim-unit shards must never run simultaneously inside the push pod.
-    sim_unit_total = sum(_push_plan_mib(name) for name in ("sim-unit-a", "sim-unit-b", "sim-unit-c"))
-    assert sim_unit_total > budget, (sim_unit_total, budget)
+    # Up to 3 of the 6 sim-unit shards may run concurrently inside the push pod, never 4+.
+    sim_plans = [_push_plan_mib(name) for name in SIM_UNIT_STAGES]
+    assert sum(sim_plans[:3]) <= budget, (sim_plans[:3], budget)
+    assert sum(sim_plans[:4]) > budget, (sim_plans[:4], budget)

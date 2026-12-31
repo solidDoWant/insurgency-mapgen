@@ -26,7 +26,7 @@ spec:
         value: ci-tekton
   params:
     - name: cpus
-      value: "8"
+      value: "12"
     - name: repo_url
       value: "{{ repo_url }}"
     - name: revision
@@ -49,24 +49,22 @@ spec:
     - pipelineTaskName: report-live
       serviceAccountName: ci-report
     # Every stage runs inside the dind sidecar's cgroup, so its memory is the memory of all stages
-    # together. A pull request runs the fast lane: the unit tests and the split-stage test files that
-    # changed or import a changed file themselves (up to about 480 s), each split stage with 1 worker, and the memory gate plans stages one after
-    # another within 80% of this 4 GiB (MEMORY_POD_LIMIT_MIB in ci.yaml). A stage over 3584 MiB fails
-    # naming its test file; shrink that test, never this limit. A master run
-    # (push.yaml) keeps its large pod. The stage logs print their cgroup's memory.peak and a docker
-    # stats line every 10 s (scripts/ci/stage-memory.sh). Request == limit (kata). The namespace
-    # quota (52Gi) is only a ceiling and does not change.
+    # together. A pull request runs PR-scoped unit/sim shards in an 8 GiB dind pod (matching push.yaml),
+    # and the memory gate plans stages within 75% of this 8 GiB (6,144 MiB; MEMORY_POD_LIMIT_MIB in ci.yaml)
+    # so up to 3 of the 6 `sim-unit-*` shards (and both `sim-jit-smoke-*` shards) run in parallel instead
+    # of serializing one at a time. Request == limit (kata). The namespace quota (128Gi) is only a ceiling
+    # and does not change.
     - pipelineTaskName: ci
       sidecarSpecs:
         - name: dind
           computeResources:
             requests:
-              # For the scheduler only: the stages used 1.7 cores on average (2.3 at the 90th percentile).
-              # They stay pinned to the 8 CPUs of the `cpus` param above, not to this.
+              # For the scheduler only: the stages stay pinned to the 12 CPUs of the `cpus` param above,
+              # not to this request.
               cpu: "2"
-              memory: 4Gi
+              memory: 8Gi
             limits:
-              memory: 4Gi
+              memory: 8Gi
       stepSpecs:
         - name: run
           computeResources:
