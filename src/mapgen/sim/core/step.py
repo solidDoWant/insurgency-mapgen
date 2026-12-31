@@ -403,7 +403,7 @@ def sim_step(
 
     # 3. Weapon lifecycle and pairwise hit resolution.
     combat_action, will_start_throw = _mask_fire_on_throw_start(
-        agents_moved, action, config, pickups=state.pickups, enforce_all_stocks=True
+        agents_moved, action, config, pickups=state.pickups, world=state.world, enforce_all_stocks=True
     )
     combat_out = step_ballistics(
         k_ball,

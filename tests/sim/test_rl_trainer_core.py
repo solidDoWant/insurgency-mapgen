@@ -16,6 +16,7 @@ from mapgen.sim.env_contract import (
     StepOut,
     SyntheticGridEnv,
     make_step_out,
+    rollout_scan,
 )
 from mapgen.sim.rl_dist import beta_log_prob, tanh_gaussian_log_prob
 from mapgen.sim.rl_norm import popart_denormalize, popart_update
@@ -24,6 +25,9 @@ from mapgen.sim.rl_trainer_core import (
     RecurrentPolicyState,
     TrainerConfig,
     TrainState,
+    _ppo_chunk_loss,
+    _prepare_rollout_chunks,
+    _reset_recurrent_state,
     apply_her_outcome_relabel,
     init_train_state,
     make_rollout_fn,
@@ -411,3 +415,95 @@ def test_league_and_her_helper_wrappers() -> None:
     assert bool(jnp.all(relabeled))
     np.testing.assert_array_equal(np.asarray(new_goals[:, 0]), np.tile(np.array([[2.0, 0.0]]), (3, 1)))
     np.testing.assert_array_equal(np.asarray(new_rewards[:, 0]), np.array([0.0, 0.0, 1.0]))
+
+
+def test_ppo_loss_mask_parity_when_own_c4_is_active() -> None:
+    """PPO loss uses the exact sampling-time categorical mask when active own C4 blocks a second C4."""
+    # Hybrid action space: 2 continuous + 1 binary + 9-way ordnance categorical (indices 3..12).
+    # Observation has 8 stock entries (indices 0..7 -> ordnance kinds 1..8), all positive (including C4=kind 5).
+    batch_size = 4
+    obs_dim = 8
+    act_dim = 12
+    spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(obs_dim,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(act_dim,), dtype=jnp.float32),
+        batch_size=batch_size,
+        num_agents=1,
+        max_episode_steps=16,
+    )
+    config = TrainerConfig(
+        horizon=4,
+        hidden_dim=16,
+        action_dist="hybrid_bernoulli",
+        binary_action_indices=(2,),
+        categorical_action_slices=((3, 12),),
+        categorical_mask_obs_indices=((0, 1, 2, 3, 4, 5, 6, 7),),
+        use_obs_norm=False,
+        num_minibatches=1,
+        num_epochs=1,
+    )
+    model = RecurrentActorCritic.from_spec(spec, config)
+
+    # Dummy env whose obs reports stock > 0 for all 8 kinds (including C4 at kind 5), while
+    # the environment state has an active planted C4 so the true sampling mask blocks kind 5.
+    c4_kind = 5
+    stock_obs = jnp.ones((batch_size, obs_dim), dtype=jnp.float32)
+    env_mask_with_active_c4 = jnp.ones((batch_size, 9), dtype=jnp.bool_).at[:, c4_kind].set(False)
+
+    def _reset(key: jax.Array, params: Any) -> tuple[jax.Array, jax.Array]:
+        del key, params
+        return jnp.ones((batch_size,), dtype=jnp.bool_), stock_obs
+
+    def _step(key: jax.Array, state: jax.Array, action: jax.Array, params: Any) -> tuple[jax.Array, StepOut]:
+        del key, action, params
+        zeros_f = jnp.zeros((batch_size,), dtype=jnp.float32)
+        zeros_b = jnp.zeros((batch_size,), dtype=jnp.bool_)
+        return state, StepOut(
+            obs=stock_obs,
+            reward=zeros_f,
+            terminated=zeros_b,
+            truncated=zeros_b,
+            reset_mask=zeros_b,
+            info={},
+        )
+
+    def _policy_kwargs(env_state: jax.Array) -> dict[str, Any]:
+        # Active own C4 in env_state blocks C4 (index 5) even though obs stock > 0.
+        mask = jnp.where(env_state[:, None], env_mask_with_active_c4, jnp.ones((batch_size, 9), dtype=jnp.bool_))
+        return {"categorical_masks": (mask,)}
+
+    state = init_train_state(jax.random.key(301), spec, _reset, None, config)
+    bundle = (state.params, state.obs_stats, state.popart_state)
+    _, traj = rollout_scan(
+        jax.random.key(302),
+        state.carry,
+        bundle,
+        None,
+        step_fn=_step,
+        policy_fn=model.step,
+        horizon=config.horizon,
+        reset_policy_state_fn=_reset_recurrent_state,
+        policy_kwargs_fn=_policy_kwargs,
+    )
+
+    # 1. Sampling stored the exact mask in policy_aux and never selected C4 (index 5).
+    assert "cat_mask" in traj.policy_aux
+    assert not bool(jnp.any(traj.policy_aux["cat_mask"][..., c4_kind]))
+    sampled_cat = jnp.argmax(traj.action[..., 3:12], axis=-1)
+    assert not bool(jnp.any(sampled_cat == c4_kind))
+
+    # 2. PPO chunks use the stored sampling-time mask, so at initial params new_lp == old_lp (ratio == 1.0, kl == 0.0).
+    chunks, p_ppo, _, _, _, _ = _prepare_rollout_chunks(state, traj, traj.reward, model=model, config=config)
+    assert chunks.cat_mask is not None
+    assert not bool(jnp.any(chunks.cat_mask[..., c4_kind]))
+    _, (_, _, _, approx_kl, clip_frac) = _ppo_chunk_loss(p_ppo, chunks, model, config.ppo_hyperparams())
+    np.testing.assert_allclose(float(approx_kl), 0.0, atol=1e-6)
+    np.testing.assert_allclose(float(clip_frac), 0.0, atol=1e-6)
+
+    # 3. Contrast: stock-only mask from raw obs allows C4 and would skew log_prob / approx_kl > 0.
+    stock_only_mask = model._categorical_masks_from_raw_obs(traj.obs)[0]
+    assert stock_only_mask is not None
+    assert bool(jnp.all(stock_only_mask[..., c4_kind]))
+    mismatched_chunks = chunks._replace(cat_mask=stock_only_mask)
+    _, (_, _, _, mismatched_kl, _) = _ppo_chunk_loss(p_ppo, mismatched_chunks, model, config.ppo_hyperparams())
+    assert float(mismatched_kl) > 1e-4
