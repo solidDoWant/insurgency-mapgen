@@ -1473,6 +1473,27 @@ def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
         help="Optional μP base hidden width for zero-shot width transfer (default: None = disabled).",
     )
     parser.add_argument(
+        "--hard-state-mix-prob",
+        type=float,
+        default=0.0,
+        help=(
+            "Probability of drawing a mid-episode pre-failure snapshot from the hard-state ring buffer "
+            "instead of a fresh tick-0 reset in the rollout reset pool (default: 0.0 = disabled)."
+        ),
+    )
+    parser.add_argument(
+        "--hard-state-buffer-size",
+        type=int,
+        default=256,
+        help="Capacity of the per-map JAX hard-state snapshot ring buffer (default: 256).",
+    )
+    parser.add_argument(
+        "--hard-state-lead-ticks",
+        type=int,
+        default=20,
+        help="Number of rollout steps before failure/death to snapshot into the hard-state buffer (default: 20).",
+    )
+    parser.add_argument(
         "--export-replays",
         action=argparse.BooleanOptionalAction,
         default=True,

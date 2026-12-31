@@ -695,6 +695,7 @@ def _wrap_pickup_metrics[StateT](
         inner_raw_step = step_fn.raw_step_fn
         inner_reset_fn = step_fn.reset_fn
         inner_select = step_fn.select_state_fn
+        inner_extract = step_fn.extract_state_fn
 
         def raw_tracked_step(
             key: PRNGKey,
@@ -721,7 +722,15 @@ def _wrap_pickup_metrics[StateT](
                 completed=cur_carry.completed,
             )
 
-        return tracked_reset, AutoResetStep(raw_tracked_step, inner_reset_fn, select_state_fn=select_pickup_state)
+        def extract_pickup_state(cur_carry: _PickupMetricsCarry) -> Any:
+            return cur_carry.env_state if inner_extract is None else inner_extract(cur_carry.env_state)
+
+        return tracked_reset, AutoResetStep(
+            raw_tracked_step,
+            inner_reset_fn,
+            select_state_fn=select_pickup_state,
+            extract_state_fn=extract_pickup_state,
+        )
 
     def tracked_step(
         key: PRNGKey,

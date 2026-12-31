@@ -25,6 +25,7 @@ from mapgen.sim.env_contract import (
     RolloutBatch,
     RolloutCarry,
     StepFn,
+    init_hard_state_buffer,
     make_jitted_rollout,
     rollout_scan,
 )
@@ -126,6 +127,9 @@ class TrainerConfig:
     use_encoder_rmsnorm_silu: bool = False
     optimizer_mode: OptimizerMode = "adam"
     mup_base_width: int | None = None
+    hard_state_mix_prob: float = 0.0
+    hard_state_buffer_size: int = 256
+    hard_state_lead_ticks: int = 20
 
     def _validate_action_config(self) -> None:
         if self.action_init_bias is not None and not all(math.isfinite(float(v)) for v in self.action_init_bias):
@@ -161,6 +165,14 @@ class TrainerConfig:
         if not math.isfinite(self.action_mean_hinge_limit) or self.action_mean_hinge_limit < 0.0:
             raise ValueError(f"action_mean_hinge_limit must be finite and >= 0.0, got {self.action_mean_hinge_limit}")
 
+    def _validate_hard_state_config(self) -> None:
+        if not math.isfinite(self.hard_state_mix_prob) or not (0.0 <= self.hard_state_mix_prob <= 1.0):
+            raise ValueError(f"hard_state_mix_prob must be finite and in [0.0, 1.0], got {self.hard_state_mix_prob}")
+        if self.hard_state_buffer_size < 1:
+            raise ValueError(f"hard_state_buffer_size must be >= 1, got {self.hard_state_buffer_size}")
+        if self.hard_state_lead_ticks < 0:
+            raise ValueError(f"hard_state_lead_ticks must be >= 0, got {self.hard_state_lead_ticks}")
+
     def __post_init__(self) -> None:
         if self.horizon < 1 or self.hidden_dim < 1:
             raise ValueError("horizon and hidden_dim must be >= 1")
@@ -191,6 +203,7 @@ class TrainerConfig:
             raise ValueError(f"Unsupported optimizer_mode {self.optimizer_mode!r}")
         if self.mup_base_width is not None and self.mup_base_width < 1:
             raise ValueError(f"mup_base_width must be >= 1, got {self.mup_base_width}")
+        self._validate_hard_state_config()
         validate_obs_min_std(self.obs_min_std)
 
     # fmt: off
@@ -1214,6 +1227,8 @@ def init_train_state[StateT, EnvParamsT](
     reset_fn: ResetFn[StateT, jax.Array, EnvParamsT],
     env_params: EnvParamsT,
     config: TrainerConfig,
+    *,
+    extract_state_fn: Callable[[StateT], Any] | None = None,
 ) -> TrainState:
     """Initialize a :class:`TrainState` with distinct allocated buffers per leaf."""
     if not isinstance(spec.obs_spec, ArraySpec):
@@ -1226,7 +1241,16 @@ def init_train_state[StateT, EnvParamsT](
         init_gru_carry(spec.batch_size, config.hidden_dim, jnp.float32), jnp.zeros((spec.batch_size,), jnp.bool_)
     )
     obs_s, pa_s = init_running_stats(spec.obs_spec.shape), init_popart(())
-    carry = RolloutCarry(env_state, obs, ps)
+    hard_buf = (
+        init_hard_state_buffer(
+            env_state if extract_state_fn is None else extract_state_fn(env_state),
+            obs,
+            config.hard_state_buffer_size,
+        )
+        if config.hard_state_mix_prob > 0.0
+        else None
+    )
+    carry = RolloutCarry(env_state, obs, ps, hard_state_buffer=hard_buf)
     return _clone_distinct_buffers(TrainState(params, opt_state, obs_s, pa_s, carry, jnp.int32(0)))
 
 
@@ -1239,13 +1263,14 @@ def _resolve_rollout_reset_pool[StateT, EnvParamsT](
     StepFn[StateT, jax.Array, EnvParamsT],
     ResetFn[Any, jax.Array, EnvParamsT] | None,
     Callable[[jax.Array, Any, StateT], StateT] | None,
+    Callable[[StateT], Any] | None,
 ]:
-    """Resolve ``(scan_step_fn, pool_reset_fn, select_state_fn)`` for pre-sampled rollout reset pooling."""
+    """Resolve ``(scan_step_fn, pool_reset_fn, select_state_fn, extract_state_fn)`` for rollout reset pooling."""
     if auto_reset:
-        return step_fn, reset_fn, None
+        return step_fn, reset_fn, None, None
     if isinstance(step_fn, AutoResetStep):
-        return step_fn.raw_step_fn, step_fn.reset_fn, step_fn.select_state_fn
-    return step_fn, None, None
+        return step_fn.raw_step_fn, step_fn.reset_fn, step_fn.select_state_fn, step_fn.extract_state_fn
+    return step_fn, None, None, None
 
 
 def make_rollout_fn[StateT, EnvParamsT](
@@ -1258,7 +1283,9 @@ def make_rollout_fn[StateT, EnvParamsT](
 ) -> Callable[[PRNGKey, RolloutCarry, PolicyBundle, EnvParamsT], tuple[RolloutCarry, RolloutBatch]]:
     """Build a standalone donated ``jax.jit`` rollout function."""
     model = RecurrentActorCritic.from_spec(spec, config)
-    scan_step_fn, pool_reset_fn, select_state_fn = _resolve_rollout_reset_pool(step_fn, reset_fn, auto_reset=auto_reset)
+    scan_step_fn, pool_reset_fn, select_state_fn, extract_state_fn = _resolve_rollout_reset_pool(
+        step_fn, reset_fn, auto_reset=auto_reset
+    )
     return make_jitted_rollout(
         scan_step_fn,
         model.step,
@@ -1268,6 +1295,9 @@ def make_rollout_fn[StateT, EnvParamsT](
         obs_dtype=jnp.bfloat16 if config.use_bf16 else None,
         reset_fn=pool_reset_fn,
         select_state_fn=select_state_fn,
+        extract_state_fn=extract_state_fn,
+        hard_state_mix_prob=config.hard_state_mix_prob,
+        hard_state_lead_ticks=config.hard_state_lead_ticks,
     )
 
 
@@ -1380,7 +1410,9 @@ def _build_train_step_body[StateT, EnvParamsT](
     """Build the pure rollout+PPO update function accepting ``env_params`` and optional ``dyn_hparams``."""
     model, optimizer = RecurrentActorCritic.from_spec(spec, config), _make_optimizer(config)
     chunk_len = _resolve_chunk_len(config.horizon, spec.batch_size, config.num_minibatches, config.chunk_len)
-    scan_step_fn, pool_reset_fn, select_state_fn = _resolve_rollout_reset_pool(step_fn, reset_fn, auto_reset=auto_reset)
+    scan_step_fn, pool_reset_fn, select_state_fn, extract_state_fn = _resolve_rollout_reset_pool(
+        step_fn, reset_fn, auto_reset=auto_reset
+    )
     policy_kwargs_fn: Callable[[StateT], dict[str, Any]] | None = None
     if categorical_mask_fn is not None:
 
@@ -1414,6 +1446,9 @@ def _build_train_step_body[StateT, EnvParamsT](
             obs_dtype=jnp.bfloat16 if config.use_bf16 else None,
             reset_fn=pool_reset_fn,
             select_state_fn=select_state_fn,
+            extract_state_fn=extract_state_fn,
+            hard_state_mix_prob=config.hard_state_mix_prob,
+            hard_state_lead_ticks=config.hard_state_lead_ticks,
         )
         rewards_for_gae = traj.reward
         her_metrics: dict[str, jax.Array] = {}
@@ -1461,6 +1496,8 @@ def _build_train_step_body[StateT, EnvParamsT](
         }
         if "cache_damage" in traj.info:
             metrics["train_cache_damage"] = jnp.sum(traj.info["cache_damage"].astype(jnp.float32))
+        if config.hard_state_mix_prob > 0.0 and final_carry.hard_state_buffer is not None:
+            metrics["hard_state_buffer_count"] = final_carry.hard_state_buffer.count.astype(jnp.float32)
         metrics |= her_metrics
         return TrainState(new_p, new_opt, new_obs_stats, new_pa, final_carry, state.step + jnp.int32(1)), metrics
 

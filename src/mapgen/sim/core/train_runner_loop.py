@@ -58,7 +58,7 @@ from mapgen.sim.core.train_runner_pfsp import (
     _unwrap_pfsp_carry,
     _wrap_pickup_metrics,
 )
-from mapgen.sim.env_contract import ArraySpec, PRNGKey, ResetFn, RolloutCarry, StepFn
+from mapgen.sim.env_contract import ArraySpec, PRNGKey, ResetFn, RolloutCarry, StepFn, init_hard_state_buffer
 from mapgen.sim.heartbeat import Heartbeat
 from mapgen.sim.rl_norm import init_running_stats
 from mapgen.sim.rl_revival import measure_encoder_activity, revive_dormant_encoder_neurons
@@ -244,6 +244,8 @@ def _init_map_carry(
     reset_fn: Any,
     env_params: Any,
     cfg: CoreTrainConfig,
+    *,
+    extract_state_fn: Any | None = None,
 ) -> RolloutCarry:
     """Allocate a fresh distinct-buffer :class:`RolloutCarry` for an additional training map."""
     env_state, obs = reset_fn(key, env_params)
@@ -252,7 +254,16 @@ def _init_map_carry(
         init_gru_carry(policy_batch, cfg.hidden_dim, jnp.float32),
         jnp.zeros((policy_batch,), dtype=jnp.bool_),
     )
-    return _clone_tree(RolloutCarry(env_state, obs, policy_state))
+    hard_buf = (
+        init_hard_state_buffer(
+            env_state if extract_state_fn is None else extract_state_fn(env_state),
+            obs,
+            cfg.hard_state_buffer_size,
+        )
+        if cfg.hard_state_mix_prob > 0.0
+        else None
+    )
+    return _clone_tree(RolloutCarry(env_state, obs, policy_state, hard_state_buffer=hard_buf))
 
 
 def _prepare_map_envs(

@@ -248,6 +248,12 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"--neuron-revival-every must be >= 0, got {args.neuron_revival_every}")
     if not math.isfinite(float(args.neuron_revival_threshold)) or float(args.neuron_revival_threshold) < 0.0:
         raise ValueError(f"--neuron-revival-threshold must be finite and >= 0.0, got {args.neuron_revival_threshold}")
+    if not math.isfinite(float(args.hard_state_mix_prob)) or not (0.0 <= float(args.hard_state_mix_prob) <= 1.0):
+        raise ValueError(f"--hard-state-mix-prob must be finite and in [0.0, 1.0], got {args.hard_state_mix_prob}")
+    if int(args.hard_state_buffer_size) < 1:
+        raise ValueError(f"--hard-state-buffer-size must be >= 1, got {args.hard_state_buffer_size}")
+    if int(args.hard_state_lead_ticks) < 0:
+        raise ValueError(f"--hard-state-lead-ticks must be >= 0, got {args.hard_state_lead_ticks}")
 
     fit_names = parse_csv_names(args.fit_maps, FIT_MAP_NAMES)
     exam_names = parse_csv_names(args.exam_maps, EXAM_8V8_MAP_NAMES)
@@ -323,6 +329,9 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "neuron_revival_every": int(args.neuron_revival_every),
             "neuron_revival_threshold": float(args.neuron_revival_threshold),
             "staged_bptt_chunks": args.staged_bptt_chunks,
+            "hard_state_mix_prob": float(args.hard_state_mix_prob),
+            "hard_state_buffer_size": int(args.hard_state_buffer_size),
+            "hard_state_lead_ticks": int(args.hard_state_lead_ticks),
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),
@@ -480,6 +489,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             obs_min_std=args.obs_min_std,
             neuron_revival_every=args.neuron_revival_every,
             neuron_revival_threshold=args.neuron_revival_threshold,
+            hard_state_mix_prob=args.hard_state_mix_prob,
+            hard_state_buffer_size=args.hard_state_buffer_size,
+            hard_state_lead_ticks=args.hard_state_lead_ticks,
         )
         opp_idx: int | None = None
         opp_ckpt: Path | None = None
