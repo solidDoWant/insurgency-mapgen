@@ -27,6 +27,7 @@ import numpy.typing as npt
 
 from mapgen.build.puppet_throw import ORDNANCE, REFUSED_AFTER, HandIntent
 from mapgen.sim.constants import TICK
+from mapgen.sim.core import checkpoint as core_checkpoint
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
     COMMANDER_TEAMMATE_STRIDE,
@@ -440,6 +441,16 @@ class CoreModel:
     lower: CoreModel | None = None  # the level-0 model whose actions this one only shifts
     obs_min_std: ObsMinStd = 0.0  # lower bound on running-std during obs normalization
     commander: CoreCommander | None = None  # the level-2 model that gives this level-1 model its orders
+
+
+# Options of the network that change what a forward pass gives, each with the function of core's loader that applies it.
+# A core without that function would leave the option out without an error. Other entries of `meta.json` that this build
+# doesn't read are notes of the training, and they don't stop a model.
+NETWORK_OPTIONS: dict[str, str] = {
+    "mup_base_width": "mup_base_width_from_meta",
+    "use_encoder_rmsnorm_silu": "encoder_rmsnorm_silu_from_meta",
+    "use_enemy_qk_norm_gate": "enemy_qk_norm_gate_from_meta",
+}
 
 
 def _named(meta: Mapping[str, object], name: str) -> object:
@@ -983,19 +994,53 @@ def _read_meta(path: Path) -> Mapping[str, object]:
     return meta
 
 
-def load_core_model(path: Path, *, commanded: bool = False) -> CoreModel:
-    """Load a checkpoint of core. Raises `CoreModelError` for a model that can't play a puppet. `commanded`: a level 2
-    gives the model its orders."""
+def _check_features(path: Path, meta: Mapping[str, object]) -> None:
+    """Refuse a model that needs something of the network that this build's core can't calculate. `required_features`
+    in the file lists, by its name in `config`, every option without which a forward pass gives something else."""
+    required = meta.get("required_features", [])
+    if not isinstance(required, list) or not all(isinstance(name, str) for name in required):
+        raise CoreModelError(f"{path}: required_features is {required!r}, expected a list of names")
+    used = set(required)
+    used.update(n for n in NETWORK_OPTIONS if any(v not in (None, False) for v in (_named(meta, n), _setting(meta, n))))
+    unknown = sorted(n for n in used if not hasattr(core_checkpoint, NETWORK_OPTIONS.get(n, "")))
+    if unknown:
+        raise CoreModelError(
+            f"{path}: this build doesn't know the network option(s) {', '.join(unknown)}. Play the model with a newer "
+            "build service"
+        )
+
+
+def _run_once(path: Path, policy: LoadedCorePolicy) -> None:
+    """Run the network on zeros: arrays of sizes that don't fit each other else fail only in a round."""
     try:
-        policy = load_core_policy(path)
-    except (ValueError, KeyError) as e:
-        raise CoreModelError(f"{path}: {e}") from e
+        policy.act_fn(jnp.zeros((1, int(policy.meta["obs_dim"])), jnp.float32))
+    except (TypeError, ValueError) as e:
+        raise CoreModelError(f"{path}: the arrays in {WEIGHTS_NAME} don't fit each other: {e}") from e
+
+
+def load_core_model(path: Path, *, commanded: bool = False) -> CoreModel:
+    """Load a checkpoint of core. Raises `CoreModelError` for a model that can't play a puppet, and for every other
+    error of the load. `commanded`: a level 2 gives the model its orders."""
+    try:
+        return _load_model(path, commanded=commanded)
+    except CoreModelError:
+        raise
+    except Exception as e:
+        raise CoreModelError(f"{path}: {type(e).__name__}: {e}") from e
+
+
+def _load_model(path: Path, *, commanded: bool) -> CoreModel:
+    _check_features(path, _read_meta(path))
+    policy = load_core_policy(path)
+    loaded = policy
     meta = policy.meta
     level = str(meta.get("level"))
     if level not in DEFAULT_STRIDES:
         raise CoreModelError(f"{path}: level {level!r} is not one of {sorted(DEFAULT_STRIDES)}")
     if level == "level2":
-        return _load_commanded(path, policy)
+        commander = _load_commanded(path, policy)
+        _run_once(path, loaded)
+        return commander
     _check_level(meta)
     rays = _rays(path, meta)
     policy = _fit_to_puppet(path, policy, level, rays, commanded=commanded)
@@ -1025,6 +1070,7 @@ def load_core_model(path: Path, *, commanded: bool = False) -> CoreModel:
         digest.update((path / name).read_bytes())
     if lower is not None:
         digest.update(lower.digest.encode())
+    _run_once(path, loaded)
     return CoreModel(
         policy,
         level,
