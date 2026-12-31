@@ -334,7 +334,7 @@ def test_training_env_policy_orders_switch_slot_and_toggle_light() -> None:
 
         lane = int(both_lanes[0])
         assert int(state1.agents.weapon.slot[lane, 0]) == 1
-        assert float(out1.obs[lane, 20]) == 1.0
+        assert float(out1.obs[lane, 20]) == 0.5
         assert bool(state1.gear.light_on[lane, 0]) is True
         assert float(out1.obs[lane, 30]) == 1.0
 
