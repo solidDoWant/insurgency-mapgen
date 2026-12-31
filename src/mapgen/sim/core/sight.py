@@ -606,18 +606,21 @@ def _fov_cone_mask(
     yaw_deg: jax.Array,
     pitch_deg: jax.Array,
     fov_deg: float,
+    *,
+    diff: jax.Array | None = None,
+    dist_sq: jax.Array | None = None,
 ) -> jax.Array:
     """Vectorized ``(B, A, A)`` FOV cone check matching ``mapgen.sim.sight.in_cone``."""
-    gap = eyes[:, None, :, :] - eyes[:, :, None, :]  # [B, A_view, A_tgt, 3]
+    gap = (eyes[:, None, :, :] - eyes[:, :, None, :]) if diff is None else diff  # [B, A_view, A_tgt, 3]
     yaw = jnp.radians(yaw_deg.astype(jnp.float32))
     pitch = jnp.radians(pitch_deg.astype(jnp.float32))
     cos_p = jnp.cos(pitch)
     look = jnp.stack([cos_p * jnp.cos(yaw), cos_p * jnp.sin(yaw), jnp.sin(pitch)], axis=-1)
     ahead = jnp.sum(gap * look[:, :, None, :], axis=-1)
-    dist_sq = jnp.sum(gap * gap, axis=-1)
+    d_sq = jnp.sum(gap * gap, axis=-1) if dist_sq is None else dist_sq
     cos_half_sq = jnp.float32(np.cos(np.radians(fov_deg) * 0.5) ** 2)
     finite_view = jnp.isfinite(yaw_deg)[:, :, None]
-    return ((ahead >= jnp.float32(0.0)) & (ahead * ahead >= dist_sq * cos_half_sq)) | (~finite_view)
+    return ((ahead >= jnp.float32(0.0)) & (ahead * ahead >= d_sq * cos_half_sq)) | (~finite_view)
 
 
 def _smoke_sphere_radius(smoke_ttl: jax.Array, peak_radius: float, smoke_life: int) -> jax.Array:
@@ -638,20 +641,26 @@ def _smoke_blocks_pairs(
     world: WorldDynamicState,
     peak_radius: float,
     smoke_life: int,
+    *,
+    diff: jax.Array | None = None,
+    dist_sq: jax.Array | None = None,
 ) -> jax.Array:
     """Vectorized ``(B, A, A)`` segment-sphere intersection test against active smoke clouds."""
     # eyes: [B, A, 3], smoke_pos: [B, K, 3]
-    a = eyes[:, :, None, None, :]
-    line = eyes[:, None, :, None, :] - a
-    to_cloud = world.smoke_pos[:, None, None, :, :].astype(jnp.float32) - a
-    seg_len_sq = jnp.maximum(jnp.sum(line * line, axis=-1), jnp.float32(1e-6))
-    along = jnp.sum(line * to_cloud, axis=-1)
+    line = (eyes[:, None, :, :] - eyes[:, :, None, :]) if diff is None else diff  # [B, A_i, A_j, 3]
+    seg_len_sq = jnp.maximum(
+        jnp.sum(line * line, axis=-1) if dist_sq is None else dist_sq,
+        jnp.float32(1e-6),
+    )[..., None]  # [B, A_i, A_j, 1]
+    to_cloud_ak = world.smoke_pos[:, None, :, :].astype(jnp.float32) - eyes[:, :, None, :]  # [B, A_i, K, 3]
+    to_cloud_sq_ak = jnp.sum(to_cloud_ak * to_cloud_ak, axis=-1)  # [B, A_i, K]
+    along = jnp.einsum("bijd,bikd->bijk", line, to_cloud_ak)
     t = jnp.clip(along / seg_len_sq, jnp.float32(0.0), jnp.float32(1.0))
-    dist_sq = jnp.sum(to_cloud * to_cloud, axis=-1) - t * (jnp.float32(2.0) * along - t * seg_len_sq)
+    cloud_dist_sq = to_cloud_sq_ak[:, :, None, :] - t * (jnp.float32(2.0) * along - t * seg_len_sq)
 
     radii = _smoke_sphere_radius(world.smoke_ttl, peak_radius, smoke_life)
     active = world.smoke_active & (world.smoke_ttl > 0)
-    inside = (dist_sq <= (radii * radii)[:, None, None, :]) & active[:, None, None, :]
+    inside = (cloud_dist_sq <= (radii * radii)[:, None, None, :]) & active[:, None, None, :]
     return jnp.any(inside, axis=-1)
 
 
@@ -659,18 +668,18 @@ def _fire_blocks_pairs(
     eyes: jax.Array,
     world: WorldDynamicState,
     fire_radius: float,
+    *,
+    diff: jax.Array | None = None,
 ) -> jax.Array:
     """Vectorized ``(B, A, A)`` flame cylinder intersection test matching ``firesight.flames_block``."""
-    a = eyes[:, :, None, None, :2]
-    b = eyes[:, None, :, None, :2]
-    c = world.fire_pos[:, None, None, :, :2].astype(jnp.float32)
-    d = b - a
-    f = a - c
-    dd = jnp.maximum(jnp.sum(d * d, axis=-1), jnp.float32(1e-6))
+    d_xy = (eyes[:, None, :, :2] - eyes[:, :, None, :2]) if diff is None else diff[..., :2]  # [B, A_i, A_j, 2]
+    f_ak = eyes[:, :, None, :2] - world.fire_pos[:, None, :, :2].astype(jnp.float32)  # [B, A_i, K, 2]
+    ff_ak = jnp.sum(f_ak * f_ak, axis=-1)  # [B, A_i, K]
+    dd = jnp.maximum(jnp.sum(d_xy * d_xy, axis=-1), jnp.float32(1e-6))[..., None]  # [B, A_i, A_j, 1]
     r = jnp.float32(fire_radius)
     r_sq = r * r
-    half = jnp.sum(f * d, axis=-1) / dd
-    gap = half * half - (jnp.sum(f * f, axis=-1) - r_sq) / dd
+    half = jnp.einsum("bikd,bijd->bijk", f_ak, d_xy) / dd
+    gap = half * half - (ff_ak[:, :, None, :] - r_sq) / dd
     root = jnp.sqrt(jnp.maximum(gap, jnp.float32(0.0)))
     low = jnp.clip(-half - root, jnp.float32(0.0), jnp.float32(1.0))
     high = jnp.clip(-half + root, jnp.float32(0.0), jnp.float32(1.0))
@@ -682,8 +691,9 @@ def _fire_blocks_pairs(
     z_high = za + high * (zb - za)
     floor_z = world.fire_pos[:, None, None, :, 2].astype(jnp.float32)
     in_z = (jnp.maximum(z_low, z_high) >= floor_z) & (jnp.minimum(z_low, z_high) <= floor_z + jnp.float32(FLAME_HEIGHT))
-    inside_a = jnp.sum(f * f, axis=-1) < r_sq
-    inside_b = jnp.sum((b - c) * (b - c), axis=-1) < r_sq
+    inside_ak = ff_ak < r_sq
+    inside_a = inside_ak[:, :, None, :]
+    inside_b = inside_ak[:, None, :, :]
     active = world.fire_active & (world.fire_ttl > 0)
     return jnp.any(crosses & in_z & (~inside_a) & (~inside_b) & active[:, None, None, :], axis=-1)
 
@@ -1283,11 +1293,11 @@ def step_perception(  # noqa: PLR0917
         in_range = dist_sq <= (pair_range * pair_range)
     else:
         in_range = dist_sq <= jnp.float32(sight_range * sight_range)
-    in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg)
+    in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg, diff=diff, dist_sq=dist_sq)
 
     # Smoke and fire line-of-sight blocking, plus solid dynamic doors and opaque crates.
-    smoke_blocked = _smoke_blocks_pairs(eyes, world, smoke_radius, smoke_life)
-    fire_blocked = _fire_blocks_pairs(eyes, world, fire_radius)
+    smoke_blocked = _smoke_blocks_pairs(eyes, world, smoke_radius, smoke_life, diff=diff, dist_sq=dist_sq)
+    fire_blocked = _fire_blocks_pairs(eyes, world, fire_radius, diff=diff)
     solid_blocked = _dynamic_solid_blocks_pairs(eyes, world, tables)
 
     # Flash blind, deaf, and suppression timer decay.
