@@ -19,6 +19,7 @@ import pytest
 
 import mapgen.sim.core.adapters as adapters_mod
 import mapgen.sim.core.checkpoint as ckpt_mod
+import mapgen.sim.core.exams_eval as exams_eval_mod
 import mapgen.sim.core.exams_l0 as exams_l0_mod
 import mapgen.sim.core.hierarchy as hierarchy_mod
 import mapgen.sim.core.train_runner as runner_mod
@@ -1363,3 +1364,448 @@ def test_pad_map_specs_to_common_shape_unifies_multi_map_compile_signature() -> 
     _, out_p = step_pad(jax.random.PRNGKey(4), st_p, act, padded_small.tables)
     np.testing.assert_array_equal(np.asarray(jax.device_get(out_o.obs)), np.asarray(jax.device_get(out_p.obs)))
     np.testing.assert_array_equal(np.asarray(jax.device_get(out_o.reward)), np.asarray(jax.device_get(out_p.reward)))
+
+
+def test_train_l1_and_l2_dry_run_pfsp_self_play_and_counterattack_after_pass(tmp_path: Path) -> None:
+    """Dry-run plans expose PFSP self-play flags, counterattack schedules, and variable nav schedules."""
+    l0_ckpt = tmp_path / "l0" / "checkpoints" / "best"
+    l1_ckpt = tmp_path / "l1" / "checkpoints" / "best"
+    seed_opp_a = tmp_path / "opp_a"
+    seed_opp_b = tmp_path / "opp_b"
+
+    rc1, plan1, stderr1 = _run_cli(
+        "train_l1.py",
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l1_pfsp"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--passes",
+            "5",
+            "--nav-progress-schedule",
+            "0.002,0.001,0.0005,0.0002,0.0",
+            "--pfsp-self-play",
+            "--pfsp-scripted-weight",
+            "0.4",
+            "--pfsp-mode",
+            "variance",
+            "--pfsp-pool-size",
+            "6",
+            "--opponent-checkpoints",
+            f"{seed_opp_a},{seed_opp_b}",
+            "--counterattack-after-pass",
+            "1",
+            "--dry-run",
+        ],
+    )
+    assert rc1 == 0, stderr1
+    assert plan1["nav_progress_schedule"] == pytest.approx([0.002, 0.001, 0.0005, 0.0002, 0.0])
+    assert plan1["counterattack_disable_schedule"] == [True, False, False, False, False]
+    hp1 = plan1["hyperparams"]
+    assert hp1["pfsp_self_play"] is True
+    assert hp1["pfsp_scripted_weight"] == pytest.approx(0.4)
+    assert hp1["pfsp_mode"] == "variance"
+    assert hp1["pfsp_pool_size"] == 6
+    assert hp1["opponent_checkpoints"] == [str(seed_opp_a), str(seed_opp_b)]
+    assert hp1["counterattack_after_pass"] == 1
+
+    # Single-entry nav schedule clamps across all passes cleanly.
+    rc1_single, plan1_single, stderr1_single = _run_cli(
+        "train_l1.py",
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l1_single"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--passes",
+            "3",
+            "--nav-progress-schedule",
+            "0.0008",
+            "--dry-run",
+        ],
+    )
+    assert rc1_single == 0, stderr1_single
+    assert plan1_single["nav_progress_schedule"] == pytest.approx([0.0008, 0.0008, 0.0008])
+    assert plan1_single["counterattack_disable_schedule"] == [True, True, True]
+    assert plan1_single["hyperparams"]["pfsp_self_play"] is False
+
+    rc2, plan2, stderr2 = _run_cli(
+        "train_l2.py",
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--l1-checkpoint",
+            str(l1_ckpt),
+            "--maps-dir",
+            str(tmp_path / "maps"),
+            "--out-dir",
+            str(tmp_path / "run_l2_pfsp"),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--passes",
+            "4",
+            "--pfsp-self-play",
+            "--pfsp-scripted-weight",
+            "0.5",
+            "--opponent-checkpoints",
+            str(seed_opp_a),
+            "--counterattack-after-pass",
+            "2",
+            "--dry-run",
+        ],
+    )
+    assert rc2 == 0, stderr2
+    assert plan2["counterattack_disable_schedule"] == [True, True, False, False]
+    hp2 = plan2["hyperparams"]
+    assert hp2["pfsp_self_play"] is True
+    assert hp2["pfsp_scripted_weight"] == pytest.approx(0.5)
+    assert hp2["opponent_checkpoints"] == [str(seed_opp_a)]
+    assert hp2["counterattack_after_pass"] == 2
+
+
+def test_train_l1_run_training_wires_pfsp_pool_and_counterattack_after_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """train_l1.run_training toggles counterattacks per pass and updates the PFSP defender pool."""
+    train_l1 = _load_script_module("train_l1")
+
+    maps_dir = tmp_path / "maps"
+    maps_dir.mkdir()
+    (maps_dir / "ministry_coop.simmap.json").write_text("{}", encoding="utf-8")
+    (maps_dir / "heights_coop.simmap.json").write_text("{}", encoding="utf-8")
+    l0_ckpt = tmp_path / "l0_best"
+    l0_ckpt.mkdir()
+    (l0_ckpt / "meta.json").write_text(json.dumps({"level": "level0", "step": 1}), encoding="utf-8")
+
+    base_spec = runner_mod.default_training_map_spec(num_agents=8, num_rays=8)
+    out_dir = tmp_path / "run_l1"
+
+    recorded_train_calls: list[dict[str, Any]] = []
+    recorded_exam_ca: list[bool] = []
+    built_opponents: list[dict[str, Any]] = []
+    step_counter = {"step": 0}
+
+    def _stub_load_specs(paths: Any, **kwargs: Any) -> list[Any]:
+        ca = bool(kwargs.get("counterattack_disable", False))
+        return [
+            base_spec._replace(
+                map_name=Path(p).stem.replace(".simmap", ""),
+                rules=dataclasses.replace(base_spec.rules, counterattack_disable=ca),
+            )
+            for p in paths
+        ]
+
+    def _stub_build_pfsp_npc(opp_ckpt: Path, **kwargs: Any) -> Any:
+        sentinel = object()
+        built_opponents.append({"opp_ckpt": opp_ckpt, **kwargs, "sentinel": sentinel})
+        return sentinel
+
+    def _stub_train_l1(fit_specs: Any, run_dir: Path, cfg: Any, *, npc_policy: Any = None) -> Any:
+        step_counter["step"] += int(cfg.iterations)
+        latest = run_dir / "checkpoints" / "latest"
+        latest.mkdir(parents=True, exist_ok=True)
+        (latest / "meta.json").write_text(
+            json.dumps({"level": "level1", "step": step_counter["step"]}), encoding="utf-8"
+        )
+        recorded_train_calls.append(
+            {
+                "counterattack_disable": [bool(s.rules.counterattack_disable) for s in fit_specs],
+                "npc_policy": npc_policy,
+            }
+        )
+        return runner_mod.CoreTrainResult(
+            level="level1",
+            run_dir=run_dir,
+            steps_completed=step_counter["step"],
+            final_metrics={"mean_reward": 1.0},
+            run_info_path=run_dir / "run.json",
+            metrics_path=run_dir / "metrics.jsonl",
+            elapsed_seconds=0.1,
+            checkpoint_path=latest,
+        )
+
+    def _stub_team_exam(_ckpt: Path, exam_specs: Any, *, step: int, **_kw: Any) -> dict[str, Any]:
+        recorded_exam_ca.append(bool(exam_specs[0].rules.counterattack_disable))
+        return {
+            "checkpoint": f"snap_step_{step:06d}",
+            "stage": "level1-8v8",
+            "step": step,
+            "passed": True,
+            "scores": {"win_rate": 0.6, "mean_reward": 1.0},
+        }
+
+    monkeypatch.setattr(train_l1, "load_map_specs_with_rules", _stub_load_specs)
+    monkeypatch.setattr(train_l1, "evaluate_cached_team_exam", _stub_team_exam)
+    monkeypatch.setattr(runner_mod, "train_level1_core", _stub_train_l1)
+    monkeypatch.setattr(runner_mod, "build_pfsp_defender_npc_policy_from_checkpoint", _stub_build_pfsp_npc)
+
+    parser = train_l1.build_parser()
+    args = parser.parse_args(
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--maps-dir",
+            str(maps_dir),
+            "--out-dir",
+            str(out_dir),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--fit-maps",
+            "ministry_coop",
+            "--exam-maps",
+            "heights_coop",
+            "--passes",
+            "3",
+            "--iterations-per-pass",
+            "10",
+            "--no-include-l2-order",
+            "--no-export-replays",
+            "--pfsp-self-play",
+            "--pfsp-scripted-weight",
+            "0.5",
+            "--counterattack-after-pass",
+            "1",
+        ]
+    )
+    summary = train_l1.run_training(args)
+
+    # Pass 1 has counterattacks disabled; Passes 2 and 3 have counterattacks enabled.
+    assert [c["counterattack_disable"] for c in recorded_train_calls] == [[True], [False], [False]]
+    assert recorded_exam_ca == [True, False, False]
+
+    # Pass 1 has empty pool -> default scripted defender (npc_policy=None).
+    # Passes 2 & 3 select saved snapshots from the PFSP pool and pass the built npc_policy.
+    assert recorded_train_calls[0]["npc_policy"] is None
+    assert len(built_opponents) == 2
+    assert recorded_train_calls[1]["npc_policy"] is built_opponents[0]["sentinel"]
+    assert recorded_train_calls[2]["npc_policy"] is built_opponents[1]["sentinel"]
+    assert built_opponents[0]["scripted_weight"] == pytest.approx(0.5)
+    assert built_opponents[0]["default_l0_checkpoint"] == l0_ckpt.resolve()
+    assert [p["pfsp_pool_size"] for p in summary["passes"]] == [1, 2, 3]
+    assert summary["passes"][0]["pfsp_opponent"] is None
+    assert summary["passes"][1]["pfsp_opponent"] is not None
+    assert [p["counterattack_disable"] for p in summary["passes"]] == [True, False, False]
+
+
+def _make_dummy_ckpt(path: Path, level: str, step: int = 1) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "meta.json").write_text(json.dumps({"level": level, "step": step}), encoding="utf-8")
+    return path
+
+
+def test_train_l2_run_training_wires_pfsp_pool_and_counterattack_after_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """train_l2.run_training toggles counterattacks per pass and updates the PFSP defender pool."""
+    train_l2 = _load_script_module("train_l2")
+    maps_dir = tmp_path / "maps"
+    maps_dir.mkdir()
+    for name in ("ministry_coop", "heights_coop"):
+        (maps_dir / f"{name}.simmap.json").write_text("{}", encoding="utf-8")
+    l0_ckpt = _make_dummy_ckpt(tmp_path / "l0_best", "level0")
+    l1_ckpt = _make_dummy_ckpt(tmp_path / "l1_best", "level1")
+    seed_opp = _make_dummy_ckpt(tmp_path / "seed_opp", "level1", step=5)
+
+    base_spec = runner_mod.default_training_map_spec(num_agents=8, num_rays=8)
+    out_dir = tmp_path / "run_l2"
+    recorded_train_calls: list[dict[str, Any]] = []
+    built_opponents: list[dict[str, Any]] = []
+    step_counter = {"step": 0}
+
+    def _stub_load_specs(paths: Any, **kwargs: Any) -> list[Any]:
+        ca = bool(kwargs.get("counterattack_disable", False))
+        return [
+            base_spec._replace(
+                map_name=Path(p).stem.replace(".simmap", ""),
+                rules=dataclasses.replace(base_spec.rules, counterattack_disable=ca),
+            )
+            for p in paths
+        ]
+
+    def _stub_build_pfsp_npc(opp_ckpt: Path, **kwargs: Any) -> Any:
+        sentinel = object()
+        built_opponents.append({"opp_ckpt": opp_ckpt, **kwargs, "sentinel": sentinel})
+        return sentinel
+
+    def _stub_train_l2(fit_specs: Any, run_dir: Path, cfg: Any, *, npc_policy: Any = None) -> Any:
+        step_counter["step"] += int(cfg.iterations)
+        latest = _make_dummy_ckpt(run_dir / "checkpoints" / "latest", "level2", step_counter["step"])
+        recorded_train_calls.append(
+            {
+                "counterattack_disable": [bool(s.rules.counterattack_disable) for s in fit_specs],
+                "npc_policy": npc_policy,
+            }
+        )
+        return runner_mod.CoreTrainResult(
+            level="level2",
+            run_dir=run_dir,
+            steps_completed=step_counter["step"],
+            final_metrics={"mean_reward": 1.0},
+            run_info_path=run_dir / "run.json",
+            metrics_path=run_dir / "metrics.jsonl",
+            elapsed_seconds=0.1,
+            checkpoint_path=latest,
+        )
+
+    sample_metrics = CoreExamMetrics(
+        win_rate=0.5,
+        mean_reward=1.0,
+        kills_per_episode=2.0,
+        deaths_per_episode=1.0,
+        lives_ratio=0.6,
+        objectives_per_round=1.0,
+        damage_dealt_per_episode=150.0,
+        episodes=4,
+    )
+    common = _load_script_module("_common")
+    bundle = common.BaselineMetricsBundle(scripted=sample_metrics, random=sample_metrics, idle=sample_metrics)
+
+    monkeypatch.setattr(train_l2, "load_map_specs_with_rules", _stub_load_specs)
+    monkeypatch.setattr(exams_eval_mod, "evaluate_level2_commander_exam", lambda *_a, **_kw: sample_metrics)
+    monkeypatch.setattr(train_l2.ExamBaselineCache, "get_or_compute_team_baselines", lambda *_a, **_kw: bundle)
+    monkeypatch.setattr(runner_mod, "train_level2_core", _stub_train_l2)
+    monkeypatch.setattr(runner_mod, "build_pfsp_defender_npc_policy_from_checkpoint", _stub_build_pfsp_npc)
+
+    args = train_l2.build_parser().parse_args(
+        [
+            "--l0-checkpoint",
+            str(l0_ckpt),
+            "--l1-checkpoint",
+            str(l1_ckpt),
+            "--maps-dir",
+            str(maps_dir),
+            "--out-dir",
+            str(out_dir),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--fit-maps",
+            "ministry_coop",
+            "--exam-maps",
+            "heights_coop",
+            "--passes",
+            "2",
+            "--iterations-per-pass",
+            "10",
+            "--no-export-replays",
+            "--pfsp-self-play",
+            "--pfsp-scripted-weight",
+            "0.5",
+            "--opponent-checkpoints",
+            str(seed_opp),
+            "--counterattack-after-pass",
+            "1",
+        ]
+    )
+    summary = train_l2.run_training(args)
+
+    assert [c["counterattack_disable"] for c in recorded_train_calls] == [[True], [False]]
+    assert len(built_opponents) == 2
+    assert built_opponents[0]["opp_ckpt"] == seed_opp.resolve()
+    assert built_opponents[0]["default_l1_checkpoint"] == l1_ckpt.resolve()
+    assert built_opponents[0]["default_l0_checkpoint"] == l0_ckpt.resolve()
+    assert recorded_train_calls[0]["npc_policy"] is built_opponents[0]["sentinel"]
+    assert recorded_train_calls[1]["npc_policy"] is built_opponents[1]["sentinel"]
+    assert [p["pfsp_pool_size"] for p in summary["passes"]] == [2, 3]
+    assert [p["counterattack_disable"] for p in summary["passes"]] == [True, False]
+
+
+def test_pfsp_defender_npc_policy_mixes_l1_and_scripted_branchlessly(tmp_path: Path) -> None:
+    """make_pfsp_defender_npc_policy evaluates L1+L0 hearing/utility defenders and mixes with scripted lanes."""
+    map_spec = runner_mod.default_training_map_spec(num_agents=4, num_rays=8)
+    l0_dir = tmp_path / "l0_run"
+    l0_res = runner_mod.train_level0_core(
+        map_spec,
+        l0_dir,
+        runner_mod.CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=1,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            include_l1_directive=True,
+            checkpoint_every=0,
+            seed=1,
+        ),
+    )
+    assert l0_res.checkpoint_path is not None
+
+    l1_dir = tmp_path / "l1_run"
+    l1_res = runner_mod.train_level1_core(
+        map_spec,
+        l1_dir,
+        runner_mod.CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=1,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            lower_checkpoint=l0_res.checkpoint_path,
+            include_l2_order=True,
+            control_full_team=True,
+            checkpoint_every=0,
+            seed=2,
+        ),
+    )
+    assert l1_res.checkpoint_path is not None
+
+    # Build a 50/50 scripted + PFSP L1+L0 defender NPC policy and run a real L1 step against it.
+    pfsp_npc = runner_mod.build_pfsp_defender_npc_policy_from_checkpoint(
+        l1_res.checkpoint_path,
+        default_l0_checkpoint=l0_res.checkpoint_path,
+        scripted_weight=0.5,
+        max_ticks=64,
+    )
+    pfsp_l1_run = runner_mod.train_level1_core(
+        map_spec,
+        tmp_path / "l1_vs_pfsp",
+        runner_mod.CoreTrainConfig(
+            iterations=1,
+            batch_size=4,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=1,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            lower_checkpoint=l0_res.checkpoint_path,
+            include_l2_order=True,
+            control_full_team=True,
+            checkpoint_every=0,
+            seed=3,
+        ),
+        npc_policy=pfsp_npc,
+    )
+    assert pfsp_l1_run.steps_completed == 1
+
+    # Also verify PfspDefenderPool selection, EMA win-rate update, and ring-buffer eviction.
+    pool = runner_mod.PfspDefenderPool.create([l0_res.checkpoint_path], pool_size=2, mode="hard", scripted_weight=0.5)
+    assert len(pool) == 1
+    idx0, path0 = pool.select_opponent(jax.random.key(0))
+    assert idx0 == 0
+    assert path0 == l0_res.checkpoint_path.resolve()
+    updated = pool.update_win_rate(0, 1.0)
+    assert updated > 0.5
+    pool.add_checkpoint(l1_res.checkpoint_path)
+    assert len(pool) == 2
+    # Adding a 3rd checkpoint evicts slot 0 and keeps pool_size=2.
+    extra = tmp_path / "extra_ckpt"
+    extra.mkdir()
+    pool.add_checkpoint(extra)
+    assert len(pool) == 2
+    assert pool.entries[0] == extra.resolve()

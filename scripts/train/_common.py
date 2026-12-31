@@ -98,6 +98,43 @@ def parse_csv_names(raw: str | None, default: Sequence[str]) -> tuple[str, ...]:
     return parsed
 
 
+def parse_csv_paths(raw: str | None) -> tuple[Path, ...]:
+    """Parse an optional comma-separated list of filesystem paths."""
+    if raw is None or not raw.strip():
+        return ()
+    return tuple(Path(part.strip()) for part in raw.split(",") if part.strip())
+
+
+def counterattack_disable_for_pass(
+    *,
+    pass_index: int,
+    counterattack_disable: bool,
+    counterattack_after_pass: int,
+) -> bool:
+    """Resolve ``counterattack_disable`` for 0-based ``pass_index``.
+
+    When ``counterattack_after_pass == 0``, preserves ``counterattack_disable`` across all passes.
+    When ``counterattack_after_pass > 0``, disables counterattacks for the first
+    ``counterattack_after_pass`` passes (1-based) and enables them on all subsequent passes.
+    """
+    if counterattack_after_pass < 0:
+        raise ValueError(f"--counterattack-after-pass must be >= 0, got {counterattack_after_pass}")
+    if counterattack_after_pass == 0:
+        return bool(counterattack_disable)
+    return (pass_index + 1) <= counterattack_after_pass
+
+
+def with_counterattack_disable(map_specs: Sequence[MapSpec], counterattack_disable: bool) -> list[MapSpec]:
+    """Return ``map_specs`` with ``rules.counterattack_disable`` set to ``counterattack_disable``."""
+    flag = bool(counterattack_disable)
+    return [
+        spec._replace(rules=dataclasses.replace(spec.rules, counterattack_disable=flag))
+        if bool(spec.rules.counterattack_disable) != flag
+        else spec
+        for spec in map_specs
+    ]
+
+
 def parse_float_schedule(raw: str, *, name: str = "schedule") -> tuple[float, ...]:
     """Parse a non-empty comma-separated schedule of finite non-negative floats."""
     parts = [part.strip() for part in raw.split(",") if part.strip()]
@@ -1221,4 +1258,54 @@ def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         default=False,
         help="Print the resolved JSON execution plan and exit without importing JAX or training.",
+    )
+
+
+def add_pfsp_self_play_cli_args(parser: argparse.ArgumentParser) -> None:
+    """Register opt-in PFSP self-play defender and counterattack-ramp CLI flags for L1/L2 scripts."""
+    parser.add_argument(
+        "--pfsp-self-play",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Maintain a PFSP pool of past saved checkpoints (plus optional --opponent-checkpoints) "
+            "and mix them with the calibrated scripted defender on defending lanes (default: False)."
+        ),
+    )
+    parser.add_argument(
+        "--pfsp-scripted-weight",
+        type=float,
+        default=0.5,
+        help=(
+            "Fraction of defending lanes driven by the calibrated scripted defender when "
+            "--pfsp-self-play is enabled; remaining lanes use the PFSP checkpoint (default: 0.5)."
+        ),
+    )
+    parser.add_argument(
+        "--pfsp-mode",
+        type=str,
+        choices=("hard", "variance", "uniform"),
+        default="hard",
+        help="PFSP opponent sampling mode over pool win rates (default: hard).",
+    )
+    parser.add_argument(
+        "--pfsp-pool-size",
+        type=int,
+        default=8,
+        help="Maximum number of past checkpoints retained in the PFSP defender pool (default: 8).",
+    )
+    parser.add_argument(
+        "--opponent-checkpoints",
+        type=str,
+        default=None,
+        help="Optional comma-separated seed checkpoint directories for the PFSP defender pool.",
+    )
+    parser.add_argument(
+        "--counterattack-after-pass",
+        type=int,
+        default=0,
+        help=(
+            "Enable counterattacks starting after this many 1-based passes "
+            "(0 = use --counterattack-disable for every pass; 1 = disable in Pass 1, enable in Pass 2+)."
+        ),
     )
