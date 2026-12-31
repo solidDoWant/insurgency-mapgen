@@ -42,6 +42,7 @@ from mapgen.sim.core.step import (
     sim_reset,
     slice_l0_obs,
 )
+from mapgen.sim.core.step_obs import L1_C4_ACTIVE_OBS_DIM, ORDNANCE_STOCK_OBS_DIM
 from mapgen.sim.core.train_runner import (
     CoreLevel,
     CoreTrainConfig,
@@ -52,6 +53,8 @@ from mapgen.sim.env_contract import ArraySpec, EnvSpec
 from mapgen.sim.policy import BodyState, ObjectiveState, Observation
 from mapgen.sim.rl_trainer_core import TrainerConfig, init_train_state
 from tests.sim.test_core_players import _corridor_simmap
+
+L1_ONLY_TAIL_DIM = ORDNANCE_STOCK_OBS_DIM + L1_C4_ACTIVE_OBS_DIM + MACRO_OBS_DIM
 
 
 def _make_dummy_policy(
@@ -148,14 +151,14 @@ def test_slice_l0_obs_physically_drops_trailing_macro_channels() -> None:
 
     full_obs = build_obs(rich_state, spec.config, max_ticks=300, tables=tables)
     assert full_obs.shape[-1] == obs_dim(spec.config.caps)
-    assert obs_dim(spec.config.caps) - l0_obs_dim(spec.config.caps) == MACRO_OBS_DIM
+    assert obs_dim(spec.config.caps) - l0_obs_dim(spec.config.caps) == L1_ONLY_TAIL_DIM
 
     # Verify trailing macro block is populated while flashlight channels stay in the L0 prefix.
     macro_block = np.asarray(full_obs[..., -MACRO_OBS_DIM:])
     assert np.any(macro_block != 0.0)
     l0_obs = slice_l0_obs(full_obs, spec.config.caps)
     assert l0_obs.shape == (*full_obs.shape[:-1], l0_obs_dim(spec.config.caps))
-    np.testing.assert_array_equal(np.asarray(l0_obs), np.asarray(full_obs[..., :-MACRO_OBS_DIM]))
+    np.testing.assert_array_equal(np.asarray(l0_obs), np.asarray(full_obs[..., :-L1_ONLY_TAIL_DIM]))
     # Siderail channels (28=has_light, 29=has_laser, 30=siderail_on) remain intact in L0 obs.
     np.testing.assert_allclose(np.asarray(l0_obs[:, 0, 28]), 1.0, atol=1e-6)
     np.testing.assert_allclose(np.asarray(l0_obs[:, 0, 29]), 0.0, atol=1e-6)
@@ -167,7 +170,7 @@ def test_l0_envs_emit_compact_obs_and_l1_l2_keep_macro_channels() -> None:
     spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
     l0_w = l0_obs_dim(spec.config.caps)
     full_w = obs_dim(spec.config.caps)
-    assert full_w - l0_w == MACRO_OBS_DIM
+    assert full_w - l0_w == L1_ONLY_TAIL_DIM
 
     for include_dir in (False, True):
         env_spec, reset_fn, step_fn = make_level0_env_from_map_spec(
@@ -288,7 +291,7 @@ def test_live_core_policy_and_players_use_compact_l0_and_full_l1(tmp_path: Path)
 
     assert l1_vec.shape == (1, full_w)
     assert l0_vec.shape == (1, l0_w)
-    np.testing.assert_array_equal(l0_vec, l1_vec[:, :-MACRO_OBS_DIM])
+    np.testing.assert_array_equal(l0_vec, l1_vec[:, :-L1_ONLY_TAIL_DIM])
     assert bool(np.any(l1_vec[:, -MACRO_OBS_DIM:] != 0.0))
 
     # CorePlayers.act_lower works seamlessly with compact L0 + 8-dim L1 directive.

@@ -778,13 +778,13 @@ def test_incendiary_impact_detonation_and_fuse_fallback() -> None:
     assert bool(out_air.world.ordnance_active[0, 0]) is True
     assert bool(out_air.world.fire_active[0, 0]) is False
 
-    # With incendiary_impact_detonate=False (AN-M14): bounces off floor without detonating while 1.8s fuse > 0.
+    # With incendiary_impact_detonate=False (AN-M14): bounces without detonating (14-tick overhand fuse -> 13).
     et_fuse = default_explosives_tables()._replace(incendiary_impact_detonate=False)
     tables_fuse = _make_tables(et_fuse, config.caps)
     out_fuse = step_explosives(key, agents, state.perception, state.world, act, tables_fuse, config)
     assert bool(out_fuse.world.ordnance_active[0, 0]) is True
     assert bool(out_fuse.world.fire_active[0, 0]) is False
-    assert int(out_fuse.world.ordnance_fuse[0, 0]) == 17
+    assert int(out_fuse.world.ordnance_fuse[0, 0]) == 13
 
 
 def test_rocket_angular_dispersion_and_deterministic_zero_spread() -> None:
@@ -1487,3 +1487,58 @@ def test_underhand_and_molotov_earliest_release_ticks_and_fire_blocked_during_eq
         assert int(sim_s.agents.cooking_kind[0, 0]) == ORD_FRAG
         assert int(sim_s.agents.cooking_hold_ticks[0, 0]) == t + 1 - 12
         assert int(sim_s.agents.weapon.ammo_in_clip[0, 0]) == 30
+
+
+def test_immediate_overhand_fuse_matches_earliest_release_while_underhand_and_molotov_keep_full() -> None:
+    """Immediate overhand frag/smoke/flash/AN-M14 spawn with -4 ticks (36/31/14/14); underhand & Molotov stay full."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()._replace(incendiary_impact_detonate=False)
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(604)
+
+    agents = state.agents._replace(
+        alive=jnp.ones((1, 4), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 4), dtype=jnp.bool_),
+        team=jnp.full((1, 4), TEAM_SECURITY, dtype=jnp.int8),
+        frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+        ordnance_stock=jnp.full((1, 4, NUM_ORD_KINDS), 2, dtype=jnp.int16),
+    )
+    # 1. Immediate overhand Security throws: spawn fuse 36/31/14/14 -> after spawn tick decrement: 35/30/13/13.
+    imm_over = idle_sim_action(1, 4).ordnance._replace(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_SMOKE, ORD_FLASH, ORD_INCENDIARY]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, :, 0].set(500.0),
+    )
+    out_over = step_explosives(key, agents, state.perception, state.world, imm_over, tables, config)
+    active_o = np.asarray(out_over.world.ordnance_active[0])
+    fuses_o = dict(
+        zip(
+            np.asarray(out_over.world.ordnance_kind[0])[active_o].tolist(),
+            np.asarray(out_over.world.ordnance_fuse[0])[active_o].tolist(),
+            strict=True,
+        )
+    )
+    assert fuses_o == {ORD_FRAG: 35, ORD_SMOKE: 30, ORD_FLASH: 13, ORD_INCENDIARY: 13}
+
+    # 2. Immediate underhand throws keep full fuse (40/35/18 -> 39/34/17 after spawn tick).
+    imm_under = imm_over._replace(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_SMOKE, ORD_FLASH, ORD_NONE]], dtype=jnp.int8),
+        throw_underhand=jnp.ones((1, 4), dtype=jnp.bool_),
+    )
+    out_under = step_explosives(key, agents, state.perception, state.world, imm_under, tables, config)
+    active_u = np.asarray(out_under.world.ordnance_active[0])
+    fuses_u = dict(
+        zip(
+            np.asarray(out_under.world.ordnance_kind[0])[active_u].tolist(),
+            np.asarray(out_under.world.ordnance_fuse[0])[active_u].tolist(),
+            strict=True,
+        )
+    )
+    assert fuses_u == {ORD_FRAG: 39, ORD_SMOKE: 34, ORD_FLASH: 17}
+
+    # 3. Immediate overhand Insurgent Molotov keeps full fuse (18 -> 17 after spawn tick).
+    agents_ins = agents._replace(team=jnp.full((1, 4), TEAM_INSURGENT, dtype=jnp.int8))
+    imm_mol = imm_over._replace(
+        throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8)
+    )
+    out_mol = step_explosives(key, agents_ins, state.perception, state.world, imm_mol, tables, config)
+    assert int(out_mol.world.ordnance_fuse[0, 0]) == 17

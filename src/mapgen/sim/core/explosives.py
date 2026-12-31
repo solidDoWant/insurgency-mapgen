@@ -796,6 +796,18 @@ def _resolve_cook_and_throw_state(
     spawn_kind_per_agent = jnp.where(was_cooking, agents.cooking_kind, action.throw_kind).astype(jnp.int8)
     default_fuse = et.fuse_ticks[jnp.clip(spawn_kind_per_agent.astype(jnp.int32), 0, fuse_max_idx)].astype(jnp.int16)
     eff_underhand = jnp.where(was_cooking, agents.cooking_underhand, req_underhand)
+    # Immediate overhand cookable throws (not Molotov/underhand) match earliest overhand release (0.4 s cooked).
+    imm_default_fuse = jnp.where(
+        is_cookable_ordnance_kind(spawn_kind_per_agent)
+        & (~eff_underhand)
+        & (~((spawn_kind_per_agent == jnp.int8(ORD_INCENDIARY)) & (agents.team == jnp.int8(TEAM_INSURGENT)))),
+        jnp.maximum(
+            default_fuse
+            - jnp.int16(max(0, round((OVERHAND_EARLIEST_RELEASE_SECONDS - COOK_FUSE_START_SECONDS) / float(dt)))),
+            jnp.int16(1),
+        ),
+        default_fuse,
+    ).astype(jnp.int16)
 
     if action.hold_cook is None:
         release_cook, want_immediate = alive_now & was_cooking, alive_now & (~was_cooking) & req_valid
@@ -804,7 +816,7 @@ def _resolve_cook_and_throw_state(
             jnp.zeros_like(alive_now, dtype=jnp.bool_),
             drop_on_death,
         )
-        spawn_fuse_per_agent = jnp.where(was_cooking, cur_rem_fuse, default_fuse).astype(jnp.int16)
+        spawn_fuse_per_agent = jnp.where(was_cooking, cur_rem_fuse, imm_default_fuse).astype(jnp.int16)
         new_cooking_kind = jnp.where(was_cooking, jnp.int8(ORD_NONE), agents.cooking_kind).astype(jnp.int8)
         new_cooking_hold = jnp.where(was_cooking, jnp.int16(0), agents.cooking_hold_ticks).astype(jnp.int16)
         new_cooking_underhand = jnp.where(was_cooking, jnp.bool_(False), agents.cooking_underhand)
@@ -820,13 +832,13 @@ def _resolve_cook_and_throw_state(
         detonate_in_hand = alive_now & was_cooking & can_cook_in_hand & (next_rem_fuse <= jnp.int16(0))
         release_cook = alive_now & was_cooking & (~detonate_in_hand) & (~hold) & can_release_now
         still_cooking = alive_now & was_cooking & (~detonate_in_hand) & (~release_cook)
-        want_immediate = alive_now & (~was_cooking) & hold & (~req_cookable) & req_valid
+        want_immediate = alive_now & (~was_cooking) & (is_imm_slot | hold) & (~req_cookable) & req_valid
         want_throw = want_immediate | release_cook | detonate_in_hand | drop_on_death
         drop_zero_vel = detonate_in_hand | drop_on_death
         spawn_fuse_per_agent = jnp.where(
             detonate_in_hand,
             jnp.int16(0),
-            jnp.where(release_cook, next_rem_fuse, jnp.where(drop_on_death, cur_rem_fuse, default_fuse)),
+            jnp.where(release_cook, next_rem_fuse, jnp.where(drop_on_death, cur_rem_fuse, imm_default_fuse)),
         ).astype(jnp.int16)
         new_cooking_kind = jnp.where(
             start_cook,
