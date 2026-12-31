@@ -886,7 +886,7 @@ def _iter_run_fields(
     with contextlib.ExitStack() as stack:
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=max_workers)) if need_pool else None
         for box_key, box_items in by_box.items():
-            box_hits = hullfield.tile_hits(triangles, np.array(box_key))
+            box_hits = hullfield.with_thin_walls(triangles, hullfield.tile_hits(triangles, np.array(box_key)))
             built: list[_Tile] = []
             if pool is not None and len(box_items) > 1:
                 for start in range(0, len(box_items), max_workers):
