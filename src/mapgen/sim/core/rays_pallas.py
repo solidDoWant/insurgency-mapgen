@@ -46,6 +46,73 @@ LONG_LINE_EPS: Final = 0.05
 SDF_OVER_RELAX: Final = 1.6
 MIN_PALLAS_RAYS: Final = 16
 
+# Fixed-point int16 packing for multi-floor ray-ring grids: 0.25u uniform resolution across
+# [-8191.75, +8191.75] units with -32768 (0x8000) as NaN / invalid-layer sentinel.
+# Each int32 stores (free_i16 << 16) | uint16(floor_i16), so all L_pad=4 layers fit in 16 bytes.
+HULL_RAY_PACKED_SCALE: Final[float] = 0.25
+HULL_RAY_PACKED_INV_SCALE: Final[float] = 4.0
+HULL_RAY_PACKED_MAX_ABS: Final[float] = 8191.75
+HULL_RAY_PACKED_NAN_I16: Final[int] = -32768
+HULL_RAY_PACKED_NAN: Final[int] = -2147450880  # int32((0x8000 << 16) | 0x8000)
+
+
+def pack_hull_ray_grid(
+    floor_grid: Any,
+    free_grid: Any | None = None,
+) -> np.ndarray[Any, np.dtype[np.int32]] | None:
+    """Pack 3D ``(L, W, H)`` floor and optional free grids into coalesced ``int32[W, H, L_pad]``.
+
+    Each ``int32`` packs ``(floor_i16, free_i16)`` at ``0.25u`` fixed-point resolution
+    (``[-8191.75, +8191.75]`` units, ``-32768`` = ``NaN``/invalid) with the layer axis
+    padded to the next power of two so Triton loads all layers for a cell in ONE coalesced
+    vectorized load. Returns ``None`` when ``floor_grid`` is not a 3D floating-point array
+    or any finite floor height exceeds ``±8191.75`` units.
+    """
+    floor_np = np.asarray(floor_grid)
+    if floor_np.ndim != 3 or not np.issubdtype(floor_np.dtype, np.floating):
+        return None
+    num_layers, width, height = int(floor_np.shape[0]), int(floor_np.shape[1]), int(floor_np.shape[2])
+    if num_layers <= 0 or width <= 0 or height <= 0:
+        return None
+
+    floor_f32 = floor_np.astype(np.float32, copy=False)
+    floor_finite = np.isfinite(floor_f32)
+    if bool(np.any(floor_finite)) and float(np.max(np.abs(floor_f32[floor_finite]))) > HULL_RAY_PACKED_MAX_ABS:
+        return None
+
+    floor_whl = np.transpose(floor_f32, (1, 2, 0))
+    floor_fin_whl = np.transpose(floor_finite, (1, 2, 0))
+    floor_safe = np.where(floor_fin_whl, floor_whl, np.float32(0.0))
+    floor_q = np.where(
+        floor_fin_whl,
+        np.clip(np.rint(floor_safe * np.float32(HULL_RAY_PACKED_INV_SCALE)), -32767.0, 32767.0),
+        float(HULL_RAY_PACKED_NAN_I16),
+    ).astype(np.int16)
+
+    if free_grid is not None:
+        free_np = np.asarray(free_grid)
+        if free_np.ndim != 3 or tuple(int(d) for d in free_np.shape) != (num_layers, width, height):
+            return None
+        free_f32 = free_np.astype(np.float32, copy=False)
+        free_whl = np.transpose(free_f32, (1, 2, 0))
+        free_fin_whl = np.isfinite(free_whl)
+        free_safe = np.where(free_fin_whl, free_whl, np.float32(0.0))
+        free_q = np.where(
+            free_fin_whl,
+            np.clip(np.rint(free_safe * np.float32(HULL_RAY_PACKED_INV_SCALE)), -32767.0, 32767.0),
+            float(HULL_RAY_PACKED_NAN_I16),
+        ).astype(np.int16)
+    else:
+        free_q = np.full((width, height, num_layers), HULL_RAY_PACKED_NAN_I16, dtype=np.int16)
+
+    packed_valid = (free_q.astype(np.int32) << np.int32(16)) | floor_q.view(np.uint16).astype(np.int32)
+    packed_layers = 1 << (num_layers - 1).bit_length()
+    if packed_layers == num_layers:
+        return np.ascontiguousarray(packed_valid, dtype=np.int32)
+    out = np.full((width, height, packed_layers), HULL_RAY_PACKED_NAN, dtype=np.int32)
+    out[:, :, :num_layers] = packed_valid
+    return out
+
 
 @dataclass(frozen=True, slots=True)
 class _TraceCfg:
@@ -74,6 +141,7 @@ class _MultifloorTraceCfg:
     num_layers: int
     has_free: bool
     has_alive_mask: bool
+    use_packed: bool
     grid_shape: tuple[int, int]
     cell_size: float
     max_range: float
@@ -425,6 +493,110 @@ def _cell_reachable_3d_fused_vec(
     return stand_any, out_stand_sup, crouch_any, out_crouch_sup
 
 
+def _cell_reachable_3d_packed_vec(
+    packed_ref: Any,
+    ix: jax.Array,
+    iy: jax.Array,
+    *,
+    active_mask: jax.Array,
+    stand_z: jax.Array,
+    crouch_z: jax.Array,
+    stand_h: jax.Array,
+    crouch_h: jax.Array,
+    cfg: _MultifloorTraceCfg,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return ``(stand_ok, stand_sup, crouch_ok, crouch_sup)`` via ONE coalesced packed ``int32`` load."""
+    width, height = cfg.grid_shape
+    inside = (ix >= 0) & (ix < width) & (iy >= 0) & (iy < height)
+    load_mask = active_mask & inside
+    cx = jnp.clip(ix, 0, width - 1)
+    cy = jnp.clip(iy, 0, height - 1)
+    cell_idx = cx * jnp.int32(height) + cy
+    layer_idx = jnp.arange(0, cfg.num_layers, dtype=jnp.int32)
+    mask_2d = jnp.broadcast_to(load_mask[:, None], (cfg.num_rays, cfg.num_layers))
+    raw = pltriton.load(
+        packed_ref.at[cell_idx[:, None], layer_idx[None, :]],
+        mask=mask_2d,
+        other=jnp.int32(HULL_RAY_PACKED_NAN),
+    )
+
+    shift16 = jnp.int32(16)
+    nan_i32 = jnp.int32(HULL_RAY_PACKED_NAN_I16)
+    scale = jnp.float32(HULL_RAY_PACKED_SCALE)
+    neg_inf = jnp.float32(-1e30)
+    neg_inf_thresh = jnp.float32(-1e20)
+    step_h = jnp.float32(STEP_HEIGHT)
+
+    floor_codes = jnp.right_shift(jnp.left_shift(raw, shift16), shift16)
+    f_finite = mask_2d & (floor_codes != nan_i32)
+    f_l = floor_codes.astype(jnp.float32) * scale
+    stand_lim = (stand_z + step_h)[:, None]
+    s_ok_l = f_finite & (f_l <= stand_lim)
+
+    if cfg.has_free:
+        free_codes = jnp.right_shift(raw, shift16)
+        free_finite = free_codes != nan_i32
+        free_l = free_codes.astype(jnp.float32) * scale
+        ceil_l = f_l + free_l
+        s_ok_l = s_ok_l & free_finite & (ceil_l >= (jnp.maximum(stand_z[:, None], f_l) + stand_h))
+        crouch_lim = (crouch_z + step_h)[:, None]
+        c_ok_l = (
+            f_finite & (f_l <= crouch_lim) & free_finite & (ceil_l >= (jnp.maximum(crouch_z[:, None], f_l) + crouch_h))
+        )
+        crouch_sup = jnp.max(jnp.where(c_ok_l, f_l, neg_inf), axis=1)
+        crouch_any = crouch_sup > neg_inf_thresh
+        out_crouch_sup = jnp.where(crouch_any, crouch_sup, crouch_z)
+        stand_sup = jnp.max(jnp.where(s_ok_l, f_l, neg_inf), axis=1)
+        stand_any = stand_sup > neg_inf_thresh
+        out_stand_sup = jnp.where(stand_any, stand_sup, stand_z)
+        return stand_any, out_stand_sup, crouch_any, out_crouch_sup
+
+    stand_sup = jnp.max(jnp.where(s_ok_l, f_l, neg_inf), axis=1)
+    stand_any = stand_sup > neg_inf_thresh
+    out_stand_sup = jnp.where(stand_any, stand_sup, stand_z)
+    return stand_any, out_stand_sup, stand_any, out_stand_sup
+
+
+def _eval_multifloor_cell_vec(
+    floor_ref: Any,
+    free_ref: Any | None,
+    ix: jax.Array,
+    iy: jax.Array,
+    *,
+    active_mask: jax.Array,
+    stand_z: jax.Array,
+    crouch_z: jax.Array,
+    stand_h: jax.Array,
+    crouch_h: jax.Array,
+    cfg: _MultifloorTraceCfg,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Dispatch cell reachability evaluation to packed or unpacked multi-floor loader."""
+    if cfg.use_packed:
+        return _cell_reachable_3d_packed_vec(
+            floor_ref,
+            ix,
+            iy,
+            active_mask=active_mask,
+            stand_z=stand_z,
+            crouch_z=crouch_z,
+            stand_h=stand_h,
+            crouch_h=crouch_h,
+            cfg=cfg,
+        )
+    return _cell_reachable_3d_fused_vec(
+        floor_ref,
+        free_ref,
+        ix,
+        iy,
+        active_mask=active_mask,
+        stand_z=stand_z,
+        crouch_z=crouch_z,
+        stand_h=stand_h,
+        crouch_h=crouch_h,
+        cfg=cfg,
+    )
+
+
 def _init_dda_rays_vec(
     origin_xy: tuple[jax.Array, jax.Array],
     dir_xy: tuple[jax.Array, jax.Array],
@@ -488,7 +660,7 @@ def _trace_multifloor_dda_stand_only_vec(
         ny_i = jnp.where(s_can_step & (~go_x), iy + step_y, iy)
         ntmx = jnp.where(s_can_step & go_x, tmx + t_delta_x, tmx)
         ntmy = jnp.where(s_can_step & (~go_x), tmy + t_delta_y, tmy)
-        s_ok, s_sup, _c_ok, _c_sup = _cell_reachable_3d_fused_vec(
+        s_ok, s_sup, _c_ok, _c_sup = _eval_multifloor_cell_vec(
             floor_ref,
             None,
             nx_i,
@@ -530,7 +702,7 @@ def _trace_multifloor_dda_fused_vec(
     ix0, iy0, step_x, step_y, t_max_x0, t_max_y0, t_delta_x, t_delta_y = dda_init
     z0_vec = jnp.full((cfg.num_rays,), z0, dtype=jnp.float32)
     all_true = jnp.full((cfg.num_rays,), True, dtype=jnp.bool_)
-    s_ok0, s_sup0, c_ok0, c_sup0 = _cell_reachable_3d_fused_vec(
+    s_ok0, s_sup0, c_ok0, c_sup0 = _eval_multifloor_cell_vec(
         floor_ref,
         free_ref,
         ix0,
@@ -544,7 +716,7 @@ def _trace_multifloor_dda_fused_vec(
     )
     s_z0 = jnp.where(s_ok0, s_sup0, z0_vec)
     low0 = jnp.where(s_ok0, jnp.minimum(z0_vec, s_sup0), z0_vec)
-    if free_ref is None:
+    if not cfg.has_free:
         return _trace_multifloor_dda_stand_only_vec(
             floor_ref,
             dda_init=dda_init,
@@ -602,7 +774,7 @@ def _trace_multifloor_dda_fused_vec(
         ny_i = jnp.where(active_ray & (~go_x), iy + step_y, iy)
         ntmx = jnp.where(active_ray & go_x, tmx + t_delta_x, tmx)
         ntmy = jnp.where(active_ray & (~go_x), tmy + t_delta_y, tmy)
-        s_ok, s_sup, c_ok, c_sup = _cell_reachable_3d_fused_vec(
+        s_ok, s_sup, c_ok, c_sup = _eval_multifloor_cell_vec(
             floor_ref,
             free_ref,
             nx_i,
@@ -737,6 +909,7 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
     eps: float = DEFAULT_SDF_EPS,
     sdf_crouch: jax.Array | None = None,
     free_grid: jax.Array | None = None,
+    hull_ray_packed: jax.Array | None = None,
     alive_mask: jax.Array | None = None,
     interpret: bool = False,
 ) -> jax.Array:
@@ -765,16 +938,48 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
         else jnp.ones((1,), dtype=jnp.uint8)
     )
 
-    if floor_grid is not None and floor_grid.ndim == 3:
-        floor_3d = floor_grid.astype(jnp.float32)
-        num_layers, width, height = int(floor_3d.shape[0]), int(floor_3d.shape[1]), int(floor_3d.shape[2])
-        floor_2d_packed = floor_3d.reshape(num_layers * width, height)
-        if free_grid is not None and free_grid.ndim == 3 and tuple(free_grid.shape) == (num_layers, width, height):
-            has_free = True
-            free_2d_packed = free_grid.astype(jnp.float32).reshape(num_layers * width, height)
-        else:
-            has_free = False
+    use_packed = (
+        hull_ray_packed is not None
+        and hull_ray_packed.ndim == 3
+        and hull_ray_packed.dtype == jnp.int32
+        and int(hull_ray_packed.shape[2]) >= 1
+        and (int(hull_ray_packed.shape[2]) & (int(hull_ray_packed.shape[2]) - 1)) == 0
+    )
+    if use_packed or (floor_grid is not None and floor_grid.ndim == 3):
+        if use_packed:
+            assert hull_ray_packed is not None
+            width, height, num_layers = (
+                int(hull_ray_packed.shape[0]),
+                int(hull_ray_packed.shape[1]),
+                int(hull_ray_packed.shape[2]),
+            )
+            if (
+                floor_grid is not None
+                and floor_grid.ndim == 3
+                and (int(floor_grid.shape[1]), int(floor_grid.shape[2])) != (width, height)
+            ):
+                raise ValueError(
+                    f"hull_ray_packed XY shape {(width, height)} must match floor_grid XY shape "
+                    f"{(int(floor_grid.shape[1]), int(floor_grid.shape[2]))}"
+                )
+            has_free = (
+                free_grid is not None
+                and free_grid.ndim == 3
+                and (int(free_grid.shape[1]), int(free_grid.shape[2])) == (width, height)
+            ) or (floor_grid is None)
+            floor_2d_packed = hull_ray_packed.reshape(width * height, num_layers)
             free_2d_packed = jnp.zeros((1, 1), dtype=jnp.float32)
+        else:
+            assert floor_grid is not None
+            floor_3d = floor_grid.astype(jnp.float32)
+            num_layers, width, height = int(floor_3d.shape[0]), int(floor_3d.shape[1]), int(floor_3d.shape[2])
+            floor_2d_packed = floor_3d.reshape(num_layers * width, height)
+            if free_grid is not None and free_grid.ndim == 3 and tuple(free_grid.shape) == (num_layers, width, height):
+                has_free = True
+                free_2d_packed = free_grid.astype(jnp.float32).reshape(num_layers * width, height)
+            else:
+                has_free = False
+                free_2d_packed = jnp.zeros((1, 1), dtype=jnp.float32)
         mf_cfg = _MultifloorTraceCfg(
             num_agents=num_agents,
             num_rays=num_rays,
@@ -782,6 +987,7 @@ def cast_ray_ring_pallas(  # noqa: PLR0917
             num_layers=num_layers,
             has_free=has_free,
             has_alive_mask=has_alive_mask,
+            use_packed=use_packed,
             grid_shape=(width, height),
             cell_size=float(cell_size),
             max_range=float(max_range),
@@ -1096,6 +1302,11 @@ __all__ = [
     "DEFAULT_SDF_EPS",
     "DEFAULT_SDF_MIN_STEP",
     "DEFAULT_SDF_STEPS",
+    "HULL_RAY_PACKED_INV_SCALE",
+    "HULL_RAY_PACKED_MAX_ABS",
+    "HULL_RAY_PACKED_NAN",
+    "HULL_RAY_PACKED_NAN_I16",
+    "HULL_RAY_PACKED_SCALE",
     "LONG_LINE_EPS",
     "LONG_LINE_RANGE",
     "MAX_ADAPTIVE_SDF_STEPS",
@@ -1107,6 +1318,7 @@ __all__ = [
     "effective_sdf_steps",
     "is_valid_pallas_ray_count",
     "multifloor_dda_steps",
+    "pack_hull_ray_grid",
     "pallas_triton_available",
     "ray_open",
 ]

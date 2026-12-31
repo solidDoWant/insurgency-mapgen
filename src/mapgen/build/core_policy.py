@@ -1487,6 +1487,7 @@ def _core_state(
                 config.caps.rays,
                 sdf_crouch=tables.hull_sdf_crouch,
                 free_grid=tables.hull_free,
+                hull_ray_packed=tables.hull_ray_packed,
             )
 
         perception = perception._replace(ray_ring=perception.ray_ring.at[:, 0].set(jax.vmap(ring)(position[:, 0])))

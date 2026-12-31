@@ -546,6 +546,9 @@ class SimStaticTables(NamedTuple):
     objective_area_mask: jax.Array | None = None
     # Optional per-area eye light level from BSP lighting: float32[N_areas] or [B, N_areas] (300.0 = full light).
     area_light: jax.Array | None = None
+    # Optional precomputed bit-packed multi-floor ray grid: int32[W, H, L_pad] (power-of-2 L_pad),
+    # packing (floor_i16, free_i16) at 0.25u fixed-point into one coalesced cache-line load per cell.
+    hull_ray_packed: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)

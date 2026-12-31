@@ -14,9 +14,11 @@ from jax._src.state.types import AbstractRef
 
 from mapgen.sim.core.movement import _sample_grid_floor
 from mapgen.sim.core.rays_pallas import (
+    HULL_RAY_PACKED_NAN,
     RAY_KINDS,
     RayKind,
     cast_ray_ring_pallas,
+    pack_hull_ray_grid,
     pallas_triton_available,
     ray_open,
 )
@@ -912,3 +914,233 @@ def test_pallas_alive_mask_skips_dead_agents_and_satisfies_triton_lowering() -> 
     assert not has_f64
     assert non_pow2 == []
     assert sorted(seen_prims - supported) == []
+
+
+def test_packed_multifloor_parity_wall_scene_and_stand_only() -> None:
+    cell_size = 8.0
+    sdf_stand, floors, free, origin = _build_multifloor_wall_scene(cell_size=cell_size)
+    packed_np = pack_hull_ray_grid(floors, free)
+    assert packed_np is not None
+    # L=3 is padded to L_pad=4 (power of 2) and padded layer is sentinel HULL_RAY_PACKED_NAN.
+    assert packed_np.shape == (64, 32, 4)
+    assert packed_np.dtype == np.int32
+    assert bool(np.all(packed_np[:, :, 3] == HULL_RAY_PACKED_NAN))
+    packed = jnp.asarray(packed_np, dtype=jnp.int32)
+
+    pos = jnp.asarray(
+        [
+            [[224.0, 80.0, 50.0], [240.0, 184.0, 200.0]],
+            [[240.0, 184.0, 50.0], [100.0, 80.0, 50.0]],
+        ],
+        dtype=jnp.float32,
+    )
+    yaw = jnp.asarray([[0.0, 30.0], [-45.0, 180.0]], dtype=jnp.float32)
+
+    got_packed = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=32,
+        free_grid=free,
+        hull_ray_packed=packed,
+        interpret=True,
+    )
+    ref_unpacked = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=32,
+        free_grid=free,
+        interpret=True,
+    )
+    # Integer heights are bit-exact in 0.25u fixed-point.
+    np.testing.assert_allclose(np.asarray(got_packed), np.asarray(ref_unpacked), atol=1e-6, rtol=1e-6)
+
+    # Stand-only (free_grid=None) with packed grid also matches unpacked reference bit-exactly.
+    got_stand = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=32,
+        free_grid=None,
+        hull_ray_packed=packed,
+        interpret=True,
+    )
+    ref_stand = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=32,
+        free_grid=None,
+        interpret=True,
+    )
+    np.testing.assert_allclose(np.asarray(got_stand), np.asarray(ref_stand), atol=1e-6, rtol=1e-6)
+
+    # Packed grid with alive_mask zeroes dead agents and matches live agents.
+    alive_mask = jnp.asarray([[True, False], [False, True]], dtype=jnp.bool_)
+    got_masked = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=32,
+        free_grid=free,
+        hull_ray_packed=packed,
+        alive_mask=alive_mask,
+        interpret=True,
+    )
+    np.testing.assert_allclose(np.asarray(got_masked[0, 0]), np.asarray(ref_unpacked[0, 0]), atol=1e-6, rtol=1e-6)
+    np.testing.assert_allclose(np.asarray(got_masked[1, 1]), np.asarray(ref_unpacked[1, 1]), atol=1e-6, rtol=1e-6)
+    np.testing.assert_array_equal(np.asarray(got_masked[0, 1]), 0.0)
+    np.testing.assert_array_equal(np.asarray(got_masked[1, 0]), 0.0)
+
+
+def test_packed_multifloor_fractional_heights_parity_and_range_fallback() -> None:
+    cell_size = 8.0
+    width, height = 48, 32
+    rng = np.random.default_rng(7)
+    floors = np.full((4, width, height), np.nan, dtype=np.float32)
+    free = np.full((4, width, height), np.nan, dtype=np.float32)
+    # Continuous fractional z in [-1500, +1500] with gentle slopes well inside STEP_HEIGHT.
+    base_z = -512.37 + np.linspace(0.0, 96.83, width, dtype=np.float32)[:, None]
+    noise = rng.uniform(-2.0, 2.0, size=(width, height)).astype(np.float32)
+    floors[0] = base_z + noise
+    free[0] = 180.33 + rng.uniform(0.0, 40.0, size=(width, height)).astype(np.float32)
+    # Solid wall and low-clearance band.
+    floors[0, 22, 4:26] = np.nan
+    free[0, 22, 4:26] = np.nan
+    free[0, 34, :] = 60.3  # Low ceiling: blocks stand (72), allows crouch (56).
+    # Upper floor layer at +240.13u.
+    floors[1, 8:40, 8:24] = base_z[8:40, :] + 240.13
+    free[1, 8:40, 8:24] = 10000.0
+
+    packed_np = pack_hull_ray_grid(floors, free)
+    assert packed_np is not None
+    assert packed_np.shape == (width, height, 4)
+
+    sdf_stand = jnp.asarray(bake_clearance_sdf(np.ones((width, height), dtype=bool), cell_size=cell_size))
+    origin = jnp.asarray([0.0, 0.0], dtype=jnp.float32)
+    pos = jnp.asarray(
+        [[[100.0, 120.0, float(floors[0, 12, 15])], [140.0, 128.0, float(floors[1, 17, 16])]]],
+        dtype=jnp.float32,
+    )
+    yaw = jnp.asarray([[17.0, -123.0]], dtype=jnp.float32)
+
+    got_packed = cast_ray_ring_pallas(
+        sdf_stand,
+        jnp.asarray(floors),
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=32,
+        free_grid=jnp.asarray(free),
+        hull_ray_packed=jnp.asarray(packed_np),
+        interpret=True,
+    )
+    ref_f32 = cast_ray_ring_pallas(
+        sdf_stand,
+        jnp.asarray(floors),
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=32,
+        free_grid=jnp.asarray(free),
+        interpret=True,
+    )
+    # 0.25u quantization error <= 0.125u -> floor_delta / 128.0 <= 9.8e-4 < 1e-3.
+    np.testing.assert_allclose(np.asarray(got_packed), np.asarray(ref_f32), atol=1e-3, rtol=1e-3)
+
+    # Out-of-range floor (> 8191.75u) returns None for clean float32 fallback.
+    huge_floors = floors.copy()
+    huge_floors[0, 0, 0] = 9000.0
+    assert pack_hull_ray_grid(huge_floors, free) is None
+    # 2D floor grid returns None.
+    assert pack_hull_ray_grid(floors[0], None) is None
+
+
+def test_packed_multifloor_kernel_jaxpr_triton_invariants_and_single_load() -> None:
+    cell_size = 8.0
+    sdf_stand, floors, free, _ = _build_multifloor_wall_scene(width=53, height=29, cell_size=cell_size)
+    packed_np = pack_hull_ray_grid(floors, free)
+    assert packed_np is not None
+    packed = jnp.asarray(packed_np, dtype=jnp.int32)
+    origin = jnp.asarray([[0.0, 0.0], [8.0, 8.0]], dtype=jnp.float32)
+    pos = jnp.asarray(
+        [[[100.0, 80.0, 50.0], [224.0, 80.0, 50.0]], [[240.0, 184.0, 200.0], [240.0, 184.0, 50.0]]],
+        dtype=jnp.float32,
+    )
+    yaw = jnp.asarray([[0.0, 45.0], [180.0, -90.0]], dtype=jnp.float32)
+    alive_mask = jnp.asarray([[True, False], [True, True]], dtype=jnp.bool_)
+
+    outer = jax.make_jaxpr(
+        lambda s, fl, fr, pk, o, p, y, al: cast_ray_ring_pallas(
+            s,
+            fl,
+            o,
+            cell_size,
+            p,
+            y,
+            num_rays=32,
+            free_grid=fr,
+            hull_ray_packed=pk,
+            alive_mask=al,
+            interpret=False,
+        )
+    )(sdf_stand, floors, free, packed, origin, pos, yaw, alive_mask)
+    pallas_eqns = [eqn for eqn in outer.jaxpr.eqns if eqn.primitive.name == "pallas_call"]
+    assert len(pallas_eqns) == 1
+    inner = pallas_eqns[0].params["jaxpr"]
+
+    supported = {str(key) for key in triton_lowering.triton_lowering_rules}
+    seen_prims: set[str] = set()
+    non_pow2: list[tuple[int, ...]] = []
+    has_f64 = False
+    masked_loads = 0
+
+    def walk_packed(jaxpr: Any) -> None:
+        nonlocal has_f64, masked_loads
+        for var in [*jaxpr.invars, *jaxpr.constvars, *(v for e in jaxpr.eqns for v in e.outvars)]:
+            aval = var.aval
+            if getattr(aval, "dtype", None) == jnp.float64:
+                has_f64 = True
+            if hasattr(aval, "shape") and not isinstance(aval, AbstractRef):
+                size = math.prod(aval.shape) if aval.shape else 1
+                if size == 0 or (size & (size - 1)) != 0:
+                    non_pow2.append(tuple(aval.shape))
+        for eqn in jaxpr.eqns:
+            seen_prims.add(eqn.primitive.name)
+            if eqn.primitive.name == "masked_load":
+                masked_loads += 1
+            for param in eqn.params.values():
+                if hasattr(param, "jaxpr"):
+                    walk_packed(param.jaxpr)
+                elif hasattr(param, "eqns"):
+                    walk_packed(param)
+                elif isinstance(param, tuple):
+                    for item in param:
+                        if hasattr(item, "jaxpr"):
+                            walk_packed(item.jaxpr)
+
+    walk_packed(inner)
+    assert not has_f64
+    assert non_pow2 == []
+    assert sorted(seen_prims - supported) == []
+    # Exactly 2 coalesced masked_loads total (1 for initial cell + 1 inside DDA scan body),
+    # down from 2 * 2 * L (12 for L=3, 16 for L=4) in the unpacked kernel.
+    assert masked_loads == 2

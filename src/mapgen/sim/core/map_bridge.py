@@ -150,6 +150,7 @@ from mapgen.sim.core.map_bridge_weapons import (
     resolve_weapon_stats_doc,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.rays_pallas import HULL_RAY_PACKED_NAN, pack_hull_ray_grid
 from mapgen.sim.core.sight import DEFAULT_FULL_LIGHT
 from mapgen.sim.core.state import (
     DEFAULT_AGENTS,
@@ -460,7 +461,9 @@ def map_spec_from_world(
     )
     hull_grid_j = jnp.asarray(floor_grid, dtype=jnp.float32)
     hull_free_j = None if free_grid is None else jnp.asarray(free_grid, dtype=jnp.float32)
-    del floor_grid, free_grid
+    hull_ray_packed_np = pack_hull_ray_grid(floor_grid, free_grid)
+    hull_ray_packed_j = None if hull_ray_packed_np is None else jnp.asarray(hull_ray_packed_np, dtype=jnp.int32)
+    del floor_grid, free_grid, hull_ray_packed_np
     if hull_from_simmesh:
         gc.collect()
         trim_heap()
@@ -527,6 +530,7 @@ def map_spec_from_world(
         objective_area_idx=jnp.asarray(objective_area_idx, dtype=jnp.int32),
         objective_area_mask=jnp.asarray(objective_area_mask, dtype=jnp.bool_),
         area_light=area_light_j,
+        hull_ray_packed=hull_ray_packed_j,
     )
 
     return MapSpec(
@@ -709,6 +713,7 @@ def pad_map_specs_to_common_shape(
     area_lights = _pad_optional_table_field(
         tables_list, "area_light", fill_value=float(DEFAULT_FULL_LIGHT), min_shape=(max_caps.areas,)
     )
+    hull_ray_packed_list = _pad_optional_table_field(tables_list, "hull_ray_packed", fill_value=HULL_RAY_PACKED_NAN)
 
     max_stages = max(s.rules.num_stages for s in specs)
     unified_rules = (
@@ -747,6 +752,7 @@ def pad_map_specs_to_common_shape(
             objective_area_idx=obj_area_idx[i],
             objective_area_mask=obj_area_mask[i],
             area_light=area_lights[i],
+            hull_ray_packed=hull_ray_packed_list[i],
         )
         new_cfg = replace(spec.config, caps=max_caps)
         new_rules = spec.rules if unified_rules is None else unified_rules
