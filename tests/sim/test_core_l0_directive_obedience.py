@@ -48,9 +48,17 @@ from mapgen.sim.core.hierarchy import (
     detect_deployed_ordnance_kind,
     empty_l1_directive,
 )
-from mapgen.sim.core.hierarchy_directives import L0DirectiveEnvState, _update_directive_cooking_fulfillment
+from mapgen.sim.core.hierarchy_directives import (
+    _NO_VIS_SPIN_PENALTY,
+    _NO_VIS_TRANSIT_CROUCH_PENALTY,
+    L0DirectiveEnvState,
+    _update_directive_cooking_fulfillment,
+)
+from mapgen.sim.core.hierarchy_joint import _lower_watch_yaw_and_pitch_shaping
 from mapgen.sim.core.state import (
+    STANCE_CROUCH,
     STANCE_PRONE,
+    STANCE_STAND,
     TEAM_INSURGENT,
     TEAM_SECURITY,
     UNDERBARREL_M203_HE,
@@ -788,3 +796,96 @@ def test_directive_cooking_fulfillment_no_double_reward_and_no_stale_credit() ->
     )
     assert bool(eff_ful_b[0]) is False  # eligible for obedience reward for its prior order!
     assert bool(next_ful_b[0, 0]) is False  # does NOT consume the brand-new order's utility_fulfilled!
+
+
+def test_no_vis_spin_and_transit_crouch_penalties_zero_in_combat() -> None:
+    """Spin and transit-crouch penalties fire only when no enemy is visible and are 0.0 in combat."""
+    # 7 lanes:
+    # 0: no vis, no spin (yaw 0->0), standing, transit (dist=300u) -> 0.0
+    # 1: no vis, full spin (yaw 0->15 deg), standing, no directive -> -_NO_VIS_SPIN_PENALTY
+    # 2: no vis, half spin (yaw 0->7.5 deg), standing, no directive -> -0.25 * _NO_VIS_SPIN_PENALTY
+    # 3: enemy vis, full spin (yaw 0->15 deg), crouch, transit (dist=300u) -> 0.0 (combat is free!)
+    # 4: no vis, no spin, crouch, transit (dist=300u) -> -_NO_VIS_TRANSIT_CROUCH_PENALTY
+    # 5: no vis, no spin, prone, transit (dist=300u) -> -_NO_VIS_TRANSIT_CROUCH_PENALTY
+    # 6: no vis, no spin, crouch, holding close (dist=100u <= 150u) -> 0.0
+    batch_size = 7
+    caps = BucketCaps(agents=2, areas=2, rays=0)
+    base = init_empty_state(jax.random.PRNGKey(808), batch_size=batch_size, caps=caps)
+    teams = jnp.broadcast_to(jnp.asarray([TEAM_SECURITY, TEAM_INSURGENT], dtype=jnp.int8), (batch_size, 2))
+    sight = jnp.zeros((batch_size, 2, 2), dtype=jnp.bool_).at[3, 0, 1].set(True)
+
+    prev_ag = base.agents._replace(
+        alive=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        team=teams,
+        pos=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        vel=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        pitch=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        stance=jnp.full((batch_size, 2), jnp.int8(STANCE_STAND), dtype=jnp.int8),
+    )
+    next_yaws = jnp.asarray([0.0, 15.0, 7.5, 15.0, 0.0, 0.0, 0.0], dtype=jnp.float32)
+    next_stances = jnp.asarray(
+        [
+            STANCE_STAND,
+            STANCE_STAND,
+            STANCE_STAND,
+            STANCE_CROUCH,
+            STANCE_CROUCH,
+            STANCE_PRONE,
+            STANCE_CROUCH,
+        ],
+        dtype=jnp.int8,
+    )
+    next_ag = prev_ag._replace(
+        yaw=prev_ag.yaw.at[:, 0].set(next_yaws),
+        stance=prev_ag.stance.at[:, 0].set(next_stances),
+    )
+    prev_state = base._replace(agents=prev_ag, perception=base.perception._replace(sight_matrix=sight))
+    next_state = base._replace(agents=next_ag, perception=base.perception._replace(sight_matrix=sight))
+
+    has_dir = (
+        jnp.zeros((batch_size, 2), dtype=jnp.bool_)
+        .at[:, 0]
+        .set(jnp.asarray([True, False, False, True, True, True, True], dtype=jnp.bool_))
+    )
+    target_x = jnp.asarray([300.0, 0.0, 0.0, 300.0, 300.0, 300.0, 100.0], dtype=jnp.float32)
+    target_xy = jnp.zeros((batch_size, 2, 2), dtype=jnp.float32).at[:, 0, 0].set(target_x)
+    # Set watch_yaw=90 deg so cos(0 - 90) == 0.0, isolating spin & transit-crouch penalties cleanly.
+    directive = L1Directive(
+        has_directive=has_dir,
+        target_xy=target_xy,
+        watch_yaw=jnp.full((batch_size, 2), jnp.float32(90.0), dtype=jnp.float32),
+        urgency=jnp.ones((batch_size, 2), dtype=jnp.float32),
+        utility_intent=jnp.zeros((batch_size, 2), dtype=jnp.bool_),
+        utility_kind=jnp.zeros((batch_size, 2), dtype=jnp.int8),
+    )
+    action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+
+    rew = _directive_obedience_shaping(prev_state, next_state, directive, action, controlled_agent=0, scale=1.0)
+    vals = [float(v) for v in jax.device_get(rew)]
+    assert abs(vals[0]) < 1e-6
+    assert abs(vals[1] - (-_NO_VIS_SPIN_PENALTY)) < 1e-6
+    assert abs(vals[2] - (-0.25 * _NO_VIS_SPIN_PENALTY)) < 1e-6
+    assert abs(vals[3]) < 1e-6
+    assert abs(vals[4] - (-_NO_VIS_TRANSIT_CROUCH_PENALTY)) < 1e-6
+    assert abs(vals[5] - (-_NO_VIS_TRANSIT_CROUCH_PENALTY)) < 1e-6
+    assert abs(vals[6]) < 1e-6
+
+    # Verify the same motor-contract penalties in joint L0 shaping (_lower_watch_yaw_and_pitch_shaping).
+    joint_rew, _ = _lower_watch_yaw_and_pitch_shaping(
+        prev_state,
+        next_state,
+        directive,
+        watch_yaw_reward=0.0,
+        move_speed_reward=0.0,
+        controlled_agent=0,
+    )
+    jvals = [float(v) for v in jax.device_get(joint_rew)]
+    assert abs(jvals[0]) < 1e-6
+    assert abs(jvals[1] - (-_NO_VIS_SPIN_PENALTY)) < 1e-6
+    assert abs(jvals[2] - (-0.25 * _NO_VIS_SPIN_PENALTY)) < 1e-6
+    assert abs(jvals[3]) < 1e-6
+    assert abs(jvals[4] - (-_NO_VIS_TRANSIT_CROUCH_PENALTY)) < 1e-6
+    assert abs(jvals[5] - (-_NO_VIS_TRANSIT_CROUCH_PENALTY)) < 1e-6
+    assert abs(jvals[6]) < 1e-6

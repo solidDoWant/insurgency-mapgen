@@ -33,6 +33,7 @@ from _common import (  # noqa: E402
     add_common_cli_args,
     add_pfsp_self_play_cli_args,
     build_core_train_config,
+    check_lower_checkpoint_motor_gates,
     configure_jax_cache,
     counterattack_disable_for_pass,
     discover_maps,
@@ -178,6 +179,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Use bfloat16 mixed precision for PPO updates (default: False).",
     )
+    parser.add_argument(
+        "--check-lower-gates",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Fail fast if lower checkpoint sibling exams.json missed motor gates (default: True).",
+    )
     add_pfsp_self_play_cli_args(parser)
     return parser
 
@@ -281,6 +288,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "max_ticks": int(args.exam_max_ticks),
         },
         "resume_from": str(args.resume_from) if args.resume_from is not None else None,
+        "check_lower_gates": bool(args.check_lower_gates),
         "export_replays": bool(args.export_replays),
         "best_checkpoint": str(args.out_dir / "checkpoints" / BEST_SYMLINK_NAME),
     }
@@ -329,6 +337,11 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         resolve_checkpoint_path(args.l1_checkpoint, label="--l1-checkpoint") if args.l1_checkpoint is not None else None
     )
     l0_ckpt = resolve_l2_l0_checkpoint(args.l0_checkpoint, l1_ckpt, verify=True)
+    if args.check_lower_gates:
+        if l0_ckpt is not None:
+            check_lower_checkpoint_motor_gates(l0_ckpt, label="--l0-checkpoint")
+        if l1_ckpt is not None:
+            check_lower_checkpoint_motor_gates(l1_ckpt, label="--l1-checkpoint")
     fit_paths = discover_maps(args.maps_dir, plan["fit_maps"])
     exam_paths = discover_maps(args.maps_dir, plan["exam_maps"])
 

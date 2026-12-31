@@ -17,6 +17,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import _select_lane_mask, decode_flat_ordnance_kind
+from mapgen.sim.core.adapters_actions import MAX_YAW_DELTA_DEG
 from mapgen.sim.core.explosives import (
     NUM_L1_UTILITY_CHOICES,
     NUM_ORD_KINDS,
@@ -27,7 +28,7 @@ from mapgen.sim.core.explosives import (
     underbarrel_ordnance_kind,
 )
 from mapgen.sim.core.movement import wrap_yaw
-from mapgen.sim.core.state import TEAM_NONE, BucketCaps, SimState, SimStaticTables
+from mapgen.sim.core.state import STANCE_STAND, TEAM_NONE, BucketCaps, SimState, SimStaticTables
 from mapgen.sim.core.step_obs import l0_obs_dim, obs_dim
 from mapgen.sim.env_contract import (
     ArraySpec,
@@ -86,6 +87,9 @@ _DIRECTIVE_WRONG_UTILITY_PENALTY: Final[float] = -0.08
 _DIRECTIVE_UNCOMMANDED_THROW_PENALTY: Final[float] = -0.05
 _NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.008
 _NO_VIS_PITCH_LIMIT_DEG: Final[float] = 15.0
+_NO_VIS_SPIN_PENALTY: Final[float] = 0.002
+_NO_VIS_TRANSIT_CROUCH_PENALTY: Final[float] = 0.003
+_NO_VIS_TRANSIT_DIST_U: Final[float] = 150.0
 _STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
 _STUCK_WALK_SPEED_FRAC: Final[float] = 0.25
 _STUCK_WALK_BASE_SPEED: Final[float] = 145.0
@@ -678,6 +682,8 @@ def _directive_obedience_shaping(
     controlled_agent: int,
     scale: float,
     already_fulfilled: jax.Array | None = None,
+    no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
+    no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
 ) -> jax.Array:
     """Compute per-lane dense obedience shaping for standalone goal-conditioned L0 training.
 
@@ -736,6 +742,38 @@ def _directive_obedience_shaping(
         jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY) * pitch_excess,
         jnp.float32(0.0),
     )
+    yaw_delta_norm = jnp.clip(
+        jnp.abs(
+            wrap_yaw(
+                next_ag.yaw[:, controlled_agent].astype(jnp.float32)
+                - prev_ag.yaw[:, controlled_agent].astype(jnp.float32)
+            )
+        )
+        / jnp.float32(MAX_YAW_DELTA_DEG),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    spin_pen = (
+        jnp.where(
+            no_enemy_vis,
+            -jnp.float32(no_vis_spin_penalty) * (yaw_delta_norm * yaw_delta_norm),
+            jnp.float32(0.0),
+        )
+        if no_vis_spin_penalty > 0.0
+        else jnp.zeros_like(pitch_deg)
+    )
+    transit_crouch_pen = (
+        jnp.where(
+            no_enemy_vis
+            & has_dir
+            & (next_dist > jnp.float32(_NO_VIS_TRANSIT_DIST_U))
+            & (next_ag.stance[:, controlled_agent] > jnp.int8(STANCE_STAND)),
+            -jnp.float32(no_vis_transit_crouch_penalty),
+            jnp.float32(0.0),
+        )
+        if no_vis_transit_crouch_penalty > 0.0
+        else jnp.zeros_like(pitch_deg)
+    )
 
     act_f = jnp.asarray(action, dtype=jnp.float32)
     cmd_speed = jnp.hypot(act_f[:, 0], act_f[:, 1])
@@ -772,7 +810,9 @@ def _directive_obedience_shaping(
         utility_kind=eff_utility_kind,
         already_fulfilled=already_fulfilled,
     )
-    total = (move_rew + look_rew + pitch_pen + stuck_pen + util_rew) * jnp.float32(scale)
+    total = (move_rew + look_rew + pitch_pen + spin_pen + transit_crouch_pen + stuck_pen + util_rew) * jnp.float32(
+        scale
+    )
     return jnp.where(alive, total, jnp.float32(0.0)).astype(jnp.float32)
 
 
@@ -863,6 +903,8 @@ def wrap_level0_env_with_synthetic_directives(
     directive_renew_ticks: int = 0,
     directive_reward_scale: float = 1.0,
     directive_dropout_prob: float = 0.0,
+    no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
+    no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
 ) -> tuple[
     EnvSpec,
     ResetFn[L0DirectiveEnvState, jax.Array, Any],
@@ -871,10 +913,15 @@ def wrap_level0_env_with_synthetic_directives(
     """Append synthetic world-anchored L1 directives (projected into body frame each tick) to an L0 env."""
     if directive_renew_ticks < 0:
         raise ValueError(f"directive_renew_ticks must be >= 0, got {directive_renew_ticks}")
-    if directive_reward_scale < 0.0:
-        raise ValueError(f"directive_reward_scale must be >= 0.0, got {directive_reward_scale}")
     if not math.isfinite(directive_dropout_prob) or not (0.0 <= directive_dropout_prob <= 1.0):
         raise ValueError(f"directive_dropout_prob must be in [0.0, 1.0], got {directive_dropout_prob}")
+    for name, val in (
+        ("directive_reward_scale", directive_reward_scale),
+        ("no_vis_spin_penalty", no_vis_spin_penalty),
+        ("no_vis_transit_crouch_penalty", no_vis_transit_crouch_penalty),
+    ):
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"{name} must be finite and >= 0.0, got {val}")
     base_obs_spec = cast(ArraySpec, base_spec.obs_spec)
     new_obs_dim = int(base_obs_spec.shape[0]) + L1_DIRECTIVE_DIM
     spec = EnvSpec(
@@ -948,6 +995,8 @@ def wrap_level0_env_with_synthetic_directives(
                 controlled_agent=controlled_agent,
                 scale=directive_reward_scale,
                 already_fulfilled=eff_already_fulfilled,
+                no_vis_spin_penalty=no_vis_spin_penalty,
+                no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
             )
             reward = reward + jnp.where(done_mask, jnp.float32(0.0), dir_shaping)
         if directive_renew_ticks > 0:

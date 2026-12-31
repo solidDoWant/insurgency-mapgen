@@ -112,10 +112,12 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
 }
 
 # Negative pre-tanh/logit bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
-# deploy_ordered_utility=12, throw_underhand=13, switch_slot=14) so untrained policies default
-# to their loaded primary weapon and do not spam triggers at tick 0.
+# throw_underhand=13, switch_slot=14) so untrained policies default to their loaded primary
+# weapon and do not spam triggers at tick 0. Channel 12 (deploy_ordered_utility) is intentionally
+# left at 0.0 because it is already strictly masked to 0 whenever L1 has not ordered a utility,
+# letting L0 explore obeying L1's utility orders at 50/50 when an order is active.
 ACTION_RELOAD_INDEX: Final[int] = 10
-_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13, 14})
+_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 13, 14})
 _L1_RARE_UTILITY_CHANNELS: Final[frozenset[int]] = frozenset(range(5, L1_ACTION_DIM))
 _RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
 
@@ -236,10 +238,12 @@ class CoreTrainConfig:
     unfreeze_lower_lr_scale: float = 0.0
     lower_ent_coef: float = 0.0012
     lower_kl_coef: float = 0.05
-    lower_watch_yaw_reward: float = 0.015
+    lower_watch_yaw_reward: float = 0.025
     lower_move_speed_reward: float = 0.015
     lower_directive_move_reward: float = 0.0
     lower_directive_utility_reward: float = 0.0
+    l0_no_vis_spin_penalty: float = 0.002
+    l0_no_vis_transit_crouch_penalty: float = 0.003
     l1_target_jump_penalty: float = 0.005
     lower_num_minibatches: int | None = None
     aim_obs_noise_scale: float = 0.0
@@ -279,6 +283,8 @@ class CoreTrainConfig:
             "lower_move_speed_reward",
             "lower_directive_move_reward",
             "lower_directive_utility_reward",
+            "l0_no_vis_spin_penalty",
+            "l0_no_vis_transit_crouch_penalty",
             "l1_target_jump_penalty",
             "aim_obs_noise_scale",
             "action_mean_hinge_coef",
@@ -854,6 +860,8 @@ def _build_run_info(
         "lower_move_speed_reward": cfg.lower_move_speed_reward,
         "lower_directive_move_reward": cfg.lower_directive_move_reward,
         "lower_directive_utility_reward": cfg.lower_directive_utility_reward,
+        "l0_no_vis_spin_penalty": cfg.l0_no_vis_spin_penalty,
+        "l0_no_vis_transit_crouch_penalty": cfg.l0_no_vis_transit_crouch_penalty,
         "l1_target_jump_penalty": cfg.l1_target_jump_penalty,
         "map_name": primary.map_name,
         "maps": [spec.map_name for spec in map_specs],

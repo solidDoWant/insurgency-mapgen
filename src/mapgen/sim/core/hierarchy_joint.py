@@ -43,6 +43,7 @@ from mapgen.sim.core.adapters import (
     decode_per_agent_flat_actions,
     extract_commander_obs,
 )
+from mapgen.sim.core.adapters_actions import MAX_YAW_DELTA_DEG
 from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
     action_dist_from_meta,
@@ -62,6 +63,9 @@ from mapgen.sim.core.hierarchy_directives import (
     _DIRECTIVE_MOVE_DELTA_CLIP,
     _NO_VIS_EXTREME_PITCH_PENALTY,
     _NO_VIS_PITCH_LIMIT_DEG,
+    _NO_VIS_SPIN_PENALTY,
+    _NO_VIS_TRANSIT_CROUCH_PENALTY,
+    _NO_VIS_TRANSIT_DIST_U,
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
     HierarchicalEnvState,
@@ -91,7 +95,7 @@ from mapgen.sim.core.hierarchy_l1 import (
 )
 from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
-from mapgen.sim.core.state import TEAM_NONE, SimConfig, SimState, SimStaticTables
+from mapgen.sim.core.state import STANCE_STAND, TEAM_NONE, SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import (
     OBS_LAYOUT_VERSION,
     _build_obs,
@@ -391,6 +395,8 @@ def _lower_watch_yaw_and_pitch_shaping(
     move_speed_reward: float = 0.0,
     directive_move_reward: float = 0.0,
     directive_utility_reward: float = 0.0,
+    no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
+    no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
     n_att: int | None = None,
     controlled_agent: int = 0,
     already_fulfilled: jax.Array | None = None,
@@ -469,7 +475,39 @@ def _lower_watch_yaw_and_pitch_shaping(
         jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY) * pitch_excess,
         jnp.float32(0.0),
     )
-    shaping = jnp.where(alive, watch_rew + speed_rew + dir_obed_rew + pitch_pen, jnp.float32(0.0)).astype(jnp.float32)
+    yaw_delta_norm = jnp.clip(
+        jnp.abs(wrap_yaw(next_ag.yaw[:, sl].astype(jnp.float32) - prev_ag.yaw[:, sl].astype(jnp.float32)))
+        / jnp.float32(MAX_YAW_DELTA_DEG),
+        jnp.float32(0.0),
+        jnp.float32(1.0),
+    )
+    spin_pen = (
+        jnp.where(
+            no_enemy_vis,
+            -jnp.float32(no_vis_spin_penalty) * (yaw_delta_norm * yaw_delta_norm),
+            jnp.float32(0.0),
+        )
+        if no_vis_spin_penalty > 0.0
+        else jnp.zeros_like(pitch_deg)
+    )
+    transit_dist = jnp.hypot(diff_xy[..., 0], diff_xy[..., 1])
+    transit_crouch_pen = (
+        jnp.where(
+            no_enemy_vis
+            & has_dir
+            & (transit_dist > jnp.float32(_NO_VIS_TRANSIT_DIST_U))
+            & (next_ag.stance[:, sl] > jnp.int8(STANCE_STAND)),
+            -jnp.float32(no_vis_transit_crouch_penalty),
+            jnp.float32(0.0),
+        )
+        if no_vis_transit_crouch_penalty > 0.0
+        else jnp.zeros_like(pitch_deg)
+    )
+    shaping = jnp.where(
+        alive,
+        watch_rew + speed_rew + dir_obed_rew + pitch_pen + spin_pen + transit_crouch_pen,
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
     return shaping, alive & matched_util
 
 
@@ -729,6 +767,8 @@ def _make_joint_level1_team_step_fn(
     use_bf16: bool,
     directive_move_reward: float = 0.0,
     directive_utility_reward: float = 0.0,
+    no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
+    no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
@@ -889,6 +929,8 @@ def _make_joint_level1_team_step_fn(
                 move_speed_reward=move_speed_reward,
                 directive_move_reward=directive_move_reward,
                 directive_utility_reward=directive_utility_reward,
+                no_vis_spin_penalty=no_vis_spin_penalty,
+                no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
                 n_att=n_att,
                 already_fulfilled=util_fulfilled,
             )
@@ -1011,6 +1053,8 @@ def _make_joint_level1_single_step_fn(
     use_bf16: bool,
     directive_move_reward: float = 0.0,
     directive_utility_reward: float = 0.0,
+    no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
+    no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
@@ -1163,6 +1207,8 @@ def _make_joint_level1_single_step_fn(
                 move_speed_reward=move_speed_reward,
                 directive_move_reward=directive_move_reward,
                 directive_utility_reward=directive_utility_reward,
+                no_vis_spin_penalty=no_vis_spin_penalty,
+                no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
                 n_att=None,
                 controlled_agent=controlled_agent,
                 already_fulfilled=util_fulfilled,
@@ -1290,6 +1336,8 @@ def _make_joint_level1_step_fn(
     use_bf16: bool,
     directive_move_reward: float = 0.0,
     directive_utility_reward: float = 0.0,
+    no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
+    no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
     include_l2_order: bool = False,
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
@@ -1340,6 +1388,8 @@ def _make_joint_level1_step_fn(
             use_bf16=use_bf16,
             directive_move_reward=directive_move_reward,
             directive_utility_reward=directive_utility_reward,
+            no_vis_spin_penalty=no_vis_spin_penalty,
+            no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
             include_l2_order=include_l2_order,
             l2_order_dropout_prob=l2_order_dropout_prob,
             cache_stage_prob=cache_stage_prob,
@@ -1371,6 +1421,8 @@ def _make_joint_level1_step_fn(
         use_bf16=use_bf16,
         directive_move_reward=directive_move_reward,
         directive_utility_reward=directive_utility_reward,
+        no_vis_spin_penalty=no_vis_spin_penalty,
+        no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
         include_l2_order=include_l2_order,
         l2_order_dropout_prob=l2_order_dropout_prob,
         cache_stage_prob=cache_stage_prob,
@@ -1766,6 +1818,8 @@ def make_joint_level1_train_step_with_params(
         use_bf16=cfg.use_bf16,
         directive_move_reward=cfg.lower_directive_move_reward,
         directive_utility_reward=cfg.lower_directive_utility_reward,
+        no_vis_spin_penalty=cfg.l0_no_vis_spin_penalty,
+        no_vis_transit_crouch_penalty=cfg.l0_no_vis_transit_crouch_penalty,
         include_l2_order=cfg.include_l2_order,
         l2_order_dropout_prob=cfg.l2_order_dropout_prob,
         cache_stage_prob=cfg.cache_stage_prob,
