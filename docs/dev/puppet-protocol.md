@@ -481,7 +481,7 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
     torso and the gun turn with it. The legs can point elsewhere, so it is not the yaw of the body. For a puppet, it has
     the aim offset in it, which the plugin takes out of the puppet's own `view`.
   - `weapon`: the classname of the weapon that the game holds as active, as `guns[].weapon` has it. It can also be a knife,
-  - `melee`: `true` when that weapon is the one of its melee slot. It comes with `weapon`.
+  - `melee`: with `weapon`, whether that weapon is the one of the melee slot.
     a grenade or a charge. A launcher under a barrel has its own classname while it is in use. During a draw or a
     holster, it is the value of the game, which changes at one moment of the change. The field is not there while a player
     holds no weapon.
