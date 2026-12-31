@@ -458,11 +458,15 @@ def _eval_frozen_forward(
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
     pi_raw = (feat @ params.pi_w + params.pi_b).astype(jnp.float32)
     if action_dist == "hybrid_bernoulli":
+        matched_masks = tuple(
+            m if (m is not None and int(m.shape[-1]) == (end - start)) else None
+            for (start, end), m in zip(categorical_action_slices, categorical_masks, strict=False)
+        )
         act = hybrid_bernoulli_mode(
             pi_raw,
             binary_action_indices,
             categorical_slices=categorical_action_slices,
-            categorical_masks=categorical_masks,
+            categorical_masks=matched_masks,
         )
     elif action_dist == "beta":
         a_raw, b_raw = jnp.split(pi_raw, 2, axis=-1)
@@ -580,7 +584,7 @@ def modulate_l0_action_with_l1(l0_flat: jax.Array, l1_directive: jax.Array) -> j
     mobility = jnp.clip(jnp.float32(0.4) * l0[:, 6:9] + jnp.float32(0.6) * l1[:, 6:9], -1.0, 1.0)
     combat = jnp.clip(jnp.float32(0.65) * l0[:, 9:12] + jnp.float32(0.35) * l1[:, 9:12], -1.0, 1.0)
     utility = jnp.maximum(l0[:, 12:14], l1[:, 12:14])
-    aux = jnp.clip(jnp.float32(0.5) * l0[:, 14:16] + jnp.float32(0.5) * l1[:, 14:16], -1.0, 1.0)
+    aux = jnp.clip(jnp.float32(0.5) * l0[:, 14:] + jnp.float32(0.5) * l1[:, 14:], -1.0, 1.0)
     return jnp.concatenate([move_xy, aim_yp, posture, mobility, combat, utility, aux], axis=-1).astype(jnp.float32)
 
 

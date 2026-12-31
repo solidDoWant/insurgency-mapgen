@@ -95,6 +95,11 @@ STANCE_STAND: Final = 0
 STANCE_CROUCH: Final = 1
 STANCE_PRONE: Final = 2
 
+# Loadout weapon slot codes shared by WeaponSubState.slot and CombatAction.switch_slot.
+WEAPON_SLOT_PRIMARY: Final = 0
+WEAPON_SLOT_SECONDARY: Final = 1
+WEAPON_SLOT_KNIFE: Final = 2
+
 # Team codes matching engine team indices.
 TEAM_NONE: Final = 0
 TEAM_SECURITY: Final = 2

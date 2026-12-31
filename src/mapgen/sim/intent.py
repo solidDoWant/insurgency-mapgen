@@ -39,6 +39,7 @@ FLAGS = (
     "siderail",
     "night_vision",
     "fire_along_view",
+    "knife",
 )
 
 
@@ -128,6 +129,7 @@ class Intent:
     siderail: bool = False
     night_vision: bool = False
     fire_along_view: bool = False
+    knife: bool = False
 
     def __post_init__(self) -> None:
         if (self.throw_kind is not None) != ((self.throw_area is None) != (self.throw_view is None)):

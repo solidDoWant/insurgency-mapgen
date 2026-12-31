@@ -29,6 +29,7 @@ from mapgen.sim.core.state import (
     PICKUP_NONE,
     PICKUP_RANGE,
     UNDERBARREL_NONE,
+    WEAPON_SLOT_KNIFE,
     AgentState,
     GearToggleState,
     PickupState,
@@ -117,7 +118,7 @@ def _apply_firearm_pickup_and_drop(
     ).astype(jnp.int16)
 
     w = agents.weapon
-    on_primary = w.slot == jnp.int8(0)
+    on_primary = (w.slot == jnp.int8(0)) | (w.slot == jnp.int8(WEAPON_SLOT_KNIFE))
     old_primary_wid = jnp.where(on_primary, w.weapon_id, w.other_slot_weapon_id).astype(jnp.int32)
     old_ub_kind = w.underbarrel_kind
     old_ub_ammo = w.underbarrel_ammo

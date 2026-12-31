@@ -117,7 +117,7 @@ def test_obs_layout_constants_and_width() -> None:
     assert OBS_FRAG_STOCK_IDX == 35
     assert OBS_THROW_BUSY_IDX == 36
     assert TEAMMATE_OBS_DIM == 20
-    assert FLAT_ACTION_DIM == 16
+    assert FLAT_ACTION_DIM == 19
 
     for rays in (0, 16, 32):
         caps = BucketCaps(rays=rays)
@@ -140,8 +140,11 @@ def test_obs_layout_constants_and_width() -> None:
     bias = default_flat_action_init_bias()
     assert len(bias) == FLAT_ACTION_DIM
     assert bias[12] == 0.0
-    assert bias[14] == -1.5
-    assert bias[15] == 0.0
+    assert bias[14] == 0.0  # keep
+    assert bias[15] == 0.0  # primary
+    assert bias[16] == -1.5  # secondary
+    assert bias[17] == -1.5  # knife
+    assert bias[18] == 0.0  # siderail
 
 
 def test_ego_velocity_and_translation_invariance() -> None:
@@ -458,8 +461,8 @@ def test_flat_action_switch_slot_and_light_on() -> None:
     )
     s0 = state._replace(agents=agents, gear=gear)
 
-    # Action idx 14 > 1/3 -> switch to slot 1; action idx 15 > 0 -> light ON.
-    flat_to_sec = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 14].set(0.8).at[0, 15].set(0.5)
+    # 4-way weapon_slot choice 2 (idx 16) -> switch to slot 1; action idx 18 > 0 -> light ON.
+    flat_to_sec = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 16].set(1.0).at[0, 18].set(0.5)
     act_sec = decode_flat_action(flat_to_sec, 1, 2, controlled_agent=0)
     assert int(act_sec.combat.switch_slot[0, 0]) == 1
     assert int(act_sec.combat.switch_slot[0, 1]) == NO_INDEX
@@ -482,8 +485,8 @@ def test_flat_action_switch_slot_and_light_on() -> None:
     np.testing.assert_allclose(float(out1.obs[0, 0, 29]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(out1.obs[0, 0, 30]), 1.0, atol=1e-5)
 
-    # Action idx 14 < -1/3 -> switch back to slot 0; action idx 15 <= 0 -> light OFF.
-    flat_to_pri = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 14].set(-0.8).at[0, 15].set(-0.5)
+    # 4-way weapon_slot choice 1 (idx 15) -> switch back to slot 0; action idx 18 <= 0 -> light OFF.
+    flat_to_pri = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 15].set(1.0).at[0, 18].set(-0.5)
     act_pri = decode_flat_action(flat_to_pri, 1, 2, controlled_agent=0)
     assert int(act_pri.combat.switch_slot[0, 0]) == 0
     s2, out2 = sim_step(jax.random.PRNGKey(11), s1, act_pri, tables, cfg, max_ticks=100)
@@ -499,9 +502,9 @@ def test_flat_action_switch_slot_and_light_on() -> None:
 
 
 def test_per_agent_decoder_and_level0_env_spec() -> None:
-    # Neutral switch_slot (0.0) keeps current slot; per-agent decoder matches.
+    # All-zero weapon_slot keeps current slot; choice 2 (idx 16) switches to secondary; idx 18 toggles siderail.
     per_agent = jnp.zeros((1, 2, FLAT_ACTION_DIM), dtype=jnp.float32)
-    per_agent = per_agent.at[0, 0, 14].set(0.0).at[0, 1, 14].set(0.9).at[0, 1, 15].set(0.2)
+    per_agent = per_agent.at[0, 1, 16].set(1.0).at[0, 1, 18].set(0.2)
     decoded_pa = decode_per_agent_flat_actions(per_agent)
     assert int(decoded_pa.combat.switch_slot[0, 0]) == NO_INDEX
     assert int(decoded_pa.combat.switch_slot[0, 1]) == 1

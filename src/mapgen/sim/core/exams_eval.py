@@ -22,6 +22,9 @@ from mapgen.sim.core.adapters import (
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     LEGACY_V2_FLAT_ACTION_DIM,
     LEGACY_V2_PICKUP_ACTION_DIM,
+    LEGACY_V3_ACTION_LAYOUT_VERSION,
+    LEGACY_V3_FLAT_ACTION_DIM,
+    LEGACY_V3_PICKUP_ACTION_DIM,
     _apply_variable_defenders,
     _merge_controlled_action,
     _select_lane_mask,
@@ -339,6 +342,8 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         act_ver = LEGACY_V2_ACTION_LAYOUT_VERSION
     elif obs_ver == LEGACY_OBS_LAYOUT_VERSION:
         act_ver = LEGACY_ACTION_LAYOUT_VERSION
+    elif act_dim in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
+        act_ver = LEGACY_V3_ACTION_LAYOUT_VERSION
     else:
         act_ver = ACTION_LAYOUT_VERSION
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
@@ -439,11 +444,12 @@ def _eval_policy_step(
     else:
         ls = jnp.broadcast_to(p.pi_log_std.astype(jnp.float32), pi_raw.shape)
         act, _ = tanh_gaussian_sample(key, pi_raw, ls)
-    flat_cap = (
-        LEGACY_V2_FLAT_ACTION_DIM
-        if p_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION
-        else FLAT_ACTION_DIM
-    )
+    if p_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
+        flat_cap = LEGACY_V2_FLAT_ACTION_DIM
+    elif p_meta.action_layout_version in (LEGACY_V3_ACTION_LAYOUT_VERSION, LEGACY_ACTION_LAYOUT_VERSION):
+        flat_cap = LEGACY_V3_FLAT_ACTION_DIM
+    else:
+        flat_cap = FLAT_ACTION_DIM
     if clip_to_flat and int(act.shape[-1]) > flat_cap:
         act = act[..., :flat_cap]
     return (
@@ -453,23 +459,55 @@ def _eval_policy_step(
 
 
 def _pad_legacy_flat_action(flat_actions: jax.Array) -> jax.Array:
-    """Normalize flat actions, keeping v3 16-dim or legacy v2 25-dim intact (clipping pickup suffix)."""
+    """Normalize flat actions, keeping v4 19-dim, v3/v1 16-dim, or v2 25-dim intact (clipping pickup suffix)."""
     act = jnp.asarray(flat_actions, dtype=jnp.float32)
     cur_dim = int(act.shape[-1])
-    if cur_dim in (FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM):
+    if cur_dim in (FLAT_ACTION_DIM, LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM):
         return act
     if cur_dim == LEGACY_V2_PICKUP_ACTION_DIM:
         return act[..., :LEGACY_V2_FLAT_ACTION_DIM]
+    if cur_dim == LEGACY_V3_PICKUP_ACTION_DIM:
+        return act[..., :LEGACY_V3_FLAT_ACTION_DIM]
     return act[..., :FLAT_ACTION_DIM]
 
 
 def _resolve_action_layout_version(meta: _PolicyStaticMeta | None, *, flat_dim: int) -> int:
-    """Resolve action layout version (1, 2, or 3) from static policy metadata or flat action width."""
+    """Resolve action layout version (1, 2, 3, or 4) from static policy metadata or flat action width."""
     if flat_dim in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM):
         return LEGACY_V2_ACTION_LAYOUT_VERSION
     if meta is not None:
         return meta.action_layout_version
+    if flat_dim in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
+        return LEGACY_V3_ACTION_LAYOUT_VERSION
     return ACTION_LAYOUT_VERSION
+
+
+def _flat_act_cap(meta: _PolicyStaticMeta | None) -> int:
+    """Return flat action width cap for ``meta`` (25 for v2, 16 for v1/v3, 19 for v4)."""
+    if meta is not None and meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
+        return LEGACY_V2_FLAT_ACTION_DIM
+    if meta is not None and meta.action_layout_version in (
+        LEGACY_V3_ACTION_LAYOUT_VERSION,
+        LEGACY_ACTION_LAYOUT_VERSION,
+    ):
+        return LEGACY_V3_FLAT_ACTION_DIM
+    return FLAT_ACTION_DIM
+
+
+def _flat_ord_cat_masks(
+    meta: _PolicyStaticMeta,
+    ord_mask: jax.Array | None,
+    *,
+    l1_mask: jax.Array | None = None,
+) -> tuple[jax.Array | None, ...]:
+    """Return categorical masks matching ``meta`` (L1 10-way or legacy v2 9-way only; v4 4-way slot is unmasked)."""
+    if not meta.categorical_action_slices:
+        return ()
+    if meta.action_dim == L1_ACTION_DIM and l1_mask is not None:
+        return (l1_mask,)
+    if meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
+        return (ord_mask,)
+    return ()
 
 
 def _normalize_l1_action(l1_act: jax.Array) -> jax.Array:
@@ -592,16 +630,16 @@ def _select_full_team_flat_actions(
         if need_ord
         else None
     )
-    pol_cat_masks: tuple[jax.Array | None, ...] = (
-        (
+    pol_cat_masks = _flat_ord_cat_masks(
+        policy_meta,
+        ord_mask_flat,
+        l1_mask=(
             l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
                 batch_size * num_agents, -1
             )
-            if policy_meta.action_dim == L1_ACTION_DIM
-            else ord_mask_flat,
-        )
-        if policy_meta.categorical_action_slices
-        else ()
+            if (policy_meta.categorical_action_slices and policy_meta.action_dim == L1_ACTION_DIM)
+            else None
+        ),
     )
     pol_h_flat = carry.policy_hidden.reshape(batch_size * num_agents, -1)
     done_b = carry.state.objectives.outcome != jnp.int8(0)
@@ -653,7 +691,7 @@ def _select_full_team_flat_actions(
         )
         dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
         low_h_flat = carry.lower_hidden.reshape(batch_size * num_agents, -1)
-        low_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if lower_meta.categorical_action_slices else ()
+        low_cat_masks = _flat_ord_cat_masks(lower_meta, ord_mask_flat)
         l0_act_flat, next_low_h_flat = _eval_policy_step(
             lower_params,
             lower_obs_norm,
@@ -728,9 +766,9 @@ def _select_single_agent_flat_actions(
     l1_mask_ctrl = (
         l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[:, controlled_agent, :]
         if (policy_meta.categorical_action_slices and policy_meta.action_dim == L1_ACTION_DIM)
-        else ord_mask_ctrl
+        else None
     )
-    pol_cat_masks: tuple[jax.Array | None, ...] = (l1_mask_ctrl,) if policy_meta.categorical_action_slices else ()
+    pol_cat_masks = _flat_ord_cat_masks(policy_meta, ord_mask_ctrl, l1_mask=l1_mask_ctrl)
     done_b = carry.state.objectives.outcome != jnp.int8(0)
     fixed_suffix_ctrl: jax.Array | None = None
     if fixed_objective_directive and lower_params is None:
@@ -778,7 +816,7 @@ def _select_single_agent_flat_actions(
             else cand_dir
         )
         ctrl_dir_obs = project_l1_directive_obs(next_dir, carry.state.agents)[:, controlled_agent, :]
-        low_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_ctrl,) if lower_meta.categorical_action_slices else ()
+        low_cat_masks = _flat_ord_cat_masks(lower_meta, ord_mask_ctrl)
         l0_act, next_low_h = _eval_policy_step(
             lower_params,
             lower_obs_norm,
@@ -894,7 +932,7 @@ def _select_exam_policy_action(
         has_dir = lower_params is not None
         leaf_meta = lower_meta if has_dir else policy_meta
         act_ver = _resolve_action_layout_version(leaf_meta, flat_dim=int(flat_ctrl_ba.shape[-1]))
-        use_l1_util = has_dir and act_ver >= ACTION_LAYOUT_VERSION
+        use_l1_util = has_dir and act_ver >= LEGACY_V3_ACTION_LAYOUT_VERSION
         ctrl_action = _decode_per_agent_flat_actions(
             flat_ctrl_ba,
             ordered_utility_kind=(
@@ -932,7 +970,7 @@ def _select_exam_policy_action(
     has_dir = lower_params is not None
     leaf_meta = lower_meta if has_dir else policy_meta
     act_ver = _resolve_action_layout_version(leaf_meta, flat_dim=int(flat_ctrl.shape[-1]))
-    use_l1_util = has_dir and act_ver >= ACTION_LAYOUT_VERSION
+    use_l1_util = has_dir and act_ver >= LEGACY_V3_ACTION_LAYOUT_VERSION
     ctrl_action = decode_flat_action(
         flat_ctrl,
         batch_size,
@@ -1008,12 +1046,7 @@ def _eval_exam_rollout_jit(
     pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
     h_prefix = (episodes_per_map, num_agents) if control_full_team else (episodes_per_map,)
-    pol_act_cap = (
-        LEGACY_V2_FLAT_ACTION_DIM
-        if (policy_meta is not None and policy_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION)
-        else FLAT_ACTION_DIM
-    )
-    pol_act_dim = FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, pol_act_cap)
+    pol_act_dim = FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, _flat_act_cap(policy_meta))
     min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
     init_obj_dist = _mean_objective_dist_xy(init_state, tables, ctrl_mask)
 
@@ -1385,7 +1418,7 @@ def _eval_l2_lower_stack(
             if l1_meta.action_dim == L1_ACTION_DIM
             else ord_mask_flat
         )
-        l1_cat_masks: tuple[jax.Array | None, ...] = (l1_mask_flat,) if l1_meta.categorical_action_slices else ()
+        l1_cat_masks = _flat_ord_cat_masks(l1_meta, ord_mask_flat, l1_mask=l1_mask_flat)
         cand_l1_flat, cand_l1_h_flat = _eval_policy_step(
             l1_params,
             l1_obs_norm,
@@ -1421,7 +1454,7 @@ def _eval_l2_lower_stack(
         next_dir = _bot_order_to_l1_directive(next_orders, carry.state.agents)
 
     dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
-    l0_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if l0_meta.categorical_action_slices else ()
+    l0_cat_masks = _flat_ord_cat_masks(l0_meta, ord_mask_flat)
     l0_flat, next_l0_h_flat = _eval_policy_step(
         l0_params,
         l0_obs_norm,
@@ -1548,7 +1581,7 @@ def _select_l2_exam_ctrl_action(
     )
     leaf_meta = l0_meta if l0_params is not None else l1_meta
     act_ver = _resolve_action_layout_version(leaf_meta, flat_dim=int(flat_ctrl.shape[-1]))
-    use_l1_util = l0_params is not None and act_ver >= ACTION_LAYOUT_VERSION
+    use_l1_util = l0_params is not None and act_ver >= LEGACY_V3_ACTION_LAYOUT_VERSION
     ctrl_action = _decode_per_agent_flat_actions(
         flat_ctrl,
         ordered_utility_kind=(
@@ -2116,7 +2149,7 @@ def _l1_obedience_select_action(
     l2_order_obs = project_l2_order_obs(carry.active_orders, carry.state.agents).reshape(
         episodes_per_map * num_agents, -1
     )
-    l1_cat_masks: tuple[jax.Array | None, ...] = (l1_mask_flat,) if l1_meta.categorical_action_slices else ()
+    l1_cat_masks = _flat_ord_cat_masks(l1_meta, ord_mask_flat, l1_mask=l1_mask_flat)
     cand_l1_flat, cand_l1_h_flat = _eval_policy_step(
         l1_params,
         l1_obs_norm,
@@ -2145,7 +2178,7 @@ def _l1_obedience_select_action(
 
     if l0_params is not None and l0_obs_norm is not None and l0_meta is not None:
         dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(episodes_per_map * num_agents, -1)
-        l0_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if l0_meta.categorical_action_slices else ()
+        l0_cat_masks = _flat_ord_cat_masks(l0_meta, ord_mask_flat)
         l0_flat, next_l0_h_flat = _eval_policy_step(
             l0_params,
             l0_obs_norm,
@@ -2166,7 +2199,7 @@ def _l1_obedience_select_action(
 
     leaf_meta = l0_meta if l0_params is not None else l1_meta
     act_ver = _resolve_action_layout_version(leaf_meta, flat_dim=int(flat_ctrl.shape[-1]))
-    use_l1_util = l0_params is not None and act_ver >= ACTION_LAYOUT_VERSION
+    use_l1_util = l0_params is not None and act_ver >= LEGACY_V3_ACTION_LAYOUT_VERSION
     ctrl_action = _decode_per_agent_flat_actions(
         flat_ctrl,
         ordered_utility_kind=(

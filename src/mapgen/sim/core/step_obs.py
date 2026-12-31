@@ -41,6 +41,7 @@ from mapgen.sim.core.state import (
     TEAM_INSURGENT,
     TEAM_NONE,
     TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
     BucketCaps,
     SimConfig,
     SimState,
@@ -640,7 +641,9 @@ def _build_hearing_obs(
     dir_right_aa = ux_aa * right_xy[:, :, None, 0] + uy_aa * right_xy[:, :, None, 1]
 
     # Gunshots: agents that discharged this tick or remain within their post-shot cooldown window.
-    recent_fire = agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0)
+    recent_fire = (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0)) & (
+        agents.weapon.slot != jnp.int8(WEAPON_SLOT_KNIFE)
+    )
     if fired is not None:
         fired_mask = jnp.asarray(fired, dtype=jnp.bool_)
         src_shooting = fired_mask | (agents.alive & recent_fire)

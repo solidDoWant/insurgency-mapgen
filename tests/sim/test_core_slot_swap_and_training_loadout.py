@@ -327,8 +327,8 @@ def test_training_env_policy_orders_switch_slot_and_toggle_light() -> None:
         assert len(no_other_lanes) > 0
         assert len(no_light_lanes) > 0
 
-        # Order switch to slot 1 (channel 14 = +1.0) and weapon light ON (channel 15 = +1.0).
-        act_on = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 14].set(1.0).at[:, 15].set(1.0)
+        # Order switch to slot 1 (4-way choice 2 -> channel 16) and weapon light ON (channel 18 = +1.0).
+        act_on = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 16].set(1.0).at[:, 18].set(1.0)
         state1, out1 = step_fn(jax.random.PRNGKey(41), state0, act_on, map_spec.tables)
         assert state1.gear is not None
 
@@ -342,8 +342,8 @@ def test_training_env_policy_orders_switch_slot_and_toggle_light() -> None:
         assert int(state1.agents.weapon.slot[int(no_other_lanes[0]), 0]) == 0
         assert bool(state1.gear.light_on[int(no_light_lanes[0]), 0]) is False
 
-        # Order switch back to slot 0 (channel 14 = -1.0) and weapon light OFF (channel 15 = -1.0).
-        act_off = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 14].set(-1.0).at[:, 15].set(-1.0)
+        # Order switch back to slot 0 (4-way choice 1 -> channel 15) and weapon light OFF (channel 18 = -1.0).
+        act_off = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 15].set(1.0).at[:, 18].set(-1.0)
         state2, out2 = step_fn(jax.random.PRNGKey(42), state1, act_off, map_spec.tables)
         assert state2.gear is not None
         assert int(state2.agents.weapon.slot[lane, 0]) == 0
@@ -385,14 +385,14 @@ def test_pfsp_training_env_switches_slot_and_toggles_light() -> None:
     assert len(both_lanes) > 0
     lane = int(both_lanes[0])
 
-    act_on = jnp.zeros((cfg.batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 14].set(1.0).at[:, 15].set(1.0)
+    act_on = jnp.zeros((cfg.batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 16].set(1.0).at[:, 18].set(1.0)
     carry1, out1 = step_fn(jax.random.PRNGKey(51), carry0, act_on, map_spec.tables)
     assert carry1.env_state.gear is not None
     assert int(carry1.env_state.agents.weapon.slot[lane, 0]) == 1
     assert bool(carry1.env_state.gear.light_on[lane, 0]) is True
     assert float(out1.obs[lane, 30]) == 1.0
 
-    act_off = jnp.zeros((cfg.batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 14].set(-1.0).at[:, 15].set(-1.0)
+    act_off = jnp.zeros((cfg.batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 15].set(1.0).at[:, 18].set(-1.0)
     carry2, out2 = step_fn(jax.random.PRNGKey(52), carry1, act_off, map_spec.tables)
     assert carry2.env_state.gear is not None
     assert int(carry2.env_state.agents.weapon.slot[lane, 0]) == 0

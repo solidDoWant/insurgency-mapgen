@@ -247,7 +247,7 @@ def _eval_pfsp_opponent_actions(
     obs_ab = jnp.swapaxes(obs_in, 0, 1)
     hidden_ab = jnp.swapaxes(opp_hidden, 0, 1)
     act_ab, next_h_ab = jax.vmap(_one_agent)(obs_ab, hidden_ab)
-    flat_act = jnp.swapaxes(act_ab, 0, 1)[:, :, :FLAT_ACTION_DIM].reshape((batch_size, num_agents, FLAT_ACTION_DIM))
+    flat_act = jnp.swapaxes(act_ab, 0, 1)[:, :, :FLAT_ACTION_DIM].reshape((batch_size, num_agents, -1))
     next_hidden = jnp.swapaxes(next_h_ab, 0, 1).reshape((batch_size, num_agents, hidden_dim))
     return flat_act, next_hidden
 

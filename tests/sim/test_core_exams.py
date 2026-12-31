@@ -2217,8 +2217,8 @@ def test_l0_empty_gun_idle_tactical_reload_friendly_fire_and_empty_grenade_costs
         [_EMPTY_GUN_IDLE_COST, 0.0],
         atol=1e-6,
     )
-    # Pair 2: Lane 0 idle, Lane 1 switch to secondary (idx 14 = 1.0).
-    e2e_act_swap = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, 14].set(1.0)
+    # Pair 2: Lane 0 idle, Lane 1 switch to secondary (4-way choice 2 -> idx 16 = 1.0).
+    e2e_act_swap = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, 16].set(1.0)
     s1_s, out1_s = jitted_step(jax.random.PRNGKey(35), s_empty, e2e_act_swap, distant_map_4.tables)
     assert int(np.asarray(jax.device_get(s1_s.agents.weapon.slot[1, 0]))) == 1
     np.testing.assert_allclose(

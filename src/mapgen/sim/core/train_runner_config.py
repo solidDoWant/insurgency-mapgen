@@ -114,13 +114,14 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
     "level2": 10,
 }
 
-# Negative pre-tanh/logit bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
-# throw_underhand=13, switch_slot=14) so untrained policies default to their loaded primary
-# weapon and do not spam triggers at tick 0. Channel 12 (deploy_ordered_utility) is intentionally
-# left at 0.0 because it is already strictly masked to 0 whenever L1 has not ordered a utility,
-# letting L0 explore obeying L1's utility orders at 50/50 when an order is active.
+# Negative logit bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
+# throw_underhand=13, weapon_slot=secondary(16)/knife(17)) so untrained policies favor
+# keep(14)/primary(15) at init and do not spam triggers or pull pistols/knives at tick 0.
+# Channel 12 (deploy_ordered_utility) is intentionally left at 0.0 because it is already strictly
+# masked to 0 whenever L1 has not ordered a utility, letting L0 explore obeying L1's utility
+# orders at 50/50 when an order is active.
 ACTION_RELOAD_INDEX: Final[int] = 10
-_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 13, 14})
+_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 13, 16, 17})
 _L1_RARE_UTILITY_CHANNELS: Final[frozenset[int]] = frozenset(range(5, L1_ACTION_DIM))
 _RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
 

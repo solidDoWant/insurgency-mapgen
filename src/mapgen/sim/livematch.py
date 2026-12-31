@@ -40,10 +40,12 @@ from mapgen.build.core_policy import (
 from mapgen.build.playtest import round_file
 from mapgen.build.telemetry import parse_round
 from mapgen.sim.core.adapters import (
-    ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
+    LEGACY_ACTION_LAYOUT_VERSION,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     LEGACY_V2_FLAT_ACTION_DIM,
+    LEGACY_V3_ACTION_LAYOUT_VERSION,
+    LEGACY_V3_FLAT_ACTION_DIM,
     decode_flat_action,
 )
 from mapgen.sim.core.explosives import (
@@ -216,18 +218,27 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
     tick = jnp.repeat(c.state.tick, agents)
     fresh = tick == 0
     ord_mask_flat = ordnance_action_mask(c.state.agents, c.state.pickups, c.state.world).reshape(batch * agents, -1)
-    top_mask_flat = (
-        l1_utility_action_mask(c.state.agents, c.state.pickups, c.state.world).reshape(batch * agents, -1)
-        if int(model.policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
-        else ord_mask_flat
-    )
-    wanted, after, _ = model.policy.act_fn(top_in, c.hidden, prev_done=fresh, categorical_masks=(top_mask_flat,))
+    top_act_ver = model_action_layout_version(model)
+    if int(model.policy.meta.get("action_dim", 0)) == L1_ACTION_DIM:
+        top_cat_masks: tuple[jax.Array, ...] = (
+            l1_utility_action_mask(c.state.agents, c.state.pickups, c.state.world).reshape(batch * agents, -1),
+        )
+    elif top_act_ver == LEGACY_V2_ACTION_LAYOUT_VERSION:
+        top_cat_masks = (ord_mask_flat,)
+    else:
+        top_cat_masks = ()
+    wanted, after, _ = model.policy.act_fn(top_in, c.hidden, prev_done=fresh, categorical_masks=top_cat_masks)
     due = (tick % model.stride == 0)[:, None]
     held, hidden, lower = jnp.where(due, wanted, c.held), jnp.where(due, after, c.hidden), c.lower
     directive = c.directive
     leaf_model = model.lower if model.lower is not None else model
     act_ver = model_action_layout_version(leaf_model)
-    flat_dim = LEGACY_V2_FLAT_ACTION_DIM if act_ver == LEGACY_V2_ACTION_LAYOUT_VERSION else FLAT_ACTION_DIM
+    if act_ver == LEGACY_V2_ACTION_LAYOUT_VERSION:
+        flat_dim = LEGACY_V2_FLAT_ACTION_DIM
+    elif act_ver in (LEGACY_V3_ACTION_LAYOUT_VERSION, LEGACY_ACTION_LAYOUT_VERSION):
+        flat_dim = LEGACY_V3_FLAT_ACTION_DIM
+    else:
+        flat_dim = FLAT_ACTION_DIM
     if model.lower is not None:
         l1_dim = min(int(wanted.shape[-1]), L1_ACTION_DIM)
         cand_dir = decode_l1_directive(wanted[:, :l1_dim].reshape(batch, agents, l1_dim), c.state.agents)
@@ -246,8 +257,9 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
             l0_in = jnp.concatenate([lower_seen, dir_obs_flat], axis=-1)
         else:
             l0_in = lower_seen
-        flat, lower, _ = model.lower.policy.act_fn(l0_in, c.lower, prev_done=fresh, categorical_masks=(ord_mask_flat,))
-        use_l1_util = act_ver >= ACTION_LAYOUT_VERSION
+        low_cat_masks: tuple[jax.Array, ...] = (ord_mask_flat,) if act_ver == LEGACY_V2_ACTION_LAYOUT_VERSION else ()
+        flat, lower, _ = model.lower.policy.act_fn(l0_in, c.lower, prev_done=fresh, categorical_masks=low_cat_masks)
+        use_l1_util = act_ver >= LEGACY_V3_ACTION_LAYOUT_VERSION
         each = decode_flat_action(
             flat[:, :flat_dim],
             batch * agents,

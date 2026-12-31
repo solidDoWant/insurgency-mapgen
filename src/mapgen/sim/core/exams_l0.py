@@ -22,7 +22,6 @@ from mapgen.sim.core.adapters import (
     DEFAULT_PICKUP_SPAWN_RADIUS,
     FLAT_ACTION_DIM,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
-    LEGACY_V2_FLAT_ACTION_DIM,
     PICKUP_ACTION_DIM,
     NpcPolicyFn,
     _attach_pickup_reward_and_info,
@@ -45,6 +44,7 @@ from mapgen.sim.core.exams_eval import (
     _eval_policy_step,
     _ExamCarry,
     _extract_policy_meta,
+    _flat_act_cap,
     _PolicyStaticMeta,
     _resolve_obs_max_ticks,
     _select_exam_policy_action,
@@ -955,11 +955,7 @@ def _eval_l0_combat_rollout_jit(
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
     min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
 
-    pol_act_cap = (
-        LEGACY_V2_FLAT_ACTION_DIM
-        if (policy_meta is not None and policy_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION)
-        else FLAT_ACTION_DIM
-    )
+    pol_act_cap = _flat_act_cap(policy_meta)
     init_carry = _CombatExamCarry(
         state=init_state,
         policy_hidden=jnp.zeros((episodes_per_map, pol_h_dim), dtype=jnp.float32),
@@ -1635,7 +1631,14 @@ def _eval_l0_obedience_rollout_jit(
         ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
             :, controlled_agent, :
         ]
-        pol_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_ctrl,) if policy_meta.categorical_action_slices else ()
+        pol_cat_masks: tuple[jax.Array | None, ...] = (
+            (ord_mask_ctrl,)
+            if (
+                policy_meta.categorical_action_slices
+                and policy_meta.action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION
+            )
+            else ()
+        )
         raw_act, next_h = _eval_policy_step(
             policy_params,
             policy_obs_norm,

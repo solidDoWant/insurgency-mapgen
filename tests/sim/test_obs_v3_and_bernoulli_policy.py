@@ -86,6 +86,7 @@ from mapgen.sim.rl_dist import (
     bernoulli_log_prob,
     bernoulli_mode,
     bernoulli_sample,
+    categorical_entropy,
     categorical_log_prob,
     hybrid_bernoulli_entropy_from_raw,
     hybrid_bernoulli_log_prob,
@@ -108,8 +109,8 @@ def test_obs_v3_dimensions_and_binary_action_indices() -> None:
     assert COOKING_OBS_DIM == 2
     assert L1_C4_ACTIVE_OBS_DIM == 1
     assert MACRO_OBS_DIM == 10
-    assert FLAT_BINARY_ACTION_INDICES == (6, 7, 8, 9, 10, 11, 12, 13, 15)
-    assert FLAT_CATEGORICAL_ACTION_SLICES == ()
+    assert FLAT_BINARY_ACTION_INDICES == (6, 7, 8, 9, 10, 11, 12, 13, 18)
+    assert FLAT_CATEGORICAL_ACTION_SLICES == ((14, 18),)
     assert flat_binary_action_indices(FLAT_ACTION_DIM) == FLAT_BINARY_ACTION_INDICES
     assert flat_binary_action_indices(PICKUP_ACTION_DIM) == (*FLAT_BINARY_ACTION_INDICES, FLAT_ACTION_DIM)
 
@@ -154,8 +155,8 @@ def test_siderail_obs_and_shared_toggle_drives_light_or_laser() -> None:
         has_laser=jnp.asarray([[False, True, False, False]], dtype=jnp.bool_),
     )
     s0 = state._replace(gear=gear)
-    # Toggle siderail ON for all agents via act[15] = 1.0.
-    act_on = jnp.zeros((1, spec.config.caps.agents, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, :, 15].set(1.0)
+    # Toggle siderail ON for all agents via act[18] = 1.0.
+    act_on = jnp.zeros((1, spec.config.caps.agents, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, :, 18].set(1.0)
     s1, out1 = sim_step(jax.random.PRNGKey(51), s0, decode_per_agent_flat_actions(act_on), spec.tables, spec.config)
     assert s1.gear is not None
     assert bool(s1.gear.light_on[0, 0])
@@ -228,7 +229,7 @@ def test_hybrid_bernoulli_sampling_exact_log_prob_entropy_and_decode_parity() ->
     bin_idx = FLAT_BINARY_ACTION_INDICES
     cat_set = {i for s, e in FLAT_CATEGORICAL_ACTION_SLICES for i in range(s, e)}
     cont_idx = tuple(i for i in range(FLAT_ACTION_DIM) if i not in set(bin_idx) and i not in cat_set)
-    assert (len(cont_idx), len(bin_idx)) == (7, 9)
+    assert (len(cont_idx), len(bin_idx)) == (6, 9)
 
     pi_raw = jax.random.normal(jax.random.PRNGKey(1), (8, FLAT_ACTION_DIM), dtype=jnp.float32)
     cont_log_std = jnp.linspace(-1.0, 0.2, len(cont_idx), dtype=jnp.float32)
@@ -286,18 +287,22 @@ def test_hybrid_bernoulli_sampling_exact_log_prob_entropy_and_decode_parity() ->
         log_std_min=-5.0,
         log_std_max=0.5,
     )
-    ref_ent = tanh_gaussian_entropy_from_raw(
-        pi_raw[:, list(cont_idx)],
-        cont_ls_bc,
-        act[:, list(cont_idx)],
-        raw_action=raw_u[:, list(cont_idx)],
-        log_std_min=-5.0,
-        log_std_max=0.5,
-    ) + bernoulli_entropy(pi_raw[:, list(bin_idx)])
+    ref_ent = (
+        tanh_gaussian_entropy_from_raw(
+            pi_raw[:, list(cont_idx)],
+            cont_ls_bc,
+            act[:, list(cont_idx)],
+            raw_action=raw_u[:, list(cont_idx)],
+            log_std_min=-5.0,
+            log_std_max=0.5,
+        )
+        + bernoulli_entropy(pi_raw[:, list(bin_idx)])
+        + sum(categorical_entropy(pi_raw[:, s:e]) for s, e in FLAT_CATEGORICAL_ACTION_SLICES)
+    )
     np.testing.assert_allclose(np.asarray(ent_eval), np.asarray(ref_ent), atol=1e-5)
 
-    # Deterministic mode maps continuous -> tanh(mean) and binary -> {0.0, 1.0} matching decode_flat_action.
-    det = hybrid_bernoulli_mode(pi_raw, bin_idx)
+    # Deterministic mode maps continuous -> tanh(mean), binary -> {0.0, 1.0}, and categorical -> one_hot(argmax).
+    det = hybrid_bernoulli_mode(pi_raw, bin_idx, categorical_slices=FLAT_CATEGORICAL_ACTION_SLICES)
     np.testing.assert_allclose(
         np.asarray(det[:, list(cont_idx)]),
         np.asarray(tanh_gaussian_mode(pi_raw[:, list(cont_idx)])),

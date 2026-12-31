@@ -480,7 +480,7 @@ def _make_level1_hierarchical_team_env(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
             )
             # Zero action blending: ONLY L0 outputs raw 10 Hz SimAction controls; L1 owns utility kind & C4 detonation.
-            l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, FLAT_ACTION_DIM))
+            l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, -1))
             ctrl_action = decode_per_agent_flat_actions(
                 jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
                 ordered_utility_kind=latch_ordered_utility_kind(

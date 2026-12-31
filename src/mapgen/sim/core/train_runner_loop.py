@@ -27,7 +27,12 @@ from mapgen.sim.core.adapters import (
     make_level1_env_from_map_spec,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, save_core_checkpoint
-from mapgen.sim.core.explosives import NUM_L1_UTILITY_CHOICES, l1_utility_action_mask, ordnance_action_mask
+from mapgen.sim.core.explosives import (
+    NUM_L1_UTILITY_CHOICES,
+    NUM_ORD_KINDS,
+    l1_utility_action_mask,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.hierarchy import (
     JointTrainState,
     make_joint_level1_train_step_with_params,
@@ -342,13 +347,18 @@ def _compile_map_train_steps(
         sig = _tables_cache_signature(map_spec)
         compiled = compiled_by_sig.get(sig)
         if compiled is None:
+            cat_num_choices = (
+                rl_cfg.categorical_action_slices[0][1] - rl_cfg.categorical_action_slices[0][0]
+                if rl_cfg.categorical_action_slices
+                else 0
+            )
             cat_mask_fn = (
                 _make_ordnance_mask_fn(
                     cfg,
                     int(env_specs[i].batch_size),
-                    num_choices=rl_cfg.categorical_action_slices[0][1] - rl_cfg.categorical_action_slices[0][0],
+                    num_choices=cat_num_choices,
                 )
-                if rl_cfg.categorical_action_slices
+                if cat_num_choices in (NUM_ORD_KINDS, NUM_L1_UTILITY_CHOICES)
                 else None
             )
             compiled = make_train_step_with_params(

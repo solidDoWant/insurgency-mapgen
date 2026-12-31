@@ -585,7 +585,8 @@ def scripted_flat_action_from_obs(
     sights_val = jnp.where(sights_up, jnp.float32(1.0), jnp.float32(-1.0))
     throw_val = jnp.full((batch_size,), -1.0, dtype=jnp.float32)
     det_val = jnp.full((batch_size,), -1.0, dtype=jnp.float32)
-    switch_val = jnp.zeros((batch_size,), dtype=jnp.float32)
+    slot_keep = jnp.ones((batch_size,), dtype=jnp.float32)
+    slot_zero = jnp.zeros((batch_size,), dtype=jnp.float32)
     light_val = jnp.full((batch_size,), -1.0, dtype=jnp.float32)
 
     return jnp.clip(
@@ -605,7 +606,10 @@ def scripted_flat_action_from_obs(
                 sights_val,
                 throw_val,
                 det_val,
-                switch_val,
+                slot_keep,
+                slot_zero,
+                slot_zero,
+                slot_zero,
                 light_val,
             ],
             axis=-1,

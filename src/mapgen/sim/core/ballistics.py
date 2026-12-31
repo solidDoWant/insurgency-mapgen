@@ -15,6 +15,7 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim import theater_reads
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.bvh import bvh_segments_blocked
 from mapgen.sim.core.doors import (
@@ -30,8 +31,10 @@ from mapgen.sim.core.state import (
     INTACT_CRATE_DAMAGE_SCALE,
     STANCE_CROUCH,
     STANCE_PRONE,
+    STANCE_STAND,
     TEAM_NONE,
     TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
     AgentState,
     PerceptionState,
     SimConfig,
@@ -112,6 +115,21 @@ _MAX_BALLISTIC_RANGE: Final = 4096.0
 # or a forward barrel ray hitting solid geometry within 22 units lowers the weapon.
 PRONE_FLOOR_BLOCK_PITCH_DEG: Final = -38.0
 BARREL_BLOCK_DISTANCE: Final = 22.0
+
+# Knife melee parameters: read theater-backed values from ``weapon_kabar`` (identical to ``weapon_gurkha``)
+# and pair with live-measured timings/cone/stance-reach constants for values absent from the theater.
+_THEATER_KNIFE_MELEE: Final[dict[str, Any]] = theater_reads.load()["weapons"]["weapon_kabar"]["melee"]
+KNIFE_THEATER_RANGE: Final[float] = float(_THEATER_KNIFE_MELEE["MeleeRange"]["value"])
+KNIFE_DAMAGE_FRONT: Final[float] = float(_THEATER_KNIFE_MELEE["MeleeDamage"]["value"])
+KNIFE_DAMAGE_BEHIND_BONUS: Final[float] = float(_THEATER_KNIFE_MELEE["MeleeDamageBehindBonus"]["value"])
+KNIFE_DAMAGE_BACKSTAB: Final[float] = KNIFE_DAMAGE_FRONT + KNIFE_DAMAGE_BEHIND_BONUS
+# Live-measured constants not encoded in theater_reads.json:
+KNIFE_WINDUP_SECONDS: Final[float] = 0.19
+KNIFE_COOLDOWN_SECONDS: Final[float] = 0.875
+KNIFE_REACH_STAND: Final[float] = KNIFE_THEATER_RANGE + 4.0  # 79.0 u center-to-center standing
+KNIFE_REACH_LOW: Final[float] = KNIFE_THEATER_RANGE + 10.0  # 85.0 u center-to-center crouched/prone
+KNIFE_HIT_CONE_HALF_DEG: Final[float] = 40.0
+KNIFE_DRAW_TIME: Final[float] = 1.10
 
 # Launcher carry class codes shared by LauncherTables.carry_kind.
 LAUNCHER_CARRY_SEPARATE: Final = 0
@@ -648,30 +666,48 @@ def _resolve_slot_swap(
     jax.Array,
     jax.Array,
 ]:
-    """Resolve active/inactive loadout slot switching and return swapped weapon state and metadata."""
+    """Resolve active/inactive loadout slot switching (0=primary, 1=secondary, 2=knife).
+
+    Maintains the invariant that ``weapon_id`` holds slot 0 (primary) whenever ``slot`` is 0 or 2 (knife),
+    and holds slot 1 (secondary) whenever ``slot`` is 1, with ``other_slot_weapon_id`` holding the
+    opposite firearm slot. Every agent always carries a knife in ``WEAPON_SLOT_KNIFE``.
+    """
     raw_switch = valid_alive & (action.switch_slot >= jnp.int8(0)) & (action.switch_slot != w.slot)
-    is_01_swap = ((w.slot == jnp.int8(0)) & (action.switch_slot == jnp.int8(1))) | (
-        (w.slot == jnp.int8(1)) & (action.switch_slot == jnp.int8(0))
-    )
-    has_other_slot = is_01_swap & (w.other_slot_weapon_id >= jnp.int32(0))
+    to_knife = action.switch_slot == jnp.int8(WEAPON_SLOT_KNIFE)
+    from_knife = w.slot == jnp.int8(WEAPON_SLOT_KNIFE)
+    to_primary = action.switch_slot == jnp.int8(0)
+    to_secondary = action.switch_slot == jnp.int8(1)
+
+    is_01_swap = ((w.slot == jnp.int8(0)) & to_secondary) | ((w.slot == jnp.int8(1)) & to_primary)
+    # Transitions that exchange weapon_id <-> other_slot_weapon_id to preserve the invariant:
+    #   0 <-> 1, 1 -> 2 (stash secondary in other_slot, restore primary in weapon_id), and 2 -> 1.
+    needs_swap = is_01_swap | ((w.slot == jnp.int8(1)) & to_knife) | (from_knife & to_secondary)
+    has_other_for_gun = (is_01_swap | (from_knife & to_secondary)) & (w.other_slot_weapon_id >= jnp.int32(0))
+    has_primary_from_knife = from_knife & to_primary & (w.weapon_id >= jnp.int32(0))
+
     if wt.slot_weapon_id is not None:
         num_slots = int(wt.slot_weapon_id.shape[0])
         target_slot_i32 = action.switch_slot.astype(jnp.int32)
         in_table = (target_slot_i32 >= jnp.int32(0)) & (target_slot_i32 < jnp.int32(num_slots))
         safe_slot = jnp.clip(target_slot_i32, 0, max(0, num_slots - 1))
         table_wid = wt.slot_weapon_id[safe_slot]
-        has_table_weapon = in_table & (table_wid >= jnp.int32(0))
-        has_target_weapon = has_other_slot | has_table_weapon
+        has_table_weapon = (~to_knife) & in_table & (table_wid >= jnp.int32(0))
+        has_target_weapon = to_knife | has_other_for_gun | has_primary_from_knife | has_table_weapon
     else:
         table_wid = w.weapon_id
-        has_target_weapon = has_other_slot
+        has_target_weapon = to_knife | has_other_for_gun | has_primary_from_knife
 
     wants_switch = raw_switch & has_target_weapon
     new_slot = jnp.where(wants_switch, action.switch_slot.astype(jnp.int8), w.slot)
-    swap_other = wants_switch & has_other_slot
-    fallback_weapon_id = (
-        jnp.where(wants_switch, table_wid, w.weapon_id) if wt.slot_weapon_id is not None else w.weapon_id
+    swap_other = wants_switch & (
+        ((w.slot == jnp.int8(1)) & to_knife) | (needs_swap & (w.other_slot_weapon_id >= jnp.int32(0)))
     )
+    use_table_fallback = (
+        wants_switch & (~to_knife) & (~swap_other) & (~has_primary_from_knife)
+        if wt.slot_weapon_id is not None
+        else jnp.zeros_like(wants_switch)
+    )
+    fallback_weapon_id = jnp.where(use_table_fallback, table_wid, w.weapon_id)
     new_weapon_id = jnp.where(swap_other, w.other_slot_weapon_id, fallback_weapon_id)
     new_other_weapon_id = jnp.where(swap_other, w.weapon_id, w.other_slot_weapon_id)
     swapped_clip = jnp.where(swap_other, w.other_slot_clip, w.ammo_in_clip)
@@ -698,6 +734,36 @@ def _resolve_slot_swap(
     )
 
 
+def _step_melee_swing(
+    w: WeaponSubState,
+    action: CombatAction,
+    *,
+    valid_alive: jax.Array,
+    is_knife: jax.Array,
+    wants_switch: jax.Array,
+    hands_busy: jax.Array,
+    movement_fire_blocked: jax.Array,
+    draw_timer: jax.Array,
+    fire_cd_ticked: jax.Array,
+    dt: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Advance knife windup (0.19s) and swing trigger; prone bots can strike and air swings still cool down."""
+    melee_active_ok = valid_alive & is_knife & (~wants_switch) & (~hands_busy) & (~movement_fire_blocked)
+    was_winding = w.swing_timer > jnp.float32(0.0)
+    windup_rem = w.swing_timer - dt
+    melee_struck = melee_active_ok & was_winding & (windup_rem <= jnp.float32(0.0))
+    can_start_melee = (
+        melee_active_ok & (~was_winding) & (draw_timer <= jnp.float32(0.0)) & (fire_cd_ticked <= jnp.float32(0.0))
+    )
+    start_melee = can_start_melee & action.fire
+    new_swing_timer = jnp.where(
+        melee_active_ok & was_winding,
+        jnp.where(windup_rem <= jnp.float32(0.0), jnp.float32(0.0), windup_rem),
+        jnp.where(start_melee, jnp.float32(KNIFE_WINDUP_SECONDS), jnp.float32(0.0)),
+    ).astype(jnp.float32)
+    return start_melee, melee_struck, new_swing_timer
+
+
 def _update_weapon_lifecycle(
     agents: AgentState,
     action: CombatAction,
@@ -709,10 +775,10 @@ def _update_weapon_lifecycle(
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
     will_start_throw: jax.Array | None = None,
-) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array]:
-    """Advance switch, draw, reload, sights, and recoil/spread recovery timers.
+) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Advance switch, draw, reload, sights, knife swing, and recoil/spread recovery timers.
 
-    Returns ``(updated_weapon, wid_safe, fired_mask, wants_switch)``.
+    Returns ``(updated_weapon, wid_safe, fired_mask, wants_switch, melee_struck)``.
     """
     w = agents.weapon
     valid_alive = agents.active_mask & agents.alive
@@ -730,8 +796,11 @@ def _update_weapon_lifecycle(
         has_weapon,
     ) = _resolve_slot_swap(w, action, wt, valid_alive)
     wid = jnp.clip(new_weapon_id, 0, num_weapons - 1)
+    is_knife = new_slot == jnp.int8(WEAPON_SLOT_KNIFE)
+    was_knife = w.slot == jnp.int8(WEAPON_SLOT_KNIFE)
+    switch_draw_time = jnp.where(is_knife | was_knife, jnp.float32(KNIFE_DRAW_TIME), wt.draw_time[wid])
 
-    draw_timer = jnp.where(wants_switch, wt.draw_time[wid], jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
+    draw_timer = jnp.where(wants_switch, switch_draw_time, jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
     raw_fire_cd = jnp.where(w.fire_cooldown > jnp.float32(0.0), w.fire_cooldown - dt, jnp.float32(0.0))
     fire_cd_ticked = jnp.maximum(raw_fire_cd, jnp.float32(0.0))
 
@@ -769,9 +838,9 @@ def _update_weapon_lifecycle(
         has_weapon=has_weapon,
         wants_switch=wants_switch,
         sprint_cancel_reload=extra_cancel_reload,
-        reload_blocked_start=reload_blocked_start,
+        reload_blocked_start=reload_blocked_start | is_knife,
         draw_timer=draw_timer,
-        reload_req=action.reload,
+        reload_req=action.reload & (~is_knife),
         dt=dt,
     )
 
@@ -784,6 +853,7 @@ def _update_weapon_lifecycle(
             | movement_fire_blocked
             | (draw_timer > jnp.float32(0.0))
             | hands_busy
+            | is_knife
         )
         sights_target = jnp.where(
             action.sights_up & valid_alive & ~wants_switch & ~sights_blocked,
@@ -793,11 +863,13 @@ def _update_weapon_lifecycle(
         sights_moved = jnp.clip(
             w.sights_up + jnp.clip(sights_target - w.sights_up, -sights_step, sights_step), 0.0, 1.0
         )
-        new_sights = jnp.where(wants_switch, jnp.float32(0.0), sights_moved)
+        new_sights = jnp.where(wants_switch | is_knife, jnp.float32(0.0), sights_moved)
     else:
         new_sights = jnp.zeros_like(w.sights_up)
 
-    bipod_active = w.bipod_deployed & ~wants_switch if config.enable_bipod else jnp.zeros_like(w.bipod_deployed)
+    bipod_active = (
+        w.bipod_deployed & ~wants_switch & ~is_knife if config.enable_bipod else jnp.zeros_like(w.bipod_deployed)
+    )
 
     if config.enable_weapon_lowering:
         prone_transition_lowering = (agents.motor.stance_timer > jnp.float32(0.0)) & (
@@ -823,6 +895,7 @@ def _update_weapon_lifecycle(
     can_fire = (
         valid_alive
         & has_weapon
+        & ~is_knife
         & ~wants_switch
         & ~start_reload
         & ~hands_busy
@@ -835,10 +908,28 @@ def _update_weapon_lifecycle(
     )
     fired = can_fire & action.fire
     new_clip = jnp.where(fired, (clip_after.astype(jnp.int32) - 1).astype(jnp.int16), clip_after)
+
+    start_melee, melee_struck, new_swing_timer = _step_melee_swing(
+        w,
+        action,
+        valid_alive=valid_alive,
+        is_knife=is_knife,
+        wants_switch=wants_switch,
+        hands_busy=hands_busy,
+        movement_fire_blocked=movement_fire_blocked,
+        draw_timer=draw_timer,
+        fire_cd_ticked=fire_cd_ticked,
+        dt=dt,
+    )
+
     new_fire_cd = jnp.where(
         fired,
         jnp.maximum(raw_fire_cd + wt.fire_interval[wid], jnp.float32(0.0)),
-        fire_cd_ticked,
+        jnp.where(
+            start_melee,
+            jnp.float32(KNIFE_COOLDOWN_SECONDS),
+            fire_cd_ticked,
+        ),
     )
 
     recoil_decay = wt.recoil_recover_rate[wid] * dt
@@ -879,8 +970,9 @@ def _update_weapon_lifecycle(
         sights_up=new_sights,
         bipod_deployed=bipod_active,
         trigger_held=valid_alive & action.fire,
+        swing_timer=new_swing_timer,
     )
-    return updated_weapon, wid, fired, wants_switch
+    return updated_weapon, wid, fired, wants_switch, melee_struck
 
 
 def _compute_damage_matrix(
@@ -1380,6 +1472,97 @@ def _resolve_hit_visibility(
     return eligible, hit_mask, geom_los
 
 
+def _resolve_melee_damage_matrix(
+    agents: AgentState,
+    wt: BallisticsTables,
+    *,
+    melee_struck: jax.Array,
+    eyes: jax.Array,
+    not_self: jax.Array,
+    target_alive: jax.Array,
+    same_team: jax.Array,
+    either_in_spawn: jax.Array,
+    tables: SimStaticTables | None = None,
+) -> jax.Array:
+    """Compute rounded ``(B, A, A)`` knife melee damage matrix.
+
+    Uses theater-backed front/backstab damage (60 / 260), live-measured reach
+    (79 u standing, 85 u crouched/prone), 40 deg half-angle view cone, armor/hitgroup
+    immunity, and standard friendly-fire scaling (0.25x -> 15 front / 65 behind).
+    """
+    batch_size, num_agents = agents.alive.shape
+    agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
+    fwd = _view_forward(agents.yaw, agents.pitch)
+
+    # Nearest vertical point on each target's body cylinder [feet_z, feet_z + body_h] to attacker eye_z.
+    target_feet_z = agents.pos[:, None, :, 2].astype(jnp.float32)
+    target_top_z = target_feet_z + stance_body_heights(agents.stance)[:, None, :]
+    target_z = jnp.clip(eyes[:, :, None, 2], target_feet_z, target_top_z)
+    target_pt = jnp.stack(
+        [
+            jnp.broadcast_to(agents.pos[:, None, :, 0].astype(jnp.float32), (batch_size, num_agents, num_agents)),
+            jnp.broadcast_to(agents.pos[:, None, :, 1].astype(jnp.float32), (batch_size, num_agents, num_agents)),
+            target_z,
+        ],
+        axis=-1,
+    )
+    to_target = target_pt - eyes[:, :, None, :]
+    dist = jnp.linalg.norm(to_target, axis=-1)
+
+    reach = jnp.where(
+        agents.stance == STANCE_STAND,
+        jnp.float32(KNIFE_REACH_STAND),
+        jnp.float32(KNIFE_REACH_LOW),
+    )[:, :, None]
+    in_reach = dist <= reach
+
+    cos_min = jnp.cos(jnp.deg2rad(jnp.float32(KNIFE_HIT_CONE_HALF_DEG)))
+    cos_ang = jnp.sum(fwd[:, :, None, :] * to_target, axis=-1) / jnp.maximum(dist, jnp.float32(1e-6))
+    in_cone = (dist <= jnp.float32(1e-4)) | (cos_ang >= cos_min)
+
+    pre_melee = melee_struck[:, :, None] & not_self & target_alive & in_reach & in_cone
+    bvh = None if tables is None else tables.sight_bvh
+    if tables is not None and bvh is not None and int(bvh.bmin.shape[0]) > 0:
+        has_cand = jnp.any(pre_melee, axis=-1)
+        nearest_t = jnp.argmin(jnp.where(pre_melee, dist, jnp.float32(jnp.inf)), axis=-1)
+        b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+        a_idx = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
+        nearest_pt = target_pt[b_idx, a_idx, nearest_t]
+        blocked = bvh_segments_blocked(bvh, eyes, nearest_pt, active_mask=has_cand)
+        melee_hit = (has_cand & (~blocked))[:, :, None] & (agent_idx[None, None, :] == nearest_t[:, :, None])
+    else:
+        melee_los = (
+            geometric_los_pairs(agents, tables, cand_mask=pre_melee)
+            if tables is not None
+            else jnp.ones((batch_size, num_agents, num_agents), dtype=jnp.bool_)
+        )
+        elig_melee = pre_melee & melee_los
+        nearest_t = jnp.argmin(jnp.where(elig_melee, dist, jnp.float32(jnp.inf)), axis=-1)
+        melee_hit = jnp.any(elig_melee, axis=-1)[:, :, None] & (agent_idx[None, None, :] == nearest_t[:, :, None])
+
+    # Backstab: victim facing away -> dot(victim_fwd_xy, attacker_to_victim_xy) > 0 (within 90 deg of away).
+    victim_yaw_r = jnp.deg2rad(agents.yaw.astype(jnp.float32))
+    victim_fwd_x = jnp.cos(victim_yaw_r)[:, None, :]
+    victim_fwd_y = jnp.sin(victim_yaw_r)[:, None, :]
+    a2v_x = agents.pos[:, None, :, 0].astype(jnp.float32) - agents.pos[:, :, None, 0].astype(jnp.float32)
+    a2v_y = agents.pos[:, None, :, 1].astype(jnp.float32) - agents.pos[:, :, None, 1].astype(jnp.float32)
+    is_backstab = (victim_fwd_x * a2v_x + victim_fwd_y * a2v_y) > jnp.float32(0.0)
+
+    raw_melee_dmg = jnp.where(
+        is_backstab,
+        jnp.float32(KNIFE_DAMAGE_BACKSTAB),
+        jnp.float32(KNIFE_DAMAGE_FRONT),
+    )
+    spawn_ff_scale = (
+        jnp.float32(DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE)
+        if wt.friendly_fire_spawn_scale is None
+        else wt.friendly_fire_spawn_scale.astype(jnp.float32)
+    )
+    ff_scale = jnp.where(either_in_spawn, spawn_ff_scale, wt.friendly_fire_scale)
+    scaled_melee_dmg = jnp.where(same_team, raw_melee_dmg * ff_scale, raw_melee_dmg)
+    return jnp.where(melee_hit, _engine_health_taken(scaled_melee_dmg), jnp.float32(0.0))
+
+
 def _resolve_pairwise_hits(
     key: jax.Array,
     agents: AgentState,
@@ -1390,6 +1573,7 @@ def _resolve_pairwise_hits(
     wt: BallisticsTables,
     wid: jax.Array,
     fired: jax.Array,
+    melee_struck: jax.Array | None = None,
     world: WorldDynamicState | None = None,
     tables: SimStaticTables | None = None,
     attacking_team: int = TEAM_SECURITY,
@@ -1514,6 +1698,18 @@ def _resolve_pairwise_hits(
         attacking_team=attacking_team,
         pen_scale=pen_scale,
     )
+    if melee_struck is not None:
+        dmg_matrix = dmg_matrix + _resolve_melee_damage_matrix(
+            agents,
+            wt,
+            melee_struck=melee_struck,
+            eyes=eyes,
+            not_self=not_self,
+            target_alive=target_alive,
+            same_team=same_team,
+            either_in_spawn=either_in_spawn,
+            tables=tables,
+        )
     damage_taken = jnp.sum(dmg_matrix, axis=1)
     new_health = jnp.where(
         agents.active_mask & agents.alive,
@@ -1577,7 +1773,7 @@ def step_ballistics(  # noqa: PLR0917
     dt = jnp.asarray(config.dt, dtype=jnp.float32)
     wt = _resolve_tables(tables)
 
-    weapon_mid, wid, fired, _ = _update_weapon_lifecycle(
+    weapon_mid, wid, fired, _, melee_struck = _update_weapon_lifecycle(
         agents,
         action,
         wt,
@@ -1598,6 +1794,7 @@ def step_ballistics(  # noqa: PLR0917
             wt=wt,
             wid=wid,
             fired=fired,
+            melee_struck=melee_struck,
             world=world,
             tables=tables,
             attacking_team=attacking_team,
@@ -1652,6 +1849,16 @@ __all__ = [
     "GROUP_CHEST",
     "GROUP_HEAD",
     "GROUP_LIMB",
+    "KNIFE_COOLDOWN_SECONDS",
+    "KNIFE_DAMAGE_BACKSTAB",
+    "KNIFE_DAMAGE_BEHIND_BONUS",
+    "KNIFE_DAMAGE_FRONT",
+    "KNIFE_DRAW_TIME",
+    "KNIFE_HIT_CONE_HALF_DEG",
+    "KNIFE_REACH_LOW",
+    "KNIFE_REACH_STAND",
+    "KNIFE_THEATER_RANGE",
+    "KNIFE_WINDUP_SECONDS",
     "PRONE_FLOOR_BLOCK_PITCH_DEG",
     "RELOAD_DRY",
     "RELOAD_NONE",

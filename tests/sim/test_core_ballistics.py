@@ -12,12 +12,23 @@ import mapgen.sim.core.ballistics as ballistics_mod
 from mapgen.sim.core.ballistics import (
     BARREL_BLOCK_DISTANCE,
     GROUP_CHEST,
+    KNIFE_COOLDOWN_SECONDS,
+    KNIFE_DAMAGE_BACKSTAB,
+    KNIFE_DAMAGE_BEHIND_BONUS,
+    KNIFE_DAMAGE_FRONT,
+    KNIFE_DRAW_TIME,
+    KNIFE_HIT_CONE_HALF_DEG,
+    KNIFE_REACH_LOW,
+    KNIFE_REACH_STAND,
+    KNIFE_THEATER_RANGE,
+    KNIFE_WINDUP_SECONDS,
     PRONE_FLOOR_BLOCK_PITCH_DEG,
     RELOAD_DRY,
     RELOAD_NONE,
     RELOAD_TACTICAL,
     BallisticsTables,
     CombatAction,
+    CombatStepOut,
     default_ballistics_tables,
     step_ballistics,
 )
@@ -30,6 +41,7 @@ from mapgen.sim.core.state import (
     STANCE_STAND,
     TEAM_INSURGENT,
     TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
     BucketCaps,
     SimConfig,
     SimState,
@@ -1248,3 +1260,204 @@ def test_sights_lower_during_reload_crawl_and_stance_change_and_raise_after() ->
         ):
             assert np.dtype(j_leaf.dtype) not in FORBIDDEN_64BIT_DTYPES
             np.testing.assert_allclose(np.asarray(j_leaf), np.asarray(e_leaf), rtol=1e-5, atol=1e-5)
+
+
+def _make_melee_duel(
+    *,
+    dist: float = 50.0,
+    attacker_yaw: float = 0.0,
+    attacker_pitch: float = 0.0,
+    victim_yaw: float = 180.0,
+    attacker_stance: int = STANCE_STAND,
+    victim_stance: int = STANCE_STAND,
+    same_team: bool = False,
+    armour_loss: float = 0.0,
+    armour_pen_damage_scale: float = 1.0,
+    dt: float = 0.1,
+) -> tuple[SimState, SimStaticTables, SimConfig]:
+    """Build a 2-agent melee test scene with agent 0 holding knife ready to strike agent 1."""
+    caps = BucketCaps(agents=2)
+    config = SimConfig(dt=dt, caps=caps, enable_weapon_lowering=True, enable_sights=True)
+    wt = default_ballistics_tables()._replace(
+        armour_loss=jnp.asarray(armour_loss, dtype=jnp.float32),
+        armour_hitgroup_mult=jnp.asarray([0.1, 0.1, 0.1], dtype=jnp.float32),
+        armour_pen_damage_scale=jnp.asarray(armour_pen_damage_scale, dtype=jnp.float32),
+        hitgroup_mult=jnp.asarray([[0.5, 4.0, 0.25]], dtype=jnp.float32),
+    )
+    tables = _make_tables(wt, caps)
+    state = init_empty_state(jax.random.PRNGKey(0), 1, caps)
+    v_team = TEAM_SECURITY if same_team else TEAM_INSURGENT
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[0.0, 0.0, 0.0], [dist, 0.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.asarray([[attacker_yaw, victim_yaw]], dtype=jnp.float32),
+        pitch=jnp.asarray([[attacker_pitch, 0.0]], dtype=jnp.float32),
+        stance=jnp.asarray([[attacker_stance, victim_stance]], dtype=jnp.int8),
+        team=jnp.asarray([[TEAM_SECURITY, v_team]], dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        weapon=state.agents.weapon._replace(
+            slot=jnp.asarray([[WEAPON_SLOT_KNIFE, 0]], dtype=jnp.int8),
+            weapon_id=jnp.asarray([[0, 0]], dtype=jnp.int32),
+            other_slot_weapon_id=jnp.asarray([[0, -1]], dtype=jnp.int32),
+            ammo_in_clip=jnp.asarray([[30, 30]], dtype=jnp.int16),
+            other_slot_clip=jnp.asarray([[15, 0]], dtype=jnp.int16),
+        ),
+    )
+    perc = state.perception._replace(sight_matrix=jnp.ones((1, 2, 2), dtype=jnp.bool_))
+    return state._replace(agents=agents, perception=perc), tables, config
+
+
+def test_knife_melee_constants_windup_cooldown_and_air_swing() -> None:
+    """Verify theater-backed knife damage/range, live-measured windup/cooldown timings, and air-swing cooldown."""
+    assert KNIFE_THEATER_RANGE == 75.0
+    assert KNIFE_DAMAGE_FRONT == 60.0
+    assert KNIFE_DAMAGE_BEHIND_BONUS == 200.0
+    assert KNIFE_DAMAGE_BACKSTAB == 260.0
+    assert KNIFE_WINDUP_SECONDS == 0.19
+    assert KNIFE_COOLDOWN_SECONDS == 0.875
+    assert KNIFE_REACH_STAND == 79.0
+    assert KNIFE_REACH_LOW == 85.0
+    assert KNIFE_HIT_CONE_HALF_DEG == 40.0
+    assert KNIFE_DRAW_TIME == 1.10
+
+    state, tables, config = _make_melee_duel(dist=50.0, victim_yaw=180.0, dt=0.1)
+    fire_0 = _zero_action(1, 2)._replace(fire=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    idle = _zero_action(1, 2)
+    key = jax.random.PRNGKey(101)
+
+    # Tick 0: press fire -> starts 0.19s windup and 0.875s cooldown, does NOT hit yet.
+    out0 = step_ballistics(key, state.agents, state.perception, fire_0, tables, config)
+    assert float(out0.damage_dealt[0, 0]) == 0.0
+    assert not bool(out0.fired[0, 0])  # knife does not trigger gunshot fired flag
+    assert np.isclose(float(out0.agents.weapon.swing_timer[0, 0]), 0.19, atol=1e-5)
+    assert np.isclose(float(out0.agents.weapon.fire_cooldown[0, 0]), 0.875, atol=1e-5)
+
+    # Tick 1 (0.1s): 0.09s windup remaining -> still no hit.
+    out1 = step_ballistics(key, out0.agents, state.perception, idle, tables, config)
+    assert float(out1.damage_dealt[0, 0]) == 0.0
+    assert np.isclose(float(out1.agents.weapon.swing_timer[0, 0]), 0.09, atol=1e-5)
+
+    # Tick 2 (0.2s): windup completes -> front strike lands for 60 damage, leaving 40 HP.
+    out2 = step_ballistics(key, out1.agents, state.perception, idle, tables, config)
+    assert float(out2.damage_dealt[0, 0]) == 60.0
+    assert float(out2.agents.health[0, 1]) == 40.0
+    assert float(out2.agents.weapon.swing_timer[0, 0]) == 0.0
+    assert float(out2.agents.weapon.fire_cooldown[0, 0]) > 0.6
+
+    # Trying to swing again during cooldown is blocked until 0.875s elapses (tick 9 at dt=0.1).
+    cur = out2.agents
+    for tick in range(3, 9):
+        step_out = step_ballistics(key, cur, state.perception, fire_0, tables, config)
+        assert float(step_out.agents.weapon.swing_timer[0, 0]) == 0.0, f"unexpected swing at tick {tick}"
+        cur = step_out.agents
+    # Tick 9: cooldown reached 0 -> new swing starts!
+    out9 = step_ballistics(key, cur, state.perception, fire_0, tables, config)
+    assert np.isclose(float(out9.agents.weapon.swing_timer[0, 0]), 0.19, atol=1e-5)
+
+    # Swinging at air (target out of reach at 200u) still plays full windup & cooldown.
+    air_state, air_tables, air_cfg = _make_melee_duel(dist=200.0, dt=0.1)
+    air0 = step_ballistics(key, air_state.agents, air_state.perception, fire_0, air_tables, air_cfg)
+    assert np.isclose(float(air0.agents.weapon.swing_timer[0, 0]), 0.19, atol=1e-5)
+    assert np.isclose(float(air0.agents.weapon.fire_cooldown[0, 0]), 0.875, atol=1e-5)
+    air1 = step_ballistics(key, air0.agents, air_state.perception, idle, air_tables, air_cfg)
+    air2 = step_ballistics(key, air1.agents, air_state.perception, idle, air_tables, air_cfg)
+    assert float(air2.damage_dealt[0, 0]) == 0.0
+    assert float(air2.agents.weapon.swing_timer[0, 0]) == 0.0
+    assert float(air2.agents.weapon.fire_cooldown[0, 0]) > 0.6
+
+
+def test_knife_melee_backstab_armor_immunity_friendly_fire_reach_cone_and_prone() -> None:
+    """Verify 260 backstab, armor/hitgroup immunity, 0.25x FF (15/65), 79u/85u reach, 40deg cone, and prone strike."""
+    key = jax.random.PRNGKey(202)
+    fire_0 = _zero_action(1, 2)._replace(fire=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    idle = _zero_action(1, 2)
+
+    def _run_strike(state: SimState, tables: SimStaticTables, config: SimConfig) -> CombatStepOut:
+        o0 = step_ballistics(key, state.agents, state.perception, fire_0, tables, config)
+        o1 = step_ballistics(key, o0.agents, state.perception, idle, tables, config)
+        return step_ballistics(key, o1.agents, state.perception, idle, tables, config)
+
+    # 1. Backstab (victim facing away: yaw=0 along +x, attacker->victim is +x -> dot > 0) = instant kill (260 -> 100).
+    # Even with impenetrable heavy armor (armour_loss=999, pen_damage_scale=0.0) & hitgroup_mult!
+    back_s, back_t, back_c = _make_melee_duel(dist=50.0, victim_yaw=0.0, armour_loss=999.0, armour_pen_damage_scale=0.0)
+    back_out = _run_strike(back_s, back_t, back_c)
+    assert float(back_out.damage_dealt[0, 0]) == 100.0
+    assert not bool(back_out.agents.alive[0, 1])
+    assert int(back_out.kills[0, 0]) == 1
+
+    # 2. Front hit with heavy armor still deals exact 60 damage (ignores armor & hitgroup multipliers).
+    front_s, front_t, front_c = _make_melee_duel(
+        dist=50.0, victim_yaw=180.0, armour_loss=999.0, armour_pen_damage_scale=0.0
+    )
+    front_out = _run_strike(front_s, front_t, front_c)
+    assert float(front_out.damage_dealt[0, 0]) == 60.0
+    assert float(front_out.agents.health[0, 1]) == 40.0
+
+    # 3. Friendly fire: 0.25x -> 15 front, 65 backstab (proves exact 260.0 backstab raw damage!).
+    ff_front_out = _run_strike(*_make_melee_duel(dist=50.0, victim_yaw=180.0, same_team=True))
+    assert float(ff_front_out.team_damage[0, 0]) == 15.0
+    assert float(ff_front_out.damage_dealt[0, 0]) == 0.0
+    assert float(ff_front_out.agents.health[0, 1]) == 85.0
+
+    ff_back_out = _run_strike(*_make_melee_duel(dist=50.0, victim_yaw=0.0, same_team=True))
+    assert float(ff_back_out.team_damage[0, 0]) == 65.0
+    assert float(ff_back_out.agents.health[0, 1]) == 35.0
+
+    # 4. Reach: 79.0u standing (hits at 78.5u, misses at 79.5u); 85.0u crouched/prone (hits at 84.5u, misses at 85.5u).
+    assert float(_run_strike(*_make_melee_duel(dist=78.5, attacker_stance=STANCE_STAND)).damage_dealt[0, 0]) == 60.0
+    assert float(_run_strike(*_make_melee_duel(dist=79.5, attacker_stance=STANCE_STAND)).damage_dealt[0, 0]) == 0.0
+    assert float(_run_strike(*_make_melee_duel(dist=84.5, attacker_stance=STANCE_CROUCH)).damage_dealt[0, 0]) == 60.0
+    assert float(_run_strike(*_make_melee_duel(dist=85.5, attacker_stance=STANCE_CROUCH)).damage_dealt[0, 0]) == 0.0
+
+    # 5. Hit cone: 40 deg half-angle around attacker view direction (hits at 39 deg, misses at 41 deg).
+    assert float(_run_strike(*_make_melee_duel(dist=50.0, attacker_yaw=39.0)).damage_dealt[0, 0]) == 60.0
+    assert float(_run_strike(*_make_melee_duel(dist=50.0, attacker_yaw=41.0)).damage_dealt[0, 0]) == 0.0
+
+    # 6. Prone bot CAN strike with knife even when looking down past PRONE_FLOOR_BLOCK_PITCH_DEG!
+    prone_out = _run_strike(*_make_melee_duel(dist=50.0, attacker_stance=STANCE_PRONE, attacker_pitch=-20.0))
+    assert float(prone_out.damage_dealt[0, 0]) == 60.0
+
+
+def test_knife_slot_switch_draw_delay_and_gun_preservation() -> None:
+    """Switching gun <-> knife incurs 1.10s draw delay and preserves both primary and secondary ammo."""
+    state, tables, config = _make_melee_duel(dist=50.0, dt=0.1)
+    # Start on primary (slot 0) with clip=30, secondary (slot 1) with clip=15.
+    ag0 = state.agents._replace(
+        weapon=state.agents.weapon._replace(
+            slot=jnp.asarray([[0, 0]], dtype=jnp.int8),
+            weapon_id=jnp.asarray([[0, 0]], dtype=jnp.int32),
+            other_slot_weapon_id=jnp.asarray([[0, -1]], dtype=jnp.int32),
+            ammo_in_clip=jnp.asarray([[30, 30]], dtype=jnp.int16),
+            other_slot_clip=jnp.asarray([[15, 0]], dtype=jnp.int16),
+        ),
+    )
+    key = jax.random.PRNGKey(303)
+    to_knife = _zero_action(1, 2)._replace(switch_slot=jnp.asarray([[WEAPON_SLOT_KNIFE, -1]], dtype=jnp.int8))
+    to_sec = _zero_action(1, 2)._replace(switch_slot=jnp.asarray([[1, -1]], dtype=jnp.int8))
+    to_pri = _zero_action(1, 2)._replace(switch_slot=jnp.asarray([[0, -1]], dtype=jnp.int8))
+
+    # Primary -> Knife: 1.10s draw timer, primary clip preserved.
+    o1 = step_ballistics(key, ag0, state.perception, to_knife, tables, config)
+    assert int(o1.agents.weapon.slot[0, 0]) == WEAPON_SLOT_KNIFE
+    assert np.isclose(float(o1.agents.weapon.draw_timer[0, 0]), KNIFE_DRAW_TIME, atol=1e-5)
+
+    # Cannot start knife swing while draw_timer > 0.
+    fire_0 = _zero_action(1, 2)._replace(fire=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    o_draw = step_ballistics(key, o1.agents, state.perception, fire_0, tables, config)
+    assert float(o_draw.agents.weapon.swing_timer[0, 0]) == 0.0
+
+    # Knife -> Secondary: 1.10s draw timer, secondary clip (15) restored!
+    o2 = step_ballistics(key, o1.agents, state.perception, to_sec, tables, config)
+    assert int(o2.agents.weapon.slot[0, 0]) == 1
+    assert int(o2.agents.weapon.ammo_in_clip[0, 0]) == 15
+    assert int(o2.agents.weapon.other_slot_clip[0, 0]) == 30
+    assert np.isclose(float(o2.agents.weapon.draw_timer[0, 0]), KNIFE_DRAW_TIME, atol=1e-5)
+
+    # Secondary -> Knife -> Primary: primary clip (30) and secondary clip (15) preserved!
+    o3 = step_ballistics(key, o2.agents, state.perception, to_knife, tables, config)
+    assert int(o3.agents.weapon.slot[0, 0]) == WEAPON_SLOT_KNIFE
+    o4 = step_ballistics(key, o3.agents, state.perception, to_pri, tables, config)
+    assert int(o4.agents.weapon.slot[0, 0]) == 0
+    assert int(o4.agents.weapon.ammo_in_clip[0, 0]) == 30
+    assert int(o4.agents.weapon.other_slot_clip[0, 0]) == 15
+    assert np.isclose(float(o4.agents.weapon.draw_timer[0, 0]), KNIFE_DRAW_TIME, atol=1e-5)

@@ -683,7 +683,14 @@ def _sample_lower_tick(
     enc = lower_model.encode(lower_params, normed)
     next_h, feat = lower_model.gru_step(lower_params.gru, hidden_in, enc, prev_done)
     cat_masks: tuple[jax.Array | None, ...] = (
-        (ord_mask,) if (ord_mask is not None and lower_model.categorical_action_slices) else ()
+        (ord_mask,)
+        if (
+            ord_mask is not None
+            and lower_model.categorical_action_slices
+            and (lower_model.categorical_action_slices[0][1] - lower_model.categorical_action_slices[0][0])
+            == int(ord_mask.shape[-1])
+        )
+        else ()
     )
     act, lp, raw_act = lower_model._sample_action(key, lower_params, feat, categorical_masks=cat_masks)
     val = lower_model.decode_value(lower_model._raw_value(lower_params, feat), lower_popart)
@@ -872,7 +879,7 @@ def _make_joint_level1_team_step_fn(
             next_lower_h = carry.lower_hidden.at[:, :n_att, :].set(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
             )
-            l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, FLAT_ACTION_DIM))
+            l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, -1))
             ctrl_action = decode_per_agent_flat_actions(
                 jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
                 ordered_utility_kind=latch_ordered_utility_kind(
