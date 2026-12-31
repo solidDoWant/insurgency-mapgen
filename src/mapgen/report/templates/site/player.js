@@ -264,14 +264,14 @@
   }
   var ORD_NAMES = ["none", "frag", "smoke", "flash", "incendiary", "c4", "rocket", "gl_40mm_he", "gl_40mm_smoke"];
   var ORD_STYLES = {
-    frag: { color: "#ff595e", label: "FRG", shape: "circle" },
-    smoke: { color: "#b8c4cc", label: "SMK", shape: "dashed" },
-    flash: { color: "#fff066", label: "FLS", shape: "star" },
-    incendiary: { color: "#ff7b00", label: "INC", shape: "tri" },
-    c4: { color: "#d946ef", label: "C4", shape: "square" },
-    rocket: { color: "#ff2e63", label: "RKT", shape: "diamond" },
-    gl_40mm_he: { color: "#f59e0b", label: "40HE", shape: "hex" },
-    gl_40mm_smoke: { color: "#7dd3fc", label: "40SMK", shape: "ringhex" }
+    frag: { color: "#ff595e", label: "FRG", shape: "circle", radius: 750, damage: 160 },
+    smoke: { color: "#b8c4cc", label: "SMK", shape: "dashed", radius: 160, damage: 0 },
+    flash: { color: "#fff066", label: "FLS", shape: "star", radius: 600, damage: 0 },
+    incendiary: { color: "#ff7b00", label: "INC", shape: "tri", radius: 240, damage: 100 },
+    c4: { color: "#d946ef", label: "C4", shape: "square", radius: 420, damage: 260 },
+    rocket: { color: "#ff2e63", label: "RKT", shape: "diamond", radius: 1000, damage: 230 },
+    gl_40mm_he: { color: "#f59e0b", label: "40HE", shape: "hex", radius: 600, damage: 170 },
+    gl_40mm_smoke: { color: "#7dd3fc", label: "40SMK", shape: "ringhex", radius: 160, damage: 0 }
   };
   function ordStyle(kind) { return ORD_STYLES[kind] || ORD_STYLES.frag; }
   function ordTitle(kind) { return T["ord_" + kind] || kind; }
@@ -370,11 +370,29 @@
     }
     if (pl.explosions && pl.explosions[i]) {
       pl.explosions[i].forEach(function (ex) {
-        var c = to(ex.pos), st = ordStyle(ex.kind), r = Math.max(14, 72 * scale);
+        var c = to(ex.pos), st = ordStyle(ex.kind), r = Math.max(14, (st.radius || 72) * scale);
         g.save();
         g.beginPath(); g.arc(c[0], c[1], r, 0, 2 * Math.PI);
-        g.fillStyle = st.color + "44"; g.fill();
-        g.strokeStyle = st.color; g.lineWidth = 2.5; g.stroke();
+        if (st.damage > 0) {
+          var lethalFrac = Math.max(0.05, Math.min(0.95, 1 - 100 / st.damage));
+          var midFrac = Math.max(lethalFrac + 0.05, Math.min(0.98, 1 - 50 / st.damage));
+          var grad = g.createRadialGradient(c[0], c[1], 0, c[0], c[1], r);
+          grad.addColorStop(0, "rgba(255,32,32,0.52)");
+          grad.addColorStop(lethalFrac, "rgba(255,68,34,0.34)");
+          grad.addColorStop(midFrac, "rgba(255,165,0,0.20)");
+          grad.addColorStop(1, "rgba(255,220,60,0.04)");
+          g.fillStyle = grad;
+        } else {
+          g.fillStyle = st.color + "33";
+        }
+        g.fill();
+        g.strokeStyle = st.color; g.lineWidth = 1.8; g.stroke();
+        if (st.damage > 100) {
+          var rLethal = r * (1 - 100 / st.damage);
+          g.beginPath(); g.arc(c[0], c[1], rLethal, 0, 2 * Math.PI);
+          g.setLineDash([4, 3]); g.strokeStyle = "rgba(255,40,40,0.85)"; g.lineWidth = 1.5; g.stroke();
+          g.setLineDash([]);
+        }
         g.font = "700 10px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
         g.lineJoin = "round"; g.strokeStyle = "#000"; g.lineWidth = 3;
         g.strokeText(st.label, c[0], c[1]);
