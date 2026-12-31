@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import shutil
 from collections.abc import Callable
@@ -26,6 +25,7 @@ from mapgen.build.core_policy import (
     OBJECTIVE_FIELDS,
     OF_THE_GUNS,
     OF_THE_OBJECTIVE,
+    READY_SECONDS,
     SENSE_VALUES,
     CoreModel,
     Hands,
@@ -855,8 +855,10 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         "light_on",
         "laser_on",
     }
-    # `charge_out` is no input: only the mask of the ordnance reads it.
-    assert of_body | shares | {"charge_out"} == {f.name for f in dataclasses.fields(BodyState)}
+    # Not inputs: the mask of the ordnance reads `charge_out`, and the fields of a switch add to two other inputs.
+    assert of_body | shares | {"charge_out", "drawing", "draw_next", "draw_first"} == set(
+        BodyState.__dataclass_fields__
+    )
     # A rested puppet on the ground, not an exhausted one in the air, with its whole team.
     whole = {"stamina", "on_ground", "cache_health", "own_team_alive_frac"}
     assert {name for name in names if places[name][1].stand_in == 1.0} == whole
@@ -1636,3 +1638,63 @@ def test_live_launcher_enemy_slots_and_legacy_count_conversion(
         adapted = captured[0]
         np.testing.assert_allclose(adapted[:, 34], expected_counts, atol=1e-5)
         np.testing.assert_allclose(adapted[:, v7_allies_idx], expected_counts, atol=1e-5)
+
+
+# Measured in the game: the old weapon, the new one, whether that is its first draw, the put-away and the draw.
+SWITCHES: Final = (
+    ("weapon_m590", "weapon_m9", True, 0.56, 1.27),
+    ("weapon_m590", "weapon_m9", False, 0.56, 0.46),
+    ("weapon_m9", "weapon_m590", False, 0.46, 0.71),
+    ("weapon_m590", "weapon_kabar", False, 0.56, 0.63),
+    ("weapon_kabar", "weapon_m590", False, 0.43, 0.71),
+)
+
+
+@pytest.mark.parametrize(("team", "rate"), [(TEAM_SECURITY, 1.0), (TEAM_INSURGENT, 3.0)])
+def test_a_switch_is_told_as_one_time_tick_by_tick(
+    spec: MapSpec, model: CoreModel, situation: SimState, team: int, rate: float
+) -> None:
+    me = reports(situation, spec)[0]
+    # A puppet that stands still on the ground: nothing but the switch lowers its gun.
+    body = replace(
+        me.body or BodyState(),
+        velocity=(0.0, 0.0, 0.0),
+        stance=0,
+        on_ground=True,
+        on_ladder=False,
+        stance_changing=False,
+        crawl_blocks_reload=False,
+    )
+    meta = {**model.policy.meta, "extra_meta": {"obs_layout_version": 8, "action_layout_version": 4}}
+    new_model = replace(model, policy=model.policy._replace(meta=meta))
+    names = [field.name for field in core_inputs(model.rays) for _ in range(field.width)]
+    for old_gun, new_gun, first, put_away, draw in SWITCHES:
+        drawn = draw / rate
+        total = put_away + drawn
+        for tick in range(int(total / TICK) + 3):
+            t = tick * TICK
+            # What the plugin says: the put-away that is left, then the draw that is left.
+            if t < put_away:
+                said = replace(
+                    body, fire_left=put_away - t, gun_lowered=False, drawing=False, draw_next=new_gun, draw_first=first
+                )
+            else:
+                said = replace(
+                    body, fire_left=max(total - t, 0.0), gun_lowered=False, drawing=t < total, draw_next=None
+                )
+            vector = np.asarray(input_vectors([replace(me, body=said)], team, spec, new_model))[0]
+            # Core's course: one timer of the whole switch from the order on, and the lowered gun while it runs.
+            left = max(total - t, 0.0)
+            assert vector[names.index("weapon_ready")] == pytest.approx(left / READY_SECONDS, abs=2e-3), (old_gun, tick)
+            assert vector[names.index("gun_lowered")] == float(left > 1e-9), (old_gun, tick)
+
+
+def test_an_older_model_reads_a_switch_unchanged(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
+    me = reports(situation, spec)[0]
+    body = replace(me.body or BodyState(), fire_left=0.3, gun_lowered=False)
+    switching = replace(body, drawing=False, draw_next="weapon_m9", draw_first=True)
+    meta = {**model.policy.meta, "extra_meta": {"obs_layout_version": 7, "action_layout_version": 3}}
+    old = replace(model, policy=model.policy._replace(meta=meta))
+    said = input_vectors([replace(me, body=switching)], TEAM_SECURITY, spec, old)
+    plain = input_vectors([replace(me, body=body)], TEAM_SECURITY, spec, old)
+    assert np.asarray(said).tolist() == np.asarray(plain).tolist()
