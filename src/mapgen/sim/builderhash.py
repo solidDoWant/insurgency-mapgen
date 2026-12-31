@@ -36,6 +36,8 @@ BUILDER_MODULES: Final = (
     "mapgen.model.objectives",
     "mapgen.model.spawnsafety",
     "mapgen.sim._hullfield_build",
+    "mapgen.sim._hullfield_gpu",
+    "mapgen.sim._hullfield_gpu_raster",
     "mapgen.sim.borderledges",
     "mapgen.sim.boxwalk",
     "mapgen.sim.breaks",

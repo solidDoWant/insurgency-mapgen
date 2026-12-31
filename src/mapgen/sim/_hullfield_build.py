@@ -101,6 +101,12 @@ class MeshTriangles:
         """Per-cell cache of upright displacement sheet `(ids, lo_xy, hi_xy)`. Not a field, so `replace` resets it."""
         return {}
 
+    @cached_property
+    def _gpu_cache(self) -> dict[Any, Any]:
+        """Once-per-mesh GPU VRAM cache for static non-wall triangles, upright faces, and upright sheets.
+        Not a dataclass field, so `replace` resets it and GC of `MeshTriangles` frees all device buffers."""
+        return {}
+
 
 class _UprightFaces(NamedTuple):
     """The faces too steep to stand on that are no displacement: their rows in the mesh's triangles (ascending), their
@@ -495,12 +501,19 @@ def tile_hits_many(
         empty_walls = SheetWalls(empty_i, empty_f, empty_f, empty_i)
         walls_list = [empty_walls] * len(boxes)
     else:
-        wall_workers = min(_tile_field_workers(workers), len(boxes))
-        if wall_workers > 1:
-            with ThreadPoolExecutor(max_workers=wall_workers) as pool:
-                walls_list = list(pool.map(lambda b: _upright_walls(triangles, b, cell), boxes))
+        from mapgen.sim._hullfield_gpu import gpu_hullfield_available  # noqa: PLC0415
+
+        if gpu_hullfield_available():
+            from mapgen.sim._hullfield_gpu_raster import upright_walls_batch_gpu  # noqa: PLC0415
+
+            walls_list = upright_walls_batch_gpu(triangles, boxes, cell)
         else:
-            walls_list = [_upright_walls(triangles, box, cell) for box in boxes]
+            wall_workers = min(_tile_field_workers(workers), len(boxes))
+            if wall_workers > 1:
+                with ThreadPoolExecutor(max_workers=wall_workers) as pool:
+                    walls_list = list(pool.map(lambda b: _upright_walls(triangles, b, cell), boxes))
+            else:
+                walls_list = [_upright_walls(triangles, box, cell) for box in boxes]
     out = []
     for (box, corner, nx, ny, ids, nz), (rays, faces, heights, inner), walls in zip(
         prepared, hits_list, walls_list, strict=True
@@ -535,6 +548,9 @@ class FieldHits:
     walked: npt.NDArray[np.float64] | None = None
     # The walls that stand between two grid points (`_thin_walls`).
     thin: ThinWalls | None = None
+    # Optional VRAM-resident batch shared across a `field_hits_many` call for zero-copy `device_grids_from_hits`.
+    _gpu_batch: Any = None
+    _gpu_index: int = -1
 
 
 def _ordered(
@@ -1581,6 +1597,12 @@ def _wall_cuts(
 
 def with_thin_walls(triangles: MeshTriangles, tile: TileHits) -> TileHits:
     """`tile` with its thin walls, which are the same at every height span."""
+    from mapgen.sim._hullfield_gpu import gpu_hullfield_available  # noqa: PLC0415
+
+    if gpu_hullfield_available():
+        from mapgen.sim._hullfield_gpu_raster import thin_walls_batch_gpu  # noqa: PLC0415
+
+        return replace(tile, thin=thin_walls_batch_gpu(triangles, [(tile.origin, tile.nx, tile.ny)], tile.cell)[0])
     return replace(tile, thin=_thin_walls(triangles, tile.origin, tile.nx, tile.ny, tile.cell))
 
 
@@ -1885,13 +1907,49 @@ def field_hits(
     return field_hits_many(mesh, [(box, z_span)], cell)[0]
 
 
+def _try_field_hits_many_gpu(
+    triangles: MeshTriangles,
+    requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+    cell: float,
+    *,
+    device_resident: bool,
+) -> list[FieldHits] | None:
+    """Attempt the full-VRAM GPU rasterizer path for `field_hits_many`, returning `None` for CPU fallback."""
+    if triangles.material is not None or not requests:
+        return None
+    from mapgen.sim._hullfield_gpu import gpu_hullfield_available  # noqa: PLC0415
+
+    if not gpu_hullfield_available():
+        return None
+    from mapgen.sim._hullfield_gpu_raster import (  # noqa: PLC0415
+        build_gpu_field_batch,
+        materialize_gpu_field_batch,
+        shell_field_hits_from_gpu_batch,
+    )
+
+    gpu_batch = build_gpu_field_batch(triangles, requests, cell)
+    if gpu_batch is None:
+        return None
+    return shell_field_hits_from_gpu_batch(gpu_batch) if device_resident else materialize_gpu_field_batch(gpu_batch)
+
+
 def field_hits_many(
     mesh: CollisionMesh | MeshTriangles,
     requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
     cell: float = CELL,
+    *,
+    device_resident: bool = False,
 ) -> list[FieldHits]:
-    """`field_hits` of each request (box, z_span), the hits of all of them found in the same device calls."""
+    """`field_hits` of each request (box, z_span), the hits of all of them found in the same device calls.
+
+    When running on GPU (and no per-face material codes are requested), uses the static once-per-map VRAM
+    mesh cache for vertical rasterization, batched upright displacement walls, and batched thin walls.
+    With `device_resident=True`, keeps compacted hits, full-solid cells, and thin walls strictly in VRAM
+    for zero-copy handoff into `device_grids_from_hits`.
+    """
     triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
+    if (gpu_out := _try_field_hits_many_gpu(triangles, requests, cell, device_resident=device_resident)) is not None:
+        return gpu_out
     nw_ids, nw_nz, lo, hi = _non_wall_index(triangles)
     if len(requests) > 1 and len(nw_ids) > 0:
         bx = np.asarray([req[0] for req in requests], np.float64)

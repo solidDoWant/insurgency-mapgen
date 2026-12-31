@@ -1024,12 +1024,167 @@ def _run_gpu_chunk_device(
             )
 
 
+def _patch_overflow_rays_from_vram_batch(
+    flat_floors: jax.Array,
+    flat_free: jax.Array,
+    ray_ids_d: jax.Array,
+    found_d: jax.Array,
+    batch: Any,
+) -> tuple[jax.Array, jax.Array]:
+    """Patch rare (> LAYERS) overflow rays by downloading only their hits from a VRAM `GpuFieldBatch`."""
+    ray_ids_np = np.asarray(ray_ids_d, dtype=np.int64)
+    found_np = np.asarray(found_d, dtype=np.int64)
+    over_global = ray_ids_np[(ray_ids_np >= 0) & (found_np > LAYERS)]
+    if len(over_global) == 0:
+        return flat_floors, flat_free
+
+    mask_np = np.zeros(batch.total_cells, dtype=np.bool_)
+    mask_np[over_global] = True
+    n = batch.n_hits
+    mask_d = jax.device_put(mask_np)
+    sub_idx = jnp.nonzero(mask_d[batch.g_ray[:n]])[0]
+    s_ray = np.asarray(batch.g_ray[:n][sub_idx], dtype=np.int64)
+    s_step = np.asarray(batch.steps[:n][sub_idx], dtype=np.int64)
+    s_face = np.asarray(batch.faces[:n][sub_idx], dtype=np.int64)
+    s_z = np.asarray(batch.heights[:n][sub_idx], dtype=np.float64)
+    s_walk = np.asarray(batch.walk_u8[:n][sub_idx], dtype=np.bool_)
+    s_inner = np.asarray(batch.inner_u8[:n][sub_idx], dtype=np.bool_)
+
+    offsets_np = np.asarray(batch.ray_offsets, dtype=np.int64)
+    owner_over = np.searchsorted(offsets_np, over_global, side="right") - 1
+    owner_hits = np.searchsorted(offsets_np, s_ray, side="right") - 1 if len(s_ray) else np.zeros(0, np.int64)
+
+    patch_idx: list[npt.NDArray[np.int32]] = []
+    patch_fl: list[npt.NDArray[np.float32]] = []
+    patch_fr: list[npt.NDArray[np.float32]] = []
+    for k, (origin, nx, ny, off) in enumerate(
+        zip(batch.origins, batch.nx_list, batch.ny_list, batch.ray_offsets, strict=True)
+    ):
+        sel_o = np.flatnonzero(owner_over == k)
+        if len(sel_o) == 0:
+            continue
+        sel_h = np.flatnonzero(owner_hits == k)
+        if len(sel_h) == 0:
+            continue
+        f_ord = np.argsort(s_face[sel_h], kind="stable")
+        sel_h = sel_h[f_ord]
+        local_rays_over = over_global[sel_o] - off
+        sub_p = FieldHits(
+            origin=origin,
+            nx=nx,
+            ny=ny,
+            rays=s_ray[sel_h] - off,
+            faces=np.arange(len(sel_h), dtype=np.int64),
+            heights=s_z[sel_h],
+            crossing=s_step[sel_h],
+            walkable=s_walk[sel_h],
+            inner=s_inner[sel_h],
+            cell=batch.cell,
+            walked=batch.walked,
+        )
+        tmp_fl = np.full((nx, ny, LAYERS), -np.inf, np.float32)
+        tmp_fr = np.zeros((nx, ny, LAYERS), np.float32)
+        _fill_layers_cpu_fallback(sub_p, tmp_fl, tmp_fr, only_rays=local_rays_over)
+        i_o, j_o = np.divmod(local_rays_over, ny)
+        patch_idx.append(over_global[sel_o].astype(np.int32))
+        patch_fl.append(tmp_fl[i_o, j_o])
+        patch_fr.append(tmp_fr[i_o, j_o])
+    if not patch_idx:
+        return flat_floors, flat_free
+    p_idx_d, p_fl_d, p_fr_d = jax.device_put(
+        (np.concatenate(patch_idx), np.concatenate(patch_fl), np.concatenate(patch_fr))
+    )
+    return flat_floors.at[p_idx_d].set(p_fl_d), flat_free.at[p_idx_d].set(p_fr_d)
+
+
+def fill_fields_from_gpu_batch_device(
+    batch: Any,
+    *,
+    interpret: bool = False,
+) -> list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]]]:
+    """Consume a VRAM-resident `GpuFieldBatch` directly into device-resident `(floors, free, origin)` grids."""
+    total_cells = batch.total_cells
+    cells_pad = 1024 if (interpret and total_cells <= 1024) else _next_pow4(max(total_cells, 1), _MIN_FLAT_CELLS_PAD)
+
+    with JAX_DEVICE_LOCK:
+        if batch.n_hits > 0:
+            _, num_rays_pad = _select_coupled_caps(
+                batch.n_hits,
+                min(total_cells, batch.n_hits),
+                _SCAN_LADDER,
+                small=(1024, 1024) if interpret else None,
+            )
+            ray_ids_d, found_d, kept_z_d, kept_room_d = _sort_and_scan_gpu(
+                batch.g_ray,
+                batch.q_depth,
+                batch.steps,
+                batch.faces,
+                batch.heights,
+                batch.walk_u8,
+                batch.inner_u8,
+                num_rays_pad=num_rays_pad,
+                interpret=interpret,
+            )
+            flat_floors, flat_free = _scatter_layers_flat_gpu(
+                ray_ids_d, found_d, kept_z_d, kept_room_d, total_cells_pad=cells_pad
+            )
+            if bool(jnp.any(found_d > jnp.int32(LAYERS))):
+                flat_floors, flat_free = _patch_overflow_rays_from_vram_batch(
+                    flat_floors, flat_free, ray_ids_d, found_d, batch
+                )
+        else:
+            flat_floors = jnp.full((cells_pad, LAYERS), jnp.float32(-jnp.inf), dtype=jnp.float32)
+            flat_free = jnp.zeros((cells_pad, LAYERS), dtype=jnp.float32)
+
+        if batch.full_rays is not None and batch.n_full > 0:
+            flat_floors = _apply_full_flat_gpu(flat_floors, batch.full_rays)
+
+        if (
+            batch.n_thin > 0
+            and batch.thin_ray is not None
+            and batch.thin_other is not None
+            and batch.thin_low is not None
+            and batch.thin_high is not None
+        ):
+            w_cap = _select_thin_cap(batch.n_thin, interpret=interpret)
+            pad_w = w_cap - batch.n_thin
+            w_ray = jnp.pad(batch.thin_ray, (0, pad_w), constant_values=jnp.int32(-1)) if pad_w > 0 else batch.thin_ray
+            w_other = (
+                jnp.pad(batch.thin_other, (0, pad_w), constant_values=jnp.int32(-1)) if pad_w > 0 else batch.thin_other
+            )
+            w_low = jnp.pad(batch.thin_low, (0, pad_w)) if pad_w > 0 else batch.thin_low
+            w_high = jnp.pad(batch.thin_high, (0, pad_w)) if pad_w > 0 else batch.thin_high
+            flat_floors, flat_free = _stand_thin_walls_flat_gpu(
+                flat_floors, flat_free, w_ray, w_other, w_low, w_high, c_cap=w_cap, interpret=interpret
+            )
+
+        out: list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]]] = []
+        for origin, nx, ny, off in zip(batch.origins, batch.nx_list, batch.ny_list, batch.ray_offsets, strict=True):
+            cells = nx * ny
+            out.append(
+                (
+                    flat_floors[off : off + cells].reshape(nx, ny, LAYERS),
+                    flat_free[off : off + cells].reshape(nx, ny, LAYERS),
+                    origin,
+                )
+            )
+    return out
+
+
 def fill_fields_batch_gpu_device(
     parts: Sequence[FieldHits],
     *,
     interpret: bool = False,
 ) -> list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]]]:
     """Build device-resident `(floors, free, origin)` tuples for `parts` without copying fields to host."""
+    if parts:
+        shared = parts[0]._gpu_batch
+        if (
+            shared is not None
+            and len(parts) == len(shared.origins)
+            and all(p._gpu_batch is shared and p._gpu_index == k for k, p in enumerate(parts))
+        ):
+            return fill_fields_from_gpu_batch_device(shared, interpret=interpret)
     out_grids: list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]] | None] = [None] * len(parts)
     chunk: list[tuple[int, FieldHits]] = []
     chunk_hits = 0
@@ -1556,6 +1711,7 @@ __all__ = [
     "_GPU_RASTER_MIN_PAIRS",
     "depths_gpu",
     "fill_fields_batch_gpu_device",
+    "fill_fields_from_gpu_batch_device",
     "fill_layers_batch_gpu",
     "gpu_hullfield_available",
     "stand_thin_walls_gpu",
