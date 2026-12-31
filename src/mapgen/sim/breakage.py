@@ -524,6 +524,12 @@ def _without(triangles: MeshTriangles, corners: npt.NDArray[np.float64], box: np
         material=None if triangles.material is None else triangles.material[ids],
         width=None if triangles.width is None else triangles.width[ids],
         sight=None,
+        # The indices are those of the whole mesh: without them they are found again.
+        nz=None,
+        non_wall_ids=None,
+        non_wall_lo=None,
+        non_wall_hi=None,
+        sheet_ids=None,
     )
 
 

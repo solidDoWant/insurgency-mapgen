@@ -163,7 +163,21 @@ def with_cover(triangles: MeshTriangles, boxes: npt.NDArray[np.float64]) -> Mesh
             solid = corners[faces].reshape(-1, 12 * 3, 3)[:, :, :2]
             width = np.concatenate([width, np.repeat((solid.max(axis=1) - solid.min(axis=1)).min(axis=1), 12)])
         lo, hi = tri.min(axis=1), tri.max(axis=1)
-        return replace(part, tri=tri, lo=lo, hi=hi, sheet=sheet, material=material, width=width)
+        # The indices do not know the added faces: without them they are found again.
+        return replace(
+            part,
+            tri=tri,
+            lo=lo,
+            hi=hi,
+            sheet=sheet,
+            material=material,
+            width=width,
+            nz=None,
+            non_wall_ids=None,
+            non_wall_lo=None,
+            non_wall_hi=None,
+            sheet_ids=None,
+        )
 
     both = covered(triangles)
     return both if triangles.sight is None else replace(both, sight=covered(triangles.sight))
