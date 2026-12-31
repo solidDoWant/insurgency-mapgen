@@ -163,6 +163,12 @@ class CommandedTeam(Protocol):
 
 
 @runtime_checkable
+class HandTeam(Protocol):
+    def see_throws(self, throws: Mapping[int, tuple[str | None, float | None]]) -> None:
+        """What the plugin says of the throws with the next request: its state and `held`, by user id."""
+
+
+@runtime_checkable
 class ModelPlayers(Protocol):
     """A trained model that plays puppets (`mapgen.build.core_players`)."""
 
@@ -727,12 +733,15 @@ class PuppetBrain:
         observations: Sequence[Observation],
         running: bool | None,
         members: Sequence[TeamMember] | None = None,
+        throws: Mapping[int, tuple[str | None, float | None]] | None = None,
     ) -> tuple[list[Command], list[Intent] | None] | None:
         """What one team's policy or model decides, with the game's user ids; None when a model gives no orders."""
         if self._model is not None:
             if team not in self._model_teams:
                 self._model_teams[team] = self._model.team(team)
             model_team = self._model_teams[team]
+            if isinstance(model_team, HandTeam):
+                model_team.see_throws(throws or {})
             if isinstance(model_team, CommandedTeam):
                 # The plugin's list of the team: only a level-2 model reads it.
                 orders = model_team.intents(observations, running, members)
@@ -757,7 +766,14 @@ class PuppetBrain:
         if team not in self._aim_errors:
             self._aim_errors[team] = AimErrors(derive_seed(self._round_base, team) + 2, self.knobs.aim_spread)
         aim_errors = self._aim_errors[team]
-        decided = self._decided(team, observations, step.running, step.team_members)
+        throws = {
+            step.observations[i].player: (
+                step.throw_states[i] if step.throw_states else None,
+                step.throw_held[i] if step.throw_held else None,
+            )
+            for i in rows
+        }
+        decided = self._decided(team, observations, step.running, step.team_members, throws)
         if decided is None:
             return None
         commands, intents = decided

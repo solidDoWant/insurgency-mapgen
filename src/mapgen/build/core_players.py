@@ -20,8 +20,9 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -34,6 +35,7 @@ from mapgen.build.core_commander import CommanderTeam
 from mapgen.build.core_policy import (
     CoreModel,
     CoreModelError,
+    Hands,
     advance_live_waypoints,
     core_intents,
     input_vectors,
@@ -207,17 +209,20 @@ class CorePlayers:
         *,
         waypoint_area_idx: np.ndarray | None = None,
         orders: np.ndarray | None = None,
+        hands: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """The actions and the next hidden states of `ROWS` puppets. A `fresh` row starts with an empty memory.
         `orders` are the inputs of a level-2 order, `ROWS` rows of `L2_ORDER_DIM`."""
         wp = self._active_waypoints if waypoint_area_idx is None else waypoint_area_idx
         with jax.default_device(jax.devices("cpu")[0]):
-            vectors = input_vectors(observations, self.model.team, self.spec, self.model, waypoint_area_idx=wp)
+            vectors = input_vectors(
+                observations, self.model.team, self.spec, self.model, waypoint_area_idx=wp, hands=hands
+            )
             if orders is not None:
                 assert orders.shape == (ROWS, L2_ORDER_DIM)
                 vectors = jnp.concatenate([vectors, jnp.asarray(orders, vectors.dtype)], axis=-1)
             ord_mask = jnp.asarray(
-                live_l1_utility_mask(observations)
+                live_l1_utility_mask(observations, None if hands is None else hands[:, 3] > 0)
                 if int(self.model.policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
                 else live_ordnance_mask(observations)
             )
@@ -248,6 +253,7 @@ class CorePlayers:
         directive: L1Directive,
         *,
         waypoint_area_idx: np.ndarray | None = None,
+        hands: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Re-project world-anchored ``directive`` into body frame and evaluate the lower L0 model."""
         assert self._act_lower is not None
@@ -256,7 +262,9 @@ class CorePlayers:
         yaw = np.asarray([o.view[0] for o in observations], np.float32)
         wp = self._active_waypoints if waypoint_area_idx is None else waypoint_area_idx
         with jax.default_device(jax.devices("cpu")[0]):
-            vectors = input_vectors(observations, self.model.team, self.spec, self.model.lower, waypoint_area_idx=wp)
+            vectors = input_vectors(
+                observations, self.model.team, self.spec, self.model.lower, waypoint_area_idx=wp, hands=hands
+            )
             if takes_directive(self.model.lower, int(vectors.shape[-1])):
                 dir_obs = self._project_directive(directive, jnp.asarray(pos_xy), jnp.asarray(yaw))
                 l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)
@@ -358,6 +366,8 @@ class CoreTeam:
             None if model.commander is None else CommanderTeam(model.commander, players.spec, model.team, model.dt)
         )
         self._records: list[dict[str, object]] = []
+        # Only a level 0 under a level 1 of today's actions holds a grenade, as in core.
+        self._cooks = model.lower is not None and players.action_layout_version >= ACTION_LAYOUT_VERSION
         self.restart()
 
     def restart(self) -> None:
@@ -366,6 +376,8 @@ class CoreTeam:
             self._commander.restart()
         self._records = []
         self._rows: dict[int, int] = {}  # by user id
+        self._hands = Hands(ROWS, self._players.model.dt) if self._cooks else None
+        self._throws: dict[int, tuple[str | None, float | None]] = {}  # by user id
         self._hidden = self._players.no_memory()
         lower = self._players.model.lower
         self._lower_hidden = None if lower is None else self._players.no_memory(lower)
@@ -417,6 +429,8 @@ class CoreTeam:
         self._waypoint_stuck_ticks[row] = 0
         self._waypoint_moving[row] = True
         self._last[row] = None
+        if self._hands is not None:
+            self._hands.reset(row)
         return row
 
     def _time(self, row: int) -> float:
@@ -446,6 +460,25 @@ class CoreTeam:
             names[row] = user
         with jax.default_device(jax.devices("cpu")[0]):
             return {"orders": self._commander.order_inputs(observations, names)}
+
+    def see_throws(self, throws: Mapping[int, tuple[str | None, float | None]]) -> None:
+        """What the plugin says of the throws with the next request: its state and `held`, by user id."""
+        self._throws = dict(throws)
+
+    def _see_hands(
+        self, timed: list[Observation], observations: Sequence[Observation]
+    ) -> tuple[list[Observation], dict[str, np.ndarray]]:
+        """Take the throws of this request. Returns the observations as core would count them, and what
+        `CorePlayers.decide` takes of the hands: nothing for a model that holds no grenade."""
+        if self._hands is None:
+            return timed, {}
+        throws = {self._rows[o.player]: self._throws.get(o.player, (None, None)) for o in observations}
+        for row in range(ROWS):
+            if row in throws:
+                timed[row] = self._hands.see(row, timed[row], *throws[row])
+            else:
+                self._hands.reset(row)
+        return timed, {"hands": self._hands.table()}
 
     def intents(
         self,
@@ -489,7 +522,7 @@ class CoreTeam:
         used[list(self._rows.values())] = True
         # The requests don't come exactly on the ticks of core: the nearest one counts.
         due = used & (self._fresh | (now >= self._due - REQUEST_SECONDS / 2))
-        timed = [replace(o, time=now) for o in seen]
+        timed, cooking = self._see_hands([replace(o, time=now) for o in seen], observations)
         (
             self._waypoint,
             self._waypoint_stage,
@@ -512,7 +545,9 @@ class CoreTeam:
         self._players._active_waypoints = self._waypoint
         try:
             if due.any():
-                actions, after = self._players.decide(timed, self._hidden, self._fresh, **self._order_inputs(timed))
+                actions, after = self._players.decide(
+                    timed, self._hidden, self._fresh, **self._order_inputs(timed), **cooking
+                )
                 self._held = actions if self._held is None else np.where(due[:, None], actions, self._held)
                 if self._lower_hidden is not None:
                     cand_dir = self._players.anchor_directives(timed, actions)
@@ -533,7 +568,7 @@ class CoreTeam:
             if self._lower_hidden is not None:
                 assert self._held_directive is not None
                 actions, self._lower_hidden = self._players.act_lower(
-                    timed, self._lower_hidden, fresh, self._held_directive
+                    timed, self._lower_hidden, fresh, self._held_directive, **cooking
                 )
             move_xy = np.clip(actions[:, :2].astype(np.float32), -1.0, 1.0)
             self._waypoint_moving = (move_xy[:, 0] ** 2 + move_xy[:, 1] ** 2) > np.float32(
@@ -548,11 +583,23 @@ class CoreTeam:
             observations,
             ticks=REQUEST_SECONDS / self._players.model.dt,
             action_layout_version=self._players.action_layout_version,
+            hand=None if self._hands is None else partial(self._act_hand, rows, timed),
             **self._directive_utility_kwargs(order),
         )
+
+    def _act_hand(
+        self, rows: Sequence[int], timed: Sequence[Observation], at: int, code: int, underhand: bool
+    ) -> tuple[int, bool | None, bool]:
+        assert self._hands is not None
+        return self._hands.act(rows[at], timed[rows[at]], code, underhand)
 
     def _directive_utility_kwargs(self, order: Sequence[int]) -> dict[str, np.ndarray]:
         if self._held_directive is None or self._players.action_layout_version < ACTION_LAYOUT_VERSION:
             return {}
         ord_kind = np.asarray(self._held_directive.utility_kind, np.int8)[list(order)]
-        return {"ordered_utility_kind": ord_kind, "detonate_c4": ord_kind == ORD_DETONATE_C4}
+        detonate = ord_kind == ORD_DETONATE_C4
+        if self._hands is not None:
+            # A grenade in the hand keeps its kind, whatever level 1 orders meanwhile.
+            held = self._hands.kind[list(order)]
+            ord_kind = np.where(held > 0, held, ord_kind)
+        return {"ordered_utility_kind": ord_kind, "detonate_c4": detonate}

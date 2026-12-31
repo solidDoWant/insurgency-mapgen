@@ -7,7 +7,7 @@ import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import jax
 import jax.numpy as jnp
@@ -26,11 +26,13 @@ from mapgen.build.core_policy import (
     OF_THE_OBJECTIVE,
     SENSE_VALUES,
     CoreModel,
+    Hands,
     _gun_slots,
     _in_view,
     core_inputs,
     core_intents,
     input_vectors,
+    live_l1_utility_mask,
     live_ordnance_mask,
     load_core_model,
     missing_inputs,
@@ -38,7 +40,7 @@ from mapgen.build.core_policy import (
     unreported,
     weapon_ids,
 )
-from mapgen.build.puppet_throw import ORDNANCE, ThrowOrders, WireThrow
+from mapgen.build.puppet_throw import ORDNANCE, REFUSED_AFTER, HandIntent, ThrowOrders, WireThrow
 from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
@@ -60,7 +62,10 @@ from mapgen.sim.core.explosives import (
     NUM_ORD_KINDS,
     ORD_C4,
     ORD_FRAG,
+    ORD_NONE,
+    ORD_SMOKE,
     l1_utility_action_mask,
+    latch_ordered_utility_kind,
     ordnance_action_mask,
     view_throw_velocity,
 )
@@ -92,7 +97,7 @@ from mapgen.sim.core.state import (
     SimState,
     SimStaticTables,
 )
-from mapgen.sim.core.step import build_obs, l0_obs_dim, obs_dim, sim_reset
+from mapgen.sim.core.step import build_obs, l0_obs_dim, obs_dim, sim_reset, sim_step
 from mapgen.sim.core.step_obs import (
     COOKING_OBS_DIM,
     LEGACY_OBS_LAYOUT_VERSION,
@@ -103,6 +108,7 @@ from mapgen.sim.core.step_obs import (
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreLevel, CoreTrainConfig
 from mapgen.sim.deafness import MUFFLED
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
+from mapgen.sim.intent import Intent
 from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import MAX_RANGE
@@ -471,9 +477,10 @@ def test_only_the_named_inputs_differ_from_the_training(
     for place, field in missing.items():
         # Without an enemy in sight, core gives no stance either.
         assert set(game[:, place].tolist()) == {field.stand_in}, field.name
-    # An input that is 0 on both sides would prove nothing.
+    # An input that is 0 on both sides would prove nothing. Nobody holds a grenade or has a charge out here:
+    # `test_a_held_grenade_reads_as_in_core` compares those.
     for field in core_inputs(RAYS):
-        assert field.gap or core[:, _places(field.name)].any(), field.name
+        assert field.gap or field.name in ("cooking", "c4_active") or core[:, _places(field.name)].any(), field.name
     for name in VARIED:
         assert len(np.unique(core[:, _places(name)], axis=0)) > 1, name
 
@@ -1172,3 +1179,151 @@ def test_exam_decoder_legacy_v12d_and_v10e_parity() -> None:
     assert act_v1.ordnance.detonate_c4[0].tolist() == [True, True]
     assert act_v1.ordnance.immediate_throw is not None
     assert bool(jnp.all(act_v1.ordnance.immediate_throw))
+
+
+# The ordnance choices of the cooked grenades and the ticks of the hold: a short one, a long one, past the fuse's start,
+# underhand, one whose order level 1 takes back, and one whose thrower dies.
+HOLDS: Final = {
+    "short": (1, False, 3, None, None),
+    "long": (1, False, 40, None, None),
+    "underhand": (1, True, 30, None, None),
+    "smoke": (2, False, 45, None, None),
+    "withdrawn": (1, False, 35, 10, None),
+    "death": (1, False, 60, None, 30),
+}
+
+
+@pytest.fixture(scope="module")
+def stepped(spec: MapSpec, situation: SimState) -> Any:
+    """One tick of core's round, and an observation of the puppet for the brain."""
+    rules = spec.rules
+
+    def step(state: SimState, flat: jax.Array, kind: jax.Array) -> SimState:
+        action = decode_flat_action(
+            flat, 1, 8, ordered_utility_kind=latch_ordered_utility_kind(kind, state.agents.cooking_kind[:, 0])[:, None]
+        )
+        return sim_step(jax.random.key(7), state, action, spec.tables, spec.config, rules=rules)[0]
+
+    # The second round of `situation` stands on no ladder. Only the numbers of the throw are compared.
+    return jax.jit(step), reports(situation, spec)[1]
+
+
+class _Plugin:
+    """The plugin's side of a throw: the button goes down 1.2 s after the order and up again 1.77 s later at the
+    earliest, underhand 1.53 s."""
+
+    def __init__(self, base: Observation, kind: int, *, underhand: bool) -> None:
+        self.base, self.kind = base, kind
+        self.earliest = 1.53 if underhand else 1.77
+        self.ordered: float | None = None
+        self.let_go: float | None = None
+        self.holding = True
+
+    def request(self, time: float) -> tuple[Observation, str | None, float | None]:
+        """The observation at `time`, and what the plugin says of the throw and of `held`."""
+        ordered = self.ordered
+        running = ordered is not None and (self.let_go is None or time < self.let_go + 0.3)
+        down = 0.0 if ordered is None else time - ordered - 1.2
+        if running and self.let_go is None and not self.holding and down >= self.earliest - 1e-6:
+            self.let_go = time
+        held = down if running and self.let_go is None and down >= -1e-6 else None
+        count = 2 - (ordered is not None and (running or self.let_go is not None))
+        left = 0.0 if ordered is None else max(ordered + 2.9 - time, 0.1 if running else 0.0)
+        frags = count if self.kind == ORD_FRAG else 2
+        body = replace(
+            self.base.body or BodyState(),
+            frags=frags,
+            ordnance=(frags, count if self.kind == ORD_SMOKE else 2, 0, 0, 0, 0, 0, 0),
+            throw_left=left,
+        )
+        return replace(self.base, time=time, body=body), "armed" if running else None, held
+
+    def answer(self, time: float, intent: Intent) -> None:
+        self.holding = isinstance(intent, HandIntent) and intent.throw_hold
+        if self.ordered is None and self.holding:
+            self.ordered = time
+
+
+@pytest.mark.parametrize("case", HOLDS)
+def test_a_held_grenade_reads_as_in_core(
+    spec: MapSpec, model: CoreModel, core_vectors: Any, stepped: Any, case: str
+) -> None:
+    kind, underhand, hold, withdrawn, death = HOLDS[case]
+    state, _ = sim_reset(jax.random.key(3), spec.tables, spec.config, batch_size=1, rules=spec.rules)
+    a = state.agents
+    state = state._replace(
+        agents=a._replace(
+            frag_stock=jnp.full_like(a.frag_stock, 2),
+            ordnance_stock=jnp.zeros_like(a.ordnance_stock).at[:, 0, ORD_SMOKE].set(2),
+        )
+    )
+    step, base = stepped
+    names = [field.name for field in core_inputs(RAYS) for _ in range(field.width)]
+    compared = [i for i, n in enumerate(names) if n in ("frag_stock", "throw_busy", "cooking", "ordnance_stock")]
+    hands, plugin = Hands(1, 0.1), _Plugin(base, kind, underhand=underhand)
+    released = []
+    for tick in range(90):
+        time = round(tick * 0.1, 1)
+        alive = death is None or tick < death
+        o, throw_state, held = plugin.request(time)
+        o = o if alive else replace(o, health=0)
+        if alive:
+            seen = hands.see(0, o, throw_state, held)
+            live = np.asarray(input_vectors([seen], TEAM_SECURITY, spec, model, hands=hands.table()))[0]
+            core = core_vectors(state, spec.tables)[0]
+            assert live[compared] == pytest.approx(core[compared], abs=1e-5), f"tick {tick}"
+        else:
+            hands.reset(0)
+            assert hands.kind[0] == ORD_NONE
+            break
+        level1 = 0 if withdrawn is not None and tick >= withdrawn else kind
+        flat = np.zeros((1, FLAT_ACTION_DIM), np.float32)
+        flat[0, 12] = float(tick < hold)
+        flat[0, 13] = 1.0 if underhand and tick == 0 else -1.0
+        latched = int(hands.kind[0]) or level1
+        (intent,) = core_intents(
+            jnp.asarray(flat),
+            [seen],
+            ordered_utility_kind=np.asarray([latched], np.int8),
+            hand=lambda _, code, under, seen=seen: hands.act(0, seen, code, under),
+        )
+        if isinstance(intent, HandIntent):
+            assert (intent.throw_kind, intent.underhand) == (ORDNANCE[kind - 1], underhand)
+        plugin.answer(time, intent)
+        if death is not None and tick + 1 >= death:
+            state = state._replace(agents=state.agents._replace(health=state.agents.health.at[:, 0].set(0.0)))
+            state = state._replace(agents=state.agents._replace(alive=state.agents.alive.at[:, 0].set(False)))
+        before = int(state.agents.cooking_kind[0, 0])
+        state = step(state, jnp.asarray(flat), jnp.asarray([level1], jnp.int8))
+        if before and not int(state.agents.cooking_kind[0, 0]):
+            released.append(tick)
+        if isinstance(intent, HandIntent) and not intent.throw_hold and hands.kind[0] == ORD_NONE:
+            assert released == [tick]
+    if death is None:
+        assert released == [max(hold, {False: 29, True: 27}[underhand])]
+
+
+def test_only_a_report_ends_a_hold_that_the_plugin_refused_and_the_charge_has_a_reach() -> None:
+    o = Observation(0.0, 0, (0.0, 0.0, 0.0), 0, (0.0, 0.0), 100, body=BodyState(ordnance=(1, 0, 0, 0, 0, 0, 0, 0)))
+    hands = Hands(1, 0.1)
+    assert hands.act(0, o, ORD_FRAG, False) == (ORD_FRAG, True, False)
+    hands.see(0, replace(o, time=REFUSED_AFTER), None, None)
+    assert hands.kind[0] == ORD_FRAG
+    hands.see(0, replace(o, time=REFUSED_AFTER + 0.1), None, None)
+    assert hands.kind[0] == ORD_NONE
+    # Core's reach of the detonator.
+    laid = replace(o, body=BodyState(charge_out=True))
+    for x, near in ((0.0, True), (2500.0, True), (2501.0, False)):
+        hands.see(0, replace(laid, position=(x, 0.0, 0.0)), None, None)
+        assert hands.near[0] == near
+    seen = [laid, laid]
+    assert live_l1_utility_mask(seen, np.asarray([True, False], np.bool_))[:, -1].tolist() == [True, False]
+
+
+def test_the_order_of_a_held_grenade_goes_with_each_answer() -> None:
+    orders = ThrowOrders()
+    for state, hold in ((None, True), ("drawing", True), ("armed", False)):
+        intent = HandIntent(throw_kind="frag", throw_view=(30.0, 5.0, 0.0), throw_hold=hold, underhand=True)
+        throw = orders.step(5, intent, state, time=0.0, position=(0.0, 0.0, 0.0), center=lambda _: (0.0, 0.0, 0.0))
+        assert throw is not None
+        assert (throw.kind, throw.hold, throw.underhand) == ("frag", hold, True)

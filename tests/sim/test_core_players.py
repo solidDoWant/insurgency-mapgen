@@ -282,8 +282,8 @@ def test_a_level_1_model_directs_its_level_0_model(
     monkeypatch.setattr(core_players, "ROWS", 2)
     act_lower, played = CorePlayers.act_lower, []
 
-    def recorded(self: CorePlayers, *arguments: object) -> tuple[np.ndarray, np.ndarray]:
-        actions, after = act_lower(self, *arguments)  # ty: ignore[invalid-argument-type]
+    def recorded(self: CorePlayers, *arguments: object, **more: object) -> tuple[np.ndarray, np.ndarray]:
+        actions, after = act_lower(self, *arguments, **more)  # ty: ignore[invalid-argument-type]
         played.append(actions)
         return actions, after
 

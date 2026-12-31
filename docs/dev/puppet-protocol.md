@@ -807,7 +807,20 @@ the puppets that had another target then. Compare the two shares.
   the frag as the only choice.
 - The model reads the stock of each kind, with the scale of core.
 - A level-1 model hands its kind to the level-0 model as one of eight flags, with the functions of core.
-- While a throw runs, the brain sends no new one.
+- While a throw runs, the brain sends no new one. The hold of a grenade is the exception.
+- A level-0 model under a level 1 holds a grenade (frag, smoke, flash or incendiary) as long as it deploys. Each answer
+  then has the kind and the view, with `hold` true. The answer in which the model lets go has `hold` false.
+- The kind of level 1 and `underhand` are fixed at the first tick of the hold. A later order of level 1 does not change them.
+- The brain keeps the state that core has for a held grenade (`Hands`), and core's function makes the inputs from it.
+  The time runs from the order, and the button goes down 1.2 seconds later. Then the plugin's `held` sets the time.
+- Two things together end the hold: the model lets go, and the earliest release of core is reached. The death of the puppet also
+  ends it. So does a request without a `throw` after the plugin showed one, or for 1 second after the order.
+- Until the release, the model reads the grenade in its stock and free hands, as in core. The plugin takes it out of the
+  stock at the order.
+- The input of the own charge needs `charge_out` and a charge within 2,500 units. Level 1 detonates only with that
+  input. The plugin reports no place of the charge. So the brain takes the place of the puppet at the end of
+  the throw.
+- Models of an older layout, and a level-0 model without a level 1, send no `hold`.
 - In the simulator, the frag leaves the hand at once. In the game, the draw and the pull come first. The frag then leaves
   from the place where the puppet is by then, in the direction of the order.
 - The puppet walks, crouches and looks around as the model orders during a throw. The game refuses a throw in a
@@ -815,7 +828,7 @@ the puppets that had another target then. Compare the two shares.
 - The hands are busy for 3.7 seconds, measured with an M67 and an M4A1. The simulator counts 2.9 seconds. The model then
   reads a full timer for the first 0.8 seconds.
 - Both the game and the simulator add the speed of the thrower to the frag.
-- The fuse of the frag burns from the pull, about 0.4 seconds before the release. In the simulator, it starts at the release.
+- Without a hold, the fuse of the frag burns from the pull, about 0.4 seconds before the release.
 - A puppet that does not hold the chosen kind walks and shoots on, and the log says so once in each life.
 - No rule of the plugin stops a throw on its own, also not with a teammate near the place where the frag lands.
 

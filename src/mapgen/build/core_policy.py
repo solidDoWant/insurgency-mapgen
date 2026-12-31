@@ -14,7 +14,7 @@ import json
 import logging
 import math
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache, partial
 from pathlib import Path
@@ -25,7 +25,7 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.build.puppet_throw import ORDNANCE
+from mapgen.build.puppet_throw import ORDNANCE, REFUSED_AFTER, HandIntent
 from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
@@ -49,12 +49,17 @@ from mapgen.sim.core.checkpoint import (
     load_core_policy,
 )
 from mapgen.sim.core.explosives import (
+    C4_DETONATE_MAX_RANGE,
+    COOK_EQUIP_SECONDS,
     DEFAULT_THROW_BUSY_SECONDS,
     NUM_ORD_KINDS,
     ORD_C4,
     ORD_FRAG,
+    ORD_INCENDIARY,
     ORD_NONE,
     ORD_SMOKE,
+    OVERHAND_EARLIEST_RELEASE_SECONDS,
+    UNDERHAND_EARLIEST_RELEASE_SECONDS,
 )
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
@@ -264,13 +269,13 @@ LIGHT_SPOT_INPUTS: Final = (
     InputField("enemy_light_spot", ENEMY_LIGHT_SPOT_DIM, gap="reserved for enemy light/laser spot detection"),
 )
 # Cooking state block at end of L0 obs (active flag + remaining fuse fraction).
-COOKING_INPUTS: Final = (InputField("cooking", COOKING_OBS_DIM, gap="live grenade cooking state is not reported yet"),)
+# Filled from the brain's own orders and the plugin's `held` (`Hands`).
+COOKING_INPUTS: Final = (InputField("cooking", COOKING_OBS_DIM),)
 # Per-kind non-frag ordnance stock block (L1/L2 only, right after L0 obs before trailing macro block).
 ORDNANCE_STOCK_INPUTS: Final = (InputField("ordnance_stock", ORDNANCE_STOCK_OBS_DIM, reported=True),)
 # Own active C4 within detonation range flag (L1/L2 only, right after ordnance stock before macro block).
-C4_ACTIVE_INPUTS: Final = (
-    InputField("c4_active", L1_C4_ACTIVE_OBS_DIM, gap="live own active C4 flag is not reported yet"),
-)
+# Filled from the plugin's `charge_out` and from where the charge was thrown (`Hands`).
+C4_ACTIVE_INPUTS: Final = (InputField("c4_active", L1_C4_ACTIVE_OBS_DIM),)
 
 LAUNCHER_GAP: Final = "a puppet takes the launcher out first, and reloads an empty one"
 # In the order of the vector.
@@ -292,7 +297,7 @@ CORE_OUTPUTS: Final = (
         ("throw_kind", "throw_view"),
         "holds/cooks or deploys L1's ordered utility; leaves the hand after draw and pull",
     ),
-    OutputField("throw_underhand", (), "underhand lob modifier for thrown grenades; live puppet support is pending"),
+    OutputField("throw_underhand", (), "read at the first tick of a hold, for a grenade of a model with a level 1"),
     OutputField("switch_slot", ("weapon_place",)),
     # Only with a flashlight or laser on the gun: without one, the same key takes out a launcher.
     OutputField("siderail_on", ("siderail",)),
@@ -1058,6 +1063,113 @@ def _own_team(o: Observation, least: int) -> tuple[int, int]:
     return living, max(size - 1 - living, 0)
 
 
+class Hands:
+    """The grenade that core would have in the hand of each puppet of a team, one row each: the state of core's
+    `_resolve_cook_and_throw_state`, run on the brain's own orders. The plugin's `held` corrects its time, and the
+    plugin's throw state ends it. Also where each puppet's charge lies, about: the plugin only says that it is out."""
+
+    def __init__(self, rows: int, dt: float) -> None:
+        self.dt = dt
+        self.kind = np.zeros(rows, np.int8)
+        self.ticks = np.zeros(rows, np.int16)  # core's `cooking_hold_ticks`: ticks since the button went down
+        self.underhand = np.zeros(rows, np.bool_)
+        self.near = np.zeros(rows, np.bool_)  # its charge is out and within reach of the detonator
+        self._since = np.zeros(rows)  # the time of the order that started the hold
+        self._press: list[float | None] = [None] * rows
+        self._seen = np.zeros(rows, np.bool_)  # the plugin has shown the throw
+        self._free = np.zeros(rows)  # until when core's hands are busy after a release
+        self._charge: list[Vec3 | None] = [None] * rows
+        self._laying = np.zeros(rows, np.bool_)
+
+    def reset(self, row: int) -> None:
+        """Nothing in the hand: the puppet died or the row is new."""
+        self._drop(row)
+        self._free[row] = 0.0
+
+    def _drop(self, row: int) -> None:
+        self.kind[row], self.ticks[row], self.underhand[row] = ORD_NONE, 0, False
+
+    def table(self) -> npt.NDArray[np.int16]:
+        """`[rows, 4]`: the kind, the ticks, underhand and the charge within reach, as `input_vectors` takes them."""
+        return np.stack([self.kind, self.ticks, self.underhand, self.near], axis=1).astype(np.int16)
+
+    def see(self, row: int, o: Observation, state: str | None, held: float | None) -> Observation:
+        """Take the request of the puppet at the time `o.time`; `state` and `held` are what the plugin says of its
+        throw. Returns the observation as core would count it."""
+        if o.health <= 0:
+            self.reset(row)
+            self.near[row] = False
+            return o
+        self._see_charge(row, o, state)
+        if self.kind[row]:
+            if state is not None:
+                self._seen[row] = True
+            elif self._seen[row] or o.time - self._since[row] > REFUSED_AFTER:
+                # The grenade is gone, or the plugin refused the order.
+                self._drop(row)
+        body = o.body or BodyState()
+        if not self.kind[row]:
+            busy = float(self._free[row]) - o.time
+            if busy <= 1e-6:
+                return o
+            return replace(o, body=replace(body, throw_left=max(body.throw_left or 0.0, busy)))
+        if held is not None:
+            self._press[row] = o.time - held
+        press = self._press[row]
+        if press is None:
+            # Until the button goes down the plugin reports nothing: the game takes `COOK_EQUIP_SECONDS` from the order.
+            ticks = min(round((o.time - self._since[row]) / self.dt) - round(COOK_EQUIP_SECONDS / self.dt), 0)
+        else:
+            ticks = round((o.time - press) / self.dt)
+        self.ticks[row] = ticks
+        if state is None:
+            return o
+        # Core counts the grenade until it leaves the hand, and the hands are busy only from then on. The plugin takes
+        # it out of the stock at once.
+        kind = int(self.kind[row])
+        stock = body.ordnance
+        if stock is not None:
+            stock = tuple(n + (i == kind - ORD_FRAG) for i, n in enumerate(stock))
+        frags = body.frags if body.frags is None or kind != ORD_FRAG else body.frags + 1
+        return replace(o, body=replace(body, ordnance=stock, frags=frags, throw_left=0.0))
+
+    def _see_charge(self, row: int, o: Observation, state: str | None) -> None:
+        if o.body is None or not o.body.charge_out:
+            self._charge[row], self._laying[row] = None, False
+        else:
+            if self._charge[row] is None:
+                self._laying[row] = True
+            # It leaves the hand near where the puppet is at the end of the throw that lays it.
+            if self._laying[row]:
+                self._charge[row] = o.position
+                self._laying[row] = state is not None
+        spot = self._charge[row]
+        self.near[row] = spot is not None and math.dist(o.position, spot) <= C4_DETONATE_MAX_RANGE
+
+    def act(self, row: int, o: Observation, code: int, underhand: bool) -> tuple[int, bool | None, bool]:
+        """Take the model's action of this tick: `code` is the ordnance that it deploys, `ORD_NONE` for none. Returns
+        the ordnance to order, whether to hold it (None: a throw that knows no hold) and whether it is underhand."""
+        kind = int(self.kind[row])
+        if kind:
+            under = bool(self.underhand[row])
+            earliest = UNDERHAND_EARLIEST_RELEASE_SECONDS if under else OVERHAND_EARLIEST_RELEASE_SECONDS
+            if code == ORD_NONE and self.ticks[row] + 1 >= round(earliest / self.dt):
+                self._drop(row)
+                # Core starts its timer in this tick: the next observation still reads the whole of it.
+                self._free[row] = o.time + self.dt + DEFAULT_THROW_BUSY_SECONDS
+                return kind, False, under
+            return kind, code != ORD_NONE, under
+        if not ORD_FRAG <= code <= ORD_INCENDIARY:
+            return code, None, False
+        body = o.body or BodyState()
+        if (body.throw_left or 0.0) > 0 or body.on_ladder or not live_ordnance_mask([o])[0, code]:
+            return ORD_NONE, None, False
+        self.kind[row], self.underhand[row] = code, underhand
+        self.ticks[row] = -round(COOK_EQUIP_SECONDS / self.dt)
+        self._since[row], self._press[row], self._seen[row] = o.time, None, False
+        return code, True, underhand
+
+
 class _Known(NamedTuple):
     """What each puppet knows, one row per puppet. The slots hold the puppet, then the enemies that it sees, then those
     that make a sound. An enemy can be in both parts: core reads a sound and a sight apart. From `SLOTS` on stand the
@@ -1083,6 +1195,7 @@ class _Known(NamedTuple):
     capture_progress: npt.NDArray[np.float32]
     body: dict[str, npt.NDArray[Any]]  # the `reported` inputs by name
     tick: npt.NDArray[np.int32]
+    hands: npt.NDArray[np.int16]  # rows x 4: `Hands.table`
 
 
 def _reports(observations: Sequence[Observation]) -> dict[str, npt.NDArray[Any]]:
@@ -1104,6 +1217,8 @@ def _known(
     dt: float,
     last: int,
     intervals: npt.NDArray[np.float32],
+    *,
+    hands: npt.NDArray[np.int16] | None = None,
 ) -> _Known:
     rows = len(observations)
     position = np.zeros((rows, ROW, 3), np.float32)
@@ -1140,6 +1255,7 @@ def _known(
             used[row, SLOTS + MATES] = True
     guns = [GunCount(0, 0, 0, False) if o.gun is None else o.gun for o in observations]
     return _Known(
+        hands=np.zeros((rows, 4), np.int16) if hands is None else hands,
         position=position,
         used=used,
         dead=dead,
@@ -1212,6 +1328,9 @@ def _core_state(
         on_ground=mine(body["on_ground"], jnp.ones_like(a.on_ground)),
         on_ladder=mine(body["on_ladder"], a.on_ladder),
         area_idx=mine(area, a.area_idx),
+        cooking_kind=mine(known.hands[:, 0], a.cooking_kind),
+        cooking_hold_ticks=mine(known.hands[:, 1], a.cooking_hold_ticks),
+        cooking_underhand=mine(known.hands[:, 2], a.cooking_underhand),
         waypoint_area_idx=(
             a.waypoint_area_idx if waypoint_area_idx is None else mine(waypoint_area_idx, a.waypoint_area_idx)
         ),
@@ -1452,6 +1571,9 @@ def _vectors(
 ) -> jax.Array:
     state = _core_state(known, team, tables, config, cell_size, waypoint_area_idx=waypoint_area_idx)
     obs = build_obs(state, config, max_ticks=max_ticks, tables=_as_reported(known, tables))[:, 0]
+    # Core looks for the charge in its world, which is empty here.
+    c4 = l0_obs_dim(config.caps) + ORDNANCE_STOCK_OBS_DIM
+    obs = obs.at[:, c4].set(jnp.asarray(known.hands[:, 3], obs.dtype))
     if not drop_macro_obs:
         return obs
     if keep_v6_ord_stock:
@@ -1468,8 +1590,10 @@ def input_vectors(
     model: CoreModel,
     *,
     waypoint_area_idx: npt.NDArray[np.int32] | None = None,
+    hands: npt.NDArray[np.int16] | None = None,
 ) -> jax.Array:
-    """The model's inputs, one row per observation, from core's own function. Compiles once per number of rows."""
+    """The model's inputs, one row per observation, from core's own function. Compiles once per number of rows.
+    `hands` is `Hands.table`, None for empty hands and no charge."""
     max_ticks = spec.rules.round_time_ticks if model.max_ticks is None else model.max_ticks
     wp = (
         jnp.full((len(observations),), NO_INDEX, dtype=jnp.int32)
@@ -1483,6 +1607,7 @@ def input_vectors(
             model.dt,
             max_ticks,
             np.asarray(spec.tables.weapon_tables.fire_interval),
+            hands=hands,
         ),
         spec.tables,
         wp,
@@ -1556,13 +1681,18 @@ def live_ordnance_mask(observations: Sequence[Observation]) -> npt.NDArray[np.bo
     return mask
 
 
-def live_l1_utility_mask(observations: Sequence[Observation]) -> npt.NDArray[np.bool_]:
-    """Return ``bool[len(observations), NUM_L1_UTILITY_CHOICES]`` valid 10-way L1 utility mask."""
+def live_l1_utility_mask(
+    observations: Sequence[Observation], near: npt.NDArray[np.bool_] | None = None
+) -> npt.NDArray[np.bool_]:
+    """Return ``bool[len(observations), NUM_L1_UTILITY_CHOICES]`` valid 10-way L1 utility mask. `near` says whose charge
+    is within core's reach of the detonator; None: every charge that is out."""
     base = live_ordnance_mask(observations)
     det_col = np.array(
         [bool(o.body is not None and o.body.charge_out) for o in observations],
         dtype=np.bool_,
     )[:, None]
+    if near is not None:
+        det_col = det_col & near[: len(observations), None]
     return np.concatenate([base, det_col], axis=-1)
 
 
@@ -1574,9 +1704,13 @@ def core_intents(
     ordered_utility_kind: jax.Array | npt.NDArray[np.int8] | None = None,
     detonate_c4: jax.Array | npt.NDArray[np.bool_] | None = None,
     action_layout_version: int = ACTION_LAYOUT_VERSION,
+    hand: Callable[[int, int, bool], tuple[int, bool | None, bool]] | None = None,
 ) -> list[Intent]:
     """The orders of the model's `actions`, whose first rows belong to the observations. Compiles once per number of
-    rows. A turn lasts `ticks` ticks of core: those until the next answer of the brain."""
+    rows. A turn lasts `ticks` ticks of core: those until the next answer of the brain.
+
+    `hand` is `Hands.act` for the row of an observation, with its ordnance and underhand. Without it a throw knows no
+    hold."""
     if not observations:
         return []
     act_arr = jnp.asarray(actions)
@@ -1596,6 +1730,9 @@ def core_intents(
         cap = {STANCE_CROUCH: MAX_CROUCH_SPEED, STANCE_PRONE: PRONE_SPEED}.get(stance, fast)
         point, speed = _walk(o, move.move_xy[row, 0], cap)
         ord_code = int(ordnance.throw_kind[row, 0])
+        hold, under = None, False
+        if hand is not None:
+            ord_code, hold, under = hand(row, ord_code, bool(ordnance.throw_underhand[row, 0]))
         throw_kind = None if ord_code == ORD_NONE else ORDNANCE[ord_code - ORD_FRAG]
         # -1 keeps the gun.
         to = int(combat.switch_slot[row, 0])
@@ -1604,8 +1741,9 @@ def core_intents(
         # Core throws along the view after the turn of this tick. Its pitch is up, that of the plugin down.
         yaw = o.view[0] + float(move.yaw_delta[row, 0])
         pitch = float(np.clip(-o.view[1] + float(move.pitch_delta[row, 0]), -MAX_VIEW_PITCH, MAX_VIEW_PITCH))
+        order = Intent if hold is None else partial(HandIntent, throw_hold=hold, underhand=under)
         intents.append(
-            Intent(
+            order(
                 move_point=point,
                 speed=speed,
                 view_change=(float(move.yaw_delta[row, 0]) * ticks, float(move.pitch_delta[row, 0]) * ticks, 0.0),
