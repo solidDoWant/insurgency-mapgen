@@ -493,3 +493,149 @@ def test_zero_host_callbacks_or_device_get_in_step_and_rollout(monkeypatch: pyte
     jax.block_until_ready((c_final, traj))
     assert traj.reward.shape == (6, 4)
     assert isinstance(o1, jax.Array)
+
+
+def _make_unconditional_auto_reset(env: SyntheticGridEnv) -> StepFn[GridState, jax.Array, Any]:
+    """Reference unconditional auto-reset matching pre-cond semantics."""
+
+    def _step(key: PRNGKey, state: GridState, action: jax.Array, params: Any) -> tuple[GridState, StepOut]:
+        step_key, reset_key = jax.random.split(key)
+        stepped_state, step_out = env.step_raw(step_key, state, action, params)
+        terminated = jnp.asarray(step_out.terminated, dtype=jnp.bool_)
+        truncated = jnp.asarray(step_out.truncated, dtype=jnp.bool_)
+        reset_mask = jnp.logical_or(terminated, truncated)
+        final_obs = step_out.obs
+        reset_state, reset_obs = env.reset(reset_key, params)
+
+        def _pick(mask: jax.Array, a: jax.Array, b: jax.Array) -> jax.Array:
+            expanded = mask.reshape(mask.shape + (1,) * (a.ndim - mask.ndim))
+            return jnp.where(expanded, a, b)
+
+        next_state = jax.tree.map(lambda r, s: _pick(reset_mask, r, s), reset_state, stepped_state)
+        next_obs = jax.tree.map(lambda r, s: _pick(reset_mask, r, s), reset_obs, final_obs)
+        next_info = dict(step_out.info)
+        next_info["final_obs"] = final_obs
+        return next_state, StepOut(
+            obs=next_obs,
+            reward=step_out.reward,
+            terminated=terminated,
+            truncated=truncated,
+            reset_mask=reset_mask,
+            info=next_info,
+        )
+
+    return _step
+
+
+def test_auto_reset_step_cond_bit_exact_parity_and_skips_when_none_done() -> None:
+    """Verify lax.cond auto-reset matches unconditional reset bit-for-bit and skips reset_fn when none done."""
+    env = SyntheticGridEnv(
+        batch_size=4,
+        grid_size=5,
+        max_episode_steps=3,
+        goal_reward=2.5,
+        step_penalty=-0.25,
+        slip_prob=0.1,
+        auto_reset=False,
+    )
+    params = env.default_params()
+    cond_step = auto_reset_step(env.step_raw, env.reset)
+    jitted_cond = jax.jit(cond_step)
+    jitted_ref = jax.jit(_make_unconditional_auto_reset(env))
+
+    state_none = GridState(
+        agent_pos=jnp.asarray([[0, 0], [0, 1], [1, 0], [1, 1]], dtype=jnp.int32),
+        goal_pos=jnp.asarray([[4, 4], [4, 4], [4, 4], [4, 4]], dtype=jnp.int32),
+        step_count=jnp.asarray([0, 0, 0, 0], dtype=jnp.int32),
+        episode_return=jnp.zeros((4,), dtype=jnp.float32),
+    )
+    state_subset = GridState(
+        agent_pos=jnp.asarray([[3, 4], [0, 0], [3, 4], [0, 0]], dtype=jnp.int32),
+        goal_pos=jnp.asarray([[4, 4], [4, 4], [4, 4], [4, 4]], dtype=jnp.int32),
+        step_count=jnp.asarray([0, 2, 2, 0], dtype=jnp.int32),
+        episode_return=jnp.asarray([0.0, -0.5, -0.5, 0.0], dtype=jnp.float32),
+    )
+    state_all = GridState(
+        agent_pos=jnp.asarray([[0, 0], [0, 1], [1, 0], [1, 1]], dtype=jnp.int32),
+        goal_pos=jnp.asarray([[4, 4], [4, 4], [4, 4], [4, 4]], dtype=jnp.int32),
+        step_count=jnp.asarray([2, 2, 2, 2], dtype=jnp.int32),
+        episode_return=jnp.full((4,), -0.5, dtype=jnp.float32),
+    )
+    stay = jnp.zeros((4,), dtype=jnp.int32)
+    right_and_stay = jnp.asarray([4, 0, 4, 0], dtype=jnp.int32)
+
+    for idx, (st, act, expected_any_done) in enumerate(
+        [(state_none, stay, False), (state_subset, right_and_stay, True), (state_all, stay, True)]
+    ):
+        key = jax.random.key(600 + idx)
+        got = jitted_cond(key, st, act, params)
+        ref = jitted_ref(key, st, act, params)
+        assert bool(jnp.any(got[1].reset_mask)) is expected_any_done
+        assert jax.tree.structure(got) == jax.tree.structure(ref)
+        for g_leaf, r_leaf in zip(jax.tree.leaves(got), jax.tree.leaves(ref), strict=True):
+            g_arr, r_arr = np.asarray(g_leaf), np.asarray(r_leaf)
+            assert g_arr.shape == r_arr.shape
+            assert g_arr.dtype == r_arr.dtype
+            assert g_arr.tobytes() == r_arr.tobytes()
+
+    # Confirm reset_fn is genuinely skipped when no lane is done (under disable_jit).
+    reset_calls = 0
+
+    def _counting_reset(key: PRNGKey, params: Any) -> tuple[GridState, jax.Array]:
+        nonlocal reset_calls
+        reset_calls += 1
+        return env.reset(key, params)
+
+    counting_step = auto_reset_step(env.step_raw, _counting_reset)
+    with jax.disable_jit():
+        counting_step(jax.random.key(620), state_none, stay, params)
+        assert reset_calls == 0
+        counting_step(jax.random.key(621), state_subset, right_and_stay, params)
+        assert reset_calls == 1
+
+
+def test_auto_reset_step_cond_traces_in_jit_and_rollout_scan() -> None:
+    """Verify lax.cond is present in jit/scan jaxprs and preserves bit-exact rollout parity."""
+    env = SyntheticGridEnv(
+        batch_size=4,
+        grid_size=5,
+        max_episode_steps=3,
+        goal_reward=2.5,
+        step_penalty=-0.25,
+        slip_prob=0.1,
+        auto_reset=False,
+    )
+    params = env.default_params()
+    cond_step = auto_reset_step(env.step_raw, env.reset)
+    ref_step = _make_unconditional_auto_reset(env)
+
+    init_state, init_obs = env.reset(jax.random.key(611), params)
+    stay = jnp.zeros((4,), dtype=jnp.int32)
+    step_jaxpr = jax.make_jaxpr(cond_step)(jax.random.key(610), init_state, stay, params)
+    assert "cond" in _collect_primitive_names(step_jaxpr)
+
+    carry0 = RolloutCarry(init_state, init_obs, jnp.zeros((4,), dtype=jnp.int32))
+    policy_params = jnp.zeros((), dtype=jnp.float32)
+
+    def _run(step_fn: StepFn[GridState, jax.Array, Any]) -> Any:
+        return lambda k, c: rollout_scan(
+            k,
+            c,
+            policy_params,
+            params,
+            step_fn=step_fn,
+            policy_fn=_greedy_grid_policy,
+            horizon=12,
+            reset_policy_state_fn=_reset_counter_state,
+        )
+
+    scan_jaxpr = jax.make_jaxpr(_run(cond_step))(jax.random.key(612), carry0)
+    assert "cond" in _collect_primitive_names(scan_jaxpr)
+
+    got_scan = jax.jit(_run(cond_step))(jax.random.key(612), carry0)
+    ref_scan = jax.jit(_run(ref_step))(jax.random.key(612), carry0)
+    per_tick_any = np.asarray(jnp.any(got_scan[1].reset_mask, axis=1))
+    assert np.any(~per_tick_any)
+    assert np.any(per_tick_any)
+    for g_leaf, r_leaf in zip(jax.tree.leaves(got_scan), jax.tree.leaves(ref_scan), strict=True):
+        assert np.asarray(g_leaf).tobytes() == np.asarray(r_leaf).tobytes()
