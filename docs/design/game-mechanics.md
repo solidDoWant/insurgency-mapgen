@@ -2934,6 +2934,44 @@ ability_flashlight
 ability_laser
 ```
 
+### The knife
+
+A puppet draws its knife by the order `knife`, strikes by `fire` and goes back to a gun by `weapon_place` ([protocol](../dev/puppet-protocol.md)). Before the order `knife`, no order took the knife out.
+
+The values hold for `weapon_kabar`, the knife that a puppet of the build carries. `weapon_gurkha` has the same theater values and was not measured. A tick is 1/64 s. Distances are in units between the feet of the two players, on flat ground. "Theater" is a value of `theater_tug_39_default_weapon.theater`. "Read" comes from the disassembly of `server_srv.so`. "Measured" comes from engine runs on the build service (`build-01MB5W423SE3E3F83X0R6VJHPS`, `build-01MB5WRS23NGCX7ZSZ6A0BQT5F`, `build-01MB5XD6K8B4M5ETMS8XVR3HD6`, `build-01MB5XQGGA3VX1ZDZW7E4DE75G`), 6 to 9 tries of each case. The tries of a case gave the same result.
+
+| Value | Number | Source |
+|---|---|---|
+| Damage | 60 | theater `MeleeDamage` and measured |
+| Damage from behind | 260: the bonus of 200 adds to the damage | theater `MeleeDamageBehindBonus` and measured |
+| Hit groups | No factor: 60 on head, chest, stomach, arms and legs | measured |
+| Armour | No effect: 60 with light and with heavy armour, 260 from behind with heavy armour | measured |
+| Teammate (`mp_friendlyfire` 1) | 15 from the front, 65 from behind | measured |
+| "Behind" | The victim looks less than 90° away from the direction of the strike, and the attacker looks within 60° of the victim | read (`IsBehindAndFacingTarget`). Measured at 30° steps of the victim: yes at 60° or less, no at 90° |
+| Range of the trace | 75 | theater `MeleeRange` |
+| Reach, standing, view at the chest | hits at 79, misses at 82 | measured |
+| Reach, standing, level view | hits at 76, misses at 79 | measured |
+| Reach, crouched on a standing player | hits at 91, misses at 94 | measured |
+| Reach, crouched on a crouched player | hits at 85, misses at 88 | measured |
+| Reach, prone on a standing player, view at the legs | hits at 85, misses at 91 | measured |
+| Reach while running at a player | The press can come at 110, and a press at 118 did not hit. The hit came at 78 or nearer | measured |
+| Sweep of one strike | from 0.10 to 0.34 s after the press, from the right to the left | theater `SwingAttacks` |
+| Press to hit | 12 ticks (0.19 s) straight ahead, 8 to 22 ticks across the width | measured |
+| Width at 45 | from 60° left of the view to 50° right | measured at 10° steps |
+| Width at 70 | from 40° left of the view to 30° right | measured at 10° steps |
+| Time between strikes | 56 ticks (0.875 s) | measured. The theater gives `Duration` 0.9. The server takes the length of the attack animation of the view model (read) |
+| `MeleeWeaponIdleTime` | 2 s | theater. It is not the wait between strikes, which is shorter |
+| First strike after the order to draw | Pressed after 1.17 s from the MP5 and 1.08 s from the M9. The hit comes 0.17 s later | measured. The hands are free after 0.56 s or 0.46 s, and then the knife has a wait of 0.65 s |
+| First shot after the order back to the gun | 1.08 s for the MP5, 0.89 s for the M9. The times are the same during a strike | measured |
+| Speed | Run 170, sprint 268, crouched 108, prone about 55 and slide up to 329. The MP5 and the M9 give the same | measured |
+| Prone | A prone puppet draws the knife and strikes. It lies still while it strikes | measured |
+
+The theater holds the range, the two damage numbers, the damage type and the sweep. The game code and the view model set the time between strikes and the draw. The game code also sets the rule for "behind". No factor for hit groups or armour applies.
+
+The order `fire` with an aim at a player strikes through the same checks as a shot. These checks have no range limit of the knife. So a puppet with such an order also swings at a player far away. With `aim_heights` at the chest, the order struck at each tried distance from 40 to 76. This holds from the front and from behind (measured). The orders do not choose a strike by themselves.
+
+Not measured are a strike in a jump or a slide and a victim that moves. The same holds for a second hit in one swing and for the bayonets. The TUG theater has no bayonet upgrade. Some guns of `theater_tug_39_custom_weapon.theater` carry their own `melee` block.
+
 ## Inventory
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
