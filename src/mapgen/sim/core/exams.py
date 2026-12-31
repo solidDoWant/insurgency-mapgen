@@ -35,6 +35,7 @@ from mapgen.sim.core.adapters import (
 )
 from mapgen.sim.core.checkpoint import load_core_policy
 from mapgen.sim.core.exams_eval import (
+    L1ObedienceMetrics,
     _decode_per_agent_flat_actions,  # noqa: F401
     _eval_exam_rollout_jit,  # noqa: F401
     _eval_policy_step,  # noqa: F401
@@ -50,6 +51,9 @@ from mapgen.sim.core.exams_eval import (
     _select_l2_exam_ctrl_action,  # noqa: F401
     _select_single_agent_flat_actions,  # noqa: F401
     _team_control_mask,  # noqa: F401
+    _tick_target_route_angle_hist,  # noqa: F401
+    evaluate_l1_obedience_exam,
+    evaluate_l1_obedience_on_map,
     evaluate_level2_commander_exam,
     evaluate_level2_commander_on_map,
     evaluate_policy_on_map,
@@ -62,6 +66,7 @@ from mapgen.sim.core.exams_l0 import (
     _NO_VIS_PITCH_LIMIT_DEG,  # noqa: F401
     _SHOT_FIRED_COST,  # noqa: F401
     _TACTICAL_RELOAD_START_COST,  # noqa: F401
+    L0ObedienceMetrics,
     _CombatExamCarry,  # noqa: F401
     _compute_duel_step_outcome,  # noqa: F401
     _DuelStepOutcome,  # noqa: F401
@@ -70,6 +75,8 @@ from mapgen.sim.core.exams_l0 import (
     _validate_combat_env_args,  # noqa: F401
     evaluate_l0_combat_on_map,
     evaluate_l0_directive_on_map,
+    evaluate_l0_obedience_exam,
+    evaluate_l0_obedience_on_map,
     make_l0_combat_env_from_map_spec,
 )
 from mapgen.sim.core.exams_l0_spawn import (
@@ -135,6 +142,7 @@ from mapgen.sim.core.exams_metrics import (
     _evaluate_exam_pass,
     _ExamBatchOut,  # noqa: F401
     _loaded_reload_flags,  # noqa: F401
+    _median_angle_from_hist,  # noqa: F401
     _median_pitch_from_hist,  # noqa: F401
     _metrics_from_batch_out,  # noqa: F401
     _nearest_visible_enemy_errors,  # noqa: F401
@@ -295,8 +303,14 @@ __all__ = [
     "EarlyStopDecision",
     "EarlyStopTracker",
     "ExamMode",
+    "L0ObedienceMetrics",
+    "L1ObedienceMetrics",
     "evaluate_l0_combat_on_map",
     "evaluate_l0_directive_on_map",
+    "evaluate_l0_obedience_exam",
+    "evaluate_l0_obedience_on_map",
+    "evaluate_l1_obedience_exam",
+    "evaluate_l1_obedience_on_map",
     "evaluate_level2_commander_exam",
     "evaluate_level2_commander_on_map",
     "evaluate_policy_on_map",

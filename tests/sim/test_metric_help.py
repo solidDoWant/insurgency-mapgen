@@ -42,7 +42,7 @@ def test_the_developer_doc_lists_every_label_and_description() -> None:
         assert family.description.replace("{scope}", "") in doc
 
 
-CORE_HIGHER = ("mean_reward", "explained_variance", "pickup_completion_rate")
+CORE_HIGHER = ("mean_reward", "explained_variance", "pickup_completion_rate", "train_cache_damage")
 CORE_NEITHER = (
     "value_loss",
     "policy_loss",

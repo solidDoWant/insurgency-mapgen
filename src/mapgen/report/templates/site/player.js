@@ -262,6 +262,132 @@
     });
     return labels;
   }
+  var ORD_NAMES = ["none", "frag", "smoke", "flash", "incendiary", "c4", "rocket", "gl_40mm_he", "gl_40mm_smoke"];
+  var ORD_STYLES = {
+    frag: { color: "#ff595e", label: "FRG", shape: "circle" },
+    smoke: { color: "#b8c4cc", label: "SMK", shape: "dashed" },
+    flash: { color: "#fff066", label: "FLS", shape: "star" },
+    incendiary: { color: "#ff7b00", label: "INC", shape: "tri" },
+    c4: { color: "#d946ef", label: "C4", shape: "square" },
+    rocket: { color: "#ff2e63", label: "RKT", shape: "diamond" },
+    gl_40mm_he: { color: "#f59e0b", label: "40HE", shape: "hex" },
+    gl_40mm_smoke: { color: "#7dd3fc", label: "40SMK", shape: "ringhex" }
+  };
+  function ordStyle(kind) { return ORD_STYLES[kind] || ORD_STYLES.frag; }
+  function ordTitle(kind) { return T["ord_" + kind] || kind; }
+  function drawPoly(g, cx, cy, r, sides, rot) {
+    g.beginPath();
+    for (var s = 0; s < sides; s++) {
+      var ang = rot + (s * 2 * Math.PI) / sides;
+      var x = cx + Math.cos(ang) * r, y = cy + Math.sin(ang) * r;
+      if (s === 0) { g.moveTo(x, y); } else { g.lineTo(x, y); }
+    }
+    g.closePath();
+  }
+  function drawOrdnanceIcon(g, at, style) {
+    var x = at[0], y = at[1];
+    g.save();
+    g.fillStyle = style.color;
+    g.strokeStyle = "#000";
+    g.lineWidth = 1.5;
+    if (style.shape === "square") {
+      g.fillRect(x - 5, y - 5, 10, 10);
+      g.strokeRect(x - 5, y - 5, 10, 10);
+    } else if (style.shape === "tri") {
+      drawPoly(g, x, y, 6.5, 3, -Math.PI / 2);
+      g.fill(); g.stroke();
+    } else if (style.shape === "diamond") {
+      g.beginPath();
+      g.moveTo(x, y - 7); g.lineTo(x + 5, y); g.lineTo(x, y + 7); g.lineTo(x - 5, y);
+      g.closePath(); g.fill(); g.stroke();
+    } else if (style.shape === "star") {
+      g.beginPath();
+      for (var k = 0; k < 8; k++) {
+        var r = k % 2 === 0 ? 7 : 3, ang = (k * Math.PI) / 4;
+        var px = x + Math.cos(ang) * r, py = y + Math.sin(ang) * r;
+        if (k === 0) { g.moveTo(px, py); } else { g.lineTo(px, py); }
+      }
+      g.closePath(); g.fill(); g.stroke();
+    } else if (style.shape === "hex" || style.shape === "ringhex") {
+      drawPoly(g, x, y, 6, 6, 0);
+      g.fill(); g.stroke();
+      if (style.shape === "ringhex") {
+        g.beginPath(); g.arc(x, y, 9, 0, 2 * Math.PI);
+        g.strokeStyle = style.color; g.lineWidth = 1.5; g.stroke();
+      }
+    } else {
+      g.beginPath(); g.arc(x, y, 5.5, 0, 2 * Math.PI);
+      g.fill();
+      if (style.shape === "dashed") { g.setLineDash([3, 2]); }
+      g.stroke();
+    }
+    g.restore();
+    g.save();
+    g.font = "700 9px sans-serif"; g.textAlign = "center"; g.textBaseline = "bottom";
+    g.lineJoin = "round"; g.strokeStyle = "#000"; g.lineWidth = 2.5;
+    g.strokeText(style.label, x, y - 8);
+    g.fillStyle = style.color; g.fillText(style.label, x, y - 8);
+    g.restore();
+  }
+  function drawOrdnance(g, pl, i, to, scale) {
+    if (pl.smokes && pl.smokes[i]) {
+      pl.smokes[i].forEach(function (pt) {
+        var c = to(pt), r = Math.max(12, 96 * scale);
+        g.save();
+        g.beginPath(); g.arc(c[0], c[1], r, 0, 2 * Math.PI);
+        g.fillStyle = "rgba(184,196,204,0.32)"; g.fill();
+        g.setLineDash([5, 4]); g.strokeStyle = "rgba(220,230,238,0.75)"; g.lineWidth = 1.5; g.stroke();
+        g.restore();
+      });
+    }
+    if (pl.fires && pl.fires[i]) {
+      pl.fires[i].forEach(function (pt) {
+        var c = to(pt), r = Math.max(10, 64 * scale);
+        g.save();
+        g.beginPath(); g.arc(c[0], c[1], r, 0, 2 * Math.PI);
+        g.fillStyle = "rgba(255,100,0,0.38)"; g.fill();
+        g.strokeStyle = "#ffae00"; g.lineWidth = 1.5; g.stroke();
+        g.restore();
+      });
+    }
+    var pickup = pl.pickup_order && pl.pickup_order[i];
+    if (pickup && pickup.pos) {
+      var pc = to(pickup.pos), done = pickup.status === "completed";
+      g.save();
+      g.fillStyle = done ? "rgba(0,212,170,0.35)" : "#00d4aa";
+      g.strokeStyle = "#000"; g.lineWidth = 1.5;
+      g.beginPath();
+      g.moveTo(pc[0], pc[1] - 8); g.lineTo(pc[0] + 8, pc[1]);
+      g.lineTo(pc[0], pc[1] + 8); g.lineTo(pc[0] - 8, pc[1]);
+      g.closePath(); g.fill(); g.stroke();
+      var pLabel = (pickup.ordnance_kind ? ordStyle(pickup.ordnance_kind).label : pickup.item_kind.toUpperCase()) +
+        (done ? " \u2713" : "");
+      g.font = "700 9px sans-serif"; g.textAlign = "center"; g.textBaseline = "bottom";
+      g.lineJoin = "round"; g.strokeStyle = "#000"; g.lineWidth = 2.5;
+      g.strokeText(pLabel, pc[0], pc[1] - 10);
+      g.fillStyle = "#00d4aa"; g.fillText(pLabel, pc[0], pc[1] - 10);
+      g.restore();
+    }
+    if (pl.explosions && pl.explosions[i]) {
+      pl.explosions[i].forEach(function (ex) {
+        var c = to(ex.pos), st = ordStyle(ex.kind), r = Math.max(14, 72 * scale);
+        g.save();
+        g.beginPath(); g.arc(c[0], c[1], r, 0, 2 * Math.PI);
+        g.fillStyle = st.color + "44"; g.fill();
+        g.strokeStyle = st.color; g.lineWidth = 2.5; g.stroke();
+        g.font = "700 10px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+        g.lineJoin = "round"; g.strokeStyle = "#000"; g.lineWidth = 3;
+        g.strokeText(st.label, c[0], c[1]);
+        g.fillStyle = "#fff"; g.fillText(st.label, c[0], c[1]);
+        g.restore();
+      });
+    }
+    if (pl.ordnance && pl.ordnance[i]) {
+      pl.ordnance[i].forEach(function (item) {
+        drawOrdnanceIcon(g, to(item.pos), ordStyle(item.kind));
+      });
+    }
+  }
   // Every player at frame `i`, the dead first so that the living lie on top. Returns their screen points.
   // Standing is a disc, crouched a small disc in a ring, prone a long body with a head along the view, dead a cross.
   function drawPlayers(g, pl, i, to, picked, labels) {
@@ -364,6 +490,21 @@
     byId("card-lean").classList.toggle("off", !lean);
     setText(byId("card-speed"), fill(T.speed, { speed: p.speed && alive ? Math.round(p.speed[i]) : "–" }));
     setText(byId("card-badge"), badge === T.tag_reload ? T.reloading : badge ? T.empty : "");
+    var utilCode = p.directive_utility_kind ? p.directive_utility_kind[i] : 0;
+    var utilKind = utilCode > 0 && utilCode < ORD_NAMES.length ? ORD_NAMES[utilCode] : null;
+    var utilChip = byId("card-utility"), pickupChip = byId("card-pickup"), ordersRow = byId("card-orders");
+    if (utilChip && pickupChip && ordersRow) {
+      utilChip.hidden = !utilKind;
+      if (utilKind) { setText(utilChip, fill(T.card_utility, { kind: ordTitle(utilKind) })); }
+      var pickup = pl.pickup_order && pl.pickup_order[i];
+      pickupChip.hidden = !pickup;
+      if (pickup) {
+        var pItem = pickup.ordnance_kind ? ordTitle(pickup.ordnance_kind) : pickup.item_kind;
+        var pStat = pickup.status === "completed" ? T.pickup_completed : T.pickup_active;
+        setText(pickupChip, fill(T.card_pickup, { item: pItem, status: pStat }));
+      }
+      ordersRow.hidden = !utilKind && !pickup;
+    }
     var cone = byId("card-cone"), known = spreadOf(pl, p, i) !== null;
     cone.disabled = !known;
     cone.title = known ? T.cone_show : alive ? T.cone_unknown : "";
@@ -1653,6 +1794,7 @@
         var spread = mine !== null && state.cone ? spreadOf(pl, pl.list[mine], i) : null;
         v.canvas._spread = spread;
         var labels = drawObjectives(g, pl, i, to, scale);
+        drawOrdnance(g, pl, i, to, scale);
         if (spread !== null) { drawSpread(g, pl.list[mine], i, spread, to(pl.list[mine].track[i]), scale); }
         points = drawPlayers(g, pl, i, to, mine, labels);
         setText(v.score, ofStep(v, playersText(v.ep, i)));

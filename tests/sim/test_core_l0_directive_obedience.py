@@ -16,8 +16,11 @@ from mapgen.sim.core.exams import (
     _NO_VIS_EXTREME_PITCH_COST,
     _NO_VIS_PITCH_LIMIT_DEG,
     CoreExamConfig,
+    L0ObedienceMetrics,
     _empty_reload_and_dry_fire_shaping,
     evaluate_l0_directive_on_map,
+    evaluate_l0_obedience_exam,
+    evaluate_l0_obedience_on_map,
 )
 from mapgen.sim.core.explosives import (
     DEFAULT_C4_THROW_SPEED,
@@ -489,3 +492,90 @@ def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
         )
     )
     assert int(detect_deployed_ordnance_kind(prev_m203, next_dropped)[0, 0]) == ORD_NONE
+
+
+def test_evaluate_l0_obedience_exam_standard_and_pickup_checkpoints(tmp_path: Path) -> None:
+    """Dedicated level0-obedience exam is deterministic and supports both standard and pickup-enabled L0 checkpoints."""
+    map_spec = default_training_map_spec()
+
+    # 1) Standard directive-conditioned L0 checkpoint (no pickup inputs).
+    res_std = train_level0_core(
+        [map_spec],
+        tmp_path / "l0_std",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=4,
+            horizon=8,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            checkpoint_every=1,
+            include_l1_directive=True,
+            pickup_order_prob=0.0,
+            seed=13,
+        ),
+    )
+    assert res_std.checkpoint_path is not None
+    pol_std = load_core_policy(res_std.checkpoint_path)
+    m1 = evaluate_l0_obedience_on_map(
+        map_spec,
+        pol_std,
+        episodes_per_map=4,
+        max_ticks=30,
+        directive_renew_ticks=10,
+        pickup_order_prob=0.25,
+        seed=42,
+    )
+    m2 = evaluate_l0_obedience_exam(
+        res_std.checkpoint_path,
+        [map_spec],
+        episodes_per_map=4,
+        max_ticks=30,
+        directive_renew_ticks=10,
+        pickup_order_prob=0.25,
+        seed=42,
+    )
+    assert isinstance(m1, L0ObedienceMetrics)
+    assert m1 == m2
+    assert m1.episodes == 4
+    assert m1.active_windows >= 4
+    assert 0.0 <= m1.directive_move_angle_deg <= 180.0
+    assert 0.0 <= m1.directive_watch_yaw_error_deg <= 180.0
+    assert 0.0 <= m1.utility_exact_compliance_rate <= 1.0
+    assert 0.0 <= m1.utility_wrong_kind_rate <= 1.0
+    assert 0.0 <= m1.utility_uncommanded_rate <= 1.0
+    assert m1.pickup_completion_rate == 0.0
+    assert m1.pickup_orders == 0
+
+    # 2) Pickup-enabled directive-conditioned L0 checkpoint.
+    res_pk = train_level0_core(
+        [map_spec],
+        tmp_path / "l0_pk",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=4,
+            horizon=8,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            checkpoint_every=1,
+            include_l1_directive=True,
+            pickup_order_prob=0.25,
+            seed=14,
+        ),
+    )
+    assert res_pk.checkpoint_path is not None
+    m_pk = evaluate_l0_obedience_exam(
+        res_pk.checkpoint_path,
+        [map_spec],
+        episodes_per_map=4,
+        max_ticks=30,
+        directive_renew_ticks=10,
+        pickup_order_prob=1.0,
+        seed=42,
+    )
+    assert m_pk.episodes == 4
+    assert m_pk.pickup_orders == 4
+    assert 0.0 <= m_pk.pickup_completion_rate <= 1.0
+    assert 0.0 <= m_pk.directive_move_angle_deg <= 180.0
+    assert 0.0 <= m_pk.directive_watch_yaw_error_deg <= 180.0

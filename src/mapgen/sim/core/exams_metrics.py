@@ -41,6 +41,7 @@ _STUCK_WALK_MIN_SPEED: Final[float] = 20.0
 _PITCH_HIST_MIN_DEG: Final[int] = -90
 _PITCH_HIST_MAX_DEG: Final[int] = 90
 _PITCH_HIST_BINS: Final[int] = _PITCH_HIST_MAX_DEG - _PITCH_HIST_MIN_DEG + 1
+_ANGLE_HIST_BINS: Final[int] = 181
 _SPEED_HIST_MAX_U_S: Final[int] = 300
 _SPEED_HIST_BINS: Final[int] = _SPEED_HIST_MAX_U_S + 1
 DEFAULT_EXAM_MAX_TICKS: Final[int] = 1800
@@ -126,6 +127,7 @@ class CoreExamMetrics:
     no_vis_median_pitch_deg: float = 0.0
     no_vis_crouch_frac: float = 0.0
     no_vis_median_speed_u_s: float = 0.0
+    target_route_angle_deg: float = 0.0
     no_order_win_rate: float = 0.0
     no_order_objectives_per_round: float = 0.0
     order_win_rate_delta: float = 0.0
@@ -364,6 +366,7 @@ class _ExamBatchOut(NamedTuple):
     no_vis_pitch_hist: jax.Array | None = None  # int32[B, 181]
     no_vis_crouch_ticks: jax.Array | None = None  # float32[B]
     no_vis_speed_hist: jax.Array | None = None  # int32[B, 301]
+    target_route_angle_hist: jax.Array | None = None  # int32[B, 181]
     cache_damage: jax.Array | None = None  # float32[B]
     frags_thrown: jax.Array | None = None  # float32[B]
     ordnance_thrown: jax.Array | None = None  # float32[B, 8] per-kind throws for ORD_FRAG..ORD_GL_40MM_SMOKE
@@ -484,6 +487,36 @@ def _median_pitch_from_hist(hist_np: np.ndarray) -> float:
 def _median_speed_from_hist(hist_np: np.ndarray) -> float:
     """Return the median horizontal speed (u/s) from a 1 u/s ``[0..300]`` count histogram, or ``0.0`` if empty."""
     counts = np.sum(np.asarray(hist_np, dtype=np.int64), axis=0)
+    total = int(np.sum(counts))
+    if total <= 0:
+        return 0.0
+    cdf = np.cumsum(counts)
+    lo_bin = int(np.searchsorted(cdf, (total - 1) // 2, side="right"))
+    hi_bin = int(np.searchsorted(cdf, total // 2, side="right"))
+    return 0.5 * float(lo_bin + hi_bin)
+
+
+def _angle_hist_increment(
+    angles_deg: jax.Array,
+    valid_mask: jax.Array,
+) -> jax.Array:
+    """Return ``int32[B, 181]`` 1-degree ``[0..180]`` angle histogram counts for valid samples."""
+    bin_idx = jnp.clip(
+        jnp.rint(angles_deg.astype(jnp.float32)).astype(jnp.int32),
+        jnp.int32(0),
+        jnp.int32(_ANGLE_HIST_BINS - 1),
+    )
+    one_hot = jax.nn.one_hot(bin_idx, _ANGLE_HIST_BINS, dtype=jnp.int32)
+    if angles_deg.ndim == 2:
+        masked = jnp.where(valid_mask[..., None], one_hot, jnp.int32(0))
+        return jnp.sum(masked, axis=1, dtype=jnp.int32)
+    return jnp.where(valid_mask[..., None], one_hot, jnp.int32(0))
+
+
+def _median_angle_from_hist(hist_np: np.ndarray) -> float:
+    """Return the median angle in degrees from a 1-degree ``[0..180]`` count histogram, or ``0.0`` if empty."""
+    arr = np.asarray(hist_np, dtype=np.int64)
+    counts = arr if arr.ndim == 1 else np.sum(arr, axis=0)
     total = int(np.sum(counts))
     if total <= 0:
         return 0.0
@@ -686,6 +719,11 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         no_vis_median_pitch_deg,
     ) = _optional_batch_diagnostics(batch_out, total_alive)
     no_vis_crouch_frac, no_vis_median_speed_u_s = _no_vis_crouch_and_speed_summary(batch_out, total_no_vis_alive)
+    target_route_angle_deg = (
+        _median_angle_from_hist(np.asarray(jax.device_get(batch_out.target_route_angle_hist), dtype=np.int32))
+        if batch_out.target_route_angle_hist is not None
+        else 0.0
+    )
     cache_damage_ep = (
         float(np.mean(np.asarray(jax.device_get(batch_out.cache_damage), dtype=np.float32)))
         if batch_out.cache_damage is not None
@@ -729,6 +767,7 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         no_vis_median_pitch_deg=float(no_vis_median_pitch_deg),
         no_vis_crouch_frac=float(no_vis_crouch_frac),
         no_vis_median_speed_u_s=float(no_vis_median_speed_u_s),
+        target_route_angle_deg=float(target_route_angle_deg),
     )
 
 
@@ -772,6 +811,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     no_vis_median_pitch_deg = sum(m.no_vis_median_pitch_deg * m.episodes for m in items) / total_ep
     no_vis_crouch_frac = sum(m.no_vis_crouch_frac * m.episodes for m in items) / total_ep
     no_vis_median_speed_u_s = sum(m.no_vis_median_speed_u_s * m.episodes for m in items) / total_ep
+    target_route_angle_deg = sum(m.target_route_angle_deg * m.episodes for m in items) / total_ep
     no_order_win_rate = sum(m.no_order_win_rate * m.episodes for m in items) / total_ep
     no_order_objectives_per_round = sum(m.no_order_objectives_per_round * m.episodes for m in items) / total_ep
     order_win_rate_delta = sum(m.order_win_rate_delta * m.episodes for m in items) / total_ep
@@ -803,6 +843,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         no_vis_median_pitch_deg=float(no_vis_median_pitch_deg),
         no_vis_crouch_frac=float(no_vis_crouch_frac),
         no_vis_median_speed_u_s=float(no_vis_median_speed_u_s),
+        target_route_angle_deg=float(target_route_angle_deg),
         no_order_win_rate=float(no_order_win_rate),
         no_order_objectives_per_round=float(no_order_objectives_per_round),
         order_win_rate_delta=float(order_win_rate_delta),

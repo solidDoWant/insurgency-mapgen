@@ -13,6 +13,7 @@ from typing import Any, Final, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
@@ -37,6 +38,7 @@ from mapgen.sim.core.checkpoint import (
 )
 from mapgen.sim.core.exams_metrics import (
     _AIM_VISIBLE_MIN_SECONDS,
+    _ANGLE_HIST_BINS,
     _DEFAULT_LEVEL1_STRIDE,
     _EXTREME_PITCH_DEG,
     _PITCH_HIST_BINS,
@@ -47,7 +49,9 @@ from mapgen.sim.core.exams_metrics import (
     CoreExamMetrics,
     ExamMode,
     _aggregate_exam_metrics,
+    _angle_hist_increment,
     _ExamBatchOut,
+    _median_angle_from_hist,
     _metrics_from_batch_out,
     _sees_any_enemy,
     _tick_aim_and_reload_diagnostics,
@@ -58,12 +62,17 @@ from mapgen.sim.core.exams_metrics import (
 from mapgen.sim.core.explosives import NUM_ORD_KINDS, ordnance_action_mask
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
+    GOAL_HOLD,
+    GOAL_LEAVE,
+    GOAL_MOVE,
+    GOAL_TAKE,
     L1_ACTION_DIM,
     LEGACY_L1_ACTION_DIM,
     BotOrder,
     L1Directive,
     _align_lower_obs,
     _bot_order_to_l1_directive,
+    _resolve_synth_objective_and_nav_xy,
     _validate_commander_lower_policies,
     decode_commander_action,
     decode_l1_directive,
@@ -94,6 +103,7 @@ from mapgen.sim.core.step import (
     sim_reset,
     sim_step,
 )
+from mapgen.sim.core.step_waypoints import _resolve_stage_goal_area
 from mapgen.sim.env_contract import PRNGKey
 from mapgen.sim.rl_dist import (
     beta_sample,
@@ -161,6 +171,79 @@ class _ExamCarry(NamedTuple):
     no_vis_pitch_hist: jax.Array  # int32[B, 181]
     no_vis_crouch_ticks: jax.Array  # float32[B]
     no_vis_speed_hist: jax.Array  # int32[B, 301]
+    target_route_angle_hist: jax.Array  # int32[B, 181]
+
+
+def _tick_target_route_angle_hist(
+    state: SimState,
+    active_directive: L1Directive,
+    tables: SimStaticTables,
+    *,
+    alive_ctrl: jax.Array,
+) -> jax.Array:
+    """Return ``int32[B, 181]`` histogram of angles between ``target_xy - pos_xy`` and the next route hop."""
+    agents = state.agents
+    batch_size, _num_agents = agents.alive.shape
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    walk_cap = int(tables.walk_next.shape[-1])
+    if tables.objective_zones is None or int(tables.objective_zones.shape[-2]) == 0 or area_cap == 0 or walk_cap == 0:
+        return jnp.zeros((batch_size, _ANGLE_HIST_BINS), dtype=jnp.int32)
+
+    zones = tables.objective_zones
+    stage_idx = state.objectives.stage.astype(jnp.int32)
+    if zones.ndim == 3:
+        safe_stage = jnp.clip(stage_idx, 0, int(zones.shape[1]) - 1)
+        obj_xyz = zones[jnp.arange(batch_size, dtype=jnp.int32), safe_stage, :3].astype(jnp.float32)
+    else:
+        safe_stage = jnp.clip(stage_idx, 0, int(zones.shape[0]) - 1)
+        obj_xyz = zones[safe_stage, :3].astype(jnp.float32)
+    has_obj = jnp.all(jnp.isfinite(obj_xyz), axis=-1)
+    safe_obj_xyz = jnp.where(has_obj[:, None], obj_xyz, jnp.float32(0.0))
+    goal_area = _resolve_stage_goal_area(tables, safe_stage, safe_obj_xyz, batch_size)
+
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    cur_area = agents.area_idx.astype(jnp.int32)
+    cur_valid = (cur_area >= 0) & (cur_area < walk_cap)
+    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < walk_cap)
+    safe_cur = jnp.clip(cur_area, 0, walk_cap - 1)
+    safe_goal = jnp.clip(goal_area[:, None], 0, walk_cap - 1)
+
+    if tables.walk_next.ndim == 3:
+        direct_next = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
+    else:
+        direct_next = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+
+    held_wp = agents.waypoint_area_idx.astype(jnp.int32)
+    held_valid = (held_wp >= 0) & (held_wp < area_cap)
+    raw_next = jnp.where(held_valid, held_wp, direct_next)
+    next_valid = (raw_next >= 0) & (raw_next < area_cap)
+    safe_next = jnp.clip(raw_next, 0, area_cap - 1)
+    at_goal = safe_cur == safe_goal
+    wp_center_xy = centers[b_idx, safe_next, :2] if centers.ndim == 3 else centers[safe_next, :2]
+    hop_xy = jnp.where(at_goal[..., None], safe_obj_xyz[:, None, :2], wp_center_xy)
+    has_wp = has_obj[:, None] & cur_valid & goal_valid & (next_valid | at_goal)
+
+    pos_xy = agents.pos[..., :2].astype(jnp.float32)
+    route_vec = hop_xy - pos_xy
+    route_dist = jnp.hypot(route_vec[..., 0], route_vec[..., 1])
+    order_vec = active_directive.target_xy.astype(jnp.float32) - pos_xy
+    order_dist = jnp.hypot(order_vec[..., 0], order_vec[..., 1])
+    dot = route_vec[..., 0] * order_vec[..., 0] + route_vec[..., 1] * order_vec[..., 1]
+    cos_ang = jnp.clip(
+        dot / jnp.maximum(route_dist * order_dist, jnp.float32(1e-6)),
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    )
+    angles_deg = jnp.rad2deg(jnp.arccos(cos_ang)).astype(jnp.float32)
+    valid = (
+        alive_ctrl
+        & active_directive.has_directive.astype(jnp.bool_)
+        & has_wp
+        & (route_dist >= jnp.float32(1.0))
+        & (order_dist >= jnp.float32(1.0))
+    )
+    return _angle_hist_increment(angles_deg, valid)
 
 
 def _tick_ordnance_thrown_by_kind(
@@ -849,6 +932,7 @@ def _eval_exam_rollout_jit(
         no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
         no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
+        target_route_angle_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
     )
 
     def _body(t: jax.Array, carry: _ExamCarry) -> _ExamCarry:
@@ -923,6 +1007,9 @@ def _eval_exam_rollout_jit(
         tick_no_vis_crouch, tick_no_vis_speed_hist = _tick_no_vis_crouch_and_speed(
             next_state, no_vis_alive_ctrl=no_vis_alive_ctrl
         )
+        tick_route_angle_hist = _tick_target_route_angle_hist(
+            carry.state, next_dir, tables, alive_ctrl=was_ongoing[:, None] & ctrl_mask & carry.state.agents.alive
+        )
         tick_reward, tick_kills, tick_team_kills, tick_deaths, tick_damage = (
             jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
             jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
@@ -985,6 +1072,7 @@ def _eval_exam_rollout_jit(
             no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
             no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
             no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
+            target_route_angle_hist=carry.target_route_angle_hist + tick_route_angle_hist,
         )
         return next_carry
 
@@ -1020,6 +1108,7 @@ def _eval_exam_rollout_jit(
         no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
         no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
+        target_route_angle_hist=final_carry.target_route_angle_hist,
         cache_damage=final_carry.cache_damage,
         frags_thrown=final_carry.frags_thrown,
         ordnance_thrown=final_carry.ordnance_thrown,
@@ -1131,6 +1220,7 @@ class _L2ExamCarry(NamedTuple):
     no_vis_pitch_hist: jax.Array  # int32[B, 181]
     no_vis_crouch_ticks: jax.Array  # float32[B]
     no_vis_speed_hist: jax.Array  # int32[B, 301]
+    target_route_angle_hist: jax.Array  # int32[B, 181]
 
 
 def _eval_l2_lower_stack(
@@ -1437,6 +1527,7 @@ def _eval_l2_exam_rollout_jit(
         no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
         no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
+        target_route_angle_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
     )
 
     def _body(t: jax.Array, carry: _L2ExamCarry) -> _L2ExamCarry:
@@ -1508,11 +1599,13 @@ def _eval_l2_exam_rollout_jit(
         tick_no_vis_crouch, tick_no_vis_speed_hist = _tick_no_vis_crouch_and_speed(
             next_state, no_vis_alive_ctrl=no_vis_alive_ctrl
         )
-        tick_reward = jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
-        tick_kills = jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
-        tick_team_kills = jnp.sum(out.info["team_kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
-        tick_deaths = jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count
-        tick_damage = jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count
+        tick_reward, tick_kills, tick_team_kills, tick_deaths, tick_damage = (
+            jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+            jnp.sum(out.info["kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+            jnp.sum(out.info["team_kills"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+            jnp.sum(tick_deaths_all * ctrl_mask_f, axis=-1) / ctrl_count,
+            jnp.sum(out.info["damage_dealt"].astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
+        )
 
         tick_cache_damage = jnp.where(
             was_ongoing,
@@ -1571,6 +1664,10 @@ def _eval_l2_exam_rollout_jit(
             no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
             no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
             no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
+            target_route_angle_hist=carry.target_route_angle_hist
+            + _tick_target_route_angle_hist(
+                carry.state, next_dir, tables, alive_ctrl=was_ongoing[:, None] & ctrl_mask & carry.state.agents.alive
+            ),
         )
         return next_carry
 
@@ -1606,6 +1703,7 @@ def _eval_l2_exam_rollout_jit(
         no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
         no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
+        target_route_angle_hist=final_carry.target_route_angle_hist,
         cache_damage=final_carry.cache_damage,
         frags_thrown=final_carry.frags_thrown,
         ordnance_thrown=final_carry.ordnance_thrown,
@@ -1765,4 +1863,474 @@ def evaluate_level2_commander_exam(
         no_order_objectives_per_round=float(no_order_agg.objectives_per_round),
         order_win_rate_delta=float(agg.win_rate - no_order_agg.win_rate),
         order_obj_delta=float(agg.objectives_per_round - no_order_agg.objectives_per_round),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L1ObedienceMetrics:
+    """Aggregated L1 obedience metrics to synthetic L2 :class:`BotOrder` commands."""
+
+    l2_order_target_angle_deg: float
+    l2_order_hold_within_200u_frac: float
+    l2_order_leave_progress_u: float
+    episodes: int
+    move_take_samples: int = 0
+    hold_alive_ticks: int = 0
+    leave_windows: int = 0
+
+
+class _L1ObedienceCarry(NamedTuple):
+    """Pure-JAX ``jax.lax.scan`` carry for a batched L1 obedience exam rollout."""
+
+    state: SimState
+    l1_hidden: jax.Array  # float32[B, A, H_l1]
+    l0_hidden: jax.Array  # float32[B, A, H_l0]
+    active_orders: BotOrder
+    last_l1_action: jax.Array  # float32[B, A, D_l1]
+    active_directive: L1Directive
+    target_angle_hist: jax.Array  # int32[B, 181]
+    hold_within_ticks: jax.Array  # float32[B]
+    hold_alive_ticks: jax.Array  # float32[B]
+    leave_progress_u: jax.Array  # float32[B]
+    leave_windows: jax.Array  # float32[B]
+
+
+class _L1ObedienceBatchOut(NamedTuple):
+    """Per-lane raw rollout summaries returned by :func:`_eval_l1_obedience_rollout_jit`."""
+
+    target_angle_hist: jax.Array  # int32[B, 181]
+    hold_within_ticks: jax.Array  # float32[B]
+    hold_alive_ticks: jax.Array  # float32[B]
+    leave_progress_u: jax.Array  # float32[B]
+    leave_windows: jax.Array  # float32[B]
+
+
+def _sample_balanced_exam_l2_orders(
+    key: PRNGKey,
+    state: SimState,
+    tables: SimStaticTables,
+) -> BotOrder:
+    """Sample balanced synthetic L2 :class:`BotOrder`s covering MOVE, TAKE, HOLD, and LEAVE equally."""
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    shape = (batch_size, num_agents)
+    pos_xy = agents.pos[..., :2].astype(jnp.float32)
+    k_shift, k_nav, k_hold, k_urg, k_util = jax.random.split(key, 5)
+
+    shift = jax.random.randint(k_shift, (), 0, 4, dtype=jnp.int32)
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    a_idx = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
+    goal_kind = ((b_idx + a_idx + shift) % jnp.int32(4)).astype(jnp.int8)
+
+    obj_xy, nav_xy = _resolve_synth_objective_and_nav_xy(k_nav, state, tables)
+    hold_offset = jax.random.uniform(
+        k_hold, (batch_size, num_agents, 2), dtype=jnp.float32, minval=-192.0, maxval=192.0
+    )
+    hold_xy = pos_xy + hold_offset
+    is_move = goal_kind == jnp.int8(GOAL_MOVE)
+    is_hold = goal_kind == jnp.int8(GOAL_HOLD)
+    target_xy = jnp.where(
+        is_move[..., None],
+        nav_xy,
+        jnp.where(is_hold[..., None], hold_xy, obj_xy),
+    ).astype(jnp.float32)
+    urgency = jax.random.uniform(k_urg, shape, dtype=jnp.float32, minval=0.3, maxval=1.0)
+    utility_intent = jax.random.uniform(k_util, shape, dtype=jnp.float32) < jnp.float32(0.15)
+    return BotOrder(
+        goal_kind=goal_kind,
+        target_xy=target_xy,
+        urgency=urgency,
+        utility_intent=utility_intent,
+        has_order=jnp.ones((batch_size,), dtype=jnp.bool_),
+    )
+
+
+def _l1_obedience_select_action(
+    carry: _L1ObedienceCarry,
+    k_l1: PRNGKey,
+    k_l0: PRNGKey,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    obs_max_ticks: int,
+    l1_params: ActorCriticParams,
+    l1_obs_norm: RunningStats,
+    l1_meta: _PolicyStaticMeta,
+    l0_params: ActorCriticParams | None,
+    l0_obs_norm: RunningStats | None,
+    l0_meta: _PolicyStaticMeta | None,
+    deterministic: bool,
+) -> tuple[SimAction, jax.Array, jax.Array, jax.Array, L1Directive]:
+    """Run one tick of L1 (+ optional L0) forward inference conditioned on ``carry.active_orders``."""
+    episodes_per_map = int(carry.state.tick.shape[0])
+    num_agents = config.caps.agents
+    obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
+    obs_flat = obs_all.reshape(episodes_per_map * num_agents, -1)
+    done_b = carry.state.objectives.outcome != jnp.int8(OUTCOME_ONGOING)
+    done_flat = jnp.broadcast_to(done_b[:, None], (episodes_per_map, num_agents)).reshape(episodes_per_map * num_agents)
+    ord_mask_flat = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
+        episodes_per_map * num_agents, -1
+    )
+    l2_order_obs = project_l2_order_obs(carry.active_orders, carry.state.agents).reshape(
+        episodes_per_map * num_agents, -1
+    )
+    l1_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if l1_meta.categorical_action_slices else ()
+    cand_l1_flat, cand_l1_h_flat = _eval_policy_step(
+        l1_params,
+        l1_obs_norm,
+        obs_flat,
+        carry.l1_hidden.reshape(episodes_per_map * num_agents, -1),
+        done_b=done_flat,
+        p_meta=l1_meta,
+        suffix_b=l2_order_obs,
+        require_suffix=True,
+        deterministic=deterministic,
+        key=k_l1,
+        categorical_masks=l1_cat_masks,
+    )
+    cand_l1 = cand_l1_flat.reshape(episodes_per_map, num_agents, int(cand_l1_flat.shape[-1]))
+    cand_l1_h = cand_l1_h_flat.reshape(episodes_per_map, num_agents, -1)
+    l1_stride = max(1, l1_meta.decision_stride)
+    update_l1 = (
+        (carry.state.tick % jnp.int32(l1_stride)) == jnp.int32(0)
+        if l1_stride > 1
+        else jnp.ones((episodes_per_map,), dtype=jnp.bool_)
+    )
+    l1_act = jnp.where(update_l1[:, None, None], cand_l1, carry.last_l1_action) if l1_stride > 1 else cand_l1
+    next_l1_h = jnp.where(update_l1[:, None, None], cand_l1_h, carry.l1_hidden) if l1_stride > 1 else cand_l1_h
+    cand_dir = decode_l1_directive(_normalize_l1_action(cand_l1), carry.state.agents)
+    next_dir = _select_lane_mask(update_l1, cand_dir, carry.active_directive) if l1_stride > 1 else cand_dir
+
+    if l0_params is not None and l0_obs_norm is not None and l0_meta is not None:
+        dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(episodes_per_map * num_agents, -1)
+        l0_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_flat,) if l0_meta.categorical_action_slices else ()
+        l0_flat, next_l0_h_flat = _eval_policy_step(
+            l0_params,
+            l0_obs_norm,
+            obs_flat,
+            carry.l0_hidden.reshape(episodes_per_map * num_agents, -1),
+            done_b=done_flat,
+            p_meta=l0_meta,
+            suffix_b=dir_obs_flat,
+            deterministic=deterministic,
+            key=k_l0,
+            categorical_masks=l0_cat_masks,
+        )
+        next_l0_h = next_l0_h_flat.reshape(episodes_per_map, num_agents, -1)
+        flat_ctrl = _pad_legacy_flat_action(l0_flat).reshape(episodes_per_map, num_agents, FLAT_ACTION_DIM)
+    else:
+        next_l0_h = carry.l0_hidden
+        flat_ctrl = _pad_legacy_flat_action(l1_act)
+
+    ctrl_action = _decode_per_agent_flat_actions(flat_ctrl)
+    if carry.state.gear is None:
+        ctrl_action = ctrl_action._replace(gear_toggles=None)
+    return ctrl_action, next_l1_h, next_l0_h, l1_act, next_dir
+
+
+def _l1_obedience_tick_metrics(
+    prev_state: SimState,
+    next_state: SimState,
+    orders: BotOrder,
+    next_dir: L1Directive,
+    ctrl_mask: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return ``(angle_hist[B, 181], hold_within[B], hold_alive[B], leave_prog[B])`` for one tick."""
+    was_ongoing = prev_state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
+    prev_alive_ctrl = was_ongoing[:, None] & ctrl_mask & prev_state.agents.alive
+    next_alive_ctrl = was_ongoing[:, None] & ctrl_mask & next_state.agents.alive
+    has_order = orders.has_order[:, None]
+    gk = orders.goal_kind
+
+    prev_xy = prev_state.agents.pos[..., :2].astype(jnp.float32)
+    next_xy = next_state.agents.pos[..., :2].astype(jnp.float32)
+    l1_vec = next_dir.target_xy.astype(jnp.float32) - prev_xy
+    l2_vec = orders.target_xy.astype(jnp.float32) - prev_xy
+    l1_dist = jnp.hypot(l1_vec[..., 0], l1_vec[..., 1])
+    l2_dist = jnp.hypot(l2_vec[..., 0], l2_vec[..., 1])
+    dot = l1_vec[..., 0] * l2_vec[..., 0] + l1_vec[..., 1] * l2_vec[..., 1]
+    cos_ang = jnp.clip(
+        dot / jnp.maximum(l1_dist * l2_dist, jnp.float32(1e-6)),
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    )
+    angle_deg = jnp.rad2deg(jnp.arccos(cos_ang)).astype(jnp.float32)
+    is_move_take = (gk == jnp.int8(GOAL_MOVE)) | (gk == jnp.int8(GOAL_TAKE))
+    angle_valid = (
+        prev_alive_ctrl
+        & has_order
+        & is_move_take
+        & next_dir.has_directive.astype(jnp.bool_)
+        & (l1_dist >= jnp.float32(1.0))
+        & (l2_dist >= jnp.float32(1.0))
+    )
+    tick_angle_hist = _angle_hist_increment(angle_deg, angle_valid)
+
+    hold_alive = next_alive_ctrl & has_order & (gk == jnp.int8(GOAL_HOLD))
+    next_order_dist = jnp.hypot(
+        next_xy[..., 0] - orders.target_xy[..., 0],
+        next_xy[..., 1] - orders.target_xy[..., 1],
+    )
+    tick_hold_within = jnp.sum((hold_alive & (next_order_dist <= jnp.float32(200.0))).astype(jnp.float32), axis=-1)
+    tick_hold_alive = jnp.sum(hold_alive.astype(jnp.float32), axis=-1)
+
+    leave_alive = prev_alive_ctrl & next_alive_ctrl & has_order & (gk == jnp.int8(GOAL_LEAVE))
+    prev_order_dist = jnp.hypot(
+        prev_xy[..., 0] - orders.target_xy[..., 0],
+        prev_xy[..., 1] - orders.target_xy[..., 1],
+    )
+    tick_leave_prog = jnp.sum(
+        jnp.where(leave_alive, next_order_dist - prev_order_dist, jnp.float32(0.0)),
+        axis=-1,
+    )
+    return tick_angle_hist, tick_hold_within, tick_hold_alive, tick_leave_prog
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "config",
+        "rules",
+        "episodes_per_map",
+        "max_ticks",
+        "obs_max_ticks",
+        "order_renew_ticks",
+        "controlled_agent",
+        "control_full_team",
+        "deterministic",
+        "l1_meta",
+        "l0_meta",
+    ),
+)
+def _eval_l1_obedience_rollout_jit(
+    key: PRNGKey,
+    tables: SimStaticTables,
+    l1_params: ActorCriticParams,
+    l1_obs_norm: RunningStats,
+    *,
+    l0_params: ActorCriticParams | None,
+    l0_obs_norm: RunningStats | None,
+    config: SimConfig,
+    rules: ObjectiveRules,
+    episodes_per_map: int,
+    max_ticks: int,
+    obs_max_ticks: int,
+    order_renew_ticks: int,
+    controlled_agent: int,
+    control_full_team: bool,
+    deterministic: bool,
+    l1_meta: _PolicyStaticMeta,
+    l0_meta: _PolicyStaticMeta | None,
+) -> _L1ObedienceBatchOut:
+    """Module-level compiled L1 obedience rollout against synthetic L2 ``BotOrder``s (zero nested ``jax.jit``)."""
+    k_reset, k_ord0, k_scan = jax.random.split(key, 3)
+    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
+    ctrl_mask = _team_control_mask(init_state, controlled_agent=controlled_agent, control_full_team=control_full_team)
+    init_orders = _sample_balanced_exam_l2_orders(k_ord0, init_state, tables)
+    num_agents = config.caps.agents
+    l0_h_dim = 1 if l0_meta is None else l0_meta.hidden_dim
+    l1_act_dim = min(l1_meta.action_dim, FLAT_ACTION_DIM)
+    init_leave_win = jnp.sum(
+        (ctrl_mask & init_state.agents.alive & (init_orders.goal_kind == jnp.int8(GOAL_LEAVE))).astype(jnp.float32),
+        axis=-1,
+    )
+
+    init_carry = _L1ObedienceCarry(
+        state=init_state,
+        l1_hidden=jnp.zeros((episodes_per_map, num_agents, l1_meta.hidden_dim), dtype=jnp.float32),
+        l0_hidden=jnp.zeros((episodes_per_map, num_agents, l0_h_dim), dtype=jnp.float32),
+        active_orders=init_orders,
+        last_l1_action=jnp.zeros((episodes_per_map, num_agents, l1_act_dim), dtype=jnp.float32),
+        active_directive=empty_l1_directive(episodes_per_map, num_agents),
+        target_angle_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
+        hold_within_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        hold_alive_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        leave_progress_u=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        leave_windows=init_leave_win,
+    )
+
+    def _body(carry: _L1ObedienceCarry, tick_key: PRNGKey) -> tuple[_L1ObedienceCarry, None]:
+        npc_key, k_l1, k_l0, step_key, renew_key = jax.random.split(tick_key, 5)
+        npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
+        ctrl_action, next_l1_h, next_l0_h, l1_act, next_dir = _l1_obedience_select_action(
+            carry,
+            k_l1,
+            k_l0,
+            tables,
+            config,
+            obs_max_ticks=obs_max_ticks,
+            l1_params=l1_params,
+            l1_obs_norm=l1_obs_norm,
+            l1_meta=l1_meta,
+            l0_params=l0_params,
+            l0_obs_norm=l0_obs_norm,
+            l0_meta=l0_meta,
+            deterministic=deterministic,
+        )
+        action = _merge_controlled_action(
+            ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
+        )
+        next_state, _out = sim_step(step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+        tick_angle_hist, tick_hold_within, tick_hold_alive, tick_leave_prog = _l1_obedience_tick_metrics(
+            carry.state, next_state, carry.active_orders, next_dir, ctrl_mask
+        )
+        if order_renew_ticks > 0:
+            renew = (
+                (next_state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
+                & (next_state.tick > jnp.int32(0))
+                & ((next_state.tick % jnp.int32(order_renew_ticks)) == jnp.int32(0))
+            )
+            fresh_orders = _sample_balanced_exam_l2_orders(renew_key, next_state, tables)
+            next_orders = _select_lane_mask(renew, fresh_orders, carry.active_orders)
+            added_leave_win = jnp.where(
+                renew,
+                jnp.sum(
+                    (ctrl_mask & next_state.agents.alive & (fresh_orders.goal_kind == jnp.int8(GOAL_LEAVE))).astype(
+                        jnp.float32
+                    ),
+                    axis=-1,
+                ),
+                jnp.float32(0.0),
+            )
+        else:
+            next_orders = carry.active_orders
+            added_leave_win = jnp.zeros((episodes_per_map,), dtype=jnp.float32)
+
+        next_carry = _L1ObedienceCarry(
+            state=next_state,
+            l1_hidden=next_l1_h,
+            l0_hidden=next_l0_h,
+            active_orders=next_orders,
+            last_l1_action=l1_act,
+            active_directive=next_dir,
+            target_angle_hist=carry.target_angle_hist + tick_angle_hist,
+            hold_within_ticks=carry.hold_within_ticks + tick_hold_within,
+            hold_alive_ticks=carry.hold_alive_ticks + tick_hold_alive,
+            leave_progress_u=carry.leave_progress_u + tick_leave_prog,
+            leave_windows=carry.leave_windows + added_leave_win,
+        )
+        return next_carry, None
+
+    final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(k_scan, max_ticks))
+    return _L1ObedienceBatchOut(
+        target_angle_hist=final_carry.target_angle_hist,
+        hold_within_ticks=final_carry.hold_within_ticks,
+        hold_alive_ticks=final_carry.hold_alive_ticks,
+        leave_progress_u=final_carry.leave_progress_u,
+        leave_windows=final_carry.leave_windows,
+    )
+
+
+def evaluate_l1_obedience_on_map(
+    map_spec: MapSpec,
+    l1_policy: LoadedCorePolicy,
+    *,
+    l0_policy: LoadedCorePolicy | None = None,
+    cfg: CoreExamConfig | None = None,
+    episodes_per_map: int = 16,
+    max_ticks: int = 360,
+    order_renew_ticks: int = 120,
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
+    seed: int = 42,
+    deterministic: bool = True,
+) -> L1ObedienceMetrics:
+    """Evaluate L1 obedience to synthetic L2 ``BotOrder``s on one ``MapSpec``."""
+    _validate_controlled_agent(controlled_agent, map_spec.config.caps.agents)
+    resolved_ep = cfg.episodes_per_map if cfg is not None else int(episodes_per_map)
+    resolved_ticks = cfg.max_ticks if cfg is not None else int(max_ticks)
+    resolved_seed = cfg.seed if cfg is not None else int(seed)
+    resolved_det = cfg.deterministic if cfg is not None else bool(deterministic)
+    l1_meta = _extract_policy_meta(l1_policy)
+    l0_meta = _extract_policy_meta(l0_policy) if l0_policy is not None else None
+    obs_max_ticks = _resolve_obs_max_ticks(l1_policy, map_spec.rules)
+    batch_out = _eval_l1_obedience_rollout_jit(
+        jax.random.PRNGKey(resolved_seed),
+        map_spec.tables,
+        l1_policy.params,
+        l1_policy.obs_norm,
+        l0_params=None if l0_policy is None else l0_policy.params,
+        l0_obs_norm=None if l0_policy is None else l0_policy.obs_norm,
+        config=map_spec.config,
+        rules=map_spec.rules,
+        episodes_per_map=resolved_ep,
+        max_ticks=resolved_ticks,
+        obs_max_ticks=obs_max_ticks,
+        order_renew_ticks=int(order_renew_ticks),
+        controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
+        deterministic=resolved_det,
+        l1_meta=l1_meta,
+        l0_meta=l0_meta,
+    )
+    angle_hist = np.asarray(jax.device_get(batch_out.target_angle_hist), dtype=np.int32)
+    hold_within = float(np.sum(np.asarray(jax.device_get(batch_out.hold_within_ticks), dtype=np.float32)))
+    hold_alive = float(np.sum(np.asarray(jax.device_get(batch_out.hold_alive_ticks), dtype=np.float32)))
+    leave_prog = float(np.sum(np.asarray(jax.device_get(batch_out.leave_progress_u), dtype=np.float32)))
+    leave_win = float(np.sum(np.asarray(jax.device_get(batch_out.leave_windows), dtype=np.float32)))
+    return L1ObedienceMetrics(
+        l2_order_target_angle_deg=_median_angle_from_hist(angle_hist),
+        l2_order_hold_within_200u_frac=hold_within / hold_alive if hold_alive > 0.0 else 0.0,
+        l2_order_leave_progress_u=leave_prog / leave_win if leave_win > 0.0 else 0.0,
+        episodes=int(resolved_ep),
+        move_take_samples=int(np.sum(angle_hist)),
+        hold_alive_ticks=round(hold_alive),
+        leave_windows=round(leave_win),
+    )
+
+
+def evaluate_l1_obedience_exam(
+    l1_policy: LoadedCorePolicy | Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    l0_policy: LoadedCorePolicy | Path | None = None,
+    episodes_per_map: int = 16,
+    max_ticks: int = 360,
+    order_renew_ticks: int = 120,
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
+    seed: int = 42,
+    deterministic: bool = True,
+) -> L1ObedienceMetrics:
+    """Run a deterministic L1 obedience exam across ``map_specs`` and aggregate metrics."""
+    if len(map_specs) == 0:
+        raise ValueError("map_specs must be non-empty")
+    resolved_l1 = load_core_policy(l1_policy) if isinstance(l1_policy, Path) else l1_policy
+    resolved_l0 = load_core_policy(l0_policy) if isinstance(l0_policy, Path) else l0_policy
+    per_map = [
+        evaluate_l1_obedience_on_map(
+            map_spec,
+            resolved_l1,
+            l0_policy=resolved_l0,
+            episodes_per_map=episodes_per_map,
+            max_ticks=max_ticks,
+            order_renew_ticks=order_renew_ticks,
+            controlled_agent=controlled_agent,
+            control_full_team=control_full_team,
+            seed=seed + idx,
+            deterministic=deterministic,
+        )
+        for idx, map_spec in enumerate(map_specs)
+    ]
+    total_ep = sum(m.episodes for m in per_map)
+    total_mt = sum(m.move_take_samples for m in per_map)
+    total_hold = sum(m.hold_alive_ticks for m in per_map)
+    total_leave = sum(m.leave_windows for m in per_map)
+    angle = sum(m.l2_order_target_angle_deg * m.move_take_samples for m in per_map) / total_mt if total_mt > 0 else 0.0
+    hold_frac = (
+        sum(m.l2_order_hold_within_200u_frac * m.hold_alive_ticks for m in per_map) / total_hold
+        if total_hold > 0
+        else 0.0
+    )
+    leave_prog = (
+        sum(m.l2_order_leave_progress_u * m.leave_windows for m in per_map) / total_leave if total_leave > 0 else 0.0
+    )
+    return L1ObedienceMetrics(
+        l2_order_target_angle_deg=float(angle),
+        l2_order_hold_within_200u_frac=float(hold_frac),
+        l2_order_leave_progress_u=float(leave_prog),
+        episodes=int(total_ep),
+        move_take_samples=int(total_mt),
+        hold_alive_ticks=int(total_hold),
+        leave_windows=int(total_leave),
     )

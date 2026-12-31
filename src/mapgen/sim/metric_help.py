@@ -355,6 +355,12 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "Cumulative completed / issued pickup orders (0 if none issued)",
         "higher",
     ),
+    Family(
+        "train_cache_damage",
+        "Training cache damage",
+        "Total explosive damage dealt to weapon caches during the rollout iteration",
+        "higher",
+    ),
     Family("pickup_ordered", "Pickup orders (iter)", "Pickup orders issued this iteration", ""),
     Family("pickup_completed", "Pickups completed (iter)", "Pickup orders completed this iteration", ""),
     Family("pickup_ordered_total", "Pickup orders (total)", "Cumulative pickup orders issued", ""),

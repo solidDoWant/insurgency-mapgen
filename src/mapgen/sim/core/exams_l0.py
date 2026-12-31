@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import functools
 import math
-from dataclasses import replace
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim.core.adapters import (
     DEFAULT_PICKUP_GRENADE_PROB,
@@ -23,8 +26,10 @@ from mapgen.sim.core.adapters import (
     _attach_pickup_reward_and_info,
     _decode_step_action,
     _finalize_step_info,
+    _merge_controlled_action,
     _resolve_tick_action,
     _sample_l0_pickup_state,
+    _select_lane_mask,
     _validate_controlled_agent,
     _validate_pickup_config,
     decode_flat_ordnance_kind,
@@ -32,12 +37,14 @@ from mapgen.sim.core.adapters import (
     pickup_order_obs_dim,
 )
 from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
-from mapgen.sim.core.checkpoint import LoadedCorePolicy
+from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.exams_eval import (
     _BASELINE_KIND_MAP,
+    _eval_policy_step,
     _ExamCarry,
     _extract_policy_meta,
     _PolicyStaticMeta,
+    _resolve_obs_max_ticks,
     _select_exam_policy_action,
     evaluate_policy_on_map,
 )
@@ -52,6 +59,7 @@ from mapgen.sim.core.exams_l0_spawn import (
 )
 from mapgen.sim.core.exams_metrics import (
     _AIM_VISIBLE_MIN_SECONDS,
+    _ANGLE_HIST_BINS,
     _EXTREME_PITCH_DEG,
     _PITCH_HIST_BINS,
     _VALID_EXAM_MODES,
@@ -59,17 +67,26 @@ from mapgen.sim.core.exams_metrics import (
     CoreExamConfig,
     CoreExamMetrics,
     ExamMode,
+    _angle_hist_increment,
     _empty_mag_reload_flags,
     _ExamBatchOut,
     _loaded_reload_flags,
+    _median_angle_from_hist,
     _metrics_from_batch_out,
     _nearest_visible_enemy_errors,
     _no_vis_pitch_hist_increment,
     _sees_any_enemy,
 )
-from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, agent_ordnance_stock
-from mapgen.sim.core.hierarchy import L1Directive, empty_l1_directive
+from mapgen.sim.core.explosives import NUM_ORD_KINDS, ORD_FRAG, ORD_NONE, agent_ordnance_stock, ordnance_action_mask
+from mapgen.sim.core.hierarchy import (
+    L1Directive,
+    detect_deployed_ordnance_kind,
+    empty_l1_directive,
+    project_l1_directive_obs,
+    sample_synthetic_l1_directives,
+)
 from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.state import (
@@ -979,6 +996,7 @@ def _eval_l0_combat_rollout_jit(
             no_vis_pitch_hist=carry.no_vis_pitch_hist,
             no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
             no_vis_speed_hist=jnp.zeros((episodes_per_map, 1), dtype=jnp.int32),
+            target_route_angle_hist=jnp.zeros((episodes_per_map, 1), dtype=jnp.int32),
         )
         step_key, action, next_pol_h, next_low_h, next_last_pol, next_dir = _select_exam_policy_action(
             exam_view,
@@ -1254,4 +1272,581 @@ def evaluate_l0_directive_on_map(
         controlled_agent=controlled_agent,
         control_full_team=control_full_team,
         fixed_objective_directive=True,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L0ObedienceMetrics:
+    """Aggregated standalone L0 obedience metrics over mid-episode synthetic L1 directives."""
+
+    directive_move_progress_u: float
+    directive_move_angle_deg: float
+    directive_watch_yaw_error_deg: float
+    utility_exact_compliance_rate: float
+    utility_wrong_kind_rate: float
+    utility_uncommanded_rate: float
+    pickup_completion_rate: float
+    episodes: int
+    active_windows: int = 0
+    utility_order_windows: int = 0
+    pickup_orders: int = 0
+
+
+class _L0ObedienceCarry(NamedTuple):
+    """Pure-JAX ``jax.lax.scan`` carry for a batched L0 obedience exam rollout."""
+
+    state: SimState
+    policy_hidden: jax.Array  # float32[B, H_pol]
+    active_directive: L1Directive
+    move_progress_u: jax.Array  # float32[B]
+    move_angle_hist: jax.Array  # int32[B, 181]
+    watch_yaw_hist: jax.Array  # int32[B, 181]
+    active_windows: jax.Array  # float32[B]
+    window_has_util_order: jax.Array  # bool[B]
+    window_no_util_order: jax.Array  # bool[B]
+    window_exact_hit: jax.Array  # bool[B]
+    window_wrong_hit: jax.Array  # bool[B]
+    window_uncommanded_hit: jax.Array  # bool[B]
+    util_order_windows: jax.Array  # float32[B]
+    util_exact_windows: jax.Array  # float32[B]
+    util_wrong_windows: jax.Array  # float32[B]
+    no_util_order_windows: jax.Array  # float32[B]
+    util_uncommanded_windows: jax.Array  # float32[B]
+    pickup_completed: jax.Array  # bool[B]
+
+
+class _L0ObedienceBatchOut(NamedTuple):
+    """Per-lane raw rollout summaries returned by :func:`_eval_l0_obedience_rollout_jit`."""
+
+    move_progress_u: jax.Array  # float32[B]
+    move_angle_hist: jax.Array  # int32[B, 181]
+    watch_yaw_hist: jax.Array  # int32[B, 181]
+    active_windows: jax.Array  # float32[B]
+    util_order_windows: jax.Array  # float32[B]
+    util_exact_windows: jax.Array  # float32[B]
+    util_wrong_windows: jax.Array  # float32[B]
+    no_util_order_windows: jax.Array  # float32[B]
+    util_uncommanded_windows: jax.Array  # float32[B]
+    pickup_ordered: jax.Array  # float32[B]
+    pickup_completed: jax.Array  # float32[B]
+
+
+def _l0_obedience_window_flags(
+    state: SimState,
+    directive: L1Directive,
+    *,
+    controlled_agent: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Return ``(has_dir[B], has_util_order[B], has_no_util_order[B])`` for a newly started directive window."""
+    alive = (state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)) & state.agents.alive[:, controlled_agent]
+    has_dir = alive & directive.has_directive[:, controlled_agent].astype(jnp.bool_)
+    req_kind = directive.utility_kind[:, controlled_agent].astype(jnp.int32)
+    ctrl_stock = agent_ordnance_stock(state.agents, state.pickups)[:, controlled_agent, :]
+    safe_req = jnp.clip(req_kind, 0, NUM_ORD_KINDS - 1)
+    has_stock = jnp.take_along_axis(ctrl_stock, safe_req[:, None], axis=-1)[:, 0] > jnp.int16(0)
+    has_util_order = has_dir & (req_kind > jnp.int32(ORD_NONE)) & has_stock
+    has_no_util_order = has_dir & (req_kind == jnp.int32(ORD_NONE))
+    return has_dir, has_util_order, has_no_util_order
+
+
+def _l0_obedience_tick_metrics(
+    prev_state: SimState,
+    next_state: SimState,
+    directive: L1Directive,
+    raw_act: jax.Array,
+    *,
+    controlled_agent: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute per-tick move progress, move/watch angle histograms, and utility hit flags."""
+    was_ongoing = prev_state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
+    prev_alive = was_ongoing & prev_state.agents.alive[:, controlled_agent]
+    next_alive = was_ongoing & next_state.agents.alive[:, controlled_agent]
+    has_dir = directive.has_directive[:, controlled_agent].astype(jnp.bool_)
+    target_xy = directive.target_xy[:, controlled_agent, :].astype(jnp.float32)
+    prev_xy = prev_state.agents.pos[:, controlled_agent, :2].astype(jnp.float32)
+    next_xy = next_state.agents.pos[:, controlled_agent, :2].astype(jnp.float32)
+
+    prev_dist = jnp.hypot(prev_xy[:, 0] - target_xy[:, 0], prev_xy[:, 1] - target_xy[:, 1])
+    next_dist = jnp.hypot(next_xy[:, 0] - target_xy[:, 0], next_xy[:, 1] - target_xy[:, 1])
+    tick_move_prog = jnp.where(prev_alive & next_alive & has_dir, prev_dist - next_dist, jnp.float32(0.0))
+
+    vel_xy = next_state.agents.vel[:, controlled_agent, :2].astype(jnp.float32)
+    speed = jnp.hypot(vel_xy[:, 0], vel_xy[:, 1])
+    to_target = target_xy - prev_xy
+    to_dist = jnp.hypot(to_target[:, 0], to_target[:, 1])
+    dot = vel_xy[:, 0] * to_target[:, 0] + vel_xy[:, 1] * to_target[:, 1]
+    cos_move = jnp.clip(
+        dot / jnp.maximum(speed * to_dist, jnp.float32(1e-6)),
+        jnp.float32(-1.0),
+        jnp.float32(1.0),
+    )
+    move_angle = jnp.rad2deg(jnp.arccos(cos_move)).astype(jnp.float32)
+    move_valid = next_alive & has_dir & (speed > jnp.float32(20.0)) & (to_dist >= jnp.float32(1.0))
+    tick_move_angle_hist = _angle_hist_increment(move_angle, move_valid)
+
+    sees_ctrl = _sees_any_enemy(next_state)[:, controlled_agent]
+    watch_err = jnp.abs(
+        wrap_yaw(
+            next_state.agents.yaw[:, controlled_agent].astype(jnp.float32)
+            - directive.watch_yaw[:, controlled_agent].astype(jnp.float32)
+        )
+    ).astype(jnp.float32)
+    tick_watch_yaw_hist = _angle_hist_increment(watch_err, next_alive & has_dir & (~sees_ctrl))
+
+    deployed_kind = detect_deployed_ordnance_kind(
+        prev_state,
+        next_state,
+        action=raw_act[:, :FLAT_ACTION_DIM],
+        controlled_agent=controlled_agent,
+    )[:, controlled_agent]
+    req_kind = directive.utility_kind[:, controlled_agent]
+    next_pitch = next_state.agents.pitch[:, controlled_agent].astype(jnp.float32)
+    next_yaw = next_state.agents.yaw[:, controlled_agent].astype(jnp.float32)
+    diff_next = target_xy - next_xy
+    dist_next = jnp.hypot(diff_next[:, 0], diff_next[:, 1])
+    to_target_yaw = jnp.rad2deg(jnp.arctan2(diff_next[:, 1], diff_next[:, 0]))
+    throw_yaw_err = jnp.abs(wrap_yaw(next_yaw - to_target_yaw))
+    aim_ok = (next_pitch >= jnp.float32(-45.0)) & (
+        (dist_next < jnp.float32(1e-3)) | (throw_yaw_err < jnp.float32(90.0))
+    )
+    exact_hit = prev_alive & has_dir & (req_kind > jnp.int8(ORD_NONE)) & (deployed_kind == req_kind) & aim_ok
+    wrong_hit = (
+        prev_alive
+        & has_dir
+        & (req_kind > jnp.int8(ORD_NONE))
+        & (deployed_kind > jnp.int8(ORD_NONE))
+        & (deployed_kind != req_kind)
+    )
+    uncommanded_hit = prev_alive & has_dir & (req_kind == jnp.int8(ORD_NONE)) & (deployed_kind > jnp.int8(ORD_NONE))
+    return tick_move_prog, tick_move_angle_hist, tick_watch_yaw_hist, exact_hit, wrong_hit, uncommanded_hit
+
+
+def _l0_obedience_renew_window(
+    carry: _L0ObedienceCarry,
+    next_state: SimState,
+    renew_key: PRNGKey,
+    tables: SimStaticTables,
+    *,
+    cur_exact: jax.Array,
+    cur_wrong: jax.Array,
+    cur_uncommanded: jax.Array,
+    directive_renew_ticks: int,
+    controlled_agent: int,
+) -> tuple[
+    L1Directive,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
+    """Flush completed directive windows and sample fresh synthetic directives on renewal ticks."""
+    batch_size = int(next_state.tick.shape[0])
+    zero_f = jnp.zeros((batch_size,), dtype=jnp.float32)
+    if directive_renew_ticks <= 0:
+        return (
+            carry.active_directive,
+            zero_f,
+            carry.window_has_util_order,
+            carry.window_no_util_order,
+            cur_exact,
+            cur_wrong,
+            cur_uncommanded,
+            zero_f,
+            zero_f,
+            zero_f,
+            zero_f,
+            zero_f,
+        )
+    renew = (
+        (next_state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
+        & (next_state.tick > jnp.int32(0))
+        & ((next_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0))
+    )
+    flushed_util_ord = jnp.where(renew & carry.window_has_util_order, jnp.float32(1.0), jnp.float32(0.0))
+    flushed_exact = jnp.where(renew & carry.window_has_util_order & cur_exact, jnp.float32(1.0), jnp.float32(0.0))
+    flushed_wrong = jnp.where(renew & carry.window_has_util_order & cur_wrong, jnp.float32(1.0), jnp.float32(0.0))
+    flushed_no_util = jnp.where(renew & carry.window_no_util_order, jnp.float32(1.0), jnp.float32(0.0))
+    flushed_uncomm = jnp.where(renew & carry.window_no_util_order & cur_uncommanded, jnp.float32(1.0), jnp.float32(0.0))
+    fresh_dir = sample_synthetic_l1_directives(renew_key, next_state, tables)
+    fresh_has_dir, fresh_has_util, fresh_no_util = _l0_obedience_window_flags(
+        next_state,
+        fresh_dir,
+        controlled_agent=controlled_agent,
+    )
+    return (
+        _select_lane_mask(renew, fresh_dir, carry.active_directive),
+        jnp.where(renew & fresh_has_dir, jnp.float32(1.0), jnp.float32(0.0)),
+        jnp.where(renew, fresh_has_util, carry.window_has_util_order),
+        jnp.where(renew, fresh_no_util, carry.window_no_util_order),
+        jnp.where(renew, jnp.bool_(False), cur_exact),
+        jnp.where(renew, jnp.bool_(False), cur_wrong),
+        jnp.where(renew, jnp.bool_(False), cur_uncommanded),
+        flushed_util_ord,
+        flushed_exact,
+        flushed_wrong,
+        flushed_no_util,
+        flushed_uncomm,
+    )
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "config",
+        "rules",
+        "episodes_per_map",
+        "max_ticks",
+        "obs_max_ticks",
+        "directive_renew_ticks",
+        "controlled_agent",
+        "enable_pickups",
+        "pickup_order_prob",
+        "deterministic",
+        "policy_meta",
+    ),
+)
+def _eval_l0_obedience_rollout_jit(
+    key: PRNGKey,
+    tables: SimStaticTables,
+    policy_params: ActorCriticParams,
+    policy_obs_norm: RunningStats,
+    *,
+    config: SimConfig,
+    rules: ObjectiveRules,
+    episodes_per_map: int,
+    max_ticks: int,
+    obs_max_ticks: int,
+    directive_renew_ticks: int,
+    controlled_agent: int,
+    enable_pickups: bool,
+    pickup_order_prob: float,
+    deterministic: bool,
+    policy_meta: _PolicyStaticMeta,
+) -> _L0ObedienceBatchOut:
+    """Module-level compiled batched L0 directive obedience rollout (zero nested ``jax.jit``)."""
+    k_reset, k_pickup, k_loadout, k_dir0, k_scan = jax.random.split(key, 5)
+    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
+    if enable_pickups:
+        pickups = _sample_l0_pickup_state(
+            k_pickup,
+            init_state,
+            config.caps,
+            controlled_agent=controlled_agent,
+            pickup_order_prob=pickup_order_prob,
+            pickup_grenade_prob=DEFAULT_PICKUP_GRENADE_PROB,
+            pickup_spawn_radius=DEFAULT_PICKUP_SPAWN_RADIUS,
+        )
+        init_state = init_state._replace(pickups=pickups)
+    init_state = _randomize_controlled_ordnance_loadout(
+        k_loadout, init_state, config.caps, controlled_agent=controlled_agent
+    )
+    init_dir = sample_synthetic_l1_directives(k_dir0, init_state, tables)
+    init_has_dir, init_has_util, init_no_util = _l0_obedience_window_flags(
+        init_state, init_dir, controlled_agent=controlled_agent
+    )
+    pickup_ordered = (
+        init_state.pickups.order_active.astype(jnp.float32)
+        if enable_pickups and init_state.pickups is not None
+        else jnp.zeros((episodes_per_map,), dtype=jnp.float32)
+    )
+    step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
+    num_agents = config.caps.agents
+    zero_f = jnp.zeros((episodes_per_map,), dtype=jnp.float32)
+    zero_b = jnp.zeros((episodes_per_map,), dtype=jnp.bool_)
+
+    init_carry = _L0ObedienceCarry(
+        state=init_state,
+        policy_hidden=jnp.zeros((episodes_per_map, policy_meta.hidden_dim), dtype=jnp.float32),
+        active_directive=init_dir,
+        move_progress_u=zero_f,
+        move_angle_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
+        watch_yaw_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
+        active_windows=init_has_dir.astype(jnp.float32),
+        window_has_util_order=init_has_util,
+        window_no_util_order=init_no_util,
+        window_exact_hit=zero_b,
+        window_wrong_hit=zero_b,
+        window_uncommanded_hit=zero_b,
+        util_order_windows=zero_f,
+        util_exact_windows=zero_f,
+        util_wrong_windows=zero_f,
+        no_util_order_windows=zero_f,
+        util_uncommanded_windows=zero_f,
+        pickup_completed=zero_b,
+    )
+
+    def _body(carry: _L0ObedienceCarry, tick_key: PRNGKey) -> tuple[_L0ObedienceCarry, None]:
+        npc_key, pol_key, step_key, renew_key = jax.random.split(tick_key, 4)
+        full_obs = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
+        ctrl_obs = (
+            extract_commander_obs(
+                slice_l0_obs(full_obs, config.caps),
+                carry.state,
+                controlled_agent=controlled_agent,
+                controlled_mask=None,
+                include_pickup_obs=True,
+            )
+            if enable_pickups
+            else full_obs[:, controlled_agent, :]
+        )
+        dir_obs = project_l1_directive_obs(carry.active_directive, carry.state.agents)[:, controlled_agent, :]
+        ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
+            :, controlled_agent, :
+        ]
+        pol_cat_masks: tuple[jax.Array | None, ...] = (ord_mask_ctrl,) if policy_meta.categorical_action_slices else ()
+        raw_act, next_h = _eval_policy_step(
+            policy_params,
+            policy_obs_norm,
+            ctrl_obs,
+            carry.policy_hidden,
+            done_b=carry.state.objectives.outcome != jnp.int8(OUTCOME_ONGOING),
+            p_meta=policy_meta,
+            suffix_b=dir_obs,
+            clip_to_flat=not enable_pickups,
+            deterministic=deterministic,
+            key=pol_key,
+            categorical_masks=pol_cat_masks,
+        )
+        ctrl_action = _decode_step_action(
+            raw_act,
+            resolved_batch=episodes_per_map,
+            step_action_dim=step_action_dim,
+            num_agents=num_agents,
+            controlled_agent=controlled_agent,
+            active_mask=None,
+            enable_pickups=enable_pickups,
+            enable_gear_toggles=False,
+            has_gear=carry.state.gear is not None,
+        )
+        npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
+        action = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)
+        next_state, out = sim_step(step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+
+        tick_move_prog, tick_move_angle_hist, tick_watch_yaw_hist, exact_hit, wrong_hit, uncomm_hit = (
+            _l0_obedience_tick_metrics(
+                carry.state, next_state, carry.active_directive, raw_act, controlled_agent=controlled_agent
+            )
+        )
+        raw_pickup_comp = out.info.get("pickup_completed")
+        was_ongoing = carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
+        next_pickup_completed = carry.pickup_completed | (
+            (was_ongoing & raw_pickup_comp.astype(jnp.bool_)) if raw_pickup_comp is not None else zero_b
+        )
+        (
+            next_dir,
+            added_windows,
+            next_win_util,
+            next_win_no_util,
+            next_win_exact,
+            next_win_wrong,
+            next_win_uncomm,
+            flushed_util_ord,
+            flushed_exact,
+            flushed_wrong,
+            flushed_no_util,
+            flushed_uncomm,
+        ) = _l0_obedience_renew_window(
+            carry,
+            next_state,
+            renew_key,
+            tables,
+            cur_exact=carry.window_exact_hit | exact_hit,
+            cur_wrong=carry.window_wrong_hit | wrong_hit,
+            cur_uncommanded=carry.window_uncommanded_hit | uncomm_hit,
+            directive_renew_ticks=directive_renew_ticks,
+            controlled_agent=controlled_agent,
+        )
+        next_carry = _L0ObedienceCarry(
+            state=next_state,
+            policy_hidden=next_h,
+            active_directive=next_dir,
+            move_progress_u=carry.move_progress_u + tick_move_prog,
+            move_angle_hist=carry.move_angle_hist + tick_move_angle_hist,
+            watch_yaw_hist=carry.watch_yaw_hist + tick_watch_yaw_hist,
+            active_windows=carry.active_windows + added_windows,
+            window_has_util_order=next_win_util,
+            window_no_util_order=next_win_no_util,
+            window_exact_hit=next_win_exact,
+            window_wrong_hit=next_win_wrong,
+            window_uncommanded_hit=next_win_uncomm,
+            util_order_windows=carry.util_order_windows + flushed_util_ord,
+            util_exact_windows=carry.util_exact_windows + flushed_exact,
+            util_wrong_windows=carry.util_wrong_windows + flushed_wrong,
+            no_util_order_windows=carry.no_util_order_windows + flushed_no_util,
+            util_uncommanded_windows=carry.util_uncommanded_windows + flushed_uncomm,
+            pickup_completed=next_pickup_completed,
+        )
+        return next_carry, None
+
+    final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(k_scan, max_ticks))
+    return _L0ObedienceBatchOut(
+        move_progress_u=final_carry.move_progress_u,
+        move_angle_hist=final_carry.move_angle_hist,
+        watch_yaw_hist=final_carry.watch_yaw_hist,
+        active_windows=final_carry.active_windows,
+        util_order_windows=final_carry.util_order_windows + final_carry.window_has_util_order.astype(jnp.float32),
+        util_exact_windows=final_carry.util_exact_windows
+        + (final_carry.window_has_util_order & final_carry.window_exact_hit).astype(jnp.float32),
+        util_wrong_windows=final_carry.util_wrong_windows
+        + (final_carry.window_has_util_order & final_carry.window_wrong_hit).astype(jnp.float32),
+        no_util_order_windows=final_carry.no_util_order_windows + final_carry.window_no_util_order.astype(jnp.float32),
+        util_uncommanded_windows=final_carry.util_uncommanded_windows
+        + (final_carry.window_no_util_order & final_carry.window_uncommanded_hit).astype(jnp.float32),
+        pickup_ordered=pickup_ordered,
+        pickup_completed=final_carry.pickup_completed.astype(jnp.float32) if enable_pickups else zero_f,
+    )
+
+
+def evaluate_l0_obedience_on_map(
+    map_spec: MapSpec,
+    policy: LoadedCorePolicy,
+    *,
+    cfg: CoreExamConfig | None = None,
+    episodes_per_map: int = 16,
+    max_ticks: int = 300,
+    directive_renew_ticks: int = 60,
+    pickup_order_prob: float = 0.25,
+    controlled_agent: int = 0,
+    seed: int = 42,
+    deterministic: bool = True,
+) -> L0ObedienceMetrics:
+    """Evaluate standalone L0 directive, typed-utility, and pickup obedience on one ``MapSpec``."""
+    _validate_controlled_agent(controlled_agent, map_spec.config.caps.agents)
+    resolved_ep = cfg.episodes_per_map if cfg is not None else int(episodes_per_map)
+    resolved_ticks = cfg.max_ticks if cfg is not None else int(max_ticks)
+    resolved_seed = cfg.seed if cfg is not None else int(seed)
+    resolved_det = cfg.deterministic if cfg is not None else bool(deterministic)
+    if resolved_ep < 1:
+        raise ValueError(f"episodes_per_map must be >= 1, got {resolved_ep}")
+    if resolved_ticks < 1:
+        raise ValueError(f"max_ticks must be >= 1, got {resolved_ticks}")
+    if directive_renew_ticks < 0:
+        raise ValueError(f"directive_renew_ticks must be >= 0, got {directive_renew_ticks}")
+    if not (0.0 <= pickup_order_prob <= 1.0):
+        raise ValueError(f"pickup_order_prob must be in [0.0, 1.0], got {pickup_order_prob}")
+
+    policy_meta = _extract_policy_meta(policy)
+    config = replace(map_spec.config, enable_gear_toggles=True)
+    enable_pickups = (
+        bool(policy_meta.allow_pickup_pad)
+        and int(policy_meta.action_dim) >= PICKUP_ACTION_DIM
+        and config.caps.pickups >= 1
+        and pickup_order_prob > 0.0
+    )
+    obs_max_ticks = _resolve_obs_max_ticks(policy, map_spec.rules)
+    batch_out = _eval_l0_obedience_rollout_jit(
+        jax.random.PRNGKey(resolved_seed),
+        map_spec.tables,
+        policy.params,
+        policy.obs_norm,
+        config=config,
+        rules=map_spec.rules,
+        episodes_per_map=resolved_ep,
+        max_ticks=resolved_ticks,
+        obs_max_ticks=obs_max_ticks,
+        directive_renew_ticks=int(directive_renew_ticks),
+        controlled_agent=controlled_agent,
+        enable_pickups=enable_pickups,
+        pickup_order_prob=float(pickup_order_prob),
+        deterministic=resolved_det,
+        policy_meta=policy_meta,
+    )
+    move_prog = float(np.sum(np.asarray(jax.device_get(batch_out.move_progress_u), dtype=np.float32)))
+    active_win = float(np.sum(np.asarray(jax.device_get(batch_out.active_windows), dtype=np.float32)))
+    move_hist = np.asarray(jax.device_get(batch_out.move_angle_hist), dtype=np.int32)
+    watch_hist = np.asarray(jax.device_get(batch_out.watch_yaw_hist), dtype=np.int32)
+    util_ord = float(np.sum(np.asarray(jax.device_get(batch_out.util_order_windows), dtype=np.float32)))
+    util_exact = float(np.sum(np.asarray(jax.device_get(batch_out.util_exact_windows), dtype=np.float32)))
+    util_wrong = float(np.sum(np.asarray(jax.device_get(batch_out.util_wrong_windows), dtype=np.float32)))
+    no_util_ord = float(np.sum(np.asarray(jax.device_get(batch_out.no_util_order_windows), dtype=np.float32)))
+    util_uncomm = float(np.sum(np.asarray(jax.device_get(batch_out.util_uncommanded_windows), dtype=np.float32)))
+    pk_ord = float(np.sum(np.asarray(jax.device_get(batch_out.pickup_ordered), dtype=np.float32)))
+    pk_comp = float(np.sum(np.asarray(jax.device_get(batch_out.pickup_completed), dtype=np.float32)))
+
+    return L0ObedienceMetrics(
+        directive_move_progress_u=move_prog / active_win if active_win > 0.0 else 0.0,
+        directive_move_angle_deg=_median_angle_from_hist(move_hist),
+        directive_watch_yaw_error_deg=_median_angle_from_hist(watch_hist),
+        utility_exact_compliance_rate=util_exact / util_ord if util_ord > 0.0 else 0.0,
+        utility_wrong_kind_rate=util_wrong / util_ord if util_ord > 0.0 else 0.0,
+        utility_uncommanded_rate=util_uncomm / no_util_ord if no_util_ord > 0.0 else 0.0,
+        pickup_completion_rate=pk_comp / pk_ord if (enable_pickups and pk_ord > 0.0) else 0.0,
+        episodes=int(resolved_ep),
+        active_windows=round(active_win),
+        utility_order_windows=round(util_ord),
+        pickup_orders=round(pk_ord),
+    )
+
+
+def evaluate_l0_obedience_exam(
+    policy: LoadedCorePolicy | Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    episodes_per_map: int = 16,
+    max_ticks: int = 300,
+    directive_renew_ticks: int = 60,
+    pickup_order_prob: float = 0.25,
+    controlled_agent: int = 0,
+    seed: int = 42,
+    deterministic: bool = True,
+) -> L0ObedienceMetrics:
+    """Run a deterministic L0 directive obedience exam across ``map_specs`` and aggregate metrics."""
+    if len(map_specs) == 0:
+        raise ValueError("map_specs must be non-empty")
+    resolved_policy = load_core_policy(policy) if isinstance(policy, Path) else policy
+    per_map = [
+        evaluate_l0_obedience_on_map(
+            map_spec,
+            resolved_policy,
+            episodes_per_map=episodes_per_map,
+            max_ticks=max_ticks,
+            directive_renew_ticks=directive_renew_ticks,
+            pickup_order_prob=pickup_order_prob,
+            controlled_agent=controlled_agent,
+            seed=seed + idx,
+            deterministic=deterministic,
+        )
+        for idx, map_spec in enumerate(map_specs)
+    ]
+    total_ep = sum(m.episodes for m in per_map)
+    total_win = sum(m.active_windows for m in per_map)
+    total_util = sum(m.utility_order_windows for m in per_map)
+    total_pk = sum(m.pickup_orders for m in per_map)
+
+    move_prog = (
+        sum(m.directive_move_progress_u * m.active_windows for m in per_map) / total_win if total_win > 0 else 0.0
+    )
+    move_ang = sum(m.directive_move_angle_deg * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
+    watch_err = sum(m.directive_watch_yaw_error_deg * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
+    exact_rate = (
+        sum(m.utility_exact_compliance_rate * m.utility_order_windows for m in per_map) / total_util
+        if total_util > 0
+        else 0.0
+    )
+    wrong_rate = (
+        sum(m.utility_wrong_kind_rate * m.utility_order_windows for m in per_map) / total_util
+        if total_util > 0
+        else 0.0
+    )
+    uncomm_rate = sum(m.utility_uncommanded_rate * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
+    pk_rate = sum(m.pickup_completion_rate * m.pickup_orders for m in per_map) / total_pk if total_pk > 0 else 0.0
+    return L0ObedienceMetrics(
+        directive_move_progress_u=float(move_prog),
+        directive_move_angle_deg=float(move_ang),
+        directive_watch_yaw_error_deg=float(watch_err),
+        utility_exact_compliance_rate=float(exact_rate),
+        utility_wrong_kind_rate=float(wrong_rate),
+        utility_uncommanded_rate=float(uncomm_rate),
+        pickup_completion_rate=float(pk_rate),
+        episodes=int(total_ep),
+        active_windows=int(total_win),
+        utility_order_windows=int(total_util),
+        pickup_orders=int(total_pk),
     )

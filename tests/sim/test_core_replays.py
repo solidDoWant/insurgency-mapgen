@@ -664,3 +664,81 @@ def test_level2_three_level_replay_export_end_to_end_and_nested_resolution(tmp_p
         ]
     )  # fmt: skip
     assert rc == 0
+
+
+def _utility_lane(ticks: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    first, frames = _lane(ticks=ticks, end=ticks)
+    k_ord = 8
+    first |= {
+        "ordnance_active": np.zeros(k_ord, dtype=bool),
+        "ordnance_pos": np.zeros((k_ord, 3), dtype=np.float32),
+        "ordnance_kind": np.arange(1, k_ord + 1, dtype=np.int8),
+        "ordnance_owner": np.zeros(k_ord, dtype=np.int16),
+        "smoke_active": np.zeros(2, dtype=bool),
+        "smoke_pos": np.zeros((2, 3), dtype=np.float32),
+        "fire_active": np.zeros(2, dtype=bool),
+        "fire_pos": np.zeros((2, 3), dtype=np.float32),
+        "directive_utility_kind": np.array([0, 0], dtype=np.int8),
+        "pickup_active": np.bool_(False),
+        "pickup_completed": np.bool_(False),
+        "pickup_item_kind": np.int8(0),
+        "pickup_ordnance_kind": np.int8(0),
+        "pickup_pos": np.zeros(3, dtype=np.float32),
+    }
+    ord_act = np.zeros((ticks, k_ord), dtype=bool)
+    ord_act[0, :] = True  # all 8 typed utility kinds active at tick 1, detonate at tick 2
+    ord_pos = np.zeros((ticks, k_ord, 3), dtype=np.float32)
+    ord_pos[0, :, 0] = np.arange(k_ord, dtype=np.float32) * 10.0
+    smk_act, smk_pos = np.zeros((ticks, 2), dtype=bool), np.zeros((ticks, 2, 3), dtype=np.float32)
+    smk_act[1, 0], smk_pos[1, 0] = True, [10.0, 20.0, 5.0]
+    fir_act, fir_pos = np.zeros((ticks, 2), dtype=bool), np.zeros((ticks, 2, 3), dtype=np.float32)
+    fir_act[2, 0], fir_pos[2, 0] = True, [30.0, 40.0, 2.0]
+    dir_util = np.zeros((ticks, 2), dtype=np.int8)
+    dir_util[0, 0], dir_util[1, 0] = 5, 7  # c4, gl_40mm_he
+    frames |= {
+        "ordnance_active": ord_act,
+        "ordnance_pos": ord_pos,
+        "ordnance_kind": np.repeat(np.arange(1, k_ord + 1, dtype=np.int8)[None], ticks, axis=0),
+        "ordnance_owner": np.zeros((ticks, k_ord), dtype=np.int16),
+        "smoke_active": smk_act,
+        "smoke_pos": smk_pos,
+        "fire_active": fir_act,
+        "fire_pos": fir_pos,
+        "directive_utility_kind": dir_util,
+        "pickup_active": np.array([True, True, False, False], dtype=bool),
+        "pickup_completed": np.array([False, True, True, True], dtype=bool),
+        "pickup_item_kind": np.full(ticks, 2, dtype=np.int8),
+        "pickup_ordnance_kind": np.full(ticks, 1, dtype=np.int8),
+        "pickup_pos": np.repeat(np.array([[15.0, 25.0, 0.0]], dtype=np.float32), ticks, axis=0),
+    }
+    return first, frames
+
+
+def test_typed_utility_ordnance_smokes_fires_directives_and_pickups_export_and_load(tmp_path: Path) -> None:
+    first, frames = _utility_lane(ticks=4)
+    one = core_replays.episode(first, frames, (100.0, -50.0))
+    expected_kinds = ["frag", "smoke", "flash", "incendiary", "c4", "rocket", "gl_40mm_he", "gl_40mm_smoke"]
+    assert [item["kind"] for item in one["ordnance"][1]] == expected_kinds
+    assert one["ordnance"][1][0]["pos"] == [100.0, -50.0, 0.0]
+    assert [item["kind"] for item in one["explosions"][2]] == expected_kinds
+    assert one["smokes"][2] == [[110.0, -30.0, 5.0]]
+    assert one["fires"][3] == [[130.0, -10.0, 2.0]]
+    assert one["pickup_order"][1]["status"] == "active"
+    assert one["pickup_order"][1]["ordnance_kind"] == "frag"
+    assert one["pickup_order"][2]["status"] == "completed"
+
+    core_replays.write_replays(tmp_path, 1, "level2", played=[(one, 0, 1, [], 2, 0)], area_maps=[], dt=0.1)
+    data = player.player_data(tmp_path)
+    ep = data["checkpoints"][0]["episodes"][0]
+    pl = ep["players"]
+    assert [item["kind"] for item in pl["ordnance"][1]] == expected_kinds
+    assert [item["kind"] for item in pl["explosions"][2]] == expected_kinds
+    assert pl["smokes"][2] == [[110.0, -30.0, 5.0]]
+    assert pl["fires"][3] == [[130.0, -10.0, 2.0]]
+    assert pl["list"][0]["directive_utility_kind"][1] == 5
+    assert pl["list"][0]["directive_utility_kind"][2] == 7
+    assert ep["state"] == "ok"
+    assert ep["full"]["ticks"][1][0]["directive_utility"] == "c4"
+    assert ep["full"]["ticks"][1][0]["pickup_order"] == "frag (active)"
+    assert ep["full"]["ticks"][2][0]["directive_utility"] == "gl_40mm_he"
+    assert ep["full"]["ticks"][2][0]["pickup_order"] == "frag (completed)"

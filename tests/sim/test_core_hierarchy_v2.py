@@ -47,8 +47,17 @@ from mapgen.sim.core import (
     train_level1_core,
     validate_lower_policy_obs_dim,
 )
+from mapgen.sim.core.exams import (
+    CoreExamConfig,
+    L1ObedienceMetrics,
+    _median_angle_from_hist,
+    _tick_target_route_angle_hist,
+    evaluate_l1_obedience_exam,
+    evaluate_l1_obedience_on_map,
+    evaluate_policy_on_map,
+)
 from mapgen.sim.core.hierarchy import eval_frozen_policy_single
-from mapgen.sim.core.state import BucketCaps
+from mapgen.sim.core.state import BucketCaps, init_empty_state
 from mapgen.sim.core.step import LEGACY_OBS_LAYOUT_VERSION, sim_reset
 
 
@@ -474,3 +483,125 @@ def test_differential_lr_optimizer_and_config_validation() -> None:
     updates_3 = cast(dict[str, jax.Array], raw_3)
     np.testing.assert_allclose(np.asarray(updates_3["l1"]), 0.1 * np.asarray(updates_3["l2"]), rtol=1e-5, atol=1e-7)
     np.testing.assert_allclose(np.asarray(updates_3["l0"]), 0.1 * np.asarray(updates_3["l2"]), rtol=1e-5, atol=1e-7)
+
+
+def test_target_route_angle_deg_and_l1_obedience_exam(tmp_path: Path) -> None:
+    """target_route_angle_deg measures exact hop alignment and evaluate_l1_obedience_exam runs deterministically."""
+    map_spec = default_training_map_spec()
+    # Exact geometric check on _tick_target_route_angle_hist:
+    # Agent at (0, 0) in area 0, walk_next[0, 1] = 1 -> area 1 center is (+X).
+    # Lane 0 orders (+100, 0) -> 0 deg; Lane 1 orders (0, +100) -> 90 deg; Lane 2 orders (-100, 0) -> 180 deg.
+    state = init_empty_state(jax.random.PRNGKey(0), batch_size=3, caps=map_spec.config.caps)
+    centers_xy = map_spec.tables.area_centers[:, :2]
+    hop_dir = centers_xy[1] - centers_xy[0]
+    hop_unit = hop_dir / jnp.maximum(jnp.hypot(hop_dir[0], hop_dir[1]), jnp.float32(1e-6))
+    perp_unit = jnp.array([-hop_unit[1], hop_unit[0]], dtype=jnp.float32)
+    pos0 = jnp.broadcast_to(jnp.array([centers_xy[0, 0], centers_xy[0, 1], 0.0], dtype=jnp.float32), (3, 4, 3))
+    state = state._replace(
+        agents=state.agents._replace(
+            alive=jnp.ones((3, 4), dtype=jnp.bool_),
+            active_mask=jnp.ones((3, 4), dtype=jnp.bool_),
+            pos=pos0,
+            area_idx=jnp.zeros((3, 4), dtype=jnp.int32),
+            waypoint_area_idx=jnp.full((3, 4), jnp.int32(-1), dtype=jnp.int32),
+        )
+    )
+    targets = jnp.stack(
+        [
+            centers_xy[0] + jnp.float32(200.0) * hop_unit,
+            centers_xy[0] + jnp.float32(200.0) * perp_unit,
+            centers_xy[0] - jnp.float32(200.0) * hop_unit,
+        ],
+        axis=0,
+    )
+    directive = L1Directive(
+        has_directive=jnp.ones((3, 4), dtype=jnp.bool_),
+        target_xy=jnp.broadcast_to(targets[:, None, :], (3, 4, 2)),
+        watch_yaw=jnp.zeros((3, 4), dtype=jnp.float32),
+        urgency=jnp.ones((3, 4), dtype=jnp.float32),
+        utility_intent=jnp.zeros((3, 4), dtype=jnp.bool_),
+        utility_kind=jnp.zeros((3, 4), dtype=jnp.int8),
+    )
+    alive_ctrl = jnp.zeros((3, 4), dtype=jnp.bool_).at[:, 0].set(True)
+    hist = np.asarray(
+        jax.device_get(_tick_target_route_angle_hist(state, directive, map_spec.tables, alive_ctrl=alive_ctrl))
+    )
+    assert _median_angle_from_hist(hist[0]) == pytest.approx(0.0, abs=1.0)
+    assert _median_angle_from_hist(hist[1]) == pytest.approx(90.0, abs=1.0)
+    assert _median_angle_from_hist(hist[2]) == pytest.approx(180.0, abs=1.0)
+
+    # End-to-end L1 (include_l2_order=True) + frozen L0: team exam reports target_route_angle_deg and
+    # evaluate_l1_obedience_exam reports deterministic obedience metrics across MOVE/TAKE/HOLD/LEAVE.
+    l0_res = train_level0_core(
+        [map_spec],
+        tmp_path / "l0",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=4,
+            horizon=8,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            checkpoint_every=1,
+            include_l1_directive=True,
+            seed=21,
+        ),
+    )
+    assert l0_res.checkpoint_path is not None
+    l1_res = train_level1_core(
+        [map_spec],
+        tmp_path / "l1",
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=4,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            decision_stride=4,
+            checkpoint_every=1,
+            lower_checkpoint=l0_res.checkpoint_path,
+            include_l2_order=True,
+            seed=22,
+        ),
+    )
+    assert l1_res.checkpoint_path is not None
+    l0_pol = load_core_policy(l0_res.checkpoint_path)
+    l1_pol = load_core_policy(l1_res.checkpoint_path)
+
+    team_m = evaluate_policy_on_map(
+        map_spec,
+        l1_pol,
+        lower_policy=l0_pol,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=16, seed=7),
+        control_full_team=True,
+    )
+    assert 0.0 <= team_m.target_route_angle_deg <= 180.0
+
+    ob1 = evaluate_l1_obedience_on_map(
+        map_spec,
+        l1_pol,
+        l0_policy=l0_pol,
+        episodes_per_map=4,
+        max_ticks=24,
+        order_renew_ticks=12,
+        seed=42,
+    )
+    ob2 = evaluate_l1_obedience_exam(
+        l1_res.checkpoint_path,
+        [map_spec],
+        l0_policy=l0_res.checkpoint_path,
+        episodes_per_map=4,
+        max_ticks=24,
+        order_renew_ticks=12,
+        seed=42,
+    )
+    assert isinstance(ob1, L1ObedienceMetrics)
+    assert ob1 == ob2
+    assert ob1.episodes == 4
+    assert ob1.move_take_samples > 0
+    assert ob1.hold_alive_ticks > 0
+    assert ob1.leave_windows > 0
+    assert 0.0 <= ob1.l2_order_target_angle_deg <= 180.0
+    assert 0.0 <= ob1.l2_order_hold_within_200u_frac <= 1.0
+    assert np.isfinite(ob1.l2_order_leave_progress_u)

@@ -902,3 +902,42 @@ def test_map3d_player_models_match_measured_stance_hitboxes() -> None:
         "legs: { r: 26.4, z0: 0, z1: 7 }",
     ):
         assert snippet in map3d_js
+
+
+def test_player_parses_typed_utility_and_defaults_legacy_ordnance_without_kind() -> None:
+    one = {
+        "team": 2,
+        "model": True,
+        "track": [[0.0, 0.0, 5.0], [10.0, 0.0, 5.0]],
+        "yaw": [0.0, 90.0],
+        "pitch": [0.0, 0.0],
+        "stance": [0, 1],
+        "alive": [1, 1],
+        "shot": [0, 0],
+        "directive_utility_kind": [0, 6],
+    }
+    block = {
+        "attacking_team": 2,
+        "outcome": "time ran out",
+        "objectives": [[1.0, 2.0, 3.0, 4.0]],
+        "stage": [0, 0],
+        "progress": [0.0, 0.5],
+        "list": [one],
+        "ordnance": [
+            [{"pos": [5.0, 6.0, 7.0]}],  # legacy entry without kind defaults to frag
+            [{"kind": "gl_40mm_smoke", "pos": [8.0, 9.0, 10.0], "owner": 0}],
+        ],
+        "pickup_order": [None, {"status": "active", "item_kind": "grenade", "ordnance_kind": "c4", "pos": [1, 2, 3]}],
+    }
+    found = player._players([block], 0, 2)
+    assert found is not None
+    assert found["ordnance"][0][0]["kind"] == "frag"
+    assert found["ordnance"][1][0]["kind"] == "gl_40mm_smoke"
+    assert found["list"][0]["directive_utility_kind"] == [0, 6]
+    assert found["pickup_order"][1]["ordnance_kind"] == "c4"
+
+    # Both 2D and 3D player scripts define distinct styles for all 8 typed utility kinds.
+    for js_name in ("player.js", "map3d.js"):
+        src = (Path(site.__file__).parent / "templates" / "site" / js_name).read_text(encoding="utf-8")
+        for kind in ("frag", "smoke", "flash", "incendiary", "c4", "rocket", "gl_40mm_he", "gl_40mm_smoke"):
+            assert f"{kind}:" in src
