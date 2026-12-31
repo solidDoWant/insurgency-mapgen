@@ -181,7 +181,7 @@ _TOUCHING: Final = 0.01
 # The most touching solids that one ray goes through before it gives up on the point.
 _MOST_TOUCHING: Final = 16
 # Serializes lazy BVH/intersector construction on CollisionMesh without attaching unpicklable locks to instances.
-_GPU_LOCK: Final = threading.Lock()
+_GPU_LOCK: Final = threading.RLock()
 _INSIDE_LOCK: Final = threading.Lock()
 # The faces a ray may leave a solid by, or enter one by: their caster (None for no faces), their places in the mesh,
 # their normals and the part of each normal along the ray.
@@ -606,6 +606,24 @@ def _brush_box(brush: BrushPlanes) -> tuple[NDArray[np.float64], NDArray[np.floa
     count = len(brush.dists)
     if count < 4:
         return None
+    if count == 6:
+        abs_n = np.abs(brush.normals)
+        if int(np.count_nonzero(abs_n > 1e-9)) == 6:
+            axes = np.argmax(abs_n, axis=1)
+            vals = brush.normals[np.arange(6), axes]
+            low = np.full(3, -np.inf, dtype=np.float64)
+            high = np.full(3, np.inf, dtype=np.float64)
+            pos_mask = vals > 0
+            neg_mask = vals < 0
+            if int(pos_mask.sum()) == 3 and int(neg_mask.sum()) == 3:
+                pos_axes = axes[pos_mask]
+                neg_axes = axes[neg_mask]
+                if len(set(pos_axes.tolist())) == 3 and len(set(neg_axes.tolist())) == 3:
+                    high[pos_axes] = brush.dists[pos_mask] / vals[pos_mask]
+                    low[neg_axes] = brush.dists[neg_mask] / vals[neg_mask]
+                    if bool(np.all(low <= high + _PLANE_EPSILON)):
+                        return np.minimum(low, high), np.maximum(low, high)
+                    return None
     triples = np.array(list(itertools.combinations(range(count), 3)), dtype=np.intp)
     matrices = brush.normals[triples]
     solvable = np.abs(np.linalg.det(matrices)) > 1e-9
@@ -1696,19 +1714,69 @@ def _opening_rows(solids: _TwoSolids, part: NDArray[np.int64]) -> _OpeningRows:
     )
 
 
+def _prop_piece_hull(piece: ConvexPiece) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None:
+    """Model-space ``(hull_verts, normals, dists)`` for one convex prop piece, or None if degenerate."""
+    points = piece.points[np.unique(piece.triangles)]
+    try:
+        hull = ConvexHull(points)
+    except QhullError:
+        return None
+    faces = np.unique(hull.equations.round(9), axis=0)
+    return points[hull.vertices], faces[:, :3], -faces[:, 3]
+
+
+def _place_prop_solid(
+    prop: StaticProp,
+    hull_data: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]],
+    piece: ConvexPiece,
+) -> Solid | None:
+    """Transform a cached model-space convex hull to a world-space ``Solid`` without recomputing ``ConvexHull``."""
+    hull_verts, n_local, d_local = hull_data
+    scale = prop.scaling
+    factors = (
+        np.array(tuple(scale), dtype=np.float64) if isinstance(scale, Vec) else np.full(3, scale, dtype=np.float64)
+    )
+    if not bool(np.all(factors > 0.0)):
+        placed = place_prop(prop, piece.points[np.unique(piece.triangles)])
+        try:
+            faces = np.unique(ConvexHull(placed).equations.round(9), axis=0)
+        except QhullError:
+            return None
+        return Solid(faces[:, :3], -faces[:, 3], placed.min(axis=0), placed.max(axis=0))
+    rot = _rotation(Matrix.from_angle(prop.angles))
+    origin = np.array(tuple(prop.origin), dtype=np.float64)
+    placed_verts = (hull_verts * factors) @ rot + origin
+    n_raw = (n_local / factors) @ rot
+    norms = np.linalg.norm(n_raw, axis=1)
+    valid = norms > 1e-12
+    n_world = n_raw[valid] / norms[valid, None]
+    d_world = (d_local[valid] / norms[valid]) + n_world @ origin
+    return Solid(n_world, d_world, placed_verts.min(axis=0), placed_verts.max(axis=0))
+
+
 def map_solids(bsp: BSP, models_root: Path | None) -> tuple[list[Solid], list[Solid]]:
     """The convex solids of a map, as `load_collision_mesh` takes them: the brushes and prop pieces that stop a view,
     and what stops only a mover."""
-    view = [brush_solid(planes) for planes in collision_brushes(bsp)]
+    view: list[Solid | None] = [brush_solid(planes) for planes in collision_brushes(bsp)]
     if models_root is not None or _packs_models(bsp):
-        for shared, triangles in static_prop_pieces(bsp, models_root):
-            # The pieces of a model can share their points, so only those of its own triangles are the piece's.
-            points = shared[np.unique(triangles)]
-            try:
-                faces = np.unique(ConvexHull(points).equations.round(9), axis=0)
-            except QhullError:
-                continue  # a flat piece holds no point
-            view.append(Solid(faces[:, :3], -faces[:, 3], points.min(axis=0), points.max(axis=0)))
+        shapes: dict[
+            tuple[str, bool],
+            list[tuple[ConvexPiece, tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None]],
+        ] = {}
+        sky = sky_areas(bsp)
+        for prop in _solid_props(bsp, sky):
+            key = (prop.model, prop.solidity == SOLID_BBOX)
+            if key not in shapes:
+                pieces = (
+                    _hull_box(bsp, models_root, prop.model) if key[1] else _physics_pieces(bsp, models_root, prop.model)
+                )
+                shapes[key] = [(piece, _prop_piece_hull(piece)) for piece in pieces]
+            for piece, hull_data in shapes[key]:
+                if hull_data is None:
+                    continue
+                solid = _place_prop_solid(prop, hull_data, piece)
+                if solid is not None:
+                    view.append(solid)
     clips = [brush_solid(p) for p in collision_brushes(bsp, BSPContents.PLAYER_CLIP, BLOCKING_CONTENTS)]
     clips += [brush_solid(p) for _, p in labelled_collision_brushes(bsp, floor_only=True)]
     return [s for s in view if s is not None], [s for s in clips if s is not None]
@@ -1766,11 +1834,13 @@ class CollisionMesh:
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
         self._gpu_intersector: Any = None
+        self._ground_gpu_intersector: Any = None
         self._inside_gpu_intersector: dict[bool, Any] = {}
         self._ground_intersector = self._intersector
         self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
         self._inside_bounds_cache: dict[bool, tuple[NDArray[np.float64], NDArray[np.float64]] | None] = {}
         ground_faces = self.faces[~self.no_floor_faces]
+        self._ground_faces = ground_faces
         if (self.clip_faces.any() or self.no_floor_faces.any() or self.see_through_faces.any()) and len(ground_faces):
             ground = trimesh.Trimesh(self.vertices, ground_faces, process=False, validate=False)
             self._ground_intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(ground)
@@ -1961,13 +2031,32 @@ class CollisionMesh:
         if self._ground_intersector is None or len(pts) == 0:
             return result
         down = np.broadcast_to(np.array([0.0, 0.0, -1.0]), pts.shape)
+        if self._use_gpu_ground(len(pts)):
+            face_idx = self._get_ground_gpu_intersector().intersects_first(pts, down)
+            hit = face_idx >= 0
+            if hit.any():
+                tris = self.vertices[self._ground_faces[face_idx[hit]]]
+                v0 = tris[:, 0]
+                normals = np.cross(tris[:, 1] - v0, tris[:, 2] - v0)
+                nz = normals[:, 2]
+                valid = np.abs(nz) > 1e-12
+                hit_rows = np.flatnonzero(hit)[valid]
+                if len(hit_rows):
+                    v0_v = v0[valid]
+                    n_v = normals[valid]
+                    p_v = pts[hit_rows]
+                    result[hit_rows] = (
+                        v0_v[:, 2]
+                        - (n_v[:, 0] * (p_v[:, 0] - v0_v[:, 0]) + n_v[:, 1] * (p_v[:, 1] - v0_v[:, 1])) / nz[valid]
+                    )
+            return result
         _, rays, locations = self._ground_intersector.intersects_id(
             pts, down, multiple_hits=False, return_locations=True
         )
         result[rays] = locations[:, 2]
         return result
 
-    def _use_gpu_rays(self, ray_count: int) -> bool:
+    def _use_gpu_rays(self, ray_count: int, *, cached: bool = False) -> bool:
         """Whether batched JAX BVH raytracing should handle a query of ``ray_count`` rays."""
         if ray_count == 0:
             return False
@@ -1975,16 +2064,24 @@ class CollisionMesh:
         if raw in ("0", "false", "off", "no"):
             return False
         try:
-            from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled  # noqa: PLC0415
+            from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled, gpu_raytrace_mode  # noqa: PLC0415
         except ImportError:
             return False
+        if cached and gpu_raytrace_mode() == "auto" and ray_count >= 1024:
+            return gpu_raytrace_enabled(ray_count=None)
         return gpu_raytrace_enabled(ray_count=ray_count)
 
     def _use_gpu_sight(self, ray_count: int) -> bool:
         """Whether batched JAX BVH raytracing should handle a sight query of ``ray_count`` rays."""
         if len(self._sight_faces) == 0:
             return False
-        return self._use_gpu_rays(ray_count)
+        return self._use_gpu_rays(ray_count, cached=self._gpu_intersector is not None)
+
+    def _use_gpu_ground(self, ray_count: int) -> bool:
+        """Whether batched JAX BVH raytracing should handle a ground/walkable query of ``ray_count`` rays."""
+        if len(self._ground_faces) == 0:
+            return False
+        return self._use_gpu_rays(ray_count, cached=self._ground_gpu_intersector is not None)
 
     def _get_gpu_intersector(self) -> Any:
         """Lazily build and cache the device-resident BVH intersector for sight faces."""
@@ -1994,6 +2091,17 @@ class CollisionMesh:
 
                 self._gpu_intersector = JaxRayIntersector(self.vertices, self._sight_faces)
             return self._gpu_intersector
+
+    def _get_ground_gpu_intersector(self) -> Any:
+        """Lazily build and cache the device-resident BVH intersector for ground/walkable faces."""
+        if len(self._ground_faces) == len(self._sight_faces) and self._ground_intersector is self._intersector:
+            return self._get_gpu_intersector()
+        with _GPU_LOCK:
+            if self._ground_gpu_intersector is None:
+                from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+
+                self._ground_gpu_intersector = JaxRayIntersector(self.vertices, self._ground_faces)
+            return self._ground_gpu_intersector
 
     def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each is `visible`."""
@@ -2068,7 +2176,11 @@ class CollisionMesh:
 
     def walkable_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3)), whether each is `walkable`."""
-        return self._clear_many(segments, self._ground_intersector)
+        pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
+        if self._use_gpu_ground(len(pairs)):
+            result: NDArray[np.bool_] = self._get_ground_gpu_intersector().visible_many(pairs)
+            return result
+        return self._clear_many(pairs, self._ground_intersector)
 
     def _clear_many(self, segments: ArrayLike, intersector: Any) -> NDArray[np.bool_]:
         pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)

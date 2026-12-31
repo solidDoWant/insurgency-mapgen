@@ -1217,7 +1217,7 @@ def _shared_out(work: Callable[[Any, Any], Any], parts: Sequence[Any], given: tu
     from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
 
     if map_workers() <= 1:
-        n_workers = min(hullfield._raster_workers(), 4, len(parts))
+        n_workers = min(hullfield._raster_workers(), len(parts))
         if n_workers > 1:
             with ThreadPoolExecutor(max_workers=n_workers) as pool:
                 return list(pool.map(lambda part: work(given, part), parts))
@@ -1363,6 +1363,17 @@ def _fields_about(
     return _fields_for_requests(triangles, requests)
 
 
+def _grids_about(
+    triangles: hullfield.MeshTriangles, points: npt.NDArray[np.float64], shift: tuple[float, float]
+) -> list[tuple[Any, Any, npt.NDArray[np.float32]]]:
+    """Device-resident `(floors, free, origin)` grids around each row of `points` shifted by `shift`."""
+    low, high = points.min(axis=1), points.max(axis=1)
+    around = np.concatenate([low[:, :2] - hullfield.PAD, high[:, :2] + hullfield.PAD], axis=1) + np.tile(shift, 2)
+    spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
+    requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
+    return _grids_for_requests(triangles, requests)
+
+
 def _walked_exactly(
     triangles: hullfield.MeshTriangles, areas: Mapping[int, SimArea], blocked: Sequence[tuple[int, int]]
 ) -> frozenset[tuple[int, int]]:
@@ -1401,18 +1412,31 @@ def _part_walked_exactly(
         if len(left) == 0:
             break
         ends = np.concatenate([starts[left], centers[left, 1:]], axis=1).astype(np.float64)
-        fields = _fields_about(triangles, ends, shift)
-        grids = [(field.floors, field.free, field.origin) for field in fields]
+        grids = _grids_about(triangles, ends, shift)
         links = [(areas[blocked[int(k)][0]], areas[blocked[int(k)][1]]) for k in left]
         good[left] = _arrive_jobs(grids, links)
-    return frozenset(
-        (a, b)
-        for (a, b), moved in zip(blocked, good, strict=True)
-        if moved
-        and boxwalk.box_walks(
-            triangles.tri, np.asarray(areas[a].corners, np.float64), np.asarray(areas[b].corners, np.float64)
+    survivors = [(a, b) for (a, b), moved in zip(blocked, good, strict=True) if moved]
+    if not survivors:
+        return frozenset()
+    bounds = (triangles.lo, triangles.hi)
+
+    def _check_box(pair: tuple[int, int]) -> bool:
+        a, b = pair
+        return boxwalk.box_walks(
+            triangles.tri,
+            np.asarray(areas[a].corners, np.float64),
+            np.asarray(areas[b].corners, np.float64),
+            tri_bounds=bounds,
         )
-    )
+
+    from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
+
+    n_workers = min(hullfield._raster_workers(), len(survivors)) if map_workers() <= 1 else 1
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            passed = list(pool.map(_check_box, survivors))
+        return frozenset(pair for pair, ok in zip(survivors, passed, strict=True) if ok)
+    return frozenset(pair for pair in survivors if _check_box(pair))
 
 
 def _stored_links(

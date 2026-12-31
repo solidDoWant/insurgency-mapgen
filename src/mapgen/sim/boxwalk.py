@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import math
+from dataclasses import dataclass
 from typing import Final
 
 import numpy as np
@@ -25,42 +26,98 @@ _SKIN: Final = 0.03
 _NEAR: Final = 8.0
 # How far (units) outside the two areas a way may lead.
 _DETOUR: Final = 48.0
+_HALF: Final = HULL_HALF_WIDTH - _SKIN
+_CORNERS: Final = _HALF * np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]], dtype=np.float64)
+
+
+@dataclass(frozen=True)
+class _LocalTriangles:
+    """Per-triangle XY bounds, edge vectors, and normals precomputed once per `box_walks` call."""
+
+    tri: npt.NDArray[np.float64]
+    min_x: npt.NDArray[np.float64]
+    max_x: npt.NDArray[np.float64]
+    min_y: npt.NDArray[np.float64]
+    max_y: npt.NDArray[np.float64]
+    side: npt.NDArray[np.float64]
+    normal: npt.NDArray[np.float64]
+    upright: npt.NDArray[np.bool_]
+    safe_nz: npt.NDArray[np.float64]
+
+
+def _prepare_local(tri: npt.NDArray[np.float64]) -> _LocalTriangles:
+    if len(tri) == 0:
+        empty_f = np.zeros(0, dtype=np.float64)
+        return _LocalTriangles(
+            tri=tri,
+            min_x=empty_f,
+            max_x=empty_f,
+            min_y=empty_f,
+            max_y=empty_f,
+            side=np.zeros((0, 3, 3), dtype=np.float64),
+            normal=np.zeros((0, 3), dtype=np.float64),
+            upright=np.zeros(0, dtype=np.bool_),
+            safe_nz=empty_f,
+        )
+    min_xy = tri[:, :, :2].min(axis=1)
+    max_xy = tri[:, :, :2].max(axis=1)
+    side = np.roll(tri, -1, axis=1) - tri
+    normal = np.cross(side[:, 0], side[:, 1])
+    upright = np.abs(normal[:, 2]) < 1e-9
+    safe_nz = np.where(upright, 1.0, normal[:, 2])
+    return _LocalTriangles(
+        tri=tri,
+        min_x=min_xy[:, 0],
+        max_x=max_xy[:, 0],
+        min_y=min_xy[:, 1],
+        max_y=max_xy[:, 1],
+        side=side,
+        normal=normal,
+        upright=upright,
+        safe_nz=safe_nz,
+    )
+
+
+def _heights_under_prepared(lt: _LocalTriangles, x: float, y: float) -> npt.NDArray[np.float64]:
+    """The lowest and highest point of each triangle in `lt` inside the box's outline about `(x, y)`."""
+    half = _HALF
+    near = (lt.min_x < x + half) & (lt.max_x > x - half) & (lt.min_y < y + half) & (lt.max_y > y - half)
+    if not near.any():
+        return np.zeros((0, 2))
+    idx = np.flatnonzero(near)
+    local = lt.tri[idx] - np.array([x, y, 0.0])
+    side = lt.side[idx]
+    normal = lt.normal[idx]
+    upright = lt.upright[idx]
+    safe_nz = lt.safe_nz[idx]
+    # The part of a triangle inside a square has its corners at the triangle's corners inside the square, where the
+    # triangle's sides cross the square's, and at the square's corners inside the triangle.
+    inside = (np.abs(local[:, :, :2]) <= half).all(axis=2)
+    heights, valid = [local[:, :, 2]], [inside]
+    for axis in (0, 1):
+        run = side[:, :, axis]
+        level = np.abs(run) < 1e-9
+        safe_run = np.where(level, 1.0, run)
+        for limit in (-half, half):
+            share = (limit - local[:, :, axis]) / safe_run
+            other = local[:, :, 1 - axis] + share * side[:, :, 1 - axis]
+            heights.append(local[:, :, 2] + share * side[:, :, 2])
+            valid.append(~level & (share >= 0.0) & (share <= 1.0) & (np.abs(other) <= half))
+    to_corner = _CORNERS[None, :, None] - local[:, None, :, :2]  # triangle, corner of the square, side
+    turn = side[:, None, :, 0] * to_corner[..., 1] - side[:, None, :, 1] * to_corner[..., 0]
+    within = (turn >= 0.0).all(axis=2) | (turn <= 0.0).all(axis=2)
+    rise = ((_CORNERS[None] - local[:, None, 0, :2]) * normal[:, None, :2]).sum(axis=2)
+    heights.append(local[:, None, 0, 2] - rise / safe_nz[:, None])
+    valid.append(within & ~upright[:, None])
+    z, ok = np.concatenate(heights, axis=1), np.concatenate(valid, axis=1)
+    touched = ok.any(axis=1)
+    return np.stack([np.where(ok, z, np.inf).min(axis=1), np.where(ok, z, -np.inf).max(axis=1)], axis=1)[touched]
 
 
 def _heights_under(tri: npt.NDArray[np.float64], x: float, y: float) -> npt.NDArray[np.float64]:
     """The lowest and highest point of each of `tri` (N x 3 x 3) inside the box's outline about (x, y), as rows; a
     triangle outside the outline has none."""
-    half = HULL_HALF_WIDTH - _SKIN
-    local = tri - np.array([x, y, 0.0])
-    near = ((local[:, :, :2].min(axis=1) < half) & (local[:, :, :2].max(axis=1) > -half)).all(axis=1)
-    local = local[near]
-    if len(local) == 0:
-        return np.zeros((0, 2))
-    # The part of a triangle inside a square has its corners at the triangle's corners inside the square, where the
-    # triangle's sides cross the square's, and at the square's corners inside the triangle.
-    inside = (np.abs(local[:, :, :2]) <= half).all(axis=2)
-    heights, valid = [local[:, :, 2]], [inside]
-    side = np.roll(local, -1, axis=1) - local
-    for axis in (0, 1):
-        for limit in (-half, half):
-            run = side[:, :, axis]
-            level = np.abs(run) < 1e-9
-            share = (limit - local[:, :, axis]) / np.where(level, 1.0, run)
-            other = local[:, :, 1 - axis] + share * side[:, :, 1 - axis]
-            heights.append(local[:, :, 2] + share * side[:, :, 2])
-            valid.append(~level & (share >= 0.0) & (share <= 1.0) & (np.abs(other) <= half))
-    normal = np.cross(side[:, 0], side[:, 1])
-    upright = np.abs(normal[:, 2]) < 1e-9
-    corners = half * np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
-    to_corner = corners[None, :, None] - local[:, None, :, :2]  # triangle, corner of the square, side
-    turn = side[:, None, :, 0] * to_corner[..., 1] - side[:, None, :, 1] * to_corner[..., 0]
-    within = (turn >= 0.0).all(axis=2) | (turn <= 0.0).all(axis=2)
-    rise = ((corners[None] - local[:, None, 0, :2]) * normal[:, None, :2]).sum(axis=2)
-    heights.append(local[:, None, 0, 2] - rise / np.where(upright, 1.0, normal[:, 2])[:, None])
-    valid.append(within & ~upright[:, None])
-    z, ok = np.concatenate(heights, axis=1), np.concatenate(valid, axis=1)
-    touched = ok.any(axis=1)
-    return np.stack([np.where(ok, z, np.inf).min(axis=1), np.where(ok, z, -np.inf).max(axis=1)], axis=1)[touched]
+    return _heights_under_prepared(_prepare_local(tri), x, y)
 
 
 def _stand(spans: npt.NDArray[np.float64], feet: float) -> float | None:
@@ -81,6 +138,29 @@ def _stand(spans: npt.NDArray[np.float64], feet: float) -> float | None:
     return float(under.max()) if len(under) else None
 
 
+def _filter_triangles(
+    tri: npt.NDArray[np.float64],
+    lo_bound: npt.NDArray[np.float64],
+    hi_bound: npt.NDArray[np.float64],
+    tri_bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None,
+) -> npt.NDArray[np.float64]:
+    """Triangles of `tri` overlapping `[lo_bound, hi_bound]`, using precomputed `tri_bounds` when provided."""
+    if tri_bounds is None:
+        return tri[((tri.min(axis=1) <= hi_bound) & (tri.max(axis=1) >= lo_bound)).all(axis=1)]
+    t_lo, t_hi = tri_bounds
+    # Two-stage X-first filter avoids touching Y/Z for ~95% of map triangles.
+    x_idx = np.flatnonzero((t_lo[:, 0] <= hi_bound[0]) & (t_hi[:, 0] >= lo_bound[0]))
+    if len(x_idx) == 0:
+        return tri[:0]
+    yz_ok = (
+        (t_lo[x_idx, 1] <= hi_bound[1])
+        & (t_hi[x_idx, 1] >= lo_bound[1])
+        & (t_lo[x_idx, 2] <= hi_bound[2])
+        & (t_hi[x_idx, 2] >= lo_bound[2])
+    )
+    return tri[x_idx[yz_ok]]
+
+
 def box_walks(
     tri: npt.NDArray[np.float64],
     source: npt.NDArray[np.float64],
@@ -88,6 +168,7 @@ def box_walks(
     *,
     most_fall: float = FATAL_DROP,
     most_rise: float = math.inf,
+    tri_bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None = None,
 ) -> bool:
     """Whether a standing player walks from the area with the corners `source` (4 x 3) to the one with the corners
     `target` on the triangles `tri` of the whole map: from the centre of the one to the centre of the other, in moves
@@ -97,13 +178,13 @@ def box_walks(
     both = np.concatenate([source, target])
     low, high = both.min(axis=0) - _DETOUR, both.max(axis=0) + _DETOUR
     pad = np.array([HULL_HALF_WIDTH, HULL_HALF_WIDTH, STANCE_HEIGHTS[0]])
-    tri = tri[((tri.min(axis=1) <= high + pad) & (tri.max(axis=1) >= low - pad)).all(axis=1)]
+    lt = _prepare_local(_filter_triangles(tri, low - pad, high + pad, tri_bounds))
     origin = source.mean(axis=0)
     seen: dict[tuple[int, int], npt.NDArray[np.float64]] = {}
 
     def stand(place: tuple[int, int], feet: float) -> float | None:
         if place not in seen:
-            seen[place] = _heights_under(tri, origin[0] + place[0] * MOVE, origin[1] + place[1] * MOVE)
+            seen[place] = _heights_under_prepared(lt, origin[0] + place[0] * MOVE, origin[1] + place[1] * MOVE)
         return _stand(seen[place], feet)
 
     def places(corners: npt.NDArray[np.float64]) -> dict[tuple[int, int], float]:
