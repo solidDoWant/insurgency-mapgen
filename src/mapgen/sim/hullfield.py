@@ -270,7 +270,12 @@ def device_grids_from_hits(
     """
     if not parts:
         return []
-    if gpu_hullfield_available() and all(p.material is None for p in parts) and any(len(p.rays) for p in parts):
+    has_gpu_batch = parts[0]._gpu_batch is not None
+    if (
+        gpu_hullfield_available()
+        and all(p.material is None for p in parts)
+        and (has_gpu_batch or any(len(p.rays) for p in parts))
+    ):
         return list(fill_fields_batch_gpu_device(parts))
     return [(f.floors, f.free, f.origin) for f in fields_from_hits(parts)]
 

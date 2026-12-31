@@ -752,10 +752,16 @@ def _grids_for_requests(
     """Build `(floors, free, origin)` tuples for each `(box, z_span)`, keeping them device-resident on GPU."""
     if not requests:
         return []
+    use_vram = jax.default_backend() == "gpu" and hullfield.gpu_hullfield_available()
     batch_size = _GPU_FIELD_BATCH if jax.default_backend() == "gpu" else max(1, hullfield._tile_field_workers())
     out: list[tuple[Any, Any, npt.NDArray[np.float32]]] = []
     for start in range(0, len(requests), batch_size):
-        parts = hullfield.field_hits_many(triangles, requests[start : start + batch_size], cell)
+        batch = requests[start : start + batch_size]
+        parts = (
+            hullfield.field_hits_many(triangles, batch, cell, device_resident=True)
+            if use_vram
+            else hullfield.field_hits_many(triangles, batch, cell)
+        )
         out.extend(hullfield.device_grids_from_hits(parts))
         del parts
     if len(requests) > batch_size:

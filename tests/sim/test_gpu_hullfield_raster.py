@@ -643,3 +643,181 @@ def test_device_resident_field_handoff_to_walk_jobs_matches_cpu() -> None:
     gpu_stand = hullroutes._standing_jobs([(g, starts) for g in dev_grids])
     for got, exp in zip(gpu_stand, cpu_stand, strict=True):
         np.testing.assert_array_equal(got, exp)
+
+
+def _sorted_thin_walls(tw: ThinWalls) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    if len(tw.rays) == 0:
+        return tw.rays, tw.other, tw.low, tw.high
+    order = np.lexsort((np.round(tw.high, 4), np.round(tw.low, 4), tw.other, tw.rays))
+    return tw.rays[order], tw.other[order], tw.low[order], tw.high[order]
+
+
+def test_gpu_thin_walls_batch_matches_cpu() -> None:
+    from mapgen.sim._hullfield_gpu_raster import thin_walls_batch_gpu  # noqa: PLC0415
+
+    # Include large world offsets (>8000) to verify double-float precision, x-axis and y-axis thin walls,
+    # a wall straddling a grid point (other == -1), and a box with no walls.
+    bx, by = 8192.0, -7680.0
+    mesh = _box_mesh(
+        [
+            ((bx - 160.0, by - 160.0, -16.0), (bx + 160.0, by + 160.0, 0.0)),  # floor
+            ((bx + 2.0, by - 64.0, 0.0), (bx + 6.0, by + 64.0, 120.0)),  # thin x-wall (4u)
+            ((bx - 64.0, by + 18.0, 24.0), (bx + 64.0, by + 21.0, 96.0)),  # hanging thin y-wall (3u)
+            ((bx + 31.0, by - 32.0, 0.0), (bx + 34.0, by + 32.0, 80.0)),  # straddles x=bx+31.5 (other=-1)
+        ]
+    )
+    tris = hullfield.mesh_triangles(mesh)
+    boxes = [
+        np.array([bx - 80.0, by - 80.0, bx + 80.0, by + 80.0], dtype=np.float64),
+        np.array([bx + 0.0, by - 40.0, bx + 48.0, by + 48.0], dtype=np.float64),
+        np.array([bx + 400.0, by + 400.0, bx + 464.0, by + 464.0], dtype=np.float64),  # empty box
+    ]
+    grids = []
+    cpu_walls = []
+    for box in boxes:
+        corner, nx, ny = hfb._grid(box, hfb.CELL)
+        origin = corner.astype(np.float32)
+        grids.append((origin, nx, ny))
+        cpu_walls.append(hfb._thin_walls(tris, origin, nx, ny, hfb.CELL))
+
+    gpu_walls = thin_walls_batch_gpu(tris, grids, hfb.CELL, interpret=True)
+    assert len(gpu_walls) == len(cpu_walls)
+    assert sum(len(w.rays) for w in cpu_walls) > 0
+    assert len(gpu_walls[2].rays) == 0
+
+    for gpu_w, cpu_w in zip(gpu_walls, cpu_walls, strict=True):
+        gr, go, gl, gh = _sorted_thin_walls(gpu_w)
+        cr, co, cl, ch = _sorted_thin_walls(cpu_w)
+        np.testing.assert_array_equal(gr, cr)
+        np.testing.assert_array_equal(go, co)
+        np.testing.assert_allclose(gl, cl, atol=1e-4, rtol=0.0)
+        np.testing.assert_allclose(gh, ch, atol=1e-4, rtol=0.0)
+
+
+def test_gpu_upright_walls_batch_matches_cpu() -> None:
+    from mapgen.sim._hullfield_gpu_raster import upright_walls_batch_gpu  # noqa: PLC0415
+
+    bx, by = -4096.0, 6144.0
+    # Two overlapping vertical displacement quads (should join via _SAME) + one steep narrow diagonal sheet.
+    verts = np.array(
+        [
+            # Vertical displacement sheet 1 (z=0..64)
+            [bx + 10.0, by + 0.0, 0.0],
+            [bx + 10.0, by + 48.0, 0.0],
+            [bx + 10.0, by + 48.0, 64.0],
+            [bx + 10.0, by + 0.0, 64.0],
+            # Overlapping vertical displacement sheet 2 (z=63.5..128)
+            [bx + 10.0, by + 0.0, 63.5],
+            [bx + 10.0, by + 48.0, 63.5],
+            [bx + 10.0, by + 48.0, 128.0],
+            [bx + 10.0, by + 0.0, 128.0],
+            # Steep narrow sloped sheet (shadow width < CELL=8, nz < 0.7)
+            [bx + 30.0, by + 8.0, 10.0],
+            [bx + 33.0, by + 8.0, 70.0],
+            [bx + 33.0, by + 40.0, 70.0],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array(
+        [
+            [0, 1, 2],
+            [0, 2, 3],
+            [4, 5, 6],
+            [4, 6, 7],
+            [8, 9, 10],
+        ],
+        dtype=np.int64,
+    )
+    mesh = CollisionMesh(verts, faces, sheet_faces=np.ones(len(faces), dtype=np.bool_))
+    tris = hullfield.mesh_triangles(mesh)
+    boxes = [
+        np.array([bx - 16.0, by - 16.0, bx + 64.0, by + 64.0], dtype=np.float64),
+        np.array([bx + 200.0, by + 200.0, bx + 264.0, by + 264.0], dtype=np.float64),  # empty
+    ]
+    cpu_walls = [hfb._upright_walls(tris, b, hfb.CELL) for b in boxes]
+    gpu_walls = upright_walls_batch_gpu(tris, boxes, hfb.CELL, interpret=True)
+
+    assert len(cpu_walls[0].rays) > 0
+    assert len(gpu_walls[1].rays) == 0
+    for gpu_w, cpu_w in zip(gpu_walls, cpu_walls, strict=True):
+        np.testing.assert_array_equal(gpu_w.rays, cpu_w.rays)
+        np.testing.assert_allclose(gpu_w.low, cpu_w.low, atol=1e-4, rtol=0.0)
+        np.testing.assert_allclose(gpu_w.high, cpu_w.high, atol=1e-4, rtol=0.0)
+        np.testing.assert_array_equal(gpu_w.triangle, cpu_w.triangle)
+
+
+def test_gpu_vram_field_hits_many_to_device_grids_matches_cpu() -> None:
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim._hullfield_gpu_raster import (  # noqa: PLC0415
+        build_gpu_field_batch,
+        shell_field_hits_from_gpu_batch,
+    )
+
+    # Combine: 5 stacked walkable floors (triggers > LAYERS overflow patching from VRAM),
+    # thin partition wall (< CELL=8), player-clip solid-from-top box, and upright displacement sheet.
+    base_mesh = _box_mesh(
+        [
+            ((-96.0, -64.0, -16.0), (96.0, 64.0, 0.0)),  # floor 0
+            ((-48.0, -48.0, 48.0), (48.0, 48.0, 56.0)),  # floor 1
+            ((-48.0, -48.0, 104.0), (48.0, 48.0, 112.0)),  # floor 2
+            ((-48.0, -48.0, 160.0), (48.0, 48.0, 168.0)),  # floor 3
+            ((-48.0, -48.0, 216.0), (48.0, 48.0, 224.0)),  # floor 4 (5th layer -> overflow!)
+            ((60.0, -48.0, 0.0), (63.0, 48.0, 120.0)),  # thin wall (3u < CELL=8)
+            ((-96.0, 32.0, -16.0), (-64.0, 64.0, 320.0)),  # tall clip solid rising above z_span
+        ],
+        clip_mask=[False, False, False, False, False, False, True],
+    )
+    # Append an upright displacement sheet wall.
+    sheet_v = np.array(
+        [
+            [-20.0, -64.0, 0.0],
+            [-20.0, -32.0, 0.0],
+            [-20.0, -32.0, 96.0],
+            [-20.0, -64.0, 96.0],
+        ],
+        dtype=np.float64,
+    )
+    n_v = len(base_mesh.vertices)
+    sheet_f = np.array([[n_v, n_v + 1, n_v + 2], [n_v, n_v + 2, n_v + 3]], dtype=np.int64)
+    mesh = CollisionMesh(
+        np.concatenate([base_mesh.vertices, sheet_v], axis=0),
+        np.concatenate([base_mesh.faces, sheet_f], axis=0),
+        clip_faces=np.concatenate([base_mesh.clip_faces, np.zeros(2, dtype=np.bool_)]),
+        sheet_faces=np.concatenate([np.zeros(len(base_mesh.faces), dtype=np.bool_), np.ones(2, dtype=np.bool_)]),
+    )
+    tris = hullfield.mesh_triangles(mesh)
+    requests = [
+        (np.array([-96.0, -64.0, 96.0, 64.0], dtype=np.float64), (-32.0, 260.0)),
+        (np.array([200.0, 200.0, 240.0, 240.0], dtype=np.float64), (-32.0, 260.0)),  # empty air box
+    ]
+
+    # CPU reference.
+    cpu_parts = hullfield.field_hits_many(tris, requests)
+    cpu_fields = [_field_from_hits_one(p) for p in cpu_parts]
+
+    # Full-VRAM pipeline with interpret=True on CPU (zero GPU->CPU hit/thin-wall copies).
+    gpu_batch = build_gpu_field_batch(tris, requests, hfb.CELL, interpret=True)
+    assert gpu_batch is not None
+    assert ("nw", float(hfb.CELL), True) in tris._gpu_cache
+    assert ("upright_faces", True) in tris._gpu_cache
+    assert ("upright_sheets", float(hfb.CELL), True) in tris._gpu_cache
+    cached_nw = tris._gpu_cache[("nw", float(hfb.CELL), True)]
+
+    shells = shell_field_hits_from_gpu_batch(gpu_batch)
+    assert all(len(s.rays) == 0 for s in shells)  # confirms zero CPU hit materialization!
+    gpu_grids = fill_fields_batch_gpu_device(shells, interpret=True)
+
+    # Second call reuses the exact same static mesh cache object.
+    _ = build_gpu_field_batch(tris, requests, hfb.CELL, interpret=True)
+    assert tris._gpu_cache[("nw", float(hfb.CELL), True)] is cached_nw
+
+    for cpu_f, (fl_d, fr_d, orig) in zip(cpu_fields, gpu_grids, strict=True):
+        assert isinstance(fl_d, jax.Array)
+        assert isinstance(fr_d, jax.Array)
+        fl_np, fr_np = np.asarray(fl_d), np.asarray(fr_d)
+        np.testing.assert_array_equal(np.isfinite(fl_np), np.isfinite(cpu_f.floors))
+        np.testing.assert_array_equal(np.isposinf(fl_np), np.isposinf(cpu_f.floors))
+        np.testing.assert_allclose(fl_np, cpu_f.floors, atol=2e-4, rtol=0.0)
+        np.testing.assert_allclose(fr_np, cpu_f.free, atol=2e-4, rtol=0.0)
+        np.testing.assert_array_equal(orig, cpu_f.origin)
