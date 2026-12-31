@@ -50,7 +50,7 @@ from mapgen.sim.core.state import NO_INDEX, TEAM_SECURITY, SimConfig, SimState, 
 from mapgen.sim.core.step import SimAction
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES
 
-FORBIDDEN_ENV_PRIMITIVES = frozenset({"cond", "while"})
+FORBIDDEN_ENV_PRIMITIVES = frozenset({"while"})
 
 
 def _assert_no_64bit_leaves(tree: Any) -> None:

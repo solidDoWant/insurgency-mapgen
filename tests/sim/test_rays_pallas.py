@@ -681,3 +681,128 @@ def test_multifloor_kernel_jaxpr_satisfies_triton_lowering_invariants() -> None:
     assert not has_f64
     assert non_pow2 == []
     assert sorted(seen_prims - supported) == []
+
+
+def test_pallas_alive_mask_skips_dead_agents_and_satisfies_triton_lowering() -> None:
+    cell_size = 8.0
+    sdf_stand, floors, free, origin = _build_multifloor_wall_scene(width=64, height=32, cell_size=cell_size)
+    pos = jnp.asarray(
+        [
+            [[224.0, 80.0, 50.0], [240.0, 184.0, 200.0]],
+            [[240.0, 184.0, 50.0], [100.0, 80.0, 50.0]],
+        ],
+        dtype=jnp.float32,
+    )
+    yaw = jnp.asarray([[0.0, 30.0], [-45.0, 180.0]], dtype=jnp.float32)
+    alive_mask = jnp.asarray([[True, False], [False, True]], dtype=jnp.bool_)
+
+    # Multi-floor fused kernel with alive_mask: live agents match full-ring reference, dead emit zeros.
+    got_mf = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=32,
+        free_grid=free,
+        alive_mask=alive_mask,
+        interpret=True,
+    )
+    ref_mf = cast_ray_ring_pallas(
+        sdf_stand,
+        floors,
+        origin,
+        cell_size,
+        pos,
+        yaw,
+        num_rays=32,
+        free_grid=free,
+        interpret=True,
+    )
+    np.testing.assert_allclose(np.asarray(got_mf[0, 0]), np.asarray(ref_mf[0, 0]), atol=1e-6, rtol=1e-6)
+    np.testing.assert_allclose(np.asarray(got_mf[1, 1]), np.asarray(ref_mf[1, 1]), atol=1e-6, rtol=1e-6)
+    np.testing.assert_array_equal(np.asarray(got_mf[0, 1]), 0.0)
+    np.testing.assert_array_equal(np.asarray(got_mf[1, 0]), 0.0)
+
+    # 2D SDF kernel with alive_mask.
+    sdf_2d, crouch_2d, floor_2d = _build_scene(cell_size=16.0)
+    pos_2d, yaw_2d = _build_agents(2, 2, cell_size=16.0)
+    got_2d = cast_ray_ring_pallas(
+        sdf_2d,
+        floor_2d,
+        origin,
+        16.0,
+        pos_2d,
+        yaw_2d,
+        num_rays=16,
+        sdf_crouch=crouch_2d,
+        alive_mask=alive_mask,
+        interpret=True,
+    )
+    ref_2d = cast_ray_ring_pallas(
+        sdf_2d,
+        floor_2d,
+        origin,
+        16.0,
+        pos_2d,
+        yaw_2d,
+        num_rays=16,
+        sdf_crouch=crouch_2d,
+        interpret=True,
+    )
+    np.testing.assert_allclose(np.asarray(got_2d[0, 0]), np.asarray(ref_2d[0, 0]), atol=1e-6, rtol=1e-6)
+    np.testing.assert_allclose(np.asarray(got_2d[1, 1]), np.asarray(ref_2d[1, 1]), atol=1e-6, rtol=1e-6)
+    np.testing.assert_array_equal(np.asarray(got_2d[0, 1]), 0.0)
+    np.testing.assert_array_equal(np.asarray(got_2d[1, 0]), 0.0)
+
+    # Triton lowering invariants with alive_mask enabled.
+    outer = jax.make_jaxpr(
+        lambda s, fl, fr, o, p, y, al: cast_ray_ring_pallas(
+            s,
+            fl,
+            o,
+            cell_size,
+            p,
+            y,
+            num_rays=32,
+            free_grid=fr,
+            alive_mask=al,
+            interpret=False,
+        )
+    )(sdf_stand, floors, free, origin, pos, yaw, alive_mask)
+    pallas_eqns = [eqn for eqn in outer.jaxpr.eqns if eqn.primitive.name == "pallas_call"]
+    assert len(pallas_eqns) == 1
+    inner = pallas_eqns[0].params["jaxpr"]
+
+    supported = {str(key) for key in triton_lowering.triton_lowering_rules}
+    seen_prims: set[str] = set()
+    non_pow2: list[tuple[int, ...]] = []
+    has_f64 = False
+
+    def walk_alive(jaxpr: Any) -> None:
+        nonlocal has_f64
+        for var in [*jaxpr.invars, *jaxpr.constvars, *(v for e in jaxpr.eqns for v in e.outvars)]:
+            aval = var.aval
+            if getattr(aval, "dtype", None) == jnp.float64:
+                has_f64 = True
+            if hasattr(aval, "shape") and not isinstance(aval, AbstractRef):
+                size = math.prod(aval.shape) if aval.shape else 1
+                if size == 0 or (size & (size - 1)) != 0:
+                    non_pow2.append(tuple(aval.shape))
+        for eqn in jaxpr.eqns:
+            seen_prims.add(eqn.primitive.name)
+            for param in eqn.params.values():
+                if hasattr(param, "jaxpr"):
+                    walk_alive(param.jaxpr)
+                elif hasattr(param, "eqns"):
+                    walk_alive(param)
+                elif isinstance(param, tuple):
+                    for item in param:
+                        if hasattr(item, "jaxpr"):
+                            walk_alive(item.jaxpr)
+
+    walk_alive(inner)
+    assert not has_f64
+    assert non_pow2 == []
+    assert sorted(seen_prims - supported) == []

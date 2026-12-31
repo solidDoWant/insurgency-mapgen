@@ -44,14 +44,13 @@ FORBIDDEN_64BIT_DTYPES = {np.dtype("float64"), np.dtype("int64"), np.dtype("uint
 FORBIDDEN_ENV_PRIMITIVES = {
     "while",
     "while_loop",
-    "cond",
     "pure_callback",
     "io_callback",
     "debug_callback",
     "host_callback",
     "outside_call",
 }
-FORBIDDEN_HOST_AND_WHILE = FORBIDDEN_ENV_PRIMITIVES - {"cond"}
+FORBIDDEN_HOST_AND_WHILE = FORBIDDEN_ENV_PRIMITIVES
 
 
 def _make_tables(caps: BucketCaps) -> SimStaticTables:

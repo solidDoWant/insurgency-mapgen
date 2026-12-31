@@ -812,6 +812,7 @@ def _refresh_ray_rings(
             num_rays,
             sdf_crouch=sdf_crouch,
             free_grid=free_grid,
+            alive_mask=agents.alive & agents.active_mask,
         ).astype(jnp.float32)
 
     offsets = jnp.arange(0, num_rays, stride, dtype=jnp.int32)

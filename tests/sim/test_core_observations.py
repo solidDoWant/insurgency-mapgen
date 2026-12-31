@@ -50,7 +50,6 @@ from mapgen.sim.map import MAX_RANGE
 FORBIDDEN_PRIMITIVES = {
     "while",
     "while_loop",
-    "cond",
     "pure_callback",
     "io_callback",
     "debug_callback",

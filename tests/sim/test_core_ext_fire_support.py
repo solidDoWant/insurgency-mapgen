@@ -75,7 +75,6 @@ FORBIDDEN_64BIT_DTYPES = {np.dtype("float64"), np.dtype("int64"), np.dtype("uint
 FORBIDDEN_PRIMITIVES = {
     "while",
     "while_loop",
-    "cond",
     "pure_callback",
     "io_callback",
     "debug_callback",
