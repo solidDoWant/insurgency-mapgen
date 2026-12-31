@@ -835,11 +835,16 @@ def _record_pickup_metrics(
     prev_ordered: list[float],
     prev_completed: list[float],
     map_idx: int,
+    precomputed_totals: tuple[float, float] | None = None,
 ) -> None:
     """Populate per-iteration and cumulative pickup completion fields in ``row``."""
-    pickup_carry = cast(_PickupMetricsCarry, env_state)
-    map_ordered = float(np.sum(jax.device_get(pickup_carry.ordered)))
-    map_completed = float(np.sum(jax.device_get(pickup_carry.completed)))
+    if precomputed_totals is not None:
+        map_ordered, map_completed = precomputed_totals
+    else:
+        pickup_carry = cast(_PickupMetricsCarry, env_state)
+        ord_host, comp_host = jax.device_get((jnp.sum(pickup_carry.ordered), jnp.sum(pickup_carry.completed)))
+        map_ordered = float(ord_host)
+        map_completed = float(comp_host)
     delta_ord = map_ordered - prev_ordered[map_idx]
     delta_comp = map_completed - prev_completed[map_idx]
     prev_ordered[map_idx] = map_ordered
@@ -865,6 +870,7 @@ class _PfspLeagueState:
     pool: list[tuple[ActorCriticParams, RunningStats] | None]
     prev_wins: list[float]
     prev_eps: list[float]
+    rates_host: list[float] = field(default_factory=list)
     next_write: int = 1
     active_idx: int = 0
     using_learned: bool = False
@@ -883,14 +889,18 @@ class _PfspLeagueState:
             pool=[None],
             prev_wins=[0.0] * num_maps,
             prev_eps=[0.0] * num_maps,
+            rates_host=[0.5] * cfg.pfsp_pool_size,
         )
 
     def inject_opponent(self, aux_key: PRNGKey, train_state: Any) -> Any:
         """Select an opponent via PFSP and inject its snapshot into ``train_state``."""
         prev_idx = self.active_idx
         prev_entry = self._active_entry
-        opp_idx, _ = pfsp_select_opponent(aux_key, self.rates[: len(self.pool)], mode=self.mode)
-        self.active_idx = int(jax.device_get(opp_idx))
+        if len(self.pool) == 1:
+            self.active_idx = 0
+        else:
+            opp_idx, _ = pfsp_select_opponent(aux_key, self.rates[: len(self.pool)], mode=self.mode)
+            self.active_idx = int(jax.device_get(opp_idx))
         entry = self.pool[self.active_idx]
         self._active_entry = entry
         swapped = (self.active_idx != prev_idx) or (entry is not prev_entry)
@@ -915,19 +925,39 @@ class _PfspLeagueState:
             carry=train_state.carry._replace(env_state=_replace_pfsp_carry(train_state.carry.env_state, updated_pfsp))
         )
 
-    def record_and_snapshot(self, row: dict[str, float], train_state: Any, step_idx: int, *, map_idx: int = 0) -> None:
+    def record_and_snapshot(
+        self,
+        row: dict[str, float],
+        train_state: Any,
+        step_idx: int,
+        *,
+        map_idx: int = 0,
+        precomputed_totals: tuple[float, float] | None = None,
+    ) -> None:
         """Update EMA win rate from rollout outcomes, log PFSP fields, and periodically snapshot."""
-        pfsp_after = _unwrap_pfsp_carry(train_state.carry.env_state)
-        total_wins = float(np.sum(jax.device_get(pfsp_after.wins)))
-        total_eps = float(np.sum(jax.device_get(pfsp_after.episodes)))
+        if precomputed_totals is not None:
+            total_wins, total_eps = precomputed_totals
+        else:
+            pfsp_after = _unwrap_pfsp_carry(train_state.carry.env_state)
+            wins_host, eps_host = jax.device_get((jnp.sum(pfsp_after.wins), jnp.sum(pfsp_after.episodes)))
+            total_wins = float(wins_host)
+            total_eps = float(eps_host)
         delta_wins = total_wins - self.prev_wins[map_idx]
         delta_eps = total_eps - self.prev_eps[map_idx]
         self.prev_wins[map_idx] = total_wins
         self.prev_eps[map_idx] = total_eps
-        self.rates = update_pfsp_win_rate(self.rates, self.active_idx, delta_wins, delta_eps)
+        if not self.rates_host:
+            self.rates_host = [float(x) for x in np.asarray(jax.device_get(self.rates)).tolist()]
+        if delta_eps > 0.0:
+            observed = float(np.clip(delta_wins / delta_eps, 0.0, 1.0))
+            updated = (1.0 - DEFAULT_PFSP_EMA_ALPHA) * self.rates_host[self.active_idx] + (
+                DEFAULT_PFSP_EMA_ALPHA * observed
+            )
+            self.rates_host[self.active_idx] = updated
+            self.rates = self.rates.at[self.active_idx].set(jnp.float32(updated))
         row["pfsp_opponent_idx"] = float(self.active_idx)
         row["pfsp_pool_size"] = float(len(self.pool))
-        row["pfsp_opponent_win_rate"] = float(jax.device_get(self.rates[self.active_idx]))
+        row["pfsp_opponent_win_rate"] = float(self.rates_host[self.active_idx])
         row["pfsp_episodes"] = float(delta_eps)
         row["pfsp_use_learned"] = float(self.using_learned)
         if self.pool_size > 1 and step_idx % self.snapshot_every == 0:

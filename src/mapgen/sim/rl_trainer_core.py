@@ -1517,6 +1517,7 @@ def make_train_step_with_dynamic_hparams[StateT, EnvParamsT](
     her_goal_tolerance: float = 1e-3,
     her_achieved_goal_key: str | None = None,
     her_desired_goal_key: str | None = None,
+    categorical_mask_fn: Callable[[StateT], jax.Array] | None = None,
 ) -> Callable[[PRNGKey, TrainState, EnvParamsT, DynamicPPOHyperParams], tuple[TrainState, dict[str, jax.Array]]]:
     """Build a donated ``jax.jit`` rollout+update step accepting dynamic ``env_params`` and ``dyn_hparams``."""
     body = _build_train_step_body(
@@ -1531,6 +1532,7 @@ def make_train_step_with_dynamic_hparams[StateT, EnvParamsT](
         her_goal_tolerance=her_goal_tolerance,
         her_achieved_goal_key=her_achieved_goal_key,
         her_desired_goal_key=her_desired_goal_key,
+        categorical_mask_fn=categorical_mask_fn,
     )
 
     def _step(
