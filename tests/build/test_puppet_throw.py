@@ -348,6 +348,37 @@ def test_a_throw_and_its_state_survive_the_wire() -> None:
         read_request(write_request(replace(step, throw_states=(None, "gone"))), lambda _: 0)
 
 
+def test_a_held_underhand_order_and_the_time_held_survive_the_wire() -> None:
+    plain = view_throw("frag", (30.0, -12.5, 0.0))
+    # An order that says nothing of a hold reads as before.
+    assert not {"hold", "underhand"} & plain.to_dict().keys()
+    for hold, underhand in ((None, False), (True, True), (False, False)):
+        command = WireCommand(7, "stop", "stand", None, False, throw=replace(plain, hold=hold, underhand=underhand))
+        assert read_response(write_response([command])) == [command]
+    seen = Observation(time=1.0, player=7, position=HERE, nav_area=0, view=(0.0, 0.0), health=100)
+    step = PuppetStep(ATTACK, 1.0, (seen, replace(seen, player=8)), throw_states=(None, ARMED), throw_held=(None, 0.4))
+    assert read_request(write_request(step), lambda _: 0) == step
+
+
+def test_the_plugin_holds_a_grenade_until_no_answer_says_so_and_picks_the_button_at_the_start() -> None:
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    read = source[source.index("bool ReadThrow(") : source.index("bool ThrowClear(")]
+    # A command without a throw ends the hold, and one that says it lasts as long as a late answer is borne.
+    assert read.index("g_throwHoldUntil[client] = 0.0;") < read.index('command.Get("throw")')
+    assert "g_throwHoldUntil[client] = hold ? GetGameTime() + STALE_SECONDS : 0.0;" in read
+    # A launcher and a charge know neither, a release starts no throw, and the button is set once, with the throw.
+    assert "bool grenade = kind >= 0 && kind < THROW_CHARGE;" in read
+    start = read[read.index("if (g_throwState[client] == THROW_NONE)") :]
+    assert start.index("if (saysHold && !hold)") < start.index("ThrowFind(client, kind")
+    assert source.count("g_throwUnder[client] = under;") == 1
+    step = source[source.index("bool ThrowStep(") :]
+    assert "ThrowHolds(client) || now - g_throwSince[client] < g_throwCook[client]" in step
+    assert "return g_throwUnder[client] ? INS_BIPOD : INS_ATTACK1;" in source
+    # The model keeps its view while it holds.
+    aims = source[source.index("bool ThrowAims(") : source.index("float ThrowLeft(")]
+    assert "g_throwPin[client] && !ThrowHolds(client)" in aims
+
+
 class _Tosses:
     """A model whose every puppet orders a frag along `view`."""
 
@@ -570,13 +601,14 @@ def test_a_puppet_of_a_model_walks_during_its_throw_and_lets_go_on_the_line() ->
     # The model has the view until shortly before the release, and the button comes up only on the line.
     aims = source[source.index("bool ThrowAims(") : source.index("float ThrowLeft(")]
     assert "(!g_throwFree[client] || g_throwState[client] == THROW_LET_GO" in aims
-    assert "(g_throwPin[client] && GetGameTime() - g_throwSince[client] >= THROW_AIM_SECONDS)" in aims
+    held = "g_throwPin[client] && !ThrowHolds(client) && GetGameTime() - g_throwSince[client] >= THROW_AIM_SECONDS"
+    assert f"({held})" in aims
     assert "<= THROW_AIM_DEGREES && ThrowAims(client);" in step
     # The turn starts before the button may come up without a later release.
     aim = re.search(r"#define THROW_AIM_SECONDS ([\d.]+)", source)
     assert aim is not None
     assert float(aim[1]) < measurements()["weapon_f1"]["release"][0] - 0.13
-    assert "if (!onLine || now - g_throwSince[client] < g_throwCook[client])" in step
+    assert "if (!onLine || ThrowHolds(client) || now - g_throwSince[client] < g_throwCook[client])" in step
     # A charge has no pin, so its view turns this long after the press, well before it leaves the hand.
     assert "(charge && GetGameTime() - g_throwSince[client] >= THROW_CHARGE_AIM_SECONDS)" in aims
     charge = re.search(r"#define THROW_CHARGE_AIM_SECONDS ([\d.]+)", source)
