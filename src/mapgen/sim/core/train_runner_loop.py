@@ -16,7 +16,7 @@ import shutil
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -48,7 +48,9 @@ from mapgen.sim.core.train_runner_config import (
 from mapgen.sim.core.train_runner_pfsp import (
     _build_pfsp_env,
     _PfspLeagueState,
+    _PickupMetricsCarry,
     _record_pickup_metrics,
+    _unwrap_pfsp_carry,
     _wrap_pickup_metrics,
 )
 from mapgen.sim.env_contract import ArraySpec, PRNGKey, ResetFn, RolloutCarry, StepFn
@@ -536,6 +538,97 @@ def _maybe_revive_dormant_neurons(
     return train_state
 
 
+class _PendingStepMetrics(NamedTuple):
+    """Deferred device metrics for 1-step host-readback pipelining without GPU bubbles."""
+
+    step_idx: int
+    map_idx: int
+    raw_metrics: dict[str, jax.Array]
+    pickup_totals: tuple[jax.Array, jax.Array] | None
+    pfsp_totals: tuple[jax.Array, jax.Array] | None
+    revival_stats: dict[str, float] | None
+
+
+def _collect_step_scalar_totals(
+    env_state: Any,
+    *,
+    track_pickups: bool,
+    has_league: bool,
+) -> tuple[tuple[jax.Array, jax.Array] | None, tuple[jax.Array, jax.Array] | None]:
+    """Compute non-donated device scalar reductions for pickup/PFSP counters before the next step."""
+    pickup_totals: tuple[jax.Array, jax.Array] | None = None
+    if track_pickups:
+        pickup_carry = cast(_PickupMetricsCarry, env_state)
+        pickup_totals = (jnp.sum(pickup_carry.ordered), jnp.sum(pickup_carry.completed))
+    pfsp_totals: tuple[jax.Array, jax.Array] | None = None
+    if has_league:
+        pfsp_after = _unwrap_pfsp_carry(env_state)
+        pfsp_totals = (jnp.sum(pfsp_after.wins), jnp.sum(pfsp_after.episodes))
+    return pickup_totals, pfsp_totals
+
+
+def _flush_pending_step_metrics(
+    item: _PendingStepMetrics,
+    *,
+    train_state: Any,
+    num_maps: int,
+    track_pickups: bool,
+    prev_ordered: list[float],
+    prev_completed: list[float],
+    league: _PfspLeagueState | None,
+    heartbeat: Heartbeat | None,
+    run_dir: Path,
+    level: CoreLevel,
+    metrics_file: Any,
+) -> dict[str, float]:
+    """Transfer one step's batched metrics to host in a single ``jax.device_get`` and log them."""
+    host_metrics, host_pickups, host_pfsp = jax.device_get((item.raw_metrics, item.pickup_totals, item.pfsp_totals))
+    row: dict[str, float] = {k: float(v) for k, v in host_metrics.items()}
+    row["step"] = float(item.step_idx)
+    if num_maps > 1:
+        row["map_idx"] = float(item.map_idx)
+    if track_pickups and host_pickups is not None:
+        _record_pickup_metrics(
+            row,
+            None,
+            prev_ordered=prev_ordered,
+            prev_completed=prev_completed,
+            map_idx=item.map_idx,
+            precomputed_totals=(float(host_pickups[0]), float(host_pickups[1])),
+        )
+    if league is not None and host_pfsp is not None:
+        league.record_and_snapshot(
+            row,
+            train_state,
+            item.step_idx,
+            map_idx=item.map_idx,
+            precomputed_totals=(float(host_pfsp[0]), float(host_pfsp[1])),
+        )
+    if item.revival_stats is not None:
+        row.update(item.revival_stats)
+    if heartbeat is not None:
+        heartbeat.update(phase="training", step=item.step_idx)
+    _write_stages_status(run_dir, level, "training", item.step_idx)
+    metrics_file.write(json.dumps(row, sort_keys=True) + "\n")
+    return row
+
+
+def _dispatch_train_step(
+    train_step: Any,
+    step_key: PRNGKey,
+    train_state: Any,
+    active_env_params: Any,
+    *,
+    dyn_ppo_hparams: Any | None,
+    step_idx: int,
+) -> tuple[Any, dict[str, jax.Array]]:
+    """Invoke a compiled PPO step with optional static or per-step dynamic hyperparameters."""
+    if dyn_ppo_hparams is None:
+        return cast(tuple[Any, dict[str, jax.Array]], train_step(step_key, train_state, active_env_params))
+    step_hparams = dyn_ppo_hparams(step_idx) if callable(dyn_ppo_hparams) else dyn_ppo_hparams
+    return cast(tuple[Any, dict[str, jax.Array]], train_step(step_key, train_state, active_env_params, step_hparams))
+
+
 def _run_training_loop(
     train_state: Any,
     train_steps: Sequence[Any],
@@ -558,7 +651,11 @@ def _run_training_loop(
     env_params_list: Sequence[Any] | None = None,
     dyn_ppo_hparams: Any | None = None,
 ) -> tuple[Any, PRNGKey, dict[str, float]]:
-    """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints."""
+    """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints.
+
+    Overlaps host metric readback, JSONL logging, and status updates for step ``t - 1`` with
+    asynchronous GPU execution of step ``t`` via a single batched ``jax.device_get`` per step.
+    """
     run_dir = metrics_path.parent
     num_maps = len(train_steps)
     league = _PfspLeagueState.create(cfg, num_maps=num_maps) if cfg.use_pfsp else None
@@ -569,8 +666,25 @@ def _run_training_loop(
     prev_map_idx: int | None = None
     default_dev = jax.devices()[0]
     active_env_params: Any = None
+    pending: _PendingStepMetrics | None = None
 
     with metrics_path.open(metrics_mode, encoding="utf-8") as mf:
+
+        def _flush(item: _PendingStepMetrics) -> dict[str, float]:
+            return _flush_pending_step_metrics(
+                item,
+                train_state=train_state,
+                num_maps=num_maps,
+                track_pickups=track_pickups,
+                prev_ordered=prev_ordered,
+                prev_completed=prev_completed,
+                league=league,
+                heartbeat=heartbeat,
+                run_dir=run_dir,
+                level=level,
+                metrics_file=mf,
+            )
+
         for step_idx in range(start_step + 1, end_step + 1):
             loop_key, step_key, aux_key = jax.random.split(loop_key, 3)
             map_idx = _select_map_idx(step_idx, num_maps, cfg.map_rotate_every)
@@ -588,54 +702,65 @@ def _run_training_loop(
             if map_carries is not None:
                 train_state = train_state._replace(carry=map_carries[map_idx])
             if league is not None:
+                if pending is not None:
+                    final_metrics, pending = _flush(pending), None
                 train_state = league.inject_opponent(aux_key, train_state)
-            if dyn_ppo_hparams is not None:
-                train_state, raw_metrics = train_steps[map_idx](
-                    step_key, train_state, active_env_params, dyn_ppo_hparams
-                )
-            else:
-                train_state, raw_metrics = train_steps[map_idx](step_key, train_state, active_env_params)
+            train_state, raw_metrics = _dispatch_train_step(
+                train_steps[map_idx],
+                step_key,
+                train_state,
+                active_env_params,
+                dyn_ppo_hparams=dyn_ppo_hparams,
+                step_idx=step_idx,
+            )
             if map_carries is not None:
                 map_carries[map_idx] = train_state.carry
-            row: dict[str, float] = {k: float(v) for k, v in jax.device_get(raw_metrics).items()}
-            row["step"] = float(step_idx)
-            if num_maps > 1:
-                row["map_idx"] = float(map_idx)
-            if track_pickups:
-                _record_pickup_metrics(
-                    row,
-                    train_state.carry.env_state,
-                    prev_ordered=prev_ordered,
-                    prev_completed=prev_completed,
-                    map_idx=map_idx,
-                )
-            if league is not None:
-                league.record_and_snapshot(row, train_state, step_idx, map_idx=map_idx)
+
+            pickup_totals, pfsp_totals = _collect_step_scalar_totals(
+                train_state.carry.env_state,
+                track_pickups=track_pickups,
+                has_league=league is not None,
+            )
+            if pending is not None:
+                final_metrics, pending = _flush(pending), None
+
+            revival_row: dict[str, float] = {}
             train_state = _maybe_revive_dormant_neurons(
                 train_state,
-                row,
+                revival_row,
                 level=level,
                 cfg=cfg,
                 step_idx=step_idx,
             )
-            if cfg.checkpoint_every > 0 and step_idx % cfg.checkpoint_every == 0:
-                _save_core_and_joint_lower_checkpoint(
-                    checkpoints_dir / f"step_{step_idx:06d}",
-                    train_state,
-                    lower_policy,
-                    level=level,
-                    obs_dim=obs_width,
-                    action_dim=act_width,
-                    config=cfg,
-                    step=step_idx,
-                    prng_key=loop_key,
-                    extra_meta=ckpt_extra_meta,
-                )
-            if heartbeat is not None:
-                heartbeat.update(phase="training", step=step_idx)
-            _write_stages_status(run_dir, level, "training", step_idx)
-            final_metrics = row
-            mf.write(json.dumps(row, sort_keys=True) + "\n")
+            cur_pending = _PendingStepMetrics(
+                step_idx=step_idx,
+                map_idx=map_idx,
+                raw_metrics=raw_metrics,
+                pickup_totals=pickup_totals,
+                pfsp_totals=pfsp_totals,
+                revival_stats=revival_row or None,
+            )
+            is_ckpt_step = cfg.checkpoint_every > 0 and step_idx % cfg.checkpoint_every == 0
+            if league is not None or is_ckpt_step:
+                final_metrics = _flush(cur_pending)
+                if is_ckpt_step:
+                    _save_core_and_joint_lower_checkpoint(
+                        checkpoints_dir / f"step_{step_idx:06d}",
+                        train_state,
+                        lower_policy,
+                        level=level,
+                        obs_dim=obs_width,
+                        action_dim=act_width,
+                        config=cfg,
+                        step=step_idx,
+                        prng_key=loop_key,
+                        extra_meta=ckpt_extra_meta,
+                    )
+            else:
+                pending = cur_pending
+
+        if pending is not None:
+            final_metrics = _flush(pending)
     return train_state, loop_key, final_metrics
 
 
