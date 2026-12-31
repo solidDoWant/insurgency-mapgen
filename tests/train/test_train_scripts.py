@@ -1809,3 +1809,101 @@ def test_pfsp_defender_npc_policy_mixes_l1_and_scripted_branchlessly(tmp_path: P
     pool.add_checkpoint(extra)
     assert len(pool) == 2
     assert pool.entries[0] == extra.resolve()
+
+
+def test_lower_checkpoint_motor_gates_in_train_l1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lower-gate check passes when exams.json is absent or healthy, and rejects broken L0 feet."""
+    common = _load_script_module("_common")
+    train_l1 = _load_script_module("train_l1")
+
+    l0_run = tmp_path / "l0_run"
+    snap = l0_run / "checkpoints" / "snap_step_000500"
+    snap.mkdir(parents=True)
+    (snap / "meta.json").write_text(json.dumps({"level": "level0", "step": 500}), encoding="utf-8")
+    best_link = l0_run / "checkpoints" / "best"
+    best_link.symlink_to("snap_step_000500")
+
+    # 1. Absent exams.json passes cleanly (synthetic checkpoints in tests stay untouched).
+    assert common.check_lower_checkpoint_motor_gates(best_link) is None
+
+    # 2. Healthy sibling exams.json passes cleanly.
+    healthy_doc = {
+        "exams": [
+            {
+                "checkpoint": "snap_step_000500",
+                "stage": "level0-8v8",
+                "step": 500,
+                "scores": {
+                    "no_vis_crouch_frac": 0.22,
+                    "no_vis_median_speed_u_s": 135.0,
+                },
+            }
+        ]
+    }
+    (l0_run / "exams.json").write_text(json.dumps(healthy_doc), encoding="utf-8")
+    checked = common.check_lower_checkpoint_motor_gates(best_link)
+    assert checked is not None
+    assert checked["step"] == 500
+
+    # 3. Broken L0 (crouch=0.92, speed=50) is rejected by default in train_l1.run_training.
+    broken_doc = {
+        "exams": [
+            {
+                "checkpoint": "snap_step_000500",
+                "stage": "level0-8v8",
+                "step": 500,
+                "scores": {
+                    "no_vis_crouch_frac": 0.92,
+                    "no_vis_median_speed_u_s": 50.0,
+                },
+            }
+        ]
+    }
+    (l0_run / "exams.json").write_text(json.dumps(broken_doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="failed lower-checkpoint motor gates"):
+        common.check_lower_checkpoint_motor_gates(best_link)
+
+    maps_dir = tmp_path / "maps"
+    maps_dir.mkdir()
+    args_default = train_l1.build_parser().parse_args(
+        [
+            "--l0-checkpoint",
+            str(best_link),
+            "--maps-dir",
+            str(maps_dir),
+            "--out-dir",
+            str(tmp_path / "l1_out"),
+            "--passes",
+            "1",
+            "--iterations-per-pass",
+            "1",
+        ]
+    )
+    assert args_default.check_lower_gates is True
+    with pytest.raises(ValueError, match=r"no_vis_crouch_frac=0\.920 > 0\.60"):
+        train_l1.run_training(args_default)
+
+    # 4. --no-check-lower-gates bypasses the stop-gate cleanly (stops at missing maps instead).
+    args_bypass = train_l1.build_parser().parse_args(
+        [
+            "--l0-checkpoint",
+            str(best_link),
+            "--maps-dir",
+            str(maps_dir),
+            "--out-dir",
+            str(tmp_path / "l1_out_bypass"),
+            "--passes",
+            "1",
+            "--iterations-per-pass",
+            "1",
+            "--no-check-lower-gates",
+        ]
+    )
+    assert args_bypass.check_lower_gates is False
+    monkeypatch.setattr(
+        train_l1,
+        "discover_maps",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("reached_discover_maps")),
+    )
+    with pytest.raises(RuntimeError, match="reached_discover_maps"):
+        train_l1.run_training(args_bypass)

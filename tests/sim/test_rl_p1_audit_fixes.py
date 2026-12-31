@@ -55,7 +55,8 @@ def test_action_init_bias_default_none_and_negative_rare_triggers() -> None:
 
     bias = default_flat_action_init_bias()
     assert len(bias) == FLAT_ACTION_DIM
-    rare_indices = {7, 8, 9, 10, 12, 13, 14}
+    rare_indices = {7, 8, 9, 10, 13, 14}
+    assert bias[12] == pytest.approx(0.0)
     for idx, val in enumerate(bias):
         expected = -1.5 if idx in rare_indices else 0.0
         assert val == pytest.approx(expected)

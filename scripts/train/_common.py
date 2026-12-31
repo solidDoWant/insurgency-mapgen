@@ -34,6 +34,8 @@ BEST_SYMLINK_NAME: Final[str] = "best"
 LATEST_CHECKPOINT_NAME: Final[str] = "latest"
 LOWER_CHECKPOINT_SUBDIR: Final[str] = "lower"
 EXAMS_FILENAME: Final[str] = "exams.json"
+LOWER_GATE_MAX_NO_VIS_CROUCH_FRAC: Final[float] = 0.60
+LOWER_GATE_MIN_NO_VIS_MEDIAN_SPEED_U_S: Final[float] = 75.0
 SUMMARY_FILENAME: Final[str] = "summary.json"
 BASELINE_CACHE_FILENAME: Final[str] = "exam_baselines.json"
 DEFAULT_JAX_CACHE_DIR: Final[Path] = Path.home() / ".cache" / "mapgen-jax"
@@ -419,6 +421,102 @@ def _sync_dashboard_exams(
 
 
 sync_dashboard_exams = _sync_dashboard_exams
+
+
+def _find_checkpoint_exams_file(checkpoint_path: Path) -> Path | None:
+    """Locate the sibling ``exams.json`` for ``checkpoint_path``, or ``None`` if absent."""
+    resolved = checkpoint_path.expanduser().resolve()
+    candidates = [
+        resolved.parent / EXAMS_FILENAME,
+        resolved.parent.parent / EXAMS_FILENAME,
+    ]
+    if resolved.name == LOWER_CHECKPOINT_SUBDIR:
+        candidates.append(resolved.parent.parent.parent / EXAMS_FILENAME)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _select_checkpoint_motor_exam_entry(
+    checkpoint_path: Path,
+    entries: Sequence[Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    """Select the most relevant exam entry carrying motor metrics for ``checkpoint_path``."""
+    motor_entries = [
+        e
+        for e in entries
+        if isinstance(e.get("scores"), Mapping)
+        and ("no_vis_crouch_frac" in e["scores"] or "no_vis_median_speed_u_s" in e["scores"])
+    ]
+    if not motor_entries:
+        return None
+    # Prefer full-length team/directive exams over short 1v1 combat duel exams when both exist.
+    non_combat = [e for e in motor_entries if str(e.get("stage", "")) != "level0-combat"]
+    pool = non_combat if non_combat else motor_entries
+
+    resolved = checkpoint_path.expanduser().resolve()
+    target_name = resolved.parent.name if resolved.name == LOWER_CHECKPOINT_SUBDIR else resolved.name
+    by_name = [e for e in pool if e.get("checkpoint") == target_name]
+    if by_name:
+        return max(by_name, key=lambda e: int(e.get("step", -1)))
+
+    meta_step: int | None = None
+    meta_path = resolved / "meta.json"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict) and isinstance(meta.get("step"), (int, float)):
+                meta_step = int(meta["step"])
+        except (OSError, json.JSONDecodeError):
+            meta_step = None
+    if meta_step is not None:
+        by_step = [e for e in pool if isinstance(e.get("step"), (int, float)) and int(e["step"]) == meta_step]
+        if by_step:
+            return by_step[-1]
+
+    return max(pool, key=lambda e: int(e.get("step", -1)))
+
+
+def check_lower_checkpoint_motor_gates(
+    checkpoint_path: Path,
+    *,
+    label: str = "--l0-checkpoint",
+    max_no_vis_crouch_frac: float = LOWER_GATE_MAX_NO_VIS_CROUCH_FRAC,
+    min_no_vis_median_speed_u_s: float = LOWER_GATE_MIN_NO_VIS_MEDIAN_SPEED_U_S,
+) -> dict[str, Any] | None:
+    """Fail fast when a lower checkpoint's sibling ``exams.json`` missed basic motor gates.
+
+    Returns the inspected exam entry dict when ``exams.json`` is present and passes all gates,
+    or ``None`` when no sibling ``exams.json`` (or no motor-metric entry) exists so synthetic
+    checkpoints in unit tests pass untouched.
+    """
+    exams_path = _find_checkpoint_exams_file(checkpoint_path)
+    if exams_path is None:
+        return None
+    entries = _load_existing_exam_entries(exams_path)
+    entry = _select_checkpoint_motor_exam_entry(checkpoint_path, entries)
+    if entry is None:
+        return None
+
+    scores = entry["scores"]
+    failures: list[str] = []
+    if "no_vis_crouch_frac" in scores:
+        crouch_frac = float(scores["no_vis_crouch_frac"])
+        if math.isfinite(crouch_frac) and crouch_frac > max_no_vis_crouch_frac:
+            failures.append(f"no_vis_crouch_frac={crouch_frac:.3f} > {max_no_vis_crouch_frac:.2f}")
+    if "no_vis_median_speed_u_s" in scores:
+        median_speed = float(scores["no_vis_median_speed_u_s"])
+        if math.isfinite(median_speed) and median_speed < min_no_vis_median_speed_u_s:
+            failures.append(f"no_vis_median_speed_u_s={median_speed:.1f} < {min_no_vis_median_speed_u_s:.1f}")
+    if failures:
+        detail = ", ".join(failures)
+        raise ValueError(
+            f"{label} ({checkpoint_path}) failed lower-checkpoint motor gates in {exams_path} "
+            f"(checkpoint={entry.get('checkpoint')}, stage={entry.get('stage')}, step={entry.get('step')}): "
+            f"{detail}. Fix L0 before training higher levels, or pass --no-check-lower-gates to override."
+        )
+    return dict(entry)
 
 
 def exam_gate_score(entry: Mapping[str, Any]) -> float:

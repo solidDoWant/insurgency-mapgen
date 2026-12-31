@@ -381,6 +381,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.01,
         help="Quadratic hinge penalty coefficient on pre-tanh continuous action means (default: 0.01).",
     )
+    parser.add_argument(
+        "--l0-no-vis-spin-penalty",
+        type=float,
+        default=0.002,
+        help="Out-of-combat quadratic yaw-delta spin penalty weight for L0 (default: 0.002).",
+    )
+    parser.add_argument(
+        "--l0-no-vis-transit-crouch-penalty",
+        type=float,
+        default=0.003,
+        help="Out-of-combat transit (>150u directive) crouch/prone penalty weight for L0 (default: 0.003).",
+    )
     return parser
 
 
@@ -430,6 +442,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
             "reload_log_std": float(args.reload_log_std) if args.reload_log_std is not None else None,
             "action_mean_hinge_coef": float(args.action_mean_hinge_coef),
+            "l0_no_vis_spin_penalty": float(args.l0_no_vis_spin_penalty),
+            "l0_no_vis_transit_crouch_penalty": float(args.l0_no_vis_transit_crouch_penalty),
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),
@@ -542,6 +556,8 @@ def _build_l0_curriculum_session(
                 auto_reset=True,
                 directive_renew_ticks=cfg.directive_renew_ticks,
                 directive_dropout_prob=stage.directive_dropout_prob,
+                no_vis_spin_penalty=cfg.l0_no_vis_spin_penalty,
+                no_vis_transit_crouch_penalty=cfg.l0_no_vis_transit_crouch_penalty,
             )
         if track_pickups:
             rfn_i, sfn_i = _wrap_pickup_metrics(rfn_i, sfn_i, cfg.batch_size)
@@ -851,6 +867,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 obs_min_std=args.obs_min_std,
                 reload_log_std=args.reload_log_std if pass_idx == 0 else None,
                 action_mean_hinge_coef=args.action_mean_hinge_coef,
+                l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
+                l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
             )
             if curriculum_session is None:
                 session_cfg = (
@@ -893,6 +911,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 obs_min_std=args.obs_min_std,
                 reload_log_std=args.reload_log_std if pass_idx == 0 else None,
                 action_mean_hinge_coef=args.action_mean_hinge_coef,
+                l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
+                l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
             )
             result = train_level0_core(fit_specs, out_dir, cfg)
             fixed_directive = bool(args.include_l1_directive)

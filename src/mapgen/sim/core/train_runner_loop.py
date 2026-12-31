@@ -92,6 +92,8 @@ def _build_level_env(
             pickup_reward=cfg.pickup_reward,
             include_l1_directive=cfg.include_l1_directive,
             directive_renew_ticks=cfg.directive_renew_ticks,
+            no_vis_spin_penalty=cfg.l0_no_vis_spin_penalty,
+            no_vis_transit_crouch_penalty=cfg.l0_no_vis_transit_crouch_penalty,
             reward_shaping=shaping,
             randomize_stage=cfg.randomize_stage,
             cache_stage_prob=cfg.cache_stage_prob,

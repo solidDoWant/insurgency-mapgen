@@ -710,6 +710,8 @@ def make_level0_env(
     gear_toggles: bool = False,
     include_l1_directive: bool = False,
     directive_renew_ticks: int = 0,
+    no_vis_spin_penalty: float | None = None,
+    no_vis_transit_crouch_penalty: float | None = None,
     reward_shaping: DenseRewardShaping | None = None,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
@@ -724,6 +726,10 @@ def make_level0_env(
         )
     if include_l1_directive:
         from mapgen.sim.core.hierarchy import wrap_level0_env_with_synthetic_directives  # noqa: PLC0415
+        from mapgen.sim.core.hierarchy_directives import (  # noqa: PLC0415
+            _NO_VIS_SPIN_PENALTY,
+            _NO_VIS_TRANSIT_CROUCH_PENALTY,
+        )
 
         base_spec, base_reset, base_step = _make_flat_env(
             tables,
@@ -754,6 +760,12 @@ def make_level0_env(
             controlled_agent=controlled_agent,
             auto_reset=auto_reset,
             directive_renew_ticks=directive_renew_ticks,
+            no_vis_spin_penalty=_NO_VIS_SPIN_PENALTY if no_vis_spin_penalty is None else no_vis_spin_penalty,
+            no_vis_transit_crouch_penalty=(
+                _NO_VIS_TRANSIT_CROUCH_PENALTY
+                if no_vis_transit_crouch_penalty is None
+                else no_vis_transit_crouch_penalty
+            ),
         )
     return _make_flat_env(
         tables,
@@ -1159,6 +1171,8 @@ def make_level0_env_from_map_spec(
     gear_toggles: bool = False,
     include_l1_directive: bool = False,
     directive_renew_ticks: int = 0,
+    no_vis_spin_penalty: float | None = None,
+    no_vis_transit_crouch_penalty: float | None = None,
     reward_shaping: DenseRewardShaping | None = None,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
@@ -1182,6 +1196,8 @@ def make_level0_env_from_map_spec(
         gear_toggles=gear_toggles,
         include_l1_directive=include_l1_directive,
         directive_renew_ticks=directive_renew_ticks,
+        no_vis_spin_penalty=no_vis_spin_penalty,
+        no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
         reward_shaping=reward_shaping,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,

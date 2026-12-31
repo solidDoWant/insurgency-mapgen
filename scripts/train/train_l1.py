@@ -30,6 +30,7 @@ from _common import (  # noqa: E402
     add_common_cli_args,
     add_pfsp_self_play_cli_args,
     build_core_train_config,
+    check_lower_checkpoint_motor_gates,
     configure_jax_cache,
     counterattack_disable_for_pass,
     discover_maps,
@@ -175,8 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--lower-watch-yaw-reward",
         type=float,
-        default=0.015,
-        help="No-enemy-visible watch_yaw alignment reward weight for L0 during joint training (default: 0.015).",
+        default=0.025,
+        help="No-enemy-visible watch_yaw alignment reward weight for L0 during joint training (default: 0.025).",
     )
     parser.add_argument(
         "--lower-move-speed-reward",
@@ -222,6 +223,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=False,
         help="Use bfloat16 mixed precision for PPO updates (default: False).",
+    )
+    parser.add_argument(
+        "--check-lower-gates",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Fail fast if --l0-checkpoint's sibling exams.json missed motor gates (default: True).",
     )
     add_pfsp_self_play_cli_args(parser)
     return parser
@@ -311,6 +318,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "max_ticks": int(args.exam_max_ticks),
         },
         "resume_from": str(args.resume_from) if args.resume_from is not None else None,
+        "check_lower_gates": bool(args.check_lower_gates),
         "export_replays": bool(args.export_replays),
         "best_checkpoint": str(args.out_dir / "checkpoints" / BEST_SYMLINK_NAME),
     }
@@ -334,6 +342,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     baseline_cache_path = None if resolved_cache is None else resolved_cache / BASELINE_CACHE_FILENAME
 
     l0_ckpt = resolve_checkpoint_path(args.l0_checkpoint, label="--l0-checkpoint")
+    if args.check_lower_gates:
+        check_lower_checkpoint_motor_gates(l0_ckpt, label="--l0-checkpoint")
     fit_paths = discover_maps(args.maps_dir, plan["fit_maps"])
     exam_paths = discover_maps(args.maps_dir, plan["exam_maps"])
 
