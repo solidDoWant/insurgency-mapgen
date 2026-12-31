@@ -103,6 +103,7 @@ from mapgen.sim._hullfield_build import (
     _shadow_width,  # noqa: F401
     _side_widths,  # noqa: F401
     _split_hits,  # noqa: F401
+    _stand_thin_walls,
     _store_kept,  # noqa: F401
     _tile_field_workers,
     _to_the_bottom,  # noqa: F401
@@ -219,6 +220,8 @@ def _field_from_hits_one(p: FieldHits) -> HullField:
         floors[i[closed], j[closed], 0] = np.inf
         if materials is not None and p.full_material is not None:
             materials[i[closed], j[closed], 0] = p.full_material[closed]
+    if p.thin is not None:
+        _stand_thin_walls(floors, free, p.thin, materials)
     return HullField(p.origin, floors, free, materials)
 
 

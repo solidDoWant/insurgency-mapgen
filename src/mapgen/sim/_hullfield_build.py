@@ -449,6 +449,8 @@ class FieldHits:
     # Units between two grid points, and the corners of the areas that a player walks (`CollisionMesh.walked`).
     cell: float = CELL
     walked: npt.NDArray[np.float64] | None = None
+    # The walls that stand between two grid points (`_thin_walls`).
+    thin: ThinWalls | None = None
 
 
 def _ordered(
@@ -1443,6 +1445,161 @@ def _resolve_inside(
     return mesh.solid_faces(pts) if clip else (mesh.inside_solid_faces(pts),)
 
 
+class ThinWalls(NamedTuple):
+    """Each solid stretch shorter than a cell along a row of grid points, which the points can miss: the flat index
+    of the point nearest its middle, that of the other neighbour (-1 past the grid and for a point inside the stretch),
+    and the heights of the stretch."""
+
+    rays: npt.NDArray[np.int64]
+    other: npt.NDArray[np.int64]
+    low: npt.NDArray[np.float64]
+    high: npt.NDArray[np.float64]
+
+
+def _wall_cuts(
+    tri: npt.NDArray[np.float64], normal: npt.NDArray[np.float64], *, axis: int, start: float, cell: float, rows: int
+) -> tuple[npt.NDArray[Any], ...]:
+    """Where the upright faces `tri` cross the grid rows that run along `axis`, the first of them at `start` on the
+    other axis: each crossing's row and face, its place along the row and its lowest and highest height."""
+    across = 1 - axis
+    low, high = tri[:, :, across].min(axis=1), tri[:, :, across].max(axis=1)
+    first = np.clip(np.ceil((low - start) / cell), 0, rows).astype(np.int64)
+    count = np.maximum(np.clip(np.floor((high - start) / cell), -1, rows - 1).astype(np.int64) - first + 1, 0)
+    count[np.abs(normal[:, axis]) <= _EDGE] = 0
+    face = np.repeat(np.arange(len(tri)), count)
+    row = first[face] + np.arange(len(face)) - np.repeat(np.cumsum(count) - count, count)
+    corner = tri[face]
+    off = corner[:, :, across] - (start + row * cell)[:, None]
+    after = [1, 2, 0]
+    crosses = (off > 0) != (off[:, after] > 0)
+    part = off / np.where(crosses, off - off[:, after], 1.0)
+    along = corner[:, :, axis] + part * (corner[:, after, axis] - corner[:, :, axis])
+    z = corner[:, :, 2] + part * (corner[:, after, 2] - corner[:, :, 2])
+    hit = crosses.any(axis=1)
+    crosses, along, z = crosses[hit], along[hit], z[hit]
+    middle = (np.where(crosses, along, np.inf).min(axis=1) + np.where(crosses, along, -np.inf).max(axis=1)) / 2
+    bottom = np.where(crosses, z, np.inf).min(axis=1)
+    return row[hit], face[hit], middle, bottom, np.where(crosses, z, -np.inf).max(axis=1)
+
+
+def _thin_walls(triangles: MeshTriangles, origin: npt.NDArray[np.float32], nx: int, ny: int, cell: float) -> ThinWalls:
+    """The `ThinWalls` of the grid: along each row of grid points, both ways, a face that a line enters a solid by
+    and, less than a cell on, one that it leaves a solid by. Displacements bound no solid."""
+    corner = np.asarray(origin, np.float64)
+    reach = corner + (np.array([nx, ny]) - 1) * cell
+    near = ~triangles.sheet & np.all(triangles.hi[:, :2] >= corner - cell, axis=1)
+    tri = triangles.tri[near & np.all(triangles.lo[:, :2] <= reach + cell, axis=1)]
+    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    upright = np.abs(normal[:, 2]) < WALKABLE_NZ * np.linalg.norm(normal, axis=1)
+    tri, normal = tri[upright], normal[upright]
+    found: list[tuple[npt.NDArray[Any], ...]] = []
+    for axis, points, rows in ((0, nx, ny), (1, ny, nx)):
+        row, face, at, bottom, top = _wall_cuts(tri, normal, axis=axis, start=corner[1 - axis], cell=cell, rows=rows)
+        enters = normal[face, axis] < 0
+        into, out = np.flatnonzero(enters), np.flatnonzero(~enters)
+        # One key for row and place: the rows lie further apart than a row is long.
+        key = row * ((points + 2) * cell) + np.clip(at - corner[axis], -cell, points * cell)
+        out = out[np.argsort(key[out], kind="stable")]
+        begin = np.searchsorted(key[out], key[into] + _EDGE, side="right")
+        count = np.maximum(np.searchsorted(key[out], key[into] + cell, side="left") - begin, 0)
+        one = np.repeat(into, count)
+        two = out[np.repeat(begin, count) + np.arange(len(one)) - np.repeat(np.cumsum(count) - count, count)]
+        low, high = np.maximum(bottom[one], bottom[two]), np.minimum(top[one], top[two])
+        solid = high - low > _EDGE
+        one, two, low, high = one[solid], two[solid], low[solid], high[solid]
+        enter, leave = (at[one] - corner[axis]) / cell, (at[two] - corner[axis]) / cell
+        middle = (enter + leave) / 2
+        gap = np.floor(middle).astype(np.int64)
+        nearer = np.floor(middle + 0.5).astype(np.int64)
+        other = gap + (gap + 1 - nearer)
+        # A point inside the stretch is in the solid, whatever lies next to it.
+        other = np.where((enter <= nearer) & (nearer <= leave), -1, other)
+        # Past the grid there is only the point on the inner side.
+        beyond = (nearer < 0) | (nearer >= points)
+        nearer, other = (
+            np.where(beyond, gap + (gap + 1 - nearer), nearer),
+            np.where(beyond | (other < 0) | (other >= points), -1, other),
+        )
+        kept = (nearer >= 0) & (nearer < points)
+        nearer, other, one, low, high = (a[kept] for a in (nearer, other, one, low, high))
+        flat = (lambda i, j: i * ny + j) if axis == 0 else (lambda i, j: j * ny + i)
+        found.append((flat(nearer, row[one]), np.where(other < 0, -1, flat(other, row[one])), low, high))
+    return ThinWalls(*(np.concatenate([part[k] for part in found]) for k in range(4)))
+
+
+# Stretches of one wall this near (units) above one another are one.
+_EDGE_GAP: Final = 0.01
+
+
+def _stand_thin_walls(
+    floors: npt.NDArray[np.float32],
+    free: npt.NDArray[np.float32],
+    walls: ThinWalls,
+    materials: npt.NDArray[np.uint8] | None = None,
+) -> None:
+    """Take the room of `walls` from their nearer point, so that no hull passes between the two points: a wall that
+    a walk cannot step over raises the floor to its top. One that hangs higher lowers the roof, and its top is one
+    more floor where a slot is left. Where the other point takes no player, the field already stops one."""
+    if not len(walls.rays):
+        return
+    ny = floors.shape[1]
+    i, j = np.divmod(walls.rays, ny)
+    there = np.divmod(np.maximum(walls.other, 0), ny)
+    floor = floors[i, j]
+    other_floor, other_room = floors[there], free[there]
+    with np.errstate(invalid="ignore"):
+        takes = (other_floor[:, None, :] <= floor[:, :, None] + STEP_HEIGHT) & (
+            other_floor[:, None, :] + other_room[:, None, :] >= floor[:, :, None] + STANCE_HEIGHTS[-1]
+        )
+    open_side = (walls.other < 0)[:, None] | takes.any(axis=2)
+    row, layer = np.nonzero(np.isfinite(floor) & open_side & (walls.high[:, None] > floor))
+    if not len(row):
+        return
+    # The stretches of one floor as one: a wall of several faces or brushes, one on another.
+    slot = (i[row] * ny + j[row]) * floors.shape[2] + layer
+    # Two faces of a side meet on one line, at heights that rounding leaves a hair apart.
+    slot, low, high = _merge_spans((slot, walls.low[row], walls.high[row] + _EDGE_GAP))
+    high = high - _EDGE_GAP
+    i, rest = np.divmod(slot, ny * floors.shape[2])
+    j, layer = np.divmod(rest, floors.shape[2])
+    # Highest first: a hanging stretch lowers the roof before a standing one below it raises the floor.
+    tops: list[tuple[int, int, float, float]] = []
+    for k in np.argsort(-low, kind="stable"):
+        at = (i[k], j[k], layer[k])
+        base, roof = float(floors[at]), float(floors[at]) + float(free[at])
+        # One that a walk steps over, or that leaves a standing player under it, changes nothing.
+        if high[k] <= base + STEP_HEIGHT or low[k] >= min(roof, base + STANCE_HEIGHTS[0]):
+            continue
+        if low[k] > base + STEP_HEIGHT:
+            free[at] = low[k] - base
+            if roof - high[k] >= STANCE_HEIGHTS[-1]:
+                tops.append((i[k], j[k], float(high[k]), roof - float(high[k])))
+        elif high[k] < roof:
+            floors[at] = high[k]
+            free[at] = roof - float(floors[at])
+        else:
+            free[at] = 0.0
+    _add_floors(floors, free, tops, materials)
+
+
+def _add_floors(
+    floors: npt.NDArray[np.float32],
+    free: npt.NDArray[np.float32],
+    tops: Sequence[tuple[int, int, float, float]],
+    materials: npt.NDArray[np.uint8] | None,
+) -> None:
+    """Put each floor of `tops` (cell, height, free height) into an empty slot of its cell, lowest floor first."""
+    for i, j, height, room in tops:
+        empty = np.flatnonzero(np.isneginf(floors[i, j]))
+        if not len(empty):
+            continue
+        floors[i, j, empty[0]], free[i, j, empty[0]] = height, room
+        order = np.argsort(np.where(np.isneginf(floors[i, j]), np.inf, floors[i, j]), kind="stable")
+        floors[i, j], free[i, j] = floors[i, j, order], free[i, j, order]
+        if materials is not None:
+            materials[i, j] = materials[i, j, order]
+
+
 def _with_solids(
     hits: FieldHits,
     triangles: MeshTriangles,
@@ -1567,7 +1724,10 @@ def _hits_over_with_inside(
     walked = None if triangles.mesh is None else triangles.mesh.walked
     raw = _hits_over_raw(triangles, tile, z_span)
     return replace(
-        _with_solids(raw, triangles, tile.walls, z_span, tile.cell, inside=inside), cell=tile.cell, walked=walked
+        _with_solids(raw, triangles, tile.walls, z_span, tile.cell, inside=inside),
+        cell=tile.cell,
+        walked=walked,
+        thin=_thin_walls(triangles, tile.origin, tile.nx, tile.ny, tile.cell),
     )
 
 
@@ -1687,6 +1847,7 @@ def field_hits_many(
             _with_solids(hits, triangles, walls, z_span, cell, inside=inside),
             cell=cell,
             walked=walked,
+            thin=_thin_walls(triangles, hits.origin, hits.nx, hits.ny, cell),
         )
         for hits, walls, (_, z_span), inside in zip(ready, walls_list, requests, inside_list, strict=True)
     ]
