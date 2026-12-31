@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim.core.map_bridge_hull import _build_tiled_hull_field
 from mapgen.sim.hullfield import CELL, STANCE_HEIGHTS, HullField, build_field, link_passable
 
 STAND, CROUCH, _ = STANCE_HEIGHTS
@@ -19,10 +20,10 @@ GROUND = (-300.0, -300.0, -20.0, 300.0, 300.0, 0.0)
 _QUADS = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
 
 
-def _field(
+def _mesh(
     *boxes: tuple[float, float, float, float, float, float], turn: float = 0.0, capped: bool = True
-) -> HullField:
-    """The field over the ground and `boxes` (min x, min y, min z, max x, max y, max z), the boxes turned by `turn`
+) -> CollisionMesh:
+    """The mesh of the ground and `boxes` (min x, min y, min z, max x, max y, max z), the boxes turned by `turn`
     degrees about the z axis; without `capped` their tops and bottoms are left out, as the export leaves out the
     sides of a brush that another brush covers."""
     cos, sin = math.cos(math.radians(turn)), math.sin(math.radians(turn))
@@ -35,8 +36,13 @@ def _field(
         vertices.append(corners)
         for a, b, c, d in _QUADS if capped or not k else _QUADS[:4]:
             faces += [[8 * k + a, 8 * k + b, 8 * k + c], [8 * k + a, 8 * k + c, 8 * k + d]]
-    mesh = CollisionMesh(np.concatenate(vertices), np.array(faces, np.int64))
-    return build_field(mesh, BOX, (-100.0, 300.0))
+    return CollisionMesh(np.concatenate(vertices), np.array(faces, np.int64))
+
+
+def _field(
+    *boxes: tuple[float, float, float, float, float, float], turn: float = 0.0, capped: bool = True
+) -> HullField:
+    return build_field(_mesh(*boxes, turn=turn, capped=capped), BOX, (-100.0, 300.0))
 
 
 def _walks(field: HullField, start: tuple[float, float], end: tuple[float, float], height: float = STAND) -> bool:
@@ -95,3 +101,18 @@ def test_the_top_of_a_thin_hanging_wall_still_takes_a_player(offset: float) -> N
     near = np.flatnonzero(np.abs(along - (42.0 + offset)) <= CELL / 2)
     assert np.isclose(field.floors[near, field.floors.shape[1] // 2], 90.0).any()
     assert _walks(field, (0.0, 0.0), (100.0, 0.0), STANCE_HEIGHTS[-1])
+
+
+# Tiles of 8 points meet every 64 units, so each offset puts a wall at another place about a seam.
+@pytest.mark.parametrize("offset", [float(k) for k in range(2 * int(CELL))])
+def test_thin_walls_are_the_same_in_a_field_built_in_tiles(offset: float) -> None:
+    near = -12.0 + offset
+    mesh = _mesh(
+        (near, -150.0, 0.0, near + 3.0, 150.0, 100.0),
+        (-150.0, near + 64.0, 60.0, 150.0, near + 67.0, 90.0),
+        capped=False,
+    )
+    whole = _build_tiled_hull_field(mesh, BOX, (-100.0, 300.0), tile_cells=1000)
+    tiled = _build_tiled_hull_field(mesh, BOX, (-100.0, 300.0), tile_cells=8)
+    np.testing.assert_array_equal(tiled.floors, whole.floors)
+    np.testing.assert_array_equal(tiled.free, whole.free)
