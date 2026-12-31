@@ -91,6 +91,12 @@ from mapgen.sim.core.step import (
     obs_dim,
 )
 from mapgen.sim.map import SimMap, read_sim_map
+from mapgen.sim.rl_bptt_schedule import (
+    StagedBpttStage,  # noqa: F401
+    parse_staged_bptt_chunks,  # noqa: F401
+    resolve_staged_bptt_chunk_len,  # noqa: F401
+    resolve_staged_bptt_schedule_for_passes,  # noqa: F401
+)
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
 from mapgen.sim.rl_norm import ObsMinStd, validate_obs_min_std
 from mapgen.sim.rl_trainer_core import ActionDistMode, TrainerConfig, ValueMode
@@ -253,6 +259,8 @@ class CoreTrainConfig:
     enemy_weapon_unknown_prob: float = 0.08
     action_mean_hinge_coef: float = 0.0
     action_mean_hinge_limit: float = 2.0
+    neuron_revival_every: int = 0
+    neuron_revival_threshold: float = 0.01
 
     def _validate_hierarchy(self) -> None:
         if not (0.0 <= self.partial_control_prob <= 1.0):
@@ -293,10 +301,13 @@ class CoreTrainConfig:
             "aim_obs_noise_scale",
             "action_mean_hinge_coef",
             "action_mean_hinge_limit",
+            "neuron_revival_threshold",
         ):
             val = float(getattr(self, name))
             if not math.isfinite(val) or val < 0.0:
                 raise ValueError(f"{name} must be finite and >= 0.0, got {val}")
+        if self.neuron_revival_every < 0:
+            raise ValueError(f"neuron_revival_every must be >= 0, got {self.neuron_revival_every}")
         if not math.isfinite(self.enemy_weapon_unknown_prob) or not (0.0 <= self.enemy_weapon_unknown_prob <= 1.0):
             raise ValueError(f"enemy_weapon_unknown_prob must be in [0.0, 1.0], got {self.enemy_weapon_unknown_prob}")
         if self.lower_num_minibatches is not None and self.lower_num_minibatches < 1:

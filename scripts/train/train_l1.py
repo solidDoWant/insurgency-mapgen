@@ -52,6 +52,8 @@ from _common import (  # noqa: E402
     write_summary_json,
 )
 
+from mapgen.sim.rl_bptt_schedule import resolve_staged_bptt_schedule_for_passes  # noqa: E402
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for v2 Level-1 training."""
@@ -242,6 +244,10 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"--pfsp-pool-size must be >= 1, got {args.pfsp_pool_size}")
     if int(args.counterattack_after_pass) < 0:
         raise ValueError(f"--counterattack-after-pass must be >= 0, got {args.counterattack_after_pass}")
+    if int(args.neuron_revival_every) < 0:
+        raise ValueError(f"--neuron-revival-every must be >= 0, got {args.neuron_revival_every}")
+    if not math.isfinite(float(args.neuron_revival_threshold)) or float(args.neuron_revival_threshold) < 0.0:
+        raise ValueError(f"--neuron-revival-threshold must be finite and >= 0.0, got {args.neuron_revival_threshold}")
 
     fit_names = parse_csv_names(args.fit_maps, FIT_MAP_NAMES)
     exam_names = parse_csv_names(args.exam_maps, EXAM_8V8_MAP_NAMES)
@@ -255,6 +261,11 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         )
         for idx in range(args.passes)
     ]
+    bptt_chunk_schedule = resolve_staged_bptt_schedule_for_passes(
+        args.staged_bptt_chunks,
+        passes=int(args.passes),
+        horizons=[int(args.horizon)] * int(args.passes),
+    )
     seed_opponents = [str(p) for p in parse_csv_paths(args.opponent_checkpoints)]
     return {
         "level": "level1",
@@ -269,6 +280,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "total_iterations": int(args.passes) * int(args.iterations_per_pass),
         "nav_progress_schedule": per_pass_nav,
         "counterattack_disable_schedule": per_pass_ca_disable,
+        "staged_bptt_chunk_schedule": bptt_chunk_schedule,
         "hyperparams": {
             "batch_size": int(args.batch_size),
             "num_minibatches": int(args.num_minibatches),
@@ -308,6 +320,9 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "include_l2_order": bool(args.include_l2_order),
             "l2_order_dropout_prob": float(args.l2_order_dropout_prob),
             "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
+            "neuron_revival_every": int(args.neuron_revival_every),
+            "neuron_revival_threshold": float(args.neuron_revival_threshold),
+            "staged_bptt_chunks": args.staged_bptt_chunks,
             "map_rotate_every": int(args.map_rotate_every),
             "checkpoint_every": int(args.checkpoint_every),
             "use_bf16": bool(args.use_bf16),
@@ -405,6 +420,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
 
     for pass_idx, nav_scale in enumerate(plan["nav_progress_schedule"]):
+        pass_chunk_len: int | None = plan["staged_bptt_chunk_schedule"][pass_idx]
         pass_ca_disable = bool(plan["counterattack_disable_schedule"][pass_idx])
         pass_fit_specs = with_counterattack_disable(fit_specs, pass_ca_disable)
         pass_exam_specs = with_counterattack_disable(exam_specs, pass_ca_disable)
@@ -424,6 +440,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             learning_rate=args.learning_rate,
             ent_coef=args.ent_coef,
             use_bf16=args.use_bf16,
+            chunk_len=pass_chunk_len,
             num_agents=args.num_agents,
             num_rays=args.num_rays,
             max_ticks=args.max_ticks,
@@ -453,6 +470,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             include_l2_order=args.include_l2_order,
             l2_order_dropout_prob=args.l2_order_dropout_prob,
             obs_min_std=args.obs_min_std,
+            neuron_revival_every=args.neuron_revival_every,
+            neuron_revival_threshold=args.neuron_revival_threshold,
         )
         opp_idx: int | None = None
         opp_ckpt: Path | None = None
