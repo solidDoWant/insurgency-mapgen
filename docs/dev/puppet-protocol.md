@@ -461,11 +461,11 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
     no known end, so the value can be 0 with a lowered gun. The next attack time also covers the pause between two shots
     and a running reload. A switch has two parts. First the old weapon is put away, and the value counts that part only.
     Then the new one is drawn, and the value rises once.
-  - `draw_next` and `draw_first`: there only while the old weapon is put away. `draw_next` is the classname of the held
-    weapon. `draw_first` is `true` if its coming draw is its first. The brain adds the time of that draw, from
+  - `draw_next` and `draw_first`: the plugin sends them only in the first part of a switch. `draw_next` is the classname
+    of the held weapon. `draw_first` is `true` if its coming draw is its first. The brain adds the time of that draw, from
     `weapon_switch.json`, to `fire_left`. An insurgent puppet draws faster. Only a model of input layout 8 or later
     gets this sum.
-  - `drawing`: `true` while the held weapon is drawn.
+  - `drawing`: the draw timer of the held weapon runs.
   - `reload_time`: the seconds since the reload of the held gun began, 0 without a reload. The game keeps no start time, so
     the plugin counts from the first request with the reload. The value can be about one step too small.
   - `crawl_blocks_reload`: the puppet crawls for longer than `sv_crawl_grace_timer`, and its gun cannot reload in a crawl.
@@ -678,8 +678,9 @@ Some differences lie in how the game reports a value that both sides have:
   show it. The bridge does not look at the light.
 - `gun_lowered` is the flag of the game. Core also lowers the gun in the air, on a ladder and in a blocked crawl. So the
   input is 1 there, whatever the game says.
-- From input layout 8 on, the input of the lowered gun is also 1 during a switch (`draw_next` or `drawing`), as in
-  core. The flag of the game says nothing of a switch. An older model reads the values of the game as they are.
+- From input layout 8 on, a switch also sets the input of the lowered gun to 1, as in core. The brain sees the switch in
+  `draw_next` and `drawing`. The flag of the game says nothing of it. An older model reads the values of the game as they
+  are.
 - Smoke hides an enemy by the game's rule for its bots. Two things differ from core: up to 64 units a puppet sees through
   smoke, and the dust of a blast hides an enemy for a short time.
 - A flash hides all enemies from the model at some steps, by core's rule. The longer it still lasts, the more often. The
