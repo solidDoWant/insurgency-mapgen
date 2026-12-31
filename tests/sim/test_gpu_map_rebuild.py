@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import threading
 from collections.abc import Generator
@@ -681,15 +682,87 @@ def test_resolve_map_workers_bounds_and_gpu_default(monkeypatch: pytest.MonkeyPa
     with pytest.raises(regions.RegionError, match="map_workers"):
         regions.resolve_map_workers(4, map_workers=0)
 
-    # Explicit jobs takes precedence over implicit map_workers default.
+    # On GPU, --jobs N runs N concurrent map threads inside ONE shared CUDA/JAX process.
     monkeypatch.setattr(regions, "gpu_raytrace_enabled", lambda: True)
     assert regions.resolve_map_workers(4, jobs=1) == 1
-    assert regions.resolve_map_workers(4, jobs=3) == 1
+    assert regions.resolve_map_workers(4, jobs=3) == 3
+    assert regions.resolve_map_workers(2, jobs=5) == 2
     assert regions.resolve_map_workers(4) == regions.DEFAULT_GPU_MAP_WORKERS == 2
     assert regions.resolve_map_workers(1) == 1
 
+    # On CPU, jobs stays on ProcessPoolExecutor (resolve_map_workers returns 1).
     monkeypatch.setattr(regions, "gpu_raytrace_enabled", lambda: False)
+    monkeypatch.setattr(jax, "default_backend", lambda: "cpu")
     assert regions.resolve_map_workers(4) == 1
+    assert regions.resolve_map_workers(4, jobs=3) == 1
+
+    # Even with GPU raytrace off, a non-CPU JAX backend with hull_links=True still shares one GPU process.
+    monkeypatch.delenv("MAPGEN_SIM_DEVICE", raising=False)
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    assert regions.resolve_map_workers(4, jobs=3, hull_links=True) == 3
+    assert regions.resolve_map_workers(4, jobs=3, hull_links=False) == 1
+
+
+def test_export_defaults_cuda_malloc_async_and_respects_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TF_GPU_ALLOCATOR", raising=False)
+    with regions._single_process_hygiene():
+        assert os.environ["TF_GPU_ALLOCATOR"] == "cuda_malloc_async"
+    assert "TF_GPU_ALLOCATOR" not in os.environ
+
+    monkeypatch.setenv("TF_GPU_ALLOCATOR", "BFC")
+    with regions._single_process_hygiene():
+        assert os.environ["TF_GPU_ALLOCATOR"] == "BFC"
+
+    monkeypatch.delenv("TF_GPU_ALLOCATOR", raising=False)
+    with hullroutes.pool_environment(24 * 1024**3, 2):
+        assert os.environ["TF_GPU_ALLOCATOR"] == "cuda_malloc_async"
+    assert "TF_GPU_ALLOCATOR" not in os.environ
+
+    monkeypatch.setenv("TF_GPU_ALLOCATOR", "BFC")
+    with hullroutes.pool_environment(24 * 1024**3, 2):
+        assert os.environ["TF_GPU_ALLOCATOR"] == "BFC"
+
+
+def test_gpu_jobs_flag_shares_one_process_and_matches_serial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    fixtures = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint"
+    monkeypatch.setenv("MAPGEN_SIM_CACHE", str(tmp_path / "sim-cache"))
+    monkeypatch.delenv("TF_GPU_ALLOCATOR", raising=False)
+    corpus = tmp_path / "corpus"
+    shutil.copytree(fixtures, corpus / "fixture_checkpoint")
+
+    def copy_outside(name: str) -> Path:
+        dest = tmp_path / "outside" / name
+        shutil.copytree(fixtures, dest)
+        for path in dest.iterdir():
+            path.rename(path.with_name(path.name.replace("fixture_checkpoint", name)))
+        return dest / f"{name}.bsp"
+
+    outside = [copy_outside("fixture_gpu_job_a"), copy_outside("fixture_gpu_job_b")]
+
+    def _forbid_process_pool(*args: object, **kwargs: object) -> object:
+        raise AssertionError("ProcessPoolExecutor must not be spawned when GPU is active")
+
+    with _raytrace_env(monkeypatch, "1"):
+        serial_out = tmp_path / "serial"
+        serial_files = regions.export_sources(
+            corpus, serial_out, ["fixture_checkpoint"], maps=outside, hull_links=True, jobs=1
+        )
+        assert os.environ.get("TF_GPU_ALLOCATOR") == "cuda_malloc_async"
+
+        monkeypatch.setattr(regions, "ProcessPoolExecutor", _forbid_process_pool)
+        caplog.set_level("INFO", logger="mapgen.export")
+        gpu_jobs_out = tmp_path / "gpu_jobs"
+        gpu_jobs_files = regions.export_sources(
+            corpus, gpu_jobs_out, ["fixture_checkpoint"], maps=outside, hull_links=True, jobs=3
+        )
+
+        assert any("jobs=1" in message and "map_workers=3" in message for message in caplog.messages)
+        assert [p.name for p in gpu_jobs_files] == [p.name for p in serial_files]
+        assert [p.read_bytes() for p in gpu_jobs_files] == [p.read_bytes() for p in serial_files]
 
 
 def test_concurrent_map_workers_export_matches_serial_byte_for_byte(

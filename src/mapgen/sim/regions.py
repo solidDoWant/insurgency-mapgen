@@ -1132,21 +1132,44 @@ _EXPORT_LOG = logging.getLogger("mapgen.export")
 DEFAULT_GPU_MAP_WORKERS: Final = 2
 
 
-def resolve_map_workers(maps: int, *, map_workers: int | None = None, jobs: int | None = None) -> int:
+def _export_uses_gpu(*, hull_links: bool = True) -> bool:
+    """Whether map export will use a GPU/JAX accelerator (either GPU raytracing or GPU hull-link building)."""
+    if gpu_raytrace_enabled():
+        return True
+    if not hull_links:
+        return False
+    if os.environ.get("MAPGEN_SIM_DEVICE", "").strip().lower() == "cpu":
+        return False
+    import jax  # noqa: PLC0415
+
+    return jax.default_backend() != "cpu"
+
+
+def resolve_map_workers(
+    maps: int,
+    *,
+    map_workers: int | None = None,
+    jobs: int | None = None,
+    hull_links: bool = True,
+) -> int:
     """Bounded in-process map-export worker threads for `maps` maps.
 
     When `map_workers` is given, returns `min(map_workers, maps)` (raising `RegionError` if `< 1`).
-    When `map_workers` is omitted and `jobs` is omitted, defaults to `DEFAULT_GPU_MAP_WORKERS` when GPU
-    raytracing is active and `maps > 1`, so CPU stages overlap with serialized GPU kernels without spawning
-    extra CUDA processes; otherwise returns 1 (leaving `export_pool` in charge of process-level parallelism).
+    When `map_workers` is omitted and a GPU is active (`_export_uses_gpu`), runs `min(max(1, jobs), maps)`
+    (or `min(DEFAULT_GPU_MAP_WORKERS, maps)` when `jobs` is omitted) concurrently in-process via
+    `ThreadPoolExecutor` so all parallel maps share ONE CUDA/JAX context and `cuda_malloc_async` pool
+    instead of spawning duplicate CUDA processes.
+    On CPU-only hosts, returns 1 so `export_pool` uses `ProcessPoolExecutor` for multi-process CPU parallelism.
     """
     if map_workers is not None:
         if map_workers < 1:
             raise RegionError(f"map_workers must be at least 1, got {map_workers}")
         return min(map_workers, max(1, maps))
-    if maps <= 1 or jobs is not None:
+    if maps <= 1:
         return 1
-    if gpu_raytrace_enabled():
+    if _export_uses_gpu(hull_links=hull_links):
+        if jobs is not None:
+            return min(max(1, jobs), maps)
         return min(DEFAULT_GPU_MAP_WORKERS, maps)
     return 1
 
@@ -1280,6 +1303,8 @@ def _single_process_hygiene() -> Generator[None]:
     }
     if "XLA_PYTHON_CLIENT_PREALLOCATE" not in os.environ:
         settings["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+    if "TF_GPU_ALLOCATOR" not in os.environ:
+        settings["TF_GPU_ALLOCATOR"] = "cuda_malloc_async"
     saved = {key: os.environ.get(key) for key in settings}
     os.environ.update(settings)
     try:
@@ -1415,8 +1440,10 @@ def export_sources(
     if not missing_models:
         # A map that is not there is named by its own export.
         _refuse_missing_models(corpus, {name: bsps[name] for name in checked_bsps})
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    os.environ.setdefault("TF_GPU_ALLOCATOR", "cuda_malloc_async")
     jaxcache.configure()
-    threads = resolve_map_workers(len(names_sorted), map_workers=map_workers, jobs=jobs)
+    threads = resolve_map_workers(len(names_sorted), map_workers=map_workers, jobs=jobs, hull_links=hull_links)
     if threads > 1 or (map_workers == 1 and jobs is None):
         processes, device = 1, None
     else:
