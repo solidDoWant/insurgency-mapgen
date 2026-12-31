@@ -98,6 +98,8 @@ _CHUNK: Final = 4096
 # compiles for few shapes, however many fields and groups of links a map has.
 _MIN_BATCH: Final = 64
 _GRID_BUCKET: Final = 256
+# Batch size for building hull fields on GPU (`_fields_for_requests` and `_iter_run_fields`).
+_GPU_FIELD_BATCH: Final = 32
 # Field data (bytes) filled and walked in one batch (`_stack_bytes`), on the CPU and on an accelerator: the
 # accelerator cap keeps a worker within its share of the device (`_DEVICE_WORKER_BYTES`).
 _STACK_BYTES_CPU: Final = 64 * 1024**2
@@ -705,7 +707,7 @@ def _fields_for_requests(
     requests."""
     if not requests:
         return []
-    batch_size = max(1, hullfield._tile_field_workers())
+    batch_size = _GPU_FIELD_BATCH if jax.default_backend() == "gpu" else max(1, hullfield._tile_field_workers())
     out: list[hullfield.HullField] = []
     for start in range(0, len(requests), batch_size):
         parts = hullfield.field_hits_many(triangles, requests[start : start + batch_size], cell)
@@ -881,14 +883,26 @@ def _iter_run_fields(
     ] = {}
     for item in plan_slice:
         by_box.setdefault(_box_key(item[3]), []).append(item)
+    on_gpu = jax.default_backend() == "gpu"
     max_workers = hullfield._tile_field_workers()
-    need_pool = max_workers > 1 and any(len(items) > 1 for items in by_box.values())
+    need_pool = (not on_gpu) and max_workers > 1 and any(len(items) > 1 for items in by_box.values())
     with contextlib.ExitStack() as stack:
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=max_workers)) if need_pool else None
         for box_key, box_items in by_box.items():
             box_hits = hullfield.with_thin_walls(triangles, hullfield.tile_hits(triangles, np.array(box_key)))
             built: list[_Tile] = []
-            if pool is not None and len(box_items) > 1:
+            if on_gpu:
+                for start in range(0, len(box_items), _GPU_FIELD_BATCH):
+                    batch = box_items[start : start + _GPU_FIELD_BATCH]
+                    hits_list = hullfield.hits_over_many(triangles, [(box_hits, item[4]) for item in batch])
+                    fields_list = hullfield.fields_from_hits(hits_list)
+                    del hits_list
+                    built.extend(
+                        _Tile(members, strides, reach, (f.floors, f.free, f.origin))
+                        for (members, strides, reach, _, _), f in zip(batch, fields_list, strict=True)
+                    )
+                    del batch, fields_list
+            elif pool is not None and len(box_items) > 1:
                 for start in range(0, len(box_items), max_workers):
                     batch = box_items[start : start + max_workers]
                     grids = list(
@@ -912,7 +926,9 @@ def _iter_run_fields(
             del built
 
 
-def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> frozenset[tuple[int, int]]:
+def blocked_links(
+    sim: SimMap, mesh: CollisionMesh, *, exact: bool = True, _top_level: bool = True
+) -> frozenset[tuple[int, int]]:
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
     on fields over tiles of the map. With `exact`, a link that fails on the field is walked again with the player's
     exact box (`_walked_exactly`), which takes about half a second for each."""
@@ -921,55 +937,60 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> fr
     pairs = sorted({(e.source, e.target) for e in sim.edges if e.kind != "ladder" and not e.way_out})
     if not pairs:
         return frozenset()
-    index = {area.id: i for i, area in enumerate(sim.areas)}
-    unknown = sorted({a for pair in pairs for a in pair if a not in index})
-    if unknown:
-        raise SimMapError(f"simulator map {sim.map_name!r}: links name areas {unknown[:5]} it does not have")
-    areas = {area.id: area for area in sim.areas}
-    centers = np.array([area.center for area in sim.areas], np.float32)
-    starts = centers[[index[a] for a, _ in pairs]]
-    ends = centers[[index[b] for _, b in pairs]]
-    tiles: dict[tuple[int, int, int, int], list[int]] = {}
-    for k, start in enumerate(starts):
-        x, y, z = cast(Any, start)
-        # By the height of both ends: a field over a tall span keeps only its top floors in each cell, so a
-        # link up a high stair must not share a field with the floors far above or below it.
-        key = (math.floor(x / TILE), math.floor(y / TILE), math.floor(z / BAND), math.floor(ends[k][2] / BAND))
-        tiles.setdefault(key, []).append(k)
-    passes = np.zeros(len(pairs), np.bool_)
-    sources, targets = [areas[a] for a, _ in pairs], [areas[b] for _, b in pairs]
-    triangles = hullfield.mesh_triangles(mesh)
-    pending: list[_Tile] = []
-    held = 0
-    plan = _tile_plan(starts, ends, tiles)
-    at = 0
-    progress = Ticker(f"hull links of {sim.map_name}, tiles")
-    while at < len(plan):
-        progress(at, len(plan))
-        # Tiles of one xy cell with several height bands share a box, so the mesh is rasterised once per box
-        # and each box's `TileHits` is freed before yielding its compact fields.
-        end, _ = _run_of_tiles(plan, at)
-        for tile in _iter_run_fields(triangles, plan[at:end]):
-            pending.append(tile)
-            floors = tile.grid[0]
-            held += 2 * floors.shape[0] * floors.shape[1] * hullfield.LAYERS * np.dtype(np.float32).itemsize
-            # The links of several tiles are walked together, so the device gets few large calls.
-            if held >= _stack_bytes():
-                _walk_tiles(
-                    pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes
-                )
-                held = 0
-        at = end
-    if pending:
-        _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
-    # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
-    # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
-    # strongly connected rule here; `dead_end_links` shuts only the parts without an objective.
-    blocked = frozenset(pair for pair, good in zip(pairs, passes, strict=True) if not good)
-    if exact:
-        blocked -= _walked_on_map(triangles, sim, _walked_exactly(triangles, areas, sorted(blocked)))
-    blocked = _passable_through_doors(sim, mesh, blocked, exact=exact)
-    return blocked | _through_shut_doors(sim, pairs) if exact else blocked
+    try:
+        index = {area.id: i for i, area in enumerate(sim.areas)}
+        unknown = sorted({a for pair in pairs for a in pair if a not in index})
+        if unknown:
+            raise SimMapError(f"simulator map {sim.map_name!r}: links name areas {unknown[:5]} it does not have")
+        areas = {area.id: area for area in sim.areas}
+        centers = np.array([area.center for area in sim.areas], np.float32)
+        starts = centers[[index[a] for a, _ in pairs]]
+        ends = centers[[index[b] for _, b in pairs]]
+        tiles: dict[tuple[int, int, int, int], list[int]] = {}
+        for k, start in enumerate(starts):
+            x, y, z = cast(Any, start)
+            # By the height of both ends: a field over a tall span keeps only its top floors in each cell, so a
+            # link up a high stair must not share a field with the floors far above or below it.
+            key = (math.floor(x / TILE), math.floor(y / TILE), math.floor(z / BAND), math.floor(ends[k][2] / BAND))
+            tiles.setdefault(key, []).append(k)
+        passes = np.zeros(len(pairs), np.bool_)
+        sources, targets = [areas[a] for a, _ in pairs], [areas[b] for _, b in pairs]
+        triangles = hullfield.mesh_triangles(mesh)
+        pending: list[_Tile] = []
+        held = 0
+        plan = _tile_plan(starts, ends, tiles)
+        at = 0
+        progress = Ticker(f"hull links of {sim.map_name}, tiles")
+        while at < len(plan):
+            progress(at, len(plan))
+            # Tiles of one xy cell with several height bands share a box, so the mesh is rasterised once per box
+            # and each box's `TileHits` is freed before yielding its compact fields.
+            end, _ = _run_of_tiles(plan, at)
+            for tile in _iter_run_fields(triangles, plan[at:end]):
+                pending.append(tile)
+                floors = tile.grid[0]
+                held += 2 * floors.shape[0] * floors.shape[1] * hullfield.LAYERS * np.dtype(np.float32).itemsize
+                # The links of several tiles are walked together, so the device gets few large calls.
+                if held >= _stack_bytes():
+                    _walk_tiles(
+                        pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes
+                    )
+                    held = 0
+            at = end
+        if pending:
+            _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
+        # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
+        # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
+        # strongly connected rule here; `dead_end_links` shuts only the parts without an objective.
+        blocked = frozenset(pair for pair, good in zip(pairs, passes, strict=True) if not good)
+        if exact:
+            blocked -= _walked_on_map(triangles, sim, _walked_exactly(triangles, areas, sorted(blocked)))
+        blocked = _passable_through_doors(sim, mesh, blocked, exact=exact)
+        return blocked | _through_shut_doors(sim, pairs) if exact else blocked
+    finally:
+        if _top_level:
+            jax.clear_caches()
+            trim_heap()
 
 
 # How near (units) the mover must come to the centre of the far area on the second try of a blocked link. A bot turns
@@ -1469,7 +1490,7 @@ def _passable_through_doors(
         return blocked
     edges = tuple(e for e in sim.edges if (e.source, e.target) in doored)
     open_mesh = without_doors(sim, mesh, breakables=True)
-    still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, exact=exact)
+    still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, exact=exact, _top_level=False)
     del open_mesh
     trim_heap()
     return (blocked - doored) | still
