@@ -417,6 +417,7 @@ class L0CombatStageParams(NamedTuple):
     long_range_prob: jax.Array  # float32 scalar
     pitch_stop_prob: jax.Array  # float32 scalar
     directive_dropout_prob: jax.Array  # float32 scalar
+    pickup_order_prob: jax.Array  # float32 scalar
 
 
 class L0CombatEnvParams(NamedTuple):
@@ -443,6 +444,7 @@ def make_l0_combat_stage_params(
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
     pitch_stop_prob: float = 0.0,
     directive_dropout_prob: float = 0.0,
+    pickup_order_prob: float = 0.0,
 ) -> L0CombatStageParams:
     """Build a pure-JAX :class:`L0CombatStageParams` PyTree from Python stage scalars."""
     return L0CombatStageParams(
@@ -462,6 +464,7 @@ def make_l0_combat_stage_params(
         long_range_prob=jnp.float32(float(long_range_prob)),
         pitch_stop_prob=jnp.float32(float(pitch_stop_prob)),
         directive_dropout_prob=jnp.float32(float(directive_dropout_prob)),
+        pickup_order_prob=jnp.float32(float(pickup_order_prob)),
     )
 
 
@@ -656,12 +659,15 @@ def make_l0_combat_env_from_map_spec(
             **reposition_kwargs,
         )
         if enable_pickups:
+            eff_pickup_prob: float | jax.Array = (
+                params.stage.pickup_order_prob if isinstance(params, L0CombatEnvParams) else pickup_order_prob
+            )
             pickups = _sample_l0_pickup_state(
                 jax.random.fold_in(key, 9),
                 combat_state,
                 config.caps,
                 controlled_agent=controlled_agent,
-                pickup_order_prob=pickup_order_prob,
+                pickup_order_prob=eff_pickup_prob,
                 pickup_grenade_prob=pickup_grenade_prob,
                 pickup_spawn_radius=pickup_spawn_radius,
             )

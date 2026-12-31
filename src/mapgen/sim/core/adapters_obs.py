@@ -132,7 +132,7 @@ def _sample_l0_pickup_state(
     caps: BucketCaps,
     *,
     controlled_agent: int,
-    pickup_order_prob: float,
+    pickup_order_prob: float | jax.Array,
     pickup_grenade_prob: float,
     pickup_spawn_radius: float,
 ) -> PickupState:

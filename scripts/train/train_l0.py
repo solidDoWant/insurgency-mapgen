@@ -127,7 +127,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         low_ammo_prob=0.25,
         long_range_prob=0.0,
         pitch_stop_prob=0.0,
-        directive_dropout_prob=0.0,
+        directive_dropout_prob=1.0,
     ),
     L0CurriculumPass(
         name="ramp",
@@ -457,10 +457,11 @@ class _L0CurriculumSession:
     track_pickups: bool
 
 
-def _stage_to_combat_params(stage: L0CurriculumPass) -> Any:
+def _stage_to_combat_params(stage: L0CurriculumPass, *, pickup_order_prob: float = 0.0) -> Any:
     """Convert an :class:`L0CurriculumPass` into a dynamic :class:`L0CombatStageParams` PyTree."""
     from mapgen.sim.core.exams_l0 import make_l0_combat_stage_params
 
+    eff_pickup_prob = 0.0 if stage.directive_dropout_prob >= 1.0 else pickup_order_prob
     return make_l0_combat_stage_params(
         num_allies=stage.num_allies,
         num_enemies=stage.num_enemies,
@@ -477,6 +478,7 @@ def _stage_to_combat_params(stage: L0CurriculumPass) -> Any:
         long_range_prob=stage.long_range_prob,
         pitch_stop_prob=stage.pitch_stop_prob,
         directive_dropout_prob=stage.directive_dropout_prob,
+        pickup_order_prob=eff_pickup_prob,
     )
 
 
@@ -629,7 +631,7 @@ def _train_l0_curriculum_pass(
     rl_cfg = session.rl_cfg
     track_pickups = session.track_pickups
 
-    stage_params = _stage_to_combat_params(stage)
+    stage_params = _stage_to_combat_params(stage, pickup_order_prob=active_cfg.pickup_order_prob)
     env_params_list = [L0CombatEnvParams(tables=ms.tables, stage=stage_params) for ms in map_specs]
     dyn_ppo_hparams = make_dynamic_ppo_hparams(
         learning_rate=stage.learning_rate,
