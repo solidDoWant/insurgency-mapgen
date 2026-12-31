@@ -14,6 +14,11 @@
 // way stops the throw (an arc with no flight). An order that can't start changes nothing: the puppet walks and shoots on. An
 // empty kit gets one log line a life.
 //
+// An order of a grenade may say `hold`: the puppet then keeps the pin out until no answer says it any more, and the
+// model has the view meanwhile. A command without `hold`, or STALE_SECONDS with no answer, lets go along the last line.
+// The plugin forces nothing else: a grenade held too long goes off in the hand. `underhand` presses the bipod button in
+// place of the attack button, from the start of the throw to its end. A launcher and a charge know neither.
+//
 // A launcher along a view is ordered by the kind of its round (`round`). The puppet takes such a launcher out, reloads it
 // when it is empty, turns its view to the line once it is ready, and fires. With a spare round left it reloads before it
 // draws its old weapon again.
@@ -115,6 +120,10 @@ int g_throwOld[MAXPLAYERS + 1];
 bool g_throwReleased[MAXPLAYERS + 1];
 bool g_throwPin[MAXPLAYERS + 1];
 bool g_throwFree[MAXPLAYERS + 1];
+// Until when the last order says to hold, whether the running throw was ever told to, and whether it is underhand.
+float g_throwHoldUntil[MAXPLAYERS + 1];
+bool g_throwHeld[MAXPLAYERS + 1];
+bool g_throwUnder[MAXPLAYERS + 1];
 // The place in the stock of the round that a launcher order along a view names, or -1.
 int g_throwRound[MAXPLAYERS + 1] = {-1, ...};
 // Whether that launcher is ready and the view is to turn to its line.
@@ -154,6 +163,9 @@ void ThrowReset(int client)
     g_throwState[client] = THROW_NONE;
     g_throwReleased[client] = false;
     g_throwTurns[client] = false;
+    g_throwHoldUntil[client] = 0.0;
+    g_throwHeld[client] = false;
+    g_throwUnder[client] = false;
     g_chargeSince[client] = -1.0;
     g_plantSince[client] = -1.0;
     g_plantUntil[client] = 0.0;
@@ -234,6 +246,18 @@ bool ChargeBusy(int client)
     return g_chargeSince[client] >= 0.0 || g_plantSince[client] >= 0.0;
 }
 
+// Whether an order still says to hold the running throw.
+bool ThrowHolds(int client)
+{
+    return GetGameTime() < g_throwHoldUntil[client];
+}
+
+// The button of the running throw.
+int ThrowButton(int client)
+{
+    return g_throwUnder[client] ? INS_BIPOD : INS_ATTACK1;
+}
+
 // Whether the running throw lets the puppet walk, crouch and lie as its model orders.
 bool ThrowWalks(int client)
 {
@@ -249,7 +273,7 @@ bool ThrowAims(int client)
     }
     bool charge = g_throwKind[client] == THROW_CHARGE && g_throwState[client] == THROW_HOLD;
     return g_throwState[client] != THROW_NONE && (!g_throwFree[client] || g_throwState[client] == THROW_LET_GO
-        || (g_throwPin[client] && GetGameTime() - g_throwSince[client] >= THROW_AIM_SECONDS)
+        || (g_throwPin[client] && !ThrowHolds(client) && GetGameTime() - g_throwSince[client] >= THROW_AIM_SECONDS)
         || (charge && GetGameTime() - g_throwSince[client] >= THROW_CHARGE_AIM_SECONDS));
 }
 
@@ -347,6 +371,16 @@ void ThrowAddBody(JSONObject body, int client)
     }
     body.SetInt("frags", counts[0]);
     CarriedLog(client);
+}
+
+// Adds to `observation` the seconds since the pin came out, while a throw that was told to hold still has its button
+// down.
+void ThrowAddHeld(JSONObject observation, int client)
+{
+    if (g_throwState[client] == THROW_HOLD && g_throwHeld[client] && g_throwPin[client])
+    {
+        observation.SetFloat("held", GetGameTime() - g_throwSince[client]);
+    }
 }
 
 // What an observation says of the puppet's throw; false when it makes none.
@@ -633,11 +667,13 @@ void ThrowEnd(int client, const char[] result)
     ThrowReset(client);
 }
 
-// Reads the optional `throw` of a command; false when it is malformed. A running throw takes new arcs until its press.
+// Reads the optional `throw` of a command; false when it is malformed. A running throw takes new arcs until its press,
+// and a held one along a view a new line until the grenade has left the hand.
 bool ReadThrow(JSONObject command, int client)
 {
     if (!command.HasKey("throw") || command.IsNull("throw"))
     {
+        g_throwHoldUntil[client] = 0.0;
         return true;
     }
     JSONObject order = view_as<JSONObject>(command.Get("throw"));
@@ -651,6 +687,10 @@ bool ReadThrow(JSONObject command, int client)
     float speed = order.GetFloat("speed");
     float gravity = order.GetFloat("gravity");
     bool along = order.HasKey("along_view") && order.GetBool("along_view");
+    bool grenade = kind >= 0 && kind < THROW_CHARGE;
+    bool saysHold = grenade && order.HasKey("hold");
+    bool hold = saysHold && order.GetBool("hold");
+    bool under = grenade && along && order.HasKey("underhand") && order.GetBool("underhand");
     float arcs[THROW_ARCS][4];
     int count = 0;
     char launcher[64];
@@ -692,8 +732,14 @@ bool ReadThrow(JSONObject command, int client)
         // The trigger has the hands; the brain drops an order that does not start.
         return true;
     }
+    g_throwHoldUntil[client] = hold ? GetGameTime() + STALE_SECONDS : 0.0;
     if (g_throwState[client] == THROW_NONE)
     {
+        // The release of a throw that is over starts none.
+        if (saysHold && !hold)
+        {
+            return true;
+        }
         // A model has one choice for both fire grenades: without an incendiary it throws the Molotov.
         if (along && kind == THROW_INCENDIARY && ThrowFind(client, kind) == -1
             && ThrowFind(client, THROW_FIRE) != -1)
@@ -733,6 +779,14 @@ bool ReadThrow(JSONObject command, int client)
         g_throwFree[client] = along;
         g_throwPin[client] = false;
         g_throwBusyUntil[client] = GetGameTime() + THROW_BUSY_SECONDS;
+        g_throwUnder[client] = under;
+    }
+    g_throwHeld[client] = g_throwHeld[client] || hold;
+    if (g_throwState[client] > THROW_DRAW && g_throwHeld[client] && g_throwFree[client] && along
+        && !g_throwReleased[client])
+    {
+        g_throwView[client][0] = arcs[0][0];
+        g_throwView[client][1] = arcs[0][1];
     }
     if (g_throwState[client] == THROW_DRAW)
     {
@@ -922,7 +976,7 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
                 g_throwSince[client] = now;
                 g_throwState[client] = THROW_HOLD;
                 g_throwUsed[client] = 0;
-                buttons |= INS_ATTACK1;
+                buttons |= ThrowButton(client);
             }
             return true;
         }
@@ -1027,22 +1081,34 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
                 ThrowEnd(client, weapon == INVALID_ENT_REFERENCE ? "grenade_gone" : "no_pin");
                 return true;
             }
-            buttons |= INS_ATTACK1;
+            buttons |= ThrowButton(client);
             if (GetEntProp(weapon, Prop_Send, "m_bPinPulled") == 0)
             {
                 return true;
             }
             g_throwPin[client] = true;
             g_throwSince[client] = now;
-            LogToGame("mapgen_puppet throw uid=%d kind=%s result=pin arc=%d pitch=%.2f yaw=%.2f cook=%.2f eye=%.1f,%.1f,%.1f t=%.2f",
+            LogToGame("mapgen_puppet throw uid=%d kind=%s result=pin arc=%d pitch=%.2f yaw=%.2f cook=%.2f eye=%.1f,%.1f,%.1f hold=%d underhand=%d t=%.2f",
                 GetClientUserId(client), THROW_KINDS[g_throwKind[client]], g_throwUsed[client], g_throwView[client][0], g_throwView[client][1],
-                g_throwCook[client], eye[0], eye[1], eye[2], RoundTime());
+                g_throwCook[client], eye[0], eye[1], eye[2], g_throwHeld[client], g_throwUnder[client], RoundTime());
             return true;
         }
-        if (!onLine || now - g_throwSince[client] < g_throwCook[client])
+        // A held grenade that the game no longer has armed went off in the hand.
+        if (g_throwHeld[client]
+            && (weapon == INVALID_ENT_REFERENCE || GetEntProp(weapon, Prop_Send, "m_bPinPulled") == 0))
         {
-            buttons |= INS_ATTACK1;
+            ThrowEnd(client, "lost_in_hand");
             return true;
+        }
+        if (!onLine || ThrowHolds(client) || now - g_throwSince[client] < g_throwCook[client])
+        {
+            buttons |= ThrowButton(client);
+            return true;
+        }
+        if (g_throwHeld[client])
+        {
+            LogToGame("mapgen_puppet throw uid=%d kind=%s result=let_go held=%.2f t=%.2f", GetClientUserId(client),
+                THROW_KINDS[g_throwKind[client]], now - g_throwSince[client], RoundTime());
         }
         g_throwSince[client] = now;
         g_throwState[client] = THROW_LET_GO;

@@ -1408,6 +1408,7 @@ JSONObject Observe(int client, float t)
     {
         observation.SetString("throw", throwing);
     }
+    ThrowAddHeld(observation, client);
     AddContacts(observation, client);
     AddObjective(observation);
     AddEvents(observation, client);
