@@ -54,6 +54,7 @@ from mapgen.sim.core.adapters import (
     decode_flat_action,
 )
 from mapgen.sim.core.checkpoint import compute_checkpoint_digest, save_core_checkpoint
+from mapgen.sim.core.exams_eval import _decode_per_agent_flat_actions
 from mapgen.sim.core.explosives import (
     DEFAULT_THROW_SPEED,
     NUM_ORD_KINDS,
@@ -1142,3 +1143,32 @@ def test_legacy_v10e_v6_still_emits_detonate_c4_live(tmp_path: Path, spec: MapSp
     intents = core_intents(v1_actions, seen, action_layout_version=LEGACY_ACTION_LAYOUT_VERSION)
     assert [i.detonate for i in intents] == [True, False, True]
     assert [i.throw_kind for i in intents] == [None, "frag", "frag"]
+
+
+def test_exam_decoder_legacy_v12d_and_v10e_parity() -> None:
+    """Exam/livematch flat decoders preserve legacy v12d 9-way/C4 and v10e/v6 C4 detonate with materialized bools."""
+    # 1. Legacy v12d (25-dim, action_layout_version=2): 9-way ordnance [16:25] + slot-13 C4 detonate.
+    v2_ba = np.zeros((1, 3, LEGACY_V2_FLAT_ACTION_DIM), dtype=np.float32)
+    v2_ba[0, 0, 16 + ORD_C4] = 1.0  # agent 0 throws C4
+    v2_ba[0, 1, 12] = 1.0  # slot 12 ON but 9-way picks ORD_NONE -> no throw
+    v2_ba[0, 1, 13] = 1.0  # slot 13 ON -> detonate_c4=True
+    v2_ba[0, 1, 16 + 0] = 1.0
+    v2_ba[0, 2, 16 + 7] = 1.0  # agent 2 fires gl_40mm
+    act_v2 = _decode_per_agent_flat_actions(jnp.asarray(v2_ba), action_layout_version=LEGACY_V2_ACTION_LAYOUT_VERSION)
+    assert act_v2.ordnance.throw_kind[0].tolist() == [ORD_C4, 0, 7]
+    assert act_v2.ordnance.detonate_c4[0].tolist() == [False, True, False]
+    assert act_v2.ordnance.hold_cook is not None
+    assert act_v2.ordnance.throw_underhand is not None
+    assert act_v2.ordnance.immediate_throw is not None
+    assert bool(jnp.all(act_v2.ordnance.immediate_throw))
+
+    # 2. Legacy v10e/v6 (16-dim, action_layout_version=1): slot-12 throw_frag + slot-13 detonate_c4.
+    v1_ba = np.zeros((1, 2, FLAT_ACTION_DIM), dtype=np.float32)
+    v1_ba[0, 0, 13] = 1.0  # detonate_c4 ON, no frag
+    v1_ba[0, 1, 12] = 1.0  # throw_frag ON, detonate_c4 ON
+    v1_ba[0, 1, 13] = 1.0
+    act_v1 = _decode_per_agent_flat_actions(jnp.asarray(v1_ba), action_layout_version=LEGACY_ACTION_LAYOUT_VERSION)
+    assert act_v1.ordnance.throw_kind[0].tolist() == [0, ORD_FRAG]
+    assert act_v1.ordnance.detonate_c4[0].tolist() == [True, True]
+    assert act_v1.ordnance.immediate_throw is not None
+    assert bool(jnp.all(act_v1.ordnance.immediate_throw))

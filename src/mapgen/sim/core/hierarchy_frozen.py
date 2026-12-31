@@ -29,7 +29,7 @@ from mapgen.sim.core.checkpoint import (
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
 )
-from mapgen.sim.core.explosives import ORD_NONE, OrdnanceAction
+from mapgen.sim.core.explosives import ORD_NONE, make_ordnance_action
 from mapgen.sim.core.hierarchy_directives import (
     HIERARCHY_VERSION,
     L1_DIRECTIVE_DIM,
@@ -546,9 +546,24 @@ def blend_order_and_lower_action(order_act: SimAction, lower_act: SimAction) -> 
         aim_group=lower_act.combat.aim_group,
     )
     order_throws = order_act.ordnance.throw_kind > jnp.int8(ORD_NONE)
-    ordnance = OrdnanceAction(
+    ordnance = make_ordnance_action(
         throw_kind=jnp.where(order_throws, order_act.ordnance.throw_kind, lower_act.ordnance.throw_kind),
         throw_vel=jnp.where(order_throws[..., None], order_act.ordnance.throw_vel, lower_act.ordnance.throw_vel),
         detonate_c4=order_act.ordnance.detonate_c4 | lower_act.ordnance.detonate_c4,
+        hold_cook=(
+            None
+            if lower_act.ordnance.hold_cook is None
+            else jnp.where(order_throws, jnp.bool_(True), lower_act.ordnance.hold_cook)
+        ),
+        throw_underhand=(
+            None
+            if lower_act.ordnance.throw_underhand is None
+            else jnp.where(order_throws, jnp.bool_(False), lower_act.ordnance.throw_underhand)
+        ),
+        immediate_throw=(
+            None
+            if lower_act.ordnance.immediate_throw is None
+            else jnp.where(order_throws, jnp.bool_(True), lower_act.ordnance.immediate_throw)
+        ),
     )
     return SimAction(move=move, combat=combat, ordnance=ordnance)

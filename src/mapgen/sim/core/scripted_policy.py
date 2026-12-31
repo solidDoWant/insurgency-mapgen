@@ -26,7 +26,14 @@ import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, MAX_PITCH_DELTA_DEG, MAX_YAW_DELTA_DEG
 from mapgen.sim.core.ballistics import BallisticsTables, CombatAction, agent_eye_heights, stance_chest_heights
-from mapgen.sim.core.explosives import DEFAULT_GRAVITY, ORD_C4, ORD_FLASH, ORD_NONE, OrdnanceAction
+from mapgen.sim.core.explosives import (
+    DEFAULT_GRAVITY,
+    ORD_C4,
+    ORD_FLASH,
+    ORD_NONE,
+    OrdnanceAction,
+    make_ordnance_action,
+)
 from mapgen.sim.core.movement import MoveAction, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
@@ -549,7 +556,7 @@ def scripted_action_from_obs(
         sights_up=sights_up.astype(jnp.bool_),
         aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
     )
-    ordnance = OrdnanceAction(
+    ordnance = make_ordnance_action(
         throw_kind=jnp.full((batch_size, num_agents), ORD_NONE, dtype=jnp.int8),
         throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
         detonate_c4=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
@@ -804,7 +811,7 @@ def _cache_ordnance_action(
     owner_matches = safe_owner[:, :, None] == agent_ids[:, None, :]
     detonate_c4 = live & cache_active[:, None] & jnp.any(c4_ready[:, :, None] & owner_matches, axis=1)
 
-    return OrdnanceAction(
+    return make_ordnance_action(
         throw_kind=throw_kind.astype(jnp.int8),
         throw_vel=throw_vel.astype(jnp.float32),
         detonate_c4=detonate_c4.astype(jnp.bool_),
@@ -1890,7 +1897,7 @@ def build_low_arc_flash_action(
     )
     throw_kind = jnp.where(mask, jnp.int8(ORD_FLASH), jnp.int8(ORD_NONE))
     throw_vel = jnp.where(mask[..., None], vel, jnp.float32(0.0))
-    return OrdnanceAction(
+    return make_ordnance_action(
         throw_kind=throw_kind.astype(jnp.int8),
         throw_vel=throw_vel.astype(jnp.float32),
         detonate_c4=jnp.zeros_like(mask, dtype=jnp.bool_),

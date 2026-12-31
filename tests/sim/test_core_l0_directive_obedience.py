@@ -48,6 +48,7 @@ from mapgen.sim.core.hierarchy import (
     detect_deployed_ordnance_kind,
     empty_l1_directive,
 )
+from mapgen.sim.core.hierarchy_directives import L0DirectiveEnvState, _update_directive_cooking_fulfillment
 from mapgen.sim.core.state import (
     STANCE_PRONE,
     TEAM_INSURGENT,
@@ -739,3 +740,51 @@ def test_l1_utility_order_latched_mid_cook_releases_and_credits_original_kind() 
             scale=1.0,
         )
         assert float(shaping[0]) >= float(_DIRECTIVE_UTILITY_THROW_REWARD) - 1e-4
+
+
+def test_directive_cooking_fulfillment_no_double_reward_and_no_stale_credit() -> None:
+    """Second grenade under fulfilled order does not double-pay; prior-order throw does not consume new order."""
+    caps = BucketCaps(agents=2, rays=0)
+    key = jax.random.PRNGKey(705)
+    sim0 = init_empty_state(key, 1, caps)
+    cooking_sim = sim0._replace(
+        agents=sim0.agents._replace(cooking_kind=jnp.asarray([[ORD_FRAG, ORD_NONE]], dtype=jnp.int8))
+    )
+    released_sim = sim0._replace(agents=sim0.agents._replace(cooking_kind=jnp.zeros((1, 2), dtype=jnp.int8)))
+    new_dir = L1Directive(
+        has_directive=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        target_xy=jnp.zeros((1, 2, 2), dtype=jnp.float32),
+        watch_yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+        urgency=jnp.zeros((1, 2), dtype=jnp.float32),
+        utility_intent=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        utility_kind=jnp.asarray([[ORD_FRAG, ORD_NONE]], dtype=jnp.int8),
+    )
+    deployed_frag = jnp.asarray([[ORD_FRAG, ORD_NONE]], dtype=jnp.int8)
+
+    # Case A: second frag started under an already-fulfilled order, then order renewed (utility_fulfilled=False).
+    st_ineligible = L0DirectiveEnvState(
+        sim_state=cooking_sim,
+        directive=new_dir,
+        utility_fulfilled=jnp.zeros((1, 2), dtype=jnp.bool_),
+        cooking_order_eligible=jnp.zeros((1, 2), dtype=jnp.bool_),
+        cooking_from_current_order=jnp.zeros((1, 2), dtype=jnp.bool_),
+    )
+    eff_ful_a, next_ful_a, _, _ = _update_directive_cooking_fulfillment(
+        st_ineligible, released_sim, deployed_frag, controlled_agent=0
+    )
+    assert bool(eff_ful_a[0]) is True  # blocked from double-reward!
+    assert bool(next_ful_a[0, 0]) is False  # does NOT consume new order's utility_fulfilled!
+
+    # Case B: frag started under an unfulfilled prior order, then renewed to a new frag order before release.
+    st_prior = L0DirectiveEnvState(
+        sim_state=cooking_sim,
+        directive=new_dir,
+        utility_fulfilled=jnp.zeros((1, 2), dtype=jnp.bool_),
+        cooking_order_eligible=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        cooking_from_current_order=jnp.zeros((1, 2), dtype=jnp.bool_),
+    )
+    eff_ful_b, next_ful_b, _, _ = _update_directive_cooking_fulfillment(
+        st_prior, released_sim, deployed_frag, controlled_agent=0
+    )
+    assert bool(eff_ful_b[0]) is False  # eligible for obedience reward for its prior order!
+    assert bool(next_ful_b[0, 0]) is False  # does NOT consume the brand-new order's utility_fulfilled!

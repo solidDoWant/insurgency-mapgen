@@ -17,6 +17,7 @@ from mapgen.sim.core.explosives import (
     ORD_FRAG,
     ORD_NONE,
     OrdnanceAction,
+    make_ordnance_action,
     ordnance_action_mask,
 )
 from mapgen.sim.core.movement import MoveAction, idle_move_action
@@ -324,7 +325,7 @@ def idle_sim_action(batch_size: int, num_agents: int) -> SimAction:
             sights_up=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
             aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
         ),
-        ordnance=OrdnanceAction(
+        ordnance=make_ordnance_action(
             throw_kind=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
             throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
             detonate_c4=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
@@ -432,6 +433,9 @@ def _sim_action_spec(num_agents: int) -> SimAction:
             ),
             throw_vel=cast(jax.Array, ArraySpec(shape=(num_agents, 3), dtype=jnp.float32)),
             detonate_c4=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
+            hold_cook=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
+            throw_underhand=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
+            immediate_throw=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
         ),
     )
 

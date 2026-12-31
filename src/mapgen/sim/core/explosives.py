@@ -409,6 +409,36 @@ class OrdnanceAction(NamedTuple):
     immediate_throw: jax.Array | None = None  # optional bool[B, A]  True=bypass hold-to-cook for mixed-batch NPC slots
 
 
+def make_ordnance_action(
+    throw_kind: jax.Array,
+    throw_vel: jax.Array,
+    detonate_c4: jax.Array,
+    *,
+    hold_cook: jax.Array | None = None,
+    throw_underhand: jax.Array | None = None,
+    immediate_throw: jax.Array | None = None,
+) -> OrdnanceAction:
+    """Build an :class:`OrdnanceAction` with all optional bool leaves materialized as ``bool[B, A]`` arrays."""
+    tk = jnp.asarray(throw_kind, dtype=jnp.int8)
+    hc = (tk > jnp.int8(ORD_NONE)) if hold_cook is None else jnp.asarray(hold_cook, dtype=jnp.bool_)
+    tu = (
+        jnp.zeros_like(tk, dtype=jnp.bool_)
+        if throw_underhand is None
+        else jnp.asarray(throw_underhand, dtype=jnp.bool_)
+    )
+    imm = (
+        jnp.ones_like(tk, dtype=jnp.bool_) if immediate_throw is None else jnp.asarray(immediate_throw, dtype=jnp.bool_)
+    )
+    return OrdnanceAction(
+        throw_kind=tk,
+        throw_vel=jnp.asarray(throw_vel, dtype=jnp.float32),
+        detonate_c4=jnp.asarray(detonate_c4, dtype=jnp.bool_),
+        hold_cook=hc,
+        throw_underhand=tu,
+        immediate_throw=imm,
+    )
+
+
 class ExplosivesStepOut(NamedTuple):
     """Outputs produced by ``step_explosives`` for one tick."""
 
@@ -2319,6 +2349,7 @@ __all__ = [
     "kit_frag_table_for_classes",
     "l1_utility_action_mask",
     "latch_ordered_utility_kind",
+    "make_ordnance_action",
     "ordnance_action_mask",
     "sample_kit_frag_stock",
     "step_explosives",

@@ -162,6 +162,8 @@ class L0DirectiveEnvState(NamedTuple):
     sim_state: SimState
     directive: L1Directive
     utility_fulfilled: jax.Array  # bool[B, A]  True once ordered utility_kind was rewarded for current directive
+    cooking_order_eligible: jax.Array | None = None  # bool[B, A]  latched (~utility_fulfilled) at cook start
+    cooking_from_current_order: jax.Array | None = None  # bool[B, A]  False if order renewed mid-cook
 
 
 def l0_directive_obs_dim(caps: BucketCaps) -> int:
@@ -810,6 +812,46 @@ def _sample_l1_directives_with_dropout(
     return sample_synthetic_l1_directives(key, sim_state, tables)
 
 
+def _update_directive_cooking_fulfillment(
+    state: L0DirectiveEnvState,
+    next_sim_state: SimState,
+    deployed_all: jax.Array,
+    *,
+    controlled_agent: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute ``(eff_already_fulfilled_ctrl, next_fulfilled, next_eligible, next_from_cur)`` for one L0 tick."""
+    prev_ck = state.sim_state.agents.cooking_kind.astype(jnp.int8)
+    was_cooking = (prev_ck > jnp.int8(ORD_NONE)) & (prev_ck < jnp.int8(NUM_ORD_KINDS))
+    next_ck = next_sim_state.agents.cooking_kind.astype(jnp.int8)
+    is_cooking_next = (next_ck > jnp.int8(ORD_NONE)) & (next_ck < jnp.int8(NUM_ORD_KINDS))
+    prev_eligible = ~state.utility_fulfilled if state.cooking_order_eligible is None else state.cooking_order_eligible
+    prev_from_cur = (
+        jnp.ones_like(state.utility_fulfilled)
+        if state.cooking_from_current_order is None
+        else state.cooking_from_current_order
+    )
+    matched_util = (
+        state.directive.has_directive
+        & (state.directive.utility_kind > jnp.int8(ORD_NONE))
+        & (deployed_all == state.directive.utility_kind)
+        & jnp.where(was_cooking, prev_from_cur, jnp.bool_(True))
+    )
+    eff_already_fulfilled = jnp.where(
+        was_cooking[:, controlled_agent],
+        ~prev_eligible[:, controlled_agent],
+        state.utility_fulfilled[:, controlled_agent],
+    )
+    next_fulfilled = state.utility_fulfilled | matched_util
+    started_cook = (~was_cooking) & is_cooking_next
+    next_eligible = jnp.where(
+        started_cook, ~state.utility_fulfilled, jnp.where(is_cooking_next, prev_eligible, jnp.bool_(False))
+    )
+    next_from_cur = jnp.where(
+        started_cook, jnp.bool_(True), jnp.where(is_cooking_next, prev_from_cur, jnp.bool_(False))
+    )
+    return eff_already_fulfilled, next_fulfilled, next_eligible, next_from_cur
+
+
 def wrap_level0_env_with_synthetic_directives(
     base_spec: EnvSpec,
     base_reset: ResetFn[SimState, jax.Array, Any],
@@ -851,7 +893,16 @@ def wrap_level0_env_with_synthetic_directives(
         dir_obs = project_l1_directive_obs(directive, sim_state.agents)[:, controlled_agent, :]
         obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         fulfilled = jnp.zeros(sim_state.agents.alive.shape, dtype=jnp.bool_)
-        return L0DirectiveEnvState(sim_state=sim_state, directive=directive, utility_fulfilled=fulfilled), obs
+        return (
+            L0DirectiveEnvState(
+                sim_state=sim_state,
+                directive=directive,
+                utility_fulfilled=fulfilled,
+                cooking_order_eligible=jnp.zeros_like(fulfilled),
+                cooking_from_current_order=jnp.zeros_like(fulfilled),
+            ),
+            obs,
+        )
 
     ordered_step = getattr(base_step, "_step_with_ordered_utility", None)
 
@@ -883,13 +934,8 @@ def wrap_level0_env_with_synthetic_directives(
             action=action,
             controlled_agent=controlled_agent,
         )
-        prev_ck_all = state.sim_state.agents.cooking_kind.astype(jnp.int8)
-        was_cooking_all = (prev_ck_all > jnp.int8(ORD_NONE)) & (prev_ck_all < jnp.int8(NUM_ORD_KINDS))
-        eff_uk_all = jnp.where(was_cooking_all, prev_ck_all, state.directive.utility_kind).astype(jnp.int8)
-        matched_util = (
-            (state.directive.has_directive | was_cooking_all)
-            & (eff_uk_all > jnp.int8(ORD_NONE))
-            & (deployed_all == eff_uk_all)
+        eff_already_fulfilled, next_fulfilled, next_eligible, next_from_cur = _update_directive_cooking_fulfillment(
+            state, next_sim_state, deployed_all, controlled_agent=controlled_agent
         )
         if directive_reward_scale > 0.0:
             done_mask = out.terminated | out.truncated
@@ -900,10 +946,9 @@ def wrap_level0_env_with_synthetic_directives(
                 action,
                 controlled_agent=controlled_agent,
                 scale=directive_reward_scale,
-                already_fulfilled=state.utility_fulfilled[:, controlled_agent],
+                already_fulfilled=eff_already_fulfilled,
             )
             reward = reward + jnp.where(done_mask, jnp.float32(0.0), dir_shaping)
-        next_fulfilled = state.utility_fulfilled | matched_util
         if directive_renew_ticks > 0:
             renew = (next_sim_state.tick > jnp.int32(0)) & (
                 (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
@@ -911,6 +956,7 @@ def wrap_level0_env_with_synthetic_directives(
             fresh_dir = _sample_l1_directives_with_dropout(k_dir, next_sim_state, tables, eff_dropout)
             next_directive = _select_lane_mask(renew, fresh_dir, state.directive)
             next_fulfilled = jnp.where(renew[:, None], jnp.bool_(False), next_fulfilled)
+            next_from_cur = jnp.where(renew[:, None], jnp.bool_(False), next_from_cur)
         else:
             next_directive = state.directive
         dir_obs = project_l1_directive_obs(next_directive, next_sim_state.agents)[:, controlled_agent, :]
@@ -922,6 +968,8 @@ def wrap_level0_env_with_synthetic_directives(
             sim_state=next_sim_state,
             directive=next_directive,
             utility_fulfilled=next_fulfilled,
+            cooking_order_eligible=next_eligible,
+            cooking_from_current_order=next_from_cur,
         ), make_step_out(obs, reward, out.terminated, out.truncated, info=info)
 
     step_fn: StepFn[L0DirectiveEnvState, jax.Array, Any] = (

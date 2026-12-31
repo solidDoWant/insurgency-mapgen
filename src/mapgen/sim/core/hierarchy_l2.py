@@ -51,6 +51,7 @@ from mapgen.sim.core.explosives import (
     OrdnanceAction,
     l1_utility_action_mask,
     latch_ordered_utility_kind,
+    make_ordnance_action,
     ordnance_action_mask,
 )
 from mapgen.sim.core.hierarchy_directives import (
@@ -403,7 +404,7 @@ def _order_ordnance_action(
     vz = delta[..., 2] / t_flight + jnp.float32(0.5 * DEFAULT_GRAVITY) * t_flight
     frag_vel = jnp.stack([vx, vy, vz], axis=-1).astype(jnp.float32)
 
-    return OrdnanceAction(
+    return make_ordnance_action(
         throw_kind=jnp.where(can_throw, jnp.int8(ORD_FRAG), cache_ord.throw_kind),
         throw_vel=jnp.where(can_throw[..., None], frag_vel, cache_ord.throw_vel),
         detonate_c4=cache_ord.detonate_c4,

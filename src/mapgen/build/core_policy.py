@@ -1527,35 +1527,13 @@ def _decoded(
 @partial(jax.jit, static_argnames="rows")
 def _decoded_legacy_v2(actions: jax.Array, rows: int) -> SimAction:
     """Decode legacy v2 25-dim flat actions with exact parity (9-way ordnance [16:25] + slot-13 C4 detonate)."""
-    act = jnp.clip(jnp.asarray(actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
-    base = decode_flat_action(act[:, :FLAT_ACTION_DIM], rows, 2)
-    ord_slice = act[:, FLAT_ACTION_DIM:LEGACY_V2_FLAT_ACTION_DIM]
-    has_cat = jnp.max(ord_slice, axis=-1) > jnp.min(ord_slice, axis=-1)
-    cat_kind = jnp.argmax(ord_slice, axis=-1).astype(jnp.int8)
-    legacy_kind = jnp.where(act[:, 12] > jnp.float32(0.5), jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE))
-    throw_kind_one = jnp.where(has_cat, cat_kind, legacy_kind).astype(jnp.int8)
-    det_one = act[:, 13] > jnp.float32(0.5)
-    ordnance = base.ordnance._replace(
-        throw_kind=base.ordnance.throw_kind.at[:, 0].set(throw_kind_one),
-        detonate_c4=base.ordnance.detonate_c4.at[:, 0].set(det_one),
-        hold_cook=None,
-        throw_underhand=None,
-    )
-    return base._replace(ordnance=ordnance)
+    return decode_flat_action(actions, rows, 2, action_layout_version=LEGACY_V2_ACTION_LAYOUT_VERSION)
 
 
 @partial(jax.jit, static_argnames="rows")
 def _decoded_legacy_v1(actions: jax.Array, rows: int) -> SimAction:
     """Decode legacy v1 16-dim flat actions with exact parity (slot-12 throw_frag + slot-13 C4 detonate)."""
-    act = jnp.clip(jnp.asarray(actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
-    base = decode_flat_action(act, rows, 2)
-    det_one = act[:, 13] > jnp.float32(0.5)
-    ordnance = base.ordnance._replace(
-        detonate_c4=base.ordnance.detonate_c4.at[:, 0].set(det_one),
-        hold_cook=None,
-        throw_underhand=None,
-    )
-    return base._replace(ordnance=ordnance)
+    return decode_flat_action(actions, rows, 2, action_layout_version=LEGACY_ACTION_LAYOUT_VERSION)
 
 
 def live_ordnance_mask(observations: Sequence[Observation]) -> npt.NDArray[np.bool_]:

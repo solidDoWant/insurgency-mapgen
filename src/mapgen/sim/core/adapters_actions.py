@@ -35,6 +35,7 @@ from mapgen.sim.core.explosives import (
     UNDERHAND_THROW_SPEED,
     UNDERHAND_UP_VEL,
     OrdnanceAction,
+    make_ordnance_action,
     view_throw_velocity,
 )
 from mapgen.sim.core.movement import MoveAction, idle_move_action
@@ -263,6 +264,19 @@ def _decode_flat_throw_vel(
     )
 
 
+def _decode_legacy_ordnance_kind(act: jax.Array, *, action_layout_version: int) -> jax.Array:
+    """Decode legacy v2 9-way ordnance head ``[..., 16:25]`` (with slot-12 fallback) or v1 slot-12 frag."""
+    legacy_frag = jnp.where(
+        act[..., 12] > jnp.float32(_THROW_THRESHOLD), jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)
+    ).astype(jnp.int8)
+    if int(act.shape[-1]) >= LEGACY_V2_FLAT_ACTION_DIM and action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
+        ord_slice = act[..., FLAT_ACTION_DIM:LEGACY_V2_FLAT_ACTION_DIM]
+        has_cat = jnp.max(ord_slice, axis=-1) > jnp.min(ord_slice, axis=-1)
+        cat_kind = jnp.argmax(ord_slice, axis=-1).astype(jnp.int8)
+        return jnp.where(has_cat, cat_kind, legacy_frag).astype(jnp.int8)
+    return legacy_frag
+
+
 def _resolve_flat_ordnance_fields(
     act: jax.Array,
     slot_mask: jax.Array,
@@ -273,8 +287,31 @@ def _resolve_flat_ordnance_fields(
     pitch_deg: jax.Array | None,
     ordered_utility_kind: jax.Array | None,
     detonate_c4: jax.Array | None,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> OrdnanceAction:
-    """Decode ordnance channels (deploy_ordered_utility, throw_underhand, optional L1 C4 detonate)."""
+    """Decode ordnance channels for v3 (deploy/underhand) or legacy v2/v1 (9-way/frag + slot-13 C4 detonate)."""
+    is_legacy = action_layout_version < ACTION_LAYOUT_VERSION or int(act.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM
+    if is_legacy:
+        eff_ver = (
+            LEGACY_V2_ACTION_LAYOUT_VERSION
+            if int(act.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM
+            else action_layout_version
+        )
+        throw_one = _decode_legacy_ordnance_kind(act, action_layout_version=eff_ver)
+        throw_kind_ba = jnp.where(slot_mask, throw_one[:, None], jnp.int8(ORD_NONE)).astype(jnp.int8)
+        det_one = act[:, 13] > jnp.float32(_THROW_THRESHOLD)
+        detonate_ba = slot_mask & det_one[:, None]
+        throw_vel_grid = _decode_flat_throw_vel(
+            throw_kind_ba,
+            slot_mask,
+            batch_size=batch_size,
+            num_agents=num_agents,
+            yaw_deg=yaw_deg,
+            pitch_deg=pitch_deg,
+            underhand_ba=None,
+        )
+        return make_ordnance_action(throw_kind=throw_kind_ba, throw_vel=throw_vel_grid, detonate_c4=detonate_ba)
+
     deploy_one = act[:, FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(_THROW_THRESHOLD)
     underhand_one = act[:, FLAT_THROW_UNDERHAND_IDX] > jnp.float32(0.0)
     throw_underhand_ba = jnp.where(
@@ -292,12 +329,14 @@ def _resolve_flat_ordnance_fields(
         valid_order = (ord_k_ba > jnp.int8(ORD_NONE)) & (ord_k_ba < jnp.int8(NUM_ORD_KINDS))
         eff_deploy_ba = slot_mask & deploy_one[:, None] & valid_order
         throw_kind_ba = jnp.where(eff_deploy_ba, ord_k_ba, jnp.int8(ORD_NONE)).astype(jnp.int8)
-        hold_cook_ba: jax.Array | None = eff_deploy_ba
+        hold_cook_ba: jax.Array = eff_deploy_ba
+        immediate_ba = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
     else:
         throw_kind_ba = jnp.where(slot_mask & deploy_one[:, None], jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)).astype(
             jnp.int8
         )
-        hold_cook_ba = None
+        hold_cook_ba = throw_kind_ba > jnp.int8(ORD_NONE)
+        immediate_ba = jnp.ones((batch_size, num_agents), dtype=jnp.bool_)
     throw_vel_grid = _decode_flat_throw_vel(
         throw_kind_ba,
         slot_mask,
@@ -317,12 +356,13 @@ def _resolve_flat_ordnance_fields(
         detonate_ba = slot_mask & det_ba
     else:
         detonate_ba = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
-    return OrdnanceAction(
+    return make_ordnance_action(
         throw_kind=throw_kind_ba,
         throw_vel=throw_vel_grid,
         detonate_c4=detonate_ba,
         hold_cook=hold_cook_ba,
         throw_underhand=throw_underhand_ba,
+        immediate_throw=immediate_ba,
     )
 
 
@@ -337,23 +377,19 @@ def decode_flat_action(
     pitch_deg: jax.Array | None = None,
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> SimAction:
-    """Decode ``float32[B, FLAT_ACTION_DIM]`` into a ``SimAction`` for controlled agent slots.
-
-    Values outside ``[-1.0, 1.0]`` are clipped safely before decoding. When ``controlled_mask``
-    is provided (shape ``(A,)`` or ``(B, A)``), all True slots receive the decoded action and
-    False slots stay idle; otherwise only ``controlled_agent`` receives the decoded action.
-    When ``ordered_utility_kind`` is provided (shape ``(B,)`` or ``(B, A)``), slot 12
-    (``deploy_ordered_utility``) is strictly gated on ``0 < ordered_utility_kind < NUM_ORD_KINDS``
-    and enables hold-to-cook for cookable hand grenades; slot 13 selects underhand lob vs overhand.
-    """
+    """Decode ``float32[B, FLAT_ACTION_DIM]`` (or legacy v2 25-dim) into a ``SimAction`` for controlled slots."""
     _validate_controlled_agent(controlled_agent, num_agents)
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
 
     act = jnp.clip(jnp.asarray(flat_action, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
-    if act.shape != (batch_size, FLAT_ACTION_DIM):
-        raise ValueError(f"Expected flat_action shape {(batch_size, FLAT_ACTION_DIM)}, got {act.shape}")
+    if act.ndim != 2 or act.shape[0] != batch_size or act.shape[1] not in (FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM):
+        raise ValueError(
+            f"Expected flat_action shape {(batch_size, FLAT_ACTION_DIM)} or {(batch_size, LEGACY_V2_FLAT_ACTION_DIM)}, "
+            f"got {act.shape}"
+        )
 
     if controlled_mask is None:
         slot_mask = (jnp.arange(num_agents, dtype=jnp.int32) == jnp.int32(controlled_agent))[None, :]
@@ -394,6 +430,7 @@ def decode_flat_action(
         pitch_deg=pitch_deg,
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
+        action_layout_version=action_layout_version,
     )
     switch_raw = act[:, 14]
     switch_one = jnp.where(
@@ -442,11 +479,15 @@ def decode_per_agent_flat_actions(
     gear_toggles: jax.Array | None = None,
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
+    action_layout_version: int = ACTION_LAYOUT_VERSION,
 ) -> SimAction:
-    """Decode ``float32[B, A, FLAT_ACTION_DIM]`` into a batched multi-agent :class:`SimAction`."""
+    """Decode ``float32[B, A, FLAT_ACTION_DIM]`` (or legacy v2 25-dim) into a batched multi-agent :class:`SimAction`."""
     act = jnp.clip(jnp.asarray(flat_actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
-    if act.ndim != 3 or act.shape[-1] != FLAT_ACTION_DIM:
-        raise ValueError(f"Expected flat_actions shape (B, A, {FLAT_ACTION_DIM}), got {act.shape}")
+    if act.ndim != 3 or act.shape[-1] not in (FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM):
+        raise ValueError(
+            f"Expected flat_actions shape (B, A, {FLAT_ACTION_DIM}) or (B, A, {LEGACY_V2_FLAT_ACTION_DIM}), "
+            f"got {act.shape}"
+        )
     batch_size, num_agents, _ = act.shape
     stance_raw = act[..., 4]
     want_stance = jnp.where(
@@ -487,29 +528,47 @@ def decode_per_agent_flat_actions(
         sights_up=act[..., 11] > jnp.float32(0.0),
         aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
     )
-    deploy_ba = act[..., FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(_THROW_THRESHOLD)
-    underhand_ba = act[..., FLAT_THROW_UNDERHAND_IDX] > jnp.float32(0.0)
-    if ordered_utility_kind is not None:
-        ord_k = jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
-        valid_order = (ord_k > jnp.int8(ORD_NONE)) & (ord_k < jnp.int8(NUM_ORD_KINDS))
-        eff_deploy = deploy_ba & valid_order
-        throw_kind_ba = jnp.where(eff_deploy, ord_k, jnp.int8(ORD_NONE)).astype(jnp.int8)
-        hold_cook_ba: jax.Array | None = eff_deploy
+    is_legacy = action_layout_version < ACTION_LAYOUT_VERSION or int(act.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM
+    if is_legacy:
+        eff_ver = (
+            LEGACY_V2_ACTION_LAYOUT_VERSION
+            if int(act.shape[-1]) == LEGACY_V2_FLAT_ACTION_DIM
+            else action_layout_version
+        )
+        throw_kind_ba = _decode_legacy_ordnance_kind(act, action_layout_version=eff_ver)
+        det_ba = act[..., 13] > jnp.float32(_THROW_THRESHOLD)
+        ordnance = make_ordnance_action(
+            throw_kind=throw_kind_ba,
+            throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
+            detonate_c4=det_ba,
+        )
     else:
-        throw_kind_ba = jnp.where(deploy_ba, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)).astype(jnp.int8)
-        hold_cook_ba = None
-    det_ba = (
-        jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
-        if detonate_c4 is None
-        else jnp.broadcast_to(jnp.asarray(detonate_c4, dtype=jnp.bool_), (batch_size, num_agents))
-    )
-    ordnance = OrdnanceAction(
-        throw_kind=throw_kind_ba,
-        throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
-        detonate_c4=det_ba,
-        hold_cook=hold_cook_ba,
-        throw_underhand=underhand_ba,
-    )
+        deploy_ba = act[..., FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(_THROW_THRESHOLD)
+        underhand_ba = act[..., FLAT_THROW_UNDERHAND_IDX] > jnp.float32(0.0)
+        if ordered_utility_kind is not None:
+            ord_k = jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
+            valid_order = (ord_k > jnp.int8(ORD_NONE)) & (ord_k < jnp.int8(NUM_ORD_KINDS))
+            eff_deploy = deploy_ba & valid_order
+            throw_kind_ba = jnp.where(eff_deploy, ord_k, jnp.int8(ORD_NONE)).astype(jnp.int8)
+            hold_cook_ba: jax.Array = eff_deploy
+            immediate_ba = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+        else:
+            throw_kind_ba = jnp.where(deploy_ba, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)).astype(jnp.int8)
+            hold_cook_ba = throw_kind_ba > jnp.int8(ORD_NONE)
+            immediate_ba = jnp.ones((batch_size, num_agents), dtype=jnp.bool_)
+        det_ba = (
+            jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+            if detonate_c4 is None
+            else jnp.broadcast_to(jnp.asarray(detonate_c4, dtype=jnp.bool_), (batch_size, num_agents))
+        )
+        ordnance = make_ordnance_action(
+            throw_kind=throw_kind_ba,
+            throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
+            detonate_c4=det_ba,
+            hold_cook=hold_cook_ba,
+            throw_underhand=underhand_ba,
+            immediate_throw=immediate_ba,
+        )
     if gear_toggles is None:
         siderail_on = act[..., 15] > jnp.float32(0.0)
         resolved_gear: jax.Array | None = (
@@ -540,60 +599,44 @@ def _merge_ordnance_actions(
     npc_ord: OrdnanceAction,
     slot_mask: jax.Array,
 ) -> OrdnanceAction:
-    """Merge controlled and NPC :class:`OrdnanceAction` leaves, keeping immediate throws when ``hold_cook`` is None."""
-
-    def _merge_opt_bool(
-        c_opt: jax.Array | None,
-        n_opt: jax.Array | None,
-        *,
-        c_default: jax.Array | None = None,
-        n_default: jax.Array | None = None,
-    ) -> jax.Array | None:
-        if c_opt is None and n_opt is None:
-            return None
-        ref_b = c_opt if c_opt is not None else n_opt
-        assert ref_b is not None
-        zeros_b = jnp.zeros_like(ref_b, dtype=jnp.bool_)
-        c_b = (
-            (zeros_b if c_default is None else c_default.astype(jnp.bool_))
-            if c_opt is None
-            else c_opt.astype(jnp.bool_)
-        )
-        n_b = (
-            (zeros_b if n_default is None else n_default.astype(jnp.bool_))
-            if n_opt is None
-            else n_opt.astype(jnp.bool_)
-        )
-        return jnp.where(slot_mask, c_b, n_b)
-
-    c_hc, n_hc = ctrl_ord.hold_cook, npc_ord.hold_cook
-    if (c_hc is None) != (n_hc is None) or ctrl_ord.immediate_throw is not None or npc_ord.immediate_throw is not None:
-        c_imm = (
-            jnp.full_like(ctrl_ord.throw_kind, c_hc is None, dtype=jnp.bool_)
+    """Merge controlled and NPC :class:`OrdnanceAction` leaves, always returning materialized bool arrays."""
+    c_ord = make_ordnance_action(
+        ctrl_ord.throw_kind,
+        ctrl_ord.throw_vel,
+        ctrl_ord.detonate_c4,
+        hold_cook=ctrl_ord.hold_cook,
+        throw_underhand=ctrl_ord.throw_underhand,
+        immediate_throw=(
+            jnp.full_like(ctrl_ord.throw_kind, ctrl_ord.hold_cook is None, dtype=jnp.bool_)
             if ctrl_ord.immediate_throw is None
-            else ctrl_ord.immediate_throw.astype(jnp.bool_)
-        )
-        n_imm = (
-            jnp.full_like(npc_ord.throw_kind, n_hc is None, dtype=jnp.bool_)
-            if npc_ord.immediate_throw is None
-            else npc_ord.immediate_throw.astype(jnp.bool_)
-        )
-        merged_immediate: jax.Array | None = jnp.where(slot_mask, c_imm, n_imm)
-    else:
-        merged_immediate = None
-
-    return OrdnanceAction(
-        throw_kind=jnp.where(slot_mask, ctrl_ord.throw_kind, npc_ord.throw_kind),
-        throw_vel=jnp.where(slot_mask[..., None], ctrl_ord.throw_vel, npc_ord.throw_vel),
-        detonate_c4=jnp.where(slot_mask, ctrl_ord.detonate_c4, npc_ord.detonate_c4),
-        hold_cook=_merge_opt_bool(
-            c_hc,
-            n_hc,
-            c_default=ctrl_ord.throw_kind > jnp.int8(ORD_NONE),
-            n_default=npc_ord.throw_kind > jnp.int8(ORD_NONE),
+            else ctrl_ord.immediate_throw
         ),
-        throw_underhand=_merge_opt_bool(ctrl_ord.throw_underhand, npc_ord.throw_underhand),
-        immediate_throw=merged_immediate,
+    )
+    n_ord = make_ordnance_action(
+        npc_ord.throw_kind,
+        npc_ord.throw_vel,
+        npc_ord.detonate_c4,
+        hold_cook=npc_ord.hold_cook,
+        throw_underhand=npc_ord.throw_underhand,
+        immediate_throw=(
+            jnp.full_like(npc_ord.throw_kind, npc_ord.hold_cook is None, dtype=jnp.bool_)
+            if npc_ord.immediate_throw is None
+            else npc_ord.immediate_throw
+        ),
+    )
+    assert c_ord.hold_cook is not None
+    assert n_ord.hold_cook is not None
+    assert c_ord.throw_underhand is not None
+    assert n_ord.throw_underhand is not None
+    assert c_ord.immediate_throw is not None
+    assert n_ord.immediate_throw is not None
+    return OrdnanceAction(
+        throw_kind=jnp.where(slot_mask, c_ord.throw_kind, n_ord.throw_kind),
+        throw_vel=jnp.where(slot_mask[..., None], c_ord.throw_vel, n_ord.throw_vel),
+        detonate_c4=jnp.where(slot_mask, c_ord.detonate_c4, n_ord.detonate_c4),
+        hold_cook=jnp.where(slot_mask, c_ord.hold_cook, n_ord.hold_cook),
+        throw_underhand=jnp.where(slot_mask, c_ord.throw_underhand, n_ord.throw_underhand),
+        immediate_throw=jnp.where(slot_mask, c_ord.immediate_throw, n_ord.immediate_throw),
     )
 
 
@@ -669,7 +712,7 @@ def _apply_throw_policy(
     target_xy = state.agents.pos[..., :2] + eff_vel[..., :2]
     override = throw_policy(state, throw_key, agent_indices, target_xy)
     wants_throw = action.ordnance.throw_kind > jnp.int8(ORD_NONE)
-    new_ordnance = OrdnanceAction(
+    new_ordnance = make_ordnance_action(
         throw_kind=jnp.where(wants_throw, override.throw_kind.astype(jnp.int8), action.ordnance.throw_kind),
         throw_vel=jnp.where(
             wants_throw[..., None],
