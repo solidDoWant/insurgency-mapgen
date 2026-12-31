@@ -28,7 +28,10 @@ from mapgen.sim.core.checkpoint import (
     action_dist_from_meta,
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
+    encoder_rmsnorm_silu_from_meta,
+    enemy_qk_norm_gate_from_meta,
     enemy_set_spec_from_meta,
+    mup_base_width_from_meta,
 )
 from mapgen.sim.core.explosives import ORD_NONE, make_ordnance_action
 from mapgen.sim.core.hierarchy_directives import (
@@ -60,7 +63,7 @@ from mapgen.sim.core.step import (
 from mapgen.sim.rl_dist import hybrid_bernoulli_mode, tanh_gaussian_mode
 from mapgen.sim.rl_norm import obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock
-from mapgen.sim.rl_trainer_core import encode_actor_critic_obs, normalize_actor_critic_obs
+from mapgen.sim.rl_trainer_core import encode_actor_critic_obs, mup_readout_scale, normalize_actor_critic_obs
 
 
 def build_differential_lr_optimizer(
@@ -428,6 +431,9 @@ def _eval_frozen_forward(
     binary_action_indices = binary_action_indices_from_meta(policy.meta)
     categorical_action_slices = categorical_action_slices_from_meta(policy.meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(policy.meta)
+    use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(policy.meta)
+    use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(policy.meta)
+    mup_base_width = mup_base_width_from_meta(policy.meta)
     allow_pickup_pad = float(cfg.get("pickup_order_prob", 0.0)) > 0.0
     obs_layout_ver = policy_obs_layout_version(policy)
     flat_obs = _align_lower_obs(
@@ -454,9 +460,14 @@ def _eval_frozen_forward(
         enemy_set_k=enemy_set_k,
         enemy_slot_dim=enemy_slot_dim,
         enemy_set_start=enemy_set_start,
+        use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
+        use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
     )
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
-    pi_raw = (feat @ params.pi_w + params.pi_b).astype(jnp.float32)
+    pi_proj = feat @ params.pi_w
+    if mup_base_width is not None:
+        pi_proj = pi_proj * jnp.asarray(mup_readout_scale(hidden_dim, mup_base_width), dtype=pi_proj.dtype)
+    pi_raw = (pi_proj + params.pi_b).astype(jnp.float32)
     if action_dist == "hybrid_bernoulli":
         act = hybrid_bernoulli_mode(
             pi_raw,

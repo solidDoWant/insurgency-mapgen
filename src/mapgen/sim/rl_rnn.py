@@ -40,9 +40,11 @@ class GRUCellBlock(nn.Module):
         prev_done: jax.Array,
     ) -> tuple[jax.Array, jax.Array]:
         masked_carry = _zero_done_carry(carry, prev_done)
-        cell = nn.GRUCell(features=self.hidden_size)
-        new_carry, output = cell(masked_carry, inputs)
-        return new_carry, output
+        carry_dtype = masked_carry.dtype
+        cell_dtype = inputs.dtype
+        cell = nn.GRUCell(features=self.hidden_size, dtype=cell_dtype)
+        new_carry, output = cell(masked_carry.astype(cell_dtype), inputs)
+        return new_carry.astype(carry_dtype), output
 
 
 def gru_scan(

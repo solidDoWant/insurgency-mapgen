@@ -42,6 +42,7 @@ from mapgen.sim.rl_trainer_core import (
     EnemyAttentionParams,
     TrainState,
     encode_actor_critic_obs,
+    mup_readout_scale,
     normalize_actor_critic_obs,
 )
 
@@ -332,6 +333,40 @@ def enemy_set_spec_from_meta(meta: Mapping[str, Any]) -> tuple[int, int, int | N
     return k, d, s
 
 
+def enemy_qk_norm_gate_from_meta(meta: Mapping[str, Any]) -> bool:
+    """Resolve ``use_enemy_qk_norm_gate`` from checkpoint ``extra_meta`` or ``config``."""
+    extra = meta.get("extra_meta")
+    if isinstance(extra, Mapping) and isinstance(extra.get("use_enemy_qk_norm_gate"), bool):
+        return bool(extra["use_enemy_qk_norm_gate"])
+    cfg = meta.get("config")
+    if isinstance(cfg, Mapping) and isinstance(cfg.get("use_enemy_qk_norm_gate"), bool):
+        return bool(cfg["use_enemy_qk_norm_gate"])
+    return False
+
+
+def encoder_rmsnorm_silu_from_meta(meta: Mapping[str, Any]) -> bool:
+    """Resolve ``use_encoder_rmsnorm_silu`` from checkpoint ``extra_meta`` or ``config``."""
+    extra = meta.get("extra_meta")
+    if isinstance(extra, Mapping) and isinstance(extra.get("use_encoder_rmsnorm_silu"), bool):
+        return bool(extra["use_encoder_rmsnorm_silu"])
+    cfg = meta.get("config")
+    if isinstance(cfg, Mapping) and isinstance(cfg.get("use_encoder_rmsnorm_silu"), bool):
+        return bool(cfg["use_encoder_rmsnorm_silu"])
+    return False
+
+
+def mup_base_width_from_meta(meta: Mapping[str, Any]) -> int | None:
+    """Resolve optional ``mup_base_width`` from checkpoint ``extra_meta`` or ``config``."""
+    extra = meta.get("extra_meta")
+    raw = extra.get("mup_base_width") if isinstance(extra, Mapping) else None
+    if raw is None:
+        cfg = meta.get("config")
+        raw = cfg.get("mup_base_width") if isinstance(cfg, Mapping) else None
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+        return int(raw)
+    return None
+
+
 def _validate_policy_params_metadata(params: ActorCriticParams, meta: Mapping[str, Any], path: Path) -> None:
     """Validate that loaded ``params.pi_log_std`` matches ``action_dist`` and hybrid head metadata."""
     action_dist = action_dist_from_meta(meta)
@@ -615,6 +650,10 @@ def _make_policy_act_fn(
     binary_action_indices = binary_action_indices_from_meta(meta)
     categorical_action_slices = categorical_action_slices_from_meta(meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
+    use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(meta)
+    use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(meta)
+    mup_base_width = mup_base_width_from_meta(meta)
+    readout_scale = mup_readout_scale(hidden_dim, mup_base_width)
     gru = GRUCellBlock(hidden_size=hidden_dim)
 
     def _act_fn(
@@ -665,9 +704,14 @@ def _make_policy_act_fn(
             enemy_slot_dim=enemy_slot_dim,
             enemy_set_start=enemy_set_start,
             enemy_slots_override=slots_b,
+            use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
+            use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
         )
         next_hidden_b, feat_b = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
-        pi_raw_b = (feat_b @ params.pi_w + params.pi_b).astype(jnp.float32)
+        pi_proj_b = feat_b @ params.pi_w
+        if mup_base_width is not None:
+            pi_proj_b = pi_proj_b * jnp.asarray(readout_scale, dtype=pi_proj_b.dtype)
+        pi_raw_b = (pi_proj_b + params.pi_b).astype(jnp.float32)
         act_b = _select_policy_action(
             pi_raw_b,
             params.pi_log_std,
@@ -717,8 +761,11 @@ __all__ = [
     "binary_action_indices_from_meta",
     "categorical_action_slices_from_meta",
     "compute_checkpoint_digest",
+    "encoder_rmsnorm_silu_from_meta",
+    "enemy_qk_norm_gate_from_meta",
     "enemy_set_spec_from_meta",
     "load_core_checkpoint",
     "load_core_policy",
+    "mup_base_width_from_meta",
     "save_core_checkpoint",
 ]

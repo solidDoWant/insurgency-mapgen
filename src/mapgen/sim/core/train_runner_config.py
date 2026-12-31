@@ -99,6 +99,7 @@ from mapgen.sim.rl_bptt_schedule import (
 )
 from mapgen.sim.rl_league import HERStrategy, PFSPMode
 from mapgen.sim.rl_norm import ObsMinStd, validate_obs_min_std
+from mapgen.sim.rl_ppo import OptimizerMode
 from mapgen.sim.rl_trainer_core import ActionDistMode, TrainerConfig, ValueMode
 
 type CoreLevel = Literal["level0", "level1", "level2"]
@@ -261,6 +262,10 @@ class CoreTrainConfig:
     action_mean_hinge_limit: float = 2.0
     neuron_revival_every: int = 0
     neuron_revival_threshold: float = 0.01
+    use_enemy_qk_norm_gate: bool = False
+    use_encoder_rmsnorm_silu: bool = False
+    optimizer_mode: OptimizerMode = "adam"
+    mup_base_width: int | None = None
 
     def _validate_hierarchy(self) -> None:
         if not (0.0 <= self.partial_control_prob <= 1.0):
@@ -316,6 +321,10 @@ class CoreTrainConfig:
             raise ValueError(f"reload_log_std must be finite, got {self.reload_log_std}")
         if self.obs_min_std is not None:
             validate_obs_min_std(self.obs_min_std)
+        if self.optimizer_mode not in ("adam", "adamh", "muonh"):
+            raise ValueError(f"Unsupported optimizer_mode {self.optimizer_mode!r}")
+        if self.mup_base_width is not None and self.mup_base_width < 1:
+            raise ValueError(f"mup_base_width must be >= 1, got {self.mup_base_width}")
 
     def __post_init__(self) -> None:
         if self.iterations < 0:
@@ -423,6 +432,10 @@ class CoreTrainConfig:
             enemy_set_k=0 if level == "level2" else ENEMY_SET_K,
             enemy_slot_dim=0 if level == "level2" else ENEMY_SLOT_DIM,
             enemy_set_start=None if level == "level2" else enemy_set_obs_start(rays),
+            use_enemy_qk_norm_gate=self.use_enemy_qk_norm_gate,
+            use_encoder_rmsnorm_silu=self.use_encoder_rmsnorm_silu,
+            optimizer_mode=self.optimizer_mode,
+            mup_base_width=self.mup_base_width,
         )
 
 
@@ -814,6 +827,9 @@ def _build_checkpoint_extra_meta(
         "enemy_set_k": 0 if is_commander else ENEMY_SET_K,
         "enemy_slot_dim": 0 if is_commander else ENEMY_SLOT_DIM,
         "enemy_set_start": None if is_commander else enemy_set_obs_start(int(caps.rays)),
+        "use_enemy_qk_norm_gate": False if cfg is None else bool(cfg.use_enemy_qk_norm_gate),
+        "use_encoder_rmsnorm_silu": False if cfg is None else bool(cfg.use_encoder_rmsnorm_silu),
+        "mup_base_width": None if cfg is None else cfg.mup_base_width,
         "maps": [spec.map_name for spec in map_specs],
         "map_digest": _combine_map_digests(per_map_digests),
         "map_digests": map_digests,
@@ -899,6 +915,10 @@ def _build_run_info(
         "num_agents": int(primary.config.caps.agents),
         "num_rays": int(primary.config.caps.rays),
         "use_bf16": cfg.use_bf16,
+        "use_enemy_qk_norm_gate": cfg.use_enemy_qk_norm_gate,
+        "use_encoder_rmsnorm_silu": cfg.use_encoder_rmsnorm_silu,
+        "optimizer_mode": cfg.optimizer_mode,
+        "mup_base_width": cfg.mup_base_width,
         "value_mode": cfg.value_mode,
         "action_dist": cfg.action_dist,
         "use_obs_norm": cfg.use_obs_norm,
