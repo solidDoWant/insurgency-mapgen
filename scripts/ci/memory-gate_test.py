@@ -365,6 +365,12 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("expected 1088 MiB", self.plan_of("unit", "pull-request"))
         self.assertIn("expected 1152 MiB", self.plan_of("unit", ""))
 
+    def test_sim_unit_shards_plan_2688_mib_so_at_most_two_overlap_in_6144_mib_budget(self) -> None:
+        for suffix in "abcdef":
+            label = f"sim-unit-{suffix}"
+            self.assertIn("expected 2688 MiB", self.plan_of(label, "pull-request"))
+            self.assertIn("expected 2688 MiB", self.plan_of(label, ""))
+
     def test_a_pull_request_plans_sim_2_and_sim_3_at_their_pull_request_peaks(self) -> None:
         self.assertIn("expected 3161 MiB", self.plan_of("sim-2", "pull-request"))
         self.assertIn("expected 3161 MiB", self.plan_of("sim-3", "pull-request"))

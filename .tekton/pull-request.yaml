@@ -51,7 +51,7 @@ spec:
     # Every stage runs inside the dind sidecar's cgroup, so its memory is the memory of all stages
     # together. A pull request runs PR-scoped unit/sim shards in an 8 GiB dind pod (matching push.yaml),
     # and the memory gate plans stages within 75% of this 8 GiB (6,144 MiB; MEMORY_POD_LIMIT_MIB in ci.yaml)
-    # so up to 3 of the 6 `sim-unit-*` shards (and both `sim-jit-smoke-*` shards) run in parallel instead
+    # so up to 2 of the 6 `sim-unit-*` shards (and both `sim-jit-smoke-*` shards) run in parallel instead
     # of serializing one at a time. Request == limit (kata). The namespace quota (128Gi) is only a ceiling
     # and does not change.
     - pipelineTaskName: ci
