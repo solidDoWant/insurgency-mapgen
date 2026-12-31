@@ -34,8 +34,11 @@ BEST_SYMLINK_NAME: Final[str] = "best"
 LATEST_CHECKPOINT_NAME: Final[str] = "latest"
 LOWER_CHECKPOINT_SUBDIR: Final[str] = "lower"
 EXAMS_FILENAME: Final[str] = "exams.json"
-LOWER_GATE_MAX_NO_VIS_CROUCH_FRAC: Final[float] = 0.60
-LOWER_GATE_MIN_NO_VIS_MEDIAN_SPEED_U_S: Final[float] = 75.0
+LOWER_GATE_MAX_NO_VIS_CROUCH_FRAC: Final[float] = 0.65
+LOWER_GATE_MIN_NO_VIS_MEDIAN_SPEED_U_S: Final[float] = 55.0
+LOWER_GATE_L1_MIN_NO_VIS_MEDIAN_SPEED_U_S: Final[float] = 70.0
+LOWER_GATE_MAX_STUCK_WALK_FRAC: Final[float] = 0.40
+LOWER_GATE_MIN_UTILITY_COMPLIANCE: Final[float] = 0.25
 SUMMARY_FILENAME: Final[str] = "summary.json"
 BASELINE_CACHE_FILENAME: Final[str] = "exam_baselines.json"
 DEFAULT_JAX_CACHE_DIR: Final[Path] = Path.home() / ".cache" / "mapgen-jax"
@@ -438,6 +441,39 @@ def _find_checkpoint_exams_file(checkpoint_path: Path) -> Path | None:
     return None
 
 
+def _read_checkpoint_meta(checkpoint_path: Path) -> dict[str, Any]:
+    """Read ``meta.json`` for ``checkpoint_path``, returning ``{}`` when absent or unreadable."""
+    meta_path = checkpoint_path.expanduser().resolve() / "meta.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return dict(meta) if isinstance(meta, dict) else {}
+
+
+def _select_matching_exam_entry(
+    checkpoint_path: Path,
+    pool: Sequence[Mapping[str, Any]],
+    *,
+    meta_step: int | None,
+) -> Mapping[str, Any] | None:
+    """Pick the entry in ``pool`` matching ``checkpoint_path`` by name, step, or latest step."""
+    if not pool:
+        return None
+    resolved = checkpoint_path.expanduser().resolve()
+    target_name = resolved.parent.name if resolved.name == LOWER_CHECKPOINT_SUBDIR else resolved.name
+    by_name = [e for e in pool if e.get("checkpoint") == target_name]
+    if by_name:
+        return max(by_name, key=lambda e: int(e.get("step", -1)))
+    if meta_step is not None:
+        by_step = [e for e in pool if isinstance(e.get("step"), (int, float)) and int(e["step"]) == meta_step]
+        if by_step:
+            return by_step[-1]
+    return max(pool, key=lambda e: int(e.get("step", -1)))
+
+
 def _select_checkpoint_motor_exam_entry(
     checkpoint_path: Path,
     entries: Sequence[Mapping[str, Any]],
@@ -454,28 +490,28 @@ def _select_checkpoint_motor_exam_entry(
     # Prefer full-length team/directive exams over short 1v1 combat duel exams when both exist.
     non_combat = [e for e in motor_entries if str(e.get("stage", "")) != "level0-combat"]
     pool = non_combat if non_combat else motor_entries
+    meta = _read_checkpoint_meta(checkpoint_path)
+    raw_step = meta.get("step")
+    meta_step = int(raw_step) if isinstance(raw_step, (int, float)) else None
+    return _select_matching_exam_entry(checkpoint_path, pool, meta_step=meta_step)
 
-    resolved = checkpoint_path.expanduser().resolve()
-    target_name = resolved.parent.name if resolved.name == LOWER_CHECKPOINT_SUBDIR else resolved.name
-    by_name = [e for e in pool if e.get("checkpoint") == target_name]
-    if by_name:
-        return max(by_name, key=lambda e: int(e.get("step", -1)))
 
-    meta_step: int | None = None
-    meta_path = resolved / "meta.json"
-    if meta_path.is_file():
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if isinstance(meta, dict) and isinstance(meta.get("step"), (int, float)):
-                meta_step = int(meta["step"])
-        except (OSError, json.JSONDecodeError):
-            meta_step = None
-    if meta_step is not None:
-        by_step = [e for e in pool if isinstance(e.get("step"), (int, float)) and int(e["step"]) == meta_step]
-        if by_step:
-            return by_step[-1]
-
-    return max(pool, key=lambda e: int(e.get("step", -1)))
+def _select_checkpoint_utility_exam_entry(
+    checkpoint_path: Path,
+    entries: Sequence[Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    """Select the most relevant exam entry carrying ``utility_exact_compliance_rate``."""
+    utility_entries = [
+        e for e in entries if isinstance(e.get("scores"), Mapping) and "utility_exact_compliance_rate" in e["scores"]
+    ]
+    if not utility_entries:
+        return None
+    obedience = [e for e in utility_entries if str(e.get("stage", "")) == "level0-obedience"]
+    pool = obedience if obedience else utility_entries
+    meta = _read_checkpoint_meta(checkpoint_path)
+    raw_step = meta.get("step")
+    meta_step = int(raw_step) if isinstance(raw_step, (int, float)) else None
+    return _select_matching_exam_entry(checkpoint_path, pool, meta_step=meta_step)
 
 
 def check_lower_checkpoint_motor_gates(
@@ -483,21 +519,43 @@ def check_lower_checkpoint_motor_gates(
     *,
     label: str = "--l0-checkpoint",
     max_no_vis_crouch_frac: float = LOWER_GATE_MAX_NO_VIS_CROUCH_FRAC,
-    min_no_vis_median_speed_u_s: float = LOWER_GATE_MIN_NO_VIS_MEDIAN_SPEED_U_S,
-) -> dict[str, Any] | None:
-    """Fail fast when a lower checkpoint's sibling ``exams.json`` missed basic motor gates.
+    min_no_vis_median_speed_u_s: float | None = None,
+    max_stuck_walk_frac: float = LOWER_GATE_MAX_STUCK_WALK_FRAC,
+    min_utility_compliance: float = LOWER_GATE_MIN_UTILITY_COMPLIANCE,
+) -> dict[str, Any]:
+    """Fail fast when a lower checkpoint's sibling ``exams.json`` is missing or fails motor/utility gates.
 
-    Returns the inspected exam entry dict when ``exams.json`` is present and passes all gates,
-    or ``None`` when no sibling ``exams.json`` (or no motor-metric entry) exists so synthetic
-    checkpoints in unit tests pass untouched.
+    Raises :class:`ValueError` when ``exams.json`` is missing, has no matching motor-metric exam
+    entry, or violates any calibrated threshold. Pass ``--no-check-lower-gates`` on the CLI to
+    bypass for synthetic checkpoints without ``exams.json``.
     """
     exams_path = _find_checkpoint_exams_file(checkpoint_path)
     if exams_path is None:
-        return None
+        raise ValueError(
+            f"{label} ({checkpoint_path}) has no sibling {EXAMS_FILENAME}; cannot verify lower-checkpoint "
+            f"motor gates. Run exams before training higher levels, or pass --no-check-lower-gates to override."
+        )
     entries = _load_existing_exam_entries(exams_path)
     entry = _select_checkpoint_motor_exam_entry(checkpoint_path, entries)
     if entry is None:
-        return None
+        raise ValueError(
+            f"{label} ({checkpoint_path}) has no matching motor-metric exam entry in {exams_path}; "
+            f"cannot verify lower-checkpoint motor gates. Run exams before training higher levels, "
+            f"or pass --no-check-lower-gates to override."
+        )
+
+    resolved = checkpoint_path.expanduser().resolve()
+    meta = _read_checkpoint_meta(resolved)
+    checkpoint_level = meta.get("level") if isinstance(meta.get("level"), str) else None
+    is_nested_lower = resolved.name == LOWER_CHECKPOINT_SUBDIR
+    is_l1 = checkpoint_level == "level1" or (
+        checkpoint_level is None and (label == "--l1-checkpoint" or str(entry.get("stage", "")).startswith("level1"))
+    )
+    resolved_min_speed = (
+        float(min_no_vis_median_speed_u_s)
+        if min_no_vis_median_speed_u_s is not None
+        else (LOWER_GATE_L1_MIN_NO_VIS_MEDIAN_SPEED_U_S if is_l1 else LOWER_GATE_MIN_NO_VIS_MEDIAN_SPEED_U_S)
+    )
 
     scores = entry["scores"]
     failures: list[str] = []
@@ -507,8 +565,30 @@ def check_lower_checkpoint_motor_gates(
             failures.append(f"no_vis_crouch_frac={crouch_frac:.3f} > {max_no_vis_crouch_frac:.2f}")
     if "no_vis_median_speed_u_s" in scores:
         median_speed = float(scores["no_vis_median_speed_u_s"])
-        if math.isfinite(median_speed) and median_speed < min_no_vis_median_speed_u_s:
-            failures.append(f"no_vis_median_speed_u_s={median_speed:.1f} < {min_no_vis_median_speed_u_s:.1f}")
+        if math.isfinite(median_speed) and median_speed < resolved_min_speed:
+            failures.append(f"no_vis_median_speed_u_s={median_speed:.1f} < {resolved_min_speed:.1f}")
+    if "stuck_walk_frac" in scores:
+        stuck_frac = float(scores["stuck_walk_frac"])
+        if math.isfinite(stuck_frac) and stuck_frac > max_stuck_walk_frac:
+            failures.append(f"stuck_walk_frac={stuck_frac:.3f} > {max_stuck_walk_frac:.2f}")
+
+    utility_entry = _select_checkpoint_utility_exam_entry(resolved, entries)
+    has_l0_obedience = any(str(e.get("stage", "")) == "level0-obedience" for e in entries)
+    check_utility = (
+        (checkpoint_level == "level0" and not is_nested_lower)
+        or has_l0_obedience
+        or (utility_entry is not None and not is_l1)
+    )
+    if check_utility:
+        if utility_entry is None:
+            failures.append(
+                f"missing utility_exact_compliance_rate (required >= {min_utility_compliance:.2f} for level0)"
+            )
+        else:
+            util_rate = float(utility_entry["scores"]["utility_exact_compliance_rate"])
+            if math.isfinite(util_rate) and util_rate < min_utility_compliance:
+                failures.append(f"utility_exact_compliance_rate={util_rate:.3f} < {min_utility_compliance:.2f}")
+
     if failures:
         detail = ", ".join(failures)
         raise ValueError(

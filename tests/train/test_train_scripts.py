@@ -1569,6 +1569,7 @@ def test_train_l1_run_training_wires_pfsp_pool_and_counterattack_after_pass(
             "10",
             "--no-include-l2-order",
             "--no-export-replays",
+            "--no-check-lower-gates",
             "--pfsp-self-play",
             "--pfsp-scripted-weight",
             "0.5",
@@ -1697,6 +1698,7 @@ def test_train_l2_run_training_wires_pfsp_pool_and_counterattack_after_pass(
             "--iterations-per-pass",
             "10",
             "--no-export-replays",
+            "--no-check-lower-gates",
             "--pfsp-self-play",
             "--pfsp-scripted-weight",
             "0.5",
@@ -1812,7 +1814,7 @@ def test_pfsp_defender_npc_policy_mixes_l1_and_scripted_branchlessly(tmp_path: P
 
 
 def test_lower_checkpoint_motor_gates_in_train_l1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Lower-gate check passes when exams.json is absent or healthy, and rejects broken L0 feet."""
+    """Lower-gate check rejects missing exams.json and v13-like broken L0/L1, and passes v6-like metrics."""
     common = _load_script_module("_common")
     train_l1 = _load_script_module("train_l1")
 
@@ -1823,30 +1825,116 @@ def test_lower_checkpoint_motor_gates_in_train_l1(tmp_path: Path, monkeypatch: p
     best_link = l0_run / "checkpoints" / "best"
     best_link.symlink_to("snap_step_000500")
 
-    # 1. Absent exams.json passes cleanly (synthetic checkpoints in tests stay untouched).
-    assert common.check_lower_checkpoint_motor_gates(best_link) is None
+    maps_dir = tmp_path / "maps"
+    maps_dir.mkdir()
 
-    # 2. Healthy sibling exams.json passes cleanly.
-    healthy_doc = {
+    # 1. Missing exams.json FAILS when check_lower_gates=True and PASSES with --no-check-lower-gates.
+    with pytest.raises(ValueError, match=r"has no sibling exams\.json"):
+        common.check_lower_checkpoint_motor_gates(best_link)
+
+    args_missing = train_l1.build_parser().parse_args(
+        [
+            "--l0-checkpoint",
+            str(best_link),
+            "--maps-dir",
+            str(maps_dir),
+            "--out-dir",
+            str(tmp_path / "l1_out_missing"),
+            "--passes",
+            "1",
+            "--iterations-per-pass",
+            "1",
+        ]
+    )
+    assert args_missing.check_lower_gates is True
+    with pytest.raises(ValueError, match=r"has no sibling exams\.json"):
+        train_l1.run_training(args_missing)
+
+    args_missing_bypass = train_l1.build_parser().parse_args(
+        [
+            "--l0-checkpoint",
+            str(best_link),
+            "--maps-dir",
+            str(maps_dir),
+            "--out-dir",
+            str(tmp_path / "l1_out_missing_bypass"),
+            "--passes",
+            "1",
+            "--iterations-per-pass",
+            "1",
+            "--no-check-lower-gates",
+        ]
+    )
+    assert args_missing_bypass.check_lower_gates is False
+    monkeypatch.setattr(
+        train_l1,
+        "discover_maps",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("reached_discover_maps")),
+    )
+    with pytest.raises(RuntimeError, match="reached_discover_maps"):
+        train_l1.run_training(args_missing_bypass)
+
+    # Empty exams.json also fails when check_lower_gates=True.
+    (l0_run / "exams.json").write_text(json.dumps({"exams": []}), encoding="utf-8")
+    with pytest.raises(ValueError, match="no matching motor-metric exam entry"):
+        common.check_lower_checkpoint_motor_gates(best_link)
+
+    # 2. v6-like L0 metrics (crouch=0.58, speed=58, stuck=0.15, utility_compliance=0.60) PASS.
+    v6_doc = {
         "exams": [
             {
                 "checkpoint": "snap_step_000500",
                 "stage": "level0-8v8",
                 "step": 500,
                 "scores": {
-                    "no_vis_crouch_frac": 0.22,
-                    "no_vis_median_speed_u_s": 135.0,
+                    "no_vis_crouch_frac": 0.58,
+                    "no_vis_median_speed_u_s": 58.0,
+                    "stuck_walk_frac": 0.15,
                 },
-            }
+            },
+            {
+                "checkpoint": "snap_step_000500",
+                "stage": "level0-obedience",
+                "step": 500,
+                "scores": {
+                    "utility_exact_compliance_rate": 0.60,
+                },
+            },
         ]
     }
-    (l0_run / "exams.json").write_text(json.dumps(healthy_doc), encoding="utf-8")
+    (l0_run / "exams.json").write_text(json.dumps(v6_doc), encoding="utf-8")
     checked = common.check_lower_checkpoint_motor_gates(best_link)
-    assert checked is not None
     assert checked["step"] == 500
 
-    # 3. Broken L0 (crouch=0.92, speed=50) is rejected by default in train_l1.run_training.
-    broken_doc = {
+    # High stuck_walk_frac (> 0.40) FAILS even when crouch/speed/utility are healthy.
+    stuck_doc = {
+        "exams": [
+            {
+                "checkpoint": "snap_step_000500",
+                "stage": "level0-8v8",
+                "step": 500,
+                "scores": {
+                    "no_vis_crouch_frac": 0.50,
+                    "no_vis_median_speed_u_s": 80.0,
+                    "stuck_walk_frac": 0.64,
+                },
+            },
+            {
+                "checkpoint": "snap_step_000500",
+                "stage": "level0-obedience",
+                "step": 500,
+                "scores": {
+                    "utility_exact_compliance_rate": 0.60,
+                },
+            },
+        ]
+    }
+    (l0_run / "exams.json").write_text(json.dumps(stuck_doc), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"stuck_walk_frac=0\.640 > 0\.40"):
+        common.check_lower_checkpoint_motor_gates(best_link)
+
+    # 3. v13-like L0 metrics (crouch=0.92, speed=53, utility_compliance=0.0) FAIL.
+    v13_doc = {
         "exams": [
             {
                 "checkpoint": "snap_step_000500",
@@ -1854,17 +1942,30 @@ def test_lower_checkpoint_motor_gates_in_train_l1(tmp_path: Path, monkeypatch: p
                 "step": 500,
                 "scores": {
                     "no_vis_crouch_frac": 0.92,
-                    "no_vis_median_speed_u_s": 50.0,
+                    "no_vis_median_speed_u_s": 53.0,
                 },
-            }
+            },
+            {
+                "checkpoint": "snap_step_000500",
+                "stage": "level0-obedience",
+                "step": 500,
+                "scores": {
+                    "utility_exact_compliance_rate": 0.0,
+                },
+            },
         ]
     }
-    (l0_run / "exams.json").write_text(json.dumps(broken_doc), encoding="utf-8")
-    with pytest.raises(ValueError, match="failed lower-checkpoint motor gates"):
+    (l0_run / "exams.json").write_text(json.dumps(v13_doc), encoding="utf-8")
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"no_vis_crouch_frac=0\.920 > 0\.65.*"
+            r"no_vis_median_speed_u_s=53\.0 < 55\.0.*"
+            r"utility_exact_compliance_rate=0\.000 < 0\.25"
+        ),
+    ):
         common.check_lower_checkpoint_motor_gates(best_link)
 
-    maps_dir = tmp_path / "maps"
-    maps_dir.mkdir()
     args_default = train_l1.build_parser().parse_args(
         [
             "--l0-checkpoint",
@@ -1880,10 +1981,10 @@ def test_lower_checkpoint_motor_gates_in_train_l1(tmp_path: Path, monkeypatch: p
         ]
     )
     assert args_default.check_lower_gates is True
-    with pytest.raises(ValueError, match=r"no_vis_crouch_frac=0\.920 > 0\.60"):
+    with pytest.raises(ValueError, match=r"no_vis_crouch_frac=0\.920 > 0\.65"):
         train_l1.run_training(args_default)
 
-    # 4. --no-check-lower-gates bypasses the stop-gate cleanly (stops at missing maps instead).
+    # 4. --no-check-lower-gates bypasses the stop-gate cleanly on broken L0 too.
     args_bypass = train_l1.build_parser().parse_args(
         [
             "--l0-checkpoint",
@@ -1900,10 +2001,55 @@ def test_lower_checkpoint_motor_gates_in_train_l1(tmp_path: Path, monkeypatch: p
         ]
     )
     assert args_bypass.check_lower_gates is False
-    monkeypatch.setattr(
-        train_l1,
-        "discover_maps",
-        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("reached_discover_maps")),
-    )
     with pytest.raises(RuntimeError, match="reached_discover_maps"):
         train_l1.run_training(args_bypass)
+
+
+def test_lower_checkpoint_motor_gates_l1_speed_floor(tmp_path: Path) -> None:
+    """L1 checkpoints use the 70.0 u/s speed floor and do not require level0-obedience."""
+    common = _load_script_module("_common")
+    l1_run = tmp_path / "l1_run"
+    l1_snap = l1_run / "checkpoints" / "snap_step_000300"
+    l1_snap.mkdir(parents=True)
+    (l1_snap / "meta.json").write_text(json.dumps({"level": "level1", "step": 300}), encoding="utf-8")
+    (l1_run / "exams.json").write_text(
+        json.dumps(
+            {
+                "exams": [
+                    {
+                        "checkpoint": "snap_step_000300",
+                        "stage": "level1-8v8",
+                        "step": 300,
+                        "scores": {
+                            "no_vis_crouch_frac": 0.55,
+                            "no_vis_median_speed_u_s": 85.0,
+                            "stuck_walk_frac": 0.20,
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert common.check_lower_checkpoint_motor_gates(l1_snap, label="--l1-checkpoint")["step"] == 300
+
+    (l1_run / "exams.json").write_text(
+        json.dumps(
+            {
+                "exams": [
+                    {
+                        "checkpoint": "snap_step_000300",
+                        "stage": "level1-8v8",
+                        "step": 300,
+                        "scores": {
+                            "no_vis_crouch_frac": 0.55,
+                            "no_vis_median_speed_u_s": 66.0,
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"no_vis_median_speed_u_s=66\.0 < 70\.0"):
+        common.check_lower_checkpoint_motor_gates(l1_snap, label="--l1-checkpoint")
