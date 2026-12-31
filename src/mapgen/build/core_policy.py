@@ -25,6 +25,7 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.build.puppet_throw import ORDNANCE
 from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
@@ -51,9 +52,7 @@ from mapgen.sim.core.explosives import (
     DEFAULT_THROW_BUSY_SECONDS,
     NUM_ORD_KINDS,
     ORD_C4,
-    ORD_FLASH,
     ORD_FRAG,
-    ORD_INCENDIARY,
     ORD_NONE,
     ORD_SMOKE,
 )
@@ -108,7 +107,7 @@ from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, RUN_SPEED
 from mapgen.sim.map import MAX_RANGE
 from mapgen.sim.movement import PRONE_SPEED
-from mapgen.sim.policy import CarriedGun, Contact, GunCount, Observation, Sound, Vec3
+from mapgen.sim.policy import BodyState, CarriedGun, Contact, GunCount, Observation, Sound, Vec3
 from mapgen.sim.rl_norm import ObsMinStd, obs_min_std_from_meta
 from mapgen.sim.sight import IDLE_CONE
 
@@ -144,9 +143,10 @@ OF_THE_OBJECTIVE: Final = frozenset(
 # The inputs that a field of `ObjectiveState` with another name fills.
 OBJECTIVE_FIELDS: Final = {"round_time_rem": "round_left", "counterattack_time_rem": "counterattack_left"}
 # The inputs that a field of `BodyState` with another name or scale fills: the field, and the value at which the input
-# is 1.
+# is 1. `ordnance_stock` takes the counts as they are, without the frags: core scales them itself.
 BODY_FIELDS: Final = {
     "frag_stock": ("frags", MOST_FRAGS),
+    "ordnance_stock": ("ordnance", None),
     "throw_busy": ("throw_left", DEFAULT_THROW_BUSY_SECONDS),
     "reload_elapsed": ("reload_time", RELOAD_SECONDS),
     "weapon_ready": ("fire_left", READY_SECONDS),
@@ -261,20 +261,9 @@ LIGHT_SPOT_INPUTS: Final = (
     InputField("enemy_light_spot", ENEMY_LIGHT_SPOT_DIM, gap="reserved for enemy light/laser spot detection"),
 )
 # Per-kind non-frag ordnance stock block (ORD_SMOKE..ORD_GL_40MM_SMOKE) placed before the trailing macro block.
-ORDNANCE_STOCK_INPUTS: Final = (
-    InputField("ordnance_stock", ORDNANCE_STOCK_OBS_DIM, gap="only frag stock is reported today"),
-)
+ORDNANCE_STOCK_INPUTS: Final = (InputField("ordnance_stock", ORDNANCE_STOCK_OBS_DIM, reported=True),)
 
-# Mapping from thrown core ORD_* codes (1..5) to Intent.throw_kind strings supported by puppet_throw.THROWN.
-# Launchers (ORD_ROCKET, ORD_GL_40MM, ORD_GL_40MM_SMOKE) are aimed weapons rather than thrown grenades.
-_ORD_KIND_TO_INTENT: Final[dict[int, str]] = {
-    ORD_FRAG: "frag",
-    ORD_SMOKE: "smoke",
-    ORD_FLASH: "flash",
-    ORD_INCENDIARY: "incendiary",
-    ORD_C4: "c4",
-}
-
+LAUNCHER_GAP: Final = "a puppet takes the launcher out first, and reloads an empty one"
 # In the order of the vector.
 CORE_OUTPUTS: Final = (
     OutputField("move_x", ("move_point", "speed")),
@@ -308,9 +297,9 @@ CORE_OUTPUTS: Final = (
     OutputField("ord_flash", ("throw_kind", "throw_view")),
     OutputField("ord_incendiary", ("throw_kind", "throw_view")),
     OutputField("ord_c4", ("throw_kind", "throw_view")),
-    OutputField("ord_rocket", (), "live launcher aim-and-fire support is pending"),
-    OutputField("ord_gl_40mm", (), "live launcher aim-and-fire support is pending"),
-    OutputField("ord_gl_40mm_smoke", (), "live launcher aim-and-fire support is pending"),
+    OutputField("ord_rocket", ("throw_kind", "throw_view"), LAUNCHER_GAP),
+    OutputField("ord_gl_40mm", ("throw_kind", "throw_view"), LAUNCHER_GAP),
+    OutputField("ord_gl_40mm_smoke", ("throw_kind", "throw_view"), LAUNCHER_GAP),
 )
 
 
@@ -381,6 +370,8 @@ def _report(o: Observation, name: str) -> Any:  # noqa: PLR0911
         return bool(o.body.light_on) or bool(o.body.laser_on)
     field, most = BODY_FIELDS.get(name, (name, None))
     value = getattr(o.body, field)
+    if name == "ordnance_stock" and value is not None:
+        return value[ORD_SMOKE - ORD_FRAG :]
     return value if value is None or most is None else min(value / most, 1.0)
 
 
@@ -389,7 +380,14 @@ def unreported(observations: Sequence[Observation]) -> set[str]:
     objectives there is no counterattack and no cache to report."""
     return {
         field.name
-        for field in (*BODY_INPUTS, *SENSE_VALUES, *TACTICAL_INPUTS, *TEAMMATE_INPUTS, *MACRO_INPUTS)
+        for field in (
+            *BODY_INPUTS,
+            *SENSE_VALUES,
+            *TACTICAL_INPUTS,
+            *TEAMMATE_INPUTS,
+            *ORDNANCE_STOCK_INPUTS,
+            *MACRO_INPUTS,
+        )
         if field.reported
         for o in observations
         if _report(o, field.name) is None and (field.name not in OF_THE_OBJECTIVE or o.objective is not None)
@@ -1051,7 +1049,7 @@ class _Known(NamedTuple):
 def _reports(observations: Sequence[Observation]) -> dict[str, npt.NDArray[Any]]:
     """The `reported` inputs by name, one row per puppet, with the stand-in value for what a request leaves out."""
     values = {}
-    for field in (*BODY_INPUTS, *MACRO_INPUTS, *SENSE_VALUES):
+    for field in (*BODY_INPUTS, *ORDNANCE_STOCK_INPUTS, *MACRO_INPUTS, *SENSE_VALUES):
         if field.reported:
             stand_in = (field.stand_in,) * field.width if field.width > 1 else field.stand_in
             rows = [_report(o, field.name) for o in observations]
@@ -1181,6 +1179,11 @@ def _core_state(
         team=jnp.broadcast_to(teams, a.team.shape).astype(a.team.dtype),
         active_mask=jnp.asarray(known.used),
         frag_stock=mine(jnp.round(body["frag_stock"] * MOST_FRAGS), a.frag_stock),
+        # The other kinds. The frags count from `frag_stock` alone, not also from here.
+        ordnance_stock=a.ordnance_stock.at[:, 0, :ORD_SMOKE]
+        .set(0)
+        .at[:, 0, ORD_SMOKE:]
+        .set(jnp.asarray(body["ordnance_stock"], a.ordnance_stock.dtype)),
         throw_busy_timer=mine(body["throw_busy"] * DEFAULT_THROW_BUSY_SECONDS, a.throw_busy_timer),
         motor=a.motor._replace(
             stamina_max=jnp.ones_like(a.stamina),
@@ -1462,19 +1465,22 @@ def _decoded(actions: jax.Array, rows: int) -> SimAction:
 
 
 def live_ordnance_mask(observations: Sequence[Observation]) -> npt.NDArray[np.bool_]:
-    """Return ``bool[len(observations), NUM_ORD_KINDS]`` valid 9-way ordnance mask for live inference.
+    """Which ordnance choices each puppet has: `bool[len(observations), NUM_ORD_KINDS]`.
 
-    Follows the same rule as :func:`mapgen.sim.core.explosives.ordnance_action_mask`:
-    ``0 = ORD_NONE`` is always allowed, and ``k in 1..8`` is allowed only when carried stock > 0
-    (with ``ORD_C4`` also requiring no active own C4 deployed). When ``body.frags`` is unreported
-    (``None``), ``ORD_FRAG`` stays allowed to match legacy stand-in semantics.
+    The rule of core's `ordnance_action_mask`: none is always allowed, a kind with a stock above 0, and a C4 only while
+    no charge of the puppet's own is out. A request without `body.ordnance` tells the frags alone: then only the frag
+    can be chosen, also when the frags are not told either.
     """
     mask = np.zeros((len(observations), NUM_ORD_KINDS), dtype=np.bool_)
     mask[:, ORD_NONE] = True
     for row, o in enumerate(observations):
-        frags = None if o.body is None else o.body.frags
-        if frags is None or frags > 0:
-            mask[row, ORD_FRAG] = True
+        body = o.body or BodyState()
+        if body.ordnance is None:
+            mask[row, ORD_FRAG] = body.frags is None or body.frags > 0
+            continue
+        mask[row, ORD_FRAG:] = np.asarray(body.ordnance) > 0
+        if body.charge_out:
+            mask[row, ORD_C4] = False
     return mask
 
 
@@ -1494,7 +1500,7 @@ def core_intents(
         cap = {STANCE_CROUCH: MAX_CROUCH_SPEED, STANCE_PRONE: PRONE_SPEED}.get(stance, fast)
         point, speed = _walk(o, move.move_xy[row, 0], cap)
         ord_code = int(ordnance.throw_kind[row, 0])
-        throw_kind = _ORD_KIND_TO_INTENT.get(ord_code)
+        throw_kind = None if ord_code == ORD_NONE else ORDNANCE[ord_code - ORD_FRAG]
         # -1 keeps the gun.
         to = int(combat.switch_slot[row, 0])
         gun = None if to < 0 else _gun_slots(o)[1:][to]

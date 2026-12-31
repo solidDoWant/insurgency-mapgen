@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import shutil
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -12,10 +14,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.build.core_players import ROWS, CorePlayers
 from mapgen.build.core_policy import (
     BODY_FIELDS,
     CORE_OUTPUTS,
     FULL_CACHE,
+    LOWER_DIR,
     MATES,
     OBJECTIVE_FIELDS,
     OF_THE_GUNS,
@@ -27,21 +31,43 @@ from mapgen.build.core_policy import (
     core_inputs,
     core_intents,
     input_vectors,
+    live_ordnance_mask,
     load_core_model,
     missing_inputs,
     unreported,
     weapon_ids,
 )
+from mapgen.build.puppet_throw import ORDNANCE, ThrowOrders, WireThrow
 from mapgen.sim.constants import TICK
 from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
+    FLAT_BINARY_ACTION_INDICES,
+    FLAT_CATEGORICAL_ACTION_SLICES,
+    FLAT_ORDNANCE_SLICE,
     MAX_PITCH_DELTA_DEG,
     MAX_YAW_DELTA_DEG,
     PICKUP_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
+    decode_flat_action,
 )
-from mapgen.sim.core.checkpoint import save_core_checkpoint
-from mapgen.sim.core.explosives import DEFAULT_THROW_SPEED, view_throw_velocity
+from mapgen.sim.core.checkpoint import compute_checkpoint_digest, save_core_checkpoint
+from mapgen.sim.core.explosives import (
+    DEFAULT_THROW_SPEED,
+    NUM_ORD_KINDS,
+    ORD_C4,
+    ORD_FRAG,
+    ordnance_action_mask,
+    view_throw_velocity,
+)
+from mapgen.sim.core.hierarchy import (
+    L1_ACTION_DIM,
+    L1_BINARY_ACTION_INDICES,
+    L1_CATEGORICAL_ACTION_SLICES,
+    L1_DIRECTIVE_DIM,
+    L1_UTILITY_SLICE,
+    decode_l1_directive_xy_yaw,
+    project_l1_directive_obs_xy_yaw,
+)
 from mapgen.sim.core.map_bridge import (
     MapSpec,
     default_game_weapon_stats_doc,
@@ -62,6 +88,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
 )
 from mapgen.sim.core.step import build_obs, l0_obs_dim, obs_dim, sim_reset
+from mapgen.sim.core.step_obs import slice_l0_obs
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreLevel, CoreTrainConfig
 from mapgen.sim.deafness import MUFFLED
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
@@ -79,6 +106,8 @@ GUNS = ("weapon_akm", "weapon_m9", "weapon_m249")
 OTHER_GUNS = (("weapon_m9", 12), ("weapon_akm", 25), None)
 # The teammates of player 0; slots 2 and 3 are the enemies.
 ALLIES = (1, 4, 5, 6, 7)
+# The stock of each ordnance choice (none, frag, smoke, flash, incendiary, C4, rocket, 40 mm, 40 mm smoke) of player 0.
+STOCKS = ((0, 3, 2, 0, 0, 1, 0, 0, 0), (0, 3, 0, 1, 4, 0, 1, 0, 0), (0, 3, 1, 0, 0, 2, 0, 3, 2))
 # Inputs that must be on in one round and off or other in another.
 VARIED = (
     "on_ladder",
@@ -140,7 +169,19 @@ def save_model(
     env = replace(
         ENV, obs_spec=replace(ENV.obs_spec, shape=(inputs,)), action_spec=replace(ENV.action_spec, shape=(outputs,))
     )
-    state = init_train_state(jax.random.key(seed), env, reset, None, TrainerConfig(hidden_dim=8, action_dist=dist))
+    binary: tuple[int, ...] = ()
+    choices: tuple[tuple[int, int], ...] = ()
+    if dist == "hybrid_bernoulli":
+        flat = outputs == FLAT_ACTION_DIM
+        binary = FLAT_BINARY_ACTION_INDICES if flat else L1_BINARY_ACTION_INDICES
+        choices = FLAT_CATEGORICAL_ACTION_SLICES if flat else L1_CATEGORICAL_ACTION_SLICES
+        extra = {"binary_action_indices": list(binary), "categorical_action_slices": [list(c) for c in choices]} | (
+            extra or {}
+        )
+    trainer = TrainerConfig(
+        hidden_dim=8, action_dist=dist, binary_action_indices=binary, categorical_action_slices=choices
+    )
+    state = init_train_state(jax.random.key(seed), env, reset, None, trainer)
     state = state._replace(params=state.params._replace(pi_b=state.params.pi_b + bias))
     # Inputs whose mean in the training is not 0, as after a real run.
     mean = jnp.linspace(-0.5, 0.5, inputs)
@@ -245,6 +286,8 @@ def rounds(spec: MapSpec) -> SimState:
             .set(jnp.asarray([1.5, 2.0, 0.0])),
         ),
         frag_stock=jnp.full_like(a.frag_stock, 3),
+        # Each kind is on in one round, and no round has them all. The frags are those of `frag_stock`.
+        ordnance_stock=a.ordnance_stock.at[:, 0].set(jnp.asarray(STOCKS, a.ordnance_stock.dtype)),
         throw_busy_timer=jnp.full_like(a.throw_busy_timer, 1.0),
     )
     seen = step_perception(
@@ -334,6 +377,7 @@ def reports(state: SimState, spec: MapSpec) -> list[Observation]:
                 crouch_share=float(a.motor.crouch_frac[row, 0]),
                 sights=float(a.weapon.sights_up[row, 0]),
                 frags=int(a.frag_stock[row, 0]),
+                ordnance=tuple(int(n) for n in a.ordnance_stock[row, 0, 1:]),
                 throw_left=float(a.throw_busy_timer[row, 0]),
                 # So near its end, a flash hides nobody.
                 blind=1e-9 * int(state.perception.blind_ticks[row, 0]),
@@ -714,8 +758,8 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         "light_on",
         "laser_on",
     }
-    # `ordnance` is no input of core's model yet.
-    assert of_body | shares | {"ordnance"} == {f.name for f in dataclasses.fields(BodyState)}
+    # `charge_out` is no input: only the mask of the ordnance reads it.
+    assert of_body | shares | {"charge_out"} == {f.name for f in dataclasses.fields(BodyState)}
     # A rested puppet on the ground, not an exhausted one in the air, with its whole team.
     whole = {"stamina", "on_ground", "cache_health", "own_team_alive_frac"}
     assert {name for name in names if places[name][1].stand_in == 1.0} == whole
@@ -873,3 +917,130 @@ def test_a_model_plays_from_the_reports(spec: MapSpec, model: CoreModel, situati
 
 def test_a_model_without_names_takes_the_values_of_today(model: CoreModel, spec: MapSpec) -> None:
     assert (model.dt, model.stride, model.max_ticks) == (spec.config.dt, DEFAULT_STRIDES["level1"], None)
+
+
+def test_the_ordnance_mask_is_that_of_core(spec: MapSpec, situation: SimState) -> None:
+    a, world = situation.agents, situation.world
+    # No frag in the second round. A charge of the puppet lies in the third, one of a teammate in the first.
+    state = situation._replace(
+        agents=a._replace(
+            frag_stock=a.frag_stock.at[1, 0].set(0), ordnance_stock=a.ordnance_stock.at[1, 0, ORD_FRAG].set(0)
+        ),
+        world=world._replace(
+            ordnance_active=world.ordnance_active.at[jnp.asarray([0, 2]), 0].set(True),
+            ordnance_kind=world.ordnance_kind.at[jnp.asarray([0, 2]), 0].set(ORD_C4),
+            ordnance_owner=world.ordnance_owner.at[0, 0].set(1).at[2, 0].set(0),
+        ),
+    )
+    seen = [
+        replace(o, body=replace(o.body or BodyState(), charge_out=row == 2))
+        for row, o in enumerate(reports(state, spec))
+    ]
+    core = np.asarray(ordnance_action_mask(state.agents, state.pickups, state.world))[:, 0]
+    assert live_ordnance_mask(seen).tolist() == core.tolist()
+    assert core[:, ORD_C4].tolist() == [True, False, False]
+    assert core[:, ORD_FRAG].tolist() == [True, False, True]
+    # A request without the stocks tells the frags alone.
+    old = [replace(o, body=replace(o.body or BodyState(), ordnance=None, charge_out=None)) for o in seen]
+    assert [np.flatnonzero(row).tolist() for row in live_ordnance_mask(old)] == [[0, 1], [0], [0, 1]]
+    assert np.flatnonzero(live_ordnance_mask([replace(seen[0], body=None)])[0]).tolist() == [0, 1]
+
+
+@pytest.mark.parametrize("kind", range(1, NUM_ORD_KINDS))
+def test_each_kind_is_a_throw_along_the_view(spec: MapSpec, situation: SimState, kind: int) -> None:
+    action = np.zeros((1, FLAT_ACTION_DIM), np.float32)
+    action[0, FLAT_ORDNANCE_SLICE[0] + kind] = 1.0
+    o = replace(reports(situation, spec)[0], view=(30.0, 0.0))
+    (intent,) = core_intents(jnp.asarray(action), [o])
+    assert intent.throw_kind == ORDNANCE[kind - 1]
+    orders = ThrowOrders()
+
+    def wire(state: str | None) -> WireThrow | None:
+        return orders.step(5, intent, state, time=o.time, position=o.position, center=lambda _: o.position)
+
+    throw = wire(None)
+    assert throw is not None
+    assert throw.along_view
+    assert (throw.round or throw.kind) == intent.throw_kind
+    assert (throw.arcs[0].yaw, throw.arcs[0].pitch) == pytest.approx((30.0, 0.0))
+    # While the hands are busy, no new order.
+    assert wire("drawing") is None
+    assert wire("armed") is None
+
+
+def _save_steered(folder: Path) -> Path:
+    """A level 1 with the level 0 that it steers, both with core's ordnance head. None is nearly never chosen, so that
+    the stocks decide."""
+    none_l0 = jnp.zeros(FLAT_ACTION_DIM).at[FLAT_ORDNANCE_SLICE[0]].set(-20.0)
+    l0 = save_model(
+        folder / "l0",
+        {"dt": 0.1, "stride": 1},
+        "hybrid_bernoulli",
+        level="level0",
+        sizes=(L0_WIDTH + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
+        seed=1,
+        bias=none_l0,
+    )
+    meta = {
+        "dt": 0.1,
+        "stride": 6,
+        "action_space": "l1_directive",
+        "lower_checkpoint": "/runs/l0",
+        "lower_checkpoint_digest": compute_checkpoint_digest(l0),
+    }
+    none_l1 = jnp.zeros(L1_ACTION_DIM).at[L1_UTILITY_SLICE[0]].set(-20.0)
+    l1 = save_model(folder / "l1", meta, "hybrid_bernoulli", sizes=(WIDTH, L1_ACTION_DIM), seed=2, bias=none_l1)
+    shutil.copytree(l0, l1 / LOWER_DIR)
+    return l1
+
+
+def test_a_level_1_and_its_level_0_choose_as_in_core(
+    tmp_path: Path, spec: MapSpec, situation: SimState, core_vectors: Any
+) -> None:
+    model = load_core_model(_save_steered(tmp_path))
+    assert model.lower is not None
+    players = CorePlayers(model, replace(_corridor_simmap(), doors=()))
+    players.spec = spec
+    fed: list[tuple[jax.Array, jax.Array]] = []
+
+    def spy(act: Callable[..., Any]) -> Callable[..., Any]:
+        def inner(obs: jax.Array, hidden: jax.Array, **kwargs: Any) -> Any:
+            fed.append((obs, kwargs["categorical_masks"][0]))
+            return act(obs, hidden, **kwargs)
+
+        return inner
+
+    players._act = spy(players._act)  # ty: ignore[invalid-assignment]
+    players._act_lower = spy(players._act_lower)  # ty: ignore[invalid-assignment, invalid-argument-type]
+    seen = reports(situation, spec)
+    everybody = [*seen, *(replace(seen[0], health=0) for _ in range(ROWS - len(seen)))]
+    fresh = np.ones(ROWS, np.bool_)
+    actions, _ = players.decide(everybody, players.no_memory(), fresh)
+    directive = players.anchor_directives(everybody, actions)
+    lower, _ = players.act_lower(everybody, players.no_memory(model.lower), fresh, directive)
+
+    # The same in core.
+    a = situation.agents
+    pos, yaw = a.pos[:, 0, :2], a.yaw[:, 0]
+    obs = jnp.asarray(core_vectors(situation, spec.tables))
+    mask = ordnance_action_mask(a, situation.pickups, situation.world)[:, 0]
+    done = jnp.ones(len(seen), jnp.bool_)
+    act_1, _, _ = model.policy.act_fn(obs, prev_done=done, categorical_masks=(mask,))
+    order = decode_l1_directive_xy_yaw(act_1, pos, yaw)
+    dir_obs = project_l1_directive_obs_xy_yaw(order, pos, yaw)
+    obs_0 = jnp.concatenate([slice_l0_obs(obs, BucketCaps(rays=RAYS)), dir_obs], axis=-1)
+    act_0, _, _ = model.lower.policy.act_fn(obs_0, prev_done=done, categorical_masks=(mask,))
+
+    for (inputs, masks), core in zip(fed, (obs, obs_0), strict=True):
+        assert np.asarray(masks[: len(seen)]).tolist() == mask.tolist()
+        assert np.asarray(inputs[: len(seen)]) == pytest.approx(np.asarray(core), abs=1e-4)
+    # The kind of level 1 reaches level 0 as one of eight flags.
+    kinds_1 = np.asarray(order.utility_kind)
+    assert (kinds_1 > 0).all()
+    assert np.asarray(fed[1][0])[: len(seen), -(NUM_ORD_KINDS - 1) :].argmax(axis=-1).tolist() == (kinds_1 - 1).tolist()
+    chosen = np.asarray(decode_flat_action(act_0, len(seen), 1).ordnance.throw_kind)[:, 0]
+    live = [i.throw_kind for i in core_intents(lower, seen)]
+    assert live == [None if k == 0 else ORDNANCE[k - 1] for k in chosen.tolist()]
+    # The stocks differ, so the choices do too, and not all of them are frags.
+    assert len(set(live) - {None, "frag"}) >= 1
+    assert len(set(live)) >= 2
