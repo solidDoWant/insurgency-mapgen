@@ -380,36 +380,8 @@ def _step_optional_explosives(
     attacking_team: int,
     pickups: Any,
 ) -> ExplosivesStepOut:
-    """Run ``step_explosives`` when enabled on ``config``, short-circuiting idle ticks via ``lax.cond``."""
-    batch_size, num_agents = agents.alive.shape
-
-    def _skip_explosives() -> ExplosivesStepOut:
-        zeros_ba_f32 = jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
-        zeros_ba_i32 = jnp.zeros((batch_size, num_agents), dtype=jnp.int32)
-        breakable_damage = (
-            None
-            if (not config.enable_explosives or tables.breakable_bounds is None)
-            else jnp.zeros((batch_size, int(tables.breakable_bounds.shape[-2])), dtype=jnp.float32)
-        )
-        return ExplosivesStepOut(
-            agents=agents,
-            perception=perception,
-            world=world,
-            blast_damage=zeros_ba_f32,
-            cache_damage=jnp.zeros((batch_size,), dtype=jnp.float32),
-            damage_dealt=zeros_ba_f32,
-            team_damage=zeros_ba_f32,
-            kills=zeros_ba_i32,
-            team_kills=zeros_ba_i32,
-            breakable_damage=breakable_damage,
-            pickups=pickups,
-            deployed_kind=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
-        )
-
-    if not config.enable_explosives:
-        return _skip_explosives()
-
-    def _run_explosives() -> ExplosivesStepOut:
+    """Run ``step_explosives`` when enabled on ``config``, or return zero outputs at trace time."""
+    if config.enable_explosives:
         return step_explosives(
             k_expl,
             agents,
@@ -424,20 +396,23 @@ def _step_optional_explosives(
             pickups=pickups,
             enforce_all_stocks=True,
         )
-
-    has_explosives_work = (
-        jnp.any(world.ordnance_active)
-        | jnp.any(world.smoke_active)
-        | jnp.any(world.smoke_ttl != jnp.int16(0))
-        | jnp.any(world.fire_active)
-        | jnp.any(world.fire_ttl != jnp.int16(0))
-        | jnp.any(agents.throw_busy_timer != jnp.float32(0.0))
-        | jnp.any(agents.cooking_kind != jnp.int8(0))
-        | jnp.any(agents.cooking_hold_ticks != jnp.int16(0))
-        | jnp.any(agents.cooking_underhand)
-        | jnp.any(ordnance_action.throw_kind > jnp.int8(0))
+    batch_size, num_agents = agents.alive.shape
+    zeros_ba_f32 = jnp.zeros((batch_size, num_agents), dtype=jnp.float32)
+    zeros_ba_i32 = jnp.zeros((batch_size, num_agents), dtype=jnp.int32)
+    return ExplosivesStepOut(
+        agents=agents,
+        perception=perception,
+        world=world,
+        blast_damage=zeros_ba_f32,
+        cache_damage=jnp.zeros((batch_size,), dtype=jnp.float32),
+        damage_dealt=zeros_ba_f32,
+        team_damage=zeros_ba_f32,
+        kills=zeros_ba_i32,
+        team_kills=zeros_ba_i32,
+        breakable_damage=None,
+        pickups=pickups,
+        deployed_kind=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
     )
-    return jax.lax.cond(has_explosives_work, _run_explosives, _skip_explosives)
 
 
 def _step_optional_world_subsystems(
@@ -527,11 +502,11 @@ def sim_step(
 ) -> tuple[SimState, StepOut]:
     """Advance all parallel lanes by one fused tick and return ``(next_state, StepOut)``.
 
-    Executes movement, perception, ballistics, explosives (short-circuited via ``lax.cond``
-    when idle), and objectives in sequence without ``while_loop``, 64-bit arithmetic, or
-    host callbacks. Lanes whose ``objectives.outcome`` was already non-zero before the step
-    remain frozen. When ``extensions`` is empty, an exact zero-overhead fast path runs with
-    no extra extension buffers, RNG splits, or operations. When ``obs_agent_idx`` is set,
+    Executes movement, perception, ballistics, explosives, and objectives in sequence
+    without ``while_loop``, ``lax.cond``, 64-bit arithmetic, or host callbacks. Lanes
+    whose ``objectives.outcome`` was already non-zero before the step remain frozen.
+    When ``extensions`` is empty, an exact zero-overhead fast path runs with no extra
+    extension buffers, RNG splits, or operations. When ``obs_agent_idx`` is set,
     builds observations only for that observer (``float32[B, obs_dim]`` or ``l0_obs_dim``
     when ``obs_l0_only=True``).
     """

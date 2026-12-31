@@ -1,9 +1,8 @@
-"""Parity tests for controlled-agent ``build_obs_single`` and ``step_explosives`` ``lax.cond`` short-circuit."""
+"""Parity tests for the controlled-agent ``build_obs_single`` fast path."""
 
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -34,35 +33,14 @@ from mapgen.sim.core.explosives import (
     ORD_C4,
     ORD_FLASH,
     ORD_FRAG,
-    ORD_INCENDIARY,
     ORD_SMOKE,
-    make_ordnance_action,
-    step_explosives,
 )
 from mapgen.sim.core.state import (
-    STANCE_PRONE,
     TEAM_INSURGENT,
     TEAM_SECURITY,
     init_gear_state,
     init_pickup_state,
 )
-from mapgen.sim.core.step import _step_optional_explosives
-
-
-def _collect_primitives(closed_jaxpr: Any) -> set[str]:
-    """Recursively collect primitive names from a ClosedJaxpr and nested subjaxprs."""
-    names: set[str] = set()
-    jaxpr = closed_jaxpr.jaxpr if hasattr(closed_jaxpr, "jaxpr") else closed_jaxpr
-    for eqn in jaxpr.eqns:
-        names.add(eqn.primitive.name)
-        for param_val in eqn.params.values():
-            if hasattr(param_val, "jaxpr") or hasattr(param_val, "eqns"):
-                names.update(_collect_primitives(param_val))
-            elif isinstance(param_val, (tuple, list)):
-                for item in param_val:
-                    if hasattr(item, "jaxpr") or hasattr(item, "eqns"):
-                        names.update(_collect_primitives(item))
-    return names
 
 
 def _make_rich_obs_state(
@@ -395,210 +373,3 @@ def test_l0_env_factories_with_single_agent_obs_fast_path() -> None:
     _, c_out = jax.jit(c_step)(jax.random.key(14), c_state, act, map_spec.tables)
     assert c_out.obs.shape == (batch_size, *combat_spec.obs_spec.shape)
     assert np.all(np.isfinite(np.asarray(c_out.obs)))
-
-
-def _assert_explosives_out_bit_exact(got: Any, ref: Any) -> None:
-    """Assert every leaf of two ``ExplosivesStepOut`` PyTrees is bit-exact."""
-    got_leaves, got_def = jax.tree.flatten(got)
-    ref_leaves, ref_def = jax.tree.flatten(ref)
-    assert got_def == ref_def
-    for g, r in zip(got_leaves, ref_leaves, strict=True):
-        assert g.dtype == r.dtype
-        assert g.shape == r.shape
-        np.testing.assert_array_equal(np.asarray(g), np.asarray(r))
-
-
-def _call_unconditional_explosives(
-    k_expl: jax.Array,
-    state: SimState,
-    ordnance_action: Any,
-    *,
-    tables: SimStaticTables,
-    config: SimConfig,
-    attacking_team: int,
-) -> Any:
-    return step_explosives(
-        k_expl,
-        state.agents,
-        state.perception,
-        state.world,
-        ordnance_action,
-        tables,
-        config,
-        decay_timers=False,
-        stage_idx=state.objectives.stage,
-        attacking_team=attacking_team,
-        pickups=state.pickups,
-        enforce_all_stocks=True,
-    )
-
-
-def _call_cond_explosives(
-    k_expl: jax.Array,
-    state: SimState,
-    ordnance_action: Any,
-    *,
-    tables: SimStaticTables,
-    config: SimConfig,
-    attacking_team: int,
-) -> Any:
-    return _step_optional_explosives(
-        k_expl=k_expl,
-        agents=state.agents,
-        perception=state.perception,
-        world=state.world,
-        ordnance_action=ordnance_action,
-        tables=tables,
-        config=config,
-        stage_idx=state.objectives.stage,
-        attacking_team=attacking_team,
-        pickups=state.pickups,
-    )
-
-
-def test_step_explosives_cond_present_in_sim_step_jaxpr() -> None:
-    """``sim_step`` traces a ``cond`` primitive for the ``step_explosives`` short-circuit."""
-    spec = default_training_map_spec()
-    state, _ = sim_reset(jax.random.key(0), spec.tables, spec.config, batch_size=2, rules=spec.rules)
-    action = idle_sim_action(2, spec.config.caps.agents)
-    closed = jax.make_jaxpr(
-        lambda k, s, a: sim_step(k, s, a, spec.tables, spec.config, rules=spec.rules, max_ticks=60)
-    )(jax.random.key(1), state, action)
-    prims = _collect_primitives(closed)
-    assert "cond" in prims
-    assert "while" not in prims
-    assert "while_loop" not in prims
-
-
-@pytest.mark.parametrize("with_breakables", [False, True])
-def test_step_explosives_cond_bit_exact_idle_and_active(with_breakables: bool) -> None:
-    """``_step_optional_explosives`` ``lax.cond`` is bit-exact with unconditional ``step_explosives``."""
-    spec = default_training_map_spec()
-    tables = spec.tables
-    if with_breakables:
-        brk_bounds = (
-            jnp.zeros((spec.config.caps.breakables, 6), dtype=jnp.float32)
-            .at[0]
-            .set(jnp.asarray([0.0, 0.0, 0.0, 50.0, 50.0, 80.0], dtype=jnp.float32))
-        )
-        tables = tables._replace(
-            breakable_bounds=brk_bounds,
-            num_breakables=jnp.asarray(1, dtype=jnp.int32),
-        )
-    else:
-        tables = tables._replace(breakable_bounds=None, num_breakables=jnp.asarray(0, dtype=jnp.int32))
-
-    config = replace(spec.config, enable_explosives=True)
-    batch_size = 4
-    num_agents = config.caps.agents
-    base_state, _ = sim_reset(jax.random.key(31), tables, config, batch_size=batch_size, rules=spec.rules)
-    idle_ord = idle_sim_action(batch_size, num_agents).ordnance
-    k_expl = jax.random.key(32)
-    att_team = spec.rules.attacking_team
-
-    # Case 1: completely idle (takes _skip_explosives branch)
-    got_idle = jax.jit(
-        lambda k, s, o: _call_cond_explosives(k, s, o, tables=tables, config=config, attacking_team=att_team)
-    )(k_expl, base_state, idle_ord)
-    ref_idle = jax.jit(
-        lambda k, s, o: _call_unconditional_explosives(k, s, o, tables=tables, config=config, attacking_team=att_team)
-    )(k_expl, base_state, idle_ord)
-    _assert_explosives_out_bit_exact(got_idle, ref_idle)
-
-    # Case 2: active flash/deaf ticks while otherwise idle (decay_timers=False in step.py)
-    flashed_state = base_state._replace(
-        perception=base_state.perception._replace(
-            blind_ticks=base_state.perception.blind_ticks.at[0, 0].set(jnp.int16(12)),
-            deaf_ticks=base_state.perception.deaf_ticks.at[1, 1].set(jnp.int16(8)),
-        )
-    )
-    got_flashed = jax.jit(
-        lambda k, s, o: _call_cond_explosives(k, s, o, tables=tables, config=config, attacking_team=att_team)
-    )(k_expl, flashed_state, idle_ord)
-    ref_flashed = jax.jit(
-        lambda k, s, o: _call_unconditional_explosives(k, s, o, tables=tables, config=config, attacking_team=att_team)
-    )(k_expl, flashed_state, idle_ord)
-    _assert_explosives_out_bit_exact(got_flashed, ref_flashed)
-
-    # Case 3: active throw_busy_timer > 0 (must enter _run_explosives to decay timer!)
-    busy_state = base_state._replace(
-        agents=base_state.agents._replace(
-            throw_busy_timer=base_state.agents.throw_busy_timer.at[0, 0].set(jnp.float32(1.5))
-        )
-    )
-    got_busy = jax.jit(
-        lambda k, s, o: _call_cond_explosives(k, s, o, tables=tables, config=config, attacking_team=att_team)
-    )(k_expl, busy_state, idle_ord)
-    ref_busy = jax.jit(
-        lambda k, s, o: _call_unconditional_explosives(k, s, o, tables=tables, config=config, attacking_team=att_team)
-    )(k_expl, busy_state, idle_ord)
-    _assert_explosives_out_bit_exact(got_busy, ref_busy)
-    assert float(got_busy.agents.throw_busy_timer[0, 0]) < 1.5
-
-    # Case 4: throwing a frag (immediate and hold-to-cook)
-    throw_kind = jnp.zeros((batch_size, num_agents), dtype=jnp.int8).at[0, 0].set(jnp.int8(ORD_FRAG))
-    throw_vel = (
-        jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32)
-        .at[0, 0]
-        .set(jnp.asarray([400.0, 0.0, 150.0], dtype=jnp.float32))
-    )
-    det_c4 = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
-    throw_ord = make_ordnance_action(
-        throw_kind, throw_vel, det_c4, hold_cook=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
-    )
-    cook_ord = make_ordnance_action(
-        throw_kind,
-        throw_vel,
-        det_c4,
-        hold_cook=throw_kind > 0,
-        immediate_throw=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
-    )
-    state_with_frag = base_state._replace(
-        agents=base_state.agents._replace(
-            frag_stock=base_state.agents.frag_stock.at[0, 0].set(jnp.int16(2)),
-            ordnance_stock=base_state.agents.ordnance_stock.at[0, 0, ORD_FRAG].set(jnp.int16(2)),
-            stance=base_state.agents.stance.at[0, 0].set(jnp.int8(STANCE_PRONE)),
-        )
-    )
-    for ord_act in (throw_ord, cook_ord):
-        got_t = jax.jit(
-            lambda k, s, o: _call_cond_explosives(k, s, o, tables=tables, config=config, attacking_team=att_team)
-        )(k_expl, state_with_frag, ord_act)
-        ref_t = jax.jit(
-            lambda k, s, o: _call_unconditional_explosives(
-                k, s, o, tables=tables, config=config, attacking_team=att_team
-            )
-        )(k_expl, state_with_frag, ord_act)
-        _assert_explosives_out_bit_exact(got_t, ref_t)
-
-    # Case 5: mid-cook -> flying grenade -> detonation -> smoke & fire clouds
-    active_world_state = base_state._replace(
-        world=base_state.world._replace(
-            ordnance_active=base_state.world.ordnance_active.at[0, 0].set(True).at[1, 0].set(True),
-            ordnance_kind=base_state.world.ordnance_kind.at[0, 0]
-            .set(jnp.int8(ORD_FRAG))
-            .at[1, 0]
-            .set(jnp.int8(ORD_INCENDIARY)),
-            ordnance_fuse=base_state.world.ordnance_fuse.at[0, 0].set(jnp.int16(1)).at[1, 0].set(jnp.int16(1)),
-            ordnance_owner=base_state.world.ordnance_owner.at[0, 0].set(jnp.int16(0)).at[1, 0].set(jnp.int16(0)),
-            ordnance_pos=base_state.world.ordnance_pos.at[0, 0]
-            .set(base_state.agents.pos[0, 1])
-            .at[1, 0]
-            .set(base_state.agents.pos[1, 1]),
-            smoke_active=base_state.world.smoke_active.at[2, 0].set(True),
-            smoke_ttl=base_state.world.smoke_ttl.at[2, 0].set(jnp.int16(5)),
-            fire_active=base_state.world.fire_active.at[3, 0].set(True),
-            fire_ttl=base_state.world.fire_ttl.at[3, 0].set(jnp.int16(5)),
-            fire_pos=base_state.world.fire_pos.at[3, 0].set(base_state.agents.pos[3, 0]),
-        )
-    )
-    got_active = jax.jit(
-        lambda k, s, o: _call_cond_explosives(k, s, o, tables=tables, config=config, attacking_team=att_team)
-    )(k_expl, active_world_state, idle_ord)
-    ref_active = jax.jit(
-        lambda k, s, o: _call_unconditional_explosives(k, s, o, tables=tables, config=config, attacking_team=att_team)
-    )(k_expl, active_world_state, idle_ord)
-    _assert_explosives_out_bit_exact(got_active, ref_active)
-    assert float(jnp.sum(got_active.blast_damage)) > 0.0
-    assert int(got_active.world.smoke_ttl[2, 0]) == 4
-    assert int(got_active.world.fire_ttl[3, 0]) == 4
