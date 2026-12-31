@@ -66,6 +66,61 @@ _EDGE_KIND_BITS: Final[dict[str, int]] = {
 DEFAULT_MAX_ALL_PAIRS_AREAS: Final = 256
 # Vertical error multiplier for Z-weighted 3D nav-area lookup so floors above/below are penalized.
 _Z_DISTANCE_WEIGHT: Final = 2.0
+# Uniform 2D spatial grid resolution and candidate count for O(1) nearest nav-area lookup.
+AREA_GRID_SIZE: Final = 64
+AREA_GRID_K: Final = 32
+
+
+def build_area_spatial_grid(
+    area_centers: npt.NDArray[np.float32],
+    num_areas: int,
+    *,
+    grid_size: int = AREA_GRID_SIZE,
+    k_nearest: int = AREA_GRID_K,
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.float32]]:
+    """Build a uniform 2D ``[G, G, K]`` spatial lookup grid of nearest nav area indices.
+
+    Each cell ``(ix, iy)`` stores the ``K`` nav areas whose XY centers are closest to the
+    cell center, ordered deterministically by ``(dist_xy_sq, area_idx)`` and padded with
+    ``NO_INDEX`` when ``num_areas < K``. Returns ``(grid, meta)`` where ``meta`` is
+    ``float32[3] = (min_x, min_y, inv_cell_size)``.
+    """
+    grid = np.full((grid_size, grid_size, k_nearest), NO_INDEX, dtype=np.int32)
+    meta = np.asarray([0.0, 0.0, 0.0], dtype=np.float32)
+    if num_areas <= 0:
+        return grid, meta
+
+    xy = np.asarray(area_centers[:num_areas, :2], dtype=np.float32)
+    min_x = float(np.min(xy[:, 0]))
+    max_x = float(np.max(xy[:, 0]))
+    min_y = float(np.min(xy[:, 1]))
+    max_y = float(np.max(xy[:, 1]))
+    extent = max(max_x - min_x, max_y - min_y, 1.0)
+    cell_size = max(extent / float(grid_size), 1.0)
+    inv_cell = 1.0 / cell_size
+    meta = np.asarray([min_x, min_y, inv_cell], dtype=np.float32)
+
+    if num_areas <= k_nearest:
+        ids = np.arange(num_areas, dtype=np.int32)
+        grid[:, :, :num_areas] = ids[None, None, :]
+        return grid, meta
+
+    coords_x = min_x + (np.arange(grid_size, dtype=np.float32) + np.float32(0.5)) * np.float32(cell_size)
+    coords_y = min_y + (np.arange(grid_size, dtype=np.float32) + np.float32(0.5)) * np.float32(cell_size)
+    ax = xy[:, 0]
+    ay = xy[:, 1]
+    row_idx = np.arange(grid_size)[:, None]
+    for ix in range(grid_size):
+        dx = coords_x[ix] - ax
+        dx2 = dx * dx
+        dy = coords_y[:, None] - ay[None, :]
+        d2 = dx2[None, :] + dy * dy
+        part = np.argpartition(d2, k_nearest - 1, axis=-1)[:, :k_nearest]
+        part_d2 = d2[row_idx, part]
+        order = np.lexsort((part, part_d2), axis=-1)
+        grid[ix] = part[row_idx, order].astype(np.int32)
+
+    return grid, meta
 
 
 def _compute_walk_matrices(

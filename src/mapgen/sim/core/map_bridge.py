@@ -104,6 +104,7 @@ from mapgen.sim.core.map_bridge_nav import (
     _validate_blocked_document,  # noqa: F401
     _weighted_d2,  # noqa: F401
     _zone_center,  # noqa: F401
+    build_area_spatial_grid,
     load_blocked_links_sidecar,
 )
 from mapgen.sim.core.map_bridge_weapons import (
@@ -463,7 +464,10 @@ def map_spec_from_world(
     hull_free_j = None if free_grid is None else jnp.asarray(free_grid, dtype=jnp.float32)
     hull_ray_packed_np = pack_hull_ray_grid(floor_grid, free_grid)
     hull_ray_packed_j = None if hull_ray_packed_np is None else jnp.asarray(hull_ray_packed_np, dtype=jnp.int32)
-    del floor_grid, free_grid, hull_ray_packed_np
+    area_grid_np, area_grid_meta_np = build_area_spatial_grid(centers_pad, num_areas)
+    area_grid_j = jnp.asarray(area_grid_np, dtype=jnp.int32)
+    area_grid_meta_j = jnp.asarray(area_grid_meta_np, dtype=jnp.float32)
+    del floor_grid, free_grid, hull_ray_packed_np, area_grid_np, area_grid_meta_np
     if hull_from_simmesh:
         gc.collect()
         trim_heap()
@@ -531,6 +535,8 @@ def map_spec_from_world(
         objective_area_mask=jnp.asarray(objective_area_mask, dtype=jnp.bool_),
         area_light=area_light_j,
         hull_ray_packed=hull_ray_packed_j,
+        area_grid=area_grid_j,
+        area_grid_meta=area_grid_meta_j,
     )
 
     return MapSpec(
@@ -714,6 +720,8 @@ def pad_map_specs_to_common_shape(
         tables_list, "area_light", fill_value=float(DEFAULT_FULL_LIGHT), min_shape=(max_caps.areas,)
     )
     hull_ray_packed_list = _pad_optional_table_field(tables_list, "hull_ray_packed", fill_value=HULL_RAY_PACKED_NAN)
+    area_grid_list = _pad_optional_table_field(tables_list, "area_grid", fill_value=NO_INDEX)
+    area_grid_meta_list = _pad_optional_table_field(tables_list, "area_grid_meta", fill_value=0.0)
 
     max_stages = max(s.rules.num_stages for s in specs)
     unified_rules = (
@@ -753,6 +761,8 @@ def pad_map_specs_to_common_shape(
             objective_area_mask=obj_area_mask[i],
             area_light=area_lights[i],
             hull_ray_packed=hull_ray_packed_list[i],
+            area_grid=area_grid_list[i],
+            area_grid_meta=area_grid_meta_list[i],
         )
         new_cfg = replace(spec.config, caps=max_caps)
         new_rules = spec.rules if unified_rules is None else unified_rules
