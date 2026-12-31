@@ -7,7 +7,11 @@ import jax.numpy as jnp
 import numpy as np
 
 import mapgen.sim.core.explosives as explosives_mod
-from mapgen.sim.core.adapters_actions import FLAT_ACTION_DIM
+from mapgen.sim.core.adapters_actions import (
+    FLAT_ACTION_DIM,
+    _merge_controlled_action,
+    decode_flat_action,
+)
 from mapgen.sim.core.explosives import (
     DEFAULT_AT4_BUSY_SECONDS,
     DEFAULT_GL_ARMING_DISTANCE,
@@ -774,13 +778,13 @@ def test_incendiary_impact_detonation_and_fuse_fallback() -> None:
     assert bool(out_air.world.ordnance_active[0, 0]) is True
     assert bool(out_air.world.fire_active[0, 0]) is False
 
-    # With incendiary_impact_detonate=False (AN-M14): bounces off floor without detonating while 1.8s fuse > 0.
+    # With incendiary_impact_detonate=False (AN-M14): bounces without detonating (14-tick overhand fuse -> 13).
     et_fuse = default_explosives_tables()._replace(incendiary_impact_detonate=False)
     tables_fuse = _make_tables(et_fuse, config.caps)
     out_fuse = step_explosives(key, agents, state.perception, state.world, act, tables_fuse, config)
     assert bool(out_fuse.world.ordnance_active[0, 0]) is True
     assert bool(out_fuse.world.fire_active[0, 0]) is False
-    assert int(out_fuse.world.ordnance_fuse[0, 0]) == 17
+    assert int(out_fuse.world.ordnance_fuse[0, 0]) == 13
 
 
 def test_rocket_angular_dispersion_and_deterministic_zero_spread() -> None:
@@ -846,7 +850,7 @@ def test_rocket_angular_dispersion_and_deterministic_zero_spread() -> None:
 def test_ordnance_extensions_preserve_obs_action_dims_and_legacy_tables() -> None:
     """New ordnance kinds keep obs_dim, FLAT_ACTION_DIM, WorldDynamicState fields, and 7-kind tables compatible."""
     caps = BucketCaps(agents=4, ordnance=8, smoke=4, fire=4, rays=32)
-    assert FLAT_ACTION_DIM == 25
+    assert FLAT_ACTION_DIM == 16
     assert obs_dim(caps) == obs_dim(BucketCaps(agents=4, ordnance=8, smoke=4, fire=4, rays=32))
     assert NUM_ORD_KINDS == 9
     assert WorldDynamicState._fields == (
@@ -1120,3 +1124,421 @@ def test_per_kind_throw_busy_timers_match_measured_durations() -> None:
     np.testing.assert_allclose(
         _deploy_and_get_busy(ORD_GL_40MM_SMOKE, team=TEAM_SECURITY, stock=2), DEFAULT_GL_RELOAD_BUSY_SECONDS
     )
+
+
+def test_hold_to_cook_m67_and_m84_exact_timings_in_hand_detonation_and_death_drop() -> None:
+    """Overhand hold-to-cook matches measured 1.4s fuse start, 1.8s min release, 5.4s/3.2s in-hand, and death drop."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(501)
+
+    # Place enemy 1 far away so we test clean airburst/timing first.
+    pos = state.agents.pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0])).at[0, 1].set(jnp.asarray([4000.0, 0.0, 0.0]))
+    agents0 = state.agents._replace(
+        pos=pos,
+        yaw=jnp.zeros((1, 4), dtype=jnp.float32),
+        pitch=jnp.zeros((1, 4), dtype=jnp.float32),
+        frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+        ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2).at[:, :, ORD_FLASH].set(2),
+    )
+    hold_frag = OrdnanceAction(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((1, 4), dtype=jnp.bool_),
+        hold_cook=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_),
+    )
+    release_act = OrdnanceAction(
+        throw_kind=jnp.zeros((1, 4), dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((1, 4), dtype=jnp.bool_),
+        hold_cook=jnp.zeros((1, 4), dtype=jnp.bool_),
+        throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_),
+    )
+
+    # 1. Early release before 30 ticks (12 equip + 18 overhand): press for 5 ticks, then release -> holds until tick 30!
+    ag, perc, w = agents0, state.perception, state.world
+    for t in range(29):
+        act = hold_frag if t < 5 else release_act
+        out = step_explosives(key, ag, perc, w, act, tables, config)
+        ag, perc, w = out.agents, out.perception, out.world
+        assert int(ag.cooking_kind[0, 0]) == ORD_FRAG
+        assert int(ag.cooking_hold_ticks[0, 0]) == t + 1 - 12
+        assert not bool(w.ordnance_active[0, 0])
+    # Turn agent +90 deg before tick 30 release -> view direction at RELEASE sets throw direction (+Y)!
+    ag = ag._replace(yaw=ag.yaw.at[0, 0].set(90.0))
+    out_rel = step_explosives(key, ag, perc, w, release_act, tables, config)
+    assert int(out_rel.agents.cooking_kind[0, 0]) == ORD_NONE
+    assert bool(out_rel.world.ordnance_active[0, 0]) is True
+    # Released at tick 30 (12 equip + 18 overhand = 4 ticks cooked after tick 26 -> 36 spawn fuse, 35 after spawn tick).
+    assert int(out_rel.world.ordnance_fuse[0, 0]) == 35
+    # Velocity along +Y (yaw=90 at release), not +X (yaw=0 at press).
+    assert float(out_rel.world.ordnance_vel[0, 0, 1]) > 800.0
+    assert abs(float(out_rel.world.ordnance_vel[0, 0, 0])) < 10.0
+
+    # 2. Holding M67 for 40 ticks (12 equip + 28) cooks 1.4s (14 ticks) -> released with 26 ticks (25 after spawn tick).
+    ag2, perc2, w2 = agents0, state.perception, state.world
+    for _ in range(39):
+        out = step_explosives(key, ag2, perc2, w2, hold_frag, tables, config)
+        ag2, perc2, w2 = out.agents, out.perception, out.world
+    out_cook = step_explosives(key, ag2, perc2, w2, release_act, tables, config)
+    assert bool(out_cook.world.ordnance_active[0, 0]) is True
+    assert int(out_cook.world.ordnance_fuse[0, 0]) == 25
+
+    # 3. Overcooking M67 to 66 ticks (12 equip + 54) detonates in hand and kills thrower!
+    ag3, perc3, w3 = agents0, state.perception, state.world
+    for _ in range(65):
+        out = step_explosives(key, ag3, perc3, w3, hold_frag, tables, config)
+        ag3, perc3, w3 = out.agents, out.perception, out.world
+        assert bool(ag3.alive[0, 0]) is True
+    out_boom = step_explosives(key, ag3, perc3, w3, hold_frag, tables, config)
+    assert bool(out_boom.agents.alive[0, 0]) is False
+    assert float(out_boom.blast_damage[0, 0]) > 100.0
+    assert int(out_boom.agents.cooking_kind[0, 0]) == ORD_NONE
+
+
+def test_hold_to_cook_m84_in_hand_detonation_and_death_drop() -> None:
+    """M84/M18 overcook at 44/61 ticks (12 equip + 32/49) in hand and dying after pin pull drops a live grenade."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(503)
+    pos = state.agents.pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0])).at[0, 1].set(jnp.asarray([4000.0, 0.0, 0.0]))
+    agents0 = state.agents._replace(
+        pos=pos,
+        yaw=jnp.zeros((1, 4), dtype=jnp.float32),
+        pitch=jnp.zeros((1, 4), dtype=jnp.float32),
+        frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+        ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG]
+        .set(2)
+        .at[:, :, ORD_FLASH]
+        .set(2)
+        .at[:, :, ORD_SMOKE]
+        .set(2),
+    )
+    hold_frag = OrdnanceAction(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((1, 4), dtype=jnp.bool_),
+        hold_cook=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_),
+    )
+    # 1. Overcooking M84 flash to 44 ticks (12 equip + 32) detonates in hand and blinds thrower!
+    hold_flash = hold_frag._replace(throw_kind=jnp.asarray([[ORD_FLASH, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8))
+    ag4, perc4, w4 = agents0, state.perception, state.world
+    for _ in range(43):
+        out = step_explosives(key, ag4, perc4, w4, hold_flash, tables, config)
+        ag4, perc4, w4 = out.agents, out.perception, out.world
+        assert int(perc4.blind_ticks[0, 0]) == 0
+    out_flash = step_explosives(key, ag4, perc4, w4, hold_flash, tables, config)
+    assert int(out_flash.perception.blind_ticks[0, 0]) > 0
+    assert int(out_flash.agents.cooking_kind[0, 0]) == ORD_NONE
+
+    # 1b. Overcooking M18 smoke to 61 ticks (12 equip + 49) detonates in hand and spawns a smoke cloud!
+    hold_smoke = hold_frag._replace(throw_kind=jnp.asarray([[ORD_SMOKE, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8))
+    ag_sm, perc_sm, w_sm = agents0, state.perception, state.world
+    for _ in range(60):
+        out = step_explosives(key, ag_sm, perc_sm, w_sm, hold_smoke, tables, config)
+        ag_sm, perc_sm, w_sm = out.agents, out.perception, out.world
+        assert not bool(jnp.any(w_sm.smoke_active[0]))
+    out_smoke = step_explosives(key, ag_sm, perc_sm, w_sm, hold_smoke, tables, config)
+    assert bool(jnp.any(out_smoke.world.smoke_active[0])) is True
+    assert int(out_smoke.agents.cooking_kind[0, 0]) == ORD_NONE
+
+    # 2. Dying after pin pull (tick 32 = 12 equip + 20) drops a live grenade at agent's position with remaining fuse!
+    ag5, perc5, w5 = agents0, state.perception, state.world
+    for _ in range(32):
+        out = step_explosives(key, ag5, perc5, w5, hold_frag, tables, config)
+        ag5, perc5, w5 = out.agents, out.perception, out.world
+    ag5_dead = ag5._replace(alive=ag5.alive.at[0, 0].set(False), health=ag5.health.at[0, 0].set(0.0))
+    out_drop = step_explosives(key, ag5_dead, perc5, w5, hold_frag, tables, config)
+    assert int(out_drop.agents.cooking_kind[0, 0]) == ORD_NONE
+    assert bool(out_drop.world.ordnance_active[0, 0]) is True
+    assert int(out_drop.world.ordnance_kind[0, 0]) == ORD_FRAG
+    assert int(out_drop.world.ordnance_fuse[0, 0]) == 33
+    assert float(jnp.linalg.norm(out_drop.world.ordnance_pos[0, 0, :2] - agents0.pos[0, 0, :2])) < 5.0
+
+
+def test_underhand_throw_locks_on_first_tick_no_cooking_and_shorter_range() -> None:
+    """Underhand locks on press, never cooks in hand, releases at 1.56s, and lands shorter than overhand (frag+C4)."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(502)
+
+    agents0 = state.agents._replace(
+        pos=state.agents.pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0])).at[0, 1].set(jnp.asarray([5000.0, 0.0, 0.0])),
+        yaw=jnp.zeros((1, 4), dtype=jnp.float32),
+        pitch=jnp.zeros((1, 4), dtype=jnp.float32),
+        frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+        ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2).at[:, :, ORD_C4].set(2),
+    )
+    hold_under = OrdnanceAction(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((1, 4), dtype=jnp.bool_),
+        hold_cook=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        throw_underhand=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+    )
+    # Try flipping throw_underhand to False on ticks 1..59 -> must stay locked True and NEVER detonate in hand!
+    hold_flip = hold_under._replace(throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_))
+    ag, perc, w = agents0, state.perception, state.world
+    for t in range(60):
+        out = step_explosives(key, ag, perc, w, hold_under if t == 0 else hold_flip, tables, config)
+        ag, perc, w = out.agents, out.perception, out.world
+        assert bool(ag.alive[0, 0]) is True
+        assert bool(ag.cooking_underhand[0, 0]) is True
+        assert not bool(w.ordnance_active[0, 0])
+
+    # Release on tick 60 -> spawns with FULL 40-tick fuse (39 after spawn tick) and underhand velocity (425, 0, 250)!
+    release_act = hold_flip._replace(hold_cook=jnp.zeros((1, 4), dtype=jnp.bool_))
+    out_u = step_explosives(key, ag, perc, w, release_act, tables, config)
+    assert bool(out_u.world.ordnance_active[0, 0]) is True
+    assert int(out_u.world.ordnance_fuse[0, 0]) == 39
+    np.testing.assert_allclose(float(out_u.world.ordnance_vel[0, 0, 0]), 425.0, atol=2.0)
+    np.testing.assert_allclose(float(out_u.world.ordnance_vel[0, 0, 2]), 250.0 - float(et.gravity) * 0.1, atol=2.0)
+
+    # Compare underhand vs overhand frag landing distance after 20 ticks of flight/bounce.
+    idle = _zero_action(1)
+    w_u = out_u.world
+    for _ in range(20):
+        w_u = step_explosives(key, out_u.agents, out_u.perception, w_u, idle, tables, config).world
+    # Immediate overhand frag (1000 u/s along +X).
+    over_frag = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_),
+    )
+    out_o = step_explosives(key, agents0, state.perception, state.world, over_frag, tables, config)
+    w_o = out_o.world
+    for _ in range(20):
+        w_o = step_explosives(key, out_o.agents, out_o.perception, w_o, idle, tables, config).world
+    assert float(w_u.ordnance_pos[0, 0, 0]) < float(w_o.ordnance_pos[0, 0, 0])
+
+    # Compare underhand vs overhand C4 launch speed (250 u/s + 100 up vs 400 u/s).
+    c4_over = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_C4, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_),
+    )
+    c4_under = c4_over._replace(throw_underhand=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    out_c4_o = step_explosives(key, agents0, state.perception, state.world, c4_over, tables, config)
+    out_c4_u = step_explosives(key, agents0, state.perception, state.world, c4_under, tables, config)
+    np.testing.assert_allclose(float(out_c4_o.world.ordnance_vel[0, 0, 0]), 400.0, atol=2.0)
+    np.testing.assert_allclose(float(out_c4_u.world.ordnance_vel[0, 0, 0]), 250.0, atol=2.0)
+    assert float(out_c4_u.world.ordnance_vel[0, 0, 2]) > float(out_c4_o.world.ordnance_vel[0, 0, 2])
+
+
+def test_merge_controlled_action_preserves_scripted_flash_c4_frag_throws() -> None:
+    """When controlled agents have L1 hold_cook orders, scripted NPC flash/C4/frag throws still spawn immediately."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(601)
+
+    agents = state.agents._replace(
+        alive=jnp.ones((1, 4), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 4), dtype=jnp.bool_),
+        frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+        ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG]
+        .set(2)
+        .at[:, :, ORD_FLASH]
+        .set(2)
+        .at[:, :, ORD_C4]
+        .set(2),
+    )
+    # Controlled agent 0 has an active L1 utility order (so ctrl_action.ordnance.hold_cook is not None).
+    flat_ctrl = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32)
+    ctrl_action = decode_flat_action(
+        flat_ctrl,
+        batch_size=1,
+        num_agents=4,
+        controlled_agent=0,
+        ordered_utility_kind=jnp.asarray([ORD_FRAG], dtype=jnp.int8),
+    )
+    assert ctrl_action.ordnance.hold_cook is not None
+
+    # Scripted/NPC side (agents 1, 2, 3) omits hold_cook (None) and throws flash, C4, and frag.
+    npc_idle = idle_sim_action(1, 4)
+    npc_throw_kind = jnp.asarray([[ORD_NONE, ORD_FLASH, ORD_C4, ORD_FRAG]], dtype=jnp.int8)
+    npc_throw_vel = jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 1:, 0].set(500.0)
+    npc_action = npc_idle._replace(
+        ordnance=OrdnanceAction(
+            throw_kind=npc_throw_kind,
+            throw_vel=npc_throw_vel,
+            detonate_c4=jnp.zeros((1, 4), dtype=jnp.bool_),
+            hold_cook=None,
+        )
+    )
+    merged = _merge_controlled_action(ctrl_action, npc_action, num_agents=4, controlled_agent=0)
+    out = step_explosives(key, agents, state.perception, state.world, merged.ordnance, tables, config)
+    active = np.asarray(out.world.ordnance_active[0])
+    kinds = np.asarray(out.world.ordnance_kind[0])[active]
+    owners = np.asarray(out.world.ordnance_owner[0])[active]
+    spawned = dict(zip(owners.tolist(), kinds.tolist(), strict=True))
+    assert spawned == {1: ORD_FLASH, 2: ORD_C4, 3: ORD_FRAG}
+
+
+def test_killed_during_equip_before_pin_pull_does_not_drop_live_grenade() -> None:
+    """Dying during the 1.2s equip phase (tick 3) or before 1.4s pin pull (tick 13) does NOT drop a live grenade."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(602)
+
+    agents0 = state.agents._replace(
+        pos=state.agents.pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0])).at[0, 1].set(jnp.asarray([4000.0, 0.0, 0.0])),
+        frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+        ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2),
+    )
+    hold_frag = OrdnanceAction(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((1, 4), dtype=jnp.bool_),
+        hold_cook=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_),
+    )
+
+    for kill_tick in (3, 12, 25):
+        ag, perc, w = agents0, state.perception, state.world
+        for _ in range(kill_tick):
+            out = step_explosives(key, ag, perc, w, hold_frag, tables, config)
+            ag, perc, w = out.agents, out.perception, out.world
+        assert int(ag.cooking_kind[0, 0]) == ORD_FRAG
+        ag_dead = ag._replace(alive=ag.alive.at[0, 0].set(False), health=ag.health.at[0, 0].set(0.0))
+        out_dead = step_explosives(key, ag_dead, perc, w, hold_frag, tables, config)
+        assert int(out_dead.agents.cooking_kind[0, 0]) == ORD_NONE
+        assert not bool(jnp.any(out_dead.world.ordnance_active[0]))
+        assert int(out_dead.agents.frag_stock[0, 0]) == 2
+
+    # Killed at tick 32 (after tick 26 pin pull) DOES drop a live grenade with remaining fuse.
+    ag2, perc2, w2 = agents0, state.perception, state.world
+    for _ in range(32):
+        out = step_explosives(key, ag2, perc2, w2, hold_frag, tables, config)
+        ag2, perc2, w2 = out.agents, out.perception, out.world
+    ag2_dead = ag2._replace(alive=ag2.alive.at[0, 0].set(False), health=ag2.health.at[0, 0].set(0.0))
+    out_drop = step_explosives(key, ag2_dead, perc2, w2, hold_frag, tables, config)
+    assert bool(out_drop.world.ordnance_active[0, 0]) is True
+    assert int(out_drop.world.ordnance_kind[0, 0]) == ORD_FRAG
+    assert int(out_drop.world.ordnance_fuse[0, 0]) == 33
+
+
+def test_underhand_and_molotov_earliest_release_ticks_and_fire_blocked_during_equip() -> None:
+    """Verify underhand (28) & Molotov (34) earliest release ticks and shooting blocked during the 12 equip ticks."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(603)
+
+    # 1. Underhand frag earliest release = 28 ticks (12 equip + 16).
+    agents0 = state.agents._replace(
+        frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+        ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2).at[:, :, ORD_INCENDIARY].set(2),
+    )
+    hold_u_frag = OrdnanceAction(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32),
+        detonate_c4=jnp.zeros((1, 4), dtype=jnp.bool_),
+        hold_cook=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+        throw_underhand=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_),
+    )
+    rel_u = hold_u_frag._replace(hold_cook=jnp.zeros((1, 4), dtype=jnp.bool_))
+    ag, perc, w = agents0, state.perception, state.world
+    for t in range(27):
+        out = step_explosives(key, ag, perc, w, hold_u_frag if t == 0 else rel_u, tables, config)
+        ag, perc, w = out.agents, out.perception, out.world
+        assert not bool(w.ordnance_active[0, 0])
+    out_28 = step_explosives(key, ag, perc, w, rel_u, tables, config)
+    assert bool(out_28.world.ordnance_active[0, 0]) is True
+
+    # 2. Underhand Insurgent Molotov earliest release = 34 ticks (12 equip + 22).
+    agents_mol = agents0._replace(team=agents0.team.at[0, 0].set(jnp.int8(TEAM_INSURGENT)))
+    hold_u_mol = hold_u_frag._replace(
+        throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8)
+    )
+    ag_m, perc_m, w_m = agents_mol, state.perception, state.world
+    for t in range(33):
+        out = step_explosives(key, ag_m, perc_m, w_m, hold_u_mol if t == 0 else rel_u, tables, config)
+        ag_m, perc_m, w_m = out.agents, out.perception, out.world
+        assert not bool(w_m.ordnance_active[0, 0])
+    out_34 = step_explosives(key, ag_m, perc_m, w_m, rel_u, tables, config)
+    assert bool(out_34.world.ordnance_active[0, 0]) is True
+
+    # 3. Shooting is blocked throughout all 12 equip ticks when agent starts equipping a grenade.
+    sim_s, _ = sim_reset(key, tables, config, batch_size=1)
+    sim_s = sim_s._replace(
+        agents=sim_s.agents._replace(
+            alive=jnp.ones((1, 4), dtype=jnp.bool_),
+            active_mask=jnp.ones((1, 4), dtype=jnp.bool_),
+            frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+            ordnance_stock=sim_s.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2),
+            weapon=sim_s.agents.weapon._replace(
+                ammo_in_clip=jnp.full((1, 4), 30, dtype=jnp.int16),
+                fire_cooldown=jnp.zeros((1, 4), dtype=jnp.float32),
+            ),
+        )
+    )
+    fire_while_equip = idle_sim_action(1, 4)
+    fire_while_equip = fire_while_equip._replace(
+        combat=fire_while_equip.combat._replace(fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_)),
+        ordnance=hold_u_frag._replace(throw_underhand=jnp.zeros((1, 4), dtype=jnp.bool_)),
+    )
+    for t in range(12):
+        sim_s, _ = sim_step(key, sim_s, fire_while_equip, tables, config)
+        assert int(sim_s.agents.cooking_kind[0, 0]) == ORD_FRAG
+        assert int(sim_s.agents.cooking_hold_ticks[0, 0]) == t + 1 - 12
+        assert int(sim_s.agents.weapon.ammo_in_clip[0, 0]) == 30
+
+
+def test_immediate_overhand_fuse_matches_earliest_release_while_underhand_and_molotov_keep_full() -> None:
+    """Immediate overhand frag/smoke/flash/AN-M14 spawn with -4 ticks (36/31/14/14); underhand & Molotov stay full."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()._replace(incendiary_impact_detonate=False)
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(604)
+
+    agents = state.agents._replace(
+        alive=jnp.ones((1, 4), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 4), dtype=jnp.bool_),
+        team=jnp.full((1, 4), TEAM_SECURITY, dtype=jnp.int8),
+        frag_stock=jnp.full((1, 4), 2, dtype=jnp.int16),
+        ordnance_stock=jnp.full((1, 4, NUM_ORD_KINDS), 2, dtype=jnp.int16),
+    )
+    # 1. Immediate overhand Security throws: spawn fuse 36/31/14/14 -> after spawn tick decrement: 35/30/13/13.
+    imm_over = idle_sim_action(1, 4).ordnance._replace(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_SMOKE, ORD_FLASH, ORD_INCENDIARY]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, :, 0].set(500.0),
+    )
+    out_over = step_explosives(key, agents, state.perception, state.world, imm_over, tables, config)
+    active_o = np.asarray(out_over.world.ordnance_active[0])
+    fuses_o = dict(
+        zip(
+            np.asarray(out_over.world.ordnance_kind[0])[active_o].tolist(),
+            np.asarray(out_over.world.ordnance_fuse[0])[active_o].tolist(),
+            strict=True,
+        )
+    )
+    assert fuses_o == {ORD_FRAG: 35, ORD_SMOKE: 30, ORD_FLASH: 13, ORD_INCENDIARY: 13}
+
+    # 2. Immediate underhand throws keep full fuse (40/35/18 -> 39/34/17 after spawn tick).
+    imm_under = imm_over._replace(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_SMOKE, ORD_FLASH, ORD_NONE]], dtype=jnp.int8),
+        throw_underhand=jnp.ones((1, 4), dtype=jnp.bool_),
+    )
+    out_under = step_explosives(key, agents, state.perception, state.world, imm_under, tables, config)
+    active_u = np.asarray(out_under.world.ordnance_active[0])
+    fuses_u = dict(
+        zip(
+            np.asarray(out_under.world.ordnance_kind[0])[active_u].tolist(),
+            np.asarray(out_under.world.ordnance_fuse[0])[active_u].tolist(),
+            strict=True,
+        )
+    )
+    assert fuses_u == {ORD_FRAG: 39, ORD_SMOKE: 34, ORD_FLASH: 17}
+
+    # 3. Immediate overhand Insurgent Molotov keeps full fuse (18 -> 17 after spawn tick).
+    agents_ins = agents._replace(team=jnp.full((1, 4), TEAM_INSURGENT, dtype=jnp.int8))
+    imm_mol = imm_over._replace(
+        throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8)
+    )
+    out_mol = step_explosives(key, agents_ins, state.perception, state.world, imm_mol, tables, config)
+    assert int(out_mol.world.ordnance_fuse[0, 0]) == 17

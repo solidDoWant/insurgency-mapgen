@@ -29,11 +29,29 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.build.core_policy import CoreModel, is_legacy_v5_model, load_core_model, takes_directive
+from mapgen.build.core_policy import (
+    CoreModel,
+    _model_obs_layout_version,
+    is_legacy_v5_model,
+    load_core_model,
+    model_action_layout_version,
+    takes_directive,
+)
 from mapgen.build.playtest import round_file
 from mapgen.build.telemetry import parse_round
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
-from mapgen.sim.core.explosives import ordnance_action_mask
+from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
+    FLAT_ACTION_DIM,
+    LEGACY_V2_ACTION_LAYOUT_VERSION,
+    LEGACY_V2_FLAT_ACTION_DIM,
+    decode_flat_action,
+)
+from mapgen.sim.core.explosives import (
+    ORD_DETONATE_C4,
+    l1_utility_action_mask,
+    latch_ordered_utility_kind,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     L1Directive,
@@ -46,6 +64,7 @@ from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.scripted_policy import scripted_sim_action, server_bot_scripted_params
 from mapgen.sim.core.state import DEFAULT_RAYS, SimState
 from mapgen.sim.core.step import SimAction, build_obs, sim_reset, sim_step, slice_l0_obs
+from mapgen.sim.core.step_obs import LEGACY_V6_OBS_LAYOUT_VERSION
 from mapgen.sim.map import read_sim_map
 from mapgen.sim.settings import GameSettings
 from mapgen_trace.record import SAMPLE_SECONDS
@@ -192,14 +211,23 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
     batch, agents = c.state.agents.alive.shape
     seen = build_obs(c.state, spec.config, max_ticks=_max_ticks(model, spec), tables=spec.tables)
     seen_flat = seen.reshape(batch * agents, -1)
-    top_in = slice_l0_obs(seen_flat, spec.config.caps) if model.level == "level0" else seen_flat
+    top_is_v6_l0 = model.level == "level0" and _model_obs_layout_version(model) == LEGACY_V6_OBS_LAYOUT_VERSION
+    top_in = slice_l0_obs(seen_flat, spec.config.caps) if (model.level == "level0" and not top_is_v6_l0) else seen_flat
     tick = jnp.repeat(c.state.tick, agents)
     fresh = tick == 0
     ord_mask_flat = ordnance_action_mask(c.state.agents, c.state.pickups, c.state.world).reshape(batch * agents, -1)
-    wanted, after, _ = model.policy.act_fn(top_in, c.hidden, prev_done=fresh, categorical_masks=(ord_mask_flat,))
+    top_mask_flat = (
+        l1_utility_action_mask(c.state.agents, c.state.pickups, c.state.world).reshape(batch * agents, -1)
+        if int(model.policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
+        else ord_mask_flat
+    )
+    wanted, after, _ = model.policy.act_fn(top_in, c.hidden, prev_done=fresh, categorical_masks=(top_mask_flat,))
     due = (tick % model.stride == 0)[:, None]
     held, hidden, lower = jnp.where(due, wanted, c.held), jnp.where(due, after, c.hidden), c.lower
     directive = c.directive
+    leaf_model = model.lower if model.lower is not None else model
+    act_ver = model_action_layout_version(leaf_model)
+    flat_dim = LEGACY_V2_FLAT_ACTION_DIM if act_ver == LEGACY_V2_ACTION_LAYOUT_VERSION else FLAT_ACTION_DIM
     if model.lower is not None:
         l1_dim = min(int(wanted.shape[-1]), L1_ACTION_DIM)
         cand_dir = decode_l1_directive(wanted[:, :l1_dim].reshape(batch, agents, l1_dim), c.state.agents)
@@ -209,7 +237,8 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
             cand_dir,
             c.directive,
         )
-        lower_seen = slice_l0_obs(seen_flat, spec.config.caps)
+        low_is_v6 = _model_obs_layout_version(model.lower) == LEGACY_V6_OBS_LAYOUT_VERSION
+        lower_seen = seen_flat if low_is_v6 else slice_l0_obs(seen_flat, spec.config.caps)
         if takes_directive(model.lower, int(lower_seen.shape[-1])):
             proj_fn = project_l1_directive_obs_v5 if is_legacy_v5_model(model.lower) else project_l1_directive_obs
             dir_obs = proj_fn(directive, c.state.agents)
@@ -218,9 +247,24 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
         else:
             l0_in = lower_seen
         flat, lower, _ = model.lower.policy.act_fn(l0_in, c.lower, prev_done=fresh, categorical_masks=(ord_mask_flat,))
+        use_l1_util = act_ver >= ACTION_LAYOUT_VERSION
+        each = decode_flat_action(
+            flat[:, :flat_dim],
+            batch * agents,
+            1,
+            ordered_utility_kind=(
+                latch_ordered_utility_kind(directive.utility_kind, c.state.agents.cooking_kind).reshape(batch * agents)
+                if use_l1_util
+                else None
+            ),
+            detonate_c4=(
+                (directive.utility_kind == jnp.int8(ORD_DETONATE_C4)).reshape(batch * agents) if use_l1_util else None
+            ),
+            action_layout_version=act_ver,
+        )
     else:
         flat = held
-    each = decode_flat_action(flat[:, :FLAT_ACTION_DIM], batch * agents, 1)
+        each = decode_flat_action(flat[:, :flat_dim], batch * agents, 1, action_layout_version=act_ver)
     action = jax.tree.map(lambda x: x.reshape((batch, agents, *x.shape[2:])), each)
     return action, c._replace(hidden=hidden, lower=lower, held=held, directive=directive)
 

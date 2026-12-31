@@ -19,10 +19,16 @@ from mapgen.sim.core.ballistics import (
     default_ballistics_tables,
 )
 from mapgen.sim.core.explosives import (
+    C4_DETONATE_MAX_RANGE,
     DEFAULT_THROW_BUSY_SECONDS,
     NUM_ORD_KINDS,
     ORD_FRAG,
+    ORD_NONE,
+    ExplosivesTables,
     agent_ordnance_stock,
+    cooking_remaining_fuse_ticks,
+    default_explosives_tables,
+    has_active_own_c4,
 )
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
 from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
@@ -48,7 +54,8 @@ from mapgen.sim.jaxsuppression import MAX_LEVEL
 from mapgen.sim.map import MAX_RANGE
 
 # Observation layout version; increment whenever observation channel order, width, or semantics change.
-OBS_LAYOUT_VERSION: Final[int] = 6
+OBS_LAYOUT_VERSION: Final[int] = 7
+LEGACY_V6_OBS_LAYOUT_VERSION: Final[int] = 6
 LEGACY_OBS_LAYOUT_VERSION: Final[int] = 5
 # Fixed count of non-ray local scalar features emitted per agent before the ray ring.
 BASE_OBS_DIM: Final = 37
@@ -88,9 +95,13 @@ TEAMMATE_OBS_DIM: Final = 2 + TEAMMATE_OBS_K * 6
 ENEMY_LIGHT_SPOT_K: Final = 2
 ENEMY_LIGHT_SPOT_STRIDE: Final = 5
 ENEMY_LIGHT_SPOT_DIM: Final = ENEMY_LIGHT_SPOT_K * ENEMY_LIGHT_SPOT_STRIDE
-# Per-kind non-frag ordnance stock block appended after light spots (before trailing macro block):
+# Cooking state block at end of L0 obs: [cooking_active (0/1), cooking_fuse_remaining_frac in [0, 1]].
+COOKING_OBS_DIM: Final = 2
+# Per-kind non-frag ordnance stock block (L1/L2 only, right after L0 obs and before trailing macro block):
 # normalized carried stock for ORD_SMOKE(2)..ORD_GL_40MM_SMOKE(8) in [0, 1].
 ORDNANCE_STOCK_OBS_DIM: Final = NUM_ORD_KINDS - 2
+# Own active C4 within detonation range (2500u) flag (L1/L2 only, right after ordnance stock before macro block).
+L1_C4_ACTIVE_OBS_DIM: Final = 1
 # Column names corresponding to the normalized weapon features appended by ``_build_weapon_obs``.
 WEAPON_OBS_COLUMNS: Final[tuple[str, ...]] = (
     "base_damage",
@@ -125,7 +136,7 @@ _AIM_OBS_NOISE_KEY_SALT: Final[int] = 94721
 
 
 def l0_obs_dim(caps: BucketCaps) -> int:
-    """Return the compact Level-0 per-agent observation vector width (excluding trailing macro block)."""
+    """Return the compact Level-0 per-agent observation vector width (excluding L1 utility & macro blocks)."""
     return (
         BASE_OBS_DIM
         + caps.rays * 3
@@ -133,13 +144,13 @@ def l0_obs_dim(caps: BucketCaps) -> int:
         + WEAPON_OBS_DIM
         + TEAMMATE_OBS_DIM
         + ENEMY_LIGHT_SPOT_DIM
-        + ORDNANCE_STOCK_OBS_DIM
+        + COOKING_OBS_DIM
     )
 
 
 def obs_dim(caps: BucketCaps) -> int:
-    """Return the full per-agent observation vector width for ``caps`` (L0 layout + trailing macro block)."""
-    return l0_obs_dim(caps) + MACRO_OBS_DIM
+    """Return the full per-agent observation vector width for ``caps`` (L0 + L1 utility + trailing macro block)."""
+    return l0_obs_dim(caps) + ORDNANCE_STOCK_OBS_DIM + L1_C4_ACTIVE_OBS_DIM + MACRO_OBS_DIM
 
 
 def slice_l0_obs(obs: jax.Array, caps: BucketCaps) -> jax.Array:
@@ -170,7 +181,9 @@ def default_core_obs_min_std(width: int, *, num_rays: int = DEFAULT_RAYS) -> tup
         if crouch_idx < width:
             floor[crouch_idx] = OBS_RAY_CROUCH_MIN_STD
     teammate_start = BASE_OBS_DIM + num_rays * 3 + TACTICAL_OBS_DIM + WEAPON_OBS_DIM
-    for idx in range(teammate_start, min(teammate_start + TEAMMATE_OBS_DIM + ENEMY_LIGHT_SPOT_DIM, width)):
+    for idx in range(
+        teammate_start, min(teammate_start + TEAMMATE_OBS_DIM + ENEMY_LIGHT_SPOT_DIM + COOKING_OBS_DIM, width)
+    ):
         floor[idx] = OBS_FLAG_MIN_STD
     return tuple(floor)
 
@@ -640,6 +653,46 @@ def _build_macro_obs(
     ).astype(jnp.float32)
 
 
+def _build_cooking_and_ordnance_obs(
+    state: SimState,
+    config: SimConfig,
+    tables: SimStaticTables | None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Build ``(cooking_obs[B, A, 2], ord_stock_obs[B, A, 7], c4_active_obs[B, A, 1])``."""
+    agents = state.agents
+    et = (
+        tables.explosive_tables
+        if (tables is not None and isinstance(tables.explosive_tables, ExplosivesTables))
+        else default_explosives_tables()
+    )
+    fuse_max_idx = max(int(et.fuse_ticks.shape[0]) - 1, 0)
+    safe_ck = jnp.clip(agents.cooking_kind.astype(jnp.int32), 0, fuse_max_idx)
+    max_cook_fuse = jnp.maximum(et.fuse_ticks[safe_ck].astype(jnp.float32), jnp.float32(1.0))
+    rem_cook_fuse = cooking_remaining_fuse_ticks(agents, et, config.dt).astype(jnp.float32)
+    is_cooking = agents.cooking_kind > jnp.int8(ORD_NONE)
+    cooking_obs = jnp.stack(
+        [
+            is_cooking.astype(jnp.float32),
+            jnp.where(
+                is_cooking,
+                jnp.clip(rem_cook_fuse / max_cook_fuse, jnp.float32(0.0), jnp.float32(1.0)),
+                jnp.float32(0.0),
+            ),
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+    ord_stock = agent_ordnance_stock(agents, state.pickups)[..., 2:NUM_ORD_KINDS].astype(jnp.float32)
+    ord_limits = jnp.asarray(
+        [max(DEFAULT_GRENADE_CARRY_LIMITS[k], 1) for k in range(2, NUM_ORD_KINDS)],
+        dtype=jnp.float32,
+    )
+    ord_stock_obs = jnp.clip(ord_stock / ord_limits[None, None, :], jnp.float32(0.0), jnp.float32(1.0))
+    c4_active_obs = has_active_own_c4(agents, state.world, max_range=C4_DETONATE_MAX_RANGE).astype(jnp.float32)[
+        ..., None
+    ]
+    return cooking_obs, ord_stock_obs, c4_active_obs
+
+
 def build_obs(
     state: SimState,
     config: SimConfig,
@@ -775,13 +828,8 @@ def build_obs(
     parts.append(_build_weapon_obs(state, tables))
     parts.append(_build_teammate_obs(state, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(jnp.zeros((batch_size, num_agents, ENEMY_LIGHT_SPOT_DIM), dtype=jnp.float32))
-    ord_stock = agent_ordnance_stock(agents, state.pickups)[..., 2:NUM_ORD_KINDS].astype(jnp.float32)
-    ord_limits = jnp.asarray(
-        [max(DEFAULT_GRENADE_CARRY_LIMITS[k], 1) for k in range(2, NUM_ORD_KINDS)],
-        dtype=jnp.float32,
-    )
-    parts.append(jnp.clip(ord_stock / ord_limits[None, None, :], jnp.float32(0.0), jnp.float32(1.0)))
-    parts.append(macro)
+    cooking_obs, ord_stock_obs, c4_active_obs = _build_cooking_and_ordnance_obs(state, config, tables)
+    parts.extend((cooking_obs, ord_stock_obs, c4_active_obs, macro))
 
     obs = jnp.concatenate(parts, axis=-1)
     obs = jnp.where(agents.active_mask[..., None], obs, jnp.float32(0.0))
@@ -801,6 +849,7 @@ __all__ = [
     "AIM_OBS_NOISE_MOVE_SPEED_REF",
     "AIM_OBS_NOISE_SELF_PITCH_DEG",
     "BASE_OBS_DIM",
+    "COOKING_OBS_DIM",
     "ENEMY_LIGHT_SPOT_DIM",
     "ENEMY_LIGHT_SPOT_K",
     "ENEMY_LIGHT_SPOT_STRIDE",
@@ -813,7 +862,9 @@ __all__ = [
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
     "L0_CONSTANT_FLAG_OBS_INDICES",
+    "L1_C4_ACTIVE_OBS_DIM",
     "LEGACY_OBS_LAYOUT_VERSION",
+    "LEGACY_V6_OBS_LAYOUT_VERSION",
     "MACRO_OBS_DIM",
     "OBJECTIVE_OBS_DIM",
     "OBS_FLAG_MIN_STD",

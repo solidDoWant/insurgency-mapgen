@@ -43,7 +43,17 @@ from mapgen.sim.core.adapters import (
 )
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
-from mapgen.sim.core.explosives import DEFAULT_GRAVITY, ORD_FRAG, ORD_NONE, OrdnanceAction, ordnance_action_mask
+from mapgen.sim.core.explosives import (
+    DEFAULT_GRAVITY,
+    ORD_DETONATE_C4,
+    ORD_FRAG,
+    ORD_NONE,
+    OrdnanceAction,
+    l1_utility_action_mask,
+    latch_ordered_utility_kind,
+    make_ordnance_action,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.hierarchy_directives import (
     COMMANDER_ACTION_DIM,
     COMMANDER_ASSIGN_SLOTS,
@@ -394,7 +404,7 @@ def _order_ordnance_action(
     vz = delta[..., 2] / t_flight + jnp.float32(0.5 * DEFAULT_GRAVITY) * t_flight
     frag_vel = jnp.stack([vx, vy, vz], axis=-1).astype(jnp.float32)
 
-    return OrdnanceAction(
+    return make_ordnance_action(
         throw_kind=jnp.where(can_throw, jnp.int8(ORD_FRAG), cache_ord.throw_kind),
         throw_vel=jnp.where(can_throw[..., None], frag_vel, cache_ord.throw_vel),
         detonate_c4=cache_ord.detonate_c4,
@@ -611,6 +621,7 @@ def _commander_tick_ctrl_action(
 
     obs_all = _build_obs(carry.state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)
     ord_mask_all = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)
+    l1_mask_all = l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)
     next_lower_h = carry.lower_hidden
     next_l0_h = carry.l0_hidden
     next_last_lower = carry.last_lower_action
@@ -618,6 +629,9 @@ def _commander_tick_ctrl_action(
 
     if ctx.lower_policy is not None:
         l2_order_obs = project_l2_order_obs(orders, carry.state.agents)
+        l1_lower_mask = (
+            l1_mask_all if int(ctx.lower_policy.meta.get("action_dim", 0)) == L1_ACTION_DIM else ord_mask_all
+        )
         cand_l1_act, cand_lower_h = eval_frozen_policy_per_agent(
             ctx.lower_policy,
             obs_all,
@@ -625,7 +639,7 @@ def _commander_tick_ctrl_action(
             carry.done,
             suffix_all=l2_order_obs,
             require_suffix=True,
-            categorical_masks=(ord_mask_all,),
+            categorical_masks=(l1_lower_mask,),
         )
         if ctx.l0_policy is not None:
             cand_directive = decode_l1_directive(cand_l1_act[..., :L1_ACTION_DIM], carry.state.agents)
@@ -654,6 +668,10 @@ def _commander_tick_ctrl_action(
                 batch_size=ctx.resolved_batch,
                 num_agents=ctx.num_agents,
                 controlled_agent=ctx.controlled_agent,
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    next_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
+                detonate_c4=(next_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
             )
             if carry.state.gear is None:
                 ctrl_act = ctrl_act._replace(gear_toggles=None)
@@ -693,6 +711,8 @@ def _commander_tick_ctrl_action(
         batch_size=ctx.resolved_batch,
         num_agents=ctx.num_agents,
         controlled_agent=ctx.controlled_agent,
+        ordered_utility_kind=latch_ordered_utility_kind(next_directive.utility_kind, carry.state.agents.cooking_kind),
+        detonate_c4=(next_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
     )
     if carry.state.gear is None:
         l0_act = l0_act._replace(gear_toggles=None)

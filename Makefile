@@ -166,7 +166,7 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE) $(PAUSED_IGNORE) $(UNIT_RUN_IN_SPLIT_DIRS)
 
 # Lightweight JAX-importing non-sim unit tests routed into `sim-unit-a`/`sim-unit-b`/`sim-unit-c` so `unit`, `build-unit`, and `ci-tests` never load libxla/jaxlib.
-NON_SIM_JAX_UNIT_TESTS := tests/build/test_intent_fields.py tests/build/test_puppet_brain_doors.py tests/build/test_puppet_orders.py tests/build/test_puppet_throw.py tests/report/test_dashboard.py tests/report/test_map3d.py tests/report/test_player_in_browser.py tests/report/test_site.py tests/report/test_sweep_site.py
+NON_SIM_JAX_UNIT_TESTS := tests/build/test_intent_fields.py tests/build/test_puppet_brain_doors.py tests/build/test_puppet_orders.py tests/build/test_puppet_throw.py tests/report/test_dashboard.py tests/report/test_map3d.py tests/report/test_player_in_browser.py tests/report/test_site.py tests/report/test_sweep_site.py tests/train/test_train_scripts.py
 SIM_UNIT_EXTRA_TESTS := $(NON_SIM_JAX_UNIT_TESTS) tests/ci/test_sim_groups.py
 
 .PHONY: test-unit-core

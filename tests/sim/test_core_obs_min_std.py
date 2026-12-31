@@ -139,7 +139,7 @@ def test_default_core_obs_min_std_layout_and_sharp_aiming_channels() -> None:
     """Default per-channel floor protects sparse flags, teammates, and ray-crouch while keeping aiming at 0.0."""
     num_rays = 32
     width = obs_dim(BucketCaps(rays=num_rays))
-    assert width == 211
+    assert width == 214
     floor = default_core_obs_min_std(width, num_rays=num_rays)
     assert len(floor) == width
 

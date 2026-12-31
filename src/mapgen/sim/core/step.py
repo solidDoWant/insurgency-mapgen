@@ -68,6 +68,7 @@ from mapgen.sim.core.step_actions import (
 )
 from mapgen.sim.core.step_obs import (
     BASE_OBS_DIM,
+    COOKING_OBS_DIM,
     ENEMY_LIGHT_SPOT_DIM,
     ENEMY_LIGHT_SPOT_K,
     ENEMY_LIGHT_SPOT_STRIDE,
@@ -80,7 +81,9 @@ from mapgen.sim.core.step_obs import (
     GUNSHOT_SUPPRESSED_SCALE,
     HEARING_OBS_DIM,
     L0_CONSTANT_FLAG_OBS_INDICES,
+    L1_C4_ACTIVE_OBS_DIM,
     LEGACY_OBS_LAYOUT_VERSION,
+    LEGACY_V6_OBS_LAYOUT_VERSION,
     MACRO_OBS_DIM,
     OBJECTIVE_OBS_DIM,
     OBS_FLAG_MIN_STD,
@@ -633,6 +636,7 @@ def make_sim_env(
 
 __all__ = [
     "BASE_OBS_DIM",
+    "COOKING_OBS_DIM",
     "DEFAULT_GRENADE_CARRY_LIMITS",
     "ENEMY_LIGHT_SPOT_DIM",
     "ENEMY_LIGHT_SPOT_K",
@@ -646,7 +650,9 @@ __all__ = [
     "GUNSHOT_SUPPRESSED_SCALE",
     "HEARING_OBS_DIM",
     "L0_CONSTANT_FLAG_OBS_INDICES",
+    "L1_C4_ACTIVE_OBS_DIM",
     "LEGACY_OBS_LAYOUT_VERSION",
+    "LEGACY_V6_OBS_LAYOUT_VERSION",
     "MACRO_OBS_DIM",
     "OBJECTIVE_OBS_DIM",
     "OBS_FLAG_MIN_STD",

@@ -619,6 +619,9 @@ def _apply_capture_heal_and_respawn(
     )
     respawn_ord_stock = jnp.where(do_respawn[..., None], fresh_ord_stock, agents.ordnance_stock).astype(jnp.int16)
     respawn_throw_busy = jnp.where(do_respawn, jnp.float32(0.0), agents.throw_busy_timer).astype(jnp.float32)
+    respawn_cooking_kind = jnp.where(do_respawn, jnp.int8(0), agents.cooking_kind).astype(jnp.int8)
+    respawn_cooking_hold = jnp.where(do_respawn, jnp.int16(0), agents.cooking_hold_ticks).astype(jnp.int16)
+    respawn_cooking_underhand = jnp.where(do_respawn, jnp.bool_(False), agents.cooking_underhand)
     respawn_life_age = jnp.where(do_respawn, jnp.float32(0.0), agents.life_age).astype(jnp.float32)
     respawn_resupply_cd = jnp.where(do_respawn, jnp.float32(0.0), agents.resupply_cooldown).astype(jnp.float32)
     respawn_resupply_count = jnp.where(do_respawn, jnp.int16(0), agents.resupply_count).astype(jnp.int16)
@@ -639,6 +642,9 @@ def _apply_capture_heal_and_respawn(
         frag_stock=respawn_frag_stock,
         ordnance_stock=respawn_ord_stock,
         throw_busy_timer=respawn_throw_busy,
+        cooking_kind=respawn_cooking_kind,
+        cooking_hold_ticks=respawn_cooking_hold,
+        cooking_underhand=respawn_cooking_underhand,
         life_age=respawn_life_age,
         resupply_cooldown=respawn_resupply_cd,
         resupply_count=respawn_resupply_count,

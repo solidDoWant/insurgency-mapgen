@@ -33,6 +33,7 @@ from mapgen.sim.core.explosives import (
     ORD_SMOKE,
     PRONE_C4_THROW_SPEED,
     OrdnanceAction,
+    latch_ordered_utility_kind,
     ordnance_action_mask,
     step_explosives,
 )
@@ -47,6 +48,7 @@ from mapgen.sim.core.hierarchy import (
     detect_deployed_ordnance_kind,
     empty_l1_directive,
 )
+from mapgen.sim.core.hierarchy_directives import L0DirectiveEnvState, _update_directive_cooking_fulfillment
 from mapgen.sim.core.state import (
     STANCE_PRONE,
     TEAM_INSURGENT,
@@ -417,8 +419,8 @@ def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
     samp_oh, _ = categorical_sample(jax.random.PRNGKey(22), logits, mask=mask0[:, 0, :])
     assert bool(mask0[0, 0, int(jnp.argmax(samp_oh[0]))])
 
-    # Decode C4 throw from flat action [16 + ORD_C4] and verify 400 u/s (stand) / 350 u/s (prone).
-    flat = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 16 + ORD_C4].set(1.0)
+    # Decode C4 throw via deploy_ordered_utility (slot 12) + ordered_utility_kind=ORD_C4 -> 400 u/s (stand).
+    flat = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 12].set(1.0)
     decoded = decode_flat_action(
         flat,
         2,
@@ -426,9 +428,30 @@ def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
         controlled_agent=0,
         yaw_deg=jnp.float32(0.0),
         pitch_deg=jnp.float32(0.0),
+        ordered_utility_kind=jnp.full((2,), ORD_C4, dtype=jnp.int8),
     )
     assert int(decoded.ordnance.throw_kind[0, 0]) == ORD_C4
     assert abs(float(jnp.linalg.norm(decoded.ordnance.throw_vel[0, 0])) - DEFAULT_C4_THROW_SPEED) < 1e-3
+
+    # Gating check: when directive.utility_kind == ORD_NONE, deploy_ordered_utility=1.0 produces ZERO throws!
+    gated_off = decode_flat_action(
+        flat,
+        2,
+        2,
+        controlled_agent=0,
+        ordered_utility_kind=jnp.full((2,), ORD_NONE, dtype=jnp.int8),
+    )
+    assert int(gated_off.ordnance.throw_kind[0, 0]) == ORD_NONE
+    assert gated_off.ordnance.hold_cook is not None
+    assert not bool(gated_off.ordnance.hold_cook[0, 0])
+    # JIT parity & zero 64-bit leaves check.
+    jit_decoded = jax.jit(lambda a, k: decode_flat_action(a, 2, 2, controlled_agent=0, ordered_utility_kind=k))(
+        flat, jnp.full((2,), ORD_C4, dtype=jnp.int8)
+    )
+    assert int(jit_decoded.ordnance.throw_kind[0, 0]) == ORD_C4
+    for leaf in jax.tree.leaves(jit_decoded):
+        if leaf is not None:
+            assert leaf.dtype not in (jnp.float64, jnp.int64, jnp.uint64)
 
     # Step explosives with zero throw_vel so step_explosives computes stance-aware C4 speed & decrements stock.
     map_spec = default_training_map_spec(num_agents=2, num_rays=0, enable_rays=False)
@@ -579,3 +602,189 @@ def test_evaluate_l0_obedience_exam_standard_and_pickup_checkpoints(tmp_path: Pa
     assert 0.0 <= m_pk.pickup_completion_rate <= 1.0
     assert 0.0 <= m_pk.directive_move_angle_deg <= 180.0
     assert 0.0 <= m_pk.directive_watch_yaw_error_deg <= 180.0
+
+
+def test_in_hand_grenade_detonation_earns_zero_obedience_reward() -> None:
+    """Overcooking smoke/flash/frag until in-hand detonation must earn 0.0 obedience reward, not +0.25."""
+    spec = default_training_map_spec()
+    caps = BucketCaps(agents=2, rays=0)
+    config = SimConfig(dt=0.1, caps=caps)
+    key = jax.random.PRNGKey(701)
+
+    for ord_kind, det_ticks in ((ORD_SMOKE, 61), (ORD_FLASH, 44), (ORD_FRAG, 66)):
+        state = init_empty_state(key, 1, caps)
+        agents0 = state.agents._replace(
+            active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+            alive=jnp.ones((1, 2), dtype=jnp.bool_),
+            health=jnp.full((1, 2), 100.0, dtype=jnp.float32),
+            team=jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8),
+            pos=jnp.asarray([[[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0]]], dtype=jnp.float32),
+            yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+            pitch=jnp.zeros((1, 2), dtype=jnp.float32),
+            frag_stock=jnp.full((1, 2), 2, dtype=jnp.int16),
+            ordnance_stock=state.agents.ordnance_stock.at[:, :, ord_kind].set(2),
+        )
+        cur_state = state._replace(agents=agents0)
+        hold_act = OrdnanceAction(
+            throw_kind=jnp.asarray([[ord_kind, ORD_NONE]], dtype=jnp.int8),
+            throw_vel=jnp.zeros((1, 2, 3), dtype=jnp.float32),
+            detonate_c4=jnp.zeros((1, 2), dtype=jnp.bool_),
+            hold_cook=jnp.asarray([[True, False]], dtype=jnp.bool_),
+            throw_underhand=jnp.zeros((1, 2), dtype=jnp.bool_),
+        )
+        for _ in range(det_ticks - 1):
+            out = step_explosives(
+                key, cur_state.agents, cur_state.perception, cur_state.world, hold_act, spec.tables, config
+            )
+            cur_state = cur_state._replace(agents=out.agents, perception=out.perception, world=out.world)
+        assert int(cur_state.agents.cooking_kind[0, 0]) == ord_kind
+
+        # Detonation tick in hand.
+        out_boom = step_explosives(
+            key, cur_state.agents, cur_state.perception, cur_state.world, hold_act, spec.tables, config
+        )
+        next_state = cur_state._replace(agents=out_boom.agents, perception=out_boom.perception, world=out_boom.world)
+        assert int(next_state.agents.cooking_kind[0, 0]) == ORD_NONE
+        detected = detect_deployed_ordnance_kind(cur_state, next_state)
+        assert int(detected[0, 0]) == ORD_NONE
+
+        rew = _directive_utility_obedience_term(
+            detected[:, 0],
+            next_pos_xy=next_state.agents.pos[:, 0, :2],
+            next_yaw=next_state.agents.yaw[:, 0],
+            next_pitch=next_state.agents.pitch[:, 0],
+            has_dir=jnp.ones((1,), dtype=jnp.bool_),
+            target_xy=jnp.asarray([[500.0, 0.0]], dtype=jnp.float32),
+            utility_kind=jnp.asarray([ord_kind], dtype=jnp.int8),
+        )
+        assert float(rew[0]) == 0.0
+
+
+def test_l1_utility_order_latched_mid_cook_releases_and_credits_original_kind() -> None:
+    """If L1 withdraws or changes ordered_utility_kind at tick 6 mid-cook, L0 still releases & gets credited."""
+    spec = default_training_map_spec()
+    caps = BucketCaps(agents=2, rays=0)
+    config = SimConfig(dt=0.1, caps=caps)
+    key = jax.random.PRNGKey(702)
+
+    for updated_kind in (ORD_NONE, ORD_SMOKE):
+        state = init_empty_state(key, 1, caps)
+        agents0 = state.agents._replace(
+            active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+            alive=jnp.ones((1, 2), dtype=jnp.bool_),
+            health=jnp.full((1, 2), 100.0, dtype=jnp.float32),
+            team=jnp.asarray([[TEAM_SECURITY, TEAM_INSURGENT]], dtype=jnp.int8),
+            pos=jnp.asarray([[[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0]]], dtype=jnp.float32),
+            yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+            pitch=jnp.zeros((1, 2), dtype=jnp.float32),
+            frag_stock=jnp.full((1, 2), 2, dtype=jnp.int16),
+            ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2).at[:, :, ORD_SMOKE].set(2),
+        )
+        cur_state = state._replace(agents=agents0)
+        flat_hold = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 12].set(1.0)
+        flat_release = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 12].set(-1.0)
+
+        # Ticks 0..5: L1 orders ORD_FRAG; Ticks 6..31: L1 withdraws/changes order while L0 keeps holding.
+        for t in range(32):
+            ord_k = ORD_FRAG if t < 6 else updated_kind
+            latched_k = latch_ordered_utility_kind(
+                jnp.asarray([ord_k], dtype=jnp.int8), cur_state.agents.cooking_kind[:, 0]
+            )
+            sim_act = decode_flat_action(
+                flat_hold,
+                batch_size=1,
+                num_agents=2,
+                controlled_agent=0,
+                ordered_utility_kind=latched_k,
+            )
+            out = step_explosives(
+                key, cur_state.agents, cur_state.perception, cur_state.world, sim_act.ordnance, spec.tables, config
+            )
+            cur_state = cur_state._replace(agents=out.agents, perception=out.perception, world=out.world)
+            assert int(cur_state.agents.cooking_kind[0, 0]) == ORD_FRAG
+            assert not bool(cur_state.world.ordnance_active[0, 0])
+
+        # Tick 32: L0 releases -> spawns ORD_FRAG cleanly despite L1's updated_kind!
+        latched_rel = latch_ordered_utility_kind(
+            jnp.asarray([updated_kind], dtype=jnp.int8), cur_state.agents.cooking_kind[:, 0]
+        )
+        rel_act = decode_flat_action(
+            flat_release,
+            batch_size=1,
+            num_agents=2,
+            controlled_agent=0,
+            ordered_utility_kind=latched_rel,
+        )
+        out_rel = step_explosives(
+            key, cur_state.agents, cur_state.perception, cur_state.world, rel_act.ordnance, spec.tables, config
+        )
+        next_state = cur_state._replace(agents=out_rel.agents, perception=out_rel.perception, world=out_rel.world)
+        assert bool(next_state.world.ordnance_active[0, 0]) is True
+        assert int(next_state.world.ordnance_kind[0, 0]) == ORD_FRAG
+
+        # Obedience shaping credits the latched ORD_FRAG order (+0.25) instead of penalizing (-0.05 / -0.08)!
+        updated_dir = L1Directive(
+            has_directive=jnp.asarray([[updated_kind != ORD_NONE, False]], dtype=jnp.bool_),
+            target_xy=jnp.asarray([[[500.0, 0.0], [0.0, 0.0]]], dtype=jnp.float32),
+            watch_yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+            urgency=jnp.zeros((1, 2), dtype=jnp.float32),
+            utility_intent=jnp.asarray([[updated_kind != ORD_NONE, False]], dtype=jnp.bool_),
+            utility_kind=jnp.asarray([[updated_kind, ORD_NONE]], dtype=jnp.int8),
+        )
+        shaping = _directive_obedience_shaping(
+            cur_state,
+            next_state,
+            updated_dir,
+            flat_release,
+            controlled_agent=0,
+            scale=1.0,
+        )
+        assert float(shaping[0]) >= float(_DIRECTIVE_UTILITY_THROW_REWARD) - 1e-4
+
+
+def test_directive_cooking_fulfillment_no_double_reward_and_no_stale_credit() -> None:
+    """Second grenade under fulfilled order does not double-pay; prior-order throw does not consume new order."""
+    caps = BucketCaps(agents=2, rays=0)
+    key = jax.random.PRNGKey(705)
+    sim0 = init_empty_state(key, 1, caps)
+    cooking_sim = sim0._replace(
+        agents=sim0.agents._replace(cooking_kind=jnp.asarray([[ORD_FRAG, ORD_NONE]], dtype=jnp.int8))
+    )
+    released_sim = sim0._replace(agents=sim0.agents._replace(cooking_kind=jnp.zeros((1, 2), dtype=jnp.int8)))
+    new_dir = L1Directive(
+        has_directive=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        target_xy=jnp.zeros((1, 2, 2), dtype=jnp.float32),
+        watch_yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+        urgency=jnp.zeros((1, 2), dtype=jnp.float32),
+        utility_intent=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        utility_kind=jnp.asarray([[ORD_FRAG, ORD_NONE]], dtype=jnp.int8),
+    )
+    deployed_frag = jnp.asarray([[ORD_FRAG, ORD_NONE]], dtype=jnp.int8)
+
+    # Case A: second frag started under an already-fulfilled order, then order renewed (utility_fulfilled=False).
+    st_ineligible = L0DirectiveEnvState(
+        sim_state=cooking_sim,
+        directive=new_dir,
+        utility_fulfilled=jnp.zeros((1, 2), dtype=jnp.bool_),
+        cooking_order_eligible=jnp.zeros((1, 2), dtype=jnp.bool_),
+        cooking_from_current_order=jnp.zeros((1, 2), dtype=jnp.bool_),
+    )
+    eff_ful_a, next_ful_a, _, _ = _update_directive_cooking_fulfillment(
+        st_ineligible, released_sim, deployed_frag, controlled_agent=0
+    )
+    assert bool(eff_ful_a[0]) is True  # blocked from double-reward!
+    assert bool(next_ful_a[0, 0]) is False  # does NOT consume new order's utility_fulfilled!
+
+    # Case B: frag started under an unfulfilled prior order, then renewed to a new frag order before release.
+    st_prior = L0DirectiveEnvState(
+        sim_state=cooking_sim,
+        directive=new_dir,
+        utility_fulfilled=jnp.zeros((1, 2), dtype=jnp.bool_),
+        cooking_order_eligible=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        cooking_from_current_order=jnp.zeros((1, 2), dtype=jnp.bool_),
+    )
+    eff_ful_b, next_ful_b, _, _ = _update_directive_cooking_fulfillment(
+        st_prior, released_sim, deployed_frag, controlled_agent=0
+    )
+    assert bool(eff_ful_b[0]) is False  # eligible for obedience reward for its prior order!
+    assert bool(next_ful_b[0, 0]) is False  # does NOT consume the brand-new order's utility_fulfilled!

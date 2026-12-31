@@ -32,9 +32,11 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
 )
 from mapgen.sim.core.step import (
+    MACRO_OBS_DIM,
     build_obs,
     idle_sim_action,
     l0_obs_dim,
+    obs_dim,
     randomize_episode_round_clock,
     randomize_episode_stage,
     sim_reset,
@@ -141,7 +143,7 @@ def test_randomize_episode_round_clock_spans_range_without_premature_timeout() -
     assert int(ticks.min()) >= max_ticks + 1
     assert int(ticks.max()) <= spec.rules.round_time_ticks
 
-    round_time_idx = l0_obs_dim(spec.config.caps) + _MACRO_ROUND_TIME_REM_OFFSET
+    round_time_idx = obs_dim(spec.config.caps) - MACRO_OBS_DIM + _MACRO_ROUND_TIME_REM_OFFSET
     obs = build_obs(rand_state, spec.config, max_ticks=max_ticks, tables=spec.tables)
     rem = np.asarray(obs[:, 0, round_time_idx], dtype=np.float32)
     assert float(rem.min()) < 0.12
@@ -230,7 +232,7 @@ def test_adapters_round_clock_randomization_and_deterministic_default() -> None:
     )
     s_def, o_def = jax.jit(reset_l0_def)(key, spec.tables)
     s_off, o_off = jax.jit(reset_l0_off)(key, spec.tables)
-    round_time_idx = l0_obs_dim(spec.config.caps) + _MACRO_ROUND_TIME_REM_OFFSET
+    round_time_idx = obs_dim(spec.config.caps) - MACRO_OBS_DIM + _MACRO_ROUND_TIME_REM_OFFSET
     assert np.array_equal(np.asarray(o_def), np.asarray(o_off))
     assert np.array_equal(np.asarray(s_def.objectives.counter_ticks), np.asarray(s_off.objectives.counter_ticks))
     assert np.all(np.asarray(s_def.objectives.counter_ticks) == spec.rules.round_time_ticks)
@@ -325,7 +327,7 @@ def test_core_train_config_defaults_and_training_obs_stats(tmp_path: Path) -> No
 
     pol_on = load_core_policy(res_on.checkpoint_path)
     pol_off = load_core_policy(res_off.checkpoint_path)
-    round_time_idx = l0_obs_dim(spec.config.caps) + _MACRO_ROUND_TIME_REM_OFFSET
+    round_time_idx = obs_dim(spec.config.caps) - MACRO_OBS_DIM + _MACRO_ROUND_TIME_REM_OFFSET
     on_std = float(np.sqrt(np.asarray(pol_on.obs_norm.var)[round_time_idx]))
     off_std = float(np.sqrt(np.asarray(pol_off.obs_norm.var)[round_time_idx]))
     assert on_std > 0.18

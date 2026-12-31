@@ -23,12 +23,14 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step import (
     BASE_OBS_DIM,
+    COOKING_OBS_DIM,
     ENEMY_LIGHT_SPOT_DIM,
     ENEMY_OBS_DIM,
     FOOTSTEP_MAX_DIST,
     GUNSHOT_MAX_DIST,
     GUNSHOT_SUPPRESSED_SCALE,
     HEARING_OBS_DIM,
+    L1_C4_ACTIVE_OBS_DIM,
     MACRO_OBS_DIM,
     OBJECTIVE_OBS_DIM,
     OBS_LAYOUT_VERSION,
@@ -114,9 +116,11 @@ def _collect_primitive_names(closed_jaxpr: Any) -> set[str]:
 
 
 def test_obs_dim_preserves_scalar_and_ray_offsets() -> None:
-    assert OBS_LAYOUT_VERSION == 6
+    assert OBS_LAYOUT_VERSION == 7
     assert BASE_OBS_DIM == 37
     assert ENEMY_LIGHT_SPOT_DIM == 10
+    assert COOKING_OBS_DIM == 2
+    assert L1_C4_ACTIVE_OBS_DIM == 1
     assert MACRO_OBS_DIM == 10
     assert WEAPON_OBS_DIM == 10
     assert TEAMMATE_OBS_DIM == 20
@@ -131,9 +135,9 @@ def test_obs_dim_preserves_scalar_and_ray_offsets() -> None:
             + WEAPON_OBS_DIM
             + TEAMMATE_OBS_DIM
             + ENEMY_LIGHT_SPOT_DIM
-            + ORDNANCE_STOCK_OBS_DIM
+            + COOKING_OBS_DIM
         )
-        assert obs_dim(caps) == l0_obs_dim(caps) + MACRO_OBS_DIM
+        assert obs_dim(caps) == l0_obs_dim(caps) + ORDNANCE_STOCK_OBS_DIM + L1_C4_ACTIVE_OBS_DIM + MACRO_OBS_DIM
 
 
 def test_visible_enemy_ego_direction_distance_and_stance() -> None:

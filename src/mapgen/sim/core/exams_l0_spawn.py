@@ -757,18 +757,28 @@ def _mask_sim_action_idle(action: SimAction, idle_mask: jax.Array) -> SimAction:
         expanded = idle_mask.reshape((batch_size, num_agents) + (1,) * (act_leaf.ndim - 2))
         return jnp.where(expanded, idle_leaf, act_leaf)
 
+    def _mask_opt(opt: jax.Array | None) -> jax.Array | None:
+        return None if opt is None else jnp.where(idle_mask, jnp.zeros_like(opt), opt)
+
+    idle_ord = idle.ordnance._replace(hold_cook=None, throw_underhand=None, immediate_throw=None)
+    act_ord = action.ordnance._replace(hold_cook=None, throw_underhand=None, immediate_throw=None)
     core = jax.tree.map(
         _pick,
-        idle._replace(pickup=None, gear_toggles=None),
-        action._replace(pickup=None, gear_toggles=None),
+        idle._replace(ordnance=idle_ord, pickup=None, gear_toggles=None),
+        action._replace(ordnance=act_ord, pickup=None, gear_toggles=None),
     )
-    pickup = None if action.pickup is None else jnp.where(idle_mask, jnp.bool_(False), action.pickup)
+    ordnance = core.ordnance._replace(
+        hold_cook=_mask_opt(action.ordnance.hold_cook),
+        throw_underhand=_mask_opt(action.ordnance.throw_underhand),
+        immediate_throw=_mask_opt(action.ordnance.immediate_throw),
+    )
+    pickup = _mask_opt(action.pickup)
     gear_toggles = (
         None
         if action.gear_toggles is None
         else jnp.where(idle_mask[..., None], jnp.zeros_like(action.gear_toggles), action.gear_toggles)
     )
-    return core._replace(pickup=pickup, gear_toggles=gear_toggles)
+    return core._replace(ordnance=ordnance, pickup=pickup, gear_toggles=gear_toggles)
 
 
 def _apply_contact_delay_hold(

@@ -34,6 +34,7 @@ from mapgen.build.core_policy import (
     live_ordnance_mask,
     load_core_model,
     missing_inputs,
+    model_action_layout_version,
     unreported,
     weapon_ids,
 )
@@ -43,7 +44,9 @@ from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     FLAT_BINARY_ACTION_INDICES,
     FLAT_CATEGORICAL_ACTION_SLICES,
-    FLAT_ORDNANCE_SLICE,
+    LEGACY_ACTION_LAYOUT_VERSION,
+    LEGACY_V2_ACTION_LAYOUT_VERSION,
+    LEGACY_V2_FLAT_ACTION_DIM,
     MAX_PITCH_DELTA_DEG,
     MAX_YAW_DELTA_DEG,
     PICKUP_ACTION_DIM,
@@ -51,11 +54,13 @@ from mapgen.sim.core.adapters import (
     decode_flat_action,
 )
 from mapgen.sim.core.checkpoint import compute_checkpoint_digest, save_core_checkpoint
+from mapgen.sim.core.exams_eval import _decode_per_agent_flat_actions
 from mapgen.sim.core.explosives import (
     DEFAULT_THROW_SPEED,
     NUM_ORD_KINDS,
     ORD_C4,
     ORD_FRAG,
+    l1_utility_action_mask,
     ordnance_action_mask,
     view_throw_velocity,
 )
@@ -88,7 +93,13 @@ from mapgen.sim.core.state import (
     SimStaticTables,
 )
 from mapgen.sim.core.step import build_obs, l0_obs_dim, obs_dim, sim_reset
-from mapgen.sim.core.step_obs import slice_l0_obs
+from mapgen.sim.core.step_obs import (
+    COOKING_OBS_DIM,
+    LEGACY_OBS_LAYOUT_VERSION,
+    LEGACY_V6_OBS_LAYOUT_VERSION,
+    ORDNANCE_STOCK_OBS_DIM,
+    slice_l0_obs,
+)
 from mapgen.sim.core.train_runner import DEFAULT_STRIDES, CoreLevel, CoreTrainConfig
 from mapgen.sim.deafness import MUFFLED
 from mapgen.sim.env_contract import ArraySpec, EnvSpec
@@ -949,9 +960,9 @@ def test_the_ordnance_mask_is_that_of_core(spec: MapSpec, situation: SimState) -
 @pytest.mark.parametrize("kind", range(1, NUM_ORD_KINDS))
 def test_each_kind_is_a_throw_along_the_view(spec: MapSpec, situation: SimState, kind: int) -> None:
     action = np.zeros((1, FLAT_ACTION_DIM), np.float32)
-    action[0, FLAT_ORDNANCE_SLICE[0] + kind] = 1.0
+    action[0, 12] = 1.0  # deploy_ordered_utility
     o = replace(reports(situation, spec)[0], view=(30.0, 0.0))
-    (intent,) = core_intents(jnp.asarray(action), [o])
+    (intent,) = core_intents(jnp.asarray(action), [o], ordered_utility_kind=np.asarray([kind], dtype=np.int8))
     assert intent.throw_kind == ORDNANCE[kind - 1]
     orders = ThrowOrders()
 
@@ -969,9 +980,9 @@ def test_each_kind_is_a_throw_along_the_view(spec: MapSpec, situation: SimState,
 
 
 def _save_steered(folder: Path) -> Path:
-    """A level 1 with the level 0 that it steers, both with core's ordnance head. None is nearly never chosen, so that
-    the stocks decide."""
-    none_l0 = jnp.zeros(FLAT_ACTION_DIM).at[FLAT_ORDNANCE_SLICE[0]].set(-20.0)
+    """A level 1 with the level 0 that it steers: L1 owns the 10-way utility head (none biased off so stocks decide),
+    and L0 deploys L1's ordered utility via slot 12."""
+    deploy_l0 = jnp.zeros(FLAT_ACTION_DIM).at[12].set(20.0)
     l0 = save_model(
         folder / "l0",
         {"dt": 0.1, "stride": 1},
@@ -979,7 +990,7 @@ def _save_steered(folder: Path) -> Path:
         level="level0",
         sizes=(L0_WIDTH + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
         seed=1,
-        bias=none_l0,
+        bias=deploy_l0,
     )
     meta = {
         "dt": 0.1,
@@ -1023,24 +1034,141 @@ def test_a_level_1_and_its_level_0_choose_as_in_core(
     a = situation.agents
     pos, yaw = a.pos[:, 0, :2], a.yaw[:, 0]
     obs = jnp.asarray(core_vectors(situation, spec.tables))
-    mask = ordnance_action_mask(a, situation.pickups, situation.world)[:, 0]
+    mask_l1 = l1_utility_action_mask(a, situation.pickups, situation.world)[:, 0]
     done = jnp.ones(len(seen), jnp.bool_)
-    act_1, _, _ = model.policy.act_fn(obs, prev_done=done, categorical_masks=(mask,))
+    act_1, _, _ = model.policy.act_fn(obs, prev_done=done, categorical_masks=(mask_l1,))
     order = decode_l1_directive_xy_yaw(act_1, pos, yaw)
     dir_obs = project_l1_directive_obs_xy_yaw(order, pos, yaw)
     obs_0 = jnp.concatenate([slice_l0_obs(obs, BucketCaps(rays=RAYS)), dir_obs], axis=-1)
-    act_0, _, _ = model.lower.policy.act_fn(obs_0, prev_done=done, categorical_masks=(mask,))
+    act_0, _, _ = model.lower.policy.act_fn(obs_0, prev_done=done)
 
-    for (inputs, masks), core in zip(fed, (obs, obs_0), strict=True):
-        assert np.asarray(masks[: len(seen)]).tolist() == mask.tolist()
+    assert np.asarray(fed[0][1][: len(seen)]).tolist() == mask_l1.tolist()
+    for (inputs, _masks), core in zip(fed, (obs, obs_0), strict=True):
         assert np.asarray(inputs[: len(seen)]) == pytest.approx(np.asarray(core), abs=1e-4)
     # The kind of level 1 reaches level 0 as one of eight flags.
     kinds_1 = np.asarray(order.utility_kind)
     assert (kinds_1 > 0).all()
     assert np.asarray(fed[1][0])[: len(seen), -(NUM_ORD_KINDS - 1) :].argmax(axis=-1).tolist() == (kinds_1 - 1).tolist()
-    chosen = np.asarray(decode_flat_action(act_0, len(seen), 1).ordnance.throw_kind)[:, 0]
-    live = [i.throw_kind for i in core_intents(lower, seen)]
+    chosen = np.asarray(
+        decode_flat_action(act_0, len(seen), 1, ordered_utility_kind=order.utility_kind).ordnance.throw_kind
+    )[:, 0]
+    live = [
+        i.throw_kind
+        for i in core_intents(lower, seen, ordered_utility_kind=np.asarray(directive.utility_kind, dtype=np.int8))
+    ]
     assert live == [None if k == 0 else ORDNANCE[k - 1] for k in chosen.tolist()]
     # The stocks differ, so the choices do too, and not all of them are frags.
     assert len(set(live) - {None, "frag"}) >= 1
     assert len(set(live)) >= 2
+
+
+def test_legacy_v12d_l0_gets_real_ordnance_stock_and_decodes_9way_head(
+    tmp_path: Path, spec: MapSpec, situation: SimState
+) -> None:
+    """Legacy v12d (obs_layout_version=6, action_layout_version=2) receives real stock and keeps its 9-way head."""
+    l0_v6_width = L0_WIDTH - COOKING_OBS_DIM + ORDNANCE_STOCK_OBS_DIM
+    ckpt = save_model(
+        tmp_path / "v12d_l0",
+        {
+            "obs_layout_version": LEGACY_V6_OBS_LAYOUT_VERSION,
+            "action_layout_version": LEGACY_V2_ACTION_LAYOUT_VERSION,
+            "dt": 0.1,
+            "stride": 1,
+        },
+        "tanh_gaussian",
+        level="level0",
+        sizes=(l0_v6_width, LEGACY_V2_FLAT_ACTION_DIM),
+        seed=11,
+    )
+    loaded = load_core_model(ckpt)
+    assert model_action_layout_version(loaded) == LEGACY_V2_ACTION_LAYOUT_VERSION
+
+    seen = reports(situation, spec)
+    vecs = np.asarray(input_vectors(seen, TEAM_SECURITY, spec, loaded))
+    assert vecs.shape == (len(seen), l0_v6_width)
+    # Trailing 7 entries are real non-frag ordnance stock (not zeros!).
+    stock_tail = vecs[:, -ORDNANCE_STOCK_OBS_DIM:]
+    assert (stock_tail > 0.0).any()
+    assert stock_tail[0, 0] > 0.0  # round 0 has 2 smoke
+    assert stock_tail[2, 5] > 0.0  # round 2 has 3 gl_40mm
+    assert stock_tail[2, 6] > 0.0  # round 2 has 2 gl_40mm_smoke
+
+    # Policy forward pass preserves all 25 v2 action outputs (does not clip to 16).
+    acts_out, _, _ = loaded.policy.act_fn(jnp.asarray(vecs), prev_done=jnp.ones(len(seen), dtype=jnp.bool_))
+    assert acts_out.shape == (len(seen), LEGACY_V2_FLAT_ACTION_DIM)
+
+    # Verify v2 9-way ordnance head + slot-13 C4 detonate decoding without v3 deploy/underhand overlap.
+    v2_actions = np.zeros((3, LEGACY_V2_FLAT_ACTION_DIM), dtype=np.float32)
+    # Row 0: gl_40mm (index 7 in 0..8 -> slot 16+7=23), slot 12=-1, slot 13=0 -> gl_40mm, detonate=False
+    v2_actions[0, 16 + 7] = 1.0
+    # Row 1: gl_40mm_smoke (index 8 -> slot 16+8=24), slot 12=1.0, slot 13=1.0 -> gl_40mm_smoke, detonate=True
+    v2_actions[1, 12] = 1.0
+    v2_actions[1, 13] = 1.0
+    v2_actions[1, 16 + 8] = 1.0
+    # Row 2: ORD_NONE (index 0 -> slot 16=1.0) even with slot 12=1.0, slot 13=1.0 -> None throw, detonate=True
+    v2_actions[2, 12] = 1.0
+    v2_actions[2, 13] = 1.0
+    v2_actions[2, 16 + 0] = 1.0
+    intents = core_intents(v2_actions, seen, action_layout_version=LEGACY_V2_ACTION_LAYOUT_VERSION)
+    assert [i.throw_kind for i in intents] == ["gl_40mm", "gl_40mm_smoke", None]
+    assert [i.detonate for i in intents] == [False, True, True]
+
+
+def test_legacy_v10e_v6_still_emits_detonate_c4_live(tmp_path: Path, spec: MapSpec, situation: SimState) -> None:
+    """Legacy v10e/v6 (action_layout_version < 2) preserves slot-13 detonate_c4 and slot-12 throw_frag live."""
+    l0_v5_width = L0_WIDTH - COOKING_OBS_DIM
+    ckpt = save_model(
+        tmp_path / "v10e_l0",
+        {
+            "obs_layout_version": LEGACY_OBS_LAYOUT_VERSION,
+            "action_layout_version": LEGACY_ACTION_LAYOUT_VERSION,
+            "dt": 0.1,
+            "stride": 1,
+        },
+        "tanh_gaussian",
+        level="level0",
+        sizes=(l0_v5_width, FLAT_ACTION_DIM),
+        seed=12,
+    )
+    loaded = load_core_model(ckpt)
+    assert model_action_layout_version(loaded) == LEGACY_ACTION_LAYOUT_VERSION
+
+    seen = reports(situation, spec)
+    v1_actions = np.zeros((3, FLAT_ACTION_DIM), dtype=np.float32)
+    v1_actions[0, 13] = 1.0  # detonate_c4 ON
+    v1_actions[1, 12] = 1.0  # throw_frag ON, detonate_c4 OFF
+    v1_actions[1, 13] = -1.0
+    v1_actions[2, 12] = 1.0  # both ON
+    v1_actions[2, 13] = 1.0
+    intents = core_intents(v1_actions, seen, action_layout_version=LEGACY_ACTION_LAYOUT_VERSION)
+    assert [i.detonate for i in intents] == [True, False, True]
+    assert [i.throw_kind for i in intents] == [None, "frag", "frag"]
+
+
+def test_exam_decoder_legacy_v12d_and_v10e_parity() -> None:
+    """Exam/livematch flat decoders preserve legacy v12d 9-way/C4 and v10e/v6 C4 detonate with materialized bools."""
+    # 1. Legacy v12d (25-dim, action_layout_version=2): 9-way ordnance [16:25] + slot-13 C4 detonate.
+    v2_ba = np.zeros((1, 3, LEGACY_V2_FLAT_ACTION_DIM), dtype=np.float32)
+    v2_ba[0, 0, 16 + ORD_C4] = 1.0  # agent 0 throws C4
+    v2_ba[0, 1, 12] = 1.0  # slot 12 ON but 9-way picks ORD_NONE -> no throw
+    v2_ba[0, 1, 13] = 1.0  # slot 13 ON -> detonate_c4=True
+    v2_ba[0, 1, 16 + 0] = 1.0
+    v2_ba[0, 2, 16 + 7] = 1.0  # agent 2 fires gl_40mm
+    act_v2 = _decode_per_agent_flat_actions(jnp.asarray(v2_ba), action_layout_version=LEGACY_V2_ACTION_LAYOUT_VERSION)
+    assert act_v2.ordnance.throw_kind[0].tolist() == [ORD_C4, 0, 7]
+    assert act_v2.ordnance.detonate_c4[0].tolist() == [False, True, False]
+    assert act_v2.ordnance.hold_cook is not None
+    assert act_v2.ordnance.throw_underhand is not None
+    assert act_v2.ordnance.immediate_throw is not None
+    assert bool(jnp.all(act_v2.ordnance.immediate_throw))
+
+    # 2. Legacy v10e/v6 (16-dim, action_layout_version=1): slot-12 throw_frag + slot-13 detonate_c4.
+    v1_ba = np.zeros((1, 2, FLAT_ACTION_DIM), dtype=np.float32)
+    v1_ba[0, 0, 13] = 1.0  # detonate_c4 ON, no frag
+    v1_ba[0, 1, 12] = 1.0  # throw_frag ON, detonate_c4 ON
+    v1_ba[0, 1, 13] = 1.0
+    act_v1 = _decode_per_agent_flat_actions(jnp.asarray(v1_ba), action_layout_version=LEGACY_ACTION_LAYOUT_VERSION)
+    assert act_v1.ordnance.throw_kind[0].tolist() == [0, ORD_FRAG]
+    assert act_v1.ordnance.detonate_c4[0].tolist() == [True, True]
+    assert act_v1.ordnance.immediate_throw is not None
+    assert bool(jnp.all(act_v1.ordnance.immediate_throw))

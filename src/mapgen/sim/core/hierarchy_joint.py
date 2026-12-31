@@ -49,7 +49,15 @@ from mapgen.sim.core.checkpoint import (
     binary_action_indices_from_meta,
     categorical_action_slices_from_meta,
 )
-from mapgen.sim.core.explosives import ORD_NONE, ordnance_action_mask
+from mapgen.sim.core.explosives import (
+    NUM_L1_UTILITY_CHOICES,
+    NUM_ORD_KINDS,
+    ORD_DETONATE_C4,
+    ORD_NONE,
+    l1_utility_action_mask,
+    latch_ordered_utility_kind,
+    ordnance_action_mask,
+)
 from mapgen.sim.core.hierarchy_directives import (
     _DIRECTIVE_MOVE_DELTA_CLIP,
     _NO_VIS_EXTREME_PITCH_PENALTY,
@@ -353,18 +361,21 @@ def _lower_directive_move_and_utility_shaping(
         move_rew = zero
     if directive_utility_reward > 0.0:
         deployed_kind = detect_deployed_ordnance_kind(prev_state, next_state)[:, sl]
-        uk = directive.utility_kind[:, sl]
+        prev_ck = prev_ag.cooking_kind[:, sl].astype(jnp.int8)
+        was_cooking = (prev_ck > jnp.int8(ORD_NONE)) & (prev_ck < jnp.int8(NUM_ORD_KINDS))
+        uk = jnp.where(was_cooking, prev_ck, directive.utility_kind[:, sl]).astype(jnp.int8)
+        eff_has_dir = has_dir | was_cooking
         util_rew = jnp.float32(directive_utility_reward) * _directive_utility_obedience_term(
             deployed_kind,
             next_pos_xy=next_xy,
             next_yaw=next_ag.yaw[:, sl].astype(jnp.float32),
-            has_dir=has_dir,
+            has_dir=eff_has_dir,
             target_xy=target_xy,
             utility_kind=uk,
             already_fulfilled=already_fulfilled,
             next_pitch=next_ag.pitch[:, sl].astype(jnp.float32),
         )
-        matched_util = has_dir & (uk > jnp.int8(ORD_NONE)) & (deployed_kind == uk)
+        matched_util = eff_has_dir & (uk > jnp.int8(ORD_NONE)) & (deployed_kind == uk)
     else:
         util_rew = zero
         matched_util = jnp.zeros(has_dir.shape, dtype=jnp.bool_)
@@ -796,7 +807,13 @@ def _make_joint_level1_team_step_fn(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
             )
             l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, FLAT_ACTION_DIM))
-            ctrl_action = decode_per_agent_flat_actions(jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]))
+            ctrl_action = decode_per_agent_flat_actions(
+                jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    anchored_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
+                detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
+            )
             if carry.state.gear is None:
                 ctrl_action = ctrl_action._replace(gear_toggles=None)
             att_mask = carry.state.agents.active_mask & (
@@ -1062,6 +1079,10 @@ def _make_joint_level1_single_step_fn(
                 resolved_batch,
                 num_agents,
                 controlled_agent=controlled_agent,
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    anchored_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
+                detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
             )
             if carry.state.gear is None:
                 ctrl_action = ctrl_action._replace(gear_toggles=None)
@@ -1637,13 +1658,19 @@ def _make_l1_policy_kwargs_fn(
     n_att: int,
     policy_batch: int,
 ) -> Callable[[Any], dict[str, Any]] | None:
-    """Build an optional ``rollout_scan`` kwargs callback supplying L1's exact ordnance action mask."""
+    """Build an optional ``rollout_scan`` kwargs callback supplying L1's exact utility action mask."""
     if not l1_model.categorical_action_slices:
         return None
+    s0, s1 = l1_model.categorical_action_slices[0]
+    use_l1_10way = (s1 - s0) == NUM_L1_UTILITY_CHOICES
 
     def _l1_policy_kwargs(env_state: Any) -> dict[str, Any]:
         sim_s = env_state.sim_state
-        mask_all = ordnance_action_mask(sim_s.agents, sim_s.pickups, sim_s.world)
+        mask_all = (
+            l1_utility_action_mask(sim_s.agents, sim_s.pickups, sim_s.world)
+            if use_l1_10way
+            else ordnance_action_mask(sim_s.agents, sim_s.pickups, sim_s.world)
+        )
         mask = (
             mask_all[:, :n_att, :].reshape((policy_batch, -1))
             if control_full_team

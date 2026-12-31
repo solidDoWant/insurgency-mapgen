@@ -79,6 +79,7 @@ from mapgen.sim.core.state import (
     bucket_caps_for,
 )
 from mapgen.sim.core.step import (
+    L1_C4_ACTIVE_OBS_DIM,
     OBS_FRAG_STOCK_IDX,
     OBS_LAYOUT_VERSION,
     ORDNANCE_STOCK_OBS_DIM,
@@ -111,10 +112,9 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
 }
 
 # Negative pre-tanh/logit bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
-# throw_frag=12, detonate_c4=13, and non-none ordnance choices 17..24) so untrained policies
-# do not spam triggers at tick 0.
+# deploy_ordered_utility=12, throw_underhand=13) so untrained policies do not spam triggers at tick 0.
 ACTION_RELOAD_INDEX: Final[int] = 10
-_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13, 17, 18, 19, 20, 21, 22, 23, 24})
+_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 12, 13})
 _L1_RARE_UTILITY_CHANNELS: Final[frozenset[int]] = frozenset(range(5, L1_ACTION_DIM))
 _RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
 
@@ -343,17 +343,20 @@ class CoreTrainConfig:
         cat_slices: tuple[tuple[int, int], ...] = ()
         cat_mask_obs_indices: tuple[tuple[int, ...], ...] = ()
         rays = self.num_rays if num_rays is None else num_rays
-        ord_stock_start = l0_obs_dim(BucketCaps(rays=rays)) - ORDNANCE_STOCK_OBS_DIM
-        ord_obs_idx = (OBS_FRAG_STOCK_IDX, *range(ord_stock_start, ord_stock_start + ORDNANCE_STOCK_OBS_DIM))
+        l1_ord_start = l0_obs_dim(BucketCaps(rays=rays))
+        l1_ord_obs_idx = (
+            OBS_FRAG_STOCK_IDX,
+            *range(l1_ord_start, l1_ord_start + ORDNANCE_STOCK_OBS_DIM + L1_C4_ACTIVE_OBS_DIM),
+        )
         if resolved_dist == "hybrid_bernoulli":
-            if level != "level2" and dim >= FLAT_ACTION_DIM:
-                binary_indices = flat_binary_action_indices(dim)
-                cat_slices = flat_categorical_action_slices(dim)
-                cat_mask_obs_indices = (ord_obs_idx,)
-            elif level == "level1" and dim == L1_ACTION_DIM:
+            if level == "level1" and dim == L1_ACTION_DIM:
                 binary_indices = L1_BINARY_ACTION_INDICES
                 cat_slices = L1_CATEGORICAL_ACTION_SLICES
-                cat_mask_obs_indices = (ord_obs_idx,)
+                cat_mask_obs_indices = (l1_ord_obs_idx,)
+            elif level != "level2" and dim >= FLAT_ACTION_DIM:
+                binary_indices = flat_binary_action_indices(dim)
+                cat_slices = flat_categorical_action_slices(dim)
+                cat_mask_obs_indices = ()
             else:
                 resolved_dist = "tanh_gaussian"
         resolved_min_std: ObsMinStd

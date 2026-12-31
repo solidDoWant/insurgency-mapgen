@@ -36,7 +36,9 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step import (
     BASE_OBS_DIM,
+    COOKING_OBS_DIM,
     ENEMY_LIGHT_SPOT_DIM,
+    L1_C4_ACTIVE_OBS_DIM,
     MACRO_OBS_DIM,
     OBS_FRAG_STOCK_IDX,
     OBS_LAYOUT_VERSION,
@@ -106,19 +108,21 @@ def _make_config(caps: BucketCaps) -> SimConfig:
 
 
 def test_obs_layout_constants_and_width() -> None:
-    assert OBS_LAYOUT_VERSION == 6
+    assert OBS_LAYOUT_VERSION == 7
     assert BASE_OBS_DIM == 37
     assert ENEMY_LIGHT_SPOT_DIM == 10
+    assert COOKING_OBS_DIM == 2
+    assert L1_C4_ACTIVE_OBS_DIM == 1
     assert MACRO_OBS_DIM == 10
     assert OBS_FRAG_STOCK_IDX == 35
     assert OBS_THROW_BUSY_IDX == 36
     assert TEAMMATE_OBS_DIM == 20
-    assert FLAT_ACTION_DIM == 25
+    assert FLAT_ACTION_DIM == 16
 
     for rays in (0, 16, 32):
         caps = BucketCaps(rays=rays)
-        assert l0_obs_dim(caps) == 105 + 3 * rays
-        assert obs_dim(caps) == 115 + 3 * rays
+        assert l0_obs_dim(caps) == 100 + 3 * rays
+        assert obs_dim(caps) == 118 + 3 * rays
         assert (
             obs_dim(caps)
             == BASE_OBS_DIM
@@ -127,7 +131,9 @@ def test_obs_layout_constants_and_width() -> None:
             + WEAPON_OBS_DIM
             + TEAMMATE_OBS_DIM
             + ENEMY_LIGHT_SPOT_DIM
+            + COOKING_OBS_DIM
             + ORDNANCE_STOCK_OBS_DIM
+            + L1_C4_ACTIVE_OBS_DIM
             + MACRO_OBS_DIM
         )
 
@@ -349,7 +355,7 @@ def test_teammate_obs_nearest_three_sorted_and_team_status() -> None:
         perception=state.perception._replace(sight_matrix=sight),
     )
     obs = build_obs(s, cfg, max_ticks=100, tables=tables)
-    tm_end = l0_obs_dim(caps) - ENEMY_LIGHT_SPOT_DIM - ORDNANCE_STOCK_OBS_DIM
+    tm_end = l0_obs_dim(caps) - ENEMY_LIGHT_SPOT_DIM - COOKING_OBS_DIM
     tm = np.asarray(obs[0, 0, tm_end - TEAMMATE_OBS_DIM : tm_end])
 
     # 5 of 6 active security agents alive; 4 living visible non-self allies.
@@ -502,9 +508,9 @@ def test_per_agent_decoder_and_level0_env_spec() -> None:
     assert bool(decoded_pa.gear_toggles[0, 0, 0]) is False
     assert bool(decoded_pa.gear_toggles[0, 1, 0]) is True
 
-    # Level-0 env spec uses FLAT_ACTION_DIM == 25 and compact l0_obs_dim == 105 + 3 * rays.
+    # Level-0 env spec uses FLAT_ACTION_DIM == 16 and compact l0_obs_dim == 100 + 3 * rays.
     caps_rays = BucketCaps(agents=2, rays=16)
     cfg_rays = SimConfig(caps=caps_rays, enable_rays=True)
     spec, _, _ = make_level0_env(_make_tables(caps_rays), cfg_rays, batch_size=1, max_ticks=16)
     assert spec.action_spec.shape == (FLAT_ACTION_DIM,)
-    assert spec.obs_spec.shape == (105 + 3 * 16,)
+    assert spec.obs_spec.shape == (100 + 3 * 16,)

@@ -326,11 +326,13 @@ def _make_single_step_fn(
 ) -> StepFn[SimState, jax.Array, SimStaticTables]:
     """Build the single-tick flat step closure with optional pickup-order and gear-toggle tracking."""
 
-    def _raw_single_step(
+    def _step_with_ordered_utility(
         key: PRNGKey,
         state: SimState,
         action: jax.Array,
         params: SimStaticTables,
+        *,
+        ordered_utility_kind: jax.Array | None = None,
     ) -> tuple[SimState, StepOut]:
         active_mask = _resolve_step_control_mask(
             state, is_partial=is_partial, uses_mask_fn=uses_mask_fn, static_mask=static_mask
@@ -345,6 +347,7 @@ def _make_single_step_fn(
             enable_pickups=enable_pickups,
             enable_gear_toggles=enable_gear_toggles,
             has_gear=state.gear is not None,
+            ordered_utility_kind=ordered_utility_kind,
         )
         step_key, sim_action = _resolve_tick_action(
             key,
@@ -403,6 +406,15 @@ def _make_single_step_fn(
             )
         return next_state, make_step_out(ctrl_obs, ctrl_reward, out.terminated, out.truncated, info=info)
 
+    def _raw_single_step(
+        key: PRNGKey,
+        state: SimState,
+        action: jax.Array,
+        params: SimStaticTables,
+    ) -> tuple[SimState, StepOut]:
+        return _step_with_ordered_utility(key, state, action, params, ordered_utility_kind=None)
+
+    _raw_single_step._step_with_ordered_utility = _step_with_ordered_utility  # ty: ignore[missing-attribute]
     return _raw_single_step
 
 

@@ -17,6 +17,7 @@ from mapgen.sim.core.explosives import (
     ORD_FRAG,
     ORD_NONE,
     OrdnanceAction,
+    make_ordnance_action,
     ordnance_action_mask,
 )
 from mapgen.sim.core.movement import MoveAction, idle_move_action
@@ -324,7 +325,7 @@ def idle_sim_action(batch_size: int, num_agents: int) -> SimAction:
             sights_up=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
             aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
         ),
-        ordnance=OrdnanceAction(
+        ordnance=make_ordnance_action(
             throw_kind=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
             throw_vel=jnp.zeros((batch_size, num_agents, 3), dtype=jnp.float32),
             detonate_c4=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
@@ -354,14 +355,20 @@ def _mask_fire_on_throw_start(
     cannot_throw = (
         (agents.motor.sprint_time > jnp.float32(0.0)) | (agents.motor.slide_ticks > jnp.int16(0)) | agents.on_ladder
     )
+    is_cooking = agents.cooking_kind > jnp.int8(ORD_NONE)
     will_start_throw = (
         agents.active_mask
         & agents.alive
-        & (agents.throw_busy_timer <= jnp.float32(0.0))
-        & (action.ordnance.throw_kind > jnp.int8(ORD_NONE))
-        & (action.ordnance.throw_kind < jnp.int8(NUM_ORD_KINDS))
-        & has_stock
-        & (~cannot_throw)
+        & (
+            is_cooking
+            | (
+                (agents.throw_busy_timer <= jnp.float32(0.0))
+                & (action.ordnance.throw_kind > jnp.int8(ORD_NONE))
+                & (action.ordnance.throw_kind < jnp.int8(NUM_ORD_KINDS))
+                & has_stock
+                & (~cannot_throw)
+            )
+        )
     )
     return action.combat._replace(fire=action.combat.fire & ~will_start_throw), will_start_throw
 
@@ -426,6 +433,9 @@ def _sim_action_spec(num_agents: int) -> SimAction:
             ),
             throw_vel=cast(jax.Array, ArraySpec(shape=(num_agents, 3), dtype=jnp.float32)),
             detonate_c4=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
+            hold_cook=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
+            throw_underhand=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
+            immediate_throw=cast(jax.Array, ArraySpec(shape=(num_agents,), dtype=jnp.bool_)),
         ),
     )
 

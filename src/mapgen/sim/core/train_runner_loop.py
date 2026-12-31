@@ -27,7 +27,7 @@ from mapgen.sim.core.adapters import (
     make_level1_env_from_map_spec,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, save_core_checkpoint
-from mapgen.sim.core.explosives import ordnance_action_mask
+from mapgen.sim.core.explosives import NUM_L1_UTILITY_CHOICES, l1_utility_action_mask, ordnance_action_mask
 from mapgen.sim.core.hierarchy import (
     JointTrainState,
     make_joint_level1_train_step_with_params,
@@ -291,10 +291,16 @@ def _select_map_idx(step_idx: int, num_maps: int, map_rotate_every: int) -> int:
     return (step_idx - 1) % num_maps
 
 
-def _make_ordnance_mask_fn(cfg: CoreTrainConfig, policy_batch_size: int) -> Any:
-    """Build a pure-JAX callback returning the controlled agent(s) ordnance action mask."""
+def _make_ordnance_mask_fn(
+    cfg: CoreTrainConfig,
+    policy_batch_size: int,
+    *,
+    num_choices: int = NUM_L1_UTILITY_CHOICES,
+) -> Any:
+    """Build a pure-JAX callback returning the controlled agent(s) utility/ordnance action mask."""
     ctrl_agent = int(cfg.controlled_agent)
     full_team = bool(cfg.control_full_team)
+    use_l1_10way = num_choices == NUM_L1_UTILITY_CHOICES
 
     def _mask_fn(env_state: Any) -> jax.Array:
         sim_state = env_state
@@ -305,7 +311,11 @@ def _make_ordnance_mask_fn(cfg: CoreTrainConfig, policy_batch_size: int) -> Any:
                 sim_state = sim_state.sim_state
             else:
                 break
-        mask = ordnance_action_mask(sim_state.agents, sim_state.pickups, sim_state.world)
+        mask = (
+            l1_utility_action_mask(sim_state.agents, sim_state.pickups, sim_state.world)
+            if use_l1_10way
+            else ordnance_action_mask(sim_state.agents, sim_state.pickups, sim_state.world)
+        )
         n_att = int(sim_state.agents.alive.shape[1]) // 2
         if full_team and policy_batch_size == int(sim_state.agents.alive.shape[0]) * n_att:
             return mask[:, :n_att, :].reshape((policy_batch_size, -1))
@@ -331,7 +341,13 @@ def _compile_map_train_steps(
         compiled = compiled_by_sig.get(sig)
         if compiled is None:
             cat_mask_fn = (
-                _make_ordnance_mask_fn(cfg, int(env_specs[i].batch_size)) if rl_cfg.categorical_action_slices else None
+                _make_ordnance_mask_fn(
+                    cfg,
+                    int(env_specs[i].batch_size),
+                    num_choices=rl_cfg.categorical_action_slices[0][1] - rl_cfg.categorical_action_slices[0][0],
+                )
+                if rl_cfg.categorical_action_slices
+                else None
             )
             compiled = make_train_step_with_params(
                 env_specs[i],

@@ -33,7 +33,7 @@ from mapgen.sim.core.adapters import (
     extract_commander_obs,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
-from mapgen.sim.core.explosives import ordnance_action_mask
+from mapgen.sim.core.explosives import ORD_DETONATE_C4, latch_ordered_utility_kind, ordnance_action_mask
 from mapgen.sim.core.hierarchy_directives import (
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
@@ -471,9 +471,15 @@ def _make_level1_hierarchical_team_env(
             next_lower_h = carry.lower_hidden.at[:, :n_att, :].set(
                 next_att_h_flat.reshape((resolved_batch, n_att, lower_h_dim))
             )
-            # Zero action blending: ONLY L0 outputs raw 10 Hz SimAction controls.
+            # Zero action blending: ONLY L0 outputs raw 10 Hz SimAction controls; L1 owns utility kind & C4 detonation.
             l0_att = l0_act_flat[:, :FLAT_ACTION_DIM].reshape((resolved_batch, n_att, FLAT_ACTION_DIM))
-            ctrl_action = decode_per_agent_flat_actions(jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]))
+            ctrl_action = decode_per_agent_flat_actions(
+                jnp.pad(l0_att, [(0, 0), (0, pad_slots), (0, 0)]),
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    anchored_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
+                detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
+            )
             if carry.state.gear is None:
                 ctrl_action = ctrl_action._replace(gear_toggles=None)
             att_mask = carry.state.agents.active_mask & (
@@ -708,12 +714,16 @@ def make_level1_hierarchical_env(
                 ),
             )
             next_lower_h = carry.lower_hidden.at[:, controlled_agent, :].set(next_ctrl_h)
-            # Zero action blending: ONLY L0 outputs raw 10 Hz SimAction controls.
+            # Zero action blending: ONLY L0 outputs raw 10 Hz SimAction controls; L1 owns utility kind & C4 detonation.
             ctrl_action = decode_flat_action(
                 l0_act[:, :FLAT_ACTION_DIM],
                 resolved_batch,
                 num_agents,
                 controlled_agent=controlled_agent,
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    anchored_directive.utility_kind, carry.state.agents.cooking_kind
+                ),
+                detonate_c4=(anchored_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
             )
             if carry.state.gear is None:
                 ctrl_action = ctrl_action._replace(gear_toggles=None)

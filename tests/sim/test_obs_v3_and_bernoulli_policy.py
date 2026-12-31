@@ -39,7 +39,9 @@ from mapgen.sim.core.hierarchy import (
 from mapgen.sim.core.state import BucketCaps, init_gear_state
 from mapgen.sim.core.step import (
     BASE_OBS_DIM,
+    COOKING_OBS_DIM,
     ENEMY_LIGHT_SPOT_DIM,
+    L1_C4_ACTIVE_OBS_DIM,
     MACRO_OBS_DIM,
     OBS_LAYOUT_VERSION,
     ORDNANCE_STOCK_OBS_DIM,
@@ -63,7 +65,6 @@ from mapgen.sim.rl_dist import (
     bernoulli_log_prob,
     bernoulli_mode,
     bernoulli_sample,
-    categorical_entropy,
     categorical_log_prob,
     hybrid_bernoulli_entropy_from_raw,
     hybrid_bernoulli_log_prob,
@@ -77,20 +78,23 @@ from mapgen.sim.rl_trainer_core import RecurrentActorCritic, TrainerConfig, init
 
 
 def test_obs_v3_dimensions_and_binary_action_indices() -> None:
-    """Verify obs_v6 layout constants and flat binary trigger index mapping."""
-    assert OBS_LAYOUT_VERSION == 6
+    """Verify obs_v7 layout constants and flat binary trigger index mapping."""
+    assert OBS_LAYOUT_VERSION == 7
     assert POLICY_VERSION == 2
     assert BASE_OBS_DIM == 37
     assert ENEMY_LIGHT_SPOT_DIM == 10
+    assert COOKING_OBS_DIM == 2
+    assert L1_C4_ACTIVE_OBS_DIM == 1
     assert MACRO_OBS_DIM == 10
     assert FLAT_BINARY_ACTION_INDICES == (6, 7, 8, 9, 10, 11, 12, 13, 15)
+    assert FLAT_CATEGORICAL_ACTION_SLICES == ()
     assert flat_binary_action_indices(FLAT_ACTION_DIM) == FLAT_BINARY_ACTION_INDICES
     assert flat_binary_action_indices(PICKUP_ACTION_DIM) == (*FLAT_BINARY_ACTION_INDICES, FLAT_ACTION_DIM)
 
     caps = BucketCaps(rays=32)
-    assert l0_obs_dim(caps) == 201
-    assert obs_dim(caps) == 211
-    assert obs_dim(caps) - l0_obs_dim(caps) == MACRO_OBS_DIM
+    assert l0_obs_dim(caps) == 196
+    assert obs_dim(caps) == 214
+    assert obs_dim(caps) - l0_obs_dim(caps) == ORDNANCE_STOCK_OBS_DIM + L1_C4_ACTIVE_OBS_DIM + MACRO_OBS_DIM
 
 
 def test_magazine_empty_and_reserved_enemy_light_spot_channels() -> None:
@@ -108,9 +112,9 @@ def test_magazine_empty_and_reserved_enemy_light_spot_channels() -> None:
     )
     # Channel 19 is magazine_empty (1.0 when clip <= 0, 0.0 when clip > 0).
     np.testing.assert_allclose(np.asarray(obs[0, :, 19]), [1.0, 0.0, 1.0, 0.0], atol=1e-6)
-    # 10 zero-reserved enemy_light_spot channels precede the trailing ordnance-stock block.
+    # 10 zero-reserved enemy_light_spot channels precede the trailing cooking block in L0 obs.
     l0_end = l0_obs_dim(spec.config.caps)
-    spots_end = l0_end - ORDNANCE_STOCK_OBS_DIM
+    spots_end = l0_end - COOKING_OBS_DIM
     spots = np.asarray(obs[0, :, spots_end - ENEMY_LIGHT_SPOT_DIM : spots_end])
     assert spots.shape == (4, ENEMY_LIGHT_SPOT_DIM)
     assert np.all(spots == 0.0)
@@ -236,23 +240,20 @@ def test_hybrid_bernoulli_sampling_exact_log_prob_entropy_and_decode_parity() ->
         log_std_max=0.5,
     )
     cont_ls_bc = jnp.broadcast_to(cont_log_std[None, :], (8, len(cont_idx)))
-    cat_s, cat_e = FLAT_CATEGORICAL_ACTION_SLICES[0]
-    ref_lp = (
-        tanh_gaussian_log_prob(
-            pi_raw[:, list(cont_idx)],
-            cont_ls_bc,
-            act[:, list(cont_idx)],
-            raw_action=raw_u[:, list(cont_idx)],
-            log_std_min=-5.0,
-            log_std_max=0.5,
-        )
-        + bernoulli_log_prob(pi_raw[:, list(bin_idx)], act[:, list(bin_idx)])
-        + categorical_log_prob(pi_raw[:, cat_s:cat_e], act[:, cat_s:cat_e])
-    )
+    ref_lp = tanh_gaussian_log_prob(
+        pi_raw[:, list(cont_idx)],
+        cont_ls_bc,
+        act[:, list(cont_idx)],
+        raw_action=raw_u[:, list(cont_idx)],
+        log_std_min=-5.0,
+        log_std_max=0.5,
+    ) + bernoulli_log_prob(pi_raw[:, list(bin_idx)], act[:, list(bin_idx)])
+    for cat_s, cat_e in FLAT_CATEGORICAL_ACTION_SLICES:
+        ref_lp = ref_lp + categorical_log_prob(pi_raw[:, cat_s:cat_e], act[:, cat_s:cat_e])
     np.testing.assert_allclose(np.asarray(lp_sample), np.asarray(lp_eval), atol=1e-5)
     np.testing.assert_allclose(np.asarray(lp_eval), np.asarray(ref_lp), atol=1e-5)
 
-    # Exact entropy equals sum(TanhGaussian(cont)) + sum(Bernoulli(bin)) + sum(Categorical(cat)).
+    # Exact entropy equals sum(TanhGaussian(cont)) + sum(Bernoulli(bin)).
     ent_eval = hybrid_bernoulli_entropy_from_raw(
         pi_raw,
         cont_log_std,
@@ -263,18 +264,14 @@ def test_hybrid_bernoulli_sampling_exact_log_prob_entropy_and_decode_parity() ->
         log_std_min=-5.0,
         log_std_max=0.5,
     )
-    ref_ent = (
-        tanh_gaussian_entropy_from_raw(
-            pi_raw[:, list(cont_idx)],
-            cont_ls_bc,
-            act[:, list(cont_idx)],
-            raw_action=raw_u[:, list(cont_idx)],
-            log_std_min=-5.0,
-            log_std_max=0.5,
-        )
-        + bernoulli_entropy(pi_raw[:, list(bin_idx)])
-        + categorical_entropy(pi_raw[:, cat_s:cat_e])
-    )
+    ref_ent = tanh_gaussian_entropy_from_raw(
+        pi_raw[:, list(cont_idx)],
+        cont_ls_bc,
+        act[:, list(cont_idx)],
+        raw_action=raw_u[:, list(cont_idx)],
+        log_std_min=-5.0,
+        log_std_max=0.5,
+    ) + bernoulli_entropy(pi_raw[:, list(bin_idx)])
     np.testing.assert_allclose(np.asarray(ent_eval), np.asarray(ref_ent), atol=1e-5)
 
     # Deterministic mode maps continuous -> tanh(mean) and binary -> {0.0, 1.0} matching decode_flat_action.
@@ -308,12 +305,12 @@ def test_hybrid_bernoulli_sampling_exact_log_prob_entropy_and_decode_parity() ->
     assert not bool(sim_off.combat.sights_up[0, 0])
     assert int(sim_on.ordnance.throw_kind[0, 0]) > 0
     assert int(sim_off.ordnance.throw_kind[0, 0]) == 0
-    assert bool(sim_on.ordnance.detonate_c4[0, 0])
-    assert not bool(sim_off.ordnance.detonate_c4[0, 0])
+    assert sim_on.ordnance.throw_underhand is not None
+    assert sim_off.ordnance.throw_underhand is not None
+    assert (bool(sim_on.ordnance.throw_underhand[0, 0]), bool(sim_off.ordnance.throw_underhand[0, 0])) == (True, False)
     assert sim_on.gear_toggles is not None
     assert sim_off.gear_toggles is not None
-    assert bool(sim_on.gear_toggles[0, 0, 0])
-    assert not bool(sim_off.gear_toggles[0, 0, 0])
+    assert (bool(sim_on.gear_toggles[0, 0, 0]), bool(sim_off.gear_toggles[0, 0, 0])) == (True, False)
 
 
 def test_hybrid_policy_params_log_std_shape_and_inference_parity(tmp_path: Path) -> None:

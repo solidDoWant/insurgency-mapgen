@@ -18,10 +18,12 @@ import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import _select_lane_mask, decode_flat_ordnance_kind
 from mapgen.sim.core.explosives import (
+    NUM_L1_UTILITY_CHOICES,
     NUM_ORD_KINDS,
     ORD_FRAG,
     ORD_NONE,
     agent_ordnance_stock,
+    latch_ordered_utility_kind,
     underbarrel_ordnance_kind,
 )
 from mapgen.sim.core.movement import wrap_yaw
@@ -40,8 +42,9 @@ from mapgen.sim.env_contract import (
 
 # Goal-conditioned hierarchy version and directive/order dimensions.
 HIERARCHY_VERSION: Final[int] = 2
-L1_UTILITY_SLICE: Final[tuple[int, int]] = (4, 4 + NUM_ORD_KINDS)
-L1_ACTION_DIM: Final[int] = 4 + NUM_ORD_KINDS
+L1_UTILITY_SLICE: Final[tuple[int, int]] = (4, 4 + NUM_L1_UTILITY_CHOICES)
+L1_ACTION_DIM: Final[int] = 4 + NUM_L1_UTILITY_CHOICES
+LEGACY_V2_L1_ACTION_DIM: Final[int] = 4 + NUM_ORD_KINDS
 LEGACY_L1_ACTION_DIM: Final[int] = 6
 L1_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = ()
 L1_CATEGORICAL_ACTION_SLICES: Final[tuple[tuple[int, int], ...]] = (L1_UTILITY_SLICE,)
@@ -159,6 +162,8 @@ class L0DirectiveEnvState(NamedTuple):
     sim_state: SimState
     directive: L1Directive
     utility_fulfilled: jax.Array  # bool[B, A]  True once ordered utility_kind was rewarded for current directive
+    cooking_order_eligible: jax.Array | None = None  # bool[B, A]  latched (~utility_fulfilled) at cook start
+    cooking_from_current_order: jax.Array | None = None  # bool[B, A]  False if order renewed mid-cook
 
 
 def l0_directive_obs_dim(caps: BucketCaps) -> int:
@@ -199,12 +204,13 @@ def decode_l1_directive_xy_yaw(
     pos_xy: jax.Array,
     yaw: jax.Array,
 ) -> L1Directive:
-    """Decode L1 directive (13-dim current or 6-dim legacy) into a world-anchored :class:`L1Directive`."""
+    """Decode L1 directive (14-dim current, 13-dim legacy v2, or 6-dim legacy v1) into :class:`L1Directive`."""
     act = jnp.clip(jnp.asarray(action, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
     act_dim = int(act.shape[-1])
-    if act_dim not in (L1_ACTION_DIM, LEGACY_L1_ACTION_DIM):
+    if act_dim not in (L1_ACTION_DIM, LEGACY_V2_L1_ACTION_DIM, LEGACY_L1_ACTION_DIM):
         raise ValueError(
-            f"Expected trailing L1 action dim {L1_ACTION_DIM} or {LEGACY_L1_ACTION_DIM}, got shape {act.shape}"
+            f"Expected trailing L1 action dim {L1_ACTION_DIM}, {LEGACY_V2_L1_ACTION_DIM}, or "
+            f"{LEGACY_L1_ACTION_DIM}, got shape {act.shape}"
         )
     pos = jnp.asarray(pos_xy, dtype=jnp.float32)
     yaw_f = jnp.asarray(yaw, dtype=jnp.float32)
@@ -228,14 +234,13 @@ def decode_l1_directive_xy_yaw(
         move_right_rel = act[..., 1]
         watch_delta = act[..., 2]
         urgency_raw = act[..., 3]
-        u_start, u_end = L1_UTILITY_SLICE
-        utility_kind = jnp.argmax(act[..., u_start:u_end], axis=-1).astype(jnp.int8)
+        utility_kind = jnp.argmax(act[..., 4:act_dim], axis=-1).astype(jnp.int8)
 
     offset_xy = (move_fwd_rel[..., None] * fwd_xy + move_right_rel[..., None] * right_xy) * jnp.float32(L1_TARGET_SCALE)
     target_xy = (pos + offset_xy).astype(jnp.float32)
     watch_yaw = wrap_yaw(yaw_f + watch_delta * jnp.float32(180.0)).astype(jnp.float32)
     urgency = jnp.clip(jnp.float32(0.5) * (urgency_raw + jnp.float32(1.0)), jnp.float32(0.0), jnp.float32(1.0))
-    utility_intent = utility_kind > jnp.int8(ORD_NONE)
+    utility_intent = (utility_kind > jnp.int8(ORD_NONE)) & (utility_kind < jnp.int8(NUM_ORD_KINDS))
     return L1Directive(
         has_directive=has_directive,
         target_xy=target_xy,
@@ -590,7 +595,15 @@ def detect_deployed_ordnance_kind(
         ctrl_det = detected[:, controlled_agent]
         fallback = jnp.where((ctrl_det == jnp.int8(ORD_NONE)) & newly_busy, req_kind, ctrl_det).astype(jnp.int8)
         detected = detected.at[:, controlled_agent].set(fallback)
-    return detected
+
+    # An in-hand detonation (or death-drop) clears cooking_kind without starting throw_busy_timer;
+    # it is NOT a released throw and must not earn utility obedience credit.
+    in_hand_det = (
+        (prev_state.agents.cooking_kind > jnp.int8(ORD_NONE))
+        & (next_state.agents.cooking_kind == jnp.int8(ORD_NONE))
+        & (next_state.agents.throw_busy_timer <= jnp.float32(0.0))
+    )
+    return jnp.where(in_hand_det, jnp.int8(ORD_NONE), detected).astype(jnp.int8)
 
 
 def _directive_utility_obedience_term(
@@ -743,14 +756,19 @@ def _directive_obedience_shaping(
         action=action,
         controlled_agent=controlled_agent,
     )[:, controlled_agent]
+    # Latch the in-progress grenade order while L0 holds/cooks so L1 stride updates mid-cook
+    # credit the original grenade that L0 started executing instead of penalizing it.
+    prev_ck = prev_ag.cooking_kind[:, controlled_agent].astype(jnp.int8)
+    was_cooking = (prev_ck > jnp.int8(ORD_NONE)) & (prev_ck < jnp.int8(NUM_ORD_KINDS))
+    eff_utility_kind = jnp.where(was_cooking, prev_ck, directive.utility_kind[:, controlled_agent]).astype(jnp.int8)
     util_rew = _directive_utility_obedience_term(
         deployed_kind,
         next_pos_xy=next_xy,
         next_yaw=next_ag.yaw[:, controlled_agent],
         next_pitch=pitch_deg,
-        has_dir=has_dir,
+        has_dir=has_dir | was_cooking,
         target_xy=target_xy,
-        utility_kind=directive.utility_kind[:, controlled_agent],
+        utility_kind=eff_utility_kind,
         already_fulfilled=already_fulfilled,
     )
     total = (move_rew + look_rew + pitch_pen + stuck_pen + util_rew) * jnp.float32(scale)
@@ -794,6 +812,46 @@ def _sample_l1_directives_with_dropout(
     return sample_synthetic_l1_directives(key, sim_state, tables)
 
 
+def _update_directive_cooking_fulfillment(
+    state: L0DirectiveEnvState,
+    next_sim_state: SimState,
+    deployed_all: jax.Array,
+    *,
+    controlled_agent: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute ``(eff_already_fulfilled_ctrl, next_fulfilled, next_eligible, next_from_cur)`` for one L0 tick."""
+    prev_ck = state.sim_state.agents.cooking_kind.astype(jnp.int8)
+    was_cooking = (prev_ck > jnp.int8(ORD_NONE)) & (prev_ck < jnp.int8(NUM_ORD_KINDS))
+    next_ck = next_sim_state.agents.cooking_kind.astype(jnp.int8)
+    is_cooking_next = (next_ck > jnp.int8(ORD_NONE)) & (next_ck < jnp.int8(NUM_ORD_KINDS))
+    prev_eligible = ~state.utility_fulfilled if state.cooking_order_eligible is None else state.cooking_order_eligible
+    prev_from_cur = (
+        jnp.ones_like(state.utility_fulfilled)
+        if state.cooking_from_current_order is None
+        else state.cooking_from_current_order
+    )
+    matched_util = (
+        state.directive.has_directive
+        & (state.directive.utility_kind > jnp.int8(ORD_NONE))
+        & (deployed_all == state.directive.utility_kind)
+        & jnp.where(was_cooking, prev_from_cur, jnp.bool_(True))
+    )
+    eff_already_fulfilled = jnp.where(
+        was_cooking[:, controlled_agent],
+        ~prev_eligible[:, controlled_agent],
+        state.utility_fulfilled[:, controlled_agent],
+    )
+    next_fulfilled = state.utility_fulfilled | matched_util
+    started_cook = (~was_cooking) & is_cooking_next
+    next_eligible = jnp.where(
+        started_cook, ~state.utility_fulfilled, jnp.where(is_cooking_next, prev_eligible, jnp.bool_(False))
+    )
+    next_from_cur = jnp.where(
+        started_cook, jnp.bool_(True), jnp.where(is_cooking_next, prev_from_cur, jnp.bool_(False))
+    )
+    return eff_already_fulfilled, next_fulfilled, next_eligible, next_from_cur
+
+
 def wrap_level0_env_with_synthetic_directives(
     base_spec: EnvSpec,
     base_reset: ResetFn[SimState, jax.Array, Any],
@@ -835,7 +893,18 @@ def wrap_level0_env_with_synthetic_directives(
         dir_obs = project_l1_directive_obs(directive, sim_state.agents)[:, controlled_agent, :]
         obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         fulfilled = jnp.zeros(sim_state.agents.alive.shape, dtype=jnp.bool_)
-        return L0DirectiveEnvState(sim_state=sim_state, directive=directive, utility_fulfilled=fulfilled), obs
+        return (
+            L0DirectiveEnvState(
+                sim_state=sim_state,
+                directive=directive,
+                utility_fulfilled=fulfilled,
+                cooking_order_eligible=jnp.zeros_like(fulfilled),
+                cooking_from_current_order=jnp.zeros_like(fulfilled),
+            ),
+            obs,
+        )
+
+    ordered_step = getattr(base_step, "_step_with_ordered_utility", None)
 
     def _raw_step(
         key: PRNGKey,
@@ -844,7 +913,19 @@ def wrap_level0_env_with_synthetic_directives(
         params: Any,
     ) -> tuple[L0DirectiveEnvState, StepOut]:
         k_env, k_dir = jax.random.split(key)
-        next_sim_state, out = base_step(k_env, state.sim_state, action, params)
+        if ordered_step is not None:
+            next_sim_state, out = ordered_step(
+                k_env,
+                state.sim_state,
+                action,
+                params,
+                ordered_utility_kind=latch_ordered_utility_kind(
+                    state.directive.utility_kind[:, controlled_agent],
+                    state.sim_state.agents.cooking_kind[:, controlled_agent],
+                ),
+            )
+        else:
+            next_sim_state, out = base_step(k_env, state.sim_state, action, params)
         tables, eff_dropout = _extract_directive_env_params(params, directive_dropout_prob)
         reward = out.reward.astype(jnp.float32)
         deployed_all = detect_deployed_ordnance_kind(
@@ -853,10 +934,8 @@ def wrap_level0_env_with_synthetic_directives(
             action=action,
             controlled_agent=controlled_agent,
         )
-        matched_util = (
-            state.directive.has_directive
-            & (state.directive.utility_kind > jnp.int8(ORD_NONE))
-            & (deployed_all == state.directive.utility_kind)
+        eff_already_fulfilled, next_fulfilled, next_eligible, next_from_cur = _update_directive_cooking_fulfillment(
+            state, next_sim_state, deployed_all, controlled_agent=controlled_agent
         )
         if directive_reward_scale > 0.0:
             done_mask = out.terminated | out.truncated
@@ -867,10 +946,9 @@ def wrap_level0_env_with_synthetic_directives(
                 action,
                 controlled_agent=controlled_agent,
                 scale=directive_reward_scale,
-                already_fulfilled=state.utility_fulfilled[:, controlled_agent],
+                already_fulfilled=eff_already_fulfilled,
             )
             reward = reward + jnp.where(done_mask, jnp.float32(0.0), dir_shaping)
-        next_fulfilled = state.utility_fulfilled | matched_util
         if directive_renew_ticks > 0:
             renew = (next_sim_state.tick > jnp.int32(0)) & (
                 (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
@@ -878,6 +956,7 @@ def wrap_level0_env_with_synthetic_directives(
             fresh_dir = _sample_l1_directives_with_dropout(k_dir, next_sim_state, tables, eff_dropout)
             next_directive = _select_lane_mask(renew, fresh_dir, state.directive)
             next_fulfilled = jnp.where(renew[:, None], jnp.bool_(False), next_fulfilled)
+            next_from_cur = jnp.where(renew[:, None], jnp.bool_(False), next_from_cur)
         else:
             next_directive = state.directive
         dir_obs = project_l1_directive_obs(next_directive, next_sim_state.agents)[:, controlled_agent, :]
@@ -889,6 +968,8 @@ def wrap_level0_env_with_synthetic_directives(
             sim_state=next_sim_state,
             directive=next_directive,
             utility_fulfilled=next_fulfilled,
+            cooking_order_eligible=next_eligible,
+            cooking_from_current_order=next_from_cur,
         ), make_step_out(obs, reward, out.terminated, out.truncated, info=info)
 
     step_fn: StepFn[L0DirectiveEnvState, jax.Array, Any] = (
