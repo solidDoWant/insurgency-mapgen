@@ -288,6 +288,9 @@ def test_the_plugin_reports_the_body_in_the_units_of_the_simulator() -> None:
     assert "gun != -1 && SDKCall(g_orderHasLaser, gun)" in hands
     assert "laser && SDKCall(g_orderLaserOn, gun)" in hands
     assert "g_orderSwitch" not in hands
+    # In a switch the old weapon is put away first, and only the player's next attack says that the hands are busy.
+    assert 'GetEntPropFloat(client, Prop_Send, "m_flNextAttack")' in hands
+    assert "ready = attack > ready ? attack : ready;" in hands
     assert "g_bodySize[team]++;" in _body(text, "void BodyStep(")
     assert 'observation.SetInt("team_size", g_bodySize[PuppetTeam(client)]);' in _body(source, "\nJSONObject Observe(")
     # Measured: a lean to the right counts down to -1 in the game.
