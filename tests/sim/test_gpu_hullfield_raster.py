@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import _hullfield_build as hfb
 from mapgen.sim import hullfield, hullroutes, regions
 from mapgen.sim._hullfield_build import LAYERS, OPEN, FieldHits
-from mapgen.sim._hullfield_gpu import fill_layers_batch_gpu
+from mapgen.sim._hullfield_gpu import depths_gpu, fill_layers_batch_gpu, vertical_hits_chunk_gpu
 from mapgen.sim.gpu_raytrace import JaxRayIntersector
 from mapgen.sim.hullfield import _field_from_hits_one, _finish_field_from_layers
 from mapgen.sim.map import SimArea, SimEdge, SimMap
@@ -316,3 +317,169 @@ def test_pallas_first_hit_face_matches_xla_and_embree() -> None:
 
     np.testing.assert_array_equal(pallas_faces, xla_faces)
     assert int((pallas_faces >= 0).sum()) > 0
+
+
+def test_gpu_vertical_hits_matches_cpu_on_synthetic_sloped_and_thin_triangles() -> None:
+    # Include large world offsets (>8000) to verify float32 xy recentering, horizontal quads, sloped ramp,
+    # thin fence top (narrower than CELL=8), boundary-aligned edges, and a degenerate triangle.
+    base_x, base_y = 8192.0, -7680.0
+    tris = np.array(
+        [
+            # Horizontal floor quad (2 tris)
+            [
+                [base_x + 0.0, base_y + 0.0, 128.5],
+                [base_x + 64.0, base_y + 0.0, 128.5],
+                [base_x + 64.0, base_y + 64.0, 128.5],
+            ],
+            [
+                [base_x + 0.0, base_y + 0.0, 128.5],
+                [base_x + 64.0, base_y + 64.0, 128.5],
+                [base_x + 0.0, base_y + 64.0, 128.5],
+            ],
+            # Sloped ramp triangle
+            [
+                [base_x + 8.0, base_y + 8.0, 0.0],
+                [base_x + 56.0, base_y + 8.0, 24.0],
+                [base_x + 56.0, base_y + 56.0, 48.0],
+            ],
+            # Thin flat fence top (2 units wide < CELL=8, centered between grid lines)
+            [
+                [base_x + 19.0, base_y + 0.0, 64.0],
+                [base_x + 21.0, base_y + 0.0, 64.0],
+                [base_x + 21.0, base_y + 48.0, 64.0],
+            ],
+            # Degenerate zero-area triangle
+            [
+                [base_x + 10.0, base_y + 10.0, 10.0],
+                [base_x + 20.0, base_y + 10.0, 10.0],
+                [base_x + 30.0, base_y + 10.0, 10.0],
+            ],
+        ],
+        dtype=np.float64,
+    )
+    flat = np.array([True, True, False, True, True], dtype=np.bool_)
+    cell_f = 8.0
+    box_corner = np.array([base_x - 0.5, base_y - 0.5], dtype=np.float64)
+    nx, ny = 10, 10
+    low = tris[:, :, :2].min(axis=1)
+    high = tris[:, :, :2].max(axis=1)
+    spans = high - low
+    thin_margin = np.maximum(cell_f - spans, 0.0) / 2
+    margin = np.where(flat[:, None], thin_margin, 0.0)
+    thin_face = flat & (spans.min(axis=1) < cell_f)
+    box = np.repeat(box_corner[None], len(tris), axis=0)
+    grid_max = np.repeat(np.array([[nx - 1, ny - 1]], dtype=np.int64), len(tris), axis=0)
+    lo = np.maximum(np.floor((low - margin - box) / cell_f).astype(np.int64), 0)
+    hi = np.minimum(np.floor((high + margin - box) / cell_f).astype(np.int64), grid_max)
+    counts = np.maximum(hi[:, 0] - lo[:, 0] + 1, 0) * np.maximum(hi[:, 1] - lo[:, 1] + 1, 0)
+    width = np.maximum(hi[:, 1] - lo[:, 1] + 1, 1)
+    rows_i64 = np.full(len(tris), ny, dtype=np.int64)
+    part = np.flatnonzero(counts > 0)
+
+    cpu_hits = hfb._hits_chunk_np(
+        part,
+        tri=tris,
+        low=low,
+        high=high,
+        thin_margin=thin_margin,
+        thin_face=thin_face,
+        lo=lo,
+        width=width,
+        counts=counts,
+        box=box,
+        rows_i64=rows_i64,
+        cell_f=cell_f,
+    )
+    handled, gpu_hits = vertical_hits_chunk_gpu(
+        part,
+        tri=tris,
+        low=low,
+        high=high,
+        thin_margin=thin_margin,
+        thin_face=thin_face,
+        lo=lo,
+        width=width,
+        counts=counts,
+        box=box,
+        rows_i64=rows_i64,
+        cell_f=cell_f,
+        interpret=True,
+    )
+    assert handled
+    assert cpu_hits is not None
+    assert gpu_hits is not None
+    np.testing.assert_array_equal(gpu_hits[0], cpu_hits[0])
+    np.testing.assert_array_equal(gpu_hits[1], cpu_hits[1])
+    np.testing.assert_allclose(gpu_hits[2], cpu_hits[2], atol=1e-4, rtol=0.0)
+    np.testing.assert_array_equal(gpu_hits[3], cpu_hits[3])
+    # Thin fence triangle (index 3) must produce hits with inner=False.
+    thin_mask = gpu_hits[1] == 3
+    assert int(thin_mask.sum()) > 0
+    assert not np.any(gpu_hits[3][thin_mask])
+
+
+def test_gpu_vertical_hits_matches_cpu_on_corridor_mesh() -> None:
+    mesh = _box_mesh(
+        [
+            ((-160.0, -80.0, -16.0), (160.0, 80.0, 0.0)),
+            ((-160.0, -80.0, 0.0), (160.0, -64.0, 160.0)),
+            ((-160.0, 64.0, 0.0), (160.0, 80.0, 160.0)),
+            ((-160.0, -80.0, 160.0), (160.0, 80.0, 176.0)),
+            ((-40.0, -64.0, 80.0), (40.0, 64.0, 96.0)),
+        ]
+    )
+    tris = hullfield.mesh_triangles(mesh)
+    box = np.array([-160.0, -80.0, 160.0, 80.0], dtype=np.float64)
+    nw_ids, nw_nz, _, _ = hfb._non_wall_index(tris)
+    corner, nx, ny = hfb._grid(box, hfb.CELL)
+    grid_box = np.array([corner[0], corner[1], box[2], box[3]], dtype=np.float64)
+    items = [(tris.tri[nw_ids], grid_box, nx, ny, hfb._may_widen(tris, nw_ids, nw_nz, hfb.CELL))]
+
+    cpu_res = hfb._vertical_hits_many(items, hfb.CELL, workers=1)[0]
+    with (
+        mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=True),
+        mock.patch("mapgen.sim._hullfield_gpu._GPU_RASTER_MIN_PAIRS", 1),
+        mock.patch(
+            "mapgen.sim._hullfield_gpu.vertical_hits_chunk_gpu",
+            side_effect=lambda *args, **kwargs: vertical_hits_chunk_gpu(*args, **kwargs, interpret=True),
+        ),
+    ):
+        gpu_res = hfb._vertical_hits_many(items, hfb.CELL, workers=1)[0]
+
+    np.testing.assert_array_equal(gpu_res[0], cpu_res[0])
+    np.testing.assert_array_equal(gpu_res[1], cpu_res[1])
+    np.testing.assert_array_equal(gpu_res[2], cpu_res[2])
+    np.testing.assert_array_equal(gpu_res[3], cpu_res[3])
+
+
+def test_gpu_depths_matches_cpu_with_repeats_ties_and_start() -> None:
+    rng = np.random.default_rng(99)
+    n_rays = 64
+    n_hits = 500
+    crossing = np.array([1, -1, 0, 1, -1], dtype=np.int64)
+    walkable = np.array([True, False, True, False, False], dtype=np.bool_)
+    rays = rng.integers(0, n_rays, size=n_hits, dtype=np.int64)
+    faces = rng.integers(0, len(crossing), size=n_hits, dtype=np.int64)
+    # Quantized heights with deliberate ties at _TIE=3 and negative values.
+    heights = rng.choice(np.round(rng.uniform(-250.0, 250.0, size=25), 3), size=n_hits)
+    inner = rng.choice(np.array([False, True], dtype=np.bool_), size=n_hits)
+
+    for use_inner in (False, True):
+        hits = FieldHits(
+            np.array([0.0, 0.0], dtype=np.float32),
+            8,
+            8,
+            rays,
+            faces,
+            heights,
+            crossing,
+            walkable,
+            inner=inner if use_inner else None,
+        )
+        some = np.arange(n_hits, dtype=np.int64)
+        for start in (None, rng.integers(0, 3, size=n_rays, dtype=np.int64)):
+            cpu_out = hfb._depths(hits, some, start)
+            gpu_out = depths_gpu(hits, some, start)
+            assert gpu_out is not None
+            for got, expected in zip(gpu_out, cpu_out, strict=True):
+                np.testing.assert_array_equal(got, expected)

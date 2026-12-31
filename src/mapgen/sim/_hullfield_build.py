@@ -94,6 +94,13 @@ class MeshTriangles:
         it to other triangles."""
         return _upright_faces(self)
 
+    @cached_property
+    def _upright_sheet_cache(
+        self,
+    ) -> dict[float, tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]]:
+        """Per-cell cache of upright displacement sheet `(ids, lo_xy, hi_xy)`. Not a field, so `replace` resets it."""
+        return {}
+
 
 class _UprightFaces(NamedTuple):
     """The faces too steep to stand on that are no displacement: their rows in the mesh's triangles (ascending), their
@@ -280,13 +287,56 @@ _WALL_EDGE: Final = 0.002
 _TIE: Final = 3
 
 
+def _upright_sheet_index(
+    triangles: MeshTriangles, cell: float
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Cached `(ids, lo_xy, hi_xy)` of displacement faces that qualify for `sheet_columns(..., upright=True)`."""
+    cache = triangles._upright_sheet_cache
+    cached = cache.get(cell)
+    if cached is not None:
+        return cached
+    ids = triangles.sheet_ids if triangles.sheet_ids is not None else np.flatnonzero(triangles.sheet)
+    if len(ids) == 0:
+        empty_i = np.zeros(0, np.int64)
+        empty_xy = np.zeros((0, 2), np.float64)
+        res = (empty_i, empty_xy, empty_xy)
+        cache[cell] = res
+        return res
+    tri = triangles.tri[ids]
+    if triangles.nz is not None:
+        nz = np.abs(triangles.nz[ids])
+    else:
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        nz = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+    keep = _is_wall(tri, nz) | ((nz < WALKABLE_NZ) & (_shadow_width(tri) < cell))
+    ids = ids[keep]
+    res = (ids, triangles.lo[ids, :2], triangles.hi[ids, :2])
+    cache[cell] = res
+    return res
+
+
 def sheet_columns(
     triangles: MeshTriangles, box: npt.NDArray[np.float64], cell: float, *, upright: bool = False
 ) -> SheetWalls:
     """The displacement faces over the grid of `box`, each in every cell that its shadow crosses, over the heights it
     has in that cell. With `upright`, only those that the grid's vertical lines can miss: too steep to stand on, and
     either upright or with a shadow narrower than a cell."""
-    if triangles.sheet_ids is not None:
+    if upright:
+        u_ids, u_lo, u_hi = _upright_sheet_index(triangles, cell)
+        if len(u_ids) == 0:
+            empty_i = np.zeros(0, np.int64)
+            empty_f = np.zeros(0, np.float64)
+            return SheetWalls(empty_i, empty_f, empty_f, empty_i)
+        corner, nx, ny = _grid(box, cell)
+        half = cell / 2
+        near = (
+            (u_hi[:, 0] >= box[0] - half)
+            & (u_lo[:, 0] <= box[2] + half)
+            & (u_hi[:, 1] >= box[1] - half)
+            & (u_lo[:, 1] <= box[3] + half)
+        )
+        ids = u_ids[near]
+    elif triangles.sheet_ids is not None:
         if len(triangles.sheet_ids) == 0:
             empty_i = np.zeros(0, np.int64)
             empty_f = np.zeros(0, np.float64)
@@ -314,14 +364,6 @@ def sheet_columns(
         return SheetWalls(empty_i, empty_f, empty_f, empty_i)
     lo, hi = triangles.lo, triangles.hi
     tri = triangles.tri[ids]
-    if upright:
-        if triangles.nz is not None:
-            nz = np.abs(triangles.nz[ids])
-        else:
-            normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-            nz = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
-        keep = _is_wall(tri, nz) | ((nz < WALKABLE_NZ) & (_shadow_width(tri) < cell))
-        ids, tri = ids[keep], tri[keep]
     first = np.maximum(np.ceil((lo[ids, :2] - half - corner) / cell).astype(np.int64), 0)
     last = np.minimum(np.floor((hi[ids, :2] + half - corner) / cell).astype(np.int64), [nx - 1, ny - 1])
     size = np.maximum(last - first + 1, 0)
@@ -446,13 +488,19 @@ def tile_hits_many(
         prepared.append((box, corner, nx, ny, ids, nz))
         items.append((tri, grid_box, nx, ny, _may_widen(triangles, ids, nz, cell)))
     hits_list = _vertical_hits_many(items, cell, workers=workers)
-    has_sheets = triangles.sheet_ids is None or len(triangles.sheet_ids) > 0
-    wall_workers = min(_tile_field_workers(workers), len(boxes)) if has_sheets else 1
-    if wall_workers > 1:
-        with ThreadPoolExecutor(max_workers=wall_workers) as pool:
-            walls_list = list(pool.map(lambda b: _upright_walls(triangles, b, cell), boxes))
+    has_upright_sheets = len(_upright_sheet_index(triangles, cell)[0]) > 0
+    if not has_upright_sheets:
+        empty_i = np.zeros(0, np.int64)
+        empty_f = np.zeros(0, np.float64)
+        empty_walls = SheetWalls(empty_i, empty_f, empty_f, empty_i)
+        walls_list = [empty_walls] * len(boxes)
     else:
-        walls_list = [_upright_walls(triangles, box, cell) for box in boxes]
+        wall_workers = min(_tile_field_workers(workers), len(boxes))
+        if wall_workers > 1:
+            with ThreadPoolExecutor(max_workers=wall_workers) as pool:
+                walls_list = list(pool.map(lambda b: _upright_walls(triangles, b, cell), boxes))
+        else:
+            walls_list = [_upright_walls(triangles, box, cell) for box in boxes]
     out = []
     for (box, corner, nx, ny, ids, nz), (rays, faces, heights, inner), walls in zip(
         prepared, hits_list, walls_list, strict=True
@@ -508,6 +556,17 @@ def _depths(
     """The hits `some` sorted by grid point, highest first: each one's grid point, its height, how many solids the
     line is in below it (never under zero, as `_scan_layers_np` counts), when it starts in `start` of them (none), and
     how many solids it leaves there that it was not in."""
+    if len(some) >= 4096:
+        from mapgen.sim._hullfield_gpu import (  # noqa: PLC0415
+            _GPU_DEPTHS_MIN_HITS,
+            depths_gpu,
+            gpu_hullfield_available,
+        )
+
+        if len(some) >= _GPU_DEPTHS_MIN_HITS and gpu_hullfield_available():
+            gpu_res = depths_gpu(hits, some, start)
+            if gpu_res is not None:
+                return gpu_res
     rays, z, step = _ordered(hits, some)
     if len(rays) == 0:
         return rays, z, step, step
@@ -1419,8 +1478,7 @@ def _batch_solid_faces(
         pts = np.column_stack([xy, np.full(count, top)])
         return mesh.solid_faces(pts) if clip else (mesh.inside_solid_faces(pts),)
 
-    total_points = sum(nx * ny for _, nx, ny, _, _ in specs)
-    if n_workers > 1 and not mesh._use_gpu_inside(total_points):
+    if n_workers > 1:
         mesh.warm_inside_casters(clip=clip)
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             return list(pool.map(eval_one, specs))
@@ -1531,6 +1589,10 @@ def _thin_walls(triangles: MeshTriangles, origin: npt.NDArray[np.float32], nx: i
     reach = corner + (np.array([nx, ny]) - 1) * cell
     faces = triangles.upright
     near = np.all((faces.hi >= corner - cell) & (faces.lo <= reach + cell), axis=1)
+    if not np.any(near):
+        empty_i = np.zeros(0, np.int64)
+        empty_f = np.zeros(0, np.float64)
+        return ThinWalls(empty_i, empty_i, empty_f, empty_f)
     tri, normal = triangles.tri[faces.ids[near]], faces.normal[near]
     found: list[tuple[npt.NDArray[Any], ...]] = []
     for axis, points, rows in ((0, nx, ny), (1, ny, nx)):
@@ -1829,6 +1891,19 @@ def field_hits_many(
     """`field_hits` of each request (box, z_span), the hits of all of them found in the same device calls."""
     triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
     nw_ids, nw_nz, lo, hi = _non_wall_index(triangles)
+    if len(requests) > 1 and len(nw_ids) > 0:
+        bx = np.asarray([req[0] for req in requests], np.float64)
+        z_lo = min(float(req[1][0]) for req in requests)
+        z_hi = max(float(req[1][1]) for req in requests)
+        u_sel = np.flatnonzero(
+            (hi[:, 0] >= float(bx[:, 0].min()))
+            & (lo[:, 0] <= float(bx[:, 2].max()))
+            & (hi[:, 1] >= float(bx[:, 1].min()))
+            & (lo[:, 1] <= float(bx[:, 3].max()))
+            & (hi[:, 2] >= z_lo)
+            & (lo[:, 2] <= z_hi)
+        )
+        nw_ids, nw_nz, lo, hi = nw_ids[u_sel], nw_nz[u_sel], lo[u_sel], hi[u_sel]
     out: list[FieldHits | None] = [None] * len(requests)
     pending: list[tuple[Any, ...]] = []
     items = []
@@ -1864,13 +1939,19 @@ def field_hits_many(
     ):
         out[k] = FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable, material, inner=inner)
     walked = None if triangles.mesh is None else triangles.mesh.walked
-    has_sheets = triangles.sheet_ids is None or len(triangles.sheet_ids) > 0
-    wall_workers = min(_tile_field_workers(), len(requests)) if has_sheets else 1
-    if wall_workers > 1:
-        with ThreadPoolExecutor(max_workers=wall_workers) as pool:
-            walls_list = list(pool.map(lambda req: _upright_walls(triangles, req[0], cell), requests))
+    has_upright_sheets = len(_upright_sheet_index(triangles, cell)[0]) > 0
+    if not has_upright_sheets:
+        empty_i = np.zeros(0, np.int64)
+        empty_f = np.zeros(0, np.float64)
+        empty_walls = SheetWalls(empty_i, empty_f, empty_f, empty_i)
+        walls_list = [empty_walls] * len(requests)
     else:
-        walls_list = [_upright_walls(triangles, box, cell) for box, _ in requests]
+        wall_workers = min(_tile_field_workers(), len(requests))
+        if wall_workers > 1:
+            with ThreadPoolExecutor(max_workers=wall_workers) as pool:
+                walls_list = list(pool.map(lambda req: _upright_walls(triangles, req[0], cell), requests))
+        else:
+            walls_list = [_upright_walls(triangles, box, cell) for box, _ in requests]
     ready = [hits for hits in out if hits is not None]
     if triangles.mesh is not None and ready:
         specs = [
@@ -2162,9 +2243,38 @@ def _vertical_hits_many(
         ranges.append((pos, end))
         pos = end
 
+    total_pairs = int(cum_counts[-1])
+    use_gpu = False
+    if total_pairs >= 4096:
+        from mapgen.sim._hullfield_gpu import (  # noqa: PLC0415
+            _GPU_RASTER_MIN_PAIRS,
+            gpu_hullfield_available,
+            vertical_hits_chunk_gpu,
+        )
+
+        use_gpu = total_pairs >= _GPU_RASTER_MIN_PAIRS and gpu_hullfield_available()
+
     def run_range(bounds: tuple[int, int]) -> _Hits | None:
+        part = active[bounds[0] : bounds[1]]
+        if use_gpu:
+            handled, gpu_hits = vertical_hits_chunk_gpu(
+                part,
+                tri=tri,
+                low=low,
+                high=high,
+                thin_margin=thin_margin,
+                thin_face=thin_face,
+                lo=lo,
+                width=width,
+                counts=counts,
+                box=box,
+                rows_i64=rows_i64,
+                cell_f=cell_f,
+            )
+            if handled:
+                return gpu_hits
         return _hits_chunk_np(
-            active[bounds[0] : bounds[1]],
+            part,
             tri=tri,
             low=low,
             high=high,
@@ -2178,7 +2288,7 @@ def _vertical_hits_many(
             cell_f=cell_f,
         )
 
-    n_workers = min(_tile_field_workers(workers), len(ranges))
+    n_workers = 1 if use_gpu else min(_tile_field_workers(workers), len(ranges))
     if n_workers > 1:
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             results = list(pool.map(run_range, ranges))
