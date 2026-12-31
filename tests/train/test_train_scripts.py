@@ -27,7 +27,7 @@ import mapgen.sim.rl_trainer_core as rl_core_mod
 from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
 from mapgen.sim.core.map_bridge import pad_map_specs_to_common_shape
 from mapgen.sim.core.step import l0_obs_dim
-from mapgen.sim.core.train_runner_config import _tables_cache_signature
+from mapgen.sim.core.train_runner_config import _compute_single_map_digest, _tables_cache_signature
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_SCRIPTS_DIR = REPO_ROOT / "scripts" / "train"
@@ -1345,8 +1345,12 @@ def test_pad_map_specs_to_common_shape_unifies_multi_map_compile_signature() -> 
     )
 
     assert _tables_cache_signature(spec_small) != _tables_cache_signature(spec_big)
+    orig_small_digest = _compute_single_map_digest(spec_small)
+    orig_big_digest = _compute_single_map_digest(spec_big)
     padded_small, padded_big = pad_map_specs_to_common_shape([spec_small, spec_big], unify_rules=True)
     assert _tables_cache_signature(padded_small) == _tables_cache_signature(padded_big)
+    assert _compute_single_map_digest(padded_small) == orig_small_digest
+    assert _compute_single_map_digest(padded_big) == orig_big_digest
 
     # Verify simulation reset and step on padded_small match spec_small bit-identically.
     _, reset_orig, step_orig = adapters_mod.make_level0_env_from_map_spec(spec_small, batch_size=2, max_ticks=32)

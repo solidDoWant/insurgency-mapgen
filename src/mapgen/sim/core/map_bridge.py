@@ -183,6 +183,7 @@ class MapSpec(NamedTuple):
     valid_edge_count: int
     valid_door_count: int
     valid_breakable_count: int
+    source_digest: str | None = None
 
 
 def _build_sight_table(
@@ -658,6 +659,10 @@ def pad_map_specs_to_common_shape(
     if len(specs) <= 1:
         return specs
 
+    from mapgen.sim.core.train_runner_config import _compute_single_map_digest  # noqa: PLC0415
+
+    orig_digests = [s.source_digest or _compute_single_map_digest(s) for s in specs]
+
     tables_list = [s.tables for s in specs]
     max_caps = BucketCaps(
         areas=max(s.config.caps.areas for s in specs),
@@ -745,7 +750,7 @@ def pad_map_specs_to_common_shape(
         )
         new_cfg = replace(spec.config, caps=max_caps)
         new_rules = spec.rules if unified_rules is None else unified_rules
-        padded.append(spec._replace(tables=new_tables, config=new_cfg, rules=new_rules))
+        padded.append(spec._replace(tables=new_tables, config=new_cfg, rules=new_rules, source_digest=orig_digests[i]))
     return padded
 
 

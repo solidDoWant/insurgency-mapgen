@@ -585,16 +585,22 @@ class RecurrentActorCritic:
         return self._action_stats_from_pi_raw(params, pi_raw, feat.shape[:-1], action, raw_action=raw_action)
 
     def step(
-        self, key: PRNGKey, policy_params: PolicyBundle, policy_state: RecurrentPolicyState, obs: jax.Array
+        self,
+        key: PRNGKey,
+        policy_params: PolicyBundle,
+        policy_state: RecurrentPolicyState,
+        obs: jax.Array,
+        *,
+        categorical_masks: tuple[jax.Array | None, ...] | None = None,
     ) -> tuple[jax.Array, RecurrentPolicyState, dict[str, jax.Array]]:
         """Run one batched rollout step matching :class:`env_contract.PolicyFn`."""
         params, obs_stats, popart_state = policy_params
         next_hidden, feat = self.gru_step(
             params.gru, policy_state.hidden, self.encode(params, self._norm_obs(obs, obs_stats)), policy_state.prev_done
         )
-        cat_masks = self._categorical_masks_from_raw_obs(obs)
+        cat_masks = self._categorical_masks_from_raw_obs(obs) if categorical_masks is None else categorical_masks
         action, log_prob, raw_action = self._sample_action(key, params, feat, categorical_masks=cat_masks)
-        aux = {
+        aux: dict[str, jax.Array] = {
             "log_prob": log_prob,
             "raw_action": raw_action,
             "value": self.decode_value(self._raw_value(params, feat), popart_state),
@@ -602,6 +608,8 @@ class RecurrentActorCritic:
             "hidden_out": next_hidden,
             "prev_done": policy_state.prev_done,
         }
+        if cat_masks and cat_masks[0] is not None:
+            aux["cat_mask"] = cat_masks[0].astype(jnp.bool_)
         return action, RecurrentPolicyState(next_hidden, jnp.zeros_like(policy_state.prev_done)), aux
 
     def predict_value(self, policy_params: PolicyBundle, hidden: jax.Array, obs: jax.Array) -> jax.Array:
@@ -902,8 +910,12 @@ def _prepare_rollout_chunks(
     else:
         new_pa, p_ppo, old_v_ppo, ret_ppo = state.popart_state, state.params, old_v, returns
     h_in, p_done = traj.policy_aux["hidden_in"].astype(jnp.float32), traj.policy_aux["prev_done"].astype(jnp.bool_)
-    cat_masks = model._categorical_masks_from_raw_obs(traj.obs)
-    cat_mask = cat_masks[0] if cat_masks else None
+    stored_cat_mask = traj.policy_aux.get("cat_mask")
+    if stored_cat_mask is not None:
+        cat_mask: jax.Array | None = stored_cat_mask.astype(jnp.bool_)
+    else:
+        cat_masks = model._categorical_masks_from_raw_obs(traj.obs)
+        cat_mask = cat_masks[0] if cat_masks else None
     chunks = _TrajectoryChunks(
         model._norm_obs(traj.obs, state.obs_stats),
         traj.action,
@@ -933,11 +945,19 @@ def _build_train_step_body[StateT, EnvParamsT](
     her_goal_tolerance: float = 1e-3,
     her_achieved_goal_key: str | None = None,
     her_desired_goal_key: str | None = None,
+    categorical_mask_fn: Callable[[StateT], jax.Array] | None = None,
 ) -> Callable[..., tuple[TrainState, dict[str, jax.Array]]]:
     """Build the pure rollout+PPO update function accepting ``env_params`` and optional ``dyn_hparams``."""
     model, optimizer = RecurrentActorCritic.from_spec(spec, config), _make_optimizer(config)
     chunk_len = _resolve_chunk_len(config.horizon, spec.batch_size, config.num_minibatches, config.chunk_len)
     wrapped = auto_reset_step(step_fn, reset_fn) if auto_reset else step_fn
+    policy_kwargs_fn: Callable[[StateT], dict[str, Any]] | None = None
+    if categorical_mask_fn is not None:
+
+        def _policy_kwargs(env_state: StateT) -> dict[str, Any]:
+            return {"categorical_masks": (categorical_mask_fn(env_state),)}
+
+        policy_kwargs_fn = _policy_kwargs
 
     def _train_step(
         key: PRNGKey,
@@ -960,6 +980,7 @@ def _build_train_step_body[StateT, EnvParamsT](
             policy_fn=model.step,
             horizon=config.horizon,
             reset_policy_state_fn=_reset_recurrent_state,
+            policy_kwargs_fn=policy_kwargs_fn,
         )
         rewards_for_gae = traj.reward
         her_metrics: dict[str, jax.Array] = {}
@@ -1026,6 +1047,7 @@ def make_train_step_with_params[StateT, EnvParamsT](
     her_goal_tolerance: float = 1e-3,
     her_achieved_goal_key: str | None = None,
     her_desired_goal_key: str | None = None,
+    categorical_mask_fn: Callable[[StateT], jax.Array] | None = None,
 ) -> Callable[[PRNGKey, TrainState, EnvParamsT], tuple[TrainState, dict[str, jax.Array]]]:
     """Build a donated ``jax.jit`` rollout+update step accepting ``env_params`` as a dynamic argument."""
     body = _build_train_step_body(
@@ -1040,6 +1062,7 @@ def make_train_step_with_params[StateT, EnvParamsT](
         her_goal_tolerance=her_goal_tolerance,
         her_achieved_goal_key=her_achieved_goal_key,
         her_desired_goal_key=her_desired_goal_key,
+        categorical_mask_fn=categorical_mask_fn,
     )
 
     def _step(key: PRNGKey, state: TrainState, env_params: EnvParamsT) -> tuple[TrainState, dict[str, jax.Array]]:
@@ -1102,6 +1125,7 @@ def make_train_step[StateT, EnvParamsT](
     her_goal_tolerance: float = 1e-3,
     her_achieved_goal_key: str | None = None,
     her_desired_goal_key: str | None = None,
+    categorical_mask_fn: Callable[[StateT], jax.Array] | None = None,
 ) -> Callable[[PRNGKey, TrainState], tuple[TrainState, dict[str, jax.Array]]]:
     """Build a single ``jax.jit`` rollout+update step donating ``TrainState`` buffers."""
     body = _build_train_step_body(
@@ -1116,6 +1140,7 @@ def make_train_step[StateT, EnvParamsT](
         her_goal_tolerance=her_goal_tolerance,
         her_achieved_goal_key=her_achieved_goal_key,
         her_desired_goal_key=her_desired_goal_key,
+        categorical_mask_fn=categorical_mask_fn,
     )
 
     def _bound_step(key: PRNGKey, state: TrainState) -> tuple[TrainState, dict[str, jax.Array]]:

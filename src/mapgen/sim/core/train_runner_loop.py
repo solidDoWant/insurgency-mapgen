@@ -27,6 +27,7 @@ from mapgen.sim.core.adapters import (
     make_level1_env_from_map_spec,
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, save_core_checkpoint
+from mapgen.sim.core.explosives import ordnance_action_mask
 from mapgen.sim.core.hierarchy import (
     JointTrainState,
     make_joint_level1_train_step_with_params,
@@ -290,6 +291,29 @@ def _select_map_idx(step_idx: int, num_maps: int, map_rotate_every: int) -> int:
     return (step_idx - 1) % num_maps
 
 
+def _make_ordnance_mask_fn(cfg: CoreTrainConfig, policy_batch_size: int) -> Any:
+    """Build a pure-JAX callback returning the controlled agent(s) ordnance action mask."""
+    ctrl_agent = int(cfg.controlled_agent)
+    full_team = bool(cfg.control_full_team)
+
+    def _mask_fn(env_state: Any) -> jax.Array:
+        sim_state = env_state
+        for _ in range(4):
+            if hasattr(sim_state, "env_state"):
+                sim_state = sim_state.env_state
+            elif hasattr(sim_state, "sim_state"):
+                sim_state = sim_state.sim_state
+            else:
+                break
+        mask = ordnance_action_mask(sim_state.agents, sim_state.pickups, sim_state.world)
+        n_att = int(sim_state.agents.alive.shape[1]) // 2
+        if full_team and policy_batch_size == int(sim_state.agents.alive.shape[0]) * n_att:
+            return mask[:, :n_att, :].reshape((policy_batch_size, -1))
+        return mask[:, ctrl_agent, :]
+
+    return _mask_fn
+
+
 def _compile_map_train_steps(
     env_specs: Sequence[Any],
     step_fns: Sequence[Any],
@@ -306,6 +330,9 @@ def _compile_map_train_steps(
         sig = _tables_cache_signature(map_spec)
         compiled = compiled_by_sig.get(sig)
         if compiled is None:
+            cat_mask_fn = (
+                _make_ordnance_mask_fn(cfg, int(env_specs[i].batch_size)) if rl_cfg.categorical_action_slices else None
+            )
             compiled = make_train_step_with_params(
                 env_specs[i],
                 step_fns[i],
@@ -314,6 +341,7 @@ def _compile_map_train_steps(
                 auto_reset=False,
                 use_her=cfg.use_her,
                 her_strategy=cfg.her_strategy,
+                categorical_mask_fn=cat_mask_fn,
             )
             compiled_by_sig[sig] = compiled
         train_steps.append(compiled)

@@ -273,6 +273,7 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
     policy_fn: PolicyFn[ObsT, ActionT, PolicyStateT, PolicyParamsT],
     horizon: int,
     reset_policy_state_fn: Callable[[PolicyStateT, jax.Array], PolicyStateT] | None = None,
+    policy_kwargs_fn: Callable[[StateT], dict[str, Any]] | None = None,
     unroll: int | bool = 1,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     """Collect a fixed-horizon trajectory completely on device using ``jax.lax.scan``.
@@ -288,8 +289,9 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
 
     def _scan_body(loop_carry: RolloutCarry, step_key: PRNGKey) -> tuple[RolloutCarry, RolloutBatch]:
         policy_key, env_key = jax.random.split(step_key)
+        extra_kwargs = policy_kwargs_fn(loop_carry.env_state) if policy_kwargs_fn is not None else {}
         action, next_policy_state, policy_aux = policy_fn(
-            policy_key, policy_params, loop_carry.policy_state, loop_carry.obs
+            policy_key, policy_params, loop_carry.policy_state, loop_carry.obs, **extra_kwargs
         )
         next_env_state, step_out = step_fn(env_key, loop_carry.env_state, action, env_params)
         if reset_policy_state_fn is not None:
