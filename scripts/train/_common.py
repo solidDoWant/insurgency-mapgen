@@ -685,6 +685,7 @@ def _format_exam_entry(
             "no_vis_median_pitch_deg": policy_m.no_vis_median_pitch_deg,
             "no_vis_crouch_frac": policy_m.no_vis_crouch_frac,
             "no_vis_median_speed_u_s": policy_m.no_vis_median_speed_u_s,
+            "target_route_angle_deg": policy_m.target_route_angle_deg,
             "baseline.scripted.win_rate": baselines.scripted.win_rate,
             "baseline.scripted.mean_reward": baselines.scripted.mean_reward,
             "baseline.random.win_rate": baselines.random.win_rate,
@@ -818,6 +819,112 @@ def evaluate_cached_l0_combat_exam(
         baselines=baselines,
         cfg=cfg,
     )
+
+
+def evaluate_l0_obedience_exam_entry(
+    checkpoint_dir: Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    stage: str = "level0-obedience",
+    step: int,
+    episodes_per_map: int = 16,
+    max_ticks: int = 300,
+    directive_renew_ticks: int = 60,
+    pickup_order_prob: float = 0.25,
+    controlled_agent: int = 0,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Run the dedicated L0 directive obedience exam and return a dashboard-compatible ``exams.json`` entry."""
+    from mapgen.sim.core.exams_l0 import evaluate_l0_obedience_exam
+
+    m = evaluate_l0_obedience_exam(
+        checkpoint_dir,
+        map_specs,
+        episodes_per_map=episodes_per_map,
+        max_ticks=max_ticks,
+        directive_renew_ticks=directive_renew_ticks,
+        pickup_order_prob=pickup_order_prob,
+        controlled_agent=controlled_agent,
+        seed=seed,
+    )
+    passed = bool(
+        m.directive_move_progress_u > 0.0
+        and m.directive_move_angle_deg < 60.0
+        and m.directive_watch_yaw_error_deg < 60.0
+    )
+    return {
+        "checkpoint": f"{SNAPSHOT_PREFIX}{step:06d}",
+        "stage": stage,
+        "step": int(step),
+        "summary": (
+            f"move_prog={m.directive_move_progress_u:.1f}u, "
+            f"move_ang={m.directive_move_angle_deg:.1f}deg, "
+            f"watch_err={m.directive_watch_yaw_error_deg:.1f}deg, "
+            f"util_exact={m.utility_exact_compliance_rate:.2f}, "
+            f"pickup={m.pickup_completion_rate:.2f}"
+        ),
+        "scores": {
+            "directive_move_progress_u": m.directive_move_progress_u,
+            "directive_move_angle_deg": m.directive_move_angle_deg,
+            "directive_watch_yaw_error_deg": m.directive_watch_yaw_error_deg,
+            "utility_exact_compliance_rate": m.utility_exact_compliance_rate,
+            "utility_wrong_kind_rate": m.utility_wrong_kind_rate,
+            "utility_uncommanded_rate": m.utility_uncommanded_rate,
+            "pickup_completion_rate": m.pickup_completion_rate,
+        },
+        "passed": passed,
+    }
+
+
+def evaluate_l1_obedience_exam_entry(
+    checkpoint_dir: Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    lower_checkpoint: Path | None = None,
+    stage: str = "level1-obedience",
+    step: int,
+    episodes_per_map: int = 16,
+    max_ticks: int = 360,
+    order_renew_ticks: int = 120,
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Run the dedicated L1 L2-order obedience exam and return a dashboard-compatible ``exams.json`` entry."""
+    from mapgen.sim.core.exams_eval import evaluate_l1_obedience_exam
+
+    m = evaluate_l1_obedience_exam(
+        checkpoint_dir,
+        map_specs,
+        l0_policy=lower_checkpoint,
+        episodes_per_map=episodes_per_map,
+        max_ticks=max_ticks,
+        order_renew_ticks=order_renew_ticks,
+        controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
+        seed=seed,
+    )
+    passed = bool(
+        m.l2_order_target_angle_deg < 60.0
+        and m.l2_order_hold_within_200u_frac >= 0.5
+        and m.l2_order_leave_progress_u > 0.0
+    )
+    return {
+        "checkpoint": f"{SNAPSHOT_PREFIX}{step:06d}",
+        "stage": stage,
+        "step": int(step),
+        "summary": (
+            f"target_ang={m.l2_order_target_angle_deg:.1f}deg, "
+            f"hold_200u={m.l2_order_hold_within_200u_frac:.2f}, "
+            f"leave_prog={m.l2_order_leave_progress_u:.1f}u"
+        ),
+        "scores": {
+            "l2_order_target_angle_deg": m.l2_order_target_angle_deg,
+            "l2_order_hold_within_200u_frac": m.l2_order_hold_within_200u_frac,
+            "l2_order_leave_progress_u": m.l2_order_leave_progress_u,
+        },
+        "passed": passed,
+    }
 
 
 DEFAULT_REPLAY_WAIT_TIMEOUT_S: Final[float] = 1800.0
