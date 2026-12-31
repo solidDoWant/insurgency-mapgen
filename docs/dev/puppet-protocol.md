@@ -391,7 +391,7 @@ The plugin sends this document. `schema_version` is the version of the wire form
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
    "health": 100, "team_alive": 6, "team_size": 8, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
    "guns": [{"weapon": "weapon_m4a1", "place": 0, "under_barrel": false, "held": true, "pellets": 1, "rounds": 29, ...}],
-  "enemies": [{"id": 4, "position": [x, y, z], "stance": 1}], "allies": [],
+  "enemies": [{"id": 4, "position": [x, y, z], "stance": 1, "yaw": -90.0, "weapon": "weapon_ak74"}], "allies": [],
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false,
     "counterattack": false, "cache_health": 1.0, "is_cache": false, "round_left": 412.5, "counterattack_left": 0.0},
    "body": {"velocity": [x, y, z], "stance": 0, "on_ground": true, "stamina": 1.0, "lean": 0.0,
@@ -473,6 +473,15 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
   - `has_laser`, `laser_on`: the same for a laser sight (`CINSWeapon::HasLasersights`, `CINSWeapon::IsLasersightsOn`).
     With a launcher under a barrel in the hands, the plugin asks its gun.
 - A contact can have a `stance`, with the numbers of the `stance` of `body`.
+- A contact can have a `yaw` and a `weapon`. Both are optional. The request holds only players that the puppet sees at
+  this moment, so it never gives these values for a remembered or heard player.
+  - `yaw`: degrees, as the first number of `view`. It is the yaw of the player's eye angles. The other players see the
+    torso and the gun turn with it. The legs can point elsewhere, so it is not the yaw of the body. For a puppet, it has
+    the aim offset in it, which the plugin takes out of the puppet's own `view`.
+  - `weapon`: the classname of the weapon that the game holds as active, as `guns[].weapon` has it. It can also be a knife,
+    a grenade or a charge. A launcher under a barrel has its own classname while it is in use. During a draw or a
+    holster, it is the value of the game, which changes at one moment of the change. The field is not there while a player
+    holds no weapon.
 - `throw` is there only while a throw runs: `drawing` from the order until the pin is out, then `armed` until the grenade left the hand and the gun is back. Any other value is refused with status 400.
 - `held` is there only while a puppet holds a grenade that an order told it to hold. It is the time in seconds since the pin came out. The field ends at the release of the button.
 - An observation can have a `team` field (2 is Security, 3 is Insurgents). An observation without it takes the `team` of the request. Any other value is refused with status 400. So one request can carry puppets of both teams. The plugin writes the `team` of the puppet in each observation, and the request's `team` is always 2. `allies` are the players of the team of the puppet, and `enemies` are the players of the other team.

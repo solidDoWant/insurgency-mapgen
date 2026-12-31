@@ -101,9 +101,12 @@ class Contact:
     id: int
     position: Vec3
     stance: int | None = None  # 0 standing, 1 crouched, 2 prone; None where the world does not tell it
+    yaw: float | None = None  # view yaw in degrees, as `Observation.view`; None where the world does not tell it
+    weapon: str | None = None  # classname of the weapon in the hands; None without one or where the world does not tell
 
     def to_dict(self) -> dict[str, object]:
-        known = {} if self.stance is None else {"stance": self.stance}
+        optional = {"stance": self.stance, "yaw": self.yaw, "weapon": self.weapon}
+        known = {key: value for key, value in optional.items() if value is not None}
         return {"id": self.id, "position": list(self.position), **known}
 
     @classmethod
@@ -113,6 +116,8 @@ class Contact:
             id=_int(d.get("id"), f"{where}.id"),
             position=_vec(d.get("position"), f"{where}.position"),
             stance=_stance(d.get("stance"), f"{where}.stance"),
+            yaw=None if d.get("yaw") is None else _number(d.get("yaw"), f"{where}.yaw"),
+            weapon=None if d.get("weapon") is None else _str(d.get("weapon"), f"{where}.weapon"),
         )
 
 
