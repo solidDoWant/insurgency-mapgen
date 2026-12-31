@@ -1242,6 +1242,17 @@ void AddContacts(JSONObject observation, int puppet)
         contact.Set("position", v);
         delete v;
         contact.SetInt("stance", GetEntProp(other, Prop_Send, "m_iCurrentStance"));
+        // The eye angles: the aim of the player's model and its gun follow them for the other players, the legs may not.
+        float angles[3];
+        GetClientEyeAngles(other, angles);
+        contact.SetFloat("yaw", angles[1]);
+        // The weapon that the game holds as active. A draw or a holster changes it at one moment of the change.
+        int weapon = GetEntPropEnt(other, Prop_Send, "m_hActiveWeapon");
+        char name[64];
+        if (weapon > 0 && IsValidEntity(weapon) && GetEntityClassname(weapon, name, sizeof(name)))
+        {
+            contact.SetString("weapon", name);
+        }
         if (team == PuppetTeam(puppet))
         {
             allies.Push(contact);

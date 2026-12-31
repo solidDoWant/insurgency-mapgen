@@ -187,6 +187,23 @@ def test_unknown_stance_is_refused() -> None:
         Command(stance="fly")
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"yaw": -135.5}, {"weapon": "weapon_ak74"}, {"stance": 2, "yaw": 0.0, "weapon": "weapon_m67"}],
+)
+def test_a_contact_reads_and_writes_its_optional_fields(extra: dict[str, object]) -> None:
+    written = {"id": 4, "position": [1.0, 2.0, 3.0], **extra}
+    contact = Contact.from_dict(written)
+    assert contact.to_dict() == written
+    assert (contact.yaw, contact.weapon) == (extra.get("yaw"), extra.get("weapon"))
+
+
+@pytest.mark.parametrize("extra", [{"yaw": "north"}, {"weapon": 7}])
+def test_a_contact_field_of_the_wrong_type_is_refused(extra: dict[str, object]) -> None:
+    with pytest.raises(PolicyFormatError):
+        Contact.from_dict({"id": 4, "position": [1.0, 2.0, 3.0], **extra})
+
+
 def _written(**overrides: object) -> bytes:
     command = Command().to_dict() | overrides
     return json.dumps({"schema_version": 4, "steps": [[command]]}).encode()
