@@ -1752,6 +1752,7 @@ def step_movement(
         cooking_kind=agents.cooking_kind,
         cooking_hold_ticks=agents.cooking_hold_ticks,
         cooking_underhand=agents.cooking_underhand,
+        incendiary_impact_detonate=agents.incendiary_impact_detonate,
     )
 
 

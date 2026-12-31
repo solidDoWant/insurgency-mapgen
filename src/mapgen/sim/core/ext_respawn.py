@@ -22,6 +22,7 @@ from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.explosives import (
     DEFAULT_UNDERBARREL_AMMO,
     sample_kit_frag_stock,
+    squad_incendiary_impact_detonate,
     squad_ordnance_kits,
 )
 from mapgen.sim.core.extensions import (
@@ -648,6 +649,7 @@ def _respawn_on_tick(
         attacking_team=attacker_team,
         existing_ub_kind=agents.weapon.underbarrel_kind,
     )
+    fresh_inc_impact = squad_incendiary_impact_detonate(agents.team, attacking_team=attacker_team)
     next_ub_ammo = jnp.where(
         chosen & (agents.weapon.underbarrel_kind > jnp.int8(0)),
         jnp.int16(DEFAULT_UNDERBARREL_AMMO),
@@ -665,6 +667,7 @@ def _respawn_on_tick(
         cooking_kind=jnp.where(chosen, jnp.int8(0), agents.cooking_kind).astype(jnp.int8),
         cooking_hold_ticks=jnp.where(chosen, jnp.int16(0), agents.cooking_hold_ticks).astype(jnp.int16),
         cooking_underhand=jnp.where(chosen, jnp.bool_(False), agents.cooking_underhand),
+        incendiary_impact_detonate=jnp.where(chosen, fresh_inc_impact, agents.incendiary_impact_detonate),
     )
     next_ext = RespawnExtState(
         pool_size=rs.pool_size,

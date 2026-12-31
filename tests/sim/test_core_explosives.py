@@ -43,12 +43,15 @@ from mapgen.sim.core.explosives import (
     ExplosivesTables,
     OrdnanceAction,
     default_explosives_tables,
+    squad_incendiary_impact_detonate,
     step_explosives,
+    theater_item_impact_detonate,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
+    PICKUP_GRENADE,
     TEAM_INSURGENT,
     TEAM_SECURITY,
     BucketCaps,
@@ -57,6 +60,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     WorldDynamicState,
     init_empty_state,
+    init_pickup_state,
 )
 from mapgen.sim.core.step import (
     DEFAULT_GRENADE_CARRY_LIMITS,
@@ -66,6 +70,7 @@ from mapgen.sim.core.step import (
     obs_dim,
     sim_reset,
     sim_step,
+    step_pickups,
 )
 from mapgen.sim.deafness import BLAST_SECONDS, MUFFLED, SILENT
 from mapgen.sim.flash import FLASH_HOLD
@@ -749,14 +754,21 @@ def test_gl_40mm_minimum_arming_distance_duds_early_and_detonates_when_armed() -
 
 
 def test_incendiary_impact_detonation_and_fuse_fallback() -> None:
-    """Insurgent Molotov detonates on impact (no air fuse); Security AN-M14 bounces and ignites on fuse expiry."""
+    """Impact detonation is a per-item/per-projectile property from the theater (Molotov vs AN-M14), NOT team-based."""
     state, config = _setup_state(batch_size=1)
-    # Agent 0 = Security, Agent 1 = Insurgent. Place agent 1 close to impact point [20, 0, 0] and
-    # test an Insurgent thrower (slot 0 swapped to Insurgent, slot 1 to Security) for Molotov impact.
+    # Agent 0 = Security, Agent 1 = Insurgent. Place agent 1 close to impact point [20, 0, 0].
     pos = state.agents.pos.at[0, 1].set(jnp.asarray([20.0, 0.0, 0.0]))
-    agents_sec = state.agents._replace(pos=pos)
-    agents_ins = agents_sec._replace(
-        team=agents_sec.team.at[0, 0].set(jnp.int8(TEAM_INSURGENT)).at[0, 1].set(jnp.int8(TEAM_SECURITY))
+    # Cross-team item assignment to prove behavior is per-item, NOT team-based:
+    # - Security agent 0 carrying a Molotov (incendiary_impact_detonate=True)
+    # - Insurgent agent 0 carrying an AN-M14 (incendiary_impact_detonate=False)
+    agents_sec_molotov = state.agents._replace(
+        pos=pos,
+        incendiary_impact_detonate=state.agents.incendiary_impact_detonate.at[0, 0].set(True),
+    )
+    agents_ins_anm14 = state.agents._replace(
+        pos=pos,
+        team=state.agents.team.at[0, 0].set(jnp.int8(TEAM_INSURGENT)).at[0, 1].set(jnp.int8(TEAM_SECURITY)),
+        incendiary_impact_detonate=state.agents.incendiary_impact_detonate.at[0, 0].set(False),
     )
     act = _zero_action(1)._replace(
         throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
@@ -764,29 +776,36 @@ def test_incendiary_impact_detonation_and_fuse_fallback() -> None:
     )
     key = jax.random.PRNGKey(103)
 
-    # Default incendiary_impact_detonate=True + Insurgent owner (Molotov): shatters immediately on floor impact.
+    # 1. Security agent carrying a Molotov shatters immediately on floor impact and damages nearby enemy.
     tables_impact = _make_tables(default_explosives_tables(), config.caps)
-    out_impact = step_explosives(key, agents_ins, state.perception, state.world, act, tables_impact, config)
+    out_impact = step_explosives(key, agents_sec_molotov, state.perception, state.world, act, tables_impact, config)
     assert bool(out_impact.world.ordnance_active[0, 0]) is False
     assert bool(out_impact.world.fire_active[0, 0]) is True
     np.testing.assert_allclose(float(out_impact.world.fire_pos[0, 0, 2]), 0.0, atol=1e-4)
     assert float(out_impact.blast_damage[0, 1]) > 0.0
 
-    # Insurgent Molotov thrown high into open air has NO air fuse and does not burst midair even after 25 ticks.
+    # 2. Molotov thrown high into open air has NO air fuse and keeps ordnance_impact_detonate=True
+    # even if the thrower's carried incendiary_impact_detonate later flips to False.
     high_act = _zero_action(1)._replace(
         throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
         throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([100.0, 0.0, 2000.0])),
     )
-    out_air = step_explosives(key, agents_ins, state.perception, state.world, high_act, tables_impact, config)
+    out_air = step_explosives(key, agents_sec_molotov, state.perception, state.world, high_act, tables_impact, config)
+    assert bool(out_air.world.ordnance_impact_detonate[0, 0]) is True
+    agents_switched = out_air.agents._replace(
+        incendiary_impact_detonate=jnp.zeros_like(out_air.agents.incendiary_impact_detonate)
+    )
     idle = _zero_action(1)
     for _ in range(25):
-        out_air = step_explosives(key, out_air.agents, out_air.perception, out_air.world, idle, tables_impact, config)
+        out_air = step_explosives(key, agents_switched, out_air.perception, out_air.world, idle, tables_impact, config)
+        agents_switched = out_air.agents
     assert bool(out_air.world.ordnance_active[0, 0]) is True
     assert bool(out_air.world.fire_active[0, 0]) is False
 
-    # Security AN-M14 with default incendiary_impact_detonate=True: bounces on impact and ignites on fuse expiry!
-    out_anm14 = step_explosives(key, agents_sec, state.perception, state.world, act, tables_impact, config)
+    # 3. Insurgent agent carrying an AN-M14 bounces on impact and ignites on fuse expiry!
+    out_anm14 = step_explosives(key, agents_ins_anm14, state.perception, state.world, act, tables_impact, config)
     assert bool(out_anm14.world.ordnance_active[0, 0]) is True
+    assert bool(out_anm14.world.ordnance_impact_detonate[0, 0]) is False
     assert bool(out_anm14.world.fire_active[0, 0]) is False
     assert int(out_anm14.world.ordnance_fuse[0, 0]) == 13
     ag_a, perc_a, w_a = out_anm14.agents, out_anm14.perception, out_anm14.world
@@ -799,13 +818,67 @@ def test_incendiary_impact_detonation_and_fuse_fallback() -> None:
     assert bool(out_det.world.ordnance_active[0, 0]) is False
     assert bool(out_det.world.fire_active[0, 0]) is True
 
-    # With incendiary_impact_detonate=False: even Insurgent incendiary uses its timed fuse.
+    # 4. With et.incendiary_impact_detonate=False: even a Molotov falls back to its timed fuse.
     et_fuse = default_explosives_tables()._replace(incendiary_impact_detonate=False)
     tables_fuse = _make_tables(et_fuse, config.caps)
-    out_fuse = step_explosives(key, agents_ins, state.perception, state.world, act, tables_fuse, config)
+    out_fuse = step_explosives(key, agents_sec_molotov, state.perception, state.world, act, tables_fuse, config)
     assert bool(out_fuse.world.ordnance_active[0, 0]) is True
     assert bool(out_fuse.world.fire_active[0, 0]) is False
     assert int(out_fuse.world.ordnance_fuse[0, 0]) == 17
+
+
+def test_incendiary_pickup_and_theater_item_impact_detonate() -> None:
+    """Theater ImpactDetonation classifies stock/modded items, and ground Molotov pickup updates the picker."""
+    assert theater_item_impact_detonate("weapon_molotov") is True
+    assert theater_item_impact_detonate("weapon_anm14") is False
+    modded_items = {
+        "weapons": {
+            "weapon_mod_napalm": {"entity": "grenade_mod_napalm"},
+            "weapon_mod_thermite": {"entity": "grenade_mod_thermite"},
+        },
+        "explosives": {
+            "grenade_mod_napalm": {"ImpactDetonation": {"value": 1.0}, "FuseTime": {"value": 0.0}},
+            "grenade_mod_thermite": {"FuseTime": {"value": 2.0}},
+        },
+    }
+    assert theater_item_impact_detonate("weapon_mod_napalm", items=modded_items) is True
+    assert theater_item_impact_detonate("weapon_mod_thermite", items=modded_items) is False
+
+    # Squad kit helper assigns False to Security AN-M14 slots and True to Insurgent Molotov slots.
+    squad_teams = jnp.asarray([[TEAM_SECURITY] * 8 + [TEAM_INSURGENT] * 8], dtype=jnp.int8)
+    squad_flags = squad_incendiary_impact_detonate(squad_teams, attacking_team=TEAM_SECURITY, half=8)
+    assert bool(jnp.all(~squad_flags[0, :8]))
+    assert bool(squad_flags[0, 9]) is True  # Defender slot 1 Fighter carries weapon_molotov
+    assert bool(squad_flags[0, 12]) is True  # Defender slot 4 Sapper carries weapon_molotov
+    assert bool(squad_flags[0, 15]) is True  # Defender slot 7 Sharpshooter carries weapon_molotov
+
+    # Security player picking up a ground Molotov gains incendiary_impact_detonate=True and throws a Molotov.
+    state, config = _setup_state(batch_size=1)
+    pos = state.agents.pos.at[0, 1].set(jnp.asarray([20.0, 0.0, 0.0]))
+    pickups = init_pickup_state(1, config.caps, num_ord_kinds=NUM_ORD_KINDS)
+    pickups = pickups._replace(
+        item_pos=pickups.item_pos.at[0, 0].set(jnp.asarray([10.0, 0.0, 0.0], dtype=jnp.float32)),
+        item_kind=pickups.item_kind.at[0, 0].set(jnp.int8(PICKUP_GRENADE)),
+        item_ordnance_kind=pickups.item_ordnance_kind.at[0, 0].set(jnp.int8(ORD_INCENDIARY)),
+        item_active=pickups.item_active.at[0, 0].set(True),
+        item_impact_detonate=pickups.item_impact_detonate.at[0, 0].set(True),
+    )
+    agents_sec_plain = state.agents._replace(pos=pos)
+    assert bool(agents_sec_plain.incendiary_impact_detonate[0, 0]) is False
+    pick_out = step_pickups(agents_sec_plain, pickups, jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    assert pick_out.agents is not None
+    assert bool(pick_out.agents.incendiary_impact_detonate[0, 0]) is True
+
+    act = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([200.0, 0.0, -1000.0])),
+    )
+    tables_impact = _make_tables(default_explosives_tables(), config.caps)
+    out_picked = step_explosives(
+        jax.random.PRNGKey(104), pick_out.agents, state.perception, state.world, act, tables_impact, config
+    )
+    assert bool(out_picked.world.ordnance_active[0, 0]) is False
+    assert bool(out_picked.world.fire_active[0, 0]) is True
 
 
 def test_rocket_angular_dispersion_and_deterministic_zero_spread() -> None:
@@ -881,6 +954,7 @@ def test_ordnance_extensions_preserve_obs_action_dims_and_legacy_tables() -> Non
         "ordnance_kind",
         "ordnance_fuse",
         "ordnance_owner",
+        "ordnance_impact_detonate",
         "smoke_active",
         "smoke_pos",
         "smoke_ttl",
@@ -1471,8 +1545,10 @@ def test_underhand_and_molotov_earliest_release_ticks_and_fire_blocked_during_eq
     out_28 = step_explosives(key, ag, perc, w, rel_u, tables, config)
     assert bool(out_28.world.ordnance_active[0, 0]) is True
 
-    # 2. Underhand Insurgent Molotov earliest release = 34 ticks (12 equip + 22).
-    agents_mol = agents0._replace(team=agents0.team.at[0, 0].set(jnp.int8(TEAM_INSURGENT)))
+    # 2. Underhand Molotov earliest release = 34 ticks (12 equip + 22), controlled by per-item flag.
+    agents_mol = agents0._replace(
+        incendiary_impact_detonate=agents0.incendiary_impact_detonate.at[0, 0].set(True),
+    )
     hold_u_mol = hold_u_frag._replace(
         throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8)
     )
@@ -1556,12 +1632,12 @@ def test_immediate_overhand_fuse_matches_earliest_release_while_underhand_and_mo
     )
     assert fuses_u == {ORD_FRAG: 39, ORD_SMOKE: 34, ORD_FLASH: 17}
 
-    # 3. Immediate overhand Insurgent Molotov keeps full fuse (18 -> 17 after spawn tick).
-    agents_ins = agents._replace(team=jnp.full((1, 4), TEAM_INSURGENT, dtype=jnp.int8))
+    # 3. Immediate overhand Molotov keeps full fuse (18 -> 17 after spawn tick), controlled by per-item flag.
+    agents_mol = agents._replace(incendiary_impact_detonate=jnp.ones((1, 4), dtype=jnp.bool_))
     imm_mol = imm_over._replace(
         throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8)
     )
-    out_mol = step_explosives(key, agents_ins, state.perception, state.world, imm_mol, tables, config)
+    out_mol = step_explosives(key, agents_mol, state.perception, state.world, imm_mol, tables, config)
     assert int(out_mol.world.ordnance_fuse[0, 0]) == 17
 
 

@@ -12,14 +12,15 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
-from functools import lru_cache
+from collections.abc import Mapping, Sequence
+from functools import cache, lru_cache
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim import theater_reads
 from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.core.ballistics import _eye_positions, agent_eye_heights
 from mapgen.sim.core.bvh import SightBVH, bvh_raycast_first_hit_with_normal, bvh_segments_blocked
@@ -27,7 +28,6 @@ from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq
 from mapgen.sim.core.movement import MAX_STEP_UP
 from mapgen.sim.core.state import (
     STANCE_PRONE,
-    TEAM_INSURGENT,
     TEAM_NONE,
     TEAM_SECURITY,
     UNDERBARREL_GP25_HE,
@@ -299,6 +299,76 @@ _SQUAD_DEF_ORDNANCE_KITS: Final[tuple[tuple[int, ...], ...]] = (
 )
 _DEMOLITIONS_SLOT: Final[int] = 4
 DEFAULT_UNDERBARREL_AMMO: Final[int] = 2
+
+# Theater incendiary weapon assigned to each fireteam slot (None when slot carries 0 incendiary).
+_SQUAD_ATT_INCENDIARY_ITEMS: Final[tuple[str | None, ...]] = (
+    "weapon_anm14",  # Slot 0 Recon
+    "weapon_anm14",  # Slot 1 Specialist
+    None,  # Slot 2 Rifleman
+    "weapon_anm14",  # Slot 3 Breacher
+    "weapon_anm14",  # Slot 4 Demolitions
+    "weapon_anm14",  # Slot 5 Designated Marksman
+    "weapon_anm14",  # Slot 6 Support
+    "weapon_anm14",  # Slot 7 Sniper
+)
+_SQUAD_DEF_INCENDIARY_ITEMS: Final[tuple[str | None, ...]] = (
+    None,  # Slot 0 Specialist/Fighter
+    "weapon_molotov",  # Slot 1 Fighter
+    None,  # Slot 2 RPG Bomber
+    None,  # Slot 3 Machinegunner
+    "weapon_molotov",  # Slot 4 Sapper
+    None,  # Slot 5 Fighter
+    None,  # Slot 6 RPG Specialist
+    "weapon_molotov",  # Slot 7 Sharpshooter
+)
+
+
+def _impact_detonate_from_items(items: Mapping[str, Any], weapon_name: str | None) -> bool:
+    """Return True if theater weapon ``weapon_name`` sets ``ImpactDetonation`` in ``items``."""
+    weapons = items.get("weapons")
+    explosives = items.get("explosives")
+    row = weapons.get(weapon_name) if (weapon_name is not None and isinstance(weapons, Mapping)) else None
+    entity = row.get("entity") if isinstance(row, Mapping) else None
+    cells = explosives.get(entity) if (isinstance(entity, str) and isinstance(explosives, Mapping)) else None
+    cell = cells.get("ImpactDetonation") if isinstance(cells, Mapping) else None
+    return isinstance(cell, Mapping) and float(cell.get("value", 0.0)) != 0.0
+
+
+@cache
+def _cached_default_impact_detonate(weapon_name: str | None) -> bool:
+    return _impact_detonate_from_items(theater_reads.load_items(), weapon_name)
+
+
+def theater_item_impact_detonate(
+    weapon_name: str | None,
+    *,
+    items: Mapping[str, Any] | None = None,
+) -> bool:
+    """Return True if theater weapon ``weapon_name`` sets ``ImpactDetonation`` (derived from theater, not classname)."""
+    if items is not None:
+        return _impact_detonate_from_items(items, weapon_name)
+    return _cached_default_impact_detonate(weapon_name)
+
+
+def squad_incendiary_impact_detonate(
+    team: jax.Array,
+    *,
+    attacking_team: int = TEAM_SECURITY,
+    half: int | None = None,
+) -> jax.Array:
+    """Return ``bool[B, A]`` per-agent impact-detonation flag derived from each slot's theater incendiary item."""
+    a = int(team.shape[1])
+    eff_half = a // 2 if half is None else half
+    idx = jnp.arange(a, dtype=jnp.int32)
+    team_slot = jnp.where(idx < eff_half, idx, idx - eff_half) % jnp.int32(len(_SQUAD_ATT_INCENDIARY_ITEMS))
+    att_flags = jnp.asarray([theater_item_impact_detonate(w) for w in _SQUAD_ATT_INCENDIARY_ITEMS], dtype=jnp.bool_)[
+        team_slot
+    ]
+    def_flags = jnp.asarray([theater_item_impact_detonate(w) for w in _SQUAD_DEF_INCENDIARY_ITEMS], dtype=jnp.bool_)[
+        team_slot
+    ]
+    is_att = team == jnp.int8(attacking_team)
+    return jnp.where(is_att, att_flags[None, :], def_flags[None, :]).astype(jnp.bool_)
 
 
 def squad_ordnance_kits(
@@ -678,7 +748,7 @@ def cooking_remaining_fuse_ticks(
     safe_ck = jnp.clip(agents.cooking_kind.astype(jnp.int32), 0, fuse_max_idx)
     base_fuse = et.fuse_ticks[safe_ck].astype(jnp.int16)
     is_holding = (agents.cooking_kind > jnp.int8(ORD_NONE)) & (agents.cooking_kind < jnp.int8(NUM_ORD_KINDS))
-    is_molotov = (agents.cooking_kind == jnp.int8(ORD_INCENDIARY)) & (agents.team == jnp.int8(TEAM_INSURGENT))
+    is_molotov = (agents.cooking_kind == jnp.int8(ORD_INCENDIARY)) & agents.incendiary_impact_detonate
     can_cook = is_holding & (~agents.cooking_underhand) & (~is_molotov)
     fuse_start_ticks = jnp.int16(max(1, round(COOK_FUSE_START_SECONDS / float(dt))))
     h_ticks = agents.cooking_hold_ticks.astype(jnp.int16) if hold_ticks is None else hold_ticks.astype(jnp.int16)
@@ -777,7 +847,7 @@ def _resolve_cook_and_throw_state(
     next_hold_ticks = (agents.cooking_hold_ticks.astype(jnp.int16) + jnp.int16(1)).astype(jnp.int16)
     cur_rem_fuse = cooking_remaining_fuse_ticks(agents, et, dt)
     next_rem_fuse = cooking_remaining_fuse_ticks(agents, et, dt, hold_ticks=next_hold_ticks)
-    is_molotov = (agents.cooking_kind == jnp.int8(ORD_INCENDIARY)) & (agents.team == jnp.int8(TEAM_INSURGENT))
+    is_molotov = (agents.cooking_kind == jnp.int8(ORD_INCENDIARY)) & agents.incendiary_impact_detonate
     can_cook_in_hand = (~agents.cooking_underhand) & (~is_molotov)
     # Only drop a live grenade on death if the pin has actually been pulled (after the 1.2s equip + 0.2s pull phase).
     drop_on_death = (
@@ -800,11 +870,11 @@ def _resolve_cook_and_throw_state(
     spawn_kind_per_agent = jnp.where(was_cooking, agents.cooking_kind, action.throw_kind).astype(jnp.int8)
     default_fuse = et.fuse_ticks[jnp.clip(spawn_kind_per_agent.astype(jnp.int32), 0, fuse_max_idx)].astype(jnp.int16)
     eff_underhand = jnp.where(was_cooking, agents.cooking_underhand, req_underhand)
-    # Immediate overhand cookable throws (not Molotov/underhand) match earliest overhand release (0.4 s cooked).
+    # Immediate overhand cookable throws (not impact-detonating or underhand) match earliest release (0.4 s cooked).
     imm_default_fuse = jnp.where(
         is_cookable_ordnance_kind(spawn_kind_per_agent)
         & (~eff_underhand)
-        & (~((spawn_kind_per_agent == jnp.int8(ORD_INCENDIARY)) & (agents.team == jnp.int8(TEAM_INSURGENT)))),
+        & (~((spawn_kind_per_agent == jnp.int8(ORD_INCENDIARY)) & agents.incendiary_impact_detonate)),
         jnp.maximum(
             default_fuse
             - jnp.int16(max(0, round((OVERHAND_EARLIEST_RELEASE_SECONDS - COOK_FUSE_START_SECONDS) / float(dt)))),
@@ -970,6 +1040,9 @@ def _spawn_ordnance(
     spawn_kind = spawn_kind_per_agent[b_idx, src_agent].astype(jnp.int8)
     spawn_fuse = spawn_fuse_per_agent[b_idx, src_agent].astype(jnp.int16)
     spawn_owner = src_agent.astype(jnp.int16)
+    spawn_impact_detonate = (spawn_kind == jnp.int8(ORD_INCENDIARY)) & agents.incendiary_impact_detonate[
+        b_idx, src_agent
+    ]
     slot_force_detonate = slot_filled & detonate_in_hand[b_idx, src_agent]
 
     new_world = world._replace(
@@ -979,6 +1052,7 @@ def _spawn_ordnance(
         ordnance_kind=jnp.where(slot_filled, spawn_kind, world.ordnance_kind),
         ordnance_fuse=jnp.where(slot_filled, spawn_fuse, world.ordnance_fuse),
         ordnance_owner=jnp.where(slot_filled, spawn_owner, world.ordnance_owner),
+        ordnance_impact_detonate=jnp.where(slot_filled, spawn_impact_detonate, world.ordnance_impact_detonate),
     )
     return (
         new_world,
@@ -1999,33 +2073,25 @@ def _resolve_unarmed_direct_hits(
     return direct_dmg, direct_owner_dmg_aa
 
 
-def _is_impact_molotov(
-    agents: AgentState,
+def _is_impact_incendiary(
     world: WorldDynamicState,
     et: ExplosivesTables,
 ) -> jax.Array:
-    """Return ``bool[B, K_ord]`` True for Insurgent Molotovs when impact detonation is enabled."""
+    """Return ``bool[B, K_ord]`` True for impact-detonating incendiary projectiles (e.g. Molotov)."""
     is_incendiary = world.ordnance_kind == ORD_INCENDIARY
     if not et.incendiary_impact_detonate:
         return jnp.zeros_like(is_incendiary)
-    batch_size, num_agents = agents.alive.shape
-    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
-    owner_i32 = world.ordnance_owner.astype(jnp.int32)
-    valid_owner = (owner_i32 >= 0) & (owner_i32 < num_agents)
-    safe_owner = jnp.clip(owner_i32, 0, num_agents - 1)
-    owner_team = jnp.where(valid_owner, agents.team[b_idx, safe_owner], jnp.int8(TEAM_NONE))
-    return is_incendiary & valid_owner & (owner_team == jnp.int8(TEAM_INSURGENT))
+    return is_incendiary & world.ordnance_impact_detonate
 
 
 def _compute_fuse_and_arming(
-    agents: AgentState,
     world: WorldDynamicState,
     et: ExplosivesTables,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Compute ticked fuses, prior flight ticks, and impact-sticking masks for active ordnance."""
     is_c4 = world.ordnance_kind == ORD_C4
     is_rocket = world.ordnance_kind == ORD_ROCKET
-    is_molotov = _is_impact_molotov(agents, world, et)
+    is_molotov = _is_impact_incendiary(world, et)
     is_gl_he = world.ordnance_kind == ORD_GL_40MM
     is_gl_smoke = world.ordnance_kind == ORD_GL_40MM_SMOKE
     no_air_fuse = is_c4 | is_molotov
@@ -2058,7 +2124,7 @@ def _compute_detonation_masks(
     active = world.ordnance_active
     is_c4 = world.ordnance_kind == ORD_C4
     is_rocket = world.ordnance_kind == ORD_ROCKET
-    is_molotov = _is_impact_molotov(agents, world, et)
+    is_molotov = _is_impact_incendiary(world, et)
     is_gl_he = world.ordnance_kind == ORD_GL_40MM
     is_gl_smoke = world.ordnance_kind == ORD_GL_40MM_SMOKE
 
@@ -2237,7 +2303,7 @@ def step_explosives(  # noqa: PLR0917
     )
 
     # 2. Precompute fuse countdown, prior flight ticks, impact-sticking mask, and periodic rocket wobble.
-    fuse_ticked, prior_ticks, stick_on_impact = _compute_fuse_and_arming(agents, world_spawned, et)
+    fuse_ticked, prior_ticks, stick_on_impact = _compute_fuse_and_arming(world_spawned, et)
     wobble_period = max(1, round(ROCKET_WOBBLE_INTERVAL_SECONDS / float(config.dt)))
     rocket_wobble_mask = (
         world_spawned.ordnance_active
@@ -2334,6 +2400,7 @@ def step_explosives(  # noqa: PLR0917
     new_world = world_moved._replace(
         ordnance_active=world_moved.ordnance_active & ~deactivating,
         ordnance_fuse=jnp.where(deactivating, jnp.int16(0), fuse_ticked),
+        ordnance_impact_detonate=world_moved.ordnance_impact_detonate & ~deactivating,
         smoke_active=smoke_active,
         smoke_pos=smoke_pos,
         smoke_ttl=smoke_ttl,
@@ -2496,7 +2563,9 @@ __all__ = [
     "make_ordnance_action",
     "ordnance_action_mask",
     "sample_kit_frag_stock",
+    "squad_incendiary_impact_detonate",
     "step_explosives",
+    "theater_item_impact_detonate",
     "underbarrel_ordnance_kind",
     "view_throw_velocity",
 ]

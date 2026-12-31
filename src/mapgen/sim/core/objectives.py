@@ -26,7 +26,9 @@ from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.explosives import (
     DEFAULT_UNDERBARREL_AMMO,
+    ORD_INCENDIARY,
     sample_kit_frag_stock,
+    squad_incendiary_impact_detonate,
     squad_ordnance_kits,
 )
 from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT
@@ -362,6 +364,13 @@ def _apply_resupply(
         jnp.maximum(agents.ordnance_stock, kit_ord_stock),
         agents.ordnance_stock,
     ).astype(jnp.int16)
+    new_inc_impact = jnp.where(
+        do_resupply
+        & (agents.ordnance_stock[..., ORD_INCENDIARY] <= jnp.int16(0))
+        & (kit_ord_stock[..., ORD_INCENDIARY] > jnp.int16(0)),
+        squad_incendiary_impact_detonate(agents.team, attacking_team=rules.attacking_team),
+        agents.incendiary_impact_detonate,
+    )
     new_ub_ammo = jnp.where(
         do_resupply & (agents.weapon.underbarrel_kind > jnp.int8(0)),
         jnp.maximum(agents.weapon.underbarrel_ammo, jnp.int16(DEFAULT_UNDERBARREL_AMMO)),
@@ -396,6 +405,7 @@ def _apply_resupply(
         ),
         frag_stock=new_frag_stock,
         ordnance_stock=new_ord_stock,
+        incendiary_impact_detonate=new_inc_impact,
         life_age=life_age,
         resupply_cooldown=new_cooldown,
         resupply_count=new_count,
@@ -645,6 +655,11 @@ def _apply_capture_heal_and_respawn(
         cooking_kind=respawn_cooking_kind,
         cooking_hold_ticks=respawn_cooking_hold,
         cooking_underhand=respawn_cooking_underhand,
+        incendiary_impact_detonate=jnp.where(
+            do_respawn,
+            squad_incendiary_impact_detonate(agents.team, attacking_team=rules.attacking_team),
+            agents.incendiary_impact_detonate,
+        ),
         life_age=respawn_life_age,
         resupply_cooldown=respawn_resupply_cd,
         resupply_count=respawn_resupply_count,

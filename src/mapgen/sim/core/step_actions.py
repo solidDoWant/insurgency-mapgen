@@ -15,6 +15,7 @@ from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.explosives import (
     NUM_ORD_KINDS,
     ORD_FRAG,
+    ORD_INCENDIARY,
     ORD_NONE,
     OrdnanceAction,
     make_ordnance_action,
@@ -179,6 +180,7 @@ def _apply_firearm_pickup_and_drop(
         item_underbarrel_ammo=jnp.where(slot_got_drop, dropped_ub_ammo, pickups.item_underbarrel_ammo).astype(
             jnp.int16
         ),
+        item_impact_detonate=jnp.where(slot_got_drop, jnp.bool_(False), pickups.item_impact_detonate),
     )
     return next_agents, updated_pickups
 
@@ -288,6 +290,13 @@ def step_pickups(
         picked_kind=picked_kind,
         picked_item_mask=picked_item_mask,
         next_item_active=next_item_active,
+    )
+    next_agents = next_agents._replace(
+        incendiary_impact_detonate=jnp.where(
+            is_picked_grenade & (picked_ord_kind == jnp.int8(ORD_INCENDIARY)),
+            jnp.any(win_matrix & pickups.item_impact_detonate[:, None, :], axis=2),
+            next_agents.incendiary_impact_detonate,
+        ),
     )
 
     order_match = (
