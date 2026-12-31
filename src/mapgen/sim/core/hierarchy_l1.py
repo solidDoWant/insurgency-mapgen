@@ -287,9 +287,25 @@ def _reset_level1_sim_state(
     cache_near_spawn_prob: float = 0.0,
 ) -> tuple[SimState, jax.Array]:
     """Reset the underlying simulator state for Level-1 hierarchical environments."""
-    sim_state, full_obs = sim_reset(key, params, config, batch_size=resolved_batch, rules=active_rules)
-    obs_dirty = False
-    if randomize_stage and active_rules.num_stages > 1:
+    zones = params.objective_zones
+    eff_stages = (
+        int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
+        if zones is not None
+        else int(active_rules.num_stages)
+    )
+    run_stage_rand = randomize_stage and active_rules.num_stages > 1
+    stage_refreshes_perc = run_stage_rand and (eff_stages > 1 or cache_near_spawn_prob > 0.0)
+    obs_dirty = run_stage_rand or randomize_round_clock
+    sim_state, full_obs = sim_reset(
+        key,
+        params,
+        config,
+        batch_size=resolved_batch,
+        rules=active_rules,
+        skip_perception=stage_refreshes_perc,
+        skip_obs=obs_dirty,
+    )
+    if run_stage_rand:
         k_stage = jax.random.fold_in(key, 7)
         sim_state = randomize_episode_stage(
             k_stage,
@@ -300,11 +316,9 @@ def _reset_level1_sim_state(
             cache_near_spawn_prob=cache_near_spawn_prob,
             config=config,
         )
-        obs_dirty = True
     if randomize_round_clock:
         k_clock = jax.random.fold_in(key, 8)
         sim_state = randomize_episode_round_clock(k_clock, sim_state, active_rules, max_ticks=resolved_max_ticks)
-        obs_dirty = True
     if obs_dirty:
         full_obs = _build_obs(sim_state, config, max_ticks=resolved_max_ticks, tables=params)
     return sim_state, full_obs

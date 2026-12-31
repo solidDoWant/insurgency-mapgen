@@ -680,8 +680,10 @@ def make_l0_combat_env_from_map_spec(
             lane_delay_np=lane_delay_np,
             static_reposition_kwargs=static_reposition_kwargs,
         )
-        base_state, _ = sim_reset(k_base, tables, config, batch_size=resolved_batch, rules=rules)
-        combat_state, full_obs = _reposition_for_combat(
+        base_state, _ = sim_reset(
+            k_base, tables, config, batch_size=resolved_batch, rules=rules, skip_perception=True, skip_obs=True
+        )
+        combat_state, _ = _reposition_for_combat(
             k_combat,
             base_state,
             tables,
@@ -689,6 +691,7 @@ def make_l0_combat_env_from_map_spec(
             controlled_agent=controlled_agent,
             enemy_spawn_jitter=enemy_spawn_jitter,
             force_occluded_mask=force_occ,
+            compute_obs=False,
             **reposition_kwargs,
         )
         if enable_pickups:
@@ -931,7 +934,9 @@ def _eval_l0_combat_rollout_jit(
 ) -> _ExamBatchOut:
     """Module-level compiled batched L0 1v1 combat duel rollout (zero nested ``jax.jit``)."""
     k_reset, k_combat, k_scan = jax.random.split(key, 3)
-    base_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
+    base_state, _ = sim_reset(
+        k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_perception=True, skip_obs=True
+    )
     init_state, _ = _reposition_for_combat(
         k_combat,
         base_state,
@@ -950,6 +955,7 @@ def _eval_l0_combat_rollout_jit(
         low_ammo_prob=low_ammo_prob,
         long_range_prob=long_range_prob,
         pitch_stop_prob=pitch_stop_prob,
+        compute_obs=False,
     )
     pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim

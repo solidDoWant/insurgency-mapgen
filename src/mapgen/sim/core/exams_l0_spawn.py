@@ -59,10 +59,26 @@ _DEFAULT_LOW_AMMO_PROB: Final[float] = 0.25
 
 
 def _sample_from_tier(key: PRNGKey, candidate_mask: jax.Array) -> jax.Array:
-    """Sample one True index per lane uniformly from ``candidate_mask[B, N]``."""
-    u = jax.random.uniform(key, candidate_mask.shape, dtype=jnp.float32, minval=0.0, maxval=1.0)
-    scores = jnp.where(candidate_mask, u, jnp.float32(-jnp.inf))
-    return jnp.argmax(scores, axis=-1).astype(jnp.int32)
+    """Sample one True index uniformly from the last axis of ``candidate_mask[..., N]``."""
+    mask_b = candidate_mask.astype(jnp.bool_)
+    n = int(mask_b.shape[-1])
+    leading = mask_b.shape[:-1]
+    flat_mask = mask_b.reshape((-1, n))
+    cdf_dtype = jnp.int16 if n < 32767 else jnp.int32
+    cdf = jnp.cumsum(flat_mask.astype(cdf_dtype), axis=-1)
+    total = cdf[:, -1].astype(jnp.int32)
+    safe_total = jnp.maximum(total, jnp.int32(1))
+    u = jax.random.uniform(key, (int(flat_mask.shape[0]),), dtype=jnp.float32, minval=0.0, maxval=1.0)
+    target = (
+        jnp.minimum(
+            jnp.floor(u * safe_total.astype(jnp.float32)).astype(jnp.int32),
+            safe_total - jnp.int32(1),
+        )
+        + jnp.int32(1)
+    ).astype(cdf_dtype)
+    idx = jax.vmap(lambda row, t: jnp.searchsorted(row, t, side="left"))(cdf, target).astype(jnp.int32)
+    idx = jnp.where(total > jnp.int32(0), jnp.clip(idx, 0, n - 1), jnp.int32(0))
+    return idx.reshape(leading)
 
 
 def _clamp_xy_to_rect(xy: jax.Array, rect: jax.Array) -> jax.Array:
@@ -162,6 +178,93 @@ def _build_engagement_pair_masks(
     return pair_diff, pair_in_range, pair_vis_in_range, pair_occ_in_range, pair_vis_long
 
 
+def _compute_ctrl_tier_masks(
+    walk_dist: jax.Array,
+    area_valid: jax.Array,
+    sight_b: jax.Array | None,
+    *,
+    lo: float | jax.Array,
+    hi: float | jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute per-area ``(ctrl_t1_vis, ctrl_t1_long, ctrl_t1_occ, ctrl_t2, ctrl_t3)`` in one fused pass."""
+    area_cap = int(area_valid.shape[-1])
+    lo_f = jnp.asarray(lo, dtype=jnp.float32)
+    hi_f = jnp.asarray(hi, dtype=jnp.float32)
+    idx = jnp.arange(area_cap, dtype=jnp.int32)
+    not_diag = (idx[:, None] != idx[None, :])[None, :, :]
+    col_valid = area_valid[:, None, :]
+    pair_diff = col_valid & not_diag & jnp.isfinite(walk_dist)
+    pair_in_range = pair_diff & (walk_dist >= lo_f) & (walk_dist <= hi_f)
+    if sight_b is not None:
+        long_lo = jnp.maximum(lo_f, jnp.float32(_LONG_RANGE_MIN_DIST))
+        long_hi = jnp.minimum(hi_f, jnp.float32(_LONG_RANGE_MAX_DIST))
+        pair_vis = pair_in_range & sight_b
+        pair_occ = pair_in_range & (~sight_b)
+        pair_long = pair_vis & (long_lo <= long_hi) & (walk_dist >= long_lo) & (walk_dist <= long_hi)
+        bits = (
+            pair_diff.astype(jnp.uint8)
+            | (pair_in_range.astype(jnp.uint8) << jnp.uint8(1))
+            | (pair_vis.astype(jnp.uint8) << jnp.uint8(2))
+            | (pair_occ.astype(jnp.uint8) << jnp.uint8(3))
+            | (pair_long.astype(jnp.uint8) << jnp.uint8(4))
+        )
+    else:
+        bits = pair_diff.astype(jnp.uint8) | (pair_in_range.astype(jnp.uint8) << jnp.uint8(1))
+    row_bits = jnp.bitwise_or.reduce(bits, axis=2)
+    ctrl_t3 = area_valid & ((row_bits & jnp.uint8(1)) != jnp.uint8(0))
+    ctrl_t2 = area_valid & ((row_bits & jnp.uint8(2)) != jnp.uint8(0))
+    if sight_b is not None:
+        ctrl_t1_vis = area_valid & ((row_bits & jnp.uint8(4)) != jnp.uint8(0))
+        ctrl_t1_occ = area_valid & ((row_bits & jnp.uint8(8)) != jnp.uint8(0))
+        ctrl_t1_long = area_valid & ((row_bits & jnp.uint8(16)) != jnp.uint8(0))
+    else:
+        zeros = jnp.zeros_like(area_valid)
+        ctrl_t1_vis, ctrl_t1_long, ctrl_t1_occ = zeros, zeros, zeros
+    return ctrl_t1_vis, ctrl_t1_long, ctrl_t1_occ, ctrl_t2, ctrl_t3
+
+
+def _build_enemy_row_masks(
+    ctrl_area: jax.Array,
+    walk_dist: jax.Array,
+    area_valid: jax.Array,
+    sight_b: jax.Array | None,
+    *,
+    lo: float | jax.Array,
+    hi: float | jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Slice ``[B, N]`` row masks for ``ctrl_area`` without materializing ``[1|B, N, N]`` intermediates."""
+    batch_size = int(ctrl_area.shape[0])
+    area_cap = int(area_valid.shape[-1])
+    pair_batch = int(walk_dist.shape[0])
+    b_pair = jnp.zeros((batch_size,), dtype=jnp.int32) if pair_batch == 1 else jnp.arange(batch_size, dtype=jnp.int32)
+    walk_row = walk_dist[b_pair, ctrl_area, :]
+    area_valid_b = jnp.broadcast_to(area_valid, (batch_size, area_cap))
+    ctrl_valid = area_valid[b_pair, ctrl_area][:, None]
+    col_idx = jnp.arange(area_cap, dtype=jnp.int32)[None, :]
+    not_self = col_idx != ctrl_area[:, None]
+    lo_f = jnp.asarray(lo, dtype=jnp.float32)
+    hi_f = jnp.asarray(hi, dtype=jnp.float32)
+
+    e_t3 = ctrl_valid & area_valid_b & not_self & jnp.isfinite(walk_row)
+    e_t2 = e_t3 & (walk_row >= lo_f) & (walk_row <= hi_f)
+    if sight_b is not None:
+        sight_row = sight_b[b_pair, ctrl_area, :]
+        long_lo = jnp.maximum(lo_f, jnp.float32(_LONG_RANGE_MIN_DIST))
+        long_hi = jnp.minimum(hi_f, jnp.float32(_LONG_RANGE_MAX_DIST))
+        e_t1_vis = e_t2 & sight_row
+        e_t1_occ = e_t2 & (~sight_row)
+        e_t1_long = e_t1_vis & (long_lo <= long_hi) & (walk_row >= long_lo) & (walk_row <= long_hi)
+    else:
+        zeros = jnp.zeros((batch_size, area_cap), dtype=jnp.bool_)
+        e_t1_vis, e_t1_long, e_t1_occ = zeros, zeros, zeros
+    e_fallback = jnp.where(
+        jnp.any(e_t2, axis=1, keepdims=True),
+        e_t2,
+        jnp.where(jnp.any(e_t3, axis=1, keepdims=True), e_t3, area_valid_b),
+    )
+    return e_t1_vis, e_t1_long, e_t1_occ, e_fallback
+
+
 def _select_engagement_areas(
     key: PRNGKey,
     walk_dist: jax.Array,
@@ -178,7 +281,7 @@ def _select_engagement_areas(
     """Select ``(ctrl_area[B], enemy_area[B])`` within ``[lo, hi]``, mixing LOS, long-range LOS, and occluded spawns."""
     k_ctrl, k_enemy, k_occ, k_long = jax.random.split(key, 4)
     area_cap = int(area_valid.shape[-1])
-    pair_diff, pair_in_range, pair_vis_in_range, pair_occ_in_range, pair_vis_long = _build_engagement_pair_masks(
+    ctrl_t1_vis, ctrl_t1_long, ctrl_t1_occ, ctrl_t2, ctrl_t3 = _compute_ctrl_tier_masks(
         walk_dist,
         area_valid,
         sight_b,
@@ -197,11 +300,6 @@ def _select_engagement_areas(
     # Tier 2: anchor area with any walkable partner in [lo, hi].
     # Tier 3: anchor area with any reachable other area.
     # Tier 4: any valid area.
-    ctrl_t1_vis = jnp.any(pair_vis_in_range, axis=2)
-    ctrl_t1_long = jnp.any(pair_vis_long, axis=2)
-    ctrl_t1_occ = jnp.any(pair_occ_in_range, axis=2)
-    ctrl_t2 = jnp.any(pair_in_range, axis=2)
-    ctrl_t3 = jnp.any(pair_diff, axis=2)
     ctrl_fallback = jnp.where(
         jnp.any(ctrl_t2, axis=1, keepdims=True),
         ctrl_t2,
@@ -210,40 +308,51 @@ def _select_engagement_areas(
     ctrl_cand_vis = jnp.where(jnp.any(ctrl_t1_vis, axis=1, keepdims=True), ctrl_t1_vis, ctrl_fallback)
     ctrl_cand_long = jnp.where(jnp.any(ctrl_t1_long, axis=1, keepdims=True), ctrl_t1_long, ctrl_cand_vis)
     ctrl_cand_occ = jnp.where(jnp.any(ctrl_t1_occ, axis=1, keepdims=True), ctrl_t1_occ, ctrl_fallback)
-    ctrl_cand_b = jnp.where(
-        want_occ[:, None],
-        jnp.broadcast_to(ctrl_cand_occ, (batch_size, area_cap)),
-        jnp.where(
-            want_long[:, None],
-            jnp.broadcast_to(ctrl_cand_long, (batch_size, area_cap)),
-            jnp.broadcast_to(ctrl_cand_vis, (batch_size, area_cap)),
-        ),
-    )
-    ctrl_area = _sample_from_tier(k_ctrl, ctrl_cand_b)
 
-    pair_batch = int(pair_diff.shape[0])
-    b_pair = jnp.zeros((batch_size,), dtype=jnp.int32) if pair_batch == 1 else jnp.arange(batch_size, dtype=jnp.int32)
-    e_t1_vis = pair_vis_in_range[b_pair, ctrl_area, :]
-    e_t1_long = pair_vis_long[b_pair, ctrl_area, :]
-    e_t1_occ = pair_occ_in_range[b_pair, ctrl_area, :]
+    if int(area_valid.shape[0]) == 1:
+        # Single-map fast path: build 3 CDF rows [3, N] instead of [B, N].
+        cdf_dtype = jnp.int16 if area_cap < 32767 else jnp.int32
+        cands_3n = jnp.stack([ctrl_cand_vis[0], ctrl_cand_long[0], ctrl_cand_occ[0]], axis=0)
+        cdf_3n = jnp.cumsum(cands_3n.astype(cdf_dtype), axis=-1)
+        totals_3 = cdf_3n[:, -1].astype(jnp.int32)
+        tier_id = jnp.where(want_occ, jnp.int32(2), jnp.where(want_long, jnp.int32(1), jnp.int32(0)))
+        lane_total = totals_3[tier_id]
+        safe_total = jnp.maximum(lane_total, jnp.int32(1))
+        u_ctrl = jax.random.uniform(k_ctrl, (batch_size,), dtype=jnp.float32, minval=0.0, maxval=1.0)
+        target = (
+            jnp.minimum(
+                jnp.floor(u_ctrl * safe_total.astype(jnp.float32)).astype(jnp.int32),
+                safe_total - jnp.int32(1),
+            )
+            + jnp.int32(1)
+        ).astype(cdf_dtype)
+        ctrl_idx = jax.vmap(lambda tid, t: jnp.searchsorted(cdf_3n[tid], t, side="left"))(tier_id, target).astype(
+            jnp.int32
+        )
+        ctrl_area = jnp.where(lane_total > jnp.int32(0), jnp.clip(ctrl_idx, 0, area_cap - 1), jnp.int32(0))
+    else:
+        ctrl_cand_b = jnp.where(
+            want_occ[:, None],
+            ctrl_cand_occ,
+            jnp.where(want_long[:, None], ctrl_cand_long, ctrl_cand_vis),
+        )
+        ctrl_area = _sample_from_tier(k_ctrl, ctrl_cand_b)
+
+    e_t1_vis, e_t1_long, e_t1_occ, e_fallback = _build_enemy_row_masks(
+        ctrl_area,
+        walk_dist,
+        area_valid,
+        sight_b,
+        lo=lo,
+        hi=hi,
+    )
     e_t1_vis_or_long = jnp.where(
         want_long[:, None] & jnp.any(e_t1_long, axis=1, keepdims=True),
         e_t1_long,
         e_t1_vis,
     )
     e_t1 = jnp.where(want_occ[:, None], e_t1_occ, e_t1_vis_or_long)
-    e_t2 = pair_in_range[b_pair, ctrl_area, :]
-    e_t3 = pair_diff[b_pair, ctrl_area, :]
-    area_valid_b = jnp.broadcast_to(area_valid, (batch_size, area_cap))
-    enemy_cand = jnp.where(
-        jnp.any(e_t1, axis=1, keepdims=True),
-        e_t1,
-        jnp.where(
-            jnp.any(e_t2, axis=1, keepdims=True),
-            e_t2,
-            jnp.where(jnp.any(e_t3, axis=1, keepdims=True), e_t3, area_valid_b),
-        ),
-    )
+    enemy_cand = jnp.where(jnp.any(e_t1, axis=1, keepdims=True), e_t1, e_fallback)
     enemy_area = _sample_from_tier(k_enemy, enemy_cand)
     return ctrl_area, enemy_area
 
@@ -266,22 +375,14 @@ def _select_scattered_enemy_areas(
     """Sample an independent valid engagement area ``int32[B, A]`` for each agent slot relative to ``ctrl_area``."""
     k_occ, k_long, k_pick = jax.random.split(key, 3)
     area_cap = int(area_valid.shape[-1])
-    pair_diff, pair_in_range, pair_vis_in_range, pair_occ_in_range, pair_vis_long = _build_engagement_pair_masks(
+    e_t1_vis, e_t1_long, e_t1_occ, e_fallback = _build_enemy_row_masks(
+        ctrl_area,
         walk_dist,
         area_valid,
         sight_b,
         lo=lo,
         hi=hi,
     )
-    pair_batch = int(pair_diff.shape[0])
-    b_pair = jnp.zeros((batch_size,), dtype=jnp.int32) if pair_batch == 1 else jnp.arange(batch_size, dtype=jnp.int32)
-
-    e_t1_vis = pair_vis_in_range[b_pair, ctrl_area, :]
-    e_t1_long = pair_vis_long[b_pair, ctrl_area, :]
-    e_t1_occ = pair_occ_in_range[b_pair, ctrl_area, :]
-    e_t2 = pair_in_range[b_pair, ctrl_area, :]
-    e_t3 = pair_diff[b_pair, ctrl_area, :]
-    area_valid_b = jnp.broadcast_to(area_valid, (batch_size, area_cap))
 
     want_occ = jax.random.uniform(k_occ, (batch_size, num_agents), dtype=jnp.float32) < jnp.float32(occluded_prob)
     if force_occluded_mask is not None:
@@ -289,20 +390,33 @@ def _select_scattered_enemy_areas(
     want_long = (~want_occ) & (
         jax.random.uniform(k_long, (batch_size, num_agents), dtype=jnp.float32) < jnp.float32(long_range_prob)
     )
-    has_long = jnp.any(e_t1_long, axis=1, keepdims=True)[:, None, :]
-    e_t1_vis_or_long = jnp.where(
-        want_long[:, :, None] & has_long,
-        e_t1_long[:, None, :],
-        e_t1_vis[:, None, :],
-    )
-    e_t1_ba = jnp.where(want_occ[:, :, None], e_t1_occ[:, None, :], e_t1_vis_or_long)
-    e_fallback = jnp.where(
-        jnp.any(e_t2, axis=1, keepdims=True),
-        e_t2,
-        jnp.where(jnp.any(e_t3, axis=1, keepdims=True), e_t3, area_valid_b),
-    )
-    enemy_cand_ba = jnp.where(jnp.any(e_t1_ba, axis=-1, keepdims=True), e_t1_ba, e_fallback[:, None, :])
-    return _sample_from_tier(k_pick, enemy_cand_ba)
+    cand_vis = jnp.where(jnp.any(e_t1_vis, axis=1, keepdims=True), e_t1_vis, e_fallback)
+    cand_long = jnp.where(jnp.any(e_t1_long, axis=1, keepdims=True), e_t1_long, cand_vis)
+    cand_occ = jnp.where(jnp.any(e_t1_occ, axis=1, keepdims=True), e_t1_occ, e_fallback)
+
+    cdf_dtype = jnp.int16 if area_cap < 32767 else jnp.int32
+    cands_b3n = jnp.stack([cand_vis, cand_long, cand_occ], axis=1)
+    cdf_b3n = jnp.cumsum(cands_b3n.astype(cdf_dtype), axis=-1)
+    totals_b3 = cdf_b3n[:, :, -1].astype(jnp.int32)
+
+    tier_id = jnp.where(want_occ, jnp.int32(2), jnp.where(want_long, jnp.int32(1), jnp.int32(0)))
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    slot_total = totals_b3[b_idx, tier_id]
+    safe_total = jnp.maximum(slot_total, jnp.int32(1))
+    u_pick = jax.random.uniform(k_pick, (batch_size, num_agents), dtype=jnp.float32, minval=0.0, maxval=1.0)
+    target = (
+        jnp.minimum(
+            jnp.floor(u_pick * safe_total.astype(jnp.float32)).astype(jnp.int32),
+            safe_total - jnp.int32(1),
+        )
+        + jnp.int32(1)
+    ).astype(cdf_dtype)
+
+    def _search_lane(cdf_3n: jax.Array, tids_a: jax.Array, targets_a: jax.Array) -> jax.Array:
+        return jax.vmap(lambda tid, t: jnp.searchsorted(cdf_3n[tid], t, side="left"))(tids_a, targets_a)
+
+    picked = jax.vmap(_search_lane)(cdf_b3n, tier_id, target).astype(jnp.int32)
+    return jnp.where(slot_total > jnp.int32(0), jnp.clip(picked, 0, area_cap - 1), jnp.int32(0)).astype(jnp.int32)
 
 
 def _look_angles_toward(src_pos: jax.Array, dst_pos: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -656,7 +770,17 @@ def _refresh_combat_perception(
         last_seen_pos=jnp.zeros_like(state.perception.last_seen_pos),
         last_seen_tick=jnp.full_like(state.perception.last_seen_tick, jnp.int32(-1)),
     )
-    perc = step_perception(k_perc, agents, clean_perc, state.world, tables, config, tick=state.tick, gear=state.gear)
+    perc = step_perception(
+        k_perc,
+        agents,
+        clean_perc,
+        state.world,
+        tables,
+        config,
+        tick=state.tick,
+        ray_refresh_stride=1,
+        gear=state.gear,
+    )
     if rand_supp is not None and rand_supp_hold is not None:
         perc = perc._replace(
             suppression=jnp.where(is_ctrl, rand_supp[:, None], perc.suppression).astype(jnp.float32),
@@ -826,8 +950,8 @@ def _place_combat_enemies(
     """Return ``(enemy_pos[B, A, 3], enemy_area_ba[B, A], ctrl_look_target[B, 3])``."""
     batch_size, num_agents = is_enemy.shape
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)
-    is_dynamic_scatter = isinstance(scatter_enemies, jax.Array)
-    if is_dynamic_scatter or scatter_enemies:
+
+    def _scatter_branch() -> tuple[jax.Array, jax.Array, jax.Array]:
         enemy_areas_sc = _select_scattered_enemy_areas(
             jax.random.fold_in(key, 4),
             ctrl_area,
@@ -845,27 +969,26 @@ def _place_combat_enemies(
         enemy_centers_ba = centers[b_idx[:, None], enemy_areas_sc, :]
         enemy_rects_ba = rects[b_idx[:, None], enemy_areas_sc, :]
         enemy_xy_sc = _clamp_xy_to_rect(enemy_centers_ba[..., :2] + jitter_xy, enemy_rects_ba)
-        enemy_pos_sc = jnp.concatenate([enemy_xy_sc, enemy_centers_ba[..., 2:3]], axis=-1)
+        enemy_pos_sc = jnp.concatenate([enemy_xy_sc, enemy_centers_ba[..., 2:3]], axis=-1).astype(jnp.float32)
         first_enemy_idx = jnp.argmax(is_enemy, axis=1)
-        ctrl_look_sc = enemy_centers_ba[b_idx, first_enemy_idx, :]
-        if not is_dynamic_scatter:
-            return enemy_pos_sc, enemy_areas_sc, ctrl_look_sc
+        ctrl_look_sc = enemy_centers_ba[b_idx, first_enemy_idx, :].astype(jnp.float32)
+        return enemy_pos_sc, enemy_areas_sc.astype(jnp.int32), ctrl_look_sc
 
-    enemy_center = centers[b_idx, enemy_area, :]
-    enemy_rect = rects[b_idx, enemy_area, :]
-    enemy_xy = _clamp_xy_to_rect(enemy_center[:, None, :2] + jitter_xy, enemy_rect[:, None, :])
-    enemy_pos = jnp.concatenate(
-        [enemy_xy, jnp.broadcast_to(enemy_center[:, None, 2:3], (batch_size, num_agents, 1))], axis=-1
-    )
-    enemy_area_ba = jnp.broadcast_to(enemy_area[:, None], (batch_size, num_agents))
-    if is_dynamic_scatter:
-        use_sc = scatter_enemies.astype(jnp.bool_)
-        return (
-            jnp.where(use_sc, enemy_pos_sc, enemy_pos),
-            jnp.where(use_sc, enemy_areas_sc, enemy_area_ba),
-            jnp.where(use_sc, ctrl_look_sc, enemy_center),
-        )
-    return enemy_pos, enemy_area_ba, enemy_center
+    def _shared_branch() -> tuple[jax.Array, jax.Array, jax.Array]:
+        enemy_center = centers[b_idx, enemy_area, :].astype(jnp.float32)
+        enemy_rect = rects[b_idx, enemy_area, :]
+        enemy_xy = _clamp_xy_to_rect(enemy_center[:, None, :2] + jitter_xy, enemy_rect[:, None, :])
+        enemy_pos = jnp.concatenate(
+            [enemy_xy, jnp.broadcast_to(enemy_center[:, None, 2:3], (batch_size, num_agents, 1))], axis=-1
+        ).astype(jnp.float32)
+        enemy_area_ba = jnp.broadcast_to(enemy_area[:, None], (batch_size, num_agents)).astype(jnp.int32)
+        return enemy_pos, enemy_area_ba, enemy_center
+
+    if isinstance(scatter_enemies, jax.Array):
+        return jax.lax.cond(scatter_enemies.astype(jnp.bool_), _scatter_branch, _shared_branch)
+    if scatter_enemies:
+        return _scatter_branch()
+    return _shared_branch()
 
 
 def _promote_spare_allies_to_enemies(
@@ -955,6 +1078,7 @@ def _reposition_for_combat(
     randomize_team_sizes: bool | jax.Array = False,
     scatter_enemies: bool | jax.Array = False,
     force_occluded_mask: jax.Array | None = None,
+    compute_obs: bool = True,
 ) -> tuple[SimState, jax.Array]:
     """Reposition active duelists to walkable engagement-range areas and refresh tick-0 perception."""
     batch_size, num_agents = state.agents.alive.shape
@@ -1138,5 +1262,9 @@ def _reposition_for_combat(
         rand_supp_hold=rand_supp_hold,
     )
     new_state = state._replace(agents=agents, perception=perc)
-    obs = _build_obs(new_state, config, max_ticks=max_ticks, tables=tables)
+    obs = (
+        _build_obs(new_state, config, max_ticks=max_ticks, tables=tables)
+        if compute_obs
+        else jnp.zeros((batch_size, num_agents, 0), dtype=jnp.float32)
+    )
     return new_state, obs
