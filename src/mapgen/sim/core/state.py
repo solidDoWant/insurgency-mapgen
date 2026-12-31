@@ -579,6 +579,8 @@ class SimConfig:
     enable_glare: bool = False
     aim_obs_noise_scale: float = 0.0
     enemy_weapon_unknown_prob: float = 0.0
+    ray_refresh_stride: int = 1
+    npc_ray_refresh_stride: int = 1
 
     def __post_init__(self) -> None:
         if self.dt <= 0.0:
@@ -592,6 +594,14 @@ class SimConfig:
         if not math.isfinite(self.enemy_weapon_unknown_prob) or not (0.0 <= self.enemy_weapon_unknown_prob <= 1.0):
             raise ValueError(
                 f"SimConfig.enemy_weapon_unknown_prob must be in [0.0, 1.0], got {self.enemy_weapon_unknown_prob}"
+            )
+        if self.ray_refresh_stride < 1 or (self.ray_refresh_stride & (self.ray_refresh_stride - 1)) != 0:
+            raise ValueError(
+                f"SimConfig.ray_refresh_stride must be a positive power of 2, got {self.ray_refresh_stride}"
+            )
+        if self.npc_ray_refresh_stride < 1 or (self.npc_ray_refresh_stride & (self.npc_ray_refresh_stride - 1)) != 0:
+            raise ValueError(
+                f"SimConfig.npc_ray_refresh_stride must be a positive power of 2, got {self.npc_ray_refresh_stride}"
             )
 
 

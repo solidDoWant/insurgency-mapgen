@@ -267,6 +267,54 @@ def test_staggered_ray_refresh_jit_parity_and_no_callbacks() -> None:
     np.testing.assert_array_equal(lane1_nonzero, np.asarray([1, 5, 9, 13]))
 
 
+def test_npc_ray_refresh_stride_and_full_refresh_mask() -> None:
+    """Controlled agents refresh all rays while NPCs stagger at npc_ray_refresh_stride."""
+    grid = np.ones((32, 32), dtype=bool)
+    grid[25:, :] = False
+    sdf = jnp.asarray(bake_clearance_sdf(grid, cell_size=16.0))
+    caps = BucketCaps(agents=2, rays=16)
+    config = SimConfig(caps=caps, enable_rays=True, npc_ray_refresh_stride=4)
+    state = init_empty_state(jax.random.PRNGKey(11), 2, caps)
+    agents = state.agents._replace(
+        pos=jnp.broadcast_to(
+            jnp.asarray([[200.0, 200.0, 0.0], [240.0, 200.0, 0.0]], dtype=jnp.float32)[None],
+            (2, 2, 3),
+        ).copy(),
+        alive=jnp.ones((2, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((2, 2), dtype=jnp.bool_),
+        area_idx=jnp.zeros((2, 2), dtype=jnp.int32),
+    )
+    tables = _make_tables(num_areas=2, hull_sdf_stand=sdf)
+    key = jax.random.PRNGKey(12)
+    tick = jnp.asarray([0, 1], dtype=jnp.int32)
+    full_mask = jnp.asarray([[True, False], [False, True]], dtype=jnp.bool_)
+
+    out = jax.jit(
+        lambda k, a, p, w, fm: step_perception(
+            k, a, p, w, tables, config, tick=tick, full_refresh_mask=fm, cell_size=16.0
+        )
+    )(key, agents, state.perception, state.world, full_mask)
+
+    # Controlled agents (lane 0 agent 0, lane 1 agent 1) get all 16 rays refreshed.
+    assert np.all(np.asarray(out.ray_ring[0, 0, :, 0]) > 0.0)
+    assert np.all(np.asarray(out.ray_ring[1, 1, :, 0]) > 0.0)
+    # NPC agents (lane 0 agent 1, lane 1 agent 0) only refresh tick % 4 slots.
+    np.testing.assert_array_equal(np.nonzero(np.asarray(out.ray_ring[0, 1, :, 0]) > 0.0)[0], np.asarray([0, 4, 8, 12]))
+    np.testing.assert_array_equal(np.nonzero(np.asarray(out.ray_ring[1, 0, :, 0]) > 0.0)[0], np.asarray([1, 5, 9, 13]))
+
+    # Without full_refresh_mask, npc_ray_refresh_stride safely stays at full refresh (stride=1).
+    out_unmasked = step_perception(
+        key, agents, state.perception, state.world, tables, config, tick=tick, cell_size=16.0
+    )
+    assert np.all(np.asarray(out_unmasked.ray_ring[:, :, :, 0]) > 0.0)
+
+    # SimConfig rejects non-power-of-2 strides.
+    with pytest.raises(ValueError, match="ray_refresh_stride"):
+        SimConfig(caps=caps, ray_refresh_stride=3)
+    with pytest.raises(ValueError, match="npc_ray_refresh_stride"):
+        SimConfig(caps=caps, npc_ray_refresh_stride=0)
+
+
 def test_ray_open_requires_valid_keyword_kind_and_exports_match() -> None:
     assert CORE_RAY_KINDS == RAY_KINDS
     assert core_ray_open is ray_open

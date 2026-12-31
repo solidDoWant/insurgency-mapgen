@@ -421,6 +421,7 @@ def sim_reset(
         tables,
         config,
         tick=state.tick,
+        ray_refresh_stride=1,
         gear=state.gear,
     )
     wp_out = advance_waypoint_state(
@@ -618,6 +619,7 @@ def _finalize_stage_state(
             tables,
             config,
             tick=next_state.tick,
+            ray_refresh_stride=1,
             gear=next_state.gear,
         )
         next_state = next_state._replace(perception=perc_updated)
