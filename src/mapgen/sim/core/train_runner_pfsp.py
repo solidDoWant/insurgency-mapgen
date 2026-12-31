@@ -93,11 +93,13 @@ from mapgen.sim.core.train_runner_config import (
 )
 from mapgen.sim.env_contract import (
     ArraySpec,
+    AutoResetStep,
     EnvSpec,
     PRNGKey,
     ResetFn,
     StepFn,
     StepOut,
+    _select_by_mask,
     make_step_out,
 )
 from mapgen.sim.rl_dist import hybrid_bernoulli_mode, tanh_gaussian_mode
@@ -663,13 +665,11 @@ def _wrap_pickup_metrics[StateT](
         zeros = jnp.zeros((batch_size,), dtype=jnp.float32)
         return _PickupMetricsCarry(env_state=state, ordered=zeros, completed=zeros), obs
 
-    def tracked_step(
-        key: PRNGKey,
+    def _accumulate(
         state: _PickupMetricsCarry,
-        action: jax.Array,
-        params: SimStaticTables,
-    ) -> tuple[_PickupMetricsCarry, StepOut]:
-        next_state, out = step_fn(key, state.env_state, action, params)
+        next_env_state: StateT,
+        out: StepOut,
+    ) -> _PickupMetricsCarry:
         ordered_raw = out.info.get("pickup_ordered")
         completed_raw = out.info.get("pickup_completed")
         delta_ord = (
@@ -682,12 +682,52 @@ def _wrap_pickup_metrics[StateT](
             if completed_raw is None
             else jnp.asarray(completed_raw, dtype=jnp.float32)
         )
-        next_carry = _PickupMetricsCarry(
-            env_state=next_state,
+        return _PickupMetricsCarry(
+            env_state=next_env_state,
             ordered=state.ordered + delta_ord,
             completed=state.completed + delta_comp,
         )
-        return next_carry, out
+
+    if isinstance(step_fn, AutoResetStep):
+        inner_raw_step = step_fn.raw_step_fn
+        inner_reset_fn = step_fn.reset_fn
+        inner_select = step_fn.select_state_fn
+
+        def raw_tracked_step(
+            key: PRNGKey,
+            state: _PickupMetricsCarry,
+            action: jax.Array,
+            params: SimStaticTables,
+        ) -> tuple[_PickupMetricsCarry, StepOut]:
+            next_state, out = inner_raw_step(key, state.env_state, action, params)
+            return _accumulate(state, next_state, out), out
+
+        def select_pickup_state(
+            mask: jax.Array,
+            reset_inner: Any,
+            cur_carry: _PickupMetricsCarry,
+        ) -> _PickupMetricsCarry:
+            next_inner = (
+                _select_by_mask(mask, reset_inner, cur_carry.env_state)
+                if inner_select is None
+                else inner_select(mask, reset_inner, cur_carry.env_state)
+            )
+            return _PickupMetricsCarry(
+                env_state=next_inner,
+                ordered=cur_carry.ordered,
+                completed=cur_carry.completed,
+            )
+
+        return tracked_reset, AutoResetStep(raw_tracked_step, inner_reset_fn, select_state_fn=select_pickup_state)
+
+    def tracked_step(
+        key: PRNGKey,
+        state: _PickupMetricsCarry,
+        action: jax.Array,
+        params: SimStaticTables,
+    ) -> tuple[_PickupMetricsCarry, StepOut]:
+        next_state, out = step_fn(key, state.env_state, action, params)
+        return _accumulate(state, next_state, out), out
 
     return tracked_reset, tracked_step
 
