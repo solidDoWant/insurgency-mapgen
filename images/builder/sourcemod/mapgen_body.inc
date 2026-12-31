@@ -23,8 +23,10 @@
 // - `stance_changing`: the timer of the stance change still runs, the comparison of CINSPlayerShared::InStanceTransition.
 // - `gun_lowered`: the idle state of the weapon is not 0. The game sets it for a gun at a wall, a sprint, a crawl, a change
 //   to or from prone and a jump (CINSWeapon::GetDesiredIdleState), and refuses a shot meanwhile (CINSWeapon::CanAttack).
-// - `fire_left`: worked out, the longest of three: the next primary attack, the draw, and a stance change to or from prone.
-//   A wall and a crawl have no end that is known, so they count 0.
+// - `fire_left`: worked out, the longest of four: the next primary attack of the weapon, the next attack of the player, the
+//   draw, and a stance change to or from prone. A wall and a crawl have no end that is known, so they count 0. In a switch
+//   the old weapon is put away first: the new one is already the held one, its own times are old, and only the player's next
+//   attack says that the hands are busy. The draw of the new weapon starts after that, so the value then rises once.
 // - `reload_time`: worked out, the seconds since a step first saw the reload. The game keeps no start of it.
 // - `crawl_blocks_reload`: the two tests of CINSWeapon::CanReload for a crawl, by calls of the game's own functions.
 // - `in_zone`: the capture zone that the game says the player touches is the one of the active point. The game writes it to
@@ -418,7 +420,9 @@ void BodyAddHands(JSONObject body, int client, bool prone)
     {
         float ready = GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack");
         float drawn = GetEntDataFloat(weapon, g_bodyDrawTimer + BODY_TIMER_END);
+        float attack = GetEntPropFloat(client, Prop_Send, "m_flNextAttack");
         float changed = prone ? GetEntDataFloat(client, g_bodyStanceTimer + BODY_TIMER_END) : 0.0;
+        ready = attack > ready ? attack : ready;
         ready = drawn > ready ? drawn : ready;
         ready = changed > ready ? changed : ready;
         body.SetFloat("fire_left", ready > now ? ready - now : 0.0);

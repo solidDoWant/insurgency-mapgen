@@ -457,8 +457,10 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
   - `gun_lowered`: the game holds the gun down and refuses a shot (`m_iIdleState` is not 0). It does so at a wall, in a
     sprint, a crawl or a jump, and in a change to or from prone.
   - `fire_left`: the seconds until the gun can fire. The plugin works it out. It is the longest of the next attack time of
-    the gun, the draw, and a stance change to or from prone. A wall and a crawl have no known end, so the value can be 0
-    with a lowered gun. The next attack time also covers the pause between two shots and a running reload.
+    the gun, the next attack time of the player, the draw, and a stance change to or from prone. A wall and a crawl have
+    no known end, so the value can be 0 with a lowered gun. The next attack time also covers the pause between two shots
+    and a running reload. A switch has two parts. First the old weapon is put away, and the value counts that part only.
+    Then the new one is drawn, and the value rises once.
   - `reload_time`: the seconds since the reload of the held gun began, 0 without a reload. The game keeps no start time, so
     the plugin counts from the first request with the reload. The value can be about one step too small.
   - `crawl_blocks_reload`: the puppet crawls for longer than `sv_crawl_grace_timer`, and its gun cannot reload in a crawl.
