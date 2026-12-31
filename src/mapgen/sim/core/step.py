@@ -118,6 +118,7 @@ from mapgen.sim.core.step_obs import (
     _weapon_posture_obs_features,  # noqa: F401
     agent_enemy_weapon_props,
     build_obs,
+    build_obs_single,
     build_visible_enemy_set_obs,
     default_core_obs_min_std,
     enemy_launcher_props_for_tables,
@@ -496,6 +497,8 @@ def sim_step(
     max_ticks: int | jax.Array | None = None,
     extensions: tuple[PluginExtensionSpec, ...] = (),
     full_refresh_mask: jax.Array | None = None,
+    obs_agent_idx: int | None = None,
+    obs_l0_only: bool = False,
 ) -> tuple[SimState, StepOut]:
     """Advance all parallel lanes by one fused tick and return ``(next_state, StepOut)``.
 
@@ -503,7 +506,9 @@ def sim_step(
     without ``while_loop``, ``lax.cond``, 64-bit arithmetic, or host callbacks. Lanes
     whose ``objectives.outcome`` was already non-zero before the step remain frozen.
     When ``extensions`` is empty, an exact zero-overhead fast path runs with no extra
-    extension buffers, RNG splits, or operations.
+    extension buffers, RNG splits, or operations. When ``obs_agent_idx`` is set,
+    builds observations only for that observer (``float32[B, obs_dim]`` or ``l0_obs_dim``
+    when ``obs_l0_only=True``).
     """
     active_rules, resolved_max = _resolve_rules_and_max_ticks(rules, max_ticks)
     batch_size = int(state.tick.shape[0])
@@ -703,7 +708,19 @@ def sim_step(
 
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING
     truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
-    obs = _build_obs(next_state, config, max_ticks=resolved_max, tables=tables, fired=active_fired)
+    obs = (
+        build_obs_single(
+            next_state,
+            config,
+            agent_idx=obs_agent_idx,
+            max_ticks=resolved_max,
+            tables=tables,
+            fired=active_fired,
+            l0_only=obs_l0_only,
+        )
+        if obs_agent_idx is not None
+        else _build_obs(next_state, config, max_ticks=resolved_max, tables=tables, fired=active_fired)
+    )
     died_any = active_lane[:, None] & state.agents.active_mask & state.agents.alive & (~agents_post_combat.alive)
     all_deaths = jnp.maximum(
         jnp.where(active_lane[:, None], combat_out.deaths, jnp.int32(0)),
@@ -834,6 +851,7 @@ __all__ = [
     "advance_waypoint_state",
     "agent_enemy_weapon_props",
     "build_obs",
+    "build_obs_single",
     "build_visible_enemy_set_obs",
     "default_core_obs_min_std",
     "enemy_launcher_props_for_tables",

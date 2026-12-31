@@ -111,7 +111,15 @@ from mapgen.sim.core.state import (
     SimState,
     SimStaticTables,
 )
-from mapgen.sim.core.step import _build_obs, _resolve_batch_size, l0_obs_dim, sim_reset, sim_step, slice_l0_obs
+from mapgen.sim.core.step import (
+    _build_obs,
+    _resolve_batch_size,
+    build_obs_single,
+    l0_obs_dim,
+    sim_reset,
+    sim_step,
+    slice_l0_obs,
+)
 from mapgen.sim.env_contract import (
     ArraySpec,
     EnvSpec,
@@ -720,8 +728,14 @@ def make_l0_combat_env_from_map_spec(
             config.caps,
             controlled_agent=controlled_agent,
         )
-        full_obs = _build_obs(combat_state, config, max_ticks=reposition_kwargs["max_ticks"], tables=tables)
-        base_obs = slice_l0_obs(full_obs, config.caps)
+        base_obs = build_obs_single(
+            combat_state,
+            config,
+            agent_idx=controlled_agent,
+            max_ticks=reposition_kwargs["max_ticks"],
+            tables=tables,
+            l0_only=True,
+        )
         ctrl_obs = extract_commander_obs(
             base_obs,
             combat_state,
@@ -786,10 +800,11 @@ def make_l0_combat_env_from_map_spec(
             config,
             rules=rules,
             max_ticks=eff_max_ticks,
+            obs_agent_idx=controlled_agent,
+            obs_l0_only=True,
         )
-        base_obs = slice_l0_obs(out.obs, config.caps)
         ctrl_obs = extract_commander_obs(
-            base_obs,
+            out.obs,
             next_state,
             controlled_agent=controlled_agent,
             controlled_mask=None,

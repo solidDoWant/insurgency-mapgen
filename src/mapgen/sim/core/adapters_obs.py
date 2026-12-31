@@ -476,7 +476,8 @@ def extract_commander_obs(
             round_time_ticks=round_time_ticks,
             counterattack_duration_ticks=counterattack_duration_ticks,
         )
-    parts = [full_obs[:, controlled_agent, :]]
+    base_agent_obs = full_obs if full_obs.ndim == 2 else full_obs[:, controlled_agent, :]
+    parts = [base_agent_obs]
     if controlled_mask is not None:
         parts.append(_build_teammate_obs(state, controlled_agent, controlled_mask))
     if include_pickup_obs:
