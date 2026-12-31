@@ -500,6 +500,14 @@ def save_core_checkpoint(
         }
         if extra_meta is not None:
             meta["extra_meta"] = _json_safe(extra_meta)
+        required_features: list[str] = []
+        if mup_base_width_from_meta(meta) is not None:
+            required_features.append("mup_base_width")
+        if encoder_rmsnorm_silu_from_meta(meta):
+            required_features.append("use_encoder_rmsnorm_silu")
+        if enemy_qk_norm_gate_from_meta(meta):
+            required_features.append("use_enemy_qk_norm_gate")
+        meta["required_features"] = required_features
 
         with (tmp_dir / WEIGHTS_NAME).open("wb") as wf:
             np.savez(wf, **cast(Any, arrays))
@@ -563,6 +571,14 @@ def load_core_checkpoint(
         trees = meta["trees"]
         params = cast(ActorCriticParams, _deserialize_tree(trees["params"], archive))
         _validate_policy_params_metadata(params, meta, ckpt_dir)
+        tmpl_ls = template_train_state.params.pi_log_std
+        if (params.pi_log_std is None) != (tmpl_ls is None) or (
+            params.pi_log_std is not None and tmpl_ls is not None and params.pi_log_std.shape != tmpl_ls.shape
+        ):
+            raise ValueError(
+                f"Checkpoint pi_log_std shape {None if params.pi_log_std is None else tuple(params.pi_log_std.shape)} "
+                f"does not match template {None if tmpl_ls is None else tuple(tmpl_ls.shape)}: {ckpt_dir}"
+            )
         tmpl_attn = template_train_state.params.enemy_attn
         if (params.enemy_attn is None) != (tmpl_attn is None):
             raise ValueError(
@@ -577,14 +593,6 @@ def load_core_checkpoint(
             raise ValueError(
                 f"Checkpoint enemy_attn gate_w presence ({params.enemy_attn.gate_w is not None}) "
                 f"does not match template ({tmpl_attn.gate_w is not None}): {ckpt_dir}"
-            )
-        tmpl_ls = template_train_state.params.pi_log_std
-        if (params.pi_log_std is None) != (tmpl_ls is None) or (
-            params.pi_log_std is not None and tmpl_ls is not None and params.pi_log_std.shape != tmpl_ls.shape
-        ):
-            raise ValueError(
-                f"Checkpoint pi_log_std shape {None if params.pi_log_std is None else tuple(params.pi_log_std.shape)} "
-                f"does not match template {None if tmpl_ls is None else tuple(tmpl_ls.shape)}: {ckpt_dir}"
             )
         obs_stats = cast(RunningStats, _deserialize_tree(trees["obs_norm"], archive))
         popart_state = cast(PopArtState, _deserialize_tree(trees["popart_state"], archive))

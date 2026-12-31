@@ -471,6 +471,7 @@ def test_mup_width_scaling_logit_std_lr_tree_and_checkpoint(tmp_path: Path) -> N
     )
     loaded_pol = load_core_policy(ckpt_dir)
     assert mup_base_width_from_meta(loaded_pol.meta) == 64
+    assert loaded_pol.meta["required_features"] == ["mup_base_width", "use_enemy_qk_norm_gate"]
     obs2 = jax.random.normal(jax.random.key(45), (2, 24), dtype=jnp.float32)
     h0 = init_gru_carry(2, 128, jnp.float32)
     done0 = jnp.zeros((2,), dtype=jnp.bool_)
