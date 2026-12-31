@@ -127,6 +127,7 @@ from mapgen.sim._hullfield_build import (
     with_thin_walls,  # noqa: F401
 )
 from mapgen.sim._hullfield_gpu import (
+    fill_fields_batch_gpu_device,
     fill_layers_batch_gpu,
     gpu_hullfield_available,
 )
@@ -256,6 +257,22 @@ def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
         for start in range(0, len(parts), n_workers):
             out.extend(pool.map(_field_from_hits_one, parts[start : start + n_workers]))
     return out
+
+
+def device_grids_from_hits(
+    parts: Sequence[FieldHits],
+) -> list[tuple[Any, Any, npt.NDArray[np.float32]]]:
+    """Build `(floors, free, origin)` tuples for `parts`, keeping `(floors, free)` device-resident on GPU.
+
+    On GPU with Pallas-Triton available (and when no floor material codes are requested), runs layer scan,
+    solid-from-top marking, and thin-wall stamping directly on device so callers such as `hullroutes._walk_jobs`
+    never copy `(floors, free)` back and forth between host and device. Falls back to `fields_from_hits` on CPU.
+    """
+    if not parts:
+        return []
+    if gpu_hullfield_available() and all(p.material is None for p in parts) and any(len(p.rays) for p in parts):
+        return list(fill_fields_batch_gpu_device(parts))
+    return [(f.floors, f.free, f.origin) for f in fields_from_hits(parts)]
 
 
 def pack_fields(

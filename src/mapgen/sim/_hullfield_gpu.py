@@ -25,17 +25,21 @@ from jax.experimental import pallas as pl
 
 from mapgen.sim._hullfield_build import (
     _EDGE,
+    _EDGE_GAP,
     _HEIGHT_DIGITS,
     _SAME,
     _TIE,
     LAYERS,
     OPEN,
     STANCE_HEIGHTS,
+    STEP_HEIGHT,
     FieldHits,
+    ThinWalls,
     _area_distance,
     _fill_layers,
     _hit_order,
     _Hits,
+    _stand_thin_walls,
     _store_kept,
 )
 from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK, _pallas_triton_available
@@ -61,6 +65,9 @@ _RASTER_LADDER: Final[tuple[tuple[int, int], ...]] = (
     (524288, 4194304),
 )
 _MIN_DEPTHS_PAD: Final[int] = 4096
+# Power-of-four ladder for GPU `_stand_thin_walls_gpu` wall count (and touched cell count).
+_THIN_WALL_LADDER: Final[tuple[int, ...]] = (1024, 4096, 16384, 65536, 262144)
+_MIN_FLAT_CELLS_PAD: Final[int] = 4096
 # Minimum workload sizes before dispatching to GPU (smaller batches stay faster on CPU).
 _GPU_SCAN_MIN_HITS: Final[int] = 4096
 _GPU_RASTER_MIN_PAIRS: Final[int] = 4096
@@ -513,6 +520,530 @@ def fill_layers_batch_gpu(
     if chunk:
         _run_gpu_chunk(chunk, out_floors, out_free, interpret=interpret)
     return list(zip(out_floors, out_free, strict=True))
+
+
+@functools.partial(jax.jit, static_argnames=("total_cells_pad",))
+def _scatter_layers_flat_gpu(
+    ray_ids: jax.Array,
+    found: jax.Array,
+    kept_z: jax.Array,
+    kept_room: jax.Array,
+    *,
+    total_cells_pad: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Scatter scanned `(kept_z, kept_room)` directly into flat `(total_cells_pad, LAYERS)` GPU buffers."""
+    floors = jnp.full((total_cells_pad, LAYERS), jnp.float32(-jnp.inf), dtype=jnp.float32)
+    free = jnp.zeros((total_cells_pad, LAYERS), dtype=jnp.float32)
+    kept = jnp.minimum(found, jnp.int32(LAYERS))
+    valid_ray = ray_ids >= jnp.int32(0)
+    num_rays = ray_ids.shape[0]
+    row_idx = jnp.arange(num_rays, dtype=jnp.int32)
+    oob = jnp.int32(total_cells_pad)
+    for slot in range(LAYERS):
+        has = valid_ray & (kept > jnp.int32(slot))
+        src = jnp.maximum(kept - jnp.int32(1 + slot), jnp.int32(0))
+        dst = jnp.where(has, ray_ids, oob)
+        floors = floors.at[dst, slot].set(kept_z[row_idx, src], mode="drop")
+        free = free.at[dst, slot].set(kept_room[row_idx, src], mode="drop")
+    return floors, free
+
+
+@jax.jit
+def _apply_full_flat_gpu(floors_flat: jax.Array, full_rays: jax.Array) -> jax.Array:
+    """Mark cells whose vertical line starts inside a solid and meets no floor as solid (`inf` in slot 0)."""
+    safe_r = jnp.maximum(full_rays, jnp.int32(0))
+    valid = full_rays >= jnp.int32(0)
+    closed = valid & (~jnp.any(jnp.isfinite(floors_flat[safe_r]), axis=1))
+    dst = jnp.where(closed, safe_r, jnp.int32(floors_flat.shape[0]))
+    return floors_flat.at[dst, 0].set(jnp.float32(jnp.inf), mode="drop")
+
+
+def _sort4_network_triton(
+    floors: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    rooms: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+) -> tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array], tuple[jax.Array, jax.Array, jax.Array, jax.Array]]:
+    """Stable 4-element sorting network in registers (empty `-inf` slots sort last, ascending otherwise)."""
+    f0, f1, f2, f3 = floors
+    r0, r1, r2, r3 = rooms
+    empty_thresh = jnp.float32(-1e30)
+    pos_inf = jnp.float32(jnp.inf)
+
+    def _cswap(
+        fa: jax.Array, ra: jax.Array, fb: jax.Array, rb: jax.Array
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        ka = jnp.where(fa < empty_thresh, pos_inf, fa)
+        kb = jnp.where(fb < empty_thresh, pos_inf, fb)
+        swap = ka > kb
+        return (
+            jnp.where(swap, fb, fa),
+            jnp.where(swap, rb, ra),
+            jnp.where(swap, fa, fb),
+            jnp.where(swap, ra, rb),
+        )
+
+    f0, r0, f1, r1 = _cswap(f0, r0, f1, r1)
+    f2, r2, f3, r3 = _cswap(f2, r2, f3, r3)
+    f0, r0, f2, r2 = _cswap(f0, r0, f2, r2)
+    f1, r1, f3, r3 = _cswap(f1, r1, f3, r3)
+    f1, r1, f2, r2 = _cswap(f1, r1, f2, r2)
+    return (f0, f1, f2, f3), (r0, r1, r2, r3)
+
+
+def _thin_wall_span_step(
+    st: tuple[jax.Array, ...],
+    end: jax.Array,
+    span_refs: tuple[Any, Any, Any],
+    load_fn: Any,
+    heights: tuple[float, float, float],
+) -> tuple[jax.Array, ...]:
+    """Advance one thin-wall span iteration across all lanes in Pallas-Triton."""
+    span_layer_ref, span_low_ref, span_high_ref = span_refs
+    step_h, stand_h, prone_h = (jnp.float32(h) for h in heights)
+    zero_i, one_i, zero_f = jnp.int32(0), jnp.int32(1), jnp.float32(0.0)
+    (
+        k,
+        cf0,
+        cf1,
+        cf2,
+        cf3,
+        cr0,
+        cr1,
+        cr2,
+        cr3,
+        n_tops,
+        tz0,
+        tz1,
+        tz2,
+        tz3,
+        tr0,
+        tr1,
+        tr2,
+        tr3,
+    ) = st
+    active = k < end
+    safe_k = jnp.where(active, k, zero_i)
+    lay = load_fn(span_layer_ref.at[safe_k], mask=active, other=zero_i)
+    lo = load_fn(span_low_ref.at[safe_k], mask=active, other=zero_f)
+    hi = load_fn(span_high_ref.at[safe_k], mask=active, other=zero_f)
+
+    m0, m1, m2, m3 = lay == zero_i, lay == one_i, lay == jnp.int32(2), lay == jnp.int32(3)
+    base = jnp.where(m0, cf0, jnp.where(m1, cf1, jnp.where(m2, cf2, cf3)))
+    room = jnp.where(m0, cr0, jnp.where(m1, cr1, jnp.where(m2, cr2, cr3)))
+    roof = base + room
+
+    skip = (~active) | (hi <= base + step_h) | (lo >= jnp.minimum(roof, base + stand_h))
+    hanging = (~skip) & (lo > base + step_h)
+    standing = (~skip) & (~hanging) & (hi < roof)
+    full_blk = (~skip) & (~hanging) & (~standing)
+
+    nf = jnp.where(standing, hi, base)
+    nr = jnp.where(hanging, lo - base, jnp.where(standing, roof - hi, jnp.where(full_blk, zero_f, room)))
+
+    cf0, cr0 = jnp.where(m0, nf, cf0), jnp.where(m0, nr, cr0)
+    cf1, cr1 = jnp.where(m1, nf, cf1), jnp.where(m1, nr, cr1)
+    cf2, cr2 = jnp.where(m2, nf, cf2), jnp.where(m2, nr, cr2)
+    cf3, cr3 = jnp.where(m3, nf, cf3), jnp.where(m3, nr, cr3)
+
+    add_top = hanging & ((roof - hi) >= prone_h)
+    top_r = roof - hi
+    tz0, tr0 = (
+        jnp.where(add_top & (n_tops == zero_i), hi, tz0),
+        jnp.where(add_top & (n_tops == zero_i), top_r, tr0),
+    )
+    tz1, tr1 = (
+        jnp.where(add_top & (n_tops == one_i), hi, tz1),
+        jnp.where(add_top & (n_tops == one_i), top_r, tr1),
+    )
+    t2, t3 = add_top & (n_tops == jnp.int32(2)), add_top & (n_tops == jnp.int32(3))
+    tz2, tr2 = jnp.where(t2, hi, tz2), jnp.where(t2, top_r, tr2)
+    tz3, tr3 = jnp.where(t3, hi, tz3), jnp.where(t3, top_r, tr3)
+    return (
+        jnp.where(active, k + one_i, k),
+        cf0,
+        cf1,
+        cf2,
+        cf3,
+        cr0,
+        cr1,
+        cr2,
+        cr3,
+        jnp.where(add_top, n_tops + one_i, n_tops),
+        tz0,
+        tz1,
+        tz2,
+        tz3,
+        tr0,
+        tr1,
+        tr2,
+        tr3,
+    )
+
+
+def _make_stand_thin_walls_pallas_kernel(num_cells: int) -> Any:
+    """Create the Pallas-Triton per-cell thin-wall stamping kernel matching `_stand_thin_walls`."""
+    triton_mod = importlib.import_module("jax.experimental.pallas.triton")
+    load_fn = triton_mod.load
+    store_fn = triton_mod.store
+    heights = (float(STEP_HEIGHT), float(STANCE_HEIGHTS[0]), float(STANCE_HEIGHTS[-1]))
+
+    def kernel(  # noqa: PLR0917
+        cell_starts_ref: Any,
+        cell_ends_ref: Any,
+        span_layer_ref: Any,
+        span_low_ref: Any,
+        span_high_ref: Any,
+        init_f_ref: Any,
+        init_r_ref: Any,
+        out_f_ref: Any,
+        out_r_ref: Any,
+    ) -> None:
+        pid = pl.program_id(0)
+        c_idx = pid * jnp.int32(PALLAS_SCAN_BLOCK) + jnp.arange(0, PALLAS_SCAN_BLOCK, dtype=jnp.int32)
+        in_bounds = c_idx < jnp.int32(num_cells)
+        safe_c = jnp.minimum(c_idx, jnp.int32(num_cells - 1))
+
+        zero_i, zero_f, empty_thresh = jnp.int32(0), jnp.float32(0.0), jnp.float32(-1e30)
+        start = load_fn(cell_starts_ref.at[safe_c], mask=in_bounds, other=zero_i)
+        end = load_fn(cell_ends_ref.at[safe_c], mask=in_bounds, other=zero_i)
+        f_init = [load_fn(init_f_ref.at[safe_c, s], mask=in_bounds, other=zero_f) for s in range(LAYERS)]
+        r_init = [load_fn(init_r_ref.at[safe_c, s], mask=in_bounds, other=zero_f) for s in range(LAYERS)]
+
+        zeros_i = jnp.zeros((PALLAS_SCAN_BLOCK,), dtype=jnp.int32)
+        zeros_f = jnp.zeros((PALLAS_SCAN_BLOCK,), dtype=jnp.float32)
+        span_refs = (span_layer_ref, span_low_ref, span_high_ref)
+        init_st = (start, *f_init, *r_init, zeros_i, *([zeros_f] * 8))
+        final = jax.lax.while_loop(
+            lambda st: _any_lane_triton(st[0] < end),
+            lambda st: _thin_wall_span_step(st, end, span_refs, load_fn, heights),
+            init_st,
+        )
+        _, f0, f1, f2, f3, r0, r1, r2, r3, n_tops, tz0, tz1, tz2, tz3, tr0, tr1, tr2, tr3 = final
+
+        for t_idx, (tz, tr) in enumerate(((tz0, tr0), (tz1, tr1), (tz2, tr2), (tz3, tr3))):
+            want = n_tops > jnp.int32(t_idx)
+            e0 = f0 < empty_thresh
+            e1 = (~e0) & (f1 < empty_thresh)
+            e2 = (~e0) & (~e1) & (f2 < empty_thresh)
+            e3 = (~e0) & (~e1) & (~e2) & (f3 < empty_thresh)
+            f0, r0 = jnp.where(want & e0, tz, f0), jnp.where(want & e0, tr, r0)
+            f1, r1 = jnp.where(want & e1, tz, f1), jnp.where(want & e1, tr, r1)
+            f2, r2 = jnp.where(want & e2, tz, f2), jnp.where(want & e2, tr, r2)
+            f3, r3 = jnp.where(want & e3, tz, f3), jnp.where(want & e3, tr, r3)
+
+        fs, rs = _sort4_network_triton((f0, f1, f2, f3), (r0, r1, r2, r3))
+        for slot, (fv, rv) in enumerate(zip(fs, rs, strict=True)):
+            store_fn(out_f_ref.at[safe_c, slot], fv, mask=in_bounds)
+            store_fn(out_r_ref.at[safe_c, slot], rv, mask=in_bounds)
+
+    return kernel
+
+
+@functools.partial(jax.jit, static_argnames=("c_cap", "interpret"))
+def _stand_thin_walls_flat_gpu(  # noqa: PLR0917
+    floors_flat: jax.Array,
+    free_flat: jax.Array,
+    w_ray: jax.Array,
+    w_other: jax.Array,
+    w_low: jax.Array,
+    w_high: jax.Array,
+    *,
+    c_cap: int,
+    interpret: bool = False,
+) -> tuple[jax.Array, jax.Array]:
+    """Apply thin walls to flat `(N, LAYERS)` GPU buffers with zero host round-trips."""
+    valid_w = w_ray >= jnp.int32(0)
+    safe_r = jnp.maximum(w_ray, jnp.int32(0))
+    safe_o = jnp.maximum(w_other, jnp.int32(0))
+    floor = floors_flat[safe_r]
+    other_floor = floors_flat[safe_o]
+    other_room = free_flat[safe_o]
+    takes = (other_floor[:, None, :] <= floor[:, :, None] + jnp.float32(STEP_HEIGHT)) & (
+        other_floor[:, None, :] + other_room[:, None, :] >= floor[:, :, None] + jnp.float32(STANCE_HEIGHTS[-1])
+    )
+    open_side = (w_other < jnp.int32(0))[:, None] | jnp.any(takes, axis=2)
+    active = valid_w[:, None] & jnp.isfinite(floor) & open_side & (w_high[:, None] > floor)
+
+    layer_ids = jnp.arange(LAYERS, dtype=jnp.int32)[None, :]
+    slot = jnp.where(active, safe_r[:, None] * jnp.int32(LAYERS) + layer_ids, jnp.int32(_SENTINEL_RAY)).reshape(-1)
+    lo_f = jnp.where(active, w_low[:, None], jnp.float32(0.0)).reshape(-1)
+    hi_f = jnp.where(active, w_high[:, None] + jnp.float32(_EDGE_GAP), jnp.float32(0.0)).reshape(-1)
+
+    s_slot, s_lo, s_hi = jax.lax.sort((slot, lo_f, hi_f), num_keys=2)
+    is_valid = s_slot < jnp.int32(_SENTINEL_RAY)
+    same_slot = jnp.concatenate([jnp.zeros((1,), dtype=jnp.bool_), s_slot[1:] == s_slot[:-1]])
+    seg_id = jnp.cumsum((~same_slot).astype(jnp.int32)) - jnp.int32(1)
+
+    def seg_max(a: tuple[jax.Array, jax.Array], b: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        return b[0], jnp.where(a[0] == b[0], jnp.maximum(a[1], b[1]), b[1])
+
+    _, cum_hi = jax.lax.associative_scan(seg_max, (seg_id, s_hi))
+    prev_hi = jnp.concatenate([jnp.full((1,), jnp.float32(-jnp.inf), dtype=jnp.float32), cum_hi[:-1]])
+    is_fresh = is_valid & ((~same_slot) | (s_lo > prev_hi))
+    span_id = jnp.cumsum(is_fresh.astype(jnp.int32)) - jnp.int32(1)
+    _, rev_hi = jax.lax.associative_scan(seg_max, (span_id[::-1], s_hi[::-1]))
+    merged_hi = rev_hi[::-1] - jnp.float32(_EDGE_GAP)
+
+    c_id = jnp.where(is_fresh, s_slot // jnp.int32(LAYERS), jnp.int32(_SENTINEL_RAY))
+    c_layer = jnp.where(is_fresh, s_slot % jnp.int32(LAYERS), jnp.int32(0))
+    neg_lo = jnp.where(is_fresh, -s_lo, jnp.float32(0.0))
+    s_cid, _s_neg, s_layer, s_mlo, s_mhi = jax.lax.sort((c_id, neg_lo, c_layer, s_lo, merged_hi), num_keys=3)
+
+    s_len = int(s_cid.shape[0])
+    m_valid = s_cid < jnp.int32(_SENTINEL_RAY)
+    diff_prev = jnp.concatenate([jnp.ones((1,), dtype=jnp.bool_), s_cid[1:] != s_cid[:-1]])
+    diff_next = jnp.concatenate([s_cid[1:] != s_cid[:-1], jnp.ones((1,), dtype=jnp.bool_)])
+    cell_starts = jnp.nonzero(m_valid & diff_prev, size=c_cap, fill_value=s_len)[0].astype(jnp.int32)
+    cell_ends = (jnp.nonzero(m_valid & diff_next, size=c_cap, fill_value=s_len - 1)[0] + jnp.int32(1)).astype(jnp.int32)
+    cell_ids = jnp.where(
+        cell_starts < jnp.int32(s_len),
+        s_cid[jnp.minimum(cell_starts, jnp.int32(s_len - 1))],
+        jnp.int32(-1),
+    )
+
+    safe_cells = jnp.maximum(cell_ids, jnp.int32(0))
+    init_f = floors_flat[safe_cells]
+    init_r = free_flat[safe_cells]
+    num_blocks = (c_cap + PALLAS_SCAN_BLOCK - 1) // PALLAS_SCAN_BLOCK
+    compiler_params = (
+        None
+        if interpret or not _pallas_triton_available()
+        else importlib.import_module("jax.experimental.pallas.triton").CompilerParams(num_warps=4)
+    )
+    out_f, out_r = pl.pallas_call(
+        _make_stand_thin_walls_pallas_kernel(c_cap),
+        out_shape=(
+            jax.ShapeDtypeStruct((c_cap, LAYERS), jnp.float32),
+            jax.ShapeDtypeStruct((c_cap, LAYERS), jnp.float32),
+        ),
+        grid=(num_blocks,),
+        interpret=interpret,
+        compiler_params=compiler_params,
+        name="hullfield_stand_thin_walls_pallas",
+    )(cell_starts, cell_ends, s_layer, s_mlo, s_mhi, init_f, init_r)
+
+    dst = jnp.where(cell_ids >= jnp.int32(0), cell_ids, jnp.int32(floors_flat.shape[0]))
+    floors_out = floors_flat.at[dst].set(out_f, mode="drop")
+    free_out = free_flat.at[dst].set(out_r, mode="drop")
+    return floors_out, free_out
+
+
+def _select_thin_cap(n_walls: int, *, interpret: bool) -> int:
+    if interpret and n_walls <= 256:
+        return 256
+    for cap in _THIN_WALL_LADDER:
+        if n_walls <= cap:
+            return cap
+    return _next_pow4(n_walls, _THIN_WALL_LADDER[-1])
+
+
+def stand_thin_walls_gpu(
+    floors_d: jax.Array,
+    free_d: jax.Array,
+    walls: ThinWalls,
+    *,
+    interpret: bool = False,
+) -> tuple[jax.Array, jax.Array]:
+    """GPU-resident equivalent of `_stand_thin_walls` operating directly on device `(floors, free)`."""
+    n_walls = len(walls.rays)
+    if n_walls == 0:
+        return floors_d, free_d
+    shape = floors_d.shape
+    w_cap = _select_thin_cap(n_walls, interpret=interpret)
+    w_ray = _pad_1d(walls.rays.astype(np.int32), w_cap, -1)
+    w_other = _pad_1d(walls.other.astype(np.int32), w_cap, -1)
+    w_low = _pad_1d(walls.low.astype(np.float32), w_cap, 0.0)
+    w_high = _pad_1d(walls.high.astype(np.float32), w_cap, 0.0)
+    with JAX_DEVICE_LOCK:
+        dev_w = jax.device_put((w_ray, w_other, w_low, w_high))
+        fl_out, fr_out = _stand_thin_walls_flat_gpu(
+            floors_d.reshape(-1, LAYERS),
+            free_d.reshape(-1, LAYERS),
+            *dev_w,
+            c_cap=w_cap,
+            interpret=interpret,
+        )
+    return fl_out.reshape(shape), fr_out.reshape(shape)
+
+
+def _cpu_finish_to_device(p: FieldHits) -> tuple[jax.Array, jax.Array, npt.NDArray[np.float32]]:
+    """Fallback for one part: compute `(floors, free)` on CPU and upload once to device."""
+    floors = np.full((p.nx, p.ny, LAYERS), -np.inf, np.float32)
+    free = np.zeros((p.nx, p.ny, LAYERS), np.float32)
+    _fill_layers_cpu_fallback(p, floors, free)
+    if p.full is not None and len(p.full):
+        i, j = np.divmod(p.full, p.ny)
+        closed = ~np.isfinite(floors[i, j]).any(axis=1)
+        floors[i[closed], j[closed], 0] = np.inf
+    if p.thin is not None:
+        _stand_thin_walls(floors, free, p.thin, None)
+    with JAX_DEVICE_LOCK:
+        fl_d, fr_d = jax.device_put((floors, free))
+    return fl_d, fr_d, p.origin
+
+
+def _patch_overflow_rays_device(
+    flat_floors: jax.Array,
+    flat_free: jax.Array,
+    ray_ids_d: jax.Array,
+    found_d: jax.Array,
+    *,
+    gpu_parts: Sequence[FieldHits],
+    ray_offsets: Sequence[int],
+) -> tuple[jax.Array, jax.Array]:
+    """Patch rare (> LAYERS) overflow rays using the CPU selector on only those rays."""
+    ray_ids_np = np.asarray(ray_ids_d, dtype=np.int64)
+    found_np = np.asarray(found_d, dtype=np.int64)
+    over_global = ray_ids_np[(ray_ids_np >= 0) & (found_np > LAYERS)]
+    owner = np.searchsorted(np.asarray(ray_offsets, dtype=np.int64), over_global, side="right") - 1
+    patch_idx: list[npt.NDArray[np.int32]] = []
+    patch_fl: list[npt.NDArray[np.float32]] = []
+    patch_fr: list[npt.NDArray[np.float32]] = []
+    for local_k, p in enumerate(gpu_parts):
+        sel = np.flatnonzero(owner == local_k)
+        if len(sel) == 0:
+            continue
+        local_rays = over_global[sel] - ray_offsets[local_k]
+        tmp_fl = np.full((p.nx, p.ny, LAYERS), -np.inf, np.float32)
+        tmp_fr = np.zeros((p.nx, p.ny, LAYERS), np.float32)
+        _fill_layers_cpu_fallback(p, tmp_fl, tmp_fr, only_rays=local_rays)
+        i_o, j_o = np.divmod(local_rays, p.ny)
+        patch_idx.append(over_global[sel].astype(np.int32))
+        patch_fl.append(tmp_fl[i_o, j_o])
+        patch_fr.append(tmp_fr[i_o, j_o])
+    if not patch_idx:
+        return flat_floors, flat_free
+    p_idx_d, p_fl_d, p_fr_d = jax.device_put(
+        (np.concatenate(patch_idx), np.concatenate(patch_fl), np.concatenate(patch_fr))
+    )
+    return flat_floors.at[p_idx_d].set(p_fl_d), flat_free.at[p_idx_d].set(p_fr_d)
+
+
+def _gather_chunk_thin_walls(
+    gpu_parts: Sequence[FieldHits], ray_offsets: Sequence[int]
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.float32], npt.NDArray[np.float32]] | None:
+    """Concatenate and offset thin-wall arrays across a GPU chunk, or return ``None`` if empty."""
+    rays_l, other_l, low_l, high_l = [], [], [], []
+    for p, off in zip(gpu_parts, ray_offsets, strict=True):
+        if p.thin is not None and len(p.thin.rays):
+            off_i32 = np.int32(off)
+            rays_l.append(p.thin.rays.astype(np.int32) + off_i32)
+            other_l.append(np.where(p.thin.other >= 0, p.thin.other.astype(np.int32) + off_i32, np.int32(-1)))
+            low_l.append(p.thin.low.astype(np.float32))
+            high_l.append(p.thin.high.astype(np.float32))
+    if not rays_l:
+        return None
+    return np.concatenate(rays_l), np.concatenate(other_l), np.concatenate(low_l), np.concatenate(high_l)
+
+
+def _run_gpu_chunk_device(
+    chunk_parts: Sequence[tuple[int, FieldHits]],
+    out_grids: list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]] | None],
+    *,
+    interpret: bool,
+) -> None:
+    """Execute one batch of `FieldHits` end-to-end on GPU, keeping `(floors, free)` device-resident."""
+    gpu_indices: list[int] = []
+    gpu_parts: list[FieldHits] = []
+    ray_offsets: list[int] = []
+    packed: list[tuple[npt.NDArray[Any], ...]] = []
+    total_cells = 0
+    max_flat_cells = _SENTINEL_RAY // LAYERS
+
+    for idx, p in chunk_parts:
+        cells = p.nx * p.ny
+        prep = (
+            None
+            if (len(p.rays) == 0 or total_cells + cells >= max_flat_cells)
+            else _prepare_part_inputs(p, total_cells)
+        )
+        if prep is None:
+            out_grids[idx] = _cpu_finish_to_device(p)
+            continue
+        gpu_indices.append(idx)
+        gpu_parts.append(p)
+        ray_offsets.append(total_cells)
+        packed.append(prep)
+        total_cells += cells
+
+    if not gpu_parts:
+        return
+
+    total_hits = sum(len(item[0]) for item in packed)
+    if not interpret and total_hits < _GPU_SCAN_MIN_HITS:
+        for idx, p in zip(gpu_indices, gpu_parts, strict=True):
+            out_grids[idx] = _cpu_finish_to_device(p)
+        return
+
+    h_cap, num_rays_pad = _select_coupled_caps(
+        total_hits, min(total_cells, total_hits), _SCAN_LADDER, small=(1024, 1024) if interpret else None
+    )
+    cells_pad = 1024 if (interpret and total_cells <= 1024) else _next_pow4(total_cells, _MIN_FLAT_CELLS_PAD)
+    padded_inputs, _ = _pack_and_pad_chunk(packed, h_cap)
+    full_parts = [
+        p.full.astype(np.int32) + np.int32(off)
+        for p, off in zip(gpu_parts, ray_offsets, strict=True)
+        if p.full is not None and len(p.full)
+    ]
+    thin_packed = _gather_chunk_thin_walls(gpu_parts, ray_offsets)
+
+    with JAX_DEVICE_LOCK:
+        ray_ids_d, found_d, kept_z_d, kept_room_d = _sort_and_scan_gpu(
+            *jax.device_put(padded_inputs), num_rays_pad=num_rays_pad, interpret=interpret
+        )
+        flat_floors, flat_free = _scatter_layers_flat_gpu(
+            ray_ids_d, found_d, kept_z_d, kept_room_d, total_cells_pad=cells_pad
+        )
+        if bool(jnp.any(found_d > jnp.int32(LAYERS))):
+            flat_floors, flat_free = _patch_overflow_rays_device(
+                flat_floors, flat_free, ray_ids_d, found_d, gpu_parts=gpu_parts, ray_offsets=ray_offsets
+            )
+        if full_parts:
+            full_all = np.concatenate(full_parts)
+            full_pad = _next_pow4(len(full_all), 1024 if interpret else 4096)
+            flat_floors = _apply_full_flat_gpu(flat_floors, jax.device_put(_pad_1d(full_all, full_pad, -1)))
+        if thin_packed is not None:
+            w_ray_all, w_other_all, w_low_all, w_high_all = thin_packed
+            w_cap = _select_thin_cap(len(w_ray_all), interpret=interpret)
+            dev_w = jax.device_put(
+                (
+                    _pad_1d(w_ray_all, w_cap, -1),
+                    _pad_1d(w_other_all, w_cap, -1),
+                    _pad_1d(w_low_all, w_cap, 0.0),
+                    _pad_1d(w_high_all, w_cap, 0.0),
+                )
+            )
+            flat_floors, flat_free = _stand_thin_walls_flat_gpu(
+                flat_floors, flat_free, *dev_w, c_cap=w_cap, interpret=interpret
+            )
+        for idx, p, off in zip(gpu_indices, gpu_parts, ray_offsets, strict=True):
+            cells = p.nx * p.ny
+            out_grids[idx] = (
+                flat_floors[off : off + cells].reshape(p.nx, p.ny, LAYERS),
+                flat_free[off : off + cells].reshape(p.nx, p.ny, LAYERS),
+                p.origin,
+            )
+
+
+def fill_fields_batch_gpu_device(
+    parts: Sequence[FieldHits],
+    *,
+    interpret: bool = False,
+) -> list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]]]:
+    """Build device-resident `(floors, free, origin)` tuples for `parts` without copying fields to host."""
+    out_grids: list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]] | None] = [None] * len(parts)
+    chunk: list[tuple[int, FieldHits]] = []
+    chunk_hits = 0
+    for idx, p in enumerate(parts):
+        n = len(p.rays)
+        if chunk and chunk_hits + n > _MAX_BATCH_HITS:
+            _run_gpu_chunk_device(chunk, out_grids, interpret=interpret)
+            chunk = []
+            chunk_hits = 0
+        chunk.append((idx, p))
+        chunk_hits += n
+    if chunk:
+        _run_gpu_chunk_device(chunk, out_grids, interpret=interpret)
+    return [g for g in out_grids if g is not None]
 
 
 def _eval_vertical_hit(  # noqa: PLR0917
@@ -1024,7 +1555,9 @@ __all__ = [
     "_GPU_DEPTHS_MIN_HITS",
     "_GPU_RASTER_MIN_PAIRS",
     "depths_gpu",
+    "fill_fields_batch_gpu_device",
     "fill_layers_batch_gpu",
     "gpu_hullfield_available",
+    "stand_thin_walls_gpu",
     "vertical_hits_chunk_gpu",
 ]

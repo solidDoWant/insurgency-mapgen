@@ -1766,6 +1766,7 @@ class CollisionMesh:
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
         self._gpu_intersector: Any = None
+        self._inside_gpu_intersector: dict[bool, Any] = {}
         self._ground_intersector = self._intersector
         self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
         self._inside_bounds_cache: dict[bool, tuple[NDArray[np.float64], NDArray[np.float64]] | None] = {}
@@ -1823,6 +1824,16 @@ class CollisionMesh:
             return first >= 0, first
         lo, hi = bounds
         left = np.flatnonzero(((pts >= lo - _TOUCHING) & (pts <= hi + _TOUCHING)).all(axis=1))
+        if len(left) > 0 and self._use_gpu_inside(len(left)):
+            intersector = self._get_inside_gpu_intersector(clip=clip)
+            if intersector is not None:
+                first[left] = intersector.inside_solid_faces(
+                    pts[left],
+                    _INSIDE_DIRECTIONS,
+                    touching=_TOUCHING,
+                    most_touching=_MOST_TOUCHING,
+                )
+            return first >= 0, first
         for n in range(len(_INSIDE_DIRECTIONS)):
             if len(left) == 0:
                 break
@@ -1882,12 +1893,49 @@ class CollisionMesh:
                     self._inside_casters[n, clip] = side(along > 0), side(along < 0)
         return self._inside_casters[n, clip]
 
+    def _use_gpu_inside(self, point_count: int) -> bool:
+        """Whether fixed-chunk GPU BVH traversal should handle an inside-solid query of ``point_count`` points."""
+        if point_count == 0:
+            return False
+        raw = os.environ.get("MAPGEN_GPU_RAYTRACE", "").strip().lower()
+        if raw in ("0", "false", "off", "no"):
+            return False
+        try:
+            from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled, gpu_raytrace_mode  # noqa: PLC0415
+        except ImportError:
+            return False
+        if gpu_raytrace_mode() == "on":
+            return True
+        if point_count < 1024:
+            return False
+        return gpu_raytrace_enabled(ray_count=None)
+
+    def _get_inside_gpu_intersector(self, *, clip: bool) -> Any:
+        """Lazily build and cache at most 2 static GPU BVH intersectors (``clip=False`` and ``clip=True``)."""
+        if clip not in self._inside_gpu_intersector:
+            with _GPU_LOCK:
+                if clip not in self._inside_gpu_intersector:
+                    faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+                    if len(faces) == 0:
+                        self._inside_gpu_intersector[clip] = None
+                    else:
+                        from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+
+                        self._inside_gpu_intersector[clip] = JaxRayIntersector(
+                            self.vertices, self.faces[faces], face_ids=faces.astype(np.int32)
+                        )
+        return self._inside_gpu_intersector[clip]
+
     def warm_inside_casters(self, *, clip: bool = True) -> None:
-        """Build CPU Embree scenes for `solid_faces` once on the calling thread before parallel worker queries."""
+        """Build inside-solid accelerators once on the calling thread before parallel worker queries."""
+        use_gpu = self._use_gpu_inside(65_536)
         for is_clip in (False, True) if clip else (False,):
             self._inside_bounds(clip=is_clip)
-            for n in range(len(_INSIDE_DIRECTIONS)):
-                self._inside_sides(n, clip=is_clip)
+            if use_gpu:
+                self._get_inside_gpu_intersector(clip=is_clip)
+            else:
+                for n in range(len(_INSIDE_DIRECTIONS)):
+                    self._inside_sides(n, clip=is_clip)
 
     def _first_along(
         self, side: _Side, points: NDArray[np.float64], direction: NDArray[np.float64]

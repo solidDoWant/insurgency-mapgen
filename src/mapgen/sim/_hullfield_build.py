@@ -1467,7 +1467,9 @@ def _batch_solid_faces(
     """Run `mesh.solid_faces` (or `inside_solid_faces` when `clip` is False) across many grids in parallel."""
     if not specs:
         return []
-    n_workers = min(_tile_field_workers(workers), len(specs))
+    total_points = sum(nx * ny for _, nx, ny, _, _ in specs)
+    use_gpu = mesh._use_gpu_inside(total_points)
+    n_workers = 1 if use_gpu else min(_tile_field_workers(workers), len(specs))
 
     def eval_one(spec: tuple[npt.NDArray[np.float32], int, int, float, float]) -> tuple[npt.NDArray[np.int64], ...]:
         origin, nx, ny, cell, top = spec
