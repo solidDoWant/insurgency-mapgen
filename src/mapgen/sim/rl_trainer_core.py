@@ -1021,7 +1021,12 @@ def make_rollout_fn[StateT, EnvParamsT](
     model = RecurrentActorCritic.from_spec(spec, config)
     wrapped = auto_reset_step(step_fn, reset_fn) if auto_reset else step_fn
     return make_jitted_rollout(
-        wrapped, model.step, horizon=config.horizon, donate_carry=True, reset_policy_state_fn=_reset_recurrent_state
+        wrapped,
+        model.step,
+        horizon=config.horizon,
+        donate_carry=True,
+        reset_policy_state_fn=_reset_recurrent_state,
+        obs_dtype=jnp.bfloat16 if config.use_bf16 else None,
     )
 
 
@@ -1099,8 +1104,9 @@ def _prepare_rollout_chunks(
     else:
         cat_masks = model._categorical_masks_from_raw_obs(traj.obs)
         cat_mask = cat_masks[0] if cat_masks else None
+    norm_obs = model._norm_obs(traj.obs, state.obs_stats)
     chunks = _TrajectoryChunks(
-        model._norm_obs(traj.obs, state.obs_stats),
+        cast_bf16(norm_obs) if config.use_bf16 else norm_obs,
         traj.action,
         raw_act,
         old_lp,
@@ -1164,6 +1170,7 @@ def _build_train_step_body[StateT, EnvParamsT](
             horizon=config.horizon,
             reset_policy_state_fn=_reset_recurrent_state,
             policy_kwargs_fn=policy_kwargs_fn,
+            obs_dtype=jnp.bfloat16 if config.use_bf16 else None,
         )
         rewards_for_gae = traj.reward
         her_metrics: dict[str, jax.Array] = {}

@@ -564,6 +564,9 @@ class SimConfig:
     enable_bipod: bool = True
     enable_sights: bool = True
     enable_weapon_lowering: bool = True
+    enable_doors: bool = True
+    enable_pickups: bool = True
+    enable_objectives: bool = True
     enable_explosives: bool = True
     enable_rays: bool = True
     enable_sound_perception: bool = True

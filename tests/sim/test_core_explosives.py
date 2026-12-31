@@ -1861,3 +1861,65 @@ def test_rocket_gl_and_c4_stop_or_detonate_at_bvh_triangle() -> None:
         assert float(w.ordnance_pos[0, 0, 2]) > -60.0
     assert float(w.ordnance_pos[0, 0, 2]) < -59.0
     assert float(jnp.linalg.norm(w.ordnance_vel[0, 0])) < 1e-3
+
+
+def test_zero_active_projectiles_short_circuit_parity_jit_and_vmap() -> None:
+    """Zero-active-projectiles lax.cond short-circuit matches full ballistics bit-for-bit under jit and vmap."""
+    state, config = _setup_state(batch_size=2)
+    vw, fw = _quad_mesh((200.0, -300.0, -100.0), (200.0, 300.0, -100.0), (200.0, 300.0, 300.0), (200.0, -300.0, 300.0))
+    vf, ff = _quad_mesh((-300.0, -300.0, -60.0), (300.0, -300.0, -60.0), (300.0, 300.0, -60.0), (-300.0, 300.0, -60.0))
+    bvh = build_sight_bvh(np.concatenate([vw, vf], axis=0), np.concatenate([fw, ff + 4], axis=0))
+    et = default_explosives_tables()._replace(floor_z=jnp.asarray(-224.0, dtype=jnp.float32))
+    tables = _make_tables(et, config.caps)._replace(sight_bvh=bvh)
+    idle = _zero_action(2)
+    key = jax.random.PRNGKey(709)
+
+    # 1. Empty ordnance pool: step_explosives matches direct _advance_ballistics bit-for-bit.
+    jitted_step = jax.jit(lambda k, a, p, w, act: step_explosives(k, a, p, w, act, tables, config))
+    out_empty = jitted_step(key, state.agents, state.perception, state.world, idle)
+    _, prior_ticks, stick_on_impact = explosives_mod._compute_fuse_and_arming(state.world, et)
+    w_direct, _, _, _, _, _, _ = explosives_mod._advance_ballistics(
+        state.world,
+        et,
+        config.dt,
+        config.max_bounce_substeps,
+        agents=state.agents,
+        just_spawned=jnp.zeros_like(state.world.ordnance_active),
+        prior_ticks=prior_ticks,
+        stick_on_impact=stick_on_impact,
+        hull_grid=tables.hull_grid,
+        hull_sdf_stand=tables.hull_sdf_stand,
+        sight_bvh=tables.sight_bvh,
+        attacking_team=et.attacking_team,
+    )
+    np.testing.assert_array_equal(np.asarray(out_empty.world.ordnance_pos), np.asarray(w_direct.ordnance_pos))
+    np.testing.assert_array_equal(np.asarray(out_empty.world.ordnance_vel), np.asarray(w_direct.ordnance_vel))
+    np.testing.assert_array_equal(np.asarray(out_empty.world.ordnance_active), np.asarray(w_direct.ordnance_active))
+    np.testing.assert_array_equal(np.asarray(out_empty.blast_damage), 0.0)
+
+    # 2. Active ordnance pool: projectile advances and bounces off BVH wall identically under jit.
+    w_active = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[0, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[0, 0].set(jnp.asarray([180.0, 0.0, 20.0], dtype=jnp.float32)),
+        ordnance_vel=state.world.ordnance_vel.at[0, 0].set(jnp.asarray([500.0, 0.0, 0.0], dtype=jnp.float32)),
+        ordnance_kind=state.world.ordnance_kind.at[0, 0].set(ORD_FRAG),
+        ordnance_fuse=state.world.ordnance_fuse.at[0, 0].set(20),
+        ordnance_owner=state.world.ordnance_owner.at[0, 0].set(0),
+    )
+    out_active = jitted_step(key, state.agents, state.perception, w_active, idle)
+    assert bool(out_active.world.ordnance_active[0, 0]) is True
+    assert float(out_active.world.ordnance_pos[0, 0, 0]) < 200.0
+    assert float(out_active.world.ordnance_vel[0, 0, 0]) < 0.0
+
+    # 3. Verify jax.vmap compatibility across a mixed pair (one empty world, one active world).
+    keys_v = jnp.stack([key, key], axis=0)
+    agents_v = jax.tree.map(lambda x: jnp.stack([x, x], axis=0), state.agents)
+    perc_v = jax.tree.map(lambda x: jnp.stack([x, x], axis=0), state.perception)
+    worlds_v = jax.tree.map(lambda a, b: jnp.stack([a, b], axis=0), state.world, w_active)
+    idle_v = jax.tree.map(lambda x: jnp.stack([x, x], axis=0), idle)
+
+    vmapped_step = jax.jit(jax.vmap(lambda k, a, p, w, act: step_explosives(k, a, p, w, act, tables, config)))
+    out_v = vmapped_step(keys_v, agents_v, perc_v, worlds_v, idle_v)
+    np.testing.assert_array_equal(np.asarray(out_v.world.ordnance_pos[0]), np.asarray(out_empty.world.ordnance_pos))
+    np.testing.assert_array_equal(np.asarray(out_v.world.ordnance_pos[1]), np.asarray(out_active.world.ordnance_pos))
+    np.testing.assert_array_equal(np.asarray(out_v.world.ordnance_vel[1]), np.asarray(out_active.world.ordnance_vel))

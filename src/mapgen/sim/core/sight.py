@@ -799,6 +799,7 @@ def _refresh_ray_rings(
     else:
         orig = origin_xy.astype(jnp.float32)
 
+    live = agents.alive & agents.active_mask
     stride = max(1, int(ray_refresh_stride))
     if stride == 1 and pallas_triton_available() and is_valid_pallas_ray_count(num_rays):
         yaw = jnp.zeros((batch, agents.pos.shape[1]), dtype=jnp.float32)
@@ -812,6 +813,7 @@ def _refresh_ray_rings(
             num_rays,
             sdf_crouch=sdf_crouch,
             free_grid=free_grid,
+            alive_mask=live,
         ).astype(jnp.float32)
 
     offsets = jnp.arange(0, num_rays, stride, dtype=jnp.int32)
@@ -837,7 +839,8 @@ def _refresh_ray_rings(
             return fresh
         return prev_b.at[:, slots_b, :].set(fresh)
 
-    return jax.vmap(cast_lane)(agents.pos, orig, slots, ray_ring).astype(jnp.float32)
+    refreshed = jax.vmap(cast_lane)(agents.pos, orig, slots, ray_ring).astype(jnp.float32)
+    return jnp.where(live[..., None, None], refreshed, jnp.float32(0.0)).astype(jnp.float32)
 
 
 def _night_pair_range(

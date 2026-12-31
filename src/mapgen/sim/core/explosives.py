@@ -1802,7 +1802,12 @@ def _detonation_cover_clear(
         p0 = jnp.broadcast_to(world.ordnance_pos[:, :, None, :], (batch_size, k_ord, num_agents, 3))
         p1 = jnp.broadcast_to(victim_eyes[:, None, :, :], (batch_size, k_ord, num_agents, 3))
         need_cover_trace = detonating[:, :, None] & is_affecting_kind[:, :, None] & in_radius & target_alive
-        return ~bvh_segments_blocked(tables.sight_bvh, p0, p1, active_mask=need_cover_trace)
+        bvh = tables.sight_bvh
+        return jax.lax.cond(
+            jnp.any(need_cover_trace),
+            lambda: ~bvh_segments_blocked(bvh, p0, p1, active_mask=need_cover_trace),
+            lambda: jnp.ones((batch_size, k_ord, num_agents), dtype=jnp.bool_),
+        )
     if et.use_sight_cover:
         b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
         agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
@@ -2264,6 +2269,56 @@ def _ordnance_busy_seconds(
     ).astype(jnp.float32)
 
 
+def _advance_ballistics_maybe_short_circuit(
+    world_spawned: WorldDynamicState,
+    et: ExplosivesTables,
+    dt: float,
+    substeps: int,
+    *,
+    agents: AgentState,
+    just_spawned: jax.Array,
+    prior_ticks: jax.Array,
+    stick_on_impact: jax.Array,
+    tables: SimStaticTables,
+    att_team: jax.Array,
+) -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Run ``_advance_ballistics``, short-circuiting via ``lax.cond`` on BVH maps when no projectile is active."""
+
+    def _run() -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+        return _advance_ballistics(
+            world_spawned,
+            et,
+            dt,
+            substeps,
+            agents=agents,
+            just_spawned=just_spawned,
+            prior_ticks=prior_ticks,
+            stick_on_impact=stick_on_impact,
+            hull_grid=tables.hull_grid,
+            hull_sdf_stand=tables.hull_sdf_stand,
+            sight_bvh=tables.sight_bvh,
+            attacking_team=att_team,
+        )
+
+    has_bvh = tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0
+    if not has_bvh:
+        return _run()
+
+    def _skip() -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+        ord_shape = world_spawned.ordnance_active.shape
+        return (
+            world_spawned,
+            jnp.zeros(ord_shape, dtype=jnp.bool_),
+            prior_ticks.astype(jnp.float32) + jnp.float32(1.0),
+            jnp.zeros(ord_shape, dtype=jnp.float32),
+            jnp.zeros(ord_shape, dtype=jnp.bool_),
+            jnp.zeros(ord_shape, dtype=jnp.int32),
+            jnp.zeros(ord_shape, dtype=jnp.float32),
+        )
+
+    return jax.lax.cond(jnp.any(world_spawned.ordnance_active), _run, _skip)
+
+
 def step_explosives(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -2335,7 +2390,7 @@ def step_explosives(  # noqa: PLR0917
     # 3. Bounded static-unroll ballistic integration, body collision, and bounce damping.
     att_team = et.attacking_team if attacking_team is None else jnp.asarray(attacking_team, dtype=jnp.int8)
     world_moved, any_impact, impact_flight_ticks, impact_dist, any_body_hit, body_hit_agent, body_hit_speed = (
-        _advance_ballistics(
+        _advance_ballistics_maybe_short_circuit(
             world_spawned,
             et,
             config.dt,
@@ -2344,10 +2399,8 @@ def step_explosives(  # noqa: PLR0917
             just_spawned=just_spawned,
             prior_ticks=prior_ticks,
             stick_on_impact=stick_on_impact,
-            hull_grid=tables.hull_grid,
-            hull_sdf_stand=tables.hull_sdf_stand,
-            sight_bvh=tables.sight_bvh,
-            attacking_team=att_team,
+            tables=tables,
+            att_team=att_team,
         )
     )
 

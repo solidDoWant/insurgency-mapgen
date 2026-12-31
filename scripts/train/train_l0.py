@@ -76,6 +76,11 @@ class L0CurriculumPass:
     long_range_prob: float = 0.3
     pitch_stop_prob: float = 0.0
     directive_dropout_prob: float = 0.0
+    train_num_agents: int | None = None
+    enable_doors: bool = True
+    enable_pickups: bool = True
+    enable_objectives: bool = True
+    enable_explosives: bool = True
 
     def to_dict(self, *, pass_num: int) -> dict[str, Any]:
         """Serialize this curriculum pass for ``--dry-run`` plans and summary JSON."""
@@ -101,6 +106,11 @@ class L0CurriculumPass:
             "long_range_prob": float(self.long_range_prob),
             "pitch_stop_prob": float(self.pitch_stop_prob),
             "directive_dropout_prob": float(self.directive_dropout_prob),
+            "train_num_agents": int(self.train_num_agents) if self.train_num_agents is not None else None,
+            "enable_doors": bool(self.enable_doors),
+            "enable_pickups": bool(self.enable_pickups),
+            "enable_objectives": bool(self.enable_objectives),
+            "enable_explosives": bool(self.enable_explosives),
         }
 
 
@@ -129,6 +139,11 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         long_range_prob=0.0,
         pitch_stop_prob=0.0,
         directive_dropout_prob=1.0,
+        train_num_agents=2,
+        enable_doors=False,
+        enable_pickups=False,
+        enable_objectives=False,
+        enable_explosives=False,
     ),
     L0CurriculumPass(
         name="ramp",
@@ -276,6 +291,42 @@ def _resize_map_specs_agents(map_specs: Sequence[MapSpec], num_agents: int) -> l
             new_cfg = dataclasses.replace(spec.config, caps=new_caps)
             resized.append(spec._replace(config=new_cfg))
     return resized
+
+
+def _configure_map_specs_for_stage(
+    map_specs: Sequence[MapSpec],
+    stage: L0CurriculumPass,
+    default_num_agents: int,
+) -> tuple[list[MapSpec], int]:
+    """Return ``(stage_specs, stage_num_agents)`` applying Pass 1 fast-mode agent/subsystem overrides."""
+    stage_num_agents = (
+        min(int(default_num_agents), int(stage.train_num_agents))
+        if stage.train_num_agents is not None
+        else int(default_num_agents)
+    )
+    configured: list[MapSpec] = []
+    for spec in map_specs:
+        cfg = spec.config
+        if (
+            cfg.caps.agents == stage_num_agents
+            and cfg.enable_doors == stage.enable_doors
+            and cfg.enable_pickups == stage.enable_pickups
+            and cfg.enable_objectives == stage.enable_objectives
+            and cfg.enable_explosives == stage.enable_explosives
+        ):
+            configured.append(spec)
+        else:
+            new_caps = dataclasses.replace(cfg.caps, agents=stage_num_agents)
+            new_cfg = dataclasses.replace(
+                cfg,
+                caps=new_caps,
+                enable_doors=stage.enable_doors,
+                enable_pickups=stage.enable_pickups,
+                enable_objectives=stage.enable_objectives,
+                enable_explosives=stage.enable_explosives,
+            )
+            configured.append(spec._replace(config=new_cfg))
+    return configured, stage_num_agents
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -834,13 +885,16 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_step = 0
     pass_records: list[dict[str, Any]] = []
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
-    curriculum_session: _L0CurriculumSession | None = None
+    curriculum_sessions: dict[tuple[int, bool, bool, bool, bool], _L0CurriculumSession] = {}
 
     for pass_idx in range(args.passes):
         stage: L0CurriculumPass | None = (
             _resolve_curriculum_stage(pass_idx, horizon_override=args.horizon) if args.use_curriculum else None
         )
         if stage is not None:
+            pass_fit_specs, stage_num_agents = _configure_map_specs_for_stage(
+                fit_specs, stage, resolved_train_num_agents
+            )
             cfg = build_core_train_config(
                 iterations=args.iterations_per_pass,
                 batch_size=args.batch_size,
@@ -852,7 +906,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 clip_eps=stage.clip_eps,
                 ent_coef=stage.ent_coef,
                 use_bf16=args.use_bf16,
-                num_agents=resolved_train_num_agents,
+                num_agents=stage_num_agents,
                 num_rays=args.num_rays,
                 max_ticks=stage.max_ticks,
                 seed=args.seed + pass_idx,
@@ -870,15 +924,24 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
                 l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
             )
+            session_key = (
+                stage_num_agents,
+                stage.enable_doors,
+                stage.enable_pickups,
+                stage.enable_objectives,
+                stage.enable_explosives,
+            )
+            curriculum_session = curriculum_sessions.get(session_key)
             if curriculum_session is None:
                 session_cfg = (
                     dataclasses.replace(cfg, obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(resume_from)))
                     if resume_from is not None
                     else cfg
                 )
-                curriculum_session = _build_l0_curriculum_session(fit_specs, session_cfg, stage)
+                curriculum_session = _build_l0_curriculum_session(pass_fit_specs, session_cfg, stage)
+                curriculum_sessions[session_key] = curriculum_session
             result = _train_l0_curriculum_pass(
-                fit_specs,
+                pass_fit_specs,
                 out_dir,
                 cfg,
                 stage,
