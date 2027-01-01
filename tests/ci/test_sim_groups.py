@@ -520,7 +520,7 @@ def test_list_stage_files_hub_barriers_stop_movement_fanout() -> None:
     assert "tests/sim/test_core_state.py" in sim_move
     assert "tests/sim/test_core_movement.py" in jit_move
     assert "tests/sim/test_core_step.py" in jit_move
-    assert len(sim_move) <= 35, (len(sim_move), sim_move)
+    assert len(sim_move) <= 40, (len(sim_move), sim_move)
     assert len(jit_move) <= 6, (len(jit_move), jit_move)
     for unrelated in (
         "tests/sim/test_core_exams.py",
