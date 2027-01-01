@@ -258,6 +258,8 @@ def load_map_specs_with_rules(
     initial_cache_health: float | None = None,
 ) -> list[MapSpec]:
     """Load cached :class:`MapSpec` instances and apply optional :class:`ObjectiveRules` overrides."""
+    import jax
+
     from mapgen.sim.core.map_bridge import map_spec_from_simmap
     from mapgen.sim.core.map_cache import load_or_build_map_spec
     from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
@@ -266,6 +268,7 @@ def load_map_specs_with_rules(
     resolved_cache_health = (
         float(DEFAULT_INITIAL_CACHE_HEALTH) if initial_cache_health is None else float(initial_cache_health)
     )
+    load_device = jax.devices("cpu")[0] if len(map_paths) > 1 else None
     specs: list[MapSpec] = []
     for path in map_paths:
         spec = load_or_build_map_spec(
@@ -276,6 +279,7 @@ def load_map_specs_with_rules(
             enable_rays=enable_rays,
             read_sim_map_fn=read_sim_map,
             map_spec_from_simmap_fn=map_spec_from_simmap,
+            device=load_device,
         )
         rule_updates: dict[str, Any] = {"initial_cache_health": resolved_cache_health}
         if counterattack_disable is not None:

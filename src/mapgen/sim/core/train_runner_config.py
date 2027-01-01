@@ -15,7 +15,7 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal, cast
 
@@ -57,6 +57,7 @@ from mapgen.sim.core.hierarchy import (
 )
 from mapgen.sim.core.map_bridge import (
     USE_DEFAULT_WEAPON_STATS,
+    CommonMapPadTarget,
     MapSpec,
     _build_ballistics_from_weapon_stats,
     map_spec_from_simmap,
@@ -708,13 +709,60 @@ def core_config_from_train_config(
     )
 
 
-def _tables_cache_signature(spec: MapSpec) -> tuple[Any, ...]:
+def _tables_with_pad_target_shapes(tables: SimStaticTables, pad_target: CommonMapPadTarget) -> SimStaticTables:
+    """Return a zero-allocation shape-only view of ``tables`` reflecting ``pad_target`` shapes."""
+    max_caps = pad_target.caps
+    updates: dict[str, Any] = {
+        "area_centers": jax.ShapeDtypeStruct((max_caps.areas, 3), tables.area_centers.dtype),
+        "area_rects": jax.ShapeDtypeStruct((max_caps.areas, 4), tables.area_rects.dtype),
+        "area_heights": jax.ShapeDtypeStruct((max_caps.areas, 2), tables.area_heights.dtype),
+        "edge_src": jax.ShapeDtypeStruct((max_caps.edges,), tables.edge_src.dtype),
+        "edge_dst": jax.ShapeDtypeStruct((max_caps.edges,), tables.edge_dst.dtype),
+        "edge_flags": jax.ShapeDtypeStruct((max_caps.edges,), tables.edge_flags.dtype),
+        "walk_next": jax.ShapeDtypeStruct((max_caps.areas, max_caps.areas), tables.walk_next.dtype),
+        "walk_dist": jax.ShapeDtypeStruct((max_caps.areas, max_caps.areas), tables.walk_dist.dtype),
+    }
+    for attr, target_shape in pad_target.optional_field_shapes:
+        val = getattr(tables, attr)
+        if val is not None:
+            updates[attr] = jax.ShapeDtypeStruct(target_shape, val.dtype)
+    if pad_target.sight_bvh_shape is not None and tables.sight_bvh is not None:
+        max_nodes, max_leaves, leaf_size = pad_target.sight_bvh_shape
+        b = tables.sight_bvh
+        updates["sight_bvh"] = cast(Any, SightBVH)(
+            origin=jax.ShapeDtypeStruct(b.origin.shape, b.origin.dtype),
+            bmin=jax.ShapeDtypeStruct((max_nodes, 3), b.bmin.dtype),
+            bmax=jax.ShapeDtypeStruct((max_nodes, 3), b.bmax.dtype),
+            miss_next=jax.ShapeDtypeStruct((max_nodes,), b.miss_next.dtype),
+            leaf_idx=jax.ShapeDtypeStruct((max_nodes,), b.leaf_idx.dtype),
+            leaf_v0=jax.ShapeDtypeStruct((max_leaves, leaf_size, 3), b.leaf_v0.dtype),
+            leaf_e1=jax.ShapeDtypeStruct((max_leaves, leaf_size, 3), b.leaf_e1.dtype),
+            leaf_e2=jax.ShapeDtypeStruct((max_leaves, leaf_size, 3), b.leaf_e2.dtype),
+        )
+    return tables._replace(**updates)
+
+
+def _tables_cache_signature(
+    spec: MapSpec,
+    *,
+    pad_target: CommonMapPadTarget | None = None,
+) -> tuple[Any, ...]:
     """Return a hashable compile-cache key capturing config, rules, and static table shapes/dtypes."""
+    if pad_target is not None:
+        cfg = replace(spec.config, caps=pad_target.caps)
+        rules = spec.rules if pad_target.unified_rules is None else pad_target.unified_rules
+        tables_view = _tables_with_pad_target_shapes(spec.tables, pad_target)
+    else:
+        cfg = spec.config
+        rules = spec.rules
+        tables_view = spec.tables
     leaf_sigs = tuple(
-        (leaf.shape, str(leaf.dtype)) if isinstance(leaf, (jax.Array, np.ndarray)) else type(leaf).__name__
-        for leaf in jax.tree_util.tree_leaves(spec.tables)
+        (leaf.shape, str(leaf.dtype))
+        if isinstance(leaf, (jax.Array, np.ndarray, jax.ShapeDtypeStruct))
+        else type(leaf).__name__
+        for leaf in jax.tree_util.tree_leaves(tables_view)
     )
-    return (spec.config, spec.rules, leaf_sigs)
+    return (cfg, rules, leaf_sigs)
 
 
 def _clone_tree[T](tree: T) -> T:
@@ -852,11 +900,12 @@ def _build_checkpoint_extra_meta(
     obs_width: int | None = None,
     lower_checkpoint_digest: str | None = None,
     l0_checkpoint_digest: str | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> dict[str, Any]:
     """Build loader-verification metadata stored in checkpoint ``extra_meta``."""
     primary = map_specs[0]
     origin_xy = np.asarray(jax.device_get(primary.origin_xy), dtype=np.float32).reshape(-1)
-    caps = primary.config.caps
+    caps = primary.config.caps if pad_target is None else pad_target.caps
     is_commander = level == "level2"
     lower_checkpoint = None if cfg is None or cfg.lower_checkpoint is None else str(cfg.lower_checkpoint)
     l0_checkpoint = None if cfg is None or cfg.l0_checkpoint is None else str(cfg.l0_checkpoint)

@@ -37,7 +37,14 @@ from mapgen.sim.core.hierarchy import (
     init_joint_train_state,
     l1_order_obs_dim,
 )
-from mapgen.sim.core.map_bridge import USE_DEFAULT_WEAPON_STATS, MapSpec, map_spec_from_simmap
+from mapgen.sim.core.map_bridge import (
+    USE_DEFAULT_WEAPON_STATS,
+    CommonMapPadTarget,
+    MapSpec,
+    compute_common_map_pad_target,
+    map_spec_from_simmap,
+    pad_sim_static_tables,
+)
 from mapgen.sim.core.map_cache import release_map_spec
 from mapgen.sim.core.scripted_policy import ScriptedPolicyParams
 from mapgen.sim.core.step import _resolve_rules_and_max_ticks
@@ -223,6 +230,7 @@ def _prepare_train_env_and_steps(
     lower_policy: Any,
     l0_policy: Any,
     is_joint_l1: bool,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> tuple[list[Any], list[Any], list[Any], TrainerConfig | None, list[Any] | None]:
     """Prepare map envs and optionally pre-compiled joint L0+L1 steps."""
     if is_joint_l1:
@@ -236,6 +244,7 @@ def _prepare_train_env_and_steps(
             cfg=cfg,
             stride=stride,
             resolved_npc=resolved_npc,
+            pad_target=pad_target,
         )
         return env_specs, reset_fns, [], lower_rl_cfg, joint_steps
     env_specs, reset_fns, step_fns = _prepare_map_envs(
@@ -249,6 +258,7 @@ def _prepare_train_env_and_steps(
         track_pickups=track_pickups,
         lower_policy=lower_policy,
         l0_policy=l0_policy,
+        pad_target=pad_target,
     )
     return env_specs, reset_fns, step_fns, None, None
 
@@ -268,12 +278,20 @@ def _init_train_state_and_steps(
     lower_rl_cfg: TrainerConfig | None,
     joint_train_steps: list[Any] | None,
     allow_obs_pad: int = 0,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> tuple[Any, list[Any], list[RolloutCarry] | None, Any, int]:
     """Initialize or resume train state, compile train steps, and allocate per-map carries."""
+    default_dev = jax.devices()[0]
     extract_0 = step_fns[0].extract_state_fn if (step_fns and isinstance(step_fns[0], AutoResetStep)) else None
-    base_train_state = init_train_state(
-        k_init, env_specs[0], reset_fns[0], map_specs[0].tables, rl_cfg, extract_state_fn=extract_0
+    init_tables_0 = (
+        pad_sim_static_tables(map_specs[0].tables, pad_target, device=default_dev)
+        if pad_target is not None
+        else map_specs[0].tables
     )
+    base_train_state = init_train_state(
+        k_init, env_specs[0], reset_fns[0], init_tables_0, rl_cfg, extract_state_fn=extract_0
+    )
+    del init_tables_0
     start_step = 0
     if cfg.resume_from is not None:
         loaded = load_core_checkpoint(
@@ -289,23 +307,32 @@ def _init_train_state_and_steps(
         train_steps = joint_train_steps
     else:
         train_state = base_train_state
-        train_steps = _compile_map_train_steps(env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg)
+        train_steps = _compile_map_train_steps(
+            env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg, pad_target=pad_target
+        )
     map_carries: list[RolloutCarry] | None = None
     if len(map_specs) > 1:
-        map_carries = [train_state.carry] + [
-            _init_map_carry(
-                jax.random.fold_in(k_init, i + 1),
-                reset_fns[i],
-                map_specs[i].tables,
-                cfg,
-                extract_state_fn=(
-                    step_fns[i].extract_state_fn
-                    if (i < len(step_fns) and isinstance(step_fns[i], AutoResetStep))
-                    else None
-                ),
+        map_carries = [train_state.carry]
+        for i in range(1, len(map_specs)):
+            carry_tables = (
+                pad_sim_static_tables(map_specs[i].tables, pad_target, device=default_dev)
+                if pad_target is not None
+                else map_specs[i].tables
             )
-            for i in range(1, len(map_specs))
-        ]
+            map_carries.append(
+                _init_map_carry(
+                    jax.random.fold_in(k_init, i + 1),
+                    reset_fns[i],
+                    carry_tables,
+                    cfg,
+                    extract_state_fn=(
+                        step_fns[i].extract_state_fn
+                        if (i < len(step_fns) and isinstance(step_fns[i], AutoResetStep))
+                        else None
+                    ),
+                )
+            )
+            del carry_tables
     return train_state, train_steps, map_carries, loop_key, start_step
 
 
@@ -319,6 +346,8 @@ def _train_core(
     opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
     opponent_mix_weights: Sequence[float] | None = None,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    pad_to_common_shape: bool = False,
+    unify_rules: bool = False,
 ) -> CoreTrainResult:
     """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
     cfg = CoreTrainConfig() if config is None else config
@@ -338,18 +367,24 @@ def _train_core(
         aim_obs_noise_scale=cfg.aim_obs_noise_scale,
         enemy_weapon_unknown_prob=cfg.enemy_weapon_unknown_prob,
     )
+    pad_target: CommonMapPadTarget | None = (
+        compute_common_map_pad_target(map_specs, unify_rules=unify_rules)
+        if pad_to_common_shape and len(map_specs) > 1
+        else None
+    )
+    primary_caps = map_specs[0].config.caps if pad_target is None else pad_target.caps
     if cfg.resume_from is not None:
         resume_meta = _read_checkpoint_meta(cfg.resume_from)
         resume_min_std = obs_min_std_from_meta(resume_meta)
         if (
             allow_obs_pad > 0
             and isinstance(resume_min_std, tuple)
-            and len(resume_min_std) + allow_obs_pad == l1_order_obs_dim(map_specs[0].config.caps)
+            and len(resume_min_std) + allow_obs_pad == l1_order_obs_dim(primary_caps)
         ):
             resume_min_std = (*resume_min_std, *([0.0] * allow_obs_pad))
         cfg = replace(cfg, obs_min_std=resume_min_std)
 
-    rl_cfg = _resolve_train_rl_config(level, cfg, map_specs[0].config.caps, track_pickups=track_pickups)
+    rl_cfg = _resolve_train_rl_config(level, cfg, primary_caps, track_pickups=track_pickups)
     lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(cfg)
     is_joint_l1 = _validate_joint_unfreeze(level, cfg, lower_policy)
 
@@ -366,6 +401,7 @@ def _train_core(
         lower_policy=lower_policy,
         l0_policy=l0_policy,
         is_joint_l1=is_joint_l1,
+        pad_target=pad_target,
     )
 
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -374,7 +410,10 @@ def _train_core(
     checkpoints_dir = run_dir / CHECKPOINTS_DIR_NAME
     obs_width = int(np.prod(cast(ArraySpec, env_specs[0].obs_spec).shape))
     act_width = int(np.prod(cast(ArraySpec, env_specs[0].action_spec).shape))
-    _, resolved_max_ticks = _resolve_rules_and_max_ticks(map_specs[0].rules, cfg.max_ticks)
+    primary_rules = (
+        map_specs[0].rules if (pad_target is None or pad_target.unified_rules is None) else pad_target.unified_rules
+    )
+    _, resolved_max_ticks = _resolve_rules_and_max_ticks(primary_rules, cfg.max_ticks)
     ckpt_extra_meta = _build_checkpoint_extra_meta(
         map_specs,
         level=level,
@@ -384,6 +423,7 @@ def _train_core(
         max_ticks=resolved_max_ticks,
         lower_checkpoint_digest=lower_checkpoint_digest,
         l0_checkpoint_digest=l0_checkpoint_digest,
+        pad_target=pad_target,
     )
     run_info = _build_run_info(
         level,
@@ -419,6 +459,7 @@ def _train_core(
                 lower_rl_cfg=lower_rl_cfg,
                 joint_train_steps=joint_train_steps,
                 allow_obs_pad=allow_obs_pad,
+                pad_target=pad_target,
             )
             last_step = start_step
 
@@ -443,6 +484,7 @@ def _train_core(
                 track_pickups=track_pickups,
                 heartbeat=beat,
                 lower_policy=lower_policy,
+                pad_target=pad_target,
             )
             last_step = end_step
 
@@ -483,9 +525,20 @@ def train_level0_core(
     *,
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    pad_to_common_shape: bool = False,
+    unify_rules: bool = False,
 ) -> CoreTrainResult:
     """Train a level-0 (1-tick stride, 0.1 s at default dt=0.1 s) policy on the unified JAX core."""
-    return _train_core("level0", maps, run_dir, config, npc_policy=npc_policy, weapon_stats_doc=weapon_stats_doc)
+    return _train_core(
+        "level0",
+        maps,
+        run_dir,
+        config,
+        npc_policy=npc_policy,
+        weapon_stats_doc=weapon_stats_doc,
+        pad_to_common_shape=pad_to_common_shape,
+        unify_rules=unify_rules,
+    )
 
 
 def train_level1_core(
@@ -497,6 +550,8 @@ def train_level1_core(
     opponent_mix: Sequence[ScriptedPolicyParams] | None = None,
     opponent_mix_weights: Sequence[float] | None = None,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    pad_to_common_shape: bool = False,
+    unify_rules: bool = False,
 ) -> CoreTrainResult:
     """Train a level-1 (default 6-tick stride, 0.6 s at default dt=0.1 s) policy on the unified JAX core."""
     return _train_core(
@@ -508,6 +563,8 @@ def train_level1_core(
         opponent_mix=opponent_mix,
         opponent_mix_weights=opponent_mix_weights,
         weapon_stats_doc=weapon_stats_doc,
+        pad_to_common_shape=pad_to_common_shape,
+        unify_rules=unify_rules,
     )
 
 
@@ -518,9 +575,20 @@ def train_level2_core(
     *,
     npc_policy: NpcPolicyFn | object | None = _USE_DEFAULT_NPC,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    pad_to_common_shape: bool = False,
+    unify_rules: bool = False,
 ) -> CoreTrainResult:
     """Train a level-2 Team Commander (default 10-tick stride, 1.0 s at default dt=0.1 s) on the unified JAX core."""
-    return _train_core("level2", maps, run_dir, config, npc_policy=npc_policy, weapon_stats_doc=weapon_stats_doc)
+    return _train_core(
+        "level2",
+        maps,
+        run_dir,
+        config,
+        npc_policy=npc_policy,
+        weapon_stats_doc=weapon_stats_doc,
+        pad_to_common_shape=pad_to_common_shape,
+        unify_rules=unify_rules,
+    )
 
 
 __all__ = [

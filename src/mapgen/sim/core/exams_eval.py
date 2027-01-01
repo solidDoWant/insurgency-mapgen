@@ -104,7 +104,7 @@ from mapgen.sim.core.hierarchy import (
     project_l2_order_obs,
 )
 from mapgen.sim.core.hierarchy_frozen import policy_obs_layout_version
-from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.map_bridge import MapSpec, tables_on_default_device
 from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
@@ -1433,31 +1433,34 @@ def evaluate_policy_on_map(
     obs_max_ticks = _resolve_obs_max_ticks(policy if mode == "policy" else None, map_spec.rules)
     key = jax.random.PRNGKey(int(cfg.seed))
     is_baseline = mode != "policy"
-    batch_out = _eval_exam_rollout_jit(
-        key,
-        map_spec.tables,
-        policy_params,
-        policy_obs_norm,
-        lower_params=lower_params,
-        lower_obs_norm=lower_obs_norm,
-        config=map_spec.config,
-        rules=map_spec.rules,
-        mode="baseline" if is_baseline else mode,
-        episodes_per_map=cfg.episodes_per_map,
-        max_ticks=jnp.int32(cfg.max_ticks),
-        obs_max_ticks=jnp.int32(obs_max_ticks),
-        controlled_agent=0 if is_baseline else controlled_agent,
-        control_full_team=True if is_baseline else control_full_team,
-        fixed_objective_directive=False if is_baseline else fixed_objective_directive,
-        deterministic=True if is_baseline else cfg.deterministic,
-        policy_meta=policy_meta,
-        lower_meta=lower_meta,
-        baseline_kind=jnp.int32(_BASELINE_KIND_MAP[mode]) if is_baseline else None,
-        baseline_controlled_agent=jnp.int32(controlled_agent) if is_baseline else None,
-        baseline_full_team=jnp.bool_(control_full_team) if is_baseline else None,
-    )
-
-    return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+    staged_tables = tables_on_default_device(map_spec.tables)
+    try:
+        batch_out = _eval_exam_rollout_jit(
+            key,
+            staged_tables,
+            policy_params,
+            policy_obs_norm,
+            lower_params=lower_params,
+            lower_obs_norm=lower_obs_norm,
+            config=map_spec.config,
+            rules=map_spec.rules,
+            mode="baseline" if is_baseline else mode,
+            episodes_per_map=cfg.episodes_per_map,
+            max_ticks=jnp.int32(cfg.max_ticks),
+            obs_max_ticks=jnp.int32(obs_max_ticks),
+            controlled_agent=0 if is_baseline else controlled_agent,
+            control_full_team=True if is_baseline else control_full_team,
+            fixed_objective_directive=False if is_baseline else fixed_objective_directive,
+            deterministic=True if is_baseline else cfg.deterministic,
+            policy_meta=policy_meta,
+            lower_meta=lower_meta,
+            baseline_kind=jnp.int32(_BASELINE_KIND_MAP[mode]) if is_baseline else None,
+            baseline_controlled_agent=jnp.int32(controlled_agent) if is_baseline else None,
+            baseline_full_team=jnp.bool_(control_full_team) if is_baseline else None,
+        )
+        return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+    finally:
+        del staged_tables
 
 
 class _L2ExamCarry(NamedTuple):
@@ -2062,31 +2065,35 @@ def evaluate_level2_commander_on_map(
     # (e.g. 9000 ticks vs 6000-tick training) do not clamp remaining time to 0.0 mid-round.
     obs_max_ticks = max(1, int(cfg.max_ticks))
     key = jax.random.PRNGKey(int(cfg.seed))
-    batch_out = _eval_l2_exam_rollout_jit(
-        key,
-        map_spec.tables,
-        l2_policy.params,
-        l2_policy.obs_norm,
-        l1_params=None if l1_policy is None else l1_policy.params,
-        l1_obs_norm=None if l1_policy is None else l1_policy.obs_norm,
-        l0_params=None if l0_policy is None else l0_policy.params,
-        l0_obs_norm=None if l0_policy is None else l0_policy.obs_norm,
-        config=map_spec.config,
-        rules=map_spec.rules,
-        episodes_per_map=cfg.episodes_per_map,
-        max_ticks=jnp.int32(cfg.max_ticks),
-        obs_max_ticks=jnp.int32(obs_max_ticks),
-        controlled_agent=controlled_agent,
-        min_defenders=min_defenders,
-        max_defenders=max_defenders,
-        deterministic=cfg.deterministic,
-        disable_l2_orders=disable_l2_orders,
-        min_order_hold_ticks=resolved_hold_ticks,
-        l2_meta=l2_meta,
-        l1_meta=l1_meta,
-        l0_meta=l0_meta,
-    )
-    return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+    staged_tables = tables_on_default_device(map_spec.tables)
+    try:
+        batch_out = _eval_l2_exam_rollout_jit(
+            key,
+            staged_tables,
+            l2_policy.params,
+            l2_policy.obs_norm,
+            l1_params=None if l1_policy is None else l1_policy.params,
+            l1_obs_norm=None if l1_policy is None else l1_policy.obs_norm,
+            l0_params=None if l0_policy is None else l0_policy.params,
+            l0_obs_norm=None if l0_policy is None else l0_policy.obs_norm,
+            config=map_spec.config,
+            rules=map_spec.rules,
+            episodes_per_map=cfg.episodes_per_map,
+            max_ticks=jnp.int32(cfg.max_ticks),
+            obs_max_ticks=jnp.int32(obs_max_ticks),
+            controlled_agent=controlled_agent,
+            min_defenders=min_defenders,
+            max_defenders=max_defenders,
+            deterministic=cfg.deterministic,
+            disable_l2_orders=disable_l2_orders,
+            min_order_hold_ticks=resolved_hold_ticks,
+            l2_meta=l2_meta,
+            l1_meta=l1_meta,
+            l0_meta=l0_meta,
+        )
+        return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+    finally:
+        del staged_tables
 
 
 def evaluate_level2_commander_exam(
@@ -2564,26 +2571,30 @@ def evaluate_l1_obedience_on_map(
     l1_meta = _extract_policy_meta(l1_policy)
     l0_meta = _extract_policy_meta(l0_policy) if l0_policy is not None else None
     obs_max_ticks = _resolve_obs_max_ticks(l1_policy, map_spec.rules)
-    batch_out = _eval_l1_obedience_rollout_jit(
-        jax.random.PRNGKey(resolved_seed),
-        map_spec.tables,
-        l1_policy.params,
-        l1_policy.obs_norm,
-        l0_params=None if l0_policy is None else l0_policy.params,
-        l0_obs_norm=None if l0_policy is None else l0_policy.obs_norm,
-        config=map_spec.config,
-        rules=map_spec.rules,
-        episodes_per_map=resolved_ep,
-        max_ticks=resolved_ticks,
-        obs_max_ticks=jnp.int32(obs_max_ticks),
-        order_renew_ticks=jnp.int32(order_renew_ticks),
-        controlled_agent=controlled_agent,
-        control_full_team=control_full_team,
-        deterministic=resolved_det,
-        l1_meta=l1_meta,
-        l0_meta=l0_meta,
-    )
-    host_out: _L1ObedienceBatchOut = jax.device_get(batch_out)
+    staged_tables = tables_on_default_device(map_spec.tables)
+    try:
+        batch_out = _eval_l1_obedience_rollout_jit(
+            jax.random.PRNGKey(resolved_seed),
+            staged_tables,
+            l1_policy.params,
+            l1_policy.obs_norm,
+            l0_params=None if l0_policy is None else l0_policy.params,
+            l0_obs_norm=None if l0_policy is None else l0_policy.obs_norm,
+            config=map_spec.config,
+            rules=map_spec.rules,
+            episodes_per_map=resolved_ep,
+            max_ticks=resolved_ticks,
+            obs_max_ticks=jnp.int32(obs_max_ticks),
+            order_renew_ticks=jnp.int32(order_renew_ticks),
+            controlled_agent=controlled_agent,
+            control_full_team=control_full_team,
+            deterministic=resolved_det,
+            l1_meta=l1_meta,
+            l0_meta=l0_meta,
+        )
+        host_out: _L1ObedienceBatchOut = jax.device_get(batch_out)
+    finally:
+        del staged_tables
     angle_hist = np.asarray(host_out.target_angle_hist, dtype=np.int32)
     hold_within = float(np.sum(np.asarray(host_out.hold_within_ticks, dtype=np.float32)))
     hold_alive = float(np.sum(np.asarray(host_out.hold_alive_ticks, dtype=np.float32)))

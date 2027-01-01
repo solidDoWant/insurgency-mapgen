@@ -96,7 +96,7 @@ from mapgen.sim.core.hierarchy import (
     project_l1_directive_obs,
     sample_synthetic_l1_directives,
 )
-from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.map_bridge import MapSpec, tables_on_default_device
 from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
@@ -1283,42 +1283,45 @@ def evaluate_l0_combat_on_map(
 
     key = jax.random.PRNGKey(int(cfg.seed))
     is_baseline = mode != "policy"
-    batch_out = _eval_l0_combat_rollout_jit(
-        key,
-        map_spec.tables,
-        policy_params,
-        policy_obs_norm,
-        lower_params=lower_params,
-        lower_obs_norm=lower_obs_norm,
-        config=map_spec.config,
-        rules=map_spec.rules,
-        mode="baseline" if is_baseline else mode,
-        episodes_per_map=cfg.episodes_per_map,
-        max_ticks=jnp.int32(max_ticks),
-        controlled_agent=controlled_agent,
-        lo=jnp.float32(lo),
-        hi=jnp.float32(hi),
-        aim_jitter_deg=jnp.float32(aim_jitter_deg),
-        enemy_spawn_jitter=jnp.float32(enemy_spawn_jitter),
-        num_allies=num_allies,
-        num_enemies=num_enemies,
-        off_axis_prob=jnp.float32(off_axis_prob),
-        occluded_prob=jnp.float32(occluded_prob),
-        low_ammo_prob=jnp.float32(low_ammo_prob),
-        long_range_prob=jnp.float32(long_range_prob),
-        pitch_stop_prob=jnp.float32(pitch_stop_prob),
-        damage_reward_scale=jnp.float32(damage_reward_scale),
-        kill_reward=jnp.float32(kill_reward),
-        death_penalty=jnp.float32(death_penalty),
-        team_damage_penalty=jnp.float32(team_damage_penalty),
-        team_kill_penalty=jnp.float32(team_kill_penalty),
-        policy_meta=policy_meta,
-        lower_meta=lower_meta,
-        deterministic=True if is_baseline else cfg.deterministic,
-        baseline_kind=jnp.int32(_BASELINE_KIND_MAP[mode]) if is_baseline else None,
-    )
-
-    return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+    staged_tables = tables_on_default_device(map_spec.tables)
+    try:
+        batch_out = _eval_l0_combat_rollout_jit(
+            key,
+            staged_tables,
+            policy_params,
+            policy_obs_norm,
+            lower_params=lower_params,
+            lower_obs_norm=lower_obs_norm,
+            config=map_spec.config,
+            rules=map_spec.rules,
+            mode="baseline" if is_baseline else mode,
+            episodes_per_map=cfg.episodes_per_map,
+            max_ticks=jnp.int32(max_ticks),
+            controlled_agent=controlled_agent,
+            lo=jnp.float32(lo),
+            hi=jnp.float32(hi),
+            aim_jitter_deg=jnp.float32(aim_jitter_deg),
+            enemy_spawn_jitter=jnp.float32(enemy_spawn_jitter),
+            num_allies=num_allies,
+            num_enemies=num_enemies,
+            off_axis_prob=jnp.float32(off_axis_prob),
+            occluded_prob=jnp.float32(occluded_prob),
+            low_ammo_prob=jnp.float32(low_ammo_prob),
+            long_range_prob=jnp.float32(long_range_prob),
+            pitch_stop_prob=jnp.float32(pitch_stop_prob),
+            damage_reward_scale=jnp.float32(damage_reward_scale),
+            kill_reward=jnp.float32(kill_reward),
+            death_penalty=jnp.float32(death_penalty),
+            team_damage_penalty=jnp.float32(team_damage_penalty),
+            team_kill_penalty=jnp.float32(team_kill_penalty),
+            policy_meta=policy_meta,
+            lower_meta=lower_meta,
+            deterministic=True if is_baseline else cfg.deterministic,
+            baseline_kind=jnp.int32(_BASELINE_KIND_MAP[mode]) if is_baseline else None,
+        )
+        return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+    finally:
+        del staged_tables
 
 
 def evaluate_l0_directive_on_map(
@@ -1822,24 +1825,28 @@ def evaluate_l0_obedience_on_map(
         and pickup_order_prob > 0.0
     )
     obs_max_ticks = _resolve_obs_max_ticks(policy, map_spec.rules)
-    batch_out = _eval_l0_obedience_rollout_jit(
-        jax.random.PRNGKey(resolved_seed),
-        map_spec.tables,
-        policy.params,
-        policy.obs_norm,
-        config=config,
-        rules=map_spec.rules,
-        episodes_per_map=resolved_ep,
-        max_ticks=jnp.int32(resolved_ticks),
-        obs_max_ticks=jnp.int32(obs_max_ticks),
-        directive_renew_ticks=jnp.int32(directive_renew_ticks),
-        controlled_agent=controlled_agent,
-        enable_pickups=enable_pickups,
-        pickup_order_prob=jnp.float32(pickup_order_prob),
-        deterministic=resolved_det,
-        policy_meta=policy_meta,
-    )
-    host_out: _L0ObedienceBatchOut = jax.device_get(batch_out)
+    staged_tables = tables_on_default_device(map_spec.tables)
+    try:
+        batch_out = _eval_l0_obedience_rollout_jit(
+            jax.random.PRNGKey(resolved_seed),
+            staged_tables,
+            policy.params,
+            policy.obs_norm,
+            config=config,
+            rules=map_spec.rules,
+            episodes_per_map=resolved_ep,
+            max_ticks=jnp.int32(resolved_ticks),
+            obs_max_ticks=jnp.int32(obs_max_ticks),
+            directive_renew_ticks=jnp.int32(directive_renew_ticks),
+            controlled_agent=controlled_agent,
+            enable_pickups=enable_pickups,
+            pickup_order_prob=jnp.float32(pickup_order_prob),
+            deterministic=resolved_det,
+            policy_meta=policy_meta,
+        )
+        host_out: _L0ObedienceBatchOut = jax.device_get(batch_out)
+    finally:
+        del staged_tables
     move_prog = float(np.sum(np.asarray(host_out.move_progress_u, dtype=np.float32)))
     active_win = float(np.sum(np.asarray(host_out.active_windows, dtype=np.float32)))
     move_hist = np.asarray(host_out.move_angle_hist, dtype=np.int32)
