@@ -1265,7 +1265,8 @@ def _reposition_for_combat(
         rand_supp_hold=rand_supp_hold,
         scripted_viewer_mask=scripted_viewer_mask,
     )
-    new_state = state._replace(agents=agents, perception=perc)
+    eff_scripted = state.scripted_viewer_mask if scripted_viewer_mask is None else scripted_viewer_mask
+    new_state = state._replace(agents=agents, perception=perc, scripted_viewer_mask=eff_scripted)
     obs = (
         _build_obs(new_state, config, max_ticks=max_ticks, tables=tables)
         if compute_obs

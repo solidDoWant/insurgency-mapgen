@@ -104,7 +104,7 @@ from mapgen.sim.core.scripted_policy import (
     _stage_objective_xyz_and_cache,
     _weighted_d2_3d,
     default_scripted_params,
-    is_scripted_npc_policy,
+    npc_scripted_lane_mask,
 )
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
@@ -808,7 +808,8 @@ def _reset_commander_sim_state(
         ctx.num_agents,
     )
     ctrl_mask = sampled_mask & sim_state.agents.active_mask
-    scripted_mask = (~ctrl_mask) if is_scripted_npc_policy(ctx.npc_policy) else None
+    l2_lane_mask = npc_scripted_lane_mask(ctx.npc_policy, ctx.resolved_batch)
+    scripted_mask = None if l2_lane_mask is None else (l2_lane_mask[:, None] & (~ctrl_mask))
     perc = step_perception(
         k_perc,
         sim_state.agents,
@@ -1030,7 +1031,11 @@ def make_level2_commander_env(
                     npc_policy=npc_policy,
                     throw_policy=throw_policy,
                 )
-            l2_scripted_viewers = (~active_mask) if is_scripted_npc_policy(npc_policy) else None
+            l2_scripted_viewers = (
+                None
+                if (l2_lane_m := npc_scripted_lane_mask(npc_policy, resolved_batch)) is None
+                else (l2_lane_m[:, None] & (~active_mask))
+            )
             stepped_state, out = sim_step(
                 step_key,
                 carry.state,

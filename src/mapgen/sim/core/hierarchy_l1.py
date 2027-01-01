@@ -58,7 +58,7 @@ from mapgen.sim.core.hierarchy_frozen import (
     validate_lower_policy_obs_dim,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
-from mapgen.sim.core.scripted_policy import is_scripted_npc_policy
+from mapgen.sim.core.scripted_policy import npc_scripted_lane_mask
 from mapgen.sim.core.state import SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import (
     _build_obs,
@@ -346,20 +346,21 @@ def _build_l1_reset_state_and_obs(
     controlled_agent: int = 0,
     cache_stage_prob: float = 0.0,
     cache_near_spawn_prob: float = 0.0,
-    has_npc_policy: bool = True,
+    npc_policy: NpcPolicyFn | None = None,
 ) -> tuple[HierarchicalEnvState, jax.Array]:
     """Reset sim state, sample optional synthetic L2 orders, and build initial L1 state and obs."""
     num_agents = config.caps.agents
+    lane_mask = npc_scripted_lane_mask(npc_policy, resolved_batch)
     reset_scripted_mask = (
         None
-        if not has_npc_policy
-        else jnp.broadcast_to(
-            (
+        if lane_mask is None
+        else (
+            lane_mask[:, None]
+            & (
                 (jnp.arange(num_agents, dtype=jnp.int32) >= jnp.int32(n_att))
                 if n_att is not None
                 else (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))
-            )[None, :],
-            (resolved_batch, num_agents),
+            )[None, :]
         )
     )
     k_reset, k_ord = jax.random.split(key) if include_l2_order else (key, key)
@@ -467,7 +468,7 @@ def _make_level1_hierarchical_team_env(
             cache_stage_prob=cache_stage_prob,
             cache_near_spawn_prob=cache_near_spawn_prob,
             n_att=n_att,
-            has_npc_policy=is_scripted_npc_policy(npc_policy),
+            npc_policy=npc_policy,
         )
 
     def step_fn(
@@ -554,7 +555,11 @@ def _make_level1_hierarchical_team_env(
                 config,
                 rules=active_rules,
                 max_ticks=resolved_max_ticks,
-                scripted_viewer_mask=None if not is_scripted_npc_policy(npc_policy) else (~att_mask),
+                scripted_viewer_mask=(
+                    None
+                    if (lane_m := npc_scripted_lane_mask(npc_policy, resolved_batch)) is None
+                    else (lane_m[:, None] & (~att_mask))
+                ),
             )
             was_done = carry.done
             active = ~was_done
@@ -724,7 +729,7 @@ def make_level1_hierarchical_env(
             cache_near_spawn_prob=cache_near_spawn_prob,
             n_att=None,
             controlled_agent=controlled_agent,
-            has_npc_policy=is_scripted_npc_policy(npc_policy),
+            npc_policy=npc_policy,
         )
 
     def _raw_step(
@@ -799,10 +804,9 @@ def make_level1_hierarchical_env(
             )
             l1_single_scripted = (
                 None
-                if not is_scripted_npc_policy(npc_policy)
-                else jnp.broadcast_to(
-                    (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :],
-                    (resolved_batch, num_agents),
+                if (lane_m := npc_scripted_lane_mask(npc_policy, resolved_batch)) is None
+                else (
+                    lane_m[:, None] & (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :]
                 )
             )
             stepped_state, out = sim_step(

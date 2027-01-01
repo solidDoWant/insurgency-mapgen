@@ -706,7 +706,14 @@ def make_l0_combat_env_from_map_spec(
             (resolved_batch, num_agents),
         )
         base_state, _ = sim_reset(
-            k_base, tables, config, batch_size=resolved_batch, rules=rules, skip_perception=True, skip_obs=True
+            k_base,
+            tables,
+            config,
+            batch_size=resolved_batch,
+            rules=rules,
+            skip_perception=True,
+            skip_obs=True,
+            scripted_viewer_mask=l0_scripted_mask,
         )
         combat_state, _ = _reposition_for_combat(
             k_combat,
@@ -985,7 +992,14 @@ def _eval_l0_combat_rollout_jit(
         ),
     )
     base_state, _ = sim_reset(
-        k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_perception=True, skip_obs=True
+        k_reset,
+        tables,
+        config,
+        batch_size=episodes_per_map,
+        rules=rules,
+        skip_perception=True,
+        skip_obs=True,
+        scripted_viewer_mask=duel_scripted_mask,
     )
     init_state, _ = _reposition_for_combat(
         k_combat,

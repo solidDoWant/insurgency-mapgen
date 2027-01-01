@@ -63,7 +63,12 @@ from mapgen.sim.core.hierarchy import (
 )
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.objectives import ObjectiveRules
-from mapgen.sim.core.scripted_policy import is_scripted_npc_policy, scripted_sim_action
+from mapgen.sim.core.scripted_policy import (
+    is_scripted_npc_policy,
+    register_scripted_npc_lane_mask,
+    register_scripted_npc_policy,
+    scripted_sim_action,
+)
 from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
@@ -1294,6 +1299,19 @@ def make_pfsp_defender_npc_policy(
         lane_frac = (jnp.arange(batch_size, dtype=jnp.float32) + jnp.float32(0.5)) / jnp.float32(max(batch_size, 1))
         use_learned_lane = lane_frac >= jnp.float32(scripted_weight)
         return _blend_sim_actions_by_lane(use_learned_lane, learned_act, scripted_act)
+
+    if is_scripted_npc_policy(fallback_npc) and scripted_weight > 0.0:
+        if scripted_weight >= 1.0:
+            register_scripted_npc_policy(pfsp_defender_npc_policy)
+        else:
+
+            def _pfsp_scripted_lanes(batch_size: int) -> jax.Array:
+                lane_frac = (jnp.arange(batch_size, dtype=jnp.float32) + jnp.float32(0.5)) / jnp.float32(
+                    max(batch_size, 1)
+                )
+                return lane_frac < jnp.float32(scripted_weight)
+
+            register_scripted_npc_lane_mask(pfsp_defender_npc_policy, _pfsp_scripted_lanes)
 
     return pfsp_defender_npc_policy
 

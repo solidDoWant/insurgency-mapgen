@@ -25,6 +25,8 @@ from mapgen.sim.core import (
     MapSpec,
     MapSpecPrefetcher,
     default_training_map_spec,
+    evaluate_l0_combat_on_map,
+    load_core_policy,
     load_map_spec_cache,
     load_or_build_map_spec,
     map_spec_cache_key,
@@ -35,6 +37,7 @@ from mapgen.sim.core import (
 )
 from mapgen.sim.core import map_cache as map_cache_mod
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, make_level0_env, make_level2_env
+from mapgen.sim.core.exams import CoreExamConfig
 from mapgen.sim.core.exams_eval import _BASELINE_IDLE, _BASELINE_SCRIPTED, _exam_reset_scripted_mask
 from mapgen.sim.core.explosives import default_explosives_tables
 from mapgen.sim.core.map_bridge import pad_map_specs_to_common_shape
@@ -43,6 +46,7 @@ from mapgen.sim.core.sight import FOLIAGE_SCRIPTED_RANGE
 from mapgen.sim.core.state import STANCE_STAND, TEAM_INSURGENT, TEAM_SECURITY, BucketCaps, SimConfig, init_empty_state
 from mapgen.sim.core.step import sim_step
 from mapgen.sim.core.step_actions import idle_sim_action
+from mapgen.sim.core.train_runner_pfsp import make_pfsp_defender_npc_policy
 from mapgen.sim.map import (
     SimArea,
     SimDoor,
@@ -1179,3 +1183,72 @@ def test_foliage_adapter_and_exam_scripted_viewer_mask_wiring() -> None:
     )
     assert not bool(idle_bl[0, 0])
     assert bool(idle_bl[0, 1])
+
+
+def test_l0_combat_exam_all_modes_and_mixed_pfsp_per_lane_foliage(tmp_path: Path) -> None:
+    """L0 combat exam runs cleanly in policy/scripted/idle modes, and mixed PFSP sets per-lane scripted sight."""
+    base_spec = default_training_map_spec(num_agents=2, num_rays=16)
+    bush = jnp.asarray([[100.0, 0.0, 42.62, 55.44]], dtype=jnp.float32)
+    spec_with_bush = base_spec._replace(tables=base_spec.tables._replace(foliage_spheres=bush))
+
+    run_dir = tmp_path / "tiny_l0_run"
+    cfg = CoreTrainConfig(
+        iterations=1,
+        horizon=2,
+        batch_size=2,
+        num_minibatches=2,
+        num_epochs=1,
+        hidden_dim=16,
+        max_ticks=8,
+        seed=13,
+    )
+    train_level0_core([spec_with_bush], run_dir, cfg)
+    policy = load_core_policy(run_dir / "checkpoints" / "latest")
+
+    # 1. L0 combat exam completes without pytree mismatch in every mode (policy, scripted, idle).
+    exam_cfg = CoreExamConfig(episodes_per_map=2, seed=21)
+    for mode in ("policy", "scripted", "idle"):
+        metrics = evaluate_l0_combat_on_map(
+            spec_with_bush,
+            policy if mode == "policy" else None,
+            cfg=exam_cfg,
+            mode=mode,
+            max_ticks=4,
+        )
+        assert np.isfinite(metrics.win_rate)
+
+    # 2. Mixed PFSP defender policy (scripted_weight=0.5) sets per-lane scripted_viewer_mask:
+    # lanes 0..1 are scripted (defender sees through bush at 200u), lanes 2..3 are learned (blocked at 200u).
+    mixed_npc = make_pfsp_defender_npc_policy(policy, scripted_weight=0.5)
+    caps = base_spec.config.caps
+    l0_cfg = SimConfig(caps=caps, enable_rays=True, enable_objectives=False, enable_explosives=False)
+    vis = jnp.ones((caps.areas, caps.areas), dtype=jnp.bool_)
+    spawn_zones = jnp.asarray([[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32)
+    duel_tables = base_spec.tables._replace(
+        sight_table=vis,
+        sight_bvh=None,
+        foliage_spheres=bush,
+        spawn_zones=spawn_zones,
+        spawn_points=None,
+    )
+    _, reset_fn, step_fn = make_level0_env(
+        duel_tables,
+        l0_cfg,
+        batch_size=4,
+        controlled_agent=0,
+        npc_policy=mixed_npc,
+        auto_reset=False,
+    )
+    st0, _ = reset_fn(jax.random.PRNGKey(40), duel_tables)
+    assert st0.scripted_viewer_mask is not None
+    np.testing.assert_array_equal(
+        np.asarray(st0.scripted_viewer_mask),
+        [[False, True], [False, True], [False, False], [False, False]],
+    )
+    # Controlled attacker (agent 0) blocked on all 4 lanes; defender (agent 1) sees ONLY on scripted lanes 0..1.
+    np.testing.assert_array_equal(np.asarray(st0.perception.sight_matrix[:, 0, 1]), [False, False, False, False])
+    np.testing.assert_array_equal(np.asarray(st0.perception.sight_matrix[:, 1, 0]), [True, True, False, False])
+
+    st1, _ = step_fn(jax.random.PRNGKey(41), st0, jnp.zeros((4, FLAT_ACTION_DIM), dtype=jnp.float32), duel_tables)
+    np.testing.assert_array_equal(np.asarray(st1.perception.sight_matrix[:, 0, 1]), [False, False, False, False])
+    np.testing.assert_array_equal(np.asarray(st1.perception.sight_matrix[:, 1, 0]), [True, True, False, False])
