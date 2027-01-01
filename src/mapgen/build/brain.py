@@ -81,8 +81,8 @@ from mapgen.sim._jaxmotor_kinematics import IntentArrays
 from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.bullet_hits import STANCES, committed_map
 from mapgen.sim.doors import PLAYER_MODES
-from mapgen.sim.evolve import ATTACK, decode, genome_vector
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
+from mapgen.sim.genome import ATTACK, decode, genome_vector
 from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, LightOrders, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
