@@ -2213,6 +2213,143 @@ def _clip_sheets_raw_gpu(  # noqa: PLR0917
     )
 
 
+def _sheet_columns_chunk_gpu(
+    triangles: MeshTriangles,
+    gpu_s: _GpuUprightSheets,
+    chunk_specs: Sequence[_BoxSpec],
+    start_box: int,
+    *,
+    cell: float,
+    cell_d: jax.Array,
+    half_d: jax.Array,
+    inv_cell_d: jax.Array,
+    offsets: Sequence[int],
+    per_box_parts: list[list[SheetWalls]],
+    interpret: bool,
+) -> None:
+    """Compute GPU `sheet_columns` for `chunk_specs`, recursively sub-chunking and strip-splitting on GPU."""
+    b_pad = 1 if len(chunk_specs) == 1 else _GPU_BOX_CHUNK
+    b_act, b_lo_x, b_lo_y, b_hi_x, b_hi_y, _, _, cx, cy, nx_a, ny_a, r_off = jax.device_put(
+        _pack_box_chunk(chunk_specs, b_pad)
+    )
+    n_act_d, tot_p_d, flat_cnt = _count_sheet_pairs_gpu(
+        gpu_s.valid,
+        gpu_s.lo_x,
+        gpu_s.lo_y,
+        gpu_s.hi_x,
+        gpu_s.hi_y,
+        b_act,
+        b_lo_x,
+        b_lo_y,
+        b_hi_x,
+        b_hi_y,
+        cx,
+        cy,
+        nx_a,
+        ny_a,
+        half_d,
+        inv_cell_d,
+    )
+    n_act_v, tot_p_v = jax.device_get((n_act_d, tot_p_d))
+    n_act, tot_p = int(n_act_v), int(tot_p_v)
+    if tot_p == 0:
+        return
+
+    can_split = len(chunk_specs) > 1 or chunk_specs[0][3] > 1 or chunk_specs[0][4] > 1
+    max_bs = _SHEET_PAIR_LADDER[-1][0]
+    if tot_p < 0 or tot_p > _MAX_GPU_SHEET_PAIRS or n_act > max_bs:
+        if not can_split:
+            per_box_parts[start_box].append(sheet_columns(triangles, chunk_specs[0][0], cell, upright=False))
+            return
+        if len(chunk_specs) > 1:
+            mid = len(chunk_specs) // 2
+            _sheet_columns_chunk_gpu(
+                triangles,
+                gpu_s,
+                chunk_specs[:mid],
+                start_box,
+                cell=cell,
+                cell_d=cell_d,
+                half_d=half_d,
+                inv_cell_d=inv_cell_d,
+                offsets=offsets,
+                per_box_parts=per_box_parts,
+                interpret=interpret,
+            )
+            _sheet_columns_chunk_gpu(
+                triangles,
+                gpu_s,
+                chunk_specs[mid:],
+                start_box + mid,
+                cell=cell,
+                cell_d=cell_d,
+                half_d=half_d,
+                inv_cell_d=inv_cell_d,
+                offsets=offsets,
+                per_box_parts=per_box_parts,
+                interpret=interpret,
+            )
+            return
+        n_strips = 2 if tot_p < 0 else max(2, (tot_p + _MAX_GPU_SHEET_PAIRS - 1) // _MAX_GPU_SHEET_PAIRS)
+        for strip in _split_sheet_box_strips(chunk_specs[0], cell=cell, n_strips=n_strips):
+            _sheet_columns_chunk_gpu(
+                triangles,
+                gpu_s,
+                (strip,),
+                start_box,
+                cell=cell,
+                cell_d=cell_d,
+                half_d=half_d,
+                inv_cell_d=inv_cell_d,
+                offsets=offsets,
+                per_box_parts=per_box_parts,
+                interpret=interpret,
+            )
+        return
+
+    bs_cap, p_cap = _select_coupled_caps(
+        max(n_act, 1), max(tot_p, 1), _SHEET_PAIR_LADDER, small=(256, 4096) if interpret else None
+    )
+    nw_d, o_ray, o_low, o_high, o_tri, o_b = _clip_sheets_raw_gpu(
+        flat_cnt,
+        gpu_s.lo_x,
+        gpu_s.lo_y,
+        gpu_s.hi_y,
+        gpu_s.tri_id,
+        gpu_s.vx_hi,
+        gpu_s.vx_lo,
+        gpu_s.vy_hi,
+        gpu_s.vy_lo,
+        gpu_s.vz,
+        cx,
+        cy,
+        ny_a,
+        r_off,
+        cell_d,
+        half_d,
+        inv_cell_d,
+        np.int32(tot_p),
+        np.int32(start_box),
+        bs_cap=bs_cap,
+        p_cap=p_cap,
+        s_pad=gpu_s.s_pad,
+    )
+    nw = int(nw_d)
+    if nw == 0:
+        return
+    r_raw, l_raw, h_raw, t_raw, b_raw = jax.device_get((o_ray, o_low, o_high, o_tri, o_b))
+    r_np = np.asarray(r_raw[:nw], dtype=np.int64)
+    l_np = np.asarray(l_raw[:nw], dtype=np.float64)
+    h_np = np.asarray(h_raw[:nw], dtype=np.float64)
+    t_np = np.asarray(t_raw[:nw], dtype=np.int64)
+    b_np = np.asarray(b_raw[:nw], dtype=np.int64)
+    for local_b in range(len(chunk_specs)):
+        k = start_box + local_b
+        sel = np.flatnonzero(b_np == k)
+        if len(sel):
+            per_box_parts[k].append(SheetWalls(r_np[sel] - offsets[k], l_np[sel], h_np[sel], t_np[sel]))
+
+
 def sheet_columns_batch_gpu(
     triangles: MeshTriangles,
     boxes: Sequence[npt.NDArray[np.float64]],
@@ -2228,94 +2365,52 @@ def sheet_columns_batch_gpu(
     if gpu_s.count == 0:
         return [SheetWalls(empty_i, empty_f, empty_f, empty_i) for _ in boxes]
 
-    box_specs = []
+    cell_f = float(cell)
+    box_specs: list[_BoxSpec] = []
     offsets: list[int] = []
     total_cells = 0
     for box in boxes:
-        corner, nx, ny = _grid(box, cell)
+        corner, nx, ny = _grid(box, cell_f)
         box_specs.append((box, (0.0, 0.0), corner, nx, ny, total_cells))
         offsets.append(total_cells)
         total_cells += nx * ny
 
     b_step = 1 if len(box_specs) == 1 else _GPU_BOX_CHUNK
-    out: list[SheetWalls] = [SheetWalls(empty_i, empty_f, empty_f, empty_i) for _ in boxes]
+    per_box_parts: list[list[SheetWalls]] = [[] for _ in boxes]
     with JAX_DEVICE_LOCK:
         cell_d, half_d, inv_cell_d = jax.device_put(
-            (np.float32(cell), np.float32(float(cell) / 2.0), np.float32(1.0 / float(cell)))
+            (np.float32(cell_f), np.float32(cell_f / 2.0), np.float32(1.0 / cell_f))
         )
         for start in range(0, len(box_specs), b_step):
-            chunk_specs = box_specs[start : start + b_step]
-            b_pad = 1 if len(chunk_specs) == 1 else _GPU_BOX_CHUNK
-            b_act, b_lo_x, b_lo_y, b_hi_x, b_hi_y, _, _, cx, cy, nx_a, ny_a, r_off = jax.device_put(
-                _pack_box_chunk(chunk_specs, b_pad)
+            _sheet_columns_chunk_gpu(
+                triangles,
+                gpu_s,
+                box_specs[start : start + b_step],
+                start,
+                cell=cell_f,
+                cell_d=cell_d,
+                half_d=half_d,
+                inv_cell_d=inv_cell_d,
+                offsets=offsets,
+                per_box_parts=per_box_parts,
+                interpret=interpret,
             )
-            n_act_d, tot_p_d, flat_cnt = _count_sheet_pairs_gpu(
-                gpu_s.valid,
-                gpu_s.lo_x,
-                gpu_s.lo_y,
-                gpu_s.hi_x,
-                gpu_s.hi_y,
-                b_act,
-                b_lo_x,
-                b_lo_y,
-                b_hi_x,
-                b_hi_y,
-                cx,
-                cy,
-                nx_a,
-                ny_a,
-                half_d,
-                inv_cell_d,
+    empty = SheetWalls(empty_i, empty_f, empty_f, empty_i)
+    out: list[SheetWalls] = []
+    for parts in per_box_parts:
+        if not parts:
+            out.append(empty)
+        elif len(parts) == 1:
+            out.append(parts[0])
+        else:
+            out.append(
+                SheetWalls(
+                    np.concatenate([p.rays for p in parts]),
+                    np.concatenate([p.low for p in parts]),
+                    np.concatenate([p.high for p in parts]),
+                    np.concatenate([p.triangle for p in parts]),
+                )
             )
-            n_act_v, tot_p_v = jax.device_get((n_act_d, tot_p_d))
-            n_act, tot_p = int(n_act_v), int(tot_p_v)
-            if tot_p == 0:
-                continue
-            if tot_p > _MAX_GPU_SHEET_PAIRS:
-                for local_b, (box, *_) in enumerate(chunk_specs):
-                    out[start + local_b] = sheet_columns(triangles, box, cell, upright=False)
-                continue
-            bs_cap, p_cap = _select_coupled_caps(
-                max(n_act, 1), max(tot_p, 1), _SHEET_PAIR_LADDER, small=(256, 4096) if interpret else None
-            )
-            nw_d, o_ray, o_low, o_high, o_tri, o_b = _clip_sheets_raw_gpu(
-                flat_cnt,
-                gpu_s.lo_x,
-                gpu_s.lo_y,
-                gpu_s.hi_y,
-                gpu_s.tri_id,
-                gpu_s.vx_hi,
-                gpu_s.vx_lo,
-                gpu_s.vy_hi,
-                gpu_s.vy_lo,
-                gpu_s.vz,
-                cx,
-                cy,
-                ny_a,
-                r_off,
-                cell_d,
-                half_d,
-                inv_cell_d,
-                np.int32(tot_p),
-                np.int32(start),
-                bs_cap=bs_cap,
-                p_cap=p_cap,
-                s_pad=gpu_s.s_pad,
-            )
-            nw = int(nw_d)
-            if nw == 0:
-                continue
-            r_raw, l_raw, h_raw, t_raw, b_raw = jax.device_get((o_ray, o_low, o_high, o_tri, o_b))
-            r_np = np.asarray(r_raw[:nw], dtype=np.int64)
-            l_np = np.asarray(l_raw[:nw], dtype=np.float64)
-            h_np = np.asarray(h_raw[:nw], dtype=np.float64)
-            t_np = np.asarray(t_raw[:nw], dtype=np.int64)
-            b_np = np.asarray(b_raw[:nw], dtype=np.int64)
-            for local_b in range(len(chunk_specs)):
-                k = start + local_b
-                sel = np.flatnonzero(b_np == k)
-                if len(sel):
-                    out[k] = SheetWalls(r_np[sel] - offsets[k], l_np[sel], h_np[sel], t_np[sel])
     return out
 
 

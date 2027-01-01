@@ -2116,7 +2116,7 @@ def solid_stretches_batch_gpu(
         rays_sel = hits.rays[some]
         faces_sel = hits.faces[some]
         heights_sel = hits.heights[some]
-        q_f = np.rint((-np.round(heights_sel, _TIE) + 0.0) * (10**_TIE)) if np.isfinite(heights_sel).all() else None
+        q_f = np.rint(heights_sel * float(-(10**_TIE))) if np.isfinite(heights_sel).all() else None
         steps_sel = hits.crossing[faces_sel]
         if (
             q_f is None
@@ -2279,7 +2279,7 @@ def depths_batch_gpu(
         rays_sel = hits.rays[some]
         faces_sel = hits.faces[some]
         heights_sel = hits.heights[some]
-        q_f = np.rint((-np.round(heights_sel, _TIE) + 0.0) * (10**_TIE)) if np.isfinite(heights_sel).all() else None
+        q_f = np.rint(heights_sel * float(-(10**_TIE))) if np.isfinite(heights_sel).all() else None
         steps_sel = hits.crossing[faces_sel]
         start_raw = None if start is None else start[rays_sel]
         if (

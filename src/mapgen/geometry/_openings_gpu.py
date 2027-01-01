@@ -296,10 +296,15 @@ def eval_cvx_pairs_5shifts_gpu(
 
         _recheck_borderline_f64(idx, bucket, ps_c, pc_c, cells=cells, mask=mask, is_prism=is_prism)
 
+        p_any, o_any = np.nonzero(mask & np.uint8(31))
+        if not len(p_any):
+            continue
+        m_bits = mask[p_any, o_any]
         for s_i in range(5):
-            p_idx, o_idx = np.nonzero((mask & np.uint8(1 << s_i)) != 0)
-            if not len(p_idx):
+            sel = (m_bits & np.uint8(1 << s_i)) != 0
+            if not np.any(sel):
                 continue
+            p_idx, o_idx = p_any[sel], o_any[sel]
             if is_prism:
                 sid = ps_c[p_idx]
                 col = pc_c[p_idx] * 64 + o_idx.astype(np.int64)
