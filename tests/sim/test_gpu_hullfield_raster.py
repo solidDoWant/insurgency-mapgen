@@ -1799,3 +1799,139 @@ def test_gpu_inside_solid_grids_zero_retrace_and_cached_small_batch(monkeypatch:
     assert res[0] >= 0
     assert res[1] == -1
     assert len(mesh._inside_casters) == 0, "Small batch with cached GPU BVH must not build CPU Embree casters"
+
+
+def test_gpu_thin_walls_subchunks_multi_box_and_single_box_without_cpu_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Small `_MAX_GPU_THIN_CUTS` triggers GPU multi-box splitting and single-box row-strip splitting with 0-diff."""
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    bx, by = 4096.0, -4096.0
+    # Dense array of thin X-walls and thin Y-walls so both cuts and entry->exit pairs easily exceed small caps.
+    box_list: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = [
+        ((bx - 160.0, by - 160.0, -16.0), (bx + 160.0, by + 160.0, 0.0)),
+    ]
+    for k in range(-96, 100, 24):
+        box_list.append(((bx + k, by - 120.0, 0.0), (bx + k + 3.0, by + 120.0, 120.0)))
+        box_list.append(((bx - 120.0, by + k, 16.0), (bx + 120.0, by + k + 3.0, 96.0)))
+    mesh = _box_mesh(box_list)
+    tris = hullfield.mesh_triangles(mesh)
+
+    boxes = [
+        np.array([bx - 128.0, by - 128.0, bx + 128.0, by + 128.0], dtype=np.float64),  # large whole-scene box
+        np.array([bx - 80.0, by - 80.0, bx + 48.0, by + 64.0], dtype=np.float64),
+        np.array([bx - 32.0, by - 96.0, bx + 96.0, by + 32.0], dtype=np.float64),
+        np.array([bx + 0.0, by + 0.0, bx + 112.0, by + 112.0], dtype=np.float64),
+        np.array([bx + 500.0, by + 500.0, bx + 564.0, by + 564.0], dtype=np.float64),  # empty box
+    ]
+    grids: list[tuple[np.ndarray, int, int]] = []
+    cpu_walls: list[ThinWalls] = []
+    for box in boxes:
+        corner, nx, ny = hfb._grid(box, hfb.CELL)
+        origin = corner.astype(np.float32)
+        grids.append((origin, nx, ny))
+        cpu_walls.append(hfb._thin_walls(tris, origin, nx, ny, hfb.CELL))
+    assert sum(len(w.rays) for w in cpu_walls) > 200
+
+    # Forbid any CPU `_thin_walls` fallback!
+    monkeypatch.setattr(hfb, "_thin_walls", mock.Mock(side_effect=AssertionError("CPU _thin_walls must not be called")))
+    # Force aggressive sub-chunking on BOTH multi-box chunks and single-box strips (cuts and pairs).
+    monkeypatch.setattr(hfgr, "_MAX_GPU_THIN_CUTS", 80)
+
+    # 1. Multi-box batch (len=5 -> splits boxes in half AND splits large boxes into row strips on GPU).
+    gpu_multi = hfgr.thin_walls_batch_gpu(tris, grids, hfb.CELL, interpret=True)
+    assert len(gpu_multi) == len(cpu_walls)
+    for gpu_w, cpu_w in zip(gpu_multi, cpu_walls, strict=True):
+        gr, go, gl, gh = _sorted_thin_walls(gpu_w)
+        cr, co, cl, ch = _sorted_thin_walls(cpu_w)
+        np.testing.assert_array_equal(gr, cr)
+        np.testing.assert_array_equal(go, co)
+        np.testing.assert_allclose(gl, cl, atol=1e-4, rtol=0.0)
+        np.testing.assert_allclose(gh, ch, atol=1e-4, rtol=0.0)
+
+    # 2. Single giant box (len=1 -> splits along ny for axis=0 and nx for axis=1 on GPU).
+    gpu_single = hfgr.thin_walls_batch_gpu(tris, [grids[0]], hfb.CELL, interpret=True)[0]
+    gr, go, gl, gh = _sorted_thin_walls(gpu_single)
+    cr, co, cl, ch = _sorted_thin_walls(cpu_walls[0])
+    np.testing.assert_array_equal(gr, cr)
+    np.testing.assert_array_equal(go, co)
+    np.testing.assert_allclose(gl, cl, atol=1e-4, rtol=0.0)
+    np.testing.assert_allclose(gh, ch, atol=1e-4, rtol=0.0)
+
+
+def test_gpu_upright_walls_subchunks_multi_box_and_single_box_without_cpu_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Small `_MAX_GPU_SHEET_PAIRS` triggers GPU multi-box and single-box (X & Y) strip splitting with 0-diff."""
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    bx, by = -2048.0, 3072.0
+    verts_list: list[np.ndarray] = []
+    faces_list: list[np.ndarray] = []
+    v_off = 0
+    for k in range(-48, 56, 16):
+        v = np.array(
+            [
+                [bx + k, by - 48.0, 0.0],
+                [bx + k, by + 48.0, 0.0],
+                [bx + k, by + 48.0, 64.0],
+                [bx + k, by - 48.0, 64.0],
+                [bx + k, by - 48.0, 63.5],
+                [bx + k, by + 48.0, 63.5],
+                [bx + k, by + 48.0, 128.0],
+                [bx + k, by - 48.0, 128.0],
+            ],
+            dtype=np.float64,
+        )
+        f = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], dtype=np.int64) + v_off
+        verts_list.append(v)
+        faces_list.append(f)
+        v_off += len(v)
+    verts = np.concatenate(verts_list, axis=0)
+    faces = np.concatenate(faces_list, axis=0)
+    mesh = CollisionMesh(verts, faces, sheet_faces=np.ones(len(faces), dtype=np.bool_))
+    tris = hullfield.mesh_triangles(mesh)
+
+    boxes = [
+        np.array([bx - 64.0, by - 64.0, bx + 64.0, by + 64.0], dtype=np.float64),  # large box (X-strip split)
+        np.array([bx - 32.0, by - 32.0, bx + 48.0, by + 48.0], dtype=np.float64),
+        np.array([bx + 0.0, by - 56.0, bx + 0.0, by + 56.0], dtype=np.float64),  # narrow box
+        np.array([bx + 300.0, by + 300.0, bx + 364.0, by + 364.0], dtype=np.float64),  # empty
+    ]
+    cpu_walls = [hfb._upright_walls(tris, b, hfb.CELL) for b in boxes]
+    assert len(cpu_walls[0].rays) > 20
+
+    monkeypatch.setattr(
+        hfb, "_upright_walls", mock.Mock(side_effect=AssertionError("CPU _upright_walls must not be called"))
+    )
+    monkeypatch.setattr(hfgr, "_MAX_GPU_SHEET_PAIRS", 40)
+
+    # 1. Multi-box batch.
+    gpu_multi = hfgr.upright_walls_batch_gpu(tris, boxes, hfb.CELL, interpret=True)
+    for gpu_w, cpu_w in zip(gpu_multi, cpu_walls, strict=True):
+        np.testing.assert_array_equal(gpu_w.rays, cpu_w.rays)
+        np.testing.assert_allclose(gpu_w.low, cpu_w.low, atol=1e-4, rtol=0.0)
+        np.testing.assert_allclose(gpu_w.high, cpu_w.high, atol=1e-4, rtol=0.0)
+        np.testing.assert_array_equal(gpu_w.triangle, cpu_w.triangle)
+
+    # 2. Single large box (X-strip split) + single 1-column box (Y-strip split via nx=1).
+    gpu_single = hfgr.upright_walls_batch_gpu(tris, [boxes[0]], hfb.CELL, interpret=True)[0]
+    np.testing.assert_array_equal(gpu_single.rays, cpu_walls[0].rays)
+    np.testing.assert_allclose(gpu_single.low, cpu_walls[0].low, atol=1e-4, rtol=0.0)
+    np.testing.assert_allclose(gpu_single.high, cpu_walls[0].high, atol=1e-4, rtol=0.0)
+    np.testing.assert_array_equal(gpu_single.triangle, cpu_walls[0].triangle)
+
+    # Explicitly exercise Y-strip splitting (`nx == 1, ny > 1`) via `upright_walls_batch_gpu_vram`.
+    narrow_box = np.array([bx + 0.0, by - 56.0, bx + 0.0, by + 56.0], dtype=np.float64)
+    corner_1, _, ny_1 = hfb._grid(narrow_box, hfb.CELL)
+    spec_1col = [(narrow_box, (0.0, 0.0), corner_1, 1, ny_1, 0)]
+    n_ref, r_ref, l_ref, h_ref, t_ref, _ = hfgr.upright_walls_batch_gpu_vram(tris, spec_1col, hfb.CELL, interpret=True)
+    monkeypatch.setattr(hfgr, "_MAX_GPU_SHEET_PAIRS", 8)
+    n_sub, r_sub, l_sub, h_sub, t_sub, _ = hfgr.upright_walls_batch_gpu_vram(tris, spec_1col, hfb.CELL, interpret=True)
+    assert n_sub == n_ref
+    assert n_sub > 0
+    np.testing.assert_array_equal(np.asarray(r_sub)[:n_sub], np.asarray(r_ref)[:n_ref])
+    np.testing.assert_allclose(np.asarray(l_sub)[:n_sub], np.asarray(l_ref)[:n_ref], atol=1e-5, rtol=0.0)
+    np.testing.assert_allclose(np.asarray(h_sub)[:n_sub], np.asarray(h_ref)[:n_ref], atol=1e-5, rtol=0.0)
+    np.testing.assert_array_equal(np.asarray(t_sub)[:n_sub], np.asarray(t_ref)[:n_ref])
