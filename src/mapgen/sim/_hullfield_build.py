@@ -1347,62 +1347,41 @@ def _hits_over_batch_gpu(
     return [_finalize_with_solids_state(st) for st in states]
 
 
-def _batch_parts_inside_caches(
+def _batch_parts_inside_caches_specs(
     whole: MeshTriangles,
-    part_tiles: Sequence[Sequence[TileHits]],
+    part_shift_specs: Sequence[Sequence[tuple[npt.NDArray[np.float32], int, int, float]]],
     windows: Sequence[tuple[float, float]],
 ) -> list[_InsideCache]:
-    """Batch `solid_faces` once across all shifted grids and height windows of multiple parts."""
+    """Batch `solid_faces` once across all shifted grids and height windows of multiple parts from grid specs."""
     if whole.mesh is None:
-        return [{} for _ in part_tiles]
+        return [{} for _ in part_shift_specs]
     specs: list[tuple[npt.NDArray[np.float32], int, int, float, float]] = []
     owners: list[tuple[int, int, tuple[float, float]]] = []
-    for p_idx, whole_tiles in enumerate(part_tiles):
-        for k, tile in enumerate(whole_tiles):
+    for p_idx, shift_specs in enumerate(part_shift_specs):
+        for k, (origin, nx, ny, cell) in enumerate(shift_specs):
             for z_span in windows:
-                specs.append((tile.origin, tile.nx, tile.ny, tile.cell, float(z_span[1])))
+                specs.append((origin, nx, ny, cell, float(z_span[1])))
                 owners.append((p_idx, k, z_span))
     results = _batch_solid_faces(whole.mesh, specs, clip=whole.clip)
-    caches: list[_InsideCache] = [{} for _ in part_tiles]
+    caches: list[_InsideCache] = [{} for _ in part_shift_specs]
     for (p_idx, k, z_span), res in zip(owners, results, strict=True):
         caches[p_idx][k, z_span] = res
     return caches
 
 
-# Host RAM budget for caching per-part raster tiles from `opening_cells_with_parts` to `unended_columns`.
+# Host RAM budget for caching per-part grids and `solid_faces` from `opening_cells_with_parts` to `unended_columns`.
 _MAX_PART_CACHE_BYTES: Final = 2 * 1024 * 1024 * 1024
 
 
 class _PreparedPart(NamedTuple):
-    """Per-part rasterization and `solid_faces` state shared across `opening_cells_with_parts` and `unended_columns`."""
+    """Per-part merged grids and `solid_faces` state shared across `opening_cells_with_parts` and `unended_columns`."""
 
     grids: _HalfCellGrids
-    whole_tiles: list[TileHits]
-    sight_tiles: list[TileHits]
-    half_tile: TileHits
     inside_cache: _InsideCache
 
 
-def _tile_nbytes(tile: TileHits) -> int:
-    return (
-        tile.ids.nbytes
-        + tile.nz.nbytes
-        + tile.rays.nbytes
-        + tile.faces.nbytes
-        + tile.heights.nbytes
-        + tile.inner.nbytes
-        + tile.walls.rays.nbytes
-        + tile.walls.low.nbytes
-        + tile.walls.high.nbytes
-        + tile.walls.triangle.nbytes
-    )
-
-
 def _prepared_part_nbytes(prep: _PreparedPart) -> int:
-    total = sum(_tile_nbytes(t) for t in prep.whole_tiles) + _tile_nbytes(prep.half_tile)
-    for wt, st in zip(prep.whole_tiles, prep.sight_tiles, strict=True):
-        if st.rays is not wt.rays:
-            total += _tile_nbytes(st)
+    total = 0
     for entry in prep.inside_cache.values():
         total += sum(arr.nbytes for arr in entry)
     for spans in (prep.grids.seen, prep.grids.clipped):
@@ -1447,16 +1426,9 @@ def _premerge_grids_gpu(grids_list: list[_HalfCellGrids]) -> list[_HalfCellGrids
 def _prepare_gpu_part_batch(
     batch: Sequence[_Part],
     searched: _Searched,
-) -> tuple[
-    list[_HalfCellGrids],
-    list[list[TileHits]],
-    list[list[TileHits]],
-    list[TileHits],
-    list[_InsideCache],
-]:
-    """Rasterize shifted/half tiles and batch `solid_faces` once for a chunk of opening parts."""
+) -> tuple[list[_HalfCellGrids], list[_InsideCache]]:
+    """Build merged half-cell grids and batch `solid_faces` once for a chunk of opening parts (zero tile D2H)."""
     whole, windows = searched.triangles, searched.windows
-    sight = sight_triangles(whole)
     n_workers = min(_raster_workers(), len(batch))
     if n_workers > 1:
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
@@ -1464,17 +1436,156 @@ def _prepare_gpu_part_batch(
     else:
         raw_grids = [searched.grids_of(part) for part in batch]
     grids_list = _premerge_grids_gpu(raw_grids)
-    n_shifts = len(grids_list[0].shifts)
-    all_boxes = [
-        part.box + np.tile(shift, 2) for part, grids in zip(batch, grids_list, strict=True) for shift in grids.shifts
-    ]
-    all_whole_tiles = tile_hits_many(whole, all_boxes, CELL)
-    all_sight_tiles = _derive_sight_tiles(whole, sight, all_whole_tiles, all_boxes, CELL)
-    half_tiles = tile_hits_many(sight, [part.box for part in batch], CELL / 2)
-    part_whole_tiles = [all_whole_tiles[i * n_shifts : (i + 1) * n_shifts] for i in range(len(batch))]
-    part_sight_tiles = [all_sight_tiles[i * n_shifts : (i + 1) * n_shifts] for i in range(len(batch))]
-    inside_caches = _batch_parts_inside_caches(whole, part_whole_tiles, windows)
-    return grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches
+    part_shift_specs: list[list[tuple[npt.NDArray[np.float32], int, int, float]]] = []
+    for part, grids in zip(batch, grids_list, strict=True):
+        shift_specs = []
+        for shift in grids.shifts:
+            corner, nx, ny = _grid(part.box + np.tile(shift, 2), CELL)
+            shift_specs.append((corner.astype(np.float32), nx, ny, CELL))
+        part_shift_specs.append(shift_specs)
+    inside_caches = _batch_parts_inside_caches_specs(whole, part_shift_specs, windows)
+    return grids_list, inside_caches
+
+
+def _half_grid_inside_specs(
+    half_spec: tuple[npt.NDArray[np.float32], int, int, float],
+    shift_specs: Sequence[tuple[npt.NDArray[np.float32], int, int, float]],
+    shift_solids: Sequence[npt.NDArray[np.int64]],
+) -> tuple[npt.NDArray[np.int64], ...] | None:
+    """Gather `solid_faces` for the half-cell grid (`CELL / 2`) from its four `CELL` sub-grid specs when aligned."""
+    half_origin_f32, half_nx, half_ny, half_step = half_spec
+    count = half_nx * half_ny
+    if count == 0:
+        return (np.zeros(0, np.int64),)
+    half_origin = half_origin_f32.astype(np.float64)
+    hi_idx, hj_idx = np.divmod(np.arange(count, dtype=np.int64), half_ny)
+    a, b = hi_idx & 1, hj_idx & 1
+    i, j = hi_idx >> 1, hj_idx >> 1
+    out = np.full(count, -1, np.int64)
+    covered = np.zeros(count, np.bool_)
+    for k, ((origin_f32, nx, ny, cell), solid) in enumerate(zip(shift_specs, shift_solids, strict=True)):
+        ak, bk = divmod(k, 2)
+        expected = half_origin + np.array([ak * half_step, bk * half_step], np.float64)
+        if not np.array_equal(origin_f32.astype(np.float64), expected) or cell != 2.0 * half_step:
+            return None
+        sel = (a == ak) & (b == bk) & (i < nx) & (j < ny)
+        out[sel] = solid[i[sel] * ny + j[sel]]
+        covered[sel] = True
+    return (out,) if covered.all() else None
+
+
+def _resolve_half_inside_specs(
+    inside_cache: _InsideCache,
+    windows: Sequence[tuple[float, float]],
+    half_spec: tuple[npt.NDArray[np.float32], int, int, float],
+    shift_specs: Sequence[tuple[npt.NDArray[np.float32], int, int, float]],
+) -> tuple[npt.NDArray[np.int64], ...] | None:
+    """Resolve `solid_faces` for the half-cell grid from `inside_cache` using grid specs alone."""
+    if not inside_cache or not windows:
+        return None
+    if (None, windows[-1]) in inside_cache:
+        return (inside_cache[None, windows[-1]][0],)
+    return _half_grid_inside_specs(
+        half_spec, shift_specs, [inside_cache[k, windows[-1]][0] for k in range(len(shift_specs))]
+    )
+
+
+def _same_whole_and_sight_inside(
+    whole: MeshTriangles,
+    k: int,
+    *,
+    grids: _HalfCellGrids,
+    windows: Sequence[tuple[float, float]],
+    inside_cache: _InsideCache,
+) -> bool:
+    """Whether `grids` and `inside_cache` on shift `k` allow `sight` to reuse `whole` when geometry hits match."""
+    if len(grids.clipped[0]) > 0:
+        return False
+    mesh = whole.mesh
+    if mesh is None:
+        return True
+    has_see_through = bool(mesh.see_through_faces.any())
+    has_no_floor = bool(mesh.no_floor_faces.any())
+    for z_span in windows:
+        entry = inside_cache.get((k, z_span))
+        if entry is None or (len(entry) > 1 and (entry[1] >= 0).any()):
+            return False
+        if has_see_through or has_no_floor:
+            view_in = entry[0]
+            pos = view_in >= 0
+            if pos.any():
+                faces_in = view_in[pos]
+                if (has_see_through and mesh.see_through_faces[faces_in].any()) or (
+                    has_no_floor and mesh.no_floor_faces[faces_in].any()
+                ):
+                    return False
+    return True
+
+
+def _prepare_stream_vram_meta(
+    total_cells: int,
+    nx_list: Sequence[int],
+    ny_list: Sequence[int],
+    ray_offsets: Sequence[int],
+    *,
+    active_flags: Sequence[bool],
+    owned_masks: Sequence[npt.NDArray[np.bool_]],
+    col_grids: Sequence[npt.NDArray[np.int64]],
+    counts: Sequence[int],
+    reals: Sequence[Spans],
+    interpret: bool,
+) -> tuple[npt.NDArray[np.bool_], Any, Any, Any, Any, Any] | None:
+    """Upload per-stream `ray_keep_mask`, `global_col_of_ray`, and conservative `real` spans to VRAM once."""
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim._hullfield_gpu import (  # noqa: PLC0415
+        _MIN_FLAT_CELLS_PAD,
+        _SENTINEL_RAY,
+        _next_pow4,
+        _pad_1d,
+        pack_real_spans_conservative_f32,
+    )
+    from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK  # noqa: PLC0415
+
+    max_cols = _SENTINEL_RAY // 4
+    cells_pad = 1024 if (interpret and total_cells <= 1024) else _next_pow4(max(total_cells, 1), _MIN_FLAT_CELLS_PAD)
+    ray_keep = np.zeros(total_cells, dtype=np.bool_)
+    gcol_of_ray = np.zeros(total_cells, dtype=np.int32)
+    real_c_parts: list[npt.NDArray[np.int32]] = []
+    real_l_parts: list[npt.NDArray[np.float64]] = []
+    real_h_parts: list[npt.NDArray[np.float64]] = []
+    col_cursor = 0
+    for act, nx, ny, off, omask, cgrid, cnt, real in zip(
+        active_flags, nx_list, ny_list, ray_offsets, owned_masks, col_grids, counts, reals, strict=True
+    ):
+        if not act:
+            continue
+        if col_cursor + cnt >= max_cols:
+            return None
+        n_c = nx * ny
+        if n_c > 0:
+            ray_keep[off : off + n_c] = omask
+            gcol_of_ray[off : off + n_c] = (cgrid + col_cursor).astype(np.int32)
+        if len(real[0]) > 0:
+            real_c_parts.append((real[0] + col_cursor).astype(np.int32))
+            real_l_parts.append(real[1])
+            real_h_parts.append(real[2])
+        col_cursor += cnt
+
+    real_gcol = np.concatenate(real_c_parts) if real_c_parts else np.zeros(0, dtype=np.int32)
+    real_lo = np.concatenate(real_l_parts) if real_l_parts else np.zeros(0, dtype=np.float64)
+    real_hi = np.concatenate(real_h_parts) if real_h_parts else np.zeros(0, dtype=np.float64)
+    real_gcol_d, real_lo_up_d, real_hi_dn_d = pack_real_spans_conservative_f32(
+        real_gcol, real_lo, real_hi, interpret=interpret
+    )
+    with JAX_DEVICE_LOCK:
+        ray_keep_u8_d, gcol_of_ray_d = jax.device_put(
+            (
+                _pad_1d(ray_keep.astype(np.uint8), cells_pad, 0),
+                _pad_1d(gcol_of_ray, cells_pad, 0),
+            )
+        )
+    return ray_keep, ray_keep_u8_d, gcol_of_ray_d, real_gcol_d, real_lo_up_d, real_hi_dn_d
 
 
 def _resolve_cached_inside(
@@ -1498,136 +1609,212 @@ def _resolve_cached_inside(
     return None
 
 
-def _collect_opening_stretch_items(
+def _opening_stream_real(grids: _HalfCellGrids, k: int | None, is_whole: bool) -> Spans:
+    """Return the already-merged `real` spans for one `(grids, k, is_whole)` stream box."""
+    if grids.seen_merged:
+        src = grids.all_merged if (is_whole and grids.all_merged is not None) else grids.seen
+        return grids.spans_of(k, src)
+    kinds = (grids.seen, grids.clipped) if is_whole else (grids.seen,)
+    own = [grids.spans_of(k, spans) for spans in kinds]
+    return _merge_spans(own[0] if len(own) == 1 else both_spans(*own))
+
+
+def _resolve_batch_half_insides(
     batch: Sequence[_Part],
-    searched: _Searched,
-    *,
-    over_windows: Sequence[tuple[float, float]],
-    grids_list: Sequence[_HalfCellGrids],
-    part_whole_tiles: Sequence[Sequence[TileHits]],
-    part_sight_tiles: Sequence[Sequence[TileHits]],
-    half_tiles: Sequence[TileHits],
+    whole_batch: Any,
     inside_caches: Sequence[_InsideCache],
+    windows: Sequence[tuple[float, float]],
+    n_shifts: int,
+) -> list[tuple[npt.NDArray[np.int64], ...] | None]:
+    """Gather half-cell `solid_faces` for every part in `batch` from shifted `CELL` grid specs."""
+    half_insides: list[tuple[npt.NDArray[np.int64], ...] | None] = []
+    for p_idx, part in enumerate(batch):
+        shift_specs = [
+            (
+                whole_batch.origins[p_idx * n_shifts + k],
+                whole_batch.nx_list[p_idx * n_shifts + k],
+                whole_batch.ny_list[p_idx * n_shifts + k],
+                CELL,
+            )
+            for k in range(n_shifts)
+        ]
+        hc, hnx, hny = _grid(part.box, CELL / 2)
+        half_insides.append(
+            _resolve_half_inside_specs(
+                inside_caches[p_idx], windows, (hc.astype(np.float32), hnx, hny, CELL / 2), shift_specs
+            )
+        )
+    return half_insides
+
+
+def _resolve_stream_inside_per_box(
+    active_flags: Sequence[bool],
+    p_indices: Sequence[int],
+    k_list: Sequence[int | None],
+    *,
+    z_span: tuple[float, float],
+    over_all: tuple[float, float] | None,
+    triangles: MeshTriangles,
+    inside_caches: Sequence[_InsideCache],
+    half_insides: Sequence[tuple[npt.NDArray[np.int64], ...] | None],
+) -> list[tuple[npt.NDArray[np.int64], ...] | None] | None:
+    """Resolve per-box `solid_faces` tuples for one `(stream, z_span)` VRAM pass."""
+    if over_all is not None and z_span == over_all:
+        return None
+    out: list[tuple[npt.NDArray[np.int64], ...] | None] = []
+    for act, p_idx, k_val in zip(active_flags, p_indices, k_list, strict=True):
+        if not act:
+            out.append(None)
+        elif k_val is None:
+            out.append(half_insides[p_idx])
+        else:
+            ic = inside_caches[p_idx]
+            if (k_val, z_span) in ic:
+                out.append(ic[k_val, z_span] if triangles.clip else (ic[k_val, z_span][0],))
+            else:
+                out.append(None)
+    return out
+
+
+def _build_opening_stream_boxes(
+    tile_batch: Any,
+    *,
+    is_whole: bool,
+    is_half: bool,
+    batch: Sequence[_Part],
+    grids_list: Sequence[_HalfCellGrids],
+    active_flags: Sequence[bool],
 ) -> tuple[
-    list[tuple[FieldHits, float, npt.NDArray[np.bool_] | None]],
-    list[
-        tuple[
-            int,
-            npt.NDArray[np.int64],
-            int,
-            Spans,
-            npt.NDArray[np.uint64] | None,
-            Sequence[tuple[float, float]],
-        ]
-    ],
+    list[int],
+    list[int | None],
+    list[npt.NDArray[np.bool_]],
+    list[npt.NDArray[np.int64]],
+    list[int],
+    list[Spans],
+    list[npt.NDArray[np.uint64] | None],
 ]:
-    """Assemble batched `solid_stretches` inputs and metadata for one chunk of `opening_cells` parts."""
-    whole, over_all, windows, _ = searched.triangles, searched.over_all, searched.windows, searched.solids
-    sight = sight_triangles(whole)
+    """Build per-box owned masks, column grids, and merged `real` spans for one `opening_cells` stream."""
     n_shifts = len(grids_list[0].shifts)
-    hits_reqs: list[
-        tuple[
-            MeshTriangles,
-            TileHits,
-            tuple[float, float],
-            tuple[npt.NDArray[np.int64], ...] | None,
-            npt.NDArray[np.bool_] | None,
-        ]
-    ] = []
-    pending_meta: list[
-        tuple[
-            int,
-            npt.NDArray[np.bool_],
-            npt.NDArray[np.int64],
-            int,
-            Spans,
-            npt.NDArray[np.uint64] | None,
-            float,
-            Sequence[tuple[float, float]],
-        ]
-    ] = []
-    owned_col_cache: dict[tuple[int, int | None], tuple[npt.NDArray[np.bool_], npt.NDArray[np.int64]]] = {}
-    for p_idx, (part, grids, whole_tiles, sight_tiles, half_tile, inside_cache) in enumerate(
-        zip(batch, grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches, strict=True)
+    cell = tile_batch.cell
+    triangles = tile_batch.triangles
+    p_indices: list[int] = []
+    k_list: list[int | None] = []
+    owned_masks: list[npt.NDArray[np.bool_]] = []
+    col_grids: list[npt.NDArray[np.int64]] = []
+    counts: list[int] = []
+    reals: list[Spans] = []
+    real_keys_list: list[npt.NDArray[np.uint64] | None] = []
+    empty_span: Spans = (np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.float64))
+    for b_idx, (origin, nx, ny, act) in enumerate(
+        zip(tile_batch.origins, tile_batch.nx_list, tile_batch.ny_list, active_flags, strict=True)
     ):
+        p_idx = b_idx if is_half else (b_idx // n_shifts)
+        k_val: int | None = None if is_half else (b_idx % n_shifts)
+        p_indices.append(p_idx)
+        k_list.append(k_val)
+        grids = grids_list[p_idx]
         count = int(grids.size.prod()) * n_shifts
-        half_inside = _resolve_half_inside(inside_cache, windows, half_tile, whole_tiles)
-        for triangles, kinds, tiles in (
-            (whole, (grids.seen, grids.clipped), whole_tiles),
-            (sight, (grids.seen,), sight_tiles),
-        ):
-            for cell, _, k in grids.rasters():
-                if k is None and triangles is whole:
-                    continue
-                if (
-                    triangles is sight
-                    and k is not None
-                    and _same_whole_and_sight(
-                        whole,
-                        k,
-                        whole_tile=whole_tiles[k],
-                        sight_tile=sight_tiles[k],
-                        grids=grids,
-                        windows=windows,
-                        inside_cache=inside_cache,
-                    )
-                ):
-                    continue
-                if grids.seen_merged:
-                    src = grids.all_merged if (len(kinds) > 1 and grids.all_merged is not None) else grids.seen
-                    real = grids.spans_of(k, src)
-                else:
-                    own = [grids.spans_of(k, spans) for spans in kinds]
-                    real = _merge_spans(own[0] if len(own) == 1 else both_spans(*own))
-                real_keys = _col_z_key(real[0], real[1]) if len(real[0]) and count < (1 << 24) else None
-                tile = half_tile if k is None else tiles[k]
-                owned_col = owned_col_cache.get((p_idx, k))
-                if owned_col is None:
-                    empty_grid = _no_hits(triangles, tile.origin, tile.nx, tile.ny)
-                    owned_col = (part.owns(empty_grid, cell), grids.columns_of(k, empty_grid))
-                    owned_col_cache[p_idx, k] = owned_col
-                owned_mask, col_grid = owned_col
-                for z_span in (over_all, *windows) if k is not None else windows[-1:]:
-                    cached = _resolve_cached_inside(
-                        triangles=triangles,
-                        tile=tile,
-                        k=k,
-                        z_span=z_span,
-                        over_all=over_all,
-                        inside_cache=inside_cache,
-                        half_inside=half_inside,
-                    )
-                    hits_reqs.append((triangles, tile, z_span, cached, None))
-                    pending_meta.append(
-                        (
-                            p_idx,
-                            owned_mask,
-                            col_grid,
-                            count,
-                            real,
-                            real_keys,
-                            z_span[0],
-                            over_windows if z_span is over_all else (z_span,),
-                        )
-                    )
-    hits_list = _hits_over_batch_gpu(hits_reqs)
-    stretch_items: list[tuple[FieldHits, float, npt.NDArray[np.bool_] | None]] = []
-    stretch_meta: list[
-        tuple[
-            int,
-            npt.NDArray[np.int64],
-            int,
-            Spans,
-            npt.NDArray[np.uint64] | None,
-            Sequence[tuple[float, float]],
-        ]
-    ] = []
-    for hits, (p_idx, owned_mask, col_grid, count, real, real_keys, bottom, check_windows) in zip(
-        hits_list, pending_meta, strict=True
-    ):
-        stretch_items.append((hits, bottom, owned_mask))
-        stretch_meta.append((p_idx, col_grid, count, real, real_keys, check_windows))
-    return stretch_items, stretch_meta
+        counts.append(count)
+        if not act:
+            owned_masks.append(np.zeros(nx * ny, np.bool_))
+            col_grids.append(np.zeros(nx * ny, np.int64))
+            reals.append(empty_span)
+            real_keys_list.append(None)
+            continue
+        empty_grid = _no_hits(triangles, origin, nx, ny)
+        owned_masks.append(batch[p_idx].owns(empty_grid, cell))
+        col_grids.append(grids.columns_of(k_val, empty_grid))
+        real = _opening_stream_real(grids, k_val, is_whole)
+        reals.append(real)
+        real_keys_list.append(_col_z_key(real[0], real[1]) if len(real[0]) and count < (1 << 24) else None)
+    return p_indices, k_list, owned_masks, col_grids, counts, reals, real_keys_list
+
+
+def _run_opening_stream_vram(
+    tile_batch: Any,
+    *,
+    is_whole: bool,
+    is_half: bool,
+    batch: Sequence[_Part],
+    grids_list: Sequence[_HalfCellGrids],
+    inside_caches: Sequence[_InsideCache],
+    half_insides: Sequence[tuple[npt.NDArray[np.int64], ...] | None],
+    active_flags: Sequence[bool],
+    z_spans: Sequence[tuple[float, float]],
+    over_all: tuple[float, float],
+    over_windows: Sequence[tuple[float, float]],
+    found_per_part: list[list[npt.NDArray[np.int64]]],
+    interpret: bool,
+) -> bool:
+    """Evaluate one VRAM `GpuTileBatch` stream across `z_spans` for `opening_cells`. Returns False on int32 overflow."""
+    from mapgen.sim._hullfield_gpu_raster import tile_batch_uncovered_stretches_gpu  # noqa: PLC0415
+
+    if not any(active_flags):
+        return True
+    n_shifts = len(grids_list[0].shifts)
+    p_indices, k_list, owned_masks, col_grids, counts, reals, real_keys_list = _build_opening_stream_boxes(
+        tile_batch,
+        is_whole=is_whole,
+        is_half=is_half,
+        batch=batch,
+        grids_list=grids_list,
+        active_flags=active_flags,
+    )
+    vram_meta = _prepare_stream_vram_meta(
+        tile_batch.total_cells,
+        tile_batch.nx_list,
+        tile_batch.ny_list,
+        tile_batch.ray_offsets,
+        active_flags=active_flags,
+        owned_masks=owned_masks,
+        col_grids=col_grids,
+        counts=counts,
+        reals=reals,
+        interpret=interpret,
+    )
+    if vram_meta is None:
+        return False
+    ray_keep_np, ray_keep_u8_d, gcol_of_ray_d, real_gcol_d, real_lo_up_d, real_hi_dn_d = vram_meta
+
+    for z_span in z_spans:
+        inside_per_box = _resolve_stream_inside_per_box(
+            active_flags,
+            p_indices,
+            k_list,
+            z_span=z_span,
+            over_all=over_all,
+            triangles=tile_batch.triangles,
+            inside_caches=inside_caches,
+            half_insides=half_insides,
+        )
+        check_windows = over_windows if z_span == over_all else (z_span,)
+        stretches = tile_batch_uncovered_stretches_gpu(
+            tile_batch,
+            z_span=z_span,
+            ray_keep_mask_np=ray_keep_np,
+            ray_keep_u8_d=ray_keep_u8_d,
+            global_col_of_ray_d=gcol_of_ray_d,
+            real_gcol_d=real_gcol_d,
+            real_lo_up_d=real_lo_up_d,
+            real_hi_dn_d=real_hi_dn_d,
+            inside_per_box=inside_per_box,
+            check_windows=check_windows,
+            to_the_bottom=False,
+            interpret=interpret,
+        )
+        if stretches is None:
+            return False
+        for b_idx, stretch in enumerate(stretches):
+            if len(stretch[0]) == 0:
+                continue
+            p_idx = p_indices[b_idx]
+            _, found_list = _eval_opening_more_than_item(
+                (p_idx, col_grids[b_idx], counts[b_idx], reals[b_idx], real_keys_list[b_idx], check_windows),
+                stretch,
+                n_shifts,
+            )
+            found_per_part[p_idx].extend(found_list)
+    return True
 
 
 def _eval_opening_more_than_item(
@@ -1658,66 +1845,148 @@ def _eval_opening_more_than_item(
     ]
 
 
+def _run_opening_batch_vram(
+    batch: Sequence[_Part],
+    searched: _Searched,
+    *,
+    sight: MeshTriangles,
+    over_windows: Sequence[tuple[float, float]],
+    grids_list: Sequence[_HalfCellGrids],
+    inside_caches: Sequence[_InsideCache],
+    found_per_part: list[list[npt.NDArray[np.int64]]],
+    interpret: bool,
+) -> bool:
+    """Run whole, sight, and half-cell VRAM streams for one chunk of `opening_cells` parts."""
+    from mapgen.sim._hullfield_gpu_raster import (  # noqa: PLC0415
+        build_gpu_tile_batch,
+        derive_sight_gpu_tile_batch,
+    )
+
+    whole, over_all, windows = searched.triangles, searched.over_all, searched.windows
+    n_shifts = len(grids_list[0].shifts)
+    all_boxes = [
+        part.box + np.tile(shift, 2) for part, grids in zip(batch, grids_list, strict=True) for shift in grids.shifts
+    ]
+    whole_batch = build_gpu_tile_batch(whole, all_boxes, CELL, interpret=interpret)
+    if whole_batch is None:
+        return False
+    sight_batch, same_ws_box = derive_sight_gpu_tile_batch(
+        whole, sight, whole_batch, all_boxes, CELL, interpret=interpret
+    )
+    half_insides = _resolve_batch_half_insides(batch, whole_batch, inside_caches, windows, n_shifts)
+
+    ok = _run_opening_stream_vram(
+        whole_batch,
+        is_whole=True,
+        is_half=False,
+        batch=batch,
+        grids_list=grids_list,
+        inside_caches=inside_caches,
+        half_insides=half_insides,
+        active_flags=[True] * len(all_boxes),
+        z_spans=(over_all, *windows),
+        over_all=over_all,
+        over_windows=over_windows,
+        found_per_part=found_per_part,
+        interpret=interpret,
+    )
+    del whole_batch
+    if not ok or sight_batch is None:
+        return False
+
+    sight_active = [
+        not (
+            bool(same_ws_box[p_idx * n_shifts + k])
+            and _same_whole_and_sight_inside(
+                whole, k, grids=grids_list[p_idx], windows=windows, inside_cache=inside_caches[p_idx]
+            )
+        )
+        for p_idx in range(len(batch))
+        for k in range(n_shifts)
+    ]
+    ok = _run_opening_stream_vram(
+        sight_batch,
+        is_whole=False,
+        is_half=False,
+        batch=batch,
+        grids_list=grids_list,
+        inside_caches=inside_caches,
+        half_insides=half_insides,
+        active_flags=sight_active,
+        z_spans=(over_all, *windows),
+        over_all=over_all,
+        over_windows=over_windows,
+        found_per_part=found_per_part,
+        interpret=interpret,
+    )
+    del sight_batch
+    if not ok:
+        return False
+
+    half_batch = build_gpu_tile_batch(sight, [part.box for part in batch], CELL / 2, interpret=interpret)
+    if half_batch is None:
+        return False
+    return _run_opening_stream_vram(
+        half_batch,
+        is_whole=False,
+        is_half=True,
+        batch=batch,
+        grids_list=grids_list,
+        inside_caches=inside_caches,
+        half_insides=half_insides,
+        active_flags=[True] * len(batch),
+        z_spans=windows[-1:],
+        over_all=over_all,
+        over_windows=over_windows,
+        found_per_part=found_per_part,
+        interpret=interpret,
+    )
+
+
 def _opening_cells_parts_gpu(
     parts: Sequence[_Part],
     searched: _Searched,
     *,
     part_cache: dict[int, _PreparedPart] | None = None,
 ) -> list[npt.NDArray[np.int64]]:
-    """Run `opening_cells` across `parts` in GPU-batched chunks (shared static VRAM raster + batched stretches)."""
+    """Run `opening_cells` across `parts` in VRAM-resident GPU batches (zero bulk tile/stretch D2H)."""
     if not parts:
         return []
-    from mapgen.sim._hullfield_gpu import solid_stretches_batch_gpu  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import _default_interpret  # noqa: PLC0415
 
+    sight = sight_triangles(searched.triangles)
     over_windows = _maximal_windows(searched.windows)
+    interp = _default_interpret()
     out: list[npt.NDArray[np.int64]] = []
     cached_bytes = 0
     for start in range(0, len(parts), _GPU_PART_BATCH):
         batch = parts[start : start + _GPU_PART_BATCH]
-        grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches = _prepare_gpu_part_batch(
-            batch, searched
-        )
-        n_shifts = len(grids_list[0].shifts)
-        stretch_items, stretch_meta = _collect_opening_stretch_items(
+        grids_list, inside_caches = _prepare_gpu_part_batch(batch, searched)
+        found_per_part: list[list[npt.NDArray[np.int64]]] = [[] for _ in batch]
+        ok = _run_opening_batch_vram(
             batch,
             searched,
+            sight=sight,
             over_windows=over_windows,
             grids_list=grids_list,
-            part_whole_tiles=part_whole_tiles,
-            part_sight_tiles=part_sight_tiles,
-            half_tiles=half_tiles,
             inside_caches=inside_caches,
+            found_per_part=found_per_part,
+            interpret=interp,
         )
-        stretches = solid_stretches_batch_gpu(stretch_items)
-        found_per_part: list[list[npt.NDArray[np.int64]]] = [[] for _ in batch]
-        non_empty = [
-            (meta, stretch) for meta, stretch in zip(stretch_meta, stretches, strict=True) if len(stretch[0]) > 0
-        ]
-        n_workers = min(_raster_workers(), len(non_empty))
-        if n_workers > 1:
-            with ThreadPoolExecutor(max_workers=n_workers) as pool:
-                eval_results = list(
-                    pool.map(lambda it, ns=n_shifts: _eval_opening_more_than_item(it[0], it[1], ns), non_empty)
-                )
+        if not ok:
+            for local_i, part in enumerate(batch):
+                out.append(_cells_of_part_single(searched, part, inside_caches[local_i]))
         else:
-            eval_results = [_eval_opening_more_than_item(meta, stretch, n_shifts) for meta, stretch in non_empty]
-        for p_idx, found_list in eval_results:
-            found_per_part[p_idx].extend(found_list)
-        for local_i, (grids, found) in enumerate(zip(grids_list, found_per_part, strict=True)):
-            out.append(grids.cells[np.unique(np.concatenate(found))] if found else np.zeros((0, 2), np.int64))
-            if part_cache is not None and cached_bytes < _MAX_PART_CACHE_BYTES:
-                prep = _PreparedPart(
-                    grids,
-                    part_whole_tiles[local_i],
-                    part_sight_tiles[local_i],
-                    half_tiles[local_i],
-                    inside_caches[local_i],
-                )
+            for grids, found in zip(grids_list, found_per_part, strict=True):
+                out.append(grids.cells[np.unique(np.concatenate(found))] if found else np.zeros((0, 2), np.int64))
+        if part_cache is not None and cached_bytes < _MAX_PART_CACHE_BYTES:
+            for local_i, (grids, ic) in enumerate(zip(grids_list, inside_caches, strict=True)):
+                prep = _PreparedPart(grids, ic)
                 sz = _prepared_part_nbytes(prep)
                 if cached_bytes + sz <= _MAX_PART_CACHE_BYTES:
                     part_cache[start + local_i] = prep
                     cached_bytes += sz
-        del batch, grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches, stretch_items, stretches
+        del batch, grids_list, inside_caches
 
     if len(parts) > _GPU_PART_BATCH:
         gc.collect()
@@ -1869,35 +2138,29 @@ def _prepare_unended_real_entry(
     return False, real
 
 
-def _batch_unended_reals_gpu(
-    raster_entries: Sequence[
+def _batch_unended_reals_vram(
+    entries: Sequence[
         tuple[
-            int,
             _HalfCellGrids,
             MeshTriangles,
             tuple[Spans, ...],
-            TileHits,
             float,
             npt.NDArray[np.float64],
             int | None,
             npt.NDArray[np.int64],
             npt.NDArray[np.bool_],
             npt.NDArray[np.bool_] | None,
-            npt.NDArray[np.bool_] | None,
-            int,
-            _InsideCache,
-            tuple[npt.NDArray[np.int64], ...] | None,
         ]
     ],
     whole: MeshTriangles,
 ) -> list[Spans]:
-    """Batch GPU `sheet_columns` and `merge_spans` for all active `unended_columns` raster entries."""
+    """Batch GPU `sheet_columns` and `merge_spans` for all active `unended_columns` stream boxes."""
     from mapgen.sim._hullfield_gpu import merge_spans_batch_gpu  # noqa: PLC0415
     from mapgen.sim._hullfield_gpu_raster import sheet_columns_batch_gpu  # noqa: PLC0415
 
     sheet_groups: dict[tuple[bool, float], tuple[MeshTriangles, list[int], list[npt.NDArray[np.float64]]]] = {}
-    for entry_idx, entry in enumerate(raster_entries):
-        triangles, cell, box_shifted = entry[2], entry[5], entry[6]
+    for entry_idx, entry in enumerate(entries):
+        triangles, cell, box_shifted = entry[1], entry[3], entry[4]
         g_key = (triangles is whole, float(cell))
         if g_key not in sheet_groups:
             sheet_groups[g_key] = (triangles, [], [])
@@ -1905,22 +2168,22 @@ def _batch_unended_reals_gpu(
         sheet_groups[g_key][2].append(box_shifted)
 
     empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
-    sheets_by_entry: list[SheetWalls] = [SheetWalls(empty_i, empty_f, empty_f, empty_i)] * len(raster_entries)
+    sheets_by_entry: list[SheetWalls] = [SheetWalls(empty_i, empty_f, empty_f, empty_i)] * len(entries)
     for (_, cell_f), (tri_g, e_indices, boxes_g) in sheet_groups.items():
         for e_idx, sh in zip(e_indices, sheet_columns_batch_gpu(tri_g, boxes_g, cell_f), strict=True):
             sheets_by_entry[e_idx] = sh
 
-    results: list[Spans] = [(empty_i, empty_f, empty_f)] * len(raster_entries)
+    results: list[Spans] = [(empty_i, empty_f, empty_f)] * len(entries)
     to_merge_idx: list[int] = []
     to_merge_raw: list[Spans] = []
-    for entry_idx, entry in enumerate(raster_entries):
+    for entry_idx, entry in enumerate(entries):
         done, real = _prepare_unended_real_entry(
-            entry[1],
-            entry[3],
-            entry[7],
-            col_grid=entry[8],
-            owned_mask=entry[9],
-            cell_in_openings=entry[11],
+            entry[0],
+            entry[2],
+            entry[5],
+            col_grid=entry[6],
+            owned_mask=entry[7],
+            cell_in_openings=entry[8],
             sheets=sheets_by_entry[entry_idx],
         )
         if done:
@@ -1932,214 +2195,6 @@ def _batch_unended_reals_gpu(
         for e_idx, merged in zip(to_merge_idx, merge_spans_batch_gpu(to_merge_raw), strict=True):
             results[e_idx] = merged
     return results
-
-
-def _collect_unended_stretch_items(
-    batch: Sequence[_Part],
-    searched: _Searched,
-    *,
-    grids_list: Sequence[_HalfCellGrids],
-    part_whole_tiles: Sequence[Sequence[TileHits]],
-    part_sight_tiles: Sequence[Sequence[TileHits]],
-    half_tiles: Sequence[TileHits],
-    inside_caches: Sequence[_InsideCache],
-    opening_cell_keys: npt.NDArray[np.int64] | None = None,
-) -> tuple[
-    list[tuple[FieldHits, float, npt.NDArray[np.bool_] | None]],
-    list[
-        tuple[
-            int,
-            bool,
-            int | None,
-            float,
-            FieldHits,
-            npt.NDArray[np.bool_],
-            npt.NDArray[np.int64],
-            int,
-            Spans,
-            npt.NDArray[np.uint64] | None,
-            float,
-        ]
-    ],
-]:
-    """Assemble batched `solid_stretches` inputs and metadata for one chunk of `unended_columns` parts."""
-    whole, _, windows, _ = searched.triangles, searched.over_all, searched.windows, searched.solids
-    sight = sight_triangles(whole)
-    n_shifts = len(grids_list[0].shifts)
-    openings = None if whole.mesh is None else whole.mesh.openings
-    raster_entries: list[
-        tuple[
-            int,
-            _HalfCellGrids,
-            MeshTriangles,
-            tuple[Spans, ...],
-            TileHits,
-            float,
-            npt.NDArray[np.float64],
-            int | None,
-            npt.NDArray[np.int64],
-            npt.NDArray[np.bool_],
-            npt.NDArray[np.bool_] | None,
-            npt.NDArray[np.bool_] | None,
-            int,
-            _InsideCache,
-            tuple[npt.NDArray[np.int64], ...] | None,
-        ]
-    ] = []
-    owned_col_cache: dict[
-        tuple[int, int | None], tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_], npt.NDArray[np.bool_] | None]
-    ] = {}
-    for p_idx, (part, grids, whole_tiles, sight_tiles, half_tile, inside_cache) in enumerate(
-        zip(batch, grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches, strict=True)
-    ):
-        cell_in_openings = _cells_in_keys(grids.cells, opening_cell_keys) if opening_cell_keys is not None else None
-        if cell_in_openings is not None and not cell_in_openings.any():
-            continue
-        count = int(grids.size.prod()) * n_shifts
-        half_inside = _resolve_half_inside(inside_cache, windows, half_tile, whole_tiles)
-        active_cells = grids.cells[cell_in_openings] if cell_in_openings is not None else grids.cells
-        same_openings = _same_openings_clip(openings, active_cells)
-        no_nearby_clips = not _has_nearby_clip_solids(searched, part)
-        for triangles, kinds, tiles in (
-            (whole, (grids.seen, grids.clipped), whole_tiles),
-            (sight, (grids.seen,), sight_tiles),
-        ):
-            for cell, shift, k in grids.rasters():
-                if k is None and triangles is whole:
-                    continue
-                box_shifted = part.box + np.tile(shift, 2)
-                if (
-                    triangles is sight
-                    and k is not None
-                    and same_openings
-                    and no_nearby_clips
-                    and _same_whole_and_sight(
-                        whole,
-                        k,
-                        whole_tile=whole_tiles[k],
-                        sight_tile=sight_tiles[k],
-                        grids=grids,
-                        windows=windows,
-                        inside_cache=inside_cache,
-                    )
-                    and _same_sheet_faces_in_box(whole, sight, box_shifted, cell)
-                ):
-                    continue
-                tile = half_tile if k is None else tiles[k]
-                cached_oc = owned_col_cache.get((p_idx, k))
-                if cached_oc is None:
-                    empty_grid = _no_hits(triangles, tile.origin, tile.nx, tile.ny)
-                    col_grid = grids.columns_of(k, empty_grid)
-                    owned_mask = part.owns(empty_grid, cell)
-                    only_rays: npt.NDArray[np.bool_] | None = None
-                    if cell_in_openings is not None:
-                        owned_mask = owned_mask & cell_in_openings[col_grid // n_shifts]
-                        only_rays = owned_mask
-                    cached_oc = (col_grid, owned_mask, only_rays)
-                    owned_col_cache[p_idx, k] = cached_oc
-                col_grid, owned_mask, only_rays = cached_oc
-                if cell_in_openings is not None and not owned_mask.any():
-                    continue
-                raster_entries.append(
-                    (
-                        p_idx,
-                        grids,
-                        triangles,
-                        kinds,
-                        tile,
-                        cell,
-                        box_shifted,
-                        k,
-                        col_grid,
-                        owned_mask,
-                        only_rays,
-                        cell_in_openings,
-                        count,
-                        inside_cache,
-                        half_inside,
-                    )
-                )
-
-    merged_reals = _batch_unended_reals_gpu(raster_entries, whole)
-    hits_reqs: list[
-        tuple[
-            MeshTriangles,
-            TileHits,
-            tuple[float, float],
-            tuple[npt.NDArray[np.int64], ...] | None,
-            npt.NDArray[np.bool_] | None,
-        ]
-    ] = []
-    pending_meta: list[
-        tuple[
-            int,
-            npt.NDArray[np.bool_],
-            npt.NDArray[np.bool_] | None,
-            bool,
-            int | None,
-            float,
-            npt.NDArray[np.int64],
-            int,
-            Spans,
-            npt.NDArray[np.uint64] | None,
-            float,
-        ]
-    ] = []
-    for entry, real in zip(raster_entries, merged_reals, strict=True):
-        (
-            p_idx,
-            _,
-            triangles,
-            _,
-            tile,
-            cell,
-            _,
-            k,
-            col_grid,
-            owned_mask,
-            only_rays,
-            _,
-            count,
-            inside_cache,
-            half_inside,
-        ) = entry
-        real_keys = _col_z_key(real[0], real[1]) if len(real[0]) and count < (1 << 24) else None
-        for heights in windows if k is not None else windows[-1:]:
-            cached = _resolve_cached_inside(
-                triangles=triangles,
-                tile=tile,
-                k=k,
-                z_span=heights,
-                over_all=None,
-                inside_cache=inside_cache,
-                half_inside=half_inside,
-            )
-            hits_reqs.append((triangles, tile, heights, cached, only_rays))
-            pending_meta.append(
-                (
-                    p_idx,
-                    owned_mask,
-                    only_rays,
-                    triangles is whole,
-                    k,
-                    cell,
-                    col_grid,
-                    count,
-                    real,
-                    real_keys,
-                    heights[0],
-                )
-            )
-    hits_list = _hits_over_batch_gpu(hits_reqs)
-    stretch_items: list[tuple[FieldHits, float, npt.NDArray[np.bool_] | None]] = [
-        (hits, meta[10], None if meta[2] is not None else meta[1])
-        for hits, meta in zip(hits_list, pending_meta, strict=True)
-    ]
-    stretch_meta = [
-        (meta[0], meta[3], meta[4], meta[5], hits, meta[1], meta[6], meta[7], meta[8], meta[9], meta[10])
-        for hits, meta in zip(hits_list, pending_meta, strict=True)
-    ]
-    return stretch_items, stretch_meta
 
 
 def _resolve_unended_suspects(
@@ -2169,13 +2224,7 @@ def _prepare_gpu_part_batch_cached(
     batch_indices: Sequence[int],
     searched: _Searched,
     part_cache: dict[int, _PreparedPart] | None,
-) -> tuple[
-    list[_HalfCellGrids],
-    list[list[TileHits]],
-    list[list[TileHits]],
-    list[TileHits],
-    list[_InsideCache],
-]:
+) -> tuple[list[_HalfCellGrids], list[_InsideCache]]:
     """Reuse cached `_PreparedPart` entries when available, preparing only missing parts on GPU."""
     if not part_cache:
         return _prepare_gpu_part_batch(batch, searched)
@@ -2183,17 +2232,11 @@ def _prepare_gpu_part_batch_cached(
     miss_pos = [i for i, item in enumerate(cached_items) if item is None]
     if miss_pos:
         miss_parts = [batch[i] for i in miss_pos]
-        m_grids, m_whole, m_sight, m_half, m_inside = _prepare_gpu_part_batch(miss_parts, searched)
+        m_grids, m_inside = _prepare_gpu_part_batch(miss_parts, searched)
         for k, pos in enumerate(miss_pos):
-            cached_items[pos] = _PreparedPart(m_grids[k], m_whole[k], m_sight[k], m_half[k], m_inside[k])
+            cached_items[pos] = _PreparedPart(m_grids[k], m_inside[k])
     resolved = [item for item in cached_items if item is not None]
-    return (
-        [p.grids for p in resolved],
-        [p.whole_tiles for p in resolved],
-        [p.sight_tiles for p in resolved],
-        [p.half_tile for p in resolved],
-        [p.inside_cache for p in resolved],
-    )
+    return [p.grids for p in resolved], [p.inside_cache for p in resolved]
 
 
 def _eval_unended_more_than_item(
@@ -2202,7 +2245,8 @@ def _eval_unended_more_than_item(
         bool,
         int | None,
         float,
-        FieldHits,
+        npt.NDArray[np.float32],
+        int,
         npt.NDArray[np.bool_],
         npt.NDArray[np.int64],
         int,
@@ -2212,7 +2256,7 @@ def _eval_unended_more_than_item(
     ],
     raw_stretch: tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]],
 ) -> tuple[int, _Suspects | None]:
-    p_idx, is_whole, k, cell, hits, owned_mask, col_grid, count, real, real_keys, bottom = meta
+    p_idx, is_whole, k, cell, origin, ny, owned_mask, col_grid, count, real, real_keys, bottom = meta
     rays, high, low = _to_the_bottom(*raw_stretch, bottom)
     if len(rays) == 0:
         return p_idx, None
@@ -2221,9 +2265,338 @@ def _eval_unended_more_than_item(
     bad = np.flatnonzero(np.isin(col_grid, bad_cols) & owned_mask) if len(bad_cols) else np.zeros(0, np.int64)
     if len(bad) == 0:
         return p_idx, None
-    places = hits.origin.astype(np.float64)[:2] + np.stack(np.divmod(bad, hits.ny), axis=1) * cell
+    places = origin.astype(np.float64)[:2] + np.stack(np.divmod(bad, ny), axis=1) * cell
     some = col_grid[bad]
     return p_idx, _Suspects(is_whole, k, places, some, _in_columns(held, some), _in_columns(real, some))
+
+
+def _build_unended_stream_boxes(
+    tile_batch: Any,
+    *,
+    is_whole: bool,
+    is_half: bool,
+    whole: MeshTriangles,
+    batch: Sequence[_Part],
+    grids_list: Sequence[_HalfCellGrids],
+    cell_in_openings_list: Sequence[npt.NDArray[np.bool_] | None],
+    active_flags: Sequence[bool],
+) -> tuple[
+    list[bool],
+    list[int],
+    list[int | None],
+    list[npt.NDArray[np.bool_]],
+    list[npt.NDArray[np.int64]],
+    list[int],
+    list[Spans],
+    list[npt.NDArray[np.uint64] | None],
+]:
+    """Build per-box owned masks, column grids, and GPU-merged `real` spans for one `unended_columns` stream."""
+    n_shifts = len(grids_list[0].shifts)
+    cell = tile_batch.cell
+    triangles = tile_batch.triangles
+    n_boxes = len(tile_batch.boxes)
+    p_indices: list[int] = []
+    k_list: list[int | None] = []
+    owned_masks: list[npt.NDArray[np.bool_]] = []
+    col_grids: list[npt.NDArray[np.int64]] = []
+    counts: list[int] = []
+    eff_active = list(active_flags)
+    real_entries: list[
+        tuple[
+            _HalfCellGrids,
+            MeshTriangles,
+            tuple[Spans, ...],
+            float,
+            npt.NDArray[np.float64],
+            int | None,
+            npt.NDArray[np.int64],
+            npt.NDArray[np.bool_],
+            npt.NDArray[np.bool_] | None,
+        ]
+    ] = []
+    real_entry_boxes: list[int] = []
+    for b_idx, (box, origin, nx, ny) in enumerate(
+        zip(tile_batch.boxes, tile_batch.origins, tile_batch.nx_list, tile_batch.ny_list, strict=True)
+    ):
+        p_idx = b_idx if is_half else (b_idx // n_shifts)
+        k_val: int | None = None if is_half else (b_idx % n_shifts)
+        p_indices.append(p_idx)
+        k_list.append(k_val)
+        grids = grids_list[p_idx]
+        counts.append(int(grids.size.prod()) * n_shifts)
+        if not eff_active[b_idx]:
+            owned_masks.append(np.zeros(nx * ny, np.bool_))
+            col_grids.append(np.zeros(nx * ny, np.int64))
+            continue
+        empty_grid = _no_hits(triangles, origin, nx, ny)
+        col_grid = grids.columns_of(k_val, empty_grid)
+        owned_mask = batch[p_idx].owns(empty_grid, cell)
+        cio = cell_in_openings_list[p_idx]
+        if cio is not None:
+            owned_mask = owned_mask & cio[col_grid // n_shifts]
+            if not owned_mask.any():
+                eff_active[b_idx] = False
+                owned_masks.append(owned_mask)
+                col_grids.append(col_grid)
+                continue
+        owned_masks.append(owned_mask)
+        col_grids.append(col_grid)
+        kinds: tuple[Spans, ...] = (grids.seen, grids.clipped) if is_whole else (grids.seen,)
+        real_entries.append((grids, triangles, kinds, cell, box, k_val, col_grid, owned_mask, cio))
+        real_entry_boxes.append(b_idx)
+
+    empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
+    reals: list[Spans] = [(empty_i, empty_f, empty_f)] * n_boxes
+    real_keys_list: list[npt.NDArray[np.uint64] | None] = [None] * n_boxes
+    if real_entry_boxes:
+        for b_idx, real in zip(real_entry_boxes, _batch_unended_reals_vram(real_entries, whole), strict=True):
+            reals[b_idx] = real
+            real_keys_list[b_idx] = _col_z_key(real[0], real[1]) if len(real[0]) and counts[b_idx] < (1 << 24) else None
+    return eff_active, p_indices, k_list, owned_masks, col_grids, counts, reals, real_keys_list
+
+
+def _run_unended_stream_vram(
+    tile_batch: Any,
+    *,
+    is_whole: bool,
+    is_half: bool,
+    whole: MeshTriangles,
+    batch: Sequence[_Part],
+    grids_list: Sequence[_HalfCellGrids],
+    inside_caches: Sequence[_InsideCache],
+    half_insides: Sequence[tuple[npt.NDArray[np.int64], ...] | None],
+    cell_in_openings_list: Sequence[npt.NDArray[np.bool_] | None],
+    active_flags: Sequence[bool],
+    z_spans: Sequence[tuple[float, float]],
+    suspects_per_part: list[list[_Suspects]],
+    interpret: bool,
+) -> bool:
+    """Evaluate one VRAM `GpuTileBatch` stream across `z_spans` for `unended_columns`."""
+    from mapgen.sim._hullfield_gpu_raster import tile_batch_uncovered_stretches_gpu  # noqa: PLC0415
+
+    if not any(active_flags):
+        return True
+    eff_active, p_indices, k_list, owned_masks, col_grids, counts, reals, real_keys_list = _build_unended_stream_boxes(
+        tile_batch,
+        is_whole=is_whole,
+        is_half=is_half,
+        whole=whole,
+        batch=batch,
+        grids_list=grids_list,
+        cell_in_openings_list=cell_in_openings_list,
+        active_flags=active_flags,
+    )
+    if not any(eff_active):
+        return True
+
+    vram_meta = _prepare_stream_vram_meta(
+        tile_batch.total_cells,
+        tile_batch.nx_list,
+        tile_batch.ny_list,
+        tile_batch.ray_offsets,
+        active_flags=eff_active,
+        owned_masks=owned_masks,
+        col_grids=col_grids,
+        counts=counts,
+        reals=reals,
+        interpret=interpret,
+    )
+    if vram_meta is None:
+        return False
+    ray_keep_np, ray_keep_u8_d, gcol_of_ray_d, real_gcol_d, real_lo_up_d, real_hi_dn_d = vram_meta
+
+    cell = tile_batch.cell
+    for heights in z_spans:
+        inside_per_box = _resolve_stream_inside_per_box(
+            eff_active,
+            p_indices,
+            k_list,
+            z_span=heights,
+            over_all=None,
+            triangles=tile_batch.triangles,
+            inside_caches=inside_caches,
+            half_insides=half_insides,
+        )
+        stretches = tile_batch_uncovered_stretches_gpu(
+            tile_batch,
+            z_span=heights,
+            ray_keep_mask_np=ray_keep_np,
+            ray_keep_u8_d=ray_keep_u8_d,
+            global_col_of_ray_d=gcol_of_ray_d,
+            real_gcol_d=real_gcol_d,
+            real_lo_up_d=real_lo_up_d,
+            real_hi_dn_d=real_hi_dn_d,
+            inside_per_box=inside_per_box,
+            check_windows=None,
+            to_the_bottom=True,
+            interpret=interpret,
+        )
+        if stretches is None:
+            return False
+        for b_idx, stretch in enumerate(stretches):
+            if len(stretch[0]) == 0:
+                continue
+            p_idx = p_indices[b_idx]
+            _, suspect = _eval_unended_more_than_item(
+                (
+                    p_idx,
+                    is_whole,
+                    k_list[b_idx],
+                    cell,
+                    tile_batch.origins[b_idx],
+                    tile_batch.ny_list[b_idx],
+                    owned_masks[b_idx],
+                    col_grids[b_idx],
+                    counts[b_idx],
+                    reals[b_idx],
+                    real_keys_list[b_idx],
+                    heights[0],
+                ),
+                stretch,
+            )
+            if suspect is not None:
+                suspects_per_part[p_idx].append(suspect)
+    return True
+
+
+def _unended_sight_active_flags(
+    batch: Sequence[_Part],
+    searched: _Searched,
+    *,
+    sight: MeshTriangles,
+    grids_list: Sequence[_HalfCellGrids],
+    inside_caches: Sequence[_InsideCache],
+    cell_in_openings_list: Sequence[npt.NDArray[np.bool_] | None],
+    part_active: Sequence[bool],
+    all_boxes: Sequence[npt.NDArray[np.float64]],
+    same_ws_box: npt.NDArray[np.bool_],
+) -> list[bool]:
+    """Determine which shifted `sight` boxes cannot reuse `whole` results in `unended_columns`."""
+    whole, windows = searched.triangles, searched.windows
+    openings = None if whole.mesh is None else whole.mesh.openings
+    n_shifts = len(grids_list[0].shifts)
+    sight_active: list[bool] = []
+    for p_idx, (part, grids, cio) in enumerate(zip(batch, grids_list, cell_in_openings_list, strict=True)):
+        if not part_active[p_idx]:
+            sight_active.extend([False] * n_shifts)
+            continue
+        active_cells = grids.cells[cio] if cio is not None else grids.cells
+        same_openings = _same_openings_clip(openings, active_cells)
+        no_nearby_clips = not _has_nearby_clip_solids(searched, part)
+        for k in range(n_shifts):
+            b_idx = p_idx * n_shifts + k
+            skip = (
+                same_openings
+                and no_nearby_clips
+                and bool(same_ws_box[b_idx])
+                and _same_whole_and_sight_inside(
+                    whole, k, grids=grids, windows=windows, inside_cache=inside_caches[p_idx]
+                )
+                and _same_sheet_faces_in_box(whole, sight, all_boxes[b_idx], CELL)
+            )
+            sight_active.append(not skip)
+    return sight_active
+
+
+def _run_unended_batch_vram(
+    batch: Sequence[_Part],
+    searched: _Searched,
+    *,
+    sight: MeshTriangles,
+    grids_list: Sequence[_HalfCellGrids],
+    inside_caches: Sequence[_InsideCache],
+    cell_in_openings_list: Sequence[npt.NDArray[np.bool_] | None],
+    part_active: Sequence[bool],
+    suspects_per_part: list[list[_Suspects]],
+    interpret: bool,
+) -> bool:
+    """Run whole, sight, and half-cell VRAM streams for one chunk of `unended_columns` parts."""
+    from mapgen.sim._hullfield_gpu_raster import (  # noqa: PLC0415
+        build_gpu_tile_batch,
+        derive_sight_gpu_tile_batch,
+    )
+
+    whole, windows = searched.triangles, searched.windows
+    n_shifts = len(grids_list[0].shifts)
+    all_boxes = [
+        part.box + np.tile(shift, 2) for part, grids in zip(batch, grids_list, strict=True) for shift in grids.shifts
+    ]
+    whole_batch = build_gpu_tile_batch(whole, all_boxes, CELL, interpret=interpret)
+    if whole_batch is None:
+        return False
+    sight_batch, same_ws_box = derive_sight_gpu_tile_batch(
+        whole, sight, whole_batch, all_boxes, CELL, interpret=interpret
+    )
+    half_insides = _resolve_batch_half_insides(batch, whole_batch, inside_caches, windows, n_shifts)
+
+    whole_active = [part_active[p_idx] for p_idx in range(len(batch)) for _ in range(n_shifts)]
+    ok = _run_unended_stream_vram(
+        whole_batch,
+        is_whole=True,
+        is_half=False,
+        whole=whole,
+        batch=batch,
+        grids_list=grids_list,
+        inside_caches=inside_caches,
+        half_insides=half_insides,
+        cell_in_openings_list=cell_in_openings_list,
+        active_flags=whole_active,
+        z_spans=windows,
+        suspects_per_part=suspects_per_part,
+        interpret=interpret,
+    )
+    del whole_batch
+    if not ok or sight_batch is None:
+        return False
+
+    sight_active = _unended_sight_active_flags(
+        batch,
+        searched,
+        sight=sight,
+        grids_list=grids_list,
+        inside_caches=inside_caches,
+        cell_in_openings_list=cell_in_openings_list,
+        part_active=part_active,
+        all_boxes=all_boxes,
+        same_ws_box=same_ws_box,
+    )
+    ok = _run_unended_stream_vram(
+        sight_batch,
+        is_whole=False,
+        is_half=False,
+        whole=whole,
+        batch=batch,
+        grids_list=grids_list,
+        inside_caches=inside_caches,
+        half_insides=half_insides,
+        cell_in_openings_list=cell_in_openings_list,
+        active_flags=sight_active,
+        z_spans=windows,
+        suspects_per_part=suspects_per_part,
+        interpret=interpret,
+    )
+    del sight_batch
+    if not ok:
+        return False
+
+    half_batch = build_gpu_tile_batch(sight, [part.box for part in batch], CELL / 2, interpret=interpret)
+    if half_batch is None:
+        return False
+    return _run_unended_stream_vram(
+        half_batch,
+        is_whole=False,
+        is_half=True,
+        whole=whole,
+        batch=batch,
+        grids_list=grids_list,
+        inside_caches=inside_caches,
+        half_insides=half_insides,
+        cell_in_openings_list=cell_in_openings_list,
+        active_flags=part_active,
+        z_spans=windows[-1:],
+        suspects_per_part=suspects_per_part,
+        interpret=interpret,
+    )
 
 
 def _unended_parts_gpu(
@@ -2234,46 +2607,56 @@ def _unended_parts_gpu(
     part_cache: dict[int, _PreparedPart] | None = None,
     opening_cell_keys: npt.NDArray[np.int64] | None = None,
 ) -> list[npt.NDArray[np.float64]]:
-    """Run `unended_columns` across `parts` in GPU-batched chunks (shared static VRAM raster + batched stretches)."""
+    """Run `unended_columns` across `parts` in VRAM-resident GPU batches (zero bulk tile/stretch D2H)."""
     if not parts:
         return []
-    from mapgen.sim._hullfield_gpu import solid_stretches_batch_gpu  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import _default_interpret  # noqa: PLC0415
 
+    sight = sight_triangles(searched.triangles)
+    interp = _default_interpret()
     indices = list(range(len(parts))) if part_indices is None else list(part_indices)
     out: list[npt.NDArray[np.float64]] = []
     for start in range(0, len(parts), _GPU_PART_BATCH):
         batch = parts[start : start + _GPU_PART_BATCH]
         batch_indices = indices[start : start + _GPU_PART_BATCH]
-        grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches = _prepare_gpu_part_batch_cached(
-            batch, batch_indices, searched, part_cache
-        )
-        stretch_items, stretch_meta = _collect_unended_stretch_items(
+        grids_list, inside_caches = _prepare_gpu_part_batch_cached(batch, batch_indices, searched, part_cache)
+        cell_in_openings_list = [
+            _cells_in_keys(grids.cells, opening_cell_keys) if opening_cell_keys is not None else None
+            for grids in grids_list
+        ]
+        part_active = [cio is None or bool(cio.any()) for cio in cell_in_openings_list]
+        if not any(part_active):
+            out.extend(np.zeros((0, 2)) for _ in batch)
+            del batch, grids_list, inside_caches
+            continue
+
+        suspects_per_part: list[list[_Suspects]] = [[] for _ in batch]
+        ok = _run_unended_batch_vram(
             batch,
             searched,
+            sight=sight,
             grids_list=grids_list,
-            part_whole_tiles=part_whole_tiles,
-            part_sight_tiles=part_sight_tiles,
-            half_tiles=half_tiles,
             inside_caches=inside_caches,
-            opening_cell_keys=opening_cell_keys,
+            cell_in_openings_list=cell_in_openings_list,
+            part_active=part_active,
+            suspects_per_part=suspects_per_part,
+            interpret=interp,
         )
-        stretches = solid_stretches_batch_gpu(stretch_items)
-        suspects_per_part: list[list[_Suspects]] = [[] for _ in batch]
-        non_empty = [
-            (meta, stretch) for meta, stretch in zip(stretch_meta, stretches, strict=True) if len(stretch[0]) > 0
-        ]
-        n_workers = min(_raster_workers(), len(non_empty))
-        if n_workers > 1:
-            with ThreadPoolExecutor(max_workers=n_workers) as pool:
-                eval_results = list(pool.map(lambda it: _eval_unended_more_than_item(it[0], it[1]), non_empty))
+        if not ok:
+            for local_i, part in enumerate(batch):
+                out.append(
+                    _unended_of_part(
+                        searched,
+                        part,
+                        raster_workers=1,
+                        inside_cache=inside_caches[local_i],
+                        opening_cell_keys=opening_cell_keys,
+                    )
+                )
         else:
-            eval_results = [_eval_unended_more_than_item(meta, stretch) for meta, stretch in non_empty]
-        for p_idx, suspect in eval_results:
-            if suspect is not None:
-                suspects_per_part[p_idx].append(suspect)
-        for grids, suspects in zip(grids_list, suspects_per_part, strict=True):
-            out.append(_resolve_unended_suspects(grids, suspects, searched.solids))
-        del batch, grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches, stretch_items, stretches
+            for grids, suspects in zip(grids_list, suspects_per_part, strict=True):
+                out.append(_resolve_unended_suspects(grids, suspects, searched.solids))
+        del batch, grids_list, inside_caches
 
     if len(parts) > _GPU_PART_BATCH:
         gc.collect()

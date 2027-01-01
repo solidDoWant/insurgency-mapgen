@@ -57,14 +57,40 @@ from mapgen.sim._hullfield_gpu import (
     _SCAN_LADDER,
     _SENTINEL_RAY,
     PALLAS_RASTER_BLOCK,
+    _compact_stretches_by_mask_gpu,
     _device_get_prefix,
+    _expand_suspect_ray_mask_gpu,
+    _grounded_stretches_mask_gpu,
     _next_pow4,
     _pad_1d,
     _select_coupled_caps,
+    _select_stretch_cap,
     _select_thin_cap,
+    _sort_and_stretches_vram_gpu,
+    _uncovered_mask_for_window_gpu,
     depths_batch_gpu,
 )
 from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK, _pallas_triton_available
+
+_ORIG_DEPTHS_BATCH_GPU: Any = depths_batch_gpu
+
+
+def _call_depths_batch_gpu(
+    items: Sequence[tuple[FieldHits, npt.NDArray[np.int64], npt.NDArray[np.int64] | None]],
+    *,
+    need_extra: bool = True,
+    interpret: bool = False,
+) -> list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]]:
+    """Dispatch `depths_batch_gpu` while respecting monkeypatches on either `_hullfield_gpu` or this module."""
+    from mapgen.sim import _hullfield_gpu  # noqa: PLC0415
+
+    local_fn: Any = depths_batch_gpu
+    fn: Any = local_fn if local_fn is not _ORIG_DEPTHS_BATCH_GPU else _hullfield_gpu.depths_batch_gpu
+    result: list[
+        tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]
+    ] = fn(items, need_extra=need_extra, interpret=interpret)
+    return result
+
 
 # Static mesh padding ladder (power-of-four) so XLA compiles at most 5 sizes across all maps.
 _MESH_PAD_LADDER: Final[tuple[int, ...]] = (4096, 16384, 65536, 262144, 1048576)
@@ -2919,7 +2945,7 @@ def _append_batched_left_inside_cuts(
             left_depth_items.append((near, np.arange(count, dtype=np.int64), started))
     if not left_depth_items:
         return
-    left_depths = depths_batch_gpu(left_depth_items, need_extra=True, interpret=interpret)
+    left_depths = _call_depths_batch_gpu(left_depth_items, need_extra=True, interpret=interpret)
     for (off, b_walls), (rays_d, z_d, _, extra_d) in zip(left_req_meta, left_depths, strict=True):
         li_ray, li_z, li_step, _ = _left_inside_from_depths(b_walls, rays_d, z_d, extra_d)
         if len(li_ray):
@@ -3041,7 +3067,7 @@ def _resolve_sparse_openings_cuts(
 
     cuts_by_box: dict[int, tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]] = {}
     if open_depth_items:
-        open_depths = depths_batch_gpu(open_depth_items, need_extra=False, interpret=interpret)
+        open_depths = _call_depths_batch_gpu(open_depth_items, need_extra=False, interpret=interpret)
         for (b_idx, off, begun), (rays_d, z_d, depth_d, _) in zip(open_req_meta, open_depths, strict=True):
             cuts = _open_undersides_from_depths(begun, triangles, cell, rays=rays_d, z=z_d, depth=depth_d)
             cuts_by_box[b_idx] = cuts
@@ -3619,11 +3645,11 @@ def _materialize_chunk_tiles(
     n_hits, g_ray_d, faces_d, heights_d, inner_d = hits
     if n_hits > 0:
         with JAX_DEVICE_LOCK:
-            r_raw, f_raw, z_raw, in_raw = jax.device_get((g_ray_d, faces_d, heights_d, inner_d))
-        r_np = np.asarray(r_raw[:n_hits], dtype=np.int64)
-        f_np = np.asarray(f_raw[:n_hits], dtype=np.int64)
-        z_np = np.round(np.asarray(z_raw[:n_hits], dtype=np.float64), _HEIGHT_DIGITS)
-        in_np = np.asarray(in_raw[:n_hits], dtype=np.bool_)
+            r_raw, f_raw, z_raw, in_raw = _device_get_prefix((g_ray_d, faces_d, heights_d, inner_d), n_hits)
+        r_np = np.asarray(r_raw, dtype=np.int64)
+        f_np = np.asarray(f_raw, dtype=np.int64)
+        z_np = np.round(np.asarray(z_raw, dtype=np.float64), _HEIGHT_DIGITS)
+        in_np = np.asarray(in_raw, dtype=np.bool_)
         hit_owner = np.searchsorted(np.asarray(offsets, dtype=np.int64), r_np, side="right") - 1
         n_chunk = len(chunk_meta)
         counts = np.bincount(hit_owner, minlength=n_chunk)
@@ -3741,9 +3767,987 @@ def tile_hits_many_gpu(
     return out
 
 
+def _default_interpret() -> bool:
+    """Use Pallas interpret mode and small ladder caps when no GPU Triton backend is available."""
+    return not _pallas_triton_available()
+
+
+@dataclass(frozen=True)
+class GpuTileBatch:
+    """VRAM-resident batch of rasterized vertical hits and upright walls for `opening_cells`/`unended_columns`."""
+
+    triangles: MeshTriangles
+    cell: float
+    boxes: tuple[npt.NDArray[np.float64], ...]
+    origins: tuple[npt.NDArray[np.float32], ...]
+    nx_list: tuple[int, ...]
+    ny_list: tuple[int, ...]
+    ray_offsets: tuple[int, ...]
+    total_cells: int
+    n_vert: int
+    v_ray: jax.Array  # int32[v_cap] (global ray idx, padded with _SENTINEL_RAY)
+    v_q: jax.Array  # int32[v_cap]
+    v_step: jax.Array  # int32[v_cap]
+    v_face: jax.Array  # int32[v_cap] (index into `_non_wall_index(triangles)`)
+    v_z: jax.Array  # float32[v_cap]
+    v_inner: jax.Array  # uint8[v_cap]
+    n_uw: int
+    uw_ray: jax.Array  # int32[uw_cap]
+    uw_low: jax.Array  # float32[uw_cap]
+    uw_high: jax.Array  # float32[uw_cap]
+    uw_tri: jax.Array  # int32[uw_cap]
+    uw_box: jax.Array  # int32[uw_cap]
+
+
+def _empty_uw_vram() -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    with JAX_DEVICE_LOCK:
+        e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
+    return e_i, e_f, e_f, e_i, e_i
+
+
+def build_gpu_tile_batch(
+    triangles: MeshTriangles,
+    boxes: Sequence[npt.NDArray[np.float64]],
+    cell: float,
+    *,
+    interpret: bool | None = None,
+) -> GpuTileBatch | None:
+    """Rasterize `boxes` into a VRAM-resident `GpuTileBatch` with zero GPU->CPU hit copies."""
+    interp = _default_interpret() if interpret is None else interpret
+    if not boxes:
+        with JAX_DEVICE_LOCK:
+            e_i, e_f, e_u = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32), np.zeros(0, np.uint8)))
+        return GpuTileBatch(
+            triangles=triangles,
+            cell=float(cell),
+            boxes=(),
+            origins=(),
+            nx_list=(),
+            ny_list=(),
+            ray_offsets=(),
+            total_cells=0,
+            n_vert=0,
+            v_ray=e_i,
+            v_q=e_i,
+            v_step=e_i,
+            v_face=e_i,
+            v_z=e_f,
+            v_inner=e_u,
+            n_uw=0,
+            uw_ray=e_i,
+            uw_low=e_f,
+            uw_high=e_f,
+            uw_tri=e_i,
+            uw_box=e_i,
+        )
+
+    if len(triangles.tri) > 0:
+        z_span = (float(triangles.lo[:, 2].min()) - 1.0, float(triangles.hi[:, 2].max()) + 1.0)
+    else:
+        z_span = (-1.0, 1.0)
+
+    origins: list[npt.NDArray[np.float32]] = []
+    nx_list: list[int] = []
+    ny_list: list[int] = []
+    ray_offsets: list[int] = []
+    box_specs = []
+    total_cells = 0
+    max_flat_cells = _SENTINEL_RAY // 4
+    for box in boxes:
+        corner, nx, ny = _grid(box, cell)
+        cells = nx * ny
+        if total_cells + cells >= max_flat_cells:
+            return None
+        origins.append(corner.astype(np.float32))
+        nx_list.append(nx)
+        ny_list.append(ny)
+        ray_offsets.append(total_cells)
+        box_specs.append((box, z_span, corner, nx, ny, total_cells))
+        total_cells += cells
+
+    n_vert, v_ray, v_q, v_step, v_face, v_z, _, v_inner = vertical_hits_batch_gpu_vram(
+        triangles, box_specs, cell, interpret=interp
+    )
+    has_upright_sheets = len(_upright_sheet_index(triangles, cell)[0]) > 0
+    if has_upright_sheets:
+        n_uw, uw_ray, uw_low, uw_high, uw_tri, uw_box = upright_walls_batch_gpu_vram(
+            triangles, box_specs, cell, interpret=interp
+        )
+    else:
+        n_uw = 0
+        uw_ray, uw_low, uw_high, uw_tri, uw_box = _empty_uw_vram()
+
+    return GpuTileBatch(
+        triangles=triangles,
+        cell=float(cell),
+        boxes=tuple(boxes),
+        origins=tuple(origins),
+        nx_list=tuple(nx_list),
+        ny_list=tuple(ny_list),
+        ray_offsets=tuple(ray_offsets),
+        total_cells=total_cells,
+        n_vert=n_vert,
+        v_ray=v_ray,
+        v_q=v_q,
+        v_step=v_step,
+        v_face=v_face,
+        v_z=v_z,
+        v_inner=v_inner,
+        n_uw=n_uw,
+        uw_ray=uw_ray,
+        uw_low=uw_low,
+        uw_high=uw_high,
+        uw_tri=uw_tri,
+        uw_box=uw_box,
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("b_pad",))
+def _filter_tile_hits_for_sight_gpu(  # noqa: PLR0917
+    v_ray: jax.Array,
+    v_q: jax.Array,
+    v_step: jax.Array,
+    v_face: jax.Array,
+    v_z: jax.Array,
+    v_inner: jax.Array,
+    n_vert: jax.Array,
+    nw_w_to_s: jax.Array,
+    box_of_ray: jax.Array,
+    *,
+    b_pad: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Filter and remap `whole` VRAM vertical hits into `sight` non-wall face indices and flag dropped boxes."""
+    v_cap = int(v_ray.shape[0])
+    idx = jnp.arange(v_cap, dtype=jnp.int32)
+    valid = idx < n_vert
+    safe_face = jnp.clip(v_face, jnp.int32(0), jnp.int32(nw_w_to_s.shape[0] - 1))
+    mapped = jnp.where(valid, nw_w_to_s[safe_face], jnp.int32(-1))
+    keep = valid & (mapped >= jnp.int32(0))
+    dropped = valid & (mapped < jnp.int32(0))
+
+    safe_ray = jnp.clip(v_ray, jnp.int32(0), jnp.int32(box_of_ray.shape[0] - 1))
+    hit_box = box_of_ray[safe_ray]
+    box_dropped = (
+        jnp.zeros((b_pad,), dtype=jnp.bool_).at[jnp.where(dropped, hit_box, jnp.int32(b_pad))].set(True, mode="drop")
+    )
+
+    keep_i32 = keep.astype(jnp.int32)
+    n_kept = jnp.sum(keep_i32, dtype=jnp.int32)
+    oob = jnp.int32(v_cap)
+    dst = jnp.where(keep, jnp.cumsum(keep_i32) - jnp.int32(1), oob)
+    return (
+        n_kept,
+        box_dropped,
+        jnp.full((v_cap,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32).at[dst].set(v_ray, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.int32).at[dst].set(v_q, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.int32).at[dst].set(v_step, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.int32).at[dst].set(mapped, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.float32).at[dst].set(v_z, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.uint8).at[dst].set(v_inner, mode="drop"),
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("b_pad",))
+def _box_has_uw_gpu(uw_box: jax.Array, n_uw: jax.Array, *, b_pad: int) -> jax.Array:
+    """Flag which boxes in a `GpuTileBatch` have at least one upright displacement wall."""
+    idx = jnp.arange(int(uw_box.shape[0]), dtype=jnp.int32)
+    valid = idx < n_uw
+    return jnp.zeros((b_pad,), dtype=jnp.bool_).at[jnp.where(valid, uw_box, jnp.int32(b_pad))].set(True, mode="drop")
+
+
+def _sight_nw_face_map(
+    whole: MeshTriangles,
+    sight: MeshTriangles,
+    cell: float,
+) -> npt.NDArray[np.int32] | None:
+    """Map `whole` non-wall indices to `sight` non-wall indices (`-1` if dropped), or None if not derivable."""
+    if whole.own is None or sight.own is None or whole.own.shape != sight.own.shape:
+        return None
+    n_mesh = len(whole.own)
+    sight_pos = np.full(n_mesh, -1, np.int64)
+    sight_pos[sight.own] = np.arange(len(sight.tri), dtype=np.int64)
+    whole_to_sight = sight_pos[whole.own]
+    shared_w = np.flatnonzero(whole_to_sight >= 0)
+    shared_s = whole_to_sight[shared_w]
+    if whole.width is not None and sight.width is not None and len(shared_w):
+        same_widen = (whole.width[shared_w] < cell) == (sight.width[shared_s] < cell)
+        if not same_widen.all():
+            whole_to_sight[shared_w[~same_widen]] = -1
+            shared_w = shared_w[same_widen]
+            shared_s = shared_s[same_widen]
+    covered_s = np.zeros(len(sight.tri), np.bool_)
+    covered_s[shared_s] = True
+    s_nw_ids, _, _, _ = _non_wall_index(sight)
+    if len(s_nw_ids) and not covered_s[s_nw_ids].all():
+        return None
+    w_nw_ids, _, _, _ = _non_wall_index(whole)
+    s_tri_to_nw = np.full(len(sight.tri), -1, np.int32)
+    if len(s_nw_ids):
+        s_tri_to_nw[s_nw_ids] = np.arange(len(s_nw_ids), dtype=np.int32)
+    nw_w_to_s = np.full(len(w_nw_ids), -1, np.int32)
+    if len(w_nw_ids):
+        mapped_tri = whole_to_sight[w_nw_ids]
+        ok = mapped_tri >= 0
+        nw_w_to_s[ok] = s_tri_to_nw[mapped_tri[ok]]
+    return nw_w_to_s
+
+
+def _sight_upright_walls_vram(
+    sight: MeshTriangles,
+    whole_batch: GpuTileBatch,
+    boxes: Sequence[npt.NDArray[np.float64]],
+    cell: float,
+    *,
+    b_pad: int,
+    interpret: bool,
+) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, npt.NDArray[np.bool_]]:
+    """Rasterize `sight` upright walls in VRAM and return per-box `same_walls` flags."""
+    n_boxes = len(boxes)
+    if len(_upright_sheet_index(sight, cell)[0]) > 0:
+        z_span = (
+            (float(sight.lo[:, 2].min()) - 1.0, float(sight.hi[:, 2].max()) + 1.0)
+            if len(sight.tri) > 0
+            else (-1.0, 1.0)
+        )
+        box_specs = [
+            (box, z_span, origin.astype(np.float64), nx, ny, off)
+            for box, origin, nx, ny, off in zip(
+                boxes,
+                whole_batch.origins,
+                whole_batch.nx_list,
+                whole_batch.ny_list,
+                whole_batch.ray_offsets,
+                strict=True,
+            )
+        ]
+        n_uw_s, uw_ray_s, uw_low_s, uw_high_s, uw_tri_s, uw_box_s = upright_walls_batch_gpu_vram(
+            sight, box_specs, cell, interpret=interpret
+        )
+    else:
+        n_uw_s = 0
+        uw_ray_s, uw_low_s, uw_high_s, uw_tri_s, uw_box_s = _empty_uw_vram()
+
+    if whole_batch.n_uw == 0 and n_uw_s == 0:
+        same_walls = np.ones(n_boxes, np.bool_)
+    else:
+        with JAX_DEVICE_LOCK:
+            w_raw = (
+                jax.device_get(_box_has_uw_gpu(whole_batch.uw_box, np.int32(whole_batch.n_uw), b_pad=b_pad))
+                if whole_batch.n_uw > 0
+                else None
+            )
+            s_raw = jax.device_get(_box_has_uw_gpu(uw_box_s, np.int32(n_uw_s), b_pad=b_pad)) if n_uw_s > 0 else None
+        w_has = np.asarray(w_raw, dtype=np.bool_)[:n_boxes] if w_raw is not None else np.zeros(n_boxes, np.bool_)
+        s_has = np.asarray(s_raw, dtype=np.bool_)[:n_boxes] if s_raw is not None else np.zeros(n_boxes, np.bool_)
+        same_walls = (~w_has) & (~s_has)
+    return n_uw_s, uw_ray_s, uw_low_s, uw_high_s, uw_tri_s, uw_box_s, same_walls
+
+
+def derive_sight_gpu_tile_batch(
+    whole: MeshTriangles,
+    sight: MeshTriangles,
+    whole_batch: GpuTileBatch,
+    boxes: Sequence[npt.NDArray[np.float64]],
+    cell: float,
+    *,
+    interpret: bool | None = None,
+) -> tuple[GpuTileBatch | None, npt.NDArray[np.bool_]]:
+    """Derive a VRAM-resident `sight` `GpuTileBatch` from `whole_batch` and return per-box `same_ws` flags."""
+    interp = _default_interpret() if interpret is None else interpret
+    n_boxes = len(boxes)
+    if n_boxes == 0:
+        return build_gpu_tile_batch(sight, boxes, cell, interpret=interp), np.ones(0, np.bool_)
+
+    nw_w_to_s = _sight_nw_face_map(whole, sight, cell)
+    if nw_w_to_s is None:
+        return build_gpu_tile_batch(sight, boxes, cell, interpret=interp), np.zeros(n_boxes, np.bool_)
+
+    b_pad = _next_pow4(max(n_boxes, 1), _GPU_BOX_CHUNK)
+    is_identity = len(nw_w_to_s) == 0 or bool(np.array_equal(nw_w_to_s, np.arange(len(nw_w_to_s), dtype=np.int32)))
+    if whole_batch.n_vert == 0 or is_identity:
+        n_kept = whole_batch.n_vert
+        s_ray, s_q, s_step, s_face, s_z, s_inner = (
+            whole_batch.v_ray,
+            whole_batch.v_q,
+            whole_batch.v_step,
+            whole_batch.v_face,
+            whole_batch.v_z,
+            whole_batch.v_inner,
+        )
+        same_vert = np.ones(n_boxes, np.bool_)
+    else:
+        nw_pad = _select_1d_cap(max(len(nw_w_to_s), 1), _MESH_PAD_LADDER, small=256 if interp else None)
+        cells_pad = (
+            1024
+            if (interp and whole_batch.total_cells <= 1024)
+            else _next_pow4(max(whole_batch.total_cells, 1), _MIN_FLAT_CELLS_PAD)
+        )
+        box_of_ray = np.repeat(
+            np.arange(n_boxes, dtype=np.int32),
+            [nx * ny for nx, ny in zip(whole_batch.nx_list, whole_batch.ny_list, strict=True)],
+        )
+        with JAX_DEVICE_LOCK:
+            nw_map_d, bor_d = jax.device_put((_pad_1d(nw_w_to_s, nw_pad, -1), _pad_1d(box_of_ray, cells_pad, 0)))
+            n_kept_d, dropped_d, s_ray, s_q, s_step, s_face, s_z, s_inner = _filter_tile_hits_for_sight_gpu(
+                whole_batch.v_ray,
+                whole_batch.v_q,
+                whole_batch.v_step,
+                whole_batch.v_face,
+                whole_batch.v_z,
+                whole_batch.v_inner,
+                np.int32(whole_batch.n_vert),
+                nw_map_d,
+                bor_d,
+                b_pad=b_pad,
+            )
+            n_kept = int(n_kept_d)
+            dropped_np = np.asarray(jax.device_get(dropped_d), dtype=np.bool_)[:n_boxes]
+        same_vert = ~dropped_np
+
+    n_uw_s, uw_ray_s, uw_low_s, uw_high_s, uw_tri_s, uw_box_s, same_walls = _sight_upright_walls_vram(
+        sight, whole_batch, boxes, cell, b_pad=b_pad, interpret=interp
+    )
+    sight_batch = GpuTileBatch(
+        triangles=sight,
+        cell=whole_batch.cell,
+        boxes=whole_batch.boxes,
+        origins=whole_batch.origins,
+        nx_list=whole_batch.nx_list,
+        ny_list=whole_batch.ny_list,
+        ray_offsets=whole_batch.ray_offsets,
+        total_cells=whole_batch.total_cells,
+        n_vert=n_kept,
+        v_ray=s_ray,
+        v_q=s_q,
+        v_step=s_step,
+        v_face=s_face,
+        v_z=s_z,
+        v_inner=s_inner,
+        n_uw=n_uw_s,
+        uw_ray=uw_ray_s,
+        uw_low=uw_low_s,
+        uw_high=uw_high_s,
+        uw_tri=uw_tri_s,
+        uw_box=uw_box_s,
+    )
+    return sight_batch, same_vert & same_walls
+
+
+@jax.jit
+def _filter_tile_hits_for_window_gpu(  # noqa: PLR0917
+    v_ray: jax.Array,
+    v_q: jax.Array,
+    v_step: jax.Array,
+    v_face: jax.Array,
+    v_z: jax.Array,
+    v_inner: jax.Array,
+    n_vert: jax.Array,
+    tri_keep_u8: jax.Array,
+    ray_keep_u8: jax.Array,
+    z_hi: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Filter VRAM vertical hits by triangle Z-overlap + ray mask and accumulate `entered` above `z_hi - _WALL_EDGE`."""
+    v_cap = int(v_ray.shape[0])
+    cells_pad = int(ray_keep_u8.shape[0])
+    idx = jnp.arange(v_cap, dtype=jnp.int32)
+    valid = (idx < n_vert) & (v_ray >= jnp.int32(0)) & (v_ray < jnp.int32(cells_pad))
+    safe_face = jnp.clip(v_face, jnp.int32(0), jnp.int32(tri_keep_u8.shape[0] - 1))
+    safe_ray = jnp.where(valid, v_ray, jnp.int32(0))
+    keep = valid & (tri_keep_u8[safe_face] != jnp.uint8(0)) & (ray_keep_u8[safe_ray] != jnp.uint8(0))
+
+    over = keep & (v_z > (z_hi - jnp.float32(_WALL_EDGE)))
+    entered = (
+        jnp.zeros((cells_pad,), dtype=jnp.int32)
+        .at[jnp.where(over, safe_ray, jnp.int32(cells_pad))]
+        .add(v_step, mode="drop")
+    )
+
+    keep_i32 = keep.astype(jnp.int32)
+    n_kept = jnp.sum(keep_i32, dtype=jnp.int32)
+    oob = jnp.int32(v_cap)
+    dst = jnp.where(keep, jnp.cumsum(keep_i32) - jnp.int32(1), oob)
+    return (
+        n_kept,
+        entered,
+        jnp.full((v_cap,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32).at[dst].set(v_ray, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.int32).at[dst].set(v_q, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.int32).at[dst].set(v_step, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.int32).at[dst].set(v_face, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.float32).at[dst].set(v_z, mode="drop"),
+        jnp.zeros((v_cap,), dtype=jnp.uint8).at[dst].set(v_inner, mode="drop"),
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("out_cap",))
+def _emit_inside_starts_gpu(  # noqa: PLR0917
+    cand_u8: jax.Array,
+    entered: jax.Array,
+    k_thresh: jax.Array,
+    z_val: jax.Array,
+    q_val: jax.Array,
+    face_cursor: jax.Array,
+    *,
+    out_cap: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Emit inside-solid top hits in VRAM for rays flagged in `cand_u8` with `entered <= k_thresh`."""
+    cells_pad = int(cand_u8.shape[0])
+    rays = jnp.arange(cells_pad, dtype=jnp.int32)
+    at = (cand_u8 != jnp.uint8(0)) & (entered <= k_thresh)
+    at_i32 = at.astype(jnp.int32)
+    pos = jnp.cumsum(at_i32) - jnp.int32(1)
+    n_at = jnp.sum(at_i32, dtype=jnp.int32)
+    oob = jnp.int32(out_cap)
+    dst = jnp.where(at, pos, oob)
+    return (
+        n_at,
+        jnp.full((out_cap,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32).at[dst].set(rays, mode="drop"),
+        jnp.zeros((out_cap,), dtype=jnp.int32).at[dst].set(q_val, mode="drop"),
+        jnp.zeros((out_cap,), dtype=jnp.int32).at[dst].set(jnp.int32(1), mode="drop"),
+        jnp.zeros((out_cap,), dtype=jnp.int32).at[dst].set(face_cursor + pos, mode="drop"),
+        jnp.zeros((out_cap,), dtype=jnp.float32).at[dst].set(z_val, mode="drop"),
+        jnp.zeros((out_cap,), dtype=jnp.uint8).at[dst].set(jnp.uint8(1), mode="drop"),
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("out_cap",))
+def _upright_wall_hits_masked_gpu(  # noqa: PLR0917
+    uw_ray: jax.Array,
+    uw_low: jax.Array,
+    uw_high: jax.Array,
+    n_uw: jax.Array,
+    ray_keep_u8: jax.Array,
+    z_lo: jax.Array,
+    z_hi: jax.Array,
+    face_cursor: jax.Array,
+    *,
+    out_cap: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Filter VRAM upright walls by scalar `(z_lo, z_hi)` + `ray_keep_u8` and emit top/bottom stretch hits."""
+    uw_cap = int(uw_ray.shape[0])
+    cells_pad = int(ray_keep_u8.shape[0])
+    idx = jnp.arange(uw_cap, dtype=jnp.int32)
+    valid = (idx < n_uw) & (uw_ray >= jnp.int32(0)) & (uw_ray < jnp.int32(cells_pad))
+    safe_ray = jnp.where(valid, uw_ray, jnp.int32(0))
+    keep = valid & (uw_high >= z_lo) & (uw_low <= z_hi) & (ray_keep_u8[safe_ray] != jnp.uint8(0))
+    keep_i32 = keep.astype(jnp.int32)
+    pos = jnp.cumsum(keep_i32) - jnp.int32(1)
+    n_kept = jnp.sum(keep_i32, dtype=jnp.int32)
+
+    oob = jnp.int32(out_cap)
+    dst_top = jnp.where(keep, pos, oob)
+    dst_bot = jnp.where(keep, n_kept + pos, oob)
+    z_top = uw_high + jnp.float32(_WALL_EDGE)
+    z_bot = uw_low - jnp.float32(_WALL_EDGE)
+    scale = jnp.float32(-(10**_TIE))
+    q_top = jnp.rint(scale * z_top).astype(jnp.int32)
+    q_bot = jnp.rint(scale * z_bot).astype(jnp.int32)
+
+    w_ray = (
+        jnp.full((out_cap,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32)
+        .at[dst_top]
+        .set(uw_ray, mode="drop")
+        .at[dst_bot]
+        .set(uw_ray, mode="drop")
+    )
+    w_q = jnp.zeros((out_cap,), dtype=jnp.int32).at[dst_top].set(q_top, mode="drop").at[dst_bot].set(q_bot, mode="drop")
+    w_step = (
+        jnp.zeros((out_cap,), dtype=jnp.int32)
+        .at[dst_top]
+        .set(jnp.int32(1), mode="drop")
+        .at[dst_bot]
+        .set(jnp.int32(-1), mode="drop")
+    )
+    w_face = (
+        jnp.zeros((out_cap,), dtype=jnp.int32)
+        .at[dst_top]
+        .set(face_cursor + pos, mode="drop")
+        .at[dst_bot]
+        .set(face_cursor + n_kept + pos, mode="drop")
+    )
+    w_z = (
+        jnp.zeros((out_cap,), dtype=jnp.float32).at[dst_top].set(z_top, mode="drop").at[dst_bot].set(z_bot, mode="drop")
+    )
+    w_inner = (
+        jnp.zeros((out_cap,), dtype=jnp.uint8)
+        .at[dst_top]
+        .set(jnp.uint8(1), mode="drop")
+        .at[dst_bot]
+        .set(jnp.uint8(1), mode="drop")
+    )
+    return jnp.int32(2) * n_kept, w_ray, w_q, w_step, w_face, w_z, w_inner
+
+
+@functools.partial(jax.jit, static_argnames=("h_cap",))
+def _alloc_empty_stretch_hits_gpu(
+    *, h_cap: int
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    return (
+        jnp.full((h_cap,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32),
+        jnp.zeros((h_cap,), dtype=jnp.int32),
+        jnp.zeros((h_cap,), dtype=jnp.int32),
+        jnp.zeros((h_cap,), dtype=jnp.int32),
+        jnp.zeros((h_cap,), dtype=jnp.float32),
+        jnp.zeros((h_cap,), dtype=jnp.uint8),
+    )
+
+
+@jax.jit
+def _append_stretch_tuple_at_offset_gpu(
+    dst: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    src: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    offset: jax.Array,
+    count: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Copy `src[:count]` into `dst[offset : offset + count]` in VRAM."""
+    dst_cap = int(dst[0].shape[0])
+    src_cap = int(src[0].shape[0])
+    idx = jnp.arange(src_cap, dtype=jnp.int32)
+    pos = jnp.where(idx < count, offset + idx, jnp.int32(dst_cap))
+    return (
+        dst[0].at[pos].set(src[0], mode="drop"),
+        dst[1].at[pos].set(src[1], mode="drop"),
+        dst[2].at[pos].set(src[2], mode="drop"),
+        dst[3].at[pos].set(src[3], mode="drop"),
+        dst[4].at[pos].set(src[4], mode="drop"),
+        dst[5].at[pos].set(src[5], mode="drop"),
+    )
+
+
+def _concat_vram_stretch_hits(
+    parts: Sequence[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]],
+    *,
+    interpret: bool,
+) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Concatenate 6-tuple VRAM hit parts into a `_select_stretch_cap`-padded buffer."""
+    n_total = sum(n_k for n_k, _ in parts)
+    h_cap = _select_stretch_cap(max(n_total, 1), interpret=interpret)
+    if n_total == 0:
+        return 0, *_alloc_empty_stretch_hits_gpu(h_cap=h_cap)
+    if len(parts) == 1 and int(parts[0][1][0].shape[0]) == h_cap:
+        return n_total, *parts[0][1]
+    out = _alloc_empty_stretch_hits_gpu(h_cap=h_cap)
+    cursor = 0
+    for n_k, arrs in parts:
+        out = _append_stretch_tuple_at_offset_gpu(out, arrs, np.int32(cursor), np.int32(n_k))
+        cursor += n_k
+    return n_total, *out
+
+
+def _upload_extra_stretch_hits(
+    extra_ray_l: Sequence[npt.NDArray[np.int32]],
+    extra_z_l: Sequence[npt.NDArray[np.float32]],
+    extra_step_l: Sequence[npt.NDArray[np.int32]],
+    face_cursor: int,
+    *,
+    interpret: bool,
+) -> tuple[int, tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]] | None]:
+    """Upload sparse host opening-cut hits into a ladder-padded VRAM 6-tuple."""
+    if not extra_ray_l:
+        return face_cursor, None
+    er = np.concatenate(extra_ray_l)
+    ez = np.concatenate(extra_z_l)
+    es = np.concatenate(extra_step_l)
+    n_ex = len(er)
+    eq = np.rint((-np.round(ez.astype(np.float64), _TIE) + 0.0) * (10**_TIE)).astype(np.int32)
+    ef = np.arange(face_cursor, face_cursor + n_ex, dtype=np.int32)
+    ei = np.ones(n_ex, np.uint8)
+    ex_cap = _select_stretch_cap(n_ex, interpret=interpret)
+    dev = jax.device_put(
+        (
+            _pad_1d(er, ex_cap, _SENTINEL_RAY),
+            _pad_1d(eq, ex_cap, 0),
+            _pad_1d(es, ex_cap, 0),
+            _pad_1d(ef, ex_cap, 0),
+            _pad_1d(ez, ex_cap, 0.0),
+            _pad_1d(ei, ex_cap, 0),
+        )
+    )
+    return face_cursor + n_ex, (n_ex, dev)
+
+
+def _emit_window_inside_starts_vram(
+    batch: GpuTileBatch,
+    *,
+    z_hi: float,
+    cells_pad: int,
+    ray_keep_mask_np: npt.NDArray[np.bool_],
+    entered_d: jax.Array,
+    inside_per_box: Sequence[tuple[npt.NDArray[np.int64], ...] | None] | None,
+    face_cursor: int,
+    hit_parts: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]],
+    interpret: bool,
+) -> tuple[int, list[npt.NDArray[np.uint8]]]:
+    """Emit inside-solid top hits in VRAM for one window and return updated `(face_cursor, cand_masks_per_k)`."""
+    triangles = batch.triangles
+    n_kinds = (2 if triangles.clip else 1) if (triangles.mesh is not None and inside_per_box is not None) else 0
+    cand_masks_per_k: list[npt.NDArray[np.uint8]] = []
+    if n_kinds == 0 or inside_per_box is None:
+        return face_cursor, cand_masks_per_k
+    own = triangles.own
+    for k_idx in range(n_kinds):
+        cand = np.zeros(cells_pad, dtype=np.uint8)
+        for nx, ny, off, resolved in zip(batch.nx_list, batch.ny_list, batch.ray_offsets, inside_per_box, strict=True):
+            count = nx * ny
+            if count == 0 or resolved is None or k_idx >= len(resolved):
+                continue
+            face = resolved[k_idx]
+            of_field = (
+                np.ones(count, np.bool_)
+                if own is None
+                else np.zeros(count, np.bool_)
+                if own.size == 0
+                else np.where(face >= 0, own[np.maximum(face, 0)], False)
+            )
+            box_cand = (face >= 0) & of_field & ray_keep_mask_np[off : off + count]
+            if box_cand.any():
+                cand[off : off + count] = box_cand.astype(np.uint8)
+        cand_masks_per_k.append(cand)
+        n_cand = int(cand.sum())
+        if n_cand > 0:
+            h_val = z_hi + (2 - k_idx) * 2 * _WALL_EDGE
+            q_val = int(np.rint((-np.round(h_val, _TIE) + 0.0) * (10**_TIE)))
+            out_cap = _select_stretch_cap(n_cand, interpret=interpret)
+            with JAX_DEVICE_LOCK:
+                cand_d = jax.device_put(cand)
+                n_at_d, ir, iq, ist, ifc, iz, iin = _emit_inside_starts_gpu(
+                    cand_d,
+                    entered_d,
+                    np.int32(k_idx),
+                    np.float32(h_val),
+                    np.int32(q_val),
+                    np.int32(face_cursor),
+                    out_cap=out_cap,
+                )
+                n_at = int(n_at_d)
+            if n_at > 0:
+                hit_parts.append((n_at, (ir, iq, ist, ifc, iz, iin)))
+                face_cursor += n_at
+    return face_cursor, cand_masks_per_k
+
+
+def _emit_window_openings_cuts_vram(
+    batch: GpuTileBatch,
+    *,
+    z_span: tuple[float, float],
+    cells_pad: int,
+    ray_keep_mask_np: npt.NDArray[np.bool_],
+    entered_d: jax.Array,
+    cand_masks_per_k: Sequence[npt.NDArray[np.uint8]],
+    n_kept: int,
+    k_hits: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    face_cursor: int,
+    hit_parts: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]],
+    interpret: bool,
+) -> int:
+    """Resolve sparse `_open_undersides`/`_left_inside` cuts when `mesh.openings` is set and append to `hit_parts`."""
+    triangles = batch.triangles
+    openings = None if triangles.mesh is None else triangles.mesh.openings
+    if openings is None:
+        return face_cursor
+    need_mask = np.zeros(batch.total_cells, dtype=np.bool_)
+    for origin, nx, ny, off in zip(batch.origins, batch.nx_list, batch.ny_list, batch.ray_offsets, strict=True):
+        count = nx * ny
+        if count > 0 and ray_keep_mask_np[off : off + count].any():
+            _mark_openings_over_box(openings, origin, nx, ny, cell=batch.cell, out=need_mask[off : off + count])
+            need_mask[off : off + count] &= ray_keep_mask_np[off : off + count]
+    if not need_mask.any() and batch.n_uw == 0:
+        return face_cursor
+
+    empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
+    z_hi = float(z_span[1])
+    with JAX_DEVICE_LOCK:
+        entered_all = np.asarray(_device_get_prefix((entered_d,), batch.total_cells)[0], dtype=np.int64)
+    per_box_started: list[
+        tuple[list[npt.NDArray[np.int64]], list[npt.NDArray[np.float64]], list[npt.NDArray[np.int64]]]
+    ] = []
+    for nx, ny, off in zip(batch.nx_list, batch.ny_list, batch.ray_offsets, strict=True):
+        count = nx * ny
+        b_rays: list[npt.NDArray[np.int64]] = []
+        b_heights: list[npt.NDArray[np.float64]] = []
+        b_steps: list[npt.NDArray[np.int64]] = []
+        for k_idx, cand in enumerate(cand_masks_per_k):
+            at = np.flatnonzero((cand[off : off + count] != 0) & (entered_all[off : off + count] <= k_idx))
+            b_rays.append(at)
+            b_heights.append(np.full(len(at), z_hi + (2 - k_idx) * 2 * _WALL_EDGE, np.float64))
+            b_steps.append(np.ones(len(at), np.int64))
+        if not b_rays:
+            b_rays, b_heights, b_steps = [empty_i], [empty_f], [empty_i]
+        per_box_started.append((b_rays, b_heights, b_steps))
+
+    extra_ray: list[npt.NDArray[np.int32]] = []
+    extra_z: list[npt.NDArray[np.float32]] = []
+    extra_step: list[npt.NDArray[np.int32]] = []
+    extra_walk: list[npt.NDArray[np.uint8]] = []
+    k_ray, k_step, k_face, k_z, k_inner = k_hits
+    _resolve_sparse_openings_cuts(
+        triangles,
+        requests=[(box, z_span) for box in batch.boxes],
+        origins=batch.origins,
+        nx_list=batch.nx_list,
+        ny_list=batch.ny_list,
+        ray_offsets=batch.ray_offsets,
+        cells_pad=cells_pad,
+        cell=batch.cell,
+        need_mask=need_mask,
+        per_box_started=per_box_started,
+        n_vert=n_kept,
+        v_ray=k_ray,
+        v_step=k_step,
+        v_face=k_face,
+        v_z=k_z,
+        v_inner=k_inner,
+        uw_n=batch.n_uw,
+        uw_arrays=(batch.uw_ray, batch.uw_low, batch.uw_high, batch.uw_tri, batch.uw_box),
+        extra_ray=extra_ray,
+        extra_z=extra_z,
+        extra_step=extra_step,
+        extra_walk=extra_walk,
+        interpret=interpret,
+    )
+    if extra_ray:
+        with JAX_DEVICE_LOCK:
+            face_cursor, ex_part = _upload_extra_stretch_hits(
+                extra_ray, extra_z, extra_step, face_cursor, interpret=interpret
+            )
+        if ex_part is not None:
+            hit_parts.append(ex_part)
+    return face_cursor
+
+
+def _partition_uncovered_stretches(
+    offsets: Sequence[int],
+    z_lo: float,
+    raw: tuple[npt.NDArray[Any], npt.NDArray[Any], npt.NDArray[Any], npt.NDArray[Any]],
+) -> list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]]:
+    """Convert compact D2H uncovered stretches into exact float64 per-box `(local_rays, top, low)` tuples."""
+    empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
+    out: list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]] = [
+        (empty_i, empty_f, empty_f) for _ in offsets
+    ]
+    r_raw, h_raw, l_raw, b_raw = raw
+    u_ray = np.asarray(r_raw, dtype=np.int64)
+    u_top = np.round(np.asarray(h_raw, dtype=np.float64), _HEIGHT_DIGITS)
+    u_low_raw = np.round(np.asarray(l_raw, dtype=np.float64), _HEIGHT_DIGITS)
+    u_low = np.where(np.asarray(b_raw, dtype=np.uint8) != 0, z_lo, u_low_raw)
+
+    ends = np.searchsorted(u_ray, [*offsets[1:], _SENTINEL_RAY], side="left")
+    starts = np.concatenate([[0], ends[:-1]])
+    for b_idx, off in enumerate(offsets):
+        lo_k, hi_k = int(starts[b_idx]), int(ends[b_idx])
+        if lo_k >= hi_k:
+            continue
+        top_b, low_b = u_top[lo_k:hi_k], u_low[lo_k:hi_k]
+        pos = top_b > low_b
+        if pos.any():
+            out[b_idx] = (u_ray[lo_k:hi_k][pos] - off, top_b[pos], low_b[pos])
+    return out
+
+
+def _run_vram_stretch_and_filter(
+    hit_parts: Sequence[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]],
+    *,
+    z_span: tuple[float, float],
+    cells_pad: int,
+    ray_offsets: Sequence[int],
+    global_col_of_ray_d: jax.Array,
+    real_gcol_d: jax.Array,
+    real_lo_up_d: jax.Array,
+    real_hi_dn_d: jax.Array,
+    check_windows: Sequence[tuple[float, float]] | None,
+    to_the_bottom: bool,
+    interpret: bool,
+) -> list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]]:
+    """Concatenate VRAM hit parts, compute stretches, filter conservatively in VRAM, and slice-readback."""
+    empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
+    empty_res: list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]] = [
+        (empty_i, empty_f, empty_f) for _ in ray_offsets
+    ]
+    z_lo, z_hi = float(z_span[0]), float(z_span[1])
+    with JAX_DEVICE_LOCK:
+        n_total, all_r, all_q, all_s, all_f, all_z, all_in = _concat_vram_stretch_hits(hit_parts, interpret=interpret)
+        if n_total == 0:
+            return empty_res
+        n_st_d, st_ray, st_high, st_low, st_is_bot = _sort_and_stretches_vram_gpu(
+            all_r, all_q, all_s, all_f, all_in, all_z, np.float32(z_lo)
+        )
+        n_pad = int(st_ray.shape[0])
+        valid_mask = jnp.arange(n_pad, dtype=jnp.int32) < n_st_d
+        if to_the_bottom:
+            active_mask = _grounded_stretches_mask_gpu(st_ray, st_high, st_low, n_st_d, np.float32(z_lo))
+            uncov = _uncovered_mask_for_window_gpu(
+                st_ray,
+                st_high,
+                st_low,
+                active_mask,
+                global_col_of_ray_d,
+                real_gcol_d,
+                real_lo_up_d,
+                real_hi_dn_d,
+                np.float32(z_lo),
+                np.float32(z_hi),
+                clip_window=False,
+            )
+            keep_mask = _expand_suspect_ray_mask_gpu(st_ray, uncov, valid_mask, cells_pad=cells_pad)
+        else:
+            windows_to_check = check_windows if check_windows else (z_span,)
+            keep_mask = jnp.zeros((n_pad,), dtype=jnp.bool_)
+            for w_lo, w_hi in windows_to_check:
+                keep_mask = keep_mask | _uncovered_mask_for_window_gpu(
+                    st_ray,
+                    st_high,
+                    st_low,
+                    valid_mask,
+                    global_col_of_ray_d,
+                    real_gcol_d,
+                    real_lo_up_d,
+                    real_hi_dn_d,
+                    np.float32(w_lo),
+                    np.float32(w_hi),
+                    clip_window=True,
+                )
+        n_keep_d, out_ray_d, out_high_d, out_low_d, out_bot_d = _compact_stretches_by_mask_gpu(
+            st_ray, st_high, st_low, st_is_bot, keep_mask
+        )
+        n_keep = int(n_keep_d)
+        if n_keep == 0:
+            return empty_res
+        raw_out = _device_get_prefix((out_ray_d, out_high_d, out_low_d, out_bot_d), n_keep)
+    return _partition_uncovered_stretches(ray_offsets, z_lo, (raw_out[0], raw_out[1], raw_out[2], raw_out[3]))
+
+
+def tile_batch_uncovered_stretches_gpu(
+    batch: GpuTileBatch,
+    *,
+    z_span: tuple[float, float],
+    ray_keep_mask_np: npt.NDArray[np.bool_],
+    ray_keep_u8_d: jax.Array,
+    global_col_of_ray_d: jax.Array,
+    real_gcol_d: jax.Array,
+    real_lo_up_d: jax.Array,
+    real_hi_dn_d: jax.Array,
+    inside_per_box: Sequence[tuple[npt.NDArray[np.int64], ...] | None] | None,
+    check_windows: Sequence[tuple[float, float]] | None = None,
+    to_the_bottom: bool = False,
+    interpret: bool | None = None,
+) -> list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]] | None:
+    """Run window filtering, inside-starts, stretches, and conservative coverage filtering in VRAM.
+
+    Returns per-box `(local_rays, top_f64, low_f64)` containing ONLY stretches that could fail `_more_than`
+    (or all valid stretches on suspect rays when `to_the_bottom=True`). Returns ``None`` if face IDs overflow int32.
+    """
+    interp = _default_interpret() if interpret is None else interpret
+    n_boxes = len(batch.boxes)
+    empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
+    empty_res: list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]] = [
+        (empty_i, empty_f, empty_f) for _ in range(n_boxes)
+    ]
+    if n_boxes == 0 or not ray_keep_mask_np.any():
+        return empty_res
+
+    z_lo, z_hi = float(z_span[0]), float(z_span[1])
+    cells_pad = int(ray_keep_u8_d.shape[0])
+    nw_ids, _, nw_lo, nw_hi = _non_wall_index(batch.triangles)
+    face_cursor = len(nw_ids)
+    tri_keep = (
+        ((nw_hi[:, 2] >= z_lo) & (nw_lo[:, 2] <= z_hi)).astype(np.uint8) if len(nw_ids) > 0 else np.zeros(0, np.uint8)
+    )
+
+    with JAX_DEVICE_LOCK:
+        if batch.n_vert > 0 and len(nw_ids) > 0 and tri_keep.any():
+            nw_pad = _select_1d_cap(max(len(nw_ids), 1), _MESH_PAD_LADDER, small=256 if interp else None)
+            tri_keep_d = jax.device_put(_pad_1d(tri_keep, nw_pad, 0))
+            n_kept_d, entered_d, k_ray, k_q, k_step, k_face, k_z, k_inner = _filter_tile_hits_for_window_gpu(
+                batch.v_ray,
+                batch.v_q,
+                batch.v_step,
+                batch.v_face,
+                batch.v_z,
+                batch.v_inner,
+                np.int32(batch.n_vert),
+                tri_keep_d,
+                ray_keep_u8_d,
+                np.float32(z_hi),
+            )
+            n_kept = int(n_kept_d)
+        else:
+            n_kept = 0
+            entered_d = jnp.zeros((cells_pad,), dtype=jnp.int32)
+            k_ray = k_q = k_step = k_face = batch.v_ray
+            k_z, k_inner = batch.v_z, batch.v_inner
+
+    hit_parts: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]] = []
+    if n_kept > 0:
+        hit_parts.append((n_kept, (k_ray, k_q, k_step, k_face, k_z, k_inner)))
+
+    face_cursor, cand_masks_per_k = _emit_window_inside_starts_vram(
+        batch,
+        z_hi=z_hi,
+        cells_pad=cells_pad,
+        ray_keep_mask_np=ray_keep_mask_np,
+        entered_d=entered_d,
+        inside_per_box=inside_per_box,
+        face_cursor=face_cursor,
+        hit_parts=hit_parts,
+        interpret=interp,
+    )
+    face_cursor = _emit_window_openings_cuts_vram(
+        batch,
+        z_span=z_span,
+        cells_pad=cells_pad,
+        ray_keep_mask_np=ray_keep_mask_np,
+        entered_d=entered_d,
+        cand_masks_per_k=cand_masks_per_k,
+        n_kept=n_kept,
+        k_hits=(k_ray, k_step, k_face, k_z, k_inner),
+        face_cursor=face_cursor,
+        hit_parts=hit_parts,
+        interpret=interp,
+    )
+
+    if batch.n_uw > 0:
+        uw_out_cap = _select_stretch_cap(max(2 * batch.n_uw, 1), interpret=interp)
+        with JAX_DEVICE_LOCK:
+            n_uw_hits_d, wr, wq, wst, wfc, wz, win = _upright_wall_hits_masked_gpu(
+                batch.uw_ray,
+                batch.uw_low,
+                batch.uw_high,
+                np.int32(batch.n_uw),
+                ray_keep_u8_d,
+                np.float32(z_lo),
+                np.float32(z_hi),
+                np.int32(face_cursor),
+                out_cap=uw_out_cap,
+            )
+            n_uw_hits = int(n_uw_hits_d)
+        if n_uw_hits > 0:
+            hit_parts.append((n_uw_hits, (wr, wq, wst, wfc, wz, win)))
+            face_cursor += n_uw_hits
+
+    if face_cursor > _INT32_LIMIT:
+        return None
+    if not hit_parts:
+        return empty_res
+    return _run_vram_stretch_and_filter(
+        hit_parts,
+        z_span=z_span,
+        cells_pad=cells_pad,
+        ray_offsets=batch.ray_offsets,
+        global_col_of_ray_d=global_col_of_ray_d,
+        real_gcol_d=real_gcol_d,
+        real_lo_up_d=real_lo_up_d,
+        real_hi_dn_d=real_hi_dn_d,
+        check_windows=check_windows,
+        to_the_bottom=to_the_bottom,
+        interpret=interp,
+    )
+
+
 __all__ = [
     "GpuFieldBatch",
+    "GpuTileBatch",
     "build_gpu_field_batch",
+    "build_gpu_tile_batch",
+    "derive_sight_gpu_tile_batch",
     "get_gpu_all_sheets",
     "get_gpu_non_wall_mesh",
     "get_gpu_upright_faces",
@@ -3753,6 +4757,7 @@ __all__ = [
     "shell_field_hits_from_gpu_batch",
     "thin_walls_batch_gpu",
     "thin_walls_batch_gpu_vram",
+    "tile_batch_uncovered_stretches_gpu",
     "tile_hits_many_gpu",
     "upright_walls_batch_gpu",
     "upright_walls_batch_gpu_vram",

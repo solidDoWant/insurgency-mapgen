@@ -2821,3 +2821,151 @@ def test_gpu_chunk_helpers_use_device_get_prefix_with_exact_parity(monkeypatch: 
     assert prefix_calls == [len(ref_ms[0])]
     for g, r in zip(got_ms, ref_ms, strict=True):
         np.testing.assert_array_equal(g, r)
+
+
+def test_vram_openings_and_unended_eliminate_tile_and_stretch_roundtrips() -> None:
+    """VRAM-resident `opening_cells_with_parts` and `unended_columns` skip tile materialization & host stretch H2D."""
+    from typing import Any  # noqa: PLC0415
+
+    from mapgen.geometry.collision import openings_among  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    mesh, (view_solids, clip_solids) = _open_bottom_test_scene()
+    solids: Any = (view_solids, clip_solids)
+    box = np.array([-160.0, -160.0, 160.0, 160.0], dtype=np.float64)
+    windows = [(-32.0, 160.0), (-32.0, 224.0)]
+
+    with mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=False):
+        cpu_cells, cpu_active = hfb.opening_cells_with_parts(mesh, box, windows, solids, side=16)
+        cpu_unended_before = hfb.unended_columns(mesh, box, windows, solids, side=16)
+
+    with (
+        mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=True),
+        mock.patch.object(
+            hfgr,
+            "tile_hits_many_gpu",
+            side_effect=AssertionError("tile_hits_many_gpu must not be called in VRAM openings path"),
+        ),
+        mock.patch.object(
+            hfgr,
+            "_materialize_chunk_tiles",
+            side_effect=AssertionError("_materialize_chunk_tiles must not be called in VRAM openings path"),
+        ),
+        mock.patch.object(
+            hfg,
+            "solid_stretches_batch_gpu",
+            side_effect=AssertionError("solid_stretches_batch_gpu must not be called in VRAM openings path"),
+        ),
+    ):
+        part_cache: dict[int, Any] = {}
+        gpu_cells, gpu_active = hfb.opening_cells_with_parts(mesh, box, windows, solids, side=16, part_cache=part_cache)
+        np.testing.assert_array_equal(gpu_cells, cpu_cells)
+        assert gpu_active == cpu_active
+        assert len(part_cache) == len(gpu_active)
+
+        gpu_unended_before = hfb.unended_columns(
+            mesh,
+            box,
+            windows,
+            solids,
+            side=16,
+            active_parts=gpu_active,
+            opening_cell_coords=gpu_cells,
+            part_cache=dict(part_cache),
+        )
+        np.testing.assert_array_equal(gpu_unended_before, cpu_unended_before)
+
+        mesh.openings = openings_among(solids[0], solids[1], gpu_cells)
+        gpu_unended_after = hfb.unended_columns(
+            mesh,
+            box,
+            windows,
+            solids,
+            side=16,
+            active_parts=gpu_active,
+            opening_cell_coords=gpu_cells,
+            part_cache=part_cache,
+        )
+        assert len(gpu_unended_after) == 0
+        assert len(part_cache) == 0
+
+
+def test_vram_conservative_stretch_filter_directed_rounding_and_grounded_chain() -> None:
+    """Directed float32 rounding and grounded suspect-ray expansion preserve exact float64 parity."""
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+
+    # Directed rounding: exact integers stay exact; non-representable float64s round outward conservatively.
+    real_gcol = np.array([0, 1, 2, 3], dtype=np.int32)
+    real_lo = np.array([0.0, 10.0000003, 0.0, 0.0], dtype=np.float64)
+    real_hi = np.array([50.0, 60.0 - 3e-7, 50.0, 100.0], dtype=np.float64)
+    rg_d, rlo_d, rhi_d = hfg.pack_real_spans_conservative_f32(real_gcol, real_lo, real_hi, interpret=True)
+    rlo_np = np.asarray(jax.device_get(rlo_d), dtype=np.float64)[:4]
+    rhi_np = np.asarray(jax.device_get(rhi_d), dtype=np.float64)[:4]
+    assert rlo_np[0] == 0.0
+    assert rhi_np[0] == 50.0
+    assert np.all(rlo_np >= real_lo)
+    assert np.all(rhi_np <= real_hi)
+
+    # 5 stretches across 4 rays (ray i -> col i):
+    # ray 0: [0, 50] exact integer match covered by real[0]=[0, 50] -> DROPPED
+    # ray 1: [10, 60] real_lo=10.0000003 > 10 -> MUST BE KEPT (borderline float64)
+    # ray 2: [50.5, 100] (uncovered) + [0, 50] (covered, grounded) -> BOTH kept via suspect-ray expansion!
+    # ray 3: [10, 10.5] short stretch (length 0.5 <= _SAME) -> DROPPED
+    n_pad = 16
+    st_ray = np.full(n_pad, hfg._SENTINEL_RAY, dtype=np.int32)
+    st_high = np.zeros(n_pad, dtype=np.float32)
+    st_low = np.zeros(n_pad, dtype=np.float32)
+    st_ray[:5] = np.array([0, 1, 2, 2, 3], dtype=np.int32)
+    st_high[:5] = np.array([50.0, 60.0, 100.0, 50.0, 10.5], dtype=np.float32)
+    st_low[:5] = np.array([0.0, 10.0, 50.5, 0.0, 10.0], dtype=np.float32)
+    gcol_of_ray = np.arange(16, dtype=np.int32)
+
+    st_ray_d, st_high_d, st_low_d, gcol_d = jax.device_put((st_ray, st_high, st_low, gcol_of_ray))
+    valid_d = jax.numpy.arange(n_pad, dtype=jax.numpy.int32) < np.int32(5)
+    grounded_d = hfg._grounded_stretches_mask_gpu(st_ray_d, st_high_d, st_low_d, np.int32(5), np.float32(0.0))
+    uncov_d = hfg._uncovered_mask_for_window_gpu(
+        st_ray_d,
+        st_high_d,
+        st_low_d,
+        grounded_d,
+        gcol_d,
+        rg_d,
+        rlo_d,
+        rhi_d,
+        np.float32(0.0),
+        np.float32(120.0),
+        clip_window=False,
+    )
+    expanded_d = hfg._expand_suspect_ray_mask_gpu(st_ray_d, uncov_d, valid_d, cells_pad=16)
+
+    grounded_np = np.asarray(jax.device_get(grounded_d), dtype=np.bool_)[:5]
+    uncov_np = np.asarray(jax.device_get(uncov_d), dtype=np.bool_)[:5]
+    expanded_np = np.asarray(jax.device_get(expanded_d), dtype=np.bool_)[:5]
+
+    # Ray 0, 2 (both stretches in chain) are grounded; ray 1 (low=10) and ray 3 (low=10) are not grounded at bottom=0.
+    np.testing.assert_array_equal(grounded_np, np.array([True, False, True, True, False]))
+    # Among grounded stretches, ray 0 is covered -> False; ray 2 upper [50.5, 100] is uncovered -> True.
+    np.testing.assert_array_equal(uncov_np, np.array([False, False, True, False, False]))
+    # Suspect-ray expansion keeps BOTH stretches of ray 2 so CPU `_to_the_bottom` sees the full grounded chain!
+    np.testing.assert_array_equal(expanded_np, np.array([False, False, True, True, False]))
+
+    # Unclipped / opening_cells check (all valid stretches, no grounded filter):
+    uncov_open_d = hfg._uncovered_mask_for_window_gpu(
+        st_ray_d,
+        st_high_d,
+        st_low_d,
+        valid_d,
+        gcol_d,
+        rg_d,
+        rlo_d,
+        rhi_d,
+        np.float32(0.0),
+        np.float32(120.0),
+        clip_window=True,
+    )
+    uncov_open_np = np.asarray(jax.device_get(uncov_open_d), dtype=np.bool_)[:5]
+    # Ray 0 exact-covered -> False; ray 1 borderline -> True; ray 2 upper -> True, lower -> False; ray 3 short -> False.
+    np.testing.assert_array_equal(uncov_open_np, np.array([False, True, True, False, False]))

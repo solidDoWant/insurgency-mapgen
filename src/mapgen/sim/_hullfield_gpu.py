@@ -2546,11 +2546,251 @@ def merge_spans_batch_gpu(
     return results
 
 
+@jax.jit
+def _sort_and_stretches_vram_gpu(  # noqa: PLR0917
+    rays: jax.Array,
+    q_depth: jax.Array,
+    steps: jax.Array,
+    faces: jax.Array,
+    inner_u8: jax.Array,
+    heights: jax.Array,
+    bottom: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Sort VRAM hits, compute inside-solid depths, and compact solid stretches directly in VRAM."""
+    s_ray, s_q, s_step, _s_face, s_inner_u8, s_z = jax.lax.sort(
+        (rays, q_depth, steps, faces, inner_u8, heights),
+        num_keys=4,
+    )
+    n_pad = int(s_ray.shape[0])
+    same_prev = jnp.concatenate([jnp.zeros((1,), dtype=jnp.bool_), s_ray[1:] == s_ray[:-1]])
+    same_next = jnp.concatenate([s_ray[1:] == s_ray[:-1], jnp.zeros((1,), dtype=jnp.bool_)])
+    s_inner = s_inner_u8 != jnp.uint8(0)
+    prev_q = jnp.concatenate([jnp.zeros((1,), dtype=jnp.int32), s_q[:-1]])
+    prev_s = jnp.concatenate([jnp.zeros((1,), dtype=jnp.int32), s_step[:-1]])
+    prev_inner = jnp.concatenate([jnp.zeros((1,), dtype=jnp.bool_), s_inner[:-1]])
+    is_repeat = same_prev & (s_q == prev_q) & (s_step == prev_s) & (s_step != jnp.int32(0)) & (~(s_inner | prev_inner))
+    eff_step = jnp.where(is_repeat, jnp.int32(0), s_step)
+
+    seg_id = jnp.cumsum((~same_prev).astype(jnp.int32)) - jnp.int32(1)
+
+    def seg_add(a: tuple[jax.Array, jax.Array], b: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        return b[0], jnp.where(a[0] == b[0], a[1] + b[1], b[1])
+
+    def seg_min(a: tuple[jax.Array, jax.Array], b: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        return b[0], jnp.where(a[0] == b[0], jnp.minimum(a[1], b[1]), b[1])
+
+    _, total = jax.lax.associative_scan(seg_add, (seg_id, eff_step))
+    _, lowest = jax.lax.associative_scan(seg_min, (seg_id, jnp.minimum(total, jnp.int32(0))))
+    depth = total - lowest
+
+    valid = s_ray < jnp.int32(_SENTINEL_RAY)
+    in_solid = valid & (depth > jnp.int32(0))
+    prev_in = jnp.concatenate([jnp.zeros((1,), dtype=jnp.bool_), in_solid[:-1]])
+    next_in = jnp.concatenate([in_solid[1:], jnp.zeros((1,), dtype=jnp.bool_)])
+    starts = in_solid & ((~same_prev) | (~prev_in))
+    ends = in_solid & ((~same_next) | (~next_in))
+
+    next_z = jnp.concatenate([s_z[1:], jnp.zeros((1,), dtype=jnp.float32)])
+    end_low_z = jnp.where(same_next, next_z, bottom)
+
+    pos_s = jnp.cumsum(starts.astype(jnp.int32)) - jnp.int32(1)
+    pos_e = jnp.cumsum(ends.astype(jnp.int32)) - jnp.int32(1)
+    n_raw = jnp.sum(starts.astype(jnp.int32), dtype=jnp.int32)
+    oob = jnp.int32(n_pad)
+    raw_ray = (
+        jnp.full((n_pad,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32)
+        .at[jnp.where(starts, pos_s, oob)]
+        .set(s_ray, mode="drop")
+    )
+    raw_high = jnp.zeros((n_pad,), dtype=jnp.float32).at[jnp.where(starts, pos_s, oob)].set(s_z, mode="drop")
+    raw_low = jnp.zeros((n_pad,), dtype=jnp.float32).at[jnp.where(ends, pos_e, oob)].set(end_low_z, mode="drop")
+    raw_is_bot = (
+        jnp.zeros((n_pad,), dtype=jnp.uint8)
+        .at[jnp.where(ends, pos_e, oob)]
+        .set((~same_next).astype(jnp.uint8), mode="drop")
+    )
+
+    # Filter out zero-height stretches (`high <= low`, with a small float32 margin when `low` is `bottom`) and compact.
+    idx = jnp.arange(n_pad, dtype=jnp.int32)
+    bot_eps = jnp.where(raw_is_bot != jnp.uint8(0), jnp.float32(1e-3), jnp.float32(0.0))
+    keep = (idx < n_raw) & (raw_high > raw_low - bot_eps)
+    keep_i32 = keep.astype(jnp.int32)
+    n_st = jnp.sum(keep_i32, dtype=jnp.int32)
+    dst = jnp.where(keep, jnp.cumsum(keep_i32) - jnp.int32(1), oob)
+    st_ray = jnp.full((n_pad,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32).at[dst].set(raw_ray, mode="drop")
+    st_high = jnp.zeros((n_pad,), dtype=jnp.float32).at[dst].set(raw_high, mode="drop")
+    st_low = jnp.zeros((n_pad,), dtype=jnp.float32).at[dst].set(raw_low, mode="drop")
+    st_is_bot = jnp.zeros((n_pad,), dtype=jnp.uint8).at[dst].set(raw_is_bot, mode="drop")
+    return n_st, st_ray, st_high, st_low, st_is_bot
+
+
+@jax.jit
+def _grounded_stretches_mask_gpu(
+    st_ray: jax.Array,
+    st_high: jax.Array,
+    st_low: jax.Array,
+    n_st: jax.Array,
+    bottom: jax.Array,
+) -> jax.Array:
+    """Conservative VRAM `_to_the_bottom` mask on stretches sorted descending by height within each ray."""
+    n_pad = int(st_ray.shape[0])
+    idx = jnp.arange(n_pad, dtype=jnp.int32)
+    valid = idx < n_st
+    # Reversing puts each ray's stretches in ascending height order (lowest first).
+    r_valid = valid[::-1]
+    r_ray = st_ray[::-1]
+    r_high = st_high[::-1]
+    r_low = st_low[::-1]
+
+    prev_valid = jnp.concatenate([jnp.zeros((1,), dtype=jnp.bool_), r_valid[:-1]])
+    prev_ray = jnp.concatenate([jnp.full((1,), jnp.int32(-1), dtype=jnp.int32), r_ray[:-1]])
+    prev_high = jnp.concatenate([jnp.zeros((1,), dtype=jnp.float32), r_high[:-1]])
+
+    same_prev = r_valid & prev_valid & (r_ray == prev_ray)
+    eps = jnp.float32(_SAME + 1e-3)
+    fresh = r_valid & ((~same_prev) | (r_low > prev_high + eps))
+    comp_id = jnp.cumsum(fresh.astype(jnp.int32)) - jnp.int32(1)
+    comp_bot = fresh & (r_low <= bottom + eps)
+
+    def seg_or(a: tuple[jax.Array, jax.Array], b: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        return b[0], jnp.where(a[0] == b[0], a[1] | b[1], b[1])
+
+    _, seg_grounded = jax.lax.associative_scan(seg_or, (comp_id, comp_bot))
+    grounded_rev = r_valid & seg_grounded
+    return grounded_rev[::-1]
+
+
+@functools.partial(jax.jit, static_argnames=("clip_window",))
+def _uncovered_mask_for_window_gpu(  # noqa: PLR0917
+    st_ray: jax.Array,
+    st_high: jax.Array,
+    st_low: jax.Array,
+    active_mask: jax.Array,
+    global_col_of_ray: jax.Array,
+    real_gcol: jax.Array,
+    real_lo_up: jax.Array,
+    real_hi_dn: jax.Array,
+    w_lo: jax.Array,
+    w_hi: jax.Array,
+    *,
+    clip_window: bool,
+) -> jax.Array:
+    """Return a conservative mask of stretches NOT guaranteed wholly covered by a single span of `real`."""
+    lo = jnp.clip(st_low, w_lo, w_hi) if clip_window else st_low
+    hi = jnp.clip(st_high, w_lo, w_hi) if clip_window else st_high
+    long_enough = active_mask & ((hi - lo) > jnp.float32(_SAME - 1e-3))
+
+    cells_pad = int(global_col_of_ray.shape[0])
+    safe_ray = jnp.clip(st_ray, jnp.int32(0), jnp.int32(cells_pad - 1))
+    gcol = global_col_of_ray[safe_ray]
+    real_cap = int(real_gcol.shape[0])
+    lo_idx = jnp.searchsorted(real_gcol, gcol, side="left").astype(jnp.int32)
+    hi_idx = jnp.searchsorted(real_gcol, gcol, side="right").astype(jnp.int32)
+
+    lo_margin = jnp.where(lo == jnp.rint(lo), jnp.float32(0.0), jnp.float32(1e-5))
+    hi_margin = jnp.where(hi == jnp.rint(hi), jnp.float32(0.0), jnp.float32(1e-5))
+    target_lo = lo - lo_margin
+    target_hi = hi + hi_margin
+    last_real = jnp.int32(real_cap - 1)
+
+    def _bsearch_step(_: jax.Array, state: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        l_i, r_i = state
+        active = l_i < r_i
+        mid = (l_i + r_i) >> jnp.int32(1)
+        safe_mid = jnp.minimum(mid, last_real)
+        le = real_lo_up[safe_mid] <= target_lo
+        return jnp.where(active & le, mid + jnp.int32(1), l_i), jnp.where(active & (~le), mid, r_i)
+
+    end_l, _ = jax.lax.fori_loop(0, 12, _bsearch_step, (lo_idx, hi_idx))
+    cand = end_l - jnp.int32(1)
+    safe_cand = jnp.clip(cand, jnp.int32(0), last_real)
+    covered = (
+        (cand >= lo_idx) & (cand < hi_idx) & (real_lo_up[safe_cand] <= target_lo) & (real_hi_dn[safe_cand] >= target_hi)
+    )
+    return long_enough & (~covered)
+
+
+@functools.partial(jax.jit, static_argnames=("cells_pad",))
+def _expand_suspect_ray_mask_gpu(
+    st_ray: jax.Array,
+    suspect_mask: jax.Array,
+    valid_mask: jax.Array,
+    *,
+    cells_pad: int,
+) -> jax.Array:
+    """Keep all `valid_mask` stretches on any ray that has at least one `suspect_mask` stretch."""
+    safe_ray = jnp.where(suspect_mask, st_ray, jnp.int32(cells_pad))
+    ray_hit = jnp.zeros((cells_pad,), dtype=jnp.bool_).at[safe_ray].set(True, mode="drop")
+    safe_valid = jnp.clip(st_ray, jnp.int32(0), jnp.int32(cells_pad - 1))
+    return valid_mask & ray_hit[safe_valid]
+
+
+@jax.jit
+def _compact_stretches_by_mask_gpu(
+    st_ray: jax.Array,
+    st_high: jax.Array,
+    st_low: jax.Array,
+    st_is_bot: jax.Array,
+    keep_mask: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compact stretches flagged by `keep_mask` into prefix-dense VRAM arrays for sliced D2H readback."""
+    n_pad = int(st_ray.shape[0])
+    keep_i32 = keep_mask.astype(jnp.int32)
+    n_keep = jnp.sum(keep_i32, dtype=jnp.int32)
+    oob = jnp.int32(n_pad)
+    dst = jnp.where(keep_mask, jnp.cumsum(keep_i32) - jnp.int32(1), oob)
+    return (
+        n_keep,
+        jnp.full((n_pad,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32).at[dst].set(st_ray, mode="drop"),
+        jnp.zeros((n_pad,), dtype=jnp.float32).at[dst].set(st_high, mode="drop"),
+        jnp.zeros((n_pad,), dtype=jnp.float32).at[dst].set(st_low, mode="drop"),
+        jnp.zeros((n_pad,), dtype=jnp.uint8).at[dst].set(st_is_bot, mode="drop"),
+    )
+
+
+def pack_real_spans_conservative_f32(
+    real_gcol: npt.NDArray[np.int32],
+    real_lo: npt.NDArray[np.float64],
+    real_hi: npt.NDArray[np.float64],
+    *,
+    interpret: bool = False,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Upload sorted disjoint `real` spans to VRAM with directed float32 rounding (`lo` +inf, `hi` -inf)."""
+    n = len(real_gcol)
+    r_pad = _select_stretch_cap(max(n, 1), interpret=interpret)
+    if n == 0:
+        with JAX_DEVICE_LOCK:
+            return jax.device_put(
+                (
+                    np.full(r_pad, _SENTINEL_RAY, dtype=np.int32),
+                    np.zeros(r_pad, dtype=np.float32),
+                    np.zeros(r_pad, dtype=np.float32),
+                )
+            )
+    lo_f32 = real_lo.astype(np.float32)
+    hi_f32 = real_hi.astype(np.float32)
+    lo_up = np.where(lo_f32.astype(np.float64) < real_lo, np.nextafter(lo_f32, np.float32(np.inf)), lo_f32)
+    hi_dn = np.where(hi_f32.astype(np.float64) > real_hi, np.nextafter(hi_f32, np.float32(-np.inf)), hi_f32)
+    with JAX_DEVICE_LOCK:
+        return jax.device_put(
+            (
+                _pad_1d(real_gcol, r_pad, _SENTINEL_RAY),
+                _pad_1d(lo_up, r_pad, 0.0),
+                _pad_1d(hi_dn, r_pad, 0.0),
+            )
+        )
+
+
 __all__ = [
     "PALLAS_RASTER_BLOCK",
     "PALLAS_SCAN_BLOCK",
     "_GPU_DEPTHS_MIN_HITS",
     "_GPU_RASTER_MIN_PAIRS",
+    "_compact_stretches_by_mask_gpu",
+    "_expand_suspect_ray_mask_gpu",
+    "_grounded_stretches_mask_gpu",
+    "_sort_and_stretches_vram_gpu",
+    "_uncovered_mask_for_window_gpu",
     "depths_batch_gpu",
     "depths_gpu",
     "fill_fields_batch_gpu_device",
@@ -2558,6 +2798,7 @@ __all__ = [
     "fill_layers_batch_gpu",
     "gpu_hullfield_available",
     "merge_spans_batch_gpu",
+    "pack_real_spans_conservative_f32",
     "solid_stretches_batch_gpu",
     "stand_thin_walls_gpu",
     "vertical_hits_chunk_gpu",
