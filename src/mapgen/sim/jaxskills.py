@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, SLACK, IntentArrays, idle_intents, scripted_reload
+from mapgen.sim._jaxmotor_kinematics import PEEK, PIE_CORNER, SLACK, IntentArrays, idle_intents, scripted_reload
 from mapgen.sim.limits import DECISION_NOISE, MIN_REACTION, RUN_SPEED, SHARE_DELAY
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, new_lives
 from mapgen.sim.skill_params import BOUNDS, SkillParams

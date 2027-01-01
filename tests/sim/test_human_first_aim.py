@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import limits
-from mapgen.sim.jaxmotor import aim_error, aim_noise, aim_pitch_at, aim_spread_at
+from mapgen.sim._jaxmotor_kinematics import aim_error, aim_noise, aim_pitch_at, aim_spread_at
 from mapgen.sim.settings import DEFAULT_KNOBS, MEASURED_AIM_RANGE, MEASURED_AIM_SPREAD
 
 MEASURED = json.loads((Path(__file__).parents[1] / "fixtures" / "human_first_aim.json").read_text(encoding="utf-8"))

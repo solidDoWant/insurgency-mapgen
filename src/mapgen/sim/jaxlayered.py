@@ -21,8 +21,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim._jaxmotor_kinematics import IntentArrays, command, scripted_command
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
-from mapgen.sim.jaxmotor import IntentArrays, command, scripted_command
 from mapgen.sim.jaxscripted import (
     AttackState,
     AttackTables,

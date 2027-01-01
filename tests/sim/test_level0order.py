@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0order as lo
-from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, idle_intents
+from mapgen.sim._jaxmotor_kinematics import NO_PRIMITIVE, PEEK, PIE_CORNER, idle_intents
 from mapgen.sim.movement import SPRINT_SPEED
 
 ITEM = (40.0, 0.0, 0.0)

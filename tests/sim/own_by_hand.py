@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0order, level1own
-from mapgen.sim.jaxmotor import (
+from mapgen.sim._jaxmotor_kinematics import (
     CROUCH_SECONDS,
     NO_PRIMITIVE,
     PEEK,

@@ -22,10 +22,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim._jaxmotor_kinematics import IntentArrays, armed_orders, command, scripted_reload
 from mapgen.sim.commander import DefendCommander
 from mapgen.sim.intent import LightOrders
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
-from mapgen.sim.jaxmotor import IntentArrays, armed_orders, command, scripted_reload
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     DECISION_STEP,

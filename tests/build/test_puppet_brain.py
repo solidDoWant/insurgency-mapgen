@@ -51,9 +51,9 @@ from mapgen.build.puppet_protocol import (
     write_response,
 )
 from mapgen.sim import evolve
+from mapgen.sim._jaxmotor_kinematics import idle_intents
 from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
-from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
 from mapgen.sim.map import MAX_RANGE, SimMap
 from mapgen.sim.policy import (

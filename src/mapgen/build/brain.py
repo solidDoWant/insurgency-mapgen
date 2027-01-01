@@ -77,6 +77,7 @@ from mapgen.build.puppet_protocol import (
     write_response,
 )
 from mapgen.build.puppet_throw import ThrowOrders, charges, launcher_rounds, throwables
+from mapgen.sim._jaxmotor_kinematics import IntentArrays
 from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.bullet_hits import STANCES, committed_map
 from mapgen.sim.doors import PLAYER_MODES
@@ -84,7 +85,6 @@ from mapgen.sim.evolve import ATTACK, decode, genome_vector
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, LightOrders, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
-from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
 from mapgen.sim.launchers import launcher_weapons
 from mapgen.sim.map import MAX_RANGE, SimDoor, SimMap
