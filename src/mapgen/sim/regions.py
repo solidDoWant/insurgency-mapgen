@@ -93,6 +93,7 @@ from mapgen.sim.spawnpoints import (
     with_points,
     write_points,
 )
+from mapgen.sim.xlaflags import EXPORT_AUTOTUNE_FLAG, default_export_xla_flags, ensure_xla_flag
 from mapgen.workerpool import keep_little_heap, worker_pool
 
 # Two held-out sets, each pinned by name so that adding a map to the corpus never changes them. Runs and fits made
@@ -1305,6 +1306,9 @@ def _single_process_hygiene() -> Generator[None]:
         settings["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
     if "TF_GPU_ALLOCATOR" not in os.environ:
         settings["TF_GPU_ALLOCATOR"] = "cuda_malloc_async"
+    xla_flags = ensure_xla_flag(os.environ.get("XLA_FLAGS", ""), EXPORT_AUTOTUNE_FLAG)
+    if xla_flags != os.environ.get("XLA_FLAGS"):
+        settings["XLA_FLAGS"] = xla_flags
     saved = {key: os.environ.get(key) for key in settings}
     os.environ.update(settings)
     try:
@@ -1442,6 +1446,7 @@ def export_sources(
         _refuse_missing_models(corpus, {name: bsps[name] for name in checked_bsps})
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     os.environ.setdefault("TF_GPU_ALLOCATOR", "cuda_malloc_async")
+    default_export_xla_flags()
     jaxcache.configure()
     threads = resolve_map_workers(len(names_sorted), map_workers=map_workers, jobs=jobs, hull_links=hull_links)
     if threads > 1 or (map_workers == 1 and jobs is None):

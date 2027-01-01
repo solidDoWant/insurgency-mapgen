@@ -145,7 +145,12 @@ from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresh
 from mapgen.sim.trace import HumanTrace, TraceError, convert_trace, load_trace
 from mapgen.sim.tracereport import write_report as write_trace_report
 from mapgen.sim.workload import Scenario, WorkloadError, objective_scenario
-from mapgen.sim.xlaflags import command_buffer_line, set_command_buffers, set_parallel_codegen
+from mapgen.sim.xlaflags import (
+    command_buffer_line,
+    default_export_xla_flags,
+    set_command_buffers,
+    set_parallel_codegen,
+)
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
 
@@ -1625,6 +1630,7 @@ def _sim_export_regions(arguments: argparse.Namespace) -> int:
     keep_little_heap()
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     os.environ.setdefault("TF_GPU_ALLOCATOR", "cuda_malloc_async")
+    default_export_xla_flags()
     corpus = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
     outside = arguments.map or []
     # Maps given by path alone export only themselves; the stock maps are the default without either option.

@@ -34,7 +34,7 @@ from mapgen.geometry.collision import (
 )
 from mapgen.model.nav import AreaAttribute
 from mapgen.sim import _hullfield_build as hfb
-from mapgen.sim import borderledges, hullfield, hullroutes, jaxcache, regions, sightfield
+from mapgen.sim import borderledges, hullfield, hullroutes, jaxcache, regions, sightfield, xlaflags
 from mapgen.sim.gpu_raytrace import (
     AUTO_MIN_RAYS,
     GPU_RAYTRACE_ENV,
@@ -727,12 +727,74 @@ def test_export_defaults_cuda_malloc_async_and_respects_override(
         assert os.environ["TF_GPU_ALLOCATOR"] == "BFC"
 
 
+def test_export_defaults_xla_autotune_level_zero_and_respects_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Direct helper: empty, existing other flag, and explicit override.
+    env: dict[str, str] = {}
+    assert xlaflags.default_export_xla_flags(env) == "--xla_gpu_autotune_level=0"
+    assert env["XLA_FLAGS"] == "--xla_gpu_autotune_level=0"
+
+    env = {"XLA_FLAGS": "--foo=1"}
+    assert xlaflags.default_export_xla_flags(env) == "--foo=1 --xla_gpu_autotune_level=0"
+    assert env["XLA_FLAGS"] == "--foo=1 --xla_gpu_autotune_level=0"
+
+    env = {"XLA_FLAGS": "--xla_gpu_autotune_level=4"}
+    assert xlaflags.default_export_xla_flags(env) == "--xla_gpu_autotune_level=4"
+    assert env["XLA_FLAGS"] == "--xla_gpu_autotune_level=4"
+
+    env = {"XLA_FLAGS": "--foo=1 --xla_gpu_autotune_level=4"}
+    assert xlaflags.default_export_xla_flags(env) == "--foo=1 --xla_gpu_autotune_level=4"
+
+    # Single-process export hygiene: unset, existing flag, explicit override, and cleanup.
+    monkeypatch.delenv("XLA_FLAGS", raising=False)
+    with regions._single_process_hygiene():
+        assert os.environ["XLA_FLAGS"] == "--xla_gpu_autotune_level=0"
+    assert "XLA_FLAGS" not in os.environ
+
+    monkeypatch.setenv("XLA_FLAGS", "--foo=1")
+    with regions._single_process_hygiene():
+        assert os.environ["XLA_FLAGS"] == "--foo=1 --xla_gpu_autotune_level=0"
+    assert os.environ["XLA_FLAGS"] == "--foo=1"
+
+    monkeypatch.setenv("XLA_FLAGS", "--xla_gpu_autotune_level=4")
+    with regions._single_process_hygiene():
+        assert os.environ["XLA_FLAGS"] == "--xla_gpu_autotune_level=4"
+    assert os.environ["XLA_FLAGS"] == "--xla_gpu_autotune_level=4"
+
+    # Worker pool environment: GPU sets autotune=0 (preserving explicit override); CPU leaves it out.
+    monkeypatch.delenv("XLA_FLAGS", raising=False)
+    with hullroutes.pool_environment(24 * 1024**3, 2):
+        assert "--xla_gpu_autotune_level=0" in os.environ["XLA_FLAGS"].split()
+    assert "XLA_FLAGS" not in os.environ
+
+    monkeypatch.setenv("XLA_FLAGS", "--foo=1")
+    with hullroutes.pool_environment(24 * 1024**3, 2):
+        flags = os.environ["XLA_FLAGS"].split()
+        assert "--foo=1" in flags
+        assert "--xla_gpu_autotune_level=0" in flags
+    assert os.environ["XLA_FLAGS"] == "--foo=1"
+
+    monkeypatch.setenv("XLA_FLAGS", "--xla_gpu_autotune_level=4")
+    with hullroutes.pool_environment(24 * 1024**3, 2):
+        flags = os.environ["XLA_FLAGS"].split()
+        assert "--xla_gpu_autotune_level=4" in flags
+        assert "--xla_gpu_autotune_level=0" not in flags
+    assert os.environ["XLA_FLAGS"] == "--xla_gpu_autotune_level=4"
+
+    monkeypatch.delenv("XLA_FLAGS", raising=False)
+    with hullroutes.pool_environment(None, 2):
+        assert "--xla_gpu_autotune_level=0" not in os.environ["XLA_FLAGS"].split()
+    assert "XLA_FLAGS" not in os.environ
+
+
 def test_gpu_jobs_flag_shares_one_process_and_matches_serial(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     fixtures = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint"
     monkeypatch.setenv("MAPGEN_SIM_CACHE", str(tmp_path / "sim-cache"))
     monkeypatch.delenv("TF_GPU_ALLOCATOR", raising=False)
+    monkeypatch.delenv("XLA_FLAGS", raising=False)
     corpus = tmp_path / "corpus"
     shutil.copytree(fixtures, corpus / "fixture_checkpoint")
 
@@ -754,6 +816,7 @@ def test_gpu_jobs_flag_shares_one_process_and_matches_serial(
             corpus, serial_out, ["fixture_checkpoint"], maps=outside, hull_links=True, jobs=1
         )
         assert os.environ.get("TF_GPU_ALLOCATOR") == "cuda_malloc_async"
+        assert "--xla_gpu_autotune_level=0" in os.environ.get("XLA_FLAGS", "").split()
 
         monkeypatch.setattr(regions, "ProcessPoolExecutor", _forbid_process_pool)
         caplog.set_level("INFO", logger="mapgen.export")
