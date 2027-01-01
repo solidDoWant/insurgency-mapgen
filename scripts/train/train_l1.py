@@ -68,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Path to the frozen Level-0 checkpoint directory (for example, l0/checkpoints/best).",
     )
-    parser.add_argument("--batch-size", type=int, default=256, help="Parallel rollout lanes (default: 256).")
+    parser.add_argument("--batch-size", type=int, default=512, help="Parallel rollout lanes (default: 512).")
     parser.add_argument("--num-minibatches", type=int, default=4, help="PPO minibatches per epoch (default: 4).")
     parser.add_argument("--hidden-dim", type=int, default=128, help="GRU/MLP hidden width (default: 128).")
     parser.add_argument("--horizon", type=int, default=64, help="Rollout horizon per PPO update (default: 64).")
@@ -223,8 +223,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--use-bf16",
         action=argparse.BooleanOptionalAction,
-        default=False,
-        help="Use bfloat16 mixed precision for PPO updates (default: False).",
+        default=True,
+        help="Use bfloat16 mixed precision for PPO updates (default: True).",
     )
     parser.add_argument(
         "--check-lower-gates",
