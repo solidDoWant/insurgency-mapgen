@@ -560,6 +560,9 @@ class SimStaticTables(NamedTuple):
     # [B, G, G, K], paired with area_grid_meta float32[3] or [B, 3] = (min_x, min_y, inv_cell_size).
     area_grid: jax.Array | None = None
     area_grid_meta: jax.Array | None = None
+    # Optional traced float32 scalar overriding DenseRewardShaping.nav_progress_scale so
+    # multi-pass schedules (e.g. 0.0010 -> 0.0005 -> 0.0) reuse one XLA executable.
+    nav_progress_scale: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)
