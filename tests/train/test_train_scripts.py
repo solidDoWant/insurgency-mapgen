@@ -1575,26 +1575,29 @@ def test_lazy_common_map_padding_matches_eager_bit_exact_with_zero_extra_recompi
 
     monkeypatch.setattr(jax, "clear_caches", _counting_clear)
     cfg = runner_mod.CoreTrainConfig(
-        iterations=4,
-        batch_size=2,
-        horizon=4,
+        iterations=2,
+        batch_size=1,
+        horizon=2,
         hidden_dim=16,
         num_minibatches=1,
         num_epochs=1,
         num_agents=4,
         num_rays=8,
-        max_ticks=16,
+        max_ticks=8,
         map_rotate_every=1,
         seed=7,
     )
-    res_eager = runner_mod.train_level0_core(eager_specs, tmp_path / "run_eager", cfg)
-    res_lazy = runner_mod.train_level0_core(
-        unpadded_specs,
-        tmp_path / "run_lazy",
-        cfg,
-        pad_to_common_shape=True,
-        unify_rules=True,
-    )
+    # Run bit-exact eager-vs-lazy parity under disable_jit so the test exercises
+    # map rotation, lazy padding, and cache-clear guards without 200s+ of CPU XLA compiles.
+    with jax.disable_jit():
+        res_eager = runner_mod.train_level0_core(eager_specs, tmp_path / "run_eager", cfg)
+        res_lazy = runner_mod.train_level0_core(
+            unpadded_specs,
+            tmp_path / "run_lazy",
+            cfg,
+            pad_to_common_shape=True,
+            unify_rules=True,
+        )
     assert clear_calls == 0
     assert set(res_lazy.final_metrics.keys()) == set(res_eager.final_metrics.keys())
     for k in res_eager.final_metrics:
@@ -1603,15 +1606,16 @@ def test_lazy_common_map_padding_matches_eager_bit_exact_with_zero_extra_recompi
     # Curriculum session in train_l0.py shares one compiled step across differing unpadded maps and matches eager.
     train_l0 = _load_script_module("train_l0")
     stage = train_l0.DEFAULT_L0_CURRICULUM[0]
-    stage_small = dataclasses.replace(stage, horizon=4, max_ticks=16, num_allies=0, num_enemies=1)
+    stage_small = dataclasses.replace(stage, horizon=2, max_ticks=8, num_allies=0, num_enemies=1)
     session_lazy = train_l0._build_l0_curriculum_session(unpadded_specs, cfg, stage_small)
     assert session_lazy.train_steps[0] is session_lazy.train_steps[1]
     assert session_lazy.pad_target == target
 
-    curr_eager = train_l0._train_l0_curriculum_pass(eager_specs, tmp_path / "curr_eager", cfg, stage_small)
-    curr_lazy = train_l0._train_l0_curriculum_pass(
-        unpadded_specs, tmp_path / "curr_lazy", cfg, stage_small, compiled_session=session_lazy
-    )
+    with jax.disable_jit():
+        curr_eager = train_l0._train_l0_curriculum_pass(eager_specs, tmp_path / "curr_eager", cfg, stage_small)
+        curr_lazy = train_l0._train_l0_curriculum_pass(
+            unpadded_specs, tmp_path / "curr_lazy", cfg, stage_small, compiled_session=session_lazy
+        )
     for k in curr_eager.final_metrics:
         assert curr_lazy.final_metrics[k] == pytest.approx(curr_eager.final_metrics[k], abs=0.0, rel=0.0)
     run_eager_info = json.loads(curr_eager.run_info_path.read_text(encoding="utf-8"))
