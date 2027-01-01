@@ -21,6 +21,10 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     valid_mask,
 )
+from mapgen.sim.core.waypoints_pallas import (
+    advance_waypoint_state_pallas,
+    resolve_waypoints_use_pallas,
+)
 from mapgen.sim.map import MAX_RANGE
 
 # Appended ego-relative objective & next-waypoint observation width.
@@ -202,6 +206,8 @@ def advance_waypoint_state(
     reset_mask: jax.Array | None = None,
     prev_pos: jax.Array | None = None,
     moving_mask: jax.Array | None = None,
+    use_pallas: bool | None = None,
+    pallas_interpret: bool = False,
 ) -> WaypointStepOut:
     """Update per-agent held nav waypoint and stuck-recovery state.
 
@@ -236,6 +242,22 @@ def advance_waypoint_state(
             waypoint_area_idx=unset,
             waypoint_anchor_pos=jnp.copy(pos),
             waypoint_stuck_ticks=zero_ticks,
+        )
+
+    if resolve_waypoints_use_pallas(tables, use_pallas=use_pallas, pallas_interpret=pallas_interpret):
+        wp_idx, wp_anchor, wp_stuck = advance_waypoint_state_pallas(
+            agents,
+            tables,
+            stage,
+            reset_mask=reset_mask,
+            prev_pos=prev_pos,
+            moving_mask=moving_mask,
+            interpret=pallas_interpret,
+        )
+        return WaypointStepOut(
+            waypoint_area_idx=wp_idx,
+            waypoint_anchor_pos=wp_anchor,
+            waypoint_stuck_ticks=wp_stuck,
         )
 
     zones = tables.objective_zones

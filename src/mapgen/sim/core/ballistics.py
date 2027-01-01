@@ -18,6 +18,12 @@ import jax.numpy as jnp
 
 from mapgen.sim import theater_reads, weapon_slots
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core.ballistics_pallas import (
+    _prepare_ballistics_obstacles,
+    ballistics_damage_and_accumulate_pallas,
+    ballistics_pairwise_select_pallas,
+    resolve_ballistics_use_pallas,
+)
 from mapgen.sim.core.bvh import bvh_segments_blocked
 from mapgen.sim.core.doors import (
     active_breakable_blocks,
@@ -569,6 +575,7 @@ def _barrel_wall_blocked(
     *,
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
+    active_mask: jax.Array | None = None,
 ) -> jax.Array:
     """Return ``bool[B, A]`` when the forward barrel ray hits solid geometry within ``BARREL_BLOCK_DISTANCE``.
 
@@ -581,7 +588,7 @@ def _barrel_wall_blocked(
     if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
         eyes = _eye_positions(agents)
         barrel_end = eyes + fwd * jnp.float32(BARREL_BLOCK_DISTANCE)
-        active = agents.alive & agents.active_mask
+        active = (agents.alive & agents.active_mask) if active_mask is None else active_mask
         return bvh_segments_blocked(tables.sight_bvh, eyes, barrel_end, active_mask=active)
     return _barrel_wall_blocked_2d(agents, tables, fwd, origin_xy=origin_xy, cell_size=cell_size)
 
@@ -1094,18 +1101,32 @@ def _update_weapon_lifecycle(
         prone_floor_blocked = (agents.stance == STANCE_PRONE) & (
             agents.pitch.astype(jnp.float32) < jnp.float32(PRONE_FLOOR_BLOCK_PITCH_DEG)
         )
+        other_lowering = (
+            (agents.motor.weapon_ready_timer > jnp.float32(0.0)) | prone_transition_lowering | prone_floor_blocked
+        )
+        pre_barrel_fire = (
+            valid_alive
+            & has_weapon
+            & ~is_knife
+            & ~wants_switch
+            & ~start_reload
+            & ~hands_busy
+            & ~movement_fire_blocked
+            & ~other_lowering
+            & (w.reload_kind == RELOAD_NONE)
+            & (draw_timer <= jnp.float32(0.0))
+            & (fire_cd_ticked <= jnp.float32(0.0))
+            & (clip_after > 0)
+            & action.fire
+        )
         barrel_wall_blocked = _barrel_wall_blocked(
             agents,
             tables,
             origin_xy=origin_xy,
             cell_size=cell_size,
+            active_mask=pre_barrel_fire,
         )
-        weapon_lowered = (
-            (agents.motor.weapon_ready_timer > jnp.float32(0.0))
-            | prone_transition_lowering
-            | prone_floor_blocked
-            | barrel_wall_blocked
-        )
+        weapon_lowered = other_lowering | barrel_wall_blocked
     else:
         weapon_lowered = jnp.zeros_like(valid_alive)
     can_fire = (
@@ -2037,6 +2058,178 @@ def _resolve_pairwise_hits(
     )
 
 
+def _resolve_pairwise_hits_pallas(
+    key: jax.Array,
+    agents: AgentState,
+    weapon: WeaponSubState,
+    *,
+    wt: BallisticsTables,
+    wid: jax.Array,
+    fired: jax.Array,
+    melee_struck: jax.Array,
+    world: WorldDynamicState | None,
+    tables: SimStaticTables,
+    attacking_team: int,
+    stage_idx: jax.Array | None,
+    enable_sights: bool,
+    use_pallas: bool | None,
+    pallas_interpret: bool,
+) -> tuple[
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array | None,
+]:
+    """Fused 2-kernel Pallas-Triton GPU execution path for ``_resolve_pairwise_hits``."""
+    batch_size, num_agents = agents.alive.shape
+    k_yaw, k_shot = jax.random.split(key)
+    is_view_kick = agents.team == jnp.int8(attacking_team)
+    kick_pack = _compute_shot_kick_pack(
+        k_yaw,
+        agents,
+        weapon,
+        wt=wt,
+        wid=wid,
+        fired=fired,
+        is_view_kick=is_view_kick,
+    )
+    eff_yaw = jnp.where(is_view_kick, agents.yaw, agents.yaw + weapon.recoil_yaw)
+    eff_pitch = jnp.where(is_view_kick, agents.pitch, agents.pitch + weapon.recoil_pitch)
+    fwd = _view_forward(eff_yaw, eff_pitch)
+    jitter_angles = jax.random.normal(k_shot, (batch_size, num_agents, 2), dtype=jnp.float32)
+    spread_rad = _effective_spread_rad(weapon, wt, agents.team, attacking_team)
+    shot_dir = _view_forward(
+        eff_yaw + jnp.rad2deg(jitter_angles[..., 0] * spread_rad),
+        eff_pitch + jnp.rad2deg(jitter_angles[..., 1] * spread_rad),
+    )
+    eyes = _eye_positions(agents)
+
+    obst = _prepare_ballistics_obstacles(tables, world, batch_size)
+    target_crouch_ads = (
+        (agents.stance == STANCE_CROUCH) & (weapon.sights_up > jnp.float32(0.0)) & jnp.bool_(enable_sights)
+    )
+    melee_range = (
+        jnp.full((batch_size, num_agents), KNIFE_THEATER_RANGE, dtype=jnp.float32)
+        if wt.melee_range is None
+        else jnp.broadcast_to(jnp.asarray(wt.melee_range, dtype=jnp.float32), (batch_size, num_agents))
+    )
+    melee_damage = (
+        jnp.full((batch_size, num_agents), KNIFE_DAMAGE_FRONT, dtype=jnp.float32)
+        if wt.melee_damage is None
+        else jnp.broadcast_to(jnp.asarray(wt.melee_damage, dtype=jnp.float32), (batch_size, num_agents))
+    )
+    melee_behind_bonus = (
+        jnp.full((batch_size, num_agents), KNIFE_DAMAGE_BEHIND_BONUS, dtype=jnp.float32)
+        if wt.melee_behind_bonus is None
+        else jnp.broadcast_to(jnp.asarray(wt.melee_behind_bonus, dtype=jnp.float32), (batch_size, num_agents))
+    )
+
+    (
+        has_body_hit,
+        nearest_target,
+        nearest_dist,
+        nearest_group,
+        nearest_eye_dist,
+        impact_pos,
+        has_melee_cand,
+        melee_target,
+        melee_pt,
+        melee_is_backstab,
+        pre_near_miss,
+    ) = ballistics_pairwise_select_pallas(
+        agents,
+        eyes=eyes,
+        fwd=fwd,
+        shot_dir=shot_dir,
+        fired=fired,
+        melee_struck=melee_struck,
+        target_crouch_ads=target_crouch_ads,
+        melee_range=melee_range,
+        obst=obst,
+        interpret=pallas_interpret,
+    )
+
+    # fired and melee_struck are strictly mutually exclusive per agent -> merge bullet & melee BVH trace into 1 call.
+    bvh = tables.sight_bvh
+    assert bvh is not None
+    has_any_hit = has_body_hit | has_melee_cand
+    ray_end = jnp.where(has_body_hit[..., None], impact_pos, melee_pt)
+    hit_blocked = bvh_segments_blocked(
+        bvh,
+        eyes,
+        ray_end,
+        active_mask=has_any_hit,
+        use_pallas=use_pallas,
+        interpret=pallas_interpret,
+    )
+    near_miss_los = geometric_los_pairs(agents, tables, cand_mask=pre_near_miss)
+    in_spawn = in_team_spawn_area(
+        agents,
+        tables,
+        stage_idx=stage_idx,
+        attacking_team=attacking_team,
+    )
+
+    (
+        new_health,
+        new_alive,
+        dmg_dealt,
+        dmg_taken,
+        team_dmg,
+        kills,
+        team_kills,
+        deaths,
+        supp_added,
+        brk_dmg,
+    ) = ballistics_damage_and_accumulate_pallas(
+        agents,
+        wt,
+        wid=wid,
+        eyes=eyes,
+        fwd=fwd,
+        shot_dir=shot_dir,
+        fired=fired,
+        bullet_hit=has_body_hit & (~hit_blocked),
+        nearest_target=nearest_target,
+        nearest_dist=nearest_dist,
+        nearest_group=nearest_group,
+        nearest_eye_dist=nearest_eye_dist,
+        melee_hit=has_melee_cand & (~hit_blocked),
+        melee_target=melee_target,
+        melee_is_backstab=melee_is_backstab,
+        pre_near_miss=pre_near_miss,
+        near_miss_los=near_miss_los,
+        in_spawn=in_spawn,
+        obst=obst,
+        attacking_team=attacking_team,
+        melee_damage=melee_damage,
+        melee_behind_bonus=melee_behind_bonus,
+        default_spawn_ff_scale=DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
+        has_breakables_output=(world is not None and tables.breakable_bounds is not None),
+        interpret=pallas_interpret,
+    )
+    return (
+        new_health,
+        new_alive,
+        dmg_dealt,
+        dmg_taken,
+        team_dmg,
+        kills,
+        team_kills,
+        deaths,
+        supp_added,
+        kick_pack,
+        brk_dmg,
+    )
+
+
 def step_ballistics(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -2051,11 +2244,15 @@ def step_ballistics(  # noqa: PLR0917
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
     will_start_throw: jax.Array | None = None,
+    use_pallas: bool | None = None,
+    pallas_interpret: bool = False,
 ) -> CombatStepOut:
     """Advance weapon states and resolve one tick of pairwise ballistics combat.
 
     Pure JAX, branchless over agents and batch lanes, with strictly 32-bit or narrower
-    numeric dtypes.
+    numeric dtypes. Automatically dispatches pairwise hit selection and damage/suppression
+    accumulation to fused Pallas-Triton GPU kernels when ``tables.sight_bvh`` is present
+    and Pallas-Triton is available.
     """
     dt = jnp.asarray(config.dt, dtype=jnp.float32)
     wt = _resolve_tables(tables)
@@ -2072,8 +2269,51 @@ def step_ballistics(  # noqa: PLR0917
         cell_size=cell_size,
         will_start_throw=will_start_throw,
     )
-    new_health, new_alive, dmg_dealt, dmg_taken, team_dmg, kills, team_kills, deaths, supp_added, kick_pack, brk_dmg = (
-        _resolve_pairwise_hits(
+    if int(agents.alive.size) > 0 and resolve_ballistics_use_pallas(
+        tables, use_pallas=use_pallas, pallas_interpret=pallas_interpret
+    ):
+        (
+            new_health,
+            new_alive,
+            dmg_dealt,
+            dmg_taken,
+            team_dmg,
+            kills,
+            team_kills,
+            deaths,
+            supp_added,
+            kick_pack,
+            brk_dmg,
+        ) = _resolve_pairwise_hits_pallas(
+            key,
+            agents,
+            weapon_mid,
+            wt=wt,
+            wid=wid,
+            fired=fired,
+            melee_struck=melee_struck,
+            world=world,
+            tables=tables,
+            attacking_team=attacking_team,
+            stage_idx=stage_idx,
+            enable_sights=config.enable_sights,
+            use_pallas=use_pallas,
+            pallas_interpret=pallas_interpret,
+        )
+    else:
+        (
+            new_health,
+            new_alive,
+            dmg_dealt,
+            dmg_taken,
+            team_dmg,
+            kills,
+            team_kills,
+            deaths,
+            supp_added,
+            kick_pack,
+            brk_dmg,
+        ) = _resolve_pairwise_hits(
             key,
             agents,
             weapon_mid,
@@ -2089,7 +2329,6 @@ def step_ballistics(  # noqa: PLR0917
             stage_idx=stage_idx,
             enable_sights=config.enable_sights,
         )
-    )
 
     is_view_kick = agents.team == jnp.int8(attacking_team)
     new_pitch = jnp.where(
