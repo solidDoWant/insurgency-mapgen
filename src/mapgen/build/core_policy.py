@@ -77,7 +77,6 @@ from mapgen.sim.core.hierarchy import (
     LEGACY_L1_ACTION_DIM,
     LEGACY_L1_DIRECTIVE_DIM,
     LEGACY_V2_L1_ACTION_DIM,
-    l1_order_obs_dim,
 )
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.map_bridge_weapons import default_game_launcher_table_doc
@@ -775,6 +774,22 @@ def _without_l2_order(policy: LoadedCorePolicy) -> LoadedCorePolicy:
     return policy._replace(act_fn=act)
 
 
+def _layout_widths(caps: BucketCaps, obs_layout: int) -> tuple[int, int, int]:
+    """The level-0 inputs, all inputs and the directive's inputs in the layout `obs_layout`, without any order."""
+    l0_v8 = l0_obs_dim(caps)
+    full_v8 = obs_dim(caps)
+    l0_v7 = l0_v8 - _ENEMY_OBS_DELTA
+    l0_v5 = l0_v7 - COOKING_OBS_DIM
+    if obs_layout == LEGACY_OBS_LAYOUT_VERSION:
+        return l0_v5, l0_v5 + MACRO_OBS_DIM, LEGACY_L1_DIRECTIVE_DIM
+    if obs_layout == LEGACY_V6_OBS_LAYOUT_VERSION:
+        l0_v6 = l0_v5 + ORDNANCE_STOCK_OBS_DIM
+        return l0_v6, l0_v6 + MACRO_OBS_DIM, L1_DIRECTIVE_DIM
+    if obs_layout == LEGACY_V7_OBS_LAYOUT_VERSION:
+        return l0_v7, full_v8 - _ENEMY_OBS_DELTA, L1_DIRECTIVE_DIM
+    return l0_v8, full_v8, L1_DIRECTIVE_DIM
+
+
 def _wrap_fitted_policy(
     policy: LoadedCorePolicy,
     *,
@@ -786,19 +801,7 @@ def _wrap_fitted_policy(
     commanded: bool,
 ) -> LoadedCorePolicy:
     """Wrap a validated policy with observation/action adapters for legacy or suffixed layouts."""
-    l0_v8 = l0_obs_dim(caps)
-    l0_v7 = l0_v8 - _ENEMY_OBS_DELTA
-    full_v7 = obs_dim(caps) - _ENEMY_OBS_DELTA
-    l0_v5 = l0_v7 - COOKING_OBS_DIM
-    full_v5 = l0_v5 + MACRO_OBS_DIM
-    l0_v6 = l0_v5 + ORDNANCE_STOCK_OBS_DIM
-    full_v6 = l0_v6 + MACRO_OBS_DIM
-    dir_dim = LEGACY_L1_DIRECTIVE_DIM if obs_layout == LEGACY_OBS_LAYOUT_VERSION else L1_DIRECTIVE_DIM
-    base_l0 = {
-        LEGACY_OBS_LAYOUT_VERSION: l0_v5,
-        LEGACY_V6_OBS_LAYOUT_VERSION: l0_v6,
-        LEGACY_V7_OBS_LAYOUT_VERSION: l0_v7,
-    }.get(obs_layout, l0_v8)
+    base_l0, base_full, dir_dim = _layout_widths(caps, obs_layout)
     if outputs in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM):
         flat_dim = LEGACY_V2_FLAT_ACTION_DIM
     elif outputs in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
@@ -813,12 +816,7 @@ def _wrap_fitted_policy(
     elif level == "level0" and inputs == base_l0 + PICKUP_ORDER_OBS_DIM:
         log.warning("the model knows pick-up orders: it gets none, and its pick-up output is not carried out")
         policy = _without_pickup_orders(policy, flat_dim=flat_dim)
-    elif level == "level1" and inputs in (
-        l1_order_obs_dim(caps),
-        full_v7 + L2_ORDER_DIM,
-        full_v6 + L2_ORDER_DIM,
-        full_v5 + L2_ORDER_DIM,
-    ):
+    elif level == "level1" and inputs == base_full + L2_ORDER_DIM:
         if not commanded:
             log.warning("the model takes orders of a level 2 and none is loaded: it reads no order")
         policy = _without_l2_order(policy)
@@ -827,7 +825,7 @@ def _wrap_fitted_policy(
             policy,
             obs_layout=obs_layout,
             has_macro=(level != "level0"),
-            base_l0_v8=l0_v8,
+            base_l0_v8=l0_obs_dim(caps),
             num_rays=int(caps.rays),
         )
     return policy
@@ -845,20 +843,7 @@ def _allowed_puppet_sizes(level: str, caps: BucketCaps, *, obs_layout: int) -> d
         LEGACY_V2_L1_ACTION_DIM,
         LEGACY_L1_ACTION_DIM,
     )
-    l0_v8 = l0_obs_dim(caps)
-    full_v8 = obs_dim(caps)
-    l0_v7 = l0_v8 - _ENEMY_OBS_DELTA
-    full_v7 = full_v8 - _ENEMY_OBS_DELTA
-    l0_v5 = l0_v7 - COOKING_OBS_DIM
-    if obs_layout == LEGACY_OBS_LAYOUT_VERSION:
-        base_l0, base_full, dir_dim = l0_v5, l0_v5 + MACRO_OBS_DIM, LEGACY_L1_DIRECTIVE_DIM
-    elif obs_layout == LEGACY_V6_OBS_LAYOUT_VERSION:
-        base_l0 = l0_v5 + ORDNANCE_STOCK_OBS_DIM
-        base_full, dir_dim = base_l0 + MACRO_OBS_DIM, L1_DIRECTIVE_DIM
-    elif obs_layout == LEGACY_V7_OBS_LAYOUT_VERSION:
-        base_l0, base_full, dir_dim = l0_v7, full_v7, L1_DIRECTIVE_DIM
-    else:
-        base_l0, base_full, dir_dim = l0_v8, full_v8, L1_DIRECTIVE_DIM
+    base_l0, base_full, dir_dim = _layout_widths(caps, obs_layout)
     if level == "level0":
         return {
             base_l0: flat_outs,
@@ -988,7 +973,8 @@ def _load_commanded(path: Path, policy: LoadedCorePolicy) -> CoreModel:
     lower = load_core_model(path / LOWER_DIR, commanded=True)
     if lower.level != "level1" or lower.lower is None:
         raise CoreModelError(f"{path / LOWER_DIR}: a level 2 needs a level-1 model that steers a level-0 model")
-    if int(lower.policy.meta["obs_dim"]) != l1_order_obs_dim(BucketCaps(rays=lower.rays)):
+    _, l1_inputs, _ = _layout_widths(BucketCaps(rays=lower.rays), _model_obs_layout_version(lower))
+    if int(lower.policy.meta["obs_dim"]) != l1_inputs + L2_ORDER_DIM:
         raise CoreModelError(f"{path / LOWER_DIR}: the level-1 model has no inputs for the orders of a level 2")
     dt = _positive("dt", _named(meta, "dt")) or DEFAULT_DT
     team = _ticks("team", _named(meta, "team"))

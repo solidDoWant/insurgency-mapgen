@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import inspect
+import itertools
 import json
 import math
 import shutil
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -17,7 +19,7 @@ import pytest
 
 from mapgen.build.brain import attacker_brain, recorded_answers, replay_recording
 from mapgen.build.core_commander import CommanderTeam
-from mapgen.build.core_players import CorePlayers
+from mapgen.build.core_players import ROWS, CorePlayers
 from mapgen.build.core_policy import (
     DEFAULT_ORDER_HOLD_TICKS,
     LOWER_DIR,
@@ -27,12 +29,27 @@ from mapgen.build.core_policy import (
 )
 from mapgen.build.orders_followed import shares
 from mapgen.build.puppet_protocol import PuppetStep, TeamMember, write_request
-from mapgen.sim.core.adapters import commander_obs_dim, extract_commander_obs
+from mapgen.sim.core.adapters import (
+    ACTION_LAYOUT_VERSION,
+    FLAT_ACTION_DIM,
+    LEGACY_ACTION_LAYOUT_VERSION,
+    LEGACY_FLAT_ACTION_DIM,
+    LEGACY_V2_ACTION_LAYOUT_VERSION,
+    LEGACY_V2_FLAT_ACTION_DIM,
+    LEGACY_V3_ACTION_LAYOUT_VERSION,
+    LEGACY_V3_FLAT_ACTION_DIM,
+    commander_obs_dim,
+    extract_commander_obs,
+)
 from mapgen.sim.core.checkpoint import compute_checkpoint_digest
 from mapgen.sim.core.hierarchy import (
     COMMANDER_ACTION_DIM,
     L1_ACTION_DIM,
+    L1_DIRECTIVE_DIM,
     L2_ORDER_DIM,
+    LEGACY_L1_ACTION_DIM,
+    LEGACY_L1_DIRECTIVE_DIM,
+    LEGACY_V2_L1_ACTION_DIM,
     decode_commander_action,
     empty_bot_order,
     project_l2_order_obs,
@@ -41,27 +58,110 @@ from mapgen.sim.core.hierarchy_l2 import make_level2_commander_env
 from mapgen.sim.core.map_bridge import MapSpec, map_spec_from_simmap
 from mapgen.sim.core.movement import _update_area_indices
 from mapgen.sim.core.state import TEAM_SECURITY
+from mapgen.sim.core.step_obs import (
+    COOKING_OBS_DIM,
+    ENEMY_SET_DIM,
+    LEGACY_OBS_LAYOUT_VERSION,
+    LEGACY_V6_OBS_LAYOUT_VERSION,
+    LEGACY_V7_ENEMY_OBS_DIM,
+    LEGACY_V7_OBS_LAYOUT_VERSION,
+    MACRO_OBS_DIM,
+    OBS_LAYOUT_VERSION,
+    ORDNANCE_STOCK_OBS_DIM,
+)
 from mapgen.sim.core.step_reset import sim_reset
+from mapgen.sim.core.train_runner import CoreLevel
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import Contact, ObjectiveState, Observation
 from tests.sim.test_core_map_bridge import _corridor_simmap
-from tests.sim.test_core_policy import RAYS, WIDTH, save_model
+from tests.sim.test_core_policy import L0_WIDTH, RAYS, WIDTH, save_model
 
 SEED = 7
 HOLD = 50
 
 
-def save_stack(folder: Path, *, seed: int = 0) -> Path:
-    """An untrained level 2 with its level 1 and level 0, as the trainers lay them out."""
-    l0 = save_model(folder / "l0", {"dt": 0.1, "stride": 1}, level="level0", seed=seed)
+class Layout(NamedTuple):
+    """The numbers of a model of one layout of the inputs, without the inputs of any order."""
+
+    actions: int  # The layout of the actions that its trainer wrote.
+    l0_inputs: int
+    inputs: int  # of levels above 0
+    directive: int
+    l0_outputs: int
+    l1_outputs: int
+
+
+_V7_L0 = L0_WIDTH - (ENEMY_SET_DIM - LEGACY_V7_ENEMY_OBS_DIM)
+_V5_L0 = _V7_L0 - COOKING_OBS_DIM
+_V6_L0 = _V5_L0 + ORDNANCE_STOCK_OBS_DIM
+LAYOUTS: Final = {
+    LEGACY_OBS_LAYOUT_VERSION: Layout(
+        LEGACY_ACTION_LAYOUT_VERSION,
+        _V5_L0,
+        _V5_L0 + MACRO_OBS_DIM,
+        LEGACY_L1_DIRECTIVE_DIM,
+        LEGACY_FLAT_ACTION_DIM,
+        LEGACY_L1_ACTION_DIM,
+    ),
+    LEGACY_V6_OBS_LAYOUT_VERSION: Layout(
+        LEGACY_V2_ACTION_LAYOUT_VERSION,
+        _V6_L0,
+        _V6_L0 + MACRO_OBS_DIM,
+        L1_DIRECTIVE_DIM,
+        LEGACY_V2_FLAT_ACTION_DIM,
+        LEGACY_V2_L1_ACTION_DIM,
+    ),
+    LEGACY_V7_OBS_LAYOUT_VERSION: Layout(
+        LEGACY_V3_ACTION_LAYOUT_VERSION,
+        _V7_L0,
+        WIDTH - (L0_WIDTH - _V7_L0),
+        L1_DIRECTIVE_DIM,
+        LEGACY_V3_FLAT_ACTION_DIM,
+        L1_ACTION_DIM,
+    ),
+    OBS_LAYOUT_VERSION: Layout(
+        ACTION_LAYOUT_VERSION, L0_WIDTH, WIDTH, L1_DIRECTIVE_DIM, FLAT_ACTION_DIM, L1_ACTION_DIM
+    ),
+}
+PAIRS: Final = tuple(itertools.product(LAYOUTS, LAYOUTS))  # of level 1 and of level 0
+NO_ORDER_INPUTS: Final = "the level-1 model has no inputs for the orders of a level 2"
+
+
+def _named(layout: int) -> dict[str, int]:
+    return {"obs_layout_version": layout, "action_layout_version": LAYOUTS[layout].actions}
+
+
+def save_two(folder: Path, layouts: tuple[int, int], *, orders: bool, seed: int = 0) -> Path:
+    """An untrained level 1 with its level 0. `layouts` are theirs. `orders`: level 1 takes orders of a level 2."""
+    upper, lower = layouts
+    l0 = save_model(
+        folder / "l0",
+        {"dt": 0.1, "stride": 1} | _named(lower),
+        level="level0",
+        sizes=(LAYOUTS[lower].l0_inputs + LAYOUTS[lower].directive, LAYOUTS[lower].l0_outputs),
+        seed=seed,
+    )
     l1_meta = {"dt": 0.1, "stride": 6, "action_space": "l1_directive", "lower_checkpoint": "/runs/l0"}
     l1 = save_model(
         folder / "l1",
-        l1_meta | {"lower_checkpoint_digest": compute_checkpoint_digest(l0)},
-        sizes=(WIDTH + L2_ORDER_DIM, L1_ACTION_DIM),
+        l1_meta | {"lower_checkpoint_digest": compute_checkpoint_digest(l0)} | _named(upper),
+        sizes=(LAYOUTS[upper].inputs + (L2_ORDER_DIM if orders else 0), LAYOUTS[upper].l1_outputs),
         seed=seed,
     )
     shutil.copytree(l0, l1 / LOWER_DIR)
+    return l1
+
+
+def save_stack(
+    folder: Path,
+    *,
+    seed: int = 0,
+    layouts: tuple[int, int] = (OBS_LAYOUT_VERSION, OBS_LAYOUT_VERSION),
+    orders: bool = True,
+) -> Path:
+    """An untrained level 2 with its level 1 and level 0, as the trainers lay them out."""
+    l1 = save_two(folder, layouts, orders=orders, seed=seed)
+    l0 = l1 / LOWER_DIR
     l2_meta = {
         "dt": 0.1,
         "stride": 10,
@@ -72,6 +172,7 @@ def save_stack(folder: Path, *, seed: int = 0) -> Path:
         "lower_checkpoint_digest": compute_checkpoint_digest(l1),
         "l0_checkpoint_digest": compute_checkpoint_digest(l0),
     }
+    l2_meta |= _named(layouts[0])
     l2 = save_model(
         folder / "l2", l2_meta, level="level2", sizes=(_commander_inputs(), COMMANDER_ACTION_DIM), seed=seed
     )
@@ -133,6 +234,63 @@ def test_a_wrong_pair_is_refused(saved: Path, tmp_path: Path, swapped: str | Non
             shutil.copy(other / name, folder / swapped / name)
     with pytest.raises(CoreModelError, match=message):
         load_core_model(folder)
+
+
+def _plays(folder: Path, sim: SimMap, outputs: tuple[int, ...]) -> None:
+    """Load the model as the brain does and ask it for one answer. `outputs` are those of level 1 or the only level,
+    then those of the level 0 under it."""
+    players = CorePlayers(load_core_model(folder), sim)
+    seen = [Observation(0.0, player, (0.0, 0.0, 0.0), 100, (0.0, 0.0), 0) for player in (3, 4)]
+    nobody, fresh = [seen[0]] * ROWS, np.ones(ROWS, np.bool_)
+    orders = None
+    if players.model.commander is not None:
+        orders = np.zeros((ROWS, L2_ORDER_DIM), np.float32)
+    actions, _ = players.decide(nobody, players.no_memory(), fresh, orders=orders)
+    assert actions.shape == (ROWS, outputs[0])
+    if players.model.lower is not None:
+        directives = players.anchor_directives(nobody, actions)
+        low, _ = players.act_lower(nobody, players.no_memory(players.model.lower), fresh, directives)
+        assert low.shape == (ROWS, outputs[1])
+    intents = players.team(TEAM_SECURITY).intents(seen)
+    assert intents is not None
+    assert len(intents) == len(seen)
+
+
+@pytest.mark.parametrize("level", ["level0", "level1"])
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_one_level_of_each_layout_plays(tmp_path: Path, sim: SimMap, layout: int, level: CoreLevel) -> None:
+    of = LAYOUTS[layout]
+    sizes = (of.l0_inputs if level == "level0" else of.inputs, of.l0_outputs)
+    folder = save_model(tmp_path / "one", {"dt": 0.1, "stride": 1} | _named(layout), level=level, sizes=sizes)
+    _plays(folder, sim, (of.l0_outputs,))
+
+
+@pytest.mark.parametrize("layouts", PAIRS)
+def test_two_levels_of_each_pair_of_layouts_play(tmp_path: Path, sim: SimMap, layouts: tuple[int, int]) -> None:
+    folder = save_two(tmp_path, layouts, orders=False)
+    _plays(folder, sim, (LAYOUTS[layouts[0]].l1_outputs, LAYOUTS[layouts[1]].l0_outputs))
+
+
+@pytest.mark.parametrize("layouts", PAIRS)
+def test_three_levels_of_each_pair_of_layouts_play(tmp_path: Path, sim: SimMap, layouts: tuple[int, int]) -> None:
+    folder = save_stack(tmp_path, layouts=layouts)
+    outputs = (LAYOUTS[layouts[0]].l1_outputs, LAYOUTS[layouts[1]].l0_outputs)
+    _plays(folder, sim, outputs)
+    # Level 1 with its order inputs also plays without the level 2.
+    _plays(folder / LOWER_DIR, sim, outputs)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_level_1_without_order_inputs_is_refused_under_a_level_2(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, layout: int
+) -> None:
+    folder = save_stack(tmp_path, layouts=(layout, layout), orders=False)
+    with pytest.raises(CoreModelError, match=NO_ORDER_INPUTS):
+        load_core_model(folder)
+    # Nor is it taken for one with order inputs on its own, though another layout has that width with them.
+    caplog.clear()
+    load_core_model(folder / LOWER_DIR)
+    assert "takes orders of a level 2" not in caplog.text
 
 
 def _scene(spec: MapSpec, seed: int, *, size: int, dead: tuple[int, ...], stage: int, counter: bool):  # noqa: ANN202
