@@ -36,6 +36,11 @@ from mapgen.sim.core.explosives import (
 )
 from mapgen.sim.core.movement import MoveAction, _lookup_area_grid_candidates, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.scripted_policy_pallas import (
+    resolve_scripted_use_pallas,
+    scripted_nav_steer_pallas,
+    scripted_perception_lof_pallas,
+)
 from mapgen.sim.core.state import (
     NO_INDEX,
     STANCE_CROUCH,
@@ -1746,6 +1751,266 @@ def _resolve_lane_policy_scalars(
     )
 
 
+def _prepare_pallas_tactical_roles(
+    state: SimState,
+    tables: SimStaticTables,
+    cfg: ScriptedPolicyParams,
+    *,
+    obj_xyz: jax.Array,
+    has_obj: jax.Array,
+    live: jax.Array,
+    attacking_team: int,
+    arrive_radius: float | jax.Array,
+) -> tuple[
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
+    """Compute defender roles, patrol waypoints, and anchor spread targets for Pallas kernels."""
+    agents = state.agents
+    batch_size, num_agents = agents.alive.shape
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    area_cap = int(tables.area_centers.shape[-2])
+    cur_area = jnp.clip(agents.area_idx, 0, area_cap - 1)
+    obj_xyz_bc = jnp.broadcast_to(obj_xyz[:, None, :], (batch_size, num_agents, 3))
+    has_obj_bc = jnp.broadcast_to(has_obj[:, None], (batch_size, num_agents))
+    stage_idx = state.objectives.stage
+
+    obj_goal_area = _resolve_goal_area(
+        tables,
+        cfg,
+        cur_area=cur_area,
+        obj_xyz_bc=obj_xyz_bc,
+        b_idx=b_idx,
+        batch_size=batch_size,
+        num_agents=num_agents,
+        area_cap=area_cap,
+        stage_idx=stage_idx,
+    )
+    is_att = agents.team == attacking_team
+    is_def = live & (~is_att) & (agents.team != TEAM_NONE)
+    patrol_enabled = jnp.asarray(cfg.defender_patrol_enabled, dtype=jnp.bool_)
+    def_rank = jnp.cumsum(is_def.astype(jnp.int32), axis=-1) - jnp.int32(1)
+    def_count = jnp.sum(is_def.astype(jnp.int32), axis=-1, keepdims=True)
+    anchor_frac = jnp.clip(jnp.asarray(cfg.defender_anchor_frac, dtype=jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
+    anchor_count = jnp.maximum(jnp.int32(1), (def_count.astype(jnp.float32) * anchor_frac).astype(jnp.int32))
+    is_patrol_def = patrol_enabled & is_def & (def_rank >= anchor_count)
+
+    eff_arrive_r = jnp.asarray(arrive_radius, dtype=jnp.float32)
+    att_dist_obj = jnp.linalg.norm(obj_xyz[:, None, :] - agents.pos.astype(jnp.float32), axis=-1)
+    att_on_obj = live & is_att & has_obj_bc & (att_dist_obj <= eff_arrive_r * jnp.float32(_PATROL_CONTEST_RADIUS_MULT))
+    obj_contested = (
+        (state.objectives.capture_progress > jnp.float32(0.0))
+        | state.objectives.counterattack
+        | jnp.any(att_on_obj, axis=-1)
+    )
+    obj_contested_bc = jnp.broadcast_to(obj_contested[:, None], (batch_size, num_agents))
+
+    att_spawn_xyz, has_att_spawn = _stage_attacker_spawn_xyz(stage_idx, tables, cfg, batch_size)
+    wp_areas, wp_xyz, has_patrol_route = _resolve_patrol_waypoints_for_lanes(
+        tables,
+        cfg,
+        obj_xyz=obj_xyz,
+        obj_goal_area=obj_goal_area,
+        att_spawn_xyz=att_spawn_xyz,
+        stage_idx=stage_idx,
+        batch_size=batch_size,
+    )
+    period = jnp.maximum(jnp.asarray(cfg.defender_patrol_period_ticks, dtype=jnp.int32), jnp.int32(3))
+    dwell = jnp.maximum(period // jnp.int32(3), jnp.int32(1))
+    patrol_slot = jnp.maximum(def_rank - anchor_count, jnp.int32(0))
+    wp_idx = ((state.tick[:, None].astype(jnp.int32) // dwell) + patrol_slot) % jnp.int32(3)
+
+    raw_spread = jnp.maximum(jnp.asarray(cfg.defender_anchor_spread_radius, dtype=jnp.float32), jnp.float32(0.0))
+    spawn_dist = jnp.linalg.norm(obj_xyz[:, :2] - att_spawn_xyz[:, :2], axis=-1)
+    max_spread = jnp.where(has_att_spawn, spawn_dist * jnp.float32(_ANCHOR_SPREAD_SPAWN_DIST_FRAC), raw_spread)
+    eff_spread = jnp.minimum(raw_spread, max_spread)[:, None]
+    spread_slots = jnp.maximum(anchor_count - jnp.int32(1), jnp.int32(1))
+    spread_idx = jnp.maximum(def_rank - jnp.int32(1), jnp.int32(0))
+    spread_theta = (jnp.float32(2.0 * jnp.pi) * spread_idx.astype(jnp.float32)) / spread_slots.astype(jnp.float32)
+    spread_offset_xy = jnp.stack([jnp.cos(spread_theta), jnp.sin(spread_theta)], axis=-1) * eff_spread[..., None]
+    raw_anchor_xyz = obj_xyz_bc.at[..., :2].add(spread_offset_xy)
+    use_anchor_spread = (
+        patrol_enabled
+        & is_def
+        & (~is_patrol_def)
+        & (def_rank > jnp.int32(0))
+        & has_obj_bc
+        & (~obj_contested_bc)
+        & (eff_spread > jnp.float32(0.0))
+    )
+    return (
+        obj_goal_area,
+        is_att,
+        is_patrol_def,
+        obj_contested_bc,
+        has_att_spawn,
+        has_patrol_route,
+        wp_areas[b_idx, wp_idx],
+        wp_xyz[b_idx, wp_idx, :],
+        raw_anchor_xyz,
+        use_anchor_spread,
+        b_idx,
+    )
+
+
+def _scripted_perception_nav_steer_pallas(
+    state: SimState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    cfg: ScriptedPolicyParams,
+    *,
+    obj_xyz: jax.Array,
+    has_obj: jax.Array,
+    is_cache: jax.Array,
+    live: jax.Array,
+    attacking_team: int,
+    arrive_radius: float | jax.Array,
+    pallas_interpret: bool,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Run fused Pallas perception/LOF + nav/steering kernels for ``_scripted_sim_action_impl``."""
+    agents = state.agents
+    perc = state.perception
+    num_agents = agents.alive.shape[1]
+    (
+        obj_goal_area,
+        is_att,
+        is_patrol_def,
+        obj_contested_bc,
+        has_att_spawn,
+        has_patrol_route,
+        patrol_area,
+        patrol_xyz,
+        raw_anchor_xyz,
+        use_anchor_spread,
+        b_idx,
+    ) = _prepare_pallas_tactical_roles(
+        state,
+        tables,
+        cfg,
+        obj_xyz=obj_xyz,
+        has_obj=has_obj,
+        live=live,
+        attacking_team=attacking_team,
+        arrive_radius=arrive_radius,
+    )
+
+    hearing_scale = jnp.where(
+        perc.deaf_ticks > jnp.int16(0),
+        jnp.clip(perc.deaf_hearing_scale.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.float32(1.0),
+    )
+    src_shooting = (
+        agents.alive
+        & (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0))
+        & (agents.weapon.slot != jnp.int8(WEAPON_SLOT_KNIFE))
+    )
+    shot_max = jnp.where(
+        agents.weapon.suppressed_weapon,
+        jnp.float32(_PATROL_GUNSHOT_MAX_DIST * _PATROL_GUNSHOT_SUPPRESSED_SCALE),
+        jnp.float32(_PATROL_GUNSHOT_MAX_DIST),
+    )
+    lof_clearance = jnp.where(
+        _is_shotgun_active(agents, tables),
+        jnp.float32(_LOF_CLEARANCE_SHOTGUN),
+        jnp.float32(_LOF_CLEARANCE_NORMAL),
+    )
+    ord_owner = state.world.ordnance_owner.astype(jnp.int32)
+    safe_owner = jnp.clip(ord_owner, 0, max(num_agents - 1, 0))
+    owner_valid = (ord_owner >= 0) & (ord_owner < num_agents)
+    ord_valid_owner_att = (
+        state.world.ordnance_active & owner_valid & (agents.team[b_idx, safe_owner] == attacking_team)
+        if num_agents > 0
+        else jnp.zeros_like(state.world.ordnance_active, dtype=jnp.bool_)
+    )
+
+    sees_enemy, enemy_pos, enemy_chest_z, has_cue, cue_xyz, teammate_in_lof = scripted_perception_lof_pallas(
+        pos=agents.pos,
+        target_chest_z=agents.pos[..., 2].astype(jnp.float32) + stance_chest_heights(agents.stance),
+        team=agents.team,
+        live=live,
+        want_cue=is_patrol_def & (~obj_contested_bc),
+        src_shooting=src_shooting,
+        shot_max=shot_max,
+        hearing_scale=hearing_scale,
+        lof_clearance=lof_clearance,
+        sight_matrix=perc.sight_matrix,
+        last_seen_tick=perc.last_seen_tick,
+        last_seen_pos=perc.last_seen_pos,
+        tick=state.tick,
+        mem_ticks=jnp.maximum(jnp.asarray(cfg.defender_investigate_ticks, dtype=jnp.int32), jnp.int32(0)),
+        ord_pos=state.world.ordnance_pos,
+        ord_valid_owner_att=ord_valid_owner_att,
+        enable_sound=bool(config.enable_sound_perception),
+        interpret=pallas_interpret,
+    )
+
+    to_enemy_xy = enemy_pos[..., :2] - agents.pos[..., :2].astype(jnp.float32)
+    to_enemy_z = enemy_chest_z - (agents.pos[..., 2].astype(jnp.float32) + agent_eye_heights(agents))
+    enemy_dist_xy = jnp.maximum(jnp.linalg.norm(to_enemy_xy, axis=-1), jnp.float32(1e-4))
+    enemy_dist = jnp.sqrt(enemy_dist_xy * enemy_dist_xy + to_enemy_z * to_enemy_z)
+    aim_yaw_enemy = jnp.rad2deg(jnp.arctan2(to_enemy_xy[..., 1], to_enemy_xy[..., 0]))
+    aim_pitch_enemy = jnp.rad2deg(jnp.arctan2(to_enemy_z, enemy_dist_xy))
+
+    use_enemy_target = is_patrol_def & sees_enemy
+    use_rally_obj = is_patrol_def & (~sees_enemy) & obj_contested_bc
+    use_cue_target = is_patrol_def & (~sees_enemy) & (~obj_contested_bc) & has_cue
+    use_patrol_route = (
+        is_patrol_def
+        & (~sees_enemy)
+        & (~obj_contested_bc)
+        & (~has_cue)
+        & has_att_spawn[:, None]
+        & has_patrol_route[:, None]
+    )
+
+    steer_dir, need_advance, want_jump = scripted_nav_steer_pallas(
+        tables,
+        pos=agents.pos,
+        vel_xy=agents.vel[..., :2],
+        raw_area_idx=agents.area_idx,
+        held_wp_idx=agents.waypoint_area_idx,
+        obj_goal_area=obj_goal_area,
+        obj_xyz=obj_xyz,
+        patrol_area=patrol_area,
+        patrol_xyz=patrol_xyz,
+        engage_xyz=jnp.where(sees_enemy[..., None], enemy_pos, cue_xyz),
+        raw_anchor_xyz=raw_anchor_xyz,
+        arrive_radius=arrive_radius,
+        tick=state.tick,
+        ray_ring=perc.ray_ring,
+        live=live,
+        is_att=is_att,
+        has_obj=has_obj,
+        is_cache=is_cache,
+        on_ground=agents.on_ground,
+        sees_enemy=sees_enemy,
+        use_engage=use_enemy_target | use_cue_target,
+        use_patrol_route=use_patrol_route,
+        use_anchor_spread=use_anchor_spread,
+        use_rally_obj=use_rally_obj,
+        interpret=pallas_interpret,
+    )
+    return (
+        sees_enemy,
+        aim_yaw_enemy,
+        aim_pitch_enemy,
+        enemy_dist,
+        steer_dir,
+        need_advance,
+        want_jump,
+        teammate_in_lof,
+    )
+
+
 def _scripted_sim_action_impl(
     key: PRNGKey,
     state: SimState,
@@ -1755,6 +2020,8 @@ def _scripted_sim_action_impl(
     rules: ObjectiveRules | None = None,
     params: ScriptedPolicyParams | None = None,
     lane_overrides: _LanePolicyOverrides | None = None,
+    use_pallas: bool | None = None,
+    pallas_interpret: bool = False,
 ) -> SimAction:
     cfg = default_scripted_params(tables, rules) if params is None else params
     agents = state.agents
@@ -1768,37 +2035,64 @@ def _scripted_sim_action_impl(
     )
 
     obj_xyz, has_obj, is_cache = _stage_objective_xyz_and_cache(state.objectives.stage, tables, cfg, batch_size)
-    sees_enemy, aim_yaw_enemy, aim_pitch_enemy, enemy_dist, enemy_pos = _nearest_visible_enemy_aim_and_pos(state)
-    to_goal_dir, need_advance, want_jump = _nav_goal_direction(
-        state,
-        tables,
-        config,
-        cfg,
-        obj_xyz=obj_xyz,
-        has_obj=has_obj,
-        is_cache=is_cache,
-        live=live,
-        sees_enemy=sees_enemy,
-        enemy_pos=enemy_pos,
-        attacking_team=att_team,
-        stage_idx=state.objectives.stage,
-        arrive_radius=arrive_r,
-    )
-    avoid_dir = _ray_wall_avoid_dir(perc.ray_ring, agents.yaw)
-    blended_dir, _ = _normalize_xy(to_goal_dir + jnp.float32(_WALL_AVOID_WEIGHT) * avoid_dir)
-    has_avoid = jnp.linalg.norm(avoid_dir, axis=-1, keepdims=True) > jnp.float32(1e-4)
-    steer_dir = jnp.where(has_avoid, blended_dir, to_goal_dir)
-
-    # Stall recovery: deterministic tangential nudge when an advancing agent barely moves.
     horiz_speed = jnp.linalg.norm(agents.vel[..., :2].astype(jnp.float32), axis=-1)
-    is_stalled = live & need_advance & (~sees_enemy) & (horiz_speed < jnp.float32(_STALL_SPEED_THRESHOLD))
-    tangent = jnp.stack([-steer_dir[..., 1], steer_dir[..., 0]], axis=-1)
-    agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
-    nudge_sign = (((state.tick[:, None].astype(jnp.int32) // _STALL_NUDGE_PERIOD + agent_ids) % 2) * 2 - 1).astype(
-        jnp.float32
-    )
-    nudged_dir, _ = _normalize_xy(steer_dir + tangent * nudge_sign[..., None])
-    steer_dir = jnp.where(is_stalled[..., None], nudged_dir, steer_dir)
+    pallas_active = resolve_scripted_use_pallas(tables, use_pallas=use_pallas, pallas_interpret=pallas_interpret)
+
+    if pallas_active:
+        (
+            sees_enemy,
+            aim_yaw_enemy,
+            aim_pitch_enemy,
+            enemy_dist,
+            steer_dir,
+            need_advance,
+            want_jump,
+            teammate_in_lof,
+        ) = _scripted_perception_nav_steer_pallas(
+            state,
+            tables,
+            config,
+            cfg,
+            obj_xyz=obj_xyz,
+            has_obj=has_obj,
+            is_cache=is_cache,
+            live=live,
+            attacking_team=att_team,
+            arrive_radius=arrive_r,
+            pallas_interpret=pallas_interpret,
+        )
+    else:
+        sees_enemy, aim_yaw_enemy, aim_pitch_enemy, enemy_dist, enemy_pos = _nearest_visible_enemy_aim_and_pos(state)
+        to_goal_dir, need_advance, want_jump = _nav_goal_direction(
+            state,
+            tables,
+            config,
+            cfg,
+            obj_xyz=obj_xyz,
+            has_obj=has_obj,
+            is_cache=is_cache,
+            live=live,
+            sees_enemy=sees_enemy,
+            enemy_pos=enemy_pos,
+            attacking_team=att_team,
+            stage_idx=state.objectives.stage,
+            arrive_radius=arrive_r,
+        )
+        avoid_dir = _ray_wall_avoid_dir(perc.ray_ring, agents.yaw)
+        blended_dir, _ = _normalize_xy(to_goal_dir + jnp.float32(_WALL_AVOID_WEIGHT) * avoid_dir)
+        has_avoid = jnp.linalg.norm(avoid_dir, axis=-1, keepdims=True) > jnp.float32(1e-4)
+        steer_dir = jnp.where(has_avoid, blended_dir, to_goal_dir)
+
+        # Stall recovery: deterministic tangential nudge when an advancing agent barely moves.
+        is_stalled = live & need_advance & (~sees_enemy) & (horiz_speed < jnp.float32(_STALL_SPEED_THRESHOLD))
+        tangent = jnp.stack([-steer_dir[..., 1], steer_dir[..., 0]], axis=-1)
+        agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :]
+        nudge_sign = (((state.tick[:, None].astype(jnp.int32) // _STALL_NUDGE_PERIOD + agent_ids) % 2) * 2 - 1).astype(
+            jnp.float32
+        )
+        nudged_dir, _ = _normalize_xy(steer_dir + tangent * nudge_sign[..., None])
+        steer_dir = jnp.where(is_stalled[..., None], nudged_dir, steer_dir)
+        teammate_in_lof = _teammate_in_line_of_fire(agents, enemy_pos, tables)
 
     ordnance = _cache_ordnance_action(
         state,
@@ -1831,7 +2125,6 @@ def _scripted_sim_action_impl(
     pitch_delta = jnp.where(live, jnp.clip(pitch_err, -max_pitch, max_pitch), jnp.float32(0.0))
 
     on_target = jnp.abs(yaw_err) <= fire_ang
-    teammate_in_lof = _teammate_in_line_of_fire(agents, enemy_pos, tables)
     fire_cmd = live & sees_enemy & on_target & (~teammate_in_lof) & has_clip & (~reloading) & (perc.blind_ticks <= 0)
     reload_cmd = (
         live & (~reloading) & has_res & ((~has_clip) | ((~sees_enemy) & (agents.weapon.ammo_in_clip < jnp.int16(6))))
@@ -1869,6 +2162,8 @@ def scripted_sim_action(
     *,
     rules: ObjectiveRules | None = None,
     params: ScriptedPolicyParams | None = None,
+    use_pallas: bool | None = None,
+    pallas_interpret: bool = False,
 ) -> SimAction:
     """State-aware pure-JAX tactical action selector using LOS, nav hops, and objectives.
 
@@ -1876,8 +2171,22 @@ def scripted_sim_action(
     ``tables.walk_next`` to step along real shortest-path nav hops toward the active stage
     objective, C4 throws/detonations to destroy active weapon caches, and suppression cues
     to crouch, lean, and reload under fire.
+
+    On GPU backends with supported ``area_grid`` nav tables, ``use_pallas=None`` (default)
+    automatically dispatches perception/LOF and nav/steering to fused Pallas-Triton kernels
+    with automatic XLA fallback on CPU. Passing ``use_pallas=True`` explicitly raises
+    ``ValueError`` if tables or backend do not support Pallas.
     """
-    return _scripted_sim_action_impl(key, state, tables, config, rules=rules, params=params)
+    return _scripted_sim_action_impl(
+        key,
+        state,
+        tables,
+        config,
+        rules=rules,
+        params=params,
+        use_pallas=use_pallas,
+        pallas_interpret=pallas_interpret,
+    )
 
 
 def _quadratic_pitch_roots(
