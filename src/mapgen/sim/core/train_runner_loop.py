@@ -790,6 +790,8 @@ def _run_training_loop(
             loop_key, step_key, aux_key = jax.random.split(loop_key, 3)
             map_idx = _select_map_idx(step_idx, num_maps, cfg.map_rotate_every)
             if map_idx != prev_map_idx:
+                if pending is not None and pad_target is not None:
+                    final_metrics, pending = _flush(pending), None
                 active_env_params = None
                 active_env_params = _stage_active_env_params(
                     map_specs,

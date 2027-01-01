@@ -15,6 +15,7 @@ public facade over :mod:`mapgen.sim.core.map_bridge_hull`,
 
 from __future__ import annotations
 
+import functools
 import gc
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -677,19 +678,44 @@ def _optional_pad_min_shapes(max_caps: BucketCaps) -> dict[str, tuple[int, ...]]
     }
 
 
+@functools.partial(jax.jit, static_argnames=("pad_width",))
+def _jit_pad_nd_device(
+    arr: jax.Array,
+    fill_scalar: jax.Array,
+    *,
+    pad_width: tuple[tuple[int, int], ...],
+) -> jax.Array:
+    """Pad ``arr`` on its resident device using a constant scalar of matching dtype."""
+    return jnp.pad(arr, pad_width, mode="constant", constant_values=fill_scalar)
+
+
 def _pad_nd_jax(
     arr: jax.Array,
     target_shape: tuple[int, ...],
     *,
     fill_value: float | int | bool,
     device: jax.Device | None = None,
+    use_device_pad: bool | None = None,
 ) -> jax.Array:
-    """Pad a JAX array along each axis up to ``target_shape`` on ``device`` (host CPU by default)."""
+    """Pad a JAX array along each axis up to ``target_shape`` on ``device`` (host CPU by default).
+
+    When ``device`` is a non-CPU accelerator (e.g. GPU), uploads only the compact unpadded
+    array to ``device`` and runs the hoisted :func:`_jit_pad_nd_device` kernel on-device so
+    host RAM never allocates a full padded temporary and PCIe traffic stays proportional to
+    the unpadded map size.
+    """
     target_dev = jax.devices("cpu")[0] if device is None else device
     cur = tuple(int(d) for d in arr.shape)
     if cur == target_shape:
         return jax.device_put(arr, target_dev)
-    pad_width = [(0, t - c) for c, t in zip(cur, target_shape, strict=True)]
+    pad_width = tuple((0, t - c) for c, t in zip(cur, target_shape, strict=True))
+    pad_on_device = (target_dev.platform != "cpu") if use_device_pad is None else use_device_pad
+    if pad_on_device:
+        arr_dev = jax.device_put(arr, target_dev)
+        fill_dev = jax.device_put(np.asarray(fill_value, dtype=arr.dtype), target_dev)
+        out = _jit_pad_nd_device(arr_dev, fill_dev, pad_width=pad_width)
+        del arr_dev, fill_dev
+        return out
     padded = np.pad(np.asarray(arr), pad_width, mode="constant", constant_values=fill_value).astype(
         arr.dtype, copy=False
     )
