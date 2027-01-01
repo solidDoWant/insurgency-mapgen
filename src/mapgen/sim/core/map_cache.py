@@ -63,10 +63,20 @@ from mapgen.sim.map import (
     source_stamp_path,
 )
 
-MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 15
+MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 16
 MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
 MAPSPEC_NPZ_SUFFIX: Final[str] = ".mapspec.npz"
 MAPSPEC_META_SUFFIX: Final[str] = ".mapspec.json"
+
+_SPARSE_MIN_ELEMENTS: Final[int] = 262_144
+_SPARSE_MAX_FILL_FRACTION: Final[float] = 0.25
+_PACKED_BOOL_MIN_ELEMENTS: Final[int] = 262_144
+_INT32_MAX: Final[int] = int(np.iinfo(np.int32).max)
+
+_SPARSE_SENTINELS: Final[dict[np.dtype[Any], tuple[Any, int | str]]] = {
+    np.dtype(np.int32): (np.int32(-1), -1),
+    np.dtype(np.float32): (np.float32(np.inf), "inf"),
+}
 
 _MAP_FILE_SUFFIX: Final[str] = ".simmap.json"
 _SIDECAR_SUFFIXES: Final[tuple[str, ...]] = (
@@ -282,11 +292,50 @@ def _store_array_leaf(
     arrays: dict[str, np.ndarray[Any, Any]],
     counter: list[int],
 ) -> dict[str, Any]:
-    """Store one array leaf in ``arrays`` and return its JSON descriptor."""
+    """Store one array leaf in ``arrays`` and return its JSON descriptor.
+
+    Large sparse 2D ``int32`` / ``float32`` matrices (e.g. ``walk_next`` / ``walk_dist``)
+    whose non-sentinel density is below ``_SPARSE_MAX_FILL_FRACTION`` are stored as
+    ``(rows, cols, vals)`` COO triplets under ``$sparse_2d``. Large ``bool`` arrays
+    (e.g. ``sight_table``) are bit-packed via ``np.packbits`` under ``$packed_bool``.
+    """
     idx = counter[0]
     counter[0] += 1
     leaf_key = f"{prefix}_{idx}"
     host_arr = np.asarray(jax.device_get(node)) if isinstance(node, jax.Array) else np.asarray(node)
+
+    if host_arr.dtype == np.bool_ and host_arr.size >= _PACKED_BOOL_MIN_ELEMENTS:
+        packed = np.packbits(np.ascontiguousarray(host_arr).ravel())
+        arrays[leaf_key] = packed
+        return {"$packed_bool": leaf_key, "shape": [int(d) for d in host_arr.shape]}
+
+    if (
+        host_arr.ndim == 2
+        and host_arr.size >= _SPARSE_MIN_ELEMENTS
+        and host_arr.dtype in _SPARSE_SENTINELS
+        and max(host_arr.shape) <= _INT32_MAX
+    ):
+        sentinel_val, fill_json = _SPARSE_SENTINELS[host_arr.dtype]
+        mask = host_arr != sentinel_val
+        nnz = int(np.count_nonzero(mask))
+        if nnz < int(host_arr.size * _SPARSE_MAX_FILL_FRACTION):
+            rows, cols = np.nonzero(mask)
+            rows_key = f"{leaf_key}_r"
+            cols_key = f"{leaf_key}_c"
+            vals_key = f"{leaf_key}_v"
+            arrays[rows_key] = rows.astype(np.int32)
+            arrays[cols_key] = cols.astype(np.int32)
+            arrays[vals_key] = np.ascontiguousarray(host_arr[rows, cols])
+            return {
+                "$sparse_2d": leaf_key,
+                "shape": [int(host_arr.shape[0]), int(host_arr.shape[1])],
+                "dtype": str(host_arr.dtype),
+                "fill": fill_json,
+                "rows": rows_key,
+                "cols": cols_key,
+                "vals": vals_key,
+            }
+
     arrays[leaf_key] = host_arr
     return {"$leaf": leaf_key, "dtype": str(host_arr.dtype), "shape": list(host_arr.shape)}
 
@@ -342,6 +391,82 @@ def _deserialize_container(
     raise ValueError(f"Unrecognized MapSpec cache node keys: {sorted(spec.keys())}")
 
 
+def _parse_sparse_fill(raw_fill: Any, dtype: np.dtype[Any]) -> Any:
+    """Decode the JSON ``fill`` sentinel value for a ``$sparse_2d`` array."""
+    if raw_fill == "inf":
+        return dtype.type(np.inf)
+    if raw_fill == "-inf":
+        return dtype.type(-np.inf)
+    if isinstance(raw_fill, (int, float)) and not isinstance(raw_fill, bool):
+        return dtype.type(raw_fill)
+    raise ValueError(f"Unsupported $sparse_2d fill value: {raw_fill!r}")
+
+
+def _to_jax_array(arr: np.ndarray[Any, Any], device: jax.Device | None) -> jax.Array:
+    """Place a fresh standalone NumPy array onto ``device`` (or default device) without extra host copies."""
+    if device is not None:
+        return jax.device_put(arr, device)
+    return jnp.asarray(arr)
+
+
+def _deserialize_sparse_2d(
+    spec: Mapping[str, Any],
+    archive: np.lib.npyio.NpzFile,
+    *,
+    device: jax.Device | None = None,
+) -> jax.Array:
+    """Reconstruct a 2D array from a ``$sparse_2d`` COO descriptor."""
+    raw_shape = spec.get("shape")
+    if not isinstance(raw_shape, list) or len(raw_shape) != 2:
+        raise ValueError(f"Corrupt $sparse_2d shape: {raw_shape!r}")
+    h, w = int(raw_shape[0]), int(raw_shape[1])
+    if h < 0 or w < 0:
+        raise ValueError(f"Negative $sparse_2d shape: {(h, w)!r}")
+    dtype = np.dtype(str(spec["dtype"]))
+    fill_val = _parse_sparse_fill(spec["fill"], dtype)
+
+    rows = np.asarray(archive[str(spec["rows"])])
+    cols = np.asarray(archive[str(spec["cols"])])
+    vals = np.asarray(archive[str(spec["vals"])])
+    if rows.ndim != 1 or cols.shape != rows.shape or vals.shape != rows.shape:
+        raise ValueError(f"Corrupt $sparse_2d COO shapes: rows={rows.shape}, cols={cols.shape}, vals={vals.shape}")
+    if vals.dtype != dtype:
+        raise ValueError(f"MapSpec cache $sparse_2d dtype mismatch: expected {dtype}, got {vals.dtype}")
+
+    out = np.full((h, w), fill_val, dtype=dtype)
+    if rows.size > 0:
+        if int(rows.min()) < 0 or int(rows.max()) >= h or int(cols.min()) < 0 or int(cols.max()) >= w:
+            raise ValueError(f"Out-of-bounds $sparse_2d indices for shape {(h, w)}")
+        out[rows, cols] = vals
+    return _to_jax_array(out, device)
+
+
+def _deserialize_packed_bool(
+    spec: Mapping[str, Any],
+    archive: np.lib.npyio.NpzFile,
+    *,
+    device: jax.Device | None = None,
+) -> jax.Array:
+    """Reconstruct a boolean array from a ``$packed_bool`` bit-packed descriptor."""
+    key = str(spec["$packed_bool"])
+    raw_shape = spec.get("shape")
+    if not isinstance(raw_shape, list):
+        raise ValueError(f"Corrupt $packed_bool shape for {key}: {raw_shape!r}")
+    shape = tuple(int(d) for d in raw_shape)
+    if any(d < 0 for d in shape):
+        raise ValueError(f"Negative $packed_bool shape for {key}: {shape!r}")
+    size = int(np.prod(shape, dtype=np.int64)) if shape else 1
+
+    packed = np.asarray(archive[key])
+    if packed.dtype != np.uint8 or packed.ndim != 1:
+        raise ValueError(f"Corrupt $packed_bool buffer for {key}: dtype={packed.dtype}, shape={packed.shape}")
+    expected_bytes = (size + 7) // 8
+    if int(packed.size) != expected_bytes:
+        raise ValueError(f"Corrupt $packed_bool length for {key}: expected {expected_bytes} bytes, got {packed.size}")
+    unpacked = np.unpackbits(packed)[:size].reshape(shape).view(np.bool_)
+    return _to_jax_array(unpacked, device)
+
+
 def _deserialize_tree(
     spec: Any,
     archive: np.lib.npyio.NpzFile,
@@ -353,6 +478,10 @@ def _deserialize_tree(
         raise ValueError(f"Corrupt MapSpec cache tree node: expected dict, got {type(spec).__name__}")
     if "$none" in spec:
         return None
+    if "$sparse_2d" in spec:
+        return _deserialize_sparse_2d(spec, archive, device=device)
+    if "$packed_bool" in spec:
+        return _deserialize_packed_bool(spec, archive, device=device)
     if "$leaf" in spec:
         key = str(spec["$leaf"])
         arr = np.asarray(archive[key])
@@ -364,9 +493,7 @@ def _deserialize_tree(
             raise ValueError(
                 f"MapSpec cache shape mismatch for {key}: expected {expected_shape}, got {list(arr.shape)}"
             )
-        if device is not None:
-            return jax.device_put(np.array(arr, copy=True), device)
-        return jnp.array(arr, copy=True)
+        return _to_jax_array(arr, device)
     if "$scalar" in spec:
         parser = _SCALAR_PARSERS.get(str(spec["type"]))
         if parser is None:

@@ -634,3 +634,109 @@ def test_map_spec_cache_persists_source_digest_and_loads_directly_to_cpu(
     for s in resolved:
         assert s.source_digest is not None
         assert s.origin_xy.devices() == {cpu_dev}
+
+
+def test_map_spec_sparse_walk_and_packed_bool_roundtrip_and_size(tmp_path: Path) -> None:
+    """Large sparse walk tables and bool sight tables compress >10x and round-trip bit-exact with digest parity."""
+    from mapgen.sim.core.train_runner_config import _compute_single_map_digest  # noqa: PLC0415
+
+    n = 2048
+    rng = np.random.default_rng(12345)
+
+    walk_next = np.full((n, n), -1, dtype=np.int32)
+    walk_dist = np.full((n, n), np.float32(np.inf), dtype=np.float32)
+    diag = np.arange(n, dtype=np.int32)
+    walk_next[diag, diag] = diag
+    walk_dist[diag, diag] = np.float32(0.0)
+
+    # Populate 20 target columns + direct neighbor edges (~1% density, mirroring large real maps).
+    target_cols = np.linspace(0, n - 1, 20, dtype=np.int32)
+    walk_next[:, target_cols] = rng.integers(0, n, size=(n, target_cols.size), dtype=np.int32)
+    walk_dist[:, target_cols] = rng.uniform(1.0, 5000.0, size=(n, target_cols.size)).astype(np.float32)
+    walk_next[diag[:-1], diag[1:]] = diag[1:]
+    walk_dist[diag[:-1], diag[1:]] = np.float32(128.5)
+
+    # Exercise tricky IEEE-754 bit patterns in non-sentinel entries: -0.0, negative float, -inf, NaN.
+    walk_dist[0, 5] = np.float32(-0.0)
+    walk_dist[1, 5] = np.float32(-42.25)
+    walk_dist[2, 5] = np.float32(-np.inf)
+    walk_dist[3, 5] = np.float32(np.nan)
+    walk_next[0, 5] = np.int32(0)
+    walk_next[1, 5] = np.int32(-2)
+
+    sight_table = rng.random((n, n)) < 0.15
+
+    base = map_spec_from_simmap(_make_synthetic_sim_map("sparse_2048"), num_agents=4, num_rays=8)
+    spec = base._replace(
+        tables=base.tables._replace(
+            walk_next=jnp.asarray(walk_next, dtype=jnp.int32),
+            walk_dist=jnp.asarray(walk_dist, dtype=jnp.float32),
+            sight_table=jnp.asarray(sight_table, dtype=jnp.bool_),
+        ),
+        source_digest=None,
+    )
+    expected_digest = _compute_single_map_digest(spec)
+
+    prefix = tmp_path / "sparse_2048_entry"
+    npz_path, meta_path = save_map_spec_cache(spec, prefix, cache_key="sparse-2048-key")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["schema_version"] == MAPSPEC_CACHE_SCHEMA_VERSION
+    table_fields = meta["tables"]["fields"]
+    assert "$sparse_2d" in table_fields["walk_next"]
+    assert "$sparse_2d" in table_fields["walk_dist"]
+    assert table_fields["walk_next"]["fill"] == -1
+    assert table_fields["walk_dist"]["fill"] == "inf"
+    assert "$packed_bool" in table_fields["sight_table"]
+
+    raw_dense_bytes = walk_next.nbytes + walk_dist.nbytes + sight_table.nbytes
+    npz_bytes = npz_path.stat().st_size
+    assert npz_bytes * 10 < raw_dense_bytes, (
+        f"Expected >10x compression on sparse 2048x2048 MapSpec, got {npz_bytes} vs {raw_dense_bytes}"
+    )
+
+    loaded = load_map_spec_cache(prefix, expected_cache_key="sparse-2048-key")
+    _assert_map_specs_bit_exact(spec, loaded)
+    assert loaded.source_digest == expected_digest
+    assert _compute_single_map_digest(loaded) == expected_digest
+
+
+def test_map_spec_sparse_dense_fallback_and_non_multiple_of_8_packed_bool(tmp_path: Path) -> None:
+    """Dense >=25% matrices stay $leaf, all-sentinel sparse and odd-sized packed bools round-trip bit-exact."""
+    rng = np.random.default_rng(7)
+    base = map_spec_from_simmap(_make_synthetic_sim_map("edge_cases"), num_agents=4, num_rays=8)
+
+    # Case 1: Dense 512x512 walk tables (>= 25% non-sentinel) fall back to $leaf; 513x513 bool uses $packed_bool.
+    dense_next = rng.integers(0, 512, size=(512, 512), dtype=np.int32)
+    dense_dist = rng.uniform(0.0, 100.0, size=(512, 512)).astype(np.float32)
+    odd_sight = rng.random((513, 513)) < 0.5
+    spec_dense = base._replace(
+        tables=base.tables._replace(
+            walk_next=jnp.asarray(dense_next, dtype=jnp.int32),
+            walk_dist=jnp.asarray(dense_dist, dtype=jnp.float32),
+            sight_table=jnp.asarray(odd_sight, dtype=jnp.bool_),
+        ),
+    )
+    prefix_dense = tmp_path / "dense_and_odd_bool"
+    _, meta_dense_path = save_map_spec_cache(spec_dense, prefix_dense, cache_key="dense-key")
+    meta_dense = json.loads(meta_dense_path.read_text(encoding="utf-8"))
+    assert "$leaf" in meta_dense["tables"]["fields"]["walk_next"]
+    assert "$leaf" in meta_dense["tables"]["fields"]["walk_dist"]
+    assert "$packed_bool" in meta_dense["tables"]["fields"]["sight_table"]
+    _assert_map_specs_bit_exact(spec_dense, load_map_spec_cache(prefix_dense, expected_cache_key="dense-key"))
+
+    # Case 2: All-sentinel 512x512 walk tables (0 non-zeros) use $sparse_2d and round-trip cleanly.
+    empty_next = np.full((512, 512), -1, dtype=np.int32)
+    empty_dist = np.full((512, 512), np.float32(np.inf), dtype=np.float32)
+    spec_empty = base._replace(
+        tables=base.tables._replace(
+            walk_next=jnp.asarray(empty_next, dtype=jnp.int32),
+            walk_dist=jnp.asarray(empty_dist, dtype=jnp.float32),
+        ),
+    )
+    prefix_empty = tmp_path / "all_sentinel"
+    _, meta_empty_path = save_map_spec_cache(spec_empty, prefix_empty, cache_key="empty-key")
+    meta_empty = json.loads(meta_empty_path.read_text(encoding="utf-8"))
+    assert "$sparse_2d" in meta_empty["tables"]["fields"]["walk_next"]
+    assert "$sparse_2d" in meta_empty["tables"]["fields"]["walk_dist"]
+    _assert_map_specs_bit_exact(spec_empty, load_map_spec_cache(prefix_empty, expected_cache_key="empty-key"))
