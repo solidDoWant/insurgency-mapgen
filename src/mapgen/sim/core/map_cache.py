@@ -42,6 +42,10 @@ from mapgen.sim.core.explosives import ExplosivesTables
 from mapgen.sim.core.map_bridge import (
     USE_DEFAULT_WEAPON_STATS,
     MapSpec,
+    _map_spec_from_world_with_hints,
+    _MapSpecCacheHints,
+    _PackedBoolHint,
+    _Sparse2DHint,
     map_spec_from_simmap,
     resolve_weapon_stats_doc,
 )
@@ -291,6 +295,8 @@ def _store_array_leaf(
     prefix: str,
     arrays: dict[str, np.ndarray[Any, Any]],
     counter: list[int],
+    *,
+    hint: _Sparse2DHint | _PackedBoolHint | None = None,
 ) -> dict[str, Any]:
     """Store one array leaf in ``arrays`` and return its JSON descriptor.
 
@@ -298,10 +304,49 @@ def _store_array_leaf(
     whose non-sentinel density is below ``_SPARSE_MAX_FILL_FRACTION`` are stored as
     ``(rows, cols, vals)`` COO triplets under ``$sparse_2d``. Large ``bool`` arrays
     (e.g. ``sight_table``) are bit-packed via ``np.packbits`` under ``$packed_bool``.
+    When a precomputed ``hint`` matches the leaf's shape and dtype, it is stored directly
+    without touching the dense array or performing a full host scan.
     """
     idx = counter[0]
     counter[0] += 1
     leaf_key = f"{prefix}_{idx}"
+
+    node_shape = tuple(int(d) for d in node.shape)
+    node_size = int(node.size)
+    node_dtype = np.dtype(node.dtype)
+
+    if (
+        isinstance(hint, _PackedBoolHint)
+        and node_dtype == np.bool_
+        and node_size >= _PACKED_BOOL_MIN_ELEMENTS
+        and node_shape == hint.shape
+    ):
+        arrays[leaf_key] = hint.packed
+        return {"$packed_bool": leaf_key, "shape": [int(d) for d in node_shape]}
+
+    if (
+        isinstance(hint, _Sparse2DHint)
+        and len(node_shape) == 2
+        and node_size >= _SPARSE_MIN_ELEMENTS
+        and node_dtype == hint.dtype
+        and node_shape == hint.shape
+    ):
+        rows_key = f"{leaf_key}_r"
+        cols_key = f"{leaf_key}_c"
+        vals_key = f"{leaf_key}_v"
+        arrays[rows_key] = hint.rows
+        arrays[cols_key] = hint.cols
+        arrays[vals_key] = hint.vals
+        return {
+            "$sparse_2d": leaf_key,
+            "shape": [int(node_shape[0]), int(node_shape[1])],
+            "dtype": str(node_dtype),
+            "fill": hint.fill_json,
+            "rows": rows_key,
+            "cols": cols_key,
+            "vals": vals_key,
+        }
+
     host_arr = np.asarray(jax.device_get(node)) if isinstance(node, jax.Array) else np.asarray(node)
 
     if host_arr.dtype == np.bool_ and host_arr.size >= _PACKED_BOOL_MIN_ELEMENTS:
@@ -345,12 +390,15 @@ def _serialize_tree(
     prefix: str,
     arrays: dict[str, np.ndarray[Any, Any]],
     counter: list[int],
+    *,
+    cache_hints: _MapSpecCacheHints | None = None,
+    leaf_hint: _Sparse2DHint | _PackedBoolHint | None = None,
 ) -> Any:
     """Recursively encode a static-table PyTree into a JSON spec and flat array dict."""
     if node is None:
         return {"$none": True}
     if isinstance(node, (jax.Array, np.ndarray)):
-        return _store_array_leaf(node, prefix, arrays, counter)
+        return _store_array_leaf(node, prefix, arrays, counter, hint=leaf_hint)
     if isinstance(node, (bool, int, float, str)):
         return {"$scalar": node, "type": type(node).__name__}
     if isinstance(node, dict):
@@ -360,7 +408,17 @@ def _serialize_tree(
         if cls_name not in _NAMEDTUPLE_REGISTRY:
             raise TypeError(f"Unsupported NamedTuple type in MapSpec cache: {cls_name}")
         fields: tuple[str, ...] = node._fields
-        encoded = {name: _serialize_tree(getattr(node, name), prefix, arrays, counter) for name in fields}
+        field_hints: dict[str, _Sparse2DHint | _PackedBoolHint | None] = {}
+        if cls_name == "SimStaticTables" and cache_hints is not None:
+            field_hints = {
+                "walk_next": cache_hints.walk_next,
+                "walk_dist": cache_hints.walk_dist,
+                "sight_table": cache_hints.sight_table,
+            }
+        encoded = {
+            name: _serialize_tree(getattr(node, name), prefix, arrays, counter, leaf_hint=field_hints.get(name))
+            for name in fields
+        }
         return {"$namedtuple": cls_name, "fields": encoded}
     if isinstance(node, (tuple, list)):
         tag = "$tuple" if isinstance(node, tuple) else "$list"
@@ -553,6 +611,7 @@ def save_map_spec_cache(
     cache_prefix: Path,
     *,
     cache_key: str | None = None,
+    _cache_hints: _MapSpecCacheHints | None = None,
 ) -> tuple[Path, Path]:
     """Serialize ``spec`` to an uncompressed ``.mapspec.npz`` + ``.mapspec.json`` pair.
 
@@ -562,7 +621,7 @@ def save_map_spec_cache(
     npz_path, meta_path = _cache_paths_for_prefix(cache_prefix)
     arrays: dict[str, np.ndarray[Any, Any]] = {}
     counter = [0]
-    tables_spec = _serialize_tree(spec.tables, "t", arrays, counter)
+    tables_spec = _serialize_tree(spec.tables, "t", arrays, counter, cache_hints=_cache_hints)
     origin_spec = _store_array_leaf(spec.origin_xy, "m", arrays, counter)
     wall_spec = _store_array_leaf(spec.wall_flags, "m", arrays, counter)
     cover_spec = _store_array_leaf(spec.cover_flags, "m", arrays, counter)
@@ -655,30 +714,51 @@ def _build_map_spec_from_path(
     weapon_stats_doc: Mapping[str, Any] | object | None,
     read_sim_map_fn: Callable[[Path], SimMap] | None = None,
     map_spec_from_simmap_fn: Callable[..., MapSpec] | None = None,
-) -> MapSpec:
+    device: jax.Device | None = None,
+    collect_cache_hints: bool = False,
+) -> tuple[MapSpec, _MapSpecCacheHints | None]:
     """Parse ``map_path``, build a :class:`MapSpec`, and immediately release intermediates."""
     reader = read_sim_map if read_sim_map_fn is None else read_sim_map_fn
-    builder = map_spec_from_simmap if map_spec_from_simmap_fn is None else map_spec_from_simmap_fn
     sim_map = reader(map_path)
-    spec = builder(
-        sim_map,
-        weapon_stats_doc=weapon_stats_doc,
-        num_agents=num_agents,
-        num_rays=num_rays,
-        sim_cache=map_path.parent,
-    )
+    hints: _MapSpecCacheHints | None = None
+    if map_spec_from_simmap_fn is None or map_spec_from_simmap_fn is map_spec_from_simmap:
+        spec, hints = _map_spec_from_world_with_hints(
+            sim_map,
+            hull_field=sim_map.hull_field,
+            sight_field=None if sim_map.hull_field is None else sim_map.hull_field.sight,
+            weapon_stats_doc=weapon_stats_doc,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            sim_cache=map_path.parent,
+            device=device,
+            collect_cache_hints=collect_cache_hints,
+        )
+    else:
+        spec = map_spec_from_simmap_fn(
+            sim_map,
+            weapon_stats_doc=weapon_stats_doc,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            sim_cache=map_path.parent,
+        )
     if spec.config.enable_rays != enable_rays:
         spec = spec._replace(config=dataclasses.replace(spec.config, enable_rays=enable_rays))
     del sim_map
     gc.collect()
-    return spec
+    return spec, hints
 
 
 def _place_map_spec_on_device(spec: MapSpec, device: jax.Device | None) -> MapSpec:
-    """Move all JAX array leaves in ``spec`` onto ``device`` when requested."""
+    """Move all JAX array leaves in ``spec`` onto ``device`` when not already resident there."""
     if device is None:
         return spec
-    return jax.tree.map(lambda x: jax.device_put(x, device) if isinstance(x, jax.Array) else x, spec)
+
+    def _put_if_needed(x: Any) -> Any:
+        if isinstance(x, jax.Array) and x.devices() != {device}:
+            return jax.device_put(x, device)
+        return x
+
+    return jax.tree.map(_put_if_needed, spec)
 
 
 def load_or_build_map_spec(
@@ -701,7 +781,7 @@ def load_or_build_map_spec(
     resolved_path = Path(map_path)
     effective_cache = resolve_map_cache_dir(cache_dir)
     if effective_cache is None:
-        spec = _build_map_spec_from_path(
+        spec, _ = _build_map_spec_from_path(
             resolved_path,
             num_agents=num_agents,
             num_rays=num_rays,
@@ -709,6 +789,8 @@ def load_or_build_map_spec(
             weapon_stats_doc=weapon_stats_doc,
             read_sim_map_fn=read_sim_map_fn,
             map_spec_from_simmap_fn=map_spec_from_simmap_fn,
+            device=device,
+            collect_cache_hints=False,
         )
         return _place_map_spec_on_device(spec, device)
 
@@ -729,7 +811,10 @@ def load_or_build_map_spec(
             # Corrupt or incompatible entry: rebuild cleanly and overwrite atomically.
             pass
 
-    spec = _build_map_spec_from_path(
+    # Build on CPU for cold cache population so digesting and saving incur zero GPU->host
+    # transfers and zero dense GPU->CPU->scan roundtrips, then place on target device once.
+    cpu_dev = jax.devices("cpu")[0]
+    spec, cache_hints = _build_map_spec_from_path(
         resolved_path,
         num_agents=num_agents,
         num_rays=num_rays,
@@ -737,15 +822,20 @@ def load_or_build_map_spec(
         weapon_stats_doc=weapon_stats_doc,
         read_sim_map_fn=read_sim_map_fn,
         map_spec_from_simmap_fn=map_spec_from_simmap_fn,
+        device=cpu_dev,
+        collect_cache_hints=True,
     )
     if spec.source_digest is None:
         from mapgen.sim.core.train_runner_config import _compute_single_map_digest  # noqa: PLC0415
 
         spec = spec._replace(source_digest=_compute_single_map_digest(spec))
-    save_map_spec_cache(spec, meta_path, cache_key=key)
-    placed = _place_map_spec_on_device(spec, device)
-    del spec
-    gc.collect()
+    save_map_spec_cache(spec, meta_path, cache_key=key, _cache_hints=cache_hints)
+    del cache_hints
+    target_device = jax.devices()[0] if device is None else device
+    placed = _place_map_spec_on_device(spec, target_device)
+    if placed is not spec:
+        del spec
+        gc.collect()
     return placed
 
 

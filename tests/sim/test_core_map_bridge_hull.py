@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
+import mapgen.sim.core.map_bridge_hull as map_bridge_hull_mod
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim._hullfield_build import MeshTriangles, _grid, _side_widths
 from mapgen.sim.core.map_bridge_hull import (
@@ -16,6 +18,10 @@ from mapgen.sim.core.map_bridge_hull import (
     _filter_hull_passable_links,
     _filter_links_cpu_np,
     _filter_links_jax,
+    _hullfield_footprint_fits_np,
+    _hullfield_footprints_fit_batch_np,
+    _snap_area_centers_to_standable,
+    _snap_point_to_standable_np,
 )
 from mapgen.sim.hullfield import (
     CELL,
@@ -307,3 +313,151 @@ def test_filter_hull_passable_links_cpu_and_jax_match_reference() -> None:
     )
     expected_full = np.where(edge_flags == 1, True, expected)
     assert np.array_equal(got_full, expected_full)
+
+
+def _scalar_snap_area_centers_ref(
+    centers: np.ndarray,
+    *,
+    floor_grid: np.ndarray,
+    free_grid: np.ndarray,
+    origin_xy: np.ndarray,
+    origin_shift: np.ndarray,
+) -> tuple[np.ndarray, int]:
+    """Scalar reference implementation for ``_snap_area_centers_to_standable``."""
+    ref_out = centers.copy()
+    non_standable = 0
+    for i in range(ref_out.shape[0]):
+        px, py, pz = float(ref_out[i, 0]), float(ref_out[i, 1]), float(ref_out[i, 2])
+        ok0, _ = _hullfield_footprint_fits_np(
+            px,
+            py,
+            pz,
+            floor_grid=floor_grid,
+            free_grid=free_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=CELL,
+        )
+        if ok0:
+            continue
+        non_standable += 1
+        found, sx, sy, sz = _snap_point_to_standable_np(
+            px,
+            py,
+            pz,
+            floor_grid=floor_grid,
+            free_grid=free_grid,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=CELL,
+        )
+        if found:
+            ref_out[i] = (np.float32(sx), np.float32(sy), np.float32(sz))
+    return ref_out, non_standable
+
+
+def test_snap_area_centers_to_standable_vectorized_matches_scalar_bit_exact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Vectorized initial standability check and snapping match scalar loop bit-exact and skip fitting areas."""
+    nx, ny = 40, 32
+    floor_grid = np.full((LAYERS, nx, ny), np.nan, dtype=np.float32)
+    free_grid = np.full((LAYERS, nx, ny), np.nan, dtype=np.float32)
+
+    # Layer 0: open ground at z=0 with headroom 256, plus a wall void and a low-ceiling strip.
+    floor_grid[0, :, :] = np.float32(0.0)
+    free_grid[0, :, :] = np.float32(256.0)
+    floor_grid[0, 14:17, 6:20] = np.nan
+    free_grid[0, 14:17, 6:20] = np.nan
+    free_grid[0, 22:26, 6:20] = np.float32(_STAND_CLEARANCE - 8.0)
+
+    # Step up within STEP_HEIGHT and a steeper ledge above STEP_HEIGHT.
+    floor_grid[0, 6:11, 22:28] = np.float32(STEP_HEIGHT - 1.0)
+    floor_grid[0, 28:34, 22:28] = np.float32(STEP_HEIGHT + 12.0)
+
+    # Upper storey on layer 1 over x in [4, 24), y in [4, 14).
+    floor_grid[1, 4:24, 4:14] = np.float32(128.0)
+    free_grid[1, 4:24, 4:14] = np.float32(128.0)
+    free_grid[0, 4:24, 4:14] = np.float32(120.0)
+
+    origin_xy = np.asarray([-80.0, 48.0], dtype=np.float32)
+    origin_shift = np.asarray([16.0, -32.0], dtype=np.float32)
+    ox = float(origin_xy[0]) - float(origin_shift[0])
+    oy = float(origin_xy[1]) - float(origin_shift[1])
+
+    rng = np.random.default_rng(2026)
+    rand_x = rng.uniform(ox - 24.0, ox + (nx + 1) * CELL, size=180)
+    rand_y = rng.uniform(oy - 24.0, oy + (ny + 1) * CELL, size=180)
+    rand_z = rng.choice(np.asarray([0.0, 128.0, -64.0, STEP_HEIGHT + 5.0], dtype=np.float64), size=180)
+    explicit = np.asarray(
+        [
+            [ox + 8.5 * CELL, oy + 8.5 * CELL, 0.0],  # standable ground under upper storey
+            [ox + 8.5 * CELL, oy + 8.5 * CELL, 128.0],  # standable upper storey
+            [ox + 15.5 * CELL, oy + 12.5 * CELL, 0.0],  # inside wall void -> snaps out
+            [ox + 24.0 * CELL, oy + 12.5 * CELL, 0.0],  # under low ceiling -> snaps out
+            [ox - 40.0, oy - 40.0, 0.0],  # out of bounds
+            [ox + 8.5 * CELL, oy + 8.5 * CELL, float("nan")],  # NaN z
+        ],
+        dtype=np.float32,
+    )
+    centers = np.vstack([explicit, np.stack([rand_x, rand_y, rand_z], axis=-1).astype(np.float32)])
+
+    # Verify batch initial fit matches scalar _hullfield_footprint_fits_np bit-exact (with & without free_grid).
+    for fg in (free_grid, None):
+        got_fits = _hullfield_footprints_fit_batch_np(
+            centers,
+            floor_grid=floor_grid,
+            free_grid=fg,
+            origin_xy=origin_xy,
+            origin_shift=origin_shift,
+            cell_size=CELL,
+        )
+        expected_fits = np.asarray(
+            [
+                _hullfield_footprint_fits_np(
+                    float(centers[i, 0]),
+                    float(centers[i, 1]),
+                    float(centers[i, 2]),
+                    floor_grid=floor_grid,
+                    free_grid=fg,
+                    origin_xy=origin_xy,
+                    origin_shift=origin_shift,
+                    cell_size=CELL,
+                )[0]
+                for i in range(centers.shape[0])
+            ],
+            dtype=np.bool_,
+        )
+        assert np.array_equal(got_fits, expected_fits)
+        assert bool(expected_fits.any())
+        assert bool((~expected_fits).any())
+
+    ref_out, expected_non_standable = _scalar_snap_area_centers_ref(
+        centers,
+        floor_grid=floor_grid,
+        free_grid=free_grid,
+        origin_xy=origin_xy,
+        origin_shift=origin_shift,
+    )
+
+    snap_calls = 0
+    orig_snap = map_bridge_hull_mod._snap_point_to_standable_np
+
+    def _counting_snap(*args: object, **kwargs: object) -> tuple[bool, float, float, float]:
+        nonlocal snap_calls
+        snap_calls += 1
+        return orig_snap(*args, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(map_bridge_hull_mod, "_snap_point_to_standable_np", _counting_snap)
+    got_out = _snap_area_centers_to_standable(
+        centers,
+        floor_grid=floor_grid,
+        free_grid=free_grid,
+        origin_xy=origin_xy,
+        origin_shift=origin_shift,
+        cell_size=CELL,
+    )
+
+    assert np.array_equal(got_out, ref_out, equal_nan=True)
+    assert snap_calls == expected_non_standable
+    assert snap_calls < centers.shape[0]

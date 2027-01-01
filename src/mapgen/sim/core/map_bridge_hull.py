@@ -24,7 +24,7 @@ import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim._hullfield_build import MeshTriangles, _grid, _is_wall, _side_widths
-from mapgen.sim.core.sight import bake_clearance_sdf
+from mapgen.sim.core.sight import bake_clearance_sdfs
 from mapgen.sim.core.state import (
     MAX_FLOOR_LAYERS,
     SPAWN_FLOOR_MAX_ABOVE_Z,
@@ -1044,6 +1044,83 @@ def _hullfield_footprint_fits_np(
     return True, support
 
 
+def _hullfield_footprints_fit_batch_np(
+    centers: npt.NDArray[np.float32],
+    *,
+    floor_grid: npt.NDArray[np.float32],
+    free_grid: npt.NDArray[np.float32] | None,
+    origin_xy: npt.NDArray[np.float32] | None,
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+    body_radius: float = HULL_HALF_WIDTH,
+    body_height: float = _STAND_CLEARANCE,
+    max_step_up: float = STEP_HEIGHT,
+) -> npt.NDArray[np.bool_]:
+    """Vectorized initial standability check matching :func:`_hullfield_footprint_fits_np` bit-exact."""
+    n = int(centers.shape[0])
+    if n == 0 or floor_grid.ndim != 3 or floor_grid.size == 0 or cell_size <= 0.0:
+        return np.zeros((n,), dtype=np.bool_)
+
+    grid_w, grid_h = int(floor_grid.shape[1]), int(floor_grid.shape[2])
+    ox = (float(origin_xy[0]) if origin_xy is not None and origin_xy.size >= 2 else 0.0) - float(origin_shift[0])
+    oy = (float(origin_xy[1]) if origin_xy is not None and origin_xy.size >= 2 else 0.0) - float(origin_shift[1])
+    cs = float(cell_size)
+    inv_cell = 1.0 / cs
+    r = float(body_radius)
+    span = max(1, round(2.0 * r / cs) + 1)
+
+    x = centers[:, 0].astype(np.float64)
+    y = centers[:, 1].astype(np.float64)
+    z64 = centers[:, 2].astype(np.float64)
+    z32 = centers[:, 2].astype(np.float32)
+
+    finite_xy = np.isfinite(x) & np.isfinite(y)
+    safe_x = np.where(finite_xy, x, 0.0)
+    safe_y = np.where(finite_xy, y, 0.0)
+
+    base_x = np.floor((safe_x - r - ox) * inv_cell - 0.5).astype(np.int64) + 1
+    base_y = np.floor((safe_y - r - oy) * inv_cell - 0.5).astype(np.int64) + 1
+    offsets = np.arange(span, dtype=np.int64)
+    gx = base_x[:, None] + offsets[None, :]  # (N, span)
+    gy = base_y[:, None] + offsets[None, :]  # (N, span)
+
+    valid_x = (ox + (gx.astype(np.float64) + 0.5) * cs) <= (safe_x[:, None] + r)
+    valid_y = (oy + (gy.astype(np.float64) + 0.5) * cs) <= (safe_y[:, None] + r)
+
+    in_bounds = (
+        finite_xy
+        & np.any(valid_x, axis=1)
+        & np.any(valid_y, axis=1)
+        & np.all((~valid_x) | ((gx >= 0) & (gx < grid_w)), axis=1)
+        & np.all((~valid_y) | ((gy >= 0) & (gy < grid_h)), axis=1)
+    )
+    if not bool(np.any(in_bounds)):
+        return np.zeros((n,), dtype=np.bool_)
+
+    # Evaluate grid lookups only on in-bounds centers so out-of-bounds areas pay zero memory.
+    idx_in = np.flatnonzero(in_bounds)
+    gx_in = np.clip(gx[idx_in], 0, grid_w - 1).astype(np.int32)  # (M, span)
+    gy_in = np.clip(gy[idx_in], 0, grid_h - 1).astype(np.int32)  # (M, span)
+
+    # floor_grid is (L, W, H); sub_f has shape (L, M, span, span).
+    sub_f = floor_grid[:, gx_in[:, :, None], gy_in[:, None, :]]
+    limit_z = (z64[idx_in] + float(max_step_up)).astype(np.float32)
+    reachable = np.isfinite(sub_f) & (sub_f <= limit_z[None, :, None, None])
+    if free_grid is not None:
+        sub_fr = free_grid[:, gx_in[:, :, None], gy_in[:, None, :]]
+        z_in = z32[idx_in][None, :, None, None]
+        clears = np.isfinite(sub_fr) & ((sub_f + sub_fr) >= (np.maximum(z_in, sub_f) + np.float32(body_height)))
+        reachable = reachable & clears
+
+    cell_ok = np.any(reachable, axis=0)  # (M, span, span)
+    valid_pair = valid_x[idx_in, :, None] & valid_y[idx_in, None, :]
+    fits_in = np.all((~valid_pair) | cell_ok, axis=(1, 2))
+
+    out = np.zeros((n,), dtype=np.bool_)
+    out[idx_in] = fits_in
+    return out
+
+
 def _snap_point_to_standable_np(
     x: float,
     y: float,
@@ -1150,20 +1227,16 @@ def _snap_area_centers_to_standable(
     ):
         return centers
     out = centers.copy()
-    for i in range(int(out.shape[0])):
+    fits = _hullfield_footprints_fit_batch_np(
+        out,
+        floor_grid=floor_grid,
+        free_grid=free_grid,
+        origin_xy=origin_xy,
+        origin_shift=origin_shift,
+        cell_size=cell_size,
+    )
+    for i in np.flatnonzero(~fits).tolist():
         px, py, pz = float(out[i, 0]), float(out[i, 1]), float(out[i, 2])
-        ok0, _ = _hullfield_footprint_fits_np(
-            px,
-            py,
-            pz,
-            floor_grid=floor_grid,
-            free_grid=free_grid,
-            origin_xy=origin_xy,
-            origin_shift=origin_shift,
-            cell_size=cell_size,
-        )
-        if ok0:
-            continue
         found, sx, sy, sz = _snap_point_to_standable_np(
             px,
             py,
@@ -1410,6 +1483,7 @@ def _build_world_spatial_grids(
     resolved_blocked: frozenset[tuple[int, int]],
     cell_size: float,
     raw_mesh: CollisionMesh | None = None,
+    device: jax.Device | None = None,
 ) -> tuple[
     npt.NDArray[np.float32],
     npt.NDArray[np.float32] | None,
@@ -1442,10 +1516,19 @@ def _build_world_spatial_grids(
             blocked_links=resolved_blocked,
             extra_points=_collect_stage_floor_points(sim_map),
         )
-    sdf_stand_j = jnp.asarray(bake_clearance_sdf(walk_stand, cell_size=cell_size), dtype=jnp.float32)
-    sdf_crouch_j = jnp.asarray(bake_clearance_sdf(walk_crouch, cell_size=cell_size), dtype=jnp.float32)
-    wall_flags_j = jnp.asarray((~walk_stand).astype(np.bool_), dtype=jnp.bool_)
-    cover_flags_j = jnp.asarray(_build_cover_flags(walk_stand, resolved_sight), dtype=jnp.bool_)
+    sdf_stand_np, sdf_crouch_np = bake_clearance_sdfs((walk_stand, walk_crouch), cell_size=cell_size)
+    wall_flags_np = (~walk_stand).astype(np.bool_)
+    cover_flags_np = _build_cover_flags(walk_stand, resolved_sight).astype(np.bool_, copy=False)
+    if device is not None:
+        sdf_stand_j = jax.device_put(sdf_stand_np, device)
+        sdf_crouch_j = jax.device_put(sdf_crouch_np, device)
+        wall_flags_j = jax.device_put(wall_flags_np, device)
+        cover_flags_j = jax.device_put(cover_flags_np, device)
+    else:
+        sdf_stand_j = jnp.asarray(sdf_stand_np, dtype=jnp.float32)
+        sdf_crouch_j = jnp.asarray(sdf_crouch_np, dtype=jnp.float32)
+        wall_flags_j = jnp.asarray(wall_flags_np, dtype=jnp.bool_)
+        cover_flags_j = jnp.asarray(cover_flags_np, dtype=jnp.bool_)
     return (
         floor_grid,
         free_grid,
