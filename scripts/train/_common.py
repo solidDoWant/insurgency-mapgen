@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
+    from mapgen.sim.core.checkpoint import LoadedCorePolicy
     from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
-    from mapgen.sim.core.map_bridge import MapSpec
+    from mapgen.sim.core.map_bridge import CommonMapPadTarget, MapSpec
     from mapgen.sim.core.train_runner import CoreTrainConfig
 
 MAP_SUFFIX: Final[str] = ".simmap.json"
@@ -1337,6 +1338,11 @@ def spawn_pass_replay_export(
     map_specs: Mapping[str, MapSpec] | Sequence[MapSpec] | None = None,
     map_cache_dir: Path | None = None,
     async_write: bool = False,
+    policy: LoadedCorePolicy | None = None,
+    lower_policy: LoadedCorePolicy | None = None,
+    l1_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> ReplayExportHandle | None:
     """Export dashboard replays in-process on the active JAX device.
 
@@ -1374,6 +1380,16 @@ def spawn_pass_replay_export(
             extra_kwargs["map_cache_dir"] = map_cache_dir
         if async_write:
             extra_kwargs["async_write"] = True
+        if policy is not None:
+            extra_kwargs["policy"] = policy
+        if lower_policy is not None:
+            extra_kwargs["lower_policy"] = lower_policy
+        if l1_policy is not None:
+            extra_kwargs["l1_policy"] = l1_policy
+        if l0_policy is not None:
+            extra_kwargs["l0_policy"] = l0_policy
+        if pad_target is not None:
+            extra_kwargs["pad_target"] = pad_target
 
         resolved_episodes = int(keep) if episodes is None else int(episodes)
         output_path = export_level(

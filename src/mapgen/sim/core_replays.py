@@ -294,24 +294,6 @@ def _rollout(
     return first, frames
 
 
-def _init_frames_buffer(
-    first_snap: dict[str, jax.Array],
-    *,
-    max_ticks: int,
-    keep: int,
-    num_agents: int,
-) -> dict[str, jax.Array]:
-    """Preallocate ``(max_ticks, keep, ...)`` frame buffers matching ``_snapshot`` and per-tick event fields."""
-    buf: dict[str, jax.Array] = {k: jnp.zeros((max_ticks, *v.shape), dtype=v.dtype) for k, v in first_snap.items()}
-    buf["kills"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.int32)
-    buf["team_kills"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.int32)
-    buf["deaths"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.int32)
-    buf["damage"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.float32)
-    buf["captured"] = jnp.zeros((max_ticks, keep), dtype=jnp.bool_)
-    buf["reward"] = jnp.zeros((max_ticks, keep), dtype=jnp.float32)
-    return buf
-
-
 @functools.partial(
     jax.jit,
     static_argnames=(
@@ -1568,21 +1550,32 @@ def _load_replay_lower_policies(
     *,
     l0: Path | None,
     l1: Path | None,
+    lower_policy: LoadedCorePolicy | None = None,
+    l1_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
 ) -> tuple[LoadedCorePolicy | None, LoadedCorePolicy | None, LoadedCorePolicy | None]:
     """Load and layout-check frozen lower policies for `level1` (`lower`) or `level2` (`l1`, `l0`)."""
     if level == "level1":
-        lower = load_core_policy(_lower_checkpoint(folder, ckpt_dir, info, l0))
+        lower = (
+            lower_policy
+            if lower_policy is not None
+            else load_core_policy(_lower_checkpoint(folder, ckpt_dir, info, l0))
+        )
         _layout(lower.meta)
         return lower, None, None
     if level == "level2":
         l1_path, l0_path = _resolve_level2_lower_checkpoints(folder, ckpt_dir, extra, info, given_l1=l1, given_l0=l0)
-        l1_policy = load_core_policy(l1_path) if l1_path is not None else None
-        l0_policy = load_core_policy(l0_path) if l0_path is not None else None
-        if l1_policy is not None:
-            _layout(l1_policy.meta)
-        if l0_policy is not None:
-            _layout(l0_policy.meta)
-        return None, l1_policy, l0_policy
+        resolved_l1 = (
+            l1_policy if l1_policy is not None else (load_core_policy(l1_path) if l1_path is not None else None)
+        )
+        resolved_l0 = (
+            l0_policy if l0_policy is not None else (load_core_policy(l0_path) if l0_path is not None else None)
+        )
+        if resolved_l1 is not None:
+            _layout(resolved_l1.meta)
+        if resolved_l0 is not None:
+            _layout(resolved_l0.meta)
+        return None, resolved_l1, resolved_l0
     return None, None, None
 
 
@@ -1879,28 +1872,47 @@ def export_level(
     map_specs: Mapping[str, MapSpec] | Sequence[MapSpec] | None = None,
     map_cache_dir: Path | None = None,
     async_write: bool = False,
+    policy: LoadedCorePolicy | None = None,
+    lower_policy: LoadedCorePolicy | None = None,
+    l1_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> Path:
     """Replays of one level folder; the path of the trajectory file.
 
     When `map_specs` is provided, matching pre-loaded `MapSpec` entries are reused directly without
-    rebuilding from `.simmap.json`. Parsed map geometry (`area_maps` and nav-area corners) is cached
-    in-process by `(path, mtime_ns, size)`. When `async_write=True`, CPU episode dict construction,
-    schema validation, and JSON serialization are offloaded to a background `ThreadPoolExecutor`
-    after `jax.device_get`; call `flush_replay_writes()` before exiting to wait for completion.
+    rebuilding from `.simmap.json`. When `policy` (and optional `lower_policy` / `l1_policy` /
+    `l0_policy`) or `pad_target` are provided, they are reused directly without reloading weights
+    from disk or recomputing common padding targets. Parsed map geometry (`area_maps` and nav-area
+    corners) is cached in-process by `(path, mtime_ns, size)`. When `async_write=True`, CPU episode
+    dict construction, schema validation, and JSON serialization are offloaded to a background
+    `ThreadPoolExecutor` after `jax.device_get`; call `flush_replay_writes()` before exiting to wait
+    for completion.
     """
     ckpt_dir = folder / "checkpoints" / checkpoint
     try:
         info = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-        policy: LoadedCorePolicy = load_core_policy(ckpt_dir)
+        resolved_policy: LoadedCorePolicy = policy if policy is not None else load_core_policy(ckpt_dir)
     except (OSError, ValueError) as error:
         raise CoreReplayError(f"{folder}: {error}") from error
-    extra = _layout(policy.meta)
-    level = str(policy.meta.get("level"))
+    extra = _layout(resolved_policy.meta)
+    level = str(resolved_policy.meta.get("level"))
     if level not in ("level0", "level1", "level2"):
         raise CoreReplayError(
             f"{folder}: no replays of {level}: the core exam plays level 0, level 1, and level 2 only"
         )
-    lower, l1_policy, l0_policy = _load_replay_lower_policies(folder, ckpt_dir, level, extra, info, l0=l0, l1=l1)
+    lower, resolved_l1_policy, resolved_l0_policy = _load_replay_lower_policies(
+        folder,
+        ckpt_dir,
+        level,
+        extra,
+        info,
+        l0=l0,
+        l1=l1,
+        lower_policy=lower_policy,
+        l1_policy=l1_policy,
+        l0_policy=l0_policy,
+    )
     if not 1 <= keep <= episodes:
         raise CoreReplayError(f"--keep must be from 1 to the exam's {episodes} episodes")
     caps: dict[str, Any] = extra.get("caps") or {}
@@ -1909,11 +1921,11 @@ def export_level(
     paths = sorted(maps_dir / f"{name}{MAP_SUFFIX}" for name in held_out)
     if missing := [p.name for p in paths if not p.is_file()]:
         raise CoreReplayError(f"{maps_dir} lacks {', '.join(missing)}")
-    policy_meta = exams._extract_policy_meta(policy)
+    policy_meta = exams._extract_policy_meta(resolved_policy)
     lower_meta = None if lower is None else exams._extract_policy_meta(lower)
-    l1_meta = None if l1_policy is None else exams._extract_policy_meta(l1_policy)
-    l0_meta = None if l0_policy is None else exams._extract_policy_meta(l0_policy)
-    min_order_hold_ticks = _resolve_min_order_hold_ticks(policy.meta) if level == "level2" else 0
+    l1_meta = None if resolved_l1_policy is None else exams._extract_policy_meta(resolved_l1_policy)
+    l0_meta = None if resolved_l0_policy is None else exams._extract_policy_meta(resolved_l0_policy)
+    min_order_hold_ticks = _resolve_min_order_hold_ticks(resolved_policy.meta) if level == "level2" else 0
     min_defenders = _resolve_optional_int(info, "min_defenders") if level == "level2" else None
     max_defenders = _resolve_optional_int(info, "max_defenders") if level == "level2" else None
     attacker_frag_stock_max = _resolve_attacker_frag_stock_max(extra, info)
@@ -1946,7 +1958,11 @@ def export_level(
         if attacker_frag_stock_max is not None:
             spec = spec._replace(rules=replace(spec.rules, attacker_frag_stock_max=attacker_frag_stock_max))
         resolved_specs.append(spec)
-    pad_target = compute_common_map_pad_target(resolved_specs, unify_rules=True) if len(resolved_specs) > 1 else None
+    resolved_pad_target = (
+        pad_target
+        if pad_target is not None
+        else (compute_common_map_pad_target(resolved_specs, unify_rules=True) if len(resolved_specs) > 1 else None)
+    )
     for index, (path, spec) in enumerate(zip(paths, resolved_specs, strict=True)):  # exam order: seed is `seed + index`
         first, frames = _run_map_rollout(
             folder,
@@ -1956,18 +1972,18 @@ def export_level(
             episodes=episodes,
             keep=keep,
             max_ticks=max_ticks,
-            policy=policy,
+            policy=resolved_policy,
             policy_meta=policy_meta,
             lower=lower,
             lower_meta=lower_meta,
-            l1_policy=l1_policy,
+            l1_policy=resolved_l1_policy,
             l1_meta=l1_meta,
-            l0_policy=l0_policy,
+            l0_policy=resolved_l0_policy,
             l0_meta=l0_meta,
             min_defenders=min_defenders,
             max_defenders=max_defenders,
             min_order_hold_ticks=min_order_hold_ticks,
-            pad_target=pad_target,
+            pad_target=resolved_pad_target,
         )
         origin = (float(spec.origin_xy[0]), float(spec.origin_xy[1]))
         objectives = _objective_positions(spec)
@@ -1979,7 +1995,7 @@ def export_level(
             (first, frames, index, seed + index, origin, objectives, obj_polygons, obj_kinds, spec.rules.attacking_team)
         )
 
-    step = int(policy.meta["step"])
+    step = int(resolved_policy.meta["step"])
     finalize = functools.partial(
         _finalize_rollouts_and_write,
         folder,

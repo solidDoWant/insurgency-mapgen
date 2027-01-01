@@ -1159,6 +1159,123 @@ def test_spawn_pass_replay_export_forwards_map_specs_and_async_write(
     assert "OSError: disk full" in bad_handle.log_path.read_text(encoding="utf-8")
 
 
+def test_spawn_pass_replay_export_forwards_preloaded_policy_and_pad_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    common = _load_script_module("_common")
+    run_dir = tmp_path / "run_l2"
+    maps_dir = tmp_path / "maps"
+    expected_out = run_dir / "replays" / "step-00000100.json"
+    captured: dict[str, Any] = {}
+
+    def _fake_export_level(
+        folder: Path,
+        maps: Path,
+        *,
+        checkpoint: str = "latest",
+        policy: Any = None,
+        lower_policy: Any = None,
+        l1_policy: Any = None,
+        l0_policy: Any = None,
+        pad_target: Any = None,
+        **_kwargs: Any,
+    ) -> Path:
+        captured.update(
+            {
+                "folder": folder,
+                "maps": maps,
+                "checkpoint": checkpoint,
+                "policy": policy,
+                "lower_policy": lower_policy,
+                "l1_policy": l1_policy,
+                "l0_policy": l0_policy,
+                "pad_target": pad_target,
+            }
+        )
+        expected_out.parent.mkdir(parents=True, exist_ok=True)
+        expected_out.write_text("{}", encoding="utf-8")
+        return expected_out
+
+    def _fail_popen(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("subprocess.Popen must not be called")
+
+    monkeypatch.setattr(core_replays_mod, "export_level", _fake_export_level)
+    monkeypatch.setattr(subprocess, "Popen", _fail_popen)
+
+    s_pol, s_low, s_l1, s_l0, s_pad = object(), object(), object(), object(), object()
+    handle = common.spawn_pass_replay_export(
+        run_dir,
+        maps_dir,
+        checkpoint="snap_step_000100",
+        policy=s_pol,
+        lower_policy=s_low,
+        l1_policy=s_l1,
+        l0_policy=s_l0,
+        pad_target=s_pad,
+    )
+    assert isinstance(handle, common.ReplayExportHandle)
+    assert handle.returncode == 0
+    assert captured == {
+        "folder": run_dir,
+        "maps": maps_dir,
+        "checkpoint": "snap_step_000100",
+        "policy": s_pol,
+        "lower_policy": s_low,
+        "l1_policy": s_l1,
+        "l0_policy": s_l0,
+        "pad_target": s_pad,
+    }
+
+
+def test_train_l0_flushes_background_replay_writes_on_mid_run_exception(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    train_l0 = _load_script_module("train_l0")
+    maps_dir = tmp_path / "maps"
+    maps_dir.mkdir()
+    for name in ("ministry_coop", "heights_coop"):
+        (maps_dir / f"{name}.simmap.json").write_text("{}", encoding="utf-8")
+    out_dir = tmp_path / "run_l0"
+    flush_calls = 0
+
+    def _counting_flush() -> None:
+        nonlocal flush_calls
+        flush_calls += 1
+
+    def _boom_train(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("simulated mid-run failure")
+
+    monkeypatch.setattr(train_l0, "flush_background_replay_writes", _counting_flush)
+    monkeypatch.setattr(train_l0, "load_map_specs_with_rules", lambda paths, **_kw: [object() for _ in paths])
+    monkeypatch.setattr(train_l0, "_resize_map_specs_agents", lambda specs, _n: specs)
+    monkeypatch.setattr(train_l0, "_configure_map_specs_for_stage", lambda specs, _st, n: (specs, n))
+    monkeypatch.setattr(train_l0, "_build_l0_curriculum_session", lambda *_a, **_kw: object())
+    monkeypatch.setattr(train_l0, "_train_l0_curriculum_pass_with_state", _boom_train)
+
+    parser = train_l0.build_parser()
+    args = parser.parse_args(
+        [
+            "--maps-dir",
+            str(maps_dir),
+            "--out-dir",
+            str(out_dir),
+            "--passes",
+            "1",
+            "--iterations-per-pass",
+            "1",
+            "--fit-maps",
+            "ministry_coop",
+            "--exam-maps",
+            "heights_coop",
+        ]
+    )
+    with pytest.raises(RuntimeError, match="simulated mid-run failure"):
+        train_l0.run_training(args)
+    assert flush_calls == 1
+
+
 def test_resolve_pass_checkpoint_name_prefers_snapshot_then_step_then_latest(tmp_path: Path) -> None:
     common = _load_script_module("_common")
     ckpt_dir = tmp_path / "checkpoints"
