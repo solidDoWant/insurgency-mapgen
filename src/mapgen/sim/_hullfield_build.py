@@ -2409,6 +2409,57 @@ def _more_than(
 _SOLID_BATCH_POINTS: Final = 262_144
 
 
+def _batch_solid_faces_gpu(
+    mesh: CollisionMesh,
+    specs: Sequence[tuple[npt.NDArray[np.float32], int, int, float, float]],
+    *,
+    clip: bool,
+) -> list[tuple[npt.NDArray[np.int64], ...]]:
+    """Run batched GPU BVH `solid_faces` directly from 2D grid specs with exact CPU borderline re-check."""
+    from mapgen.geometry.collision import _INSIDE_DIRECTIONS, _MOST_TOUCHING, _TOUCHING  # noqa: PLC0415
+
+    per_kind: list[list[npt.NDArray[np.int64]]] = []
+    for is_clip in (False, True) if clip else (False,):
+        intersector = mesh._get_inside_gpu_intersector(clip=is_clip)
+        if intersector is None:
+            per_kind.append([np.full(nx * ny, -1, dtype=np.int64) for _, nx, ny, _, _ in specs])
+            continue
+        faces_list, border_list = intersector.inside_solid_faces_grids(
+            specs,
+            _INSIDE_DIRECTIONS,
+            touching=_TOUCHING,
+            most_touching=_MOST_TOUCHING,
+        )
+        border_pts_parts: list[npt.NDArray[np.float64]] = []
+        border_owners: list[tuple[int, npt.NDArray[np.int64]]] = []
+        for idx, b_idx in enumerate(border_list):
+            if len(b_idx) == 0:
+                continue
+            origin, _, ny, cell, top = specs[idx]
+            ix, iy = np.divmod(b_idx, ny)
+            pts = np.column_stack(
+                [
+                    float(origin[0]) + ix.astype(np.float64) * cell,
+                    float(origin[1]) + iy.astype(np.float64) * cell,
+                    np.full(len(b_idx), top, dtype=np.float64),
+                ]
+            )
+            border_pts_parts.append(pts)
+            border_owners.append((idx, b_idx))
+        if border_pts_parts:
+            all_b_pts = np.concatenate(border_pts_parts, axis=0)
+            exact_faces = mesh._inside_hits_cpu(all_b_pts, clip=is_clip)[1]
+            cursor = 0
+            for idx, b_idx in border_owners:
+                n_b = len(b_idx)
+                faces_list[idx][b_idx] = exact_faces[cursor : cursor + n_b]
+                cursor += n_b
+        per_kind.append(faces_list)
+    if clip:
+        return [(s, c) for s, c in zip(per_kind[0], per_kind[1], strict=True)]
+    return [(s,) for s in per_kind[0]]
+
+
 def _batch_solid_faces(
     mesh: CollisionMesh,
     specs: Sequence[tuple[npt.NDArray[np.float32], int, int, float, float]],
@@ -2420,8 +2471,9 @@ def _batch_solid_faces(
     if not specs:
         return []
     total_points = sum(nx * ny for _, nx, ny, _, _ in specs)
-    use_gpu = mesh._use_gpu_inside(total_points)
-    n_workers = 1 if use_gpu else min(_tile_field_workers(workers), len(specs))
+    if mesh._use_gpu_inside(total_points):
+        return _batch_solid_faces_gpu(mesh, specs, clip=clip)
+    n_workers = min(_tile_field_workers(workers), len(specs))
 
     def eval_one(spec: tuple[npt.NDArray[np.float32], int, int, float, float]) -> tuple[npt.NDArray[np.int64], ...]:
         origin, nx, ny, cell, top = spec

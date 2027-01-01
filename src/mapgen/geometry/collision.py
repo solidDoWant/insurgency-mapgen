@@ -1887,8 +1887,9 @@ class CollisionMesh:
                         self._inside_bounds_cache[clip] = (v.min(axis=(0, 1)), v.max(axis=(0, 1)))
         return self._inside_bounds_cache[clip]
 
-    def _inside_hits(self, points: ArrayLike, *, clip: bool = False) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
-        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    def _inside_hits_cpu(
+        self, pts: NDArray[np.float64], *, clip: bool = False
+    ) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
         first = np.full(len(pts), -1, dtype=np.int64)
         if len(pts) == 0:
             return first >= 0, first
@@ -1897,16 +1898,6 @@ class CollisionMesh:
             return first >= 0, first
         lo, hi = bounds
         left = np.flatnonzero(((pts >= lo - _TOUCHING) & (pts <= hi + _TOUCHING)).all(axis=1))
-        if len(left) > 0 and self._use_gpu_inside(len(left)):
-            intersector = self._get_inside_gpu_intersector(clip=clip)
-            if intersector is not None:
-                first[left] = intersector.inside_solid_faces(
-                    pts[left],
-                    _INSIDE_DIRECTIONS,
-                    touching=_TOUCHING,
-                    most_touching=_MOST_TOUCHING,
-                )
-            return first >= 0, first
         for n in range(len(_INSIDE_DIRECTIONS)):
             if len(left) == 0:
                 break
@@ -1917,6 +1908,31 @@ class CollisionMesh:
                 first[left[leaves < 0]] = -1
             left = left[leaves >= 0]
         return first >= 0, first
+
+    def _inside_hits(self, points: ArrayLike, *, clip: bool = False) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        first = np.full(len(pts), -1, dtype=np.int64)
+        if len(pts) == 0:
+            return first >= 0, first
+        bounds = self._inside_bounds(clip=clip)
+        if bounds is None:
+            return first >= 0, first
+        if self._use_gpu_inside(len(pts), clip=clip):
+            intersector = self._get_inside_gpu_intersector(clip=clip)
+            if intersector is not None:
+                faces, borderline = intersector.inside_solid_faces(
+                    pts,
+                    _INSIDE_DIRECTIONS,
+                    touching=_TOUCHING,
+                    most_touching=_MOST_TOUCHING,
+                    return_borderline=True,
+                )
+                if borderline.any():
+                    need = np.flatnonzero(borderline)
+                    faces[need] = self._inside_hits_cpu(pts[need], clip=clip)[1]
+                return faces >= 0, faces
+            return first >= 0, first
+        return self._inside_hits_cpu(pts, clip=clip)
 
     def _leaves_solid(self, points: NDArray[np.float64], n: int, *, clip: bool) -> NDArray[np.int64]:
         """For each point, the face through which the ray in direction `n` of `_INSIDE_DIRECTIONS` leaves the solid
@@ -1966,7 +1982,7 @@ class CollisionMesh:
                     self._inside_casters[n, clip] = side(along > 0), side(along < 0)
         return self._inside_casters[n, clip]
 
-    def _use_gpu_inside(self, point_count: int) -> bool:
+    def _use_gpu_inside(self, point_count: int, *, clip: bool | None = None) -> bool:
         """Whether fixed-chunk GPU BVH traversal should handle an inside-solid query of ``point_count`` points."""
         if point_count == 0:
             return False
@@ -1979,7 +1995,12 @@ class CollisionMesh:
             return False
         if gpu_raytrace_mode() == "on":
             return True
-        if point_count < 1024:
+        cached = (
+            (clip in self._inside_gpu_intersector and self._inside_gpu_intersector[clip] is not None)
+            if clip is not None
+            else any(v is not None for v in self._inside_gpu_intersector.values())
+        )
+        if not cached and point_count < 1024:
             return False
         return gpu_raytrace_enabled(ray_count=None)
 
