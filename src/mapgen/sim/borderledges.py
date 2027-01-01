@@ -10,6 +10,7 @@ and the closed ones are kept beside the map files (`border_ledges_path`), so tha
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 from collections.abc import Mapping, Sequence
@@ -135,6 +136,113 @@ def _settled(grids: Sequence[tuple[Any, ...]], feet: _Points) -> _Points:
     return np.concatenate([feet[..., :2], np.where(np.isfinite(z), z, feet[..., 2])[..., None]], axis=-1)
 
 
+@functools.partial(jax.jit, static_argnames="strides")
+def _climbed_batch_flat(  # noqa: PLR0917
+    flat_floors: jax.Array,
+    flat_free: jax.Array,
+    origins: jax.Array,
+    offsets: jax.Array,
+    nxs: jax.Array,
+    nys: jax.Array,
+    near_centers: jax.Array,
+    far_centers: jax.Array,
+    borders: jax.Array,
+    move: jax.Array,
+    *,
+    strides: int,
+) -> jax.Array:
+    """Fused settle + straight walk + portal walks + start standing check over flat-indexed buffers."""
+
+    def one(  # noqa: PLR0917
+        origin: jax.Array,
+        offset: jax.Array,
+        nx: jax.Array,
+        ny: jax.Array,
+        near_c: jax.Array,
+        far_c: jax.Array,
+        border_pts: jax.Array,
+    ) -> jax.Array:
+        grid = (flat_floors, flat_free, origin, offset, nx, ny)
+        straight = hullfield.link_passable(grid, near_c, far_c, hullfield.STANCE_HEIGHTS[0], strides, moves=move)
+        stood, _ = hullfield._fits(grid, near_c[2], near_c[:2], hullfield.STANCE_HEIGHTS[0], hullfield.STEP_HEIGHT)
+
+        def settle_one(foot: jax.Array) -> jax.Array:
+            z = hullfield._fits(grid, foot[2], foot[:2], hullfield.STANCE_HEIGHTS[0], hullfield.STEP_HEIGHT)[1]
+            return foot.at[2].set(jnp.where(jnp.isfinite(z), z, foot[2]))
+
+        middle = jax.vmap(settle_one)(border_pts)
+        first_ok = jax.vmap(
+            lambda b: hullfield.link_passable(grid, near_c, b, hullfield.STANCE_HEIGHTS[0], strides, moves=move)
+        )(border_pts)
+        second_ok = jax.vmap(
+            lambda m: hullfield.link_passable(grid, m, far_c, hullfield.STANCE_HEIGHTS[0], strides, moves=move)
+        )(middle)
+        through = (first_ok | ~stood) & second_ok
+        return straight | jnp.any(through)
+
+    result: jax.Array = jax.vmap(one)(origins, offsets, nxs, nys, near_centers, far_centers, borders)
+    return result
+
+
+def _climbed_flat_groups(
+    grids: Sequence[tuple[Any, ...]],
+    near_centers: _Points,
+    far_centers: _Points,
+    borders: _Points,
+    strides: int,
+) -> npt.NDArray[np.bool_]:
+    """Run fused `_climbed_batch_flat` across flat-indexed grids with pipelined launches and a single D2H sync."""
+    on_gpu = jax.default_backend() == "gpu"
+    compiled_strides = hullroutes._step_bucket(strides, on_gpu=on_gpu)
+    move_i32 = np.int32(strides)
+    groups: dict[int, list[int]] = {}
+    for k, g in enumerate(grids):
+        groups.setdefault(id(g[0]), []).append(k)
+    out = np.zeros(len(grids), np.bool_)
+    pending: list[tuple[jax.Array, list[int]]] = []
+    with JAX_DEVICE_LOCK:
+        for members in groups.values():
+            flat_floors, flat_free = grids[members[0]][0], grids[members[0]][1]
+            n = len(members)
+            pad_n = _flat_batch_cap(n) - n
+            origins = np.pad(np.stack([np.asarray(grids[k][2], np.float32) for k in members]), ((0, pad_n), (0, 0)))
+            offsets = np.pad(np.array([int(grids[k][3]) for k in members], np.int32), (0, pad_n))
+            nxs = np.pad(np.array([int(grids[k][4]) for k in members], np.int32), (0, pad_n), constant_values=1)
+            nys = np.pad(np.array([int(grids[k][5]) for k in members], np.int32), (0, pad_n), constant_values=1)
+            near_p = np.pad(near_centers[members], ((0, pad_n), (0, 0)))
+            far_p = np.pad(far_centers[members], ((0, pad_n), (0, 0)))
+            borders_p = np.pad(borders[members], ((0, pad_n), (0, 0), (0, 0)))
+            put = jax.device_put((origins, offsets, nxs, nys, near_p, far_p, borders_p))
+            pending.append(
+                (_climbed_batch_flat(flat_floors, flat_free, *put, move_i32, strides=compiled_strides), members)
+            )
+        if pending:
+            host_results = jax.device_get([item[0] for item in pending])
+            for (_, members), passed in zip(pending, host_results, strict=True):
+                out[members] = np.asarray(passed)[: len(members)]
+    return out
+
+
+def _link_portals(
+    areas: Mapping[int, SimArea],
+    links: Sequence[tuple[int, int]],
+) -> list[tuple[tuple[int, int], npt.NDArray[np.float32]]]:
+    """Packed `(P, 2, 3)` float32 portal endpoints for each link that shares a border, caching per-area plane fits."""
+    use_cached = vars(hullroutes).get("_portals") is hullroutes._DEFAULT_PORTALS
+    area_cache: dict[
+        int, tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], tuple[float, float, float, float, float], float]
+    ] = {}
+    out: list[tuple[tuple[int, int], npt.NDArray[np.float32]]] = []
+    for a, b in links:
+        if use_cached:
+            packed = hullroutes._portals_from_cached(areas[a], areas[b], area_cache)
+            if packed is not None:
+                out.append(((a, b), packed))
+        elif raw := hullroutes._portals(areas[a], areas[b]):
+            out.append(((a, b), np.asarray(raw, np.float32)))
+    return out
+
+
 def _climbed(
     triangles: hullfield.MeshTriangles, areas: Mapping[int, SimArea], links: Sequence[tuple[int, int]]
 ) -> npt.NDArray[np.bool_]:
@@ -142,11 +250,13 @@ def _climbed(
     places. All of `links` share a border."""
     good = np.zeros(len(links), np.bool_)
     centers = np.array([[areas[a].center, areas[b].center] for a, b in links], np.float32)
-    borders = np.array([[p[0] for p in hullroutes._portals(areas[a], areas[b])] for a, b in links], np.float32)
+    borders = np.stack([p[:, 0] for _, p in _link_portals(areas, links)]).astype(np.float32)
     strides = 1 << (max(hullroutes._strides(c[:1], c[1:]) for c in centers) - 1).bit_length()
     batch = _TOGETHER_GPU if jax.default_backend() == "gpu" else _TOGETHER
     for shift in _SHIFTS:
         left = np.flatnonzero(~good)
+        if not len(left):
+            break
         for first in range(0, len(left), batch):
             some = left[first : first + batch]
             places = np.concatenate([centers[some], borders[some]], axis=1).astype(np.float64)
@@ -156,6 +266,9 @@ def _climbed(
             spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
             requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
             grids = hullroutes._grids_for_requests(triangles, requests)
+            if grids and all(hullroutes._is_flat_grid(g) for g in grids):
+                good[some] = _climbed_flat_groups(grids, centers[some, 0], centers[some, 1], borders[some], strides)
+                continue
             count = borders.shape[1]
             near, far = (np.repeat(centers[some, k : k + 1], count, axis=1) for k in (0, 1))
             middle = _settled(grids, borders[some])
@@ -188,9 +301,9 @@ def rising_links(sim: SimMap) -> list[tuple[int, int]]:
     areas = {a.id: a for a in sim.areas}
     links = {(e.source, e.target) for e in sim.edges if e.kind != "ladder" and not e.way_out} - sim.blocked_links
     return [
-        (a, b)
-        for a, b in sorted(links)
-        if any(there[2] - here[2] > RISE for here, there in hullroutes._portals(areas[a], areas[b]))
+        link
+        for link, portals in _link_portals(areas, sorted(links))
+        if bool((portals[:, 1, 2] - portals[:, 0, 2] > RISE).any())
     ]
 
 

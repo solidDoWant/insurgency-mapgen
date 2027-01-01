@@ -1839,3 +1839,183 @@ def test_load_collision_mesh_cache_isolates_copies_and_bounds_size(
     collision.load_collision_mesh(bsp_b, player_clip=True)
     assert builds == 3
     assert len(collision._COLLISION_MESH_CACHE) == collision._COLLISION_MESH_CACHE_MAX
+
+
+def test_walk_portals_flat_fused_matches_3d_reference_with_single_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fused flat `_walk_portals` matches 3D reference bit-for-bit across open, pillar, wall, and blocked-centre
+    links while performing a single `jax.device_get` sync."""
+    a0 = SimArea(
+        0, (0.0, 0.0, 0.0), 0, ((-60.0, -80.0, 0.0), (100.0, -80.0, 0.0), (100.0, 80.0, 0.0), (-60.0, 80.0, 0.0)), None
+    )
+    a1 = SimArea(
+        1,
+        (200.0, 0.0, 0.0),
+        0,
+        ((100.0, -80.0, 0.0), (260.0, -80.0, 0.0), (260.0, 80.0, 0.0), (100.0, 80.0, 0.0)),
+        None,
+    )
+    # 1) Pillar on centre-to-centre line: straight fails, portal fractions 0.2/0.8 pass.
+    m_pillar = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 200.0, 0.0), (92.0, -14.0, 0.0, 108.0, 14.0, 120.0)])
+    # 2) Full wall along shared border: all portal fractions fail.
+    m_wall = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 200.0, 0.0), (92.0, -120.0, 0.0, 108.0, 120.0, 120.0)])
+    # 3) Post covering near centre (0, 0) while shared border is open: `~stood` lets link walk from border.
+    m_post = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 200.0, 0.0), (-12.0, -12.0, 0.0, 12.0, 12.0, 120.0)])
+
+    box = np.array([-160.0, -160.0, 320.0, 160.0], dtype=np.float64)
+    fields = [
+        hullfield.fields_from_hits([hullfield.field_hits(hullfield.mesh_triangles(m), box, (-32.0, 160.0))])[0]
+        for m in (m_pillar, m_wall, m_post)
+    ]
+    grids_3d = [(f.floors, f.free, f.origin) for f in fields]
+    flat_fl = jnp.asarray(np.concatenate([f.floors.reshape(-1, hullfield.LAYERS) for f in fields]))
+    flat_fr = jnp.asarray(np.concatenate([f.free.reshape(-1, hullfield.LAYERS) for f in fields]))
+    grids_flat: list[tuple[Any, ...]] = []
+    off = 0
+    for f in fields:
+        nx, ny = f.floors.shape[:2]
+        grids_flat.append((flat_fl, flat_fr, f.origin, off, nx, ny))
+        off += nx * ny
+
+    starts = np.array([a0.center, a1.center, a0.center, a0.center], np.float32)
+    ends = np.array([a1.center, a0.center, a1.center, a1.center], np.float32)
+    sources = [a0, a1, a0, a0]
+    targets = [a1, a0, a1, a1]
+    strides = (64, 128, 64)
+    members_list = [[0, 1], [2], [3]]
+
+    tiles_3d = [hullroutes._Tile(m, s, 64.0, g) for m, s, g in zip(members_list, strides, grids_3d, strict=True)]
+    passes_3d = np.zeros(4, np.bool_)
+    hullroutes._walk_portals(
+        tiles_3d,
+        [list(m) for m in members_list],
+        starts=starts,
+        ends=ends,
+        sources=sources,
+        targets=targets,
+        passes=passes_3d,
+    )
+
+    device_get_calls = 0
+    orig_device_get = jax.device_get
+
+    def _spy_device_get(x: Any) -> Any:
+        nonlocal device_get_calls
+        device_get_calls += 1
+        return orig_device_get(x)
+
+    tiles_flat = [hullroutes._Tile(m, s, 64.0, g) for m, s, g in zip(members_list, strides, grids_flat, strict=True)]
+    passes_flat = np.zeros(4, np.bool_)
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(jax, "device_get", _spy_device_get)
+    hullroutes._walk_portals(
+        tiles_flat,
+        [list(m) for m in members_list],
+        starts=starts,
+        ends=ends,
+        sources=sources,
+        targets=targets,
+        passes=passes_flat,
+    )
+
+    assert device_get_calls == 1
+    np.testing.assert_array_equal(passes_flat, passes_3d)
+    assert passes_flat.tolist() == [True, True, False, True]
+
+
+def test_arrive_jobs_flat_fused_matches_3d_reference_with_single_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fused flat `_arrive_jobs` matches 3D reference bit-for-bit across open, blocked-near-centre,
+    blocked-far-centre, completely-blocked, and walled links with a single `jax.device_get` sync."""
+    mesh = _box_mesh(
+        [
+            (-256.0, -256.0, -16.0, 512.0, 320.0, 0.0),
+            (-10.0, -10.0, 0.0, 10.0, 10.0, 128.0),  # blocks centre of a_near_blocked (0, 0)
+            (118.0, -10.0, 0.0, 138.0, 10.0, 128.0),  # blocks centre of a_far_blocked (128, 0)
+            (200.0, -70.0, 0.0, 340.0, 70.0, 128.0),  # completely fills a_filled (256, 0)
+            (54.0, 120.0, 0.0, 74.0, 260.0, 128.0),  # wall between a_wall_l (0, 192) and a_wall_r (128, 192)
+        ]
+    )
+    box = np.array([-160.0, -160.0, 420.0, 280.0], dtype=np.float64)
+    field = hullfield.fields_from_hits([hullfield.field_hits(hullfield.mesh_triangles(mesh), box, (-32.0, 160.0))])[0]
+    grid_3d = (field.floors, field.free, field.origin)
+    nx, ny = field.floors.shape[:2]
+    grid_flat = (
+        jnp.asarray(field.floors.reshape(-1, hullfield.LAYERS)),
+        jnp.asarray(field.free.reshape(-1, hullfield.LAYERS)),
+        field.origin,
+        0,
+        nx,
+        ny,
+    )
+
+    def _rect(aid: int, cx: float, cy: float) -> SimArea:
+        return SimArea(
+            id=aid,
+            center=(cx, cy, 0.0),
+            corners=(
+                (cx - 56.0, cy - 56.0, 0.0),
+                (cx + 56.0, cy - 56.0, 0.0),
+                (cx + 56.0, cy + 56.0, 0.0),
+                (cx - 56.0, cy + 56.0, 0.0),
+            ),
+            attributes=0,
+            place="",
+            hiding_spots=(),
+        )
+
+    a_near_blocked = _rect(1, 0.125, -0.125)
+    a_far_blocked = _rect(2, 128.125, 0.125)
+    a_open = _rect(3, 64.0, 96.0)
+    a_filled = _rect(4, 256.0, 0.0)
+    a_wall_l = _rect(5, 0.0, 192.0)
+    a_wall_r = _rect(6, 128.0, 192.0)
+
+    links = [
+        (a_open, a_far_blocked),
+        (a_near_blocked, a_open),
+        (a_near_blocked, a_far_blocked),
+        (a_filled, a_open),
+        (a_wall_l, a_wall_r),
+    ]
+    ref = hullroutes._arrive_jobs([grid_3d] * len(links), links)
+
+    device_get_calls = 0
+    orig_device_get = jax.device_get
+
+    def _spy_device_get(x: Any) -> Any:
+        nonlocal device_get_calls
+        device_get_calls += 1
+        return orig_device_get(x)
+
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(jax, "device_get", _spy_device_get)
+    got = hullroutes._arrive_jobs([grid_flat] * len(links), links)
+
+    assert device_get_calls == 1
+    np.testing.assert_array_equal(got, ref)
+    assert not got[3]
+    assert not got[4]
+
+
+def test_mover_passes_jobs_require_standing_flat_matches_3d(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`mover_passes_jobs(..., require_standing=True)` fuses start standing into `_mover_walk_stacked_flat`."""
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 200.0, 0.0), (-12.0, -12.0, 0.0, 12.0, 12.0, 120.0)])
+    box = np.array([-160.0, -160.0, 320.0, 160.0], dtype=np.float64)
+    field = hullfield.fields_from_hits([hullfield.field_hits(hullfield.mesh_triangles(mesh), box, (-32.0, 160.0))])[0]
+    nx, ny = field.floors.shape[:2]
+    grid_3d = (field.floors, field.free, field.origin)
+    grid_flat = (
+        jnp.asarray(field.floors.reshape(-1, hullfield.LAYERS)),
+        jnp.asarray(field.free.reshape(-1, hullfield.LAYERS)),
+        field.origin,
+        0,
+        nx,
+        ny,
+    )
+    starts = np.array([[0.0, 0.0, 0.0], [64.0, 0.0, 0.0]], np.float32)
+    ends = np.array([[128.0, 0.0, 0.0], [160.0, 0.0, 0.0]], np.float32)
+    ref = hullroutes.mover_passes_jobs([(grid_3d, starts, ends, 16.0)], step=20.0, require_standing=True)[0]
+
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    got = hullroutes.mover_passes_jobs([(grid_flat, starts, ends, 16.0)], step=20.0, require_standing=True)[0]
+    np.testing.assert_array_equal(got, ref)
+    assert got.tolist() == [False, True]

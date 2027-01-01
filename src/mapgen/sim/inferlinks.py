@@ -190,9 +190,9 @@ def _walked_out(
             step=RUN_SPEED * hullroutes.MOVER_DT,
             least=hullroutes._LINK_ROWS,
             most_fall=hullfield.SAFE_DROP,
+            require_standing=True,
         )[0]
-        stood = hullroutes._standing_jobs([(grid, ways[rows, 0])])[0]
-        return rows[moved & stood].tolist()
+        return rows[moved].tolist()
 
     left = walked(hullroutes._whole_map_field(triangles, sim), range(len(pairs)))
     for shift in ((0.0, 0.0), *hullroutes._GRID_SHIFTS):
@@ -206,9 +206,9 @@ def _walked_out(
                 step=RUN_SPEED * hullroutes.MOVER_DT,
                 least=hullroutes._LINK_ROWS,
                 most_fall=hullfield.SAFE_DROP,
+                require_standing=True,
             )
-            stood = hullroutes._standing_jobs([(g, ways[k : k + 1, 0]) for g, k in zip(grids, left, strict=True)])
-            left = [k for k, m, s in zip(left, moved, stood, strict=True) if bool(m[0] and s[0])]
+            left = [k for k, m in zip(left, moved, strict=True) if bool(m[0])]
     if not left:
         return []
     survivors = [pairs[k] for k in left]

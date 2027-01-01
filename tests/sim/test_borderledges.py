@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
@@ -139,3 +140,59 @@ def test_settled_flat_variable_batch_sizes_match_3d_reference() -> None:
     got_large = borderledges._settled([flat_grid] * 70, np.repeat(base_feet, 70, axis=0))
     np.testing.assert_array_equal(got_large[:3], ref)
     np.testing.assert_array_equal(got_large[-1], ref[0])
+
+
+def test_climbed_flat_fused_matches_3d_reference_with_single_sync_per_shift(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fused flat `borderledges._climbed` matches 3D reference bit-for-bit across ledges, steps, stairs, and
+    posts while issuing only one `jax.device_get` per shift batch."""
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim import hullroutes  # noqa: PLC0415
+
+    post: Box = (190.0, -14.0, 0.0, 200.0, 14.0, 160.0)
+    cases = [
+        _border(36.0),
+        _border(16.0),
+        _border(36.0, *STAIR),
+        _border(16.0, post),
+        _border(36.0, post),
+    ]
+    orig_device_get = jax.device_get
+
+    def _as_flat_grids(
+        tris: hullfield.MeshTriangles, requests: Any, cell: float = hullfield.CELL
+    ) -> list[tuple[Any, ...]]:
+        with monkeypatch.context() as cpu_ctx:
+            cpu_ctx.setattr(jax, "default_backend", lambda: "cpu")
+            fields = hullfield.fields_from_hits([hullfield.field_hits(tris, box, span, cell) for box, span in requests])
+        flat_fl = jnp.asarray(np.concatenate([f.floors.reshape(-1, hullfield.LAYERS) for f in fields]))
+        flat_fr = jnp.asarray(np.concatenate([f.free.reshape(-1, hullfield.LAYERS) for f in fields]))
+        out: list[tuple[Any, ...]] = []
+        off = 0
+        for f in fields:
+            nx, ny = f.floors.shape[:2]
+            out.append((flat_fl, flat_fr, f.origin, off, nx, ny))
+            off += nx * ny
+        return out
+
+    for sim, mesh in cases:
+        areas = {a.id: a for a in sim.areas}
+        triangles = hullfield.mesh_triangles(mesh)
+        ref = borderledges._climbed(triangles, areas, [UP, DOWN])
+
+        device_get_calls = 0
+
+        def _spy_device_get(x: object) -> object:
+            nonlocal device_get_calls
+            device_get_calls += 1
+            return orig_device_get(x)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hullroutes, "_grids_for_requests", _as_flat_grids)
+            patch.setattr(jax, "default_backend", lambda: "gpu")
+            patch.setattr(jax, "device_get", _spy_device_get)
+            got = borderledges._climbed(triangles, areas, [UP, DOWN])
+
+        np.testing.assert_array_equal(got, ref)
+        # At most 1 sync per shift (`len(_SHIFTS) == 4`), never 3 per shift.
+        assert 1 <= device_get_calls <= len(borderledges._SHIFTS)
