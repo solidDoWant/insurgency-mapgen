@@ -54,6 +54,10 @@ from mapgen.sim.core.state import (
 from mapgen.sim.guns import BOT_DRAW_RATE
 from mapgen.sim.hullfield import CELL, STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import MAX_LEVEL, NEAR_MISS_RADIUS
+from mapgen.sim.stamina import DAMAGE_TAKE_FRAC
+
+# Maximum screen roll angle (degrees) at full lean (|lean| == 1.0), turning recoil kick sideways.
+LEAN_ROLL_MAX_DEG: Final = 10.0
 
 # Aim hitgroup indices matching CombatAction.aim_group.
 GROUP_CHEST: Final = 0
@@ -2020,10 +2024,19 @@ def _compute_shot_kick_pack(
         kick_share = jnp.where(is_view_kick, jnp.float32(1.0) - punch_share, punch_share)
 
     yaw_draw = jax.random.uniform(k_yaw, agents.alive.shape, dtype=jnp.float32, minval=-1.0, maxval=1.0)
+    raw_pitch_kick = jnp.where(fired, wt.recoil_pitch_per_shot[wid] * recoil_scale * kick_share, jnp.float32(0.0))
+    raw_yaw_kick = jnp.where(
+        fired, yaw_draw * wt.recoil_yaw_per_shot[wid] * recoil_scale * kick_share, jnp.float32(0.0)
+    )
+    roll_rad = jnp.radians(agents.motor.lean.astype(jnp.float32) * jnp.float32(LEAN_ROLL_MAX_DEG))
+    cos_r = jnp.cos(roll_rad)
+    sin_r = jnp.sin(roll_rad)
+    rot_pitch_kick = raw_pitch_kick * cos_r + raw_yaw_kick * sin_r
+    rot_yaw_kick = raw_yaw_kick * cos_r - raw_pitch_kick * sin_r
     return jnp.stack(
         [
-            jnp.where(fired, wt.recoil_pitch_per_shot[wid] * recoil_scale * kick_share, jnp.float32(0.0)),
-            jnp.where(fired, yaw_draw * wt.recoil_yaw_per_shot[wid] * recoil_scale * kick_share, jnp.float32(0.0)),
+            rot_pitch_kick,
+            rot_yaw_kick,
             jnp.where(fired, wt.spread_per_shot[wid] * recoil_scale, jnp.float32(0.0)),
         ],
         axis=-1,
@@ -2720,11 +2733,22 @@ def step_ballistics(  # noqa: PLR0917
         recoil_yaw=jnp.where(is_view_kick, jnp.float32(0.0), weapon_mid.recoil_yaw + kick_pack[..., 1]),
         spread=weapon_mid.spread + kick_pack[..., 2],
     )
+    stamina_loss = jnp.where(
+        agents.active_mask & agents.alive,
+        jnp.maximum(dmg_taken, jnp.float32(0.0)) * jnp.float32(DAMAGE_TAKE_FRAC),
+        jnp.float32(0.0),
+    )
+    new_stamina = jnp.where(
+        jnp.bool_(config.enable_stamina),
+        jnp.maximum(agents.stamina - stamina_loss, jnp.float32(0.0)),
+        agents.stamina,
+    ).astype(jnp.float32)
     new_agents = agents._replace(
         yaw=new_yaw,
         pitch=new_pitch,
         health=new_health,
         alive=new_alive,
+        stamina=new_stamina,
         weapon=new_weapon,
     )
     return CombatStepOut(

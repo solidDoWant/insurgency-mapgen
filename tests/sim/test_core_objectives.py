@@ -495,3 +495,88 @@ def test_step_objectives_cond_fast_path_and_perception_reset() -> None:
     assert float(out_cap.perception.suppression[0, 1]) == 0.0
     assert int(out_cap.perception.blind_ticks[0, 0]) == 12
     assert int(out_cap.perception.blind_ticks[1, 1]) == 12
+
+
+def test_counterattack_defender_spawn_stage_regresses_on_final_stage() -> None:
+    """Ordinary counterattacks use stage+1 defender spawns; final objective regresses to max(stage-2, 0)."""
+    from mapgen.sim.core.objectives import counterattack_defender_spawn_stage  # noqa: PLC0415
+
+    stages_5 = jnp.asarray([0, 1, 2, 3, 4], dtype=jnp.int32)
+    got_5 = np.asarray(counterattack_defender_spawn_stage(stages_5, 5))
+    np.testing.assert_array_equal(got_5, np.asarray([1, 2, 3, 4, 2], dtype=np.int32))
+
+    stages_2 = jnp.asarray([0, 1], dtype=jnp.int32)
+    got_2 = np.asarray(counterattack_defender_spawn_stage(stages_2, 2))
+    np.testing.assert_array_equal(got_2, np.asarray([1, 0], dtype=np.int32))
+
+    stages_1 = jnp.asarray([0], dtype=jnp.int32)
+    got_1 = np.asarray(counterattack_defender_spawn_stage(stages_1, 1))
+    np.testing.assert_array_equal(got_1, np.asarray([0], dtype=np.int32))
+
+
+def test_randomize_episode_stage_regresses_defender_spawns_on_final_counterattack() -> None:
+    """Resetting directly into a final-objective counterattack places defenders at stage-2 spawns."""
+    from mapgen.sim.core.step_reset import randomize_episode_stage  # noqa: PLC0415
+
+    batch = 32
+    config = SimConfig(dt=0.1, caps=BucketCaps(agents=4))
+    obj_zones = jnp.asarray(
+        [
+            [0.0, 0.0, 0.0, 100.0, 0.0],
+            [500.0, 0.0, 0.0, 100.0, 0.0],
+            [1000.0, 0.0, 0.0, 100.0, 0.0],
+            [1500.0, 0.0, 0.0, 100.0, 0.0],
+        ],
+        dtype=jnp.float32,
+    )
+    spawn_zones = jnp.asarray(
+        [
+            [[0.0, 100.0, 0.0], [0.0, -100.0, 0.0]],
+            [[500.0, 100.0, 0.0], [500.0, -100.0, 0.0]],
+            [[1000.0, 100.0, 0.0], [1000.0, -100.0, 0.0]],
+            [[1500.0, 100.0, 0.0], [1500.0, -100.0, 0.0]],
+        ],
+        dtype=jnp.float32,
+    )
+    tables = _make_tables(config.caps, objective_zones=obj_zones, spawn_zones=spawn_zones)
+    state = init_empty_state(jax.random.PRNGKey(0), batch, config.caps)
+    teams = jnp.broadcast_to(
+        jnp.asarray([TEAM_SECURITY, TEAM_SECURITY, TEAM_INSURGENT, TEAM_INSURGENT], dtype=jnp.int8),
+        (batch, 4),
+    )
+    state = state._replace(
+        agents=state.agents._replace(
+            team=teams,
+            alive=jnp.ones((batch, 4), dtype=jnp.bool_),
+            active_mask=jnp.ones((batch, 4), dtype=jnp.bool_),
+        )
+    )
+    rules = ObjectiveRules(num_stages=4, counterattack_disable=False)
+    out = randomize_episode_stage(
+        jax.random.PRNGKey(42),
+        state,
+        tables,
+        rules,
+        config=config,
+        counterattack_prob=1.0,
+    )
+    stages = np.asarray(out.objectives.stage)
+    ca_mask = np.asarray(out.objectives.counterattack)
+    assert np.all(ca_mask)
+    final_lanes = np.where(stages == 3)[0]
+    ordinary_lanes = np.where(stages < 3)[0]
+    assert len(final_lanes) > 0
+    assert len(ordinary_lanes) > 0
+
+    # Final stage (3) counterattack: defenders spawn near stage 1 (x ~ 500), attackers near stage 3 (x ~ 1500).
+    for lane in final_lanes:
+        att_x = float(out.agents.pos[lane, 0, 0])
+        def_x = float(out.agents.pos[lane, 2, 0])
+        assert abs(att_x - 1500.0) < 100.0
+        assert abs(def_x - 500.0) < 100.0
+
+    # Ordinary stage counterattack: defenders spawn near stage + 1.
+    for lane in ordinary_lanes:
+        s = int(stages[lane])
+        def_x = float(out.agents.pos[lane, 2, 0])
+        assert abs(def_x - float((s + 1) * 500.0)) < 100.0

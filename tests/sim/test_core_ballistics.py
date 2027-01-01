@@ -1863,3 +1863,65 @@ def test_holstered_uncocked_bolt_gun_forces_cocking_after_next_draw() -> None:
     o_last = step_ballistics(key, ag_last, state.perception, fire_0, tables, config)
     assert int(o_last.agents.weapon.ammo_in_clip[0, 0]) == 0
     assert bool(o_last.agents.weapon.uncocked[0, 0]) is False
+
+
+def test_bullet_hit_reduces_target_stamina_by_quarter_damage() -> None:
+    """Taking bullet damage deducts 0.25 * damage from target stamina (clamped at 0) when enabled."""
+    from mapgen.sim.stamina import DAMAGE_TAKE_FRAC  # noqa: PLC0415
+
+    state, config = _setup_duel(batch_size=1, num_agents=4, target_pos_x=150.0)
+    wt = default_ballistics_tables()._replace(
+        base_damage=jnp.asarray([40.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    tables = _make_tables(weapon_tables=wt, caps=config.caps)
+    agents = state.agents._replace(stamina=jnp.full((1, 4), 100.0, dtype=jnp.float32))
+    action = _zero_action(1, 4)._replace(fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+
+    out = step_ballistics(jax.random.PRNGKey(7), agents, state.perception, action, tables, config)
+    dmg = float(out.damage_taken[0, 1])
+    assert dmg > 0.0
+    assert np.isclose(float(out.agents.stamina[0, 1]), 100.0 - DAMAGE_TAKE_FRAC * dmg, atol=1e-4)
+
+    # Low starting stamina clamps cleanly at 0.0.
+    low_agents = agents._replace(stamina=jnp.full((1, 4), 2.0, dtype=jnp.float32))
+    out_low = step_ballistics(jax.random.PRNGKey(7), low_agents, state.perception, action, tables, config)
+    assert float(out_low.agents.stamina[0, 1]) == 0.0
+
+    # Disabled stamina leaves target stamina unchanged.
+    cfg_no_stam = SimConfig(dt=0.1, caps=config.caps, enable_stamina=False)
+    out_no_stam = step_ballistics(jax.random.PRNGKey(7), agents, state.perception, action, tables, cfg_no_stam)
+    assert float(out_no_stam.agents.stamina[0, 1]) == 100.0
+
+
+def test_lean_rotates_recoil_kick_sideways() -> None:
+    """Leaning rolls the vertical recoil kick sideways by up to 10 degrees at full lean."""
+    state, config = _setup_duel(batch_size=1, num_agents=4, target_pos_x=200.0)
+    wt = default_ballistics_tables()._replace(
+        recoil_pitch_per_shot=jnp.asarray([2.0], dtype=jnp.float32),
+        recoil_yaw_per_shot=jnp.asarray([0.0], dtype=jnp.float32),
+        recoil_aim_punch=jnp.asarray([0.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.0], dtype=jnp.float32),
+    )
+    tables = _make_tables(weapon_tables=wt, caps=config.caps)
+    action = _zero_action(1, 4)._replace(fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+
+    def fire_with_lean(lean_val: float) -> tuple[float, float]:
+        ag = state.agents._replace(
+            motor=state.agents.motor._replace(lean=jnp.full((1, 4), lean_val, dtype=jnp.float32)),
+        )
+        out = step_ballistics(jax.random.PRNGKey(11), ag, state.perception, action, tables, config)
+        return float(out.agents.pitch[0, 0]), float(out.agents.yaw[0, 0])
+
+    pitch_0, yaw_0 = fire_with_lean(0.0)
+    pitch_r, yaw_r = fire_with_lean(1.0)
+    pitch_l, yaw_l = fire_with_lean(-1.0)
+
+    assert yaw_0 == 0.0
+    assert pitch_0 > 0.0
+    assert yaw_r < 0.0
+    assert yaw_l > 0.0
+    assert np.isclose(yaw_l, -yaw_r, atol=1e-5)
+    assert np.isclose(pitch_r, pitch_l, atol=1e-5)
+    assert np.isclose(abs(yaw_r) / pitch_r, math.tan(math.radians(10.0)), rtol=1e-4)

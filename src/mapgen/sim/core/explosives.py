@@ -52,6 +52,7 @@ from mapgen.sim.deafness import BLAST_SECONDS, FLASH_ROWS, MUFFLED, SILENT
 from mapgen.sim.flash import FACING_ANGLES, FLASH_HOLD, FLASH_RADIUS, FLASH_SECONDS, SIDE_SECONDS
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import BLAST_RISE, FLASH_RISE, FLASH_SIDE_SHARES, HOLD_SECONDS, MAX_LEVEL
+from mapgen.sim.stamina import DAMAGE_TAKE_FRAC
 
 # Ordnance kind codes shared by OrdnanceAction.throw_kind and WorldDynamicState.ordnance_kind.
 ORD_NONE: Final = 0
@@ -2556,6 +2557,23 @@ def _update_perception_effects(
     )
 
 
+def _apply_damage_stamina_drop(
+    agents: AgentState,
+    damage: jax.Array,
+    *,
+    enable_stamina: bool,
+) -> jax.Array:
+    """Return stamina after deducting ``DAMAGE_TAKE_FRAC * damage`` for active alive agents."""
+    if not enable_stamina:
+        return agents.stamina
+    loss = jnp.where(
+        agents.active_mask & agents.alive,
+        jnp.maximum(damage, jnp.float32(0.0)) * jnp.float32(DAMAGE_TAKE_FRAC),
+        jnp.float32(0.0),
+    )
+    return jnp.maximum(agents.stamina - loss, jnp.float32(0.0)).astype(jnp.float32)
+
+
 def step_explosives(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -2626,6 +2644,12 @@ def step_explosives(  # noqa: PLR0917
             enforce_all_stocks=enforce_all_stocks,
             interpret=pallas_interpret,
         )
+        new_stamina = _apply_damage_stamina_drop(
+            agents._replace(stamina=new_agents.stamina),
+            total_blast_dmg,
+            enable_stamina=config.enable_stamina,
+        )
+        new_agents = new_agents._replace(stamina=new_stamina)
         return ExplosivesStepOut(
             agents=new_agents,
             perception=new_perception,
@@ -2831,9 +2855,15 @@ def step_explosives(  # noqa: PLR0917
         jnp.where(agent_threw & start_busy_mask, throw_busy_sec, decayed_busy),
         jnp.float32(0.0),
     ).astype(jnp.float32)
+    new_stamina = _apply_damage_stamina_drop(
+        agents,
+        total_blast_dmg,
+        enable_stamina=config.enable_stamina,
+    )
     new_agents = agents._replace(
         health=new_health,
         alive=new_alive,
+        stamina=new_stamina,
         weapon=agents.weapon._replace(underbarrel_ammo=new_ub_ammo),
         frag_stock=new_frag_stock,
         ordnance_stock=new_ord_stock,

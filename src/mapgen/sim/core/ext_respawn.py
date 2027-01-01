@@ -34,6 +34,7 @@ from mapgen.sim.core.extensions import (
     SpawnEvent,
     TickEvent,
 )
+from mapgen.sim.core.objectives import counterattack_defender_spawn_stage
 from mapgen.sim.core.scripted_policy import ScriptedPolicyParams
 from mapgen.sim.core.state import (
     TEAM_INSURGENT,
@@ -254,24 +255,29 @@ def _extract_defender_spawns(
     batch_size: int,
     fallback_active: jax.Array,
     fallback_next: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Return ``(active_def_spawn[B,3], next_def_spawn[B,3])``."""
+) -> tuple[jax.Array, jax.Array, jax.Array, int]:
+    """Return ``(active_def_spawn[B,3], next_def_spawn[B,3], ca_def_spawn[B,3], num_stages)``."""
     spawns = tables.spawn_zones
     if spawns is None or spawns.ndim < 3 or int(spawns.shape[-3]) == 0:
-        return fallback_active, fallback_next
+        zones = tables.objective_zones
+        n_stages = int(zones.shape[1] if zones.ndim == 3 else zones.shape[0]) if zones is not None else 1
+        return fallback_active, fallback_next, fallback_next, max(n_stages, 1)
 
     num_stages = int(spawns.shape[-3])
     stage_i32 = stage.astype(jnp.int32)
     cur_idx = jnp.clip(stage_i32, 0, num_stages - 1)
     nxt_idx = jnp.clip(stage_i32 + 1, 0, num_stages - 1)
+    ca_idx = counterattack_defender_spawn_stage(stage_i32, num_stages)
     if spawns.ndim == 4:
         b_idx = jnp.arange(batch_size, dtype=jnp.int32)
         active = spawns[b_idx, cur_idx, 1, :3].astype(jnp.float32)
         nxt = spawns[b_idx, nxt_idx, 1, :3].astype(jnp.float32)
+        ca_def = spawns[b_idx, ca_idx, 1, :3].astype(jnp.float32)
     else:
         active = spawns[cur_idx, 1, :3].astype(jnp.float32)
         nxt = spawns[nxt_idx, 1, :3].astype(jnp.float32)
-    return active, nxt
+        ca_def = spawns[ca_idx, 1, :3].astype(jnp.float32)
+    return active, nxt, ca_def, num_stages
 
 
 def _respawn_state_init(
@@ -384,13 +390,16 @@ def _select_bot_spawn_pos(
     prev_obj: jax.Array,
     active_def_spawn: jax.Array,
     next_def_spawn: jax.Array,
+    ca_def_spawn: jax.Array | None = None,
     active_def_slots: jax.Array | None = None,
     next_def_slots: jax.Array | None = None,
+    ca_def_slots: jax.Array | None = None,
     ca_active: jax.Array,
+    is_final: jax.Array | None = None,
     num_agents: int,
     settings: SettingsMap,
 ) -> jax.Array:
-    """Select active-objective or next-objective defender spawn positions per agent."""
+    """Select active-objective, next-objective, or regressed final-counterattack defender spawns."""
     spawn_objmax = _get_float(settings, "botspawn_objmax", 400.0)
     spawn_next_prob = _get_float(settings, "botspawn_next", 0.25)
     spawn_counterfix = _get_float(settings, "botspawn_counterfix", 400.0)
@@ -418,7 +427,14 @@ def _select_bot_spawn_pos(
     )
     act_target = active_def_spawn[:, None, :] if active_def_slots is None else active_def_slots
     nxt_target = next_def_spawn[:, None, :] if next_def_slots is None else next_def_slots
-    return jnp.where(use_next[..., None], nxt_target, act_target)
+    base_pos = jnp.where(use_next[..., None], nxt_target, act_target)
+    if is_final is None:
+        return base_pos
+    use_regressed = ca_active & is_final
+    regressed_target = (
+        ca_def_slots if ca_def_slots is not None else (nxt_target if ca_def_spawn is None else ca_def_spawn[:, None, :])
+    )
+    return jnp.where(use_regressed[:, None, None], regressed_target, base_pos)
 
 
 def _step_reinforcement_and_counterattack(
@@ -567,7 +583,7 @@ def _respawn_on_tick(
 
     k_refill, k_ca_roll, k_ca_dur, k_idle_jitter, k_spawn_next, k_kit = jax.random.split(key, 6)
     active_obj, next_obj, prev_obj, is_final = _extract_obj_positions(ctx.tables, state.objectives.stage, batch_size)
-    active_def_spawn, next_def_spawn = _extract_defender_spawns(
+    active_def_spawn, next_def_spawn, ca_def_spawn, num_stages = _extract_defender_spawns(
         ctx.tables, state.objectives.stage, batch_size, active_obj, next_obj
     )
 
@@ -621,8 +637,10 @@ def _respawn_on_tick(
     chosen = can_spawn[:, None] & (jnp.arange(num_agents, dtype=jnp.int32)[None, :] == chosen_idx[:, None])
 
     stage_i32 = state.objectives.stage.astype(jnp.int32)
+    ca_def_stage = counterattack_defender_spawn_stage(stage_i32, num_stages)
     active_def_slots = select_stage_spawn_slots(ctx.tables, stage_i32, is_attacker)
     next_def_slots = select_stage_spawn_slots(ctx.tables, stage_i32 + jnp.int32(1), is_attacker)
+    ca_def_slots = select_stage_spawn_slots(ctx.tables, ca_def_stage, is_attacker)
     spawn_pos = snap_pos_to_floor_z(
         _select_bot_spawn_pos(
             k_spawn_next,
@@ -632,9 +650,12 @@ def _respawn_on_tick(
             prev_obj=prev_obj,
             active_def_spawn=active_def_spawn,
             next_def_spawn=next_def_spawn,
+            ca_def_spawn=ca_def_spawn,
             active_def_slots=active_def_slots,
             next_def_slots=next_def_slots,
+            ca_def_slots=ca_def_slots,
             ca_active=ca_active,
+            is_final=is_final,
             num_agents=num_agents,
             settings=ctx.settings,
         ),

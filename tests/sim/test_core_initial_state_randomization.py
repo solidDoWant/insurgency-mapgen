@@ -30,7 +30,7 @@ from mapgen.sim.core.movement import (
     STAND_EYE_HEIGHT,
     WEAPON_RAISE_SECONDS,
 )
-from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.objectives import ObjectiveRules, counterattack_defender_spawn_stage
 from mapgen.sim.core.state import (
     STANCE_CROUCH,
     STANCE_PRONE,
@@ -343,13 +343,23 @@ def _assert_stage_batch_invariants(
         assert np.allclose(cap_prog[~ctr], 0.0, atol=1e-5)
         assert np.all(ctr_ticks[~ctr] == spec.rules.round_time_ticks)
 
+    def_stages = np.asarray(
+        jnp.where(
+            jnp.asarray(ctr),
+            counterattack_defender_spawn_stage(jnp.asarray(stage), spec.rules.num_stages),
+            jnp.asarray(stage),
+        ),
+        dtype=np.int32,
+    )
     for b in range(stage.shape[0]):
         s = int(stage[b])
+        ds = int(def_stages[b])
         for a_i in range(pos.shape[1]):
             is_att = int(team[b, a_i]) == TEAM_SECURITY
-            expected_xy = spawn_zones[s, 0 if is_att else 1, :2]
+            spawn_s = s if is_att else ds
+            expected_xy = spawn_zones[spawn_s, 0 if is_att else 1, :2]
             assert float(np.max(np.abs(pos[b, a_i, :2] - expected_xy))) <= 100.0
-            assert int(area_idx[b, a_i]) == (2 * s if is_att else 2 * s + 1)
+            assert int(area_idx[b, a_i]) == (2 * spawn_s if is_att else 2 * spawn_s + 1)
     return stage, ctr, is_cache
 
 
@@ -461,6 +471,15 @@ def test_randomize_episode_stage_with_spawn_points_and_hull_floor_snapping() -> 
     for tbl in (tables_with_sp, tables_sp_only):
         out = jitted_rand(jax.random.PRNGKey(17), base_state, tbl)
         stage = np.asarray(out.objectives.stage, dtype=np.int32)
+        ctr = np.asarray(out.objectives.counterattack, dtype=np.bool_)
+        def_stages = np.asarray(
+            jnp.where(
+                jnp.asarray(ctr),
+                counterattack_defender_spawn_stage(jnp.asarray(stage), num_stages),
+                jnp.asarray(stage),
+            ),
+            dtype=np.int32,
+        )
         pos = np.asarray(out.agents.pos, dtype=np.float32)
         team = np.asarray(out.agents.team, dtype=np.int8)
         alive = np.asarray(out.agents.alive, dtype=np.bool_)
@@ -472,6 +491,7 @@ def test_randomize_episode_stage_with_spawn_points_and_hull_floor_snapping() -> 
         assert np.allclose(cache_hp, expected_cache, atol=1e-5)
         for b in range(stage.shape[0]):
             s = int(stage[b])
+            ds = int(def_stages[b])
             att_slot = 0
             def_slot = 0
             for a_i in range(num_agents):
@@ -481,9 +501,10 @@ def test_randomize_episode_stage_with_spawn_points_and_hull_floor_snapping() -> 
                     att_slot += 1
                 else:
                     def_slot += 1
-                expected_xy = spawn_points_np[s, 0 if is_att else 1, slot_idx, :2]
+                spawn_s = s if is_att else ds
+                expected_xy = spawn_points_np[spawn_s, 0 if is_att else 1, slot_idx, :2]
                 assert np.allclose(pos[b, a_i, :2], expected_xy, atol=1e-4)
-                assert np.isclose(pos[b, a_i, 2], floor_z_by_stage[s], atol=1e-4)
+                assert np.isclose(pos[b, a_i, 2], floor_z_by_stage[spawn_s], atol=1e-4)
 
 
 def test_pfsp_level1_randomize_stage_enabled_and_disabled() -> None:

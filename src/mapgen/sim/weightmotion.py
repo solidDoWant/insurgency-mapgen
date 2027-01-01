@@ -47,6 +47,8 @@ SLIDE_SECONDS: Final = ((60.0, 0.6), (640.0, 0.5))
 # engine's default is 100, but the game sets 75 from the player settings with each theater it loads
 # (`CTheaterPlayerSettings::UpdateMovementConVars`).
 STOP_SPEED: Final = 75.0
+# `sv_stopspeed_prone`, for a player who crouches or lies prone.
+STOP_SPEED_LOW: Final = 45.0
 # The wish speed that the engine's `Accelerate` uses at least.
 ACCELERATE_FLOOR: Final = 250.0
 # In the air: the speed along the ordered direction up to which a bot gains speed (the constant of
