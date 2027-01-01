@@ -5,7 +5,6 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
-import dataclasses
 import functools
 import hashlib
 import json
@@ -18,7 +17,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.atomic import write_text_atomic
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
@@ -2100,9 +2098,6 @@ def evaluate_level2_commander_on_map(
         del staged_tables
 
 
-L2_NO_ORDER_BASELINE_CACHE_FILENAME: Final = "l2_no_order_baseline_cache.json"
-
-
 def _hash_policy_for_cache(policy: LoadedCorePolicy | None) -> str | None:
     """Compute a deterministic SHA-256 digest of a resolved :class:`LoadedCorePolicy`."""
     if policy is None:
@@ -2148,26 +2143,17 @@ def _hash_map_spec_for_cache(spec: MapSpec) -> dict[str, Any]:
 
 
 class L2NoOrderBaselineCache:
-    """In-memory and optional JSON disk-backed cache for ``disable_l2_orders=True`` L2 exam baselines.
+    """In-memory cache for ``disable_l2_orders=True`` L2 exam baselines within a process.
 
     When ``disable_l2_orders=True``, ``l2_policy`` is ignored and the rollout depends only on
     frozen ``l1_policy``, frozen ``l0_policy``, ``map_specs`` (geometry, config, rules),
     ``cfg`` (episodes, max_ticks, seed, deterministic), ``controlled_agent``, and defender bounds.
-    Caching the aggregated :class:`CoreExamMetrics` avoids re-compiling and re-running the
-    no-order baseline across training passes and warm-cache runs.
+    Caching the aggregated :class:`CoreExamMetrics` in memory avoids re-running the no-order
+    baseline across training passes while never risking stale disk entries across simulator changes.
     """
 
-    def __init__(self, cache_path: Path | None = None) -> None:
-        self._cache_path = cache_path
+    def __init__(self) -> None:
         self._memory: dict[str, CoreExamMetrics] = {}
-        self._disk_raw: dict[str, dict[str, Any]] = {}
-        if cache_path is not None and cache_path.is_file():
-            try:
-                loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    self._disk_raw = {str(k): v for k, v in loaded.items() if isinstance(v, dict)}
-            except (OSError, json.JSONDecodeError):
-                self._disk_raw = {}
 
     @staticmethod
     def make_key(
@@ -2199,30 +2185,12 @@ class L2NoOrderBaselineCache:
         return hashlib.sha256(encoded).hexdigest()
 
     def get(self, key: str) -> CoreExamMetrics | None:
-        """Look up a cached no-order :class:`CoreExamMetrics` in memory or on disk."""
-        if key in self._memory:
-            return self._memory[key]
-        raw = self._disk_raw.get(key)
-        if raw is None:
-            return None
-        valid = {field.name for field in dataclasses.fields(CoreExamMetrics)}
-        try:
-            metrics = CoreExamMetrics(**{k: v for k, v in raw.items() if k in valid})
-        except (TypeError, ValueError):
-            return None
-        self._memory[key] = metrics
-        return metrics
+        """Look up a cached no-order :class:`CoreExamMetrics` in memory."""
+        return self._memory.get(key)
 
     def put(self, key: str, metrics: CoreExamMetrics) -> None:
-        """Store a computed no-order :class:`CoreExamMetrics` in memory and optionally on disk."""
+        """Store a computed no-order :class:`CoreExamMetrics` in memory."""
         self._memory[key] = metrics
-        if self._cache_path is not None:
-            self._disk_raw[key] = asdict(metrics)
-            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
-            write_text_atomic(
-                self._cache_path,
-                json.dumps(self._disk_raw, indent=2, sort_keys=True) + "\n",
-            )
 
     def get_or_compute(
         self,
@@ -2275,7 +2243,7 @@ def evaluate_level2_commander_exam(
     ``no_order_win_rate``, ``no_order_objectives_per_round``, ``order_win_rate_delta``, and
     ``order_obj_delta``. When ``no_order_baseline_cache`` is supplied, the no-order baseline
     is computed once per unique ``(l1_policy, l0_policy, map_specs, cfg, defender bounds)``
-    and reused across subsequent passes and warm-cache runs.
+    and reused in memory across subsequent passes.
     """
     if len(map_specs) == 0:
         raise ValueError("map_specs must be non-empty")

@@ -23,7 +23,6 @@ from mapgen.sim.core.adapters import (
 )
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.exams_eval import (
-    L2_NO_ORDER_BASELINE_CACHE_FILENAME,
     L2NoOrderBaselineCache,
     evaluate_level2_commander_exam,
 )
@@ -347,11 +346,11 @@ def _perturb_first_leaf(policy: LoadedCorePolicy, delta: float) -> LoadedCorePol
     return policy._replace(params=jax.tree_util.tree_unflatten(treedef, new_leaves))
 
 
-def test_l2_exam_no_order_baseline_cache_hit_disk_reload_and_invalidation(
+def test_l2_exam_no_order_baseline_cache_hit_and_invalidation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """evaluate_level2_commander_exam caches disable_l2_orders=True rollouts and invalidates on L1/L0 change."""
+    """evaluate_level2_commander_exam caches no-order rollouts in memory and invalidates on L1/L0 change."""
     spec = default_training_map_spec(num_agents=4, num_rays=8)
     l0_res = train_level0_core(
         spec,
@@ -429,8 +428,7 @@ def test_l2_exam_no_order_baseline_cache_hit_disk_reload_and_invalidation(
     monkeypatch.setattr(exams_eval_mod, "evaluate_level2_commander_on_map", _counting_eval_on_map)
 
     exam_cfg = CoreExamConfig(episodes_per_map=2, max_ticks=8, seed=42)
-    cache_path = tmp_path / L2_NO_ORDER_BASELINE_CACHE_FILENAME
-    cache = L2NoOrderBaselineCache(cache_path)
+    cache = L2NoOrderBaselineCache()
 
     # 1. Cold cache: computes both ordered and no-order rollouts once.
     m1 = evaluate_level2_commander_exam(
@@ -443,7 +441,6 @@ def test_l2_exam_no_order_baseline_cache_hit_disk_reload_and_invalidation(
     )
     assert order_calls == 1
     assert no_order_calls == 1
-    assert cache_path.is_file()
 
     # 2. Warm in-memory cache with a different L2 policy: skips no-order rollout, exact same baseline metrics.
     m2 = evaluate_level2_commander_exam(
@@ -459,21 +456,7 @@ def test_l2_exam_no_order_baseline_cache_hit_disk_reload_and_invalidation(
     assert m2.no_order_win_rate == m1.no_order_win_rate
     assert m2.no_order_objectives_per_round == m1.no_order_objectives_per_round
 
-    # 3. Fresh cache instance loading from disk: still hits disk cache with 0 no-order calls.
-    reloaded_cache = L2NoOrderBaselineCache(cache_path)
-    m3 = evaluate_level2_commander_exam(
-        l2_pol,
-        [spec],
-        cfg=exam_cfg,
-        l1_policy=l1_pol,
-        l0_policy=l0_pol,
-        no_order_baseline_cache=reloaded_cache,
-    )
-    assert order_calls == 3
-    assert no_order_calls == 1
-    assert m3 == m1
-
-    # 4. Mutating L1 policy invalidates cache and recomputes no-order baseline.
+    # 3. Mutating L1 policy invalidates cache and recomputes no-order baseline.
     l1_mut = _perturb_first_leaf(l1_pol, 0.1)
     evaluate_level2_commander_exam(
         l2_pol,
@@ -481,11 +464,11 @@ def test_l2_exam_no_order_baseline_cache_hit_disk_reload_and_invalidation(
         cfg=exam_cfg,
         l1_policy=l1_mut,
         l0_policy=l0_pol,
-        no_order_baseline_cache=reloaded_cache,
+        no_order_baseline_cache=cache,
     )
     assert no_order_calls == 2
 
-    # 5. Mutating L0 policy invalidates cache and recomputes no-order baseline.
+    # 4. Mutating L0 policy invalidates cache and recomputes no-order baseline.
     l0_mut = _perturb_first_leaf(l0_pol, 0.1)
     evaluate_level2_commander_exam(
         l2_pol,
@@ -493,7 +476,7 @@ def test_l2_exam_no_order_baseline_cache_hit_disk_reload_and_invalidation(
         cfg=exam_cfg,
         l1_policy=l1_pol,
         l0_policy=l0_mut,
-        no_order_baseline_cache=reloaded_cache,
+        no_order_baseline_cache=cache,
     )
     assert no_order_calls == 3
 
@@ -502,7 +485,7 @@ def test_train_l2_wires_no_order_baseline_cache_into_exam(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """train_l2.run_training passes one disk-backed L2NoOrderBaselineCache across all passes."""
+    """train_l2.run_training passes one in-memory L2NoOrderBaselineCache across all passes."""
     train_l2 = _load_train_script("train_l2")
     maps_dir = tmp_path / "maps"
     maps_dir.mkdir()
@@ -596,4 +579,3 @@ def test_train_l2_wires_no_order_baseline_cache_into_exam(
     assert len(seen_caches) == 2
     assert isinstance(seen_caches[0], L2NoOrderBaselineCache)
     assert seen_caches[0] is seen_caches[1]
-    assert seen_caches[0]._cache_path == cache_dir.resolve() / L2_NO_ORDER_BASELINE_CACHE_FILENAME
