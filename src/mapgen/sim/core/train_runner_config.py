@@ -237,6 +237,7 @@ class CoreTrainConfig:
     resume_from: Path | None = None
     lower_checkpoint: Path | None = None
     l0_checkpoint: Path | None = None
+    use_l0_throw_policy: bool = True
     partial_control_prob: float = 0.0
     min_controlled_bots: int = 1
     min_defenders: int | None = None

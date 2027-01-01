@@ -832,7 +832,7 @@ def _apply_throw_policy(
     num_agents: int,
     throw_policy: ThrowPolicyFn,
 ) -> tuple[PRNGKey, SimAction]:
-    """Delegate requested ordnance throws to ``throw_policy`` while keeping non-throw slots intact."""
+    """Delegate requested throws and active cooks to ``throw_policy``, leaving non-throw slots intact."""
     throw_key, step_key = jax.random.split(key)
     agent_indices = jnp.arange(num_agents, dtype=jnp.int32)
     default_vel = view_throw_velocity(
@@ -846,18 +846,47 @@ def _apply_throw_policy(
     target_xy = state.agents.pos[..., :2] + eff_vel[..., :2]
     override = throw_policy(state, throw_key, agent_indices, target_xy)
     wants_throw = action.ordnance.throw_kind > jnp.int8(ORD_NONE)
-    new_ordnance = make_ordnance_action(
-        throw_kind=jnp.where(wants_throw, override.throw_kind.astype(jnp.int8), action.ordnance.throw_kind),
-        throw_vel=jnp.where(
-            wants_throw[..., None],
-            override.throw_vel.astype(jnp.float32),
-            action.ordnance.throw_vel,
+    was_cooking = (state.agents.cooking_kind > jnp.int8(ORD_NONE)) & (
+        state.agents.cooking_kind < jnp.int8(NUM_ORD_KINDS)
+    )
+    override_mask = wants_throw | was_cooking
+    base_ord = make_ordnance_action(
+        action.ordnance.throw_kind,
+        action.ordnance.throw_vel,
+        action.ordnance.detonate_c4,
+        hold_cook=action.ordnance.hold_cook,
+        throw_underhand=action.ordnance.throw_underhand,
+        immediate_throw=(
+            jnp.full_like(action.ordnance.throw_kind, action.ordnance.hold_cook is None, dtype=jnp.bool_)
+            if action.ordnance.immediate_throw is None
+            else action.ordnance.immediate_throw
         ),
-        detonate_c4=jnp.where(
-            wants_throw,
-            override.detonate_c4.astype(jnp.bool_),
-            action.ordnance.detonate_c4,
+    )
+    ov_ord = make_ordnance_action(
+        override.throw_kind,
+        override.throw_vel,
+        override.detonate_c4,
+        hold_cook=override.hold_cook,
+        throw_underhand=override.throw_underhand,
+        immediate_throw=(
+            jnp.full_like(override.throw_kind, override.hold_cook is None, dtype=jnp.bool_)
+            if override.immediate_throw is None
+            else override.immediate_throw
         ),
+    )
+    assert base_ord.hold_cook is not None
+    assert ov_ord.hold_cook is not None
+    assert base_ord.throw_underhand is not None
+    assert ov_ord.throw_underhand is not None
+    assert base_ord.immediate_throw is not None
+    assert ov_ord.immediate_throw is not None
+    new_ordnance = OrdnanceAction(
+        throw_kind=jnp.where(override_mask, ov_ord.throw_kind, base_ord.throw_kind),
+        throw_vel=jnp.where(override_mask[..., None], ov_ord.throw_vel, base_ord.throw_vel),
+        detonate_c4=jnp.where(override_mask, ov_ord.detonate_c4, base_ord.detonate_c4),
+        hold_cook=jnp.where(override_mask, ov_ord.hold_cook, base_ord.hold_cook),
+        throw_underhand=jnp.where(override_mask, ov_ord.throw_underhand, base_ord.throw_underhand),
+        immediate_throw=jnp.where(override_mask, ov_ord.immediate_throw, base_ord.immediate_throw),
     )
     return step_key, action._replace(ordnance=new_ordnance)
 
@@ -876,26 +905,27 @@ def _resolve_tick_action(
     npc_policy: NpcPolicyFn | None,
     throw_policy: ThrowPolicyFn | None,
 ) -> tuple[PRNGKey, SimAction]:
-    """Return ``(step_key, merged_action)`` combining RL, optional NPC, and optional throw policy."""
+    """Return ``(step_key, merged_action)`` combining RL, optional throw policy, and optional NPC."""
     step_key = key
-    merged_action = ctrl_action
+    resolved_ctrl = ctrl_action
+    if throw_policy is not None:
+        step_key, resolved_ctrl = _apply_throw_policy(
+            step_key,
+            state,
+            resolved_ctrl,
+            num_agents=num_agents,
+            throw_policy=throw_policy,
+        )
+    merged_action = resolved_ctrl
     if npc_policy is not None:
         npc_key, step_key = jax.random.split(step_key)
         npc_action = npc_policy(npc_key, state, params, config, rules=active_rules)
         merged_action = _merge_controlled_action(
-            ctrl_action,
+            resolved_ctrl,
             npc_action,
             num_agents,
             controlled_agent,
             controlled_mask=controlled_mask,
-        )
-    if throw_policy is not None:
-        step_key, merged_action = _apply_throw_policy(
-            step_key,
-            state,
-            merged_action,
-            num_agents=num_agents,
-            throw_policy=throw_policy,
         )
     return step_key, merged_action
 

@@ -45,6 +45,7 @@ from mapgen.sim.core.explosives import (
 from mapgen.sim.core.hierarchy import (
     JointTrainState,
     make_joint_level1_train_step_with_params,
+    make_l0_throw_policy,
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
 )
@@ -144,6 +145,17 @@ def _build_level_env(
         else:
             if cfg.include_l2_order:
                 raise ValueError("include_l2_order=True for level1 requires lower_checkpoint to be set")
+            l0_throw_policy = (
+                make_l0_throw_policy(
+                    l0_policy,
+                    map_spec.config,
+                    tables=map_spec.tables,
+                    max_ticks=cfg.max_ticks,
+                    rules=map_spec.rules,
+                )
+                if l0_policy is not None and cfg.use_l0_throw_policy
+                else None
+            )
             env_spec, raw_reset_fn, raw_step_fn = make_level1_env_from_map_spec(
                 map_spec,
                 decision_stride=stride,
@@ -152,6 +164,7 @@ def _build_level_env(
                 controlled_agent=cfg.controlled_agent,
                 auto_reset=True,
                 npc_policy=resolved_npc,
+                throw_policy=l0_throw_policy,
                 reward_shaping=shaping,
                 control_full_team=cfg.control_full_team,
                 randomize_stage=cfg.randomize_stage,
