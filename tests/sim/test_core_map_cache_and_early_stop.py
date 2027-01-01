@@ -868,3 +868,72 @@ def test_cold_build_cpu_walk_and_packed_sight_hints_match_dense_roundtrip_bit_ex
 
     reloaded = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, device=cpu_dev)
     _assert_map_specs_bit_exact(built_cold, reloaded)
+
+
+def test_mapspec_builder_code_digest_is_deterministic_and_path_independent(tmp_path: Path) -> None:
+    """Table-builder code digest depends on module names and raw bytes, never absolute directory paths."""
+    live_a = map_cache_mod.compute_mapspec_builder_code_digest()
+    live_b = map_cache_mod.compute_mapspec_builder_code_digest()
+    assert len(live_a) == 64
+    assert live_a == live_b
+    assert map_cache_mod._mapspec_builder_code_digest() == live_a
+
+    # Identical module trees under two different absolute directories produce the same digest.
+    sample_modules = ("mapgen.sim.core.map_bridge", "mapgen.sim.core.map_cache")
+    root_a = tmp_path / "checkout_alpha" / "src" / "mapgen"
+    root_b = tmp_path / "other" / "nested" / "checkout_beta" / "mapgen"
+    for root in (root_a, root_b):
+        core_dir = root / "sim" / "core"
+        core_dir.mkdir(parents=True)
+        (core_dir / "map_bridge.py").write_bytes(b"def build():\n    return 1\n")
+        (core_dir / "map_cache.py").write_bytes(b"SCHEMA = 1\n")
+
+    digest_a = map_cache_mod.compute_mapspec_builder_code_digest(package_root=root_a, modules=sample_modules)
+    digest_b = map_cache_mod.compute_mapspec_builder_code_digest(
+        package_root=root_b,
+        modules=tuple(reversed(sample_modules)),
+    )
+    assert digest_a == digest_b
+
+    # Editing a single byte in any builder module changes the digest.
+    (root_b / "sim" / "core" / "map_bridge.py").write_bytes(b"def build():\n    return 2\n")
+    digest_modified = map_cache_mod.compute_mapspec_builder_code_digest(package_root=root_b, modules=sample_modules)
+    assert digest_modified != digest_a
+
+
+def test_map_spec_cache_invalidates_when_builder_code_digest_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing the table-builder code digest changes the cache key and forces a cache rebuild."""
+    sim_dir = tmp_path / "sim_maps"
+    cache_dir = tmp_path / "mapspec_cache"
+    map_path = write_sim_map(_make_synthetic_sim_map("code_digest_arena"), sim_dir)
+
+    read_calls: list[Path] = []
+    orig_read = map_cache_mod.read_sim_map
+
+    def _counting_read(path: Path) -> SimMap:
+        read_calls.append(path)
+        return orig_read(path)
+
+    monkeypatch.setattr(map_cache_mod, "read_sim_map", _counting_read)
+    monkeypatch.setattr(map_cache_mod, "_mapspec_builder_code_digest", lambda: "1" * 64)
+
+    key_v1 = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
+    first = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert len(read_calls) == 1
+
+    # Same digest hits disk cache without re-reading the source map.
+    second = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert len(read_calls) == 1
+    _assert_map_specs_bit_exact(first, second)
+
+    # A changed builder code digest invalidates the stale cache entry without any schema version bump.
+    monkeypatch.setattr(map_cache_mod, "_mapspec_builder_code_digest", lambda: "2" * 64)
+    key_v2 = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
+    assert key_v2 != key_v1
+
+    rebuilt = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert len(read_calls) == 2
+    _assert_map_specs_bit_exact(first, rebuilt)
