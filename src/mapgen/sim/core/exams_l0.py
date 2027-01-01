@@ -116,6 +116,7 @@ from mapgen.sim.core.state import (
     UNDERBARREL_M203_SMOKE,
     UNDERBARREL_NONE,
     WEAPON_SLOT_KNIFE,
+    WEAPON_SLOT_SECONDARY,
     BucketCaps,
     SimConfig,
     SimState,
@@ -941,6 +942,26 @@ def make_l0_combat_env_from_map_spec(
     return spec, reset_fn, step_fn
 
 
+def _combat_tick_weapon_and_fire_aim(
+    next_state: SimState,
+    *,
+    controlled_agent: int,
+    alive_ctrl: jax.Array,
+    fire_ctrl: jax.Array,
+    sees_ctrl: jax.Array,
+    yaw_err_all: jax.Array,
+    pitch_err_all: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return ``(pistol_ctrl, knife_ctrl, tick_fire_aim_yaw, tick_fire_aim_pitch, fire_aim_ctrl)``."""
+    slot_ctrl = next_state.agents.weapon.slot[:, controlled_agent]
+    pistol_ctrl = alive_ctrl & (slot_ctrl == jnp.int8(WEAPON_SLOT_SECONDARY))
+    knife_ctrl = alive_ctrl & (slot_ctrl == jnp.int8(WEAPON_SLOT_KNIFE))
+    fire_aim_ctrl = fire_ctrl & sees_ctrl
+    tick_fire_aim_yaw = jnp.where(fire_aim_ctrl, yaw_err_all[:, controlled_agent], jnp.float32(0.0))
+    tick_fire_aim_pitch = jnp.where(fire_aim_ctrl, pitch_err_all[:, controlled_agent], jnp.float32(0.0))
+    return pistol_ctrl, knife_ctrl, tick_fire_aim_yaw, tick_fire_aim_pitch, fire_aim_ctrl
+
+
 class _CombatExamCarry(NamedTuple):
     """Pure-JAX ``jax.lax.scan`` carry for a batched L0 combat duel exam rollout."""
 
@@ -973,6 +994,11 @@ class _CombatExamCarry(NamedTuple):
     no_vis_pitch_hist: jax.Array  # int32[B, 181]
     crouch_ticks: jax.Array  # float32[B]
     no_vis_crouch_ticks: jax.Array  # float32[B]
+    pistol_ticks: jax.Array  # float32[B]
+    knife_ticks: jax.Array  # float32[B]
+    fire_aim_yaw_error_sum: jax.Array  # float32[B]
+    fire_aim_pitch_error_sum: jax.Array  # float32[B]
+    fire_aim_ticks: jax.Array  # float32[B]
 
 
 @functools.partial(
@@ -1110,6 +1136,11 @@ def _eval_l0_combat_rollout_jit(
         no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
         crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        pistol_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        knife_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_aim_yaw_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_aim_pitch_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_aim_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
     )
 
     def _body(t: jax.Array, carry: _CombatExamCarry) -> _CombatExamCarry:
@@ -1149,6 +1180,11 @@ def _eval_l0_combat_rollout_jit(
             no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
             no_vis_speed_hist=jnp.zeros((episodes_per_map, 1), dtype=jnp.int32),
             target_route_angle_hist=jnp.zeros((episodes_per_map, 1), dtype=jnp.int32),
+            pistol_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            knife_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            fire_aim_yaw_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            fire_aim_pitch_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+            fire_aim_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         )
         step_key, action, next_pol_h, next_low_h, next_last_pol, next_dir = _select_exam_policy_action(
             exam_view,
@@ -1238,6 +1274,17 @@ def _eval_l0_combat_rollout_jit(
         no_vis_crouch_ctrl = no_vis_alive_ctrl & (
             next_state.agents.stance[:, controlled_agent] == jnp.int8(STANCE_CROUCH)
         )
+        pistol_ctrl, knife_ctrl, tick_fire_aim_yaw, tick_fire_aim_pitch, fire_aim_ctrl = (
+            _combat_tick_weapon_and_fire_aim(
+                next_state,
+                controlled_agent=controlled_agent,
+                alive_ctrl=alive_ctrl,
+                fire_ctrl=fire_ctrl,
+                sees_ctrl=sees_ctrl,
+                yaw_err_all=yaw_err_all,
+                pitch_err_all=pitch_err_all,
+            )
+        )
         tick_won = duel_out.duel_win | (out.terminated & (duel_out.outcome_reward > jnp.float32(0.0)))
         next_won = carry.won | (active_lane & tick_won)
         next_done = carry.done | duel_out.duel_terminated | duel_out.duel_truncated
@@ -1279,6 +1326,11 @@ def _eval_l0_combat_rollout_jit(
             no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
             crouch_ticks=carry.crouch_ticks + crouch_ctrl.astype(jnp.float32),
             no_vis_crouch_ticks=carry.no_vis_crouch_ticks + no_vis_crouch_ctrl.astype(jnp.float32),
+            pistol_ticks=carry.pistol_ticks + pistol_ctrl.astype(jnp.float32),
+            knife_ticks=carry.knife_ticks + knife_ctrl.astype(jnp.float32),
+            fire_aim_yaw_error_sum=carry.fire_aim_yaw_error_sum + tick_fire_aim_yaw,
+            fire_aim_pitch_error_sum=carry.fire_aim_pitch_error_sum + tick_fire_aim_pitch,
+            fire_aim_ticks=carry.fire_aim_ticks + fire_aim_ctrl.astype(jnp.float32),
         )
         return next_carry
 
@@ -1312,6 +1364,11 @@ def _eval_l0_combat_rollout_jit(
         no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
         crouch_ticks=final_carry.crouch_ticks,
         no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
+        pistol_ticks=final_carry.pistol_ticks,
+        knife_ticks=final_carry.knife_ticks,
+        fire_aim_yaw_error_sum=final_carry.fire_aim_yaw_error_sum,
+        fire_aim_pitch_error_sum=final_carry.fire_aim_pitch_error_sum,
+        fire_aim_ticks=final_carry.fire_aim_ticks,
     )
 
 

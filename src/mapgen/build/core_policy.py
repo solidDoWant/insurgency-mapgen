@@ -465,6 +465,7 @@ class CoreModel:
 # doesn't read are notes of the training, and they don't stop a model.
 NETWORK_OPTIONS: dict[str, str] = {
     "mup_base_width": "mup_base_width_from_meta",
+    "scale_enemy_slot_features": "scale_enemy_slot_features_from_meta",
     "use_encoder_rmsnorm_silu": "encoder_rmsnorm_silu_from_meta",
     "use_enemy_qk_norm_gate": "enemy_qk_norm_gate_from_meta",
 }

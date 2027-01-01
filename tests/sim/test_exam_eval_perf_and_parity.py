@@ -369,6 +369,11 @@ def test_half_team_select_full_team_flat_actions_bit_exact_with_full(
         no_vis_crouch_ticks=z,
         no_vis_speed_hist=jnp.zeros((batch_size, 301), dtype=jnp.int32),
         target_route_angle_hist=jnp.zeros((batch_size, 181), dtype=jnp.int32),
+        pistol_ticks=z,
+        knife_ticks=z,
+        fire_aim_yaw_error_sum=z,
+        fire_aim_pitch_error_sum=z,
+        fire_aim_ticks=z,
     )
 
     ctrl_slice = _half_team_ctrl_slice(num_agents, controlled_agent)
@@ -881,6 +886,11 @@ def test_l2_scripted_exam_skips_build_obs_and_half_team_l2_lower_matches_full(
         no_vis_crouch_ticks=z,
         no_vis_speed_hist=jnp.zeros((batch_size, 301), dtype=jnp.int32),
         target_route_angle_hist=jnp.zeros((batch_size, 181), dtype=jnp.int32),
+        pistol_ticks=z,
+        knife_ticks=z,
+        fire_aim_yaw_error_sum=z,
+        fire_aim_pitch_error_sum=z,
+        fire_aim_ticks=z,
     )
 
     # 1. L2 -> scripted (disable_l2_orders=True, l1_params=None, l0_params=None) must never call _build_obs.

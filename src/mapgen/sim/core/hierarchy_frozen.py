@@ -45,6 +45,7 @@ from mapgen.sim.core.checkpoint import (
     enemy_qk_norm_gate_from_meta,
     enemy_set_spec_from_meta,
     mup_base_width_from_meta,
+    scale_enemy_slot_features_from_meta,
 )
 from mapgen.sim.core.explosives import (
     DEFAULT_C4_THROW_SPEED,
@@ -490,6 +491,7 @@ def _eval_frozen_forward(
     categorical_action_slices = categorical_action_slices_from_meta(policy.meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(policy.meta)
     use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(policy.meta)
+    scale_enemy_slot_features = scale_enemy_slot_features_from_meta(policy.meta)
     use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(policy.meta)
     mup_base_width = mup_base_width_from_meta(policy.meta)
     allow_pickup_pad = float(cfg.get("pickup_order_prob", 0.0)) > 0.0
@@ -520,6 +522,7 @@ def _eval_frozen_forward(
         enemy_set_start=enemy_set_start,
         use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
         use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
+        scale_enemy_slot_features=scale_enemy_slot_features,
     )
     next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
     pi_proj = feat @ params.pi_w

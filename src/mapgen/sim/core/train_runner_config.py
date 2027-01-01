@@ -161,12 +161,23 @@ def apply_reload_log_std_override[T](train_state: T, reload_log_std: float | Non
     return cast(T, cast(Any, train_state)._replace(params=params._replace(pi_log_std=new_log_std)))
 
 
-def default_flat_action_init_bias(action_dim: int = FLAT_ACTION_DIM) -> tuple[float, ...]:
+def default_flat_action_init_bias(
+    action_dim: int = FLAT_ACTION_DIM,
+    *,
+    weapon_keep_init_bias: float | None = None,
+) -> tuple[float, ...]:
     """Return initial actor bias vector with negative bias on rare triggers and strong keep bias on weapon_slot."""
     if action_dim < 1:
         raise ValueError(f"action_dim must be >= 1, got {action_dim}")
+    if weapon_keep_init_bias is not None and not math.isfinite(weapon_keep_init_bias):
+        raise ValueError(f"weapon_keep_init_bias must be finite, got {weapon_keep_init_bias}")
+    weapon_biases = (
+        _WEAPON_SLOT_INIT_BIASES
+        if weapon_keep_init_bias is None
+        else {**_WEAPON_SLOT_INIT_BIASES, 14: float(weapon_keep_init_bias)}
+    )
     return tuple(
-        _WEAPON_SLOT_INIT_BIASES.get(idx, _RARE_TRIGGER_INIT_BIAS if idx in _RARE_TRIGGER_CHANNELS else 0.0)
+        weapon_biases.get(idx, _RARE_TRIGGER_INIT_BIAS if idx in _RARE_TRIGGER_CHANNELS else 0.0)
         for idx in range(action_dim)
     )
 
@@ -254,6 +265,7 @@ class CoreTrainConfig:
     map_rotate_every: int = 0
     map_cache_dir: Path | None = None
     action_init_bias: tuple[float, ...] | None = None
+    weapon_keep_init_bias: float | None = None
     reload_log_std: float | None = None
     include_l1_directive: bool = False
     directive_renew_ticks: int = 0
@@ -287,6 +299,7 @@ class CoreTrainConfig:
     action_mean_hinge_limit: float = 2.0
     neuron_revival_every: int = 0
     neuron_revival_threshold: float = 0.01
+    scale_enemy_slot_features: bool = False
     use_enemy_qk_norm_gate: bool = False
     use_encoder_rmsnorm_silu: bool = False
     optimizer_mode: OptimizerMode = "adam"
@@ -370,6 +383,8 @@ class CoreTrainConfig:
             raise ValueError(f"lower_num_minibatches must be >= 1, got {self.lower_num_minibatches}")
         if self.reload_log_std is not None and not math.isfinite(self.reload_log_std):
             raise ValueError(f"reload_log_std must be finite, got {self.reload_log_std}")
+        if self.weapon_keep_init_bias is not None and not math.isfinite(self.weapon_keep_init_bias):
+            raise ValueError(f"weapon_keep_init_bias must be finite, got {self.weapon_keep_init_bias}")
         if self.obs_min_std is not None:
             validate_obs_min_std(self.obs_min_std)
         if self.optimizer_mode not in ("adam", "adamh", "muonh"):
@@ -419,7 +434,7 @@ class CoreTrainConfig:
         dim = FLAT_ACTION_DIM if action_dim is None else action_dim
         if resolved_bias is None and level != "level2":
             if dim >= FLAT_ACTION_DIM:
-                resolved_bias = default_flat_action_init_bias(dim)
+                resolved_bias = default_flat_action_init_bias(dim, weapon_keep_init_bias=self.weapon_keep_init_bias)
             elif level == "level1" and dim == L1_ACTION_DIM:
                 resolved_bias = default_l1_action_init_bias(dim)
         resolved_dist: ActionDistMode = self.action_dist
@@ -483,6 +498,7 @@ class CoreTrainConfig:
             enemy_set_k=0 if level == "level2" else ENEMY_SET_K,
             enemy_slot_dim=0 if level == "level2" else ENEMY_SLOT_DIM,
             enemy_set_start=None if level == "level2" else enemy_set_obs_start(rays),
+            scale_enemy_slot_features=self.scale_enemy_slot_features,
             use_enemy_qk_norm_gate=self.use_enemy_qk_norm_gate,
             use_encoder_rmsnorm_silu=self.use_encoder_rmsnorm_silu,
             optimizer_mode=self.optimizer_mode,
@@ -975,6 +991,7 @@ def _build_checkpoint_extra_meta(
         "enemy_set_k": 0 if is_commander else ENEMY_SET_K,
         "enemy_slot_dim": 0 if is_commander else ENEMY_SLOT_DIM,
         "enemy_set_start": None if is_commander else enemy_set_obs_start(int(caps.rays)),
+        "scale_enemy_slot_features": False if cfg is None else bool(cfg.scale_enemy_slot_features),
         "use_enemy_qk_norm_gate": False if cfg is None else bool(cfg.use_enemy_qk_norm_gate),
         "use_encoder_rmsnorm_silu": False if cfg is None else bool(cfg.use_encoder_rmsnorm_silu),
         "mup_base_width": None if cfg is None else cfg.mup_base_width,
@@ -1071,6 +1088,8 @@ def _build_run_info(
         "num_agents": int(primary.config.caps.agents),
         "num_rays": int(primary.config.caps.rays),
         "use_bf16": cfg.use_bf16,
+        "scale_enemy_slot_features": cfg.scale_enemy_slot_features,
+        "weapon_keep_init_bias": cfg.weapon_keep_init_bias,
         "use_enemy_qk_norm_gate": cfg.use_enemy_qk_norm_gate,
         "use_encoder_rmsnorm_silu": cfg.use_encoder_rmsnorm_silu,
         "optimizer_mode": cfg.optimizer_mode,
