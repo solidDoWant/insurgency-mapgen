@@ -21,7 +21,6 @@ from __future__ import annotations
 import functools
 import importlib
 import os
-import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal, overload
@@ -33,6 +32,7 @@ import numpy.typing as npt
 from jax.experimental import pallas as pl
 
 from mapgen.sim import jaxcache
+from mapgen.sim._gpu_lock import JAX_DEVICE_LOCK
 
 jaxcache.configure()
 
@@ -69,8 +69,6 @@ _T_BORDER_EPS: Final = 1e-3
 _DET_BORDER_EPS: Final = 1e-7
 _TOUCH_BORDER_EPS: Final = 1e-3
 _FACE_TIE_EPS: Final = 1e-4
-# Serializes JAX device uploads and kernel launches so worker threads never race on the accelerator.
-JAX_DEVICE_LOCK: Final = threading.RLock()
 _JAX_LOCK: Final = JAX_DEVICE_LOCK
 # Auto-mode minimum batch size to amortize BVH build and device launch latency (large sight batches only).
 AUTO_MIN_RAYS: Final = 32_768

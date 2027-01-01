@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import _cuda_hull_links, hullfield, hullroutes
+from mapgen.sim import _cuda_hull_links, borderledges, hullfield, hullroutes
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 
 
@@ -168,3 +168,30 @@ def test_cuda_hull_links_synthetic_parity(monkeypatch: pytest.MonkeyPatch) -> No
     cuda_grid = _cuda_hull_links.cuda_build_grids(tris, [(box, z_span)])[0]
     assert (cuda_grid.nx, cuda_grid.ny) == ref_field.floors.shape[:2]
     assert np.array_equal(cuda_grid.origin, ref_field.origin)
+
+    # Verify borderledges._settled parity on CudaFlatGrid vs CPU HullField
+    feet = np.array([[[0.0, 0.0, 4.0], [128.0, 0.0, 4.0], [64.0, 140.0, 4.0]]], dtype=np.float32)
+    ref_settled = borderledges._settled([(ref_field.floors, ref_field.free, ref_field.origin)], feet)
+    cuda_settled = borderledges._settled([cuda_grid], feet)
+    assert np.array_equal(cuda_settled, ref_settled)
+
+
+def test_borderledges_settled_dispatches_cuda_flat_grid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`borderledges._settled` dispatches `CudaFlatGrid` inputs to `cuda_floors_at_jobs` without calling `len`."""
+    fake_buf = _cuda_hull_links.CudaFlatBuffer(
+        floors=None,  # ty: ignore[invalid-argument-type]
+        free=None,  # ty: ignore[invalid-argument-type]
+        total_cells=1,
+    )
+    fake_grid = _cuda_hull_links.CudaFlatGrid(
+        buffer=fake_buf,
+        origin=np.array([0.0, 0.0], dtype=np.float32),
+        offset=0,
+        nx=1,
+        ny=1,
+    )
+    feet = np.array([[[10.0, 20.0, 5.0], [30.0, 40.0, 7.0]]], dtype=np.float32)
+    expected_z = np.array([[12.5, -np.inf]], dtype=np.float32)
+    monkeypatch.setattr(borderledges, "cuda_floors_at_jobs", lambda grids, pts: expected_z)
+    settled = borderledges._settled([fake_grid], feet)
+    assert np.array_equal(settled, np.array([[[10.0, 20.0, 12.5], [30.0, 40.0, 7.0]]], dtype=np.float32))
