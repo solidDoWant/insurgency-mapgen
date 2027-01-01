@@ -2037,3 +2037,97 @@ def test_gpu_stand_thin_walls_chunked_zero_diff_and_zero_retrace(monkeypatch: py
     np.testing.assert_allclose(np.asarray(fr_out_1).reshape(free.shape), cpu_fr, rtol=0.0, atol=1e-4)
     assert fl_out_2.shape == fl_d.shape
     assert fr_out_2.shape == fr_d.shape
+
+
+def test_gpu_field_batch_batches_sparse_openings_and_left_inside_without_single_depths_gpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`build_gpu_field_batch` with `mesh.openings` and upright sheets matches CPU 0-diff with 0 `depths_gpu` calls."""
+    from mapgen.geometry.collision import OPENING_CELL, Openings, _cell_keys  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    # Ground floor box + upper slab + a roof-only slab missing its underside (so `openings` cuts it open)
+    # + an upright displacement sheet wall that overlaps the cut region (triggering `_left_inside`).
+    base_mesh = _box_mesh(
+        [
+            ((-128.0, -128.0, -16.0), (128.0, 128.0, 0.0)),  # ground floor
+            ((-64.0, -64.0, 64.0), (64.0, 64.0, 80.0)),  # mid slab
+        ]
+    )
+    # Top-only cap at z=160 (outward +z normal, no bottom face -> fills downward until `openings` opens it).
+    cap_v = np.array(
+        [[-96.0, -96.0, 160.0], [96.0, -96.0, 160.0], [96.0, 96.0, 160.0], [-96.0, 96.0, 160.0]],
+        dtype=np.float64,
+    )
+    cap_f = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64) + len(base_mesh.vertices)
+    # Upright displacement sheet wall at x=16 spanning z=16..144.
+    sheet_v = np.array(
+        [[16.0, -48.0, 16.0], [16.0, 48.0, 16.0], [16.0, 48.0, 144.0], [16.0, -48.0, 144.0]],
+        dtype=np.float64,
+    )
+    sheet_f = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64) + len(base_mesh.vertices) + len(cap_v)
+
+    verts = np.concatenate([base_mesh.vertices, cap_v, sheet_v], axis=0)
+    faces = np.concatenate([base_mesh.faces, cap_f, sheet_f], axis=0)
+    clip_faces = np.zeros(len(faces), dtype=np.bool_)
+    sheet_faces = np.zeros(len(faces), dtype=np.bool_)
+    sheet_faces[-len(sheet_f) :] = True
+
+    # Populate `Openings` covering cells around [-96, 96] x [-96, 96] with empty interval z=4..152.
+    c_lo = int(np.floor(-96.0 / OPENING_CELL))
+    c_hi = int(np.floor(96.0 / OPENING_CELL))
+    grid_cells = np.stack(np.meshgrid(np.arange(c_lo, c_hi + 1), np.arange(c_lo, c_hi + 1), indexing="ij"), axis=-1)
+    cell_keys = np.sort(_cell_keys(grid_cells.reshape(-1, 2).astype(np.int64)))
+    openings = Openings(
+        keys=cell_keys,
+        low=np.full(len(cell_keys), 4.0, dtype=np.float32),
+        high=np.full(len(cell_keys), 152.0, dtype=np.float32),
+        mask=np.full(len(cell_keys), np.uint64((1 << 64) - 1), dtype=np.uint64),
+        clip=np.ones(len(cell_keys), dtype=np.bool_),
+    )
+    mesh = CollisionMesh(verts, faces, clip_faces=clip_faces, sheet_faces=sheet_faces)
+    mesh.openings = openings
+    tris = hullfield.mesh_triangles(mesh)
+    requests = [
+        (np.array([-96.0, -96.0, 32.0, 32.0], dtype=np.float64), (-32.0, 192.0)),
+        (np.array([-32.0, -32.0, 96.0, 96.0], dtype=np.float64), (-32.0, 192.0)),
+        (np.array([256.0, 256.0, 320.0, 320.0], dtype=np.float64), (-32.0, 192.0)),  # no openings / empty
+    ]
+
+    # CPU reference via non-GPU path.
+    monkeypatch.setenv("MAPGEN_SIM_DEVICE", "cpu")
+    cpu_hits = hullfield.field_hits_many(tris, requests)
+    cpu_fields = [_field_from_hits_one(p) for p in cpu_hits]
+    monkeypatch.delenv("MAPGEN_SIM_DEVICE", raising=False)
+
+    # Forbid any call to single-item `depths_gpu` and track batched `depths_batch_gpu` calls.
+    monkeypatch.setattr(
+        hfg,
+        "depths_gpu",
+        mock.Mock(side_effect=AssertionError("Single-item depths_gpu must not be called in build_gpu_field_batch")),
+    )
+    batch_calls: list[tuple[int, bool]] = []
+    orig_depths_batch = hfgr.depths_batch_gpu
+
+    def _spy_depths_batch(items: object, *, need_extra: bool = True, interpret: bool = False) -> object:
+        assert isinstance(items, list)
+        batch_calls.append((len(items), need_extra))
+        return orig_depths_batch(items, need_extra=need_extra, interpret=interpret)
+
+    monkeypatch.setattr(hfgr, "depths_batch_gpu", _spy_depths_batch)
+
+    gpu_batch = hfgr.build_gpu_field_batch(tris, requests, hfb.CELL, interpret=True)
+    assert gpu_batch is not None
+    gpu_grids = hfg.fill_fields_from_gpu_batch_device(gpu_batch, interpret=True)
+
+    # Verify both `_open_undersides` (need_extra=False) and `_left_inside` (need_extra=True) were batched once each!
+    assert (2, False) in batch_calls
+    assert any(need_extra for _, need_extra in batch_calls)
+
+    for cpu_f, (fl_d, fr_d, origin) in zip(cpu_fields, gpu_grids, strict=True):
+        np.testing.assert_array_equal(origin, cpu_f.origin)
+        np.testing.assert_allclose(np.asarray(fl_d), cpu_f.floors, rtol=0.0, atol=1e-4)
+        np.testing.assert_allclose(np.asarray(fr_d), cpu_f.free, rtol=0.0, atol=1e-4)
+    # Sanity check: openings actually opened space below the cap at z=160 so ground floor at z=0 is walkable.
+    assert np.any(cpu_fields[0].floors[:, :, 0] == 0.0)

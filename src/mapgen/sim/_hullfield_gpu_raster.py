@@ -38,11 +38,12 @@ from mapgen.sim._hullfield_build import (
     _begun,
     _faces,
     _grid,
-    _left_inside,
+    _left_inside_from_depths,
+    _left_inside_prepare,
     _may_widen,
     _no_hits,
     _non_wall_index,
-    _open_undersides,
+    _open_undersides_from_depths,
     _upright_sheet_index,
 )
 from mapgen.sim._hullfield_gpu import (
@@ -57,6 +58,7 @@ from mapgen.sim._hullfield_gpu import (
     _pad_1d,
     _select_coupled_caps,
     _select_thin_cap,
+    depths_batch_gpu,
 )
 from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK, _pallas_triton_available
 
@@ -2267,13 +2269,105 @@ def _download_masked_hits_host(
         if n_keep <= 0:
             empty_i = np.zeros(0, np.int64)
             return empty_i, empty_i, empty_i, np.zeros(0, np.float64), np.zeros(0, np.bool_)
-        return (
-            np.asarray(c_ray, dtype=np.int64)[:n_keep],
-            np.asarray(c_step, dtype=np.int64)[:n_keep],
-            np.asarray(c_face, dtype=np.int64)[:n_keep],
-            np.asarray(c_z, dtype=np.float64)[:n_keep],
-            np.asarray(c_inner, dtype=np.bool_)[:n_keep],
-        )
+        r_raw, s_raw, f_raw, z_raw, i_raw = jax.device_get((c_ray, c_step, c_face, c_z, c_inner))
+    return (
+        np.asarray(r_raw[:n_keep], dtype=np.int64),
+        np.asarray(s_raw[:n_keep], dtype=np.int64),
+        np.asarray(f_raw[:n_keep], dtype=np.int64),
+        np.asarray(z_raw[:n_keep], dtype=np.float64),
+        np.asarray(i_raw[:n_keep], dtype=np.bool_),
+    )
+
+
+def _partition_masked_hits_by_box(
+    ray_offsets: Sequence[int],
+    n_boxes: int,
+    *,
+    s_ray_np: npt.NDArray[np.int64],
+    s_step_np: npt.NDArray[np.int64],
+    s_face_np: npt.NDArray[np.int64],
+    s_z_np: npt.NDArray[np.float64],
+    s_inner_np: npt.NDArray[np.bool_],
+) -> tuple[
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int64],
+    npt.NDArray[np.float64],
+    npt.NDArray[np.bool_],
+]:
+    """Group downloaded masked hits by owning box in O(N) without per-box full scans."""
+    if len(s_ray_np) == 0:
+        zeros = np.zeros(n_boxes, dtype=np.int64)
+        return zeros, zeros, s_ray_np, s_step_np, s_face_np, s_z_np, s_inner_np
+    hit_owner = np.searchsorted(np.asarray(ray_offsets, dtype=np.int64), s_ray_np, side="right") - 1
+    counts = np.bincount(hit_owner, minlength=n_boxes)
+    if n_boxes > 1 and np.any(hit_owner[1:] < hit_owner[:-1]):
+        order = np.argsort(hit_owner, kind="stable")
+        s_ray_np = s_ray_np[order]
+        s_step_np = s_step_np[order]
+        s_face_np = s_face_np[order]
+        s_z_np = s_z_np[order]
+        s_inner_np = s_inner_np[order]
+    hit_ends = np.cumsum(counts)
+    return hit_ends - counts, hit_ends, s_ray_np, s_step_np, s_face_np, s_z_np, s_inner_np
+
+
+def _append_batched_left_inside_cuts(
+    *,
+    requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+    nx_list: Sequence[int],
+    ny_list: Sequence[int],
+    ray_offsets: Sequence[int],
+    per_box_started: Sequence[
+        tuple[list[npt.NDArray[np.int64]], list[npt.NDArray[np.float64]], list[npt.NDArray[np.int64]]]
+    ],
+    sub_hits_by_box: dict[int, FieldHits],
+    cuts_by_box: dict[int, tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]],
+    uw_host: tuple[
+        npt.NDArray[np.int64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.int64],
+        npt.NDArray[np.int64],
+    ],
+    extra_ray: list[npt.NDArray[np.int32]],
+    extra_z: list[npt.NDArray[np.float32]],
+    extra_step: list[npt.NDArray[np.int32]],
+    extra_walk: list[npt.NDArray[np.uint8]],
+    interpret: bool,
+) -> None:
+    """Batch `_left_inside` depth scans across all boxes with upright displacement walls via `depths_batch_gpu`."""
+    uw_rays_np, uw_low_np, uw_high_np, uw_tri_np, uw_box_np = uw_host
+    empty_cuts = (np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.int64))
+    left_req_meta: list[tuple[int, SheetWalls]] = []
+    left_depth_items: list[tuple[FieldHits, npt.NDArray[np.int64], npt.NDArray[np.int64] | None]] = []
+    for b_idx, (nx, ny, off, (_, z_span), (b_rays, _, _)) in enumerate(
+        zip(nx_list, ny_list, ray_offsets, requests, per_box_started, strict=True)
+    ):
+        sub_hits = sub_hits_by_box.get(b_idx)
+        if sub_hits is None:
+            continue
+        w_sel = np.flatnonzero((uw_box_np == b_idx) & (uw_high_np >= z_span[0]) & (uw_low_np <= z_span[1]))
+        if len(w_sel) == 0:
+            continue
+        b_walls = SheetWalls(uw_rays_np[w_sel] - off, uw_low_np[w_sel], uw_high_np[w_sel], uw_tri_np[w_sel])
+        started = np.bincount(np.concatenate(b_rays), minlength=nx * ny)
+        near, count = _left_inside_prepare(sub_hits, cuts_by_box.get(b_idx, empty_cuts), b_walls)
+        if count > 0:
+            left_req_meta.append((off, b_walls))
+            left_depth_items.append((near, np.arange(count, dtype=np.int64), started))
+    if not left_depth_items:
+        return
+    left_depths = depths_batch_gpu(left_depth_items, need_extra=True, interpret=interpret)
+    for (off, b_walls), (rays_d, z_d, _, extra_d) in zip(left_req_meta, left_depths, strict=True):
+        li_ray, li_z, li_step, _ = _left_inside_from_depths(b_walls, rays_d, z_d, extra_d)
+        if len(li_ray):
+            extra_ray.append((li_ray + off).astype(np.int32))
+            extra_z.append(li_z.astype(np.float32))
+            extra_step.append(li_step.astype(np.int32))
+            extra_walk.append(np.zeros(len(li_ray), np.uint8))
 
 
 def _resolve_sparse_openings_cuts(
@@ -2302,19 +2396,35 @@ def _resolve_sparse_openings_cuts(
     extra_z: list[npt.NDArray[np.float32]],
     extra_step: list[npt.NDArray[np.int32]],
     extra_walk: list[npt.NDArray[np.uint8]],
+    interpret: bool,
 ) -> None:
-    """Download only hits on sparse opening/upright-wall cells and append `_open_undersides`/`_left_inside` cuts."""
-    uw_rays_np = uw_tri_np = uw_box_np = np.zeros(0, np.int64)
-    uw_low_np = uw_high_np = np.zeros(0, np.float64)
+    """Download hits on sparse opening/upright-wall cells and batch `_open_undersides`/`_left_inside` via GPU."""
+    open_mask = need_mask
+    download_mask = open_mask
+    uw_host: (
+        tuple[
+            npt.NDArray[np.int64],
+            npt.NDArray[np.float64],
+            npt.NDArray[np.float64],
+            npt.NDArray[np.int64],
+            npt.NDArray[np.int64],
+        ]
+        | None
+    ) = None
     if uw_n > 0:
         with JAX_DEVICE_LOCK:
-            uw_rays_np = np.asarray(uw_arrays[0], dtype=np.int64)[:uw_n]
-            uw_low_np = np.asarray(uw_arrays[1], dtype=np.float64)[:uw_n]
-            uw_high_np = np.asarray(uw_arrays[2], dtype=np.float64)[:uw_n]
-            uw_tri_np = np.asarray(uw_arrays[3], dtype=np.int64)[:uw_n]
-            uw_box_np = np.asarray(uw_arrays[4], dtype=np.int64)[:uw_n]
-        need_mask[uw_rays_np] = True
-    if not need_mask.any():
+            ur_raw, ul_raw, uh_raw, ut_raw, ub_raw = jax.device_get(uw_arrays)
+        uw_rays_np = np.asarray(ur_raw[:uw_n], dtype=np.int64)
+        uw_host = (
+            uw_rays_np,
+            np.asarray(ul_raw[:uw_n], dtype=np.float64),
+            np.asarray(uh_raw[:uw_n], dtype=np.float64),
+            np.asarray(ut_raw[:uw_n], dtype=np.int64),
+            np.asarray(ub_raw[:uw_n], dtype=np.int64),
+        )
+        download_mask = open_mask.copy()
+        download_mask[uw_rays_np] = True
+    if not download_mask.any():
         return
     s_ray_np, s_step_np, s_face_np, s_z_np, s_inner_np = _download_masked_hits_host(
         v_ray=v_ray,
@@ -2322,54 +2432,82 @@ def _resolve_sparse_openings_cuts(
         v_face=v_face,
         v_z=v_z,
         v_inner=v_inner,
-        need_mask=need_mask,
+        need_mask=download_mask,
         n_vert=n_vert,
         cells_pad=cells_pad,
     )
-
-    hit_owner = (
-        np.searchsorted(np.asarray(ray_offsets, dtype=np.int64), s_ray_np, side="right") - 1
-        if len(s_ray_np)
-        else np.zeros(0, np.int64)
+    hit_starts, hit_ends, s_ray_np, s_step_np, s_face_np, s_z_np, s_inner_np = _partition_masked_hits_by_box(
+        ray_offsets,
+        len(origins),
+        s_ray_np=s_ray_np,
+        s_step_np=s_step_np,
+        s_face_np=s_face_np,
+        s_z_np=s_z_np,
+        s_inner_np=s_inner_np,
     )
-    for b_idx, (origin, nx, ny, off, (_, z_span), (b_rays, b_heights, b_steps)) in enumerate(
-        zip(origins, nx_list, ny_list, ray_offsets, requests, per_box_started, strict=True)
+
+    sub_hits_by_box: dict[int, FieldHits] = {}
+    open_req_meta: list[tuple[int, int, FieldHits]] = []
+    open_depth_items: list[tuple[FieldHits, npt.NDArray[np.int64], npt.NDArray[np.int64] | None]] = []
+    for b_idx, (origin, nx, ny, off, (b_rays, b_heights, b_steps)) in enumerate(
+        zip(origins, nx_list, ny_list, ray_offsets, per_box_started, strict=True)
     ):
-        if not need_mask[off : off + nx * ny].any():
+        count = nx * ny
+        if count == 0 or not download_mask[off : off + count].any():
             continue
-        sel = np.flatnonzero(hit_owner == b_idx)
-        if len(sel):
-            sel = sel[np.argsort(s_face_np[sel], kind="stable")]
+        s_k, e_k = int(hit_starts[b_idx]), int(hit_ends[b_idx])
+        if s_k < e_k:
+            ord_f = np.argsort(s_face_np[s_k:e_k], kind="stable")
             sub_hits = FieldHits(
                 origin,
                 nx,
                 ny,
-                s_ray_np[sel] - off,
-                np.arange(len(sel), dtype=np.int64),
-                s_z_np[sel],
-                s_step_np[sel],
-                np.zeros(len(sel), np.bool_),
-                inner=s_inner_np[sel],
+                s_ray_np[s_k:e_k][ord_f] - off,
+                np.arange(e_k - s_k, dtype=np.int64),
+                s_z_np[s_k:e_k][ord_f],
+                s_step_np[s_k:e_k][ord_f],
+                np.zeros(e_k - s_k, np.bool_),
+                inner=s_inner_np[s_k:e_k][ord_f],
             )
         else:
             sub_hits = _no_hits(triangles, origin, nx, ny)
-        cuts = _open_undersides(_begun(sub_hits, b_rays, b_heights, b_steps), triangles, cell)
-        if len(cuts[0]):
-            extra_ray.append((cuts[0] + off).astype(np.int32))
-            extra_z.append(cuts[1].astype(np.float32))
-            extra_step.append(cuts[2].astype(np.int32))
-            extra_walk.append(np.zeros(len(cuts[0]), np.uint8))
-        if uw_n > 0:
-            w_sel = np.flatnonzero((uw_box_np == b_idx) & (uw_high_np >= z_span[0]) & (uw_low_np <= z_span[1]))
-            if len(w_sel):
-                b_walls = SheetWalls(uw_rays_np[w_sel] - off, uw_low_np[w_sel], uw_high_np[w_sel], uw_tri_np[w_sel])
-                started = np.bincount(np.concatenate(b_rays), minlength=nx * ny)
-                li_ray, li_z, li_step, _ = _left_inside(sub_hits, started, cuts, b_walls)
-                if len(li_ray):
-                    extra_ray.append((li_ray + off).astype(np.int32))
-                    extra_z.append(li_z.astype(np.float32))
-                    extra_step.append(li_step.astype(np.int32))
-                    extra_walk.append(np.zeros(len(li_ray), np.uint8))
+        sub_hits_by_box[b_idx] = sub_hits
+        box_open = open_mask[off : off + count]
+        if box_open.any():
+            begun = _begun(sub_hits, b_rays, b_heights, b_steps)
+            open_some = np.flatnonzero(box_open[begun.rays])
+            if len(open_some) > 0:
+                open_req_meta.append((b_idx, off, begun))
+                open_depth_items.append((begun, open_some, None))
+
+    cuts_by_box: dict[int, tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]] = {}
+    if open_depth_items:
+        open_depths = depths_batch_gpu(open_depth_items, need_extra=False, interpret=interpret)
+        for (b_idx, off, begun), (rays_d, z_d, depth_d, _) in zip(open_req_meta, open_depths, strict=True):
+            cuts = _open_undersides_from_depths(begun, triangles, cell, rays=rays_d, z=z_d, depth=depth_d)
+            cuts_by_box[b_idx] = cuts
+            if len(cuts[0]):
+                extra_ray.append((cuts[0] + off).astype(np.int32))
+                extra_z.append(cuts[1].astype(np.float32))
+                extra_step.append(cuts[2].astype(np.int32))
+                extra_walk.append(np.zeros(len(cuts[0]), np.uint8))
+
+    if uw_host is not None:
+        _append_batched_left_inside_cuts(
+            requests=requests,
+            nx_list=nx_list,
+            ny_list=ny_list,
+            ray_offsets=ray_offsets,
+            per_box_started=per_box_started,
+            sub_hits_by_box=sub_hits_by_box,
+            cuts_by_box=cuts_by_box,
+            uw_host=uw_host,
+            extra_ray=extra_ray,
+            extra_z=extra_z,
+            extra_step=extra_step,
+            extra_walk=extra_walk,
+            interpret=interpret,
+        )
 
 
 def _build_inside_and_openings_extra_hits(
@@ -2491,6 +2629,7 @@ def _build_inside_and_openings_extra_hits(
             extra_z=extra_z,
             extra_step=extra_step,
             extra_walk=extra_walk,
+            interpret=interpret,
         )
     return (
         extra_ray,
