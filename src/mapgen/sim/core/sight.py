@@ -31,7 +31,8 @@ from mapgen.sim.core.doors import (
     segment_intersects_aabb,
 )
 from mapgen.sim.core.perception_pallas import (
-    perception_pre_bvh_pallas,
+    dynamic_solid_blocks_pairs_pallas,
+    obscurants_blocks_pairs_pallas,
     resolve_perception_use_pallas,
 )
 from mapgen.sim.core.rays_pallas import (
@@ -1302,6 +1303,44 @@ def _update_held_look(
     return next_held_ok, next_held_ttl
 
 
+def _resolve_obscurants_and_solids(
+    eyes: jax.Array,
+    world: WorldDynamicState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    live: jax.Array,
+    pair_live: jax.Array,
+    area_vis: jax.Array,
+    in_range: jax.Array,
+    in_fov: jax.Array,
+    flash_ok: jax.Array,
+    diff: jax.Array,
+    dist_sq: jax.Array,
+    smoke_radius: float,
+    smoke_life: int,
+    fire_radius: float,
+    gear: GearToggleState | None,
+    use_pallas: bool | None,
+    pallas_interpret: bool,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute ``(obscured, solid_blocked)`` via Pallas-Triton on GPU or pure JAX fallback."""
+    if resolve_perception_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
+        smoke_radii = _smoke_sphere_radius(world.smoke_ttl, smoke_radius, smoke_life)
+        obscured = obscurants_blocks_pairs_pallas(eyes, world, smoke_radii, fire_radius, interpret=pallas_interpret)
+        fast_gate = pair_live & area_vis & in_range & in_fov & (~obscured) & flash_ok
+        if gear is not None and (config.enable_low_light or config.enable_glare):
+            lane_has_light = jnp.any(live & gear.light_on.astype(jnp.bool_), axis=-1)
+            need_solid = fast_gate | (pair_live & area_vis & lane_has_light[:, None, None])
+        else:
+            need_solid = fast_gate
+        solid_blocked = dynamic_solid_blocks_pairs_pallas(eyes, world, tables, need_solid, interpret=pallas_interpret)
+        return obscured, solid_blocked
+    smoke_blocked = _smoke_blocks_pairs(eyes, world, smoke_radius, smoke_life, diff=diff, dist_sq=dist_sq)
+    fire_blocked = _fire_blocks_pairs(eyes, world, fire_radius, diff=diff)
+    return smoke_blocked | fire_blocked, _dynamic_solid_blocks_pairs(eyes, world, tables)
+
+
 def step_perception(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -1354,86 +1393,68 @@ def step_perception(  # noqa: PLR0917
         flash_full_ticks=flash_full_ticks,
     )
 
-    if resolve_perception_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
-        smoke_radii = _smoke_sphere_radius(world.smoke_ttl, smoke_radius, smoke_life)
-        pre_bvh_sight, next_held_ok, next_held_ttl = perception_pre_bvh_pallas(
-            key_look,
-            eyes,
-            live,
-            flash_ok[:, :, 0],
-            agents,
-            perception,
-            world,
-            tables,
-            config,
-            sight_range=sight_range,
-            fov_deg=fov_deg,
-            smoke_radii=smoke_radii,
-            fire_radius=fire_radius,
-            gear=gear,
-            full_light=full_light,
-            dark_miss_max=dark_miss_max,
-            low_light_strength=low_light_strength,
-            glare_scale=glare_scale,
-            glare_range=DEFAULT_GLARE_RANGE,
-            glare_beam_power=DEFAULT_GLARE_BEAM_POWER,
-            glare_view_cone=DEFAULT_GLARE_VIEW_CONE,
-            glare_hide_cone=DEFAULT_GLARE_HIDE_CONE,
-            glare_flashlight_light=DEFAULT_GLARE_FLASHLIGHT_LIGHT,
-            night_dark_range_scale=DEFAULT_NIGHT_DARK_RANGE_SCALE,
-            night_light_spot_scale=DEFAULT_NIGHT_LIGHT_SPOT_SCALE,
-            interpret=pallas_interpret,
-        )
+    # Base area-visibility lookup and range/FOV gating.
+    eye_self = jnp.eye(num_agents, dtype=jnp.bool_)[None, :, :]
+    pair_live = live[:, :, None] & live[:, None, :] & (~eye_self)
+    area_vis = _lookup_area_sight(agents, tables)
+
+    diff = eyes[:, None, :, :] - eyes[:, :, None, :]
+    dist_sq = jnp.sum(diff * diff, axis=-1)
+    if config.is_night_map:
+        pair_range = _night_pair_range(diff, agents.yaw, sight_range, gear)
+        in_range = dist_sq <= (pair_range * pair_range)
     else:
-        # Base area-visibility lookup and range/FOV gating.
-        eye_self = jnp.eye(num_agents, dtype=jnp.bool_)[None, :, :]
-        pair_live = live[:, :, None] & live[:, None, :] & (~eye_self)
-        area_vis = _lookup_area_sight(agents, tables)
+        in_range = dist_sq <= jnp.float32(sight_range * sight_range)
+    in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg, diff=diff, dist_sq=dist_sq)
 
-        diff = eyes[:, None, :, :] - eyes[:, :, None, :]
-        dist_sq = jnp.sum(diff * diff, axis=-1)
-        if config.is_night_map:
-            pair_range = _night_pair_range(diff, agents.yaw, sight_range, gear)
-            in_range = dist_sq <= (pair_range * pair_range)
-        else:
-            in_range = dist_sq <= jnp.float32(sight_range * sight_range)
-        in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg, diff=diff, dist_sq=dist_sq)
+    obscured, solid_blocked = _resolve_obscurants_and_solids(
+        eyes,
+        world,
+        tables,
+        config,
+        live=live,
+        pair_live=pair_live,
+        area_vis=area_vis,
+        in_range=in_range,
+        in_fov=in_fov,
+        flash_ok=flash_ok,
+        diff=diff,
+        dist_sq=dist_sq,
+        smoke_radius=smoke_radius,
+        smoke_life=smoke_life,
+        fire_radius=fire_radius,
+        gear=gear,
+        use_pallas=use_pallas,
+        pallas_interpret=pallas_interpret,
+    )
 
-        # Smoke and fire line-of-sight blocking, plus solid dynamic doors and opaque crates.
-        smoke_blocked = _smoke_blocks_pairs(eyes, world, smoke_radius, smoke_life, diff=diff, dist_sq=dist_sq)
-        fire_blocked = _fire_blocks_pairs(eyes, world, fire_radius, diff=diff)
-        solid_blocked = _dynamic_solid_blocks_pairs(eyes, world, tables)
+    # Per-area darkness, flashlight illumination/reveal, laser reveal, and flashlight glare.
+    base_los = pair_live & area_vis & (~solid_blocked)
+    dark_miss, glare_miss, no_light_glare_miss = _lighting_and_glare_miss(
+        eyes,
+        agents,
+        tables,
+        config,
+        live=live,
+        base_los=base_los,
+        gear=gear,
+        full_light=full_light,
+        dark_miss_max=dark_miss_max,
+        low_light_strength=low_light_strength,
+        glare_scale=glare_scale,
+    )
 
-        # Per-area darkness, flashlight illumination/reveal, laser reveal, and flashlight glare.
-        base_los = pair_live & area_vis & (~solid_blocked)
-        dark_miss, glare_miss, no_light_glare_miss = _lighting_and_glare_miss(
-            eyes,
-            agents,
-            tables,
-            config,
-            live=live,
-            base_los=base_los,
-            gear=gear,
-            full_light=full_light,
-            dark_miss_max=dark_miss_max,
-            low_light_strength=low_light_strength,
-            glare_scale=glare_scale,
-        )
+    # Held obscurant, darkness, and glare look draws per pair with LOOK_TICKS persistence.
+    next_held_ok, next_held_ttl = _update_held_look(
+        key_look,
+        perception,
+        obscured=obscured,
+        dark_miss=dark_miss,
+        glare_miss=glare_miss,
+        no_light_glare_miss=no_light_glare_miss,
+    )
 
-        # Held obscurant, darkness, and glare look draws per pair with LOOK_TICKS persistence.
-        obscured = smoke_blocked | fire_blocked
-        next_held_ok, next_held_ttl = _update_held_look(
-            key_look,
-            perception,
-            obscured=obscured,
-            dark_miss=dark_miss,
-            glare_miss=glare_miss,
-            no_light_glare_miss=no_light_glare_miss,
-        )
-
-        pre_bvh_sight = (
-            pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok & next_held_ok
-        )
+    pre_bvh_sight = pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok & next_held_ok
     if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
         geom_blocked = _bvh_blocks_pairs(eyes, pre_bvh_sight, tables.sight_bvh)
         new_sight = pre_bvh_sight & (~geom_blocked)

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.core.ballistics import default_ballistics_tables
-from mapgen.sim.core.bvh import SightBVH, build_sight_bvh
+from mapgen.sim.core.bvh import SightBVH, build_sight_bvh, bvh_segments_blocked
 from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
@@ -481,3 +481,26 @@ def test_pallas_perception_empty_obscurants_and_no_solids_parity() -> None:
         )
     )(jax.random.PRNGKey(404))
     _assert_perception_parity(out_pallas, out_ref)
+
+
+def test_bvh_pallas_prefix_sum_compaction_parity() -> None:
+    """Verify bijective prefix-sum active-ray compaction in ``bvh_segments_blocked`` is bit-exact."""
+    bvh = _build_bvh()
+    rng = np.random.default_rng(707)
+    num_rays = 523  # >= 8 * 32 and non-multiple of 32
+    p0 = rng.uniform([-100.0, -150.0, 5.0], [300.0, 150.0, 140.0], size=(num_rays, 3)).astype(np.float32)
+    p1 = rng.uniform([-100.0, -150.0, 5.0], [300.0, 150.0, 140.0], size=(num_rays, 3)).astype(np.float32)
+    active = rng.random(num_rays) < 0.08  # sparse 8% active mask
+
+    p0_j, p1_j, act_j = jnp.asarray(p0), jnp.asarray(p1), jnp.asarray(active)
+    use_interpret = not pallas_triton_available()
+
+    out_pallas = jax.jit(
+        lambda a, b, m: bvh_segments_blocked(bvh, a, b, active_mask=m, use_pallas=True, interpret=use_interpret)
+    )(p0_j, p1_j, act_j)
+    out_ref = jax.jit(lambda a, b, m: bvh_segments_blocked(bvh, a, b, active_mask=m, use_pallas=False))(
+        p0_j, p1_j, act_j
+    )
+    np.testing.assert_array_equal(np.asarray(out_pallas), np.asarray(out_ref))
+    assert not bool(np.any(np.asarray(out_pallas)[~active]))
+    assert bool(np.any(np.asarray(out_pallas)))
