@@ -59,6 +59,10 @@ PALLAS_INSIDE_BLOCK: Final = 32
 _GRID_SPEC_LADDER: Final[tuple[int, ...]] = (16, 64, 256, 1024)
 # Maximum number of `SOLID_RAY_CHUNK` chunks queued before host readback to pipeline launches cleanly.
 _INSIDE_PIPELINE_CHUNKS: Final = 4
+# Maximum number of `RAY_CHUNK` chunks queued before host readback in batched any-hit / pair visibility.
+_ANY_HIT_PIPELINE_CHUNKS: Final = 4
+# Pair wave size for GPU-native area-pair visibility (bounds host RAM and VRAM).
+PAIR_CHUNK: Final = 65_536
 # Borderline tolerances for flagging ambiguous float32 inside-solid queries for exact float64 CPU re-check.
 _BARY_BORDER_EPS: Final = 2e-4
 _T_BORDER_EPS: Final = 1e-3
@@ -71,7 +75,7 @@ _JAX_LOCK: Final = JAX_DEVICE_LOCK
 # Auto-mode minimum batch size to amortize BVH build and device launch latency (large sight batches only).
 AUTO_MIN_RAYS: Final = 32_768
 # Segment endpoint inset matching `mapgen.geometry.collision._RAY_EPSILON`.
-RAY_EPSILON: Final = 1e-3
+RAY_EPSILON: Final = 0.01
 # Conservative AABB inflation in world units to prevent float32 slab false-misses.
 _AABB_PAD: Final = 1e-3
 # Barycentric edge tolerance for watertight triangle hits in float32.
@@ -275,6 +279,60 @@ def _safe_inv_dir(dirs: jax.Array) -> jax.Array:
     return jnp.where(nonzero, jnp.float32(1.0) / safe, fallback)
 
 
+def _xla_any_hit_leaf_test(
+    leaf_data: tuple[jax.Array, jax.Array, jax.Array],
+    origins: jax.Array,
+    dirs: jax.Array,
+    t_maxs: jax.Array,
+    *,
+    test_leaf: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Evaluate any-hit Moller-Trumbore, clean interior hit, and borderline flags across ``LEAF_SIZE`` triangles."""
+    v0, e1, e2 = leaf_data
+    zero, one = jnp.float32(0.0), jnp.float32(1.0)
+    bary_eps, det_eps = jnp.float32(_BARY_EPS), jnp.float32(_DET_EPS)
+    neg_bary_b, pos_bary_b = jnp.float32(-_BARY_BORDER_EPS), jnp.float32(1.0 + _BARY_BORDER_EPS)
+    bary_lo_b, bary_hi_b = jnp.float32(_BARY_BORDER_EPS), jnp.float32(1.0 - _BARY_BORDER_EPS)
+    neg_t_b, pos_t_b = jnp.float32(-_T_BORDER_EPS), jnp.float32(_T_BORDER_EPS)
+    det_b = jnp.float32(_DET_BORDER_EPS)
+
+    pvec = jnp.cross(dirs[:, None, :], e2)
+    det = jnp.sum(e1 * pvec, axis=-1)
+    abs_det = jnp.abs(det)
+    valid_det = abs_det > det_eps
+    inv_det = jnp.where(valid_det, one / jnp.where(valid_det, det, one), zero)
+    tvec = origins[:, None, :] - v0
+    u = jnp.sum(tvec * pvec, axis=-1) * inv_det
+    qvec = jnp.cross(tvec, e1)
+    v = jnp.sum(dirs[:, None, :] * qvec, axis=-1) * inv_det
+    t = jnp.sum(e2 * qvec, axis=-1) * inv_det
+    uv = u + v
+    tri_hit = (
+        valid_det & (u >= -bary_eps) & (v >= -bary_eps) & (uv <= one + bary_eps) & (t >= zero) & (t < t_maxs[:, None])
+    )
+    clean_tri = (
+        (abs_det > det_b)
+        & (u > bary_lo_b)
+        & (v > bary_lo_b)
+        & (uv < bary_hi_b)
+        & (t > pos_t_b)
+        & (t < t_maxs[:, None] - pos_t_b)
+    )
+    wide_bary = (u >= neg_bary_b) & (v >= neg_bary_b) & (uv <= pos_bary_b)
+    near_edge = (u <= bary_lo_b) | (v <= bary_lo_b) | (uv >= bary_hi_b)
+    near_t0 = (t >= neg_t_b) & (t <= pos_t_b)
+    near_tmax = jnp.abs(t - t_maxs[:, None]) <= pos_t_b
+    near_det = (abs_det > zero) & (abs_det <= det_b)
+    tri_border = near_det | (
+        valid_det & wide_bary & (t >= neg_t_b) & (t <= t_maxs[:, None] + pos_t_b) & (near_edge | near_t0 | near_tmax)
+    )
+    return (
+        test_leaf & jnp.any(tri_hit, axis=-1),
+        test_leaf & jnp.any(clean_tri, axis=-1),
+        test_leaf & jnp.any(tri_border, axis=-1),
+    )
+
+
 @jax.jit
 def _trace_any_hit_kernel(  # noqa: PLR0917
     bmin: jax.Array,
@@ -287,27 +345,32 @@ def _trace_any_hit_kernel(  # noqa: PLR0917
     origins: jax.Array,
     dirs: jax.Array,
     t_maxs: jax.Array,
-) -> jax.Array:
-    """Return boolean array ``(R,)`` indicating whether each ray hits any triangle in ``[0, t_max)``."""
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(hit, borderline)`` indicating whether each ray hits any triangle in ``[0, t_max)``."""
     num_rays = origins.shape[0]
     max_steps = jnp.int32(bmin.shape[0])
     inv_dirs = _safe_inv_dir(dirs)
     zero = jnp.float32(0.0)
-    one = jnp.float32(1.0)
-    bary_eps = jnp.float32(_BARY_EPS)
-    det_eps = jnp.float32(_DET_EPS)
+    cull_t = t_maxs + jnp.float32(_T_BORDER_EPS)
 
-    init_node = jnp.where(t_maxs > zero, jnp.int32(0), jnp.int32(-1))
-    init_hit = jnp.zeros((num_rays,), dtype=jnp.bool_)
-    init_step = jnp.int32(0)
+    active_init = t_maxs > zero
+    init_state = (
+        jnp.where(active_init, jnp.int32(0), jnp.int32(-1)),
+        jnp.zeros((num_rays,), dtype=jnp.bool_),
+        jnp.zeros((num_rays,), dtype=jnp.bool_),
+        jnp.zeros((num_rays,), dtype=jnp.bool_),
+        jnp.int32(0),
+    )
 
-    def cond(state: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
-        node, hit, step = state
-        return jnp.any((node >= 0) & (~hit)) & (step < max_steps)
+    def cond(state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        node, _, clean_hit, _, step = state
+        return jnp.any((node >= 0) & (~clean_hit)) & (step < max_steps)
 
-    def body(state: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
-        node, hit, step = state
-        active = (node >= 0) & (~hit)
+    def body(
+        state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+        node, hit, clean_hit, border, step = state
+        active = (node >= 0) & (~clean_hit)
         safe_node = jnp.maximum(node, jnp.int32(0))
 
         t0 = (bmin[safe_node] - origins) * inv_dirs
@@ -320,45 +383,29 @@ def _trace_any_hit_kernel(  # noqa: PLR0917
             jnp.minimum(jnp.maximum(t0[:, 0], t1[:, 0]), jnp.maximum(t0[:, 1], t1[:, 1])),
             jnp.maximum(t0[:, 2], t1[:, 2]),
         )
-        aabb_hit = active & (tmax >= jnp.maximum(tmin, zero)) & (tmin <= t_maxs)
+        aabb_hit = active & (tmax >= jnp.maximum(tmin, zero)) & (tmin <= cull_t)
 
         lidx = leaf_idx[safe_node]
         is_leaf = lidx >= 0
         test_leaf = aabb_hit & is_leaf
         safe_lidx = jnp.maximum(lidx, jnp.int32(0))
-
-        v0 = leaf_v0[safe_lidx]
-        e1 = leaf_e1[safe_lidx]
-        e2 = leaf_e2[safe_lidx]
-        pvec = jnp.cross(dirs[:, None, :], e2)
-        det = jnp.sum(e1 * pvec, axis=-1)
-        valid_det = jnp.abs(det) > det_eps
-        inv_det = jnp.where(valid_det, one / jnp.where(valid_det, det, one), zero)
-        tvec = origins[:, None, :] - v0
-        u = jnp.sum(tvec * pvec, axis=-1) * inv_det
-        qvec = jnp.cross(tvec, e1)
-        v = jnp.sum(dirs[:, None, :] * qvec, axis=-1) * inv_det
-        t = jnp.sum(e2 * qvec, axis=-1) * inv_det
-        tri_hit = (
-            valid_det
-            & (u >= -bary_eps)
-            & (v >= -bary_eps)
-            & (u + v <= one + bary_eps)
-            & (t >= zero)
-            & (t < t_maxs[:, None])
+        leaf_hit, leaf_clean, leaf_border = _xla_any_hit_leaf_test(
+            (leaf_v0[safe_lidx], leaf_e1[safe_lidx], leaf_e2[safe_lidx]),
+            origins,
+            dirs,
+            t_maxs,
+            test_leaf=test_leaf,
         )
-        leaf_hit = test_leaf & jnp.any(tri_hit, axis=-1)
-
-        new_hit = hit | leaf_hit
         next_node = jnp.where(
-            (~active) | leaf_hit,
+            (~active) | leaf_clean,
             jnp.int32(-1),
             jnp.where(aabb_hit & (~is_leaf), node + jnp.int32(1), miss_next[safe_node]),
         )
-        return next_node, new_hit, step + jnp.int32(1)
+        return next_node, hit | leaf_hit, clean_hit | leaf_clean, border | leaf_border, step + jnp.int32(1)
 
-    _, final_hit, _ = jax.lax.while_loop(cond, body, (init_node, init_hit, init_step))
-    return final_hit
+    _, final_hit, final_clean, final_border, _ = jax.lax.while_loop(cond, body, init_state)
+    is_borderline = (active_init & (~final_clean) & (final_border | final_hit)).astype(jnp.uint8)
+    return final_hit, is_borderline
 
 
 def _xla_first_hit_leaf_test(
@@ -767,14 +814,20 @@ def _pallas_leaf_any_hit(
     ray_orig: tuple[jax.Array, jax.Array, jax.Array],
     ray_dir: tuple[jax.Array, jax.Array, jax.Array],
     load_fn: Any,
-) -> jax.Array:
-    """Test ``LEAF_SIZE`` triangles per lane in registers and return ``int32`` 1/0 mask of any hit in ``[0, t_max)``."""
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Test ``LEAF_SIZE`` triangles per lane and return ``int32`` 1/0 masks ``(hit, clean_hit, borderline)``."""
     leaf_v0_ref, leaf_e1_ref, leaf_e2_ref = leaf_refs
     ox, oy, oz = ray_orig
     dx, dy, dz = ray_dir
     zero, one = jnp.float32(0.0), jnp.float32(1.0)
     neg_bary, pos_bary, det_eps = jnp.float32(-_BARY_EPS), jnp.float32(1.0 + _BARY_EPS), jnp.float32(_DET_EPS)
+    neg_bary_b, pos_bary_b = jnp.float32(-_BARY_BORDER_EPS), jnp.float32(1.0 + _BARY_BORDER_EPS)
+    bary_lo_b, bary_hi_b = jnp.float32(_BARY_BORDER_EPS), jnp.float32(1.0 - _BARY_BORDER_EPS)
+    neg_t_b, pos_t_b = jnp.float32(-_T_BORDER_EPS), jnp.float32(_T_BORDER_EPS)
+    det_b = jnp.float32(_DET_BORDER_EPS)
     hit = jnp.zeros((PALLAS_RAY_BLOCK,), dtype=jnp.bool_)
+    clean_hit = jnp.zeros((PALLAS_RAY_BLOCK,), dtype=jnp.bool_)
+    border = jnp.zeros((PALLAS_RAY_BLOCK,), dtype=jnp.bool_)
     for k in range(LEAF_SIZE):
         v0x = load_fn(leaf_v0_ref.at[safe_lidx, k, 0], mask=test_leaf, other=zero)
         v0y = load_fn(leaf_v0_ref.at[safe_lidx, k, 1], mask=test_leaf, other=zero)
@@ -788,22 +841,44 @@ def _pallas_leaf_any_hit(
 
         px, py, pz = dy * e2z - dz * e2y, dz * e2x - dx * e2z, dx * e2y - dy * e2x
         det = e1x * px + e1y * py + e1z * pz
-        valid_det = jnp.abs(det) > det_eps
+        abs_det = jnp.abs(det)
+        valid_det = abs_det > det_eps
         inv_det = jnp.where(valid_det, one / jnp.where(valid_det, det, one), zero)
         tx, ty, tz = ox - v0x, oy - v0y, oz - v0z
         u = (tx * px + ty * py + tz * pz) * inv_det
         qx, qy, qz = ty * e1z - tz * e1y, tz * e1x - tx * e1z, tx * e1y - ty * e1x
         v = (dx * qx + dy * qy + dz * qz) * inv_det
         t = (e2x * qx + e2y * qy + e2z * qz) * inv_det
+        uv = u + v
         tri_hit = (
-            test_leaf & valid_det & (u >= neg_bary) & (v >= neg_bary) & (u + v <= pos_bary) & (t >= zero) & (t < t_max)
+            test_leaf & valid_det & (u >= neg_bary) & (v >= neg_bary) & (uv <= pos_bary) & (t >= zero) & (t < t_max)
+        )
+        tri_clean = (
+            test_leaf
+            & (abs_det > det_b)
+            & (u > bary_lo_b)
+            & (v > bary_lo_b)
+            & (uv < bary_hi_b)
+            & (t > pos_t_b)
+            & (t < t_max - pos_t_b)
+        )
+        wide_bary = (u >= neg_bary_b) & (v >= neg_bary_b) & (uv <= pos_bary_b)
+        near_edge = (u <= bary_lo_b) | (v <= bary_lo_b) | (uv >= bary_hi_b)
+        near_t0 = (t >= neg_t_b) & (t <= pos_t_b)
+        near_tmax = jnp.abs(t - t_max) <= pos_t_b
+        near_det = (abs_det > zero) & (abs_det <= det_b)
+        tri_border = test_leaf & (
+            near_det
+            | (valid_det & wide_bary & (t >= neg_t_b) & (t <= t_max + pos_t_b) & (near_edge | near_t0 | near_tmax))
         )
         hit = hit | tri_hit
-    return hit.astype(jnp.int32)
+        clean_hit = clean_hit | tri_clean
+        border = border | tri_border
+    return hit.astype(jnp.int32), clean_hit.astype(jnp.int32), border.astype(jnp.int32)
 
 
 def _make_any_hit_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
-    """Build a fused Pallas-Triton any-hit BVH kernel with runtime ``n_active`` for fixed-chunk tracing."""
+    """Build a fused Pallas-Triton any-hit BVH kernel returning ``(hit, borderline)`` with runtime ``n_active``."""
     triton_mod = importlib.import_module("jax.experimental.pallas.triton")
     load_fn = triton_mod.load
     store_fn = triton_mod.store
@@ -822,6 +897,7 @@ def _make_any_hit_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
         t_maxs_ref: Any,
         n_active_ref: Any,
         out_hit_ref: Any,
+        out_border_ref: Any,
     ) -> None:
         pid = pl.program_id(0)
         block_start = pid * jnp.int32(PALLAS_RAY_BLOCK)
@@ -830,10 +906,12 @@ def _make_any_hit_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
         in_bounds = ray_idx < n_active
         safe_ray = jnp.minimum(ray_idx, jnp.int32(num_rays - 1))
 
-        def _run_block() -> jax.Array:
+        def _run_block() -> tuple[jax.Array, jax.Array]:
             zero = jnp.float32(0.0)
+            pos_t_b = jnp.float32(_T_BORDER_EPS)
             tmax = load_fn(t_maxs_ref.at[safe_ray], mask=in_bounds, other=zero)
             active_init = in_bounds & (tmax > zero)
+            cull_t = tmax + pos_t_b
             ray_orig = (
                 load_fn(origins_ref.at[safe_ray, 0], mask=active_init, other=zero),
                 load_fn(origins_ref.at[safe_ray, 1], mask=active_init, other=zero),
@@ -852,13 +930,13 @@ def _make_any_hit_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
             leaf_refs = (leaf_v0_ref, leaf_e1_ref, leaf_e2_ref)
             max_steps = jnp.int32(num_nodes)
             init_node = jnp.where(active_init, jnp.int32(0), jnp.int32(-1))
-            init_hit = jnp.zeros((PALLAS_RAY_BLOCK,), dtype=jnp.int32)
+            zeros_i32 = jnp.zeros((PALLAS_RAY_BLOCK,), dtype=jnp.int32)
 
             def body(
-                state: tuple[jax.Array, jax.Array, jax.Array],
-            ) -> tuple[jax.Array, jax.Array, jax.Array]:
-                node, hit, step = state
-                active = (node >= jnp.int32(0)) & (hit == jnp.int32(0))
+                state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+            ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+                node, hit, clean_hit, border, step = state
+                active = (node >= jnp.int32(0)) & (clean_hit == jnp.int32(0))
                 safe_node = jnp.maximum(node, jnp.int32(0))
                 aabb_hit = _pallas_slab_hit_face(
                     bmin_ref,
@@ -867,14 +945,14 @@ def _make_any_hit_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
                     active,
                     ray_orig=ray_orig,
                     ray_inv_dir=ray_inv,
-                    best_t=tmax,
+                    best_t=cull_t,
                     load_fn=load_fn,
                 )
                 lidx = load_fn(leaf_idx_ref.at[safe_node], mask=active, other=jnp.int32(-1))
                 mnext = load_fn(miss_next_ref.at[safe_node], mask=active, other=jnp.int32(-1))
                 is_leaf = lidx >= jnp.int32(0)
                 test_leaf = aabb_hit & is_leaf
-                leaf_hit = jax.lax.cond(
+                leaf_hit, leaf_clean, leaf_border = jax.lax.cond(
                     _any_lane_triton(test_leaf),
                     lambda: _pallas_leaf_any_hit(
                         leaf_refs,
@@ -885,28 +963,39 @@ def _make_any_hit_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
                         ray_dir=ray_dir,
                         load_fn=load_fn,
                     ),
-                    lambda: jnp.zeros((PALLAS_RAY_BLOCK,), dtype=jnp.int32),
+                    lambda: (zeros_i32, zeros_i32, zeros_i32),
                 )
                 new_hit = jnp.where(leaf_hit > jnp.int32(0), jnp.int32(1), hit)
+                new_clean = jnp.where(leaf_clean > jnp.int32(0), jnp.int32(1), clean_hit)
+                new_border = jnp.where(leaf_border > jnp.int32(0), jnp.int32(1), border)
                 next_node = jnp.where(
-                    (~active) | (leaf_hit > jnp.int32(0)),
+                    (~active) | (leaf_clean > jnp.int32(0)),
                     jnp.int32(-1),
                     jnp.where(aabb_hit & (~is_leaf), node + jnp.int32(1), mnext),
                 )
-                return next_node, new_hit, step + jnp.int32(1)
+                return next_node, new_hit, new_clean, new_border, step + jnp.int32(1)
 
-            _, final_hit, _ = jax.lax.while_loop(
-                lambda st: _any_lane_triton(st[0] >= jnp.int32(0)) & (st[2] < max_steps),
+            _, final_hit, final_clean, final_border_i, _ = jax.lax.while_loop(
+                lambda st: _any_lane_triton((st[0] >= jnp.int32(0)) & (st[2] == jnp.int32(0))) & (st[4] < max_steps),
                 body,
-                (init_node, init_hit, jnp.int32(0)),
+                (init_node, zeros_i32, zeros_i32, zeros_i32, jnp.int32(0)),
             )
-            return final_hit
+            final_border = (
+                active_init
+                & (final_clean == jnp.int32(0))
+                & ((final_border_i > jnp.int32(0)) | (final_hit > jnp.int32(0)))
+            ).astype(jnp.uint8)
+            return final_hit, final_border
 
-        def _noop() -> jax.Array:
-            return jnp.zeros((PALLAS_RAY_BLOCK,), dtype=jnp.int32)
+        def _noop() -> tuple[jax.Array, jax.Array]:
+            return (
+                jnp.zeros((PALLAS_RAY_BLOCK,), dtype=jnp.int32),
+                jnp.zeros((PALLAS_RAY_BLOCK,), dtype=jnp.uint8),
+            )
 
-        final_hit = jax.lax.cond(block_start < n_active, _run_block, _noop)
+        final_hit, final_border = jax.lax.cond(block_start < n_active, _run_block, _noop)
         store_fn(out_hit_ref.at[safe_ray], final_hit, mask=in_bounds)
+        store_fn(out_border_ref.at[safe_ray], final_border, mask=in_bounds)
 
     return kernel
 
@@ -926,8 +1015,8 @@ def _trace_any_hit_pallas(  # noqa: PLR0917
     n_active: jax.Array,
     *,
     interpret: bool = False,
-) -> jax.Array:
-    """Trace any-hit visibility rays via a fused Pallas-Triton BVH kernel with fixed chunk shape."""
+) -> tuple[jax.Array, jax.Array]:
+    """Trace any-hit visibility rays and borderline flags via a fused Pallas-Triton BVH kernel."""
     num_rays = int(origins.shape[0])
     num_nodes = int(bmin.shape[0])
     num_blocks = (num_rays + PALLAS_RAY_BLOCK - 1) // PALLAS_RAY_BLOCK
@@ -937,15 +1026,18 @@ def _trace_any_hit_pallas(  # noqa: PLR0917
         if interpret or not _pallas_triton_available()
         else importlib.import_module("jax.experimental.pallas.triton").CompilerParams(num_warps=2)
     )
-    out: jax.Array = pl.pallas_call(
+    out_hit, out_border = pl.pallas_call(
         _make_any_hit_pallas_kernel(num_rays, num_nodes),
-        out_shape=jax.ShapeDtypeStruct((num_rays,), jnp.int32),
+        out_shape=(
+            jax.ShapeDtypeStruct((num_rays,), jnp.int32),
+            jax.ShapeDtypeStruct((num_rays,), jnp.uint8),
+        ),
         grid=(num_blocks,),
         interpret=interpret,
         compiler_params=compiler_params,
         name="gpu_raytrace_any_hit_pallas",
     )(bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, origins, dirs, inv_dirs, t_maxs, n_active)
-    return out > jnp.int32(0)
+    return out_hit > jnp.int32(0), out_border
 
 
 # Large finite sentinel distance used in fused inside-solid BVH traversal (avoids inf arithmetic in Triton).
@@ -1589,6 +1681,105 @@ def _ray_batch_size(count: int, chunk_size: int, *, fixed_chunk: bool | None = N
     return _padded_batch_size(chunk_size) if use_fixed else _padded_batch_size(count)
 
 
+@functools.partial(jax.jit, static_argnames=("ray_epsilon",))
+def _generate_pair_center_rays_gpu(
+    points_local: jax.Array,
+    src_idx: jax.Array,
+    dst_idx: jax.Array,
+    n_active: jax.Array,
+    *,
+    ray_epsilon: float,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Generate center-to-center (sample 0 -> sample 0) BVH-local rays for area pairs directly in VRAM."""
+    num_rays = src_idx.shape[0]
+    p0 = points_local[src_idx, 0]
+    p1 = points_local[dst_idx, 0]
+    delta = p1 - p0
+    length = jnp.linalg.norm(delta, axis=-1)
+    active = jnp.arange(num_rays, dtype=jnp.int32) < n_active[0]
+    two_eps = jnp.float32(2.0 * ray_epsilon)
+    valid = active & (length > two_eps)
+    len_border = active & (jnp.abs(length - two_eps) <= jnp.float32(_T_BORDER_EPS))
+    safe_len = jnp.where(valid, length, jnp.float32(1.0))
+    fallback_dir = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float32)
+    dirs = jnp.where(valid[:, None], delta / safe_len[:, None], fallback_dir)
+    origins = p0 + dirs * jnp.float32(ray_epsilon)
+    t_maxs = jnp.where(valid, length - two_eps, jnp.float32(0.0))
+    return origins, dirs, t_maxs, len_border
+
+
+@jax.jit
+def _reduce_center_hits_gpu(
+    hit: jax.Array,
+    border: jax.Array,
+    len_border: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Combine center-ray any-hit and borderline masks on GPU into ``(def_clear, is_border)``."""
+    is_border = (border != jnp.uint8(0)) | len_border
+    def_clear = (~hit) & (~is_border)
+    return def_clear, is_border
+
+
+@functools.partial(jax.jit, static_argnames=("ray_epsilon", "chunk_rays"))
+def _generate_pair_sample_rays_gpu(  # noqa: PLR0917
+    points_local: jax.Array,
+    src_idx: jax.Array,
+    dst_idx: jax.Array,
+    s_idx: jax.Array,
+    d_idx: jax.Array,
+    n_pairs: jax.Array,
+    *,
+    ray_epsilon: float,
+    chunk_rays: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Generate remaining sample-pair BVH-local rays for area pairs directly in VRAM, padded to ``chunk_rays``."""
+    pairs_cap = src_idx.shape[0]
+    p0 = points_local[src_idx[:, None], s_idx[None, :]]
+    p1 = points_local[dst_idx[:, None], d_idx[None, :]]
+    delta = p1 - p0
+    length = jnp.linalg.norm(delta, axis=-1)
+    pair_active = jnp.arange(pairs_cap, dtype=jnp.int32)[:, None] < n_pairs[0]
+    two_eps = jnp.float32(2.0 * ray_epsilon)
+    valid = pair_active & (length > two_eps)
+    len_border = pair_active & (jnp.abs(length - two_eps) <= jnp.float32(_T_BORDER_EPS))
+    safe_len = jnp.where(valid, length, jnp.float32(1.0))
+    fallback_dir = jnp.array([1.0, 0.0, 0.0], dtype=jnp.float32)
+    dirs = jnp.where(valid[..., None], delta / safe_len[..., None], fallback_dir)
+    origins = p0 + dirs * jnp.float32(ray_epsilon)
+    t_maxs = jnp.where(valid, length - two_eps, jnp.float32(0.0))
+
+    n_used = pairs_cap * int(s_idx.shape[0])
+    origins_flat = origins.reshape(n_used, 3)
+    dirs_flat = dirs.reshape(n_used, 3)
+    t_maxs_flat = t_maxs.reshape(n_used)
+    len_border_flat = len_border.reshape(n_used)
+    pad_n = chunk_rays - n_used
+    if pad_n > 0:
+        origins_flat = jnp.pad(origins_flat, ((0, pad_n), (0, 0)))
+        dirs_flat = jnp.pad(dirs_flat, ((0, pad_n), (0, 0)), constant_values=jnp.float32(1.0))
+        t_maxs_flat = jnp.pad(t_maxs_flat, (0, pad_n), constant_values=jnp.float32(0.0))
+        len_border_flat = jnp.pad(len_border_flat, (0, pad_n), constant_values=False)
+    return origins_flat, dirs_flat, t_maxs_flat, len_border_flat
+
+
+@functools.partial(jax.jit, static_argnames=("pairs_cap", "rays_per_pair"))
+def _reduce_pair_hits_gpu(
+    hit: jax.Array,
+    border: jax.Array,
+    len_border: jax.Array,
+    *,
+    pairs_cap: int,
+    rays_per_pair: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Reduce per-ray any-hit and borderline flags to per-pair ``(def_clear, any_border)`` on GPU."""
+    n_used = pairs_cap * rays_per_pair
+    h = hit[:n_used].reshape(pairs_cap, rays_per_pair)
+    b = ((border[:n_used] != jnp.uint8(0)) | len_border[:n_used]).reshape(pairs_cap, rays_per_pair)
+    def_clear = jnp.any((~h) & (~b), axis=1)
+    any_border = jnp.any(b, axis=1)
+    return def_clear, any_border
+
+
 class JaxRayIntersector:
     """Device-resident BVH ray-triangle intersector for batched visibility and closest-hit queries."""
 
@@ -1631,6 +1822,7 @@ class JaxRayIntersector:
             )
         return self._device_arrays
 
+    @overload
     def visible_many(
         self,
         segments: npt.ArrayLike,
@@ -1638,24 +1830,54 @@ class JaxRayIntersector:
         chunk_size: int = RAY_CHUNK,
         use_pallas: bool | None = None,
         interpret: bool = False,
-    ) -> npt.NDArray[np.bool_]:
-        """For N segments ``(N, 2, 3)``, return whether each segment is clear of the mesh."""
+        return_borderline: Literal[False] = False,
+    ) -> npt.NDArray[np.bool_]: ...
+
+    @overload
+    def visible_many(
+        self,
+        segments: npt.ArrayLike,
+        *,
+        chunk_size: int = RAY_CHUNK,
+        use_pallas: bool | None = None,
+        interpret: bool = False,
+        return_borderline: Literal[True],
+    ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]: ...
+
+    def visible_many(
+        self,
+        segments: npt.ArrayLike,
+        *,
+        chunk_size: int = RAY_CHUNK,
+        use_pallas: bool | None = None,
+        interpret: bool = False,
+        return_borderline: bool = False,
+    ) -> npt.NDArray[np.bool_] | tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
+        """For N segments ``(N, 2, 3)``, return whether each segment is clear of the mesh.
+
+        When ``return_borderline`` is True, also returns a boolean mask of segments near float32
+        triangle-edge, endpoint, or near-parallel tolerances that should be re-verified on CPU.
+        """
         pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
         count = len(pairs)
         result = np.ones(count, dtype=np.bool_)
+        border = np.zeros(count, dtype=np.bool_)
         if self._empty or count == 0:
-            return result
+            return (result, border) if return_borderline else result
         starts, ends = pairs[:, 0], pairs[:, 1]
         deltas = ends - starts
         lengths = np.linalg.norm(deltas, axis=1)
-        cast = lengths > 2.0 * RAY_EPSILON
+        two_eps = 2.0 * RAY_EPSILON
+        if return_borderline:
+            border |= np.abs(lengths - two_eps) <= _T_BORDER_EPS
+        cast = lengths > two_eps
         if not cast.any():
-            return result
+            return (result, border) if return_borderline else result
         rays = np.flatnonzero(cast)
         dirs_f64 = deltas[rays] / lengths[rays, None]
         origins_local = (starts[rays] + dirs_f64 * RAY_EPSILON - self._bvh.origin[None, :]).astype(np.float32)
         dirs_f32 = dirs_f64.astype(np.float32)
-        t_maxs_f32 = (lengths[rays] - 2.0 * RAY_EPSILON).astype(np.float32)
+        t_maxs_f32 = (lengths[rays] - two_eps).astype(np.float32)
 
         dispatch_pallas = (
             ((not bool(jax.config.jax_disable_jit)) and _pallas_triton_available())
@@ -1663,11 +1885,49 @@ class JaxRayIntersector:
             else use_pallas
         )
         step = max(1, int(chunk_size))
-        hits = np.zeros(len(rays), dtype=np.bool_)
+        hits, ray_border = self._trace_any_hit_chunks(
+            origins_local,
+            dirs_f32,
+            t_maxs_f32,
+            step=step,
+            dispatch_pallas=dispatch_pallas,
+            interpret=interpret,
+            return_borderline=return_borderline,
+        )
+        result[rays[hits]] = False
+        if return_borderline:
+            border[rays] |= ray_border
+            return result, border
+        return result
+
+    def _trace_any_hit_chunks(
+        self,
+        origins_local: npt.NDArray[np.float32],
+        dirs_f32: npt.NDArray[np.float32],
+        t_maxs_f32: npt.NDArray[np.float32],
+        *,
+        step: int,
+        dispatch_pallas: bool,
+        interpret: bool,
+        return_borderline: bool,
+    ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
+        """Stream prepared any-hit ray chunks to the accelerator with pipelined host readback."""
+        num_rays = len(origins_local)
+        hits = np.zeros(num_rays, dtype=np.bool_)
+        ray_border = np.zeros(num_rays, dtype=np.bool_)
         with _JAX_LOCK:
-            bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, _ = self._arrays()
-            for first in range(0, len(rays), step):
-                n = min(step, len(rays) - first)
+            bvh7 = self._arrays()[:7]
+            pending: list[tuple[slice, int, jax.Array, jax.Array]] = []
+
+            def _drain() -> None:
+                for p_slice, p_n, out_h, out_b in pending:
+                    hits[p_slice] = np.asarray(out_h)[:p_n]
+                    if return_borderline:
+                        ray_border[p_slice] = np.asarray(out_b)[:p_n] != 0
+                pending.clear()
+
+            for first in range(0, num_rays, step):
+                n = min(step, num_rays - first)
                 size = _ray_batch_size(n, step)
                 part = slice(first, first + n)
                 pad_n = size - n
@@ -1676,28 +1936,211 @@ class JaxRayIntersector:
                 t_pad = np.pad(t_maxs_f32[part], (0, pad_n), constant_values=0.0) if pad_n else t_maxs_f32[part]
                 if dispatch_pallas:
                     o_dev, d_dev, t_dev, n_dev = jax.device_put((o_pad, d_pad, t_pad, np.array([n], dtype=np.int32)))
-                    out = _trace_any_hit_pallas(
-                        bmin,
-                        bmax,
-                        miss_next,
-                        leaf_idx,
-                        leaf_v0,
-                        leaf_e1,
-                        leaf_e2,
-                        o_dev,
-                        d_dev,
-                        t_dev,
-                        n_dev,
-                        interpret=interpret,
-                    )
+                    out_h, out_b = _trace_any_hit_pallas(*bvh7, o_dev, d_dev, t_dev, n_dev, interpret=interpret)
                 else:
                     o_dev, d_dev, t_dev = jax.device_put((o_pad, d_pad, t_pad))
-                    out = _trace_any_hit_kernel(
-                        bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, o_dev, d_dev, t_dev
-                    )
-                hits[part] = np.asarray(out)[:n]
-        result[rays[hits]] = False
-        return result
+                    out_h, out_b = _trace_any_hit_kernel(*bvh7, o_dev, d_dev, t_dev)
+                pending.append((part, n, out_h, out_b))
+                if len(pending) >= _ANY_HIT_PIPELINE_CHUNKS:
+                    _drain()
+            _drain()
+        return hits, ray_border
+
+    def pair_visible_many(
+        self,
+        points: npt.ArrayLike,
+        src_idx: npt.ArrayLike,
+        dst_idx: npt.ArrayLike,
+        *,
+        chunk_size: int = RAY_CHUNK,
+        use_pallas: bool | None = None,
+        interpret: bool = False,
+    ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
+        """Evaluate area-pair visibility with GPU ray generation, center-ray early-out, and per-pair reduction.
+
+        ``points`` has shape ``(A, S, 3)`` (world coordinates of ``S`` sample points per area, with sample 0
+        being the center). ``src_idx`` and ``dst_idx`` have shape ``(P,)``. Returns ``(visible, borderline)``:
+        ``visible`` is True for pairs guaranteed clear by GPU, and ``borderline`` is True for undecided pairs
+        that encountered at least one float32-borderline ray and must be re-verified on CPU Embree.
+        """
+        pts = np.asarray(points, dtype=np.float64)
+        src = np.asarray(src_idx, dtype=np.int32).reshape(-1)
+        dst = np.asarray(dst_idx, dtype=np.int32).reshape(-1)
+        num_pairs = len(src)
+        if num_pairs == 0:
+            return np.zeros(0, dtype=np.bool_), np.zeros(0, dtype=np.bool_)
+        if self._empty:
+            return np.ones(num_pairs, dtype=np.bool_), np.zeros(num_pairs, dtype=np.bool_)
+
+        samples = int(pts.shape[1])
+        pts_local = (pts - self._bvh.origin[None, None, :]).astype(np.float32)
+        dispatch_pallas = (
+            ((not bool(jax.config.jax_disable_jit)) and _pallas_triton_available())
+            if use_pallas is None
+            else use_pallas
+        )
+        step = max(1, int(chunk_size))
+        visible = np.zeros(num_pairs, dtype=np.bool_)
+        stage1_border = np.zeros(num_pairs, dtype=np.bool_)
+        borderline = np.zeros(num_pairs, dtype=np.bool_)
+
+        with _JAX_LOCK:
+            bvh7 = self._arrays()[:7]
+            pts_dev = jax.device_put(pts_local)
+            # Stage 1: center-to-center (sample 0 -> sample 0), 1 ray per pair.
+            self._pair_center_pass(
+                bvh7,
+                pts_dev,
+                src,
+                dst,
+                step=step,
+                dispatch_pallas=dispatch_pallas,
+                interpret=interpret,
+                visible=visible,
+                stage1_border=stage1_border,
+            )
+            if samples <= 1:
+                borderline = (~visible) & stage1_border
+                return visible, borderline
+            rem_idx = np.flatnonzero(~visible)
+            if len(rem_idx) == 0:
+                return visible, borderline
+            # Stage 2: remaining S*S - 1 sample pairs for pairs not already proven clear.
+            self._pair_samples_pass(
+                bvh7,
+                pts_dev,
+                src[rem_idx],
+                dst[rem_idx],
+                rem_idx=rem_idx,
+                samples=samples,
+                step=step,
+                dispatch_pallas=dispatch_pallas,
+                interpret=interpret,
+                visible=visible,
+                stage1_border=stage1_border,
+                borderline=borderline,
+            )
+        return visible, borderline
+
+    def _pair_center_pass(
+        self,
+        bvh7: tuple[jax.Array, ...],
+        pts_dev: jax.Array,
+        src: npt.NDArray[np.int32],
+        dst: npt.NDArray[np.int32],
+        *,
+        step: int,
+        dispatch_pallas: bool,
+        interpret: bool,
+        visible: npt.NDArray[np.bool_],
+        stage1_border: npt.NDArray[np.bool_],
+    ) -> None:
+        """Trace center-to-center rays on GPU in pipelined chunks."""
+        num_pairs = len(src)
+        pending: list[tuple[slice, int, jax.Array, jax.Array]] = []
+
+        def _drain() -> None:
+            for p_slice, p_n, clear_d, bord_d in pending:
+                visible[p_slice] = np.asarray(clear_d)[:p_n]
+                stage1_border[p_slice] = np.asarray(bord_d)[:p_n]
+            pending.clear()
+
+        for first in range(0, num_pairs, step):
+            n = min(step, num_pairs - first)
+            size = _ray_batch_size(n, step)
+            part = slice(first, first + n)
+            pad_n = size - n
+            s_pad = np.pad(src[part], (0, pad_n)) if pad_n else src[part]
+            d_pad = np.pad(dst[part], (0, pad_n)) if pad_n else dst[part]
+            s_dev, d_dev, n_dev = jax.device_put((s_pad, d_pad, np.array([n], dtype=np.int32)))
+            o_dev, dir_dev, t_dev, len_b = _generate_pair_center_rays_gpu(
+                pts_dev, s_dev, d_dev, n_dev, ray_epsilon=RAY_EPSILON
+            )
+            if dispatch_pallas:
+                hit_d, bord_d = _trace_any_hit_pallas(*bvh7, o_dev, dir_dev, t_dev, n_dev, interpret=interpret)
+            else:
+                hit_d, bord_d = _trace_any_hit_kernel(*bvh7, o_dev, dir_dev, t_dev)
+            clear_d, is_b_d = _reduce_center_hits_gpu(hit_d, bord_d, len_b)
+            pending.append((part, n, clear_d, is_b_d))
+            if len(pending) >= _ANY_HIT_PIPELINE_CHUNKS:
+                _drain()
+        _drain()
+
+    def _pair_samples_pass(
+        self,
+        bvh7: tuple[jax.Array, ...],
+        pts_dev: jax.Array,
+        rem_src: npt.NDArray[np.int32],
+        rem_dst: npt.NDArray[np.int32],
+        *,
+        rem_idx: npt.NDArray[np.intp],
+        samples: int,
+        step: int,
+        dispatch_pallas: bool,
+        interpret: bool,
+        visible: npt.NDArray[np.bool_],
+        stage1_border: npt.NDArray[np.bool_],
+        borderline: npt.NDArray[np.bool_],
+    ) -> None:
+        """Trace the remaining ``samples**2 - 1`` sample rays for undecided pairs with GPU reduction."""
+        sample_pairs = [(si, di) for si in range(samples) for di in range(samples) if not (si == 0 and di == 0)]
+        rays_per_pair = len(sample_pairs)
+        s_idx_dev, d_idx_dev = jax.device_put(
+            (
+                np.array([p[0] for p in sample_pairs], dtype=np.int32),
+                np.array([p[1] for p in sample_pairs], dtype=np.int32),
+            )
+        )
+        pairs_per_chunk = max(1, step // rays_per_pair)
+        on_gpu = jax.default_backend() != "cpu"
+        num_rem = len(rem_src)
+        pending: list[tuple[npt.NDArray[np.intp], int, jax.Array, jax.Array]] = []
+
+        def _drain() -> None:
+            for r_ids, p_n, clear_d, bord_d in pending:
+                clr = np.asarray(clear_d)[:p_n]
+                any_b = np.asarray(bord_d)[:p_n]
+                visible[r_ids] = clr
+                borderline[r_ids] = (~clr) & (any_b | stage1_border[r_ids])
+            pending.clear()
+
+        for first in range(0, num_rem, pairs_per_chunk):
+            n = min(pairs_per_chunk, num_rem - first)
+            pairs_cap = pairs_per_chunk if on_gpu else min(pairs_per_chunk, _next_pow2(n, 1))
+            chunk_rays = _ray_batch_size(pairs_cap * rays_per_pair, max(step, pairs_cap * rays_per_pair))
+            part = slice(first, first + n)
+            pad_p = pairs_cap - n
+            s_pad = np.pad(rem_src[part], (0, pad_p)) if pad_p else rem_src[part]
+            d_pad = np.pad(rem_dst[part], (0, pad_p)) if pad_p else rem_dst[part]
+            s_dev, d_dev, np_dev, nr_dev = jax.device_put(
+                (
+                    s_pad,
+                    d_pad,
+                    np.array([n], dtype=np.int32),
+                    np.array([n * rays_per_pair], dtype=np.int32),
+                )
+            )
+            o_dev, dir_dev, t_dev, len_b = _generate_pair_sample_rays_gpu(
+                pts_dev,
+                s_dev,
+                d_dev,
+                s_idx_dev,
+                d_idx_dev,
+                np_dev,
+                ray_epsilon=RAY_EPSILON,
+                chunk_rays=chunk_rays,
+            )
+            if dispatch_pallas:
+                hit_d, bord_d = _trace_any_hit_pallas(*bvh7, o_dev, dir_dev, t_dev, nr_dev, interpret=interpret)
+            else:
+                hit_d, bord_d = _trace_any_hit_kernel(*bvh7, o_dev, dir_dev, t_dev)
+            clear_d, any_b_d = _reduce_pair_hits_gpu(
+                hit_d, bord_d, len_b, pairs_cap=pairs_cap, rays_per_pair=rays_per_pair
+            )
+            pending.append((rem_idx[part], n, clear_d, any_b_d))
+            if len(pending) >= _ANY_HIT_PIPELINE_CHUNKS:
+                _drain()
+        _drain()
 
     @overload
     def intersects_first(
@@ -2069,6 +2512,7 @@ __all__ = [
     "MIN_BVH_LEAVES",
     "MIN_BVH_NODES",
     "MIN_RAY_BATCH",
+    "PAIR_CHUNK",
     "PALLAS_INSIDE_BLOCK",
     "RAY_CHUNK",
     "RAY_EPSILON",

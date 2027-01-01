@@ -68,7 +68,8 @@ PASSES: Final[dict[str, frozenset[str]]] = {
 }
 # The functions, fields and tables that answer for the geometry.
 WATCHED: Final = frozenset({
-    "visible_many", "walkable_many", "first_hits", "open_many", "ray_sees_pairs", "grid_sees", "grid_sees_many",
+    "visible_many", "pair_visible_many", "walkable_many", "first_hits", "open_many", "ray_sees_pairs",
+    "grid_sees", "grid_sees_many",
     "with_ray_visibility", "ray_visibility", "_vis", "sees_area", "items_in_sight", "point_sight", "no_wall", "muffled",
     "grid_of",
     "_sight_grid", "view_grid_of", "_flash_grid", "_blast_grid", "blast_grid_of",
@@ -212,7 +213,7 @@ READERS: Final[dict[str, str]] = {
     "sim/map.py SimMap.ray_agreement ray_sees_pairs": "view",
     "sim/map.py SimMap.ray_sees ray_sees_pairs": "view",
     "sim/map.py _ray_matrix.cast_from visible_many": "view",
-    "sim/map.py _ray_matrix_gpu.flush visible_many": "view",
+    "sim/map.py _ray_matrix_gpu.flush pair_visible_many": "view",
     "sim/map.py cached_sim_map ray_visibility": HANDS_ON,
     "sim/map.py cached_sim_map with_ray_visibility": HANDS_ON,
     "sim/map.py write_sim_map ray_visibility": HANDS_ON,
@@ -527,6 +528,9 @@ def _spot_cover(barrier: str) -> bool:
 # Each gives whether the thing gets past the barrier.
 PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "visible_many": lambda b: _mesh(b).visible_many(_segments())[0],
+    "pair_visible_many": lambda b: _mesh(b).pair_visible_many(
+        np.array([[[LEFT, 50.0, 60.0]], [[RIGHT, 50.0, 60.0]]]), [0], [1]
+    )[0],
     "sim/reach.py _stage_reach open_many": lambda b: _mesh(b).open_many(_segments(), "blast")[0],
     "walkable_many": lambda b: _mesh(b).walkable_many(_segments())[0],
     "sim/grenadebounce.py settle.cast first_hits": lambda b: not _mesh(b).first_hits(_segments(), "grenade").hit[0],
