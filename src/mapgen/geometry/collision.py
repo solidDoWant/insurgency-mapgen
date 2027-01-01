@@ -739,9 +739,17 @@ def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
     return dict(sorted(found.items()))
 
 
-def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tuple[int, int]]]:
-    """A mesh of the brushes' faces, in their order, and for each triangle the index of its brush and of that
-    brush's side."""
+def _brush_arrays(
+    brushes: Iterable[BrushPlanes],
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.int64],
+    list[tuple[int, int]],
+    list[bool],
+    list[bool],
+    list[bool],
+]:
+    """Raw ``(vertices, faces, sides, glass, grate, pane)`` for brushes without building an Embree BVH."""
     vertex_blocks: list[NDArray[np.float64]] = []
     face_blocks: list[NDArray[np.int64]] = []
     sides: list[tuple[int, int]] = []
@@ -762,6 +770,13 @@ def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tup
             used += size
     vertices = np.concatenate(vertex_blocks) if vertex_blocks else np.zeros((0, 3), dtype=np.float64)
     faces = np.concatenate(face_blocks) if face_blocks else np.zeros((0, 3), dtype=np.int64)
+    return vertices, faces, sides, glass, grate, pane
+
+
+def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tuple[int, int]]]:
+    """A mesh of the brushes' faces, in their order, and for each triangle the index of its brush and of that
+    brush's side."""
+    vertices, faces, sides, glass, grate, pane = _brush_arrays(brushes)
     return CollisionMesh(vertices, faces, glass_faces=glass, grate_faces=grate, pane_faces=pane), sides
 
 
@@ -770,8 +785,10 @@ def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
     return _brush_mesh(brushes)[0]
 
 
-def _merge(meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]]) -> CollisionMesh:
-    """One mesh from (vertices, faces) parts, in order."""
+def _merge_arrays(
+    meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]],
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    """Combine ``(vertices, faces)`` parts in order without building an Embree BVH."""
     vertex_blocks: list[NDArray[np.float64]] = []
     face_blocks: list[NDArray[np.int64]] = []
     used = 0
@@ -781,6 +798,12 @@ def _merge(meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]]) -> C
         used += len(vertices)
     vertices = np.concatenate(vertex_blocks) if vertex_blocks else np.zeros((0, 3), dtype=np.float64)
     faces = np.concatenate(face_blocks) if face_blocks else np.zeros((0, 3), dtype=np.int64)
+    return vertices, faces
+
+
+def _merge(meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]]) -> CollisionMesh:
+    """One mesh from (vertices, faces) parts, in order."""
+    vertices, faces = _merge_arrays(meshes)
     return CollisionMesh(vertices, faces)
 
 
@@ -1100,43 +1123,45 @@ def _build_collision_mesh(
 ) -> CollisionMesh:
     bsp = open_bsp(bsp_path) if bsp is None else bsp
     labelled = list(labelled_collision_brushes(bsp))
-    brushes, brush_sides = _brush_mesh(planes for _, planes in labelled)
+    b_verts, b_faces, brush_sides, b_glass, b_grate, b_pane = _brush_arrays(planes for _, planes in labelled)
     sources = [labelled[brush][0] for brush, _ in brush_sides]
-    parts = [(brushes.vertices, brushes.faces)]
+    parts = [(b_verts, b_faces)]
     sky = sky_areas(bsp)
     reader = None if game_dir is None else MaterialReader(bsp, game_dir)
     sight_disps, ground = _split_displacements(bsp, sky)
     ground_disps = [(disp.vertices, disp.triangles()) for disp in ground]
-    parts += [(disp.vertices, disp.triangles()) for disp in sight_disps]
-    sources += ["displacement"] * sum(len(disp.triangles()) for disp in sight_disps)
-    sheets = len(brushes.faces), len(_merge(parts).faces)
-    world = _merge(parts)
+    sight_disp_parts = [(disp.vertices, disp.triangles()) for disp in sight_disps]
+    parts += sight_disp_parts
+    sources += ["displacement"] * sum(len(tris) for _, tris in sight_disp_parts)
+    world_face_count = sum(len(f) for _, f in parts)
+    sheets = len(b_faces), world_face_count
     prop_models: list[str] = []
     props = []
     if models_root is not None or _packs_models(bsp):
         props = list(static_prop_pieces(bsp, models_root, prop_models))
-    solid = _merge(parts + props)
-    sources += ["static_prop"] * (len(solid.faces) - len(world.faces))
+    prop_face_count = sum(len(tris) for _, tris in props)
+    solid_face_count = world_face_count + prop_face_count
+    sources += ["static_prop"] * prop_face_count
     clips = list(ground_disps)
     sources += ["displacement_no_ray"] * sum(len(tris) for _, tris in ground_disps)
     if player_clip:
-        clip = mesh_from_brushes(collision_brushes(bsp, BSPContents.PLAYER_CLIP, BLOCKING_CONTENTS))
-        clips.append((clip.vertices, clip.faces))
-        sources += ["player_clip"] * len(clip.faces)
+        clip_v, clip_f, _, _, _, _ = _brush_arrays(collision_brushes(bsp, BSPContents.PLAYER_CLIP, BLOCKING_CONTENTS))
+        clips.append((clip_v, clip_f))
+        sources += ["player_clip"] * len(clip_f)
         for label, planes in labelled_collision_brushes(bsp, floor_only=True):
-            moving = mesh_from_brushes([planes])
-            clips.append((moving.vertices, moving.faces))
-            sources += [label] * len(moving.faces)
-    merged = _merge(parts + props + clips)
-    count = len(merged.faces)
+            mov_v, mov_f, _, _, _, _ = _brush_arrays([planes])
+            clips.append((mov_v, mov_f))
+            sources += [label] * len(mov_f)
+    merged_verts, merged_faces = _merge_arrays(parts + props + clips)
+    count = len(merged_faces)
     prop_faces = np.zeros(count, dtype=np.bool_)
-    prop_faces[len(world.faces) : len(solid.faces)] = True
+    prop_faces[world_face_count:solid_face_count] = True
     clip_faces = np.zeros(count, dtype=np.bool_)
-    clip_faces[len(solid.faces) :] = True
+    clip_faces[solid_face_count:] = True
     sheet_faces = np.zeros(count, dtype=np.bool_)
     sheet_faces[sheets[0] : sheets[1]] = True
     ground_faces = sum(len(tris) for _, tris in ground_disps)
-    sheet_faces[len(solid.faces) : len(solid.faces) + ground_faces] = True
+    sheet_faces[solid_face_count : solid_face_count + ground_faces] = True
     no_floor_faces = np.zeros(count, dtype=np.bool_)
     start = sheets[0]
     for disp in sight_disps:
@@ -1144,24 +1169,24 @@ def _build_collision_mesh(
         no_floor_faces[start:end] = bool(disp.flags & NO_HULL_COLLISION)
         start = end
     named_props = list(zip(prop_models, props, strict=True))
-    glass_faces = np.pad(brushes.glass_faces, (0, count - len(brush_sides)))
-    glass_faces[len(world.faces) : len(solid.faces)] = _see_through_faces(bsp, models_root, named_props)
+    glass_faces = np.pad(np.asarray(b_glass, dtype=np.bool_), (0, count - len(brush_sides)))
+    glass_faces[world_face_count:solid_face_count] = _see_through_faces(bsp, models_root, named_props)
     mesh = CollisionMesh(
-        merged.vertices,
-        merged.faces,
+        merged_verts,
+        merged_faces,
         prop_faces,
         clip_faces,
         sheet_faces,
         no_floor_faces=no_floor_faces,
         glass_faces=glass_faces,
-        grate_faces=np.pad(brushes.grate_faces, (0, count - len(brush_sides))),
-        pane_faces=np.pad(brushes.pane_faces, (0, count - len(brush_sides))),
+        grate_faces=np.pad(np.asarray(b_grate, dtype=np.bool_), (0, count - len(brush_sides))),
+        pane_faces=np.pad(np.asarray(b_pane, dtype=np.bool_), (0, count - len(brush_sides))),
         face_materials=None
         if reader is None
         else _sight_materials(
             reader,
             models_root=models_root,
-            world_faces=len(world.faces),
+            world_faces=world_face_count,
             props=named_props,
             count=count,
         ),
@@ -2118,26 +2143,29 @@ class CollisionMesh:
         return self._inside_casters[n, clip]
 
     def _use_gpu_inside(self, point_count: int, *, clip: bool | None = None) -> bool:
-        """Whether fixed-chunk GPU BVH traversal should handle an inside-solid query of ``point_count`` points."""
-        if point_count == 0:
-            return False
+        """Whether GPU BVH traversal (native CUDA NVRTC or JAX) should handle an inside-solid query."""
         raw = os.environ.get("MAPGEN_GPU_RAYTRACE", "").strip().lower()
-        if raw in ("0", "false", "off", "no"):
+        if point_count == 0 or raw in ("0", "false", "off", "no"):
             return False
+        cached = (
+            (clip in self._inside_gpu_intersector and self._inside_gpu_intersector[clip] is not None)
+            if clip is not None
+            else any(v is not None for v in self._inside_gpu_intersector.values())
+        )
+        try:
+            from mapgen.sim._cuda_raytrace import cuda_raytrace_available  # noqa: PLC0415
+
+            if cuda_raytrace_available():
+                return cached or point_count >= 1024 or raw in ("1", "true", "on", "yes")
+        except ImportError:
+            pass
         try:
             from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled, gpu_raytrace_mode  # noqa: PLC0415
         except ImportError:
             return False
         if gpu_raytrace_mode() == "on":
             return True
-        cached = (
-            (clip in self._inside_gpu_intersector and self._inside_gpu_intersector[clip] is not None)
-            if clip is not None
-            else any(v is not None for v in self._inside_gpu_intersector.values())
-        )
-        if not cached and point_count < 1024:
-            return False
-        return gpu_raytrace_enabled(ray_count=None)
+        return (cached or point_count >= 1024) and gpu_raytrace_enabled(ray_count=None)
 
     def _get_inside_gpu_intersector(self, *, clip: bool) -> Any:
         """Lazily build and cache at most 2 static GPU BVH intersectors (``clip=False`` and ``clip=True``)."""
@@ -2148,11 +2176,18 @@ class CollisionMesh:
                     if len(faces) == 0:
                         self._inside_gpu_intersector[clip] = None
                     else:
-                        from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+                        from mapgen.sim._cuda_raytrace import CudaRayIntersector, cuda_raytrace_available  # noqa: PLC0415
 
-                        self._inside_gpu_intersector[clip] = JaxRayIntersector(
-                            self.vertices, self.faces[faces], face_ids=faces.astype(np.int32)
-                        )
+                        if cuda_raytrace_available():
+                            self._inside_gpu_intersector[clip] = CudaRayIntersector(
+                                self.vertices, self.faces[faces], face_ids=faces.astype(np.int32)
+                            )
+                        else:
+                            from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+
+                            self._inside_gpu_intersector[clip] = JaxRayIntersector(
+                                self.vertices, self.faces[faces], face_ids=faces.astype(np.int32)
+                            )
         return self._inside_gpu_intersector[clip]
 
     def warm_inside_casters(self, *, clip: bool = True) -> None:
@@ -2224,12 +2259,17 @@ class CollisionMesh:
         return result
 
     def _use_gpu_rays(self, ray_count: int, *, cached: bool = False) -> bool:
-        """Whether batched JAX BVH raytracing should handle a query of ``ray_count`` rays."""
-        if ray_count == 0:
-            return False
+        """Whether batched GPU BVH raytracing (native CUDA NVRTC or JAX) should handle ``ray_count`` rays."""
         raw = os.environ.get("MAPGEN_GPU_RAYTRACE", "").strip().lower()
-        if raw in ("0", "false", "off", "no"):
+        if ray_count == 0 or raw in ("0", "false", "off", "no"):
             return False
+        try:
+            from mapgen.sim._cuda_raytrace import cuda_raytrace_available  # noqa: PLC0415
+
+            if cuda_raytrace_available():
+                return raw in ("1", "true", "on", "yes") or ray_count >= (256 if cached else 1024)
+        except ImportError:
+            pass
         try:
             from mapgen.sim.gpu_raytrace import gpu_raytrace_enabled, gpu_raytrace_mode  # noqa: PLC0415
         except ImportError:
@@ -2239,13 +2279,13 @@ class CollisionMesh:
         return gpu_raytrace_enabled(ray_count=ray_count)
 
     def _use_gpu_sight(self, ray_count: int) -> bool:
-        """Whether batched JAX BVH raytracing should handle a sight query of ``ray_count`` rays."""
+        """Whether batched GPU BVH raytracing should handle a sight query of ``ray_count`` rays."""
         if len(self._sight_faces) == 0:
             return False
         return self._use_gpu_rays(ray_count, cached=self._gpu_intersector is not None)
 
     def _use_gpu_ground(self, ray_count: int) -> bool:
-        """Whether batched JAX BVH raytracing should handle a ground/walkable query of ``ray_count`` rays."""
+        """Whether batched GPU BVH raytracing should handle a ground/walkable query of ``ray_count`` rays."""
         if len(self._ground_faces) == 0:
             return False
         return self._use_gpu_rays(ray_count, cached=self._ground_gpu_intersector is not None)
@@ -2254,9 +2294,14 @@ class CollisionMesh:
         """Lazily build and cache the device-resident BVH intersector for sight faces."""
         with _GPU_LOCK:
             if self._gpu_intersector is None:
-                from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+                from mapgen.sim._cuda_raytrace import CudaRayIntersector, cuda_raytrace_available  # noqa: PLC0415
 
-                self._gpu_intersector = JaxRayIntersector(self.vertices, self._sight_faces)
+                if cuda_raytrace_available():
+                    self._gpu_intersector = CudaRayIntersector(self.vertices, self._sight_faces)
+                else:
+                    from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+
+                    self._gpu_intersector = JaxRayIntersector(self.vertices, self._sight_faces)
             return self._gpu_intersector
 
     def _get_ground_gpu_intersector(self) -> Any:
@@ -2265,9 +2310,14 @@ class CollisionMesh:
             return self._get_gpu_intersector()
         with _GPU_LOCK:
             if self._ground_gpu_intersector is None:
-                from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+                from mapgen.sim._cuda_raytrace import CudaRayIntersector, cuda_raytrace_available  # noqa: PLC0415
 
-                self._ground_gpu_intersector = JaxRayIntersector(self.vertices, self._ground_faces)
+                if cuda_raytrace_available():
+                    self._ground_gpu_intersector = CudaRayIntersector(self.vertices, self._ground_faces)
+                else:
+                    from mapgen.sim.gpu_raytrace import JaxRayIntersector  # noqa: PLC0415
+
+                    self._ground_gpu_intersector = JaxRayIntersector(self.vertices, self._ground_faces)
             return self._ground_gpu_intersector
 
     def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
