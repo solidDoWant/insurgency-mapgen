@@ -1493,27 +1493,38 @@ __device__ bool check_mode_window_unended(
         bool from_top[MAX_RAY_HITS];
         for (i32 i = 0; i < n_begun; ++i) { to_end[i] = false; from_top[i] = false; }
 
-        for (i32 i = 0; i < n_begun; ++i) {
-            double below = (i + 1 < n_begun) ? work_h[i + 1].z : neg_inf_d();
-            if (!(depth_arr[i] > 0 && work_h[i].z - below > SAME)) continue;
-            for (i32 oi = 0; oi < open_cnt; ++oi) {
-                double top = fmin(open_hi[oi], work_h[i].z - WALL_EDGE);
-                double lo_eff = fmax(open_lo[oi], below);
-                if (!(top - lo_eff > SAME)) continue;
-                bool again = open_lo[oi] > below + SAME;
-                if (!again) to_end[i] = true;
-                if (top >= work_h[i].z - SAME) from_top[i] = true;
-                if (n_cuts >= MAX_RAY_HITS) { overflow = true; return false; }
-                cut_z[n_cuts] = top;
-                cut_s[n_cuts] = -depth_arr[i];
-                ++n_cuts;
-                if (again) {
+        // Apply the 1 u minimum to each joined solid stretch [run_low, run_top] before cutting pieces.
+        i32 run_s = 0;
+        while (run_s < n_begun) {
+            if (depth_arr[run_s] <= 0) { ++run_s; continue; }
+            i32 run_e = run_s;
+            while (run_e + 1 < n_begun && depth_arr[run_e + 1] > 0) ++run_e;
+            double run_top = work_h[run_s].z;
+            double run_low = (run_e + 1 < n_begun) ? work_h[run_e + 1].z : neg_inf_d();
+            for (i32 i = run_s; i <= run_e; ++i) {
+                double below = (i + 1 < n_begun) ? work_h[i + 1].z : neg_inf_d();
+                if (!(work_h[i].z - below > 2.0 * WALL_EDGE)) continue;
+                for (i32 oi = 0; oi < open_cnt; ++oi) {
+                    double top = fmin(open_hi[oi], work_h[i].z - WALL_EDGE);
+                    double whole = fmin(open_hi[oi], run_top - WALL_EDGE) - fmax(open_lo[oi], run_low);
+                    double lo_eff = fmax(open_lo[oi], below);
+                    if (!(whole > SAME && top - lo_eff > 2.0 * WALL_EDGE)) continue;
+                    bool again = open_lo[oi] > below + SAME;
+                    if (!again) to_end[i] = true;
+                    if (top >= work_h[i].z - SAME) from_top[i] = true;
                     if (n_cuts >= MAX_RAY_HITS) { overflow = true; return false; }
-                    cut_z[n_cuts] = open_lo[oi];
-                    cut_s[n_cuts] = depth_arr[i];
+                    cut_z[n_cuts] = top;
+                    cut_s[n_cuts] = -depth_arr[i];
                     ++n_cuts;
+                    if (again) {
+                        if (n_cuts >= MAX_RAY_HITS) { overflow = true; return false; }
+                        cut_z[n_cuts] = open_lo[oi];
+                        cut_s[n_cuts] = depth_arr[i];
+                        ++n_cuts;
+                    }
                 }
             }
+            run_s = run_e + 1;
         }
         i32 ended = 0;
         for (i32 i = 0; i < n_begun; ++i) {
