@@ -2068,7 +2068,7 @@ def upright_walls_batch_gpu_vram(
             total_uw, (all_r, all_l, all_h, all_t, all_b) = chunks[0]
         else:
             total_uw = sum(nw for nw, _ in chunks)
-            uw_cap = _select_1d_cap(total_uw, _THIN_PAIR_LADDER, small=4096 if interpret else None)
+            uw_cap = _select_1d_cap(total_uw, _HITS_PAD_LADDER, small=4096 if interpret else None)
             out = _alloc_empty_upright_walls_gpu(uw_cap=uw_cap)
             cursor = 0
             for nw, arrs in chunks:
