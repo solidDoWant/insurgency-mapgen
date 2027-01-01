@@ -567,3 +567,70 @@ def test_map_spec_cache_invalidates_on_builder_hash_and_source_stamp_change(
     monkeypatch.setattr(map_cache_mod, "SIMMAP_SCHEMA_VERSION", map_cache_mod.SIMMAP_SCHEMA_VERSION + 1)
     key_schema_bump = map_spec_cache_key(map_path, num_agents=4, num_rays=8, enable_rays=True)
     assert key_schema_bump != key_stamp_v3
+
+
+def test_map_spec_cache_persists_source_digest_and_loads_directly_to_cpu(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """source_digest round-trips via .mapspec.json, legacy files default to None, and device=cpu places directly."""
+    from mapgen.sim.core.train_runner_config import _compute_single_map_digest, _resolve_map_specs  # noqa: PLC0415
+
+    sim_map = _make_synthetic_sim_map("digest_and_cpu_map")
+    spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=8)
+    expected_digest = _compute_single_map_digest(spec)
+    assert spec.source_digest is None
+
+    prefix = tmp_path / "digest_entry"
+    _, meta_path = save_map_spec_cache(spec, prefix, cache_key="digest-key")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["source_digest"] == expected_digest
+
+    cpu_dev = jax.devices("cpu")[0]
+    device_put_targets: list[jax.Device] = []
+    orig_device_put = jax.device_put
+
+    def _tracking_device_put(x: Any, device: Any = None, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(device, jax.Device):
+            device_put_targets.append(device)
+        return orig_device_put(x, device, *args, **kwargs)
+
+    monkeypatch.setattr(jax, "device_put", _tracking_device_put)
+    loaded_cpu = load_map_spec_cache(prefix, expected_cache_key="digest-key", device=cpu_dev)
+    monkeypatch.undo()
+
+    assert loaded_cpu.source_digest == expected_digest
+    assert _compute_single_map_digest(loaded_cpu) == expected_digest
+    assert device_put_targets
+    assert all(d == cpu_dev for d in device_put_targets)
+    for leaf in jax.tree_util.tree_leaves(loaded_cpu.tables):
+        if isinstance(leaf, jax.Array):
+            assert leaf.devices() == {cpu_dev}
+
+    # Older cache metadata without source_digest falls back cleanly to None.
+    meta.pop("source_digest")
+    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    loaded_legacy = load_map_spec_cache(prefix, expected_cache_key="digest-key", device=cpu_dev)
+    assert loaded_legacy.source_digest is None
+    assert _compute_single_map_digest(loaded_legacy) == expected_digest
+
+    # Multi-map path resolution loads cached maps in parallel on CPU while preserving exact order.
+    sim_dir = tmp_path / "multi_maps"
+    cache_dir = tmp_path / "multi_cache"
+    paths = [
+        write_sim_map(_make_synthetic_sim_map(f"par_map_{i}", offset_x=float(i * 64.0)), sim_dir) for i in range(3)
+    ]
+    for p in paths:
+        load_or_build_map_spec(p, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True, device=cpu_dev)
+
+    resolved = _resolve_map_specs(
+        paths,
+        num_agents=4,
+        num_rays=8,
+        enable_rays=True,
+        map_cache_dir=cache_dir,
+    )
+    assert [s.map_name for s in resolved] == ["par_map_0", "par_map_1", "par_map_2"]
+    for s in resolved:
+        assert s.source_digest is not None
+        assert s.origin_xy.devices() == {cpu_dev}

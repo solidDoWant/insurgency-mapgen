@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, cast
@@ -542,6 +543,53 @@ def default_training_map_spec(
     )
 
 
+def _load_path_map_specs(
+    paths: Sequence[Path],
+    *,
+    cache_dir: Path | None,
+    num_agents: int,
+    num_rays: int,
+    enable_rays: bool,
+    weapon_stats_doc: Mapping[str, Any] | object | None,
+    read_sim_map_fn: Callable[[Path], SimMap],
+    map_spec_from_simmap_fn: Callable[..., MapSpec],
+    device: jax.Device | None,
+) -> list[MapSpec]:
+    """Load one or more ``Path`` map entries, parallelizing multi-map loads while preserving order."""
+
+    def _load_one(path: Path) -> MapSpec:
+        return load_or_build_map_spec(
+            path,
+            cache_dir=cache_dir,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            enable_rays=enable_rays,
+            weapon_stats_doc=weapon_stats_doc,
+            read_sim_map_fn=read_sim_map_fn,
+            map_spec_from_simmap_fn=map_spec_from_simmap_fn,
+            device=device,
+        )
+
+    if len(paths) == 1:
+        return [_load_one(paths[0])]
+    with ThreadPoolExecutor(max_workers=min(8, len(paths)), thread_name_prefix="mapspec-load") as pool:
+        return list(pool.map(_load_one, paths))
+
+
+def _validate_shared_map_caps(resolved: Sequence[MapSpec]) -> None:
+    """Verify every resolved map in a multi-map run shares agent/ray capacities."""
+    ref_caps = resolved[0].config.caps
+    ref_obs = obs_dim(ref_caps)
+    for spec in resolved[1:]:
+        cur_caps = spec.config.caps
+        if obs_dim(cur_caps) != ref_obs or cur_caps.agents != ref_caps.agents or cur_caps.rays != ref_caps.rays:
+            raise ValueError(
+                f"All maps in a training run must share agent/ray capacities; "
+                f"expected agents={ref_caps.agents}, rays={ref_caps.rays} ({resolved[0].map_name}), "
+                f"got agents={cur_caps.agents}, rays={cur_caps.rays} ({spec.map_name})"
+            )
+
+
 def _resolve_map_specs(
     maps: MapSource | None,
     *,
@@ -572,42 +620,41 @@ def _resolve_map_specs(
             raise ValueError("maps sequence must be non-empty")
         items = list(maps)
 
-    resolved: list[MapSpec] = []
-    for item in items:
+    resolved_slots: list[MapSpec | None] = [None] * len(items)
+    path_indices: list[int] = []
+    for idx, item in enumerate(items):
         if isinstance(item, MapSpec):
             if enable_rays and (not item.config.enable_rays or item.config.caps.rays < 1):
                 raise ValueError("MapSpec passed to level0 training must have enable_rays=True and caps.rays >= 1")
-            spec = item
+            resolved_slots[idx] = item
         elif isinstance(item, Path):
-            spec = load_or_build_map_spec(
-                item,
-                cache_dir=map_cache_dir,
-                num_agents=num_agents,
-                num_rays=num_rays,
-                enable_rays=enable_rays,
-                weapon_stats_doc=weapon_stats_doc,
-                read_sim_map_fn=read_sim_map_fn,
-                map_spec_from_simmap_fn=map_spec_from_simmap_fn,
-            )
+            path_indices.append(idx)
         else:
-            spec = map_spec_from_simmap_fn(
+            resolved_slots[idx] = map_spec_from_simmap_fn(
                 item,
                 weapon_stats_doc=weapon_stats_doc,
                 num_agents=num_agents,
                 num_rays=num_rays,
             )
-        resolved.append(spec)
 
-    ref_caps = resolved[0].config.caps
-    ref_obs = obs_dim(ref_caps)
-    for spec in resolved[1:]:
-        cur_caps = spec.config.caps
-        if obs_dim(cur_caps) != ref_obs or cur_caps.agents != ref_caps.agents or cur_caps.rays != ref_caps.rays:
-            raise ValueError(
-                f"All maps in a training run must share agent/ray capacities; "
-                f"expected agents={ref_caps.agents}, rays={ref_caps.rays} ({resolved[0].map_name}), "
-                f"got agents={cur_caps.agents}, rays={cur_caps.rays} ({spec.map_name})"
-            )
+    if path_indices:
+        load_device = jax.devices("cpu")[0] if len(items) > 1 else None
+        loaded_specs = _load_path_map_specs(
+            [cast(Path, items[i]) for i in path_indices],
+            cache_dir=map_cache_dir,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            enable_rays=enable_rays,
+            weapon_stats_doc=weapon_stats_doc,
+            read_sim_map_fn=read_sim_map_fn,
+            map_spec_from_simmap_fn=map_spec_from_simmap_fn,
+            device=load_device,
+        )
+        for idx, spec in zip(path_indices, loaded_specs, strict=True):
+            resolved_slots[idx] = spec
+
+    resolved = [cast(MapSpec, spec) for spec in resolved_slots]
+    _validate_shared_map_caps(resolved)
     return resolved
 
 

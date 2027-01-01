@@ -18,6 +18,7 @@ zero imports of legacy simulator modules.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import gc
 import hashlib
 import json
@@ -98,8 +99,9 @@ def release_map_spec(
     next_caps: BucketCaps | None = None,
     *,
     force_clear_caches: bool = False,
+    run_gc: bool = True,
 ) -> bool:
-    """Release ``prev_spec`` host RAM via ``gc.collect()`` and only clear XLA caches on ``BucketCaps`` change.
+    """Release ``prev_spec`` host RAM (optionally via ``gc.collect()``) and clear XLA caches on ``BucketCaps`` change.
 
     Avoids redundant ``jax.clear_caches()`` calls when consecutive maps share the same
     :class:`BucketCaps` so compiled PPO kernels stay warm across map rotations. Returns
@@ -110,7 +112,8 @@ def release_map_spec(
         force_clear_caches or (prev_caps is not None and next_caps is not None and prev_caps != next_caps)
     )
     del prev_spec
-    gc.collect()
+    if run_gc:
+        gc.collect()
     if should_clear:
         jax.clear_caches()
     return should_clear
@@ -156,8 +159,24 @@ def _cache_paths_for_prefix(cache_prefix: Path) -> tuple[Path, Path]:
     return parent / f"{base}{MAPSPEC_NPZ_SUFFIX}", parent / f"{base}{MAPSPEC_META_SUFFIX}"
 
 
+@functools.lru_cache(maxsize=4)
+def _default_weapon_stats_digest(use_default: bool) -> str:
+    """Cached SHA-256 digest for the default committed weapon stats mapping."""
+    if not use_default:
+        return "none"
+    resolved = resolve_weapon_stats_doc(USE_DEFAULT_WEAPON_STATS)
+    if resolved is None:
+        return "none"
+    payload = json.dumps(resolved, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
 def _weapon_stats_digest(weapon_stats_doc: Mapping[str, Any] | object | None) -> str:
     """Compute a deterministic SHA-256 digest of the resolved weapon stats mapping."""
+    if weapon_stats_doc is USE_DEFAULT_WEAPON_STATS:
+        return _default_weapon_stats_digest(True)
+    if weapon_stats_doc is None:
+        return _default_weapon_stats_digest(False)
     resolved = resolve_weapon_stats_doc(weapon_stats_doc)
     if resolved is None:
         return "none"
@@ -165,12 +184,20 @@ def _weapon_stats_digest(weapon_stats_doc: Mapping[str, Any] | object | None) ->
     return hashlib.sha256(payload).hexdigest()
 
 
+@functools.lru_cache(maxsize=8)
+def _weapon_switch_digest_cached(target: Path, mtime_ns: int, size: int) -> str:
+    """Cached SHA-256 digest of a ``weapon_switch.json`` file keyed by path and stat signature."""
+    del mtime_ns, size
+    return hashlib.sha256(target.read_bytes()).hexdigest()
+
+
 def _weapon_switch_digest(path: Path | None = None) -> str:
     """Compute a deterministic SHA-256 digest of the committed ``weapon_switch.json`` table."""
     target = DEFAULT_WEAPON_SWITCH_PATH if path is None else path
     if not target.is_file():
         return "none"
-    return hashlib.sha256(target.read_bytes()).hexdigest()
+    st = target.stat()
+    return _weapon_switch_digest_cached(target, int(st.st_mtime_ns), int(st.st_size))
 
 
 def _source_map_stem(map_path: Path) -> str:
@@ -292,25 +319,35 @@ def _serialize_tree(
     raise TypeError(f"Unsupported MapSpec cache leaf type: {type(node).__name__}")
 
 
-def _deserialize_container(spec: dict[str, Any], archive: np.lib.npyio.NpzFile) -> Any:
+def _deserialize_container(
+    spec: dict[str, Any],
+    archive: np.lib.npyio.NpzFile,
+    *,
+    device: jax.Device | None = None,
+) -> Any:
     """Reconstruct a dict, NamedTuple, tuple, or list node from its JSON tree spec."""
     if "$dict" in spec:
-        return {str(k): _deserialize_tree(v, archive) for k, v in spec["$dict"].items()}
+        return {str(k): _deserialize_tree(v, archive, device=device) for k, v in spec["$dict"].items()}
     if "$namedtuple" in spec:
         cls_name = str(spec["$namedtuple"])
         cls = _NAMEDTUPLE_REGISTRY.get(cls_name)
         if cls is None:
             raise ValueError(f"Unknown NamedTuple type in MapSpec cache: {cls_name!r}")
-        kwargs = {str(k): _deserialize_tree(v, archive) for k, v in spec["fields"].items()}
+        kwargs = {str(k): _deserialize_tree(v, archive, device=device) for k, v in spec["fields"].items()}
         return cls(**kwargs)
     if "$tuple" in spec:
-        return tuple(_deserialize_tree(v, archive) for v in spec["$tuple"])
+        return tuple(_deserialize_tree(v, archive, device=device) for v in spec["$tuple"])
     if "$list" in spec:
-        return [_deserialize_tree(v, archive) for v in spec["$list"]]
+        return [_deserialize_tree(v, archive, device=device) for v in spec["$list"]]
     raise ValueError(f"Unrecognized MapSpec cache node keys: {sorted(spec.keys())}")
 
 
-def _deserialize_tree(spec: Any, archive: np.lib.npyio.NpzFile) -> Any:
+def _deserialize_tree(
+    spec: Any,
+    archive: np.lib.npyio.NpzFile,
+    *,
+    device: jax.Device | None = None,
+) -> Any:
     """Reconstruct a static-table PyTree from a JSON spec and an open ``.npz`` archive."""
     if not isinstance(spec, dict):
         raise ValueError(f"Corrupt MapSpec cache tree node: expected dict, got {type(spec).__name__}")
@@ -327,13 +364,15 @@ def _deserialize_tree(spec: Any, archive: np.lib.npyio.NpzFile) -> Any:
             raise ValueError(
                 f"MapSpec cache shape mismatch for {key}: expected {expected_shape}, got {list(arr.shape)}"
             )
+        if device is not None:
+            return jax.device_put(np.array(arr, copy=True), device)
         return jnp.array(arr, copy=True)
     if "$scalar" in spec:
         parser = _SCALAR_PARSERS.get(str(spec["type"]))
         if parser is None:
             raise ValueError(f"Unsupported scalar type tag in MapSpec cache: {spec['type']!r}")
         return parser(spec["$scalar"])
-    return _deserialize_container(spec, archive)
+    return _deserialize_container(spec, archive, device=device)
 
 
 def _serialize_config(config: SimConfig) -> dict[str, Any]:
@@ -401,9 +440,16 @@ def save_map_spec_cache(
     wall_spec = _store_array_leaf(spec.wall_flags, "m", arrays, counter)
     cover_spec = _store_array_leaf(spec.cover_flags, "m", arrays, counter)
 
+    source_digest = spec.source_digest
+    if source_digest is None:
+        from mapgen.sim.core.train_runner_config import _compute_single_map_digest  # noqa: PLC0415
+
+        source_digest = _compute_single_map_digest(spec)
+
     meta: dict[str, Any] = {
         "schema_version": MAPSPEC_CACHE_SCHEMA_VERSION,
         "cache_key": cache_key,
+        "source_digest": source_digest,
         "map_name": str(spec.map_name),
         "cell_size": float(spec.cell_size),
         "valid_area_count": int(spec.valid_area_count),
@@ -426,6 +472,7 @@ def load_map_spec_cache(
     cache_prefix: Path,
     *,
     expected_cache_key: str | None = None,
+    device: jax.Device | None = None,
 ) -> MapSpec:
     """Load a :class:`MapSpec` from a ``.mapspec.npz`` + ``.mapspec.json`` cache pair."""
     npz_path, meta_path = _cache_paths_for_prefix(cache_prefix)
@@ -444,13 +491,15 @@ def load_map_spec_cache(
         raise ValueError(f"MapSpec cache key mismatch at {meta_path}")
 
     with np.load(npz_path, allow_pickle=False) as archive:
-        tables = cast(SimStaticTables, _deserialize_tree(meta["tables"], archive))
-        origin_xy = cast(jax.Array, _deserialize_tree(meta["origin_xy"], archive))
-        wall_flags = cast(jax.Array, _deserialize_tree(meta["wall_flags"], archive))
-        cover_flags = cast(jax.Array, _deserialize_tree(meta["cover_flags"], archive))
+        tables = cast(SimStaticTables, _deserialize_tree(meta["tables"], archive, device=device))
+        origin_xy = cast(jax.Array, _deserialize_tree(meta["origin_xy"], archive, device=device))
+        wall_flags = cast(jax.Array, _deserialize_tree(meta["wall_flags"], archive, device=device))
+        cover_flags = cast(jax.Array, _deserialize_tree(meta["cover_flags"], archive, device=device))
 
     config = _deserialize_config(meta["config"])
     rules = _deserialize_rules(meta["rules"])
+    raw_digest = meta.get("source_digest")
+    source_digest = str(raw_digest) if isinstance(raw_digest, str) and raw_digest else None
     return MapSpec(
         map_name=str(meta["map_name"]),
         tables=tables,
@@ -464,6 +513,7 @@ def load_map_spec_cache(
         valid_edge_count=int(meta["valid_edge_count"]),
         valid_door_count=int(meta["valid_door_count"]),
         valid_breakable_count=int(meta["valid_breakable_count"]),
+        source_digest=source_digest,
     )
 
 
@@ -495,6 +545,13 @@ def _build_map_spec_from_path(
     return spec
 
 
+def _place_map_spec_on_device(spec: MapSpec, device: jax.Device | None) -> MapSpec:
+    """Move all JAX array leaves in ``spec`` onto ``device`` when requested."""
+    if device is None:
+        return spec
+    return jax.tree.map(lambda x: jax.device_put(x, device) if isinstance(x, jax.Array) else x, spec)
+
+
 def load_or_build_map_spec(
     map_path: Path,
     *,
@@ -505,6 +562,7 @@ def load_or_build_map_spec(
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     read_sim_map_fn: Callable[[Path], SimMap] | None = None,
     map_spec_from_simmap_fn: Callable[..., MapSpec] | None = None,
+    device: jax.Device | None = None,
 ) -> MapSpec:
     """Load a :class:`MapSpec` from disk cache when valid, otherwise build and cache it.
 
@@ -514,7 +572,7 @@ def load_or_build_map_spec(
     resolved_path = Path(map_path)
     effective_cache = resolve_map_cache_dir(cache_dir)
     if effective_cache is None:
-        return _build_map_spec_from_path(
+        spec = _build_map_spec_from_path(
             resolved_path,
             num_agents=num_agents,
             num_rays=num_rays,
@@ -523,6 +581,7 @@ def load_or_build_map_spec(
             read_sim_map_fn=read_sim_map_fn,
             map_spec_from_simmap_fn=map_spec_from_simmap_fn,
         )
+        return _place_map_spec_on_device(spec, device)
 
     key = map_spec_cache_key(
         resolved_path,
@@ -536,7 +595,7 @@ def load_or_build_map_spec(
     npz_path, meta_path = _confined_cache_paths(effective_cache, entry_stem)
     if meta_path.is_file() and npz_path.is_file():
         try:
-            return load_map_spec_cache(meta_path, expected_cache_key=key)
+            return load_map_spec_cache(meta_path, expected_cache_key=key, device=device)
         except (OSError, ValueError, KeyError, TypeError):
             # Corrupt or incompatible entry: rebuild cleanly and overwrite atomically.
             pass
@@ -550,8 +609,12 @@ def load_or_build_map_spec(
         read_sim_map_fn=read_sim_map_fn,
         map_spec_from_simmap_fn=map_spec_from_simmap_fn,
     )
+    if spec.source_digest is None:
+        from mapgen.sim.core.train_runner_config import _compute_single_map_digest  # noqa: PLC0415
+
+        spec = spec._replace(source_digest=_compute_single_map_digest(spec))
     save_map_spec_cache(spec, meta_path, cache_key=key)
-    return spec
+    return _place_map_spec_on_device(spec, device)
 
 
 class MapSpecPrefetcher(Iterator[MapSpec]):

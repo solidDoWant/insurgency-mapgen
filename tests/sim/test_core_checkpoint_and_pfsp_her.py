@@ -898,3 +898,145 @@ def test_single_map_digest_invariant_to_sight_bvh_triangle_order() -> None:
     elapsed = time.perf_counter() - t0
     assert len(large_digest) == 64
     assert elapsed < 0.1, f"20k-triangle map digest took {elapsed:.3f}s (expected < 0.1s)"
+
+
+def test_batched_device_get_and_async_checkpoint_writer_parity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """save_core_checkpoint uses one batched jax.device_get; AsyncCheckpointWriter matches sync output and flushes."""
+    from mapgen.sim.core.checkpoint import AsyncCheckpointWriter  # noqa: PLC0415
+
+    spec, reset_fn, step_fn, env_params = _make_sparse_goal_env()
+    cfg = TrainerConfig(
+        horizon=4, hidden_dim=16, num_minibatches=2, num_epochs=1, use_obs_norm=True, value_mode="popart"
+    )
+    train_step = make_train_step(spec, step_fn, reset_fn, env_params, cfg, auto_reset=True)
+    state = init_train_state(jax.random.key(0), spec, reset_fn, env_params, cfg)
+    trained_state, _ = train_step(jax.random.key(1), state)
+    prng_key = jax.random.key(55)
+
+    device_get_calls = 0
+    orig_device_get = jax.device_get
+
+    def _counting_device_get(x: Any) -> Any:
+        nonlocal device_get_calls
+        device_get_calls += 1
+        return orig_device_get(x)
+
+    monkeypatch.setattr(jax, "device_get", _counting_device_get)
+    sync_dir = tmp_path / "sync_ckpt"
+    save_core_checkpoint(
+        sync_dir,
+        trained_state,
+        level="level0",
+        obs_dim=4,
+        action_dim=2,
+        config=cfg,
+        step=1,
+        prng_key=prng_key,
+        extra_meta={"mode": "parity"},
+    )
+    assert device_get_calls == 1
+
+    device_get_calls = 0
+    async_dir = tmp_path / "async_ckpt"
+    with AsyncCheckpointWriter() as writer:
+        writer.save_core_checkpoint(
+            async_dir,
+            trained_state,
+            level="level0",
+            obs_dim=4,
+            action_dim=2,
+            config=cfg,
+            step=1,
+            prng_key=prng_key,
+            extra_meta={"mode": "parity"},
+        )
+        assert device_get_calls == 1
+    monkeypatch.undo()
+
+    # Context exit must have flushed the background write completely.
+    assert (async_dir / META_NAME).is_file()
+    assert (async_dir / WEIGHTS_NAME).is_file()
+    assert compute_checkpoint_digest(async_dir) == compute_checkpoint_digest(sync_dir)
+
+    tmpl_a = init_train_state(jax.random.key(90), spec, reset_fn, env_params, cfg)
+    tmpl_b = init_train_state(jax.random.key(91), spec, reset_fn, env_params, cfg)
+    loaded_sync = load_core_checkpoint(sync_dir, tmpl_a)
+    loaded_async = load_core_checkpoint(async_dir, tmpl_b)
+    _assert_trees_equal(loaded_async.train_state.params, loaded_sync.train_state.params, label="async_params")
+    _assert_trees_equal(loaded_async.train_state.obs_stats, loaded_sync.train_state.obs_stats, label="async_obs_stats")
+    _assert_trees_equal(
+        loaded_async.train_state.popart_state, loaded_sync.train_state.popart_state, label="async_popart"
+    )
+    _assert_trees_equal(loaded_async.train_state.opt_state, loaded_sync.train_state.opt_state, label="async_opt_state")
+    _assert_trees_equal(loaded_async.prng_key, loaded_sync.prng_key, label="async_prng_key")
+
+
+def test_stages_status_write_throttling_preserves_first_checkpoint_and_final_steps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_write_stages_status is throttled between rapid steps while still writing on step 1, checkpoints, and final."""
+    from mapgen.sim.core import train_runner_loop as loop_mod  # noqa: PLC0415
+
+    recorded_steps: list[tuple[str, int]] = []
+    orig_write_stages = loop_mod._write_stages_status
+
+    def _tracking_write_stages(run_dir: Path, stage: str, state: str, step: int) -> None:
+        recorded_steps.append((state, int(step)))
+        orig_write_stages(run_dir, stage, state, step)
+
+    monkeypatch.setattr(loop_mod, "_write_stages_status", _tracking_write_stages)
+
+    fake_now = [100.0]
+    monkeypatch.setattr(loop_mod.time, "monotonic", lambda: fake_now[0])
+
+    spec, reset_fn, _, env_params = _make_sparse_goal_env()
+    rl_cfg = TrainerConfig(horizon=2, hidden_dim=8, num_minibatches=2, num_epochs=1)
+    state = init_train_state(jax.random.key(0), spec, reset_fn, env_params, rl_cfg)
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8, enable_rays=True)
+
+    def _stub_step(_key: PRNGKey, ts: Any, _params: Any) -> tuple[Any, dict[str, jax.Array]]:
+        # Advance clock by 6.0s only when step 5 flushes step 4 so we verify time-based unthrottling too.
+        if int(ts.step) == 4:
+            fake_now[0] += 6.0
+        return ts._replace(step=ts.step + jnp.int32(1)), {"loss": jnp.float32(0.1)}
+
+    run_dir = tmp_path / "throttled_run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    cfg = CoreTrainConfig(
+        iterations=6,
+        batch_size=2,
+        horizon=2,
+        hidden_dim=8,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        checkpoint_every=3,
+        seed=7,
+    )
+    loop_mod._run_training_loop(
+        state,
+        [_stub_step],
+        [map_spec],
+        None,
+        level="level0",
+        cfg=cfg,
+        start_step=0,
+        end_step=6,
+        loop_key=jax.random.key(7),
+        metrics_path=run_dir / "metrics.jsonl",
+        checkpoints_dir=run_dir / "checkpoints",
+        obs_width=4,
+        act_width=2,
+        ckpt_extra_meta={},
+        track_pickups=False,
+    )
+
+    training_steps = [step for state_name, step in recorded_steps if state_name == "training"]
+    # Step 1 (first), step 3 (checkpoint), step 4 (elapsed >= 5.0s), step 6 (checkpoint + final).
+    # Steps 2 and 5 are throttled because elapsed time < 5.0s.
+    assert training_steps == [1, 3, 4, 6]
