@@ -1015,18 +1015,16 @@ def _update_weapon_lifecycle(
         new_other_racked,
         has_weapon,
     ) = _resolve_slot_swap(w, action, wt, valid_alive, hands_busy=hands_busy)
-    old_wid = jnp.clip(w.weapon_id, 0, num_weapons - 1)
     wid = jnp.clip(new_weapon_id, 0, num_weapons - 1)
     is_knife = new_slot == jnp.int8(WEAPON_SLOT_KNIFE)
-    was_knife = w.slot == jnp.int8(WEAPON_SLOT_KNIFE)
     switch_draw_time = _compute_switch_duration(
         agents,
         w,
         w_swapped,
         wt,
-        old_wid=old_wid,
+        old_wid=jnp.clip(w.weapon_id, 0, num_weapons - 1),
         new_wid=wid,
-        was_knife=was_knife,
+        was_knife=w.slot == jnp.int8(WEAPON_SLOT_KNIFE),
         is_knife=is_knife,
         attacking_team=attacking_team,
     )
