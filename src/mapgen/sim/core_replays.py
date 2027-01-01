@@ -50,8 +50,14 @@ from mapgen.sim.core import exams, train_runner
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
 from mapgen.sim.core.exams_eval import _flat_act_cap
-from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc, tables_on_default_device
-from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_TIMEOUT, SimState
+from mapgen.sim.core.map_bridge import (
+    CommonMapPadTarget,
+    MapSpec,
+    compute_common_map_pad_target,
+    default_game_weapon_stats_doc,
+    stage_map_spec_for_device,
+)
+from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_ONGOING, OUTCOME_TIMEOUT, SimState
 from mapgen.sim.core.step import (
     LEGACY_OBS_LAYOUT_VERSION,
     LEGACY_V6_OBS_LAYOUT_VERSION,
@@ -147,6 +153,24 @@ def _snapshot(state: SimState, keep: int, tables: Any, directive: Any = None) ->
         snap["pickup_ordnance_kind"] = state.pickups.order_ordnance_kind[:keep]
         snap["pickup_pos"] = state.pickups.order_pos[:keep]
     return snap
+
+
+def _init_frames_buffer(
+    first_snap: dict[str, jax.Array],
+    *,
+    max_ticks: int,
+    keep: int,
+    num_agents: int,
+) -> dict[str, jax.Array]:
+    """Preallocate ``(max_ticks, keep, ...)`` frame buffers matching ``_snapshot`` and per-tick event fields."""
+    buf: dict[str, jax.Array] = {k: jnp.zeros((max_ticks, *v.shape), dtype=v.dtype) for k, v in first_snap.items()}
+    buf["kills"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.int32)
+    buf["team_kills"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.int32)
+    buf["deaths"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.int32)
+    buf["damage"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.float32)
+    buf["captured"] = jnp.zeros((max_ticks, keep), dtype=jnp.bool_)
+    buf["reward"] = jnp.zeros((max_ticks, keep), dtype=jnp.float32)
+    return buf
 
 
 @functools.partial(
@@ -249,13 +273,43 @@ def _rollout(
         )
         return nxt, frame
 
-    tick_keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(k_scan, jnp.arange(max_ticks, dtype=jnp.int32))
-    _, frames = jax.lax.scan(body, carry, tick_keys)
-    first = _snapshot(state, keep, tables, directive=carry.active_directive) | {
+    first_snap = _snapshot(state, keep, tables, directive=carry.active_directive)
+    init_frames = _init_frames_buffer(first_snap, max_ticks=max_ticks, keep=keep, num_agents=num_agents)
+
+    def _cond(loop_state: tuple[jax.Array, Any, dict[str, jax.Array]]) -> jax.Array:
+        t, c, _ = loop_state
+        return (t < jnp.int32(max_ticks)) & jnp.any(c.state.objectives.outcome[:keep] == jnp.int8(OUTCOME_ONGOING))
+
+    def _step(loop_state: tuple[jax.Array, Any, dict[str, jax.Array]]) -> tuple[jax.Array, Any, dict[str, jax.Array]]:
+        t, c, frames_buf = loop_state
+        nxt, frame = body(c, jax.random.fold_in(k_scan, t))
+        next_frames = {k: frames_buf[k].at[t].set(frame[k]) for k in frames_buf}
+        return t + jnp.int32(1), nxt, next_frames
+
+    _, _, frames = jax.lax.while_loop(_cond, _step, (jnp.int32(0), carry, init_frames))
+    first = first_snap | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],
     }
     return first, frames
+
+
+def _init_frames_buffer(
+    first_snap: dict[str, jax.Array],
+    *,
+    max_ticks: int,
+    keep: int,
+    num_agents: int,
+) -> dict[str, jax.Array]:
+    """Preallocate ``(max_ticks, keep, ...)`` frame buffers matching ``_snapshot`` and per-tick event fields."""
+    buf: dict[str, jax.Array] = {k: jnp.zeros((max_ticks, *v.shape), dtype=v.dtype) for k, v in first_snap.items()}
+    buf["kills"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.int32)
+    buf["team_kills"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.int32)
+    buf["deaths"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.int32)
+    buf["damage"] = jnp.zeros((max_ticks, keep, num_agents), dtype=jnp.float32)
+    buf["captured"] = jnp.zeros((max_ticks, keep), dtype=jnp.bool_)
+    buf["reward"] = jnp.zeros((max_ticks, keep), dtype=jnp.float32)
+    return buf
 
 
 @functools.partial(
@@ -400,9 +454,21 @@ def _rollout_level2(
         )
         return nxt, frame
 
-    tick_keys = jax.vmap(jax.random.fold_in, in_axes=(None, 0))(k_scan, jnp.arange(max_ticks, dtype=jnp.int32))
-    _, frames = jax.lax.scan(body, carry, tick_keys)
-    first = _snapshot(state, keep, tables, directive=carry.active_directive) | {
+    first_snap = _snapshot(state, keep, tables, directive=carry.active_directive)
+    init_frames = _init_frames_buffer(first_snap, max_ticks=max_ticks, keep=keep, num_agents=num_agents)
+
+    def _cond(loop_state: tuple[jax.Array, Any, dict[str, jax.Array]]) -> jax.Array:
+        t, c, _ = loop_state
+        return (t < jnp.int32(max_ticks)) & jnp.any(c.state.objectives.outcome[:keep] == jnp.int8(OUTCOME_ONGOING))
+
+    def _step(loop_state: tuple[jax.Array, Any, dict[str, jax.Array]]) -> tuple[jax.Array, Any, dict[str, jax.Array]]:
+        t, c, frames_buf = loop_state
+        nxt, frame = body(c, jax.random.fold_in(k_scan, t))
+        next_frames = {k: frames_buf[k].at[t].set(frame[k]) for k in frames_buf}
+        return t + jnp.int32(1), nxt, next_frames
+
+    _, _, frames = jax.lax.while_loop(_cond, _step, (jnp.int32(0), carry, init_frames))
+    first = first_snap | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],
     }
@@ -1751,21 +1817,22 @@ def _run_map_rollout(
     min_defenders: int | None,
     max_defenders: int | None,
     min_order_hold_ticks: int,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run one map's replay rollout on the active JAX device and return host arrays."""
-    staged_tables = tables_on_default_device(spec.tables)
+    staged_spec = stage_map_spec_for_device(spec, pad_target)
     try:
         if level == "level2":
-            _validate_level2_replay_spec(folder, spec, policy_meta, l1_policy, l0_policy)
+            _validate_level2_replay_spec(folder, staged_spec, policy_meta, l1_policy, l0_policy)
             return jax.device_get(
                 _rollout_level2(
                     jax.random.PRNGKey(seed),
-                    staged_tables,
+                    staged_spec.tables,
                     (policy.params, policy.obs_norm),
                     None if l1_policy is None else (l1_policy.params, l1_policy.obs_norm),
                     None if l0_policy is None else (l0_policy.params, l0_policy.obs_norm),
-                    config=spec.config,
-                    rules=spec.rules,
+                    config=staged_spec.config,
+                    rules=staged_spec.rules,
                     episodes=episodes,
                     keep=keep,
                     max_ticks=max_ticks,
@@ -1780,11 +1847,11 @@ def _run_map_rollout(
         return jax.device_get(
             _rollout(
                 jax.random.PRNGKey(seed),
-                staged_tables,
+                staged_spec.tables,
                 (policy.params, policy.obs_norm),
                 None if lower is None else (lower.params, lower.obs_norm),
-                config=spec.config,
-                rules=spec.rules,
+                config=staged_spec.config,
+                rules=staged_spec.rules,
                 episodes=episodes,
                 keep=keep,
                 max_ticks=max_ticks,
@@ -1793,7 +1860,7 @@ def _run_map_rollout(
             )
         )
     finally:
-        del staged_tables
+        del staged_spec
 
 
 def export_level(
@@ -1866,7 +1933,8 @@ def export_level(
     ] = []
     area_maps: list[dict[str, Any]] = []
     dt = 0.0
-    for index, path in enumerate(paths):  # the exam's order: its seed is `seed + index`
+    resolved_specs: list[MapSpec] = []
+    for path in paths:
         spec = _resolve_replay_map_spec(
             path,
             map_name=path.name.removesuffix(MAP_SUFFIX),
@@ -1877,6 +1945,9 @@ def export_level(
         )
         if attacker_frag_stock_max is not None:
             spec = spec._replace(rules=replace(spec.rules, attacker_frag_stock_max=attacker_frag_stock_max))
+        resolved_specs.append(spec)
+    pad_target = compute_common_map_pad_target(resolved_specs, unify_rules=True) if len(resolved_specs) > 1 else None
+    for index, (path, spec) in enumerate(zip(paths, resolved_specs, strict=True)):  # exam order: seed is `seed + index`
         first, frames = _run_map_rollout(
             folder,
             level,
@@ -1896,6 +1967,7 @@ def export_level(
             min_defenders=min_defenders,
             max_defenders=max_defenders,
             min_order_hold_ticks=min_order_hold_ticks,
+            pad_target=pad_target,
         )
         origin = (float(spec.origin_xy[0]), float(spec.origin_xy[1]))
         objectives = _objective_positions(spec)

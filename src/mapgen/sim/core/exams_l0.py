@@ -96,7 +96,12 @@ from mapgen.sim.core.hierarchy import (
     project_l1_directive_obs,
     sample_synthetic_l1_directives,
 )
-from mapgen.sim.core.map_bridge import MapSpec, tables_on_default_device
+from mapgen.sim.core.map_bridge import (
+    CommonMapPadTarget,
+    MapSpec,
+    compute_common_map_pad_target,
+    stage_map_spec_for_device,
+)
 from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
@@ -1237,6 +1242,7 @@ def evaluate_l0_combat_on_map(
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
     pitch_stop_prob: float = 0.0,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> CoreExamMetrics:
     """Evaluate a policy or baseline in the pure-JAX L0 1v1 combat duel env on ``map_spec``."""
     if mode not in _VALID_EXAM_MODES:
@@ -1283,17 +1289,17 @@ def evaluate_l0_combat_on_map(
 
     key = jax.random.PRNGKey(int(cfg.seed))
     is_baseline = mode != "policy"
-    staged_tables = tables_on_default_device(map_spec.tables)
+    staged_spec = stage_map_spec_for_device(map_spec, pad_target)
     try:
         batch_out = _eval_l0_combat_rollout_jit(
             key,
-            staged_tables,
+            staged_spec.tables,
             policy_params,
             policy_obs_norm,
             lower_params=lower_params,
             lower_obs_norm=lower_obs_norm,
-            config=map_spec.config,
-            rules=map_spec.rules,
+            config=staged_spec.config,
+            rules=staged_spec.rules,
             mode="baseline" if is_baseline else mode,
             episodes_per_map=cfg.episodes_per_map,
             max_ticks=jnp.int32(max_ticks),
@@ -1321,7 +1327,7 @@ def evaluate_l0_combat_on_map(
         )
         return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
     finally:
-        del staged_tables
+        del staged_spec
 
 
 def evaluate_l0_directive_on_map(
@@ -1331,6 +1337,7 @@ def evaluate_l0_directive_on_map(
     cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
     controlled_agent: int = 0,
     control_full_team: bool = True,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> CoreExamMetrics:
     """Evaluate a standalone L0 policy under a fixed world-anchored L1 directive toward the active objective."""
     return evaluate_policy_on_map(
@@ -1341,6 +1348,7 @@ def evaluate_l0_directive_on_map(
         controlled_agent=controlled_agent,
         control_full_team=control_full_team,
         fixed_objective_directive=True,
+        pad_target=pad_target,
     )
 
 
@@ -1800,6 +1808,7 @@ def evaluate_l0_obedience_on_map(
     controlled_agent: int = 0,
     seed: int = 42,
     deterministic: bool = True,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> L0ObedienceMetrics:
     """Evaluate standalone L0 directive, typed-utility, and pickup obedience on one ``MapSpec``."""
     _validate_controlled_agent(controlled_agent, map_spec.config.caps.agents)
@@ -1817,23 +1826,23 @@ def evaluate_l0_obedience_on_map(
         raise ValueError(f"pickup_order_prob must be in [0.0, 1.0], got {pickup_order_prob}")
 
     policy_meta = _extract_policy_meta(policy)
-    config = replace(map_spec.config, enable_gear_toggles=True)
+    obs_max_ticks = _resolve_obs_max_ticks(policy, map_spec.rules)
+    staged_spec = stage_map_spec_for_device(map_spec, pad_target)
+    config = replace(staged_spec.config, enable_gear_toggles=True)
     enable_pickups = (
         bool(policy_meta.allow_pickup_pad)
         and int(policy_meta.action_dim) >= PICKUP_ACTION_DIM
         and config.caps.pickups >= 1
         and pickup_order_prob > 0.0
     )
-    obs_max_ticks = _resolve_obs_max_ticks(policy, map_spec.rules)
-    staged_tables = tables_on_default_device(map_spec.tables)
     try:
         batch_out = _eval_l0_obedience_rollout_jit(
             jax.random.PRNGKey(resolved_seed),
-            staged_tables,
+            staged_spec.tables,
             policy.params,
             policy.obs_norm,
             config=config,
-            rules=map_spec.rules,
+            rules=staged_spec.rules,
             episodes_per_map=resolved_ep,
             max_ticks=jnp.int32(resolved_ticks),
             obs_max_ticks=jnp.int32(obs_max_ticks),
@@ -1846,7 +1855,7 @@ def evaluate_l0_obedience_on_map(
         )
         host_out: _L0ObedienceBatchOut = jax.device_get(batch_out)
     finally:
-        del staged_tables
+        del staged_spec
     move_prog = float(np.sum(np.asarray(host_out.move_progress_u, dtype=np.float32)))
     active_win = float(np.sum(np.asarray(host_out.active_windows, dtype=np.float32)))
     move_hist = np.asarray(host_out.move_angle_hist, dtype=np.int32)
@@ -1890,6 +1899,7 @@ def evaluate_l0_obedience_exam(
     if len(map_specs) == 0:
         raise ValueError("map_specs must be non-empty")
     resolved_policy = load_core_policy(policy) if isinstance(policy, Path) else policy
+    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
     per_map = [
         evaluate_l0_obedience_on_map(
             map_spec,
@@ -1901,6 +1911,7 @@ def evaluate_l0_obedience_exam(
             controlled_agent=controlled_agent,
             seed=seed + idx,
             deterministic=deterministic,
+            pad_target=pad_target,
         )
         for idx, map_spec in enumerate(map_specs)
     ]

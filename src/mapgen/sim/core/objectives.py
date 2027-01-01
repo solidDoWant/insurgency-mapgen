@@ -148,6 +148,19 @@ class ObjectiveStepOut(NamedTuple):
     perception: PerceptionState | None = None
 
 
+def active_num_stages(tables: SimStaticTables, rules: ObjectiveRules) -> int | jax.Array:
+    """Return valid stage count per map/lane, ignoring zero-radius padded ``objective_zones`` rows."""
+    zones = tables.objective_zones
+    if zones is None:
+        return rules.num_stages
+    total_stages = int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
+    if int(zones.shape[-1]) >= 4:
+        valid = zones[..., 3] > jnp.float32(0.0)
+        count = jnp.sum(valid.astype(jnp.int32), axis=-1)
+        return jnp.where(jnp.any(valid, axis=-1), count, jnp.int32(total_stages))
+    return total_stages
+
+
 def _extract_active_zone(
     tables: SimStaticTables,
     stage_idx: jax.Array,
@@ -944,7 +957,8 @@ def step_objectives(  # noqa: PLR0917
     starts_counter = zone_captured & (not active_rules.counterattack_disable)
     stage_captured = (raw_captured & ~starts_counter) | ctr_held
 
-    is_last_stage = (objectives.stage.astype(jnp.int32) + 1) >= num_stages
+    valid_stages = active_num_stages(tables, active_rules)
+    is_last_stage = (objectives.stage.astype(jnp.int32) + 1) >= valid_stages
     attack_win = stage_captured & is_last_stage
     advance_stage = stage_captured & ~is_last_stage
     defend_win = att_eliminated | def_retook
@@ -1055,6 +1069,7 @@ __all__ = [
     "DEFAULT_ZONE_RADIUS",
     "ObjectiveRules",
     "ObjectiveStepOut",
+    "active_num_stages",
     "agents_in_objective_zone",
     "step_objectives",
 ]

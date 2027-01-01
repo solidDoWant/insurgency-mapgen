@@ -1199,3 +1199,136 @@ def test_fast_schema_validators_still_reject_malformed_records() -> None:
         validate_full(valid_full | {"events": [{"type": "shot", "tick": True, "bot": 0}]}, CORE_FIELDS)
     with pytest.raises(EpisodeSchemaError):
         validate_full(valid_full | {"events": [{"type": "unknown", "tick": 1, "bot": 0}]}, CORE_FIELDS)
+
+
+def test_early_exit_rollout_matches_exact_horizon_bit_exact(tmp_path: Path) -> None:
+    """Early-exit ``while_loop`` in ``_rollout`` produces bit-exact episodes compared to full-horizon execution."""
+    config = CoreTrainConfig(
+        iterations=1,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        seed=17,
+    )
+    trained = train_level0_core(None, tmp_path / "l0", config)
+    assert trained.checkpoint_path is not None
+    policy = load_core_policy(trained.checkpoint_path)
+    base_spec = train_runner._resolve_map_specs(None, enable_rays=True, num_agents=4, num_rays=8)[0]
+    short_spec = base_spec._replace(rules=replace(base_spec.rules, round_time_ticks=6))
+    policy_meta = exams._extract_policy_meta(policy)
+
+    first_exact, frames_exact = jax.device_get(
+        core_replays._rollout(
+            jax.random.PRNGKey(31),
+            short_spec.tables,
+            (policy.params, policy.obs_norm),
+            None,
+            config=short_spec.config,
+            rules=short_spec.rules,
+            episodes=4,
+            keep=2,
+            max_ticks=6,
+            policy_meta=policy_meta,
+            lower_meta=None,
+        )
+    )
+    first_early, frames_early = jax.device_get(
+        core_replays._rollout(
+            jax.random.PRNGKey(31),
+            short_spec.tables,
+            (policy.params, policy.obs_norm),
+            None,
+            config=short_spec.config,
+            rules=short_spec.rules,
+            episodes=4,
+            keep=2,
+            max_ticks=24,
+            policy_meta=policy_meta,
+            lower_meta=None,
+        )
+    )
+    for lane in range(2):
+        ep_exact = core_replays.episode(
+            {k: np.asarray(v[lane]) for k, v in first_exact.items()},
+            {k: np.asarray(v[:, lane]) for k, v in frames_exact.items()},
+            (0.0, 0.0),
+        )
+        ep_early = core_replays.episode(
+            {k: np.asarray(v[lane]) for k, v in first_early.items()},
+            {k: np.asarray(v[:, lane]) for k, v in frames_early.items()},
+            (0.0, 0.0),
+        )
+        assert ep_exact.keys() == ep_early.keys()
+        for key in ep_exact:
+            v_exact, v_early = ep_exact[key], ep_early[key]
+            if isinstance(v_exact, np.ndarray):
+                assert np.array_equal(v_exact, v_early), f"lane {lane} key {key!r} mismatch"
+            else:
+                assert v_exact == v_early, f"lane {lane} key {key!r} mismatch"
+
+
+def test_export_level_pads_different_shaped_maps_and_compiles_once(tmp_path: Path) -> None:
+    """``export_level`` lazily pads differently-shaped held-out maps so ``_rollout`` compiles once."""
+    maps_dir = tmp_path / "maps"
+    small_path = _write_tiny_simmap(maps_dir, "small_coop")
+    large_areas = tuple(
+        SimArea(
+            i + 1,
+            (i * 120.0, 0.0, 0.0),
+            0,
+            (
+                (i * 120.0 - 50.0, -50.0, 0.0),
+                (i * 120.0 + 50.0, -50.0, 0.0),
+                (i * 120.0 + 50.0, 50.0, 0.0),
+                (i * 120.0 - 50.0, 50.0, 0.0),
+            ),
+            None,
+        )
+        for i in range(65)
+    )
+    large_edges = tuple(
+        SimEdge(large_areas[i].id, large_areas[i + 1].id, 120.0, 1.0, "walk") for i in range(64)
+    ) + tuple(SimEdge(large_areas[i + 1].id, large_areas[i].id, 120.0, 1.0, "walk") for i in range(64))
+    large_vis = visibility_matrix([a.id for a in large_areas], {a.id: [b.id for b in large_areas] for a in large_areas})
+    large_path = write_sim_map(
+        replace(SimMap("large_coop", None, large_areas, large_edges, large_vis, ()), ray_visibility=large_vis),
+        maps_dir,
+    )
+    specs = train_runner._resolve_map_specs([small_path, large_path], enable_rays=True, num_agents=4, num_rays=8)
+    assert specs[0].config.caps.areas != specs[1].config.caps.areas
+
+    run_dir = tmp_path / "l0"
+    train_level0_core(
+        [specs[0]],
+        run_dir,
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            seed=5,
+        ),
+    )
+
+    cast(Any, core_replays._rollout).clear_cache()
+    out_path = core_replays.export_level(
+        run_dir,
+        maps_dir,
+        checkpoint="latest",
+        held_out=["small_coop", "large_coop"],
+        episodes=2,
+        keep=2,
+        max_ticks=12,
+        seed=7,
+        map_specs=specs,
+    )
+    assert out_path.is_file()
+    assert int(cast(Any, core_replays._rollout)._cache_size()) == 1

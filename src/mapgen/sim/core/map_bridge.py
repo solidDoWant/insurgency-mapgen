@@ -1049,8 +1049,29 @@ def pad_single_map_spec(
     orig_digest = spec.source_digest or _compute_single_map_digest(spec)
     new_tables = pad_sim_static_tables(spec.tables, target, device=device)
     new_cfg = replace(spec.config, caps=target.caps)
-    new_rules = spec.rules if target.unified_rules is None else target.unified_rules
+    if target.unified_rules is None:
+        new_rules = spec.rules
+    else:
+        can_unify_cache = spec.tables.objective_zones is not None and int(spec.tables.objective_zones.shape[-1]) >= 5
+        new_rules = replace(
+            spec.rules,
+            num_stages=target.unified_rules.num_stages,
+            stage_is_cache=target.unified_rules.stage_is_cache if can_unify_cache else spec.rules.stage_is_cache,
+        )
     return spec._replace(tables=new_tables, config=new_cfg, rules=new_rules, source_digest=orig_digest)
+
+
+def stage_map_spec_for_device(
+    spec: MapSpec,
+    pad_target: CommonMapPadTarget | None = None,
+    *,
+    device: jax.Device | None = None,
+) -> MapSpec:
+    """Stage one :class:`MapSpec` onto ``device`` (default accelerator), lazily padding when ``pad_target`` is set."""
+    target_dev = jax.devices()[0] if device is None else device
+    if pad_target is None:
+        return spec._replace(tables=jax.device_put(spec.tables, target_dev))
+    return pad_single_map_spec(spec, pad_target, device=target_dev)
 
 
 def tables_on_default_device(tables: SimStaticTables) -> SimStaticTables:
@@ -1107,5 +1128,6 @@ __all__ = [
     "pad_sim_static_tables",
     "pad_single_map_spec",
     "resolve_weapon_stats_doc",
+    "stage_map_spec_for_device",
     "tables_on_default_device",
 ]
