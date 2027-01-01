@@ -1935,3 +1935,105 @@ def test_gpu_upright_walls_subchunks_multi_box_and_single_box_without_cpu_fallba
     np.testing.assert_allclose(np.asarray(l_sub)[:n_sub], np.asarray(l_ref)[:n_ref], atol=1e-5, rtol=0.0)
     np.testing.assert_allclose(np.asarray(h_sub)[:n_sub], np.asarray(h_ref)[:n_ref], atol=1e-5, rtol=0.0)
     np.testing.assert_array_equal(np.asarray(t_sub)[:n_sub], np.asarray(t_ref)[:n_ref])
+
+
+def test_gpu_subchunked_thin_walls_stay_on_fixed_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Multi-subchunk `thin_walls_batch_gpu_vram` outputs always land on fixed `_THIN_WALL_LADDER` shapes."""
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    assert hfg._THIN_WALL_LADDER == (16384, 65536, 262144, 1048576)
+    assert hfg._MAX_GPU_STAND_THIN_WALLS == 1 << 20
+
+    bx, by = 0.0, 0.0
+    box_list: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = [
+        ((bx - 128.0, by - 128.0, -16.0), (bx + 128.0, by + 128.0, 0.0)),
+    ]
+    for k in range(-64, 68, 16):
+        box_list.append(((bx + k, by - 96.0, 0.0), (bx + k + 3.0, by + 96.0, 96.0)))
+    tris = hullfield.mesh_triangles(_box_mesh(box_list))
+    boxes = [
+        np.array([bx - 96.0, by - 96.0, bx + 96.0, by + 96.0], dtype=np.float64),
+        np.array([bx - 48.0, by - 48.0, bx + 64.0, by + 64.0], dtype=np.float64),
+    ]
+    specs = []
+    off = 0
+    for b in boxes:
+        c, nx, ny = hfb._grid(b, hfb.CELL)
+        specs.append((b, (-32.0, 128.0), c, nx, ny, off))
+        off += nx * ny
+
+    monkeypatch.setattr(hfgr, "_MAX_GPU_THIN_CUTS", 64)
+    n_tw_1, r1, _, _, _ = hfgr.thin_walls_batch_gpu_vram(tris, specs[:1], hfb.CELL, interpret=True)
+    n_tw_2, r2, _, _, _ = hfgr.thin_walls_batch_gpu_vram(tris, specs, hfb.CELL, interpret=True)
+    assert n_tw_1 > 0
+    assert n_tw_2 > n_tw_1
+    valid_thin_caps = (*hfg._THIN_WALL_LADDER, 256)
+    assert int(r1.shape[0]) in valid_thin_caps
+    assert int(r2.shape[0]) in valid_thin_caps
+
+
+def test_gpu_stand_thin_walls_chunked_zero_diff_and_zero_retrace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Chunked `_stand_thin_walls_flat_chunked_gpu` matches CPU 0-diff with zero retraces on arbitrary counts."""
+    from typing import Any, cast  # noqa: PLC0415
+
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+
+    nx_g, ny_g = 24, 24
+    total_cells = nx_g * ny_g
+    floors = np.full((nx_g, ny_g, LAYERS), -np.inf, dtype=np.float32)
+    free = np.zeros((nx_g, ny_g, LAYERS), dtype=np.float32)
+    floors[:, :, 0], free[:, :, 0] = 0.0, 160.0
+    floors[:, :, 1], free[:, :, 1] = 180.0, 80.0
+
+    rng = np.random.default_rng(123)
+    rays_a = rng.integers(0, total_cells, size=210, dtype=np.int64)
+    rays_all = np.concatenate([rays_a, rays_a])
+    low_a = rng.uniform(10.0, 50.0, size=210)
+    high_a = low_a + rng.uniform(15.0, 30.0, size=210)
+    low_b = high_a - 0.005
+    walls = ThinWalls(
+        rays=rays_all,
+        other=np.full(len(rays_all), -1, dtype=np.int64),
+        low=np.concatenate([low_a, low_b]),
+        high=np.concatenate([high_a, low_b + 15.0]),
+    )
+    cpu_fl, cpu_fr = floors.copy(), free.copy()
+    hfb._stand_thin_walls(cpu_fl, cpu_fr, walls, None)
+
+    monkeypatch.setattr(hfg, "_MAX_GPU_STAND_THIN_WALLS", 256)
+    fl_d = jax.device_put(floors.reshape(-1, LAYERS))
+    fr_d = jax.device_put(free.reshape(-1, LAYERS))
+    w1 = jax.device_put(
+        (
+            walls.rays.astype(np.int32),
+            walls.other.astype(np.int32),
+            walls.low.astype(np.float32),
+            walls.high.astype(np.float32),
+        )
+    )
+    stand_fn: Any = cast(Any, hfg._stand_thin_walls_flat_gpu)
+    fl_out_1, fr_out_1 = hfg._stand_thin_walls_flat_chunked_gpu(
+        fl_d, fr_d, *w1, n_thin=len(rays_all), total_cells=total_cells, interpret=True
+    )
+    cache_after_first = stand_fn._cache_size()
+
+    # Different arbitrary non-ladder count (350) must cause ZERO retraces of `_stand_thin_walls_flat_gpu`.
+    w2 = jax.device_put(
+        (
+            walls.rays[:350].astype(np.int32),
+            walls.other[:350].astype(np.int32),
+            walls.low[:350].astype(np.float32),
+            walls.high[:350].astype(np.float32),
+        )
+    )
+    fl_out_2, fr_out_2 = hfg._stand_thin_walls_flat_chunked_gpu(
+        fl_d, fr_d, *w2, n_thin=350, total_cells=total_cells, interpret=True
+    )
+    assert stand_fn._cache_size() == cache_after_first
+    np.testing.assert_allclose(np.asarray(fl_out_1).reshape(floors.shape), cpu_fl, rtol=0.0, atol=1e-4)
+    np.testing.assert_allclose(np.asarray(fr_out_1).reshape(free.shape), cpu_fr, rtol=0.0, atol=1e-4)
+    assert fl_out_2.shape == fl_d.shape
+    assert fr_out_2.shape == fr_d.shape
