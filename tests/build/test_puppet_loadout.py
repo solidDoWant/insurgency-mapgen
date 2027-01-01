@@ -105,6 +105,10 @@ def test_the_theater_says_what_each_item_is() -> None:
         # The place with one more explosive is the second: the other explosive is bought first.
         ("vest_b", {"bang_a": 2, "bang_b": 1}, [("bang_b", 1), ("bang_a", 1)]),
         ("vest_b", {"bang_a": 1, "bang_b": 2}, [("bang_a", 1), ("bang_b", 1)]),
+        # Measured: two buys of one kind, then one of another, give 3 and 2, the new kind taking the second place.
+        ("vest_b", {"bang_a": 3, "bang_b": 2}, [("bang_a", 2), ("bang_b", 1)]),
+        # So that order gives 2 of the other kind: for 1 of it, it is bought first.
+        ("vest_b", {"bang_a": 3, "bang_b": 1}, [("bang_b", 1), ("bang_a", 2)]),
         ("vest_b", {"bang_a": 2}, None),
         ("vest_b", {"bang_a": 1, "bang_b": 1}, None),
     ],
@@ -130,7 +134,22 @@ def test_the_log_gives_the_spawns_read_and_each_shortfall_once() -> None:
         stamp + "loadout_refused uid=2 slot=2 item=bang_a wanted=2 got=1",
         stamp + "loadout_buy uid=2 item=bang_a id=4 supply_before=2 supply_after=0",
     ]
-    assert pl.read_loadout(lines) == (2, [LoadoutRefusal(2, "bang_a", 2, 1)])
+    assert pl.read_loadout(lines) == (2, [LoadoutRefusal(2, "bang_a", 2, 1)], [])
+
+
+def test_the_log_gives_each_item_carried_in_a_greater_number_than_asked() -> None:
+    line = (
+        "L 12/30/2026 - 10:00:00: mapgen_puppet loadout uid=2 slot=3 items=vest_a:1/1,bang_a:3/2,bang_b:2/1 "
+        "carried=bang_a:3,bang_b:2 supply=1 t=3.43"
+    )
+    assert pl.read_loadout([line, line]) == (
+        2,
+        [],
+        [
+            "puppet_loadout slot 3: carried 3 of 'bang_a', asked 2",
+            "puppet_loadout slot 3: carried 2 of 'bang_b', asked 1",
+        ],
+    )
 
 
 def test_each_round_counts_its_own_loadout_lines() -> None:
@@ -140,8 +159,11 @@ def test_each_round_counts_its_own_loadout_lines() -> None:
     start = pt.log_epoch(at(0))
     assert start is not None
     windows = [(start + 5, start + 10), (start + 20, start + 30)]
-    assert pt.loadouts_by_round([at(1), at(25), at(26), at(40)], windows, {"2": SlotLoadout()}) == [(1, []), (2, [])]
-    assert pt.loadouts_by_round([at(1)], windows, None) == [(None, None), (None, None)]
+    assert pt.loadouts_by_round([at(1), at(25), at(26), at(40)], windows, {"2": SlotLoadout()}) == [
+        (1, [], []),
+        (2, [], []),
+    ]
+    assert pt.loadouts_by_round([at(1)], windows, None) == [(None, None, None), (None, None, None)]
 
 
 def test_the_plugin_is_off_by_default_and_the_image_builds_it() -> None:

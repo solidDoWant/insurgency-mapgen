@@ -390,6 +390,8 @@ class RoundResult:
     # Rounds with a puppet loadout only: the puppet spawns whose kit the plugin read, and what they did not get.
     puppet_loadout_spawns: int | None = None
     puppet_loadout_refused: list[LoadoutRefusal] | None = None
+    # Why the round's loadout is not what the request asked for, other than a refused item; ``None`` without one.
+    puppet_loadout_errors: list[str] | None = None
     timescale: int = 1
     wall_minutes: float = 0.0
     # Server frame time in milliseconds, from the round's ``stats`` replies; ``None`` without a usable reply.

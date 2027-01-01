@@ -2,7 +2,9 @@
 
 The request names items by their theater names: gear (a definition of ``player_gear``), weapons, and
 explosives with the number the puppet carries (both definitions of ``weapons``; an explosive has
-``weapon_slot`` ``explosive``). Each buy of an explosive takes the next explosive place. Gear can give one
+``weapon_slot`` ``explosive``). Each buy of an explosive takes an explosive place: the first buy of a kind the
+place after the kinds the puppet holds, a further buy of that kind the place after all buys made. This is
+measured on the game's spawn readings, not read in its code. Gear can give one
 more explosive in one place (``extra_ammo``/``explosive``), so the number bought can be smaller than the
 number carried, and the order of the buys counts; :func:`buy_order` chooses both.
 The worker writes them into :data:`LOADOUT_FILE`, and the ``mapgen_puppet`` plugin buys them for the
@@ -115,22 +117,22 @@ def buy_order(items: SlotLoadout, theater: th.Theater) -> list[tuple[str, int]] 
     """The explosives of ``items`` in the order to buy them, each with its number of buys, so that the puppet
     carries exactly the count of each. ``None`` when no order gives the counts.
 
-    The game fills the explosive places in the order of the buys. So a place with one more explosive can be
-    reached only after the places before it are full.
+    The order of the buys decides which kind takes the place with one more explosive (see the module
+    docstring). So a kind bought after two buys of another kind can still take the second place.
     """
     gear = _definitions(theater, "player_gear")
     extra = _extra_explosives(gear[name] for name in items.gear if name in gear)
     for order in itertools.permutations(sorted(items.explosives)):
-        place = 0
+        buys = 0
         plan = []
-        for name in order:
-            count, held, first = items.explosives[name], 0, place
-            while held < count and place < PLACES:
-                held += 1 + extra[place]
-                place += 1
+        for kinds, name in enumerate(order):
+            count, held, first = items.explosives[name], 0, buys
+            while held < count and buys < PLACES:
+                held += 1 + extra[kinds if buys == first else buys]
+                buys += 1
             if held != count:
                 break
-            plan.append((name, place - first))
+            plan.append((name, buys - first))
         else:
             return plan
     return None
@@ -182,19 +184,38 @@ def check_theater(loadout: Mapping[str, SlotLoadout], theater: th.Theater) -> li
 
 _STAMP = r"^L \d\d/\d\d/\d{4} - \d\d:\d\d:\d\d: "
 _SPAWN = re.compile(_STAMP + r"mapgen_puppet loadout uid=\d{1,10} slot=\d{1,2} items=")
+_CARRIED = re.compile(
+    _STAMP + r"mapgen_puppet loadout uid=\d{1,10} slot=(?P<slot>\d{1,2}) items=(?P<items>[a-z0-9_:/,]+) "
+)
+_ITEM = re.compile(r"(?P<item>[a-z0-9_]{1,63}):(?P<got>\d{1,3})/(?P<wanted>\d{1,3})")
 _REFUSED = re.compile(
     _STAMP + r"mapgen_puppet loadout_refused uid=\d{1,10} slot=(?P<slot>\d{1,2}) item=(?P<item>[a-z0-9_]{1,63}) "
     r"wanted=(?P<wanted>\d{1,3}) got=(?P<got>\d{1,3})\s*$"
 )
 
 
-def read_loadout(lines: Iterable[str]) -> tuple[int, list[LoadoutRefusal]]:
-    """The spawns whose kit the plugin read, and each different shortfall it logged, sorted."""
+def read_loadout(lines: Iterable[str]) -> tuple[int, list[LoadoutRefusal], list[str]]:
+    """The spawns whose kit the plugin read, each different shortfall it logged, and one message for each
+    different item that a spawn reading shows in a greater number than asked; both lists sorted.
+
+    The plugin reads a kit only after its last buy, and logs no line of its own for such an item.
+    """
     spawns = 0
     refused = set()
+    over = set()
     for line in lines:
         if _SPAWN.match(line):
             spawns += 1
+            if kit := _CARRIED.match(line):
+                over |= {
+                    (int(kit["slot"]), one["item"], int(one["wanted"]), int(one["got"]))
+                    for one in _ITEM.finditer(kit["items"])
+                    if int(one["got"]) > int(one["wanted"])
+                }
         elif m := _REFUSED.match(line):
             refused.add((int(m["slot"]), m["item"], int(m["wanted"]), int(m["got"])))
-    return spawns, [LoadoutRefusal(*one) for one in sorted(refused)]
+    messages = [
+        f"puppet_loadout slot {slot}: carried {got} of {item!r}, asked {wanted}"
+        for slot, item, wanted, got in sorted(over)
+    ]
+    return spawns, [LoadoutRefusal(*one) for one in sorted(refused)], messages

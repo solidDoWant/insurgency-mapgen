@@ -808,13 +808,14 @@ def racks_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]])
 
 def loadouts_by_round(
     lines: Sequence[str], windows: Sequence[tuple[float, float]], loadout: Mapping[str, SlotLoadout] | None
-) -> list[tuple[int | None, list[LoadoutRefusal] | None]]:
+) -> list[tuple[int | None, list[LoadoutRefusal] | None, list[str] | None]]:
     """What the plugin read of the puppets' kits in each ``(start, end)`` window: the spawns it read and the
-    items the puppets did not get; ``(None, None)`` without a ``loadout``. A line before the first window's
+    items the puppets did not get, and the items they carried too many of (``read_loadout``); all ``None``
+    without a ``loadout``. A line before the first window's
     start counts in the first, like a rack line.
     """
     if loadout is None:
-        return [(None, None)] * len(windows)
+        return [(None, None, None)] * len(windows)
     parts: list[list[str]] = [[] for _ in windows]
     for line in lines:
         if (when := log_epoch(line)) is None:
