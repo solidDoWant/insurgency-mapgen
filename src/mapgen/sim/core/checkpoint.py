@@ -707,6 +707,33 @@ class AsyncCheckpointWriter:
         self.close()
 
 
+def _link_or_copy_checkpoint_file(src: str, dst: str) -> str:
+    """Hardlink immutable binary weight archives while copying small metadata files."""
+    if Path(src).name == WEIGHTS_NAME:
+        try:
+            os.link(src, dst)
+            return dst
+        except OSError:
+            pass
+    return shutil.copy2(src, dst)
+
+
+def clone_core_checkpoint_dir(src_dir: Path, dst_dir: Path) -> Path:
+    """Atomically clone an existing checkpoint directory to ``dst_dir`` without re-serializing."""
+    src = Path(src_dir)
+    target = Path(dst_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = target.parent / f".{target.name}.tmp.{os.getpid()}.{time.time_ns()}"
+    try:
+        shutil.copytree(src, tmp_dir, symlinks=False, copy_function=_link_or_copy_checkpoint_file)
+        _atomic_replace_dir(tmp_dir, target)
+    except Exception:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    return target
+
+
 def save_core_checkpoint(
     path: Path,
     train_state: TrainState,

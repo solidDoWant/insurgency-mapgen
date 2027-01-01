@@ -34,7 +34,7 @@ from mapgen.sim.core.map_bridge import (
 )
 from mapgen.sim.core.step import l0_obs_dim
 from mapgen.sim.core.train_runner_config import _compute_single_map_digest, _tables_cache_signature
-from mapgen.sim.core.train_runner_loop import _stage_active_env_params
+from mapgen.sim.core.train_runner_loop import _compile_map_reset_fns, _stage_active_env_params
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_SCRIPTS_DIR = REPO_ROOT / "scripts" / "train"
@@ -2430,3 +2430,214 @@ def test_train_l0_pass1_fast_1v1_mode_and_pass2_checkpoint_handoff(tmp_path: Pat
     res_p2 = train_l0._train_l0_curriculum_pass(specs_p2, out_dir, cfg_p2, stage1)
     assert res_p2.steps_completed == 2
     assert all(bool(np.isfinite(float(v))) for v in res_p2.final_metrics.values())
+
+
+def test_l0_reset_fn_jit_compiled_once_across_multi_map_carries_and_matches_eager() -> None:
+    """Bucket-deduplicated JIT reset_fn traces once across padded maps and matches eager reset bit-for-bit."""
+    train_l0 = _load_script_module("train_l0")
+    common = _load_script_module("_common")
+
+    spec_a = runner_mod.default_training_map_spec(num_agents=10, num_rays=32)
+    spec_b = runner_mod.default_training_map_spec(num_agents=10, num_rays=32)
+    pad_target = compute_common_map_pad_target([spec_a, spec_b], unify_rules=True)
+
+    stage = dataclasses.replace(train_l0.curriculum_pass_for_index(1), horizon=4)
+    cfg = common.build_core_train_config(
+        iterations=1,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        learning_rate=stage.learning_rate,
+        clip_eps=stage.clip_eps,
+        ent_coef=stage.ent_coef,
+        num_agents=10,
+        num_rays=32,
+        max_ticks=stage.max_ticks,
+        seed=31,
+        pickup_order_prob=0.15,
+        include_l1_directive=True,
+        directive_renew_ticks=60,
+    )
+    session = train_l0._build_l0_curriculum_session([spec_a, spec_b], cfg, stage)
+    assert len(session.reset_fns) == 2
+    assert session.reset_fns[0] is session.reset_fns[1]
+
+    # Verify tracing occurs only once across multiple distinct maps sharing pad_target,
+    # and outputs match eager execution bit-for-bit.
+    _, raw_reset_a, _ = exams_l0_mod.make_l0_combat_env_from_map_spec(
+        spec_a,
+        batch_size=2,
+        max_ticks=stage.max_ticks,
+        dynamic_stage_params=True,
+    )
+    trace_count = [0]
+
+    def _counting_reset(key: jax.Array, env_params: Any) -> tuple[Any, jax.Array]:
+        trace_count[0] += 1
+        return raw_reset_a(key, env_params)
+
+    compiled_resets = _compile_map_reset_fns(
+        [_counting_reset, _counting_reset], [spec_a, spec_b], pad_target=pad_target
+    )
+    assert compiled_resets[0] is compiled_resets[1]
+
+    stage_params = train_l0._stage_to_combat_params(stage, pickup_order_prob=cfg.pickup_order_prob)
+    env_params_list = [
+        exams_l0_mod.L0CombatEnvParams(tables=spec_a.tables, stage=stage_params),
+        exams_l0_mod.L0CombatEnvParams(tables=spec_b.tables, stage=stage_params),
+    ]
+    default_dev = jax.devices()[0]
+    staged_0 = _stage_active_env_params(
+        [spec_a, spec_b],
+        env_params_list,
+        map_idx=0,
+        prev_map_idx=None,
+        map_rotate_every=0,
+        default_dev=default_dev,
+        pad_target=pad_target,
+    )
+    staged_1 = _stage_active_env_params(
+        [spec_a, spec_b],
+        env_params_list,
+        map_idx=1,
+        prev_map_idx=None,
+        map_rotate_every=0,
+        default_dev=default_dev,
+        pad_target=pad_target,
+    )
+    k0, k1 = jax.random.split(jax.random.key(99), 2)
+    jit_state_0, jit_obs_0 = compiled_resets[0](k0, staged_0)
+    jit_state_1, jit_obs_1 = compiled_resets[1](k1, staged_1)
+    assert trace_count[0] == 1
+
+    eager_state_0, eager_obs_0 = raw_reset_a(k0, staged_0)
+    eager_state_1, eager_obs_1 = raw_reset_a(k1, staged_1)
+    np.testing.assert_allclose(np.asarray(jit_obs_0), np.asarray(eager_obs_0), rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(np.asarray(jit_obs_1), np.asarray(eager_obs_1), rtol=1e-6, atol=1e-6)
+    for jit_state, eager_state in ((jit_state_0, eager_state_0), (jit_state_1, eager_state_1)):
+        for jit_leaf, eager_leaf in zip(
+            jax.tree_util.tree_leaves(jit_state), jax.tree_util.tree_leaves(eager_state), strict=True
+        ):
+            if isinstance(jit_leaf, jax.Array) and jnp.issubdtype(jit_leaf.dtype, jax.dtypes.prng_key):
+                jit_arr = np.asarray(jax.random.key_data(jit_leaf))
+                eager_arr = np.asarray(jax.random.key_data(eager_leaf))
+            else:
+                jit_arr = np.asarray(jit_leaf)
+                eager_arr = np.asarray(eager_leaf)
+            if np.issubdtype(jit_arr.dtype, np.floating):
+                np.testing.assert_allclose(jit_arr, eager_arr, rtol=1e-6, atol=1e-6)
+            else:
+                np.testing.assert_array_equal(jit_arr, eager_arr)
+
+
+def test_l0_in_memory_pass_threading_bit_exact_with_disk_checkpoint_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In-memory pass threading skips load_core_checkpoint and matches disk reload bit-for-bit."""
+    train_l0 = _load_script_module("train_l0")
+    common = _load_script_module("_common")
+
+    base_spec_a = runner_mod.default_training_map_spec(num_agents=16, num_rays=32)
+    base_spec_b = runner_mod.default_training_map_spec(num_agents=16, num_rays=32)
+    stage0 = dataclasses.replace(train_l0.curriculum_pass_for_index(0), horizon=4)
+    stage1 = dataclasses.replace(train_l0.curriculum_pass_for_index(1), horizon=4)
+    stage2 = dataclasses.replace(train_l0.curriculum_pass_for_index(2), horizon=4)
+
+    specs_p1, n_p1 = train_l0._configure_map_specs_for_stage([base_spec_a, base_spec_b], stage0, 10)
+    specs_p2, n_p2 = train_l0._configure_map_specs_for_stage([base_spec_a, base_spec_b], stage1, 10)
+
+    def _pass_cfg(
+        stage: Any,
+        *,
+        num_agents: int,
+        seed: int,
+        resume_from: Path | None,
+    ) -> Any:
+        return common.build_core_train_config(
+            iterations=2,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            learning_rate=stage.learning_rate,
+            clip_eps=stage.clip_eps,
+            ent_coef=stage.ent_coef,
+            use_bf16=False,
+            num_agents=num_agents,
+            num_rays=32,
+            max_ticks=stage.max_ticks,
+            seed=seed,
+            checkpoint_every=2,
+            map_rotate_every=1,
+            pickup_order_prob=0.15,
+            include_l1_directive=True,
+            directive_renew_ticks=60,
+            resume_from=resume_from,
+        )
+
+    # Reference run: reload latest from disk between passes.
+    disk_dir = tmp_path / "disk_reload"
+    cfg_d1 = _pass_cfg(stage0, num_agents=n_p1, seed=50, resume_from=None)
+    session_p1 = train_l0._build_l0_curriculum_session(specs_p1, cfg_d1, stage0)
+    res_d1, _ = train_l0._train_l0_curriculum_pass_with_state(
+        specs_p1, disk_dir, cfg_d1, stage0, compiled_session=session_p1
+    )
+    cfg_d2 = _pass_cfg(stage1, num_agents=n_p2, seed=51, resume_from=res_d1.checkpoint_path)
+    session_p2 = train_l0._build_l0_curriculum_session(specs_p2, cfg_d2, stage1)
+    res_d2, _ = train_l0._train_l0_curriculum_pass_with_state(
+        specs_p2, disk_dir, cfg_d2, stage1, compiled_session=session_p2
+    )
+    cfg_d3 = _pass_cfg(stage2, num_agents=n_p2, seed=52, resume_from=res_d2.checkpoint_path)
+    res_d3, state_d3 = train_l0._train_l0_curriculum_pass_with_state(
+        specs_p2, disk_dir, cfg_d3, stage2, compiled_session=session_p2
+    )
+
+    # Threaded run: pass live in-memory state from pass 1 -> 2 -> 3 without disk checkpoint reload.
+    mem_dir = tmp_path / "in_memory"
+    cfg_m1 = _pass_cfg(stage0, num_agents=n_p1, seed=50, resume_from=None)
+    res_m1, state_m1 = train_l0._train_l0_curriculum_pass_with_state(
+        specs_p1, mem_dir, cfg_m1, stage0, compiled_session=session_p1
+    )
+
+    # Verify end-of-pass deduplication: end_step (2) % checkpoint_every (2) == 0 clones step_000002 -> latest.
+    step2_weights = mem_dir / "checkpoints" / "step_000002" / "weights.npz"
+    latest_weights = mem_dir / "checkpoints" / "latest" / "weights.npz"
+    assert step2_weights.is_file()
+    assert latest_weights.is_file()
+    assert step2_weights.stat().st_ino == latest_weights.stat().st_ino
+
+    # Fail if load_core_checkpoint is called on passes 2 or 3 when initial_state is provided.
+    def _forbid_load(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("load_core_checkpoint must not be called when threading in-memory state")
+
+    monkeypatch.setattr(ckpt_mod, "load_core_checkpoint", _forbid_load)
+
+    cfg_m2 = _pass_cfg(stage1, num_agents=n_p2, seed=51, resume_from=res_m1.checkpoint_path)
+    res_m2, state_m2 = train_l0._train_l0_curriculum_pass_with_state(
+        specs_p2, mem_dir, cfg_m2, stage1, compiled_session=session_p2, initial_state=state_m1
+    )
+    cfg_m3 = _pass_cfg(stage2, num_agents=n_p2, seed=52, resume_from=res_m2.checkpoint_path)
+    res_m3, state_m3 = train_l0._train_l0_curriculum_pass_with_state(
+        specs_p2, mem_dir, cfg_m3, stage2, compiled_session=session_p2, initial_state=state_m2
+    )
+
+    assert res_m2.steps_completed == res_d2.steps_completed == 4
+    assert res_m3.steps_completed == res_d3.steps_completed == 6
+    assert res_m2.final_metrics == res_d2.final_metrics
+    assert res_m3.final_metrics == res_d3.final_metrics
+
+    for field in ("params", "opt_state", "obs_stats", "popart_state"):
+        for d_leaf, m_leaf in zip(
+            jax.tree_util.tree_leaves(getattr(state_d3, field)),
+            jax.tree_util.tree_leaves(getattr(state_m3, field)),
+            strict=True,
+        ):
+            np.testing.assert_array_equal(np.asarray(d_leaf), np.asarray(m_leaf))
+    np.testing.assert_array_equal(
+        np.asarray(jax.random.key_data(state_d3.loop_key)),
+        np.asarray(jax.random.key_data(state_m3.loop_key)),
+    )

@@ -554,6 +554,18 @@ class _L0CurriculumSession:
     pad_target: Any = None
 
 
+@dataclass(frozen=True, slots=True)
+class _L0InMemoryState:
+    """Live on-device trainer weights, optimizer, norm, and PRNG state threaded across L0 passes."""
+
+    params: Any
+    opt_state: Any
+    obs_stats: Any
+    popart_state: Any
+    loop_key: Any
+    step: int
+
+
 def _stage_to_combat_params(stage: L0CurriculumPass, *, pickup_order_prob: float = 0.0) -> Any:
     """Convert an :class:`L0CurriculumPass` into a dynamic :class:`L0CombatStageParams` PyTree."""
     from mapgen.sim.core.exams_l0 import make_l0_combat_stage_params
@@ -594,7 +606,7 @@ def _build_l0_curriculum_session(
         _tables_cache_signature,
         _wrap_pickup_metrics,
     )
-    from mapgen.sim.core.train_runner_loop import _apply_pad_target_meta
+    from mapgen.sim.core.train_runner_loop import _apply_pad_target_meta, _compile_map_reset_fns
     from mapgen.sim.rl_trainer_core import make_train_step_with_dynamic_hparams
 
     map_specs = list(fit_specs)
@@ -671,10 +683,11 @@ def _build_l0_curriculum_session(
 
     from mapgen.sim.env_contract import AutoResetStep
 
+    compiled_reset_fns = _compile_map_reset_fns(reset_fns, map_specs, pad_target=pad_target)
     extract_state_fns = [sfn.extract_state_fn if isinstance(sfn, AutoResetStep) else None for sfn in step_fns]
     return _L0CurriculumSession(
         env_specs=env_specs,
-        reset_fns=reset_fns,
+        reset_fns=compiled_reset_fns,
         train_steps=train_steps,
         rl_cfg=rl_cfg,
         track_pickups=track_pickups,
@@ -683,21 +696,25 @@ def _build_l0_curriculum_session(
     )
 
 
-def _train_l0_curriculum_pass(
+def _train_l0_curriculum_pass_with_state(
     fit_specs: Sequence[MapSpec],
     out_dir: Path,
     cfg: CoreTrainConfig,
     stage: L0CurriculumPass,
     *,
     compiled_session: _L0CurriculumSession | None = None,
-) -> CoreTrainResult:
-    """Run one multi-map Level-0 combat curriculum pass over ``make_l0_combat_env_from_map_spec``."""
+    initial_state: _L0InMemoryState | None = None,
+) -> tuple[CoreTrainResult, _L0InMemoryState]:
+    """Run one multi-map Level-0 combat curriculum pass and return ``(result, in_memory_state)``."""
     import jax
+    import jax.numpy as jnp
     import numpy as np
 
     from mapgen.atomic import write_text_atomic
     from mapgen.sim.core.checkpoint import (
+        META_NAME,
         _read_checkpoint_meta,
+        clone_core_checkpoint_dir,
         load_core_checkpoint,
         save_core_checkpoint,
     )
@@ -710,6 +727,7 @@ def _train_l0_curriculum_pass(
         CoreTrainResult,
         _build_checkpoint_extra_meta,
         _build_run_info,
+        _clone_tree,
         _init_map_carry,
         _run_training_loop,
         _set_stage_phase,
@@ -720,7 +738,7 @@ def _train_l0_curriculum_pass(
     from mapgen.sim.env_contract import ArraySpec, RolloutCarry
     from mapgen.sim.heartbeat import FINISHED, Heartbeat
     from mapgen.sim.rl_norm import obs_min_std_from_meta
-    from mapgen.sim.rl_trainer_core import init_train_state, make_dynamic_ppo_hparams
+    from mapgen.sim.rl_trainer_core import TrainState, init_train_state, make_dynamic_ppo_hparams
 
     active_cfg = cfg
     if active_cfg.resume_from is not None:
@@ -795,20 +813,42 @@ def _train_l0_curriculum_pass(
                 default_dev=default_dev,
                 pad_target=pad_target,
             )
-            train_state = init_train_state(
-                k_init,
-                env_specs[0],
-                reset_fns[0],
-                init_env_params_0,
-                rl_cfg,
-                extract_state_fn=extract_state_fns[0],
-            )
-            del init_env_params_0
-            start_step = 0
-            if active_cfg.resume_from is not None:
-                loaded = load_core_checkpoint(active_cfg.resume_from, train_state, expected_config=rl_cfg)
-                train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
+            if initial_state is not None:
+                _, k_env_0 = jax.random.split(k_init)
+                carry_0 = _init_map_carry(
+                    k_env_0,
+                    reset_fns[0],
+                    init_env_params_0,
+                    active_cfg,
+                    extract_state_fn=extract_state_fns[0],
+                )
+                del init_env_params_0
+                train_state = TrainState(
+                    params=_clone_tree(initial_state.params),
+                    opt_state=_clone_tree(initial_state.opt_state),
+                    obs_stats=_clone_tree(initial_state.obs_stats),
+                    popart_state=_clone_tree(initial_state.popart_state),
+                    carry=carry_0,
+                    step=jnp.int32(initial_state.step),
+                )
+                loop_key = initial_state.loop_key
+                start_step = initial_state.step
                 last_step = start_step
+            else:
+                train_state = init_train_state(
+                    k_init,
+                    env_specs[0],
+                    reset_fns[0],
+                    init_env_params_0,
+                    rl_cfg,
+                    extract_state_fn=extract_state_fns[0],
+                )
+                del init_env_params_0
+                start_step = 0
+                if active_cfg.resume_from is not None:
+                    loaded = load_core_checkpoint(active_cfg.resume_from, train_state, expected_config=rl_cfg)
+                    train_state, loop_key, start_step = loaded.train_state, loaded.prng_key, loaded.step
+                    last_step = start_step
             train_state = apply_reload_log_std_override(train_state, active_cfg.reload_log_std)
 
             map_carries: list[RolloutCarry] | None = None
@@ -861,17 +901,27 @@ def _train_l0_curriculum_pass(
             )
             last_step = end_step
 
-            latest_ckpt_path = save_core_checkpoint(
-                checkpoints_dir / LATEST_CHECKPOINT_NAME,
-                train_state,
-                level="level0",
-                obs_dim=obs_width,
-                action_dim=act_width,
-                config=active_cfg,
-                step=end_step,
-                prng_key=loop_key,
-                extra_meta=ckpt_extra_meta,
+            step_ckpt_dir = checkpoints_dir / f"step_{end_step:06d}"
+            can_clone_step_ckpt = (
+                end_step > start_step
+                and active_cfg.checkpoint_every > 0
+                and end_step % active_cfg.checkpoint_every == 0
+                and (step_ckpt_dir / META_NAME).is_file()
             )
+            if can_clone_step_ckpt:
+                latest_ckpt_path = clone_core_checkpoint_dir(step_ckpt_dir, checkpoints_dir / LATEST_CHECKPOINT_NAME)
+            else:
+                latest_ckpt_path = save_core_checkpoint(
+                    checkpoints_dir / LATEST_CHECKPOINT_NAME,
+                    train_state,
+                    level="level0",
+                    obs_dim=obs_width,
+                    action_dim=act_width,
+                    config=active_cfg,
+                    step=end_step,
+                    prng_key=loop_key,
+                    extra_meta=ckpt_extra_meta,
+                )
             beat.update(phase=f"curriculum:{stage.name}", step=end_step)
             _write_stages_status(out_dir, "level0", "passed", end_step)
             beat.stop_reason(FINISHED)
@@ -879,7 +929,15 @@ def _train_l0_curriculum_pass(
             _write_stages_status(out_dir, "level0", "failed", last_step)
             raise
 
-    return CoreTrainResult(
+    next_state = _L0InMemoryState(
+        params=getattr(train_state, "params", None),
+        opt_state=getattr(train_state, "opt_state", None),
+        obs_stats=getattr(train_state, "obs_stats", None),
+        popart_state=getattr(train_state, "popart_state", None),
+        loop_key=loop_key,
+        step=end_step,
+    )
+    result = CoreTrainResult(
         level="level0",
         run_dir=out_dir,
         steps_completed=end_step,
@@ -889,6 +947,28 @@ def _train_l0_curriculum_pass(
         elapsed_seconds=time.perf_counter() - t0,
         checkpoint_path=latest_ckpt_path,
     )
+    return result, next_state
+
+
+def _train_l0_curriculum_pass(
+    fit_specs: Sequence[MapSpec],
+    out_dir: Path,
+    cfg: CoreTrainConfig,
+    stage: L0CurriculumPass,
+    *,
+    compiled_session: _L0CurriculumSession | None = None,
+    initial_state: _L0InMemoryState | None = None,
+) -> CoreTrainResult:
+    """Run one multi-map Level-0 combat curriculum pass over ``make_l0_combat_env_from_map_spec``."""
+    result, _ = _train_l0_curriculum_pass_with_state(
+        fit_specs,
+        out_dir,
+        cfg,
+        stage,
+        compiled_session=compiled_session,
+        initial_state=initial_state,
+    )
+    return result
 
 
 def run_training(args: argparse.Namespace) -> dict[str, Any]:
@@ -955,6 +1035,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     pass_records: list[dict[str, Any]] = []
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
     curriculum_sessions: dict[tuple[int, bool, bool, bool, bool, int | None], _L0CurriculumSession] = {}
+    carried_state: _L0InMemoryState | None = None
 
     for pass_idx in range(args.passes):
         pass_chunk_len: int | None = plan["staged_bptt_chunk_schedule"][pass_idx]
@@ -1021,12 +1102,13 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 curriculum_session = _build_l0_curriculum_session(pass_fit_specs, session_cfg, stage)
                 curriculum_sessions[session_key] = curriculum_session
-            result = _train_l0_curriculum_pass(
+            result, carried_state = _train_l0_curriculum_pass_with_state(
                 pass_fit_specs,
                 out_dir,
                 cfg,
                 stage,
                 compiled_session=curriculum_session,
+                initial_state=carried_state,
             )
             fixed_directive = bool(args.include_l1_directive)
         else:
@@ -1069,6 +1151,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 hard_state_lead_ticks=args.hard_state_lead_ticks,
             )
             result = train_level0_core(fit_specs, out_dir, cfg)
+            carried_state = None
             fixed_directive = bool(args.include_l1_directive)
         latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
         resume_from = latest_dir

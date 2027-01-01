@@ -27,7 +27,9 @@ import numpy as np
 from mapgen.atomic import write_text_atomic
 from mapgen.sim.core.adapters import NpcPolicyFn
 from mapgen.sim.core.checkpoint import (
+    META_NAME,
     _read_checkpoint_meta,
+    clone_core_checkpoint_dir,
     load_core_checkpoint,
 )
 from mapgen.sim.core.hierarchy import (
@@ -91,6 +93,7 @@ from mapgen.sim.core.train_runner_config import (
 from mapgen.sim.core.train_runner_loop import (
     _build_level_env,  # noqa: F401
     _compile_joint_level1_train_steps,
+    _compile_map_reset_fns,
     _compile_map_train_steps,
     _init_map_carry,
     _prepare_core_env,  # noqa: F401
@@ -282,6 +285,7 @@ def _init_train_state_and_steps(
 ) -> tuple[Any, list[Any], list[RolloutCarry] | None, Any, int]:
     """Initialize or resume train state, compile train steps, and allocate per-map carries."""
     default_dev = jax.devices()[0]
+    jit_reset_fns = _compile_map_reset_fns(reset_fns, map_specs, pad_target=pad_target)
     extract_0 = step_fns[0].extract_state_fn if (step_fns and isinstance(step_fns[0], AutoResetStep)) else None
     init_tables_0 = (
         pad_sim_static_tables(map_specs[0].tables, pad_target, device=default_dev)
@@ -289,7 +293,7 @@ def _init_train_state_and_steps(
         else map_specs[0].tables
     )
     base_train_state = init_train_state(
-        k_init, env_specs[0], reset_fns[0], init_tables_0, rl_cfg, extract_state_fn=extract_0
+        k_init, env_specs[0], jit_reset_fns[0], init_tables_0, rl_cfg, extract_state_fn=extract_0
     )
     del init_tables_0
     start_step = 0
@@ -322,7 +326,7 @@ def _init_train_state_and_steps(
             map_carries.append(
                 _init_map_carry(
                     jax.random.fold_in(k_init, i + 1),
-                    reset_fns[i],
+                    jit_reset_fns[i],
                     carry_tables,
                     cfg,
                     extract_state_fn=(
@@ -334,6 +338,46 @@ def _init_train_state_and_steps(
             )
             del carry_tables
     return train_state, train_steps, map_carries, loop_key, start_step
+
+
+def _save_or_clone_latest_checkpoint(
+    checkpoints_dir: Path,
+    train_state: Any,
+    lower_policy: Any,
+    *,
+    level: CoreLevel,
+    obs_dim: int,
+    action_dim: int,
+    config: CoreTrainConfig,
+    start_step: int,
+    end_step: int,
+    prng_key: Any,
+    extra_meta: dict[str, Any],
+    is_joint_l1: bool = False,
+) -> Path:
+    """Clone ``step_{end_step:06d}`` to ``latest`` when already saved, else serialize ``train_state``."""
+    step_ckpt_dir = checkpoints_dir / f"step_{end_step:06d}"
+    can_clone = (
+        end_step > start_step
+        and config.checkpoint_every > 0
+        and end_step % config.checkpoint_every == 0
+        and (step_ckpt_dir / META_NAME).is_file()
+        and (not is_joint_l1 or (step_ckpt_dir / "lower" / META_NAME).is_file())
+    )
+    if can_clone:
+        return clone_core_checkpoint_dir(step_ckpt_dir, checkpoints_dir / LATEST_CHECKPOINT_NAME)
+    return _save_core_and_joint_lower_checkpoint(
+        checkpoints_dir / LATEST_CHECKPOINT_NAME,
+        train_state,
+        lower_policy,
+        level=level,
+        obs_dim=obs_dim,
+        action_dim=action_dim,
+        config=config,
+        step=end_step,
+        prng_key=prng_key,
+        extra_meta=extra_meta,
+    )
 
 
 def _train_core(
@@ -488,17 +532,19 @@ def _train_core(
             )
             last_step = end_step
 
-            latest_ckpt_path = _save_core_and_joint_lower_checkpoint(
-                checkpoints_dir / LATEST_CHECKPOINT_NAME,
+            latest_ckpt_path = _save_or_clone_latest_checkpoint(
+                checkpoints_dir,
                 train_state,
                 lower_policy,
                 level=level,
                 obs_dim=obs_width,
                 action_dim=act_width,
                 config=cfg,
-                step=end_step,
+                start_step=start_step,
+                end_step=end_step,
                 prng_key=loop_key,
                 extra_meta=ckpt_extra_meta,
+                is_joint_l1=is_joint_l1,
             )
             beat.update(phase="training", step=end_step)
             _write_stages_status(run_dir, level, "passed", end_step)
