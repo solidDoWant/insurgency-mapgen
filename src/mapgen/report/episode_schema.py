@@ -30,6 +30,9 @@ FULL_SCHEMA: Final = "episode-full/1"
 END_KINDS: Final = ("goal", "time")
 EVENT_TYPES: Final = ("shot", "hit", "kill", "death", "reload", "switch", "capture")
 RESIM_STATUS: Final = ("ok", "drifted")
+_END_KINDS_SET: Final = frozenset(END_KINDS)
+_EVENT_TYPES_SET: Final = frozenset(EVENT_TYPES)
+_RESIM_STATUS_SET: Final = frozenset(RESIM_STATUS)
 # The fields of a full record that `mapgen.sim.core_replays` writes, under the stage names "core-levelN".
 CORE_FIELDS: Final = ("position", "speed", "stance", "lean", "health", "magazine", "reserve", "alive", "aim")
 # Extended core fields including L1 directive utility kind and pickup order status.
@@ -48,11 +51,24 @@ def _need(condition: bool, message: str) -> None:
 
 
 def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+    return type(value) is int or (isinstance(value, int) and not isinstance(value, bool))
 
 
 def _is_num(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
+    return (
+        type(value) is float or type(value) is int or (isinstance(value, int | float) and not isinstance(value, bool))
+    )
+
+
+def _validate_num_matrix(rows: Any, expected_rows: int, expected_cols: int, message: str) -> None:
+    _need(isinstance(rows, list) and len(rows) == expected_rows, message)
+    for row in rows:
+        if (
+            type(row) is not list
+            or len(row) != expected_cols
+            or not all(type(c) is float or type(c) is int for c in row)
+        ):
+            _need(isinstance(row, list) and len(row) == expected_cols and all(_is_num(c) for c in row), message)
 
 
 def validate_light(record: Any) -> None:
@@ -66,52 +82,38 @@ def validate_light(record: Any) -> None:
     bots = record["bots"]
     actions = record.get("actions")
     _need(isinstance(actions, list) and bool(actions), "actions must be a non-empty list")
+    n_actions = len(actions)
     for tick in actions:
-        _need(
-            isinstance(tick, list) and len(tick) == bots and all(_is_int(a) for a in tick),
-            "one action per bot per tick",
-        )
+        if type(tick) is not list or len(tick) != bots or not all(type(a) is int for a in tick):
+            _need(
+                isinstance(tick, list) and len(tick) == bots and all(_is_int(a) for a in tick),
+                "one action per bot per tick",
+            )
     heights = record.get("heights")
     if heights is not None:
-        _need(
-            isinstance(heights, list)
-            and len(heights) == len(actions)
-            and all(isinstance(h, list) and len(h) == bots and all(_is_num(c) for c in h) for h in heights),
-            "heights hold one number per bot for every tick",
-        )
+        _validate_num_matrix(heights, n_actions, bots, "heights hold one number per bot for every tick")
     views = record.get("views")
     if views is not None:
-        _need(
-            isinstance(views, list)
-            and len(views) == len(actions)
-            and all(isinstance(v, list) and len(v) == 2 and all(_is_num(c) for c in v) for v in views),
-            "views hold a yaw and a pitch for every tick",
-        )
+        _validate_num_matrix(views, n_actions, 2, "views hold a yaw and a pitch for every tick")
     seen = record.get("seen")
     if seen is not None:
         _need(
-            isinstance(seen, list) and len(seen) == len(actions) and all(s in (0, 1) for s in seen),
+            isinstance(seen, list) and len(seen) == n_actions and all(s in (0, 1) for s in seen),
             "seen holds 0 or 1 for every tick",
         )
     end = record.get("end")
     if end is not None:
         _need(
-            isinstance(end, dict) and _is_int(end.get("tick")) and 0 <= end["tick"] < len(actions),
+            isinstance(end, dict) and _is_int(end.get("tick")) and 0 <= end["tick"] < n_actions,
             "end holds a tick inside the episode",
         )
-        _need(end.get("kind") in END_KINDS, "end holds a known kind")
+        _need(end.get("kind") in _END_KINDS_SET, "end holds a known kind")
     keyframes = record.get("keyframes")
     _need(isinstance(keyframes, list), "keyframes must be a list")
     for frame in keyframes:
         _need(isinstance(frame, dict) and _is_int(frame.get("tick")), "a keyframe needs a tick")
-        _need(0 <= frame["tick"] < len(actions), "a keyframe tick is inside the episode")
-        positions = frame.get("positions")
-        _need(
-            isinstance(positions, list)
-            and len(positions) == bots
-            and all(isinstance(p, list) and len(p) == 3 and all(_is_num(c) for c in p) for p in positions),
-            "a keyframe holds one [x, y, z] per bot",
-        )
+        _need(0 <= frame["tick"] < n_actions, "a keyframe tick is inside the episode")
+        _validate_num_matrix(frame.get("positions"), bots, 3, "a keyframe holds one [x, y, z] per bot")
 
 
 def validate_full(record: Any, declared_fields: tuple[str, ...]) -> None:
@@ -122,17 +124,24 @@ def validate_full(record: Any, declared_fields: tuple[str, ...]) -> None:
     _need(record.get("fields") == list(declared_fields), "fields must be the fields the stage declares")
     ticks = record.get("ticks")
     _need(isinstance(ticks, list) and bool(ticks), "ticks must be a non-empty list")
+    expected_keys = frozenset(declared_fields)
     for tick in ticks:
-        _need(isinstance(tick, list) and bool(tick), "a tick holds one object per bot")
+        if type(tick) is not list or not tick:
+            _need(isinstance(tick, list) and bool(tick), "a tick holds one object per bot")
         for bot in tick:
-            _need(
-                isinstance(bot, dict) and set(bot) == set(declared_fields), "a bot carries exactly the declared fields"
-            )
+            if type(bot) is not dict or bot.keys() != expected_keys:
+                _need(
+                    isinstance(bot, dict) and bot.keys() == expected_keys,
+                    "a bot carries exactly the declared fields",
+                )
     events = record.get("events")
     _need(isinstance(events, list), "events must be a list")
     for event in events:
-        _need(isinstance(event, dict) and event.get("type") in EVENT_TYPES, "an event has a known type")
-        _need(_is_int(event.get("tick")) and _is_int(event.get("bot")), "an event has a tick and a bot")
+        if type(event) is not dict or event.get("type") not in _EVENT_TYPES_SET:
+            _need(isinstance(event, dict) and event.get("type") in _EVENT_TYPES_SET, "an event has a known type")
+        tick_val, bot_val = event.get("tick"), event.get("bot")
+        if type(tick_val) is not int or type(bot_val) is not int:
+            _need(_is_int(tick_val) and _is_int(bot_val), "an event has a tick and a bot")
     resim = record.get("resim")
-    _need(isinstance(resim, dict) and resim.get("status") in RESIM_STATUS, "resim.status is ok or drifted")
+    _need(isinstance(resim, dict) and resim.get("status") in _RESIM_STATUS_SET, "resim.status is ok or drifted")
     _need(_is_num(resim.get("max_keyframe_error")) and _is_num(resim.get("tolerance")), "resim holds numbers")

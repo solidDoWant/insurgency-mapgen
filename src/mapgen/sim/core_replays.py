@@ -20,13 +20,15 @@ from __future__ import annotations
 
 import argparse
 import functools
+import gc
 import json
 import math
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
@@ -443,12 +445,64 @@ def _killers(
     return killers, answered
 
 
+def _combat_events_for_kind(
+    kind: str,
+    raw_ts: list[int],
+    mapped_ticks: list[int],
+    bots_list: list[int],
+    *,
+    kills_arr: np.ndarray[Any, Any],
+    team_kills_arr: np.ndarray[Any, Any],
+    deaths_arr: np.ndarray[Any, Any],
+    team: np.ndarray[Any, Any],
+    team_list: list[int],
+    killers_cache: dict[int, tuple[dict[int, np.ndarray[Any, Any]], bool]],
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for t, tk, b in zip(raw_ts, mapped_ticks, bots_list, strict=True):
+        cached = killers_cache.get(t)
+        if cached is None:
+            cached = _killers(kills_arr[t], team_kills_arr[t], deaths_arr[t], team)
+            killers_cache[t] = cached
+        killers, answered = cached
+        if kind == "death":
+            found = killers[team_list[b]]
+            if answered and found.size == 1:
+                out.append({"bot": b, "killer": int(found[0]), "tick": tk, "type": "death"})
+            else:
+                out.append({"bot": b, "tick": tk, "type": "death"})
+            continue
+        dead = deaths_arr[t] > 0
+        mine: list[dict[str, Any]] = []  # one player can kill an enemy and a teammate in one tick
+        for side, found in killers.items():
+            if b not in found:
+                continue
+            victims = np.flatnonzero(dead & (team == side))
+            if answered and found.size == 1:
+                one: dict[str, Any] = (
+                    {"bot": b, "tick": tk, "type": "kill", "victim": int(victims[0])}
+                    if victims.size == 1
+                    else {"bot": b, "tick": tk, "type": "kill"}
+                )
+            elif side == team_list[b]:
+                continue
+            else:
+                one = {"bot": b, "tick": tk, "type": "kill"}
+            if one not in mine:
+                mine.append(one)
+        out.extend(mine)
+    return out
+
+
 def _events(
     frames: dict[str, np.ndarray[Any, Any]],
     shot: np.ndarray[Any, Any],
     full: dict[str, np.ndarray[Any, Any]],
     frame_of: Any,
     team: np.ndarray[Any, Any],
+    *,
+    stride: int | None = None,
+    last_frame: int | None = None,
 ) -> list[dict[str, Any]]:
     """The events of a lane, by agent. `full` holds the state before the first tick and after each one: a reload
     starts where the player's reload kind leaves none, and a switch where the weapon in its hands changes, both
@@ -460,49 +514,76 @@ def _events(
     alive, reloading, weapon = full["alive"], full["reload_kind"] > 0, full["weapon"]
     lived = alive[:-1] & alive[1:]
     killed = (frames["kills"] > 0) | (frames["team_kills"] > 0)
+    deaths_arr, kills_arr, team_kills_arr = frames["deaths"], frames["kills"], frames["team_kills"]
+    team_list = team.tolist()
+    killers_cache: dict[int, tuple[dict[int, np.ndarray[Any, Any]], bool]] = {}
+
+    def _map_ticks(ts: np.ndarray[Any, Any]) -> list[int]:
+        if stride == 1:
+            return (ts + 1).tolist()
+        if stride is not None and last_frame is not None:
+            return np.minimum((ts + stride) // stride, last_frame).tolist()
+        return [frame_of(t + 1) for t in ts.tolist()]
+
     for kind, flags in (("shot", shot), ("hit", frames["damage"] > 0), ("kill", killed),
-                        ("death", frames["deaths"] > 0), ("reload", lived & ~reloading[:-1] & reloading[1:]),
+                        ("death", deaths_arr > 0), ("reload", lived & ~reloading[:-1] & reloading[1:]),
                         ("switch", lived & (weapon[:-1] != weapon[1:]))):  # fmt: skip
-        for t, b in np.argwhere(flags):
-            event = {"type": kind, "tick": frame_of(int(t) + 1), "bot": int(b)}
-            if kind not in ("kill", "death"):
-                events.append(event)
-                continue
-            dead = frames["deaths"][t] > 0
-            killers, answered = _killers(frames["kills"][t], frames["team_kills"][t], frames["deaths"][t], team)
-            if kind == "death":
-                found = killers[int(team[b])]
-                if answered and found.size == 1:
-                    event["killer"] = int(found[0])
-                events.append(event)
-                continue
-            mine: list[dict[str, Any]] = []  # one player can kill an enemy and a teammate in one tick
-            for side, found in killers.items():
-                if b not in found:
-                    continue
-                one = dict(event)
-                victims = np.flatnonzero(dead & (team == side))
-                if answered and found.size == 1:
-                    if victims.size == 1:
-                        one["victim"] = int(victims[0])
-                elif side == team[b]:
-                    continue
-                if one not in mine:
-                    mine.append(one)
-            events.extend(mine)
-    for t in np.flatnonzero(frames["captured"]):
-        events.append({"type": "capture", "tick": frame_of(int(t) + 1), "bot": -1, "stage": int(full["stage"][t])})
+        ts, bs = np.nonzero(flags)
+        if not ts.size:
+            continue
+        mapped_ticks = _map_ticks(ts)
+        bots_list = bs.tolist()
+        if kind not in ("kill", "death"):
+            events.extend({"bot": b, "tick": tk, "type": kind} for tk, b in zip(mapped_ticks, bots_list, strict=True))
+            continue
+        events.extend(
+            _combat_events_for_kind(
+                kind,
+                ts.tolist(),
+                mapped_ticks,
+                bots_list,
+                kills_arr=kills_arr,
+                team_kills_arr=team_kills_arr,
+                deaths_arr=deaths_arr,
+                team=team,
+                team_list=team_list,
+                killers_cache=killers_cache,
+            )
+        )
+    cap_ts = np.flatnonzero(frames["captured"])
+    if cap_ts.size:
+        cap_ticks = _map_ticks(cap_ts)
+        cap_stages = full["stage"][cap_ts].tolist()
+        events.extend(
+            {"bot": -1, "stage": st, "tick": tk, "type": "capture"}
+            for tk, st in zip(cap_ticks, cap_stages, strict=True)
+        )
     return events
 
 
-def _of_players(events: list[dict[str, Any]], active: list[int]) -> list[dict[str, Any]]:
+def _of_players(
+    events: list[dict[str, Any]],
+    active: list[int],
+    *,
+    total_agents: int | None = None,
+) -> list[dict[str, Any]]:
     """The events of the agents that play, numbered as the replay numbers its bots. A team event has bot -1."""
+    if total_agents is not None and len(active) == total_agents and active == list(range(total_agents)):
+        return events
     number = {agent: k for k, agent in enumerate(active)} | {-1: -1}
-    return [
-        {k: number[v] if k in ("bot", "killer", "victim") else v for k, v in e.items()}
-        for e in events
-        if e["bot"] in number
-    ]
+    remapped: list[dict[str, Any]] = []
+    for e in events:
+        bot = e["bot"]
+        if bot not in number:
+            continue
+        one = dict(e)
+        one["bot"] = number[bot]
+        if "killer" in one:
+            one["killer"] = number[one["killer"]]
+        if "victim" in one:
+            one["victim"] = number[one["victim"]]
+        remapped.append(one)
+    return remapped
 
 
 def _ordnance_kind_name(code: int) -> str:
@@ -515,39 +596,55 @@ def _extract_ordnance_frames(
     shift: np.ndarray[Any, Any],
     owner_map: dict[int, int],
     frame_of: Any,
+    *,
+    all_frames: bool = False,
+    stride: int | None = None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if not ({"ordnance_active", "ordnance_pos", "ordnance_kind"} <= full.keys()):
         return out
     ord_act = np.asarray(full["ordnance_active"], dtype=bool)
-    ord_pos = np.asarray(full["ordnance_pos"], dtype=np.float64) + shift
+    ord_pos_raw = full["ordnance_pos"]
     ord_kind = np.asarray(full["ordnance_kind"], dtype=np.int32)
     ord_owner = np.asarray(full["ordnance_owner"], dtype=np.int32) if "ordnance_owner" in full else None
-    per_frame: list[list[dict[str, Any]]] = []
-    for t in picked:
-        items: list[dict[str, Any]] = []
-        for slot in np.flatnonzero(ord_act[t]):
-            s = int(slot)
-            entry: dict[str, Any] = {
-                "kind": _ordnance_kind_name(int(ord_kind[t, s])),
-                "pos": [round(float(v), 1) for v in ord_pos[t, s]],
-            }
-            if ord_owner is not None:
-                entry["owner"] = owner_map.get(int(ord_owner[t, s]), -1)
-            items.append(entry)
-        per_frame.append(items)
-    if any(per_frame):
+    n_picked = len(picked)
+    picked_act = ord_act if all_frames else ord_act[picked]
+    ts, slots = np.nonzero(picked_act)
+    if ts.size:
+        per_frame: list[list[dict[str, Any]]] = [[] for _ in range(n_picked)]
+        picked_pos = ord_pos_raw if all_frames else ord_pos_raw[picked]
+        picked_kind = ord_kind if all_frames else ord_kind[picked]
+        pos_list = np.round(np.asarray(picked_pos[ts, slots], dtype=np.float64) + shift, 1).tolist()
+        kind_list = picked_kind[ts, slots].tolist()
+        ts_list = ts.tolist()
+        if ord_owner is not None:
+            picked_owner = ord_owner if all_frames else ord_owner[picked]
+            owner_list = picked_owner[ts, slots].tolist()
+            for fi, kd, ow, pos in zip(ts_list, kind_list, owner_list, pos_list, strict=True):
+                per_frame[fi].append(
+                    {
+                        "kind": _ordnance_kind_name(kd),
+                        "owner": owner_map.get(ow, -1),
+                        "pos": pos,
+                    }
+                )
+        else:
+            for fi, kd, pos in zip(ts_list, kind_list, pos_list, strict=True):
+                per_frame[fi].append({"kind": _ordnance_kind_name(kd), "pos": pos})
         out["ordnance"] = per_frame
-    detonations: list[list[dict[str, Any]]] = [[] for _ in picked]
-    for t, slot in np.argwhere(ord_act[:-1] & ~ord_act[1:]):
-        ti, si = int(t), int(slot)
-        detonations[frame_of(ti + 1)].append(
-            {
-                "kind": _ordnance_kind_name(int(ord_kind[ti, si])),
-                "pos": [round(float(v), 1) for v in ord_pos[ti, si]],
-            }
-        )
-    if any(detonations):
+    det_ts, det_slots = np.nonzero(ord_act[:-1] & ~ord_act[1:])
+    if det_ts.size:
+        detonations: list[list[dict[str, Any]]] = [[] for _ in range(n_picked)]
+        det_pos = np.round(np.asarray(ord_pos_raw[det_ts, det_slots], dtype=np.float64) + shift, 1).tolist()
+        det_kinds = ord_kind[det_ts, det_slots].tolist()
+        if stride == 1:
+            det_frames = (det_ts + 1).tolist()
+        elif stride is not None:
+            det_frames = np.minimum((det_ts + stride) // stride, n_picked - 1).tolist()
+        else:
+            det_frames = [frame_of(t + 1) for t in det_ts.tolist()]
+        for fi, kd, pos in zip(det_frames, det_kinds, det_pos, strict=True):
+            detonations[fi].append({"kind": _ordnance_kind_name(kd), "pos": pos})
         out["explosions"] = detonations
     return out
 
@@ -556,30 +653,48 @@ def _extract_pickup_orders(
     full: dict[str, np.ndarray[Any, Any]],
     picked: list[int],
     shift: np.ndarray[Any, Any],
+    *,
+    all_frames: bool = False,
 ) -> list[dict[str, Any] | None] | None:
     if not ({"pickup_active", "pickup_completed"} <= full.keys()):
         return None
     p_act = np.asarray(full["pickup_active"], dtype=bool)
     p_done = np.asarray(full["pickup_completed"], dtype=bool)
+    act_p = p_act if all_frames else p_act[picked]
+    done_p = p_done if all_frames else p_done[picked]
+    idx = np.flatnonzero(act_p | done_p)
+    if not idx.size:
+        return None
     p_kind = np.asarray(full["pickup_item_kind"], dtype=np.int32) if "pickup_item_kind" in full else None
     p_ord = np.asarray(full["pickup_ordnance_kind"], dtype=np.int32) if "pickup_ordnance_kind" in full else None
-    p_pos = (np.asarray(full["pickup_pos"], dtype=np.float64) + shift) if "pickup_pos" in full else None
-    orders: list[dict[str, Any] | None] = []
-    for t in picked:
-        if not (p_act[t] or p_done[t]):
-            orders.append(None)
-            continue
-        ik = int(p_kind[t]) if p_kind is not None else 0
-        ok = int(p_ord[t]) if p_ord is not None else 0
+    p_pos_raw = full.get("pickup_pos")
+    done_list = done_p[idx].tolist()
+    if p_kind is not None:
+        kind_p = p_kind if all_frames else p_kind[picked]
+        ik_list = kind_p[idx].tolist()
+    else:
+        ik_list = [0] * len(idx)
+    if p_ord is not None:
+        ord_p = p_ord if all_frames else p_ord[picked]
+        ok_list = ord_p[idx].tolist()
+    else:
+        ok_list = [0] * len(idx)
+    pos_list: list[list[float]] | None = None
+    if p_pos_raw is not None:
+        pos_p = p_pos_raw if all_frames else p_pos_raw[picked]
+        pos_list = np.round(np.asarray(pos_p[idx], dtype=np.float64) + shift, 1).tolist()
+    orders: list[dict[str, Any] | None] = [None] * len(picked)
+    n_ord = len(ORDNANCE_KINDS)
+    for k, (fi, done, ik, ok) in enumerate(zip(idx.tolist(), done_list, ik_list, ok_list, strict=True)):
         order: dict[str, Any] = {
-            "status": "completed" if p_done[t] else "active",
             "item_kind": "firearm" if ik == 1 else "grenade" if ik == 2 else "item",
-            "ordnance_kind": ORDNANCE_KINDS[ok] if 1 <= ok < len(ORDNANCE_KINDS) else None,
+            "ordnance_kind": ORDNANCE_KINDS[ok] if 1 <= ok < n_ord else None,
+            "status": "completed" if done else "active",
         }
-        if p_pos is not None:
-            order["pos"] = [round(float(v), 1) for v in p_pos[t]]
-        orders.append(order)
-    return orders if any(o is not None for o in orders) else None
+        if pos_list is not None:
+            order["pos"] = pos_list[k]
+        orders[fi] = order
+    return orders
 
 
 def _extract_world_effects(
@@ -588,21 +703,37 @@ def _extract_world_effects(
     origin: tuple[float, float],
     active: list[int],
     frame_of: Any,
+    *,
+    all_frames: bool = False,
+    all_agents: bool = False,
+    stride: int | None = None,
 ) -> dict[str, Any]:
     """Extract optional per-frame ordnance, explosions, smokes, fires, and pickup orders in world coordinates."""
     shift = np.array((origin[0], origin[1], 0.0), dtype=np.float64)
     owner_map = {agent: idx for idx, agent in enumerate(active)}
-    extra = _extract_ordnance_frames(full, picked, shift, owner_map, frame_of)
+    extra = _extract_ordnance_frames(full, picked, shift, owner_map, frame_of, all_frames=all_frames, stride=stride)
+    n_picked = len(picked)
     for act_key, pos_key, out_key in (("smoke_active", "smoke_pos", "smokes"), ("fire_active", "fire_pos", "fires")):
         if act_key in full and pos_key in full:
             act = np.asarray(full[act_key], dtype=bool)
-            pos = np.asarray(full[pos_key], dtype=np.float64) + shift
-            clouds = [[[round(float(v), 1) for v in pos[t, int(s)]] for s in np.flatnonzero(act[t])] for t in picked]
-            if any(clouds):
+            picked_act = act if all_frames else act[picked]
+            ts, slots = np.nonzero(picked_act)
+            if ts.size:
+                pos_raw = full[pos_key]
+                picked_pos = pos_raw if all_frames else pos_raw[picked]
+                coords = np.round(np.asarray(picked_pos[ts, slots], dtype=np.float64) + shift, 1).tolist()
+                clouds: list[list[list[float]]] = [[] for _ in range(n_picked)]
+                for fi, coord in zip(ts.tolist(), coords, strict=True):
+                    clouds[fi].append(coord)
                 extra[out_key] = clouds
     if "directive_utility_kind" in full:
-        extra["directive_utility_kind"] = full["directive_utility_kind"][picked][:, active].astype(int)
-    if (orders := _extract_pickup_orders(full, picked, shift)) is not None:
+        dir_arr = full["directive_utility_kind"]
+        if not all_frames:
+            dir_arr = dir_arr[picked]
+        if not all_agents:
+            dir_arr = dir_arr[:, active]
+        extra["directive_utility_kind"] = dir_arr.astype(int)
+    if (orders := _extract_pickup_orders(full, picked, shift, all_frames=all_frames)) is not None:
         extra["pickup_order"] = orders
     return extra
 
@@ -614,6 +745,36 @@ def _pickup_summary(order: dict[str, Any] | None) -> str:
     return f"{item} ({order['status']})"
 
 
+def _select_2d(
+    arr: np.ndarray[Any, Any],
+    picked: list[int],
+    active: list[int],
+    *,
+    all_frames: bool,
+    all_agents: bool,
+) -> np.ndarray[Any, Any]:
+    if all_frames and all_agents:
+        return arr
+    if all_frames:
+        return arr[:, active]
+    if all_agents:
+        return arr[picked]
+    return arr[picked][:, active]
+
+
+@contextmanager
+def _gc_suspended() -> Generator[None]:
+    """Suspend cyclic GC while constructing large acyclic replay structures."""
+    was_enabled = gc.isenabled()
+    if was_enabled:
+        gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
 def episode(
     first: dict[str, np.ndarray[Any, Any]],
     frames: dict[str, np.ndarray[Any, Any]],
@@ -622,6 +783,16 @@ def episode(
 ) -> dict[str, Any]:
     """One lane as the dashboard draws it: ticks up to the round's end, optionally thinned to about `max_frames`
     frames (`None` or `<= 0` records every sim tick with `stride = 1`), positions moved back to world coordinates."""
+    with _gc_suspended():
+        return _build_episode(first, frames, origin, max_frames)
+
+
+def _build_episode(
+    first: dict[str, np.ndarray[Any, Any]],
+    frames: dict[str, np.ndarray[Any, Any]],
+    origin: tuple[float, float],
+    max_frames: int | None = MAX_FRAMES,
+) -> dict[str, Any]:
     stride = (
         1 if max_frames is None or max_frames <= 0 else max(1, math.ceil(len(frames["outcome"]) / max_frames))
     )  # from the time limit: one for all episodes
@@ -629,83 +800,146 @@ def episode(
     ticks = int(over[0]) + 1 if over.size else len(frames["outcome"])
     frames = {k: v[:ticks] for k, v in frames.items()}
     full = {k: np.concatenate([first[k][None], frames[k]]) for k in frames if k in first}
+    all_frames = stride == 1
     picked = list(range(0, ticks + 1, stride))
     if picked[-1] != ticks:
         picked.append(ticks)
+    n_picked = len(picked)
+    last_frame = n_picked - 1
 
     def frame_of(tick: int) -> int:
-        return min(math.ceil(tick / stride), len(picked) - 1)
+        return min(math.ceil(tick / stride), last_frame)
 
     spent = full["clip"][:-1].astype(np.int32) - full["clip"][1:]
     same_gun = full["weapon"][:-1] == full["weapon"][1:]
     # A capture refills magazines, so the smaller magazine after it is no shot.
     shot = (spent > 0) & same_gun & full["alive"][:-1] & ~frames["captured"][:, None]
-    world = full["pos"].astype(np.float64) + np.array((origin[0], origin[1], 0.0))
-    active = [int(a) for a in np.flatnonzero(first["active"])]
-    shot_frames = np.zeros((len(picked), shot.shape[1]), dtype=bool)
-    hit_frames = np.zeros(len(picked), dtype=bool)
-    for t, b in np.argwhere(shot):
-        shot_frames[frame_of(int(t) + 1), b] = True
-    for t in np.flatnonzero(frames["damage"][:, 0] > 0):
-        hit_frames[frame_of(int(t) + 1)] = True
+    total_agents = int(shot.shape[1])
+    active = np.flatnonzero(first["active"]).tolist()
+    all_agents = len(active) == total_agents and active == list(range(total_agents))
+    shot_frames = np.zeros((n_picked, total_agents), dtype=bool)
+    hit_frames = np.zeros(n_picked, dtype=bool)
+    if all_frames:
+        shot_frames[1:] = shot
+        hit_frames[1:] = frames["damage"][:, 0] > 0
+    else:
+        shot_ts, shot_bs = np.nonzero(shot)
+        if shot_ts.size:
+            shot_frames[np.minimum((shot_ts + stride) // stride, last_frame), shot_bs] = True
+        hit_ts = np.flatnonzero(frames["damage"][:, 0] > 0)
+        if hit_ts.size:
+            hit_frames[np.minimum((hit_ts + stride) // stride, last_frame)] = True
+    pos_sel = _select_2d(full["pos"], picked, active, all_frames=all_frames, all_agents=all_agents)
+    world_sel = pos_sel.astype(np.float64) + np.array((origin[0], origin[1], 0.0), dtype=np.float64)
+    vel_sel = _select_2d(full["vel"], picked, active, all_frames=all_frames, all_agents=all_agents)
     last = int(full["outcome"][-1])
+    team_arr = first["team"]
+    team_0 = team_arr[0]
+    stage_sel = full["stage"] if all_frames else full["stage"][picked]
+    progress_sel = full["progress"] if all_frames else full["progress"][picked]
     return {
         "stride": stride,
         "picked": picked,
         "active": active,
-        "teams": [int(first["team"][a]) for a in active],
+        "teams": [int(team_arr[a]) for a in active],
         # The exam's full-team mode: the model steers every player of agent 0's team.
-        "model": [bool(first["team"][a] == first["team"][0]) for a in active],
-        "track": np.round(world[picked][:, active], 1),
-        "yaw": np.round(full["yaw"][picked][:, active].astype(np.float64), 1),
-        "pitch": np.round(full["pitch"][picked][:, active].astype(np.float64), 1),
-        "speed": np.round(np.linalg.norm(full["vel"][picked][:, active], axis=-1).astype(np.float64), 1),
-        "stance": full["stance"][picked][:, active].astype(int),
-        "lean": (
-            np.round(np.clip(full["lean"][picked][:, active].astype(np.float64), -1.0, 1.0), 2)
-            if "lean" in full
-            else np.zeros((len(picked), len(active)), dtype=np.float64)
+        "model": [bool(team_arr[a] == team_0) for a in active],
+        "track": np.round(world_sel, 1),
+        "yaw": np.round(
+            _select_2d(full["yaw"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(np.float64), 1
         ),
-        "health": np.round(full["health"][picked][:, active].astype(np.float64), 1),
-        "alive": full["alive"][picked][:, active].astype(int),
-        "clip": full["clip"][picked][:, active].astype(int),
-        "reserve": full["reserve"][picked][:, active].astype(int),
-        "clip_size": full["clip_size"][picked][:, active].astype(int),
-        "weapon": full["weapon"][picked][:, active].astype(int),
-        "reload_kind": full["reload_kind"][picked][:, active].astype(int),
-        "reload_timer": np.round(full["reload_timer"][picked][:, active].astype(np.float64), 2),
-        "shot": shot_frames[:, active].astype(int),
+        "pitch": np.round(
+            _select_2d(full["pitch"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(np.float64),
+            1,
+        ),
+        "speed": np.round(np.linalg.norm(vel_sel, axis=-1).astype(np.float64), 1),
+        "stance": _select_2d(full["stance"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(int),
+        "lean": (
+            np.round(
+                np.clip(
+                    _select_2d(full["lean"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(
+                        np.float64
+                    ),
+                    -1.0,
+                    1.0,
+                ),
+                2,
+            )
+            if "lean" in full
+            else np.zeros((n_picked, len(active)), dtype=np.float64)
+        ),
+        "health": np.round(
+            _select_2d(full["health"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(np.float64),
+            1,
+        ),
+        "alive": _select_2d(full["alive"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(int),
+        "clip": _select_2d(full["clip"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(int),
+        "reserve": _select_2d(full["reserve"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(
+            int
+        ),
+        "clip_size": _select_2d(full["clip_size"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(
+            int
+        ),
+        "weapon": _select_2d(full["weapon"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(int),
+        "reload_kind": _select_2d(
+            full["reload_kind"], picked, active, all_frames=all_frames, all_agents=all_agents
+        ).astype(int),
+        "reload_timer": np.round(
+            _select_2d(full["reload_timer"], picked, active, all_frames=all_frames, all_agents=all_agents).astype(
+                np.float64
+            ),
+            2,
+        ),
+        "shot": (shot_frames if all_agents else shot_frames[:, active]).astype(int),
         "hit": hit_frames.astype(int),
-        "objective_stage": full["stage"][picked].astype(int),
-        "progress": np.round(full["progress"][picked].astype(np.float64), 3),
+        "objective_stage": stage_sel.astype(int),
+        "progress": np.round(progress_sel.astype(np.float64), 3),
         "outcome": OUTCOMES.get(last, "still running at the last tick"),
         "reward": float(frames["reward"].sum()),
-        "events": _of_players(_events(frames, shot, full, frame_of, first["team"]), active),
-        **_extract_world_effects(full, picked, origin, active, frame_of),
+        "events": _of_players(
+            _events(frames, shot, full, frame_of, team_arr, stride=stride, last_frame=last_frame),
+            active,
+            total_agents=total_agents,
+        ),
+        **_extract_world_effects(
+            full,
+            picked,
+            origin,
+            active,
+            frame_of,
+            all_frames=all_frames,
+            all_agents=all_agents,
+            stride=stride,
+        ),
     }
+
+
+@functools.lru_cache(maxsize=1)
+def _weapon_stats_by_row() -> dict[int, dict[str, Any]]:
+    doc = default_game_weapon_stats_doc()
+    table: dict[int, dict[str, Any]] = {}
+    for name, row in weapon_ids().items():
+        entry = doc["weapons"][name]
+        values, ammo = entry["values"], doc["ammo"][entry["ammo"]]
+        stats = {
+            "ammo": entry["ammo"],
+            "class": entry["class"],
+            "clip": values.get("ammo_clip/clip_max_rounds", ammo.get("magsize")),
+            "fire_modes": entry["fire_modes"],
+            "name": name,
+            "pellets": ammo.get("bulletcount"),
+            "rpm": values.get("rounds_per_minute"),  # a bolt or pump gun has none
+            "spread": (values.get("ballistics/spread") or [None])[0],  # degrees
+        }
+        table[row] = {k: v for k, v in stats.items() if v is not None}
+    return table
 
 
 def weapons_held(rows: np.ndarray[Any, Any]) -> dict[str, dict[str, Any]]:
     """Name and basic stats of each row of core's weapon table in `rows`, from the weapon stat table. A row below 0
     is no weapon."""
-    doc = default_game_weapon_stats_doc()
-    names = {row: name for name, row in weapon_ids().items()}
-    found: dict[str, dict[str, Any]] = {}
-    for row in sorted({int(v) for v in rows.ravel()} & names.keys()):
-        entry = doc["weapons"][names[row]]
-        values, ammo = entry["values"], doc["ammo"][entry["ammo"]]
-        stats = {
-            "name": names[row],
-            "class": entry["class"],
-            "ammo": entry["ammo"],
-            "fire_modes": entry["fire_modes"],
-            "clip": values.get("ammo_clip/clip_max_rounds", ammo.get("magsize")),
-            "rpm": values.get("rounds_per_minute"),  # a bolt or pump gun has none
-            "spread": (values.get("ballistics/spread") or [None])[0],  # degrees
-            "pellets": ammo.get("bulletcount"),
-        }
-        found[str(row)] = {k: v for k, v in stats.items() if v is not None}
-    return found
+    table = _weapon_stats_by_row()
+    return {str(row): dict(table[row]) for row in np.unique(rows).tolist() if row in table}
 
 
 def _area_map(sim_map: SimMap, name: str) -> dict[str, Any]:
@@ -731,10 +965,220 @@ def _commit() -> str:
     return found.stdout.strip() or "unknown"
 
 
-def _dump(path: Path, document: Any) -> None:
+_JSON_ENCODER_SORTED: Final = json.JSONEncoder(separators=(",", ":"), sort_keys=True, check_circular=False)
+_JSON_ENCODER_PRESORTED: Final = json.JSONEncoder(separators=(",", ":"), sort_keys=False, check_circular=False)
+
+
+def _write_atomic(path: Path, payload: str) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(document, separators=(",", ":"), sort_keys=True), encoding="utf-8")
+    tmp.write_text(payload, encoding="utf-8")
     tmp.replace(path)
+
+
+def _dump(path: Path, document: Any) -> None:
+    _write_atomic(path, _JSON_ENCODER_SORTED.encode(document))
+
+
+def _build_full_ticks(
+    e: dict[str, Any],
+    track: np.ndarray[Any, Any],
+    *,
+    has_utility_meta: bool,
+) -> list[list[dict[str, Any]]]:
+    """Build the `ticks` matrix of `episode-full/1` using bulk `.tolist()` conversions and pre-sorted keys."""
+    track_l = track.tolist()
+    speed_l = e["speed"].tolist()
+    stance_l = e["stance"].tolist()
+    lean_l = np.round(e["lean"], 2).tolist()
+    health_l = e["health"].tolist()
+    clip_l = e["clip"].tolist()
+    reserve_l = e["reserve"].tolist()
+    alive_l = e["alive"].astype(bool).tolist()
+    aim_l = np.stack((e["yaw"], e["pitch"]), axis=-1).tolist()
+    stances = STANCES
+    frames = len(track_l)
+
+    if not has_utility_meta:
+        return [
+            [
+                {
+                    "aim": aim,
+                    "alive": al,
+                    "health": hl,
+                    "lean": ln,
+                    "magazine": cl,
+                    "position": pos,
+                    "reserve": rs,
+                    "speed": sp,
+                    "stance": stances[st],
+                }
+                for pos, sp, st, ln, hl, cl, rs, al, aim in zip(
+                    tr_row, sp_row, st_row, ln_row, hl_row, cl_row, rs_row, al_row, aim_row, strict=False
+                )
+            ]
+            for tr_row, sp_row, st_row, ln_row, hl_row, cl_row, rs_row, al_row, aim_row in zip(
+                track_l, speed_l, stance_l, lean_l, health_l, clip_l, reserve_l, alive_l, aim_l, strict=True
+            )
+        ]
+
+    dir_util = e.get("directive_utility_kind")
+    pickup_orders = e.get("pickup_order")
+    pickup_summaries = (
+        [_pickup_summary(order) for order in pickup_orders] if pickup_orders is not None else ["none"] * frames
+    )
+    ord_kinds = ORDNANCE_KINDS
+    n_ord = len(ord_kinds)
+    if dir_util is not None:
+        dir_l = dir_util.tolist()
+        in_bounds = bool(dir_util.size == 0 or (int(dir_util.min()) >= 0 and int(dir_util.max()) < n_ord))
+        if in_bounds:
+            return [
+                [
+                    {
+                        "aim": aim,
+                        "alive": al,
+                        "directive_utility": ord_kinds[du],
+                        "health": hl,
+                        "lean": ln,
+                        "magazine": cl,
+                        "pickup_order": pu,
+                        "position": pos,
+                        "reserve": rs,
+                        "speed": sp,
+                        "stance": stances[st],
+                    }
+                    for pos, sp, st, ln, hl, cl, rs, al, aim, du in zip(
+                        tr_row, sp_row, st_row, ln_row, hl_row, cl_row, rs_row, al_row, aim_row, du_row, strict=False
+                    )
+                ]
+                for tr_row, sp_row, st_row, ln_row, hl_row, cl_row, rs_row, al_row, aim_row, du_row, pu in zip(
+                    track_l,
+                    speed_l,
+                    stance_l,
+                    lean_l,
+                    health_l,
+                    clip_l,
+                    reserve_l,
+                    alive_l,
+                    aim_l,
+                    dir_l,
+                    pickup_summaries,
+                    strict=True,
+                )
+            ]
+        return [
+            [
+                {
+                    "aim": aim,
+                    "alive": al,
+                    "directive_utility": ord_kinds[du] if 0 <= du < n_ord else "none",
+                    "health": hl,
+                    "lean": ln,
+                    "magazine": cl,
+                    "pickup_order": pu,
+                    "position": pos,
+                    "reserve": rs,
+                    "speed": sp,
+                    "stance": stances[st],
+                }
+                for pos, sp, st, ln, hl, cl, rs, al, aim, du in zip(
+                    tr_row, sp_row, st_row, ln_row, hl_row, cl_row, rs_row, al_row, aim_row, du_row, strict=False
+                )
+            ]
+            for tr_row, sp_row, st_row, ln_row, hl_row, cl_row, rs_row, al_row, aim_row, du_row, pu in zip(
+                track_l,
+                speed_l,
+                stance_l,
+                lean_l,
+                health_l,
+                clip_l,
+                reserve_l,
+                alive_l,
+                aim_l,
+                dir_l,
+                pickup_summaries,
+                strict=True,
+            )
+        ]
+    return [
+        [
+            {
+                "aim": aim,
+                "alive": al,
+                "directive_utility": "none",
+                "health": hl,
+                "lean": ln,
+                "magazine": cl,
+                "pickup_order": pu,
+                "position": pos,
+                "reserve": rs,
+                "speed": sp,
+                "stance": stances[st],
+            }
+            for pos, sp, st, ln, hl, cl, rs, al, aim in zip(
+                tr_row, sp_row, st_row, ln_row, hl_row, cl_row, rs_row, al_row, aim_row, strict=False
+            )
+        ]
+        for tr_row, sp_row, st_row, ln_row, hl_row, cl_row, rs_row, al_row, aim_row, pu in zip(
+            track_l,
+            speed_l,
+            stance_l,
+            lean_l,
+            health_l,
+            clip_l,
+            reserve_l,
+            alive_l,
+            aim_l,
+            pickup_summaries,
+            strict=True,
+        )
+    ]
+
+
+def _build_player_block(
+    e: dict[str, Any],
+    track: np.ndarray[Any, Any],
+    *,
+    objectives: list[list[float]],
+    attacking: int,
+    obj_polygons: list[list[list[list[float]]]] | None,
+    obj_kinds: list[str] | None,
+) -> tuple[list[list[float]], dict[str, Any]]:
+    """Build one episode's `players[k]` block and return `(learner_track, player_block)`."""
+    players = track.shape[1]
+    tracks_by_p = np.ascontiguousarray(track.transpose(1, 0, 2)).tolist()
+    series_by_p = {n: np.ascontiguousarray(e[n].T).tolist() for n in PLAYER_SERIES}
+    dir_by_p = np.ascontiguousarray(e["directive_utility_kind"].T).tolist() if "directive_utility_kind" in e else None
+    teams, model_flags = e["teams"], e["model"]
+    player_list: list[dict[str, Any]] = []
+    for p in range(players):
+        p_entry: dict[str, Any] = {
+            "team": teams[p],
+            "model": model_flags[p],
+            "track": tracks_by_p[p],
+            **{n: series_by_p[n][p] for n in PLAYER_SERIES},
+        }
+        if dir_by_p is not None:
+            p_entry["directive_utility_kind"] = dir_by_p[p]
+        player_list.append(p_entry)
+    player_block: dict[str, Any] = {
+        "attacking_team": attacking,
+        "outcome": e["outcome"],
+        "objectives": objectives,
+        "stage": e["objective_stage"].tolist(),
+        "progress": e["progress"].tolist(),
+        "events": e["events"],
+        "weapons": weapons_held(e["weapon"]),
+        "list": player_list,
+    }
+    for opt_key in ("ordnance", "explosions", "smokes", "fires", "pickup_order"):
+        if e.get(opt_key):
+            player_block[opt_key] = e[opt_key]
+    if obj_polygons is not None:
+        player_block["objective_polygons"] = obj_polygons
+    if obj_kinds is not None:
+        player_block["objective_kinds"] = obj_kinds
+    return tracks_by_p[0], player_block
 
 
 def write_replays(
@@ -758,108 +1202,76 @@ def write_replays(
     out: dict[str, Any] = {
         k: [] for k in ("bot", "target_track", "route_points", "hits", "returns", "episode_map", "players")
     }
-    for k, (e, map_index, seed, objectives, attacking, lane) in enumerate(played):
-        track = e["track"]
-        frames, players = len(track), track.shape[1]
-        learner = track[:, 0].tolist()
-        out["bot"].append(learner)
-        out["target_track"].append([learner[0]] * frames)  # no single target: the player then draws none
-        out["route_points"].append([])
-        out["hits"].append(e["hit"].tolist())
-        out["returns"].append(round(e["reward"], 3))
-        out["episode_map"].append(map_index)
-        player_block: dict[str, Any] = {
-            "attacking_team": attacking,
-            "outcome": e["outcome"],
-            "objectives": objectives,
-            "stage": e["objective_stage"].tolist(),
-            "progress": e["progress"].tolist(),
-            "events": e["events"],
-            "weapons": weapons_held(e["weapon"]),
-            "list": [
-                {
-                    "team": e["teams"][p],
-                    "model": e["model"][p],
-                    "track": track[:, p].tolist(),
-                    **{n: e[n][:, p].tolist() for n in PLAYER_SERIES},
-                    **(
-                        {"directive_utility_kind": e["directive_utility_kind"][:, p].tolist()}
-                        if "directive_utility_kind" in e
-                        else {}
-                    ),
-                }
-                for p in range(players)
-            ],
-        }
-        for opt_key in ("ordnance", "explosions", "smokes", "fires", "pickup_order"):
-            if e.get(opt_key):
-                player_block[opt_key] = e[opt_key]
-        if objective_polygons is not None and k < len(objective_polygons):
-            player_block["objective_polygons"] = objective_polygons[k]
-        if objective_kinds is not None and k < len(objective_kinds):
-            player_block["objective_kinds"] = objective_kinds[k]
-        out["players"].append(player_block)
-        keyed = max(1, round(1.0 / (dt * e["stride"])))
-        light = {
-            "schema": LIGHT_SCHEMA,
-            "seed": seed,
-            "episode": lane,
-            "checkpoint_step": step,
-            "commit": commit,
-            "dt": dt * e["stride"],
-            "bots": players,
-            "actions": e["shot"].tolist(),  # bit 0: fired in this frame
-            "views": [[float(e["yaw"][t, 0]), float(e["pitch"][t, 0])] for t in range(frames)],
-            "keyframes": [{"tick": t, "positions": track[t].tolist()} for t in range(0, frames, keyed)],
-        }
-        validate_light(light)
-        _dump(replays / f"step-{step:08d}.episode-{k}.light.json", light)
-        has_utility_meta = "directive_utility_kind" in e or "pickup_order" in e
-        full_fields = CORE_UTILITY_FIELDS if has_utility_meta else CORE_FIELDS
-        dir_util = e.get("directive_utility_kind")
-        pickup_orders = e.get("pickup_order")
-        full = {
-            "schema": FULL_SCHEMA,
-            "stage": stage,
-            "fields": list(full_fields),
-            "ticks": [
-                [
-                    {
-                        "position": track[t, p].tolist(),
-                        "speed": float(e["speed"][t, p]),
-                        "stance": STANCES[e["stance"][t, p]],
-                        "lean": round(float(e["lean"][t, p]), 2),
-                        "health": float(e["health"][t, p]),
-                        "magazine": int(e["clip"][t, p]),
-                        "reserve": int(e["reserve"][t, p]),
-                        "alive": bool(e["alive"][t, p]),
-                        "aim": [float(e["yaw"][t, p]), float(e["pitch"][t, p])],
-                        **(
-                            {
-                                "directive_utility": (
-                                    ORDNANCE_KINDS[int(dir_util[t, p])]
-                                    if dir_util is not None and 0 <= int(dir_util[t, p]) < len(ORDNANCE_KINDS)
-                                    else "none"
-                                ),
-                                "pickup_order": (
-                                    _pickup_summary(pickup_orders[t]) if pickup_orders is not None else "none"
-                                ),
-                            }
-                            if has_utility_meta
-                            else {}
-                        ),
-                    }
-                    for p in range(players)
-                ]
-                for t in range(frames)
-            ],
-            "events": e["events"],
-            "resim": {"status": "ok", "max_keyframe_error": 0.0, "tolerance": 0.0},  # recorded, not re-run
-        }
-        validate_full(full, full_fields)
-        _dump(replays / f"step-{step:08d}.episode-{k}.full.json", full)
     path = replays / f"step-{step:08d}.json"
-    _dump(path, out | {"time_step": dt * stride, "stage": stage, "area_maps": area_maps})
+    io_workers = min(4, max(1, len(played)))
+    with _gc_suspended(), ThreadPoolExecutor(max_workers=io_workers, thread_name_prefix="core-replay-io") as io_pool:
+        io_futures: list[Future[None]] = []
+        for k, (e, map_index, seed, objectives, attacking, lane) in enumerate(played):
+            track = e["track"]
+            frames, players = len(track), track.shape[1]
+            learner, player_block = _build_player_block(
+                e,
+                track,
+                objectives=objectives,
+                attacking=attacking,
+                obj_polygons=(
+                    objective_polygons[k] if objective_polygons is not None and k < len(objective_polygons) else None
+                ),
+                obj_kinds=objective_kinds[k] if objective_kinds is not None and k < len(objective_kinds) else None,
+            )
+            out["bot"].append(learner)
+            out["target_track"].append([learner[0]] * frames)  # no single target: the player then draws none
+            out["route_points"].append([])
+            out["hits"].append(e["hit"].tolist())
+            out["returns"].append(round(e["reward"], 3))
+            out["episode_map"].append(map_index)
+            out["players"].append(player_block)
+            keyed = max(1, round(1.0 / (dt * e["stride"])))
+            kf_positions = track[::keyed].tolist()
+            light = {
+                "actions": e["shot"].tolist(),  # bit 0: fired in this frame
+                "bots": players,
+                "checkpoint_step": step,
+                "commit": commit,
+                "dt": dt * e["stride"],
+                "episode": lane,
+                "keyframes": [
+                    {"positions": pos, "tick": t} for t, pos in zip(range(0, frames, keyed), kf_positions, strict=True)
+                ],
+                "schema": LIGHT_SCHEMA,
+                "seed": seed,
+                "views": np.stack((e["yaw"][:, 0], e["pitch"][:, 0]), axis=-1).tolist(),
+            }
+            validate_light(light)
+            light_payload = _JSON_ENCODER_PRESORTED.encode(light)
+            io_futures.append(
+                io_pool.submit(_write_atomic, replays / f"step-{step:08d}.episode-{k}.light.json", light_payload)
+            )
+            has_utility_meta = "directive_utility_kind" in e or "pickup_order" in e
+            full_fields = CORE_UTILITY_FIELDS if has_utility_meta else CORE_FIELDS
+            full = {
+                "events": e["events"],
+                "fields": list(full_fields),
+                "resim": {
+                    "max_keyframe_error": 0.0,
+                    "status": "ok",
+                    "tolerance": 0.0,
+                },  # recorded, not re-run
+                "schema": FULL_SCHEMA,
+                "stage": stage,
+                "ticks": _build_full_ticks(e, track, has_utility_meta=has_utility_meta),
+            }
+            validate_full(full, full_fields)
+            full_payload = _JSON_ENCODER_PRESORTED.encode(full)
+            io_futures.append(
+                io_pool.submit(_write_atomic, replays / f"step-{step:08d}.episode-{k}.full.json", full_payload)
+            )
+        step_payload = _JSON_ENCODER_SORTED.encode(
+            out | {"time_step": dt * stride, "stage": stage, "area_maps": area_maps}
+        )
+        io_futures.append(io_pool.submit(_write_atomic, path, step_payload))
+        for fut in io_futures:
+            fut.result()
     return path
 
 
