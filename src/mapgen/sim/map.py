@@ -750,7 +750,7 @@ def build_sim_map(
     )
     ladders = read_ladders(bsp_path)
     match_nav_ladders(ladders, nav)
-    from mapgen.sim.hullroutes import with_faces, with_openings  # noqa: PLC0415 - builds on this module
+    from mapgen.sim.hullroutes import serialized_map_extent, with_faces, with_openings  # noqa: PLC0415 - builds on this module
     from mapgen.sim.inferlinks import with_inferred_walk_links  # noqa: PLC0415 - builds on this module
     from mapgen.sim.reach import with_reachable_objectives  # noqa: PLC0415 - reach builds on this module
 
@@ -763,9 +763,17 @@ def build_sim_map(
     )
     lit = with_lighting(sim, world, light_mesh)
     lit = with_fog(replace(lit, doors=read_doors(bsp_path, nav)), bsp_path)
-    opened = with_openings(lit, clip_mesh, bsp_path, models_dir, bsp_obj=world)
-    linked = with_inferred_walk_links(lit, opened)
     surfaces = reachable_surfaces(clip_mesh, nav, hurt_volumes(world), OutsideWorld(world.vis_tree()))
+    climbed_preview = with_climbs(lit, (), surfaces)
+    opened = with_openings(
+        lit,
+        clip_mesh,
+        bsp_path,
+        models_dir,
+        bsp_obj=world,
+        extent=serialized_map_extent(climbed_preview),
+    )
+    linked = with_inferred_walk_links(lit, opened)
     built = with_climbs(with_reachable_objectives(linked, clip_mesh), ladders, surfaces)
     return with_water(built, [(w.low, w.high) for w in water_volumes(world)])
 

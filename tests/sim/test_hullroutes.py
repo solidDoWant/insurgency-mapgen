@@ -19,7 +19,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import NavLadder
 from mapgen.model.objectives import ObjectiveGraph
-from mapgen.sim import boxwalk, hullfield, hullroutes
+from mapgen.sim import boxwalk, hullfield, hullroutes, regions
 from mapgen.sim.hullroutes import (
     _through_shut_doors,
     blocked_links,
@@ -1378,3 +1378,68 @@ def test_arrive_batches_standing_points_and_matches_per_area_reference(monkeypat
     monkeypatch.setattr(hullroutes, "_standing_jobs", orig_standing_jobs)
     ref = hullroutes._arrive_jobs([grid] * len(links), links)
     np.testing.assert_array_equal(got, ref)
+
+
+def test_corpus_source_computes_openings_once_with_exact_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixtures = Path(__file__).parents[1] / "fixtures"
+    bsp = fixtures / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    calls = 0
+    original = hullfield.opening_cells_with_parts
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    hullroutes._OPENINGS_CACHE.clear()
+    monkeypatch.setattr(hullfield, "opening_cells_with_parts", counted)
+    monkeypatch.setattr(regions, "sim_cache_dir", lambda: tmp_path)
+
+    sim, mesh = regions._corpus_source(fixtures, "fixture_checkpoint")
+    assert calls == 1
+    assert mesh.openings is not None
+
+    # A cold recomputation must match the cached Openings bit-for-bit.
+    hullroutes._OPENINGS_CACHE.clear()
+    fresh = hullroutes.with_openings(sim, sim.collision_mesh(fixtures, player_clip=True), bsp, None)
+    assert calls == 2
+    assert fresh.openings is not None
+    assert np.array_equal(mesh.openings.keys, fresh.openings.keys)
+    assert np.array_equal(mesh.openings.low, fresh.openings.low)
+    assert np.array_equal(mesh.openings.high, fresh.openings.high)
+    assert np.array_equal(mesh.openings.mask, fresh.openings.mask)
+    assert np.array_equal(mesh.openings.clip, fresh.openings.clip)
+
+
+def test_with_openings_cache_misses_when_extent_differs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fixtures = Path(__file__).parents[1] / "fixtures"
+    bsp = fixtures / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    calls = 0
+    original = hullfield.opening_cells_with_parts
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    hullroutes._OPENINGS_CACHE.clear()
+    monkeypatch.setattr(hullfield, "opening_cells_with_parts", counted)
+    monkeypatch.setattr(regions, "sim_cache_dir", lambda: tmp_path)
+
+    sim, _ = regions._corpus_source(fixtures, "fixture_checkpoint")
+    assert calls == 1
+
+    # Expanding map_extent via a climb area outside the original box must miss the cache and recompute.
+    base = sim.areas[0]
+    shifted_corners = tuple((x + 512.0, y, z) for x, y, z in base.corners)
+    extra = replace(
+        base,
+        id=max(a.id for a in sim.areas) + 1,
+        center=(base.center[0] + 512.0, base.center[1], base.center[2]),
+        corners=(shifted_corners[0], shifted_corners[1], shifted_corners[2], shifted_corners[3]),
+    )
+    expanded = replace(sim, climb_areas=(*sim.climb_areas, extra))
+    hullroutes.with_openings(expanded, sim.collision_mesh(fixtures, player_clip=True), bsp, None)
+    assert calls == 2

@@ -42,7 +42,7 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.analyze.output import dumps
+from mapgen.analyze.output import FLOAT_PLACES, dumps
 from mapgen.geometry.collision import OPENING_CELL, CollisionMesh, Openings, Solid, map_solids, openings_among
 from mapgen.sim import boxwalk, hullfield, jaxcache, setuptiming
 from mapgen.sim.doors import player_can_open
@@ -1714,6 +1714,17 @@ def map_extent(sim: SimMap) -> tuple[npt.NDArray[np.float64], tuple[float, float
     return box, (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
 
 
+def serialized_map_extent(sim: SimMap) -> tuple[npt.NDArray[np.float64], tuple[float, float]]:
+    """`map_extent(sim)` after the `FLOAT_PLACES` rounding `write_sim_map` applies, so `build_sim_map` and a
+    subsequent `read_sim_map` produce the exact same `(box, heights)` for `with_openings` caching."""
+    corners = np.array([a.corners for a in (*sim.areas, *sim.climb_areas)], np.float64).reshape(-1, 3)
+    lo = np.array([round(float(v), FLOAT_PLACES) for v in corners.min(axis=0)], np.float64)
+    hi = np.array([round(float(v), FLOAT_PLACES) for v in corners.max(axis=0)], np.float64)
+    pad = hullfield.PAD
+    box = np.concatenate([lo[:2] - pad, hi[:2] + pad])
+    return box, (float(lo[2]) - pad * 4, float(hi[2]) + pad * 4)
+
+
 def walked_areas(sim: SimMap) -> npt.NDArray[np.float64]:
     """`CollisionMesh.walked` of the mesh of `sim`: the corners of its areas, those that only a jump reaches too."""
     return np.array([a.corners for a in (*sim.areas, *sim.climb_areas)], np.float64).reshape(-1, 4, 3)
@@ -1784,12 +1795,16 @@ def with_openings(
     models_root: Path | None,
     *,
     bsp_obj: Any | None = None,
+    extent: tuple[npt.NDArray[np.float64], tuple[float, float]] | None = None,
 ) -> CollisionMesh:
     """`mesh` of the map at `bsp` with the empty intervals that its fields may open, from the map's brushes and prop
     pieces (`collision.Openings`). A field that still holds a solid that nothing ends is a fault of the build."""
     from mapgen.sim.sightfield import top_of  # noqa: PLC0415 - builds on the hull field
 
-    box, heights = map_extent(sim)
+    if extent is None:
+        box, heights = map_extent(sim)
+    else:
+        box, heights = np.array(extent[0], np.float64, copy=True), (float(extent[1][0]), float(extent[1][1]))
     box += np.array([-1, -1, 1, 1]) * OPENING_CELL
     windows = heights, (heights[0], top_of(heights))
     token = _bsp_cache_token(bsp, models_root)
@@ -1801,6 +1816,7 @@ def with_openings(
             windows,
             len(mesh.faces),
             len(mesh.vertices),
+            int(mesh.prop_faces.sum()),
             int(mesh.clip_faces.sum()),
             int(mesh.sheet_faces.sum()),
             int(mesh.see_through_faces.sum()),
