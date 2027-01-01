@@ -52,7 +52,7 @@ from mapgen.sim.core.adapters import (
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     LEGACY_V3_ACTION_LAYOUT_VERSION,
 )
-from mapgen.sim.core.explosives import ORD_DETONATE_C4
+from mapgen.sim.core.explosives import ORD_DETONATE_C4, ORD_NONE
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     L2_ORDER_DIM,
@@ -138,7 +138,15 @@ class CorePlayers:
             if model.lower is not None:
                 directives = self.anchor_directives(everybody, actions)
                 actions, _ = self.act_lower(everybody, self.no_memory(model.lower), fresh, directives)
-            core_intents(actions, [nobody], action_layout_version=self.action_layout_version)
+            # With the keywords of a request, or the first request compiles the decoder again.
+            core_intents(
+                actions,
+                [nobody],
+                ticks=1.0,
+                hand=None,
+                action_layout_version=self.action_layout_version,
+                **_utility_kwargs(self.action_layout_version, np.full(ROWS, ORD_NONE, np.int8)),
+            )
         if model.maps and self.spec.map_name not in model.maps:
             log.warning("the model was trained on %s, this map is %s", ", ".join(model.maps), self.spec.map_name)
 
@@ -289,6 +297,21 @@ class CorePlayers:
                 categorical_masks=low_masks,
             )
             return np.asarray(actions), np.asarray(after)
+
+
+def _utility_kwargs(layout: int, ordered: np.ndarray, held: np.ndarray | None = None) -> dict[str, np.ndarray]:
+    """What `core_intents` takes of the orders of a grenade or the C4, one per row. `held` is the grenade in the hand.
+
+    From action layout 3 on, the deploy output means "carry out the order", so it throws nothing without one. Core
+    reads a missing order as a frag, so the order is passed also when it is `ORD_NONE`. The own output of an older model
+    chooses the throw."""
+    if layout < LEGACY_V3_ACTION_LAYOUT_VERSION:
+        return {}
+    detonate = ordered == ORD_DETONATE_C4
+    if held is not None:
+        # A grenade in the hand keeps its kind, whatever level 1 orders meanwhile.
+        ordered = np.where(held > 0, held, ordered)
+    return {"ordered_utility_kind": ordered, "detonate_c4": detonate}
 
 
 def _check_map(model: CoreModel, spec: MapSpec) -> None:
@@ -605,12 +628,10 @@ class CoreTeam:
         return self._hands.act(rows[at], timed[rows[at]], code, underhand)
 
     def _directive_utility_kwargs(self, order: Sequence[int]) -> dict[str, np.ndarray]:
-        if self._held_directive is None or self._players.action_layout_version < LEGACY_V3_ACTION_LAYOUT_VERSION:
-            return {}
-        ord_kind = np.asarray(self._held_directive.utility_kind, np.int8)[list(order)]
-        detonate = ord_kind == ORD_DETONATE_C4
-        if self._hands is not None:
-            # A grenade in the hand keeps its kind, whatever level 1 orders meanwhile.
-            held = self._hands.kind[list(order)]
-            ord_kind = np.where(held > 0, held, ord_kind)
-        return {"ordered_utility_kind": ord_kind, "detonate_c4": detonate}
+        # A level 0 alone has no level 1, so no order.
+        if self._held_directive is None:
+            ord_kind = np.full(len(order), ORD_NONE, np.int8)
+        else:
+            ord_kind = np.asarray(self._held_directive.utility_kind, np.int8)[list(order)]
+        held = None if self._hands is None else self._hands.kind[list(order)]
+        return _utility_kwargs(self._players.action_layout_version, ord_kind, held)
