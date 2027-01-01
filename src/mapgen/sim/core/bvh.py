@@ -63,6 +63,111 @@ class SightBVH(NamedTuple):
     leaf_e2: jax.Array  # float32[L, LEAF_SIZE, 3]  triangle v2 - v0
 
 
+def _expand_bits_10(v: npt.NDArray[np.uint32]) -> npt.NDArray[np.uint32]:
+    """Spread 10-bit coordinates into 30-bit Morton bit positions (2-bit gaps)."""
+    v = (v | (v << np.uint32(16))) & np.uint32(0x030000FF)
+    v = (v | (v << np.uint32(8))) & np.uint32(0x0300F00F)
+    v = (v | (v << np.uint32(4))) & np.uint32(0x030C30C3)
+    return (v | (v << np.uint32(2))) & np.uint32(0x09249249)
+
+
+def _morton_codes_30(centroids: npt.NDArray[np.float32]) -> npt.NDArray[np.uint32]:
+    """Compute 30-bit Z-order Morton codes for ``(N, 3)`` triangle centroids."""
+    cmin = centroids.min(axis=0)
+    cmax = centroids.max(axis=0)
+    span = np.maximum(cmax - cmin, np.float32(1e-6))
+    norm = np.clip((centroids - cmin) / span, np.float32(0.0), np.float32(1.0))
+    q = np.minimum((norm * np.float32(1024.0)).astype(np.uint32), np.uint32(1023))
+    return (
+        (_expand_bits_10(q[:, 0]) << np.uint32(2))
+        | (_expand_bits_10(q[:, 1]) << np.uint32(1))
+        | _expand_bits_10(q[:, 2])
+    )
+
+
+def _morton_delta(
+    keys: npt.NDArray[np.uint64],
+    i: npt.NDArray[np.int32],
+    j: npt.NDArray[np.int32],
+) -> npt.NDArray[np.int32]:
+    """Exact longest-common-prefix bit count of 64-bit ``keys[i]`` and ``keys[j]`` (-1 if ``j`` out of bounds)."""
+    valid = (j >= 0) & (j < len(keys))
+    safe_j = np.where(valid, j, 0)
+    xor = keys[i] ^ keys[safe_j]
+    hi = (xor >> np.uint64(32)).astype(np.uint32)
+    use_hi = hi != np.uint32(0)
+    part = np.where(use_hi, hi, xor.astype(np.uint32))
+    # Every uint32 fits losslessly in float64 (53-bit significand), so frexp gives exact bit_length.
+    _, exp = np.frexp(part.astype(np.float64))
+    clz = np.where(use_hi, 32 - exp, 64 - exp).astype(np.int32)
+    return np.where(valid, clz, np.int32(-1))
+
+
+def _karras_radix_tree(
+    keys: npt.NDArray[np.uint64],
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+    """Build Karras binary radix tree topology for sorted unique 64-bit ``keys`` of length ``L >= 2``.
+
+    Returns ``(left, right, subtree_size)`` where internal nodes are indexed ``0 .. L - 2``
+    (root ``0``) and leaves are indexed ``L - 1 .. 2 * L - 2``.
+    """
+    num_leaves = len(keys)
+    m = num_leaves - 1
+    idx = np.arange(m, dtype=np.int32)
+
+    d_pos = _morton_delta(keys, idx, idx + 1)
+    d_neg = _morton_delta(keys, idx, idx - 1)
+    d = np.where(d_pos > d_neg, np.int32(1), np.int32(-1))
+    delta_min = np.where(d > 0, d_neg, d_pos)
+
+    # Exponential search for range upper bound l_max.
+    l_max = np.full(m, 2, dtype=np.int32)
+    act = idx.copy()
+    while act.size > 0:
+        probe = act + l_max[act] * d[act]
+        grow = _morton_delta(keys, act, probe) > delta_min[act]
+        act = act[grow]
+        l_max[act] <<= 1
+
+    # Binary search for exact range length.
+    length = np.zeros(m, dtype=np.int32)
+    t = l_max >> 1
+    act = idx.copy()
+    while act.size > 0:
+        cand_l = length[act] + t[act]
+        probe = act + cand_l * d[act]
+        take = _morton_delta(keys, act, probe) > delta_min[act]
+        length[act[take]] = cand_l[take]
+        t[act] >>= 1
+        act = act[t[act] > 0]
+
+    j = idx + length * d
+    delta_node = _morton_delta(keys, idx, j)
+
+    # Binary search for split position gamma.
+    s = np.zeros(m, dtype=np.int32)
+    t = l_max >> 1
+    act = idx.copy()
+    while act.size > 0:
+        cand_s = s[act] + t[act]
+        in_range = cand_s < length[act]
+        probe = np.where(in_range, act + cand_s * d[act], np.int32(-1))
+        take = in_range & (_morton_delta(keys, act, probe) > delta_node[act])
+        s[act[take]] = cand_s[take]
+        t[act] >>= 1
+        act = act[t[act] > 0]
+
+    gamma = idx + s * d + np.minimum(d, np.int32(0))
+    first = np.minimum(idx, j)
+    last = np.maximum(idx, j)
+
+    left = np.where(first == gamma, m + gamma, gamma).astype(np.int32)
+    right = np.where(last == gamma + 1, m + gamma + 1, gamma + 1).astype(np.int32)
+    subtree_size = np.ones(m + num_leaves, dtype=np.int32)
+    subtree_size[:m] = 2 * (last - first + 1) - 1
+    return left, right, subtree_size
+
+
 def _build_bvh_nodes(
     tri_min: npt.NDArray[np.float32],
     tri_max: npt.NDArray[np.float32],
@@ -72,70 +177,93 @@ def _build_bvh_nodes(
     npt.NDArray[np.float32],
     npt.NDArray[np.int32],
     npt.NDArray[np.int32],
-    list[npt.NDArray[np.int32]],
+    npt.NDArray[np.int32],
+    int,
 ]:
-    """Build a DFS pre-order stackless BVH with exact subtree escape (``miss_next``) pointers."""
+    """Build a DFS pre-order stackless LBVH (Karras binary radix tree) in pure vectorized NumPy.
+
+    Returns ``(bmin, bmax, miss_next, leaf_idx, tri_order, num_leaves)`` where triangles
+    ``tri_order[l * LEAF_SIZE : min((l + 1) * LEAF_SIZE, N)]`` belong to leaf ``l``.
+    """
     num_tris = len(tri_min)
-    order = np.arange(num_tris, dtype=np.int32)
-    bmin_list: list[npt.NDArray[np.float32]] = []
-    bmax_list: list[npt.NDArray[np.float32]] = []
-    leaf_idx_list: list[int] = []
-    leaf_tri_ids: list[npt.NDArray[np.int32]] = []
-    parent_list: list[int] = []
-    is_left_list: list[bool] = []
-    right_child_list: list[int] = []
+    morton = _morton_codes_30(centroids)
+    order = np.argsort(morton, kind="stable").astype(np.int32)
+    sorted_morton = morton[order]
 
-    stack: list[tuple[int, int, int, bool]] = [(0, num_tris, -1, False)]
-    while stack:
-        start, end, parent_idx, is_left = stack.pop()
-        node_idx = len(bmin_list)
-        if parent_idx >= 0 and not is_left:
-            right_child_list[parent_idx] = node_idx
-        sub = order[start:end]
-        bmin_list.append(tri_min[sub].min(axis=0) - np.float32(_AABB_PAD))
-        bmax_list.append(tri_max[sub].max(axis=0) + np.float32(_AABB_PAD))
-        parent_list.append(parent_idx)
-        is_left_list.append(is_left)
-        right_child_list.append(-1)
+    num_leaves = (num_tris + LEAF_SIZE - 1) // LEAF_SIZE
+    pad_n = num_leaves * LEAF_SIZE
+    leaf_min_pad = np.full((pad_n, 3), np.float32(np.inf), dtype=np.float32)
+    leaf_max_pad = np.full((pad_n, 3), np.float32(-np.inf), dtype=np.float32)
+    leaf_min_pad[:num_tris] = tri_min[order]
+    leaf_max_pad[:num_tris] = tri_max[order]
+    leaf_bmin = leaf_min_pad.reshape(num_leaves, LEAF_SIZE, 3).min(axis=1) - np.float32(_AABB_PAD)
+    leaf_bmax = leaf_max_pad.reshape(num_leaves, LEAF_SIZE, 3).max(axis=1) + np.float32(_AABB_PAD)
 
-        count = end - start
-        if count <= LEAF_SIZE:
-            leaf_idx_list.append(len(leaf_tri_ids))
-            leaf_tri_ids.append(sub.copy())
-            continue
-        leaf_idx_list.append(-1)
-        c_sub = centroids[sub]
-        extent = c_sub.max(axis=0) - c_sub.min(axis=0)
-        axis = int(np.argmax(extent))
-        mid = count // 2
-        if extent[axis] > 0.0:
-            part = np.argpartition(c_sub[:, axis], mid)
-            order[start:end] = sub[part]
-        split = start + mid
-        # Push right first, left second so the left child is always at node_idx + 1.
-        stack.append((split, end, node_idx, False))
-        stack.append((start, split, node_idx, True))
+    if num_leaves == 1:
+        return (
+            leaf_bmin.astype(np.float32),
+            leaf_bmax.astype(np.float32),
+            np.array([-1], dtype=np.int32),
+            np.array([0], dtype=np.int32),
+            order,
+            1,
+        )
 
-    num_nodes = len(bmin_list)
-    miss_next = np.full(num_nodes, -1, dtype=np.int32)
-    for idx in range(1, num_nodes):
-        parent = parent_list[idx]
-        miss_next[idx] = right_child_list[parent] if is_left_list[idx] else miss_next[parent]
+    # Unique, strictly increasing 64-bit keys: (30-bit Morton code << 32) | leaf index.
+    leaf_morton = sorted_morton[::LEAF_SIZE].astype(np.uint64)
+    keys = (leaf_morton << np.uint64(32)) | np.arange(num_leaves, dtype=np.uint64)
+    left, right, subtree_size = _karras_radix_tree(keys)
 
-    return (
-        np.asarray(bmin_list, dtype=np.float32),
-        np.asarray(bmax_list, dtype=np.float32),
-        miss_next,
-        np.asarray(leaf_idx_list, dtype=np.int32),
-        leaf_tri_ids,
-    )
+    m = num_leaves - 1
+    num_nodes = m + num_leaves
+
+    # Level-synchronous top-down DFS pre-order assignment (depth <= 62 for 62-bit keys).
+    dfs_pos = np.empty(num_nodes, dtype=np.int32)
+    dfs_pos[0] = 0
+    levels: list[npt.NDArray[np.int32]] = []
+    frontier = np.array([0], dtype=np.int32)
+    while frontier.size > 0:
+        levels.append(frontier)
+        lc = left[frontier]
+        rc = right[frontier]
+        p = dfs_pos[frontier]
+        dfs_pos[lc] = p + 1
+        dfs_pos[rc] = p + 1 + subtree_size[lc]
+        frontier = np.concatenate((lc[lc < m], rc[rc < m]))
+
+    # Bottom-up AABB refit across levels (zero race conditions per level).
+    node_bmin = np.empty((num_nodes, 3), dtype=np.float32)
+    node_bmax = np.empty((num_nodes, 3), dtype=np.float32)
+    node_bmin[m:] = leaf_bmin
+    node_bmax[m:] = leaf_bmax
+    for level_nodes in reversed(levels):
+        lc = left[level_nodes]
+        rc = right[level_nodes]
+        node_bmin[level_nodes] = np.minimum(node_bmin[lc], node_bmin[rc])
+        node_bmax[level_nodes] = np.maximum(node_bmax[lc], node_bmax[rc])
+
+    # Scatter nodes into DFS pre-order so left child is always at dfs_idx + 1.
+    bmin_dfs = np.empty((num_nodes, 3), dtype=np.float32)
+    bmax_dfs = np.empty((num_nodes, 3), dtype=np.float32)
+    bmin_dfs[dfs_pos] = node_bmin
+    bmax_dfs[dfs_pos] = node_bmax
+
+    end_pos = dfs_pos + subtree_size
+    miss_next_dfs = np.empty(num_nodes, dtype=np.int32)
+    miss_next_dfs[dfs_pos] = np.where(end_pos < num_nodes, end_pos, np.int32(-1))
+
+    leaf_idx_dfs = np.full(num_nodes, -1, dtype=np.int32)
+    leaf_idx_dfs[dfs_pos[m:]] = np.arange(num_leaves, dtype=np.int32)
+
+    return bmin_dfs, bmax_dfs, miss_next_dfs, leaf_idx_dfs, order, num_leaves
 
 
 def build_sight_bvh(vertices: npt.ArrayLike, faces: npt.ArrayLike) -> SightBVH:
     """Build a recentered ``float32``/``int32`` :class:`SightBVH` from ``vertices`` (V, 3) and ``faces`` (F, 3)."""
     verts = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
     tris_idx = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
-    if len(tris_idx) == 0:
+    num_tris = len(tris_idx)
+    if num_tris == 0:
         return SightBVH(
             origin=jnp.zeros((3,), dtype=jnp.float32),
             bmin=jnp.zeros((0, 3), dtype=jnp.float32),
@@ -156,17 +284,17 @@ def build_sight_bvh(vertices: npt.ArrayLike, faces: npt.ArrayLike) -> SightBVH:
     tri_max = tri_local.max(axis=1)
     centroids = tri_local.mean(axis=1)
 
-    bmin, bmax, miss_next, leaf_idx, leaf_tri_ids = _build_bvh_nodes(tri_min, tri_max, centroids)
-    num_leaves = len(leaf_tri_ids)
+    bmin, bmax, miss_next, leaf_idx, order, num_leaves = _build_bvh_nodes(tri_min, tri_max, centroids)
+
+    # Vectorized leaf packing (padded tail stays zero-area degenerate triangles).
+    tri_sorted = tri_local[order]
+    v0 = tri_sorted[:, 0]
     leaf_v0 = np.zeros((num_leaves, LEAF_SIZE, 3), dtype=np.float32)
     leaf_e1 = np.zeros((num_leaves, LEAF_SIZE, 3), dtype=np.float32)
     leaf_e2 = np.zeros((num_leaves, LEAF_SIZE, 3), dtype=np.float32)
-    for lid, sub in enumerate(leaf_tri_ids):
-        k = len(sub)
-        v0 = tri_local[sub, 0]
-        leaf_v0[lid, :k] = v0
-        leaf_e1[lid, :k] = tri_local[sub, 1] - v0
-        leaf_e2[lid, :k] = tri_local[sub, 2] - v0
+    leaf_v0.reshape(-1, 3)[:num_tris] = v0
+    leaf_e1.reshape(-1, 3)[:num_tris] = tri_sorted[:, 1] - v0
+    leaf_e2.reshape(-1, 3)[:num_tris] = tri_sorted[:, 2] - v0
 
     return SightBVH(
         origin=jnp.asarray(origin_f32, dtype=jnp.float32),

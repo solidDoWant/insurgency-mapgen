@@ -784,17 +784,17 @@ def _compute_single_map_digest(map_spec: MapSpec) -> str:
         if isinstance(leaf, (jax.Array, np.ndarray)):
             arr = np.ascontiguousarray(np.asarray(jax.device_get(leaf)))
             hasher.update(f"{arr.dtype}:{arr.shape}".encode())
-            hasher.update(arr.tobytes())
+            hasher.update(memoryview(arr))
         else:
             hasher.update(repr(leaf).encode("utf-8"))
     if sight_bvh is not None:
         origin, tris = _canonical_sight_bvh_arrays(sight_bvh)
         hasher.update(b".sight_bvh.origin")
         hasher.update(f"{origin.dtype}:{origin.shape}".encode())
-        hasher.update(origin.tobytes())
+        hasher.update(memoryview(np.ascontiguousarray(origin)))
         hasher.update(b".sight_bvh.triangles")
         hasher.update(f"{tris.dtype}:{tris.shape}".encode())
-        hasher.update(tris.tobytes())
+        hasher.update(memoryview(np.ascontiguousarray(tris)))
     return hasher.hexdigest()
 
 
