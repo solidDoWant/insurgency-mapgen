@@ -178,6 +178,8 @@ expected_mib() {
 	sim-unit-d) echo 2688 ;;
 	sim-unit-e) echo 2688 ;;
 	sim-unit-f) echo 2688 ;;
+	sim-unit-g) echo 2688 ;;
+	sim-unit-h) echo 2688 ;;
 	sim-jit-smoke) echo 1664 ;;
 	sim-jit-smoke-a) echo 1664 ;;
 	sim-jit-smoke-b) echo 1664 ;;
@@ -313,6 +315,8 @@ expected_seconds() {
 	sim-unit-d) echo 200 ;;
 	sim-unit-e) echo 200 ;;
 	sim-unit-f) echo 200 ;;
+	sim-unit-g) echo 200 ;;
+	sim-unit-h) echo 200 ;;
 	sim-jit-smoke) echo 300 ;;
 	sim-jit-smoke-a) echo 300 ;;
 	sim-jit-smoke-b) echo 300 ;;
@@ -459,6 +463,8 @@ pull_request_mib() {
 	sim-unit-d) echo 2688 ;;
 	sim-unit-e) echo 2688 ;;
 	sim-unit-f) echo 2688 ;;
+	sim-unit-g) echo 2688 ;;
+	sim-unit-h) echo 2688 ;;
 	sim-jit-smoke) echo 1664 ;;
 	sim-jit-smoke-a) echo 1664 ;;
 	sim-jit-smoke-b) echo 1664 ;;

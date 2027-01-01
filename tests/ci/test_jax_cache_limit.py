@@ -24,6 +24,8 @@ FULL_RUN_MB = {
     "sim-unit-d": 60,
     "sim-unit-e": 60,
     "sim-unit-f": 60,
+    "sim-unit-g": 60,
+    "sim-unit-h": 60,
     "sim-jit-smoke-a": 60,
     "sim-jit-smoke-b": 60,
     "daily-check": 60,

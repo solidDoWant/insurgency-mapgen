@@ -330,7 +330,7 @@ def test_list_stage_files_shards_partition_sim_unit_exactly_and_balanced() -> No
     root = sc.ROOT
     script = root / "scripts" / "ci" / "list_stage_files.py"
     extras = [*sc.makefile_tests("NON_SIM_JAX_UNIT_TESTS"), "tests/ci/test_sim_groups.py"]
-    shard_count = 6
+    shard_count = 8
 
     env = _clean_stage_env()
     full_run = subprocess.run(
@@ -460,6 +460,8 @@ def test_sim_unit_stage_runs_sim_groups_guard_on_sim_test_changes() -> None:
         "test-sim-unit-d",
         "test-sim-unit-e",
         "test-sim-unit-f",
+        "test-sim-unit-g",
+        "test-sim-unit-h",
         "test-sim-unit-fast",
     ):
         target = re.search(rf"^{target_name}:.*\n((?:\t.*\n)+)", makefile, re.M)
