@@ -2046,17 +2046,33 @@ def without_doors(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False)
     """`mesh` without the faces that lie wholly inside the box of a door a player opens or, with `breakables`, of a
     breakable."""
     boxes = [(d.mins, d.maxs) for d in sim.doors if (breakables and d.kind != "door") or player_can_open(d)]
-    corners = mesh.vertices[mesh.faces]
     inside = np.zeros(len(mesh.faces), np.bool_)
-    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
-    for low, high in boxes:
-        a, b = np.array(low), np.array(high)
-        within = ((corners >= a - _DOOR_BOX_SLACK) & (corners <= b + _DOOR_BOX_SLACK)).all(axis=(1, 2))
-        # A face of the frame can lie on the box too. It faces the door, and the door's own faces look out of the box.
-        on_low = (np.abs(corners - a) <= _DOOR_BOX_SLACK).all(axis=1) & (normals > 0)
-        on_high = (np.abs(corners - b) <= _DOOR_BOX_SLACK).all(axis=1) & (normals < 0)
-        flat = np.abs(normals) > 0.99 * np.linalg.norm(normals, axis=1, keepdims=True)
-        inside |= within & ~((on_low | on_high) & flat).any(axis=1)
+    if not boxes or not len(mesh.faces):
+        return with_faces(mesh, ~inside)
+    corners = mesh.vertices[mesh.faces]
+    tri_lo = corners.min(axis=1)
+    tri_hi = corners.max(axis=1)
+    lows = np.asarray([low for low, _ in boxes])
+    highs = np.asarray([high for _, high in boxes])
+    union_lo = lows.min(axis=0) - _DOOR_BOX_SLACK
+    union_hi = highs.max(axis=0) + _DOOR_BOX_SLACK
+    cand = np.flatnonzero(((tri_lo >= union_lo) & (tri_hi <= union_hi)).all(axis=1))
+    if cand.size:
+        c_lo = tri_lo[cand]
+        c_hi = tri_hi[cand]
+        for low, high in boxes:
+            a, b = np.array(low), np.array(high)
+            hit = np.flatnonzero(((c_lo >= a - _DOOR_BOX_SLACK) & (c_hi <= b + _DOOR_BOX_SLACK)).all(axis=1))
+            if not hit.size:
+                continue
+            face_idx = cand[hit]
+            fc = corners[face_idx]
+            normals = np.cross(fc[:, 1] - fc[:, 0], fc[:, 2] - fc[:, 0])
+            # A face of the frame can lie on the box too: it faces the door, and the door's own faces look out.
+            on_low = (np.abs(fc - a) <= _DOOR_BOX_SLACK).all(axis=1) & (normals > 0)
+            on_high = (np.abs(fc - b) <= _DOOR_BOX_SLACK).all(axis=1) & (normals < 0)
+            flat = np.abs(normals) > 0.99 * np.linalg.norm(normals, axis=1, keepdims=True)
+            inside[face_idx] |= ~((on_low | on_high) & flat).any(axis=1)
     return with_faces(mesh, ~inside)
 
 

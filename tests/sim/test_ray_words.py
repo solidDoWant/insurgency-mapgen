@@ -152,7 +152,6 @@ READERS: Final[dict[str, str]] = {
     "sim/_level1env_senses.py env__sense_tables JaxExplosives._sight": "view",
     "sim/_level1env_senses.py env__sense_tables _sight_grid": "view",
     "sim/core/map_bridge.py _build_sight_table ray_visibility": HANDS_ON,
-    "sim/core/map_bridge_hull.py _batch_link_passable._one link_passable": "walk",
     "sim/bipod.py deploy.clear_ahead solid_at": "bipod",
     "sim/bipod.py deploy.under solid_at": "bipod",
     "sim/cacheattack.py cache_aim ray_visibility": "thing",
