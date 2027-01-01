@@ -92,7 +92,7 @@ from mapgen.build.playtest import (
     check_stock_map_name,
 )
 from mapgen.build.summary import summary_json
-from mapgen.sim.evolve import ATTACK, EvolveError, genome_vector
+from mapgen.sim.genome import ATTACK, EvolveError, genome_vector
 
 GATEWAY_SCHEMA_VERSION = 1
 PORT = 8080

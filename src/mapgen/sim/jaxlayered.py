@@ -15,14 +15,13 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Sequence
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim._jaxmotor_kinematics import IntentArrays, command, scripted_command
-from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxscripted import (
     AttackState,
     AttackTables,
@@ -56,6 +55,9 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.policy import Policy, StageState, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.skill_params import SkillParams
+
+if TYPE_CHECKING:
+    from mapgen.sim.jaxbatch import JaxPolicies
 
 IntentFn = Callable[[TeamObservations, Any, Any, jax.Array], tuple[IntentArrays, Any]]
 
@@ -200,6 +202,9 @@ def layered_policies(
 
     `agents` is the number of agents in the batch.
     """
+    # Imported here: only the old match needs them, and the live puppets must not load it.
+    from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam  # noqa: PLC0415
+
     attack_table = attack_tables(sim_map, RouteBook(attack))
     defend_table = defend_tables(sim_map, defend)
     named = np.concatenate(

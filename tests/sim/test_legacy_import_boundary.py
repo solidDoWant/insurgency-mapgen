@@ -186,10 +186,6 @@ LEGACY_ALLOWLIST: Final[frozenset[str]] = frozenset(
 # Load-time imports through which a module outside LEGACY_ALLOWLIST still loads legacy code, as "importer > imported"
 # (without "mapgen."), by reason. Entries may only be removed; never add new ones.
 LOAD_ALLOWLIST: Final[dict[str, tuple[str, ...]]] = {
-    "The live scripted puppets play the old policy classes, which need their own file first.": (
-        "build.brain > sim.jaxlayered",
-        "build.brain > sim.jaxscripted",
-    ),
     "Config and report names that stay still live in old trainer modules.": (
         "build.puppet_throw > sim.grenadeenv",
         "report.site > sim.curriculum_trainer",
@@ -208,11 +204,8 @@ LOAD_ALLOWLIST: Final[dict[str, tuple[str, ...]]] = {
         "cli > sim.screen",
         "generate.gate > sim.screen",
         "generate.loop > sim.screen",
-        "sim.confirm > sim.jaxlayered",
         "sim.confirm > sim.jaxplay",
-        "sim.evolve > sim.jaxlayered",
         "sim.evolve > sim.jaxplay",
-        "sim.exploit > sim.jaxlayered",
         "sim.exploit > sim.jaxplay",
     ),
     "Runners of the old trainers and exams, which are removed with them.": (

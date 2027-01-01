@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Sequence
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -25,7 +25,6 @@ import numpy as np
 from mapgen.sim._jaxmotor_kinematics import IntentArrays, armed_orders, command, scripted_reload
 from mapgen.sim.commander import DefendCommander
 from mapgen.sim.intent import LightOrders
-from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     DECISION_STEP,
@@ -41,6 +40,9 @@ from mapgen.sim.policy import (
     team_observations,
 )
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams, waypoints
+
+if TYPE_CHECKING:
+    from mapgen.sim.jaxbatch import JaxPolicies
 
 _CROUCH = STANCES.index("crouch")
 # Times are float32 game seconds on decision steps: 5.2 - 2.2 comes out just under 3. A wait counts as
@@ -607,6 +609,9 @@ def scripted_policies(
     defend: ScriptedParams = DEFAULT_PARAMS,
 ) -> JaxPolicies:
     """The scripted attackers and defenders as the JAX core's policy hook, with a walk to every area they name."""
+    # Imported here: only the old match needs them, and the live puppets must not load it.
+    from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam  # noqa: PLC0415
+
     attack_table = attack_tables(sim_map, RouteBook(attack))
     defend_table = defend_tables(sim_map, defend)
     named = np.concatenate(
