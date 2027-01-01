@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import re
 import subprocess
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import pytest
@@ -281,3 +283,32 @@ def test_s3_remote_from_env_respects_disable_flag(monkeypatch: pytest.MonkeyPatc
     assert jaxcache._s3_remote_from_env() is not None
     monkeypatch.setenv(jaxcache.S3_CACHE_DISABLE_ENV, "1")
     assert jaxcache._s3_remote_from_env() is None
+
+
+def test_s3_store_failure_warning_does_not_pin_caller_locals(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Logging an S3 cache failure must not retain ``exc.__traceback__`` and pin caller frame locals."""
+
+    class _FreshErrorClient(_FakeS3Client):
+        def put_object(self, *, Bucket: str, Key: str, Body: bytes, IfNoneMatch: str | None = None) -> None:
+            del Bucket, Key, Body, IfNoneMatch
+            raise _FakeClientError("QuotaExceeded", 403)
+
+    store = ProgramStore(str(tmp_path), max_size=-1, remote=_make_remote(_FreshErrorClient()))
+
+    class _Sentinel:
+        pass
+
+    def _call_put_with_local() -> weakref.ref[_Sentinel]:
+        local_obj = _Sentinel()
+        ref = weakref.ref(local_obj)
+        store.put("k", b"payload")
+        return ref
+
+    with caplog.at_level("WARNING", logger=jaxcache.logger.name):
+        ref = _call_put_with_local()
+    gc.collect()
+    assert ref() is None
+    assert any("QuotaExceeded" in rec.getMessage() for rec in caplog.records)
