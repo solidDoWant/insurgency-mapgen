@@ -38,7 +38,7 @@ from mapgen.sim.core.adapters import (
     flat_action_dim_for_layout,
     pickup_order_obs_dim,
 )
-from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
+from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL, BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.exams_eval import (
     _BASELINE_KIND_MAP,
@@ -223,6 +223,7 @@ def _empty_reload_and_dry_fire_shaping(
     controlled_agent: int,
     ordered_utility_kind: jax.Array | None = None,
     penalize_all_loaded_reloads: bool = False,
+    tables: SimStaticTables | None = None,
 ) -> jax.Array:
     """Apply ammo, tactical-reload, dry-fire, neutral empty-gun idle, empty-grenade, and no-vis pitch costs."""
     prev_w = prev_state.agents.weapon
@@ -274,7 +275,24 @@ def _empty_reload_and_dry_fire_shaping(
             & (next_reload == jnp.int8(RELOAD_NONE))
             & (act_f[:, 10] > jnp.float32(0.0))
         )
-        tactical_reload_start = loaded_reload_start | loaded_reload_refused
+        wt = (
+            tables.weapon_tables
+            if (tables is not None and isinstance(tables.weapon_tables, BallisticsTables))
+            else default_ballistics_tables()
+        )
+        num_weapons = int(wt.clip_size.shape[0])
+        wid_safe = jnp.clip(prev_w.weapon_id[:, controlled_agent], 0, num_weapons - 1)
+        max_cap = jnp.maximum(wt.clip_size[wid_safe].astype(jnp.float32), jnp.float32(1.0))
+        fullness = jnp.clip(prev_clip.astype(jnp.float32) / max_cap, jnp.float32(0.0), jnp.float32(1.0))
+        loaded_reload_pen = jnp.where(
+            loaded_reload_refused,
+            jnp.float32(_TACTICAL_RELOAD_START_COST),
+            jnp.where(
+                loaded_reload_start,
+                jnp.float32(_TACTICAL_RELOAD_START_COST) * (fullness * fullness),
+                jnp.float32(0.0),
+            ),
+        )
     else:
         tactical_reload_start = (
             alive
@@ -283,6 +301,7 @@ def _empty_reload_and_dry_fire_shaping(
             & (prev_reload == jnp.int8(RELOAD_NONE))
             & (next_reload == jnp.int8(RELOAD_TACTICAL))
         )
+        loaded_reload_pen = jnp.where(tactical_reload_start, jnp.float32(_TACTICAL_RELOAD_START_COST), jnp.float32(0.0))
     not_switching = same_slot & (next_w.draw_timer[:, controlled_agent] <= jnp.float32(0.0))
     empty_gun_idle = (
         alive
@@ -328,7 +347,7 @@ def _empty_reload_and_dry_fire_shaping(
     return (
         jnp.where(dry_fire, jnp.float32(_DRY_FIRE_PENALTY), jnp.float32(0.0))
         + rounds_fired.astype(jnp.float32) * jnp.float32(_SHOT_FIRED_COST)
-        + jnp.where(tactical_reload_start, jnp.float32(_TACTICAL_RELOAD_START_COST), jnp.float32(0.0))
+        + loaded_reload_pen
         + jnp.where(empty_gun_idle, jnp.float32(_EMPTY_GUN_IDLE_COST), jnp.float32(0.0))
         + jnp.where(empty_grenade_order, jnp.float32(_EMPTY_GRENADE_ORDER_COST), jnp.float32(0.0))
         + no_vis_pitch_pen
@@ -877,6 +896,7 @@ def make_l0_combat_env_from_map_spec(
             controlled_agent=controlled_agent,
             ordered_utility_kind=ordered_utility_kind,
             penalize_all_loaded_reloads=penalize_all_loaded_reloads,
+            tables=tables,
         )
         shaped_reward = duel_out.shaped_reward + jnp.where(
             duel_out.duel_terminated | duel_out.duel_truncated,

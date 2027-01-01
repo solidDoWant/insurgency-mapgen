@@ -132,6 +132,7 @@ from mapgen.sim.core.step import (
     _build_obs,
     build_obs_single,
     l0_obs_dim,
+    obs_dim,
     sim_reset,
     sim_step,
 )
@@ -403,6 +404,46 @@ def _can_use_l0_only_obs(
         l0_dim + L1_DIRECTIVE_DIM,
         l0_dim + PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM,
     )
+
+
+def _policy_expects_l1_directive(
+    meta: _PolicyStaticMeta | None,
+    caps: BucketCaps,
+) -> bool:
+    """Return True when a standalone L0 policy includes the L1 directive observation suffix."""
+    if meta is None or meta.level != "level0":
+        return False
+    l0_dim = l0_obs_dim(caps)
+    full_dim = obs_dim(caps)
+    return meta.obs_dim in (
+        l0_dim + L1_DIRECTIVE_DIM,
+        l0_dim + PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM,
+        full_dim + L1_DIRECTIVE_DIM,
+        full_dim + PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM,
+    )
+
+
+def _resolve_exam_ordered_utility(
+    *,
+    has_dir: bool,
+    fixed_objective_directive: bool,
+    policy_meta: _PolicyStaticMeta | None,
+    act_ver: int,
+    next_dir: L1Directive,
+    cooking_kind: jax.Array,
+    caps: BucketCaps,
+) -> tuple[jax.Array | None, jax.Array | None]:
+    """Return ``(ordered_utility_kind, detonate_c4)`` for decoding L0 flat actions in exams."""
+    if act_ver < LEGACY_V3_ACTION_LAYOUT_VERSION:
+        return None, None
+    if has_dir:
+        return (
+            latch_ordered_utility_kind(next_dir.utility_kind, cooking_kind),
+            next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4),
+        )
+    if fixed_objective_directive or _policy_expects_l1_directive(policy_meta, caps):
+        return jnp.zeros_like(next_dir.utility_kind, dtype=jnp.int8), None
+    return None, None
 
 
 def _eval_policy_step(
@@ -1201,15 +1242,19 @@ def _select_exam_policy_action(
         has_dir = lower_params is not None
         leaf_meta = lower_meta if has_dir else policy_meta
         act_ver = _resolve_action_layout_version(leaf_meta, flat_dim=int(flat_ctrl_ba.shape[-1]))
-        use_l1_util = has_dir and act_ver >= LEGACY_V3_ACTION_LAYOUT_VERSION
+        ord_util_kind, det_c4 = _resolve_exam_ordered_utility(
+            has_dir=has_dir,
+            fixed_objective_directive=fixed_objective_directive,
+            policy_meta=policy_meta,
+            act_ver=act_ver,
+            next_dir=next_dir,
+            cooking_kind=carry.state.agents.cooking_kind,
+            caps=config.caps,
+        )
         ctrl_action = _decode_per_agent_flat_actions(
             flat_ctrl_ba,
-            ordered_utility_kind=(
-                latch_ordered_utility_kind(next_dir.utility_kind, carry.state.agents.cooking_kind)
-                if use_l1_util
-                else None
-            ),
-            detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if use_l1_util else None,
+            ordered_utility_kind=ord_util_kind,
+            detonate_c4=det_c4,
             action_layout_version=act_ver,
         )
         if carry.state.gear is None:
@@ -1239,16 +1284,22 @@ def _select_exam_policy_action(
     has_dir = lower_params is not None
     leaf_meta = lower_meta if has_dir else policy_meta
     act_ver = _resolve_action_layout_version(leaf_meta, flat_dim=int(flat_ctrl.shape[-1]))
-    use_l1_util = has_dir and act_ver >= LEGACY_V3_ACTION_LAYOUT_VERSION
+    ord_util_kind, det_c4 = _resolve_exam_ordered_utility(
+        has_dir=has_dir,
+        fixed_objective_directive=fixed_objective_directive,
+        policy_meta=policy_meta,
+        act_ver=act_ver,
+        next_dir=next_dir,
+        cooking_kind=carry.state.agents.cooking_kind,
+        caps=config.caps,
+    )
     ctrl_action = decode_flat_action(
         flat_ctrl,
         batch_size,
         num_agents,
         controlled_agent=controlled_agent,
-        ordered_utility_kind=(
-            latch_ordered_utility_kind(next_dir.utility_kind, carry.state.agents.cooking_kind) if use_l1_util else None
-        ),
-        detonate_c4=(next_dir.utility_kind == jnp.int8(ORD_DETONATE_C4)) if use_l1_util else None,
+        ordered_utility_kind=ord_util_kind,
+        detonate_c4=det_c4,
         action_layout_version=act_ver,
     )
     if carry.state.gear is None:

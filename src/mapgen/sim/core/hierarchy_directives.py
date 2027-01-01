@@ -17,7 +17,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import _select_lane_mask, decode_flat_ordnance_kind
-from mapgen.sim.core.adapters_actions import MAX_YAW_DELTA_DEG
+from mapgen.sim.core.adapters_actions import FLAT_DEPLOY_UTILITY_IDX, MAX_YAW_DELTA_DEG
 from mapgen.sim.core.explosives import (
     NUM_L1_UTILITY_CHOICES,
     NUM_ORD_KINDS,
@@ -86,6 +86,7 @@ _DIRECTIVE_LOOK_ALIGN_REWARD: Final[float] = 0.002
 _DIRECTIVE_UTILITY_THROW_REWARD: Final[float] = 0.25
 _DIRECTIVE_WRONG_UTILITY_PENALTY: Final[float] = -0.08
 _DIRECTIVE_UNCOMMANDED_THROW_PENALTY: Final[float] = -0.05
+_UNCOMMANDED_UTILITY_PRESS_PENALTY: Final[float] = 0.0
 _NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.008
 _NO_VIS_PITCH_LIMIT_DEG: Final[float] = 15.0
 _NO_VIS_SPIN_PENALTY: Final[float] = 0.002
@@ -739,6 +740,7 @@ def _directive_obedience_shaping(
     no_vis_crouch_penalty: float = _NO_VIS_CROUCH_PENALTY,
     directive_utility_throw_reward: float = _DIRECTIVE_UTILITY_THROW_REWARD,
     directive_look_align_reward: float = _DIRECTIVE_LOOK_ALIGN_REWARD,
+    uncommanded_utility_press_penalty: float = _UNCOMMANDED_UTILITY_PRESS_PENALTY,
 ) -> jax.Array:
     """Compute per-lane dense obedience shaping for standalone goal-conditioned L0 training.
 
@@ -879,8 +881,28 @@ def _directive_obedience_shaping(
         already_fulfilled=already_fulfilled,
         utility_throw_reward=directive_utility_throw_reward,
     )
+    if uncommanded_utility_press_penalty > 0.0 and int(act_f.shape[-1]) > FLAT_DEPLOY_UTILITY_IDX:
+        no_util_order = (~has_dir) | (eff_utility_kind == jnp.int8(ORD_NONE))
+        if already_fulfilled is not None:
+            no_util_order = no_util_order | already_fulfilled.astype(jnp.bool_)
+        uncommanded_util_press = no_util_order & (~was_cooking) & (act_f[:, FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(0.0))
+        util_press_pen = jnp.where(
+            uncommanded_util_press,
+            -jnp.float32(uncommanded_utility_press_penalty),
+            jnp.float32(0.0),
+        )
+    else:
+        util_press_pen = jnp.zeros_like(pitch_deg)
     total = (
-        move_rew + look_rew + pitch_pen + spin_pen + transit_crouch_pen + no_vis_crouch_pen + stuck_pen + util_rew
+        move_rew
+        + look_rew
+        + pitch_pen
+        + spin_pen
+        + transit_crouch_pen
+        + no_vis_crouch_pen
+        + stuck_pen
+        + util_rew
+        + util_press_pen
     ) * jnp.float32(scale)
     return jnp.where(alive, total, jnp.float32(0.0)).astype(jnp.float32)
 
@@ -1032,6 +1054,7 @@ def wrap_level0_env_with_synthetic_directives(
     no_vis_crouch_penalty: float = _NO_VIS_CROUCH_PENALTY,
     directive_utility_throw_reward: float = _DIRECTIVE_UTILITY_THROW_REWARD,
     directive_look_align_reward: float = _DIRECTIVE_LOOK_ALIGN_REWARD,
+    uncommanded_utility_press_penalty: float = _UNCOMMANDED_UTILITY_PRESS_PENALTY,
     directive_utility_order_prob_scale: float = 1.0,
     directive_local_radius_u: float = 0.0,
 ) -> tuple[
@@ -1051,6 +1074,7 @@ def wrap_level0_env_with_synthetic_directives(
             ("no_vis_crouch_penalty", no_vis_crouch_penalty),
             ("directive_utility_throw_reward", directive_utility_throw_reward),
             ("directive_look_align_reward", directive_look_align_reward),
+            ("uncommanded_utility_press_penalty", uncommanded_utility_press_penalty),
             ("directive_utility_order_prob_scale", directive_utility_order_prob_scale),
             ("directive_local_radius_u", directive_local_radius_u),
         ),
@@ -1148,6 +1172,7 @@ def wrap_level0_env_with_synthetic_directives(
                     no_vis_crouch_penalty=no_vis_crouch_penalty,
                     directive_utility_throw_reward=directive_utility_throw_reward,
                     directive_look_align_reward=directive_look_align_reward,
+                    uncommanded_utility_press_penalty=uncommanded_utility_press_penalty,
                 ),
             )
             if directive_reward_scale > 0.0
