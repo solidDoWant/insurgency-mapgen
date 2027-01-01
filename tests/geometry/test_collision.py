@@ -662,3 +662,164 @@ def test_eval_cvx_pairs_5shifts_gpu_matches_cpu_exact_including_borderline(monke
         (gpu_op.clip, cpu_op.clip),
     ):
         np.testing.assert_array_equal(g_arr, c_arr)
+
+
+def test_eval_sloped_and_high_plane_count_gpu_matches_cpu_exact(monkeypatch: pytest.MonkeyPatch) -> None:
+    """3D sloped convex hulls (including near-vertical planes) and 30-sided prisms match CPU bit-for-bit on GPU."""
+    from scipy.spatial import ConvexHull  # noqa: PLC0415
+
+    from mapgen.geometry import _openings_fast as of  # noqa: PLC0415
+    from mapgen.geometry._openings_gpu import eval_cvx_pairs_5shifts_gpu  # noqa: PLC0415
+    from mapgen.geometry.collision import Solid, _merge_spans, openings_among  # noqa: PLC0415
+
+    rng = np.random.default_rng(777)
+    bx, by = -4096.0, 2048.0
+    solids: list[Solid] = []
+
+    # 30-sided vertical prism (pv = 30 -> exercises pv_cap = 48 GPU path).
+    angles = np.linspace(0.0, 2.0 * np.pi, 30, endpoint=False)
+    n_30 = np.vstack([np.column_stack([np.cos(angles), np.sin(angles), np.zeros(30)]), [[0, 0, 1], [0, 0, -1]]])
+    ring = np.column_stack([bx + 24.5 + 14.0 * np.cos(angles), by + 24.5 + 14.0 * np.sin(angles)])
+    pts_30 = np.vstack([np.column_stack([ring, np.full(30, 4.0)]), np.column_stack([ring, np.full(30, 52.0)])])
+    solids.append(Solid(n_30, (pts_30 @ n_30.T).max(axis=0), pts_30.min(axis=0), pts_30.max(axis=0)))
+
+    # General 3D convex hulls (all sloped planes, pv == 0, pu > 0, pd > 0).
+    for _ in range(8):
+        pts = rng.normal(size=(16, 3))
+        pts = pts / np.linalg.norm(pts, axis=1, keepdims=True) * float(rng.uniform(10.0, 18.0))
+        pts += np.array([bx + float(rng.uniform(12, 52)), by + float(rng.uniform(12, 52)), float(rng.uniform(20, 40))])
+        eq = np.unique(ConvexHull(pts).equations.round(9), axis=0)
+        solids.append(Solid(eq[:, :3], -eq[:, 3], pts.min(axis=0), pts.max(axis=0)))
+
+    # Steep near-vertical sloped plane (`nz = 1e-4`) to exercise sloped Z borderline scaling.
+    steep_n = np.array([1.0, 0.0, 1e-4], np.float64)
+    steep_n /= np.linalg.norm(steep_n)
+    steep_normals = np.array([[-1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], steep_n], np.float64)
+    steep_pts = np.array(
+        [
+            [bx + 8.0, by + 8.0, 0.0],
+            [bx + 24.0, by + 8.0, 0.0],
+            [bx + 24.0, by + 24.0, 0.0],
+            [bx + 8.0, by + 24.0, 0.0],
+            [bx + 8.0, by + 8.0, 32.0],
+            [bx + 23.9968, by + 8.0, 32.0],
+            [bx + 23.9968, by + 24.0, 32.0],
+            [bx + 8.0, by + 24.0, 32.0],
+        ],
+        np.float64,
+    )
+    solids.append(
+        Solid(steep_normals, (steep_pts @ steep_normals.T).max(axis=0), steep_pts.min(axis=0), steep_pts.max(axis=0))
+    )
+
+    idx = of.SolidIndex(solids)
+    gx, gy = np.meshgrid(np.arange(-512, -504), np.arange(256, 264), indexing="ij")
+    cells = np.column_stack([gx.ravel(), gy.ravel()]).astype(np.int64)
+
+    for bi, bucket in enumerate(idx.buckets):
+        if bucket is None:
+            continue
+        sub_sids = np.flatnonzero(idx.bucket_id == bi)
+        if not len(sub_sids):
+            continue
+        ps = np.repeat(sub_sids, len(cells))
+        pc = np.tile(np.arange(len(cells), dtype=np.int64), len(sub_sids))
+        mx = cells[pc, 0].astype(np.float64) * 8.0 + 4.0
+        my = cells[pc, 1].astype(np.float64) * 8.0 + 4.0
+        c_dot = (
+            (mx[:, None] * bucket.v_nx[idx.bucket_pos[ps]] + my[:, None] * bucket.v_ny[idx.bucket_pos[ps]])
+            if bucket.pv
+            else None
+        )
+
+        cpu_out: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in range(5)]
+        of._eval_cvx_chunk_5shifts(idx, bucket, ps, pc, cells=cells, out=cpu_out)
+        gpu_out: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in range(5)]
+        assert eval_cvx_pairs_5shifts_gpu(
+            idx, bucket, ps, pc, cells=cells, mx=mx, my=my, c_dot=c_dot, out=gpu_out, interpret=True
+        )
+        for s_i in range(5):
+            c_m = _merge_spans(of._concat_spans(cpu_out[s_i]))
+            g_m = _merge_spans(of._concat_spans(gpu_out[s_i]))
+            for k in range(3):
+                np.testing.assert_array_equal(g_m[k], c_m[k])
+
+    monkeypatch.setattr(of, "_gpu_openings_enabled", lambda: False)
+    cpu_op = openings_among(solids, [], cells, indexed=(idx, of.SolidIndex([])))
+    monkeypatch.setattr(of, "_gpu_openings_enabled", lambda: True)
+    gpu_op = openings_among(solids, [], cells, indexed=(idx, of.SolidIndex([])))
+    for g_arr, c_arr in (
+        (gpu_op.keys, cpu_op.keys),
+        (gpu_op.low, cpu_op.low),
+        (gpu_op.high, cpu_op.high),
+        (gpu_op.mask, cpu_op.mask),
+        (gpu_op.clip, cpu_op.clip),
+    ):
+        np.testing.assert_array_equal(g_arr, c_arr)
+
+
+def test_openings_among_nested_merge_axis_cracks_and_incremental_empty_rows_match_reference() -> None:
+    """Nested span merging, fast same-rank axis-crack pruning, dirty-clip cracks, and incremental empty rows match
+    the scalar reference bit-for-bit across no-clip, sparse-clip, and border-only-clip cases."""
+    from mapgen.geometry.collision import (  # noqa: PLC0415
+        OPENING_CELL,
+        Openings,
+        Solid,
+        _cell_keys,
+        _empty_rows,
+        both_spans,
+        crack_spans,
+        openings_among,
+        solid_spans,
+    )
+
+    def _box(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> Solid:
+        n = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], np.float64)
+        d = np.array([hi[0], -lo[0], hi[1], -lo[1], hi[2], -lo[2]], np.float64)
+        return Solid(n, d, np.array(lo, np.float64), np.array(hi, np.float64))
+
+    # Multi-story nested overlapping boxes + 0.5-unit axis cracks.
+    view = [
+        _box((0.0, 0.0, 0.0), (96.0, 96.0, 16.0)),
+        _box((0.0, 0.0, 0.0), (96.0, 96.0, 8.0)),
+        _box((0.0, 0.0, 4.0), (96.0, 96.0, 12.0)),
+        _box((0.0, 0.0, 48.0), (96.0, 96.0, 64.0)),
+        _box((0.0, 0.0, 96.0), (96.0, 96.0, 112.0)),
+        _box((16.0, 0.0, 16.0), (32.0, 96.0, 48.0)),
+        _box((32.5, 0.0, 16.0), (48.0, 96.0, 48.0)),
+    ]
+    gx, gy = np.meshgrid(np.arange(0, 12), np.arange(0, 12), indexing="ij")
+    cells = np.column_stack([gx.ravel(), gy.ravel()]).astype(np.int64)
+    # Remove one interior strip to force missing-neighbor borders.
+    cells = cells[(cells[:, 0] != 6) | (cells[:, 1] > 4)]
+
+    side = np.arange(OPENING_CELL)
+    offsets = np.stack(np.meshgrid(side, side, indexing="ij"), axis=-1).reshape(-1, 2).astype(np.float64) + 0.5
+    canon = cells[np.argsort(_cell_keys(cells))]
+
+    clip_cases: list[list[Solid]] = [
+        [],
+        [_box((8.0, 8.0, 16.0), (20.0, 20.0, 40.0))],
+        [_box((48.0, 0.0, 16.0), (55.5, 40.0, 44.0))],
+    ]
+    for clips in clip_cases:
+        got = openings_among(view, clips, cells)
+        seen = solid_spans(view, canon, offsets)
+        clipped = solid_spans(clips, canon, offsets)
+        cracks, all_cracks = crack_spans(view, clips, canon, offsets, _exclude_self=False)
+        ref_parts = []
+        for is_clip, spans in (
+            (False, both_spans(seen, cracks)),
+            (True, both_spans(both_spans(seen, clipped), all_cracks)),
+        ):
+            cell_i, low_i, high_i, mask_i = _empty_rows(spans, len(canon), merged=False)
+            ref_parts.append((_cell_keys(canon[cell_i]), low_i, high_i, mask_i, np.full(len(cell_i), is_clip)))
+        expected = Openings(*(np.concatenate(col) for col in zip(*ref_parts, strict=True)))
+        for g_arr, e_arr in (
+            (got.keys, expected.keys),
+            (got.low, expected.low),
+            (got.high, expected.high),
+            (got.mask, expected.mask),
+            (got.clip, expected.clip),
+        ):
+            np.testing.assert_array_equal(g_arr, e_arr)

@@ -1280,8 +1280,14 @@ def _cell_grid(cells: NDArray[np.int64]) -> tuple[NDArray[np.int64], NDArray[np.
 def _col_z_sort_key(col: NDArray[np.int64], z_val: NDArray[np.float64]) -> NDArray[np.uint64]:
     """Order-preserving 64-bit sort key packing 24-bit column index and top 40 IEEE-754 bits of `z_val`."""
     bits = np.ascontiguousarray(z_val, dtype=np.float64).view(np.uint64)
-    z_ord = np.where((bits >> np.uint64(63)).astype(np.bool_), ~bits, bits ^ np.uint64(1 << 63))
-    return (col.astype(np.uint64) << np.uint64(40)) | (z_ord >> np.uint64(24))
+    z_ord = (bits.view(np.int64) >> np.int64(63)).view(np.uint64)
+    z_ord |= np.uint64(1 << 63)
+    z_ord ^= bits
+    z_ord >>= np.uint64(24)
+    key = col.astype(np.uint64)
+    key <<= np.uint64(40)
+    key |= z_ord
+    return key
 
 
 def _merge_spans(spans: Spans) -> Spans:
@@ -1292,40 +1298,45 @@ def _merge_spans(spans: Spans) -> Spans:
         return spans
     if int(col.max()) < (1 << 24):
         key = _col_z_sort_key(col, lo)
-        order = np.argsort(key, kind="quicksort")
-        sk = key[order]
+        order = np.argsort(key, kind="stable")
+        col_s = col[order]
         lo_s = lo[order]
-        if np.any((sk[1:] == sk[:-1]) & (lo_s[1:] < lo_s[:-1])):
+        same = col_s[1:] == col_s[:-1]
+        if np.any(same & (lo_s[1:] < lo_s[:-1])):
             order = np.lexsort((lo, col))
-            lo_s = lo[order]
-        col, lo, hi = col[order], lo_s, hi[order]
+            col_s, lo_s, hi_s = col[order], lo[order], hi[order]
+            same = col_s[1:] == col_s[:-1]
+        else:
+            hi_s = hi[order]
+        col, lo, hi = col_s, lo_s, hi_s
     else:
         order = np.lexsort((lo, col))
         col, lo, hi = col[order], lo[order], hi[order]
-    same = col[1:] == col[:-1]
+        same = col[1:] == col[:-1]
     if not np.any(same & (lo[1:] <= hi[:-1])):
         return col, lo, hi
-    # Only columns with >=2 spans can overlap; compute segmented running max top via prefix doubling.
-    multi = np.zeros(n, np.bool_)
-    multi[:-1] |= same
-    multi[1:] |= same
-    m_idx = np.flatnonzero(multi)
-    m_col = col[m_idx]
-    m_top = hi[m_idx].copy()
-    step = 1
-    m = len(m_idx)
-    while step < m:
-        same_step = m_col[step:] == m_col[:-step]
-        if not np.any(same_step):
-            break
-        np.maximum(m_top[step:], np.where(same_step, m_top[:-step], -np.inf), out=m_top[step:])
-        step <<= 1
-    top = hi.copy()
-    top[m_idx] = m_top
+    # `hi` is freshly allocated by `hi[order]`, so compute segmented running max `top` in-place via prefix doubling.
+    top = hi
+    upd = same & (top[:-1] > top[1:])
+    if np.any(upd):
+        top[1:][upd] = top[:-1][upd]
+        step = 2
+        while step < n:
+            same_step = col[step:] == col[:-step]
+            if not np.any(same_step):
+                break
+            upd_s = same_step & (top[:-step] > top[step:])
+            if not np.any(upd_s):
+                break
+            top[step:][upd_s] = top[:-step][upd_s]
+            step <<= 1
     fresh = np.ones(n, np.bool_)
     fresh[1:] = (~same) | (lo[1:] > top[:-1])
     at = np.flatnonzero(fresh)
-    return col[at], lo[at], np.maximum.reduceat(hi, at)
+    end = np.empty_like(at)
+    end[:-1] = at[1:] - 1
+    end[-1] = n - 1
+    return col[at], lo[at], top[end]
 
 
 def _is_axis_box(
@@ -1462,7 +1473,10 @@ def solid_spans(
 def _f32_order_bits(values: NDArray[np.float32]) -> NDArray[np.uint32]:
     """Order-preserving unsigned 32-bit key for IEEE-754 float32 values."""
     bits = np.ascontiguousarray(values, dtype=np.float32).view(np.uint32)
-    return np.where((bits >> np.uint32(31)).astype(np.bool_), ~bits, bits ^ np.uint32(1 << 31))
+    out = (bits.view(np.int32) >> np.int32(31)).view(np.uint32)
+    out |= np.uint32(1 << 31)
+    out ^= bits
+    return out
 
 
 def _empty_rows(
@@ -1471,6 +1485,15 @@ def _empty_rows(
     """The empty intervals that `spans` leave in the 64 columns of each of `count` cells: rows of cell, low, high and
     mask."""
     column, low, high = spans if merged else _merge_spans(spans)
+    if not len(column):
+        if not count:
+            return np.zeros(0, np.int64), np.zeros(0, np.float32), np.zeros(0, np.float32), np.zeros(0, np.uint64)
+        return (
+            np.arange(count, dtype=np.int64),
+            np.full(count, -np.inf, dtype=np.float32),
+            np.full(count, np.inf, dtype=np.float32),
+            np.full(count, np.uint64(0xFFFFFFFFFFFFFFFF), dtype=np.uint64),
+        )
     start = np.ones(len(column), np.bool_)
     start[1:] = column[1:] != column[:-1]
     end = np.ones(len(column), np.bool_)
@@ -1479,18 +1502,19 @@ def _empty_rows(
     bare = np.ones(total, np.bool_)
     bare[column] = False
     between = np.flatnonzero(~start)
+    # Quantize `low` and `high` once before concatenating (avoiding redundant ceil/floor on -inf/+inf).
+    q_high = np.ceil(high * (1.0 / OPENING_STEP)) * OPENING_STEP
+    q_low = np.floor(low * (1.0 / OPENING_STEP)) * OPENING_STEP
+    n_start, n_bare = int(start.sum()), int(bare.sum())
     gap_column = np.concatenate([column[start], column[between], column[end], np.flatnonzero(bare)])
-    gap_low = np.concatenate(
-        [np.full(start.sum(), -np.inf), high[between - 1], high[end], np.full(bare.sum(), -np.inf)]
-    )
-    gap_high = np.concatenate([low[start], low[between], np.full(end.sum() + bare.sum(), np.inf)])
-    gap_low = np.ceil(gap_low / OPENING_STEP) * OPENING_STEP
-    gap_high = np.floor(gap_high / OPENING_STEP) * OPENING_STEP
+    gap_low = np.concatenate([np.full(n_start, -np.inf), q_high[between - 1], q_high[end], np.full(n_bare, -np.inf)])
+    gap_high = np.concatenate([q_low[start], q_low[between], np.full(n_start + n_bare, np.inf)])
     keep = gap_high - gap_low >= _OPENING_GAP
     cell, inner = np.divmod(gap_column[keep], OPENING_CELL**2)
     gap_low, gap_high = gap_low[keep].astype(np.float32), gap_high[keep].astype(np.float32)
     if not len(cell):
         return cell, gap_low, gap_high, np.zeros(0, np.uint64)
+    same_cell: NDArray[np.bool_] | None = None
     if count < (1 << 16):
         lo_ord = _f32_order_bits(gap_low).astype(np.uint64)
         hi_ord = _f32_order_bits(gap_high).astype(np.uint64)
@@ -1499,7 +1523,7 @@ def _empty_rows(
             | ((lo_ord >> np.uint64(8)) << np.uint64(24))
             | (hi_ord >> np.uint64(8))
         )
-        order = np.argsort(key, kind="quicksort")
+        order = np.argsort(key, kind="stable")
         cell_s = cell[order]
         gl = gap_low[order]
         gh = gap_high[order]
@@ -1507,12 +1531,14 @@ def _empty_rows(
         if np.any(same_cell & ((gl[1:] < gl[:-1]) | ((gl[1:] == gl[:-1]) & (gh[1:] < gh[:-1])))):
             order = np.lexsort((gap_high, gap_low, cell))
             cell_s, gl, gh = cell[order], gap_low[order], gap_high[order]
+            same_cell = None
         cell, inner, gap_low, gap_high = cell_s, inner[order], gl, gh
     else:
         order = np.lexsort((gap_high, gap_low, cell))
         cell, inner, gap_low, gap_high = cell[order], inner[order], gap_low[order], gap_high[order]
     new = np.ones(len(cell), np.bool_)
-    new[1:] = (cell[1:] != cell[:-1]) | (gap_low[1:] != gap_low[:-1]) | (gap_high[1:] != gap_high[:-1])
+    diff_cell = ~same_cell if same_cell is not None else (cell[1:] != cell[:-1])
+    new[1:] = diff_cell | (gap_low[1:] != gap_low[:-1]) | (gap_high[1:] != gap_high[:-1])
     first = np.flatnonzero(new)
     mask = np.bitwise_or.reduceat(np.left_shift(np.uint64(1), inner.astype(np.uint64)), first)
     return cell[first], gap_low[first], gap_high[first], mask
@@ -1607,7 +1633,7 @@ def _shared_spans(one: Spans, other: Spans, *, other_sorted: bool = False) -> Sp
     if other_sorted:
         column, low, high = other
     else:
-        order = np.argsort(other[0], kind="quicksort")
+        order = np.argsort(other[0], kind="stable")
         column, low, high = other[0][order], other[1][order], other[2][order]
     one_f, first, count = _shared_spans_lookup(one, column)
     max_cnt = int(count.max()) if len(count) else 0
