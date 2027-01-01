@@ -1812,8 +1812,8 @@ def with_openings(
     if token is not None:
         cache_key = (
             token,
-            tuple(box.tolist()),
-            windows,
+            tuple(round(float(v), FLOAT_PLACES) for v in box),
+            tuple((round(float(lo), FLOAT_PLACES), round(float(hi), FLOAT_PLACES)) for lo, hi in windows),
             len(mesh.faces),
             len(mesh.vertices),
             int(mesh.prop_faces.sum()),
