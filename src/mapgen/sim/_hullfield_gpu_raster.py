@@ -45,6 +45,7 @@ from mapgen.sim._hullfield_build import (
     _non_wall_index,
     _open_undersides_from_depths,
     _upright_sheet_index,
+    sheet_columns,
 )
 from mapgen.sim._hullfield_gpu import (
     _INT32_LIMIT,
@@ -467,17 +468,18 @@ def get_gpu_upright_faces(triangles: MeshTriangles, *, interpret: bool = False) 
     return res
 
 
-def get_gpu_upright_sheets(triangles: MeshTriangles, cell: float, *, interpret: bool = False) -> _GpuUprightSheets:
-    """Get or upload the static once-per-(MeshTriangles, cell) upright displacement sheets in GPU VRAM."""
-    cell_f = float(cell)
-    key = ("upright_sheets", cell_f, interpret)
-    with JAX_DEVICE_LOCK:
-        cached: _GpuUprightSheets | None = triangles._gpu_cache.get(key)
-        if cached is not None:
-            return cached
-
-    u_ids, u_lo, u_hi = _upright_sheet_index(triangles, cell_f)
-    count = len(u_ids)
+def _upload_gpu_sheets(
+    triangles: MeshTriangles,
+    ids: npt.NDArray[np.int64],
+    lo_xy: npt.NDArray[np.float64],
+    hi_xy: npt.NDArray[np.float64],
+    *,
+    cell_f: float,
+    key: tuple[Any, ...],
+    interpret: bool,
+) -> _GpuUprightSheets:
+    """Upload a static displacement-sheet table `(ids, lo_xy, hi_xy)` into `triangles._gpu_cache[key]`."""
+    count = len(ids)
     s_pad = _select_1d_cap(max(count, 1), _MESH_PAD_LADDER, small=256 if interpret else None)
     if count == 0:
         z_f = np.zeros(s_pad, np.float32)
@@ -485,7 +487,7 @@ def get_gpu_upright_sheets(triangles: MeshTriangles, cell: float, *, interpret: 
         z_u = np.zeros(s_pad, np.uint8)
         z_v = np.zeros((s_pad, 3), np.float32)
         with JAX_DEVICE_LOCK:
-            cached = triangles._gpu_cache.get(key)
+            cached: _GpuUprightSheets | None = triangles._gpu_cache.get(key)
             if cached is not None:
                 return cached
             zf_d, zi_d, zu_d, zv_d = jax.device_put((z_f, z_i, z_u, z_v))
@@ -493,7 +495,7 @@ def get_gpu_upright_sheets(triangles: MeshTriangles, cell: float, *, interpret: 
             triangles._gpu_cache[key] = res
             return res
 
-    tri = triangles.tri[u_ids]
+    tri = triangles.tri[ids]
     vx_hi, vx_lo = _split_f64_to_f32_pair(tri[:, :, 0])
     vy_hi, vy_lo = _split_f64_to_f32_pair(tri[:, :, 1])
     vz = tri[:, :, 2].astype(np.float32)
@@ -504,11 +506,11 @@ def get_gpu_upright_sheets(triangles: MeshTriangles, cell: float, *, interpret: 
 
     host_arrays = (
         _pad_1d(np.ones(count, np.uint8), s_pad, 0),
-        _pad_1d(u_lo[:, 0].astype(np.float32), s_pad, 0.0),
-        _pad_1d(u_lo[:, 1].astype(np.float32), s_pad, 0.0),
-        _pad_1d(u_hi[:, 0].astype(np.float32), s_pad, 0.0),
-        _pad_1d(u_hi[:, 1].astype(np.float32), s_pad, 0.0),
-        _pad_1d(u_ids.astype(np.int32), s_pad, 0),
+        _pad_1d(lo_xy[:, 0].astype(np.float32), s_pad, 0.0),
+        _pad_1d(lo_xy[:, 1].astype(np.float32), s_pad, 0.0),
+        _pad_1d(hi_xy[:, 0].astype(np.float32), s_pad, 0.0),
+        _pad_1d(hi_xy[:, 1].astype(np.float32), s_pad, 0.0),
+        _pad_1d(ids.astype(np.int32), s_pad, 0),
         _pad_v3(vx_hi),
         _pad_v3(vx_lo),
         _pad_v3(vy_hi),
@@ -523,6 +525,31 @@ def get_gpu_upright_sheets(triangles: MeshTriangles, cell: float, *, interpret: 
         res = _GpuUprightSheets(count, s_pad, cell_f, *dev)
         triangles._gpu_cache[key] = res
     return res
+
+
+def get_gpu_upright_sheets(triangles: MeshTriangles, cell: float, *, interpret: bool = False) -> _GpuUprightSheets:
+    """Get or upload the static once-per-(MeshTriangles, cell) upright displacement sheets in GPU VRAM."""
+    cell_f = float(cell)
+    key = ("upright_sheets", cell_f, interpret)
+    with JAX_DEVICE_LOCK:
+        cached: _GpuUprightSheets | None = triangles._gpu_cache.get(key)
+        if cached is not None:
+            return cached
+    u_ids, u_lo, u_hi = _upright_sheet_index(triangles, cell_f)
+    return _upload_gpu_sheets(triangles, u_ids, u_lo, u_hi, cell_f=cell_f, key=key, interpret=interpret)
+
+
+def get_gpu_all_sheets(triangles: MeshTriangles, *, interpret: bool = False) -> _GpuUprightSheets:
+    """Get or upload all displacement sheets of `triangles` in GPU VRAM for batched `sheet_columns`."""
+    key = ("all_sheets", interpret)
+    with JAX_DEVICE_LOCK:
+        cached: _GpuUprightSheets | None = triangles._gpu_cache.get(key)
+        if cached is not None:
+            return cached
+    s_ids = triangles.sheet_ids if triangles.sheet_ids is not None else np.flatnonzero(triangles.sheet)
+    s_lo = triangles.lo[s_ids, :2] if len(s_ids) else np.zeros((0, 2), np.float64)
+    s_hi = triangles.hi[s_ids, :2] if len(s_ids) else np.zeros((0, 2), np.float64)
+    return _upload_gpu_sheets(triangles, s_ids, s_lo, s_hi, cell_f=0.0, key=key, interpret=interpret)
 
 
 # ---------------------------------------------------------------------------
@@ -2119,6 +2146,179 @@ def upright_walls_batch_gpu(
     return out
 
 
+@functools.partial(jax.jit, static_argnames=("bs_cap", "p_cap", "s_pad"))
+def _clip_sheets_raw_gpu(  # noqa: PLR0917
+    flat_cnt: jax.Array,
+    lo_x: jax.Array,
+    lo_y: jax.Array,
+    hi_y: jax.Array,
+    tri_id: jax.Array,
+    vx_hi: jax.Array,
+    vx_lo: jax.Array,
+    vy_hi: jax.Array,
+    vy_lo: jax.Array,
+    vz: jax.Array,
+    corner_x: jax.Array,
+    corner_y: jax.Array,
+    ny_arr: jax.Array,
+    ray_off: jax.Array,
+    cell_f32: jax.Array,
+    half_f32: jax.Array,
+    inv_cell: jax.Array,
+    tot_pairs: jax.Array,
+    box_offset: jax.Array,
+    *,
+    bs_cap: int,
+    p_cap: int,
+    s_pad: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Clip displacement triangles to cell columns and compact hits without joining (matching `sheet_columns`)."""
+    active_bs = flat_cnt > jnp.int32(0)
+    bs_idx = jnp.nonzero(active_bs, size=bs_cap, fill_value=0)[0].astype(jnp.int32)
+    bs_real = jnp.arange(bs_cap, dtype=jnp.int32) < jnp.sum(active_bs.astype(jnp.int32), dtype=jnp.int32)
+    bs_b = jnp.where(bs_real, bs_idx // jnp.int32(s_pad), jnp.int32(0))
+    bs_s = jnp.where(bs_real, bs_idx % jnp.int32(s_pad), jnp.int32(0))
+    bs_cnt = jnp.where(bs_real, flat_cnt[bs_idx], jnp.int32(0))
+
+    cx, cy = corner_x[bs_b], corner_y[bs_b]
+    fx = jnp.maximum(jnp.ceil((lo_x[bs_s] - half_f32 - cx) * inv_cell).astype(jnp.int32), jnp.int32(0))
+    fy = jnp.maximum(jnp.ceil((lo_y[bs_s] - half_f32 - cy) * inv_cell).astype(jnp.int32), jnp.int32(0))
+    ly = jnp.minimum(jnp.floor((hi_y[bs_s] + half_f32 - cy) * inv_cell).astype(jnp.int32), ny_arr[bs_b] - jnp.int32(1))
+    sy = jnp.maximum(ly - fy + jnp.int32(1), jnp.int32(1))
+
+    bs_ends = jnp.cumsum(bs_cnt, dtype=jnp.int32)
+    p_idx = jnp.arange(p_cap, dtype=jnp.int32)
+    own = jnp.minimum(jnp.searchsorted(bs_ends, p_idx, side="right").astype(jnp.int32), jnp.int32(bs_cap - 1))
+    b, s = bs_b[own], bs_s[own]
+    off = p_idx - (bs_ends - bs_cnt)[own]
+    i, j = fx[own] + off // sy[own], fy[own] + off % sy[own]
+
+    mid_x = corner_x[b] + i.astype(jnp.float32) * cell_f32
+    mid_y = corner_y[b] + j.astype(jnp.float32) * cell_f32
+    rx = (vx_hi[s] - mid_x[:, None]) + vx_lo[s]
+    ry = (vy_hi[s] - mid_y[:, None]) + vy_lo[s]
+    low, high = _heights_in_cells_gpu(rx, ry, vz[s], half_f32, p_cap)
+    cut = (p_idx < tot_pairs) & (high >= low)
+    c_i32 = cut.astype(jnp.int32)
+    n_out = jnp.sum(c_i32, dtype=jnp.int32)
+    dst = jnp.where(cut, jnp.cumsum(c_i32) - jnp.int32(1), jnp.int32(p_cap))
+    g_ray = ray_off[b] + i * ny_arr[b] + j
+    return (
+        n_out,
+        jnp.zeros((p_cap,), dtype=jnp.int32).at[dst].set(g_ray, mode="drop"),
+        jnp.zeros((p_cap,), dtype=jnp.float32).at[dst].set(low, mode="drop"),
+        jnp.zeros((p_cap,), dtype=jnp.float32).at[dst].set(high, mode="drop"),
+        jnp.zeros((p_cap,), dtype=jnp.int32).at[dst].set(tri_id[s], mode="drop"),
+        jnp.zeros((p_cap,), dtype=jnp.int32).at[dst].set(b + box_offset, mode="drop"),
+    )
+
+
+def sheet_columns_batch_gpu(
+    triangles: MeshTriangles,
+    boxes: Sequence[npt.NDArray[np.float64]],
+    cell: float,
+    *,
+    interpret: bool = False,
+) -> list[SheetWalls]:
+    """Batched GPU `sheet_columns(..., upright=False)` across many `boxes` of the same `cell`."""
+    if not boxes:
+        return []
+    empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
+    gpu_s = get_gpu_all_sheets(triangles, interpret=interpret)
+    if gpu_s.count == 0:
+        return [SheetWalls(empty_i, empty_f, empty_f, empty_i) for _ in boxes]
+
+    box_specs = []
+    offsets: list[int] = []
+    total_cells = 0
+    for box in boxes:
+        corner, nx, ny = _grid(box, cell)
+        box_specs.append((box, (0.0, 0.0), corner, nx, ny, total_cells))
+        offsets.append(total_cells)
+        total_cells += nx * ny
+
+    b_step = 1 if len(box_specs) == 1 else _GPU_BOX_CHUNK
+    out: list[SheetWalls] = [SheetWalls(empty_i, empty_f, empty_f, empty_i) for _ in boxes]
+    with JAX_DEVICE_LOCK:
+        cell_d, half_d, inv_cell_d = jax.device_put(
+            (np.float32(cell), np.float32(float(cell) / 2.0), np.float32(1.0 / float(cell)))
+        )
+        for start in range(0, len(box_specs), b_step):
+            chunk_specs = box_specs[start : start + b_step]
+            b_pad = 1 if len(chunk_specs) == 1 else _GPU_BOX_CHUNK
+            b_act, b_lo_x, b_lo_y, b_hi_x, b_hi_y, _, _, cx, cy, nx_a, ny_a, r_off = jax.device_put(
+                _pack_box_chunk(chunk_specs, b_pad)
+            )
+            n_act_d, tot_p_d, flat_cnt = _count_sheet_pairs_gpu(
+                gpu_s.valid,
+                gpu_s.lo_x,
+                gpu_s.lo_y,
+                gpu_s.hi_x,
+                gpu_s.hi_y,
+                b_act,
+                b_lo_x,
+                b_lo_y,
+                b_hi_x,
+                b_hi_y,
+                cx,
+                cy,
+                nx_a,
+                ny_a,
+                half_d,
+                inv_cell_d,
+            )
+            n_act_v, tot_p_v = jax.device_get((n_act_d, tot_p_d))
+            n_act, tot_p = int(n_act_v), int(tot_p_v)
+            if tot_p == 0:
+                continue
+            if tot_p > _MAX_GPU_SHEET_PAIRS:
+                for local_b, (box, *_) in enumerate(chunk_specs):
+                    out[start + local_b] = sheet_columns(triangles, box, cell, upright=False)
+                continue
+            bs_cap, p_cap = _select_coupled_caps(
+                max(n_act, 1), max(tot_p, 1), _SHEET_PAIR_LADDER, small=(256, 4096) if interpret else None
+            )
+            nw_d, o_ray, o_low, o_high, o_tri, o_b = _clip_sheets_raw_gpu(
+                flat_cnt,
+                gpu_s.lo_x,
+                gpu_s.lo_y,
+                gpu_s.hi_y,
+                gpu_s.tri_id,
+                gpu_s.vx_hi,
+                gpu_s.vx_lo,
+                gpu_s.vy_hi,
+                gpu_s.vy_lo,
+                gpu_s.vz,
+                cx,
+                cy,
+                ny_a,
+                r_off,
+                cell_d,
+                half_d,
+                inv_cell_d,
+                np.int32(tot_p),
+                np.int32(start),
+                bs_cap=bs_cap,
+                p_cap=p_cap,
+                s_pad=gpu_s.s_pad,
+            )
+            nw = int(nw_d)
+            if nw == 0:
+                continue
+            r_raw, l_raw, h_raw, t_raw, b_raw = jax.device_get((o_ray, o_low, o_high, o_tri, o_b))
+            r_np = np.asarray(r_raw[:nw], dtype=np.int64)
+            l_np = np.asarray(l_raw[:nw], dtype=np.float64)
+            h_np = np.asarray(h_raw[:nw], dtype=np.float64)
+            t_np = np.asarray(t_raw[:nw], dtype=np.int64)
+            b_np = np.asarray(b_raw[:nw], dtype=np.int64)
+            for local_b in range(len(chunk_specs)):
+                k = start + local_b
+                sel = np.flatnonzero(b_np == k)
+                if len(sel):
+                    out[k] = SheetWalls(r_np[sel] - offsets[k], l_np[sel], h_np[sel], t_np[sel])
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 4. End-to-End Full-VRAM Batch Builder (`build_gpu_field_batch`)
 # ---------------------------------------------------------------------------
@@ -3145,10 +3345,12 @@ def tile_hits_many_gpu(
 __all__ = [
     "GpuFieldBatch",
     "build_gpu_field_batch",
+    "get_gpu_all_sheets",
     "get_gpu_non_wall_mesh",
     "get_gpu_upright_faces",
     "get_gpu_upright_sheets",
     "materialize_gpu_field_batch",
+    "sheet_columns_batch_gpu",
     "shell_field_hits_from_gpu_batch",
     "thin_walls_batch_gpu",
     "thin_walls_batch_gpu_vram",

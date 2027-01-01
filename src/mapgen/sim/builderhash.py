@@ -22,6 +22,7 @@ BUILDER_MODULES: Final = (
     "mapgen.analyze.climbs",
     "mapgen.analyze.doors",
     "mapgen.geometry._openings_fast",
+    "mapgen.geometry._openings_gpu",
     "mapgen.geometry.collision",
     "mapgen.geometry.displacement",
     "mapgen.geometry.materials",
