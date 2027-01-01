@@ -24,6 +24,7 @@ from mapgen.sim.core.explosives import (
     ORD_NONE,
     ORD_SMOKE,
 )
+from mapgen.sim.core.objectives import ObjectiveRules, active_num_stages
 from mapgen.sim.core.state import (
     NO_INDEX,
     PICKUP_FIREARM,
@@ -298,7 +299,10 @@ def _commander_global_summary(
             num_stages = int(zones.shape[0])
             safe_stage = jnp.clip(obj.stage.astype(jnp.int32), 0, num_stages - 1)
             row = zones[safe_stage, :]
-        stage_denom = jnp.float32(max(num_stages, 1))
+        stage_denom = jnp.maximum(
+            jnp.asarray(active_num_stages(tables, ObjectiveRules()), dtype=jnp.float32),
+            jnp.float32(1.0),
+        )
         obj_rel_x = (row[:, 0].astype(jnp.float32) - team_centroid[:, 0]) / pos_scale
         obj_rel_y = (row[:, 1].astype(jnp.float32) - team_centroid[:, 1]) / pos_scale
         if int(row.shape[-1]) >= 5:

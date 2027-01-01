@@ -34,6 +34,7 @@ from mapgen.sim.core.objectives import (
     _cache_flags_array,
     _extract_active_zone,
     _extract_spawn_centers,
+    active_num_stages,
 )
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
@@ -754,13 +755,16 @@ def randomize_episode_stage(
 
     b = int(state.agents.alive.shape[0])
     k_stage, k_ctr = jax.random.split(key, 2)
-    stage = jax.random.randint(k_stage, (b,), 0, num_stages, dtype=jnp.int32)
+    valid_stages = active_num_stages(tables, rules)
+    stage = jax.random.randint(k_stage, (b,), 0, valid_stages, dtype=jnp.int32)
     if cache_stage_prob > 0.0:
         if zones is not None and int(zones.shape[-1]) >= 5:
+            valid_zone = zones[..., 3] > jnp.float32(0.0)
+            has_valid = jnp.any(valid_zone, axis=-1, keepdims=True)
+            stage_valid = jnp.where(has_valid, valid_zone, jnp.ones_like(valid_zone))
+            is_cache_zone = (zones[..., 4] > jnp.float32(0.5)) & stage_valid
             stage_is_cache = (
-                zones[:, :, 4] > jnp.float32(0.5)
-                if zones.ndim == 3
-                else jnp.broadcast_to((zones[:, 4] > jnp.float32(0.5))[None, :], (b, num_stages))
+                is_cache_zone if zones.ndim == 3 else jnp.broadcast_to(is_cache_zone[None, :], (b, num_stages))
             )
         else:
             stage_is_cache = jnp.broadcast_to(_cache_flags_array(num_stages, rules)[None, :], (b, num_stages))

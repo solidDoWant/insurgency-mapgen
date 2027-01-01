@@ -132,6 +132,8 @@ class _S3RemoteCache:
             self._consecutive_failures = 0
 
     def _record_failure(self, op: str, key: str, exc: Exception) -> None:
+        # Format eagerly so LogRecord.args does not retain exc.__traceback__ and pin caller frames.
+        err_text = str(exc)
         with self._lock:
             self._consecutive_failures += 1
             if self._consecutive_failures >= S3_CIRCUIT_BREAKER_LIMIT and not self._disabled:
@@ -141,10 +143,10 @@ class _S3RemoteCache:
                     self._consecutive_failures,
                     op,
                     key,
-                    exc,
+                    err_text,
                 )
             elif not self._disabled:
-                logger.warning("JAX S3 compilation cache %s failed for %s: %s", op, key, exc)
+                logger.warning("JAX S3 compilation cache %s failed for %s: %s", op, key, err_text)
 
     def _object_key(self, key: str) -> str:
         return f"{self._prefix}{key}{PROGRAM_SUFFIX}"

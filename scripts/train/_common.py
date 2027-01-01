@@ -737,6 +737,7 @@ class ExamBaselineCache:
         """Return cached scripted/random/idle team exam baselines, computing them on cache miss."""
         from mapgen.sim.core.exams_eval import evaluate_policy_on_map
         from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+        from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 
         key = self.make_key(
             {
@@ -757,6 +758,7 @@ class ExamBaselineCache:
         if cached is not None:
             return cached
 
+        pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
         scripted_list = []
         random_list = []
         idle_list = []
@@ -778,6 +780,7 @@ class ExamBaselineCache:
                     mode="scripted",
                     controlled_agent=controlled_agent,
                     control_full_team=control_full_team,
+                    pad_target=pad_target,
                 )
             )
             random_list.append(
@@ -788,6 +791,7 @@ class ExamBaselineCache:
                     mode="random",
                     controlled_agent=controlled_agent,
                     control_full_team=control_full_team,
+                    pad_target=pad_target,
                 )
             )
             idle_list.append(
@@ -798,6 +802,7 @@ class ExamBaselineCache:
                     mode="idle",
                     controlled_agent=controlled_agent,
                     control_full_team=control_full_team,
+                    pad_target=pad_target,
                 )
             )
 
@@ -820,6 +825,7 @@ class ExamBaselineCache:
         """Return cached scripted/random/idle L0 1v1 combat duel baselines."""
         from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
         from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+        from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 
         key = self.make_key(
             {
@@ -835,6 +841,7 @@ class ExamBaselineCache:
         if cached is not None:
             return cached
 
+        pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
         scripted_list = []
         random_list = []
         idle_list = []
@@ -850,17 +857,35 @@ class ExamBaselineCache:
             )
             scripted_list.append(
                 evaluate_l0_combat_on_map(
-                    map_spec, None, cfg=map_cfg, mode="scripted", controlled_agent=controlled_agent, max_ticks=max_ticks
+                    map_spec,
+                    None,
+                    cfg=map_cfg,
+                    mode="scripted",
+                    controlled_agent=controlled_agent,
+                    max_ticks=max_ticks,
+                    pad_target=pad_target,
                 )
             )
             random_list.append(
                 evaluate_l0_combat_on_map(
-                    map_spec, None, cfg=map_cfg, mode="random", controlled_agent=controlled_agent, max_ticks=max_ticks
+                    map_spec,
+                    None,
+                    cfg=map_cfg,
+                    mode="random",
+                    controlled_agent=controlled_agent,
+                    max_ticks=max_ticks,
+                    pad_target=pad_target,
                 )
             )
             idle_list.append(
                 evaluate_l0_combat_on_map(
-                    map_spec, None, cfg=map_cfg, mode="idle", controlled_agent=controlled_agent, max_ticks=max_ticks
+                    map_spec,
+                    None,
+                    cfg=map_cfg,
+                    mode="idle",
+                    controlled_agent=controlled_agent,
+                    max_ticks=max_ticks,
+                    pad_target=pad_target,
                 )
             )
 
@@ -957,6 +982,7 @@ def evaluate_cached_team_exam(
     from mapgen.sim.core.checkpoint import load_core_policy
     from mapgen.sim.core.exams_eval import evaluate_policy_on_map
     from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+    from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 
     policy = load_core_policy(checkpoint_dir)
     lower_policy = load_core_policy(lower_checkpoint) if lower_checkpoint is not None else None
@@ -967,6 +993,7 @@ def evaluate_cached_team_exam(
         control_full_team=control_full_team,
     )
 
+    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
     policy_results = []
     for idx, map_spec in enumerate(map_specs):
         map_cfg = CoreExamConfig(
@@ -988,6 +1015,7 @@ def evaluate_cached_team_exam(
                 controlled_agent=controlled_agent,
                 control_full_team=control_full_team,
                 fixed_objective_directive=fixed_objective_directive,
+                pad_target=pad_target,
             )
         )
 
@@ -1017,6 +1045,7 @@ def evaluate_cached_l0_combat_exam(
     from mapgen.sim.core.checkpoint import load_core_policy
     from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
     from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+    from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 
     policy = load_core_policy(checkpoint_dir)
     baselines = baseline_cache.get_or_compute_l0_combat_baselines(
@@ -1026,6 +1055,7 @@ def evaluate_cached_l0_combat_exam(
         max_ticks=max_ticks,
     )
 
+    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
     policy_results = []
     for idx, map_spec in enumerate(map_specs):
         map_cfg = CoreExamConfig(
@@ -1045,6 +1075,7 @@ def evaluate_cached_l0_combat_exam(
                 mode="policy",
                 controlled_agent=controlled_agent,
                 max_ticks=max_ticks,
+                pad_target=pad_target,
             )
         )
 
@@ -1299,7 +1330,7 @@ def spawn_pass_replay_export(
     l0_checkpoint: Path | None = None,
     l1_checkpoint: Path | None = None,
     held_out: Sequence[str] = EXAM_MAP_NAMES,
-    episodes: int = 16,
+    episodes: int | None = None,
     keep: int = 2,
     max_ticks: int = 1800,
     seed: int = 42,
@@ -1344,6 +1375,7 @@ def spawn_pass_replay_export(
         if async_write:
             extra_kwargs["async_write"] = True
 
+        resolved_episodes = int(keep) if episodes is None else int(episodes)
         output_path = export_level(
             run_dir,
             maps_dir,
@@ -1351,7 +1383,7 @@ def spawn_pass_replay_export(
             l0=l0_checkpoint,
             l1=l1_checkpoint,
             held_out=held_out,
-            episodes=episodes,
+            episodes=resolved_episodes,
             keep=keep,
             max_ticks=max_ticks,
             seed=seed,
@@ -1582,7 +1614,12 @@ def add_common_cli_args(
         default=True,
         help="Export dashboard replays in-process on the active JAX device after each pass (default: True).",
     )
-    parser.add_argument("--replay-episodes", type=int, default=16, help="Episodes per map for replay export.")
+    parser.add_argument(
+        "--replay-episodes",
+        type=int,
+        default=None,
+        help="Episodes per map for replay export (default: matches --replay-keep to avoid simulating discarded lanes).",
+    )
     parser.add_argument("--replay-keep", type=int, default=2, help="Episodes kept per map for replay export.")
     parser.add_argument(
         "--dry-run",

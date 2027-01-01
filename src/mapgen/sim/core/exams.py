@@ -160,7 +160,7 @@ from mapgen.sim.core.hierarchy import (
     empty_bot_order,  # noqa: F401
     empty_l1_directive,  # noqa: F401
 )
-from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.map_bridge import MapSpec, compute_common_map_pad_target
 from mapgen.sim.core.scripted_policy import scripted_sim_action  # noqa: F401
 
 
@@ -183,6 +183,8 @@ def run_core_exam(
     policy = load_core_policy(ckpt_path)
     lower_policy = load_core_policy(Path(lower_checkpoint)) if lower_checkpoint is not None else None
 
+    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
+    pad_kw: dict[str, Any] = {"pad_target": pad_target} if pad_target is not None else {}
     policy_results: list[CoreExamMetrics] = []
     scripted_results: list[CoreExamMetrics] = []
     random_results: list[CoreExamMetrics] = []
@@ -207,6 +209,7 @@ def run_core_exam(
                 mode="policy",
                 controlled_agent=controlled_agent,
                 control_full_team=control_full_team,
+                **pad_kw,
             )
         )
         scripted_results.append(
@@ -218,6 +221,7 @@ def run_core_exam(
                 mode="scripted",
                 controlled_agent=controlled_agent,
                 control_full_team=control_full_team,
+                **pad_kw,
             )
         )
         random_results.append(
@@ -229,6 +233,7 @@ def run_core_exam(
                 mode="random",
                 controlled_agent=controlled_agent,
                 control_full_team=control_full_team,
+                **pad_kw,
             )
         )
         idle_results.append(
@@ -240,6 +245,7 @@ def run_core_exam(
                 mode="idle",
                 controlled_agent=controlled_agent,
                 control_full_team=control_full_team,
+                **pad_kw,
             )
         )
 

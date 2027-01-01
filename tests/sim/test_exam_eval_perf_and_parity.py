@@ -34,11 +34,20 @@ from mapgen.sim.core.exams_eval import (
 from mapgen.sim.core.exams_l0 import (
     _eval_l0_combat_rollout_jit,
     _eval_l0_obedience_rollout_jit,
+    evaluate_l0_obedience_exam,
     evaluate_l0_obedience_on_map,
 )
 from mapgen.sim.core.exams_metrics import _ExamBatchOut, _metrics_from_batch_out
 from mapgen.sim.core.hierarchy import _align_lower_obs, empty_l1_directive
+from mapgen.sim.core.map_bridge import (
+    compute_common_map_pad_target,
+    map_spec_from_simmap,
+    pad_single_map_spec,
+)
+from mapgen.sim.core.objectives import step_objectives
+from mapgen.sim.core.state import OUTCOME_ATTACK_WIN
 from mapgen.sim.core.step import build_obs, build_obs_single, sim_reset, sim_step, slice_l0_obs
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, visibility_matrix
 from mapgen.sim.rl_dist import hybrid_bernoulli_mode
 from mapgen.sim.rl_rnn import GRUCellBlock
 from mapgen.sim.rl_trainer_core import encode_actor_critic_obs, mup_readout_scale, normalize_actor_critic_obs
@@ -463,3 +472,167 @@ def test_exam_early_exit_while_loop_bit_exact_with_full_horizon(
         seed=43,
     )
     assert o_long == o_exact
+
+
+def _make_shaped_map_spec(
+    name: str,
+    *,
+    num_areas: int,
+    stage_kinds: tuple[str, ...],
+    num_agents: int = 4,
+    num_rays: int = 8,
+) -> MapSpec:
+    """Build a synthetic ``MapSpec`` with distinct nav area count, grid bounds, and stage rules."""
+    areas = tuple(
+        SimArea(
+            i + 1,
+            (i * 120.0, 0.0, 0.0),
+            0,
+            (
+                (i * 120.0 - 50.0, -50.0, 0.0),
+                (i * 120.0 + 50.0, -50.0, 0.0),
+                (i * 120.0 + 50.0, 50.0, 0.0),
+                (i * 120.0 - 50.0, 50.0, 0.0),
+            ),
+            None,
+        )
+        for i in range(num_areas)
+    )
+    edges = tuple(
+        SimEdge(areas[i].id, areas[j].id, 120.0, 1.0, "walk") for i in range(num_areas - 1) for j in (i + 1,)
+    ) + tuple(SimEdge(areas[i + 1].id, areas[i].id, 120.0, 1.0, "walk") for i in range(num_areas - 1))
+    sees = {a.id: [b.id for b in areas] for a in areas}
+    vis = visibility_matrix([a.id for a in areas], sees)
+    stages = tuple(
+        SimStage(
+            index=s_idx,
+            objective=SimObjective(
+                kind=kind,
+                position=areas[min(num_areas - 1, s_idx + 1)].center,
+                nav_areas=(areas[min(num_areas - 1, s_idx + 1)].id,),
+            ),
+            attacker_spawn=None,
+            defender_spawn=None,
+        )
+        for s_idx, kind in enumerate(stage_kinds)
+    )
+    sim_map = replace(SimMap(name, None, areas, edges, vis, stages), ray_visibility=vis)
+    return map_spec_from_simmap(sim_map, num_agents=num_agents, num_rays=num_rays)
+
+
+def test_lazy_exam_padding_compiles_once_and_matches_unpadded_bit_exact(
+    tiny_l0_checkpoint: Path,
+) -> None:
+    """Lazy common-shape exam padding compiles once across differently-shaped maps with 0.0 metric diff."""
+    policy = load_core_policy(tiny_l0_checkpoint)
+    spec_small = _make_shaped_map_spec("small_exam", num_areas=4, stage_kinds=("capture_zone",))
+    spec_large = _make_shaped_map_spec("large_exam", num_areas=65, stage_kinds=("capture_zone", "cache"))
+    assert spec_small.config.caps.areas != spec_large.config.caps.areas
+    assert spec_small.tables.hull_grid is not None
+    assert spec_large.tables.hull_grid is not None
+    assert spec_small.tables.hull_grid.shape != spec_large.tables.hull_grid.shape
+    assert spec_small.rules.num_stages != spec_large.rules.num_stages
+    assert spec_small.rules.stage_is_cache != spec_large.rules.stage_is_cache
+
+    pad_target = compute_common_map_pad_target([spec_small, spec_large], unify_rules=True)
+    cfg_small = CoreExamConfig(episodes_per_map=2, max_ticks=12, seed=51)
+    cfg_large = CoreExamConfig(episodes_per_map=2, max_ticks=12, seed=52)
+
+    # Unpadded ground truth on each map.
+    ref_team_small = evaluate_policy_on_map(
+        spec_small, policy, cfg=cfg_small, control_full_team=True, fixed_objective_directive=True
+    )
+    ref_team_large = evaluate_policy_on_map(
+        spec_large, policy, cfg=cfg_large, control_full_team=True, fixed_objective_directive=True
+    )
+    ref_combat_small = evaluate_l0_combat_on_map(spec_small, policy, cfg=cfg_small, max_ticks=12)
+    ref_combat_large = evaluate_l0_combat_on_map(spec_large, policy, cfg=cfg_large, max_ticks=12)
+    ref_ob_small = evaluate_l0_obedience_on_map(
+        spec_small, policy, episodes_per_map=2, max_ticks=12, directive_renew_ticks=4, seed=51
+    )
+    ref_ob_large = evaluate_l0_obedience_on_map(
+        spec_large, policy, episodes_per_map=2, max_ticks=12, directive_renew_ticks=4, seed=52
+    )
+
+    # Padded evaluation: clear caches and verify exactly 1 compilation per exam type across both maps.
+    cast(Any, _eval_exam_rollout_jit).clear_cache()
+    pad_team_small = evaluate_policy_on_map(
+        spec_small,
+        policy,
+        cfg=cfg_small,
+        control_full_team=True,
+        fixed_objective_directive=True,
+        pad_target=pad_target,
+    )
+    pad_team_large = evaluate_policy_on_map(
+        spec_large,
+        policy,
+        cfg=cfg_large,
+        control_full_team=True,
+        fixed_objective_directive=True,
+        pad_target=pad_target,
+    )
+    assert _jit_cache_size(_eval_exam_rollout_jit) == 1
+    assert pad_team_small == ref_team_small
+    assert pad_team_large == ref_team_large
+
+    cast(Any, _eval_l0_combat_rollout_jit).clear_cache()
+    pad_combat_small = evaluate_l0_combat_on_map(spec_small, policy, cfg=cfg_small, max_ticks=12, pad_target=pad_target)
+    pad_combat_large = evaluate_l0_combat_on_map(spec_large, policy, cfg=cfg_large, max_ticks=12, pad_target=pad_target)
+    assert _jit_cache_size(_eval_l0_combat_rollout_jit) == 1
+    assert pad_combat_small == ref_combat_small
+    assert pad_combat_large == ref_combat_large
+
+    cast(Any, _eval_l0_obedience_rollout_jit).clear_cache()
+    pad_ob_agg = evaluate_l0_obedience_exam(
+        policy,
+        [spec_small, spec_large],
+        episodes_per_map=2,
+        max_ticks=12,
+        directive_renew_ticks=4,
+        seed=51,
+    )
+    assert _jit_cache_size(_eval_l0_obedience_rollout_jit) == 1
+    assert pad_ob_agg.episodes == ref_ob_small.episodes + ref_ob_large.episodes
+    assert pad_ob_agg.active_windows == ref_ob_small.active_windows + ref_ob_large.active_windows
+
+
+def test_padded_single_stage_map_wins_on_final_real_stage_not_padded_stage() -> None:
+    """Capturing the final real stage of a padded map must end in ``OUTCOME_ATTACK_WIN``."""
+    spec_one = _make_shaped_map_spec("one_stage", num_areas=4, stage_kinds=("capture_zone",))
+    spec_three = _make_shaped_map_spec(
+        "three_stage", num_areas=10, stage_kinds=("capture_zone", "capture_zone", "cache")
+    )
+    pad_target = compute_common_map_pad_target([spec_one, spec_three], unify_rules=True)
+    padded_one = pad_single_map_spec(spec_one, pad_target)
+    assert padded_one.rules.num_stages == 3
+
+    state, _ = sim_reset(
+        jax.random.PRNGKey(9),
+        padded_one.tables,
+        padded_one.config,
+        batch_size=1,
+        rules=padded_one.rules,
+        skip_obs=True,
+    )
+    # Place all attackers inside stage 0 zone/nav-area and push capture_progress to completion on this tick.
+    assert padded_one.tables.objective_zones is not None
+    zone_pos = padded_one.tables.objective_zones[0, :3]
+    is_att = state.agents.team == padded_one.rules.attacking_team
+    new_pos = jnp.where(is_att[..., None], zone_pos[None, None, :], state.agents.pos + jnp.float32(5000.0))
+    new_area = jnp.where(is_att, jnp.int32(1), state.agents.area_idx)
+    ready_state = state._replace(
+        agents=state.agents._replace(pos=new_pos, area_idx=new_area, alive=jnp.where(is_att, True, False)),
+        objectives=state.objectives._replace(capture_progress=jnp.asarray([0.9999], dtype=jnp.float32)),
+    )
+    obj_out = step_objectives(
+        ready_state.agents,
+        ready_state.objectives,
+        jnp.zeros((1,), dtype=jnp.float32),
+        padded_one.tables,
+        padded_one.config,
+        rules=padded_one.rules,
+    )
+    assert bool(obj_out.stage_captured[0])
+    assert int(obj_out.objectives.outcome[0]) == OUTCOME_ATTACK_WIN
+    assert int(obj_out.objectives.stage[0]) == 0
