@@ -458,8 +458,18 @@ def _make_pfsp_single_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, Si
         merged = _merge_controlled_action(
             ctrl_action, opp_action, ctx.num_agents, ctx.controlled_agent, controlled_mask=None
         )
+        pfsp_scripted_mask = (~state.use_learned_opp) & (
+            jnp.arange(ctx.num_agents, dtype=jnp.int32) != jnp.int32(ctx.controlled_agent)
+        )[None, :]
         post_state, out = sim_step(
-            k_sim, state.env_state, merged, params, ctx.config, rules=ctx.active_rules, max_ticks=ctx.resolved_max
+            k_sim,
+            state.env_state,
+            merged,
+            params,
+            ctx.config,
+            rules=ctx.active_rules,
+            max_ticks=ctx.resolved_max,
+            scripted_viewer_mask=pfsp_scripted_mask,
         )
         base_obs = slice_l0_obs(out.obs, ctx.config.caps) if ctx.drop_macro_obs else out.obs
         final_obs = _extract_commander_obs(
@@ -587,8 +597,18 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
             merged = _merge_controlled_action(
                 tick_ctrl_action, opp_action, ctx.num_agents, ctx.controlled_agent, controlled_mask=None
             )
+            pfsp_scripted_mask = (~state.use_learned_opp) & (
+                jnp.arange(ctx.num_agents, dtype=jnp.int32) != jnp.int32(ctx.controlled_agent)
+            )[None, :]
             stepped_state, out = sim_step(
-                k_sim, sc.state, merged, params, ctx.config, rules=ctx.active_rules, max_ticks=ctx.resolved_max
+                k_sim,
+                sc.state,
+                merged,
+                params,
+                ctx.config,
+                rules=ctx.active_rules,
+                max_ticks=ctx.resolved_max,
+                scripted_viewer_mask=pfsp_scripted_mask,
             )
             was_done = sc.done
             step_obs = _extract_commander_obs(

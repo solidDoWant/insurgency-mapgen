@@ -775,6 +775,10 @@ def _reset_commander_sim_state(
     run_stage_rand = randomize_stage and ctx.active_rules.num_stages > 1
     stage_refreshes_perc = run_stage_rand and (eff_stages > 1 or cache_near_spawn_prob > 0.0)
     obs_dirty = run_stage_rand or randomize_round_clock or var_defenders
+    l2_reset_scripted = jnp.broadcast_to(
+        (jnp.arange(ctx.num_agents, dtype=jnp.int32) >= jnp.int32(ctx.num_agents // 2))[None, :],
+        (ctx.resolved_batch, ctx.num_agents),
+    )
     sim_state, full_obs = sim_reset(
         k_reset,
         params,
@@ -783,6 +787,7 @@ def _reset_commander_sim_state(
         rules=ctx.active_rules,
         skip_perception=stage_refreshes_perc,
         skip_obs=obs_dirty,
+        scripted_viewer_mask=l2_reset_scripted,
     )
     if run_stage_rand:
         k_stage = jax.random.fold_in(key, 7)
@@ -794,6 +799,7 @@ def _reset_commander_sim_state(
             cache_stage_prob=cache_stage_prob,
             cache_near_spawn_prob=cache_near_spawn_prob,
             config=ctx.config,
+            scripted_viewer_mask=l2_reset_scripted,
         )
     if randomize_round_clock:
         k_clock = jax.random.fold_in(key, 8)
@@ -1024,6 +1030,7 @@ def make_level2_commander_env(
                     npc_policy=npc_policy,
                     throw_policy=throw_policy,
                 )
+            l2_scripted_viewers = None if npc_policy is None else (~active_mask)
             stepped_state, out = sim_step(
                 step_key,
                 carry.state,
@@ -1032,6 +1039,7 @@ def make_level2_commander_env(
                 config,
                 rules=active_rules,
                 max_ticks=resolved_max_ticks,
+                scripted_viewer_mask=l2_scripted_viewers,
             )
             step_obs = extract_commander_obs(
                 out.obs,

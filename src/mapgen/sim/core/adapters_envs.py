@@ -170,6 +170,23 @@ def _stage_rand_refreshes_perception(
     return eff_stages > 1 or cache_near_spawn_prob > 0.0
 
 
+def _flat_scripted_viewer_mask(
+    *,
+    resolved_batch: int,
+    num_agents: int,
+    controlled_agent: int,
+    active_mask: jax.Array | None,
+    has_npc_policy: bool,
+) -> jax.Array | None:
+    """Return explicit ``bool[B, A]`` scripted-viewer mask for flat adapters, or ``None`` when no NPC policy runs."""
+    if not has_npc_policy:
+        return None
+    if active_mask is not None:
+        return (~active_mask.astype(jnp.bool_)).astype(jnp.bool_)
+    row = jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent)
+    return jnp.broadcast_to(row[None, :], (resolved_batch, num_agents))
+
+
 def _make_reset_fn(
     config: SimConfig,
     *,
@@ -180,6 +197,7 @@ def _make_reset_fn(
     controlled_agent: int,
     static_mask: jax.Array | None,
     controlled_mask_fn: ControlledMaskFn | None,
+    has_npc_policy: bool = True,
     pickup_order_prob: float = 0.0,
     pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
@@ -205,6 +223,24 @@ def _make_reset_fn(
             run_stage_rand=run_stage_rand,
             cache_near_spawn_prob=cache_near_spawn_prob,
         )
+        reset_scripted_mask = (
+            None
+            if not has_npc_policy
+            else (
+                jnp.broadcast_to(
+                    (jnp.arange(num_agents, dtype=jnp.int32) >= jnp.int32(num_agents // 2))[None, :],
+                    (resolved_batch, num_agents),
+                )
+                if controlled_mask_fn is not None
+                else _flat_scripted_viewer_mask(
+                    resolved_batch=resolved_batch,
+                    num_agents=num_agents,
+                    controlled_agent=controlled_agent,
+                    active_mask=static_mask,
+                    has_npc_policy=has_npc_policy,
+                )
+            )
+        )
         state, _ = sim_reset(
             k_reset,
             params,
@@ -213,6 +249,7 @@ def _make_reset_fn(
             rules=active_rules,
             skip_perception=stage_refreshes_perc,
             skip_obs=True,
+            scripted_viewer_mask=reset_scripted_mask,
         )
         if run_stage_rand:
             k_stage = jax.random.fold_in(key, 7)
@@ -224,6 +261,7 @@ def _make_reset_fn(
                 cache_stage_prob=cache_stage_prob,
                 cache_near_spawn_prob=cache_near_spawn_prob,
                 config=config,
+                scripted_viewer_mask=reset_scripted_mask,
             )
         if randomize_round_clock:
             k_clock = jax.random.fold_in(key, 8)
@@ -397,6 +435,13 @@ def _make_single_step_fn(
             npc_policy=npc_policy,
             throw_policy=throw_policy,
         )
+        scripted_viewers = _flat_scripted_viewer_mask(
+            resolved_batch=resolved_batch,
+            num_agents=num_agents,
+            controlled_agent=controlled_agent,
+            active_mask=active_mask,
+            has_npc_policy=npc_policy is not None,
+        )
         next_state, out = sim_step(
             step_key,
             state,
@@ -405,6 +450,7 @@ def _make_single_step_fn(
             config,
             rules=active_rules,
             max_ticks=resolved_max_ticks,
+            scripted_viewer_mask=scripted_viewers,
             obs_agent_idx=controlled_agent,
             obs_l0_only=drop_macro_obs,
         )
@@ -544,6 +590,7 @@ def _make_flat_env(
         controlled_agent=controlled_agent,
         static_mask=static_mask,
         controlled_mask_fn=controlled_mask_fn,
+        has_npc_policy=npc_policy is not None,
         pickup_order_prob=pickup_order_prob,
         pickup_grenade_prob=pickup_grenade_prob,
         pickup_spawn_radius=pickup_spawn_radius,
@@ -630,6 +677,13 @@ def _make_flat_env(
                 npc_policy=npc_policy,
                 throw_policy=throw_policy,
             )
+            scripted_viewers = _flat_scripted_viewer_mask(
+                resolved_batch=resolved_batch,
+                num_agents=num_agents,
+                controlled_agent=controlled_agent,
+                active_mask=active_mask,
+                has_npc_policy=npc_policy is not None,
+            )
             stepped_state, out = sim_step(
                 step_key,
                 carry.state,
@@ -638,6 +692,7 @@ def _make_flat_env(
                 config,
                 rules=active_rules,
                 max_ticks=resolved_max_ticks,
+                scripted_viewer_mask=scripted_viewers,
                 obs_agent_idx=controlled_agent,
                 obs_l0_only=drop_macro_obs,
             )
@@ -963,6 +1018,14 @@ def _make_flat_team_env(
             cache_near_spawn_prob=cache_near_spawn_prob,
         )
         obs_dirty = run_stage_rand or randomize_round_clock
+        team_scripted_reset = (
+            None
+            if npc_policy is None
+            else jnp.broadcast_to(
+                (jnp.arange(num_agents, dtype=jnp.int32) >= jnp.int32(n_att))[None, :],
+                (resolved_batch, num_agents),
+            )
+        )
         state, full_obs = sim_reset(
             key,
             params,
@@ -971,6 +1034,7 @@ def _make_flat_team_env(
             rules=active_rules,
             skip_perception=stage_refreshes_perc,
             skip_obs=obs_dirty,
+            scripted_viewer_mask=team_scripted_reset,
         )
         if run_stage_rand:
             k_stage = jax.random.fold_in(key, 7)
@@ -982,6 +1046,7 @@ def _make_flat_team_env(
                 cache_stage_prob=cache_stage_prob,
                 cache_near_spawn_prob=cache_near_spawn_prob,
                 config=config,
+                scripted_viewer_mask=team_scripted_reset,
             )
         if randomize_round_clock:
             k_clock = jax.random.fold_in(key, 8)
@@ -1036,7 +1101,14 @@ def _make_flat_team_env(
                 throw_policy=throw_policy,
             )
             stepped_state, out = sim_step(
-                step_key, carry.state, tick_action, params, config, rules=active_rules, max_ticks=resolved_max_ticks
+                step_key,
+                carry.state,
+                tick_action,
+                params,
+                config,
+                rules=active_rules,
+                max_ticks=resolved_max_ticks,
+                scripted_viewer_mask=None if npc_policy is None else (~att_mask),
             )
             was_done = carry.done
             active = ~was_done

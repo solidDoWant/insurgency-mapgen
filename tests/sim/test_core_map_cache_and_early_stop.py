@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -941,28 +942,43 @@ def test_map_spec_cache_invalidates_when_builder_code_digest_changes(
     _assert_map_specs_bit_exact(first, rebuilt)
 
 
-def test_map_spec_foliage_sidecar_load_pad_and_cache_invalidation(tmp_path: Path) -> None:
-    """MapSpec loads .simfoliage.json shifted to map-local coords, invalidates cache, and pads across maps."""
+def test_map_spec_foliage_sidecar_load_pad_and_cache_invalidation(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """MapSpec loads .simfoliage.json shifted to map-local coords, warns if missing, and pads across maps."""
     sim_dir = tmp_path / "sim_maps"
     cache_dir = tmp_path / "mapspec_cache"
     map_a_path = write_sim_map(_make_synthetic_sim_map("foliage_arena"), sim_dir)
     map_b_path = write_sim_map(_make_synthetic_sim_map("bare_arena"), sim_dir)
+    map_c_path = write_sim_map(_make_synthetic_sim_map("empty_foliage_arena"), sim_dir)
 
     digest = "a" * 64
     (sim_dir / "foliage_arena.simmap.simsrc.json").write_text(json.dumps({"bsp_sha256": digest}), encoding="utf-8")
     foliage_path = sim_dir / f"foliage_arena{foliage.SUFFIX}"
-    plant_v1 = foliage.foliage_of([[120.0, 80.0, 54.0, 54.0, 1.0]])
+    plant_v1 = foliage.foliage_of([[120.0, 80.0, 42.62, 55.44, 1.0]])
     foliage.write_foliage(plant_v1, digest, foliage_path)
 
+    # Empty .simfoliage.json (plantless map) loads with no warning and foliage_spheres=None.
+    (sim_dir / "empty_foliage_arena.simmap.simsrc.json").write_text(
+        json.dumps({"bsp_sha256": digest}), encoding="utf-8"
+    )
+    foliage.write_foliage(foliage.foliage_of(), digest, sim_dir / f"empty_foliage_arena{foliage.SUFFIX}")
+
     key_v1 = map_spec_cache_key(map_a_path, num_agents=4, num_rays=8, enable_rays=True)
-    spec_a = load_or_build_map_spec(map_a_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
-    spec_b = load_or_build_map_spec(map_b_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    with caplog.at_level(logging.WARNING, logger="mapgen.sim.core.map_bridge"):
+        spec_a = load_or_build_map_spec(map_a_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+        spec_c = load_or_build_map_spec(map_c_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+        assert not caplog.records
+        spec_b = load_or_build_map_spec(map_b_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert any("bare_arena" in r.getMessage() for r in caplog.records)
     assert spec_a.tables.foliage_spheres is not None
     assert spec_b.tables.foliage_spheres is None
+    assert spec_c.tables.foliage_spheres is None
     origin = np.asarray(spec_a.origin_xy, dtype=np.float32)
     np.testing.assert_allclose(
         np.asarray(spec_a.tables.foliage_spheres),
-        [[120.0 - origin[0], 80.0 - origin[1], 54.0, 54.0]],
+        [[120.0 - origin[0], 80.0 - origin[1], 42.62, 55.44]],
         atol=1e-3,
     )
 
@@ -979,7 +995,7 @@ def test_map_spec_foliage_sidecar_load_pad_and_cache_invalidation(tmp_path: Path
     np.testing.assert_allclose(np.asarray(padded_b.tables.foliage_spheres), np.zeros((1, 4), dtype=np.float32))
 
     # Updating .simfoliage.json invalidates the cache key and reloads the new spheres.
-    plant_v2 = foliage.foliage_of([[120.0, 80.0, 54.0, 54.0, 1.0], [200.0, 90.0, 33.25, 33.25, 1.0]])
+    plant_v2 = foliage.foliage_of([[120.0, 80.0, 42.62, 55.44, 1.0], [200.0, 90.0, 28.05, 39.51, 1.0]])
     foliage.write_foliage(plant_v2, digest, foliage_path)
     key_v2 = map_spec_cache_key(map_a_path, num_agents=4, num_rays=8, enable_rays=True)
     assert key_v2 != key_v1
@@ -989,5 +1005,10 @@ def test_map_spec_foliage_sidecar_load_pad_and_cache_invalidation(tmp_path: Path
 
     # Mismatched bsp_sha256 raises FoliageError.
     foliage.write_foliage(plant_v2, "b" * 64, foliage_path)
+    with pytest.raises(foliage.FoliageError):
+        load_or_build_map_spec(map_a_path, cache_dir=None, num_agents=4, num_rays=8, enable_rays=True)
+
+    # Missing .simmap.simsrc.json (and no BSP) refuses unverified .simfoliage.json.
+    (sim_dir / "foliage_arena.simmap.simsrc.json").unlink()
     with pytest.raises(foliage.FoliageError):
         load_or_build_map_spec(map_a_path, cache_dir=None, num_agents=4, num_rays=8, enable_rays=True)

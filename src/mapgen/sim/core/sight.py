@@ -803,6 +803,27 @@ def _dynamic_solid_blocks_pairs(
     return blocked
 
 
+_FOLIAGE_CHUNK_SIZE: Final[int] = 8
+
+
+def _foliage_chunk_hit(
+    eyes: jax.Array,
+    line: jax.Array,
+    seg_len_sq: jax.Array,
+    *,
+    centers: jax.Array,
+    radii_sq: jax.Array,
+    active: jax.Array,
+) -> jax.Array:
+    """Test ``[B, A, A]`` eye segments against one ``[B_or_1, K, 3]`` chunk of foliage spheres."""
+    to_ball = centers[:, None, :, :] - eyes[:, :, None, :]
+    to_ball_sq = jnp.sum(to_ball * to_ball, axis=-1)
+    along = jnp.einsum("bijd,bifd->bijf", line, to_ball)
+    t = jnp.clip(along / seg_len_sq, jnp.float32(0.0), jnp.float32(1.0))
+    ball_dist_sq = to_ball_sq[:, :, None, :] - t * (jnp.float32(2.0) * along - t * seg_len_sq)
+    return jnp.any((ball_dist_sq <= radii_sq[:, None, None, :]) & active[:, None, None, :], axis=-1)
+
+
 def _foliage_blocks_pairs(
     eyes: jax.Array,
     feet: jax.Array,
@@ -815,9 +836,11 @@ def _foliage_blocks_pairs(
     """Vectorized ``(B, A, A)`` segment-sphere sight occlusion test against static map plants.
 
     Supports unbatched ``float32[F, 4]`` or batched ``float32[B, F, 4]`` spheres storing
-    ``(x, y, z, radius)``. Rows with ``radius <= 0`` are inert padding. Trained viewers are
-    blocked at every range; scripted viewers (``scripted_viewer_mask[b, i] == True``) see
-    through plants when ``||target_eye - viewer_feet|| < FOLIAGE_SCRIPTED_RANGE`` (250 units).
+    ``(x, y, z, radius)``. Rows with ``radius <= 0`` are inert padding. Processes spheres
+    in fixed-size chunks via ``jax.lax.fori_loop`` so peak temporary memory stays
+    ``O(B * A * A)`` regardless of sphere count ``F``. Trained viewers are blocked at every
+    range; scripted viewers (``scripted_viewer_mask[b, i] == True``) see through plants when
+    ``||target_eye - viewer_feet|| < FOLIAGE_SCRIPTED_RANGE`` (250 units).
     """
     batch, num_agents = eyes.shape[0], eyes.shape[1]
     spheres = foliage_spheres.astype(jnp.float32)
@@ -830,7 +853,8 @@ def _foliage_blocks_pairs(
     else:
         raise ValueError(f"foliage_spheres must have shape [F, 4] or [B, F, 4], got {spheres.shape}")
 
-    if int(centers.shape[1]) == 0:
+    num_spheres = int(centers.shape[1])
+    if num_spheres == 0:
         return jnp.zeros((batch, num_agents, num_agents), dtype=jnp.bool_)
 
     line = (eyes[:, None, :, :] - eyes[:, :, None, :]) if diff is None else diff
@@ -838,14 +862,32 @@ def _foliage_blocks_pairs(
         jnp.sum(line * line, axis=-1) if dist_sq is None else dist_sq,
         jnp.float32(1e-6),
     )[..., None]
-    to_ball = centers[:, None, :, :] - eyes[:, :, None, :]
-    to_ball_sq = jnp.sum(to_ball * to_ball, axis=-1)
-    along = jnp.einsum("bijd,bifd->bijf", line, to_ball)
-    t = jnp.clip(along / seg_len_sq, jnp.float32(0.0), jnp.float32(1.0))
-    ball_dist_sq = to_ball_sq[:, :, None, :] - t * (jnp.float32(2.0) * along - t * seg_len_sq)
-
+    radii_sq = radii * radii
     active = radii > jnp.float32(0.0)
-    hit = jnp.any((ball_dist_sq <= (radii * radii)[:, None, None, :]) & active[:, None, None, :], axis=-1)
+
+    if num_spheres <= _FOLIAGE_CHUNK_SIZE:
+        hit = _foliage_chunk_hit(eyes, line, seg_len_sq, centers=centers, radii_sq=radii_sq, active=active)
+    else:
+        chunk = _FOLIAGE_CHUNK_SIZE
+        num_chunks = (num_spheres + chunk - 1) // chunk
+        pad_n = num_chunks * chunk - num_spheres
+        if pad_n > 0:
+            centers = jnp.pad(centers, ((0, 0), (0, pad_n), (0, 0)), mode="constant", constant_values=jnp.float32(0.0))
+            radii_sq = jnp.pad(radii_sq, ((0, 0), (0, pad_n)), mode="constant", constant_values=jnp.float32(0.0))
+            active = jnp.pad(active, ((0, 0), (0, pad_n)), mode="constant", constant_values=False)
+
+        def _chunk_body(chunk_idx: jax.Array, acc_hit: jax.Array) -> jax.Array:
+            start = chunk_idx * jnp.int32(chunk)
+            c_slice = jax.lax.dynamic_slice_in_dim(centers, start, chunk, axis=1)
+            r2_slice = jax.lax.dynamic_slice_in_dim(radii_sq, start, chunk, axis=1)
+            act_slice = jax.lax.dynamic_slice_in_dim(active, start, chunk, axis=1)
+            return acc_hit | _foliage_chunk_hit(
+                eyes, line, seg_len_sq, centers=c_slice, radii_sq=r2_slice, active=act_slice
+            )
+
+        init_hit = jnp.zeros((batch, num_agents, num_agents), dtype=jnp.bool_)
+        hit = jax.lax.fori_loop(0, num_chunks, _chunk_body, init_hit)
+
     if scripted_viewer_mask is None:
         return hit
     feet_to_eye = eyes[:, None, :, :] - feet[:, :, None, :].astype(jnp.float32)

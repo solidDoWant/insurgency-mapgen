@@ -18,6 +18,7 @@ from __future__ import annotations
 import functools
 import gc
 import json
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -401,6 +402,18 @@ def _resolve_sight_bvh(
     return None
 
 
+logger = logging.getLogger(__name__)
+
+
+@functools.cache
+def _warn_missing_foliage(foliage_path: Path) -> None:
+    """Warn once per missing ``.simfoliage.json`` sidecar path."""
+    logger.warning(
+        "%s: missing, so no plant hides anybody on this map; scripts/sim/export-foliage.py writes it",
+        foliage_path,
+    )
+
+
 def _load_foliage_sidecar(
     sim_cache: Path,
     map_name: str,
@@ -412,6 +425,7 @@ def _load_foliage_sidecar(
         return None
     foliage_path = Path(sim_cache) / f"{map_name}{FOLIAGE_SUFFIX}"
     if not foliage_path.is_file():
+        _warn_missing_foliage(foliage_path)
         return None
     stamp_path = Path(sim_cache) / f"{map_name}.simmap.simsrc.json"
     digest: str | None = None
@@ -421,13 +435,9 @@ def _load_foliage_sidecar(
             digest = stamp_doc["bsp_sha256"]
     elif bsp_path is not None and bsp_path.is_file():
         digest = bsp_digest(bsp_path)
-    if digest is not None:
-        balls = load_foliage(foliage_path, digest).balls
-    else:
-        doc = json.loads(foliage_path.read_text(encoding="utf-8"))
-        if not isinstance(doc, dict) or doc.get("version") != 1 or not isinstance(doc.get("balls"), list):
-            raise FoliageError(f"{foliage_path}: invalid foliage sidecar format")
-        balls = np.asarray(doc["balls"], dtype=np.float32).reshape(-1, 5)
+    if digest is None:
+        raise FoliageError(f"{foliage_path}: cannot verify map digest without {stamp_path.name} or BSP file")
+    balls = load_foliage(foliage_path, digest).balls
     if balls.shape[0] == 0:
         return None
     valid = (balls[:, 3] > np.float32(0.0)) & (balls[:, 4] > np.float32(0.0))

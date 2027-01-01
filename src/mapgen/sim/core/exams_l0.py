@@ -700,6 +700,10 @@ def make_l0_combat_env_from_map_spec(
             lane_delay_np=lane_delay_np,
             static_reposition_kwargs=static_reposition_kwargs,
         )
+        l0_scripted_mask = jnp.broadcast_to(
+            (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :],
+            (resolved_batch, num_agents),
+        )
         base_state, _ = sim_reset(
             k_base, tables, config, batch_size=resolved_batch, rules=rules, skip_perception=True, skip_obs=True
         )
@@ -712,6 +716,7 @@ def make_l0_combat_env_from_map_spec(
             enemy_spawn_jitter=enemy_spawn_jitter,
             force_occluded_mask=force_occ,
             compute_obs=False,
+            scripted_viewer_mask=l0_scripted_mask,
             **reposition_kwargs,
         )
         if enable_pickups:
@@ -798,6 +803,10 @@ def make_l0_combat_env_from_map_spec(
                 controlled_agent=controlled_agent,
                 lane_delay_ticks=dyn_lane_delay,
             )
+        l0_step_scripted = jnp.broadcast_to(
+            (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :],
+            (resolved_batch, num_agents),
+        )
         next_state, out = sim_step(
             step_key,
             state,
@@ -806,6 +815,7 @@ def make_l0_combat_env_from_map_spec(
             config,
             rules=rules,
             max_ticks=eff_max_ticks,
+            scripted_viewer_mask=l0_step_scripted,
             obs_agent_idx=controlled_agent,
             obs_l0_only=True,
         )
@@ -963,6 +973,14 @@ def _eval_l0_combat_rollout_jit(
 ) -> _ExamBatchOut:
     """Module-level compiled batched L0 1v1 combat duel rollout (zero nested ``jax.jit``)."""
     k_reset, k_combat, k_scan = jax.random.split(key, 3)
+    duel_scripted_mask = (
+        jnp.ones((episodes_per_map, config.caps.agents), dtype=jnp.bool_)
+        if mode == "baseline" and baseline_kind is None
+        else jnp.broadcast_to(
+            (jnp.arange(config.caps.agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :],
+            (episodes_per_map, config.caps.agents),
+        )
+    )
     base_state, _ = sim_reset(
         k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_perception=True, skip_obs=True
     )
@@ -985,12 +1003,12 @@ def _eval_l0_combat_rollout_jit(
         long_range_prob=long_range_prob,
         pitch_stop_prob=pitch_stop_prob,
         compute_obs=False,
+        scripted_viewer_mask=duel_scripted_mask,
     )
     pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
     min_visible_ticks = max(1, round(_AIM_VISIBLE_MIN_SECONDS / float(config.dt)))
 
-    pol_act_cap = _flat_act_cap(policy_meta)
     init_carry = _CombatExamCarry(
         state=init_state,
         policy_hidden=jnp.zeros((episodes_per_map, pol_h_dim), dtype=jnp.float32),
@@ -998,7 +1016,7 @@ def _eval_l0_combat_rollout_jit(
         last_policy_action=jnp.zeros(
             (
                 episodes_per_map,
-                FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, pol_act_cap),
+                FLAT_ACTION_DIM if policy_meta is None else min(policy_meta.action_dim, _flat_act_cap(policy_meta)),
             ),
             dtype=jnp.float32,
         ),
@@ -1091,6 +1109,7 @@ def _eval_l0_combat_rollout_jit(
             config,
             rules=rules,
             max_ticks=max_ticks,
+            scripted_viewer_mask=duel_scripted_mask,
             skip_obs=True,
         )
         duel_out = _compute_duel_step_outcome(
@@ -1595,7 +1614,19 @@ def _eval_l0_obedience_rollout_jit(
 ) -> _L0ObedienceBatchOut:
     """Module-level compiled batched L0 directive obedience rollout (zero nested ``jax.jit``)."""
     k_reset, k_pickup, k_loadout, k_dir0, k_scan = jax.random.split(key, 5)
-    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_obs=True)
+    obed_scripted_mask = jnp.broadcast_to(
+        (jnp.arange(config.caps.agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :],
+        (episodes_per_map, config.caps.agents),
+    )
+    init_state, _ = sim_reset(
+        k_reset,
+        tables,
+        config,
+        batch_size=episodes_per_map,
+        rules=rules,
+        skip_obs=True,
+        scripted_viewer_mask=obed_scripted_mask,
+    )
     if enable_pickups:
         pickups = _sample_l0_pickup_state(
             k_pickup,
@@ -1714,7 +1745,15 @@ def _eval_l0_obedience_rollout_jit(
         npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
         action = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)
         next_state, out = sim_step(
-            step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+            step_key,
+            carry.state,
+            action,
+            tables,
+            config,
+            rules=rules,
+            max_ticks=max_ticks,
+            scripted_viewer_mask=obed_scripted_mask,
+            skip_obs=True,
         )
 
         tick_move_prog, tick_move_angle_hist, tick_watch_yaw_hist, exact_hit, wrong_hit, uncomm_hit = (

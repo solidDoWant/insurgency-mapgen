@@ -1717,7 +1717,10 @@ def _rollout_map_metrics(
     tables_t = _apply_params_to_tables(tables, theta, param_names)
     policy_params = _apply_params_to_policy(default_scripted_params(tables_t, rules), theta, param_names)
     k_reset, k_scan = jax.random.split(key)
-    init_state, _ = sim_reset(k_reset, tables_t, config, batch_size=batch_size, rules=rules)
+    all_scripted = jnp.ones((batch_size, config.caps.agents), dtype=jnp.bool_)
+    init_state, _ = sim_reset(
+        k_reset, tables_t, config, batch_size=batch_size, rules=rules, scripted_viewer_mask=all_scripted
+    )
 
     early_window_ticks = max(1, round(_EARLY_WINDOW_S / float(config.dt)))
     spread_probe_tick = min(max(1, round(_DEFENDER_SPREAD_PROBE_S / float(config.dt))), horizon)
@@ -1779,6 +1782,7 @@ def _rollout_map_metrics(
             config,
             rules=rules,
             max_ticks=horizon,
+            scripted_viewer_mask=all_scripted,
         )
         kills_f = step_out.info["kills"].astype(jnp.float32)
         att_mask = next_state.agents.active_mask & (next_state.agents.team == rules.attacking_team)

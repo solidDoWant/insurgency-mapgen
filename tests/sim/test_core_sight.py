@@ -10,6 +10,8 @@ import pytest
 from mapgen.sim.core import RAY_KINDS as CORE_RAY_KINDS
 from mapgen.sim.core import RayKind as CoreRayKind
 from mapgen.sim.core import ray_open as core_ray_open
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, make_level0_env
+from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.sight import (
     DEFAULT_FLASH_FULL_TICKS,
     DEFAULT_SDF_STEPS,
@@ -555,13 +557,13 @@ def test_ray_open_dda_catches_diagonal_thin_glass_and_grate() -> None:
 
 @pytest.mark.parametrize("sep", [200.0, 240.0, 260.0, 400.0])
 def test_foliage_bush100small_visible_standing_and_hidden_crouching(sep: float) -> None:
-    """A standing player behind a low bush100small (top 66.5u < 69u eye) stays visible; crouching is hidden."""
+    """A standing player behind a low bush100small (center z=28.05, r=39.51, top 67.56u < 69u) stays visible."""
     caps = BucketCaps(agents=2, rays=16)
     config = SimConfig(caps=caps, enable_rays=False)
     state = init_empty_state(jax.random.PRNGKey(10), 1, caps)
     vis = jnp.ones((64, 64), dtype=jnp.bool_)
-    # bush100small ends 66.5u above level ground (center z=33.25, radius=33.25).
-    bush_small = jnp.asarray([[0.5 * sep, 0.0, 33.25, 33.25]], dtype=jnp.float32)
+    # Real upright bush100small ball parameters relative to its origin on level ground.
+    bush_small = jnp.asarray([[0.5 * sep, 0.0, 28.05, 39.51]], dtype=jnp.float32)
     tables = _make_tables(num_areas=2, sight_table=vis, foliage_spheres=bush_small)
 
     standing_agents = state.agents._replace(
@@ -618,14 +620,11 @@ def test_foliage_bush100medium_hides_trained_all_ranges_and_scripted_beyond_250u
     config = SimConfig(caps=caps, enable_rays=False)
     state = init_empty_state(jax.random.PRNGKey(20), 1, caps)
     vis = jnp.ones((64, 64), dtype=jnp.bool_)
-    # bush100medium reaches well above 69u standing eye height, plus an inert padded row (radius=0).
-    bush_medium = jnp.asarray(
-        [
-            [0.5 * sep, 0.0, 54.0, 54.0],
-            [0.5 * sep, 0.0, 69.0, 0.0],
-        ],
-        dtype=jnp.float32,
-    )
+    # Real upright bush100medium ball (center z=42.62, r=55.44, top 98.06u) plus 191 padded rows
+    # to exercise the chunked fori_loop path at realistic 192-sphere map scale.
+    spheres_np = np.zeros((192, 4), dtype=np.float32)
+    spheres_np[173] = [0.5 * sep, 0.0, 42.62, 55.44]
+    bush_medium = jnp.asarray(spheres_np, dtype=jnp.float32)
     tables = _make_tables(num_areas=2, sight_table=vis, foliage_spheres=bush_medium)
     agents = state.agents._replace(
         pos=jnp.asarray([[[0.0, 0.0, 0.0], [sep, 0.0, 0.0]]], dtype=jnp.float32),
@@ -663,17 +662,67 @@ def test_foliage_bush100medium_hides_trained_all_ranges_and_scripted_beyond_250u
     assert bool(perc_beside.sight_matrix[0, 1, 0])
 
 
-def test_foliage_bullets_pass_through_and_sim_step_respects_controlled_mask() -> None:
-    """Bullets (geometric_los_pairs) pass through plants, and sim_step routes controlled_mask to foliage sight."""
+def test_foliage_tilted_plant_geometry() -> None:
+    """Tilting a plant rotates its sphere center around its origin; standing eye clears tilted bush100small."""
+    caps = BucketCaps(agents=2, rays=16)
+    config = SimConfig(caps=caps, enable_rays=False)
+    state = init_empty_state(jax.random.PRNGKey(25), 1, caps)
+    vis = jnp.ones((64, 64), dtype=jnp.bool_)
+    # Tilt bush100small (center z=28.05, r=39.51) by 30 deg about X: center moves to (y=-28.05*sin30, z=28.05*cos30).
+    tilt_rad = np.deg2rad(30.0)
+    tilted_small = jnp.asarray(
+        [[200.0, -28.05 * np.sin(tilt_rad), 28.05 * np.cos(tilt_rad), 39.51]],
+        dtype=jnp.float32,
+    )
+    # Tilt bush100medium (center z=42.62, r=55.44) by 30 deg about X: top still reaches 42.62*cos30 + 55.44 = 92.35u.
+    tilted_med = jnp.asarray(
+        [[200.0, -42.62 * np.sin(tilt_rad), 42.62 * np.cos(tilt_rad), 55.44]],
+        dtype=jnp.float32,
+    )
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
+        stance=jnp.full((1, 2), STANCE_STAND, dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+    )
+
+    perc_small = step_perception(
+        jax.random.PRNGKey(26),
+        agents,
+        state.perception,
+        state.world,
+        _make_tables(num_areas=2, sight_table=vis, foliage_spheres=tilted_small),
+        config,
+        tick=jnp.asarray([1], dtype=jnp.int32),
+    )
+    assert bool(perc_small.sight_matrix[0, 0, 1])
+
+    perc_med = step_perception(
+        jax.random.PRNGKey(27),
+        agents,
+        state.perception,
+        state.world,
+        _make_tables(num_areas=2, sight_table=vis, foliage_spheres=tilted_med),
+        config,
+        tick=jnp.asarray([1], dtype=jnp.int32),
+    )
+    assert not bool(perc_med.sight_matrix[0, 0, 1])
+
+
+def test_foliage_bullets_pass_through_and_adapter_scripted_mask_with_none_controlled_mask() -> None:
+    """Bullets pass through plants, and make_level0_env gives scripted bots <250u sight with controlled_mask=None."""
     caps = BucketCaps(agents=2, rays=16)
     config = SimConfig(caps=caps, enable_rays=False, enable_objectives=False, enable_explosives=False)
     state = init_empty_state(jax.random.PRNGKey(30), 1, caps)
     vis = jnp.ones((64, 64), dtype=jnp.bool_)
 
-    # Place players 200u apart (feet-to-eye < FOLIAGE_SCRIPTED_RANGE = 250u) with a bush100medium between them.
+    # Place players 200u apart (feet-to-eye ~= 211.6u < FOLIAGE_SCRIPTED_RANGE = 250u) with bush100medium between them.
     assert FOLIAGE_SCRIPTED_RANGE == 250.0
-    bush = jnp.asarray([[100.0, 0.0, 54.0, 54.0]], dtype=jnp.float32)
-    tables = _make_tables(num_areas=2, sight_table=vis, foliage_spheres=bush)
+    bush = jnp.asarray([[100.0, 0.0, 42.62, 55.44]], dtype=jnp.float32)
+    spawn_zones = jnp.asarray([[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32)
+    tables = _make_tables(num_areas=2, sight_table=vis, foliage_spheres=bush)._replace(spawn_zones=spawn_zones)
     agents = state.agents._replace(
         pos=jnp.asarray([[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32),
         yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
@@ -688,12 +737,10 @@ def test_foliage_bullets_pass_through_and_sim_step_respects_controlled_mask() ->
     assert bool(geom_los[0, 0, 1])
     assert bool(geom_los[0, 1, 0])
 
-    # In sim_step: agent 0 controlled (trained -> blocked at 200u), agent 1 uncontrolled (scripted -> sees at 200u).
-    sim_state = state._replace(
-        agents=agents,
-        controlled_mask=jnp.asarray([[True, False]], dtype=jnp.bool_),
-    )
-    next_state, _ = sim_step(
+    # Direct sim_step without explicit scripted_viewer_mask blocks both viewers even if controlled_mask is set
+    # (so learned PFSP opponents are never mistakenly given scripted-bot sight).
+    sim_state = state._replace(agents=agents, controlled_mask=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    next_learned, _ = sim_step(
         jax.random.PRNGKey(31),
         sim_state,
         idle_sim_action(1, caps.agents),
@@ -701,5 +748,30 @@ def test_foliage_bullets_pass_through_and_sim_step_respects_controlled_mask() ->
         config,
         skip_obs=True,
     )
-    assert not bool(next_state.perception.sight_matrix[0, 0, 1])
-    assert bool(next_state.perception.sight_matrix[0, 1, 0])
+    assert not bool(next_learned.perception.sight_matrix[0, 0, 1])
+    assert not bool(next_learned.perception.sight_matrix[0, 1, 0])
+
+    # Standard make_level0_env with npc_policy=scripted_sim_action has controlled_mask=None,
+    # yet explicitly passes scripted_viewer_mask on both tick-0 reset and step.
+    l0_config = SimConfig(caps=caps, enable_rays=True, enable_objectives=False, enable_explosives=False)
+    _, reset_fn, step_fn = make_level0_env(
+        tables,
+        l0_config,
+        batch_size=1,
+        controlled_agent=0,
+        npc_policy=scripted_sim_action,
+        auto_reset=False,
+    )
+    env_state, _ = reset_fn(jax.random.PRNGKey(32), tables)
+    assert env_state.controlled_mask is None
+    assert not bool(env_state.perception.sight_matrix[0, 0, 1])
+    assert bool(env_state.perception.sight_matrix[0, 1, 0])
+
+    stepped_state, _ = step_fn(
+        jax.random.PRNGKey(33),
+        env_state,
+        jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32),
+        tables,
+    )
+    assert not bool(stepped_state.perception.sight_matrix[0, 0, 1])
+    assert bool(stepped_state.perception.sight_matrix[0, 1, 0])

@@ -299,6 +299,7 @@ def sim_reset(
     extensions: tuple[PluginExtensionSpec, ...] = (),
     skip_perception: bool = False,
     skip_obs: bool = False,
+    scripted_viewer_mask: jax.Array | None = None,
 ) -> tuple[SimState, jax.Array]:
     """Allocate and populate a fresh batched ``SimState`` and initial observation.
 
@@ -433,6 +434,7 @@ def sim_reset(
             tick=state.tick,
             ray_refresh_stride=1,
             gear=state.gear,
+            scripted_viewer_mask=scripted_viewer_mask,
         )
     )
     wp_out = advance_waypoint_state(
@@ -668,6 +670,7 @@ def _finalize_stage_state(
     *,
     objectives: ObjectiveState | None = None,
     config: SimConfig | None = None,
+    scripted_viewer_mask: jax.Array | None = None,
 ) -> SimState:
     """Refresh waypoints and optional perception after stage or near-cache repositioning."""
     wp_out = advance_waypoint_state(
@@ -688,9 +691,6 @@ def _finalize_stage_state(
     )
     if config is not None:
         k_perc = jax.random.fold_in(key, 1)
-        scripted_viewers = (
-            None if next_state.controlled_mask is None else (~next_state.controlled_mask.astype(jnp.bool_))
-        )
         perc_updated = step_perception(
             k_perc,
             next_state.agents,
@@ -701,7 +701,7 @@ def _finalize_stage_state(
             tick=next_state.tick,
             ray_refresh_stride=1,
             gear=next_state.gear,
-            scripted_viewer_mask=scripted_viewers,
+            scripted_viewer_mask=scripted_viewer_mask,
         )
         next_state = next_state._replace(perception=perc_updated)
     return next_state
@@ -717,6 +717,7 @@ def randomize_episode_stage(
     cache_stage_prob: float = 0.0,
     cache_near_spawn_prob: float = 0.0,
     config: SimConfig | None = None,
+    scripted_viewer_mask: jax.Array | None = None,
 ) -> SimState:
     """Sample an active objective stage and reposition teams to its spawns.
 
@@ -757,7 +758,9 @@ def randomize_episode_stage(
             cache_near_spawn_prob=cache_near_spawn_prob,
             stage=stage,
         )
-        return _finalize_stage_state(key, state, agents, tables, stage, config=config)
+        return _finalize_stage_state(
+            key, state, agents, tables, stage, config=config, scripted_viewer_mask=scripted_viewer_mask
+        )
 
     b = int(state.agents.alive.shape[0])
     k_stage, k_ctr = jax.random.split(key, 2)
@@ -831,7 +834,16 @@ def randomize_episode_stage(
         counterattack=counterattack,
         counter_ticks=counter_ticks,
     )
-    return _finalize_stage_state(key, state, agents, tables, stage, objectives=objectives, config=config)
+    return _finalize_stage_state(
+        key,
+        state,
+        agents,
+        tables,
+        stage,
+        objectives=objectives,
+        config=config,
+        scripted_viewer_mask=scripted_viewer_mask,
+    )
 
 
 def randomize_episode_round_clock(

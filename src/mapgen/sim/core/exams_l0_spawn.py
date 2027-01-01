@@ -762,6 +762,7 @@ def _refresh_combat_perception(
     is_ctrl: jax.Array,
     rand_supp: jax.Array | None,
     rand_supp_hold: jax.Array | None,
+    scripted_viewer_mask: jax.Array | None = None,
 ) -> Any:
     """Recompute tick-0 perception for repositioned duelists and apply optional suppression."""
     clean_perc = state.perception._replace(
@@ -780,6 +781,7 @@ def _refresh_combat_perception(
         tick=state.tick,
         ray_refresh_stride=1,
         gear=state.gear,
+        scripted_viewer_mask=scripted_viewer_mask,
     )
     if rand_supp is not None and rand_supp_hold is not None:
         perc = perc._replace(
@@ -1079,6 +1081,7 @@ def _reposition_for_combat(
     scatter_enemies: bool | jax.Array = False,
     force_occluded_mask: jax.Array | None = None,
     compute_obs: bool = True,
+    scripted_viewer_mask: jax.Array | None = None,
 ) -> tuple[SimState, jax.Array]:
     """Reposition active duelists to walkable engagement-range areas and refresh tick-0 perception."""
     batch_size, num_agents = state.agents.alive.shape
@@ -1260,6 +1263,7 @@ def _reposition_for_combat(
         is_ctrl=is_ctrl,
         rand_supp=rand_supp,
         rand_supp_hold=rand_supp_hold,
+        scripted_viewer_mask=scripted_viewer_mask,
     )
     new_state = state._replace(agents=agents, perception=perc)
     obs = (

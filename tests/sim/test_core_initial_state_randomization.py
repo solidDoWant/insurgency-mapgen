@@ -539,14 +539,24 @@ def test_randomize_episode_stage_respects_counterattack_disable() -> None:
         batch_size=batch_size,
         rules=spec_disabled.rules,
     )
-    for prob_kwargs in ({}, {"counterattack_prob": 1.0}):
-        out = randomize_episode_stage(
-            jax.random.PRNGKey(42),
-            base_disabled,
-            spec_disabled.tables,
-            spec_disabled.rules,
-            config=spec_disabled.config,
-            **prob_kwargs,
+    for prob in (None, 1.0):
+        out = (
+            randomize_episode_stage(
+                jax.random.PRNGKey(42),
+                base_disabled,
+                spec_disabled.tables,
+                spec_disabled.rules,
+                config=spec_disabled.config,
+            )
+            if prob is None
+            else randomize_episode_stage(
+                jax.random.PRNGKey(42),
+                base_disabled,
+                spec_disabled.tables,
+                spec_disabled.rules,
+                counterattack_prob=prob,
+                config=spec_disabled.config,
+            )
         )
         assert int(np.sum(np.asarray(out.objectives.counterattack, dtype=np.bool_))) == 0
         assert np.allclose(np.asarray(out.objectives.capture_progress, dtype=np.float32), 0.0, atol=1e-5)
