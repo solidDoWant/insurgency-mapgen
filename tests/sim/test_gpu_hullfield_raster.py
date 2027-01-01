@@ -2106,29 +2106,23 @@ def test_gpu_field_batch_batches_sparse_openings_and_left_inside_without_single_
     cpu_fields = [_field_from_hits_one(p) for p in cpu_hits]
     monkeypatch.delenv("MAPGEN_SIM_DEVICE", raising=False)
 
-    # Forbid any call to single-item `depths_gpu` and track batched `depths_batch_gpu` calls.
+    # Forbid any call to single-item `depths_gpu` or host-ping-pong `depths_batch_gpu`.
     monkeypatch.setattr(
         hfg,
         "depths_gpu",
         mock.Mock(side_effect=AssertionError("Single-item depths_gpu must not be called in build_gpu_field_batch")),
     )
-    batch_calls: list[tuple[int, bool]] = []
-    orig_depths_batch = hfgr.depths_batch_gpu
-
-    def _spy_depths_batch(items: object, *, need_extra: bool = True, interpret: bool = False) -> object:
-        assert isinstance(items, list)
-        batch_calls.append((len(items), need_extra))
-        return orig_depths_batch(items, need_extra=need_extra, interpret=interpret)
-
-    monkeypatch.setattr(hfgr, "depths_batch_gpu", _spy_depths_batch)
+    monkeypatch.setattr(
+        hfg,
+        "depths_batch_gpu",
+        mock.Mock(
+            side_effect=AssertionError("Host-ping-pong depths_batch_gpu must not be called in build_gpu_field_batch")
+        ),
+    )
 
     gpu_batch = hfgr.build_gpu_field_batch(tris, requests, hfb.CELL, interpret=True)
     assert gpu_batch is not None
     gpu_grids = hfg.fill_fields_from_gpu_batch_device(gpu_batch, interpret=True)
-
-    # Verify both `_open_undersides` (need_extra=False) and `_left_inside` (need_extra=True) were batched once each!
-    assert (2, False) in batch_calls
-    assert any(need_extra for _, need_extra in batch_calls)
 
     for cpu_f, (fl_d, fr_d, origin) in zip(cpu_fields, gpu_grids, strict=True):
         np.testing.assert_array_equal(origin, cpu_f.origin)
@@ -2761,6 +2755,200 @@ def test_thin_and_upright_walls_deduplicate_shared_xy_boxes_exact_parity(monkeyp
     gpu_grids = hfg.fill_fields_from_gpu_batch_device(gpu_batch, interpret=True)
     for cpu_f, (fl_d, fr_d, orig) in zip(cpu_fields, gpu_grids, strict=True):
         np.testing.assert_array_equal(orig, cpu_f.origin)
+        np.testing.assert_array_equal(np.isfinite(np.asarray(fl_d)), np.isfinite(cpu_f.floors))
+        np.testing.assert_array_equal(np.isposinf(np.asarray(fl_d)), np.isposinf(cpu_f.floors))
+        np.testing.assert_allclose(np.asarray(fl_d), cpu_f.floors, rtol=0.0, atol=1e-4)
+        np.testing.assert_allclose(np.asarray(fr_d), cpu_f.free, rtol=0.0, atol=1e-4)
+
+
+def test_inside_solid_faces_grids_device_borderline_recheck_and_zero_host_grid_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`inside_solid_faces_grids_device` keeps `faces_d` in VRAM, rechecks borderline cells, and matches CPU 0-diff."""
+    import jax  # noqa: PLC0415
+
+    from mapgen.geometry.collision import _INSIDE_DIRECTIONS, _MOST_TOUCHING, _TOUCHING  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    # Touching solids + clip solid + cells aligned right on box seams/faces to exercise borderline re-check.
+    mesh = _box_mesh(
+        [
+            ((-64.0, -64.0, -16.0), (64.0, 64.0, 0.0)),  # ground floor
+            ((-32.0, -32.0, 0.0), (0.0, 32.0, 160.0)),  # solid box A
+            ((0.0, -32.0, 0.0), (32.0, 32.0, 160.0)),  # solid box B touching A at x=0
+            ((-48.0, 16.0, 0.0), (48.0, 48.0, 160.0)),  # player clip overlapping A and B
+        ],
+        clip_mask=[False, False, False, True],
+    )
+    tris = hullfield.mesh_triangles(mesh)
+    requests = [
+        (np.array([-64.0, -64.0, 64.0, 64.0], dtype=np.float64), (-32.0, 120.0)),
+        (np.array([-16.0, -16.0, 48.0, 48.0], dtype=np.float64), (-32.0, 80.0)),
+        (np.array([128.0, 128.0, 160.0, 160.0], dtype=np.float64), (-32.0, 80.0)),  # outside BVH
+    ]
+
+    # Direct parity check of `inside_solid_faces_grids_device` vs `inside_solid_faces_grids`.
+    specs = []
+    ray_offsets = []
+    total_cells = 0
+    for box, z_span in requests:
+        corner, nx, ny = hfb._grid(box, hfb.CELL)
+        specs.append((corner.astype(np.float32), nx, ny, float(hfb.CELL), float(z_span[1])))
+        ray_offsets.append(total_cells)
+        total_cells += nx * ny
+    cells_pad = 1024
+    solid_idx = np.flatnonzero(~mesh.clip_faces & ~mesh.sheet_faces)
+    bvh = JaxRayIntersector(mesh.vertices, mesh.faces[solid_idx], face_ids=solid_idx.astype(np.int32))
+    ref_faces_list, ref_border_list = bvh.inside_solid_faces_grids(
+        specs, _INSIDE_DIRECTIONS, touching=_TOUCHING, most_touching=_MOST_TOUCHING, use_pallas=True, interpret=True
+    )
+    dev_faces, dev_border = bvh.inside_solid_faces_grids_device(
+        specs,
+        _INSIDE_DIRECTIONS,
+        ray_offsets=ray_offsets,
+        cells_pad=cells_pad,
+        touching=_TOUCHING,
+        most_touching=_MOST_TOUCHING,
+        use_pallas=True,
+        interpret=True,
+    )
+    assert isinstance(dev_faces, jax.Array)
+    ref_flat = np.concatenate(ref_faces_list)
+    ref_border_flat = (
+        np.concatenate([b + off for b, off in zip(ref_border_list, ray_offsets, strict=True) if len(b) > 0])
+        if any(len(b) > 0 for b in ref_border_list)
+        else np.zeros(0, dtype=np.int64)
+    )
+    np.testing.assert_array_equal(np.asarray(dev_faces)[:total_cells], ref_flat)
+    np.testing.assert_array_equal(dev_border, ref_border_flat)
+
+    # Full `build_gpu_field_batch` with `MAPGEN_GPU_RAYTRACE=1` must use the device path, never host downloads.
+    monkeypatch.setenv("MAPGEN_SIM_DEVICE", "cpu")
+    cpu_parts = hullfield.field_hits_many(tris, requests)
+    cpu_fields = [_field_from_hits_one(p) for p in cpu_parts]
+    monkeypatch.delenv("MAPGEN_SIM_DEVICE", raising=False)
+
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "1")
+    monkeypatch.setattr(
+        JaxRayIntersector,
+        "inside_solid_faces_grids",
+        mock.Mock(side_effect=AssertionError("Host-download inside_solid_faces_grids must not be called")),
+    )
+    gpu_batch = hfgr.build_gpu_field_batch(tris, requests, hfb.CELL, interpret=True)
+    assert gpu_batch is not None
+    assert gpu_batch.n_full > 0
+    assert gpu_batch.full_rays is not None
+    gpu_grids = hfg.fill_fields_from_gpu_batch_device(gpu_batch, interpret=True)
+    for cpu_f, (fl_d, fr_d, orig) in zip(cpu_fields, gpu_grids, strict=True):
+        np.testing.assert_array_equal(orig, cpu_f.origin)
+        np.testing.assert_array_equal(np.isfinite(np.asarray(fl_d)), np.isfinite(cpu_f.floors))
+        np.testing.assert_array_equal(np.isposinf(np.asarray(fl_d)), np.isposinf(cpu_f.floors))
+        np.testing.assert_allclose(np.asarray(fl_d), cpu_f.floors, rtol=0.0, atol=1e-4)
+        np.testing.assert_allclose(np.asarray(fr_d), cpu_f.free, rtol=0.0, atol=1e-4)
+
+
+@pytest.mark.parametrize("use_clip", [True, False])
+def test_vram_openings_and_left_inside_exact_parity_clip_masks_and_multi_intervals(
+    monkeypatch: pytest.MonkeyPatch,
+    use_clip: bool,
+) -> None:
+    """VRAM openings and `_left_inside` match CPU 0-diff across clip, 64-bit masks, and multi-intervals."""
+    from mapgen.geometry.collision import OPENING_CELL, Openings, _cell_keys  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    # Ground floor + mid slab + roof-only cap missing underside + clip solid + upright displacement sheet wall.
+    base_mesh = _box_mesh(
+        [
+            ((-128.0, -128.0, -16.0), (128.0, 128.0, 0.0)),  # ground floor
+            ((-64.0, -64.0, 48.0), (64.0, 64.0, 64.0)),  # mid slab
+            ((-48.0, 16.0, 0.0), (48.0, 64.0, 176.0)),  # clip box (only solid when clip=True)
+        ],
+        clip_mask=[False, False, True],
+    )
+    cap_v = np.array(
+        [[-96.0, -96.0, 160.0], [96.0, -96.0, 160.0], [96.0, 96.0, 160.0], [-96.0, 96.0, 160.0]],
+        dtype=np.float64,
+    )
+    sheet_v = np.array(
+        [[16.0, -48.0, 12.0], [16.0, 48.0, 12.0], [16.0, 48.0, 148.0], [16.0, -48.0, 148.0]],
+        dtype=np.float64,
+    )
+    n_base = len(base_mesh.vertices)
+    cap_f = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64) + n_base
+    sheet_f = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64) + n_base + len(cap_v)
+
+    verts = np.concatenate([base_mesh.vertices, cap_v, sheet_v], axis=0)
+    faces = np.concatenate([base_mesh.faces, cap_f, sheet_f], axis=0)
+    clip_faces = np.concatenate([base_mesh.clip_faces, np.zeros(len(cap_f) + len(sheet_f), dtype=np.bool_)])
+    sheet_faces = np.zeros(len(faces), dtype=np.bool_)
+    sheet_faces[-len(sheet_f) :] = True
+
+    # Build Openings with both `clip=False` and `clip=True` rows, multiple intervals per cell (`again` + `after`),
+    # and non-trivial 64-bit sub-column bitmasks testing both low (<32) and high (>=32) bits.
+    c_lo, c_hi = int(np.floor(-96.0 / OPENING_CELL)), int(np.floor(96.0 / OPENING_CELL))
+    grid_cells = np.stack(np.meshgrid(np.arange(c_lo, c_hi + 1), np.arange(c_lo, c_hi + 1), indexing="ij"), axis=-1)
+    cell_keys = np.sort(_cell_keys(grid_cells.reshape(-1, 2).astype(np.int64)))
+
+    low_hi_mask = np.uint64((1 << 0) | (1 << 9) | (1 << 18) | (1 << 27) | (1 << 36) | (1 << 45) | (1 << 54) | (1 << 63))
+    all_bits = np.uint64((1 << 64) - 1)
+    n_cells = len(cell_keys)
+    keys_rep = np.repeat(cell_keys, 2)
+    openings = Openings(
+        keys=np.concatenate([keys_rep, keys_rep]),
+        low=np.concatenate(
+            [
+                np.tile(np.array([4.0, 70.0], dtype=np.float32), n_cells),
+                np.tile(np.array([2.0, 80.0], dtype=np.float32), n_cells),
+            ]
+        ),
+        high=np.concatenate(
+            [
+                np.tile(np.array([44.0, 152.0], dtype=np.float32), n_cells),
+                np.tile(np.array([36.0, 150.0], dtype=np.float32), n_cells),
+            ]
+        ),
+        mask=np.concatenate(
+            [
+                np.tile(np.array([low_hi_mask, all_bits], dtype=np.uint64), n_cells),
+                np.tile(np.array([all_bits, low_hi_mask], dtype=np.uint64), n_cells),
+            ]
+        ),
+        clip=np.concatenate([np.zeros(len(keys_rep), dtype=np.bool_), np.ones(len(keys_rep), dtype=np.bool_)]),
+    )
+    mesh = CollisionMesh(verts, faces, clip_faces=clip_faces, sheet_faces=sheet_faces)
+    mesh.openings = openings
+    whole_tris = hullfield.mesh_triangles(mesh)
+    tris = whole_tris if use_clip else hfb.sight_triangles(whole_tris)
+
+    # Verify `_GpuOpenings` is cached once per `(openings, clip)`.
+    assert hfgr.get_gpu_openings(openings, clip=use_clip, interpret=True) is hfgr.get_gpu_openings(
+        openings, clip=use_clip, interpret=True
+    )
+
+    # Half-cell (CELL/2 = 4.0) directly exercises high sub-column bits >= 32 (e.g. inner=(4, 4) -> bit 36).
+    cell_size = hfb.CELL / 2
+    requests = [
+        (np.array([-64.0, -64.0, 32.0, 32.0], dtype=np.float64), (-32.0, 192.0)),
+        (np.array([-16.0, -32.0, 64.0, 64.0], dtype=np.float64), (-32.0, 192.0)),
+    ]
+
+    monkeypatch.setenv("MAPGEN_SIM_DEVICE", "cpu")
+    cpu_fields = [_field_from_hits_one(p) for p in hullfield.field_hits_many(tris, requests, cell=cell_size)]
+    monkeypatch.delenv("MAPGEN_SIM_DEVICE", raising=False)
+
+    monkeypatch.setattr(
+        hfg,
+        "depths_batch_gpu",
+        mock.Mock(side_effect=AssertionError("VRAM openings/left_inside must not call host depths_batch_gpu")),
+    )
+    gpu_batch = hfgr.build_gpu_field_batch(tris, requests, cell_size, interpret=True)
+    assert gpu_batch is not None
+    gpu_grids = hfg.fill_fields_from_gpu_batch_device(gpu_batch, interpret=True)
+
+    for cpu_f, (fl_d, fr_d, origin) in zip(cpu_fields, gpu_grids, strict=True):
+        np.testing.assert_array_equal(origin, cpu_f.origin)
         np.testing.assert_array_equal(np.isfinite(np.asarray(fl_d)), np.isfinite(cpu_f.floors))
         np.testing.assert_array_equal(np.isposinf(np.asarray(fl_d)), np.isposinf(cpu_f.floors))
         np.testing.assert_allclose(np.asarray(fl_d), cpu_f.floors, rtol=0.0, atol=1e-4)

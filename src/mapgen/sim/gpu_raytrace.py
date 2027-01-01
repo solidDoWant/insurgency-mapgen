@@ -57,6 +57,8 @@ PALLAS_RAY_BLOCK: Final = 64
 PALLAS_INSIDE_BLOCK: Final = 32
 # Grid-metadata padding ladder for GPU-native grid-point generation in `inside_solid_faces_grids`.
 _GRID_SPEC_LADDER: Final[tuple[int, ...]] = (16, 64, 256, 1024)
+# Borderline-index compaction ladder for device-resident `inside_solid_faces_grids_device`.
+_BORDER_PAD_LADDER: Final[tuple[int, ...]] = (64, 256, 1024, 4096, 16384, 65536)
 # Maximum number of `SOLID_RAY_CHUNK` chunks queued before host readback to pipeline launches cleanly.
 _INSIDE_PIPELINE_CHUNKS: Final = 4
 # Borderline tolerances for flagging ambiguous float32 inside-solid queries for exact float64 CPU re-check.
@@ -1422,10 +1424,90 @@ def _generate_grid_points_gpu(  # noqa: PLR0917
     return jnp.stack([px, py, pz], axis=-1)
 
 
+@functools.partial(jax.jit, static_argnames=("chunk_size",))
+def _generate_grid_points_and_dst_gpu(  # noqa: PLR0917
+    grid_ox: jax.Array,
+    grid_oy: jax.Array,
+    grid_z: jax.Array,
+    grid_cell: jax.Array,
+    grid_ny: jax.Array,
+    grid_start: jax.Array,
+    grid_end: jax.Array,
+    grid_out_off: jax.Array,
+    chunk_start: jax.Array,
+    n_active: jax.Array,
+    oob_idx: jax.Array,
+    *,
+    chunk_size: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Generate BVH-local float32 query points and flat destination cell indices directly in VRAM."""
+    local_i = jnp.arange(chunk_size, dtype=jnp.int32)
+    global_i = chunk_start + local_i
+    valid = local_i < n_active
+    g = jnp.searchsorted(grid_end, global_i, side="right")
+    g = jnp.minimum(g, jnp.int32(grid_end.shape[0] - 1))
+    off = jnp.where(valid, global_i - grid_start[g], jnp.int32(0))
+    ny = jnp.maximum(grid_ny[g], jnp.int32(1))
+    ix = off // ny
+    iy = off - ix * ny
+    cell = grid_cell[g]
+    px = grid_ox[g] + ix.astype(jnp.float32) * cell
+    py = grid_oy[g] + iy.astype(jnp.float32) * cell
+    pz = grid_z[g]
+    dst = jnp.where(valid, grid_out_off[g] + off, oob_idx)
+    return jnp.stack([px, py, pz], axis=-1), dst
+
+
+@functools.partial(jax.jit, static_argnames=("cells_pad",))
+def _alloc_inside_buffers_gpu(*, cells_pad: int) -> tuple[jax.Array, jax.Array]:
+    """Allocate device-resident `faces_d` (filled with -1) and `border_d` (filled with False)."""
+    return (
+        jnp.full((cells_pad,), jnp.int32(-1), dtype=jnp.int32),
+        jnp.zeros((cells_pad,), dtype=jnp.bool_),
+    )
+
+
+@jax.jit
+def _scatter_inside_chunk_gpu(
+    faces_d: jax.Array,
+    border_d: jax.Array,
+    dst_idx: jax.Array,
+    out_f: jax.Array,
+    out_b: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Scatter one chunk of inside-solid faces and borderline flags into flat VRAM buffers."""
+    return (
+        faces_d.at[dst_idx].set(out_f, mode="drop"),
+        border_d.at[dst_idx].set(out_b != jnp.uint8(0), mode="drop"),
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("b_cap",))
+def _compact_border_indices_gpu(border_d: jax.Array, *, b_cap: int) -> jax.Array:
+    """Compact global cell indices flagged as borderline into a ladder-padded `int32[b_cap]` buffer."""
+    return jnp.nonzero(border_d, size=b_cap, fill_value=-1)[0].astype(jnp.int32)
+
+
+@jax.jit
+def patch_inside_faces_gpu(faces_d: jax.Array, patch_idx_d: jax.Array, patch_val_d: jax.Array) -> jax.Array:
+    """Patch CPU-rechecked borderline face indices directly into device-resident `faces_d`."""
+    return faces_d.at[patch_idx_d].set(patch_val_d, mode="drop")
+
+
+def select_border_cap(count: int) -> int:
+    """Round borderline-cell count up to a fixed ladder cap to avoid XLA recompilations."""
+    for cap in _BORDER_PAD_LADDER:
+        if count <= cap:
+            return cap
+    return _next_pow2(count, _BORDER_PAD_LADDER[-1])
+
+
 def _pack_grid_wave(
     specs: Sequence[tuple[npt.NDArray[np.float32], int, int, float, float]],
     wave_ids: Sequence[int],
     bvh_orig: npt.NDArray[np.float64],
+    *,
+    ray_offsets: Sequence[int] | None = None,
 ) -> tuple[tuple[npt.NDArray[Any], ...], list[int], int]:
     """Pack a wave of grid metadata into ladder-padded float32/int32 host arrays."""
     m = len(wave_ids)
@@ -1437,6 +1519,7 @@ def _pack_grid_wave(
     ny_arr = np.ones(b_pad, dtype=np.int32)
     start_arr = np.zeros(b_pad, dtype=np.int32)
     end_arr = np.zeros(b_pad, dtype=np.int32)
+    out_off_arr = np.zeros(b_pad, dtype=np.int32) if ray_offsets is not None else None
     cursor = 0
     counts: list[int] = []
     for pos, idx in enumerate(wave_ids):
@@ -1450,9 +1533,13 @@ def _pack_grid_wave(
         start_arr[pos] = np.int32(cursor)
         cursor += cnt
         end_arr[pos] = np.int32(cursor)
+        if out_off_arr is not None and ray_offsets is not None:
+            out_off_arr[pos] = np.int32(ray_offsets[idx])
         counts.append(cnt)
     if b_pad > m:
         end_arr[m:] = np.int32(cursor)
+    if out_off_arr is not None:
+        return (ox_arr, oy_arr, z_arr, cell_arr, ny_arr, start_arr, end_arr, out_off_arr), counts, cursor
     return (ox_arr, oy_arr, z_arr, cell_arr, ny_arr, start_arr, end_arr), counts, cursor
 
 
@@ -1943,6 +2030,136 @@ class JaxRayIntersector:
         _drain()
         return wave_faces, wave_border
 
+    def inside_solid_faces_grids_device(
+        self,
+        specs: Sequence[tuple[npt.NDArray[np.float32], int, int, float, float]],
+        directions: npt.ArrayLike,
+        *,
+        ray_offsets: Sequence[int],
+        cells_pad: int,
+        touching: float = 0.01,
+        most_touching: int = 16,
+        chunk_size: int = SOLID_RAY_CHUNK,
+        use_pallas: bool | None = None,
+        interpret: bool = False,
+    ) -> tuple[jax.Array, npt.NDArray[np.int64]]:
+        """Evaluate ``inside_solid_faces`` across 2D grid specs keeping ``faces_d`` (`int32[cells_pad]`) in VRAM.
+
+        Downloads only the rare borderline global cell indices (typically <0.1% of cells) so the caller can
+        re-verify them on CPU and patch ``faces_d`` via ``patch_inside_faces_gpu``.
+        """
+        empty_border = np.zeros(0, dtype=np.int64)
+        with _JAX_LOCK:
+            faces_d, border_d = _alloc_inside_buffers_gpu(cells_pad=cells_pad)
+            if self._empty or not specs:
+                return faces_d, empty_border
+
+            bvh_orig = self._bvh.origin
+            bvh_lo = bvh_orig + self._bvh.bmin[0].astype(np.float64)
+            bvh_hi = bvh_orig + self._bvh.bmax[0].astype(np.float64)
+            active_idx = _active_grid_indices(specs, bvh_lo, bvh_hi, touching)
+            if not active_idx:
+                return faces_d, empty_border
+
+            dirs_arr = np.asarray(directions, dtype=np.float64).reshape(2, 3)
+            dirs_f32 = (dirs_arr / np.linalg.norm(dirs_arr, axis=1, keepdims=True)).astype(np.float32)
+            dispatch_pallas = (
+                ((not bool(jax.config.jax_disable_jit)) and _pallas_triton_available())
+                if use_pallas is None
+                else use_pallas
+            )
+            step = max(1, int(chunk_size))
+            max_grids_per_wave = _GRID_SPEC_LADDER[-1]
+            bvh = self._arrays()
+            dirs_dev = self._device_dirs(dirs_f32)
+            oob_dev = jax.device_put(np.int32(cells_pad))
+
+            for wave_start in range(0, len(active_idx), max_grids_per_wave):
+                wave_ids = active_idx[wave_start : wave_start + max_grids_per_wave]
+                host_meta, _, total_pts = _pack_grid_wave(specs, wave_ids, bvh_orig, ray_offsets=ray_offsets)
+                grid_devs = jax.device_put(host_meta)
+                faces_d, border_d = self._trace_grid_wave_device(
+                    bvh,
+                    grid_devs,
+                    dirs_dev,
+                    faces_d,
+                    border_d,
+                    oob_dev=oob_dev,
+                    total_pts=total_pts,
+                    step=step,
+                    touching=touching,
+                    most_touching=most_touching,
+                    dispatch_pallas=dispatch_pallas,
+                    interpret=interpret,
+                )
+
+            n_border = int(jnp.sum(border_d, dtype=jnp.int32))
+            if n_border == 0:
+                return faces_d, empty_border
+            b_cap = select_border_cap(n_border)
+            b_idx_d = _compact_border_indices_gpu(border_d, b_cap=b_cap)
+            border_idx = np.asarray(b_idx_d, dtype=np.int64)[:n_border]
+        return faces_d, border_idx
+
+    def _trace_grid_wave_device(
+        self,
+        bvh: tuple[jax.Array, ...],
+        grid_devs: tuple[jax.Array, ...],
+        dirs_dev: jax.Array,
+        faces_d: jax.Array,
+        border_d: jax.Array,
+        *,
+        oob_dev: jax.Array,
+        total_pts: int,
+        step: int,
+        touching: float,
+        most_touching: int,
+        dispatch_pallas: bool,
+        interpret: bool,
+    ) -> tuple[jax.Array, jax.Array]:
+        """Trace one wave of GPU-generated grid points, scattering directly into VRAM buffers with zero D2H."""
+        bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces = bvh
+        for first in range(0, total_pts, step):
+            n = min(step, total_pts - first)
+            size = _ray_batch_size(n, step)
+            c_dev, n_dev = jax.device_put((np.int32(first), np.array([n], dtype=np.int32)))
+            p_dev, dst_dev = _generate_grid_points_and_dst_gpu(*grid_devs, c_dev, n_dev[0], oob_dev, chunk_size=size)
+            if dispatch_pallas:
+                out_f, out_b = _trace_inside_solid_pallas(
+                    bmin,
+                    bmax,
+                    miss_next,
+                    leaf_idx,
+                    leaf_v0,
+                    leaf_e1,
+                    leaf_e2,
+                    leaf_faces,
+                    p_dev,
+                    n_dev,
+                    dirs_dev,
+                    touching=touching,
+                    most_touching=most_touching,
+                    interpret=interpret,
+                )
+            else:
+                out_f, out_b = _trace_inside_solid_xla(
+                    bmin,
+                    bmax,
+                    miss_next,
+                    leaf_idx,
+                    leaf_v0,
+                    leaf_e1,
+                    leaf_e2,
+                    leaf_faces,
+                    p_dev,
+                    n_dev,
+                    dirs_dev,
+                    touching=touching,
+                    most_touching=most_touching,
+                )
+            faces_d, border_d = _scatter_inside_chunk_gpu(faces_d, border_d, dst_dev, out_f, out_b)
+        return faces_d, border_d
+
 
 __all__ = [
     "AUTO_MIN_RAYS",
@@ -1961,4 +2178,6 @@ __all__ = [
     "build_bvh",
     "gpu_raytrace_enabled",
     "gpu_raytrace_mode",
+    "patch_inside_faces_gpu",
+    "select_border_cap",
 ]
