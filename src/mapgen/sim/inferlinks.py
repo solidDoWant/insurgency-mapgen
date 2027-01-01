@@ -19,6 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
+import jax
 import networkx as nx
 import numpy as np
 
@@ -26,9 +27,11 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import GRAVITY, STEP_HEIGHT
 from mapgen.sim import borderledges, boxwalk, hullfield, hullroutes
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
+from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK
 from mapgen.sim.hullroutes import _plane_height, blocked_links
 from mapgen.sim.map import SimArea, SimEdge, SimMap
 from mapgen.sim.movement import RUN_SPEED
+from mapgen.workerpool import trim_heap
 
 # Largest horizontal gap (units) between two edges that still counts as touching.
 TOUCH_GAP: Final = 32.0
@@ -86,7 +89,7 @@ def with_inferred_walk_links(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     if not candidates:
         return sim
     # Most candidates have a wall between them, thousands on a big map, so only the quick walk on the field is made.
-    blocked = blocked_links(replace(sim, edges=tuple(candidates)), mesh, exact=False)
+    blocked = blocked_links(replace(sim, edges=tuple(candidates)), mesh, exact=False, _top_level=False)
     kept = [e for e in candidates if (e.source, e.target) not in blocked]
     return replace(sim, edges=(*sim.edges, *kept)) if kept else sim
 
@@ -141,7 +144,7 @@ def _walked_out(
         )
         return rows[moved & hullroutes._standing(grid, ways[rows, 0])].tolist()
 
-    left = walked(hullfield.build_field(triangles, *hullroutes.map_extent(sim)), range(len(pairs)))
+    left = walked(hullroutes._whole_map_field(triangles, sim), range(len(pairs)))
     for shift in ((0.0, 0.0), *hullroutes._GRID_SHIFTS):
         if left:
             grids = hullroutes._grids_about(triangles, ways[left].astype(np.float64), shift)
@@ -156,18 +159,13 @@ def _walked_out(
             )
             stood = hullroutes._standing_jobs([(g, ways[k : k + 1, 0]) for g, k in zip(grids, left, strict=True)])
             left = [k for k, m, s in zip(left, moved, stood, strict=True) if bool(m[0] and s[0])]
-    bounds = (triangles.lo, triangles.hi)
-    return [
-        (a, b)
-        for a, b in (pairs[k] for k in left)
-        if boxwalk.box_walks(
-            triangles.tri,
-            np.asarray(a.corners, np.float64),
-            np.asarray(b.corners, np.float64),
-            most_fall=hullfield.SAFE_DROP,
-            tri_bounds=bounds,
-        )
-    ]
+    if not left:
+        return []
+    survivors = [pairs[k] for k in left]
+    src_corners = np.array([a.corners for a, _ in survivors], np.float64)
+    dst_corners = np.array([b.corners for _, b in survivors], np.float64)
+    passed = boxwalk.box_walks_many(triangles, src_corners, dst_corners, most_fall=hullfield.SAFE_DROP)
+    return [pair for pair, ok in zip(survivors, passed.tolist(), strict=True) if ok]
 
 
 def _shut_ways_out(sim: SimMap, blocked: frozenset[tuple[int, int]], closed: frozenset[int]) -> list[SimEdge]:
@@ -195,20 +193,19 @@ def _slides(sim: SimMap, mesh: CollisionMesh, links: Iterable[SimEdge]) -> froze
     middle[:, :, 2] += STEP_HEIGHT + (hullfield.STANCE_HEIGHTS[0] - STEP_HEIGHT) / 2
     held = np.stack(mesh.solid_faces(middle.reshape(-1, 3))).max(axis=0).reshape(-1, 2).max(axis=1) >= 0
     mt = hullfield.mesh_triangles(mesh)
-    bounds = (mt.lo, mt.hi)
-    return frozenset(
-        (a.id, b.id)
-        for (a, b), inside in zip(down, held.tolist(), strict=True)
-        if not inside
-        and boxwalk.box_walks(
-            mt.tri,
-            np.asarray(a.corners, np.float64),
-            np.asarray(b.corners, np.float64),
-            most_fall=hullfield.SAFE_DROP,
-            most_rise=STEP_HEIGHT,
-            tri_bounds=bounds,
-        )
+    open_down = [(a, b) for (a, b), inside in zip(down, held.tolist(), strict=True) if not inside]
+    if not open_down:
+        return frozenset()
+    src_corners = np.array([a.corners for a, _ in open_down], np.float64)
+    dst_corners = np.array([b.corners for _, b in open_down], np.float64)
+    passed = boxwalk.box_walks_many(
+        mt,
+        src_corners,
+        dst_corners,
+        most_fall=hullfield.SAFE_DROP,
+        most_rise=STEP_HEIGHT,
     )
+    return frozenset((a.id, b.id) for (a, b), ok in zip(open_down, passed.tolist(), strict=True) if ok)
 
 
 def _way_out(source: SimArea, target: SimArea) -> SimEdge:
@@ -246,19 +243,24 @@ def with_exported_links(sim: SimMap, mesh: CollisionMesh, folder: Path) -> SimMa
     leave out written into `folder`: those of the hull (`hullroutes.hull_links_path`) and those up a ledge
     (`borderledges.border_ledges_path`). The ways out are found here and not when the map is built, for they need the
     exact walk of every link, which takes longer than all the rest of an export and is made once."""
-    climbs = ClimbFeatures(ladders=True, surfaces=True)
-    climbed = apply_climbs(sim, climbs)
-    walked = blocked_links(climbed, mesh)
-    ledges = borderledges._ledges(replace(climbed, blocked_links=walked), mesh)
-    # A route of a map without its climbs has only the links of the nav, so the climbs are no way out.
-    linked = with_ways_out(sim, mesh, walked | ledges)
-    ways = {(e.source, e.target) for e in linked.edges if e.way_out}
-    walked, ledges = walked - ways, ledges - ways
-    full = apply_climbs(linked, climbs)
-    # A part that has a way out now is no dead end, so the links into it are judged after it got one.
-    routes = hullroutes.keep_hull_links(full, mesh, folder, walked | hullroutes.dead_end_links(full, walked))
-    borderledges.keep_border_ledges(routes, mesh, folder, ledges - routes.blocked_links)
-    return linked
+    try:
+        climbs = ClimbFeatures(ladders=True, surfaces=True)
+        climbed = apply_climbs(sim, climbs)
+        walked = blocked_links(climbed, mesh, _top_level=False)
+        ledges = borderledges._ledges(replace(climbed, blocked_links=walked), mesh)
+        # A route of a map without its climbs has only the links of the nav, so the climbs are no way out.
+        linked = with_ways_out(sim, mesh, walked | ledges)
+        ways = {(e.source, e.target) for e in linked.edges if e.way_out}
+        walked, ledges = walked - ways, ledges - ways
+        full = apply_climbs(linked, climbs)
+        # A part that has a way out now is no dead end, so the links into it are judged after it got one.
+        routes = hullroutes.keep_hull_links(full, mesh, folder, walked | hullroutes.dead_end_links(full, walked))
+        borderledges.keep_border_ledges(routes, mesh, folder, ledges - routes.blocked_links)
+        return linked
+    finally:
+        with JAX_DEVICE_LOCK:
+            jax.clear_caches()
+        trim_heap()
 
 
 __all__ = ["TOUCH_GAP", "WAY_OUT_GAP", "with_exported_links", "with_inferred_walk_links", "with_ways_out"]

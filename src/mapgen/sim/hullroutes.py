@@ -937,66 +937,152 @@ def _build_tile_field(
         del hits
 
 
+_TILE_FIELD_CACHE_BYTES: Final = 64 * 1024**2
+_TILE_FIELD_CACHE_LOCK: Final = threading.Lock()
+type _TileGrid = tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]
+type _TileCacheStore = OrderedDict[tuple[tuple[float, float, float, float], tuple[float, float]], tuple[int, _TileGrid]]
+type _PlanItem = tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]
+
+
+def _tile_cache_get(
+    triangles: hullfield.MeshTriangles,
+    key: tuple[tuple[float, float, float, float], tuple[float, float]],
+) -> _TileGrid | None:
+    with _TILE_FIELD_CACHE_LOCK:
+        store: _TileCacheStore | None = triangles._field_cache.get("tiles")
+        if store is None or key not in store:
+            return None
+        store.move_to_end(key)
+        return store[key][1]
+
+
+def _tile_cache_put(
+    triangles: hullfield.MeshTriangles,
+    key: tuple[tuple[float, float, float, float], tuple[float, float]],
+    grid: _TileGrid,
+) -> None:
+    nbytes = int(grid[0].nbytes + grid[1].nbytes + grid[2].nbytes)
+    if nbytes > _TILE_FIELD_CACHE_BYTES:
+        return
+    with _TILE_FIELD_CACHE_LOCK:
+        store: _TileCacheStore = triangles._field_cache.setdefault("tiles", OrderedDict())
+        held: int = triangles._field_cache.get("tiles_bytes", 0)
+        if key in store:
+            old_bytes, _ = store.pop(key)
+            held -= old_bytes
+        while store and held + nbytes > _TILE_FIELD_CACHE_BYTES:
+            _, (evicted_bytes, _) = store.popitem(last=False)
+            held -= evicted_bytes
+        store[key] = (nbytes, grid)
+        triangles._field_cache["tiles_bytes"] = held + nbytes
+
+
+def _whole_map_field(triangles: hullfield.MeshTriangles, sim: SimMap) -> hullfield.HullField:
+    """Whole-map `HullField` for `sim`, cached once per `(triangles, box, span)` so `_walked_on_map` and
+    `inferlinks._walked_out` share it instead of rasterizing the full map twice."""
+    box, span = map_extent(sim)
+    key = ("whole_map", _box_key(box), (float(span[0]), float(span[1])))
+    with _TILE_FIELD_CACHE_LOCK:
+        cached = triangles._field_cache.get("whole_map_entry")
+        if cached is not None and cached[0] == key:
+            return cast(hullfield.HullField, cached[1])
+    field = hullfield.build_field(triangles, box, span)
+    with _TILE_FIELD_CACHE_LOCK:
+        triangles._field_cache["whole_map_entry"] = (key, field)
+    return field
+
+
+def _build_box_tiles(
+    triangles: hullfield.MeshTriangles,
+    box_key: tuple[float, float, float, float],
+    missing_items: Sequence[_PlanItem],
+    *,
+    on_gpu: bool,
+    pool: ThreadPoolExecutor | None,
+    max_workers: int,
+) -> list[_Tile]:
+    """Rasterize one distinct XY box and build `_Tile` entries for `missing_items`, then free `box_hits`."""
+    box_hits = hullfield.with_thin_walls(triangles, hullfield.tile_hits(triangles, np.array(box_key)))
+    built: list[_Tile] = []
+    if on_gpu:
+        for start in range(0, len(missing_items), _GPU_FIELD_BATCH):
+            batch = missing_items[start : start + _GPU_FIELD_BATCH]
+            hits_list = hullfield.hits_over_many(triangles, [(box_hits, item[4]) for item in batch])
+            grids_list = hullfield.device_grids_from_hits(hits_list, pad_bucket=_GRID_BUCKET)
+            del hits_list
+            built.extend(
+                _Tile(members, strides, reach, grid)
+                for (members, strides, reach, _, _), grid in zip(batch, grids_list, strict=True)
+            )
+    elif pool is not None and len(missing_items) > 1:
+        for start in range(0, len(missing_items), max_workers):
+            batch = missing_items[start : start + max_workers]
+            grids = list(pool.map(lambda item, bh=box_hits: _build_tile_field(triangles, bh, item[4]), batch))
+            for (members, strides, reach, _, span), grid in zip(batch, grids, strict=True):
+                _tile_cache_put(triangles, (box_key, (float(span[0]), float(span[1]))), grid)
+                built.append(_Tile(members, strides, reach, grid))
+    else:
+        for members, strides, reach, _, span in missing_items:
+            grid = _build_tile_field(triangles, box_hits, span)
+            _tile_cache_put(triangles, (box_key, (float(span[0]), float(span[1]))), grid)
+            built.append(_Tile(members, strides, reach, grid))
+    del box_hits
+    gc.collect()
+    trim_heap()
+    return built
+
+
 def _iter_run_fields(
     triangles: hullfield.MeshTriangles,
-    plan_slice: Sequence[tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]],
+    plan_slice: Sequence[_PlanItem],
 ) -> Generator[_Tile]:
-    """Build `_Tile` fields for `plan_slice` one distinct box at a time with bounded worker concurrency.
+    """Build `_Tile` fields for `plan_slice` with bounded memory.
 
-    Rasterizing one box at a time and freeing its `TileHits` before yielding guarantees that neither `TileHits`
-    nor `FieldHits` accumulate across boxes or remain pinned in memory while `_walk_tiles` runs.
+    On GPU with Pallas-Triton available, uses the full-VRAM `_grids_for_requests` path (`field_hits_many(...,
+    device_resident=True)` -> `device_grids_from_hits`) so tiles stay strictly device-resident with zero host
+    `TileHits`/`FieldHits` copies. On CPU, rasterizes one distinct box at a time, reusing exact-matching
+    `(box, span)` tiles from the bounded per-mesh cache across passes.
     """
     if not plan_slice:
         return
     if triangles.mesh is not None:
         triangles.mesh.warm_inside_casters(clip=triangles.clip)
-    by_box: dict[
-        tuple[float, float, float, float],
-        list[tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]],
-    ] = {}
+    on_gpu = jax.default_backend() == "gpu"
+    if on_gpu and hullfield.gpu_hullfield_available():
+        grids_list = _grids_for_requests(triangles, [(item[3], item[4]) for item in plan_slice])
+        for (members, strides, reach, _, _), grid in zip(plan_slice, grids_list, strict=True):
+            yield _Tile(members, strides, reach, grid)
+        return
+    by_box: dict[tuple[float, float, float, float], list[_PlanItem]] = {}
     for item in plan_slice:
         by_box.setdefault(_box_key(item[3]), []).append(item)
-    on_gpu = jax.default_backend() == "gpu"
     max_workers = hullfield._tile_field_workers()
     need_pool = (not on_gpu) and max_workers > 1 and any(len(items) > 1 for items in by_box.values())
     with contextlib.ExitStack() as stack:
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=max_workers)) if need_pool else None
         for box_key, box_items in by_box.items():
-            box_hits = hullfield.with_thin_walls(triangles, hullfield.tile_hits(triangles, np.array(box_key)))
-            built: list[_Tile] = []
-            if on_gpu:
-                for start in range(0, len(box_items), _GPU_FIELD_BATCH):
-                    batch = box_items[start : start + _GPU_FIELD_BATCH]
-                    hits_list = hullfield.hits_over_many(triangles, [(box_hits, item[4]) for item in batch])
-                    grids_list = hullfield.device_grids_from_hits(hits_list, pad_bucket=_GRID_BUCKET)
-                    del hits_list
-                    built.extend(
-                        _Tile(members, strides, reach, grid)
-                        for (members, strides, reach, _, _), grid in zip(batch, grids_list, strict=True)
-                    )
-                    del batch, grids_list
-            elif pool is not None and len(box_items) > 1:
-                for start in range(0, len(box_items), max_workers):
-                    batch = box_items[start : start + max_workers]
-                    grids = list(
-                        pool.map(
-                            lambda item, bh=box_hits: _build_tile_field(triangles, bh, item[4]),
-                            batch,
-                        )
-                    )
-                    built.extend(
-                        _Tile(members, strides, reach, grid)
-                        for (members, strides, reach, _, _), grid in zip(batch, grids, strict=True)
-                    )
-                    del batch, grids
-            else:
-                for members, strides, reach, _, span in box_items:
-                    built.append(_Tile(members, strides, reach, _build_tile_field(triangles, box_hits, span)))
-            del box_hits
-            gc.collect()
-            trim_heap()
-            yield from built
-            del built
+            cached_tiles: list[_Tile | None] = [None] * len(box_items)
+            missing_idx: list[int] = []
+            for i, (members, strides, reach, _, span) in enumerate(box_items):
+                hit = _tile_cache_get(triangles, (box_key, (float(span[0]), float(span[1]))))
+                if hit is not None:
+                    cached_tiles[i] = _Tile(members, strides, reach, hit)
+                else:
+                    missing_idx.append(i)
+            if missing_idx:
+                built = _build_box_tiles(
+                    triangles,
+                    box_key,
+                    [box_items[i] for i in missing_idx],
+                    on_gpu=on_gpu,
+                    pool=pool,
+                    max_workers=max_workers,
+                )
+                for idx_pos, tile in zip(missing_idx, built, strict=True):
+                    cached_tiles[idx_pos] = tile
+            for tile in cached_tiles:
+                assert tile is not None
+                yield tile
 
 
 def blocked_links(
@@ -1338,8 +1424,7 @@ def with_openings(
     triangles = hullfield.mesh_triangles(mesh)
     cells, active_parts = hullfield.opening_cells_with_parts(mesh, box, windows, solids, triangles=triangles)
     opened.openings = openings_among(*solids, cells, each=_shared_out)
-    opened_sight = None if triangles.sight is None else replace(triangles.sight, mesh=opened)
-    opened_triangles = replace(triangles, mesh=opened, sight=opened_sight)
+    opened_triangles = hullfield.mesh_triangles(opened)
     left = hullfield.unended_columns(
         opened,
         box,
@@ -1370,7 +1455,7 @@ def _walked_on_map(
     if not links:
         return links
     areas = {area.id: area for area in sim.areas}
-    field = hullfield.build_field(triangles, *map_extent(sim))
+    field = _whole_map_field(triangles, sim)
     pairs = sorted(links)
     good = _arrive((field.floors, field.free, field.origin), [(areas[a], areas[b]) for a, b in pairs])
     return frozenset(pair for pair, walked in zip(pairs, good, strict=True) if walked)
@@ -1442,25 +1527,13 @@ def _part_walked_exactly(
     survivors = [(a, b) for (a, b), moved in zip(blocked, good, strict=True) if moved]
     if not survivors:
         return frozenset()
-    bounds = (triangles.lo, triangles.hi)
-
-    def _check_box(pair: tuple[int, int]) -> bool:
-        a, b = pair
-        return boxwalk.box_walks(
-            triangles.tri,
-            np.asarray(areas[a].corners, np.float64),
-            np.asarray(areas[b].corners, np.float64),
-            tri_bounds=bounds,
-        )
-
     from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
 
     n_workers = min(hullfield._raster_workers(), len(survivors)) if map_workers() <= 1 else 1
-    if n_workers > 1:
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
-            passed = list(pool.map(_check_box, survivors))
-        return frozenset(pair for pair, ok in zip(survivors, passed, strict=True) if ok)
-    return frozenset(pair for pair in survivors if _check_box(pair))
+    src_corners = np.array([areas[a].corners for a, _ in survivors], np.float64)
+    dst_corners = np.array([areas[b].corners for _, b in survivors], np.float64)
+    passed = boxwalk.box_walks_many(triangles, src_corners, dst_corners, workers=n_workers)
+    return frozenset(pair for pair, ok in zip(survivors, passed.tolist(), strict=True) if ok)
 
 
 def _stored_links(

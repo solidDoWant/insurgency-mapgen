@@ -142,7 +142,8 @@ def test_blocked_links_clears_caches_only_on_top_level_call() -> None:
         nested_trims = trim_mock.call_count
 
         trim_mock.reset_mock()
-        hullroutes.blocked_links(sim, mesh, exact=False, _top_level=True)
+        fresh_mesh = _box_mesh([((-200.0, -200.0, -16.0), (200.0, 200.0, 0.0))])
+        hullroutes.blocked_links(sim, fresh_mesh, exact=False, _top_level=True)
         assert clear_mock.call_count == 1
         assert trim_mock.call_count == nested_trims + 1
 

@@ -35,6 +35,7 @@ BUILDER_MODULES: Final = (
     "mapgen.model.navgraph",
     "mapgen.model.objectives",
     "mapgen.model.spawnsafety",
+    "mapgen.sim._boxwalk_gpu",
     "mapgen.sim._hullfield_build",
     "mapgen.sim._hullfield_gpu",
     "mapgen.sim._hullfield_gpu_raster",

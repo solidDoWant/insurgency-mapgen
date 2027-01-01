@@ -1839,6 +1839,7 @@ class CollisionMesh:
         self._ground_intersector = self._intersector
         self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
         self._inside_bounds_cache: dict[bool, tuple[NDArray[np.float64], NDArray[np.float64]] | None] = {}
+        self._mesh_triangles: Any = None
         ground_faces = self.faces[~self.no_floor_faces]
         self._ground_faces = ground_faces
         if (self.clip_faces.any() or self.no_floor_faces.any() or self.see_through_faces.any()) and len(ground_faces):

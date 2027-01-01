@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import itertools
 import os
+import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -107,6 +108,12 @@ class MeshTriangles:
         Not a dataclass field, so `replace` resets it and GC of `MeshTriangles` frees all device buffers."""
         return {}
 
+    @cached_property
+    def _field_cache(self) -> dict[Any, Any]:
+        """Bounded per-mesh cache for whole-map fields and CPU tile fields across export passes.
+        Not a dataclass field, so `replace` resets it when `openings`/`walked` change and GC frees it."""
+        return {}
+
 
 class _UprightFaces(NamedTuple):
     """The faces too steep to stand on that are no displacement: their rows in the mesh's triangles (ascending), their
@@ -188,11 +195,50 @@ def _side_widths(faces: npt.NDArray[np.int64], tri: npt.NDArray[np.float64]) -> 
     return widths
 
 
+_MESH_TRIANGLES_LOCK: Final = threading.Lock()
+
+
+def _same_mesh_geometry(a: CollisionMesh, b: CollisionMesh) -> bool:
+    """Whether `a` and `b` share identical underlying geometry arrays (e.g. `copy.copy(mesh)` in `with_openings`)."""
+    return (
+        a.vertices is b.vertices
+        and a.faces is b.faces
+        and a.no_floor_faces is b.no_floor_faces
+        and a.clip_faces is b.clip_faces
+        and a.sheet_faces is b.sheet_faces
+        and a.see_through_faces is b.see_through_faces
+    )
+
+
+def _rebind_mesh_triangles(cached: MeshTriangles, mesh: CollisionMesh) -> MeshTriangles:
+    """Rebind `cached` to a shallow-copied `mesh` while preserving static geometry & VRAM caches."""
+    rebound_sight = None if cached.sight is None else replace(cached.sight, mesh=mesh)
+    rebound = replace(cached, mesh=mesh, sight=rebound_sight)
+    for attr in ("_gpu_cache", "upright", "_upright_sheet_cache"):
+        if attr in cached.__dict__:
+            rebound.__dict__[attr] = cached.__dict__[attr]
+    if rebound_sight is not None and cached.sight is not None:
+        for attr in ("_gpu_cache", "upright", "_upright_sheet_cache"):
+            if attr in cached.sight.__dict__:
+                rebound_sight.__dict__[attr] = cached.sight.__dict__[attr]
+    return rebound
+
+
 def mesh_triangles(mesh: CollisionMesh, *, materials: npt.ArrayLike | None = None) -> MeshTriangles:
     """The triangles of `mesh` and their bounds, for `build_field`. The faces a player falls
     through (`CollisionMesh.no_floor_faces`, the displacements flagged "no hull collision") are left out: a
     hull walks through them. `materials` holds one material code
     per face of the mesh."""
+    if materials is None:
+        with _MESH_TRIANGLES_LOCK:
+            cached: MeshTriangles | None = getattr(mesh, "_mesh_triangles", None)
+            if cached is not None:
+                if cached.mesh is mesh:
+                    return cached
+                if cached.mesh is not None and _same_mesh_geometry(cached.mesh, mesh):
+                    rebound = _rebind_mesh_triangles(cached, mesh)
+                    mesh._mesh_triangles = rebound
+                    return rebound
     codes = None if materials is None else np.asarray(materials, np.uint8)
     if codes is not None and codes.shape != (len(mesh.faces),):
         raise ValueError("materials needs one code per face")
@@ -231,7 +277,14 @@ def mesh_triangles(mesh: CollisionMesh, *, materials: npt.ArrayLike | None = Non
 
     sight = taken(~np.asarray(mesh.clip_faces | mesh.see_through_faces, np.bool_), clip=False)
     keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
-    return taken(keep, sight=sight)
+    built = taken(keep, sight=sight)
+    if materials is None:
+        with _MESH_TRIANGLES_LOCK:
+            existing: MeshTriangles | None = getattr(mesh, "_mesh_triangles", None)
+            if existing is not None and existing.mesh is mesh:
+                return existing
+            mesh._mesh_triangles = built
+    return built
 
 
 class SheetWalls(NamedTuple):
