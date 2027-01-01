@@ -2301,9 +2301,23 @@ def opening_cells_with_parts(
     part_cache: dict[int, _PreparedPart] | None = None,
 ) -> tuple[npt.NDArray[np.int64], list[bool]]:
     """`opening_cells` together with a per-part mask indicating which `_parts(box, side)` yielded any cell."""
+    from mapgen.sim._cuda_openings import opening_cells_with_parts_cuda  # noqa: PLC0415
     from mapgen.sim._hullfield_gpu import gpu_hullfield_available  # noqa: PLC0415
     from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
 
+    if map_workers() <= 1:
+        cuda_res = opening_cells_with_parts_cuda(
+            mesh,
+            box,
+            windows,
+            solids,
+            side=side,
+            triangles=triangles,
+            indexed_solids=indexed_solids,
+            part_cache=part_cache,
+        )
+        if cuda_res is not None:
+            return cuda_res
     parts = _parts(box, side)
     if map_workers() <= 1:
         searched = _searched(mesh, windows, solids, triangles=triangles, indexed_solids=indexed_solids)
@@ -2579,6 +2593,24 @@ def unended_columns(
         if opening_cell_coords is not None and len(opening_cell_coords):
             opening_cell_keys = np.sort(_cell_keys(opening_cell_coords))
     if map_workers() <= 1:
+        from mapgen.sim._cuda_openings import unended_columns_cuda  # noqa: PLC0415
+
+        cuda_unended = unended_columns_cuda(
+            mesh,
+            box,
+            windows,
+            solids,
+            side=side,
+            triangles=triangles,
+            active_parts=active_parts,
+            opening_cell_coords=opening_cell_coords,
+            indexed_solids=indexed_solids,
+            part_cache=part_cache,
+        )
+        if cuda_unended is not None:
+            if part_cache is not None:
+                part_cache.clear()
+            return cuda_unended
         from mapgen.sim._hullfield_gpu import gpu_hullfield_available  # noqa: PLC0415
 
         searched = _searched(mesh, windows, solids, triangles=triangles, indexed_solids=indexed_solids)
@@ -2806,6 +2838,7 @@ def _batch_solid_faces_gpu(
 ) -> list[tuple[npt.NDArray[np.int64], ...]]:
     """Run batched GPU BVH `solid_faces` directly from 2D grid specs with exact CPU borderline re-check."""
     from mapgen.geometry.collision import _INSIDE_DIRECTIONS, _MOST_TOUCHING, _TOUCHING  # noqa: PLC0415
+    from mapgen.sim._cuda_openings import inside_solid_faces_grids_cuda  # noqa: PLC0415
 
     per_kind: list[list[npt.NDArray[np.int64]]] = []
     for is_clip in (False, True) if clip else (False,):
@@ -2813,12 +2846,22 @@ def _batch_solid_faces_gpu(
         if intersector is None:
             per_kind.append([np.full(nx * ny, -1, dtype=np.int64) for _, nx, ny, _, _ in specs])
             continue
-        faces_list, border_list = intersector.inside_solid_faces_grids(
+        cuda_res = inside_solid_faces_grids_cuda(
+            intersector,
             specs,
             _INSIDE_DIRECTIONS,
             touching=_TOUCHING,
             most_touching=_MOST_TOUCHING,
         )
+        if cuda_res is not None:
+            faces_list, border_list = cuda_res
+        else:
+            faces_list, border_list = intersector.inside_solid_faces_grids(
+                specs,
+                _INSIDE_DIRECTIONS,
+                touching=_TOUCHING,
+                most_touching=_MOST_TOUCHING,
+            )
         border_pts_parts: list[npt.NDArray[np.float64]] = []
         border_owners: list[tuple[int, npt.NDArray[np.int64]]] = []
         for idx, b_idx in enumerate(border_list):
