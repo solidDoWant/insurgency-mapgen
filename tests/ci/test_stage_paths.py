@@ -14,6 +14,8 @@ STAGES = [
     "sim-unit-d",
     "sim-unit-e",
     "sim-unit-f",
+    "sim-unit-g",
+    "sim-unit-h",
     "sim-jit-smoke-a",
     "sim-jit-smoke-b",
     "solve",

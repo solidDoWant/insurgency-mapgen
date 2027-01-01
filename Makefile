@@ -165,7 +165,7 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE) $(PAUSED_IGNORE) $(UNIT_RUN_IN_SPLIT_DIRS)
 
-# Lightweight JAX-importing non-sim unit tests routed into `sim-unit-a`..`sim-unit-f` so `unit`, `build-unit`, and `ci-tests` never load libxla/jaxlib.
+# Lightweight JAX-importing non-sim unit tests routed into `sim-unit-a`..`sim-unit-h` so `unit`, `build-unit`, and `ci-tests` never load libxla/jaxlib.
 NON_SIM_JAX_UNIT_TESTS := tests/build/test_intent_fields.py tests/build/test_puppet_brain_doors.py tests/build/test_puppet_orders.py tests/build/test_puppet_throw.py tests/report/test_dashboard.py tests/report/test_map3d.py tests/report/test_player_in_browser.py tests/report/test_site.py tests/report/test_sweep_site.py tests/train/test_train_scripts.py
 SIM_UNIT_EXTRA_TESTS := $(NON_SIM_JAX_UNIT_TESTS) tests/ci/test_sim_groups.py
 
@@ -185,28 +185,36 @@ test-ci-unit: ## Run CI meta-tests in a single process without JAX.
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) tests/ci
 
 .PHONY: list-sim-unit-a
-list-sim-unit-a: ## Print the test files selected for shard 0/6 of sim-unit without syncing the virtualenv.
-	@python3 scripts/ci/list_stage_files.py sim-unit --shard 0/6 --extra $(SIM_UNIT_EXTRA_TESTS)
+list-sim-unit-a: ## Print the test files selected for shard 0/8 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 0/8 --extra $(SIM_UNIT_EXTRA_TESTS)
 
 .PHONY: list-sim-unit-b
-list-sim-unit-b: ## Print the test files selected for shard 1/6 of sim-unit without syncing the virtualenv.
-	@python3 scripts/ci/list_stage_files.py sim-unit --shard 1/6 --extra $(SIM_UNIT_EXTRA_TESTS)
+list-sim-unit-b: ## Print the test files selected for shard 1/8 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 1/8 --extra $(SIM_UNIT_EXTRA_TESTS)
 
 .PHONY: list-sim-unit-c
-list-sim-unit-c: ## Print the test files selected for shard 2/6 of sim-unit without syncing the virtualenv.
-	@python3 scripts/ci/list_stage_files.py sim-unit --shard 2/6 --extra $(SIM_UNIT_EXTRA_TESTS)
+list-sim-unit-c: ## Print the test files selected for shard 2/8 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 2/8 --extra $(SIM_UNIT_EXTRA_TESTS)
 
 .PHONY: list-sim-unit-d
-list-sim-unit-d: ## Print the test files selected for shard 3/6 of sim-unit without syncing the virtualenv.
-	@python3 scripts/ci/list_stage_files.py sim-unit --shard 3/6 --extra $(SIM_UNIT_EXTRA_TESTS)
+list-sim-unit-d: ## Print the test files selected for shard 3/8 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 3/8 --extra $(SIM_UNIT_EXTRA_TESTS)
 
 .PHONY: list-sim-unit-e
-list-sim-unit-e: ## Print the test files selected for shard 4/6 of sim-unit without syncing the virtualenv.
-	@python3 scripts/ci/list_stage_files.py sim-unit --shard 4/6 --extra $(SIM_UNIT_EXTRA_TESTS)
+list-sim-unit-e: ## Print the test files selected for shard 4/8 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 4/8 --extra $(SIM_UNIT_EXTRA_TESTS)
 
 .PHONY: list-sim-unit-f
-list-sim-unit-f: ## Print the test files selected for shard 5/6 of sim-unit without syncing the virtualenv.
-	@python3 scripts/ci/list_stage_files.py sim-unit --shard 5/6 --extra $(SIM_UNIT_EXTRA_TESTS)
+list-sim-unit-f: ## Print the test files selected for shard 5/8 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 5/8 --extra $(SIM_UNIT_EXTRA_TESTS)
+
+.PHONY: list-sim-unit-g
+list-sim-unit-g: ## Print the test files selected for shard 6/8 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 6/8 --extra $(SIM_UNIT_EXTRA_TESTS)
+
+.PHONY: list-sim-unit-h
+list-sim-unit-h: ## Print the test files selected for shard 7/8 of sim-unit without syncing the virtualenv.
+	@python3 scripts/ci/list_stage_files.py sim-unit --shard 7/8 --extra $(SIM_UNIT_EXTRA_TESTS)
 
 .PHONY: list-sim-jit-smoke-a
 list-sim-jit-smoke-a: ## Print the test files selected for shard 0/2 of sim-jit-smoke without syncing the virtualenv.
@@ -221,8 +229,8 @@ list-sim-jit-smoke: ## Print the test files selected for sim-jit-smoke without s
 	@python3 scripts/ci/list_stage_files.py jit-smoke
 
 .PHONY: test-sim-unit-a
-test-sim-unit-a: ## Run shard 0/6 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
-	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 0/6 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+test-sim-unit-a: ## Run shard 0/8 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 0/8 --extra $(SIM_UNIT_EXTRA_TESTS)); \
 	if [ $${#files[@]} -eq 0 ]; then \
 		echo "test-sim-unit-a: no files selected"; \
 	else \
@@ -231,8 +239,8 @@ test-sim-unit-a: ## Run shard 0/6 of fast simulator rule tests and lightweight J
 	fi
 
 .PHONY: test-sim-unit-b
-test-sim-unit-b: ## Run shard 1/6 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
-	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 1/6 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+test-sim-unit-b: ## Run shard 1/8 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 1/8 --extra $(SIM_UNIT_EXTRA_TESTS)); \
 	if [ $${#files[@]} -eq 0 ]; then \
 		echo "test-sim-unit-b: no files selected"; \
 	else \
@@ -241,8 +249,8 @@ test-sim-unit-b: ## Run shard 1/6 of fast simulator rule tests and lightweight J
 	fi
 
 .PHONY: test-sim-unit-c
-test-sim-unit-c: ## Run shard 2/6 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
-	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 2/6 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+test-sim-unit-c: ## Run shard 2/8 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 2/8 --extra $(SIM_UNIT_EXTRA_TESTS)); \
 	if [ $${#files[@]} -eq 0 ]; then \
 		echo "test-sim-unit-c: no files selected"; \
 	else \
@@ -251,8 +259,8 @@ test-sim-unit-c: ## Run shard 2/6 of fast simulator rule tests and lightweight J
 	fi
 
 .PHONY: test-sim-unit-d
-test-sim-unit-d: ## Run shard 3/6 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
-	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 3/6 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+test-sim-unit-d: ## Run shard 3/8 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 3/8 --extra $(SIM_UNIT_EXTRA_TESTS)); \
 	if [ $${#files[@]} -eq 0 ]; then \
 		echo "test-sim-unit-d: no files selected"; \
 	else \
@@ -261,8 +269,8 @@ test-sim-unit-d: ## Run shard 3/6 of fast simulator rule tests and lightweight J
 	fi
 
 .PHONY: test-sim-unit-e
-test-sim-unit-e: ## Run shard 4/6 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
-	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 4/6 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+test-sim-unit-e: ## Run shard 4/8 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 4/8 --extra $(SIM_UNIT_EXTRA_TESTS)); \
 	if [ $${#files[@]} -eq 0 ]; then \
 		echo "test-sim-unit-e: no files selected"; \
 	else \
@@ -271,10 +279,30 @@ test-sim-unit-e: ## Run shard 4/6 of fast simulator rule tests and lightweight J
 	fi
 
 .PHONY: test-sim-unit-f
-test-sim-unit-f: ## Run shard 5/6 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
-	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 5/6 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+test-sim-unit-f: ## Run shard 5/8 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 5/8 --extra $(SIM_UNIT_EXTRA_TESTS)); \
 	if [ $${#files[@]} -eq 0 ]; then \
 		echo "test-sim-unit-f: no files selected"; \
+	else \
+		./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
+		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"; \
+	fi
+
+.PHONY: test-sim-unit-g
+test-sim-unit-g: ## Run shard 6/8 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 6/8 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+	if [ $${#files[@]} -eq 0 ]; then \
+		echo "test-sim-unit-g: no files selected"; \
+	else \
+		./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
+		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"; \
+	fi
+
+.PHONY: test-sim-unit-h
+test-sim-unit-h: ## Run shard 7/8 of fast simulator rule tests and lightweight JAX-importing unit tests in a single warm shared-process pytest run.
+	@mapfile -t files < <(python3 scripts/ci/list_stage_files.py sim-unit --shard 7/8 --extra $(SIM_UNIT_EXTRA_TESTS)); \
+	if [ $${#files[@]} -eq 0 ]; then \
+		echo "test-sim-unit-h: no files selected"; \
 	else \
 		./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
 		./scripts/ci/timed.sh pytest env MAPGEN_TEST_EAGER=0 $(UV_RUN) pytest -p no:xdist --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run and not slow_bench and not jit" --durations=40 $(PAUSED_IGNORE) -- "$${files[@]}"; \

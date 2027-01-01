@@ -37,6 +37,8 @@ SIM_UNIT_STAGES = (
     "sim-unit-d",
     "sim-unit-e",
     "sim-unit-f",
+    "sim-unit-g",
+    "sim-unit-h",
 )
 
 
@@ -207,7 +209,7 @@ def test_push_test_stages_are_gated_under_the_push_dind_limit() -> None:
     budget = budgets.pop()
     # Leave headroom for dind, OS, and ungated fast stages (lint, solve).
     assert budget <= limit - 1536, (budget, limit)
-    # Up to 2 of the 6 sim-unit shards may run concurrently inside the push pod, never 3+.
+    # Up to 2 of the 8 sim-unit shards may run concurrently inside the push pod, never 3+.
     sim_plans = [_push_plan_mib(name) for name in SIM_UNIT_STAGES]
     assert sum(sim_plans[:2]) <= budget, (sim_plans[:2], budget)
     assert sum(sim_plans[:3]) > budget, (sim_plans[:3], budget)
