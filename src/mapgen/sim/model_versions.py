@@ -304,6 +304,15 @@ RULE_SOURCES: Final = {
 }
 # The modules that those import and that change no round, each with the reason.
 NO_RULE: Final = {
+    "_boxwalk_gpu": "walks many boxes on the GPU, with the same result",
+    "_cuda_hull_links": "builds and walks hull links on the GPU, with the same result",
+    "_cuda_nvrtc": "compiles",
+    "_cuda_openings": "computes the openings of a map on the GPU, with the same result",
+    "_cuda_openings_kernels": "computes the openings of a map on the GPU, with the same result",
+    "_gpu_lock": "lets one thread at a time use the GPU",
+    "_hullfield_gpu": "builds hull fields on the GPU, with the same result",
+    "_hullfield_gpu_raster": "builds hull fields on the GPU, with the same result",
+    "xlaflags": "sets the compiler's flags",
     "aot": "compiles",
     "builderhash": "names the code that built a map",
     "_calibrate_report": "fits the simulator to telemetry",
