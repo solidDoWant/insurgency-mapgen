@@ -1,6 +1,7 @@
 """The collision mesh built from brushes, and the segment visibility tests on it."""
 
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import pytest
@@ -662,3 +663,226 @@ def test_eval_cvx_pairs_5shifts_gpu_matches_cpu_exact_including_borderline(monke
         (gpu_op.clip, cpu_op.clip),
     ):
         np.testing.assert_array_equal(g_arr, c_arr)
+
+
+def _assert_openings_equal(got: Any, ref: Any) -> None:
+    for g_arr, c_arr in (
+        (got.keys, ref.keys),
+        (got.low, ref.low),
+        (got.high, ref.high),
+        (got.mask, ref.mask),
+        (got.clip, ref.clip),
+    ):
+        np.testing.assert_array_equal(g_arr, c_arr)
+
+
+def test_openings_vram_span_primitives_match_cpu_exact() -> None:
+    """VRAM `_merge_spans_into`, `_shared_spans_gpu`, `_drop_covered_gpu`, and `_empty_rows_gpu` match CPU exact."""
+    import jax.numpy as jnp  # noqa: PLC0415
+
+    from mapgen.geometry import _openings_fast as of  # noqa: PLC0415
+    from mapgen.geometry import _openings_vram as ov  # noqa: PLC0415
+    from mapgen.geometry.collision import _empty_rows, _merge_spans, _shared_spans  # noqa: PLC0415
+
+    rng = np.random.default_rng(7711)
+    n_cells, span_cap, row_cap = 16, 4096, 1024
+    n_cols = n_cells * 64
+
+    def _rand_spans(n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        c = rng.integers(0, n_cols, size=n, dtype=np.int64)
+        lo = rng.integers(-64, 128, size=n).astype(np.float64) * 0.25
+        hi = lo + rng.integers(1, 32, size=n).astype(np.float64) * 0.25
+        return c, lo, hi
+
+    def _to_gpu(sp: tuple[np.ndarray, np.ndarray, np.ndarray]) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        c = np.full(span_cap, ov._SENTINEL_COL, dtype=np.int32)
+        lo, hi = np.zeros(span_cap, dtype=np.float32), np.zeros(span_cap, dtype=np.float32)
+        m = len(sp[0])
+        c[:m], lo[:m], hi[:m] = sp[0].astype(np.int32), sp[1].astype(np.float32), sp[2].astype(np.float32)
+        return jnp.asarray(c), jnp.asarray(lo), jnp.asarray(hi)
+
+    def _from_gpu(sp: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        c = np.asarray(sp[0], dtype=np.int64)
+        valid = c < ov._SENTINEL_COL
+        return c[valid], np.asarray(sp[1], dtype=np.float64)[valid], np.asarray(sp[2], dtype=np.float64)[valid]
+
+    a_cpu, b_cpu = _rand_spans(600), _rand_spans(600)
+    am_cpu, bm_cpu = _merge_spans(a_cpu), _merge_spans(b_cpu)
+    am_gpu, ov_a, _ = ov._merge_spans_into(*_to_gpu(a_cpu), out_cap=span_cap, cell_cap=n_cells)
+    bm_gpu, ov_b, _ = ov._merge_spans_into(*_to_gpu(b_cpu), out_cap=span_cap, cell_cap=n_cells)
+    assert not bool(ov_a)
+    assert not bool(ov_b)
+    for g, r in zip(_from_gpu(am_gpu), am_cpu, strict=True):
+        np.testing.assert_array_equal(g, r)
+    for g, r in zip(_from_gpu(bm_gpu), bm_cpu, strict=True):
+        np.testing.assert_array_equal(g, r)
+
+    sh_cpu = _merge_spans(_shared_spans(am_cpu, bm_cpu, other_sorted=True))
+    sh_gpu_raw, ov_s, _ = ov._shared_spans_gpu(am_gpu, bm_gpu, out_cap=span_cap, cell_cap=n_cells)
+    sh_gpu, ov_sm, _ = ov._merge_spans_into(*sh_gpu_raw, out_cap=span_cap, cell_cap=n_cells)
+    assert not bool(ov_s)
+    assert not bool(ov_sm)
+    for g, r in zip(_from_gpu(sh_gpu), sh_cpu, strict=True):
+        np.testing.assert_array_equal(g, r)
+
+    drop_cpu = _merge_spans(of._drop_covered(bm_cpu, am_cpu, of._cover_meta(am_cpu, n_cols)))
+    drop_gpu, ov_d, _ = ov._merge_spans_into(*ov._drop_covered_gpu(bm_gpu, am_gpu), out_cap=span_cap, cell_cap=n_cells)
+    assert not bool(ov_d)
+    for g, r in zip(_from_gpu(drop_gpu), drop_cpu, strict=True):
+        np.testing.assert_array_equal(g, r)
+
+    er_cpu = _empty_rows(am_cpu, n_cells, merged=True)
+    ec, elo, ehi, emlo, emhi, en, eov, _ = ov._empty_rows_gpu(
+        am_gpu, jnp.int32(n_cells), cell_cap=n_cells, row_cap=row_cap
+    )
+    assert not bool(eov)
+    n_rows = int(en)
+    mask64 = np.asarray(emlo[:n_rows], dtype=np.uint64) | (np.asarray(emhi[:n_rows], dtype=np.uint64) << np.uint64(32))
+    np.testing.assert_array_equal(np.asarray(ec[:n_rows], dtype=np.int64), er_cpu[0])
+    np.testing.assert_array_equal(np.asarray(elo[:n_rows], dtype=np.float32), er_cpu[1])
+    np.testing.assert_array_equal(np.asarray(ehi[:n_rows], dtype=np.float32), er_cpu[2])
+    np.testing.assert_array_equal(mask64, er_cpu[3])
+
+
+def _vram_test_scene(rng: np.random.Generator) -> tuple[list[Any], list[Any], np.ndarray]:
+    """Build a complex multi-story scene with boxes, rotated prisms, sloped wedges, clips, and a holed cell grid."""
+    from mapgen.geometry.collision import Solid  # noqa: PLC0415
+
+    def _box(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> Solid:
+        n = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], np.float64)
+        d = np.array([hi[0], -lo[0], hi[1], -lo[1], hi[2], -lo[2]], np.float64)
+        return Solid(n, d, np.array(lo, np.float64), np.array(hi, np.float64))
+
+    def _rot_prism(
+        center: tuple[float, float], size: tuple[float, float], z_span: tuple[float, float], angle: float
+    ) -> Solid:
+        cx, cy = center
+        w, h = size
+        z0, z1 = z_span
+        c, s = float(np.cos(angle)), float(np.sin(angle))
+        n = np.array([[c, s, 0], [-c, -s, 0], [-s, c, 0], [s, -c, 0], [0, 0, 1], [0, 0, -1]], np.float64)
+        pts = np.array(
+            [
+                [cx + dx * c - dy * s, cy + dx * s + dy * c, z]
+                for dx in (-w / 2, w / 2)
+                for dy in (-h / 2, h / 2)
+                for z in (z0, z1)
+            ],
+            np.float64,
+        )
+        return Solid(n, (pts @ n.T).max(axis=0), pts.min(axis=0), pts.max(axis=0))
+
+    def _sloped_wedge(
+        center: tuple[float, float], size: tuple[float, float], z_span: tuple[float, float], *, invert: bool = False
+    ) -> Solid:
+        cx, cy = center
+        w, h = size
+        z0, z1 = z_span
+        if not invert:
+            pts = np.array(
+                [
+                    [cx - w / 2, cy - h / 2, z0],
+                    [cx + w / 2, cy - h / 2, z0],
+                    [cx + w / 2, cy + h / 2, z0],
+                    [cx - w / 2, cy + h / 2, z0],
+                    [cx - w / 2, cy - h / 2, z1],
+                    [cx - w / 2, cy + h / 2, z1],
+                ],
+                np.float64,
+            )
+            slope = np.array([z1 - z0, 0.0, w], np.float64)
+            n = np.array([[-1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], slope / np.linalg.norm(slope)], np.float64)
+        else:
+            pts = np.array(
+                [
+                    [cx - w / 2, cy - h / 2, z1],
+                    [cx + w / 2, cy - h / 2, z1],
+                    [cx + w / 2, cy + h / 2, z1],
+                    [cx - w / 2, cy + h / 2, z1],
+                    [cx + w / 2, cy - h / 2, z0],
+                    [cx + w / 2, cy + h / 2, z0],
+                ],
+                np.float64,
+            )
+            slope = np.array([z1 - z0, 0.0, -w], np.float64)
+            n = np.array([[1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, 1], slope / np.linalg.norm(slope)], np.float64)
+        return Solid(n, (pts @ n.T).max(axis=0), pts.min(axis=0), pts.max(axis=0))
+
+    bx, by = 4096.0, -4096.0
+    view_solids: list[Solid] = [
+        _box((bx - 16.0, by - 16.0, -16.0), (bx + 96.0, by + 96.0, 0.0)),
+        _box((bx + 8.0, by + 8.0, 48.0), (bx + 72.0, by + 72.0, 56.0)),
+        _box((bx + 8.0, by + 8.0, 104.0), (bx + 72.0, by + 72.0, 112.0)),
+        _box((bx + 16.0, by + 8.0, 0.0), (bx + 24.0, by + 40.0, 48.0)),
+        _box((bx + 24.6, by + 8.0, 0.0), (bx + 32.0, by + 40.0, 48.0)),
+        _box((bx + 8.0, by + 44.0, 0.0), (bx + 48.0, by + 52.0, 48.0)),
+        _box((bx + 8.0, by + 52.5, 0.0), (bx + 48.0, by + 60.0, 48.0)),
+        _box((bx + 40.0, by + 16.0, 0.0), (bx + 48.0, by + 24.0, 48.0)),
+        _box((bx + 48.5, by + 24.5, 0.0), (bx + 56.0, by + 32.0, 48.0)),
+        _box((bx + 4.0, by + 4.0, 10.0 - 1e-12), (bx + 12.0, by + 12.0, 20.0 + 1e-12)),
+        _rot_prism((bx + 28.5, by + 28.5), (14.0, 10.0), (0.0, 48.0), 0.7853981633974483),
+        _sloped_wedge((bx + 52.5, by + 44.5), (18.0, 16.0), (4.0, 44.0), invert=False),
+        _sloped_wedge((bx + 60.5, by + 20.5), (16.0, 14.0), (60.0, 96.0), invert=True),
+    ]
+    for _ in range(8):
+        view_solids.append(
+            _rot_prism(
+                (bx + float(rng.uniform(4, 72)), by + float(rng.uniform(4, 72))),
+                (float(rng.uniform(5, 16)), float(rng.uniform(5, 16))),
+                (float(rng.uniform(0, 16)), float(rng.uniform(32, 72))),
+                float(rng.uniform(0.1, 1.5)),
+            )
+        )
+    clip_solids: list[Solid] = [
+        _box((bx + 20.0, by + 20.0, 0.0), (bx + 36.0, by + 36.0, 32.0)),
+        _box((bx + 36.5, by + 20.0, 0.0), (bx + 44.0, by + 36.0, 32.0)),
+        _sloped_wedge((bx + 30.0, by + 56.0), (16.0, 12.0), (0.0, 40.0), invert=False),
+    ]
+    gx, gy = np.meshgrid(np.arange(512, 520), np.arange(-512, -504), indexing="ij")
+    all_cells = np.column_stack([gx.ravel(), gy.ravel()]).astype(np.int64)
+    keep_mask = np.ones(len(all_cells), dtype=np.bool_)
+    keep_mask[rng.choice(len(all_cells), size=14, replace=False)] = False
+    return view_solids, clip_solids, all_cells[keep_mask]
+
+
+def test_openings_among_vram_e2e_matches_cpu_bit_exact(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End-to-end VRAM `openings_among` matches CPU reference with 0 diffs across multi-story boxes, rotated prisms,
+    upward/downward sloped convex solids, clips, axis/border/diagonal cracks, and borderline coordinates."""
+    from mapgen.geometry import _openings_fast as of  # noqa: PLC0415
+    from mapgen.geometry import _openings_vram as ov  # noqa: PLC0415
+    from mapgen.geometry import collision as col_mod  # noqa: PLC0415
+    from mapgen.geometry.collision import openings_among  # noqa: PLC0415
+
+    view_solids, clip_solids, cells = _vram_test_scene(np.random.default_rng(9001))
+    indexed = (of.SolidIndex(view_solids), of.SolidIndex(clip_solids))
+
+    monkeypatch.setattr(col_mod, "_use_vram_openings", lambda _n: False)
+    cpu_op = openings_among(view_solids, clip_solids, cells, indexed=indexed)
+    monkeypatch.setattr(col_mod, "_use_vram_openings", lambda _n: True)
+    vram_op = openings_among(view_solids, clip_solids, cells, indexed=indexed)
+    _assert_openings_equal(vram_op, cpu_op)
+
+    # View-only (no clips) parity.
+    empty_idx = of.SolidIndex([])
+    monkeypatch.setattr(col_mod, "_use_vram_openings", lambda _n: False)
+    cpu_nc = openings_among(view_solids, [], cells, indexed=(indexed[0], empty_idx))
+    monkeypatch.setattr(col_mod, "_use_vram_openings", lambda _n: True)
+    vram_nc = openings_among(view_solids, [], cells, indexed=(indexed[0], empty_idx))
+    _assert_openings_equal(vram_nc, cpu_nc)
+
+    # Clean multi-story boxes + cracks must execute 100% on device with zero CPU fallback cells.
+    clean_boxes = view_solids[:9]
+    clean_idx = (of.SolidIndex(clean_boxes), empty_idx)
+    fallback_calls: list[int] = []
+    orig_fallback = ov.opening_rows_indexed
+
+    def _spy_fallback(*args: Any, **kwargs: Any) -> Any:
+        fallback_calls.append(len(args[2]))
+        return orig_fallback(*args, **kwargs)
+
+    monkeypatch.setattr(ov, "opening_rows_indexed", _spy_fallback)
+    monkeypatch.setattr(col_mod, "_use_vram_openings", lambda _n: True)
+    vram_clean = openings_among(clean_boxes, [], cells, indexed=clean_idx)
+    assert fallback_calls == []
+    monkeypatch.setattr(col_mod, "_use_vram_openings", lambda _n: False)
+    _assert_openings_equal(vram_clean, openings_among(clean_boxes, [], cells, indexed=clean_idx))

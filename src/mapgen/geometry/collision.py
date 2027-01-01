@@ -1737,6 +1737,15 @@ def _spatial_cell_parts(cells: NDArray[np.int64]) -> list[NDArray[np.int64]]:
     return parts
 
 
+def _use_vram_openings(cell_count: int) -> bool:
+    """Return True when the end-to-end VRAM `openings_among` pipeline should handle `cell_count` cells."""
+    if cell_count < 16:
+        return False
+    from mapgen.geometry._openings_vram import vram_openings_available  # noqa: PLC0415
+
+    return vram_openings_available()
+
+
 def openings_among(
     view: Sequence[Solid],
     clips: Sequence[Solid],
@@ -1756,7 +1765,22 @@ def openings_among(
         return Openings(np.zeros(0, np.int64), empty, empty, np.zeros(0, np.uint64), np.zeros(0, np.bool_))
     parts = _spatial_cell_parts(cells)
     solids_indexed = (SolidIndex(view), SolidIndex(clips)) if indexed is None else indexed
-    rows = list(each(_opening_rows, parts, solids_indexed))
+    if (each is _each or getattr(each, "__name__", None) == "_shared_out") and _use_vram_openings(len(cells)):
+        from mapgen.geometry._openings_vram import openings_among_vram  # noqa: PLC0415
+
+        rows = openings_among_vram(
+            solids_indexed[0],
+            solids_indexed[1],
+            parts,
+            cell_grid_fn=_cell_grid,
+            merge_spans_fn=_merge_spans,
+            shared_spans_fn=_shared_spans,
+            both_spans_fn=both_spans,
+            empty_rows_fn=_empty_rows,
+            cell_keys_fn=_cell_keys,
+        )
+    else:
+        rows = list(each(_opening_rows, parts, solids_indexed))
     # Those of a view first, then those of a mover, each sorted by cell key (preserving per-cell interval order).
     cols_by_clip: list[tuple[NDArray[Any], ...]] = []
     for clip in (False, True):
