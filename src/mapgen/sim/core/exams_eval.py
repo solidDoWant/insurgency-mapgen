@@ -600,6 +600,49 @@ def _resolve_obs_max_ticks(policy: LoadedCorePolicy | None, rules: ObjectiveRule
     return max(1, int(rules.round_time_ticks))
 
 
+def _half_team_ctrl_slice(num_agents: int, controlled_agent: int) -> tuple[int, int]:
+    """Return the static ``(start, end)`` slot slice owned by ``controlled_agent``'s team in ``sim_reset``."""
+    half = num_agents // 2
+    if half <= 0:
+        return (0, num_agents)
+    if controlled_agent < half:
+        return (0, half)
+    return (half, num_agents)
+
+
+def _slice_ctrl_agents(arr: jax.Array, ctrl_start: int, ctrl_end: int, *, use_slice: bool) -> jax.Array:
+    """Slice ``arr[:, ctrl_start:ctrl_end, ...]`` when evaluating a team sub-slice."""
+    return arr[:, ctrl_start:ctrl_end, ...] if use_slice else arr
+
+
+def _scatter_ctrl_agents(
+    base: jax.Array,
+    ctrl_vals: jax.Array,
+    ctrl_start: int,
+    ctrl_end: int,
+    *,
+    use_slice: bool,
+) -> jax.Array:
+    """Scatter ``ctrl_vals`` into ``base[:, ctrl_start:ctrl_end, ...]`` when evaluating a team sub-slice."""
+    return base.at[:, ctrl_start:ctrl_end, ...].set(ctrl_vals) if use_slice else ctrl_vals
+
+
+def _pad_ctrl_agents(
+    ctrl_vals: jax.Array,
+    num_agents: int,
+    ctrl_start: int,
+    ctrl_end: int,
+    *,
+    use_slice: bool,
+) -> jax.Array:
+    """Zero-pad ``ctrl_vals[B, num_ctrl, D]`` back to ``float32[B, num_agents, D]`` when sliced."""
+    if not use_slice:
+        return ctrl_vals
+    batch_size = int(ctrl_vals.shape[0])
+    feat_dim = int(ctrl_vals.shape[-1])
+    return jnp.zeros((batch_size, num_agents, feat_dim), dtype=jnp.float32).at[:, ctrl_start:ctrl_end, :].set(ctrl_vals)
+
+
 def _select_full_team_flat_actions(
     carry: _ExamCarry,
     act_key: PRNGKey,
@@ -607,7 +650,7 @@ def _select_full_team_flat_actions(
     config: SimConfig,
     *,
     mode: ExamMode,
-    obs_max_ticks: int,
+    obs_max_ticks: int | jax.Array,
     policy_params: ActorCriticParams | None,
     policy_obs_norm: RunningStats | None,
     policy_meta: _PolicyStaticMeta | None,
@@ -616,72 +659,90 @@ def _select_full_team_flat_actions(
     lower_meta: _PolicyStaticMeta | None,
     fixed_objective_directive: bool = False,
     deterministic: bool = True,
+    ctrl_slice: tuple[int, int] | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute ``(flat_ctrl[B, A, D], next_pol_h, next_low_h, next_last_pol, next_dir)`` for full-team mode."""
     batch_size = int(carry.state.tick.shape[0])
     num_agents = config.caps.agents
-    next_pol_h = carry.policy_hidden
-    next_low_h = carry.lower_hidden
-    next_last_pol = carry.last_policy_action
-    next_dir = carry.active_directive
+    next_pol_h, next_low_h, next_last_pol, next_dir = (
+        carry.policy_hidden,
+        carry.lower_hidden,
+        carry.last_policy_action,
+        carry.active_directive,
+    )
 
     if mode == "random":
         flat_ctrl_ba = jax.random.uniform(
-            act_key,
-            (batch_size, num_agents, FLAT_ACTION_DIM),
-            dtype=jnp.float32,
-            minval=-1.0,
-            maxval=1.0,
+            act_key, (batch_size, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32, minval=-1.0, maxval=1.0
         )
         return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol, next_dir
     if mode == "idle":
-        flat_ctrl_ba = jnp.zeros((batch_size, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32)
-        return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol, next_dir
+        return (
+            jnp.zeros((batch_size, num_agents, FLAT_ACTION_DIM), dtype=jnp.float32),
+            next_pol_h,
+            next_low_h,
+            next_last_pol,
+            next_dir,
+        )
 
     assert policy_params is not None
     assert policy_obs_norm is not None
     assert policy_meta is not None
-    obs_flat = _build_obs(
-        carry.state,
-        config,
-        max_ticks=obs_max_ticks,
-        tables=tables,
-        l0_only=_can_use_l0_only_obs(policy_meta, lower_meta, config.caps),
-    ).reshape(batch_size * num_agents, -1)
+    ctrl_start, ctrl_end = (0, num_agents) if ctrl_slice is None else ctrl_slice
+    num_ctrl = ctrl_end - ctrl_start
+    use_slice = (ctrl_start != 0) or (ctrl_end != num_agents)
+
+    obs_flat = _slice_ctrl_agents(
+        _build_obs(
+            carry.state,
+            config,
+            max_ticks=obs_max_ticks,
+            tables=tables,
+            l0_only=_can_use_l0_only_obs(policy_meta, lower_meta, config.caps),
+        ),
+        ctrl_start,
+        ctrl_end,
+        use_slice=use_slice,
+    ).reshape(batch_size * num_ctrl, -1)
     need_ord = bool(policy_meta.categorical_action_slices) or (
         lower_meta is not None and bool(lower_meta.categorical_action_slices)
     )
     ord_mask_flat = (
-        ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
-            batch_size * num_agents, -1
-        )
+        _slice_ctrl_agents(
+            ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world),
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        ).reshape(batch_size * num_ctrl, -1)
         if need_ord
         else None
     )
-    pol_cat_masks = _flat_ord_cat_masks(
-        policy_meta,
-        ord_mask_flat,
-        l1_mask=(
-            l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
-                batch_size * num_agents, -1
-            )
-            if (policy_meta.categorical_action_slices and policy_meta.action_dim == L1_ACTION_DIM)
-            else None
-        ),
+    l1_mask_flat = (
+        _slice_ctrl_agents(
+            l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world),
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        ).reshape(batch_size * num_ctrl, -1)
+        if (policy_meta.categorical_action_slices and policy_meta.action_dim == L1_ACTION_DIM)
+        else None
     )
-    pol_h_flat = carry.policy_hidden.reshape(batch_size * num_agents, -1)
+    pol_cat_masks = _flat_ord_cat_masks(policy_meta, ord_mask_flat, l1_mask=l1_mask_flat)
+    pol_h_ctrl = _slice_ctrl_agents(carry.policy_hidden, ctrl_start, ctrl_end, use_slice=use_slice)
     done_b = carry.state.objectives.outcome != jnp.int8(0)
-    done_flat = jnp.broadcast_to(done_b[:, None], (batch_size, num_agents)).reshape(batch_size * num_agents)
+    done_flat = jnp.broadcast_to(done_b[:, None], (batch_size, num_ctrl)).reshape(batch_size * num_ctrl)
     fixed_suffix_flat: jax.Array | None = None
     if fixed_objective_directive and lower_params is None:
         obj_dir = _fixed_objective_l1_directive(carry.state, tables)
-        fixed_suffix_flat = project_l1_directive_obs(obj_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
+        fixed_suffix_flat = _slice_ctrl_agents(
+            project_l1_directive_obs(obj_dir, carry.state.agents), ctrl_start, ctrl_end, use_slice=use_slice
+        ).reshape(batch_size * num_ctrl, -1)
     pol_key, low_key = jax.random.split(act_key)
     cand_pol_act_flat, cand_pol_h_flat = _eval_policy_step(
         policy_params,
         policy_obs_norm,
         obs_flat,
-        pol_h_flat,
+        pol_h_ctrl.reshape(batch_size * num_ctrl, -1),
         done_b=done_flat,
         p_meta=policy_meta,
         suffix_b=fixed_suffix_flat,
@@ -689,9 +750,8 @@ def _select_full_team_flat_actions(
         key=pol_key,
         categorical_masks=pol_cat_masks,
     )
-    pol_act_dim = int(cand_pol_act_flat.shape[-1])
-    cand_pol_act = cand_pol_act_flat.reshape(batch_size, num_agents, pol_act_dim)
-    cand_pol_h = cand_pol_h_flat.reshape(batch_size, num_agents, -1)
+    cand_pol_act = cand_pol_act_flat.reshape(batch_size, num_ctrl, int(cand_pol_act_flat.shape[-1]))
+    cand_pol_h = cand_pol_h_flat.reshape(batch_size, num_ctrl, -1)
     stride = max(1, policy_meta.decision_stride)
     update_pol = (
         (carry.state.tick % jnp.int32(stride)) == jnp.int32(0)
@@ -699,15 +759,19 @@ def _select_full_team_flat_actions(
         else jnp.ones((batch_size,), dtype=jnp.bool_)
     )
     if stride > 1:
-        pol_act = jnp.where(update_pol[:, None, None], cand_pol_act, carry.last_policy_action)
-        next_pol_h = jnp.where(update_pol[:, None, None], cand_pol_h, carry.policy_hidden)
+        prev_last_pol = _slice_ctrl_agents(carry.last_policy_action, ctrl_start, ctrl_end, use_slice=use_slice)
+        pol_act_ctrl = jnp.where(update_pol[:, None, None], cand_pol_act, prev_last_pol)
+        next_pol_h_ctrl = jnp.where(update_pol[:, None, None], cand_pol_h, pol_h_ctrl)
     else:
-        pol_act = cand_pol_act
-        next_pol_h = cand_pol_h
-    next_last_pol = pol_act
+        pol_act_ctrl, next_pol_h_ctrl = cand_pol_act, cand_pol_h
+    next_pol_h = _scatter_ctrl_agents(carry.policy_hidden, next_pol_h_ctrl, ctrl_start, ctrl_end, use_slice=use_slice)
+    next_last_pol = _scatter_ctrl_agents(
+        carry.last_policy_action, pol_act_ctrl, ctrl_start, ctrl_end, use_slice=use_slice
+    )
 
     if lower_params is not None and lower_obs_norm is not None and lower_meta is not None:
-        cand_dir = decode_l1_directive(_normalize_l1_action(cand_pol_act), carry.state.agents)
+        cand_pol_full = _pad_ctrl_agents(cand_pol_act, num_agents, ctrl_start, ctrl_end, use_slice=use_slice)
+        cand_dir = decode_l1_directive(_normalize_l1_action(cand_pol_full), carry.state.agents)
         next_dir = (
             jax.tree.map(
                 lambda a, b: jnp.where(update_pol.reshape((batch_size,) + (1,) * (a.ndim - 1)), a, b),
@@ -717,9 +781,12 @@ def _select_full_team_flat_actions(
             if stride > 1
             else cand_dir
         )
-        dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
-        low_h_flat = carry.lower_hidden.reshape(batch_size * num_agents, -1)
-        low_cat_masks = _flat_ord_cat_masks(lower_meta, ord_mask_flat)
+        dir_obs_flat = _slice_ctrl_agents(
+            project_l1_directive_obs(next_dir, carry.state.agents), ctrl_start, ctrl_end, use_slice=use_slice
+        ).reshape(batch_size * num_ctrl, -1)
+        low_h_flat = _slice_ctrl_agents(carry.lower_hidden, ctrl_start, ctrl_end, use_slice=use_slice).reshape(
+            batch_size * num_ctrl, -1
+        )
         l0_act_flat, next_low_h_flat = _eval_policy_step(
             lower_params,
             lower_obs_norm,
@@ -730,12 +797,26 @@ def _select_full_team_flat_actions(
             suffix_b=dir_obs_flat,
             deterministic=deterministic,
             key=low_key,
-            categorical_masks=low_cat_masks,
+            categorical_masks=_flat_ord_cat_masks(lower_meta, ord_mask_flat),
         )
-        flat_ctrl_ba = _pad_legacy_flat_action(l0_act_flat).reshape(batch_size, num_agents, -1)
-        next_low_h = next_low_h_flat.reshape(batch_size, num_agents, -1)
+        flat_ctrl_ba = _pad_ctrl_agents(
+            _pad_legacy_flat_action(l0_act_flat).reshape(batch_size, num_ctrl, -1),
+            num_agents,
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        )
+        next_low_h = _scatter_ctrl_agents(
+            carry.lower_hidden,
+            next_low_h_flat.reshape(batch_size, num_ctrl, -1),
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        )
     else:
-        flat_ctrl_ba = _pad_legacy_flat_action(pol_act)
+        flat_ctrl_ba = _pad_ctrl_agents(
+            _pad_legacy_flat_action(pol_act_ctrl), num_agents, ctrl_start, ctrl_end, use_slice=use_slice
+        )
     return flat_ctrl_ba, next_pol_h, next_low_h, next_last_pol, next_dir
 
 
@@ -954,7 +1035,7 @@ def _select_exam_policy_action(
             tables,
             config,
             mode=mode,  # ty: ignore[invalid-argument-type]
-            obs_max_ticks=obs_max_ticks,  # ty: ignore[invalid-argument-type]
+            obs_max_ticks=obs_max_ticks,
             policy_params=policy_params,
             policy_obs_norm=policy_obs_norm,
             policy_meta=policy_meta,
@@ -963,6 +1044,7 @@ def _select_exam_policy_action(
             lower_meta=lower_meta,
             fixed_objective_directive=fixed_objective_directive,
             deterministic=deterministic,
+            ctrl_slice=_half_team_ctrl_slice(num_agents, controlled_agent),
         )
         has_dir = lower_params is not None
         leaf_meta = lower_meta if has_dir else policy_meta
@@ -1263,7 +1345,15 @@ def _eval_exam_rollout_jit(
         )
         return next_carry
 
-    final_carry = jax.lax.fori_loop(jnp.int32(0), max_ticks, _body, init_carry)
+    def _cond(loop_state: tuple[jax.Array, _ExamCarry]) -> jax.Array:
+        t, carry = loop_state
+        return (t < max_ticks) & jnp.any(carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
+
+    def _step(loop_state: tuple[jax.Array, _ExamCarry]) -> tuple[jax.Array, _ExamCarry]:
+        t, carry = loop_state
+        return t + jnp.int32(1), _body(t, carry)
+
+    _, final_carry = jax.lax.while_loop(_cond, _step, (jnp.int32(0), init_carry))
     outcome = final_carry.state.objectives.outcome
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
     is_def = (ctrl_team != jnp.int8(rules.attacking_team)) & (ctrl_team != jnp.int8(TEAM_NONE))
@@ -1877,7 +1967,15 @@ def _eval_l2_exam_rollout_jit(
         )
         return next_carry
 
-    final_carry = jax.lax.fori_loop(jnp.int32(0), max_ticks, _body, init_carry)
+    def _cond(loop_state: tuple[jax.Array, _L2ExamCarry]) -> jax.Array:
+        t, carry = loop_state
+        return (t < max_ticks) & jnp.any(carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
+
+    def _step(loop_state: tuple[jax.Array, _L2ExamCarry]) -> tuple[jax.Array, _L2ExamCarry]:
+        t, carry = loop_state
+        return t + jnp.int32(1), _body(t, carry)
+
+    _, final_carry = jax.lax.while_loop(_cond, _step, (jnp.int32(0), init_carry))
     outcome = final_carry.state.objectives.outcome
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
     is_def = (ctrl_team != jnp.int8(rules.attacking_team)) & (ctrl_team != jnp.int8(TEAM_NONE))

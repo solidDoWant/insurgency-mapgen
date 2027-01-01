@@ -1180,7 +1180,15 @@ def _eval_l0_combat_rollout_jit(
         )
         return next_carry
 
-    final_carry = jax.lax.fori_loop(jnp.int32(0), max_ticks, _body, init_carry)
+    def _cond(loop_state: tuple[jax.Array, _CombatExamCarry]) -> jax.Array:
+        t, carry = loop_state
+        return (t < max_ticks) & jnp.any(~carry.done)
+
+    def _step(loop_state: tuple[jax.Array, _CombatExamCarry]) -> tuple[jax.Array, _CombatExamCarry]:
+        t, carry = loop_state
+        return t + jnp.int32(1), _body(t, carry)
+
+    _, final_carry = jax.lax.while_loop(_cond, _step, (jnp.int32(0), init_carry))
     return _ExamBatchOut(
         won=final_carry.won.astype(jnp.float32),
         total_reward=final_carry.total_reward,
@@ -1546,7 +1554,6 @@ def _l0_obedience_renew_window(
         "config",
         "rules",
         "episodes_per_map",
-        "max_ticks",
         "controlled_agent",
         "enable_pickups",
         "deterministic",
@@ -1562,7 +1569,7 @@ def _eval_l0_obedience_rollout_jit(
     config: SimConfig,
     rules: ObjectiveRules,
     episodes_per_map: int,
-    max_ticks: int,
+    max_ticks: jax.Array,
     obs_max_ticks: jax.Array,
     directive_renew_ticks: jax.Array,
     controlled_agent: int,
@@ -1626,7 +1633,8 @@ def _eval_l0_obedience_rollout_jit(
 
     use_l0_only = enable_pickups or _can_use_l0_only_obs(policy_meta, None, config.caps)
 
-    def _body(carry: _L0ObedienceCarry, tick_key: PRNGKey) -> tuple[_L0ObedienceCarry, None]:
+    def _body(t: jax.Array, carry: _L0ObedienceCarry) -> _L0ObedienceCarry:
+        tick_key = jax.random.fold_in(k_scan, t)
         npc_key, pol_key, step_key, renew_key = jax.random.split(tick_key, 4)
         base_ctrl_obs = build_obs_single(
             carry.state,
@@ -1748,9 +1756,17 @@ def _eval_l0_obedience_rollout_jit(
             util_uncommanded_windows=carry.util_uncommanded_windows + flushed_uncomm,
             pickup_completed=next_pickup_completed,
         )
-        return next_carry, None
+        return next_carry
 
-    final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(k_scan, max_ticks))
+    def _cond(loop_state: tuple[jax.Array, _L0ObedienceCarry]) -> jax.Array:
+        t, carry = loop_state
+        return (t < max_ticks) & jnp.any(carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
+
+    def _step(loop_state: tuple[jax.Array, _L0ObedienceCarry]) -> tuple[jax.Array, _L0ObedienceCarry]:
+        t, carry = loop_state
+        return t + jnp.int32(1), _body(t, carry)
+
+    _, final_carry = jax.lax.while_loop(_cond, _step, (jnp.int32(0), init_carry))
     return _L0ObedienceBatchOut(
         move_progress_u=final_carry.move_progress_u,
         move_angle_hist=final_carry.move_angle_hist,
@@ -1814,7 +1830,7 @@ def evaluate_l0_obedience_on_map(
         config=config,
         rules=map_spec.rules,
         episodes_per_map=resolved_ep,
-        max_ticks=resolved_ticks,
+        max_ticks=jnp.int32(resolved_ticks),
         obs_max_ticks=jnp.int32(obs_max_ticks),
         directive_renew_ticks=jnp.int32(directive_renew_ticks),
         controlled_agent=controlled_agent,
