@@ -1419,11 +1419,23 @@ def with_openings(
                 return opened
 
     solids = _cached_map_solids(bsp, models_root, bsp_obj=bsp_obj)
+    from mapgen.geometry._openings_fast import SolidIndex  # noqa: PLC0415
+
+    indexed_solids = (SolidIndex(solids[0]), SolidIndex(solids[1]))
     opened = copy.copy(mesh)
     opened.walked = walked_areas(sim)
     triangles = hullfield.mesh_triangles(mesh)
-    cells, active_parts = hullfield.opening_cells_with_parts(mesh, box, windows, solids, triangles=triangles)
-    opened.openings = openings_among(*solids, cells, each=_shared_out)
+    part_cache: dict[int, Any] = {}
+    cells, active_parts = hullfield.opening_cells_with_parts(
+        mesh,
+        box,
+        windows,
+        solids,
+        triangles=triangles,
+        indexed_solids=indexed_solids,
+        part_cache=part_cache,
+    )
+    opened.openings = openings_among(*solids, cells, each=_shared_out, indexed=indexed_solids)
     opened_triangles = hullfield.mesh_triangles(opened)
     left = hullfield.unended_columns(
         opened,
@@ -1433,6 +1445,8 @@ def with_openings(
         triangles=opened_triangles,
         active_parts=active_parts,
         opening_cell_coords=cells,
+        indexed_solids=indexed_solids,
+        part_cache=part_cache,
     )
     if len(left):
         raise HullLinksError(

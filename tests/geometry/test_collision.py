@@ -332,3 +332,140 @@ def test_a_hit_tells_a_pane_from_other_glass_and_the_inside_of_a_face_from_its_o
     back = mesh.first_hits(np.array(row)[:, ::-1])
     assert (found.inside[:2] != back.inside[:2]).all()
     assert back.normals[:2, 0].tolist() == pytest.approx([1.0, 1.0])
+
+
+def test_openings_among_fast_prisms_sloped_and_solid_spans_indexed_match_scalar_reference() -> None:
+    """Fast `openings_among` and `solid_spans_indexed` match the scalar reference bit-for-bit across boxes, rotated
+    prisms, sloped wedges, and clips."""
+    from mapgen.geometry._openings_fast import SolidIndex, solid_spans_indexed  # noqa: PLC0415
+    from mapgen.geometry.collision import (  # noqa: PLC0415
+        OPENING_CELL,
+        Solid,
+        _cell_keys,
+        _empty_rows,
+        _merge_spans,
+        both_spans,
+        crack_spans,
+        openings_among,
+        solid_spans,
+    )
+
+    rng = np.random.default_rng(2027)
+
+    def _box(lo: list[float], hi: list[float]) -> Solid:
+        lo_a, hi_a = np.asarray(lo, np.float64), np.asarray(hi, np.float64)
+        n = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], np.float64)
+        d = np.array([hi_a[0], -lo_a[0], hi_a[1], -lo_a[1], hi_a[2], -lo_a[2]], np.float64)
+        return Solid(n, d, lo_a, hi_a)
+
+    def _rot_prism(
+        center: tuple[float, float], size: tuple[float, float], z_span: tuple[float, float], angle: float
+    ) -> Solid:
+        cx, cy = center
+        w, h = size
+        z0, z1 = z_span
+        c, s = float(np.cos(angle)), float(np.sin(angle))
+        n = np.array([[c, s, 0], [-c, -s, 0], [-s, c, 0], [s, -c, 0], [0, 0, 1], [0, 0, -1]], np.float64)
+        pts = np.array(
+            [
+                [cx + dx * c - dy * s, cy + dx * s + dy * c, z]
+                for dx in (-w / 2, w / 2)
+                for dy in (-h / 2, h / 2)
+                for z in (z0, z1)
+            ],
+            np.float64,
+        )
+        return Solid(n, (pts @ n.T).max(axis=0), pts.min(axis=0), pts.max(axis=0))
+
+    def _sloped_wedge(center: tuple[float, float], size: tuple[float, float], z_span: tuple[float, float]) -> Solid:
+        cx, cy = center
+        w, h = size
+        z0, z1 = z_span
+        pts = np.array(
+            [
+                [cx - w / 2, cy - h / 2, z0],
+                [cx + w / 2, cy - h / 2, z0],
+                [cx + w / 2, cy + h / 2, z0],
+                [cx - w / 2, cy + h / 2, z0],
+                [cx - w / 2, cy - h / 2, z1],
+                [cx - w / 2, cy + h / 2, z1],
+            ],
+            np.float64,
+        )
+        slope = np.array([z1 - z0, 0.0, w], np.float64)
+        n = np.array([[-1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], slope / np.linalg.norm(slope)], np.float64)
+        return Solid(n, (pts @ n.T).max(axis=0), pts.min(axis=0), pts.max(axis=0))
+
+    view = [
+        _box([x, y, z0], [x + w, y + h, z0 + dz])
+        for x, y, w, h, z0, dz in zip(
+            rng.uniform(0, 96, 40),
+            rng.uniform(0, 96, 40),
+            rng.uniform(8, 28, 40),
+            rng.uniform(8, 28, 40),
+            rng.uniform(0, 48, 40),
+            rng.uniform(8, 48, 40),
+            strict=True,
+        )
+    ]
+    view += [
+        _rot_prism((x, y), (w, h), (z0, z0 + dz), a)
+        for x, y, w, h, z0, dz, a in zip(
+            rng.uniform(0, 96, 40),
+            rng.uniform(0, 96, 40),
+            rng.uniform(8, 28, 40),
+            rng.uniform(8, 28, 40),
+            rng.uniform(0, 48, 40),
+            rng.uniform(8, 48, 40),
+            rng.uniform(0.1, 1.5, 40),
+            strict=True,
+        )
+    ]
+    view += [
+        _sloped_wedge((x, y), (w, h), (z0, z0 + dz))
+        for x, y, w, h, z0, dz in zip(
+            rng.uniform(0, 96, 25),
+            rng.uniform(0, 96, 25),
+            rng.uniform(8, 28, 25),
+            rng.uniform(8, 28, 25),
+            rng.uniform(0, 48, 25),
+            rng.uniform(8, 48, 25),
+            strict=True,
+        )
+    ]
+    clips = [
+        _box([float(x), float(y), 0.0], [float(x) + 20.0, float(y) + 20.0, 48.0])
+        for x, y in rng.uniform(0, 96, (15, 2))
+    ]
+    clips += [
+        _rot_prism((float(x), float(y)), (18.0, 12.0), (8.0, 64.0), float(a))
+        for x, y, a in zip(rng.uniform(0, 96, 10), rng.uniform(0, 96, 10), rng.uniform(0.2, 1.3, 10), strict=True)
+    ]
+
+    gx, gy = np.meshgrid(np.arange(0, 12), np.arange(0, 12), indexing="ij")
+    cells = np.column_stack([gx.ravel(), gy.ravel()]).astype(np.int64)
+    side = np.arange(OPENING_CELL, dtype=np.float64)
+    offsets64 = np.stack(np.meshgrid(side, side, indexing="ij"), axis=-1).reshape(-1, 2) + 0.5
+
+    seen = solid_spans(view, cells, offsets64)
+    every = both_spans(seen, solid_spans(clips, cells, offsets64))
+    cracks_v, cracks_a = crack_spans(view, clips, cells, offsets64)
+    ref_parts = []
+    for clip, sp in ((False, both_spans(seen, cracks_v)), (True, both_spans(every, cracks_a))):
+        c, lo, hi, m = _empty_rows(sp, len(cells), merged=False)
+        ref_parts.append((_cell_keys(cells[c]), lo, hi, m, np.full(len(c), clip)))
+
+    indexed = (SolidIndex(view), SolidIndex(clips))
+    fast = openings_among(view, clips, cells, indexed=indexed)
+    np.testing.assert_array_equal(fast.keys, np.concatenate([p[0] for p in ref_parts]))
+    np.testing.assert_array_equal(fast.low, np.concatenate([p[1] for p in ref_parts]))
+    np.testing.assert_array_equal(fast.high, np.concatenate([p[2] for p in ref_parts]))
+    np.testing.assert_array_equal(fast.mask, np.concatenate([p[3] for p in ref_parts]))
+    np.testing.assert_array_equal(fast.clip, np.concatenate([p[4] for p in ref_parts]))
+
+    offsets4 = np.array([[0.5, 0.5], [0.5, 4.5], [4.5, 0.5], [4.5, 4.5]], np.float64)
+    for sols, idx in ((view, indexed[0]), (clips, indexed[1])):
+        ref_s = _merge_spans(solid_spans(sols, cells, offsets4))
+        fast_s = _merge_spans(solid_spans_indexed(idx, cells, offsets4))
+        for k in range(3):
+            np.testing.assert_array_equal(fast_s[k], ref_s[k])

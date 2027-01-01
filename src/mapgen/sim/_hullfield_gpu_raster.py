@@ -999,7 +999,8 @@ def _raster_box_chunk_vram(
         ny_a,
         inv_cell_d,
     )
-    n_act, tot_p = int(n_act_d), int(tot_p_d)
+    n_act_v, tot_p_v = jax.device_get((n_act_d, tot_p_d))
+    n_act, tot_p = int(n_act_v), int(tot_p_v)
     if tot_p == 0:
         return []
     t_cap, p_cap_all = _select_coupled_caps(
@@ -1882,7 +1883,8 @@ def upright_walls_batch_gpu_vram(
                 half_d,
                 inv_cell_d,
             )
-            n_act, tot_p = int(n_act_d), int(tot_p_d)
+            n_act_v, tot_p_v = jax.device_get((n_act_d, tot_p_d))
+            n_act, tot_p = int(n_act_v), int(tot_p_v)
             if tot_p == 0:
                 continue
             if tot_p > _MAX_GPU_SHEET_PAIRS:
@@ -2705,6 +2707,102 @@ def materialize_gpu_field_batch(batch: GpuFieldBatch) -> list[FieldHits]:
     ]
 
 
+def _unique_faces_lut(fk: npt.NDArray[np.int64]) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+    """Fast `np.unique(fk, return_inverse=True)` via dense LUT when face span is compact."""
+    f_min = int(fk.min())
+    f_max = int(fk.max())
+    span = f_max - f_min + 1
+    if span <= 4 * len(fk) + 65536:
+        shifted = fk - f_min
+        present = np.zeros(span, np.bool_)
+        present[shifted] = True
+        used_off = np.flatnonzero(present)
+        used = used_off + f_min
+        lut = np.empty(span, np.int64)
+        lut[used_off] = np.arange(len(used), dtype=np.int64)
+        return used, lut[shifted]
+    used, inv = np.unique(fk, return_inverse=True)
+    return used, inv
+
+
+def _materialize_chunk_tiles(
+    chunk_meta: Sequence[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], int, int]],
+    offsets: Sequence[int],
+    walls_list: Sequence[SheetWalls],
+    *,
+    cell: float,
+    nw_ids: npt.NDArray[np.int64],
+    nw_nz: npt.NDArray[np.float64],
+    hits: tuple[int, jax.Array, jax.Array, jax.Array, jax.Array],
+) -> list[TileHits]:
+    """Download one GPU chunk's hits and split them into per-box `TileHits`."""
+    empty_i = np.zeros(0, np.int64)
+    empty_f = np.zeros(0, np.float64)
+    empty_b = np.zeros(0, np.bool_)
+    n_hits, g_ray_d, faces_d, heights_d, inner_d = hits
+    if n_hits > 0:
+        with JAX_DEVICE_LOCK:
+            r_raw, f_raw, z_raw, in_raw = jax.device_get((g_ray_d, faces_d, heights_d, inner_d))
+        r_np = np.asarray(r_raw[:n_hits], dtype=np.int64)
+        f_np = np.asarray(f_raw[:n_hits], dtype=np.int64)
+        z_np = np.round(np.asarray(z_raw[:n_hits], dtype=np.float64), _HEIGHT_DIGITS)
+        in_np = np.asarray(in_raw[:n_hits], dtype=np.bool_)
+        hit_owner = np.searchsorted(np.asarray(offsets, dtype=np.int64), r_np, side="right") - 1
+        n_chunk = len(chunk_meta)
+        counts = np.bincount(hit_owner, minlength=n_chunk)
+        if n_chunk > 1 and np.any(hit_owner[1:] < hit_owner[:-1]):
+            order = np.argsort(hit_owner, kind="stable")
+            r_np, f_np, z_np, in_np = r_np[order], f_np[order], z_np[order], in_np[order]
+        ends = np.cumsum(counts)
+        starts = ends - counts
+    else:
+        r_np = f_np = empty_i
+        z_np = empty_f
+        in_np = empty_b
+        starts = ends = np.zeros(len(chunk_meta), dtype=np.int64)
+
+    tiles: list[TileHits] = []
+    for k, ((box, corner, nx, ny), off, walls) in enumerate(zip(chunk_meta, offsets, walls_list, strict=True)):
+        key = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+        s_k, e_k = int(starts[k]), int(ends[k])
+        if s_k >= e_k:
+            tiles.append(
+                TileHits(
+                    key,
+                    cell,
+                    corner.astype(np.float32),
+                    nx,
+                    ny,
+                    empty_i,
+                    empty_f,
+                    empty_i,
+                    empty_i,
+                    empty_f,
+                    empty_b,
+                    walls,
+                )
+            )
+        else:
+            used, inv = _unique_faces_lut(f_np[s_k:e_k])
+            tiles.append(
+                TileHits(
+                    key,
+                    cell,
+                    corner.astype(np.float32),
+                    nx,
+                    ny,
+                    nw_ids[used],
+                    nw_nz[used],
+                    r_np[s_k:e_k] - off,
+                    inv,
+                    z_np[s_k:e_k],
+                    in_np[s_k:e_k],
+                    walls,
+                )
+            )
+    return tiles
+
+
 def tile_hits_many_gpu(
     triangles: MeshTriangles,
     boxes: Sequence[npt.NDArray[np.float64]],
@@ -2724,7 +2822,6 @@ def tile_hits_many_gpu(
     has_upright_sheets = len(_upright_sheet_index(triangles, cell)[0]) > 0
     empty_i = np.zeros(0, np.int64)
     empty_f = np.zeros(0, np.float64)
-    empty_b = np.zeros(0, np.bool_)
     empty_walls = SheetWalls(empty_i, empty_f, empty_f, empty_i)
     max_flat_cells = _SENTINEL_RAY // 4
     out: list[TileHits] = []
@@ -2753,56 +2850,17 @@ def tile_hits_many_gpu(
             if has_upright_sheets
             else [empty_walls] * len(chunk_boxes)
         )
-        if n_hits > 0:
-            with JAX_DEVICE_LOCK:
-                r_np = np.asarray(g_ray_d, dtype=np.int64)[:n_hits]
-                f_np = np.asarray(faces_d, dtype=np.int64)[:n_hits]
-                z_np = np.round(np.asarray(heights_d, dtype=np.float64)[:n_hits], _HEIGHT_DIGITS)
-                in_np = np.asarray(inner_d, dtype=np.bool_)[:n_hits]
-            hit_owner = np.searchsorted(np.asarray(offsets, dtype=np.int64), r_np, side="right") - 1
-        else:
-            r_np = f_np = hit_owner = empty_i
-            z_np = empty_f
-            in_np = empty_b
-
-        for k, ((box, corner, nx, ny), off, walls) in enumerate(zip(chunk_meta, offsets, walls_list, strict=True)):
-            key = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
-            sel = np.flatnonzero(hit_owner == k) if n_hits > 0 else empty_i
-            if len(sel) == 0:
-                out.append(
-                    TileHits(
-                        key,
-                        cell,
-                        corner.astype(np.float32),
-                        nx,
-                        ny,
-                        empty_i,
-                        empty_f,
-                        empty_i,
-                        empty_i,
-                        empty_f,
-                        empty_b,
-                        walls,
-                    )
-                )
-            else:
-                used, inv = np.unique(f_np[sel], return_inverse=True)
-                out.append(
-                    TileHits(
-                        key,
-                        cell,
-                        corner.astype(np.float32),
-                        nx,
-                        ny,
-                        nw_ids[used],
-                        nw_nz[used],
-                        r_np[sel] - off,
-                        inv,
-                        z_np[sel],
-                        in_np[sel],
-                        walls,
-                    )
-                )
+        out.extend(
+            _materialize_chunk_tiles(
+                chunk_meta,
+                offsets,
+                walls_list,
+                cell=cell,
+                nw_ids=nw_ids,
+                nw_nz=nw_nz,
+                hits=(n_hits, g_ray_d, faces_d, heights_d, inner_d),
+            )
+        )
     return out
 
 

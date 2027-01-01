@@ -1517,3 +1517,106 @@ def test_gpu_opening_cells_and_unended_columns_match_cpu_exact() -> None:
         )
         assert len(gpu_unended_after) == 0
         assert depths_batch_calls > 0
+
+
+def test_gpu_opening_cells_part_cache_and_opening_cell_ray_filtering_exact() -> None:
+    """`part_cache` skips `_prepare_gpu_part_batch` in `unended_columns` and matches unfiltered CPU 0-diff."""
+    from typing import Any  # noqa: PLC0415
+
+    from mapgen.geometry._openings_fast import SolidIndex  # noqa: PLC0415
+    from mapgen.geometry.collision import openings_among  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu import depths_batch_gpu as _orig_depths_batch  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu import solid_stretches_batch_gpu as _orig_stretches  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import _unique_faces_lut  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import tile_hits_many_gpu as _orig_tile_gpu  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import upright_walls_batch_gpu as _orig_uw_gpu  # noqa: PLC0415
+
+    # Verify `_unique_faces_lut` matches `np.unique(..., return_inverse=True)` on compact and sparse inputs.
+    rng = np.random.default_rng(7)
+    for fk in (
+        rng.integers(100, 300, size=500, dtype=np.int64),
+        np.array([5, 1_000_005, 5, 500_005], dtype=np.int64),
+    ):
+        u_lut, inv_lut = _unique_faces_lut(fk)
+        u_ref, inv_ref = np.unique(fk, return_inverse=True)
+        np.testing.assert_array_equal(u_lut, u_ref)
+        np.testing.assert_array_equal(inv_lut, inv_ref)
+
+    mesh, (view_solids, clip_solids) = _open_bottom_test_scene()
+    solids: Any = (view_solids, clip_solids)
+    indexed = (SolidIndex(solids[0]), SolidIndex(solids[1]))
+    box = np.array([-160.0, -160.0, 160.0, 160.0], dtype=np.float64)
+    windows = [(-32.0, 160.0), (-32.0, 224.0)]
+
+    with mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=False):
+        cpu_unended_before = hfb.unended_columns(mesh, box, windows, solids, side=16)
+
+    prep_calls = 0
+    _orig_prep = hfb._prepare_gpu_part_batch
+
+    def _counting_prep(*a: Any, **kw: Any) -> Any:
+        nonlocal prep_calls
+        prep_calls += 1
+        return _orig_prep(*a, **kw)
+
+    with (
+        mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=True),
+        mock.patch(
+            "mapgen.sim._hullfield_gpu_raster.tile_hits_many_gpu",
+            side_effect=lambda *a, **kw: _orig_tile_gpu(*a, **{**kw, "interpret": True}),
+        ),
+        mock.patch(
+            "mapgen.sim._hullfield_gpu_raster.upright_walls_batch_gpu",
+            side_effect=lambda *a, **kw: _orig_uw_gpu(*a, **{**kw, "interpret": True}),
+        ),
+        mock.patch(
+            "mapgen.sim._hullfield_gpu.solid_stretches_batch_gpu",
+            side_effect=lambda *a, **kw: _orig_stretches(*a, **{**kw, "interpret": True}),
+        ),
+        mock.patch(
+            "mapgen.sim._hullfield_gpu.depths_batch_gpu",
+            side_effect=lambda *a, **kw: _orig_depths_batch(*a, **{**kw, "interpret": True}),
+        ),
+        mock.patch.object(hfb, "_prepare_gpu_part_batch", side_effect=_counting_prep),
+    ):
+        part_cache: dict[int, Any] = {}
+        gpu_cells, gpu_active = hfb.opening_cells_with_parts(
+            mesh, box, windows, solids, side=16, indexed_solids=indexed, part_cache=part_cache
+        )
+        assert len(part_cache) == len(gpu_active)
+        prep_after_open = prep_calls
+        assert prep_after_open > 0
+
+        # 1. With NO openings attached yet, cached + ray-filtered `unended_columns` must still find the exact same
+        #    unended columns as unfiltered CPU `unended_columns`, with ZERO new `_prepare_gpu_part_batch` calls!
+        unended_before_cached = hfb.unended_columns(
+            mesh,
+            box,
+            windows,
+            solids,
+            side=16,
+            active_parts=gpu_active,
+            opening_cell_coords=gpu_cells,
+            indexed_solids=indexed,
+            part_cache=dict(part_cache),
+        )
+        assert prep_calls == prep_after_open
+        np.testing.assert_array_equal(unended_before_cached, cpu_unended_before)
+
+        # 2. With openings attached, cached + ray-filtered `unended_columns` clears to 0 with ZERO re-rasterization
+        #    and clears `part_cache` upon completion.
+        mesh.openings = openings_among(solids[0], solids[1], gpu_cells, indexed=indexed)
+        unended_after_cached = hfb.unended_columns(
+            mesh,
+            box,
+            windows,
+            solids,
+            side=16,
+            active_parts=gpu_active,
+            opening_cell_coords=gpu_cells,
+            indexed_solids=indexed,
+            part_cache=part_cache,
+        )
+        assert prep_calls == prep_after_open
+        assert len(unended_after_cached) == 0
+        assert len(part_cache) == 0
