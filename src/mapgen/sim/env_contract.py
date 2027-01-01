@@ -586,21 +586,30 @@ def _rollout_scan_pooled[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, Env
         reset_mask = jnp.logical_or(terminated, truncated)
         final_obs = step_out.obs
 
-        gathered_state, gathered_obs, cur_pool_state, cur_pool_obs, next_cursor = _take_from_reset_pool(
-            refill_key,
-            reset_mask,
-            pool_state,
-            pool_obs,
-            pool_cursor,
-            env_params=env_params,
-            reset_fn=_pool_reset_fn,
+        def _do_pool_reset() -> tuple[StateT, Any, Any, Any, jax.Array]:
+            gathered_state, gathered_obs, cur_pool_state, cur_pool_obs, next_cursor = _take_from_reset_pool(
+                refill_key,
+                reset_mask,
+                pool_state,
+                pool_obs,
+                pool_cursor,
+                env_params=env_params,
+                reset_fn=_pool_reset_fn,
+            )
+            next_s = (
+                _select_by_mask(reset_mask, gathered_state, stepped_state)
+                if select_state_fn is None
+                else select_state_fn(reset_mask, gathered_state, stepped_state)
+            )
+            next_o = _select_by_mask(reset_mask, gathered_obs, final_obs)
+            return next_s, next_o, cur_pool_state, cur_pool_obs, next_cursor
+
+        def _skip_pool_reset() -> tuple[StateT, Any, Any, Any, jax.Array]:
+            return stepped_state, final_obs, pool_state, pool_obs, pool_cursor
+
+        next_env_state, next_obs, cur_pool_state, cur_pool_obs, next_cursor = jax.lax.cond(
+            jnp.any(reset_mask), _do_pool_reset, _skip_pool_reset
         )
-        next_env_state = (
-            _select_by_mask(reset_mask, gathered_state, stepped_state)
-            if select_state_fn is None
-            else select_state_fn(reset_mask, gathered_state, stepped_state)
-        )
-        next_obs = _select_by_mask(reset_mask, gathered_obs, final_obs)
         if reset_policy_state_fn is not None:
             next_policy_state = reset_policy_state_fn(next_policy_state, reset_mask)
 
