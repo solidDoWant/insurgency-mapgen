@@ -404,7 +404,7 @@ def test_train_scripts_dry_run_neuron_revival_and_staged_bptt_flags(tmp_path: Pa
         )
         assert l0_off["staged_bptt_chunk_schedule"] == [None, None, None, None, None]
 
-    # L1 and L2 leave staged BPTT disabled by default.
+    # L1 and L2 default to staged BPTT 32:1.0; '' or 'none' disables it.
     l1_def = train_l1.build_plan(
         train_l1.build_parser().parse_args(
             [
@@ -417,14 +417,14 @@ def test_train_scripts_dry_run_neuron_revival_and_staged_bptt_flags(tmp_path: Pa
             ]
         )
     )
-    assert l1_def["hyperparams"]["staged_bptt_chunks"] is None
-    assert l1_def["staged_bptt_chunk_schedule"] == [None, None, None]
+    assert l1_def["hyperparams"]["staged_bptt_chunks"] == "32:1.0"
+    assert l1_def["staged_bptt_chunk_schedule"] == [32, 32, 32]
 
     l2_def = train_l2.build_plan(
         train_l2.build_parser().parse_args(["--maps-dir", str(tmp_path), "--out-dir", str(tmp_path / "l2_def")])
     )
-    assert l2_def["hyperparams"]["staged_bptt_chunks"] is None
-    assert l2_def["staged_bptt_chunk_schedule"] == [None, None, None]
+    assert l2_def["hyperparams"]["staged_bptt_chunks"] == "32:1.0"
+    assert l2_def["staged_bptt_chunk_schedule"] == [32, 32, 32]
 
     # Enabled flags populate plan schedules.
     l0_on = train_l0.build_plan(
