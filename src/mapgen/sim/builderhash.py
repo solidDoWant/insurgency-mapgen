@@ -41,6 +41,8 @@ BUILDER_MODULES: Final = (
     "mapgen.sim._cuda_nvrtc",
     "mapgen.sim._cuda_openings",
     "mapgen.sim._cuda_openings_kernels",
+    "mapgen.sim._cuda_raytrace",
+    "mapgen.sim._cuda_raytrace_kernels",
     "mapgen.sim._gpu_lock",
     "mapgen.sim._hullfield_build",
     "mapgen.sim._hullfield_gpu",

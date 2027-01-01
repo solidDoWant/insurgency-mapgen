@@ -605,6 +605,13 @@ def inside_solid_faces_grids_cuda(
     """Native CUDA C++ replacement for ``JaxRayIntersector.inside_solid_faces_grids``."""
     if not cuda_available():
         return None
+    if getattr(intersector, "_is_cuda_raytrace", False):
+        return intersector.inside_solid_faces_grids(
+            specs,
+            directions,
+            touching=touching,
+            most_touching=most_touching,
+        )
     out_faces: list[npt.NDArray[np.int64]] = [np.full(nx * ny, -1, dtype=np.int64) for _, nx, ny, _, _ in specs]
     empty_idx = np.zeros(0, dtype=np.int64)
     out_border: list[npt.NDArray[np.int64]] = [empty_idx for _ in specs]
