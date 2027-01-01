@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import collections
 import math
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Final
 
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.sim._hullfield_build import MeshTriangles
 from mapgen.sim.hullfield import FATAL_DROP, HULL_HALF_WIDTH, STANCE_HEIGHTS, STEP_HEIGHT
 
 # The length of one move of the search, units: a wall thinner than this still stops the box, which is far wider.
@@ -230,4 +232,47 @@ def box_walks(
     return False
 
 
-__all__ = ["MOVE", "box_walks"]
+def box_walks_many(
+    triangles: MeshTriangles | npt.NDArray[np.float64],
+    sources: npt.NDArray[np.float64],
+    targets: npt.NDArray[np.float64],
+    *,
+    most_fall: float = FATAL_DROP,
+    most_rise: float = math.inf,
+    tri_bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None = None,
+    workers: int = 1,
+) -> npt.NDArray[np.bool_]:
+    """Batched `box_walks` for `(sources[k], targets[k])`: uses GPU Pallas-Triton when on GPU, else CPU."""
+    n = len(sources)
+    if n == 0:
+        return np.zeros(0, np.bool_)
+    from mapgen.sim._boxwalk_gpu import box_walks_many_gpu, gpu_boxwalk_available  # noqa: PLC0415
+
+    if gpu_boxwalk_available():
+        return box_walks_many_gpu(
+            triangles,
+            sources,
+            targets,
+            most_fall=most_fall,
+            most_rise=most_rise,
+            tri_bounds=tri_bounds,
+        )
+    if isinstance(triangles, MeshTriangles):
+        tri = triangles.tri
+        bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None = (triangles.lo, triangles.hi)
+    else:
+        tri = triangles
+        bounds = tri_bounds
+    src = np.asarray(sources, np.float64).reshape(n, 4, 3)
+    dst = np.asarray(targets, np.float64).reshape(n, 4, 3)
+
+    def _one(idx: int) -> bool:
+        return box_walks(tri, src[idx], dst[idx], most_fall=most_fall, most_rise=most_rise, tri_bounds=bounds)
+
+    if workers > 1 and n > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, n)) as pool:
+            return np.array(list(pool.map(_one, range(n))), np.bool_)
+    return np.array([_one(idx) for idx in range(n)], np.bool_)
+
+
+__all__ = ["MOVE", "box_walks", "box_walks_many"]

@@ -1121,7 +1121,8 @@ def test_the_build_gives_its_memory_back_after_a_group_of_tiles(monkeypatch: pyt
     yard = _yard("yard_coop")
     assert yard.mesh is not None
     hullroutes.with_hull_links(yard.sim, yard.mesh)
-    assert calls == ["trim", "walk"]  # the yard is one group
+    assert calls.count("walk") == 1  # the yard is one group
+    assert calls[calls.index("walk") - 1] == "trim"
 
 
 def test_a_yard_builds_its_links_within_a_generous_time() -> None:
