@@ -1917,62 +1917,66 @@ def _select_l2_exam_ctrl_action(
     is_ongoing = ~done_b
     k_l2, k_l1, k_l0, k_ord = jax.random.split(act_key, 4)
 
-    disable_l2 = jnp.asarray(disable_l2_orders, dtype=jnp.bool_)
-    l2_stride = max(1, l2_meta.decision_stride)
-    update_l2 = (
-        (carry.state.tick % jnp.int32(l2_stride)) == jnp.int32(0)
-        if l2_stride > 1
-        else jnp.ones((batch_size,), dtype=jnp.bool_)
-    )
-    need_l2_eval = (~disable_l2) & jnp.any(update_l2 & is_ongoing)
+    if isinstance(disable_l2_orders, bool) and disable_l2_orders:
+        next_l2_h = carry.l2_hidden
+        next_orders = empty_bot_order(batch_size, num_agents)
+    else:
+        disable_l2 = jnp.asarray(disable_l2_orders, dtype=jnp.bool_)
+        l2_stride = max(1, l2_meta.decision_stride)
+        update_l2 = (
+            (carry.state.tick % jnp.int32(l2_stride)) == jnp.int32(0)
+            if l2_stride > 1
+            else jnp.ones((batch_size,), dtype=jnp.bool_)
+        )
+        need_l2_eval = (~disable_l2) & jnp.any(update_l2 & is_ongoing)
 
-    def _run_l2_step(_: None) -> tuple[jax.Array, BotOrder]:
-        cmd_obs = extract_commander_obs(
-            jnp.zeros((batch_size, 0), dtype=jnp.float32),
-            carry.state,
-            controlled_agent=controlled_agent,
-            controlled_mask=ctrl_mask,
-            team_commander=True,
-            max_ticks=obs_max_ticks,
-            attacking_team=rules.attacking_team,
-            tables=tables,
-            round_time_ticks=rules.round_time_ticks,
-            counterattack_duration_ticks=rules.counterattack_duration_ticks,
-        )
-        cand_l2_act, cand_l2_h = _eval_policy_step(
-            l2_params,
-            l2_obs_norm,
-            cmd_obs,
-            carry.l2_hidden,
-            done_b=done_b,
-            p_meta=l2_meta,
-            clip_to_flat=False,
-            deterministic=deterministic,
-            key=k_l2,
-        )
-        cand_orders = decode_commander_action(
-            cand_l2_act[:, :COMMANDER_ACTION_DIM], carry.state, tables, prev_orders=carry.active_orders
-        )
-        next_h = jnp.where(update_l2[:, None], cand_l2_h, carry.l2_hidden)
-        if min_order_hold_ticks > 0:
-            can_replace = (~carry.active_orders.has_order) | (
-                (carry.state.tick % jnp.int32(min_order_hold_ticks)) == jnp.int32(0)
+        def _run_l2_step(_: None) -> tuple[jax.Array, BotOrder]:
+            cmd_obs = extract_commander_obs(
+                jnp.zeros((batch_size, 0), dtype=jnp.float32),
+                carry.state,
+                controlled_agent=controlled_agent,
+                controlled_mask=ctrl_mask,
+                team_commander=True,
+                max_ticks=obs_max_ticks,
+                attacking_team=rules.attacking_team,
+                tables=tables,
+                round_time_ticks=rules.round_time_ticks,
+                counterattack_duration_ticks=rules.counterattack_duration_ticks,
             )
-            update_orders = update_l2 & can_replace
-        else:
-            update_orders = update_l2
-        next_ord = _select_lane_mask(update_orders, cand_orders, carry.active_orders)
-        return next_h, next_ord
+            cand_l2_act, cand_l2_h = _eval_policy_step(
+                l2_params,
+                l2_obs_norm,
+                cmd_obs,
+                carry.l2_hidden,
+                done_b=done_b,
+                p_meta=l2_meta,
+                clip_to_flat=False,
+                deterministic=deterministic,
+                key=k_l2,
+            )
+            cand_orders = decode_commander_action(
+                cand_l2_act[:, :COMMANDER_ACTION_DIM], carry.state, tables, prev_orders=carry.active_orders
+            )
+            next_h = jnp.where(update_l2[:, None], cand_l2_h, carry.l2_hidden)
+            if min_order_hold_ticks > 0:
+                can_replace = (~carry.active_orders.has_order) | (
+                    (carry.state.tick % jnp.int32(min_order_hold_ticks)) == jnp.int32(0)
+                )
+                update_orders = update_l2 & can_replace
+            else:
+                update_orders = update_l2
+            next_ord = _select_lane_mask(update_orders, cand_orders, carry.active_orders)
+            return next_h, next_ord
 
-    def _skip_l2_step(_: None) -> tuple[jax.Array, BotOrder]:
-        next_ord = _select_lane_mask(
-            jnp.broadcast_to(disable_l2, (batch_size,)),
-            empty_bot_order(batch_size, num_agents),
-            carry.active_orders,
-        )
-        return carry.l2_hidden, next_ord
+        def _skip_l2_step(_: None) -> tuple[jax.Array, BotOrder]:
+            next_ord = _select_lane_mask(
+                jnp.broadcast_to(disable_l2, (batch_size,)),
+                empty_bot_order(batch_size, num_agents),
+                carry.active_orders,
+            )
+            return carry.l2_hidden, next_ord
 
-    next_l2_h, next_orders = jax.lax.cond(need_l2_eval, _run_l2_step, _skip_l2_step, None)
+        next_l2_h, next_orders = jax.lax.cond(need_l2_eval, _run_l2_step, _skip_l2_step, None)
 
     if l1_params is None and l0_params is None:
         ctrl_action = order_following_sim_action(k_ord, carry.state, tables, config, next_orders, rules=rules)
