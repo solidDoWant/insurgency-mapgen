@@ -33,6 +33,7 @@ from mapgen.sim._hullfield_build import (
     MeshTriangles,
     SheetWalls,
     ThinWalls,
+    TileHits,
     _batch_solid_faces,
     _begun,
     _faces,
@@ -2704,6 +2705,107 @@ def materialize_gpu_field_batch(batch: GpuFieldBatch) -> list[FieldHits]:
     ]
 
 
+def tile_hits_many_gpu(
+    triangles: MeshTriangles,
+    boxes: Sequence[npt.NDArray[np.float64]],
+    cell: float,
+    *,
+    interpret: bool = False,
+) -> list[TileHits] | None:
+    """Build `TileHits` for `boxes` using the static once-per-mesh VRAM vertical rasterizer and upright walls."""
+    if not boxes:
+        return []
+    nw_ids, nw_nz, _, _ = _non_wall_index(triangles)
+    if len(triangles.tri) > 0:
+        z_span = (float(triangles.lo[:, 2].min()) - 1.0, float(triangles.hi[:, 2].max()) + 1.0)
+    else:
+        z_span = (-1.0, 1.0)
+
+    has_upright_sheets = len(_upright_sheet_index(triangles, cell)[0]) > 0
+    empty_i = np.zeros(0, np.int64)
+    empty_f = np.zeros(0, np.float64)
+    empty_b = np.zeros(0, np.bool_)
+    empty_walls = SheetWalls(empty_i, empty_f, empty_f, empty_i)
+    max_flat_cells = _SENTINEL_RAY // 4
+    out: list[TileHits] = []
+
+    for start in range(0, len(boxes), _GPU_BOX_CHUNK):
+        chunk_boxes = boxes[start : start + _GPU_BOX_CHUNK]
+        chunk_specs = []
+        chunk_meta = []
+        offsets: list[int] = []
+        total_cells = 0
+        for box in chunk_boxes:
+            corner, nx, ny = _grid(box, cell)
+            cells = nx * ny
+            if total_cells + cells >= max_flat_cells:
+                return None
+            chunk_specs.append((box, z_span, corner, nx, ny, total_cells))
+            chunk_meta.append((box, corner, nx, ny))
+            offsets.append(total_cells)
+            total_cells += cells
+
+        n_hits, g_ray_d, _, _, faces_d, heights_d, _, inner_d = vertical_hits_batch_gpu_vram(
+            triangles, chunk_specs, cell, interpret=interpret
+        )
+        walls_list = (
+            upright_walls_batch_gpu(triangles, chunk_boxes, cell, interpret=interpret)
+            if has_upright_sheets
+            else [empty_walls] * len(chunk_boxes)
+        )
+        if n_hits > 0:
+            with JAX_DEVICE_LOCK:
+                r_np = np.asarray(g_ray_d, dtype=np.int64)[:n_hits]
+                f_np = np.asarray(faces_d, dtype=np.int64)[:n_hits]
+                z_np = np.round(np.asarray(heights_d, dtype=np.float64)[:n_hits], _HEIGHT_DIGITS)
+                in_np = np.asarray(inner_d, dtype=np.bool_)[:n_hits]
+            hit_owner = np.searchsorted(np.asarray(offsets, dtype=np.int64), r_np, side="right") - 1
+        else:
+            r_np = f_np = hit_owner = empty_i
+            z_np = empty_f
+            in_np = empty_b
+
+        for k, ((box, corner, nx, ny), off, walls) in enumerate(zip(chunk_meta, offsets, walls_list, strict=True)):
+            key = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+            sel = np.flatnonzero(hit_owner == k) if n_hits > 0 else empty_i
+            if len(sel) == 0:
+                out.append(
+                    TileHits(
+                        key,
+                        cell,
+                        corner.astype(np.float32),
+                        nx,
+                        ny,
+                        empty_i,
+                        empty_f,
+                        empty_i,
+                        empty_i,
+                        empty_f,
+                        empty_b,
+                        walls,
+                    )
+                )
+            else:
+                used, inv = np.unique(f_np[sel], return_inverse=True)
+                out.append(
+                    TileHits(
+                        key,
+                        cell,
+                        corner.astype(np.float32),
+                        nx,
+                        ny,
+                        nw_ids[used],
+                        nw_nz[used],
+                        r_np[sel] - off,
+                        inv,
+                        z_np[sel],
+                        in_np[sel],
+                        walls,
+                    )
+                )
+    return out
+
+
 __all__ = [
     "GpuFieldBatch",
     "build_gpu_field_batch",
@@ -2714,6 +2816,7 @@ __all__ = [
     "shell_field_hits_from_gpu_batch",
     "thin_walls_batch_gpu",
     "thin_walls_batch_gpu_vram",
+    "tile_hits_many_gpu",
     "upright_walls_batch_gpu",
     "upright_walls_batch_gpu_vram",
     "vertical_hits_batch_gpu_vram",

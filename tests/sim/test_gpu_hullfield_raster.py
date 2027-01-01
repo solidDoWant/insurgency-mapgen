@@ -1297,3 +1297,165 @@ def test_grids_for_requests_and_mover_passes_zero_recompiles_varying_tile_shapes
     )
     for got, exp in zip(last_passes, cpu_passes, strict=True):
         np.testing.assert_array_equal(got, exp)
+
+
+def test_solid_stretches_batch_gpu_matches_cpu_exact() -> None:
+    """`solid_stretches_batch_gpu` must match CPU `solid_stretches` bit-for-bit across varied hit patterns."""
+    from mapgen.sim._hullfield_gpu import solid_stretches_batch_gpu  # noqa: PLC0415
+
+    crossing = np.array([1, -1, 0], dtype=np.int64)
+    walkable = np.array([True, False, True], dtype=np.bool_)
+
+    # Item 0: overlapping solids, shared-edge repeat, and a solid extending down to `bottom`.
+    hits_0 = FieldHits(
+        np.array([0.0, 0.0], dtype=np.float32),
+        2,
+        2,
+        np.array([0, 0, 0, 0, 1, 1, 1, 2, 2, 3], dtype=np.int64),
+        np.array([0, 0, 1, 1, 0, 0, 1, 0, 1, 0], dtype=np.int64),
+        np.array([100.0, 80.0, 60.0, 20.0, 50.0, 50.0, 10.0, 40.0, 40.0, 120.0], dtype=np.float64),
+        crossing,
+        walkable,
+        inner=np.array([True, True, True, True, False, False, True, True, True, True], dtype=np.bool_),
+    )
+    mask_0 = np.array([True, True, True, True], dtype=np.bool_)
+
+    # Item 1: empty hits.
+    hits_1 = FieldHits(
+        np.array([16.0, 16.0], dtype=np.float32),
+        2,
+        2,
+        np.zeros(0, dtype=np.int64),
+        np.zeros(0, dtype=np.int64),
+        np.zeros(0, dtype=np.float64),
+        crossing,
+        walkable,
+    )
+
+    # Item 2: filtered with `only_rays` mask and negative heights.
+    hits_2 = FieldHits(
+        np.array([-32.0, -32.0], dtype=np.float32),
+        2,
+        2,
+        np.array([0, 0, 1, 1, 2, 2, 3], dtype=np.int64),
+        np.array([0, 1, 0, 1, 0, 1, 0], dtype=np.int64),
+        np.array([-10.25, -50.5, 30.0, -5.0, 15.0, 5.0, -2.0], dtype=np.float64),
+        crossing,
+        walkable,
+    )
+    mask_2 = np.array([True, False, True, True], dtype=np.bool_)
+
+    items = [(hits_0, -100.0, mask_0), (hits_1, -100.0, None), (hits_2, -200.0, mask_2)]
+    cpu_out = [hfb.solid_stretches(h, b, only_rays=m) for h, b, m in items]
+    gpu_out = solid_stretches_batch_gpu(items, interpret=True)
+
+    for (c_r, c_t, c_l), (g_r, g_t, g_l) in zip(cpu_out, gpu_out, strict=True):
+        np.testing.assert_array_equal(g_r, c_r)
+        np.testing.assert_array_equal(g_t, c_t)
+        np.testing.assert_array_equal(g_l, c_l)
+
+
+def test_gpu_opening_cells_and_unended_columns_match_cpu_exact() -> None:
+    """GPU-batched `opening_cells_with_parts` and `unended_columns` match CPU 0-diff and skip `_thin_walls`."""
+    from scipy.spatial import ConvexHull  # noqa: PLC0415
+
+    from mapgen.geometry.collision import Solid, openings_among  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu import solid_stretches_batch_gpu as _orig_stretches  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import tile_hits_many_gpu as _orig_tile_gpu  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import upright_walls_batch_gpu as _orig_uw_gpu  # noqa: PLC0415
+
+    def _solid_box(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> Solid:
+        xs, ys, zs = (lo[0], hi[0]), (lo[1], hi[1]), (lo[2], hi[2])
+        pts = np.array([[x, y, z] for x in xs for y in ys for z in zs], dtype=np.float64)
+        hull = ConvexHull(pts)
+        eq = hull.equations
+        return Solid(eq[:, :3], -eq[:, 3], np.array(lo, np.float64), np.array(hi, np.float64))
+
+    # Build a mesh with: ground slab, closed pillar, clip box, upright displacement sheet,
+    # AND an open-bottom brush (missing underside -> produces opening cells!).
+    closed_bounds = [
+        ((-160.0, -160.0, -16.0), (160.0, 160.0, 0.0)),
+        ((-80.0, -80.0, 0.0), (-32.0, -32.0, 96.0)),
+        ((48.0, 32.0, 0.0), (96.0, 80.0, 128.0)),
+    ]
+    base_mesh = _box_mesh(closed_bounds, clip_mask=[False, False, True])
+
+    # Add a box whose bottom (-z) triangles are omitted (simulating a sky-culled underside -> unended solid!).
+    open_box = _box_mesh([((16.0, -96.0, 48.0), (80.0, -32.0, 96.0))])
+    open_tris = open_box.vertices[open_box.faces]
+    open_normals = np.cross(open_tris[:, 1] - open_tris[:, 0], open_tris[:, 2] - open_tris[:, 0])
+    keep_open = open_normals[:, 2] >= -1e-6  # drop bottom (-z) faces
+    open_faces = open_box.faces[keep_open] + len(base_mesh.vertices)
+
+    # Add an upright displacement sheet.
+    sheet_v = np.array(
+        [[-16.0, -120.0, 0.0], [-16.0, 120.0, 0.0], [-16.0, 120.0, 64.0], [-16.0, -120.0, 64.0]],
+        dtype=np.float64,
+    )
+    sheet_base = len(base_mesh.vertices) + len(open_box.vertices)
+    sheet_faces = np.array(
+        [[sheet_base, sheet_base + 1, sheet_base + 2], [sheet_base, sheet_base + 2, sheet_base + 3]],
+        dtype=np.int64,
+    )
+
+    verts = np.concatenate([base_mesh.vertices, open_box.vertices, sheet_v], axis=0)
+    faces = np.concatenate([base_mesh.faces, open_faces, sheet_faces], axis=0)
+    clip_faces = np.concatenate(
+        [base_mesh.clip_faces, np.zeros(len(open_faces), np.bool_), np.zeros(len(sheet_faces), np.bool_)]
+    )
+    sheet_mask = np.concatenate(
+        [
+            np.zeros(len(base_mesh.faces), np.bool_),
+            np.zeros(len(open_faces), np.bool_),
+            np.ones(len(sheet_faces), np.bool_),
+        ]
+    )
+    mesh = CollisionMesh(verts, faces, clip_faces=clip_faces, sheet_faces=sheet_mask)
+    view_solids = [
+        _solid_box(closed_bounds[0][0], closed_bounds[0][1]),
+        _solid_box(closed_bounds[1][0], closed_bounds[1][1]),
+        _solid_box((16.0, -96.0, 48.0), (80.0, -32.0, 96.0)),
+    ]
+    clip_solids = [_solid_box(closed_bounds[2][0], closed_bounds[2][1])]
+    solids = (view_solids, clip_solids)
+    box = np.array([-160.0, -160.0, 160.0, 160.0], dtype=np.float64)
+    windows = [(-32.0, 160.0), (-32.0, 224.0)]
+
+    # Use side=16 so box splits into 3x3 = 9 parts (> _GPU_PART_BATCH=4, exercising multi-batch GPU chunking!).
+    with mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=False):
+        cpu_cells, cpu_active = hfb.opening_cells_with_parts(mesh, box, windows, solids, side=16)
+        cpu_unended_before = hfb.unended_columns(mesh, box, windows, solids, side=16)
+
+    assert len(cpu_cells) > 0, "Synthetic open-bottom brush must trigger opening cells"
+    assert len(cpu_unended_before) > 0, "Synthetic open-bottom brush must have unended columns before openings"
+    assert len(cpu_active) > hfb._GPU_PART_BATCH
+
+    with (
+        mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=True),
+        mock.patch(
+            "mapgen.sim._hullfield_gpu_raster.tile_hits_many_gpu",
+            side_effect=lambda *a, **kw: _orig_tile_gpu(*a, **{**kw, "interpret": True}),
+        ),
+        mock.patch(
+            "mapgen.sim._hullfield_gpu_raster.upright_walls_batch_gpu",
+            side_effect=lambda *a, **kw: _orig_uw_gpu(*a, **{**kw, "interpret": True}),
+        ),
+        mock.patch(
+            "mapgen.sim._hullfield_gpu.solid_stretches_batch_gpu",
+            side_effect=lambda *a, **kw: _orig_stretches(*a, **{**kw, "interpret": True}),
+        ),
+        mock.patch.object(hfb, "_thin_walls", side_effect=AssertionError("_thin_walls must not be called")),
+    ):
+        gpu_cells, gpu_active = hfb.opening_cells_with_parts(mesh, box, windows, solids, side=16)
+        gpu_unended_before = hfb.unended_columns(mesh, box, windows, solids, side=16)
+
+        np.testing.assert_array_equal(gpu_cells, cpu_cells)
+        assert gpu_active == cpu_active
+        np.testing.assert_array_equal(gpu_unended_before, cpu_unended_before)
+
+        # Apply openings and confirm GPU unended_columns clears to 0 (matching CPU).
+        mesh.openings = openings_among(*solids, gpu_cells)
+        gpu_unended_after = hfb.unended_columns(
+            mesh, box, windows, solids, side=16, active_parts=gpu_active, opening_cell_coords=gpu_cells
+        )
+        assert len(gpu_unended_after) == 0
