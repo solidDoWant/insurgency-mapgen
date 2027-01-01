@@ -41,7 +41,6 @@ from mapgen.sim.core.adapters import (
     compute_dense_step_shaping_per_agent,
     decode_flat_action_for_layout,
     decode_per_agent_flat_actions_for_layout,
-    extract_commander_obs,
     slice_flat_action_for_layout,
 )
 from mapgen.sim.core.adapters_actions import MAX_YAW_DELTA_DEG
@@ -75,10 +74,9 @@ from mapgen.sim.core.hierarchy_directives import (
     L1_DIRECTIVE_DIM,
     HierarchicalEnvState,
     L1Directive,
-    _apply_l2_order_step_obs_and_reward,
     _directive_utility_obedience_term,
     _HierStrideCarry,
-    _maybe_renew_l2_orders,
+    _l2_order_progress_reward,
     decode_l1_directive,
     detect_deployed_ordnance_kind,
     l1_order_obs_dim,
@@ -86,6 +84,7 @@ from mapgen.sim.core.hierarchy_directives import (
 )
 from mapgen.sim.core.hierarchy_frozen import (
     _align_lower_obs,
+    can_use_l0_only_obs,
     policy_action_layout_version,
     policy_hidden_dim,
     policy_obs_layout_version,
@@ -95,18 +94,23 @@ from mapgen.sim.core.hierarchy_l1 import (
     _build_l1_reset_state_and_obs,
     _compute_hier_step_reward,
     _finalize_hier_team_step_out,
+    _finalize_l1_stride_obs,
     _init_hier_stride_carry,
     _init_hier_team_stride_carry,
+    _single_agent_scripted_mask,
     _update_hier_stride_carry,
 )
 from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.scripted_policy import npc_scripted_lane_mask
 from mapgen.sim.core.state import STANCE_STAND, TEAM_NONE, SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import (
     OBS_LAYOUT_VERSION,
     _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
+    build_obs_single,
+    l0_obs_dim,
     obs_dim,
 )
 from mapgen.sim.core.step import sim_step as sim_step_fn
@@ -798,6 +802,7 @@ def _make_joint_level1_team_step_fn(
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
     cache_near_spawn_prob: float = 0.0,
+    use_l0_only_obs: bool = False,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -808,8 +813,9 @@ def _make_joint_level1_team_step_fn(
     n_att = num_agents // 2
     if n_att < 1:
         raise ValueError(f"control_full_team requires num_agents >= 2, got {num_agents}")
-    policy_batch = resolved_batch * n_att
-    pad_slots = num_agents - n_att
+    policy_batch, pad_slots = resolved_batch * n_att, num_agents - n_att
+    lower_raw_obs_dim = l0_obs_dim(config.caps) if use_l0_only_obs else base_obs_dim
+    lane_m = npc_scripted_lane_mask(npc_policy, resolved_batch)
     spec = EnvSpec(
         obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
         action_spec=ArraySpec(shape=(L1_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
@@ -835,6 +841,7 @@ def _make_joint_level1_team_step_fn(
             cache_stage_prob=cache_stage_prob,
             cache_near_spawn_prob=cache_near_spawn_prob,
             n_att=n_att,
+            npc_policy=npc_policy,
         )
 
     def team_step_fn(
@@ -850,10 +857,12 @@ def _make_joint_level1_team_step_fn(
 
         k_scan_base, reset_key = jax.random.split(key)
         scan_key, renew_key = jax.random.split(k_scan_base) if include_l2_order else (k_scan_base, k_scan_base)
-        valid_mask = (state.sim_state.agents.active_mask[:, :n_att] & state.sim_state.agents.alive[:, :n_att]).reshape(
-            (policy_batch,)
+        valid_mask, l0_hidden_init = (
+            (state.sim_state.agents.active_mask[:, :n_att] & state.sim_state.agents.alive[:, :n_att]).reshape(
+                (policy_batch,)
+            ),
+            state.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim)),
         )
-        l0_hidden_init = state.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim))
         init_carry = _init_hier_team_stride_carry(
             state._replace(active_directive=anchored_directive, last_lower_action=l1_full),
             resolved_batch=resolved_batch,
@@ -867,7 +876,7 @@ def _make_joint_level1_team_step_fn(
         ) -> tuple[tuple[_HierStrideCarry, jax.Array], _LowerTickSample]:
             carry, util_fulfilled = scan_carry
             k_l0, k_sim = jax.random.split(tick_key)
-            obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=tbl)
+            obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=tbl, l0_only=use_l0_only_obs)
             dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
             ord_mask_att = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
                 :, :n_att, :
@@ -879,7 +888,7 @@ def _make_joint_level1_team_step_fn(
                 lower_params=lp,
                 lower_obs_norm=lower_obs_norm,
                 lower_popart=lpa,
-                raw_obs=obs_all[:, :n_att, :].reshape((policy_batch, base_obs_dim)),
+                raw_obs=obs_all[:, :n_att, :].reshape((policy_batch, lower_raw_obs_dim)),
                 suffix=dir_obs_all[:, :n_att, :].reshape((policy_batch, L1_DIRECTIVE_DIM)),
                 hidden_in=carry.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim)),
                 prev_done=done_flat,
@@ -922,7 +931,15 @@ def _make_joint_level1_team_step_fn(
                 throw_policy=throw_policy,
             )
             stepped_state, out = sim_step_fn(
-                step_key, carry.state, tick_action, tbl, config, rules=active_rules, max_ticks=resolved_max_ticks
+                step_key,
+                carry.state,
+                tick_action,
+                tbl,
+                config,
+                rules=active_rules,
+                max_ticks=resolved_max_ticks,
+                scripted_viewer_mask=None if lane_m is None else (lane_m[:, None] & (~att_mask)),
+                skip_obs=True,
             )
             was_done = carry.done
             step_reward = out.reward[:, :n_att].astype(jnp.float32)
@@ -940,14 +957,16 @@ def _make_joint_level1_team_step_fn(
                         move_xy=tick_action.move.move_xy,
                     )[:, :n_att]
                 )
-            step_obs_att, l1_step_reward = _apply_l2_order_step_obs_and_reward(
-                carry.state,
-                stepped_state,
-                state.active_orders,
-                base_obs=out.obs[:, :n_att, :],
-                base_reward=step_reward,
-                include_l2_order=include_l2_order,
-                n_att=n_att,
+            l1_step_reward = (
+                step_reward
+                + _l2_order_progress_reward(
+                    carry.state,
+                    stepped_state,
+                    state.active_orders,
+                    n_att=n_att,
+                )
+                if include_l2_order
+                else step_reward
             )
             l0_extra, matched_util = _lower_watch_yaw_and_pitch_shaping(
                 carry.state,
@@ -971,7 +990,7 @@ def _make_joint_level1_team_step_fn(
                 carry,
                 stepped_state=stepped_state,
                 next_lower_h=next_lower_h,
-                step_obs_att=step_obs_att,
+                step_obs_att=carry.final_obs,
                 step_reward=l1_step_reward,
                 out=out,
             )
@@ -999,23 +1018,20 @@ def _make_joint_level1_team_step_fn(
             (init_carry, init_fulfilled_ba[:, :n_att]),
             jax.random.split(scan_key, decision_stride),
         )
-        next_orders, refreshed_obs = (
-            _maybe_renew_l2_orders(
-                renew_key,
-                final_carry.state,
-                state.active_orders,
-                prev_tick=state.sim_state.tick,
-                final_obs=final_carry.final_obs,
-                tables=tbl,
-                base_obs_dim=base_obs_dim,
-                dropout_prob=l2_order_dropout_prob,
-                n_att=n_att,
-            )
-            if include_l2_order
-            else (state.active_orders, final_carry.final_obs)
+        next_orders, final_carry = _finalize_l1_stride_obs(
+            final_carry,
+            state.active_orders,
+            prev_tick=state.sim_state.tick,
+            renew_key=renew_key,
+            config=config,
+            params=tbl,
+            resolved_max_ticks=resolved_max_ticks,
+            base_obs_dim=base_obs_dim,
+            include_l2_order=include_l2_order,
+            l2_order_dropout_prob=l2_order_dropout_prob,
+            n_att=n_att,
         )
         final_carry = final_carry._replace(
-            final_obs=refreshed_obs,
             reward=final_carry.reward
             - _l1_target_stability_penalty(
                 state.active_directive,
@@ -1088,6 +1104,7 @@ def _make_joint_level1_single_step_fn(
     l2_order_dropout_prob: float = 0.25,
     cache_stage_prob: float = 0.0,
     cache_near_spawn_prob: float = 0.0,
+    use_l0_only_obs: bool = False,
 ) -> tuple[
     EnvSpec,
     ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
@@ -1096,6 +1113,7 @@ def _make_joint_level1_single_step_fn(
     """Build single-agent Level-1 hierarchical env accepting live ``lower_params`` and logging L0 ticks."""
     num_agents = config.caps.agents
     _validate_controlled_agent(controlled_agent, num_agents)
+    l1_single_scripted = _single_agent_scripted_mask(npc_policy, resolved_batch, num_agents, controlled_agent)
     spec = EnvSpec(
         obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
         action_spec=ArraySpec(shape=(L1_ACTION_DIM,), dtype=jnp.float32, low=-1.0, high=1.0),
@@ -1122,6 +1140,7 @@ def _make_joint_level1_single_step_fn(
             cache_near_spawn_prob=cache_near_spawn_prob,
             n_att=None,
             controlled_agent=controlled_agent,
+            npc_policy=npc_policy,
         )
 
     def single_step_fn(
@@ -1153,7 +1172,14 @@ def _make_joint_level1_single_step_fn(
         ) -> tuple[tuple[_HierStrideCarry, jax.Array], _LowerTickSample]:
             carry, util_fulfilled = scan_carry
             k_l0, k_sim = jax.random.split(tick_key)
-            obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=tbl)
+            obs_ctrl = build_obs_single(
+                carry.state,
+                config,
+                agent_idx=controlled_agent,
+                max_ticks=resolved_max_ticks,
+                tables=tbl,
+                l0_only=use_l0_only_obs,
+            )
             dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
             ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
                 :, controlled_agent, :
@@ -1164,7 +1190,7 @@ def _make_joint_level1_single_step_fn(
                 lower_params=lp,
                 lower_obs_norm=lower_obs_norm,
                 lower_popart=lpa,
-                raw_obs=obs_all[:, controlled_agent, :],
+                raw_obs=obs_ctrl,
                 suffix=dir_obs_all[:, controlled_agent, :],
                 hidden_in=carry.lower_hidden[:, controlled_agent, :],
                 prev_done=carry.done,
@@ -1202,10 +1228,15 @@ def _make_joint_level1_single_step_fn(
                 throw_policy=throw_policy,
             )
             stepped_state, out = sim_step_fn(
-                step_key, carry.state, tick_action, tbl, config, rules=active_rules, max_ticks=resolved_max_ticks
-            )
-            step_obs = extract_commander_obs(
-                out.obs, stepped_state, controlled_agent=controlled_agent, controlled_mask=None
+                step_key,
+                carry.state,
+                tick_action,
+                tbl,
+                config,
+                rules=active_rules,
+                max_ticks=resolved_max_ticks,
+                scripted_viewer_mask=l1_single_scripted,
+                skip_obs=True,
             )
             step_reward = _compute_hier_step_reward(
                 carry.state,
@@ -1218,15 +1249,17 @@ def _make_joint_level1_single_step_fn(
                 tables=tbl,
                 move_xy=tick_action.move.move_xy,
             )
-            step_obs, l1_step_reward = _apply_l2_order_step_obs_and_reward(
-                carry.state,
-                stepped_state,
-                state.active_orders,
-                base_obs=step_obs,
-                base_reward=step_reward,
-                include_l2_order=include_l2_order,
-                n_att=None,
-                controlled_agent=controlled_agent,
+            l1_step_reward = (
+                step_reward
+                + _l2_order_progress_reward(
+                    carry.state,
+                    stepped_state,
+                    state.active_orders,
+                    n_att=None,
+                    controlled_agent=controlled_agent,
+                )
+                if include_l2_order
+                else step_reward
             )
             was_done = carry.done
             l0_extra, matched_util = _lower_watch_yaw_and_pitch_shaping(
@@ -1255,7 +1288,7 @@ def _make_joint_level1_single_step_fn(
                 stepped_state=stepped_state,
                 next_lower_h=next_lower_h,
                 next_l0_h=carry.l0_hidden,
-                step_obs=step_obs,
+                step_obs=carry.final_obs,
                 step_reward=l1_step_reward,
                 out=out,
             )
@@ -1279,21 +1312,20 @@ def _make_joint_level1_single_step_fn(
             (init_carry, init_fulfilled_ba[:, controlled_agent]),
             jax.random.split(scan_key, decision_stride),
         )
-        next_orders = state.active_orders
-        if include_l2_order:
-            next_orders, refreshed_obs = _maybe_renew_l2_orders(
-                renew_key,
-                final_carry.state,
-                state.active_orders,
-                prev_tick=state.sim_state.tick,
-                final_obs=final_carry.final_obs,
-                tables=tbl,
-                base_obs_dim=base_obs_dim,
-                dropout_prob=l2_order_dropout_prob,
-                n_att=None,
-                controlled_agent=controlled_agent,
-            )
-            final_carry = final_carry._replace(final_obs=refreshed_obs)
+        next_orders, final_carry = _finalize_l1_stride_obs(
+            final_carry,
+            state.active_orders,
+            prev_tick=state.sim_state.tick,
+            renew_key=renew_key,
+            config=config,
+            params=tbl,
+            resolved_max_ticks=resolved_max_ticks,
+            base_obs_dim=base_obs_dim,
+            include_l2_order=include_l2_order,
+            l2_order_dropout_prob=l2_order_dropout_prob,
+            n_att=None,
+            controlled_agent=controlled_agent,
+        )
         final_carry = final_carry._replace(
             reward=final_carry.reward
             - _l1_target_stability_penalty(
@@ -1392,6 +1424,7 @@ def _make_joint_level1_step_fn(
     meta_cfg = lower_policy.meta.get("config", {}) if isinstance(lower_policy.meta.get("config"), dict) else {}
     allow_pickup_pad = float(meta_cfg.get("pickup_order_prob", 0.0)) > 0.0
     lower_obs_norm = jax.lax.stop_gradient(lower_policy.obs_norm)
+    use_l0_only_obs = can_use_l0_only_obs(lower_policy, config.caps)
 
     if control_full_team:
         return _make_joint_level1_team_step_fn(
@@ -1426,6 +1459,7 @@ def _make_joint_level1_step_fn(
             l2_order_dropout_prob=l2_order_dropout_prob,
             cache_stage_prob=cache_stage_prob,
             cache_near_spawn_prob=cache_near_spawn_prob,
+            use_l0_only_obs=use_l0_only_obs,
         )
     return _make_joint_level1_single_step_fn(
         config,
@@ -1460,6 +1494,7 @@ def _make_joint_level1_step_fn(
         l2_order_dropout_prob=l2_order_dropout_prob,
         cache_stage_prob=cache_stage_prob,
         cache_near_spawn_prob=cache_near_spawn_prob,
+        use_l0_only_obs=use_l0_only_obs,
     )
 
 

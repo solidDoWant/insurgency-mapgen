@@ -40,8 +40,8 @@ from mapgen.sim.core.hierarchy_directives import (
     BotOrder,
     HierarchicalEnvState,
     L1Directive,
-    _apply_l2_order_step_obs_and_reward,
     _HierStrideCarry,
+    _l2_order_progress_reward,
     _maybe_renew_l2_orders,
     decode_l1_directive,
     empty_bot_order,
@@ -52,6 +52,7 @@ from mapgen.sim.core.hierarchy_directives import (
     sample_synthetic_l2_orders,
 )
 from mapgen.sim.core.hierarchy_frozen import (
+    can_use_l0_only_obs,
     eval_frozen_policy_single,
     policy_action_layout_version,
     policy_hidden_dim,
@@ -64,6 +65,8 @@ from mapgen.sim.core.step import (
     _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
+    build_obs_single,
+    l0_obs_dim,
     obs_dim,
     randomize_episode_round_clock,
     randomize_episode_stage,
@@ -402,6 +405,64 @@ def _build_l1_reset_state_and_obs(
     return hier_state, obs
 
 
+def _single_agent_scripted_mask(
+    npc_policy: NpcPolicyFn | None,
+    resolved_batch: int,
+    num_agents: int,
+    controlled_agent: int,
+) -> jax.Array | None:
+    """Return ``bool[B, A]`` scripted-viewer mask excluding ``controlled_agent``, or ``None``."""
+    lane_m = npc_scripted_lane_mask(npc_policy, resolved_batch)
+    if lane_m is None:
+        return None
+    return lane_m[:, None] & (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :]
+
+
+def _finalize_l1_stride_obs(
+    final_carry: _HierStrideCarry,
+    active_orders: BotOrder,
+    *,
+    prev_tick: jax.Array,
+    renew_key: PRNGKey,
+    config: SimConfig,
+    params: SimStaticTables,
+    resolved_max_ticks: int,
+    base_obs_dim: int,
+    include_l2_order: bool,
+    l2_order_dropout_prob: float,
+    n_att: int | None,
+    controlled_agent: int = 0,
+) -> tuple[BotOrder, _HierStrideCarry]:
+    """Build full post-stride L1 observation once from ``final_carry.state`` and renew L2 orders if enabled."""
+    if n_att is not None:
+        final_base_obs = _build_obs(final_carry.state, config, max_ticks=resolved_max_ticks, tables=params)[
+            :, :n_att, :
+        ]
+    else:
+        final_base_obs = build_obs_single(
+            final_carry.state,
+            config,
+            agent_idx=controlled_agent,
+            max_ticks=resolved_max_ticks,
+            tables=params,
+        )
+    if not include_l2_order:
+        return active_orders, final_carry._replace(final_obs=final_base_obs)
+    next_orders, refreshed_obs = _maybe_renew_l2_orders(
+        renew_key,
+        final_carry.state,
+        active_orders,
+        prev_tick=prev_tick,
+        final_obs=final_base_obs,
+        tables=params,
+        base_obs_dim=base_obs_dim,
+        dropout_prob=l2_order_dropout_prob,
+        n_att=n_att,
+        controlled_agent=controlled_agent,
+    )
+    return next_orders, final_carry._replace(final_obs=refreshed_obs)
+
+
 def _make_level1_hierarchical_team_env(
     tables: SimStaticTables,
     config: SimConfig,
@@ -441,7 +502,9 @@ def _make_level1_hierarchical_team_env(
         policy_hidden_dim(lower_policy),
         policy_action_layout_version(lower_policy, config.caps),
     )
-    pad_slots = num_agents - n_att
+    use_l0_only_obs = can_use_l0_only_obs(lower_policy, config.caps)
+    lower_raw_obs_dim, pad_slots = (l0_obs_dim(config.caps) if use_l0_only_obs else base_obs_dim), (num_agents - n_att)
+    lane_m = npc_scripted_lane_mask(npc_policy, resolved_batch)
 
     spec = EnvSpec(
         obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
@@ -500,11 +563,13 @@ def _make_level1_hierarchical_team_env(
         )
 
         def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, None]:
-            obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=params)
+            obs_all = _build_obs(
+                carry.state, config, max_ticks=resolved_max_ticks, tables=params, l0_only=use_l0_only_obs
+            )
             dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
             l0_act_flat, next_att_h_flat = eval_frozen_policy_single(
                 lower_policy,
-                obs_all[:, :n_att, :].reshape((policy_batch, base_obs_dim)),
+                obs_all[:, :n_att, :].reshape((policy_batch, lower_raw_obs_dim)),
                 carry.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim)),
                 jnp.broadcast_to(carry.done[:, None], (resolved_batch, n_att)).reshape((policy_batch,)),
                 suffix=dir_obs_all[:, :n_att, :].reshape((policy_batch, L1_DIRECTIVE_DIM)),
@@ -555,11 +620,8 @@ def _make_level1_hierarchical_team_env(
                 config,
                 rules=active_rules,
                 max_ticks=resolved_max_ticks,
-                scripted_viewer_mask=(
-                    None
-                    if (lane_m := npc_scripted_lane_mask(npc_policy, resolved_batch)) is None
-                    else (lane_m[:, None] & (~att_mask))
-                ),
+                scripted_viewer_mask=None if lane_m is None else (lane_m[:, None] & (~att_mask)),
+                skip_obs=True,
             )
             was_done = carry.done
             active = ~was_done
@@ -578,22 +640,20 @@ def _make_level1_hierarchical_team_env(
                         move_xy=tick_action.move.move_xy,
                     )[:, :n_att]
                 )
-            step_obs_att, step_reward = _apply_l2_order_step_obs_and_reward(
-                carry.state,
-                stepped_state,
-                state.active_orders,
-                base_obs=out.obs[:, :n_att, :],
-                base_reward=step_reward,
-                include_l2_order=include_l2_order,
-                n_att=n_att,
-            )
+            if include_l2_order:
+                step_reward = step_reward + _l2_order_progress_reward(
+                    carry.state,
+                    stepped_state,
+                    state.active_orders,
+                    n_att=n_att,
+                )
             next_carry = _HierStrideCarry(
                 state=_select_lane_mask(was_done, carry.state, stepped_state),
                 lower_hidden=jnp.where(was_done[:, None, None], carry.lower_hidden, next_lower_h),
                 l0_hidden=carry.l0_hidden,
                 last_lower_action=carry.last_lower_action,
                 active_directive=carry.active_directive,
-                final_obs=jnp.where(was_done[:, None, None], carry.final_obs, step_obs_att),
+                final_obs=carry.final_obs,
                 reward=jnp.where(was_done[:, None], carry.reward, carry.reward + step_reward),
                 terminated=jnp.where(was_done, carry.terminated, out.terminated),
                 truncated=jnp.where(was_done, carry.truncated, out.truncated),
@@ -614,20 +674,19 @@ def _make_level1_hierarchical_team_env(
             return next_carry, None
 
         final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(scan_key, decision_stride))
-        next_orders = state.active_orders
-        if include_l2_order:
-            next_orders, refreshed_obs = _maybe_renew_l2_orders(
-                renew_key,
-                final_carry.state,
-                state.active_orders,
-                prev_tick=state.sim_state.tick,
-                final_obs=final_carry.final_obs,
-                tables=params,
-                base_obs_dim=base_obs_dim,
-                dropout_prob=l2_order_dropout_prob,
-                n_att=n_att,
-            )
-            final_carry = final_carry._replace(final_obs=refreshed_obs)
+        next_orders, final_carry = _finalize_l1_stride_obs(
+            final_carry,
+            state.active_orders,
+            prev_tick=state.sim_state.tick,
+            renew_key=renew_key,
+            config=config,
+            params=params,
+            resolved_max_ticks=resolved_max_ticks,
+            base_obs_dim=base_obs_dim,
+            include_l2_order=include_l2_order,
+            l2_order_dropout_prob=l2_order_dropout_prob,
+            n_att=n_att,
+        )
         return _finalize_hier_team_step_out(
             final_carry,
             next_orders,
@@ -701,6 +760,8 @@ def make_level1_hierarchical_env(
     base_obs_dim = obs_dim(config.caps)
     step_obs_dim = l1_order_obs_dim(config.caps) if include_l2_order else base_obs_dim
     lower_h_dim = policy_hidden_dim(lower_policy)
+    use_l0_only_obs = can_use_l0_only_obs(lower_policy, config.caps)
+    l1_single_scripted = _single_agent_scripted_mask(npc_policy, resolved_batch, num_agents, controlled_agent)
     max_decision_steps = max(1, math.ceil(resolved_max_ticks / decision_stride))
 
     spec = EnvSpec(
@@ -760,11 +821,18 @@ def make_level1_hierarchical_env(
         )
 
         def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, None]:
-            obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=params)
+            obs_ctrl = build_obs_single(
+                carry.state,
+                config,
+                agent_idx=controlled_agent,
+                max_ticks=resolved_max_ticks,
+                tables=params,
+                l0_only=use_l0_only_obs,
+            )
             dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
             l0_act, next_ctrl_h = eval_frozen_policy_single(
                 lower_policy,
-                obs_all[:, controlled_agent, :],
+                obs_ctrl,
                 carry.lower_hidden[:, controlled_agent, :],
                 carry.done,
                 suffix=dir_obs_all[:, controlled_agent, :],
@@ -802,13 +870,6 @@ def make_level1_hierarchical_env(
                 npc_policy=npc_policy,
                 throw_policy=throw_policy,
             )
-            l1_single_scripted = (
-                None
-                if (lane_m := npc_scripted_lane_mask(npc_policy, resolved_batch)) is None
-                else (
-                    lane_m[:, None] & (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :]
-                )
-            )
             stepped_state, out = sim_step(
                 step_key,
                 carry.state,
@@ -818,9 +879,7 @@ def make_level1_hierarchical_env(
                 rules=active_rules,
                 max_ticks=resolved_max_ticks,
                 scripted_viewer_mask=l1_single_scripted,
-            )
-            step_obs = extract_commander_obs(
-                out.obs, stepped_state, controlled_agent=controlled_agent, controlled_mask=None
+                skip_obs=True,
             )
             step_reward = _compute_hier_step_reward(
                 carry.state,
@@ -833,43 +892,40 @@ def make_level1_hierarchical_env(
                 tables=params,
                 move_xy=tick_action.move.move_xy,
             )
-            step_obs, step_reward = _apply_l2_order_step_obs_and_reward(
-                carry.state,
-                stepped_state,
-                state.active_orders,
-                base_obs=step_obs,
-                base_reward=step_reward,
-                include_l2_order=include_l2_order,
-                n_att=None,
-                controlled_agent=controlled_agent,
-            )
+            if include_l2_order:
+                step_reward = step_reward + _l2_order_progress_reward(
+                    carry.state,
+                    stepped_state,
+                    state.active_orders,
+                    n_att=None,
+                    controlled_agent=controlled_agent,
+                )
             next_carry = _update_hier_stride_carry(
                 carry,
                 stepped_state=stepped_state,
                 next_lower_h=next_lower_h,
                 next_l0_h=carry.l0_hidden,
-                step_obs=step_obs,
+                step_obs=carry.final_obs,
                 step_reward=step_reward,
                 out=out,
             )
             return next_carry, None
 
         final_carry, _ = jax.lax.scan(_body, init_carry, sub_keys)
-        next_orders = state.active_orders
-        if include_l2_order:
-            next_orders, refreshed_obs = _maybe_renew_l2_orders(
-                renew_key,
-                final_carry.state,
-                state.active_orders,
-                prev_tick=state.sim_state.tick,
-                final_obs=final_carry.final_obs,
-                tables=params,
-                base_obs_dim=base_obs_dim,
-                dropout_prob=l2_order_dropout_prob,
-                n_att=None,
-                controlled_agent=controlled_agent,
-            )
-            final_carry = final_carry._replace(final_obs=refreshed_obs)
+        next_orders, final_carry = _finalize_l1_stride_obs(
+            final_carry,
+            state.active_orders,
+            prev_tick=state.sim_state.tick,
+            renew_key=renew_key,
+            config=config,
+            params=params,
+            resolved_max_ticks=resolved_max_ticks,
+            base_obs_dim=base_obs_dim,
+            include_l2_order=include_l2_order,
+            l2_order_dropout_prob=l2_order_dropout_prob,
+            n_att=None,
+            controlled_agent=controlled_agent,
+        )
         next_hier = HierarchicalEnvState(
             sim_state=final_carry.state,
             lower_hidden=final_carry.lower_hidden,
