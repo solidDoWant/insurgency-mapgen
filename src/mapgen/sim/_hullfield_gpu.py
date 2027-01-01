@@ -1699,10 +1699,10 @@ def vertical_hits_chunk_gpu(
         n_hits = int(n_hits_d)
         if n_hits == 0:
             return True, None
-        h_cell = np.asarray(c_cell_d[:n_hits], dtype=np.int64)
-        h_local = np.asarray(c_tri_d[:n_hits], dtype=np.int64)
-        h_dz = np.asarray(c_dz_d[:n_hits], dtype=np.float64)
-        h_flags = np.asarray(c_flags_d[:n_hits], dtype=np.uint8)
+        h_cell = np.asarray(c_cell_d, dtype=np.int64)[:n_hits]
+        h_local = np.asarray(c_tri_d, dtype=np.int64)[:n_hits]
+        h_dz = np.asarray(c_dz_d, dtype=np.float64)[:n_hits]
+        h_flags = np.asarray(c_flags_d, dtype=np.uint8)[:n_hits]
 
     h_within, h_z = (h_flags & 1) != 0, a[h_local, 2] + h_dz
     rf = np.flatnonzero((h_flags & 2) != 0)
@@ -1821,10 +1821,10 @@ def depths_gpu(
     with JAX_DEVICE_LOCK:
         dev_in = jax.device_put(host_inputs)
         s_ray_d, s_idx_d, depth_d, extra_d = _sort_and_depths_gpu(*dev_in)
-        rays_out = np.asarray(s_ray_d[:n], dtype=np.int64)
-        idx_out = np.asarray(s_idx_d[:n], dtype=np.int64)
-        depth_out = np.asarray(depth_d[:n], dtype=np.int64)
-        extra_out = np.asarray(extra_d[:n], dtype=np.int64)
+        rays_out = np.asarray(s_ray_d, dtype=np.int64)[:n]
+        idx_out = np.asarray(s_idx_d, dtype=np.int64)[:n]
+        depth_out = np.asarray(depth_d, dtype=np.int64)[:n]
+        extra_out = np.asarray(extra_d, dtype=np.int64)[:n]
     return rays_out, heights_sel[idx_out], depth_out, extra_out
 
 
