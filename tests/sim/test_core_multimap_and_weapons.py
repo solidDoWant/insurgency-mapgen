@@ -5,7 +5,7 @@ from __future__ import annotations
 import gc
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from mapgen import cli
+from mapgen.sim import jaxcache
 from mapgen.sim.core import (
     OBS_LAYOUT_VERSION,
     WEAPON_OBS_DIM,
@@ -32,6 +33,7 @@ from mapgen.sim.core import (
     sim_step,
     train_level0_core,
 )
+from mapgen.sim.core import map_bridge as map_bridge_mod
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.map_bridge import (
     WEAPON_OBS_COLUMNS as MAP_BRIDGE_WEAPON_OBS_COLUMNS,
@@ -39,11 +41,13 @@ from mapgen.sim.core.map_bridge import (
 from mapgen.sim.core.map_bridge import (
     _build_ballistics_from_weapon_stats,
     _extract_weapon_row,
+    _pad_nd_jax,
     default_game_weapon_timings_doc,
     extract_weapon_row,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
-from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.rays_pallas import HULL_RAY_PACKED_NAN
+from mapgen.sim.core.state import NO_INDEX, TEAM_INSURGENT, TEAM_SECURITY
 from mapgen.sim.core.step import BASE_OBS_DIM, TACTICAL_OBS_DIM, WEAPON_OBS_COLUMNS, idle_sim_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 
@@ -627,3 +631,86 @@ def test_multimap_cache_clear_guard_only_clears_when_bucket_caps_differ(
     assert res_diff.steps_completed == 2
     assert clear_calls == 1
     assert gc_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("raw_arr", "target_shape", "fill_value"),
+    [
+        (np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32), (4, 5), float("nan")),
+        (np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32), (4, 5), float("inf")),
+        (np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32), (4, 5), -16.0),
+        (np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32), (4, 5), 0.0),
+        (np.array([[0, 1], [1, 0]], dtype=np.int32), (5, 5), NO_INDEX),
+        (np.array([1, 2, 3], dtype=np.int16), (8,), 0),
+        (np.array([1, 2], dtype=np.int8), (6,), 0),
+        (np.array([1, 2], dtype=np.uint32), (6,), False),
+        (np.array([[True, False]], dtype=np.bool_), (3, 4), False),
+        (np.array([[[1, 2]]], dtype=np.int32), (2, 3, 4), HULL_RAY_PACKED_NAN),
+    ],
+)
+def test_pad_nd_jax_device_side_matches_cpu_bit_exact(
+    raw_arr: np.ndarray,
+    target_shape: tuple[int, ...],
+    fill_value: float | int | bool,
+) -> None:
+    """Device-side hoisted jnp.pad matches CPU np.pad bit-for-bit across dtypes and sentinel fills."""
+    cpu_dev = jax.devices("cpu")[0]
+    arr_j = jax.device_put(raw_arr, cpu_dev)
+    cpu_padded = np.asarray(
+        jax.device_get(_pad_nd_jax(arr_j, target_shape, fill_value=fill_value, use_device_pad=False))
+    )
+    dev_padded = np.asarray(
+        jax.device_get(_pad_nd_jax(arr_j, target_shape, fill_value=fill_value, use_device_pad=True))
+    )
+    assert dev_padded.shape == target_shape
+    assert dev_padded.dtype == cpu_padded.dtype == raw_arr.dtype
+    assert np.array_equal(dev_padded, cpu_padded, equal_nan=True)
+    assert dev_padded.tobytes() == cpu_padded.tobytes()
+
+
+def test_pad_nd_jax_noop_fast_path_and_non_cpu_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No-op shapes skip padding entirely, and non-CPU targets upload compact arrays then pad on device."""
+    cpu_dev = jax.devices("cpu")[0]
+    arr = jax.device_put(np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32), cpu_dev)
+
+    # Matching shape takes the direct device_put fast path without calling np.pad or _jit_pad_nd_device.
+    def _forbid_np_pad(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("np.pad should not be called")
+
+    def _forbid_jit_pad(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("_jit_pad_nd_device should not be called")
+
+    monkeypatch.setattr(map_bridge_mod.np, "pad", _forbid_np_pad)
+    monkeypatch.setattr(map_bridge_mod, "_jit_pad_nd_device", _forbid_jit_pad)
+    noop_out = _pad_nd_jax(arr, (2, 2), fill_value=float("nan"), device=cpu_dev)
+    assert np.array_equal(np.asarray(jax.device_get(noop_out)), np.asarray(jax.device_get(arr)))
+
+    # Non-CPU platform uploads only the compact unpadded array and invokes _jit_pad_nd_device without np.pad.
+    monkeypatch.undo()
+    monkeypatch.setattr(map_bridge_mod.np, "pad", _forbid_np_pad)
+
+    class _FakeGpuDevice:
+        platform = "gpu"
+
+    fake_gpu = _FakeGpuDevice()
+    uploaded_shapes: list[tuple[int, ...]] = []
+    orig_device_put = jax.device_put
+
+    def _spy_device_put(x: Any, device: Any = None, *args: Any, **kwargs: Any) -> Any:
+        if device is fake_gpu:
+            uploaded_shapes.append(tuple(int(d) for d in np.asarray(x).shape))
+            return orig_device_put(x, cpu_dev, *args, **kwargs)
+        return orig_device_put(x, device, *args, **kwargs)
+
+    monkeypatch.setattr(jax, "device_put", _spy_device_put)
+    out_gpu = _pad_nd_jax(arr, (4, 5), fill_value=float("nan"), device=cast(Any, fake_gpu))
+    assert uploaded_shapes == [(2, 2), ()]
+    assert out_gpu.shape == (4, 5)
+    assert np.isnan(np.asarray(jax.device_get(out_gpu))[3, 4])
+
+    # Repeated calls with NaN fill values reuse the compiled _jit_pad_nd_device executable (0 extra compiles).
+    jaxcache.count_compiles()
+    _pad_nd_jax(arr, (4, 5), fill_value=float("nan"), device=cast(Any, fake_gpu))
+    after_first = jaxcache.compiles_so_far()
+    _pad_nd_jax(arr, (4, 5), fill_value=float("nan"), device=cast(Any, fake_gpu))
+    assert jaxcache.compiles_so_far() == after_first
