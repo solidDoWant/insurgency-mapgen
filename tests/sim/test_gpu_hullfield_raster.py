@@ -2203,3 +2203,311 @@ def test_sheet_columns_batch_gpu_matches_cpu() -> None:
         np.testing.assert_array_equal(g.triangle[go], c.triangle[co])
         np.testing.assert_allclose(g.low[go], c.low[co], atol=1e-4, rtol=0.0)
         np.testing.assert_allclose(g.high[go], c.high[co], atol=1e-4, rtol=0.0)
+
+
+def test_gpu_sheet_columns_subchunks_multi_box_and_single_box_without_cpu_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Small `_MAX_GPU_SHEET_PAIRS` triggers GPU multi-box and single-box strip splits in `sheet_columns_batch_gpu`."""
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    bx, by = 1024.0, -2048.0
+    verts_list: list[np.ndarray] = []
+    faces_list: list[np.ndarray] = []
+    v_off = 0
+    for k in range(-48, 48, 16):
+        v = np.array(
+            [
+                [bx + k, by - 48.0, 8.0 + k * 0.1],
+                [bx + k + 16.0, by - 48.0, 10.0 + k * 0.1],
+                [bx + k + 16.0, by + 48.0, 14.0 + k * 0.1],
+                [bx + k, by + 48.0, 12.0 + k * 0.1],
+            ],
+            dtype=np.float64,
+        )
+        f = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64) + v_off
+        verts_list.append(v)
+        faces_list.append(f)
+        v_off += len(v)
+    mesh = CollisionMesh(
+        np.concatenate(verts_list, axis=0),
+        np.concatenate(faces_list, axis=0),
+        sheet_faces=np.ones(2 * len(verts_list), dtype=np.bool_),
+    )
+    tris = hullfield.mesh_triangles(mesh)
+    boxes = [
+        np.array([bx - 56.0, by - 56.0, bx + 56.0, by + 56.0], dtype=np.float64),
+        np.array([bx - 32.0, by - 32.0, bx + 48.0, by + 48.0], dtype=np.float64),
+        np.array([bx + 0.0, by - 48.0, bx + 0.0, by + 48.0], dtype=np.float64),
+        np.array([bx + 400.0, by + 400.0, bx + 464.0, by + 464.0], dtype=np.float64),
+    ]
+    cpu_sh = [hfb.sheet_columns(tris, b, hfb.CELL, upright=False) for b in boxes]
+    assert len(cpu_sh[0].rays) > 40
+
+    monkeypatch.setattr(
+        hfgr, "sheet_columns", mock.Mock(side_effect=AssertionError("CPU sheet_columns must not be called"))
+    )
+    monkeypatch.setattr(hfgr, "_MAX_GPU_SHEET_PAIRS", 40)
+
+    def _assert_sheets_match(got: hfb.SheetWalls, exp: hfb.SheetWalls) -> None:
+        go = np.lexsort((got.high, got.low, got.triangle, got.rays))
+        co = np.lexsort((exp.high, exp.low, exp.triangle, exp.rays))
+        np.testing.assert_array_equal(got.rays[go], exp.rays[co])
+        np.testing.assert_array_equal(got.triangle[go], exp.triangle[co])
+        np.testing.assert_allclose(got.low[go], exp.low[co], atol=1e-4, rtol=0.0)
+        np.testing.assert_allclose(got.high[go], exp.high[co], atol=1e-4, rtol=0.0)
+
+    gpu_multi = hfgr.sheet_columns_batch_gpu(tris, boxes, hfb.CELL, interpret=True)
+    for g, c in zip(gpu_multi, cpu_sh, strict=True):
+        _assert_sheets_match(g, c)
+
+    gpu_single = hfgr.sheet_columns_batch_gpu(tris, [boxes[0]], hfb.CELL, interpret=True)[0]
+    _assert_sheets_match(gpu_single, cpu_sh[0])
+
+
+def test_solid_spans_indexed_full_cell_and_full_in_match_scalar_reference() -> None:
+    """`solid_spans_indexed` `full_cell` (boxes) and `may_hit`/`full_in` (prisms + wedges) match `solid_spans`."""
+    from scipy.spatial import ConvexHull  # noqa: PLC0415
+
+    from mapgen.geometry._openings_fast import SolidIndex, solid_spans_indexed  # noqa: PLC0415
+    from mapgen.geometry.collision import Solid, solid_spans  # noqa: PLC0415
+
+    def _make_box_solid(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> Solid:
+        nrm = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=np.float64)
+        dst = np.array([hi[0], -lo[0], hi[1], -lo[1], hi[2], -lo[2]], dtype=np.float64)
+        return Solid(nrm, dst, np.array(lo, dtype=np.float64), np.array(hi, dtype=np.float64))
+
+    def _make_hull_solid(pts: np.ndarray) -> Solid:
+        hull = ConvexHull(pts)
+        eq = hull.equations
+        nrm = eq[:, :3].copy()
+        dst = -eq[:, 3].copy()
+        return Solid(nrm, dst, pts.min(axis=0), pts.max(axis=0))
+
+    # 1. Large axis box covering many full cells + partial border cells.
+    box_big = _make_box_solid((-20.5, -18.25, 0.0), (44.5, 36.75, 64.0))
+    # 2. Small axis box fitting strictly inside one cell (never triggers full_cell).
+    box_small = _make_box_solid((10.0, 10.0, 8.0), (14.0, 14.0, 24.0))
+    # 3. Rotated octagonal vertical prism (pu==0, pd==0 -> triggers may_hit + full_in + partial).
+    angles = np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False) + 0.3
+    ring = np.column_stack([24.0 + 28.0 * np.cos(angles), 16.0 + 28.0 * np.sin(angles)])
+    prism_pts = np.vstack([np.column_stack([ring, np.full(8, -12.0)]), np.column_stack([ring, np.full(8, 48.0)])])
+    prism = _make_hull_solid(prism_pts)
+    # 4. Sloped convex wedge (pu > 0 -> triggers may_hit, must NOT use full_in).
+    wedge_pts = np.array(
+        [
+            [-16.0, -16.0, 0.0],
+            [32.0, -16.0, 0.0],
+            [32.0, 32.0, 0.0],
+            [-16.0, 32.0, 0.0],
+            [-16.0, -16.0, 40.0],
+            [-16.0, 32.0, 40.0],
+            [32.0, 0.0, 12.0],
+        ],
+        dtype=np.float64,
+    )
+    wedge = _make_hull_solid(wedge_pts)
+    solids = [box_big, box_small, prism, wedge]
+    idx = SolidIndex(solids)
+
+    gx, gy = np.meshgrid(np.arange(-5, 9, dtype=np.int64), np.arange(-5, 9, dtype=np.int64), indexing="ij")
+    cells = np.column_stack([gx.ravel(), gy.ravel()])
+
+    for offsets in (
+        np.array([[3.5, 3.5]], dtype=np.float64),
+        np.array([[0.5, 0.5], [0.5, 4.5], [4.5, 0.5], [4.5, 4.5]], dtype=np.float64),
+        np.array([[1.25, 2.75], [6.5, 1.0], [3.0, 7.25]], dtype=np.float64),
+    ):
+        ref = hfb._merge_spans(solid_spans(solids, cells, offsets))
+        got = hfb._merge_spans(solid_spans_indexed(idx, cells, offsets))
+        for k in range(3):
+            np.testing.assert_array_equal(got[k], ref[k])
+
+
+def test_eval_cvx_pairs_5shifts_gpu_sparse_scan_matches_cpu_exact() -> None:
+    """Single sparse `mask` scan in `eval_cvx_pairs_5shifts_gpu` matches CPU `_eval_cvx_chunk_5shifts` bit-for-bit."""
+    from scipy.spatial import ConvexHull  # noqa: PLC0415
+
+    from mapgen.geometry._openings_fast import SolidIndex, _concat_spans, _eval_cvx_chunk_5shifts  # noqa: PLC0415
+    from mapgen.geometry._openings_gpu import eval_cvx_pairs_5shifts_gpu  # noqa: PLC0415
+    from mapgen.geometry.collision import Solid  # noqa: PLC0415
+
+    def _hull_solid(pts: np.ndarray) -> Solid:
+        hull = ConvexHull(pts)
+        eq = hull.equations
+        return Solid(eq[:, :3].copy(), -eq[:, 3].copy(), pts.min(axis=0), pts.max(axis=0))
+
+    # Vertical prism + sloped wedge + distant prism (tests empty mask path too).
+    angles = np.linspace(0.0, 2.0 * np.pi, 6, endpoint=False) + 0.25
+    ring = np.column_stack([12.0 + 14.0 * np.cos(angles), 10.0 + 14.0 * np.sin(angles)])
+    prism = _hull_solid(np.vstack([np.column_stack([ring, np.zeros(6)]), np.column_stack([ring, np.full(6, 32.0)])]))
+    wedge = _hull_solid(
+        np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [24.0, 0.0, 0.0],
+                [12.0, 24.0, 0.0],
+                [0.0, 0.0, 28.0],
+                [12.0, 24.0, 8.0],
+            ],
+            dtype=np.float64,
+        )
+    )
+    far_ring = ring + np.array([500.0, 500.0])
+    far_prism = _hull_solid(
+        np.vstack([np.column_stack([far_ring, np.zeros(6)]), np.column_stack([far_ring, np.full(6, 16.0)])])
+    )
+    idx = SolidIndex([prism, wedge, far_prism])
+
+    gx, gy = np.meshgrid(np.arange(-1, 5, dtype=np.int64), np.arange(-1, 5, dtype=np.int64), indexing="ij")
+    cells = np.column_stack([gx.ravel(), gy.ravel()])
+
+    for sid_val in range(3):
+        bi = int(idx.bucket_id[sid_val])
+        bucket = idx.buckets[bi]
+        assert bucket is not None
+        ps = np.full(len(cells), sid_val, dtype=np.intp)
+        pc = np.arange(len(cells), dtype=np.int64)
+        mx = cells[pc, 0].astype(np.float64) * 8.0 + 4.0
+        my = cells[pc, 1].astype(np.float64) * 8.0 + 4.0
+
+        cpu_out: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in range(5)]
+        _eval_cvx_chunk_5shifts(idx, bucket, ps, pc, cells=cells, out=cpu_out)
+
+        gpu_out: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in range(5)]
+        ok = eval_cvx_pairs_5shifts_gpu(
+            idx, bucket, ps, pc, cells=cells, mx=mx, my=my, c_dot=None, out=gpu_out, interpret=True
+        )
+        assert ok
+        for s_i in range(5):
+            c_sp = _concat_spans(cpu_out[s_i])
+            g_sp = _concat_spans(gpu_out[s_i])
+            for k in range(3):
+                np.testing.assert_array_equal(g_sp[k], c_sp[k])
+
+
+def test_unended_columns_skip_helpers_and_sorted_merge() -> None:
+    """Verify `_same_openings_clip`, `_same_sheet_faces_in_box`, and `_merge_sorted_disjoint_widened`."""
+    from mapgen.geometry.collision import Openings, _cell_keys  # noqa: PLC0415
+
+    # 1. `_merge_sorted_disjoint_widened` matches `_merge_spans` on widened sorted disjoint intervals.
+    sp = (
+        np.array([0, 0, 0, 1, 1, 2, 2], dtype=np.int64),
+        np.array([0.0, 1.5, 10.0, -5.0, 5.0, 0.0, 0.8], dtype=np.float64),
+        np.array([1.0, 2.0, 12.0, -4.0, 6.0, 0.5, 1.2], dtype=np.float64),
+    )
+    widened = hfb._as_stored(sp)
+    got_m = hfb._merge_sorted_disjoint_widened(widened)
+    ref_m = hfb._merge_spans(widened)
+    for k in range(3):
+        np.testing.assert_array_equal(got_m[k], ref_m[k])
+
+    # 2. `_same_openings_clip` detects differences only on queried cells.
+    c0 = np.array([[0, 0], [1, 0]], dtype=np.int64)
+    c1 = np.array([[2, 0]], dtype=np.int64)
+    k0, k1 = _cell_keys(c0), _cell_keys(c1)
+    op = Openings(
+        keys=np.array([k0[0], k0[0], k1[0], k1[0]], dtype=np.int64),
+        low=np.array([4.0, 4.0, 4.0, 4.0], dtype=np.float32),
+        high=np.array([64.0, 64.0, 64.0, 32.0], dtype=np.float32),
+        mask=np.array([15, 15, 15, 15], dtype=np.uint64),
+        clip=np.array([False, True, False, True], dtype=np.bool_),
+    )
+    assert hfb._same_openings_clip(op, c0) is True
+    assert hfb._same_openings_clip(op, c1) is False
+    assert hfb._same_openings_clip(op, np.vstack([c0, c1])) is False
+    assert hfb._same_openings_clip(None, c1) is True
+
+    # 3. `_same_sheet_faces_in_box` detects `no_floor` sheet inside box but ignores it outside box.
+    v = np.array([[0.0, 0.0, 10.0], [16.0, 0.0, 10.0], [16.0, 16.0, 10.0]], dtype=np.float64)
+    f = np.array([[0, 1, 2]], dtype=np.int64)
+    tris_same = hullfield.mesh_triangles(CollisionMesh(v, f, sheet_faces=np.array([True])))
+    assert hfb._same_sheet_faces_in_box(
+        tris_same, hfb.sight_triangles(tris_same), np.array([-8.0, -8.0, 24.0, 24.0]), hfb.CELL
+    )
+    tris_diff = hullfield.mesh_triangles(
+        CollisionMesh(v, f, sheet_faces=np.array([True]), no_floor_faces=np.array([True]))
+    )
+    assert not hfb._same_sheet_faces_in_box(
+        tris_diff, hfb.sight_triangles(tris_diff), np.array([-8.0, -8.0, 24.0, 24.0]), hfb.CELL
+    )
+    assert hfb._same_sheet_faces_in_box(
+        tris_diff, hfb.sight_triangles(tris_diff), np.array([100.0, 100.0, 132.0, 132.0]), hfb.CELL
+    )
+
+
+def test_unended_and_opening_cells_parts_gpu_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_unended_parts_gpu` and `_opening_cells_parts_gpu` match CPU 0-diff with differing & identical clip openings."""
+    from mapgen.geometry.collision import OPENING_CELL, Openings, Solid, _cell_keys  # noqa: PLC0415
+
+    # Top-only cap at z=120 (unended without openings); openings only opens it for clip=True, NOT clip=False!
+    cap_v = np.array(
+        [[-32.0, -32.0, 120.0], [32.0, -32.0, 120.0], [32.0, 32.0, 120.0], [-32.0, 32.0, 120.0]],
+        dtype=np.float64,
+    )
+    cap_f = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    base_mesh = _box_mesh([((-48.0, -48.0, -16.0), (48.0, 48.0, 0.0))])
+    verts = np.concatenate([base_mesh.vertices, cap_v], axis=0)
+    faces = np.concatenate([base_mesh.faces, cap_f + len(base_mesh.vertices)], axis=0)
+    mesh = CollisionMesh(verts, faces)
+    c_lo, c_hi = int(np.floor(-32.0 / OPENING_CELL)), int(np.floor(32.0 / OPENING_CELL))
+    grid_c = np.stack(np.meshgrid(np.arange(c_lo, c_hi + 1), np.arange(c_lo, c_hi + 1), indexing="ij"), axis=-1)
+    op_cells = grid_c.reshape(-1, 2).astype(np.int64)
+    op_keys = np.sort(_cell_keys(op_cells))
+    mesh.openings = Openings(
+        keys=op_keys,
+        low=np.full(len(op_keys), 0.0, dtype=np.float32),
+        high=np.full(len(op_keys), 120.0, dtype=np.float32),
+        mask=np.full(len(op_keys), np.uint64((1 << 64) - 1), dtype=np.uint64),
+        clip=np.ones(len(op_keys), dtype=np.bool_),
+    )
+    box = np.array([-40.0, -40.0, 40.0, 40.0], dtype=np.float64)
+    windows = [(-16.0, 160.0)]
+    floor_nrm = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=np.float64)
+    floor_dst = np.array([48.0, 48.0, 48.0, 48.0, 0.0, 16.0], dtype=np.float64)
+    floor_solid = Solid(
+        floor_nrm,
+        floor_dst,
+        np.array([-48.0, -48.0, -16.0], dtype=np.float64),
+        np.array([48.0, 48.0, 0.0], dtype=np.float64),
+    )
+    solids: tuple[list[Solid], list[Solid]] = ([floor_solid], [])
+
+    monkeypatch.setenv("MAPGEN_SIM_DEVICE", "cpu")
+    cpu_unended = hfb.unended_columns(mesh, box, windows, solids)
+    assert len(cpu_unended) > 0
+
+    parts = hfb._parts(box, hfb.PART_SIDE)
+    searched = hfb._searched(mesh, windows, solids)
+    gpu_unended = np.unique(
+        np.concatenate(hfb._unended_parts_gpu(parts, searched, opening_cell_keys=op_keys)),
+        axis=0,
+    )
+    np.testing.assert_array_equal(gpu_unended, cpu_unended)
+
+    # Identical clip=True/False openings (exercises `_same_whole_and_sight` skip + O(N) sorted merge).
+    mesh.openings = Openings(
+        keys=np.concatenate([op_keys, op_keys]),
+        low=np.full(2 * len(op_keys), 0.0, dtype=np.float32),
+        high=np.full(2 * len(op_keys), 120.0, dtype=np.float32),
+        mask=np.full(2 * len(op_keys), np.uint64((1 << 64) - 1), dtype=np.uint64),
+        clip=np.concatenate([np.zeros(len(op_keys), dtype=np.bool_), np.ones(len(op_keys), dtype=np.bool_)]),
+    )
+    cpu_unended_both = hfb.unended_columns(mesh, box, windows, solids)
+    searched_both = hfb._searched(mesh, windows, solids)
+    gpu_unended_both = np.unique(
+        np.concatenate(hfb._unended_parts_gpu(parts, searched_both, opening_cell_keys=op_keys)),
+        axis=0,
+    )
+    np.testing.assert_array_equal(gpu_unended_both, cpu_unended_both)
+    assert len(gpu_unended_both) == 0
+
+    # `_opening_cells_parts_gpu` (parallel `grids_of`, cached `owned_mask`/`col_grid`, parallel `_more_than`).
+    mesh_no_op = CollisionMesh(verts, faces)
+    cpu_open_cells = hfb.opening_cells(mesh_no_op, box, windows, solids)
+    searched_op = hfb._searched(mesh_no_op, windows, solids)
+    gpu_found = hfb._opening_cells_parts_gpu(parts, searched_op)
+    near = np.array([[dx, dy] for dx in (-1, 0, 1) for dy in (-1, 0, 1)], dtype=np.int64)
+    gpu_open_cells = np.unique((np.unique(np.concatenate(gpu_found), axis=0)[:, None] + near).reshape(-1, 2), axis=0)
+    np.testing.assert_array_equal(gpu_open_cells, cpu_open_cells)
+    assert len(gpu_open_cells) > 0

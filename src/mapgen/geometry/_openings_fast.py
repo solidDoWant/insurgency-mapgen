@@ -557,7 +557,8 @@ def _solid_spans_boxes(
     at: NDArray[np.int64],
 ) -> list[Spans]:
     """Evaluate unshifted `solid_spans` for axis-aligned box solids at arbitrary `offsets`."""
-    if not len(box_sids):
+    k_off = len(offsets)
+    if not len(box_sids) or not k_off:
         return []
     bx, by = int(base[0]), int(base[1])
     at_max_x, at_max_y = at.shape[0] - 1, at.shape[1] - 1
@@ -569,10 +570,34 @@ def _solid_spans_boxes(
         cy1=np.minimum(np.floor(idx.hi_y[box_sids] / _OPENING_CELL).astype(np.int64) - by, at_max_y),
         at=at,
     )
-    k_off = len(offsets)
+    if not len(b_ps):
+        return []
     off_idx = np.arange(k_off, dtype=np.int64)
-    pair_step = max(32768 // max(k_off, 1), 1)
+    off_min_x, off_max_x = float(offsets[:, 0].min()), float(offsets[:, 0].max())
+    off_min_y, off_max_y = float(offsets[:, 1].min()), float(offsets[:, 1].max())
+    c_x = cells[b_pc, 0].astype(np.float64) * _OPENING_CELL
+    c_y = cells[b_pc, 1].astype(np.float64) * _OPENING_CELL
+    full_cell = (
+        (c_x + off_min_x >= idx.lo_x[b_ps])
+        & (c_x + off_max_x <= idx.hi_x[b_ps])
+        & (c_y + off_min_y >= idx.lo_y[b_ps])
+        & (c_y + off_max_y <= idx.hi_y[b_ps])
+    )
     parts: list[Spans] = []
+    if np.any(full_cell):
+        f_ps, f_pc = b_ps[full_cell], b_pc[full_cell]
+        parts.append(
+            (
+                (f_pc[:, None] * k_off + off_idx[None, :]).ravel(),
+                np.repeat(idx.lo_z[f_ps], k_off),
+                np.repeat(idx.hi_z[f_ps], k_off),
+            )
+        )
+        if np.all(full_cell):
+            return parts
+        part_m = ~full_cell
+        b_ps, b_pc = b_ps[part_m], b_pc[part_m]
+    pair_step = max(32768 // max(k_off, 1), 1)
     for start in range(0, len(b_ps), pair_step):
         ps_c, pc_c = b_ps[start : start + pair_step], b_pc[start : start + pair_step]
         sid = np.repeat(ps_c, k_off)
@@ -590,6 +615,115 @@ def _solid_spans_boxes(
     return parts
 
 
+def _prefilter_solid_spans_cvx(
+    idx: SolidIndex,
+    bucket: _CvxBucket,
+    ps_c: NDArray[np.intp],
+    pc_c: NDArray[np.int64],
+    *,
+    cells: NDArray[np.int64],
+    off_idx: NDArray[np.int64],
+    off_bounds: tuple[float, float, float, float, float, float, float, float],
+    parts: list[Spans],
+) -> tuple[NDArray[np.intp], NDArray[np.int64]]:
+    """Reject non-overlapping pairs via `may_hit` and fast-emit prism `full_in` pairs; return remaining pairs."""
+    off_min_x, off_max_x, off_min_y, off_max_y, mid_x, mid_y, rad_x, rad_y = off_bounds
+    k_off = len(off_idx)
+    empty = (np.zeros(0, np.intp), np.zeros(0, np.int64))
+    c_x = cells[pc_c, 0].astype(np.float64) * _OPENING_CELL
+    c_y = cells[pc_c, 1].astype(np.float64) * _OPENING_CELL
+    may_hit = (
+        (c_x + off_max_x >= idx.lo_x[ps_c])
+        & (c_x + off_min_x <= idx.hi_x[ps_c])
+        & (c_y + off_max_y >= idx.lo_y[ps_c])
+        & (c_y + off_min_y <= idx.hi_y[ps_c])
+    )
+    if not np.any(may_hit):
+        return empty
+    ps_c, pc_c, c_x, c_y = ps_c[may_hit], pc_c[may_hit], c_x[may_hit], c_y[may_hit]
+
+    c_dot: NDArray[np.float64] | None = None
+    c_rad: NDArray[np.float64] | None = None
+    c_vd: NDArray[np.float64] | None = None
+    if bucket.pv:
+        cid_c = idx.bucket_pos[ps_c]
+        c_dot = (c_x + mid_x)[:, None] * bucket.v_nx[cid_c] + (c_y + mid_y)[:, None] * bucket.v_ny[cid_c]
+        c_rad = np.abs(bucket.v_nx[cid_c]) * rad_x + np.abs(bucket.v_ny[cid_c]) * rad_y
+        c_vd = bucket.v_d[cid_c]
+        v_may = (c_dot <= c_vd + c_rad).all(axis=1)
+        if not np.any(v_may):
+            return empty
+        ps_c, pc_c, c_x, c_y = ps_c[v_may], pc_c[v_may], c_x[v_may], c_y[v_may]
+        c_dot, c_rad, c_vd = c_dot[v_may], c_rad[v_may], c_vd[v_may]
+
+    if bucket.pu == 0 and bucket.pd == 0:
+        full_in = (
+            (c_x + off_min_x >= idx.lo_x[ps_c])
+            & (c_x + off_max_x <= idx.hi_x[ps_c])
+            & (c_y + off_min_y >= idx.lo_y[ps_c])
+            & (c_y + off_max_y <= idx.hi_y[ps_c])
+        )
+        if c_dot is not None and c_vd is not None and c_rad is not None:
+            full_in &= (c_dot <= c_vd - c_rad).all(axis=1)
+        if np.any(full_in):
+            f_ps, f_pc = ps_c[full_in], pc_c[full_in]
+            parts.append(
+                (
+                    (f_pc[:, None] * k_off + off_idx[None, :]).ravel(),
+                    np.repeat(idx.eff_lo_z[f_ps], k_off),
+                    np.repeat(idx.eff_hi_z[f_ps], k_off),
+                )
+            )
+            rem_c = ~full_in
+            return ps_c[rem_c], pc_c[rem_c]
+    return ps_c, pc_c
+
+
+def _solid_spans_cvx_chunk(
+    idx: SolidIndex,
+    bucket: _CvxBucket,
+    ps_c: NDArray[np.intp],
+    pc_c: NDArray[np.int64],
+    *,
+    cells: NDArray[np.int64],
+    offsets: NDArray[np.float64],
+    off_idx: NDArray[np.int64],
+    off_bounds: tuple[float, float, float, float, float, float, float, float],
+    parts: list[Spans],
+) -> None:
+    """Evaluate one chunk of unshifted convex `(solid_id, cell_idx)` pairs with `may_hit` and prism `full_in`."""
+    ps_c, pc_c = _prefilter_solid_spans_cvx(
+        idx, bucket, ps_c, pc_c, cells=cells, off_idx=off_idx, off_bounds=off_bounds, parts=parts
+    )
+    if not len(ps_c):
+        return
+    k_off = len(offsets)
+    sid = np.repeat(ps_c, k_off)
+    col = (pc_c[:, None] * k_off + off_idx[None, :]).ravel()
+    xy = (cells[pc_c][:, None] * _OPENING_CELL + offsets[None]).reshape(-1, 2)
+    x, y = xy[:, 0], xy[:, 1]
+    keep = (x >= idx.lo_x[sid]) & (x <= idx.hi_x[sid]) & (y >= idx.lo_y[sid]) & (y <= idx.hi_y[sid])
+    if not np.any(keep):
+        return
+    sid, col, x, y = sid[keep], col[keep], x[keep], y[keep]
+    cid = idx.bucket_pos[sid]
+    if bucket.pv:
+        ok = (x[:, None] * bucket.v_nx[cid] + y[:, None] * bucket.v_ny[cid] <= bucket.v_d[cid]).all(axis=1)
+        if not np.any(ok):
+            return
+        sid, cid, col, x, y = sid[ok], cid[ok], col[ok], x[ok], y[ok]
+    bot, top = idx.eff_lo_z[sid], idx.eff_hi_z[sid]
+    if bucket.pu:
+        ct = (bucket.u_d[cid] - (x[:, None] * bucket.u_nx[cid] + y[:, None] * bucket.u_ny[cid])) / bucket.u_nz[cid]
+        top = np.minimum(top, ct.min(axis=1))
+    if bucket.pd:
+        cb = (bucket.d_d[cid] - (x[:, None] * bucket.d_nx[cid] + y[:, None] * bucket.d_ny[cid])) / bucket.d_nz[cid]
+        bot = np.maximum(bot, cb.max(axis=1))
+    full = top > bot
+    if np.any(full):
+        parts.append((col[full], bot[full], top[full]))
+
+
 def _solid_spans_cvx(
     idx: SolidIndex,
     cvx_sids: NDArray[np.intp],
@@ -600,12 +734,24 @@ def _solid_spans_cvx(
     at: NDArray[np.int64],
 ) -> list[Spans]:
     """Evaluate unshifted `solid_spans` for convex solids across plane-count buckets at arbitrary `offsets`."""
-    if not len(cvx_sids):
+    k_off = len(offsets)
+    if not len(cvx_sids) or not k_off:
         return []
     bx, by = int(base[0]), int(base[1])
     at_max_x, at_max_y = at.shape[0] - 1, at.shape[1] - 1
-    k_off = len(offsets)
     off_idx = np.arange(k_off, dtype=np.int64)
+    off_min_x, off_max_x = float(offsets[:, 0].min()), float(offsets[:, 0].max())
+    off_min_y, off_max_y = float(offsets[:, 1].min()), float(offsets[:, 1].max())
+    off_bounds = (
+        off_min_x,
+        off_max_x,
+        off_min_y,
+        off_max_y,
+        0.5 * (off_min_x + off_max_x),
+        0.5 * (off_min_y + off_max_y),
+        0.5 * (off_max_x - off_min_x) + 1e-9,
+        0.5 * (off_max_y - off_min_y) + 1e-9,
+    )
     pair_step = max(32768 // max(k_off, 1), 1)
     bids = idx.bucket_id[cvx_sids]
     parts: list[Spans] = []
@@ -624,35 +770,17 @@ def _solid_spans_cvx(
             at=at,
         )
         for start in range(0, len(c_ps), pair_step):
-            ps_c, pc_c = c_ps[start : start + pair_step], c_pc[start : start + pair_step]
-            sid = np.repeat(ps_c, k_off)
-            col = (pc_c[:, None] * k_off + off_idx[None, :]).ravel()
-            xy = (cells[pc_c][:, None] * _OPENING_CELL + offsets[None]).reshape(-1, 2)
-            x, y = xy[:, 0], xy[:, 1]
-            keep = (x >= idx.lo_x[sid]) & (x <= idx.hi_x[sid]) & (y >= idx.lo_y[sid]) & (y <= idx.hi_y[sid])
-            if not np.any(keep):
-                continue
-            sid, col, x, y = sid[keep], col[keep], x[keep], y[keep]
-            cid = idx.bucket_pos[sid]
-            if bucket.pv:
-                ok = (x[:, None] * bucket.v_nx[cid] + y[:, None] * bucket.v_ny[cid] <= bucket.v_d[cid]).all(axis=1)
-                if not np.any(ok):
-                    continue
-                sid, cid, col, x, y = sid[ok], cid[ok], col[ok], x[ok], y[ok]
-            bot, top = idx.eff_lo_z[sid], idx.eff_hi_z[sid]
-            if bucket.pu:
-                ct = (bucket.u_d[cid] - (x[:, None] * bucket.u_nx[cid] + y[:, None] * bucket.u_ny[cid])) / (
-                    bucket.u_nz[cid]
-                )
-                top = np.minimum(top, ct.min(axis=1))
-            if bucket.pd:
-                cb = (bucket.d_d[cid] - (x[:, None] * bucket.d_nx[cid] + y[:, None] * bucket.d_ny[cid])) / (
-                    bucket.d_nz[cid]
-                )
-                bot = np.maximum(bot, cb.max(axis=1))
-            full = top > bot
-            if np.any(full):
-                parts.append((col[full], bot[full], top[full]))
+            _solid_spans_cvx_chunk(
+                idx,
+                bucket,
+                c_ps[start : start + pair_step],
+                c_pc[start : start + pair_step],
+                cells=cells,
+                offsets=offsets,
+                off_idx=off_idx,
+                off_bounds=off_bounds,
+                parts=parts,
+            )
     return parts
 
 
