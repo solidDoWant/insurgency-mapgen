@@ -31,12 +31,14 @@ import asyncio
 import bz2
 import contextlib
 import gzip
+import hashlib
 import hmac
 import io
 import json
 import lzma
 import os
 import re
+import secrets
 import shutil
 import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -106,6 +108,9 @@ NAV_SUFFIXES = (".nav", ec.NAV_SOURCE_SUFFIX)
 DAMAGE_OPTIONS = ("damage_armour", "damage_weapons", "damage_distances", "damage_shots", "damage_walls")
 RETENTION = timedelta(days=14)
 PRUNE_INTERVAL = timedelta(hours=1)
+# One copy of each file that many builds upload, named by its SHA-256; a build's folder holds a hard link to
+# it. Build ids never start with a dot.
+SHARED_DIR = ".shared"
 
 BUILD_ID = re.compile(r"build-[0-9A-HJKMNP-TV-Z]{26}")
 MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
@@ -688,6 +693,38 @@ def store_upload(folder: Path, files: dict[str, bytes]) -> None:
         target.write_bytes(content)
 
 
+def store_shared(root: Path, target: Path, content: bytes) -> None:
+    """Create ``target`` with ``content``, as a hard link to the one copy of these bytes under ``SHARED_DIR``.
+
+    The build keeps its own name for the file, so it can read it for as long as its folder exists. The file
+    is shared: nothing may write into it. Writes a plain copy when no link can be made.
+    """
+    shared = root / SHARED_DIR / hashlib.sha256(content).hexdigest()
+    partial = shared.with_name(f"{shared.name}.{secrets.token_hex(4)}")
+    try:
+        shared.parent.mkdir(exist_ok=True)
+        if not shared.is_file() or shared.stat().st_size != len(content):
+            partial.write_bytes(content)
+            partial.replace(shared)
+        os.link(shared, target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+        target.write_bytes(content)
+
+
+def _prune_shared(root: Path) -> None:
+    """Delete the shared copies that no build folder links to any more."""
+    folder = root / SHARED_DIR
+    if not folder.is_dir():
+        return
+    for entry in folder.iterdir():
+        # An upload may remove or link the entry meanwhile; it writes a plain copy if the entry is gone.
+        with contextlib.suppress(FileNotFoundError):
+            if entry.stat().st_nlink == 1:
+                entry.unlink()
+
+
 def prune_builds(root: Path, now: datetime) -> list[str]:
     """Delete build folders older than ``RETENTION``; return their ids, sorted."""
     removed: list[str] = []
@@ -699,6 +736,7 @@ def prune_builds(root: Path, now: datetime) -> list[str]:
         if now - build_created(entry.name) > RETENTION:
             shutil.rmtree(entry)
             removed.append(entry.name)
+    _prune_shared(root)
     return removed
 
 
@@ -869,8 +907,12 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         return _error(400, str(exc))
     build_id = new_build_id()
     folder = request.app[_ROOT] / build_id
+    # Every check uploads the same large nav mesh of the fixture.
+    nav = files.pop(f"{options.map_name}.nav", None)
     try:
         store_upload(folder, files)
+        if nav is not None:
+            store_shared(request.app[_ROOT], folder / f"{options.map_name}.nav", nav)
         if plugin:
             store_upload(folder / ps.PLUGIN_DIR, plugin)
     except UploadError as exc:

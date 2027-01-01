@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import io
 import json
 import os
 import resource
+import shutil
 import tarfile
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
@@ -33,6 +35,7 @@ from mapgen.build import engine_check as ec
 from mapgen.build.gateway import (
     BUILD_ID,
     MAX_UPLOAD_BYTES,
+    SHARED_DIR,
     UploadError,
     _workflow_state,
     check_core_model,
@@ -42,6 +45,7 @@ from mapgen.build.gateway import (
     read_engine_check_upload,
     read_upload,
     set_token,
+    store_shared,
     store_upload,
 )
 from mapgen.build.models import (
@@ -1310,6 +1314,60 @@ def test_an_engine_check_the_service_cannot_plan_is_refused_and_nothing_is_store
             assert not any(tmp_path.iterdir())
 
     asyncio.run(go())
+
+
+def test_engine_checks_share_one_copy_of_the_uploaded_nav_for_as_long_as_their_folders_exist(
+    tmp_path: Path,
+) -> None:
+    nav = b"nav-made-by-this-test"
+    files = engine_check_files()
+    files[f"{FIXTURE}.nav"] = nav
+    files[f"{FIXTURE}{ec.NAV_SOURCE_SUFFIX}"] = hashlib.sha256(files[f"{FIXTURE}.vmf"]).hexdigest().encode()
+
+    async def go() -> list[Path]:
+        async with gateway(tmp_path, worker=False) as (http, _):
+            navs = []
+            for _number in range(2):
+                resp = await http.post("/engine-checks", data=make_tar(files), headers=AUTH)
+                assert resp.status == 202, await resp.text()
+                navs.append(tmp_path / (await resp.json())["build_id"] / f"{FIXTURE}.nav")
+            return navs
+
+    first, second = asyncio.run(go())
+    shared = tmp_path / SHARED_DIR / hashlib.sha256(nav).hexdigest()
+    assert first.read_bytes() == second.read_bytes() == nav
+    assert first.samefile(shared)
+    assert second.samefile(shared)
+    assert not first.is_symlink()
+
+    shutil.rmtree(first.parent)
+    assert prune_builds(tmp_path, datetime.now(UTC)) == []
+    assert second.read_bytes() == nav
+    assert shared.is_file()
+
+    prune_builds(tmp_path, datetime.now(UTC) + timedelta(days=15))
+    assert not second.parent.exists()
+    assert list((tmp_path / SHARED_DIR).iterdir()) == []
+
+
+def test_a_shared_file_is_a_plain_copy_when_no_link_can_be_made(tmp_path: Path) -> None:
+    target = tmp_path / "copy"
+    with mock.patch.object(os, "link", side_effect=OSError("no links here")):
+        store_shared(tmp_path, target, b"content")
+    assert target.read_bytes() == b"content"
+    assert target.stat().st_nlink == 1
+
+
+def test_a_shared_copy_of_the_wrong_size_is_replaced_without_changing_older_builds(tmp_path: Path) -> None:
+    content = b"content"
+    shared = tmp_path / SHARED_DIR / hashlib.sha256(content).hexdigest()
+    shared.parent.mkdir()
+    shared.write_bytes(b"cut")
+    os.link(shared, tmp_path / "older")
+    store_shared(tmp_path, tmp_path / "newer", content)
+    assert (tmp_path / "newer").read_bytes() == content
+    assert (tmp_path / "newer").samefile(shared)
+    assert (tmp_path / "older").read_bytes() == b"cut"
 
 
 def test_an_engine_check_upload_takes_exactly_the_fixture_s_vmf_and_map_script() -> None:
