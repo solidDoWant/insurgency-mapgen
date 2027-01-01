@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from mapgen.sim.jaxmotor import aim_noise
+from mapgen.sim._jaxmotor_kinematics import aim_noise
 from mapgen.sim.limits import AIM_TAIL_DF
 from mapgen.sim.settings import Concealment, Level0Knobs
 from tests.sim.test_level0_knobs import DT, MOTORS

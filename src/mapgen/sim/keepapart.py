@@ -14,7 +14,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays
+from mapgen.sim._jaxmotor_kinematics import NO_PRIMITIVE, IntentArrays
 
 REACH: Final = 72.0
 PUSH: Final = 50.0

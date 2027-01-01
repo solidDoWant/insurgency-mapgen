@@ -11,8 +11,8 @@ import numpy as np
 
 from mapgen.build.brain import _intent
 from mapgen.build.intent_fields import BESIDE, CORE_ONLY, MADE_FROM, MISSING, NOT_NEEDED, PLUGIN_ONLY, READ
+from mapgen.sim._jaxmotor_kinematics import IntentArrays, idle_intents
 from mapgen.sim.intent import PRIMITIVES, Intent, LightOrders
-from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from tests.build.puppet_source import SOURCEMOD, puppet_source
 
 FIELDS = set(IntentArrays._fields) | {f.name for f in dataclasses.fields(Intent)}

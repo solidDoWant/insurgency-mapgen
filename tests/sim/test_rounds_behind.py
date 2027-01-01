@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import bullet_hits
-from mapgen.sim.jaxmotor import landing_damage, plain_shape
+from mapgen.sim._jaxmotor_kinematics import landing_damage, plain_shape
 from tests.sim import test_parity_guard as guard
 from tests.sim.test_trigger_and_hits import _hits
 

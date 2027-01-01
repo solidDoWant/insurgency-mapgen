@@ -14,7 +14,7 @@ import pytest
 
 from mapgen.report import site
 from mapgen.report.headless_browser import Browser, Page, find_browser, launch
-from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
+from mapgen.sim._jaxmotor_kinematics import STAND_EYE_HEIGHT
 
 pytestmark = pytest.mark.browser
 

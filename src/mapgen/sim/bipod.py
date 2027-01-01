@@ -27,7 +27,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim import theater_reads
-from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT
+from mapgen.sim._jaxmotor_kinematics import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.sightfield import CELL, RISE, solid_at
 
 SOURCE_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"

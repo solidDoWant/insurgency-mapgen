@@ -14,8 +14,8 @@ import pytest
 
 import tests.sim.parity_world as world
 from mapgen.sim import breakage
+from mapgen.sim._jaxmotor_kinematics import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.hullfield import HullField, blast_lines, build_field, mesh_triangles
-from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.sightfield import CELL, VIEW_CELL, ViewGrid, grid_of, line_clear, view_grid_of, with_view
 from tests.sim.support import load_world
 from tests.sim.test_breakage import BOARD, _table, _taken

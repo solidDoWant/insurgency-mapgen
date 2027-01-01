@@ -25,11 +25,7 @@ from mapgen.build.puppet_protocol import (
     write_response,
 )
 from mapgen.build.theater import WEAPON_SLOTS
-from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.deafness import BLAST_DELAY, BLAST_SECONDS, FLASH_ROWS, MUFFLED
-from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, LightOrders
-from mapgen.sim.jaxguns import best_gun
-from mapgen.sim.jaxmotor import (
+from mapgen.sim._jaxmotor_kinematics import (
     FIRE_AUTO,
     FIRE_BURST,
     FIRE_SEMI,
@@ -40,6 +36,10 @@ from mapgen.sim.jaxmotor import (
     SLIDE_SECONDS,
     idle_intents,
 )
+from mapgen.sim.bullet_damage import HIT_GROUPS
+from mapgen.sim.deafness import BLAST_DELAY, BLAST_SECONDS, FLASH_ROWS, MUFFLED
+from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, LightOrders
+from mapgen.sim.jaxguns import best_gun
 from mapgen.sim.jaxscripted import JaxTeamPolicy
 from mapgen.sim.launchers import TABLE_FILE, launcher_weapons
 from mapgen.sim.map import SimMap

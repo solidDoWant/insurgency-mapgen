@@ -20,8 +20,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim import episode_record, weapon_stats
-from mapgen.sim.jaxguns import MODE_FEATURES
-from mapgen.sim.jaxmotor import (
+from mapgen.sim._jaxmotor_kinematics import (
     LEAN_LEFT,
     LEAN_NONE,
     LEAN_RIGHT,
@@ -33,6 +32,7 @@ from mapgen.sim.jaxmotor import (
     hit_box_offset,
     idle_intents,
 )
+from mapgen.sim.jaxguns import MODE_FEATURES
 from mapgen.sim.level0order import DRAW_SECONDS, Order
 from mapgen.sim.level0orderinput import ORDER_FEATURES, order_features
 from mapgen.sim.limits import MAX_SPEED

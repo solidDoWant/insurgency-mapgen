@@ -9,7 +9,8 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from mapgen.sim import jaxmotor, server_settings, settings, weightmotion
+from mapgen.sim import _jaxmotor_kinematics as jaxmotor
+from mapgen.sim import server_settings, settings, weightmotion
 from mapgen.sim.movement import RUN_SPEED
 from tests.sim.test_motor_prone import DT, _step, _walk
 

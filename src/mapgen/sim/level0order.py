@@ -27,9 +27,7 @@ from typing import Any, Final, NamedTuple
 import jax.numpy as jnp
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim.guns import DRAW_SECONDS
-from mapgen.sim.jaxdrops import ITEM_CENTRE_HEIGHT, PICKUP_RANGE
-from mapgen.sim.jaxmotor import (
+from mapgen.sim._jaxmotor_kinematics import (
     FIRE_BURST,
     FIRE_SEMI,
     NO_PRIMITIVE,
@@ -39,6 +37,8 @@ from mapgen.sim.jaxmotor import (
     IntentArrays,
     sighted_speed,
 )
+from mapgen.sim.guns import DRAW_SECONDS
+from mapgen.sim.jaxdrops import ITEM_CENTRE_HEIGHT, PICKUP_RANGE
 from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, PRONE_SPEED, RUN_SPEED, WALK_SPEED
 

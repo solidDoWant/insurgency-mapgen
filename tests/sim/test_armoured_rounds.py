@@ -12,9 +12,9 @@ import pytest
 
 from mapgen.sim import bullet_damage as bd
 from mapgen.sim import bullet_hits, bullet_pierce, level0loadout, level0weapons, theater_values
+from mapgen.sim._jaxmotor_kinematics import hit_model, landing_damage
 from mapgen.sim.armour import group_factor
 from mapgen.sim.jaxbullets import BulletHits
-from mapgen.sim.jaxmotor import hit_model, landing_damage
 from tests.sim.test_bullet_damage import MEASURED_ARMOURED_LOSS
 
 MEASURED = pytest.mark.parametrize("measured", MEASURED_ARMOURED_LOSS)

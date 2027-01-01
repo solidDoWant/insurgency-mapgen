@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from mapgen.sim._jaxmotor_kinematics import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
@@ -20,7 +21,6 @@ from mapgen.sim.explosive_use import (
     smoke_radii,
     ticks,
 )
-from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from tests.sim.test_explosive_use import _batch, corridor_map
 
 

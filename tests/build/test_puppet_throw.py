@@ -47,6 +47,7 @@ from mapgen.build.puppet_throw import (
 )
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import theater_reads
+from mapgen.sim._jaxmotor_kinematics import idle_intents
 from mapgen.sim.core import explosives as core_explosives
 from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
@@ -59,7 +60,6 @@ from mapgen.sim.grenadeenv import (
     TRIGGER_READY,
 )
 from mapgen.sim.intent import LAUNCHER_ROUNDS, Intent
-from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.jaxscripted import JaxTeamPolicy
 from mapgen.sim.launcher_flight import RoundValues, round_values, row_of
 from mapgen.sim.launchers import launcher_weapons, load_table
