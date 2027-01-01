@@ -36,6 +36,7 @@ from mapgen.sim.core.adapters import (
 from mapgen.sim.core.checkpoint import load_core_policy
 from mapgen.sim.core.exams_eval import (
     L1ObedienceMetrics,
+    L2NoOrderBaselineCache,
     _decode_per_agent_flat_actions,  # noqa: F401
     _eval_exam_rollout_jit,  # noqa: F401
     _eval_policy_step,  # noqa: F401
@@ -305,6 +306,7 @@ __all__ = [
     "ExamMode",
     "L0ObedienceMetrics",
     "L1ObedienceMetrics",
+    "L2NoOrderBaselineCache",
     "evaluate_l0_combat_on_map",
     "evaluate_l0_directive_on_map",
     "evaluate_l0_obedience_exam",

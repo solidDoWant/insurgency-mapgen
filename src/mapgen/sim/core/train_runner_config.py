@@ -826,7 +826,7 @@ def _compute_single_map_digest(map_spec: MapSpec) -> str:
     }
     hasher.update(json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8"))
     sight_bvh = map_spec.tables.sight_bvh
-    tables_without_bvh = map_spec.tables._replace(sight_bvh=None) if sight_bvh is not None else map_spec.tables
+    tables_without_bvh = map_spec.tables._replace(sight_bvh=None, nav_progress_scale=None)
     for path, leaf in jax.tree_util.tree_leaves_with_path(tables_without_bvh):
         hasher.update(jax.tree_util.keystr(path).encode("utf-8"))
         if isinstance(leaf, (jax.Array, np.ndarray)):

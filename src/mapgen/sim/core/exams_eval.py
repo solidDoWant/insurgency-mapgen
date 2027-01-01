@@ -6,8 +6,10 @@ This module performs no JAX array allocation at import time.
 from __future__ import annotations
 
 import functools
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+import hashlib
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -2096,6 +2098,130 @@ def evaluate_level2_commander_on_map(
         del staged_tables
 
 
+def _hash_policy_for_cache(policy: LoadedCorePolicy | None) -> str | None:
+    """Compute a deterministic SHA-256 digest of a resolved :class:`LoadedCorePolicy`."""
+    if policy is None:
+        return None
+    hasher = hashlib.sha256()
+    meta_bytes = json.dumps(policy.meta, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    hasher.update(meta_bytes)
+    for label, tree in (("params", policy.params), ("obs_norm", policy.obs_norm)):
+        hasher.update(label.encode("utf-8"))
+        for path, leaf in jax.tree_util.tree_leaves_with_path(tree):
+            hasher.update(jax.tree_util.keystr(path).encode("utf-8"))
+            if isinstance(leaf, (jax.Array, np.ndarray)):
+                arr = np.ascontiguousarray(np.asarray(jax.device_get(leaf)))
+                hasher.update(f"{arr.dtype}:{arr.shape}".encode())
+                hasher.update(memoryview(arr))
+            else:
+                hasher.update(repr(leaf).encode("utf-8"))
+    return hasher.hexdigest()
+
+
+def _hash_map_spec_for_cache(spec: MapSpec) -> dict[str, Any]:
+    """Build a deterministic JSON-serializable descriptor for ``spec`` geometry, config, and rules."""
+    if spec.source_digest is not None:
+        map_digest = spec.source_digest
+    else:
+        hasher = hashlib.sha256()
+        hasher.update(spec.map_name.encode("utf-8"))
+        for path, leaf in jax.tree_util.tree_leaves_with_path(spec.tables._replace(nav_progress_scale=None)):
+            hasher.update(jax.tree_util.keystr(path).encode("utf-8"))
+            if isinstance(leaf, (jax.Array, np.ndarray)):
+                arr = np.ascontiguousarray(np.asarray(jax.device_get(leaf)))
+                hasher.update(f"{arr.dtype}:{arr.shape}".encode())
+                hasher.update(memoryview(arr))
+            else:
+                hasher.update(repr(leaf).encode("utf-8"))
+        map_digest = hasher.hexdigest()
+    return {
+        "map_name": spec.map_name,
+        "map_digest": map_digest,
+        "config": asdict(spec.config),
+        "rules": asdict(spec.rules),
+    }
+
+
+class L2NoOrderBaselineCache:
+    """In-memory cache for ``disable_l2_orders=True`` L2 exam baselines within a process.
+
+    When ``disable_l2_orders=True``, ``l2_policy`` is ignored and the rollout depends only on
+    frozen ``l1_policy``, frozen ``l0_policy``, ``map_specs`` (geometry, config, rules),
+    ``cfg`` (episodes, max_ticks, seed, deterministic), ``controlled_agent``, and defender bounds.
+    Caching the aggregated :class:`CoreExamMetrics` in memory avoids re-running the no-order
+    baseline across training passes while never risking stale disk entries across simulator changes.
+    """
+
+    def __init__(self) -> None:
+        self._memory: dict[str, CoreExamMetrics] = {}
+
+    @staticmethod
+    def make_key(
+        map_specs: Sequence[MapSpec],
+        *,
+        cfg: CoreExamConfig,
+        l1_policy: LoadedCorePolicy | None,
+        l0_policy: LoadedCorePolicy | None,
+        controlled_agent: int = 0,
+        min_defenders: int | None = None,
+        max_defenders: int | None = None,
+    ) -> str:
+        """Build a stable SHA-256 key for the no-order L2 exam baseline."""
+        payload: dict[str, Any] = {
+            "kind": "l2_no_order_baseline",
+            "schema_version": 1,
+            "l1_digest": _hash_policy_for_cache(l1_policy),
+            "l0_digest": _hash_policy_for_cache(l0_policy),
+            "maps": [_hash_map_spec_for_cache(spec) for spec in map_specs],
+            "episodes_per_map": int(cfg.episodes_per_map),
+            "max_ticks": int(cfg.max_ticks),
+            "seed": int(cfg.seed),
+            "deterministic": bool(cfg.deterministic),
+            "controlled_agent": int(controlled_agent),
+            "min_defenders": None if min_defenders is None else int(min_defenders),
+            "max_defenders": None if max_defenders is None else int(max_defenders),
+        }
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def get(self, key: str) -> CoreExamMetrics | None:
+        """Look up a cached no-order :class:`CoreExamMetrics` in memory."""
+        return self._memory.get(key)
+
+    def put(self, key: str, metrics: CoreExamMetrics) -> None:
+        """Store a computed no-order :class:`CoreExamMetrics` in memory."""
+        self._memory[key] = metrics
+
+    def get_or_compute(
+        self,
+        map_specs: Sequence[MapSpec],
+        *,
+        cfg: CoreExamConfig,
+        l1_policy: LoadedCorePolicy | None,
+        l0_policy: LoadedCorePolicy | None,
+        compute_fn: Callable[[], CoreExamMetrics],
+        controlled_agent: int = 0,
+        min_defenders: int | None = None,
+        max_defenders: int | None = None,
+    ) -> CoreExamMetrics:
+        """Return cached no-order baseline metrics or compute, store, and return them."""
+        key = self.make_key(
+            map_specs,
+            cfg=cfg,
+            l1_policy=l1_policy,
+            l0_policy=l0_policy,
+            controlled_agent=controlled_agent,
+            min_defenders=min_defenders,
+            max_defenders=max_defenders,
+        )
+        cached = self.get(key)
+        if cached is not None:
+            return cached
+        computed = compute_fn()
+        self.put(key, computed)
+        return computed
+
+
 def evaluate_level2_commander_exam(
     l2_policy: LoadedCorePolicy | Path,
     map_specs: Sequence[MapSpec],
@@ -2108,13 +2234,16 @@ def evaluate_level2_commander_exam(
     max_defenders: int | None = None,
     include_no_order_comparison: bool = True,
     min_order_hold_ticks: int | None = None,
+    no_order_baseline_cache: L2NoOrderBaselineCache | None = None,
 ) -> CoreExamMetrics:
     """Run a pure-JAX held-out Level-2 Team Commander exam across ``map_specs`` and aggregate metrics.
 
     When ``include_no_order_comparison=True``, also runs the exact same seeds, map specs,
     defender bounds, and tick cap with L2 orders disabled (``has_order=False``) and populates
     ``no_order_win_rate``, ``no_order_objectives_per_round``, ``order_win_rate_delta``, and
-    ``order_obj_delta``.
+    ``order_obj_delta``. When ``no_order_baseline_cache`` is supplied, the no-order baseline
+    is computed once per unique ``(l1_policy, l0_policy, map_specs, cfg, defender bounds)``
+    and reused in memory across subsequent passes.
     """
     if len(map_specs) == 0:
         raise ValueError("map_specs must be non-empty")
@@ -2122,10 +2251,8 @@ def evaluate_level2_commander_exam(
     resolved_l1 = load_core_policy(l1_policy) if isinstance(l1_policy, Path) else l1_policy
     resolved_l0 = load_core_policy(l0_policy) if isinstance(l0_policy, Path) else l0_policy
 
-    per_map: list[CoreExamMetrics] = []
-    per_map_no_order: list[CoreExamMetrics] = []
-    for idx, map_spec in enumerate(map_specs):
-        map_cfg = CoreExamConfig(
+    map_cfgs = [
+        CoreExamConfig(
             episodes_per_map=cfg.episodes_per_map,
             max_ticks=cfg.max_ticks,
             seed=cfg.seed + idx,
@@ -2135,7 +2262,29 @@ def evaluate_level2_commander_exam(
             min_objective_margin=cfg.min_objective_margin,
             deterministic=cfg.deterministic,
         )
-        per_map.append(
+        for idx in range(len(map_specs))
+    ]
+    per_map = [
+        evaluate_level2_commander_on_map(
+            map_spec,
+            resolved_l2,
+            cfg=map_cfg,
+            l1_policy=resolved_l1,
+            l0_policy=resolved_l0,
+            controlled_agent=controlled_agent,
+            min_defenders=min_defenders,
+            max_defenders=max_defenders,
+            disable_l2_orders=False,
+            min_order_hold_ticks=min_order_hold_ticks,
+        )
+        for map_spec, map_cfg in zip(map_specs, map_cfgs, strict=True)
+    ]
+    agg = _aggregate_exam_metrics(per_map)
+    if not include_no_order_comparison:
+        return agg
+
+    def _compute_no_order() -> CoreExamMetrics:
+        per_map_no_order = [
             evaluate_level2_commander_on_map(
                 map_spec,
                 resolved_l2,
@@ -2145,29 +2294,26 @@ def evaluate_level2_commander_exam(
                 controlled_agent=controlled_agent,
                 min_defenders=min_defenders,
                 max_defenders=max_defenders,
-                disable_l2_orders=False,
+                disable_l2_orders=True,
                 min_order_hold_ticks=min_order_hold_ticks,
             )
+            for map_spec, map_cfg in zip(map_specs, map_cfgs, strict=True)
+        ]
+        return _aggregate_exam_metrics(per_map_no_order)
+
+    if no_order_baseline_cache is not None:
+        no_order_agg = no_order_baseline_cache.get_or_compute(
+            map_specs,
+            cfg=cfg,
+            l1_policy=resolved_l1,
+            l0_policy=resolved_l0,
+            compute_fn=_compute_no_order,
+            controlled_agent=controlled_agent,
+            min_defenders=min_defenders,
+            max_defenders=max_defenders,
         )
-        if include_no_order_comparison:
-            per_map_no_order.append(
-                evaluate_level2_commander_on_map(
-                    map_spec,
-                    resolved_l2,
-                    cfg=map_cfg,
-                    l1_policy=resolved_l1,
-                    l0_policy=resolved_l0,
-                    controlled_agent=controlled_agent,
-                    min_defenders=min_defenders,
-                    max_defenders=max_defenders,
-                    disable_l2_orders=True,
-                    min_order_hold_ticks=min_order_hold_ticks,
-                )
-            )
-    agg = _aggregate_exam_metrics(per_map)
-    if not include_no_order_comparison:
-        return agg
-    no_order_agg = _aggregate_exam_metrics(per_map_no_order)
+    else:
+        no_order_agg = _compute_no_order()
     return replace(
         agg,
         no_order_win_rate=float(no_order_agg.win_rate),

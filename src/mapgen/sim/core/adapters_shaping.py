@@ -262,13 +262,27 @@ def compute_dense_step_shaping(
     )
 
     nav_rew = jnp.zeros_like(dmg)
-    if shaping.nav_progress_scale > 0.0 and tables is not None:
-        nav_delta = _reduce_controlled_metric(
-            _objective_nav_progress_per_agent(prev_state, next_state, tables),
-            controlled_agent=controlled_agent,
-            controlled_mask=controlled_mask,
-        )
-        nav_rew = jnp.float32(shaping.nav_progress_scale) * jnp.where(is_att, nav_delta, jnp.float32(0.0))
+    if tables is not None:
+        dyn_nav_scale = tables.nav_progress_scale
+        if dyn_nav_scale is not None:
+            nav_delta = _reduce_controlled_metric(
+                _objective_nav_progress_per_agent(prev_state, next_state, tables),
+                controlled_agent=controlled_agent,
+                controlled_mask=controlled_mask,
+            )
+            scale_f = jnp.asarray(dyn_nav_scale, dtype=jnp.float32)
+            nav_rew = jnp.where(
+                scale_f > jnp.float32(0.0),
+                scale_f * jnp.where(is_att, nav_delta, jnp.float32(0.0)),
+                jnp.float32(0.0),
+            )
+        elif shaping.nav_progress_scale > 0.0:
+            nav_delta = _reduce_controlled_metric(
+                _objective_nav_progress_per_agent(prev_state, next_state, tables),
+                controlled_agent=controlled_agent,
+                controlled_mask=controlled_mask,
+            )
+            nav_rew = jnp.float32(shaping.nav_progress_scale) * jnp.where(is_att, nav_delta, jnp.float32(0.0))
 
     time_bonus = jnp.zeros_like(dmg)
     if shaping.stage_time_bonus_scale > 0.0 and max_ticks is not None and max_ticks > 0:
@@ -360,9 +374,19 @@ def compute_dense_step_shaping_per_agent(
     )
 
     nav_rew = jnp.zeros_like(dmg)
-    if shaping.nav_progress_scale > 0.0 and tables is not None:
-        nav_delta = _objective_nav_progress_per_agent(prev_state, next_state, tables)
-        nav_rew = jnp.float32(shaping.nav_progress_scale) * jnp.where(is_att, nav_delta, jnp.float32(0.0))
+    if tables is not None:
+        dyn_nav_scale = tables.nav_progress_scale
+        if dyn_nav_scale is not None:
+            nav_delta = _objective_nav_progress_per_agent(prev_state, next_state, tables)
+            scale_f = jnp.asarray(dyn_nav_scale, dtype=jnp.float32)
+            nav_rew = jnp.where(
+                scale_f > jnp.float32(0.0),
+                scale_f * jnp.where(is_att, nav_delta, jnp.float32(0.0)),
+                jnp.float32(0.0),
+            )
+        elif shaping.nav_progress_scale > 0.0:
+            nav_delta = _objective_nav_progress_per_agent(prev_state, next_state, tables)
+            nav_rew = jnp.float32(shaping.nav_progress_scale) * jnp.where(is_att, nav_delta, jnp.float32(0.0))
 
     time_bonus = jnp.zeros_like(dmg)
     if shaping.stage_time_bonus_scale > 0.0 and max_ticks is not None and max_ticks > 0:

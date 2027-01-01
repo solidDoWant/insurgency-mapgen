@@ -376,7 +376,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     import jax
 
     from mapgen.sim.core.adapters import DenseRewardShaping
-    from mapgen.sim.core.exams_eval import evaluate_level2_commander_exam
+    from mapgen.sim.core.exams_eval import L2NoOrderBaselineCache, evaluate_level2_commander_exam
     from mapgen.sim.core.exams_metrics import CoreExamConfig
     from mapgen.sim.core.train_runner import (
         PfspDefenderPool,
@@ -424,6 +424,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
     baseline_cache = ExamBaselineCache(baseline_cache_path)
+    l2_no_order_cache = L2NoOrderBaselineCache()
 
     hp = plan["hyperparams"]
     shaping = DenseRewardShaping(
@@ -514,6 +515,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             l0_policy=l0_ckpt,
             min_defenders=hp["min_defenders"],
             max_defenders=hp["max_defenders"],
+            no_order_baseline_cache=l2_no_order_cache,
         )
         baselines = baseline_cache.get_or_compute_team_baselines(
             pass_exam_specs,

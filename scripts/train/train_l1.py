@@ -424,6 +424,15 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
     baseline_cache = ExamBaselineCache(baseline_cache_path)
 
+    # Keep DenseRewardShaping static across passes and supply nav_progress_scale via a
+    # traced float32 scalar on SimStaticTables so passes 2+ hit the persistent XLA cache.
+    shaping = DenseRewardShaping(
+        capture_progress_scale=float(args.capture_progress_scale),
+        cache_damage_scale=float(args.cache_damage_scale),
+        stage_complete_reward=float(args.stage_complete_reward),
+        nav_progress_scale=0.0,
+    )
+
     resume_from: Path | None = (
         resolve_checkpoint_path(args.resume_from, label="--resume-from") if args.resume_from is not None else None
     )
@@ -432,17 +441,19 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     pass_records: list[dict[str, Any]] = []
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
 
+    import jax.numpy as jnp
+
     for pass_idx, nav_scale in enumerate(plan["nav_progress_schedule"]):
+        if float(nav_scale) < 0.0:
+            raise ValueError(f"nav_progress_scale must be >= 0.0, got {nav_scale}")
         pass_chunk_len: int | None = plan["staged_bptt_chunk_schedule"][pass_idx]
         pass_ca_disable = bool(plan["counterattack_disable_schedule"][pass_idx])
-        pass_fit_specs = with_counterattack_disable(fit_specs, pass_ca_disable)
+        nav_scale_arr = jnp.asarray(float(nav_scale), dtype=jnp.float32)
+        pass_fit_specs = [
+            spec._replace(tables=spec.tables._replace(nav_progress_scale=nav_scale_arr))
+            for spec in with_counterattack_disable(fit_specs, pass_ca_disable)
+        ]
         pass_exam_specs = with_counterattack_disable(exam_specs, pass_ca_disable)
-        shaping = DenseRewardShaping(
-            capture_progress_scale=float(args.capture_progress_scale),
-            cache_damage_scale=float(args.cache_damage_scale),
-            stage_complete_reward=float(args.stage_complete_reward),
-            nav_progress_scale=float(nav_scale),
-        )
         cfg = build_core_train_config(
             iterations=args.iterations_per_pass,
             batch_size=args.batch_size,
