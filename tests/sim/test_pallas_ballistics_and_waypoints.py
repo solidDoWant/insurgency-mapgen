@@ -723,7 +723,7 @@ def _build_ballistics_scenario(
     return state._replace(agents=new_agents, world=new_world), action, config, jnp.zeros((batch, num_agents), jnp.bool_)
 
 
-@pytest.mark.parametrize("shape", [(2, 6), (11, 10)])
+@pytest.mark.parametrize("shape", [(2, 6), (14, 10)])
 @pytest.mark.parametrize("with_doors_breakables", [True, False])
 @pytest.mark.parametrize("with_optional_fields", [True, False])
 def test_ballistics_pallas_parity(

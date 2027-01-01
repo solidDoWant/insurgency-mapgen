@@ -1,23 +1,19 @@
 """Fused Pallas-Triton GPU kernels for ``mapgen.sim.core.ballistics`` with CPU interpret support.
 
-Accelerates ``step_ballistics`` by eliminating ~40+ tiny per-tick XLA launches and
-avoiding HBM materialization of ``[B, A, A, 3]``, ``[B, A, A, 4]``, and ``[B, A, A, D]``
-intermediate tensors:
+Accelerates the dominant memory-bound pairwise hit-selection, dynamic-obstacle, damage,
+and suppression stages of ``step_ballistics`` using 2 fused kernels over flattened
+``N = B * A`` agents in blocks of ``BALLISTICS_PALLAS_BLOCK_SIZE = 128``:
 
-- ``ballistics_weapon_lifecycle_pallas``: fuses slot swapping, spare-magazine reload
-  completion/start, sights, bipod, weapon-lowering gating, fire cooldown, knife melee
-  windup/cooldown, recoil/spread recovery, shot recoil kick, view-kick yaw/pitch wrap,
-  and eye/forward/shot-direction vector computation into a single kernel launch.
 - ``ballistics_pairwise_select_pallas``: scans ``j in 0..A-1`` in registers with
   per-block early-out for non-firing/non-melee blocks to evaluate all 4 stance body
   cylinders (including lean and crouch-ADS head shifts), select the nearest body hit,
-  mark near-miss suppression candidates, and select the nearest unobstructed melee target.
-- ``ballistics_shooter_damage_pallas``: computes per-shooter bullet damage (falloff,
-  hitgroup, armour, single-ray closed-door/intact-crate attenuation, friendly-fire/spawn
-  scaling), knife front/backstab damage, and nearest intact breakable hit.
-- ``ballistics_victim_accumulate_pallas``: accumulates per-agent damage taken, health,
-  deaths, best killer, enemy/team damage dealt, and suppression from compact ``[B, A]``
-  per-shooter hit records without materializing a ``[B, A, A]`` damage matrix.
+  mark near-miss suppression candidates (written directly in ``[B, A, A]`` order with
+  zero transpose), and select the nearest unobstructed knife melee target.
+- ``ballistics_damage_and_accumulate_pallas``: single fused kernel replacing both
+  per-shooter damage calculation and per-victim accumulation, with per-shooter early-out
+  (skipping non-firing/non-melee shooters in 1 byte load) and per-block early-out for
+  bullet/melee/breakable AABB checks, avoiding ``[B, A, A]``, ``[B, A, D]``, and
+  ``[B, A, K]`` HBM tensors.
 """
 
 from __future__ import annotations
@@ -37,7 +33,6 @@ from mapgen.sim.core.doors import (
     resolve_breakable_tables,
     resolve_door_tables,
 )
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
 from mapgen.sim.core.movement_pallas import _any_lane_triton, _compiler_params
 from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.state import (
@@ -49,94 +44,32 @@ from mapgen.sim.core.state import (
     STANCE_PRONE,
     STANCE_STAND,
     TEAM_NONE,
-    WEAPON_SLOT_KNIFE,
     AgentState,
-    SimConfig,
     SimStaticTables,
-    WeaponSubState,
     WorldDynamicState,
 )
 from mapgen.sim.hullfield import STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import MAX_LEVEL, NEAR_MISS_RADIUS
 
-BALLISTICS_PALLAS_BLOCK_SIZE: Final[int] = 64
+BALLISTICS_PALLAS_BLOCK_SIZE: Final[int] = 128
 
 _GROUP_CHEST: Final[int] = 0
 _GROUP_HEAD: Final[int] = 1
 _GROUP_LIMB: Final[int] = 2
 
-_RELOAD_NONE: Final[int] = 0
-_RELOAD_TACTICAL: Final[int] = 1
-_RELOAD_DRY: Final[int] = 2
-
-_DEFAULT_EYE_STAND: Final[float] = 64.0
-_DEFAULT_EYE_CROUCH: Final[float] = 44.0
-_DEFAULT_EYE_PRONE: Final[float] = 18.0
 _BODY_HEIGHT_STAND: Final[float] = float(STANCE_HEIGHTS[0])
 _BODY_HEIGHT_CROUCH: Final[float] = float(STANCE_HEIGHTS[1])
 _BODY_HEIGHT_PRONE: Final[float] = float(STANCE_HEIGHTS[2])
-
 _CROUCH_ADS_HEAD_Z_LO: Final[float] = 52.0
 _CROUCH_ADS_HEAD_Z_HI: Final[float] = 61.0
 
-_ADS_RECOIL_SCALE: Final[float] = 0.45
-_CROUCH_RECOIL_SCALE: Final[float] = 0.75
-_PRONE_RECOIL_SCALE: Final[float] = 0.40
-_BIPOD_RECOIL_SCALE: Final[float] = 0.35
-_BIPOD_SPREAD_SCALE: Final[float] = 0.35
-_DEFAULT_RECOIL_MAX_SCALE: Final[float] = 2.0
-_RECOIL_MOVE_FULL_SPEED: Final[float] = 180.0
-_RECOIL_LEAN_DEAD: Final[float] = 0.01
-_RECOIL_LEAN_GAIN: Final[float] = 1.0101
 _MAX_BALLISTIC_RANGE: Final[float] = 4096.0
-_PRONE_FLOOR_BLOCK_PITCH_DEG: Final[float] = -38.0
 _PARALLEL_EPS: Final[float] = 1e-6
 
-_KNIFE_WINDUP_SECONDS: Final[float] = 0.19
-_KNIFE_COOLDOWN_SECONDS: Final[float] = 0.875
-_KNIFE_DRAW_TIME: Final[float] = 1.10
 _KNIFE_STAND_REACH_OFFSET: Final[float] = 4.0
 _KNIFE_CROUCH_ON_STAND_REACH_OFFSET: Final[float] = 16.0
 _KNIFE_PRONE_REACH_OFFSET: Final[float] = 10.0
 _KNIFE_HIT_CONE_HALF_DEG: Final[float] = 40.0
-
-_LC1_VALID_ALIVE: Final[int] = 1
-_LC1_ON_GROUND: Final[int] = 2
-_LC1_ON_LADDER: Final[int] = 4
-_LC1_HANDS_BUSY: Final[int] = 8
-_LC1_HAS_MELEE: Final[int] = 16
-_LC1_BARREL_BLOCKED: Final[int] = 32
-_LC1_BIPOD_DEPLOYED: Final[int] = 64
-_LC1_ACT_FIRE: Final[int] = 128
-
-_LC2_ACT_RELOAD: Final[int] = 1
-_LC2_ACT_SIGHTS: Final[int] = 2
-_LC2_IS_VIEW_KICK: Final[int] = 4
-
-_WF_CLOSED_BOLT: Final[int] = 1
-_WF_SINGLE_ROUND: Final[int] = 2
-_WF_RELOAD_CRAWL: Final[int] = 4
-_WF_RELOAD_SPRINT: Final[int] = 8
-_WF_RELOAD_JUMP: Final[int] = 16
-
-_LCO_BIPOD: Final[int] = 1
-_LCO_TRIGGER: Final[int] = 2
-_LCO_FIRED: Final[int] = 4
-_LCO_MELEE_STRUCK: Final[int] = 8
-
-
-@dataclass(frozen=True, slots=True)
-class _LifecycleCfg:
-    total_agents: int
-    padded_total: int
-    num_weapons: int
-    num_slots: int
-    max_mags: int
-    has_slot_table: bool
-    has_recoil_aim_punch: bool
-    enable_sights: bool
-    enable_bipod: bool
-    enable_weapon_lowering: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +89,6 @@ class _DynamicObstPack:
 class _PairwiseCfg:
     total_agents: int
     num_agents: int
-    padded_total: int
     num_doors: int
     doors_batched: bool
     num_breakables: int
@@ -164,10 +96,9 @@ class _PairwiseCfg:
 
 
 @dataclass(frozen=True, slots=True)
-class _ShooterDmgCfg:
+class _AccumCfg:
     total_agents: int
     num_agents: int
-    num_weapons: int
     has_agent_armour: bool
     num_doors: int
     doors_batched: bool
@@ -255,52 +186,6 @@ def _prepare_ballistics_obstacles(
     )
 
 
-def _pack_weapon_lifecycle_tables(wt: Any) -> tuple[jax.Array, jax.Array]:
-    """Pack per-weapon float32 and int32 lifecycle columns into 2 compact ``[W, *]`` arrays."""
-    num_w = int(wt.clip_size.shape[0])
-
-    def _col(arr: jax.Array | None, default: float) -> jax.Array:
-        return jnp.full((num_w,), default, dtype=jnp.float32) if arr is None else arr.astype(jnp.float32)
-
-    wpn_f32 = jnp.stack(
-        [
-            wt.fire_interval.astype(jnp.float32),
-            wt.reload_time_tactical.astype(jnp.float32),
-            wt.reload_time_dry.astype(jnp.float32),
-            wt.draw_time.astype(jnp.float32),
-            wt.sights_time.astype(jnp.float32),
-            wt.recoil_pitch_per_shot.astype(jnp.float32),
-            wt.recoil_yaw_per_shot.astype(jnp.float32),
-            wt.recoil_recover_rate.astype(jnp.float32),
-            wt.spread_hip.astype(jnp.float32),
-            wt.spread_ads.astype(jnp.float32),
-            wt.spread_per_shot.astype(jnp.float32),
-            wt.spread_recover_rate.astype(jnp.float32),
-            _col(wt.recoil_aim_punch, 0.0),
-            _col(wt.recoil_base_scale, 1.0),
-            _col(wt.recoil_move_scale, 1.0),
-            _col(wt.recoil_stand_scale, 1.0),
-            _col(wt.recoil_crouch_scale, _CROUCH_RECOIL_SCALE),
-            _col(wt.recoil_prone_scale, _PRONE_RECOIL_SCALE),
-            _col(wt.recoil_max_scale, _DEFAULT_RECOIL_MAX_SCALE),
-            _col(wt.recoil_bipod_scale, _BIPOD_RECOIL_SCALE),
-        ],
-        axis=-1,
-    )
-
-    def _bcol(arr: jax.Array | None, default: bool) -> jax.Array:
-        return jnp.full((num_w,), default, dtype=jnp.bool_) if arr is None else arr.astype(jnp.bool_)
-
-    flags = (
-        _bcol(wt.closed_bolt, True).astype(jnp.int32) * jnp.int32(_WF_CLOSED_BOLT)
-        + _bcol(wt.single_round, False).astype(jnp.int32) * jnp.int32(_WF_SINGLE_ROUND)
-        + _bcol(wt.can_reload_crawl, False).astype(jnp.int32) * jnp.int32(_WF_RELOAD_CRAWL)
-        + _bcol(wt.can_reload_sprint, True).astype(jnp.int32) * jnp.int32(_WF_RELOAD_SPRINT)
-        + _bcol(wt.can_reload_jump, False).astype(jnp.int32) * jnp.int32(_WF_RELOAD_JUMP)
-    )
-    return wpn_f32, jnp.stack([wt.clip_size.astype(jnp.int32), flags], axis=-1)
-
-
 def _pack_damage_tables(wt: Any) -> jax.Array:
     """Pack per-weapon damage/penetration/suppression columns into ``float32[W, 9]``."""
     return jnp.stack(
@@ -317,13 +202,6 @@ def _pack_damage_tables(wt: Any) -> jax.Array:
         ],
         axis=-1,
     )
-
-
-def _triton_wrap_yaw(angle: jax.Array) -> jax.Array:
-    """Triton-safe ``wrap_yaw`` into ``[-180, 180)`` avoiding C-style ``frem`` ambiguity."""
-    shifted = angle + jnp.float32(180.0)
-    wrapped = shifted - jnp.floor(shifted / jnp.float32(360.0)) * jnp.float32(360.0) - jnp.float32(180.0)
-    return jnp.where(wrapped >= jnp.float32(180.0), wrapped - jnp.float32(360.0), wrapped)
 
 
 def _triton_view_fwd(yaw_deg: jax.Array, pitch_deg: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -426,1055 +304,6 @@ def _triton_engine_health_taken(raw_damage: jax.Array) -> jax.Array:
     return jnp.floor(jnp.minimum(raw_damage, jnp.float32(FULL_HEALTH)) + jnp.float32(0.5))
 
 
-def _triton_slot_swap(
-    slot_wid_ref: Any,
-    *,
-    sw_slot: jax.Array,
-    cur_slot: jax.Array,
-    cur_wid: jax.Array,
-    cur_owid: jax.Array,
-    cur_clip: jax.Array,
-    cur_res: jax.Array,
-    cur_oclip: jax.Array,
-    cur_ores: jax.Array,
-    valid_alive: jax.Array,
-    hands_busy: jax.Array,
-    has_melee: jax.Array,
-    in_bounds: jax.Array,
-    cfg: _LifecycleCfg,
-    load_fn: Any,
-) -> tuple[
-    jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array
-]:
-    """Resolve active/inactive loadout slot swap in registers."""
-    i32_zero = jnp.int32(0)
-    blocked_knife_sw = (sw_slot == jnp.int32(WEAPON_SLOT_KNIFE)) & (hands_busy | (~has_melee))
-    raw_switch = valid_alive & (sw_slot >= i32_zero) & (sw_slot != cur_slot) & (~blocked_knife_sw)
-    to_knife = (sw_slot == jnp.int32(WEAPON_SLOT_KNIFE)) & (~hands_busy) & has_melee
-    from_knife = cur_slot == jnp.int32(WEAPON_SLOT_KNIFE)
-    to_primary, to_secondary = sw_slot == i32_zero, sw_slot == jnp.int32(1)
-    is_01_swap = ((cur_slot == i32_zero) & to_secondary) | ((cur_slot == jnp.int32(1)) & to_primary)
-    needs_swap = is_01_swap | ((cur_slot == jnp.int32(1)) & to_knife) | (from_knife & to_secondary)
-    has_other_gun = (is_01_swap | (from_knife & to_secondary)) & (cur_owid >= i32_zero)
-    has_pri_from_knife = from_knife & to_primary & (cur_wid >= i32_zero)
-
-    if cfg.has_slot_table:
-        in_tbl = (sw_slot >= i32_zero) & (sw_slot < jnp.int32(cfg.num_slots))
-        safe_sl = jnp.clip(sw_slot, i32_zero, jnp.int32(max(0, cfg.num_slots - 1)))
-        tbl_wid = load_fn(slot_wid_ref.at[safe_sl], mask=in_bounds & in_tbl, other=jnp.int32(NO_INDEX))
-        has_target_wpn = to_knife | has_other_gun | has_pri_from_knife | ((~to_knife) & in_tbl & (tbl_wid >= i32_zero))
-    else:
-        tbl_wid = cur_wid
-        has_target_wpn = to_knife | has_other_gun | has_pri_from_knife
-
-    wants_switch = raw_switch & has_target_wpn
-    new_slot = jnp.where(wants_switch, sw_slot, cur_slot)
-    swap_other = wants_switch & (((cur_slot == jnp.int32(1)) & to_knife) | (needs_swap & (cur_owid >= i32_zero)))
-    fb_wid = (
-        jnp.where(wants_switch & (~to_knife) & (~swap_other) & (~has_pri_from_knife), tbl_wid, cur_wid)
-        if cfg.has_slot_table
-        else cur_wid
-    )
-    new_wid = jnp.where(swap_other, cur_owid, fb_wid)
-    new_owid = jnp.where(swap_other, cur_wid, cur_owid)
-    return (
-        wants_switch,
-        swap_other,
-        new_slot,
-        new_wid,
-        new_owid,
-        jnp.where(swap_other, cur_oclip, cur_clip),
-        jnp.where(swap_other, cur_ores, cur_res),
-        jnp.where(swap_other, cur_clip, cur_oclip),
-        jnp.where(swap_other, cur_res, cur_ores),
-        new_wid >= i32_zero,
-    )
-
-
-def _triton_spare_mags_reload(
-    refs: tuple[Any, Any, Any, Any],
-    *,
-    safe_idx: jax.Array,
-    idx: jax.Array,
-    in_bounds: jax.Array,
-    swap_other: jax.Array,
-    sw_clip: jax.Array,
-    sw_res: jax.Array,
-    clip_cap: jax.Array,
-    is_closed_bolt: jax.Array,
-    is_single_round: jax.Array,
-    reload_done: jax.Array,
-    cfg: _LifecycleCfg,
-    load_fn: Any,
-    store_fn: Any,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Scan/swap spare magazines, write updated mag arrays, and return ``(clip_after, res_after, has_spare)``."""
-    w_mags_ref, w_omags_ref, out_mags_ref, out_omags_ref = refs
-    i32_zero = jnp.int32(0)
-    mags_sum = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.int32)
-    for m in range(cfg.max_mags):
-        m_cur = load_fn(w_mags_ref.at[safe_idx, m], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32)
-        m_oth = load_fn(w_omags_ref.at[safe_idx, m], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32)
-        mags_sum = mags_sum + jnp.where(swap_other, m_oth, m_cur)
-
-    needs_mag_init = (~is_single_round) & (mags_sum == i32_zero) & (sw_res > i32_zero)
-    res_pos = jnp.maximum(sw_res, i32_zero)
-    valid_clip = clip_cap > i32_zero
-    safe_clip = jnp.maximum(clip_cap, jnp.int32(1))
-
-    fullest_idx = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.int32)
-    fullest_mag = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.int32(-32768), dtype=jnp.int32)
-    max_eff_mag = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.int32(-32768), dtype=jnp.int32)
-    for m in range(cfg.max_mags):
-        m_cur = load_fn(w_mags_ref.at[safe_idx, m], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32)
-        m_oth = load_fn(w_omags_ref.at[safe_idx, m], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32)
-        m_sw = jnp.where(swap_other, m_oth, m_cur)
-        packed_m = jnp.where(
-            valid_clip, jnp.minimum(jnp.maximum(res_pos - jnp.int32(m) * safe_clip, i32_zero), safe_clip), i32_zero
-        )
-        eff_m = jnp.where(needs_mag_init, packed_m, m_sw)
-        better = eff_m > fullest_mag
-        fullest_idx = jnp.where(better, jnp.int32(m), fullest_idx)
-        fullest_mag = jnp.where(better, eff_m, fullest_mag)
-        max_eff_mag = jnp.maximum(max_eff_mag, eff_m)
-
-    chambered = jnp.where(is_closed_bolt & (sw_clip > i32_zero), jnp.int32(1), i32_zero)
-    returned_mag = jnp.maximum(sw_clip - chambered, i32_zero)
-    mag_new_res = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.int32)
-    pad_i32 = jnp.int32(cfg.padded_total)
-    for m in range(cfg.max_mags):
-        m_cur = load_fn(w_mags_ref.at[safe_idx, m], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32)
-        m_oth = load_fn(w_omags_ref.at[safe_idx, m], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32)
-        m_sw = jnp.where(swap_other, m_oth, m_cur)
-        packed_m = jnp.where(
-            valid_clip, jnp.minimum(jnp.maximum(res_pos - jnp.int32(m) * safe_clip, i32_zero), safe_clip), i32_zero
-        )
-        eff_m = jnp.where(needs_mag_init, packed_m, m_sw)
-        swapped_m = jnp.where(fullest_idx == jnp.int32(m), returned_mag, eff_m)
-        mag_new_res = mag_new_res + swapped_m
-        final_m = jnp.where(reload_done, jnp.where(is_single_round, eff_m, swapped_m), eff_m)
-        m_off = jnp.int32(m) * pad_i32 + idx
-        store_fn(out_mags_ref.at[m_off], final_m.astype(jnp.int16))
-        store_fn(out_omags_ref.at[m_off], jnp.where(swap_other, m_cur, m_oth).astype(jnp.int16))
-
-    transfer = jnp.minimum(jnp.maximum(clip_cap - sw_clip, i32_zero), res_pos)
-    clip_after = jnp.where(
-        reload_done, jnp.where(is_single_round, sw_clip + transfer, fullest_mag + chambered), sw_clip
-    )
-    res_after = jnp.where(reload_done, jnp.where(is_single_round, sw_res - transfer, mag_new_res), sw_res)
-    has_spare = jnp.where(is_single_round, sw_res > i32_zero, max_eff_mag > i32_zero)
-    return clip_after, res_after, has_spare
-
-
-def _triton_shot_kick_and_rays(
-    refs: tuple[Any, Any, Any, Any, Any, Any, Any],
-    *,
-    safe_idx: jax.Array,
-    wid: jax.Array,
-    in_bounds: jax.Array,
-    fired: jax.Array,
-    is_view_kick: jax.Array,
-    stance: jax.Array,
-    yaw_in: jax.Array,
-    pitch_in: jax.Array,
-    eye_h_in: jax.Array,
-    lean_in: jax.Array,
-    lean_shot_y: jax.Array,
-    lean_shot_z: jax.Array,
-    new_sights: jax.Array,
-    bipod_active: jax.Array,
-    mid_rec_p: jax.Array,
-    mid_rec_y: jax.Array,
-    mid_spread: jax.Array,
-    def_spread_scale: jax.Array,
-    cfg: _LifecycleCfg,
-    load_fn: Any,
-) -> tuple[
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-]:
-    """Compute recoil kick, post-kick orientation/weapon state, eye pos, fwd, and shot_dir."""
-    pos_ref, vel_ref, yaw_draw_ref, jitter_ref, wpn_f32_ref = refs[:5]
-    zero, one = jnp.float32(0.0), jnp.float32(1.0)
-
-    vx = load_fn(vel_ref.at[safe_idx, 0], mask=in_bounds, other=zero)
-    vy = load_fn(vel_ref.at[safe_idx, 1], mask=in_bounds, other=zero)
-    vz = load_fn(vel_ref.at[safe_idx, 2], mask=in_bounds, other=zero)
-    speed = jnp.sqrt(jnp.maximum(vx * vx + vy * vy + vz * vz, zero))
-    moving_f = jnp.clip(speed / jnp.float32(_RECOIL_MOVE_FULL_SPEED), zero, one)
-    leaning_f = jnp.clip(
-        (jnp.abs(lean_in) - jnp.float32(_RECOIL_LEAN_DEAD)) * jnp.float32(_RECOIL_LEAN_GAIN), zero, one
-    )
-
-    w_rec_p = load_fn(wpn_f32_ref.at[wid, 5], mask=in_bounds, other=zero)
-    w_rec_y = load_fn(wpn_f32_ref.at[wid, 6], mask=in_bounds, other=zero)
-    w_spr_shot = load_fn(wpn_f32_ref.at[wid, 10], mask=in_bounds, other=zero)
-    r_aim_p = load_fn(wpn_f32_ref.at[wid, 12], mask=in_bounds, other=zero)
-    r_base = load_fn(wpn_f32_ref.at[wid, 13], mask=in_bounds, other=one)
-    r_move = load_fn(wpn_f32_ref.at[wid, 14], mask=in_bounds, other=one)
-    r_stand = load_fn(wpn_f32_ref.at[wid, 15], mask=in_bounds, other=one)
-    r_crouch = load_fn(wpn_f32_ref.at[wid, 16], mask=in_bounds, other=jnp.float32(_CROUCH_RECOIL_SCALE))
-    r_prone = load_fn(wpn_f32_ref.at[wid, 17], mask=in_bounds, other=jnp.float32(_PRONE_RECOIL_SCALE))
-    r_max = load_fn(wpn_f32_ref.at[wid, 18], mask=in_bounds, other=jnp.float32(_DEFAULT_RECOIL_MAX_SCALE))
-    r_bipod = load_fn(wpn_f32_ref.at[wid, 19], mask=in_bounds, other=jnp.float32(_BIPOD_RECOIL_SCALE))
-
-    st_scale = jnp.where(
-        stance == jnp.int32(STANCE_PRONE), r_prone, jnp.where(stance == jnp.int32(STANCE_CROUCH), r_crouch, r_stand)
-    )
-    raw_rscale = (
-        r_base
-        * (one + (r_move - one) * moving_f)
-        * st_scale
-        * (one + (r_base - one) * leaning_f)
-        * (one - jnp.float32(_ADS_RECOIL_SCALE) * new_sights)
-        * jnp.where(bipod_active, r_bipod, one)
-    )
-    rec_scale = jnp.clip(raw_rscale, zero, r_max)
-    if cfg.has_recoil_aim_punch:
-        p_share = jnp.clip(r_aim_p, zero, one)
-        kick_share = jnp.where(is_view_kick, one - p_share, p_share)
-    else:
-        kick_share = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), one, dtype=jnp.float32)
-
-    yd = load_fn(yaw_draw_ref.at[safe_idx], mask=in_bounds, other=zero)
-    kick_p = jnp.where(fired, w_rec_p * rec_scale * kick_share, zero)
-    kick_y = jnp.where(fired, yd * w_rec_y * rec_scale * kick_share, zero)
-    kick_s = jnp.where(fired, w_spr_shot * rec_scale, zero)
-
-    eff_yaw = jnp.where(is_view_kick, yaw_in, yaw_in + mid_rec_y)
-    eff_pitch = jnp.where(is_view_kick, pitch_in, pitch_in + mid_rec_p)
-    fx, fy, fz = _triton_view_fwd(eff_yaw, eff_pitch)
-
-    eff_spr = jnp.maximum(mid_spread, zero)
-    spr_rad = jnp.arctan(jnp.where(~is_view_kick, eff_spr * def_spread_scale, eff_spr))
-    j0 = load_fn(jitter_ref.at[safe_idx, 0], mask=in_bounds, other=zero)
-    j1 = load_fn(jitter_ref.at[safe_idx, 1], mask=in_bounds, other=zero)
-    rad_to_deg = jnp.float32(57.29577951308232)
-    sdx, sdy, sdz = _triton_view_fwd(eff_yaw + j0 * spr_rad * rad_to_deg, eff_pitch + j1 * spr_rad * rad_to_deg)
-
-    px = load_fn(pos_ref.at[safe_idx, 0], mask=in_bounds, other=zero)
-    py = load_fn(pos_ref.at[safe_idx, 1], mask=in_bounds, other=zero)
-    pz = load_fn(pos_ref.at[safe_idx, 2], mask=in_bounds, other=zero)
-    st_eye = jnp.where(
-        stance == jnp.int32(STANCE_PRONE),
-        jnp.float32(_DEFAULT_EYE_PRONE),
-        jnp.where(
-            stance == jnp.int32(STANCE_CROUCH), jnp.float32(_DEFAULT_EYE_CROUCH), jnp.float32(_DEFAULT_EYE_STAND)
-        ),
-    )
-    eye_h = jnp.where(eye_h_in > zero, eye_h_in, st_eye)
-    yr = yaw_in * jnp.float32(0.017453292519943295)
-    ex, ey, ez = px - jnp.sin(yr) * lean_shot_y, py + jnp.cos(yr) * lean_shot_y, pz + eye_h + lean_shot_z
-
-    new_pitch = jnp.where(
-        is_view_kick & fired,
-        jnp.clip(pitch_in + kick_p, jnp.float32(-MAX_VIEW_PITCH), jnp.float32(MAX_VIEW_PITCH)),
-        pitch_in,
-    )
-    new_yaw = jnp.where(is_view_kick & fired, _triton_wrap_yaw(yaw_in + kick_y), yaw_in)
-    return (
-        jnp.where(is_view_kick, zero, mid_rec_p + kick_p),
-        jnp.where(is_view_kick, zero, mid_rec_y + kick_y),
-        mid_spread + kick_s,
-        new_yaw,
-        new_pitch,
-        ex,
-        ey,
-        ez,
-        fx,
-        fy,
-        fz,
-        sdx,
-        sdy,
-        sdz,
-    )
-
-
-def _triton_lifecycle_timers(
-    *,
-    wpn_f32_ref: Any,
-    w_f32_ref: Any,
-    motor_f32_ref: Any,
-    stance_ref: Any,
-    stance_from_ref: Any,
-    yaw_ref: Any,
-    pitch_ref: Any,
-    safe_idx: jax.Array,
-    wid: jax.Array,
-    in_bounds: jax.Array,
-    valid_alive: jax.Array,
-    on_ground: jax.Array,
-    on_ladder: jax.Array,
-    hands_busy: jax.Array,
-    has_melee: jax.Array,
-    barrel_blocked: jax.Array,
-    bipod_in: jax.Array,
-    act_fire: jax.Array,
-    act_reload: jax.Array,
-    act_sights: jax.Array,
-    wants_switch: jax.Array,
-    has_weapon: jax.Array,
-    is_knife: jax.Array,
-    was_knife: jax.Array,
-    cur_rkind: jax.Array,
-    sw_clip: jax.Array,
-    clip_cap: jax.Array,
-    w_flags: jax.Array,
-    dt: jax.Array,
-    cfg: _LifecycleCfg,
-    load_fn: Any,
-) -> tuple[jax.Array, ...]:
-    """Compute reload gating, sights, bipod, fire/melee triggers, and pre-kick recoil/spread."""
-    zero, one, i32_zero = jnp.float32(0.0), jnp.float32(1.0), jnp.int32(0)
-    w_fire_int, w_rel_tac, w_rel_dry, w_draw_t, w_sights_t = (
-        load_fn(wpn_f32_ref.at[wid, c], mask=in_bounds, other=one) for c in range(5)
-    )
-    w_rec_rec = load_fn(wpn_f32_ref.at[wid, 7], mask=in_bounds, other=zero)
-    w_spr_hip, w_spr_ads = (load_fn(wpn_f32_ref.at[wid, c], mask=in_bounds, other=zero) for c in (8, 9))
-    w_spr_rec = load_fn(wpn_f32_ref.at[wid, 11], mask=in_bounds, other=zero)
-
-    fire_cd_in, rel_t_in, rel_e_in, draw_t_in, rec_p_in, rec_y_in, spread_in, sights_in, swing_t_in, melee_cd_in = (
-        load_fn(w_f32_ref.at[safe_idx, c], mask=in_bounds, other=zero) for c in range(10)
-    )
-    stance = load_fn(stance_ref.at[safe_idx], mask=in_bounds, other=jnp.int8(0)).astype(jnp.int32)
-    stance_from = load_fn(stance_from_ref.at[safe_idx], mask=in_bounds, other=jnp.int8(0)).astype(jnp.int32)
-    sprint_t, crawl_t, wpn_ready_t, stance_t, slide_t = (
-        load_fn(motor_f32_ref.at[safe_idx, c], mask=in_bounds, other=zero) for c in (4, 5, 6, 7, 8)
-    )
-
-    draw_timer = jnp.where(
-        wants_switch,
-        jnp.where(is_knife | was_knife, jnp.float32(_KNIFE_DRAW_TIME), w_draw_t),
-        jnp.maximum(draw_t_in - dt, zero),
-    )
-    raw_fire_cd = jnp.where(fire_cd_in > zero, fire_cd_in - dt, zero)
-    fire_cd_ticked, melee_cd_ticked = jnp.maximum(raw_fire_cd, zero), jnp.maximum(melee_cd_in - dt, zero)
-    is_sprinting = sprint_t > zero
-    move_fire_blk = is_sprinting | (slide_t > zero) | on_ladder
-    is_crawling = (stance == jnp.int32(STANCE_PRONE)) & (
-        (crawl_t >= jnp.float32(CRAWL_LOWER_SECONDS)) | (wpn_ready_t > zero)
-    )
-    crawl_cancel = is_crawling & ((w_flags & jnp.int32(_WF_RELOAD_CRAWL)) == i32_zero)
-    sprint_cancel = is_sprinting & ((w_flags & jnp.int32(_WF_RELOAD_SPRINT)) == i32_zero)
-    cancel_reload = wants_switch | sprint_cancel | crawl_cancel | hands_busy | on_ladder
-    rel_blk = (
-        crawl_cancel
-        | sprint_cancel
-        | ((~on_ground) & ((w_flags & jnp.int32(_WF_RELOAD_JUMP)) == i32_zero))
-        | hands_busy
-        | on_ladder
-        | is_knife
-    )
-    reloading_before = (cur_rkind > jnp.int32(_RELOAD_NONE)) & (~cancel_reload)
-    timer_ticked = jnp.where(reloading_before, jnp.maximum(rel_t_in - dt, zero), zero)
-    reload_done = valid_alive & reloading_before & (timer_ticked <= zero)
-
-    yaw_in = load_fn(yaw_ref.at[safe_idx], mask=in_bounds, other=zero)
-    pitch_in = load_fn(pitch_ref.at[safe_idx], mask=in_bounds, other=zero)
-    if cfg.enable_weapon_lowering:
-        prone_trans = (stance_t > zero) & (
-            (stance == jnp.int32(STANCE_PRONE)) | (stance_from == jnp.int32(STANCE_PRONE))
-        )
-        prone_floor = (stance == jnp.int32(STANCE_PRONE)) & (pitch_in < jnp.float32(_PRONE_FLOOR_BLOCK_PITCH_DEG))
-        weapon_lowered = (wpn_ready_t > zero) | prone_trans | prone_floor | barrel_blocked
-    else:
-        weapon_lowered = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
-
-    rec_decay = w_rec_rec * dt
-    mid_rec_p = jnp.where(wants_switch, zero, jnp.sign(rec_p_in) * jnp.maximum(jnp.abs(rec_p_in) - rec_decay, zero))
-    mid_rec_y = jnp.where(wants_switch, zero, jnp.sign(rec_y_in) * jnp.maximum(jnp.abs(rec_y_in) - rec_decay, zero))
-
-    return (
-        stance,
-        yaw_in,
-        pitch_in,
-        draw_timer,
-        raw_fire_cd,
-        fire_cd_ticked,
-        melee_cd_ticked,
-        move_fire_blk,
-        is_crawling,
-        stance_t,
-        cancel_reload,
-        rel_blk,
-        reloading_before,
-        timer_ticked,
-        reload_done,
-        rel_e_in,
-        w_fire_int,
-        w_rel_tac,
-        w_rel_dry,
-        w_sights_t,
-        sights_in,
-        swing_t_in,
-        weapon_lowered,
-        mid_rec_p,
-        mid_rec_y,
-        w_spr_hip,
-        w_spr_ads,
-        w_spr_rec,
-        spread_in,
-    )
-
-
-def _triton_finalize_lifecycle(
-    *,
-    t: tuple[jax.Array, ...],
-    valid_alive: jax.Array,
-    has_weapon: jax.Array,
-    is_knife: jax.Array,
-    has_melee: jax.Array,
-    wants_switch: jax.Array,
-    hands_busy: jax.Array,
-    bipod_in: jax.Array,
-    act_fire: jax.Array,
-    act_reload: jax.Array,
-    act_sights: jax.Array,
-    cur_rkind: jax.Array,
-    sw_clip: jax.Array,
-    clip_cap: jax.Array,
-    clip_after: jax.Array,
-    has_spare: jax.Array,
-    is_closed_bolt: jax.Array,
-    is_single_round: jax.Array,
-    dt: jax.Array,
-    cfg: _LifecycleCfg,
-) -> tuple[jax.Array, ...]:
-    """Finalize reload start, sights, bipod, fire/melee triggers, and pre-kick spread."""
-    (
-        _,
-        _,
-        _,
-        draw_timer,
-        raw_fire_cd,
-        fire_cd_ticked,
-        melee_cd_ticked,
-        move_fire_blk,
-        is_crawling,
-        stance_t,
-        cancel_reload,
-        rel_blk,
-        reloading_before,
-        timer_ticked,
-        reload_done,
-        rel_e_in,
-        w_fire_int,
-        w_rel_tac,
-        w_rel_dry,
-        w_sights_t,
-        sights_in,
-        swing_t_in,
-        weapon_lowered,
-        _,
-        _,
-        w_spr_hip,
-        w_spr_ads,
-        w_spr_rec,
-        spread_in,
-    ) = t
-    zero, one, i32_zero = jnp.float32(0.0), jnp.float32(1.0), jnp.int32(0)
-
-    max_cap = jnp.where((~is_single_round) & is_closed_bolt, clip_cap + jnp.int32(1), clip_cap)
-    start_reload = (
-        valid_alive
-        & has_weapon
-        & (~cancel_reload)
-        & (~rel_blk)
-        & (cur_rkind == jnp.int32(_RELOAD_NONE))
-        & (draw_timer <= zero)
-        & has_spare
-        & (sw_clip < max_cap)
-        & act_reload
-        & (~is_knife)
-    )
-    is_dry = sw_clip <= i32_zero
-    kind_after_done = jnp.where(cancel_reload | reload_done, jnp.int32(_RELOAD_NONE), cur_rkind)
-    new_rkind = jnp.where(
-        start_reload, jnp.where(is_dry, jnp.int32(_RELOAD_DRY), jnp.int32(_RELOAD_TACTICAL)), kind_after_done
-    )
-    new_rel_t = jnp.where(
-        start_reload,
-        jnp.where(is_dry, w_rel_dry, w_rel_tac),
-        jnp.where(cancel_reload | reload_done, zero, timer_ticked),
-    )
-    new_rel_e = jnp.where(reloading_before & (~reload_done), rel_e_in + dt, zero)
-
-    if cfg.enable_sights:
-        sights_step = dt / jnp.maximum(w_sights_t, dt)
-        sights_blk = (
-            (new_rel_t > zero)
-            | is_crawling
-            | (stance_t > zero)
-            | move_fire_blk
-            | (draw_timer > zero)
-            | hands_busy
-            | is_knife
-        )
-        sights_tgt = jnp.where(act_sights & valid_alive & (~wants_switch) & (~sights_blk), one, zero)
-        sights_moved = jnp.clip(
-            sights_in + jnp.clip(sights_tgt - sights_in, zero - sights_step, sights_step), zero, one
-        )
-        new_sights = jnp.where(wants_switch | is_knife, zero, sights_moved)
-    else:
-        new_sights = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.float32)
-
-    bipod_active = (
-        bipod_in & (~wants_switch) & (~is_knife)
-        if cfg.enable_bipod
-        else jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
-    )
-    fired = (
-        valid_alive
-        & has_weapon
-        & (~is_knife)
-        & (~wants_switch)
-        & (~start_reload)
-        & (~hands_busy)
-        & (~weapon_lowered)
-        & (~move_fire_blk)
-        & (cur_rkind == jnp.int32(_RELOAD_NONE))
-        & (draw_timer <= zero)
-        & (fire_cd_ticked <= zero)
-        & (clip_after > i32_zero)
-        & act_fire
-    )
-    new_clip = jnp.where(fired, clip_after - jnp.int32(1), clip_after)
-    new_fire_cd = jnp.where(fired, jnp.maximum(raw_fire_cd + w_fire_int, zero), fire_cd_ticked)
-
-    melee_ok = valid_alive & is_knife & has_melee & (~wants_switch) & (~hands_busy) & (~move_fire_blk)
-    was_winding = swing_t_in > zero
-    windup_rem = swing_t_in - dt
-    melee_struck = melee_ok & was_winding & (windup_rem <= zero)
-    start_melee = melee_ok & (~was_winding) & (draw_timer <= zero) & (melee_cd_ticked <= zero) & act_fire
-    new_swing_t = jnp.where(
-        melee_ok & was_winding,
-        jnp.where(windup_rem <= zero, zero, windup_rem),
-        jnp.where(start_melee, jnp.float32(_KNIFE_WINDUP_SECONDS), zero),
-    )
-    new_melee_cd = jnp.where(start_melee, jnp.float32(_KNIFE_COOLDOWN_SECONDS), melee_cd_ticked)
-
-    base_spr = w_spr_hip + (w_spr_ads - w_spr_hip) * new_sights
-    base_spr = jnp.where(bipod_active, base_spr * jnp.float32(_BIPOD_SPREAD_SCALE), base_spr)
-    mid_spread = jnp.where(wants_switch, base_spr, jnp.maximum(spread_in - w_spr_rec * dt, base_spr))
-    return (
-        new_clip,
-        new_fire_cd,
-        new_rel_t,
-        new_rel_e,
-        new_rkind,
-        new_sights,
-        bipod_active,
-        fired,
-        melee_struck,
-        new_swing_t,
-        new_melee_cd,
-        mid_spread,
-    )
-
-
-def _make_weapon_lifecycle_kernel(cfg: _LifecycleCfg, *, load_fn: Any, store_fn: Any) -> Any:
-    """Create the fused Pallas-Triton kernel for weapon lifecycle, recoil kick, and shot rays."""
-
-    def kernel(  # noqa: PLR0917
-        pos_ref: Any,
-        vel_ref: Any,
-        yaw_ref: Any,
-        pitch_ref: Any,
-        stance_ref: Any,
-        motor_f32_ref: Any,
-        stance_from_ref: Any,
-        flags1_ref: Any,
-        flags2_ref: Any,
-        switch_slot_ref: Any,
-        w_slot_ref: Any,
-        w_wid_ref: Any,
-        w_clip_ref: Any,
-        w_res_ref: Any,
-        w_mags_ref: Any,
-        w_f32_ref: Any,
-        w_rkind_ref: Any,
-        w_owid_ref: Any,
-        w_oclip_ref: Any,
-        w_ores_ref: Any,
-        w_omags_ref: Any,
-        yaw_draw_ref: Any,
-        jitter_ref: Any,
-        wpn_f32_ref: Any,
-        wpn_i32_ref: Any,
-        slot_wid_ref: Any,
-        scalars_ref: Any,
-        out_slot_ref: Any,
-        out_wid_ref: Any,
-        out_safe_wid_ref: Any,
-        out_clip_ref: Any,
-        out_res_ref: Any,
-        out_mags_ref: Any,
-        out_fire_cd_ref: Any,
-        out_rel_t_ref: Any,
-        out_rel_e_ref: Any,
-        out_rkind_ref: Any,
-        out_owid_ref: Any,
-        out_oclip_ref: Any,
-        out_ores_ref: Any,
-        out_omags_ref: Any,
-        out_draw_t_ref: Any,
-        out_rec_p_ref: Any,
-        out_rec_y_ref: Any,
-        out_spread_ref: Any,
-        out_sights_ref: Any,
-        out_swing_t_ref: Any,
-        out_melee_cd_ref: Any,
-        out_flags_ref: Any,
-        out_yaw_ref: Any,
-        out_pitch_ref: Any,
-        out_ex_ref: Any,
-        out_ey_ref: Any,
-        out_ez_ref: Any,
-        out_fx_ref: Any,
-        out_fy_ref: Any,
-        out_fz_ref: Any,
-        out_sdx_ref: Any,
-        out_sdy_ref: Any,
-        out_sdz_ref: Any,
-    ) -> None:
-        bid = pl.program_id(0)
-        idx = bid * jnp.int32(BALLISTICS_PALLAS_BLOCK_SIZE) + jnp.arange(BALLISTICS_PALLAS_BLOCK_SIZE, dtype=jnp.int32)
-        in_bounds = idx < jnp.int32(cfg.total_agents)
-        safe_idx = jnp.where(in_bounds, idx, jnp.int32(0))
-        i32_zero, zero = jnp.int32(0), jnp.float32(0.0)
-
-        dt = load_fn(scalars_ref.at[i32_zero])
-        def_spread_scale = load_fn(scalars_ref.at[jnp.int32(1)])
-        f1 = load_fn(flags1_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)).astype(jnp.int32)
-        f2 = load_fn(flags2_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)).astype(jnp.int32)
-        valid_alive = in_bounds & ((f1 & jnp.int32(_LC1_VALID_ALIVE)) != i32_zero)
-        hands_busy = (f1 & jnp.int32(_LC1_HANDS_BUSY)) != i32_zero
-        has_melee = (f1 & jnp.int32(_LC1_HAS_MELEE)) != i32_zero
-        act_fire = (f1 & jnp.int32(_LC1_ACT_FIRE)) != i32_zero
-        is_view_kick = (f2 & jnp.int32(_LC2_IS_VIEW_KICK)) != i32_zero
-
-        cur_slot = load_fn(w_slot_ref.at[safe_idx], mask=in_bounds, other=jnp.int8(0)).astype(jnp.int32)
-        cur_rkind = load_fn(w_rkind_ref.at[safe_idx], mask=in_bounds, other=jnp.int8(0)).astype(jnp.int32)
-        wants_sw, swap_oth, new_slot, new_wid, new_owid, sw_clip, sw_res, new_oclip, new_ores, has_wpn = (
-            _triton_slot_swap(
-                slot_wid_ref,
-                sw_slot=load_fn(switch_slot_ref.at[safe_idx], mask=in_bounds, other=jnp.int8(-1)).astype(jnp.int32),
-                cur_slot=cur_slot,
-                cur_wid=load_fn(w_wid_ref.at[safe_idx], mask=in_bounds, other=i32_zero),
-                cur_owid=load_fn(w_owid_ref.at[safe_idx], mask=in_bounds, other=jnp.int32(NO_INDEX)),
-                cur_clip=load_fn(w_clip_ref.at[safe_idx], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32),
-                cur_res=load_fn(w_res_ref.at[safe_idx], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32),
-                cur_oclip=load_fn(w_oclip_ref.at[safe_idx], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32),
-                cur_ores=load_fn(w_ores_ref.at[safe_idx], mask=in_bounds, other=jnp.int16(0)).astype(jnp.int32),
-                valid_alive=valid_alive,
-                hands_busy=hands_busy,
-                has_melee=has_melee,
-                in_bounds=in_bounds,
-                cfg=cfg,
-                load_fn=load_fn,
-            )
-        )
-        wid = jnp.clip(new_wid, i32_zero, jnp.int32(cfg.num_weapons - 1))
-        is_knife = new_slot == jnp.int32(WEAPON_SLOT_KNIFE)
-        clip_cap = load_fn(wpn_i32_ref.at[wid, 0], mask=in_bounds, other=jnp.int32(30))
-        w_flags = load_fn(wpn_i32_ref.at[wid, 1], mask=in_bounds, other=i32_zero)
-        is_cb = (w_flags & jnp.int32(_WF_CLOSED_BOLT)) != i32_zero
-        is_sr = (w_flags & jnp.int32(_WF_SINGLE_ROUND)) != i32_zero
-
-        t = _triton_lifecycle_timers(
-            wpn_f32_ref=wpn_f32_ref,
-            w_f32_ref=w_f32_ref,
-            motor_f32_ref=motor_f32_ref,
-            stance_ref=stance_ref,
-            stance_from_ref=stance_from_ref,
-            yaw_ref=yaw_ref,
-            pitch_ref=pitch_ref,
-            safe_idx=safe_idx,
-            wid=wid,
-            in_bounds=in_bounds,
-            valid_alive=valid_alive,
-            on_ground=(f1 & jnp.int32(_LC1_ON_GROUND)) != i32_zero,
-            on_ladder=(f1 & jnp.int32(_LC1_ON_LADDER)) != i32_zero,
-            hands_busy=hands_busy,
-            has_melee=has_melee,
-            barrel_blocked=(f1 & jnp.int32(_LC1_BARREL_BLOCKED)) != i32_zero,
-            bipod_in=(f1 & jnp.int32(_LC1_BIPOD_DEPLOYED)) != i32_zero,
-            act_fire=act_fire,
-            act_reload=(f2 & jnp.int32(_LC2_ACT_RELOAD)) != i32_zero,
-            act_sights=(f2 & jnp.int32(_LC2_ACT_SIGHTS)) != i32_zero,
-            wants_switch=wants_sw,
-            has_weapon=has_wpn,
-            is_knife=is_knife,
-            was_knife=cur_slot == jnp.int32(WEAPON_SLOT_KNIFE),
-            cur_rkind=cur_rkind,
-            sw_clip=sw_clip,
-            clip_cap=clip_cap,
-            w_flags=w_flags,
-            dt=dt,
-            cfg=cfg,
-            load_fn=load_fn,
-        )
-        clip_after, res_after, has_spare = _triton_spare_mags_reload(
-            (w_mags_ref, w_omags_ref, out_mags_ref, out_omags_ref),
-            safe_idx=safe_idx,
-            idx=idx,
-            in_bounds=in_bounds,
-            swap_other=swap_oth,
-            sw_clip=sw_clip,
-            sw_res=sw_res,
-            clip_cap=clip_cap,
-            is_closed_bolt=is_cb,
-            is_single_round=is_sr,
-            reload_done=t[14],
-            cfg=cfg,
-            load_fn=load_fn,
-            store_fn=store_fn,
-        )
-        (
-            new_clip,
-            new_fire_cd,
-            new_rel_t,
-            new_rel_e,
-            new_rkind,
-            new_sights,
-            bipod_active,
-            fired,
-            melee_struck,
-            new_swing_t,
-            new_melee_cd,
-            mid_spread,
-        ) = _triton_finalize_lifecycle(
-            t=t,
-            valid_alive=valid_alive,
-            has_weapon=has_wpn,
-            is_knife=is_knife,
-            has_melee=has_melee,
-            wants_switch=wants_sw,
-            hands_busy=hands_busy,
-            bipod_in=(f1 & jnp.int32(_LC1_BIPOD_DEPLOYED)) != i32_zero,
-            act_fire=act_fire,
-            act_reload=(f2 & jnp.int32(_LC2_ACT_RELOAD)) != i32_zero,
-            act_sights=(f2 & jnp.int32(_LC2_ACT_SIGHTS)) != i32_zero,
-            cur_rkind=cur_rkind,
-            sw_clip=sw_clip,
-            clip_cap=clip_cap,
-            clip_after=clip_after,
-            has_spare=has_spare,
-            is_closed_bolt=is_cb,
-            is_single_round=is_sr,
-            dt=dt,
-            cfg=cfg,
-        )
-        fin_rp, fin_ry, fin_spr, new_yaw, new_pitch, ex, ey, ez, fx, fy, fz, sdx, sdy, sdz = _triton_shot_kick_and_rays(
-            (pos_ref, vel_ref, yaw_draw_ref, jitter_ref, wpn_f32_ref, None, None),
-            safe_idx=safe_idx,
-            wid=wid,
-            in_bounds=in_bounds,
-            fired=fired,
-            is_view_kick=is_view_kick,
-            stance=t[0],
-            yaw_in=t[1],
-            pitch_in=t[2],
-            eye_h_in=load_fn(motor_f32_ref.at[safe_idx, 0], mask=in_bounds, other=zero),
-            lean_in=load_fn(motor_f32_ref.at[safe_idx, 1], mask=in_bounds, other=zero),
-            lean_shot_y=load_fn(motor_f32_ref.at[safe_idx, 2], mask=in_bounds, other=zero),
-            lean_shot_z=load_fn(motor_f32_ref.at[safe_idx, 3], mask=in_bounds, other=zero),
-            new_sights=new_sights,
-            bipod_active=bipod_active,
-            mid_rec_p=t[23],
-            mid_rec_y=t[24],
-            mid_spread=mid_spread,
-            def_spread_scale=def_spread_scale,
-            cfg=cfg,
-            load_fn=load_fn,
-        )
-        out_flags = (
-            bipod_active.astype(jnp.uint8) * jnp.uint8(_LCO_BIPOD)
-            + (valid_alive & act_fire).astype(jnp.uint8) * jnp.uint8(_LCO_TRIGGER)
-            + fired.astype(jnp.uint8) * jnp.uint8(_LCO_FIRED)
-            + melee_struck.astype(jnp.uint8) * jnp.uint8(_LCO_MELEE_STRUCK)
-        )
-        out_pairs = (
-            (out_slot_ref, new_slot.astype(jnp.int8)),
-            (out_wid_ref, new_wid),
-            (out_safe_wid_ref, wid),
-            (out_clip_ref, new_clip.astype(jnp.int16)),
-            (out_res_ref, res_after.astype(jnp.int16)),
-            (out_fire_cd_ref, new_fire_cd),
-            (out_rel_t_ref, new_rel_t),
-            (out_rel_e_ref, new_rel_e),
-            (out_rkind_ref, new_rkind.astype(jnp.int8)),
-            (out_owid_ref, new_owid),
-            (out_oclip_ref, new_oclip.astype(jnp.int16)),
-            (out_ores_ref, new_ores.astype(jnp.int16)),
-            (out_draw_t_ref, t[3]),
-            (out_rec_p_ref, fin_rp),
-            (out_rec_y_ref, fin_ry),
-            (out_spread_ref, fin_spr),
-            (out_sights_ref, new_sights),
-            (out_swing_t_ref, new_swing_t),
-            (out_melee_cd_ref, new_melee_cd),
-            (out_flags_ref, out_flags),
-            (out_yaw_ref, new_yaw),
-            (out_pitch_ref, new_pitch),
-            (out_ex_ref, ex),
-            (out_ey_ref, ey),
-            (out_ez_ref, ez),
-            (out_fx_ref, fx),
-            (out_fy_ref, fy),
-            (out_fz_ref, fz),
-            (out_sdx_ref, sdx),
-            (out_sdy_ref, sdy),
-            (out_sdz_ref, sdz),
-        )
-        for ref, val in out_pairs:
-            store_fn(ref.at[idx], val)
-
-    return kernel
-
-
-def ballistics_weapon_lifecycle_pallas(
-    agents: AgentState,
-    action: Any,
-    wt: Any,
-    dt: jax.Array,
-    config: SimConfig,
-    *,
-    barrel_wall_blocked: jax.Array,
-    will_start_throw: jax.Array | None,
-    attacking_team: int,
-    yaw_draw: jax.Array,
-    jitter_angles: jax.Array,
-    interpret: bool = False,
-) -> tuple[WeaponSubState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Run fused Pallas-Triton weapon lifecycle, shot kick, and eye/ray computation.
-
-    Returns ``(new_weapon, wid, fired, melee_struck, new_yaw, new_pitch, eyes, fwd, shot_dir)``.
-    """
-    batch_size, num_agents = int(agents.alive.shape[0]), int(agents.alive.shape[1])
-    total_agents = batch_size * num_agents
-    w, m = agents.weapon, agents.motor
-    max_mags, num_weapons = int(w.spare_mags.shape[-1]), int(wt.clip_size.shape[0])
-
-    valid_alive = agents.active_mask & agents.alive
-    hands_busy = (
-        (agents.throw_busy_timer > jnp.float32(0.0))
-        | (agents.cooking_kind > jnp.int8(0))
-        | (
-            jnp.zeros_like(valid_alive)
-            if will_start_throw is None
-            else jnp.broadcast_to(jnp.asarray(will_start_throw, dtype=jnp.bool_), valid_alive.shape)
-        )
-    )
-    has_melee = (
-        jnp.ones_like(valid_alive, dtype=jnp.bool_)
-        if wt.has_melee is None
-        else jnp.broadcast_to(jnp.asarray(wt.has_melee, dtype=jnp.bool_), valid_alive.shape)
-    )
-    flags1 = (
-        valid_alive.astype(jnp.uint8) * jnp.uint8(_LC1_VALID_ALIVE)
-        + agents.on_ground.astype(jnp.uint8) * jnp.uint8(_LC1_ON_GROUND)
-        + agents.on_ladder.astype(jnp.uint8) * jnp.uint8(_LC1_ON_LADDER)
-        + hands_busy.astype(jnp.uint8) * jnp.uint8(_LC1_HANDS_BUSY)
-        + has_melee.astype(jnp.uint8) * jnp.uint8(_LC1_HAS_MELEE)
-        + barrel_wall_blocked.astype(jnp.uint8) * jnp.uint8(_LC1_BARREL_BLOCKED)
-        + w.bipod_deployed.astype(jnp.uint8) * jnp.uint8(_LC1_BIPOD_DEPLOYED)
-        + action.fire.astype(jnp.uint8) * jnp.uint8(_LC1_ACT_FIRE)
-    ).reshape(total_agents)
-    flags2 = (
-        action.reload.astype(jnp.uint8) * jnp.uint8(_LC2_ACT_RELOAD)
-        + action.sights_up.astype(jnp.uint8) * jnp.uint8(_LC2_ACT_SIGHTS)
-        + (agents.team == jnp.int8(attacking_team)).astype(jnp.uint8) * jnp.uint8(_LC2_IS_VIEW_KICK)
-    ).reshape(total_agents)
-
-    motor_f32 = jnp.stack(
-        [
-            m.eye_height.astype(jnp.float32),
-            m.lean.astype(jnp.float32),
-            m.lean_offsets[..., 0].astype(jnp.float32),
-            m.lean_offsets[..., 1].astype(jnp.float32),
-            m.sprint_time.astype(jnp.float32),
-            m.crawl_time.astype(jnp.float32),
-            m.weapon_ready_timer.astype(jnp.float32),
-            m.stance_timer.astype(jnp.float32),
-            m.slide_ticks.astype(jnp.float32),
-        ],
-        axis=-1,
-    ).reshape(total_agents, 9)
-    w_f32 = jnp.stack(
-        [
-            w.fire_cooldown.astype(jnp.float32),
-            w.reload_timer.astype(jnp.float32),
-            w.reload_elapsed.astype(jnp.float32),
-            w.draw_timer.astype(jnp.float32),
-            w.recoil_pitch.astype(jnp.float32),
-            w.recoil_yaw.astype(jnp.float32),
-            w.spread.astype(jnp.float32),
-            w.sights_up.astype(jnp.float32),
-            w.swing_timer.astype(jnp.float32),
-            w.melee_cooldown.astype(jnp.float32),
-        ],
-        axis=-1,
-    ).reshape(total_agents, 10)
-
-    wpn_f32, wpn_i32 = _pack_weapon_lifecycle_tables(wt)
-    slot_wid = wt.slot_weapon_id.astype(jnp.int32) if wt.slot_weapon_id is not None else jnp.zeros((1,), jnp.int32)
-    def_spr = jnp.float32(1.0) if wt.defender_spread_scale is None else wt.defender_spread_scale.astype(jnp.float32)
-    scalars = jnp.stack([dt.astype(jnp.float32), def_spr], axis=0)
-
-    num_blocks = (total_agents + BALLISTICS_PALLAS_BLOCK_SIZE - 1) // BALLISTICS_PALLAS_BLOCK_SIZE
-    padded_total = num_blocks * BALLISTICS_PALLAS_BLOCK_SIZE
-    cfg = _LifecycleCfg(
-        total_agents=total_agents,
-        padded_total=padded_total,
-        num_weapons=num_weapons,
-        num_slots=int(slot_wid.shape[0]),
-        max_mags=max_mags,
-        has_slot_table=wt.slot_weapon_id is not None,
-        has_recoil_aim_punch=wt.recoil_aim_punch is not None,
-        enable_sights=bool(config.enable_sights),
-        enable_bipod=bool(config.enable_bipod),
-        enable_weapon_lowering=bool(config.enable_weapon_lowering),
-    )
-    triton_mod = importlib.import_module("jax.experimental.pallas.triton")
-    kernel = _make_weapon_lifecycle_kernel(cfg, load_fn=triton_mod.load, store_fn=triton_mod.store)
-
-    f_s = jax.ShapeDtypeStruct((padded_total,), jnp.float32)
-    i32_s = jax.ShapeDtypeStruct((padded_total,), jnp.int32)
-    i16_s = jax.ShapeDtypeStruct((padded_total,), jnp.int16)
-    i8_s = jax.ShapeDtypeStruct((padded_total,), jnp.int8)
-    u8_s = jax.ShapeDtypeStruct((padded_total,), jnp.uint8)
-    m_s = jax.ShapeDtypeStruct((max_mags * padded_total,), jnp.int16)
-    out_shapes = (
-        i8_s,
-        i32_s,
-        i32_s,
-        i16_s,
-        i16_s,
-        m_s,
-        f_s,
-        f_s,
-        f_s,
-        i8_s,
-        i32_s,
-        i16_s,
-        i16_s,
-        m_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        u8_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-        f_s,
-    )
-    res = pl.pallas_call(
-        kernel,
-        out_shape=out_shapes,
-        grid=(num_blocks,),
-        interpret=interpret,
-        compiler_params=_compiler_params(interpret=interpret, num_warps=2),
-        name="ballistics_weapon_lifecycle_pallas",
-    )(
-        agents.pos.astype(jnp.float32).reshape(total_agents, 3),
-        agents.vel.astype(jnp.float32).reshape(total_agents, 3),
-        agents.yaw.astype(jnp.float32).reshape(total_agents),
-        agents.pitch.astype(jnp.float32).reshape(total_agents),
-        agents.stance.astype(jnp.int8).reshape(total_agents),
-        motor_f32,
-        m.stance_from.astype(jnp.int8).reshape(total_agents),
-        flags1,
-        flags2,
-        action.switch_slot.astype(jnp.int8).reshape(total_agents),
-        w.slot.astype(jnp.int8).reshape(total_agents),
-        w.weapon_id.astype(jnp.int32).reshape(total_agents),
-        w.ammo_in_clip.astype(jnp.int16).reshape(total_agents),
-        w.ammo_reserve.astype(jnp.int16).reshape(total_agents),
-        w.spare_mags.astype(jnp.int16).reshape(total_agents, max_mags),
-        w_f32,
-        w.reload_kind.astype(jnp.int8).reshape(total_agents),
-        w.other_slot_weapon_id.astype(jnp.int32).reshape(total_agents),
-        w.other_slot_clip.astype(jnp.int16).reshape(total_agents),
-        w.other_slot_reserve.astype(jnp.int16).reshape(total_agents),
-        w.other_slot_spare_mags.astype(jnp.int16).reshape(total_agents, max_mags),
-        yaw_draw.astype(jnp.float32).reshape(total_agents),
-        jitter_angles.astype(jnp.float32).reshape(total_agents, 2),
-        wpn_f32,
-        wpn_i32,
-        slot_wid,
-        scalars,
-    )
-
-    def _ba(arr: jax.Array) -> jax.Array:
-        return arr[:total_agents].reshape(batch_size, num_agents)
-
-    def _mags(arr: jax.Array) -> jax.Array:
-        return jnp.swapaxes(arr.reshape(max_mags, padded_total)[:, :total_agents], 0, 1).reshape(
-            batch_size, num_agents, max_mags
-        )
-
-    out_flags = _ba(res[21])
-    new_weapon = w._replace(
-        slot=_ba(res[0]),
-        weapon_id=_ba(res[1]),
-        ammo_in_clip=_ba(res[3]),
-        ammo_reserve=_ba(res[4]),
-        spare_mags=_mags(res[5]),
-        fire_cooldown=_ba(res[6]),
-        reload_timer=_ba(res[7]),
-        reload_elapsed=_ba(res[8]),
-        reload_kind=_ba(res[9]),
-        other_slot_weapon_id=_ba(res[10]),
-        other_slot_clip=_ba(res[11]),
-        other_slot_reserve=_ba(res[12]),
-        other_slot_spare_mags=_mags(res[13]),
-        draw_timer=_ba(res[14]),
-        recoil_pitch=_ba(res[15]),
-        recoil_yaw=_ba(res[16]),
-        spread=_ba(res[17]),
-        sights_up=_ba(res[18]),
-        bipod_deployed=(out_flags & jnp.uint8(_LCO_BIPOD)) != jnp.uint8(0),
-        trigger_held=(out_flags & jnp.uint8(_LCO_TRIGGER)) != jnp.uint8(0),
-        swing_timer=_ba(res[19]),
-        melee_cooldown=_ba(res[20]),
-    )
-    return (
-        new_weapon,
-        _ba(res[2]),
-        (out_flags & jnp.uint8(_LCO_FIRED)) != jnp.uint8(0),
-        (out_flags & jnp.uint8(_LCO_MELEE_STRUCK)) != jnp.uint8(0),
-        _ba(res[22]),
-        _ba(res[23]),
-        jnp.stack([_ba(res[24]), _ba(res[25]), _ba(res[26])], axis=-1),
-        jnp.stack([_ba(res[27]), _ba(res[28]), _ba(res[29])], axis=-1),
-        jnp.stack([_ba(res[30]), _ba(res[31]), _ba(res[32])], axis=-1),
-    )
-
-
 def _triton_body_hit_j(
     eye: tuple[jax.Array, jax.Array, jax.Array],
     ray_dir: tuple[jax.Array, jax.Array, jax.Array],
@@ -1488,11 +317,9 @@ def _triton_body_hit_j(
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Intersect ray with target ``j``'s 4 stance body cylinders matching ``_intersect_body_cylinders``."""
     tpx, tpy, tpz = tgt_pos
-    is_prone, is_crouch, pos_inf = (
-        tstance == jnp.int32(STANCE_PRONE),
-        tstance == jnp.int32(STANCE_CROUCH),
-        jnp.float32(jnp.inf),
-    )
+    is_prone = tstance == jnp.int32(STANCE_PRONE)
+    is_crouch = tstance == jnp.int32(STANCE_CROUCH)
+    pos_inf = jnp.float32(jnp.inf)
 
     def _sel(st_v: float, cr_v: float, ca_v: float, pr_v: float) -> jax.Array:
         cv = jnp.where(tcrouch_ads, jnp.float32(ca_v), jnp.float32(cr_v))
@@ -1527,12 +354,10 @@ def _triton_body_hit_j(
         eye, ray_dir, (tpx, tpy), (tpz, tpz + _sel(35.0, 13.0, 13.0, 7.0)), _sel(7.0, 11.0, 11.0, 26.4)
     )
 
-    ht, ct, st, lt = (
-        jnp.where(h_hit, h_t, pos_inf),
-        jnp.where(c_hit, c_t, pos_inf),
-        jnp.where(s_hit, s_t, pos_inf),
-        jnp.where(l_hit, l_t, pos_inf),
-    )
+    ht = jnp.where(h_hit, h_t, pos_inf)
+    ct = jnp.where(c_hit, c_t, pos_inf)
+    st = jnp.where(s_hit, s_t, pos_inf)
+    lt = jnp.where(l_hit, l_t, pos_inf)
     best_t = ht
     best_grp = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.int32(_GROUP_HEAD), dtype=jnp.int32)
     c_bet = ct < best_t
@@ -1606,7 +431,7 @@ def _triton_bullet_scan(
     load_fn: Any,
     store_fn: Any,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Scan all targets ``j`` for nearest bullet body hit and write ``pre_near_miss``."""
+    """Scan all targets ``j`` for nearest bullet body hit and write ``pre_near_miss`` directly in ``[N, A]`` order."""
     (
         pos_ref,
         eyes_ref,
@@ -1621,17 +446,12 @@ def _triton_bullet_scan(
         out_pre_nm_ref,
     ) = refs
     zero = jnp.float32(0.0)
-    ex = load_fn(eyes_ref.at[safe_idx, 0], mask=fired, other=zero)
-    ey = load_fn(eyes_ref.at[safe_idx, 1], mask=fired, other=zero)
-    ez = load_fn(eyes_ref.at[safe_idx, 2], mask=fired, other=zero)
-    fx = load_fn(fwd_ref.at[safe_idx, 0], mask=fired, other=zero)
-    fy = load_fn(fwd_ref.at[safe_idx, 1], mask=fired, other=zero)
-    fz = load_fn(fwd_ref.at[safe_idx, 2], mask=fired, other=zero)
-    sdx = load_fn(shot_dir_ref.at[safe_idx, 0], mask=fired, other=zero)
-    sdy = load_fn(shot_dir_ref.at[safe_idx, 1], mask=fired, other=zero)
-    sdz = load_fn(shot_dir_ref.at[safe_idx, 2], mask=fired, other=zero)
+    ex, ey, ez = (load_fn(eyes_ref.at[safe_idx, c], mask=fired, other=zero) for c in range(3))
+    fx, fy, fz = (load_fn(fwd_ref.at[safe_idx, c], mask=fired, other=zero) for c in range(3))
+    sdx, sdy, sdz = (load_fn(shot_dir_ref.at[safe_idx, c], mask=fired, other=zero) for c in range(3))
     my_team = load_fn(team_ref.at[safe_idx], mask=fired, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
     r_sq, max_r = jnp.float32(NEAR_MISS_RADIUS * NEAR_MISS_RADIUS), jnp.float32(_MAX_BALLISTIC_RANGE)
+    idx_row = idx * jnp.int32(cfg.num_agents)
 
     init_b = (
         jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
@@ -1656,11 +476,7 @@ def _triton_bullet_scan(
         bhit, bt, bgrp = _triton_body_hit_j(
             (ex, ey, ez),
             (sdx, sdy, sdz),
-            (
-                load_fn(pos_ref.at[j_flat, 0], mask=cand_j, other=zero),
-                load_fn(pos_ref.at[j_flat, 1], mask=cand_j, other=zero),
-                load_fn(pos_ref.at[j_flat, 2], mask=cand_j, other=zero),
-            ),
+            tuple(load_fn(pos_ref.at[j_flat, c], mask=cand_j, other=zero) for c in range(3)),
             tstance=load_fn(stance_ref.at[j_flat], mask=cand_j, other=jnp.int8(0)).astype(jnp.int32),
             tyaw=load_fn(yaw_ref.at[j_flat], mask=cand_j, other=zero),
             tleansz=load_fn(lean_off_ref.at[j_flat, 1], mask=cand_j, other=zero),
@@ -1677,7 +493,7 @@ def _triton_bullet_scan(
         proj = jnp.clip(ddx * fx + ddy * fy + ddz * fz, zero, max_r)
         rx, ry, rz = ddx - proj * fx, ddy - proj * fy, ddz - proj * fz
         pre_nm = cand_j & (~same_team) & ((rx * rx + ry * ry + rz * rz) <= r_sq)
-        store_fn(out_pre_nm_ref.at[j * jnp.int32(cfg.padded_total) + idx], pre_nm.astype(jnp.uint8))
+        store_fn(out_pre_nm_ref.at[idx_row + j], pre_nm.astype(jnp.uint8))
         return (
             has_hit | elig_j,
             jnp.where(better, j, best_j),
@@ -1716,9 +532,7 @@ def _triton_melee_scan(
     """Scan all targets ``j`` for nearest unobstructed knife melee target."""
     pos_ref, eyes_ref, yaw_ref, pitch_ref, stance_ref, tgt_alive_ref, melee_range_ref, d_b, d_blk, k_b, k_int = refs
     zero = jnp.float32(0.0)
-    ex = load_fn(eyes_ref.at[safe_idx, 0], mask=melee_struck, other=zero)
-    ey = load_fn(eyes_ref.at[safe_idx, 1], mask=melee_struck, other=zero)
-    ez = load_fn(eyes_ref.at[safe_idx, 2], mask=melee_struck, other=zero)
+    ex, ey, ez = (load_fn(eyes_ref.at[safe_idx, c], mask=melee_struck, other=zero) for c in range(3))
     my_px = load_fn(pos_ref.at[safe_idx, 0], mask=melee_struck, other=zero)
     my_py = load_fn(pos_ref.at[safe_idx, 1], mask=melee_struck, other=zero)
     my_stance = load_fn(stance_ref.at[safe_idx], mask=melee_struck, other=jnp.int8(0)).astype(jnp.int32)
@@ -1750,9 +564,7 @@ def _triton_melee_scan(
             & not_self
             & (load_fn(tgt_alive_ref.at[j_flat], mask=melee_struck & not_self, other=jnp.uint8(0)) != jnp.uint8(0))
         )
-        tpx = load_fn(pos_ref.at[j_flat, 0], mask=cand_j, other=zero)
-        tpy = load_fn(pos_ref.at[j_flat, 1], mask=cand_j, other=zero)
-        tpz = load_fn(pos_ref.at[j_flat, 2], mask=cand_j, other=zero)
+        tpx, tpy, tpz = (load_fn(pos_ref.at[j_flat, c], mask=cand_j, other=zero) for c in range(3))
         tstance = load_fn(stance_ref.at[j_flat], mask=cand_j, other=jnp.int8(0)).astype(jnp.int32)
         tyaw = load_fn(yaw_ref.at[j_flat], mask=cand_j, other=zero)
         body_h = jnp.where(
@@ -1858,8 +670,10 @@ def _make_pairwise_select_kernel(cfg: _PairwiseCfg, *, load_fn: Any, store_fn: A
         )
 
         def _no_bullet() -> tuple[jax.Array, ...]:
+            idx_row = idx * jnp.int32(cfg.num_agents)
+
             def z_body(j: jax.Array, _: jax.Array) -> jax.Array:
-                store_fn(out_pre_nm_ref.at[j * jnp.int32(cfg.padded_total) + idx], u8_zero)
+                store_fn(out_pre_nm_ref.at[idx_row + j], u8_zero)
                 return jnp.int32(0)
 
             jax.lax.fori_loop(jnp.int32(0), jnp.int32(cfg.num_agents), z_body, jnp.int32(0))
@@ -1976,7 +790,6 @@ def ballistics_pairwise_select_pallas(
     cfg = _PairwiseCfg(
         total_agents=total_agents,
         num_agents=num_agents,
-        padded_total=padded_total,
         num_doors=obst.num_doors,
         doors_batched=obst.doors_batched,
         num_breakables=obst.num_breakables,
@@ -1988,13 +801,13 @@ def ballistics_pairwise_select_pallas(
     u8_s = jax.ShapeDtypeStruct((padded_total,), jnp.uint8)
     i32_s = jax.ShapeDtypeStruct((padded_total,), jnp.int32)
     f_s = jax.ShapeDtypeStruct((padded_total,), jnp.float32)
-    nm_s = jax.ShapeDtypeStruct((num_agents * padded_total,), jnp.uint8)
+    nm_s = jax.ShapeDtypeStruct((padded_total * num_agents,), jnp.uint8)
     res = pl.pallas_call(
         kernel,
         out_shape=(u8_s, i32_s, f_s, i32_s, f_s, f_s, f_s, f_s, u8_s, i32_s, f_s, f_s, f_s, u8_s, nm_s),
         grid=(num_blocks,),
         interpret=interpret,
-        compiler_params=_compiler_params(interpret=interpret, num_warps=2),
+        compiler_params=_compiler_params(interpret=interpret, num_warps=4),
         name="ballistics_pairwise_select_pallas",
     )(
         agents.pos.astype(jnp.float32).reshape(total_agents, 3),
@@ -2020,9 +833,7 @@ def ballistics_pairwise_select_pallas(
     def _ba(arr: jax.Array) -> jax.Array:
         return arr[:total_agents].reshape(batch_size, num_agents)
 
-    pre_nm = jnp.swapaxes(res[14].reshape(num_agents, padded_total)[:, :total_agents], 0, 1).reshape(
-        batch_size, num_agents, num_agents
-    ) != jnp.uint8(0)
+    pre_nm = res[14][: total_agents * num_agents].reshape(batch_size, num_agents, num_agents) != jnp.uint8(0)
     return (
         _ba(res[0]) != jnp.uint8(0),
         _ba(res[1]),
@@ -2038,121 +849,29 @@ def ballistics_pairwise_select_pallas(
     )
 
 
-def _triton_shooter_obst_effects(
-    refs: tuple[Any, Any, Any, Any, Any],
-    *,
-    eye: tuple[jax.Array, jax.Array, jax.Array],
-    sdir: tuple[jax.Array, jax.Array, jax.Array],
-    fired: jax.Array,
-    bhit: jax.Array,
-    bdist: jax.Array,
-    b_idx: jax.Array,
-    falloff_params: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
-    cfg: _ShooterDmgCfg,
-    load_fn: Any,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Evaluate single-ray closed-door/crate penetration attenuation and nearest breakable hit."""
-    door_bounds_ref, door_blk_ref, brk_bounds_ref, brk_kind_ref, brk_intact_ref = refs
-    base_d, min_d, f_start, f_end = falloff_params
-    zero, one = jnp.float32(0.0), jnp.float32(1.0)
-    pen_scale = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), one, dtype=jnp.float32)
-
-    if cfg.num_doors > 0:
-
-        def d_body(d: jax.Array, crossed: jax.Array) -> jax.Array:
-            chk = bhit & (~crossed)
-            is_blk = chk & (load_fn(door_blk_ref.at[b_idx, d], mask=chk, other=jnp.uint8(0)) != jnp.uint8(0))
-            d_row = (
-                b_idx * jnp.int32(cfg.num_doors) + d
-                if cfg.doors_batched
-                else jnp.broadcast_to(d, (BALLISTICS_PALLAS_BLOCK_SIZE,))
-            )
-            bnds = tuple(load_fn(door_bounds_ref.at[d_row, c], mask=is_blk, other=zero) for c in range(6))
-            hit, _ = _triton_ray_aabb(eye, sdir, bdist, bnds)
-            return crossed | (is_blk & hit)
-
-        crossed_door = jax.lax.fori_loop(
-            jnp.int32(0), jnp.int32(cfg.num_doors), d_body, jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.bool_)
-        )
-        pen_scale = jnp.where(crossed_door, jnp.float32(CLOSED_DOOR_DAMAGE_SCALE), pen_scale)
-
-    brk_k_out = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.int32(NO_INDEX), dtype=jnp.int32)
-    brk_dmg_out = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.float32)
-    if cfg.num_breakables > 0:
-        max_ray_d = jnp.where(bhit, bdist, jnp.float32(_MAX_BALLISTIC_RANGE))
-
-        def k_body(k: jax.Array, carry: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
-            crossed_c, has_bk, best_k, best_bt = carry
-            is_int = (fired | bhit) & (
-                load_fn(brk_intact_ref.at[b_idx, k], mask=fired | bhit, other=jnp.uint8(0)) != jnp.uint8(0)
-            )
-            k_row = (
-                b_idx * jnp.int32(cfg.num_breakables) + k
-                if cfg.breakables_batched
-                else jnp.broadcast_to(k, (BALLISTICS_PALLAS_BLOCK_SIZE,))
-            )
-            bnds = tuple(load_fn(brk_bounds_ref.at[k_row, c], mask=is_int, other=zero) for c in range(6))
-            kind_k = load_fn(brk_kind_ref.at[k_row], mask=is_int, other=jnp.int8(0)).astype(jnp.int32)
-            c_hit, _ = _triton_ray_aabb(eye, sdir, bdist, bnds)
-            bk_hit, bk_t = _triton_ray_aabb(eye, sdir, max_ray_d, bnds)
-            valid_bk = fired & is_int & bk_hit
-            better_bk = valid_bk & ((~has_bk) | (bk_t < best_bt))
-            return (
-                crossed_c | (bhit & is_int & (kind_k == jnp.int32(BREAKABLE_CRATE)) & c_hit),
-                has_bk | valid_bk,
-                jnp.where(better_bk, k, best_k),
-                jnp.where(better_bk, bk_t, best_bt),
-            )
-
-        crossed_crate, has_bk, best_k, best_bt = jax.lax.fori_loop(
-            jnp.int32(0),
-            jnp.int32(cfg.num_breakables),
-            k_body,
-            (
-                jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.bool_),
-                jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.bool_),
-                brk_k_out,
-                jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.float32(jnp.inf), jnp.float32),
-            ),
-        )
-        pen_scale = jnp.where(crossed_crate, pen_scale * jnp.float32(INTACT_CRATE_DAMAGE_SCALE), pen_scale)
-        brk_k_out = jnp.where(has_bk, best_k, jnp.int32(NO_INDEX))
-        brk_dmg_out = jnp.where(has_bk, _triton_distance_falloff(best_bt, base_d, min_d, f_start, f_end), zero)
-
-    return pen_scale, brk_k_out, brk_dmg_out
-
-
-def _triton_shooter_dmg_compute(
+def _triton_eval_bullet_dmg(
     refs: tuple[Any, ...],
     *,
-    safe_idx: jax.Array,
+    shooter_flat: jax.Array,
+    victim_flat: jax.Array,
     b_idx: jax.Array,
-    base_b: jax.Array,
-    in_bounds: jax.Array,
-    fired: jax.Array,
-    bhit: jax.Array,
-    mhit: jax.Array,
-    cfg: _ShooterDmgCfg,
+    active: jax.Array,
+    sc: tuple[jax.Array, ...],
+    cfg: _AccumCfg,
     load_fn: Any,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute per-shooter bullet, melee, and breakable damages for active blocks."""
+) -> jax.Array:
+    """Compute rounded bullet damage from ``shooter_flat`` to ``victim_flat`` (including door/crate attenuation)."""
     (
         eyes_ref,
         shot_dir_ref,
         wid_ref,
         team_ref,
         in_spawn_ref,
-        btgt_ref,
         bdist_ref,
         bgrp_ref,
         bedist_ref,
-        mtgt_ref,
-        mbs_ref,
         armour_loss_ref,
-        melee_dmg_ref,
-        melee_bonus_ref,
         dmg_wpn_ref,
-        scalars_ref,
         door_bounds_ref,
         door_blk_ref,
         brk_bounds_ref,
@@ -2160,95 +879,274 @@ def _triton_shooter_dmg_compute(
         brk_intact_ref,
     ) = refs
     zero, one = jnp.float32(0.0), jnp.float32(1.0)
-    sc = tuple(load_fn(scalars_ref.at[jnp.int32(i)]) for i in range(8))
 
-    my_team = load_fn(team_ref.at[safe_idx], mask=in_bounds, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
-    my_spawn = load_fn(in_spawn_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0)
-    wid = load_fn(wid_ref.at[safe_idx], mask=in_bounds, other=jnp.int32(0))
-    falloff_p = (
-        load_fn(dmg_wpn_ref.at[wid, 0], mask=in_bounds, other=zero),
-        load_fn(dmg_wpn_ref.at[wid, 1], mask=in_bounds, other=zero),
-        load_fn(dmg_wpn_ref.at[wid, 2], mask=in_bounds, other=zero),
-        load_fn(dmg_wpn_ref.at[wid, 3], mask=in_bounds, other=one),
-    )
-    eye = (
-        load_fn(eyes_ref.at[safe_idx, 0], mask=fired | bhit, other=zero),
-        load_fn(eyes_ref.at[safe_idx, 1], mask=fired | bhit, other=zero),
-        load_fn(eyes_ref.at[safe_idx, 2], mask=fired | bhit, other=zero),
-    )
-    sdir = (
-        load_fn(shot_dir_ref.at[safe_idx, 0], mask=fired | bhit, other=zero),
-        load_fn(shot_dir_ref.at[safe_idx, 1], mask=fired | bhit, other=zero),
-        load_fn(shot_dir_ref.at[safe_idx, 2], mask=fired | bhit, other=zero),
-    )
+    s_team = load_fn(team_ref.at[shooter_flat], mask=active, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
+    v_team = load_fn(team_ref.at[victim_flat], mask=active, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
+    same_team = (s_team == v_team) & (s_team != jnp.int32(TEAM_NONE))
+    s_spawn = load_fn(in_spawn_ref.at[shooter_flat], mask=active, other=jnp.uint8(0)) != jnp.uint8(0)
+    v_spawn = load_fn(in_spawn_ref.at[victim_flat], mask=active, other=jnp.uint8(0)) != jnp.uint8(0)
 
-    btgt = load_fn(btgt_ref.at[safe_idx], mask=bhit, other=jnp.int32(0))
-    bdist = load_fn(bdist_ref.at[safe_idx], mask=bhit, other=zero)
-    bgrp = load_fn(bgrp_ref.at[safe_idx], mask=bhit, other=jnp.int32(0))
-    bedist = load_fn(bedist_ref.at[safe_idx], mask=bhit, other=zero)
-    btgt_flat = base_b + btgt
-    btgt_team = load_fn(team_ref.at[btgt_flat], mask=bhit, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
-    btgt_spawn = load_fn(in_spawn_ref.at[btgt_flat], mask=bhit, other=jnp.uint8(0)) != jnp.uint8(0)
-    b_same_team = (my_team == btgt_team) & (my_team != jnp.int32(TEAM_NONE))
+    wid = load_fn(wid_ref.at[shooter_flat], mask=active, other=jnp.int32(0))
+    bdist = load_fn(bdist_ref.at[shooter_flat], mask=active, other=zero)
+    bgrp = load_fn(bgrp_ref.at[shooter_flat], mask=active, other=jnp.int32(0))
+    bedist = load_fn(bedist_ref.at[shooter_flat], mask=active, other=zero)
 
-    hg0 = load_fn(dmg_wpn_ref.at[wid, 4], mask=bhit, other=one)
-    hg1 = load_fn(dmg_wpn_ref.at[wid, 5], mask=bhit, other=one)
-    hg2 = load_fn(dmg_wpn_ref.at[wid, 6], mask=bhit, other=one)
-    pen_pow = load_fn(dmg_wpn_ref.at[wid, 7], mask=bhit, other=zero)
+    base_d, min_d, f_start = (load_fn(dmg_wpn_ref.at[wid, c], mask=active, other=zero) for c in range(3))
+    f_end, hg0, hg1, hg2 = (load_fn(dmg_wpn_ref.at[wid, c], mask=active, other=one) for c in (3, 4, 5, 6))
+    pen_pow = load_fn(dmg_wpn_ref.at[wid, 7], mask=active, other=zero)
+
     hg_mult = jnp.where(bgrp == jnp.int32(1), hg1, jnp.where(bgrp == jnp.int32(2), hg2, hg0))
     ahg_mult = jnp.where(bgrp == jnp.int32(1), sc[2], jnp.where(bgrp == jnp.int32(2), sc[3], sc[1]))
     tgt_loss = (
-        load_fn(armour_loss_ref.at[btgt_flat], mask=bhit, other=zero)
+        load_fn(armour_loss_ref.at[victim_flat], mask=active, other=zero)
         if cfg.has_agent_armour
         else jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), sc[0], dtype=jnp.float32)
     )
     arm_fac = jnp.where(tgt_loss > zero, jnp.where(pen_pow > tgt_loss, ahg_mult * sc[4], zero), one)
-    pen_scale, brk_k_out, brk_dmg_out = _triton_shooter_obst_effects(
-        (door_bounds_ref, door_blk_ref, brk_bounds_ref, brk_kind_ref, brk_intact_ref),
-        eye=eye,
-        sdir=sdir,
-        fired=fired,
-        bhit=bhit,
-        bdist=bdist,
-        b_idx=b_idx,
-        falloff_params=falloff_p,
-        cfg=cfg,
-        load_fn=load_fn,
+
+    pen_scale = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), one, dtype=jnp.float32)
+    if cfg.num_doors > 0 or cfg.num_breakables > 0:
+        eye = tuple(load_fn(eyes_ref.at[shooter_flat, c], mask=active, other=zero) for c in range(3))
+        sdir = tuple(load_fn(shot_dir_ref.at[shooter_flat, c], mask=active, other=zero) for c in range(3))
+        if cfg.num_doors > 0:
+
+            def d_body(d: jax.Array, crossed: jax.Array) -> jax.Array:
+                chk = active & (~crossed)
+                is_blk = chk & (load_fn(door_blk_ref.at[b_idx, d], mask=chk, other=jnp.uint8(0)) != jnp.uint8(0))
+                d_row = (
+                    b_idx * jnp.int32(cfg.num_doors) + d
+                    if cfg.doors_batched
+                    else jnp.broadcast_to(d, (BALLISTICS_PALLAS_BLOCK_SIZE,))
+                )
+                bnds = tuple(load_fn(door_bounds_ref.at[d_row, c], mask=is_blk, other=zero) for c in range(6))
+                hit, _ = _triton_ray_aabb(eye, sdir, bdist, bnds)
+                return crossed | (is_blk & hit)
+
+            crossed_d = jax.lax.fori_loop(
+                jnp.int32(0), jnp.int32(cfg.num_doors), d_body, jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.bool_)
+            )
+            pen_scale = jnp.where(crossed_d, jnp.float32(CLOSED_DOOR_DAMAGE_SCALE), pen_scale)
+        if cfg.num_breakables > 0:
+
+            def k_body(k: jax.Array, crossed: jax.Array) -> jax.Array:
+                chk = active & (~crossed)
+                is_int = chk & (load_fn(brk_intact_ref.at[b_idx, k], mask=chk, other=jnp.uint8(0)) != jnp.uint8(0))
+                k_row = (
+                    b_idx * jnp.int32(cfg.num_breakables) + k
+                    if cfg.breakables_batched
+                    else jnp.broadcast_to(k, (BALLISTICS_PALLAS_BLOCK_SIZE,))
+                )
+                kind_k = load_fn(brk_kind_ref.at[k_row], mask=is_int, other=jnp.int8(0)).astype(jnp.int32)
+                is_crate = is_int & (kind_k == jnp.int32(BREAKABLE_CRATE))
+                bnds = tuple(load_fn(brk_bounds_ref.at[k_row, c], mask=is_crate, other=zero) for c in range(6))
+                hit, _ = _triton_ray_aabb(eye, sdir, bdist, bnds)
+                return crossed | (is_crate & hit)
+
+            crossed_c = jax.lax.fori_loop(
+                jnp.int32(0),
+                jnp.int32(cfg.num_breakables),
+                k_body,
+                jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.bool_),
+            )
+            pen_scale = jnp.where(crossed_c, pen_scale * jnp.float32(INTACT_CRATE_DAMAGE_SCALE), pen_scale)
+
+    raw_b = _triton_distance_falloff(bedist, base_d, min_d, f_start, f_end) * hg_mult * arm_fac * pen_scale
+    raw_b = jnp.where(s_team != jnp.int32(cfg.attacking_team), raw_b * sc[7], raw_b)
+    scaled_b = jnp.where(same_team, raw_b * jnp.where(s_spawn | v_spawn, sc[6], sc[5]), raw_b)
+    return jnp.where(active, _triton_engine_health_taken(scaled_b), zero)
+
+
+def _triton_eval_melee_dmg(
+    refs: tuple[Any, Any, Any, Any, Any],
+    *,
+    shooter_flat: jax.Array,
+    victim_flat: jax.Array,
+    active: jax.Array,
+    sc: tuple[jax.Array, ...],
+    load_fn: Any,
+) -> jax.Array:
+    """Compute rounded knife melee damage from ``shooter_flat`` to ``victim_flat``."""
+    team_ref, in_spawn_ref, mbs_ref, melee_dmg_ref, melee_bonus_ref = refs
+    zero = jnp.float32(0.0)
+    s_team = load_fn(team_ref.at[shooter_flat], mask=active, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
+    v_team = load_fn(team_ref.at[victim_flat], mask=active, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
+    same_team = (s_team == v_team) & (s_team != jnp.int32(TEAM_NONE))
+    s_spawn = load_fn(in_spawn_ref.at[shooter_flat], mask=active, other=jnp.uint8(0)) != jnp.uint8(0)
+    v_spawn = load_fn(in_spawn_ref.at[victim_flat], mask=active, other=jnp.uint8(0)) != jnp.uint8(0)
+    mbs = load_fn(mbs_ref.at[shooter_flat], mask=active, other=jnp.uint8(0)) != jnp.uint8(0)
+    m_front = load_fn(melee_dmg_ref.at[shooter_flat], mask=active, other=zero)
+    raw_m = jnp.where(mbs, m_front + load_fn(melee_bonus_ref.at[shooter_flat], mask=active, other=zero), m_front)
+    scaled_m = jnp.where(same_team, raw_m * jnp.where(s_spawn | v_spawn, sc[6], sc[5]), raw_m)
+    return jnp.where(active, _triton_engine_health_taken(scaled_m), zero)
+
+
+def _triton_eval_breakable_hit(
+    refs: tuple[Any, Any, Any, Any, Any, Any, Any],
+    *,
+    safe_idx: jax.Array,
+    b_idx: jax.Array,
+    my_fired: jax.Array,
+    my_bhit: jax.Array,
+    cfg: _AccumCfg,
+    load_fn: Any,
+) -> tuple[jax.Array, jax.Array]:
+    """Find nearest intact breakable hit by shooter ``safe_idx`` and compute its falloff damage."""
+    eyes_ref, shot_dir_ref, wid_ref, bdist_ref, dmg_wpn_ref, brk_bounds_ref, brk_intact_ref = refs
+    zero, one = jnp.float32(0.0), jnp.float32(1.0)
+    no_idx = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.int32(NO_INDEX), dtype=jnp.int32)
+    z_vec = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.float32)
+    if cfg.num_breakables == 0:
+        return no_idx, z_vec
+
+    eye = tuple(load_fn(eyes_ref.at[safe_idx, c], mask=my_fired, other=zero) for c in range(3))
+    sdir = tuple(load_fn(shot_dir_ref.at[safe_idx, c], mask=my_fired, other=zero) for c in range(3))
+    bdist = load_fn(bdist_ref.at[safe_idx], mask=my_fired & my_bhit, other=zero)
+    max_ray_d = jnp.where(my_bhit, bdist, jnp.float32(_MAX_BALLISTIC_RANGE))
+
+    def k_body(k: jax.Array, carry: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
+        has_bk, best_k, best_bt = carry
+        is_int = my_fired & (load_fn(brk_intact_ref.at[b_idx, k], mask=my_fired, other=jnp.uint8(0)) != jnp.uint8(0))
+        k_row = (
+            b_idx * jnp.int32(cfg.num_breakables) + k
+            if cfg.breakables_batched
+            else jnp.broadcast_to(k, (BALLISTICS_PALLAS_BLOCK_SIZE,))
+        )
+        bnds = tuple(load_fn(brk_bounds_ref.at[k_row, c], mask=is_int, other=zero) for c in range(6))
+        bk_hit, bk_t = _triton_ray_aabb(eye, sdir, max_ray_d, bnds)
+        valid_bk = is_int & bk_hit
+        better = valid_bk & ((~has_bk) | (bk_t < best_bt))
+        return has_bk | valid_bk, jnp.where(better, k, best_k), jnp.where(better, bk_t, best_bt)
+
+    has_bk, best_k, best_bt = jax.lax.fori_loop(
+        jnp.int32(0),
+        jnp.int32(cfg.num_breakables),
+        k_body,
+        (
+            jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.bool_),
+            no_idx,
+            jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.float32(jnp.inf), jnp.float32),
+        ),
     )
-    raw_b = _triton_distance_falloff(bedist, *falloff_p) * hg_mult * arm_fac * pen_scale
-    raw_b = jnp.where(my_team != jnp.int32(cfg.attacking_team), raw_b * sc[7], raw_b)
-    scaled_b = jnp.where(b_same_team, raw_b * jnp.where(my_spawn | btgt_spawn, sc[6], sc[5]), raw_b)
-    bdmg_out = jnp.where(bhit, _triton_engine_health_taken(scaled_b), zero)
-    btgt_out = jnp.where(bhit, btgt, jnp.int32(NO_INDEX))
-
-    mtgt = load_fn(mtgt_ref.at[safe_idx], mask=mhit, other=jnp.int32(0))
-    mbs = load_fn(mbs_ref.at[safe_idx], mask=mhit, other=jnp.uint8(0)) != jnp.uint8(0)
-    mtgt_flat = base_b + mtgt
-    mtgt_team = load_fn(team_ref.at[mtgt_flat], mask=mhit, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
-    mtgt_spawn = load_fn(in_spawn_ref.at[mtgt_flat], mask=mhit, other=jnp.uint8(0)) != jnp.uint8(0)
-    m_same_team = (my_team == mtgt_team) & (my_team != jnp.int32(TEAM_NONE))
-    m_front = load_fn(melee_dmg_ref.at[safe_idx], mask=mhit, other=zero)
-    raw_m = jnp.where(mbs, m_front + load_fn(melee_bonus_ref.at[safe_idx], mask=mhit, other=zero), m_front)
-    scaled_m = jnp.where(m_same_team, raw_m * jnp.where(my_spawn | mtgt_spawn, sc[6], sc[5]), raw_m)
-    return (
-        btgt_out,
-        bdmg_out,
-        jnp.where(mhit, mtgt, jnp.int32(NO_INDEX)),
-        jnp.where(mhit, _triton_engine_health_taken(scaled_m), zero),
-        brk_k_out,
-        brk_dmg_out,
+    wid = load_fn(wid_ref.at[safe_idx], mask=has_bk, other=jnp.int32(0))
+    base_d = load_fn(dmg_wpn_ref.at[wid, 0], mask=has_bk, other=zero)
+    min_d = load_fn(dmg_wpn_ref.at[wid, 1], mask=has_bk, other=zero)
+    f_start = load_fn(dmg_wpn_ref.at[wid, 2], mask=has_bk, other=zero)
+    f_end = load_fn(dmg_wpn_ref.at[wid, 3], mask=has_bk, other=one)
+    return jnp.where(has_bk, best_k, jnp.int32(NO_INDEX)), jnp.where(
+        has_bk, _triton_distance_falloff(best_bt, base_d, min_d, f_start, f_end), zero
     )
 
 
-def _make_shooter_damage_kernel(cfg: _ShooterDmgCfg, *, load_fn: Any, store_fn: Any) -> Any:
-    """Create the fused Pallas-Triton kernel for per-shooter bullet, melee, and breakable damage."""
+def _triton_accum_victim_loop(
+    b_refs: tuple[Any, ...],
+    m_refs: tuple[Any, Any, Any, Any, Any],
+    extra_refs: tuple[Any, Any, Any, Any, Any, Any, Any, Any, Any],
+    *,
+    safe_idx: jax.Array,
+    b_idx: jax.Array,
+    a_idx: jax.Array,
+    base_b: jax.Array,
+    in_bounds: jax.Array,
+    my_team: jax.Array,
+    sc: tuple[jax.Array, ...],
+    cfg: _AccumCfg,
+    load_fn: Any,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Scan shooters ``i in 0..A-1`` with per-shooter early-out to accumulate damage taken, killer, and suppression."""
+    fired_ref, bhit_ref, btgt_ref, mhit_ref, mtgt_ref, fwd_ref, pre_nm_ref, nm_los_ref, eyes_ref = extra_refs
+    team_ref, wid_ref, dmg_wpn_ref = b_refs[3], b_refs[2], b_refs[9]
+    zero = jnp.float32(0.0)
+    r_sq, max_r = jnp.float32(NEAR_MISS_RADIUS * NEAR_MISS_RADIUS), jnp.float32(_MAX_BALLISTIC_RANGE)
+    z_vec = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.float32)
+    init_v = (z_vec, z_vec, jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.int32), z_vec)
+
+    def v_body(i: jax.Array, carry: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
+        dmg_taken, max_dmg, best_killer, supp_sum = carry
+        i_flat = base_b + i
+        i_fired = in_bounds & (load_fn(fired_ref.at[i_flat], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
+        i_mhit = in_bounds & (load_fn(mhit_ref.at[i_flat], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
+
+        def _active_i() -> tuple[jax.Array, ...]:
+            i_bhit = i_fired & (load_fn(bhit_ref.at[i_flat], mask=i_fired, other=jnp.uint8(0)) != jnp.uint8(0))
+            hit_b = i_bhit & (load_fn(btgt_ref.at[i_flat], mask=i_bhit, other=jnp.int32(NO_INDEX)) == a_idx)
+            hit_m = i_mhit & (load_fn(mtgt_ref.at[i_flat], mask=i_mhit, other=jnp.int32(NO_INDEX)) == a_idx)
+
+            bd = jax.lax.cond(
+                _any_lane_triton(hit_b),
+                lambda: _triton_eval_bullet_dmg(
+                    b_refs,
+                    shooter_flat=i_flat,
+                    victim_flat=safe_idx,
+                    b_idx=b_idx,
+                    active=hit_b,
+                    sc=sc,
+                    cfg=cfg,
+                    load_fn=load_fn,
+                ),
+                lambda: z_vec,
+            )
+            md = jax.lax.cond(
+                _any_lane_triton(hit_m),
+                lambda: _triton_eval_melee_dmg(
+                    m_refs, shooter_flat=i_flat, victim_flat=safe_idx, active=hit_m, sc=sc, load_fn=load_fn
+                ),
+                lambda: z_vec,
+            )
+            dmg_i = bd + md
+            better_k = dmg_i > max_dmg
+
+            p_nm = i_fired & (load_fn(pre_nm_ref.at[i_flat, a_idx], mask=i_fired, other=jnp.uint8(0)) != jnp.uint8(0))
+            need_s = hit_b | p_nm
+            i_team = load_fn(team_ref.at[i_flat], mask=need_s, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
+            same_t = (i != a_idx) & (i_team == my_team) & (i_team != jnp.int32(TEAM_NONE))
+            dir_supp = hit_b & (~same_t)
+            nm_ok = (
+                p_nm
+                & (~dir_supp)
+                & (load_fn(nm_los_ref.at[i_flat, a_idx], mask=p_nm & (~dir_supp), other=jnp.uint8(0)) != jnp.uint8(0))
+            )
+            any_s = dir_supp | nm_ok
+            i_wid = load_fn(wid_ref.at[i_flat], mask=any_s, other=jnp.int32(0))
+            s_inc = load_fn(dmg_wpn_ref.at[i_wid, 8], mask=any_s, other=zero)
+
+            ddx = load_fn(eyes_ref.at[safe_idx, 0], mask=nm_ok, other=zero) - load_fn(
+                eyes_ref.at[i_flat, 0], mask=nm_ok, other=zero
+            )
+            ddy = load_fn(eyes_ref.at[safe_idx, 1], mask=nm_ok, other=zero) - load_fn(
+                eyes_ref.at[i_flat, 1], mask=nm_ok, other=zero
+            )
+            ddz = load_fn(eyes_ref.at[safe_idx, 2], mask=nm_ok, other=zero) - load_fn(
+                eyes_ref.at[i_flat, 2], mask=nm_ok, other=zero
+            )
+            i_fx, i_fy, i_fz = (load_fn(fwd_ref.at[i_flat, c], mask=nm_ok, other=zero) for c in range(3))
+            proj = jnp.clip(ddx * i_fx + ddy * i_fy + ddz * i_fz, zero, max_r)
+            rx, ry, rz = ddx - proj * i_fx, ddy - proj * i_fy, ddz - proj * i_fz
+            near_s = s_inc * jnp.maximum(jnp.float32(1.0) - (rx * rx + ry * ry + rz * rz) / r_sq, zero)
+            return (
+                dmg_taken + dmg_i,
+                jnp.where(better_k, dmg_i, max_dmg),
+                jnp.where(better_k, i, best_killer),
+                supp_sum + jnp.where(dir_supp, s_inc, jnp.where(nm_ok, near_s, zero)),
+            )
+
+        return jax.lax.cond(_any_lane_triton(i_fired | i_mhit), _active_i, lambda: carry)
+
+    return jax.lax.fori_loop(jnp.int32(0), jnp.int32(cfg.num_agents), v_body, init_v)
+
+
+def _make_damage_and_accumulate_kernel(cfg: _AccumCfg, *, load_fn: Any, store_fn: Any) -> Any:
+    """Create the single fused Pallas-Triton kernel for damage resolution and victim/shooter accumulation."""
 
     def kernel(  # noqa: PLR0917
-        eyes_ref: Any,
-        shot_dir_ref: Any,
-        wid_ref: Any,
+        health_ref: Any,
+        active_ref: Any,
+        alive_ref: Any,
         team_ref: Any,
         in_spawn_ref: Any,
+        eyes_ref: Any,
+        fwd_ref: Any,
+        shot_dir_ref: Any,
+        wid_ref: Any,
         fired_ref: Any,
         bhit_ref: Any,
         btgt_ref: Any,
@@ -2258,6 +1156,8 @@ def _make_shooter_damage_kernel(cfg: _ShooterDmgCfg, *, load_fn: Any, store_fn: 
         mhit_ref: Any,
         mtgt_ref: Any,
         mbs_ref: Any,
+        pre_nm_ref: Any,
+        nm_los_ref: Any,
         armour_loss_ref: Any,
         melee_dmg_ref: Any,
         melee_bonus_ref: Any,
@@ -2268,162 +1168,6 @@ def _make_shooter_damage_kernel(cfg: _ShooterDmgCfg, *, load_fn: Any, store_fn: 
         brk_bounds_ref: Any,
         brk_kind_ref: Any,
         brk_intact_ref: Any,
-        out_btgt_ref: Any,
-        out_bdmg_ref: Any,
-        out_mtgt_ref: Any,
-        out_mdmg_ref: Any,
-        out_brk_k_ref: Any,
-        out_brk_dmg_ref: Any,
-    ) -> None:
-        bid = pl.program_id(0)
-        idx = bid * jnp.int32(BALLISTICS_PALLAS_BLOCK_SIZE) + jnp.arange(BALLISTICS_PALLAS_BLOCK_SIZE, dtype=jnp.int32)
-        in_bounds = idx < jnp.int32(cfg.total_agents)
-        safe_idx = jnp.where(in_bounds, idx, jnp.int32(0))
-        b_idx = safe_idx // jnp.int32(cfg.num_agents)
-        base_b = b_idx * jnp.int32(cfg.num_agents)
-        z_vec = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.float32)
-        no_idx_vec = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.int32(NO_INDEX), dtype=jnp.int32)
-
-        fired = in_bounds & (load_fn(fired_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
-        bhit = in_bounds & (load_fn(bhit_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
-        mhit = in_bounds & (load_fn(mhit_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
-
-        refs = (
-            eyes_ref,
-            shot_dir_ref,
-            wid_ref,
-            team_ref,
-            in_spawn_ref,
-            btgt_ref,
-            bdist_ref,
-            bgrp_ref,
-            bedist_ref,
-            mtgt_ref,
-            mbs_ref,
-            armour_loss_ref,
-            melee_dmg_ref,
-            melee_bonus_ref,
-            dmg_wpn_ref,
-            scalars_ref,
-            door_bounds_ref,
-            door_blk_ref,
-            brk_bounds_ref,
-            brk_kind_ref,
-            brk_intact_ref,
-        )
-        outs = jax.lax.cond(
-            _any_lane_triton(fired | bhit | mhit),
-            lambda: _triton_shooter_dmg_compute(
-                refs,
-                safe_idx=safe_idx,
-                b_idx=b_idx,
-                base_b=base_b,
-                in_bounds=in_bounds,
-                fired=fired,
-                bhit=bhit,
-                mhit=mhit,
-                cfg=cfg,
-                load_fn=load_fn,
-            ),
-            lambda: (no_idx_vec, z_vec, no_idx_vec, z_vec, no_idx_vec, z_vec),
-        )
-        for ref, val in zip(
-            (out_btgt_ref, out_bdmg_ref, out_mtgt_ref, out_mdmg_ref, out_brk_k_ref, out_brk_dmg_ref), outs, strict=True
-        ):
-            store_fn(ref.at[idx], val)
-
-    return kernel
-
-
-def _triton_victim_scan(
-    refs: tuple[Any, ...],
-    *,
-    a_idx: jax.Array,
-    base_b: jax.Array,
-    in_bounds: jax.Array,
-    my_team: jax.Array,
-    my_eye: tuple[jax.Array, jax.Array, jax.Array],
-    num_agents: int,
-    load_fn: Any,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Scan all shooters ``i`` in lane ``b`` to accumulate damage taken, best killer, and suppression."""
-    (
-        team_ref,
-        eyes_ref,
-        fwd_ref,
-        wid_ref,
-        dmg_wpn_ref,
-        btgt_ref,
-        bdmg_ref,
-        mtgt_ref,
-        mdmg_ref,
-        pre_nm_ref,
-        nm_los_ref,
-    ) = refs
-    my_ex, my_ey, my_ez = my_eye
-    zero = jnp.float32(0.0)
-    r_sq, max_r = jnp.float32(NEAR_MISS_RADIUS * NEAR_MISS_RADIUS), jnp.float32(_MAX_BALLISTIC_RANGE)
-    z_vec = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.float32)
-    init_v = (z_vec, z_vec, jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.int32), z_vec)
-
-    def v_body(i: jax.Array, carry: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
-        dmg_taken, max_dmg, best_killer, supp_sum = carry
-        i_flat = base_b + i
-        hit_b = in_bounds & (load_fn(btgt_ref.at[i_flat], mask=in_bounds, other=jnp.int32(NO_INDEX)) == a_idx)
-        hit_m = in_bounds & (load_fn(mtgt_ref.at[i_flat], mask=in_bounds, other=jnp.int32(NO_INDEX)) == a_idx)
-        dmg_i = jnp.where(hit_b, load_fn(bdmg_ref.at[i_flat], mask=hit_b, other=zero), zero) + jnp.where(
-            hit_m, load_fn(mdmg_ref.at[i_flat], mask=hit_m, other=zero), zero
-        )
-        better_k = dmg_i > max_dmg
-
-        p_nm = in_bounds & (load_fn(pre_nm_ref.at[i_flat, a_idx], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
-        i_team = load_fn(team_ref.at[i_flat], mask=hit_b | p_nm, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
-        same_t = (i != a_idx) & (i_team == my_team) & (i_team != jnp.int32(TEAM_NONE))
-        dir_supp = hit_b & (~same_t)
-        nm_ok = (
-            p_nm
-            & (~dir_supp)
-            & (load_fn(nm_los_ref.at[i_flat, a_idx], mask=p_nm & (~dir_supp), other=jnp.uint8(0)) != jnp.uint8(0))
-        )
-        i_wid = load_fn(wid_ref.at[i_flat], mask=dir_supp | nm_ok, other=jnp.int32(0))
-        s_inc = load_fn(dmg_wpn_ref.at[i_wid, 8], mask=dir_supp | nm_ok, other=zero)
-        ddx = my_ex - load_fn(eyes_ref.at[i_flat, 0], mask=nm_ok, other=zero)
-        ddy = my_ey - load_fn(eyes_ref.at[i_flat, 1], mask=nm_ok, other=zero)
-        ddz = my_ez - load_fn(eyes_ref.at[i_flat, 2], mask=nm_ok, other=zero)
-        i_fx = load_fn(fwd_ref.at[i_flat, 0], mask=nm_ok, other=zero)
-        i_fy = load_fn(fwd_ref.at[i_flat, 1], mask=nm_ok, other=zero)
-        i_fz = load_fn(fwd_ref.at[i_flat, 2], mask=nm_ok, other=zero)
-        proj = jnp.clip(ddx * i_fx + ddy * i_fy + ddz * i_fz, zero, max_r)
-        rx, ry, rz = ddx - proj * i_fx, ddy - proj * i_fy, ddz - proj * i_fz
-        near_s = s_inc * jnp.maximum(jnp.float32(1.0) - (rx * rx + ry * ry + rz * rz) / r_sq, zero)
-        return (
-            dmg_taken + dmg_i,
-            jnp.where(better_k, dmg_i, max_dmg),
-            jnp.where(better_k, i, best_killer),
-            supp_sum + jnp.where(dir_supp, s_inc, jnp.where(nm_ok, near_s, zero)),
-        )
-
-    return jax.lax.fori_loop(jnp.int32(0), jnp.int32(num_agents), v_body, init_v)
-
-
-def _make_victim_accumulate_kernel(*, total_agents: int, num_agents: int, load_fn: Any, store_fn: Any) -> Any:
-    """Create the fused Pallas-Triton kernel for per-agent damage/death/killer/suppression accumulation."""
-
-    def kernel(  # noqa: PLR0917
-        health_ref: Any,
-        active_ref: Any,
-        alive_ref: Any,
-        team_ref: Any,
-        eyes_ref: Any,
-        fwd_ref: Any,
-        wid_ref: Any,
-        dmg_wpn_ref: Any,
-        btgt_ref: Any,
-        bdmg_ref: Any,
-        mtgt_ref: Any,
-        mdmg_ref: Any,
-        pre_nm_ref: Any,
-        nm_los_ref: Any,
         out_health_ref: Any,
         out_alive_ref: Any,
         out_deaths_ref: Any,
@@ -2433,49 +1177,60 @@ def _make_victim_accumulate_kernel(*, total_agents: int, num_agents: int, load_f
         out_supp_ref: Any,
         out_killer_ref: Any,
         out_has_killer_ref: Any,
+        out_brk_k_ref: Any,
+        out_brk_dmg_ref: Any,
     ) -> None:
         bid = pl.program_id(0)
         idx = bid * jnp.int32(BALLISTICS_PALLAS_BLOCK_SIZE) + jnp.arange(BALLISTICS_PALLAS_BLOCK_SIZE, dtype=jnp.int32)
-        in_bounds = idx < jnp.int32(total_agents)
+        in_bounds = idx < jnp.int32(cfg.total_agents)
         safe_idx = jnp.where(in_bounds, idx, jnp.int32(0))
-        b_idx = safe_idx // jnp.int32(num_agents)
-        a_idx = safe_idx - b_idx * jnp.int32(num_agents)
-        base_b = b_idx * jnp.int32(num_agents)
+        b_idx = safe_idx // jnp.int32(cfg.num_agents)
+        a_idx = safe_idx - b_idx * jnp.int32(cfg.num_agents)
+        base_b = b_idx * jnp.int32(cfg.num_agents)
         zero = jnp.float32(0.0)
+        z_vec = jnp.zeros((BALLISTICS_PALLAS_BLOCK_SIZE,), dtype=jnp.float32)
+        no_idx = jnp.full((BALLISTICS_PALLAS_BLOCK_SIZE,), jnp.int32(NO_INDEX), dtype=jnp.int32)
+        sc = tuple(load_fn(scalars_ref.at[jnp.int32(i)]) for i in range(8))
 
         cur_hp = load_fn(health_ref.at[safe_idx], mask=in_bounds, other=zero)
         is_active = in_bounds & (load_fn(active_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
         is_alive = in_bounds & (load_fn(alive_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
         my_team = load_fn(team_ref.at[safe_idx], mask=in_bounds, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
-        my_eye = (
-            load_fn(eyes_ref.at[safe_idx, 0], mask=in_bounds, other=zero),
-            load_fn(eyes_ref.at[safe_idx, 1], mask=in_bounds, other=zero),
-            load_fn(eyes_ref.at[safe_idx, 2], mask=in_bounds, other=zero),
-        )
-        v_refs = (
-            team_ref,
+
+        b_refs = (
             eyes_ref,
-            fwd_ref,
+            shot_dir_ref,
             wid_ref,
+            team_ref,
+            in_spawn_ref,
+            bdist_ref,
+            bgrp_ref,
+            bedist_ref,
+            armour_loss_ref,
             dmg_wpn_ref,
-            btgt_ref,
-            bdmg_ref,
-            mtgt_ref,
-            mdmg_ref,
-            pre_nm_ref,
-            nm_los_ref,
+            door_bounds_ref,
+            door_blk_ref,
+            brk_bounds_ref,
+            brk_kind_ref,
+            brk_intact_ref,
         )
-        dmg_taken, max_dmg, best_killer, supp_sum = _triton_victim_scan(
-            v_refs,
+        m_refs = (team_ref, in_spawn_ref, mbs_ref, melee_dmg_ref, melee_bonus_ref)
+        extra_refs = (fired_ref, bhit_ref, btgt_ref, mhit_ref, mtgt_ref, fwd_ref, pre_nm_ref, nm_los_ref, eyes_ref)
+
+        dmg_taken, max_dmg, best_killer, supp_sum = _triton_accum_victim_loop(
+            b_refs,
+            m_refs,
+            extra_refs,
+            safe_idx=safe_idx,
+            b_idx=b_idx,
             a_idx=a_idx,
             base_b=base_b,
             in_bounds=in_bounds,
             my_team=my_team,
-            my_eye=my_eye,
-            num_agents=num_agents,
+            sc=sc,
+            cfg=cfg,
             load_fn=load_fn,
         )
-
         new_hp = jnp.where(
             is_active & is_alive,
             jnp.clip(cur_hp - dmg_taken, zero, jnp.float32(FULL_HEALTH)),
@@ -2483,33 +1238,80 @@ def _make_victim_accumulate_kernel(*, total_agents: int, num_agents: int, load_f
         )
         died = is_active & is_alive & (new_hp <= zero)
 
-        my_bt = load_fn(btgt_ref.at[safe_idx], mask=in_bounds, other=jnp.int32(NO_INDEX))
-        my_bd = load_fn(bdmg_ref.at[safe_idx], mask=in_bounds, other=zero)
-        my_mt = load_fn(mtgt_ref.at[safe_idx], mask=in_bounds, other=jnp.int32(NO_INDEX))
-        my_md = load_fn(mdmg_ref.at[safe_idx], mask=in_bounds, other=zero)
+        # Shooter-side damage_dealt, team_damage, and breakable hit (early-out when block has no firing/melee).
+        my_fired = in_bounds & (load_fn(fired_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
+        my_bhit = my_fired & (load_fn(bhit_ref.at[safe_idx], mask=my_fired, other=jnp.uint8(0)) != jnp.uint8(0))
+        my_mhit = in_bounds & (load_fn(mhit_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
 
-        has_bt = in_bounds & (my_bt >= jnp.int32(0))
-        bt_row = base_b + jnp.maximum(my_bt, jnp.int32(0))
-        bt_team = load_fn(team_ref.at[bt_row], mask=has_bt, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
-        bt_same = has_bt & (my_team == bt_team) & (my_team != jnp.int32(TEAM_NONE))
-        bt_enemy = has_bt & (my_team != bt_team) & (my_team != jnp.int32(TEAM_NONE)) & (bt_team != jnp.int32(TEAM_NONE))
+        def _shooter_side() -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+            bt = load_fn(btgt_ref.at[safe_idx], mask=my_bhit, other=jnp.int32(0))
+            mt = load_fn(mtgt_ref.at[safe_idx], mask=my_mhit, other=jnp.int32(0))
+            bt_flat, mt_flat = base_b + bt, base_b + mt
+            bd = jax.lax.cond(
+                _any_lane_triton(my_bhit),
+                lambda: _triton_eval_bullet_dmg(
+                    b_refs,
+                    shooter_flat=safe_idx,
+                    victim_flat=bt_flat,
+                    b_idx=b_idx,
+                    active=my_bhit,
+                    sc=sc,
+                    cfg=cfg,
+                    load_fn=load_fn,
+                ),
+                lambda: z_vec,
+            )
+            md = jax.lax.cond(
+                _any_lane_triton(my_mhit),
+                lambda: _triton_eval_melee_dmg(
+                    m_refs, shooter_flat=safe_idx, victim_flat=mt_flat, active=my_mhit, sc=sc, load_fn=load_fn
+                ),
+                lambda: z_vec,
+            )
+            bt_team = load_fn(team_ref.at[bt_flat], mask=my_bhit, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
+            mt_team = load_fn(team_ref.at[mt_flat], mask=my_mhit, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
+            bt_same = my_bhit & (my_team == bt_team) & (my_team != jnp.int32(TEAM_NONE))
+            bt_enemy = (
+                my_bhit & (my_team != bt_team) & (my_team != jnp.int32(TEAM_NONE)) & (bt_team != jnp.int32(TEAM_NONE))
+            )
+            mt_same = my_mhit & (my_team == mt_team) & (my_team != jnp.int32(TEAM_NONE))
+            mt_enemy = (
+                my_mhit & (my_team != mt_team) & (my_team != jnp.int32(TEAM_NONE)) & (mt_team != jnp.int32(TEAM_NONE))
+            )
+            bk_k, bk_d = _triton_eval_breakable_hit(
+                (eyes_ref, shot_dir_ref, wid_ref, bdist_ref, dmg_wpn_ref, brk_bounds_ref, brk_intact_ref),
+                safe_idx=safe_idx,
+                b_idx=b_idx,
+                my_fired=my_fired,
+                my_bhit=my_bhit,
+                cfg=cfg,
+                load_fn=load_fn,
+            )
+            return (
+                jnp.where(bt_enemy, bd, zero) + jnp.where(mt_enemy, md, zero),
+                jnp.where(bt_same, bd, zero) + jnp.where(mt_same, md, zero),
+                bk_k,
+                bk_d,
+            )
 
-        has_mt = in_bounds & (my_mt >= jnp.int32(0))
-        mt_row = base_b + jnp.maximum(my_mt, jnp.int32(0))
-        mt_team = load_fn(team_ref.at[mt_row], mask=has_mt, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
-        mt_same = has_mt & (my_team == mt_team) & (my_team != jnp.int32(TEAM_NONE))
-        mt_enemy = has_mt & (my_team != mt_team) & (my_team != jnp.int32(TEAM_NONE)) & (mt_team != jnp.int32(TEAM_NONE))
+        dmg_dealt, team_dmg, brk_k, brk_dmg = jax.lax.cond(
+            _any_lane_triton(my_fired | my_mhit),
+            _shooter_side,
+            lambda: (z_vec, z_vec, no_idx, z_vec),
+        )
 
         outs = (
             new_hp,
             (is_alive & (~died)).astype(jnp.uint8),
             died.astype(jnp.int32),
             dmg_taken,
-            jnp.where(bt_enemy, my_bd, zero) + jnp.where(mt_enemy, my_md, zero),
-            jnp.where(bt_same, my_bd, zero) + jnp.where(mt_same, my_md, zero),
+            dmg_dealt,
+            team_dmg,
             jnp.minimum(supp_sum, jnp.float32(MAX_LEVEL)),
             best_killer,
             (died & (max_dmg > zero)).astype(jnp.uint8),
+            brk_k,
+            brk_dmg,
         )
         out_refs = (
             out_health_ref,
@@ -2521,6 +1323,8 @@ def _make_victim_accumulate_kernel(*, total_agents: int, num_agents: int, load_f
             out_supp_ref,
             out_killer_ref,
             out_has_killer_ref,
+            out_brk_k_ref,
+            out_brk_dmg_ref,
         )
         for ref, val in zip(out_refs, outs, strict=True):
             store_fn(ref.at[idx], val)
@@ -2528,7 +1332,7 @@ def _make_victim_accumulate_kernel(*, total_agents: int, num_agents: int, load_f
     return kernel
 
 
-def ballistics_resolve_and_accumulate_pallas(
+def ballistics_damage_and_accumulate_pallas(
     agents: AgentState,
     wt: Any,
     *,
@@ -2567,7 +1371,7 @@ def ballistics_resolve_and_accumulate_pallas(
     jax.Array,
     jax.Array | None,
 ]:
-    """Resolve per-shooter damages and accumulate per-victim health/deaths/kills/suppression."""
+    """Run single fused Pallas-Triton kernel for bullet/melee/breakable damage and victim/shooter accumulation."""
     batch_size, num_agents = int(agents.alive.shape[0]), int(agents.alive.shape[1])
     total_agents = batch_size * num_agents
     num_blocks = (total_agents + BALLISTICS_PALLAS_BLOCK_SIZE - 1) // BALLISTICS_PALLAS_BLOCK_SIZE
@@ -2598,11 +1402,9 @@ def ballistics_resolve_and_accumulate_pallas(
         if wt.agent_armour_loss is not None
         else jnp.zeros((1,), dtype=jnp.float32)
     )
-
-    s_cfg = _ShooterDmgCfg(
+    cfg = _AccumCfg(
         total_agents=total_agents,
         num_agents=num_agents,
-        num_weapons=int(wt.clip_size.shape[0]),
         has_agent_armour=wt.agent_armour_loss is not None,
         num_doors=obst.num_doors,
         doors_batched=obst.doors_batched,
@@ -2611,24 +1413,28 @@ def ballistics_resolve_and_accumulate_pallas(
         attacking_team=attacking_team,
     )
     triton_mod = importlib.import_module("jax.experimental.pallas.triton")
-    s_kernel = _make_shooter_damage_kernel(s_cfg, load_fn=triton_mod.load, store_fn=triton_mod.store)
+    kernel = _make_damage_and_accumulate_kernel(cfg, load_fn=triton_mod.load, store_fn=triton_mod.store)
     i32_s = jax.ShapeDtypeStruct((padded_total,), jnp.int32)
     f_s = jax.ShapeDtypeStruct((padded_total,), jnp.float32)
     u8_s = jax.ShapeDtypeStruct((padded_total,), jnp.uint8)
 
-    btgt_p, bdmg_p, mtgt_p, mdmg_p, brk_k_p, brk_dmg_p = pl.pallas_call(
-        s_kernel,
-        out_shape=(i32_s, f_s, i32_s, f_s, i32_s, f_s),
+    hp_p, alive_p, deaths_p, dtaken_p, ddealt_p, tdmg_p, supp_p, killer_p, hk_p, brk_k_p, brk_dmg_p = pl.pallas_call(
+        kernel,
+        out_shape=(f_s, u8_s, i32_s, f_s, f_s, f_s, f_s, i32_s, u8_s, i32_s, f_s),
         grid=(num_blocks,),
         interpret=interpret,
-        compiler_params=_compiler_params(interpret=interpret, num_warps=2),
-        name="ballistics_shooter_damage_pallas",
+        compiler_params=_compiler_params(interpret=interpret, num_warps=4),
+        name="ballistics_damage_and_accumulate_pallas",
     )(
-        eyes.astype(jnp.float32).reshape(total_agents, 3),
-        shot_dir.astype(jnp.float32).reshape(total_agents, 3),
-        wid.astype(jnp.int32).reshape(total_agents),
+        agents.health.astype(jnp.float32).reshape(total_agents),
+        agents.active_mask.astype(jnp.uint8).reshape(total_agents),
+        agents.alive.astype(jnp.uint8).reshape(total_agents),
         agents.team.astype(jnp.int8).reshape(total_agents),
         in_spawn.astype(jnp.uint8).reshape(total_agents),
+        eyes.astype(jnp.float32).reshape(total_agents, 3),
+        fwd.astype(jnp.float32).reshape(total_agents, 3),
+        shot_dir.astype(jnp.float32).reshape(total_agents, 3),
+        wid.astype(jnp.int32).reshape(total_agents),
         fired.astype(jnp.uint8).reshape(total_agents),
         bullet_hit.astype(jnp.uint8).reshape(total_agents),
         nearest_target.astype(jnp.int32).reshape(total_agents),
@@ -2638,6 +1444,8 @@ def ballistics_resolve_and_accumulate_pallas(
         melee_hit.astype(jnp.uint8).reshape(total_agents),
         melee_target.astype(jnp.int32).reshape(total_agents),
         melee_is_backstab.astype(jnp.uint8).reshape(total_agents),
+        pre_near_miss.astype(jnp.uint8).reshape(total_agents, num_agents),
+        near_miss_los.astype(jnp.uint8).reshape(total_agents, num_agents),
         armour_arr,
         melee_damage.astype(jnp.float32).reshape(total_agents),
         melee_behind_bonus.astype(jnp.float32).reshape(total_agents),
@@ -2648,33 +1456,6 @@ def ballistics_resolve_and_accumulate_pallas(
         obst.brk_bounds,
         obst.brk_kind,
         obst.brk_intact,
-    )
-
-    v_kernel = _make_victim_accumulate_kernel(
-        total_agents=total_agents, num_agents=num_agents, load_fn=triton_mod.load, store_fn=triton_mod.store
-    )
-    hp_p, alive_p, deaths_p, dtaken_p, ddealt_p, tdmg_p, supp_p, killer_p, hk_p = pl.pallas_call(
-        v_kernel,
-        out_shape=(f_s, u8_s, i32_s, f_s, f_s, f_s, f_s, i32_s, u8_s),
-        grid=(num_blocks,),
-        interpret=interpret,
-        compiler_params=_compiler_params(interpret=interpret, num_warps=2),
-        name="ballistics_victim_accumulate_pallas",
-    )(
-        agents.health.astype(jnp.float32).reshape(total_agents),
-        agents.active_mask.astype(jnp.uint8).reshape(total_agents),
-        agents.alive.astype(jnp.uint8).reshape(total_agents),
-        agents.team.astype(jnp.int8).reshape(total_agents),
-        eyes.astype(jnp.float32).reshape(total_agents, 3),
-        fwd.astype(jnp.float32).reshape(total_agents, 3),
-        wid.astype(jnp.int32).reshape(total_agents),
-        dmg_wpn,
-        btgt_p[:total_agents],
-        bdmg_p[:total_agents],
-        mtgt_p[:total_agents],
-        mdmg_p[:total_agents],
-        pre_near_miss.astype(jnp.uint8).reshape(total_agents, num_agents),
-        near_miss_los.astype(jnp.uint8).reshape(total_agents, num_agents),
     )
 
     def _ba(arr: jax.Array) -> jax.Array:
@@ -2725,9 +1506,8 @@ def ballistics_resolve_and_accumulate_pallas(
 __all__ = [
     "BALLISTICS_PALLAS_BLOCK_SIZE",
     "_prepare_ballistics_obstacles",
+    "ballistics_damage_and_accumulate_pallas",
     "ballistics_pairwise_select_pallas",
-    "ballistics_resolve_and_accumulate_pallas",
-    "ballistics_weapon_lifecycle_pallas",
     "resolve_ballistics_use_pallas",
     "supports_pallas_ballistics",
 ]
