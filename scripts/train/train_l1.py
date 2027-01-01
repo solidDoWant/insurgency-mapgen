@@ -48,6 +48,7 @@ from _common import (  # noqa: E402
     schedule_value_for_pass,
     spawn_pass_replay_export,
     summarize_replay_exit_code,
+    try_load_core_policy,
     wait_for_replay_exports,
     with_counterattack_disable,
     write_summary_json,
@@ -380,6 +381,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     from mapgen.sim.core.adapters import DenseRewardShaping
     from mapgen.sim.core.exams_metrics import CoreExamConfig
+    from mapgen.sim.core.map_bridge import compute_common_map_pad_target
     from mapgen.sim.core.train_runner import (
         PfspDefenderPool,
         build_pfsp_defender_npc_policy_from_checkpoint,
@@ -424,6 +426,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
     baseline_cache = ExamBaselineCache(baseline_cache_path)
+    frozen_l0_policy = try_load_core_policy(l0_ckpt) if float(args.unfreeze_lower_lr_scale) == 0.0 else None
 
     # Keep DenseRewardShaping static across passes and supply nav_progress_scale via a
     # traced float32 scalar on SimStaticTables so passes 2+ hit the persistent XLA cache.
@@ -535,7 +538,23 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
             resume_from = latest_dir
             exam_l0_ckpt = resolve_nested_lower_checkpoint(latest_dir, l0_ckpt)
+            pass_l1_policy = try_load_core_policy(latest_dir)
+            pass_l0_policy = (
+                frozen_l0_policy
+                if (frozen_l0_policy is not None and exam_l0_ckpt == l0_ckpt)
+                else try_load_core_policy(exam_l0_ckpt)
+            )
+            pass_exam_pad_target = (
+                compute_common_map_pad_target(pass_exam_specs, unify_rules=True) if len(pass_exam_specs) > 1 else None
+            )
 
+            team_exam_extra: dict[str, Any] = {}
+            if pass_l1_policy is not None:
+                team_exam_extra["policy"] = pass_l1_policy
+            if pass_l0_policy is not None:
+                team_exam_extra["lower_policy"] = pass_l0_policy
+            if pass_exam_pad_target is not None:
+                team_exam_extra["pad_target"] = pass_exam_pad_target
             team_exam = evaluate_cached_team_exam(
                 latest_dir,
                 pass_exam_specs,
@@ -545,11 +564,17 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 baseline_cache=baseline_cache,
                 lower_checkpoint=exam_l0_ckpt,
                 control_full_team=bool(args.control_full_team),
+                **team_exam_extra,
             )
             _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
 
             obedience_exam: dict[str, Any] | None = None
             if args.include_l2_order:
+                obed_extra: dict[str, Any] = {}
+                if pass_l1_policy is not None:
+                    obed_extra["policy"] = pass_l1_policy
+                if pass_l0_policy is not None:
+                    obed_extra["lower_policy"] = pass_l0_policy
                 obedience_exam = evaluate_l1_obedience_exam_entry(
                     latest_dir,
                     pass_exam_specs,
@@ -557,6 +582,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     stage="level1-obedience",
                     step=result.steps_completed,
                     control_full_team=bool(args.control_full_team),
+                    **obed_extra,
                 )
                 _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
 
@@ -596,6 +622,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     map_specs=pass_exam_specs,
                     map_cache_dir=map_cache_dir,
                     async_write=True,
+                    policy=pass_l1_policy,
+                    lower_policy=pass_l0_policy,
+                    pad_target=pass_exam_pad_target,
                 )
                 if proc is not None:
                     replay_exports.append((ckpt_name, proc))

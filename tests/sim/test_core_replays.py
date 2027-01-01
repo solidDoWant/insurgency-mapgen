@@ -336,7 +336,7 @@ def test_a_replay_is_the_episode_the_exam_counts(tmp_path: Path) -> None:
     exam = exams.evaluate_policy_on_map(
         spec, policy, cfg=exams.CoreExamConfig(episodes_per_map=lanes, max_ticks=ticks, seed=seed)
     )
-    first, frames = jax.device_get(
+    first, frames, _ = jax.device_get(
         core_replays._rollout(
             jax.random.PRNGKey(seed),
             spec.tables,
@@ -611,7 +611,7 @@ def test_level2_three_level_replay_export_end_to_end_and_nested_resolution(tmp_p
         l0_policy=l0_pol,
         min_order_hold_ticks=10,
     )
-    first_all, frames_all = jax.device_get(
+    first_all, frames_all, _ = jax.device_get(
         core_replays._rollout_level2(
             jax.random.PRNGKey(7),
             spec_frag.tables,
@@ -770,7 +770,7 @@ def test_skip_obs_rollout_is_bit_exact_with_full_obs_rollout(
     spec = train_runner._resolve_map_specs(None, enable_rays=True, num_agents=4, num_rays=8)[0]
     policy_meta = exams._extract_policy_meta(policy)
 
-    first_fast, frames_fast = jax.device_get(
+    first_fast, frames_fast, _ = jax.device_get(
         core_replays._rollout(
             jax.random.PRNGKey(21),
             spec.tables,
@@ -798,7 +798,7 @@ def test_skip_obs_rollout_is_bit_exact_with_full_obs_rollout(
     monkeypatch.setattr(core_replays, "sim_reset", _ref_reset)
     monkeypatch.setattr(core_replays, "sim_step", _ref_step)
     rollout_unwrapped = cast(Any, core_replays._rollout).__wrapped__
-    first_full, frames_full = jax.device_get(
+    first_full, frames_full, _ = jax.device_get(
         rollout_unwrapped(
             jax.random.PRNGKey(21),
             spec.tables,
@@ -1221,7 +1221,7 @@ def test_early_exit_rollout_matches_exact_horizon_bit_exact(tmp_path: Path) -> N
     short_spec = base_spec._replace(rules=replace(base_spec.rules, round_time_ticks=6))
     policy_meta = exams._extract_policy_meta(policy)
 
-    first_exact, frames_exact = jax.device_get(
+    first_exact, frames_exact, ticks_exact = jax.device_get(
         core_replays._rollout(
             jax.random.PRNGKey(31),
             short_spec.tables,
@@ -1236,7 +1236,7 @@ def test_early_exit_rollout_matches_exact_horizon_bit_exact(tmp_path: Path) -> N
             lower_meta=None,
         )
     )
-    first_early, frames_early = jax.device_get(
+    first_early, frames_early, ticks_early = jax.device_get(
         core_replays._rollout(
             jax.random.PRNGKey(31),
             short_spec.tables,
@@ -1251,6 +1251,8 @@ def test_early_exit_rollout_matches_exact_horizon_bit_exact(tmp_path: Path) -> N
             lower_meta=None,
         )
     )
+    assert int(ticks_exact) == 6
+    assert int(ticks_early) == 6
     for lane in range(2):
         ep_exact = core_replays.episode(
             {k: np.asarray(v[lane]) for k, v in first_exact.items()},
