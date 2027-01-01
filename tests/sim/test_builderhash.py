@@ -25,6 +25,7 @@ NOT_BUILDER = {
     "mapgen.sim.startup": "progress lines",
     "mapgen.sim.theater_values": "the speeds taken from it are in the hash",
     "mapgen.sim.walks": "walk tables of a finished map",
+    "mapgen.sim.xlaflags": "XLA compiler flags for export",
     "mapgen.workerpool": "processes",
 }
 
