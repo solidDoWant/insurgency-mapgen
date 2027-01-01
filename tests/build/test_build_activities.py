@@ -41,8 +41,11 @@ from mapgen.build.models import (
     PlaytestResult,
     PuppetAim,
     PushCandidate,
+    SlotLoadout,
     SummaryInput,
+    TheaterRecord,
 )
+from mapgen.build.puppet_loadout import LOADOUT_FILE
 from mapgen.sim.map import SimDoor
 from tests.sim.test_scripted import two_route_map
 
@@ -2008,3 +2011,46 @@ def test_a_bot_the_game_kicked_did_not_play() -> None:
 def test_the_bots_of_an_earlier_map_load_did_not_play() -> None:
     lines = [*bot_lines(2, 2), f'{STAMP}Loading map "{MAP}"', *bot_lines(1, 1)]
     assert pt.played_teams(lines) == {"security": 1, "insurgent": 1}
+
+
+@pytest.mark.parametrize("has_theater", [True, False])
+def test_each_round_orders_the_loadout_buys_by_the_theater_or_says_that_it_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_theater: bool
+) -> None:
+    (tmp_path / "default_checkpoint.theater").write_text(
+        '"theater" { "player_gear" { "vest_b" { "extra_ammo" { "explosive" { "1" "1" } } } } }'
+    )
+    reading = (
+        "L 01/01/2000 - 00:00:00: mapgen_puppet loadout uid=2 slot=0 items=bang_a:3/2 carried=bang_a:3 supply=0 t=1.00"
+    )
+    acts, folder = server_setup(tmp_path, {"round": [*bot_lines(0, 6), reading, KILL]})
+
+    async def sim_map(request: PlaytestInput, root: Path) -> Any:
+        return two_route_map()
+
+    acts._puppet_sim_map = sim_map
+    written: list[str] = []
+    write = pt.write_puppet_config
+
+    def keep(root: Path, *args: Any, **options: Any) -> None:
+        write(root, *args, **options)
+        written.append((root / pt.GAME / LOADOUT_FILE).read_text())
+
+    monkeypatch.setattr(pt, "write_puppet_config", keep)
+    req = replace(request(), puppets=6, puppet_loadout={"0": SlotLoadout(["vest_b"], [], {"bang_a": 2, "bang_b": 1})})
+    result = PlaytestResult(status="ok", theater_error="no theater archive")
+    if has_theater:
+        result = PlaytestResult(status="ok", theater=TheaterRecord("0" * 64, str(tmp_path)))
+
+    asyncio.run(ActivityEnvironment().run(acts.play_rounds, req, folder, result))
+
+    assert result.status == "ok", result.errors
+    # With the theater, the other kind is bought first and one of the first kind goes to the place with one more.
+    buys = ["bang_b 1 1", "bang_a 2 1"] if has_theater else ["bang_a 2 2", "bang_b 1 1"]
+    assert written[0].splitlines()[1:] == [f"0 weapon {line}" for line in buys]
+    errors = result.rounds[0].puppet_loadout_errors
+    assert errors is not None
+    assert errors[-1] == "puppet_loadout slot 0: carried 3 of 'bang_a', asked 2"
+    assert [("theater is missing" in e and "no theater archive" in e) for e in errors[:-1]] == (
+        [] if has_theater else [True]
+    )

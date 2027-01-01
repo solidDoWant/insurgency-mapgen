@@ -782,22 +782,25 @@ class BuildActivities:
             raise map_result(result)
         return result
 
-    def loadout_theater(self, request: PlaytestInput, result: PlaytestResult) -> th.Theater | None:
-        """The theater a round with a puppet loadout plays; ``None`` without a loadout or when it does not read."""
-        if request.puppet_loadout is None or result.theater is None:
-            return None
-        try:
-            return th.load_path(Path(result.theater.source), request.mode)
-        except (OSError, ValueError, struct.error) as exc:
-            LOG.warning("the theater of the puppet loadout does not read: %s", exc)
-            return None
+    def loadout_theater(self, request: PlaytestInput, result: PlaytestResult) -> tuple[th.Theater | None, str | None]:
+        """The theater a round with a puppet loadout plays, and why it is missing; both ``None`` without a loadout."""
+        if request.puppet_loadout is None:
+            return None, None
+        why = result.theater_error or "the server's theater is not recorded"
+        if result.theater is not None:
+            try:
+                return th.load_path(Path(result.theater.source), request.mode), None
+            except (OSError, ValueError, struct.error) as exc:
+                why = str(exc)
+        LOG.warning("the theater of the puppet loadout is missing: %s", why)
+        return None, why
 
     def check_loadout(self, request: PlaytestInput, result: PlaytestResult) -> None:
         """Raise the ``bad_loadout`` map result when the server's theater cannot give the puppet loadout.
 
         A server whose theater does not read plays on: the plugin reports each item the puppets do not get.
         """
-        theater = self.loadout_theater(request, result)
+        theater, _ = self.loadout_theater(request, result)
         if request.puppet_loadout is None or theater is None:
             return
         if errors := pl.check_theater(request.puppet_loadout, theater):
@@ -1072,7 +1075,9 @@ class BuildActivities:
         # The simulator map of a large map takes longer than the workflow waits for a heartbeat.
         async with heartbeating():
             model, sim_map = await self._load_puppets(request, root)
-        outcomes = [PlaytestResult(status="ok") for _ in roots]
+        outcomes = [
+            PlaytestResult(status="ok", theater=result.theater, theater_error=result.theater_error) for _ in roots
+        ]
         try:
             async with heartbeating():
                 tasks = [
@@ -1128,6 +1133,7 @@ class BuildActivities:
         With puppets, the round's brain runs in this process while the server does, and its recording goes
         to the build folder.
         """
+        unplanned: list[str] = []
         with contextlib.ExitStack() as brains:
             if _has_puppets(request) and sim_map is not None:
                 brain = BrainServer(
@@ -1148,6 +1154,12 @@ class BuildActivities:
                     brains.enter_context(brain)
                 except OSError as exc:
                     raise infrastructure(f"the puppet brain could not listen: {exc}") from exc
+                theater, missing = self.loadout_theater(request, result)
+                if missing is not None:
+                    unplanned = [
+                        "puppet_loadout: the server's theater is missing, so each explosive was bought once for each "
+                        f"one asked and a puppet can carry more: {missing}"
+                    ]
                 pt.write_puppet_config(
                     root,
                     request.puppets,
@@ -1157,12 +1169,14 @@ class BuildActivities:
                     rack=request.puppet_rack,
                     movement_helpers=brain.brain.movement_helpers,
                     loadout=request.puppet_loadout,
-                    loadout_theater=self.loadout_theater(request, result),
+                    loadout_theater=theater,
                 )
                 result.puppet_aim = puppet_aim(request)
                 result.files.append(recording_name(number))
             obstacles = [] if sim_map is None else puppet_obstacles(sim_map)
-            await self._play_round_server(request, folder, number, root, result, locator, obstacles)
+            await self._play_round_server(
+                request, folder, number, root, result, locator, obstacles, unplanned=unplanned
+            )
 
     async def _play_round_server(  # noqa: PLR0917
         self,
@@ -1173,6 +1187,8 @@ class BuildActivities:
         result: PlaytestResult,
         locator: AreaLocator | None,
         obstacles: Sequence[Obstacle] = (),
+        *,
+        unplanned: Sequence[str] = (),
     ) -> None:
         command = pt.round_server_command(request.map_name, request.mode, request.tickrate, pt.round_port(number))
         command_text = pt.command_line_text(command)
@@ -1256,12 +1272,13 @@ class BuildActivities:
                 puppet_racks=rack_count,
                 puppet_loadout_spawns=spawns,
                 puppet_loadout_refused=refused,
+                puppet_loadout_errors=None if over is None else [*unplanned, *over],
                 # The replies carry no time stamp, so they were read while the round ran.
                 frame_time_min_ms=rnd.frame_time_min_ms,
                 frame_time_avg_ms=rnd.frame_time_avg_ms,
                 frame_time_max_ms=rnd.frame_time_max_ms,
             )
-            for part, rnd, rack_count, doors, (spawns, refused) in zip(
+            for part, rnd, rack_count, doors, (spawns, refused, over) in zip(
                 parts,
                 result.rounds,
                 racks,
