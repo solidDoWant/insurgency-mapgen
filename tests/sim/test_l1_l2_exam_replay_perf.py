@@ -172,8 +172,7 @@ def test_train_l2_wires_disk_cache_and_preloaded_policies(
             for p in paths
         ]
 
-    def _stub_train_l2(_fit_specs: Any, run_dir: Path, cfg: Any, *, npc_policy: Any = None) -> Any:
-        del npc_policy
+    def _stub_train_l2(_fit_specs: Any, run_dir: Path, cfg: Any, **_kwargs: Any) -> Any:
         latest = run_dir / "checkpoints" / "latest"
         latest.mkdir(parents=True, exist_ok=True)
         (latest / "meta.json").write_text(
