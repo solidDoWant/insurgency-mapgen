@@ -12,10 +12,12 @@ import pytest
 import trimesh
 
 from mapgen.analyze.climbs import (
+    _FLAT_NORMAL_Z,
     MAX_SAMPLES,
     SAMPLE_SPACING,
     _cut,
     _on_triangles,
+    _patches,
     _standing_points,
     describe_ladder,
     match_nav_ladders,
@@ -343,3 +345,67 @@ def test_thin_diagonal_top_with_no_grid_point_on_it_gets_its_face_centroids() ->
     tri = np.array([[(100, 300, 40), (900, 720, 40), (900, 724, 40)]], float)
     points = _standing_points(100, 300, 900, 724, 40.0, triangles=tri)
     assert points.tolist() == [[1900 / 3, 1744 / 3, 40.0]]
+
+
+def test_patches_matches_trimesh_facets_and_singletons_exactly() -> None:
+    # Mix multi-face box tops, an L-shaped coplanar patch, a singleton triangle, and a tilted non-flat face.
+    b1 = box((110, 20, 0), (150, 60, 40))
+    b2 = box((200, 20, 0), (260, 80, 35))
+    solo_v = np.array([(300.0, 20.0, 40.0), (360.0, 20.0, 40.0), (330.0, 80.0, 40.0)], dtype=np.float64)
+    solo_f = np.array([[0, 1, 2]], dtype=np.int64)
+    tilted_v = np.array([(400.0, 20.0, 0.0), (460.0, 20.0, 0.0), (430.0, 80.0, 30.0)], dtype=np.float64)
+    tilted_f = np.array([[0, 1, 2]], dtype=np.int64)
+    l_mesh = _l_shaped_top()
+
+    verts_list = [b1.vertices, b2.vertices, l_mesh.vertices, solo_v, tilted_v]
+    faces_list = []
+    used = 0
+    for v, f in (
+        (b1.vertices, b1.faces),
+        (b2.vertices, b2.faces),
+        (l_mesh.vertices, l_mesh.faces),
+        (solo_v, solo_f),
+        (tilted_v, tilted_f),
+    ):
+        faces_list.append(f + used)
+        used += len(v)
+    cm = CollisionMesh(np.concatenate(verts_list), np.concatenate(faces_list))
+
+    got = _patches(cm)
+
+    # Reference implementation directly via trimesh.Trimesh properties.
+    tri = cm.vertices[cm.faces]
+    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    lengths = np.linalg.norm(normals, axis=1)
+    up = (lengths > 0) & (normals[:, 2] >= _FLAT_NORMAL_Z * np.where(lengths > 0, lengths, 1.0))
+    flat = trimesh.Trimesh(cm.vertices, cm.faces[up], process=True)
+    grouped: list[list[int]] = [list(map(int, g)) for g in flat.facets]
+    seen = {f for g in grouped for f in g}
+    grouped += [[f] for f in range(len(flat.faces)) if f not in seen]
+    expected = [
+        (flat.vertices[np.unique(flat.faces[g])], float(flat.area_faces[g].sum()), flat.vertices[flat.faces[g]])
+        for g in grouped
+    ]
+
+    assert len(got) == len(expected)
+    for (g_pts, g_area, g_tri), (e_pts, e_area, e_tri) in zip(got, expected, strict=True):
+        assert np.array_equal(g_pts, e_pts)
+        assert g_area == e_area
+        assert np.array_equal(g_tri, e_tri)
+
+
+def test_covered_top_skips_outside_and_preserves_exact_surfaces() -> None:
+    # A box whose top sits at z=5 over NAV (z=0, covered within STEP_HEIGHT=18) beside a reachable ledge at z=40.
+    covered_box = box((10, 10, 0), (90, 90, 5))
+    ledge = box((110, 20, 0), (150, 60, 40))
+    cm = collision(covered_box, ledge)
+    seen_z: list[float] = []
+
+    def outside(pts: np.ndarray) -> np.ndarray:
+        seen_z.extend(pts[:, 2].tolist())
+        return np.zeros(len(pts), dtype=bool)
+
+    found = reachable_surfaces(cm, NAV, (), outside)
+    assert len(found) == 1
+    assert found[0]["position"] == [130.0, 40.0, 40.0]
+    assert set(seen_z) == {112.0}
