@@ -469,3 +469,196 @@ def test_openings_among_fast_prisms_sloped_and_solid_spans_indexed_match_scalar_
         fast_s = _merge_spans(solid_spans_indexed(idx, cells, offsets4))
         for k in range(3):
             np.testing.assert_array_equal(fast_s[k], ref_s[k])
+
+
+def test_collect_rect_pairs_grid_index_and_shared_spans_match_reference() -> None:
+    """Sparse/dense `_GridIndex` pair collection and optimized `_shared_spans` match brute-force references."""
+    from mapgen.geometry._openings_fast import _build_grid_index, _collect_rect_pairs  # noqa: PLC0415
+    from mapgen.geometry.collision import _merge_spans, _shared_spans  # noqa: PLC0415
+
+    rng = np.random.default_rng(77)
+    # Build a sparse 64x64 grid (only perimeter + random scattered cells active, like border specs).
+    at = np.full((64, 64), -1, dtype=np.int64)
+    cid = 0
+    for x in range(64):
+        for y in range(64):
+            if x in (0, 63) or y in (0, 63) or rng.random() < 0.05:
+                at[x, y] = cid
+                cid += 1
+    g_idx = _build_grid_index(at)
+    sids = np.arange(300, dtype=np.intp)
+    cx0 = rng.integers(0, 64, size=300, dtype=np.int64)
+    cx1 = np.minimum(cx0 + rng.integers(0, 64, size=300, dtype=np.int64), 63)
+    cy0 = rng.integers(0, 64, size=300, dtype=np.int64)
+    cy1 = np.minimum(cy0 + rng.integers(0, 64, size=300, dtype=np.int64), 63)
+
+    ref_s, ref_c = _collect_rect_pairs(sids, cx0=cx0, cx1=cx1, cy0=cy0, cy1=cy1, at=at, grid_idx=None)
+    fast_s, fast_c = _collect_rect_pairs(sids, cx0=cx0, cx1=cx1, cy0=cy0, cy1=cy1, at=at, grid_idx=g_idx)
+    np.testing.assert_array_equal(fast_s, ref_s)
+    np.testing.assert_array_equal(fast_c, ref_c)
+
+    # Empty grid edge case.
+    empty_at = np.full((8, 8), -1, dtype=np.int64)
+    es, ec = _collect_rect_pairs(
+        sids[:5],
+        cx0=cx0[:5] % 8,
+        cx1=cx0[:5] % 8,
+        cy0=cy0[:5] % 8,
+        cy1=cy0[:5] % 8,
+        at=empty_at,
+        grid_idx=_build_grid_index(empty_at),
+    )
+    assert len(es) == 0
+    assert len(ec) == 0
+
+    # `_shared_spans` parity across unsorted/sorted, 0/1/many spans per column, and asymmetric sizes.
+    def _ref_shared(
+        one: tuple[np.ndarray, np.ndarray, np.ndarray], other: tuple[np.ndarray, np.ndarray, np.ndarray]
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        order = np.argsort(other[0], kind="stable")
+        col, lo, hi = other[0][order], other[1][order], other[2][order]
+        first = np.searchsorted(col, one[0])
+        count = np.searchsorted(col, one[0], side="right") - first
+        mine = np.repeat(np.arange(len(count)), count)
+        theirs = np.arange(len(mine)) - np.repeat(np.cumsum(count) - count, count) + first[mine]
+        bot, top = np.maximum(one[1][mine], lo[theirs]), np.minimum(one[2][mine], hi[theirs])
+        full = top > bot
+        return one[0][mine[full]], bot[full], top[full]
+
+    for n1, n2 in ((120, 400), (400, 120), (50, 50)):
+        c1 = rng.integers(0, 80, size=n1, dtype=np.int64)
+        l1 = rng.uniform(-50.0, 50.0, size=n1)
+        h1 = l1 + rng.uniform(1.0, 30.0, size=n1)
+        c2 = rng.integers(0, 80, size=n2, dtype=np.int64)
+        l2 = rng.uniform(-50.0, 50.0, size=n2)
+        h2 = l2 + rng.uniform(1.0, 30.0, size=n2)
+        one_sp = (c1, l1, h1)
+        other_sp = (c2, l2, h2)
+        ref_m = _merge_spans(_ref_shared(one_sp, other_sp))
+        got_unsorted = _merge_spans(_shared_spans(one_sp, other_sp, other_sorted=False))
+        o2 = np.argsort(c2, kind="stable")
+        got_sorted = _merge_spans(_shared_spans(one_sp, (c2[o2], l2[o2], h2[o2]), other_sorted=True))
+        for k in range(3):
+            np.testing.assert_array_equal(got_unsorted[k], ref_m[k])
+            np.testing.assert_array_equal(got_sorted[k], ref_m[k])
+
+
+def test_eval_cvx_pairs_5shifts_gpu_matches_cpu_exact_including_borderline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GPU 5-shift convex evaluator matches CPU `_eval_cvx_chunk_5shifts` bit-for-bit on prisms, sloped solids, and
+    borderline plane/AABB points."""
+    from mapgen.geometry import _openings_fast as of  # noqa: PLC0415
+    from mapgen.geometry._openings_gpu import eval_cvx_pairs_5shifts_gpu  # noqa: PLC0415
+    from mapgen.geometry.collision import Solid, _merge_spans, openings_among  # noqa: PLC0415
+
+    rng = np.random.default_rng(4242)
+
+    def _rot_prism(
+        center: tuple[float, float], size: tuple[float, float], z_span: tuple[float, float], angle: float
+    ) -> Solid:
+        cx, cy = center
+        w, h = size
+        z0, z1 = z_span
+        c, s = float(np.cos(angle)), float(np.sin(angle))
+        n = np.array([[c, s, 0], [-c, -s, 0], [-s, c, 0], [s, -c, 0], [0, 0, 1], [0, 0, -1]], np.float64)
+        pts = np.array(
+            [
+                [cx + dx * c - dy * s, cy + dx * s + dy * c, z]
+                for dx in (-w / 2, w / 2)
+                for dy in (-h / 2, h / 2)
+                for z in (z0, z1)
+            ],
+            np.float64,
+        )
+        return Solid(n, (pts @ n.T).max(axis=0), pts.min(axis=0), pts.max(axis=0))
+
+    def _sloped_wedge(center: tuple[float, float], size: tuple[float, float], z_span: tuple[float, float]) -> Solid:
+        cx, cy = center
+        w, h = size
+        z0, z1 = z_span
+        pts = np.array(
+            [
+                [cx - w / 2, cy - h / 2, z0],
+                [cx + w / 2, cy - h / 2, z0],
+                [cx + w / 2, cy + h / 2, z0],
+                [cx - w / 2, cy + h / 2, z0],
+                [cx - w / 2, cy - h / 2, z1],
+                [cx - w / 2, cy + h / 2, z1],
+            ],
+            np.float64,
+        )
+        slope = np.array([z1 - z0, 0.0, w], np.float64)
+        n = np.array([[-1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], slope / np.linalg.norm(slope)], np.float64)
+        return Solid(n, (pts @ n.T).max(axis=0), pts.min(axis=0), pts.max(axis=0))
+
+    # Include solids at large world coordinates (~4096) and exact half-integer edges (borderline points!).
+    bx, by = 4096.0, -4096.0
+    solids = [
+        _rot_prism((bx + 20.5, by + 20.5), (17.0, 11.0), (0.0, 48.0), 0.7853981633974483),
+        _rot_prism((bx + 32.0, by + 32.0), (24.0, 16.0), (8.0, 64.0), 0.35),
+        _sloped_wedge((bx + 40.5, by + 24.5), (20.0, 18.0), (4.0, 52.0)),
+    ]
+    for _ in range(15):
+        solids.append(
+            _rot_prism(
+                (bx + float(rng.uniform(4, 60)), by + float(rng.uniform(4, 60))),
+                (float(rng.uniform(6, 20)), float(rng.uniform(6, 20))),
+                (0.0, float(rng.uniform(16, 64))),
+                float(rng.uniform(0.1, 1.5)),
+            )
+        )
+    for _ in range(10):
+        solids.append(
+            _sloped_wedge(
+                (bx + float(rng.uniform(4, 60)), by + float(rng.uniform(4, 60))),
+                (float(rng.uniform(8, 22)), float(rng.uniform(8, 22))),
+                (float(rng.uniform(0, 16)), float(rng.uniform(24, 64))),
+            )
+        )
+
+    idx = of.SolidIndex(solids)
+    gx, gy = np.meshgrid(np.arange(512, 522), np.arange(-512, -502), indexing="ij")
+    cells = np.column_stack([gx.ravel(), gy.ravel()]).astype(np.int64)
+
+    # Compare GPU kernel directly against CPU `_eval_cvx_chunk_5shifts` per bucket.
+    for bi, bucket in enumerate(idx.buckets):
+        if bucket is None:
+            continue
+        sub_sids = np.flatnonzero(idx.bucket_id == bi)
+        if not len(sub_sids):
+            continue
+        ps = np.repeat(sub_sids, len(cells))
+        pc = np.tile(np.arange(len(cells), dtype=np.int64), len(sub_sids))
+        mx = cells[pc, 0].astype(np.float64) * 8.0 + 4.0
+        my = cells[pc, 1].astype(np.float64) * 8.0 + 4.0
+        c_dot = (
+            (mx[:, None] * bucket.v_nx[idx.bucket_pos[ps]] + my[:, None] * bucket.v_ny[idx.bucket_pos[ps]])
+            if bucket.pv
+            else None
+        )
+
+        cpu_out: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in range(5)]
+        of._eval_cvx_chunk_5shifts(idx, bucket, ps, pc, cells=cells, out=cpu_out)
+        gpu_out: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in range(5)]
+        assert eval_cvx_pairs_5shifts_gpu(
+            idx, bucket, ps, pc, cells=cells, mx=mx, my=my, c_dot=c_dot, out=gpu_out, interpret=True
+        )
+
+        for s_i in range(5):
+            c_m = _merge_spans(of._concat_spans(cpu_out[s_i]))
+            g_m = _merge_spans(of._concat_spans(gpu_out[s_i]))
+            for k in range(3):
+                np.testing.assert_array_equal(g_m[k], c_m[k])
+
+    # End-to-end `openings_among` parity with GPU convex evaluation forced on vs off.
+    monkeypatch.setattr(of, "_gpu_openings_enabled", lambda: False)
+    cpu_op = openings_among(solids, [], cells, indexed=(idx, of.SolidIndex([])))
+    monkeypatch.setattr(of, "_gpu_openings_enabled", lambda: True)
+    gpu_op = openings_among(solids, [], cells, indexed=(idx, of.SolidIndex([])))
+    for g_arr, c_arr in (
+        (gpu_op.keys, cpu_op.keys),
+        (gpu_op.low, cpu_op.low),
+        (gpu_op.high, cpu_op.high),
+        (gpu_op.mask, cpu_op.mask),
+        (gpu_op.clip, cpu_op.clip),
+    ):
+        np.testing.assert_array_equal(g_arr, c_arr)

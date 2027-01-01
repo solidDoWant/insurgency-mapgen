@@ -75,12 +75,46 @@ class _CvxBucket:
 
 
 @dataclass(frozen=True)
+class _GridIndex:
+    """Integral image and row-sorted active cell keys for fast sparse/dense rectangle queries."""
+
+    at: NDArray[np.int64]
+    prefix: NDArray[np.int64]
+    active_keys: NDArray[np.int64]
+    active_cids: NDArray[np.int64]
+    min_x: int
+    max_x: int
+    min_y: int
+    max_y: int
+
+
+def _build_grid_index(at: NDArray[np.int64]) -> _GridIndex:
+    active = at >= 0
+    w, h = at.shape
+    prefix = np.zeros((w + 1, h + 1), dtype=np.int64)
+    np.cumsum(active, axis=0, out=prefix[1:, 1:])
+    np.cumsum(prefix[1:, 1:], axis=1, out=prefix[1:, 1:])
+    ax, ay = np.nonzero(active)
+    if len(ax):
+        active_keys = (ax.astype(np.int64) << 24) | ay.astype(np.int64)
+        active_cids = at[ax, ay]
+        min_x, max_x = int(ax[0]), int(ax[-1])
+        min_y, max_y = int(ay.min()), int(ay.max())
+    else:
+        active_keys = np.zeros(0, np.int64)
+        active_cids = np.zeros(0, np.int64)
+        min_x, max_x, min_y, max_y = 0, -1, 0, -1
+    return _GridIndex(at, prefix, active_keys, active_cids, min_x, max_x, min_y, max_y)
+
+
+@dataclass(frozen=True)
 class _PartGrid:
     """Spatial lookup grid and cells for one `openings_among` chunk."""
 
     cells: NDArray[np.int64]
     base: NDArray[np.int64]
     at: NDArray[np.int64]
+    grid_idx: _GridIndex
 
 
 @dataclass(frozen=True)
@@ -88,6 +122,7 @@ class _BorderSpec:
     """Shift and inner-column layout for one axis border of a spatial cell chunk."""
 
     b_at: NDArray[np.int64]
+    b_idx: _GridIndex
     shift: NDArray[np.float64]
     offsets: NDArray[np.float64]
     inner_cols: NDArray[np.int64]
@@ -281,6 +316,39 @@ class SolidIndex:
         )
 
 
+def _collect_rect_pairs_sparse(
+    sids: NDArray[np.intp],
+    *,
+    cx0: NDArray[np.int64],
+    nx: NDArray[np.int64],
+    cy0: NDArray[np.int64],
+    cy1: NDArray[np.int64],
+    grid_idx: _GridIndex,
+) -> tuple[NDArray[np.intp], NDArray[np.int64]]:
+    """Row-searchsorted sparse `(solid_id, cell_idx)` collection expanding only active cells."""
+    total_rows = int(nx.sum())
+    row_s = np.repeat(np.arange(len(sids), dtype=np.intp), nx)
+    row_starts = np.empty(len(nx), np.int64)
+    row_starts[0] = 0
+    if len(nx) > 1:
+        np.cumsum(nx[:-1], out=row_starts[1:])
+    row_x = cx0[row_s] + (np.arange(total_rows, dtype=np.int64) - np.repeat(row_starts, nx))
+    p0 = np.searchsorted(grid_idx.active_keys, (row_x << 24) | cy0[row_s], side="left")
+    p1 = np.searchsorted(grid_idx.active_keys, (row_x << 24) | cy1[row_s], side="right")
+    cnt = p1 - p0
+    pos = cnt > 0
+    if not np.any(pos):
+        return np.zeros(0, np.intp), np.zeros(0, np.int64)
+    row_s, p0, cnt = row_s[pos], p0[pos], cnt[pos]
+    rep_r = np.repeat(np.arange(len(cnt), dtype=np.intp), cnt)
+    c_starts = np.empty(len(cnt), np.int64)
+    c_starts[0] = 0
+    if len(cnt) > 1:
+        np.cumsum(cnt[:-1], out=c_starts[1:])
+    idx_in_active = p0[rep_r] + (np.arange(len(rep_r), dtype=np.int64) - np.repeat(c_starts, cnt))
+    return sids[row_s[rep_r]], grid_idx.active_cids[idx_in_active]
+
+
 def _collect_rect_pairs(
     sids: NDArray[np.intp],
     *,
@@ -289,19 +357,45 @@ def _collect_rect_pairs(
     cy0: NDArray[np.int64],
     cy1: NDArray[np.int64],
     at: NDArray[np.int64],
+    grid_idx: _GridIndex | None = None,
 ) -> tuple[NDArray[np.intp], NDArray[np.int64]]:
     """Vectorized collection of `(solid_id, cell_idx)` pairs overlapping active cells in `at`."""
+    empty = (np.zeros(0, np.intp), np.zeros(0, np.int64))
+    if grid_idx is not None:
+        if not len(grid_idx.active_keys):
+            return empty
+        cx0 = np.maximum(cx0, grid_idx.min_x)
+        cx1 = np.minimum(cx1, grid_idx.max_x)
+        cy0 = np.maximum(cy0, grid_idx.min_y)
+        cy1 = np.minimum(cy1, grid_idx.max_y)
     valid = (cx0 <= cx1) & (cy0 <= cy1)
     if not np.any(valid):
-        return np.zeros(0, np.intp), np.zeros(0, np.int64)
-    sids = sids[valid]
-    cx0, cx1, cy0, cy1 = cx0[valid], cx1[valid], cy0[valid], cy1[valid]
-    nx = cx1 - cx0 + 1
-    ny = cy1 - cy0 + 1
+        return empty
+    sids, cx0, cx1, cy0, cy1 = sids[valid], cx0[valid], cx1[valid], cy0[valid], cy1[valid]
+    total_hits = -1
+    if grid_idx is not None:
+        p = grid_idx.prefix
+        hits = p[cx1 + 1, cy1 + 1] - p[cx0, cy1 + 1] - p[cx1 + 1, cy0] + p[cx0, cy0]
+        has_hit = hits > 0
+        if not np.any(has_hit):
+            return empty
+        if not np.all(has_hit):
+            sids, cx0, cx1, cy0, cy1, hits = (
+                sids[has_hit],
+                cx0[has_hit],
+                cx1[has_hit],
+                cy0[has_hit],
+                cy1[has_hit],
+                hits[has_hit],
+            )
+        total_hits = int(hits.sum())
+    nx, ny = cx1 - cx0 + 1, cy1 - cy0 + 1
     area = nx * ny
     total = int(area.sum())
     if total == 0:
-        return np.zeros(0, np.intp), np.zeros(0, np.int64)
+        return empty
+    if grid_idx is not None and total > 2 * total_hits and at.shape[1] < (1 << 24):
+        return _collect_rect_pairs_sparse(sids, cx0=cx0, nx=nx, cy0=cy0, cy1=cy1, grid_idx=grid_idx)
     rep_i = np.repeat(np.arange(len(sids), dtype=np.intp), area)
     starts = np.empty(len(area), np.int64)
     starts[0] = 0
@@ -606,6 +700,7 @@ def _eval_boxes_unshifted(
         cy0=np.maximum((gy0[has_g] >> 3) - by, 0),
         cy1=np.minimum((gy1[has_g] >> 3) - by, at_max_y),
         at=grid.at,
+        grid_idx=grid.grid_idx,
     )
     if not len(ps):
         return _empty_spans()
@@ -679,6 +774,7 @@ def _eval_boxes_one_diag(
                 cy0=np.maximum((sgy0[ids_x] >> 3) - by, 0),
                 cy1=np.minimum((sgy1[ids_x] >> 3) - by, at_max_y),
                 at=grid.at,
+                grid_idx=grid.grid_idx,
             )
             if len(ps):
                 a = ex_x_val[ps] & 7
@@ -712,6 +808,7 @@ def _eval_boxes_one_diag(
                     cy0=cy,
                     cy1=cy,
                     at=grid.at,
+                    grid_idx=grid.grid_idx,
                 )
                 if len(ps):
                     orig_i = ids_y[ps]
@@ -922,6 +1019,73 @@ def _eval_cvx_chunk_5shifts(
             out[s_i].append(span)
 
 
+def _gpu_openings_enabled() -> bool:
+    """Return True when the GPU 5-shift convex evaluator should be used."""
+    from mapgen.sim._hullfield_gpu import gpu_hullfield_available  # noqa: PLC0415
+
+    return gpu_hullfield_available()
+
+
+def _eval_cvx_bucket_chunk_5shifts(
+    idx: SolidIndex,
+    bucket: _CvxBucket,
+    ps_c: NDArray[np.intp],
+    pc_c: NDArray[np.int64],
+    *,
+    cells: NDArray[np.int64],
+    use_gpu: bool,
+    out: list[list[Spans]],
+) -> None:
+    """Prefilter one chunk of convex `(solid_id, cell_idx)` pairs and dispatch to GPU or CPU 5-shift eval."""
+    mx = cells[pc_c, 0].astype(np.float64) * _OPENING_CELL + 4.0
+    my = cells[pc_c, 1].astype(np.float64) * _OPENING_CELL + 4.0
+    c_dot: NDArray[np.float64] | None = None
+    if bucket.pv:
+        cid_c = idx.bucket_pos[ps_c]
+        c_dot = mx[:, None] * bucket.v_nx[cid_c] + my[:, None] * bucket.v_ny[cid_c]
+        c_rad = bucket.v_cell_rad[cid_c]
+        c_vd = bucket.v_d[cid_c]
+        may_hit = (c_dot <= c_vd + bucket.v_shift_max[cid_c] + c_rad).all(axis=1)
+        if not np.any(may_hit):
+            return
+        if not np.all(may_hit):
+            ps_c, pc_c = ps_c[may_hit], pc_c[may_hit]
+            c_dot, c_rad, c_vd = c_dot[may_hit], c_rad[may_hit], c_vd[may_hit]
+            mx, my = mx[may_hit], my[may_hit]
+        if bucket.pu == 0 and bucket.pd == 0:
+            full_in = (
+                (mx - 3.5 >= idx.lo_x[ps_c])
+                & (mx + 3.5 <= idx.hi_x[ps_c])
+                & (my - 3.5 >= idx.lo_y[ps_c])
+                & (my + 3.5 <= idx.hi_y[ps_c])
+                & (c_dot <= c_vd - c_rad).all(axis=1)
+            )
+            if np.any(full_in):
+                f_ps, f_pc = ps_c[full_in], pc_c[full_in]
+                out[0].append(
+                    (
+                        (f_pc[:, None] * 64 + _OFF_IDX[None, :]).ravel(),
+                        np.repeat(idx.eff_lo_z[f_ps], 64),
+                        np.repeat(idx.eff_hi_z[f_ps], 64),
+                    )
+                )
+                if np.all(full_in):
+                    return
+                rem_c = ~full_in
+                ps_c, pc_c = ps_c[rem_c], pc_c[rem_c]
+                mx, my = mx[rem_c], my[rem_c]
+                c_dot = c_dot[rem_c]
+    if use_gpu and len(ps_c) >= 64 and bucket.pv <= 24:
+        from mapgen.geometry._openings_gpu import eval_cvx_pairs_5shifts_gpu  # noqa: PLC0415
+
+        if eval_cvx_pairs_5shifts_gpu(idx, bucket, ps_c, pc_c, cells=cells, mx=mx, my=my, c_dot=c_dot, out=out):
+            return
+    for sub in range(0, len(ps_c), _CVX_PAIR_CHUNK):
+        _eval_cvx_chunk_5shifts(
+            idx, bucket, ps_c[sub : sub + _CVX_PAIR_CHUNK], pc_c[sub : sub + _CVX_PAIR_CHUNK], cells=cells, out=out
+        )
+
+
 def _eval_cvx_batched_5shifts(
     idx: SolidIndex, cvx_sids: NDArray[np.intp], grid: _PartGrid
 ) -> tuple[Spans, list[Spans]]:
@@ -932,6 +1096,8 @@ def _eval_cvx_batched_5shifts(
     bx, by = int(grid.base[0]), int(grid.base[1])
     at_max_x, at_max_y = grid.at.shape[0] - 1, grid.at.shape[1] - 1
     bids = idx.bucket_id[cvx_sids]
+    use_gpu = _gpu_openings_enabled()
+    chunk_step = 16384 if use_gpu else (_CVX_PAIR_CHUNK * 4)
     for bi, bucket in enumerate(idx.buckets):
         if bucket is None:
             continue
@@ -945,54 +1111,18 @@ def _eval_cvx_batched_5shifts(
             cy0=np.maximum(np.floor((idx.lo_y[sub_sids] - _DIAG_D) / _OPENING_CELL).astype(np.int64) - by, 0),
             cy1=np.minimum(np.floor((idx.hi_y[sub_sids] + _DIAG_D) / _OPENING_CELL).astype(np.int64) - by, at_max_y),
             at=grid.at,
+            grid_idx=grid.grid_idx,
         )
-        for start in range(0, len(all_ps), _CVX_PAIR_CHUNK * 4):
-            ps_c = all_ps[start : start + _CVX_PAIR_CHUNK * 4]
-            pc_c = all_pc[start : start + _CVX_PAIR_CHUNK * 4]
-            if bucket.pv:
-                cid_c = idx.bucket_pos[ps_c]
-                mx = grid.cells[pc_c, 0].astype(np.float64) * _OPENING_CELL + 4.0
-                my = grid.cells[pc_c, 1].astype(np.float64) * _OPENING_CELL + 4.0
-                c_dot = mx[:, None] * bucket.v_nx[cid_c] + my[:, None] * bucket.v_ny[cid_c]
-                c_rad = bucket.v_cell_rad[cid_c]
-                c_vd = bucket.v_d[cid_c]
-                may_hit = (c_dot <= c_vd + bucket.v_shift_max[cid_c] + c_rad).all(axis=1)
-                if not np.any(may_hit):
-                    continue
-                if not np.all(may_hit):
-                    ps_c, pc_c = ps_c[may_hit], pc_c[may_hit]
-                    c_dot, c_rad, c_vd = c_dot[may_hit], c_rad[may_hit], c_vd[may_hit]
-                    mx, my = mx[may_hit], my[may_hit]
-                if bucket.pu == 0 and bucket.pd == 0:
-                    full_in = (
-                        (mx - 3.5 >= idx.lo_x[ps_c])
-                        & (mx + 3.5 <= idx.hi_x[ps_c])
-                        & (my - 3.5 >= idx.lo_y[ps_c])
-                        & (my + 3.5 <= idx.hi_y[ps_c])
-                        & (c_dot <= c_vd - c_rad).all(axis=1)
-                    )
-                    if np.any(full_in):
-                        f_ps, f_pc = ps_c[full_in], pc_c[full_in]
-                        out[0].append(
-                            (
-                                (f_pc[:, None] * 64 + _OFF_IDX[None, :]).ravel(),
-                                np.repeat(idx.eff_lo_z[f_ps], 64),
-                                np.repeat(idx.eff_hi_z[f_ps], 64),
-                            )
-                        )
-                        if np.all(full_in):
-                            continue
-                        rem_c = ~full_in
-                        ps_c, pc_c = ps_c[rem_c], pc_c[rem_c]
-            for sub in range(0, len(ps_c), _CVX_PAIR_CHUNK):
-                _eval_cvx_chunk_5shifts(
-                    idx,
-                    bucket,
-                    ps_c[sub : sub + _CVX_PAIR_CHUNK],
-                    pc_c[sub : sub + _CVX_PAIR_CHUNK],
-                    cells=grid.cells,
-                    out=out,
-                )
+        for start in range(0, len(all_ps), chunk_step):
+            _eval_cvx_bucket_chunk_5shifts(
+                idx,
+                bucket,
+                all_ps[start : start + chunk_step],
+                all_pc[start : start + chunk_step],
+                cells=grid.cells,
+                use_gpu=use_gpu,
+                out=out,
+            )
     res = [_concat_spans(out[i]) for i in range(5)]
     return res[0], res[1:]
 
@@ -1058,6 +1188,7 @@ def _eval_border_vec(
         cy0=np.maximum(np.floor((idx.lo_y[solid_ids] + sy) / _OPENING_CELL).astype(np.int64) - by, 0),
         cy1=np.minimum(np.floor((idx.hi_y[solid_ids] + sy) / _OPENING_CELL).astype(np.int64) - by, at_max_y),
         at=spec.b_at,
+        grid_idx=spec.b_idx,
     )
     if not len(all_ps):
         return _empty_spans()
@@ -1144,26 +1275,31 @@ def _axis_neighbor_specs(
     to_d[:, :, 1:] = c_i[:, None, None] * 64 + (_SIDE[None, :, None] * 8) + np.arange(0, 7)[None, None, :]
     to_d[hd, :, 0] = cell_down[hd, None] * 64 + _SIDE[None, :] * 8 + 7
 
-    def _b_at(missing_mask: NDArray[np.bool_]) -> NDArray[np.int64]:
+    def _b_spec(
+        missing_mask: NDArray[np.bool_],
+        shift: NDArray[np.float64],
+        offsets: NDArray[np.float64],
+        cols: NDArray[np.int64],
+    ) -> _BorderSpec:
         b = np.full(grid.at.shape, -1, np.int64)
         ids = np.flatnonzero(missing_mask)
         if len(ids):
             b[cx[ids], cy[ids]] = ids
-        return b
+        return _BorderSpec(b, _build_grid_index(b), shift, offsets, cols)
 
     x_vec, y_vec = np.array([1.0, 0.0]), np.array([0.0, 1.0])
     return (
         (
             to_r.reshape(n_cols),
             to_l.reshape(n_cols),
-            _BorderSpec(_b_at(~hl), x_vec, _B_OFF_AX, _B_COL_AX),
-            _BorderSpec(_b_at(~hr), -x_vec, _B_OFF_BX, _B_COL_BX),
+            _b_spec(~hl, x_vec, _B_OFF_AX, _B_COL_AX),
+            _b_spec(~hr, -x_vec, _B_OFF_BX, _B_COL_BX),
         ),
         (
             to_u.reshape(n_cols),
             to_d.reshape(n_cols),
-            _BorderSpec(_b_at(~hd), y_vec, _B_OFF_AY, _B_COL_AY),
-            _BorderSpec(_b_at(~hu), -y_vec, _B_OFF_BY, _B_COL_BY),
+            _b_spec(~hd, y_vec, _B_OFF_AY, _B_COL_AY),
+            _b_spec(~hu, -y_vec, _B_OFF_BY, _B_COL_BY),
         ),
     )
 
@@ -1354,7 +1490,7 @@ def opening_rows_indexed(
     """Compute view (`False`) and mover (`True`) `Openings` rows for one spatial cell chunk `part`."""
     ops = _SpanOps(cell_grid_fn, merge_spans_fn, shared_spans_fn, both_spans_fn, empty_rows_fn, cell_keys_fn)
     base, at = ops.cell_grid(part)
-    grid = _PartGrid(part, base, at)
+    grid = _PartGrid(part, base, at, _build_grid_index(at))
     n_cols = len(part) * 64
     lo_x, lo_y = float(part[:, 0].min() - 1) * _OPENING_CELL, float(part[:, 1].min() - 1) * _OPENING_CELL
     hi_x, hi_y = float(part[:, 0].max() + 2) * _OPENING_CELL, float(part[:, 1].max() + 2) * _OPENING_CELL

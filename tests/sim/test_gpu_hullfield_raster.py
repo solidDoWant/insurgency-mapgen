@@ -2131,3 +2131,75 @@ def test_gpu_field_batch_batches_sparse_openings_and_left_inside_without_single_
         np.testing.assert_allclose(np.asarray(fr_d), cpu_f.free, rtol=0.0, atol=1e-4)
     # Sanity check: openings actually opened space below the cap at z=160 so ground floor at z=0 is walkable.
     assert np.any(cpu_fields[0].floors[:, :, 0] == 0.0)
+
+
+def test_merge_spans_batch_gpu_matches_cpu_exact() -> None:
+    """`merge_spans_batch_gpu` matches CPU `_merge_spans` bit-for-bit across negative, inf, touching, and tie spans."""
+    from mapgen.sim._hullfield_gpu import merge_spans_batch_gpu  # noqa: PLC0415
+
+    rng = np.random.default_rng(1337)
+    items = []
+    # Empty and single-span items.
+    items.append((np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.float64)))
+    items.append((np.array([5], np.int64), np.array([-12.5]), np.array([34.25])))
+    # Edge cases: -0.0 / +0.0, touching intervals, nested intervals, -inf/+inf, sub-f32 float64 ties.
+    items.append(
+        (
+            np.array([2, 2, 2, 2, 0, 0, 0, 7, 7, 7], np.int64),
+            np.array([-0.0, 10.0, 1.0, 1.0 + 1e-12, -np.inf, -5.0, 100.0, 0.0, 5.0, 5.0], np.float64),
+            np.array([10.0, 20.0, 5.0, 12.0, -10.0, 50.0, np.inf, 5.0, 8.0, 7.0], np.float64),
+        )
+    )
+    # Random multi-column overlapping spans.
+    for _ in range(4):
+        n = int(rng.integers(50, 300))
+        col = rng.integers(0, 40, size=n, dtype=np.int64)
+        lo = rng.uniform(-500.0, 500.0, size=n)
+        hi = lo + rng.uniform(0.0, 80.0, size=n)
+        items.append((col, lo, hi))
+
+    cpu_res = [hfb._merge_spans(sp) for sp in items]
+    gpu_res = merge_spans_batch_gpu(items, interpret=True)
+    for g, c in zip(gpu_res, cpu_res, strict=True):
+        for k in range(3):
+            np.testing.assert_array_equal(g[k], c[k])
+
+
+def test_sheet_columns_batch_gpu_matches_cpu() -> None:
+    """`sheet_columns_batch_gpu` matches CPU `sheet_columns(..., upright=False)` across flat and steep sheets."""
+    from mapgen.sim._hullfield_gpu_raster import sheet_columns_batch_gpu  # noqa: PLC0415
+
+    bx, by = 2048.0, -3072.0
+    verts = np.array(
+        [
+            # Flat horizontal displacement quad
+            [bx + 0.0, by + 0.0, 12.0],
+            [bx + 40.0, by + 0.0, 12.0],
+            [bx + 40.0, by + 40.0, 16.0],
+            [bx + 0.0, by + 40.0, 16.0],
+            # Steep displacement triangle
+            [bx + 16.0, by + 8.0, 0.0],
+            [bx + 20.0, by + 8.0, 64.0],
+            [bx + 20.0, by + 48.0, 64.0],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6]], dtype=np.int64)
+    mesh = CollisionMesh(verts, faces, sheet_faces=np.ones(len(faces), dtype=np.bool_))
+    tris = hullfield.mesh_triangles(mesh)
+    boxes = [
+        np.array([bx - 8.0, by - 8.0, bx + 48.0, by + 48.0], dtype=np.float64),
+        np.array([bx + 200.0, by + 200.0, bx + 264.0, by + 264.0], dtype=np.float64),
+    ]
+    cpu_sh = [hfb.sheet_columns(tris, b, hfb.CELL, upright=False) for b in boxes]
+    gpu_sh = sheet_columns_batch_gpu(tris, boxes, hfb.CELL, interpret=True)
+    assert len(cpu_sh[0].rays) > 0
+    assert len(gpu_sh[1].rays) == 0
+    for g, c in zip(gpu_sh, cpu_sh, strict=True):
+        # Compare sorted by (ray, triangle, low, high) since batch order may differ from CPU order.
+        go = np.lexsort((g.high, g.low, g.triangle, g.rays))
+        co = np.lexsort((c.high, c.low, c.triangle, c.rays))
+        np.testing.assert_array_equal(g.rays[go], c.rays[co])
+        np.testing.assert_array_equal(g.triangle[go], c.triangle[co])
+        np.testing.assert_allclose(g.low[go], c.low[co], atol=1e-4, rtol=0.0)
+        np.testing.assert_allclose(g.high[go], c.high[co], atol=1e-4, rtol=0.0)

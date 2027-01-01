@@ -1535,22 +1535,92 @@ def _moved(solid: Solid, by: NDArray[np.float64]) -> Solid:
     return Solid(solid.normals, solid.dists + solid.normals @ way, solid.low + way, solid.high + way)
 
 
+def _shared_spans_lookup(one: Spans, column: NDArray[np.int64]) -> tuple[Spans, NDArray[np.int64], NDArray[np.int64]]:
+    """Find per-element `(first, count)` in sorted `column` for `one`, using O(N) bincount when compact."""
+    max_c = int(column[-1])
+    if max_c >= (1 << 20):
+        first = np.searchsorted(column, one[0])
+        return one, first, np.searchsorted(column, one[0], side="right") - first
+    counts = np.bincount(column, minlength=max_c + 1)
+    starts = np.empty(max_c + 1, np.int64)
+    starts[0] = 0
+    if max_c > 0:
+        np.cumsum(counts[:-1], out=starts[1:])
+    one_c = one[0]
+    in_b = (one_c >= 0) & (one_c <= max_c)
+    filtered = one if np.all(in_b) else (one_c[in_b], one[1][in_b], one[2][in_b])
+    return filtered, starts[filtered[0]], counts[filtered[0]]
+
+
+def _shared_spans_multi(
+    one: Spans,
+    low: NDArray[np.float64],
+    high: NDArray[np.float64],
+    first: NDArray[np.int64],
+    count: NDArray[np.int64],
+) -> Spans:
+    """Intersect `one` against sorted `(low, high)` when some columns have >1 span in `other`."""
+    one_c, one_lo, one_hi = one
+    parts_c: list[NDArray[np.int64]] = []
+    parts_lo: list[NDArray[np.float64]] = []
+    parts_hi: list[NDArray[np.float64]] = []
+    one_m = count == 1
+    if np.any(one_m):
+        o_i = np.flatnonzero(one_m)
+        t_i = first[o_i]
+        b1, t1 = np.maximum(one_lo[o_i], low[t_i]), np.minimum(one_hi[o_i], high[t_i])
+        f1 = t1 > b1
+        if np.any(f1):
+            parts_c.append(one_c[o_i[f1]])
+            parts_lo.append(b1[f1])
+            parts_hi.append(t1[f1])
+    m_i = np.flatnonzero(count > 1)
+    if len(m_i):
+        m_cnt, m_first = count[m_i], first[m_i]
+        mine_local = np.repeat(np.arange(len(m_i), dtype=np.intp), m_cnt)
+        starts_m = np.empty(len(m_cnt), np.int64)
+        starts_m[0] = 0
+        if len(m_cnt) > 1:
+            np.cumsum(m_cnt[:-1], out=starts_m[1:])
+        theirs = np.arange(len(mine_local), dtype=np.int64) - np.repeat(starts_m, m_cnt) + m_first[mine_local]
+        orig_m = m_i[mine_local]
+        b2, t2 = np.maximum(one_lo[orig_m], low[theirs]), np.minimum(one_hi[orig_m], high[theirs])
+        f2 = t2 > b2
+        if np.any(f2):
+            parts_c.append(one_c[orig_m[f2]])
+            parts_lo.append(b2[f2])
+            parts_hi.append(t2[f2])
+    if not parts_c:
+        return np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
+    if len(parts_c) == 1:
+        return parts_c[0], parts_lo[0], parts_hi[0]
+    return np.concatenate(parts_c), np.concatenate(parts_lo), np.concatenate(parts_hi)
+
+
 def _shared_spans(one: Spans, other: Spans, *, other_sorted: bool = False) -> Spans:
     """The heights that both `one` and `other` fill in the same column."""
+    empty = (np.zeros(0, np.int64), np.zeros(0), np.zeros(0))
     if not len(one[0]) or not len(other[0]):
-        return np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
+        return empty
+    if not other_sorted and len(other[0]) > len(one[0]):
+        one, other = other, one
     if other_sorted:
         column, low, high = other
     else:
-        order = np.argsort(other[0], kind="stable")
-        column, low, high = (values[order] for values in other)
-    first = np.searchsorted(column, one[0])
-    count = np.searchsorted(column, one[0], side="right") - first
-    mine = np.repeat(np.arange(len(count)), count)
-    theirs = np.arange(len(mine)) - np.repeat(np.cumsum(count) - count, count) + first[mine]
-    bottom, top = np.maximum(one[1][mine], low[theirs]), np.minimum(one[2][mine], high[theirs])
+        order = np.argsort(other[0], kind="quicksort")
+        column, low, high = other[0][order], other[1][order], other[2][order]
+    one_f, first, count = _shared_spans_lookup(one, column)
+    max_cnt = int(count.max()) if len(count) else 0
+    if max_cnt == 0:
+        return empty
+    if max_cnt > 1:
+        return _shared_spans_multi(one_f, low, high, first, count)
+    one_c, one_lo, one_hi = one_f
+    o_i = np.flatnonzero(count == 1)
+    t_i = first[o_i]
+    bottom, top = np.maximum(one_lo[o_i], low[t_i]), np.minimum(one_hi[o_i], high[t_i])
     full = top > bottom
-    return one[0][mine[full]], bottom[full], top[full]
+    return one_c[o_i[full]], bottom[full], top[full]
 
 
 def crack_spans(

@@ -39,6 +39,7 @@ from mapgen.sim._hullfield_build import (
     _fill_layers,
     _hit_order,
     _Hits,
+    _merge_spans,
     _stand_thin_walls,
     _store_kept,
     solid_stretches,
@@ -2317,6 +2318,184 @@ def depths_batch_gpu(
     return results
 
 
+def _f64_to_ordered_i32_pair(vals: npt.NDArray[np.float64]) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+    """Map non-NaN float64 values to an order-preserving pair of signed int32 `(hi, lo)` keys."""
+    bits = np.ascontiguousarray(vals + 0.0, dtype=np.float64).view(np.uint64)
+    ordered = np.where((bits >> np.uint64(63)).astype(np.bool_), ~bits, bits ^ np.uint64(1 << 63))
+    hi = ((ordered >> np.uint64(32)).astype(np.uint32) ^ np.uint32(0x80000000)).view(np.int32)
+    lo = ((ordered & np.uint64(0xFFFFFFFF)).astype(np.uint32) ^ np.uint32(0x80000000)).view(np.int32)
+    return hi, lo
+
+
+@jax.jit
+def _merge_spans_gpu_kernel(  # noqa: PLR0917
+    col: jax.Array,
+    lo_h: jax.Array,
+    lo_l: jax.Array,
+    hi_h: jax.Array,
+    hi_l: jax.Array,
+    orig_idx: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Sort and merge overlapping spans per column on device in exact float64 order via 32-bit split keys."""
+    s_col, s_loh, s_lol, s_hih, s_hil, s_idx = jax.lax.sort(
+        (col, lo_h, lo_l, hi_h, hi_l, orig_idx),
+        num_keys=3,
+    )
+    n_pad = int(s_col.shape[0])
+    valid = s_col < jnp.int32(_SENTINEL_RAY)
+    same_prev = jnp.concatenate([jnp.zeros((1,), dtype=jnp.bool_), s_col[1:] == s_col[:-1]])
+    seg_id = jnp.cumsum((~same_prev).astype(jnp.int32)) - jnp.int32(1)
+
+    def seg_max_pair(
+        a: tuple[jax.Array, jax.Array, jax.Array],
+        b: tuple[jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        same_s = a[0] == b[0]
+        a_gt = (a[1] > b[1]) | ((a[1] == b[1]) & (a[2] > b[2]))
+        pick_a = same_s & a_gt
+        return b[0], jnp.where(pick_a, a[1], b[1]), jnp.where(pick_a, a[2], b[2])
+
+    _, cum_hih, cum_hil = jax.lax.associative_scan(seg_max_pair, (seg_id, s_hih, s_hil))
+    min_i32 = jnp.int32(-2147483648)
+    prev_hih = jnp.concatenate([jnp.full((1,), min_i32, dtype=jnp.int32), cum_hih[:-1]])
+    prev_hil = jnp.concatenate([jnp.full((1,), min_i32, dtype=jnp.int32), cum_hil[:-1]])
+    lo_gt_prev = (s_loh > prev_hih) | ((s_loh == prev_hih) & (s_lol > prev_hil))
+    fresh = valid & ((~same_prev) | lo_gt_prev)
+
+    span_id = jnp.cumsum(fresh.astype(jnp.int32)) - jnp.int32(1)
+
+    def seg_max_with_idx(
+        a: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+        b: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        same_s = a[0] == b[0]
+        a_gt = (a[1] > b[1]) | ((a[1] == b[1]) & (a[2] > b[2]))
+        pick_a = same_s & a_gt
+        return (
+            b[0],
+            jnp.where(pick_a, a[1], b[1]),
+            jnp.where(pick_a, a[2], b[2]),
+            jnp.where(pick_a, a[3], b[3]),
+        )
+
+    _, _, _, rev_hi_idx = jax.lax.associative_scan(
+        seg_max_with_idx,
+        (span_id[::-1], s_hih[::-1], s_hil[::-1], s_idx[::-1]),
+    )
+    hi_idx = rev_hi_idx[::-1]
+
+    f_i32 = fresh.astype(jnp.int32)
+    n_out = jnp.sum(f_i32, dtype=jnp.int32)
+    dst = jnp.where(fresh, jnp.cumsum(f_i32) - jnp.int32(1), jnp.int32(n_pad))
+    out_col = jnp.zeros((n_pad,), dtype=jnp.int32).at[dst].set(s_col, mode="drop")
+    out_lo_idx = jnp.zeros((n_pad,), dtype=jnp.int32).at[dst].set(s_idx, mode="drop")
+    out_hi_idx = jnp.zeros((n_pad,), dtype=jnp.int32).at[dst].set(hi_idx, mode="drop")
+    return n_out, out_col, out_lo_idx, out_hi_idx
+
+
+def _run_merge_spans_gpu_chunk(
+    chunk: Sequence[
+        tuple[
+            int,
+            int,
+            npt.NDArray[np.int32],
+            npt.NDArray[np.float64],
+            npt.NDArray[np.float64],
+        ]
+    ],
+    results: list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]],
+    *,
+    interpret: bool,
+) -> None:
+    """Execute one batched `_merge_spans` GPU launch and scatter exact float64 merged spans into `results`."""
+    total_n = sum(len(item[2]) for item in chunk)
+    if not interpret and total_n < _GPU_DEPTHS_MIN_HITS:
+        for idx, col_off, col_i32, lo_f64, hi_f64 in chunk:
+            results[idx] = _merge_spans((col_i32.astype(np.int64) - col_off, lo_f64, hi_f64))
+        return
+
+    all_col = np.concatenate([item[2] for item in chunk])
+    all_lo = np.concatenate([item[3] for item in chunk])
+    all_hi = np.concatenate([item[4] for item in chunk])
+    lo_h, lo_l = _f64_to_ordered_i32_pair(all_lo)
+    hi_h, hi_l = _f64_to_ordered_i32_pair(all_hi)
+    orig_idx = np.arange(total_n, dtype=np.int32)
+
+    n_pad = _select_stretch_cap(total_n, interpret=interpret)
+    host_in = (
+        _pad_1d(all_col, n_pad, _SENTINEL_RAY),
+        _pad_1d(lo_h, n_pad, 0),
+        _pad_1d(lo_l, n_pad, 0),
+        _pad_1d(hi_h, n_pad, 0),
+        _pad_1d(hi_l, n_pad, 0),
+        _pad_1d(orig_idx, n_pad, 0),
+    )
+    with JAX_DEVICE_LOCK:
+        dev_in = jax.device_put(host_in)
+        n_out_d, col_d, lo_idx_d, hi_idx_d = _merge_spans_gpu_kernel(*dev_in)
+        n_out = int(n_out_d)
+        if n_out == 0:
+            return
+        c_raw, li_raw, hi_raw = jax.device_get((col_d, lo_idx_d, hi_idx_d))
+    out_col = np.asarray(c_raw[:n_out], dtype=np.int64)
+    out_lo_i = np.asarray(li_raw[:n_out], dtype=np.int64)
+    out_hi_i = np.asarray(hi_raw[:n_out], dtype=np.int64)
+
+    offsets = [item[1] for item in chunk]
+    ends = np.searchsorted(out_col, [*offsets[1:], _SENTINEL_RAY], side="left")
+    starts = np.concatenate([[0], ends[:-1]])
+    for local_k, (idx, col_off, _, _, _) in enumerate(chunk):
+        lo_k, hi_k = int(starts[local_k]), int(ends[local_k])
+        if lo_k < hi_k:
+            results[idx] = (
+                out_col[lo_k:hi_k] - col_off,
+                all_lo[out_lo_i[lo_k:hi_k]],
+                all_hi[out_hi_i[lo_k:hi_k]],
+            )
+
+
+def merge_spans_batch_gpu(
+    items: Sequence[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]],
+    *,
+    interpret: bool = False,
+) -> list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]]:
+    """Batched exact-float64 GPU `_merge_spans` across many `Spans` items in shared device launches."""
+    empty_i = np.zeros(0, np.int64)
+    empty_f = np.zeros(0, np.float64)
+    results: list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]] = [
+        (empty_i, empty_f, empty_f) for _ in items
+    ]
+    chunk: list[tuple[int, int, npt.NDArray[np.int32], npt.NDArray[np.float64], npt.NDArray[np.float64]]] = []
+    chunk_n = 0
+    col_cursor = 0
+    max_cols = _SENTINEL_RAY // 4
+
+    for idx, (col, lo, hi) in enumerate(items):
+        n = len(col)
+        if n == 0:
+            continue
+        if n == 1:
+            results[idx] = (col, lo, hi)
+            continue
+        min_c, max_c = int(col.min()), int(col.max())
+        span_c = max_c + 1
+        if min_c < 0 or n > _MAX_BATCH_HITS or span_c >= max_cols or np.isnan(lo).any() or np.isnan(hi).any():
+            results[idx] = _merge_spans((col, lo, hi))
+            continue
+        if chunk and (chunk_n + n > _MAX_BATCH_HITS or col_cursor + span_c >= max_cols):
+            _run_merge_spans_gpu_chunk(chunk, results, interpret=interpret)
+            chunk = []
+            chunk_n = 0
+            col_cursor = 0
+        chunk.append((idx, col_cursor, (col + col_cursor).astype(np.int32), lo, hi))
+        chunk_n += n
+        col_cursor += span_c
+
+    if chunk:
+        _run_merge_spans_gpu_chunk(chunk, results, interpret=interpret)
+    return results
+
+
 __all__ = [
     "PALLAS_RASTER_BLOCK",
     "PALLAS_SCAN_BLOCK",
@@ -2328,6 +2507,7 @@ __all__ = [
     "fill_fields_from_gpu_batch_device",
     "fill_layers_batch_gpu",
     "gpu_hullfield_available",
+    "merge_spans_batch_gpu",
     "solid_stretches_batch_gpu",
     "stand_thin_walls_gpu",
     "vertical_hits_chunk_gpu",
