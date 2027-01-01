@@ -5,11 +5,17 @@ evaluation, axis & diagonal crack intersections, segmented `_merge_spans`, `_sha
 `_empty_rows` gap complement with 64-bit column bitmasks — resident on device in fixed power-of-4
 buffers with zero intermediate `Spans` host/device round-trips.
 
-All device arithmetic is strictly 32-bit/8-bit (zero runtime `enable_x64`). 64-bit column masks are
-accumulated as `(uint32, uint32)` halves and assembled into `uint64` once on host after the single
-D2H readback. Any cell touching a borderline float32 plane/Z boundary (plus its 4-connected axis
-neighbors) is re-evaluated in exact float64 on host via `opening_rows_indexed` for bit-exact
-0-diff parity with CPU `openings_among`.
+Design highlights for low cold-compile and high RTX 4090 throughput:
+- Strictly 32-bit/8-bit device arithmetic (zero runtime `enable_x64`); 64-bit column masks are
+  accumulated as `(uint32, uint32)` halves and combined into `uint64` once on host.
+- Pair-chunk kernels (`boxes`, `cvx`, `borders`) perform zero sorting: they compact surviving hits
+  directly into VRAM accumulators via `cumsum` + scatter, and spans are merged once via single-key
+  `uint32` radix sort (`jnp.argsort`) with `jax.lax.cond` exact tie-break fallback.
+- Minimal fixed compilation surface: 3 coupled `(cell_cap, span_cap, row_cap, pair_chunk)` rungs,
+  2 convex plane layouts (`(24, 0)` prisms and `(24, 24)` sloped solids), dynamic border metadata,
+  and 4 small reusable span-algebra JIT kernels.
+- Any cell touching a borderline float32 plane/Z boundary (plus its 4-connected axis neighbors) is
+  re-evaluated in exact float64 on host via `opening_rows_indexed` for bit-exact 0-diff parity.
 """
 
 from __future__ import annotations
@@ -41,26 +47,25 @@ from mapgen.geometry._openings_fast import (
 )
 from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK
 
-# Sentinel column id strictly larger than any valid column index (`< 2048 * 64`).
+# Sentinel column id strictly larger than any valid column index (`< 2048 * 64 = 131072`).
 _SENTINEL_COL: Final[int] = (1 << 30) - 1
+_RADIX_SENTINEL_COL: Final[int] = 131072
+_RADIX_SENTINEL_CELL: Final[int] = 2048
 # Large finite sentinel replacing +inf for padded plane distances.
 _PAD_PLANE_D: Final[float] = 1e30
-# Conservative float32 margin for plane/AABB/Z borderline detection (cells re-checked in exact float64).
-_BORDERLINE_EPS: Final[float] = 1e-4
-_Z_BORDERLINE_EPS: Final[float] = 1e-3
-_SHALLOW_NZ_EPS: Final[float] = 0.05
+# Conservative float32 margins for borderline detection (cells re-checked in exact float64).
+_BORDERLINE_EPS: Final[float] = 2e-5
+_Z_BORDERLINE_EPS: Final[float] = 5e-5
+_SHALLOW_NZ_EPS: Final[float] = 0.01
 
-# Coupled `(cell_cap, span_cap, row_cap, pair_chunk)` power-of-4 ladder (4 compiled shapes total).
+# Coupled `(cell_cap, span_cap, row_cap, pair_chunk)` ladder (3 rungs total).
 _PART_LADDER: Final[tuple[tuple[int, int, int, int], ...]] = (
-    (64, 16384, 4096, 256),
-    (256, 65536, 16384, 1024),
-    (1024, 262144, 65536, 4096),
-    (2048, 524288, 131072, 4096),
+    (64, 16384, 8192, 256),
+    (512, 131072, 65536, 2048),
+    (2048, 524288, 262144, 4096),
 )
-# Supported padded plane-count ladder matching `_BUCKET_LIMITS = (12, 24)`.
-_PLANE_LADDER: Final[tuple[int, ...]] = (0, 12, 24)
-# Border pair-chunk ladder (8 offsets per pair).
-_BORDER_PAIR_LADDER: Final[tuple[int, ...]] = (256, 1024, 4096)
+# Fixed padded plane-count cap for all GPU convex buckets (at most 2 layouts: prism `(24,0)` and sloped `(24,24)`).
+_GPU_PLANE_CAP: Final[int] = 24
 
 _SIDE_I32: Final[NDArray[np.int32]] = np.arange(_OPENING_CELL, dtype=np.int32)
 _OFF_X_I32: Final[NDArray[np.int32]] = np.repeat(_SIDE_I32, _OPENING_CELL)
@@ -70,7 +75,7 @@ _SIDE_F32: Final[NDArray[np.float32]] = np.arange(_OPENING_CELL, dtype=np.float3
 _REL_X_F32: Final[NDArray[np.float32]] = np.repeat(_SIDE_F32, _OPENING_CELL)
 _REL_Y_F32: Final[NDArray[np.float32]] = np.tile(_SIDE_F32, _OPENING_CELL)
 
-# Per-border static geometry: `(shift_x, shift_y, eval_dx_i32, eval_dy_i32, rel_dx_f32, rel_dy_f32, inner_cols)`.
+# Per-border geometry: `(shift_x, shift_y, eval_dx_i32, eval_dy_i32, rel_dx_f32, rel_dy_f32, inner_cols)`.
 _BORDER_META: Final[
     tuple[
         tuple[
@@ -126,6 +131,7 @@ _BORDER_META: Final[
 _SIM_DEVICE_ENV: Final[str] = "MAPGEN_SIM_DEVICE"
 
 type GpuSpans = tuple[jax.Array, jax.Array, jax.Array]
+type GpuRawBuf = tuple[jax.Array, jax.Array, jax.Array, jax.Array]
 
 
 def vram_openings_available() -> bool:
@@ -145,20 +151,6 @@ def _select_part_ladder(n_cells: int) -> tuple[int, int, int, int]:
         if n_cells <= entry[0]:
             return entry
     return _PART_LADDER[-1]
-
-
-def _select_plane_cap(count: int) -> int | None:
-    for cap in _PLANE_LADDER:
-        if count <= cap:
-            return cap
-    return None
-
-
-def _select_border_pair_cap(count: int) -> int:
-    for cap in _BORDER_PAIR_LADDER:
-        if count <= cap:
-            return cap
-    return _BORDER_PAIR_LADDER[-1]
 
 
 def _split_f64(arr: NDArray[np.float64]) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
@@ -203,8 +195,7 @@ class _GpuBoxTable:
 class _GpuCvxBucket:
     """Device-resident SoA plane table for one plane-count bucket of convex solids (plus 1 dummy row)."""
 
-    pv_cap: int
-    ps_cap: int
+    is_sloped: bool
     lx_hi: jax.Array
     lx_lo: jax.Array
     hx_hi: jax.Array
@@ -294,16 +285,13 @@ def _upload_boxes(idx: SolidIndex) -> _GpuBoxTable:
 
 
 def _upload_cvx_bucket(idx: SolidIndex, bi: int, bucket: _CvxBucket) -> _GpuCvxBucket | None:
-    pv_cap = _select_plane_cap(bucket.pv)
-    max_s = max(bucket.pu, bucket.pd)
-    ps_cap = 0 if max_s == 0 else _select_plane_cap(max_s)
-    if pv_cap is None or ps_cap is None:
+    if bucket.pv > _GPU_PLANE_CAP or bucket.pu > _GPU_PLANE_CAP or bucket.pd > _GPU_PLANE_CAP:
         return None
+    is_sloped = bucket.pu > 0 or bucket.pd > 0
+    ps_cap = _GPU_PLANE_CAP if is_sloped else 0
     sids = np.flatnonzero(idx.bucket_id == bi)
     m = len(sids)
-    # Order `sids` by `bucket_pos` so row `ci` in the device table corresponds to `bucket_pos == ci`.
-    order = np.argsort(idx.bucket_pos[sids])
-    sids = sids[order]
+    sids = sids[np.argsort(idx.bucket_pos[sids])]
 
     def _pad1_f64(vals: NDArray[np.float64], fill: float) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
         arr = np.empty(m + 1, dtype=np.float64)
@@ -334,9 +322,9 @@ def _upload_cvx_bucket(idx: SolidIndex, bi: int, bucket: _CvxBucket) -> _GpuCvxB
             arr[:m, :cols] = vals
         return _split_f64(arr)
 
-    v_nx_hi, v_nx_lo = _pad2_f64(bucket.v_nx, bucket.pv, pv_cap, 0.0)
-    v_ny_hi, v_ny_lo = _pad2_f64(bucket.v_ny, bucket.pv, pv_cap, 0.0)
-    v_d_hi, v_d_lo = _pad2_f64(bucket.v_d, bucket.pv, pv_cap, _PAD_PLANE_D)
+    v_nx_hi, v_nx_lo = _pad2_f64(bucket.v_nx, bucket.pv, _GPU_PLANE_CAP, 0.0)
+    v_ny_hi, v_ny_lo = _pad2_f64(bucket.v_ny, bucket.pv, _GPU_PLANE_CAP, 0.0)
+    v_d_hi, v_d_lo = _pad2_f64(bucket.v_d, bucket.pv, _GPU_PLANE_CAP, _PAD_PLANE_D)
 
     u_nx_hi, u_nx_lo = _pad2_f64(bucket.u_nx, bucket.pu, ps_cap, 0.0)
     u_ny_hi, u_ny_lo = _pad2_f64(bucket.u_ny, bucket.pu, ps_cap, 0.0)
@@ -388,11 +376,11 @@ def _upload_cvx_bucket(idx: SolidIndex, bi: int, bucket: _CvxBucket) -> _GpuCvxB
                 d_nz,
             )
         )
-    return _GpuCvxBucket(pv_cap, ps_cap, *dev)
+    return _GpuCvxBucket(is_sloped, *dev)
 
 
 # ---------------------------------------------------------------------------
-# Pure-JAX 32-bit double-float & span-algebra primitives (compiled inside JIT)
+# Pure-JAX 32-bit double-float & span-algebra primitives
 # ---------------------------------------------------------------------------
 
 
@@ -462,6 +450,32 @@ def _empty_gpu_spans(span_cap: int) -> GpuSpans:
     )
 
 
+def _empty_raw_buf(cap: int) -> GpuRawBuf:
+    c, lo, hi = _empty_gpu_spans(cap)
+    return c, lo, hi, jnp.int32(0)
+
+
+def _append_compact(
+    buf: GpuRawBuf,
+    c_new: jax.Array,
+    lo_new: jax.Array,
+    hi_new: jax.Array,
+    valid: jax.Array,
+) -> tuple[GpuRawBuf, jax.Array]:
+    """Append valid hits to a VRAM raw span buffer via `cumsum` + scatter (zero sorting)."""
+    b_col, b_lo, b_hi, count = buf
+    cap = int(b_col.shape[0])
+    local_dst = jnp.cumsum(valid, dtype=jnp.int32) - jnp.int32(1)
+    n_add = local_dst[-1] + jnp.int32(1)
+    new_count = count + n_add
+    overflow = new_count > jnp.int32(cap)
+    dst = jnp.where(valid, count + local_dst, jnp.int32(cap))
+    b_col = b_col.at[dst].set(c_new, mode="drop")
+    b_lo = b_lo.at[dst].set(lo_new, mode="drop")
+    b_hi = b_hi.at[dst].set(hi_new, mode="drop")
+    return (b_col, b_lo, b_hi, new_count), overflow
+
+
 def _seg_max_combine(a: tuple[jax.Array, jax.Array], b: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
     col_a, hi_a = a
     col_b, hi_b = b
@@ -477,6 +491,47 @@ def _seg_or_combine(
     return gb, jnp.where(same, la | lb, lb), jnp.where(same, ha | hb, hb)
 
 
+def _sort_col_lo_radix(col: jax.Array, lo: jax.Array, hi: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Single-key `uint32` CUB radix sort on `(col, lo)` with `jax.lax.cond` exact tie-break fallback."""
+    lo_ord = _f32_order_bits_jax(lo)
+    col_u = jnp.where(col < jnp.int32(_SENTINEL_COL), col, jnp.int32(_RADIX_SENTINEL_COL)).astype(jnp.uint32)
+    key32 = (col_u << jnp.uint32(14)) | (lo_ord >> jnp.uint32(18))
+    order = jnp.argsort(key32)
+    col_s, lo_s, hi_s = col[order], lo[order], hi[order]
+    key_s = key32[order]
+    misordered = jnp.any((key_s[1:] == key_s[:-1]) & (col_s[1:] < jnp.int32(_SENTINEL_COL)) & (lo_s[1:] < lo_s[:-1]))
+
+    def _exact_sort(args: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
+        c, lo_a, hi_a = args
+        o = jnp.lexsort((_f32_order_bits_jax(lo_a), c))
+        return c[o], lo_a[o], hi_a[o]
+
+    return jax.lax.cond(misordered, _exact_sort, lambda x: x, (col_s, lo_s, hi_s))
+
+
+def _sort_cell_lohi_radix(
+    cell: jax.Array, inner: jax.Array, lo: jax.Array, hi: jax.Array
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Single-key `uint32` CUB radix sort on `(cell, lo, hi)` with `jax.lax.cond` exact tie-break fallback."""
+    lo_ord = _f32_order_bits_jax(lo)
+    hi_ord = _f32_order_bits_jax(hi)
+    cell_u = jnp.where(cell < jnp.int32(_SENTINEL_COL), cell, jnp.int32(_RADIX_SENTINEL_CELL)).astype(jnp.uint32)
+    key32 = (cell_u << jnp.uint32(20)) | ((lo_ord >> jnp.uint32(22)) << jnp.uint32(10)) | (hi_ord >> jnp.uint32(22))
+    order = jnp.argsort(key32)
+    c_s, in_s, lo_s, hi_s = cell[order], inner[order], lo[order], hi[order]
+    same_c = (c_s[1:] == c_s[:-1]) & (c_s[1:] < jnp.int32(_SENTINEL_COL))
+    misordered = jnp.any(same_c & ((lo_s[1:] < lo_s[:-1]) | ((lo_s[1:] == lo_s[:-1]) & (hi_s[1:] < hi_s[:-1]))))
+
+    def _exact_sort(
+        args: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        c, inn, lo_a, hi_a = args
+        o = jnp.lexsort((_f32_order_bits_jax(hi_a), _f32_order_bits_jax(lo_a), c))
+        return c[o], inn[o], lo_a[o], hi_a[o]
+
+    return jax.lax.cond(misordered, _exact_sort, lambda x: x, (c_s, in_s, lo_s, hi_s))
+
+
 def _merge_spans_into(
     col: jax.Array,
     lo: jax.Array,
@@ -486,11 +541,7 @@ def _merge_spans_into(
     cell_cap: int,
 ) -> tuple[GpuSpans, jax.Array, jax.Array]:
     """Sort and merge overlapping/touching spans on device into a fixed `out_cap` `GpuSpans` buffer."""
-    lo_ord = _f32_order_bits_jax(lo)
-    order = jnp.lexsort((lo_ord, col))
-    col_s = col[order]
-    lo_s = lo[order]
-    hi_s = hi[order]
+    col_s, lo_s, hi_s = _sort_col_lo_radix(col, lo, hi)
 
     valid = col_s < jnp.int32(_SENTINEL_COL)
     _, running_hi = jax.lax.associative_scan(_seg_max_combine, (col_s, hi_s))
@@ -508,17 +559,14 @@ def _merge_spans_into(
 
     dst_start = jnp.cumsum(is_start, dtype=jnp.int32) - jnp.int32(1)
     dst_end = jnp.cumsum(is_end, dtype=jnp.int32) - jnp.int32(1)
-    n_merged = jnp.where(col.shape[0] > 0, dst_start[-1] + jnp.int32(1), jnp.int32(0))
+    n_merged = dst_start[-1] + jnp.int32(1)
     overflow = n_merged > jnp.int32(out_cap)
 
-    out_col = jnp.full((out_cap,), _SENTINEL_COL, dtype=jnp.int32)
-    out_lo = jnp.zeros((out_cap,), dtype=jnp.float32)
-    out_hi = jnp.zeros((out_cap,), dtype=jnp.float32)
     idx_s = jnp.where(is_start, dst_start, jnp.int32(out_cap))
     idx_e = jnp.where(is_end, dst_end, jnp.int32(out_cap))
-    out_col = out_col.at[idx_s].set(col_s, mode="drop")
-    out_lo = out_lo.at[idx_s].set(lo_s, mode="drop")
-    out_hi = out_hi.at[idx_e].set(running_hi, mode="drop")
+    out_col = jnp.full((out_cap,), _SENTINEL_COL, dtype=jnp.int32).at[idx_s].set(col_s, mode="drop")
+    out_lo = jnp.zeros((out_cap,), dtype=jnp.float32).at[idx_s].set(lo_s, mode="drop")
+    out_hi = jnp.zeros((out_cap,), dtype=jnp.float32).at[idx_e].set(running_hi, mode="drop")
     return (out_col, out_lo, out_hi), overflow, b_cells
 
 
@@ -611,7 +659,6 @@ def _shared_spans_gpu(
     a_col, a_lo, a_hi = a
     b_col, b_lo, b_hi = b
 
-    # Intersections starting at `a_lo` (unique `b` with `b_lo <= a_lo`).
     kb = _search_last_le_or_lt(b_col, b_lo, a_col, a_lo, inclusive=True)
     kb_s = jnp.maximum(kb, jnp.int32(0))
     top_a = jnp.minimum(a_hi, b_hi[kb_s])
@@ -619,7 +666,6 @@ def _shared_spans_gpu(
     ok_a = same_a & (top_a > a_lo)
     zb_a = same_a & (top_a != a_lo) & (jnp.abs(top_a - a_lo) <= jnp.float32(_BORDERLINE_EPS))
 
-    # Intersections starting at `b_lo` (unique `a` with `a_lo < b_lo`).
     ka = _search_last_le_or_lt(a_col, a_lo, b_col, b_lo, inclusive=False)
     ka_s = jnp.maximum(ka, jnp.int32(0))
     top_b = jnp.minimum(b_hi, a_hi[ka_s])
@@ -637,19 +683,13 @@ def _shared_spans_gpu(
             jnp.where(ok_b, b_col, jnp.int32(_SENTINEL_COL)),
         ]
     )
-    c_lo = jnp.concatenate([a_lo, b_lo])
-    c_hi = jnp.concatenate([top_a, top_b])
-    compacted, overflow = _compact_spans_into(c_col, c_lo, c_hi, out_cap=out_cap)
+    compacted, overflow = _compact_spans_into(
+        c_col, jnp.concatenate([a_lo, b_lo]), jnp.concatenate([top_a, top_b]), out_cap=out_cap
+    )
     return compacted, overflow, b_cells
 
 
-def _remap_spans_gpu(
-    spans: GpuSpans,
-    nbr_cells: jax.Array,
-    *,
-    axis: int,
-    pos: bool,
-) -> GpuSpans:
+def _remap_spans_gpu(spans: GpuSpans, nbr_cells: jax.Array, *, axis: jax.Array, pos: bool) -> GpuSpans:
     """Remap column indices of `spans` to their +1/-1 axis neighbor column (or `_SENTINEL_COL` if outside)."""
     col, lo, hi = spans
     valid = col < jnp.int32(_SENTINEL_COL)
@@ -658,27 +698,24 @@ def _remap_spans_gpu(
     a = inner >> jnp.int32(3)
     b = inner & jnp.int32(7)
     nbr = nbr_cells[cell]
-    if axis == 0:
-        if pos:
-            dst = jnp.where(
-                a < jnp.int32(7),
-                col + jnp.int32(8),
-                jnp.where(nbr >= jnp.int32(0), (nbr << jnp.int32(6)) + b, jnp.int32(_SENTINEL_COL)),
-            )
-        else:
-            dst = jnp.where(
-                a > jnp.int32(0),
-                col - jnp.int32(8),
-                jnp.where(nbr >= jnp.int32(0), (nbr << jnp.int32(6)) + jnp.int32(56) + b, jnp.int32(_SENTINEL_COL)),
-            )
-    elif pos:
-        dst = jnp.where(
+    if pos:
+        dst_x = jnp.where(
+            a < jnp.int32(7),
+            col + jnp.int32(8),
+            jnp.where(nbr >= jnp.int32(0), (nbr << jnp.int32(6)) + b, jnp.int32(_SENTINEL_COL)),
+        )
+        dst_y = jnp.where(
             b < jnp.int32(7),
             col + jnp.int32(1),
             jnp.where(nbr >= jnp.int32(0), (nbr << jnp.int32(6)) + (a << jnp.int32(3)), jnp.int32(_SENTINEL_COL)),
         )
     else:
-        dst = jnp.where(
+        dst_x = jnp.where(
+            a > jnp.int32(0),
+            col - jnp.int32(8),
+            jnp.where(nbr >= jnp.int32(0), (nbr << jnp.int32(6)) + jnp.int32(56) + b, jnp.int32(_SENTINEL_COL)),
+        )
+        dst_y = jnp.where(
             b > jnp.int32(0),
             col - jnp.int32(1),
             jnp.where(
@@ -687,15 +724,11 @@ def _remap_spans_gpu(
                 jnp.int32(_SENTINEL_COL),
             ),
         )
+    dst = jnp.where(axis == jnp.int32(0), dst_x, dst_y)
     return jnp.where(valid, dst, jnp.int32(_SENTINEL_COL)), lo, hi
 
 
-def _collect_gaps_gpu(
-    spans: GpuSpans,
-    n_cells: jax.Array,
-    *,
-    cell_cap: int,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+def _collect_gaps_gpu(spans: GpuSpans, n_cells: jax.Array, *, cell_cap: int) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Emit raw `(gap_col, raw_lo, raw_hi)` intervals (bottom, middle, top, and bare columns) on device."""
     col, lo, hi = spans
     n_cols_cap = cell_cap * 64
@@ -756,8 +789,7 @@ def _empty_rows_gpu(
     cell = jnp.where(keep, gap_col >> jnp.int32(6), jnp.int32(_SENTINEL_COL))
     inner = jnp.where(keep, gap_col & jnp.int32(63), jnp.int32(0))
 
-    order = jnp.lexsort((_f32_order_bits_jax(gap_hi), _f32_order_bits_jax(gap_lo), cell))
-    cell_s, inner_s, lo_s, hi_s = cell[order], inner[order], gap_lo[order], gap_hi[order]
+    cell_s, inner_s, lo_s, hi_s = _sort_cell_lohi_radix(cell, inner, gap_lo, gap_hi)
 
     valid_s = cell_s < jnp.int32(_SENTINEL_COL)
     same_grp = jnp.concatenate(
@@ -795,11 +827,11 @@ def _empty_rows_gpu(
 
 
 # ---------------------------------------------------------------------------
-# Top-level JIT-compiled VRAM kernels (zero nested jax.jit)
+# Top-level JIT-compiled VRAM kernels (small, reusable, zero nested jax.jit)
 # ---------------------------------------------------------------------------
 
 
-@functools.partial(jax.jit, static_argnames=("cell_cap", "span_cap"))
+@functools.partial(jax.jit, static_argnames=("cell_cap",))
 def _eval_boxes_5shifts_vram_kernel(  # noqa: PLR0917
     ps: jax.Array,
     pc: jax.Array,
@@ -821,18 +853,17 @@ def _eval_boxes_5shifts_vram_kernel(  # noqa: PLR0917
     lo_z: jax.Array,
     hi_z: jax.Array,
     z_inexact: jax.Array,
-    acc_s0: GpuSpans,
-    acc_s1: GpuSpans,
-    acc_s2: GpuSpans,
-    acc_s3: GpuSpans,
-    acc_s4: GpuSpans,
+    buf_s0: GpuRawBuf,
+    buf_s1: GpuRawBuf,
+    buf_s2: GpuRawBuf,
+    buf_s3: GpuRawBuf,
+    buf_s4: GpuRawBuf,
     borderline: jax.Array,
     overflow: jax.Array,
     *,
     cell_cap: int,
-    span_cap: int,
-) -> tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans, GpuSpans, jax.Array, jax.Array]:
-    """Evaluate a chunk of `(box, cell)` pairs across all 5 shifts and merge into VRAM accumulators."""
+) -> tuple[GpuRawBuf, GpuRawBuf, GpuRawBuf, GpuRawBuf, GpuRawBuf, jax.Array, jax.Array]:
+    """Evaluate `(box, cell)` pairs across all 5 shifts and compact hits into VRAM raw buffers (zero sorting)."""
     cx0 = cells_x[pc] << jnp.int32(3)
     cy0 = cells_y[pc] << jnp.int32(3)
     ax = cx0[:, None] + jnp.asarray(_OFF_X_I32)[None, :]
@@ -852,23 +883,12 @@ def _eval_boxes_5shifts_vram_kernel(  # noqa: PLR0917
     hit_any = jnp.any(ok0 | ok1 | ok2 | ok3 | ok4, axis=1) & z_inexact[ps]
     borderline = borderline.at[jnp.where(hit_any, pc, jnp.int32(cell_cap))].set(True, mode="drop")
 
-    accs = [acc_s0, acc_s1, acc_s2, acc_s3, acc_s4]
-    oks = (ok0, ok1, ok2, ok3, ok4)
-    out_accs: list[GpuSpans] = []
-    for acc, ok in zip(accs, oks, strict=True):
-        c_chunk = jnp.where(ok.reshape(-1), cols, jnp.int32(_SENTINEL_COL))
-        merged, ov, zb = _merge_spans_into(
-            jnp.concatenate([acc[0], c_chunk]),
-            jnp.concatenate([acc[1], lz]),
-            jnp.concatenate([acc[2], hz]),
-            out_cap=span_cap,
-            cell_cap=cell_cap,
-        )
-        out_accs.append(merged)
+    out_bufs: list[GpuRawBuf] = []
+    for buf, ok in zip((buf_s0, buf_s1, buf_s2, buf_s3, buf_s4), (ok0, ok1, ok2, ok3, ok4), strict=True):
+        nb, ov = _append_compact(buf, cols, lz, hz, ok.reshape(-1))
+        out_bufs.append(nb)
         overflow = overflow | ov
-        borderline = borderline | zb
-
-    return out_accs[0], out_accs[1], out_accs[2], out_accs[3], out_accs[4], borderline, overflow
+    return out_bufs[0], out_bufs[1], out_bufs[2], out_bufs[3], out_bufs[4], borderline, overflow
 
 
 def _eval_sloped_z_vram(
@@ -904,7 +924,7 @@ def _eval_sloped_z_vram(
     return bot_s, top_s, full_s, z_border
 
 
-@functools.partial(jax.jit, static_argnames=("pv_cap", "ps_cap", "cell_cap", "span_cap"))
+@functools.partial(jax.jit, static_argnames=("is_sloped", "cell_cap"))
 def _eval_cvx_5shifts_vram_kernel(  # noqa: PLR0915, PLR0917
     cid: jax.Array,
     pc: jax.Array,
@@ -942,20 +962,18 @@ def _eval_cvx_5shifts_vram_kernel(  # noqa: PLR0915, PLR0917
     d_d_hi: jax.Array,
     d_d_lo: jax.Array,
     d_nz: jax.Array,
-    acc_s0: GpuSpans,
-    acc_s1: GpuSpans,
-    acc_s2: GpuSpans,
-    acc_s3: GpuSpans,
-    acc_s4: GpuSpans,
+    buf_s0: GpuRawBuf,
+    buf_s1: GpuRawBuf,
+    buf_s2: GpuRawBuf,
+    buf_s3: GpuRawBuf,
+    buf_s4: GpuRawBuf,
     borderline: jax.Array,
     overflow: jax.Array,
     *,
-    pv_cap: int,
-    ps_cap: int,
+    is_sloped: bool,
     cell_cap: int,
-    span_cap: int,
-) -> tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans, GpuSpans, jax.Array, jax.Array]:
-    """Evaluate a chunk of convex `(bucket_pos, cell)` pairs across all 5 shifts on device."""
+) -> tuple[GpuRawBuf, GpuRawBuf, GpuRawBuf, GpuRawBuf, GpuRawBuf, jax.Array, jax.Array]:
+    """Evaluate convex `(bucket_pos, cell)` pairs across all 5 shifts and compact hits (zero sorting)."""
     mx = cells_x[pc].astype(jnp.float32) * jnp.float32(_OPENING_CELL) + jnp.float32(4.0)
     my = cells_y[pc].astype(jnp.float32) * jnp.float32(_OPENING_CELL) + jnp.float32(4.0)
     rem_lx = _recenter_scalar(lx_hi[cid], lx_lo[cid], mx)
@@ -964,26 +982,22 @@ def _eval_cvx_5shifts_vram_kernel(  # noqa: PLR0915, PLR0917
     rem_hy = _recenter_scalar(hy_hi[cid], hy_lo[cid], my)
 
     dx, dy = jnp.asarray(_REL_X_F32), jnp.asarray(_REL_Y_F32)
-    eps, diag, is_prism = jnp.float32(_BORDERLINE_EPS), jnp.float32(_DIAG_D), ps_cap == 0
+    eps, diag = jnp.float32(_BORDERLINE_EPS), jnp.float32(_DIAG_D)
 
-    if pv_cap > 0:
-        vnx, vny = v_nx_hi[cid], v_ny_hi[cid]
-        v_rem_d = _recenter_plane_d(
-            mx[:, None],
-            my[:, None],
-            nx_hi=vnx,
-            nx_lo=v_nx_lo[cid],
-            ny_hi=vny,
-            ny_lo=v_ny_lo[cid],
-            d_hi=v_d_hi[cid],
-            d_lo=v_d_lo[cid],
-        )
-        v_dot = dx[None, :, None] * vnx[:, None, :] + dy[None, :, None] * vny[:, None, :]
-    else:
-        vnx = vny = v_rem_d = jnp.zeros((1, 0), dtype=jnp.float32)
-        v_dot = jnp.zeros((1, 1, 0), dtype=jnp.float32)
+    vnx, vny = v_nx_hi[cid], v_ny_hi[cid]
+    v_rem_d = _recenter_plane_d(
+        mx[:, None],
+        my[:, None],
+        nx_hi=vnx,
+        nx_lo=v_nx_lo[cid],
+        ny_hi=vny,
+        ny_lo=v_ny_lo[cid],
+        d_hi=v_d_hi[cid],
+        d_lo=v_d_lo[cid],
+    )
+    v_dot = dx[None, :, None] * vnx[:, None, :] + dy[None, :, None] * vny[:, None, :]
 
-    if ps_cap > 0:
+    if is_sloped:
         unx, uny, unz = u_nx_hi[cid], u_ny_hi[cid], u_nz[cid]
         u_rem_d = _recenter_plane_d(
             mx[:, None],
@@ -1030,8 +1044,8 @@ def _eval_cvx_5shifts_vram_kernel(  # noqa: PLR0915, PLR0917
     base_hi = jnp.broadcast_to(hi_z[cid, None], (cid.shape[0], 64))
     vp = valid_pair[:, None]
 
-    accs = [acc_s0, acc_s1, acc_s2, acc_s3, acc_s4]
-    out_accs: list[GpuSpans] = []
+    bufs = (buf_s0, buf_s1, buf_s2, buf_s3, buf_s4)
+    out_bufs: list[GpuRawBuf] = []
     pair_border = jnp.zeros((cid.shape[0],), dtype=jnp.bool_)
     pair_hit = jnp.zeros((cid.shape[0],), dtype=jnp.bool_)
     ok0 = jnp.zeros((cid.shape[0], 64), dtype=jnp.bool_)
@@ -1042,19 +1056,16 @@ def _eval_cvx_5shifts_vram_kernel(  # noqa: PLR0915, PLR0917
             jnp.minimum(ex - rem_lx[:, None], rem_hx[:, None] - ex),
             jnp.minimum(ey - rem_ly[:, None], rem_hy[:, None] - ey),
         )
-        if pv_cap > 0:
-            sd = v_rem_d + (vnx * sx + vny * sy) if s_i > 0 else v_rem_d
-            m_all = jnp.minimum(m_aabb, jnp.min(sd[:, None, :] - v_dot, axis=2))
-        else:
-            m_all = m_aabb
+        sd = v_rem_d + (vnx * sx + vny * sy) if s_i > 0 else v_rem_d
+        m_all = jnp.minimum(m_aabb, jnp.min(sd[:, None, :] - v_dot, axis=2))
         ok_s = vp & (m_all >= jnp.float32(0.0))
         pair_border = pair_border | jnp.any(vp & (jnp.abs(m_all) <= eps), axis=1)
         if s_i == 0:
             ok0, emit_s = ok_s, ok_s
         else:
-            emit_s = ok_s & (~ok0) if is_prism else ok_s
+            emit_s = ok_s if is_sloped else (ok_s & (~ok0))
 
-        if is_prism:
+        if not is_sloped:
             bot_s, top_s, full_s = base_lo, base_hi, emit_s
         else:
             bot_s, top_s, full_s, z_b = _eval_sloped_z_vram(
@@ -1071,30 +1082,25 @@ def _eval_cvx_5shifts_vram_kernel(  # noqa: PLR0915, PLR0917
             pair_border = pair_border | z_b
 
         pair_hit = pair_hit | jnp.any(full_s, axis=1)
-        c_chunk = jnp.where(full_s.reshape(-1), cols, jnp.int32(_SENTINEL_COL))
-        merged, ov, zb = _merge_spans_into(
-            jnp.concatenate([accs[s_i][0], c_chunk]),
-            jnp.concatenate([accs[s_i][1], bot_s.reshape(-1)]),
-            jnp.concatenate([accs[s_i][2], top_s.reshape(-1)]),
-            out_cap=span_cap,
-            cell_cap=cell_cap,
-        )
-        out_accs.append(merged)
+        nb, ov = _append_compact(bufs[s_i], cols, bot_s.reshape(-1), top_s.reshape(-1), full_s.reshape(-1))
+        out_bufs.append(nb)
         overflow = overflow | ov
-        borderline = borderline | zb
 
     pair_border = pair_border | (pair_hit & z_inexact[cid])
     borderline = borderline.at[jnp.where(pair_border, pc, jnp.int32(cell_cap))].set(True, mode="drop")
-    return out_accs[0], out_accs[1], out_accs[2], out_accs[3], out_accs[4], borderline, overflow
+    return out_bufs[0], out_bufs[1], out_bufs[2], out_bufs[3], out_bufs[4], borderline, overflow
 
 
-@functools.partial(jax.jit, static_argnames=("border_k", "cell_cap", "border_cap"))
+@functools.partial(jax.jit, static_argnames=("cell_cap",))
 def _eval_border_boxes_vram_kernel(  # noqa: PLR0917
     ps: jax.Array,
     pc: jax.Array,
     valid_pair: jax.Array,
     cells_x: jax.Array,
     cells_y: jax.Array,
+    edx: jax.Array,
+    edy: jax.Array,
+    inner_cols: jax.Array,
     gx0: jax.Array,
     gx1: jax.Array,
     gy0: jax.Array,
@@ -1102,18 +1108,15 @@ def _eval_border_boxes_vram_kernel(  # noqa: PLR0917
     lo_z: jax.Array,
     hi_z: jax.Array,
     z_inexact: jax.Array,
-    acc: GpuSpans,
+    buf: GpuRawBuf,
     borderline: jax.Array,
     overflow: jax.Array,
     *,
-    border_k: int,
     cell_cap: int,
-    border_cap: int,
-) -> tuple[GpuSpans, jax.Array, jax.Array]:
-    """Evaluate border-column spans for axis-aligned boxes on device."""
-    _, _, edx, edy, _, _, inner_cols = _BORDER_META[border_k]
-    ax = (cells_x[pc] << jnp.int32(3))[:, None] + jnp.asarray(edx)[None, :]
-    ay = (cells_y[pc] << jnp.int32(3))[:, None] + jnp.asarray(edy)[None, :]
+) -> tuple[GpuRawBuf, jax.Array, jax.Array]:
+    """Evaluate border-column spans for axis-aligned boxes and compact hits (zero sorting)."""
+    ax = (cells_x[pc] << jnp.int32(3))[:, None] + edx[None, :]
+    ay = (cells_y[pc] << jnp.int32(3))[:, None] + edy[None, :]
     ok = (
         valid_pair[:, None]
         & (ax >= gx0[ps, None])
@@ -1121,29 +1124,25 @@ def _eval_border_boxes_vram_kernel(  # noqa: PLR0917
         & (ay >= gy0[ps, None])
         & (ay <= gy1[ps, None])
     )
-    cols = ((pc[:, None] << jnp.int32(6)) + jnp.asarray(inner_cols)[None, :]).reshape(-1)
+    cols = ((pc[:, None] << jnp.int32(6)) + inner_cols[None, :]).reshape(-1)
     lz = jnp.broadcast_to(lo_z[ps, None], ax.shape).reshape(-1)
     hz = jnp.broadcast_to(hi_z[ps, None], ax.shape).reshape(-1)
     hit_any = jnp.any(ok, axis=1) & z_inexact[ps]
     borderline = borderline.at[jnp.where(hit_any, pc, jnp.int32(cell_cap))].set(True, mode="drop")
-    c_chunk = jnp.where(ok.reshape(-1), cols, jnp.int32(_SENTINEL_COL))
-    merged, ov, zb = _merge_spans_into(
-        jnp.concatenate([acc[0], c_chunk]),
-        jnp.concatenate([acc[1], lz]),
-        jnp.concatenate([acc[2], hz]),
-        out_cap=border_cap,
-        cell_cap=cell_cap,
-    )
-    return merged, borderline | zb, overflow | ov
+    nb, ov = _append_compact(buf, cols, lz, hz, ok.reshape(-1))
+    return nb, borderline, overflow | ov
 
 
-@functools.partial(jax.jit, static_argnames=("border_k", "pv_cap", "ps_cap", "cell_cap", "border_cap"))
+@functools.partial(jax.jit, static_argnames=("is_sloped", "cell_cap"))
 def _eval_border_cvx_vram_kernel(  # noqa: PLR0917
     cid: jax.Array,
     pc: jax.Array,
     valid_pair: jax.Array,
     cells_x: jax.Array,
     cells_y: jax.Array,
+    rdx: jax.Array,
+    rdy: jax.Array,
+    inner_cols: jax.Array,
     lx_hi: jax.Array,
     lx_lo: jax.Array,
     hx_hi: jax.Array,
@@ -1175,18 +1174,14 @@ def _eval_border_cvx_vram_kernel(  # noqa: PLR0917
     d_d_hi: jax.Array,
     d_d_lo: jax.Array,
     d_nz: jax.Array,
-    acc: GpuSpans,
+    buf: GpuRawBuf,
     borderline: jax.Array,
     overflow: jax.Array,
     *,
-    border_k: int,
-    pv_cap: int,
-    ps_cap: int,
+    is_sloped: bool,
     cell_cap: int,
-    border_cap: int,
-) -> tuple[GpuSpans, jax.Array, jax.Array]:
-    """Evaluate border-column spans for one convex bucket on device."""
-    _, _, _, _, rdx, rdy, inner_cols = _BORDER_META[border_k]
+) -> tuple[GpuRawBuf, jax.Array, jax.Array]:
+    """Evaluate border-column spans for one convex bucket and compact hits (zero sorting)."""
     mx = cells_x[pc].astype(jnp.float32) * jnp.float32(_OPENING_CELL) + jnp.float32(4.0)
     my = cells_y[pc].astype(jnp.float32) * jnp.float32(_OPENING_CELL) + jnp.float32(4.0)
     rem_lx = _recenter_scalar(lx_hi[cid], lx_lo[cid], mx)
@@ -1194,39 +1189,33 @@ def _eval_border_cvx_vram_kernel(  # noqa: PLR0917
     rem_ly = _recenter_scalar(ly_hi[cid], ly_lo[cid], my)
     rem_hy = _recenter_scalar(hy_hi[cid], hy_lo[cid], my)
 
-    dx = jnp.asarray(rdx)
-    dy = jnp.asarray(rdy)
     eps = jnp.float32(_BORDERLINE_EPS)
     vp = valid_pair[:, None]
 
     m_aabb = jnp.minimum(
-        jnp.minimum(dx[None, :] - rem_lx[:, None], rem_hx[:, None] - dx[None, :]),
-        jnp.minimum(dy[None, :] - rem_ly[:, None], rem_hy[:, None] - dy[None, :]),
+        jnp.minimum(rdx[None, :] - rem_lx[:, None], rem_hx[:, None] - rdx[None, :]),
+        jnp.minimum(rdy[None, :] - rem_ly[:, None], rem_hy[:, None] - rdy[None, :]),
     )
-    if pv_cap > 0:
-        vnx = v_nx_hi[cid]
-        vny = v_ny_hi[cid]
-        v_rem_d = _recenter_plane_d(
-            mx[:, None],
-            my[:, None],
-            nx_hi=vnx,
-            nx_lo=v_nx_lo[cid],
-            ny_hi=vny,
-            ny_lo=v_ny_lo[cid],
-            d_hi=v_d_hi[cid],
-            d_lo=v_d_lo[cid],
-        )
-        v_dot = dx[None, :, None] * vnx[:, None, :] + dy[None, :, None] * vny[:, None, :]
-        m_all = jnp.minimum(m_aabb, jnp.min(v_rem_d[:, None, :] - v_dot, axis=2))
-    else:
-        m_all = m_aabb
+    vnx, vny = v_nx_hi[cid], v_ny_hi[cid]
+    v_rem_d = _recenter_plane_d(
+        mx[:, None],
+        my[:, None],
+        nx_hi=vnx,
+        nx_lo=v_nx_lo[cid],
+        ny_hi=vny,
+        ny_lo=v_ny_lo[cid],
+        d_hi=v_d_hi[cid],
+        d_lo=v_d_lo[cid],
+    )
+    v_dot = rdx[None, :, None] * vnx[:, None, :] + rdy[None, :, None] * vny[:, None, :]
+    m_all = jnp.minimum(m_aabb, jnp.min(v_rem_d[:, None, :] - v_dot, axis=2))
 
     ok = vp & (m_all >= jnp.float32(0.0))
     pair_border = jnp.any(vp & (jnp.abs(m_all) <= eps), axis=1)
     base_lo = jnp.broadcast_to(lo_z[cid, None], (cid.shape[0], 8))
     base_hi = jnp.broadcast_to(hi_z[cid, None], (cid.shape[0], 8))
 
-    if ps_cap == 0:
+    if not is_sloped:
         bot, top, full = base_lo, base_hi, ok
     else:
         unx, uny, unz = u_nx_hi[cid], u_ny_hi[cid], u_nz[cid]
@@ -1240,7 +1229,7 @@ def _eval_border_cvx_vram_kernel(  # noqa: PLR0917
             d_hi=u_d_hi[cid],
             d_lo=u_d_lo[cid],
         )
-        u_dot = dx[None, :, None] * unx[:, None, :] + dy[None, :, None] * uny[:, None, :]
+        u_dot = rdx[None, :, None] * unx[:, None, :] + rdy[None, :, None] * uny[:, None, :]
         ct = jnp.min((u_rem_d[:, None, :] - u_dot) / unz[:, None, :], axis=2)
         top = jnp.minimum(base_hi, ct)
 
@@ -1255,7 +1244,7 @@ def _eval_border_cvx_vram_kernel(  # noqa: PLR0917
             d_hi=d_d_hi[cid],
             d_lo=d_d_lo[cid],
         )
-        d_dot = dx[None, :, None] * dnx[:, None, :] + dy[None, :, None] * dny[:, None, :]
+        d_dot = rdx[None, :, None] * dnx[:, None, :] + rdy[None, :, None] * dny[:, None, :]
         cb = jnp.max((d_rem_d[:, None, :] - d_dot) / dnz[:, None, :], axis=2)
         bot = jnp.maximum(base_lo, cb)
         full = ok & (top > bot)
@@ -1277,181 +1266,103 @@ def _eval_border_cvx_vram_kernel(  # noqa: PLR0917
 
     pair_border = pair_border | (jnp.any(full, axis=1) & z_inexact[cid])
     borderline = borderline.at[jnp.where(pair_border, pc, jnp.int32(cell_cap))].set(True, mode="drop")
-    cols = ((pc[:, None] << jnp.int32(6)) + jnp.asarray(inner_cols)[None, :]).reshape(-1)
-    c_chunk = jnp.where(full.reshape(-1), cols, jnp.int32(_SENTINEL_COL))
-    merged, ov, zb = _merge_spans_into(
-        jnp.concatenate([acc[0], c_chunk]),
-        jnp.concatenate([acc[1], bot.reshape(-1)]),
-        jnp.concatenate([acc[2], top.reshape(-1)]),
-        out_cap=border_cap,
-        cell_cap=cell_cap,
-    )
+    cols = ((pc[:, None] << jnp.int32(6)) + inner_cols[None, :]).reshape(-1)
+    nb, ov = _append_compact(buf, cols, bot.reshape(-1), top.reshape(-1), full.reshape(-1))
+    return nb, borderline, overflow | ov
+
+
+@functools.partial(jax.jit, static_argnames=("out_cap", "cell_cap"))
+def _merge_spans_jit(
+    spans: GpuSpans,
+    borderline: jax.Array,
+    overflow: jax.Array,
+    *,
+    out_cap: int,
+    cell_cap: int,
+) -> tuple[GpuSpans, jax.Array, jax.Array]:
+    merged, ov, zb = _merge_spans_into(*spans, out_cap=out_cap, cell_cap=cell_cap)
     return merged, borderline | zb, overflow | ov
 
 
-@functools.partial(jax.jit, static_argnames=("cell_cap", "span_cap", "row_cap", "has_clips"))
-def _finalize_part_vram_kernel(  # noqa: PLR0917
+@functools.partial(jax.jit, static_argnames=("out_cap", "cell_cap"))
+def _merge_two_spans_jit(
+    a: GpuSpans,
+    b: GpuSpans,
+    borderline: jax.Array,
+    overflow: jax.Array,
+    *,
+    out_cap: int,
+    cell_cap: int,
+) -> tuple[GpuSpans, jax.Array, jax.Array]:
+    merged, ov, zb = _merge_two_spans(a, b, out_cap=out_cap, cell_cap=cell_cap)
+    return merged, borderline | zb, overflow | ov
+
+
+@functools.partial(jax.jit, static_argnames=("span_cap", "cell_cap"))
+def _axis_crack_jit(  # noqa: PLR0917
+    base: GpuSpans,
+    nbr_pos: jax.Array,
+    nbr_neg: jax.Array,
+    b_pos: GpuSpans,
+    b_neg: GpuSpans,
+    axis: jax.Array,
+    acc_spans: GpuSpans,
+    borderline: jax.Array,
+    overflow: jax.Array,
+    *,
+    span_cap: int,
+    cell_cap: int,
+) -> tuple[GpuSpans, jax.Array, jax.Array]:
+    """Compute one axis crack direction (X or Y) and merge into `acc_spans` in VRAM."""
+    ah, ov1, zb1 = _merge_two_spans(
+        _drop_covered_gpu(_remap_spans_gpu(base, nbr_pos, axis=axis, pos=True), base),
+        _drop_covered_gpu(b_pos, base),
+        out_cap=span_cap,
+        cell_cap=cell_cap,
+    )
+    bh, ov2, zb2 = _merge_two_spans(
+        _drop_covered_gpu(_remap_spans_gpu(base, nbr_neg, axis=axis, pos=False), base),
+        _drop_covered_gpu(b_neg, base),
+        out_cap=span_cap,
+        cell_cap=cell_cap,
+    )
+    sh, ov3, zb3 = _shared_spans_gpu(ah, bh, out_cap=span_cap, cell_cap=cell_cap)
+    out, ov4, zb4 = _merge_two_spans(acc_spans, sh, out_cap=span_cap, cell_cap=cell_cap)
+    return out, borderline | zb1 | zb2 | zb3 | zb4, overflow | ov1 | ov2 | ov3 | ov4
+
+
+@functools.partial(jax.jit, static_argnames=("span_cap", "cell_cap"))
+def _diag_crack_jit(  # noqa: PLR0917
+    a: GpuSpans,
+    b: GpuSpans,
+    cover: GpuSpans,
+    acc_spans: GpuSpans,
+    borderline: jax.Array,
+    overflow: jax.Array,
+    *,
+    span_cap: int,
+    cell_cap: int,
+) -> tuple[GpuSpans, jax.Array, jax.Array]:
+    """Compute one diagonal crack pair from merged `(a, b)` and merge into `acc_spans` in VRAM."""
+    ah, ov1 = _compact_spans_into(*_drop_covered_gpu(a, cover), out_cap=span_cap)
+    bh, ov2 = _compact_spans_into(*_drop_covered_gpu(b, cover), out_cap=span_cap)
+    sh, ov3, zb3 = _shared_spans_gpu(ah, bh, out_cap=span_cap, cell_cap=cell_cap)
+    out, ov4, zb4 = _merge_two_spans(acc_spans, sh, out_cap=span_cap, cell_cap=cell_cap)
+    return out, borderline | zb3 | zb4, overflow | ov1 | ov2 | ov3 | ov4
+
+
+@functools.partial(jax.jit, static_argnames=("cell_cap", "row_cap"))
+def _empty_rows_jit(
+    spans: GpuSpans,
     n_cells: jax.Array,
-    nbr_r: jax.Array,
-    nbr_l: jax.Array,
-    nbr_u: jax.Array,
-    nbr_d: jax.Array,
-    v_seen: GpuSpans,
-    v_d0: GpuSpans,
-    v_d1: GpuSpans,
-    v_d2: GpuSpans,
-    v_d3: GpuSpans,
-    v_b0: GpuSpans,
-    v_b1: GpuSpans,
-    v_b2: GpuSpans,
-    v_b3: GpuSpans,
-    c_seen: GpuSpans,
-    c_d0: GpuSpans,
-    c_d1: GpuSpans,
-    c_d2: GpuSpans,
-    c_d3: GpuSpans,
-    c_b0: GpuSpans,
-    c_b1: GpuSpans,
-    c_b2: GpuSpans,
-    c_b3: GpuSpans,
     borderline: jax.Array,
     overflow: jax.Array,
     *,
     cell_cap: int,
-    span_cap: int,
     row_cap: int,
-    has_clips: bool,
-) -> tuple[
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-]:
-    """Run axis cracks, diagonal cracks, final span merges, and `_empty_rows` completely in VRAM."""
-    view_spans = v_seen
-    if has_clips:
-        c_pruned = _drop_covered_gpu(c_seen, v_seen)
-        all_unshifted, ov, zb = _merge_two_spans(v_seen, c_pruned, out_cap=span_cap, cell_cap=cell_cap)
-        overflow = overflow | ov
-        borderline = borderline | zb
-        mover_spans = all_unshifted
-    else:
-        all_unshifted = v_seen
-        mover_spans = v_seen
-
-    # Axis cracks (X: axis=0 with nbr_r/nbr_l and borders 0/1; Y: axis=1 with nbr_u/nbr_d and borders 2/3).
-    axis_specs = (
-        (0, nbr_r, nbr_l, v_b0, v_b1, c_b0, c_b1),
-        (1, nbr_u, nbr_d, v_b2, v_b3, c_b2, c_b3),
-    )
-    for axis, nbr_pos, nbr_neg, vb_a, vb_b, cb_a, cb_b in axis_specs:
-        ah_v, ov1, zb1 = _merge_two_spans(
-            _drop_covered_gpu(_remap_spans_gpu(v_seen, nbr_pos, axis=axis, pos=True), v_seen),
-            _drop_covered_gpu(vb_a, v_seen),
-            out_cap=span_cap,
-            cell_cap=cell_cap,
-        )
-        bh_v, ov2, zb2 = _merge_two_spans(
-            _drop_covered_gpu(_remap_spans_gpu(v_seen, nbr_neg, axis=axis, pos=False), v_seen),
-            _drop_covered_gpu(vb_b, v_seen),
-            out_cap=span_cap,
-            cell_cap=cell_cap,
-        )
-        sh_v, ov3, zb3 = _shared_spans_gpu(ah_v, bh_v, out_cap=span_cap, cell_cap=cell_cap)
-        view_spans, ov4, zb4 = _merge_two_spans(view_spans, sh_v, out_cap=span_cap, cell_cap=cell_cap)
-        overflow = overflow | ov1 | ov2 | ov3 | ov4
-        borderline = borderline | zb1 | zb2 | zb3 | zb4
-
-        if has_clips:
-            border_cap = int(vb_a[0].shape[0])
-            ab_a, ov5, zb5 = _merge_two_spans(vb_a, cb_a, out_cap=border_cap, cell_cap=cell_cap)
-            ab_b, ov6, zb6 = _merge_two_spans(vb_b, cb_b, out_cap=border_cap, cell_cap=cell_cap)
-            ah_a, ov7, zb7 = _merge_two_spans(
-                _drop_covered_gpu(_remap_spans_gpu(all_unshifted, nbr_pos, axis=axis, pos=True), all_unshifted),
-                _drop_covered_gpu(ab_a, all_unshifted),
-                out_cap=span_cap,
-                cell_cap=cell_cap,
-            )
-            bh_a, ov8, zb8 = _merge_two_spans(
-                _drop_covered_gpu(_remap_spans_gpu(all_unshifted, nbr_neg, axis=axis, pos=False), all_unshifted),
-                _drop_covered_gpu(ab_b, all_unshifted),
-                out_cap=span_cap,
-                cell_cap=cell_cap,
-            )
-            sh_a, ov9, zb9 = _shared_spans_gpu(ah_a, bh_a, out_cap=span_cap, cell_cap=cell_cap)
-            mover_spans, ov10, zb10 = _merge_two_spans(mover_spans, sh_a, out_cap=span_cap, cell_cap=cell_cap)
-            overflow = overflow | ov5 | ov6 | ov7 | ov8 | ov9 | ov10
-            borderline = borderline | zb5 | zb6 | zb7 | zb8 | zb9 | zb10
-
-    # Diagonal cracks (2 pairs: (d0, d1) and (d2, d3)).
-    for va, vb, ca, cb in ((v_d0, v_d1, c_d0, c_d1), (v_d2, v_d3, c_d2, c_d3)):
-        # Re-compact after `_drop_covered_gpu` so `_shared_spans_gpu` sees clean sorted/disjoint inputs.
-        ah_v, ov1 = _compact_spans_into(*_drop_covered_gpu(va, v_seen), out_cap=span_cap)
-        bh_v, ov2 = _compact_spans_into(*_drop_covered_gpu(vb, v_seen), out_cap=span_cap)
-        sh_v, ov3, zb3 = _shared_spans_gpu(ah_v, bh_v, out_cap=span_cap, cell_cap=cell_cap)
-        view_spans, ov4, zb4 = _merge_two_spans(view_spans, sh_v, out_cap=span_cap, cell_cap=cell_cap)
-        overflow = overflow | ov1 | ov2 | ov3 | ov4
-        borderline = borderline | zb3 | zb4
-
-        if has_clips:
-            ah_a, ov5, zb5 = _merge_two_spans(
-                _drop_covered_gpu(va, all_unshifted),
-                _drop_covered_gpu(ca, all_unshifted),
-                out_cap=span_cap,
-                cell_cap=cell_cap,
-            )
-            bh_a, ov6, zb6 = _merge_two_spans(
-                _drop_covered_gpu(vb, all_unshifted),
-                _drop_covered_gpu(cb, all_unshifted),
-                out_cap=span_cap,
-                cell_cap=cell_cap,
-            )
-            sh_a, ov7, zb7 = _shared_spans_gpu(ah_a, bh_a, out_cap=span_cap, cell_cap=cell_cap)
-            mover_spans, ov8, zb8 = _merge_two_spans(mover_spans, sh_a, out_cap=span_cap, cell_cap=cell_cap)
-            overflow = overflow | ov5 | ov6 | ov7 | ov8
-            borderline = borderline | zb5 | zb6 | zb7 | zb8
-
-    v_cell, v_lo, v_hi, v_mlo, v_mhi, v_n, v_ov, v_zb = _empty_rows_gpu(
-        view_spans, n_cells, cell_cap=cell_cap, row_cap=row_cap
-    )
-    overflow = overflow | v_ov
-    borderline = borderline | v_zb
-
-    if has_clips:
-        m_cell, m_lo, m_hi, m_mlo, m_mhi, m_n, m_ov, m_zb = _empty_rows_gpu(
-            mover_spans, n_cells, cell_cap=cell_cap, row_cap=row_cap
-        )
-        overflow = overflow | m_ov
-        borderline = borderline | m_zb
-    else:
-        m_cell, m_lo, m_hi, m_mlo, m_mhi, m_n = v_cell, v_lo, v_hi, v_mlo, v_mhi, v_n
-
-    return (
-        v_cell,
-        v_lo,
-        v_hi,
-        v_mlo,
-        v_mhi,
-        v_n,
-        m_cell,
-        m_lo,
-        m_hi,
-        m_mlo,
-        m_mhi,
-        m_n,
-        borderline,
-        overflow,
-    )
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    c, lo, hi, mlo, mhi, n, ov, zb = _empty_rows_gpu(spans, n_cells, cell_cap=cell_cap, row_cap=row_cap)
+    return c, lo, hi, mlo, mhi, n, borderline | zb, overflow | ov
 
 
 # ---------------------------------------------------------------------------
@@ -1476,7 +1387,26 @@ def _pad_pair_chunk(
     return out_s, out_c, valid
 
 
-def _eval_solid_set_5shifts_vram(
+def _flush_raw_to_merged(
+    buf: GpuRawBuf,
+    merged_acc: GpuSpans | None,
+    borderline: jax.Array,
+    overflow: jax.Array,
+    *,
+    span_cap: int,
+    cell_cap: int,
+) -> tuple[GpuSpans, GpuRawBuf, jax.Array, jax.Array]:
+    raw_spans: GpuSpans = (buf[0], buf[1], buf[2])
+    if merged_acc is None:
+        m, borderline, overflow = _merge_spans_jit(raw_spans, borderline, overflow, out_cap=span_cap, cell_cap=cell_cap)
+    else:
+        m, borderline, overflow = _merge_two_spans_jit(
+            merged_acc, raw_spans, borderline, overflow, out_cap=span_cap, cell_cap=cell_cap
+        )
+    return m, _empty_raw_buf(span_cap), borderline, overflow
+
+
+def _eval_solid_set_5shifts_vram(  # noqa: PLR0912, PLR0915
     gpu_idx: GpuSolidIndex,
     solid_ids: NDArray[np.intp],
     *,
@@ -1491,11 +1421,16 @@ def _eval_solid_set_5shifts_vram(
     borderline: jax.Array,
     overflow: jax.Array,
 ) -> tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans, GpuSpans, jax.Array, jax.Array, NDArray[np.bool_]]:
-    """Evaluate all 5 shifts for one solid set (view or clips) in VRAM; return device accumulators."""
-    acc = [_empty_gpu_spans(span_cap) for _ in range(5)]
+    """Evaluate all 5 shifts for one solid set (view or clips) in VRAM; merge once at the end."""
     host_border = np.zeros(cell_cap, dtype=np.bool_)
     if not len(solid_ids):
-        return acc[0], acc[1], acc[2], acc[3], acc[4], borderline, overflow, host_border
+        empty = _empty_gpu_spans(span_cap)
+        return empty, empty, empty, empty, empty, borderline, overflow, host_border
+
+    bufs = [_empty_raw_buf(span_cap) for _ in range(5)]
+    s0_merged: GpuSpans | None = None
+    chunks_since_flush = 0
+    flush_every = max(span_cap // (pair_chunk * 64), 1)
 
     idx = gpu_idx.cpu_idx
     bx, by = int(base[0]), int(base[1])
@@ -1518,14 +1453,16 @@ def _eval_solid_set_5shifts_vram(
             b_pos = boxes.solid_to_box[b_ps]
             b_pc32 = b_pc.astype(np.int32)
             for start in range(0, len(b_pos), pair_chunk):
+                if chunks_since_flush >= flush_every:
+                    s0_merged, bufs[0], borderline, overflow = _flush_raw_to_merged(
+                        bufs[0], s0_merged, borderline, overflow, span_cap=span_cap, cell_cap=cell_cap
+                    )
+                    chunks_since_flush = 0
                 ps_h, pc_h, vp_h = _pad_pair_chunk(
-                    b_pos[start : start + pair_chunk],
-                    b_pc32[start : start + pair_chunk],
-                    pair_chunk,
-                    boxes.count,
+                    b_pos[start : start + pair_chunk], b_pc32[start : start + pair_chunk], pair_chunk, boxes.count
                 )
                 ps_d, pc_d, vp_d = jax.device_put((ps_h, pc_h, vp_h))
-                a0, a1, a2, a3, a4, borderline, overflow = _eval_boxes_5shifts_vram_kernel(
+                b0, b1, b2, b3, b4, borderline, overflow = _eval_boxes_5shifts_vram_kernel(
                     ps_d,
                     pc_d,
                     vp_d,
@@ -1546,17 +1483,17 @@ def _eval_solid_set_5shifts_vram(
                     boxes.lo_z,
                     boxes.hi_z,
                     boxes.z_inexact,
-                    acc[0],
-                    acc[1],
-                    acc[2],
-                    acc[3],
-                    acc[4],
+                    bufs[0],
+                    bufs[1],
+                    bufs[2],
+                    bufs[3],
+                    bufs[4],
                     borderline,
                     overflow,
                     cell_cap=cell_cap,
-                    span_cap=span_cap,
                 )
-                acc = [a0, a1, a2, a3, a4]
+                bufs = [b0, b1, b2, b3, b4]
+                chunks_since_flush += 1
 
     cvx_sids = solid_ids[~is_b]
     if len(cvx_sids):
@@ -1590,14 +1527,16 @@ def _eval_solid_set_5shifts_vram(
             c_pc32 = c_pc.astype(np.int32)
             dummy_cid = int(gpu_bucket.lo_z.shape[0]) - 1
             for start in range(0, len(cid_all), pair_chunk):
+                if chunks_since_flush >= flush_every:
+                    s0_merged, bufs[0], borderline, overflow = _flush_raw_to_merged(
+                        bufs[0], s0_merged, borderline, overflow, span_cap=span_cap, cell_cap=cell_cap
+                    )
+                    chunks_since_flush = 0
                 cid_h, pc_h, vp_h = _pad_pair_chunk(
-                    cid_all[start : start + pair_chunk],
-                    c_pc32[start : start + pair_chunk],
-                    pair_chunk,
-                    dummy_cid,
+                    cid_all[start : start + pair_chunk], c_pc32[start : start + pair_chunk], pair_chunk, dummy_cid
                 )
                 cid_d, pc_d, vp_d = jax.device_put((cid_h, pc_h, vp_h))
-                a0, a1, a2, a3, a4, borderline, overflow = _eval_cvx_5shifts_vram_kernel(
+                b0, b1, b2, b3, b4, borderline, overflow = _eval_cvx_5shifts_vram_kernel(
                     cid_d,
                     pc_d,
                     vp_d,
@@ -1634,24 +1573,33 @@ def _eval_solid_set_5shifts_vram(
                     gpu_bucket.d_d_hi,
                     gpu_bucket.d_d_lo,
                     gpu_bucket.d_nz,
-                    acc[0],
-                    acc[1],
-                    acc[2],
-                    acc[3],
-                    acc[4],
+                    bufs[0],
+                    bufs[1],
+                    bufs[2],
+                    bufs[3],
+                    bufs[4],
                     borderline,
                     overflow,
-                    pv_cap=gpu_bucket.pv_cap,
-                    ps_cap=gpu_bucket.ps_cap,
+                    is_sloped=gpu_bucket.is_sloped,
                     cell_cap=cell_cap,
-                    span_cap=span_cap,
                 )
-                acc = [a0, a1, a2, a3, a4]
+                bufs = [b0, b1, b2, b3, b4]
+                chunks_since_flush += 1
 
-    return acc[0], acc[1], acc[2], acc[3], acc[4], borderline, overflow, host_border
+    # Single final merge per shift (5 radix sorts total instead of 5 per chunk!).
+    s0, _, borderline, overflow = _flush_raw_to_merged(
+        bufs[0], s0_merged, borderline, overflow, span_cap=span_cap, cell_cap=cell_cap
+    )
+    diags: list[GpuSpans] = []
+    for s_i in range(1, 5):
+        m_s, borderline, overflow = _merge_spans_jit(
+            (bufs[s_i][0], bufs[s_i][1], bufs[s_i][2]), borderline, overflow, out_cap=span_cap, cell_cap=cell_cap
+        )
+        diags.append(m_s)
+    return s0, diags[0], diags[1], diags[2], diags[3], borderline, overflow, host_border
 
 
-def _eval_solid_set_borders_vram(
+def _eval_solid_set_borders_vram(  # noqa: PLR0912, PLR0915
     gpu_idx: GpuSolidIndex,
     solid_ids: NDArray[np.intp],
     *,
@@ -1661,26 +1609,29 @@ def _eval_solid_set_borders_vram(
     cells_y_d: jax.Array,
     cell_cap: int,
     border_cap: int,
+    pair_chunk: int,
     borderline: jax.Array,
     overflow: jax.Array,
 ) -> tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans, jax.Array, jax.Array, NDArray[np.bool_]]:
-    """Evaluate all 4 missing-neighbor border strips for one solid set in VRAM."""
-    b_accs = [_empty_gpu_spans(border_cap) for _ in range(4)]
+    """Evaluate all 4 missing-neighbor border strips for one solid set in VRAM; merge once per border."""
     host_border = np.zeros(cell_cap, dtype=np.bool_)
     if not len(solid_ids):
-        return b_accs[0], b_accs[1], b_accs[2], b_accs[3], borderline, overflow, host_border
+        empty = _empty_gpu_spans(border_cap)
+        return empty, empty, empty, empty, borderline, overflow, host_border
 
     idx = gpu_idx.cpu_idx
     bx, by = int(base[0]), int(base[1])
     is_b = idx.is_box[solid_ids]
     box_sids = solid_ids[is_b]
     cvx_sids = solid_ids[~is_b]
+    out_borders: list[GpuSpans] = []
 
     for k in range(4):
-        sx, sy = _BORDER_META[k][0], _BORDER_META[k][1]
+        sx, sy, edx_h, edy_h, rdx_h, rdy_h, in_cols_h = _BORDER_META[k]
         b_at, b_idx = border_grids[k]
         at_max_x, at_max_y = b_at.shape[0] - 1, b_at.shape[1] - 1
-        acc_k = b_accs[k]
+        buf_k = _empty_raw_buf(border_cap)
+        touched = False
 
         if len(box_sids):
             b_ps, b_pc = _collect_rect_pairs(
@@ -1693,21 +1644,25 @@ def _eval_solid_set_borders_vram(
                 grid_idx=b_idx,
             )
             if len(b_ps):
+                touched = True
+                edx_d, edy_d, in_cols_d = jax.device_put((edx_h, edy_h, in_cols_h))
                 boxes = gpu_idx.boxes
                 b_pos = boxes.solid_to_box[b_ps]
                 b_pc32 = b_pc.astype(np.int32)
-                step = _select_border_pair_cap(len(b_pos))
-                for start in range(0, len(b_pos), step):
+                for start in range(0, len(b_pos), pair_chunk):
                     ps_h, pc_h, vp_h = _pad_pair_chunk(
-                        b_pos[start : start + step], b_pc32[start : start + step], step, boxes.count
+                        b_pos[start : start + pair_chunk], b_pc32[start : start + pair_chunk], pair_chunk, boxes.count
                     )
                     ps_d, pc_d, vp_d = jax.device_put((ps_h, pc_h, vp_h))
-                    acc_k, borderline, overflow = _eval_border_boxes_vram_kernel(
+                    buf_k, borderline, overflow = _eval_border_boxes_vram_kernel(
                         ps_d,
                         pc_d,
                         vp_d,
                         cells_x_d,
                         cells_y_d,
+                        edx_d,
+                        edy_d,
+                        in_cols_d,
                         boxes.gx0,
                         boxes.gx1,
                         boxes.gy0,
@@ -1715,16 +1670,17 @@ def _eval_solid_set_borders_vram(
                         boxes.lo_z,
                         boxes.hi_z,
                         boxes.z_inexact,
-                        acc_k,
+                        buf_k,
                         borderline,
                         overflow,
-                        border_k=k,
                         cell_cap=cell_cap,
-                        border_cap=border_cap,
                     )
 
         if len(cvx_sids):
             bids = idx.bucket_id[cvx_sids]
+            rdx_d: jax.Array | None = None
+            rdy_d: jax.Array | None = None
+            in_cols_d2: jax.Array | None = None
             for bi, cpu_bucket in enumerate(idx.buckets):
                 if cpu_bucket is None:
                     continue
@@ -1746,21 +1702,28 @@ def _eval_solid_set_borders_vram(
                 if gpu_bucket is None:
                     host_border[c_pc] = True
                     continue
+                touched = True
+                if rdx_d is None:
+                    rdx_d, rdy_d, in_cols_d2 = jax.device_put((rdx_h, rdy_h, in_cols_h))
                 cid_all = idx.bucket_pos[c_ps].astype(np.int32)
                 c_pc32 = c_pc.astype(np.int32)
                 dummy_cid = int(gpu_bucket.lo_z.shape[0]) - 1
-                step = _select_border_pair_cap(len(cid_all))
-                for start in range(0, len(cid_all), step):
+                for start in range(0, len(cid_all), pair_chunk):
                     cid_h, pc_h, vp_h = _pad_pair_chunk(
-                        cid_all[start : start + step], c_pc32[start : start + step], step, dummy_cid
+                        cid_all[start : start + pair_chunk], c_pc32[start : start + pair_chunk], pair_chunk, dummy_cid
                     )
                     cid_d, pc_d, vp_d = jax.device_put((cid_h, pc_h, vp_h))
-                    acc_k, borderline, overflow = _eval_border_cvx_vram_kernel(
+                    assert rdy_d is not None
+                    assert in_cols_d2 is not None
+                    buf_k, borderline, overflow = _eval_border_cvx_vram_kernel(
                         cid_d,
                         pc_d,
                         vp_d,
                         cells_x_d,
                         cells_y_d,
+                        rdx_d,
+                        rdy_d,
+                        in_cols_d2,
                         gpu_bucket.lx_hi,
                         gpu_bucket.lx_lo,
                         gpu_bucket.hx_hi,
@@ -1792,18 +1755,22 @@ def _eval_solid_set_borders_vram(
                         gpu_bucket.d_d_hi,
                         gpu_bucket.d_d_lo,
                         gpu_bucket.d_nz,
-                        acc_k,
+                        buf_k,
                         borderline,
                         overflow,
-                        border_k=k,
-                        pv_cap=gpu_bucket.pv_cap,
-                        ps_cap=gpu_bucket.ps_cap,
+                        is_sloped=gpu_bucket.is_sloped,
                         cell_cap=cell_cap,
-                        border_cap=border_cap,
                     )
-        b_accs[k] = acc_k
 
-    return b_accs[0], b_accs[1], b_accs[2], b_accs[3], borderline, overflow, host_border
+        if touched:
+            m_k, borderline, overflow = _merge_spans_jit(
+                (buf_k[0], buf_k[1], buf_k[2]), borderline, overflow, out_cap=border_cap, cell_cap=cell_cap
+            )
+            out_borders.append(m_k)
+        else:
+            out_borders.append(_empty_gpu_spans(border_cap))
+
+    return out_borders[0], out_borders[1], out_borders[2], out_borders[3], borderline, overflow, host_border
 
 
 def _dilate_borderline(
@@ -1906,6 +1873,145 @@ def _unpack_vram_rows(
     )
 
 
+def _run_cracks_and_empty_rows_vram(
+    *,
+    n_cells: int,
+    nbrs_d: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    v_shifts: tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans, GpuSpans],
+    v_borders: tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans],
+    c_shifts: tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans, GpuSpans] | None,
+    c_borders: tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans] | None,
+    borderline: jax.Array,
+    overflow: jax.Array,
+    cell_cap: int,
+    span_cap: int,
+    border_cap: int,
+    row_cap: int,
+) -> tuple[jax.Array, ...]:
+    """Run axis cracks, diagonal cracks, final merges, and `_empty_rows` in VRAM using small reusable JIT kernels."""
+    nbr_r_d, nbr_l_d, nbr_u_d, nbr_d_d = nbrs_d
+    v_seen, v_d0, v_d1, v_d2, v_d3 = v_shifts
+    v_b0, v_b1, v_b2, v_b3 = v_borders
+    view_spans = v_seen
+
+    axis_0, axis_1 = jnp.int32(0), jnp.int32(1)
+    view_spans, borderline, overflow = _axis_crack_jit(
+        v_seen,
+        nbr_r_d,
+        nbr_l_d,
+        v_b0,
+        v_b1,
+        axis_0,
+        view_spans,
+        borderline,
+        overflow,
+        span_cap=span_cap,
+        cell_cap=cell_cap,
+    )
+    view_spans, borderline, overflow = _axis_crack_jit(
+        v_seen,
+        nbr_u_d,
+        nbr_d_d,
+        v_b2,
+        v_b3,
+        axis_1,
+        view_spans,
+        borderline,
+        overflow,
+        span_cap=span_cap,
+        cell_cap=cell_cap,
+    )
+    view_spans, borderline, overflow = _diag_crack_jit(
+        v_d0, v_d1, v_seen, view_spans, borderline, overflow, span_cap=span_cap, cell_cap=cell_cap
+    )
+    view_spans, borderline, overflow = _diag_crack_jit(
+        v_d2, v_d3, v_seen, view_spans, borderline, overflow, span_cap=span_cap, cell_cap=cell_cap
+    )
+
+    n_cells_d = jnp.int32(n_cells)
+    v_cell, v_lo, v_hi, v_mlo, v_mhi, v_n, borderline, overflow = _empty_rows_jit(
+        view_spans, n_cells_d, borderline, overflow, cell_cap=cell_cap, row_cap=row_cap
+    )
+
+    if c_shifts is not None and c_borders is not None:
+        c_seen, c_d0, c_d1, c_d2, c_d3 = c_shifts
+        c_b0, c_b1, c_b2, c_b3 = c_borders
+        all_unshifted, borderline, overflow = _merge_two_spans_jit(
+            v_seen, c_seen, borderline, overflow, out_cap=span_cap, cell_cap=cell_cap
+        )
+        mover_spans = all_unshifted
+        ab_0, borderline, overflow = _merge_two_spans_jit(
+            v_b0, c_b0, borderline, overflow, out_cap=border_cap, cell_cap=cell_cap
+        )
+        ab_1, borderline, overflow = _merge_two_spans_jit(
+            v_b1, c_b1, borderline, overflow, out_cap=border_cap, cell_cap=cell_cap
+        )
+        mover_spans, borderline, overflow = _axis_crack_jit(
+            all_unshifted,
+            nbr_r_d,
+            nbr_l_d,
+            ab_0,
+            ab_1,
+            axis_0,
+            mover_spans,
+            borderline,
+            overflow,
+            span_cap=span_cap,
+            cell_cap=cell_cap,
+        )
+        ab_2, borderline, overflow = _merge_two_spans_jit(
+            v_b2, c_b2, borderline, overflow, out_cap=border_cap, cell_cap=cell_cap
+        )
+        ab_3, borderline, overflow = _merge_two_spans_jit(
+            v_b3, c_b3, borderline, overflow, out_cap=border_cap, cell_cap=cell_cap
+        )
+        mover_spans, borderline, overflow = _axis_crack_jit(
+            all_unshifted,
+            nbr_u_d,
+            nbr_d_d,
+            ab_2,
+            ab_3,
+            axis_1,
+            mover_spans,
+            borderline,
+            overflow,
+            span_cap=span_cap,
+            cell_cap=cell_cap,
+        )
+        for va, vb, ca, cb in ((v_d0, v_d1, c_d0, c_d1), (v_d2, v_d3, c_d2, c_d3)):
+            aa, borderline, overflow = _merge_two_spans_jit(
+                va, ca, borderline, overflow, out_cap=span_cap, cell_cap=cell_cap
+            )
+            bb, borderline, overflow = _merge_two_spans_jit(
+                vb, cb, borderline, overflow, out_cap=span_cap, cell_cap=cell_cap
+            )
+            mover_spans, borderline, overflow = _diag_crack_jit(
+                aa, bb, all_unshifted, mover_spans, borderline, overflow, span_cap=span_cap, cell_cap=cell_cap
+            )
+        m_cell, m_lo, m_hi, m_mlo, m_mhi, m_n, borderline, overflow = _empty_rows_jit(
+            mover_spans, n_cells_d, borderline, overflow, cell_cap=cell_cap, row_cap=row_cap
+        )
+    else:
+        m_cell, m_lo, m_hi, m_mlo, m_mhi, m_n = v_cell, v_lo, v_hi, v_mlo, v_mhi, v_n
+
+    return (
+        v_cell,
+        v_lo,
+        v_hi,
+        v_mlo,
+        v_mhi,
+        v_n,
+        m_cell,
+        m_lo,
+        m_hi,
+        m_mlo,
+        m_mhi,
+        m_n,
+        borderline,
+        overflow,
+    )
+
+
 def opening_rows_vram(
     v_gpu: GpuSolidIndex,
     c_gpu: GpuSolidIndex,
@@ -1934,7 +2040,7 @@ def opening_rows_vram(
         )
 
     cell_cap, span_cap, row_cap, pair_chunk = _select_part_ladder(n_cells)
-    border_cap = cell_cap * 16
+    border_cap = span_cap // 4
     base, at = cell_grid_fn(part)
     grid_idx = _build_grid_index(at)
     nbrs, border_grids = _part_neighbors_and_borders(part, base, at, cell_cap)
@@ -1958,7 +2064,7 @@ def opening_rows_vram(
         borderline = jnp.zeros((cell_cap,), dtype=jnp.bool_)
         overflow = jnp.bool_(False)
 
-        v_seen, v_d0, v_d1, v_d2, v_d3, borderline, overflow, hb1 = _eval_solid_set_5shifts_vram(
+        v_s0, v_d0, v_d1, v_d2, v_d3, borderline, overflow, hb1 = _eval_solid_set_5shifts_vram(
             v_gpu,
             v_ids,
             base=base,
@@ -1981,12 +2087,15 @@ def opening_rows_vram(
             cells_y_d=cells_y_d,
             cell_cap=cell_cap,
             border_cap=border_cap,
+            pair_chunk=pair_chunk,
             borderline=borderline,
             overflow=overflow,
         )
 
+        c_shifts: tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans, GpuSpans] | None = None
+        c_borders: tuple[GpuSpans, GpuSpans, GpuSpans, GpuSpans] | None = None
         if has_clips:
-            c_seen, c_d0, c_d1, c_d2, c_d3, borderline, overflow, hb3 = _eval_solid_set_5shifts_vram(
+            c_s0, c_d0, c_d1, c_d2, c_d3, borderline, overflow, hb3 = _eval_solid_set_5shifts_vram(
                 c_gpu,
                 c_ids,
                 base=base,
@@ -2009,46 +2118,28 @@ def opening_rows_vram(
                 cells_y_d=cells_y_d,
                 cell_cap=cell_cap,
                 border_cap=border_cap,
+                pair_chunk=pair_chunk,
                 borderline=borderline,
                 overflow=overflow,
             )
+            c_shifts = (c_s0, c_d0, c_d1, c_d2, c_d3)
+            c_borders = (c_b0, c_b1, c_b2, c_b3)
         else:
-            empty_s = _empty_gpu_spans(span_cap)
-            empty_b = _empty_gpu_spans(border_cap)
-            c_seen = c_d0 = c_d1 = c_d2 = c_d3 = empty_s
-            c_b0 = c_b1 = c_b2 = c_b3 = empty_b
             hb3 = hb4 = np.zeros(cell_cap, dtype=np.bool_)
 
-        result_d = _finalize_part_vram_kernel(
-            jnp.int32(n_cells),
-            nbr_r_d,
-            nbr_l_d,
-            nbr_u_d,
-            nbr_d_d,
-            v_seen,
-            v_d0,
-            v_d1,
-            v_d2,
-            v_d3,
-            v_b0,
-            v_b1,
-            v_b2,
-            v_b3,
-            c_seen,
-            c_d0,
-            c_d1,
-            c_d2,
-            c_d3,
-            c_b0,
-            c_b1,
-            c_b2,
-            c_b3,
-            borderline,
-            overflow,
+        result_d = _run_cracks_and_empty_rows_vram(
+            n_cells=n_cells,
+            nbrs_d=(nbr_r_d, nbr_l_d, nbr_u_d, nbr_d_d),
+            v_shifts=(v_s0, v_d0, v_d1, v_d2, v_d3),
+            v_borders=(v_b0, v_b1, v_b2, v_b3),
+            c_shifts=c_shifts,
+            c_borders=c_borders,
+            borderline=borderline,
+            overflow=overflow,
             cell_cap=cell_cap,
             span_cap=span_cap,
+            border_cap=border_cap,
             row_cap=row_cap,
-            has_clips=has_clips,
         )
         # Single D2H readback for the entire part.
         (
