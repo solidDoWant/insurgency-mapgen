@@ -15,12 +15,14 @@ from mapgen.sim.core.movement_pallas import (
     PALLAS_BLOCK_SIZE,
     lean_wall_blocked_pallas,
     sample_headroom_pallas,
+    separation_slide_and_area_pallas,
     update_area_indices_pallas,
     wall_slide_step_pallas,
 )
 from mapgen.sim.core.state import (
     NO_INDEX,
     STANCE_CROUCH,
+    STANCE_PRONE,
     STANCE_STAND,
     AgentState,
     BucketCaps,
@@ -383,3 +385,242 @@ def test_pallas_fall_damage_ceiling_bonk_and_open_obstacles_parity() -> None:
     assert float(got.vel[0, 1, 2]) <= 0.0
     assert float(got.pos[0, 2, 0]) > 34.0 * CELL - HULL_HALF_WIDTH
     assert float(got.pos[0, 3, 0]) > 34.0 * CELL - HULL_HALF_WIDTH
+
+
+def test_pallas_headroom_gating_stance_rising_parity() -> None:
+    """Verify headroom gating parity across standing, crouching, prone rising, and active stance timers."""
+    batch, num_agents = 2, 6
+    caps = BucketCaps(agents=num_agents, doors=2, breakables=2)
+    config = SimConfig(caps=caps, max_move_substeps=2, enable_prone=True)
+    state = init_empty_state(jax.random.PRNGKey(11), batch, caps)
+    tables = _build_multifloor_tables()
+
+    # Lane 0: zero rising requests (exercises all-False block early-out in sample_headroom_pallas).
+    # Lane 1: crouch->stand under low ceiling, prone->stand under crouch-high ceiling (fallback to crouch),
+    # prone->stand under open ceiling, crouch->stand blocked by active stance_timer, standing staying standing,
+    # and dead crouching agent requesting stand.
+    pos_np = np.asarray(
+        [
+            [
+                [6.0 * CELL, 6.0 * CELL, 0.0],
+                [8.0 * CELL, 26.0 * CELL, 0.0],
+                [8.0 * CELL, 26.0 * CELL, 0.0],
+                [6.0 * CELL, 14.0 * CELL, 0.0],
+                [20.0 * CELL, 20.0 * CELL, 0.0],
+                [8.0 * CELL, 26.0 * CELL, 0.0],
+            ],
+            [
+                [8.0 * CELL, 26.0 * CELL, 0.0],  # crouch -> stand under 60u ceiling (blocked)
+                [8.0 * CELL, 26.0 * CELL, 0.0],  # prone -> stand under 60u ceiling (falls back to crouch)
+                [6.0 * CELL, 6.0 * CELL, 0.0],  # prone -> stand under 120u ceiling (rises to stand)
+                [8.0 * CELL, 26.0 * CELL, 0.0],  # crouch -> stand with active stance_timer (skipped)
+                [20.0 * CELL, 20.0 * CELL, 0.0],  # stand -> stand (not rising)
+                [8.0 * CELL, 26.0 * CELL, 0.0],  # dead crouch -> stand
+            ],
+        ],
+        dtype=np.float32,
+    )
+    stance_np = np.asarray(
+        [
+            [STANCE_STAND, STANCE_CROUCH, STANCE_PRONE, STANCE_STAND, STANCE_CROUCH, STANCE_PRONE],
+            [STANCE_CROUCH, STANCE_PRONE, STANCE_PRONE, STANCE_CROUCH, STANCE_STAND, STANCE_CROUCH],
+        ],
+        dtype=np.int8,
+    )
+    want_stance_np = np.asarray(
+        [
+            [STANCE_STAND, STANCE_CROUCH, STANCE_PRONE, STANCE_CROUCH, STANCE_PRONE, STANCE_PRONE],
+            [STANCE_STAND, STANCE_STAND, STANCE_STAND, STANCE_STAND, STANCE_STAND, STANCE_STAND],
+        ],
+        dtype=np.int8,
+    )
+    alive_np = np.asarray(
+        [
+            [True, True, True, True, True, True],
+            [True, True, True, True, True, False],
+        ],
+        dtype=bool,
+    )
+    stance_timer_np = np.zeros((batch, num_agents), dtype=np.float32)
+    stance_timer_np[1, 3] = 0.25
+
+    agents = state.agents._replace(
+        pos=jnp.asarray(pos_np),
+        stance=jnp.asarray(stance_np),
+        alive=jnp.asarray(alive_np),
+        active_mask=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        on_ground=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        stamina=jnp.full((batch, num_agents), float(stamina_max(60.0)), dtype=jnp.float32),
+        motor=state.agents.motor._replace(stance_timer=jnp.asarray(stance_timer_np)),
+    )
+    action = idle_move_action(batch, num_agents)._replace(want_stance=jnp.asarray(want_stance_np))
+
+    got = step_movement(agents, action, tables, config, use_pallas=True, pallas_interpret=True)
+    ref = step_movement(agents, action, tables, config, use_pallas=False)
+    _assert_agents_parity(got, ref)
+    assert int(got.stance[1, 0]) == STANCE_CROUCH
+    assert int(got.stance[1, 1]) == STANCE_CROUCH
+    assert int(got.stance[1, 2]) == STANCE_STAND
+    assert int(got.stance[1, 3]) == STANCE_CROUCH
+
+    # Verify all-False active_mask block early-out directly in sample_headroom_pallas.
+    assert tables.hull_grid is not None
+    assert tables.hull_free is not None
+    head_none = sample_headroom_pallas(
+        tables.hull_grid,
+        tables.hull_free,
+        agents.pos,
+        agents.on_ground,
+        jnp.zeros((batch, num_agents), dtype=jnp.bool_),
+        origin_xy=jnp.zeros((batch, 2), dtype=jnp.float32),
+        cell_size=CELL,
+        body_radius=HULL_HALF_WIDTH,
+        interpret=True,
+    )
+    assert bool(jnp.all(jnp.isinf(head_none)))
+
+
+@pytest.mark.parametrize("batched_tables", [False, True])
+def test_pallas_separation_slide_and_area_parity(batched_tables: bool) -> None:
+    """Verify fused separation_slide_and_area_pallas parity across overlaps, zero-delta, obstacles, and floors."""
+    batch, num_agents = 4, 8
+    caps = BucketCaps(agents=num_agents, doors=2, breakables=2)
+    config = SimConfig(caps=caps, max_move_substeps=2)
+    state = init_empty_state(jax.random.PRNGKey(23), batch, caps)
+    tables = _build_multifloor_tables(batched_batch=batch if batched_tables else None)
+
+    pos_np = np.zeros((batch, num_agents, 3), dtype=np.float32)
+    team_np = np.zeros((batch, num_agents), dtype=np.int8)
+    og_np = np.ones((batch, num_agents), dtype=bool)
+    alive_np = np.ones((batch, num_agents), dtype=bool)
+    active_np = np.ones((batch, num_agents), dtype=bool)
+    cur_area_np = np.zeros((batch, num_agents), dtype=np.int32)
+
+    # Lane 0: zero-delta lane (all agents far apart on floor 0 & floor 1) + all obstacles inactive.
+    pos_np[0] = [
+        [6.0 * CELL, 6.0 * CELL, 0.0],
+        [20.0 * CELL, 6.0 * CELL, 0.0],
+        [38.0 * CELL, 6.0 * CELL, 0.0],
+        [6.0 * CELL, 38.0 * CELL, 0.0],
+        [38.0 * CELL, 38.0 * CELL, 0.0],
+        [10.0 * CELL, 10.0 * CELL, 140.0],  # second floor
+        [20.0 * CELL, 20.0 * CELL, 140.0],  # second floor
+        [36.0 * CELL, 26.0 * CELL, 0.0],
+    ]
+    alive_np[0, 7] = False
+    cur_area_np[0, 7] = 4
+
+    # Lane 1: exact-XY enemy overlap (tie-breaker), teammate keepapart, airborne overlap, wall-adjacent push.
+    pos_np[1] = [
+        [20.0 * CELL, 26.0 * CELL, 0.0],
+        [20.0 * CELL, 26.0 * CELL, 0.0],  # exact same XY as agent 0 (enemy)
+        [22.0 * CELL, 28.0 * CELL, 0.0],  # within KEEPAPART_REACH of 0 & 1 (teammate of 0)
+        [28.0 * CELL - HULL_HALF_WIDTH - 1.0, 18.0 * CELL, 0.0],  # against vertical wall
+        [28.0 * CELL - HULL_HALF_WIDTH - 10.0, 18.0 * CELL, 0.0],  # pushes agent 3 into wall
+        [12.0 * CELL, 12.0 * CELL, 145.0],  # airborne on floor 1
+        [12.0 * CELL + 8.0, 12.0 * CELL, 145.0],  # airborne enemy overlap
+        [-200.0, -200.0, 0.0],
+    ]
+    team_np[1] = [0, 1, 0, 0, 1, 0, 1, 0]
+    og_np[1, 5] = False
+    og_np[1, 6] = False
+    alive_np[1, 7] = False
+    active_np[1, 7] = False
+    cur_area_np[1, 7] = 9
+
+    # Lane 2: closed door only (lane_obs_flags == 1), agents overlapping near door 0.
+    pos_np[2] = [
+        [10.0 * CELL - HULL_HALF_WIDTH - 1.0, 12.0 * CELL, 0.0],
+        [10.0 * CELL - HULL_HALF_WIDTH - 12.0, 12.0 * CELL, 0.0],
+        [6.0 * CELL, 6.0 * CELL, 0.0],
+        [38.0 * CELL, 38.0 * CELL, 0.0],
+        [14.0 * CELL, 14.0 * CELL, 140.0],
+        [14.0 * CELL + 10.0, 14.0 * CELL, 140.0],
+        [38.0 * CELL, 8.0 * CELL, 0.0],
+        [8.0 * CELL, 38.0 * CELL, 0.0],
+    ]
+    team_np[2] = [0, 1, 0, 1, 0, 1, 0, 1]
+
+    # Lane 3: intact breakable only (lane_obs_flags == 2), agents overlapping near breakable 0.
+    pos_np[3] = [
+        [10.0 * CELL - HULL_HALF_WIDTH - 1.0, 22.0 * CELL, 0.0],
+        [10.0 * CELL - HULL_HALF_WIDTH - 12.0, 22.0 * CELL, 0.0],
+        [6.0 * CELL, 6.0 * CELL, 0.0],
+        [38.0 * CELL, 38.0 * CELL, 0.0],
+        [18.0 * CELL, 18.0 * CELL, 140.0],
+        [6.0 * CELL, 38.0 * CELL, 0.0],
+        [38.0 * CELL, 8.0 * CELL, 0.0],
+        [24.0 * CELL, 6.0 * CELL, 0.0],
+    ]
+    team_np[3] = [0, 1, 0, 1, 0, 1, 0, 1]
+
+    # Per-lane obstacle states covering all 4 lane_obs_flags bit patterns: 0, 3, 1, 2.
+    world = state.world._replace(
+        door_open=jnp.asarray(
+            [
+                [True, True],  # lane 0: no blocking door
+                [False, False],  # lane 1: blocking doors + intact breakables
+                [False, True],  # lane 2: blocking door only
+                [True, True],  # lane 3: no blocking door
+            ],
+            dtype=jnp.bool_,
+        ),
+        breakable_hp=jnp.asarray(
+            [
+                [0.0, 0.0],  # lane 0: no intact breakables
+                [50.0, 50.0],  # lane 1: intact breakables
+                [0.0, 0.0],  # lane 2: no intact breakables
+                [50.0, 0.0],  # lane 3: intact breakable only
+            ],
+            dtype=jnp.float32,
+        ),
+    )
+
+    agents = state.agents._replace(
+        pos=jnp.asarray(pos_np),
+        team=jnp.asarray(team_np),
+        on_ground=jnp.asarray(og_np),
+        alive=jnp.asarray(alive_np),
+        active_mask=jnp.asarray(active_np),
+        area_idx=jnp.asarray(cur_area_np),
+        stamina=jnp.full((batch, num_agents), float(stamina_max(60.0)), dtype=jnp.float32),
+    )
+    action = idle_move_action(batch, num_agents)
+
+    got = step_movement(agents, action, tables, config, world=world, use_pallas=True, pallas_interpret=True)
+    ref = step_movement(agents, action, tables, config, world=world, use_pallas=False)
+    _assert_agents_parity(got, ref)
+
+    # Confirm separation actually moved overlapping agents, preserved airborne Z, and assigned floor-1 areas.
+    assert float(jnp.linalg.norm(got.pos[1, 0, :2] - got.pos[1, 1, :2])) > 1.0
+    assert float(got.pos[1, 5, 2]) == pytest.approx(float(ref.pos[1, 5, 2]), abs=1e-6)
+    assert int(got.area_idx[0, 5]) >= 25
+    assert int(got.area_idx[0, 7]) == 4
+    assert int(got.area_idx[1, 7]) == NO_INDEX
+
+    # Direct kernel call test with all-inactive obstacles (lane_obs_flags == 0 everywhere).
+    world_clear = state.world._replace(
+        door_open=jnp.ones((batch, 2), dtype=jnp.bool_),
+        breakable_hp=jnp.zeros((batch, 2), dtype=jnp.float32),
+    )
+    direct_pos, direct_area = separation_slide_and_area_pallas(
+        agents.pos,
+        agents.team,
+        agents.area_idx,
+        tables,
+        on_ground=agents.on_ground,
+        live=agents.alive & agents.active_mask,
+        sep_live=agents.alive & agents.active_mask,
+        active_mask=agents.active_mask,
+        dt=float(config.dt),
+        origin_xy=jnp.zeros((batch, 2), dtype=jnp.float32),
+        cell_size=CELL,
+        body_radius=HULL_HALF_WIDTH,
+        z_band=75.0,
+        world=world_clear,
+        interpret=True,
+    )
+    assert direct_pos.shape == (batch, num_agents, 3)
+    assert direct_area.shape == (batch, num_agents)
+    assert int(direct_area[0, 5]) >= 25
+    assert int(direct_area[1, 7]) == NO_INDEX
