@@ -37,6 +37,7 @@ from _common import (  # noqa: E402
     evaluate_cached_team_exam,
     evaluate_l1_obedience_exam_entry,
     exam_gate_score,
+    flush_background_replay_writes,
     load_map_specs_with_rules,
     parse_csv_names,
     parse_csv_paths,
@@ -443,166 +444,169 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     import jax.numpy as jnp
 
-    for pass_idx, nav_scale in enumerate(plan["nav_progress_schedule"]):
-        if float(nav_scale) < 0.0:
-            raise ValueError(f"nav_progress_scale must be >= 0.0, got {nav_scale}")
-        pass_chunk_len: int | None = plan["staged_bptt_chunk_schedule"][pass_idx]
-        pass_ca_disable = bool(plan["counterattack_disable_schedule"][pass_idx])
-        nav_scale_arr = jnp.asarray(float(nav_scale), dtype=jnp.float32)
-        pass_fit_specs = [
-            spec._replace(tables=spec.tables._replace(nav_progress_scale=nav_scale_arr))
-            for spec in with_counterattack_disable(fit_specs, pass_ca_disable)
-        ]
-        pass_exam_specs = with_counterattack_disable(exam_specs, pass_ca_disable)
-        cfg = build_core_train_config(
-            iterations=args.iterations_per_pass,
-            batch_size=args.batch_size,
-            horizon=args.horizon,
-            hidden_dim=args.hidden_dim,
-            num_minibatches=args.num_minibatches,
-            num_epochs=args.num_epochs,
-            learning_rate=args.learning_rate,
-            ent_coef=args.ent_coef,
-            use_bf16=args.use_bf16,
-            chunk_len=pass_chunk_len,
-            optimizer_mode=args.optimizer_mode,
-            use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
-            use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
-            mup_base_width=args.mup_base_width,
-            num_agents=args.num_agents,
-            num_rays=args.num_rays,
-            max_ticks=args.max_ticks,
-            decision_stride=args.decision_stride,
-            seed=args.seed + pass_idx,
-            checkpoint_every=args.checkpoint_every,
-            resume_from=resume_from,
-            lower_checkpoint=l0_ckpt,
-            use_dense_shaping=True,
-            dense_shaping=shaping,
-            control_full_team=args.control_full_team,
-            randomize_stage=args.randomize_stage,
-            cache_stage_prob=args.cache_stage_prob,
-            cache_near_spawn_prob=args.cache_near_spawn_prob,
-            attacker_frag_stock_max=args.attacker_frag_stock_max,
-            randomize_round_clock=args.randomize_round_clock,
-            map_rotate_every=args.map_rotate_every,
-            map_cache_dir=map_cache_dir,
-            unfreeze_lower_lr_scale=args.unfreeze_lower_lr_scale,
-            lower_ent_coef=args.lower_ent_coef,
-            lower_kl_coef=args.lower_kl_coef,
-            lower_watch_yaw_reward=args.lower_watch_yaw_reward,
-            lower_move_speed_reward=args.lower_move_speed_reward,
-            lower_directive_move_reward=args.lower_directive_move_reward,
-            lower_directive_utility_reward=args.lower_directive_utility_reward,
-            l1_target_jump_penalty=args.l1_target_jump_penalty,
-            include_l2_order=args.include_l2_order,
-            l2_order_dropout_prob=args.l2_order_dropout_prob,
-            obs_min_std=args.obs_min_std,
-            neuron_revival_every=args.neuron_revival_every,
-            neuron_revival_threshold=args.neuron_revival_threshold,
-            hard_state_mix_prob=args.hard_state_mix_prob,
-            hard_state_buffer_size=args.hard_state_buffer_size,
-            hard_state_lead_ticks=args.hard_state_lead_ticks,
-        )
-        opp_idx: int | None = None
-        opp_ckpt: Path | None = None
-        if pfsp_pool is not None and len(pfsp_pool) > 0:
-            opp_idx, opp_ckpt = pfsp_pool.select_opponent(jax.random.key(args.seed + pass_idx))
-            pass_npc_policy = build_pfsp_defender_npc_policy_from_checkpoint(
-                opp_ckpt,
-                default_l0_checkpoint=l0_ckpt,
-                scripted_weight=pfsp_pool.scripted_weight,
+    try:
+        for pass_idx, nav_scale in enumerate(plan["nav_progress_schedule"]):
+            if float(nav_scale) < 0.0:
+                raise ValueError(f"nav_progress_scale must be >= 0.0, got {nav_scale}")
+            pass_chunk_len: int | None = plan["staged_bptt_chunk_schedule"][pass_idx]
+            pass_ca_disable = bool(plan["counterattack_disable_schedule"][pass_idx])
+            nav_scale_arr = jnp.asarray(float(nav_scale), dtype=jnp.float32)
+            pass_fit_specs = [
+                spec._replace(tables=spec.tables._replace(nav_progress_scale=nav_scale_arr))
+                for spec in with_counterattack_disable(fit_specs, pass_ca_disable)
+            ]
+            pass_exam_specs = with_counterattack_disable(exam_specs, pass_ca_disable)
+            cfg = build_core_train_config(
+                iterations=args.iterations_per_pass,
+                batch_size=args.batch_size,
+                horizon=args.horizon,
+                hidden_dim=args.hidden_dim,
+                num_minibatches=args.num_minibatches,
+                num_epochs=args.num_epochs,
+                learning_rate=args.learning_rate,
+                ent_coef=args.ent_coef,
+                use_bf16=args.use_bf16,
+                chunk_len=pass_chunk_len,
+                optimizer_mode=args.optimizer_mode,
+                use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
+                use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
+                mup_base_width=args.mup_base_width,
+                num_agents=args.num_agents,
+                num_rays=args.num_rays,
                 max_ticks=args.max_ticks,
+                decision_stride=args.decision_stride,
+                seed=args.seed + pass_idx,
+                checkpoint_every=args.checkpoint_every,
+                resume_from=resume_from,
+                lower_checkpoint=l0_ckpt,
+                use_dense_shaping=True,
+                dense_shaping=shaping,
+                control_full_team=args.control_full_team,
+                randomize_stage=args.randomize_stage,
+                cache_stage_prob=args.cache_stage_prob,
+                cache_near_spawn_prob=args.cache_near_spawn_prob,
+                attacker_frag_stock_max=args.attacker_frag_stock_max,
+                randomize_round_clock=args.randomize_round_clock,
+                map_rotate_every=args.map_rotate_every,
+                map_cache_dir=map_cache_dir,
+                unfreeze_lower_lr_scale=args.unfreeze_lower_lr_scale,
+                lower_ent_coef=args.lower_ent_coef,
+                lower_kl_coef=args.lower_kl_coef,
+                lower_watch_yaw_reward=args.lower_watch_yaw_reward,
+                lower_move_speed_reward=args.lower_move_speed_reward,
+                lower_directive_move_reward=args.lower_directive_move_reward,
+                lower_directive_utility_reward=args.lower_directive_utility_reward,
+                l1_target_jump_penalty=args.l1_target_jump_penalty,
+                include_l2_order=args.include_l2_order,
+                l2_order_dropout_prob=args.l2_order_dropout_prob,
+                obs_min_std=args.obs_min_std,
+                neuron_revival_every=args.neuron_revival_every,
+                neuron_revival_threshold=args.neuron_revival_threshold,
+                hard_state_mix_prob=args.hard_state_mix_prob,
+                hard_state_buffer_size=args.hard_state_buffer_size,
+                hard_state_lead_ticks=args.hard_state_lead_ticks,
             )
-            result = train_level1_core(pass_fit_specs, out_dir, cfg, npc_policy=pass_npc_policy)
-        else:
-            result = train_level1_core(pass_fit_specs, out_dir, cfg)
-        latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
-        resume_from = latest_dir
-        exam_l0_ckpt = resolve_nested_lower_checkpoint(latest_dir, l0_ckpt)
+            opp_idx: int | None = None
+            opp_ckpt: Path | None = None
+            if pfsp_pool is not None and len(pfsp_pool) > 0:
+                opp_idx, opp_ckpt = pfsp_pool.select_opponent(jax.random.key(args.seed + pass_idx))
+                pass_npc_policy = build_pfsp_defender_npc_policy_from_checkpoint(
+                    opp_ckpt,
+                    default_l0_checkpoint=l0_ckpt,
+                    scripted_weight=pfsp_pool.scripted_weight,
+                    max_ticks=args.max_ticks,
+                )
+                result = train_level1_core(pass_fit_specs, out_dir, cfg, npc_policy=pass_npc_policy)
+            else:
+                result = train_level1_core(pass_fit_specs, out_dir, cfg)
+            latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
+            resume_from = latest_dir
+            exam_l0_ckpt = resolve_nested_lower_checkpoint(latest_dir, l0_ckpt)
 
-        team_exam = evaluate_cached_team_exam(
-            latest_dir,
-            pass_exam_specs,
-            stage="level1-8v8",
-            step=result.steps_completed,
-            cfg=exam_cfg,
-            baseline_cache=baseline_cache,
-            lower_checkpoint=exam_l0_ckpt,
-            control_full_team=bool(args.control_full_team),
-        )
-        _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
-
-        obedience_exam: dict[str, Any] | None = None
-        if args.include_l2_order:
-            obedience_exam = evaluate_l1_obedience_exam_entry(
+            team_exam = evaluate_cached_team_exam(
                 latest_dir,
                 pass_exam_specs,
-                lower_checkpoint=exam_l0_ckpt,
-                stage="level1-obedience",
+                stage="level1-8v8",
                 step=result.steps_completed,
+                cfg=exam_cfg,
+                baseline_cache=baseline_cache,
+                lower_checkpoint=exam_l0_ckpt,
                 control_full_team=bool(args.control_full_team),
             )
-            _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
+            _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
 
-        score = exam_gate_score(team_exam)
-        improved, best_score, snap_dir = _snapshot_best(
-            checkpoints_dir,
-            latest_dir,
-            step=result.steps_completed,
-            score=score,
-            best_score=best_score,
-            always_snapshot=True,
-        )
-        if improved:
-            best_step = result.steps_completed
+            obedience_exam: dict[str, Any] | None = None
+            if args.include_l2_order:
+                obedience_exam = evaluate_l1_obedience_exam_entry(
+                    latest_dir,
+                    pass_exam_specs,
+                    lower_checkpoint=exam_l0_ckpt,
+                    stage="level1-obedience",
+                    step=result.steps_completed,
+                    control_full_team=bool(args.control_full_team),
+                )
+                _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
 
-        if pfsp_pool is not None:
-            if opp_idx is not None:
-                pfsp_pool.update_win_rate(opp_idx, float(team_exam["scores"].get("win_rate", 0.0)))
-            pfsp_pool.add_checkpoint(snap_dir if snap_dir is not None else latest_dir)
-
-        if args.export_replays:
-            ckpt_name = resolve_pass_checkpoint_name(
+            score = exam_gate_score(team_exam)
+            improved, best_score, snap_dir = _snapshot_best(
                 checkpoints_dir,
+                latest_dir,
                 step=result.steps_completed,
-                snap_dir=snap_dir,
+                score=score,
+                best_score=best_score,
+                always_snapshot=True,
             )
-            replay_l0_ckpt = resolve_nested_lower_checkpoint(checkpoints_dir / ckpt_name, l0_ckpt)
-            proc = spawn_pass_replay_export(
-                out_dir,
-                args.maps_dir,
-                checkpoint=ckpt_name,
-                l0_checkpoint=replay_l0_ckpt,
-                held_out=plan["exam_maps"],
-                episodes=args.replay_episodes,
-                keep=args.replay_keep,
-                max_ticks=args.exam_max_ticks,
-                map_specs=pass_exam_specs,
-                map_cache_dir=map_cache_dir,
-                async_write=True,
+            if improved:
+                best_step = result.steps_completed
+
+            if pfsp_pool is not None:
+                if opp_idx is not None:
+                    pfsp_pool.update_win_rate(opp_idx, float(team_exam["scores"].get("win_rate", 0.0)))
+                pfsp_pool.add_checkpoint(snap_dir if snap_dir is not None else latest_dir)
+
+            if args.export_replays:
+                ckpt_name = resolve_pass_checkpoint_name(
+                    checkpoints_dir,
+                    step=result.steps_completed,
+                    snap_dir=snap_dir,
+                )
+                replay_l0_ckpt = resolve_nested_lower_checkpoint(checkpoints_dir / ckpt_name, l0_ckpt)
+                proc = spawn_pass_replay_export(
+                    out_dir,
+                    args.maps_dir,
+                    checkpoint=ckpt_name,
+                    l0_checkpoint=replay_l0_ckpt,
+                    held_out=plan["exam_maps"],
+                    episodes=args.replay_episodes,
+                    keep=args.replay_keep,
+                    max_ticks=args.exam_max_ticks,
+                    map_specs=pass_exam_specs,
+                    map_cache_dir=map_cache_dir,
+                    async_write=True,
+                )
+                if proc is not None:
+                    replay_exports.append((ckpt_name, proc))
+
+            pass_records.append(
+                {
+                    "pass": pass_idx + 1,
+                    "step": result.steps_completed,
+                    "nav_progress_scale": float(nav_scale),
+                    "counterattack_disable": pass_ca_disable,
+                    "pfsp_opponent": str(opp_ckpt) if opp_ckpt is not None else None,
+                    "pfsp_pool_size": len(pfsp_pool) if pfsp_pool is not None else 0,
+                    "gate_score": score,
+                    "improved_best": improved,
+                    "snapshot": str(snap_dir) if snap_dir is not None else None,
+                    "team_exam": team_exam,
+                    "obedience_exam": obedience_exam,
+                    "final_metrics": result.final_metrics,
+                }
             )
-            if proc is not None:
-                replay_exports.append((ckpt_name, proc))
 
-        pass_records.append(
-            {
-                "pass": pass_idx + 1,
-                "step": result.steps_completed,
-                "nav_progress_scale": float(nav_scale),
-                "counterattack_disable": pass_ca_disable,
-                "pfsp_opponent": str(opp_ckpt) if opp_ckpt is not None else None,
-                "pfsp_pool_size": len(pfsp_pool) if pfsp_pool is not None else 0,
-                "gate_score": score,
-                "improved_best": improved,
-                "snapshot": str(snap_dir) if snap_dir is not None else None,
-                "team_exam": team_exam,
-                "obedience_exam": obedience_exam,
-                "final_metrics": result.final_metrics,
-            }
-        )
-
-    replay_exit_codes = wait_for_replay_exports(replay_exports)
+        replay_exit_codes = wait_for_replay_exports(replay_exports)
+    finally:
+        flush_background_replay_writes()
     replay_rc = summarize_replay_exit_code(replay_exit_codes)
 
     summary: dict[str, Any] = {

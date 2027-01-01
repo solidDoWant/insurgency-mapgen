@@ -41,6 +41,7 @@ from _common import (  # noqa: E402
     evaluate_cached_team_exam,
     evaluate_l0_obedience_exam_entry,
     exam_gate_score,
+    flush_background_replay_writes,
     load_map_specs_with_rules,
     parse_csv_names,
     resolve_checkpoint_path,
@@ -1025,208 +1026,211 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     curriculum_sessions: dict[tuple[int, bool, bool, bool, bool, int | None], _L0CurriculumSession] = {}
     carried_state: _L0InMemoryState | None = None
 
-    for pass_idx in range(args.passes):
-        pass_chunk_len: int | None = plan["staged_bptt_chunk_schedule"][pass_idx]
-        stage: L0CurriculumPass | None = (
-            _resolve_curriculum_stage(pass_idx, horizon_override=args.horizon) if args.use_curriculum else None
-        )
-        if stage is not None:
-            pass_fit_specs, stage_num_agents = _configure_map_specs_for_stage(
-                fit_specs, stage, resolved_train_num_agents
+    try:
+        for pass_idx in range(args.passes):
+            pass_chunk_len: int | None = plan["staged_bptt_chunk_schedule"][pass_idx]
+            stage: L0CurriculumPass | None = (
+                _resolve_curriculum_stage(pass_idx, horizon_override=args.horizon) if args.use_curriculum else None
             )
-            cfg = build_core_train_config(
-                iterations=args.iterations_per_pass,
-                batch_size=args.batch_size,
-                horizon=stage.horizon,
-                hidden_dim=args.hidden_dim,
-                num_minibatches=args.num_minibatches,
-                num_epochs=args.num_epochs,
-                learning_rate=stage.learning_rate,
-                clip_eps=stage.clip_eps,
-                ent_coef=stage.ent_coef,
-                use_bf16=args.use_bf16,
-                chunk_len=pass_chunk_len,
-                optimizer_mode=args.optimizer_mode,
-                use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
-                use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
-                mup_base_width=args.mup_base_width,
-                num_agents=stage_num_agents,
-                num_rays=args.num_rays,
-                max_ticks=stage.max_ticks,
-                seed=args.seed + pass_idx,
-                pickup_order_prob=args.pickup_order_prob,
-                checkpoint_every=args.checkpoint_every,
-                resume_from=resume_from,
-                randomize_round_clock=False,
-                map_rotate_every=args.map_rotate_every,
-                map_cache_dir=map_cache_dir,
-                include_l1_directive=args.include_l1_directive,
-                directive_renew_ticks=args.directive_renew_ticks,
-                obs_min_std=args.obs_min_std,
-                reload_log_std=args.reload_log_std if pass_idx == 0 else None,
-                action_mean_hinge_coef=args.action_mean_hinge_coef,
-                l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
-                l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
-                neuron_revival_every=args.neuron_revival_every,
-                neuron_revival_threshold=args.neuron_revival_threshold,
-                hard_state_mix_prob=args.hard_state_mix_prob,
-                hard_state_buffer_size=args.hard_state_buffer_size,
-                hard_state_lead_ticks=args.hard_state_lead_ticks,
-            )
-            session_key = (
-                stage_num_agents,
-                stage.enable_doors,
-                stage.enable_pickups,
-                stage.enable_objectives,
-                stage.enable_explosives,
-                pass_chunk_len,
-            )
-            curriculum_session = curriculum_sessions.get(session_key)
-            if curriculum_session is None:
-                session_cfg = (
-                    dataclasses.replace(cfg, obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(resume_from)))
-                    if resume_from is not None
-                    else cfg
+            if stage is not None:
+                pass_fit_specs, stage_num_agents = _configure_map_specs_for_stage(
+                    fit_specs, stage, resolved_train_num_agents
                 )
-                curriculum_session = _build_l0_curriculum_session(pass_fit_specs, session_cfg, stage)
-                curriculum_sessions[session_key] = curriculum_session
-            result, carried_state = _train_l0_curriculum_pass_with_state(
-                pass_fit_specs,
-                out_dir,
-                cfg,
-                stage,
-                compiled_session=curriculum_session,
-                initial_state=carried_state,
-            )
-            fixed_directive = bool(args.include_l1_directive)
-        else:
-            cfg = build_core_train_config(
-                iterations=args.iterations_per_pass,
-                batch_size=args.batch_size,
-                horizon=resolved_horizon,
-                hidden_dim=args.hidden_dim,
-                num_minibatches=args.num_minibatches,
-                num_epochs=args.num_epochs,
-                learning_rate=args.learning_rate,
-                ent_coef=args.ent_coef,
-                use_bf16=args.use_bf16,
-                chunk_len=pass_chunk_len,
-                optimizer_mode=args.optimizer_mode,
-                use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
-                use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
-                mup_base_width=args.mup_base_width,
-                num_agents=resolved_train_num_agents,
-                num_rays=args.num_rays,
-                max_ticks=args.max_ticks,
-                seed=args.seed + pass_idx,
-                pickup_order_prob=args.pickup_order_prob,
-                checkpoint_every=args.checkpoint_every,
-                resume_from=resume_from,
-                randomize_round_clock=args.randomize_round_clock,
-                map_rotate_every=args.map_rotate_every,
-                map_cache_dir=map_cache_dir,
-                include_l1_directive=args.include_l1_directive,
-                directive_renew_ticks=args.directive_renew_ticks,
-                obs_min_std=args.obs_min_std,
-                reload_log_std=args.reload_log_std if pass_idx == 0 else None,
-                action_mean_hinge_coef=args.action_mean_hinge_coef,
-                l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
-                l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
-                neuron_revival_every=args.neuron_revival_every,
-                neuron_revival_threshold=args.neuron_revival_threshold,
-                hard_state_mix_prob=args.hard_state_mix_prob,
-                hard_state_buffer_size=args.hard_state_buffer_size,
-                hard_state_lead_ticks=args.hard_state_lead_ticks,
-            )
-            result = train_level0_core(fit_specs, out_dir, cfg)
-            carried_state = None
-            fixed_directive = bool(args.include_l1_directive)
-        latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
-        resume_from = latest_dir
+                cfg = build_core_train_config(
+                    iterations=args.iterations_per_pass,
+                    batch_size=args.batch_size,
+                    horizon=stage.horizon,
+                    hidden_dim=args.hidden_dim,
+                    num_minibatches=args.num_minibatches,
+                    num_epochs=args.num_epochs,
+                    learning_rate=stage.learning_rate,
+                    clip_eps=stage.clip_eps,
+                    ent_coef=stage.ent_coef,
+                    use_bf16=args.use_bf16,
+                    chunk_len=pass_chunk_len,
+                    optimizer_mode=args.optimizer_mode,
+                    use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
+                    use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
+                    mup_base_width=args.mup_base_width,
+                    num_agents=stage_num_agents,
+                    num_rays=args.num_rays,
+                    max_ticks=stage.max_ticks,
+                    seed=args.seed + pass_idx,
+                    pickup_order_prob=args.pickup_order_prob,
+                    checkpoint_every=args.checkpoint_every,
+                    resume_from=resume_from,
+                    randomize_round_clock=False,
+                    map_rotate_every=args.map_rotate_every,
+                    map_cache_dir=map_cache_dir,
+                    include_l1_directive=args.include_l1_directive,
+                    directive_renew_ticks=args.directive_renew_ticks,
+                    obs_min_std=args.obs_min_std,
+                    reload_log_std=args.reload_log_std if pass_idx == 0 else None,
+                    action_mean_hinge_coef=args.action_mean_hinge_coef,
+                    l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
+                    l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
+                    neuron_revival_every=args.neuron_revival_every,
+                    neuron_revival_threshold=args.neuron_revival_threshold,
+                    hard_state_mix_prob=args.hard_state_mix_prob,
+                    hard_state_buffer_size=args.hard_state_buffer_size,
+                    hard_state_lead_ticks=args.hard_state_lead_ticks,
+                )
+                session_key = (
+                    stage_num_agents,
+                    stage.enable_doors,
+                    stage.enable_pickups,
+                    stage.enable_objectives,
+                    stage.enable_explosives,
+                    pass_chunk_len,
+                )
+                curriculum_session = curriculum_sessions.get(session_key)
+                if curriculum_session is None:
+                    session_cfg = (
+                        dataclasses.replace(cfg, obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(resume_from)))
+                        if resume_from is not None
+                        else cfg
+                    )
+                    curriculum_session = _build_l0_curriculum_session(pass_fit_specs, session_cfg, stage)
+                    curriculum_sessions[session_key] = curriculum_session
+                result, carried_state = _train_l0_curriculum_pass_with_state(
+                    pass_fit_specs,
+                    out_dir,
+                    cfg,
+                    stage,
+                    compiled_session=curriculum_session,
+                    initial_state=carried_state,
+                )
+                fixed_directive = bool(args.include_l1_directive)
+            else:
+                cfg = build_core_train_config(
+                    iterations=args.iterations_per_pass,
+                    batch_size=args.batch_size,
+                    horizon=resolved_horizon,
+                    hidden_dim=args.hidden_dim,
+                    num_minibatches=args.num_minibatches,
+                    num_epochs=args.num_epochs,
+                    learning_rate=args.learning_rate,
+                    ent_coef=args.ent_coef,
+                    use_bf16=args.use_bf16,
+                    chunk_len=pass_chunk_len,
+                    optimizer_mode=args.optimizer_mode,
+                    use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
+                    use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
+                    mup_base_width=args.mup_base_width,
+                    num_agents=resolved_train_num_agents,
+                    num_rays=args.num_rays,
+                    max_ticks=args.max_ticks,
+                    seed=args.seed + pass_idx,
+                    pickup_order_prob=args.pickup_order_prob,
+                    checkpoint_every=args.checkpoint_every,
+                    resume_from=resume_from,
+                    randomize_round_clock=args.randomize_round_clock,
+                    map_rotate_every=args.map_rotate_every,
+                    map_cache_dir=map_cache_dir,
+                    include_l1_directive=args.include_l1_directive,
+                    directive_renew_ticks=args.directive_renew_ticks,
+                    obs_min_std=args.obs_min_std,
+                    reload_log_std=args.reload_log_std if pass_idx == 0 else None,
+                    action_mean_hinge_coef=args.action_mean_hinge_coef,
+                    l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
+                    l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
+                    neuron_revival_every=args.neuron_revival_every,
+                    neuron_revival_threshold=args.neuron_revival_threshold,
+                    hard_state_mix_prob=args.hard_state_mix_prob,
+                    hard_state_buffer_size=args.hard_state_buffer_size,
+                    hard_state_lead_ticks=args.hard_state_lead_ticks,
+                )
+                result = train_level0_core(fit_specs, out_dir, cfg)
+                carried_state = None
+                fixed_directive = bool(args.include_l1_directive)
+            latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
+            resume_from = latest_dir
 
-        team_exam = evaluate_cached_team_exam(
-            latest_dir,
-            exam_specs,
-            stage="level0-8v8",
-            step=result.steps_completed,
-            cfg=exam_cfg,
-            baseline_cache=baseline_cache,
-            fixed_objective_directive=fixed_directive,
-        )
-        _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
-
-        combat_exam: dict[str, Any] | None = None
-        if not args.skip_combat_exam:
-            combat_exam = evaluate_cached_l0_combat_exam(
+            team_exam = evaluate_cached_team_exam(
                 latest_dir,
                 exam_specs,
-                stage="level0-combat",
+                stage="level0-8v8",
                 step=result.steps_completed,
                 cfg=exam_cfg,
                 baseline_cache=baseline_cache,
-                max_ticks=args.combat_exam_ticks,
+                fixed_objective_directive=fixed_directive,
             )
-            _sync_dashboard_exams(out_dir, combat_exam, extra_dashboard_dirs=args.dashboard_dir)
+            _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
 
-        obedience_exam: dict[str, Any] | None = None
-        if args.include_l1_directive:
-            obedience_exam = evaluate_l0_obedience_exam_entry(
-                latest_dir,
-                exam_specs,
-                stage="level0-obedience",
-                step=result.steps_completed,
-            )
-            _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
+            combat_exam: dict[str, Any] | None = None
+            if not args.skip_combat_exam:
+                combat_exam = evaluate_cached_l0_combat_exam(
+                    latest_dir,
+                    exam_specs,
+                    stage="level0-combat",
+                    step=result.steps_completed,
+                    cfg=exam_cfg,
+                    baseline_cache=baseline_cache,
+                    max_ticks=args.combat_exam_ticks,
+                )
+                _sync_dashboard_exams(out_dir, combat_exam, extra_dashboard_dirs=args.dashboard_dir)
 
-        score = exam_gate_score(team_exam)
-        improved, best_score, snap_dir = _snapshot_best(
-            checkpoints_dir,
-            latest_dir,
-            step=result.steps_completed,
-            score=score,
-            best_score=best_score,
-            always_snapshot=True,
-        )
-        if improved:
-            best_step = result.steps_completed
+            obedience_exam: dict[str, Any] | None = None
+            if args.include_l1_directive:
+                obedience_exam = evaluate_l0_obedience_exam_entry(
+                    latest_dir,
+                    exam_specs,
+                    stage="level0-obedience",
+                    step=result.steps_completed,
+                )
+                _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
 
-        if args.export_replays:
-            ckpt_name = resolve_pass_checkpoint_name(
+            score = exam_gate_score(team_exam)
+            improved, best_score, snap_dir = _snapshot_best(
                 checkpoints_dir,
+                latest_dir,
                 step=result.steps_completed,
-                snap_dir=snap_dir,
+                score=score,
+                best_score=best_score,
+                always_snapshot=True,
             )
-            proc = spawn_pass_replay_export(
-                out_dir,
-                args.maps_dir,
-                checkpoint=ckpt_name,
-                held_out=plan["exam_maps"],
-                episodes=args.replay_episodes,
-                keep=args.replay_keep,
-                max_ticks=args.exam_max_ticks,
-                map_specs=exam_specs,
-                map_cache_dir=map_cache_dir,
-                async_write=True,
+            if improved:
+                best_step = result.steps_completed
+
+            if args.export_replays:
+                ckpt_name = resolve_pass_checkpoint_name(
+                    checkpoints_dir,
+                    step=result.steps_completed,
+                    snap_dir=snap_dir,
+                )
+                proc = spawn_pass_replay_export(
+                    out_dir,
+                    args.maps_dir,
+                    checkpoint=ckpt_name,
+                    held_out=plan["exam_maps"],
+                    episodes=args.replay_episodes,
+                    keep=args.replay_keep,
+                    max_ticks=args.exam_max_ticks,
+                    map_specs=exam_specs,
+                    map_cache_dir=map_cache_dir,
+                    async_write=True,
+                )
+                if proc is not None:
+                    replay_exports.append((ckpt_name, proc))
+
+            pass_records.append(
+                {
+                    "pass": pass_idx + 1,
+                    "curriculum_pass": stage.to_dict(pass_num=pass_idx + 1) if stage is not None else None,
+                    "step": result.steps_completed,
+                    "gate_score": score,
+                    "improved_best": improved,
+                    "snapshot": str(snap_dir) if snap_dir is not None else None,
+                    "team_exam": team_exam,
+                    "combat_exam": combat_exam,
+                    "obedience_exam": obedience_exam,
+                    "final_metrics": result.final_metrics,
+                }
             )
-            if proc is not None:
-                replay_exports.append((ckpt_name, proc))
 
-        pass_records.append(
-            {
-                "pass": pass_idx + 1,
-                "curriculum_pass": stage.to_dict(pass_num=pass_idx + 1) if stage is not None else None,
-                "step": result.steps_completed,
-                "gate_score": score,
-                "improved_best": improved,
-                "snapshot": str(snap_dir) if snap_dir is not None else None,
-                "team_exam": team_exam,
-                "combat_exam": combat_exam,
-                "obedience_exam": obedience_exam,
-                "final_metrics": result.final_metrics,
-            }
-        )
-
-    replay_exit_codes = wait_for_replay_exports(replay_exports)
+        replay_exit_codes = wait_for_replay_exports(replay_exports)
+    finally:
+        flush_background_replay_writes()
     replay_rc = summarize_replay_exit_code(replay_exit_codes)
 
     summary: dict[str, Any] = {

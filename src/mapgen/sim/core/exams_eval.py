@@ -573,6 +573,56 @@ _BASELINE_KIND_MAP: Final[dict[str, int]] = {
     "random": _BASELINE_RANDOM,
     "idle": _BASELINE_IDLE,
 }
+_EXAM_WHILE_CHUNK_SIZE: Final[int] = 8
+
+
+def _chunked_while_loop[CarryT](
+    has_ongoing: Callable[[CarryT], jax.Array],
+    body: Callable[[jax.Array, CarryT], CarryT],
+    init_carry: CarryT,
+    *,
+    max_ticks: jax.Array,
+    chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
+) -> CarryT:
+    """Run ``body(t, carry)`` until ``t >= max_ticks`` or ``~has_ongoing(carry)``, checking every ``chunk_size`` ticks.
+
+    Traces ``body`` exactly once inside a single ``jax.lax.while_loop`` whose inner body runs a
+    fixed-length ``jax.lax.fori_loop(0, chunk_size, ...)`` with ``t < max_ticks`` masking so
+    non-multiple ``max_ticks`` remain bit-exact with ``chunk_size == 1`` without duplicating HLO.
+    """
+    if chunk_size <= 1:
+
+        def _single_cond(loop_state: tuple[jax.Array, CarryT]) -> jax.Array:
+            t, carry = loop_state
+            return (t < max_ticks) & has_ongoing(carry)
+
+        def _single_step(loop_state: tuple[jax.Array, CarryT]) -> tuple[jax.Array, CarryT]:
+            t, carry = loop_state
+            return t + jnp.int32(1), body(t, carry)
+
+        _, final_carry = jax.lax.while_loop(_single_cond, _single_step, (jnp.int32(0), init_carry))
+        return final_carry
+
+    chunk_i32 = jnp.int32(chunk_size)
+
+    def _chunk_cond(loop_state: tuple[jax.Array, CarryT]) -> jax.Array:
+        t, carry = loop_state
+        return (t < max_ticks) & has_ongoing(carry)
+
+    def _chunk_step(loop_state: tuple[jax.Array, CarryT]) -> tuple[jax.Array, CarryT]:
+        t0, carry0 = loop_state
+
+        def _inner(i: jax.Array, carry: CarryT) -> CarryT:
+            t = t0 + i
+            in_bounds = t < max_ticks
+            cand = body(t, carry)
+            return jax.tree.map(lambda prev, nxt: jnp.where(in_bounds, nxt, prev), carry, cand)
+
+        next_carry = jax.lax.fori_loop(0, chunk_size, _inner, carry0)
+        return t0 + chunk_i32, next_carry
+
+    _, final_carry = jax.lax.while_loop(_chunk_cond, _chunk_step, (jnp.int32(0), init_carry))
+    return final_carry
 
 
 def _team_control_mask(
@@ -1125,6 +1175,7 @@ def _select_exam_policy_action(
         "deterministic",
         "policy_meta",
         "lower_meta",
+        "while_chunk_size",
     ),
 )
 def _eval_exam_rollout_jit(
@@ -1150,6 +1201,7 @@ def _eval_exam_rollout_jit(
     baseline_kind: jax.Array | None = None,
     baseline_controlled_agent: jax.Array | None = None,
     baseline_full_team: jax.Array | None = None,
+    while_chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
 ) -> _ExamBatchOut:
     """Module-level compiled batched exam rollout (zero nested ``jax.jit``)."""
     eff_ctrl_agent: int | jax.Array = (
@@ -1352,15 +1404,13 @@ def _eval_exam_rollout_jit(
         )
         return next_carry
 
-    def _cond(loop_state: tuple[jax.Array, _ExamCarry]) -> jax.Array:
-        t, carry = loop_state
-        return (t < max_ticks) & jnp.any(carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
-
-    def _step(loop_state: tuple[jax.Array, _ExamCarry]) -> tuple[jax.Array, _ExamCarry]:
-        t, carry = loop_state
-        return t + jnp.int32(1), _body(t, carry)
-
-    _, final_carry = jax.lax.while_loop(_cond, _step, (jnp.int32(0), init_carry))
+    final_carry = _chunked_while_loop(
+        lambda c: jnp.any(c.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)),
+        _body,
+        init_carry,
+        max_ticks=max_ticks,
+        chunk_size=while_chunk_size,
+    )
     outcome = final_carry.state.objectives.outcome
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
     is_def = (ctrl_team != jnp.int8(rules.attacking_team)) & (ctrl_team != jnp.int8(TEAM_NONE))
@@ -1528,39 +1578,55 @@ def _eval_l2_lower_stack(
     l0_obs_norm: RunningStats | None,
     l0_meta: _PolicyStaticMeta | None,
     deterministic: bool,
+    ctrl_slice: tuple[int, int] | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Evaluate frozen L1 -> L0 (or direct L0) lower policies for one Level-2 exam tick."""
     next_l1_h = carry.l1_hidden
     next_l0_h = carry.l0_hidden
     next_last_l1 = carry.last_l1_action
     next_dir = carry.active_directive
+    ctrl_start, ctrl_end = (0, num_agents) if ctrl_slice is None else ctrl_slice
+    num_ctrl = ctrl_end - ctrl_start
+    use_slice = (ctrl_start != 0) or (ctrl_end != num_agents)
 
     need_ord_mask = (l1_meta is not None and bool(l1_meta.categorical_action_slices)) or (
         l0_meta is not None and bool(l0_meta.categorical_action_slices)
     )
     ord_mask_flat = (
-        ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
-            batch_size * num_agents, -1
-        )
+        _slice_ctrl_agents(
+            ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world),
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        ).reshape(batch_size * num_ctrl, -1)
         if need_ord_mask
         else None
     )
 
     if l1_params is not None and l1_obs_norm is not None and l1_meta is not None:
-        l2_order_obs = project_l2_order_obs(next_orders, carry.state.agents).reshape(batch_size * num_agents, -1)
+        l2_order_obs = _slice_ctrl_agents(
+            project_l2_order_obs(next_orders, carry.state.agents),
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        ).reshape(batch_size * num_ctrl, -1)
         l1_mask_flat = (
-            l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
-                batch_size * num_agents, -1
-            )
+            _slice_ctrl_agents(
+                l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world),
+                ctrl_start,
+                ctrl_end,
+                use_slice=use_slice,
+            ).reshape(batch_size * num_ctrl, -1)
             if l1_meta.action_dim == L1_ACTION_DIM
             else ord_mask_flat
         )
         l1_cat_masks = _flat_ord_cat_masks(l1_meta, ord_mask_flat, l1_mask=l1_mask_flat)
+        l1_h_ctrl = _slice_ctrl_agents(carry.l1_hidden, ctrl_start, ctrl_end, use_slice=use_slice)
         cand_l1_flat, cand_l1_h_flat = _eval_policy_step(
             l1_params,
             l1_obs_norm,
             obs_flat,
-            carry.l1_hidden.reshape(batch_size * num_agents, -1),
+            l1_h_ctrl.reshape(batch_size * num_ctrl, -1),
             done_b=done_flat,
             p_meta=l1_meta,
             suffix_b=l2_order_obs,
@@ -1569,20 +1635,31 @@ def _eval_l2_lower_stack(
             key=k_l1,
             categorical_masks=l1_cat_masks,
         )
-        cand_l1 = cand_l1_flat.reshape(batch_size, num_agents, int(cand_l1_flat.shape[-1]))
-        cand_l1_h = cand_l1_h_flat.reshape(batch_size, num_agents, -1)
+        cand_l1 = cand_l1_flat.reshape(batch_size, num_ctrl, int(cand_l1_flat.shape[-1]))
+        cand_l1_h = cand_l1_h_flat.reshape(batch_size, num_ctrl, -1)
         l1_stride = max(1, l1_meta.decision_stride)
         update_l1 = (
             (carry.state.tick % jnp.int32(l1_stride)) == jnp.int32(0)
             if l1_stride > 1
             else jnp.ones((batch_size,), dtype=jnp.bool_)
         )
-        l1_act = jnp.where(update_l1[:, None, None], cand_l1, carry.last_l1_action) if l1_stride > 1 else cand_l1
-        next_l1_h = jnp.where(update_l1[:, None, None], cand_l1_h, carry.l1_hidden) if l1_stride > 1 else cand_l1_h
-        next_last_l1 = l1_act
+        if l1_stride > 1:
+            prev_last_l1 = _slice_ctrl_agents(carry.last_l1_action, ctrl_start, ctrl_end, use_slice=use_slice)
+            l1_act_ctrl = jnp.where(update_l1[:, None, None], cand_l1, prev_last_l1)
+            next_l1_h_ctrl = jnp.where(update_l1[:, None, None], cand_l1_h, l1_h_ctrl)
+        else:
+            l1_act_ctrl, next_l1_h_ctrl = cand_l1, cand_l1_h
+        next_l1_h = _scatter_ctrl_agents(carry.l1_hidden, next_l1_h_ctrl, ctrl_start, ctrl_end, use_slice=use_slice)
+        next_last_l1 = _scatter_ctrl_agents(
+            carry.last_l1_action, l1_act_ctrl, ctrl_start, ctrl_end, use_slice=use_slice
+        )
         if l0_params is None or l0_obs_norm is None or l0_meta is None:
-            return _pad_legacy_flat_action(l1_act), next_l1_h, next_l0_h, next_last_l1, next_dir
-        cand_dir = decode_l1_directive(_normalize_l1_action(cand_l1), carry.state.agents)
+            flat_ctrl = _pad_ctrl_agents(
+                _pad_legacy_flat_action(l1_act_ctrl), num_agents, ctrl_start, ctrl_end, use_slice=use_slice
+            )
+            return flat_ctrl, next_l1_h, next_l0_h, next_last_l1, next_dir
+        cand_l1_full = _pad_ctrl_agents(cand_l1, num_agents, ctrl_start, ctrl_end, use_slice=use_slice)
+        cand_dir = decode_l1_directive(_normalize_l1_action(cand_l1_full), carry.state.agents)
         next_dir = _select_lane_mask(update_l1, cand_dir, carry.active_directive) if l1_stride > 1 else cand_dir
     else:
         assert l0_params is not None
@@ -1590,13 +1667,19 @@ def _eval_l2_lower_stack(
         assert l0_meta is not None
         next_dir = _bot_order_to_l1_directive(next_orders, carry.state.agents)
 
-    dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(batch_size * num_agents, -1)
+    dir_obs_flat = _slice_ctrl_agents(
+        project_l1_directive_obs(next_dir, carry.state.agents),
+        ctrl_start,
+        ctrl_end,
+        use_slice=use_slice,
+    ).reshape(batch_size * num_ctrl, -1)
     l0_cat_masks = _flat_ord_cat_masks(l0_meta, ord_mask_flat)
+    l0_h_ctrl = _slice_ctrl_agents(carry.l0_hidden, ctrl_start, ctrl_end, use_slice=use_slice)
     l0_flat, next_l0_h_flat = _eval_policy_step(
         l0_params,
         l0_obs_norm,
         obs_flat,
-        carry.l0_hidden.reshape(batch_size * num_agents, -1),
+        l0_h_ctrl.reshape(batch_size * num_ctrl, -1),
         done_b=done_flat,
         p_meta=l0_meta,
         suffix_b=dir_obs_flat,
@@ -1604,8 +1687,20 @@ def _eval_l2_lower_stack(
         key=k_l0,
         categorical_masks=l0_cat_masks,
     )
-    next_l0_h = next_l0_h_flat.reshape(batch_size, num_agents, -1)
-    flat_ctrl = _pad_legacy_flat_action(l0_flat).reshape(batch_size, num_agents, -1)
+    next_l0_h = _scatter_ctrl_agents(
+        carry.l0_hidden,
+        next_l0_h_flat.reshape(batch_size, num_ctrl, -1),
+        ctrl_start,
+        ctrl_end,
+        use_slice=use_slice,
+    )
+    flat_ctrl = _pad_ctrl_agents(
+        _pad_legacy_flat_action(l0_flat).reshape(batch_size, num_ctrl, -1),
+        num_agents,
+        ctrl_start,
+        ctrl_end,
+        use_slice=use_slice,
+    )
     return flat_ctrl, next_l1_h, next_l0_h, next_last_l1, next_dir
 
 
@@ -1638,13 +1733,12 @@ def _select_l2_exam_ctrl_action(
     done_b = carry.state.objectives.outcome != jnp.int8(0)
     k_l2, k_l1, k_l0, k_ord = jax.random.split(act_key, 4)
 
-    obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
     if disable_l2_orders:
         next_l2_h = carry.l2_hidden
         next_orders = empty_bot_order(batch_size, num_agents)
     else:
         cmd_obs = extract_commander_obs(
-            obs_all,
+            jnp.zeros((batch_size, 0), dtype=jnp.float32),
             carry.state,
             controlled_agent=controlled_agent,
             controlled_mask=ctrl_mask,
@@ -1697,8 +1791,14 @@ def _select_l2_exam_ctrl_action(
             carry.active_directive,
         )
 
-    obs_flat = obs_all.reshape(batch_size * num_agents, -1)
-    done_flat = jnp.broadcast_to(done_b[:, None], (batch_size, num_agents)).reshape(batch_size * num_agents)
+    ctrl_slice = _half_team_ctrl_slice(num_agents, controlled_agent)
+    ctrl_start, ctrl_end = ctrl_slice
+    num_ctrl = ctrl_end - ctrl_start
+    use_slice = (ctrl_start != 0) or (ctrl_end != num_agents)
+    use_l0_only = l1_params is None and l0_meta is not None and _can_use_l0_only_obs(l0_meta, None, config.caps)
+    obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables, l0_only=use_l0_only)
+    obs_flat = _slice_ctrl_agents(obs_all, ctrl_start, ctrl_end, use_slice=use_slice).reshape(batch_size * num_ctrl, -1)
+    done_flat = jnp.broadcast_to(done_b[:, None], (batch_size, num_ctrl)).reshape(batch_size * num_ctrl)
     flat_ctrl, next_l1_h, next_l0_h, next_last_l1, next_dir = _eval_l2_lower_stack(
         carry,
         next_orders,
@@ -1715,6 +1815,7 @@ def _select_l2_exam_ctrl_action(
         l0_obs_norm=l0_obs_norm,
         l0_meta=l0_meta,
         deterministic=deterministic,
+        ctrl_slice=ctrl_slice,
     )
     leaf_meta = l0_meta if l0_params is not None else l1_meta
     act_ver = _resolve_action_layout_version(leaf_meta, flat_dim=int(flat_ctrl.shape[-1]))
@@ -1747,6 +1848,7 @@ def _select_l2_exam_ctrl_action(
         "l2_meta",
         "l1_meta",
         "l0_meta",
+        "while_chunk_size",
     ),
 )
 def _eval_l2_exam_rollout_jit(
@@ -1773,6 +1875,7 @@ def _eval_l2_exam_rollout_jit(
     l2_meta: _PolicyStaticMeta,
     l1_meta: _PolicyStaticMeta | None,
     l0_meta: _PolicyStaticMeta | None,
+    while_chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
 ) -> _ExamBatchOut:
     """Module-level compiled Level-2 Team Commander hold-out exam rollout (zero nested ``jax.jit``)."""
     k_reset, k_def, k_scan = jax.random.split(key, 3)
@@ -1978,15 +2081,13 @@ def _eval_l2_exam_rollout_jit(
         )
         return next_carry
 
-    def _cond(loop_state: tuple[jax.Array, _L2ExamCarry]) -> jax.Array:
-        t, carry = loop_state
-        return (t < max_ticks) & jnp.any(carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
-
-    def _step(loop_state: tuple[jax.Array, _L2ExamCarry]) -> tuple[jax.Array, _L2ExamCarry]:
-        t, carry = loop_state
-        return t + jnp.int32(1), _body(t, carry)
-
-    _, final_carry = jax.lax.while_loop(_cond, _step, (jnp.int32(0), init_carry))
+    final_carry = _chunked_while_loop(
+        lambda c: jnp.any(c.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)),
+        _body,
+        init_carry,
+        max_ticks=max_ticks,
+        chunk_size=while_chunk_size,
+    )
     outcome = final_carry.state.objectives.outcome
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
     is_def = (ctrl_team != jnp.int8(rules.attacking_team)) & (ctrl_team != jnp.int8(TEAM_NONE))
@@ -2412,6 +2513,31 @@ def _sample_balanced_exam_l2_orders(
     )
 
 
+def _build_ctrl_obs_flat(
+    state: SimState,
+    config: SimConfig,
+    tables: SimStaticTables,
+    *,
+    obs_max_ticks: int | jax.Array,
+    controlled_agent: int,
+    control_full_team: bool,
+) -> tuple[jax.Array, int, int, int, bool]:
+    """Build flattened observations for the controlled slice, using ``build_obs_single`` when single-agent."""
+    batch_size = int(state.tick.shape[0])
+    num_agents = config.caps.agents
+    if control_full_team:
+        ctrl_start, ctrl_end = _half_team_ctrl_slice(num_agents, controlled_agent)
+        num_ctrl = ctrl_end - ctrl_start
+        use_slice = (ctrl_start != 0) or (ctrl_end != num_agents)
+        obs_all = _build_obs(state, config, max_ticks=obs_max_ticks, tables=tables)
+        obs_flat = _slice_ctrl_agents(obs_all, ctrl_start, ctrl_end, use_slice=use_slice).reshape(
+            batch_size * num_ctrl, -1
+        )
+        return obs_flat, ctrl_start, ctrl_end, num_ctrl, use_slice
+    obs_flat = build_obs_single(state, config, agent_idx=controlled_agent, max_ticks=obs_max_ticks, tables=tables)
+    return obs_flat, controlled_agent, controlled_agent + 1, 1, num_agents != 1
+
+
 def _l1_obedience_select_action(
     carry: _L1ObedienceCarry,
     k_l1: PRNGKey,
@@ -2427,33 +2553,51 @@ def _l1_obedience_select_action(
     l0_obs_norm: RunningStats | None,
     l0_meta: _PolicyStaticMeta | None,
     deterministic: bool,
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
 ) -> tuple[SimAction, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Run one tick of L1 (+ optional L0) forward inference conditioned on ``carry.active_orders``."""
     episodes_per_map = int(carry.state.tick.shape[0])
     num_agents = config.caps.agents
-    obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
-    obs_flat = obs_all.reshape(episodes_per_map * num_agents, -1)
-    done_b = carry.state.objectives.outcome != jnp.int8(OUTCOME_ONGOING)
-    done_flat = jnp.broadcast_to(done_b[:, None], (episodes_per_map, num_agents)).reshape(episodes_per_map * num_agents)
-    ord_mask_flat = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
-        episodes_per_map * num_agents, -1
+    obs_flat, ctrl_start, ctrl_end, num_ctrl, use_slice = _build_ctrl_obs_flat(
+        carry.state,
+        config,
+        tables,
+        obs_max_ticks=obs_max_ticks,
+        controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
     )
+    done_b = carry.state.objectives.outcome != jnp.int8(OUTCOME_ONGOING)
+    done_flat = jnp.broadcast_to(done_b[:, None], (episodes_per_map, num_ctrl)).reshape(episodes_per_map * num_ctrl)
+    ord_mask_flat = _slice_ctrl_agents(
+        ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world),
+        ctrl_start,
+        ctrl_end,
+        use_slice=use_slice,
+    ).reshape(episodes_per_map * num_ctrl, -1)
     l1_mask_flat = (
-        l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world).reshape(
-            episodes_per_map * num_agents, -1
-        )
+        _slice_ctrl_agents(
+            l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world),
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        ).reshape(episodes_per_map * num_ctrl, -1)
         if l1_meta.action_dim == L1_ACTION_DIM
         else ord_mask_flat
     )
-    l2_order_obs = project_l2_order_obs(carry.active_orders, carry.state.agents).reshape(
-        episodes_per_map * num_agents, -1
-    )
+    l2_order_obs = _slice_ctrl_agents(
+        project_l2_order_obs(carry.active_orders, carry.state.agents),
+        ctrl_start,
+        ctrl_end,
+        use_slice=use_slice,
+    ).reshape(episodes_per_map * num_ctrl, -1)
     l1_cat_masks = _flat_ord_cat_masks(l1_meta, ord_mask_flat, l1_mask=l1_mask_flat)
+    l1_h_ctrl = _slice_ctrl_agents(carry.l1_hidden, ctrl_start, ctrl_end, use_slice=use_slice)
     cand_l1_flat, cand_l1_h_flat = _eval_policy_step(
         l1_params,
         l1_obs_norm,
         obs_flat,
-        carry.l1_hidden.reshape(episodes_per_map * num_agents, -1),
+        l1_h_ctrl.reshape(episodes_per_map * num_ctrl, -1),
         done_b=done_flat,
         p_meta=l1_meta,
         suffix_b=l2_order_obs,
@@ -2462,27 +2606,40 @@ def _l1_obedience_select_action(
         key=k_l1,
         categorical_masks=l1_cat_masks,
     )
-    cand_l1 = cand_l1_flat.reshape(episodes_per_map, num_agents, int(cand_l1_flat.shape[-1]))
-    cand_l1_h = cand_l1_h_flat.reshape(episodes_per_map, num_agents, -1)
+    cand_l1 = cand_l1_flat.reshape(episodes_per_map, num_ctrl, int(cand_l1_flat.shape[-1]))
+    cand_l1_h = cand_l1_h_flat.reshape(episodes_per_map, num_ctrl, -1)
     l1_stride = max(1, l1_meta.decision_stride)
     update_l1 = (
         (carry.state.tick % jnp.int32(l1_stride)) == jnp.int32(0)
         if l1_stride > 1
         else jnp.ones((episodes_per_map,), dtype=jnp.bool_)
     )
-    l1_act = jnp.where(update_l1[:, None, None], cand_l1, carry.last_l1_action) if l1_stride > 1 else cand_l1
-    next_l1_h = jnp.where(update_l1[:, None, None], cand_l1_h, carry.l1_hidden) if l1_stride > 1 else cand_l1_h
-    cand_dir = decode_l1_directive(_normalize_l1_action(cand_l1), carry.state.agents)
+    if l1_stride > 1:
+        prev_last_l1 = _slice_ctrl_agents(carry.last_l1_action, ctrl_start, ctrl_end, use_slice=use_slice)
+        l1_act_ctrl = jnp.where(update_l1[:, None, None], cand_l1, prev_last_l1)
+        next_l1_h_ctrl = jnp.where(update_l1[:, None, None], cand_l1_h, l1_h_ctrl)
+    else:
+        l1_act_ctrl, next_l1_h_ctrl = cand_l1, cand_l1_h
+    next_l1_h = _scatter_ctrl_agents(carry.l1_hidden, next_l1_h_ctrl, ctrl_start, ctrl_end, use_slice=use_slice)
+    l1_act = _scatter_ctrl_agents(carry.last_l1_action, l1_act_ctrl, ctrl_start, ctrl_end, use_slice=use_slice)
+    cand_l1_full = _pad_ctrl_agents(cand_l1, num_agents, ctrl_start, ctrl_end, use_slice=use_slice)
+    cand_dir = decode_l1_directive(_normalize_l1_action(cand_l1_full), carry.state.agents)
     next_dir = _select_lane_mask(update_l1, cand_dir, carry.active_directive) if l1_stride > 1 else cand_dir
 
     if l0_params is not None and l0_obs_norm is not None and l0_meta is not None:
-        dir_obs_flat = project_l1_directive_obs(next_dir, carry.state.agents).reshape(episodes_per_map * num_agents, -1)
+        dir_obs_flat = _slice_ctrl_agents(
+            project_l1_directive_obs(next_dir, carry.state.agents),
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        ).reshape(episodes_per_map * num_ctrl, -1)
         l0_cat_masks = _flat_ord_cat_masks(l0_meta, ord_mask_flat)
+        l0_h_ctrl = _slice_ctrl_agents(carry.l0_hidden, ctrl_start, ctrl_end, use_slice=use_slice)
         l0_flat, next_l0_h_flat = _eval_policy_step(
             l0_params,
             l0_obs_norm,
             obs_flat,
-            carry.l0_hidden.reshape(episodes_per_map * num_agents, -1),
+            l0_h_ctrl.reshape(episodes_per_map * num_ctrl, -1),
             done_b=done_flat,
             p_meta=l0_meta,
             suffix_b=dir_obs_flat,
@@ -2490,11 +2647,29 @@ def _l1_obedience_select_action(
             key=k_l0,
             categorical_masks=l0_cat_masks,
         )
-        next_l0_h = next_l0_h_flat.reshape(episodes_per_map, num_agents, -1)
-        flat_ctrl = _pad_legacy_flat_action(l0_flat).reshape(episodes_per_map, num_agents, -1)
+        next_l0_h = _scatter_ctrl_agents(
+            carry.l0_hidden,
+            next_l0_h_flat.reshape(episodes_per_map, num_ctrl, -1),
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        )
+        flat_ctrl = _pad_ctrl_agents(
+            _pad_legacy_flat_action(l0_flat).reshape(episodes_per_map, num_ctrl, -1),
+            num_agents,
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        )
     else:
         next_l0_h = carry.l0_hidden
-        flat_ctrl = _pad_legacy_flat_action(l1_act)
+        flat_ctrl = _pad_ctrl_agents(
+            _pad_legacy_flat_action(l1_act_ctrl),
+            num_agents,
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
+        )
 
     leaf_meta = l0_meta if l0_params is not None else l1_meta
     act_ver = _resolve_action_layout_version(leaf_meta, flat_dim=int(flat_ctrl.shape[-1]))
@@ -2648,6 +2823,8 @@ def _eval_l1_obedience_rollout_jit(
             l0_obs_norm=l0_obs_norm,
             l0_meta=l0_meta,
             deterministic=deterministic,
+            controlled_agent=controlled_agent,
+            control_full_team=control_full_team,
         )
         action = _merge_controlled_action(
             ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask

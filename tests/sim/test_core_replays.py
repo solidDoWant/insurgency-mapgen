@@ -1332,3 +1332,55 @@ def test_export_level_pads_different_shaped_maps_and_compiles_once(tmp_path: Pat
     )
     assert out_path.is_file()
     assert int(cast(Any, core_replays._rollout)._cache_size()) == 1
+
+
+def test_export_level_reuses_preloaded_policy_and_flushes_async_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``export_level(..., policy=..., async_write=True)`` skips disk policy reload and flushes valid JSON."""
+    maps_dir = tmp_path / "maps"
+    small_path = _write_tiny_simmap(maps_dir, "small_coop")
+    specs = train_runner._resolve_map_specs([small_path], enable_rays=True, num_agents=4, num_rays=8)
+    run_dir = tmp_path / "l0"
+    train_level0_core(
+        [specs[0]],
+        run_dir,
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            seed=9,
+        ),
+    )
+    preloaded = core_replays.load_core_policy(run_dir / "checkpoints" / "latest")
+
+    def _fail_load(_path: Path) -> Any:
+        raise AssertionError("load_core_policy must not be called when preloaded policy is provided")
+
+    monkeypatch.setattr(core_replays, "load_core_policy", _fail_load)
+    out_path = core_replays.export_level(
+        run_dir,
+        maps_dir,
+        checkpoint="latest",
+        held_out=["small_coop"],
+        episodes=2,
+        keep=2,
+        max_ticks=8,
+        seed=11,
+        map_specs=specs,
+        policy=preloaded,
+        async_write=True,
+    )
+    written = core_replays.flush_replay_writes()
+    assert out_path in written
+    assert out_path.is_file()
+    payload = json.loads(out_path.read_text(encoding="utf-8"))
+    assert len(payload["players"]) == 2
+    assert len(payload["episode_map"]) == 2
+    assert len(payload["area_maps"]) == 1

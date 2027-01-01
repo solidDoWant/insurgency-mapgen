@@ -16,6 +16,7 @@ from mapgen.sim.core import (
     MapSpec,
     default_training_map_spec,
     evaluate_l0_combat_on_map,
+    exams_eval,
     idle_sim_action,
     load_core_policy,
     train_level0_core,
@@ -23,13 +24,20 @@ from mapgen.sim.core import (
 from mapgen.sim.core.checkpoint import LoadedCorePolicy
 from mapgen.sim.core.exams import CoreExamConfig, evaluate_policy_on_map, run_core_exam
 from mapgen.sim.core.exams_eval import (
+    _EXAM_WHILE_CHUNK_SIZE,
     _can_use_l0_only_obs,
     _eval_exam_rollout_jit,
+    _eval_l2_exam_rollout_jit,
+    _eval_l2_lower_stack,
     _eval_policy_step,
     _ExamCarry,
     _extract_policy_meta,
     _half_team_ctrl_slice,
+    _l1_obedience_select_action,
+    _L1ObedienceCarry,
+    _L2ExamCarry,
     _select_full_team_flat_actions,
+    _select_l2_exam_ctrl_action,
 )
 from mapgen.sim.core.exams_l0 import (
     _eval_l0_combat_rollout_jit,
@@ -38,7 +46,7 @@ from mapgen.sim.core.exams_l0 import (
     evaluate_l0_obedience_on_map,
 )
 from mapgen.sim.core.exams_metrics import _ExamBatchOut, _metrics_from_batch_out
-from mapgen.sim.core.hierarchy import _align_lower_obs, empty_l1_directive
+from mapgen.sim.core.hierarchy import _align_lower_obs, empty_bot_order, empty_l1_directive
 from mapgen.sim.core.map_bridge import (
     compute_common_map_pad_target,
     map_spec_from_simmap,
@@ -636,3 +644,321 @@ def test_padded_single_stage_map_wins_on_final_real_stage_not_padded_stage() -> 
     assert bool(obj_out.stage_captured[0])
     assert int(obj_out.objectives.outcome[0]) == OUTCOME_ATTACK_WIN
     assert int(obj_out.objectives.stage[0]) == 0
+
+
+@pytest.mark.parametrize(("max_ticks", "round_time_ticks"), [(6, 60), (12, 60), (24, 5)])
+def test_chunked_while_loop_matches_unchunked_bit_exact(
+    exam_map_4: MapSpec,
+    tiny_l0_checkpoint: Path,
+    max_ticks: int,
+    round_time_ticks: int,
+) -> None:
+    """Chunked ``while_loop`` exam rollouts must match ``while_chunk_size=1`` bit-for-bit across all tick regimes."""
+    policy = load_core_policy(tiny_l0_checkpoint)
+    p_meta = _extract_policy_meta(policy)
+    rules = replace(exam_map_4.rules, round_time_ticks=round_time_ticks)
+    config = exam_map_4.config
+    tables = exam_map_4.tables
+
+    # 1. Full-team exam (policy mode)
+    team_ref = _eval_exam_rollout_jit(
+        jax.random.PRNGKey(31),
+        tables,
+        policy.params,
+        policy.obs_norm,
+        lower_params=None,
+        lower_obs_norm=None,
+        config=config,
+        rules=rules,
+        mode="policy",
+        episodes_per_map=2,
+        max_ticks=jnp.int32(max_ticks),
+        obs_max_ticks=jnp.int32(32),
+        controlled_agent=0,
+        control_full_team=True,
+        fixed_objective_directive=True,
+        deterministic=True,
+        policy_meta=p_meta,
+        lower_meta=None,
+        while_chunk_size=1,
+    )
+    team_chunked = _eval_exam_rollout_jit(
+        jax.random.PRNGKey(31),
+        tables,
+        policy.params,
+        policy.obs_norm,
+        lower_params=None,
+        lower_obs_norm=None,
+        config=config,
+        rules=rules,
+        mode="policy",
+        episodes_per_map=2,
+        max_ticks=jnp.int32(max_ticks),
+        obs_max_ticks=jnp.int32(32),
+        controlled_agent=0,
+        control_full_team=True,
+        fixed_objective_directive=True,
+        deterministic=True,
+        policy_meta=p_meta,
+        lower_meta=None,
+        while_chunk_size=_EXAM_WHILE_CHUNK_SIZE,
+    )
+    assert _metrics_from_batch_out(team_chunked, 2) == _metrics_from_batch_out(team_ref, 2)
+    for ref_leaf, chunk_leaf in zip(jax.tree.leaves(team_ref), jax.tree.leaves(team_chunked), strict=True):
+        np.testing.assert_array_equal(np.asarray(chunk_leaf), np.asarray(ref_leaf))
+
+    # 2. L0 1v1 combat duel exam
+    combat_ref = _eval_l0_combat_rollout_jit(
+        jax.random.PRNGKey(32),
+        tables,
+        policy.params,
+        policy.obs_norm,
+        lower_params=None,
+        lower_obs_norm=None,
+        config=config,
+        rules=rules,
+        mode="policy",
+        episodes_per_map=2,
+        max_ticks=jnp.int32(max_ticks),
+        controlled_agent=0,
+        lo=jnp.float32(120.0),
+        hi=jnp.float32(360.0),
+        aim_jitter_deg=jnp.float32(20.0),
+        enemy_spawn_jitter=jnp.float32(16.0),
+        num_allies=0,
+        num_enemies=1,
+        off_axis_prob=jnp.float32(0.5),
+        occluded_prob=jnp.float32(0.25),
+        low_ammo_prob=jnp.float32(0.1),
+        long_range_prob=jnp.float32(0.2),
+        pitch_stop_prob=jnp.float32(0.0),
+        damage_reward_scale=jnp.float32(0.01),
+        kill_reward=jnp.float32(1.0),
+        death_penalty=jnp.float32(-0.25),
+        team_damage_penalty=jnp.float32(-0.01),
+        team_kill_penalty=jnp.float32(-0.5),
+        policy_meta=p_meta,
+        lower_meta=None,
+        deterministic=True,
+        while_chunk_size=1,
+    )
+    combat_chunked = _eval_l0_combat_rollout_jit(
+        jax.random.PRNGKey(32),
+        tables,
+        policy.params,
+        policy.obs_norm,
+        lower_params=None,
+        lower_obs_norm=None,
+        config=config,
+        rules=rules,
+        mode="policy",
+        episodes_per_map=2,
+        max_ticks=jnp.int32(max_ticks),
+        controlled_agent=0,
+        lo=jnp.float32(120.0),
+        hi=jnp.float32(360.0),
+        aim_jitter_deg=jnp.float32(20.0),
+        enemy_spawn_jitter=jnp.float32(16.0),
+        num_allies=0,
+        num_enemies=1,
+        off_axis_prob=jnp.float32(0.5),
+        occluded_prob=jnp.float32(0.25),
+        low_ammo_prob=jnp.float32(0.1),
+        long_range_prob=jnp.float32(0.2),
+        pitch_stop_prob=jnp.float32(0.0),
+        damage_reward_scale=jnp.float32(0.01),
+        kill_reward=jnp.float32(1.0),
+        death_penalty=jnp.float32(-0.25),
+        team_damage_penalty=jnp.float32(-0.01),
+        team_kill_penalty=jnp.float32(-0.5),
+        policy_meta=p_meta,
+        lower_meta=None,
+        deterministic=True,
+        while_chunk_size=_EXAM_WHILE_CHUNK_SIZE,
+    )
+    assert _metrics_from_batch_out(combat_chunked, 2) == _metrics_from_batch_out(combat_ref, 2)
+    for ref_leaf, chunk_leaf in zip(jax.tree.leaves(combat_ref), jax.tree.leaves(combat_chunked), strict=True):
+        np.testing.assert_array_equal(np.asarray(chunk_leaf), np.asarray(ref_leaf))
+
+    # 3. L0 obedience exam
+    ob_cfg = replace(config, enable_gear_toggles=True)
+    ob_ref = _eval_l0_obedience_rollout_jit(
+        jax.random.PRNGKey(33),
+        tables,
+        policy.params,
+        policy.obs_norm,
+        config=ob_cfg,
+        rules=rules,
+        episodes_per_map=2,
+        max_ticks=jnp.int32(max_ticks),
+        obs_max_ticks=jnp.int32(32),
+        directive_renew_ticks=jnp.int32(4),
+        controlled_agent=0,
+        enable_pickups=False,
+        pickup_order_prob=jnp.float32(0.0),
+        deterministic=True,
+        policy_meta=p_meta,
+        while_chunk_size=1,
+    )
+    ob_chunked = _eval_l0_obedience_rollout_jit(
+        jax.random.PRNGKey(33),
+        tables,
+        policy.params,
+        policy.obs_norm,
+        config=ob_cfg,
+        rules=rules,
+        episodes_per_map=2,
+        max_ticks=jnp.int32(max_ticks),
+        obs_max_ticks=jnp.int32(32),
+        directive_renew_ticks=jnp.int32(4),
+        controlled_agent=0,
+        enable_pickups=False,
+        pickup_order_prob=jnp.float32(0.0),
+        deterministic=True,
+        policy_meta=p_meta,
+        while_chunk_size=_EXAM_WHILE_CHUNK_SIZE,
+    )
+    for ref_leaf, chunk_leaf in zip(jax.tree.leaves(ob_ref), jax.tree.leaves(ob_chunked), strict=True):
+        np.testing.assert_array_equal(np.asarray(chunk_leaf), np.asarray(ref_leaf))
+
+
+def test_l2_scripted_exam_skips_build_obs_and_half_team_l2_lower_matches_full(
+    exam_map_4: MapSpec,
+    tiny_l0_checkpoint: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """L2 -> scripted skips ``_build_obs``; half-team L2 -> L0 matches full-team bit-for-bit on controlled slots."""
+    l0_policy = load_core_policy(tiny_l0_checkpoint)
+    l0_meta = _extract_policy_meta(l0_policy)
+    batch_size = 2
+    num_agents = exam_map_4.config.caps.agents
+    state, _ = sim_reset(
+        jax.random.PRNGKey(61),
+        exam_map_4.tables,
+        exam_map_4.config,
+        batch_size=batch_size,
+        rules=exam_map_4.rules,
+        skip_obs=True,
+    )
+    z = jnp.zeros((batch_size,), dtype=jnp.float32)
+    carry = _L2ExamCarry(
+        state=state,
+        l2_hidden=jnp.zeros((batch_size, l0_meta.hidden_dim), dtype=jnp.float32),
+        l1_hidden=jnp.zeros((batch_size, num_agents, 1), dtype=jnp.float32),
+        l0_hidden=jax.random.normal(
+            jax.random.PRNGKey(62), (batch_size, num_agents, l0_meta.hidden_dim), dtype=jnp.float32
+        ),
+        active_orders=empty_bot_order(batch_size, num_agents),
+        last_l1_action=jnp.zeros((batch_size, num_agents, 19), dtype=jnp.float32),
+        active_directive=empty_l1_directive(batch_size, num_agents),
+        total_reward=z,
+        kills=z,
+        team_kills=z,
+        deaths=z,
+        objectives=z,
+        damage_dealt=z,
+        cache_damage=z,
+        frags_thrown=z,
+        ordnance_thrown=jnp.zeros((batch_size, 8), dtype=jnp.float32),
+        extreme_pitch_ticks=z,
+        alive_ticks=z,
+        no_vis_extreme_pitch_ticks=z,
+        no_vis_alive_ticks=z,
+        visible_enemy_streak=jnp.zeros((batch_size, num_agents), dtype=jnp.int32),
+        aim_yaw_error_sum=z,
+        aim_pitch_error_sum=z,
+        aim_visible_ticks=z,
+        empty_mag_reload_ticks=z,
+        empty_mag_ticks=z,
+        stuck_walk_ticks=z,
+        walk_cmd_ticks=z,
+        fire_order_ticks=z,
+        no_vis_fire_ticks=z,
+        loaded_reload_ticks=z,
+        no_vis_pitch_hist=jnp.zeros((batch_size, 181), dtype=jnp.int32),
+        no_vis_crouch_ticks=z,
+        no_vis_speed_hist=jnp.zeros((batch_size, 301), dtype=jnp.int32),
+        target_route_angle_hist=jnp.zeros((batch_size, 181), dtype=jnp.int32),
+    )
+
+    # 1. L2 -> scripted (disable_l2_orders=True, l1_params=None, l0_params=None) must never call _build_obs.
+    orig_build_obs = exams_eval._build_obs
+
+    def _fail_build_obs(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("_build_obs must not be called when L2 runs with scripted lower bots")
+
+    monkeypatch.setattr(exams_eval, "_build_obs", _fail_build_obs)
+    ctrl_mask = state.agents.active_mask & (state.agents.team == state.agents.team[:, :1])
+    _select_l2_exam_ctrl_action(
+        carry,
+        jax.random.PRNGKey(63),
+        exam_map_4.tables,
+        exam_map_4.config,
+        exam_map_4.rules,
+        obs_max_ticks=32,
+        controlled_agent=0,
+        ctrl_mask=ctrl_mask,
+        l2_params=l0_policy.params,
+        l2_obs_norm=l0_policy.obs_norm,
+        l2_meta=l0_meta,
+        l1_params=None,
+        l1_obs_norm=None,
+        l1_meta=None,
+        l0_params=None,
+        l0_obs_norm=None,
+        l0_meta=None,
+        deterministic=True,
+        disable_l2_orders=True,
+    )
+    monkeypatch.setattr(exams_eval, "_build_obs", orig_build_obs)
+
+    # 2. Half-team _eval_l2_lower_stack matches full-team evaluation on controlled slots.
+    obs_all = build_obs(state, exam_map_4.config, max_ticks=32, tables=exam_map_4.tables, l0_only=True)
+    done_b = jnp.zeros((batch_size,), dtype=jnp.bool_)
+    ctrl_slice = _half_team_ctrl_slice(num_agents, 0)
+    start, end = ctrl_slice
+    full_flat, _, full_l0_h, _, _ = _eval_l2_lower_stack(
+        carry,
+        carry.active_orders,
+        obs_all.reshape(batch_size * num_agents, -1),
+        jnp.broadcast_to(done_b[:, None], (batch_size, num_agents)).reshape(batch_size * num_agents),
+        batch_size=batch_size,
+        num_agents=num_agents,
+        k_l1=jax.random.PRNGKey(64),
+        k_l0=jax.random.PRNGKey(65),
+        l1_params=None,
+        l1_obs_norm=None,
+        l1_meta=None,
+        l0_params=l0_policy.params,
+        l0_obs_norm=l0_policy.obs_norm,
+        l0_meta=l0_meta,
+        deterministic=True,
+        ctrl_slice=None,
+    )
+    half_flat, _, half_l0_h, _, _ = _eval_l2_lower_stack(
+        carry,
+        carry.active_orders,
+        obs_all[:, start:end, :].reshape(batch_size * (end - start), -1),
+        jnp.broadcast_to(done_b[:, None], (batch_size, end - start)).reshape(batch_size * (end - start)),
+        batch_size=batch_size,
+        num_agents=num_agents,
+        k_l1=jax.random.PRNGKey(64),
+        k_l0=jax.random.PRNGKey(65),
+        l1_params=None,
+        l1_obs_norm=None,
+        l1_meta=None,
+        l0_params=l0_policy.params,
+        l0_obs_norm=l0_policy.obs_norm,
+        l0_meta=l0_meta,
+        deterministic=True,
+        ctrl_slice=ctrl_slice,
+    )
+    np.testing.assert_allclose(
+        np.asarray(half_flat[:, start:end, :]), np.asarray(full_flat[:, start:end, :]), atol=1e-6, rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        np.asarray(half_l0_h[:, start:end, :]), np.asarray(full_l0_h[:, start:end, :]), atol=1e-6, rtol=1e-6
+    )
+    assert _eval_l2_exam_rollout_jit is not None
+    assert _l1_obedience_select_action is not None
+    assert _L1ObedienceCarry is not None

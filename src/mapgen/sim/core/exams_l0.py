@@ -42,7 +42,9 @@ from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.exams_eval import (
     _BASELINE_KIND_MAP,
+    _EXAM_WHILE_CHUNK_SIZE,
     _can_use_l0_only_obs,
+    _chunked_while_loop,
     _eval_policy_step,
     _ExamCarry,
     _extract_policy_meta,
@@ -920,6 +922,7 @@ class _CombatExamCarry(NamedTuple):
         "policy_meta",
         "lower_meta",
         "deterministic",
+        "while_chunk_size",
     ),
 )
 def _eval_l0_combat_rollout_jit(
@@ -956,6 +959,7 @@ def _eval_l0_combat_rollout_jit(
     lower_meta: _PolicyStaticMeta | None,
     deterministic: bool = True,
     baseline_kind: jax.Array | None = None,
+    while_chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
 ) -> _ExamBatchOut:
     """Module-level compiled batched L0 1v1 combat duel rollout (zero nested ``jax.jit``)."""
     k_reset, k_combat, k_scan = jax.random.split(key, 3)
@@ -1185,15 +1189,13 @@ def _eval_l0_combat_rollout_jit(
         )
         return next_carry
 
-    def _cond(loop_state: tuple[jax.Array, _CombatExamCarry]) -> jax.Array:
-        t, carry = loop_state
-        return (t < max_ticks) & jnp.any(~carry.done)
-
-    def _step(loop_state: tuple[jax.Array, _CombatExamCarry]) -> tuple[jax.Array, _CombatExamCarry]:
-        t, carry = loop_state
-        return t + jnp.int32(1), _body(t, carry)
-
-    _, final_carry = jax.lax.while_loop(_cond, _step, (jnp.int32(0), init_carry))
+    final_carry = _chunked_while_loop(
+        lambda c: jnp.any(~c.done),
+        _body,
+        init_carry,
+        max_ticks=max_ticks,
+        chunk_size=while_chunk_size,
+    )
     return _ExamBatchOut(
         won=final_carry.won.astype(jnp.float32),
         total_reward=final_carry.total_reward,
@@ -1569,6 +1571,7 @@ def _l0_obedience_renew_window(
         "enable_pickups",
         "deterministic",
         "policy_meta",
+        "while_chunk_size",
     ),
 )
 def _eval_l0_obedience_rollout_jit(
@@ -1588,6 +1591,7 @@ def _eval_l0_obedience_rollout_jit(
     pickup_order_prob: jax.Array,
     deterministic: bool,
     policy_meta: _PolicyStaticMeta,
+    while_chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
 ) -> _L0ObedienceBatchOut:
     """Module-level compiled batched L0 directive obedience rollout (zero nested ``jax.jit``)."""
     k_reset, k_pickup, k_loadout, k_dir0, k_scan = jax.random.split(key, 5)
@@ -1769,15 +1773,13 @@ def _eval_l0_obedience_rollout_jit(
         )
         return next_carry
 
-    def _cond(loop_state: tuple[jax.Array, _L0ObedienceCarry]) -> jax.Array:
-        t, carry = loop_state
-        return (t < max_ticks) & jnp.any(carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
-
-    def _step(loop_state: tuple[jax.Array, _L0ObedienceCarry]) -> tuple[jax.Array, _L0ObedienceCarry]:
-        t, carry = loop_state
-        return t + jnp.int32(1), _body(t, carry)
-
-    _, final_carry = jax.lax.while_loop(_cond, _step, (jnp.int32(0), init_carry))
+    final_carry = _chunked_while_loop(
+        lambda c: jnp.any(c.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)),
+        _body,
+        init_carry,
+        max_ticks=max_ticks,
+        chunk_size=while_chunk_size,
+    )
     return _L0ObedienceBatchOut(
         move_progress_u=final_carry.move_progress_u,
         move_angle_hist=final_carry.move_angle_hist,
