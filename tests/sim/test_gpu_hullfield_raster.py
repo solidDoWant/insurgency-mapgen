@@ -1620,3 +1620,182 @@ def test_gpu_opening_cells_part_cache_and_opening_cell_ray_filtering_exact() -> 
         assert prep_calls == prep_after_open
         assert len(unended_after_cached) == 0
         assert len(part_cache) == 0
+
+
+def test_gpu_batch_solid_faces_and_borderline_recheck_zero_diff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GPU `solid_faces` and `_batch_solid_faces` match CPU Embree 0-diff (exact face indices + booleans).
+
+    Covers: inside solid, touching solids, outside solid, grazing/on-face/corner points (borderline CPU re-check),
+    clip box + clip-culling, large world offsets (>8000), zero-hit/empty queries, and both Pallas & XLA paths.
+    """
+    from mapgen.geometry.collision import _INSIDE_DIRECTIONS, _MOST_TOUCHING, _TOUCHING  # noqa: PLC0415
+    from mapgen.sim.gpu_raytrace import PALLAS_INSIDE_BLOCK  # noqa: PLC0415
+
+    assert PALLAS_INSIDE_BLOCK == 32
+    ox, oy, oz = 8192.0, -4096.0, 1024.0
+    mesh = _box_mesh(
+        [
+            ((ox + 0.0, oy + 0.0, oz + 0.0), (ox + 64.0, oy + 64.0, oz + 64.0)),
+            ((ox + 64.0, oy + 0.0, oz + 0.0), (ox + 128.0, oy + 64.0, oz + 64.0)),
+            ((ox + 0.0, oy + 96.0, oz + 0.0), (ox + 64.0, oy + 160.0, oz + 64.0)),
+        ],
+        clip_mask=[False, False, True],
+    )
+    rng = np.random.default_rng(2027)
+    # Mix of interior, touching seam, outside, exact face/edge/corner grazing points, and far-away points.
+    pts = np.vstack(
+        [
+            rng.uniform([ox - 32.0, oy - 32.0, oz - 16.0], [ox + 160.0, oy + 192.0, oz + 80.0], size=(256, 3)),
+            np.array(
+                [
+                    [ox + 32.0, oy + 32.0, oz + 32.0],  # inside solid 1
+                    [ox + 96.0, oy + 32.0, oz + 32.0],  # inside touching solid 2
+                    [ox + 64.0, oy + 32.0, oz + 32.0],  # exactly on touching seam
+                    [ox + 0.0, oy + 32.0, oz + 32.0],  # exactly on outer face (t=0)
+                    [ox + 64.0, oy + 64.0, oz + 64.0],  # exact corner
+                    [ox + 32.0, oy + 128.0, oz + 32.0],  # inside clip box
+                    [ox + 32.0, oy + 96.0, oz + 32.0],  # on clip face
+                    [ox - 500.0, oy - 500.0, oz - 500.0],  # far outside
+                ],
+                dtype=np.float64,
+            ),
+        ]
+    )
+
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "0")
+    cpu_solid, cpu_clip = mesh.solid_faces(pts)
+
+    # Direct GPU solid_faces (with borderline CPU re-check) must match CPU Embree 0-diff on face indices too!
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "1")
+    gpu_solid, gpu_clip = mesh.solid_faces(pts)
+    np.testing.assert_array_equal(gpu_solid, cpu_solid)
+    np.testing.assert_array_equal(gpu_clip, cpu_clip)
+    assert int((cpu_solid >= 0).sum()) > 0
+    assert int((cpu_clip >= 0).sum()) > 0
+
+    # Verify borderline mask flags the grazing / on-face points in both Pallas (interpret=True) and XLA paths.
+    solid_idx = np.flatnonzero(~mesh.clip_faces & ~mesh.sheet_faces)
+    solid_bvh = JaxRayIntersector(mesh.vertices, mesh.faces[solid_idx], face_ids=solid_idx.astype(np.int32))
+    p_faces, p_border = solid_bvh.inside_solid_faces(
+        pts,
+        _INSIDE_DIRECTIONS,
+        touching=_TOUCHING,
+        most_touching=_MOST_TOUCHING,
+        chunk_size=128,
+        use_pallas=True,
+        interpret=True,
+        return_borderline=True,
+    )
+    x_faces, x_border = solid_bvh.inside_solid_faces(
+        pts,
+        _INSIDE_DIRECTIONS,
+        touching=_TOUCHING,
+        most_touching=_MOST_TOUCHING,
+        chunk_size=128,
+        use_pallas=False,
+        return_borderline=True,
+    )
+    assert p_border.any(), "On-face / corner points must trigger borderline re-check"
+    np.testing.assert_array_equal(p_border, x_border)
+    np.testing.assert_array_equal(p_faces[~p_border], cpu_solid[~p_border])
+    np.testing.assert_array_equal(x_faces[~x_border], cpu_solid[~x_border])
+
+    # Verify _batch_solid_faces (GPU grid-spec path) matches CPU 0-diff across diverse grids:
+    # overlapping solid+clip, overlapping solid-only (clip culled), far-outside (zero-hit), empty grid, on-face top.
+    specs: list[tuple[np.ndarray, int, int, float, float]] = [
+        (np.array([ox - 8.0, oy - 8.0], np.float32), 20, 24, 8.0, oz + 32.0),  # hits both solid & clip
+        (np.array([ox + 8.0, oy + 8.0], np.float32), 16, 8, 8.0, oz + 32.0),  # solid only (clip culled)
+        (np.array([ox + 0.0, oy + 0.0], np.float32), 9, 9, 8.0, oz + 0.0),  # grazing z=oz plane
+        (np.array([ox + 500.0, oy + 500.0], np.float32), 6, 6, 8.0, oz + 32.0),  # zero-hit far away
+        (np.array([ox, oy], np.float32), 0, 5, 8.0, oz + 32.0),  # empty grid
+    ]
+
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "0")
+    cpu_batch_clip = hfb._batch_solid_faces(mesh, specs, clip=True)
+    cpu_batch_noclip = hfb._batch_solid_faces(mesh, specs, clip=False)
+
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "1")
+    gpu_batch_clip = hfb._batch_solid_faces(mesh, specs, clip=True)
+    gpu_batch_noclip = hfb._batch_solid_faces(mesh, specs, clip=False)
+
+    for cpu_t, gpu_t in zip(cpu_batch_clip, gpu_batch_clip, strict=True):
+        assert len(gpu_t) == 2
+        np.testing.assert_array_equal(gpu_t[0], cpu_t[0])
+        np.testing.assert_array_equal(gpu_t[1], cpu_t[1])
+    for cpu_t, gpu_t in zip(cpu_batch_noclip, gpu_batch_noclip, strict=True):
+        assert len(gpu_t) == 1
+        np.testing.assert_array_equal(gpu_t[0], cpu_t[0])
+
+    # Zero-hit / empty points and empty mesh edge cases.
+    empty_s, empty_c = mesh.solid_faces(np.zeros((0, 3), dtype=np.float64))
+    assert len(empty_s) == 0
+    assert len(empty_c) == 0
+    assert hfb._batch_solid_faces(mesh, [], clip=True) == []
+    no_clip_mesh = _box_mesh([((0.0, 0.0, 0.0), (32.0, 32.0, 32.0))], clip_mask=[False])
+    nc_s, nc_c = no_clip_mesh.solid_faces(np.array([[16.0, 16.0, 16.0], [100.0, 100.0, 100.0]]))
+    assert nc_s[0] >= 0
+    assert nc_s[1] == -1
+    assert (nc_c == -1).all()
+
+
+def test_gpu_inside_solid_grids_zero_retrace_and_cached_small_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Varying batch/grid sizes trigger zero XLA retracing, and cached GPU BVH handles small (<1024) batches."""
+    from mapgen.geometry.collision import _INSIDE_DIRECTIONS, _MOST_TOUCHING, _TOUCHING  # noqa: PLC0415
+    from mapgen.sim import gpu_raytrace as gr  # noqa: PLC0415
+
+    mesh = _box_mesh(
+        [
+            ((0.0, 0.0, 0.0), (64.0, 64.0, 64.0)),
+            ((80.0, 0.0, 0.0), (144.0, 64.0, 64.0)),
+        ],
+        clip_mask=[False, True],
+    )
+    solid_idx = np.flatnonzero(~mesh.clip_faces & ~mesh.sheet_faces)
+    bvh = JaxRayIntersector(mesh.vertices, mesh.faces[solid_idx], face_ids=solid_idx.astype(np.int32))
+
+    # Simulate GPU fixed-chunk behavior (`fixed_chunk=True`) so varying counts pad to the same chunk_size.
+    orig_ray_batch_size = gr._ray_batch_size
+    monkeypatch.setattr(
+        gr, "_ray_batch_size", lambda count, chunk_size, **kw: orig_ray_batch_size(count, chunk_size, fixed_chunk=True)
+    )
+
+    specs_a = [(np.array([0.0, 0.0], np.float32), 5, 5, 8.0, 32.0)]  # 1 grid, 25 pts
+    specs_b = [
+        (np.array([0.0, 0.0], np.float32), 8, 8, 8.0, 32.0),
+        (np.array([-8.0, 8.0], np.float32), 10, 7, 8.0, 16.0),
+        (np.array([16.0, 16.0], np.float32), 4, 4, 8.0, 48.0),
+    ]  # 3 grids, 150 pts (> 128 -> 2 chunks)
+    specs_c = [(np.array([4.0, 4.0], np.float32), 12, 11, 8.0, 24.0)]  # 1 grid, 132 pts
+
+    # Warm once on specs_a.
+    bvh.inside_solid_faces_grids(
+        specs_a, _INSIDE_DIRECTIONS, touching=_TOUCHING, most_touching=_MOST_TOUCHING, chunk_size=128, use_pallas=False
+    )
+    from typing import Any, cast  # noqa: PLC0415
+
+    gen_fn: Any = cast(Any, gr._generate_grid_points_gpu)
+    xla_fn: Any = cast(Any, gr._trace_inside_solid_xla)
+    gen_cache_after_warm = gen_fn._cache_size()
+    xla_cache_after_warm = xla_fn._cache_size()
+
+    # Subsequent calls with different grid counts (<=16 bucket) and varying point counts must cause ZERO retracing!
+    bvh.inside_solid_faces_grids(
+        specs_b, _INSIDE_DIRECTIONS, touching=_TOUCHING, most_touching=_MOST_TOUCHING, chunk_size=128, use_pallas=False
+    )
+    bvh.inside_solid_faces_grids(
+        specs_c, _INSIDE_DIRECTIONS, touching=_TOUCHING, most_touching=_MOST_TOUCHING, chunk_size=128, use_pallas=False
+    )
+    assert gen_fn._cache_size() == gen_cache_after_warm
+    assert xla_fn._cache_size() == xla_cache_after_warm
+
+    # Verify cached GPU BVH is used even for small (< 1024) point batches in "auto" mode (no CPU Embree fallback).
+    monkeypatch.setenv("MAPGEN_GPU_RAYTRACE", "auto")
+    monkeypatch.setattr(gr, "gpu_raytrace_enabled", lambda **_kw: True)
+    mesh._inside_gpu_intersector[False] = bvh
+    assert mesh._use_gpu_inside(16, clip=False) is True
+    assert mesh._use_gpu_inside(16) is True
+    small_pts = np.array([[32.0, 32.0, 32.0], [-10.0, -10.0, -10.0]], dtype=np.float64)
+    res = mesh.inside_solid_faces(small_pts)
+    assert res[0] >= 0
+    assert res[1] == -1
+    assert len(mesh._inside_casters) == 0, "Small batch with cached GPU BVH must not build CPU Embree casters"
