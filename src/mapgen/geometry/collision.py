@@ -363,12 +363,17 @@ _SKY_MARGIN = 8
 _LEAF = struct.Struct("<ihH6h4Hhh")  # dleaf_t, version 1: 32 bytes
 _NODE = struct.Struct("<i2i6hHHhh")  # dnode_t: 32 bytes
 _PLANE = struct.Struct("<4fi")  # dplane_t: 20 bytes
+# The lumps `SkyAreas` reads raw.
+_SKY_LUMPS = (BSP_LUMPS.LEAFS, BSP_LUMPS.NODES, BSP_LUMPS.PLANES, BSP_LUMPS.MODELS, BSP_LUMPS.LEAFBRUSHES)
 
 
 class SkyAreas:
     """The areas of a map that hold a ``sky_camera`` (the 3D skybox miniature, not playable space), read from the
-    raw leaf and node lumps because srctools does not decode a leaf's area. Area 0 is solid space outside every
-    area and never counts. Lumps that do not have the expected layout give no sky areas."""
+    raw leaf and node lumps. Area 0 is solid space outside every area and never counts. Lumps that do not have the
+    expected layout give no sky areas.
+
+    srctools empties a lump's raw data once it parses it (``bsp.bmodels`` alone parses all of `_SKY_LUMPS`), so a
+    ``bsp`` that has been used is read again from its file."""
 
     def __init__(self, bsp: BSP) -> None:
         self.areas: frozenset[int] = frozenset()
@@ -383,6 +388,8 @@ class SkyAreas:
         cameras = list(bsp.ents.by_class.get("sky_camera", ()))
         if not cameras:
             return
+        if any(not bsp.lumps[lump].data for lump in _SKY_LUMPS):
+            bsp = open_bsp(Path(bsp.filename))
         leaves = bsp.lumps[BSP_LUMPS.LEAFS]
         if leaves.version != 1 or len(leaves.data) % _LEAF.size:
             return
@@ -476,8 +483,7 @@ _SKY_CACHE: weakref.WeakKeyDictionary[BSP, SkyAreas] = weakref.WeakKeyDictionary
 
 
 def sky_areas(bsp: BSP) -> SkyAreas:
-    """The sky areas of a map, read once: srctools drops a lump's raw data once it has parsed the objects built
-    from it, so a second read would find nothing."""
+    """The sky areas of a map, read once for each `bsp`; the same whatever has been parsed from it before."""
     try:
         found = _SKY_CACHE.get(bsp)
         if found is None:
