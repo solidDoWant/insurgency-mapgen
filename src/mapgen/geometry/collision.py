@@ -1808,8 +1808,13 @@ def openings_among(
     if not len(cells):
         empty = np.zeros(0, np.float32)
         return Openings(np.zeros(0, np.int64), empty, empty, np.zeros(0, np.uint64), np.zeros(0, np.bool_))
-    parts = _spatial_cell_parts(cells)
     solids_indexed = (SolidIndex(view), SolidIndex(clips)) if indexed is None else indexed
+    from mapgen.sim._cuda_openings import openings_among_cuda  # noqa: PLC0415
+
+    cuda_result = openings_among_cuda(solids_indexed[0], solids_indexed[1], cells)
+    if cuda_result is not None:
+        return cuda_result
+    parts = _spatial_cell_parts(cells)
     rows = list(each(_opening_rows, parts, solids_indexed))
     # Those of a view first, then those of a mover, each sorted by cell key (preserving per-cell interval order).
     cols_by_clip: list[tuple[NDArray[Any], ...]] = []
