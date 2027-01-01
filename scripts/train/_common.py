@@ -962,6 +962,7 @@ def _format_exam_entry(
             "no_vis_fire_frac": policy_m.no_vis_fire_frac,
             "loaded_reload_frac": policy_m.loaded_reload_frac,
             "no_vis_median_pitch_deg": policy_m.no_vis_median_pitch_deg,
+            "crouch_frac": policy_m.crouch_frac,
             "no_vis_crouch_frac": policy_m.no_vis_crouch_frac,
             "no_vis_median_speed_u_s": policy_m.no_vis_median_speed_u_s,
             "target_route_angle_deg": policy_m.target_route_angle_deg,
