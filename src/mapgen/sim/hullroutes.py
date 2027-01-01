@@ -45,6 +45,15 @@ import numpy.typing as npt
 from mapgen.analyze.output import FLOAT_PLACES, dumps
 from mapgen.geometry.collision import OPENING_CELL, CollisionMesh, Openings, Solid, map_solids, openings_among
 from mapgen.sim import boxwalk, hullfield, jaxcache, setuptiming
+from mapgen.sim._cuda_hull_links import (
+    CudaFlatGrid,
+    cuda_box_walks_many,
+    cuda_build_grids,
+    cuda_hull_links_available,
+    cuda_mover_passes_jobs,
+    cuda_standing_jobs,
+    cuda_walk_jobs,
+)
 from mapgen.sim.doors import player_can_open
 from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK
 from mapgen.sim.limits import RUN_SPEED
@@ -393,13 +402,16 @@ def _mover_walk_stacked_flat(  # noqa: PLR0917
     return result
 
 
-def _is_flat_grid(grid: tuple[Any, ...]) -> bool:
-    """Return ``True`` when `grid` is a flat-indexed 6-tuple `(flat_floors, flat_free, origin, offset, nx, ny)`."""
-    return len(grid) == 6
+def _is_flat_grid(grid: Any) -> bool:
+    """Return ``True`` when `grid` is a `CudaFlatGrid` or a flat-indexed 6-tuple
+    `(flat_floors, flat_free, origin, offset, nx, ny)`."""
+    return isinstance(grid, CudaFlatGrid) or (isinstance(grid, tuple) and len(grid) == 6)
 
 
-def _grid_bytes(grid: tuple[Any, ...]) -> int:
-    """Byte size of a grid's `(floors, free)` cell storage for either 3D or flat-indexed grids."""
+def _grid_bytes(grid: Any) -> int:
+    """Byte size of a grid's `(floors, free)` cell storage for CUDA flat, JAX flat, or 3D grids."""
+    if isinstance(grid, CudaFlatGrid):
+        return 2 * grid.nx * grid.ny * hullfield.LAYERS * np.dtype(np.float32).itemsize
     if _is_flat_grid(grid):
         return 2 * int(grid[4]) * int(grid[5]) * hullfield.LAYERS * np.dtype(np.float32).itemsize
     floors = grid[0]
@@ -484,24 +496,44 @@ def _mover_passes_flat_groups(
             at += len(jobs[j][1])
 
 
-def mover_passes_jobs(
-    jobs: Sequence[
-        tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], float | npt.NDArray[np.float32]]
+def _run_cuda_mover_jobs(
+    cuda_jobs: Sequence[
+        tuple[int, CudaFlatGrid, npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32], int]
     ],
+    *,
+    step: float,
+    most_fall: float,
+    out: list[npt.NDArray[np.bool_]],
+) -> None:
+    if not cuda_jobs:
+        return
+    cuda_out = cuda_mover_passes_jobs(
+        [(g, s, e, r, t) for _, g, s, e, r, t in cuda_jobs], step=step, most_fall=most_fall
+    )
+    for (j, *_), arr in zip(cuda_jobs, cuda_out, strict=True):
+        out[j] = arr
+
+
+def mover_passes_jobs(
+    jobs: Sequence[tuple[Any, npt.NDArray[np.float32], npt.NDArray[np.float32], float | npt.NDArray[np.float32]]],
     *,
     step: float,
     least: int = _MIN_BATCH,
     most_fall: float = math.inf,
     min_ticks: int = 0,
 ) -> list[npt.NDArray[np.bool_]]:
-    """`mover_passes` of each job ``(grid, starts, ends, reach)``, with flat-indexed fields walked directly in place
-    and 3D fields of one padded shape and the same compiled tick bucket stacked into few device calls."""
+    """`mover_passes` of each job ``(grid, starts, ends, reach)``, with CUDA flat fields run natively via NVRTC,
+    JAX flat-indexed fields walked directly in place, and 3D fields of one padded shape and the same compiled tick
+    bucket stacked into few device calls."""
     out = [np.zeros(len(job[1]), np.bool_) for job in jobs]
     padded: dict[int, tuple[Any, Any, npt.NDArray[np.float32]]] = {}
     reaches_list: list[npt.NDArray[np.float32]] = []
-    on_gpu = jax.default_backend() == "gpu"
+    cuda_jobs: list[
+        tuple[int, CudaFlatGrid, npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32], int]
+    ] = []
     flat_groups: dict[tuple[int, int], list[tuple[int, int]]] = {}
     groups: dict[tuple[int, tuple[int, ...]], list[int]] = {}
+    on_gpu = False
     for j, (grid, starts, ends, reach) in enumerate(jobs):
         reaches_list.append(np.broadcast_to(np.asarray(reach, np.float32), len(starts)).copy())
         if not len(starts):
@@ -509,15 +541,28 @@ def mover_passes_jobs(
         longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
         ticks = _SLACK * math.ceil(longest / step) + 2
         ticks = max(min_ticks, 1 << (ticks - 1).bit_length())
-        if _is_flat_grid(grid):
+        if isinstance(grid, CudaFlatGrid):
+            cuda_jobs.append((j, grid, starts, ends, reaches_list[j], ticks))
+        elif _is_flat_grid(grid):
+            on_gpu = jax.default_backend() == "gpu"
             flat_groups.setdefault((_step_bucket(ticks, on_gpu=on_gpu), id(grid[0])), []).append((j, ticks))
         else:
             padded[j] = _pad_grid_for_stack(grid)
             groups.setdefault((ticks, tuple(padded[j][0].shape)), []).append(j)
+    _run_cuda_mover_jobs(cuda_jobs, step=step, most_fall=most_fall, out=out)
+    if not flat_groups and not groups:
+        return out
     step_f32 = np.float32(step)
     fall_f32 = np.float32(most_fall)
     _mover_passes_flat_groups(
-        jobs, reaches_list, flat_groups, step_f32=step_f32, fall_f32=fall_f32, least=least, on_gpu=on_gpu, out=out
+        jobs,
+        reaches_list,
+        flat_groups,
+        step_f32=step_f32,
+        fall_f32=fall_f32,
+        least=least,
+        on_gpu=on_gpu,
+        out=out,
     )
     for (ticks, shape), members in sorted(groups.items()):
         size = 2 * int(np.prod(shape)) * 4
@@ -723,24 +768,43 @@ def _walk_flat_groups(
             at += len(jobs[j][1])
 
 
+def _run_cuda_walk_jobs(
+    cuda_jobs: Sequence[tuple[int, CudaFlatGrid, npt.NDArray[np.float32], npt.NDArray[np.float32], int]],
+    out: list[npt.NDArray[np.bool_]],
+) -> None:
+    if not cuda_jobs:
+        return
+    cuda_out = cuda_walk_jobs([(g, s, e, st) for _, g, s, e, st in cuda_jobs])
+    for (j, *_), arr in zip(cuda_jobs, cuda_out, strict=True):
+        out[j] = arr
+
+
 def _walk_jobs(
-    jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], int]],
+    jobs: Sequence[tuple[Any, npt.NDArray[np.float32], npt.NDArray[np.float32], int]],
 ) -> list[npt.NDArray[np.bool_]]:
-    """`_walked` of each job (field, starts, ends, strides), walking flat-indexed fields directly in place and
-    stacking 3D fields of one padded shape and the same strides into few device calls."""
+    """`_walked` of each job (field, starts, ends, strides), walking CUDA flat fields natively via NVRTC,
+    JAX flat-indexed fields directly in place, and stacking 3D fields of one padded shape and the same strides
+    into few device calls."""
     out = [np.zeros(len(job[1]), np.bool_) for job in jobs]
     padded: dict[int, tuple[Any, Any, npt.NDArray[np.float32]]] = {}
-    on_gpu = jax.default_backend() == "gpu"
+    cuda_jobs: list[tuple[int, CudaFlatGrid, npt.NDArray[np.float32], npt.NDArray[np.float32], int]] = []
     flat_groups: dict[tuple[int, int], list[int]] = {}
     groups: dict[tuple[int, tuple[int, ...]], list[int]] = {}
-    for j, (grid, starts, _, strides) in enumerate(jobs):
+    on_gpu = False
+    for j, (grid, starts, ends, strides) in enumerate(jobs):
         if not len(starts):
             continue
-        if _is_flat_grid(grid):
+        if isinstance(grid, CudaFlatGrid):
+            cuda_jobs.append((j, grid, starts, ends, strides))
+        elif _is_flat_grid(grid):
+            on_gpu = jax.default_backend() == "gpu"
             flat_groups.setdefault((_step_bucket(strides, on_gpu=on_gpu), id(grid[0])), []).append(j)
         else:
             padded[j] = _pad_grid_for_stack(grid)
             groups.setdefault((strides, tuple(padded[j][0].shape)), []).append(j)
+    _run_cuda_walk_jobs(cuda_jobs, out)
+    if not flat_groups and not groups:
+        return out
     _walk_flat_groups(jobs, flat_groups, on_gpu=on_gpu, out=out)
     for (strides, shape), members in sorted(groups.items()):
         size = 2 * int(np.prod(shape)) * 4
@@ -889,22 +953,40 @@ def _standing_flat_groups(
             at += len(jobs[j][1])
 
 
-def _standing_jobs(jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32]]]) -> list[npt.NDArray[np.bool_]]:
-    """`_standing` of each job (field, feet), evaluating flat-indexed fields directly in place and stacking 3D
-    fields of one padded shape into few device calls."""
+def _run_cuda_standing_jobs(
+    cuda_jobs: Sequence[tuple[int, CudaFlatGrid, npt.NDArray[np.float32]]],
+    out: list[npt.NDArray[np.bool_]],
+) -> None:
+    if not cuda_jobs:
+        return
+    cuda_out = cuda_standing_jobs([(g, f) for _, g, f in cuda_jobs])
+    for (j, *_), arr in zip(cuda_jobs, cuda_out, strict=True):
+        out[j] = arr
+
+
+def _standing_jobs(jobs: Sequence[tuple[Any, npt.NDArray[np.float32]]]) -> list[npt.NDArray[np.bool_]]:
+    """`_standing` of each job (field, feet), evaluating CUDA flat fields natively via NVRTC, JAX flat-indexed
+    fields directly in place, and stacking 3D fields of one padded shape into few device calls."""
     out = [np.zeros(len(feet), np.bool_) for _, feet in jobs]
     padded: dict[int, tuple[Any, Any, npt.NDArray[np.float32]]] = {}
-    on_gpu = jax.default_backend() == "gpu"
+    cuda_jobs: list[tuple[int, CudaFlatGrid, npt.NDArray[np.float32]]] = []
     flat_groups: dict[int, list[int]] = {}
     groups: dict[tuple[int, ...], list[int]] = {}
+    on_gpu = False
     for j, (grid, feet) in enumerate(jobs):
         if not len(feet):
             continue
-        if _is_flat_grid(grid):
+        if isinstance(grid, CudaFlatGrid):
+            cuda_jobs.append((j, grid, feet))
+        elif _is_flat_grid(grid):
+            on_gpu = jax.default_backend() == "gpu"
             flat_groups.setdefault(id(grid[0]), []).append(j)
         else:
             padded[j] = _pad_grid_for_stack(grid)
             groups.setdefault(tuple(padded[j][0].shape), []).append(j)
+    _run_cuda_standing_jobs(cuda_jobs, out)
+    if not flat_groups and not groups:
+        return out
     _standing_flat_groups(jobs, flat_groups, on_gpu=on_gpu, out=out)
     for shape, members in sorted(groups.items()):
         size = 2 * int(np.prod(shape)) * 4
@@ -1174,9 +1256,9 @@ def _grids_for_requests(
     triangles: hullfield.MeshTriangles,
     requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
     cell: float = hullfield.CELL,
-) -> list[tuple[Any, ...]]:
-    """Build grid tuples for each `(box, z_span)`, deduplicating exact requests and keeping flat-indexed buffers
-    device-resident on GPU."""
+) -> list[Any]:
+    """Build grid handles for each `(box, z_span)`, deduplicating exact requests and keeping flat-indexed buffers
+    device-resident on GPU (via native CUDA C++ NVRTC when available, else JAX/CPU)."""
     if not requests:
         return []
     unique_requests: list[tuple[npt.NDArray[np.float64], tuple[float, float]]] = []
@@ -1190,6 +1272,9 @@ def _grids_for_requests(
             key_to_idx[req_key] = idx
             unique_requests.append((box, span))
         remap.append(idx)
+    if triangles.material is None and cuda_hull_links_available():
+        cuda_out = cuda_build_grids(triangles, unique_requests, cell)
+        return [cuda_out[i] for i in remap]
     on_gpu = jax.default_backend() == "gpu"
     use_vram = on_gpu and hullfield.gpu_hullfield_available()
     if on_gpu:
@@ -1458,7 +1543,7 @@ def _walk_shift_groups(
             next_groups=next_groups,
         )
         shift_groups = next_groups
-    if jax.default_backend() != "gpu":
+    if not cuda_hull_links_available() and jax.default_backend() != "gpu":
         gc.collect()
         trim_heap()  # else the freed fields and compiler memory of the groups add up to gigabytes
 
@@ -1665,10 +1750,11 @@ def _iter_run_fields(
     """
     if not plan_slice:
         return
-    if triangles.mesh is not None:
+    use_cuda = triangles.material is None and cuda_hull_links_available()
+    on_gpu = use_cuda or jax.default_backend() == "gpu"
+    if not use_cuda and triangles.mesh is not None:
         triangles.mesh.warm_inside_casters(clip=triangles.clip)
-    on_gpu = jax.default_backend() == "gpu"
-    if on_gpu and hullfield.gpu_hullfield_available():
+    if use_cuda or (on_gpu and hullfield.gpu_hullfield_available()):
         grids_list = _grids_for_requests(triangles, [(item[3], item[4]) for item in plan_slice])
         for (members, strides, reach, _, _), grid in zip(plan_slice, grids_list, strict=True):
             yield _Tile(members, strides, reach, grid)
@@ -1786,8 +1872,9 @@ def blocked_links(
         return blocked | _through_shut_doors(sim, pairs) if exact else blocked
     finally:
         if _top_level:
-            with JAX_DEVICE_LOCK:
-                jax.clear_caches()
+            if not cuda_hull_links_available():
+                with JAX_DEVICE_LOCK:
+                    jax.clear_caches()
             trim_heap()
 
 
@@ -2275,7 +2362,9 @@ def _walked_exactly(
     from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
 
     part_size = (
-        max(_EXACT_PART, _EXACT_PART_GPU) if (map_workers() <= 1 and jax.default_backend() == "gpu") else _EXACT_PART
+        max(_EXACT_PART, _EXACT_PART_GPU)
+        if (map_workers() <= 1 and (cuda_hull_links_available() or jax.default_backend() == "gpu"))
+        else _EXACT_PART
     )
     parts = [blocked[k : k + part_size] for k in range(0, len(blocked), part_size)]
     return frozenset().union(*in_parts(_part_walked_exactly, parts, _exact_ground, (triangles, dict(areas))))
@@ -2316,7 +2405,10 @@ def _part_walked_exactly(
     n_workers = min(hullfield._raster_workers(), len(survivors)) if map_workers() <= 1 else 1
     src_corners = np.array([areas[a].corners for a, _ in survivors], np.float64)
     dst_corners = np.array([areas[b].corners for _, b in survivors], np.float64)
-    passed = boxwalk.box_walks_many(triangles, src_corners, dst_corners, workers=n_workers)
+    if cuda_hull_links_available():
+        passed = cuda_box_walks_many(triangles, src_corners, dst_corners)
+    else:
+        passed = boxwalk.box_walks_many(triangles, src_corners, dst_corners, workers=n_workers)
     return frozenset(pair for pair, ok in zip(survivors, passed.tolist(), strict=True) if ok)
 
 
