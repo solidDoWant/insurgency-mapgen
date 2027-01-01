@@ -25,6 +25,7 @@ from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.core.ballistics import _eye_positions, agent_eye_heights
 from mapgen.sim.core.bvh import SightBVH, bvh_raycast_first_hit_with_normal, bvh_segments_blocked
 from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq
+from mapgen.sim.core.explosives_pallas import resolve_explosives_use_pallas, step_explosives_pallas
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_STEP_UP
 from mapgen.sim.core.state import (
     STANCE_PRONE,
@@ -2333,10 +2334,14 @@ def step_explosives(  # noqa: PLR0917
     attacking_team: int | None = None,
     pickups: PickupState | None = None,
     enforce_all_stocks: bool = False,
+    use_pallas: bool | None = None,
+    pallas_interpret: bool = False,
 ) -> ExplosivesStepOut:
     """Advance ordnance pools, clouds, blasts, flashes, and fire DoT for one tick.
 
-    Pure JAX with zero ``while_loop`` and statically unrolled bounce substeps.
+    Dispatches to fused Pallas-Triton GPU kernels with per-block early-out automatically
+    on GPU backends (or when ``use_pallas=True`` / ``pallas_interpret=True``), and falls
+    back to the pure-JAX reference implementation on CPU or when ``use_pallas=False``.
     """
     batch_size, num_agents = agents.alive.shape
     if not config.enable_explosives:
@@ -2355,6 +2360,51 @@ def step_explosives(  # noqa: PLR0917
         )
 
     et = _resolve_tables(tables)
+    if resolve_explosives_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
+        (
+            new_agents,
+            new_perception,
+            new_world,
+            total_blast_dmg,
+            cache_dmg,
+            blast_damage_dealt,
+            blast_team_damage,
+            blast_kills,
+            blast_team_kills,
+            brk_blast_dmg,
+            new_pickups,
+            deployed_kind,
+        ) = step_explosives_pallas(
+            key,
+            agents,
+            perception,
+            world,
+            action,
+            et,
+            tables,
+            config,
+            decay_timers=decay_timers,
+            stage_idx=stage_idx,
+            attacking_team=attacking_team,
+            pickups=pickups,
+            enforce_all_stocks=enforce_all_stocks,
+            interpret=pallas_interpret,
+        )
+        return ExplosivesStepOut(
+            agents=new_agents,
+            perception=new_perception,
+            world=new_world,
+            blast_damage=total_blast_dmg,
+            cache_damage=cache_dmg,
+            damage_dealt=blast_damage_dealt,
+            team_damage=blast_team_damage,
+            kills=blast_kills,
+            team_kills=blast_team_kills,
+            breakable_damage=brk_blast_dmg,
+            pickups=new_pickups,
+            deployed_kind=deployed_kind,
+        )
+
     substeps = config.max_bounce_substeps
     k_spawn, k_flight = jax.random.split(key)
 
