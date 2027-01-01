@@ -368,6 +368,7 @@ def _resolve_flat_ordnance_fields(
     ordered_utility_kind: jax.Array | None,
     detonate_c4: jax.Array | None,
     action_layout_version: int = ACTION_LAYOUT_VERSION,
+    immediate_ordered_utility: bool = False,
 ) -> OrdnanceAction:
     """Decode ordnance channels for v3/v4 (deploy/underhand) or legacy v2/v1 (9-way/frag + slot-13 C4 detonate)."""
     is_legacy = (
@@ -411,8 +412,12 @@ def _resolve_flat_ordnance_fields(
         valid_order = (ord_k_ba > jnp.int8(ORD_NONE)) & (ord_k_ba < jnp.int8(NUM_ORD_KINDS))
         eff_deploy_ba = slot_mask & deploy_one[:, None] & valid_order
         throw_kind_ba = jnp.where(eff_deploy_ba, ord_k_ba, jnp.int8(ORD_NONE)).astype(jnp.int8)
-        hold_cook_ba: jax.Array = eff_deploy_ba
-        immediate_ba = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+        if immediate_ordered_utility:
+            hold_cook_ba = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+            immediate_ba = eff_deploy_ba
+        else:
+            hold_cook_ba = eff_deploy_ba
+            immediate_ba = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
     else:
         throw_kind_ba = jnp.where(slot_mask & deploy_one[:, None], jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)).astype(
             jnp.int8
@@ -460,6 +465,7 @@ def decode_flat_action(
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
     action_layout_version: int = ACTION_LAYOUT_VERSION,
+    immediate_ordered_utility: bool = False,
 ) -> SimAction:
     """Decode ``float32[B, FLAT_ACTION_DIM]`` (or legacy v2 25-dim) into a ``SimAction`` for controlled slots."""
     _validate_controlled_agent(controlled_agent, num_agents)
@@ -523,6 +529,7 @@ def decode_flat_action(
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
         action_layout_version=action_layout_version,
+        immediate_ordered_utility=immediate_ordered_utility,
     )
     switch_one, siderail_one = _decode_flat_weapon_slot_and_siderail(act, action_layout_version=action_layout_version)
 
@@ -566,6 +573,7 @@ def decode_per_agent_flat_actions(
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
     action_layout_version: int = ACTION_LAYOUT_VERSION,
+    immediate_ordered_utility: bool = False,
 ) -> SimAction:
     """Decode ``float32[B, A, FLAT_ACTION_DIM]`` (or legacy v2 25-dim) into a batched multi-agent :class:`SimAction`."""
     act = jnp.clip(jnp.asarray(flat_actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
@@ -637,8 +645,12 @@ def decode_per_agent_flat_actions(
             valid_order = (ord_k > jnp.int8(ORD_NONE)) & (ord_k < jnp.int8(NUM_ORD_KINDS))
             eff_deploy = deploy_ba & valid_order
             throw_kind_ba = jnp.where(eff_deploy, ord_k, jnp.int8(ORD_NONE)).astype(jnp.int8)
-            hold_cook_ba: jax.Array = eff_deploy
-            immediate_ba = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+            if immediate_ordered_utility:
+                hold_cook_ba = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+                immediate_ba = eff_deploy
+            else:
+                hold_cook_ba = eff_deploy
+                immediate_ba = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
         else:
             throw_kind_ba = jnp.where(deploy_ba, jnp.int8(ORD_FRAG), jnp.int8(ORD_NONE)).astype(jnp.int8)
             hold_cook_ba = throw_kind_ba > jnp.int8(ORD_NONE)
@@ -681,6 +693,7 @@ def decode_flat_action_for_layout(
     pitch_deg: jax.Array | None = None,
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
+    immediate_ordered_utility: bool = False,
 ) -> SimAction:
     """Slice and decode ``raw_action[B, >=flat_dim]`` strictly by ``action_layout_version``."""
     sliced = slice_flat_action_for_layout(raw_action, action_layout_version=action_layout_version)
@@ -695,6 +708,7 @@ def decode_flat_action_for_layout(
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
         action_layout_version=action_layout_version,
+        immediate_ordered_utility=immediate_ordered_utility,
     )
 
 
@@ -705,6 +719,7 @@ def decode_per_agent_flat_actions_for_layout(
     gear_toggles: jax.Array | None = None,
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
+    immediate_ordered_utility: bool = False,
 ) -> SimAction:
     """Slice and decode ``raw_actions[B, A, >=flat_dim]`` strictly by ``action_layout_version``."""
     sliced = slice_flat_action_for_layout(raw_actions, action_layout_version=action_layout_version)
@@ -714,6 +729,7 @@ def decode_per_agent_flat_actions_for_layout(
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
         action_layout_version=action_layout_version,
+        immediate_ordered_utility=immediate_ordered_utility,
     )
 
 
@@ -992,6 +1008,7 @@ def _decode_step_action(
     ordered_utility_kind: jax.Array | None = None,
     detonate_c4: jax.Array | None = None,
     action_layout_version: int = ACTION_LAYOUT_VERSION,
+    immediate_ordered_utility: bool = False,
 ) -> SimAction:
     """Validate and decode a flat policy action (with optional pickup and gear toggles) into ``SimAction``."""
     act_arr = jnp.asarray(action, dtype=jnp.float32)
@@ -1007,6 +1024,7 @@ def _decode_step_action(
         controlled_mask=active_mask,
         ordered_utility_kind=ordered_utility_kind,
         detonate_c4=detonate_c4,
+        immediate_ordered_utility=immediate_ordered_utility,
     )
     if not enable_gear_toggles and not has_gear:
         ctrl_action = ctrl_action._replace(gear_toggles=None)

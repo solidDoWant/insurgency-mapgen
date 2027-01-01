@@ -7,7 +7,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action, decode_per_agent_flat_actions
 from mapgen.sim.core.ballistics import RELOAD_NONE
 from mapgen.sim.core.checkpoint import load_core_policy
 from mapgen.sim.core.exams import (
@@ -21,6 +21,7 @@ from mapgen.sim.core.exams import (
     evaluate_l0_directive_on_map,
     evaluate_l0_obedience_exam,
     evaluate_l0_obedience_on_map,
+    make_l0_combat_env_from_map_spec,
 )
 from mapgen.sim.core.explosives import (
     DEFAULT_C4_THROW_SPEED,
@@ -53,6 +54,8 @@ from mapgen.sim.core.hierarchy_directives import (
     _NO_VIS_TRANSIT_CROUCH_PENALTY,
     L0DirectiveEnvState,
     _update_directive_cooking_fulfillment,
+    sample_synthetic_l1_directives,
+    wrap_level0_env_with_synthetic_directives,
 )
 from mapgen.sim.core.hierarchy_joint import _lower_watch_yaw_and_pitch_shaping
 from mapgen.sim.core.state import (
@@ -893,3 +896,220 @@ def test_no_vis_spin_and_transit_crouch_penalties_zero_in_combat() -> None:
     assert abs(jvals[4] - (-_NO_VIS_TRANSIT_CROUCH_PENALTY)) < 1e-6
     assert abs(jvals[5] - (-_NO_VIS_TRANSIT_CROUCH_PENALTY)) < 1e-6
     assert abs(jvals[6]) < 1e-6
+
+
+def test_synth_directives_out_of_stock_safe_dist_and_local_radius() -> None:
+    """Synthetic directives never order uncarried items, guard close-range lethal throws, and respect local_radius_u."""
+    map_spec = default_training_map_spec(num_agents=2, num_rays=0, enable_rays=False)
+    caps = map_spec.config.caps
+    batch_size = 16
+    state = init_empty_state(jax.random.PRNGKey(901), batch_size=batch_size, caps=caps)
+    agents_empty = state.agents._replace(
+        alive=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        pos=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        frag_stock=jnp.zeros((batch_size, 2), dtype=jnp.int16),
+        ordnance_stock=jnp.zeros((batch_size, 2, NUM_ORD_KINDS), dtype=jnp.int16),
+        weapon=state.agents.weapon._replace(
+            underbarrel_kind=jnp.zeros((batch_size, 2), dtype=jnp.int8),
+            underbarrel_ammo=jnp.zeros((batch_size, 2), dtype=jnp.int16),
+        ),
+    )
+    st_empty = state._replace(agents=agents_empty, pickups=None)
+
+    # 1) Out-of-stock agent must NEVER receive a utility order (even with utility_order_prob_scale=10.0).
+    d_empty = sample_synthetic_l1_directives(
+        jax.random.PRNGKey(902), st_empty, map_spec.tables, utility_order_prob_scale=10.0
+    )
+    assert bool(jnp.all(d_empty.utility_kind == jnp.int8(ORD_NONE)))
+    assert bool(jnp.all(~d_empty.utility_intent))
+
+    # 2) Close-range (< 250u) lethal guard: with local_radius_u=120.0 (max dist < 250u), frag-only agent gets ORD_NONE,
+    #    while smoke-carrying agent still gets ORD_SMOKE.
+    st_frag_only = st_empty._replace(
+        agents=agents_empty._replace(
+            frag_stock=jnp.ones((batch_size, 2), dtype=jnp.int16),
+            ordnance_stock=agents_empty.ordnance_stock.at[:, :, ORD_FRAG].set(1),
+        )
+    )
+    d_close_frag = sample_synthetic_l1_directives(
+        jax.random.PRNGKey(903),
+        st_frag_only,
+        map_spec.tables,
+        utility_order_prob_scale=10.0,
+        local_radius_u=120.0,
+    )
+    assert bool(jnp.all(d_close_frag.utility_kind == jnp.int8(ORD_NONE)))
+
+    st_smoke_only = st_empty._replace(
+        agents=agents_empty._replace(
+            ordnance_stock=agents_empty.ordnance_stock.at[:, :, ORD_SMOKE].set(1),
+        )
+    )
+    d_close_smoke = sample_synthetic_l1_directives(
+        jax.random.PRNGKey(904),
+        st_smoke_only,
+        map_spec.tables,
+        utility_order_prob_scale=10.0,
+        local_radius_u=120.0,
+    )
+    assert bool(jnp.all(d_close_smoke.utility_kind == jnp.int8(ORD_SMOKE)))
+
+    # 3) Local radius sampling clamps targets near agent instead of map-wide distant areas.
+    far_centers = jnp.asarray(
+        [[200.0, 0.0, 0.0], [0.0, 250.0, 0.0], [2000.0, 2000.0, 0.0], [-2000.0, 1500.0, 0.0]],
+        dtype=jnp.float32,
+    )
+    local_tables = map_spec.tables._replace(area_centers=far_centers, num_areas=jnp.int32(4))
+    d_local = sample_synthetic_l1_directives(
+        jax.random.PRNGKey(905),
+        st_empty,
+        local_tables,
+        local_radius_u=300.0,
+    )
+    dists = jnp.hypot(d_local.target_xy[..., 0], d_local.target_xy[..., 1])
+    # Random offset box [-300, 300]^2 has max diagonal 300 * sqrt(2) ~= 424.3u, far below 2000u.
+    assert float(jnp.max(dists)) <= 300.0 * 1.42
+
+
+def test_immediate_ordered_utility_throws_without_self_kill_and_masks_obs() -> None:
+    """immediate_ordered_utility=True throws cleanly on tick 0 without self-kill and masks obs once fulfilled."""
+    spec = default_training_map_spec(num_agents=2, num_rays=8, enable_rays=True)
+    flat_deploy = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 12].set(1.0)
+    ord_k = jnp.asarray([ORD_FRAG], dtype=jnp.int8)
+
+    # 1) decode_flat_action & decode_per_agent_flat_actions with immediate_ordered_utility=True.
+    imm_single = decode_flat_action(
+        flat_deploy, 1, 2, controlled_agent=0, ordered_utility_kind=ord_k, immediate_ordered_utility=True
+    )
+    assert imm_single.ordnance.hold_cook is not None
+    assert not bool(imm_single.ordnance.hold_cook[0, 0])
+    assert imm_single.ordnance.immediate_throw is not None
+    assert bool(imm_single.ordnance.immediate_throw[0, 0])
+    assert int(imm_single.ordnance.throw_kind[0, 0]) == ORD_FRAG
+
+    imm_multi = decode_per_agent_flat_actions(
+        flat_deploy[:, None, :].repeat(2, axis=1),
+        ordered_utility_kind=jnp.asarray([[ORD_FRAG, ORD_NONE]], dtype=jnp.int8),
+        immediate_ordered_utility=True,
+    )
+    assert imm_multi.ordnance.hold_cook is not None
+    assert not bool(imm_multi.ordnance.hold_cook[0, 0])
+    assert imm_multi.ordnance.immediate_throw is not None
+    assert bool(imm_multi.ordnance.immediate_throw[0, 0])
+
+    # 2) Wrapped L0 combat env with immediate_ordered_utility=True:
+    #    - tick 0 throws immediately (no cooking_kind, throw_busy_timer > 0)
+    #    - obs directive utility one-hot immediately masks to all zeros once utility_fulfilled == True
+    #    - holding action[12]=1.0 on subsequent ticks does NOT throw a second grenade or cause self-kill.
+    base_spec, base_reset, base_step = make_l0_combat_env_from_map_spec(
+        spec,
+        batch_size=1,
+        max_ticks=80,
+        auto_reset=False,
+        immediate_ordered_utility=True,
+    )
+    _, reset_fn, step_fn = wrap_level0_env_with_synthetic_directives(
+        base_spec,
+        base_reset,
+        base_step,
+        controlled_agent=0,
+        auto_reset=False,
+        directive_renew_ticks=0,
+    )
+    state, _obs0 = reset_fn(jax.random.PRNGKey(910), spec.tables)
+    # Force an active ORD_FRAG directive and 2 frags in stock, with target 400u ahead along yaw=0.
+    ag0 = state.sim_state.agents._replace(
+        yaw=jnp.zeros_like(state.sim_state.agents.yaw),
+        pitch=jnp.zeros_like(state.sim_state.agents.pitch),
+        frag_stock=jnp.full_like(state.sim_state.agents.frag_stock, 2),
+        ordnance_stock=state.sim_state.agents.ordnance_stock.at[:, 0, ORD_FRAG].set(2),
+    )
+    dir0 = L1Directive(
+        has_directive=jnp.ones((1, 2), dtype=jnp.bool_),
+        target_xy=ag0.pos[..., :2] + jnp.asarray([[[400.0, 0.0], [400.0, 0.0]]], dtype=jnp.float32),
+        watch_yaw=jnp.zeros((1, 2), dtype=jnp.float32),
+        urgency=jnp.ones((1, 2), dtype=jnp.float32),
+        utility_intent=jnp.asarray([[True, False]], dtype=jnp.bool_),
+        utility_kind=jnp.asarray([[ORD_FRAG, ORD_NONE]], dtype=jnp.int8),
+    )
+    state = state._replace(sim_state=state.sim_state._replace(agents=ag0), directive=dir0)
+
+    next_state, out1 = step_fn(jax.random.PRNGKey(911), state, flat_deploy, spec.tables)
+    assert bool(next_state.utility_fulfilled[0, 0]) is True
+    assert int(next_state.sim_state.agents.cooking_kind[0, 0]) == ORD_NONE
+    assert float(next_state.sim_state.agents.throw_busy_timer[0, 0]) > 0.0
+    assert int(next_state.sim_state.agents.frag_stock[0, 0]) == 1
+    # Trailing 8 dims of obs are the utility_kind one-hot (ORD_FRAG..ORD_GL_40MM_SMOKE): must be all 0.0 once fulfilled!
+    util_oh_after = out1.obs[0, -(NUM_ORD_KINDS - 1) :]
+    assert float(jnp.max(jnp.abs(util_oh_after))) == 0.0
+
+
+def test_watch_yaw_spin_gating_custom_rewards_and_no_vis_crouch_penalty() -> None:
+    """Spin penalty gates off above free_err_deg; custom rewards and no-vis crouch penalty scale cleanly."""
+    batch_size = 4
+    caps = BucketCaps(agents=2, areas=2, rays=0)
+    base = init_empty_state(jax.random.PRNGKey(920), batch_size=batch_size, caps=caps)
+    teams = jnp.broadcast_to(jnp.asarray([TEAM_SECURITY, TEAM_INSURGENT], dtype=jnp.int8), (batch_size, 2))
+    sight = jnp.zeros((batch_size, 2, 2), dtype=jnp.bool_)
+
+    # Lanes:
+    # 0: has_dir=True, watch_yaw=90, prev_yaw=0 (err=90 > 20 -> spin FREE!), next_yaw=15 -> look_rew only
+    # 1: has_dir=True, watch_yaw=10, prev_yaw=0 (err=10 <= 20 -> spin PENALIZED!), next_yaw=15 -> look_rew - spin_pen
+    # 2: has_dir=False (Pass 1!), crouching out of combat -> -no_vis_crouch_penalty
+    # 3: has_dir=True, standing, enemy vis, threw ordered frag -> +custom utility_throw_reward
+    sight = sight.at[3, 0, 1].set(True)
+    prev_ag = base.agents._replace(
+        alive=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        team=teams,
+        pos=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        vel=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        pitch=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        stance=jnp.full((batch_size, 2), jnp.int8(STANCE_STAND), dtype=jnp.int8),
+        frag_stock=jnp.full((batch_size, 2), jnp.int16(1), dtype=jnp.int16),
+    )
+    next_ag = prev_ag._replace(
+        yaw=prev_ag.yaw.at[0, 0].set(15.0).at[1, 0].set(15.0),
+        stance=prev_ag.stance.at[2, 0].set(jnp.int8(STANCE_CROUCH)),
+        frag_stock=prev_ag.frag_stock.at[3, 0].set(jnp.int16(0)),
+    )
+    prev_state = base._replace(agents=prev_ag, perception=base.perception._replace(sight_matrix=sight))
+    next_state = base._replace(agents=next_ag, perception=base.perception._replace(sight_matrix=sight))
+    directive = L1Directive(
+        has_directive=jnp.zeros((batch_size, 2), dtype=jnp.bool_)
+        .at[:, 0]
+        .set(jnp.asarray([True, True, False, True], dtype=jnp.bool_)),
+        target_xy=jnp.broadcast_to(jnp.asarray([500.0, 0.0], dtype=jnp.float32), (batch_size, 2, 2)),
+        watch_yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32).at[0, 0].set(90.0).at[1, 0].set(10.0),
+        urgency=jnp.ones((batch_size, 2), dtype=jnp.float32),
+        utility_intent=jnp.zeros((batch_size, 2), dtype=jnp.bool_).at[3, 0].set(True),
+        utility_kind=jnp.zeros((batch_size, 2), dtype=jnp.int8).at[3, 0].set(jnp.int8(ORD_FRAG)),
+    )
+    action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+
+    rew = _directive_obedience_shaping(
+        prev_state,
+        next_state,
+        directive,
+        action,
+        controlled_agent=0,
+        scale=1.0,
+        no_vis_spin_penalty=0.004,
+        no_vis_spin_penalty_free_err_deg=20.0,
+        no_vis_crouch_penalty=0.005,
+        directive_utility_throw_reward=1.25,
+        directive_look_align_reward=0.012,
+    )
+    vals = [float(v) for v in jax.device_get(rew)]
+    # Lane 0: spin is free (90 > 20), only look_rew = 0.012 * cos(75 deg)
+    expected_0 = 0.012 * float(jnp.cos(jnp.deg2rad(75.0)))
+    assert abs(vals[0] - expected_0) < 1e-6
+    # Lane 1: spin is penalized (10 <= 20), look_rew = 0.012 * cos(5 deg) - 0.004
+    expected_1 = 0.012 * float(jnp.cos(jnp.deg2rad(5.0))) - 0.004
+    assert abs(vals[1] - expected_1) < 1e-6
+    # Lane 2: Pass 1 (has_dir=False) crouching out of combat -> -0.005
+    assert abs(vals[2] - (-0.005)) < 1e-6
+    # Lane 3: Custom utility_throw_reward = +1.25
+    assert abs(vals[3] - 1.25) < 1e-6

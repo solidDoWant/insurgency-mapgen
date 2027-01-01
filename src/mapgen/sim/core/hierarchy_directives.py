@@ -58,6 +58,7 @@ L2_ORDER_DIST_SCALE: Final[float] = 2048.0
 # Synthetic L1 directive sampling proportions for standalone L0 goal-conditioned training.
 _SYNTH_NO_DIRECTIVE_PROB: Final[float] = 0.0
 _SYNTH_TACTICAL_DIRECTIVE_PROB: Final[float] = 0.55
+_SYNTH_UTILITY_SAFE_DIST_U: Final[float] = 250.0
 
 # Composable Team Commander action space layout in [-1.0, 1.0]:
 #   [0]                                 : keep_or_change (> 0.0 applies new orders, <= 0.0 keeps active orders)
@@ -88,7 +89,9 @@ _DIRECTIVE_UNCOMMANDED_THROW_PENALTY: Final[float] = -0.05
 _NO_VIS_EXTREME_PITCH_PENALTY: Final[float] = -0.008
 _NO_VIS_PITCH_LIMIT_DEG: Final[float] = 15.0
 _NO_VIS_SPIN_PENALTY: Final[float] = 0.002
+_NO_VIS_SPIN_PENALTY_FREE_ERR_DEG: Final[float] = 20.0
 _NO_VIS_TRANSIT_CROUCH_PENALTY: Final[float] = 0.003
+_NO_VIS_CROUCH_PENALTY: Final[float] = 0.0
 _NO_VIS_TRANSIT_DIST_U: Final[float] = 150.0
 _STUCK_WALK_CMD_THRESHOLD: Final[float] = 0.25
 _STUCK_WALK_SPEED_FRAC: Final[float] = 0.25
@@ -430,17 +433,35 @@ def _resolve_synth_objective_and_nav_xy(
     key: PRNGKey,
     state: SimState,
     tables: SimStaticTables,
+    *,
+    local_radius_u: float = 0.0,
 ) -> tuple[jax.Array, jax.Array]:
     """Return ``(obj_xy[B, A, 2], nav_xy[B, A, 2])`` for synthetic L1 tactical directive sampling."""
     batch_size, num_agents = state.agents.alive.shape
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
     num_areas = jnp.maximum(tables.num_areas.astype(jnp.int32), jnp.int32(1))
-    u_area = jax.random.uniform(key, (batch_size, num_agents), dtype=jnp.float32, minval=0.0, maxval=1.0)
+    k_global, k_local = jax.random.split(key)
+    u_area = jax.random.uniform(k_global, (batch_size, num_agents), dtype=jnp.float32, minval=0.0, maxval=1.0)
     scale = num_areas.astype(jnp.float32) if num_areas.ndim == 0 else num_areas[:, None].astype(jnp.float32)
     rand_area_idx = jnp.minimum(jnp.floor(u_area * scale).astype(jnp.int32), area_cap - 1)
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     nav_xy = centers[b_idx, rand_area_idx, :2] if centers.ndim == 3 else centers[rand_area_idx, :2]
+    if local_radius_u > 0.0:
+        pos_xy = state.agents.pos[..., :2].astype(jnp.float32)
+        centers_xy = centers[..., :2] if centers.ndim == 3 else centers[None, :, :2]
+        diff = centers_xy[:, None, :, :] - pos_xy[:, :, None, :]
+        dist = jnp.hypot(diff[..., 0], diff[..., 1])
+        area_ids = jnp.arange(area_cap, dtype=jnp.int32)[None, None, :]
+        valid_area = area_ids < (num_areas if num_areas.ndim == 0 else num_areas[:, None, None])
+        min_local = min(100.0, 0.25 * float(local_radius_u))
+        in_band = valid_area & (dist >= jnp.float32(min_local)) & (dist <= jnp.float32(local_radius_u))
+        u_local = jax.random.uniform(k_local, (batch_size, num_agents, area_cap), dtype=jnp.float32)
+        band_scores = jnp.where(in_band, u_local, jnp.float32(-1.0))
+        any_in_band = jnp.any(in_band, axis=-1)
+        local_idx = jnp.argmax(band_scores, axis=-1).astype(jnp.int32)
+        local_nav_xy = centers[b_idx, local_idx, :2] if centers.ndim == 3 else centers[local_idx, :2]
+        nav_xy = jnp.where(any_in_band[..., None], local_nav_xy, nav_xy)
     if tables.objective_zones is None:
         return nav_xy, nav_xy
     zones = tables.objective_zones
@@ -450,13 +471,27 @@ def _resolve_synth_objective_and_nav_xy(
     else:
         safe_stage = jnp.clip(state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[0]) - 1)
         obj_xy_b = zones[safe_stage, :2].astype(jnp.float32)
-    return jnp.broadcast_to(obj_xy_b[:, None, :], (batch_size, num_agents, 2)), nav_xy
+    obj_xy = jnp.broadcast_to(obj_xy_b[:, None, :], (batch_size, num_agents, 2))
+    if local_radius_u > 0.0:
+        pos_xy = state.agents.pos[..., :2].astype(jnp.float32)
+        to_obj = obj_xy - pos_xy
+        obj_dist = jnp.hypot(to_obj[..., 0], to_obj[..., 1])
+        clamp_scale = jnp.where(
+            obj_dist > jnp.float32(local_radius_u),
+            jnp.float32(local_radius_u) / jnp.maximum(obj_dist, jnp.float32(1e-3)),
+            jnp.float32(1.0),
+        )
+        obj_xy = pos_xy + to_obj * clamp_scale[..., None]
+    return obj_xy, nav_xy
 
 
 def sample_synthetic_l1_directives(
     key: PRNGKey,
     state: SimState,
     tables: SimStaticTables,
+    *,
+    utility_order_prob_scale: float = 1.0,
+    local_radius_u: float = 0.0,
 ) -> L1Directive:
     """Sample world-anchored synthetic :class:`L1Directive`s for standalone goal-conditioned L0 training.
 
@@ -467,6 +502,10 @@ def sample_synthetic_l1_directives(
 
     Directives specify the goal only and persist even when enemies appear.
     """
+    if not math.isfinite(utility_order_prob_scale) or utility_order_prob_scale < 0.0:
+        raise ValueError(f"utility_order_prob_scale must be finite and >= 0.0, got {utility_order_prob_scale}")
+    if not math.isfinite(local_radius_u) or local_radius_u < 0.0:
+        raise ValueError(f"local_radius_u must be finite and >= 0.0, got {local_radius_u}")
     agents = state.agents
     batch_size, num_agents = agents.alive.shape
     shape = (batch_size, num_agents)
@@ -479,7 +518,7 @@ def sample_synthetic_l1_directives(
     no_dir = u_mode < jnp.float32(_SYNTH_NO_DIRECTIVE_PROB)
     is_tactical = (~no_dir) & (u_mode < jnp.float32(_SYNTH_NO_DIRECTIVE_PROB + _SYNTH_TACTICAL_DIRECTIVE_PROB))
     has_directive = ~no_dir
-    obj_xy, nav_xy = _resolve_synth_objective_and_nav_xy(k_area, state, tables)
+    obj_xy, nav_xy = _resolve_synth_objective_and_nav_xy(k_area, state, tables, local_radius_u=local_radius_u)
 
     # Tactical sub-modes: 40% active objective, 35% nav waypoint, 25% hold current position & watch angle.
     u_tac = jax.random.uniform(k_tac, shape, dtype=jnp.float32)
@@ -495,25 +534,36 @@ def sample_synthetic_l1_directives(
     )
     tac_watch_yaw = wrap_yaw(jnp.where(tac_is_obj | tac_is_nav, tac_move_yaw, hold_angle_yaw))
     tac_urgency = jax.random.uniform(k_tac_urg, shape, dtype=jnp.float32, minval=0.3, maxval=1.0)
-    tac_utility = jax.random.uniform(k_tac_util, shape, dtype=jnp.float32) < jnp.float32(0.20)
+    tac_util_prob = min(1.0, 0.20 * float(utility_order_prob_scale))
+    tac_utility = jax.random.uniform(k_tac_util, shape, dtype=jnp.float32) < jnp.float32(tac_util_prob)
 
     # Noisy/random directives for robustness to early untrained L1 outputs.
+    rand_span = float(local_radius_u) if local_radius_u > 0.0 else L1_TARGET_SCALE
     rand_target_xy = pos_xy + jax.random.uniform(
-        k_rand_off, (batch_size, num_agents, 2), dtype=jnp.float32, minval=-L1_TARGET_SCALE, maxval=L1_TARGET_SCALE
+        k_rand_off, (batch_size, num_agents, 2), dtype=jnp.float32, minval=-rand_span, maxval=rand_span
     )
     rand_watch_yaw = jax.random.uniform(k_rand_yaw, shape, dtype=jnp.float32, minval=-180.0, maxval=180.0)
     rand_urgency = jax.random.uniform(k_rand_urg, shape, dtype=jnp.float32, minval=0.0, maxval=1.0)
-    rand_utility = jax.random.uniform(k_rand_util, shape, dtype=jnp.float32) < jnp.float32(0.30)
+    rand_util_prob = min(1.0, 0.30 * float(utility_order_prob_scale))
+    rand_utility = jax.random.uniform(k_rand_util, shape, dtype=jnp.float32) < jnp.float32(rand_util_prob)
+
+    chosen_target_xy = jnp.where(is_tactical[..., None], tac_target_xy, rand_target_xy).astype(jnp.float32)
+    target_dist = jnp.hypot(chosen_target_xy[..., 0] - pos_xy[..., 0], chosen_target_xy[..., 1] - pos_xy[..., 1])
 
     wants_util = has_directive & jnp.where(is_tactical, tac_utility, rand_utility)
     carried = agent_ordnance_stock(agents, state.pickups)[..., 1:NUM_ORD_KINDS] > jnp.int16(0)
+    # Smoke (ORD_SMOKE=2 -> idx 1, ORD_GL_40MM_SMOKE=8 -> idx 7) has no self-damage;
+    # all other ordnance requires a safe target distance (>= 250u) to prevent point-blank self-damage.
+    safe_close = jnp.asarray([False, True, False, False, False, False, False, True], dtype=jnp.bool_)
+    safe_ord_mask = safe_close[None, None, :] | (target_dist[..., None] >= jnp.float32(_SYNTH_UTILITY_SAFE_DIST_U))
+    eligible_ord = carried & safe_ord_mask
     u_ord = jax.random.uniform(k_ord, (batch_size, num_agents, NUM_ORD_KINDS - 1), dtype=jnp.float32)
-    avail_scores = jnp.where(carried, u_ord, jnp.float32(-1.0))
-    any_carried = jnp.any(carried, axis=-1)
+    avail_scores = jnp.where(eligible_ord, u_ord, jnp.float32(-1.0))
+    any_eligible = jnp.any(eligible_ord, axis=-1)
     sampled_kind = jnp.where(
-        any_carried,
+        any_eligible,
         jnp.argmax(avail_scores, axis=-1).astype(jnp.int8) + jnp.int8(1),
-        jnp.int8(ORD_FRAG),
+        jnp.int8(ORD_NONE),
     )
     utility_kind = jnp.where(wants_util, sampled_kind, jnp.int8(ORD_NONE)).astype(jnp.int8)
 
@@ -521,7 +571,7 @@ def sample_synthetic_l1_directives(
         has_directive=has_directive,
         target_xy=jnp.where(
             has_directive[..., None],
-            jnp.where(is_tactical[..., None], tac_target_xy, rand_target_xy),
+            chosen_target_xy,
             jnp.zeros((batch_size, num_agents, 2), dtype=jnp.float32),
         ).astype(jnp.float32),
         watch_yaw=jnp.where(
@@ -621,6 +671,7 @@ def _directive_utility_obedience_term(
     utility_kind: jax.Array,
     next_pitch: jax.Array | None = None,
     already_fulfilled: jax.Array | None = None,
+    utility_throw_reward: float = _DIRECTIVE_UTILITY_THROW_REWARD,
 ) -> jax.Array:
     """Compute unscaled per-agent typed ordnance obedience reward for active L1 directives.
 
@@ -660,7 +711,7 @@ def _directive_utility_obedience_term(
         if already_fulfilled is None
         else (~already_fulfilled.astype(jnp.bool_))
     )
-    commanded_rew = jnp.where(can_reward, jnp.float32(_DIRECTIVE_UTILITY_THROW_REWARD) * aim_align, jnp.float32(0.0))
+    commanded_rew = jnp.where(can_reward, jnp.float32(utility_throw_reward) * aim_align, jnp.float32(0.0))
     raw = jnp.where(
         exact_match,
         commanded_rew,
@@ -683,7 +734,11 @@ def _directive_obedience_shaping(
     scale: float,
     already_fulfilled: jax.Array | None = None,
     no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
+    no_vis_spin_penalty_free_err_deg: float = _NO_VIS_SPIN_PENALTY_FREE_ERR_DEG,
     no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
+    no_vis_crouch_penalty: float = _NO_VIS_CROUCH_PENALTY,
+    directive_utility_throw_reward: float = _DIRECTIVE_UTILITY_THROW_REWARD,
+    directive_look_align_reward: float = _DIRECTIVE_LOOK_ALIGN_REWARD,
 ) -> jax.Array:
     """Compute per-lane dense obedience shaping for standalone goal-conditioned L0 training.
 
@@ -729,7 +784,7 @@ def _directive_obedience_shaping(
     pitch_rad = jnp.deg2rad(pitch_deg)
     look_rew = jnp.where(
         has_dir & no_enemy_vis,
-        jnp.float32(_DIRECTIVE_LOOK_ALIGN_REWARD) * jnp.cos(yaw_rad) * jnp.cos(pitch_rad),
+        jnp.float32(directive_look_align_reward) * jnp.cos(yaw_rad) * jnp.cos(pitch_rad),
         jnp.float32(0.0),
     )
     pitch_excess = jnp.clip(
@@ -753,9 +808,13 @@ def _directive_obedience_shaping(
         jnp.float32(0.0),
         jnp.float32(1.0),
     )
+    prev_watch_err_deg = jnp.abs(
+        wrap_yaw(prev_ag.yaw[:, controlled_agent].astype(jnp.float32) - directive.watch_yaw[:, controlled_agent])
+    )
+    spin_free = has_dir & (prev_watch_err_deg > jnp.float32(no_vis_spin_penalty_free_err_deg))
     spin_pen = (
         jnp.where(
-            no_enemy_vis,
+            no_enemy_vis & (~spin_free),
             -jnp.float32(no_vis_spin_penalty) * (yaw_delta_norm * yaw_delta_norm),
             jnp.float32(0.0),
         )
@@ -772,6 +831,15 @@ def _directive_obedience_shaping(
             jnp.float32(0.0),
         )
         if no_vis_transit_crouch_penalty > 0.0
+        else jnp.zeros_like(pitch_deg)
+    )
+    no_vis_crouch_pen = (
+        jnp.where(
+            no_enemy_vis & (next_ag.stance[:, controlled_agent] > jnp.int8(STANCE_STAND)),
+            -jnp.float32(no_vis_crouch_penalty),
+            jnp.float32(0.0),
+        )
+        if no_vis_crouch_penalty > 0.0
         else jnp.zeros_like(pitch_deg)
     )
 
@@ -809,10 +877,11 @@ def _directive_obedience_shaping(
         target_xy=target_xy,
         utility_kind=eff_utility_kind,
         already_fulfilled=already_fulfilled,
+        utility_throw_reward=directive_utility_throw_reward,
     )
-    total = (move_rew + look_rew + pitch_pen + spin_pen + transit_crouch_pen + stuck_pen + util_rew) * jnp.float32(
-        scale
-    )
+    total = (
+        move_rew + look_rew + pitch_pen + spin_pen + transit_crouch_pen + no_vis_crouch_pen + stuck_pen + util_rew
+    ) * jnp.float32(scale)
     return jnp.where(alive, total, jnp.float32(0.0)).astype(jnp.float32)
 
 
@@ -845,12 +914,31 @@ def _sample_l1_directives_with_dropout(
     sim_state: SimState,
     tables: SimStaticTables,
     dropout_prob: float | jax.Array,
+    *,
+    utility_order_prob_scale: float = 1.0,
+    local_radius_u: float = 0.0,
 ) -> L1Directive:
     """Sample synthetic L1 directives and optionally drop lanes according to ``dropout_prob``."""
     if isinstance(dropout_prob, jax.Array) or dropout_prob > 0.0:
         k_dir, k_drop = jax.random.split(key)
-        return _apply_directive_dropout(k_drop, sample_synthetic_l1_directives(k_dir, sim_state, tables), dropout_prob)
-    return sample_synthetic_l1_directives(key, sim_state, tables)
+        return _apply_directive_dropout(
+            k_drop,
+            sample_synthetic_l1_directives(
+                k_dir,
+                sim_state,
+                tables,
+                utility_order_prob_scale=utility_order_prob_scale,
+                local_radius_u=local_radius_u,
+            ),
+            dropout_prob,
+        )
+    return sample_synthetic_l1_directives(
+        key,
+        sim_state,
+        tables,
+        utility_order_prob_scale=utility_order_prob_scale,
+        local_radius_u=local_radius_u,
+    )
 
 
 def _update_directive_cooking_fulfillment(
@@ -893,6 +981,41 @@ def _update_directive_cooking_fulfillment(
     return eff_already_fulfilled, next_fulfilled, next_eligible, next_from_cur
 
 
+def mask_directive_utility_for_obs(
+    directive: L1Directive,
+    fulfilled: jax.Array,
+    cooking_kind: jax.Array,
+) -> L1Directive:
+    """Mask ``utility_kind`` to ``ORD_NONE`` in L0 directive obs once fulfilled or while cooking."""
+    is_cooking = (cooking_kind > jnp.int8(ORD_NONE)) & (cooking_kind < jnp.int8(NUM_ORD_KINDS))
+    mask = fulfilled.astype(jnp.bool_) | is_cooking
+    return directive._replace(
+        utility_kind=jnp.where(mask, jnp.int8(ORD_NONE), directive.utility_kind).astype(jnp.int8),
+        utility_intent=directive.utility_intent & (~mask),
+    )
+
+
+def _validate_synthetic_directive_wrapper_args(
+    *,
+    directive_renew_ticks: int,
+    directive_dropout_prob: float,
+    no_vis_spin_penalty_free_err_deg: float,
+    non_negative_floats: tuple[tuple[str, float], ...],
+) -> None:
+    """Validate scalar hyperparameters for :func:`wrap_level0_env_with_synthetic_directives`."""
+    if directive_renew_ticks < 0:
+        raise ValueError(f"directive_renew_ticks must be >= 0, got {directive_renew_ticks}")
+    if not math.isfinite(directive_dropout_prob) or not (0.0 <= directive_dropout_prob <= 1.0):
+        raise ValueError(f"directive_dropout_prob must be in [0.0, 1.0], got {directive_dropout_prob}")
+    for name, val in non_negative_floats:
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"{name} must be finite and >= 0.0, got {val}")
+    if not math.isfinite(no_vis_spin_penalty_free_err_deg) or not (0.0 <= no_vis_spin_penalty_free_err_deg <= 180.0):
+        raise ValueError(
+            f"no_vis_spin_penalty_free_err_deg must be in [0.0, 180.0], got {no_vis_spin_penalty_free_err_deg}"
+        )
+
+
 def wrap_level0_env_with_synthetic_directives(
     base_spec: EnvSpec,
     base_reset: ResetFn[SimState, jax.Array, Any],
@@ -904,24 +1027,34 @@ def wrap_level0_env_with_synthetic_directives(
     directive_reward_scale: float = 1.0,
     directive_dropout_prob: float = 0.0,
     no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
+    no_vis_spin_penalty_free_err_deg: float = _NO_VIS_SPIN_PENALTY_FREE_ERR_DEG,
     no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
+    no_vis_crouch_penalty: float = _NO_VIS_CROUCH_PENALTY,
+    directive_utility_throw_reward: float = _DIRECTIVE_UTILITY_THROW_REWARD,
+    directive_look_align_reward: float = _DIRECTIVE_LOOK_ALIGN_REWARD,
+    directive_utility_order_prob_scale: float = 1.0,
+    directive_local_radius_u: float = 0.0,
 ) -> tuple[
     EnvSpec,
     ResetFn[L0DirectiveEnvState, jax.Array, Any],
     StepFn[L0DirectiveEnvState, jax.Array, Any],
 ]:
     """Append synthetic world-anchored L1 directives (projected into body frame each tick) to an L0 env."""
-    if directive_renew_ticks < 0:
-        raise ValueError(f"directive_renew_ticks must be >= 0, got {directive_renew_ticks}")
-    if not math.isfinite(directive_dropout_prob) or not (0.0 <= directive_dropout_prob <= 1.0):
-        raise ValueError(f"directive_dropout_prob must be in [0.0, 1.0], got {directive_dropout_prob}")
-    for name, val in (
-        ("directive_reward_scale", directive_reward_scale),
-        ("no_vis_spin_penalty", no_vis_spin_penalty),
-        ("no_vis_transit_crouch_penalty", no_vis_transit_crouch_penalty),
-    ):
-        if not math.isfinite(val) or val < 0.0:
-            raise ValueError(f"{name} must be finite and >= 0.0, got {val}")
+    _validate_synthetic_directive_wrapper_args(
+        directive_renew_ticks=directive_renew_ticks,
+        directive_dropout_prob=directive_dropout_prob,
+        no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
+        non_negative_floats=(
+            ("directive_reward_scale", directive_reward_scale),
+            ("no_vis_spin_penalty", no_vis_spin_penalty),
+            ("no_vis_transit_crouch_penalty", no_vis_transit_crouch_penalty),
+            ("no_vis_crouch_penalty", no_vis_crouch_penalty),
+            ("directive_utility_throw_reward", directive_utility_throw_reward),
+            ("directive_look_align_reward", directive_look_align_reward),
+            ("directive_utility_order_prob_scale", directive_utility_order_prob_scale),
+            ("directive_local_radius_u", directive_local_radius_u),
+        ),
+    )
     base_obs_spec = cast(ArraySpec, base_spec.obs_spec)
     new_obs_dim = int(base_obs_spec.shape[0]) + L1_DIRECTIVE_DIM
     spec = EnvSpec(
@@ -937,7 +1070,14 @@ def wrap_level0_env_with_synthetic_directives(
         k_env, k_dir = jax.random.split(key)
         sim_state, base_obs = base_reset(k_env, params)
         tables, eff_dropout = _extract_directive_env_params(params, directive_dropout_prob)
-        directive = _sample_l1_directives_with_dropout(k_dir, sim_state, tables, eff_dropout)
+        directive = _sample_l1_directives_with_dropout(
+            k_dir,
+            sim_state,
+            tables,
+            eff_dropout,
+            utility_order_prob_scale=directive_utility_order_prob_scale,
+            local_radius_u=directive_local_radius_u,
+        )
         dir_obs = project_l1_directive_obs(directive, sim_state.agents)[:, controlled_agent, :]
         obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         fulfilled = jnp.zeros(sim_state.agents.alive.shape, dtype=jnp.bool_)
@@ -962,13 +1102,18 @@ def wrap_level0_env_with_synthetic_directives(
     ) -> tuple[L0DirectiveEnvState, StepOut]:
         k_env, k_dir = jax.random.split(key)
         if ordered_step is not None:
+            unfulfilled_util = jnp.where(
+                state.utility_fulfilled[:, controlled_agent],
+                jnp.int8(ORD_NONE),
+                state.directive.utility_kind[:, controlled_agent],
+            ).astype(jnp.int8)
             next_sim_state, out = ordered_step(
                 k_env,
                 state.sim_state,
                 action,
                 params,
                 ordered_utility_kind=latch_ordered_utility_kind(
-                    state.directive.utility_kind[:, controlled_agent],
+                    unfulfilled_util,
                     state.sim_state.agents.cooking_kind[:, controlled_agent],
                 ),
             )
@@ -996,20 +1141,34 @@ def wrap_level0_env_with_synthetic_directives(
                 scale=directive_reward_scale,
                 already_fulfilled=eff_already_fulfilled,
                 no_vis_spin_penalty=no_vis_spin_penalty,
+                no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
                 no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
+                no_vis_crouch_penalty=no_vis_crouch_penalty,
+                directive_utility_throw_reward=directive_utility_throw_reward,
+                directive_look_align_reward=directive_look_align_reward,
             )
             reward = reward + jnp.where(done_mask, jnp.float32(0.0), dir_shaping)
         if directive_renew_ticks > 0:
             renew = (next_sim_state.tick > jnp.int32(0)) & (
                 (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
             )
-            fresh_dir = _sample_l1_directives_with_dropout(k_dir, next_sim_state, tables, eff_dropout)
+            fresh_dir = _sample_l1_directives_with_dropout(
+                k_dir,
+                next_sim_state,
+                tables,
+                eff_dropout,
+                utility_order_prob_scale=directive_utility_order_prob_scale,
+                local_radius_u=directive_local_radius_u,
+            )
             next_directive = _select_lane_mask(renew, fresh_dir, state.directive)
             next_fulfilled = jnp.where(renew[:, None], jnp.bool_(False), next_fulfilled)
             next_from_cur = jnp.where(renew[:, None], jnp.bool_(False), next_from_cur)
         else:
             next_directive = state.directive
-        dir_obs = project_l1_directive_obs(next_directive, next_sim_state.agents)[:, controlled_agent, :]
+        obs_directive = mask_directive_utility_for_obs(
+            next_directive, next_fulfilled, next_sim_state.agents.cooking_kind
+        )
+        dir_obs = project_l1_directive_obs(obs_directive, next_sim_state.agents)[:, controlled_agent, :]
         obs = jnp.concatenate([out.obs.astype(jnp.float32), dir_obs], axis=-1)
         info = dict(out.info)
         if "final_obs" in info:

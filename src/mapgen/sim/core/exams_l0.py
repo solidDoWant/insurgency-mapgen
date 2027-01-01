@@ -608,6 +608,7 @@ def make_l0_combat_env_from_map_spec(
     pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
     pickup_reward: float = DEFAULT_PICKUP_REWARD,
     dynamic_stage_params: bool = False,
+    immediate_ordered_utility: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, Any], StepFn[SimState, jax.Array, Any]]:
     """Build a pure-JAX L0 combat duel env spawning opponents within ``engagement_range``.
 
@@ -790,6 +791,7 @@ def make_l0_combat_env_from_map_spec(
             enable_gear_toggles=False,
             has_gear=state.gear is not None,
             ordered_utility_kind=ordered_utility_kind,
+            immediate_ordered_utility=immediate_ordered_utility,
         )
         step_key, sim_action = _resolve_tick_action(
             key,
@@ -1718,7 +1720,17 @@ def _eval_l0_obedience_rollout_jit(
             if enable_pickups
             else base_ctrl_obs
         )
-        dir_obs = project_l1_directive_obs(carry.active_directive, carry.state.agents)[:, controlled_agent, :]
+        is_cooking = (carry.state.agents.cooking_kind > jnp.int8(ORD_NONE)) & (
+            carry.state.agents.cooking_kind < jnp.int8(NUM_ORD_KINDS)
+        )
+        mask_util_obs = carry.window_exact_hit[:, None] | is_cooking
+        obs_dir = carry.active_directive._replace(
+            utility_kind=jnp.where(mask_util_obs, jnp.int8(ORD_NONE), carry.active_directive.utility_kind).astype(
+                jnp.int8
+            ),
+            utility_intent=carry.active_directive.utility_intent & (~mask_util_obs),
+        )
+        dir_obs = project_l1_directive_obs(obs_dir, carry.state.agents)[:, controlled_agent, :]
         ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
             :, controlled_agent, :
         ]
@@ -1743,6 +1755,11 @@ def _eval_l0_obedience_rollout_jit(
             key=pol_key,
             categorical_masks=pol_cat_masks,
         )
+        unfulfilled_util = jnp.where(
+            carry.window_exact_hit,
+            jnp.int8(ORD_NONE),
+            carry.active_directive.utility_kind[:, controlled_agent],
+        ).astype(jnp.int8)
         ctrl_action = _decode_step_action(
             raw_act,
             resolved_batch=episodes_per_map,
@@ -1754,7 +1771,7 @@ def _eval_l0_obedience_rollout_jit(
             enable_gear_toggles=False,
             has_gear=carry.state.gear is not None,
             ordered_utility_kind=latch_ordered_utility_kind(
-                carry.active_directive.utility_kind[:, controlled_agent],
+                unfulfilled_util,
                 carry.state.agents.cooking_kind[:, controlled_agent],
             ),
             action_layout_version=policy_meta.action_layout_version,

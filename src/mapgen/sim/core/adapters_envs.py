@@ -417,6 +417,7 @@ def _make_single_step_fn(
     enable_gear_toggles: bool = False,
     reward_shaping: DenseRewardShaping | None = None,
     drop_macro_obs: bool = False,
+    immediate_ordered_utility: bool = False,
 ) -> StepFn[SimState, jax.Array, SimStaticTables]:
     """Build the single-tick flat step closure with optional pickup-order and gear-toggle tracking."""
 
@@ -442,6 +443,7 @@ def _make_single_step_fn(
             enable_gear_toggles=enable_gear_toggles,
             has_gear=state.gear is not None,
             ordered_utility_kind=ordered_utility_kind,
+            immediate_ordered_utility=immediate_ordered_utility,
         )
         step_key, sim_action = _resolve_tick_action(
             key,
@@ -549,6 +551,7 @@ def _make_flat_env(
     drop_macro_obs: bool = False,
     cache_stage_prob: float = 0.0,
     cache_near_spawn_prob: float = 0.0,
+    immediate_ordered_utility: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
     """Build a flat continuous-action ``env_contract`` wrapper with arbitrary tick stride."""
     if decision_stride < 1:
@@ -643,6 +646,7 @@ def _make_flat_env(
         enable_gear_toggles=gear_toggles,
         reward_shaping=reward_shaping,
         drop_macro_obs=drop_macro_obs,
+        immediate_ordered_utility=immediate_ordered_utility,
     )
 
     def _raw_strided_step(
@@ -824,7 +828,14 @@ def make_level0_env(
     include_l1_directive: bool = False,
     directive_renew_ticks: int = 0,
     no_vis_spin_penalty: float | None = None,
+    no_vis_spin_penalty_free_err_deg: float | None = None,
     no_vis_transit_crouch_penalty: float | None = None,
+    no_vis_crouch_penalty: float | None = None,
+    directive_utility_throw_reward: float | None = None,
+    directive_look_align_reward: float | None = None,
+    directive_utility_order_prob_scale: float = 1.0,
+    directive_local_radius_u: float = 0.0,
+    immediate_ordered_utility: bool = False,
     reward_shaping: DenseRewardShaping | None = None,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
@@ -840,7 +851,11 @@ def make_level0_env(
     if include_l1_directive:
         from mapgen.sim.core.hierarchy import wrap_level0_env_with_synthetic_directives  # noqa: PLC0415
         from mapgen.sim.core.hierarchy_directives import (  # noqa: PLC0415
+            _DIRECTIVE_LOOK_ALIGN_REWARD,
+            _DIRECTIVE_UTILITY_THROW_REWARD,
+            _NO_VIS_CROUCH_PENALTY,
             _NO_VIS_SPIN_PENALTY,
+            _NO_VIS_SPIN_PENALTY_FREE_ERR_DEG,
             _NO_VIS_TRANSIT_CROUCH_PENALTY,
         )
 
@@ -865,6 +880,7 @@ def make_level0_env(
             drop_macro_obs=True,
             cache_stage_prob=cache_stage_prob,
             cache_near_spawn_prob=cache_near_spawn_prob,
+            immediate_ordered_utility=immediate_ordered_utility,
         )
         return wrap_level0_env_with_synthetic_directives(
             base_spec,
@@ -874,11 +890,27 @@ def make_level0_env(
             auto_reset=auto_reset,
             directive_renew_ticks=directive_renew_ticks,
             no_vis_spin_penalty=_NO_VIS_SPIN_PENALTY if no_vis_spin_penalty is None else no_vis_spin_penalty,
+            no_vis_spin_penalty_free_err_deg=(
+                _NO_VIS_SPIN_PENALTY_FREE_ERR_DEG
+                if no_vis_spin_penalty_free_err_deg is None
+                else no_vis_spin_penalty_free_err_deg
+            ),
             no_vis_transit_crouch_penalty=(
                 _NO_VIS_TRANSIT_CROUCH_PENALTY
                 if no_vis_transit_crouch_penalty is None
                 else no_vis_transit_crouch_penalty
             ),
+            no_vis_crouch_penalty=_NO_VIS_CROUCH_PENALTY if no_vis_crouch_penalty is None else no_vis_crouch_penalty,
+            directive_utility_throw_reward=(
+                _DIRECTIVE_UTILITY_THROW_REWARD
+                if directive_utility_throw_reward is None
+                else directive_utility_throw_reward
+            ),
+            directive_look_align_reward=(
+                _DIRECTIVE_LOOK_ALIGN_REWARD if directive_look_align_reward is None else directive_look_align_reward
+            ),
+            directive_utility_order_prob_scale=directive_utility_order_prob_scale,
+            directive_local_radius_u=directive_local_radius_u,
         )
     return _make_flat_env(
         tables,
@@ -1316,7 +1348,14 @@ def make_level0_env_from_map_spec(
     include_l1_directive: bool = False,
     directive_renew_ticks: int = 0,
     no_vis_spin_penalty: float | None = None,
+    no_vis_spin_penalty_free_err_deg: float | None = None,
     no_vis_transit_crouch_penalty: float | None = None,
+    no_vis_crouch_penalty: float | None = None,
+    directive_utility_throw_reward: float | None = None,
+    directive_look_align_reward: float | None = None,
+    directive_utility_order_prob_scale: float = 1.0,
+    directive_local_radius_u: float = 0.0,
+    immediate_ordered_utility: bool = False,
     reward_shaping: DenseRewardShaping | None = None,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
@@ -1341,7 +1380,14 @@ def make_level0_env_from_map_spec(
         include_l1_directive=include_l1_directive,
         directive_renew_ticks=directive_renew_ticks,
         no_vis_spin_penalty=no_vis_spin_penalty,
+        no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
         no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
+        no_vis_crouch_penalty=no_vis_crouch_penalty,
+        directive_utility_throw_reward=directive_utility_throw_reward,
+        directive_look_align_reward=directive_look_align_reward,
+        directive_utility_order_prob_scale=directive_utility_order_prob_scale,
+        directive_local_radius_u=directive_local_radius_u,
+        immediate_ordered_utility=immediate_ordered_utility,
         reward_shaping=reward_shaping,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
