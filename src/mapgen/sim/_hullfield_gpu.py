@@ -1234,6 +1234,34 @@ def _run_gpu_chunk_device(
             out_grids[idx] = (fl_g, fr_g, p.origin)
 
 
+_D2H_MIN_CAP: Final = 1024
+
+
+def _d2h_ladder_cap(n: int, length: int) -> int:
+    """Smallest power-of-4 cap >= `n` (starting at `_D2H_MIN_CAP`), clamped to `length`."""
+    cap = _D2H_MIN_CAP
+    while cap < n and cap < length:
+        cap *= 4
+    return min(cap, length)
+
+
+@functools.partial(jax.jit, static_argnames=("cap",))
+def _slice_prefix_gpu(arrays: tuple[jax.Array, ...], *, cap: int) -> tuple[jax.Array, ...]:
+    """Slice the first `cap` elements of each 1D device array before host readback."""
+    return tuple(a[:cap] for a in arrays)
+
+
+def _device_get_prefix(arrays: tuple[jax.Array, ...], n: int) -> tuple[npt.NDArray[Any], ...]:
+    """Read only the first `n` elements of padded 1D device arrays using a power-of-4 device slice."""
+    if not arrays:
+        return ()
+    length = int(arrays[0].shape[0])
+    cap = _d2h_ladder_cap(n, length)
+    to_get = _slice_prefix_gpu(arrays, cap=cap) if cap < length else arrays
+    host: tuple[npt.NDArray[Any], ...] = jax.device_get(to_get)
+    return tuple(np.asarray(a)[:n] for a in host)
+
+
 def _patch_overflow_rays_from_vram_batch(
     flat_floors: jax.Array,
     flat_free: jax.Array,
@@ -1265,12 +1293,15 @@ def _patch_overflow_rays_from_vram_batch(
     )
     n_keep = int(n_keep_d)
     if n_keep > 0:
-        s_ray = np.asarray(c_ray, dtype=np.int64)[:n_keep]
-        s_step = np.asarray(c_step, dtype=np.int64)[:n_keep]
-        s_face = np.asarray(c_face, dtype=np.int64)[:n_keep]
-        s_z = np.asarray(c_z, dtype=np.float64)[:n_keep]
-        s_walk = np.asarray(c_walk, dtype=np.bool_)[:n_keep]
-        s_inner = np.asarray(c_inner, dtype=np.bool_)[:n_keep]
+        r_raw, st_raw, f_raw, z_raw, w_raw, i_raw = _device_get_prefix(
+            (c_ray, c_step, c_face, c_z, c_walk, c_inner), n_keep
+        )
+        s_ray = r_raw.astype(np.int64, copy=False)
+        s_step = st_raw.astype(np.int64, copy=False)
+        s_face = f_raw.astype(np.int64, copy=False)
+        s_z = z_raw.astype(np.float64, copy=False)
+        s_walk = w_raw.astype(np.bool_, copy=False)
+        s_inner = i_raw.astype(np.bool_, copy=False)
     else:
         s_ray = s_step = s_face = np.zeros(0, dtype=np.int64)
         s_z = np.zeros(0, dtype=np.float64)

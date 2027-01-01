@@ -99,8 +99,12 @@ _CHUNK: Final = 4096
 # compiles for few shapes, however many fields and groups of links a map has.
 _MIN_BATCH: Final = 64
 _GRID_BUCKET: Final = 256
-# Batch size for building hull fields on GPU (`_fields_for_requests` and `_iter_run_fields`).
+# Batch size for building hull fields on GPU (`_fields_for_requests` and `_build_box_tiles`).
 _GPU_FIELD_BATCH: Final = 32
+# Cell-budgeted GPU batch limits for `_grids_for_requests`: keep total cells per `build_gpu_field_batch`
+# call inside the 1M scan ladder while bounding per-call box count.
+_GPU_BATCH_MAX_CELLS: Final = 256_000
+_GPU_BATCH_MAX_BOXES: Final = 64
 # Field data (bytes) filled and walked in one batch (`_stack_bytes`), on the CPU and on an accelerator: the
 # accelerator cap keeps a worker within its share of the device (`_DEVICE_WORKER_BYTES`).
 _STACK_BYTES_CPU: Final = 64 * 1024**2
@@ -767,6 +771,32 @@ def _fields_for_requests(
     return out
 
 
+def _batch_requests_by_cells(
+    requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+    cell: float = hullfield.CELL,
+    *,
+    max_cells: int = _GPU_BATCH_MAX_CELLS,
+    max_boxes: int = _GPU_BATCH_MAX_BOXES,
+) -> list[list[tuple[npt.NDArray[np.float64], tuple[float, float]]]]:
+    """Group `(box, z_span)` requests into order-preserving batches bounded by `max_cells` total grid cells and
+    `max_boxes` requests (always allowing at least one request per batch when a single box exceeds `max_cells`)."""
+    batches: list[list[tuple[npt.NDArray[np.float64], tuple[float, float]]]] = []
+    current: list[tuple[npt.NDArray[np.float64], tuple[float, float]]] = []
+    cells = 0
+    for req in requests:
+        _, nx, ny = hullfield._grid(req[0], cell)
+        req_cells = nx * ny
+        if current and (cells + req_cells > max_cells or len(current) >= max_boxes):
+            batches.append(current)
+            current = []
+            cells = 0
+        current.append(req)
+        cells += req_cells
+    if current:
+        batches.append(current)
+    return batches
+
+
 def _grids_for_requests(
     triangles: hullfield.MeshTriangles,
     requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
@@ -775,11 +805,15 @@ def _grids_for_requests(
     """Build `(floors, free, origin)` tuples for each `(box, z_span)`, keeping them device-resident on GPU."""
     if not requests:
         return []
-    use_vram = jax.default_backend() == "gpu" and hullfield.gpu_hullfield_available()
-    batch_size = _GPU_FIELD_BATCH if jax.default_backend() == "gpu" else max(1, hullfield._tile_field_workers())
+    on_gpu = jax.default_backend() == "gpu"
+    use_vram = on_gpu and hullfield.gpu_hullfield_available()
+    if on_gpu:
+        batches = _batch_requests_by_cells(requests, cell)
+    else:
+        batch_size = max(1, hullfield._tile_field_workers())
+        batches = [list(requests[start : start + batch_size]) for start in range(0, len(requests), batch_size)]
     out: list[tuple[Any, Any, npt.NDArray[np.float32]]] = []
-    for start in range(0, len(requests), batch_size):
-        batch = requests[start : start + batch_size]
+    for batch in batches:
         parts = (
             hullfield.field_hits_many(triangles, batch, cell, device_resident=True)
             if use_vram
@@ -787,10 +821,49 @@ def _grids_for_requests(
         )
         out.extend(hullfield.device_grids_from_hits(parts, pad_bucket=_GRID_BUCKET))
         del parts
-    if len(requests) > batch_size:
+    if not on_gpu and len(batches) > 1:
         gc.collect()
         trim_heap()
     return out
+
+
+def _walk_portals(
+    tiles: Sequence[_Tile],
+    failed: list[list[int]],
+    *,
+    starts: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+    sources: Sequence[SimArea],
+    targets: Sequence[SimArea],
+    passes: npt.NDArray[np.bool_],
+) -> None:
+    """Retry links in `failed` through the shared border of their two areas, caching `_portals` once per link."""
+    portals_by_link = {k: p for missed in failed for k in missed if (p := _portals(sources[k], targets[k]))}
+    if not portals_by_link:
+        return
+    for fraction in range(len(_PORTAL_FRACTIONS)):
+        jobs: list[tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], int]] = []
+        portal: list[tuple[_Tile, list[int]]] = []
+        for tile, missed in zip(tiles, failed, strict=True):
+            tries = [(k, portals_by_link[k]) for k in missed if k in portals_by_link]
+            if not tries:
+                continue
+            ids = [k for k, _ in tries]
+            first = np.array([p[fraction][0] for _, p in tries], np.float32)
+            second = np.array([p[fraction][1] for _, p in tries], np.float32)
+            jobs.append((tile.grid, starts[ids], first, tile.strides))
+            jobs.append((tile.grid, second, ends[ids], tile.strides))
+            portal.append((tile, ids))
+        if not jobs:
+            break
+        walked = _walk_jobs(jobs)
+        standing = _standing_jobs([(tile.grid, starts[ids]) for tile, ids in portal])
+        for n, (_, ids) in enumerate(portal):
+            # An area whose centre a hull does not fit at (at the foot of a stair, under a low edge) has no walk
+            # from the centre to its border; it is walked from the border.
+            out = walked[2 * n] | ~standing[n]
+            passes[ids] |= out & walked[2 * n + 1]
+        failed = [[k for k in missed if not passes[k]] for missed in failed]
 
 
 def _walk_tiles(
@@ -833,7 +906,7 @@ def _walk_tiles(
                 around = np.concatenate([starts[ids, :2], ends[ids, :2]])
                 near = (
                     np.concatenate([around.min(axis=0), around.max(axis=0)])
-                    + np.array([-1.0, -1.0, 1.0, 1.0]) * tile.reach
+                    + np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
                 )
                 level = np.concatenate([starts[ids, 2], ends[ids, 2]])
                 local = (float(level.min()) - hullfield.PAD * 4, float(level.max()) + hullfield.PAD * 1.5)
@@ -851,50 +924,41 @@ def _walk_tiles(
         del shifted
         failed = [[k for k in missed if not passes[k]] for missed in failed]
     # A link the straight walk fails may still be walked through the border of its two areas.
-    for fraction in range(len(_PORTAL_FRACTIONS)):
-        jobs: list[tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], int]] = []
-        portal: list[tuple[_Tile, list[int]]] = []
-        for tile, missed in zip(tiles, failed, strict=True):
-            tries = [(k, _portals(sources[k], targets[k])) for k in missed]
-            tries = [(k, p) for k, p in tries if p]
-            if not tries:
-                continue
-            ids = [k for k, _ in tries]
-            first = np.array([p[fraction][0] for _, p in tries], np.float32)
-            second = np.array([p[fraction][1] for _, p in tries], np.float32)
-            jobs.append((tile.grid, starts[ids], first, tile.strides))
-            jobs.append((tile.grid, second, ends[ids], tile.strides))
-            portal.append((tile, ids))
-        if not jobs:
-            break
-        walked = _walk_jobs(jobs)
-        standing = _standing_jobs([(tile.grid, starts[ids]) for tile, ids in portal])
-        for n, (_, ids) in enumerate(portal):
-            # An area whose centre a hull does not fit at (at the foot of a stair, under a low edge) has no walk
-            # from the centre to its border; it is walked from the border.
-            out = walked[2 * n] | ~standing[n]
-            passes[ids] |= out & walked[2 * n + 1]
-        failed = [[k for k in missed if not passes[k]] for missed in failed]
+    _walk_portals(tiles, failed, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
     tiles.clear()
-    gc.collect()
-    trim_heap()  # else the freed fields and compiler memory of the groups add up to gigabytes
+    if jax.default_backend() != "gpu":
+        gc.collect()
+        trim_heap()  # else the freed fields and compiler memory of the groups add up to gigabytes
 
 
 def _tile_plan(
     starts: npt.NDArray[np.float32],
     ends: npt.NDArray[np.float32],
     tiles: dict[tuple[int, int, int, int], list[int]],
+    *,
+    sources: Sequence[SimArea] | None = None,
+    targets: Sequence[SimArea] | None = None,
 ) -> list[tuple[list[int], int, float, npt.NDArray[np.float64], tuple[float, float]]]:
     """For each tile, in order: its links, strides, how far its field reaches past it, the box of the field and
     the heights it spans."""
     plan = []
-    for (tx, ty, _, _), members in sorted(tiles.items()):
+    cell = hullfield.CELL
+    for _, members in sorted(tiles.items()):
         # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
-        # shapes; the field reaches past the tile by that length, so every link from the tile lies on it.
+        # shapes; the field tightly bounds the tile's link endpoints and area corners padded by `PAD` and snapped
+        # to exact `CELL` multiples so grid phase matches the un-tightened tile grid bit-for-bit.
         strides = 1 << (_strides(starts[members], ends[members]) - 1).bit_length()
         reach = hullfield.PAD + strides * hullfield.STRIDE
         heights = np.concatenate([starts[members, 2], ends[members, 2]])
-        box = np.array([tx * TILE - reach, ty * TILE - reach, (tx + 1) * TILE + reach, (ty + 1) * TILE + reach])
+        pts = [starts[members, :2].astype(np.float64), ends[members, :2].astype(np.float64)]
+        if sources is not None and targets is not None:
+            pts.append(
+                np.asarray([pt[:2] for k in members for pt in (*sources[k].corners, *targets[k].corners)], np.float64)
+            )
+        around = np.concatenate(pts, axis=0)
+        lo = np.floor((around.min(axis=0) - hullfield.PAD) / cell) * cell
+        hi = np.ceil((around.max(axis=0) + hullfield.PAD) / cell) * cell
+        box = np.array([lo[0], lo[1], hi[0], hi[1]], dtype=np.float64)
         # The heights around the links only, as for a level-0 region: the mesh is not closed everywhere (the
         # sky sides of brushes are left out), so a surface far above would make the floor under it solid. Room
         # above is one and a half times the padding: more than a standing hull and a step, and a roof or a
@@ -1117,7 +1181,7 @@ def blocked_links(
         triangles = hullfield.mesh_triangles(mesh)
         pending: list[_Tile] = []
         held = 0
-        plan = _tile_plan(starts, ends, tiles)
+        plan = _tile_plan(starts, ends, tiles, sources=sources, targets=targets)
         at = 0
         progress = Ticker(f"hull links of {sim.map_name}, tiles")
         while at < len(plan):

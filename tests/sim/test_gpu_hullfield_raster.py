@@ -2511,3 +2511,96 @@ def test_unended_and_opening_cells_parts_gpu_parity(monkeypatch: pytest.MonkeyPa
     gpu_open_cells = np.unique((np.unique(np.concatenate(gpu_found), axis=0)[:, None] + near).reshape(-1, 2), axis=0)
     np.testing.assert_array_equal(gpu_open_cells, cpu_open_cells)
     assert len(gpu_open_cells) > 0
+
+
+@pytest.mark.parametrize("cell", [8.0, 4.0, 16.0])
+def test_mark_openings_over_box_matches_openings_over_exact(cell: float) -> None:
+    """`_mark_openings_over_box` must match dense `openings.over(...)` bit-for-bit across quadrants and cell sizes."""
+    from mapgen.geometry.collision import Openings, _cell_keys  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu_raster import _mark_openings_over_box  # noqa: PLC0415
+
+    cells = np.array(
+        [
+            [-12, -8],
+            [-12, 0],
+            [-12, 5],
+            [-3, -2],
+            [-1, -1],
+            [0, -1],
+            [0, 0],
+            [3, 4],
+            [15, -7],
+            [15, 12],
+        ],
+        dtype=np.int64,
+    )
+    keys = np.sort(_cell_keys(cells))
+    openings = Openings(
+        keys=keys,
+        low=np.zeros(len(keys), dtype=np.float32),
+        high=np.full(len(keys), 64.0, dtype=np.float32),
+        mask=np.ones(len(keys), dtype=np.uint64),
+        clip=np.ones(len(keys), dtype=np.bool_),
+    )
+    cases = [
+        (np.array([-104.5, -72.5], dtype=np.float32), 32, 28),
+        (np.array([-16.5, -16.5], dtype=np.float32), 12, 10),
+        (np.array([200.5, 200.5], dtype=np.float32), 16, 16),
+    ]
+    for origin, nx, ny in cases:
+        got = np.zeros(nx * ny, dtype=np.bool_)
+        _mark_openings_over_box(openings, origin, nx, ny, cell=cell, out=got)
+        xy = origin.astype(np.float64) + np.stack(np.divmod(np.arange(nx * ny), ny), axis=1) * cell
+        expected = openings.over(xy)
+        np.testing.assert_array_equal(got, expected)
+
+    empty = Openings(
+        keys=np.zeros(0, dtype=np.int64),
+        low=np.zeros(0, dtype=np.float32),
+        high=np.zeros(0, dtype=np.float32),
+        mask=np.zeros(0, dtype=np.uint64),
+        clip=np.zeros(0, dtype=np.bool_),
+    )
+    got_empty = np.zeros(64, dtype=np.bool_)
+    _mark_openings_over_box(empty, np.array([-8.5, -8.5], dtype=np.float32), 8, 8, cell=cell, out=got_empty)
+    assert not got_empty.any()
+
+
+def test_device_get_prefix_matches_full_readback_and_uses_ladder_cap() -> None:
+    """`_device_get_prefix` must return exact prefixes while slicing on device to a power-of-4 ladder cap."""
+    import jax  # noqa: PLC0415
+    import jax.numpy as jnp  # noqa: PLC0415
+
+    from mapgen.sim._hullfield_gpu import (  # noqa: PLC0415
+        _d2h_ladder_cap,
+        _device_get_prefix,
+        _slice_prefix_gpu,
+    )
+
+    assert _d2h_ladder_cap(1, 65536) == 1024
+    assert _d2h_ladder_cap(1024, 65536) == 1024
+    assert _d2h_ladder_cap(1025, 65536) == 4096
+    assert _d2h_ladder_cap(4096, 65536) == 4096
+    assert _d2h_ladder_cap(5000, 65536) == 16384
+    assert _d2h_ladder_cap(65536, 65536) == 65536
+    assert _d2h_ladder_cap(2000, 2048) == 2048
+
+    length = 16384
+    a = jnp.arange(length, dtype=jnp.int32)
+    b = jnp.arange(length, dtype=jnp.float32) * 0.25
+    caps_seen: list[int] = []
+
+    def _spy_slice(arrays: tuple[jax.Array, ...], *, cap: int) -> tuple[jax.Array, ...]:
+        caps_seen.append(cap)
+        return _slice_prefix_gpu(arrays, cap=cap)
+
+    with mock.patch("mapgen.sim._hullfield_gpu._slice_prefix_gpu", side_effect=_spy_slice):
+        for n, expected_cap in [(17, 1024), (1024, 1024), (2500, 4096), (16384, None)]:
+            caps_seen.clear()
+            got_a, got_b = _device_get_prefix((a, b), n)
+            np.testing.assert_array_equal(got_a, np.arange(n, dtype=np.int32))
+            np.testing.assert_array_equal(got_b, np.arange(n, dtype=np.float32) * 0.25)
+            if expected_cap is None:
+                assert caps_seen == []
+            else:
+                assert caps_seen == [expected_cap]

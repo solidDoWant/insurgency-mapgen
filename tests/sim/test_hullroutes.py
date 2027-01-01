@@ -1143,3 +1143,99 @@ def test_the_hull_files_of_the_fixture_yards_equal_the_files_built_before_the_ho
     hullroutes.with_hull_links(yard.sim, yard.mesh, tmp_path)
     stored = Path(__file__).parents[1] / "fixtures" / "hull_links" / f"{name}.simhull.json"
     assert hull_links_path(tmp_path, name).read_bytes() == stored.read_bytes()
+
+
+def test_tight_tile_plan_preserves_grid_phase_and_covers_area_corners() -> None:
+    src = SimArea(
+        id=1,
+        center=(120.0, -40.0, 0.0),
+        corners=((90.0, -80.0, 0.0), (150.0, -80.0, 0.0), (150.0, 0.0, 0.0), (90.0, 0.0, 0.0)),
+        attributes=0,
+        place="",
+    )
+    dst = SimArea(
+        id=2,
+        center=(260.0, 30.0, 0.0),
+        corners=((150.0, -10.0, 0.0), (310.0, -10.0, 0.0), (310.0, 70.0, 0.0), (150.0, 70.0, 0.0)),
+        attributes=0,
+        place="",
+    )
+    starts = np.array([src.center], dtype=np.float32)
+    ends = np.array([dst.center], dtype=np.float32)
+    tiles = {(0, -1, 0, 0): [0]}
+    plan = hullroutes._tile_plan(starts, ends, tiles, sources=[src], targets=[dst])
+    assert len(plan) == 1
+    _, strides, reach, box, _ = plan[0]
+    assert box[0] % hullfield.CELL == 0.0
+    assert box[1] % hullfield.CELL == 0.0
+    assert box[2] % hullfield.CELL == 0.0
+    assert box[3] % hullfield.CELL == 0.0
+    origin, _, _ = hullfield._grid(box, hullfield.CELL)
+    assert origin[0] % hullfield.CELL == hullfield.CELL - 0.5
+    assert origin[1] % hullfield.CELL == hullfield.CELL - 0.5
+    # Covers all area corners and link centers with at least PAD margin, while strictly tighter than full TILE+reach.
+    all_xy = np.asarray([*src.corners, *dst.corners, src.center, dst.center], dtype=np.float64)[:, :2]
+    assert box[0] <= all_xy[:, 0].min() - hullfield.PAD
+    assert box[1] <= all_xy[:, 1].min() - hullfield.PAD
+    assert box[2] >= all_xy[:, 0].max() + hullfield.PAD
+    assert box[3] >= all_xy[:, 1].max() + hullfield.PAD
+    old_box = np.array([-reach, -hullroutes.TILE - reach, hullroutes.TILE + reach, reach])
+    assert (box[2] - box[0]) * (box[3] - box[1]) < (old_box[2] - old_box[0]) * (old_box[3] - old_box[1])
+    assert strides >= 2
+
+
+def test_batch_requests_by_cells_respects_cell_and_box_budgets() -> None:
+    small = (np.array([0.0, 0.0, 64.0, 64.0], dtype=np.float64), (-32.0, 128.0))
+    medium = (np.array([0.0, 0.0, 2000.0, 2000.0], dtype=np.float64), (-32.0, 128.0))
+    huge = (np.array([0.0, 0.0, 6000.0, 6000.0], dtype=np.float64), (-32.0, 128.0))
+    # 70 small boxes should split at max_boxes=64 into [64, 6].
+    small_batches = hullroutes._batch_requests_by_cells([small] * 70)
+    assert [len(b) for b in small_batches] == [64, 6]
+    # Mixed medium + huge boxes: medium is ~63k cells (4 fit in 256k), huge is ~564k cells (solo batch).
+    mixed = [medium, medium, medium, medium, medium, huge, small, small]
+    batches = hullroutes._batch_requests_by_cells(mixed)
+    assert sum(len(b) for b in batches) == len(mixed)
+    assert [len(b) for b in batches] == [4, 1, 1, 2]
+    for b in batches:
+        total = sum(
+            hullfield._grid(req[0], hullfield.CELL)[1] * hullfield._grid(req[0], hullfield.CELL)[2] for req in b
+        )
+        assert len(b) <= hullroutes._GPU_BATCH_MAX_BOXES
+        if len(b) > 1:
+            assert total <= hullroutes._GPU_BATCH_MAX_CELLS
+
+
+def test_walk_tiles_caches_portals_and_uses_pad_for_shifted_boxes(monkeypatch: pytest.MonkeyPatch) -> None:
+    yard = _yard("court_coop")
+    assert yard.mesh is not None
+    portal_calls: dict[tuple[int, int], int] = {}
+    orig_portals = hullroutes._portals
+
+    def counted_portals(source: SimArea, target: SimArea) -> list[tuple[np.ndarray, np.ndarray]]:
+        key = (source.id, target.id)
+        portal_calls[key] = portal_calls.get(key, 0) + 1
+        return orig_portals(source, target)
+
+    monkeypatch.setattr(hullroutes, "_portals", counted_portals)
+    hullroutes.blocked_links(yard.sim, yard.mesh, exact=False)
+    assert portal_calls
+    assert max(portal_calls.values()) == 1
+
+
+def test_gpu_path_skips_inner_loop_gc_and_trim_heap(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import _hullfield_gpu  # noqa: PLC0415
+
+    yard = _yard("yard_coop")
+    assert yard.mesh is not None
+    gc_calls: list[str] = []
+    trim_calls: list[str] = []
+    monkeypatch.setattr(hullroutes.jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(hullfield, "gpu_hullfield_available", lambda: False)
+    monkeypatch.setattr(_hullfield_gpu, "gpu_hullfield_available", lambda: False)
+    monkeypatch.setattr(hullroutes.gc, "collect", lambda: gc_calls.append("gc"))
+    monkeypatch.setattr(hullroutes, "trim_heap", lambda: trim_calls.append("trim"))
+    tris = hullfield.mesh_triangles(yard.mesh)
+    req = (np.array([-64.0, -64.0, 64.0, 64.0], dtype=np.float64), (-32.0, 128.0))
+    hullroutes._grids_for_requests(tris, [req] * 65)
+    assert gc_calls == []
+    assert trim_calls == []
