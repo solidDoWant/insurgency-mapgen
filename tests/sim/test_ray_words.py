@@ -179,6 +179,7 @@ READERS: Final[dict[str, str]] = {
     "sim/hlocount.py trainer_ray_casts rays.cast": "walk",
     "sim/hullroutes.py _walk_links.one link_passable": "walk",
     "sim/hullroutes.py _walk_stacked.one link_passable": "walk",
+    "sim/hullroutes.py _walk_stacked_flat.one link_passable": "walk",
     "sim/inferlearned.py _Level0.__init__ rays.cast": "walk",
     "sim/jaxbatch.py JaxBatch.__init__ ray_visibility": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables _vis": HANDS_ON,
