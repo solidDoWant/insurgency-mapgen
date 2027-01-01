@@ -28,7 +28,7 @@ from mapgen.model.navgraph import GRAVITY, STEP_HEIGHT
 from mapgen.sim import borderledges, boxwalk, hullfield, hullroutes
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK
-from mapgen.sim.hullroutes import _plane_height, blocked_links
+from mapgen.sim.hullroutes import _fit_plane, _plane_height, blocked_links
 from mapgen.sim.map import SimArea, SimEdge, SimMap
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.workerpool import trim_heap
@@ -58,27 +58,75 @@ def _touching_height_gap(source: SimArea, target: SimArea) -> tuple[float, float
     return float(np.linalg.norm(np.asarray(source.center[:2]) - point)), abs(rise)
 
 
+def _touching_neighbors(
+    i: int,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    planes: np.ndarray,
+    mean_z: np.ndarray,
+) -> np.ndarray:
+    """Indices `j > i` of areas touching area `i` along a shared border stretch with height gap <= `STEP_HEIGHT`."""
+    gap = np.maximum(lo[i + 1 :] - hi[i], lo[i] - hi[i + 1 :])
+    gap_max = gap.max(axis=1)
+    near = (gap_max <= TOUCH_GAP) & (gap_max >= 0)
+    if not near.any():
+        return np.empty(0, np.intp)
+    idxs = i + 1 + np.flatnonzero(near)
+    axis = np.argmax(gap[near], axis=1)
+    other = 1 - axis
+    lo_bi, hi_bi = lo[idxs], hi[idxs]
+    lo_ai, hi_ai = lo[i], hi[i]
+    row = np.arange(len(idxs))
+    start = np.maximum(lo_ai[other], lo_bi[row, other])
+    stop = np.minimum(hi_ai[other], hi_bi[row, other])
+    has_border = stop > start
+    if not has_border.any():
+        return np.empty(0, np.intp)
+    idxs, axis, other = idxs[has_border], axis[has_border], other[has_border]
+    start, stop = start[has_border], stop[has_border]
+    lo_bi, hi_bi = lo_bi[has_border], hi_bi[has_border]
+    row = np.arange(len(idxs))
+    pts = np.empty((len(idxs), 2), np.float64)
+    pts[row, other] = (start + stop) / 2
+    pts[row, axis] = np.where(
+        lo_bi[row, axis] >= hi_ai[axis],
+        (hi_ai[axis] + lo_bi[row, axis]) / 2,
+        (lo_ai[axis] + hi_bi[row, axis]) / 2,
+    )
+    pa, pb = planes[i], planes[idxs]
+    ha = pa[4] + pa[0] * (pts[:, 0] - pa[2]) + pa[1] * (pts[:, 1] - pa[3])
+    ha = np.where(np.isfinite(ha), ha, mean_z[i])
+    hb = pb[:, 4] + pb[:, 0] * (pts[:, 0] - pb[:, 2]) + pb[:, 1] * (pts[:, 1] - pb[:, 3])
+    hb = np.where(np.isfinite(hb), hb, mean_z[idxs])
+    return idxs[np.abs(hb - ha) <= STEP_HEIGHT]
+
+
 def _candidates(sim: SimMap) -> list[SimEdge]:
     linked = {(e.source, e.target) for e in sim.edges}
     areas = sorted(sim.areas, key=lambda a: a.id)
-    boxes = np.array([np.asarray(a.corners, np.float64)[:, :2] for a in areas]).reshape(len(areas), 4, 2)
-    lo, hi = boxes.min(axis=1), boxes.max(axis=1)
+    n = len(areas)
+    if n < 2:
+        return []
+    corners = np.array([a.corners for a in areas], np.float64).reshape(n, 4, 3)
+    lo, hi = corners[:, :, :2].min(axis=1), corners[:, :, :2].max(axis=1)
+    centers = np.array([a.center for a in areas], np.float64).reshape(n, 3)
+    planes = np.array([_fit_plane(corners[i]) for i in range(n)], np.float64)
+    mean_z = corners[:, :, 2].mean(axis=1)
+    ids = [a.id for a in areas]
     out: list[SimEdge] = []
-    for i, first in enumerate(areas):
-        # Cheap box test for every later area at once; the exact test runs on the few that pass.
-        gap = np.maximum(lo[i + 1 :] - hi[i], lo[i] - hi[i + 1 :])
-        near = (gap.max(axis=1) <= TOUCH_GAP) & (gap.max(axis=1) >= 0)
-        for k in np.flatnonzero(near):
-            second = areas[i + 1 + int(k)]
-            if (first.id, second.id) in linked and (second.id, first.id) in linked:
+    for i in range(n - 1):
+        kept_idxs = _touching_neighbors(i, lo, hi, planes, mean_z)
+        if not len(kept_idxs):
+            continue
+        first_id = ids[i]
+        dists = np.linalg.norm(centers[i] - centers[kept_idxs], axis=1)
+        for j, dist in zip(kept_idxs.tolist(), dists.tolist(), strict=True):
+            second_id = ids[j]
+            if (first_id, second_id) in linked and (second_id, first_id) in linked:
                 continue
-            found = _touching_height_gap(first, second)
-            if found is None or found[1] > STEP_HEIGHT:
-                continue
-            distance = float(np.linalg.norm(np.asarray(first.center) - np.asarray(second.center)))
-            for source, target in ((first.id, second.id), (second.id, first.id)):
+            for source, target in ((first_id, second_id), (second_id, first_id)):
                 if (source, target) not in linked:
-                    out.append(SimEdge(source, target, distance, distance / RUN_SPEED, "walk", False, True))
+                    out.append(SimEdge(source, target, dist, dist / RUN_SPEED, "walk", False, True))
     return out
 
 

@@ -11,9 +11,16 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import BrushPlanes, CollisionMesh, mesh_from_brushes
+from mapgen.model.navgraph import STEP_HEIGHT
 from mapgen.sim import hullroutes
 from mapgen.sim.borderledges import rising_links, without_border_ledges
-from mapgen.sim.inferlinks import with_exported_links, with_inferred_walk_links, with_ways_out
+from mapgen.sim.inferlinks import (
+    _candidates,
+    _touching_height_gap,
+    with_exported_links,
+    with_inferred_walk_links,
+    with_ways_out,
+)
 from mapgen.sim.map import (
     SimArea,
     SimEdge,
@@ -24,6 +31,7 @@ from mapgen.sim.map import (
     visibility_matrix,
     write_sim_map,
 )
+from mapgen.sim.movement import RUN_SPEED
 from tests.sim.test_hull_clip import _box_mesh
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -305,3 +313,84 @@ def test_a_way_out_survives_the_map_file(tmp_path: Path) -> None:
         (3, 2, False, False),
         (1, 2, True, True),
     ]
+
+
+def test_vectorized_candidates_match_pairwise_touching_height_gap_exactly() -> None:
+    sloped = SimArea(
+        5,
+        (200.0, 0.0, 8.0),
+        0,
+        ((150.0, -50.0, 0.0), (250.0, -50.0, 16.0), (250.0, 50.0, 16.0), (150.0, 50.0, 0.0)),
+        None,
+    )
+    high = _area(6, 100.0, 25.0)
+    far_gap = _area(7, 300.0, 16.0)
+    areas = (_area(1, 0.0), _area(2, 100.0, 10.0), _area(3, 100.0, 18.0), _area(4, 132.0, 0.0), sloped, high, far_gap)
+    existing = (SimEdge(1, 2, 100.0, 0.5, "walk"),)
+    sim = _map(*areas, edges=existing)
+
+    got = _candidates(sim)
+
+    linked = {(e.source, e.target) for e in sim.edges}
+    ordered = sorted(sim.areas, key=lambda a: a.id)
+    expected: list[SimEdge] = []
+    for i, first in enumerate(ordered):
+        for second in ordered[i + 1 :]:
+            if (first.id, second.id) in linked and (second.id, first.id) in linked:
+                continue
+            found = _touching_height_gap(first, second)
+            if found is None or found[1] > STEP_HEIGHT:
+                continue
+            distance = float(np.linalg.norm(np.asarray(first.center) - np.asarray(second.center)))
+            for source, target in ((first.id, second.id), (second.id, first.id)):
+                if (source, target) not in linked:
+                    expected.append(SimEdge(source, target, distance, distance / RUN_SPEED, "walk", False, True))
+
+    assert got == expected
+
+
+def test_deferred_shift_groups_across_multiple_tile_runs_preserve_exact_inferred_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Spread touching areas across two 1024-unit tiles with a narrow wall gap and a solid wall,
+    # then force `_stack_bytes()` tiny so `blocked_links` flushes tiles across multiple runs and
+    # defers shifted-grid evaluation across runs.
+    areas = (
+        _area(1, 0.0),
+        _area(2, 100.0),
+        _area(3, 1200.0),
+        _area(4, 1300.0),
+    )
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 1600.0, 200.0, 0.0), (1245.0, -200.0, 0.0, 1255.0, 200.0, 120.0)])
+    sim = _map(*areas)
+
+    baseline = with_inferred_walk_links(sim, mesh)
+    monkeypatch.setattr(hullroutes, "_stack_bytes", lambda: 1)
+    deferred = with_inferred_walk_links(sim, mesh)
+
+    assert deferred.edges == baseline.edges
+    assert _links(deferred) == {(1, 2), (2, 1)}
+
+
+def test_cached_portal_helper_matches_portals_exactly() -> None:
+    a = _area(1, 0.0)
+    b = _area(2, 100.0, 12.0)
+    c = SimArea(
+        3,
+        (200.0, 0.0, 8.0),
+        0,
+        ((150.0, -50.0, 0.0), (250.0, -50.0, 16.0), (250.0, 50.0, 16.0), (150.0, 50.0, 0.0)),
+        None,
+    )
+    far = _area(4, 500.0)
+    cache: dict[int, tuple[np.ndarray, np.ndarray, tuple[float, float, float, float, float], float]] = {}
+    for src, dst in ((a, b), (b, a), (b, c), (c, b), (a, far)):
+        ref = hullroutes._portals(src, dst)
+        got = hullroutes._portals_from_cached(src, dst, cache)
+        if not ref:
+            assert got is None
+        else:
+            assert got is not None
+            for f_idx, (r0, r1) in enumerate(ref):
+                assert np.array_equal(got[f_idx, 0], r0)
+                assert np.array_equal(got[f_idx, 1], r1)

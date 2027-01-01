@@ -1105,6 +1105,9 @@ def _portals(source: SimArea, target: SimArea) -> list[tuple[npt.NDArray[np.floa
     return out
 
 
+_DEFAULT_PORTALS: Final = _portals
+
+
 @dataclass(frozen=True)
 class _Tile:
     """The links (indices) walked from one tile, their strides, how far the field reaches past the tile, and
@@ -1211,6 +1214,73 @@ def _grids_for_requests(
     return [unique_out[i] for i in remap]
 
 
+def _portals_from_cached(
+    source: SimArea,
+    target: SimArea,
+    cache: dict[
+        int, tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], tuple[float, float, float, float, float], float]
+    ],
+) -> npt.NDArray[np.float32] | None:
+    """`_portals(source, target)` packed as `(len(_PORTAL_FRACTIONS), 2, 3)` float32, caching per-area bounds and
+    plane fits across links that share an area."""
+
+    def info(
+        area: SimArea,
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], tuple[float, float, float, float, float], float]:
+        cached = cache.get(area.id)
+        if cached is not None:
+            return cached
+        corners = np.asarray(area.corners, np.float64)
+        res = (corners[:, :2].min(0), corners[:, :2].max(0), _fit_plane(corners), float(corners[:, 2].mean()))
+        cache[area.id] = res
+        return res
+
+    lo_a, hi_a, pa, mean_za = info(source)
+    lo_b, hi_b, pb, mean_zb = info(target)
+    gap = np.maximum(lo_b - hi_a, lo_a - hi_b)
+    axis = int(np.argmax(gap))
+    other = 1 - axis
+    start, stop = max(float(lo_a[other]), float(lo_b[other])), min(float(hi_a[other]), float(hi_b[other]))
+    if float(gap[axis]) > TILE_LINK_GAP or stop <= start:
+        return None
+    border_coord = (
+        float(hi_a[axis] + lo_b[axis]) / 2 if lo_b[axis] >= hi_a[axis] else float(lo_a[axis] + hi_b[axis]) / 2
+    )
+    out = np.empty((len(_PORTAL_FRACTIONS), 2, 3), np.float32)
+    for f_idx, fraction in enumerate(_PORTAL_FRACTIONS):
+        px = border_coord if axis == 0 else start + (stop - start) * fraction
+        py = border_coord if axis == 1 else start + (stop - start) * fraction
+        ha = pa[4] + pa[0] * (px - pa[2]) + pa[1] * (py - pa[3])
+        hb = pb[4] + pb[0] * (px - pb[2]) + pb[1] * (py - pb[3])
+        out[f_idx, 0] = (px, py, ha if math.isfinite(ha) else mean_za)
+        out[f_idx, 1] = (px, py, hb if math.isfinite(hb) else mean_zb)
+    return out
+
+
+def _collect_portals(
+    failed: Sequence[Sequence[int]],
+    sources: Sequence[SimArea],
+    targets: Sequence[SimArea],
+) -> dict[int, npt.NDArray[np.float32]]:
+    """Compute packed portal endpoints for each distinct link in `failed`, caching per-area plane fits."""
+    use_cached = globals().get("_portals") is _DEFAULT_PORTALS
+    area_cache: dict[
+        int, tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], tuple[float, float, float, float, float], float]
+    ] = {}
+    portals_by_link: dict[int, npt.NDArray[np.float32]] = {}
+    for missed in failed:
+        for k in missed:
+            if k in portals_by_link:
+                continue
+            if use_cached:
+                p = _portals_from_cached(sources[k], targets[k], area_cache)
+                if p is not None:
+                    portals_by_link[k] = p
+            elif raw := _portals(sources[k], targets[k]):
+                portals_by_link[k] = np.asarray(raw, np.float32)
+    return portals_by_link
+
+
 def _walk_portals(
     tiles: Sequence[_Tile],
     failed: list[list[int]],
@@ -1221,9 +1291,9 @@ def _walk_portals(
     targets: Sequence[SimArea],
     passes: npt.NDArray[np.bool_],
 ) -> None:
-    """Retry links in `failed` through the shared border of their two areas, caching `_portals` and start
+    """Retry links in `failed` through the shared border of their two areas, caching per-area plane fits and start
     standing checks once per failed link across all portal fractions."""
-    portals_by_link = {k: p for missed in failed for k in missed if (p := _portals(sources[k], targets[k]))}
+    portals_by_link = _collect_portals(failed, sources, targets)
     if not portals_by_link:
         return
     # Compute standing at `starts[k]` on `tile.grid` once before iterating `_PORTAL_FRACTIONS`.
@@ -1247,8 +1317,8 @@ def _walk_portals(
             if not tries:
                 continue
             ids = [k for k, _ in tries]
-            first = np.array([p[fraction][0] for _, p in tries], np.float32)
-            second = np.array([p[fraction][1] for _, p in tries], np.float32)
+            first = np.stack([p[fraction, 0] for _, p in tries])
+            second = np.stack([p[fraction, 1] for _, p in tries])
             jobs.append((tile.grid, starts[ids], first, tile.strides))
             jobs.append((tile.grid, second, ends[ids], tile.strides))
             portal.append((tile, ids))
@@ -1264,19 +1334,17 @@ def _walk_portals(
         failed = [[k for k in missed if not passes[k]] for missed in failed]
 
 
-def _walk_tiles(
+def _walk_tiles_pass(
     tiles: list[_Tile],
-    triangles: hullfield.MeshTriangles,
     *,
     starts: npt.NDArray[np.float32],
     ends: npt.NDArray[np.float32],
     sources: Sequence[SimArea],
     targets: Sequence[SimArea],
     passes: npt.NDArray[np.bool_],
-) -> None:
-    """Set `passes` of the links of `tiles`: walked straight on each tile's field, then through the borders of
-    their areas (on the already-built tile fields), then only groups with remaining failures on shifted grids,
-    each round over all tiles at once. Empties `tiles` before shifted grids to release tile memory early."""
+) -> list[tuple[list[int], int]]:
+    """Run straight and portal walks on `tiles`, clear `tiles` to release tile memory immediately, and return
+    unresolved quarter-tile `(ids, strides)` groups for the shifted-grid pass."""
     for tile, result in zip(
         tiles, _walk_jobs([(t.grid, starts[t.members], ends[t.members], t.strides) for t in tiles]), strict=True
     ):
@@ -1303,14 +1371,57 @@ def _walk_tiles(
             if any(not passes[k] for k in ids):
                 shift_groups.append((ids, tile.strides))
     tiles.clear()
+    return shift_groups
+
+
+def _walk_shift_chunk(
+    chunk_groups: Sequence[tuple[list[int], int]],
+    chunk_requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+    triangles: hullfield.MeshTriangles,
+    *,
+    starts: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+    passes: npt.NDArray[np.bool_],
+    next_groups: list[tuple[list[int], int]],
+) -> None:
+    """Build shifted grids for one memory-bounded chunk, walk its links, and append remaining unresolved groups."""
+    if not chunk_groups:
+        return
+    moved_grids = _grids_for_requests(triangles, chunk_requests)
+    shifted = [
+        (grid, starts[ids], ends[ids], strides) for grid, (ids, strides) in zip(moved_grids, chunk_groups, strict=True)
+    ]
+    del moved_grids
+    for (ids, strides), result in zip(chunk_groups, _walk_jobs(shifted), strict=True):
+        passes[ids] |= result
+        still = [k for k, ok in zip(ids, result.tolist(), strict=True) if not ok]
+        if any(not passes[k] for k in still):
+            next_groups.append((still, strides))
+    del shifted
+
+
+def _walk_shift_groups(
+    shift_groups: list[tuple[list[int], int]],
+    triangles: hullfield.MeshTriangles,
+    *,
+    starts: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+    passes: npt.NDArray[np.bool_],
+) -> None:
+    """Walk unresolved quarter-tile groups on the three half-cell shifted grids, bounded by `_stack_bytes` per wave."""
     # A stair about as wide as the hull passes or fails by where the grid falls on its edges, so remaining
     # failed links are walked again on grids shifted by half a cell.
+    cell_bytes = 2 * hullfield.LAYERS * np.dtype(np.float32).itemsize
+    budget = _stack_bytes()
     for shift in _GRID_SHIFTS:
         if not shift_groups:
             break
-        requests: list[tuple[npt.NDArray[np.float64], tuple[float, float]]] = []
         shift_vec = np.array([shift[0], shift[1], shift[0], shift[1]])
-        for ids, _ in shift_groups:
+        next_groups: list[tuple[list[int], int]] = []
+        chunk_groups: list[tuple[list[int], int]] = []
+        chunk_requests: list[tuple[npt.NDArray[np.float64], tuple[float, float]]] = []
+        chunk_bytes = 0
+        for ids, strides in shift_groups:
             around = np.concatenate([starts[ids, :2], ends[ids, :2]])
             near = (
                 np.concatenate([around.min(axis=0), around.max(axis=0)])
@@ -1318,24 +1429,61 @@ def _walk_tiles(
             )
             level = np.concatenate([starts[ids, 2], ends[ids, 2]])
             local = (float(level.min()) - hullfield.PAD * 4, float(level.max()) + hullfield.PAD * 1.5)
-            requests.append((near + shift_vec, local))
-        moved_grids = _grids_for_requests(triangles, requests)
-        shifted = [
-            (grid, starts[ids], ends[ids], strides)
-            for grid, (ids, strides) in zip(moved_grids, shift_groups, strict=True)
-        ]
-        del moved_grids
-        next_groups: list[tuple[list[int], int]] = []
-        for (ids, strides), result in zip(shift_groups, _walk_jobs(shifted), strict=True):
-            passes[ids] |= result
-            still = [k for k, ok in zip(ids, result.tolist(), strict=True) if not ok]
-            if any(not passes[k] for k in still):
-                next_groups.append((still, strides))
-        del shifted
+            req_box = near + shift_vec
+            _, nx, ny = hullfield._grid(req_box, hullfield.CELL)
+            req_bytes = nx * ny * cell_bytes
+            if chunk_groups and chunk_bytes + req_bytes > budget:
+                _walk_shift_chunk(
+                    chunk_groups,
+                    chunk_requests,
+                    triangles,
+                    starts=starts,
+                    ends=ends,
+                    passes=passes,
+                    next_groups=next_groups,
+                )
+                chunk_groups.clear()
+                chunk_requests.clear()
+                chunk_bytes = 0
+            chunk_groups.append((ids, strides))
+            chunk_requests.append((req_box, local))
+            chunk_bytes += req_bytes
+        _walk_shift_chunk(
+            chunk_groups,
+            chunk_requests,
+            triangles,
+            starts=starts,
+            ends=ends,
+            passes=passes,
+            next_groups=next_groups,
+        )
         shift_groups = next_groups
     if jax.default_backend() != "gpu":
         gc.collect()
         trim_heap()  # else the freed fields and compiler memory of the groups add up to gigabytes
+
+
+def _walk_tiles(
+    tiles: list[_Tile],
+    triangles: hullfield.MeshTriangles,
+    *,
+    starts: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+    sources: Sequence[SimArea],
+    targets: Sequence[SimArea],
+    passes: npt.NDArray[np.bool_],
+    deferred_shift_groups: list[tuple[list[int], int]] | None = None,
+) -> None:
+    """Set `passes` of the links of `tiles`: walked straight on each tile's field, then through the borders of
+    their areas (on the already-built tile fields), then only groups with remaining failures on shifted grids,
+    each round over all tiles at once. Empties `tiles` before shifted grids to release tile memory early. When
+    `deferred_shift_groups` is provided, unresolved quarter-tile groups are appended there instead of walking
+    shifted grids immediately."""
+    shift_groups = _walk_tiles_pass(tiles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
+    if deferred_shift_groups is not None:
+        deferred_shift_groups.extend(shift_groups)
+    elif shift_groups:
+        _walk_shift_groups(shift_groups, triangles, starts=starts, ends=ends, passes=passes)
 
 
 def _tile_plan(
@@ -1588,6 +1736,7 @@ def blocked_links(
         sources, targets = [areas[a] for a, _ in pairs], [areas[b] for _, b in pairs]
         triangles = hullfield.mesh_triangles(mesh)
         pending: list[_Tile] = []
+        shift_groups: list[tuple[list[int], int]] = []
         held = 0
         plan = _tile_plan(starts, ends, tiles, sources=sources, targets=targets)
         at = 0
@@ -1603,12 +1752,30 @@ def blocked_links(
                 # The links of several tiles are walked together, so the device gets few large calls.
                 if held >= _stack_bytes():
                     _walk_tiles(
-                        pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes
+                        pending,
+                        triangles,
+                        starts=starts,
+                        ends=ends,
+                        sources=sources,
+                        targets=targets,
+                        passes=passes,
+                        deferred_shift_groups=shift_groups,
                     )
                     held = 0
             at = end
         if pending:
-            _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
+            _walk_tiles(
+                pending,
+                triangles,
+                starts=starts,
+                ends=ends,
+                sources=sources,
+                targets=targets,
+                passes=passes,
+                deferred_shift_groups=shift_groups,
+            )
+        if shift_groups:
+            _walk_shift_groups(shift_groups, triangles, starts=starts, ends=ends, passes=passes)
         # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
         # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
         # strongly connected rule here; `dead_end_links` shuts only the parts without an objective.

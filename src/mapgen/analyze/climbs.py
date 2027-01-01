@@ -130,13 +130,28 @@ def _patches(mesh: CollisionMesh) -> list[tuple[NDArray[np.float64], float, NDAr
     if not up.any():
         return []
     flat = trimesh.Trimesh(mesh.vertices, mesh.faces[up], process=True)
-    grouped: list[list[int]] = [list(map(int, g)) for g in flat.facets]
-    seen = {f for g in grouped for f in g}
-    grouped += [[f] for f in range(len(flat.faces)) if f not in seen]
-    return [
-        (flat.vertices[np.unique(flat.faces[g])], float(flat.area_faces[g].sum()), flat.vertices[flat.faces[g]])
-        for g in grouped
-    ]
+    # Extract plain NumPy arrays once so `trimesh.TrackedArray` / `area_faces` do not re-hash per patch.
+    verts = np.asarray(flat.vertices, dtype=np.float64)
+    faces = np.asarray(flat.faces, dtype=np.int64)
+    areas = np.asarray(flat.area_faces, dtype=np.float64)
+    grouped: list[NDArray[np.int64]] = [np.asarray(g, dtype=np.int64) for g in flat.facets]
+    seen = np.zeros(len(faces), dtype=np.bool_)
+    for g in grouped:
+        seen[g] = True
+    singletons = np.flatnonzero(~seen)
+    out = [(verts[np.unique(faces[g])], float(areas[g].sum()), verts[faces[g]]) for g in grouped]
+    if len(singletons):
+        sf = faces[singletons]
+        sa = areas[singletons]
+        sf_sorted = np.sort(sf, axis=1)
+        distinct = (sf_sorted[:, 0] != sf_sorted[:, 1]) & (sf_sorted[:, 1] != sf_sorted[:, 2])
+        out.extend(
+            (verts[sf_sorted[i]], float(sa[i]), verts[sf[i : i + 1]])
+            if distinct[i]
+            else (verts[np.unique(sf[i])], float(sa[i]), verts[sf[i : i + 1]])
+            for i in range(len(singletons))
+        )
+    return out
 
 
 Candidate = tuple[float, float, float, float, float, tuple[tuple[int, float], ...]]
@@ -496,13 +511,13 @@ def reachable_surfaces(
             reach = _reached((ax0, ax1, ay0, ay1), rise, (x0, y0, x1, y1))
             if not reach.any():
                 continue
-            samples = _standing_points(x0, y0, x1, y1, z, triangles=faces)
-            if _hurt_share(samples, hurt_boxes) > 0.5:
-                continue
-            if outside is not None and outside(samples + np.array([0.0, 0.0, HULL_HEIGHT])).mean() > 0.5:
-                continue
             covered = (ax0 <= cx) & (cx <= ax1) & (ay0 <= cy) & (cy <= ay1) & (np.abs(az - z) <= STEP_HEIGHT)
             if covered.any():
+                continue
+            samples = _standing_points(x0, y0, x1, y1, z, triangles=faces)
+            if hurt_boxes and _hurt_share(samples, hurt_boxes) > 0.5:
+                continue
+            if outside is not None and outside(samples + np.array([0.0, 0.0, HULL_HEIGHT])).mean() > 0.5:
                 continue
             # The lowest rise is the easiest jump; the lowest id breaks ties. Only the first MAX_ENTRIES areas count.
             order = np.lexsort((ids[reach], rise[reach]))[:MAX_ENTRIES]
@@ -514,7 +529,8 @@ def reachable_surfaces(
 
     # Player clip blocks the walk, so a top where most standing points are under a clip roof is not one a player
     # stands on.
-    segments = np.concatenate([[(p, p + np.array([0.0, 0.0, HULL_HEIGHT])) for p in pts] for pts in top_samples])
+    all_pts = np.concatenate(top_samples, axis=0)
+    segments = np.stack([all_pts, all_pts + np.array([0.0, 0.0, HULL_HEIGHT])], axis=1)
     walkable = mesh.walkable_many(segments)
     clear = np.array(
         [chunk.mean() > 0.5 for chunk in np.split(walkable, np.cumsum([len(p) for p in top_samples])[:-1])]
