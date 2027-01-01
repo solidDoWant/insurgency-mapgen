@@ -484,6 +484,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Per-tick out-of-combat watch_yaw/level-pitch alignment reward weight (default: 0.002).",
     )
     parser.add_argument(
+        "--l0-uncommanded-utility-press-penalty",
+        type=float,
+        default=0.0,
+        help="Per-tick penalty for pressing action[12]>0 when no unfulfilled utility order is active (default: 0.0).",
+    )
+    parser.add_argument(
         "--l0-directive-utility-order-prob-scale",
         type=float,
         default=1.0,
@@ -577,6 +583,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "l0_no_vis_crouch_penalty": float(args.l0_no_vis_crouch_penalty),
             "l0_directive_utility_throw_reward": float(args.l0_directive_utility_throw_reward),
             "l0_directive_look_align_reward": float(args.l0_directive_look_align_reward),
+            "l0_uncommanded_utility_press_penalty": float(args.l0_uncommanded_utility_press_penalty),
             "l0_directive_utility_order_prob_scale": float(args.l0_directive_utility_order_prob_scale),
             "l0_directive_local_radius_u": float(args.directive_local_radius_u),
             "l0_immediate_ordered_utility": bool(args.l0_immediate_ordered_utility),
@@ -729,6 +736,7 @@ def _build_l0_curriculum_session(
                 no_vis_crouch_penalty=cfg.l0_no_vis_crouch_penalty,
                 directive_utility_throw_reward=cfg.l0_directive_utility_throw_reward,
                 directive_look_align_reward=cfg.l0_directive_look_align_reward,
+                uncommanded_utility_press_penalty=cfg.l0_uncommanded_utility_press_penalty,
                 directive_utility_order_prob_scale=cfg.l0_directive_utility_order_prob_scale,
                 directive_local_radius_u=cfg.l0_directive_local_radius_u,
             )
@@ -1149,6 +1157,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     l0_no_vis_crouch_penalty=args.l0_no_vis_crouch_penalty,
                     l0_directive_utility_throw_reward=args.l0_directive_utility_throw_reward,
                     l0_directive_look_align_reward=args.l0_directive_look_align_reward,
+                    l0_uncommanded_utility_press_penalty=args.l0_uncommanded_utility_press_penalty,
                     l0_directive_utility_order_prob_scale=args.l0_directive_utility_order_prob_scale,
                     l0_directive_local_radius_u=args.directive_local_radius_u,
                     l0_immediate_ordered_utility=args.l0_immediate_ordered_utility,
@@ -1223,6 +1232,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     l0_no_vis_crouch_penalty=args.l0_no_vis_crouch_penalty,
                     l0_directive_utility_throw_reward=args.l0_directive_utility_throw_reward,
                     l0_directive_look_align_reward=args.l0_directive_look_align_reward,
+                    l0_uncommanded_utility_press_penalty=args.l0_uncommanded_utility_press_penalty,
                     l0_directive_utility_order_prob_scale=args.l0_directive_utility_order_prob_scale,
                     l0_directive_local_radius_u=args.directive_local_radius_u,
                     l0_immediate_ordered_utility=args.l0_immediate_ordered_utility,

@@ -8,8 +8,13 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action, decode_per_agent_flat_actions
+from mapgen.sim.core.adapters_actions import (
+    ACTION_LAYOUT_VERSION,
+    FLAT_DEPLOY_UTILITY_IDX,
+    LEGACY_V2_ACTION_LAYOUT_VERSION,
+)
 from mapgen.sim.core.ballistics import RELOAD_NONE
-from mapgen.sim.core.checkpoint import load_core_policy
+from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.exams import (
     _DRY_FIRE_PENALTY,
     _EMPTY_GUN_IDLE_COST,
@@ -18,11 +23,13 @@ from mapgen.sim.core.exams import (
     CoreExamConfig,
     L0ObedienceMetrics,
     _empty_reload_and_dry_fire_shaping,
+    evaluate_l0_combat_on_map,
     evaluate_l0_directive_on_map,
     evaluate_l0_obedience_exam,
     evaluate_l0_obedience_on_map,
     make_l0_combat_env_from_map_spec,
 )
+from mapgen.sim.core.exams_eval import _PolicyStaticMeta, _resolve_exam_ordered_utility
 from mapgen.sim.core.explosives import (
     DEFAULT_C4_THROW_SPEED,
     NUM_ORD_KINDS,
@@ -52,6 +59,8 @@ from mapgen.sim.core.hierarchy import (
 from mapgen.sim.core.hierarchy_directives import (
     _NO_VIS_SPIN_PENALTY,
     _NO_VIS_TRANSIT_CROUCH_PENALTY,
+    _UNCOMMANDED_UTILITY_PRESS_PENALTY,
+    L1_DIRECTIVE_DIM,
     L0DirectiveEnvState,
     _update_directive_cooking_fulfillment,
     sample_synthetic_l1_directives,
@@ -71,12 +80,15 @@ from mapgen.sim.core.state import (
     init_empty_state,
     init_pickup_state,
 )
+from mapgen.sim.core.step_obs import l0_obs_dim
 from mapgen.sim.core.train_runner import (
     CoreTrainConfig,
     default_training_map_spec,
     train_level0_core,
 )
 from mapgen.sim.rl_dist import categorical_mode, categorical_sample
+from mapgen.sim.rl_norm import init_popart, init_running_stats
+from mapgen.sim.rl_trainer_core import RecurrentActorCritic, TrainerConfig
 
 
 def test_directive_obedience_shaping_rewards_progress_and_penalizes_pitch_and_stuck() -> None:
@@ -1113,3 +1125,194 @@ def test_watch_yaw_spin_gating_custom_rewards_and_no_vis_crouch_penalty() -> Non
     assert abs(vals[2] - (-0.005)) < 1e-6
     # Lane 3: Custom utility_throw_reward = +1.25
     assert abs(vals[3] - 1.25) < 1e-6
+
+
+def test_directive_obedience_shaping_penalizes_uncommanded_utility_press() -> None:
+    """Pressing action[12] > 0 without an active unfulfilled utility order incurs -0.02 unless cooking."""
+    batch_size = 6
+    caps = BucketCaps(agents=2, areas=2, rays=0)
+    base = init_empty_state(jax.random.PRNGKey(930), batch_size=batch_size, caps=caps)
+    teams = jnp.broadcast_to(jnp.asarray([TEAM_SECURITY, TEAM_INSURGENT], dtype=jnp.int8), (batch_size, 2))
+    # Mark enemy visible so look_rew / pitch_pen / spin_pen are 0.0, isolating util_press_pen.
+    sight = jnp.zeros((batch_size, 2, 2), dtype=jnp.bool_).at[:, 0, 1].set(True)
+    # Lanes:
+    # 0: has_dir=True, utility_kind=ORD_NONE, fulfilled=False, cooking=NONE, act[12]=+1 -> -0.02
+    # 1: has_dir=False, utility_kind=ORD_NONE, fulfilled=False, cooking=NONE, act[12]=+1 -> -0.02
+    # 2: has_dir=True, utility_kind=ORD_FRAG, fulfilled=False, cooking=NONE, act[12]=+1 -> 0.0 (ordered)
+    # 3: has_dir=True, utility_kind=ORD_FRAG, fulfilled=True, cooking=NONE, act[12]=+1 -> -0.02 (already fulfilled)
+    # 4: has_dir=True, utility_kind=ORD_NONE, fulfilled=True, cooking=FRAG, act[12]=+1 -> 0.0 (cooking latch)
+    # 5: has_dir=True, utility_kind=ORD_NONE, fulfilled=False, cooking=NONE, act[12]=-1 -> 0.0 (not pressed)
+    cooking_kind = jnp.zeros((batch_size, 2), dtype=jnp.int8).at[4, 0].set(jnp.int8(ORD_FRAG))
+    ag = base.agents._replace(
+        alive=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch_size, 2), dtype=jnp.bool_),
+        team=teams,
+        pos=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        vel=jnp.zeros((batch_size, 2, 3), dtype=jnp.float32),
+        yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        pitch=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        cooking_kind=cooking_kind,
+    )
+    state = base._replace(agents=ag, perception=base.perception._replace(sight_matrix=sight))
+    has_dir = (
+        jnp.zeros((batch_size, 2), dtype=jnp.bool_)
+        .at[:, 0]
+        .set(jnp.asarray([True, False, True, True, True, True], dtype=jnp.bool_))
+    )
+    util_kind = (
+        jnp.zeros((batch_size, 2), dtype=jnp.int8)
+        .at[:, 0]
+        .set(jnp.asarray([ORD_NONE, ORD_NONE, ORD_FRAG, ORD_FRAG, ORD_NONE, ORD_NONE], dtype=jnp.int8))
+    )
+    directive = L1Directive(
+        has_directive=has_dir,
+        target_xy=jnp.broadcast_to(jnp.asarray([500.0, 0.0], dtype=jnp.float32), (batch_size, 2, 2)),
+        watch_yaw=jnp.zeros((batch_size, 2), dtype=jnp.float32),
+        urgency=jnp.ones((batch_size, 2), dtype=jnp.float32),
+        utility_intent=util_kind > jnp.int8(ORD_NONE),
+        utility_kind=util_kind,
+    )
+    fulfilled = jnp.asarray([False, False, False, True, True, False], dtype=jnp.bool_)
+    action = (
+        jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+        .at[:, FLAT_DEPLOY_UTILITY_IDX]
+        .set(jnp.asarray([1.0, 1.0, 1.0, 1.0, 1.0, -1.0], dtype=jnp.float32))
+    )
+
+    rew_default = _directive_obedience_shaping(
+        state,
+        state,
+        directive,
+        action,
+        controlled_agent=0,
+        scale=1.0,
+        already_fulfilled=fulfilled,
+    )
+    assert all(abs(float(v)) < 1e-6 for v in jax.device_get(rew_default))
+    assert _UNCOMMANDED_UTILITY_PRESS_PENALTY == 0.0
+
+    pen = 0.02
+    rew = _directive_obedience_shaping(
+        state,
+        state,
+        directive,
+        action,
+        controlled_agent=0,
+        scale=1.0,
+        already_fulfilled=fulfilled,
+        uncommanded_utility_press_penalty=pen,
+    )
+    vals = [float(v) for v in jax.device_get(rew)]
+    assert abs(vals[0] - (-pen)) < 1e-6
+    assert abs(vals[1] - (-pen)) < 1e-6
+    assert abs(vals[2]) < 1e-6
+    assert abs(vals[3] - (-pen)) < 1e-6
+    assert abs(vals[4]) < 1e-6
+    assert abs(vals[5]) < 1e-6
+
+
+def test_l0_exams_gate_uncommanded_utility_deploy_for_directive_policies() -> None:
+    """Directive-conditioned L0 exams pass ordered_utility_kind=ORD_NONE so action[12]>0 does not throw frags."""
+    map_spec = default_training_map_spec(num_agents=4, num_rays=8)
+    caps = map_spec.config.caps
+    dir_obs_dim = l0_obs_dim(caps) + L1_DIRECTIVE_DIM
+    params = RecurrentActorCritic(
+        TrainerConfig(hidden_dim=8),
+        obs_dim=dir_obs_dim,
+        action_dim=FLAT_ACTION_DIM,
+        is_discrete=False,
+        obs_shape=(dir_obs_dim,),
+        action_shape=(FLAT_ACTION_DIM,),
+        action_dtype=jnp.float32,
+    ).init_params(jax.random.PRNGKey(940))
+    # Force action[12] (deploy_ordered_utility) strongly positive unconditionally.
+    params = params._replace(
+        pi_w=jnp.zeros_like(params.pi_w),
+        pi_b=jnp.zeros_like(params.pi_b).at[FLAT_DEPLOY_UTILITY_IDX].set(jnp.float32(10.0)),
+    )
+    policy = LoadedCorePolicy(
+        params=params,
+        obs_norm=init_running_stats((dir_obs_dim,)),
+        popart_state=init_popart(),
+        meta={
+            "obs_dim": dir_obs_dim,
+            "action_dim": FLAT_ACTION_DIM,
+            "level": "level0",
+            "action_layout_version": ACTION_LAYOUT_VERSION,
+            "config": {"use_obs_norm": False, "action_dist": "tanh_gaussian"},
+        },
+        act_fn=lambda *_args, **_kwargs: (jnp.zeros((1,)), jnp.zeros((1,)), jnp.zeros((1,))),
+    )
+
+    # 8v8/4v4 directive exam (full-team and single-agent): must NOT throw uncommanded frags.
+    cfg = CoreExamConfig(episodes_per_map=2, max_ticks=12, seed=11)
+    dir_full = evaluate_l0_directive_on_map(map_spec, policy, cfg=cfg, control_full_team=True)
+    dir_single = evaluate_l0_directive_on_map(map_spec, policy, cfg=cfg, control_full_team=False)
+    assert dir_full.frags_thrown_per_episode == 0.0
+    assert dir_single.frags_thrown_per_episode == 0.0
+
+    # Unit-check _resolve_exam_ordered_utility gating for directive vs non-directive and legacy v2 policies.
+    dummy_dir = empty_l1_directive(2, caps.agents)
+    cooking = jnp.zeros((2, caps.agents), dtype=jnp.int8)
+    dir_meta = _PolicyStaticMeta(
+        obs_dim=dir_obs_dim,
+        action_dim=FLAT_ACTION_DIM,
+        hidden_dim=8,
+        use_obs_norm=False,
+        obs_clip=10.0,
+        action_dist="tanh_gaussian",
+        level="level0",
+        decision_stride=1,
+        action_layout_version=ACTION_LAYOUT_VERSION,
+    )
+    ord_dir, det_dir = _resolve_exam_ordered_utility(
+        has_dir=False,
+        fixed_objective_directive=False,
+        policy_meta=dir_meta,
+        act_ver=ACTION_LAYOUT_VERSION,
+        next_dir=dummy_dir,
+        cooking_kind=cooking,
+        caps=caps,
+    )
+    assert ord_dir is not None
+    assert det_dir is None
+    assert bool(jnp.all(ord_dir == jnp.int8(ORD_NONE)))
+
+    plain_meta = _PolicyStaticMeta(
+        obs_dim=l0_obs_dim(caps),
+        action_dim=FLAT_ACTION_DIM,
+        hidden_dim=8,
+        use_obs_norm=False,
+        obs_clip=10.0,
+        action_dist="tanh_gaussian",
+        level="level0",
+        decision_stride=1,
+        action_layout_version=ACTION_LAYOUT_VERSION,
+    )
+    ord_plain, det_plain = _resolve_exam_ordered_utility(
+        has_dir=False,
+        fixed_objective_directive=False,
+        policy_meta=plain_meta,
+        act_ver=ACTION_LAYOUT_VERSION,
+        next_dir=dummy_dir,
+        cooking_kind=cooking,
+        caps=caps,
+    )
+    assert ord_plain is None
+    assert det_plain is None
+
+    ord_v2, det_v2 = _resolve_exam_ordered_utility(
+        has_dir=False,
+        fixed_objective_directive=True,
+        policy_meta=dir_meta,
+        act_ver=LEGACY_V2_ACTION_LAYOUT_VERSION,
+        next_dir=dummy_dir,
+        cooking_kind=cooking,
+        caps=caps,
+    )
+    assert ord_v2 is None
+    assert det_v2 is None
+
+    # 1v1 combat exam with directive-conditioned L0 runs cleanly with gated utility.
+    combat_m = evaluate_l0_combat_on_map(map_spec, policy, cfg=cfg, max_ticks=12)
+    assert combat_m.episodes == 2

@@ -834,6 +834,7 @@ def make_level0_env(
     no_vis_crouch_penalty: float | None = None,
     directive_utility_throw_reward: float | None = None,
     directive_look_align_reward: float | None = None,
+    uncommanded_utility_press_penalty: float | None = None,
     directive_utility_order_prob_scale: float = 1.0,
     directive_local_radius_u: float = 0.0,
     immediate_ordered_utility: bool = False,
@@ -858,6 +859,7 @@ def make_level0_env(
             _NO_VIS_SPIN_PENALTY,
             _NO_VIS_SPIN_PENALTY_FREE_ERR_DEG,
             _NO_VIS_TRANSIT_CROUCH_PENALTY,
+            _UNCOMMANDED_UTILITY_PRESS_PENALTY,
         )
 
         base_spec, base_reset, base_step = _make_flat_env(
@@ -910,6 +912,11 @@ def make_level0_env(
             ),
             directive_look_align_reward=(
                 _DIRECTIVE_LOOK_ALIGN_REWARD if directive_look_align_reward is None else directive_look_align_reward
+            ),
+            uncommanded_utility_press_penalty=(
+                _UNCOMMANDED_UTILITY_PRESS_PENALTY
+                if uncommanded_utility_press_penalty is None
+                else uncommanded_utility_press_penalty
             ),
             directive_utility_order_prob_scale=directive_utility_order_prob_scale,
             directive_local_radius_u=directive_local_radius_u,
@@ -1356,6 +1363,7 @@ def make_level0_env_from_map_spec(
     no_vis_crouch_penalty: float | None = None,
     directive_utility_throw_reward: float | None = None,
     directive_look_align_reward: float | None = None,
+    uncommanded_utility_press_penalty: float | None = None,
     directive_utility_order_prob_scale: float = 1.0,
     directive_local_radius_u: float = 0.0,
     immediate_ordered_utility: bool = False,
@@ -1389,6 +1397,7 @@ def make_level0_env_from_map_spec(
         no_vis_crouch_penalty=no_vis_crouch_penalty,
         directive_utility_throw_reward=directive_utility_throw_reward,
         directive_look_align_reward=directive_look_align_reward,
+        uncommanded_utility_press_penalty=uncommanded_utility_press_penalty,
         directive_utility_order_prob_scale=directive_utility_order_prob_scale,
         directive_local_radius_u=directive_local_radius_u,
         immediate_ordered_utility=immediate_ordered_utility,

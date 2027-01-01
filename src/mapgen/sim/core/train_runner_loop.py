@@ -118,6 +118,7 @@ def _build_level_env(
             no_vis_crouch_penalty=cfg.l0_no_vis_crouch_penalty,
             directive_utility_throw_reward=cfg.l0_directive_utility_throw_reward,
             directive_look_align_reward=cfg.l0_directive_look_align_reward,
+            uncommanded_utility_press_penalty=cfg.l0_uncommanded_utility_press_penalty,
             directive_utility_order_prob_scale=cfg.l0_directive_utility_order_prob_scale,
             directive_local_radius_u=cfg.l0_directive_local_radius_u,
             immediate_ordered_utility=cfg.l0_immediate_ordered_utility,

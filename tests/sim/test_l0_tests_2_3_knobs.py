@@ -380,14 +380,26 @@ def test_penalize_all_loaded_reloads_parity_and_zero_weapon_switch_bias() -> Non
     rew_strict = np.asarray(
         jax.device_get(
             _empty_reload_and_dry_fire_shaping(
-                prev_state, next_state, act, controlled_agent=0, penalize_all_loaded_reloads=True
+                prev_state,
+                next_state,
+                act,
+                controlled_agent=0,
+                penalize_all_loaded_reloads=True,
+                tables=map_spec.tables,
             )
         ),
         dtype=np.float32,
     )
     c = float(_TACTICAL_RELOAD_START_COST)
+    wt = map_spec.tables.weapon_tables
+    assert wt is not None
+    wids = np.asarray(jax.device_get(base_w.weapon_id[:, 0]), dtype=np.int32)
+    caps_arr = np.asarray(jax.device_get(wt.clip_size), dtype=np.float32)[np.clip(wids, 0, len(wt.clip_size) - 1)]
+    clips_arr = np.asarray([20, 4, 3, 2], dtype=np.float32)
+    fullness = np.clip(clips_arr / np.maximum(caps_arr[:4], 1.0), 0.0, 1.0)
+    expected_starts = [float(c * (f * f)) for f in fullness]
     np.testing.assert_allclose(rew_default, [c, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], atol=1e-6)
-    np.testing.assert_allclose(rew_strict, [c, c, c, c, c, 0.0, 0.0, 0.0, 0.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(rew_strict, [*expected_starts, c, 0.0, 0.0, 0.0, 0.0, 0.0], atol=1e-6)
 
     # End-to-end check: full-mag refused reload press in make_l0_combat_env_from_map_spec.
     _, reset_def, step_def = make_l0_combat_env_from_map_spec(

@@ -275,6 +275,7 @@ class CoreTrainConfig:
     l0_no_vis_crouch_penalty: float = 0.0
     l0_directive_utility_throw_reward: float = 0.25
     l0_directive_look_align_reward: float = 0.002
+    l0_uncommanded_utility_press_penalty: float = 0.0
     l0_directive_utility_order_prob_scale: float = 1.0
     l0_directive_local_radius_u: float = 0.0
     l0_immediate_ordered_utility: bool = False
@@ -341,6 +342,7 @@ class CoreTrainConfig:
             "l0_no_vis_crouch_penalty",
             "l0_directive_utility_throw_reward",
             "l0_directive_look_align_reward",
+            "l0_uncommanded_utility_press_penalty",
             "l0_directive_utility_order_prob_scale",
             "l0_directive_local_radius_u",
             "directive_reward_scale",
@@ -1051,6 +1053,7 @@ def _build_run_info(
         "l0_no_vis_crouch_penalty": cfg.l0_no_vis_crouch_penalty,
         "l0_directive_utility_throw_reward": cfg.l0_directive_utility_throw_reward,
         "l0_directive_look_align_reward": cfg.l0_directive_look_align_reward,
+        "l0_uncommanded_utility_press_penalty": cfg.l0_uncommanded_utility_press_penalty,
         "l0_directive_utility_order_prob_scale": cfg.l0_directive_utility_order_prob_scale,
         "l0_directive_local_radius_u": cfg.l0_directive_local_radius_u,
         "l0_immediate_ordered_utility": cfg.l0_immediate_ordered_utility,
