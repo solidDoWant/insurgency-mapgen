@@ -299,7 +299,7 @@ CORE_OUTPUTS: Final = (
     OutputField("sprint", ("speed",), "a puppet sprints only ahead and without a fire order"),
     OutputField("jump", ("jump",)),
     OutputField("slide", ("slide",)),
-    OutputField("fire", ("fire",), "a teammate in the line of fire holds the shot"),
+    OutputField("fire", ("fire",)),
     OutputField("reload", ("reload",)),
     OutputField("sights", ("sights",)),
     OutputField(
