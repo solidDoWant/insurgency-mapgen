@@ -35,6 +35,7 @@ from mapgen.sim.core.objectives import (
     _extract_active_zone,
     _extract_spawn_centers,
     active_num_stages,
+    counterattack_defender_spawn_stage,
 )
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
@@ -477,12 +478,30 @@ def _reposition_agents_for_stage(
     attacking_team: int,
     num_stages: int,
     zone_center: jax.Array,
+    counterattack: jax.Array | None = None,
 ) -> AgentState:
-    """Reposition teams to ``stage`` spawn slots (with floor snapping) and face the opposing spawn."""
+    """Reposition teams to ``stage`` spawn slots (with floor snapping) and face the opposing spawn.
+
+    When ``counterattack`` is supplied, defenders on active counterattack lanes spawn at
+    ``counterattack_defender_spawn_stage(stage, num_stages)`` (next stage on ordinary
+    objectives, or ``max(stage - 2, 0)`` on the final objective).
+    """
     b, a = agents.alive.shape
     is_att = agents.team == jnp.int8(attacking_team)
-    spawn_pair = _extract_spawn_centers(tables, stage, b, num_stages)
-    slot_pos = select_stage_spawn_slots(tables, stage, is_att)
+    def_stage = (
+        stage
+        if counterattack is None
+        else jnp.where(counterattack, counterattack_defender_spawn_stage(stage, num_stages), stage)
+    )
+    att_pair = _extract_spawn_centers(tables, stage, b, num_stages)
+    def_pair = att_pair if counterattack is None else _extract_spawn_centers(tables, def_stage, b, num_stages)
+    spawn_pair = (att_pair[0], def_pair[1]) if (att_pair is not None and def_pair is not None) else att_pair
+    att_slot_pos = select_stage_spawn_slots(tables, stage, is_att)
+    if att_slot_pos is not None and counterattack is not None:
+        def_slot_pos = select_stage_spawn_slots(tables, def_stage, is_att)
+        slot_pos = att_slot_pos if def_slot_pos is None else jnp.where(is_att[..., None], att_slot_pos, def_slot_pos)
+    else:
+        slot_pos = att_slot_pos
     if slot_pos is None and spawn_pair is None:
         return agents
     if slot_pos is not None:
@@ -802,6 +821,9 @@ def randomize_episode_stage(
         stage = jnp.where(pick_cache, cache_stage, stage)
 
     zone_center, _, is_cache, _ = _extract_active_zone(tables, stage, b, rules)
+    effective_counterattack_prob = 0.0 if rules.counterattack_disable else counterattack_prob
+    ctr_draw = jax.random.uniform(k_ctr, (b,), dtype=jnp.float32) < jnp.float32(effective_counterattack_prob)
+    counterattack = (~is_cache) & ctr_draw
     agents = _reposition_agents_for_stage(
         state.agents,
         tables,
@@ -809,6 +831,7 @@ def randomize_episode_stage(
         attacking_team=rules.attacking_team,
         num_stages=num_stages,
         zone_center=zone_center,
+        counterattack=counterattack,
     )
     if cache_near_spawn_prob > 0.0:
         agents = _apply_near_cache_spawn(
@@ -827,9 +850,6 @@ def randomize_episode_stage(
         jnp.float32(rules.initial_cache_health),
         jnp.float32(0.0),
     ).astype(jnp.float32)
-    effective_counterattack_prob = 0.0 if rules.counterattack_disable else counterattack_prob
-    ctr_draw = jax.random.uniform(k_ctr, (b,), dtype=jnp.float32) < jnp.float32(effective_counterattack_prob)
-    counterattack = (~is_cache) & ctr_draw
     ctr_ticks = jnp.int32(max(1, int(rules.counterattack_duration_ticks)))
     counter_ticks = jnp.where(
         counterattack,

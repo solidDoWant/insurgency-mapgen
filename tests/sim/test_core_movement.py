@@ -503,11 +503,11 @@ def test_prone_crawl_and_transition_weapon_ready_timer() -> None:
     assert float(cur.motor.weapon_ready_timer[0, 0]) == pytest.approx(WEAPON_RAISE_SECONDS, abs=1e-5)
     assert float(cur.motor.weapon_ready_timer[0, 1]) == pytest.approx(0.0, abs=1e-5)
 
-    # Stopping crawl decelerates to rest and counts weapon_ready_timer down by dt back to 0.
+    # Stopping crawl decelerates to rest (sv_stopspeed_prone = 45) and counts weapon_ready_timer back to 0.
     stop_act = idle_move_action(1, 2)._replace(
         want_stance=jnp.full((1, 2), STANCE_PRONE, dtype=jnp.int8),
     )
-    for _ in range(4):
+    for _ in range(5):
         cur = step_movement(cur, stop_act, tables, config)
     assert float(cur.motor.weapon_ready_timer[0, 0]) == pytest.approx(0.0, abs=1e-5)
 
@@ -802,3 +802,38 @@ def test_area_spatial_grid_matches_bruteforce_area_index_update() -> None:
     nxt_brute = step_movement(cur, act, base_tables, config)
     nxt_grid = step_movement(cur, act, grid_tables, config)
     np.testing.assert_array_equal(np.asarray(nxt_grid.area_idx), np.asarray(nxt_brute.area_idx))
+
+
+def test_crouch_and_prone_use_lower_stop_speed_than_standing() -> None:
+    """Crouched and prone stances decelerate with sv_stopspeed_prone (45) instead of standing 75."""
+    from mapgen.sim.core.movement import STOP_SPEED_LOW, STOP_SPEED_STAND  # noqa: PLC0415
+    from mapgen.sim.weightmotion import FRICTION  # noqa: PLC0415
+
+    assert float(STOP_SPEED_STAND) == pytest.approx(75.0)
+    assert float(STOP_SPEED_LOW) == pytest.approx(45.0)
+
+    config, agents = _make_agents(batch=1, num_agents=2)
+    tables = _make_tables()
+    init_speed = 40.0
+    friction = float(FRICTION[0][1])
+
+    def stop_one_step(stance: int) -> float:
+        cur = agents._replace(
+            stance=jnp.full((1, 2), stance, dtype=jnp.int8),
+            vel=jnp.broadcast_to(jnp.asarray([init_speed, 0.0, 0.0], dtype=jnp.float32), (1, 2, 3)),
+        )
+        act = idle_move_action(1, 2)._replace(want_stance=jnp.full((1, 2), stance, dtype=jnp.int8))
+        nxt = step_movement(cur, act, tables, config)
+        return float(jnp.linalg.norm(nxt.vel[0, 0, :2]))
+
+    v_stand = stop_one_step(STANCE_STAND)
+    v_crouch = stop_one_step(STANCE_CROUCH)
+    v_prone = stop_one_step(STANCE_PRONE)
+
+    expected_stand = max(init_speed - STOP_SPEED_STAND * friction * config.dt, 0.0)
+    expected_low = max(init_speed - STOP_SPEED_LOW * friction * config.dt, 0.0)
+    assert v_stand == pytest.approx(expected_stand, abs=1e-4)
+    assert v_crouch == pytest.approx(expected_low, abs=1e-4)
+    assert v_prone == pytest.approx(expected_low, abs=1e-4)
+    assert v_crouch > v_stand
+    assert v_prone > v_stand

@@ -205,6 +205,21 @@ def _cache_flags_array(num_stages: int, rules: ObjectiveRules) -> jax.Array:
     return jnp.asarray(padded, dtype=jnp.bool_)
 
 
+def counterattack_defender_spawn_stage(stage: jax.Array, num_stages: int) -> jax.Array:
+    """Return the defender spawn stage during a counterattack on ``stage``.
+
+    Ordinary counterattacks advance defender spawns to ``stage + 1``. On the final
+    objective (``stage + 1 >= num_stages``), defender spawns regress two stages back
+    to ``max(stage - 2, 0)``, matching ``CINSRules::RegressSpawns(point - 2)``.
+    """
+    max_idx = max(int(num_stages) - 1, 0)
+    stage_i32 = stage.astype(jnp.int32)
+    is_last = (stage_i32 + jnp.int32(1)) >= jnp.int32(num_stages)
+    normal_stage = jnp.clip(stage_i32 + jnp.int32(1), 0, max_idx)
+    regressed_stage = jnp.clip(stage_i32 - jnp.int32(2), 0, max_idx)
+    return jnp.where(is_last, regressed_stage, normal_stage).astype(jnp.int32)
+
+
 def _extract_spawn_centers(
     tables: SimStaticTables,
     stage_idx: jax.Array,
@@ -1073,5 +1088,6 @@ __all__ = [
     "ObjectiveStepOut",
     "active_num_stages",
     "agents_in_objective_zone",
+    "counterattack_defender_spawn_stage",
     "step_objectives",
 ]

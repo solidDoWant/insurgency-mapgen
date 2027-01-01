@@ -556,6 +556,7 @@ def _triton_velocity_substep(
     cap_s: jax.Array,
     og: jax.Array,
     live_m: jax.Array,
+    low_stop: jax.Array,
     h_f: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
     """Update horizontal velocity in registers with Source-style friction and acceleration."""
@@ -563,7 +564,8 @@ def _triton_velocity_substep(
     one = jnp.float32(1.0)
     eps = jnp.float32(1e-6)
     speed = jnp.sqrt(vx * vx + vy * vy)
-    control = jnp.maximum(speed, jnp.float32(weightmotion.STOP_SPEED))
+    stop_s = jnp.where(low_stop, jnp.float32(weightmotion.STOP_SPEED_LOW), jnp.float32(weightmotion.STOP_SPEED))
+    control = jnp.maximum(speed, stop_s)
     drop = control * jnp.float32(weightmotion.FRICTION[0][1]) * h_f
     new_speed = jnp.maximum(speed - drop, zero)
     scale = jnp.where(speed > eps, new_speed / jnp.maximum(speed, eps), zero)
@@ -1107,6 +1109,7 @@ def _triton_load_substep_inputs(
     live_m = in_bounds & (load_fn(flags_ref.at[safe_idx, 3], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0))
     init_og = load_fn(flags_ref.at[safe_idx, 4], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0)
     init_air = load_fn(flags_ref.at[safe_idx, 5], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0)
+    low_stop = load_fn(flags_ref.at[safe_idx, 6], mask=in_bounds, other=jnp.uint8(0)) != jnp.uint8(0)
 
     dsx = load_fn(dir_ref.at[safe_idx, 0], mask=live_m, other=zero)
     dsy = load_fn(dir_ref.at[safe_idx, 1], mask=live_m, other=zero)
@@ -1135,6 +1138,7 @@ def _triton_load_substep_inputs(
         live_m,
         init_og,
         init_air,
+        low_stop,
         udx,
         udy,
         wish_s,
@@ -1223,6 +1227,7 @@ def _make_integrate_substeps_kernel(
             live_m,
             init_og,
             init_air,
+            low_stop,
             udx,
             udy,
             wish_s,
@@ -1238,7 +1243,16 @@ def _make_integrate_substeps_kernel(
         obs_refs = (door_b_ref, door_blk_ref, brk_b_ref, brk_int_ref, lane_flags_ref)
         for _ in range(substeps):
             vx, vy = _triton_velocity_substep(
-                vx, vy, udx=udx, udy=udy, wish_s=wish_s, cap_s=cap_s, og=og, live_m=live_m, h_f=h_f
+                vx,
+                vy,
+                udx=udx,
+                udy=udy,
+                wish_s=wish_s,
+                cap_s=cap_s,
+                og=og,
+                live_m=live_m,
+                low_stop=low_stop,
+                h_f=h_f,
             )
             new_x, new_y, floor_z = _triton_wall_slide_step(
                 hull_refs,
@@ -1325,6 +1339,7 @@ def integrate_substeps_pallas(
     init_airborne_jump: jax.Array,
     world: WorldDynamicState | None = None,
     body_height: jax.Array | None = None,
+    stop_speed: jax.Array | None = None,
     interpret: bool = False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Run all movement substeps in ONE fused Pallas-Triton kernel launch."""
@@ -1352,6 +1367,13 @@ def integrate_substeps_pallas(
         if body_height is None
         else body_height.astype(jnp.float32).reshape(total_agents)
     )
+    low_stop_u8 = (
+        jnp.zeros((total_agents,), dtype=jnp.uint8)
+        if stop_speed is None
+        else (stop_speed.astype(jnp.float32).reshape(total_agents) < jnp.float32(weightmotion.STOP_SPEED - 0.5)).astype(
+            jnp.uint8
+        )
+    )
     flags_u8 = jnp.stack(
         [
             on_ground.astype(jnp.uint8).reshape(total_agents),
@@ -1360,6 +1382,7 @@ def integrate_substeps_pallas(
             live.astype(jnp.uint8).reshape(total_agents),
             init_on_ground.astype(jnp.uint8).reshape(total_agents),
             init_airborne_jump.astype(jnp.uint8).reshape(total_agents),
+            low_stop_u8,
         ],
         axis=-1,
     )

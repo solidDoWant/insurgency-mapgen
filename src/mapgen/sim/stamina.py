@@ -27,6 +27,8 @@ SPRINT_TAKE: Final = _value("stamina_sprint_take")
 REGAIN: Final = _value("stamina_regain")
 # What a jump takes off the bar at once.
 JUMP_TAKE: Final = _value("stamina_jump_take")
+# Share of damage taken deducted from stamina in `CINSPlayer::OnTakeDamage`.
+DAMAGE_TAKE_FRAC: Final = 0.25
 # (carried weight, maximum stamina) points of the theater's curve.
 MAX_BY_WEIGHT: Final = tuple((float(w), _value(f"staminamaxbyweight/{w}")) for w in (60, 640))
 
@@ -49,4 +51,4 @@ def spent(stamina: Any, full: Any) -> Any:
     return jnp.clip(1.0 - stamina / full, 0.0, 1.0)
 
 
-__all__ = ["JUMP_TAKE", "MAX_BY_WEIGHT", "REGAIN", "SPRINT_TAKE", "spent", "stamina_max", "step"]
+__all__ = ["DAMAGE_TAKE_FRAC", "JUMP_TAKE", "MAX_BY_WEIGHT", "REGAIN", "SPRINT_TAKE", "spent", "stamina_max", "step"]

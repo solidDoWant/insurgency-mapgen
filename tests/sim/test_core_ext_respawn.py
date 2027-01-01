@@ -483,3 +483,49 @@ def test_full_sim_step_rollout_with_respawn_extension() -> None:
     assert np.all(np.asarray(rs.pool_size) == 30)
     assert np.all(np.asarray(rs.idle_check_timer) < 25.0)
     _assert_no_64bit(state)
+
+
+def test_final_counterattack_bot_respawn_uses_regressed_spawn_stage() -> None:
+    """During the final objective's counterattack, respawning defenders use stage - 2 spawns."""
+    cfg = _make_config(agents=4)
+    tables = _make_tables(cfg.caps, num_stages=4)
+    ext = make_respawn_extension(profile="main", num_humans=6)
+    ctx = HookContext(tables=tables, config=cfg, settings=ext.default_settings)
+    key = jax.random.PRNGKey(19)
+    state, _obs = sim_reset(key, tables, cfg, batch_size=1, extensions=(ext,))
+    teams = _make_teams(1, 4, num_attackers=2)
+    # Place lane on final stage (3) with defender 2 dead and ready to respawn during counterattack.
+    state = state._replace(
+        agents=state.agents._replace(
+            team=teams,
+            active_mask=jnp.ones((1, 4), dtype=jnp.bool_),
+            alive=jnp.asarray([[True, True, False, True]], dtype=jnp.bool_),
+        ),
+        objectives=state.objectives._replace(
+            stage=jnp.asarray([3], dtype=jnp.int16),
+            counterattack=jnp.asarray([True]),
+        ),
+    )
+    rs: RespawnExtState = extension_state_by_name(state.ext_state, (ext,), RESPAWN_PLUGIN_NAME)
+    rs = rs._replace(
+        remaining=jnp.asarray([5], dtype=jnp.int32),
+        counterattack_active=jnp.asarray([True]),
+        counterattack_timer=jnp.asarray([60.0], dtype=jnp.float32),
+        pending_respawn_timer=jnp.asarray([[-1.0, -1.0, 0.0, -1.0]], dtype=jnp.float32),
+        last_bot_respawn_sec=jnp.asarray([-1], dtype=jnp.int32),
+    )
+    assert ext.on_tick is not None
+    ev = TickEvent(
+        tick=jnp.asarray([0], dtype=jnp.int32),
+        dt=0.5,
+        active_lane=jnp.asarray([True]),
+        stage_captured=jnp.asarray([False]),
+        cache_damage=jnp.asarray([0.0]),
+        fired=jnp.zeros((1, 4), dtype=jnp.bool_),
+    )
+    state_out, _rs_out = ext.on_tick(key, state, rs, ev, ctx)
+    assert bool(state_out.agents.alive[0, 2])
+    # Stage 1 (3 - 2) defender spawn in _make_tables is at x = 1 * 1000 + 300 = 1300.
+    assert tables.spawn_zones is not None
+    expected_pos = np.asarray(tables.spawn_zones[1, 1, :3])
+    np.testing.assert_allclose(np.asarray(state_out.agents.pos[0, 2]), expected_pos, atol=1e-4)

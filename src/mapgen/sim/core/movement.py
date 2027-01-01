@@ -105,6 +105,8 @@ CRAWL_MIN_SPEED: Final = 5.0
 WEAPON_RAISE_SECONDS: Final = 0.25
 ADS_SPEED_SCALE: Final = 0.6
 RELOAD_SPEED_SCALE: Final = 0.75
+STOP_SPEED_STAND: Final = float(weightmotion.STOP_SPEED)
+STOP_SPEED_LOW: Final = float(settings.GAME_VALUES.stop_speed_low)
 
 # Default weight used when AgentState carries zero stamina_max.
 DEFAULT_LOADOUT_WEIGHT: Final = 60.0
@@ -672,19 +674,20 @@ def _update_ground_velocity(
     on_ground: jax.Array,
     *,
     h: float,
+    stop_speed: jax.Array | None = None,
 ) -> jax.Array:
     """Update horizontal velocity using Source-style friction and acceleration."""
     hf = jnp.float32(h)
     accel = jnp.float32(weightmotion.ACCELERATION[0][1])
     friction = jnp.float32(weightmotion.FRICTION[0][1])
-    stop_speed = jnp.float32(weightmotion.STOP_SPEED)
+    eff_stop_speed = jnp.float32(STOP_SPEED_STAND) if stop_speed is None else stop_speed.astype(jnp.float32)
     accel_floor = jnp.float32(weightmotion.ACCELERATE_FLOOR)
     air_accel = jnp.float32(weightmotion.AIR_ACCELERATION)
     air_gain_cap = jnp.float32(weightmotion.AIR_GAIN_SPEED)
 
     # Ground friction pass.
     speed = jnp.linalg.norm(vel_xy, axis=-1)
-    control = jnp.maximum(speed, stop_speed)
+    control = jnp.maximum(speed, eff_stop_speed)
     drop = control * friction * hf
     new_speed = jnp.maximum(speed - drop, jnp.float32(0.0))
     scale = jnp.where(speed > jnp.float32(1e-6), new_speed / jnp.maximum(speed, jnp.float32(1e-6)), jnp.float32(0.0))
@@ -1254,6 +1257,7 @@ def _integrate_substeps(
     init_airborne_jump: jax.Array,
     world: WorldDynamicState | None = None,
     body_height: jax.Array | None = None,
+    stop_speed: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Run statically unrolled movement substeps with wall-slide, gravity, and fall damage."""
     h_f = jnp.float32(h)
@@ -1265,7 +1269,9 @@ def _integrate_substeps(
         and bool(jnp.issubdtype(tables.hull_grid.dtype, jnp.floating))
     )
     for _ in range(substeps):
-        vel_xy_next = _update_ground_velocity(vel_xy, dir_scaled, wish_speed, speed_cap, on_ground, h=h)
+        vel_xy_next = _update_ground_velocity(
+            vel_xy, dir_scaled, wish_speed, speed_cap, on_ground, h=h, stop_speed=stop_speed
+        )
         vel_xy = jnp.where(live[..., None], vel_xy_next, jnp.zeros_like(vel_xy))
 
         xy = pos[..., :2]
@@ -1594,6 +1600,7 @@ def _run_substeps(
     init_airborne_jump: jax.Array,
     world: WorldDynamicState | None,
     body_height: jax.Array,
+    stop_speed: jax.Array,
     use_pallas: bool,
     pallas_interpret: bool,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
@@ -1622,6 +1629,7 @@ def _run_substeps(
             init_airborne_jump=init_airborne_jump,
             world=world,
             body_height=body_height,
+            stop_speed=stop_speed,
             interpret=pallas_interpret,
         )
     return _integrate_substeps(
@@ -1647,6 +1655,7 @@ def _run_substeps(
         init_airborne_jump=init_airborne_jump,
         world=world,
         body_height=body_height,
+        stop_speed=stop_speed,
     )
 
 
@@ -1917,6 +1926,11 @@ def step_movement(
             jnp.float32(STANCE_HEIGHTS[0]),
         ),
     )
+    stop_speed = jnp.where(
+        next_stance == STANCE_STAND,
+        jnp.float32(STOP_SPEED_STAND),
+        jnp.float32(STOP_SPEED_LOW),
+    )
 
     pos, vel_xy, vz, on_ground, airborne_jump, fall_start_z, total_fall_dmg = _run_substeps(
         agents.pos.astype(jnp.float32),
@@ -1941,6 +1955,7 @@ def step_movement(
         init_airborne_jump=motor.airborne_jump,
         world=world,
         body_height=body_height,
+        stop_speed=stop_speed,
         use_pallas=pallas_mf,
         pallas_interpret=pallas_interpret,
     )
@@ -1948,6 +1963,15 @@ def step_movement(
     health = agents.health.astype(jnp.float32)
     next_health = jnp.where(live, jnp.clip(health - total_fall_dmg, jnp.float32(0.0), jnp.float32(FULL_HEALTH)), health)
     next_alive = agents.alive & ((~agents.active_mask) | (next_health > jnp.float32(0.0)))
+    next_stamina = jnp.maximum(
+        next_stamina
+        - jnp.where(
+            live & jnp.bool_(config.enable_stamina),
+            jnp.maximum(total_fall_dmg, jnp.float32(0.0)) * jnp.float32(stamina.DAMAGE_TAKE_FRAC),
+            jnp.float32(0.0),
+        ),
+        jnp.float32(0.0),
+    ).astype(jnp.float32)
 
     sep_live = live & next_alive
     z_unsnapped = on_ground & ((~init_on_ground) | (pos[..., 2] != agents.pos[..., 2].astype(jnp.float32)))
@@ -2065,6 +2089,8 @@ __all__ = [
     "SLIDE_MIN_SPRINT_SECONDS",
     "STAND_EYE_HEIGHT",
     "STAND_UP_SECONDS",
+    "STOP_SPEED_LOW",
+    "STOP_SPEED_STAND",
     "TURN_LIMIT_ROWS",
     "WEAPON_RAISE_SECONDS",
     "MoveAction",
