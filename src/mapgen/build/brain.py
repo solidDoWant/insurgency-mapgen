@@ -7,6 +7,8 @@ function the simulator calls, as a batch of one round on the CPU backend, and
 answers with the policy's commands in wire form. Enemies farther than the simulator's sight range
 are dropped from the observations first (`within_sight_range`). A puppet's fire is dropped unless
 it aims at an enemy it sees with no teammate in the line of fire (`mapgen.build.puppet_level0.fire_decision`).
+A puppet that fires along its view (`fire_along_view`, the models of `mapgen.sim.core`) has no such rule: its model
+alone decides about each shot, also with a teammate in the line.
 With `movement_helpers`, for scripted puppets only, a puppet with a teammate in the line also steps sideways,
 and a walk to a point keeps its sideways spacing from the teammates just ahead (`spaced_move_point`). While a
 request carries a planted

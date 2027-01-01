@@ -942,6 +942,11 @@ def test_each_output_gives_the_orders_of_the_table(spec: MapSpec, situation: Sim
         assert output.orders or output.gap, output.name
 
 
+def test_nothing_but_the_model_decides_about_its_shot() -> None:
+    """The plugin holds no shot along the view, also not for a teammate in the line, so the table names no gap."""
+    assert next(o for o in CORE_OUTPUTS if o.name == "fire").gap == ""
+
+
 def test_an_order_to_throw_goes_along_the_view_of_core(spec: MapSpec, situation: SimState) -> None:
     action = np.zeros((2, FLAT_ACTION_DIM), np.float32)
     action[:, 2], action[:, 3], action[:, 12] = 0.6, 0.5, (0.6, 0.4)
