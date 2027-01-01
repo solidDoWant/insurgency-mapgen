@@ -92,6 +92,28 @@ _SIDECAR_SUFFIXES: Final[tuple[str, ...]] = (
 )
 _SAFE_STEM_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]+")
 
+# Table-builder modules whose source bytes determine the cached MapSpec payload.
+# Kept sorted by dotted module name so digest computation is order-independent.
+MAPSPEC_BUILDER_MODULES: Final[tuple[str, ...]] = (
+    "mapgen.sim.core.ballistics",
+    "mapgen.sim.core.bvh",
+    "mapgen.sim.core.explosives",
+    "mapgen.sim.core.map_bridge",
+    "mapgen.sim.core.map_bridge_hull",
+    "mapgen.sim.core.map_bridge_nav",
+    "mapgen.sim.core.map_bridge_weapons",
+    "mapgen.sim.core.map_cache",
+    "mapgen.sim.core.objectives",
+    "mapgen.sim.core.rays_pallas",
+    "mapgen.sim.core.sight",
+    "mapgen.sim.core.state",
+    "mapgen.sim.guns",
+    "mapgen.sim.regions",
+    "mapgen.sim.sightfield",
+    "mapgen.sim.weapon_slots",
+    "mapgen.sim.weapon_switch",
+)
+
 _NAMEDTUPLE_REGISTRY: Final[dict[str, type[Any]]] = {
     "SimStaticTables": SimStaticTables,
     "BallisticsTables": BallisticsTables,
@@ -214,6 +236,46 @@ def _weapon_switch_digest(path: Path | None = None) -> str:
     return _weapon_switch_digest_cached(target, int(st.st_mtime_ns), int(st.st_size))
 
 
+def _module_source_path(package_root: Path, module_name: str) -> Path:
+    """Resolve a ``mapgen.*`` dotted module name to its ``.py`` path under ``package_root``."""
+    parts = module_name.split(".")
+    if len(parts) < 2 or parts[0] != "mapgen":
+        raise ValueError(f"Expected a mapgen.* module name, got {module_name!r}")
+    return package_root.joinpath(*parts[1:]).with_suffix(".py")
+
+
+def compute_mapspec_builder_code_digest(
+    *,
+    package_root: Path | None = None,
+    modules: Sequence[str] | None = None,
+) -> str:
+    """Compute a deterministic SHA-256 digest over the raw bytes of MapSpec table-builder modules.
+
+    Hashes each sorted dotted module name with the byte length and raw bytes of its ``.py``
+    file, never any absolute directory path, so identical checkouts at different filesystem
+    locations produce the same digest.
+    """
+    root = Path(__file__).resolve().parents[2] if package_root is None else Path(package_root)
+    resolved_modules = MAPSPEC_BUILDER_MODULES if modules is None else modules
+    hasher = hashlib.sha256()
+    for module_name in sorted(resolved_modules):
+        src_path = _module_source_path(root, module_name)
+        raw = src_path.read_bytes()
+        hasher.update(module_name.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(str(len(raw)).encode("ascii"))
+        hasher.update(b"\0")
+        hasher.update(raw)
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+@functools.lru_cache(maxsize=1)
+def _mapspec_builder_code_digest() -> str:
+    """Cached in-process SHA-256 digest of the MapSpec table-builder ``.py`` modules."""
+    return compute_mapspec_builder_code_digest()
+
+
 def _source_map_stem(map_path: Path) -> str:
     """Return the logical map stem for a ``*.simmap.json`` path."""
     name = map_path.name
@@ -279,6 +341,7 @@ def map_spec_cache_key(
         "schema_version": MAPSPEC_CACHE_SCHEMA_VERSION,
         "simmap_schema_version": int(SIMMAP_SCHEMA_VERSION),
         "builder_hash": running_builder(),
+        "mapspec_builder_code_digest": _mapspec_builder_code_digest(),
         "source": _collect_source_fingerprint(map_path),
         "num_agents": int(num_agents),
         "num_rays": int(num_rays),
@@ -981,11 +1044,13 @@ class MapSpecPrefetcher(Iterator[MapSpec]):
 
 
 __all__ = [
+    "MAPSPEC_BUILDER_MODULES",
     "MAPSPEC_CACHE_ENV_VAR",
     "MAPSPEC_CACHE_SCHEMA_VERSION",
     "MAPSPEC_META_SUFFIX",
     "MAPSPEC_NPZ_SUFFIX",
     "MapSpecPrefetcher",
+    "compute_mapspec_builder_code_digest",
     "load_map_spec_cache",
     "load_or_build_map_spec",
     "map_spec_cache_key",
