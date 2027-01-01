@@ -257,6 +257,7 @@ def load_map_specs_with_rules(
     capture_respawns: bool | None = None,
     attacker_frag_stock_max: int | None = None,
     initial_cache_health: float | None = None,
+    require_foliage: bool = True,
 ) -> list[MapSpec]:
     """Load cached :class:`MapSpec` instances and apply optional :class:`ObjectiveRules` overrides."""
     import jax
@@ -290,6 +291,7 @@ def load_map_specs_with_rules(
             read_sim_map_fn=read_sim_map,
             map_spec_from_simmap_fn=map_spec_from_simmap,
             device=load_device,
+            require_foliage=require_foliage,
         )
         if rule_updates:
             spec = spec._replace(rules=dataclasses.replace(spec.rules, **rule_updates))

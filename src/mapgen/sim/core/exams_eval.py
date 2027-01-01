@@ -1168,11 +1168,9 @@ def _exam_reset_scripted_mask(
     *,
     controlled_agent: int | jax.Array,
     control_full_team: bool | jax.Array,
-    all_scripted: bool = False,
+    all_scripted: bool | jax.Array = False,
 ) -> jax.Array:
     """Build explicit tick-0 ``bool[B, A]`` scripted-viewer mask for exam rollouts."""
-    if all_scripted:
-        return jnp.ones((batch_size, num_agents), dtype=jnp.bool_)
     agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
     half_agents = num_agents // 2
     ctrl_is_att = jnp.asarray(controlled_agent, dtype=jnp.int32) < jnp.int32(half_agents)
@@ -1181,7 +1179,8 @@ def _exam_reset_scripted_mask(
         jnp.where(ctrl_is_att, agent_idx < jnp.int32(half_agents), agent_idx >= jnp.int32(half_agents)),
         agent_idx == jnp.asarray(controlled_agent, dtype=jnp.int32),
     )
-    return jnp.broadcast_to((~ctrl_row)[None, :], (batch_size, num_agents))
+    default_mask = jnp.broadcast_to((~ctrl_row)[None, :], (batch_size, num_agents))
+    return jnp.where(jnp.asarray(all_scripted, dtype=jnp.bool_), jnp.ones_like(default_mask), default_mask)
 
 
 @functools.partial(
@@ -1248,15 +1247,21 @@ def _eval_exam_rollout_jit(
             num_agents,
             controlled_agent=eff_ctrl_agent,
             control_full_team=eff_full_team,
-            all_scripted=(mode == "baseline" and baseline_kind is None),
+            all_scripted=(
+                (jnp.bool_(True) if baseline_kind is None else (baseline_kind == jnp.int32(_BASELINE_SCRIPTED)))
+                if mode == "baseline"
+                else jnp.bool_(False)
+            ),
         ),
     )
     ctrl_team = init_state.agents.team[:, eff_ctrl_agent]
     ctrl_mask = _team_control_mask(init_state, controlled_agent=eff_ctrl_agent, control_full_team=eff_full_team)
-    exam_scripted_mask = (
-        jnp.ones((episodes_per_map, num_agents), dtype=jnp.bool_)
-        if (mode == "baseline" and baseline_kind is None)
-        else (~ctrl_mask)
+    exam_scripted_mask = jnp.where(
+        (jnp.bool_(True) if baseline_kind is None else (baseline_kind == jnp.int32(_BASELINE_SCRIPTED)))
+        if mode == "baseline"
+        else jnp.bool_(False),
+        jnp.ones((episodes_per_map, num_agents), dtype=jnp.bool_),
+        ~ctrl_mask,
     )
     ctrl_mask_f = ctrl_mask.astype(jnp.float32)
     ctrl_count = jnp.maximum(jnp.sum(ctrl_mask_f, axis=-1), jnp.float32(1.0))

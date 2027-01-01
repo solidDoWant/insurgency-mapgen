@@ -18,6 +18,7 @@ This module performs no JAX array allocation at import time and contains zero ``
 from __future__ import annotations
 
 import math
+import weakref
 from collections.abc import Callable, Sequence
 from typing import Any, Final, NamedTuple
 
@@ -2576,7 +2577,23 @@ def make_opponent_mix_npc_policy(
             )
         return acc_action
 
-    return opponent_mix_npc_policy
+    return register_scripted_npc_policy(opponent_mix_npc_policy)
+
+
+_SCRIPTED_NPC_POLICIES: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def register_scripted_npc_policy(fn: Any) -> Any:
+    """Register ``fn`` as a scripted bot NPC policy for foliage 250-unit sight rules."""
+    _SCRIPTED_NPC_POLICIES.add(fn)
+    return fn
+
+
+def is_scripted_npc_policy(npc_policy: Any) -> bool:
+    """Return True only when ``npc_policy`` is a scripted bot policy (not ``None`` or a learned checkpoint)."""
+    if npc_policy is None:
+        return False
+    return npc_policy is scripted_sim_action or (npc_policy in _SCRIPTED_NPC_POLICIES)
 
 
 __all__ = [
@@ -2586,6 +2603,7 @@ __all__ = [
     "default_l1_opponent_mix",
     "default_scripted_params",
     "defensive_bot_scripted_params",
+    "is_scripted_npc_policy",
     "low_arc_flash_throw_velocity",
     "low_arc_throw_velocity",
     "make_opponent_mix_npc_policy",

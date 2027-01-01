@@ -974,7 +974,9 @@ def test_map_spec_foliage_sidecar_load_pad_and_cache_invalidation(
     assert any("bare_arena" in r.getMessage() for r in caplog.records)
     assert spec_a.tables.foliage_spheres is not None
     assert spec_b.tables.foliage_spheres is None
-    assert spec_c.tables.foliage_spheres is None
+    # Plantless map with .simfoliage.json ("balls": []) stores an empty (0, 4) array, distinct from missing (None).
+    assert spec_c.tables.foliage_spheres is not None
+    assert spec_c.tables.foliage_spheres.shape == (0, 4)
     origin = np.asarray(spec_a.origin_xy, dtype=np.float32)
     np.testing.assert_allclose(
         np.asarray(spec_a.tables.foliage_spheres),
@@ -1012,3 +1014,33 @@ def test_map_spec_foliage_sidecar_load_pad_and_cache_invalidation(
     (sim_dir / "foliage_arena.simmap.simsrc.json").unlink()
     with pytest.raises(foliage.FoliageError):
         load_or_build_map_spec(map_a_path, cache_dir=None, num_agents=4, num_rays=8, enable_rays=True)
+
+
+def test_map_spec_require_foliage_raises_even_on_warm_cache(tmp_path: Path) -> None:
+    """require_foliage=True raises FoliageError on warm cache if missing, but allows verified empty sidecars."""
+    sim_dir = tmp_path / "sim_maps"
+    cache_dir = tmp_path / "mapspec_cache"
+    bare_path = write_sim_map(_make_synthetic_sim_map("bare_req_arena"), sim_dir)
+    empty_path = write_sim_map(_make_synthetic_sim_map("empty_req_arena"), sim_dir)
+
+    digest = "c" * 64
+    (sim_dir / "empty_req_arena.simmap.simsrc.json").write_text(json.dumps({"bsp_sha256": digest}), encoding="utf-8")
+    foliage.write_foliage(foliage.foliage_of(), digest, sim_dir / f"empty_req_arena{foliage.SUFFIX}")
+
+    # Populate warm caches first with require_foliage=False.
+    bare_spec = load_or_build_map_spec(bare_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    empty_spec = load_or_build_map_spec(empty_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert bare_spec.tables.foliage_spheres is None
+    assert empty_spec.tables.foliage_spheres is not None
+    assert empty_spec.tables.foliage_spheres.shape == (0, 4)
+
+    # Warm-cache reload with require_foliage=True rejects missing sidecar, accepts verified empty sidecar.
+    with pytest.raises(foliage.FoliageError):
+        load_or_build_map_spec(
+            bare_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True, require_foliage=True
+        )
+    reloaded = load_or_build_map_spec(
+        empty_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True, require_foliage=True
+    )
+    assert reloaded.tables.foliage_spheres is not None
+    assert reloaded.tables.foliage_spheres.shape == (0, 4)

@@ -104,7 +104,9 @@ from mapgen.sim.core.scripted_policy import (
     _stage_objective_xyz_and_cache,
     _weighted_d2_3d,
     default_scripted_params,
+    is_scripted_npc_policy,
 )
+from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
     NO_INDEX,
     STANCE_CROUCH,
@@ -765,29 +767,16 @@ def _reset_commander_sim_state(
     cache_near_spawn_prob: float = 0.0,
 ) -> tuple[SimState, jax.Array]:
     """Reset the underlying simulator state for the Level-2 commander environment."""
-    k_reset, k_def, k_mask = jax.random.split(key, 3)
-    zones = params.objective_zones
-    eff_stages = (
-        int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
-        if zones is not None
-        else int(ctx.active_rules.num_stages)
-    )
+    k_reset, k_def, k_mask, k_perc = jax.random.split(key, 4)
     run_stage_rand = randomize_stage and ctx.active_rules.num_stages > 1
-    stage_refreshes_perc = run_stage_rand and (eff_stages > 1 or cache_near_spawn_prob > 0.0)
-    obs_dirty = run_stage_rand or randomize_round_clock or var_defenders
-    l2_reset_scripted = jnp.broadcast_to(
-        (jnp.arange(ctx.num_agents, dtype=jnp.int32) >= jnp.int32(ctx.num_agents // 2))[None, :],
-        (ctx.resolved_batch, ctx.num_agents),
-    )
-    sim_state, full_obs = sim_reset(
+    sim_state, _ = sim_reset(
         k_reset,
         params,
         ctx.config,
         batch_size=ctx.resolved_batch,
         rules=ctx.active_rules,
-        skip_perception=stage_refreshes_perc,
-        skip_obs=obs_dirty,
-        scripted_viewer_mask=l2_reset_scripted,
+        skip_perception=True,
+        skip_obs=True,
     )
     if run_stage_rand:
         k_stage = jax.random.fold_in(key, 7)
@@ -798,8 +787,7 @@ def _reset_commander_sim_state(
             ctx.active_rules,
             cache_stage_prob=cache_stage_prob,
             cache_near_spawn_prob=cache_near_spawn_prob,
-            config=ctx.config,
-            scripted_viewer_mask=l2_reset_scripted,
+            config=None,
         )
     if randomize_round_clock:
         k_clock = jax.random.fold_in(key, 8)
@@ -814,15 +802,27 @@ def _reset_commander_sim_state(
             min_defenders=ctx.min_defenders,
             max_defenders=ctx.max_defenders,
         )
-    if obs_dirty:
-        full_obs = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)
     sampled_mask = _resolve_controlled_mask_tensor(
         ctx.mask_fn(k_mask, sim_state, params, ctx.config),
         ctx.resolved_batch,
         ctx.num_agents,
     )
     ctrl_mask = sampled_mask & sim_state.agents.active_mask
-    sim_state = sim_state._replace(controlled_mask=ctrl_mask)
+    scripted_mask = (~ctrl_mask) if is_scripted_npc_policy(ctx.npc_policy) else None
+    perc = step_perception(
+        k_perc,
+        sim_state.agents,
+        sim_state.perception,
+        sim_state.world,
+        params,
+        ctx.config,
+        tick=sim_state.tick,
+        ray_refresh_stride=1,
+        gear=sim_state.gear,
+        scripted_viewer_mask=scripted_mask,
+    )
+    sim_state = sim_state._replace(controlled_mask=ctrl_mask, scripted_viewer_mask=scripted_mask, perception=perc)
+    full_obs = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)
     obs = extract_commander_obs(
         full_obs,
         sim_state,
@@ -1030,7 +1030,7 @@ def make_level2_commander_env(
                     npc_policy=npc_policy,
                     throw_policy=throw_policy,
                 )
-            l2_scripted_viewers = None if npc_policy is None else (~active_mask)
+            l2_scripted_viewers = (~active_mask) if is_scripted_npc_policy(npc_policy) else None
             stepped_state, out = sim_step(
                 step_key,
                 carry.state,

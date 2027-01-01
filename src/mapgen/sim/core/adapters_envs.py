@@ -55,6 +55,8 @@ from mapgen.sim.core.adapters_shaping import (
     compute_dense_step_shaping_per_agent,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.scripted_policy import is_scripted_npc_policy
+from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
     PICKUP_GRENADE,
     TEAM_NONE,
@@ -217,7 +219,8 @@ def _make_reset_fn(
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
         k_reset, k_def, k_mask, k_pickup = jax.random.split(key, 4)
         run_stage_rand = randomize_stage and active_rules.num_stages > 1
-        stage_refreshes_perc = _stage_rand_refreshes_perception(
+        defer_perc = controlled_mask_fn is not None
+        stage_refreshes_perc = (not defer_perc) and _stage_rand_refreshes_perception(
             params,
             active_rules,
             run_stage_rand=run_stage_rand,
@@ -225,20 +228,13 @@ def _make_reset_fn(
         )
         reset_scripted_mask = (
             None
-            if not has_npc_policy
-            else (
-                jnp.broadcast_to(
-                    (jnp.arange(num_agents, dtype=jnp.int32) >= jnp.int32(num_agents // 2))[None, :],
-                    (resolved_batch, num_agents),
-                )
-                if controlled_mask_fn is not None
-                else _flat_scripted_viewer_mask(
-                    resolved_batch=resolved_batch,
-                    num_agents=num_agents,
-                    controlled_agent=controlled_agent,
-                    active_mask=static_mask,
-                    has_npc_policy=has_npc_policy,
-                )
+            if defer_perc
+            else _flat_scripted_viewer_mask(
+                resolved_batch=resolved_batch,
+                num_agents=num_agents,
+                controlled_agent=controlled_agent,
+                active_mask=static_mask,
+                has_npc_policy=has_npc_policy,
             )
         )
         state, _ = sim_reset(
@@ -247,7 +243,7 @@ def _make_reset_fn(
             config,
             batch_size=resolved_batch,
             rules=active_rules,
-            skip_perception=stage_refreshes_perc,
+            skip_perception=defer_perc or stage_refreshes_perc,
             skip_obs=True,
             scripted_viewer_mask=reset_scripted_mask,
         )
@@ -260,7 +256,7 @@ def _make_reset_fn(
                 active_rules,
                 cache_stage_prob=cache_stage_prob,
                 cache_near_spawn_prob=cache_near_spawn_prob,
-                config=config,
+                config=None if defer_perc else config,
                 scripted_viewer_mask=reset_scripted_mask,
             )
         if randomize_round_clock:
@@ -274,14 +270,6 @@ def _make_reset_fn(
                 min_defenders=min_defenders,
                 max_defenders=max_defenders,
             )
-        base_obs = build_obs_single(
-            state,
-            config,
-            agent_idx=controlled_agent,
-            max_ticks=resolved_max_ticks,
-            tables=params,
-            l0_only=drop_macro_obs,
-        )
         if controlled_mask_fn is not None:
             sampled = _resolve_controlled_mask_tensor(
                 controlled_mask_fn(k_mask, state, params, config),
@@ -289,7 +277,20 @@ def _make_reset_fn(
                 num_agents,
             )
             mask: jax.Array | None = sampled & state.agents.active_mask
-            state = state._replace(controlled_mask=mask)
+            eff_scripted = (~mask) if has_npc_policy else None
+            perc = step_perception(
+                jax.random.fold_in(key, 9),
+                state.agents,
+                state.perception,
+                state.world,
+                params,
+                config,
+                tick=state.tick,
+                ray_refresh_stride=1,
+                gear=state.gear,
+                scripted_viewer_mask=eff_scripted,
+            )
+            state = state._replace(controlled_mask=mask, scripted_viewer_mask=eff_scripted, perception=perc)
         else:
             mask = None if static_mask is None else (static_mask & state.agents.active_mask)
         if enable_pickups:
@@ -305,6 +306,14 @@ def _make_reset_fn(
             state = state._replace(pickups=pickups)
         if gear_toggles:
             state = state._replace(gear=init_gear_state(resolved_batch, config.caps))
+        base_obs = build_obs_single(
+            state,
+            config,
+            agent_idx=controlled_agent,
+            max_ticks=resolved_max_ticks,
+            tables=params,
+            l0_only=drop_macro_obs,
+        )
         obs = _extract_commander_obs(
             base_obs,
             state,
@@ -440,7 +449,7 @@ def _make_single_step_fn(
             num_agents=num_agents,
             controlled_agent=controlled_agent,
             active_mask=active_mask,
-            has_npc_policy=npc_policy is not None,
+            has_npc_policy=is_scripted_npc_policy(npc_policy),
         )
         next_state, out = sim_step(
             step_key,
@@ -590,7 +599,7 @@ def _make_flat_env(
         controlled_agent=controlled_agent,
         static_mask=static_mask,
         controlled_mask_fn=controlled_mask_fn,
-        has_npc_policy=npc_policy is not None,
+        has_npc_policy=is_scripted_npc_policy(npc_policy),
         pickup_order_prob=pickup_order_prob,
         pickup_grenade_prob=pickup_grenade_prob,
         pickup_spawn_radius=pickup_spawn_radius,
@@ -682,7 +691,7 @@ def _make_flat_env(
                 num_agents=num_agents,
                 controlled_agent=controlled_agent,
                 active_mask=active_mask,
-                has_npc_policy=npc_policy is not None,
+                has_npc_policy=is_scripted_npc_policy(npc_policy),
             )
             stepped_state, out = sim_step(
                 step_key,
@@ -1020,7 +1029,7 @@ def _make_flat_team_env(
         obs_dirty = run_stage_rand or randomize_round_clock
         team_scripted_reset = (
             None
-            if npc_policy is None
+            if not is_scripted_npc_policy(npc_policy)
             else jnp.broadcast_to(
                 (jnp.arange(num_agents, dtype=jnp.int32) >= jnp.int32(n_att))[None, :],
                 (resolved_batch, num_agents),
@@ -1108,7 +1117,7 @@ def _make_flat_team_env(
                 config,
                 rules=active_rules,
                 max_ticks=resolved_max_ticks,
-                scripted_viewer_mask=None if npc_policy is None else (~att_mask),
+                scripted_viewer_mask=None if not is_scripted_npc_policy(npc_policy) else (~att_mask),
             )
             was_done = carry.done
             active = ~was_done

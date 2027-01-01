@@ -345,7 +345,18 @@ def simulate(
     """Rounds of the map in the simulator. The model plays every attacker, as in the game. Without a model core's
     scripted policy does. It always plays the defenders."""
     k_reset, key = jax.random.split(jax.random.key(seed))
-    state, _ = sim_reset(k_reset, spec.tables, spec.config, batch_size=rounds, rules=spec.rules)
+    num_agents = spec.config.caps.agents
+    scripted_mask = (
+        jnp.ones((rounds, num_agents), dtype=jnp.bool_)
+        if model is None
+        else jnp.broadcast_to(
+            (jnp.arange(num_agents, dtype=jnp.int32) >= jnp.int32(num_agents // 2))[None, :],
+            (rounds, num_agents),
+        )
+    )
+    state, _ = sim_reset(
+        k_reset, spec.tables, spec.config, batch_size=rounds, rules=spec.rules, scripted_viewer_mask=scripted_mask
+    )
     state = _team_sizes(state, spec, attackers, defenders)
     rows = rounds * int(state.agents.alive.shape[1])
 

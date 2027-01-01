@@ -222,11 +222,14 @@ def _freeze_base_state(
     *,
     gear_before: GearToggleState | None,
     ext_before: ExtensionState | None,
+    scripted_viewers: jax.Array | None = None,
 ) -> SimState:
     """Ensure ``state`` shares PyTree structure with ``stepped_state`` before freezing terminal lanes."""
     base = state if (state.gear is not None or gear_before is None) else state._replace(gear=gear_before)
     if base.ext_state is None and ext_before is not None:
         base = base._replace(ext_state=ext_before)
+    if base.scripted_viewer_mask is None and scripted_viewers is not None:
+        base = base._replace(scripted_viewer_mask=scripted_viewers)
     return base
 
 
@@ -279,6 +282,7 @@ def _run_post_combat_ext_hooks(
         pickups=state.pickups,
         gear=gear_before,
         ext_state=cur_ext,
+        scripted_viewer_mask=state.scripted_viewer_mask,
     )
     eff_cache_damage = expl_out.cache_damage
     if composed_ext.has_on_damage:
@@ -543,6 +547,7 @@ def sim_step(
 
     # 2. Visibility matrix, obscurants, sight memory, and optional SDF ray ring.
     effective_full_refresh = state.controlled_mask if full_refresh_mask is None else full_refresh_mask
+    effective_scripted_viewers = state.scripted_viewer_mask if scripted_viewer_mask is None else scripted_viewer_mask
     perc_updated = step_perception(
         k_perc,
         agents_moved,
@@ -553,7 +558,7 @@ def sim_step(
         tick=state.tick,
         gear=gear_before,
         full_refresh_mask=effective_full_refresh,
-        scripted_viewer_mask=scripted_viewer_mask,
+        scripted_viewer_mask=effective_scripted_viewers,
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
@@ -665,6 +670,7 @@ def sim_step(
         pickups=next_pickups,
         gear=next_gear,
         ext_state=cur_ext,
+        scripted_viewer_mask=effective_scripted_viewers,
     )
     if composed_ext is not None and (composed_ext.has_on_spawn or composed_ext.has_on_tick):
         work_state, cur_ext = _run_post_step_ext_hooks(
@@ -707,7 +713,9 @@ def sim_step(
         rng_key=next_rng_keys,
         ext_state=cur_ext,
     )
-    prev_for_freeze = _freeze_base_state(state, gear_before=gear_before, ext_before=ext_before)
+    prev_for_freeze = _freeze_base_state(
+        state, gear_before=gear_before, ext_before=ext_before, scripted_viewers=effective_scripted_viewers
+    )
     next_state = _freeze_terminal_lanes(was_terminal, prev_for_freeze, stepped_state)
 
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING

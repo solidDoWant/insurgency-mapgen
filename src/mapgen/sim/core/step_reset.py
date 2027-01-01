@@ -401,7 +401,13 @@ def sim_reset(
         gear: GearToggleState | None = init_gear_state(b, caps, has_light=has_light, has_laser=False, has_nvg=False)
     else:
         gear = None
-    state = empty._replace(agents=agents, world=world, objectives=objectives, gear=gear)
+    state = empty._replace(
+        agents=agents,
+        world=world,
+        objectives=objectives,
+        gear=gear,
+        scripted_viewer_mask=scripted_viewer_mask,
+    )
     if extensions:
         composed_ext = compose_extensions(extensions)
         k_ext_init, k_ext_round, k_ext_spawn = jax.random.split(jax.random.split(k_state, 2)[1], 3)
@@ -684,10 +690,11 @@ def _finalize_stage_state(
         waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
         waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
     )
+    eff_scripted = state.scripted_viewer_mask if scripted_viewer_mask is None else scripted_viewer_mask
     next_state = (
-        state._replace(agents=updated_agents)
+        state._replace(agents=updated_agents, scripted_viewer_mask=eff_scripted)
         if objectives is None
-        else state._replace(agents=updated_agents, objectives=objectives)
+        else state._replace(agents=updated_agents, objectives=objectives, scripted_viewer_mask=eff_scripted)
     )
     if config is not None:
         k_perc = jax.random.fold_in(key, 1)
@@ -701,7 +708,7 @@ def _finalize_stage_state(
             tick=next_state.tick,
             ray_refresh_stride=1,
             gear=next_state.gear,
-            scripted_viewer_mask=scripted_viewer_mask,
+            scripted_viewer_mask=eff_scripted,
         )
         next_state = next_state._replace(perception=perc_updated)
     return next_state

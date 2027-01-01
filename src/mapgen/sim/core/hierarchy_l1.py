@@ -58,6 +58,7 @@ from mapgen.sim.core.hierarchy_frozen import (
     validate_lower_policy_obs_dim,
 )
 from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.scripted_policy import is_scripted_npc_policy
 from mapgen.sim.core.state import SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import (
     _build_obs,
@@ -466,7 +467,7 @@ def _make_level1_hierarchical_team_env(
             cache_stage_prob=cache_stage_prob,
             cache_near_spawn_prob=cache_near_spawn_prob,
             n_att=n_att,
-            has_npc_policy=npc_policy is not None,
+            has_npc_policy=is_scripted_npc_policy(npc_policy),
         )
 
     def step_fn(
@@ -553,7 +554,7 @@ def _make_level1_hierarchical_team_env(
                 config,
                 rules=active_rules,
                 max_ticks=resolved_max_ticks,
-                scripted_viewer_mask=None if npc_policy is None else (~att_mask),
+                scripted_viewer_mask=None if not is_scripted_npc_policy(npc_policy) else (~att_mask),
             )
             was_done = carry.done
             active = ~was_done
@@ -723,7 +724,7 @@ def make_level1_hierarchical_env(
             cache_near_spawn_prob=cache_near_spawn_prob,
             n_att=None,
             controlled_agent=controlled_agent,
-            has_npc_policy=npc_policy is not None,
+            has_npc_policy=is_scripted_npc_policy(npc_policy),
         )
 
     def _raw_step(
@@ -798,7 +799,7 @@ def make_level1_hierarchical_env(
             )
             l1_single_scripted = (
                 None
-                if npc_policy is None
+                if not is_scripted_npc_policy(npc_policy)
                 else jnp.broadcast_to(
                     (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :],
                     (resolved_batch, num_agents),

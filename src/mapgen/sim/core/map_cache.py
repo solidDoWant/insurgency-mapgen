@@ -58,6 +58,8 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimStaticTables,
 )
+from mapgen.sim.foliage import SUFFIX as FOLIAGE_SUFFIX
+from mapgen.sim.foliage import FoliageError
 from mapgen.sim.map import (
     SCHEMA_VERSION as SIMMAP_SCHEMA_VERSION,
 )
@@ -826,6 +828,16 @@ def _place_map_spec_on_device(spec: MapSpec, device: jax.Device | None) -> MapSp
     return jax.tree.map(_put_if_needed, spec)
 
 
+def _check_required_foliage(spec: MapSpec, map_path: Path, *, require_foliage: bool) -> MapSpec:
+    """Raise :class:`FoliageError` if ``require_foliage`` is set and ``spec`` has no foliage sidecar."""
+    if require_foliage and spec.tables.foliage_spheres is None:
+        foliage_path = map_path.parent / f"{_source_map_stem(map_path)}{FOLIAGE_SUFFIX}"
+        raise FoliageError(
+            f"{foliage_path}: missing required foliage sidecar; build it with scripts/sim/export-foliage.py"
+        )
+    return spec
+
+
 def load_or_build_map_spec(
     map_path: Path,
     *,
@@ -837,6 +849,7 @@ def load_or_build_map_spec(
     read_sim_map_fn: Callable[[Path], SimMap] | None = None,
     map_spec_from_simmap_fn: Callable[..., MapSpec] | None = None,
     device: jax.Device | None = None,
+    require_foliage: bool = False,
 ) -> MapSpec:
     """Load a :class:`MapSpec` from disk cache when valid, otherwise build and cache it.
 
@@ -857,7 +870,9 @@ def load_or_build_map_spec(
             device=device,
             collect_cache_hints=False,
         )
-        return _place_map_spec_on_device(spec, device)
+        return _check_required_foliage(
+            _place_map_spec_on_device(spec, device), resolved_path, require_foliage=require_foliage
+        )
 
     key = map_spec_cache_key(
         resolved_path,
@@ -871,10 +886,12 @@ def load_or_build_map_spec(
     npz_path, meta_path = _confined_cache_paths(effective_cache, entry_stem)
     if meta_path.is_file() and npz_path.is_file():
         try:
-            return load_map_spec_cache(meta_path, expected_cache_key=key, device=device)
+            loaded = load_map_spec_cache(meta_path, expected_cache_key=key, device=device)
         except (OSError, ValueError, KeyError, TypeError):
             # Corrupt or incompatible entry: rebuild cleanly and overwrite atomically.
             pass
+        else:
+            return _check_required_foliage(loaded, resolved_path, require_foliage=require_foliage)
 
     # Build on CPU for cold cache population so digesting and saving incur zero GPU->host
     # transfers and zero dense GPU->CPU->scan roundtrips, then place on target device once.
@@ -901,7 +918,7 @@ def load_or_build_map_spec(
     if placed is not spec:
         del spec
         gc.collect()
-    return placed
+    return _check_required_foliage(placed, resolved_path, require_foliage=require_foliage)
 
 
 class MapSpecPrefetcher(Iterator[MapSpec]):

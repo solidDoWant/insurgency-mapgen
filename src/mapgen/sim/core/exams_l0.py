@@ -42,6 +42,7 @@ from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.exams_eval import (
     _BASELINE_KIND_MAP,
+    _BASELINE_SCRIPTED,
     _EXAM_WHILE_CHUNK_SIZE,
     _can_use_l0_only_obs,
     _chunked_while_loop,
@@ -973,13 +974,15 @@ def _eval_l0_combat_rollout_jit(
 ) -> _ExamBatchOut:
     """Module-level compiled batched L0 1v1 combat duel rollout (zero nested ``jax.jit``)."""
     k_reset, k_combat, k_scan = jax.random.split(key, 3)
-    duel_scripted_mask = (
-        jnp.ones((episodes_per_map, config.caps.agents), dtype=jnp.bool_)
-        if mode == "baseline" and baseline_kind is None
-        else jnp.broadcast_to(
+    duel_scripted_mask = jnp.where(
+        (jnp.bool_(True) if baseline_kind is None else (baseline_kind == jnp.int32(_BASELINE_SCRIPTED)))
+        if mode == "baseline"
+        else jnp.bool_(False),
+        jnp.ones((episodes_per_map, config.caps.agents), dtype=jnp.bool_),
+        jnp.broadcast_to(
             (jnp.arange(config.caps.agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :],
             (episodes_per_map, config.caps.agents),
-        )
+        ),
     )
     base_state, _ = sim_reset(
         k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_perception=True, skip_obs=True

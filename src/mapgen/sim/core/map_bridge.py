@@ -439,10 +439,10 @@ def _load_foliage_sidecar(
         raise FoliageError(f"{foliage_path}: cannot verify map digest without {stamp_path.name} or BSP file")
     balls = load_foliage(foliage_path, digest).balls
     if balls.shape[0] == 0:
-        return None
+        return np.zeros((0, 4), dtype=np.float32)
     valid = (balls[:, 3] > np.float32(0.0)) & (balls[:, 4] > np.float32(0.0))
     kept = balls[valid, :4]
-    return kept.astype(np.float32, copy=True) if kept.shape[0] > 0 else None
+    return kept.astype(np.float32, copy=True) if kept.shape[0] > 0 else np.zeros((0, 4), dtype=np.float32)
 
 
 def _resolve_foliage_spheres(
@@ -453,29 +453,31 @@ def _resolve_foliage_spheres(
     sim_cache: Path | None,
     origin_shift: npt.NDArray[np.float32],
 ) -> npt.NDArray[np.float32] | None:
-    """Resolve map-local ``float32[F, 4]`` ``(x, y, z, radius)`` plant spheres, or ``None`` if empty."""
+    """Resolve map-local ``float32[F, 4]`` ``(x, y, z, radius)`` plant spheres, or ``None`` if absent."""
     raw: npt.NDArray[np.float32] | None = None
     if foliage_spheres is not None:
         arr = np.asarray(foliage_spheres, dtype=np.float32)
-        if arr.size > 0:
+        if arr.size == 0:
+            raw = np.zeros((0, 4), dtype=np.float32)
+        else:
             if arr.ndim != 2 or arr.shape[1] not in (4, 5):
                 raise ValueError(f"foliage_spheres must have shape [F, 4] or [F, 5], got {arr.shape}")
             valid = arr[:, 3] > np.float32(0.0)
             if arr.shape[1] == 5:
                 valid = valid & (arr[:, 4] > np.float32(0.0))
             kept = arr[valid, :4]
-            if kept.shape[0] > 0:
-                raw = kept.astype(np.float32, copy=True)
+            raw = kept.astype(np.float32, copy=True) if kept.shape[0] > 0 else np.zeros((0, 4), dtype=np.float32)
     elif resolved_sight is not None and resolved_sight.veils is not None:
         balls = np.asarray(resolved_sight.veils.balls, dtype=np.float32).reshape(-1, 5)
         valid = (balls[:, 3] > np.float32(0.0)) & (balls[:, 4] > np.float32(0.0))
         kept = balls[valid, :4]
-        if kept.shape[0] > 0:
-            raw = kept.astype(np.float32, copy=True)
+        raw = kept.astype(np.float32, copy=True) if kept.shape[0] > 0 else np.zeros((0, 4), dtype=np.float32)
     elif sim_cache is not None:
         raw = _load_foliage_sidecar(sim_cache, sim_map.map_name, bsp_path=sim_map.bsp_path)
-    if raw is None or raw.shape[0] == 0:
+    if raw is None:
         return None
+    if raw.shape[0] == 0:
+        return raw
     shifted = raw.copy()
     shifted[:, 0] -= np.float32(origin_shift[0])
     shifted[:, 1] -= np.float32(origin_shift[1])

@@ -496,6 +496,7 @@ class SimState(NamedTuple):
     pickups: PickupState | None = None  # optional ground pickup items and orders
     gear: GearToggleState | None = None  # optional per-agent light, laser, and NVG toggles
     ext_state: Any = None  # optional ExtensionState PyTree when server-plugin extensions are enabled
+    scripted_viewer_mask: jax.Array | None = None  # optional bool[B, A] True for scripted bots (250u foliage rule)
 
 
 class SimStaticTables(NamedTuple):
