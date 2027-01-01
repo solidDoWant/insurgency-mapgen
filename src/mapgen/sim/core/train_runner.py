@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -95,7 +95,8 @@ from mapgen.sim.core.train_runner_loop import (
     _compile_joint_level1_train_steps,
     _compile_map_reset_fns,
     _compile_map_train_steps,
-    _init_map_carry,
+    _init_map_carry,  # noqa: F401
+    _make_lazy_map_carry_initializer,
     _prepare_core_env,  # noqa: F401
     _prepare_map_envs,
     _run_training_loop,
@@ -282,8 +283,8 @@ def _init_train_state_and_steps(
     joint_train_steps: list[Any] | None,
     allow_obs_pad: int = 0,
     pad_target: CommonMapPadTarget | None = None,
-) -> tuple[Any, list[Any], list[RolloutCarry] | None, Any, int]:
-    """Initialize or resume train state, compile train steps, and allocate per-map carries."""
+) -> tuple[Any, list[Any], list[RolloutCarry | None] | None, Callable[[int, Any], RolloutCarry] | None, Any, int]:
+    """Initialize or resume train state, compile train steps, and prepare lazy per-map carries."""
     default_dev = jax.devices()[0]
     jit_reset_fns = _compile_map_reset_fns(reset_fns, map_specs, pad_target=pad_target)
     extract_0 = step_fns[0].extract_state_fn if (step_fns and isinstance(step_fns[0], AutoResetStep)) else None
@@ -314,30 +315,21 @@ def _init_train_state_and_steps(
         train_steps = _compile_map_train_steps(
             env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg, pad_target=pad_target
         )
-    map_carries: list[RolloutCarry] | None = None
+    map_carries: list[RolloutCarry | None] | None = None
+    init_map_carry_fn: Callable[[int, Any], RolloutCarry] | None = None
     if len(map_specs) > 1:
-        map_carries = [train_state.carry]
-        for i in range(1, len(map_specs)):
-            carry_tables = (
-                pad_sim_static_tables(map_specs[i].tables, pad_target, device=default_dev)
-                if pad_target is not None
-                else map_specs[i].tables
-            )
-            map_carries.append(
-                _init_map_carry(
-                    jax.random.fold_in(k_init, i + 1),
-                    jit_reset_fns[i],
-                    carry_tables,
-                    cfg,
-                    extract_state_fn=(
-                        step_fns[i].extract_state_fn
-                        if (i < len(step_fns) and isinstance(step_fns[i], AutoResetStep))
-                        else None
-                    ),
-                )
-            )
-            del carry_tables
-    return train_state, train_steps, map_carries, loop_key, start_step
+        map_carries = [train_state.carry, *([None] * (len(map_specs) - 1))]
+        extract_state_fns = [
+            step_fns[i].extract_state_fn if (i < len(step_fns) and isinstance(step_fns[i], AutoResetStep)) else None
+            for i in range(len(map_specs))
+        ]
+        init_map_carry_fn = _make_lazy_map_carry_initializer(
+            k_init,
+            jit_reset_fns,
+            cfg,
+            extract_state_fns=extract_state_fns,
+        )
+    return train_state, train_steps, map_carries, init_map_carry_fn, loop_key, start_step
 
 
 def _save_or_clone_latest_checkpoint(
@@ -489,21 +481,23 @@ def _train_core(
         try:
             _set_stage_phase(beat, run_dir, level, "setup", 0)
 
-            train_state, train_steps, map_carries, loop_key, start_step = _init_train_state_and_steps(
-                k_init,
-                env_specs,
-                reset_fns,
-                step_fns,
-                map_specs,
-                rl_cfg=rl_cfg,
-                cfg=cfg,
-                loop_key=loop_key,
-                is_joint_l1=is_joint_l1,
-                lower_policy=lower_policy,
-                lower_rl_cfg=lower_rl_cfg,
-                joint_train_steps=joint_train_steps,
-                allow_obs_pad=allow_obs_pad,
-                pad_target=pad_target,
+            train_state, train_steps, map_carries, init_map_carry_fn, loop_key, start_step = (
+                _init_train_state_and_steps(
+                    k_init,
+                    env_specs,
+                    reset_fns,
+                    step_fns,
+                    map_specs,
+                    rl_cfg=rl_cfg,
+                    cfg=cfg,
+                    loop_key=loop_key,
+                    is_joint_l1=is_joint_l1,
+                    lower_policy=lower_policy,
+                    lower_rl_cfg=lower_rl_cfg,
+                    joint_train_steps=joint_train_steps,
+                    allow_obs_pad=allow_obs_pad,
+                    pad_target=pad_target,
+                )
             )
             last_step = start_step
 
@@ -529,6 +523,7 @@ def _train_core(
                 heartbeat=beat,
                 lower_policy=lower_policy,
                 pad_target=pad_target,
+                init_map_carry_fn=init_map_carry_fn,
             )
             last_step = end_step
 

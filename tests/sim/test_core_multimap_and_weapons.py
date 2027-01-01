@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,6 +35,8 @@ from mapgen.sim.core import (
     train_level0_core,
 )
 from mapgen.sim.core import map_bridge as map_bridge_mod
+from mapgen.sim.core import train_runner as runner_mod
+from mapgen.sim.core import train_runner_loop as loop_mod
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.map_bridge import (
     WEAPON_OBS_COLUMNS as MAP_BRIDGE_WEAPON_OBS_COLUMNS,
@@ -714,3 +717,97 @@ def test_pad_nd_jax_noop_fast_path_and_non_cpu_dispatch(monkeypatch: pytest.Monk
     after_first = jaxcache.compiles_so_far()
     _pad_nd_jax(arr, (4, 5), fill_value=float("nan"), device=cast(Any, fake_gpu))
     assert jaxcache.compiles_so_far() == after_first
+
+
+@pytest.mark.parametrize("pad_to_common_shape", [True, False])
+def test_lazy_map_carries_skips_unvisited_padding_and_matches_eager_bit_exact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pad_to_common_shape: bool,
+) -> None:
+    """Lazy per-map carry init skips redundant startup staging and matches eager init bit-for-bit."""
+    specs = [
+        _make_two_area_spec("lazy_a", num_agents=4, num_rays=8, extra_areas=0),
+        _make_two_area_spec("lazy_b", num_agents=4, num_rays=8, extra_areas=2),
+        _make_two_area_spec("lazy_c", num_agents=4, num_rays=8, extra_areas=4),
+    ]
+    tables_to_idx = {id(s.tables): idx for idx, s in enumerate(specs)}
+    padded_indices: list[int] = []
+    orig_pad = map_bridge_mod.pad_sim_static_tables
+
+    def _spy_pad(tables: Any, pad_target: Any, *, device: Any = None) -> Any:
+        if (idx := tables_to_idx.get(id(tables))) is not None:
+            padded_indices.append(idx)
+        return orig_pad(tables, pad_target, device=device)
+
+    monkeypatch.setattr(runner_mod, "pad_sim_static_tables", _spy_pad)
+    monkeypatch.setattr(loop_mod, "pad_sim_static_tables", _spy_pad)
+
+    base_cfg = CoreTrainConfig(
+        iterations=1,
+        batch_size=2,
+        horizon=2,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        decision_stride=1,
+        checkpoint_every=0,
+        map_rotate_every=1,
+        seed=29,
+    )
+
+    # 1-iteration run visits only map 0: maps 1 and 2 must never be padded at startup.
+    train_level0_core(
+        specs, tmp_path / f"unvisited_{pad_to_common_shape}", base_cfg, pad_to_common_shape=pad_to_common_shape
+    )
+    if pad_to_common_shape:
+        assert set(padded_indices).isdisjoint({1, 2})
+
+    # 4-iteration run visits maps 0, 1, 2, 0: maps 1 and 2 are each padded only once (on first rotation).
+    padded_indices.clear()
+    cfg_rot = replace(base_cfg, iterations=4)
+    res_lazy = train_level0_core(
+        specs, tmp_path / f"lazy_{pad_to_common_shape}", cfg_rot, pad_to_common_shape=pad_to_common_shape
+    )
+    if pad_to_common_shape:
+        assert (padded_indices.count(1), padded_indices.count(2)) == (1, 1)
+
+    # Compare against eager initialization of all map_carries[1:] before entering _run_training_loop.
+    monkeypatch.undo()
+    orig_init = runner_mod._init_train_state_and_steps
+
+    def _eager_init(*args: Any, **kwargs: Any) -> Any:
+        train_state, train_steps, map_carries, init_carry_fn, loop_key, start_step = orig_init(*args, **kwargs)
+        assert map_carries is not None
+        assert init_carry_fn is not None
+        assert map_carries[0] is not None
+        assert all(c is None for c in map_carries[1:])
+        pad_target = kwargs.get("pad_target")
+        default_dev = jax.devices()[0]
+        for idx in range(1, len(map_carries)):
+            tables_i = (
+                orig_pad(specs[idx].tables, pad_target, device=default_dev)
+                if pad_target is not None
+                else specs[idx].tables
+            )
+            map_carries[idx] = init_carry_fn(idx, tables_i)
+        return train_state, train_steps, map_carries, None, loop_key, start_step
+
+    monkeypatch.setattr(runner_mod, "_init_train_state_and_steps", _eager_init)
+    res_eager = train_level0_core(
+        specs, tmp_path / f"eager_{pad_to_common_shape}", cfg_rot, pad_to_common_shape=pad_to_common_shape
+    )
+
+    assert res_lazy.final_metrics == res_eager.final_metrics
+    assert res_lazy.metrics_path.read_text(encoding="utf-8") == res_eager.metrics_path.read_text(encoding="utf-8")
+    assert res_lazy.checkpoint_path is not None
+    assert res_eager.checkpoint_path is not None
+    with (
+        np.load(res_lazy.checkpoint_path / "weights.npz") as lazy_w,
+        np.load(res_eager.checkpoint_path / "weights.npz") as eager_w,
+    ):
+        assert sorted(lazy_w.files) == sorted(eager_w.files)
+        for key in lazy_w.files:
+            np.testing.assert_array_equal(lazy_w[key], eager_w[key])

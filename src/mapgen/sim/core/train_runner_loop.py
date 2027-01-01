@@ -15,7 +15,7 @@ import json
 import os
 import shutil
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -273,6 +273,46 @@ def _init_map_carry(
         else None
     )
     return _clone_tree(RolloutCarry(env_state, obs, policy_state, hard_state_buffer=hard_buf))
+
+
+def _make_lazy_map_carry_initializer(
+    k_init: PRNGKey,
+    jit_reset_fns: Sequence[Any],
+    cfg: CoreTrainConfig,
+    *,
+    extract_state_fns: Sequence[Any] | None = None,
+) -> Callable[[int, Any], RolloutCarry]:
+    """Build a deterministic lazy initializer for ``map_carries[map_idx]`` on first visit."""
+
+    def _init_for_map(map_idx: int, env_params: Any) -> RolloutCarry:
+        extract_fn = (
+            extract_state_fns[map_idx] if (extract_state_fns is not None and map_idx < len(extract_state_fns)) else None
+        )
+        return _init_map_carry(
+            jax.random.fold_in(k_init, map_idx + 1),
+            jit_reset_fns[map_idx],
+            env_params,
+            cfg,
+            extract_state_fn=extract_fn,
+        )
+
+    return _init_for_map
+
+
+def _resolve_map_carry(
+    map_carries: list[RolloutCarry | None],
+    map_idx: int,
+    active_env_params: Any,
+    init_map_carry_fn: Callable[[int, Any], RolloutCarry] | None,
+) -> RolloutCarry:
+    """Return ``map_carries[map_idx]``, lazily initializing it on first visit when ``None``."""
+    carry = map_carries[map_idx]
+    if carry is None:
+        if init_map_carry_fn is None:
+            raise ValueError(f"map_carries[{map_idx}] is uninitialized and no init_map_carry_fn was provided")
+        carry = init_map_carry_fn(map_idx, active_env_params)
+        map_carries[map_idx] = carry
+    return carry
 
 
 def _apply_pad_target_meta(spec: MapSpec, pad_target: CommonMapPadTarget | None) -> MapSpec:
@@ -755,7 +795,7 @@ def _run_training_loop(
     train_state: Any,
     train_steps: Sequence[Any],
     map_specs: Sequence[MapSpec],
-    map_carries: list[RolloutCarry] | None,
+    map_carries: list[RolloutCarry | None] | None,
     *,
     level: CoreLevel,
     cfg: CoreTrainConfig,
@@ -773,6 +813,7 @@ def _run_training_loop(
     env_params_list: Sequence[Any] | None = None,
     dyn_ppo_hparams: Any | None = None,
     pad_target: CommonMapPadTarget | None = None,
+    init_map_carry_fn: Callable[[int, Any], RolloutCarry] | None = None,
 ) -> tuple[Any, PRNGKey, dict[str, float]]:
     """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints.
 
@@ -831,7 +872,9 @@ def _run_training_loop(
                 )
                 prev_map_idx = map_idx
             if map_carries is not None:
-                train_state = train_state._replace(carry=map_carries[map_idx])
+                train_state = train_state._replace(
+                    carry=_resolve_map_carry(map_carries, map_idx, active_env_params, init_map_carry_fn)
+                )
             if league is not None:
                 if pending is not None:
                     final_metrics, pending = _flush(pending), None

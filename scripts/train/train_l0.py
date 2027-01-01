@@ -734,7 +734,7 @@ def _train_l0_curriculum_pass_with_state(
         _write_stages_status,
         apply_reload_log_std_override,
     )
-    from mapgen.sim.core.train_runner_loop import _stage_active_env_params
+    from mapgen.sim.core.train_runner_loop import _make_lazy_map_carry_initializer, _stage_active_env_params
     from mapgen.sim.env_contract import ArraySpec, RolloutCarry
     from mapgen.sim.heartbeat import FINISHED, Heartbeat
     from mapgen.sim.rl_norm import obs_min_std_from_meta
@@ -851,29 +851,16 @@ def _train_l0_curriculum_pass_with_state(
                     last_step = start_step
             train_state = apply_reload_log_std_override(train_state, active_cfg.reload_log_std)
 
-            map_carries: list[RolloutCarry] | None = None
+            map_carries: list[RolloutCarry | None] | None = None
+            init_map_carry_fn: Any = None
             if num_maps > 1:
-                map_carries = [train_state.carry]
-                for i in range(1, num_maps):
-                    carry_env_params = _stage_active_env_params(
-                        map_specs,
-                        env_params_list,
-                        map_idx=i,
-                        prev_map_idx=None,
-                        map_rotate_every=0,
-                        default_dev=default_dev,
-                        pad_target=pad_target,
-                    )
-                    map_carries.append(
-                        _init_map_carry(
-                            jax.random.fold_in(k_init, i + 1),
-                            reset_fns[i],
-                            carry_env_params,
-                            active_cfg,
-                            extract_state_fn=extract_state_fns[i],
-                        )
-                    )
-                    del carry_env_params
+                map_carries = [train_state.carry, *([None] * (num_maps - 1))]
+                init_map_carry_fn = _make_lazy_map_carry_initializer(
+                    k_init,
+                    reset_fns,
+                    active_cfg,
+                    extract_state_fns=extract_state_fns,
+                )
 
             end_step = start_step + active_cfg.iterations
             _set_stage_phase(beat, out_dir, "level0", f"curriculum:{stage.name}", start_step)
@@ -898,6 +885,7 @@ def _train_l0_curriculum_pass_with_state(
                 env_params_list=env_params_list,
                 dyn_ppo_hparams=dyn_ppo_hparams,
                 pad_target=pad_target,
+                init_map_carry_fn=init_map_carry_fn,
             )
             last_step = end_step
 
