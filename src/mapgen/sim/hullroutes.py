@@ -103,8 +103,8 @@ _GRID_BUCKET: Final = 256
 _GPU_FIELD_BATCH: Final = 32
 # Cell-budgeted GPU batch limits for `_grids_for_requests`: keep total cells per `build_gpu_field_batch`
 # call inside the 1M scan ladder while bounding per-call box count.
-_GPU_BATCH_MAX_CELLS: Final = 256_000
-_GPU_BATCH_MAX_BOXES: Final = 64
+_GPU_BATCH_MAX_CELLS: Final = 512_000
+_GPU_BATCH_MAX_BOXES: Final = 128
 # Field data (bytes) filled and walked in one batch (`_stack_bytes`), on the CPU and on an accelerator: the
 # accelerator cap keeps a worker within its share of the device (`_DEVICE_WORKER_BYTES`).
 _STACK_BYTES_CPU: Final = 64 * 1024**2
@@ -964,12 +964,39 @@ _GRID_SHIFTS: Final = ((0.0, hullfield.CELL / 2), (hullfield.CELL / 2, 0.0), (hu
 _PORTAL_FRACTIONS: Final = (0.5, 0.2, 0.8)
 
 
+def _fit_plane(corners: npt.NDArray[np.float64]) -> tuple[float, float, float, float, float]:
+    """Fit ``z = mz + a * (x - mx) + b * (y - my)`` to ``corners`` (N x 3) via closed-form 2x2 normal
+    equations, falling back to `np.linalg.lstsq` for degenerate or rank-deficient corner sets."""
+    x = corners[:, 0]
+    y = corners[:, 1]
+    z = corners[:, 2]
+    mx = float(x.mean())
+    my = float(y.mean())
+    mz = float(z.mean())
+    dx = x - mx
+    dy = y - my
+    dz = z - mz
+    sxx = float(np.dot(dx, dx))
+    sxy = float(np.dot(dx, dy))
+    syy = float(np.dot(dy, dy))
+    det = sxx * syy - sxy * sxy
+    trace = sxx + syy
+    if trace > 0.0 and det > 1e-12 * trace * trace:
+        sxz = float(np.dot(dx, dz))
+        syz = float(np.dot(dy, dz))
+        a = (syy * sxz - sxy * syz) / det
+        b = (sxx * syz - sxy * sxz) / det
+        return a, b, mx, my, mz
+    design = np.column_stack([x, y, np.ones(len(corners))])
+    coef, *_ = np.linalg.lstsq(design, z, rcond=None)
+    return float(coef[0]), float(coef[1]), 0.0, 0.0, float(coef[2])
+
+
 def _plane_height(corners: npt.NDArray[np.float64], x: float, y: float) -> float:
     """The height at (x, y) of the plane that fits the four `corners` of an area (their mean when the area is
     too thin to fit one)."""
-    design = np.column_stack([corners[:, 0], corners[:, 1], np.ones(len(corners))])
-    coef, *_ = np.linalg.lstsq(design, corners[:, 2], rcond=None)
-    height = float(coef[0] * x + coef[1] * y + coef[2])
+    a, b, mx, my, mz = _fit_plane(corners)
+    height = mz + a * (x - mx) + b * (y - my)
     return height if math.isfinite(height) else float(corners[:, 2].mean())
 
 
@@ -987,14 +1014,22 @@ def _portals(source: SimArea, target: SimArea) -> list[tuple[npt.NDArray[np.floa
     start, stop = max(lo_a[other], lo_b[other]), min(hi_a[other], hi_b[other])
     if gap[axis] > TILE_LINK_GAP or stop <= start:
         return []
+    pa = _fit_plane(a)
+    pb = _fit_plane(b)
+    mean_za = float(a[:, 2].mean())
+    mean_zb = float(b[:, 2].mean())
+    # Stand just inside each area, at the border between them.
+    border_coord = (hi_a[axis] + lo_b[axis]) / 2 if lo_b[axis] >= hi_a[axis] else (lo_a[axis] + hi_b[axis]) / 2
     out = []
     for fraction in _PORTAL_FRACTIONS:
         point = np.empty(2)
         point[other] = start + (stop - start) * fraction
-        # Stand just inside each area, at the border between them.
-        point[axis] = (hi_a[axis] + lo_b[axis]) / 2 if lo_b[axis] >= hi_a[axis] else (lo_a[axis] + hi_b[axis]) / 2
-        here = np.array([*point, _plane_height(a, point[0], point[1])], np.float32)
-        there = np.array([*point, _plane_height(b, point[0], point[1])], np.float32)
+        point[axis] = border_coord
+        px, py = float(point[0]), float(point[1])
+        ha = pa[4] + pa[0] * (px - pa[2]) + pa[1] * (py - pa[3])
+        hb = pb[4] + pb[0] * (px - pb[2]) + pb[1] * (py - pb[3])
+        here = np.array([px, py, ha if math.isfinite(ha) else mean_za], np.float32)
+        there = np.array([px, py, hb if math.isfinite(hb) else mean_zb], np.float32)
         out.append((here, there))
     return out
 
@@ -1305,19 +1340,20 @@ def _tile_cache_put(
         triangles._field_cache["tiles_bytes"] = held + nbytes
 
 
-def _whole_map_field(triangles: hullfield.MeshTriangles, sim: SimMap) -> hullfield.HullField:
-    """Whole-map `HullField` for `sim`, cached once per `(triangles, box, span)` so `_walked_on_map` and
-    `inferlinks._walked_out` share it instead of rasterizing the full map twice."""
+def _whole_map_field(triangles: hullfield.MeshTriangles, sim: SimMap) -> tuple[Any, ...]:
+    """Whole-map movement grid `(floors, free, origin)` (or flat device 6-tuple on GPU) for `sim`, cached once
+    per `(triangles, box, span)` so `_walked_on_map` and `inferlinks._walked_out` share it without building an
+    unused `SightField` or rasterizing the full map twice."""
     box, span = map_extent(sim)
-    key = ("whole_map", _box_key(box), (float(span[0]), float(span[1])))
+    key = ("whole_map_grid", _box_key(box), (float(span[0]), float(span[1])))
     with _TILE_FIELD_CACHE_LOCK:
         cached = triangles._field_cache.get("whole_map_entry")
         if cached is not None and cached[0] == key:
-            return cast(hullfield.HullField, cached[1])
-    field = hullfield.build_field(triangles, box, span)
+            return cast(tuple[Any, ...], cached[1])
+    grid = _grids_for_requests(triangles, [(box, span)])[0]
     with _TILE_FIELD_CACHE_LOCK:
-        triangles._field_cache["whole_map_entry"] = (key, field)
-    return field
+        triangles._field_cache["whole_map_entry"] = (key, grid)
+    return grid
 
 
 def _build_box_tiles(
@@ -1527,15 +1563,47 @@ def _leg_starts(area: SimArea) -> npt.NDArray[np.float32]:
     return np.concatenate([centre, centre + START_SHARE * (np.array(area.corners, np.float32) - centre)])
 
 
+def _room_points_for_grid(
+    grid: tuple[Any, ...],
+    known: Mapping[int, SimArea],
+    stands: Mapping[int, npt.NDArray[np.bool_]],
+) -> dict[int, npt.NDArray[np.float32]]:
+    """Find the nearest standing off-centre point on `grid` for every area in `known` whose centre does not stand,
+    evaluating all candidate points across all such areas in a single batched `_standing_jobs` call."""
+    room_names: list[int] = []
+    room_points: list[npt.NDArray[np.float32]] = []
+    for name, area in known.items():
+        if not stands[name][0]:
+            pts, _ = _standing_points_candidates(area)
+            if len(pts):
+                room_names.append(name)
+                room_points.append(pts)
+    if not room_points:
+        return {}
+    all_stood = _standing_jobs([(grid, np.concatenate(room_points))])[0]
+    room: dict[int, npt.NDArray[np.float32]] = {}
+    offset = 0
+    for name, pts in zip(room_names, room_points, strict=True):
+        area_stood = all_stood[offset : offset + len(pts)]
+        offset += len(pts)
+        if area_stood.any():
+            room[name] = pts[np.argmax(area_stood)]
+    return room
+
+
 def _arrive(grid: tuple[Any, ...], links: Sequence[tuple[SimArea, SimArea]]) -> npt.NDArray[np.bool_]:
     """For each of `links`, whether the step mover gets from each start in its first area where a hull stands to the
     centre of the second on the field `grid` (`_walked_exactly` says how a centre without room counts). An area of
-    several links is looked at once, and all walks are one batch."""
-    grid = _bucketed(grid)
+    several links is looked at once, and all standing checks and walks are batched."""
+    if not links:
+        return np.zeros(0, np.bool_)
+    if not _is_flat_grid(grid):
+        grid = _bucketed(grid)
     known = {area.id: area for link in links for area in link}
-    stood = _standing(grid, np.concatenate([_leg_starts(area) for area in known.values()])).reshape(len(known), -1)
+    leg_pts = np.concatenate([_leg_starts(area) for area in known.values()])
+    stood = _standing_jobs([(grid, leg_pts)])[0].reshape(len(known), -1)
     stands = dict(zip(known, stood, strict=True))
-    room = {name: _standing_points(grid, area) for name, area in known.items() if not stands[name][0]}
+    room = _room_points_for_grid(grid, known, stands)
     starts, ends, reach, of = [], [], [], []
     good = np.zeros(len(links), np.bool_)
     for k, (near, far) in enumerate(links):
@@ -1550,14 +1618,16 @@ def _arrive(grid: tuple[Any, ...], links: Sequence[tuple[SimArea, SimArea]]) -> 
             ends.append(np.tile(np.asarray(goal, np.float32), (int(on.sum()), 1)))
             reach.append(np.full(int(on.sum()), close, np.float32))
             of.append(np.full(int(on.sum()), k))
-    moved = mover_passes(
-        grid,
-        np.concatenate(starts),
-        np.concatenate(ends),
+    if not starts:
+        return good
+    cat_starts = np.concatenate(starts)
+    if len(cat_starts) == 0:
+        return good
+    moved = mover_passes_jobs(
+        [(grid, cat_starts, np.concatenate(ends), np.concatenate(reach))],
         step=RUN_SPEED * MOVER_DT,
-        reach=np.concatenate(reach),
         least=_LINK_ROWS,
-    )
+    )[0]
     good[np.concatenate(of)[~moved]] = False
     return good
 
@@ -1796,9 +1866,9 @@ def _walked_on_map(
     if not links:
         return links
     areas = {area.id: area for area in sim.areas}
-    field = _whole_map_field(triangles, sim)
+    grid = _whole_map_field(triangles, sim)
     pairs = sorted(links)
-    good = _arrive((field.floors, field.free, field.origin), [(areas[a], areas[b]) for a, b in pairs])
+    good = _arrive(grid, [(areas[a], areas[b]) for a, b in pairs])
     return frozenset(pair for pair, walked in zip(pairs, good, strict=True) if walked)
 
 

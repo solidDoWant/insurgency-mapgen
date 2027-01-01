@@ -17,7 +17,7 @@ import math
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import jax
 import networkx as nx
@@ -131,18 +131,20 @@ def _walked_out(
     triangles = hullfield.mesh_triangles(mesh)
     ways = np.array([[a.center, b.center] for a, b in pairs], np.float32)
 
-    def walked(field: hullfield.HullField, at: Iterable[int]) -> list[int]:
-        grid, rows = hullroutes._bucketed((field.floors, field.free, field.origin)), np.array(list(at))
-        moved = hullroutes.mover_passes(
-            grid,
-            ways[rows, 0],
-            ways[rows, 1],
+    def walked(grid: tuple[Any, ...], at: Iterable[int]) -> list[int]:
+        rows = np.array(list(at))
+        if not len(rows):
+            return []
+        if not hullroutes._is_flat_grid(grid):
+            grid = hullroutes._bucketed(grid)
+        moved = hullroutes.mover_passes_jobs(
+            [(grid, ways[rows, 0], ways[rows, 1], hullroutes._EXACT_REACH)],
             step=RUN_SPEED * hullroutes.MOVER_DT,
-            reach=hullroutes._EXACT_REACH,
             least=hullroutes._LINK_ROWS,
             most_fall=hullfield.SAFE_DROP,
-        )
-        return rows[moved & hullroutes._standing(grid, ways[rows, 0])].tolist()
+        )[0]
+        stood = hullroutes._standing_jobs([(grid, ways[rows, 0])])[0]
+        return rows[moved & stood].tolist()
 
     left = walked(hullroutes._whole_map_field(triangles, sim), range(len(pairs)))
     for shift in ((0.0, 0.0), *hullroutes._GRID_SHIFTS):

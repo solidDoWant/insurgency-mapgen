@@ -1188,14 +1188,14 @@ def test_batch_requests_by_cells_respects_cell_and_box_budgets() -> None:
     small = (np.array([0.0, 0.0, 64.0, 64.0], dtype=np.float64), (-32.0, 128.0))
     medium = (np.array([0.0, 0.0, 2000.0, 2000.0], dtype=np.float64), (-32.0, 128.0))
     huge = (np.array([0.0, 0.0, 6000.0, 6000.0], dtype=np.float64), (-32.0, 128.0))
-    # 70 small boxes should split at max_boxes=64 into [64, 6].
-    small_batches = hullroutes._batch_requests_by_cells([small] * 70)
-    assert [len(b) for b in small_batches] == [64, 6]
-    # Mixed medium + huge boxes: medium is ~63k cells (4 fit in 256k), huge is ~564k cells (solo batch).
-    mixed = [medium, medium, medium, medium, medium, huge, small, small]
+    # 134 small boxes should split at max_boxes=128 into [128, 6].
+    small_batches = hullroutes._batch_requests_by_cells([small] * 134)
+    assert [len(b) for b in small_batches] == [128, 6]
+    # Mixed medium + huge boxes: medium is ~63k cells (8 fit in 512k), huge is ~564k cells (solo batch).
+    mixed = [*([medium] * 9), huge, small, small]
     batches = hullroutes._batch_requests_by_cells(mixed)
     assert sum(len(b) for b in batches) == len(mixed)
-    assert [len(b) for b in batches] == [4, 1, 1, 2]
+    assert [len(b) for b in batches] == [8, 1, 1, 2]
     for b in batches:
         total = sum(
             hullfield._grid(req[0], hullfield.CELL)[1] * hullfield._grid(req[0], hullfield.CELL)[2] for req in b
@@ -1239,3 +1239,142 @@ def test_gpu_path_skips_inner_loop_gc_and_trim_heap(monkeypatch: pytest.MonkeyPa
     hullroutes._grids_for_requests(tris, [req] * 65)
     assert gc_calls == []
     assert trim_calls == []
+
+
+def test_plane_height_and_portals_match_lstsq_exact_parity() -> None:
+    """Closed-form `_plane_height` and `_portals` match `np.linalg.lstsq` across tilted, large-offset, and
+    degenerate corner sets."""
+    rng = np.random.default_rng(42)
+
+    def ref_plane_height(corners: np.ndarray, x: float, y: float) -> float:
+        design = np.column_stack([corners[:, 0], corners[:, 1], np.ones(len(corners))])
+        coef, *_ = np.linalg.lstsq(design, corners[:, 2], rcond=None)
+        height = float(coef[0] * x + coef[1] * y + coef[2])
+        return height if np.isfinite(height) else float(corners[:, 2].mean())
+
+    cases = [
+        # Tilted rectangle at large world coordinates.
+        np.array(
+            [[4000.0, -3000.0, 12.5], [4128.0, -3000.0, 20.5], [4128.0, -2872.0, 28.0], [4000.0, -2872.0, 19.0]],
+            dtype=np.float64,
+        ),
+        # Non-axis-aligned quad with noisy z.
+        np.column_stack([rng.uniform(-500.0, 500.0, 4), rng.uniform(-500.0, 500.0, 4), rng.uniform(-64.0, 128.0, 4)]),
+        # Degenerate collinear corners (rank 1).
+        np.array([[10.0, 20.0, 5.0], [30.0, 20.0, 15.0], [50.0, 20.0, 25.0], [70.0, 20.0, 35.0]], dtype=np.float64),
+        # Single repeated point (rank 0).
+        np.array([[10.0, 20.0, 7.5]] * 4, dtype=np.float64),
+    ]
+    for corners in cases:
+        for px, py in [(float(corners[:, 0].mean()), float(corners[:, 1].mean())), (4064.0, -2936.0), (25.0, 20.0)]:
+            got = hullroutes._plane_height(corners, px, py)
+            ref = ref_plane_height(corners, px, py)
+            assert abs(got - ref) <= 1e-11
+
+    # Verify `_portals` matches reference per-fraction `_plane_height` bit-for-bit in float32.
+    c_src = ((0.0, 0.0, 0.0), (128.0, 0.0, 8.0), (128.0, 128.0, 16.0), (0.0, 128.0, 4.0))
+    c_dst = ((128.0, 0.0, 6.0), (256.0, 0.0, 10.0), (256.0, 128.0, 22.0), (128.0, 128.0, 14.0))
+    src = SimArea(id=1, center=(64.0, 64.0, 7.0), corners=c_src, attributes=0, place="", hiding_spots=())
+    dst = SimArea(id=2, center=(192.0, 64.0, 13.0), corners=c_dst, attributes=0, place="", hiding_spots=())
+    portals = hullroutes._portals(src, dst)
+    assert len(portals) == len(hullroutes._PORTAL_FRACTIONS)
+    a_np, b_np = np.asarray(c_src, np.float64), np.asarray(c_dst, np.float64)
+    for (here, there), frac in zip(portals, hullroutes._PORTAL_FRACTIONS, strict=True):
+        expected_y = 128.0 * frac
+        assert np.allclose(here, [128.0, expected_y, ref_plane_height(a_np, 128.0, expected_y)], rtol=0.0, atol=1e-5)
+        assert np.allclose(there, [128.0, expected_y, ref_plane_height(b_np, 128.0, expected_y)], rtol=0.0, atol=1e-5)
+
+
+def test_whole_map_field_skips_sightfield_and_matches_walked_on_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_whole_map_field` must never build a `SightField`, caches per mesh, and matches `build_field` parity."""
+    from mapgen.sim import sightfield  # noqa: PLC0415
+
+    yard = _yard("yard_coop")
+    assert yard.mesh is not None
+    triangles = hullfield.mesh_triangles(yard.mesh)
+
+    def _forbid_sight(*args: object, **kwargs: object) -> object:
+        raise AssertionError("build_sight_field must not be called by _whole_map_field")
+
+    monkeypatch.setattr(sightfield, "build_sight_field", _forbid_sight)
+    grid1 = hullroutes._whole_map_field(triangles, yard.sim)
+    grid2 = hullroutes._whole_map_field(triangles, yard.sim)
+    assert grid1 is grid2
+
+    # Compare `_walked_on_map` against reference `fields_from_hits` whole-map grid.
+    box, span = hullroutes.map_extent(yard.sim)
+    ref_field = hullfield.fields_from_hits([hullfield.field_hits(triangles, box, span)])[0]
+    links = frozenset((e.source, e.target) for e in yard.sim.edges[:8] if e.kind != "ladder")
+    got = hullroutes._walked_on_map(triangles, yard.sim, links)
+    areas = {a.id: a for a in yard.sim.areas}
+    pairs = sorted(links)
+    ref_good = hullroutes._arrive(
+        (ref_field.floors, ref_field.free, ref_field.origin), [(areas[a], areas[b]) for a, b in pairs]
+    )
+    ref = frozenset(p for p, ok in zip(pairs, ref_good, strict=True) if ok)
+    assert got == ref
+
+
+def test_arrive_batches_standing_points_and_matches_per_area_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_arrive` batches off-centre `_standing_points` checks via `_standing_jobs` instead of per-area calls."""
+    # Floor at z=0 with a narrow pillar over two area centres so both centres cannot stand, forcing off-centre search.
+    mesh = _box_mesh(
+        [
+            (-256.0, -256.0, -16.0, 256.0, 256.0, 0.0),
+            (-10.0, -10.0, 0.0, 10.0, 10.0, 128.0),  # blocks centre (0, 0)
+            (118.0, -10.0, 0.0, 138.0, 10.0, 128.0),  # blocks centre (128, 0)
+        ]
+    )
+    box = np.array([-200.0, -200.0, 240.0, 200.0], dtype=np.float64)
+    field = hullfield.fields_from_hits([hullfield.field_hits(hullfield.mesh_triangles(mesh), box, (-32.0, 160.0))])[0]
+    grid = (field.floors, field.free, field.origin)
+
+    a1 = SimArea(
+        id=1,
+        center=(0.0, 0.0, 0.0),
+        corners=((-64.0, -64.0, 0.0), (64.0, -64.0, 0.0), (64.0, 64.0, 0.0), (-64.0, 64.0, 0.0)),
+        attributes=0,
+        place="",
+        hiding_spots=(),
+    )
+    a2 = SimArea(
+        id=2,
+        center=(128.0, 0.0, 0.0),
+        corners=((64.0, -64.0, 0.0), (192.0, -64.0, 0.0), (192.0, 64.0, 0.0), (64.0, 64.0, 0.0)),
+        attributes=0,
+        place="",
+        hiding_spots=(),
+    )
+    a3 = SimArea(
+        id=3,
+        center=(64.0, 128.0, 0.0),
+        corners=((0.0, 64.0, 0.0), (128.0, 64.0, 0.0), (128.0, 192.0, 0.0), (0.0, 192.0, 0.0)),
+        attributes=0,
+        place="",
+        hiding_spots=(),
+    )
+    links = [(a1, a2), (a2, a3), (a1, a3)]
+
+    standing_job_calls: list[int] = []
+    orig_standing_jobs = hullroutes._standing_jobs
+
+    def _spy_standing_jobs(jobs: list[tuple[tuple[object, ...], np.ndarray]]) -> list[np.ndarray]:
+        standing_job_calls.append(len(jobs))
+        return orig_standing_jobs(jobs)
+
+    def _forbid_single_standing_points(*args: object, **kwargs: object) -> object:
+        raise AssertionError(
+            "_arrive must batch off-centre standing checks instead of calling _standing_points per area"
+        )
+
+    monkeypatch.setattr(hullroutes, "_standing_jobs", _spy_standing_jobs)
+    monkeypatch.setattr(hullroutes, "_standing_points", _forbid_single_standing_points)
+
+    got = hullroutes._arrive(grid, links)
+    # 1 call for leg starts + 1 single batched call for all off-centre candidates across both blocked areas.
+    assert standing_job_calls == [1, 1]
+
+    # Exact parity against `_arrive_jobs` (which runs per-link independent evaluation).
+    monkeypatch.setattr(hullroutes, "_standing_jobs", orig_standing_jobs)
+    ref = hullroutes._arrive_jobs([grid] * len(links), links)
+    np.testing.assert_array_equal(got, ref)

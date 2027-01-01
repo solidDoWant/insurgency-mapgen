@@ -2098,10 +2098,10 @@ def _run_stretches_gpu_chunk(
         n_s = int(n_s_d)
         if n_s == 0:
             return
-        r_raw, s_raw, n_raw = jax.device_get((out_ray_d, out_start_d, out_next_d))
-    st_ray = np.asarray(r_raw[:n_s], dtype=np.int64)
-    st_start = np.asarray(s_raw[:n_s], dtype=np.int64)
-    st_next = np.asarray(n_raw[:n_s], dtype=np.int64)
+        r_raw, s_raw, n_raw = _device_get_prefix((out_ray_d, out_start_d, out_next_d), n_s)
+    st_ray = np.asarray(r_raw, dtype=np.int64)
+    st_start = np.asarray(s_raw, dtype=np.int64)
+    st_next = np.asarray(n_raw, dtype=np.int64)
 
     offsets = [item[4] for item in chunk]
     ends = np.searchsorted(st_ray, [*offsets[1:], _SENTINEL_RAY], side="left")
@@ -2256,14 +2256,14 @@ def _run_depths_gpu_chunk(
         dev_in = jax.device_put(host_inputs)
         s_ray_d, s_idx_d, depth_d, extra_d = _sort_and_depths_gpu(*dev_in)
         if need_extra:
-            r_raw, i_raw, d_raw, e_raw = jax.device_get((s_ray_d, s_idx_d, depth_d, extra_d))
+            r_raw, i_raw, d_raw, e_raw = _device_get_prefix((s_ray_d, s_idx_d, depth_d, extra_d), total_hits)
         else:
-            r_raw, i_raw, d_raw = jax.device_get((s_ray_d, s_idx_d, depth_d))
+            r_raw, i_raw, d_raw = _device_get_prefix((s_ray_d, s_idx_d, depth_d), total_hits)
             e_raw = None
-    s_ray_np = np.asarray(r_raw[:total_hits], dtype=np.int64)
-    s_idx_np = np.asarray(i_raw[:total_hits], dtype=np.int64)
-    depth_np = np.asarray(d_raw[:total_hits], dtype=np.int64)
-    extra_np = np.asarray(e_raw[:total_hits], dtype=np.int64) if e_raw is not None else np.zeros(0, np.int64)
+    s_ray_np = np.asarray(r_raw, dtype=np.int64)
+    s_idx_np = np.asarray(i_raw, dtype=np.int64)
+    depth_np = np.asarray(d_raw, dtype=np.int64)
+    extra_np = np.asarray(e_raw, dtype=np.int64) if e_raw is not None else np.zeros(0, np.int64)
 
     offsets = [item[4] for item in chunk]
     ends = np.searchsorted(s_ray_np, [*offsets[1:], _SENTINEL_RAY], side="left")
@@ -2486,10 +2486,10 @@ def _run_merge_spans_gpu_chunk(
         n_out = int(n_out_d)
         if n_out == 0:
             return
-        c_raw, li_raw, hi_raw = jax.device_get((col_d, lo_idx_d, hi_idx_d))
-    out_col = np.asarray(c_raw[:n_out], dtype=np.int64)
-    out_lo_i = np.asarray(li_raw[:n_out], dtype=np.int64)
-    out_hi_i = np.asarray(hi_raw[:n_out], dtype=np.int64)
+        c_raw, li_raw, hi_raw = _device_get_prefix((col_d, lo_idx_d, hi_idx_d), n_out)
+    out_col = np.asarray(c_raw, dtype=np.int64)
+    out_lo_i = np.asarray(li_raw, dtype=np.int64)
+    out_hi_i = np.asarray(hi_raw, dtype=np.int64)
 
     offsets = [item[1] for item in chunk]
     ends = np.searchsorted(out_col, [*offsets[1:], _SENTINEL_RAY], side="left")

@@ -92,8 +92,8 @@ _SHEET_PAIR_LADDER: Final[tuple[tuple[int, int], ...]] = (
 )
 # Ladder for deduplicated unique XY box counts inside `thin_walls_batch_gpu_vram` / `upright_walls_batch_gpu_vram`.
 _DEDUP_BOX_LADDER: Final[tuple[int, ...]] = (16, 64, 256)
-# Box chunk size for GPU filtering (only 1 for single-box calls or 16 for batched calls).
-_GPU_BOX_CHUNK: Final[int] = 16
+# Box chunk size for GPU filtering (1 for single-box calls or 64 for batched calls).
+_GPU_BOX_CHUNK: Final[int] = 64
 # Maximum cuts per thin-wall expansion chunk to keep VRAM bounded (<= 1M elements per launch).
 _MAX_GPU_THIN_CUTS: Final[int] = 1 << 20
 # Maximum sheet-cell pairs per upright-wall expansion chunk (<= 1M elements per launch).
