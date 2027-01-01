@@ -20,6 +20,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, connected_components, shortest_path
+from scipy.spatial import cKDTree
 
 from mapgen.sim.core.map_bridge_hull import (
     _closest_walkable_to,
@@ -107,19 +108,41 @@ def build_area_spatial_grid(
 
     coords_x = min_x + (np.arange(grid_size, dtype=np.float32) + np.float32(0.5)) * np.float32(cell_size)
     coords_y = min_y + (np.arange(grid_size, dtype=np.float32) + np.float32(0.5)) * np.float32(cell_size)
-    ax = xy[:, 0]
-    ay = xy[:, 1]
-    row_idx = np.arange(grid_size)[:, None]
-    for ix in range(grid_size):
-        dx = coords_x[ix] - ax
-        dx2 = dx * dx
-        dy = coords_y[:, None] - ay[None, :]
-        d2 = dx2[None, :] + dy * dy
-        part = np.argpartition(d2, k_nearest - 1, axis=-1)[:, :k_nearest]
-        part_d2 = d2[row_idx, part]
-        order = np.lexsort((part, part_d2), axis=-1)
-        grid[ix] = part[row_idx, order].astype(np.int32)
+    gx, gy = np.meshgrid(coords_x, coords_y, indexing="ij")
+    centers_f32 = np.stack((gx.ravel(), gy.ravel()), axis=-1)
 
+    tree = cKDTree(xy.astype(np.float64))
+    k_probe = min(num_areas, k_nearest + 1)
+    dists, indices = tree.query(centers_f32.astype(np.float64), k=k_probe)
+    dists_2d = np.atleast_2d(dists)
+    indices_2d = np.atleast_2d(indices)
+
+    part = indices_2d[:, :k_nearest].astype(np.int32, copy=False)
+    dx = centers_f32[:, 0:1] - xy[part, 0]
+    dy = centers_f32[:, 1:2] - xy[part, 1]
+    part_d2 = dx * dx + dy * dy
+    order = np.lexsort((part, part_d2), axis=-1)
+    row_idx = np.arange(centers_f32.shape[0])[:, None]
+    out_flat = part[row_idx, order].astype(np.int32)
+
+    # Resolve any cells with a distance tie (or float32 rounding boundary) at the k-th neighbor.
+    if k_probe > k_nearest:
+        d_k = dists_2d[:, k_nearest - 1]
+        d_next = dists_2d[:, k_nearest]
+        tol = d_k * 1e-5 + 1e-5
+        tied_rows = np.flatnonzero(d_next <= d_k + tol)
+        if tied_rows.size > 0:
+            radii = d_k[tied_rows] + tol[tied_rows]
+            ball_lists = tree.query_ball_point(centers_f32[tied_rows].astype(np.float64), r=radii)
+            for row, cands in zip(tied_rows.tolist(), ball_lists, strict=True):
+                cand_arr = np.asarray(cands, dtype=np.int32)
+                cdx = centers_f32[row, 0] - xy[cand_arr, 0]
+                cdy = centers_f32[row, 1] - xy[cand_arr, 1]
+                cd2 = cdx * cdx + cdy * cdy
+                c_order = np.lexsort((cand_arr, cd2))
+                out_flat[row] = cand_arr[c_order[:k_nearest]]
+
+    grid[:, :, :] = out_flat.reshape(grid_size, grid_size, k_nearest)
     return grid, meta
 
 

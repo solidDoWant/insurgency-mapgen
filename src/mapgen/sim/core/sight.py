@@ -15,6 +15,7 @@ traversal uses ``jax.lax.while_loop`` only when a non-empty ``tables.sight_bvh``
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Final
 
 import jax
@@ -129,8 +130,16 @@ def _bake_sdf_2d(
     if not has_open:
         return np.full((w, h), -max_dist, dtype=np.float32)
 
-    dist_open = np.asarray(distance_transform_edt(walkable, sampling=(cs, cs)), dtype=np.float64)
-    dist_solid = np.asarray(distance_transform_edt(~walkable, sampling=(cs, cs)), dtype=np.float64)
+    if walkable.size >= 16_384:
+        # Both SciPy C distance transforms release the GIL, so running them concurrently halves wall time.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_open = pool.submit(distance_transform_edt, walkable, sampling=(cs, cs))
+            fut_solid = pool.submit(distance_transform_edt, ~walkable, sampling=(cs, cs))
+            dist_open = np.asarray(fut_open.result(), dtype=np.float64)
+            dist_solid = np.asarray(fut_solid.result(), dtype=np.float64)
+    else:
+        dist_open = np.asarray(distance_transform_edt(walkable, sampling=(cs, cs)), dtype=np.float64)
+        dist_solid = np.asarray(distance_transform_edt(~walkable, sampling=(cs, cs)), dtype=np.float64)
     half = 0.5 * cs
     sdf = np.where(walkable, dist_open - half, -(dist_solid - half))
     return sdf.astype(np.float32)

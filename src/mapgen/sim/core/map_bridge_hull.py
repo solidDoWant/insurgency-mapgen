@@ -1349,29 +1349,44 @@ def _build_tiled_hull_field(
     return HullField(origin=corner.astype(np.float32), floors=floors, free=free, sight=None)
 
 
+def _load_simmesh_for_hull(
+    sim_map: SimMap,
+    sim_cache: Path | None,
+    raw_mesh: CollisionMesh | None,
+) -> CollisionMesh | None:
+    """Return ``raw_mesh`` when provided, otherwise load ``<map>.simmesh.npz`` from ``sim_cache``."""
+    if raw_mesh is not None:
+        return raw_mesh
+    if sim_cache is None:
+        return None
+    simmesh_path = Path(sim_cache) / f"{sim_map.map_name}{_SIMMESH_SUFFIX}"
+    if not simmesh_path.is_file():
+        return None
+    try:
+        return read_mesh(simmesh_path)
+    except (RegionError, OSError, KeyError, ValueError):
+        return None
+
+
 def _resolve_hull_field(
     sim_map: SimMap,
     hull_field: HullField | None,
     sim_cache: Path | None,
+    *,
+    raw_mesh: CollisionMesh | None = None,
 ) -> HullField | None:
     """Resolve ``HullField`` from explicit argument, ``sim_map.hull_field``, or ``.simmesh.npz``."""
     if hull_field is not None:
         return hull_field
     if sim_map.hull_field is not None:
         return sim_map.hull_field
-    if sim_cache is None or not sim_map.areas:
+    loaded_mesh = _load_simmesh_for_hull(sim_map, sim_cache, raw_mesh) if sim_map.areas else None
+    if loaded_mesh is None:
         return None
-    simmesh_path = Path(sim_cache) / f"{sim_map.map_name}{_SIMMESH_SUFFIX}"
-    if not simmesh_path.is_file():
-        return None
-    try:
-        raw_mesh = read_mesh(simmesh_path)
-    except (RegionError, OSError, KeyError, ValueError):
-        return None
-    mesh = without_doors(sim_map, raw_mesh, breakables=True)
+    mesh = without_doors(sim_map, loaded_mesh, breakables=True)
     # Attach nav area polygons so multi-storey cells retain walkable ground floors over upper roofs.
     mesh.walked = walked_areas(sim_map)
-    del raw_mesh
+    del loaded_mesh
     xs = [float(c[0]) for a in sim_map.areas for c in a.corners]
     ys = [float(c[1]) for a in sim_map.areas for c in a.corners]
     zs = [float(c[2]) for a in sim_map.areas for c in a.corners]
@@ -1394,6 +1409,7 @@ def _build_world_spatial_grids(
     sim_cache: Path | None,
     resolved_blocked: frozenset[tuple[int, int]],
     cell_size: float,
+    raw_mesh: CollisionMesh | None = None,
 ) -> tuple[
     npt.NDArray[np.float32],
     npt.NDArray[np.float32] | None,
@@ -1406,7 +1422,7 @@ def _build_world_spatial_grids(
     bool,
 ]:
     """Build hull floor/free grids, baked SDFs, and wall/cover masks for ``map_spec_from_world``."""
-    resolved_hull = _resolve_hull_field(sim_map, hull_field, sim_cache)
+    resolved_hull = _resolve_hull_field(sim_map, hull_field, sim_cache, raw_mesh=raw_mesh)
     hull_from_simmesh = hull_field is None and sim_map.hull_field is None and resolved_hull is not None
     resolved_sight = (
         sight_field if sight_field is not None else (None if resolved_hull is None else resolved_hull.sight)

@@ -167,6 +167,7 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step_obs import WEAPON_OBS_COLUMNS
 from mapgen.sim.hullfield import CELL, HullField
 from mapgen.sim.map import SimMap
+from mapgen.sim.regions import RegionError, read_mesh
 from mapgen.sim.sightfield import SightField
 from mapgen.workerpool import trim_heap
 
@@ -271,6 +272,26 @@ def _build_sight_bvh_from_simmesh_npz(
     return build_sight_bvh(verts_shifted, sight_faces)
 
 
+def _preload_simmesh_raw_mesh(
+    sim_map: SimMap,
+    *,
+    hull_field: HullField | None,
+    sim_cache: Path | None,
+) -> CollisionMesh | None:
+    """Load ``<map>.simmesh.npz`` once when needed by both hull-field and sight-BVH builders."""
+    if hull_field is not None or sim_map.hull_field is not None or sim_cache is None or not sim_map.areas:
+        return None
+    if not sim_map.map_name or Path(sim_map.map_name).name != sim_map.map_name:
+        return None
+    simmesh_path = Path(sim_cache) / f"{sim_map.map_name}{_SIMMESH_SUFFIX}"
+    if not simmesh_path.is_file():
+        return None
+    try:
+        return read_mesh(simmesh_path)
+    except (RegionError, OSError, KeyError, ValueError):
+        return None
+
+
 def _resolve_sight_bvh(
     sim_map: SimMap,
     *,
@@ -279,11 +300,19 @@ def _resolve_sight_bvh(
     origin_shift: npt.NDArray[np.float32],
     exclude_doors: bool,
     exclude_breakables: bool,
+    raw_mesh: CollisionMesh | None = None,
 ) -> SightBVH | None:
-    """Resolve static 3D sight BVH from explicit mesh, ``.simmesh.npz`` sidecar, or BSP fallback."""
+    """Resolve static 3D sight BVH from explicit mesh, preloaded ``raw_mesh``, ``.simmesh.npz``, or BSP fallback."""
     if collision_mesh is not None:
         return _build_sight_bvh_from_collision_mesh(
             collision_mesh,
+            origin_shift,
+            exclude_doors=exclude_doors,
+            exclude_breakables=exclude_breakables,
+        )
+    if raw_mesh is not None:
+        return _build_sight_bvh_from_collision_mesh(
+            raw_mesh,
             origin_shift,
             exclude_doors=exclude_doors,
             exclude_breakables=exclude_breakables,
@@ -340,6 +369,8 @@ def map_spec_from_world(
         )
     resolved_blocked = frozenset(resolved_blocked_set)
 
+    preloaded_raw_mesh = _preload_simmesh_raw_mesh(sim_map, hull_field=hull_field, sim_cache=sim_cache)
+
     (
         floor_grid,
         free_grid,
@@ -357,6 +388,7 @@ def map_spec_from_world(
         sim_cache=sim_cache,
         resolved_blocked=resolved_blocked,
         cell_size=cell_size,
+        raw_mesh=preloaded_raw_mesh,
     )
     origin_shift = raw_origin if shift_to_origin else np.zeros((2,), dtype=np.float32)
 
@@ -386,7 +418,9 @@ def map_spec_from_world(
         origin_shift=origin_shift,
         exclude_doors=num_doors > 0,
         exclude_breakables=num_breakables > 0,
+        raw_mesh=preloaded_raw_mesh,
     )
+    del preloaded_raw_mesh
     if hull_from_simmesh:
         gc.collect()
         trim_heap()
@@ -466,8 +500,10 @@ def map_spec_from_world(
     hull_ray_packed_np = pack_hull_ray_grid(floor_grid, free_grid)
     hull_ray_packed_j = None if hull_ray_packed_np is None else jnp.asarray(hull_ray_packed_np, dtype=jnp.int32)
     area_grid_np, area_grid_meta_np = build_area_spatial_grid(centers_pad, num_areas)
-    area_grid_j = jnp.asarray(area_grid_np, dtype=jnp.int32)
-    area_grid_meta_j = jnp.asarray(area_grid_meta_np, dtype=jnp.float32)
+    area_grid_j, area_grid_meta_j = (
+        jnp.asarray(area_grid_np, dtype=jnp.int32),
+        jnp.asarray(area_grid_meta_np, dtype=jnp.float32),
+    )
     del floor_grid, free_grid, hull_ray_packed_np, area_grid_np, area_grid_meta_np
     if hull_from_simmesh:
         gc.collect()
@@ -482,7 +518,6 @@ def map_spec_from_world(
         edge_src=edge_src_raw,
         edge_dst=edge_dst_raw,
     )
-    target_indices = all_target_indices if num_areas > max_all_pairs_areas else None
     walk_next_j, walk_dist_j = _compute_walk_matrices_jax(
         num_areas,
         edge_src_raw,
@@ -490,7 +525,7 @@ def map_spec_from_world(
         edge_dist_raw,
         resolved_caps.areas,
         max_all_pairs_areas=max_all_pairs_areas,
-        target_indices=target_indices,
+        target_indices=all_target_indices if num_areas > max_all_pairs_areas else None,
     )
     weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(weapon_stats_doc))
     door_bounds, door_valid, door_player_openable, brk_bounds, brk_kind, brk_valid = _build_door_and_breakable_arrays(
