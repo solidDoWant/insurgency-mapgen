@@ -24,7 +24,9 @@ import json
 import math
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
@@ -164,7 +166,7 @@ def _rollout(
 ) -> tuple[dict[str, jax.Array], dict[str, jax.Array]]:
     """The exam's rollout (the same keys, carry and action function), recording the first `keep` lanes."""
     k_reset, k_scan = jax.random.split(key)
-    state, _ = sim_reset(k_reset, tables, config, batch_size=episodes, rules=rules)
+    state, _ = sim_reset(k_reset, tables, config, batch_size=episodes, rules=rules, skip_obs=True)
     num_agents = config.caps.agents
     zero = jnp.zeros((episodes,), dtype=jnp.float32)
     carry = exams._ExamCarry(
@@ -225,7 +227,9 @@ def _rollout(
             lower_obs_norm=None if lower is None else lower[1],
             lower_meta=lower_meta,
         )
-        after, out = sim_step(step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+        after, out = sim_step(
+            step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+        )
         frame = _snapshot(after, keep, tables, directive=next_dir) | {
             "kills": out.info["kills"][:keep],
             "team_kills": out.info["team_kills"][:keep],
@@ -289,7 +293,7 @@ def _rollout_level2(
 ) -> tuple[dict[str, jax.Array], dict[str, jax.Array]]:
     """The Level-2 commander exam rollout (L2 -> L1 -> L0, L2 -> L0, or L2 -> scripted), recording `keep` lanes."""
     k_reset, k_def, k_scan = jax.random.split(key, 3)
-    state, _ = sim_reset(k_reset, tables, config, batch_size=episodes, rules=rules)
+    state, _ = sim_reset(k_reset, tables, config, batch_size=episodes, rules=rules, skip_obs=True)
     if min_defenders is not None or max_defenders is not None:
         state = exams._apply_variable_defenders(
             k_def,
@@ -372,7 +376,9 @@ def _rollout_level2(
             )
         )
         action = exams._merge_controlled_action(ctrl_action, npc_action, num_agents, 0, controlled_mask=ctrl_mask)
-        after, out = sim_step(step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+        after, out = sim_step(
+            step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+        )
         frame = _snapshot(after, keep, tables, directive=next_dir) | {
             "kills": out.info["kills"][:keep],
             "team_kills": out.info["team_kills"][:keep],
@@ -714,6 +720,7 @@ def _area_map(sim_map: SimMap, name: str) -> dict[str, Any]:
     }
 
 
+@functools.lru_cache(maxsize=1)
 def _commit() -> str:
     try:
         found = subprocess.run(
@@ -1020,13 +1027,15 @@ def _objective_positions(spec: MapSpec) -> list[list[float]]:
 def _objective_polygons(
     spec: MapSpec,
     sim_map: SimMap | None = None,
+    *,
+    area_corners: Sequence[list[list[float]]] | None = None,
 ) -> tuple[list[list[list[list[float]]]], list[str]]:
     """Per-stage world-space 3D nav-area quad polygons and objective kinds (`capture_zone` or `cache`).
 
-    Uses exact `SimArea.corners` when `sim_map` is provided (preserving sloped Z on stairs/ramps and
-    multi-floor layouts), falling back to `spec.tables.area_rects` + `area_centers` otherwise. Cache
-    objectives and stages without `objective_area_mask` emit an empty polygon list so viewers fall back
-    to the circular marker.
+    Uses exact `SimArea.corners` when `sim_map` or `area_corners` is provided (preserving sloped Z on
+    stairs/ramps and multi-floor layouts), falling back to `spec.tables.area_rects` + `area_centers`
+    otherwise. Cache objectives and stages without `objective_area_mask` emit an empty polygon list
+    so viewers fall back to the circular marker.
     """
     origin_x, origin_y = float(spec.origin_xy[0]), float(spec.origin_xy[1])
     zones = np.asarray(spec.tables.objective_zones, dtype=np.float64).reshape(-1, 5)[: spec.rules.num_stages]
@@ -1036,7 +1045,9 @@ def _objective_polygons(
     area_rects = np.asarray(spec.tables.area_rects, dtype=np.float64)
     area_centers = np.asarray(spec.tables.area_centers, dtype=np.float64)
     valid_areas = min(int(spec.valid_area_count), len(area_rects), len(area_centers))
-    if sim_map is not None:
+    if area_corners is not None:
+        valid_areas = min(valid_areas, len(area_corners))
+    elif sim_map is not None:
         valid_areas = min(valid_areas, len(sim_map.areas))
 
     polygons: list[list[list[list[float]]]] = []
@@ -1051,7 +1062,9 @@ def _objective_polygons(
         stage_polys: list[list[list[float]]] = []
         for raw_idx in area_idxs.tolist():
             i = int(raw_idx)
-            if sim_map is not None:
+            if area_corners is not None:
+                quad = area_corners[i]
+            elif sim_map is not None:
                 quad = [
                     [round(float(c[0]), 1), round(float(c[1]), 1), round(float(c[2]), 1)]
                     for c in sim_map.areas[i].corners
@@ -1120,6 +1133,253 @@ def _validate_level2_replay_spec(
         raise CoreReplayError(f"{folder}: {error}") from error
 
 
+_MAP_GEOMETRY_LOCK = threading.Lock()
+_MAP_GEOMETRY_CACHE: dict[tuple[str, int, int], tuple[dict[str, Any], list[list[list[float]]]]] = {}
+
+
+class _AsyncReplayWriter:
+    """Single-worker background executor for CPU replay serialization."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._executor: ThreadPoolExecutor | None = None
+        self._futures: list[Future[Path]] = []
+        self._last_future: Future[Path] | None = None
+
+    def submit(self, fn: Callable[[], Path]) -> Future[Path]:
+        with self._lock:
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="core-replay-writer")
+            fut = self._executor.submit(fn)
+            self._futures.append(fut)
+            self._last_future = fut
+            return fut
+
+    def pop_last_future(self) -> Future[Path] | None:
+        with self._lock:
+            fut = self._last_future
+            self._last_future = None
+            return fut
+
+    def flush(self, *, timeout: float | None = None, ignore_errors: bool = False) -> list[Path]:
+        with self._lock:
+            futures = list(self._futures)
+            self._futures.clear()
+            self._last_future = None
+            executor = self._executor
+            self._executor = None
+
+        written: list[Path] = []
+        first_error: BaseException | None = None
+        try:
+            for fut in futures:
+                try:
+                    written.append(fut.result(timeout=timeout))
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+        finally:
+            if executor is not None:
+                executor.shutdown(wait=True)
+
+        if first_error is not None and not ignore_errors:
+            raise first_error
+        return written
+
+
+_REPLAY_WRITER = _AsyncReplayWriter()
+
+
+def pop_last_replay_write_future() -> Future[Path] | None:
+    """Return and clear the most recently submitted background replay write future."""
+    return _REPLAY_WRITER.pop_last_future()
+
+
+def flush_replay_writes(*, timeout: float | None = None, ignore_errors: bool = False) -> list[Path]:
+    """Wait for all pending background replay writes to finish and shut down the writer thread."""
+    return _REPLAY_WRITER.flush(timeout=timeout, ignore_errors=ignore_errors)
+
+
+def _finalize_rollouts_and_write(
+    folder: Path,
+    step: int,
+    level: str,
+    *,
+    raw_rollouts: Sequence[
+        tuple[
+            dict[str, Any],
+            dict[str, Any],
+            int,
+            int,
+            tuple[float, float],
+            list[list[float]],
+            list[list[list[list[float]]]],
+            list[str],
+            int,
+        ]
+    ],
+    area_maps: list[dict[str, Any]],
+    dt: float,
+    keep: int,
+    max_frames: int | None,
+) -> Path:
+    """Build episode dicts, validate schemas, and write replay JSON files on CPU."""
+    played: list[tuple[dict[str, Any], int, int, list[list[float]], int, int]] = []
+    played_polygons: list[list[list[list[list[float]]]]] = []
+    played_kinds: list[list[str]] = []
+    for (
+        first_host,
+        frames_host,
+        map_index,
+        map_seed,
+        origin,
+        objectives,
+        obj_polygons,
+        obj_kinds,
+        attacking_team,
+    ) in raw_rollouts:
+        for lane in range(keep):
+            one = episode(
+                {k: np.asarray(v[lane]) for k, v in first_host.items()},
+                {k: np.asarray(v[:, lane]) for k, v in frames_host.items()},
+                origin,
+                max_frames,
+            )
+            played.append((one, map_index, map_seed, objectives, attacking_team, lane))
+            played_polygons.append(obj_polygons)
+            played_kinds.append(obj_kinds)
+    return write_replays(
+        folder,
+        step,
+        level,
+        played=played,
+        area_maps=area_maps,
+        dt=dt,
+        objective_polygons=played_polygons,
+        objective_kinds=played_kinds,
+    )
+
+
+def _load_cached_map_geometry(path: Path, map_name: str) -> tuple[dict[str, Any], list[list[list[float]]]]:
+    """Load and cache `(area_map, area_corners)` for `path`, keyed by `(resolved_path, mtime_ns, size)`."""
+    resolved = path.resolve()
+    st = resolved.stat()
+    cache_key = (str(resolved), int(st.st_mtime_ns), int(st.st_size))
+    with _MAP_GEOMETRY_LOCK:
+        cached = _MAP_GEOMETRY_CACHE.get(cache_key)
+    if cached is not None:
+        area_map, area_corners = cached
+        if area_map["map_name"] != map_name:
+            area_map = {**area_map, "map_name": map_name}
+        return area_map, area_corners
+    sim_map = read_sim_map(path)
+    area_map = _area_map(sim_map, map_name)
+    area_corners = [
+        [[round(float(c[0]), 1), round(float(c[1]), 1), round(float(c[2]), 1)] for c in area.corners]
+        for area in sim_map.areas
+    ]
+    with _MAP_GEOMETRY_LOCK:
+        _MAP_GEOMETRY_CACHE[cache_key] = (area_map, area_corners)
+    return area_map, area_corners
+
+
+def _index_preloaded_map_specs(
+    map_specs: Mapping[str, MapSpec] | Sequence[MapSpec] | None,
+) -> dict[str, MapSpec]:
+    """Normalize optional pre-loaded `map_specs` into a `{map_name: MapSpec}` mapping."""
+    if map_specs is None:
+        return {}
+    if isinstance(map_specs, Mapping):
+        return {str(k): v for k, v in map_specs.items()}
+    return {spec.map_name: spec for spec in map_specs}
+
+
+def _resolve_replay_map_spec(
+    path: Path,
+    *,
+    map_name: str,
+    preloaded_specs: Mapping[str, MapSpec],
+    num_agents: int,
+    num_rays: int,
+    map_cache_dir: Path | None,
+) -> MapSpec:
+    """Reuse a compatible pre-loaded `MapSpec` when available, else load via `train_runner._resolve_map_specs`."""
+    preloaded = preloaded_specs.get(map_name)
+    if preloaded is not None and preloaded.config.enable_rays and preloaded.config.caps.rays == num_rays:
+        if preloaded.config.caps.agents == num_agents:
+            return preloaded
+        new_caps = replace(preloaded.config.caps, agents=num_agents)
+        return preloaded._replace(config=replace(preloaded.config, caps=new_caps))
+    return train_runner._resolve_map_specs(
+        [path],
+        enable_rays=True,
+        num_agents=num_agents,
+        num_rays=num_rays,
+        map_cache_dir=map_cache_dir,
+    )[0]
+
+
+def _run_map_rollout(
+    folder: Path,
+    level: str,
+    spec: MapSpec,
+    *,
+    seed: int,
+    episodes: int,
+    keep: int,
+    max_ticks: int,
+    policy: LoadedCorePolicy,
+    policy_meta: Any,
+    lower: LoadedCorePolicy | None,
+    lower_meta: Any,
+    l1_policy: LoadedCorePolicy | None,
+    l1_meta: Any,
+    l0_policy: LoadedCorePolicy | None,
+    l0_meta: Any,
+    min_defenders: int | None,
+    max_defenders: int | None,
+    min_order_hold_ticks: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run one map's replay rollout on the active JAX device and return host arrays."""
+    if level == "level2":
+        _validate_level2_replay_spec(folder, spec, policy_meta, l1_policy, l0_policy)
+        return jax.device_get(
+            _rollout_level2(
+                jax.random.PRNGKey(seed),
+                spec.tables,
+                (policy.params, policy.obs_norm),
+                None if l1_policy is None else (l1_policy.params, l1_policy.obs_norm),
+                None if l0_policy is None else (l0_policy.params, l0_policy.obs_norm),
+                config=spec.config,
+                rules=spec.rules,
+                episodes=episodes,
+                keep=keep,
+                max_ticks=max_ticks,
+                min_defenders=min_defenders,
+                max_defenders=max_defenders,
+                min_order_hold_ticks=min_order_hold_ticks,
+                l2_meta=policy_meta,
+                l1_meta=l1_meta,
+                l0_meta=l0_meta,
+            )
+        )
+    return jax.device_get(
+        _rollout(
+            jax.random.PRNGKey(seed),
+            spec.tables,
+            (policy.params, policy.obs_norm),
+            None if lower is None else (lower.params, lower.obs_norm),
+            config=spec.config,
+            rules=spec.rules,
+            episodes=episodes,
+            keep=keep,
+            max_ticks=max_ticks,
+            policy_meta=policy_meta,
+            lower_meta=lower_meta,
+        )
+    )
+
+
 def export_level(
     folder: Path,
     maps_dir: Path,
@@ -1133,8 +1393,18 @@ def export_level(
     max_ticks: int = EXAM_TICKS,
     seed: int = EXAM_SEED,
     max_frames: int | None = MAX_FRAMES,
+    map_specs: Mapping[str, MapSpec] | Sequence[MapSpec] | None = None,
+    map_cache_dir: Path | None = None,
+    async_write: bool = False,
 ) -> Path:
-    """Replays of one level folder; the path of the trajectory file."""
+    """Replays of one level folder; the path of the trajectory file.
+
+    When `map_specs` is provided, matching pre-loaded `MapSpec` entries are reused directly without
+    rebuilding from `.simmap.json`. Parsed map geometry (`area_maps` and nav-area corners) is cached
+    in-process by `(path, mtime_ns, size)`. When `async_write=True`, CPU episode dict construction,
+    schema validation, and JSON serialization are offloaded to a background `ThreadPoolExecutor`
+    after `jax.device_get`; call `flush_replay_writes()` before exiting to wait for completion.
+    """
     ckpt_dir = folder / "checkpoints" / checkpoint
     try:
         info = json.loads((folder / "run.json").read_text(encoding="utf-8"))
@@ -1164,79 +1434,79 @@ def export_level(
     min_defenders = _resolve_optional_int(info, "min_defenders") if level == "level2" else None
     max_defenders = _resolve_optional_int(info, "max_defenders") if level == "level2" else None
     attacker_frag_stock_max = _resolve_attacker_frag_stock_max(extra, info)
-    played, area_maps, dt = [], [], 0.0
-    played_polygons: list[list[list[list[list[float]]]]] = []
-    played_kinds: list[list[str]] = []
+    preloaded_specs = _index_preloaded_map_specs(map_specs)
+    raw_rollouts: list[
+        tuple[
+            dict[str, Any],
+            dict[str, Any],
+            int,
+            int,
+            tuple[float, float],
+            list[list[float]],
+            list[list[list[list[float]]]],
+            list[str],
+            int,
+        ]
+    ] = []
+    area_maps: list[dict[str, Any]] = []
+    dt = 0.0
     for index, path in enumerate(paths):  # the exam's order: its seed is `seed + index`
-        sim_map = read_sim_map(path)
-        spec: MapSpec = train_runner._resolve_map_specs(
-            [path], enable_rays=True, num_agents=num_agents, num_rays=num_rays
-        )[0]
+        spec = _resolve_replay_map_spec(
+            path,
+            map_name=path.name.removesuffix(MAP_SUFFIX),
+            preloaded_specs=preloaded_specs,
+            num_agents=num_agents,
+            num_rays=num_rays,
+            map_cache_dir=map_cache_dir,
+        )
         if attacker_frag_stock_max is not None:
             spec = spec._replace(rules=replace(spec.rules, attacker_frag_stock_max=attacker_frag_stock_max))
-        if level == "level2":
-            _validate_level2_replay_spec(folder, spec, policy_meta, l1_policy, l0_policy)
-            first, frames = jax.device_get(
-                _rollout_level2(
-                    jax.random.PRNGKey(seed + index),
-                    spec.tables,
-                    (policy.params, policy.obs_norm),
-                    None if l1_policy is None else (l1_policy.params, l1_policy.obs_norm),
-                    None if l0_policy is None else (l0_policy.params, l0_policy.obs_norm),
-                    config=spec.config,
-                    rules=spec.rules,
-                    episodes=episodes,
-                    keep=keep,
-                    max_ticks=max_ticks,
-                    min_defenders=min_defenders,
-                    max_defenders=max_defenders,
-                    min_order_hold_ticks=min_order_hold_ticks,
-                    l2_meta=policy_meta,
-                    l1_meta=l1_meta,
-                    l0_meta=l0_meta,
-                )
-            )
-        else:
-            first, frames = jax.device_get(
-                _rollout(
-                    jax.random.PRNGKey(seed + index),
-                    spec.tables,
-                    (policy.params, policy.obs_norm),
-                    None if lower is None else (lower.params, lower.obs_norm),
-                    config=spec.config,
-                    rules=spec.rules,
-                    episodes=episodes,
-                    keep=keep,
-                    max_ticks=max_ticks,
-                    policy_meta=policy_meta,
-                    lower_meta=lower_meta,
-                )
-            )
+        first, frames = _run_map_rollout(
+            folder,
+            level,
+            spec,
+            seed=seed + index,
+            episodes=episodes,
+            keep=keep,
+            max_ticks=max_ticks,
+            policy=policy,
+            policy_meta=policy_meta,
+            lower=lower,
+            lower_meta=lower_meta,
+            l1_policy=l1_policy,
+            l1_meta=l1_meta,
+            l0_policy=l0_policy,
+            l0_meta=l0_meta,
+            min_defenders=min_defenders,
+            max_defenders=max_defenders,
+            min_order_hold_ticks=min_order_hold_ticks,
+        )
         origin = (float(spec.origin_xy[0]), float(spec.origin_xy[1]))
         objectives = _objective_positions(spec)
-        obj_polygons, obj_kinds = _objective_polygons(spec, sim_map)
-        area_maps.append(_area_map(sim_map, spec.map_name))
+        area_map, area_corners = _load_cached_map_geometry(path, spec.map_name)
+        obj_polygons, obj_kinds = _objective_polygons(spec, area_corners=area_corners)
+        area_maps.append(area_map)
         dt = float(spec.config.dt)
-        for lane in range(keep):
-            one = episode(
-                {k: np.asarray(v[lane]) for k, v in first.items()},
-                {k: np.asarray(v[:, lane]) for k, v in frames.items()},
-                origin,
-                max_frames,
-            )
-            played.append((one, index, seed + index, objectives, spec.rules.attacking_team, lane))
-            played_polygons.append(obj_polygons)
-            played_kinds.append(obj_kinds)
-    return write_replays(
+        raw_rollouts.append(
+            (first, frames, index, seed + index, origin, objectives, obj_polygons, obj_kinds, spec.rules.attacking_team)
+        )
+
+    step = int(policy.meta["step"])
+    finalize = functools.partial(
+        _finalize_rollouts_and_write,
         folder,
-        int(policy.meta["step"]),
+        step,
         level,
-        played=played,
+        raw_rollouts=raw_rollouts,
         area_maps=area_maps,
         dt=dt,
-        objective_polygons=played_polygons,
-        objective_kinds=played_kinds,
+        keep=keep,
+        max_frames=max_frames,
     )
+    if async_write:
+        _REPLAY_WRITER.submit(finalize)
+        return folder / "replays" / f"step-{step:08d}.json"
+    return finalize()
 
 
 def level_folders(run: Path) -> list[Path]:

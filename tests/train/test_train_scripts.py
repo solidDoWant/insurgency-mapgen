@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import Future
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -589,13 +590,21 @@ def test_common_helpers_map_discovery_cache_and_config(tmp_path: Path, monkeypat
     with pytest.raises(ValueError, match="Generated maps"):
         common.discover_maps(maps_dir, ["mg_generated_coop"])
 
-    # JAX cache configuration creates directory and sets environment variable.
+    # JAX cache configuration creates directory and sets environment variables.
     cache_dir = tmp_path / "jax_cache"
     monkeypatch.delenv("JAX_COMPILATION_CACHE_DIR", raising=False)
+    monkeypatch.delenv("MAPGEN_CORE_MAPSPEC_CACHE", raising=False)
     resolved = common.configure_jax_cache(cache_dir)
     assert resolved == cache_dir.resolve()
     assert cache_dir.is_dir()
     assert os.environ["JAX_COMPILATION_CACHE_DIR"] == str(cache_dir.resolve())
+    assert os.environ["MAPGEN_CORE_MAPSPEC_CACHE"] == str(cache_dir.resolve() / "mapspecs")
+
+    # Pre-existing MAPGEN_CORE_MAPSPEC_CACHE is respected rather than overwritten.
+    custom_mapspec_dir = str((tmp_path / "custom_mapspecs").resolve())
+    monkeypatch.setenv("MAPGEN_CORE_MAPSPEC_CACHE", custom_mapspec_dir)
+    common.configure_jax_cache(tmp_path / "jax_cache_other")
+    assert os.environ["MAPGEN_CORE_MAPSPEC_CACHE"] == custom_mapspec_dir
 
     # ExamBaselineCache round-trips persisted baselines cleanly on disk.
     baseline_file = cache_dir / "exam_baselines.json"
@@ -1052,6 +1061,83 @@ def test_spawn_pass_replay_export_supports_level2_and_skips_unknown_level(
     monkeypatch.setattr(core_replays_mod, "export_level", _fail_export)
     assert common.spawn_pass_replay_export(bad_dir, tmp_path / "maps", checkpoint="snap_step_000100") is None
     assert not (bad_dir / "replays_export_snap_step_000100.log").exists()
+
+
+def test_spawn_pass_replay_export_forwards_map_specs_and_async_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    common = _load_script_module("_common")
+    run_dir = tmp_path / "run_l0"
+    maps_dir = tmp_path / "maps"
+    cache_dir = tmp_path / "mapspecs"
+    expected_out = run_dir / "replays" / "step-00000100.json"
+    captured: dict[str, Any] = {}
+    pending_future: Future[Path] = Future()
+
+    def _fake_export_level(
+        folder: Path,
+        maps: Path,
+        *,
+        checkpoint: str = "latest",
+        map_specs: Any = None,
+        map_cache_dir: Path | None = None,
+        async_write: bool = False,
+        **_kwargs: Any,
+    ) -> Path:
+        captured["folder"] = folder
+        captured["maps"] = maps
+        captured["checkpoint"] = checkpoint
+        captured["map_specs"] = map_specs
+        captured["map_cache_dir"] = map_cache_dir
+        captured["async_write"] = async_write
+        return expected_out
+
+    monkeypatch.setattr(core_replays_mod, "export_level", _fake_export_level)
+    monkeypatch.setattr(core_replays_mod, "pop_last_replay_write_future", lambda: pending_future)
+
+    sentinel_specs = {"heights_coop": object()}
+    handle = common.spawn_pass_replay_export(
+        run_dir,
+        maps_dir,
+        checkpoint="snap_step_000100",
+        map_specs=sentinel_specs,
+        map_cache_dir=cache_dir,
+        async_write=True,
+    )
+    assert isinstance(handle, common.ReplayExportHandle)
+    assert handle.write_future is pending_future
+    assert captured == {
+        "folder": run_dir,
+        "maps": maps_dir,
+        "checkpoint": "snap_step_000100",
+        "map_specs": sentinel_specs,
+        "map_cache_dir": cache_dir,
+        "async_write": True,
+    }
+
+    expected_out.parent.mkdir(parents=True, exist_ok=True)
+    expected_out.write_text('{"ok":true}', encoding="utf-8")
+    pending_future.set_result(expected_out)
+
+    exit_codes = common.wait_for_replay_exports([("snap_step_000100", handle)])
+    assert exit_codes == {"snap_step_000100": 0}
+    assert str(expected_out) in handle.log_path.read_text(encoding="utf-8")
+
+    # Background write failures are caught and logged without crashing wait_for_replay_exports.
+    failing_future: Future[Path] = Future()
+    failing_future.set_exception(OSError("disk full"))
+    monkeypatch.setattr(core_replays_mod, "pop_last_replay_write_future", lambda: failing_future)
+    bad_handle = common.spawn_pass_replay_export(
+        run_dir,
+        maps_dir,
+        checkpoint="snap_step_000200",
+        async_write=True,
+    )
+    assert isinstance(bad_handle, common.ReplayExportHandle)
+    bad_codes = common.wait_for_replay_exports([("snap_step_000200", bad_handle)])
+    assert bad_codes == {"snap_step_000200": 1}
+    assert "OSError: disk full" in bad_handle.log_path.read_text(encoding="utf-8")
 
 
 def test_resolve_pass_checkpoint_name_prefers_snapshot_then_step_then_latest(tmp_path: Path) -> None:
