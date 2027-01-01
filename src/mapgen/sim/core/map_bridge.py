@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import functools
 import gc
+import json
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -169,6 +171,8 @@ from mapgen.sim.core.state import (
     pad_to_cap,
 )
 from mapgen.sim.core.step_obs import WEAPON_OBS_COLUMNS
+from mapgen.sim.foliage import SUFFIX as FOLIAGE_SUFFIX
+from mapgen.sim.foliage import FoliageError, bsp_digest, load_foliage
 from mapgen.sim.hullfield import CELL, HullField
 from mapgen.sim.map import SimMap
 from mapgen.sim.regions import RegionError, read_mesh
@@ -398,6 +402,88 @@ def _resolve_sight_bvh(
     return None
 
 
+logger = logging.getLogger(__name__)
+
+
+@functools.cache
+def _warn_missing_foliage(foliage_path: Path) -> None:
+    """Warn once per missing ``.simfoliage.json`` sidecar path."""
+    logger.warning(
+        "%s: missing, so no plant hides anybody on this map; scripts/sim/export-foliage.py writes it",
+        foliage_path,
+    )
+
+
+def _load_foliage_sidecar(
+    sim_cache: Path,
+    map_name: str,
+    *,
+    bsp_path: Path | None = None,
+) -> npt.NDArray[np.float32] | None:
+    """Load plant spheres ``float32[F, 4]`` from ``<map_name>.simfoliage.json`` when present."""
+    if not map_name or Path(map_name).name != map_name or map_name in {".", ".."}:
+        return None
+    foliage_path = Path(sim_cache) / f"{map_name}{FOLIAGE_SUFFIX}"
+    if not foliage_path.is_file():
+        _warn_missing_foliage(foliage_path)
+        return None
+    stamp_path = Path(sim_cache) / f"{map_name}.simmap.simsrc.json"
+    digest: str | None = None
+    if stamp_path.is_file():
+        stamp_doc = json.loads(stamp_path.read_text(encoding="utf-8"))
+        if isinstance(stamp_doc, dict) and isinstance(stamp_doc.get("bsp_sha256"), str):
+            digest = stamp_doc["bsp_sha256"]
+    elif bsp_path is not None and bsp_path.is_file():
+        digest = bsp_digest(bsp_path)
+    if digest is None:
+        raise FoliageError(f"{foliage_path}: cannot verify map digest without {stamp_path.name} or BSP file")
+    balls = load_foliage(foliage_path, digest).balls
+    if balls.shape[0] == 0:
+        return np.zeros((0, 4), dtype=np.float32)
+    valid = (balls[:, 3] > np.float32(0.0)) & (balls[:, 4] > np.float32(0.0))
+    kept = balls[valid, :4]
+    return kept.astype(np.float32, copy=True) if kept.shape[0] > 0 else np.zeros((0, 4), dtype=np.float32)
+
+
+def _resolve_foliage_spheres(
+    sim_map: SimMap,
+    *,
+    foliage_spheres: npt.ArrayLike | None,
+    resolved_sight: SightField | None,
+    sim_cache: Path | None,
+    origin_shift: npt.NDArray[np.float32],
+) -> npt.NDArray[np.float32] | None:
+    """Resolve map-local ``float32[F, 4]`` ``(x, y, z, radius)`` plant spheres, or ``None`` if absent."""
+    raw: npt.NDArray[np.float32] | None = None
+    if foliage_spheres is not None:
+        arr = np.asarray(foliage_spheres, dtype=np.float32)
+        if arr.size == 0:
+            raw = np.zeros((0, 4), dtype=np.float32)
+        else:
+            if arr.ndim != 2 or arr.shape[1] not in (4, 5):
+                raise ValueError(f"foliage_spheres must have shape [F, 4] or [F, 5], got {arr.shape}")
+            valid = arr[:, 3] > np.float32(0.0)
+            if arr.shape[1] == 5:
+                valid = valid & (arr[:, 4] > np.float32(0.0))
+            kept = arr[valid, :4]
+            raw = kept.astype(np.float32, copy=True) if kept.shape[0] > 0 else np.zeros((0, 4), dtype=np.float32)
+    elif resolved_sight is not None and resolved_sight.veils is not None:
+        balls = np.asarray(resolved_sight.veils.balls, dtype=np.float32).reshape(-1, 5)
+        valid = (balls[:, 3] > np.float32(0.0)) & (balls[:, 4] > np.float32(0.0))
+        kept = balls[valid, :4]
+        raw = kept.astype(np.float32, copy=True) if kept.shape[0] > 0 else np.zeros((0, 4), dtype=np.float32)
+    elif sim_cache is not None:
+        raw = _load_foliage_sidecar(sim_cache, sim_map.map_name, bsp_path=sim_map.bsp_path)
+    if raw is None:
+        return None
+    if raw.shape[0] == 0:
+        return raw
+    shifted = raw.copy()
+    shifted[:, 0] -= np.float32(origin_shift[0])
+    shifted[:, 1] -= np.float32(origin_shift[1])
+    return shifted
+
+
 def _resolve_blocked_links(
     sim_map: SimMap,
     blocked_links: Iterable[tuple[int, int]] | None,
@@ -496,6 +582,7 @@ def _map_spec_from_world_with_hints(
     hull_field: HullField | None = None,
     sight_field: SightField | None = None,
     collision_mesh: CollisionMesh | None = None,
+    foliage_spheres: npt.ArrayLike | None = None,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
@@ -667,6 +754,13 @@ def _map_spec_from_world_with_hints(
         resolved_caps,
         origin_shift,
     )
+    resolved_foliage = _resolve_foliage_spheres(
+        sim_map,
+        foliage_spheres=foliage_spheres,
+        resolved_sight=resolved_sight,
+        sim_cache=sim_cache,
+        origin_shift=origin_shift,
+    )
 
     tables = SimStaticTables(
         area_centers=_put_array(centers_pad, np.float32, device),
@@ -707,6 +801,7 @@ def _map_spec_from_world_with_hints(
         hull_ray_packed=hull_ray_packed_j,
         area_grid=area_grid_j,
         area_grid_meta=area_grid_meta_j,
+        foliage_spheres=None if resolved_foliage is None else _put_array(resolved_foliage, np.float32, device),
     )
 
     spec = MapSpec(
@@ -741,6 +836,7 @@ def map_spec_from_world(
     hull_field: HullField | None = None,
     sight_field: SightField | None = None,
     collision_mesh: CollisionMesh | None = None,
+    foliage_spheres: npt.ArrayLike | None = None,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
@@ -770,6 +866,7 @@ def map_spec_from_world(
         hull_field=hull_field,
         sight_field=sight_field,
         collision_mesh=collision_mesh,
+        foliage_spheres=foliage_spheres,
         weapon_stats_doc=weapon_stats_doc,
         num_agents=num_agents,
         num_rays=num_rays,
@@ -790,6 +887,7 @@ def map_spec_from_simmap(
     sim_map: SimMap,
     *,
     collision_mesh: CollisionMesh | None = None,
+    foliage_spheres: npt.ArrayLike | None = None,
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     num_agents: int = DEFAULT_AGENTS,
     num_rays: int = DEFAULT_RAYS,
@@ -808,6 +906,7 @@ def map_spec_from_simmap(
         hull_field=sim_map.hull_field,
         sight_field=None if sim_map.hull_field is None else sim_map.hull_field.sight,
         collision_mesh=collision_mesh,
+        foliage_spheres=foliage_spheres,
         weapon_stats_doc=weapon_stats_doc,
         num_agents=num_agents,
         num_rays=num_rays,
@@ -855,6 +954,7 @@ _OPTIONAL_PAD_FILL_VALUES: Final[tuple[tuple[str, float | int | bool], ...]] = (
     ("hull_ray_packed", HULL_RAY_PACKED_NAN),
     ("area_grid", NO_INDEX),
     ("area_grid_meta", 0.0),
+    ("foliage_spheres", 0.0),
 )
 _OPTIONAL_PAD_FILL_MAP: Final[dict[str, float | int | bool]] = dict(_OPTIONAL_PAD_FILL_VALUES)
 
@@ -968,6 +1068,17 @@ def compute_common_map_pad_target(
     optional_shapes: list[tuple[str, tuple[int, ...]]] = []
     for attr, _ in _OPTIONAL_PAD_FILL_VALUES:
         vals = [getattr(t, attr) for t in tables_list]
+        if attr == "foliage_spheres":
+            non_none = [v for v in vals if v is not None]
+            if not non_none:
+                continue
+            ndims = {int(v.ndim) for v in non_none}
+            if len(ndims) != 1:
+                continue
+            ndim = next(iter(ndims))
+            target_shape = tuple(max(int(v.shape[ax]) for v in non_none) for ax in range(ndim))
+            optional_shapes.append((attr, target_shape))
+            continue
         if any(v is None for v in vals):
             continue
         ndims = {int(v.ndim) for v in vals}
@@ -1029,6 +1140,9 @@ def pad_sim_static_tables(
         val = getattr(tables, attr)
         if val is not None:
             updates[attr] = _pad_nd_jax(val, target_shape, fill_value=_OPTIONAL_PAD_FILL_MAP[attr], device=device)
+        elif attr == "foliage_spheres":
+            target_dev = jax.devices("cpu")[0] if device is None else device
+            updates[attr] = jax.device_put(np.zeros(target_shape, dtype=np.float32), target_dev)
     if target.sight_bvh_shape is not None and tables.sight_bvh is not None:
         updates["sight_bvh"] = _pad_sight_bvh_single(tables.sight_bvh, target.sight_bvh_shape, device=device)
     new_tables = tables._replace(**updates)

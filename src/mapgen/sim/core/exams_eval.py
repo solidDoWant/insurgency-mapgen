@@ -1162,6 +1162,27 @@ def _select_exam_policy_action(
     return step_key, merged, next_pol_h, next_low_h, next_last_pol, next_dir
 
 
+def _exam_reset_scripted_mask(
+    batch_size: int,
+    num_agents: int,
+    *,
+    controlled_agent: int | jax.Array,
+    control_full_team: bool | jax.Array,
+    all_scripted: bool | jax.Array = False,
+) -> jax.Array:
+    """Build explicit tick-0 ``bool[B, A]`` scripted-viewer mask for exam rollouts."""
+    agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
+    half_agents = num_agents // 2
+    ctrl_is_att = jnp.asarray(controlled_agent, dtype=jnp.int32) < jnp.int32(half_agents)
+    ctrl_row = jnp.where(
+        jnp.asarray(control_full_team, dtype=jnp.bool_),
+        jnp.where(ctrl_is_att, agent_idx < jnp.int32(half_agents), agent_idx >= jnp.int32(half_agents)),
+        agent_idx == jnp.asarray(controlled_agent, dtype=jnp.int32),
+    )
+    default_mask = jnp.broadcast_to((~ctrl_row)[None, :], (batch_size, num_agents))
+    return jnp.where(jnp.asarray(all_scripted, dtype=jnp.bool_), jnp.ones_like(default_mask), default_mask)
+
+
 @functools.partial(
     jax.jit,
     static_argnames=(
@@ -1213,12 +1234,37 @@ def _eval_exam_rollout_jit(
         baseline_full_team if (mode == "baseline" and baseline_full_team is not None) else control_full_team
     )
     k_reset, k_scan = jax.random.split(key)
-    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_obs=True)
+    num_agents = config.caps.agents
+    init_state, _ = sim_reset(
+        k_reset,
+        tables,
+        config,
+        batch_size=episodes_per_map,
+        rules=rules,
+        skip_obs=True,
+        scripted_viewer_mask=_exam_reset_scripted_mask(
+            episodes_per_map,
+            num_agents,
+            controlled_agent=eff_ctrl_agent,
+            control_full_team=eff_full_team,
+            all_scripted=(
+                (jnp.bool_(True) if baseline_kind is None else (baseline_kind == jnp.int32(_BASELINE_SCRIPTED)))
+                if mode == "baseline"
+                else jnp.bool_(False)
+            ),
+        ),
+    )
     ctrl_team = init_state.agents.team[:, eff_ctrl_agent]
     ctrl_mask = _team_control_mask(init_state, controlled_agent=eff_ctrl_agent, control_full_team=eff_full_team)
+    exam_scripted_mask = jnp.where(
+        (jnp.bool_(True) if baseline_kind is None else (baseline_kind == jnp.int32(_BASELINE_SCRIPTED)))
+        if mode == "baseline"
+        else jnp.bool_(False),
+        jnp.ones((episodes_per_map, num_agents), dtype=jnp.bool_),
+        ~ctrl_mask,
+    )
     ctrl_mask_f = ctrl_mask.astype(jnp.float32)
     ctrl_count = jnp.maximum(jnp.sum(ctrl_mask_f, axis=-1), jnp.float32(1.0))
-    num_agents = config.caps.agents
     pol_h_dim = 1 if policy_meta is None else policy_meta.hidden_dim
     low_h_dim = 1 if lower_meta is None else lower_meta.hidden_dim
     h_prefix = (episodes_per_map, num_agents) if control_full_team else (episodes_per_map,)
@@ -1292,6 +1338,7 @@ def _eval_exam_rollout_jit(
             config,
             rules=rules,
             max_ticks=max_ticks,
+            scripted_viewer_mask=exam_scripted_mask,
             skip_obs=True,
         )
         was_ongoing = carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
@@ -1879,7 +1926,18 @@ def _eval_l2_exam_rollout_jit(
 ) -> _ExamBatchOut:
     """Module-level compiled Level-2 Team Commander hold-out exam rollout (zero nested ``jax.jit``)."""
     k_reset, k_def, k_scan = jax.random.split(key, 3)
-    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_obs=True)
+    num_agents = config.caps.agents
+    init_state, _ = sim_reset(
+        k_reset,
+        tables,
+        config,
+        batch_size=episodes_per_map,
+        rules=rules,
+        skip_obs=True,
+        scripted_viewer_mask=_exam_reset_scripted_mask(
+            episodes_per_map, num_agents, controlled_agent=controlled_agent, control_full_team=True
+        ),
+    )
     if min_defenders is not None or max_defenders is not None:
         init_state = _apply_variable_defenders(
             k_def,
@@ -1893,7 +1951,6 @@ def _eval_l2_exam_rollout_jit(
     init_state = init_state._replace(controlled_mask=ctrl_mask)
     ctrl_mask_f = ctrl_mask.astype(jnp.float32)
     ctrl_count = jnp.maximum(jnp.sum(ctrl_mask_f, axis=-1), jnp.float32(1.0))
-    num_agents = config.caps.agents
     l1_h_dim = 1 if l1_meta is None else l1_meta.hidden_dim
     l0_h_dim = 1 if l0_meta is None else l0_meta.hidden_dim
     l1_act_dim = FLAT_ACTION_DIM if l1_meta is None else min(l1_meta.action_dim, FLAT_ACTION_DIM)
@@ -1967,7 +2024,15 @@ def _eval_l2_exam_rollout_jit(
             ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
         )
         next_state, out = sim_step(
-            step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+            step_key,
+            carry.state,
+            action,
+            tables,
+            config,
+            rules=rules,
+            max_ticks=max_ticks,
+            scripted_viewer_mask=~ctrl_mask,
+            skip_obs=True,
         )
         was_ongoing = carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
         died_any = (
@@ -2781,10 +2846,30 @@ def _eval_l1_obedience_rollout_jit(
 ) -> _L1ObedienceBatchOut:
     """Module-level compiled L1 obedience rollout against synthetic L2 ``BotOrder``s (zero nested ``jax.jit``)."""
     k_reset, k_ord0, k_scan = jax.random.split(key, 3)
-    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_obs=True)
+    num_agents = config.caps.agents
+    obed_agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
+    obed_half = num_agents // 2
+    obed_ctrl_row = (
+        (
+            obed_agent_idx < jnp.int32(obed_half)
+            if controlled_agent < obed_half
+            else obed_agent_idx >= jnp.int32(obed_half)
+        )
+        if control_full_team
+        else (obed_agent_idx == jnp.int32(controlled_agent))
+    )
+    obed_reset_scripted = jnp.broadcast_to((~obed_ctrl_row)[None, :], (episodes_per_map, num_agents))
+    init_state, _ = sim_reset(
+        k_reset,
+        tables,
+        config,
+        batch_size=episodes_per_map,
+        rules=rules,
+        skip_obs=True,
+        scripted_viewer_mask=obed_reset_scripted,
+    )
     ctrl_mask = _team_control_mask(init_state, controlled_agent=controlled_agent, control_full_team=control_full_team)
     init_orders = _sample_balanced_exam_l2_orders(k_ord0, init_state, tables)
-    num_agents = config.caps.agents
     l0_h_dim = 1 if l0_meta is None else l0_meta.hidden_dim
     l1_act_dim = min(l1_meta.action_dim, FLAT_ACTION_DIM)
     init_leave_win = jnp.sum(
@@ -2830,7 +2915,15 @@ def _eval_l1_obedience_rollout_jit(
             ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
         )
         next_state, _out = sim_step(
-            step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+            step_key,
+            carry.state,
+            action,
+            tables,
+            config,
+            rules=rules,
+            max_ticks=max_ticks,
+            scripted_viewer_mask=~ctrl_mask,
+            skip_obs=True,
         )
         tick_angle_hist, tick_hold_within, tick_hold_alive, tick_leave_prog = _l1_obedience_tick_metrics(
             carry.state, next_state, carry.active_orders, next_dir, ctrl_mask

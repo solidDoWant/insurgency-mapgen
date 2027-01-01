@@ -192,8 +192,20 @@ def _rollout(
 ) -> tuple[dict[str, jax.Array], dict[str, jax.Array]]:
     """The exam's rollout (the same keys, carry and action function), recording the first `keep` lanes."""
     k_reset, k_scan = jax.random.split(key)
-    state, _ = sim_reset(k_reset, tables, config, batch_size=episodes, rules=rules, skip_obs=True)
     num_agents = config.caps.agents
+    def_scripted = jnp.broadcast_to(
+        (jnp.arange(num_agents, dtype=jnp.int32) >= jnp.int32(num_agents // 2))[None, :],
+        (episodes, num_agents),
+    )
+    state, _ = sim_reset(
+        k_reset,
+        tables,
+        config,
+        batch_size=episodes,
+        rules=rules,
+        skip_obs=True,
+        scripted_viewer_mask=def_scripted,
+    )
     zero = jnp.zeros((episodes,), dtype=jnp.float32)
     carry = exams._ExamCarry(
         state=state,
@@ -331,7 +343,20 @@ def _rollout_level2(
 ) -> tuple[dict[str, jax.Array], dict[str, jax.Array]]:
     """The Level-2 commander exam rollout (L2 -> L1 -> L0, L2 -> L0, or L2 -> scripted), recording `keep` lanes."""
     k_reset, k_def, k_scan = jax.random.split(key, 3)
-    state, _ = sim_reset(k_reset, tables, config, batch_size=episodes, rules=rules, skip_obs=True)
+    num_agents = config.caps.agents
+    def_scripted = jnp.broadcast_to(
+        (jnp.arange(num_agents, dtype=jnp.int32) >= jnp.int32(num_agents // 2))[None, :],
+        (episodes, num_agents),
+    )
+    state, _ = sim_reset(
+        k_reset,
+        tables,
+        config,
+        batch_size=episodes,
+        rules=rules,
+        skip_obs=True,
+        scripted_viewer_mask=def_scripted,
+    )
     if min_defenders is not None or max_defenders is not None:
         state = exams._apply_variable_defenders(
             k_def,
@@ -341,8 +366,7 @@ def _rollout_level2(
             max_defenders=max_defenders,
         )
     ctrl_mask = exams._team_control_mask(state, controlled_agent=0, control_full_team=True)
-    state = state._replace(controlled_mask=ctrl_mask)
-    num_agents = config.caps.agents
+    state = state._replace(controlled_mask=ctrl_mask, scripted_viewer_mask=~ctrl_mask)
     l1_h_dim = 1 if l1_meta is None else l1_meta.hidden_dim
     l0_h_dim = 1 if l0_meta is None else l0_meta.hidden_dim
     l1_act_dim = exams.FLAT_ACTION_DIM if l1_meta is None else min(l1_meta.action_dim, exams.FLAT_ACTION_DIM)

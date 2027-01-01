@@ -18,6 +18,7 @@ This module performs no JAX array allocation at import time and contains zero ``
 from __future__ import annotations
 
 import math
+import weakref
 from collections.abc import Callable, Sequence
 from typing import Any, Final, NamedTuple
 
@@ -2576,7 +2577,42 @@ def make_opponent_mix_npc_policy(
             )
         return acc_action
 
-    return opponent_mix_npc_policy
+    return register_scripted_npc_policy(opponent_mix_npc_policy)
+
+
+_SCRIPTED_NPC_POLICIES: weakref.WeakSet[Any] = weakref.WeakSet()
+_SCRIPTED_NPC_LANE_MASK_FNS: weakref.WeakKeyDictionary[Any, Callable[[int], jax.Array]] = weakref.WeakKeyDictionary()
+
+
+def register_scripted_npc_policy(fn: Any) -> Any:
+    """Register ``fn`` as a scripted bot NPC policy for foliage 250-unit sight rules."""
+    _SCRIPTED_NPC_POLICIES.add(fn)
+    return fn
+
+
+def register_scripted_npc_lane_mask(fn: Any, lane_mask_fn: Callable[[int], jax.Array]) -> Any:
+    """Register a per-lane ``batch_size -> bool[B]`` scripted-lane mask for a mixed NPC policy."""
+    _SCRIPTED_NPC_LANE_MASK_FNS[fn] = lane_mask_fn
+    return fn
+
+
+def is_scripted_npc_policy(npc_policy: Any) -> bool:
+    """Return True only when ``npc_policy`` is a scripted bot policy (not ``None`` or a learned checkpoint)."""
+    if npc_policy is None:
+        return False
+    return npc_policy is scripted_sim_action or (npc_policy in _SCRIPTED_NPC_POLICIES)
+
+
+def npc_scripted_lane_mask(npc_policy: Any, batch_size: int) -> jax.Array | None:
+    """Return ``bool[B]`` marking lanes driven by a scripted NPC policy, or ``None`` when no lane is scripted."""
+    if npc_policy is None:
+        return None
+    lane_fn = _SCRIPTED_NPC_LANE_MASK_FNS.get(npc_policy)
+    if lane_fn is not None:
+        return lane_fn(batch_size).astype(jnp.bool_)
+    if is_scripted_npc_policy(npc_policy):
+        return jnp.ones((batch_size,), dtype=jnp.bool_)
+    return None
 
 
 __all__ = [
@@ -2586,11 +2622,15 @@ __all__ = [
     "default_l1_opponent_mix",
     "default_scripted_params",
     "defensive_bot_scripted_params",
+    "is_scripted_npc_policy",
     "low_arc_flash_throw_velocity",
     "low_arc_throw_velocity",
     "make_opponent_mix_npc_policy",
     "make_scripted_flat_policy",
     "make_scripted_sim_policy",
+    "npc_scripted_lane_mask",
+    "register_scripted_npc_lane_mask",
+    "register_scripted_npc_policy",
     "scripted_action_from_obs",
     "scripted_flat_action_from_obs",
     "scripted_sim_action",

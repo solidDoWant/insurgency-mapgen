@@ -279,6 +279,7 @@ def _run_post_combat_ext_hooks(
         pickups=state.pickups,
         gear=gear_before,
         ext_state=cur_ext,
+        scripted_viewer_mask=state.scripted_viewer_mask,
     )
     eff_cache_damage = expl_out.cache_damage
     if composed_ext.has_on_damage:
@@ -497,6 +498,7 @@ def sim_step(
     max_ticks: int | jax.Array | None = None,
     extensions: tuple[PluginExtensionSpec, ...] = (),
     full_refresh_mask: jax.Array | None = None,
+    scripted_viewer_mask: jax.Array | None = None,
     obs_agent_idx: int | None = None,
     obs_l0_only: bool = False,
     skip_obs: bool = False,
@@ -542,6 +544,7 @@ def sim_step(
 
     # 2. Visibility matrix, obscurants, sight memory, and optional SDF ray ring.
     effective_full_refresh = state.controlled_mask if full_refresh_mask is None else full_refresh_mask
+    effective_scripted_viewers = state.scripted_viewer_mask if scripted_viewer_mask is None else scripted_viewer_mask
     perc_updated = step_perception(
         k_perc,
         agents_moved,
@@ -552,6 +555,7 @@ def sim_step(
         tick=state.tick,
         gear=gear_before,
         full_refresh_mask=effective_full_refresh,
+        scripted_viewer_mask=effective_scripted_viewers,
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.
@@ -663,6 +667,7 @@ def sim_step(
         pickups=next_pickups,
         gear=next_gear,
         ext_state=cur_ext,
+        scripted_viewer_mask=None if state.scripted_viewer_mask is None else effective_scripted_viewers,
     )
     if composed_ext is not None and (composed_ext.has_on_spawn or composed_ext.has_on_tick):
         work_state, cur_ext = _run_post_step_ext_hooks(

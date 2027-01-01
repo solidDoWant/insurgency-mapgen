@@ -299,6 +299,7 @@ def sim_reset(
     extensions: tuple[PluginExtensionSpec, ...] = (),
     skip_perception: bool = False,
     skip_obs: bool = False,
+    scripted_viewer_mask: jax.Array | None = None,
 ) -> tuple[SimState, jax.Array]:
     """Allocate and populate a fresh batched ``SimState`` and initial observation.
 
@@ -400,7 +401,17 @@ def sim_reset(
         gear: GearToggleState | None = init_gear_state(b, caps, has_light=has_light, has_laser=False, has_nvg=False)
     else:
         gear = None
-    state = empty._replace(agents=agents, world=world, objectives=objectives, gear=gear)
+    state = empty._replace(
+        agents=agents,
+        world=world,
+        objectives=objectives,
+        gear=gear,
+        scripted_viewer_mask=(
+            empty.scripted_viewer_mask
+            if scripted_viewer_mask is None
+            else jnp.broadcast_to(jnp.asarray(scripted_viewer_mask, dtype=jnp.bool_), (b, a))
+        ),
+    )
     if extensions:
         composed_ext = compose_extensions(extensions)
         k_ext_init, k_ext_round, k_ext_spawn = jax.random.split(jax.random.split(k_state, 2)[1], 3)
@@ -433,6 +444,7 @@ def sim_reset(
             tick=state.tick,
             ray_refresh_stride=1,
             gear=state.gear,
+            scripted_viewer_mask=state.scripted_viewer_mask,
         )
     )
     wp_out = advance_waypoint_state(
@@ -668,6 +680,7 @@ def _finalize_stage_state(
     *,
     objectives: ObjectiveState | None = None,
     config: SimConfig | None = None,
+    scripted_viewer_mask: jax.Array | None = None,
 ) -> SimState:
     """Refresh waypoints and optional perception after stage or near-cache repositioning."""
     wp_out = advance_waypoint_state(
@@ -681,10 +694,11 @@ def _finalize_stage_state(
         waypoint_anchor_pos=wp_out.waypoint_anchor_pos,
         waypoint_stuck_ticks=wp_out.waypoint_stuck_ticks,
     )
+    eff_scripted = state.scripted_viewer_mask if scripted_viewer_mask is None else scripted_viewer_mask
     next_state = (
-        state._replace(agents=updated_agents)
+        state._replace(agents=updated_agents, scripted_viewer_mask=eff_scripted)
         if objectives is None
-        else state._replace(agents=updated_agents, objectives=objectives)
+        else state._replace(agents=updated_agents, objectives=objectives, scripted_viewer_mask=eff_scripted)
     )
     if config is not None:
         k_perc = jax.random.fold_in(key, 1)
@@ -698,6 +712,7 @@ def _finalize_stage_state(
             tick=next_state.tick,
             ray_refresh_stride=1,
             gear=next_state.gear,
+            scripted_viewer_mask=eff_scripted,
         )
         next_state = next_state._replace(perception=perc_updated)
     return next_state
@@ -713,6 +728,7 @@ def randomize_episode_stage(
     cache_stage_prob: float = 0.0,
     cache_near_spawn_prob: float = 0.0,
     config: SimConfig | None = None,
+    scripted_viewer_mask: jax.Array | None = None,
 ) -> SimState:
     """Sample an active objective stage and reposition teams to its spawns.
 
@@ -753,7 +769,9 @@ def randomize_episode_stage(
             cache_near_spawn_prob=cache_near_spawn_prob,
             stage=stage,
         )
-        return _finalize_stage_state(key, state, agents, tables, stage, config=config)
+        return _finalize_stage_state(
+            key, state, agents, tables, stage, config=config, scripted_viewer_mask=scripted_viewer_mask
+        )
 
     b = int(state.agents.alive.shape[0])
     k_stage, k_ctr = jax.random.split(key, 2)
@@ -827,7 +845,16 @@ def randomize_episode_stage(
         counterattack=counterattack,
         counter_ticks=counter_ticks,
     )
-    return _finalize_stage_state(key, state, agents, tables, stage, objectives=objectives, config=config)
+    return _finalize_stage_state(
+        key,
+        state,
+        agents,
+        tables,
+        stage,
+        objectives=objectives,
+        config=config,
+        scripted_viewer_mask=scripted_viewer_mask,
+    )
 
 
 def randomize_episode_round_clock(

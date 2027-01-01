@@ -496,6 +496,7 @@ class SimState(NamedTuple):
     pickups: PickupState | None = None  # optional ground pickup items and orders
     gear: GearToggleState | None = None  # optional per-agent light, laser, and NVG toggles
     ext_state: Any = None  # optional ExtensionState PyTree when server-plugin extensions are enabled
+    scripted_viewer_mask: jax.Array | None = None  # optional bool[B, A] True for scripted bots (250u foliage rule)
 
 
 class SimStaticTables(NamedTuple):
@@ -564,6 +565,9 @@ class SimStaticTables(NamedTuple):
     # Optional traced float32 scalar overriding DenseRewardShaping.nav_progress_scale so
     # multi-pass schedules (e.g. 0.0010 -> 0.0005 -> 0.0) reuse one XLA executable.
     nav_progress_scale: jax.Array | None = None
+    # Optional static plant foliage spheres for sight occlusion: float32[F, 4] or [B, F, 4]
+    # storing (x, y, z, radius) in map-local coordinates; rows with radius <= 0 are inert padding.
+    foliage_spheres: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -790,6 +794,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         perception=perception,
         world=world,
         objectives=objectives,
+        scripted_viewer_mask=jnp.zeros((b, a), dtype=jnp.bool_),
     )
 
 

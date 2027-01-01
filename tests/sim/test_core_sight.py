@@ -13,15 +13,19 @@ from mapgen.sim.core import ray_open as core_ray_open
 from mapgen.sim.core.sight import (
     DEFAULT_FLASH_FULL_TICKS,
     DEFAULT_SDF_STEPS,
+    FOLIAGE_SCRIPTED_RANGE,
     LONG_LINE_RANGE,
     RAY_KINDS,
     RayKind,
     bake_clearance_sdf,
     cast_ray_ring_sdf,
+    geometric_los_pairs,
     ray_open,
     step_perception,
 )
 from mapgen.sim.core.state import (
+    STANCE_CROUCH,
+    STANCE_STAND,
     BucketCaps,
     SimConfig,
     SimStaticTables,
@@ -36,6 +40,7 @@ def _make_tables(
     sight_table: jax.Array | None = None,
     hull_sdf_stand: jax.Array | None = None,
     hull_grid: jax.Array | None = None,
+    foliage_spheres: jax.Array | None = None,
 ) -> SimStaticTables:
     return SimStaticTables(
         area_centers=jnp.zeros((area_cap, 3), dtype=jnp.float32),
@@ -53,6 +58,7 @@ def _make_tables(
         hull_grid=hull_grid,
         hull_sdf_stand=hull_sdf_stand,
         sight_table=sight_table,
+        foliage_spheres=foliage_spheres,
     )
 
 
@@ -543,3 +549,180 @@ def test_ray_open_dda_catches_diagonal_thin_glass_and_grate() -> None:
     assert bool(ray_open(sdf_open, start, end, kind="blast", cell_size=cell_size, glass_mask=diag_mask)) is False
     assert bool(ray_open(sdf_open, start, end, kind="bullet", cell_size=cell_size, grate_mask=diag_mask)) is True
     assert bool(ray_open(sdf_open, start, end, kind="thing", cell_size=cell_size, grate_mask=diag_mask)) is False
+
+
+@pytest.mark.parametrize("sep", [200.0, 240.0, 260.0, 400.0])
+def test_foliage_bush100small_visible_standing_and_hidden_crouching(sep: float) -> None:
+    """A standing player behind a low bush100small (center z=28.05, r=39.51, top 67.56u < 69u) stays visible."""
+    caps = BucketCaps(agents=2, rays=16)
+    config = SimConfig(caps=caps, enable_rays=False)
+    state = init_empty_state(jax.random.PRNGKey(10), 1, caps)
+    vis = jnp.ones((64, 64), dtype=jnp.bool_)
+    # Real upright bush100small ball parameters relative to its origin on level ground.
+    bush_small = jnp.asarray([[0.5 * sep, 0.0, 28.05, 39.51]], dtype=jnp.float32)
+    tables = _make_tables(num_areas=2, sight_table=vis, foliage_spheres=bush_small)
+
+    standing_agents = state.agents._replace(
+        pos=jnp.asarray([[[0.0, 0.0, 0.0], [sep, 0.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
+        stance=jnp.full((1, 2), STANCE_STAND, dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+    )
+    perc_stand = step_perception(
+        jax.random.PRNGKey(11),
+        standing_agents,
+        state.perception,
+        state.world,
+        tables,
+        config,
+        tick=jnp.asarray([1], dtype=jnp.int32),
+    )
+    assert bool(perc_stand.sight_matrix[0, 0, 1])
+    assert bool(perc_stand.sight_matrix[0, 1, 0])
+    _assert_no_float64(perc_stand)
+
+    # Crouching eye height (44u) passes through the low bush and is blocked for trained viewers.
+    crouch_agents = standing_agents._replace(stance=jnp.full((1, 2), STANCE_CROUCH, dtype=jnp.int8))
+    perc_crouch = step_perception(
+        jax.random.PRNGKey(12),
+        crouch_agents,
+        state.perception,
+        state.world,
+        tables,
+        config,
+        tick=jnp.asarray([2], dtype=jnp.int32),
+    )
+    assert not bool(perc_crouch.sight_matrix[0, 0, 1])
+    assert not bool(perc_crouch.sight_matrix[0, 1, 0])
+
+
+@pytest.mark.parametrize(
+    ("sep", "expected_scripted_sees"),
+    [
+        (200.0, True),  # feet-to-eye = hypot(200, 69) ~= 211.6 < 250
+        (240.0, True),  # feet-to-eye = hypot(240, 69) ~= 249.7 < 250
+        (260.0, False),  # feet-to-eye = hypot(260, 69) ~= 269.0 >= 250
+        (400.0, False),  # feet-to-eye = hypot(400, 69) ~= 405.9 >= 250
+    ],
+)
+def test_foliage_bush100medium_hides_trained_all_ranges_and_scripted_beyond_250u(
+    sep: float,
+    expected_scripted_sees: bool,
+) -> None:
+    """A standing player behind bush100medium is hidden at all ranges for trained bots, and >=250u for scripted."""
+    caps = BucketCaps(agents=2, rays=16)
+    config = SimConfig(caps=caps, enable_rays=False)
+    state = init_empty_state(jax.random.PRNGKey(20), 1, caps)
+    vis = jnp.ones((64, 64), dtype=jnp.bool_)
+    # Real upright bush100medium ball (center z=42.62, r=55.44, top 98.06u) plus 191 padded rows
+    # to exercise the chunked fori_loop path at realistic 192-sphere map scale.
+    spheres_np = np.zeros((192, 4), dtype=np.float32)
+    spheres_np[173] = [0.5 * sep, 0.0, 42.62, 55.44]
+    bush_medium = jnp.asarray(spheres_np, dtype=jnp.float32)
+    tables = _make_tables(num_areas=2, sight_table=vis, foliage_spheres=bush_medium)
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[0.0, 0.0, 0.0], [sep, 0.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
+        stance=jnp.full((1, 2), STANCE_STAND, dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+    )
+
+    # Agent 0 is trained (scripted=False), Agent 1 is a scripted defender (scripted=True).
+    scripted_mask = jnp.asarray([[False, True]], dtype=jnp.bool_)
+    step_jit = jax.jit(
+        lambda ag, tbl, sm: step_perception(
+            jax.random.PRNGKey(21),
+            ag,
+            state.perception,
+            state.world,
+            tbl,
+            config,
+            tick=jnp.asarray([1], dtype=jnp.int32),
+            scripted_viewer_mask=sm,
+        )
+    )
+    perc = step_jit(agents, tables, scripted_mask)
+    assert not bool(perc.sight_matrix[0, 0, 1])
+    assert bool(perc.sight_matrix[0, 1, 0]) is expected_scripted_sees
+
+    # A sight line beside the bush stays clear for both viewers.
+    beside_agents = agents._replace(
+        pos=jnp.asarray([[[0.0, 120.0, 0.0], [sep, 120.0, 0.0]]], dtype=jnp.float32),
+    )
+    perc_beside = step_jit(beside_agents, tables, scripted_mask)
+    assert bool(perc_beside.sight_matrix[0, 0, 1])
+    assert bool(perc_beside.sight_matrix[0, 1, 0])
+
+
+def test_foliage_tilted_plant_geometry() -> None:
+    """Tilting a plant rotates its sphere center around its origin; standing eye clears tilted bush100small."""
+    caps = BucketCaps(agents=2, rays=16)
+    config = SimConfig(caps=caps, enable_rays=False)
+    state = init_empty_state(jax.random.PRNGKey(25), 1, caps)
+    vis = jnp.ones((64, 64), dtype=jnp.bool_)
+    # Tilt bush100small (center z=28.05, r=39.51) by 30 deg about X: center moves to (y=-28.05*sin30, z=28.05*cos30).
+    tilt_rad = np.deg2rad(30.0)
+    tilted_small = jnp.asarray(
+        [[200.0, -28.05 * np.sin(tilt_rad), 28.05 * np.cos(tilt_rad), 39.51]],
+        dtype=jnp.float32,
+    )
+    # Tilt bush100medium (center z=42.62, r=55.44) by 30 deg about X: top still reaches 42.62*cos30 + 55.44 = 92.35u.
+    tilted_med = jnp.asarray(
+        [[200.0, -42.62 * np.sin(tilt_rad), 42.62 * np.cos(tilt_rad), 55.44]],
+        dtype=jnp.float32,
+    )
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
+        stance=jnp.full((1, 2), STANCE_STAND, dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+    )
+
+    perc_small = step_perception(
+        jax.random.PRNGKey(26),
+        agents,
+        state.perception,
+        state.world,
+        _make_tables(num_areas=2, sight_table=vis, foliage_spheres=tilted_small),
+        config,
+        tick=jnp.asarray([1], dtype=jnp.int32),
+    )
+    assert bool(perc_small.sight_matrix[0, 0, 1])
+
+    perc_med = step_perception(
+        jax.random.PRNGKey(27),
+        agents,
+        state.perception,
+        state.world,
+        _make_tables(num_areas=2, sight_table=vis, foliage_spheres=tilted_med),
+        config,
+        tick=jnp.asarray([1], dtype=jnp.int32),
+    )
+    assert not bool(perc_med.sight_matrix[0, 0, 1])
+
+
+def test_foliage_bullets_pass_through() -> None:
+    """Bullets (geometric_los_pairs) pass through plants completely."""
+    caps = BucketCaps(agents=2, rays=16)
+    state = init_empty_state(jax.random.PRNGKey(30), 1, caps)
+    vis = jnp.ones((64, 64), dtype=jnp.bool_)
+    assert FOLIAGE_SCRIPTED_RANGE == 250.0
+    bush = jnp.asarray([[100.0, 0.0, 42.62, 55.44]], dtype=jnp.float32)
+    tables = _make_tables(num_areas=2, sight_table=vis, foliage_spheres=bush)
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
+        stance=jnp.full((1, 2), STANCE_STAND, dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+    )
+    geom_los = geometric_los_pairs(agents, tables)
+    assert bool(geom_los[0, 0, 1])
+    assert bool(geom_los[0, 1, 0])

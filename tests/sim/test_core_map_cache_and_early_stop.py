@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import foliage
 from mapgen.sim.core import (
     DEFAULT_EARLY_STOP_CONFIG,
     MAPSPEC_CACHE_ENV_VAR,
@@ -23,6 +25,8 @@ from mapgen.sim.core import (
     MapSpec,
     MapSpecPrefetcher,
     default_training_map_spec,
+    evaluate_l0_combat_on_map,
+    load_core_policy,
     load_map_spec_cache,
     load_or_build_map_spec,
     map_spec_cache_key,
@@ -32,8 +36,17 @@ from mapgen.sim.core import (
     train_level0_core,
 )
 from mapgen.sim.core import map_cache as map_cache_mod
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, make_level0_env, make_level2_env
+from mapgen.sim.core.exams import CoreExamConfig
+from mapgen.sim.core.exams_eval import _BASELINE_IDLE, _BASELINE_SCRIPTED, _exam_reset_scripted_mask
 from mapgen.sim.core.explosives import default_explosives_tables
-from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.map_bridge import pad_map_specs_to_common_shape
+from mapgen.sim.core.scripted_policy import is_scripted_npc_policy, scripted_sim_action
+from mapgen.sim.core.sight import FOLIAGE_SCRIPTED_RANGE
+from mapgen.sim.core.state import STANCE_STAND, TEAM_INSURGENT, TEAM_SECURITY, BucketCaps, SimConfig, init_empty_state
+from mapgen.sim.core.step import sim_step
+from mapgen.sim.core.step_actions import idle_sim_action
+from mapgen.sim.core.train_runner_pfsp import make_pfsp_defender_npc_policy
 from mapgen.sim.map import (
     SimArea,
     SimDoor,
@@ -937,3 +950,305 @@ def test_map_spec_cache_invalidates_when_builder_code_digest_changes(
     rebuilt = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
     assert len(read_calls) == 2
     _assert_map_specs_bit_exact(first, rebuilt)
+
+
+def test_map_spec_foliage_sidecar_load_pad_and_cache_invalidation(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """MapSpec loads .simfoliage.json shifted to map-local coords, warns if missing, and pads across maps."""
+    sim_dir = tmp_path / "sim_maps"
+    cache_dir = tmp_path / "mapspec_cache"
+    map_a_path = write_sim_map(_make_synthetic_sim_map("foliage_arena"), sim_dir)
+    map_b_path = write_sim_map(_make_synthetic_sim_map("bare_arena"), sim_dir)
+    map_c_path = write_sim_map(_make_synthetic_sim_map("empty_foliage_arena"), sim_dir)
+
+    digest = "a" * 64
+    (sim_dir / "foliage_arena.simmap.simsrc.json").write_text(json.dumps({"bsp_sha256": digest}), encoding="utf-8")
+    foliage_path = sim_dir / f"foliage_arena{foliage.SUFFIX}"
+    plant_v1 = foliage.foliage_of([[120.0, 80.0, 42.62, 55.44, 1.0]])
+    foliage.write_foliage(plant_v1, digest, foliage_path)
+
+    # Empty .simfoliage.json (plantless map) loads with no warning and foliage_spheres=None.
+    (sim_dir / "empty_foliage_arena.simmap.simsrc.json").write_text(
+        json.dumps({"bsp_sha256": digest}), encoding="utf-8"
+    )
+    foliage.write_foliage(foliage.foliage_of(), digest, sim_dir / f"empty_foliage_arena{foliage.SUFFIX}")
+
+    key_v1 = map_spec_cache_key(map_a_path, num_agents=4, num_rays=8, enable_rays=True)
+    with caplog.at_level(logging.WARNING, logger="mapgen.sim.core.map_bridge"):
+        spec_a = load_or_build_map_spec(map_a_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+        spec_c = load_or_build_map_spec(map_c_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+        assert not caplog.records
+        spec_b = load_or_build_map_spec(map_b_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert any("bare_arena" in r.getMessage() for r in caplog.records)
+    assert spec_a.tables.foliage_spheres is not None
+    assert spec_b.tables.foliage_spheres is None
+    # Plantless map with .simfoliage.json ("balls": []) stores an empty (0, 4) array, distinct from missing (None).
+    assert spec_c.tables.foliage_spheres is not None
+    assert spec_c.tables.foliage_spheres.shape == (0, 4)
+    origin = np.asarray(spec_a.origin_xy, dtype=np.float32)
+    np.testing.assert_allclose(
+        np.asarray(spec_a.tables.foliage_spheres),
+        [[120.0 - origin[0], 80.0 - origin[1], 42.62, 55.44]],
+        atol=1e-3,
+    )
+
+    # Cached reload is bit-exact.
+    spec_a_cached = load_or_build_map_spec(map_a_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    _assert_map_specs_bit_exact(spec_a, spec_a_cached)
+
+    # Multi-map padding gives both maps identical (1, 4) foliage_spheres with inert zeros on bare_arena.
+    padded_a, padded_b = pad_map_specs_to_common_shape([spec_a, spec_b])
+    assert padded_a.tables.foliage_spheres is not None
+    assert padded_b.tables.foliage_spheres is not None
+    assert padded_a.tables.foliage_spheres.shape == (1, 4)
+    assert padded_b.tables.foliage_spheres.shape == (1, 4)
+    np.testing.assert_allclose(np.asarray(padded_b.tables.foliage_spheres), np.zeros((1, 4), dtype=np.float32))
+
+    # Updating .simfoliage.json invalidates the cache key and reloads the new spheres.
+    plant_v2 = foliage.foliage_of([[120.0, 80.0, 42.62, 55.44, 1.0], [200.0, 90.0, 28.05, 39.51, 1.0]])
+    foliage.write_foliage(plant_v2, digest, foliage_path)
+    key_v2 = map_spec_cache_key(map_a_path, num_agents=4, num_rays=8, enable_rays=True)
+    assert key_v2 != key_v1
+    spec_a_v2 = load_or_build_map_spec(map_a_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert spec_a_v2.tables.foliage_spheres is not None
+    assert spec_a_v2.tables.foliage_spheres.shape == (2, 4)
+
+    # Mismatched bsp_sha256 raises FoliageError.
+    foliage.write_foliage(plant_v2, "b" * 64, foliage_path)
+    with pytest.raises(foliage.FoliageError):
+        load_or_build_map_spec(map_a_path, cache_dir=None, num_agents=4, num_rays=8, enable_rays=True)
+
+    # Missing .simmap.simsrc.json (and no BSP) refuses unverified .simfoliage.json.
+    (sim_dir / "foliage_arena.simmap.simsrc.json").unlink()
+    with pytest.raises(foliage.FoliageError):
+        load_or_build_map_spec(map_a_path, cache_dir=None, num_agents=4, num_rays=8, enable_rays=True)
+
+
+def test_map_spec_require_foliage_raises_even_on_warm_cache(tmp_path: Path) -> None:
+    """require_foliage=True raises FoliageError on warm cache if missing, but allows verified empty sidecars."""
+    sim_dir = tmp_path / "sim_maps"
+    cache_dir = tmp_path / "mapspec_cache"
+    bare_path = write_sim_map(_make_synthetic_sim_map("bare_req_arena"), sim_dir)
+    empty_path = write_sim_map(_make_synthetic_sim_map("empty_req_arena"), sim_dir)
+
+    digest = "c" * 64
+    (sim_dir / "empty_req_arena.simmap.simsrc.json").write_text(json.dumps({"bsp_sha256": digest}), encoding="utf-8")
+    foliage.write_foliage(foliage.foliage_of(), digest, sim_dir / f"empty_req_arena{foliage.SUFFIX}")
+
+    # Populate warm caches first with require_foliage=False.
+    bare_spec = load_or_build_map_spec(bare_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    empty_spec = load_or_build_map_spec(empty_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert bare_spec.tables.foliage_spheres is None
+    assert empty_spec.tables.foliage_spheres is not None
+    assert empty_spec.tables.foliage_spheres.shape == (0, 4)
+
+    # Warm-cache reload with require_foliage=True rejects missing sidecar, accepts verified empty sidecar.
+    with pytest.raises(foliage.FoliageError):
+        load_or_build_map_spec(
+            bare_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True, require_foliage=True
+        )
+    reloaded = load_or_build_map_spec(
+        empty_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True, require_foliage=True
+    )
+    assert reloaded.tables.foliage_spheres is not None
+    assert reloaded.tables.foliage_spheres.shape == (0, 4)
+
+
+def test_foliage_adapter_and_exam_scripted_viewer_mask_wiring() -> None:
+    """Adapters and exams set SimState.scripted_viewer_mask accurately for scripted vs learned policies."""
+    base_spec = default_training_map_spec(num_agents=2, num_rays=16)
+    caps = BucketCaps(agents=2, rays=16)
+    config = SimConfig(caps=caps, enable_rays=False, enable_objectives=False, enable_explosives=False)
+    state = init_empty_state(jax.random.PRNGKey(30), 1, caps)
+    n_areas = int(base_spec.tables.area_centers.shape[0])
+    vis = jnp.ones((n_areas, n_areas), dtype=jnp.bool_)
+
+    # Place players 200u apart (< FOLIAGE_SCRIPTED_RANGE = 250u) with bush100medium between them.
+    assert FOLIAGE_SCRIPTED_RANGE == 250.0
+    bush = jnp.asarray([[100.0, 0.0, 42.62, 55.44]], dtype=jnp.float32)
+    spawn_zones = jnp.asarray([[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32)
+    tables = base_spec.tables._replace(
+        sight_table=vis,
+        foliage_spheres=bush,
+        spawn_zones=spawn_zones,
+    )
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
+        stance=jnp.full((1, 2), STANCE_STAND, dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+    )
+
+    # Direct sim_step without explicit scripted_viewer_mask blocks both viewers even if controlled_mask is set.
+    sim_state = state._replace(agents=agents, controlled_mask=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    next_learned, _ = sim_step(
+        jax.random.PRNGKey(31),
+        sim_state,
+        idle_sim_action(1, caps.agents),
+        tables,
+        config,
+        skip_obs=True,
+    )
+    assert not bool(next_learned.perception.sight_matrix[0, 0, 1])
+    assert not bool(next_learned.perception.sight_matrix[0, 1, 0])
+
+    # Standard make_level0_env with npc_policy=scripted_sim_action has controlled_mask=None,
+    # yet sets scripted_viewer_mask on both tick-0 reset and step.
+    l0_config = SimConfig(caps=caps, enable_rays=True, enable_objectives=False, enable_explosives=False)
+    _, reset_fn, step_fn = make_level0_env(
+        tables,
+        l0_config,
+        batch_size=1,
+        controlled_agent=0,
+        npc_policy=scripted_sim_action,
+        auto_reset=False,
+    )
+    env_state, _ = reset_fn(jax.random.PRNGKey(32), tables)
+    assert env_state.controlled_mask is None
+    assert not bool(env_state.perception.sight_matrix[0, 0, 1])
+    assert bool(env_state.perception.sight_matrix[0, 1, 0])
+
+    stepped_state, _ = step_fn(
+        jax.random.PRNGKey(33),
+        env_state,
+        jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32),
+        tables,
+    )
+    assert not bool(stepped_state.perception.sight_matrix[0, 0, 1])
+    assert bool(stepped_state.perception.sight_matrix[0, 1, 0])
+
+    # A learned checkpoint passed as npc_policy is NOT scripted: both sides stay blocked at 200u.
+    def _learned_npc_stub(
+        key: jax.Array, state_in: object, params_in: object, cfg_in: object, *, rules: object = None
+    ) -> object:
+        del key, state_in, params_in, cfg_in, rules
+        return idle_sim_action(1, caps.agents)
+
+    assert is_scripted_npc_policy(scripted_sim_action) is True
+    assert is_scripted_npc_policy(_learned_npc_stub) is False
+    _, learned_reset_fn, learned_step_fn = make_level0_env(
+        tables,
+        l0_config,
+        batch_size=1,
+        controlled_agent=0,
+        npc_policy=_learned_npc_stub,  # ty: ignore[invalid-argument-type]
+        auto_reset=False,
+    )
+    learned_state, _ = learned_reset_fn(jax.random.PRNGKey(34), tables)
+    assert not bool(learned_state.perception.sight_matrix[0, 0, 1])
+    assert not bool(learned_state.perception.sight_matrix[0, 1, 0])
+    learned_after, _ = learned_step_fn(
+        jax.random.PRNGKey(35),
+        learned_state,
+        jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32),
+        tables,
+    )
+    assert not bool(learned_after.perception.sight_matrix[0, 0, 1])
+    assert not bool(learned_after.perception.sight_matrix[0, 1, 0])
+
+    # controlled_mask_fn picking defender (agent 1) makes agent 1 trained (blocked at 200u)
+    # and agent 0 scripted (sees through bush at 200u) right at tick 0.
+    _, def_ctrl_reset, _ = make_level2_env(
+        tables,
+        config,
+        batch_size=1,
+        controlled_agent=1,
+        controlled_mask_fn=lambda key, state, tables, config: jnp.asarray([[False, True]], dtype=jnp.bool_),
+        npc_policy=scripted_sim_action,
+        auto_reset=False,
+    )
+    def_ctrl_state, _ = def_ctrl_reset(jax.random.PRNGKey(36), tables)
+    assert bool(def_ctrl_state.perception.sight_matrix[0, 0, 1])
+    assert not bool(def_ctrl_state.perception.sight_matrix[0, 1, 0])
+
+    # Scripted exam baseline marks ALL slots scripted; idle baseline marks only non-controlled slots.
+    scripted_bl = _exam_reset_scripted_mask(
+        1,
+        2,
+        controlled_agent=0,
+        control_full_team=False,
+        all_scripted=(jnp.int32(_BASELINE_SCRIPTED) == jnp.int32(_BASELINE_SCRIPTED)),
+    )
+    assert bool(jnp.all(scripted_bl))
+    idle_bl = _exam_reset_scripted_mask(
+        1,
+        2,
+        controlled_agent=0,
+        control_full_team=False,
+        all_scripted=(jnp.int32(_BASELINE_IDLE) == jnp.int32(_BASELINE_SCRIPTED)),
+    )
+    assert not bool(idle_bl[0, 0])
+    assert bool(idle_bl[0, 1])
+
+
+def test_l0_combat_exam_all_modes_and_mixed_pfsp_per_lane_foliage(tmp_path: Path) -> None:
+    """L0 combat exam runs cleanly in policy/scripted/idle modes, and mixed PFSP sets per-lane scripted sight."""
+    base_spec = default_training_map_spec(num_agents=2, num_rays=16)
+    bush = jnp.asarray([[100.0, 0.0, 42.62, 55.44]], dtype=jnp.float32)
+    spec_with_bush = base_spec._replace(tables=base_spec.tables._replace(foliage_spheres=bush))
+
+    run_dir = tmp_path / "tiny_l0_run"
+    cfg = CoreTrainConfig(
+        iterations=1,
+        horizon=2,
+        batch_size=2,
+        num_minibatches=2,
+        num_epochs=1,
+        hidden_dim=16,
+        max_ticks=8,
+        seed=13,
+    )
+    train_level0_core([spec_with_bush], run_dir, cfg)
+    policy = load_core_policy(run_dir / "checkpoints" / "latest")
+
+    # 1. L0 combat exam completes without pytree mismatch in every mode (policy, scripted, idle).
+    exam_cfg = CoreExamConfig(episodes_per_map=2, seed=21)
+    for mode in ("policy", "scripted", "idle"):
+        metrics = evaluate_l0_combat_on_map(
+            spec_with_bush,
+            policy if mode == "policy" else None,
+            cfg=exam_cfg,
+            mode=mode,
+            max_ticks=4,
+        )
+        assert np.isfinite(metrics.win_rate)
+
+    # 2. Mixed PFSP defender policy (scripted_weight=0.5) sets per-lane scripted_viewer_mask:
+    # lanes 0..1 are scripted (defender sees through bush at 200u), lanes 2..3 are learned (blocked at 200u).
+    mixed_npc = make_pfsp_defender_npc_policy(policy, scripted_weight=0.5)
+    caps = base_spec.config.caps
+    l0_cfg = SimConfig(caps=caps, enable_rays=True, enable_objectives=False, enable_explosives=False)
+    vis = jnp.ones((caps.areas, caps.areas), dtype=jnp.bool_)
+    spawn_zones = jnp.asarray([[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32)
+    duel_tables = base_spec.tables._replace(
+        sight_table=vis,
+        sight_bvh=None,
+        foliage_spheres=bush,
+        spawn_zones=spawn_zones,
+        spawn_points=None,
+    )
+    _, reset_fn, step_fn = make_level0_env(
+        duel_tables,
+        l0_cfg,
+        batch_size=4,
+        controlled_agent=0,
+        npc_policy=mixed_npc,
+        auto_reset=False,
+    )
+    st0, _ = reset_fn(jax.random.PRNGKey(40), duel_tables)
+    assert st0.scripted_viewer_mask is not None
+    np.testing.assert_array_equal(
+        np.asarray(st0.scripted_viewer_mask),
+        [[False, True], [False, True], [False, False], [False, False]],
+    )
+    # Controlled attacker (agent 0) blocked on all 4 lanes; defender (agent 1) sees ONLY on scripted lanes 0..1.
+    np.testing.assert_array_equal(np.asarray(st0.perception.sight_matrix[:, 0, 1]), [False, False, False, False])
+    np.testing.assert_array_equal(np.asarray(st0.perception.sight_matrix[:, 1, 0]), [True, True, False, False])
+
+    st1, _ = step_fn(jax.random.PRNGKey(41), st0, jnp.zeros((4, FLAT_ACTION_DIM), dtype=jnp.float32), duel_tables)
+    np.testing.assert_array_equal(np.asarray(st1.perception.sight_matrix[:, 0, 1]), [False, False, False, False])
+    np.testing.assert_array_equal(np.asarray(st1.perception.sight_matrix[:, 1, 0]), [True, True, False, False])

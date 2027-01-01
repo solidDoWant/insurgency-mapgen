@@ -63,7 +63,12 @@ from mapgen.sim.core.hierarchy import (
 )
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.objectives import ObjectiveRules
-from mapgen.sim.core.scripted_policy import scripted_sim_action
+from mapgen.sim.core.scripted_policy import (
+    is_scripted_npc_policy,
+    register_scripted_npc_lane_mask,
+    register_scripted_npc_policy,
+    scripted_sim_action,
+)
 from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
@@ -289,7 +294,25 @@ class _PfspEnvCtx:
     drop_macro_obs: bool = False
 
 
-def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
+def _pfsp_scripted_viewer_mask(ctx: _PfspEnvCtx, use_learned_opp: jax.Array | bool) -> jax.Array:
+    """Return ``bool[B, A]`` marking scripted opponent slots (False when using learned PFSP opponent)."""
+    fallback_is_scripted = ctx.npc_policy is None or is_scripted_npc_policy(ctx.npc_policy)
+    if not fallback_is_scripted:
+        return jnp.zeros((ctx.batch_size, ctx.num_agents), dtype=jnp.bool_)
+    non_ctrl = jnp.broadcast_to(
+        (jnp.arange(ctx.num_agents, dtype=jnp.int32) != jnp.int32(ctx.controlled_agent))[None, :],
+        (ctx.batch_size, ctx.num_agents),
+    )
+    return (~jnp.asarray(use_learned_opp, dtype=jnp.bool_)) & non_ctrl
+
+
+def _pfsp_reset_sim(
+    ctx: _PfspEnvCtx,
+    key: PRNGKey,
+    params: SimStaticTables,
+    *,
+    use_learned_opp: jax.Array | bool = False,
+) -> tuple[SimState, jax.Array]:
     """Reset the underlying ``SimState`` and return ``(sim_state, controlled_obs)``."""
     k_sim, k_def, k_pickup = jax.random.split(key, 3)
     zones = params.objective_zones
@@ -302,6 +325,7 @@ def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> 
     stage_refreshes_perc = run_stage_rand and (eff_stages > 1 or ctx.cache_near_spawn_prob > 0.0)
     var_def = ctx.min_defenders is not None or ctx.max_defenders is not None
     obs_dirty = run_stage_rand or ctx.randomize_round_clock or var_def
+    pfsp_scripted = _pfsp_scripted_viewer_mask(ctx, use_learned_opp)
     sim_state, full_obs = sim_reset(
         k_sim,
         params,
@@ -310,6 +334,7 @@ def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> 
         rules=ctx.active_rules,
         skip_perception=stage_refreshes_perc,
         skip_obs=obs_dirty,
+        scripted_viewer_mask=pfsp_scripted,
     )
     if run_stage_rand:
         k_stage = jax.random.fold_in(key, 7)
@@ -321,6 +346,7 @@ def _pfsp_reset_sim(ctx: _PfspEnvCtx, key: PRNGKey, params: SimStaticTables) -> 
             cache_stage_prob=ctx.cache_stage_prob,
             cache_near_spawn_prob=ctx.cache_near_spawn_prob,
             config=ctx.config,
+            scripted_viewer_mask=pfsp_scripted,
         )
     if ctx.randomize_round_clock:
         k_clock = jax.random.fold_in(key, 8)
@@ -416,7 +442,7 @@ def _pfsp_finalize_reset(
     delta_episodes: jax.Array,
 ) -> tuple[_PfspCarry, jax.Array]:
     """Auto-reset done lanes while preserving PFSP opponent weights and cumulative counters."""
-    reset_sim_state, reset_obs = _pfsp_reset_sim(ctx, k_rst, params)
+    reset_sim_state, reset_obs = _pfsp_reset_sim(ctx, k_rst, params, use_learned_opp=state.use_learned_opp)
     next_sim_state = _select_lane_mask(done, reset_sim_state, post_state)
     next_obs = jnp.where(done[:, None], reset_obs, final_obs)
     next_hidden = jnp.where(done[:, None, None], jnp.float32(0.0), next_opp_hidden)
@@ -458,8 +484,16 @@ def _make_pfsp_single_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, Si
         merged = _merge_controlled_action(
             ctrl_action, opp_action, ctx.num_agents, ctx.controlled_agent, controlled_mask=None
         )
+        pfsp_scripted_mask = _pfsp_scripted_viewer_mask(ctx, state.use_learned_opp)
         post_state, out = sim_step(
-            k_sim, state.env_state, merged, params, ctx.config, rules=ctx.active_rules, max_ticks=ctx.resolved_max
+            k_sim,
+            state.env_state,
+            merged,
+            params,
+            ctx.config,
+            rules=ctx.active_rules,
+            max_ticks=ctx.resolved_max,
+            scripted_viewer_mask=pfsp_scripted_mask,
         )
         base_obs = slice_l0_obs(out.obs, ctx.config.caps) if ctx.drop_macro_obs else out.obs
         final_obs = _extract_commander_obs(
@@ -587,8 +621,16 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
             merged = _merge_controlled_action(
                 tick_ctrl_action, opp_action, ctx.num_agents, ctx.controlled_agent, controlled_mask=None
             )
+            pfsp_scripted_mask = _pfsp_scripted_viewer_mask(ctx, state.use_learned_opp)
             stepped_state, out = sim_step(
-                k_sim, sc.state, merged, params, ctx.config, rules=ctx.active_rules, max_ticks=ctx.resolved_max
+                k_sim,
+                sc.state,
+                merged,
+                params,
+                ctx.config,
+                rules=ctx.active_rules,
+                max_ticks=ctx.resolved_max,
+                scripted_viewer_mask=pfsp_scripted_mask,
             )
             was_done = sc.done
             step_obs = _extract_commander_obs(
@@ -1257,6 +1299,19 @@ def make_pfsp_defender_npc_policy(
         lane_frac = (jnp.arange(batch_size, dtype=jnp.float32) + jnp.float32(0.5)) / jnp.float32(max(batch_size, 1))
         use_learned_lane = lane_frac >= jnp.float32(scripted_weight)
         return _blend_sim_actions_by_lane(use_learned_lane, learned_act, scripted_act)
+
+    if is_scripted_npc_policy(fallback_npc) and scripted_weight > 0.0:
+        if scripted_weight >= 1.0:
+            register_scripted_npc_policy(pfsp_defender_npc_policy)
+        else:
+
+            def _pfsp_scripted_lanes(batch_size: int) -> jax.Array:
+                lane_frac = (jnp.arange(batch_size, dtype=jnp.float32) + jnp.float32(0.5)) / jnp.float32(
+                    max(batch_size, 1)
+                )
+                return lane_frac < jnp.float32(scripted_weight)
+
+            register_scripted_npc_lane_mask(pfsp_defender_npc_policy, _pfsp_scripted_lanes)
 
     return pfsp_defender_npc_policy
 
