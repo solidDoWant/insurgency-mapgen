@@ -1426,7 +1426,9 @@ def _build_hearing_obs_single(
     dir_fwd_a = ux_a * fwd_xy[:, None, 0] + uy_a * fwd_xy[:, None, 1]
     dir_right_a = ux_a * right_xy[:, None, 0] + uy_a * right_xy[:, None, 1]
 
-    recent_fire = agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0)
+    recent_fire = (agents.weapon.fire_cooldown.astype(jnp.float32) > jnp.float32(0.0)) & (
+        agents.weapon.slot != jnp.int8(WEAPON_SLOT_KNIFE)
+    )
     if fired is not None:
         fired_mask = jnp.asarray(fired, dtype=jnp.bool_)
         src_shooting = fired_mask | (agents.alive & recent_fire)
@@ -1610,15 +1612,16 @@ def _weapon_posture_obs_features_single(
         ),
         jnp.float32(0.0),
     )
+    active_cd = jnp.where(
+        agents.weapon.slot[:, agent_idx] == jnp.int8(WEAPON_SLOT_KNIFE),
+        agents.weapon.melee_cooldown[:, agent_idx].astype(jnp.float32),
+        agents.weapon.fire_cooldown[:, agent_idx].astype(jnp.float32),
+    )
     weapon_ready_norm = jnp.where(
         is_reloading,
         jnp.float32(0.0),
         jnp.clip(
-            jnp.maximum(
-                agents.weapon.draw_timer[:, agent_idx].astype(jnp.float32),
-                agents.weapon.fire_cooldown[:, agent_idx].astype(jnp.float32),
-            )
-            / jnp.float32(3.0),
+            jnp.maximum(agents.weapon.draw_timer[:, agent_idx].astype(jnp.float32), active_cd) / jnp.float32(3.0),
             jnp.float32(0.0),
             jnp.float32(1.0),
         ),
@@ -1882,7 +1885,11 @@ def build_obs_single(
             agents.weapon.ammo_in_clip[:, agent_idx].astype(jnp.float32) / jnp.float32(30.0),
             agents.weapon.ammo_reserve[:, agent_idx].astype(jnp.float32) / jnp.float32(120.0),
             (agents.weapon.ammo_in_clip[:, agent_idx] <= jnp.int16(0)).astype(jnp.float32),
-            (agents.weapon.slot[:, agent_idx] > jnp.int8(0)).astype(jnp.float32),
+            jnp.clip(
+                agents.weapon.slot[:, agent_idx].astype(jnp.float32) / jnp.float32(WEAPON_SLOT_KNIFE),
+                jnp.float32(0.0),
+                jnp.float32(1.0),
+            ),
             has_other_slot.astype(jnp.float32),
             other_slot_ammo_norm,
             is_reloading.astype(jnp.float32),

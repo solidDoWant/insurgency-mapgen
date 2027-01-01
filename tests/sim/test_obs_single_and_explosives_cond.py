@@ -38,9 +38,13 @@ from mapgen.sim.core.explosives import (
 from mapgen.sim.core.state import (
     TEAM_INSURGENT,
     TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
+    WEAPON_SLOT_PRIMARY,
+    WEAPON_SLOT_SECONDARY,
     init_gear_state,
     init_pickup_state,
 )
+from mapgen.sim.core.step_obs import OBS_WEAPON_SLOT_IDX
 
 
 def _make_rich_obs_state(
@@ -133,7 +137,8 @@ def _make_rich_obs_state(
         draw_timer=jnp.asarray(rng.uniform(0.0, 0.8, size=(batch_size, num_agents)), dtype=jnp.float32),
         other_slot_weapon_id=jnp.asarray(rng.integers(-1, 4, size=(batch_size, num_agents)), dtype=jnp.int32),
         other_slot_clip=jnp.asarray(rng.integers(0, 20, size=(batch_size, num_agents)), dtype=jnp.int16),
-        slot=jnp.asarray(rng.integers(0, 2, size=(batch_size, num_agents)), dtype=jnp.int8),
+        slot=jnp.asarray(rng.integers(0, WEAPON_SLOT_KNIFE + 1, size=(batch_size, num_agents)), dtype=jnp.int8),
+        melee_cooldown=jnp.asarray(rng.uniform(0.0, 1.0, size=(batch_size, num_agents)), dtype=jnp.float32),
     )
     motor = state.agents.motor._replace(
         lean=jnp.asarray(rng.uniform(-1.0, 1.0, size=(batch_size, num_agents)), dtype=jnp.float32),
@@ -300,6 +305,94 @@ def test_build_obs_single_no_noise_no_rays_and_no_sound() -> None:
     for agent_idx in (0, 3, 6):
         got = build_obs_single(state, config, agent_idx=agent_idx, max_ticks=600, tables=tables, fired=fired)
         np.testing.assert_allclose(np.asarray(got), np.asarray(full_obs[:, agent_idx, :]), atol=1e-6, rtol=0.0)
+
+
+@pytest.mark.parametrize("l0_only", [False, True])
+def test_build_obs_single_weapon_slots_and_knife_readiness_parity(l0_only: bool) -> None:
+    """``build_obs_single`` matches ``build_obs`` bit-exactly across all 3 weapon slots and knife readiness."""
+    state, tables, config, _, enemy_yaw_known = _make_rich_obs_state(
+        seed=303,
+        batch_size=4,
+        num_agents=10,
+        aim_obs_noise_scale=0.0,
+        enemy_weapon_unknown_prob=0.0,
+    )
+    agent_idx = 0
+    # Configure the 4 batch lanes for agent 0:
+    #   lane 0: primary (slot=0)
+    #   lane 1: secondary/pistol (slot=1)
+    #   lane 2: knife (slot=2) with melee_cooldown == 0.0 (and fire_cooldown > 0 to verify melee_cooldown is used)
+    #   lane 3: knife (slot=2) with melee_cooldown == 0.75 (and fire_cooldown == 0.0)
+    # Also place an enemy (agent 5) in slot=WEAPON_SLOT_KNIFE with fire_cooldown > 0 to verify hearing parity.
+    slot = state.agents.weapon.slot.at[:, agent_idx].set(
+        jnp.asarray(
+            [WEAPON_SLOT_PRIMARY, WEAPON_SLOT_SECONDARY, WEAPON_SLOT_KNIFE, WEAPON_SLOT_KNIFE],
+            dtype=jnp.int8,
+        )
+    )
+    slot = slot.at[:, 5].set(jnp.int8(WEAPON_SLOT_KNIFE))
+    fire_cd = state.agents.weapon.fire_cooldown.at[:, agent_idx].set(
+        jnp.asarray([0.3, 0.6, 0.9, 0.0], dtype=jnp.float32)
+    )
+    fire_cd = fire_cd.at[:, 5].set(jnp.float32(0.5))
+    melee_cd = state.agents.weapon.melee_cooldown.at[:, agent_idx].set(
+        jnp.asarray([0.9, 0.9, 0.0, 0.75], dtype=jnp.float32)
+    )
+    draw_timer = state.agents.weapon.draw_timer.at[:, agent_idx].set(jnp.float32(0.0))
+    reload_kind = state.agents.weapon.reload_kind.at[:, agent_idx].set(jnp.int8(0))
+    alive = state.agents.alive.at[:, agent_idx].set(True).at[:, 5].set(True)
+    active_mask = state.agents.active_mask.at[:, agent_idx].set(True).at[:, 5].set(True)
+
+    state = state._replace(
+        agents=state.agents._replace(
+            alive=alive,
+            active_mask=active_mask,
+            weapon=state.agents.weapon._replace(
+                slot=slot,
+                fire_cooldown=fire_cd,
+                melee_cooldown=melee_cd,
+                draw_timer=draw_timer,
+                reload_kind=reload_kind,
+            ),
+        )
+    )
+    fired = jnp.zeros_like(state.agents.alive)
+
+    full_obs = build_obs(
+        state,
+        config,
+        max_ticks=600,
+        tables=tables,
+        fired=fired,
+        enemy_yaw_known=enemy_yaw_known,
+    )
+    expected = slice_l0_obs(full_obs, config.caps)[:, agent_idx, :] if l0_only else full_obs[:, agent_idx, :]
+    got = build_obs_single(
+        state,
+        config,
+        agent_idx=agent_idx,
+        max_ticks=600,
+        tables=tables,
+        fired=fired,
+        enemy_yaw_known=enemy_yaw_known,
+        l0_only=l0_only,
+    )
+
+    # Bit-exact parity across every channel.
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
+    # Explicitly verify obs index 20 (weapon slot) and obs index 25 (weapon_ready_norm).
+    np.testing.assert_allclose(
+        np.asarray(got[:, OBS_WEAPON_SLOT_IDX]),
+        np.asarray([0.0, 0.5, 1.0, 1.0], dtype=np.float32),
+        atol=0.0,
+        rtol=0.0,
+    )
+    np.testing.assert_allclose(
+        np.asarray(got[:, 25]),
+        np.asarray([0.3 / 3.0, 0.6 / 3.0, 0.0, 0.75 / 3.0], dtype=np.float32),
+        atol=1e-6,
+        rtol=0.0,
+    )
 
 
 def test_sim_step_obs_agent_idx_matches_full_sim_step() -> None:
