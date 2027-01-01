@@ -172,6 +172,17 @@ def test_displacements_in_the_area_of_the_sky_camera_are_left_out(tmp_path: Path
     assert len(load_collision_mesh(slope).faces) > 0
 
 
+def test_a_bsp_that_was_used_before_gives_the_same_mesh_as_a_fresh_one(tmp_path: Path) -> None:
+    bsp = BSP(BOX)
+    bsp.ents.create_ent(classname="sky_camera", origin="-128 -128 64")
+    bsp.save(str(tmp_path / "sky.bsp"))
+    used = BSP(tmp_path / "sky.bsp")
+    assert used.bmodels  # parsing them empties the raw lumps that the sky areas are read from
+
+    assert len(mesh_from_brushes(collision_brushes(used)).faces) == 0
+    assert len(load_collision_mesh(tmp_path / "sky.bsp", bsp=used).faces) == 0
+
+
 RULES_BSP = BOX.parent.parent / "collision_rules" / "collision_rules.bsp"
 # Pad centres of the control, no-physics, no-hull and no-ray displacements.
 PAD_X = {"control": -768.0, "no_physics": -512.0, "no_hull": -256.0, "no_ray": 0.0}
