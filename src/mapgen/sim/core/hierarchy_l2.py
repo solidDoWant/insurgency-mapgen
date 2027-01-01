@@ -81,6 +81,7 @@ from mapgen.sim.core.hierarchy_directives import (
 )
 from mapgen.sim.core.hierarchy_frozen import (
     _decode_per_agent_flat_actions,
+    can_use_l0_only_obs,
     eval_frozen_policy_per_agent,
     policy_action_layout_version,
     policy_hidden_dim,
@@ -127,6 +128,7 @@ from mapgen.sim.core.step import (
     randomize_episode_stage,
     sim_reset,
     sim_step,
+    slice_l0_obs,
 )
 from mapgen.sim.env_contract import (
     ArraySpec,
@@ -603,6 +605,172 @@ class _CommanderEnvCtx:
     l0_policy: LoadedCorePolicy | None
     min_defenders: int | None
     max_defenders: int | None
+    ctrl_start: int = 0
+    ctrl_stop: int = 0
+    l0_use_l0_only_obs: bool = False
+
+
+def _pad_ctrl_slots(arr: jax.Array, *, pad_left: int, pad_right: int) -> jax.Array:
+    """Pad ``[B, K, D]`` controlled-slot tensor back to ``[B, A, D]`` with zeros on uncontrolled slots."""
+    if pad_left == 0 and pad_right == 0:
+        return arr
+    return jnp.pad(arr, [(0, 0), (pad_left, pad_right), (0, 0)])
+
+
+def _scatter_ctrl_slots(full: jax.Array, ctrl: jax.Array, *, s0: int, s1: int) -> jax.Array:
+    """Write ``[B, K, D]`` controlled-slot values into ``full[:, s0:s1, :]``."""
+    if s0 == 0 and s1 == int(full.shape[1]):
+        return ctrl
+    return full.at[:, s0:s1, :].set(ctrl)
+
+
+def _resolve_ctrl_slot_bounds(
+    controlled_mask_fn: ControlledMaskFn | None,
+    num_agents: int,
+    controlled_agent: int,
+) -> tuple[int, int]:
+    """Return ``(ctrl_start, ctrl_stop)`` agent slice bounds covering all possibly controlled slots."""
+    if controlled_mask_fn is None and num_agents >= 2:
+        n_att = num_agents // 2
+        return (0, n_att) if controlled_agent < n_att else (n_att, num_agents)
+    return 0, num_agents
+
+
+def _eval_commander_l1_on_ctrl(
+    ctx: _CommanderEnvCtx,
+    lower_policy: LoadedCorePolicy,
+    *,
+    st: SimState,
+    prev_h: jax.Array,
+    done: jax.Array,
+    orders: BotOrder,
+    params: SimStaticTables,
+    s0: int,
+    s1: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Evaluate frozen L1 policy on controlled slots ``[s0, s1)`` and return padded outputs + full obs."""
+    pad_left, pad_right = s0, ctx.num_agents - s1
+    is_l1_act = int(lower_policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
+    obs_full_ctrl = _build_obs(st, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)[:, s0:s1, :]
+    l2_order_ctrl = project_l2_order_obs(orders, st.agents)[:, s0:s1, :]
+    l1_mask_ctrl = (
+        l1_utility_action_mask(st.agents, st.pickups, st.world)[:, s0:s1, :]
+        if is_l1_act
+        else ordnance_action_mask(st.agents, st.pickups, st.world)[:, s0:s1, :]
+    )
+    cand_l1_ctrl, cand_h_ctrl = eval_frozen_policy_per_agent(
+        lower_policy,
+        obs_full_ctrl,
+        prev_h[:, s0:s1, :],
+        done,
+        suffix_all=l2_order_ctrl,
+        require_suffix=True,
+        categorical_masks=(l1_mask_ctrl,),
+    )
+    return (
+        _pad_ctrl_slots(cand_l1_ctrl, pad_left=pad_left, pad_right=pad_right),
+        _scatter_ctrl_slots(prev_h, cand_h_ctrl, s0=s0, s1=s1),
+        obs_full_ctrl,
+    )
+
+
+def _decode_commander_l0_ctrl(
+    ctx: _CommanderEnvCtx,
+    l0_policy: LoadedCorePolicy,
+    carry: _HierStrideCarry,
+    *,
+    obs_l0_ctrl: jax.Array,
+    directive: L1Directive,
+    ord_mask_ctrl: jax.Array,
+    s0: int,
+    s1: int,
+) -> tuple[SimAction, jax.Array]:
+    """Evaluate frozen L0 on controlled slots ``[s0, s1)`` and decode into a full-team ``SimAction``."""
+    l1_dir_obs_ctrl = project_l1_directive_obs(directive, carry.state.agents)[:, s0:s1, :]
+    l0_flat_ctrl, next_l0_h_ctrl = eval_frozen_policy_per_agent(
+        l0_policy,
+        obs_l0_ctrl,
+        carry.l0_hidden[:, s0:s1, :],
+        carry.done,
+        suffix_all=l1_dir_obs_ctrl,
+        categorical_masks=(ord_mask_ctrl,),
+    )
+    next_l0_h = _scatter_ctrl_slots(carry.l0_hidden, next_l0_h_ctrl, s0=s0, s1=s1)
+    l0_flat = _pad_ctrl_slots(l0_flat_ctrl, pad_left=s0, pad_right=ctx.num_agents - s1)
+    ctrl_act = _decode_per_agent_flat_actions(
+        l0_flat,
+        batch_size=ctx.resolved_batch,
+        num_agents=ctx.num_agents,
+        controlled_agent=ctx.controlled_agent,
+        ordered_utility_kind=latch_ordered_utility_kind(directive.utility_kind, carry.state.agents.cooking_kind),
+        detonate_c4=(directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
+        action_layout_version=policy_action_layout_version(l0_policy, ctx.config.caps),
+    )
+    if carry.state.gear is None:
+        ctrl_act = ctrl_act._replace(gear_toggles=None)
+    return ctrl_act, next_l0_h
+
+
+def _step_commander_l1_directive_and_obs(
+    ctx: _CommanderEnvCtx,
+    lower_policy: LoadedCorePolicy,
+    carry: _HierStrideCarry,
+    orders: BotOrder,
+    params: SimStaticTables,
+    *,
+    s0: int,
+    s1: int,
+) -> tuple[jax.Array, jax.Array, L1Directive, jax.Array]:
+    """Update frozen L1 directive (gated by ``jax.lax.cond`` on stride boundaries) and return L0 obs."""
+    if ctx.lower_stride <= 1:
+        cand_l1_full, next_lower_h, obs_full_ctrl = _eval_commander_l1_on_ctrl(
+            ctx,
+            lower_policy,
+            st=carry.state,
+            prev_h=carry.lower_hidden,
+            done=carry.done,
+            orders=orders,
+            params=params,
+            s0=s0,
+            s1=s1,
+        )
+        next_directive = decode_l1_directive(cand_l1_full[..., :L1_ACTION_DIM], carry.state.agents)
+        obs_l0_ctrl = slice_l0_obs(obs_full_ctrl, ctx.config.caps) if ctx.l0_use_l0_only_obs else obs_full_ctrl
+        return cand_l1_full, next_lower_h, next_directive, obs_l0_ctrl
+
+    update_lower = (carry.state.tick % jnp.int32(ctx.lower_stride)) == jnp.int32(0)
+
+    def _run_l1(
+        operands: tuple[SimState, jax.Array, jax.Array, L1Directive],
+    ) -> tuple[jax.Array, jax.Array, L1Directive, jax.Array]:
+        st, prev_h, prev_act, prev_dir = operands
+        cand_l1_full, cand_h_full, obs_full_ctrl = _eval_commander_l1_on_ctrl(
+            ctx, lower_policy, st=st, prev_h=prev_h, done=carry.done, orders=orders, params=params, s0=s0, s1=s1
+        )
+        cand_dir = decode_l1_directive(cand_l1_full[..., :L1_ACTION_DIM], st.agents)
+        obs_for_l0 = slice_l0_obs(obs_full_ctrl, ctx.config.caps) if ctx.l0_use_l0_only_obs else obs_full_ctrl
+        return (
+            jnp.where(update_lower[:, None, None], cand_l1_full, prev_act),
+            jnp.where(update_lower[:, None, None], cand_h_full, prev_h),
+            _select_lane_mask(update_lower, cand_dir, prev_dir),
+            obs_for_l0,
+        )
+
+    def _skip_l1(
+        operands: tuple[SimState, jax.Array, jax.Array, L1Directive],
+    ) -> tuple[jax.Array, jax.Array, L1Directive, jax.Array]:
+        st, prev_h, prev_act, prev_dir = operands
+        obs_for_l0 = _build_obs(
+            st, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params, l0_only=ctx.l0_use_l0_only_obs
+        )[:, s0:s1, :]
+        return prev_act, prev_h, prev_dir, obs_for_l0
+
+    return jax.lax.cond(
+        jnp.any(update_lower),
+        _run_l1,
+        _skip_l1,
+        (carry.state, carry.lower_hidden, carry.last_lower_action, carry.active_directive),
+    )
 
 
 def _commander_tick_ctrl_action(
@@ -616,113 +784,98 @@ def _commander_tick_ctrl_action(
 
     When frozen lower policies are present, orders are projected into 10-dim body-relative observations
     for L1 -> 8-dim body-relative directives for L0, and ONLY L0 outputs raw 10 Hz ``SimAction``
-    controls (zero scripted-nav action blending).
+    controls (zero scripted-nav action blending). Frozen lower policies run only on the controlled
+    slot range ``[ctx.ctrl_start, ctx.ctrl_stop)``, and frozen L1 inference is skipped via
+    ``jax.lax.cond`` on inner ticks where no lane is at an L1 stride boundary.
     """
     if ctx.lower_policy is None and ctx.l0_policy is None:
         order_act = order_following_sim_action(key, carry.state, params, ctx.config, orders, rules=ctx.active_rules)
         return order_act, carry.lower_hidden, carry.l0_hidden, carry.last_lower_action, carry.active_directive
 
-    obs_all = _build_obs(carry.state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)
-    ord_mask_all = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)
-    l1_mask_all = l1_utility_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)
-    next_lower_h = carry.lower_hidden
-    next_l0_h = carry.l0_hidden
-    next_last_lower = carry.last_lower_action
-    next_directive = carry.active_directive
+    s0 = ctx.ctrl_start
+    s1 = ctx.ctrl_stop if ctx.ctrl_stop > ctx.ctrl_start else ctx.num_agents
+    ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[:, s0:s1, :]
 
     if ctx.lower_policy is not None:
-        l2_order_obs = project_l2_order_obs(orders, carry.state.agents)
-        l1_lower_mask = (
-            l1_mask_all if int(ctx.lower_policy.meta.get("action_dim", 0)) == L1_ACTION_DIM else ord_mask_all
-        )
-        cand_l1_act, cand_lower_h = eval_frozen_policy_per_agent(
-            ctx.lower_policy,
-            obs_all,
-            carry.lower_hidden,
-            carry.done,
-            suffix_all=l2_order_obs,
-            require_suffix=True,
-            categorical_masks=(l1_lower_mask,),
-        )
+        lower_policy = ctx.lower_policy
         if ctx.l0_policy is not None:
-            cand_directive = decode_l1_directive(cand_l1_act[..., :L1_ACTION_DIM], carry.state.agents)
-            if ctx.lower_stride > 1:
-                update_lower = (carry.state.tick % jnp.int32(ctx.lower_stride)) == jnp.int32(0)
-                l1_act = jnp.where(update_lower[:, None, None], cand_l1_act, carry.last_lower_action)
-                next_lower_h = jnp.where(update_lower[:, None, None], cand_lower_h, carry.lower_hidden)
-                next_directive = _select_lane_mask(update_lower, cand_directive, carry.active_directive)
-            else:
-                l1_act = cand_l1_act
-                next_lower_h = cand_lower_h
-                next_directive = cand_directive
-            next_last_lower = l1_act
-
-            l1_dir_obs = project_l1_directive_obs(next_directive, carry.state.agents)
-            l0_flat, next_l0_h = eval_frozen_policy_per_agent(
+            next_last_lower, next_lower_h, next_directive, obs_l0_ctrl = _step_commander_l1_directive_and_obs(
+                ctx, lower_policy, carry, orders, params, s0=s0, s1=s1
+            )
+            ctrl_act, next_l0_h = _decode_commander_l0_ctrl(
+                ctx,
                 ctx.l0_policy,
-                obs_all,
-                carry.l0_hidden,
-                carry.done,
-                suffix_all=l1_dir_obs,
-                categorical_masks=(ord_mask_all,),
+                carry,
+                obs_l0_ctrl=obs_l0_ctrl,
+                directive=next_directive,
+                ord_mask_ctrl=ord_mask_ctrl,
+                s0=s0,
+                s1=s1,
             )
-            ctrl_act = _decode_per_agent_flat_actions(
-                l0_flat,
-                batch_size=ctx.resolved_batch,
-                num_agents=ctx.num_agents,
-                controlled_agent=ctx.controlled_agent,
-                ordered_utility_kind=latch_ordered_utility_kind(
-                    next_directive.utility_kind, carry.state.agents.cooking_kind
-                ),
-                detonate_c4=(next_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
-                action_layout_version=policy_action_layout_version(ctx.l0_policy, ctx.config.caps),
-            )
-            if carry.state.gear is None:
-                ctrl_act = ctrl_act._replace(gear_toggles=None)
             return ctrl_act, next_lower_h, next_l0_h, next_last_lower, next_directive
 
         if ctx.lower_stride > 1:
             update_lower = (carry.state.tick % jnp.int32(ctx.lower_stride)) == jnp.int32(0)
-            l1_flat = jnp.where(update_lower[:, None, None], cand_l1_act, carry.last_lower_action)
-            next_lower_h = jnp.where(update_lower[:, None, None], cand_lower_h, carry.lower_hidden)
+
+            def _run_l1_flat(operands: tuple[SimState, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+                st, prev_h, prev_act = operands
+                cand_l1_full, cand_h_full, _ = _eval_commander_l1_on_ctrl(
+                    ctx, lower_policy, st=st, prev_h=prev_h, done=carry.done, orders=orders, params=params, s0=s0, s1=s1
+                )
+                return (
+                    jnp.where(update_lower[:, None, None], cand_l1_full, prev_act),
+                    jnp.where(update_lower[:, None, None], cand_h_full, prev_h),
+                )
+
+            def _skip_l1_flat(operands: tuple[SimState, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+                _, prev_h, prev_act = operands
+                return prev_act, prev_h
+
+            l1_flat, next_lower_h = jax.lax.cond(
+                jnp.any(update_lower),
+                _run_l1_flat,
+                _skip_l1_flat,
+                (carry.state, carry.lower_hidden, carry.last_lower_action),
+            )
         else:
-            l1_flat = cand_l1_act
-            next_lower_h = cand_lower_h
-        next_last_lower = l1_flat
+            l1_flat, next_lower_h, _ = _eval_commander_l1_on_ctrl(
+                ctx,
+                lower_policy,
+                st=carry.state,
+                prev_h=carry.lower_hidden,
+                done=carry.done,
+                orders=orders,
+                params=params,
+                s0=s0,
+                s1=s1,
+            )
         ctrl_act = _decode_per_agent_flat_actions(
             l1_flat,
             batch_size=ctx.resolved_batch,
             num_agents=ctx.num_agents,
             controlled_agent=ctx.controlled_agent,
-            action_layout_version=policy_action_layout_version(ctx.lower_policy, ctx.config.caps),
+            action_layout_version=policy_action_layout_version(lower_policy, ctx.config.caps),
         )
         if carry.state.gear is None:
             ctrl_act = ctrl_act._replace(gear_toggles=None)
-        return ctrl_act, next_lower_h, next_l0_h, next_last_lower, next_directive
+        return ctrl_act, next_lower_h, carry.l0_hidden, l1_flat, carry.active_directive
 
     assert ctx.l0_policy is not None
+    obs_l0_ctrl = _build_obs(
+        carry.state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params, l0_only=ctx.l0_use_l0_only_obs
+    )[:, s0:s1, :]
     next_directive = _bot_order_to_l1_directive(orders, carry.state.agents)
-    l1_dir_obs = project_l1_directive_obs(next_directive, carry.state.agents)
-    l0_flat, next_l0_h = eval_frozen_policy_per_agent(
+    l0_act, next_l0_h = _decode_commander_l0_ctrl(
+        ctx,
         ctx.l0_policy,
-        obs_all,
-        carry.l0_hidden,
-        carry.done,
-        suffix_all=l1_dir_obs,
-        categorical_masks=(ord_mask_all,),
+        carry,
+        obs_l0_ctrl=obs_l0_ctrl,
+        directive=next_directive,
+        ord_mask_ctrl=ord_mask_ctrl,
+        s0=s0,
+        s1=s1,
     )
-    l0_act = _decode_per_agent_flat_actions(
-        l0_flat,
-        batch_size=ctx.resolved_batch,
-        num_agents=ctx.num_agents,
-        controlled_agent=ctx.controlled_agent,
-        ordered_utility_kind=latch_ordered_utility_kind(next_directive.utility_kind, carry.state.agents.cooking_kind),
-        detonate_c4=(next_directive.utility_kind == jnp.int8(ORD_DETONATE_C4)),
-        action_layout_version=policy_action_layout_version(ctx.l0_policy, ctx.config.caps),
-    )
-    if carry.state.gear is None:
-        l0_act = l0_act._replace(gear_toggles=None)
-    return l0_act, next_lower_h, next_l0_h, next_last_lower, next_directive
+    return l0_act, carry.lower_hidden, next_l0_h, carry.last_lower_action, next_directive
 
 
 def _validate_commander_lower_policies(
@@ -827,9 +980,8 @@ def _reset_commander_sim_state(
         scripted_viewer_mask=scripted_mask,
     )
     sim_state = sim_state._replace(controlled_mask=ctrl_mask, scripted_viewer_mask=scripted_mask, perception=perc)
-    full_obs = _build_obs(sim_state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)
     obs = extract_commander_obs(
-        full_obs,
+        jnp.zeros((ctx.resolved_batch, 0), dtype=jnp.float32),
         sim_state,
         controlled_agent=ctx.controlled_agent,
         controlled_mask=ctrl_mask,
@@ -901,10 +1053,12 @@ def make_level2_commander_env(
         lower_policy=lower_policy,
         l0_policy=l0_policy,
     )
-    resolved_batch = _resolve_batch_size(tables, batch_size)
+    resolved_batch, num_agents = _resolve_batch_size(tables, batch_size), config.caps.agents
     active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
-    step_obs_dim = commander_obs_dim(config.caps)
-    max_decision_steps = max(1, math.ceil(resolved_max_ticks / decision_stride))
+    step_obs_dim, max_decision_steps = (
+        commander_obs_dim(config.caps),
+        max(1, math.ceil(resolved_max_ticks / decision_stride)),
+    )
     mask_fn = (
         controlled_mask_fn
         if controlled_mask_fn is not None
@@ -914,6 +1068,7 @@ def make_level2_commander_env(
             min_controlled_bots=min_controlled_bots,
         )
     )
+    ctrl_start, ctrl_stop = _resolve_ctrl_slot_bounds(controlled_mask_fn, num_agents, controlled_agent)
     ctx = _CommanderEnvCtx(
         config=config,
         active_rules=active_rules,
@@ -933,6 +1088,9 @@ def make_level2_commander_env(
         l0_policy=l0_policy,
         min_defenders=min_defenders,
         max_defenders=max_defenders,
+        ctrl_start=ctrl_start,
+        ctrl_stop=ctrl_stop,
+        l0_use_l0_only_obs=l0_policy is not None and can_use_l0_only_obs(l0_policy, config.caps),
     )
 
     spec = EnvSpec(
@@ -1049,18 +1207,7 @@ def make_level2_commander_env(
                 rules=active_rules,
                 max_ticks=resolved_max_ticks,
                 scripted_viewer_mask=l2_scripted_viewers,
-            )
-            step_obs = extract_commander_obs(
-                out.obs,
-                stepped_state,
-                controlled_agent=controlled_agent,
-                controlled_mask=active_mask,
-                team_commander=True,
-                max_ticks=resolved_max_ticks,
-                attacking_team=active_rules.attacking_team,
-                tables=params,
-                round_time_ticks=active_rules.round_time_ticks,
-                counterattack_duration_ticks=active_rules.counterattack_duration_ticks,
+                skip_obs=True,
             )
             next_carry = _update_hier_stride_carry(
                 carry,
@@ -1069,7 +1216,7 @@ def make_level2_commander_env(
                 next_l0_h=next_l0_h,
                 next_last_lower_action=next_last_lower,
                 next_active_directive=next_directive,
-                step_obs=step_obs,
+                step_obs=carry.final_obs,
                 step_reward=_compute_hier_step_reward(
                     carry.state,
                     stepped_state,
@@ -1086,6 +1233,20 @@ def make_level2_commander_env(
             return next_carry, None
 
         final_carry, _ = jax.lax.scan(_body, init_carry, sub_keys)
+        final_carry = final_carry._replace(
+            final_obs=extract_commander_obs(
+                jnp.zeros((resolved_batch, 0), dtype=jnp.float32),
+                final_carry.state,
+                controlled_agent=controlled_agent,
+                controlled_mask=active_mask,
+                team_commander=True,
+                max_ticks=resolved_max_ticks,
+                attacking_team=active_rules.attacking_team,
+                tables=params,
+                round_time_ticks=active_rules.round_time_ticks,
+                counterattack_duration_ticks=active_rules.counterattack_duration_ticks,
+            )
+        )
         next_hier = HierarchicalEnvState(
             sim_state=final_carry.state,
             lower_hidden=final_carry.lower_hidden,

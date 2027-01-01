@@ -273,8 +273,18 @@ def test_train_l1_passes_dynamic_nav_scale_on_tables_with_constant_shaping(
             for p in paths
         ]
 
-    def _stub_train_l1(fit_specs: Any, run_dir: Path, cfg: Any, *, npc_policy: Any = None) -> Any:
+    def _stub_train_l1(
+        fit_specs: Any,
+        run_dir: Path,
+        cfg: Any,
+        *,
+        npc_policy: Any = None,
+        pad_to_common_shape: bool = False,
+        unify_rules: bool = False,
+    ) -> Any:
         del npc_policy
+        assert pad_to_common_shape is True
+        assert unify_rules is True
         step_counter["step"] += int(cfg.iterations)
         latest = run_dir / "checkpoints" / "latest"
         latest.mkdir(parents=True, exist_ok=True)
@@ -506,8 +516,18 @@ def test_train_l2_wires_no_order_baseline_cache_into_exam(
             for p in paths
         ]
 
-    def _stub_train_l2(_fit_specs: Any, run_dir: Path, cfg: Any, *, npc_policy: Any = None) -> Any:
+    def _stub_train_l2(
+        _fit_specs: Any,
+        run_dir: Path,
+        cfg: Any,
+        *,
+        npc_policy: Any = None,
+        pad_to_common_shape: bool = False,
+        unify_rules: bool = False,
+    ) -> Any:
         del npc_policy
+        assert pad_to_common_shape is True
+        assert unify_rules is True
         step_counter["step"] += int(cfg.iterations)
         latest = run_dir / "checkpoints" / "latest"
         latest.mkdir(parents=True, exist_ok=True)

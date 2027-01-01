@@ -250,6 +250,8 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
     hp = plan["hyperparams"]
     assert hp["batch_size"] == 512
     assert hp["use_bf16"] is True
+    assert hp["staged_bptt_chunks"] == "32:1.0"
+    assert plan["staged_bptt_chunk_schedule"] == [32, 32, 32, 32]
     assert hp["num_minibatches"] == 4
     assert hp["randomize_stage"] is True
     assert hp["cache_stage_prob"] == pytest.approx(0.0)
@@ -350,6 +352,8 @@ def test_train_l2_dry_run_defaults_and_defender_ratio(tmp_path: Path) -> None:
     hp = plan["hyperparams"]
     assert hp["batch_size"] == 512
     assert hp["use_bf16"] is True
+    assert hp["staged_bptt_chunks"] == "32:1.0"
+    assert plan["staged_bptt_chunk_schedule"] == [32, 32, 32]
     assert hp["max_ticks"] == 6000
     assert plan["exam"]["max_ticks"] == 9000
     assert hp["randomize_stage"] is True
@@ -1943,7 +1947,17 @@ def test_train_l1_run_training_wires_pfsp_pool_and_counterattack_after_pass(
         built_opponents.append({"opp_ckpt": opp_ckpt, **kwargs, "sentinel": sentinel})
         return sentinel
 
-    def _stub_train_l1(fit_specs: Any, run_dir: Path, cfg: Any, *, npc_policy: Any = None) -> Any:
+    def _stub_train_l1(
+        fit_specs: Any,
+        run_dir: Path,
+        cfg: Any,
+        *,
+        npc_policy: Any = None,
+        pad_to_common_shape: bool = False,
+        unify_rules: bool = False,
+    ) -> Any:
+        assert pad_to_common_shape is True
+        assert unify_rules is True
         step_counter["step"] += int(cfg.iterations)
         latest = run_dir / "checkpoints" / "latest"
         latest.mkdir(parents=True, exist_ok=True)
@@ -2072,7 +2086,17 @@ def test_train_l2_run_training_wires_pfsp_pool_and_counterattack_after_pass(
         built_opponents.append({"opp_ckpt": opp_ckpt, **kwargs, "sentinel": sentinel})
         return sentinel
 
-    def _stub_train_l2(fit_specs: Any, run_dir: Path, cfg: Any, *, npc_policy: Any = None) -> Any:
+    def _stub_train_l2(
+        fit_specs: Any,
+        run_dir: Path,
+        cfg: Any,
+        *,
+        npc_policy: Any = None,
+        pad_to_common_shape: bool = False,
+        unify_rules: bool = False,
+    ) -> Any:
+        assert pad_to_common_shape is True
+        assert unify_rules is True
         step_counter["step"] += int(cfg.iterations)
         latest = _make_dummy_ckpt(run_dir / "checkpoints" / "latest", "level2", step_counter["step"])
         recorded_train_calls.append(

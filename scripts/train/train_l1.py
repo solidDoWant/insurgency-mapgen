@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="train_l1.py",
         description="Run reproducible, parameterized Level-1 hierarchical training over a frozen Level-0 checkpoint.",
     )
-    add_common_cli_args(parser)
+    add_common_cli_args(parser, default_staged_bptt_chunks="32:1.0")
     parser.add_argument(
         "--l0-checkpoint",
         type=Path,
@@ -516,9 +516,22 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     scripted_weight=pfsp_pool.scripted_weight,
                     max_ticks=args.max_ticks,
                 )
-                result = train_level1_core(pass_fit_specs, out_dir, cfg, npc_policy=pass_npc_policy)
+                result = train_level1_core(
+                    pass_fit_specs,
+                    out_dir,
+                    cfg,
+                    npc_policy=pass_npc_policy,
+                    pad_to_common_shape=True,
+                    unify_rules=True,
+                )
             else:
-                result = train_level1_core(pass_fit_specs, out_dir, cfg)
+                result = train_level1_core(
+                    pass_fit_specs,
+                    out_dir,
+                    cfg,
+                    pad_to_common_shape=True,
+                    unify_rules=True,
+                )
             latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
             resume_from = latest_dir
             exam_l0_ckpt = resolve_nested_lower_checkpoint(latest_dir, l0_ckpt)

@@ -442,6 +442,20 @@ def _align_lower_obs(
     )
 
 
+def can_use_l0_only_obs(policy: LoadedCorePolicy, caps: BucketCaps) -> bool:
+    """Return True when ``policy`` is a v8 L0-width checkpoint that drops trailing L1/macro channels."""
+    if policy_obs_layout_version(policy, caps) != OBS_LAYOUT_VERSION:
+        return False
+    raw_dim = int(policy.meta["obs_dim"])
+    l0_dim = l0_obs_dim(caps)
+    return raw_dim in (
+        l0_dim,
+        l0_dim + PICKUP_ORDER_OBS_DIM,
+        l0_dim + L1_DIRECTIVE_DIM,
+        l0_dim + L1_DIRECTIVE_DIM + PICKUP_ORDER_OBS_DIM,
+    )
+
+
 def policy_hidden_dim(policy: LoadedCorePolicy | None) -> int:
     """Return the GRU hidden width of ``policy``, or ``1`` placeholder width when ``None``."""
     if policy is None:
