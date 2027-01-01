@@ -22,6 +22,7 @@ from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response,
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, PICKUP_ACTION_DIM, PICKUP_ORDER_OBS_DIM
 from mapgen.sim.core.checkpoint import META_NAME, WEIGHTS_NAME
+from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, ORD_SMOKE
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
     L1_DIRECTIVE_DIM,
@@ -39,7 +40,7 @@ from mapgen.sim.map import SimMap, read_sim_map, source_stamp_path, write_sim_ma
 from mapgen.sim.policy import BodyState, Contact, GunCount, ObjectiveState, Observation, PolicyFormatError
 from mapgen.sim.regions import MESH_SUFFIX, write_mesh
 from tests.sim.test_core_map_bridge import _corridor_simmap, _detour_simmap
-from tests.sim.test_core_policy import RAYS, save_model
+from tests.sim.test_core_policy import PLAIN, RAYS, save_model
 
 SEED = 7
 STRIDE = 2
@@ -355,6 +356,78 @@ def test_a_level_1_model_directs_its_level_0_model(
     assert load_core_model(other).digest != players.digest
     with pytest.raises(CoreModelError, match=r"every 0\.200 s"):
         CorePlayers(replace(players.model, dt=0.2), sim)
+
+
+def presses(outputs: int, *more: int) -> jnp.ndarray:
+    """A bias that makes a model press the deploy output and the output after it, and choose `more`."""
+    return jnp.zeros(outputs, jnp.float32).at[jnp.asarray([12, 13, *more])].set(10.0)
+
+
+def ordnance_orders(players: CorePlayers, sim: SimMap) -> tuple[str | None, bool]:
+    o = report(sim, 5, 0.0)
+    assert o.body is not None
+    o = replace(o, body=replace(o.body, ordnance=(1, 1, 0, 0, 0, 0, 0, 0)))
+    (command,) = answers(attacker_brain(sim, SEED, model=players), 0.0, [o])
+    assert command.intent is not None
+    return None if command.throw is None else command.throw.kind, command.intent.detonate
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        # (action layout, outputs, outputs chosen besides, what the brain orders)
+        # Layouts 1 and 2: the model's own output chooses the throw, and output 13 detonates.
+        (1, 16, (), ("frag", True)),
+        (2, 25, (16 + ORD_SMOKE,), ("smoke", True)),
+        # Layout 3 on: the deploy output carries out an order, and there is none.
+        (3, 16, (), (None, False)),
+        (4, FLAT_ACTION_DIM, (), (None, False)),
+    ],
+    ids=["layout-1", "layout-2", "layout-3", "layout-4"],
+)
+def test_a_level_0_model_alone_throws_only_what_its_layout_lets_it_choose(
+    sim: SimMap,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[int, int, tuple[int, ...], tuple[str | None, bool]],
+) -> None:
+    layout, outputs, chosen, want = case
+    monkeypatch.setattr(core_players, "ROWS", 2)
+    folder = save_model(
+        tmp_path / "latest",
+        {"dt": 0.1, "stride": 1, "max_ticks": 900, "action_layout_version": layout},
+        level="level0",
+        sizes=(PLAIN[0], outputs),
+        bias=presses(outputs, *chosen),
+    )
+    assert ordnance_orders(load_players(folder, game_of(sim)), sim) == want
+
+
+@pytest.mark.parametrize(("ordered", "want"), [(ORD_NONE, None), (ORD_FRAG, "frag"), (ORD_SMOKE, "smoke")])
+def test_a_level_0_model_under_a_level_1_throws_the_ordered_kind(
+    sim: SimMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ordered: int, want: str | None
+) -> None:
+    monkeypatch.setattr(core_players, "ROWS", 2)
+    folder = save_model(
+        tmp_path / "latest",
+        {
+            "dt": 0.1,
+            "stride": STRIDE,
+            "max_ticks": 900,
+            "action_space": "l1_directive",
+            "lower_checkpoint": "/runs/level0/latest",
+        },
+        sizes=(obs_dim(BucketCaps(rays=RAYS)), L1_ACTION_DIM),
+        bias=jnp.zeros(L1_ACTION_DIM, jnp.float32).at[jnp.asarray([0, 4 + ordered])].set(10.0),
+    )
+    save_model(
+        folder / LOWER_DIR,
+        {"dt": 0.1, "stride": 1, "max_ticks": 900},
+        level="level0",
+        sizes=(l0_obs_dim(BucketCaps(rays=RAYS)) + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
+        bias=presses(FLAT_ACTION_DIM),
+    )
+    assert ordnance_orders(load_players(folder, game_of(sim)), sim) == (want, False)
 
 
 def test_another_player_in_a_place_starts_with_no_memory(players: CorePlayers, sim: SimMap) -> None:

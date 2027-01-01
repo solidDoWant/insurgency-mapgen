@@ -836,6 +836,9 @@ the puppets that had another target then. Compare the two shares.
   input. The plugin reports no place of the charge. So the brain takes the place of the puppet at the end of
   the throw.
 - Models of an older layout, and a level-0 model without a level 1, send no `hold`.
+- A level-0 model without a level 1 has no order. From action layout 3 on, its deploy output carries out the order, so
+  it sends no `throw` and no `detonate`. This is core with `ORD_NONE`. An older model chooses the throw with its own
+  output.
 - In the simulator, the frag leaves the hand at once. In the game, the draw and the pull come first. The frag then leaves
   from the place where the puppet is by then, in the direction of the order.
 - The puppet walks, crouches and looks around as the model orders during a throw. The game refuses a throw in a
