@@ -257,6 +257,8 @@ class CoreTrainConfig:
     reload_log_std: float | None = None
     include_l1_directive: bool = False
     directive_renew_ticks: int = 0
+    directive_reward_scale: float = 1.0
+    penalize_all_loaded_reloads: bool = False
     include_l2_order: bool = False
     l2_order_dropout_prob: float = 0.25
     min_order_hold_ticks: int = 50
@@ -341,6 +343,7 @@ class CoreTrainConfig:
             "l0_directive_look_align_reward",
             "l0_directive_utility_order_prob_scale",
             "l0_directive_local_radius_u",
+            "directive_reward_scale",
             "l1_target_jump_penalty",
             "aim_obs_noise_scale",
             "action_mean_hinge_coef",

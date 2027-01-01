@@ -1130,24 +1130,31 @@ def wrap_level0_env_with_synthetic_directives(
         eff_already_fulfilled, next_fulfilled, next_eligible, next_from_cur = _update_directive_cooking_fulfillment(
             state, next_sim_state, deployed_all, controlled_agent=controlled_agent
         )
-        if directive_reward_scale > 0.0:
-            done_mask = out.terminated | out.truncated
-            dir_shaping = _directive_obedience_shaping(
-                state.sim_state,
-                next_sim_state,
-                state.directive,
-                action,
-                controlled_agent=controlled_agent,
-                scale=directive_reward_scale,
-                already_fulfilled=eff_already_fulfilled,
-                no_vis_spin_penalty=no_vis_spin_penalty,
-                no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
-                no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
-                no_vis_crouch_penalty=no_vis_crouch_penalty,
-                directive_utility_throw_reward=directive_utility_throw_reward,
-                directive_look_align_reward=directive_look_align_reward,
+        directive_reward = (
+            jnp.where(
+                out.terminated | out.truncated,
+                jnp.float32(0.0),
+                _directive_obedience_shaping(
+                    state.sim_state,
+                    next_sim_state,
+                    state.directive,
+                    action,
+                    controlled_agent=controlled_agent,
+                    scale=directive_reward_scale,
+                    already_fulfilled=eff_already_fulfilled,
+                    no_vis_spin_penalty=no_vis_spin_penalty,
+                    no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
+                    no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
+                    no_vis_crouch_penalty=no_vis_crouch_penalty,
+                    directive_utility_throw_reward=directive_utility_throw_reward,
+                    directive_look_align_reward=directive_look_align_reward,
+                ),
             )
-            reward = reward + jnp.where(done_mask, jnp.float32(0.0), dir_shaping)
+            if directive_reward_scale > 0.0
+            else jnp.zeros_like(reward)
+        )
+        if directive_reward_scale > 0.0:
+            reward = reward + directive_reward
         if directive_renew_ticks > 0:
             renew = (next_sim_state.tick > jnp.int32(0)) & (
                 (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
@@ -1171,6 +1178,7 @@ def wrap_level0_env_with_synthetic_directives(
         dir_obs = project_l1_directive_obs(obs_directive, next_sim_state.agents)[:, controlled_agent, :]
         obs = jnp.concatenate([out.obs.astype(jnp.float32), dir_obs], axis=-1)
         info = dict(out.info)
+        info["directive_reward"] = directive_reward
         if "final_obs" in info:
             info["final_obs"] = obs
         return L0DirectiveEnvState(

@@ -403,6 +403,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ticks between synthetic L1 directive renewals during L0 training (default: 60).",
     )
     parser.add_argument(
+        "--directive-reward-scale",
+        type=float,
+        default=1.0,
+        help="Multiplier on synthetic L1 directive obedience shaping during L0 training (default: 1.0).",
+    )
+    parser.add_argument(
+        "--penalize-all-loaded-reloads",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Penalize all loaded-gun reload starts (including low-ammo, round-insert, second-clip) and refused loaded reload presses (default: False).",
+    )
+    parser.add_argument(
         "--pickup-order-prob",
         type=float,
         default=0.15,
@@ -504,6 +516,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"--hard-state-buffer-size must be >= 1, got {args.hard_state_buffer_size}")
     if int(args.hard_state_lead_ticks) < 0:
         raise ValueError(f"--hard-state-lead-ticks must be >= 0, got {args.hard_state_lead_ticks}")
+    if not math.isfinite(float(args.directive_reward_scale)) or float(args.directive_reward_scale) < 0.0:
+        raise ValueError(f"--directive-reward-scale must be finite and >= 0.0, got {args.directive_reward_scale}")
     fit_names = parse_csv_names(args.fit_maps, FIT_MAP_NAMES)
     exam_names = parse_csv_names(args.exam_maps, EXAM_8V8_MAP_NAMES)
     use_curriculum = bool(args.use_curriculum)
@@ -550,6 +564,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "max_ticks": int(args.max_ticks),
             "include_l1_directive": bool(args.include_l1_directive),
             "directive_renew_ticks": int(args.directive_renew_ticks),
+            "directive_reward_scale": float(args.directive_reward_scale),
+            "penalize_all_loaded_reloads": bool(args.penalize_all_loaded_reloads),
             "randomize_round_clock": bool(args.randomize_round_clock),
             "pickup_order_prob": float(args.pickup_order_prob),
             "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
@@ -695,6 +711,7 @@ def _build_l0_curriculum_session(
             pickup_reward=cfg.pickup_reward,
             dynamic_stage_params=True,
             immediate_ordered_utility=cfg.l0_immediate_ordered_utility,
+            penalize_all_loaded_reloads=cfg.penalize_all_loaded_reloads,
         )
         if cfg.include_l1_directive:
             es_i, rfn_i, sfn_i = wrap_level0_env_with_synthetic_directives(
@@ -704,6 +721,7 @@ def _build_l0_curriculum_session(
                 controlled_agent=cfg.controlled_agent,
                 auto_reset=True,
                 directive_renew_ticks=cfg.directive_renew_ticks,
+                directive_reward_scale=cfg.directive_reward_scale,
                 directive_dropout_prob=stage.directive_dropout_prob,
                 no_vis_spin_penalty=cfg.l0_no_vis_spin_penalty,
                 no_vis_spin_penalty_free_err_deg=cfg.l0_no_vis_spin_penalty_free_err_deg,
@@ -1120,6 +1138,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     map_cache_dir=map_cache_dir,
                     include_l1_directive=args.include_l1_directive,
                     directive_renew_ticks=args.directive_renew_ticks,
+                    directive_reward_scale=args.directive_reward_scale,
+                    penalize_all_loaded_reloads=args.penalize_all_loaded_reloads,
                     obs_min_std=args.obs_min_std,
                     reload_log_std=args.reload_log_std if pass_idx == 0 else None,
                     action_mean_hinge_coef=args.action_mean_hinge_coef,
@@ -1192,6 +1212,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     map_cache_dir=map_cache_dir,
                     include_l1_directive=args.include_l1_directive,
                     directive_renew_ticks=args.directive_renew_ticks,
+                    directive_reward_scale=args.directive_reward_scale,
+                    penalize_all_loaded_reloads=args.penalize_all_loaded_reloads,
                     obs_min_std=args.obs_min_std,
                     reload_log_std=args.reload_log_std if pass_idx == 0 else None,
                     action_mean_hinge_coef=args.action_mean_hinge_coef,

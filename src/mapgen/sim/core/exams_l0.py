@@ -110,6 +110,7 @@ from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.state import (
     OUTCOME_ONGOING,
+    STANCE_CROUCH,
     TEAM_NONE,
     UNDERBARREL_M203_HE,
     UNDERBARREL_M203_SMOKE,
@@ -221,6 +222,7 @@ def _empty_reload_and_dry_fire_shaping(
     *,
     controlled_agent: int,
     ordered_utility_kind: jax.Array | None = None,
+    penalize_all_loaded_reloads: bool = False,
 ) -> jax.Array:
     """Apply ammo, tactical-reload, dry-fire, neutral empty-gun idle, empty-grenade, and no-vis pitch costs."""
     prev_w = prev_state.agents.weapon
@@ -254,13 +256,33 @@ def _empty_reload_and_dry_fire_shaping(
         jnp.maximum(prev_clip.astype(jnp.int32) - next_clip.astype(jnp.int32), jnp.int32(0)),
         jnp.int32(0),
     )
-    tactical_reload_start = (
-        alive
-        & same_slot
-        & (prev_clip > jnp.int16(0))
-        & (prev_reload == jnp.int8(RELOAD_NONE))
-        & (next_reload == jnp.int8(RELOAD_TACTICAL))
-    )
+    if penalize_all_loaded_reloads:
+        loaded_reload_start = (
+            alive
+            & not_knife_prev
+            & same_slot
+            & (prev_clip > jnp.int16(0))
+            & (prev_reload == jnp.int8(RELOAD_NONE))
+            & (next_reload != jnp.int8(RELOAD_NONE))
+        )
+        loaded_reload_refused = (
+            alive
+            & not_knife_prev
+            & same_slot
+            & (prev_clip > jnp.int16(0))
+            & (prev_reload == jnp.int8(RELOAD_NONE))
+            & (next_reload == jnp.int8(RELOAD_NONE))
+            & (act_f[:, 10] > jnp.float32(0.0))
+        )
+        tactical_reload_start = loaded_reload_start | loaded_reload_refused
+    else:
+        tactical_reload_start = (
+            alive
+            & same_slot
+            & (prev_clip > jnp.int16(0))
+            & (prev_reload == jnp.int8(RELOAD_NONE))
+            & (next_reload == jnp.int8(RELOAD_TACTICAL))
+        )
     not_switching = same_slot & (next_w.draw_timer[:, controlled_agent] <= jnp.float32(0.0))
     empty_gun_idle = (
         alive
@@ -609,6 +631,7 @@ def make_l0_combat_env_from_map_spec(
     pickup_reward: float = DEFAULT_PICKUP_REWARD,
     dynamic_stage_params: bool = False,
     immediate_ordered_utility: bool = False,
+    penalize_all_loaded_reloads: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, Any], StepFn[SimState, jax.Array, Any]]:
     """Build a pure-JAX L0 combat duel env spawning opponents within ``engagement_range``.
 
@@ -853,6 +876,7 @@ def make_l0_combat_env_from_map_spec(
             action,
             controlled_agent=controlled_agent,
             ordered_utility_kind=ordered_utility_kind,
+            penalize_all_loaded_reloads=penalize_all_loaded_reloads,
         )
         shaped_reward = duel_out.shaped_reward + jnp.where(
             duel_out.duel_terminated | duel_out.duel_truncated,
@@ -927,6 +951,8 @@ class _CombatExamCarry(NamedTuple):
     no_vis_fire_ticks: jax.Array  # float32[B]
     loaded_reload_ticks: jax.Array  # float32[B]
     no_vis_pitch_hist: jax.Array  # int32[B, 181]
+    crouch_ticks: jax.Array  # float32[B]
+    no_vis_crouch_ticks: jax.Array  # float32[B]
 
 
 @functools.partial(
@@ -1062,6 +1088,8 @@ def _eval_l0_combat_rollout_jit(
         no_vis_fire_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         loaded_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
+        crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
     )
 
     def _body(t: jax.Array, carry: _CombatExamCarry) -> _CombatExamCarry:
@@ -1097,6 +1125,7 @@ def _eval_l0_combat_rollout_jit(
             no_vis_fire_ticks=carry.no_vis_fire_ticks,
             loaded_reload_ticks=carry.loaded_reload_ticks,
             no_vis_pitch_hist=carry.no_vis_pitch_hist,
+            crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
             no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
             no_vis_speed_hist=jnp.zeros((episodes_per_map, 1), dtype=jnp.int32),
             target_route_angle_hist=jnp.zeros((episodes_per_map, 1), dtype=jnp.int32),
@@ -1185,6 +1214,10 @@ def _eval_l0_combat_rollout_jit(
             next_state.agents.pitch[:, controlled_agent],
             no_vis_alive_ctrl,
         )
+        crouch_ctrl = alive_ctrl & (next_state.agents.stance[:, controlled_agent] == jnp.int8(STANCE_CROUCH))
+        no_vis_crouch_ctrl = no_vis_alive_ctrl & (
+            next_state.agents.stance[:, controlled_agent] == jnp.int8(STANCE_CROUCH)
+        )
         tick_won = duel_out.duel_win | (out.terminated & (duel_out.outcome_reward > jnp.float32(0.0)))
         next_won = carry.won | (active_lane & tick_won)
         next_done = carry.done | duel_out.duel_terminated | duel_out.duel_truncated
@@ -1224,6 +1257,8 @@ def _eval_l0_combat_rollout_jit(
             no_vis_fire_ticks=carry.no_vis_fire_ticks + no_vis_fire_ctrl.astype(jnp.float32),
             loaded_reload_ticks=carry.loaded_reload_ticks + loaded_reload_ctrl.astype(jnp.float32),
             no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
+            crouch_ticks=carry.crouch_ticks + crouch_ctrl.astype(jnp.float32),
+            no_vis_crouch_ticks=carry.no_vis_crouch_ticks + no_vis_crouch_ctrl.astype(jnp.float32),
         )
         return next_carry
 
@@ -1255,6 +1290,8 @@ def _eval_l0_combat_rollout_jit(
         no_vis_fire_ticks=final_carry.no_vis_fire_ticks,
         loaded_reload_ticks=final_carry.loaded_reload_ticks,
         no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
+        crouch_ticks=final_carry.crouch_ticks,
+        no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
     )
 
 

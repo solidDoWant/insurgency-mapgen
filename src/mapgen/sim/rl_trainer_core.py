@@ -1494,6 +1494,10 @@ def _build_train_step_body[StateT, EnvParamsT](
             "epochs_run": epochs_run,
             "mean_reward": jnp.mean(traj.reward.astype(jnp.float32)),
         }
+        if "combat_reward" in traj.info:
+            metrics["mean_combat_reward"] = jnp.mean(traj.info["combat_reward"].astype(jnp.float32))
+        if "directive_reward" in traj.info:
+            metrics["mean_directive_reward"] = jnp.mean(traj.info["directive_reward"].astype(jnp.float32))
         if "cache_damage" in traj.info:
             metrics["train_cache_damage"] = jnp.sum(traj.info["cache_damage"].astype(jnp.float32))
         if config.hard_state_mix_prob > 0.0 and final_carry.hard_state_buffer is not None:

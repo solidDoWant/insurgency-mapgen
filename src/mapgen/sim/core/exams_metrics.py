@@ -125,6 +125,7 @@ class CoreExamMetrics:
     no_vis_fire_frac: float = 0.0
     loaded_reload_frac: float = 0.0
     no_vis_median_pitch_deg: float = 0.0
+    crouch_frac: float = 0.0
     no_vis_crouch_frac: float = 0.0
     no_vis_median_speed_u_s: float = 0.0
     target_route_angle_deg: float = 0.0
@@ -364,6 +365,7 @@ class _ExamBatchOut(NamedTuple):
     no_vis_fire_ticks: jax.Array | None = None  # float32[B]
     loaded_reload_ticks: jax.Array | None = None  # float32[B]
     no_vis_pitch_hist: jax.Array | None = None  # int32[B, 181]
+    crouch_ticks: jax.Array | None = None  # float32[B]
     no_vis_crouch_ticks: jax.Array | None = None  # float32[B]
     no_vis_speed_hist: jax.Array | None = None  # int32[B, 301]
     target_route_angle_hist: jax.Array | None = None  # int32[B, 181]
@@ -719,6 +721,7 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         loaded_reload_frac,
         no_vis_median_pitch_deg,
     ) = _optional_batch_diagnostics(host_out, total_alive)
+    crouch_frac = _sum_optional_f32(host_out.crouch_ticks) / total_alive if total_alive > 0.0 else 0.0
     no_vis_crouch_frac, no_vis_median_speed_u_s = _no_vis_crouch_and_speed_summary(host_out, total_no_vis_alive)
     target_route_angle_deg = (
         _median_angle_from_hist(np.asarray(host_out.target_route_angle_hist, dtype=np.int32))
@@ -764,6 +767,7 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         no_vis_fire_frac=float(no_vis_fire_frac),
         loaded_reload_frac=float(loaded_reload_frac),
         no_vis_median_pitch_deg=float(no_vis_median_pitch_deg),
+        crouch_frac=float(crouch_frac),
         no_vis_crouch_frac=float(no_vis_crouch_frac),
         no_vis_median_speed_u_s=float(no_vis_median_speed_u_s),
         target_route_angle_deg=float(target_route_angle_deg),
@@ -808,6 +812,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     no_vis_fire_frac = sum(m.no_vis_fire_frac * m.episodes for m in items) / total_ep
     loaded_reload_frac = sum(m.loaded_reload_frac * m.episodes for m in items) / total_ep
     no_vis_median_pitch_deg = sum(m.no_vis_median_pitch_deg * m.episodes for m in items) / total_ep
+    crouch_frac = sum(m.crouch_frac * m.episodes for m in items) / total_ep
     no_vis_crouch_frac = sum(m.no_vis_crouch_frac * m.episodes for m in items) / total_ep
     no_vis_median_speed_u_s = sum(m.no_vis_median_speed_u_s * m.episodes for m in items) / total_ep
     target_route_angle_deg = sum(m.target_route_angle_deg * m.episodes for m in items) / total_ep
@@ -840,6 +845,7 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         no_vis_fire_frac=float(no_vis_fire_frac),
         loaded_reload_frac=float(loaded_reload_frac),
         no_vis_median_pitch_deg=float(no_vis_median_pitch_deg),
+        crouch_frac=float(crouch_frac),
         no_vis_crouch_frac=float(no_vis_crouch_frac),
         no_vis_median_speed_u_s=float(no_vis_median_speed_u_s),
         target_route_angle_deg=float(target_route_angle_deg),

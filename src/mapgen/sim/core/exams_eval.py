@@ -119,6 +119,7 @@ from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_ONGOING,
+    STANCE_CROUCH,
     TEAM_NONE,
     BucketCaps,
     SimConfig,
@@ -212,6 +213,7 @@ class _ExamCarry(NamedTuple):
     no_vis_fire_ticks: jax.Array  # float32[B]
     loaded_reload_ticks: jax.Array  # float32[B]
     no_vis_pitch_hist: jax.Array  # int32[B, 181]
+    crouch_ticks: jax.Array  # float32[B]
     no_vis_crouch_ticks: jax.Array  # float32[B]
     no_vis_speed_hist: jax.Array  # int32[B, 301]
     target_route_angle_hist: jax.Array  # int32[B, 181]
@@ -1396,6 +1398,7 @@ def _eval_exam_rollout_jit(
         no_vis_fire_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         loaded_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
+        crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
         target_route_angle_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
@@ -1472,6 +1475,10 @@ def _eval_exam_rollout_jit(
         tick_fire, tick_no_vis_fire, tick_loaded_reload, tick_no_vis_pitch_hist = _tick_fire_reload_pitch_diagnostics(
             carry.state, next_state, action, alive_ctrl=alive_ctrl, no_vis_alive_ctrl=no_vis_alive_ctrl
         )
+        tick_crouch = jnp.sum(
+            (alive_ctrl & (next_state.agents.stance == jnp.int8(STANCE_CROUCH))).astype(jnp.float32),
+            axis=-1,
+        )
         tick_no_vis_crouch, tick_no_vis_speed_hist = _tick_no_vis_crouch_and_speed(
             next_state, no_vis_alive_ctrl=no_vis_alive_ctrl
         )
@@ -1538,6 +1545,7 @@ def _eval_exam_rollout_jit(
             no_vis_fire_ticks=carry.no_vis_fire_ticks + tick_no_vis_fire,
             loaded_reload_ticks=carry.loaded_reload_ticks + tick_loaded_reload,
             no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
+            crouch_ticks=carry.crouch_ticks + tick_crouch,
             no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
             no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
             target_route_angle_hist=carry.target_route_angle_hist + tick_route_angle_hist,
@@ -1580,6 +1588,7 @@ def _eval_exam_rollout_jit(
         no_vis_fire_ticks=final_carry.no_vis_fire_ticks,
         loaded_reload_ticks=final_carry.loaded_reload_ticks,
         no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
+        crouch_ticks=final_carry.crouch_ticks,
         no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
         target_route_angle_hist=final_carry.target_route_angle_hist,
@@ -1696,6 +1705,7 @@ class _L2ExamCarry(NamedTuple):
     no_vis_fire_ticks: jax.Array  # float32[B]
     loaded_reload_ticks: jax.Array  # float32[B]
     no_vis_pitch_hist: jax.Array  # int32[B, 181]
+    crouch_ticks: jax.Array  # float32[B]
     no_vis_crouch_ticks: jax.Array  # float32[B]
     no_vis_speed_hist: jax.Array  # int32[B, 301]
     target_route_angle_hist: jax.Array  # int32[B, 181]
@@ -2140,6 +2150,7 @@ def _eval_l2_exam_rollout_jit(
         no_vis_fire_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         loaded_reload_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_pitch_hist=jnp.zeros((episodes_per_map, _PITCH_HIST_BINS), dtype=jnp.int32),
+        crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
         target_route_angle_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
@@ -2221,6 +2232,10 @@ def _eval_l2_exam_rollout_jit(
         tick_fire, tick_no_vis_fire, tick_loaded_reload, tick_no_vis_pitch_hist = _tick_fire_reload_pitch_diagnostics(
             carry.state, next_state, action, alive_ctrl=alive_ctrl, no_vis_alive_ctrl=no_vis_alive_ctrl
         )
+        tick_crouch = jnp.sum(
+            (alive_ctrl & (next_state.agents.stance == jnp.int8(STANCE_CROUCH))).astype(jnp.float32),
+            axis=-1,
+        )
         tick_no_vis_crouch, tick_no_vis_speed_hist = _tick_no_vis_crouch_and_speed(
             next_state, no_vis_alive_ctrl=no_vis_alive_ctrl
         )
@@ -2287,6 +2302,7 @@ def _eval_l2_exam_rollout_jit(
             no_vis_fire_ticks=carry.no_vis_fire_ticks + tick_no_vis_fire,
             loaded_reload_ticks=carry.loaded_reload_ticks + tick_loaded_reload,
             no_vis_pitch_hist=carry.no_vis_pitch_hist + tick_no_vis_pitch_hist,
+            crouch_ticks=carry.crouch_ticks + tick_crouch,
             no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
             no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
             target_route_angle_hist=carry.target_route_angle_hist
@@ -2332,6 +2348,7 @@ def _eval_l2_exam_rollout_jit(
         no_vis_fire_ticks=final_carry.no_vis_fire_ticks,
         loaded_reload_ticks=final_carry.loaded_reload_ticks,
         no_vis_pitch_hist=final_carry.no_vis_pitch_hist,
+        crouch_ticks=final_carry.crouch_ticks,
         no_vis_crouch_ticks=final_carry.no_vis_crouch_ticks,
         no_vis_speed_hist=final_carry.no_vis_speed_hist,
         target_route_angle_hist=final_carry.target_route_angle_hist,

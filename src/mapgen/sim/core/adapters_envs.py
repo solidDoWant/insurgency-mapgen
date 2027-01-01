@@ -827,6 +827,7 @@ def make_level0_env(
     gear_toggles: bool = False,
     include_l1_directive: bool = False,
     directive_renew_ticks: int = 0,
+    directive_reward_scale: float = 1.0,
     no_vis_spin_penalty: float | None = None,
     no_vis_spin_penalty_free_err_deg: float | None = None,
     no_vis_transit_crouch_penalty: float | None = None,
@@ -889,6 +890,7 @@ def make_level0_env(
             controlled_agent=controlled_agent,
             auto_reset=auto_reset,
             directive_renew_ticks=directive_renew_ticks,
+            directive_reward_scale=directive_reward_scale,
             no_vis_spin_penalty=_NO_VIS_SPIN_PENALTY if no_vis_spin_penalty is None else no_vis_spin_penalty,
             no_vis_spin_penalty_free_err_deg=(
                 _NO_VIS_SPIN_PENALTY_FREE_ERR_DEG
@@ -1347,6 +1349,7 @@ def make_level0_env_from_map_spec(
     gear_toggles: bool = False,
     include_l1_directive: bool = False,
     directive_renew_ticks: int = 0,
+    directive_reward_scale: float = 1.0,
     no_vis_spin_penalty: float | None = None,
     no_vis_spin_penalty_free_err_deg: float | None = None,
     no_vis_transit_crouch_penalty: float | None = None,
@@ -1379,6 +1382,7 @@ def make_level0_env_from_map_spec(
         gear_toggles=gear_toggles,
         include_l1_directive=include_l1_directive,
         directive_renew_ticks=directive_renew_ticks,
+        directive_reward_scale=directive_reward_scale,
         no_vis_spin_penalty=no_vis_spin_penalty,
         no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
         no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,

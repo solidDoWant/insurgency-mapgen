@@ -111,6 +111,7 @@ def _build_level_env(
             pickup_reward=cfg.pickup_reward,
             include_l1_directive=cfg.include_l1_directive,
             directive_renew_ticks=cfg.directive_renew_ticks,
+            directive_reward_scale=cfg.directive_reward_scale,
             no_vis_spin_penalty=cfg.l0_no_vis_spin_penalty,
             no_vis_spin_penalty_free_err_deg=cfg.l0_no_vis_spin_penalty_free_err_deg,
             no_vis_transit_crouch_penalty=cfg.l0_no_vis_transit_crouch_penalty,
