@@ -8,7 +8,12 @@ import numpy as np
 import pytest
 
 from mapgen.sim.core.ballistics import default_ballistics_tables
-from mapgen.sim.core.bvh import SightBVH, build_sight_bvh, bvh_segments_blocked
+from mapgen.sim.core.bvh import (
+    SightBVH,
+    build_sight_bvh,
+    bvh_indexed_pairs_blocked_pallas,
+    bvh_segments_blocked,
+)
 from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
@@ -238,7 +243,8 @@ def _make_rich_scenario(
         np.asarray([STANCE_STAND, STANCE_CROUCH, STANCE_PRONE], dtype=np.int8), size=(batch, num_agents)
     )
     area_idx = rng.integers(-1, area_cap + 1, size=(batch, num_agents), dtype=np.int32)
-    area_idx[:, 1], area_idx[:, 2] = 1, 2
+    if num_agents > 2:
+        area_idx[:, 1], area_idx[:, 2] = 1, 2
     eye_h = np.where(rng.random((batch, num_agents)) > 0.5, 58.0, 0.0).astype(np.float32)
     lean = rng.uniform(-15.0, 15.0, size=(batch, num_agents, 2)).astype(np.float32)
     fire_cd = np.where(rng.random((batch, num_agents)) > 0.65, 0.1, 0.0).astype(np.float32)
@@ -504,3 +510,108 @@ def test_bvh_pallas_prefix_sum_compaction_parity() -> None:
     np.testing.assert_array_equal(np.asarray(out_pallas), np.asarray(out_ref))
     assert not bool(np.any(np.asarray(out_pallas)[~active]))
     assert bool(np.any(np.asarray(out_pallas)))
+
+
+@pytest.mark.parametrize(("batch", "num_agents"), [(2, 6), (12, 10)])
+def test_bvh_indexed_pairs_blocked_pallas_parity(batch: int, num_agents: int) -> None:
+    """Verify index-only BVH compaction matches ``bvh_segments_blocked`` bit-exactly (small & large batches)."""
+    bvh = _build_bvh()
+    rng = np.random.default_rng(808 + batch)
+    eyes = rng.uniform([-100.0, -150.0, 5.0], [300.0, 150.0, 140.0], size=(batch, num_agents, 3)).astype(np.float32)
+    # Include coincident eyes to exercise degenerate zero-length segment handling.
+    eyes[0, 1] = eyes[0, 0]
+    tri_i_np, tri_j_np = np.triu_indices(num_agents, k=1)
+    num_tri = int(tri_i_np.shape[0])
+    need_np = rng.random((batch, num_tri)) < 0.15
+    need_np[0, 0] = True
+    need_np[batch - 1, :] = False  # all-inactive lane
+
+    eyes_j = jnp.asarray(eyes, dtype=jnp.float32)
+    eyes_flat = eyes_j.reshape(batch * num_agents, 3)
+    tri_i_j = jnp.asarray(tri_i_np, dtype=jnp.int32)
+    tri_j_j = jnp.asarray(tri_j_np, dtype=jnp.int32)
+    need_j = jnp.asarray(need_np, dtype=jnp.bool_)
+    use_interpret = not pallas_triton_available()
+
+    out_indexed = jax.jit(
+        lambda ef, m: bvh_indexed_pairs_blocked_pallas(bvh, ef, tri_i_j, tri_j_j, m, interpret=use_interpret)
+    )(eyes_flat, need_j)
+    out_indexed_1d = jax.jit(
+        lambda ef, m: bvh_indexed_pairs_blocked_pallas(bvh, ef, tri_i_j, tri_j_j, m, interpret=use_interpret)
+    )(eyes_flat, need_j.reshape(-1))
+    out_ref = jax.jit(
+        lambda e, m: bvh_segments_blocked(bvh, e[:, tri_i_j, :], e[:, tri_j_j, :], active_mask=m, use_pallas=False)
+    )(eyes_j, need_j)
+
+    np.testing.assert_array_equal(np.asarray(out_indexed), np.asarray(out_ref))
+    np.testing.assert_array_equal(np.asarray(out_indexed_1d).reshape(batch, num_tri), np.asarray(out_ref))
+    assert not bool(np.any(np.asarray(out_indexed)[~need_np]))
+
+
+def test_pallas_perception_fused_large_batch_nan_yaw_and_diag_smoke_parity() -> None:
+    """Verify fused pre-BVH kernel + index-only BVH compaction on B=12, A=10 with NaN yaw and diagonal smoke."""
+    agents, perception, world, tables, caps = _make_rich_scenario(
+        batch=12,
+        num_agents=10,
+        sight_mode="2d",
+        with_bvh=True,
+        with_area_light=True,
+        seed=515,
+    )
+    # Place agent 0 in lane 0 directly inside active smoke cloud 0 (tests diagonal obscured parity)
+    # and give agent 3 a non-finite yaw (tests omnidirectional FOV fallback).
+    smoke_0 = world.smoke_pos[0, 0]
+    agents = agents._replace(
+        pos=agents.pos.at[0, 0].set(jnp.asarray([smoke_0[0], smoke_0[1], smoke_0[2] - 64.0], dtype=jnp.float32)),
+        yaw=agents.yaw.at[:, 3].set(jnp.float32(np.nan)),
+    )
+    key = jax.random.PRNGKey(606)
+    tick = jnp.arange(12, dtype=jnp.int32)
+    use_interpret = not pallas_triton_available()
+
+    for is_night in (False, True):
+        config = SimConfig(
+            caps=caps,
+            enable_rays=False,
+            is_night_map=is_night,
+            enable_low_light=True,
+            enable_glare=False,
+        )
+        out_pallas = jax.jit(
+            lambda k, a, p, w, t, c=config: step_perception(
+                k, a, p, w, tables, c, tick=t, gear=None, use_pallas=True, pallas_interpret=use_interpret
+            )
+        )(key, agents, perception, world, tick)
+        out_ref = jax.jit(
+            lambda k, a, p, w, t, c=config: step_perception(k, a, p, w, tables, c, tick=t, gear=None, use_pallas=False)
+        )(key, agents, perception, world, tick)
+        _assert_perception_parity(out_pallas, out_ref)
+
+
+def test_pallas_perception_single_agent_diagonal_smoke_parity() -> None:
+    """Verify single-agent (num_tri=0) path preserves diagonal smoke obscuration bit-exactly."""
+    agents, perception, world, tables, caps = _make_rich_scenario(
+        batch=2,
+        num_agents=1,
+        sight_mode="2d",
+        with_bvh=True,
+        with_area_light=False,
+        seed=717,
+    )
+    smoke_0 = world.smoke_pos[0, 0]
+    agents = agents._replace(
+        pos=agents.pos.at[0, 0].set(jnp.asarray([smoke_0[0], smoke_0[1], smoke_0[2] - 64.0], dtype=jnp.float32))
+    )
+    config = SimConfig(caps=caps, enable_rays=False, enable_low_light=False, enable_glare=False)
+    use_interpret = not pallas_triton_available()
+    key = jax.random.PRNGKey(818)
+
+    out_pallas = jax.jit(
+        lambda k: step_perception(
+            k, agents, perception, world, tables, config, gear=None, use_pallas=True, pallas_interpret=use_interpret
+        )
+    )(key)
+    out_ref = jax.jit(
+        lambda k: step_perception(k, agents, perception, world, tables, config, gear=None, use_pallas=False)
+    )(key)
+    _assert_perception_parity(out_pallas, out_ref)

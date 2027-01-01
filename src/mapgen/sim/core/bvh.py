@@ -347,14 +347,11 @@ def _pallas_slab_hit(
     return active & (t_hi >= jnp.maximum(t_lo, zero)) & (t_lo <= tmax)
 
 
-def _pallas_load_segment_rays(
+def _pallas_rays_from_endpoints(
     bvh_origin_ref: Any,
-    p0_ref: Any,
-    p1_ref: Any,
-    *,
-    safe_ray: jax.Array,
+    p0: tuple[jax.Array, jax.Array, jax.Array],
+    p1: tuple[jax.Array, jax.Array, jax.Array],
     active_init: jax.Array,
-    load_fn: Any,
 ) -> tuple[
     tuple[jax.Array, jax.Array, jax.Array],
     tuple[jax.Array, jax.Array, jax.Array],
@@ -362,7 +359,9 @@ def _pallas_load_segment_rays(
     jax.Array,
     jax.Array,
 ]:
-    """Load masked segment endpoints and derive recentered ray origin, dir, inv_dir, tmax, and active mask."""
+    """Derive recentered ray origin, dir, inv_dir, tmax, and active mask from endpoint tuples."""
+    p0x, p0y, p0z = p0
+    p1x, p1y, p1z = p1
     zero = jnp.float32(0.0)
     one = jnp.float32(1.0)
     eps = jnp.float32(RAY_EPSILON)
@@ -370,13 +369,6 @@ def _pallas_load_segment_rays(
     inv_dir_eps = jnp.float32(1.0 / _INV_DIR_MAX)
     pos_inv_dir_max = jnp.float32(_INV_DIR_MAX)
     neg_inv_dir_max = jnp.float32(-_INV_DIR_MAX)
-
-    p0x = load_fn(p0_ref.at[safe_ray, 0], mask=active_init, other=zero)
-    p0y = load_fn(p0_ref.at[safe_ray, 1], mask=active_init, other=zero)
-    p0z = load_fn(p0_ref.at[safe_ray, 2], mask=active_init, other=zero)
-    p1x = load_fn(p1_ref.at[safe_ray, 0], mask=active_init, other=zero)
-    p1y = load_fn(p1_ref.at[safe_ray, 1], mask=active_init, other=zero)
-    p1z = load_fn(p1_ref.at[safe_ray, 2], mask=active_init, other=zero)
 
     delx, dely, delz = p1x - p0x, p1y - p0y, p1z - p0z
     length = jnp.sqrt(delx * delx + dely * dely + delz * delz)
@@ -395,6 +387,99 @@ def _pallas_load_segment_rays(
     idy = jnp.where(nz_y, one / jnp.where(nz_y, dy, one), jnp.where(dy >= zero, pos_inv_dir_max, neg_inv_dir_max))
     idz = jnp.where(nz_z, one / jnp.where(nz_z, dz, one), jnp.where(dz >= zero, pos_inv_dir_max, neg_inv_dir_max))
     return (ox, oy, oz), (dx, dy, dz), (idx, idy, idz), tmax, active_ray
+
+
+def _pallas_load_segment_rays(
+    bvh_origin_ref: Any,
+    p0_ref: Any,
+    p1_ref: Any,
+    *,
+    safe_ray: jax.Array,
+    active_init: jax.Array,
+    load_fn: Any,
+) -> tuple[
+    tuple[jax.Array, jax.Array, jax.Array],
+    tuple[jax.Array, jax.Array, jax.Array],
+    tuple[jax.Array, jax.Array, jax.Array],
+    jax.Array,
+    jax.Array,
+]:
+    """Load masked segment endpoints and derive recentered ray origin, dir, inv_dir, tmax, and active mask."""
+    zero = jnp.float32(0.0)
+    p0x = load_fn(p0_ref.at[safe_ray, 0], mask=active_init, other=zero)
+    p0y = load_fn(p0_ref.at[safe_ray, 1], mask=active_init, other=zero)
+    p0z = load_fn(p0_ref.at[safe_ray, 2], mask=active_init, other=zero)
+    p1x = load_fn(p1_ref.at[safe_ray, 0], mask=active_init, other=zero)
+    p1y = load_fn(p1_ref.at[safe_ray, 1], mask=active_init, other=zero)
+    p1z = load_fn(p1_ref.at[safe_ray, 2], mask=active_init, other=zero)
+    return _pallas_rays_from_endpoints(bvh_origin_ref, (p0x, p0y, p0z), (p1x, p1y, p1z), active_init)
+
+
+def _pallas_traverse_bvh_blocked(
+    bmin_ref: Any,
+    bmax_ref: Any,
+    miss_next_ref: Any,
+    leaf_idx_ref: Any,
+    leaf_refs: tuple[Any, Any, Any],
+    *,
+    ray_orig: tuple[jax.Array, jax.Array, jax.Array],
+    ray_dir: tuple[jax.Array, jax.Array, jax.Array],
+    ray_inv_dir: tuple[jax.Array, jax.Array, jax.Array],
+    tmax: jax.Array,
+    active_ray: jax.Array,
+    num_nodes: int,
+    load_fn: Any,
+) -> jax.Array:
+    """Stackless BVH any-hit traversal over ``PALLAS_BLOCK_SIZE`` rays in registers."""
+    max_steps = jnp.int32(num_nodes)
+    init_node = jnp.where(active_ray, jnp.int32(0), jnp.int32(-1))
+    init_hit = jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
+
+    def cond(state: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        node, hit, step = state
+        return _any_lane_triton((node >= jnp.int32(0)) & (~hit)) & (step < max_steps)
+
+    def body(state: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
+        node, hit, step = state
+        active = (node >= jnp.int32(0)) & (~hit)
+        safe_node = jnp.maximum(node, jnp.int32(0))
+        aabb_hit = _pallas_slab_hit(
+            bmin_ref,
+            bmax_ref,
+            safe_node,
+            active,
+            ray_orig=ray_orig,
+            ray_inv_dir=ray_inv_dir,
+            tmax=tmax,
+            load_fn=load_fn,
+        )
+        lidx = load_fn(leaf_idx_ref.at[safe_node], mask=aabb_hit, other=jnp.int32(-1))
+        is_leaf = lidx >= jnp.int32(0)
+        need_mnext = active & ((~aabb_hit) | is_leaf)
+        mnext = load_fn(miss_next_ref.at[safe_node], mask=need_mnext, other=jnp.int32(-1))
+        test_leaf = aabb_hit & is_leaf
+        leaf_hit = jax.lax.cond(
+            _any_lane_triton(test_leaf),
+            lambda: _pallas_load_tri_hit(
+                leaf_refs,
+                jnp.maximum(lidx, jnp.int32(0)),
+                test_leaf,
+                ray_orig=ray_orig,
+                ray_dir=ray_dir,
+                tmax=tmax,
+                load_fn=load_fn,
+            ),
+            lambda: jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
+        )
+        next_node = jnp.where(
+            (~active) | leaf_hit,
+            jnp.int32(-1),
+            jnp.where(aabb_hit & (~is_leaf), node + jnp.int32(1), mnext),
+        )
+        return next_node, hit | leaf_hit, step + jnp.int32(1)
+
+    _, final_hit, _ = jax.lax.while_loop(cond, body, (init_node, init_hit, jnp.int32(0)))
+    return final_hit
 
 
 def _make_bvh_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
@@ -434,56 +519,20 @@ def _make_bvh_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
                 active_init=active_init,
                 load_fn=load_fn,
             )
-            leaf_refs = (leaf_v0_ref, leaf_e1_ref, leaf_e2_ref)
-            max_steps = jnp.int32(num_nodes)
-            init_node = jnp.where(active_ray, jnp.int32(0), jnp.int32(-1))
-            init_hit = jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
-
-            def cond(state: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
-                node, hit, step = state
-                return _any_lane_triton((node >= jnp.int32(0)) & (~hit)) & (step < max_steps)
-
-            def body(state: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
-                node, hit, step = state
-                active = (node >= jnp.int32(0)) & (~hit)
-                safe_node = jnp.maximum(node, jnp.int32(0))
-                aabb_hit = _pallas_slab_hit(
-                    bmin_ref,
-                    bmax_ref,
-                    safe_node,
-                    active,
-                    ray_orig=ray_orig,
-                    ray_inv_dir=ray_inv_dir,
-                    tmax=tmax,
-                    load_fn=load_fn,
-                )
-                lidx = load_fn(leaf_idx_ref.at[safe_node], mask=aabb_hit, other=jnp.int32(-1))
-                is_leaf = lidx >= jnp.int32(0)
-                need_mnext = active & ((~aabb_hit) | is_leaf)
-                mnext = load_fn(miss_next_ref.at[safe_node], mask=need_mnext, other=jnp.int32(-1))
-                test_leaf = aabb_hit & is_leaf
-                leaf_hit = jax.lax.cond(
-                    _any_lane_triton(test_leaf),
-                    lambda: _pallas_load_tri_hit(
-                        leaf_refs,
-                        jnp.maximum(lidx, jnp.int32(0)),
-                        test_leaf,
-                        ray_orig=ray_orig,
-                        ray_dir=ray_dir,
-                        tmax=tmax,
-                        load_fn=load_fn,
-                    ),
-                    lambda: jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
-                )
-                next_node = jnp.where(
-                    (~active) | leaf_hit,
-                    jnp.int32(-1),
-                    jnp.where(aabb_hit & (~is_leaf), node + jnp.int32(1), mnext),
-                )
-                return next_node, hit | leaf_hit, step + jnp.int32(1)
-
-            _, final_hit, _ = jax.lax.while_loop(cond, body, (init_node, init_hit, jnp.int32(0)))
-            return final_hit
+            return _pallas_traverse_bvh_blocked(
+                bmin_ref,
+                bmax_ref,
+                miss_next_ref,
+                leaf_idx_ref,
+                (leaf_v0_ref, leaf_e1_ref, leaf_e2_ref),
+                ray_orig=ray_orig,
+                ray_dir=ray_dir,
+                ray_inv_dir=ray_inv_dir,
+                tmax=tmax,
+                active_ray=active_ray,
+                num_nodes=num_nodes,
+                load_fn=load_fn,
+            )
 
         final_hit = jax.lax.cond(
             _any_lane_triton(active_init),
@@ -493,6 +542,189 @@ def _make_bvh_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
         store_fn(out_hit_ref.at[ray_idx], final_hit.astype(jnp.uint8))
 
     return kernel
+
+
+def _make_bvh_indexed_pairs_pallas_kernel(
+    total_pairs: int,
+    num_nodes: int,
+    num_agents: int,
+    num_tri: int,
+) -> Any:
+    """Build Pallas-Triton BVH traversal kernel reading eyes directly via compacted pair indices."""
+    triton_mod = importlib.import_module("jax.experimental.pallas.triton")
+    load_fn = triton_mod.load
+    store_fn = triton_mod.store
+
+    def kernel(  # noqa: PLR0917
+        bmin_ref: Any,
+        bmax_ref: Any,
+        miss_next_ref: Any,
+        leaf_idx_ref: Any,
+        leaf_v0_ref: Any,
+        leaf_e1_ref: Any,
+        leaf_e2_ref: Any,
+        bvh_origin_ref: Any,
+        eyes_ref: Any,
+        tri_i_ref: Any,
+        tri_j_ref: Any,
+        packed_pair_idx_ref: Any,
+        out_hit_ref: Any,
+    ) -> None:
+        pid = pl.program_id(0)
+        ray_idx = pid * jnp.int32(PALLAS_BLOCK_SIZE) + jnp.arange(0, PALLAS_BLOCK_SIZE, dtype=jnp.int32)
+        in_bounds = ray_idx < jnp.int32(total_pairs)
+        safe_ray = jnp.minimum(ray_idx, jnp.int32(total_pairs - 1))
+
+        pair_idx = load_fn(packed_pair_idx_ref.at[safe_ray], mask=in_bounds, other=jnp.int32(-1))
+        active_init = in_bounds & (pair_idx >= jnp.int32(0))
+
+        def _trace_block() -> jax.Array:
+            zero = jnp.float32(0.0)
+            safe_pair = jnp.maximum(pair_idx, jnp.int32(0))
+            num_t = jnp.int32(num_tri)
+            b_idx = safe_pair // num_t
+            t_idx = safe_pair - b_idx * num_t
+            ai = load_fn(tri_i_ref.at[t_idx], mask=active_init, other=jnp.int32(0))
+            aj = load_fn(tri_j_ref.at[t_idx], mask=active_init, other=jnp.int32(0))
+            base_b = b_idx * jnp.int32(num_agents)
+            i_flat, j_flat = base_b + ai, base_b + aj
+
+            p0x = load_fn(eyes_ref.at[i_flat, 0], mask=active_init, other=zero)
+            p0y = load_fn(eyes_ref.at[i_flat, 1], mask=active_init, other=zero)
+            p0z = load_fn(eyes_ref.at[i_flat, 2], mask=active_init, other=zero)
+            p1x = load_fn(eyes_ref.at[j_flat, 0], mask=active_init, other=zero)
+            p1y = load_fn(eyes_ref.at[j_flat, 1], mask=active_init, other=zero)
+            p1z = load_fn(eyes_ref.at[j_flat, 2], mask=active_init, other=zero)
+            ray_orig, ray_dir, ray_inv_dir, tmax, active_ray = _pallas_rays_from_endpoints(
+                bvh_origin_ref,
+                (p0x, p0y, p0z),
+                (p1x, p1y, p1z),
+                active_init,
+            )
+            return _pallas_traverse_bvh_blocked(
+                bmin_ref,
+                bmax_ref,
+                miss_next_ref,
+                leaf_idx_ref,
+                (leaf_v0_ref, leaf_e1_ref, leaf_e2_ref),
+                ray_orig=ray_orig,
+                ray_dir=ray_dir,
+                ray_inv_dir=ray_inv_dir,
+                tmax=tmax,
+                active_ray=active_ray,
+                num_nodes=num_nodes,
+                load_fn=load_fn,
+            )
+
+        final_hit = jax.lax.cond(
+            _any_lane_triton(active_init),
+            _trace_block,
+            lambda: jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
+        )
+        store_fn(out_hit_ref.at[ray_idx], final_hit.astype(jnp.uint8))
+
+    return kernel
+
+
+def _bvh_indexed_pairs_pallas_launch(
+    bvh: SightBVH,
+    eyes_flat: jax.Array,
+    tri_i: jax.Array,
+    tri_j: jax.Array,
+    packed_pair_idx: jax.Array,
+    *,
+    num_agents: int,
+    interpret: bool = False,
+) -> jax.Array:
+    """Launch indexed-pair Pallas-Triton BVH traversal over ``packed_pair_idx``."""
+    total_pairs = int(packed_pair_idx.shape[0])
+    num_nodes = int(bvh.bmin.shape[0])
+    num_tri = int(tri_i.shape[0])
+    num_blocks = (total_pairs + PALLAS_BLOCK_SIZE - 1) // PALLAS_BLOCK_SIZE
+    padded_pairs = num_blocks * PALLAS_BLOCK_SIZE
+    compiler_params = (
+        None
+        if interpret or not pallas_triton_available()
+        else importlib.import_module("jax.experimental.pallas.triton").CompilerParams(num_warps=1)
+    )
+    out_u8_pad = pl.pallas_call(
+        _make_bvh_indexed_pairs_pallas_kernel(total_pairs, num_nodes, num_agents, num_tri),
+        out_shape=jax.ShapeDtypeStruct((padded_pairs,), jnp.uint8),
+        grid=(num_blocks,),
+        interpret=interpret,
+        compiler_params=compiler_params,
+        name="bvh_indexed_pairs_blocked_pallas",
+    )(
+        bvh.bmin.astype(jnp.float32),
+        bvh.bmax.astype(jnp.float32),
+        bvh.miss_next.astype(jnp.int32),
+        bvh.leaf_idx.astype(jnp.int32),
+        bvh.leaf_v0.astype(jnp.float32),
+        bvh.leaf_e1.astype(jnp.float32),
+        bvh.leaf_e2.astype(jnp.float32),
+        bvh.origin.astype(jnp.float32),
+        eyes_flat.astype(jnp.float32),
+        tri_i.astype(jnp.int32),
+        tri_j.astype(jnp.int32),
+        packed_pair_idx.astype(jnp.int32),
+    )
+    return out_u8_pad[:total_pairs] != jnp.uint8(0)
+
+
+def bvh_indexed_pairs_blocked_pallas(
+    bvh: SightBVH,
+    eyes_flat: jax.Array,
+    tri_i: jax.Array,
+    tri_j: jax.Array,
+    need_tri: jax.Array,
+    *,
+    interpret: bool = False,
+) -> jax.Array:
+    """Return ``bool`` blocking mask for upper-triangle pairs via index-only prefix-sum compaction.
+
+    Compacts only ``int32`` pair indices (``4`` bytes/pair, encoding inactive pairs as ``-1``)
+    instead of full ``(p0, p1)`` endpoint buffers (``25`` bytes/pair) and gathers
+    ``eyes_flat[b * A + ai]`` and ``eyes_flat[b * A + aj]`` directly inside the single-warp
+    Pallas-Triton BVH traversal kernel. Preserves ``need_tri.shape`` (``(B, P)`` or ``(B * P,)``).
+    """
+    out_shape = need_tri.shape
+    num_tri = int(tri_i.shape[0])
+    total_pairs = int(need_tri.size)
+    if int(bvh.bmin.shape[0]) == 0 or total_pairs == 0 or num_tri == 0:
+        return jnp.zeros(out_shape, dtype=jnp.bool_)
+
+    batch = total_pairs // num_tri
+    num_agents = int(eyes_flat.shape[0]) // batch
+    active_bool = jnp.reshape(need_tri.astype(jnp.bool_), (total_pairs,))
+    pair_ids = jnp.where(active_bool, jnp.arange(total_pairs, dtype=jnp.int32), jnp.int32(-1))
+
+    if total_pairs >= 8 * PALLAS_BLOCK_SIZE:
+        act_i32 = active_bool.astype(jnp.int32)
+        true_pos = jnp.cumsum(act_i32) - jnp.int32(1)
+        false_pos = jnp.int32(total_pairs) - jnp.cumsum(jnp.int32(1) - act_i32)
+        dst = jnp.where(active_bool, true_pos, false_pos)
+        packed_pair_idx = jnp.empty((total_pairs,), dtype=jnp.int32).at[dst].set(pair_ids)
+        packed_hit = _bvh_indexed_pairs_pallas_launch(
+            bvh,
+            eyes_flat,
+            tri_i,
+            tri_j,
+            packed_pair_idx,
+            num_agents=num_agents,
+            interpret=interpret,
+        )
+        final_hit = packed_hit[dst]
+    else:
+        final_hit = _bvh_indexed_pairs_pallas_launch(
+            bvh,
+            eyes_flat,
+            tri_i,
+            tri_j,
+            pair_ids,
+            num_agents=num_agents,
+            interpret=interpret,
+        )
+    return jnp.reshape(final_hit, out_shape).astype(jnp.bool_)
 
 
 def _bvh_segments_blocked_pallas(
@@ -1134,6 +1366,7 @@ __all__ = [
     "RAY_EPSILON",
     "SightBVH",
     "build_sight_bvh",
+    "bvh_indexed_pairs_blocked_pallas",
     "bvh_raycast_first_hit_with_normal",
     "bvh_segments_blocked",
 ]
