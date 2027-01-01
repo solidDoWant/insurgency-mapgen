@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from concurrent.futures import Future
 from pathlib import Path
 from types import ModuleType
@@ -23,7 +24,10 @@ import mapgen.sim.core.checkpoint as ckpt_mod
 import mapgen.sim.core.exams_eval as exams_eval_mod
 import mapgen.sim.core.exams_l0 as exams_l0_mod
 import mapgen.sim.core.hierarchy as hierarchy_mod
+import mapgen.sim.core.map_bridge as map_bridge_mod
+import mapgen.sim.core.map_cache as map_cache_mod
 import mapgen.sim.core.train_runner as runner_mod
+import mapgen.sim.core.train_runner_loop as loop_mod
 import mapgen.sim.core_replays as core_replays_mod
 import mapgen.sim.rl_trainer_core as rl_core_mod
 from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
@@ -2641,3 +2645,136 @@ def test_l0_in_memory_pass_threading_bit_exact_with_disk_checkpoint_reload(
         np.asarray(jax.random.key_data(state_d3.loop_key)),
         np.asarray(jax.random.key_data(state_m3.loop_key)),
     )
+
+
+def test_load_map_specs_with_rules_parallel_preserves_order_and_rules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """load_map_specs_with_rules loads multiple maps concurrently while preserving exact order and rules."""
+    common = _load_script_module("_common")
+
+    assert (
+        common.load_map_specs_with_rules(
+            [],
+            num_agents=4,
+            num_rays=8,
+            enable_rays=True,
+        )
+        == []
+    )
+
+    paths = [tmp_path / f"map_{i}.simmap.json" for i in range(4)]
+    barrier = threading.Barrier(len(paths), timeout=5.0)
+    seen_devices: list[Any] = []
+    lock = threading.Lock()
+
+    def _stub_load_or_build(path: Path, **kwargs: Any) -> Any:
+        with lock:
+            seen_devices.append(kwargs.get("device"))
+        if kwargs.get("device") is not None:
+            # All 4 worker threads must reach the barrier concurrently; serial execution would time out.
+            barrier.wait()
+        spec = runner_mod.default_training_map_spec(num_agents=4, num_rays=8)
+        return spec._replace(map_name=path.stem)
+
+    monkeypatch.setattr(map_cache_mod, "load_or_build_map_spec", _stub_load_or_build)
+
+    single = common.load_map_specs_with_rules(
+        [paths[0]],
+        num_agents=4,
+        num_rays=8,
+        enable_rays=True,
+        counterattack_disable=True,
+        capture_respawns=False,
+        attacker_frag_stock_max=3,
+        initial_cache_health=150.0,
+    )
+    assert len(single) == 1
+    assert single[0].map_name == "map_0.simmap"
+    assert seen_devices == [None]
+    assert single[0].rules.counterattack_disable is True
+    assert single[0].rules.capture_respawns is False
+    assert single[0].rules.attacker_frag_stock_max == 3
+    assert single[0].rules.initial_cache_health == 150.0
+
+    seen_devices.clear()
+    loaded = common.load_map_specs_with_rules(
+        paths,
+        num_agents=4,
+        num_rays=8,
+        enable_rays=True,
+        counterattack_disable=True,
+        capture_respawns=False,
+        attacker_frag_stock_max=2,
+        initial_cache_health=125.0,
+    )
+    assert [spec.map_name for spec in loaded] == [p.stem for p in paths]
+    assert len(seen_devices) == len(paths)
+    assert all(dev == jax.devices("cpu")[0] for dev in seen_devices)
+    for spec in loaded:
+        assert spec.rules.counterattack_disable is True
+        assert spec.rules.capture_respawns is False
+        assert spec.rules.attacker_frag_stock_max == 2
+        assert spec.rules.initial_cache_health == 125.0
+
+    def _failing_load(path: Path, **_kwargs: Any) -> Any:
+        if path == paths[2]:
+            raise RuntimeError("corrupt mapspec")
+        return runner_mod.default_training_map_spec(num_agents=4, num_rays=8)
+
+    monkeypatch.setattr(map_cache_mod, "load_or_build_map_spec", _failing_load)
+    with pytest.raises(RuntimeError, match="corrupt mapspec"):
+        common.load_map_specs_with_rules(paths, num_agents=4, num_rays=8, enable_rays=True)
+
+
+def test_l0_curriculum_pass_lazy_map_carries_skips_unvisited_staging(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """L0 curriculum pass defers per-map carry init until first rotation without staging unvisited maps."""
+    train_l0 = _load_script_module("train_l0")
+    common = _load_script_module("_common")
+
+    spec_0 = runner_mod.default_training_map_spec(num_agents=10, num_rays=32)
+    spec_1 = runner_mod.default_training_map_spec(num_agents=10, num_rays=32)
+    spec_2 = runner_mod.default_training_map_spec(num_agents=10, num_rays=32)
+    specs = [spec_0, spec_1, spec_2]
+    tables_to_idx = {id(s.tables): idx for idx, s in enumerate(specs)}
+
+    padded_indices: list[int] = []
+    orig_pad = map_bridge_mod.pad_sim_static_tables
+
+    def _spy_pad(tables: Any, pad_target: Any, *, device: Any = None) -> Any:
+        idx = tables_to_idx.get(id(tables))
+        if idx is not None:
+            padded_indices.append(idx)
+        return orig_pad(tables, pad_target, device=device)
+
+    monkeypatch.setattr(loop_mod, "pad_sim_static_tables", _spy_pad)
+
+    stage = dataclasses.replace(train_l0.curriculum_pass_for_index(1), horizon=4)
+    cfg = common.build_core_train_config(
+        iterations=1,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        learning_rate=stage.learning_rate,
+        clip_eps=stage.clip_eps,
+        ent_coef=stage.ent_coef,
+        num_agents=10,
+        num_rays=32,
+        max_ticks=stage.max_ticks,
+        seed=41,
+        checkpoint_every=0,
+        map_rotate_every=1,
+        pickup_order_prob=0.15,
+        include_l1_directive=True,
+        directive_renew_ticks=60,
+    )
+    res, _ = train_l0._train_l0_curriculum_pass_with_state(specs, tmp_path / "l0_lazy", cfg, stage)
+    assert res.steps_completed == 1
+    assert 1 not in padded_indices
+    assert 2 not in padded_indices

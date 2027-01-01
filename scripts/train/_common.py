@@ -18,7 +18,7 @@ import sys
 import time
 import traceback
 from collections.abc import Mapping, Sequence
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -265,12 +265,21 @@ def load_map_specs_with_rules(
     from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
     from mapgen.sim.map import read_sim_map
 
+    if not map_paths:
+        return []
     resolved_cache_health = (
         float(DEFAULT_INITIAL_CACHE_HEALTH) if initial_cache_health is None else float(initial_cache_health)
     )
+    rule_updates: dict[str, Any] = {"initial_cache_health": resolved_cache_health}
+    if counterattack_disable is not None:
+        rule_updates["counterattack_disable"] = bool(counterattack_disable)
+    if capture_respawns is not None:
+        rule_updates["capture_respawns"] = bool(capture_respawns)
+    if attacker_frag_stock_max is not None:
+        rule_updates["attacker_frag_stock_max"] = int(attacker_frag_stock_max)
     load_device = jax.devices("cpu")[0] if len(map_paths) > 1 else None
-    specs: list[MapSpec] = []
-    for path in map_paths:
+
+    def _load_one(path: Path) -> MapSpec:
         spec = load_or_build_map_spec(
             path,
             cache_dir=map_cache_dir,
@@ -281,17 +290,14 @@ def load_map_specs_with_rules(
             map_spec_from_simmap_fn=map_spec_from_simmap,
             device=load_device,
         )
-        rule_updates: dict[str, Any] = {"initial_cache_health": resolved_cache_health}
-        if counterattack_disable is not None:
-            rule_updates["counterattack_disable"] = bool(counterattack_disable)
-        if capture_respawns is not None:
-            rule_updates["capture_respawns"] = bool(capture_respawns)
-        if attacker_frag_stock_max is not None:
-            rule_updates["attacker_frag_stock_max"] = int(attacker_frag_stock_max)
         if rule_updates:
             spec = spec._replace(rules=dataclasses.replace(spec.rules, **rule_updates))
-        specs.append(spec)
-    return specs
+        return spec
+
+    if len(map_paths) == 1:
+        return [_load_one(map_paths[0])]
+    with ThreadPoolExecutor(max_workers=min(8, len(map_paths)), thread_name_prefix="mapspec-load") as pool:
+        return list(pool.map(_load_one, map_paths))
 
 
 def _atomic_write_text(path: Path, text: str) -> Path:
