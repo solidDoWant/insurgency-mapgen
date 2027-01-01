@@ -92,7 +92,8 @@ from srctools.filesys import FileSystem, RawFileSystem, ZipFileSystem
 from srctools.math import Angle, Matrix, Vec
 from srctools.mdl import Model
 
-from mapgen.geometry._openings_fast import SolidIndex, opening_rows_indexed
+from mapgen.geometry import _openings_fast
+from mapgen.geometry._openings_fast import SolidIndex, opening_rows_batch_gpu, opening_rows_indexed
 from mapgen.geometry.displacement import NO_HULL_COLLISION, NO_RAY_COLLISION, Displacement, read_displacements
 from mapgen.geometry.materials import NAMES, UNKNOWN, MaterialReader
 from mapgen.geometry.phy import ConvexPiece, PhyError, read_phy
@@ -1691,7 +1692,9 @@ def crack_spans(
 
 
 # The cells whose openings are found at a time: each has 64 columns, and every solid over a column takes a row there.
-_OPENING_PART: Final = 2048
+_OPENING_PART: int = 2048
+# Larger chunk size on GPU to pool convex pairs into 16384-pair waves (still < 1 << 16 for fast `_empty_rows` sort).
+_OPENING_PART_GPU: Final = 8192
 # Coarse 2D tile side (in world cells) used to group cells spatially before chunking into `_OPENING_PART`.
 _OPENING_TILE: Final = 128
 
@@ -1719,8 +1722,9 @@ def _each(
     return (work(given, part) for part in parts)
 
 
-def _spatial_cell_parts(cells: NDArray[np.int64]) -> list[NDArray[np.int64]]:
-    """Group `cells` into spatially compact 2D tile chunks of at most `_OPENING_PART` cells each."""
+def _spatial_cell_parts(cells: NDArray[np.int64], *, part_size: int | None = None) -> list[NDArray[np.int64]]:
+    """Group `cells` into spatially compact 2D tile chunks of at most `part_size` (default `_OPENING_PART`) cells."""
+    chunk = _OPENING_PART if part_size is None else part_size
     tile = np.floor_divide(cells, _OPENING_TILE)
     # Sort by (tile_x, tile_y, cell_key) so cells inside each tile stay in canonical `_cell_keys` order.
     order = np.lexsort((_cell_keys(cells), tile[:, 1], tile[:, 0]))
@@ -1732,8 +1736,8 @@ def _spatial_cell_parts(cells: NDArray[np.int64]) -> list[NDArray[np.int64]]:
     ends = np.concatenate([starts[1:], [len(sorted_cells)]])
     parts: list[NDArray[np.int64]] = []
     for s, e in zip(starts.tolist(), ends.tolist(), strict=True):
-        for first in range(s, e, _OPENING_PART):
-            parts.append(sorted_cells[first : min(first + _OPENING_PART, e)])
+        for first in range(s, e, chunk):
+            parts.append(sorted_cells[first : min(first + chunk, e)])
     return parts
 
 
@@ -1754,9 +1758,31 @@ def openings_among(
     if not len(cells):
         empty = np.zeros(0, np.float32)
         return Openings(np.zeros(0, np.int64), empty, empty, np.zeros(0, np.uint64), np.zeros(0, np.bool_))
-    parts = _spatial_cell_parts(cells)
+    use_gpu = _openings_fast._gpu_openings_enabled()
+    gpu_workers: int | None = None
+    if use_gpu:
+        if each is _each:
+            gpu_workers = 1
+        elif (workers_fn := getattr(each, "_gpu_batch_workers", None)) is not None:
+            gpu_workers = workers_fn()
+    part_size = _OPENING_PART_GPU if (gpu_workers is not None and _OPENING_PART == 2048) else _OPENING_PART
+    parts = _spatial_cell_parts(cells, part_size=part_size)
     solids_indexed = (SolidIndex(view), SolidIndex(clips)) if indexed is None else indexed
-    rows = list(each(_opening_rows, parts, solids_indexed))
+    if gpu_workers is not None:
+        rows = opening_rows_batch_gpu(
+            solids_indexed[0],
+            solids_indexed[1],
+            parts,
+            cell_grid_fn=_cell_grid,
+            merge_spans_fn=_merge_spans,
+            shared_spans_fn=_shared_spans,
+            both_spans_fn=both_spans,
+            empty_rows_fn=_empty_rows,
+            cell_keys_fn=_cell_keys,
+            max_workers=gpu_workers,
+        )
+    else:
+        rows = list(each(_opening_rows, parts, solids_indexed))
     # Those of a view first, then those of a mover, each sorted by cell key (preserving per-cell interval order).
     cols_by_clip: list[tuple[NDArray[Any], ...]] = []
     for clip in (False, True):

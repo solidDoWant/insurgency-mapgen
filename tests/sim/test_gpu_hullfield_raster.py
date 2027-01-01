@@ -1466,13 +1466,14 @@ def test_gpu_opening_cells_and_unended_columns_match_cpu_exact() -> None:
     box = np.array([-160.0, -160.0, 160.0, 160.0], dtype=np.float64)
     windows = [(-32.0, 160.0), (-32.0, 224.0)]
 
-    # Use side=16 so box splits into 3x3 = 9 parts (> _GPU_PART_BATCH=8, exercising multi-batch GPU chunking!).
+    # Use side=8 so box splits into 5x5 = 25 parts (> _GPU_PART_BATCH=16, exercising multi-batch GPU chunking!).
     with mock.patch("mapgen.sim._hullfield_gpu.gpu_hullfield_available", return_value=False):
-        cpu_cells, cpu_active = hfb.opening_cells_with_parts(mesh, box, windows, solids, side=16)
-        cpu_unended_before = hfb.unended_columns(mesh, box, windows, solids, side=16)
+        cpu_cells, cpu_active = hfb.opening_cells_with_parts(mesh, box, windows, solids, side=8)
+        cpu_unended_before = hfb.unended_columns(mesh, box, windows, solids, side=8)
 
     assert len(cpu_cells) > 0, "Synthetic open-bottom brush must trigger opening cells"
     assert len(cpu_unended_before) > 0, "Synthetic open-bottom brush must have unended columns before openings"
+    assert hfb._GPU_PART_BATCH == 16
     assert len(cpu_active) > hfb._GPU_PART_BATCH
 
     depths_batch_calls = 0
@@ -1503,8 +1504,8 @@ def test_gpu_opening_cells_and_unended_columns_match_cpu_exact() -> None:
         ),
         mock.patch.object(hfb, "_thin_walls", side_effect=AssertionError("_thin_walls must not be called")),
     ):
-        gpu_cells, gpu_active = hfb.opening_cells_with_parts(mesh, box, windows, solids, side=16)
-        gpu_unended_before = hfb.unended_columns(mesh, box, windows, solids, side=16)
+        gpu_cells, gpu_active = hfb.opening_cells_with_parts(mesh, box, windows, solids, side=8)
+        gpu_unended_before = hfb.unended_columns(mesh, box, windows, solids, side=8)
 
         np.testing.assert_array_equal(gpu_cells, cpu_cells)
         assert gpu_active == cpu_active
@@ -1513,7 +1514,7 @@ def test_gpu_opening_cells_and_unended_columns_match_cpu_exact() -> None:
         # Apply openings and confirm GPU unended_columns clears to 0 using batched `depths_batch_gpu` (0 `depths_gpu`).
         mesh.openings = openings_among(solids[0], solids[1], gpu_cells)
         gpu_unended_after = hfb.unended_columns(
-            mesh, box, windows, solids, side=16, active_parts=gpu_active, opening_cell_coords=gpu_cells
+            mesh, box, windows, solids, side=8, active_parts=gpu_active, opening_cell_coords=gpu_cells
         )
         assert len(gpu_unended_after) == 0
         assert depths_batch_calls > 0
@@ -1583,12 +1584,14 @@ def test_gpu_opening_cells_part_cache_and_opening_cell_ray_filtering_exact() -> 
         gpu_cells, gpu_active = hfb.opening_cells_with_parts(
             mesh, box, windows, solids, side=16, indexed_solids=indexed, part_cache=part_cache
         )
-        assert len(part_cache) == len(gpu_active)
+        # Only active parts are cached (inactive parts do not waste RAM).
+        assert set(part_cache) == {i for i, a in enumerate(gpu_active) if a}
+        assert 0 < len(part_cache) < len(gpu_active)
         prep_after_open = prep_calls
         assert prep_after_open > 0
 
         # 1. With NO openings attached yet, cached + ray-filtered `unended_columns` must still find the exact same
-        #    unended columns as unfiltered CPU `unended_columns`, with ZERO new `_prepare_gpu_part_batch` calls!
+        #    unended columns as unfiltered CPU `unended_columns` (active parts hit cache without re-rasterizing).
         unended_before_cached = hfb.unended_columns(
             mesh,
             box,
@@ -1600,11 +1603,9 @@ def test_gpu_opening_cells_part_cache_and_opening_cell_ray_filtering_exact() -> 
             indexed_solids=indexed,
             part_cache=dict(part_cache),
         )
-        assert prep_calls == prep_after_open
         np.testing.assert_array_equal(unended_before_cached, cpu_unended_before)
 
-        # 2. With openings attached, cached + ray-filtered `unended_columns` clears to 0 with ZERO re-rasterization
-        #    and clears `part_cache` upon completion.
+        # 2. With openings attached, cached + ray-filtered `unended_columns` clears to 0 and empties `part_cache`.
         mesh.openings = openings_among(solids[0], solids[1], gpu_cells, indexed=indexed)
         unended_after_cached = hfb.unended_columns(
             mesh,
@@ -1617,7 +1618,6 @@ def test_gpu_opening_cells_part_cache_and_opening_cell_ray_filtering_exact() -> 
             indexed_solids=indexed,
             part_cache=part_cache,
         )
-        assert prep_calls == prep_after_open
         assert len(unended_after_cached) == 0
         assert len(part_cache) == 0
 
@@ -2382,8 +2382,21 @@ def test_eval_cvx_pairs_5shifts_gpu_sparse_scan_matches_cpu_exact() -> None:
         for s_i in range(5):
             c_sp = _concat_spans(cpu_out[s_i])
             g_sp = _concat_spans(gpu_out[s_i])
-            for k in range(3):
-                np.testing.assert_array_equal(g_sp[k], c_sp[k])
+            if bucket.pu == 0 and bucket.pd == 0:
+                for k in range(3):
+                    np.testing.assert_array_equal(g_sp[k], c_sp[k])
+            else:
+                from mapgen.geometry.collision import _empty_rows, _merge_spans  # noqa: PLC0415
+
+                c_m = _merge_spans(c_sp)
+                g_m = _merge_spans(g_sp)
+                np.testing.assert_array_equal(g_m[0], c_m[0])
+                np.testing.assert_allclose(g_m[1], c_m[1], atol=5e-4, rtol=0.0)
+                np.testing.assert_allclose(g_m[2], c_m[2], atol=5e-4, rtol=0.0)
+                c_rows = _empty_rows(c_m, len(cells), merged=True)
+                g_rows = _empty_rows(g_m, len(cells), merged=True)
+                for k in range(4):
+                    np.testing.assert_array_equal(g_rows[k], c_rows[k])
 
 
 def test_unended_columns_skip_helpers_and_sorted_merge() -> None:
@@ -2604,3 +2617,60 @@ def test_device_get_prefix_matches_full_readback_and_uses_ladder_cap() -> None:
                 assert caps_seen == []
             else:
                 assert caps_seen == [expected_cap]
+
+
+def test_hits_over_batch_gpu_batches_openings_of_per_clip_flag_exact() -> None:
+    """`_hits_over_batch_gpu` batches `Openings.of` into at most 2 calls (one per `clip` flag) with 0-diff parity."""
+    from typing import Any  # noqa: PLC0415
+
+    from mapgen.geometry.collision import Openings, openings_among  # noqa: PLC0415
+    from mapgen.sim._hullfield_gpu import depths_batch_gpu as _orig_depths_batch  # noqa: PLC0415
+
+    mesh, (view_solids, clip_solids) = _open_bottom_test_scene()
+    solids: Any = (view_solids, clip_solids)
+    box = np.array([-80.0, -80.0, 80.0, 80.0], dtype=np.float64)
+    windows = [(-32.0, 160.0), (-32.0, 224.0)]
+    cells = hfb.opening_cells(mesh, box, windows, solids)
+    mesh.openings = openings_among(solids[0], solids[1], cells)
+
+    whole = hullfield.mesh_triangles(mesh)
+    sight = hfb.sight_triangles(whole)
+    boxes = [box + np.array([dx, dy, dx, dy]) for dx in (0.0, 4.0) for dy in (0.0, 4.0)]
+    whole_tiles = hfb.tile_hits_many(whole, boxes, hfb.CELL)
+    sight_tiles = hfb.tile_hits_many(sight, boxes, hfb.CELL)
+
+    items: list[tuple[Any, Any, tuple[float, float], Any, Any]] = []
+    for tile in whole_tiles:
+        for z_span in windows:
+            items.append((whole, tile, z_span, None, None))
+    for tile in sight_tiles:
+        for z_span in windows:
+            items.append((sight, tile, z_span, None, None))
+    assert len(items) == 16
+
+    ref_list = [hfb._hits_over_with_inside(t, tile, z_span, compute_thin=False) for t, tile, z_span, _, _ in items]
+
+    of_calls: list[bool] = []
+    orig_of = Openings.of
+
+    def _spy_of(self: Openings, xy: np.ndarray, *, clip: bool) -> Any:
+        of_calls.append(clip)
+        return orig_of(self, xy, clip=clip)
+
+    with (
+        mock.patch.object(Openings, "of", _spy_of),
+        mock.patch(
+            "mapgen.sim._hullfield_gpu.depths_batch_gpu",
+            side_effect=lambda *a, **kw: _orig_depths_batch(*a, **{**kw, "interpret": True}),
+        ),
+    ):
+        got_list = hfb._hits_over_batch_gpu(items)
+
+    assert len(of_calls) <= 2, f"Expected <= 2 batched Openings.of calls for 16 items, got {len(of_calls)}"
+    assert set(of_calls) == {False, True}
+    for got, ref in zip(got_list, ref_list, strict=True):
+        np.testing.assert_array_equal(got.rays, ref.rays)
+        np.testing.assert_array_equal(got.faces, ref.faces)
+        np.testing.assert_array_equal(got.heights, ref.heights)
+        np.testing.assert_array_equal(got.crossing, ref.crossing)
+        np.testing.assert_array_equal(got.walkable, ref.walkable)

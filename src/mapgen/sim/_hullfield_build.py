@@ -706,6 +706,39 @@ def _begun(
     )
 
 
+def _open_undersides_from_intervals(
+    *,
+    rays: npt.NDArray[np.int64],
+    z: npt.NDArray[np.float64],
+    depth: npt.NDArray[np.int64],
+    below: npt.NDArray[np.float64],
+    same: npt.NDArray[np.bool_],
+    at: npt.NDArray[np.int64],
+    place: npt.NDArray[np.int64],
+    low: npt.NDArray[np.float64],
+    high: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    """Compute `_open_undersides` cuts from pre-queried `openings.of` intervals."""
+    stretch = at[place]
+    top = np.minimum(high, z[stretch] - _WALL_EDGE)
+    open_ = top - np.maximum(low, below[stretch]) > _SAME
+    stretch, low, top = stretch[open_], low[open_], top[open_]
+    again = low > below[stretch] + _SAME
+    to_end, from_top = np.zeros((2, len(z)), np.bool_)
+    to_end[stretch[~again]] = True
+    from_top[stretch[top >= z[stretch] - _SAME]] = True
+    # How many stretches of the line above each one are open to their end.
+    ended = np.concatenate([[0], np.cumsum(to_end)[:-1]])
+    first = np.flatnonzero(np.concatenate([[True], ~same]))
+    ended -= np.repeat(ended[first], np.diff(np.concatenate([first, [len(z)]])))
+    after = np.flatnonzero((ended > 0) & (depth > 0) & (z - below > _SAME) & ~from_top)
+    return (
+        np.concatenate([rays[stretch], rays[stretch][again], rays[after], rays[after]]),
+        np.concatenate([top, low[again], z[after] - _WALL_EDGE, z[after] - 2 * _WALL_EDGE]),
+        np.concatenate([-depth[stretch], depth[stretch][again], -depth[after], depth[after]]),
+    )
+
+
 def _open_undersides_from_depths(
     hits: FieldHits,
     triangles: MeshTriangles,
@@ -726,25 +759,12 @@ def _open_undersides_from_depths(
     same = rays[1:] == rays[:-1]
     below[:-1][same] = z[1:][same]
     at = np.flatnonzero((depth > 0) & (z - below > _SAME))
+    if len(at) == 0:
+        return none
     ground = corner + np.stack(np.divmod(rays[at], hits.ny), axis=1) * cell
     place, low, high = openings.of(ground, clip=triangles.clip)
-    stretch = at[place]
-    top = np.minimum(high, z[stretch] - _WALL_EDGE)
-    open_ = top - np.maximum(low, below[stretch]) > _SAME
-    stretch, low, top = stretch[open_], low[open_], top[open_]
-    again = low > below[stretch] + _SAME
-    to_end, from_top = np.zeros((2, len(z)), np.bool_)
-    to_end[stretch[~again]] = True
-    from_top[stretch[top >= z[stretch] - _SAME]] = True
-    # How many stretches of the line above each one are open to their end.
-    ended = np.concatenate([[0], np.cumsum(to_end)[:-1]])
-    first = np.flatnonzero(np.concatenate([[True], ~same]))
-    ended -= np.repeat(ended[first], np.diff(np.concatenate([first, [len(z)]])))
-    after = np.flatnonzero((ended > 0) & (depth > 0) & (z - below > _SAME) & ~from_top)
-    return (
-        np.concatenate([rays[stretch], rays[stretch][again], rays[after], rays[after]]),
-        np.concatenate([top, low[again], z[after] - _WALL_EDGE, z[after] - 2 * _WALL_EDGE]),
-        np.concatenate([-depth[stretch], depth[stretch][again], -depth[after], depth[after]]),
+    return _open_undersides_from_intervals(
+        rays=rays, z=z, depth=depth, below=below, same=same, at=at, place=place, low=low, high=high
     )
 
 
@@ -1155,8 +1175,12 @@ def _run_parts_batched(
     return out
 
 
-# Number of 128x128 opening parts batched per GPU pass (8 parts x 4 shifts = 32 boxes, 2 full `_GPU_BOX_CHUNK` waves).
-_GPU_PART_BATCH: Final = 8
+# Number of 128x128 opening parts batched per GPU pass (16 parts x 4 shifts = 64 boxes; half_tiles = 16 boxes, 1 full
+# `_GPU_BOX_CHUNK` wave).
+_GPU_PART_BATCH: Final = 16
+# Minimum total stretches in a batch before fanning `_more_than` across CPU threads (avoids thread overhead on small
+# batches).
+_MORE_THAN_PARALLEL_MIN_SPANS: Final = 16384
 
 
 class _WithSolidsState(NamedTuple):
@@ -1283,6 +1307,85 @@ def _finalize_with_solids_state(state: _WithSolidsState) -> FieldHits:
     )
 
 
+def _apply_batched_open_undersides(
+    states: Sequence[_WithSolidsState],
+    open_req_idx: Sequence[int],
+    open_depths: Sequence[
+        tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]
+    ],
+    empty_cuts: tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]],
+) -> dict[int, tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]]:
+    """Batch `openings.of(all_ground, clip=...)` across items sharing `(openings, clip)` and append cuts to `states`."""
+    cuts_by_idx: dict[int, tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]] = {}
+    groups: dict[
+        tuple[int, bool],
+        tuple[
+            Openings,
+            list[
+                tuple[
+                    int,
+                    npt.NDArray[np.int64],
+                    npt.NDArray[np.float64],
+                    npt.NDArray[np.int64],
+                    npt.NDArray[np.float64],
+                    npt.NDArray[np.bool_],
+                    npt.NDArray[np.int64],
+                    npt.NDArray[np.float64],
+                ]
+            ],
+        ],
+    ] = {}
+    for idx, (rays_d, z_d, depth_d, _) in zip(open_req_idx, open_depths, strict=True):
+        st = states[idx]
+        assert st.begun is not None
+        openings = None if st.triangles.mesh is None else st.triangles.mesh.openings
+        if openings is None or len(rays_d) == 0:
+            cuts_by_idx[idx] = empty_cuts
+            continue
+        below = np.full(len(z_d), -np.inf)
+        same = rays_d[1:] == rays_d[:-1]
+        below[:-1][same] = z_d[1:][same]
+        at = np.flatnonzero((depth_d > 0) & (z_d - below > _SAME))
+        if len(at) == 0:
+            cuts_by_idx[idx] = empty_cuts
+            continue
+        corner = st.begun.origin.astype(np.float64)
+        ground = corner + np.stack(np.divmod(rays_d[at], st.begun.ny), axis=1) * st.cell
+        key = (id(openings), st.triangles.clip)
+        if key not in groups:
+            groups[key] = (openings, [])
+        groups[key][1].append((idx, rays_d, z_d, depth_d, below, same, at, ground))
+
+    for (_, clip_flag), (openings, entries) in groups.items():
+        all_ground = entries[0][7] if len(entries) == 1 else np.concatenate([e[7] for e in entries], axis=0)
+        place_all, low_all, high_all = openings.of(all_ground, clip=clip_flag)
+        offsets = np.zeros(len(entries) + 1, dtype=np.int64)
+        for k_e, entry in enumerate(entries):
+            offsets[k_e + 1] = offsets[k_e] + len(entry[7])
+        splits = np.searchsorted(place_all, offsets)
+        for k_e, (idx, rays_d, z_d, depth_d, below, same, at, _) in enumerate(entries):
+            s_p, e_p = int(splits[k_e]), int(splits[k_e + 1])
+            cuts = _open_undersides_from_intervals(
+                rays=rays_d,
+                z=z_d,
+                depth=depth_d,
+                below=below,
+                same=same,
+                at=at,
+                place=place_all[s_p:e_p] - offsets[k_e],
+                low=low_all[s_p:e_p],
+                high=high_all[s_p:e_p],
+            )
+            cuts_by_idx[idx] = cuts
+            if len(cuts[0]):
+                st = states[idx]
+                st.rays.append(cuts[0])
+                st.heights.append(cuts[1])
+                st.steps.append(cuts[2])
+                st.codes.append(np.zeros(len(cuts[0]), np.uint8))
+    return cuts_by_idx
+
+
 def _hits_over_batch_gpu(
     items: Sequence[
         tuple[
@@ -1310,19 +1413,13 @@ def _hits_over_batch_gpu(
             open_depth_items.append((state.begun, open_some, None))
 
     empty_cuts = (np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.int64))
-    cuts_by_idx: dict[int, tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]] = {}
-    if open_depth_items:
-        open_depths = depths_batch_gpu(open_depth_items, need_extra=False)
-        for idx, (rays_d, z_d, depth_d, _) in zip(open_req_idx, open_depths, strict=True):
-            st = states[idx]
-            assert st.begun is not None
-            cuts = _open_undersides_from_depths(st.begun, st.triangles, st.cell, rays=rays_d, z=z_d, depth=depth_d)
-            cuts_by_idx[idx] = cuts
-            if len(cuts[0]):
-                st.rays.append(cuts[0])
-                st.heights.append(cuts[1])
-                st.steps.append(cuts[2])
-                st.codes.append(np.zeros(len(cuts[0]), np.uint8))
+    cuts_by_idx = (
+        _apply_batched_open_undersides(
+            states, open_req_idx, depths_batch_gpu(open_depth_items, need_extra=False), empty_cuts
+        )
+        if open_depth_items
+        else {}
+    )
 
     left_req_idx: list[int] = []
     left_depth_items: list[tuple[FieldHits, npt.NDArray[np.int64], npt.NDArray[np.int64] | None]] = []
@@ -1447,6 +1544,8 @@ def _premerge_grids_gpu(grids_list: list[_HalfCellGrids]) -> list[_HalfCellGrids
 def _prepare_gpu_part_batch(
     batch: Sequence[_Part],
     searched: _Searched,
+    *,
+    pool: ThreadPoolExecutor | None = None,
 ) -> tuple[
     list[_HalfCellGrids],
     list[list[TileHits]],
@@ -1457,12 +1556,15 @@ def _prepare_gpu_part_batch(
     """Rasterize shifted/half tiles and batch `solid_faces` once for a chunk of opening parts."""
     whole, windows = searched.triangles, searched.windows
     sight = sight_triangles(whole)
-    n_workers = min(_raster_workers(), len(batch))
-    if n_workers > 1:
-        with ThreadPoolExecutor(max_workers=n_workers) as pool:
-            raw_grids = list(pool.map(searched.grids_of, batch))
+    if pool is not None and len(batch) > 1:
+        raw_grids = list(pool.map(searched.grids_of, batch))
     else:
-        raw_grids = [searched.grids_of(part) for part in batch]
+        n_workers = min(_raster_workers(), len(batch))
+        if n_workers > 1 and pool is None:
+            with ThreadPoolExecutor(max_workers=n_workers) as local_pool:
+                raw_grids = list(local_pool.map(searched.grids_of, batch))
+        else:
+            raw_grids = [searched.grids_of(part) for part in batch]
     grids_list = _premerge_grids_gpu(raw_grids)
     n_shifts = len(grids_list[0].shifts)
     all_boxes = [
@@ -1672,52 +1774,68 @@ def _opening_cells_parts_gpu(
     over_windows = _maximal_windows(searched.windows)
     out: list[npt.NDArray[np.int64]] = []
     cached_bytes = 0
-    for start in range(0, len(parts), _GPU_PART_BATCH):
-        batch = parts[start : start + _GPU_PART_BATCH]
-        grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches = _prepare_gpu_part_batch(
-            batch, searched
-        )
-        n_shifts = len(grids_list[0].shifts)
-        stretch_items, stretch_meta = _collect_opening_stretch_items(
-            batch,
-            searched,
-            over_windows=over_windows,
-            grids_list=grids_list,
-            part_whole_tiles=part_whole_tiles,
-            part_sight_tiles=part_sight_tiles,
-            half_tiles=half_tiles,
-            inside_caches=inside_caches,
-        )
-        stretches = solid_stretches_batch_gpu(stretch_items)
-        found_per_part: list[list[npt.NDArray[np.int64]]] = [[] for _ in batch]
-        non_empty = [
-            (meta, stretch) for meta, stretch in zip(stretch_meta, stretches, strict=True) if len(stretch[0]) > 0
-        ]
-        n_workers = min(_raster_workers(), len(non_empty))
-        if n_workers > 1:
-            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+    max_workers = _raster_workers()
+    pool = ThreadPoolExecutor(max_workers=max_workers) if max_workers > 1 else None
+    try:
+        for start in range(0, len(parts), _GPU_PART_BATCH):
+            batch = parts[start : start + _GPU_PART_BATCH]
+            grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches = _prepare_gpu_part_batch(
+                batch, searched, pool=pool
+            )
+            n_shifts = len(grids_list[0].shifts)
+            stretch_items, stretch_meta = _collect_opening_stretch_items(
+                batch,
+                searched,
+                over_windows=over_windows,
+                grids_list=grids_list,
+                part_whole_tiles=part_whole_tiles,
+                part_sight_tiles=part_sight_tiles,
+                half_tiles=half_tiles,
+                inside_caches=inside_caches,
+            )
+            stretches = solid_stretches_batch_gpu(stretch_items)
+            found_per_part: list[list[npt.NDArray[np.int64]]] = [[] for _ in batch]
+            non_empty = [
+                (meta, stretch) for meta, stretch in zip(stretch_meta, stretches, strict=True) if len(stretch[0]) > 0
+            ]
+            total_spans = sum(len(s[0]) for _, s in non_empty)
+            if pool is not None and len(non_empty) >= 4 and total_spans >= _MORE_THAN_PARALLEL_MIN_SPANS:
                 eval_results = list(
                     pool.map(lambda it, ns=n_shifts: _eval_opening_more_than_item(it[0], it[1], ns), non_empty)
                 )
-        else:
-            eval_results = [_eval_opening_more_than_item(meta, stretch, n_shifts) for meta, stretch in non_empty]
-        for p_idx, found_list in eval_results:
-            found_per_part[p_idx].extend(found_list)
-        for local_i, (grids, found) in enumerate(zip(grids_list, found_per_part, strict=True)):
-            out.append(grids.cells[np.unique(np.concatenate(found))] if found else np.zeros((0, 2), np.int64))
-            if part_cache is not None and cached_bytes < _MAX_PART_CACHE_BYTES:
-                prep = _PreparedPart(
-                    grids,
-                    part_whole_tiles[local_i],
-                    part_sight_tiles[local_i],
-                    half_tiles[local_i],
-                    inside_caches[local_i],
-                )
-                sz = _prepared_part_nbytes(prep)
-                if cached_bytes + sz <= _MAX_PART_CACHE_BYTES:
-                    part_cache[start + local_i] = prep
-                    cached_bytes += sz
-        del batch, grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches, stretch_items, stretches
+            else:
+                eval_results = [_eval_opening_more_than_item(meta, stretch, n_shifts) for meta, stretch in non_empty]
+            for p_idx, found_list in eval_results:
+                found_per_part[p_idx].extend(found_list)
+            for local_i, (grids, found) in enumerate(zip(grids_list, found_per_part, strict=True)):
+                part_cells = grids.cells[np.unique(np.concatenate(found))] if found else np.zeros((0, 2), np.int64)
+                out.append(part_cells)
+                # Cache only active parts so inactive parts do not waste RAM or exhaust `_MAX_PART_CACHE_BYTES`.
+                if part_cache is not None and len(part_cells) > 0 and cached_bytes < _MAX_PART_CACHE_BYTES:
+                    prep = _PreparedPart(
+                        grids,
+                        part_whole_tiles[local_i],
+                        part_sight_tiles[local_i],
+                        half_tiles[local_i],
+                        inside_caches[local_i],
+                    )
+                    sz = _prepared_part_nbytes(prep)
+                    if cached_bytes + sz <= _MAX_PART_CACHE_BYTES:
+                        part_cache[start + local_i] = prep
+                        cached_bytes += sz
+            del (
+                batch,
+                grids_list,
+                part_whole_tiles,
+                part_sight_tiles,
+                half_tiles,
+                inside_caches,
+                stretch_items,
+                stretches,
+            )
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
 
     if len(parts) > _GPU_PART_BATCH:
         gc.collect()
@@ -2169,6 +2287,8 @@ def _prepare_gpu_part_batch_cached(
     batch_indices: Sequence[int],
     searched: _Searched,
     part_cache: dict[int, _PreparedPart] | None,
+    *,
+    pool: ThreadPoolExecutor | None = None,
 ) -> tuple[
     list[_HalfCellGrids],
     list[list[TileHits]],
@@ -2178,12 +2298,12 @@ def _prepare_gpu_part_batch_cached(
 ]:
     """Reuse cached `_PreparedPart` entries when available, preparing only missing parts on GPU."""
     if not part_cache:
-        return _prepare_gpu_part_batch(batch, searched)
+        return _prepare_gpu_part_batch(batch, searched, pool=pool)
     cached_items: list[_PreparedPart | None] = [part_cache.pop(idx, None) for idx in batch_indices]
     miss_pos = [i for i, item in enumerate(cached_items) if item is None]
     if miss_pos:
         miss_parts = [batch[i] for i in miss_pos]
-        m_grids, m_whole, m_sight, m_half, m_inside = _prepare_gpu_part_batch(miss_parts, searched)
+        m_grids, m_whole, m_sight, m_half, m_inside = _prepare_gpu_part_batch(miss_parts, searched, pool=pool)
         for k, pos in enumerate(miss_pos):
             cached_items[pos] = _PreparedPart(m_grids[k], m_whole[k], m_sight[k], m_half[k], m_inside[k])
     resolved = [item for item in cached_items if item is not None]
@@ -2241,39 +2361,53 @@ def _unended_parts_gpu(
 
     indices = list(range(len(parts))) if part_indices is None else list(part_indices)
     out: list[npt.NDArray[np.float64]] = []
-    for start in range(0, len(parts), _GPU_PART_BATCH):
-        batch = parts[start : start + _GPU_PART_BATCH]
-        batch_indices = indices[start : start + _GPU_PART_BATCH]
-        grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches = _prepare_gpu_part_batch_cached(
-            batch, batch_indices, searched, part_cache
-        )
-        stretch_items, stretch_meta = _collect_unended_stretch_items(
-            batch,
-            searched,
-            grids_list=grids_list,
-            part_whole_tiles=part_whole_tiles,
-            part_sight_tiles=part_sight_tiles,
-            half_tiles=half_tiles,
-            inside_caches=inside_caches,
-            opening_cell_keys=opening_cell_keys,
-        )
-        stretches = solid_stretches_batch_gpu(stretch_items)
-        suspects_per_part: list[list[_Suspects]] = [[] for _ in batch]
-        non_empty = [
-            (meta, stretch) for meta, stretch in zip(stretch_meta, stretches, strict=True) if len(stretch[0]) > 0
-        ]
-        n_workers = min(_raster_workers(), len(non_empty))
-        if n_workers > 1:
-            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+    max_workers = _raster_workers()
+    pool = ThreadPoolExecutor(max_workers=max_workers) if max_workers > 1 else None
+    try:
+        for start in range(0, len(parts), _GPU_PART_BATCH):
+            batch = parts[start : start + _GPU_PART_BATCH]
+            batch_indices = indices[start : start + _GPU_PART_BATCH]
+            grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches = _prepare_gpu_part_batch_cached(
+                batch, batch_indices, searched, part_cache, pool=pool
+            )
+            stretch_items, stretch_meta = _collect_unended_stretch_items(
+                batch,
+                searched,
+                grids_list=grids_list,
+                part_whole_tiles=part_whole_tiles,
+                part_sight_tiles=part_sight_tiles,
+                half_tiles=half_tiles,
+                inside_caches=inside_caches,
+                opening_cell_keys=opening_cell_keys,
+            )
+            stretches = solid_stretches_batch_gpu(stretch_items)
+            suspects_per_part: list[list[_Suspects]] = [[] for _ in batch]
+            non_empty = [
+                (meta, stretch) for meta, stretch in zip(stretch_meta, stretches, strict=True) if len(stretch[0]) > 0
+            ]
+            total_spans = sum(len(s[0]) for _, s in non_empty)
+            if pool is not None and len(non_empty) >= 4 and total_spans >= _MORE_THAN_PARALLEL_MIN_SPANS:
                 eval_results = list(pool.map(lambda it: _eval_unended_more_than_item(it[0], it[1]), non_empty))
-        else:
-            eval_results = [_eval_unended_more_than_item(meta, stretch) for meta, stretch in non_empty]
-        for p_idx, suspect in eval_results:
-            if suspect is not None:
-                suspects_per_part[p_idx].append(suspect)
-        for grids, suspects in zip(grids_list, suspects_per_part, strict=True):
-            out.append(_resolve_unended_suspects(grids, suspects, searched.solids))
-        del batch, grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches, stretch_items, stretches
+            else:
+                eval_results = [_eval_unended_more_than_item(meta, stretch) for meta, stretch in non_empty]
+            for p_idx, suspect in eval_results:
+                if suspect is not None:
+                    suspects_per_part[p_idx].append(suspect)
+            for grids, suspects in zip(grids_list, suspects_per_part, strict=True):
+                out.append(_resolve_unended_suspects(grids, suspects, searched.solids))
+            del (
+                batch,
+                grids_list,
+                part_whole_tiles,
+                part_sight_tiles,
+                half_tiles,
+                inside_caches,
+                stretch_items,
+                stretches,
+            )
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
 
     if len(parts) > _GPU_PART_BATCH:
         gc.collect()

@@ -1386,6 +1386,13 @@ def walked_areas(sim: SimMap) -> npt.NDArray[np.float64]:
     return np.array([a.corners for a in (*sim.areas, *sim.climb_areas)], np.float64).reshape(-1, 4, 3)
 
 
+def _shared_out_gpu_batch_workers() -> int | None:
+    """Return CPU thread count for decoupled GPU `openings_among` waves when single-process, else None."""
+    from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
+
+    return hullfield._raster_workers() if map_workers() <= 1 else None
+
+
 def _shared_out(work: Callable[[Any, Any], Any], parts: Sequence[Any], given: tuple[Any, ...]) -> list[Any]:
     """`collision.openings_among`'s parts across `map_workers` processes, or CPU threads when single-process."""
     from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
@@ -1397,6 +1404,9 @@ def _shared_out(work: Callable[[Any, Any], Any], parts: Sequence[Any], given: tu
                 return list(pool.map(lambda part: work(given, part), parts))
         return [work(given, part) for part in parts]
     return in_parts(work, parts, _as_given, (given,))
+
+
+_shared_out._gpu_batch_workers = _shared_out_gpu_batch_workers  # ty: ignore[missing-attribute]
 
 
 def _as_given(given: Any) -> Any:

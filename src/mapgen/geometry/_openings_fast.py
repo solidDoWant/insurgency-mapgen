@@ -9,6 +9,7 @@ non-axis-box convex solids by plane count so outlier solids do not inflate paddi
 from __future__ import annotations
 
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -1603,35 +1604,280 @@ def _accumulate_diag_cracks(
     return mover_differs
 
 
-def opening_rows_indexed(
-    v_idx: SolidIndex,
-    c_idx: SolidIndex,
-    part: NDArray[np.int64],
+# Number of spatial cell chunks pooled per GPU convex-evaluation wave (bounds peak RAM while filling 16384-pair waves).
+_OPENING_GPU_WAVE_PARTS: Final = 8
+
+
+@dataclass
+class _WavePartState:
+    """Intermediate Stage-A state for one spatial cell chunk in `opening_rows_batch_gpu`."""
+
+    grid: _PartGrid
+    v_ids: NDArray[np.intp]
+    c_ids: NDArray[np.intp]
+    b_v: tuple[Spans, list[Spans]]
+    b_c: tuple[Spans, list[Spans]] | None
+    cvx_v_out: list[list[Spans]]
+    cvx_c_out: list[list[Spans]] | None
+    pending_v: dict[
+        int,
+        tuple[
+            NDArray[np.intp], NDArray[np.int64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64] | None
+        ],
+    ]
+    pending_c: dict[
+        int,
+        tuple[
+            NDArray[np.intp], NDArray[np.int64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64] | None
+        ],
+    ]
+
+
+def _prefilter_cvx_bucket_pairs(
+    idx: SolidIndex,
+    bucket: _CvxBucket,
+    ps_c: NDArray[np.intp],
+    pc_c: NDArray[np.int64],
     *,
-    cell_grid_fn: Any,
-    merge_spans_fn: Any,
-    shared_spans_fn: Any,
-    both_spans_fn: Any,
-    empty_rows_fn: Any,
-    cell_keys_fn: Any,
-) -> dict[bool, tuple[NDArray[Any], ...]]:
-    """Compute view (`False`) and mover (`True`) `Openings` rows for one spatial cell chunk `part`."""
-    ops = _SpanOps(cell_grid_fn, merge_spans_fn, shared_spans_fn, both_spans_fn, empty_rows_fn, cell_keys_fn)
+    cells: NDArray[np.int64],
+    out: list[list[Spans]],
+) -> (
+    tuple[NDArray[np.intp], NDArray[np.int64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64] | None]
+    | None
+):
+    """Run cell-center `may_hit` and prism `full_in` prefilter; return remaining pairs for GPU/CPU eval."""
+    mx = cells[pc_c, 0].astype(np.float64) * _OPENING_CELL + 4.0
+    my = cells[pc_c, 1].astype(np.float64) * _OPENING_CELL + 4.0
+    c_dot: NDArray[np.float64] | None = None
+    if bucket.pv:
+        cid_c = idx.bucket_pos[ps_c]
+        c_dot = mx[:, None] * bucket.v_nx[cid_c] + my[:, None] * bucket.v_ny[cid_c]
+        c_rad = bucket.v_cell_rad[cid_c]
+        c_vd = bucket.v_d[cid_c]
+        may_hit = (c_dot <= c_vd + bucket.v_shift_max[cid_c] + c_rad).all(axis=1)
+        if not np.any(may_hit):
+            return None
+        if not np.all(may_hit):
+            ps_c, pc_c = ps_c[may_hit], pc_c[may_hit]
+            c_dot, c_rad, c_vd = c_dot[may_hit], c_rad[may_hit], c_vd[may_hit]
+            mx, my = mx[may_hit], my[may_hit]
+        if bucket.pu == 0 and bucket.pd == 0:
+            full_in = (
+                (mx - 3.5 >= idx.lo_x[ps_c])
+                & (mx + 3.5 <= idx.hi_x[ps_c])
+                & (my - 3.5 >= idx.lo_y[ps_c])
+                & (my + 3.5 <= idx.hi_y[ps_c])
+                & (c_dot <= c_vd - c_rad).all(axis=1)
+            )
+            if np.any(full_in):
+                f_ps, f_pc = ps_c[full_in], pc_c[full_in]
+                out[0].append(
+                    (
+                        (f_pc[:, None] * 64 + _OFF_IDX[None, :]).ravel(),
+                        np.repeat(idx.eff_lo_z[f_ps], 64),
+                        np.repeat(idx.eff_hi_z[f_ps], 64),
+                    )
+                )
+                if np.all(full_in):
+                    return None
+                rem_c = ~full_in
+                ps_c, pc_c = ps_c[rem_c], pc_c[rem_c]
+                mx, my = mx[rem_c], my[rem_c]
+                c_dot = c_dot[rem_c]
+    return ps_c, pc_c, mx, my, c_dot
+
+
+def _collect_part_cvx_pending(
+    idx: SolidIndex,
+    cvx_sids: NDArray[np.intp],
+    grid: _PartGrid,
+    out: list[list[Spans]],
+) -> dict[
+    int,
+    tuple[NDArray[np.intp], NDArray[np.int64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64] | None],
+]:
+    """Collect and prefilter convex pairs per bucket for one part; evaluate unsupported `pv > 24` buckets on CPU."""
+    pending: dict[
+        int,
+        tuple[
+            NDArray[np.intp], NDArray[np.int64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64] | None
+        ],
+    ] = {}
+    if not len(cvx_sids):
+        return pending
+    bx, by = int(grid.base[0]), int(grid.base[1])
+    at_max_x, at_max_y = grid.at.shape[0] - 1, grid.at.shape[1] - 1
+    bids = idx.bucket_id[cvx_sids]
+    for bi, bucket in enumerate(idx.buckets):
+        if bucket is None:
+            continue
+        sub_sids = cvx_sids[bids == bi]
+        if not len(sub_sids):
+            continue
+        all_ps, all_pc = _collect_rect_pairs(
+            sub_sids,
+            cx0=np.maximum(np.floor((idx.lo_x[sub_sids] - _DIAG_D) / _OPENING_CELL).astype(np.int64) - bx, 0),
+            cx1=np.minimum(np.floor((idx.hi_x[sub_sids] + _DIAG_D) / _OPENING_CELL).astype(np.int64) - bx, at_max_x),
+            cy0=np.maximum(np.floor((idx.lo_y[sub_sids] - _DIAG_D) / _OPENING_CELL).astype(np.int64) - by, 0),
+            cy1=np.minimum(np.floor((idx.hi_y[sub_sids] + _DIAG_D) / _OPENING_CELL).astype(np.int64) - by, at_max_y),
+            at=grid.at,
+            grid_idx=grid.grid_idx,
+        )
+        if not len(all_ps):
+            continue
+        rem = _prefilter_cvx_bucket_pairs(idx, bucket, all_ps, all_pc, cells=grid.cells, out=out)
+        if rem is None:
+            continue
+        if bucket.pv > 24:
+            ps_r, pc_r = rem[0], rem[1]
+            for sub in range(0, len(ps_r), _CVX_PAIR_CHUNK):
+                _eval_cvx_chunk_5shifts(
+                    idx,
+                    bucket,
+                    ps_r[sub : sub + _CVX_PAIR_CHUNK],
+                    pc_r[sub : sub + _CVX_PAIR_CHUNK],
+                    cells=grid.cells,
+                    out=out,
+                )
+        else:
+            pending[bi] = rem
+    return pending
+
+
+def _prepare_wave_part(v_idx: SolidIndex, c_idx: SolidIndex, part: NDArray[np.int64], ops: _SpanOps) -> _WavePartState:
+    """Stage A for one part: build spatial grid, evaluate boxes, and prefilter convex pairs."""
     base, at = ops.cell_grid(part)
     grid = _PartGrid(part, base, at, _build_grid_index(at))
-    n_cols = len(part) * 64
     lo_x, lo_y = float(part[:, 0].min() - 1) * _OPENING_CELL, float(part[:, 1].min() - 1) * _OPENING_CELL
     hi_x, hi_y = float(part[:, 0].max() + 2) * _OPENING_CELL, float(part[:, 1].max() + 2) * _OPENING_CELL
     v_ids = v_idx.over_bbox(lo_x, lo_y, hi_x, hi_y)
     c_ids = c_idx.over_bbox(lo_x, lo_y, hi_x, hi_y)
 
-    seen_raw, v_diags = _eval_all_5shifts(v_idx, v_ids, grid, ops.both_spans)
+    v_is_b = v_idx.is_box[v_ids]
+    b_v = _eval_boxes_vec_5shifts(v_idx, v_ids[v_is_b], grid)
+    cvx_v_out: list[list[Spans]] = [[] for _ in range(5)]
+    pending_v = _collect_part_cvx_pending(v_idx, v_ids[~v_is_b], grid, cvx_v_out)
+
+    if len(c_ids) > 0:
+        c_is_b = c_idx.is_box[c_ids]
+        b_c: tuple[Spans, list[Spans]] | None = _eval_boxes_vec_5shifts(c_idx, c_ids[c_is_b], grid)
+        cvx_c_out: list[list[Spans]] | None = [[] for _ in range(5)]
+        pending_c = _collect_part_cvx_pending(c_idx, c_ids[~c_is_b], grid, cvx_c_out)
+    else:
+        b_c = None
+        cvx_c_out = None
+        pending_c = {}
+
+    return _WavePartState(grid, v_ids, c_ids, b_v, b_c, cvx_v_out, cvx_c_out, pending_v, pending_c)
+
+
+def _dispatch_wave_cvx_gpu(
+    idx: SolidIndex,
+    wave_states: Sequence[_WavePartState],
+    *,
+    is_clip: bool,
+    wave_cells: NDArray[np.int64],
+    cell_offsets: NDArray[np.int64],
+) -> None:
+    """Stage B (main thread, zero lock contention): pool convex pairs across wave parts into large GPU waves."""
+    from mapgen.geometry._openings_gpu import GPU_CVX_MIN_PAIRS, eval_cvx_pairs_5shifts_gpu  # noqa: PLC0415
+
+    per_part_out: list[list[list[Spans]]] = [
+        (st.cvx_c_out if st.cvx_c_out is not None else [[] for _ in range(5)]) if is_clip else st.cvx_v_out
+        for st in wave_states
+    ]
+    for bi, bucket in enumerate(idx.buckets):
+        if bucket is None:
+            continue
+        entries: list[
+            tuple[
+                int,
+                NDArray[np.intp],
+                NDArray[np.int64],
+                NDArray[np.float64],
+                NDArray[np.float64],
+                NDArray[np.float64] | None,
+            ]
+        ] = []
+        total_pairs = 0
+        for p_local, st in enumerate(wave_states):
+            pend = st.pending_c if is_clip else st.pending_v
+            item = pend.get(bi)
+            if item is not None:
+                entries.append((p_local, *item))
+                total_pairs += len(item[0])
+        if total_pairs == 0:
+            continue
+        if total_pairs < GPU_CVX_MIN_PAIRS:
+            for p_local, ps_r, pc_r, _, _, _ in entries:
+                for sub in range(0, len(ps_r), _CVX_PAIR_CHUNK):
+                    _eval_cvx_chunk_5shifts(
+                        idx,
+                        bucket,
+                        ps_r[sub : sub + _CVX_PAIR_CHUNK],
+                        pc_r[sub : sub + _CVX_PAIR_CHUNK],
+                        cells=wave_states[p_local].grid.cells,
+                        out=per_part_out[p_local],
+                    )
+            continue
+        all_ps = np.concatenate([e[1] for e in entries])
+        all_pc = np.concatenate([e[2] + cell_offsets[e[0]] for e in entries])
+        all_mx = np.concatenate([e[3] for e in entries])
+        all_my = np.concatenate([e[4] for e in entries])
+        all_c_dot = np.concatenate([e[5] for e in entries if e[5] is not None], axis=0) if bucket.pv else None
+        part_owner = np.concatenate([np.full(len(e[1]), e[0], dtype=np.intp) for e in entries])
+        eval_cvx_pairs_5shifts_gpu(
+            idx,
+            bucket,
+            all_ps,
+            all_pc,
+            cells=wave_cells,
+            mx=all_mx,
+            my=all_my,
+            c_dot=all_c_dot,
+            part_owner=part_owner,
+            cell_offsets=cell_offsets,
+            per_part_out=per_part_out,
+        )
+
+
+def _combine_box_and_cvx(
+    box_res: tuple[Spans, list[Spans]], cvx_out: list[list[Spans]], both_spans_fn: Any
+) -> tuple[Spans, list[Spans]]:
+    b_un, b_dg = box_res
+    c_un = _concat_spans(cvx_out[0])
+    c_dg = [_concat_spans(cvx_out[i]) for i in range(1, 5)]
+    un = both_spans_fn(b_un, c_un) if (len(b_un[0]) and len(c_un[0])) else (b_un if len(b_un[0]) else c_un)
+    dg = [
+        both_spans_fn(b_dg[i], c_dg[i])
+        if (len(b_dg[i][0]) and len(c_dg[i][0]))
+        else (b_dg[i] if len(b_dg[i][0]) else c_dg[i])
+        for i in range(4)
+    ]
+    return un, dg
+
+
+def _finish_opening_rows(
+    v_idx: SolidIndex,
+    c_idx: SolidIndex,
+    grid: _PartGrid,
+    *,
+    v_ids: NDArray[np.intp],
+    c_ids: NDArray[np.intp],
+    seen_raw: Spans,
+    v_diags: list[Spans],
+    clip_raw: Spans,
+    c_diags: list[Spans],
+    ops: _SpanOps,
+) -> dict[bool, tuple[NDArray[Any], ...]]:
+    """Stage C: merge 5-shift spans, compute axis/diagonal cracks, and quantize `_empty_rows` for one part."""
+    part = grid.cells
+    n_cols = len(part) * 64
     seen = ops.merge_spans(seen_raw)
     seen_meta = _cover_meta(seen, n_cols)
 
     has_clips = len(c_ids) > 0
     if has_clips:
-        clip_raw, c_diags = _eval_all_5shifts(c_idx, c_ids, grid, ops.both_spans)
         clip_pruned = _drop_covered(clip_raw, seen, seen_meta)
         if len(clip_pruned[0]):
             all_unshifted = _merge_into_merged(seen, clip_pruned, n_cols, ops.merge_spans)
@@ -1639,7 +1885,7 @@ def opening_rows_indexed(
         else:
             all_unshifted, all_meta = seen, seen_meta
     else:
-        clip_pruned, c_diags, all_unshifted, all_meta = _empty_spans(), [], seen, seen_meta
+        clip_pruned, all_unshifted, all_meta = _empty_spans(), seen, seen_meta
 
     seen_parts: list[Spans] = [seen]
     every_parts: list[Spans] = [all_unshifted] if has_clips else []
@@ -1692,3 +1938,107 @@ def opening_rows_indexed(
         cell, low, high, mask = ops.empty_rows(spans, len(part), merged=True)
         rows[clip] = ops.cell_keys(part[cell]), low, high, mask, np.full(len(cell), clip)
     return rows
+
+
+def opening_rows_batch_gpu(
+    v_idx: SolidIndex,
+    c_idx: SolidIndex,
+    parts: Sequence[NDArray[np.int64]],
+    *,
+    cell_grid_fn: Any,
+    merge_spans_fn: Any,
+    shared_spans_fn: Any,
+    both_spans_fn: Any,
+    empty_rows_fn: Any,
+    cell_keys_fn: Any,
+    max_workers: int = 1,
+) -> list[dict[bool, tuple[NDArray[Any], ...]]]:
+    """Compute `Openings` rows for `parts` with decoupled main-thread GPU convex waves and CPU thread fan-out."""
+    if not parts:
+        return []
+    ops = _SpanOps(cell_grid_fn, merge_spans_fn, shared_spans_fn, both_spans_fn, empty_rows_fn, cell_keys_fn)
+    n_workers = min(max(1, max_workers), len(parts))
+
+    def _finish_state(st: _WavePartState) -> dict[bool, tuple[NDArray[Any], ...]]:
+        seen_raw, v_diags = _combine_box_and_cvx(st.b_v, st.cvx_v_out, ops.both_spans)
+        if st.b_c is not None and st.cvx_c_out is not None:
+            clip_raw, c_diags = _combine_box_and_cvx(st.b_c, st.cvx_c_out, ops.both_spans)
+        else:
+            clip_raw, c_diags = _empty_spans(), []
+        return _finish_opening_rows(
+            v_idx,
+            c_idx,
+            st.grid,
+            v_ids=st.v_ids,
+            c_ids=st.c_ids,
+            seen_raw=seen_raw,
+            v_diags=v_diags,
+            clip_raw=clip_raw,
+            c_diags=c_diags,
+            ops=ops,
+        )
+
+    out: list[dict[bool, tuple[NDArray[Any], ...]]] = []
+    pool = ThreadPoolExecutor(max_workers=n_workers) if n_workers > 1 else None
+    try:
+        for start in range(0, len(parts), _OPENING_GPU_WAVE_PARTS):
+            wave = parts[start : start + _OPENING_GPU_WAVE_PARTS]
+            if pool is not None and len(wave) > 1:
+                states = list(pool.map(lambda p: _prepare_wave_part(v_idx, c_idx, p, ops), wave))
+            else:
+                states = [_prepare_wave_part(v_idx, c_idx, p, ops) for p in wave]
+            wave_cells = np.concatenate([st.grid.cells for st in states], axis=0)
+            lengths = np.array([len(st.grid.cells) for st in states], dtype=np.int64)
+            cell_offsets = np.empty(len(states), dtype=np.int64)
+            cell_offsets[0] = 0
+            if len(states) > 1:
+                np.cumsum(lengths[:-1], out=cell_offsets[1:])
+            _dispatch_wave_cvx_gpu(v_idx, states, is_clip=False, wave_cells=wave_cells, cell_offsets=cell_offsets)
+            _dispatch_wave_cvx_gpu(c_idx, states, is_clip=True, wave_cells=wave_cells, cell_offsets=cell_offsets)
+            if pool is not None and len(states) > 1:
+                out.extend(pool.map(_finish_state, states))
+            else:
+                out.extend(_finish_state(st) for st in states)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
+    return out
+
+
+def opening_rows_indexed(
+    v_idx: SolidIndex,
+    c_idx: SolidIndex,
+    part: NDArray[np.int64],
+    *,
+    cell_grid_fn: Any,
+    merge_spans_fn: Any,
+    shared_spans_fn: Any,
+    both_spans_fn: Any,
+    empty_rows_fn: Any,
+    cell_keys_fn: Any,
+) -> dict[bool, tuple[NDArray[Any], ...]]:
+    """Compute view (`False`) and mover (`True`) `Openings` rows for one spatial cell chunk `part`."""
+    ops = _SpanOps(cell_grid_fn, merge_spans_fn, shared_spans_fn, both_spans_fn, empty_rows_fn, cell_keys_fn)
+    base, at = ops.cell_grid(part)
+    grid = _PartGrid(part, base, at, _build_grid_index(at))
+    lo_x, lo_y = float(part[:, 0].min() - 1) * _OPENING_CELL, float(part[:, 1].min() - 1) * _OPENING_CELL
+    hi_x, hi_y = float(part[:, 0].max() + 2) * _OPENING_CELL, float(part[:, 1].max() + 2) * _OPENING_CELL
+    v_ids = v_idx.over_bbox(lo_x, lo_y, hi_x, hi_y)
+    c_ids = c_idx.over_bbox(lo_x, lo_y, hi_x, hi_y)
+
+    seen_raw, v_diags = _eval_all_5shifts(v_idx, v_ids, grid, ops.both_spans)
+    clip_raw, c_diags = (
+        _eval_all_5shifts(c_idx, c_ids, grid, ops.both_spans) if len(c_ids) > 0 else (_empty_spans(), [])
+    )
+    return _finish_opening_rows(
+        v_idx,
+        c_idx,
+        grid,
+        v_ids=v_ids,
+        c_ids=c_ids,
+        seen_raw=seen_raw,
+        v_diags=v_diags,
+        clip_raw=clip_raw,
+        c_diags=c_diags,
+        ops=ops,
+    )

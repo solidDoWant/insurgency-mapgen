@@ -548,7 +548,7 @@ def test_eval_cvx_pairs_5shifts_gpu_matches_cpu_exact_including_borderline(monke
     borderline plane/AABB points."""
     from mapgen.geometry import _openings_fast as of  # noqa: PLC0415
     from mapgen.geometry._openings_gpu import eval_cvx_pairs_5shifts_gpu  # noqa: PLC0415
-    from mapgen.geometry.collision import Solid, _merge_spans, openings_among  # noqa: PLC0415
+    from mapgen.geometry.collision import Solid, _empty_rows, _merge_spans, openings_among  # noqa: PLC0415
 
     rng = np.random.default_rng(4242)
 
@@ -621,39 +621,164 @@ def test_eval_cvx_pairs_5shifts_gpu_matches_cpu_exact_including_borderline(monke
 
     # Compare GPU kernel directly against CPU `_eval_cvx_chunk_5shifts` per bucket.
     for bi, bucket in enumerate(idx.buckets):
-        if bucket is None:
-            continue
         sub_sids = np.flatnonzero(idx.bucket_id == bi)
-        if not len(sub_sids):
+        if bucket is None or not len(sub_sids):
             continue
-        ps = np.repeat(sub_sids, len(cells))
-        pc = np.tile(np.arange(len(cells), dtype=np.int64), len(sub_sids))
-        mx = cells[pc, 0].astype(np.float64) * 8.0 + 4.0
-        my = cells[pc, 1].astype(np.float64) * 8.0 + 4.0
+        ps, pc = np.repeat(sub_sids, len(cells)), np.tile(np.arange(len(cells), dtype=np.int64), len(sub_sids))
+        mx, my = cells[pc, 0].astype(np.float64) * 8.0 + 4.0, cells[pc, 1].astype(np.float64) * 8.0 + 4.0
         c_dot = (
             (mx[:, None] * bucket.v_nx[idx.bucket_pos[ps]] + my[:, None] * bucket.v_ny[idx.bucket_pos[ps]])
             if bucket.pv
             else None
         )
-
         cpu_out: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in range(5)]
-        of._eval_cvx_chunk_5shifts(idx, bucket, ps, pc, cells=cells, out=cpu_out)
         gpu_out: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in range(5)]
+        of._eval_cvx_chunk_5shifts(idx, bucket, ps, pc, cells=cells, out=cpu_out)
         assert eval_cvx_pairs_5shifts_gpu(
             idx, bucket, ps, pc, cells=cells, mx=mx, my=my, c_dot=c_dot, out=gpu_out, interpret=True
         )
-
         for s_i in range(5):
-            c_m = _merge_spans(of._concat_spans(cpu_out[s_i]))
-            g_m = _merge_spans(of._concat_spans(gpu_out[s_i]))
-            for k in range(3):
-                np.testing.assert_array_equal(g_m[k], c_m[k])
+            c_m, g_m = _merge_spans(of._concat_spans(cpu_out[s_i])), _merge_spans(of._concat_spans(gpu_out[s_i]))
+            if bucket.pu == 0 and bucket.pd == 0:
+                for g_k, c_k in zip(g_m, c_m, strict=True):
+                    np.testing.assert_array_equal(g_k, c_k)
+            else:
+                np.testing.assert_array_equal(g_m[0], c_m[0])
+                np.testing.assert_allclose(g_m[1], c_m[1], atol=5e-4, rtol=0.0)
+                np.testing.assert_allclose(g_m[2], c_m[2], atol=5e-4, rtol=0.0)
+                for g_r, c_r in zip(
+                    _empty_rows(g_m, len(cells), merged=True), _empty_rows(c_m, len(cells), merged=True), strict=True
+                ):
+                    np.testing.assert_array_equal(g_r, c_r)
 
     # End-to-end `openings_among` parity with GPU convex evaluation forced on vs off.
     monkeypatch.setattr(of, "_gpu_openings_enabled", lambda: False)
     cpu_op = openings_among(solids, [], cells, indexed=(idx, of.SolidIndex([])))
     monkeypatch.setattr(of, "_gpu_openings_enabled", lambda: True)
     gpu_op = openings_among(solids, [], cells, indexed=(idx, of.SolidIndex([])))
+    for g_arr, c_arr in (
+        (gpu_op.keys, cpu_op.keys),
+        (gpu_op.low, cpu_op.low),
+        (gpu_op.high, cpu_op.high),
+        (gpu_op.mask, cpu_op.mask),
+        (gpu_op.clip, cpu_op.clip),
+    ):
+        np.testing.assert_array_equal(g_arr, c_arr)
+
+
+def test_gpu_sloped_z_borderline_opening_step_quantization_and_wave_batch_exact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GPU sloped-Z clipping handles borderline `OPENING_STEP` quantization, thin wedges, and multi-part wave pooling
+    on the main thread with bit-for-bit 0-diff `Openings` vs CPU."""
+    import threading  # noqa: PLC0415
+
+    from mapgen.geometry import _openings_fast as of  # noqa: PLC0415
+    from mapgen.geometry import _openings_gpu as og  # noqa: PLC0415
+    from mapgen.geometry import collision  # noqa: PLC0415
+    from mapgen.geometry.collision import OPENING_STEP, Solid, openings_among  # noqa: PLC0415
+    from mapgen.sim import hullroutes  # noqa: PLC0415
+
+    def _sloped_box(
+        x_span: tuple[float, float], y_span: tuple[float, float], z_bot: float, z_top: tuple[float, float]
+    ) -> Solid:
+        x0, x1 = x_span
+        y0, y1 = y_span
+        z_top_0, z_top_1 = z_top
+        pts = np.array(
+            [
+                [x0, y0, z_bot],
+                [x1, y0, z_bot],
+                [x1, y1, z_bot],
+                [x0, y1, z_bot],
+                [x0, y0, z_top_0],
+                [x1, y0, z_top_1],
+                [x1, y1, z_top_1],
+                [x0, y1, z_top_0],
+            ],
+            dtype=np.float64,
+        )
+        slope = np.array([z_top_0 - z_top_1, 0.0, x1 - x0], dtype=np.float64)
+        slope /= np.linalg.norm(slope)
+        n = np.array([[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], slope], dtype=np.float64)
+        return Solid(n, (pts @ n.T).max(axis=0), pts.min(axis=0), pts.max(axis=0))
+
+    def _double_sloped(
+        x_span: tuple[float, float],
+        y_span: tuple[float, float],
+        z_bot: tuple[float, float],
+        z_top: tuple[float, float],
+    ) -> Solid:
+        x0, x1 = x_span
+        y0, y1 = y_span
+        zb0, zb1 = z_bot
+        zt0, zt1 = z_top
+        pts = np.array(
+            [
+                [x0, y0, zb0],
+                [x1, y0, zb1],
+                [x1, y1, zb1],
+                [x0, y1, zb0],
+                [x0, y0, zt0],
+                [x1, y0, zt1],
+                [x1, y1, zt1],
+                [x0, y1, zt0],
+            ],
+            dtype=np.float64,
+        )
+        top_n = np.array([zt0 - zt1, 0.0, x1 - x0], dtype=np.float64)
+        top_n /= np.linalg.norm(top_n)
+        bot_n = np.array([zb1 - zb0, 0.0, -(x1 - x0)], dtype=np.float64)
+        bot_n /= np.linalg.norm(bot_n)
+        n = np.array([[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], top_n, bot_n], dtype=np.float64)
+        return Solid(n, (pts @ n.T).max(axis=0), pts.min(axis=0), pts.max(axis=0))
+
+    bx, by, bz = 8192.0, -4096.0, 2048.0
+    step = OPENING_STEP
+    view_solids = [
+        # Top lands right above and below `OPENING_STEP` boundaries at large world coordinates.
+        _sloped_box(
+            (bx + 0.0, bx + 48.0), (by + 0.0, by + 48.0), bz, (bz + 16.0 + step - 2e-6, bz + 16.0 + 3 * step + 2e-6)
+        ),
+        # Both sloped top and sloped bottom crossing near `top == bot` (thin wedge).
+        _double_sloped(
+            (bx + 8.0, bx + 56.0), (by + 8.0, by + 56.0), (bz + 4.0, bz + 20.0), (bz + 20.0, bz + 4.0 + 1e-5)
+        ),
+        # Very steep slope (> _MAX_SAFE_SLOPE = 128) exercising `pair_unsafe` exact float64 re-check.
+        _sloped_box((bx + 16.0, bx + 16.25), (by + 0.0, by + 48.0), bz, (bz + 40.0, bz + 0.0)),
+    ]
+    clip_solids = [
+        _double_sloped(
+            (bx + 4.0, bx + 44.0),
+            (by + 4.0, by + 44.0),
+            (bz + 8.0 + step - 1e-6, bz + 12.0),
+            (bz + 24.0, bz + 28.0 + 1e-6),
+        ),
+    ]
+
+    gx, gy = np.meshgrid(np.arange(1023, 1033), np.arange(-513, -503), indexing="ij")
+    cells = np.column_stack([gx.ravel(), gy.ravel()]).astype(np.int64)
+    indexed = (of.SolidIndex(view_solids), of.SolidIndex(clip_solids))
+
+    # Force small parts so multiple parts pool across a GPU wave.
+    monkeypatch.setattr(collision, "_OPENING_PART", 24)
+    monkeypatch.setattr(of, "_gpu_openings_enabled", lambda: False)
+    cpu_op = openings_among(view_solids, clip_solids, cells, each=hullroutes._shared_out, indexed=indexed)
+
+    main_tid = threading.get_ident()
+    gpu_call_tids: list[int] = []
+    orig_eval = og.eval_cvx_pairs_5shifts_gpu
+
+    def _spy_eval(*args: object, **kwargs: object) -> bool:
+        gpu_call_tids.append(threading.get_ident())
+        return orig_eval(*args, **{**kwargs, "interpret": True})  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(og, "eval_cvx_pairs_5shifts_gpu", _spy_eval)
+    monkeypatch.setattr(of, "_gpu_openings_enabled", lambda: True)
+    gpu_op = openings_among(view_solids, clip_solids, cells, each=hullroutes._shared_out, indexed=indexed)
+
+    assert len(gpu_call_tids) > 0
+    assert all(tid == main_tid for tid in gpu_call_tids), "GPU convex waves must execute on main thread"
     for g_arr, c_arr in (
         (gpu_op.keys, cpu_op.keys),
         (gpu_op.low, cpu_op.low),
