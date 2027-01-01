@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -89,7 +90,8 @@ from mapgen.sim.core.map_bridge_nav import (
     _build_zones_and_rules,
     _collect_nav_target_indices,  # noqa: F401
     _compute_walk_matrices,  # noqa: F401
-    _compute_walk_matrices_jax,
+    _compute_walk_matrices_jax,  # noqa: F401
+    _compute_walk_matrices_with_hints,
     _count_doors_and_breakables,
     _forward_reachable,  # noqa: F401
     _is_exact_int,  # noqa: F401
@@ -100,6 +102,7 @@ from mapgen.sim.core.map_bridge_nav import (
     _ring_grid_offsets,  # noqa: F401
     _scatter_walk_dist_impl,  # noqa: F401
     _scatter_walk_next_impl,  # noqa: F401
+    _Sparse2DHint,
     _try_append_spawn_slot,  # noqa: F401
     _validate_blocked_document,  # noqa: F401
     _weighted_d2,  # noqa: F401
@@ -190,15 +193,68 @@ class MapSpec(NamedTuple):
     source_digest: str | None = None
 
 
-def _build_sight_table(
+@dataclass(frozen=True, slots=True)
+class _PackedBoolHint:
+    """Precomputed bit-packed ``uint8`` buffer for direct ``$packed_bool`` serialization."""
+
+    packed: npt.NDArray[np.uint8]
+    shape: tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _MapSpecCacheHints:
+    """Optional precomputed compressed representations produced during cold ``MapSpec`` build."""
+
+    walk_next: _Sparse2DHint | None = None
+    walk_dist: _Sparse2DHint | None = None
+    sight_table: _PackedBoolHint | None = None
+
+
+def _put_array(
+    arr: Any,
+    dtype: Any,
+    device: jax.Device | None,
+) -> jax.Array:
+    """Wrap ``arr`` as a JAX array on ``device`` (or default device when ``device`` is None)."""
+    if device is not None:
+        return jax.device_put(np.asarray(arr, dtype=dtype), device)
+    return jnp.asarray(arr, dtype=dtype)
+
+
+def _build_sight_table_with_packed(
     sim_map: SimMap,
     num_areas: int,
     area_cap: int,
-) -> npt.NDArray[np.bool_]:
-    """Unpack packed visibility matrix (preferring BSP ray visibility) and pad to ``[cap, cap]``."""
+) -> tuple[npt.NDArray[np.bool_], _PackedBoolHint | None]:
+    """Unpack packed visibility matrix into ``bool[cap, cap]`` while retaining bit-packed ``uint8`` hint."""
+    if area_cap >= 8 and area_cap % 8 == 0:
+        row_bytes = area_cap // 8
+        packed_out = np.zeros((area_cap, row_bytes), dtype=np.uint8)
+        if num_areas > 0:
+            packed = sim_map.ray_visibility if sim_map.ray_visibility is not None else sim_map.visibility
+            arr = np.asarray(packed)
+            n_bytes = (num_areas + 7) // 8
+            if arr.ndim == 2 and arr.shape[0] >= num_areas and arr.shape[1] >= n_bytes:
+                packed_out[:num_areas, :n_bytes] = arr[:num_areas, :n_bytes].astype(np.uint8, copy=False)
+                rem = num_areas % 8
+                if rem:
+                    tail_mask = np.uint8((0xFF << (8 - rem)) & 0xFF)
+                    packed_out[:num_areas, n_bytes - 1] &= tail_mask
+            else:
+                full_bytes = num_areas // 8
+                if full_bytes > 0:
+                    packed_out[:num_areas, :full_bytes] = np.uint8(0xFF)
+                rem = num_areas % 8
+                if rem:
+                    packed_out[:num_areas, full_bytes] = np.uint8((0xFF << (8 - rem)) & 0xFF)
+            idx = np.arange(num_areas, dtype=np.int32)
+            packed_out[idx, idx >> 3] |= (np.uint8(0x80) >> (idx & 7).astype(np.uint8)).astype(np.uint8)
+        out = np.unpackbits(packed_out, axis=1).view(np.bool_)
+        return out, _PackedBoolHint(packed=packed_out.ravel(), shape=(area_cap, area_cap))
+
     out = np.zeros((area_cap, area_cap), dtype=np.bool_)
     if num_areas <= 0:
-        return out
+        return out, None
     packed = sim_map.ray_visibility if sim_map.ray_visibility is not None else sim_map.visibility
     arr = np.asarray(packed)
     if arr.ndim == 2 and arr.shape[0] >= num_areas and arr.shape[1] > 0:
@@ -208,6 +264,16 @@ def _build_sight_table(
         out[:num_areas, :num_areas] = True
     idx = np.arange(num_areas, dtype=np.int32)
     out[idx, idx] = True
+    return out, None
+
+
+def _build_sight_table(
+    sim_map: SimMap,
+    num_areas: int,
+    area_cap: int,
+) -> npt.NDArray[np.bool_]:
+    """Unpack packed visibility matrix (preferring BSP ray visibility) and pad to ``[cap, cap]``."""
+    out, _ = _build_sight_table_with_packed(sim_map, num_areas, area_cap)
     return out
 
 
@@ -331,35 +397,12 @@ def _resolve_sight_bvh(
     return None
 
 
-def map_spec_from_world(
+def _resolve_blocked_links(
     sim_map: SimMap,
-    *,
-    hull_field: HullField | None = None,
-    sight_field: SightField | None = None,
-    collision_mesh: CollisionMesh | None = None,
-    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
-    num_agents: int = DEFAULT_AGENTS,
-    num_rays: int = DEFAULT_RAYS,
-    caps: BucketCaps | None = None,
-    config: SimConfig | None = None,
-    cell_size: float = CELL,
-    shift_to_origin: bool = True,
-    max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
-    blocked_links: Iterable[tuple[int, int]] | None = None,
-    sim_cache: Path | None = None,
-) -> MapSpec:
-    """Build a bucketed GPU-ready :class:`MapSpec` from a ``SimMap`` and optional fields.
-
-    Uses ``scipy.ndimage.distance_transform_edt`` (via :func:`bake_clearance_sdf`) at build
-    time to bake stand and crouch 2D signed distance fields stored as ``float32`` arrays.
-    When ``shift_to_origin`` is True (default), coordinates are shifted by ``-origin_xy`` so
-    the grid starts at ``(0, 0)`` and runs directly in :func:`mapgen.sim.core.step.sim_step`.
-
-    Any directed ``(src_area, dst_area)`` pairs in ``sim_map.blocked_links``, explicit
-    ``blocked_links``, or sidecar files in ``sim_cache`` (``<map>.simhull.json`` and
-    ``<map>.borderledges.json``) are excluded from the nav adjacency graph before computing
-    reachable components and shortest-path routing matrices.
-    """
+    blocked_links: Iterable[tuple[int, int]] | None,
+    sim_cache: Path | None,
+) -> frozenset[tuple[int, int]]:
+    """Combine inline, explicit, and sidecar blocked nav links into one frozen set."""
     resolved_blocked_set = set(sim_map.blocked_links)
     if blocked_links is not None:
         resolved_blocked_set.update((int(src), int(dst)) for src, dst in blocked_links)
@@ -367,85 +410,38 @@ def map_spec_from_world(
         resolved_blocked_set.update(
             load_blocked_links_sidecar(sim_cache, sim_map.map_name, nav_sha256=sim_map.nav_sha256)
         )
-    resolved_blocked = frozenset(resolved_blocked_set)
+    return frozenset(resolved_blocked_set)
 
-    preloaded_raw_mesh = _preload_simmesh_raw_mesh(sim_map, hull_field=hull_field, sim_cache=sim_cache)
 
-    (
-        floor_grid,
-        free_grid,
-        raw_origin,
-        sdf_stand_j,
-        sdf_crouch_j,
-        wall_flags_j,
-        cover_flags_j,
-        resolved_sight,
-        hull_from_simmesh,
-    ) = _build_world_spatial_grids(
-        sim_map,
-        hull_field=hull_field,
-        sight_field=sight_field,
-        sim_cache=sim_cache,
-        resolved_blocked=resolved_blocked,
-        cell_size=cell_size,
-        raw_mesh=preloaded_raw_mesh,
-    )
-    origin_shift = raw_origin if shift_to_origin else np.zeros((2,), dtype=np.float32)
-
-    num_doors, num_breakables = _count_doors_and_breakables(sim_map.doors)
-    resolved_caps = (
-        caps
-        if caps is not None
-        else bucket_caps_for(
-            areas=len(sim_map.areas),
-            edges=len(sim_map.edges),
-            doors=num_doors,
-            breakables=num_breakables,
-            agents=num_agents,
-            rays=num_rays,
-        )
-    )
-    resolved_config = (
-        config
-        if config is not None
-        else SimConfig(caps=resolved_caps, enable_rays=resolved_caps.rays > 0, enable_gear_toggles=True)
-    )
-
-    sight_bvh = _resolve_sight_bvh(
-        sim_map,
-        collision_mesh=collision_mesh,
-        sim_cache=sim_cache,
-        origin_shift=origin_shift,
-        exclude_doors=num_doors > 0,
-        exclude_breakables=num_breakables > 0,
-        raw_mesh=preloaded_raw_mesh,
-    )
-    del preloaded_raw_mesh
-    if hull_from_simmesh:
-        gc.collect()
-        trim_heap()
-
-    (
-        area_id_to_idx,
-        centers_pad,
-        rects_pad,
-        heights_pad,
-        edge_src_pad,
-        edge_dst_pad,
-        edge_flags_pad,
-        edge_src_raw,
-        edge_dst_raw,
-        edge_flags_raw,
-        edge_dist_raw,
-        valid_edges,
-    ) = _build_nav_arrays(
-        sim_map.areas,
-        sim_map.edges,
-        resolved_blocked,
-        resolved_caps,
-        origin_shift,
-    )
-    num_areas = len(sim_map.areas)
+def _snap_and_filter_nav(
+    *,
+    centers_pad: npt.NDArray[np.float32],
+    edge_src_pad: npt.NDArray[np.int32],
+    edge_dst_pad: npt.NDArray[np.int32],
+    edge_flags_pad: npt.NDArray[np.int16],
+    edge_src_raw: npt.NDArray[np.int32],
+    edge_dst_raw: npt.NDArray[np.int32],
+    edge_flags_raw: npt.NDArray[np.int16],
+    edge_dist_raw: npt.NDArray[np.float32],
+    num_areas: int,
+    valid_edges: int,
+    edge_cap: int,
+    floor_grid: npt.NDArray[np.float32],
+    free_grid: npt.NDArray[np.float32] | None,
+    raw_origin: npt.NDArray[np.float32],
+    origin_shift: npt.NDArray[np.float32],
+    cell_size: float,
+) -> tuple[
+    npt.NDArray[np.float32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int16],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.float32],
+    int,
+]:
+    """Snap non-standable area centers and filter unpassable hull links."""
     centers_valid = _snap_area_centers_to_standable(
         centers_pad[:num_areas],
         floor_grid=floor_grid,
@@ -479,10 +475,146 @@ def map_spec_from_world(
                 edge_src_raw,
                 edge_dst_raw,
                 edge_flags_raw,
-                resolved_caps.edges,
+                edge_cap,
             )
-    sight_table_j = jnp.asarray(_build_sight_table(sim_map, num_areas, resolved_caps.areas), dtype=jnp.bool_)
-    area_light_j = jnp.asarray(_build_area_light(sim_map, num_areas, resolved_caps.areas), dtype=jnp.float32)
+    return (
+        centers_valid,
+        edge_src_pad,
+        edge_dst_pad,
+        edge_flags_pad,
+        edge_src_raw,
+        edge_dst_raw,
+        edge_dist_raw,
+        valid_edges,
+    )
+
+
+def _map_spec_from_world_with_hints(
+    sim_map: SimMap,
+    *,
+    hull_field: HullField | None = None,
+    sight_field: SightField | None = None,
+    collision_mesh: CollisionMesh | None = None,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    caps: BucketCaps | None = None,
+    config: SimConfig | None = None,
+    cell_size: float = CELL,
+    shift_to_origin: bool = True,
+    max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
+    blocked_links: Iterable[tuple[int, int]] | None = None,
+    sim_cache: Path | None = None,
+    device: jax.Device | None = None,
+    collect_cache_hints: bool = False,
+) -> tuple[MapSpec, _MapSpecCacheHints]:
+    """Build a :class:`MapSpec` directly on ``device`` and optionally return compressed cache hints."""
+    resolved_blocked = _resolve_blocked_links(sim_map, blocked_links, sim_cache)
+    preloaded_raw_mesh = _preload_simmesh_raw_mesh(sim_map, hull_field=hull_field, sim_cache=sim_cache)
+
+    (
+        floor_grid,
+        free_grid,
+        raw_origin,
+        sdf_stand_j,
+        sdf_crouch_j,
+        wall_flags_j,
+        cover_flags_j,
+        resolved_sight,
+        hull_from_simmesh,
+    ) = _build_world_spatial_grids(
+        sim_map,
+        hull_field=hull_field,
+        sight_field=sight_field,
+        sim_cache=sim_cache,
+        resolved_blocked=resolved_blocked,
+        cell_size=cell_size,
+        raw_mesh=preloaded_raw_mesh,
+        device=device,
+    )
+    origin_shift = raw_origin if shift_to_origin else np.zeros((2,), dtype=np.float32)
+
+    num_doors, num_breakables = _count_doors_and_breakables(sim_map.doors)
+    resolved_caps = (
+        caps
+        if caps is not None
+        else bucket_caps_for(
+            areas=len(sim_map.areas),
+            edges=len(sim_map.edges),
+            doors=num_doors,
+            breakables=num_breakables,
+            agents=num_agents,
+            rays=num_rays,
+        )
+    )
+    resolved_config = (
+        config
+        if config is not None
+        else SimConfig(caps=resolved_caps, enable_rays=resolved_caps.rays > 0, enable_gear_toggles=True)
+    )
+
+    device_ctx = jax.default_device(device) if device is not None else nullcontext()
+    with device_ctx:
+        sight_bvh = _resolve_sight_bvh(
+            sim_map,
+            collision_mesh=collision_mesh,
+            sim_cache=sim_cache,
+            origin_shift=origin_shift,
+            exclude_doors=num_doors > 0,
+            exclude_breakables=num_breakables > 0,
+            raw_mesh=preloaded_raw_mesh,
+        )
+    del preloaded_raw_mesh
+    if hull_from_simmesh:
+        gc.collect()
+        trim_heap()
+
+    (
+        area_id_to_idx,
+        centers_pad,
+        rects_pad,
+        heights_pad,
+        edge_src_pad,
+        edge_dst_pad,
+        edge_flags_pad,
+        edge_src_raw,
+        edge_dst_raw,
+        edge_flags_raw,
+        edge_dist_raw,
+        valid_edges,
+    ) = _build_nav_arrays(sim_map.areas, sim_map.edges, resolved_blocked, resolved_caps, origin_shift)
+    num_areas = len(sim_map.areas)
+    (
+        centers_valid,
+        edge_src_pad,
+        edge_dst_pad,
+        edge_flags_pad,
+        edge_src_raw,
+        edge_dst_raw,
+        edge_dist_raw,
+        valid_edges,
+    ) = _snap_and_filter_nav(
+        centers_pad=centers_pad,
+        edge_src_pad=edge_src_pad,
+        edge_dst_pad=edge_dst_pad,
+        edge_flags_pad=edge_flags_pad,
+        edge_src_raw=edge_src_raw,
+        edge_dst_raw=edge_dst_raw,
+        edge_flags_raw=edge_flags_raw,
+        edge_dist_raw=edge_dist_raw,
+        num_areas=num_areas,
+        valid_edges=valid_edges,
+        edge_cap=resolved_caps.edges,
+        floor_grid=floor_grid,
+        free_grid=free_grid,
+        raw_origin=raw_origin,
+        origin_shift=origin_shift,
+        cell_size=cell_size,
+    )
+    sight_table_np, sight_packed_hint = _build_sight_table_with_packed(sim_map, num_areas, resolved_caps.areas)
+    sight_table_j = _put_array(sight_table_np, np.bool_, device)
+    del sight_table_np
+    area_light_j = _put_array(_build_area_light(sim_map, num_areas, resolved_caps.areas), np.float32, device)
     obj_zones, spawn_zones, spawn_points, resupply_zones, rules = _build_zones_and_rules(
         sim_map,
         area_id_to_idx,
@@ -495,15 +627,13 @@ def map_spec_from_world(
         origin_xy=raw_origin,
         cell_size=cell_size,
     )
-    hull_grid_j = jnp.asarray(floor_grid, dtype=jnp.float32)
-    hull_free_j = None if free_grid is None else jnp.asarray(free_grid, dtype=jnp.float32)
+    hull_grid_j = _put_array(floor_grid, np.float32, device)
+    hull_free_j = None if free_grid is None else _put_array(free_grid, np.float32, device)
     hull_ray_packed_np = pack_hull_ray_grid(floor_grid, free_grid)
-    hull_ray_packed_j = None if hull_ray_packed_np is None else jnp.asarray(hull_ray_packed_np, dtype=jnp.int32)
+    hull_ray_packed_j = None if hull_ray_packed_np is None else _put_array(hull_ray_packed_np, np.int32, device)
     area_grid_np, area_grid_meta_np = build_area_spatial_grid(centers_pad, num_areas)
-    area_grid_j, area_grid_meta_j = (
-        jnp.asarray(area_grid_np, dtype=jnp.int32),
-        jnp.asarray(area_grid_meta_np, dtype=jnp.float32),
-    )
+    area_grid_j = _put_array(area_grid_np, np.int32, device)
+    area_grid_meta_j = _put_array(area_grid_meta_np, np.float32, device)
     del floor_grid, free_grid, hull_ray_packed_np, area_grid_np, area_grid_meta_np
     if hull_from_simmesh:
         gc.collect()
@@ -518,7 +648,7 @@ def map_spec_from_world(
         edge_src=edge_src_raw,
         edge_dst=edge_dst_raw,
     )
-    walk_next_j, walk_dist_j = _compute_walk_matrices_jax(
+    walk_next_j, walk_dist_j, walk_next_hint, walk_dist_hint = _compute_walk_matrices_with_hints(
         num_areas,
         edge_src_raw,
         edge_dst_raw,
@@ -526,8 +656,11 @@ def map_spec_from_world(
         resolved_caps.areas,
         max_all_pairs_areas=max_all_pairs_areas,
         target_indices=all_target_indices if num_areas > max_all_pairs_areas else None,
+        device=device,
+        collect_hints=collect_cache_hints,
     )
-    weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(weapon_stats_doc))
+    with device_ctx:
+        weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(weapon_stats_doc))
     door_bounds, door_valid, door_player_openable, brk_bounds, brk_kind, brk_valid = _build_door_and_breakable_arrays(
         sim_map.doors,
         resolved_caps,
@@ -535,52 +668,52 @@ def map_spec_from_world(
     )
 
     tables = SimStaticTables(
-        area_centers=jnp.asarray(centers_pad, dtype=jnp.float32),
-        area_rects=jnp.asarray(rects_pad, dtype=jnp.float32),
-        area_heights=jnp.asarray(heights_pad, dtype=jnp.float32),
-        edge_src=jnp.asarray(edge_src_pad, dtype=jnp.int32),
-        edge_dst=jnp.asarray(edge_dst_pad, dtype=jnp.int32),
-        edge_flags=jnp.asarray(edge_flags_pad, dtype=jnp.int16),
+        area_centers=_put_array(centers_pad, np.float32, device),
+        area_rects=_put_array(rects_pad, np.float32, device),
+        area_heights=_put_array(heights_pad, np.float32, device),
+        edge_src=_put_array(edge_src_pad, np.int32, device),
+        edge_dst=_put_array(edge_dst_pad, np.int32, device),
+        edge_flags=_put_array(edge_flags_pad, np.int16, device),
         walk_next=walk_next_j,
         walk_dist=walk_dist_j,
-        num_areas=jnp.asarray(num_areas, dtype=jnp.int32),
-        num_edges=jnp.asarray(valid_edges, dtype=jnp.int32),
-        num_doors=jnp.asarray(num_doors, dtype=jnp.int32),
-        num_breakables=jnp.asarray(num_breakables, dtype=jnp.int32),
+        num_areas=_put_array(num_areas, np.int32, device),
+        num_edges=_put_array(valid_edges, np.int32, device),
+        num_doors=_put_array(num_doors, np.int32, device),
+        num_breakables=_put_array(num_breakables, np.int32, device),
         hull_grid=hull_grid_j,
         hull_free=hull_free_j,
         hull_sdf_stand=sdf_stand_j,
         hull_sdf_crouch=sdf_crouch_j,
-        sight_grid=None if resolved_sight is None else jnp.asarray(resolved_sight.solid, dtype=jnp.uint32),
+        sight_grid=None if resolved_sight is None else _put_array(resolved_sight.solid, np.uint32, device),
         sight_table=sight_table_j,
         weapon_tables=weapon_tables,
-        objective_zones=jnp.asarray(obj_zones, dtype=jnp.float32),
-        spawn_zones=jnp.asarray(spawn_zones, dtype=jnp.float32),
-        resupply_zones=jnp.asarray(resupply_zones, dtype=jnp.float32),
-        door_bounds=None if door_bounds is None else jnp.asarray(door_bounds, dtype=jnp.float32),
-        door_valid=None if door_valid is None else jnp.asarray(door_valid, dtype=jnp.bool_),
+        objective_zones=_put_array(obj_zones, np.float32, device),
+        spawn_zones=_put_array(spawn_zones, np.float32, device),
+        resupply_zones=_put_array(resupply_zones, np.float32, device),
+        door_bounds=None if door_bounds is None else _put_array(door_bounds, np.float32, device),
+        door_valid=None if door_valid is None else _put_array(door_valid, np.bool_, device),
         door_player_openable=(
-            None if door_player_openable is None else jnp.asarray(door_player_openable, dtype=jnp.bool_)
+            None if door_player_openable is None else _put_array(door_player_openable, np.bool_, device)
         ),
-        breakable_bounds=None if brk_bounds is None else jnp.asarray(brk_bounds, dtype=jnp.float32),
-        breakable_kind=None if brk_kind is None else jnp.asarray(brk_kind, dtype=jnp.int8),
-        breakable_valid=None if brk_valid is None else jnp.asarray(brk_valid, dtype=jnp.bool_),
+        breakable_bounds=None if brk_bounds is None else _put_array(brk_bounds, np.float32, device),
+        breakable_kind=None if brk_kind is None else _put_array(brk_kind, np.int8, device),
+        breakable_valid=None if brk_valid is None else _put_array(brk_valid, np.bool_, device),
         sight_bvh=sight_bvh,
-        spawn_points=jnp.asarray(spawn_points, dtype=jnp.float32),
-        objective_area_idx=jnp.asarray(objective_area_idx, dtype=jnp.int32),
-        objective_area_mask=jnp.asarray(objective_area_mask, dtype=jnp.bool_),
+        spawn_points=_put_array(spawn_points, np.float32, device),
+        objective_area_idx=_put_array(objective_area_idx, np.int32, device),
+        objective_area_mask=_put_array(objective_area_mask, np.bool_, device),
         area_light=area_light_j,
         hull_ray_packed=hull_ray_packed_j,
         area_grid=area_grid_j,
         area_grid_meta=area_grid_meta_j,
     )
 
-    return MapSpec(
+    spec = MapSpec(
         map_name=sim_map.map_name,
         tables=tables,
         config=resolved_config,
         rules=rules,
-        origin_xy=jnp.asarray(raw_origin, dtype=jnp.float32),
+        origin_xy=_put_array(raw_origin, np.float32, device),
         cell_size=float(cell_size),
         wall_flags=wall_flags_j,
         cover_flags=cover_flags_j,
@@ -589,6 +722,67 @@ def map_spec_from_world(
         valid_door_count=num_doors,
         valid_breakable_count=num_breakables,
     )
+    hints = (
+        _MapSpecCacheHints(
+            walk_next=walk_next_hint,
+            walk_dist=walk_dist_hint,
+            sight_table=sight_packed_hint,
+        )
+        if collect_cache_hints
+        else _MapSpecCacheHints()
+    )
+    return spec, hints
+
+
+def map_spec_from_world(
+    sim_map: SimMap,
+    *,
+    hull_field: HullField | None = None,
+    sight_field: SightField | None = None,
+    collision_mesh: CollisionMesh | None = None,
+    weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
+    num_agents: int = DEFAULT_AGENTS,
+    num_rays: int = DEFAULT_RAYS,
+    caps: BucketCaps | None = None,
+    config: SimConfig | None = None,
+    cell_size: float = CELL,
+    shift_to_origin: bool = True,
+    max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
+    blocked_links: Iterable[tuple[int, int]] | None = None,
+    sim_cache: Path | None = None,
+    device: jax.Device | None = None,
+) -> MapSpec:
+    """Build a bucketed GPU-ready :class:`MapSpec` from a ``SimMap`` and optional fields.
+
+    Uses ``scipy.ndimage.distance_transform_edt`` (via :func:`bake_clearance_sdfs`) at build
+    time to bake stand and crouch 2D signed distance fields stored as ``float32`` arrays.
+    When ``shift_to_origin`` is True (default), coordinates are shifted by ``-origin_xy`` so
+    the grid starts at ``(0, 0)`` and runs directly in :func:`mapgen.sim.core.step.sim_step`.
+
+    Any directed ``(src_area, dst_area)`` pairs in ``sim_map.blocked_links``, explicit
+    ``blocked_links``, or sidecar files in ``sim_cache`` (``<map>.simhull.json`` and
+    ``<map>.borderledges.json``) are excluded from the nav adjacency graph before computing
+    reachable components and shortest-path routing matrices.
+    """
+    spec, _ = _map_spec_from_world_with_hints(
+        sim_map,
+        hull_field=hull_field,
+        sight_field=sight_field,
+        collision_mesh=collision_mesh,
+        weapon_stats_doc=weapon_stats_doc,
+        num_agents=num_agents,
+        num_rays=num_rays,
+        caps=caps,
+        config=config,
+        cell_size=cell_size,
+        shift_to_origin=shift_to_origin,
+        max_all_pairs_areas=max_all_pairs_areas,
+        blocked_links=blocked_links,
+        sim_cache=sim_cache,
+        device=device,
+        collect_cache_hints=False,
+    )
+    return spec
 
 
 def map_spec_from_simmap(
@@ -605,6 +799,7 @@ def map_spec_from_simmap(
     max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
     blocked_links: Iterable[tuple[int, int]] | None = None,
     sim_cache: Path | None = None,
+    device: jax.Device | None = None,
 ) -> MapSpec:
     """Convenience wrapper converting a ``SimMap`` (using its attached hull/sight fields if any)."""
     return map_spec_from_world(
@@ -622,6 +817,7 @@ def map_spec_from_simmap(
         max_all_pairs_areas=max_all_pairs_areas,
         blocked_links=blocked_links,
         sim_cache=sim_cache,
+        device=device,
     )
 
 

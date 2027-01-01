@@ -740,3 +740,131 @@ def test_map_spec_sparse_dense_fallback_and_non_multiple_of_8_packed_bool(tmp_pa
     assert "$sparse_2d" in meta_empty["tables"]["fields"]["walk_next"]
     assert "$sparse_2d" in meta_empty["tables"]["fields"]["walk_dist"]
     _assert_map_specs_bit_exact(spec_empty, load_map_spec_cache(prefix_empty, expected_cache_key="empty-key"))
+
+
+def _make_large_chain_sim_map(num_areas: int) -> SimMap:
+    """Build a synthetic ``num_areas``-area chain SimMap with non-multiple-of-8 bit-packed visibility."""
+    rng = np.random.default_rng(42)
+    packed_vis = np.packbits((rng.random((num_areas, num_areas)) < 0.2).astype(np.uint8), axis=1)
+    areas = tuple(
+        SimArea(
+            id=i + 1,
+            center=(float(i * 64), 0.0, 0.0),
+            attributes=0,
+            corners=(
+                (float(i * 64), 0.0, 0.0),
+                (float((i + 1) * 64), 0.0, 0.0),
+                (float((i + 1) * 64), 64.0, 0.0),
+                (float(i * 64), 64.0, 0.0),
+            ),
+            place=None,
+        )
+        for i in range(num_areas)
+    )
+    edges = tuple(
+        SimEdge(source=i + 1, target=i + 2, distance=64.0, seconds=0.4, kind="walk") for i in range(num_areas - 1)
+    )
+    stages = (
+        SimStage(
+            index=0,
+            objective=SimObjective(kind="capture_zone", position=areas[-1].center, nav_areas=(num_areas,)),
+            attacker_spawn=SimZone(name="att", team=TEAM_SECURITY, spawn_points=(areas[0].center,), nav_areas=(1,)),
+            defender_spawn=SimZone(
+                name="def", team=TEAM_INSURGENT, spawn_points=(areas[-1].center,), nav_areas=(num_areas,)
+            ),
+        ),
+    )
+    return SimMap(
+        map_name=f"cold_hint_{num_areas}",
+        attacking_team=TEAM_SECURITY,
+        areas=areas,
+        edges=edges,
+        visibility=packed_vis,
+        stages=stages,
+    )
+
+
+def test_cold_build_cpu_walk_and_packed_sight_hints_match_dense_roundtrip_bit_exact(tmp_path: Path) -> None:
+    """Large-map CPU walk hints, packed sight hints, and cold cache build match dense fallback byte-for-byte."""
+    from mapgen.sim.core.map_bridge import _build_sight_table_with_packed  # noqa: PLC0415
+    from mapgen.sim.core.map_bridge_nav import (  # noqa: PLC0415
+        _compute_walk_matrices,
+        _compute_walk_matrices_with_hints,
+    )
+
+    num_areas = 300
+    area_cap = 512
+    cpu_dev = jax.devices("cpu")[0]
+    src_list = [*range(num_areas - 1), *range(1, num_areas), 0, 0]
+    dst_list = [*range(1, num_areas), *range(num_areas - 1), 1, 1]
+    dist_list = [64.0] * (2 * (num_areas - 1)) + [999.0, 32.0]
+    edge_src = np.asarray(src_list, dtype=np.int32)
+    edge_dst = np.asarray(dst_list, dtype=np.int32)
+    edge_dist = np.asarray(dist_list, dtype=np.float32)
+    targets = [0, 150, 299]
+
+    ref_next, ref_dist = _compute_walk_matrices(
+        num_areas,
+        edge_src,
+        edge_dst,
+        edge_dist,
+        area_cap,
+        max_all_pairs_areas=64,
+        target_indices=targets,
+    )
+    got_next_j, got_dist_j, next_hint, dist_hint = _compute_walk_matrices_with_hints(
+        num_areas,
+        edge_src,
+        edge_dst,
+        edge_dist,
+        area_cap,
+        max_all_pairs_areas=64,
+        target_indices=targets,
+        device=cpu_dev,
+        collect_hints=True,
+    )
+    assert got_next_j.devices() == {cpu_dev}
+    assert got_dist_j.devices() == {cpu_dev}
+    assert np.array_equal(np.asarray(got_next_j), ref_next)
+    assert np.array_equal(np.asarray(got_dist_j), ref_dist)
+    assert next_hint is not None
+    assert dist_hint is not None
+
+    r_n, c_n = np.nonzero(ref_next != np.int32(-1))
+    assert np.array_equal(next_hint.rows, r_n.astype(np.int32))
+    assert np.array_equal(next_hint.cols, c_n.astype(np.int32))
+    assert np.array_equal(next_hint.vals, ref_next[r_n, c_n])
+
+    r_d, c_d = np.nonzero(ref_dist != np.float32(np.inf))
+    assert np.array_equal(dist_hint.rows, r_d.astype(np.int32))
+    assert np.array_equal(dist_hint.cols, c_d.astype(np.int32))
+    assert np.array_equal(dist_hint.vals, ref_dist[r_d, c_d])
+
+    large_map = _make_large_chain_sim_map(num_areas)
+    sight_out, sight_hint = _build_sight_table_with_packed(large_map, num_areas, area_cap)
+    assert sight_hint is not None
+    assert np.array_equal(sight_hint.packed, np.packbits(sight_out.ravel()))
+
+    map_path = write_sim_map(large_map, tmp_path / "sim_maps")
+    cache_dir = tmp_path / "cache"
+    built_cold = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, device=cpu_dev)
+    for leaf in jax.tree_util.tree_leaves(built_cold.tables):
+        if isinstance(leaf, jax.Array):
+            assert leaf.devices() == {cpu_dev}
+
+    meta_files = list(cache_dir.glob("*.mapspec.json"))
+    assert len(meta_files) == 1
+    cold_meta = json.loads(meta_files[0].read_text(encoding="utf-8"))
+    assert "$sparse_2d" in cold_meta["tables"]["fields"]["walk_next"]
+    assert "$sparse_2d" in cold_meta["tables"]["fields"]["walk_dist"]
+    assert "$packed_bool" in cold_meta["tables"]["fields"]["sight_table"]
+
+    _, fallback_meta_path = save_map_spec_cache(
+        built_cold,
+        tmp_path / "fallback_save",
+        cache_key=cold_meta["cache_key"],
+    )
+    assert cold_meta == json.loads(fallback_meta_path.read_text(encoding="utf-8"))
+
+    reloaded = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, device=cpu_dev)
+    _assert_map_specs_bit_exact(built_cold, reloaded)

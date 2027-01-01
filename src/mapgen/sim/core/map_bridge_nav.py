@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, TypeGuard
+from typing import Any, Final, TypeGuard
 
 import jax
 import jax.numpy as jnp
@@ -268,7 +269,194 @@ _JIT_SCATTER_WALK_NEXT = jax.jit(_scatter_walk_next_impl, static_argnums=(0,))
 _JIT_SCATTER_WALK_DIST = jax.jit(_scatter_walk_dist_impl, static_argnums=(0,))
 
 
-def _compute_walk_matrices_jax(
+@dataclass(frozen=True, slots=True)
+class _Sparse2DHint:
+    """Precomputed COO triplets for direct ``$sparse_2d`` serialization without scanning a dense 2D buffer."""
+
+    rows: npt.NDArray[np.int32]
+    cols: npt.NDArray[np.int32]
+    vals: npt.NDArray[Any]
+    shape: tuple[int, int]
+    dtype: np.dtype[Any]
+    fill_json: int | str
+
+
+def _put_walk_array(arr: npt.NDArray[Any], device: jax.Device | None) -> jax.Array:
+    if device is not None:
+        return jax.device_put(arr, device)
+    return jnp.asarray(arr)
+
+
+def _build_walk_sparse_hints(
+    walk_next_np: npt.NDArray[np.int32],
+    walk_dist_np: npt.NDArray[np.float32],
+    area_cap: int,
+    cand_rows: npt.NDArray[np.int32],
+    cand_cols: npt.NDArray[np.int32],
+    *,
+    sparse_min_elements: int,
+    sparse_max_fill_fraction: float,
+) -> tuple[_Sparse2DHint | None, _Sparse2DHint | None]:
+    """Extract sorted row-major ``$sparse_2d`` COO hints from known populated walk-matrix coordinates."""
+    total_elems = area_cap * area_cap
+    if total_elems < sparse_min_elements or area_cap > int(np.iinfo(np.int32).max):
+        return None, None
+    max_nnz = int(total_elems * sparse_max_fill_fraction)
+    if cand_rows.size == 0:
+        empty_i = np.zeros((0,), dtype=np.int32)
+        empty_f = np.zeros((0,), dtype=np.float32)
+        return (
+            _Sparse2DHint(empty_i, empty_i, empty_i, (area_cap, area_cap), np.dtype(np.int32), -1),
+            _Sparse2DHint(empty_i, empty_i, empty_f, (area_cap, area_cap), np.dtype(np.float32), "inf"),
+        )
+
+    cap_i64 = np.int64(area_cap)
+    unique_keys = np.unique(cand_rows.astype(np.int64) * cap_i64 + cand_cols.astype(np.int64))
+    rows = (unique_keys // cap_i64).astype(np.int32)
+    cols = (unique_keys % cap_i64).astype(np.int32)
+
+    next_vals = walk_next_np[rows, cols]
+    keep_next = next_vals != np.int32(NO_INDEX)
+    next_hint: _Sparse2DHint | None = None
+    if int(np.count_nonzero(keep_next)) < max_nnz:
+        next_hint = _Sparse2DHint(
+            rows=rows[keep_next],
+            cols=cols[keep_next],
+            vals=np.ascontiguousarray(next_vals[keep_next]),
+            shape=(area_cap, area_cap),
+            dtype=np.dtype(np.int32),
+            fill_json=-1,
+        )
+
+    dist_vals = walk_dist_np[rows, cols]
+    keep_dist = dist_vals != np.float32(np.inf)
+    dist_hint: _Sparse2DHint | None = None
+    if int(np.count_nonzero(keep_dist)) < max_nnz:
+        dist_hint = _Sparse2DHint(
+            rows=rows[keep_dist],
+            cols=cols[keep_dist],
+            vals=np.ascontiguousarray(dist_vals[keep_dist]),
+            shape=(area_cap, area_cap),
+            dtype=np.dtype(np.float32),
+            fill_json="inf",
+        )
+    return next_hint, dist_hint
+
+
+def _collect_large_walk_coo(
+    num_areas: int,
+    edge_src: npt.NDArray[np.int32],
+    edge_dst: npt.NDArray[np.int32],
+    edge_dist: npt.NDArray[np.float32],
+    target_indices: Sequence[int] | None,
+) -> tuple[
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.float32],
+]:
+    """Extract deduplicated direct edges and target-column shortest-path entries for large maps."""
+    empty_i = np.zeros((0,), dtype=np.int32)
+    empty_f = np.zeros((0,), dtype=np.float32)
+    if edge_src.size == 0:
+        return empty_i, empty_i, empty_f, empty_i, empty_i, empty_i, empty_f
+
+    weights = np.maximum(edge_dist, np.float32(1e-3))
+    best_edges: dict[tuple[int, int], float] = {}
+    for src, dst, w in zip(edge_src.tolist(), edge_dst.tolist(), weights.tolist(), strict=True):
+        if 0 <= src < num_areas and 0 <= dst < num_areas and src != dst:
+            key = (src, dst)
+            prev = best_edges.get(key)
+            if prev is None or w < prev:
+                best_edges[key] = w
+    if not best_edges:
+        return empty_i, empty_i, empty_f, empty_i, empty_i, empty_i, empty_f
+
+    u_arr = np.fromiter((k[0] for k in best_edges), dtype=np.int32, count=len(best_edges))
+    v_arr = np.fromiter((k[1] for k in best_edges), dtype=np.int32, count=len(best_edges))
+    w_arr64 = np.fromiter(best_edges.values(), dtype=np.float64, count=len(best_edges))
+    w_arr32 = w_arr64.astype(np.float32)
+
+    if not target_indices:
+        return u_arr, v_arr, w_arr32, empty_i, empty_i, empty_i, empty_f
+
+    dedup_targets = sorted({int(t) for t in target_indices if 0 <= int(t) < num_areas})
+    if not dedup_targets:
+        return u_arr, v_arr, w_arr32, empty_i, empty_i, empty_i, empty_f
+
+    graph = csr_matrix((w_arr64, (u_arr, v_arr)), shape=(num_areas, num_areas))
+    rev_graph = graph.T.tocsr()
+    tgt_arr = np.asarray(dedup_targets, dtype=np.int32)
+    dist_rev, pred_rev = shortest_path(rev_graph, directed=True, indices=tgt_arr, return_predecessors=True)
+    dist_cols = np.where(np.isfinite(dist_rev), dist_rev, np.inf).T.astype(np.float32)
+    pred_cols = pred_rev.T
+    r_idx, c_idx = np.nonzero(pred_cols >= 0)
+    return (
+        u_arr,
+        v_arr,
+        w_arr32,
+        r_idx.astype(np.int32),
+        tgt_arr[c_idx].astype(np.int32),
+        pred_cols[r_idx, c_idx].astype(np.int32),
+        dist_cols[r_idx, c_idx].astype(np.float32),
+    )
+
+
+def _assemble_walk_matrices_cpu(
+    area_cap: int,
+    idx: npt.NDArray[np.int32],
+    edges: tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.float32]],
+    sp: tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.float32]],
+    *,
+    device: jax.Device,
+    collect_hints: bool,
+    sparse_min_elements: int,
+    sparse_max_fill_fraction: float,
+) -> tuple[jax.Array, jax.Array, _Sparse2DHint | None, _Sparse2DHint | None]:
+    """Assemble dense ``walk_next`` / ``walk_dist`` on CPU NumPy and extract optional sparse hints."""
+    u_arr, v_arr, w_arr32 = edges
+    sp_rows, sp_cols, sp_next, sp_dist = sp
+
+    walk_next_np = np.full((area_cap, area_cap), NO_INDEX, dtype=np.int32)
+    if u_arr.size > 0:
+        walk_next_np[u_arr, v_arr] = v_arr
+    if sp_rows.size > 0:
+        walk_next_np[sp_rows, sp_cols] = sp_next
+    walk_next_np[idx, idx] = idx
+
+    walk_dist_np = np.full((area_cap, area_cap), np.float32(np.inf), dtype=np.float32)
+    if u_arr.size > 0:
+        walk_dist_np[u_arr, v_arr] = w_arr32
+    if sp_rows.size > 0:
+        walk_dist_np[sp_rows, sp_cols] = sp_dist
+    walk_dist_np[idx, idx] = np.float32(0.0)
+
+    next_hint: _Sparse2DHint | None = None
+    dist_hint: _Sparse2DHint | None = None
+    if collect_hints:
+        cand_rows = np.concatenate((u_arr, sp_rows, idx))
+        cand_cols = np.concatenate((v_arr, sp_cols, idx))
+        next_hint, dist_hint = _build_walk_sparse_hints(
+            walk_next_np,
+            walk_dist_np,
+            area_cap,
+            cand_rows,
+            cand_cols,
+            sparse_min_elements=sparse_min_elements,
+            sparse_max_fill_fraction=sparse_max_fill_fraction,
+        )
+
+    walk_next_j = jax.device_put(walk_next_np, device)
+    del walk_next_np
+    walk_dist_j = jax.device_put(walk_dist_np, device)
+    del walk_dist_np
+    return walk_next_j, walk_dist_j, next_hint, dist_hint
+
+
+def _compute_walk_matrices_with_hints(
     num_areas: int,
     edge_src: npt.NDArray[np.int32],
     edge_dst: npt.NDArray[np.int32],
@@ -277,12 +465,15 @@ def _compute_walk_matrices_jax(
     *,
     max_all_pairs_areas: int,
     target_indices: Sequence[int] | None = None,
-) -> tuple[jax.Array, jax.Array]:
-    """Build padded ``(walk_next[cap, cap], walk_dist[cap, cap])`` directly as JAX arrays.
+    device: jax.Device | None = None,
+    collect_hints: bool = False,
+    sparse_min_elements: int = 262_144,
+    sparse_max_fill_fraction: float = 0.25,
+) -> tuple[jax.Array, jax.Array, _Sparse2DHint | None, _Sparse2DHint | None]:
+    """Build padded ``(walk_next, walk_dist)`` on ``device`` with optional ``$sparse_2d`` cache hints.
 
-    For small maps (``num_areas <= max_all_pairs_areas``), delegates to :func:`_compute_walk_matrices`.
-    For large maps, scatters only the sparse diagonal, direct edges, and target columns directly into
-    JAX buffers so two dense ``area_cap x area_cap`` NumPy copies are never held alongside JAX buffers.
+    When ``device`` is a CPU device, large walk matrices are assembled directly in NumPy on host
+    memory and wrapped onto ``device`` without touching GPU VRAM or running a dense D2H roundtrip.
     """
     if num_areas <= max_all_pairs_areas or num_areas <= 0:
         walk_next_np, walk_dist_np = _compute_walk_matrices(
@@ -294,64 +485,61 @@ def _compute_walk_matrices_jax(
             max_all_pairs_areas=max_all_pairs_areas,
             target_indices=target_indices,
         )
-        return jnp.asarray(walk_next_np, dtype=jnp.int32), jnp.asarray(walk_dist_np, dtype=jnp.float32)
+        return _put_walk_array(walk_next_np, device), _put_walk_array(walk_dist_np, device), None, None
 
     idx = np.arange(num_areas, dtype=np.int32)
-    empty_i = np.zeros((0,), dtype=np.int32)
-    empty_f = np.zeros((0,), dtype=np.float32)
-    if edge_src.size == 0:
-        return (
-            _JIT_SCATTER_WALK_NEXT(area_cap, (empty_i, empty_i), (empty_i, empty_i, empty_i), idx),
-            _JIT_SCATTER_WALK_DIST(area_cap, (empty_i, empty_i, empty_f), (empty_i, empty_i, empty_f), idx),
+    u_arr, v_arr, w_arr32, sp_rows, sp_cols, sp_next, sp_dist = _collect_large_walk_coo(
+        num_areas, edge_src, edge_dst, edge_dist, target_indices
+    )
+    if device is not None and device.platform == "cpu":
+        return _assemble_walk_matrices_cpu(
+            area_cap,
+            idx,
+            (u_arr, v_arr, w_arr32),
+            (sp_rows, sp_cols, sp_next, sp_dist),
+            device=device,
+            collect_hints=collect_hints,
+            sparse_min_elements=sparse_min_elements,
+            sparse_max_fill_fraction=sparse_max_fill_fraction,
         )
-
-    weights = np.maximum(edge_dist, np.float32(1e-3))
-    best_edges: dict[tuple[int, int], float] = {}
-    for src, dst, w in zip(edge_src.tolist(), edge_dst.tolist(), weights.tolist(), strict=True):
-        if 0 <= src < num_areas and 0 <= dst < num_areas and src != dst:
-            key = (src, dst)
-            prev = best_edges.get(key)
-            if prev is None or w < prev:
-                best_edges[key] = w
-
-    if not best_edges:
-        return (
-            _JIT_SCATTER_WALK_NEXT(area_cap, (empty_i, empty_i), (empty_i, empty_i, empty_i), idx),
-            _JIT_SCATTER_WALK_DIST(area_cap, (empty_i, empty_i, empty_f), (empty_i, empty_i, empty_f), idx),
-        )
-
-    u_arr = np.fromiter((k[0] for k in best_edges), dtype=np.int32, count=len(best_edges))
-    v_arr = np.fromiter((k[1] for k in best_edges), dtype=np.int32, count=len(best_edges))
-    w_arr64 = np.fromiter(best_edges.values(), dtype=np.float64, count=len(best_edges))
-    w_arr32 = w_arr64.astype(np.float32)
-
-    sp_rows = empty_i
-    sp_cols = empty_i
-    sp_next = empty_i
-    sp_dist = empty_f
-    if target_indices:
-        dedup_targets = sorted({int(t) for t in target_indices if 0 <= int(t) < num_areas})
-        if dedup_targets:
-            graph = csr_matrix((w_arr64, (u_arr, v_arr)), shape=(num_areas, num_areas))
-            rev_graph = graph.T.tocsr()
-            tgt_arr = np.asarray(dedup_targets, dtype=np.int32)
-            dist_rev, pred_rev = shortest_path(
-                rev_graph,
-                directed=True,
-                indices=tgt_arr,
-                return_predecessors=True,
-            )
-            dist_cols = np.where(np.isfinite(dist_rev), dist_rev, np.inf).T.astype(np.float32)
-            pred_cols = pred_rev.T
-            valid = pred_cols >= 0
-            r_idx, c_idx = np.nonzero(valid)
-            sp_rows = r_idx.astype(np.int32)
-            sp_cols = tgt_arr[c_idx].astype(np.int32)
-            sp_next = pred_cols[r_idx, c_idx].astype(np.int32)
-            sp_dist = dist_cols[r_idx, c_idx].astype(np.float32)
 
     walk_next_j = _JIT_SCATTER_WALK_NEXT(area_cap, (u_arr, v_arr), (sp_rows, sp_cols, sp_next), idx)
     walk_dist_j = _JIT_SCATTER_WALK_DIST(area_cap, (u_arr, v_arr, w_arr32), (sp_rows, sp_cols, sp_dist), idx)
+    if device is not None:
+        walk_next_j = jax.device_put(walk_next_j, device)
+        walk_dist_j = jax.device_put(walk_dist_j, device)
+    return walk_next_j, walk_dist_j, None, None
+
+
+def _compute_walk_matrices_jax(
+    num_areas: int,
+    edge_src: npt.NDArray[np.int32],
+    edge_dst: npt.NDArray[np.int32],
+    edge_dist: npt.NDArray[np.float32],
+    area_cap: int,
+    *,
+    max_all_pairs_areas: int,
+    target_indices: Sequence[int] | None = None,
+    device: jax.Device | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Build padded ``(walk_next[cap, cap], walk_dist[cap, cap])`` directly as JAX arrays.
+
+    For small maps (``num_areas <= max_all_pairs_areas``), delegates to :func:`_compute_walk_matrices`.
+    For large maps, scatters only the sparse diagonal, direct edges, and target columns directly into
+    JAX buffers (or directly in CPU NumPy when ``device`` is CPU) so two dense ``area_cap x area_cap``
+    NumPy copies are never held alongside GPU buffers.
+    """
+    walk_next_j, walk_dist_j, _, _ = _compute_walk_matrices_with_hints(
+        num_areas,
+        edge_src,
+        edge_dst,
+        edge_dist,
+        area_cap,
+        max_all_pairs_areas=max_all_pairs_areas,
+        target_indices=target_indices,
+        device=device,
+        collect_hints=False,
+    )
     return walk_next_j, walk_dist_j
 
 

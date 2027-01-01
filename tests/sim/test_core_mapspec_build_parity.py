@@ -34,7 +34,7 @@ from mapgen.sim.core.bvh import (
 )
 from mapgen.sim.core.map_bridge import map_spec_from_simmap
 from mapgen.sim.core.map_bridge_nav import build_area_spatial_grid
-from mapgen.sim.core.sight import bake_clearance_sdf
+from mapgen.sim.core.sight import bake_clearance_sdf, bake_clearance_sdfs
 from mapgen.sim.core.state import NO_INDEX, TEAM_SECURITY
 from mapgen.sim.core.train_runner_config import _canonical_sight_bvh_arrays, _compute_single_map_digest
 from mapgen.sim.map import SimArea, SimMap, build_sim_map
@@ -320,6 +320,33 @@ def test_bake_clearance_sdf_threaded_bit_identical() -> None:
         axis=0,
     )
     np.testing.assert_array_equal(got_3d, ref_3d)
+
+
+def test_bake_clearance_sdfs_four_way_parallel_bit_identical() -> None:
+    rng = np.random.default_rng(101)
+    walk_stand = rng.random((256, 256)) > 0.30
+    walk_crouch = walk_stand | (rng.random((256, 256)) > 0.85)
+    cs = 16.0
+
+    # 2 large 2D grids -> all 4 EDTs run concurrently in a single 4-worker pool.
+    got_stand, got_crouch = bake_clearance_sdfs((walk_stand, walk_crouch), cell_size=cs)
+    ref_stand = bake_clearance_sdf(walk_stand, cell_size=cs)
+    ref_crouch = bake_clearance_sdf(walk_crouch, cell_size=cs)
+    np.testing.assert_array_equal(got_stand, ref_stand)
+    np.testing.assert_array_equal(got_crouch, ref_crouch)
+
+    # Mixed batch: all-open, all-solid, mixed 2D, and 3D multi-layer grid.
+    all_open = np.ones((32, 32), dtype=np.bool_)
+    all_solid = np.zeros((32, 32), dtype=np.bool_)
+    walk_3d = rng.random((2, 160, 160)) > 0.4
+    out_open, out_solid, out_2d, out_3d = bake_clearance_sdfs(
+        (all_open, all_solid, walk_stand, walk_3d),
+        cell_size=cs,
+    )
+    np.testing.assert_array_equal(out_open, bake_clearance_sdf(all_open, cell_size=cs))
+    np.testing.assert_array_equal(out_solid, bake_clearance_sdf(all_solid, cell_size=cs))
+    np.testing.assert_array_equal(out_2d, ref_stand)
+    np.testing.assert_array_equal(out_3d, bake_clearance_sdf(walk_3d, cell_size=cs))
 
 
 def test_map_bridge_reuses_raw_mesh_single_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

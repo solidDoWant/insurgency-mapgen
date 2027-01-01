@@ -15,6 +15,7 @@ traversal uses ``jax.lax.while_loop`` only when a non-empty ``tables.sight_bvh``
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Final
 
@@ -109,40 +110,105 @@ _CROUCH_EYE_HEIGHT: Final = 44.0
 _PRONE_EYE_HEIGHT: Final = 16.0
 
 
-def _bake_sdf_2d(
-    walkable: np.ndarray[Any, np.dtype[np.bool_]],
-    cell_size: float,
-) -> np.ndarray[Any, np.dtype[np.float32]]:
-    """Compute signed Euclidean clearance (world units) for a 2D boolean walkability grid.
+def _flatten_walkable_grids(
+    walkable_grids: Sequence[np.ndarray[Any, Any]],
+) -> tuple[list[tuple[bool, int, int]], list[np.ndarray[Any, np.dtype[np.bool_]]]]:
+    """Normalize 2D/3D walkability grids into 2D boolean slices with output shape metadata."""
+    grid_meta: list[tuple[bool, int, int]] = []
+    slices: list[np.ndarray[Any, np.dtype[np.bool_]]] = []
+    for grid in walkable_grids:
+        arr = np.asarray(grid)
+        if arr.ndim == 2:
+            walkable = arr.astype(np.bool_) if arr.dtype == np.bool_ else (arr > 0)
+            grid_meta.append((False, len(slices), 1))
+            slices.append(walkable)
+        elif arr.ndim == 3:
+            walkable_3d = arr.astype(np.bool_) if arr.dtype == np.bool_ else (arr > 0)
+            start = len(slices)
+            slices.extend(walkable_3d[layer] for layer in range(walkable_3d.shape[0]))
+            grid_meta.append((True, start, int(walkable_3d.shape[0])))
+        else:
+            raise ValueError(f"walkable_grid must be 2D or 3D, got shape {arr.shape}")
+    return grid_meta, slices
 
-    Positive values sit inside walkable space (distance to nearest wall face), negative
-    values sit inside solid space, and zero sits directly on the cell boundary between them.
+
+def _run_pending_edts(
+    pending: Sequence[tuple[int, np.ndarray[Any, np.dtype[np.bool_]]]],
+    cs: float,
+) -> list[tuple[int, np.ndarray[Any, np.dtype[np.float32]]]]:
+    """Run open/solid SciPy EDTs for all non-trivial slices, using up to 4 threads when large."""
+    half = 0.5 * cs
+    max_slice_size = max(int(w.size) for _, w in pending)
+    total_jobs = len(pending) * 2
+    out: list[tuple[int, np.ndarray[Any, np.dtype[np.float32]]]] = []
+    if total_jobs >= 2 and max_slice_size >= 16_384:
+        # SciPy C distance_transform_edt releases the GIL; run up to 4 EDTs concurrently in one pool.
+        with ThreadPoolExecutor(max_workers=min(4, total_jobs)) as pool:
+            futures = [
+                (
+                    idx,
+                    walkable,
+                    pool.submit(distance_transform_edt, walkable, sampling=(cs, cs)),
+                    pool.submit(distance_transform_edt, ~walkable, sampling=(cs, cs)),
+                )
+                for idx, walkable in pending
+            ]
+            for idx, walkable, fut_open, fut_solid in futures:
+                dist_open = np.asarray(fut_open.result(), dtype=np.float64)
+                dist_solid = np.asarray(fut_solid.result(), dtype=np.float64)
+                out.append((idx, np.where(walkable, dist_open - half, -(dist_solid - half)).astype(np.float32)))
+        return out
+
+    for idx, walkable in pending:
+        dist_open = np.asarray(distance_transform_edt(walkable, sampling=(cs, cs)), dtype=np.float64)
+        dist_solid = np.asarray(distance_transform_edt(~walkable, sampling=(cs, cs)), dtype=np.float64)
+        out.append((idx, np.where(walkable, dist_open - half, -(dist_solid - half)).astype(np.float32)))
+    return out
+
+
+def bake_clearance_sdfs(
+    walkable_grids: Sequence[np.ndarray[Any, Any]],
+    cell_size: float = CELL,
+) -> tuple[np.ndarray[Any, np.dtype[np.float32]], ...]:
+    """Bake one or more ``float32`` 2D/3D signed clearance SDFs, running up to 4 EDTs concurrently.
+
+    Running both ``walk_stand`` and ``walk_crouch`` through a single call executes all four
+    SciPy C ``distance_transform_edt`` transforms concurrently in one 4-worker pool with
+    bit-identical results to serial :func:`bake_clearance_sdf` calls.
     """
     cs = float(cell_size)
     if cs <= 0.0:
         raise ValueError(f"cell_size must be > 0, got {cell_size}")
-    w, h = walkable.shape
-    max_dist = float(np.hypot(w, h) * cs)
-    has_open = bool(np.any(walkable))
-    has_solid = bool(np.any(~walkable))
-    if not has_solid:
-        return np.full((w, h), max_dist, dtype=np.float32)
-    if not has_open:
-        return np.full((w, h), -max_dist, dtype=np.float32)
+    if not walkable_grids:
+        return ()
 
-    if walkable.size >= 16_384:
-        # Both SciPy C distance transforms release the GIL, so running them concurrently halves wall time.
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_open = pool.submit(distance_transform_edt, walkable, sampling=(cs, cs))
-            fut_solid = pool.submit(distance_transform_edt, ~walkable, sampling=(cs, cs))
-            dist_open = np.asarray(fut_open.result(), dtype=np.float64)
-            dist_solid = np.asarray(fut_solid.result(), dtype=np.float64)
-    else:
-        dist_open = np.asarray(distance_transform_edt(walkable, sampling=(cs, cs)), dtype=np.float64)
-        dist_solid = np.asarray(distance_transform_edt(~walkable, sampling=(cs, cs)), dtype=np.float64)
-    half = 0.5 * cs
-    sdf = np.where(walkable, dist_open - half, -(dist_solid - half))
-    return sdf.astype(np.float32)
+    grid_meta, slices = _flatten_walkable_grids(walkable_grids)
+    results: list[np.ndarray[Any, np.dtype[np.float32]] | None] = [None] * len(slices)
+    pending: list[tuple[int, np.ndarray[Any, np.dtype[np.bool_]]]] = []
+    for idx, walkable in enumerate(slices):
+        w, h = walkable.shape
+        max_dist = float(np.hypot(w, h) * cs)
+        if not bool(np.any(~walkable)):
+            results[idx] = np.full((w, h), max_dist, dtype=np.float32)
+        elif not bool(np.any(walkable)):
+            results[idx] = np.full((w, h), -max_dist, dtype=np.float32)
+        else:
+            pending.append((idx, walkable))
+
+    if pending:
+        for idx, sdf in _run_pending_edts(pending, cs):
+            results[idx] = sdf
+
+    out: list[np.ndarray[Any, np.dtype[np.float32]]] = []
+    for is_3d, start, count in grid_meta:
+        if is_3d:
+            layer_arrays = [results[i] for i in range(start, start + count)]
+            out.append(np.stack([a for a in layer_arrays if a is not None], axis=0).astype(np.float32))
+        else:
+            arr_2d = results[start]
+            assert arr_2d is not None
+            out.append(arr_2d)
+    return tuple(out)
 
 
 def bake_clearance_sdf(
@@ -154,15 +220,7 @@ def bake_clearance_sdf(
     Accepts ``(W, H)`` or ``(L, W, H)`` arrays where ``True`` / ``> 0`` cells are walkable
     and ``False`` / ``<= 0`` cells are solid obstacles.
     """
-    arr = np.asarray(walkable_grid)
-    if arr.ndim == 2:
-        walkable = arr.astype(np.bool_) if arr.dtype == np.bool_ else (arr > 0)
-        return _bake_sdf_2d(walkable, cell_size)
-    if arr.ndim == 3:
-        walkable_3d = arr.astype(np.bool_) if arr.dtype == np.bool_ else (arr > 0)
-        layers = [_bake_sdf_2d(walkable_3d[layer], cell_size) for layer in range(walkable_3d.shape[0])]
-        return np.stack(layers, axis=0).astype(np.float32)
-    raise ValueError(f"walkable_grid must be 2D or 3D, got shape {arr.shape}")
+    return bake_clearance_sdfs((walkable_grid,), cell_size=cell_size)[0]
 
 
 def _sample_sdf_bilinear(
@@ -1531,6 +1589,7 @@ __all__ = [
     "RAY_KINDS",
     "RayKind",
     "bake_clearance_sdf",
+    "bake_clearance_sdfs",
     "cast_ray_ring_sdf",
     "darkness_miss_chance",
     "flashlight_beam_light",
