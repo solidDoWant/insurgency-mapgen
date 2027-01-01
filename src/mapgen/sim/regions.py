@@ -73,6 +73,7 @@ from mapgen.sim.map import (
     build_sim_map,
     cached_sim_map,
     eye_height,
+    models_folder,
     ray_visibility_path,
     read_sim_map,
     sim_cache_dir,
@@ -1018,7 +1019,7 @@ def _corpus_source(corpus: Path, name: str, game_dir: Path | None = None) -> tup
     sim = with_night_lighting(sim, script_night_lighting(bsp.with_suffix(".txt")))
     # The corpus folder holds `models/`, and the props' model names start with it. Player clip is ground too.
     return sim, hullroutes.with_openings(
-        sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir), bsp, corpus
+        sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir), bsp, models_folder(bsp, corpus)
     )
 
 
@@ -1030,7 +1031,7 @@ def _outside_source(bsp: Path, corpus: Path, game_dir: Path | None = None) -> tu
     )
     sim = with_night_lighting(sim, script_night_lighting(bsp.with_suffix(".txt")))
     return sim, hullroutes.with_openings(
-        sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir), bsp, corpus
+        sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir), bsp, models_folder(bsp, corpus)
     )
 
 
