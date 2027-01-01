@@ -68,8 +68,9 @@ _RASTER_LADDER: Final[tuple[tuple[int, int], ...]] = (
     (524288, 1048576),
 )
 _MIN_DEPTHS_PAD: Final[int] = 4096
-# Power-of-four ladder for GPU `_stand_thin_walls_gpu` wall count (and touched cell count).
-_THIN_WALL_LADDER: Final[tuple[int, ...]] = (1024, 4096, 16384, 65536, 262144)
+# Power-of-four ladder for GPU `_stand_thin_walls_flat_gpu` wall count (at most 4 compiled sizes, <= 1M VRAM).
+_THIN_WALL_LADDER: Final[tuple[int, ...]] = (16384, 65536, 262144, 1048576)
+_MAX_GPU_STAND_THIN_WALLS: Final[int] = _THIN_WALL_LADDER[-1]
 _MIN_FLAT_CELLS_PAD: Final[int] = 4096
 # Minimum workload sizes before dispatching to GPU (smaller batches stay faster on CPU).
 _GPU_SCAN_MIN_HITS: Final[int] = 4096
@@ -839,6 +840,95 @@ def _select_thin_cap(n_walls: int, *, interpret: bool) -> int:
     return _next_pow4(n_walls, _THIN_WALL_LADDER[-1])
 
 
+@jax.jit
+def _count_thin_in_cell_range_gpu(w_ray: jax.Array, r_lo: jax.Array, r_hi: jax.Array) -> jax.Array:
+    """Count thin walls whose target ray lies in `[r_lo, r_hi)`."""
+    return jnp.sum((w_ray >= r_lo) & (w_ray < r_hi), dtype=jnp.int32)
+
+
+@functools.partial(jax.jit, static_argnames=("out_cap",))
+def _compact_thin_in_cell_range_gpu(  # noqa: PLR0917
+    w_ray: jax.Array,
+    w_other: jax.Array,
+    w_low: jax.Array,
+    w_high: jax.Array,
+    r_lo: jax.Array,
+    r_hi: jax.Array,
+    *,
+    out_cap: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compact thin walls with `r_lo <= w_ray < r_hi` into a ladder-sized buffer."""
+    keep = (w_ray >= r_lo) & (w_ray < r_hi)
+    pos = jnp.cumsum(keep.astype(jnp.int32)) - jnp.int32(1)
+    dst = jnp.where(keep, pos, jnp.int32(out_cap))
+    return (
+        jnp.full((out_cap,), jnp.int32(-1), dtype=jnp.int32).at[dst].set(w_ray, mode="drop"),
+        jnp.full((out_cap,), jnp.int32(-1), dtype=jnp.int32).at[dst].set(w_other, mode="drop"),
+        jnp.zeros((out_cap,), dtype=jnp.float32).at[dst].set(w_low, mode="drop"),
+        jnp.zeros((out_cap,), dtype=jnp.float32).at[dst].set(w_high, mode="drop"),
+    )
+
+
+def _stand_thin_walls_flat_chunked_gpu(  # noqa: PLR0917
+    floors_flat: jax.Array,
+    free_flat: jax.Array,
+    w_ray: jax.Array,
+    w_other: jax.Array,
+    w_low: jax.Array,
+    w_high: jax.Array,
+    *,
+    n_thin: int,
+    total_cells: int,
+    interpret: bool = False,
+) -> tuple[jax.Array, jax.Array]:
+    """Apply thin walls on GPU strictly within `_THIN_WALL_LADDER` chunks (<= `_MAX_GPU_STAND_THIN_WALLS` each).
+
+    When `n_thin` or `w_ray.shape[0]` exceeds `_MAX_GPU_STAND_THIN_WALLS` (or is not a ladder size), partitions
+    `[0, total_cells)` into disjoint cell ranges so every cell's walls merge together (0-diff exact) while
+    keeping `_stand_thin_walls_flat_gpu` bounded to at most 4 compiled sizes and <= 1M VRAM.
+    """
+    if n_thin <= 0:
+        return floors_flat, free_flat
+    arr_len = int(w_ray.shape[0])
+    max_chunk = _MAX_GPU_STAND_THIN_WALLS
+    valid_caps = (*_THIN_WALL_LADDER, 256) if interpret else _THIN_WALL_LADDER
+    if n_thin <= max_chunk and arr_len <= max_chunk and arr_len in valid_caps:
+        return _stand_thin_walls_flat_gpu(
+            floors_flat,
+            free_flat,
+            w_ray,
+            w_other,
+            w_low,
+            w_high,
+            c_cap=arr_len,
+            interpret=interpret,
+        )
+    n_parts = max(1, (n_thin + max_chunk - 1) // max_chunk)
+    stack: list[tuple[int, int]] = []
+    for p in range(n_parts - 1, -1, -1):
+        lo = (p * total_cells) // n_parts
+        hi = ((p + 1) * total_cells) // n_parts
+        if hi > lo:
+            stack.append((lo, hi))
+    fl, fr = floors_flat, free_flat
+    while stack:
+        r_lo, r_hi = stack.pop()
+        cnt = int(_count_thin_in_cell_range_gpu(w_ray, np.int32(r_lo), np.int32(r_hi)))
+        if cnt == 0:
+            continue
+        if cnt > max_chunk and (r_hi - r_lo) > 1:
+            mid = (r_lo + r_hi) // 2
+            stack.append((mid, r_hi))
+            stack.append((r_lo, mid))
+            continue
+        c_cap = _select_thin_cap(cnt, interpret=interpret)
+        c_r, c_o, c_l, c_h = _compact_thin_in_cell_range_gpu(
+            w_ray, w_other, w_low, w_high, np.int32(r_lo), np.int32(r_hi), out_cap=c_cap
+        )
+        fl, fr = _stand_thin_walls_flat_gpu(fl, fr, c_r, c_o, c_l, c_h, c_cap=c_cap, interpret=interpret)
+    return fl, fr
+
+
 def stand_thin_walls_gpu(
     floors_d: jax.Array,
     free_d: jax.Array,
@@ -858,11 +948,12 @@ def stand_thin_walls_gpu(
     w_high = _pad_1d(walls.high.astype(np.float32), w_cap, 0.0)
     with JAX_DEVICE_LOCK:
         dev_w = jax.device_put((w_ray, w_other, w_low, w_high))
-        fl_out, fr_out = _stand_thin_walls_flat_gpu(
+        fl_out, fr_out = _stand_thin_walls_flat_chunked_gpu(
             floors_d.reshape(-1, LAYERS),
             free_d.reshape(-1, LAYERS),
             *dev_w,
-            c_cap=w_cap,
+            n_thin=n_walls,
+            total_cells=shape[0] * shape[1],
             interpret=interpret,
         )
     return fl_out.reshape(shape), fr_out.reshape(shape)
@@ -1125,8 +1216,13 @@ def _run_gpu_chunk_device(
                     _pad_1d(w_high_all, w_cap, 0.0),
                 )
             )
-            flat_floors, flat_free = _stand_thin_walls_flat_gpu(
-                flat_floors, flat_free, *dev_w, c_cap=w_cap, interpret=interpret
+            flat_floors, flat_free = _stand_thin_walls_flat_chunked_gpu(
+                flat_floors,
+                flat_free,
+                *dev_w,
+                n_thin=len(w_ray_all),
+                total_cells=total_cells,
+                interpret=interpret,
             )
         for idx, p, off in zip(gpu_indices, gpu_parts, ray_offsets, strict=True):
             nx_pad = p.nx + (-p.nx % pad_bucket) if pad_bucket > 1 else p.nx
@@ -1272,15 +1368,15 @@ def fill_fields_from_gpu_batch_device(
             and batch.thin_low is not None
             and batch.thin_high is not None
         ):
-            w_cap = int(batch.thin_ray.shape[0])
-            flat_floors, flat_free = _stand_thin_walls_flat_gpu(
+            flat_floors, flat_free = _stand_thin_walls_flat_chunked_gpu(
                 flat_floors,
                 flat_free,
                 batch.thin_ray,
                 batch.thin_other,
                 batch.thin_low,
                 batch.thin_high,
-                c_cap=w_cap,
+                n_thin=batch.n_thin,
+                total_cells=total_cells,
                 interpret=interpret,
             )
 
