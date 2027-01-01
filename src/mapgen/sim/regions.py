@@ -1015,11 +1015,17 @@ def refuse_own_counterattack_chance(bsp: Path) -> None:
 def _corpus_source(corpus: Path, name: str, game_dir: Path | None = None) -> tuple[SimMap, CollisionMesh]:
     bsp = _map_file(corpus / name, name, ".bsp")
     refuse_own_counterattack_chance(bsp)
-    sim, _ = cached_sim_map(bsp, sim_cache_dir(), build_sim_map)
+    models = models_folder(bsp, corpus)
+    sim, _ = cached_sim_map(
+        bsp,
+        sim_cache_dir(),
+        lambda path: build_sim_map(path, models_root=corpus),
+        mesh_models_root=corpus,
+    )
     sim = with_night_lighting(sim, script_night_lighting(bsp.with_suffix(".txt")))
     # The corpus folder holds `models/`, and the props' model names start with it. Player clip is ground too.
     return sim, hullroutes.with_openings(
-        sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir), bsp, models_folder(bsp, corpus)
+        sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir), bsp, models
     )
 
 
