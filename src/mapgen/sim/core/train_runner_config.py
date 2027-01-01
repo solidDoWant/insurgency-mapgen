@@ -268,7 +268,14 @@ class CoreTrainConfig:
     lower_directive_move_reward: float = 0.0
     lower_directive_utility_reward: float = 0.0
     l0_no_vis_spin_penalty: float = 0.002
+    l0_no_vis_spin_penalty_free_err_deg: float = 20.0
     l0_no_vis_transit_crouch_penalty: float = 0.003
+    l0_no_vis_crouch_penalty: float = 0.0
+    l0_directive_utility_throw_reward: float = 0.25
+    l0_directive_look_align_reward: float = 0.002
+    l0_directive_utility_order_prob_scale: float = 1.0
+    l0_directive_local_radius_u: float = 0.0
+    l0_immediate_ordered_utility: bool = False
     l1_target_jump_penalty: float = 0.005
     lower_num_minibatches: int | None = None
     aim_obs_noise_scale: float = 0.0
@@ -329,6 +336,11 @@ class CoreTrainConfig:
             "lower_directive_utility_reward",
             "l0_no_vis_spin_penalty",
             "l0_no_vis_transit_crouch_penalty",
+            "l0_no_vis_crouch_penalty",
+            "l0_directive_utility_throw_reward",
+            "l0_directive_look_align_reward",
+            "l0_directive_utility_order_prob_scale",
+            "l0_directive_local_radius_u",
             "l1_target_jump_penalty",
             "aim_obs_noise_scale",
             "action_mean_hinge_coef",
@@ -338,6 +350,13 @@ class CoreTrainConfig:
             val = float(getattr(self, name))
             if not math.isfinite(val) or val < 0.0:
                 raise ValueError(f"{name} must be finite and >= 0.0, got {val}")
+        if not math.isfinite(self.l0_no_vis_spin_penalty_free_err_deg) or not (
+            0.0 <= self.l0_no_vis_spin_penalty_free_err_deg <= 180.0
+        ):
+            raise ValueError(
+                f"l0_no_vis_spin_penalty_free_err_deg must be in [0.0, 180.0], "
+                f"got {self.l0_no_vis_spin_penalty_free_err_deg}"
+            )
         if self.neuron_revival_every < 0:
             raise ValueError(f"neuron_revival_every must be >= 0, got {self.neuron_revival_every}")
         if not math.isfinite(self.enemy_weapon_unknown_prob) or not (0.0 <= self.enemy_weapon_unknown_prob <= 1.0):
@@ -1024,7 +1043,14 @@ def _build_run_info(
         "lower_directive_move_reward": cfg.lower_directive_move_reward,
         "lower_directive_utility_reward": cfg.lower_directive_utility_reward,
         "l0_no_vis_spin_penalty": cfg.l0_no_vis_spin_penalty,
+        "l0_no_vis_spin_penalty_free_err_deg": cfg.l0_no_vis_spin_penalty_free_err_deg,
         "l0_no_vis_transit_crouch_penalty": cfg.l0_no_vis_transit_crouch_penalty,
+        "l0_no_vis_crouch_penalty": cfg.l0_no_vis_crouch_penalty,
+        "l0_directive_utility_throw_reward": cfg.l0_directive_utility_throw_reward,
+        "l0_directive_look_align_reward": cfg.l0_directive_look_align_reward,
+        "l0_directive_utility_order_prob_scale": cfg.l0_directive_utility_order_prob_scale,
+        "l0_directive_local_radius_u": cfg.l0_directive_local_radius_u,
+        "l0_immediate_ordered_utility": cfg.l0_immediate_ordered_utility,
         "l1_target_jump_penalty": cfg.l1_target_jump_penalty,
         "map_name": primary.map_name,
         "maps": [spec.map_name for spec in map_specs],

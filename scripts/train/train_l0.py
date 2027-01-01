@@ -442,10 +442,52 @@ def build_parser() -> argparse.ArgumentParser:
         help="Out-of-combat quadratic yaw-delta spin penalty weight for L0 (default: 0.002).",
     )
     parser.add_argument(
+        "--l0-no-vis-spin-penalty-free-err-deg",
+        type=float,
+        default=20.0,
+        help="Gate off no-vis spin penalty when |watch_yaw_err| exceeds this angle in deg (default: 20.0).",
+    )
+    parser.add_argument(
         "--l0-no-vis-transit-crouch-penalty",
         type=float,
         default=0.003,
         help="Out-of-combat transit (>150u directive) crouch/prone penalty weight for L0 (default: 0.003).",
+    )
+    parser.add_argument(
+        "--l0-no-vis-crouch-penalty",
+        type=float,
+        default=0.0,
+        help="Out-of-combat crouch/prone penalty weight even without active directive (default: 0.0).",
+    )
+    parser.add_argument(
+        "--l0-directive-utility-throw-reward",
+        type=float,
+        default=0.25,
+        help="Reward for exact ordered utility deployment aimed at target_xy (default: 0.25).",
+    )
+    parser.add_argument(
+        "--l0-directive-look-align-reward",
+        type=float,
+        default=0.002,
+        help="Per-tick out-of-combat watch_yaw/level-pitch alignment reward weight (default: 0.002).",
+    )
+    parser.add_argument(
+        "--l0-directive-utility-order-prob-scale",
+        type=float,
+        default=1.0,
+        help="Multiplier on synthetic L1 directive utility order probabilities (default: 1.0).",
+    )
+    parser.add_argument(
+        "--directive-local-radius-u",
+        type=float,
+        default=0.0,
+        help="If > 0, sample synthetic L1 targets from local nav areas within this radius in units (default: 0.0 = map-wide).",
+    )
+    parser.add_argument(
+        "--l0-immediate-ordered-utility",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Throw ordered utility immediately on deploy_ordered_utility without 30-tick hold-to-cook (default: False).",
     )
     return parser
 
@@ -514,7 +556,14 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "reload_log_std": float(args.reload_log_std) if args.reload_log_std is not None else None,
             "action_mean_hinge_coef": float(args.action_mean_hinge_coef),
             "l0_no_vis_spin_penalty": float(args.l0_no_vis_spin_penalty),
+            "l0_no_vis_spin_penalty_free_err_deg": float(args.l0_no_vis_spin_penalty_free_err_deg),
             "l0_no_vis_transit_crouch_penalty": float(args.l0_no_vis_transit_crouch_penalty),
+            "l0_no_vis_crouch_penalty": float(args.l0_no_vis_crouch_penalty),
+            "l0_directive_utility_throw_reward": float(args.l0_directive_utility_throw_reward),
+            "l0_directive_look_align_reward": float(args.l0_directive_look_align_reward),
+            "l0_directive_utility_order_prob_scale": float(args.l0_directive_utility_order_prob_scale),
+            "l0_directive_local_radius_u": float(args.directive_local_radius_u),
+            "l0_immediate_ordered_utility": bool(args.l0_immediate_ordered_utility),
             "neuron_revival_every": int(args.neuron_revival_every),
             "neuron_revival_threshold": float(args.neuron_revival_threshold),
             "staged_bptt_chunks": args.staged_bptt_chunks,
@@ -645,6 +694,7 @@ def _build_l0_curriculum_session(
             pickup_spawn_radius=cfg.pickup_spawn_radius,
             pickup_reward=cfg.pickup_reward,
             dynamic_stage_params=True,
+            immediate_ordered_utility=cfg.l0_immediate_ordered_utility,
         )
         if cfg.include_l1_directive:
             es_i, rfn_i, sfn_i = wrap_level0_env_with_synthetic_directives(
@@ -656,7 +706,13 @@ def _build_l0_curriculum_session(
                 directive_renew_ticks=cfg.directive_renew_ticks,
                 directive_dropout_prob=stage.directive_dropout_prob,
                 no_vis_spin_penalty=cfg.l0_no_vis_spin_penalty,
+                no_vis_spin_penalty_free_err_deg=cfg.l0_no_vis_spin_penalty_free_err_deg,
                 no_vis_transit_crouch_penalty=cfg.l0_no_vis_transit_crouch_penalty,
+                no_vis_crouch_penalty=cfg.l0_no_vis_crouch_penalty,
+                directive_utility_throw_reward=cfg.l0_directive_utility_throw_reward,
+                directive_look_align_reward=cfg.l0_directive_look_align_reward,
+                directive_utility_order_prob_scale=cfg.l0_directive_utility_order_prob_scale,
+                directive_local_radius_u=cfg.l0_directive_local_radius_u,
             )
         if track_pickups:
             rfn_i, sfn_i = _wrap_pickup_metrics(rfn_i, sfn_i, cfg.batch_size)
@@ -1068,7 +1124,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     reload_log_std=args.reload_log_std if pass_idx == 0 else None,
                     action_mean_hinge_coef=args.action_mean_hinge_coef,
                     l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
+                    l0_no_vis_spin_penalty_free_err_deg=args.l0_no_vis_spin_penalty_free_err_deg,
                     l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
+                    l0_no_vis_crouch_penalty=args.l0_no_vis_crouch_penalty,
+                    l0_directive_utility_throw_reward=args.l0_directive_utility_throw_reward,
+                    l0_directive_look_align_reward=args.l0_directive_look_align_reward,
+                    l0_directive_utility_order_prob_scale=args.l0_directive_utility_order_prob_scale,
+                    l0_directive_local_radius_u=args.directive_local_radius_u,
+                    l0_immediate_ordered_utility=args.l0_immediate_ordered_utility,
                     neuron_revival_every=args.neuron_revival_every,
                     neuron_revival_threshold=args.neuron_revival_threshold,
                     hard_state_mix_prob=args.hard_state_mix_prob,
@@ -1133,7 +1196,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     reload_log_std=args.reload_log_std if pass_idx == 0 else None,
                     action_mean_hinge_coef=args.action_mean_hinge_coef,
                     l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
+                    l0_no_vis_spin_penalty_free_err_deg=args.l0_no_vis_spin_penalty_free_err_deg,
                     l0_no_vis_transit_crouch_penalty=args.l0_no_vis_transit_crouch_penalty,
+                    l0_no_vis_crouch_penalty=args.l0_no_vis_crouch_penalty,
+                    l0_directive_utility_throw_reward=args.l0_directive_utility_throw_reward,
+                    l0_directive_look_align_reward=args.l0_directive_look_align_reward,
+                    l0_directive_utility_order_prob_scale=args.l0_directive_utility_order_prob_scale,
+                    l0_directive_local_radius_u=args.directive_local_radius_u,
+                    l0_immediate_ordered_utility=args.l0_immediate_ordered_utility,
                     neuron_revival_every=args.neuron_revival_every,
                     neuron_revival_threshold=args.neuron_revival_threshold,
                     hard_state_mix_prob=args.hard_state_mix_prob,
