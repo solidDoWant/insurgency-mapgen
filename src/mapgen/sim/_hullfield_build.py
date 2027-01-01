@@ -725,12 +725,20 @@ def _open_undersides_from_depths(
     below = np.full(len(z), -np.inf)
     same = rays[1:] == rays[:-1]
     below[:-1][same] = z[1:][same]
-    at = np.flatnonzero((depth > 0) & (z - below > _SAME))
+    # The 1 u minimum is for a whole solid stretch, as `solid_stretches` joins them: a hit inside one must not cut an
+    # empty interval into pieces that are each too short to open.
+    solid = depth > 0
+    begins = solid & np.concatenate([[True], ~same | ~solid[:-1]])
+    stops = solid & np.concatenate([~same | ~solid[1:], [True]])
+    run = np.cumsum(begins) - 1
+    run_top, run_low = z[begins], below[stops]
+    at = np.flatnonzero(solid & (z - below > 2 * _WALL_EDGE))
     ground = corner + np.stack(np.divmod(rays[at], hits.ny), axis=1) * cell
     place, low, high = openings.of(ground, clip=triangles.clip)
     stretch = at[place]
     top = np.minimum(high, z[stretch] - _WALL_EDGE)
-    open_ = top - np.maximum(low, below[stretch]) > _SAME
+    whole = np.minimum(high, run_top[run[stretch]] - _WALL_EDGE) - np.maximum(low, run_low[run[stretch]])
+    open_ = (whole > _SAME) & (top - np.maximum(low, below[stretch]) > 2 * _WALL_EDGE)
     stretch, low, top = stretch[open_], low[open_], top[open_]
     again = low > below[stretch] + _SAME
     to_end, from_top = np.zeros((2, len(z)), np.bool_)

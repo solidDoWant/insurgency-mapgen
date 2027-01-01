@@ -13,6 +13,7 @@ import pytest
 
 from mapgen.geometry import collision
 from mapgen.geometry.collision import OPENING_CELL, CollisionMesh, Openings, Solid, openings_among
+from mapgen.sim._hullfield_build import _no_hits, _open_undersides_from_depths
 from mapgen.sim.hullfield import (
     STANCE_HEIGHTS,
     HullField,
@@ -539,3 +540,36 @@ def test_a_prop_piece_is_as_large_as_its_own_triangles(monkeypatch: pytest.Monke
     view, clips = collision.map_solids(cast(Any, None), Path())
     assert not clips
     assert [(s.low[0], s.high[0]) for s in view] == [(0.0, 8.0), (48.0, 56.0)]
+
+
+@pytest.mark.parametrize(("gap", "opened"), [(1.3, True), (0.9, False)])
+def test_a_hit_inside_a_solid_stretch_does_not_cut_a_gap_too_short_to_open(gap: float, opened: bool) -> None:
+    """Two crates with `gap` between them, and a hit in the middle of it that ends nothing (a narrow side that a line
+    grazes). Each half is under the 1 unit that gets opened. The minimum is for the gap as a whole."""
+    under, over = 32.0, 32.0 + gap
+    mesh = _with([])
+    mesh.openings = _openings((-40.0, -150.0, 0.0, 40.0, 150.0, under), (-40.0, -150.0, over, 40.0, 150.0, 80.0))
+    triangles = mesh_triangles(mesh)
+    grid = tile_hits(mesh, BOX, 8.0)
+    hits = _no_hits(triangles, grid.origin, grid.nx, grid.ny)
+    middle = round((0.0 - hits.origin[0]) / 8.0) * hits.ny + round((0.0 - hits.origin[1]) / 8.0)
+    z = np.array([80.0, over, under + gap / 2, under, 0.0])
+    depth = np.array([1, 1, 1, 1, 0])
+    rays = np.full(len(z), middle, np.int64)
+    cut_rays, cut_z, cut_step = _open_undersides_from_depths(hits, triangles, 8.0, rays=rays, z=z, depth=depth)
+    assert (cut_rays == middle).all()
+
+    heights = np.concatenate([z, cut_z])
+    steps = np.concatenate([np.diff(depth, prepend=0), cut_step])
+    order = np.argsort(-heights, kind="stable")
+    heights, steps = heights[order], steps[order]
+    count = 0
+    left = [count := max(count + int(step), 0) for step in steps]
+
+    def held(at: float) -> bool:
+        return left[int((heights > at).sum()) - 1] > 0
+
+    assert held(under + gap / 4) is not opened
+    assert held(under + 3 * gap / 4) is not opened
+    assert held(under / 2)
+    assert held((over + 80.0) / 2)
