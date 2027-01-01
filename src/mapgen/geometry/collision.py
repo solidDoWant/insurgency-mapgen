@@ -2126,8 +2126,10 @@ class CollisionMesh:
             return result
         down = np.broadcast_to(np.array([0.0, 0.0, -1.0]), pts.shape)
         if self._use_gpu_ground(len(pts)):
-            face_idx = self._get_ground_gpu_intersector().intersects_first(pts, down)
-            hit = face_idx >= 0
+            face_idx, borderline = self._get_ground_gpu_intersector().intersects_first(
+                pts, down, return_borderline=True
+            )
+            hit = (face_idx >= 0) & ~borderline
             if hit.any():
                 tris = self.vertices[self._ground_faces[face_idx[hit]]]
                 v0 = tris[:, 0]
@@ -2143,6 +2145,12 @@ class CollisionMesh:
                         v0_v[:, 2]
                         - (n_v[:, 0] * (p_v[:, 0] - v0_v[:, 0]) + n_v[:, 1] * (p_v[:, 1] - v0_v[:, 1])) / nz[valid]
                     )
+            if borderline.any():
+                need = np.flatnonzero(borderline)
+                _, sub_rays, locations = self._ground_intersector.intersects_id(
+                    pts[need], down[need], multiple_hits=False, return_locations=True
+                )
+                result[need[sub_rays]] = locations[:, 2]
             return result
         _, rays, locations = self._ground_intersector.intersects_id(
             pts, down, multiple_hits=False, return_locations=True

@@ -319,10 +319,13 @@ def test_pallas_first_hit_face_matches_xla_and_embree() -> None:
     dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
 
     intersector = JaxRayIntersector(mesh.vertices, mesh.faces)
-    xla_faces = intersector.intersects_first(origins, dirs, use_pallas=False)
-    pallas_faces = intersector.intersects_first(origins, dirs, use_pallas=True, interpret=True)
+    xla_faces, xla_border = intersector.intersects_first(origins, dirs, use_pallas=False, return_borderline=True)
+    pallas_faces, pallas_border = intersector.intersects_first(
+        origins, dirs, use_pallas=True, interpret=True, return_borderline=True
+    )
 
     np.testing.assert_array_equal(pallas_faces, xla_faces)
+    np.testing.assert_array_equal(pallas_border, xla_border)
     assert int((pallas_faces >= 0).sum()) > 0
 
 

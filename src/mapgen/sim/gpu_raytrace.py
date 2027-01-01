@@ -361,6 +361,64 @@ def _trace_any_hit_kernel(  # noqa: PLR0917
     return final_hit
 
 
+def _xla_first_hit_leaf_test(
+    leaf_data: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    origins: jax.Array,
+    dirs: jax.Array,
+    t_maxs: jax.Array,
+    *,
+    test_leaf: jax.Array,
+    best_state: tuple[jax.Array, jax.Array, jax.Array],
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Evaluate closest-hit Moller-Trumbore and borderline flags across ``LEAF_SIZE`` triangles in pure JAX."""
+    v0, e1, e2, f_ids = leaf_data
+    best_t, best_face, border_t = best_state
+    zero, one, big_t, big_t_hit = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(_BIG_T), jnp.float32(_BIG_T_HIT)
+    bary_eps, det_eps = jnp.float32(_BARY_EPS), jnp.float32(_DET_EPS)
+    neg_bary_b, pos_bary_b = jnp.float32(-_BARY_BORDER_EPS), jnp.float32(1.0 + _BARY_BORDER_EPS)
+    bary_lo_b, bary_hi_b = jnp.float32(_BARY_BORDER_EPS), jnp.float32(1.0 - _BARY_BORDER_EPS)
+    neg_t_b, pos_t_b = jnp.float32(-_T_BORDER_EPS), jnp.float32(_T_BORDER_EPS)
+
+    pvec = jnp.cross(dirs[:, None, :], e2)
+    det = jnp.sum(e1 * pvec, axis=-1)
+    abs_det = jnp.abs(det)
+    valid_det = abs_det > det_eps
+    inv_det = jnp.where(valid_det, one / jnp.where(valid_det, det, one), zero)
+    tvec = origins[:, None, :] - v0
+    u = jnp.sum(tvec * pvec, axis=-1) * inv_det
+    qvec = jnp.cross(tvec, e1)
+    v = jnp.sum(dirs[:, None, :] * qvec, axis=-1) * inv_det
+    t = jnp.sum(e2 * qvec, axis=-1) * inv_det
+    uv = u + v
+    base_hit = (
+        test_leaf[:, None] & valid_det & (u >= -bary_eps) & (v >= -bary_eps) & (uv <= one + bary_eps) & (t >= zero)
+    )
+    cand_t = jnp.where(base_hit & (t < best_t[:, None]), t, big_t)
+    min_slot = jnp.argmin(cand_t, axis=-1)
+    min_t = jnp.take_along_axis(cand_t, min_slot[:, None], axis=-1)[:, 0]
+    improved = min_t < best_t
+    slot_face = jnp.take_along_axis(f_ids, min_slot[:, None], axis=-1)[:, 0]
+    new_best_t = jnp.where(improved, min_t, best_t)
+    new_best_face = jnp.where(improved, slot_face, best_face)
+
+    wide_bary = (u >= neg_bary_b) & (v >= neg_bary_b) & (uv <= pos_bary_b)
+    near_edge = (u <= bary_lo_b) | (v <= bary_lo_b) | (uv >= bary_hi_b)
+    near_t0 = (t >= neg_t_b) & (t <= pos_t_b)
+    near_tmax = (t_maxs[:, None] < big_t_hit) & (jnp.abs(t - t_maxs[:, None]) <= pos_t_b)
+    near_det = (abs_det > zero) & (abs_det <= jnp.float32(_DET_BORDER_EPS))
+    real_tri = test_leaf[:, None] & (f_ids >= jnp.int32(0))
+    tri_border = real_tri & (near_det | (valid_det & wide_bary & (t >= neg_t_b) & (near_edge | near_t0 | near_tmax)))
+    face_tie = (
+        base_hit
+        & (new_best_face[:, None] >= jnp.int32(0))
+        & (f_ids != new_best_face[:, None])
+        & (jnp.abs(t - new_best_t[:, None]) <= jnp.float32(_FACE_TIE_EPS))
+    )
+    cand_bt = jnp.where(tri_border | face_tie, jnp.where(near_det, zero, jnp.maximum(t, zero)), big_t)
+    new_border_t = jnp.minimum(border_t, jnp.min(cand_bt, axis=-1))
+    return new_best_t, new_best_face, new_border_t
+
+
 @jax.jit
 def _trace_first_hit_kernel(  # noqa: PLR0917
     bmin: jax.Array,
@@ -374,32 +432,35 @@ def _trace_first_hit_kernel(  # noqa: PLR0917
     origins: jax.Array,
     dirs: jax.Array,
     t_maxs: jax.Array,
-) -> jax.Array:
-    """Return int32 face index ``(R,)`` of the closest hit in ``[0, t_max)``, or ``-1`` if none."""
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(face_idx, borderline)`` for the closest hit in ``[0, t_max)`` (``-1`` if none)."""
     num_rays = origins.shape[0]
     max_steps = jnp.int32(bmin.shape[0])
     inv_dirs = _safe_inv_dir(dirs)
     zero = jnp.float32(0.0)
-    one = jnp.float32(1.0)
-    bary_eps = jnp.float32(_BARY_EPS)
-    det_eps = jnp.float32(_DET_EPS)
-    inf_f = jnp.float32(jnp.inf)
+    pos_t_b = jnp.float32(_T_BORDER_EPS)
+    big_t = jnp.float32(_BIG_T)
+    big_t_hit = jnp.float32(_BIG_T_HIT)
 
-    init_node = jnp.where(t_maxs > zero, jnp.int32(0), jnp.int32(-1))
-    init_best_t = t_maxs
-    init_best_face = jnp.full((num_rays,), jnp.int32(-1), dtype=jnp.int32)
-    init_step = jnp.int32(0)
+    active_init = t_maxs > zero
+    init_state = (
+        jnp.where(active_init, jnp.int32(0), jnp.int32(-1)),
+        jnp.minimum(t_maxs, big_t),
+        jnp.full((num_rays,), jnp.int32(-1), dtype=jnp.int32),
+        jnp.full((num_rays,), big_t, dtype=jnp.float32),
+        jnp.int32(0),
+    )
 
-    def cond(state: tuple[jax.Array, jax.Array, jax.Array, jax.Array]) -> jax.Array:
-        node, _, _, step = state
-        return jnp.any(node >= 0) & (step < max_steps)
+    def cond(state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        return jnp.any(state[0] >= 0) & (state[4] < max_steps)
 
     def body(
-        state: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
-    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-        node, best_t, best_face, step = state
+        state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+        node, best_t, best_face, border_t, step = state
         active = node >= 0
         safe_node = jnp.maximum(node, jnp.int32(0))
+        cull_t = jnp.minimum(best_t + pos_t_b, big_t)
 
         t0 = (bmin[safe_node] - origins) * inv_dirs
         t1 = (bmax[safe_node] - origins) * inv_dirs
@@ -411,50 +472,32 @@ def _trace_first_hit_kernel(  # noqa: PLR0917
             jnp.minimum(jnp.maximum(t0[:, 0], t1[:, 0]), jnp.maximum(t0[:, 1], t1[:, 1])),
             jnp.maximum(t0[:, 2], t1[:, 2]),
         )
-        aabb_hit = active & (tmax >= jnp.maximum(tmin, zero)) & (tmin <= best_t)
+        aabb_hit = active & (tmax >= jnp.maximum(tmin, zero)) & (tmin <= cull_t)
 
         lidx = leaf_idx[safe_node]
         is_leaf = lidx >= 0
         test_leaf = aabb_hit & is_leaf
         safe_lidx = jnp.maximum(lidx, jnp.int32(0))
-
-        v0 = leaf_v0[safe_lidx]
-        e1 = leaf_e1[safe_lidx]
-        e2 = leaf_e2[safe_lidx]
-        pvec = jnp.cross(dirs[:, None, :], e2)
-        det = jnp.sum(e1 * pvec, axis=-1)
-        valid_det = jnp.abs(det) > det_eps
-        inv_det = jnp.where(valid_det, one / jnp.where(valid_det, det, one), zero)
-        tvec = origins[:, None, :] - v0
-        u = jnp.sum(tvec * pvec, axis=-1) * inv_det
-        qvec = jnp.cross(tvec, e1)
-        v = jnp.sum(dirs[:, None, :] * qvec, axis=-1) * inv_det
-        t = jnp.sum(e2 * qvec, axis=-1) * inv_det
-        tri_hit = (
-            test_leaf[:, None]
-            & valid_det
-            & (u >= -bary_eps)
-            & (v >= -bary_eps)
-            & (u + v <= one + bary_eps)
-            & (t >= zero)
-            & (t < best_t[:, None])
+        new_best_t, new_best_face, new_border_t = _xla_first_hit_leaf_test(
+            (leaf_v0[safe_lidx], leaf_e1[safe_lidx], leaf_e2[safe_lidx], leaf_faces[safe_lidx]),
+            origins,
+            dirs,
+            t_maxs,
+            test_leaf=test_leaf,
+            best_state=(best_t, best_face, border_t),
         )
-        cand_t = jnp.where(tri_hit, t, inf_f)
-        min_slot = jnp.argmin(cand_t, axis=-1)
-        min_t = jnp.take_along_axis(cand_t, min_slot[:, None], axis=-1)[:, 0]
-        improved = min_t < best_t
-        slot_face = jnp.take_along_axis(leaf_faces[safe_lidx], min_slot[:, None], axis=-1)[:, 0]
-        new_best_t = jnp.where(improved, min_t, best_t)
-        new_best_face = jnp.where(improved, slot_face, best_face)
         next_node = jnp.where(
             ~active,
             jnp.int32(-1),
             jnp.where(aabb_hit & (~is_leaf), node + jnp.int32(1), miss_next[safe_node]),
         )
-        return next_node, new_best_t, new_best_face, step + jnp.int32(1)
+        return next_node, new_best_t, new_best_face, new_border_t, step + jnp.int32(1)
 
-    _, _, final_face, _ = jax.lax.while_loop(cond, body, (init_node, init_best_t, init_best_face, init_step))
-    return final_face
+    _, final_best_t, final_face, final_border_t, _ = jax.lax.while_loop(cond, body, init_state)
+    is_borderline = (active_init & (final_border_t < big_t_hit) & (final_border_t <= final_best_t + pos_t_b)).astype(
+        jnp.uint8
+    )
+    return final_face, is_borderline
 
 
 def _pallas_triton_available() -> bool:
@@ -503,20 +546,27 @@ def _pallas_leaf_closest_face(
     leaf_refs: tuple[Any, Any, Any, Any],
     safe_lidx: jax.Array,
     test_leaf: jax.Array,
-    best_t: jax.Array,
-    best_face: jax.Array,
+    best_state: tuple[jax.Array, jax.Array, jax.Array],
+    tmax: jax.Array,
     *,
     ray_orig: tuple[jax.Array, jax.Array, jax.Array],
     ray_dir: tuple[jax.Array, jax.Array, jax.Array],
     load_fn: Any,
-) -> tuple[jax.Array, jax.Array]:
-    """Test ``LEAF_SIZE`` triangles per lane in registers and retain closest ``(t, face_id)``."""
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Test ``LEAF_SIZE`` triangles per lane in registers and retain closest ``(t, face_id, border_t)``."""
     leaf_v0_ref, leaf_e1_ref, leaf_e2_ref, leaf_faces_ref = leaf_refs
     ox, oy, oz = ray_orig
     dx, dy, dz = ray_dir
     zero, one = jnp.float32(0.0), jnp.float32(1.0)
     neg_bary, pos_bary, det_eps = jnp.float32(-_BARY_EPS), jnp.float32(1.0 + _BARY_EPS), jnp.float32(_DET_EPS)
-    cur_t, cur_face = best_t, best_face
+    neg_bary_b, pos_bary_b = jnp.float32(-_BARY_BORDER_EPS), jnp.float32(1.0 + _BARY_BORDER_EPS)
+    bary_lo_b, bary_hi_b = jnp.float32(_BARY_BORDER_EPS), jnp.float32(1.0 - _BARY_BORDER_EPS)
+    neg_t_b, pos_t_b = jnp.float32(-_T_BORDER_EPS), jnp.float32(_T_BORDER_EPS)
+    det_b = jnp.float32(_DET_BORDER_EPS)
+    face_tie_b = jnp.float32(_FACE_TIE_EPS)
+    big_t_hit = jnp.float32(_BIG_T_HIT)
+    cur_t, cur_face, cur_border_t = best_state
+    finite_tmax = tmax < big_t_hit
     for k in range(LEAF_SIZE):
         v0x = load_fn(leaf_v0_ref.at[safe_lidx, k, 0], mask=test_leaf, other=zero)
         v0y = load_fn(leaf_v0_ref.at[safe_lidx, k, 1], mask=test_leaf, other=zero)
@@ -531,23 +581,38 @@ def _pallas_leaf_closest_face(
 
         px, py, pz = dy * e2z - dz * e2y, dz * e2x - dx * e2z, dx * e2y - dy * e2x
         det = e1x * px + e1y * py + e1z * pz
-        valid_det = jnp.abs(det) > det_eps
+        abs_det = jnp.abs(det)
+        valid_det = abs_det > det_eps
         inv_det = jnp.where(valid_det, one / jnp.where(valid_det, det, one), zero)
         tx, ty, tz = ox - v0x, oy - v0y, oz - v0z
         u = (tx * px + ty * py + tz * pz) * inv_det
         qx, qy, qz = ty * e1z - tz * e1y, tz * e1x - tx * e1z, tx * e1y - ty * e1x
         v = (dx * qx + dy * qy + dz * qz) * inv_det
         t = (e2x * qx + e2y * qy + e2z * qz) * inv_det
-        tri_hit = (
-            test_leaf & valid_det & (u >= neg_bary) & (v >= neg_bary) & (u + v <= pos_bary) & (t >= zero) & (t < cur_t)
+        uv = u + v
+        base_hit = test_leaf & valid_det & (u >= neg_bary) & (v >= neg_bary) & (uv <= pos_bary) & (t >= zero)
+
+        wide_bary = (u >= neg_bary_b) & (v >= neg_bary_b) & (uv <= pos_bary_b)
+        near_edge = (u <= bary_lo_b) | (v <= bary_lo_b) | (uv >= bary_hi_b)
+        near_t0 = (t >= neg_t_b) & (t <= pos_t_b)
+        near_tmax = finite_tmax & (jnp.abs(t - tmax) <= pos_t_b)
+        near_det = (abs_det > zero) & (abs_det <= det_b)
+        real_tri = test_leaf & (f_id >= jnp.int32(0))
+        tri_border = real_tri & (
+            near_det | (valid_det & wide_bary & (t >= neg_t_b) & (near_edge | near_t0 | near_tmax))
         )
+        face_tie = base_hit & (cur_face >= jnp.int32(0)) & (f_id != cur_face) & (jnp.abs(t - cur_t) <= face_tie_b)
+        cand_bt = jnp.where(near_det, zero, jnp.maximum(t, zero))
+        cur_border_t = jnp.where(tri_border | face_tie, jnp.minimum(cur_border_t, cand_bt), cur_border_t)
+
+        tri_hit = base_hit & (t < cur_t)
         cur_t = jnp.where(tri_hit, t, cur_t)
         cur_face = jnp.where(tri_hit, f_id, cur_face)
-    return cur_t, cur_face
+    return cur_t, cur_face, cur_border_t
 
 
 def _make_first_hit_face_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
-    """Build a fused Pallas-Triton closest-hit BVH kernel returning the closest face index or ``-1``."""
+    """Build a fused Pallas-Triton closest-hit BVH kernel returning ``(face_idx, borderline)``."""
     triton_mod = importlib.import_module("jax.experimental.pallas.triton")
     load_fn = triton_mod.load
     store_fn = triton_mod.store
@@ -566,14 +631,19 @@ def _make_first_hit_face_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
         inv_dirs_ref: Any,
         t_maxs_ref: Any,
         out_face_ref: Any,
+        out_border_ref: Any,
     ) -> None:
         pid = pl.program_id(0)
         ray_idx = pid * jnp.int32(PALLAS_RAY_BLOCK) + jnp.arange(0, PALLAS_RAY_BLOCK, dtype=jnp.int32)
         in_bounds = ray_idx < jnp.int32(num_rays)
         safe_ray = jnp.minimum(ray_idx, jnp.int32(num_rays - 1))
         zero = jnp.float32(0.0)
+        pos_t_b = jnp.float32(_T_BORDER_EPS)
+        big_t = jnp.float32(_BIG_T)
+        big_t_hit = jnp.float32(_BIG_T_HIT)
         tmax = load_fn(t_maxs_ref.at[safe_ray], mask=in_bounds, other=zero)
         active_init = in_bounds & (tmax > zero)
+        init_best_t = jnp.minimum(tmax, big_t)
 
         ray_orig = (
             load_fn(origins_ref.at[safe_ray, 0], mask=active_init, other=zero),
@@ -594,13 +664,15 @@ def _make_first_hit_face_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
         max_steps = jnp.int32(num_nodes)
         init_node = jnp.where(active_init, jnp.int32(0), jnp.int32(-1))
         init_face = jnp.full((PALLAS_RAY_BLOCK,), jnp.int32(-1), dtype=jnp.int32)
+        init_border_t = jnp.full((PALLAS_RAY_BLOCK,), big_t, dtype=jnp.float32)
 
         def body(
-            state: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
-        ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-            node, best_t, best_face, step = state
+            state: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+        ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+            node, best_t, best_face, border_t, step = state
             active = node >= jnp.int32(0)
             safe_node = jnp.maximum(node, jnp.int32(0))
+            cull_t = jnp.minimum(best_t + pos_t_b, big_t)
             aabb_hit = _pallas_slab_hit_face(
                 bmin_ref,
                 bmax_ref,
@@ -608,36 +680,40 @@ def _make_first_hit_face_pallas_kernel(num_rays: int, num_nodes: int) -> Any:
                 active,
                 ray_orig=ray_orig,
                 ray_inv_dir=ray_inv,
-                best_t=best_t,
+                best_t=cull_t,
                 load_fn=load_fn,
             )
             lidx = load_fn(leaf_idx_ref.at[safe_node], mask=active, other=jnp.int32(-1))
             mnext = load_fn(miss_next_ref.at[safe_node], mask=active, other=jnp.int32(-1))
             is_leaf = lidx >= jnp.int32(0)
             test_leaf = aabb_hit & is_leaf
-            new_t, new_face = jax.lax.cond(
+            new_t, new_face, new_border_t = jax.lax.cond(
                 _any_lane_triton(test_leaf),
                 lambda: _pallas_leaf_closest_face(
                     leaf_refs,
                     jnp.maximum(lidx, jnp.int32(0)),
                     test_leaf,
-                    best_t,
-                    best_face,
+                    (best_t, best_face, border_t),
+                    tmax,
                     ray_orig=ray_orig,
                     ray_dir=ray_dir,
                     load_fn=load_fn,
                 ),
-                lambda: (best_t, best_face),
+                lambda: (best_t, best_face, border_t),
             )
             next_node = jnp.where(~active, jnp.int32(-1), jnp.where(aabb_hit & (~is_leaf), node + jnp.int32(1), mnext))
-            return next_node, new_t, new_face, step + jnp.int32(1)
+            return next_node, new_t, new_face, new_border_t, step + jnp.int32(1)
 
-        _, _, final_face, _ = jax.lax.while_loop(
-            lambda st: _any_lane_triton(st[0] >= jnp.int32(0)) & (st[3] < max_steps),
+        _, final_best_t, final_face, final_border_t, _ = jax.lax.while_loop(
+            lambda st: _any_lane_triton(st[0] >= jnp.int32(0)) & (st[4] < max_steps),
             body,
-            (init_node, tmax, init_face, jnp.int32(0)),
+            (init_node, init_best_t, init_face, init_border_t, jnp.int32(0)),
+        )
+        final_border = (active_init & (final_border_t < big_t_hit) & (final_border_t <= final_best_t + pos_t_b)).astype(
+            jnp.uint8
         )
         store_fn(out_face_ref.at[safe_ray], final_face, mask=in_bounds)
+        store_fn(out_border_ref.at[safe_ray], final_border, mask=in_bounds)
 
     return kernel
 
@@ -657,8 +733,8 @@ def _trace_first_hit_pallas(  # noqa: PLR0917
     t_maxs: jax.Array,
     *,
     interpret: bool = False,
-) -> jax.Array:
-    """Trace closest-hit face indices via a fused Pallas-Triton BVH kernel."""
+) -> tuple[jax.Array, jax.Array]:
+    """Trace closest-hit face indices and borderline flags via a fused Pallas-Triton BVH kernel."""
     num_rays = int(origins.shape[0])
     num_nodes = int(bmin.shape[0])
     num_blocks = (num_rays + PALLAS_RAY_BLOCK - 1) // PALLAS_RAY_BLOCK
@@ -668,15 +744,18 @@ def _trace_first_hit_pallas(  # noqa: PLR0917
         if interpret or not _pallas_triton_available()
         else importlib.import_module("jax.experimental.pallas.triton").CompilerParams(num_warps=2)
     )
-    out: jax.Array = pl.pallas_call(
+    out_face, out_border = pl.pallas_call(
         _make_first_hit_face_pallas_kernel(num_rays, num_nodes),
-        out_shape=jax.ShapeDtypeStruct((num_rays,), jnp.int32),
+        out_shape=(
+            jax.ShapeDtypeStruct((num_rays,), jnp.int32),
+            jax.ShapeDtypeStruct((num_rays,), jnp.uint8),
+        ),
         grid=(num_blocks,),
         interpret=interpret,
         compiler_params=compiler_params,
         name="gpu_raytrace_first_hit_face_pallas",
     )(bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces, origins, dirs, inv_dirs, t_maxs)
-    return out
+    return out_face, out_border
 
 
 def _pallas_leaf_any_hit(
@@ -1620,6 +1699,7 @@ class JaxRayIntersector:
         result[rays[hits]] = False
         return result
 
+    @overload
     def intersects_first(
         self,
         origins: npt.ArrayLike,
@@ -1629,18 +1709,49 @@ class JaxRayIntersector:
         chunk_size: int = RAY_CHUNK,
         use_pallas: bool | None = None,
         interpret: bool = False,
-    ) -> npt.NDArray[np.int64]:
-        """For N rays ``(origins, directions)``, return the first hit face index or ``-1``."""
+        return_borderline: Literal[False] = False,
+    ) -> npt.NDArray[np.int64]: ...
+
+    @overload
+    def intersects_first(
+        self,
+        origins: npt.ArrayLike,
+        directions: npt.ArrayLike,
+        *,
+        max_dist: float = 1e30,
+        chunk_size: int = RAY_CHUNK,
+        use_pallas: bool | None = None,
+        interpret: bool = False,
+        return_borderline: Literal[True],
+    ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]]: ...
+
+    def intersects_first(
+        self,
+        origins: npt.ArrayLike,
+        directions: npt.ArrayLike,
+        *,
+        max_dist: float = 1e30,
+        chunk_size: int = RAY_CHUNK,
+        use_pallas: bool | None = None,
+        interpret: bool = False,
+        return_borderline: bool = False,
+    ) -> npt.NDArray[np.int64] | tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]]:
+        """For N rays ``(origins, directions)``, return the first hit face index or ``-1``.
+
+        When ``return_borderline`` is True, also returns a boolean mask of rays near float32
+        triangle-edge, origin, or tie tolerances that should be re-verified on CPU.
+        """
         orig = np.asarray(origins, dtype=np.float64).reshape(-1, 3)
         dirs = np.asarray(directions, dtype=np.float64).reshape(-1, 3)
         count = len(orig)
         result = np.full(count, -1, dtype=np.int64)
+        border = np.zeros(count, dtype=np.bool_)
         if self._empty or count == 0:
-            return result
+            return (result, border) if return_borderline else result
         norms = np.linalg.norm(dirs, axis=1)
         valid = norms > 0.0
         if not valid.any():
-            return result
+            return (result, border) if return_borderline else result
         rays = np.flatnonzero(valid)
         origins_local = (orig[rays] - self._bvh.origin[None, :]).astype(np.float32)
         dirs_f32 = (dirs[rays] / norms[rays, None]).astype(np.float32)
@@ -1653,6 +1764,7 @@ class JaxRayIntersector:
         )
         step = max(1, int(chunk_size))
         found = np.full(len(rays), -1, dtype=np.int64)
+        found_border = np.zeros(len(rays), dtype=np.bool_)
         with _JAX_LOCK:
             bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces = self._arrays()
             for first in range(0, len(rays), step):
@@ -1665,7 +1777,7 @@ class JaxRayIntersector:
                 t_pad = np.pad(t_max_f32[part], (0, pad_n), constant_values=0.0)
                 o_dev, d_dev, t_dev = jax.device_put((o_pad, d_pad, t_pad))
                 if dispatch_pallas:
-                    out = _trace_first_hit_pallas(
+                    out_f, out_b = _trace_first_hit_pallas(
                         bmin,
                         bmax,
                         miss_next,
@@ -1680,11 +1792,16 @@ class JaxRayIntersector:
                         interpret=interpret,
                     )
                 else:
-                    out = _trace_first_hit_kernel(
+                    out_f, out_b = _trace_first_hit_kernel(
                         bmin, bmax, miss_next, leaf_idx, leaf_v0, leaf_e1, leaf_e2, leaf_faces, o_dev, d_dev, t_dev
                     )
-                found[part] = np.asarray(out)[:n].astype(np.int64)
+                found[part] = np.asarray(out_f)[:n].astype(np.int64)
+                if return_borderline:
+                    found_border[part] = np.asarray(out_b)[:n] != 0
         result[rays] = found
+        if return_borderline:
+            border[rays] = found_border
+            return result, border
         return result
 
     @overload

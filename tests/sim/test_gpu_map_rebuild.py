@@ -290,6 +290,165 @@ def test_jax_bvh_intersects_first_matches_embree() -> None:
         assert abs(t_cpu - t_gpu) < 1e-2
 
 
+def test_floor_below_gpu_matches_cpu_on_stair_ledge_and_shared_edges(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Build an axis-aligned stair/ledge with vertical risers and a rotated upper ledge above a lower floor,
+    # at large Hammer world coordinates so float32 recentering differs from Embree's unit-box scaling.
+    ox, oy = 2048.3, -1536.7
+    angle = np.deg2rad(37.0)
+    ca, sa = float(np.cos(angle)), float(np.sin(angle))
+
+    def _rot(lx: float, ly: float, z: float) -> list[float]:
+        return [ox + 200.0 + ca * lx - sa * ly, oy + 40.0 + sa * lx + ca * ly, z]
+
+    verts = np.array(
+        [
+            # Axis-aligned upper stair top at z=64 (two coplanar tris sharing diagonal 0-2)
+            [ox, oy, 64.0],
+            [ox + 128.0, oy, 64.0],
+            [ox + 128.0, oy + 128.0, 64.0],
+            [ox, oy + 128.0, 64.0],
+            # Vertical stair riser along y=oy (z=0..64)
+            [ox, oy, 0.0],
+            [ox + 128.0, oy, 0.0],
+            # Rotated upper ledge at z=48 (two coplanar tris sharing diagonal 6-8)
+            _rot(0.0, 0.0, 48.0),
+            _rot(96.0, 0.0, 48.0),
+            _rot(96.0, 96.0, 48.0),
+            _rot(0.0, 96.0, 48.0),
+            # Lower floor at z=0 (two coplanar tris sharing diagonal 10-12)
+            [ox - 256.0, oy - 256.0, 0.0],
+            [ox + 512.0, oy - 256.0, 0.0],
+            [ox + 512.0, oy + 512.0, 0.0],
+            [ox - 256.0, oy + 512.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array(
+        [
+            [0, 1, 2],
+            [0, 2, 3],
+            [4, 5, 1],
+            [4, 1, 0],
+            [6, 7, 8],
+            [6, 8, 9],
+            [10, 11, 12],
+            [10, 12, 13],
+        ],
+        dtype=np.int64,
+    )
+    mesh = CollisionMesh(verts, faces)
+
+    # Free boundary edges & tiny outside/inside offsets on the axis-aligned stair.
+    epsilons = (-1e-3, -5e-4, -1e-4, -1e-5, -1e-6, 0.0, 1e-6, 1e-5, 1e-4)
+    edge_pts: list[list[float]] = []
+    for eps in epsilons:
+        edge_pts.append([ox + 64.0, oy + eps, 120.0])
+        edge_pts.append([ox + 64.0, oy + 128.0 - eps, 120.0])
+        edge_pts.append([ox + eps, oy + 64.0, 120.0])
+        edge_pts.append([ox + 128.0 - eps, oy + 64.0, 120.0])
+    # Exact free boundary edges and corners of the rotated upper ledge.
+    for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+        for eps in (-5e-4, -1e-5, 0.0, 1e-5):
+            edge_pts.append(_rot(96.0 * t, eps, 120.0))
+            edge_pts.append(_rot(96.0 * t, 96.0 - eps, 120.0))
+            edge_pts.append(_rot(eps, 96.0 * t, 120.0))
+    # Shared interior diagonal edges (must not leak through cracks between coplanar triangles).
+    shared_pts = [
+        [ox + 32.0, oy + 32.0, 120.0],
+        [ox + 64.0, oy + 64.0, 120.0],
+        [ox + 96.0, oy + 96.0, 120.0],
+        _rot(48.0, 48.0, 120.0),
+        [ox - 128.0, oy - 128.0, 120.0],
+    ]
+    # Clean interior points well away from all edges (must stay non-borderline on GPU).
+    interior_pts = [
+        [ox + 32.0, oy + 96.0, 120.0],
+        [ox + 96.0, oy + 32.0, 120.0],
+        _rot(24.0, 72.0, 120.0),
+        [ox - 128.0, oy + 256.0, 120.0],
+    ]
+    pts = np.array([*edge_pts, *shared_pts, *interior_pts], dtype=np.float64)
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_z = mesh.floor_below(pts)
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_z = mesh.floor_below(pts)
+
+    np.testing.assert_array_equal(np.isnan(gpu_z), np.isnan(cpu_z))
+    np.testing.assert_allclose(gpu_z[~np.isnan(cpu_z)], cpu_z[~np.isnan(cpu_z)], atol=1e-5)
+
+    # Shared interior edges must hit their floor without leaking through cracks.
+    shared_slice = slice(len(edge_pts), len(edge_pts) + len(shared_pts))
+    np.testing.assert_allclose(gpu_z[shared_slice], np.array([64.0, 64.0, 64.0, 48.0, 0.0]), atol=1e-5)
+
+    # Verify XLA and Pallas-interpret agree on both face index and borderline mask, and clean interiors are not flagged.
+    down = np.broadcast_to(np.array([0.0, 0.0, -1.0]), pts.shape)
+    intersector = mesh._get_ground_gpu_intersector()
+    xla_faces, xla_border = intersector.intersects_first(pts, down, use_pallas=False, return_borderline=True)
+    pallas_faces, pallas_border = intersector.intersects_first(
+        pts, down, use_pallas=True, interpret=True, return_borderline=True
+    )
+    np.testing.assert_array_equal(pallas_border, xla_border)
+    np.testing.assert_array_equal(pallas_faces[~xla_border], xla_faces[~xla_border])
+    assert not xla_border[-len(interior_pts) :].any()
+
+
+def test_snap_to_ground_gpu_matches_cpu_on_ledge_corner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415
+
+    ox, oy = 1024.5, -512.25
+    verts = np.array(
+        [
+            [ox, oy, 64.0],
+            [ox + 128.0, oy, 64.0],
+            [ox + 128.0, oy + 128.0, 64.0],
+            [ox, oy + 128.0, 64.0],
+            [ox - 128.0, oy - 128.0, 0.0],
+            [ox + 256.0, oy - 128.0, 0.0],
+            [ox + 256.0, oy + 256.0, 0.0],
+            [ox - 128.0, oy + 256.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], dtype=np.int64)
+    mesh = CollisionMesh(verts, faces)
+    # Area with two corners 5e-4 outside the upper ledge edge over a 64-unit drop.
+    area = SimArea(
+        id=1,
+        center=(ox + 64.0, oy + 64.0, 64.0),
+        corners=(
+            (ox + 16.0, oy - 5e-4, 64.0),
+            (ox + 112.0, oy - 5e-4, 64.0),
+            (ox + 112.0, oy + 112.0, 64.0),
+            (ox + 16.0, oy + 112.0, 64.0),
+        ),
+        attributes=0,
+        place="",
+        hiding_spots=((ox + 64.0, oy - 5e-4, 64.0),),
+    )
+    sim = SimMap(
+        map_name="ledge_test",
+        attacking_team=None,
+        areas=(area,),
+        edges=(),
+        visibility=visibility_matrix([area.id], {}),
+        stages=(),
+    )
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_sim, cpu_report = snap_to_ground(sim, mesh)
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_sim, gpu_report = snap_to_ground(sim, mesh)
+
+    assert gpu_report == cpu_report
+    assert gpu_sim.areas == cpu_sim.areas
+    # Corners just outside the ledge must drop to the lower floor (z=0), matching CPU Embree.
+    assert gpu_sim.areas[0].corners[0][2] == 0.0
+    assert gpu_sim.areas[0].corners[1][2] == 0.0
+    assert gpu_sim.areas[0].corners[2][2] == 64.0
+    assert gpu_sim.areas[0].corners[3][2] == 64.0
+
+
 def test_jax_bvh_empty_mesh() -> None:
     empty = JaxRayIntersector(np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int64))
     segs = np.array([[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]], dtype=np.float64)
