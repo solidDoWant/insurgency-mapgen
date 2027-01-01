@@ -15,6 +15,7 @@ import pytest
 
 from mapgen.build.core_policy import weapon_ids
 from mapgen.report import player
+from mapgen.report.episode_schema import CORE_FIELDS, EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim import core_replays
 from mapgen.sim.core import exams, map_cache, train_runner
 from mapgen.sim.core.checkpoint import load_core_policy
@@ -952,3 +953,249 @@ def test_export_level_async_write_flushes_cleanly_and_matches_sync_bytes(tmp_pat
     async_files = {p.name: p.read_bytes() for p in sorted((async_dir / "replays").iterdir())}
     assert sync_files == async_files
     assert not [t for t in threading.enumerate() if t.name.startswith("core-replay-writer")]
+
+
+def _reference_write_replays(
+    folder: Path,
+    step: int,
+    level: str,
+    *,
+    played: list[tuple[dict[str, Any], int, int, list[list[float]], int, int]],
+    area_maps: list[dict[str, Any]],
+    dt: float,
+) -> Path:
+    """Scalar reference serializer mirroring the original per-frame/per-agent dict construction."""
+    stage = f"core-{level}"
+    replays = folder / "replays"
+    replays.mkdir(parents=True, exist_ok=True)
+    stride = played[0][0]["stride"]
+    commit = core_replays._commit()
+    out: dict[str, Any] = {
+        k: [] for k in ("bot", "target_track", "route_points", "hits", "returns", "episode_map", "players")
+    }
+    for k, (e, map_index, seed, objectives, attacking, lane) in enumerate(played):
+        track = e["track"]
+        frames, players = len(track), track.shape[1]
+        learner = track[:, 0].tolist()
+        out["bot"].append(learner)
+        out["target_track"].append([learner[0]] * frames)
+        out["route_points"].append([])
+        out["hits"].append(e["hit"].tolist())
+        out["returns"].append(round(e["reward"], 3))
+        out["episode_map"].append(map_index)
+        player_block: dict[str, Any] = {
+            "attacking_team": attacking,
+            "outcome": e["outcome"],
+            "objectives": objectives,
+            "stage": e["objective_stage"].tolist(),
+            "progress": e["progress"].tolist(),
+            "events": e["events"],
+            "weapons": core_replays.weapons_held(e["weapon"]),
+            "list": [
+                {
+                    "team": e["teams"][p],
+                    "model": e["model"][p],
+                    "track": track[:, p].tolist(),
+                    **{n: e[n][:, p].tolist() for n in core_replays.PLAYER_SERIES},
+                    **(
+                        {"directive_utility_kind": e["directive_utility_kind"][:, p].tolist()}
+                        if "directive_utility_kind" in e
+                        else {}
+                    ),
+                }
+                for p in range(players)
+            ],
+        }
+        for opt_key in ("ordnance", "explosions", "smokes", "fires", "pickup_order"):
+            if e.get(opt_key):
+                player_block[opt_key] = e[opt_key]
+        out["players"].append(player_block)
+        keyed = max(1, round(1.0 / (dt * e["stride"])))
+        light = {
+            "schema": core_replays.LIGHT_SCHEMA,
+            "seed": seed,
+            "episode": lane,
+            "checkpoint_step": step,
+            "commit": commit,
+            "dt": dt * e["stride"],
+            "bots": players,
+            "actions": e["shot"].tolist(),
+            "views": [[float(e["yaw"][t, 0]), float(e["pitch"][t, 0])] for t in range(frames)],
+            "keyframes": [{"tick": t, "positions": track[t].tolist()} for t in range(0, frames, keyed)],
+        }
+        (replays / f"step-{step:08d}.episode-{k}.light.json").write_text(
+            json.dumps(light, separators=(",", ":"), sort_keys=True), encoding="utf-8"
+        )
+        has_utility_meta = "directive_utility_kind" in e or "pickup_order" in e
+        full_fields = core_replays.CORE_UTILITY_FIELDS if has_utility_meta else CORE_FIELDS
+        dir_util = e.get("directive_utility_kind")
+        pickup_orders = e.get("pickup_order")
+        full = {
+            "schema": core_replays.FULL_SCHEMA,
+            "stage": stage,
+            "fields": list(full_fields),
+            "ticks": [
+                [
+                    {
+                        "position": track[t, p].tolist(),
+                        "speed": float(e["speed"][t, p]),
+                        "stance": core_replays.STANCES[e["stance"][t, p]],
+                        "lean": round(float(e["lean"][t, p]), 2),
+                        "health": float(e["health"][t, p]),
+                        "magazine": int(e["clip"][t, p]),
+                        "reserve": int(e["reserve"][t, p]),
+                        "alive": bool(e["alive"][t, p]),
+                        "aim": [float(e["yaw"][t, p]), float(e["pitch"][t, p])],
+                        **(
+                            {
+                                "directive_utility": (
+                                    core_replays.ORDNANCE_KINDS[int(dir_util[t, p])]
+                                    if dir_util is not None
+                                    and 0 <= int(dir_util[t, p]) < len(core_replays.ORDNANCE_KINDS)
+                                    else "none"
+                                ),
+                                "pickup_order": (
+                                    core_replays._pickup_summary(pickup_orders[t])
+                                    if pickup_orders is not None
+                                    else "none"
+                                ),
+                            }
+                            if has_utility_meta
+                            else {}
+                        ),
+                    }
+                    for p in range(players)
+                ]
+                for t in range(frames)
+            ],
+            "events": e["events"],
+            "resim": {"status": "ok", "max_keyframe_error": 0.0, "tolerance": 0.0},
+        }
+        (replays / f"step-{step:08d}.episode-{k}.full.json").write_text(
+            json.dumps(full, separators=(",", ":"), sort_keys=True), encoding="utf-8"
+        )
+    path = replays / f"step-{step:08d}.json"
+    path.write_text(
+        json.dumps(
+            out | {"time_step": dt * stride, "stage": stage, "area_maps": area_maps},
+            separators=(",", ":"),
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    ("max_frames", "include_utility", "drop_agent"),
+    [
+        pytest.param(None, True, False, id="unthinned-utility-all-active"),
+        pytest.param(7, True, True, id="thinned-utility-inactive-agent"),
+        pytest.param(None, False, False, id="unthinned-base-fields"),
+        pytest.param(5, False, True, id="thinned-base-inactive-agent"),
+    ],
+)
+def test_fast_replay_serialization_matches_scalar_reference_json(
+    tmp_path: Path,
+    max_frames: int | None,
+    include_utility: bool,
+    drop_agent: bool,
+) -> None:
+    """Fast `episode()` + `write_replays()` produces exact JSON and byte parity with the scalar reference."""
+    ticks = 20
+    first, frames = _utility_lane(ticks=ticks) if include_utility else _lane(ticks=ticks, end=15)
+    # Expand to 4 agents so inactive-agent slicing and multi-agent combat events are exercised.
+    for key in list(first):
+        val = first[key]
+        if isinstance(val, np.ndarray) and val.ndim >= 1 and val.shape[0] == 2:
+            first[key] = np.concatenate([val, val], axis=0)
+    first["team"] = np.array([2, 2, 3, 3], dtype=np.int8)
+    first["active"] = np.array([True, not drop_agent, True, True], dtype=bool)
+    for key in list(frames):
+        val = frames[key]
+        if isinstance(val, np.ndarray) and val.ndim >= 2 and val.shape[1] == 2:
+            frames[key] = np.concatenate([val, val], axis=1)
+    rng = np.random.default_rng(123)
+    frames["pos"] = rng.uniform(-500.0, 500.0, frames["pos"].shape).astype(np.float32)
+    frames["vel"] = rng.uniform(-100.0, 100.0, frames["vel"].shape).astype(np.float32)
+    frames["yaw"] = rng.uniform(-180.0, 180.0, frames["yaw"].shape).astype(np.float32)
+    frames["pitch"] = rng.uniform(-45.0, 45.0, frames["pitch"].shape).astype(np.float32)
+    frames["lean"] = rng.uniform(-1.2, 1.2, frames["lean"].shape).astype(np.float32)
+    frames["clip"][3:, 0] = 29
+    frames["kills"][4, 0] = 1
+    frames["deaths"][4, 2] = 1
+    frames["alive"][4:, 2] = False
+    frames["damage"][4, 0] = 35.0
+    frames["captured"][6] = True
+    frames["stage"][6:] = 1
+    if include_utility:
+        # `_utility_lane` hardcodes 4-tick pickup arrays; size them to `ticks` for multi-frame tests.
+        frames["pickup_active"] = np.array([i < 4 for i in range(ticks)], dtype=bool)
+        frames["pickup_completed"] = np.array([i >= 3 for i in range(ticks)], dtype=bool)
+        # Exercise out-of-range directive_utility_kind fallback to "none".
+        frames["directive_utility_kind"][2, 0] = 99
+
+    ep = core_replays.episode(first, frames, (125.5, -60.25), max_frames=max_frames)
+    played = [(ep, 0, 42, [[10.0, 20.0, 0.0, 160.0]], 2, 0)]
+    fast_dir = tmp_path / "fast"
+    ref_dir = tmp_path / "ref"
+    core_replays.write_replays(fast_dir, 7, "level2", played=played, area_maps=[], dt=0.1)
+    _reference_write_replays(ref_dir, 7, "level2", played=played, area_maps=[], dt=0.1)
+
+    fast_files = {p.name: p.read_bytes() for p in sorted((fast_dir / "replays").iterdir())}
+    ref_files = {p.name: p.read_bytes() for p in sorted((ref_dir / "replays").iterdir())}
+    assert fast_files.keys() == ref_files.keys()
+    for name, fast_bytes in fast_files.items():
+        assert json.loads(fast_bytes) == json.loads(ref_files[name]), f"JSON mismatch in {name}"
+        assert fast_bytes == ref_files[name], f"byte mismatch in {name}"
+
+
+def test_fast_schema_validators_still_reject_malformed_records() -> None:
+    """Fast-path `validate_light` and `validate_full` preserve strict error reporting on invalid inputs."""
+    valid_light: dict[str, Any] = {
+        "schema": core_replays.LIGHT_SCHEMA,
+        "seed": 1,
+        "checkpoint_step": 1,
+        "commit": "abc",
+        "dt": 0.1,
+        "bots": 2,
+        "actions": [[0, 1], [1, 0]],
+        "views": [[0.0, 1.5], [10.0, -2.5]],
+        "keyframes": [{"tick": 0, "positions": [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]}],
+    }
+    validate_light(valid_light)
+
+    with pytest.raises(EpisodeSchemaError):
+        validate_light(valid_light | {"actions": [[True, 0], [0, 0]]})
+    with pytest.raises(EpisodeSchemaError):
+        validate_light(valid_light | {"views": [[0.0, True], [1.0, 2.0]]})
+    with pytest.raises(EpisodeSchemaError):
+        validate_light(valid_light | {"keyframes": [{"tick": 0, "positions": [[0.0, 0.0, False], [1.0, 2.0, 3.0]]}]})
+
+    valid_bot = {
+        "position": [0.0, 0.0, 0.0],
+        "speed": 0.0,
+        "stance": "stand",
+        "lean": 0.0,
+        "health": 100.0,
+        "magazine": 30,
+        "reserve": 90,
+        "alive": True,
+        "aim": [0.0, 0.0],
+    }
+    valid_full: dict[str, Any] = {
+        "schema": core_replays.FULL_SCHEMA,
+        "stage": "core-level0",
+        "fields": list(CORE_FIELDS),
+        "ticks": [[valid_bot]],
+        "events": [{"type": "shot", "tick": 1, "bot": 0}],
+        "resim": {"status": "ok", "max_keyframe_error": 0.0, "tolerance": 0.0},
+    }
+    validate_full(valid_full, CORE_FIELDS)
+
+    with pytest.raises(EpisodeSchemaError):
+        validate_full(valid_full | {"ticks": [[{k: v for k, v in valid_bot.items() if k != "lean"}]]}, CORE_FIELDS)
+    with pytest.raises(EpisodeSchemaError):
+        validate_full(valid_full | {"events": [{"type": "shot", "tick": True, "bot": 0}]}, CORE_FIELDS)
+    with pytest.raises(EpisodeSchemaError):
+        validate_full(valid_full | {"events": [{"type": "unknown", "tick": 1, "bot": 0}]}, CORE_FIELDS)
