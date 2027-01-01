@@ -49,7 +49,7 @@ from mapgen.report.episode_schema import (
 from mapgen.sim.core import exams, train_runner
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
-from mapgen.sim.core.exams_eval import _flat_act_cap
+from mapgen.sim.core.exams_eval import _EXAM_WHILE_CHUNK_SIZE, _chunked_while_loop, _flat_act_cap
 from mapgen.sim.core.map_bridge import (
     CommonMapPadTarget,
     MapSpec,
@@ -189,7 +189,7 @@ def _rollout(
     max_ticks: int,
     policy_meta: Any,
     lower_meta: Any,
-) -> tuple[dict[str, jax.Array], dict[str, jax.Array]]:
+) -> tuple[dict[str, jax.Array], dict[str, jax.Array], jax.Array]:
     """The exam's rollout (the same keys, carry and action function), recording the first `keep` lanes."""
     k_reset, k_scan = jax.random.split(key)
     num_agents = config.caps.agents
@@ -206,6 +206,8 @@ def _rollout(
         skip_obs=True,
         scripted_viewer_mask=def_scripted,
     )
+    ctrl_mask = exams._team_control_mask(state, controlled_agent=0, control_full_team=True)
+    replay_scripted_mask = ~ctrl_mask
     zero = jnp.zeros((episodes,), dtype=jnp.float32)
     carry = exams._ExamCarry(
         state=state,
@@ -266,7 +268,15 @@ def _rollout(
             lower_meta=lower_meta,
         )
         after, out = sim_step(
-            step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+            step_key,
+            c.state,
+            action,
+            tables,
+            config,
+            rules=rules,
+            max_ticks=max_ticks,
+            scripted_viewer_mask=replay_scripted_mask,
+            skip_obs=True,
         )
         frame = _snapshot(after, keep, tables, directive=next_dir) | {
             "kills": out.info["kills"][:keep],
@@ -288,22 +298,31 @@ def _rollout(
     first_snap = _snapshot(state, keep, tables, directive=carry.active_directive)
     init_frames = _init_frames_buffer(first_snap, max_ticks=max_ticks, keep=keep, num_agents=num_agents)
 
-    def _cond(loop_state: tuple[jax.Array, Any, dict[str, jax.Array]]) -> jax.Array:
-        t, c, _ = loop_state
-        return (t < jnp.int32(max_ticks)) & jnp.any(c.state.objectives.outcome[:keep] == jnp.int8(OUTCOME_ONGOING))
+    def _has_ongoing(loop_carry: tuple[Any, dict[str, jax.Array], jax.Array]) -> jax.Array:
+        c, _, _ = loop_carry
+        return jnp.any(c.state.objectives.outcome[:keep] == jnp.int8(OUTCOME_ONGOING))
 
-    def _step(loop_state: tuple[jax.Array, Any, dict[str, jax.Array]]) -> tuple[jax.Array, Any, dict[str, jax.Array]]:
-        t, c, frames_buf = loop_state
+    def _chunk_body(
+        t: jax.Array, loop_carry: tuple[Any, dict[str, jax.Array], jax.Array]
+    ) -> tuple[Any, dict[str, jax.Array], jax.Array]:
+        c, frames_buf, ticks_run = loop_carry
+        was_any_ongoing = jnp.any(c.state.objectives.outcome[:keep] == jnp.int8(OUTCOME_ONGOING))
         nxt, frame = body(c, jax.random.fold_in(k_scan, t))
         next_frames = {k: frames_buf[k].at[t].set(frame[k]) for k in frames_buf}
-        return t + jnp.int32(1), nxt, next_frames
+        return nxt, next_frames, ticks_run + was_any_ongoing.astype(jnp.int32)
 
-    _, _, frames = jax.lax.while_loop(_cond, _step, (jnp.int32(0), carry, init_frames))
+    _, frames, ticks_run = _chunked_while_loop(
+        _has_ongoing,
+        _chunk_body,
+        (carry, init_frames, jnp.int32(0)),
+        max_ticks=jnp.int32(max_ticks),
+        chunk_size=_EXAM_WHILE_CHUNK_SIZE,
+    )
     first = first_snap | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],
     }
-    return first, frames
+    return first, frames, ticks_run
 
 
 @functools.partial(
@@ -340,7 +359,7 @@ def _rollout_level2(
     l2_meta: Any,
     l1_meta: Any,
     l0_meta: Any,
-) -> tuple[dict[str, jax.Array], dict[str, jax.Array]]:
+) -> tuple[dict[str, jax.Array], dict[str, jax.Array], jax.Array]:
     """The Level-2 commander exam rollout (L2 -> L1 -> L0, L2 -> L0, or L2 -> scripted), recording `keep` lanes."""
     k_reset, k_def, k_scan = jax.random.split(key, 3)
     num_agents = config.caps.agents
@@ -433,13 +452,21 @@ def _rollout_level2(
                 l0_obs_norm=None if l0 is None else l0[1],
                 l0_meta=l0_meta,
                 deterministic=True,
-                disable_l2_orders=False,
+                disable_l2_orders=jnp.bool_(False),
                 min_order_hold_ticks=min_order_hold_ticks,
             )
         )
         action = exams._merge_controlled_action(ctrl_action, npc_action, num_agents, 0, controlled_mask=ctrl_mask)
         after, out = sim_step(
-            step_key, c.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+            step_key,
+            c.state,
+            action,
+            tables,
+            config,
+            rules=rules,
+            max_ticks=max_ticks,
+            scripted_viewer_mask=~ctrl_mask,
+            skip_obs=True,
         )
         frame = _snapshot(after, keep, tables, directive=next_dir) | {
             "kills": out.info["kills"][:keep],
@@ -463,22 +490,31 @@ def _rollout_level2(
     first_snap = _snapshot(state, keep, tables, directive=carry.active_directive)
     init_frames = _init_frames_buffer(first_snap, max_ticks=max_ticks, keep=keep, num_agents=num_agents)
 
-    def _cond(loop_state: tuple[jax.Array, Any, dict[str, jax.Array]]) -> jax.Array:
-        t, c, _ = loop_state
-        return (t < jnp.int32(max_ticks)) & jnp.any(c.state.objectives.outcome[:keep] == jnp.int8(OUTCOME_ONGOING))
+    def _has_ongoing(loop_carry: tuple[Any, dict[str, jax.Array], jax.Array]) -> jax.Array:
+        c, _, _ = loop_carry
+        return jnp.any(c.state.objectives.outcome[:keep] == jnp.int8(OUTCOME_ONGOING))
 
-    def _step(loop_state: tuple[jax.Array, Any, dict[str, jax.Array]]) -> tuple[jax.Array, Any, dict[str, jax.Array]]:
-        t, c, frames_buf = loop_state
+    def _chunk_body(
+        t: jax.Array, loop_carry: tuple[Any, dict[str, jax.Array], jax.Array]
+    ) -> tuple[Any, dict[str, jax.Array], jax.Array]:
+        c, frames_buf, ticks_run = loop_carry
+        was_any_ongoing = jnp.any(c.state.objectives.outcome[:keep] == jnp.int8(OUTCOME_ONGOING))
         nxt, frame = body(c, jax.random.fold_in(k_scan, t))
         next_frames = {k: frames_buf[k].at[t].set(frame[k]) for k in frames_buf}
-        return t + jnp.int32(1), nxt, next_frames
+        return nxt, next_frames, ticks_run + was_any_ongoing.astype(jnp.int32)
 
-    _, _, frames = jax.lax.while_loop(_cond, _step, (jnp.int32(0), carry, init_frames))
+    _, frames, ticks_run = _chunked_while_loop(
+        _has_ongoing,
+        _chunk_body,
+        (carry, init_frames, jnp.int32(0)),
+        max_ticks=jnp.int32(max_ticks),
+        chunk_size=_EXAM_WHILE_CHUNK_SIZE,
+    )
     first = first_snap | {
         "team": state.agents.team[:keep],
         "active": state.agents.active_mask[:keep],
     }
-    return first, frames
+    return first, frames, ticks_run
 
 
 def _layout(meta: dict[str, Any]) -> dict[str, Any]:
@@ -1841,28 +1877,26 @@ def _run_map_rollout(
     try:
         if level == "level2":
             _validate_level2_replay_spec(folder, staged_spec, policy_meta, l1_policy, l0_policy)
-            return jax.device_get(
-                _rollout_level2(
-                    jax.random.PRNGKey(seed),
-                    staged_spec.tables,
-                    (policy.params, policy.obs_norm),
-                    None if l1_policy is None else (l1_policy.params, l1_policy.obs_norm),
-                    None if l0_policy is None else (l0_policy.params, l0_policy.obs_norm),
-                    config=staged_spec.config,
-                    rules=staged_spec.rules,
-                    episodes=episodes,
-                    keep=keep,
-                    max_ticks=max_ticks,
-                    min_defenders=min_defenders,
-                    max_defenders=max_defenders,
-                    min_order_hold_ticks=min_order_hold_ticks,
-                    l2_meta=policy_meta,
-                    l1_meta=l1_meta,
-                    l0_meta=l0_meta,
-                )
+            first_dev, frames_dev, ticks_run_dev = _rollout_level2(
+                jax.random.PRNGKey(seed),
+                staged_spec.tables,
+                (policy.params, policy.obs_norm),
+                None if l1_policy is None else (l1_policy.params, l1_policy.obs_norm),
+                None if l0_policy is None else (l0_policy.params, l0_policy.obs_norm),
+                config=staged_spec.config,
+                rules=staged_spec.rules,
+                episodes=episodes,
+                keep=keep,
+                max_ticks=max_ticks,
+                min_defenders=min_defenders,
+                max_defenders=max_defenders,
+                min_order_hold_ticks=min_order_hold_ticks,
+                l2_meta=policy_meta,
+                l1_meta=l1_meta,
+                l0_meta=l0_meta,
             )
-        return jax.device_get(
-            _rollout(
+        else:
+            first_dev, frames_dev, ticks_run_dev = _rollout(
                 jax.random.PRNGKey(seed),
                 staged_spec.tables,
                 (policy.params, policy.obs_norm),
@@ -1875,7 +1909,11 @@ def _run_map_rollout(
                 policy_meta=policy_meta,
                 lower_meta=lower_meta,
             )
-        )
+        n_ticks = int(jax.device_get(ticks_run_dev))
+        n_ticks = max(1, min(n_ticks, max_ticks)) if max_ticks > 0 else 0
+        trimmed_frames_dev = {k: v[:n_ticks] for k, v in frames_dev.items()}
+        del frames_dev
+        return jax.device_get((first_dev, trimmed_frames_dev))
     finally:
         del staged_spec
 

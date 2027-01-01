@@ -21,6 +21,7 @@ from _common import (  # noqa: E402
     BEST_SYMLINK_NAME,
     EXAM_8V8_MAP_NAMES,
     FIT_MAP_NAMES,
+    L2_NO_ORDER_BASELINE_CACHE_FILENAME,
     LATEST_CHECKPOINT_NAME,
     LOWER_CHECKPOINT_SUBDIR,
     SNAPSHOT_PREFIX,
@@ -48,6 +49,7 @@ from _common import (  # noqa: E402
     resolve_pass_checkpoint_name,
     spawn_pass_replay_export,
     summarize_replay_exit_code,
+    try_load_core_policy,
     wait_for_replay_exports,
     with_counterattack_disable,
     write_summary_json,
@@ -361,6 +363,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     resolved_cache = configure_jax_cache(args.cache_dir)
     map_cache_dir = None if resolved_cache is None else resolved_cache / "mapspecs"
     baseline_cache_path = None if resolved_cache is None else resolved_cache / BASELINE_CACHE_FILENAME
+    l2_no_order_cache_path = None if resolved_cache is None else resolved_cache / L2_NO_ORDER_BASELINE_CACHE_FILENAME
 
     l1_ckpt = (
         resolve_checkpoint_path(args.l1_checkpoint, label="--l1-checkpoint") if args.l1_checkpoint is not None else None
@@ -379,6 +382,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     from mapgen.sim.core.adapters import DenseRewardShaping
     from mapgen.sim.core.exams_eval import L2NoOrderBaselineCache, evaluate_level2_commander_exam
     from mapgen.sim.core.exams_metrics import CoreExamConfig
+    from mapgen.sim.core.map_bridge import compute_common_map_pad_target
     from mapgen.sim.core.train_runner import (
         PfspDefenderPool,
         build_pfsp_defender_npc_policy_from_checkpoint,
@@ -425,7 +429,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
     baseline_cache = ExamBaselineCache(baseline_cache_path)
-    l2_no_order_cache = L2NoOrderBaselineCache()
+    l2_no_order_cache = L2NoOrderBaselineCache(l2_no_order_cache_path)
+    frozen_l1_policy = try_load_core_policy(l1_ckpt)
+    frozen_l0_policy = try_load_core_policy(l0_ckpt)
 
     hp = plan["hyperparams"]
     shaping = DenseRewardShaping(
@@ -521,13 +527,17 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 )
             latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
             resume_from = latest_dir
+            pass_l2_policy = try_load_core_policy(latest_dir)
+            pass_exam_pad_target = (
+                compute_common_map_pad_target(pass_exam_specs, unify_rules=True) if len(pass_exam_specs) > 1 else None
+            )
 
             l2_metrics = evaluate_level2_commander_exam(
-                latest_dir,
+                pass_l2_policy if pass_l2_policy is not None else latest_dir,
                 pass_exam_specs,
                 cfg=exam_cfg,
-                l1_policy=l1_ckpt,
-                l0_policy=l0_ckpt,
+                l1_policy=frozen_l1_policy if frozen_l1_policy is not None else l1_ckpt,
+                l0_policy=frozen_l0_policy if frozen_l0_policy is not None else l0_ckpt,
                 min_defenders=hp["min_defenders"],
                 max_defenders=hp["max_defenders"],
                 no_order_baseline_cache=l2_no_order_cache,
@@ -576,6 +586,10 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     map_specs=pass_exam_specs,
                     map_cache_dir=map_cache_dir,
                     async_write=True,
+                    policy=pass_l2_policy,
+                    l1_policy=frozen_l1_policy,
+                    l0_policy=frozen_l0_policy,
+                    pad_target=pass_exam_pad_target,
                 )
                 if proc is not None:
                     replay_exports.append((ckpt_name, proc))

@@ -43,6 +43,7 @@ LOWER_GATE_MAX_STUCK_WALK_FRAC: Final[float] = 0.40
 LOWER_GATE_MIN_UTILITY_COMPLIANCE: Final[float] = 0.25
 SUMMARY_FILENAME: Final[str] = "summary.json"
 BASELINE_CACHE_FILENAME: Final[str] = "exam_baselines.json"
+L2_NO_ORDER_BASELINE_CACHE_FILENAME: Final[str] = "l2_no_order_baselines.json"
 DEFAULT_JAX_CACHE_DIR: Final[Path] = Path.home() / ".cache" / "mapgen-jax"
 
 # Nine stock Checkpoint maps used for training (fit set).
@@ -208,6 +209,18 @@ def resolve_nested_lower_checkpoint(checkpoint_dir: Path | None, fallback: Path)
         if (candidate / "meta.json").is_file():
             return candidate.resolve()
     return fallback
+
+
+def try_load_core_policy(checkpoint_dir: Path | None) -> LoadedCorePolicy | None:
+    """Load ``checkpoint_dir`` when both ``meta.json`` and ``weights.npz`` exist, else return ``None``."""
+    if checkpoint_dir is None:
+        return None
+    resolved = checkpoint_dir.expanduser()
+    if not ((resolved / "meta.json").is_file() and (resolved / "weights.npz").is_file()):
+        return None
+    from mapgen.sim.core.checkpoint import load_core_policy
+
+    return load_core_policy(resolved)
 
 
 def build_core_train_config(**kwargs: Any) -> CoreTrainConfig:
@@ -980,6 +993,9 @@ def evaluate_cached_team_exam(
     controlled_agent: int = 0,
     control_full_team: bool = True,
     fixed_objective_directive: bool = False,
+    policy: LoadedCorePolicy | None = None,
+    lower_policy: LoadedCorePolicy | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> dict[str, Any]:
     """Run a hold-out team exam using cached scripted/random/idle baselines."""
     from mapgen.sim.core.checkpoint import load_core_policy
@@ -987,8 +1003,12 @@ def evaluate_cached_team_exam(
     from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
     from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 
-    policy = load_core_policy(checkpoint_dir)
-    lower_policy = load_core_policy(lower_checkpoint) if lower_checkpoint is not None else None
+    resolved_policy = policy if policy is not None else load_core_policy(checkpoint_dir)
+    resolved_lower = (
+        lower_policy
+        if lower_policy is not None
+        else (load_core_policy(lower_checkpoint) if lower_checkpoint is not None else None)
+    )
     baselines = baseline_cache.get_or_compute_team_baselines(
         map_specs,
         cfg=cfg,
@@ -996,7 +1016,11 @@ def evaluate_cached_team_exam(
         control_full_team=control_full_team,
     )
 
-    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
+    resolved_pad_target = (
+        pad_target
+        if pad_target is not None
+        else (compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None)
+    )
     policy_results = []
     for idx, map_spec in enumerate(map_specs):
         map_cfg = CoreExamConfig(
@@ -1011,14 +1035,14 @@ def evaluate_cached_team_exam(
         policy_results.append(
             evaluate_policy_on_map(
                 map_spec,
-                policy,
+                resolved_policy,
                 cfg=map_cfg,
-                lower_policy=lower_policy,
+                lower_policy=resolved_lower,
                 mode="policy",
                 controlled_agent=controlled_agent,
                 control_full_team=control_full_team,
                 fixed_objective_directive=fixed_objective_directive,
-                pad_target=pad_target,
+                pad_target=resolved_pad_target,
             )
         )
 
@@ -1161,14 +1185,16 @@ def evaluate_l1_obedience_exam_entry(
     controlled_agent: int = 0,
     control_full_team: bool = True,
     seed: int = 42,
+    policy: LoadedCorePolicy | None = None,
+    lower_policy: LoadedCorePolicy | None = None,
 ) -> dict[str, Any]:
     """Run the dedicated L1 L2-order obedience exam and return a dashboard-compatible ``exams.json`` entry."""
     from mapgen.sim.core.exams_eval import evaluate_l1_obedience_exam
 
     m = evaluate_l1_obedience_exam(
-        checkpoint_dir,
+        policy if policy is not None else checkpoint_dir,
         map_specs,
-        l0_policy=lower_checkpoint,
+        l0_policy=lower_policy if lower_policy is not None else lower_checkpoint,
         episodes_per_map=episodes_per_map,
         max_ticks=max_ticks,
         order_renew_ticks=order_renew_ticks,
