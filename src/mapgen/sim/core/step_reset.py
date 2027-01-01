@@ -688,6 +688,9 @@ def _finalize_stage_state(
     )
     if config is not None:
         k_perc = jax.random.fold_in(key, 1)
+        scripted_viewers = (
+            None if next_state.controlled_mask is None else (~next_state.controlled_mask.astype(jnp.bool_))
+        )
         perc_updated = step_perception(
             k_perc,
             next_state.agents,
@@ -698,6 +701,7 @@ def _finalize_stage_state(
             tick=next_state.tick,
             ray_refresh_stride=1,
             gear=next_state.gear,
+            scripted_viewer_mask=scripted_viewers,
         )
         next_state = next_state._replace(perception=perc_updated)
     return next_state

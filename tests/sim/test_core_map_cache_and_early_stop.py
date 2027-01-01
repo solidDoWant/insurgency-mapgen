@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import foliage
 from mapgen.sim.core import (
     DEFAULT_EARLY_STOP_CONFIG,
     MAPSPEC_CACHE_ENV_VAR,
@@ -33,6 +34,7 @@ from mapgen.sim.core import (
 )
 from mapgen.sim.core import map_cache as map_cache_mod
 from mapgen.sim.core.explosives import default_explosives_tables
+from mapgen.sim.core.map_bridge import pad_map_specs_to_common_shape
 from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
 from mapgen.sim.map import (
     SimArea,
@@ -937,3 +939,55 @@ def test_map_spec_cache_invalidates_when_builder_code_digest_changes(
     rebuilt = load_or_build_map_spec(map_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
     assert len(read_calls) == 2
     _assert_map_specs_bit_exact(first, rebuilt)
+
+
+def test_map_spec_foliage_sidecar_load_pad_and_cache_invalidation(tmp_path: Path) -> None:
+    """MapSpec loads .simfoliage.json shifted to map-local coords, invalidates cache, and pads across maps."""
+    sim_dir = tmp_path / "sim_maps"
+    cache_dir = tmp_path / "mapspec_cache"
+    map_a_path = write_sim_map(_make_synthetic_sim_map("foliage_arena"), sim_dir)
+    map_b_path = write_sim_map(_make_synthetic_sim_map("bare_arena"), sim_dir)
+
+    digest = "a" * 64
+    (sim_dir / "foliage_arena.simmap.simsrc.json").write_text(json.dumps({"bsp_sha256": digest}), encoding="utf-8")
+    foliage_path = sim_dir / f"foliage_arena{foliage.SUFFIX}"
+    plant_v1 = foliage.foliage_of([[120.0, 80.0, 54.0, 54.0, 1.0]])
+    foliage.write_foliage(plant_v1, digest, foliage_path)
+
+    key_v1 = map_spec_cache_key(map_a_path, num_agents=4, num_rays=8, enable_rays=True)
+    spec_a = load_or_build_map_spec(map_a_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    spec_b = load_or_build_map_spec(map_b_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert spec_a.tables.foliage_spheres is not None
+    assert spec_b.tables.foliage_spheres is None
+    origin = np.asarray(spec_a.origin_xy, dtype=np.float32)
+    np.testing.assert_allclose(
+        np.asarray(spec_a.tables.foliage_spheres),
+        [[120.0 - origin[0], 80.0 - origin[1], 54.0, 54.0]],
+        atol=1e-3,
+    )
+
+    # Cached reload is bit-exact.
+    spec_a_cached = load_or_build_map_spec(map_a_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    _assert_map_specs_bit_exact(spec_a, spec_a_cached)
+
+    # Multi-map padding gives both maps identical (1, 4) foliage_spheres with inert zeros on bare_arena.
+    padded_a, padded_b = pad_map_specs_to_common_shape([spec_a, spec_b])
+    assert padded_a.tables.foliage_spheres is not None
+    assert padded_b.tables.foliage_spheres is not None
+    assert padded_a.tables.foliage_spheres.shape == (1, 4)
+    assert padded_b.tables.foliage_spheres.shape == (1, 4)
+    np.testing.assert_allclose(np.asarray(padded_b.tables.foliage_spheres), np.zeros((1, 4), dtype=np.float32))
+
+    # Updating .simfoliage.json invalidates the cache key and reloads the new spheres.
+    plant_v2 = foliage.foliage_of([[120.0, 80.0, 54.0, 54.0, 1.0], [200.0, 90.0, 33.25, 33.25, 1.0]])
+    foliage.write_foliage(plant_v2, digest, foliage_path)
+    key_v2 = map_spec_cache_key(map_a_path, num_agents=4, num_rays=8, enable_rays=True)
+    assert key_v2 != key_v1
+    spec_a_v2 = load_or_build_map_spec(map_a_path, cache_dir=cache_dir, num_agents=4, num_rays=8, enable_rays=True)
+    assert spec_a_v2.tables.foliage_spheres is not None
+    assert spec_a_v2.tables.foliage_spheres.shape == (2, 4)
+
+    # Mismatched bsp_sha256 raises FoliageError.
+    foliage.write_foliage(plant_v2, "b" * 64, foliage_path)
+    with pytest.raises(foliage.FoliageError):
+        load_or_build_map_spec(map_a_path, cache_dir=None, num_agents=4, num_rays=8, enable_rays=True)

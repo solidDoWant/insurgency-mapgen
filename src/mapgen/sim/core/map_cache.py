@@ -67,7 +67,7 @@ from mapgen.sim.map import (
     source_stamp_path,
 )
 
-MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 16
+MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 17
 MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
 MAPSPEC_NPZ_SUFFIX: Final[str] = ".mapspec.npz"
 MAPSPEC_META_SUFFIX: Final[str] = ".mapspec.json"
@@ -89,6 +89,7 @@ _SIDECAR_SUFFIXES: Final[tuple[str, ...]] = (
     ".simhull.json",
     ".borderledges.json",
     ".simmesh.npz",
+    ".simfoliage.json",
 )
 _SAFE_STEM_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -107,6 +108,7 @@ MAPSPEC_BUILDER_MODULES: Final[tuple[str, ...]] = (
     "mapgen.sim.core.rays_pallas",
     "mapgen.sim.core.sight",
     "mapgen.sim.core.state",
+    "mapgen.sim.foliage",
     "mapgen.sim.guns",
     "mapgen.sim.regions",
     "mapgen.sim.sightfield",

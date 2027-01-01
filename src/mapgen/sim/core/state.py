@@ -564,6 +564,9 @@ class SimStaticTables(NamedTuple):
     # Optional traced float32 scalar overriding DenseRewardShaping.nav_progress_scale so
     # multi-pass schedules (e.g. 0.0010 -> 0.0005 -> 0.0) reuse one XLA executable.
     nav_progress_scale: jax.Array | None = None
+    # Optional static plant foliage spheres for sight occlusion: float32[F, 4] or [B, F, 4]
+    # storing (x, y, z, radius) in map-local coordinates; rows with radius <= 0 are inert padding.
+    foliage_spheres: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)

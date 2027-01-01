@@ -497,6 +497,7 @@ def sim_step(
     max_ticks: int | jax.Array | None = None,
     extensions: tuple[PluginExtensionSpec, ...] = (),
     full_refresh_mask: jax.Array | None = None,
+    scripted_viewer_mask: jax.Array | None = None,
     obs_agent_idx: int | None = None,
     obs_l0_only: bool = False,
     skip_obs: bool = False,
@@ -542,6 +543,11 @@ def sim_step(
 
     # 2. Visibility matrix, obscurants, sight memory, and optional SDF ray ring.
     effective_full_refresh = state.controlled_mask if full_refresh_mask is None else full_refresh_mask
+    effective_scripted_viewers = (
+        (~state.controlled_mask.astype(jnp.bool_))
+        if (scripted_viewer_mask is None and state.controlled_mask is not None)
+        else scripted_viewer_mask
+    )
     perc_updated = step_perception(
         k_perc,
         agents_moved,
@@ -552,6 +558,7 @@ def sim_step(
         tick=state.tick,
         gear=gear_before,
         full_refresh_mask=effective_full_refresh,
+        scripted_viewer_mask=effective_scripted_viewers,
     )
 
     # 3. Weapon lifecycle and pairwise hit resolution.

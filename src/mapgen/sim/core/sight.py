@@ -75,6 +75,7 @@ from mapgen.sim.explosive_use import (
 )
 from mapgen.sim.firesight import FLAME_HEIGHT
 from mapgen.sim.flash import FLASH_SECONDS
+from mapgen.sim.foliage import BOT_RANGE as FOLIAGE_SCRIPTED_RANGE
 from mapgen.sim.hullfield import CELL, STANCE_HEIGHTS, STEP_HEIGHT
 from mapgen.sim.jaxsuppression import DECAY_PER_SECOND
 from mapgen.sim.map import MAX_RANGE
@@ -802,6 +803,59 @@ def _dynamic_solid_blocks_pairs(
     return blocked
 
 
+def _foliage_blocks_pairs(
+    eyes: jax.Array,
+    feet: jax.Array,
+    foliage_spheres: jax.Array,
+    *,
+    diff: jax.Array | None = None,
+    dist_sq: jax.Array | None = None,
+    scripted_viewer_mask: jax.Array | None = None,
+) -> jax.Array:
+    """Vectorized ``(B, A, A)`` segment-sphere sight occlusion test against static map plants.
+
+    Supports unbatched ``float32[F, 4]`` or batched ``float32[B, F, 4]`` spheres storing
+    ``(x, y, z, radius)``. Rows with ``radius <= 0`` are inert padding. Trained viewers are
+    blocked at every range; scripted viewers (``scripted_viewer_mask[b, i] == True``) see
+    through plants when ``||target_eye - viewer_feet|| < FOLIAGE_SCRIPTED_RANGE`` (250 units).
+    """
+    batch, num_agents = eyes.shape[0], eyes.shape[1]
+    spheres = foliage_spheres.astype(jnp.float32)
+    if spheres.ndim == 2:
+        centers = spheres[None, :, :3]
+        radii = spheres[None, :, 3]
+    elif spheres.ndim == 3:
+        centers = spheres[:, :, :3]
+        radii = spheres[:, :, 3]
+    else:
+        raise ValueError(f"foliage_spheres must have shape [F, 4] or [B, F, 4], got {spheres.shape}")
+
+    if int(centers.shape[1]) == 0:
+        return jnp.zeros((batch, num_agents, num_agents), dtype=jnp.bool_)
+
+    line = (eyes[:, None, :, :] - eyes[:, :, None, :]) if diff is None else diff
+    seg_len_sq = jnp.maximum(
+        jnp.sum(line * line, axis=-1) if dist_sq is None else dist_sq,
+        jnp.float32(1e-6),
+    )[..., None]
+    to_ball = centers[:, None, :, :] - eyes[:, :, None, :]
+    to_ball_sq = jnp.sum(to_ball * to_ball, axis=-1)
+    along = jnp.einsum("bijd,bifd->bijf", line, to_ball)
+    t = jnp.clip(along / seg_len_sq, jnp.float32(0.0), jnp.float32(1.0))
+    ball_dist_sq = to_ball_sq[:, :, None, :] - t * (jnp.float32(2.0) * along - t * seg_len_sq)
+
+    active = radii > jnp.float32(0.0)
+    hit = jnp.any((ball_dist_sq <= (radii * radii)[:, None, None, :]) & active[:, None, None, :], axis=-1)
+    if scripted_viewer_mask is None:
+        return hit
+    feet_to_eye = eyes[:, None, :, :] - feet[:, :, None, :].astype(jnp.float32)
+    feet_to_eye_sq = jnp.sum(feet_to_eye * feet_to_eye, axis=-1)
+    near_clear = scripted_viewer_mask.astype(jnp.bool_)[:, :, None] & (
+        feet_to_eye_sq < jnp.float32(FOLIAGE_SCRIPTED_RANGE * FOLIAGE_SCRIPTED_RANGE)
+    )
+    return hit & (~near_clear)
+
+
 def _bvh_blocks_pairs(
     eyes: jax.Array,
     cand_mask: jax.Array,
@@ -1432,6 +1486,7 @@ def step_perception(  # noqa: PLR0917
     dark_miss_max: float = DEFAULT_DARK_MISS_MAX,
     low_light_strength: float = 1.0,
     glare_scale: float = DEFAULT_GLARE_SCALE,
+    scripted_viewer_mask: jax.Array | None = None,
     use_pallas: bool | None = None,
     pallas_interpret: bool = False,
 ) -> PerceptionState:
@@ -1494,6 +1549,16 @@ def step_perception(  # noqa: PLR0917
         use_pallas=use_pallas,
         pallas_interpret=pallas_interpret,
     )
+    if tables.foliage_spheres is not None and int(tables.foliage_spheres.shape[-2]) > 0:
+        foliage_blocked = _foliage_blocks_pairs(
+            eyes,
+            agents.pos,
+            tables.foliage_spheres,
+            diff=diff,
+            dist_sq=dist_sq,
+            scripted_viewer_mask=scripted_viewer_mask,
+        )
+        solid_blocked = solid_blocked | foliage_blocked
 
     # Per-area darkness, flashlight illumination/reveal, laser reveal, and flashlight glare.
     base_los = pair_live & area_vis & (~solid_blocked)
@@ -1584,6 +1649,7 @@ __all__ = [
     "DEFAULT_SDF_EPS",
     "DEFAULT_SDF_MIN_STEP",
     "DEFAULT_SDF_STEPS",
+    "FOLIAGE_SCRIPTED_RANGE",
     "LONG_LINE_EPS",
     "LONG_LINE_RANGE",
     "RAY_KINDS",
