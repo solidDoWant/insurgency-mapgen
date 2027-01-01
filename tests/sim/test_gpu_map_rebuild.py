@@ -1365,3 +1365,135 @@ def test_empty_rows_preserves_canonical_interval_order_on_truncated_key_collisio
     for i in range(len(cell) - 1):
         if cell[i] == cell[i + 1]:
             assert (float(gap_low[i]), float(gap_high[i])) <= (float(gap_low[i + 1]), float(gap_high[i + 1]))
+
+
+def test_visible_many_borderline_fallback_matches_cpu_on_grazing_and_endpoint_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GPU `visible_many` and `walkable_many` match CPU Embree bit-for-bit on grazing edges, shared diagonals,
+    and endpoints within `[0.001, 0.01]` of a wall at large Hammer world coordinates."""
+    ox, oy = 2048.3, -1536.7
+    # Vertical wall at x=ox, y in [oy, oy+128], z in [0, 128] (two triangles sharing diagonal).
+    verts = np.array(
+        [
+            [ox, oy, 0.0],
+            [ox, oy + 128.0, 0.0],
+            [ox, oy + 128.0, 128.0],
+            [ox, oy, 128.0],
+        ],
+        dtype=np.float64,
+    )
+    faces = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    mesh = CollisionMesh(verts, faces)
+
+    segs: list[list[list[float]]] = []
+    # Grazing free boundary edges and corners of the wall.
+    for eps in (-1e-3, -1e-4, -1e-5, 0.0, 1e-5, 1e-4, 1e-3):
+        segs.append([[ox - 100.0, oy + eps, 64.0], [ox + 100.0, oy + eps, 64.0]])
+        segs.append([[ox - 100.0, oy + 128.0 - eps, 64.0], [ox + 100.0, oy + 128.0 - eps, 64.0]])
+        segs.append([[ox - 100.0, oy + 64.0, 128.0 - eps], [ox + 100.0, oy + 64.0, 128.0 - eps]])
+    # Shared interior diagonal edge (must not leak through crack).
+    for frac in (0.25, 0.5, 0.75):
+        segs.append([[ox - 100.0, oy + 128.0 * frac, 128.0 * frac], [ox + 100.0, oy + 128.0 * frac, 128.0 * frac]])
+    # Endpoints near the wall within [0.001, 0.02] to verify exact RAY_EPSILON = 0.01 inset parity.
+    for dist in (0.002, 0.005, 0.009, 0.01, 0.011, 0.02):
+        segs.append([[ox - dist, oy + 64.0, 64.0], [ox + 100.0, oy + 64.0, 64.0]])
+        segs.append([[ox - 100.0, oy + 64.0, 64.0], [ox + dist, oy + 64.0, 64.0]])
+    # Clean interior hit and clean miss (must NOT be flagged borderline).
+    segs.append([[ox - 100.0, oy + 32.0, 96.0], [ox + 100.0, oy + 32.0, 96.0]])  # clean hit
+    segs.append([[ox - 100.0, oy - 64.0, 64.0], [ox + 100.0, oy - 64.0, 64.0]])  # clean miss
+    segments = np.array(segs, dtype=np.float64)
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_vis = mesh.visible_many(segments)
+        cpu_walk = mesh.walkable_many(segments)
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_vis = mesh.visible_many(segments)
+        gpu_walk = mesh.walkable_many(segments)
+
+    np.testing.assert_array_equal(gpu_vis, cpu_vis)
+    np.testing.assert_array_equal(gpu_walk, cpu_walk)
+
+    # Verify XLA and Pallas-interpret agree on both visibility and borderline mask, and clean rays are not borderline.
+    intersector = mesh._get_gpu_intersector()
+    xla_vis, xla_border = intersector.visible_many(segments, use_pallas=False, return_borderline=True)
+    pal_vis, pal_border = intersector.visible_many(segments, use_pallas=True, interpret=True, return_borderline=True)
+    np.testing.assert_array_equal(pal_border, xla_border)
+    np.testing.assert_array_equal(pal_vis[~xla_border], xla_vis[~xla_border])
+    assert not xla_border[-2:].any()
+    assert not bool(xla_vis[-2])
+    assert bool(xla_vis[-1])
+
+
+def test_pair_visible_many_and_ray_visibility_gpu_matches_cpu_exact(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GPU two-stage `pair_visible_many` and `with_ray_visibility` (`simray`) match CPU Embree byte-for-byte
+    across XLA, Pallas-interpret, small chunk sizes, and the fixture BSP."""
+    mesh = _multi_room_mesh()
+    sim = _multi_room_sim()
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_sim = sim.with_ray_visibility(mesh)
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_sim = sim.with_ray_visibility(mesh)
+
+    assert cpu_sim.ray_visibility is not None
+    assert gpu_sim.ray_visibility is not None
+    np.testing.assert_array_equal(gpu_sim.ray_visibility, cpu_sim.ray_visibility)
+
+    # Stress Stage 1 + Stage 2 chunking and Pallas-interpret parity directly on `pair_visible_many`.
+    points = np.stack([np.vstack([a.center, (np.asarray(a.center) + np.asarray(a.corners)) / 2]) for a in sim.areas])
+    points[:, :, 2] += sim.eye_heights[:, None]
+    n = len(sim.areas)
+    src = np.array([i for i in range(n) for j in range(i + 1, n)], dtype=np.int32)
+    dst = np.array([j for i in range(n) for j in range(i + 1, n)], dtype=np.int32)
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_pairs = mesh.pair_visible_many(points, src, dst)
+    intersector = mesh._get_gpu_intersector()
+    for chunk_size in (16, 37, 256):
+        xla_vis, xla_b = intersector.pair_visible_many(points, src, dst, chunk_size=chunk_size, use_pallas=False)
+        pal_vis, pal_b = intersector.pair_visible_many(
+            points, src, dst, chunk_size=chunk_size, use_pallas=True, interpret=True
+        )
+        np.testing.assert_array_equal(pal_b, xla_b)
+        np.testing.assert_array_equal(pal_vis[~xla_b], xla_vis[~xla_b])
+        np.testing.assert_array_equal(xla_vis[~xla_b], cpu_pairs[~xla_b])
+
+    # Single-sample and empty-pair edge cases.
+    one_vis, one_b = intersector.pair_visible_many(points[:, :1, :], src, dst, use_pallas=False)
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_one = mesh.pair_visible_many(points[:, :1, :], src, dst)
+    np.testing.assert_array_equal(one_vis[~one_b], cpu_one[~one_b])
+    empty_vis, empty_b = intersector.pair_visible_many(points, np.zeros(0, np.int32), np.zeros(0, np.int32))
+    assert len(empty_vis) == 0
+    assert len(empty_b) == 0
+
+    # Fixture BSP end-to-end `with_ray_visibility` parity.
+    bsp = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    fix_sim = build_sim_map(bsp)
+    fix_mesh = fix_sim.collision_mesh()
+    with _raytrace_env(monkeypatch, "0"):
+        fix_cpu = fix_sim.with_ray_visibility(fix_mesh)
+    with _raytrace_env(monkeypatch, "1"):
+        fix_gpu = fix_sim.with_ray_visibility(fix_mesh)
+    assert fix_cpu.ray_visibility is not None
+    assert fix_gpu.ray_visibility is not None
+    np.testing.assert_array_equal(fix_gpu.ray_visibility, fix_cpu.ray_visibility)
+
+
+def test_inferlinks_gpu_matches_cpu_exact(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`with_inferred_walk_links` produces identical inferred edges under CPU and GPU raytracing."""
+    from mapgen.sim.inferlinks import with_inferred_walk_links  # noqa: PLC0415
+
+    bsp = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    fix_sim = build_sim_map(bsp)
+    base_edges = tuple(e for e in fix_sim.edges if not e.inferred)
+    base_sim = replace(fix_sim, edges=base_edges)
+    clip_mesh = load_collision_mesh(bsp, player_clip=True)
+
+    with _raytrace_env(monkeypatch, "0"):
+        cpu_linked = with_inferred_walk_links(base_sim, clip_mesh)
+    with _raytrace_env(monkeypatch, "1"):
+        gpu_linked = with_inferred_walk_links(base_sim, clip_mesh)
+
+    assert gpu_linked.edges == cpu_linked.edges

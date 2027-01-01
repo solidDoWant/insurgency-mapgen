@@ -2263,9 +2263,42 @@ class CollisionMesh:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each is `visible`."""
         pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
         if self._use_gpu_sight(len(pairs)):
-            result: NDArray[np.bool_] = self._get_gpu_intersector().visible_many(pairs)
+            result, borderline = self._get_gpu_intersector().visible_many(pairs, return_borderline=True)
+            if borderline.any():
+                need = np.flatnonzero(borderline)
+                result[need] = self._clear_many(pairs[need], self._intersector)
             return result
         return self._clear_many(pairs, self._intersector)
+
+    def pair_visible_many(self, points: ArrayLike, src_idx: ArrayLike, dst_idx: ArrayLike) -> NDArray[np.bool_]:
+        """For area sample points ``(A, S, 3)`` and index pairs ``(src_idx, dst_idx)`` of length P, return
+        whether each pair has at least one clear sight segment between any sample of src and any sample of dst."""
+        pts = np.asarray(points, dtype=np.float64)
+        src = np.asarray(src_idx, dtype=np.intp).reshape(-1)
+        dst = np.asarray(dst_idx, dtype=np.intp).reshape(-1)
+        if len(src) == 0:
+            return np.zeros(0, dtype=np.bool_)
+        if len(self._sight_faces) == 0:
+            return np.ones(len(src), dtype=np.bool_)
+        samples = pts.shape[1]
+        if self._use_gpu_sight(len(src) * samples * samples):
+            clear, borderline = self._get_gpu_intersector().pair_visible_many(pts, src, dst)
+            if borderline.any():
+                need = np.flatnonzero(borderline)
+                segments = np.empty((len(need), samples, samples, 2, 3), dtype=np.float64)
+                segments[:, :, :, 0] = pts[src[need]][:, :, None, :]
+                segments[:, :, :, 1] = pts[dst[need]][:, None, :, :]
+                clear[need] = (
+                    self._clear_many(segments.reshape(-1, 2, 3), self._intersector).reshape(len(need), -1).any(axis=1)
+                )
+            return clear
+        segments = np.empty((len(src), samples, samples, 2, 3), dtype=np.float64)
+        segments[:, :, :, 0] = pts[src][:, :, None, :]
+        segments[:, :, :, 1] = pts[dst][:, None, :, :]
+        return np.asarray(
+            self._clear_many(segments.reshape(-1, 2, 3), self._intersector).reshape(len(src), -1).any(axis=1),
+            dtype=np.bool_,
+        )
 
     def open_many(self, segments: ArrayLike, what: Stops) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3)), whether each crosses no part of the mesh that stops `what`."""
@@ -2334,7 +2367,10 @@ class CollisionMesh:
         """For an array of N segments (shape (N, 2, 3)), whether each is `walkable`."""
         pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
         if self._use_gpu_ground(len(pairs)):
-            result: NDArray[np.bool_] = self._get_ground_gpu_intersector().visible_many(pairs)
+            result, borderline = self._get_ground_gpu_intersector().visible_many(pairs, return_borderline=True)
+            if borderline.any():
+                need = np.flatnonzero(borderline)
+                result[need] = self._clear_many(pairs[need], self._ground_intersector)
             return result
         return self._clear_many(pairs, self._ground_intersector)
 

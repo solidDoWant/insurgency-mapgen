@@ -281,8 +281,8 @@ def ray_threads() -> int:
     return container_limits()[0]
 
 
-# Area pairs batched into one GPU ray-visibility call (~51k rays at 5x5 samples, <3 MiB host RAM).
-_GPU_PAIR_BATCH: Final = 2048
+# Area pairs batched into one GPU pair-visibility wave (65k int32 index pairs = 512 KiB host RAM).
+_GPU_PAIR_BATCH: Final = 65_536
 
 
 def _ray_matrix_gpu(
@@ -291,12 +291,11 @@ def _ray_matrix_gpu(
     mesh: CollisionMesh,
     max_range: float,
 ) -> npt.NDArray[np.bool_]:
-    """Compute the symmetric ray-visibility matrix in memory-bounded GPU batches."""
+    """Compute the symmetric ray-visibility matrix in memory-bounded GPU pair waves."""
     count = len(centers)
-    samples = points.shape[1]
     rows = np.zeros((count, count), dtype=bool)
-    src_parts: list[npt.NDArray[np.intp]] = []
-    dst_parts: list[npt.NDArray[np.intp]] = []
+    src_parts: list[npt.NDArray[np.int32]] = []
+    dst_parts: list[npt.NDArray[np.int32]] = []
     queued = 0
 
     def flush() -> None:
@@ -308,10 +307,7 @@ def _ray_matrix_gpu(
         src_parts.clear()
         dst_parts.clear()
         queued = 0
-        segments = np.empty((len(src), samples, samples, 2, 3), dtype=np.float64)
-        segments[:, :, :, 0] = points[src][:, :, None, :]
-        segments[:, :, :, 1] = points[dst][:, None, :, :]
-        clear = mesh.visible_many(segments.reshape(-1, 2, 3)).reshape(len(src), -1).any(axis=1)
+        clear = mesh.pair_visible_many(points, src, dst)
         if clear.any():
             rows[src[clear], dst[clear]] = True
 
@@ -319,11 +315,15 @@ def _ray_matrix_gpu(
         near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1
         if len(near) == 0:
             continue
-        for start in range(0, len(near), _GPU_PAIR_BATCH):
-            part = near[start : start + _GPU_PAIR_BATCH]
-            src_parts.append(np.full(len(part), i, dtype=np.intp))
+        near_i32 = near.astype(np.int32, copy=False)
+        pos = 0
+        while pos < len(near_i32):
+            room = _GPU_PAIR_BATCH - queued
+            part = near_i32[pos : pos + room]
+            src_parts.append(np.full(len(part), i, dtype=np.int32))
             dst_parts.append(part)
             queued += len(part)
+            pos += len(part)
             if queued >= _GPU_PAIR_BATCH:
                 flush()
     flush()
