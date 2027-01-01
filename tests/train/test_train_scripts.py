@@ -1638,6 +1638,33 @@ def test_lazy_map_padding_host_memory_scales_as_sum_not_n_times_max() -> None:
     assert sum(_map_spec_table_nbytes(s) for s in all_specs) == unpadded_total_bytes
 
 
+def test_exam_eval_stages_cpu_placed_map_spec_onto_default_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CPU-placed MapSpecs are staged onto jax.devices()[0] before JITted exam rollouts execute."""
+    cpu_dev = jax.devices("cpu")[0]
+    default_dev = jax.devices()[0]
+    base_spec = runner_mod.default_training_map_spec(num_agents=4, num_rays=8)
+    cpu_spec = base_spec._replace(
+        tables=jax.tree.map(lambda x: jax.device_put(x, cpu_dev) if isinstance(x, jax.Array) else x, base_spec.tables)
+    )
+
+    staged_targets: list[Any] = []
+    orig_device_put = jax.device_put
+
+    def _spy_device_put(x: Any, device: Any = None, *args: Any, **kwargs: Any) -> Any:
+        if x is cpu_spec.tables:
+            staged_targets.append(device)
+        return orig_device_put(x, device, *args, **kwargs)
+
+    monkeypatch.setattr(jax, "device_put", _spy_device_put)
+    cfg = CoreExamConfig(episodes_per_map=1, max_ticks=8, seed=11)
+    team_metrics = exams_eval_mod.evaluate_policy_on_map(cpu_spec, None, cfg=cfg, mode="scripted")
+    combat_metrics = exams_l0_mod.evaluate_l0_combat_on_map(cpu_spec, None, cfg=cfg, mode="scripted", max_ticks=8)
+
+    assert team_metrics.episodes == 1
+    assert combat_metrics.episodes == 1
+    assert staged_targets == [default_dev, default_dev]
+
+
 def test_train_l1_and_l2_dry_run_pfsp_self_play_and_counterattack_after_pass(tmp_path: Path) -> None:
     """Dry-run plans expose PFSP self-play flags, counterattack schedules, and variable nav schedules."""
     l0_ckpt = tmp_path / "l0" / "checkpoints" / "best"

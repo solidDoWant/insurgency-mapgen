@@ -48,7 +48,7 @@ from mapgen.sim.core import exams, train_runner
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, load_core_policy
 from mapgen.sim.core.exams_eval import _flat_act_cap
-from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc
+from mapgen.sim.core.map_bridge import MapSpec, default_game_weapon_stats_doc, tables_on_default_device
 from mapgen.sim.core.state import OUTCOME_ATTACK_WIN, OUTCOME_DEFEND_WIN, OUTCOME_TIMEOUT, SimState
 from mapgen.sim.core.step import (
     LEGACY_OBS_LAYOUT_VERSION,
@@ -1341,43 +1341,47 @@ def _run_map_rollout(
     min_order_hold_ticks: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run one map's replay rollout on the active JAX device and return host arrays."""
-    if level == "level2":
-        _validate_level2_replay_spec(folder, spec, policy_meta, l1_policy, l0_policy)
+    staged_tables = tables_on_default_device(spec.tables)
+    try:
+        if level == "level2":
+            _validate_level2_replay_spec(folder, spec, policy_meta, l1_policy, l0_policy)
+            return jax.device_get(
+                _rollout_level2(
+                    jax.random.PRNGKey(seed),
+                    staged_tables,
+                    (policy.params, policy.obs_norm),
+                    None if l1_policy is None else (l1_policy.params, l1_policy.obs_norm),
+                    None if l0_policy is None else (l0_policy.params, l0_policy.obs_norm),
+                    config=spec.config,
+                    rules=spec.rules,
+                    episodes=episodes,
+                    keep=keep,
+                    max_ticks=max_ticks,
+                    min_defenders=min_defenders,
+                    max_defenders=max_defenders,
+                    min_order_hold_ticks=min_order_hold_ticks,
+                    l2_meta=policy_meta,
+                    l1_meta=l1_meta,
+                    l0_meta=l0_meta,
+                )
+            )
         return jax.device_get(
-            _rollout_level2(
+            _rollout(
                 jax.random.PRNGKey(seed),
-                spec.tables,
+                staged_tables,
                 (policy.params, policy.obs_norm),
-                None if l1_policy is None else (l1_policy.params, l1_policy.obs_norm),
-                None if l0_policy is None else (l0_policy.params, l0_policy.obs_norm),
+                None if lower is None else (lower.params, lower.obs_norm),
                 config=spec.config,
                 rules=spec.rules,
                 episodes=episodes,
                 keep=keep,
                 max_ticks=max_ticks,
-                min_defenders=min_defenders,
-                max_defenders=max_defenders,
-                min_order_hold_ticks=min_order_hold_ticks,
-                l2_meta=policy_meta,
-                l1_meta=l1_meta,
-                l0_meta=l0_meta,
+                policy_meta=policy_meta,
+                lower_meta=lower_meta,
             )
         )
-    return jax.device_get(
-        _rollout(
-            jax.random.PRNGKey(seed),
-            spec.tables,
-            (policy.params, policy.obs_norm),
-            None if lower is None else (lower.params, lower.obs_norm),
-            config=spec.config,
-            rules=spec.rules,
-            episodes=episodes,
-            keep=keep,
-            max_ticks=max_ticks,
-            policy_meta=policy_meta,
-            lower_meta=lower_meta,
-        )
-    )
+    finally:
+        del staged_tables
 
 
 def export_level(

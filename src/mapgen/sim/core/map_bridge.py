@@ -796,6 +796,11 @@ def pad_single_map_spec(
     return spec._replace(tables=new_tables, config=new_cfg, rules=new_rules, source_digest=orig_digest)
 
 
+def tables_on_default_device(tables: SimStaticTables) -> SimStaticTables:
+    """Stage ``tables`` onto ``jax.devices()[0]`` so JITted rollouts run on the active accelerator."""
+    return jax.device_put(tables, jax.devices()[0])
+
+
 def pad_map_specs_to_common_shape(
     map_specs: Sequence[MapSpec],
     *,
@@ -845,4 +850,5 @@ __all__ = [
     "pad_sim_static_tables",
     "pad_single_map_spec",
     "resolve_weapon_stats_doc",
+    "tables_on_default_device",
 ]
