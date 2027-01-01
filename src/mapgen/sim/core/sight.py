@@ -31,7 +31,8 @@ from mapgen.sim.core.doors import (
     segment_intersects_aabb,
 )
 from mapgen.sim.core.perception_pallas import (
-    perception_pre_bvh_pairs_pallas,
+    dynamic_solid_blocks_pairs_pallas,
+    obscurants_blocks_pairs_pallas,
     resolve_perception_use_pallas,
 )
 from mapgen.sim.core.rays_pallas import (
@@ -1167,7 +1168,7 @@ def _lighting_and_glare_miss(
     config: SimConfig,
     *,
     live: jax.Array,
-    base_los: jax.Array | None,
+    base_los: jax.Array,
     gear: GearToggleState | None,
     full_light: float,
     dark_miss_max: float,
@@ -1206,7 +1207,6 @@ def _lighting_and_glare_miss(
     nvg_on = live & gear.nvg_on.astype(jnp.bool_)
 
     if config.enable_low_light:
-        assert base_los is not None
         target_area_light = _lookup_area_light(agents, tables, full_light)
         beam_light = flashlight_beam_light(eyes, agents.yaw, agents.pitch, sight=base_los, lit=light_on)
         shows = weaponlight_shows_to(eyes, agents.yaw, agents.pitch, light_on=light_on, laser_on=laser_on)
@@ -1232,7 +1232,6 @@ def _lighting_and_glare_miss(
         dark_miss = jnp.zeros((batch, num_agents, num_agents), dtype=jnp.float32)
 
     if config.enable_glare:
-        assert base_los is not None
         glare_miss = glare_miss_chance(
             eyes,
             agents.yaw,
@@ -1315,69 +1314,42 @@ def _update_held_look(
     return next_held_ok, next_held_ttl
 
 
-def _resolve_pre_bvh_pairs(
+def _resolve_obscurants_and_solids(
     eyes: jax.Array,
-    agents: AgentState,
     world: WorldDynamicState,
     tables: SimStaticTables,
     config: SimConfig,
     *,
     live: jax.Array,
+    pair_live: jax.Array,
+    area_vis: jax.Array,
+    in_range: jax.Array,
+    in_fov: jax.Array,
     flash_ok: jax.Array,
-    sight_range: float,
-    fov_deg: float,
+    diff: jax.Array,
+    dist_sq: jax.Array,
     smoke_radius: float,
     smoke_life: int,
     fire_radius: float,
     gear: GearToggleState | None,
     use_pallas: bool | None,
     pallas_interpret: bool,
-) -> tuple[jax.Array, jax.Array, jax.Array | None]:
-    """Compute ``(obscured, pre_gate, base_los)`` via fused Pallas-Triton kernel or pure JAX."""
-    need_base_los = (gear is not None) and (config.enable_low_light or config.enable_glare)
+) -> tuple[jax.Array, jax.Array]:
+    """Compute ``(obscured, solid_blocked)`` via Pallas-Triton on GPU or pure JAX fallback."""
     if resolve_perception_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
         smoke_radii = _smoke_sphere_radius(world.smoke_ttl, smoke_radius, smoke_life)
-        masks = perception_pre_bvh_pairs_pallas(
-            eyes,
-            agents,
-            world,
-            tables,
-            live=live,
-            flash_ok=flash_ok,
-            smoke_radii=smoke_radii,
-            sight_range=sight_range,
-            fov_deg=fov_deg,
-            fire_radius=fire_radius,
-            is_night_map=config.is_night_map,
-            night_dark_scale=DEFAULT_NIGHT_DARK_RANGE_SCALE,
-            night_full_scale=DEFAULT_NIGHT_LIGHT_SPOT_SCALE,
-            gear=gear,
-            need_base_los=need_base_los,
-            interpret=pallas_interpret,
-        )
-        return masks.obscured, masks.pre_gate, masks.base_los
-
-    num_agents = agents.pos.shape[1]
-    eye_self = jnp.eye(num_agents, dtype=jnp.bool_)[None, :, :]
-    pair_live = live[:, :, None] & live[:, None, :] & (~eye_self)
-    area_vis = _lookup_area_sight(agents, tables)
-
-    diff = eyes[:, None, :, :] - eyes[:, :, None, :]
-    dist_sq = jnp.sum(diff * diff, axis=-1)
-    if config.is_night_map:
-        pair_range = _night_pair_range(diff, agents.yaw, sight_range, gear)
-        in_range = dist_sq <= (pair_range * pair_range)
-    else:
-        in_range = dist_sq <= jnp.float32(sight_range * sight_range)
-    in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg, diff=diff, dist_sq=dist_sq)
-
+        obscured = obscurants_blocks_pairs_pallas(eyes, world, smoke_radii, fire_radius, interpret=pallas_interpret)
+        fast_gate = pair_live & area_vis & in_range & in_fov & (~obscured) & flash_ok
+        if gear is not None and (config.enable_low_light or config.enable_glare):
+            lane_has_light = jnp.any(live & gear.light_on.astype(jnp.bool_), axis=-1)
+            need_solid = fast_gate | (pair_live & area_vis & lane_has_light[:, None, None])
+        else:
+            need_solid = fast_gate
+        solid_blocked = dynamic_solid_blocks_pairs_pallas(eyes, world, tables, need_solid, interpret=pallas_interpret)
+        return obscured, solid_blocked
     smoke_blocked = _smoke_blocks_pairs(eyes, world, smoke_radius, smoke_life, diff=diff, dist_sq=dist_sq)
     fire_blocked = _fire_blocks_pairs(eyes, world, fire_radius, diff=diff)
-    obscured = smoke_blocked | fire_blocked
-    solid_blocked = _dynamic_solid_blocks_pairs(eyes, world, tables)
-    pre_gate = pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok
-    base_los = (pair_live & area_vis & (~solid_blocked)) if need_base_los else None
-    return obscured, pre_gate, base_los
+    return smoke_blocked | fire_blocked, _dynamic_solid_blocks_pairs(eyes, world, tables)
 
 
 def step_perception(  # noqa: PLR0917
@@ -1416,7 +1388,7 @@ def step_perception(  # noqa: PLR0917
     visibility, obscurant, dynamic-solid, lighting/glare, and held-look pipeline to fused
     Pallas-Triton kernel(s). Compatible with ``jax.jit``, ``donate_argnums``, and ``jax.vmap``.
     """
-    batch = agents.pos.shape[0]
+    batch, num_agents = agents.pos.shape[0], agents.pos.shape[1]
     cur_tick = jnp.zeros((batch,), dtype=jnp.int32) if tick is None else tick.astype(jnp.int32)
     cur_tick = jnp.broadcast_to(cur_tick, (batch,)) if cur_tick.ndim == 0 else cur_tick
 
@@ -1432,17 +1404,33 @@ def step_perception(  # noqa: PLR0917
         flash_full_ticks=flash_full_ticks,
     )
 
-    # Fused pre-BVH pairwise gating, obscurants, and dynamic solids.
-    obscured, pre_gate, base_los = _resolve_pre_bvh_pairs(
+    # Base area-visibility lookup and range/FOV gating.
+    eye_self = jnp.eye(num_agents, dtype=jnp.bool_)[None, :, :]
+    pair_live = live[:, :, None] & live[:, None, :] & (~eye_self)
+    area_vis = _lookup_area_sight(agents, tables)
+
+    diff = eyes[:, None, :, :] - eyes[:, :, None, :]
+    dist_sq = jnp.sum(diff * diff, axis=-1)
+    if config.is_night_map:
+        pair_range = _night_pair_range(diff, agents.yaw, sight_range, gear)
+        in_range = dist_sq <= (pair_range * pair_range)
+    else:
+        in_range = dist_sq <= jnp.float32(sight_range * sight_range)
+    in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg, diff=diff, dist_sq=dist_sq)
+
+    obscured, solid_blocked = _resolve_obscurants_and_solids(
         eyes,
-        agents,
         world,
         tables,
         config,
         live=live,
+        pair_live=pair_live,
+        area_vis=area_vis,
+        in_range=in_range,
+        in_fov=in_fov,
         flash_ok=flash_ok,
-        sight_range=sight_range,
-        fov_deg=fov_deg,
+        diff=diff,
+        dist_sq=dist_sq,
         smoke_radius=smoke_radius,
         smoke_life=smoke_life,
         fire_radius=fire_radius,
@@ -1452,6 +1440,7 @@ def step_perception(  # noqa: PLR0917
     )
 
     # Per-area darkness, flashlight illumination/reveal, laser reveal, and flashlight glare.
+    base_los = pair_live & area_vis & (~solid_blocked)
     dark_miss, glare_miss, no_light_glare_miss = _lighting_and_glare_miss(
         eyes,
         agents,
@@ -1476,7 +1465,7 @@ def step_perception(  # noqa: PLR0917
         no_light_glare_miss=no_light_glare_miss,
     )
 
-    pre_bvh_sight = pre_gate & next_held_ok
+    pre_bvh_sight = pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok & next_held_ok
     if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
         geom_blocked = _bvh_blocks_pairs(
             eyes,
