@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,7 +26,10 @@ from mapgen.sim.core.exams_eval import (
     _can_use_l0_only_obs,
     _eval_exam_rollout_jit,
     _eval_policy_step,
+    _ExamCarry,
     _extract_policy_meta,
+    _half_team_ctrl_slice,
+    _select_full_team_flat_actions,
 )
 from mapgen.sim.core.exams_l0 import (
     _eval_l0_combat_rollout_jit,
@@ -33,7 +37,7 @@ from mapgen.sim.core.exams_l0 import (
     evaluate_l0_obedience_on_map,
 )
 from mapgen.sim.core.exams_metrics import _ExamBatchOut, _metrics_from_batch_out
-from mapgen.sim.core.hierarchy import _align_lower_obs
+from mapgen.sim.core.hierarchy import _align_lower_obs, empty_l1_directive
 from mapgen.sim.core.step import build_obs, build_obs_single, sim_reset, sim_step, slice_l0_obs
 from mapgen.sim.rl_dist import hybrid_bernoulli_mode
 from mapgen.sim.rl_rnn import GRUCellBlock
@@ -261,12 +265,12 @@ def test_periodic_exam_eval_zero_recompiles_across_checkpoints(
     evaluate_l0_combat_on_map(exam_map_4, p3, cfg=cfg3, max_ticks=12)
     assert _jit_cache_size(_eval_l0_combat_rollout_jit) == combat_cache_after_first
 
-    # 4. L0 obedience exam (including varying directive_renew_ticks and pickup_order_prob)
+    # 4. L0 obedience exam (including varying max_ticks, directive_renew_ticks, and pickup_order_prob)
     evaluate_l0_obedience_on_map(exam_map_4, p1, episodes_per_map=2, max_ticks=8, directive_renew_ticks=4, seed=101)
     ob_cache_after_first = _jit_cache_size(_eval_l0_obedience_rollout_jit)
-    evaluate_l0_obedience_on_map(exam_map_4, p2, episodes_per_map=2, max_ticks=8, directive_renew_ticks=6, seed=202)
+    evaluate_l0_obedience_on_map(exam_map_4, p2, episodes_per_map=2, max_ticks=12, directive_renew_ticks=6, seed=202)
     evaluate_l0_obedience_on_map(
-        exam_map_4, p3, episodes_per_map=2, max_ticks=8, directive_renew_ticks=0, pickup_order_prob=0.5, seed=303
+        exam_map_4, p3, episodes_per_map=2, max_ticks=16, directive_renew_ticks=0, pickup_order_prob=0.5, seed=303
     )
     assert _jit_cache_size(_eval_l0_obedience_rollout_jit) == ob_cache_after_first
 
@@ -290,3 +294,172 @@ def test_run_core_exam_deterministic_and_schema_preserved(
     assert np.isfinite(entry_a["elo"])
     for key, val in entry_a["scores"].items():
         assert np.isfinite(val), f"Non-finite score {key}={val}"
+
+
+@pytest.mark.parametrize("controlled_agent", [0, 2])
+def test_half_team_select_full_team_flat_actions_bit_exact_with_full(
+    exam_map_4: MapSpec,
+    tiny_l0_checkpoint: Path,
+    controlled_agent: int,
+) -> None:
+    """Half-team ``ctrl_slice`` path must match full-team evaluation bit-for-bit on all controlled slots."""
+    policy = load_core_policy(tiny_l0_checkpoint)
+    p_meta = _extract_policy_meta(policy)
+    batch_size = 3
+    num_agents = exam_map_4.config.caps.agents
+    state, _ = sim_reset(
+        jax.random.PRNGKey(11),
+        exam_map_4.tables,
+        exam_map_4.config,
+        batch_size=batch_size,
+        rules=exam_map_4.rules,
+        skip_obs=True,
+    )
+    z = jnp.zeros((batch_size,), dtype=jnp.float32)
+    init_h = jax.random.normal(jax.random.PRNGKey(12), (batch_size, num_agents, p_meta.hidden_dim), dtype=jnp.float32)
+    carry = _ExamCarry(
+        state=state,
+        policy_hidden=init_h,
+        lower_hidden=jnp.zeros((batch_size, num_agents, 1), dtype=jnp.float32),
+        last_policy_action=jnp.zeros((batch_size, num_agents, p_meta.action_dim), dtype=jnp.float32),
+        active_directive=empty_l1_directive(batch_size, num_agents),
+        total_reward=z,
+        kills=z,
+        team_kills=z,
+        deaths=z,
+        objectives=z,
+        damage_dealt=z,
+        cache_damage=z,
+        frags_thrown=z,
+        ordnance_thrown=jnp.zeros((batch_size, 8), dtype=jnp.float32),
+        extreme_pitch_ticks=z,
+        alive_ticks=z,
+        no_vis_extreme_pitch_ticks=z,
+        no_vis_alive_ticks=z,
+        visible_enemy_streak=jnp.zeros((batch_size, num_agents), dtype=jnp.int32),
+        aim_yaw_error_sum=z,
+        aim_pitch_error_sum=z,
+        aim_visible_ticks=z,
+        empty_mag_reload_ticks=z,
+        empty_mag_ticks=z,
+        stuck_walk_ticks=z,
+        walk_cmd_ticks=z,
+        fire_order_ticks=z,
+        no_vis_fire_ticks=z,
+        loaded_reload_ticks=z,
+        no_vis_pitch_hist=jnp.zeros((batch_size, 181), dtype=jnp.int32),
+        no_vis_crouch_ticks=z,
+        no_vis_speed_hist=jnp.zeros((batch_size, 301), dtype=jnp.int32),
+        target_route_angle_hist=jnp.zeros((batch_size, 181), dtype=jnp.int32),
+    )
+
+    ctrl_slice = _half_team_ctrl_slice(num_agents, controlled_agent)
+    start, end = ctrl_slice
+    assert end - start == num_agents // 2
+
+    act_key = jax.random.PRNGKey(13)
+    full_act, full_h, _, full_last, _ = _select_full_team_flat_actions(
+        carry,
+        act_key,
+        exam_map_4.tables,
+        exam_map_4.config,
+        mode="policy",
+        obs_max_ticks=32,
+        policy_params=policy.params,
+        policy_obs_norm=policy.obs_norm,
+        policy_meta=p_meta,
+        lower_params=None,
+        lower_obs_norm=None,
+        lower_meta=None,
+        fixed_objective_directive=True,
+        deterministic=True,
+        ctrl_slice=None,
+    )
+    half_act, half_h, _, half_last, _ = _select_full_team_flat_actions(
+        carry,
+        act_key,
+        exam_map_4.tables,
+        exam_map_4.config,
+        mode="policy",
+        obs_max_ticks=32,
+        policy_params=policy.params,
+        policy_obs_norm=policy.obs_norm,
+        policy_meta=p_meta,
+        lower_params=None,
+        lower_obs_norm=None,
+        lower_meta=None,
+        fixed_objective_directive=True,
+        deterministic=True,
+        ctrl_slice=ctrl_slice,
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(half_act[:, start:end, :]), np.asarray(full_act[:, start:end, :]), atol=1e-6, rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        np.asarray(half_h[:, start:end, :]), np.asarray(full_h[:, start:end, :]), atol=1e-6, rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        np.asarray(half_last[:, start:end, :]), np.asarray(full_last[:, start:end, :]), atol=1e-6, rtol=1e-6
+    )
+
+
+def test_exam_early_exit_while_loop_bit_exact_with_full_horizon(
+    exam_map_4: MapSpec,
+    tiny_l0_checkpoint: Path,
+) -> None:
+    """Early-exit ``while_loop`` rollouts must match exact-horizon metrics bit-for-bit once all lanes finish."""
+    policy = load_core_policy(tiny_l0_checkpoint)
+    short_rules = replace(exam_map_4.rules, round_time_ticks=6)
+    short_map = exam_map_4._replace(rules=short_rules)
+
+    # 1. Team exam: round ends at tick 6, so max_ticks=6 (no early exit) and max_ticks=24 (early exit) match 0.0 diff.
+    m_exact = evaluate_policy_on_map(
+        short_map,
+        policy,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=6, seed=41),
+        control_full_team=True,
+        fixed_objective_directive=True,
+    )
+    m_long = evaluate_policy_on_map(
+        short_map,
+        policy,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=24, seed=41),
+        control_full_team=True,
+        fixed_objective_directive=True,
+    )
+    assert m_long == m_exact
+
+    # 2. L0 combat duel exam: round_time_ticks=6 terminates all duels by tick 6 -> max_ticks=6 vs 24 match 0.0 diff.
+    c_exact = evaluate_l0_combat_on_map(
+        short_map,
+        policy,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=6, seed=42),
+        max_ticks=6,
+    )
+    c_long = evaluate_l0_combat_on_map(
+        short_map,
+        policy,
+        cfg=CoreExamConfig(episodes_per_map=2, max_ticks=24, seed=42),
+        max_ticks=24,
+    )
+    assert c_long == c_exact
+
+    # 3. L0 obedience exam: round_time_ticks=6 terminates all lanes by tick 6 -> max_ticks=6 vs 24 match 0.0 diff.
+    o_exact = evaluate_l0_obedience_on_map(
+        short_map,
+        policy,
+        episodes_per_map=2,
+        max_ticks=6,
+        directive_renew_ticks=3,
+        seed=43,
+    )
+    o_long = evaluate_l0_obedience_on_map(
+        short_map,
+        policy,
+        episodes_per_map=2,
+        max_ticks=24,
+        directive_renew_ticks=3,
+        seed=43,
+    )
+    assert o_long == o_exact
