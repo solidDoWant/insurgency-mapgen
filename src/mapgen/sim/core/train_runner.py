@@ -291,7 +291,7 @@ def _init_train_state_and_steps(
     init_tables_0 = (
         pad_sim_static_tables(map_specs[0].tables, pad_target, device=default_dev)
         if pad_target is not None
-        else map_specs[0].tables
+        else jax.device_put(map_specs[0].tables, default_dev)
     )
     base_train_state = init_train_state(
         k_init, env_specs[0], jit_reset_fns[0], init_tables_0, rl_cfg, extract_state_fn=extract_0
