@@ -30,6 +30,7 @@ from mapgen.sim.core.movement_pallas import (
     integrate_substeps_pallas,
     lean_wall_blocked_pallas,
     sample_headroom_pallas,
+    separation_slide_and_area_pallas,
     supports_pallas_area_grid,
     supports_pallas_multifloor,
     update_area_indices_pallas,
@@ -1529,7 +1530,7 @@ def _query_headroom(
     agents: AgentState,
     tables: SimStaticTables,
     *,
-    live: jax.Array,
+    need_headroom: jax.Array,
     origin: jax.Array,
     cell_size: float,
     body_radius: float,
@@ -1550,7 +1551,7 @@ def _query_headroom(
             tables.hull_free,
             agents.pos,
             agents.on_ground,
-            live,
+            need_headroom,
             origin_xy=origin,
             cell_size=cell_size,
             body_radius=body_radius,
@@ -1664,11 +1665,32 @@ def _apply_separation_and_area(
     separation_z_band: float,
     world: WorldDynamicState | None,
     body_height: jax.Array,
+    z_unsnapped: jax.Array,
     pallas_active: bool,
     pallas_mf: bool,
     pallas_interpret: bool,
 ) -> tuple[jax.Array, jax.Array]:
     """Resolve pairwise keepapart separation wall-slide and update nearest nav area indices."""
+    if pallas_mf and supports_pallas_area_grid(tables):
+        return separation_slide_and_area_pallas(
+            pos,
+            agents.team,
+            agents.area_idx,
+            tables,
+            on_ground=on_ground,
+            live=live,
+            sep_live=sep_live,
+            active_mask=agents.active_mask,
+            dt=dt,
+            origin_xy=origin,
+            cell_size=cell_size,
+            body_radius=body_radius,
+            z_band=separation_z_band,
+            world=world,
+            body_height=body_height,
+            z_unsnapped=z_unsnapped,
+            interpret=pallas_interpret,
+        )
     sep_delta = _pairwise_separation(
         pos,
         sep_live,
@@ -1765,10 +1787,15 @@ def step_movement(
         agents, action, firing, live
     )
 
+    max_stance = STANCE_PRONE if config.enable_prone else STANCE_CROUCH
+    want_stance = jnp.clip(effective_action.want_stance.astype(jnp.int8), STANCE_STAND, max_stance)
+    need_headroom = (
+        live & (want_stance < agents.stance.astype(jnp.int8)) & (motor.stance_timer <= jnp.float32(TIME_SLACK))
+    )
     headroom = _query_headroom(
         agents,
         tables,
-        live=live,
+        need_headroom=need_headroom,
         origin=origin,
         cell_size=cell_size,
         body_radius=body_radius,
@@ -1923,6 +1950,7 @@ def step_movement(
     next_alive = agents.alive & ((~agents.active_mask) | (next_health > jnp.float32(0.0)))
 
     sep_live = live & next_alive
+    z_unsnapped = on_ground & ((~init_on_ground) | (pos[..., 2] != agents.pos[..., 2].astype(jnp.float32)))
     pos, next_area_idx = _apply_separation_and_area(
         pos,
         agents,
@@ -1937,6 +1965,7 @@ def step_movement(
         separation_z_band=separation_z_band,
         world=world,
         body_height=body_height,
+        z_unsnapped=z_unsnapped,
         pallas_active=pallas_active,
         pallas_mf=pallas_mf,
         pallas_interpret=pallas_interpret,

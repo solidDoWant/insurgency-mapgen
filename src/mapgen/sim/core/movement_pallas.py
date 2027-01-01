@@ -1,15 +1,19 @@
 """Fused Pallas-Triton GPU kernels for ``mapgen.sim.core.movement`` with CPU interpret support.
 
 Accelerates the dominant memory-bound grid and table lookups inside ``step_movement``:
-- ``sample_headroom_pallas``: multi-floor ``HullField`` ceiling headroom query.
+- ``sample_headroom_pallas``: multi-floor ``HullField`` ceiling headroom query with
+  per-block short-circuiting when no agent in the block is rising.
 - ``lean_wall_blocked_pallas``: 3-line lean sweep with per-block short-circuiting when no
   agent in the block requests a lean.
 - ``integrate_substeps_pallas``: fused multi-substep velocity integration, wall-slide
-  (with full -> X -> Y short-circuiting), dynamic door/breakable AABB checks, airborne
-  ceiling checks, gravity, landing, and fall damage in a single kernel launch.
-- ``wall_slide_step_pallas``: fused single wall-slide step (used for pairwise separation).
+  (with full -> X -> Y short-circuiting), dynamic door/breakable AABB checks (with
+  per-lane obstacle flag early-out), airborne ceiling checks, gravity, landing, and fall
+  damage in a single kernel launch.
+- ``wall_slide_step_pallas``: fused single wall-slide step.
 - ``update_area_indices_pallas``: fused ``area_grid`` K-slot candidate lookup and nearest
   nav-area center search in registers without materializing ``[B, A, K, 3]`` tensors.
+- ``separation_slide_and_area_pallas``: per-lane fused pairwise separation + zero-delta-
+  gated wall-slide + ``area_grid`` nearest-area search in one kernel launch.
 
 All kernels process ``PALLAS_BLOCK_SIZE = 64`` agents per Triton program over flattened
 ``N = B * A`` agents with masked boundary loads and padded coalesced stores so arbitrary
@@ -37,6 +41,8 @@ from mapgen.sim.core.doors import (
 from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.state import NO_INDEX, STANCE_CROUCH, SimStaticTables, WorldDynamicState
 from mapgen.sim.hullfield import GRAVITY, STANCE_HEIGHTS, STEP_HEIGHT
+from mapgen.sim.keepapart import PUSH as KEEPAPART_PUSH
+from mapgen.sim.keepapart import REACH as KEEPAPART_REACH
 
 PALLAS_BLOCK_SIZE: Final[int] = 64
 _AIR_TOUCH_TOLERANCE: Final[float] = 1e-3
@@ -72,6 +78,7 @@ class _DynamicObstacles:
     breakables_batched: bool
     brk_bounds: jax.Array  # float32[K, 6] or [B*K, 6]
     brk_intact: jax.Array  # uint8[B, K]
+    lane_obs_flags: jax.Array  # uint8[B]  bit0=any door blocking, bit1=any breakable intact
 
 
 def _any_lane_triton(mask: jax.Array) -> jax.Array:
@@ -157,11 +164,13 @@ def _prepare_dynamic_obstacles(
             raw_b, _ = resolve_door_tables(tables, 1)
             door_bounds_flat = raw_b[0].astype(jnp.float32)
         door_blocking_u8 = door_blocking_b.astype(jnp.uint8)
+        has_door_u8 = jnp.any(door_blocking_b, axis=-1).astype(jnp.uint8)
     else:
         num_doors = 0
         doors_batched = False
         door_bounds_flat = dummy_bounds
         door_blocking_u8 = dummy_flags
+        has_door_u8 = jnp.zeros((batch_size,), dtype=jnp.uint8)
 
     if world is not None and tables.breakable_bounds is not None:
         brk_bounds_b, _, brk_intact_b = active_breakable_blocks(world, tables, batch_size)
@@ -173,11 +182,13 @@ def _prepare_dynamic_obstacles(
             raw_k, _, _ = resolve_breakable_tables(tables, 1)
             brk_bounds_flat = raw_k[0].astype(jnp.float32)
         brk_intact_u8 = brk_intact_b.astype(jnp.uint8)
+        has_brk_u8 = jnp.where(jnp.any(brk_intact_b, axis=-1), jnp.uint8(2), jnp.uint8(0))
     else:
         num_breakables = 0
         breakables_batched = False
         brk_bounds_flat = dummy_bounds
         brk_intact_u8 = dummy_flags
+        has_brk_u8 = jnp.zeros((batch_size,), dtype=jnp.uint8)
 
     return _DynamicObstacles(
         num_doors=num_doors,
@@ -188,6 +199,7 @@ def _prepare_dynamic_obstacles(
         breakables_batched=breakables_batched,
         brk_bounds=brk_bounds_flat,
         brk_intact=brk_intact_u8,
+        lane_obs_flags=(has_door_u8 | has_brk_u8).astype(jnp.uint8),
     )
 
 
@@ -231,8 +243,8 @@ def _triton_sample_hullfield_floor(
 
     init_carry = (
         active_mask,
-        jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
-        jnp.full((PALLAS_BLOCK_SIZE,), neg_big, dtype=jnp.float32),
+        jnp.zeros_like(active_mask),
+        jnp.full_like(cur_z, neg_big),
     )
 
     def cell_body(
@@ -254,8 +266,8 @@ def _triton_sample_hullfield_floor(
         safe_gx = jnp.clip(gx, jnp.int32(0), jnp.int32(cfg.grid_w - 1))
         safe_gy = jnp.clip(gy, jnp.int32(0), jnp.int32(cfg.grid_h - 1))
 
-        cell_ok = jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
-        pt_floor = jnp.full((PALLAS_BLOCK_SIZE,), neg_big, dtype=jnp.float32)
+        cell_ok = jnp.zeros_like(active_mask)
+        pt_floor = jnp.full_like(cur_z, neg_big)
         for layer_idx in range(cfg.num_layers):
             row = _hull_row_index(b_idx, layer_idx, safe_gx, cfg)
             f_l = load_fn(hull_grid_ref.at[row, safe_gy], mask=load_mask, other=nan_f)
@@ -373,7 +385,7 @@ def _triton_check_aabb_list(
         need = active_mask & (~cur_blocked)
         flag_u8 = load_fn(flag_ref.at[b_idx, i], mask=need, other=jnp.uint8(0))
         chk = need & (flag_u8 != jnp.uint8(0))
-        row = b_idx * jnp.int32(count) + i if batched else jnp.broadcast_to(i, (PALLAS_BLOCK_SIZE,))
+        row = b_idx * jnp.int32(count) + i if batched else jnp.broadcast_to(i, b_idx.shape)
         bx_lo = load_fn(bounds_ref.at[row, 0], mask=chk, other=zero)
         by_lo = load_fn(bounds_ref.at[row, 1], mask=chk, other=zero)
         bz_lo = load_fn(bounds_ref.at[row, 2], mask=chk, other=zero)
@@ -396,7 +408,7 @@ def _triton_check_aabb_list(
 
 def _triton_check_footprint(
     hull_refs: tuple[Any, Any],
-    obs_refs: tuple[Any, Any, Any, Any],
+    obs_refs: tuple[Any, Any, Any, Any, Any],
     *,
     px: jax.Array,
     py: jax.Array,
@@ -428,38 +440,53 @@ def _triton_check_footprint(
     )
     if obs.num_doors == 0 and obs.num_breakables == 0:
         return base_ok, sup_z
-    door_b_ref, door_blk_ref, brk_b_ref, brk_int_ref = obs_refs
+    door_b_ref, door_blk_ref, brk_b_ref, brk_int_ref, lane_flags_ref = obs_refs
+    lflags = load_fn(lane_flags_ref.at[b_idx], mask=base_ok, other=jnp.uint8(0)).astype(jnp.int32)
+    has_door = (lflags & jnp.int32(1)) != jnp.int32(0)
+    has_brk = (lflags & jnp.int32(2)) != jnp.int32(0)
     r = jnp.float32(cfg.body_radius)
     aabb = (px - r, px + r, py - r, py + r, cur_z + jnp.float32(1.0), cur_z + jnp.maximum(body_h, jnp.float32(2.0)))
-    blocked = jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
-    blocked = _triton_check_aabb_list(
-        door_b_ref,
-        door_blk_ref,
-        count=obs.num_doors,
-        batched=obs.doors_batched,
-        aabb=aabb,
-        b_idx=b_idx,
-        active_mask=base_ok,
-        blocked=blocked,
-        load_fn=load_fn,
-    )
-    blocked = _triton_check_aabb_list(
-        brk_b_ref,
-        brk_int_ref,
-        count=obs.num_breakables,
-        batched=obs.breakables_batched,
-        aabb=aabb,
-        b_idx=b_idx,
-        active_mask=base_ok,
-        blocked=blocked,
-        load_fn=load_fn,
-    )
+    blocked = jnp.zeros_like(base_ok)
+    if obs.num_doors > 0:
+        door_active = base_ok & has_door
+        blocked = jax.lax.cond(
+            _any_lane_triton(door_active),
+            lambda: _triton_check_aabb_list(
+                door_b_ref,
+                door_blk_ref,
+                count=obs.num_doors,
+                batched=obs.doors_batched,
+                aabb=aabb,
+                b_idx=b_idx,
+                active_mask=door_active,
+                blocked=blocked,
+                load_fn=load_fn,
+            ),
+            lambda: blocked,
+        )
+    if obs.num_breakables > 0:
+        brk_active = base_ok & (~blocked) & has_brk
+        blocked = jax.lax.cond(
+            _any_lane_triton(brk_active),
+            lambda: _triton_check_aabb_list(
+                brk_b_ref,
+                brk_int_ref,
+                count=obs.num_breakables,
+                batched=obs.breakables_batched,
+                aabb=aabb,
+                b_idx=b_idx,
+                active_mask=brk_active,
+                blocked=blocked,
+                load_fn=load_fn,
+            ),
+            lambda: blocked,
+        )
     return base_ok & (~blocked), sup_z
 
 
 def _triton_wall_slide_step(
     hull_refs: tuple[Any, Any],
-    obs_refs: tuple[Any, Any, Any, Any],
+    obs_refs: tuple[Any, Any, Any, Any, Any],
     *,
     px: jax.Array,
     py: jax.Array,
@@ -504,13 +531,13 @@ def _triton_wall_slide_step(
     ok_x, z_x = jax.lax.cond(
         _any_lane_triton(need_x),
         lambda: _chk(cand_full_x, py, need_x),
-        lambda: (jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_), cur_z),
+        lambda: (jnp.zeros_like(active_mask), cur_z),
     )
     need_y = need_x & (~ok_x)
     ok_y, z_y = jax.lax.cond(
         _any_lane_triton(need_y),
         lambda: _chk(px, cand_full_y, need_y),
-        lambda: (jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_), cur_z),
+        lambda: (jnp.zeros_like(active_mask), cur_z),
     )
 
     new_x = jnp.where(ok_full, cand_full_x, jnp.where(ok_x, cand_full_x, px))
@@ -699,27 +726,32 @@ def sample_headroom_pallas(
         zero = jnp.float32(0.0)
         live_u8 = load_fn(live_ref.at[safe_idx], mask=in_bounds, other=jnp.uint8(0))
         active = in_bounds & (live_u8 != jnp.uint8(0))
-        px = load_fn(pos_ref.at[safe_idx, 0], mask=active, other=zero)
-        py = load_fn(pos_ref.at[safe_idx, 1], mask=active, other=zero)
-        pz = load_fn(pos_ref.at[safe_idx, 2], mask=active, other=zero)
-        og_u8 = load_fn(og_ref.at[safe_idx], mask=active, other=jnp.uint8(0))
-        ox = load_fn(orig_ref.at[b_idx, 0], mask=active, other=zero)
-        oy = load_fn(orig_ref.at[b_idx, 1], mask=active, other=zero)
-        max_rise = jnp.where(og_u8 != jnp.uint8(0), jnp.float32(STEP_HEIGHT), jnp.float32(_AIR_TOUCH_TOLERANCE))
 
-        _, headroom = _triton_sample_ceiling_and_headroom(
-            (hg_ref, hf_ref),
-            px=px,
-            py=py,
-            cur_z=pz,
-            ox=ox,
-            oy=oy,
-            b_idx=b_idx,
-            max_rise=max_rise,
-            active_mask=active,
-            cfg=cfg,
-            load_fn=load_fn,
-        )
+        def _query() -> jax.Array:
+            px = load_fn(pos_ref.at[safe_idx, 0], mask=active, other=zero)
+            py = load_fn(pos_ref.at[safe_idx, 1], mask=active, other=zero)
+            pz = load_fn(pos_ref.at[safe_idx, 2], mask=active, other=zero)
+            og_u8 = load_fn(og_ref.at[safe_idx], mask=active, other=jnp.uint8(0))
+            ox = load_fn(orig_ref.at[b_idx, 0], mask=active, other=zero)
+            oy = load_fn(orig_ref.at[b_idx, 1], mask=active, other=zero)
+            max_rise = jnp.where(og_u8 != jnp.uint8(0), jnp.float32(STEP_HEIGHT), jnp.float32(_AIR_TOUCH_TOLERANCE))
+            _, head = _triton_sample_ceiling_and_headroom(
+                (hg_ref, hf_ref),
+                px=px,
+                py=py,
+                cur_z=pz,
+                ox=ox,
+                oy=oy,
+                b_idx=b_idx,
+                max_rise=max_rise,
+                active_mask=active,
+                cfg=cfg,
+                load_fn=load_fn,
+            )
+            return head
+
+        inf_vec = jnp.full((PALLAS_BLOCK_SIZE,), jnp.float32(jnp.inf), dtype=jnp.float32)
+        headroom = jax.lax.cond(_any_lane_triton(active), _query, lambda: inf_vec)
         store_fn(out_head_ref.at[idx], headroom)
 
     out_pad = pl.pallas_call(
@@ -969,6 +1001,7 @@ def wall_slide_step_pallas(
         door_blk_ref: Any,
         brk_b_ref: Any,
         brk_int_ref: Any,
+        lane_flags_ref: Any,
         xy_ref: Any,
         dxy_ref: Any,
         cur_z_ref: Any,
@@ -999,7 +1032,7 @@ def wall_slide_step_pallas(
 
         new_x, new_y, new_z = _triton_wall_slide_step(
             (hg_ref, hf_ref),
-            (door_b_ref, door_blk_ref, brk_b_ref, brk_int_ref),
+            (door_b_ref, door_blk_ref, brk_b_ref, brk_int_ref, lane_flags_ref),
             px=px,
             py=py,
             dx=dx,
@@ -1035,6 +1068,7 @@ def wall_slide_step_pallas(
         obs.door_blocking,
         obs.brk_bounds,
         obs.brk_intact,
+        obs.lane_obs_flags,
         xy.astype(jnp.float32).reshape(total_agents, 2),
         delta_xy.astype(jnp.float32).reshape(total_agents, 2),
         cur_z.astype(jnp.float32).reshape(total_agents),
@@ -1133,6 +1167,7 @@ def _make_integrate_substeps_kernel(
         door_blk_ref: Any,
         brk_b_ref: Any,
         brk_int_ref: Any,
+        lane_flags_ref: Any,
         pos_ref: Any,
         vel_xy_ref: Any,
         vz_ref: Any,
@@ -1200,7 +1235,7 @@ def _make_integrate_substeps_kernel(
         total_dmg = jnp.full((PALLAS_BLOCK_SIZE,), zero, dtype=jnp.float32)
 
         hull_refs = (hg_ref, hf_ref)
-        obs_refs = (door_b_ref, door_blk_ref, brk_b_ref, brk_int_ref)
+        obs_refs = (door_b_ref, door_blk_ref, brk_b_ref, brk_int_ref, lane_flags_ref)
         for _ in range(substeps):
             vx, vy = _triton_velocity_substep(
                 vx, vy, udx=udx, udy=udy, wish_s=wish_s, cap_s=cap_s, og=og, live_m=live_m, h_f=h_f
@@ -1356,6 +1391,7 @@ def integrate_substeps_pallas(
         obs.door_blocking,
         obs.brk_bounds,
         obs.brk_intact,
+        obs.lane_obs_flags,
         pos.astype(jnp.float32).reshape(total_agents, 3),
         vel_xy.astype(jnp.float32).reshape(total_agents, 2),
         vz.astype(jnp.float32).reshape(total_agents),
@@ -1514,22 +1550,23 @@ def _make_area_index_kernel(
     return kernel
 
 
-def update_area_indices_pallas(
-    pos: jax.Array,
-    current_area: jax.Array,
-    live: jax.Array,
-    tables: SimStaticTables,
-    *,
-    interpret: bool = False,
-) -> jax.Array:
-    """Assign nearest valid nav area via fused ``area_grid`` K-slot register loop."""
+@dataclass(frozen=True, slots=True)
+class _AreaGridFlat:
+    grid_2d: jax.Array
+    meta_2d: jax.Array
+    centers_2d: jax.Array
+    num_areas_1d: jax.Array
+    grid_size: int
+    k_slots: int
+    area_cap: int
+    batched_grid: bool
+    batched_centers: bool
+
+
+def _flatten_area_grid_tables(tables: SimStaticTables, batch_size: int) -> _AreaGridFlat:
+    """Flatten ``area_grid``, ``area_grid_meta``, ``area_centers``, and ``num_areas`` for Pallas."""
     assert tables.area_grid is not None
     assert tables.area_grid_meta is not None
-    batch_size, num_agents = int(pos.shape[0]), int(pos.shape[1])
-    total_agents = batch_size * num_agents
-    if total_agents == 0:
-        return current_area.astype(jnp.int32)
-
     area_grid = tables.area_grid.astype(jnp.int32)
     area_meta = tables.area_grid_meta.astype(jnp.float32)
     centers = tables.area_centers.astype(jnp.float32)
@@ -1553,18 +1590,45 @@ def update_area_indices_pallas(
         if num_areas_arr.ndim == 0
         else num_areas_arr.reshape(batch_size)
     )
+    return _AreaGridFlat(
+        grid_2d=grid_2d,
+        meta_2d=meta_2d,
+        centers_2d=centers_2d,
+        num_areas_1d=num_areas_1d,
+        grid_size=grid_size,
+        k_slots=k_slots,
+        area_cap=area_cap,
+        batched_grid=batched_grid,
+        batched_centers=batched_centers,
+    )
 
+
+def update_area_indices_pallas(
+    pos: jax.Array,
+    current_area: jax.Array,
+    live: jax.Array,
+    tables: SimStaticTables,
+    *,
+    interpret: bool = False,
+) -> jax.Array:
+    """Assign nearest valid nav area via fused ``area_grid`` K-slot register loop."""
+    batch_size, num_agents = int(pos.shape[0]), int(pos.shape[1])
+    total_agents = batch_size * num_agents
+    if total_agents == 0:
+        return current_area.astype(jnp.int32)
+
+    ag = _flatten_area_grid_tables(tables, batch_size)
     num_blocks = (total_agents + PALLAS_BLOCK_SIZE - 1) // PALLAS_BLOCK_SIZE
     padded_total = num_blocks * PALLAS_BLOCK_SIZE
     triton_mod = importlib.import_module("jax.experimental.pallas.triton")
     kernel = _make_area_index_kernel(
         total_agents=total_agents,
         num_agents=num_agents,
-        grid_size=grid_size,
-        k_slots=k_slots,
-        area_cap=area_cap,
-        batched_grid=batched_grid,
-        batched_centers=batched_centers,
+        grid_size=ag.grid_size,
+        k_slots=ag.k_slots,
+        area_cap=ag.area_cap,
+        batched_grid=ag.batched_grid,
+        batched_centers=ag.batched_centers,
         load_fn=triton_mod.load,
         store_fn=triton_mod.store,
     )
@@ -1576,10 +1640,10 @@ def update_area_indices_pallas(
         compiler_params=_compiler_params(interpret=interpret),
         name="movement_update_area_indices_pallas",
     )(
-        grid_2d,
-        meta_2d,
-        centers_2d,
-        num_areas_1d,
+        ag.grid_2d,
+        ag.meta_2d,
+        ag.centers_2d,
+        ag.num_areas_1d,
         pos.astype(jnp.float32).reshape(total_agents, 3),
         current_area.astype(jnp.int32).reshape(total_agents),
         live.astype(jnp.uint8).reshape(total_agents),
@@ -1587,11 +1651,320 @@ def update_area_indices_pallas(
     return out_pad[:total_agents].reshape(batch_size, num_agents)
 
 
+def _triton_pairwise_separation(
+    px: jax.Array,
+    py: jax.Array,
+    pz: jax.Array,
+    *,
+    team: jax.Array,
+    sep_live: jax.Array,
+    a_idx: jax.Array,
+    dt: float,
+    body_radius: float,
+    z_band: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute exact pairwise keepapart + enemy hard overlap deltas in registers over ``[A_PAD, A_PAD]``."""
+    zero = jnp.float32(0.0)
+    not_self = a_idx[:, None] != a_idx[None, :]
+    same_z = jnp.abs(pz[:, None] - pz[None, :]) <= jnp.float32(z_band)
+    pair_ok = sep_live[:, None] & sep_live[None, :] & not_self & same_z
+    enemy_pair = team[:, None] != team[None, :]
+
+    dx_mat = px[:, None] - px[None, :]
+    dy_mat = py[:, None] - py[None, :]
+    dist_sq = dx_mat * dx_mat + dy_mat * dy_mat
+    dist = jnp.sqrt(jnp.maximum(dist_sq, jnp.float32(1e-8)))
+
+    tie_dir_x = jnp.where(a_idx[:, None] < a_idx[None, :], jnp.float32(-1.0), jnp.float32(1.0))
+    far_enough = dist > jnp.float32(1e-4)
+    dir_x = jnp.where(far_enough, dx_mat / dist, tie_dir_x)
+    dir_y = jnp.where(far_enough, dy_mat / dist, zero)
+
+    reach_f = jnp.float32(KEEPAPART_REACH)
+    soft_w = jnp.where(pair_ok & (dist < reach_f), jnp.float32(1.0) - dist / reach_f, zero)
+    soft_sum_x = jnp.sum(dir_x * soft_w, axis=1)
+    soft_sum_y = jnp.sum(dir_y * soft_w, axis=1)
+    soft_len = jnp.sqrt(soft_sum_x * soft_sum_x + soft_sum_y * soft_sum_y)
+    safe_soft_len = jnp.maximum(soft_len, jnp.float32(1e-6))
+    has_soft = soft_len > jnp.float32(1e-6)
+    push_mag = jnp.float32(KEEPAPART_PUSH * dt)
+    soft_push_x = jnp.where(has_soft, soft_sum_x / safe_soft_len, zero) * push_mag
+    soft_push_y = jnp.where(has_soft, soft_sum_y / safe_soft_len, zero) * push_mag
+
+    min_sep = jnp.float32(2.0 * body_radius)
+    overlap = jnp.where(pair_ok & enemy_pair & (dist < min_sep), min_sep - dist, zero)
+    half_overlap = jnp.float32(0.5) * overlap
+    hard_push_x = jnp.sum(dir_x * half_overlap, axis=1)
+    hard_push_y = jnp.sum(dir_y * half_overlap, axis=1)
+    return soft_push_x + hard_push_x, soft_push_y + hard_push_y
+
+
+def _make_separation_slide_and_area_kernel(
+    *,
+    num_agents: int,
+    a_pad: int,
+    dt: float,
+    z_band: float,
+    cfg: _HullCfg,
+    obs: _DynamicObstacles,
+    ag: _AreaGridFlat,
+    load_fn: Any,
+    store_fn: Any,
+) -> Any:
+    """Build per-lane fused pairwise separation + gated wall-slide + area-grid Triton kernel."""
+
+    def kernel(  # noqa: PLR0917
+        hg_ref: Any,
+        hf_ref: Any,
+        orig_ref: Any,
+        door_b_ref: Any,
+        door_blk_ref: Any,
+        brk_b_ref: Any,
+        brk_int_ref: Any,
+        lane_flags_ref: Any,
+        grid_ref: Any,
+        meta_ref: Any,
+        centers_ref: Any,
+        num_areas_ref: Any,
+        pos_ref: Any,
+        team_ref: Any,
+        cur_area_ref: Any,
+        bh_ref: Any,
+        flags_ref: Any,
+        out_x_ref: Any,
+        out_y_ref: Any,
+        out_z_ref: Any,
+        out_area_ref: Any,
+    ) -> None:
+        pid = pl.program_id(0)
+        a_idx = jnp.arange(0, a_pad, dtype=jnp.int32)
+        in_bounds = a_idx < jnp.int32(num_agents)
+        safe_a = jnp.minimum(a_idx, jnp.int32(num_agents - 1))
+        b_idx = jnp.full((a_pad,), pid, dtype=jnp.int32)
+        flat_idx = b_idx * jnp.int32(num_agents) + safe_a
+
+        zero = jnp.float32(0.0)
+        px = load_fn(pos_ref.at[flat_idx, 0], mask=in_bounds, other=zero)
+        py = load_fn(pos_ref.at[flat_idx, 1], mask=in_bounds, other=zero)
+        pz = load_fn(pos_ref.at[flat_idx, 2], mask=in_bounds, other=zero)
+        team = load_fn(team_ref.at[flat_idx], mask=in_bounds, other=jnp.int8(0)).astype(jnp.int32)
+        cur_a = load_fn(cur_area_ref.at[flat_idx], mask=in_bounds, other=jnp.int32(NO_INDEX))
+        bh = load_fn(bh_ref.at[flat_idx], mask=in_bounds, other=jnp.float32(STANCE_HEIGHTS[0]))
+        flags = load_fn(flags_ref.at[flat_idx], mask=in_bounds, other=jnp.uint8(0)).astype(jnp.int32)
+        sep_live = in_bounds & ((flags & jnp.int32(1)) != jnp.int32(0))
+        live = in_bounds & ((flags & jnp.int32(2)) != jnp.int32(0))
+        og = in_bounds & ((flags & jnp.int32(4)) != jnp.int32(0))
+        z_unsnapped = in_bounds & ((flags & jnp.int32(8)) != jnp.int32(0))
+        act_mask = in_bounds & ((flags & jnp.int32(16)) != jnp.int32(0))
+
+        sep_dx, sep_dy = _triton_pairwise_separation(
+            px, py, pz, team=team, sep_live=sep_live, a_idx=a_idx, dt=dt, body_radius=cfg.body_radius, z_band=z_band
+        )
+        has_sep = sep_live & ((sep_dx != zero) | (sep_dy != zero) | z_unsnapped)
+
+        def _do_slide() -> tuple[jax.Array, jax.Array, jax.Array]:
+            ox = load_fn(orig_ref.at[b_idx, 0], mask=has_sep, other=zero)
+            oy = load_fn(orig_ref.at[b_idx, 1], mask=has_sep, other=zero)
+            return _triton_wall_slide_step(
+                (hg_ref, hf_ref),
+                (door_b_ref, door_blk_ref, brk_b_ref, brk_int_ref, lane_flags_ref),
+                px=px,
+                py=py,
+                dx=sep_dx,
+                dy=sep_dy,
+                cur_z=pz,
+                on_ground=og,
+                ox=ox,
+                oy=oy,
+                b_idx=b_idx,
+                body_h=bh,
+                active_mask=has_sep,
+                cfg=cfg,
+                obs=obs,
+                load_fn=load_fn,
+            )
+
+        slide_x, slide_y, slide_z = jax.lax.cond(_any_lane_triton(has_sep), _do_slide, lambda: (px, py, pz))
+        out_x = jnp.where(has_sep, slide_x, px)
+        out_y = jnp.where(has_sep, slide_y, py)
+        out_z = jnp.where(has_sep & og, slide_z, pz)
+
+        min_x = load_fn(meta_ref.at[b_idx, 0], mask=live, other=zero)
+        min_y = load_fn(meta_ref.at[b_idx, 1], mask=live, other=zero)
+        inv_cell = load_fn(meta_ref.at[b_idx, 2], mask=live, other=zero)
+        n_areas = load_fn(num_areas_ref.at[b_idx], mask=live, other=jnp.int32(0))
+        ix = jnp.clip(
+            jnp.floor((out_x - min_x) * inv_cell).astype(jnp.int32), jnp.int32(0), jnp.int32(ag.grid_size - 1)
+        )
+        iy = jnp.clip(
+            jnp.floor((out_y - min_y) * inv_cell).astype(jnp.int32), jnp.int32(0), jnp.int32(ag.grid_size - 1)
+        )
+        cell_row = (
+            (b_idx * jnp.int32(ag.grid_size) + ix) * jnp.int32(ag.grid_size) + iy
+            if ag.batched_grid
+            else ix * jnp.int32(ag.grid_size) + iy
+        )
+        init_carry = (
+            jnp.full((a_pad,), jnp.float32(jnp.inf), dtype=jnp.float32),
+            cur_a,
+            jnp.zeros((a_pad,), dtype=jnp.bool_),
+        )
+
+        def slot_body(
+            k_i: jax.Array,
+            carry: tuple[jax.Array, jax.Array, jax.Array],
+        ) -> tuple[jax.Array, jax.Array, jax.Array]:
+            best_d2, best_a, has_any = carry
+            cand = load_fn(grid_ref.at[cell_row, k_i], mask=live, other=jnp.int32(NO_INDEX))
+            return _triton_eval_area_candidate(
+                centers_ref,
+                cand,
+                px=out_x,
+                py=out_y,
+                pz=out_z,
+                b_idx=b_idx,
+                n_areas=n_areas,
+                active=live,
+                best_d2=best_d2,
+                best_a=best_a,
+                has_any=has_any,
+                area_cap=ag.area_cap,
+                batched_centers=ag.batched_centers,
+                load_fn=load_fn,
+            )
+
+        best_d2, best_a, has_any = jax.lax.fori_loop(jnp.int32(0), jnp.int32(ag.k_slots), slot_body, init_carry)
+        _, final_a, final_has = _triton_eval_area_candidate(
+            centers_ref,
+            cur_a,
+            px=out_x,
+            py=out_y,
+            pz=out_z,
+            b_idx=b_idx,
+            n_areas=n_areas,
+            active=live,
+            best_d2=best_d2,
+            best_a=best_a,
+            has_any=has_any,
+            area_cap=ag.area_cap,
+            batched_centers=ag.batched_centers,
+            load_fn=load_fn,
+        )
+        area_out = jnp.where(act_mask, jnp.where(live & final_has, final_a, cur_a), jnp.int32(NO_INDEX))
+
+        out_idx = pid * jnp.int32(a_pad) + a_idx
+        store_fn(out_x_ref.at[out_idx], out_x)
+        store_fn(out_y_ref.at[out_idx], out_y)
+        store_fn(out_z_ref.at[out_idx], out_z)
+        store_fn(out_area_ref.at[out_idx], area_out)
+
+    return kernel
+
+
+def separation_slide_and_area_pallas(
+    pos: jax.Array,
+    team: jax.Array,
+    current_area: jax.Array,
+    tables: SimStaticTables,
+    *,
+    on_ground: jax.Array,
+    live: jax.Array,
+    sep_live: jax.Array,
+    active_mask: jax.Array,
+    dt: float,
+    origin_xy: jax.Array,
+    cell_size: float,
+    body_radius: float,
+    z_band: float,
+    world: WorldDynamicState | None = None,
+    body_height: jax.Array | None = None,
+    z_unsnapped: jax.Array | None = None,
+    interpret: bool = False,
+) -> tuple[jax.Array, jax.Array]:
+    """Fuse pairwise separation, zero-delta-gated wall-slide, and ``area_grid`` update in one kernel."""
+    assert tables.hull_grid is not None
+    assert tables.hull_free is not None
+    batch_size, num_agents = int(pos.shape[0]), int(pos.shape[1])
+    total_agents = batch_size * num_agents
+    if total_agents == 0:
+        out_area = jnp.where(active_mask, current_area.astype(jnp.int32), jnp.int32(NO_INDEX))
+        return pos.astype(jnp.float32), out_area
+
+    g2d, f2d, cfg = _flatten_hull_pair(tables.hull_grid, tables.hull_free, cell_size=cell_size, body_radius=body_radius)
+    obs = _prepare_dynamic_obstacles(tables, world, batch_size)
+    ag = _flatten_area_grid_tables(tables, batch_size)
+    a_pad = max(16, 1 << (num_agents - 1).bit_length())
+    body_h_arr = (
+        jnp.full((total_agents,), float(STANCE_HEIGHTS[0]), dtype=jnp.float32)
+        if body_height is None
+        else body_height.astype(jnp.float32).reshape(total_agents)
+    )
+    z_unsnap_u8 = (
+        jnp.zeros((total_agents,), dtype=jnp.uint8)
+        if z_unsnapped is None
+        else jnp.where(z_unsnapped.reshape(total_agents), jnp.uint8(8), jnp.uint8(0))
+    )
+    flags_u8 = (
+        sep_live.astype(jnp.uint8).reshape(total_agents)
+        | jnp.where(live.reshape(total_agents), jnp.uint8(2), jnp.uint8(0))
+        | jnp.where(on_ground.reshape(total_agents), jnp.uint8(4), jnp.uint8(0))
+        | z_unsnap_u8
+        | jnp.where(active_mask.reshape(total_agents), jnp.uint8(16), jnp.uint8(0))
+    ).astype(jnp.uint8)
+
+    triton_mod = importlib.import_module("jax.experimental.pallas.triton")
+    kernel = _make_separation_slide_and_area_kernel(
+        num_agents=num_agents,
+        a_pad=a_pad,
+        dt=dt,
+        z_band=z_band,
+        cfg=cfg,
+        obs=obs,
+        ag=ag,
+        load_fn=triton_mod.load,
+        store_fn=triton_mod.store,
+    )
+    f32_spec = jax.ShapeDtypeStruct((batch_size * a_pad,), jnp.float32)
+    i32_spec = jax.ShapeDtypeStruct((batch_size * a_pad,), jnp.int32)
+    out_x, out_y, out_z, out_area = pl.pallas_call(
+        kernel,
+        out_shape=(f32_spec, f32_spec, f32_spec, i32_spec),
+        grid=(batch_size,),
+        interpret=interpret,
+        compiler_params=_compiler_params(interpret=interpret, num_warps=1),
+        name="movement_separation_slide_and_area_pallas",
+    )(
+        g2d,
+        f2d,
+        origin_xy.astype(jnp.float32),
+        obs.door_bounds,
+        obs.door_blocking,
+        obs.brk_bounds,
+        obs.brk_intact,
+        obs.lane_obs_flags,
+        ag.grid_2d,
+        ag.meta_2d,
+        ag.centers_2d,
+        ag.num_areas_1d,
+        pos.astype(jnp.float32).reshape(total_agents, 3),
+        team.astype(jnp.int8).reshape(total_agents),
+        current_area.astype(jnp.int32).reshape(total_agents),
+        body_h_arr,
+        flags_u8,
+    )
+    px_out = out_x.reshape(batch_size, a_pad)[:, :num_agents]
+    py_out = out_y.reshape(batch_size, a_pad)[:, :num_agents]
+    pz_out = out_z.reshape(batch_size, a_pad)[:, :num_agents]
+    area_out = out_area.reshape(batch_size, a_pad)[:, :num_agents]
+    return jnp.stack([px_out, py_out, pz_out], axis=-1), area_out
+
+
 __all__ = [
     "PALLAS_BLOCK_SIZE",
     "integrate_substeps_pallas",
     "lean_wall_blocked_pallas",
     "sample_headroom_pallas",
+    "separation_slide_and_area_pallas",
     "supports_pallas_area_grid",
     "supports_pallas_multifloor",
     "update_area_indices_pallas",
