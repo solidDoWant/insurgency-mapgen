@@ -598,7 +598,7 @@ def test_multimap_cache_clear_guard_only_clears_when_bucket_caps_differ(
     assert clear_calls == 2
     assert gc_calls == 3
 
-    # End-to-end rotating training across matching BucketCaps skips jax.clear_caches() while still running gc.collect().
+    # End-to-end rotating training across matching BucketCaps skips both jax.clear_caches() and gc.collect().
     clear_calls = 0
     gc_calls = 0
     cfg = CoreTrainConfig(
@@ -618,7 +618,7 @@ def test_multimap_cache_clear_guard_only_clears_when_bucket_caps_differ(
     res_same = train_level0_core([map_same_a, map_same_b], tmp_path / "rot_same", cfg)
     assert res_same.steps_completed == 2
     assert clear_calls == 0
-    assert gc_calls == 1
+    assert gc_calls == 0
 
     # Rotating across differing BucketCaps triggers jax.clear_caches() and gc.collect() on map swap.
     clear_calls = 0

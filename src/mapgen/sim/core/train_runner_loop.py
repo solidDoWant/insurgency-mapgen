@@ -16,7 +16,7 @@ import shutil
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import Any, Final, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -26,7 +26,14 @@ from mapgen.sim.core.adapters import (
     make_level0_env_from_map_spec,
     make_level1_env_from_map_spec,
 )
-from mapgen.sim.core.checkpoint import LoadedCorePolicy, compute_checkpoint_digest, save_core_checkpoint
+from mapgen.sim.core.checkpoint import (
+    AsyncCheckpointWriter,
+    LoadedCorePolicy,
+    _snapshot_core_checkpoint,
+    _write_core_checkpoint_snapshot,
+    compute_checkpoint_digest,
+    save_core_checkpoint,
+)
 from mapgen.sim.core.explosives import (
     NUM_L1_UTILITY_CHOICES,
     NUM_ORD_KINDS,
@@ -431,6 +438,9 @@ def _compile_joint_level1_train_steps(
     return env_specs, reset_fns, train_steps
 
 
+STAGES_WRITE_MIN_INTERVAL_S: Final[float] = 5.0
+
+
 def _save_core_and_joint_lower_checkpoint(
     ckpt_dir: Path,
     train_state: Any,
@@ -443,9 +453,23 @@ def _save_core_and_joint_lower_checkpoint(
     step: int,
     prng_key: jax.Array,
     extra_meta: dict[str, Any],
+    ckpt_writer: AsyncCheckpointWriter | None = None,
 ) -> Path:
     """Atomically save a core checkpoint, plus ``ckpt_dir / 'lower'`` with matching digest for joint runs."""
     if not isinstance(train_state, JointTrainState) or lower_policy is None:
+        if ckpt_writer is not None:
+            ckpt_writer.save_core_checkpoint(
+                ckpt_dir,
+                train_state,
+                level=level,
+                obs_dim=obs_dim,
+                action_dim=action_dim,
+                config=config,
+                step=step,
+                prng_key=prng_key,
+                extra_meta=extra_meta,
+            )
+            return ckpt_dir
         return save_core_checkpoint(
             ckpt_dir,
             train_state,
@@ -468,39 +492,52 @@ def _save_core_and_joint_lower_checkpoint(
     )
     meta = lower_policy.meta
     raw_extra = meta.get("extra_meta")
-    ckpt_dir.parent.mkdir(parents=True, exist_ok=True)
-    tmp_lower = ckpt_dir.parent / f".{ckpt_dir.name}.lower.tmp.{os.getpid()}.{time.time_ns()}"
-    try:
-        save_core_checkpoint(
-            tmp_lower,
-            lower_view,
-            level=str(meta.get("level", "level0")),
-            obs_dim=int(meta["obs_dim"]),
-            action_dim=int(meta["action_dim"]),
-            config=meta.get("config", {}),
-            step=step,
-            prng_key=prng_key,
-            extra_meta=raw_extra if isinstance(raw_extra, dict) else None,
-        )
-        updated_lower_digest = compute_checkpoint_digest(tmp_lower)
-        updated_extra_meta = {**extra_meta, "lower_checkpoint_digest": updated_lower_digest}
-        saved_dir = save_core_checkpoint(
-            ckpt_dir,
-            train_state,
-            level=level,
-            obs_dim=obs_dim,
-            action_dim=action_dim,
-            config=config,
-            step=step,
-            prng_key=prng_key,
-            extra_meta=updated_extra_meta,
-        )
-        tmp_lower.replace(saved_dir / "lower")
-        return saved_dir
-    except Exception:
-        if tmp_lower.exists():
-            shutil.rmtree(tmp_lower, ignore_errors=True)
-        raise
+    copy_host = ckpt_writer is not None
+    lower_snapshot = _snapshot_core_checkpoint(
+        lower_view,
+        level=str(meta.get("level", "level0")),
+        obs_dim=int(meta["obs_dim"]),
+        action_dim=int(meta["action_dim"]),
+        config=meta.get("config", {}),
+        step=step,
+        prng_key=prng_key,
+        extra_meta=raw_extra if isinstance(raw_extra, dict) else None,
+        copy_host=copy_host,
+    )
+    upper_snapshot = _snapshot_core_checkpoint(
+        train_state,
+        level=level,
+        obs_dim=obs_dim,
+        action_dim=action_dim,
+        config=config,
+        step=step,
+        prng_key=prng_key,
+        extra_meta=extra_meta,
+        copy_host=copy_host,
+    )
+
+    def _write_joint() -> Path:
+        ckpt_dir.parent.mkdir(parents=True, exist_ok=True)
+        tmp_lower = ckpt_dir.parent / f".{ckpt_dir.name}.lower.tmp.{os.getpid()}.{time.time_ns()}"
+        try:
+            _write_core_checkpoint_snapshot(tmp_lower, lower_snapshot)
+            updated_lower_digest = compute_checkpoint_digest(tmp_lower)
+            base_extra = upper_snapshot.extra_meta_json if isinstance(upper_snapshot.extra_meta_json, dict) else {}
+            updated_upper = upper_snapshot._replace(
+                extra_meta_json={**base_extra, "lower_checkpoint_digest": updated_lower_digest}
+            )
+            saved_dir = _write_core_checkpoint_snapshot(ckpt_dir, updated_upper)
+            tmp_lower.replace(saved_dir / "lower")
+            return saved_dir
+        except Exception:
+            if tmp_lower.exists():
+                shutil.rmtree(tmp_lower, ignore_errors=True)
+            raise
+
+    if ckpt_writer is not None:
+        ckpt_writer.submit(_write_joint)
+        return ckpt_dir
+    return _write_joint()
 
 
 def _stage_active_env_params(
@@ -514,7 +551,10 @@ def _stage_active_env_params(
 ) -> Any:
     """Release the previous map's resident tables (if any) and place the active map's params on ``default_dev``."""
     if map_rotate_every > 0 and prev_map_idx is not None:
-        release_map_spec(map_specs[prev_map_idx], map_specs[map_idx].config.caps)
+        prev_spec = map_specs[prev_map_idx]
+        next_caps = map_specs[map_idx].config.caps
+        if prev_spec.config.caps != next_caps:
+            release_map_spec(prev_spec, next_caps, run_gc=True)
     raw_env_params = map_specs[map_idx].tables if env_params_list is None else env_params_list[map_idx]
     return jax.device_put(raw_env_params, default_dev)
 
@@ -601,6 +641,9 @@ def _flush_pending_step_metrics(
     run_dir: Path,
     level: CoreLevel,
     metrics_file: Any,
+    last_stages_write_ts: list[float] | None = None,
+    force_stages_write: bool = False,
+    stages_write_interval_s: float = STAGES_WRITE_MIN_INTERVAL_S,
 ) -> dict[str, float]:
     """Transfer one step's batched metrics to host in a single ``jax.device_get`` and log them."""
     host_metrics, host_pickups, host_pfsp = jax.device_get((item.raw_metrics, item.pickup_totals, item.pfsp_totals))
@@ -629,7 +672,14 @@ def _flush_pending_step_metrics(
         row.update(item.revival_stats)
     if heartbeat is not None:
         heartbeat.update(phase="training", step=item.step_idx)
-    _write_stages_status(run_dir, level, "training", item.step_idx)
+    now = time.monotonic()
+    should_write_stages = (
+        force_stages_write or last_stages_write_ts is None or (now - last_stages_write_ts[0]) >= stages_write_interval_s
+    )
+    if should_write_stages:
+        _write_stages_status(run_dir, level, "training", item.step_idx)
+        if last_stages_write_ts is not None:
+            last_stages_write_ts[0] = now
     metrics_file.write(json.dumps(row, sort_keys=True) + "\n")
     return row
 
@@ -688,10 +738,13 @@ def _run_training_loop(
     default_dev = jax.devices()[0]
     active_env_params: Any = None
     pending: _PendingStepMetrics | None = None
+    last_stages_write_ts = [float("-inf")]
+    first_step = start_step + 1
 
-    with metrics_path.open(metrics_mode, encoding="utf-8") as mf:
+    with metrics_path.open(metrics_mode, encoding="utf-8") as mf, AsyncCheckpointWriter() as ckpt_writer:
 
-        def _flush(item: _PendingStepMetrics) -> dict[str, float]:
+        def _flush(item: _PendingStepMetrics, *, force_stages_write: bool = False) -> dict[str, float]:
+            must_write_stages = force_stages_write or item.step_idx in (1, first_step, end_step)
             return _flush_pending_step_metrics(
                 item,
                 train_state=train_state,
@@ -704,6 +757,8 @@ def _run_training_loop(
                 run_dir=run_dir,
                 level=level,
                 metrics_file=mf,
+                last_stages_write_ts=last_stages_write_ts,
+                force_stages_write=must_write_stages,
             )
 
         for step_idx in range(start_step + 1, end_step + 1):
@@ -763,7 +818,7 @@ def _run_training_loop(
             )
             is_ckpt_step = cfg.checkpoint_every > 0 and step_idx % cfg.checkpoint_every == 0
             if league is not None or is_ckpt_step:
-                final_metrics = _flush(cur_pending)
+                final_metrics = _flush(cur_pending, force_stages_write=is_ckpt_step)
                 if is_ckpt_step:
                     _save_core_and_joint_lower_checkpoint(
                         checkpoints_dir / f"step_{step_idx:06d}",
@@ -776,12 +831,13 @@ def _run_training_loop(
                         step=step_idx,
                         prng_key=loop_key,
                         extra_meta=ckpt_extra_meta,
+                        ckpt_writer=ckpt_writer,
                     )
             else:
                 pending = cur_pending
 
         if pending is not None:
-            final_metrics = _flush(pending)
+            final_metrics = _flush(pending, force_stages_write=True)
     return train_state, loop_key, final_metrics
 
 

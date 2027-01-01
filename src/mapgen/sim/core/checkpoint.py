@@ -20,6 +20,7 @@ import os
 import shutil
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -86,9 +87,40 @@ class LoadedCorePolicy(NamedTuple):
     act_fn: Callable[..., tuple[jax.Array, jax.Array, jax.Array]]
 
 
+class _TypedKeyData(NamedTuple):
+    """Internal PyTree marker wrapping raw uint32 data extracted from a JAX typed PRNG key."""
+
+    data: Any
+
+
+class _CoreCheckpointSnapshot(NamedTuple):
+    """Pure-host checkpoint payload captured via a single batched ``jax.device_get``."""
+
+    params: Any
+    obs_stats: Any
+    popart_state: Any
+    opt_state: Any
+    raw_key: np.ndarray
+    key_typed: bool
+    level: str
+    step: int
+    obs_dim: int
+    action_dim: int
+    config_json: Any
+    extra_meta_json: Any | None
+
+
 def _is_typed_prng_key(arr: Any) -> bool:
     """Return True when ``arr`` is a JAX typed PRNG key array (``key<...>``)."""
     return isinstance(arr, jax.Array) and bool(jnp.issubdtype(arr.dtype, jax.dtypes.prng_key))
+
+
+def _unwrap_typed_keys(tree: Any) -> Any:
+    """Replace JAX typed PRNG key leaves with ``_TypedKeyData`` holding uint32 key data."""
+    return jax.tree.map(
+        lambda x: _TypedKeyData(jax.random.key_data(x)) if _is_typed_prng_key(x) else x,
+        tree,
+    )
 
 
 def _json_safe(value: Any) -> Any:
@@ -108,19 +140,39 @@ def _json_safe(value: Any) -> Any:
     raise TypeError(f"Cannot JSON-serialize value of type {type(value).__name__}")
 
 
+def _store_typed_key_leaf(
+    raw_data: jax.Array | np.ndarray,
+    prefix: str,
+    arrays: dict[str, np.ndarray],
+    counter: list[int],
+) -> dict[str, Any]:
+    """Store one typed PRNG key leaf in ``arrays`` and return its JSON descriptor."""
+    idx = counter[0]
+    counter[0] += 1
+    leaf_key = f"{prefix}_{idx}"
+    host_arr = (
+        np.asarray(jax.device_get(raw_data), dtype=np.uint32)
+        if isinstance(raw_data, jax.Array)
+        else np.asarray(raw_data, dtype=np.uint32)
+    )
+    arrays[leaf_key] = host_arr
+    return {"$key": leaf_key}
+
+
 def _store_array_leaf(
-    node: jax.Array | np.ndarray,
+    node: _TypedKeyData | jax.Array | np.ndarray,
     prefix: str,
     arrays: dict[str, np.ndarray],
     counter: list[int],
 ) -> dict[str, Any]:
     """Store one array or PRNG key leaf in ``arrays`` and return its JSON descriptor."""
+    if isinstance(node, _TypedKeyData):
+        return _store_typed_key_leaf(node.data, prefix, arrays, counter)
+    if isinstance(node, jax.Array) and _is_typed_prng_key(node):
+        return _store_typed_key_leaf(jax.random.key_data(node), prefix, arrays, counter)
     idx = counter[0]
     counter[0] += 1
     leaf_key = f"{prefix}_{idx}"
-    if isinstance(node, jax.Array) and _is_typed_prng_key(node):
-        arrays[leaf_key] = np.asarray(jax.device_get(jax.random.key_data(node)), dtype=np.uint32)
-        return {"$key": leaf_key}
     host_arr = np.asarray(jax.device_get(node)) if isinstance(node, jax.Array) else node
     arrays[leaf_key] = host_arr
     return {"$leaf": leaf_key, "dtype": str(host_arr.dtype), "shape": list(host_arr.shape)}
@@ -135,7 +187,7 @@ def _serialize_tree(
     """Recursively encode a PyTree into a JSON spec while placing array leaves into ``arrays``."""
     if node is None:
         return {"$none": True}
-    if isinstance(node, (jax.Array, np.ndarray)):
+    if isinstance(node, (_TypedKeyData, jax.Array, np.ndarray)):
         return _store_array_leaf(node, prefix, arrays, counter)
     if isinstance(node, (bool, int, float, str)):
         return {"$scalar": node, "type": type(node).__name__}
@@ -208,8 +260,15 @@ def _serialize_flat_leaves(
 ) -> list[dict[str, Any]]:
     """Flatten an arbitrary PyTree (e.g. ``opt_state``) into NPZ arrays and JSON descriptors."""
     descriptors: list[dict[str, Any]] = []
-    for idx, leaf in enumerate(jax.tree_util.tree_leaves(tree)):
-        if isinstance(leaf, (jax.Array, np.ndarray)):
+    leaves = jax.tree_util.tree_leaves(tree, is_leaf=lambda x: isinstance(x, _TypedKeyData))
+    for idx, leaf in enumerate(leaves):
+        if isinstance(leaf, _TypedKeyData):
+            leaf_key = f"{prefix}_{idx}"
+            raw = jax.device_get(leaf.data) if isinstance(leaf.data, jax.Array) else leaf.data
+            arr = np.asarray(raw, dtype=np.uint32)
+            arrays[leaf_key] = arr
+            descriptors.append({"kind": "key", "key": leaf_key, "dtype": str(arr.dtype), "shape": list(arr.shape)})
+        elif isinstance(leaf, (jax.Array, np.ndarray)):
             leaf_key = f"{prefix}_{idx}"
             is_key = isinstance(leaf, jax.Array) and _is_typed_prng_key(leaf)
             if is_key:
@@ -451,8 +510,12 @@ def compute_checkpoint_digest(checkpoint_dir: Path) -> str:
     return hasher.hexdigest()
 
 
-def save_core_checkpoint(
-    path: Path,
+def _copy_host_tree(tree: Any) -> Any:
+    """Copy host NumPy leaves so background writers never alias donated CPU JAX buffers."""
+    return jax.tree.map(lambda x: np.array(x, copy=True) if isinstance(x, np.ndarray) else x, tree)
+
+
+def _snapshot_core_checkpoint(
     train_state: TrainState,
     *,
     level: str,
@@ -462,8 +525,43 @@ def save_core_checkpoint(
     step: int,
     prng_key: jax.Array,
     extra_meta: dict[str, Any] | None = None,
-) -> Path:
-    """Atomically save a versioned, pickle-free unified-core training checkpoint directory."""
+    copy_host: bool = False,
+) -> _CoreCheckpointSnapshot:
+    """Transfer all checkpoint pytrees to host memory in a single batched ``jax.device_get``."""
+    key_typed = _is_typed_prng_key(prng_key)
+    raw_key = jax.random.key_data(prng_key) if key_typed else prng_key
+    host_params, host_obs_stats, host_popart_state, host_opt_state, host_raw_key = jax.device_get(
+        (
+            _unwrap_typed_keys(train_state.params),
+            _unwrap_typed_keys(train_state.obs_stats),
+            _unwrap_typed_keys(train_state.popart_state),
+            _unwrap_typed_keys(train_state.opt_state),
+            raw_key,
+        )
+    )
+    if copy_host:
+        host_params = _copy_host_tree(host_params)
+        host_obs_stats = _copy_host_tree(host_obs_stats)
+        host_popart_state = _copy_host_tree(host_popart_state)
+        host_opt_state = _copy_host_tree(host_opt_state)
+    return _CoreCheckpointSnapshot(
+        params=host_params,
+        obs_stats=host_obs_stats,
+        popart_state=host_popart_state,
+        opt_state=host_opt_state,
+        raw_key=np.array(host_raw_key, dtype=np.uint32, copy=copy_host),
+        key_typed=key_typed,
+        level=str(level),
+        step=int(step),
+        obs_dim=int(obs_dim),
+        action_dim=int(action_dim),
+        config_json=_json_safe(config),
+        extra_meta_json=None if extra_meta is None else _json_safe(extra_meta),
+    )
+
+
+def _write_core_checkpoint_snapshot(path: Path, snapshot: _CoreCheckpointSnapshot) -> Path:
+    """Serialize a pure-host checkpoint snapshot to ``weights.npz`` + ``meta.json`` atomically."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = target.parent / f".{target.name}.tmp.{os.getpid()}.{time.time_ns()}"
@@ -472,24 +570,21 @@ def save_core_checkpoint(
     try:
         arrays: dict[str, np.ndarray] = {}
         counter = [0]
-        params_tree = _serialize_tree(train_state.params, "params", arrays, counter)
-        obs_norm_tree = _serialize_tree(train_state.obs_stats, "obs_norm", arrays, counter)
-        popart_tree = _serialize_tree(train_state.popart_state, "popart", arrays, counter)
-        opt_leaves = _serialize_flat_leaves(train_state.opt_state, "opt_state", arrays)
-
-        key_typed = _is_typed_prng_key(prng_key)
-        raw_key = jax.random.key_data(prng_key) if key_typed else prng_key
-        arrays["prng_key"] = np.asarray(jax.device_get(raw_key), dtype=np.uint32)
+        params_tree = _serialize_tree(snapshot.params, "params", arrays, counter)
+        obs_norm_tree = _serialize_tree(snapshot.obs_stats, "obs_norm", arrays, counter)
+        popart_tree = _serialize_tree(snapshot.popart_state, "popart", arrays, counter)
+        opt_leaves = _serialize_flat_leaves(snapshot.opt_state, "opt_state", arrays)
+        arrays["prng_key"] = snapshot.raw_key
 
         meta: dict[str, Any] = {
             "schema_version": CHECKPOINT_SCHEMA_VERSION,
             "policy_version": POLICY_VERSION,
-            "level": str(level),
-            "step": int(step),
-            "obs_dim": int(obs_dim),
-            "action_dim": int(action_dim),
-            "config": _json_safe(config),
-            "prng_key_typed": key_typed,
+            "level": snapshot.level,
+            "step": snapshot.step,
+            "obs_dim": snapshot.obs_dim,
+            "action_dim": snapshot.action_dim,
+            "config": snapshot.config_json,
+            "prng_key_typed": snapshot.key_typed,
             "trees": {
                 "params": params_tree,
                 "obs_norm": obs_norm_tree,
@@ -498,8 +593,8 @@ def save_core_checkpoint(
             "opt_state_leaves": opt_leaves,
             "array_keys": sorted(arrays.keys()),
         }
-        if extra_meta is not None:
-            meta["extra_meta"] = _json_safe(extra_meta)
+        if snapshot.extra_meta_json is not None:
+            meta["extra_meta"] = snapshot.extra_meta_json
         required_features: list[str] = []
         if mup_base_width_from_meta(meta) is not None:
             required_features.append("mup_base_width")
@@ -519,6 +614,124 @@ def save_core_checkpoint(
         raise
 
     return target
+
+
+class AsyncCheckpointWriter:
+    """Single-worker background checkpoint writer with batched main-thread D2H snapshots.
+
+    Captures JAX arrays on the calling thread via one batched ``jax.device_get`` so donated
+    GPU buffers can be reused immediately, then runs ``np.savez``, ``meta.json`` formatting,
+    and atomic directory replacement off the main thread.
+    """
+
+    def __init__(self) -> None:
+        self._executor: ThreadPoolExecutor | None = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="core-ckpt-writer",
+        )
+        self._pending: list[Future[Path]] = []
+
+    def _drain_completed(self) -> None:
+        still_running: list[Future[Path]] = []
+        for fut in self._pending:
+            if fut.done():
+                fut.result()
+            else:
+                still_running.append(fut)
+        self._pending = still_running
+
+    def submit(self, write_fn: Callable[[], Path]) -> Future[Path]:
+        """Submit a pure-CPU checkpoint write callable to the background worker."""
+        if self._executor is None:
+            raise RuntimeError("AsyncCheckpointWriter is already closed")
+        self._drain_completed()
+        fut = self._executor.submit(write_fn)
+        self._pending.append(fut)
+        return fut
+
+    def save_core_checkpoint(
+        self,
+        path: Path,
+        train_state: TrainState,
+        *,
+        level: str,
+        obs_dim: int,
+        action_dim: int,
+        config: Any,
+        step: int,
+        prng_key: jax.Array,
+        extra_meta: dict[str, Any] | None = None,
+    ) -> Future[Path]:
+        """Snapshot ``train_state`` on the calling thread and write atomically in the background."""
+        snapshot = _snapshot_core_checkpoint(
+            train_state,
+            level=level,
+            obs_dim=obs_dim,
+            action_dim=action_dim,
+            config=config,
+            step=step,
+            prng_key=prng_key,
+            extra_meta=extra_meta,
+            copy_host=True,
+        )
+        target = Path(path)
+        return self.submit(lambda: _write_core_checkpoint_snapshot(target, snapshot))
+
+    def flush(self) -> None:
+        """Block until all queued background checkpoint writes complete and re-raise any error."""
+        pending = self._pending
+        self._pending = []
+        first_exc: BaseException | None = None
+        for fut in pending:
+            try:
+                fut.result()
+            except BaseException as exc:
+                if first_exc is None:
+                    first_exc = exc
+        if first_exc is not None:
+            raise first_exc
+
+    def close(self) -> None:
+        """Flush all pending checkpoint writes and shut down the background worker thread."""
+        try:
+            self.flush()
+        finally:
+            if self._executor is not None:
+                self._executor.shutdown(wait=True)
+                self._executor = None
+
+    def __enter__(self) -> AsyncCheckpointWriter:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+
+def save_core_checkpoint(
+    path: Path,
+    train_state: TrainState,
+    *,
+    level: str,
+    obs_dim: int,
+    action_dim: int,
+    config: Any,
+    step: int,
+    prng_key: jax.Array,
+    extra_meta: dict[str, Any] | None = None,
+) -> Path:
+    """Atomically save a versioned, pickle-free unified-core training checkpoint directory."""
+    snapshot = _snapshot_core_checkpoint(
+        train_state,
+        level=level,
+        obs_dim=obs_dim,
+        action_dim=action_dim,
+        config=config,
+        step=step,
+        prng_key=prng_key,
+        extra_meta=extra_meta,
+        copy_host=False,
+    )
+    return _write_core_checkpoint_snapshot(Path(path), snapshot)
 
 
 def _validate_resume_arch_config(
@@ -817,6 +1030,7 @@ __all__ = [
     "POLICY_VERSION",
     "SUPPORTED_CHECKPOINT_SCHEMA_VERSIONS",
     "WEIGHTS_NAME",
+    "AsyncCheckpointWriter",
     "LoadedCoreCheckpoint",
     "LoadedCorePolicy",
     "action_dist_from_meta",
