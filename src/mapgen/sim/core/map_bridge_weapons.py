@@ -18,7 +18,7 @@ from typing import Any, Final, cast
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import weapon_slots
+from mapgen.sim import weapon_slots, weapon_switch
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
     DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
@@ -43,6 +43,7 @@ from mapgen.sim.core.state import (
     UNDERBARREL_NONE,
     UNDERBARREL_RIFLE_GRENADE,
 )
+from mapgen.sim.guns import BOT_DRAW_RATE
 
 # Default fallback weapon scalars matching ballistics defaults.
 _DEFAULT_TACTICAL_RELOAD: Final = 2.2
@@ -68,6 +69,7 @@ _DEFAULT_PUMP_COCKING_TIME: Final = 0.75
 
 DEFAULT_WEAPON_STATS_PATH: Final = Path(__file__).resolve().parents[1] / "weapon_stats.json"
 DEFAULT_WEAPON_TIMINGS_PATH: Final = Path(__file__).resolve().parents[1] / "weapon_timings.json"
+DEFAULT_WEAPON_SWITCH_PATH: Final = weapon_switch.TABLE_FILE
 DEFAULT_LAUNCHER_TABLE_PATH: Final = Path(__file__).resolve().parents[1] / "launcher_table.json"
 USE_DEFAULT_WEAPON_STATS: Final = object()
 
@@ -111,6 +113,16 @@ def _load_default_weapon_timings_cached(path_str: str) -> dict[str, Any]:
 def default_game_weapon_timings_doc(path: Path = DEFAULT_WEAPON_TIMINGS_PATH) -> dict[str, Any]:
     """Load the committed game ``weapon_timings.json`` mapping without legacy simulator imports."""
     return _load_default_weapon_timings_cached(str(path))
+
+
+@cache
+def _load_default_weapon_switch_cached(path_str: str) -> dict[str, Any]:
+    return weapon_switch.load(Path(path_str))
+
+
+def default_game_weapon_switch_doc(path: Path = DEFAULT_WEAPON_SWITCH_PATH) -> dict[str, Any]:
+    """Load the committed game ``weapon_switch.json`` mapping via ``mapgen.sim.weapon_switch.load``."""
+    return _load_default_weapon_switch_cached(str(path))
 
 
 def resolve_weapon_stats_doc(weapon_stats_doc: Mapping[str, Any] | object | None) -> Mapping[str, Any] | None:
@@ -500,11 +512,69 @@ def build_launcher_tables(
     )
 
 
+def _extract_switch_times(
+    name: str,
+    switch_weapons: Mapping[str, Any] | None,
+) -> tuple[float, float, float, float, float]:
+    """Return ``(put_away, draw, first_draw, put_away_empty, draw_empty)`` with ``weapon_switch.py`` fallbacks."""
+    entry = switch_weapons.get(name.lower()) if isinstance(switch_weapons, Mapping) else None
+    if not isinstance(entry, Mapping):
+        return (0.0, _DEFAULT_DRAW_TIME, _DEFAULT_DRAW_TIME, 0.0, _DEFAULT_DRAW_TIME)
+    draw = max(0.0, _safe_float(entry.get("draw"), _DEFAULT_DRAW_TIME))
+    put_away = max(0.0, _safe_float(entry.get("put_away"), 0.0))
+    first_draw = max(0.0, _safe_float(entry.get("first_draw"), draw))
+    put_away_empty = max(0.0, _safe_float(entry.get("put_away_empty"), put_away))
+    draw_empty = max(0.0, _safe_float(entry.get("draw_empty"), draw))
+    return (put_away, draw, first_draw, put_away_empty, draw_empty)
+
+
+def _resolve_melee_switch_times(
+    weapon_stats_doc: Mapping[str, Any],
+    switch_weapons: Mapping[str, Any] | None,
+    weapon_slot_map: Mapping[str, Any] | None,
+) -> tuple[float | None, float | None]:
+    """Return ``(melee_put_away, melee_draw)`` for the theater's combat melee weapon if in ``switch_weapons``."""
+    if not isinstance(switch_weapons, Mapping):
+        return (None, None)
+    weapons = weapon_stats_doc.get("weapons")
+    if not isinstance(weapons, Mapping):
+        return (None, None)
+    candidates: list[tuple[int, float, float, str]] = []
+    for name in sorted(weapons):
+        entry = weapons[name]
+        if not isinstance(entry, Mapping):
+            continue
+        is_melee = entry.get("type") == "melee" or entry.get("class") == "melee"
+        if not is_melee and isinstance(weapon_slot_map, Mapping):
+            slot_entry = weapon_slot_map.get(name)
+            is_melee = isinstance(slot_entry, Mapping) and slot_entry.get("slot") == "melee"
+        if not is_melee:
+            continue
+        vals = entry.get("values")
+        if not isinstance(vals, Mapping) or "melee/meleedamage" not in vals or "melee/meleerange" not in vals:
+            continue
+        sounds = entry.get("sounds")
+        is_knife_sound = int(isinstance(sounds, Mapping) and sounds.get("shot_single") == "weapon_knife.single")
+        dmg = _safe_float(vals.get("melee/meleedamage"), 0.0)
+        bonus = _safe_float(vals.get("melee/meleedamagebehindbonus"), 0.0)
+        candidates.append((is_knife_sound, dmg, bonus, name))
+    if not candidates:
+        return (None, None)
+    _, _, _, best_name = max(candidates, key=lambda c: (c[0], c[1], c[2]))
+    sw_entry = switch_weapons.get(best_name.lower())
+    if not isinstance(sw_entry, Mapping):
+        return (None, None)
+    put_away = max(0.0, _safe_float(sw_entry.get("put_away"), 0.0))
+    draw = max(0.0, _safe_float(sw_entry.get("draw"), _DEFAULT_DRAW_TIME))
+    return (put_away, draw)
+
+
 def _build_ballistics_from_weapon_stats(
     weapon_stats_doc: Mapping[str, Any] | None,
     *,
     weapon_timings_doc: Mapping[str, Any] | None = None,
     launcher_table_doc: Mapping[str, Any] | None = None,
+    weapon_switch_doc: Mapping[str, Any] | None = None,
 ) -> BallisticsTables:
     """Convert a ``weapon_stats`` JSON mapping into float32/int ``BallisticsTables``."""
     if not weapon_stats_doc:
@@ -520,6 +590,19 @@ def _build_ballistics_from_weapon_stats(
     raw_cocking = resolved_timings.get("cocking") if isinstance(resolved_timings, Mapping) else None
     cocking_map = raw_cocking if isinstance(raw_cocking, Mapping) else None
 
+    resolved_switch = weapon_switch_doc
+    if resolved_switch is None and DEFAULT_WEAPON_SWITCH_PATH.is_file():
+        resolved_switch = default_game_weapon_switch_doc()
+    raw_switch_weapons = resolved_switch.get("weapons") if isinstance(resolved_switch, Mapping) else None
+    switch_weapons = raw_switch_weapons if isinstance(raw_switch_weapons, Mapping) else None
+    coop_bot_draw_rate = max(
+        1e-6,
+        _safe_float(
+            resolved_switch.get("coop_bot_draw_rate") if isinstance(resolved_switch, Mapping) else None,
+            BOT_DRAW_RATE,
+        ),
+    )
+
     weapon_slot_map = weapon_slots.load().get("weapons", {})
     named_rows = [
         (name, row)
@@ -531,6 +614,8 @@ def _build_ballistics_from_weapon_stats(
         return default_ballistics_tables()
 
     rows = [row for _, row in named_rows]
+    switch_tuples = [_extract_switch_times(name, switch_weapons) for name, _ in named_rows]
+    melee_put_away, melee_draw = _resolve_melee_switch_times(weapon_stats_doc, switch_weapons, weapon_slot_map)
     sec_indices = [
         i
         for i, (name, _) in enumerate(named_rows)
@@ -555,7 +640,7 @@ def _build_ballistics_from_weapon_stats(
         fire_interval=jnp.asarray([r["interval"] for r in rows], dtype=jnp.float32),
         reload_time_tactical=jnp.asarray([r["reload_tactical"] for r in rows], dtype=jnp.float32),
         reload_time_dry=jnp.asarray([r["reload_dry"] for r in rows], dtype=jnp.float32),
-        draw_time=jnp.full((n,), _DEFAULT_DRAW_TIME, dtype=jnp.float32),
+        draw_time=jnp.asarray([t[1] for t in switch_tuples], dtype=jnp.float32),
         sights_time=jnp.full((n,), _DEFAULT_SIGHTS_TIME, dtype=jnp.float32),
         base_damage=jnp.asarray([r["base_dmg"] for r in rows], dtype=jnp.float32),
         min_damage=jnp.asarray([r["min_dmg"] for r in rows], dtype=jnp.float32),
@@ -597,4 +682,11 @@ def _build_ballistics_from_weapon_stats(
         melee_behind_bonus=jnp.asarray(melee_behind, dtype=jnp.float32),
         melee_range=jnp.asarray(melee_rng, dtype=jnp.float32),
         has_melee=jnp.asarray(has_melee, dtype=jnp.bool_),
+        put_away_time=jnp.asarray([t[0] for t in switch_tuples], dtype=jnp.float32),
+        first_draw_time=jnp.asarray([t[2] for t in switch_tuples], dtype=jnp.float32),
+        put_away_empty_time=jnp.asarray([t[3] for t in switch_tuples], dtype=jnp.float32),
+        draw_empty_time=jnp.asarray([t[4] for t in switch_tuples], dtype=jnp.float32),
+        coop_bot_draw_rate=jnp.asarray(coop_bot_draw_rate, dtype=jnp.float32),
+        melee_put_away_time=(None if melee_put_away is None else jnp.asarray(melee_put_away, dtype=jnp.float32)),
+        melee_draw_time=(None if melee_draw is None else jnp.asarray(melee_draw, dtype=jnp.float32)),
     )

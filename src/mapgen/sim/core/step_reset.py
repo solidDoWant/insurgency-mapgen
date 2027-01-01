@@ -256,6 +256,8 @@ def _init_agent_weapons(
         other_slot_reserve=other_slot_reserve,
         other_slot_spare_mags=sec_spares,
         spread=init_spread,
+        racked=jnp.ones((batch_size, num_agents), dtype=jnp.bool_),
+        other_slot_racked=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
     )
 
 

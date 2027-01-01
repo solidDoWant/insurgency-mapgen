@@ -45,6 +45,7 @@ from mapgen.sim.core.state import (
     in_team_spawn_area,
     init_spare_mags,
 )
+from mapgen.sim.guns import BOT_DRAW_RATE
 from mapgen.sim.hullfield import CELL, STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import MAX_LEVEL, NEAR_MISS_RADIUS
 
@@ -314,6 +315,15 @@ class BallisticsTables(NamedTuple):
     melee_behind_bonus: jax.Array | None = None  # float32[] or float32[B, A]  theater melee backstab bonus
     melee_range: jax.Array | None = None  # float32[] or float32[B, A]  theater MeleeRange (75 u default)
     has_melee: jax.Array | None = None  # bool[] or bool[B, A]  True when kit/agent carries a melee weapon
+    put_away_time: jax.Array | None = None  # float32[W]  seconds to holster loaded weapon (0.0 default)
+    first_draw_time: jax.Array | None = None  # float32[W]  seconds for first draw (ACT_VM_READY; defaults to draw_time)
+    put_away_empty_time: jax.Array | None = (
+        None  # float32[W]  seconds to holster empty weapon (defaults to put_away_time)
+    )
+    draw_empty_time: jax.Array | None = None  # float32[W]  seconds to draw empty weapon (defaults to draw_time)
+    coop_bot_draw_rate: jax.Array | None = None  # float32[]  draw speed multiplier for co-op bot (defender) team
+    melee_put_away_time: jax.Array | None = None  # float32[]  seconds to holster melee weapon (from weapon_switch.json)
+    melee_draw_time: jax.Array | None = None  # float32[]  seconds to draw melee weapon (from weapon_switch.json)
 
 
 class CombatAction(NamedTuple):
@@ -384,6 +394,7 @@ def default_ballistics_tables() -> BallisticsTables:
         recoil_max_scale=jnp.asarray([_DEFAULT_RECOIL_MAX_SCALE], dtype=jnp.float32),
         recoil_bipod_scale=jnp.asarray([_BIPOD_RECOIL_SCALE], dtype=jnp.float32),
         pellets=jnp.asarray([1.0], dtype=jnp.float32),
+        coop_bot_draw_rate=jnp.asarray(BOT_DRAW_RATE, dtype=jnp.float32),
     )
 
 
@@ -760,6 +771,7 @@ def _resolve_slot_swap(
     jax.Array,
     jax.Array,
     jax.Array,
+    jax.Array,
 ]:
     """Resolve active/inactive loadout slot switching (0=primary, 1=secondary, 2=knife).
 
@@ -820,10 +832,17 @@ def _resolve_slot_swap(
     new_other_clip = jnp.where(swap_other, w.ammo_in_clip, w.other_slot_clip)
     new_other_reserve = jnp.where(swap_other, w.ammo_reserve, w.other_slot_reserve)
     new_other_spare_mags = jnp.where(swap_other[..., None], w.spare_mags, w.other_slot_spare_mags)
+    swapped_racked = jnp.where(
+        use_table_fallback,
+        jnp.bool_(False),
+        jnp.where(swap_other, w.other_slot_racked, w.racked),
+    )
+    new_other_racked = jnp.where(swap_other, w.racked, w.other_slot_racked)
     w_swapped = w._replace(
         ammo_in_clip=swapped_clip,
         ammo_reserve=swapped_reserve,
         spare_mags=swapped_spare_mags,
+        racked=swapped_racked,
     )
     return (
         w_swapped,
@@ -834,8 +853,81 @@ def _resolve_slot_swap(
         new_other_clip,
         new_other_reserve,
         new_other_spare_mags,
+        new_other_racked,
         new_weapon_id >= 0,
     )
+
+
+def _compute_switch_duration(
+    agents: AgentState,
+    w_before: WeaponSubState,
+    w_swapped: WeaponSubState,
+    wt: BallisticsTables,
+    *,
+    old_wid: jax.Array,
+    new_wid: jax.Array,
+    was_knife: jax.Array,
+    is_knife: jax.Array,
+    attacking_team: int,
+) -> jax.Array:
+    """Compute total weapon switch duration ``put_away(old) + draw(new) / draw_rate``.
+
+    Follows ``weapon_switch.py`` fallback rules: missing ``put_away`` -> 0.0 s, missing
+    ``first_draw`` -> ``draw``, missing ``*_empty`` -> loaded time. Co-op bot defenders
+    scale only ``draw`` / ``first_draw`` / ``draw_empty`` by ``1 / coop_bot_draw_rate``.
+    """
+    is_coop_bot = (agents.team != jnp.int8(attacking_team)) & (agents.team != jnp.int8(TEAM_NONE))
+    bot_rate = (
+        jnp.float32(BOT_DRAW_RATE)
+        if wt.coop_bot_draw_rate is None
+        else jnp.maximum(jnp.asarray(wt.coop_bot_draw_rate, dtype=jnp.float32), jnp.float32(1e-6))
+    )
+    draw_rate = jnp.where(is_coop_bot, bot_rate, jnp.float32(1.0))
+
+    has_old_gun = (~was_knife) & (w_before.weapon_id >= jnp.int32(0))
+    old_empty = w_before.ammo_in_clip <= jnp.int16(0)
+    gun_put_away_loaded = (
+        jnp.zeros_like(old_wid, dtype=jnp.float32)
+        if wt.put_away_time is None
+        else wt.put_away_time[old_wid].astype(jnp.float32)
+    )
+    gun_put_away_empty = (
+        gun_put_away_loaded if wt.put_away_empty_time is None else wt.put_away_empty_time[old_wid].astype(jnp.float32)
+    )
+    gun_put_away = jnp.where(
+        has_old_gun,
+        jnp.where(old_empty, gun_put_away_empty, gun_put_away_loaded),
+        jnp.float32(0.0),
+    )
+
+    new_empty = w_swapped.ammo_in_clip <= jnp.int16(0)
+    is_first_draw = ~w_swapped.racked
+    gun_draw_loaded = wt.draw_time[new_wid].astype(jnp.float32)
+    gun_draw_first = gun_draw_loaded if wt.first_draw_time is None else wt.first_draw_time[new_wid].astype(jnp.float32)
+    gun_draw_empty = gun_draw_loaded if wt.draw_empty_time is None else wt.draw_empty_time[new_wid].astype(jnp.float32)
+    gun_draw = jnp.where(
+        new_empty,
+        gun_draw_empty,
+        jnp.where(is_first_draw, gun_draw_first, gun_draw_loaded),
+    )
+
+    if wt.melee_draw_time is not None or wt.melee_put_away_time is not None:
+        melee_put_away = (
+            jnp.float32(0.0)
+            if wt.melee_put_away_time is None
+            else jnp.asarray(wt.melee_put_away_time, dtype=jnp.float32)
+        )
+        melee_draw = (
+            jnp.float32(KNIFE_DRAW_TIME)
+            if wt.melee_draw_time is None
+            else jnp.asarray(wt.melee_draw_time, dtype=jnp.float32)
+        )
+        old_put_away = jnp.where(was_knife, melee_put_away, gun_put_away)
+        new_draw = jnp.where(is_knife, melee_draw, gun_draw)
+        return (old_put_away + new_draw / draw_rate).astype(jnp.float32)
+
+    gun_switch = gun_put_away + gun_draw / draw_rate
+    return jnp.where(is_knife | was_knife, jnp.float32(KNIFE_DRAW_TIME) / draw_rate, gun_switch).astype(jnp.float32)
 
 
 def _step_melee_swing(
@@ -877,6 +969,7 @@ def _update_weapon_lifecycle(
     config: SimConfig,
     *,
     tables: SimStaticTables,
+    attacking_team: int = TEAM_SECURITY,
     origin_xy: jax.Array | None = None,
     cell_size: float = CELL,
     will_start_throw: jax.Array | None = None,
@@ -912,12 +1005,25 @@ def _update_weapon_lifecycle(
         new_other_clip,
         new_other_reserve,
         new_other_spare_mags,
+        new_other_racked,
         has_weapon,
     ) = _resolve_slot_swap(w, action, wt, valid_alive, hands_busy=hands_busy)
+    old_wid = jnp.clip(w.weapon_id, 0, num_weapons - 1)
     wid = jnp.clip(new_weapon_id, 0, num_weapons - 1)
     is_knife = new_slot == jnp.int8(WEAPON_SLOT_KNIFE)
     was_knife = w.slot == jnp.int8(WEAPON_SLOT_KNIFE)
-    switch_draw_time = jnp.where(is_knife | was_knife, jnp.float32(KNIFE_DRAW_TIME), wt.draw_time[wid])
+    switch_draw_time = _compute_switch_duration(
+        agents,
+        w,
+        w_swapped,
+        wt,
+        old_wid=old_wid,
+        new_wid=wid,
+        was_knife=was_knife,
+        is_knife=is_knife,
+        attacking_team=attacking_team,
+    )
+    new_racked = jnp.where(wants_switch & (~is_knife), jnp.bool_(True), w_swapped.racked)
 
     draw_timer = jnp.where(wants_switch, switch_draw_time, jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
     raw_fire_cd = jnp.where(w.fire_cooldown > jnp.float32(0.0), w.fire_cooldown - dt, jnp.float32(0.0))
@@ -1082,6 +1188,8 @@ def _update_weapon_lifecycle(
         sights_up=new_sights,
         bipod_deployed=bipod_active,
         trigger_held=valid_alive & action.fire,
+        racked=new_racked,
+        other_slot_racked=new_other_racked,
         swing_timer=new_swing_timer,
         melee_cooldown=new_melee_cd,
     )
@@ -1959,6 +2067,7 @@ def step_ballistics(  # noqa: PLR0917
         dt,
         config,
         tables=tables,
+        attacking_team=attacking_team,
         origin_xy=origin_xy,
         cell_size=cell_size,
         will_start_throw=will_start_throw,

@@ -132,6 +132,16 @@ def _apply_firearm_pickup_and_drop(
                 picked_weapon_id,
                 w.other_slot_weapon_id,
             ).astype(jnp.int32),
+            racked=jnp.where(
+                replace_primary_wid & (w.slot == jnp.int8(WEAPON_SLOT_KNIFE)),
+                jnp.bool_(False),
+                w.racked,
+            ),
+            other_slot_racked=jnp.where(
+                replace_primary_wid & (~on_primary),
+                jnp.bool_(False),
+                w.other_slot_racked,
+            ),
             underbarrel_kind=jnp.where(is_picked_firearm, picked_ub_kind, old_ub_kind).astype(jnp.int8),
             underbarrel_ammo=jnp.where(is_picked_firearm, picked_ub_ammo, old_ub_ammo).astype(jnp.int16),
         )
