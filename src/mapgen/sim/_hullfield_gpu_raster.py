@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import functools
 import importlib
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -23,6 +24,7 @@ import numpy as np
 import numpy.typing as npt
 from jax.experimental import pallas as pl
 
+from mapgen.geometry.collision import OPENING_CELL, Openings
 from mapgen.sim._hullfield_build import (
     _EDGE,
     _HEIGHT_DIGITS,
@@ -55,6 +57,7 @@ from mapgen.sim._hullfield_gpu import (
     _SCAN_LADDER,
     _SENTINEL_RAY,
     PALLAS_RASTER_BLOCK,
+    _device_get_prefix,
     _next_pow4,
     _pad_1d,
     _select_coupled_caps,
@@ -2564,13 +2567,13 @@ def _download_masked_hits_host(
         if n_keep <= 0:
             empty_i = np.zeros(0, np.int64)
             return empty_i, empty_i, empty_i, np.zeros(0, np.float64), np.zeros(0, np.bool_)
-        r_raw, s_raw, f_raw, z_raw, i_raw = jax.device_get((c_ray, c_step, c_face, c_z, c_inner))
+        r_raw, s_raw, f_raw, z_raw, i_raw = _device_get_prefix((c_ray, c_step, c_face, c_z, c_inner), n_keep)
     return (
-        np.asarray(r_raw[:n_keep], dtype=np.int64),
-        np.asarray(s_raw[:n_keep], dtype=np.int64),
-        np.asarray(f_raw[:n_keep], dtype=np.int64),
-        np.asarray(z_raw[:n_keep], dtype=np.float64),
-        np.asarray(i_raw[:n_keep], dtype=np.bool_),
+        r_raw.astype(np.int64, copy=False),
+        s_raw.astype(np.int64, copy=False),
+        f_raw.astype(np.int64, copy=False),
+        z_raw.astype(np.float64, copy=False),
+        i_raw.astype(np.bool_, copy=False),
     )
 
 
@@ -2708,14 +2711,14 @@ def _resolve_sparse_openings_cuts(
     ) = None
     if uw_n > 0:
         with JAX_DEVICE_LOCK:
-            ur_raw, ul_raw, uh_raw, ut_raw, ub_raw = jax.device_get(uw_arrays)
-        uw_rays_np = np.asarray(ur_raw[:uw_n], dtype=np.int64)
+            ur_raw, ul_raw, uh_raw, ut_raw, ub_raw = _device_get_prefix(uw_arrays, uw_n)
+        uw_rays_np = ur_raw.astype(np.int64, copy=False)
         uw_host = (
             uw_rays_np,
-            np.asarray(ul_raw[:uw_n], dtype=np.float64),
-            np.asarray(uh_raw[:uw_n], dtype=np.float64),
-            np.asarray(ut_raw[:uw_n], dtype=np.int64),
-            np.asarray(ub_raw[:uw_n], dtype=np.int64),
+            ul_raw.astype(np.float64, copy=False),
+            uh_raw.astype(np.float64, copy=False),
+            ut_raw.astype(np.int64, copy=False),
+            ub_raw.astype(np.int64, copy=False),
         )
         download_mask = open_mask.copy()
         download_mask[uw_rays_np] = True
@@ -2803,6 +2806,48 @@ def _resolve_sparse_openings_cuts(
             extra_walk=extra_walk,
             interpret=interpret,
         )
+
+
+def _mark_openings_over_box(
+    openings: Openings,
+    origin: npt.NDArray[np.float32],
+    nx: int,
+    ny: int,
+    *,
+    cell: float,
+    out: npt.NDArray[np.bool_],
+) -> None:
+    """Mark grid cells in `out` (length `nx * ny`) that fall in `openings._cells`, matching `openings.over`."""
+    count = nx * ny
+    if count <= 0:
+        return
+    keys = openings._cells
+    if not len(keys):
+        return
+    ox, oy = float(origin[0]), float(origin[1])
+    cx0 = math.floor(ox / OPENING_CELL)
+    cx1 = math.floor((ox + (nx - 1) * cell) / OPENING_CELL)
+    cy0 = math.floor(oy / OPENING_CELL)
+    cy1 = math.floor((oy + (ny - 1) * cell) / OPENING_CELL)
+    lo_key = cx0 * (1 << 32) + cy0
+    hi_key = cx1 * (1 << 32) + cy1
+    start = int(np.searchsorted(keys, lo_key, side="left"))
+    stop = int(np.searchsorted(keys, hi_key, side="right"))
+    if start >= stop:
+        return
+    sub = keys[start:stop]
+    # `_cell_keys` packs `cx * 2^32 + cy` with signed `cy`; two's-complement int32 recovers `cy` exactly.
+    kcy = sub.astype(np.int32).astype(np.int64)
+    kcx = (sub - kcy) >> 32
+    in_y = (kcy >= cy0) & (kcy <= cy1)
+    if not np.any(in_y):
+        return
+    if cell == float(OPENING_CELL):
+        ix = kcx[in_y] - cx0
+        iy = kcy[in_y] - cy0
+        out[ix * ny + iy] = True
+        return
+    out[:] = openings.over(origin.astype(np.float64) + np.stack(np.divmod(np.arange(count), ny), axis=1) * cell)
 
 
 def _build_inside_and_openings_extra_hits(
@@ -2896,9 +2941,7 @@ def _build_inside_and_openings_extra_hits(
             full_rays_list.append((b_rays[0] + off).astype(np.int32))
         per_box_started.append((b_rays, b_heights, b_steps))
         if openings is not None and need_mask is not None and count > 0:
-            need_mask[off : off + count] = openings.over(
-                origin.astype(np.float64) + np.stack(np.divmod(np.arange(count), ny), axis=1) * cell
-            )
+            _mark_openings_over_box(openings, origin, nx, ny, cell=cell, out=need_mask[off : off + count])
 
     if openings is not None and need_mask is not None:
         _resolve_sparse_openings_cuts(
