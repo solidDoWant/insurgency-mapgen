@@ -1735,3 +1735,107 @@ def test_grids_for_requests_deduplicates_exact_requests(monkeypatch: pytest.Monk
     assert seen_counts == [1]
     assert len(grids) == 4
     assert grids[0] is grids[1] is grids[2] is grids[3]
+
+
+def test_corpus_source_symlink_and_default_models_computes_openings_and_mesh_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_corpus_source` computes openings once and builds the collision mesh once even when the map folder is a
+    symlink and `default_corpus_dir()` has a `models/` directory that the corpus itself does not."""
+    from mapgen.geometry import collision  # noqa: PLC0415
+    from mapgen.sim import map as sim_map_mod  # noqa: PLC0415
+
+    fixtures = Path(__file__).parents[1] / "fixtures"
+    symlink_corpus = tmp_path / "corpus"
+    symlink_corpus.mkdir()
+    (symlink_corpus / "fixture_checkpoint").symlink_to(fixtures / "fixture_checkpoint")
+
+    # Give `default_corpus_dir()` a `models/` folder while `symlink_corpus` has none: previously
+    # `build_sim_map` fell back to `default_corpus_dir()` while `_corpus_source` resolved `None`.
+    fallback_corpus = tmp_path / "default_corpus"
+    (fallback_corpus / "models").mkdir(parents=True)
+
+    openings_calls = 0
+    orig_openings = hullfield.opening_cells_with_parts
+
+    def counted_openings(*args: Any, **kwargs: Any) -> Any:
+        nonlocal openings_calls
+        openings_calls += 1
+        return orig_openings(*args, **kwargs)
+
+    mesh_builds: list[bool] = []
+    orig_build_mesh = collision._build_collision_mesh
+
+    def counted_build_mesh(*args: Any, **kwargs: Any) -> Any:
+        mesh_builds.append(bool(kwargs.get("player_clip", False)))
+        return orig_build_mesh(*args, **kwargs)
+
+    hullroutes._OPENINGS_CACHE.clear()
+    collision._COLLISION_MESH_CACHE.clear()
+    monkeypatch.setattr(hullfield, "opening_cells_with_parts", counted_openings)
+    monkeypatch.setattr(collision, "_build_collision_mesh", counted_build_mesh)
+    monkeypatch.setattr(sim_map_mod, "default_corpus_dir", lambda: fallback_corpus)
+    monkeypatch.setattr(regions, "sim_cache_dir", lambda: tmp_path / "sim_cache")
+
+    sim, mesh = regions._corpus_source(symlink_corpus, "fixture_checkpoint")
+    assert openings_calls == 1
+    assert mesh_builds == [True]
+    assert mesh.openings is not None
+    assert sim.ray_visibility is not None
+
+    # Ray visibility built with `player_clip=True` must match `player_clip=False` bit-for-bit.
+    bsp = symlink_corpus / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    sight_only_mesh = collision.load_collision_mesh(bsp, player_clip=False)
+    ref_vis = sim.with_ray_visibility(sight_only_mesh).ray_visibility
+    assert ref_vis is not None
+    assert np.array_equal(sim.ray_visibility, ref_vis)
+
+    # Cold recomputation of openings must match bit-for-bit.
+    hullroutes._OPENINGS_CACHE.clear()
+    fresh = hullroutes.with_openings(sim, sim.collision_mesh(symlink_corpus, player_clip=True), bsp, None)
+    assert openings_calls == 2
+    assert fresh.openings is not None
+    assert np.array_equal(mesh.openings.keys, fresh.openings.keys)
+    assert np.array_equal(mesh.openings.low, fresh.openings.low)
+    assert np.array_equal(mesh.openings.high, fresh.openings.high)
+    assert np.array_equal(mesh.openings.mask, fresh.openings.mask)
+    assert np.array_equal(mesh.openings.clip, fresh.openings.clip)
+
+
+def test_load_collision_mesh_cache_isolates_copies_and_bounds_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`load_collision_mesh` reuses geometry via shallow copies without leaking caller attributes and stays bounded."""
+    import shutil  # noqa: PLC0415
+
+    from mapgen.geometry import collision  # noqa: PLC0415
+
+    fixtures = Path(__file__).parents[1] / "fixtures"
+    bsp_a = fixtures / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    bsp_b = tmp_path / "fixture_checkpoint_copy.bsp"
+    shutil.copy2(bsp_a, bsp_b)
+
+    builds = 0
+    orig_build = collision._build_collision_mesh
+
+    def counted_build(*args: Any, **kwargs: Any) -> Any:
+        nonlocal builds
+        builds += 1
+        return orig_build(*args, **kwargs)
+
+    collision._COLLISION_MESH_CACHE.clear()
+    monkeypatch.setattr(collision, "_build_collision_mesh", counted_build)
+
+    first = collision.load_collision_mesh(bsp_a, player_clip=True)
+    first.walked = np.zeros((0, 4, 3), dtype=np.float64)
+    second = collision.load_collision_mesh(bsp_a, player_clip=True)
+    assert builds == 1
+    assert first is not second
+    assert second.walked is None
+    assert first.faces is second.faces
+
+    # Loading two more distinct entries must evict the oldest to keep the cache bounded.
+    collision.load_collision_mesh(bsp_a, player_clip=False)
+    collision.load_collision_mesh(bsp_b, player_clip=True)
+    assert builds == 3
+    assert len(collision._COLLISION_MESH_CACHE) == collision._COLLISION_MESH_CACHE_MAX

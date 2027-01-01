@@ -69,6 +69,7 @@ What goes into the mesh:
 
 from __future__ import annotations
 
+import copy
 import functools
 import itertools
 import os
@@ -76,6 +77,7 @@ import struct
 import threading
 import weakref
 import zipfile
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -1056,7 +1058,33 @@ def _sight_materials(
     return materials
 
 
-def load_collision_mesh(
+_COLLISION_MESH_CACHE_LOCK: Final = threading.Lock()
+_COLLISION_MESH_CACHE_MAX: Final = 2
+_COLLISION_MESH_CACHE: OrderedDict[tuple[str, int, int, str | None, bool, str | None], CollisionMesh] = OrderedDict()
+
+
+def _collision_mesh_cache_key(
+    bsp_path: Path,
+    models_root: Path | None,
+    player_clip: bool,
+    game_dir: Path | None,
+) -> tuple[str, int, int, str | None, bool, str | None] | None:
+    """Stable file-identity key for bounded in-process reuse of loaded collision meshes."""
+    try:
+        st = bsp_path.stat()
+    except OSError:
+        return None
+    return (
+        str(bsp_path.resolve()),
+        st.st_mtime_ns,
+        st.st_size,
+        None if models_root is None else str(models_root.resolve()),
+        bool(player_clip),
+        None if game_dir is None else str(game_dir.resolve()),
+    )
+
+
+def _build_collision_mesh(
     bsp_path: Path,
     models_root: Path | None = None,
     *,
@@ -1064,15 +1092,6 @@ def load_collision_mesh(
     game_dir: Path | None = None,
     bsp: BSP | None = None,
 ) -> CollisionMesh:
-    """The collision mesh of a compiled map (see the module docstring for what it holds).
-
-    ``models_root`` is the folder that holds the ``models/`` tree that static
-    props name (their names start with ``models/``); without it props are left
-    out. With ``player_clip``, the player clip brushes that do not block sight
-    are added after everything else and marked in ``clip_faces``: players stand
-    on them (a clip ramp over stairs), but sight passes through them. ``game_dir`` is the game install, whose
-    files give the material codes; without it every face is unknown, and a folder with no surface properties
-    raises ``MaterialError``."""
     bsp = open_bsp(bsp_path) if bsp is None else bsp
     labelled = list(labelled_collision_brushes(bsp))
     brushes, brush_sides = _brush_mesh(planes for _, planes in labelled)
@@ -1142,6 +1161,41 @@ def load_collision_mesh(
         ),
     )
     mesh.face_sources = np.array(sources, dtype=np.str_)
+    return mesh
+
+
+def load_collision_mesh(
+    bsp_path: Path,
+    models_root: Path | None = None,
+    *,
+    player_clip: bool = False,
+    game_dir: Path | None = None,
+    bsp: BSP | None = None,
+) -> CollisionMesh:
+    """The collision mesh of a compiled map (see the module docstring for what it holds).
+
+    ``models_root`` is the folder that holds the ``models/`` tree that static
+    props name (their names start with ``models/``); without it props are left
+    out. With ``player_clip``, the player clip brushes that do not block sight
+    are added after everything else and marked in ``clip_faces``: players stand
+    on them (a clip ramp over stairs), but sight passes through them. ``game_dir`` is the game install, whose
+    files give the material codes; without it every face is unknown, and a folder with no surface properties
+    raises ``MaterialError``."""
+    cache_key = _collision_mesh_cache_key(bsp_path, models_root, player_clip, game_dir)
+    if cache_key is not None:
+        with _COLLISION_MESH_CACHE_LOCK:
+            cached = _COLLISION_MESH_CACHE.get(cache_key)
+            if cached is not None:
+                _COLLISION_MESH_CACHE.move_to_end(cache_key)
+                return copy.copy(cached)
+    mesh = _build_collision_mesh(bsp_path, models_root, player_clip=player_clip, game_dir=game_dir, bsp=bsp)
+    if cache_key is not None:
+        with _COLLISION_MESH_CACHE_LOCK:
+            _COLLISION_MESH_CACHE[cache_key] = mesh
+            _COLLISION_MESH_CACHE.move_to_end(cache_key)
+            while len(_COLLISION_MESH_CACHE) > _COLLISION_MESH_CACHE_MAX:
+                _COLLISION_MESH_CACHE.popitem(last=False)
+        return copy.copy(mesh)
     return mesh
 
 
