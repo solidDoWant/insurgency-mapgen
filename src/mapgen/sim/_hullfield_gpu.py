@@ -1141,10 +1141,11 @@ def _gather_chunk_thin_walls(
 
 def _run_gpu_chunk_device(
     chunk_parts: Sequence[tuple[int, FieldHits]],
-    out_grids: list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]] | None],
+    out_grids: list[tuple[Any, ...] | None],
     *,
     interpret: bool,
     pad_bucket: int = 1,
+    flat: bool = False,
 ) -> None:
     """Execute one batch of `FieldHits` end-to-end on GPU, keeping `(floors, free)` device-resident."""
     gpu_indices: list[int] = []
@@ -1225,13 +1226,17 @@ def _run_gpu_chunk_device(
                 total_cells=total_cells,
                 interpret=interpret,
             )
-        for idx, p, off in zip(gpu_indices, gpu_parts, ray_offsets, strict=True):
-            nx_pad = p.nx + (-p.nx % pad_bucket) if pad_bucket > 1 else p.nx
-            ny_pad = p.ny + (-p.ny % pad_bucket) if pad_bucket > 1 else p.ny
-            fl_g, fr_g = _extract_grid_gpu(
-                flat_floors, flat_free, np.int32(off), np.int32(p.nx), np.int32(p.ny), nx_pad=nx_pad, ny_pad=ny_pad
-            )
-            out_grids[idx] = (fl_g, fr_g, p.origin)
+        if flat:
+            for idx, p, off in zip(gpu_indices, gpu_parts, ray_offsets, strict=True):
+                out_grids[idx] = (flat_floors, flat_free, p.origin, off, p.nx, p.ny)
+        else:
+            for idx, p, off in zip(gpu_indices, gpu_parts, ray_offsets, strict=True):
+                nx_pad = p.nx + (-p.nx % pad_bucket) if pad_bucket > 1 else p.nx
+                ny_pad = p.ny + (-p.ny % pad_bucket) if pad_bucket > 1 else p.ny
+                fl_g, fr_g = _extract_grid_gpu(
+                    flat_floors, flat_free, np.int32(off), np.int32(p.nx), np.int32(p.ny), nx_pad=nx_pad, ny_pad=ny_pad
+                )
+                out_grids[idx] = (fl_g, fr_g, p.origin)
 
 
 _D2H_MIN_CAP: Final = 1024
@@ -1356,8 +1361,13 @@ def fill_fields_from_gpu_batch_device(
     *,
     interpret: bool = False,
     pad_bucket: int = 1,
-) -> list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]]]:
-    """Consume a VRAM-resident `GpuFieldBatch` directly into device-resident `(floors, free, origin)` grids."""
+    flat: bool = False,
+) -> list[tuple[Any, ...]]:
+    """Consume a VRAM-resident `GpuFieldBatch` directly into device-resident grids.
+
+    When `flat=True`, returns 6-tuples `(flat_floors, flat_free, origin, offset, nx, ny)` sharing the flat
+    `(cells_pad, LAYERS)` device buffers directly without 3D grid extraction or padding.
+    """
     total_cells = batch.total_cells
     cells_pad = 1024 if (interpret and total_cells <= 1024) else _next_pow4(max(total_cells, 1), _MIN_FLAT_CELLS_PAD)
 
@@ -1412,7 +1422,15 @@ def fill_fields_from_gpu_batch_device(
                 interpret=interpret,
             )
 
-        out: list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]]] = []
+        if flat:
+            return [
+                (flat_floors, flat_free, origin, off, nx, ny)
+                for origin, nx, ny, off in zip(
+                    batch.origins, batch.nx_list, batch.ny_list, batch.ray_offsets, strict=True
+                )
+            ]
+
+        out: list[tuple[Any, ...]] = []
         for origin, nx, ny, off in zip(batch.origins, batch.nx_list, batch.ny_list, batch.ray_offsets, strict=True):
             nx_pad = nx + (-nx % pad_bucket) if pad_bucket > 1 else nx
             ny_pad = ny + (-ny % pad_bucket) if pad_bucket > 1 else ny
@@ -1428,8 +1446,9 @@ def fill_fields_batch_gpu_device(
     *,
     interpret: bool = False,
     pad_bucket: int = 1,
-) -> list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]]]:
-    """Build device-resident `(floors, free, origin)` tuples for `parts` without copying fields to host."""
+    flat: bool = False,
+) -> list[tuple[Any, ...]]:
+    """Build device-resident grid tuples for `parts` without copying fields to host."""
     if parts:
         shared = parts[0]._gpu_batch
         if (
@@ -1437,20 +1456,20 @@ def fill_fields_batch_gpu_device(
             and len(parts) == len(shared.origins)
             and all(p._gpu_batch is shared and p._gpu_index == k for k, p in enumerate(parts))
         ):
-            return fill_fields_from_gpu_batch_device(shared, interpret=interpret, pad_bucket=pad_bucket)
-    out_grids: list[tuple[jax.Array, jax.Array, npt.NDArray[np.float32]] | None] = [None] * len(parts)
+            return fill_fields_from_gpu_batch_device(shared, interpret=interpret, pad_bucket=pad_bucket, flat=flat)
+    out_grids: list[tuple[Any, ...] | None] = [None] * len(parts)
     chunk: list[tuple[int, FieldHits]] = []
     chunk_hits = 0
     for idx, p in enumerate(parts):
         n = len(p.rays)
         if chunk and chunk_hits + n > _MAX_BATCH_HITS:
-            _run_gpu_chunk_device(chunk, out_grids, interpret=interpret, pad_bucket=pad_bucket)
+            _run_gpu_chunk_device(chunk, out_grids, interpret=interpret, pad_bucket=pad_bucket, flat=flat)
             chunk = []
             chunk_hits = 0
         chunk.append((idx, p))
         chunk_hits += n
     if chunk:
-        _run_gpu_chunk_device(chunk, out_grids, interpret=interpret, pad_bucket=pad_bucket)
+        _run_gpu_chunk_device(chunk, out_grids, interpret=interpret, pad_bucket=pad_bucket, flat=flat)
     return [g for g in out_grids if g is not None]
 
 

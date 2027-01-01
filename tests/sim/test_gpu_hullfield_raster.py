@@ -1278,9 +1278,14 @@ def test_grids_for_requests_and_mover_passes_zero_recompiles_varying_tile_shapes
             for reqs in batches:
                 before = len(compile_events)
                 grids = hullroutes._grids_for_requests(tris, reqs)
-                for fl_d, fr_d, _ in grids:
-                    assert fl_d.shape == (hullroutes._GRID_BUCKET, hullroutes._GRID_BUCKET, LAYERS)
-                    assert fr_d.shape == (hullroutes._GRID_BUCKET, hullroutes._GRID_BUCKET, LAYERS)
+                first_fl = grids[0][0]
+                for g in grids:
+                    assert len(g) == 6
+                    fl_d, fr_d, _, _, _, _ = g
+                    assert fl_d is first_fl
+                    assert fl_d.ndim == 2
+                    assert fl_d.shape[1] == LAYERS
+                    assert fr_d.shape == fl_d.shape
                 jobs = [(g, starts, ends, 16.0) for g in grids]
                 last_passes = hullroutes.mover_passes_jobs(jobs, step=16.0)
                 deltas.append(len(compile_events) - before)
@@ -2604,3 +2609,159 @@ def test_device_get_prefix_matches_full_readback_and_uses_ladder_cap() -> None:
                 assert caps_seen == []
             else:
                 assert caps_seen == [expected_cap]
+
+
+def test_flat_device_grids_walk_stand_mover_and_settled_match_cpu_small_and_large() -> None:
+    """Flat-indexed device grids match CPU 3D grids bit-for-bit across small and large boxes."""
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+    from mapgen.sim import borderledges  # noqa: PLC0415
+
+    # Floor with a thin wall partition and a raised step ledge, spanning > 256 cells along X when wide.
+    mesh = _box_mesh(
+        [
+            ((-1200.0, -200.0, -16.0), (1200.0, 200.0, 0.0)),
+            ((0.0, -120.0, 0.0), (3.0, 40.0, 120.0)),  # thin wall (< CELL=8)
+            ((240.0, -200.0, 0.0), (480.0, 200.0, 12.0)),  # step-up platform
+            ((-1200.0, -200.0, 0.0), (1200.0, -184.0, 160.0)),  # south wall
+        ]
+    )
+    tris = hullfield.mesh_triangles(mesh)
+    requests = [
+        # Small shifted box (~24x24 cells, well below 64)
+        (np.array([-96.0, -96.0, 96.0, 96.0], dtype=np.float64), (-32.0, 160.0)),
+        # Medium box (~48x32 cells)
+        (np.array([-160.0, -128.0, 224.0, 128.0], dtype=np.float64), (-32.0, 160.0)),
+        # Large box (> 256 cells along X: 2112u / 8 = 264 cells)
+        (np.array([-1056.0, -160.0, 1056.0, 160.0], dtype=np.float64), (-32.0, 160.0)),
+    ]
+
+    cpu_parts = hullfield.field_hits_many(tris, requests)
+    cpu_fields = [_field_from_hits_one(p) for p in cpu_parts]
+    cpu_grids = [(f.floors, f.free, f.origin) for f in cpu_fields]
+
+    gpu_batch = hfgr.build_gpu_field_batch(tris, requests, hfb.CELL, interpret=True)
+    assert gpu_batch is not None
+    flat_grids = hfg.fill_fields_from_gpu_batch_device(gpu_batch, interpret=True, flat=True)
+
+    assert len(flat_grids) == len(requests)
+    assert all(len(g) == 6 for g in flat_grids)
+    assert flat_grids[0][0] is flat_grids[1][0] is flat_grids[2][0]
+
+    starts = np.array([[-64.0, -32.0, 0.0], [-64.0, 64.0, 0.0], [-64.0, -192.0, 0.0]], dtype=np.float32)
+    ends = np.array([[64.0, -32.0, 0.0], [64.0, 64.0, 0.0], [64.0, -192.0, 0.0]], dtype=np.float32)
+
+    cpu_walk = hullroutes._walk_jobs([(g, starts, ends, 64) for g in cpu_grids])
+    flat_walk = hullroutes._walk_jobs([(g, starts, ends, 64) for g in flat_grids])
+    for got, exp in zip(flat_walk, cpu_walk, strict=True):
+        np.testing.assert_array_equal(got, exp)
+
+    cpu_stand = hullroutes._standing_jobs([(g, starts) for g in cpu_grids])
+    flat_stand = hullroutes._standing_jobs([(g, starts) for g in flat_grids])
+    for got, exp in zip(flat_stand, cpu_stand, strict=True):
+        np.testing.assert_array_equal(got, exp)
+
+    cpu_mover = hullroutes.mover_passes_jobs([(g, starts, ends, 16.0) for g in cpu_grids], step=16.0)
+    flat_mover = hullroutes.mover_passes_jobs([(g, starts, ends, 16.0) for g in flat_grids], step=16.0)
+    for got, exp in zip(flat_mover, cpu_mover, strict=True):
+        np.testing.assert_array_equal(got, exp)
+
+    feet = np.stack([starts, starts, starts], axis=0)
+    cpu_settled = borderledges._settled(cpu_grids, feet)
+    flat_settled = borderledges._settled(flat_grids, feet)
+    np.testing.assert_allclose(flat_settled, cpu_settled, rtol=0.0, atol=1e-4)
+
+
+def test_thin_and_upright_walls_deduplicate_shared_xy_boxes_exact_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Multi-height-band batches sharing XY boxes compute thin/upright walls once per unique XY box."""
+    from typing import Any  # noqa: PLC0415
+
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    # Solid floor + thin wall (< CELL=8) + upright displacement sheet wall across Box A & Box C, empty Box B.
+    solid_mesh = _box_mesh(
+        [
+            ((-240.0, -240.0, -16.0), (240.0, 240.0, 0.0)),
+            ((16.0, -120.0, 0.0), (19.0, 120.0, 180.0)),  # thin wall in Box A
+            ((140.0, -80.0, 0.0), (143.0, 80.0, 140.0)),  # thin wall in Box C
+        ]
+    )
+    # Add two upright displacement sheet triangles (vertical wall at x=-40 in Box A and x=160 in Box C).
+    sheet_verts = np.array(
+        [
+            [-40.0, -64.0, 0.0],
+            [-40.0, 64.0, 0.0],
+            [-40.0, 64.0, 128.0],
+            [-40.0, -64.0, 128.0],
+            [160.0, -48.0, 0.0],
+            [160.0, 48.0, 0.0],
+            [160.0, 48.0, 112.0],
+            [160.0, -48.0, 112.0],
+        ],
+        dtype=np.float64,
+    )
+    base_v = len(solid_mesh.vertices)
+    sheet_faces = np.array(
+        [
+            [base_v + 0, base_v + 1, base_v + 2],
+            [base_v + 0, base_v + 2, base_v + 3],
+            [base_v + 4, base_v + 5, base_v + 6],
+            [base_v + 4, base_v + 6, base_v + 7],
+        ],
+        dtype=np.int64,
+    )
+    mesh = CollisionMesh(
+        vertices=np.vstack([solid_mesh.vertices, sheet_verts]),
+        faces=np.vstack([solid_mesh.faces, sheet_faces]),
+        sheet_faces=np.concatenate([solid_mesh.sheet_faces, np.ones(len(sheet_faces), dtype=np.bool_)]),
+        no_floor_faces=np.concatenate([solid_mesh.no_floor_faces, np.zeros(len(sheet_faces), dtype=np.bool_)]),
+    )
+    tris = hullfield.mesh_triangles(mesh)
+
+    box_a = np.array([-96.0, -96.0, 64.0, 96.0], dtype=np.float64)
+    box_b = np.array([-224.0, 144.0, -144.0, 224.0], dtype=np.float64)  # no thin/upright walls
+    box_c = np.array([96.0, -96.0, 208.0, 96.0], dtype=np.float64)
+    # Uneven multiplicities: Box A x 3 bands, Box B x 1 band, Box C x 2 bands (6 requests, 3 unique XY boxes).
+    requests = [
+        (box_a, (-32.0, 96.0)),
+        (box_a, (32.0, 160.0)),
+        (box_b, (-32.0, 128.0)),
+        (box_c, (-32.0, 128.0)),
+        (box_a, (-16.0, 192.0)),
+        (box_c, (16.0, 160.0)),
+    ]
+
+    thin_chunk_lens: list[int] = []
+    orig_thin_chunk = hfgr._thin_walls_axis_chunk_vram
+
+    def _spy_thin(*args: Any, **kwargs: Any) -> Any:
+        thin_chunk_lens.append(len(args[1]))
+        return orig_thin_chunk(*args, **kwargs)
+
+    upright_chunk_lens: list[int] = []
+    orig_upright_chunk = hfgr._upright_walls_chunk_vram
+
+    def _spy_upright(*args: Any, **kwargs: Any) -> Any:
+        upright_chunk_lens.append(len(args[1]))
+        return orig_upright_chunk(*args, **kwargs)
+
+    monkeypatch.setattr(hfgr, "_thin_walls_axis_chunk_vram", _spy_thin)
+    monkeypatch.setattr(hfgr, "_upright_walls_chunk_vram", _spy_upright)
+
+    gpu_batch = hfgr.build_gpu_field_batch(tris, requests, hfb.CELL, interpret=True)
+    assert gpu_batch is not None
+    # Both thin and upright walls must have run on only the 3 unique XY boxes, not all 6 requests.
+    assert thin_chunk_lens == [3, 3]  # 2 axes x 3 unique boxes
+    assert upright_chunk_lens == [3]
+
+    # Exact parity against CPU across all 6 multi-band requests.
+    cpu_parts = hullfield.field_hits_many(tris, requests)
+    cpu_fields = [_field_from_hits_one(p) for p in cpu_parts]
+    gpu_grids = hfg.fill_fields_from_gpu_batch_device(gpu_batch, interpret=True)
+    for cpu_f, (fl_d, fr_d, orig) in zip(cpu_fields, gpu_grids, strict=True):
+        np.testing.assert_array_equal(orig, cpu_f.origin)
+        np.testing.assert_array_equal(np.isfinite(np.asarray(fl_d)), np.isfinite(cpu_f.floors))
+        np.testing.assert_array_equal(np.isposinf(np.asarray(fl_d)), np.isposinf(cpu_f.floors))
+        np.testing.assert_allclose(np.asarray(fl_d), cpu_f.floors, rtol=0.0, atol=1e-4)
+        np.testing.assert_allclose(np.asarray(fr_d), cpu_f.free, rtol=0.0, atol=1e-4)

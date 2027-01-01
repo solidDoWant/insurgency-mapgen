@@ -57,8 +57,50 @@ def _floors_at(floors: jax.Array, free: jax.Array, origins: jax.Array, feet: jax
     return result
 
 
+@jax.jit
+def _floors_at_flat(  # noqa: PLR0917
+    flat_floors: jax.Array,
+    flat_free: jax.Array,
+    origins: jax.Array,
+    offsets: jax.Array,
+    nxs: jax.Array,
+    nys: jax.Array,
+    feet: jax.Array,
+) -> jax.Array:
+    """The height a hull stands on at each of `feet` (field, place, 3), on flat-indexed fields."""
+
+    def one(origin: jax.Array, offset: jax.Array, nx: jax.Array, ny: jax.Array, row: jax.Array) -> jax.Array:
+        grid = (flat_floors, flat_free, origin, offset, nx, ny)
+        return jax.vmap(
+            lambda foot: hullfield._fits(grid, foot[2], foot[:2], hullfield.STANCE_HEIGHTS[0], hullfield.STEP_HEIGHT)[1]
+        )(row)
+
+    result: jax.Array = jax.vmap(one)(origins, offsets, nxs, nys, feet)
+    return result
+
+
 def _settled(grids: Sequence[tuple[Any, ...]], feet: _Points) -> _Points:
     """`feet` (link, place, 3) at the height of the floor a hull stands on there, each link on its own field."""
+    if grids and all(len(g) == 6 for g in grids):
+        z = np.full(feet.shape[:2], -np.inf, np.float32)
+        groups: dict[int, list[int]] = {}
+        for k, g in enumerate(grids):
+            groups.setdefault(id(g[0]), []).append(k)
+        for members in groups.values():
+            flat_floors, flat_free = grids[members[0]][0], grids[members[0]][1]
+            n = len(members)
+            pad_n = _TOGETHER - n
+            origins = np.pad(np.stack([np.asarray(grids[k][2], np.float32) for k in members]), ((0, pad_n), (0, 0)))
+            offsets = np.pad(np.array([int(grids[k][3]) for k in members], np.int32), (0, pad_n))
+            nxs = np.pad(np.array([int(grids[k][4]) for k in members], np.int32), (0, pad_n), constant_values=1)
+            nys = np.pad(np.array([int(grids[k][5]) for k in members], np.int32), (0, pad_n), constant_values=1)
+            padded_feet = np.pad(feet[members], ((0, pad_n), (0, 0), (0, 0)))
+            with JAX_DEVICE_LOCK:
+                put = jax.device_put((origins, offsets, nxs, nys, padded_feet))
+                heights = _floors_at_flat(flat_floors, flat_free, *put)
+                z[members] = np.asarray(heights)[:n]
+        return np.concatenate([feet[..., :2], np.where(np.isfinite(z), z, feet[..., 2])[..., None]], axis=-1)
+
     bucket = hullroutes._GRID_BUCKET
     nx, ny = (max(-(-np.shape(g[0])[k] // bucket) * bucket for g in grids) for k in (0, 1))
 
