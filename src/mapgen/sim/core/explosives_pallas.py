@@ -54,6 +54,8 @@ from mapgen.sim.core.movement_pallas import (
 )
 from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.state import (
+    BREAKABLE_WINDOW,
+    DEFAULT_BREAKABLE_WINDOW_HP,
     DEFAULT_SPAWN_ZONE_RADIUS,
     STANCE_CROUCH,
     STANCE_PRONE,
@@ -74,7 +76,7 @@ from mapgen.sim.core.state import (
 from mapgen.sim.deafness import BLAST_SECONDS, FLASH_ROWS, MUFFLED, SILENT
 from mapgen.sim.flash import FACING_ANGLES, FLASH_HOLD, FLASH_SECONDS, SIDE_SECONDS
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS
-from mapgen.sim.jaxsuppression import BLAST_RISE, FLASH_RISE, FLASH_SIDE_SHARES, MAX_LEVEL
+from mapgen.sim.jaxsuppression import BLAST_RISE, FLASH_RISE, FLASH_SIDE_SHARES, HOLD_SECONDS, MAX_LEVEL
 
 # Mirror ordnance constants locally to avoid circular imports with explosives.py.
 _ORD_NONE: Final[int] = 0
@@ -124,6 +126,10 @@ _UNDERHAND_C4_THROW_SPEED: Final[float] = 250.0
 _UNDERHAND_C4_UP_VEL: Final[float] = 100.0
 _DEFAULT_SUPPRESSION_RESISTANCE: Final[float] = 0.15
 _FLASH_HOLD_RATIO: Final[float] = FLASH_HOLD / FLASH_SECONDS
+_GRENADE_TEAMMATE_REBOUND_SPEED_SCALE: Final[float] = 0.4
+_GRENADE_ENEMY_REBOUND_SPEED_SCALE: Final[float] = 0.06
+_GRENADE_GLASS_SPEED_SCALE: Final[float] = 0.5
+_FLASH_MAX_SUPPRESSION_HOLD_SECONDS: Final[float] = 12.0
 _DEFAULT_EYE_STAND: Final[float] = 64.0
 _DEFAULT_EYE_CROUCH: Final[float] = 44.0
 _DEFAULT_EYE_PRONE: Final[float] = 18.0
@@ -170,6 +176,7 @@ class _SpawnCfg:
     has_hold_cook: bool
     has_imm_throw: bool
     et_incendiary_impact: bool
+    et_frag_impact: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +194,10 @@ class _BallisticsCfg:
     grid_layers: int
     grid_w: int
     grid_h: int
+    et_incendiary_impact: bool
+    has_breakables: bool
+    breakables_batched: bool
+    k_brk: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -1000,11 +1011,13 @@ def _triton_spawn_assign_slot(
     cook_state: tuple[jax.Array, ...],
     disp_deg: jax.Array,
     k_ord: int,
+    et_frag_impact: bool,
     load_fn: Any,
     store_fn: Any,
 ) -> tuple[jax.Array, jax.Array]:
     """Assign free slot and store spawned ordnance for wanting lanes."""
-    ord_act_r, ag_pos_r, ag_eye_r, *vel_refs = assign_refs
+    ord_act_r, ag_pos_r, ag_eye_r, ag_lean_r, *vel_refs = assign_refs
+    ag_yaw_r = vel_refs[1]
     o_act_r, o_pos_r, o_vel_r, o_kd_r, o_fs_r, o_ow_r, o_im_r, o_js_r, o_fd_r = out_slot_refs
     want_throw, det_hand, drop_death, drop_zvel, sp_kind, sp_fuse, _, eff_under, incid_imp, _, _, _ = cook_state
     zero = jnp.float32(0.0)
@@ -1041,15 +1054,22 @@ def _triton_spawn_assign_slot(
     apy = load_fn(ag_pos_r.at[ba_idx, 1], mask=got_slot, other=zero)
     apz = load_fn(ag_pos_r.at[ba_idx, 2], mask=got_slot, other=zero)
     eye_h = _triton_eye_height(stance, load_fn(ag_eye_r.at[safe_b, a], mask=got_slot, other=zero))
-    spz = apz + jnp.where(drop_death, jnp.float32(16.0), eye_h)
+    yaw_r = load_fn(ag_yaw_r.at[safe_b, a], mask=got_slot, other=zero) * jnp.float32(math.pi / 180.0)
+    shot_y = load_fn(ag_lean_r.at[ba_idx, 0], mask=got_slot, other=zero)
+    shot_z = load_fn(ag_lean_r.at[ba_idx, 1], mask=got_slot, other=zero)
+    spx = jnp.where(drop_death, apx, apx - jnp.sin(yaw_r) * shot_y)
+    spy = jnp.where(drop_death, apy, apy + jnp.cos(yaw_r) * shot_y)
+    spz = apz + jnp.where(drop_death, jnp.float32(16.0), eye_h + shot_z)
     sp_imp = (sp_kind == jnp.int32(_ORD_INCENDIARY)) & incid_imp
+    if et_frag_impact:
+        sp_imp = sp_imp | (sp_kind == jnp.int32(_ORD_FRAG))
 
     safe_k = jnp.maximum(slot_k, i32_0)
     out_ok = b_idx * jnp.int32(k_ord) + safe_k
     ones_u8 = jnp.ones((PALLAS_BLOCK_SIZE,), dtype=jnp.uint8)
     store_fn(o_act_r.at[b_idx, safe_k], ones_u8, mask=got_slot)
-    store_fn(o_pos_r.at[out_ok, 0], apx, mask=got_slot)
-    store_fn(o_pos_r.at[out_ok, 1], apy, mask=got_slot)
+    store_fn(o_pos_r.at[out_ok, 0], spx, mask=got_slot)
+    store_fn(o_pos_r.at[out_ok, 1], spy, mask=got_slot)
     store_fn(o_pos_r.at[out_ok, 2], spz, mask=got_slot)
     store_fn(o_vel_r.at[out_ok, 0], rvx, mask=got_slot)
     store_fn(o_vel_r.at[out_ok, 1], rvy, mask=got_slot)
@@ -1097,6 +1117,7 @@ def _triton_spawn_prep_fuse_wobble(
             if cfg.et_incendiary_impact
             else jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
         )
+        is_imp_frag = (kd == jnp.int32(_ORD_FRAG)) & im
         is_gl = (kd == jnp.int32(_ORD_GL_40MM)) | (kd == jnp.int32(_ORD_GL_40MM_SMOKE))
         f_ticked = jnp.where(oa & (~(is_c4 | is_mol)), jnp.maximum(fs - jnp.int32(1), i32_0), fs)
         init_f = load_fn(et_f_r.at[jnp.clip(kd, i32_0, fuse_max)], mask=in_b, other=i16_0).astype(jnp.int32)
@@ -1104,7 +1125,7 @@ def _triton_spawn_prep_fuse_wobble(
 
         store_fn(o_ft_r.at[b_idx, k], f_ticked.astype(jnp.int16))
         store_fn(o_pt_r.at[b_idx, k], p_ticks.astype(jnp.int16))
-        store_fn(o_st_r.at[b_idx, k], (is_c4 | is_rkt | is_gl | is_mol).astype(jnp.uint8))
+        store_fn(o_st_r.at[b_idx, k], (is_c4 | is_rkt | is_gl | is_mol | is_imp_frag).astype(jnp.uint8))
 
         wobble_m = oa & is_rkt & (~js) & (p_ticks > i32_0) & ((p_ticks % jnp.int32(cfg.wobble_period)) == i32_0)
 
@@ -1142,6 +1163,7 @@ def _make_spawn_prep_kernel(cfg: _SpawnCfg, *, load_fn: Any, store_fn: Any) -> A
         ag_pitch_ref: Any,
         ag_stance_ref: Any,
         ag_eye_h_ref: Any,
+        ag_lean_ref: Any,
         ag_flags_ref: Any,
         ag_imm_ref: Any,
         ag_frag_stock_ref: Any,
@@ -1294,6 +1316,7 @@ def _make_spawn_prep_kernel(cfg: _SpawnCfg, *, load_fn: Any, store_fn: Any) -> A
                 ord_active_ref,
                 ag_pos_ref,
                 ag_eye_h_ref,
+                ag_lean_ref,
                 ag_vel_ref,
                 ag_yaw_ref,
                 ag_pitch_ref,
@@ -1345,6 +1368,7 @@ def _make_spawn_prep_kernel(cfg: _SpawnCfg, *, load_fn: Any, store_fn: Any) -> A
                             cook_state=cook_st,
                             disp_deg=disp_deg,
                             k_ord=cfg.k_ord,
+                            et_frag_impact=cfg.et_frag_impact,
                             load_fn=load_fn,
                             store_fn=store_fn,
                         ),
@@ -1428,8 +1452,8 @@ def _triton_ballistics_body_check(
     need_body: jax.Array,
     num_agents: int,
     load_fn: Any,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Check projectile segment ``p0 -> p1`` against alive agent AABBs."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Check projectile segment ``p0 -> p1`` against alive agent AABBs, returning hit normal."""
     ag_pos_ref, ag_stance_ref, ag_live_ref = ag_refs
     px, py, pz = p0
     nx, ny, nz = p1
@@ -1442,8 +1466,8 @@ def _triton_ballistics_body_check(
     hw = jnp.float32(HULL_HALF_WIDTH)
     u8_0, i32_0 = jnp.uint8(0), jnp.int32(0)
 
-    def ab_body(a: jax.Array, st: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
-        best_t, best_a = st
+    def ab_body(a: jax.Array, st: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
+        best_t, best_a, best_ax = st
         a_flat = base_a + a
         cand = need_body & (~(js & (owner == a)))
         live_a = cand & (load_fn(ag_live_ref.at[a_flat], mask=cand, other=u8_0) != u8_0)
@@ -1464,13 +1488,10 @@ def _triton_ballistics_body_check(
             (py >= ay - hw) & (py <= ay + hw),
             (pz >= az) & (pz <= az + ah),
         )
-        t_ent = jnp.maximum(
-            jnp.maximum(
-                jnp.where(px_par, jnp.where(in_x, neg_inf, pos_inf), jnp.minimum(tx0, tx1)),
-                jnp.where(py_par, jnp.where(in_y, neg_inf, pos_inf), jnp.minimum(ty0, ty1)),
-            ),
-            jnp.where(pz_par, jnp.where(in_z, neg_inf, pos_inf), jnp.minimum(tz0, tz1)),
-        )
+        lo_x = jnp.where(px_par, jnp.where(in_x, neg_inf, pos_inf), jnp.minimum(tx0, tx1))
+        lo_y = jnp.where(py_par, jnp.where(in_y, neg_inf, pos_inf), jnp.minimum(ty0, ty1))
+        lo_z = jnp.where(pz_par, jnp.where(in_z, neg_inf, pos_inf), jnp.minimum(tz0, tz1))
+        t_ent = jnp.maximum(jnp.maximum(lo_x, lo_y), lo_z)
         t_ext = jnp.minimum(
             jnp.minimum(
                 jnp.where(px_par, jnp.where(in_x, pos_inf, neg_inf), jnp.maximum(tx0, tx1)),
@@ -1478,19 +1499,35 @@ def _triton_ballistics_body_check(
             ),
             jnp.where(pz_par, jnp.where(in_z, pos_inf, neg_inf), jnp.maximum(tz0, tz1)),
         )
-        hit_a = live_a & (t_ent <= t_ext) & (t_ext >= zero) & (t_ent <= one)
+        hit_a = live_a & (t_ent <= t_ext) & (t_ent >= zero) & (t_ent <= one)
         t_cand = jnp.maximum(t_ent, zero)
         better = hit_a & (t_cand < best_t)
-        return jnp.where(better, t_cand, best_t), jnp.where(better, a, best_a)
+        ent_ax = jnp.where(
+            (lo_x >= lo_y) & (lo_x >= lo_z),
+            i32_0,
+            jnp.where(lo_y >= lo_z, jnp.int32(1), jnp.int32(2)),
+        )
+        return jnp.where(better, t_cand, best_t), jnp.where(better, a, best_a), jnp.where(better, ent_ax, best_ax)
 
-    min_t, hit_a = jax.lax.fori_loop(
+    min_t, hit_a, hit_ax = jax.lax.fori_loop(
         i32_0,
         jnp.int32(num_agents),
         ab_body,
-        (jnp.full((PALLAS_BLOCK_SIZE,), pos_inf, dtype=jnp.float32), jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32)),
+        (
+            jnp.full((PALLAS_BLOCK_SIZE,), pos_inf, dtype=jnp.float32),
+            jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32),
+            jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32),
+        ),
     )
     b_hit = jnp.isfinite(min_t)
     t_use = jnp.where(b_hit, min_t, one)
+    rnx = jnp.where(hit_ax == i32_0, jnp.where(sx >= zero, zero - one, one), zero)
+    rny = jnp.where(hit_ax == jnp.int32(1), jnp.where(sy >= zero, zero - one, one), zero)
+    rnz = jnp.where(hit_ax == jnp.int32(2), jnp.where(sz >= zero, zero - one, one), zero)
+    flip_n = (svx * rnx + svy * rny + svz * rnz) > zero
+    bnx = jnp.where(flip_n, zero - rnx, rnx)
+    bny = jnp.where(flip_n, zero - rny, rny)
+    bnz = jnp.where(flip_n, zero - rnz, rnz)
     return (
         jnp.where(b_hit, px + sx * t_use, nx),
         jnp.where(b_hit, py + sy * t_use, ny),
@@ -1498,6 +1535,9 @@ def _triton_ballistics_body_check(
         b_hit,
         hit_a,
         jnp.sqrt(svx * svx + svy * svy + svz * svz),
+        bnx,
+        bny,
+        bnz,
     )
 
 
@@ -1650,11 +1690,151 @@ def _triton_ballistics_env_collide(
     return pox, poy, poz, vox, voy, voz, env_hit
 
 
+def _triton_ballistics_glass_check(
+    brk_refs: tuple[Any, Any, Any],
+    *,
+    p0: tuple[jax.Array, jax.Array, jax.Array],
+    p1: tuple[jax.Array, jax.Array, jax.Array],
+    vel: tuple[jax.Array, jax.Array, jax.Array],
+    b_idx: jax.Array,
+    slot_idx: jax.Array,
+    still: jax.Array,
+    is_rocket: jax.Array,
+    is_molotov: jax.Array,
+    cfg: _BallisticsCfg,
+    load_fn: Any,
+    store_fn: Any,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Check segment ``p0 -> p1`` against intact breakable windows and update per-slot broken flags."""
+    brk_b_r, brk_win_r, o_wbrk_r = brk_refs
+    px, py, pz = p0
+    nx, ny, nz = p1
+    svx, svy, svz = vel
+    zero, one, eps = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(1e-6)
+    pos_inf, neg_inf = jnp.float32(math.inf), jnp.float32(-math.inf)
+    u8_0, i32_0 = jnp.uint8(0), jnp.int32(0)
+    sx, sy, sz = nx - px, ny - py, nz - pz
+    px_par, py_par, pz_par = jnp.abs(sx) <= eps, jnp.abs(sy) <= eps, jnp.abs(sz) <= eps
+    sx_s, sy_s, sz_s = jnp.where(px_par, one, sx), jnp.where(py_par, one, sy), jnp.where(pz_par, one, sz)
+
+    def win_body(j: jax.Array, st: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        any_h, best_t = st
+        avail = still & (load_fn(brk_win_r.at[b_idx, j], mask=still, other=u8_0) != u8_0)
+        avail = avail & (load_fn(o_wbrk_r.at[slot_idx, j], mask=avail, other=u8_0) == u8_0)
+        row = (
+            b_idx * jnp.int32(cfg.k_brk) + j
+            if cfg.breakables_batched
+            else jnp.full((PALLAS_BLOCK_SIZE,), j, dtype=jnp.int32)
+        )
+        bx0 = load_fn(brk_b_r.at[row, 0], mask=avail, other=zero)
+        by0 = load_fn(brk_b_r.at[row, 1], mask=avail, other=zero)
+        bz0 = load_fn(brk_b_r.at[row, 2], mask=avail, other=zero)
+        bx1 = load_fn(brk_b_r.at[row, 3], mask=avail, other=zero)
+        by1 = load_fn(brk_b_r.at[row, 4], mask=avail, other=zero)
+        bz1 = load_fn(brk_b_r.at[row, 5], mask=avail, other=zero)
+        tx0, tx1 = (bx0 - px) / sx_s, (bx1 - px) / sx_s
+        ty0, ty1 = (by0 - py) / sy_s, (by1 - py) / sy_s
+        tz0, tz1 = (bz0 - pz) / sz_s, (bz1 - pz) / sz_s
+        in_x, in_y, in_z = (px >= bx0) & (px <= bx1), (py >= by0) & (py <= by1), (pz >= bz0) & (pz <= bz1)
+        t_ent = jnp.maximum(
+            zero,
+            jnp.maximum(
+                jnp.maximum(
+                    jnp.where(px_par, jnp.where(in_x, zero, pos_inf), jnp.minimum(tx0, tx1)),
+                    jnp.where(py_par, jnp.where(in_y, zero, pos_inf), jnp.minimum(ty0, ty1)),
+                ),
+                jnp.where(pz_par, jnp.where(in_z, zero, pos_inf), jnp.minimum(tz0, tz1)),
+            ),
+        )
+        t_ext = jnp.minimum(
+            one,
+            jnp.minimum(
+                jnp.minimum(
+                    jnp.where(px_par, jnp.where(in_x, one, neg_inf), jnp.maximum(tx0, tx1)),
+                    jnp.where(py_par, jnp.where(in_y, one, neg_inf), jnp.maximum(ty0, ty1)),
+                ),
+                jnp.where(pz_par, jnp.where(in_z, one, neg_inf), jnp.maximum(tz0, tz1)),
+            ),
+        )
+        hit_j = avail & (t_ent <= t_ext)
+        jax.lax.cond(
+            _any_lane_triton(hit_j),
+            lambda: store_fn(o_wbrk_r.at[slot_idx, j], jnp.ones((PALLAS_BLOCK_SIZE,), dtype=jnp.uint8), mask=hit_j),
+            lambda: None,
+        )
+        return any_h | hit_j, jnp.where(hit_j & (t_ent < best_t), t_ent, best_t)
+
+    hit_win, min_t = jax.lax.fori_loop(
+        i32_0,
+        jnp.int32(cfg.k_brk),
+        win_body,
+        (jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_), jnp.full((PALLAS_BLOCK_SIZE,), pos_inf, dtype=jnp.float32)),
+    )
+    t_win = jnp.where(hit_win, jnp.clip(min_t, zero, one), one)
+    mol_hit = hit_win & is_molotov
+    slow_g = hit_win & (~is_rocket) & (~is_molotov)
+    g_scale = jnp.float32(_GRENADE_GLASS_SPEED_SCALE)
+    frac_slow = t_win + (one - t_win) * g_scale
+    ox = jnp.where(mol_hit, px + sx * t_win, jnp.where(slow_g, px + sx * frac_slow, nx))
+    oy = jnp.where(mol_hit, py + sy * t_win, jnp.where(slow_g, py + sy * frac_slow, ny))
+    oz = jnp.where(mol_hit, pz + sz * t_win, jnp.where(slow_g, pz + sz * frac_slow, nz))
+    ovx = jnp.where(mol_hit, zero, jnp.where(slow_g, svx * g_scale, svx))
+    ovy = jnp.where(mol_hit, zero, jnp.where(slow_g, svy * g_scale, svy))
+    ovz = jnp.where(mol_hit, zero, jnp.where(slow_g, svz * g_scale, svz))
+    return ox, oy, oz, ovx, ovy, ovz, mol_hit
+
+
+def _triton_ballistics_body_rebound(
+    pos: tuple[jax.Array, jax.Array, jax.Array],
+    vel: tuple[jax.Array, jax.Array, jax.Array],
+    norm: tuple[jax.Array, jax.Array, jax.Array],
+    *,
+    ag_tm_r: Any,
+    base_a: jax.Array,
+    hit_ag: jax.Array,
+    body_hit: jax.Array,
+    stop_imp: jax.Array,
+    valid_ow: jax.Array,
+    ow_team: jax.Array,
+    num_agents: int,
+    load_fn: Any,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Stop impact projectiles on body hits and rebound timed grenades by team."""
+    nx, ny, nz = pos
+    svx, svy, svz = vel
+    bnx, bny, bnz = norm
+    zero = jnp.float32(0.0)
+    rebound_b = body_hit & (~stop_imp)
+    safe_hit_a = jnp.clip(hit_ag, jnp.int32(0), jnp.int32(num_agents - 1))
+    hit_tm = load_fn(ag_tm_r.at[base_a + safe_hit_a], mask=rebound_b, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
+    is_tm_hit = valid_ow & (ow_team == hit_tm) & (hit_tm != jnp.int32(TEAM_NONE))
+    reb_s = jnp.where(
+        is_tm_hit,
+        jnp.float32(_GRENADE_TEAMMATE_REBOUND_SPEED_SCALE),
+        jnp.float32(_GRENADE_ENEMY_REBOUND_SPEED_SCALE),
+    )
+    v_dot_bn = svx * bnx + svy * bny + svz * bnz
+    rvx = (svx - jnp.float32(2.0) * v_dot_bn * bnx) * reb_s
+    rvy = (svy - jnp.float32(2.0) * v_dot_bn * bny) * reb_s
+    rvz = (svz - jnp.float32(2.0) * v_dot_bn * bnz) * reb_s
+    off_b = jnp.float32(_BVH_SURFACE_OFFSET)
+    stop_b = body_hit & stop_imp
+    return (
+        jnp.where(rebound_b, nx + bnx * off_b, nx),
+        jnp.where(rebound_b, ny + bny * off_b, ny),
+        jnp.where(rebound_b, nz + bnz * off_b, nz),
+        jnp.where(stop_b, zero, jnp.where(rebound_b, rvx, svx)),
+        jnp.where(stop_b, zero, jnp.where(rebound_b, rvy, svy)),
+        jnp.where(stop_b, zero, jnp.where(rebound_b, rvz, svz)),
+    )
+
+
 def _triton_ballistics_substep(
     substep_i: int,
     state: tuple[jax.Array, ...],
     *,
-    ag_refs: tuple[Any, Any, Any],
+    ag_refs: tuple[Any, Any, Any, Any],
+    brk_refs: tuple[Any, Any, Any],
     bvh_refs: tuple[Any, ...],
     grid_ref: Any,
     wall_bounds_ref: Any,
@@ -1662,10 +1842,29 @@ def _triton_ballistics_substep(
     phys_all: tuple[jax.Array, ...],
     cfg: _BallisticsCfg,
     load_fn: Any,
+    store_fn: Any,
 ) -> tuple[jax.Array, ...]:
-    """Execute one ballistic substep (velocity integration, body AABB, environment bounce)."""
+    """Execute one ballistic substep (velocity integration, glass, body AABB/rebound, environment bounce)."""
     px, py, pz, vx, vy, vz, dist_tr, any_imp, any_body, imp_ticks, imp_dist, body_ag, body_spd = state
-    active, is_rocket, is_gl, body_coll, stick_mask, stop_imp, b_idx, base_a, owner, js, pt_f, rkt_max = slot_meta
+    (
+        active,
+        is_rocket,
+        is_gl,
+        is_molotov,
+        body_coll,
+        stick_mask,
+        stop_imp,
+        b_idx,
+        slot_idx,
+        base_a,
+        owner,
+        valid_ow,
+        ow_team,
+        js,
+        pt_f,
+        rkt_max,
+    ) = slot_meta
+    ag_pos_r, ag_st_r, ag_tm_r, ag_lv_r = ag_refs
     gravity, restit, friction, floor_z = phys_all
     zero, one, eps = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(1e-6)
     sub_dt = jnp.float32(cfg.dt / float(cfg.substeps))
@@ -1698,11 +1897,29 @@ def _triton_ballistics_substep(
     ny = jnp.where(still, py + svy * sub_dt, py)
     nz = jnp.where(still, pz + svz * sub_dt, pz)
 
-    need_body = still & body_coll
-    nx, ny, nz, body_hit, hit_ag, hit_spd = jax.lax.cond(
+    if cfg.has_breakables:
+        nx, ny, nz, svx, svy, svz, mol_glass_hit = _triton_ballistics_glass_check(
+            brk_refs,
+            p0=(px, py, pz),
+            p1=(nx, ny, nz),
+            vel=(svx, svy, svz),
+            b_idx=b_idx,
+            slot_idx=slot_idx,
+            still=still,
+            is_rocket=is_rocket,
+            is_molotov=is_molotov,
+            cfg=cfg,
+            load_fn=load_fn,
+            store_fn=store_fn,
+        )
+    else:
+        mol_glass_hit = jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
+
+    need_body = still & (~mol_glass_hit) & body_coll
+    nx, ny, nz, body_hit, hit_ag, hit_spd, bnx, bny, bnz = jax.lax.cond(
         _any_lane_triton(need_body),
         lambda: _triton_ballistics_body_check(
-            ag_refs,
+            (ag_pos_r, ag_st_r, ag_lv_r),
             p0=(px, py, pz),
             p1=(nx, ny, nz),
             vel=(svx, svy, svz),
@@ -1720,10 +1937,25 @@ def _triton_ballistics_substep(
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32),
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.float32),
+            jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.float32),
+            jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.float32),
+            jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.float32),
         ),
     )
-    stop_b = body_hit & stop_imp
-    svx, svy, svz = jnp.where(stop_b, zero, svx), jnp.where(stop_b, zero, svy), jnp.where(stop_b, zero, svz)
+    nx, ny, nz, svx, svy, svz = _triton_ballistics_body_rebound(
+        (nx, ny, nz),
+        (svx, svy, svz),
+        (bnx, bny, bnz),
+        ag_tm_r=ag_tm_r,
+        base_a=base_a,
+        hit_ag=hit_ag,
+        body_hit=body_hit,
+        stop_imp=stop_imp,
+        valid_ow=valid_ow,
+        ow_team=ow_team,
+        num_agents=cfg.num_agents,
+        load_fn=load_fn,
+    )
 
     pox, poy, poz, vox, voy, voz, env_hit = _triton_ballistics_env_collide(
         bvh_refs,
@@ -1733,7 +1965,7 @@ def _triton_ballistics_substep(
         p1=(nx, ny, nz),
         vel=(svx, svy, svz),
         b_idx=b_idx,
-        env_active=still & (~body_hit),
+        env_active=still & (~mol_glass_hit) & (~body_hit),
         stick_mask=stick_mask,
         stop_on_impact=stop_imp,
         phys=(restit, friction, floor_z),
@@ -1743,7 +1975,7 @@ def _triton_ballistics_substep(
     dist_tr = dist_tr + jnp.where(
         still, jnp.sqrt((pox - px) * (pox - px) + (poy - py) * (poy - py) + (poz - pz) * (poz - pz)), zero
     )
-    new_imp = still & (body_hit | env_hit)
+    new_imp = still & (mol_glass_hit | body_hit | env_hit)
     first_imp = (~any_imp) & new_imp
     imp_ticks = jnp.where(first_imp, pt_f + jnp.float32((substep_i + 1) / float(cfg.substeps)), imp_ticks)
     imp_dist = jnp.where(first_imp, dist_tr, imp_dist)
@@ -1779,10 +2011,29 @@ def _triton_ballistics_active_block(
     store_fn: Any,
 ) -> None:
     """Run all ballistics substeps for an active block and store final slot outputs."""
-    ord_pos_r, ord_vel_r, ord_kd_r, ord_ow_r, js_r, pt_r, stick_r, ag_pos_r, ag_st_r, ag_tm_r, ag_lv_r = in_refs
-    *bvh_refs, grid_r, wall_r, et_s_r = env_refs
-    o_pos_r, o_vel_r, o_imp_r, o_itk_r, o_idst_r, o_body_r, o_bag_r, o_bspd_r = out_refs
+    (
+        ord_pos_r,
+        ord_vel_r,
+        ord_kd_r,
+        ord_ow_r,
+        ord_imp_r,
+        js_r,
+        pt_r,
+        stick_r,
+        ag_pos_r,
+        ag_st_r,
+        ag_tm_r,
+        ag_lv_r,
+    ) = in_refs
+    *bvh_refs, grid_r, wall_r, brk_b_r, brk_win_r, et_s_r = env_refs
+    o_pos_r, o_vel_r, o_imp_r, o_itk_r, o_idst_r, o_body_r, o_bag_r, o_bspd_r, o_wbrk_r = out_refs
     zero, one, u8_0, i32_0 = jnp.float32(0.0), jnp.float32(1.0), jnp.uint8(0), jnp.int32(0)
+
+    if cfg.has_breakables:
+        z_u8 = jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.uint8)
+        jax.lax.fori_loop(
+            i32_0, jnp.int32(cfg.k_brk), lambda j, _: (store_fn(o_wbrk_r.at[slot_idx, j], z_u8), i32_0)[1], i32_0
+        )
 
     b_idx = safe_s // jnp.int32(cfg.k_ord)
     base_a = b_idx * jnp.int32(cfg.num_agents)
@@ -1790,6 +2041,7 @@ def _triton_ballistics_active_block(
     vx, vy, vz = (load_fn(ord_vel_r.at[safe_s, c], mask=in_b, other=zero) for c in range(3))
     kd = load_fn(ord_kd_r.at[safe_s], mask=in_b, other=jnp.int8(0)).astype(jnp.int32)
     owner = load_fn(ord_ow_r.at[safe_s], mask=in_b, other=jnp.int16(-1)).astype(jnp.int32)
+    ord_imp = load_fn(ord_imp_r.at[safe_s], mask=in_b, other=u8_0) != u8_0
     js = load_fn(js_r.at[safe_s], mask=in_b, other=u8_0) != u8_0
     pt_i32 = load_fn(pt_r.at[safe_s], mask=in_b, other=jnp.int16(0)).astype(jnp.int32)
     pt_f = pt_i32.astype(jnp.float32)
@@ -1797,11 +2049,21 @@ def _triton_ballistics_active_block(
 
     is_rkt = kd == jnp.int32(_ORD_ROCKET)
     is_gl = (kd == jnp.int32(_ORD_GL_40MM)) | (kd == jnp.int32(_ORD_GL_40MM_SMOKE))
+    is_mol = (
+        (kd == jnp.int32(_ORD_INCENDIARY)) & ord_imp
+        if cfg.et_incendiary_impact
+        else jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
+    )
+    is_hand = (
+        (kd == jnp.int32(_ORD_FRAG))
+        | (kd == jnp.int32(_ORD_SMOKE))
+        | (kd == jnp.int32(_ORD_FLASH))
+        | (kd == jnp.int32(_ORD_INCENDIARY))
+        | (kd == jnp.int32(_ORD_C4))
+    )
     valid_ow = (owner >= i32_0) & (owner < jnp.int32(cfg.num_agents))
     safe_ow = jnp.clip(owner, i32_0, jnp.int32(cfg.num_agents - 1))
-    ow_team = load_fn(ag_tm_r.at[base_a + safe_ow], mask=active & is_rkt & valid_ow, other=jnp.int8(TEAM_NONE)).astype(
-        jnp.int32
-    )
+    ow_team = load_fn(ag_tm_r.at[base_a + safe_ow], mask=active & valid_ow, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
     rkt_max = jnp.where(
         is_rkt & valid_ow & (ow_team != et_s_r[_ET_ATT_TEAM].astype(jnp.int32)),
         jnp.float32(_DEFAULT_RPG_MAX_SPEED),
@@ -1832,12 +2094,16 @@ def _triton_ballistics_active_block(
         active,
         is_rkt,
         is_gl,
-        is_rkt | is_gl,
+        is_mol,
+        is_rkt | is_gl | is_hand,
         stick_mask,
         stick_mask | is_gl,
         b_idx,
+        slot_idx,
         base_a,
         owner,
+        valid_ow,
+        ow_team,
         js,
         pt_f,
         rkt_max,
@@ -1847,7 +2113,8 @@ def _triton_ballistics_active_block(
         st = _triton_ballistics_substep(
             substep_i,
             st,
-            ag_refs=(ag_pos_r, ag_st_r, ag_lv_r),
+            ag_refs=(ag_pos_r, ag_st_r, ag_tm_r, ag_lv_r),
+            brk_refs=(brk_b_r, brk_win_r, o_wbrk_r),
             bvh_refs=tuple(bvh_refs),
             grid_ref=grid_r,
             wall_bounds_ref=wall_r,
@@ -1855,6 +2122,7 @@ def _triton_ballistics_active_block(
             phys_all=phys_all,
             cfg=cfg,
             load_fn=load_fn,
+            store_fn=store_fn,
         )
     f_px, f_py, f_pz, f_vx, f_vy, f_vz, f_dtr, f_imp, f_body, f_itk, f_idst, f_bag, f_bspd = st
     store_fn(o_pos_r.at[slot_idx, 0], f_px)
@@ -1881,6 +2149,7 @@ def _make_ballistics_kernel(cfg: _BallisticsCfg, *, load_fn: Any, store_fn: Any)
         ord_vel_ref: Any,
         ord_kind_ref: Any,
         ord_owner_ref: Any,
+        ord_imp_ref: Any,
         just_spawned_ref: Any,
         prior_ticks_ref: Any,
         stick_ref: Any,
@@ -1898,6 +2167,8 @@ def _make_ballistics_kernel(cfg: _BallisticsCfg, *, load_fn: Any, store_fn: Any)
         bvh_origin_ref: Any,
         grid_ref: Any,
         wall_bounds_ref: Any,
+        brk_bounds_ref: Any,
+        brk_win_ref: Any,
         et_scalars_ref: Any,
         out_pos_ref: Any,
         out_vel_ref: Any,
@@ -1907,6 +2178,7 @@ def _make_ballistics_kernel(cfg: _BallisticsCfg, *, load_fn: Any, store_fn: Any)
         out_any_body_ref: Any,
         out_body_ag_ref: Any,
         out_body_spd_ref: Any,
+        out_win_brk_ref: Any,
     ) -> None:
         pid = pl.program_id(0)
         slot_idx = pid * jnp.int32(PALLAS_BLOCK_SIZE) + jnp.arange(0, PALLAS_BLOCK_SIZE, dtype=jnp.int32)
@@ -1926,6 +2198,14 @@ def _make_ballistics_kernel(cfg: _BallisticsCfg, *, load_fn: Any, store_fn: Any)
             store_fn(out_any_body_ref.at[slot_idx], jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.uint8))
             store_fn(out_body_ag_ref.at[slot_idx], jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32))
             store_fn(out_body_spd_ref.at[slot_idx], jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.float32))
+            if cfg.has_breakables:
+                z_u8 = jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.uint8)
+                jax.lax.fori_loop(
+                    jnp.int32(0),
+                    jnp.int32(cfg.k_brk),
+                    lambda j, _: (store_fn(out_win_brk_ref.at[slot_idx, j], z_u8), jnp.int32(0))[1],
+                    jnp.int32(0),
+                )
 
         def _active_block() -> None:
             _triton_ballistics_active_block(
@@ -1934,6 +2214,7 @@ def _make_ballistics_kernel(cfg: _BallisticsCfg, *, load_fn: Any, store_fn: Any)
                     ord_vel_ref,
                     ord_kind_ref,
                     ord_owner_ref,
+                    ord_imp_ref,
                     just_spawned_ref,
                     prior_ticks_ref,
                     stick_ref,
@@ -1953,6 +2234,8 @@ def _make_ballistics_kernel(cfg: _BallisticsCfg, *, load_fn: Any, store_fn: Any)
                     bvh_origin_ref,
                     grid_ref,
                     wall_bounds_ref,
+                    brk_bounds_ref,
+                    brk_win_ref,
                     et_scalars_ref,
                 ),
                 (
@@ -1964,6 +2247,7 @@ def _make_ballistics_kernel(cfg: _BallisticsCfg, *, load_fn: Any, store_fn: Any)
                     out_any_body_ref,
                     out_body_ag_ref,
                     out_body_spd_ref,
+                    out_win_brk_ref,
                 ),
                 slot_idx=slot_idx,
                 safe_s=safe_s,
@@ -2268,6 +2552,7 @@ def _triton_wdet_ord_loop(
             if cfg.et_incendiary_impact
             else jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_)
         )
+        is_imp_frag = (kd == jnp.int32(_ORD_FRAG)) & im
         is_gl_he, is_gl_smk = kd == jnp.int32(_ORD_GL_40MM), kd == jnp.int32(_ORD_GL_40MM_SMOKE)
         he_arm = (
             (itk >= (gl_arm - jnp.float32(1e-4))) if cfg.use_gl_arming_ticks else (idst >= (gl_arm - jnp.float32(1e-3)))
@@ -2281,6 +2566,7 @@ def _triton_wdet_ord_loop(
         det = (
             (oa & (~(is_c4 | is_mol)) & (~is_rkt) & (~is_gl_he) & (~is_gl_smk) & (ft <= i32_0))
             | (oa & is_mol & ai)
+            | (oa & is_imp_frag & ai)
             | (oa & is_rkt & air_exp)
             | (oa & is_gl_he & he_arm & air_exp)
             | (oa & is_gl_smk & smk_arm & air_exp)
@@ -2705,7 +2991,7 @@ def _triton_ageff_detonations(
     rad_max, dmg_max = jnp.int32(max(cfg.rad_len - 1, 0)), jnp.int32(max(cfg.dmg_len - 1, 0))
 
     def det_body(k: jax.Array, st: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
-        b_dmg, blind_a, fl_deaf_t, fl_deaf_s, any_b_deaf, fl_hit_any, supp_a = st
+        b_dmg, blind_a, fl_deaf_t, fl_deaf_s, any_b_deaf, blast_hit_any, fl_hit_any, supp_a = st
         m_det = target_alive & l_det
         det_k = m_det & (load_fn(det_r.at[b_idx, k], mask=m_det, other=u8_0) != u8_0)
         kd = load_fn(ord_kd_r.at[b_idx, k], mask=det_k, other=jnp.int8(0)).astype(jnp.int32)
@@ -2794,7 +3080,11 @@ def _triton_ageff_detonations(
             | (kd == jnp.int32(_ORD_ROCKET))
             | (kd == jnp.int32(_ORD_GL_40MM))
         )
-        supp_a = supp_a + jnp.where(hit_l, jnp.float32(BLAST_RISE), zero)
+        supp_a = supp_a + jnp.where(
+            hit_l,
+            jnp.float32(BLAST_RISE) * jnp.float32(1.0 - _DEFAULT_SUPPRESSION_RESISTANCE),
+            zero,
+        )
         blind_a, fl_deaf_t, fl_deaf_s, fl_hit_any, supp_a = jax.lax.cond(
             _any_lane_triton(hit_fl),
             lambda: _triton_ageff_flash_slot(
@@ -2814,7 +3104,16 @@ def _triton_ageff_detonations(
             ),
             lambda: (blind_a, fl_deaf_t, fl_deaf_s, fl_hit_any, supp_a),
         )
-        return b_dmg + slot_d, blind_a, fl_deaf_t, fl_deaf_s, any_b_deaf | (hit_aff & is_conc), fl_hit_any, supp_a
+        return (
+            b_dmg + slot_d,
+            blind_a,
+            fl_deaf_t,
+            fl_deaf_s,
+            any_b_deaf | (hit_aff & is_conc),
+            blast_hit_any | hit_l,
+            fl_hit_any,
+            supp_a,
+        )
 
     return jax.lax.fori_loop(
         i32_0,
@@ -2825,6 +3124,7 @@ def _triton_ageff_detonations(
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32),
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32),
             jnp.ones((PALLAS_BLOCK_SIZE,), dtype=jnp.float32),
+            jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.float32),
@@ -2927,7 +3227,7 @@ def _triton_ageff_perception_store(
     """Update and store perception sensory impairment fields."""
     p_bl_r, p_df_r, p_sp_r, p_hl_r, p_ds_r = in_p_refs
     o_bl_r, o_df_r, o_sp_r, o_hl_r, o_ds_r = out_p_refs
-    blind_add, fl_deaf_ticks, fl_deaf_scale, any_blast_deaf, flash_hit_any, supp_add = perc_add
+    blind_add, fl_deaf_ticks, fl_deaf_scale, any_blast_deaf, blast_hit_any, flash_hit_any, supp_add = perc_add
     zero, one, i16_0, i32_0 = jnp.float32(0.0), jnp.float32(1.0), jnp.int16(0), jnp.int32(0)
 
     bl_b = load_fn(p_bl_r.at[safe_idx], mask=in_b, other=i16_0).astype(jnp.int32)
@@ -2943,13 +3243,21 @@ def _triton_ageff_perception_store(
         jnp.where(any_blast_deaf, jnp.float32(MUFFLED), jnp.float32(SILENT)),
     )
     old_hold = load_fn(p_hl_r.at[safe_idx], mask=in_b, other=zero)
+    blind_sec = blind_add.astype(jnp.float32) * jnp.float32(cfg.dt)
+    flash_hold_sec = jnp.clip(
+        jnp.maximum(jnp.float32(FLASH_HOLD), blind_sec),
+        zero,
+        jnp.float32(_FLASH_MAX_SUPPRESSION_HOLD_SECONDS),
+    )
+    next_hold = jnp.where(blast_hit_any, jnp.maximum(old_hold, jnp.float32(HOLD_SECONDS)), old_hold)
+    next_hold = jnp.where(flash_hit_any, jnp.maximum(next_hold, flash_hold_sec), next_hold)
     store_fn(o_bl_r.at[idx], (bl_b + blind_add).astype(jnp.int16))
     store_fn(o_df_r.at[idx], jnp.where(deaf_ev, jnp.maximum(df_b, deaf_add), df_b).astype(jnp.int16))
     store_fn(
         o_sp_r.at[idx],
         jnp.minimum(load_fn(p_sp_r.at[safe_idx], mask=in_b, other=zero) + supp_add, jnp.float32(MAX_LEVEL)),
     )
-    store_fn(o_hl_r.at[idx], jnp.where(flash_hit_any, jnp.maximum(old_hold, jnp.float32(FLASH_HOLD)), old_hold))
+    store_fn(o_hl_r.at[idx], next_hold)
     store_fn(o_ds_r.at[idx], jnp.where(deaf_ev, dscale_new, load_fn(p_ds_r.at[safe_idx], mask=in_b, other=one)))
 
 
@@ -3192,7 +3500,7 @@ def _triton_ageff_active_block(
         et_dmg_r,
         o_ow_dmg_r,
     )
-    ord_dmg, blind_a, fl_dt, fl_ds, any_bd, fl_any, supp_a = jax.lax.cond(
+    ord_dmg, blind_a, fl_dt, fl_ds, any_bd, bl_any, fl_any, supp_a = jax.lax.cond(
         _any_lane_triton(l_det),
         lambda: _triton_ageff_detonations(
             det_refs,
@@ -3209,6 +3517,7 @@ def _triton_ageff_active_block(
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32),
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32),
             jnp.ones((PALLAS_BLOCK_SIZE,), dtype=jnp.float32),
+            jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
             jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.bool_),
             z_f32,
@@ -3283,7 +3592,7 @@ def _triton_ageff_active_block(
         my_team=my_team,
         att_team=att_team,
         new_alv=new_alv,
-        perc_add=(blind_a, fl_dt, fl_ds, any_bd, fl_any, jnp.minimum(supp_a, jnp.float32(MAX_LEVEL))),
+        perc_add=(blind_a, fl_dt, fl_ds, any_bd, bl_any, fl_any, jnp.minimum(supp_a, jnp.float32(MAX_LEVEL))),
         cfg=cfg,
         load_fn=load_fn,
         store_fn=store_fn,
@@ -3818,6 +4127,7 @@ def _launch_spawn_prep(
         has_hold_cook=has_hold,
         has_imm_throw=has_imm,
         et_incendiary_impact=bool(et.incendiary_impact_detonate),
+        et_frag_impact=bool(et.frag_impact_detonate),
     )
     outs = pl.pallas_call(
         _make_spawn_prep_kernel(spawn_cfg, load_fn=load_fn, store_fn=store_fn),
@@ -3861,6 +4171,7 @@ def _launch_spawn_prep(
         agents.pitch.astype(jnp.float32),
         agents.stance.astype(jnp.int8),
         agents.motor.eye_height.astype(jnp.float32),
+        agents.motor.lean_offsets.astype(jnp.float32).reshape(total_agents, 3),
         ag_flags_u8,
         imm_u8,
         agents.frag_stock.astype(jnp.int16),
@@ -3906,6 +4217,7 @@ def _launch_spawn_prep(
 def _launch_ballistics(
     spawn_out: tuple[jax.Array, ...],
     agents: AgentState,
+    world: WorldDynamicState,
     *,
     et: Any,
     et_scalars: jax.Array,
@@ -3913,13 +4225,23 @@ def _launch_ballistics(
     config: SimConfig,
     bvh_info: tuple[bool, int, tuple[jax.Array, ...]],
     triton_ops: tuple[Any, Any, Any, Any, bool],
-) -> tuple[jax.Array, ...]:
+) -> tuple[Any, ...]:
     """Launch Kernel 2 (fused multi-substep ballistics)."""
     load_fn, store_fn, cparams, cparams_bvh, interpret = triton_ops
     has_bvh, num_bvh_nodes, bvh_bufs = bvh_info
-    sp_ord_act, sp_ord_pos, sp_ord_vel, sp_ord_kind, sp_ord_owner, _, just_sp, _, _, prior_ticks, stick_u8 = spawn_out[
-        :11
-    ]
+    (
+        sp_ord_act,
+        sp_ord_pos,
+        sp_ord_vel,
+        sp_ord_kind,
+        sp_ord_owner,
+        sp_ord_imp,
+        just_sp,
+        _,
+        _,
+        prior_ticks,
+        stick_u8,
+    ) = spawn_out[:11]
     batch_size, num_agents = agents.alive.shape
     k_ord = int(sp_ord_act.shape[1])
     total_slots, total_agents = batch_size * k_ord, batch_size * num_agents
@@ -3934,6 +4256,22 @@ def _launch_ballistics(
     wall_bounds_f32 = (
         et.wall_bounds.astype(jnp.float32) if et.wall_bounds is not None else jnp.zeros((4,), dtype=jnp.float32)
     )
+    if tables.breakable_bounds is not None:
+        brk_bounds_b, brk_kind_b, brk_intact_b = active_breakable_blocks(world, tables, batch_size)
+        k_brk = int(brk_bounds_b.shape[1])
+        brk_batched = tables.breakable_bounds.ndim == 3
+        brk_bounds_flat = (
+            brk_bounds_b.astype(jnp.float32).reshape(batch_size * k_brk, 6)
+            if brk_batched
+            else resolve_breakable_tables(tables, 1)[0][0].astype(jnp.float32)
+        )
+        brk_win_u8 = (brk_intact_b & (brk_kind_b == jnp.int8(BREAKABLE_WINDOW))).astype(jnp.uint8)
+        has_brk = True
+    else:
+        k_brk, brk_batched, has_brk = 1, False, False
+        brk_bounds_flat = jnp.zeros((1, 6), dtype=jnp.float32)
+        brk_win_u8 = jnp.zeros((batch_size, 1), dtype=jnp.uint8)
+
     bal_cfg = _BallisticsCfg(
         batch_size=batch_size,
         num_agents=num_agents,
@@ -3948,6 +4286,10 @@ def _launch_ballistics(
         grid_layers=grid_layers,
         grid_w=grid_w,
         grid_h=grid_h,
+        et_incendiary_impact=bool(et.incendiary_impact_detonate),
+        has_breakables=has_brk,
+        breakables_batched=brk_batched,
+        k_brk=k_brk,
     )
     outs = pl.pallas_call(
         _make_ballistics_kernel(bal_cfg, load_fn=load_fn, store_fn=store_fn),
@@ -3960,6 +4302,7 @@ def _launch_ballistics(
             jax.ShapeDtypeStruct((slots_pad,), jnp.uint8),
             jax.ShapeDtypeStruct((slots_pad,), jnp.int32),
             jax.ShapeDtypeStruct((slots_pad,), jnp.float32),
+            jax.ShapeDtypeStruct((slots_pad, k_brk), jnp.uint8),
         ),
         grid=(slot_blocks,),
         interpret=interpret,
@@ -3971,6 +4314,7 @@ def _launch_ballistics(
         sp_ord_vel,
         sp_ord_kind.reshape(total_slots),
         sp_ord_owner.reshape(total_slots),
+        sp_ord_imp.reshape(total_slots),
         just_sp.reshape(total_slots),
         prior_ticks.reshape(total_slots),
         stick_u8.reshape(total_slots),
@@ -3981,7 +4325,12 @@ def _launch_ballistics(
         *bvh_bufs,
         grid_2d,
         wall_bounds_f32,
+        brk_bounds_flat,
+        brk_win_u8,
         et_scalars,
+    )
+    broken_windows = (
+        jnp.any(outs[8][:total_slots].reshape(batch_size, k_ord, k_brk) != jnp.uint8(0), axis=1) if has_brk else None
     )
     return (
         outs[0][:total_slots],
@@ -3992,12 +4341,13 @@ def _launch_ballistics(
         outs[5][:total_slots].reshape(batch_size, k_ord),
         outs[6][:total_slots].reshape(batch_size, k_ord),
         outs[7][:total_slots].reshape(batch_size, k_ord),
+        broken_windows,
     )
 
 
 def _launch_detonate_world(
     spawn_out: tuple[jax.Array, ...],
-    bal_out: tuple[jax.Array, ...],
+    bal_out: tuple[Any, ...],
     agents: AgentState,
     world: WorldDynamicState,
     action: Any,
@@ -4118,12 +4468,23 @@ def _launch_detonate_world(
         fire_pos=outs[9][: batch_size * k_fir].reshape(batch_size, k_fir, 3),
         fire_ttl=outs[10][:batch_size],
     )
+    brk_dmg_out: jax.Array | None = None
+    if has_brk:
+        brk_dmg_out = outs[12][:batch_size]
+        broken_windows = bal_out[8]
+        if broken_windows is not None:
+            glass_shatter = jnp.where(
+                broken_windows,
+                jnp.maximum(world.breakable_hp.astype(jnp.float32), jnp.float32(DEFAULT_BREAKABLE_WINDOW_HP)),
+                jnp.float32(0.0),
+            )
+            brk_dmg_out = (brk_dmg_out + glass_shatter).astype(jnp.float32)
     return (
         new_world,
         outs[3][:batch_size],
         outs[4][:batch_size],
         outs[11][:batch_size],
-        outs[12][:batch_size] if has_brk else None,
+        brk_dmg_out,
         outs[13][:batch_size],
         outs[14][:batch_size],
         outs[15][:batch_size],
@@ -4155,6 +4516,15 @@ def _launch_agent_effects_and_attribute(
     load_fn, store_fn, cparams, cparams_bvh, interpret = triton_ops
     has_bvh, num_bvh_nodes, bvh_bufs = bvh_info
     new_world, det_u8, gl_unarm_u8, _, _, lane_any_det, lane_any_unarm, lane_any_fire = wdet_out
+    sp_kind = spawn_out[3]
+    is_hand_non_c4 = (
+        (sp_kind == jnp.int8(_ORD_FRAG))
+        | (sp_kind == jnp.int8(_ORD_SMOKE))
+        | (sp_kind == jnp.int8(_ORD_FLASH))
+        | (sp_kind == jnp.int8(_ORD_INCENDIARY))
+    )
+    direct_u8 = ((gl_unarm_u8 != jnp.uint8(0)) | (is_hand_non_c4 & (bal_out[5] != jnp.uint8(0)))).astype(jnp.uint8)
+    lane_any_direct = ((lane_any_unarm != jnp.uint8(0)) | jnp.any(direct_u8 != jnp.uint8(0), axis=1)).astype(jnp.uint8)
     batch_size, num_agents = agents.alive.shape
     k_ord, k_fir = int(new_world.ordnance_active.shape[1]), int(new_world.fire_active.shape[1])
     total_agents = batch_size * num_agents
@@ -4209,11 +4579,11 @@ def _launch_agent_effects_and_attribute(
         name="explosives_agent_effects_pallas",
     )(
         lane_any_det,
-        lane_any_unarm,
+        lane_any_direct,
         lane_any_fire,
         spawn_out[18],
         det_u8,
-        gl_unarm_u8,
+        direct_u8,
         bal_out[5],
         bal_out[6],
         bal_out[7],
@@ -4266,7 +4636,7 @@ def _launch_agent_effects_and_attribute(
         name="explosives_attribute_pallas",
     )(
         lane_any_det,
-        lane_any_unarm,
+        lane_any_direct,
         agents.team.astype(jnp.int8).reshape(total_agents),
         e_out[14][:total_agents],
         e_out[15][:total_agents],
@@ -4373,6 +4743,7 @@ def step_explosives_pallas(  # noqa: PLR0917
     bal_out = _launch_ballistics(
         spawn_out,
         agents,
+        world,
         et=et,
         et_scalars=et_scalars,
         tables=tables,
