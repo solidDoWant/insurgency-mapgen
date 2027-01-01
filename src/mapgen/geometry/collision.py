@@ -1672,6 +1672,8 @@ def openings_among(
     clips: Sequence[Solid],
     cells: NDArray[np.int64],
     each: Callable[..., Iterable[_OpeningRows]] = _each,
+    *,
+    indexed: tuple[SolidIndex, SolidIndex] | None = None,
 ) -> Openings:
     """The `Openings` of `cells` (N x 2, world cells of `OPENING_CELL`) among the convex solids that stop a view
     (`view`) and, for a mover, also those of player clip (`clips`). A column is a vertical line: a hull is stopped by a
@@ -1683,8 +1685,8 @@ def openings_among(
         empty = np.zeros(0, np.float32)
         return Openings(np.zeros(0, np.int64), empty, empty, np.zeros(0, np.uint64), np.zeros(0, np.bool_))
     parts = _spatial_cell_parts(cells)
-    indexed = (SolidIndex(view), SolidIndex(clips))
-    rows = list(each(_opening_rows, parts, indexed))
+    solids_indexed = (SolidIndex(view), SolidIndex(clips)) if indexed is None else indexed
+    rows = list(each(_opening_rows, parts, solids_indexed))
     # Those of a view first, then those of a mover, each sorted by cell key (preserving per-cell interval order).
     cols_by_clip: list[tuple[NDArray[Any], ...]] = []
     for clip in (False, True):

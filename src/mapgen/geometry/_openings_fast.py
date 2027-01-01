@@ -60,6 +60,7 @@ class _CvxBucket:
     v_ny: NDArray[np.float64]
     v_d: NDArray[np.float64]
     v_shift_max: NDArray[np.float64]
+    v_cell_rad: NDArray[np.float64]
     v_d_shifts: tuple[NDArray[np.float64], ...]
     u_nx: NDArray[np.float64]
     u_ny: NDArray[np.float64]
@@ -159,6 +160,8 @@ def _build_bucket(
             d_d[ci, : len(dd)] = dd
             d_nz[ci, : len(dd)] = dnz
     v_shift_max = (np.abs(v_nx) + np.abs(v_ny)) * _DIAG_D if pv else np.zeros((m, 0), np.float64)
+    # Conservative max |dx*nx + dy*ny| from cell center (4, 4) to any of the 64 offsets in [0.5, 7.5]^2.
+    v_cell_rad = (np.abs(v_nx) + np.abs(v_ny)) * (3.5 + 1e-9) if pv else np.zeros((m, 0), np.float64)
     v_d_shifts = (v_d, *(v_d + (v_nx * _DIAG_SHIFTS[s, 0] + v_ny * _DIAG_SHIFTS[s, 1]) for s in range(4)))
     u_d_shifts = (u_d, *(u_d + (u_nx * _DIAG_SHIFTS[s, 0] + u_ny * _DIAG_SHIFTS[s, 1]) for s in range(4)))
     d_d_shifts = (d_d, *(d_d + (d_nx * _DIAG_SHIFTS[s, 0] + d_ny * _DIAG_SHIFTS[s, 1]) for s in range(4)))
@@ -170,6 +173,7 @@ def _build_bucket(
         v_ny=v_ny,
         v_d=v_d,
         v_shift_max=v_shift_max,
+        v_cell_rad=v_cell_rad,
         v_d_shifts=v_d_shifts,
         u_nx=u_nx,
         u_ny=u_ny,
@@ -210,11 +214,15 @@ class SolidIndex:
         self.hi_y = np.empty(n, np.float64)
         self.lo_z = np.empty(n, np.float64)
         self.hi_z = np.empty(n, np.float64)
+        self.eff_lo_z = np.empty(n, np.float64)
+        self.eff_hi_z = np.empty(n, np.float64)
         self.is_box = np.zeros(n, np.bool_)
         self.bucket_id = np.full(n, -1, np.int8)
         self.bucket_pos = np.full(n, -1, np.int64)
 
-        n_buckets = len(_BUCKET_LIMITS) + 1
+        n_sub = len(_BUCKET_LIMITS) + 1
+        # First `n_sub` buckets hold vertical prisms (`pu == 0, pd == 0`); next `n_sub` hold sloped solids.
+        n_buckets = 2 * n_sub
         b_v: list[list[tuple[NDArray[np.float64], NDArray[np.float64]]]] = [[] for _ in range(n_buckets)]
         b_u: list[list[tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]]] = [
             [] for _ in range(n_buckets)
@@ -227,6 +235,7 @@ class SolidIndex:
             nrm, dst, lo, hi = solid
             self.lo_x[i], self.lo_y[i], self.lo_z[i] = lo[0], lo[1], lo[2]
             self.hi_x[i], self.hi_y[i], self.hi_z[i] = hi[0], hi[1], hi[2]
+            eff_lo, eff_hi = float(lo[2]), float(hi[2])
             box = _is_axis_box_fast(nrm, dst, lo, hi)
             self.is_box[i] = box
             if not box:
@@ -234,13 +243,26 @@ class SolidIndex:
                 vert = np.abs(nz) <= 1e-9
                 up = nz > 1e-9
                 dn = nz < -1e-9
-                max_p = max(int(vert.sum()), int(up.sum()), int(dn.sum()))
-                bi = next((k for k, lim in enumerate(_BUCKET_LIMITS) if max_p <= lim), n_buckets - 1)
+                flat_xy = (nrm[:, 0] == 0.0) & (nrm[:, 1] == 0.0)
+                up_flat = up & flat_xy
+                up_sloped = up & ~flat_xy
+                dn_flat = dn & flat_xy
+                dn_sloped = dn & ~flat_xy
+                if np.any(up_flat):
+                    eff_hi = min(eff_hi, float(((dst[up_flat] + _PLANE_EPSILON) / nz[up_flat]).min()))
+                if np.any(dn_flat):
+                    eff_lo = max(eff_lo, float(((dst[dn_flat] + _PLANE_EPSILON) / nz[dn_flat]).max()))
+                max_p = max(int(vert.sum()), int(up_sloped.sum()), int(dn_sloped.sum()))
+                base_bi = next((k for k, lim in enumerate(_BUCKET_LIMITS) if max_p <= lim), n_sub - 1)
+                is_prism = (not np.any(up_sloped)) and (not np.any(dn_sloped))
+                bi = base_bi if is_prism else (n_sub + base_bi)
                 self.bucket_id[i] = bi
                 self.bucket_pos[i] = len(b_v[bi])
                 b_v[bi].append((nrm[vert, :2], dst[vert] + _PLANE_EPSILON))
-                b_u[bi].append((nrm[up, :2], dst[up] + _PLANE_EPSILON, nz[up]))
-                b_d[bi].append((nrm[dn, :2], dst[dn] + _PLANE_EPSILON, nz[dn]))
+                b_u[bi].append((nrm[up_sloped, :2], dst[up_sloped] + _PLANE_EPSILON, nz[up_sloped]))
+                b_d[bi].append((nrm[dn_sloped, :2], dst[dn_sloped] + _PLANE_EPSILON, nz[dn_sloped]))
+            self.eff_lo_z[i] = eff_lo
+            self.eff_hi_z[i] = eff_hi
 
         self.buckets: tuple[_CvxBucket | None, ...] = tuple(
             _build_bucket(b_v[bi], b_u[bi], b_d[bi]) if b_v[bi] else None for bi in range(n_buckets)
@@ -255,7 +277,7 @@ class SolidIndex:
             & (self.hi_y >= lo_y)
             & (self.lo_x <= hi_x)
             & (self.lo_y <= hi_y)
-            & (self.hi_z > self.lo_z)
+            & (self.eff_hi_z > self.eff_lo_z)
         )
 
 
@@ -313,6 +335,18 @@ def _drop_covered(spans: Spans, cover: Spans, cover_meta: tuple[NDArray[np.int64
     _, c_lo, c_hi = cover
     starts, counts = cover_meta
     cnt = counts[col]
+    max_cnt = int(cnt.max())
+    if max_cnt == 0:
+        return spans
+    if max_cnt == 1:
+        one = cnt == 1
+        s_idx = starts[col[one]]
+        covered_one = (lo[one] >= c_lo[s_idx]) & (hi[one] <= c_hi[s_idx])
+        if not np.any(covered_one):
+            return spans
+        keep = np.ones(len(col), np.bool_)
+        keep[one] = ~covered_one
+        return col[keep], lo[keep], hi[keep]
     keep = np.ones(len(col), np.bool_)
     one = cnt == 1
     if np.any(one):
@@ -340,6 +374,216 @@ def _drop_covered(spans: Spans, cover: Spans, cover_meta: tuple[NDArray[np.int64
             offset += 1
         keep[m_pos[covered]] = False
     return spans if np.all(keep) else (col[keep], lo[keep], hi[keep])
+
+
+def _filter_spans_by_mask(spans: Spans, col_mask: NDArray[np.bool_]) -> Spans:
+    """Keep only spans whose column is marked True in `col_mask`."""
+    if not len(spans[0]):
+        return spans
+    keep = col_mask[spans[0]]
+    if np.all(keep):
+        return spans
+    if not np.any(keep):
+        return _empty_spans()
+    return spans[0][keep], spans[1][keep], spans[2][keep]
+
+
+def _intersect_pair_cols(a: Spans, b: Spans, n_cols: int) -> tuple[Spans, Spans]:
+    """Filter `a` and `b` to columns that appear in both, avoiding work on non-overlapping columns."""
+    if not len(a[0]) or not len(b[0]):
+        return _empty_spans(), _empty_spans()
+    has_a = np.zeros(n_cols, np.bool_)
+    has_a[a[0]] = True
+    both = np.zeros(n_cols, np.bool_)
+    both[b[0]] = True
+    both &= has_a
+    if not np.any(both):
+        return _empty_spans(), _empty_spans()
+    return _filter_spans_by_mask(a, both), _filter_spans_by_mask(b, both)
+
+
+def _merge_into_merged(base: Spans, extra: Spans, n_cols: int, merge_spans_fn: Any) -> Spans:
+    """Merge `extra` into already-merged, column-sorted `base` without re-sorting untouched columns."""
+    if not len(extra[0]):
+        return base
+    if not len(base[0]):
+        return merge_spans_fn(extra)
+    touched = np.zeros(n_cols, np.bool_)
+    touched[extra[0]] = True
+    in_t = touched[base[0]]
+    n_touched = int(np.count_nonzero(in_t))
+    if n_touched * 3 >= len(base[0]):
+        return merge_spans_fn(
+            (
+                np.concatenate([base[0], extra[0]]),
+                np.concatenate([base[1], extra[1]]),
+                np.concatenate([base[2], extra[2]]),
+            )
+        )
+    if n_touched:
+        merged_t = merge_spans_fn(
+            (
+                np.concatenate([base[0][in_t], extra[0]]),
+                np.concatenate([base[1][in_t], extra[1]]),
+                np.concatenate([base[2][in_t], extra[2]]),
+            )
+        )
+        keep_u = ~in_t
+        u_col, u_lo, u_hi = base[0][keep_u], base[1][keep_u], base[2][keep_u]
+    else:
+        merged_t = merge_spans_fn(extra)
+        u_col, u_lo, u_hi = base
+    t_col, t_lo, t_hi = merged_t
+    n_u, n_t = len(u_col), len(t_col)
+    if n_u == 0:
+        return merged_t
+    if n_t == 0:
+        return u_col, u_lo, u_hi
+    total = n_u + n_t
+    pos_t = np.searchsorted(u_col, t_col) + np.arange(n_t, dtype=np.int64)
+    is_t = np.zeros(total, np.bool_)
+    is_t[pos_t] = True
+    is_u = ~is_t
+    out_col = np.empty(total, np.int64)
+    out_lo = np.empty(total, np.float64)
+    out_hi = np.empty(total, np.float64)
+    out_col[is_t], out_col[is_u] = t_col, u_col
+    out_lo[is_t], out_lo[is_u] = t_lo, u_lo
+    out_hi[is_t], out_hi[is_u] = t_hi, u_hi
+    return out_col, out_lo, out_hi
+
+
+def _solid_spans_boxes(
+    idx: SolidIndex,
+    box_sids: NDArray[np.intp],
+    cells: NDArray[np.int64],
+    offsets: NDArray[np.float64],
+    *,
+    base: NDArray[np.int64],
+    at: NDArray[np.int64],
+) -> list[Spans]:
+    """Evaluate unshifted `solid_spans` for axis-aligned box solids at arbitrary `offsets`."""
+    if not len(box_sids):
+        return []
+    bx, by = int(base[0]), int(base[1])
+    at_max_x, at_max_y = at.shape[0] - 1, at.shape[1] - 1
+    b_ps, b_pc = _collect_rect_pairs(
+        box_sids,
+        cx0=np.maximum(np.floor(idx.lo_x[box_sids] / _OPENING_CELL).astype(np.int64) - bx, 0),
+        cx1=np.minimum(np.floor(idx.hi_x[box_sids] / _OPENING_CELL).astype(np.int64) - bx, at_max_x),
+        cy0=np.maximum(np.floor(idx.lo_y[box_sids] / _OPENING_CELL).astype(np.int64) - by, 0),
+        cy1=np.minimum(np.floor(idx.hi_y[box_sids] / _OPENING_CELL).astype(np.int64) - by, at_max_y),
+        at=at,
+    )
+    k_off = len(offsets)
+    off_idx = np.arange(k_off, dtype=np.int64)
+    pair_step = max(32768 // max(k_off, 1), 1)
+    parts: list[Spans] = []
+    for start in range(0, len(b_ps), pair_step):
+        ps_c, pc_c = b_ps[start : start + pair_step], b_pc[start : start + pair_step]
+        sid = np.repeat(ps_c, k_off)
+        col = (pc_c[:, None] * k_off + off_idx[None, :]).ravel()
+        xy = (cells[pc_c][:, None] * _OPENING_CELL + offsets[None]).reshape(-1, 2)
+        keep = (
+            (xy[:, 0] >= idx.lo_x[sid])
+            & (xy[:, 0] <= idx.hi_x[sid])
+            & (xy[:, 1] >= idx.lo_y[sid])
+            & (xy[:, 1] <= idx.hi_y[sid])
+        )
+        if np.any(keep):
+            sk = sid[keep]
+            parts.append((col[keep], idx.lo_z[sk], idx.hi_z[sk]))
+    return parts
+
+
+def _solid_spans_cvx(
+    idx: SolidIndex,
+    cvx_sids: NDArray[np.intp],
+    cells: NDArray[np.int64],
+    offsets: NDArray[np.float64],
+    *,
+    base: NDArray[np.int64],
+    at: NDArray[np.int64],
+) -> list[Spans]:
+    """Evaluate unshifted `solid_spans` for convex solids across plane-count buckets at arbitrary `offsets`."""
+    if not len(cvx_sids):
+        return []
+    bx, by = int(base[0]), int(base[1])
+    at_max_x, at_max_y = at.shape[0] - 1, at.shape[1] - 1
+    k_off = len(offsets)
+    off_idx = np.arange(k_off, dtype=np.int64)
+    pair_step = max(32768 // max(k_off, 1), 1)
+    bids = idx.bucket_id[cvx_sids]
+    parts: list[Spans] = []
+    for bi, bucket in enumerate(idx.buckets):
+        if bucket is None:
+            continue
+        sub_sids = cvx_sids[bids == bi]
+        if not len(sub_sids):
+            continue
+        c_ps, c_pc = _collect_rect_pairs(
+            sub_sids,
+            cx0=np.maximum(np.floor(idx.lo_x[sub_sids] / _OPENING_CELL).astype(np.int64) - bx, 0),
+            cx1=np.minimum(np.floor(idx.hi_x[sub_sids] / _OPENING_CELL).astype(np.int64) - bx, at_max_x),
+            cy0=np.maximum(np.floor(idx.lo_y[sub_sids] / _OPENING_CELL).astype(np.int64) - by, 0),
+            cy1=np.minimum(np.floor(idx.hi_y[sub_sids] / _OPENING_CELL).astype(np.int64) - by, at_max_y),
+            at=at,
+        )
+        for start in range(0, len(c_ps), pair_step):
+            ps_c, pc_c = c_ps[start : start + pair_step], c_pc[start : start + pair_step]
+            sid = np.repeat(ps_c, k_off)
+            col = (pc_c[:, None] * k_off + off_idx[None, :]).ravel()
+            xy = (cells[pc_c][:, None] * _OPENING_CELL + offsets[None]).reshape(-1, 2)
+            x, y = xy[:, 0], xy[:, 1]
+            keep = (x >= idx.lo_x[sid]) & (x <= idx.hi_x[sid]) & (y >= idx.lo_y[sid]) & (y <= idx.hi_y[sid])
+            if not np.any(keep):
+                continue
+            sid, col, x, y = sid[keep], col[keep], x[keep], y[keep]
+            cid = idx.bucket_pos[sid]
+            if bucket.pv:
+                ok = (x[:, None] * bucket.v_nx[cid] + y[:, None] * bucket.v_ny[cid] <= bucket.v_d[cid]).all(axis=1)
+                if not np.any(ok):
+                    continue
+                sid, cid, col, x, y = sid[ok], cid[ok], col[ok], x[ok], y[ok]
+            bot, top = idx.eff_lo_z[sid], idx.eff_hi_z[sid]
+            if bucket.pu:
+                ct = (bucket.u_d[cid] - (x[:, None] * bucket.u_nx[cid] + y[:, None] * bucket.u_ny[cid])) / (
+                    bucket.u_nz[cid]
+                )
+                top = np.minimum(top, ct.min(axis=1))
+            if bucket.pd:
+                cb = (bucket.d_d[cid] - (x[:, None] * bucket.d_nx[cid] + y[:, None] * bucket.d_ny[cid])) / (
+                    bucket.d_nz[cid]
+                )
+                bot = np.maximum(bot, cb.max(axis=1))
+            full = top > bot
+            if np.any(full):
+                parts.append((col[full], bot[full], top[full]))
+    return parts
+
+
+def solid_spans_indexed(
+    idx: SolidIndex,
+    cells: NDArray[np.int64],
+    offsets: NDArray[np.float64],
+) -> Spans:
+    """Vectorized `collision.solid_spans` using a prebuilt `SolidIndex` for arbitrary per-cell `offsets`."""
+    if not len(cells) or not idx.count:
+        return _empty_spans()
+    base = cells.min(axis=0)
+    span = cells.max(axis=0) - base + 1
+    w_grid, h_grid = int(span[0]), int(span[1])
+    at = np.full((w_grid, h_grid), -1, np.int64)
+    at[cells[:, 0] - base[0], cells[:, 1] - base[1]] = np.arange(len(cells), dtype=np.int64)
+    lo_x, lo_y = float(base[0]) * _OPENING_CELL, float(base[1]) * _OPENING_CELL
+    hi_x, hi_y = float(base[0] + w_grid) * _OPENING_CELL, float(base[1] + h_grid) * _OPENING_CELL
+    sids = idx.over_bbox(lo_x, lo_y, hi_x, hi_y)
+    if not len(sids):
+        return _empty_spans()
+    is_b = idx.is_box[sids]
+    parts = _solid_spans_boxes(idx, sids[is_b], cells, offsets, base=base, at=at)
+    parts.extend(_solid_spans_cvx(idx, sids[~is_b], cells, offsets, base=base, at=at))
+    return _concat_spans(parts)
 
 
 def _eval_boxes_unshifted(
@@ -403,24 +647,23 @@ def _eval_boxes_one_diag(
     box_sids: NDArray[np.intp],
     grid: _PartGrid,
     bounds: tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]],
-    shift_xy: tuple[float, float],
+    *,
+    shifted_bounds: tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]],
+    pos_xy: tuple[bool, bool],
 ) -> Spans:
     """Vectorized exterior L-strip spans for one diagonal shift (`|sx| = |sy| < 1`, at most 1 x-line and 1 y-line)."""
     gx0, gx1, gy0, gy1 = bounds
-    sx, sy = shift_xy
+    sgx0, sgx1, sgy0, sgy1 = shifted_bounds
+    pos_x, pos_y = pos_xy
     bx, by = int(grid.base[0]), int(grid.base[1])
     at_max_x, at_max_y = grid.at.shape[0] - 1, grid.at.shape[1] - 1
-    sgx0 = np.ceil(idx.lo_x[box_sids] + sx - 0.5).astype(np.int64)
-    sgx1 = np.floor(idx.hi_x[box_sids] + sx - 0.5).astype(np.int64)
-    sgy0 = np.ceil(idx.lo_y[box_sids] + sy - 0.5).astype(np.int64)
-    sgy1 = np.floor(idx.hi_y[box_sids] + sy - 0.5).astype(np.int64)
     ok_s = (sgx0 <= sgx1) & (sgy0 <= sgy1)
     if not np.any(ok_s):
         return _empty_spans()
-    has_ex_x = ok_s & ((sgx1 > gx1) if sx > 0 else (sgx0 < gx0))
-    ex_x_val = sgx1 if sx > 0 else sgx0
-    has_ex_y = ok_s & ((sgy1 > gy1) if sy > 0 else (sgy0 < gy0))
-    ex_y_val = sgy1 if sy > 0 else sgy0
+    has_ex_x = ok_s & ((sgx1 > gx1) if pos_x else (sgx0 < gx0))
+    ex_x_val = sgx1 if pos_x else sgx0
+    has_ex_y = ok_s & ((sgy1 > gy1) if pos_y else (sgy0 < gy0))
+    ex_y_val = sgy1 if pos_y else sgy0
     parts: list[Spans] = []
 
     if np.any(has_ex_x):
@@ -491,16 +734,24 @@ def _eval_boxes_vec_5shifts(idx: SolidIndex, box_sids: NDArray[np.intp], grid: _
     """Vectorized unshifted + 4 diagonal-shifted spans (excluding box interior) for axis-aligned boxes."""
     if not len(box_sids):
         return _empty_spans(), [_empty_spans() for _ in range(4)]
+    lx, hx = idx.lo_x[box_sids], idx.hi_x[box_sids]
+    ly, hy = idx.lo_y[box_sids], idx.hi_y[box_sids]
     bounds = (
-        np.ceil(idx.lo_x[box_sids] - 0.5).astype(np.int64),
-        np.floor(idx.hi_x[box_sids] - 0.5).astype(np.int64),
-        np.ceil(idx.lo_y[box_sids] - 0.5).astype(np.int64),
-        np.floor(idx.hi_y[box_sids] - 0.5).astype(np.int64),
+        np.ceil(lx - 0.5).astype(np.int64),
+        np.floor(hx - 0.5).astype(np.int64),
+        np.ceil(ly - 0.5).astype(np.int64),
+        np.floor(hy - 0.5).astype(np.int64),
     )
     unshifted = _eval_boxes_unshifted(idx, box_sids, grid, bounds)
+    px0, px1 = np.ceil(lx + (_DIAG_D - 0.5)).astype(np.int64), np.floor(hx + (_DIAG_D - 0.5)).astype(np.int64)
+    nx0, nx1 = np.ceil(lx - (_DIAG_D + 0.5)).astype(np.int64), np.floor(hx - (_DIAG_D + 0.5)).astype(np.int64)
+    py0, py1 = np.ceil(ly + (_DIAG_D - 0.5)).astype(np.int64), np.floor(hy + (_DIAG_D - 0.5)).astype(np.int64)
+    ny0, ny1 = np.ceil(ly - (_DIAG_D + 0.5)).astype(np.int64), np.floor(hy - (_DIAG_D + 0.5)).astype(np.int64)
     diags = [
-        _eval_boxes_one_diag(idx, box_sids, grid, bounds, (float(_DIAG_SHIFTS[s_i, 0]), float(_DIAG_SHIFTS[s_i, 1])))
-        for s_i in range(4)
+        _eval_boxes_one_diag(idx, box_sids, grid, bounds, shifted_bounds=(px0, px1, py0, py1), pos_xy=(True, True)),
+        _eval_boxes_one_diag(idx, box_sids, grid, bounds, shifted_bounds=(nx0, nx1, ny0, ny1), pos_xy=(False, False)),
+        _eval_boxes_one_diag(idx, box_sids, grid, bounds, shifted_bounds=(px0, px1, ny0, ny1), pos_xy=(True, False)),
+        _eval_boxes_one_diag(idx, box_sids, grid, bounds, shifted_bounds=(nx0, nx1, py0, py1), pos_xy=(False, True)),
     ]
     return unshifted, diags
 
@@ -566,6 +817,47 @@ def _eval_cvx_one_shift(
     return (col[full], bot[full], top[full]) if np.any(full) else None
 
 
+def _eval_prism_chunk_5shifts(
+    bucket: _CvxBucket,
+    cid: NDArray[np.int64],
+    col: NDArray[np.int64],
+    *,
+    xy: tuple[NDArray[np.float64], NDArray[np.float64]],
+    aabb: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]],
+    z_bounds: tuple[NDArray[np.float64], NDArray[np.float64]],
+    v_dot: NDArray[np.float64] | None,
+    out: list[list[Spans]],
+) -> None:
+    """Evaluate a vertical-prism chunk across all 5 shifts, skipping interior `s_i == 0` points on diagonals."""
+    x, y = xy
+    lx, hx, ly, hy = aabb
+    lz, hz = z_bounds
+    ok0 = (x >= lx) & (x <= hx) & (y >= ly) & (y <= hy)
+    if v_dot is not None:
+        ok0 &= (v_dot <= bucket.v_d[cid]).all(axis=1)
+    if np.any(ok0):
+        out[0].append((col[ok0], lz[ok0], hz[ok0]))
+    rem = ~ok0
+    if not np.any(rem):
+        return
+    cid, col = cid[rem], col[rem]
+    x, y = x[rem], y[rem]
+    lx, hx, ly, hy = lx[rem], hx[rem], ly[rem], hy[rem]
+    lz, hz = lz[rem], hz[rem]
+    v_rem = v_dot[rem] if v_dot is not None else None
+    for s_i in range(1, 5):
+        ex = x - float(_DIAG_SHIFTS[s_i - 1, 0])
+        ey = y - float(_DIAG_SHIFTS[s_i - 1, 1])
+        ok = (ex >= lx) & (ex <= hx) & (ey >= ly) & (ey <= hy)
+        if not np.any(ok):
+            continue
+        if v_rem is not None:
+            ok &= (v_rem <= bucket.v_d_shifts[s_i][cid]).all(axis=1)
+            if not np.any(ok):
+                continue
+        out[s_i].append((col[ok], lz[ok], hz[ok]))
+
+
 def _eval_cvx_chunk_5shifts(
     idx: SolidIndex,
     bucket: _CvxBucket,
@@ -599,6 +891,13 @@ def _eval_cvx_chunk_5shifts(
         lx, hx, ly, hy = lx[v_ok_pad], hx[v_ok_pad], ly[v_ok_pad], hy[v_ok_pad]
         v_dot = v_dot[v_ok_pad]
 
+    lz, hz = idx.eff_lo_z[sid], idx.eff_hi_z[sid]
+    if bucket.pu == 0 and bucket.pd == 0:
+        _eval_prism_chunk_5shifts(
+            bucket, cid, col, xy=(x, y), aabb=(lx, hx, ly, hy), z_bounds=(lz, hz), v_dot=v_dot, out=out
+        )
+        return
+
     u_dot = (x[:, None] * bucket.u_nx[cid] + y[:, None] * bucket.u_ny[cid]) if bucket.pu else None
     unz = bucket.u_nz[cid] if bucket.pu else None
     u_buf = np.empty((len(sid), bucket.pu), np.float64) if bucket.pu else None
@@ -614,7 +913,7 @@ def _eval_cvx_chunk_5shifts(
             col=col,
             xy=(x, y),
             aabb=(lx, hx, ly, hy),
-            z_bounds=(idx.lo_z[sid], idx.hi_z[sid]),
+            z_bounds=(lz, hz),
             dots=(v_dot, u_dot, d_dot),
             bufs=(u_buf, d_buf),
             nzs=(unz, dnz),
@@ -647,15 +946,53 @@ def _eval_cvx_batched_5shifts(
             cy1=np.minimum(np.floor((idx.hi_y[sub_sids] + _DIAG_D) / _OPENING_CELL).astype(np.int64) - by, at_max_y),
             at=grid.at,
         )
-        for start in range(0, len(all_ps), _CVX_PAIR_CHUNK):
-            _eval_cvx_chunk_5shifts(
-                idx,
-                bucket,
-                all_ps[start : start + _CVX_PAIR_CHUNK],
-                all_pc[start : start + _CVX_PAIR_CHUNK],
-                cells=grid.cells,
-                out=out,
-            )
+        for start in range(0, len(all_ps), _CVX_PAIR_CHUNK * 4):
+            ps_c = all_ps[start : start + _CVX_PAIR_CHUNK * 4]
+            pc_c = all_pc[start : start + _CVX_PAIR_CHUNK * 4]
+            if bucket.pv:
+                cid_c = idx.bucket_pos[ps_c]
+                mx = grid.cells[pc_c, 0].astype(np.float64) * _OPENING_CELL + 4.0
+                my = grid.cells[pc_c, 1].astype(np.float64) * _OPENING_CELL + 4.0
+                c_dot = mx[:, None] * bucket.v_nx[cid_c] + my[:, None] * bucket.v_ny[cid_c]
+                c_rad = bucket.v_cell_rad[cid_c]
+                c_vd = bucket.v_d[cid_c]
+                may_hit = (c_dot <= c_vd + bucket.v_shift_max[cid_c] + c_rad).all(axis=1)
+                if not np.any(may_hit):
+                    continue
+                if not np.all(may_hit):
+                    ps_c, pc_c = ps_c[may_hit], pc_c[may_hit]
+                    c_dot, c_rad, c_vd = c_dot[may_hit], c_rad[may_hit], c_vd[may_hit]
+                    mx, my = mx[may_hit], my[may_hit]
+                if bucket.pu == 0 and bucket.pd == 0:
+                    full_in = (
+                        (mx - 3.5 >= idx.lo_x[ps_c])
+                        & (mx + 3.5 <= idx.hi_x[ps_c])
+                        & (my - 3.5 >= idx.lo_y[ps_c])
+                        & (my + 3.5 <= idx.hi_y[ps_c])
+                        & (c_dot <= c_vd - c_rad).all(axis=1)
+                    )
+                    if np.any(full_in):
+                        f_ps, f_pc = ps_c[full_in], pc_c[full_in]
+                        out[0].append(
+                            (
+                                (f_pc[:, None] * 64 + _OFF_IDX[None, :]).ravel(),
+                                np.repeat(idx.eff_lo_z[f_ps], 64),
+                                np.repeat(idx.eff_hi_z[f_ps], 64),
+                            )
+                        )
+                        if np.all(full_in):
+                            continue
+                        rem_c = ~full_in
+                        ps_c, pc_c = ps_c[rem_c], pc_c[rem_c]
+            for sub in range(0, len(ps_c), _CVX_PAIR_CHUNK):
+                _eval_cvx_chunk_5shifts(
+                    idx,
+                    bucket,
+                    ps_c[sub : sub + _CVX_PAIR_CHUNK],
+                    pc_c[sub : sub + _CVX_PAIR_CHUNK],
+                    cells=grid.cells,
+                    out=out,
+                )
     res = [_concat_spans(out[i]) for i in range(5)]
     return res[0], res[1:]
 
@@ -683,7 +1020,7 @@ def _eval_border_cvx_chunk(
             if not np.any(ok):
                 continue
             cs, cid, cc, cx, cy = cs[ok], cid[ok], cc[ok], cx[ok], cy[ok]
-        bot, top = idx.lo_z[cs].copy(), idx.hi_z[cs].copy()
+        bot, top = idx.eff_lo_z[cs].copy(), idx.eff_hi_z[cs].copy()
         if bucket.pu:
             ct = (bucket.u_d[cid] - (cx[:, None] * bucket.u_nx[cid] + cy[:, None] * bucket.u_ny[cid])) / bucket.u_nz[
                 cid
@@ -869,13 +1206,15 @@ def _accumulate_axis_cracks(
 ) -> bool:
     """Append X and Y crack spans to `seen_parts`/`every_parts`; return whether clip cracks differed."""
     has_clips = len(c_ids) > 0
+    n_cols = len(grid.cells) * 64
     mover_differs = False
     for to_a, to_b, spec_a, spec_b in _axis_neighbor_specs(grid):
         va_b = _eval_border_vec(v_idx, v_ids, grid, spec_a)
         vb_b = _eval_border_vec(v_idx, v_ids, grid, spec_b)
         ahead_v = _remap_and_prune(seen, to_a, va_b, cover=seen, meta=seen_meta, ops=ops)
         behind_v = _remap_and_prune(seen, to_b, vb_b, cover=seen, meta=seen_meta, ops=ops)
-        sh_v = ops.shared_spans(ahead_v, behind_v, other_sorted=False)
+        av_i, bv_i = _intersect_pair_cols(ahead_v, behind_v, n_cols)
+        sh_v = ops.shared_spans(av_i, bv_i, other_sorted=False) if len(av_i[0]) else _empty_spans()
         if len(sh_v[0]):
             seen_parts.append(sh_v)
         if has_clips:
@@ -888,7 +1227,8 @@ def _accumulate_axis_cracks(
                 behind_a = _remap_and_prune(
                     all_unshifted, to_b, ops.both_spans(vb_b, cb_b), cover=all_unshifted, meta=all_meta, ops=ops
                 )
-                sh_a = ops.shared_spans(ahead_a, behind_a, other_sorted=False)
+                aa_i, ba_i = _intersect_pair_cols(ahead_a, behind_a, n_cols)
+                sh_a = ops.shared_spans(aa_i, ba_i, other_sorted=False) if len(aa_i[0]) else _empty_spans()
                 if len(sh_a[0]):
                     every_parts.append(sh_a)
                     mover_differs = True
@@ -897,10 +1237,64 @@ def _accumulate_axis_cracks(
     return mover_differs
 
 
+def _col_mask(spans: Spans, n_cols: int) -> NDArray[np.bool_]:
+    mask = np.zeros(n_cols, np.bool_)
+    if len(spans[0]):
+        mask[spans[0]] = True
+    return mask
+
+
+def _accumulate_diag_pair_with_clips(
+    va_raw: Spans,
+    vb_raw: Spans,
+    ca_raw: Spans,
+    cb_raw: Spans,
+    *,
+    n_cols: int,
+    seen: Spans,
+    seen_meta: tuple[NDArray[np.int64], NDArray[np.int64]],
+    all_unshifted: Spans,
+    all_meta: tuple[NDArray[np.int64], NDArray[np.int64]],
+    seen_parts: list[Spans],
+    every_parts: list[Spans],
+    ops: _SpanOps,
+) -> bool:
+    """Process one diagonal crack direction when clip spans are present."""
+    has_va, has_vb = _col_mask(va_raw, n_cols), _col_mask(vb_raw, n_cols)
+    both_all = (has_va | _col_mask(ca_raw, n_cols)) & (has_vb | _col_mask(cb_raw, n_cols))
+    if not np.any(both_all):
+        return False
+
+    ahead_v = ops.merge_spans(_drop_covered(_filter_spans_by_mask(va_raw, both_all), seen, seen_meta))
+    behind_v = ops.merge_spans(_drop_covered(_filter_spans_by_mask(vb_raw, both_all), seen, seen_meta))
+    both_v = has_va & has_vb
+    if np.any(both_v):
+        sh_v = ops.shared_spans(
+            _filter_spans_by_mask(ahead_v, both_v),
+            _filter_spans_by_mask(behind_v, both_v),
+            other_sorted=True,
+        )
+        if len(sh_v[0]):
+            seen_parts.append(sh_v)
+
+    ca_p = _drop_covered(_filter_spans_by_mask(ca_raw, both_all), all_unshifted, all_meta)
+    cb_p = _drop_covered(_filter_spans_by_mask(cb_raw, both_all), all_unshifted, all_meta)
+    va_a = _drop_covered(ahead_v, all_unshifted, all_meta) if all_unshifted is not seen else ahead_v
+    vb_a = _drop_covered(behind_v, all_unshifted, all_meta) if all_unshifted is not seen else behind_v
+    ahead_a = ops.merge_spans(ops.both_spans(va_a, ca_p)) if len(ca_p[0]) else va_a
+    behind_a = ops.merge_spans(ops.both_spans(vb_a, cb_p)) if len(cb_p[0]) else vb_a
+    sh_a = ops.shared_spans(ahead_a, behind_a, other_sorted=True)
+    if len(sh_a[0]):
+        every_parts.append(sh_a)
+        return True
+    return False
+
+
 def _accumulate_diag_cracks(
     v_diags: list[Spans],
     c_diags: list[Spans],
     *,
+    n_cols: int,
     seen: Spans,
     seen_meta: tuple[NDArray[np.int64], NDArray[np.int64]],
     all_unshifted: Spans,
@@ -913,25 +1307,34 @@ def _accumulate_diag_cracks(
     has_clips = len(c_diags) > 0
     mover_differs = False
     for d_i in range(2):
-        ahead_v = ops.merge_spans(_drop_covered(v_diags[2 * d_i], seen, seen_meta))
-        behind_v = ops.merge_spans(_drop_covered(v_diags[2 * d_i + 1], seen, seen_meta))
+        va_raw, vb_raw = v_diags[2 * d_i], v_diags[2 * d_i + 1]
+        ca_raw = c_diags[2 * d_i] if has_clips else _empty_spans()
+        cb_raw = c_diags[2 * d_i + 1] if has_clips else _empty_spans()
+        if has_clips and (len(ca_raw[0]) > 0 or len(cb_raw[0]) > 0):
+            mover_differs |= _accumulate_diag_pair_with_clips(
+                va_raw,
+                vb_raw,
+                ca_raw,
+                cb_raw,
+                n_cols=n_cols,
+                seen=seen,
+                seen_meta=seen_meta,
+                all_unshifted=all_unshifted,
+                all_meta=all_meta,
+                seen_parts=seen_parts,
+                every_parts=every_parts,
+                ops=ops,
+            )
+            continue
+        va_i, vb_i = _intersect_pair_cols(va_raw, vb_raw, n_cols)
+        if not len(va_i[0]):
+            continue
+        ahead_v = ops.merge_spans(_drop_covered(va_i, seen, seen_meta))
+        behind_v = ops.merge_spans(_drop_covered(vb_i, seen, seen_meta))
         sh_v = ops.shared_spans(ahead_v, behind_v, other_sorted=True)
         if len(sh_v[0]):
             seen_parts.append(sh_v)
-        if has_clips:
-            ca, cb = c_diags[2 * d_i], c_diags[2 * d_i + 1]
-            if len(ca[0]) or len(cb[0]):
-                ca_p = _drop_covered(ca, all_unshifted, all_meta)
-                cb_p = _drop_covered(cb, all_unshifted, all_meta)
-                va_a = _drop_covered(ahead_v, all_unshifted, all_meta) if all_unshifted is not seen else ahead_v
-                vb_a = _drop_covered(behind_v, all_unshifted, all_meta) if all_unshifted is not seen else behind_v
-                ahead_a = ops.merge_spans(ops.both_spans(va_a, ca_p)) if len(ca_p[0]) else va_a
-                behind_a = ops.merge_spans(ops.both_spans(vb_a, cb_p)) if len(cb_p[0]) else vb_a
-                sh_a = ops.shared_spans(ahead_a, behind_a, other_sorted=True)
-                if len(sh_a[0]):
-                    every_parts.append(sh_a)
-                    mover_differs = True
-            elif len(sh_v[0]):
+            if has_clips:
                 every_parts.append(sh_v)
     return mover_differs
 
@@ -965,14 +1368,19 @@ def opening_rows_indexed(
     has_clips = len(c_ids) > 0
     if has_clips:
         clip_raw, c_diags = _eval_all_5shifts(c_idx, c_ids, grid, ops.both_spans)
-        all_unshifted = ops.merge_spans(ops.both_spans(seen, clip_raw)) if len(clip_raw[0]) else seen
-        all_meta = seen_meta if all_unshifted is seen else _cover_meta(all_unshifted, n_cols)
+        clip_pruned = _drop_covered(clip_raw, seen, seen_meta)
+        if len(clip_pruned[0]):
+            all_unshifted = _merge_into_merged(seen, clip_pruned, n_cols, ops.merge_spans)
+            all_meta = _cover_meta(all_unshifted, n_cols)
+        else:
+            all_unshifted, all_meta = seen, seen_meta
     else:
-        clip_raw, c_diags, all_unshifted, all_meta = _empty_spans(), [], seen, seen_meta
+        clip_pruned, c_diags, all_unshifted, all_meta = _empty_spans(), [], seen, seen_meta
 
     seen_parts: list[Spans] = [seen]
     every_parts: list[Spans] = [all_unshifted] if has_clips else []
-    mover_differs = len(clip_raw[0]) > 0
+    has_clip_unshifted = len(clip_pruned[0]) > 0
+    mover_differs = has_clip_unshifted
     mover_differs |= _accumulate_axis_cracks(
         v_idx,
         c_idx,
@@ -983,7 +1391,7 @@ def opening_rows_indexed(
         seen_meta=seen_meta,
         all_unshifted=all_unshifted,
         all_meta=all_meta,
-        has_clip_unshifted=len(clip_raw[0]) > 0,
+        has_clip_unshifted=has_clip_unshifted,
         seen_parts=seen_parts,
         every_parts=every_parts,
         ops=ops,
@@ -991,6 +1399,7 @@ def opening_rows_indexed(
     mover_differs |= _accumulate_diag_cracks(
         v_diags,
         c_diags,
+        n_cols=n_cols,
         seen=seen,
         seen_meta=seen_meta,
         all_unshifted=all_unshifted,
@@ -1000,11 +1409,19 @@ def opening_rows_indexed(
         ops=ops,
     )
 
-    view_spans = seen if len(seen_parts) == 1 else ops.merge_spans(_concat_spans(seen_parts))
+    view_spans = (
+        seen
+        if len(seen_parts) == 1
+        else _merge_into_merged(seen, _concat_spans(seen_parts[1:]), n_cols, ops.merge_spans)
+    )
     mover_spans = (
         view_spans
         if (not has_clips or not mover_differs)
-        else (all_unshifted if len(every_parts) == 1 else ops.merge_spans(_concat_spans(every_parts)))
+        else (
+            all_unshifted
+            if len(every_parts) == 1
+            else _merge_into_merged(all_unshifted, _concat_spans(every_parts[1:]), n_cols, ops.merge_spans)
+        )
     )
     rows: dict[bool, tuple[NDArray[Any], ...]] = {}
     for clip, spans in ((False, view_spans), (True, mover_spans)):

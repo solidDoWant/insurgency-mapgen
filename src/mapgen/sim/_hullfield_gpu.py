@@ -1951,9 +1951,10 @@ def _run_stretches_gpu_chunk(
         n_s = int(n_s_d)
         if n_s == 0:
             return
-        st_ray = np.asarray(out_ray_d)[:n_s].astype(np.int64)
-        st_start = np.asarray(out_start_d)[:n_s].astype(np.int64)
-        st_next = np.asarray(out_next_d)[:n_s].astype(np.int64)
+        r_raw, s_raw, n_raw = jax.device_get((out_ray_d, out_start_d, out_next_d))
+    st_ray = np.asarray(r_raw[:n_s], dtype=np.int64)
+    st_start = np.asarray(s_raw[:n_s], dtype=np.int64)
+    st_next = np.asarray(n_raw[:n_s], dtype=np.int64)
 
     offsets = [item[4] for item in chunk]
     ends = np.searchsorted(st_ray, [*offsets[1:], _SENTINEL_RAY], side="left")
@@ -2107,10 +2108,15 @@ def _run_depths_gpu_chunk(
     with JAX_DEVICE_LOCK:
         dev_in = jax.device_put(host_inputs)
         s_ray_d, s_idx_d, depth_d, extra_d = _sort_and_depths_gpu(*dev_in)
-        s_ray_np = np.asarray(s_ray_d)[:total_hits].astype(np.int64)
-        s_idx_np = np.asarray(s_idx_d)[:total_hits].astype(np.int64)
-        depth_np = np.asarray(depth_d)[:total_hits].astype(np.int64)
-        extra_np = np.asarray(extra_d)[:total_hits].astype(np.int64) if need_extra else np.zeros(0, np.int64)
+        if need_extra:
+            r_raw, i_raw, d_raw, e_raw = jax.device_get((s_ray_d, s_idx_d, depth_d, extra_d))
+        else:
+            r_raw, i_raw, d_raw = jax.device_get((s_ray_d, s_idx_d, depth_d))
+            e_raw = None
+    s_ray_np = np.asarray(r_raw[:total_hits], dtype=np.int64)
+    s_idx_np = np.asarray(i_raw[:total_hits], dtype=np.int64)
+    depth_np = np.asarray(d_raw[:total_hits], dtype=np.int64)
+    extra_np = np.asarray(e_raw[:total_hits], dtype=np.int64) if e_raw is not None else np.zeros(0, np.int64)
 
     offsets = [item[4] for item in chunk]
     ends = np.searchsorted(s_ray_np, [*offsets[1:], _SENTINEL_RAY], side="left")
