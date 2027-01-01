@@ -1425,7 +1425,11 @@ def summarize_replay_exit_code(exit_codes: Mapping[str, int | None]) -> int | No
     return 0
 
 
-def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
+def add_common_cli_args(
+    parser: argparse.ArgumentParser,
+    *,
+    default_staged_bptt_chunks: str | None = None,
+) -> None:
     """Register shared CLI options across L0, L1, and L2 training scripts."""
     parser.add_argument(
         "--maps-dir",
@@ -1491,13 +1495,18 @@ def add_common_cli_args(parser: argparse.ArgumentParser) -> None:
         default=0.01,
         help="Relative mean-activation cutoff below which an encoder unit is treated as dormant (default: 0.01).",
     )
+    staged_bptt_default_desc = (
+        f"{default_staged_bptt_chunks!r}; pass '' or 'none' to disable"
+        if default_staged_bptt_chunks is not None
+        else "None = single full chunk_len"
+    )
     parser.add_argument(
         "--staged-bptt-chunks",
         type=str,
-        default=None,
+        default=default_staged_bptt_chunks,
         help=(
             "Optional staged BPTT chunk_len curriculum formatted as '<chunk_len>:<fraction>,...' "
-            "(e.g. '32:0.8,128:0.2'; default: None = single full chunk_len)."
+            f"(e.g. '32:0.8,128:0.2'; default: {staged_bptt_default_desc})."
         ),
     )
     parser.add_argument(

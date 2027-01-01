@@ -86,7 +86,10 @@ def test_train_l0_dry_run_defaults_and_cli_overrides(tmp_path: Path) -> None:
     assert plan["total_iterations"] == 200
     assert plan["export_replays"] is True
     hp = plan["hyperparams"]
-    assert hp["batch_size"] == 256
+    assert hp["batch_size"] == 512
+    assert hp["use_bf16"] is True
+    assert hp["staged_bptt_chunks"] == "64:1.0"
+    assert plan["staged_bptt_chunk_schedule"] == [64, 64, 64, 64]
     assert hp["num_minibatches"] == 4
     assert hp["hidden_dim"] == 128
     assert hp["include_l1_directive"] is True
@@ -183,7 +186,7 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
             row["enable_explosives"],
         ) == (True, True, True, True)
 
-    # Disabling the curriculum and overriding obs_min_std works cleanly.
+    # Disabling the curriculum and overriding obs_min_std, use_bf16, and staged_bptt_chunks works cleanly.
     rc_off, plan_off, stderr_off = _run_cli(
         "train_l0.py",
         [
@@ -194,6 +197,9 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
             "--cache-dir",
             str(tmp_path / "cache"),
             "--no-use-curriculum",
+            "--no-use-bf16",
+            "--staged-bptt-chunks",
+            "none",
             "--obs-min-std",
             "0.05",
             "--dry-run",
@@ -202,6 +208,8 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
     assert rc_off == 0, stderr_off
     assert plan_off["use_curriculum"] is False
     assert plan_off["curriculum"] == []
+    assert plan_off["hyperparams"]["use_bf16"] is False
+    assert plan_off["staged_bptt_chunk_schedule"] == [None, None, None, None, None]
     assert plan_off["hyperparams"]["obs_min_std"] == pytest.approx(0.05)
 
 
@@ -231,7 +239,8 @@ def test_train_l1_dry_run_defaults_and_nav_schedule(tmp_path: Path) -> None:
     assert plan["l0_checkpoint"] == str(l0_ckpt)
     assert plan["nav_progress_schedule"] == [0.001, 0.0005, 0.0, 0.0]
     hp = plan["hyperparams"]
-    assert hp["batch_size"] == 256
+    assert hp["batch_size"] == 512
+    assert hp["use_bf16"] is True
     assert hp["num_minibatches"] == 4
     assert hp["randomize_stage"] is True
     assert hp["cache_stage_prob"] == pytest.approx(0.0)
@@ -330,7 +339,8 @@ def test_train_l2_dry_run_defaults_and_defender_ratio(tmp_path: Path) -> None:
     assert plan["l0_checkpoint"] == str(l0_ckpt)
     assert plan["l1_checkpoint"] == str(l1_ckpt)
     hp = plan["hyperparams"]
-    assert hp["batch_size"] == 256
+    assert hp["batch_size"] == 512
+    assert hp["use_bf16"] is True
     assert hp["max_ticks"] == 6000
     assert plan["exam"]["max_ticks"] == 9000
     assert hp["randomize_stage"] is True

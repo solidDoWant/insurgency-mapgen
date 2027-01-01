@@ -339,7 +339,10 @@ def test_revive_respects_max_revive_frac_and_optional_orthogonal_jitter() -> Non
 def test_staged_bptt_chunks_parse_and_resolve() -> None:
     """Staged BPTT schedules parse cleanly, normalize weights, and resolve per-pass chunk lengths."""
     assert parse_staged_bptt_chunks(None) == ()
+    assert parse_staged_bptt_chunks("") == ()
     assert parse_staged_bptt_chunks("   ") == ()
+    assert parse_staged_bptt_chunks("none") == ()
+    assert parse_staged_bptt_chunks("NONE") == ()
     assert resolve_staged_bptt_chunk_len((), pass_index=0, total_passes=5, horizon=128) is None
     assert resolve_staged_bptt_schedule_for_passes(None, passes=3, horizons=[64, 64, 64]) == [None, None, None]
 
@@ -378,13 +381,50 @@ def test_train_scripts_dry_run_neuron_revival_and_staged_bptt_flags(tmp_path: Pa
     train_l1 = _load_train_script("train_l1")
     train_l2 = _load_train_script("train_l2")
 
-    # Defaults leave both features disabled.
+    # L0 defaults to staged BPTT 64:1.0 while leaving neuron revival disabled; '' or 'none' disables it.
     l0_def = train_l0.build_plan(
         train_l0.build_parser().parse_args(["--maps-dir", str(tmp_path), "--out-dir", str(tmp_path / "l0_def")])
     )
     assert l0_def["hyperparams"]["neuron_revival_every"] == 0
-    assert l0_def["hyperparams"]["staged_bptt_chunks"] is None
-    assert l0_def["staged_bptt_chunk_schedule"] == [None, None, None, None, None]
+    assert l0_def["hyperparams"]["staged_bptt_chunks"] == "64:1.0"
+    assert l0_def["staged_bptt_chunk_schedule"] == [64, 64, 64, 64, 64]
+
+    for disable_val in ("", "none"):
+        l0_off = train_l0.build_plan(
+            train_l0.build_parser().parse_args(
+                [
+                    "--maps-dir",
+                    str(tmp_path),
+                    "--out-dir",
+                    str(tmp_path / "l0_off"),
+                    "--staged-bptt-chunks",
+                    disable_val,
+                ]
+            )
+        )
+        assert l0_off["staged_bptt_chunk_schedule"] == [None, None, None, None, None]
+
+    # L1 and L2 leave staged BPTT disabled by default.
+    l1_def = train_l1.build_plan(
+        train_l1.build_parser().parse_args(
+            [
+                "--maps-dir",
+                str(tmp_path),
+                "--out-dir",
+                str(tmp_path / "l1_def"),
+                "--l0-checkpoint",
+                str(tmp_path / "l0"),
+            ]
+        )
+    )
+    assert l1_def["hyperparams"]["staged_bptt_chunks"] is None
+    assert l1_def["staged_bptt_chunk_schedule"] == [None, None, None]
+
+    l2_def = train_l2.build_plan(
+        train_l2.build_parser().parse_args(["--maps-dir", str(tmp_path), "--out-dir", str(tmp_path / "l2_def")])
+    )
+    assert l2_def["hyperparams"]["staged_bptt_chunks"] is None
+    assert l2_def["staged_bptt_chunk_schedule"] == [None, None, None]
 
     # Enabled flags populate plan schedules.
     l0_on = train_l0.build_plan(

@@ -337,8 +337,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="train_l0.py",
         description="Run reproducible, parameterized Level-0 training with cached hold-out exams and best gating.",
     )
-    add_common_cli_args(parser)
-    parser.add_argument("--batch-size", type=int, default=256, help="Parallel rollout lanes (default: 256).")
+    add_common_cli_args(parser, default_staged_bptt_chunks="64:1.0")
+    parser.add_argument("--batch-size", type=int, default=512, help="Parallel rollout lanes (default: 512).")
     parser.add_argument("--num-minibatches", type=int, default=4, help="PPO minibatches per epoch (default: 4).")
     parser.add_argument("--hidden-dim", type=int, default=128, help="GRU/MLP hidden width (default: 128).")
     parser.add_argument(
@@ -419,8 +419,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--use-bf16",
         action=argparse.BooleanOptionalAction,
-        default=False,
-        help="Use bfloat16 mixed precision for PPO updates (default: False).",
+        default=True,
+        help="Use bfloat16 mixed precision for PPO updates (default: True).",
     )
     parser.add_argument(
         "--reload-log-std",

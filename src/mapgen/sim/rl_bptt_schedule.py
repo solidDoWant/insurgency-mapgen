@@ -22,11 +22,12 @@ class StagedBpttStage:
 def parse_staged_bptt_chunks(raw: str | None) -> tuple[StagedBpttStage, ...]:
     """Parse a staged BPTT schedule like ``"32:0.8,128:0.2"`` into normalized stages.
 
-    Returns an empty tuple when ``raw`` is ``None`` or blank, preserving default behavior.
+    Returns an empty tuple when ``raw`` is ``None``, blank, or ``"none"`` (case-insensitive),
+    disabling staged chunking so the trainer uses a single full chunk length.
     Each comma-separated entry has the form ``<chunk_len>:<fraction>`` with positive integer
     ``chunk_len`` and finite positive ``fraction``. Fractions are normalized to sum to 1.0.
     """
-    if raw is None or not raw.strip():
+    if raw is None or not raw.strip() or raw.strip().lower() == "none":
         return ()
     parts = [part.strip() for part in raw.split(",") if part.strip()]
     if not parts:
