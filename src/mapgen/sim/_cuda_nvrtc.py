@@ -26,6 +26,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.analyze.cache import default_cache_dir
+from mapgen.sim._gpu_lock import JAX_DEVICE_LOCK
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ class _CudaRuntime:
     """Singleton handle to ``libcuda.so.1``, ``libnvrtc.so.12``, and device 0's primary context."""
 
     def __init__(self) -> None:
-        self._lock = threading.RLock()
+        self._lock = JAX_DEVICE_LOCK
         self._init_done = False
         self._available = False
         self._cuda: ctypes.CDLL | None = None
@@ -288,10 +289,10 @@ class _CudaRuntime:
         *,
         options: Sequence[str] = (),
     ) -> CudaModule:
-        cuda = self.ensure_context()
         opts = tuple(options)
         key = hashlib.sha256(f"{self.arch}|{opts!r}|{tuple(kernel_names)!r}\n{source}".encode()).hexdigest()
         with self._lock:
+            cuda = self.ensure_context()
             cached = self._modules.get(key)
             if cached is not None:
                 return cached
@@ -312,14 +313,16 @@ class _CudaRuntime:
             return module
 
     def synchronize(self) -> None:
-        cuda = self.ensure_context()
-        self.check_cu(cuda.cuCtxSynchronize(), "cuCtxSynchronize")
+        with self._lock:
+            cuda = self.ensure_context()
+            self.check_cu(cuda.cuCtxSynchronize(), "cuCtxSynchronize")
 
     def mem_info(self) -> tuple[int, int]:
-        cuda = self.ensure_context()
-        free_b, total_b = ctypes.c_size_t(0), ctypes.c_size_t(0)
-        self.check_cu(cuda.cuMemGetInfo_v2(ctypes.byref(free_b), ctypes.byref(total_b)), "cuMemGetInfo_v2")
-        return int(free_b.value), int(total_b.value)
+        with self._lock:
+            cuda = self.ensure_context()
+            free_b, total_b = ctypes.c_size_t(0), ctypes.c_size_t(0)
+            self.check_cu(cuda.cuMemGetInfo_v2(ctypes.byref(free_b), ctypes.byref(total_b)), "cuMemGetInfo_v2")
+            return int(free_b.value), int(total_b.value)
 
 
 _RUNTIME: Final = _CudaRuntime()
@@ -369,10 +372,11 @@ class DeviceBuffer:
         self.nbytes = int(nbytes)
         self.ptr = 0
         if self.nbytes > 0:
-            cuda = _RUNTIME.ensure_context()
-            dev_ptr = ctypes.c_uint64(0)
-            _RUNTIME.check_cu(cuda.cuMemAlloc_v2(ctypes.byref(dev_ptr), self.nbytes), "cuMemAlloc_v2")
-            self.ptr = int(dev_ptr.value)
+            with JAX_DEVICE_LOCK:
+                cuda = _RUNTIME.ensure_context()
+                dev_ptr = ctypes.c_uint64(0)
+                _RUNTIME.check_cu(cuda.cuMemAlloc_v2(ctypes.byref(dev_ptr), self.nbytes), "cuMemAlloc_v2")
+                self.ptr = int(dev_ptr.value)
 
     @classmethod
     def from_array(cls, arr: npt.NDArray[Any]) -> DeviceBuffer:
@@ -393,8 +397,9 @@ class DeviceBuffer:
     def zero(self) -> None:
         """Fill the buffer with zero bytes on the GPU."""
         if self.nbytes > 0 and self.ptr:
-            cuda = _RUNTIME.ensure_context()
-            _RUNTIME.check_cu(cuda.cuMemsetD8_v2(self.ptr, 0, self.nbytes), "cuMemsetD8_v2")
+            with JAX_DEVICE_LOCK:
+                cuda = _RUNTIME.ensure_context()
+                _RUNTIME.check_cu(cuda.cuMemsetD8_v2(self.ptr, 0, self.nbytes), "cuMemsetD8_v2")
 
     def copy_from_host(self, arr: npt.NDArray[Any]) -> None:
         """Copy a C-contiguous NumPy array into this buffer."""
@@ -402,11 +407,12 @@ class DeviceBuffer:
         if contig.nbytes > self.nbytes:
             raise ValueError(f"Host array ({contig.nbytes} B) exceeds DeviceBuffer ({self.nbytes} B)")
         if contig.nbytes > 0:
-            cuda = _RUNTIME.ensure_context()
-            _RUNTIME.check_cu(
-                cuda.cuMemcpyHtoD_v2(self.ptr, ctypes.c_void_p(int(contig.ctypes.data)), contig.nbytes),
-                "cuMemcpyHtoD_v2",
-            )
+            with JAX_DEVICE_LOCK:
+                cuda = _RUNTIME.ensure_context()
+                _RUNTIME.check_cu(
+                    cuda.cuMemcpyHtoD_v2(self.ptr, ctypes.c_void_p(int(contig.ctypes.data)), contig.nbytes),
+                    "cuMemcpyHtoD_v2",
+                )
 
     def to_array(self, dtype: npt.DTypeLike, shape: int | tuple[int, ...]) -> npt.NDArray[Any]:
         """Copy device memory back into a freshly allocated NumPy array of ``(shape, dtype)``."""
@@ -414,11 +420,12 @@ class DeviceBuffer:
         if out.nbytes > self.nbytes:
             raise ValueError(f"Requested {out.nbytes} B exceeds DeviceBuffer ({self.nbytes} B)")
         if out.nbytes > 0:
-            cuda = _RUNTIME.ensure_context()
-            _RUNTIME.check_cu(
-                cuda.cuMemcpyDtoH_v2(ctypes.c_void_p(int(out.ctypes.data)), self.ptr, out.nbytes),
-                "cuMemcpyDtoH_v2",
-            )
+            with JAX_DEVICE_LOCK:
+                cuda = _RUNTIME.ensure_context()
+                _RUNTIME.check_cu(
+                    cuda.cuMemcpyDtoH_v2(ctypes.c_void_p(int(out.ctypes.data)), self.ptr, out.nbytes),
+                    "cuMemcpyDtoH_v2",
+                )
         return out
 
     def free(self) -> None:
@@ -427,8 +434,9 @@ class DeviceBuffer:
         if ptr:
             self.ptr = 0
             try:
-                cuda = _RUNTIME.ensure_context()
-                cuda.cuMemFree_v2(ptr)
+                with JAX_DEVICE_LOCK:
+                    cuda = _RUNTIME.ensure_context()
+                    cuda.cuMemFree_v2(ptr)
             except Exception:
                 pass
 
@@ -487,25 +495,26 @@ class CudaFunction:
         bx, by, bz = (block, 1, 1) if isinstance(block, int) else block
         if gx <= 0 or gy <= 0 or gz <= 0:
             return
-        cuda = self._runtime.ensure_context()
-        packed = [_pack_arg(a) for a in args]
-        ptrs = (ctypes.c_void_p * len(packed))(*(ctypes.addressof(p) for p in packed))
-        self._runtime.check_cu(
-            cuda.cuLaunchKernel(
-                self._handle,
-                gx,
-                gy,
-                gz,
-                bx,
-                by,
-                bz,
-                shared_mem,
-                ctypes.c_void_p(stream),
-                ptrs,
-                None,
-            ),
-            f"cuLaunchKernel({self.name})",
-        )
+        with JAX_DEVICE_LOCK:
+            cuda = self._runtime.ensure_context()
+            packed = [_pack_arg(a) for a in args]
+            ptrs = (ctypes.c_void_p * len(packed))(*(ctypes.addressof(p) for p in packed))
+            self._runtime.check_cu(
+                cuda.cuLaunchKernel(
+                    self._handle,
+                    gx,
+                    gy,
+                    gz,
+                    bx,
+                    by,
+                    bz,
+                    shared_mem,
+                    ctypes.c_void_p(stream),
+                    ptrs,
+                    None,
+                ),
+                f"cuLaunchKernel({self.name})",
+            )
 
 
 class CudaModule:

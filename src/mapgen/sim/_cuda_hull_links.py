@@ -19,7 +19,6 @@ import os
 import re
 import sys
 import tempfile
-import threading
 from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +28,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.geometry.collision import _INSIDE_DIRECTIONS, CollisionMesh
+from mapgen.sim._gpu_lock import JAX_DEVICE_LOCK
 from mapgen.sim._hullfield_build import (
     _WALL_EDGE,
     CELL,
@@ -1803,6 +1803,30 @@ extern "C" __global__ void standing_kernel(
     out_fits[k] = ok ? 1 : 0;
 }
 
+extern "C" __global__ void floors_at_kernel(
+    const float* __restrict__ flat_floors,
+    const float* __restrict__ flat_free,
+    int total_cells,
+    const float* __restrict__ origins,
+    const int* __restrict__ offsets,
+    const int* __restrict__ nxs,
+    const int* __restrict__ nys,
+    const float* __restrict__ feet,
+    float* __restrict__ out_support,
+    int n_feet
+) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= n_feet) return;
+    float sup = f_neg_inf();
+    hull_fits(
+        flat_floors, flat_free, total_cells,
+        origins[k * 2 + 0], origins[k * 2 + 1], offsets[k], nxs[k], nys[k],
+        feet[k * 3 + 2], feet[k * 3 + 0], feet[k * 3 + 1],
+        STANCE_STAND, STEP_HEIGHT, sup
+    );
+    out_support[k] = sup;
+}
+
 extern "C" __global__ void walk_links_kernel(
     const float* __restrict__ flat_floors,
     const float* __restrict__ flat_free,
@@ -2113,7 +2137,7 @@ extern "C" __global__ void boxwalk_stand_batch(
 # CUDA Driver API + CUDA-version-agnostic NVRTC ctypes wrapper
 # ---------------------------------------------------------------------------
 
-_LOCK: Final = threading.RLock()
+_LOCK: Final = JAX_DEVICE_LOCK
 _RUNTIME: _CudaRuntime | None = None
 _RUNTIME_CHECKED: bool = False
 
@@ -2506,7 +2530,7 @@ class _CudaRuntime:
     def free_ptr(self, ptr: int) -> None:
         if ptr == 0:
             return
-        with contextlib.suppress(Exception), self.context():
+        with contextlib.suppress(Exception), _LOCK, self.context():
             self._mem_free(ptr)
 
     def htod(self, ctx_id: int, dst: DeviceBuffer, arr: npt.NDArray[Any]) -> None:
@@ -4205,6 +4229,60 @@ def cuda_standing_jobs(
     return out
 
 
+def cuda_floors_at_jobs(
+    grids: Sequence[CudaFlatGrid],
+    feet: npt.NDArray[np.float32],
+) -> npt.NDArray[np.float32]:
+    """Return the support floor height (`hullfield._fits(...)[1]`) for `feet` (`(n_links, n_places, 3)`) on
+    `grids` (`len == n_links`), matching `borderledges._floors_at_flat` bit-for-bit in native CUDA C++."""
+    n_links, n_places = int(feet.shape[0]), int(feet.shape[1])
+    out = np.full((n_links, n_places), -np.inf, dtype=np.float32)
+    if n_links == 0 or n_places == 0:
+        return out
+    groups: dict[int, list[int]] = {}
+    for idx, grid in enumerate(grids):
+        groups.setdefault(id(grid.buffer), []).append(idx)
+    rt = _get_runtime()
+    if rt is None:
+        raise CudaError("CUDA hull-links runtime is not available")
+
+    with _LOCK, rt.context() as ctx_id:
+        for members in groups.values():
+            buf = grids[members[0]].buffer
+            counts = [n_places] * len(members)
+            origins, offsets, nxs, nys = _pack_cuda_meta([grids[m] for m in members], counts)
+            flat_feet = np.ascontiguousarray(feet[members].reshape(-1, 3), dtype=np.float32)
+            n_feet = len(flat_feet)
+
+            d_origins = rt.upload(ctx_id, origins)
+            d_offsets = rt.upload(ctx_id, offsets)
+            d_nxs = rt.upload(ctx_id, nxs)
+            d_nys = rt.upload(ctx_id, nys)
+            d_feet = rt.upload(ctx_id, flat_feet)
+            d_out = rt.alloc(n_feet * 4)
+
+            grid_x = (n_feet + _BLOCK_SIZE - 1) // _BLOCK_SIZE
+            rt.launch(
+                ctx_id,
+                "floors_at_kernel",
+                grid_x,
+                _BLOCK_SIZE,
+                buf.floors,
+                buf.free,
+                buf.total_cells,
+                d_origins,
+                d_offsets,
+                d_nxs,
+                d_nys,
+                d_feet,
+                d_out,
+                n_feet,
+            )
+            res = rt.dtoh(ctx_id, d_out, (len(members), n_places), np.float32)
+            out[members] = res
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Exact float64 CUDA box_walks_many (zero JAX/Pallas-Triton overhead)
 # ---------------------------------------------------------------------------
@@ -4515,6 +4593,7 @@ __all__ = [
     "CudaFlatGrid",
     "cuda_box_walks_many",
     "cuda_build_grids",
+    "cuda_floors_at_jobs",
     "cuda_hull_links_available",
     "cuda_mover_passes_jobs",
     "cuda_standing_jobs",

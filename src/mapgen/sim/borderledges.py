@@ -26,6 +26,7 @@ from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, hullroutes, setuptiming
+from mapgen.sim._cuda_hull_links import CudaFlatGrid, cuda_floors_at_jobs, cuda_hull_links_available
 from mapgen.sim.gpu_raytrace import JAX_DEVICE_LOCK
 from mapgen.sim.map import SimArea, SimMap, sim_cache_dir
 
@@ -88,9 +89,12 @@ def _flat_batch_cap(n: int) -> int:
     return cap
 
 
-def _settled(grids: Sequence[tuple[Any, ...]], feet: _Points) -> _Points:
+def _settled(grids: Sequence[Any], feet: _Points) -> _Points:
     """`feet` (link, place, 3) at the height of the floor a hull stands on there, each link on its own field."""
-    if grids and all(len(g) == 6 for g in grids):
+    if grids and all(isinstance(g, CudaFlatGrid) for g in grids):
+        z = cuda_floors_at_jobs(grids, feet)
+        return np.concatenate([feet[..., :2], np.where(np.isfinite(z), z, feet[..., 2])[..., None]], axis=-1)
+    if grids and all(isinstance(g, tuple) and len(g) == 6 for g in grids):
         z = np.full(feet.shape[:2], -np.inf, np.float32)
         groups: dict[int, list[int]] = {}
         for k, g in enumerate(grids):
@@ -144,7 +148,7 @@ def _climbed(
     centers = np.array([[areas[a].center, areas[b].center] for a, b in links], np.float32)
     borders = np.array([[p[0] for p in hullroutes._portals(areas[a], areas[b])] for a, b in links], np.float32)
     strides = 1 << (max(hullroutes._strides(c[:1], c[1:]) for c in centers) - 1).bit_length()
-    batch = _TOGETHER_GPU if jax.default_backend() == "gpu" else _TOGETHER
+    batch = _TOGETHER_GPU if (cuda_hull_links_available() or jax.default_backend() == "gpu") else _TOGETHER
     for shift in _SHIFTS:
         left = np.flatnonzero(~good)
         for first in range(0, len(left), batch):
