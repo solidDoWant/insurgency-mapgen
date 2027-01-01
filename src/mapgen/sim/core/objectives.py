@@ -640,6 +640,8 @@ def _apply_capture_heal_and_respawn(
         load_stop=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.load_stop),
         racked=jnp.where(do_respawn, jnp.bool_(True), agents.weapon.racked),
         other_slot_racked=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.other_slot_racked),
+        uncocked=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.uncocked),
+        other_slot_uncocked=jnp.where(do_respawn, jnp.bool_(False), agents.weapon.other_slot_uncocked),
         swing_timer=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.swing_timer),
         melee_cooldown=jnp.where(do_respawn, jnp.float32(0.0), agents.weapon.melee_cooldown),
         underbarrel_ammo=jnp.where(
