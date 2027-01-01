@@ -2687,10 +2687,8 @@ def _uncovered_mask_for_window_gpu(  # noqa: PLR0917
     lo_idx = jnp.searchsorted(real_gcol, gcol, side="left").astype(jnp.int32)
     hi_idx = jnp.searchsorted(real_gcol, gcol, side="right").astype(jnp.int32)
 
-    lo_margin = jnp.where(lo == jnp.rint(lo), jnp.float32(0.0), jnp.float32(1e-5))
-    hi_margin = jnp.where(hi == jnp.rint(hi), jnp.float32(0.0), jnp.float32(1e-5))
-    target_lo = lo - lo_margin
-    target_hi = hi + hi_margin
+    target_lo = jnp.where(lo == jnp.rint(lo), lo, jnp.nextafter(lo, jnp.float32(-jnp.inf)))
+    target_hi = jnp.where(hi == jnp.rint(hi), hi, jnp.nextafter(hi, jnp.float32(jnp.inf)))
     last_real = jnp.int32(real_cap - 1)
 
     def _bsearch_step(_: jax.Array, state: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:

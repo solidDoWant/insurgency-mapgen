@@ -131,6 +131,15 @@ _VRAM_THIN_EPS: Final[float] = 1e-5
 _THIN_BSEARCH_STEPS: Final[int] = 16
 
 
+def _quantize_z_f32_gpu(z: jax.Array) -> jax.Array:
+    """Compute exact `rint(-10^_TIE * float64(z))` in int32 without float32 multiplication rounding error."""
+    z_int = jnp.trunc(z)
+    z_frac = z - z_int
+    scale_i = jnp.int32(-(10**_TIE))
+    scale_f = jnp.float32(-(10**_TIE))
+    return scale_i * z_int.astype(jnp.int32) + jnp.rint(scale_f * z_frac).astype(jnp.int32)
+
+
 def _select_1d_cap(count: int, ladder: tuple[int, ...], *, small: int | None = None) -> int:
     if small is not None and count <= small:
         return small
@@ -928,7 +937,7 @@ def _raster_static_pairs_gpu(  # noqa: PLR0917
     c_tri = jnp.zeros((num_pairs_pad,), dtype=jnp.int32).at[dst].set(out_tri, mode="drop")
     c_z = jnp.zeros((num_pairs_pad,), dtype=jnp.float32).at[dst].set(out_z, mode="drop")
     c_inner = jnp.zeros((num_pairs_pad,), dtype=jnp.uint8).at[dst].set(out_inner, mode="drop")
-    c_q = jnp.rint(jnp.float32(-(10**_TIE)) * c_z).astype(jnp.int32)
+    c_q = _quantize_z_f32_gpu(c_z)
     return n_hits, c_ray, c_q, crossing[c_tri], nw_pos[c_tri], c_z, walk_u8[c_tri], c_inner
 
 
@@ -2784,9 +2793,8 @@ def _upright_wall_hits_gpu(  # noqa: PLR0917
     dst_bot = jnp.where(keep, n_kept + pos, oob)
     z_top = uw_high + jnp.float32(_WALL_EDGE)
     z_bot = uw_low - jnp.float32(_WALL_EDGE)
-    scale = jnp.float32(-(10**_TIE))
-    q_top = jnp.rint(scale * z_top).astype(jnp.int32)
-    q_bot = jnp.rint(scale * z_bot).astype(jnp.int32)
+    q_top = _quantize_z_f32_gpu(z_top)
+    q_bot = _quantize_z_f32_gpu(z_bot)
 
     w_ray = (
         jnp.full((out_cap,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32)
@@ -2955,6 +2963,42 @@ def _append_batched_left_inside_cuts(
             extra_walk.append(np.zeros(len(li_ray), np.uint8))
 
 
+def _download_filtered_uw_host(
+    uw_arrays: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    uw_n: int,
+    ray_keep_mask: npt.NDArray[np.bool_] | None,
+) -> (
+    tuple[
+        npt.NDArray[np.int64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.int64],
+        npt.NDArray[np.int64],
+    ]
+    | None
+):
+    """Download `uw_n` upright walls to host and optionally filter by `ray_keep_mask`."""
+    if uw_n <= 0:
+        return None
+    with JAX_DEVICE_LOCK:
+        ur_raw, ul_raw, uh_raw, ut_raw, ub_raw = _device_get_prefix(uw_arrays, uw_n)
+    uw_rays_np = ur_raw.astype(np.int64, copy=False)
+    ul_np = ul_raw.astype(np.float64, copy=False)
+    uh_np = uh_raw.astype(np.float64, copy=False)
+    ut_np = ut_raw.astype(np.int64, copy=False)
+    ub_np = ub_raw.astype(np.int64, copy=False)
+    if ray_keep_mask is not None and len(uw_rays_np):
+        uw_keep = ray_keep_mask[uw_rays_np]
+        uw_rays_np, ul_np, uh_np, ut_np, ub_np = (
+            uw_rays_np[uw_keep],
+            ul_np[uw_keep],
+            uh_np[uw_keep],
+            ut_np[uw_keep],
+            ub_np[uw_keep],
+        )
+    return (uw_rays_np, ul_np, uh_np, ut_np, ub_np) if len(uw_rays_np) else None
+
+
 def _resolve_sparse_openings_cuts(
     triangles: MeshTriangles,
     *,
@@ -2982,33 +3026,15 @@ def _resolve_sparse_openings_cuts(
     extra_step: list[npt.NDArray[np.int32]],
     extra_walk: list[npt.NDArray[np.uint8]],
     interpret: bool,
+    ray_keep_mask: npt.NDArray[np.bool_] | None = None,
 ) -> None:
     """Download hits on sparse opening/upright-wall cells and batch `_open_undersides`/`_left_inside` via GPU."""
     open_mask = need_mask
     download_mask = open_mask
-    uw_host: (
-        tuple[
-            npt.NDArray[np.int64],
-            npt.NDArray[np.float64],
-            npt.NDArray[np.float64],
-            npt.NDArray[np.int64],
-            npt.NDArray[np.int64],
-        ]
-        | None
-    ) = None
-    if uw_n > 0:
-        with JAX_DEVICE_LOCK:
-            ur_raw, ul_raw, uh_raw, ut_raw, ub_raw = _device_get_prefix(uw_arrays, uw_n)
-        uw_rays_np = ur_raw.astype(np.int64, copy=False)
-        uw_host = (
-            uw_rays_np,
-            ul_raw.astype(np.float64, copy=False),
-            uh_raw.astype(np.float64, copy=False),
-            ut_raw.astype(np.int64, copy=False),
-            ub_raw.astype(np.int64, copy=False),
-        )
+    uw_host = _download_filtered_uw_host(uw_arrays, uw_n, ray_keep_mask)
+    if uw_host is not None:
         download_mask = open_mask.copy()
-        download_mask[uw_rays_np] = True
+        download_mask[uw_host[0]] = True
     if not download_mask.any():
         return
     s_ray_np, s_step_np, s_face_np, s_z_np, s_inner_np = _download_masked_hits_host(
@@ -3282,7 +3308,7 @@ def _upload_extra_hits(
     es = np.concatenate(extra_step_l)
     ew = np.concatenate(extra_walk_l)
     n_ex = len(er)
-    eq = np.rint((-np.round(ez.astype(np.float64), _TIE) + 0.0) * (10**_TIE)).astype(np.int32)
+    eq = np.rint(ez.astype(np.float64) * float(-(10**_TIE))).astype(np.int32)
     ef = np.arange(face_cursor, face_cursor + n_ex, dtype=np.int32)
     ei = np.ones(n_ex, np.uint8)
     ex_cap = _select_1d_cap(n_ex, _HITS_PAD_LADDER, small=1024 if interpret else None)
@@ -4238,9 +4264,8 @@ def _upright_wall_hits_masked_gpu(  # noqa: PLR0917
     dst_bot = jnp.where(keep, n_kept + pos, oob)
     z_top = uw_high + jnp.float32(_WALL_EDGE)
     z_bot = uw_low - jnp.float32(_WALL_EDGE)
-    scale = jnp.float32(-(10**_TIE))
-    q_top = jnp.rint(scale * z_top).astype(jnp.int32)
-    q_bot = jnp.rint(scale * z_bot).astype(jnp.int32)
+    q_top = _quantize_z_f32_gpu(z_top)
+    q_bot = _quantize_z_f32_gpu(z_bot)
 
     w_ray = (
         jnp.full((out_cap,), jnp.int32(_SENTINEL_RAY), dtype=jnp.int32)
@@ -4348,7 +4373,7 @@ def _upload_extra_stretch_hits(
     ez = np.concatenate(extra_z_l)
     es = np.concatenate(extra_step_l)
     n_ex = len(er)
-    eq = np.rint((-np.round(ez.astype(np.float64), _TIE) + 0.0) * (10**_TIE)).astype(np.int32)
+    eq = np.rint(ez.astype(np.float64) * float(-(10**_TIE))).astype(np.int32)
     ef = np.arange(face_cursor, face_cursor + n_ex, dtype=np.int32)
     ei = np.ones(n_ex, np.uint8)
     ex_cap = _select_stretch_cap(n_ex, interpret=interpret)
@@ -4405,7 +4430,7 @@ def _emit_window_inside_starts_vram(
         n_cand = int(cand.sum())
         if n_cand > 0:
             h_val = z_hi + (2 - k_idx) * 2 * _WALL_EDGE
-            q_val = int(np.rint((-np.round(h_val, _TIE) + 0.0) * (10**_TIE)))
+            q_val = int(np.rint(float(np.float32(h_val)) * float(-(10**_TIE))))
             out_cap = _select_stretch_cap(n_cand, interpret=interpret)
             with JAX_DEVICE_LOCK:
                 cand_d = jax.device_put(cand)
@@ -4503,6 +4528,7 @@ def _emit_window_openings_cuts_vram(
         extra_step=extra_step,
         extra_walk=extra_walk,
         interpret=interpret,
+        ray_keep_mask=ray_keep_mask_np,
     )
     if extra_ray:
         with JAX_DEVICE_LOCK:

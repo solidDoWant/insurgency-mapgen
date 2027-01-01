@@ -2969,3 +2969,46 @@ def test_vram_conservative_stretch_filter_directed_rounding_and_grounded_chain()
     uncov_open_np = np.asarray(jax.device_get(uncov_open_d), dtype=np.bool_)[:5]
     # Ray 0 exact-covered -> False; ray 1 borderline -> True; ray 2 upper -> True, lower -> False; ray 3 short -> False.
     np.testing.assert_array_equal(uncov_open_np, np.array([False, True, True, False, False]))
+
+
+def test_quantize_z_f32_gpu_matches_float64_and_prevents_phantom_unended_columns() -> None:
+    """Split int/frac `_quantize_z_f32_gpu` matches exact float64 `rint(-1000 * z)` and avoids tie-break inversions."""
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+    from mapgen.sim import _hullfield_gpu_raster as hfgr  # noqa: PLC0415
+
+    rng = np.random.default_rng(17)
+    z_f32 = rng.uniform(-8192.0, 8192.0, size=65536).astype(np.float32)
+    q_gpu = np.asarray(jax.device_get(hfgr._quantize_z_f32_gpu(jax.device_put(z_f32))), dtype=np.int32)
+    q_ref = np.rint(z_f32.astype(np.float64) * float(-(10**hfb._TIE))).astype(np.int32)
+    np.testing.assert_array_equal(q_gpu, q_ref)
+
+    # Regression for thin brush straddling a `.0005` boundary where naive `float32(-1000) * z` tied `step=-1` with
+    # `step=+1` (creating a phantom unended solid down to `bottom`), while exact float64 quantization closes it.
+    z_bot = np.float32(687.9794921875)  # float32(-1000)*z_bot == -687980, exact float64 == -687979
+    z_top = np.float32(687.9795532226562)  # exact float64 == -687980
+    assert int(np.rint(np.float32(-1000.0) * z_bot)) == int(np.rint(np.float32(-1000.0) * z_top))
+    assert int(np.rint(float(z_bot) * -1000.0)) != int(np.rint(float(z_top) * -1000.0))
+
+    n_pad = 16
+    rays = np.full(n_pad, hfg._SENTINEL_RAY, dtype=np.int32)
+    heights = np.zeros(n_pad, dtype=np.float32)
+    steps = np.zeros(n_pad, dtype=np.int32)
+    faces = np.zeros(n_pad, dtype=np.int32)
+    inner = np.zeros(n_pad, dtype=np.uint8)
+    rays[:2] = 0
+    heights[:2] = np.array([z_bot, z_top], dtype=np.float32)
+    steps[:2] = np.array([-1, 1], dtype=np.int32)
+    faces[:2] = np.array([0, 1], dtype=np.int32)
+
+    rays_d, h_d, s_d, f_d, in_d = jax.device_put((rays, heights, steps, faces, inner))
+    q_d = hfgr._quantize_z_f32_gpu(h_d)
+    n_st_d, _st_ray, st_high, st_low, st_bot = hfg._sort_and_stretches_vram_gpu(
+        rays_d, q_d, s_d, f_d, in_d, h_d, np.float32(-32.0)
+    )
+    n_st = int(n_st_d)
+    assert n_st == 1
+    assert int(np.asarray(jax.device_get(st_bot))[0]) == 0
+    assert float(np.asarray(jax.device_get(st_high))[0]) == float(z_top)
+    assert float(np.asarray(jax.device_get(st_low))[0]) == float(z_bot)
