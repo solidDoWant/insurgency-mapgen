@@ -263,14 +263,17 @@ def device_grids_from_hits(
     parts: Sequence[FieldHits],
     *,
     pad_bucket: int = 1,
-) -> list[tuple[Any, Any, npt.NDArray[np.float32]]]:
-    """Build `(floors, free, origin)` tuples for `parts`, keeping `(floors, free)` device-resident on GPU.
+    flat: bool = False,
+) -> list[tuple[Any, ...]]:
+    """Build device-resident grid tuples for `parts`, keeping `(floors, free)` on GPU.
 
     On GPU with Pallas-Triton available (and when no floor material codes are requested), runs layer scan,
     solid-from-top marking, and thin-wall stamping directly on device so callers such as `hullroutes._walk_jobs`
-    never copy `(floors, free)` back and forth between host and device. When `pad_bucket > 1`, grids are
-    extracted directly into `(nx_pad, ny_pad, LAYERS)` multiples of `pad_bucket` on device so downstream
-    stacking incurs zero eager `jnp.pad` retraces. Falls back to `fields_from_hits` on CPU.
+    never copy `(floors, free)` back and forth between host and device. When `flat=True`, returns 6-tuples
+    `(flat_floors, flat_free, origin, offset, nx, ny)` referencing the shared `(cells_pad, LAYERS)` flat buffers
+    directly with zero 3D grid extraction or padding bloat. Otherwise returns 3-tuples `(floors, free, origin)`;
+    when `pad_bucket > 1`, 3D grids are extracted directly into `(nx_pad, ny_pad, LAYERS)` multiples of
+    `pad_bucket` on device. Falls back to `fields_from_hits` on CPU.
     """
     if not parts:
         return []
@@ -280,11 +283,11 @@ def device_grids_from_hits(
         and all(p.material is None for p in parts)
         and (has_gpu_batch or any(len(p.rays) for p in parts))
     ):
-        return list(fill_fields_batch_gpu_device(parts, pad_bucket=pad_bucket))
+        return list(fill_fields_batch_gpu_device(parts, pad_bucket=pad_bucket, flat=flat))
     fields = fields_from_hits(parts)
-    if pad_bucket <= 1:
+    if flat or pad_bucket <= 1:
         return [(f.floors, f.free, f.origin) for f in fields]
-    out: list[tuple[Any, Any, npt.NDArray[np.float32]]] = []
+    out: list[tuple[Any, ...]] = []
     for f in fields:
         nx, ny = f.floors.shape[:2]
         px, py = -nx % pad_bucket, -ny % pad_bucket
@@ -347,25 +350,39 @@ def _heights(floors: Any, free: Any, at: Any, origin: Any) -> tuple[Any, Any]:
 def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tuple[Any, Any]:
     """Whether a hull of `height` with its feet near `z` fits with its centre at `xy`, and the floor it then
     stands on: the highest floor under the footprint at most `rise` above `z`. `grid` is a field's floors, free
-    heights and origin, or the floors and free heights of several maps (map first), the origin and the map; the
-    fields may be packed (`pack_fields`: the table in place of the floors, and `None` in place of the free
-    heights)."""
-    floors, free, origin = grid[:3]
-    nx, ny = _extent(floors)
+    heights and origin, or the floors and free heights of several maps (map first), the origin and the map, or a
+    flat-indexed 6-tuple `(flat_floors, flat_free, origin, offset, nx, ny)`; the fields may be packed
+    (`pack_fields`: the table in place of the floors, and `None` in place of the free heights)."""
     span = round(2 * HULL_HALF_WIDTH / CELL) + 1
-    base = jnp.floor((xy - HULL_HALF_WIDTH - origin[:2]) / CELL).astype(jnp.int32) + 1
-    ii = base[0] + jnp.arange(span)
-    jj = base[1] + jnp.arange(span)
-    inside = ((ii >= 0) & (ii < nx))[:, None] & ((jj >= 0) & (jj < ny))[None, :]
-    # The grid points under the footprint: the window of `span` points may reach past its far side.
-    near = (origin[0] + ii * CELL <= xy[0] + HULL_HALF_WIDTH)[:, None] & (
-        origin[1] + jj * CELL <= xy[1] + HULL_HALF_WIDTH
-    )[None, :]
-    cells = (jnp.clip(ii, 0, nx - 1)[:, None], jnp.clip(jj, 0, ny - 1)[None, :])
-    # A grid of several maps (a fourth entry, the map's index) is read in place: slicing out the map's field
-    # first lets XLA copy the whole field for every bot.
-    at = cells if len(grid) == 3 else (grid[3], *cells)
-    f, room = _heights(floors, free, at, origin)
+    if len(grid) == 6:
+        floors, free, origin, offset, nx, ny = grid
+        base = jnp.floor((xy - HULL_HALF_WIDTH - origin[:2]) / CELL).astype(jnp.int32) + 1
+        ii = base[0] + jnp.arange(span)
+        jj = base[1] + jnp.arange(span)
+        inside = ((ii >= 0) & (ii < nx))[:, None] & ((jj >= 0) & (jj < ny))[None, :]
+        near = (origin[0] + ii * CELL <= xy[0] + HULL_HALF_WIDTH)[:, None] & (
+            origin[1] + jj * CELL <= xy[1] + HULL_HALF_WIDTH
+        )[None, :]
+        ci = jnp.clip(ii, 0, jnp.maximum(nx - 1, 0))[:, None]
+        cj = jnp.clip(jj, 0, jnp.maximum(ny - 1, 0))[None, :]
+        flat_idx = jnp.minimum(offset + ci * ny + cj, jnp.int32(floors.shape[0] - 1))
+        f, room = floors[flat_idx], free[flat_idx]
+    else:
+        floors, free, origin = grid[:3]
+        nx, ny = _extent(floors)
+        base = jnp.floor((xy - HULL_HALF_WIDTH - origin[:2]) / CELL).astype(jnp.int32) + 1
+        ii = base[0] + jnp.arange(span)
+        jj = base[1] + jnp.arange(span)
+        inside = ((ii >= 0) & (ii < nx))[:, None] & ((jj >= 0) & (jj < ny))[None, :]
+        # The grid points under the footprint: the window of `span` points may reach past its far side.
+        near = (origin[0] + ii * CELL <= xy[0] + HULL_HALF_WIDTH)[:, None] & (
+            origin[1] + jj * CELL <= xy[1] + HULL_HALF_WIDTH
+        )[None, :]
+        cells = (jnp.clip(ii, 0, nx - 1)[:, None], jnp.clip(jj, 0, ny - 1)[None, :])
+        # A grid of several maps (a fourth entry, the map's index) is read in place: slicing out the map's field
+        # first lets XLA copy the whole field for every bot.
+        at = cells if len(grid) == 3 else (grid[3], *cells)
+        f, room = _heights(floors, free, at, origin)
     f = jnp.where(inside[..., None], f, -jnp.inf)
     reach = (f <= z + rise) & near[..., None]
     support = jnp.max(jnp.where(reach, f, -jnp.inf))

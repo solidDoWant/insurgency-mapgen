@@ -90,6 +90,8 @@ _SHEET_PAIR_LADDER: Final[tuple[tuple[int, int], ...]] = (
     (131072, 524288),
     (262144, 1048576),
 )
+# Ladder for deduplicated unique XY box counts inside `thin_walls_batch_gpu_vram` / `upright_walls_batch_gpu_vram`.
+_DEDUP_BOX_LADDER: Final[tuple[int, ...]] = (16, 64, 256)
 # Box chunk size for GPU filtering (only 1 for single-box calls or 16 for batched calls).
 _GPU_BOX_CHUNK: Final[int] = 16
 # Maximum cuts per thin-wall expansion chunk to keep VRAM bounded (<= 1M elements per launch).
@@ -1598,6 +1600,118 @@ def _thin_walls_axis_chunk_vram(
     return [(nk, (o_ray, o_other, o_low, o_high))] if nk > 0 else []
 
 
+@functools.partial(jax.jit, static_argnames=("u_pad",))
+def _thin_wall_owners_gpu(
+    u_r: jax.Array,
+    u_off: jax.Array,
+    total_u_tw: jax.Array,
+    u_count: jax.Array,
+    *,
+    u_pad: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Map each unique thin wall to its owning unique XY box index and count walls per unique box."""
+    valid = jnp.arange(u_r.shape[0], dtype=jnp.int32) < total_u_tw
+    raw_owner = jnp.searchsorted(u_off, u_r, side="right").astype(jnp.int32) - jnp.int32(1)
+    max_u = jnp.maximum(u_count - jnp.int32(1), jnp.int32(0))
+    owner_safe = jnp.where(valid, jnp.clip(raw_owner, jnp.int32(0), max_u), jnp.int32(0))
+    counts = jnp.bincount(owner_safe, weights=valid.astype(jnp.int32), length=u_pad).astype(jnp.int32)
+    return owner_safe, counts
+
+
+@jax.jit
+def _shift_thin_walls_all_gpu(  # noqa: PLR0917
+    u_r: jax.Array,
+    u_o: jax.Array,
+    u_l: jax.Array,
+    u_h: jax.Array,
+    owner_safe: jax.Array,
+    delta_m: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Shift all unique thin walls into one duplicate height-band layer on GPU."""
+    d = delta_m[owner_safe]
+    return u_r + d, jnp.where(u_o >= jnp.int32(0), u_o + d, jnp.int32(-1)), u_l, u_h
+
+
+@jax.jit
+def _shift_thin_walls_masked_gpu(  # noqa: PLR0917
+    u_r: jax.Array,
+    u_o: jax.Array,
+    u_l: jax.Array,
+    u_h: jax.Array,
+    owner_safe: jax.Array,
+    has_m: jax.Array,
+    delta_m: jax.Array,
+    total_u_tw: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compact and shift the subset of unique thin walls active in duplicate layer `m` on GPU."""
+    cap = u_r.shape[0]
+    keep = (jnp.arange(cap, dtype=jnp.int32) < total_u_tw) & (has_m[owner_safe] != jnp.uint8(0))
+    sel = jnp.nonzero(keep, size=cap, fill_value=0)[0].astype(jnp.int32)
+    d = delta_m[owner_safe[sel]]
+    o_sel = u_o[sel]
+    return u_r[sel] + d, jnp.where(o_sel >= jnp.int32(0), o_sel + d, jnp.int32(-1)), u_l[sel], u_h[sel]
+
+
+def _replicate_thin_walls_gpu(
+    total_u_tw: int,
+    u_arrs: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
+    u_offsets: Sequence[int],
+    dups: Sequence[Sequence[int]],
+    *,
+    interpret: bool,
+) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Replicate deduplicated unique-box thin walls across all height bands sharing each XY box on GPU."""
+    u_r, u_o, u_l, u_h = u_arrs
+    u_count = len(u_offsets)
+    u_pad = _select_1d_cap(u_count, _DEDUP_BOX_LADDER)
+    u_off_arr = _pad_1d(np.asarray(u_offsets, dtype=np.int32), u_pad, _SENTINEL_RAY)
+    owner_safe, counts_d = _thin_wall_owners_gpu(
+        u_r, jax.device_put(u_off_arr), np.int32(total_u_tw), np.int32(u_count), u_pad=u_pad
+    )
+    counts_np = np.asarray(counts_d, dtype=np.int64)[:u_count]
+    total_tw = int(sum(int(counts_np[u]) * len(dups[u]) for u in range(u_count)))
+    w_cap = _select_thin_cap(total_tw, interpret=interpret)
+    out = _alloc_empty_thin_walls_gpu(w_cap=w_cap)
+    cursor = 0
+    max_mult = max(len(d) for d in dups)
+    for m in range(max_mult):
+        n_m = int(sum(int(counts_np[u]) for u, d in enumerate(dups) if m < len(d)))
+        if n_m == 0:
+            continue
+        delta_m = np.zeros(u_pad, np.int32)
+        has_m = np.zeros(u_pad, np.uint8)
+        for u, d in enumerate(dups):
+            if m < len(d):
+                has_m[u] = 1
+                delta_m[u] = d[m] - u_offsets[u]
+        if n_m == total_u_tw:
+            shifted = _shift_thin_walls_all_gpu(u_r, u_o, u_l, u_h, owner_safe, jax.device_put(delta_m))
+        else:
+            has_d, delta_d = jax.device_put((has_m, delta_m))
+            shifted = _shift_thin_walls_masked_gpu(u_r, u_o, u_l, u_h, owner_safe, has_d, delta_d, np.int32(total_u_tw))
+        out = _append_tuple_at_offset_gpu(out, shifted, np.int32(cursor), np.int32(n_m))
+        cursor += n_m
+    return total_tw, *out
+
+
+def _assemble_thin_chunks_gpu(
+    chunks: Sequence[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]],
+    *,
+    interpret: bool,
+) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Concatenate ladder-padded thin-wall chunks into one ladder-padded 4-tuple on GPU."""
+    total_tw = sum(nk for nk, _ in chunks)
+    w_cap = _select_thin_cap(total_tw, interpret=interpret)
+    if len(chunks) == 1 and int(chunks[0][1][0].shape[0]) == w_cap:
+        return total_tw, *chunks[0][1]
+    out = _alloc_empty_thin_walls_gpu(w_cap=w_cap)
+    cursor = 0
+    for nk, arrs in chunks:
+        out = _append_tuple_at_offset_gpu(out, arrs, np.int32(cursor), np.int32(nk))
+        cursor += nk
+    return total_tw, *out
+
+
 def thin_walls_batch_gpu_vram(
     triangles: MeshTriangles,
     box_specs: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float], npt.NDArray[np.float64], int, int, int]],
@@ -1605,7 +1719,11 @@ def thin_walls_batch_gpu_vram(
     *,
     interpret: bool = False,
 ) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute batched `_thin_walls` for all `box_specs` directly in GPU VRAM (ladder-padded output)."""
+    """Compute batched `_thin_walls` for all `box_specs` directly in GPU VRAM (ladder-padded output).
+
+    Deduplicates unique `(corner, nx, ny)` XY boxes since thin walls do not depend on `z_span`, computing
+    each unique XY box once and replicating on GPU across all height bands sharing that XY box.
+    """
     gpu_uf = get_gpu_upright_faces(triangles, interpret=interpret)
     if gpu_uf.count == 0 or not box_specs:
         with JAX_DEVICE_LOCK:
@@ -1613,9 +1731,29 @@ def thin_walls_batch_gpu_vram(
         return 0, e_i, e_i, e_f, e_f
 
     cell_f = float(cell)
-    thin_specs: list[_ThinSpec] = [
-        (float(corner[0]), float(corner[1]), nx, ny, ny, off) for _, _, corner, nx, ny, off in box_specs
-    ]
+    key_to_u: dict[tuple[float, float, int, int], int] = {}
+    unique_specs: list[_ThinSpec] = []
+    u_offsets: list[int] = []
+    dups: list[list[int]] = []
+    u_cursor = 0
+    for _, _, corner, nx, ny, off in box_specs:
+        key = (float(corner[0]), float(corner[1]), nx, ny)
+        u = key_to_u.get(key)
+        if u is None:
+            key_to_u[key] = len(unique_specs)
+            unique_specs.append((key[0], key[1], nx, ny, ny, u_cursor))
+            u_offsets.append(u_cursor)
+            dups.append([off])
+            u_cursor += nx * ny
+        else:
+            dups[u].append(off)
+
+    deduped = len(unique_specs) < len(box_specs)
+    thin_specs: list[_ThinSpec] = (
+        unique_specs
+        if deduped
+        else [(float(corner[0]), float(corner[1]), nx, ny, ny, off) for _, _, corner, nx, ny, off in box_specs]
+    )
     b_step = 1 if len(thin_specs) == 1 else _GPU_BOX_CHUNK
     chunks: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]] = []
     with JAX_DEVICE_LOCK:
@@ -1637,18 +1775,12 @@ def thin_walls_batch_gpu_vram(
         if not chunks:
             e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
             return 0, e_i, e_i, e_f, e_f
-        total_tw = sum(nk for nk, _ in chunks)
-        w_cap = _select_thin_cap(total_tw, interpret=interpret)
-        if len(chunks) == 1 and int(chunks[0][1][0].shape[0]) == w_cap:
-            all_r, all_o, all_l, all_h = chunks[0][1]
-        else:
-            out = _alloc_empty_thin_walls_gpu(w_cap=w_cap)
-            cursor = 0
-            for nk, arrs in chunks:
-                out = _append_tuple_at_offset_gpu(out, arrs, np.int32(cursor), np.int32(nk))
-                cursor += nk
-            all_r, all_o, all_l, all_h = out
-    return total_tw, all_r, all_o, all_l, all_h
+        total_u, all_r, all_o, all_l, all_h = _assemble_thin_chunks_gpu(chunks, interpret=interpret)
+        if deduped:
+            return _replicate_thin_walls_gpu(
+                total_u, (all_r, all_o, all_l, all_h), u_offsets, dups, interpret=interpret
+            )
+    return total_u, all_r, all_o, all_l, all_h
 
 
 def thin_walls_batch_gpu(
@@ -1824,7 +1956,13 @@ def _join_sheet_walls_gpu(  # noqa: PLR0917
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Sort and merge overlapping upright sheet walls per cell on GPU (matching `_joined_walls`)."""
     s_ray, s_low, s_tri, s_high, s_b = jax.lax.sort(
-        (g_ray, jnp.where(cut, low, jnp.float32(0.0)), jnp.where(cut, tri_id, jnp.int32(0)), high, box_id),
+        (
+            g_ray,
+            jnp.where(cut, low, jnp.float32(0.0)),
+            jnp.where(cut, tri_id, jnp.int32(0)),
+            jnp.where(cut, high, jnp.float32(-jnp.inf)),
+            box_id,
+        ),
         num_keys=3,
     )
     is_valid = s_ray < jnp.int32(_SENTINEL_RAY)
@@ -2059,6 +2197,93 @@ def _upright_walls_chunk_vram(
     return [(nw, (o_ray, o_low, o_high, o_tri, o_b))] if nw > 0 else []
 
 
+@functools.partial(jax.jit, static_argnames=("u_pad",))
+def _upright_wall_counts_gpu(u_b: jax.Array, total_u_uw: jax.Array, *, u_pad: int) -> tuple[jax.Array, jax.Array]:
+    """Count unique upright walls per owning unique XY box index on GPU."""
+    valid = jnp.arange(u_b.shape[0], dtype=jnp.int32) < total_u_uw
+    owner_safe = jnp.where(valid, u_b, jnp.int32(0))
+    counts = jnp.bincount(owner_safe, weights=valid.astype(jnp.int32), length=u_pad).astype(jnp.int32)
+    return owner_safe, counts
+
+
+@jax.jit
+def _shift_upright_walls_all_gpu(  # noqa: PLR0917
+    u_r: jax.Array,
+    u_l: jax.Array,
+    u_h: jax.Array,
+    u_t: jax.Array,
+    owner_safe: jax.Array,
+    delta_m: jax.Array,
+    target_b_m: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Shift all unique upright walls into one duplicate height-band layer on GPU."""
+    return u_r + delta_m[owner_safe], u_l, u_h, u_t, target_b_m[owner_safe]
+
+
+@jax.jit
+def _shift_upright_walls_masked_gpu(  # noqa: PLR0917
+    u_r: jax.Array,
+    u_l: jax.Array,
+    u_h: jax.Array,
+    u_t: jax.Array,
+    owner_safe: jax.Array,
+    has_m: jax.Array,
+    delta_m: jax.Array,
+    target_b_m: jax.Array,
+    total_u_uw: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compact and shift the subset of unique upright walls active in duplicate layer `m` on GPU."""
+    cap = u_r.shape[0]
+    keep = (jnp.arange(cap, dtype=jnp.int32) < total_u_uw) & (has_m[owner_safe] != jnp.uint8(0))
+    sel = jnp.nonzero(keep, size=cap, fill_value=0)[0].astype(jnp.int32)
+    own = owner_safe[sel]
+    return u_r[sel] + delta_m[own], u_l[sel], u_h[sel], u_t[sel], target_b_m[own]
+
+
+def _replicate_upright_walls_gpu(
+    total_u_uw: int,
+    u_arrs: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    u_offsets: Sequence[int],
+    dups: Sequence[Sequence[tuple[int, int]]],
+    *,
+    interpret: bool,
+) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Replicate deduplicated unique-box upright walls across all height bands sharing each XY box on GPU."""
+    u_r, u_l, u_h, u_t, u_b = u_arrs
+    u_count = len(u_offsets)
+    u_pad = _select_1d_cap(u_count, _DEDUP_BOX_LADDER)
+    owner_safe, counts_d = _upright_wall_counts_gpu(u_b, np.int32(total_u_uw), u_pad=u_pad)
+    counts_np = np.asarray(counts_d, dtype=np.int64)[:u_count]
+    total_uw = int(sum(int(counts_np[u]) * len(dups[u]) for u in range(u_count)))
+    uw_cap = _select_1d_cap(total_uw, _HITS_PAD_LADDER, small=4096 if interpret else None)
+    out = _alloc_empty_upright_walls_gpu(uw_cap=uw_cap)
+    cursor = 0
+    max_mult = max(len(d) for d in dups)
+    for m in range(max_mult):
+        n_m = int(sum(int(counts_np[u]) for u, d in enumerate(dups) if m < len(d)))
+        if n_m == 0:
+            continue
+        delta_m = np.zeros(u_pad, np.int32)
+        target_b_m = np.zeros(u_pad, np.int32)
+        has_m = np.zeros(u_pad, np.uint8)
+        for u, d in enumerate(dups):
+            if m < len(d):
+                has_m[u] = 1
+                target_b_m[u] = d[m][0]
+                delta_m[u] = d[m][1] - u_offsets[u]
+        if n_m == total_u_uw:
+            delta_d, tb_d = jax.device_put((delta_m, target_b_m))
+            shifted = _shift_upright_walls_all_gpu(u_r, u_l, u_h, u_t, owner_safe, delta_d, tb_d)
+        else:
+            has_d, delta_d, tb_d = jax.device_put((has_m, delta_m, target_b_m))
+            shifted = _shift_upright_walls_masked_gpu(
+                u_r, u_l, u_h, u_t, owner_safe, has_d, delta_d, tb_d, np.int32(total_u_uw)
+            )
+        out = _append_tuple_at_offset_gpu(out, shifted, np.int32(cursor), np.int32(n_m))
+        cursor += n_m
+    return total_uw, *out
+
+
 def upright_walls_batch_gpu_vram(
     triangles: MeshTriangles,
     box_specs: Sequence[_BoxSpec],
@@ -2066,25 +2291,57 @@ def upright_walls_batch_gpu_vram(
     *,
     interpret: bool = False,
 ) -> tuple[int, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute batched `_upright_walls` for all `box_specs` directly in GPU VRAM (ladder-padded output)."""
+    """Compute batched `_upright_walls` for all `box_specs` directly in GPU VRAM (ladder-padded output).
+
+    Deduplicates unique XY boxes since upright walls do not depend on `z_span`, computing each unique XY box
+    once and replicating on GPU across all height bands sharing that XY box.
+    """
     gpu_us = get_gpu_upright_sheets(triangles, cell, interpret=interpret)
     if gpu_us.count == 0 or not box_specs:
         with JAX_DEVICE_LOCK:
             e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
         return 0, e_i, e_f, e_f, e_i, e_i
 
+    key_to_u: dict[tuple[float, float, float, float, float, float, int, int], int] = {}
+    unique_specs: list[_BoxSpec] = []
+    u_offsets: list[int] = []
+    dups: list[list[tuple[int, int]]] = []
+    u_cursor = 0
+    for b_idx, (box, z_span, corner, nx, ny, off) in enumerate(box_specs):
+        key = (
+            float(box[0]),
+            float(box[1]),
+            float(box[2]),
+            float(box[3]),
+            float(corner[0]),
+            float(corner[1]),
+            nx,
+            ny,
+        )
+        u = key_to_u.get(key)
+        if u is None:
+            key_to_u[key] = len(unique_specs)
+            unique_specs.append((box, z_span, corner, nx, ny, u_cursor))
+            u_offsets.append(u_cursor)
+            dups.append([(b_idx, off)])
+            u_cursor += nx * ny
+        else:
+            dups[u].append((b_idx, off))
+
+    deduped = len(unique_specs) < len(box_specs)
+    run_specs: Sequence[_BoxSpec] = unique_specs if deduped else box_specs
     cell_f = float(cell)
-    b_step = 1 if len(box_specs) == 1 else _GPU_BOX_CHUNK
+    b_step = 1 if len(run_specs) == 1 else _GPU_BOX_CHUNK
     chunks: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]] = []
     with JAX_DEVICE_LOCK:
         cell_d, half_d, inv_cell_d = jax.device_put(
             (np.float32(cell_f), np.float32(cell_f / 2.0), np.float32(1.0 / cell_f))
         )
-        for start in range(0, len(box_specs), b_step):
+        for start in range(0, len(run_specs), b_step):
             chunks.extend(
                 _upright_walls_chunk_vram(
                     gpu_us,
-                    box_specs[start : start + b_step],
+                    run_specs[start : start + b_step],
                     start,
                     cell=cell_f,
                     cell_d=cell_d,
@@ -2097,17 +2354,21 @@ def upright_walls_batch_gpu_vram(
             e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
             return 0, e_i, e_f, e_f, e_i, e_i
         if len(chunks) == 1:
-            total_uw, (all_r, all_l, all_h, all_t, all_b) = chunks[0]
+            total_u, (all_r, all_l, all_h, all_t, all_b) = chunks[0]
         else:
-            total_uw = sum(nw for nw, _ in chunks)
-            uw_cap = _select_1d_cap(total_uw, _HITS_PAD_LADDER, small=4096 if interpret else None)
+            total_u = sum(nw for nw, _ in chunks)
+            uw_cap = _select_1d_cap(total_u, _HITS_PAD_LADDER, small=4096 if interpret else None)
             out = _alloc_empty_upright_walls_gpu(uw_cap=uw_cap)
             cursor = 0
             for nw, arrs in chunks:
                 out = _append_tuple_at_offset_gpu(out, arrs, np.int32(cursor), np.int32(nw))
                 cursor += nw
             all_r, all_l, all_h, all_t, all_b = out
-    return total_uw, all_r, all_l, all_h, all_t, all_b
+        if deduped:
+            return _replicate_upright_walls_gpu(
+                total_u, (all_r, all_l, all_h, all_t, all_b), u_offsets, dups, interpret=interpret
+            )
+    return total_u, all_r, all_l, all_h, all_t, all_b
 
 
 def upright_walls_batch_gpu(
