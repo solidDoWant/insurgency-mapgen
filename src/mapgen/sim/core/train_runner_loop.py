@@ -10,6 +10,7 @@ simulator modules.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -363,6 +364,32 @@ def _make_ordnance_mask_fn(
         return mask[:, ctrl_agent, :]
 
     return _mask_fn
+
+
+def _invoke_reset(reset_fn: Any, key: PRNGKey, env_params: Any) -> tuple[Any, jax.Array]:
+    return cast(tuple[Any, jax.Array], reset_fn(key, env_params))
+
+
+_JIT_RESET_FN = jax.jit(_invoke_reset, static_argnums=(0,))
+
+
+def _compile_map_reset_fns(
+    reset_fns: Sequence[Any],
+    map_specs: Sequence[MapSpec],
+    *,
+    pad_target: CommonMapPadTarget | None = None,
+) -> list[Any]:
+    """Wrap one JIT-compiled reset function per unique map signature so matching buckets share kernels."""
+    compiled_by_sig: dict[tuple[Any, ...], Any] = {}
+    compiled_resets: list[Any] = []
+    for i, map_spec in enumerate(map_specs):
+        sig = _tables_cache_signature(map_spec, pad_target=pad_target)
+        compiled = compiled_by_sig.get(sig)
+        if compiled is None:
+            compiled = functools.partial(_JIT_RESET_FN, reset_fns[i])
+            compiled_by_sig[sig] = compiled
+        compiled_resets.append(compiled)
+    return compiled_resets
 
 
 def _compile_map_train_steps(

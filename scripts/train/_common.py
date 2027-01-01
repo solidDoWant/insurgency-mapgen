@@ -322,6 +322,17 @@ def write_summary_json(out_path: Path, payload: Mapping[str, Any]) -> Path:
     return _atomic_write_text(out_path, rendered)
 
 
+def _link_or_copy_snapshot_file(src: str, dst: str) -> str:
+    """Hardlink immutable binary weight archives while copying small metadata files."""
+    if Path(src).name == "weights.npz":
+        try:
+            os.link(src, dst)
+            return dst
+        except OSError:
+            pass
+    return shutil.copy2(src, dst)
+
+
 def _snapshot_best(
     checkpoints_dir: Path,
     source_dir: Path,
@@ -353,7 +364,7 @@ def _snapshot_best(
     if not snap_dir.exists():
         tmp_dir = checkpoints_dir / f".{snap_name}.tmp.{os.getpid()}.{time.time_ns()}"
         try:
-            shutil.copytree(source_dir, tmp_dir, symlinks=False)
+            shutil.copytree(source_dir, tmp_dir, symlinks=False, copy_function=_link_or_copy_snapshot_file)
             tmp_dir.replace(snap_dir)
         except Exception:
             shutil.rmtree(tmp_dir, ignore_errors=True)
