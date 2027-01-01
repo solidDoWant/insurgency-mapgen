@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import borderledges
+from mapgen.sim import borderledges, hullfield
 from mapgen.sim.borderledges import border_ledges_path, without_border_ledges
 from mapgen.sim.countedareas import counted_in
 from mapgen.sim.hullroutes import with_hull_links
@@ -116,3 +117,25 @@ def test_a_finished_export_that_nobody_may_write_to_keeps_them_in_the_simulators
     sealed.write_text("")
     assert without_border_ledges(sim, mesh, sealed).blocked_links == {UP}
     assert [path.name for path in own.iterdir()] == ["ledge_coop.borderledges.json"]
+
+
+def test_settled_flat_variable_batch_sizes_match_3d_reference() -> None:
+    """`_settled` on flat-indexed grids handles both small (`<= 64`) and large (`> 64`) batches with exact parity."""
+    _, mesh = _border(16.0)
+    box = np.array([-100.0, -100.0, 320.0, 100.0], dtype=np.float64)
+    field = hullfield.fields_from_hits([hullfield.field_hits(hullfield.mesh_triangles(mesh), box, (-32.0, 160.0))])[0]
+    nx, ny = field.floors.shape[:2]
+    flat_fl = jnp.asarray(field.floors.reshape(-1, hullfield.LAYERS))
+    flat_fr = jnp.asarray(field.free.reshape(-1, hullfield.LAYERS))
+    flat_grid = (flat_fl, flat_fr, field.origin, 0, nx, ny)
+    grid_3d = (field.floors, field.free, field.origin)
+
+    base_feet = np.array([[[0.0, 0.0, 0.0], [210.0, 0.0, 0.0], [250.0, 0.0, 16.0]]], np.float32)
+    ref = borderledges._settled([grid_3d] * 3, np.repeat(base_feet, 3, axis=0))
+    got_small = borderledges._settled([flat_grid] * 3, np.repeat(base_feet, 3, axis=0))
+    np.testing.assert_array_equal(got_small, ref)
+
+    # Larger than `_TOGETHER` (64) to exercise the 256-slot power-of-4 flat batch cap.
+    got_large = borderledges._settled([flat_grid] * 70, np.repeat(base_feet, 70, axis=0))
+    np.testing.assert_array_equal(got_large[:3], ref)
+    np.testing.assert_array_equal(got_large[-1], ref[0])
