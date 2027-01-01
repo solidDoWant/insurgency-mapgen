@@ -222,14 +222,11 @@ def _freeze_base_state(
     *,
     gear_before: GearToggleState | None,
     ext_before: ExtensionState | None,
-    scripted_viewers: jax.Array | None = None,
 ) -> SimState:
     """Ensure ``state`` shares PyTree structure with ``stepped_state`` before freezing terminal lanes."""
     base = state if (state.gear is not None or gear_before is None) else state._replace(gear=gear_before)
     if base.ext_state is None and ext_before is not None:
         base = base._replace(ext_state=ext_before)
-    if base.scripted_viewer_mask is None and scripted_viewers is not None:
-        base = base._replace(scripted_viewer_mask=scripted_viewers)
     return base
 
 
@@ -670,7 +667,7 @@ def sim_step(
         pickups=next_pickups,
         gear=next_gear,
         ext_state=cur_ext,
-        scripted_viewer_mask=effective_scripted_viewers,
+        scripted_viewer_mask=None if state.scripted_viewer_mask is None else effective_scripted_viewers,
     )
     if composed_ext is not None and (composed_ext.has_on_spawn or composed_ext.has_on_tick):
         work_state, cur_ext = _run_post_step_ext_hooks(
@@ -713,9 +710,7 @@ def sim_step(
         rng_key=next_rng_keys,
         ext_state=cur_ext,
     )
-    prev_for_freeze = _freeze_base_state(
-        state, gear_before=gear_before, ext_before=ext_before, scripted_viewers=effective_scripted_viewers
-    )
+    prev_for_freeze = _freeze_base_state(state, gear_before=gear_before, ext_before=ext_before)
     next_state = _freeze_terminal_lanes(was_terminal, prev_for_freeze, stepped_state)
 
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING

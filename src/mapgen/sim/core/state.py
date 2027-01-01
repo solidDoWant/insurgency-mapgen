@@ -794,6 +794,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         perception=perception,
         world=world,
         objectives=objectives,
+        scripted_viewer_mask=jnp.zeros((b, a), dtype=jnp.bool_),
     )
 
 

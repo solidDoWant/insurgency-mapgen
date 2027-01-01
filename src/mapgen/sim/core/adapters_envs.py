@@ -287,6 +287,9 @@ def _make_reset_fn(
                 active_mask=mask,
                 npc_policy=npc_policy,
             )
+            state_scripted = (
+                jnp.zeros((resolved_batch, num_agents), dtype=jnp.bool_) if eff_scripted is None else eff_scripted
+            )
             perc = step_perception(
                 jax.random.fold_in(key, 9),
                 state.agents,
@@ -297,9 +300,9 @@ def _make_reset_fn(
                 tick=state.tick,
                 ray_refresh_stride=1,
                 gear=state.gear,
-                scripted_viewer_mask=eff_scripted,
+                scripted_viewer_mask=state_scripted,
             )
-            state = state._replace(controlled_mask=mask, scripted_viewer_mask=eff_scripted, perception=perc)
+            state = state._replace(controlled_mask=mask, scripted_viewer_mask=state_scripted, perception=perc)
         else:
             mask = None if static_mask is None else (static_mask & state.agents.active_mask)
         if enable_pickups:

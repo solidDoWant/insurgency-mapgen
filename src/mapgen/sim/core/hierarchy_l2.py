@@ -809,7 +809,11 @@ def _reset_commander_sim_state(
     )
     ctrl_mask = sampled_mask & sim_state.agents.active_mask
     l2_lane_mask = npc_scripted_lane_mask(ctx.npc_policy, ctx.resolved_batch)
-    scripted_mask = None if l2_lane_mask is None else (l2_lane_mask[:, None] & (~ctrl_mask))
+    scripted_mask = (
+        jnp.zeros((ctx.resolved_batch, ctx.num_agents), dtype=jnp.bool_)
+        if l2_lane_mask is None
+        else (l2_lane_mask[:, None] & (~ctrl_mask))
+    )
     perc = step_perception(
         k_perc,
         sim_state.agents,

@@ -406,7 +406,11 @@ def sim_reset(
         world=world,
         objectives=objectives,
         gear=gear,
-        scripted_viewer_mask=scripted_viewer_mask,
+        scripted_viewer_mask=(
+            empty.scripted_viewer_mask
+            if scripted_viewer_mask is None
+            else jnp.broadcast_to(jnp.asarray(scripted_viewer_mask, dtype=jnp.bool_), (b, a))
+        ),
     )
     if extensions:
         composed_ext = compose_extensions(extensions)
@@ -440,7 +444,7 @@ def sim_reset(
             tick=state.tick,
             ray_refresh_stride=1,
             gear=state.gear,
-            scripted_viewer_mask=scripted_viewer_mask,
+            scripted_viewer_mask=state.scripted_viewer_mask,
         )
     )
     wp_out = advance_waypoint_state(
