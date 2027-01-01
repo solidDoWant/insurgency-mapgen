@@ -567,6 +567,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 episodes=args.replay_episodes,
                 keep=args.replay_keep,
                 max_ticks=args.exam_max_ticks,
+                map_specs=pass_exam_specs,
+                map_cache_dir=map_cache_dir,
+                async_write=True,
             )
             if proc is not None:
                 replay_exports.append((ckpt_name, proc))

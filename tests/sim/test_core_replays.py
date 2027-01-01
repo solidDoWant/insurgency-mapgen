@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import jax
 import numpy as np
@@ -15,8 +16,10 @@ import pytest
 from mapgen.build.core_policy import weapon_ids
 from mapgen.report import player
 from mapgen.sim import core_replays
-from mapgen.sim.core import exams, train_runner
+from mapgen.sim.core import exams, map_cache, train_runner
 from mapgen.sim.core.checkpoint import load_core_policy
+from mapgen.sim.core.step import sim_reset as orig_sim_reset
+from mapgen.sim.core.step import sim_step as orig_sim_step
 from mapgen.sim.core.train_runner import CoreTrainConfig, train_level0_core, train_level1_core, train_level2_core
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix, write_sim_map
 
@@ -742,3 +745,210 @@ def test_typed_utility_ordnance_smokes_fires_directives_and_pickups_export_and_l
     assert ep["full"]["ticks"][1][0]["pickup_order"] == "frag (active)"
     assert ep["full"]["ticks"][2][0]["directive_utility"] == "gl_40mm_he"
     assert ep["full"]["ticks"][2][0]["pickup_order"] == "frag (completed)"
+
+
+def test_skip_obs_rollout_is_bit_exact_with_full_obs_rollout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Passing `skip_obs=True` in `_rollout` produces bit-exact frames and episodes."""
+    config = CoreTrainConfig(
+        iterations=1,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=2,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        seed=13,
+    )
+    trained = train_level0_core(None, tmp_path / "l0", config)
+    assert trained.checkpoint_path is not None
+    policy = load_core_policy(trained.checkpoint_path)
+    spec = train_runner._resolve_map_specs(None, enable_rays=True, num_agents=4, num_rays=8)[0]
+    policy_meta = exams._extract_policy_meta(policy)
+
+    first_fast, frames_fast = jax.device_get(
+        core_replays._rollout(
+            jax.random.PRNGKey(21),
+            spec.tables,
+            (policy.params, policy.obs_norm),
+            None,
+            config=spec.config,
+            rules=spec.rules,
+            episodes=2,
+            keep=2,
+            max_ticks=25,
+            policy_meta=policy_meta,
+            lower_meta=None,
+        )
+    )
+
+    # Compare against an uncached reference rollout that forces `skip_obs=False`.
+    def _ref_reset(*args: Any, **kwargs: Any) -> Any:
+        kwargs["skip_obs"] = False
+        return orig_sim_reset(*args, **kwargs)
+
+    def _ref_step(*args: Any, **kwargs: Any) -> Any:
+        kwargs["skip_obs"] = False
+        return orig_sim_step(*args, **kwargs)
+
+    monkeypatch.setattr(core_replays, "sim_reset", _ref_reset)
+    monkeypatch.setattr(core_replays, "sim_step", _ref_step)
+    rollout_unwrapped = cast(Any, core_replays._rollout).__wrapped__
+    first_full, frames_full = jax.device_get(
+        rollout_unwrapped(
+            jax.random.PRNGKey(21),
+            spec.tables,
+            (policy.params, policy.obs_norm),
+            None,
+            config=spec.config,
+            rules=spec.rules,
+            episodes=2,
+            keep=2,
+            max_ticks=25,
+            policy_meta=policy_meta,
+            lower_meta=None,
+        )
+    )
+
+    assert first_fast.keys() == first_full.keys()
+    for key in first_fast:
+        assert np.array_equal(np.asarray(first_fast[key]), np.asarray(first_full[key])), f"first[{key!r}] mismatch"
+    assert frames_fast.keys() == frames_full.keys()
+    for key in frames_fast:
+        assert np.array_equal(np.asarray(frames_fast[key]), np.asarray(frames_full[key])), f"frames[{key!r}] mismatch"
+
+
+def test_export_level_reuses_preloaded_map_specs_and_caches_geometry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-loaded `map_specs` bypasses `load_or_build_map_spec` and geometry cache skips repeat reads."""
+    maps_dir = tmp_path / "maps"
+    map_path = _write_tiny_simmap(maps_dir, "tiny_coop")
+    spec = train_runner._resolve_map_specs([map_path], enable_rays=True, num_agents=4, num_rays=8)[0]
+    run_dir = tmp_path / "l0"
+    train_level0_core(
+        [spec],
+        run_dir,
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            seed=5,
+        ),
+    )
+
+    def _fail_load_or_build(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("load_or_build_map_spec must not be called when preloaded map_specs match")
+
+    monkeypatch.setattr(map_cache, "load_or_build_map_spec", _fail_load_or_build)
+    monkeypatch.setattr(train_runner, "_resolve_map_specs", _fail_load_or_build)
+
+    read_calls = 0
+    orig_read = core_replays.read_sim_map
+
+    def _counting_read(path: Path) -> SimMap:
+        nonlocal read_calls
+        read_calls += 1
+        return orig_read(path)
+
+    monkeypatch.setattr(core_replays, "read_sim_map", _counting_read)
+    core_replays._MAP_GEOMETRY_CACHE.clear()
+
+    # First call: uses pre-loaded spec (sequence), parses geometry once.
+    out1 = core_replays.export_level(
+        run_dir,
+        maps_dir,
+        checkpoint="latest",
+        held_out=["tiny_coop"],
+        episodes=2,
+        keep=1,
+        max_ticks=12,
+        seed=7,
+        map_specs=[spec],
+    )
+    assert out1.is_file()
+    assert read_calls == 1
+
+    # Second call: uses pre-loaded spec (mapping with resized agent cap) and hits geometry cache (no re-read).
+    larger_spec = spec._replace(config=replace(spec.config, caps=replace(spec.config.caps, agents=8)))
+    out2 = core_replays.export_level(
+        run_dir,
+        maps_dir,
+        checkpoint="latest",
+        held_out=["tiny_coop"],
+        episodes=2,
+        keep=1,
+        max_ticks=12,
+        seed=7,
+        map_specs={"tiny_coop": larger_spec},
+    )
+    assert out2.is_file()
+    assert read_calls == 1
+
+
+def test_export_level_async_write_flushes_cleanly_and_matches_sync_bytes(tmp_path: Path) -> None:
+    """Async background replay serialization writes byte-identical JSON files and shuts down cleanly on flush."""
+    maps_dir = tmp_path / "maps"
+    map_path = _write_tiny_simmap(maps_dir, "tiny_coop")
+    spec = train_runner._resolve_map_specs([map_path], enable_rays=True, num_agents=4, num_rays=8)[0]
+
+    sync_dir = tmp_path / "sync_l0"
+    train_level0_core(
+        [spec],
+        sync_dir,
+        CoreTrainConfig(
+            iterations=1,
+            batch_size=2,
+            horizon=4,
+            hidden_dim=16,
+            num_minibatches=2,
+            num_epochs=1,
+            num_agents=4,
+            num_rays=8,
+            seed=5,
+        ),
+    )
+    async_dir = tmp_path / "async_l0"
+    shutil.copytree(sync_dir, async_dir)
+
+    sync_out = core_replays.export_level(
+        sync_dir,
+        maps_dir,
+        checkpoint="latest",
+        held_out=["tiny_coop"],
+        episodes=2,
+        keep=2,
+        max_ticks=15,
+        seed=7,
+        map_specs=[spec],
+        async_write=False,
+    )
+    async_out = core_replays.export_level(
+        async_dir,
+        maps_dir,
+        checkpoint="latest",
+        held_out=["tiny_coop"],
+        episodes=2,
+        keep=2,
+        max_ticks=15,
+        seed=7,
+        map_specs=[spec],
+        async_write=True,
+    )
+    written = core_replays.flush_replay_writes()
+    assert written == [async_out]
+    assert sync_out.name == async_out.name
+
+    sync_files = {p.name: p.read_bytes() for p in sorted((sync_dir / "replays").iterdir())}
+    async_files = {p.name: p.read_bytes() for p in sorted((async_dir / "replays").iterdir())}
+    assert sync_files == async_files
+    assert not [t for t in threading.enumerate() if t.name.startswith("core-replay-writer")]

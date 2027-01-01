@@ -18,6 +18,7 @@ import sys
 import time
 import traceback
 from collections.abc import Mapping, Sequence
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -83,13 +84,14 @@ _OPTIONAL_CORE_CONFIG_FIELDS: Final[frozenset[str]] = frozenset(
 
 
 def configure_jax_cache(cache_dir: Path | None) -> Path | None:
-    """Configure ``JAX_COMPILATION_CACHE_DIR`` before importing JAX."""
+    """Configure ``JAX_COMPILATION_CACHE_DIR`` and ``MAPGEN_CORE_MAPSPEC_CACHE`` before importing JAX."""
     if cache_dir is None:
         return None
     resolved = cache_dir.expanduser().resolve()
     resolved.mkdir(parents=True, exist_ok=True)
     os.environ["JAX_COMPILATION_CACHE_DIR"] = str(resolved)
     os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "1")
+    os.environ.setdefault("MAPGEN_CORE_MAPSPEC_CACHE", str(resolved / "mapspecs"))
     return resolved
 
 
@@ -1148,18 +1150,30 @@ _REPLAY_SUPPORTED_LEVELS: Final[frozenset[str]] = frozenset({"level0", "level1",
 
 @dataclass(frozen=True, slots=True)
 class ReplayExportHandle:
-    """Completed in-process replay export handle compatible with :func:`wait_for_replay_exports`."""
+    """In-process replay export handle compatible with :func:`wait_for_replay_exports`."""
 
     checkpoint: str
     returncode: int
     log_path: Path
     output_path: Path | None = None
     elapsed_seconds: float = 0.0
+    write_future: Future[Path] | None = None
 
     def wait(self, timeout: float | None = None) -> int:
-        """Return the completed exit code (mirrors ``subprocess.Popen.wait``)."""
-        del timeout
-        return int(self.returncode)
+        """Wait for any pending background replay write and return the exit code."""
+        if self.write_future is None:
+            return int(self.returncode)
+        try:
+            written = self.write_future.result(timeout=timeout)
+        except Exception:
+            self.log_path.write_text(traceback.format_exc(), encoding="utf-8")
+            return 1
+        size_mb = written.stat().st_size / 1e6 if written.is_file() else 0.0
+        self.log_path.write_text(
+            f"{written} ({size_mb:.1f} MB) exported in {self.elapsed_seconds:.2f}s (async write)\n",
+            encoding="utf-8",
+        )
+        return 0
 
 
 def build_replay_export_cmd(
@@ -1268,13 +1282,18 @@ def spawn_pass_replay_export(
     keep: int = 2,
     max_ticks: int = 1800,
     seed: int = 42,
+    map_specs: Mapping[str, MapSpec] | Sequence[MapSpec] | None = None,
+    map_cache_dir: Path | None = None,
+    async_write: bool = False,
 ) -> ReplayExportHandle | None:
-    """Export dashboard replays synchronously in-process on the active JAX device.
+    """Export dashboard replays in-process on the active JAX device.
 
     Runs :func:`mapgen.sim.core_replays.export_level` directly in the current process so replay
     rollouts reuse the already-allocated GPU memory pool instead of spawning a second process or
-    falling back to slow CPU execution. Failures are caught and written to
-    ``replays_export_<checkpoint>.log`` so a replay error never aborts a training run.
+    falling back to slow CPU execution. When ``async_write=True``, CPU episode construction and
+    JSON serialization run on a background thread while the caller proceeds to the next pass.
+    Failures are caught and written to ``replays_export_<checkpoint>.log`` so a replay error
+    never aborts a training run.
 
     Returns ``None`` without importing JAX when the checkpoint's ``meta.json`` declares a level
     that ``mapgen.sim.core_replays`` does not support.
@@ -1294,7 +1313,15 @@ def spawn_pass_replay_export(
     log_path = run_dir / f"replays_export_{checkpoint}.log"
     t0 = time.perf_counter()
     try:
-        from mapgen.sim.core_replays import export_level
+        from mapgen.sim.core_replays import export_level, pop_last_replay_write_future
+
+        extra_kwargs: dict[str, Any] = {}
+        if map_specs is not None:
+            extra_kwargs["map_specs"] = map_specs
+        if map_cache_dir is not None:
+            extra_kwargs["map_cache_dir"] = map_cache_dir
+        if async_write:
+            extra_kwargs["async_write"] = True
 
         output_path = export_level(
             run_dir,
@@ -1307,7 +1334,9 @@ def spawn_pass_replay_export(
             keep=keep,
             max_ticks=max_ticks,
             seed=seed,
+            **extra_kwargs,
         )
+        write_future = pop_last_replay_write_future() if async_write else None
     except Exception:
         elapsed = time.perf_counter() - t0
         log_path.write_text(traceback.format_exc(), encoding="utf-8")
@@ -1320,6 +1349,20 @@ def spawn_pass_replay_export(
         )
 
     elapsed = time.perf_counter() - t0
+    if write_future is not None:
+        log_path.write_text(
+            f"{output_path} rollout finished in {elapsed:.2f}s; serializing in background\n",
+            encoding="utf-8",
+        )
+        return ReplayExportHandle(
+            checkpoint=checkpoint,
+            returncode=0,
+            log_path=log_path,
+            output_path=output_path,
+            elapsed_seconds=round(elapsed, 2),
+            write_future=write_future,
+        )
+
     size_mb = output_path.stat().st_size / 1e6 if output_path.is_file() else 0.0
     log_path.write_text(
         f"{output_path} ({size_mb:.1f} MB) exported in {elapsed:.2f}s\n",
@@ -1334,29 +1377,39 @@ def spawn_pass_replay_export(
     )
 
 
+def flush_background_replay_writes() -> None:
+    """Drain and shut down any pending background replay writes if ``core_replays`` was imported."""
+    core_replays_mod = sys.modules.get("mapgen.sim.core_replays")
+    if core_replays_mod is not None and hasattr(core_replays_mod, "flush_replay_writes"):
+        core_replays_mod.flush_replay_writes(ignore_errors=True)
+
+
 def wait_for_replay_exports(
     exports: Sequence[tuple[str, ReplayExportHandle | subprocess.Popen[bytes]]],
     *,
     timeout_s: float = DEFAULT_REPLAY_WAIT_TIMEOUT_S,
 ) -> dict[str, int | None]:
-    """Collect exit codes from completed in-process replay handles or background subprocesses."""
+    """Collect exit codes from in-process replay handles (awaiting async writes) or background subprocesses."""
     results: dict[str, int | None] = {}
     deadline = time.monotonic() + max(0.0, float(timeout_s))
-    for ckpt_name, handle in exports:
-        if isinstance(handle, ReplayExportHandle):
-            results[ckpt_name] = int(handle.returncode)
-            continue
-        remaining = max(0.0, deadline - time.monotonic())
-        try:
-            results[ckpt_name] = int(handle.wait(timeout=remaining))
-        except subprocess.TimeoutExpired:
-            handle.terminate()
+    try:
+        for ckpt_name, handle in exports:
+            remaining = max(0.0, deadline - time.monotonic())
+            if isinstance(handle, ReplayExportHandle):
+                results[ckpt_name] = int(handle.wait(timeout=remaining))
+                continue
             try:
-                handle.wait(timeout=10.0)
+                results[ckpt_name] = int(handle.wait(timeout=remaining))
             except subprocess.TimeoutExpired:
-                handle.kill()
-                handle.wait(timeout=5.0)
-            results[ckpt_name] = None
+                handle.terminate()
+                try:
+                    handle.wait(timeout=10.0)
+                except subprocess.TimeoutExpired:
+                    handle.kill()
+                    handle.wait(timeout=5.0)
+                results[ckpt_name] = None
+    finally:
+        flush_background_replay_writes()
     return results
 
 
