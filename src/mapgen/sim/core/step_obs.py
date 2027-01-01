@@ -1015,7 +1015,9 @@ def _build_cooking_and_ordnance_obs(
     state: SimState,
     config: SimConfig,
     tables: SimStaticTables | None,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+    *,
+    l0_only: bool = False,
+) -> tuple[jax.Array, jax.Array | None, jax.Array | None]:
     """Build ``(cooking_obs[B, A, 2], ord_stock_obs[B, A, 7], c4_active_obs[B, A, 1])``."""
     agents = state.agents
     et = (
@@ -1039,6 +1041,8 @@ def _build_cooking_and_ordnance_obs(
         ],
         axis=-1,
     ).astype(jnp.float32)
+    if l0_only:
+        return cooking_obs, None, None
     ord_stock = agent_ordnance_stock(agents, state.pickups)[..., 2:NUM_ORD_KINDS].astype(jnp.float32)
     ord_limits = jnp.asarray(
         [max(DEFAULT_GRENADE_CARRY_LIMITS[k], 1) for k in range(2, NUM_ORD_KINDS)],
@@ -1059,8 +1063,9 @@ def build_obs(
     tables: SimStaticTables | None = None,
     fired: jax.Array | None = None,
     enemy_yaw_known: jax.Array | None = None,
+    l0_only: bool = False,
 ) -> jax.Array:
-    """Build a finite ``float32[B, A, obs_dim]`` observation array with fresh buffers."""
+    """Build a finite ``float32[B, A, obs_dim]`` (or ``l0_obs_dim`` when ``l0_only=True``) observation array."""
     del max_ticks
     agents = state.agents
     perc = state.perception
@@ -1169,8 +1174,6 @@ def build_obs(
         axis=-1,
     ).astype(jnp.float32)
 
-    macro = _build_macro_obs(state, config, tables)
-
     parts = [scalars]
     if config.caps.rays > 0:
         rays_flat = perc.ray_ring.reshape(batch_size, num_agents, config.caps.rays * 3).astype(jnp.float32)
@@ -1194,8 +1197,10 @@ def build_obs(
     parts.append(_build_weapon_obs(state, tables))
     parts.append(_build_teammate_obs(state, fwd_xy=fwd_xy, right_xy=right_xy))
     parts.append(jnp.zeros((batch_size, num_agents, ENEMY_LIGHT_SPOT_DIM), dtype=jnp.float32))
-    cooking_obs, ord_stock_obs, c4_active_obs = _build_cooking_and_ordnance_obs(state, config, tables)
-    parts.extend((cooking_obs, ord_stock_obs, c4_active_obs, macro))
+    cooking_obs, ord_stock_obs, c4_active_obs = _build_cooking_and_ordnance_obs(state, config, tables, l0_only=l0_only)
+    parts.append(cooking_obs)
+    if not l0_only and ord_stock_obs is not None and c4_active_obs is not None:
+        parts.extend((ord_stock_obs, c4_active_obs, _build_macro_obs(state, config, tables)))
 
     obs = jnp.concatenate(parts, axis=-1)
     obs = jnp.where(agents.active_mask[..., None], obs, jnp.float32(0.0))

@@ -9,7 +9,7 @@ import functools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final, NamedTuple, cast
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -24,6 +24,7 @@ from mapgen.sim.core.adapters import (
     LEGACY_V3_ACTION_LAYOUT_VERSION,
     LEGACY_V3_FLAT_ACTION_DIM,
     LEGACY_V3_PICKUP_ACTION_DIM,
+    PICKUP_ORDER_OBS_DIM,
     _apply_variable_defenders,
     _merge_controlled_action,
     _select_lane_mask,
@@ -84,6 +85,7 @@ from mapgen.sim.core.hierarchy import (
     GOAL_MOVE,
     GOAL_TAKE,
     L1_ACTION_DIM,
+    L1_DIRECTIVE_DIM,
     LEGACY_L1_ACTION_DIM,
     LEGACY_V2_L1_ACTION_DIM,
     BotOrder,
@@ -110,6 +112,7 @@ from mapgen.sim.core.state import (
     OUTCOME_ATTACK_WIN,
     OUTCOME_ONGOING,
     TEAM_NONE,
+    BucketCaps,
     SimConfig,
     SimState,
     SimStaticTables,
@@ -118,6 +121,8 @@ from mapgen.sim.core.step import (
     OBS_LAYOUT_VERSION,
     SimAction,
     _build_obs,
+    build_obs_single,
+    l0_obs_dim,
     sim_reset,
     sim_step,
 )
@@ -131,7 +136,7 @@ from mapgen.sim.rl_dist import (
     tanh_gaussian_sample,
 )
 from mapgen.sim.rl_norm import ObsMinStd, RunningStats, obs_min_std_from_meta
-from mapgen.sim.rl_rnn import GRUCellBlock
+from mapgen.sim.rl_rnn import fused_gru_step
 from mapgen.sim.rl_trainer_core import (
     ActorCriticParams,
     encode_actor_critic_obs,
@@ -371,6 +376,25 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
     )
 
 
+def _can_use_l0_only_obs(
+    policy_meta: _PolicyStaticMeta,
+    lower_meta: _PolicyStaticMeta | None,
+    caps: BucketCaps,
+) -> bool:
+    """Return True when only L0-prefix observations are required (skips L1 tactical/macro obs)."""
+    if lower_meta is not None or policy_meta.level != "level0":
+        return False
+    if policy_meta.obs_layout_version != OBS_LAYOUT_VERSION:
+        return False
+    l0_dim = l0_obs_dim(caps)
+    return policy_meta.obs_dim in (
+        l0_dim,
+        l0_dim + PICKUP_ORDER_OBS_DIM,
+        l0_dim + L1_DIRECTIVE_DIM,
+        l0_dim + PICKUP_ORDER_OBS_DIM + L1_DIRECTIVE_DIM,
+    )
+
+
 def _eval_policy_step(
     params: ActorCriticParams,
     obs_norm: RunningStats,
@@ -389,7 +413,6 @@ def _eval_policy_step(
     """Run one deterministic or sampled forward step of a frozen policy with ``stop_gradient``."""
     p = jax.lax.stop_gradient(params)
     norm_stats = jax.lax.stop_gradient(obs_norm)
-    gru = GRUCellBlock(hidden_size=p_meta.hidden_dim)
     flat_obs = _align_lower_obs(
         obs_b,
         p_meta.obs_dim,
@@ -417,7 +440,7 @@ def _eval_policy_step(
         use_enemy_qk_norm_gate=p_meta.use_enemy_qk_norm_gate,
         use_encoder_rmsnorm_silu=p_meta.use_encoder_rmsnorm_silu,
     )
-    next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(p.gru, hidden_b, enc, done_b))
+    next_hidden, feat = fused_gru_step(p.gru, hidden_b, enc, done_b)
     pi_proj = feat @ p.pi_w
     if p_meta.mup_base_width is not None:
         pi_proj = pi_proj * jnp.asarray(
@@ -618,9 +641,13 @@ def _select_full_team_flat_actions(
     assert policy_params is not None
     assert policy_obs_norm is not None
     assert policy_meta is not None
-    obs_flat = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables).reshape(
-        batch_size * num_agents, -1
-    )
+    obs_flat = _build_obs(
+        carry.state,
+        config,
+        max_ticks=obs_max_ticks,
+        tables=tables,
+        l0_only=_can_use_l0_only_obs(policy_meta, lower_meta, config.caps),
+    ).reshape(batch_size * num_agents, -1)
     need_ord = bool(policy_meta.categorical_action_slices) or (
         lower_meta is not None and bool(lower_meta.categorical_action_slices)
     )
@@ -754,8 +781,15 @@ def _select_single_agent_flat_actions(
     assert policy_params is not None
     assert policy_obs_norm is not None
     assert policy_meta is not None
-    obs_all = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
-    ctrl_obs = obs_all[:, controlled_agent, :]
+    use_l0_only = _can_use_l0_only_obs(policy_meta, lower_meta, config.caps)
+    ctrl_obs = build_obs_single(
+        carry.state,
+        config,
+        agent_idx=controlled_agent,
+        max_ticks=obs_max_ticks,
+        tables=tables,
+        l0_only=use_l0_only,
+    )
     need_ord_mask = bool(policy_meta.categorical_action_slices) or (
         lower_meta is not None and bool(lower_meta.categorical_action_slices)
     )
@@ -1038,7 +1072,7 @@ def _eval_exam_rollout_jit(
         baseline_full_team if (mode == "baseline" and baseline_full_team is not None) else control_full_team
     )
     k_reset, k_scan = jax.random.split(key)
-    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
+    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_obs=True)
     ctrl_team = init_state.agents.team[:, eff_ctrl_agent]
     ctrl_mask = _team_control_mask(init_state, controlled_agent=eff_ctrl_agent, control_full_team=eff_full_team)
     ctrl_mask_f = ctrl_mask.astype(jnp.float32)
@@ -1117,6 +1151,7 @@ def _eval_exam_rollout_jit(
             config,
             rules=rules,
             max_ticks=max_ticks,
+            skip_obs=True,
         )
         was_ongoing = carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
         died_any = (
@@ -1640,7 +1675,7 @@ def _eval_l2_exam_rollout_jit(
 ) -> _ExamBatchOut:
     """Module-level compiled Level-2 Team Commander hold-out exam rollout (zero nested ``jax.jit``)."""
     k_reset, k_def, k_scan = jax.random.split(key, 3)
-    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
+    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_obs=True)
     if min_defenders is not None or max_defenders is not None:
         init_state = _apply_variable_defenders(
             k_def,
@@ -1727,7 +1762,9 @@ def _eval_l2_exam_rollout_jit(
         action = _merge_controlled_action(
             ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
         )
-        next_state, out = sim_step(step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+        next_state, out = sim_step(
+            step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+        )
         was_ongoing = carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
         died_any = (
             was_ongoing[:, None]
@@ -2121,7 +2158,7 @@ def _l1_obedience_select_action(
     tables: SimStaticTables,
     config: SimConfig,
     *,
-    obs_max_ticks: int,
+    obs_max_ticks: int | jax.Array,
     l1_params: ActorCriticParams,
     l1_obs_norm: RunningStats,
     l1_meta: _PolicyStaticMeta,
@@ -2279,8 +2316,6 @@ def _l1_obedience_tick_metrics(
         "rules",
         "episodes_per_map",
         "max_ticks",
-        "obs_max_ticks",
-        "order_renew_ticks",
         "controlled_agent",
         "control_full_team",
         "deterministic",
@@ -2300,8 +2335,8 @@ def _eval_l1_obedience_rollout_jit(
     rules: ObjectiveRules,
     episodes_per_map: int,
     max_ticks: int,
-    obs_max_ticks: int,
-    order_renew_ticks: int,
+    obs_max_ticks: jax.Array,
+    order_renew_ticks: jax.Array,
     controlled_agent: int,
     control_full_team: bool,
     deterministic: bool,
@@ -2310,7 +2345,7 @@ def _eval_l1_obedience_rollout_jit(
 ) -> _L1ObedienceBatchOut:
     """Module-level compiled L1 obedience rollout against synthetic L2 ``BotOrder``s (zero nested ``jax.jit``)."""
     k_reset, k_ord0, k_scan = jax.random.split(key, 3)
-    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
+    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_obs=True)
     ctrl_mask = _team_control_mask(init_state, controlled_agent=controlled_agent, control_full_team=control_full_team)
     init_orders = _sample_balanced_exam_l2_orders(k_ord0, init_state, tables)
     num_agents = config.caps.agents
@@ -2356,31 +2391,32 @@ def _eval_l1_obedience_rollout_jit(
         action = _merge_controlled_action(
             ctrl_action, npc_action, num_agents, controlled_agent, controlled_mask=ctrl_mask
         )
-        next_state, _out = sim_step(step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+        next_state, _out = sim_step(
+            step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+        )
         tick_angle_hist, tick_hold_within, tick_hold_alive, tick_leave_prog = _l1_obedience_tick_metrics(
             carry.state, next_state, carry.active_orders, next_dir, ctrl_mask
         )
-        if order_renew_ticks > 0:
-            renew = (
-                (next_state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
-                & (next_state.tick > jnp.int32(0))
-                & ((next_state.tick % jnp.int32(order_renew_ticks)) == jnp.int32(0))
-            )
-            fresh_orders = _sample_balanced_exam_l2_orders(renew_key, next_state, tables)
-            next_orders = _select_lane_mask(renew, fresh_orders, carry.active_orders)
-            added_leave_win = jnp.where(
-                renew,
-                jnp.sum(
-                    (ctrl_mask & next_state.agents.alive & (fresh_orders.goal_kind == jnp.int8(GOAL_LEAVE))).astype(
-                        jnp.float32
-                    ),
-                    axis=-1,
+        renew_ticks = jnp.asarray(order_renew_ticks, dtype=jnp.int32)
+        safe_renew_ticks = jnp.maximum(renew_ticks, jnp.int32(1))
+        renew = (
+            (renew_ticks > jnp.int32(0))
+            & (next_state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
+            & (next_state.tick > jnp.int32(0))
+            & ((next_state.tick % safe_renew_ticks) == jnp.int32(0))
+        )
+        fresh_orders = _sample_balanced_exam_l2_orders(renew_key, next_state, tables)
+        next_orders = _select_lane_mask(renew, fresh_orders, carry.active_orders)
+        added_leave_win = jnp.where(
+            renew,
+            jnp.sum(
+                (ctrl_mask & next_state.agents.alive & (fresh_orders.goal_kind == jnp.int8(GOAL_LEAVE))).astype(
+                    jnp.float32
                 ),
-                jnp.float32(0.0),
-            )
-        else:
-            next_orders = carry.active_orders
-            added_leave_win = jnp.zeros((episodes_per_map,), dtype=jnp.float32)
+                axis=-1,
+            ),
+            jnp.float32(0.0),
+        )
 
         next_carry = _L1ObedienceCarry(
             state=next_state,
@@ -2441,19 +2477,20 @@ def evaluate_l1_obedience_on_map(
         rules=map_spec.rules,
         episodes_per_map=resolved_ep,
         max_ticks=resolved_ticks,
-        obs_max_ticks=obs_max_ticks,
-        order_renew_ticks=int(order_renew_ticks),
+        obs_max_ticks=jnp.int32(obs_max_ticks),
+        order_renew_ticks=jnp.int32(order_renew_ticks),
         controlled_agent=controlled_agent,
         control_full_team=control_full_team,
         deterministic=resolved_det,
         l1_meta=l1_meta,
         l0_meta=l0_meta,
     )
-    angle_hist = np.asarray(jax.device_get(batch_out.target_angle_hist), dtype=np.int32)
-    hold_within = float(np.sum(np.asarray(jax.device_get(batch_out.hold_within_ticks), dtype=np.float32)))
-    hold_alive = float(np.sum(np.asarray(jax.device_get(batch_out.hold_alive_ticks), dtype=np.float32)))
-    leave_prog = float(np.sum(np.asarray(jax.device_get(batch_out.leave_progress_u), dtype=np.float32)))
-    leave_win = float(np.sum(np.asarray(jax.device_get(batch_out.leave_windows), dtype=np.float32)))
+    host_out: _L1ObedienceBatchOut = jax.device_get(batch_out)
+    angle_hist = np.asarray(host_out.target_angle_hist, dtype=np.int32)
+    hold_within = float(np.sum(np.asarray(host_out.hold_within_ticks, dtype=np.float32)))
+    hold_alive = float(np.sum(np.asarray(host_out.hold_alive_ticks, dtype=np.float32)))
+    leave_prog = float(np.sum(np.asarray(host_out.leave_progress_u, dtype=np.float32)))
+    leave_win = float(np.sum(np.asarray(host_out.leave_windows, dtype=np.float32)))
     return L1ObedienceMetrics(
         l2_order_target_angle_deg=_median_angle_from_hist(angle_hist),
         l2_order_hold_within_200u_frac=hold_within / hold_alive if hold_alive > 0.0 else 0.0,

@@ -42,6 +42,7 @@ from mapgen.sim.core.ballistics import RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.checkpoint import LoadedCorePolicy, load_core_policy
 from mapgen.sim.core.exams_eval import (
     _BASELINE_KIND_MAP,
+    _can_use_l0_only_obs,
     _eval_policy_step,
     _ExamCarry,
     _extract_policy_meta,
@@ -112,13 +113,11 @@ from mapgen.sim.core.state import (
     SimStaticTables,
 )
 from mapgen.sim.core.step import (
-    _build_obs,
     _resolve_batch_size,
     build_obs_single,
     l0_obs_dim,
     sim_reset,
     sim_step,
-    slice_l0_obs,
 )
 from mapgen.sim.env_contract import (
     ArraySpec,
@@ -1083,6 +1082,7 @@ def _eval_l0_combat_rollout_jit(
             config,
             rules=rules,
             max_ticks=max_ticks,
+            skip_obs=True,
         )
         duel_out = _compute_duel_step_outcome(
             carry.state,
@@ -1488,7 +1488,7 @@ def _l0_obedience_renew_window(
     cur_exact: jax.Array,
     cur_wrong: jax.Array,
     cur_uncommanded: jax.Array,
-    directive_renew_ticks: int,
+    directive_renew_ticks: int | jax.Array,
     controlled_agent: int,
 ) -> tuple[
     L1Directive,
@@ -1505,27 +1505,13 @@ def _l0_obedience_renew_window(
     jax.Array,
 ]:
     """Flush completed directive windows and sample fresh synthetic directives on renewal ticks."""
-    batch_size = int(next_state.tick.shape[0])
-    zero_f = jnp.zeros((batch_size,), dtype=jnp.float32)
-    if directive_renew_ticks <= 0:
-        return (
-            carry.active_directive,
-            zero_f,
-            carry.window_has_util_order,
-            carry.window_no_util_order,
-            cur_exact,
-            cur_wrong,
-            cur_uncommanded,
-            zero_f,
-            zero_f,
-            zero_f,
-            zero_f,
-            zero_f,
-        )
+    renew_ticks = jnp.asarray(directive_renew_ticks, dtype=jnp.int32)
+    safe_renew_ticks = jnp.maximum(renew_ticks, jnp.int32(1))
     renew = (
-        (next_state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
+        (renew_ticks > jnp.int32(0))
+        & (next_state.objectives.outcome == jnp.int8(OUTCOME_ONGOING))
         & (next_state.tick > jnp.int32(0))
-        & ((next_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0))
+        & ((next_state.tick % safe_renew_ticks) == jnp.int32(0))
     )
     flushed_util_ord = jnp.where(renew & carry.window_has_util_order, jnp.float32(1.0), jnp.float32(0.0))
     flushed_exact = jnp.where(renew & carry.window_has_util_order & cur_exact, jnp.float32(1.0), jnp.float32(0.0))
@@ -1561,11 +1547,8 @@ def _l0_obedience_renew_window(
         "rules",
         "episodes_per_map",
         "max_ticks",
-        "obs_max_ticks",
-        "directive_renew_ticks",
         "controlled_agent",
         "enable_pickups",
-        "pickup_order_prob",
         "deterministic",
         "policy_meta",
     ),
@@ -1580,17 +1563,17 @@ def _eval_l0_obedience_rollout_jit(
     rules: ObjectiveRules,
     episodes_per_map: int,
     max_ticks: int,
-    obs_max_ticks: int,
-    directive_renew_ticks: int,
+    obs_max_ticks: jax.Array,
+    directive_renew_ticks: jax.Array,
     controlled_agent: int,
     enable_pickups: bool,
-    pickup_order_prob: float,
+    pickup_order_prob: jax.Array,
     deterministic: bool,
     policy_meta: _PolicyStaticMeta,
 ) -> _L0ObedienceBatchOut:
     """Module-level compiled batched L0 directive obedience rollout (zero nested ``jax.jit``)."""
     k_reset, k_pickup, k_loadout, k_dir0, k_scan = jax.random.split(key, 5)
-    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules)
+    init_state, _ = sim_reset(k_reset, tables, config, batch_size=episodes_per_map, rules=rules, skip_obs=True)
     if enable_pickups:
         pickups = _sample_l0_pickup_state(
             k_pickup,
@@ -1641,19 +1624,28 @@ def _eval_l0_obedience_rollout_jit(
         pickup_completed=zero_b,
     )
 
+    use_l0_only = enable_pickups or _can_use_l0_only_obs(policy_meta, None, config.caps)
+
     def _body(carry: _L0ObedienceCarry, tick_key: PRNGKey) -> tuple[_L0ObedienceCarry, None]:
         npc_key, pol_key, step_key, renew_key = jax.random.split(tick_key, 4)
-        full_obs = _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables)
+        base_ctrl_obs = build_obs_single(
+            carry.state,
+            config,
+            agent_idx=controlled_agent,
+            max_ticks=obs_max_ticks,
+            tables=tables,
+            l0_only=use_l0_only,
+        )
         ctrl_obs = (
             extract_commander_obs(
-                slice_l0_obs(full_obs, config.caps),
+                base_ctrl_obs,
                 carry.state,
                 controlled_agent=controlled_agent,
                 controlled_mask=None,
                 include_pickup_obs=True,
             )
             if enable_pickups
-            else full_obs[:, controlled_agent, :]
+            else base_ctrl_obs
         )
         dir_obs = project_l1_directive_obs(carry.active_directive, carry.state.agents)[:, controlled_agent, :]
         ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
@@ -1698,7 +1690,9 @@ def _eval_l0_obedience_rollout_jit(
         )
         npc_action = scripted_sim_action(npc_key, carry.state, tables, config, rules=rules)
         action = _merge_controlled_action(ctrl_action, npc_action, num_agents, controlled_agent)
-        next_state, out = sim_step(step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks)
+        next_state, out = sim_step(
+            step_key, carry.state, action, tables, config, rules=rules, max_ticks=max_ticks, skip_obs=True
+        )
 
         tick_move_prog, tick_move_angle_hist, tick_watch_yaw_hist, exact_hit, wrong_hit, uncomm_hit = (
             _l0_obedience_tick_metrics(
@@ -1821,25 +1815,26 @@ def evaluate_l0_obedience_on_map(
         rules=map_spec.rules,
         episodes_per_map=resolved_ep,
         max_ticks=resolved_ticks,
-        obs_max_ticks=obs_max_ticks,
-        directive_renew_ticks=int(directive_renew_ticks),
+        obs_max_ticks=jnp.int32(obs_max_ticks),
+        directive_renew_ticks=jnp.int32(directive_renew_ticks),
         controlled_agent=controlled_agent,
         enable_pickups=enable_pickups,
-        pickup_order_prob=float(pickup_order_prob),
+        pickup_order_prob=jnp.float32(pickup_order_prob),
         deterministic=resolved_det,
         policy_meta=policy_meta,
     )
-    move_prog = float(np.sum(np.asarray(jax.device_get(batch_out.move_progress_u), dtype=np.float32)))
-    active_win = float(np.sum(np.asarray(jax.device_get(batch_out.active_windows), dtype=np.float32)))
-    move_hist = np.asarray(jax.device_get(batch_out.move_angle_hist), dtype=np.int32)
-    watch_hist = np.asarray(jax.device_get(batch_out.watch_yaw_hist), dtype=np.int32)
-    util_ord = float(np.sum(np.asarray(jax.device_get(batch_out.util_order_windows), dtype=np.float32)))
-    util_exact = float(np.sum(np.asarray(jax.device_get(batch_out.util_exact_windows), dtype=np.float32)))
-    util_wrong = float(np.sum(np.asarray(jax.device_get(batch_out.util_wrong_windows), dtype=np.float32)))
-    no_util_ord = float(np.sum(np.asarray(jax.device_get(batch_out.no_util_order_windows), dtype=np.float32)))
-    util_uncomm = float(np.sum(np.asarray(jax.device_get(batch_out.util_uncommanded_windows), dtype=np.float32)))
-    pk_ord = float(np.sum(np.asarray(jax.device_get(batch_out.pickup_ordered), dtype=np.float32)))
-    pk_comp = float(np.sum(np.asarray(jax.device_get(batch_out.pickup_completed), dtype=np.float32)))
+    host_out: _L0ObedienceBatchOut = jax.device_get(batch_out)
+    move_prog = float(np.sum(np.asarray(host_out.move_progress_u, dtype=np.float32)))
+    active_win = float(np.sum(np.asarray(host_out.active_windows, dtype=np.float32)))
+    move_hist = np.asarray(host_out.move_angle_hist, dtype=np.int32)
+    watch_hist = np.asarray(host_out.watch_yaw_hist, dtype=np.int32)
+    util_ord = float(np.sum(np.asarray(host_out.util_order_windows, dtype=np.float32)))
+    util_exact = float(np.sum(np.asarray(host_out.util_exact_windows, dtype=np.float32)))
+    util_wrong = float(np.sum(np.asarray(host_out.util_wrong_windows, dtype=np.float32)))
+    no_util_ord = float(np.sum(np.asarray(host_out.no_util_order_windows, dtype=np.float32)))
+    util_uncomm = float(np.sum(np.asarray(host_out.util_uncommanded_windows, dtype=np.float32)))
+    pk_ord = float(np.sum(np.asarray(host_out.pickup_ordered, dtype=np.float32)))
+    pk_comp = float(np.sum(np.asarray(host_out.pickup_completed, dtype=np.float32)))
 
     return L0ObedienceMetrics(
         directive_move_progress_u=move_prog / active_win if active_win > 0.0 else 0.0,

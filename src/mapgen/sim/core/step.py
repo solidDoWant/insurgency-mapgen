@@ -499,6 +499,7 @@ def sim_step(
     full_refresh_mask: jax.Array | None = None,
     obs_agent_idx: int | None = None,
     obs_l0_only: bool = False,
+    skip_obs: bool = False,
 ) -> tuple[SimState, StepOut]:
     """Advance all parallel lanes by one fused tick and return ``(next_state, StepOut)``.
 
@@ -508,7 +509,8 @@ def sim_step(
     When ``extensions`` is empty, an exact zero-overhead fast path runs with no extra
     extension buffers, RNG splits, or operations. When ``obs_agent_idx`` is set,
     builds observations only for that observer (``float32[B, obs_dim]`` or ``l0_obs_dim``
-    when ``obs_l0_only=True``).
+    when ``obs_l0_only=True``). When ``skip_obs=True``, skips observation construction
+    entirely and returns an empty ``float32[B, 0]`` placeholder.
     """
     active_rules, resolved_max = _resolve_rules_and_max_ticks(rules, max_ticks)
     batch_size = int(state.tick.shape[0])
@@ -709,17 +711,21 @@ def sim_step(
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING
     truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
     obs = (
-        build_obs_single(
-            next_state,
-            config,
-            agent_idx=obs_agent_idx,
-            max_ticks=resolved_max,
-            tables=tables,
-            fired=active_fired,
-            l0_only=obs_l0_only,
+        jnp.zeros((batch_size, 0), dtype=jnp.float32)
+        if skip_obs
+        else (
+            build_obs_single(
+                next_state,
+                config,
+                agent_idx=obs_agent_idx,
+                max_ticks=resolved_max,
+                tables=tables,
+                fired=active_fired,
+                l0_only=obs_l0_only,
+            )
+            if obs_agent_idx is not None
+            else _build_obs(next_state, config, max_ticks=resolved_max, tables=tables, fired=active_fired)
         )
-        if obs_agent_idx is not None
-        else _build_obs(next_state, config, max_ticks=resolved_max, tables=tables, fired=active_fired)
     )
     died_any = active_lane[:, None] & state.agents.active_mask & state.agents.alive & (~agents_post_combat.alive)
     all_deaths = jnp.maximum(
