@@ -13,6 +13,10 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._obs_single_pallas import (
+    build_obs_single_pallas,
+    resolve_obs_single_use_pallas,
+)
 from mapgen.sim.core.ballistics import (
     KNIFE_COOLDOWN_SECONDS,
     KNIFE_DAMAGE_FRONT,
@@ -1785,6 +1789,62 @@ def _build_cooking_and_ordnance_obs_single(
     return cooking_obs, ord_stock_obs, c4_active_obs
 
 
+def _build_pallas_weapon_tables(
+    tables: SimStaticTables | None,
+) -> tuple[jax.Array, jax.Array, jax.Array | None]:
+    """Build compact static weapon tables for ``build_obs_single_pallas``.
+
+    Returns ``(weapon_obs_table[W, 11], enemy_prop_table_with_knife[W+L+1, 4], first_rocket_idx)``.
+    """
+    wt = (
+        tables.weapon_tables
+        if (tables is not None and isinstance(tables.weapon_tables, BallisticsTables))
+        else default_ballistics_tables()
+    )
+    allow_crawl = (
+        jnp.zeros_like(wt.clip_size, dtype=jnp.float32)
+        if wt.can_reload_crawl is None
+        else wt.can_reload_crawl.astype(jnp.float32)
+    )
+    weapon_obs_table = jnp.stack(
+        [
+            wt.base_damage.astype(jnp.float32) / jnp.float32(100.0),
+            wt.fire_interval.astype(jnp.float32),
+            wt.clip_size.astype(jnp.float32) / jnp.float32(100.0),
+            wt.reload_time_tactical.astype(jnp.float32) / jnp.float32(5.0),
+            wt.reload_time_dry.astype(jnp.float32) / jnp.float32(5.0),
+            wt.spread_hip.astype(jnp.float32) * jnp.float32(10.0),
+            wt.spread_ads.astype(jnp.float32) * jnp.float32(100.0),
+            wt.recoil_pitch_per_shot.astype(jnp.float32) / jnp.float32(5.0),
+            wt.falloff_start.astype(jnp.float32) / jnp.float32(2500.0),
+            wt.falloff_end.astype(jnp.float32) / jnp.float32(5000.0),
+            allow_crawl,
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+    firearm_props = enemy_weapon_props_for_tables(wt)
+    num_firearms = int(firearm_props.shape[0])
+    lt = wt.launcher_tables if isinstance(wt.launcher_tables, LauncherTables) else None
+    if lt is not None and int(lt.blast_damage.shape[0]) > 0:
+        launcher_props = enemy_launcher_props_for_tables(lt)
+        prop_table = jnp.concatenate([firearm_props, launcher_props], axis=0)
+        is_rocket_row = lt.ordnance_class.astype(jnp.int32) == jnp.int32(LAUNCHER_CLASS_ROCKET)
+        has_rocket_row = jnp.any(is_rocket_row)
+        first_rocket_idx: jax.Array | None = jnp.where(
+            has_rocket_row,
+            jnp.int32(num_firearms) + jnp.argmax(is_rocket_row).astype(jnp.int32),
+            jnp.int32(-1),
+        )
+    else:
+        prop_table = firearm_props
+        first_rocket_idx = None
+
+    knife_row = enemy_knife_props(wt).reshape(1, ENEMY_WEAPON_PROP_DIM)
+    enemy_prop_table_with_knife = jnp.concatenate([prop_table, knife_row], axis=0).astype(jnp.float32)
+    return weapon_obs_table, enemy_prop_table_with_knife, first_rocket_idx
+
+
 def build_obs_single(
     state: SimState,
     config: SimConfig,
@@ -1795,12 +1855,15 @@ def build_obs_single(
     fired: jax.Array | None = None,
     enemy_yaw_known: jax.Array | None = None,
     l0_only: bool = False,
+    use_pallas: bool | None = None,
+    pallas_interpret: bool = False,
 ) -> jax.Array:
     """Build a finite ``float32[B, obs_dim]`` (or ``l0_obs_dim`` when ``l0_only=True``) observation for one agent.
 
     Avoids ``[B, A, A]`` pairwise work across all observers by computing only ``[B, A]``
     relations for ``agent_idx``. Bit-exact with ``build_obs(state, config, ...)[:, agent_idx, :]``
     (or ``slice_l0_obs(build_obs(...), config.caps)[:, agent_idx, :]`` when ``l0_only=True``).
+    Dispatches to the fused Pallas-Triton GPU kernel when available unless ``use_pallas=False``.
     """
     del max_ticks
     agents = state.agents
@@ -1808,6 +1871,42 @@ def build_obs_single(
     batch_size, num_agents = agents.alive.shape
     if agent_idx < 0 or agent_idx >= num_agents:
         raise ValueError(f"agent_idx must be in [0, {num_agents}), got {agent_idx}")
+
+    if resolve_obs_single_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
+        weapon_obs_table, enemy_prop_table_with_knife, first_rocket_idx = _build_pallas_weapon_tables(tables)
+        aim_noise = (
+            _sample_aim_obs_noise_deg_single(state, config, agent_idx=agent_idx)
+            if config.aim_obs_noise_scale > 0.0
+            else None
+        )
+        k_take = min(ENEMY_SET_K, num_agents)
+        weapon_dropout = (
+            _sample_enemy_weapon_dropout_mask_single(
+                state,
+                agent_idx=agent_idx,
+                num_slots=k_take,
+                prob=config.enemy_weapon_unknown_prob,
+            )
+            if config.enemy_weapon_unknown_prob > 0.0 and k_take > 0
+            else None
+        )
+        width = l0_obs_dim(config.caps) if l0_only else obs_dim(config.caps)
+        return build_obs_single_pallas(
+            state,
+            config,
+            agent_idx=agent_idx,
+            obs_width=width,
+            l0_only=l0_only,
+            tables=tables,
+            fired=fired,
+            enemy_yaw_known=enemy_yaw_known,
+            weapon_obs_table=weapon_obs_table,
+            enemy_prop_table_with_knife=enemy_prop_table_with_knife,
+            first_rocket_idx=first_rocket_idx,
+            aim_noise=aim_noise,
+            weapon_dropout=weapon_dropout,
+            interpret=pallas_interpret,
+        )
 
     yaw_rad = jnp.deg2rad(agents.yaw[:, agent_idx].astype(jnp.float32))
     sin_yaw = jnp.sin(yaw_rad)
