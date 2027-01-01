@@ -703,25 +703,21 @@ def _begun(
     )
 
 
-def _open_undersides(
-    hits: FieldHits, triangles: MeshTriangles, cell: float
+def _open_undersides_from_depths(
+    hits: FieldHits,
+    triangles: MeshTriangles,
+    cell: float,
+    *,
+    rays: npt.NDArray[np.int64],
+    z: npt.NDArray[np.float64],
+    depth: npt.NDArray[np.int64],
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]:
-    """The exits and entries that open what the export knows to be empty: for each, its grid point, its height and its
-    step. The export drops some sides of brushes (sky), and a solid without its underside would fill the whole line
-    below it; a prop whose narrow side the line grazes can count twice.
-    Each stretch counted as solid is cut by the column's empty intervals (`CollisionMesh.openings`, none
-    without them): an exit at the top of each, and an entry again at its bottom when the stretch goes on below. Where it
-    does not, the hits below count from nothing, though the solid that lost its underside may have stood in for one
-    whose top is left out too: so each closed stretch further down the line begins with its own count again."""
+    """Compute `_open_undersides` cuts from precomputed `(rays, z, depth)` of `_depths`."""
     none = np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.int64)
     openings = None if triangles.mesh is None else triangles.mesh.openings
-    if openings is None:
+    if openings is None or len(rays) == 0:
         return none
     corner = hits.origin.astype(np.float64)
-    known = openings.over(corner + np.stack(np.divmod(np.arange(hits.nx * hits.ny), hits.ny), axis=1) * cell)
-    rays, z, depth, _ = _depths(hits, np.flatnonzero(known[hits.rays]))
-    if len(rays) == 0:
-        return none
     # The stretch under each hit; the one under a line's last hit has no end.
     below = np.full(len(z), -np.inf)
     same = rays[1:] == rays[:-1]
@@ -749,15 +745,32 @@ def _open_undersides(
     )
 
 
-def _left_inside(
+def _open_undersides(
+    hits: FieldHits, triangles: MeshTriangles, cell: float
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    """The exits and entries that open what the export knows to be empty: for each, its grid point, its height and its
+    step. The export drops some sides of brushes (sky), and a solid without its underside would fill the whole line
+    below it; a prop whose narrow side the line grazes can count twice.
+    Each stretch counted as solid is cut by the column's empty intervals (`CollisionMesh.openings`, none
+    without them): an exit at the top of each, and an entry again at its bottom when the stretch goes on below. Where it
+    does not, the hits below count from nothing, though the solid that lost its underside may have stood in for one
+    whose top is left out too: so each closed stretch further down the line begins with its own count again."""
+    none = np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.int64)
+    openings = None if triangles.mesh is None else triangles.mesh.openings
+    if openings is None:
+        return none
+    corner = hits.origin.astype(np.float64)
+    known = openings.over(corner + np.stack(np.divmod(np.arange(hits.nx * hits.ny), hits.ny), axis=1) * cell)
+    rays, z, depth, _ = _depths(hits, np.flatnonzero(known[hits.rays]))
+    return _open_undersides_from_depths(hits, triangles, cell, rays=rays, z=z, depth=depth)
+
+
+def _left_inside_prepare(
     hits: FieldHits,
-    started: npt.NDArray[np.int64],
     cuts: tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]],
     walls: SheetWalls,
-) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]:
-    """Entries that keep each of `walls` whole where a line leaves a solid inside it that it was not in (`cuts` closed
-    that solid higher up, or its top is left out): the grid point, the height, the step and the wall. Without them that
-    exit would end the wall, and the wall's own underside would then end the solid that the line is in by there."""
+) -> tuple[FieldHits, int]:
+    """Build the merged `near` `FieldHits` and hit count for `_left_inside`."""
     at = np.flatnonzero(np.isin(hits.rays, walls.rays))
     # Numbered in the order of their faces: that decides between hits at one height (`_hit_order`).
     at = at[np.argsort(hits.faces[at], kind="stable")]
@@ -771,7 +784,16 @@ def _left_inside(
         crossing=np.concatenate([hits.crossing[hits.faces[at]], cuts[2][cut]]),
         inner=None if hits.inner is None else np.concatenate([hits.inner[at], np.ones(len(cut), np.bool_)]),
     )
-    rays, z, _, extra = _depths(near, np.arange(count), started)
+    return near, count
+
+
+def _left_inside_from_depths(
+    walls: SheetWalls,
+    rays: npt.NDArray[np.int64],
+    z: npt.NDArray[np.float64],
+    extra: npt.NDArray[np.int64],
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+    """Compute `_left_inside` wall-repair entries from precomputed `(rays, z, extra)` of `_depths`."""
     some = np.flatnonzero(extra > 0)
     rays, z, extra = rays[some], z[some], extra[some]
     # The walls of a grid point are apart, lowest first: the only one that can hold a height is the last that starts
@@ -784,6 +806,20 @@ def _left_inside(
     held = (wall >= 0) & (walls.rays[wall] == rays) & inside
     rays, z, extra, wall = rays[held], z[held], extra[held], wall[held]
     return rays, np.minimum(z, walls.high[wall]) + _WALL_EDGE, extra, wall
+
+
+def _left_inside(
+    hits: FieldHits,
+    started: npt.NDArray[np.int64],
+    cuts: tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]],
+    walls: SheetWalls,
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+    """Entries that keep each of `walls` whole where a line leaves a solid inside it that it was not in (`cuts` closed
+    that solid higher up, or its top is left out): the grid point, the height, the step and the wall. Without them that
+    exit would end the wall, and the wall's own underside would then end the solid that the line is in by there."""
+    near, count = _left_inside_prepare(hits, cuts, walls)
+    rays, z, _, extra = _depths(near, np.arange(count), started)
+    return _left_inside_from_depths(walls, rays, z, extra)
 
 
 @dataclass(frozen=True)
@@ -1084,8 +1120,173 @@ def _run_parts_batched(
     return out
 
 
-# Number of 128x128 opening parts batched per GPU pass (4 parts x 4 shifts = 16 boxes, matching `_GPU_BOX_CHUNK`).
-_GPU_PART_BATCH: Final = 4
+# Number of 128x128 opening parts batched per GPU pass (8 parts x 4 shifts = 32 boxes, 2 full `_GPU_BOX_CHUNK` waves).
+_GPU_PART_BATCH: Final = 8
+
+
+class _WithSolidsState(NamedTuple):
+    """Per-item intermediate state for `_hits_over_batch_gpu` across batched `_open_undersides`/`_left_inside`."""
+
+    triangles: MeshTriangles
+    raw: FieldHits
+    walls: SheetWalls
+    code: npt.NDArray[np.uint8]
+    cell: float
+    rays: list[npt.NDArray[np.int64]]
+    heights: list[npt.NDArray[np.float64]]
+    steps: list[npt.NDArray[np.int64]]
+    codes: list[npt.NDArray[np.uint8]]
+    full: npt.NDArray[np.int64]
+    full_code: npt.NDArray[np.uint8]
+    started: npt.NDArray[np.int64] | None
+    begun: FieldHits | None
+
+
+def _prepare_with_solids_state(
+    triangles: MeshTriangles,
+    tile: TileHits,
+    z_span: tuple[float, float],
+    inside: tuple[npt.NDArray[np.int64], ...] | None,
+) -> tuple[_WithSolidsState, npt.NDArray[np.int64] | None]:
+    """Prepare one item's `_with_solids` state and optional `openings` hit indices for batched GPU `_depths`."""
+    raw = _hits_over_raw(triangles, tile, z_span)
+    count = raw.nx * raw.ny
+    top = float(z_span[1])
+    over = raw.heights > top - _WALL_EDGE
+    rays: list[npt.NDArray[np.int64]] = []
+    heights: list[npt.NDArray[np.float64]] = []
+    steps: list[npt.NDArray[np.int64]] = []
+    codes: list[npt.NDArray[np.uint8]] = []
+    known_mat = triangles.material is not None
+    walls = tile.walls
+    keep = (walls.high >= z_span[0]) & (walls.low <= z_span[1])
+    walls = SheetWalls(walls.rays[keep], walls.low[keep], walls.high[keep], walls.triangle[keep])
+    code = np.zeros(len(walls.rays), np.uint8) if triangles.material is None else triangles.material[walls.triangle]
+    full, full_code = np.zeros(0, np.int64), np.zeros(0, np.uint8)
+    started: npt.NDArray[np.int64] | None = None
+    begun: FieldHits | None = None
+    open_some: npt.NDArray[np.int64] | None = None
+    if triangles.mesh is not None:
+        resolved = _resolve_inside(triangles.mesh, raw, top, tile.cell, clip=triangles.clip, inside=inside)
+        entered = np.zeros(count, np.int64)
+        np.add.at(entered, raw.rays[over], raw.crossing[raw.faces[over]])
+        for k, face in enumerate(resolved):
+            of_field = (
+                np.ones(count, np.bool_)
+                if triangles.own is None
+                else np.zeros(count, np.bool_)
+                if triangles.own.size == 0
+                else np.where(face >= 0, triangles.own[np.maximum(face, 0)], False)
+            )
+            at = np.flatnonzero((face >= 0) & (entered <= k) & of_field)
+            rays.append(at)
+            heights.append(np.full(len(at), top + (2 - k) * 2 * _WALL_EDGE))
+            steps.append(np.ones(len(at), np.int64))
+            codes.append(triangles.mesh.face_materials[face[at]] if known_mat else np.zeros(len(at), np.uint8))
+        full, full_code = rays[0], codes[0]
+        started = np.bincount(np.concatenate(rays), minlength=count)
+        openings = triangles.mesh.openings
+        if openings is not None:
+            begun = _begun(raw, rays, heights, steps)
+            corner = begun.origin.astype(np.float64)
+            known = openings.over(corner + np.stack(np.divmod(np.arange(count), begun.ny), axis=1) * tile.cell)
+            some = np.flatnonzero(known[begun.rays])
+            if len(some) > 0:
+                open_some = some
+    state = _WithSolidsState(
+        triangles, raw, walls, code, tile.cell, rays, heights, steps, codes, full, full_code, started, begun
+    )
+    return state, open_some
+
+
+def _finalize_with_solids_state(state: _WithSolidsState) -> FieldHits:
+    """Assemble the final `FieldHits` (with `thin=None`) from a completed `_WithSolidsState`."""
+    walked = None if state.triangles.mesh is None else state.triangles.mesh.walked
+    starts = sum(len(part) for part in state.rays)
+    for z_val, step_val in ((state.walls.high + _WALL_EDGE, 1), (state.walls.low - _WALL_EDGE, -1)):
+        state.rays.append(state.walls.rays)
+        state.heights.append(z_val)
+        state.steps.append(np.full(len(z_val), step_val, np.int64))
+        state.codes.append(state.code)
+    more = np.concatenate(state.rays) if state.rays else np.zeros(0, np.int64)
+    if len(more) == 0:
+        return replace(state.raw, cell=state.cell, walked=walked, thin=None)
+    step = np.concatenate(state.steps)
+    walkable = np.concatenate([np.zeros(starts, np.bool_), step[starts:] > 0])
+    hits = state.raw
+    return FieldHits(
+        hits.origin,
+        hits.nx,
+        hits.ny,
+        np.concatenate([hits.rays, more]),
+        np.concatenate([hits.faces, len(hits.crossing) + np.arange(len(more))]),
+        np.concatenate([hits.heights, np.concatenate(state.heights)]),
+        np.concatenate([hits.crossing, step]),
+        np.concatenate([hits.walkable, walkable]),
+        None if hits.material is None else np.concatenate([hits.material, np.concatenate(state.codes)]),
+        state.full,
+        state.full_code,
+        None if hits.inner is None else np.concatenate([hits.inner, np.ones(len(more), np.bool_)]),
+        cell=state.cell,
+        walked=walked,
+        thin=None,
+    )
+
+
+def _hits_over_batch_gpu(
+    items: Sequence[tuple[MeshTriangles, TileHits, tuple[float, float], tuple[npt.NDArray[np.int64], ...] | None]],
+) -> list[FieldHits]:
+    """Batched `_hits_over_with_inside(..., compute_thin=False)` running `_open_undersides`/`_left_inside` on GPU."""
+    if not items:
+        return []
+    from mapgen.sim._hullfield_gpu import depths_batch_gpu  # noqa: PLC0415
+
+    states: list[_WithSolidsState] = []
+    open_req_idx: list[int] = []
+    open_depth_items: list[tuple[FieldHits, npt.NDArray[np.int64], npt.NDArray[np.int64] | None]] = []
+    for idx, (triangles, tile, z_span, inside) in enumerate(items):
+        state, open_some = _prepare_with_solids_state(triangles, tile, z_span, inside)
+        states.append(state)
+        if open_some is not None and state.begun is not None:
+            open_req_idx.append(idx)
+            open_depth_items.append((state.begun, open_some, None))
+
+    empty_cuts = (np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.int64))
+    cuts_by_idx: dict[int, tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]] = {}
+    if open_depth_items:
+        open_depths = depths_batch_gpu(open_depth_items, need_extra=False)
+        for idx, (rays_d, z_d, depth_d, _) in zip(open_req_idx, open_depths, strict=True):
+            st = states[idx]
+            assert st.begun is not None
+            cuts = _open_undersides_from_depths(st.begun, st.triangles, st.cell, rays=rays_d, z=z_d, depth=depth_d)
+            cuts_by_idx[idx] = cuts
+            if len(cuts[0]):
+                st.rays.append(cuts[0])
+                st.heights.append(cuts[1])
+                st.steps.append(cuts[2])
+                st.codes.append(np.zeros(len(cuts[0]), np.uint8))
+
+    left_req_idx: list[int] = []
+    left_depth_items: list[tuple[FieldHits, npt.NDArray[np.int64], npt.NDArray[np.int64] | None]] = []
+    for idx, st in enumerate(states):
+        if st.begun is not None and st.started is not None and len(st.walls.rays):
+            near, count = _left_inside_prepare(st.raw, cuts_by_idx.get(idx, empty_cuts), st.walls)
+            if count > 0:
+                left_req_idx.append(idx)
+                left_depth_items.append((near, np.arange(count, dtype=np.int64), st.started))
+
+    if left_depth_items:
+        left_depths = depths_batch_gpu(left_depth_items, need_extra=True)
+        for idx, (rays_d, z_d, _, extra_d) in zip(left_req_idx, left_depths, strict=True):
+            st = states[idx]
+            ray, height, step, wall = _left_inside_from_depths(st.walls, rays_d, z_d, extra_d)
+            if len(ray):
+                st.rays.append(ray)
+                st.heights.append(height)
+                st.steps.append(step)
+                st.codes.append(st.code[wall])
+
+    return [_finalize_with_solids_state(st) for st in states]
 
 
 def _batch_parts_inside_caches(
@@ -1187,16 +1388,18 @@ def _collect_opening_stretch_items(
     whole, over_all, windows, _ = searched
     sight = sight_triangles(whole)
     n_shifts = len(grids_list[0].shifts)
-    stretch_items: list[tuple[FieldHits, float, npt.NDArray[np.bool_] | None]] = []
-    stretch_meta: list[
+    hits_reqs: list[tuple[MeshTriangles, TileHits, tuple[float, float], tuple[npt.NDArray[np.int64], ...] | None]] = []
+    pending_meta: list[
         tuple[
             int,
+            _Part,
             _HalfCellGrids,
             int | None,
-            FieldHits,
+            float,
             int,
             Spans,
             npt.NDArray[np.uint64] | None,
+            float,
             Sequence[tuple[float, float]],
         ]
     ] = []
@@ -1240,20 +1443,40 @@ def _collect_opening_stretch_items(
                         inside_cache=inside_cache,
                         half_inside=half_inside,
                     )
-                    hits = _hits_over_with_inside(triangles, tile, z_span, inside=cached, compute_thin=False)
-                    stretch_items.append((hits, z_span[0], part.owns(hits, cell)))
-                    stretch_meta.append(
+                    hits_reqs.append((triangles, tile, z_span, cached))
+                    pending_meta.append(
                         (
                             p_idx,
+                            part,
                             grids,
                             k,
-                            hits,
+                            cell,
                             count,
                             real,
                             real_keys,
+                            z_span[0],
                             over_windows if z_span is over_all else (z_span,),
                         )
                     )
+    hits_list = _hits_over_batch_gpu(hits_reqs)
+    stretch_items: list[tuple[FieldHits, float, npt.NDArray[np.bool_] | None]] = []
+    stretch_meta: list[
+        tuple[
+            int,
+            _HalfCellGrids,
+            int | None,
+            FieldHits,
+            int,
+            Spans,
+            npt.NDArray[np.uint64] | None,
+            Sequence[tuple[float, float]],
+        ]
+    ] = []
+    for hits, (p_idx, part, grids, k, cell, count, real, real_keys, bottom, check_windows) in zip(
+        hits_list, pending_meta, strict=True
+    ):
+        stretch_items.append((hits, bottom, part.owns(hits, cell)))
+        stretch_meta.append((p_idx, grids, k, hits, count, real, real_keys, check_windows))
     return stretch_items, stretch_meta
 
 
@@ -1335,15 +1558,14 @@ def _collect_unended_stretch_items(
     whole, _, windows, _ = searched
     sight = sight_triangles(whole)
     n_shifts = len(grids_list[0].shifts)
-    stretch_items: list[tuple[FieldHits, float, npt.NDArray[np.bool_] | None]] = []
-    stretch_meta: list[
+    hits_reqs: list[tuple[MeshTriangles, TileHits, tuple[float, float], tuple[npt.NDArray[np.int64], ...] | None]] = []
+    pending_meta: list[
         tuple[
             int,
+            _Part,
             bool,
             int | None,
             float,
-            FieldHits,
-            npt.NDArray[np.bool_],
             npt.NDArray[np.int64],
             int,
             Spans,
@@ -1381,17 +1603,14 @@ def _collect_unended_stretch_items(
                         inside_cache=inside_cache,
                         half_inside=half_inside,
                     )
-                    hits = _hits_over_with_inside(triangles, tile, heights, inside=cached, compute_thin=False)
-                    owned_mask = part.owns(hits, cell)
-                    stretch_items.append((hits, heights[0], owned_mask))
-                    stretch_meta.append(
+                    hits_reqs.append((triangles, tile, heights, cached))
+                    pending_meta.append(
                         (
                             p_idx,
+                            part,
                             triangles is whole,
                             k,
                             cell,
-                            hits,
-                            owned_mask,
                             col_grid,
                             count,
                             real,
@@ -1399,6 +1618,29 @@ def _collect_unended_stretch_items(
                             heights[0],
                         )
                     )
+    hits_list = _hits_over_batch_gpu(hits_reqs)
+    stretch_items: list[tuple[FieldHits, float, npt.NDArray[np.bool_] | None]] = []
+    stretch_meta: list[
+        tuple[
+            int,
+            bool,
+            int | None,
+            float,
+            FieldHits,
+            npt.NDArray[np.bool_],
+            npt.NDArray[np.int64],
+            int,
+            Spans,
+            npt.NDArray[np.uint64] | None,
+            float,
+        ]
+    ] = []
+    for hits, (p_idx, part, is_whole, k, cell, col_grid, count, real, real_keys, bottom) in zip(
+        hits_list, pending_meta, strict=True
+    ):
+        owned_mask = part.owns(hits, cell)
+        stretch_items.append((hits, bottom, owned_mask))
+        stretch_meta.append((p_idx, is_whole, k, cell, hits, owned_mask, col_grid, count, real, real_keys, bottom))
     return stretch_items, stretch_meta
 
 

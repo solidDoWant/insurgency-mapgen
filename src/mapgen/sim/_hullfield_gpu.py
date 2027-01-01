@@ -1951,23 +1951,24 @@ def _run_stretches_gpu_chunk(
         n_s = int(n_s_d)
         if n_s == 0:
             return
-        st_ray = np.asarray(out_ray_d, dtype=np.int64)[:n_s]
-        st_start = np.asarray(out_start_d, dtype=np.int64)[:n_s]
-        st_next = np.asarray(out_next_d, dtype=np.int64)[:n_s]
+        st_ray = np.asarray(out_ray_d)[:n_s].astype(np.int64)
+        st_start = np.asarray(out_start_d)[:n_s].astype(np.int64)
+        st_next = np.asarray(out_next_d)[:n_s].astype(np.int64)
 
-    offsets_np = np.asarray([item[4] for item in chunk], dtype=np.int64)
-    owner = np.searchsorted(offsets_np, st_ray, side="right") - 1
+    offsets = [item[4] for item in chunk]
+    ends = np.searchsorted(st_ray, [*offsets[1:], _SENTINEL_RAY], side="left")
+    starts = np.concatenate([[0], ends[:-1]])
     for local_k, item in enumerate(chunk):
-        sel = np.flatnonzero(owner == local_k)
-        if len(sel) == 0:
+        lo_k, hi_k = int(starts[local_k]), int(ends[local_k])
+        if lo_k >= hi_k:
             continue
         idx, _, bottom, _, ray_off = item[0], item[1], item[2], item[3], item[4]
-        top = all_heights[st_start[sel]]
-        nxt = st_next[sel]
+        top = all_heights[st_start[lo_k:hi_k]]
+        nxt = st_next[lo_k:hi_k]
         low = np.where(nxt >= 0, all_heights[np.maximum(nxt, 0)], bottom)
         keep = top > low
         if keep.any():
-            results[idx] = (st_ray[sel[keep]] - ray_off, top[keep], low[keep])
+            results[idx] = (st_ray[lo_k:hi_k][keep] - ray_off, top[keep], low[keep])
 
 
 def solid_stretches_batch_gpu(
@@ -2053,11 +2054,173 @@ def solid_stretches_batch_gpu(
     return results
 
 
+def _run_depths_gpu_chunk(
+    chunk: Sequence[
+        tuple[
+            int,
+            FieldHits,
+            npt.NDArray[np.int64],
+            npt.NDArray[np.int64] | None,
+            int,
+            npt.NDArray[np.int32],
+            npt.NDArray[np.int32],
+            npt.NDArray[np.int32],
+            npt.NDArray[np.int32],
+            npt.NDArray[np.uint8],
+            npt.NDArray[np.int32],
+            npt.NDArray[np.float64],
+        ]
+    ],
+    results: list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]],
+    *,
+    need_extra: bool,
+    interpret: bool,
+) -> None:
+    """Execute one batched `_depths` GPU launch and scatter exact float64 results into `results`."""
+    from mapgen.sim._hullfield_build import _depths  # noqa: PLC0415
+
+    total_hits = sum(len(item[5]) for item in chunk)
+    if not interpret and total_hits < _GPU_DEPTHS_MIN_HITS:
+        for idx, hits, some, start, *_ in chunk:
+            results[idx] = _depths(hits, some, start)
+        return
+
+    all_rays = np.concatenate([item[5] for item in chunk])
+    all_q = np.concatenate([item[6] for item in chunk])
+    all_steps = np.concatenate([item[7] for item in chunk])
+    all_faces = np.concatenate([item[8] for item in chunk])
+    all_inner = np.concatenate([item[9] for item in chunk])
+    all_start = np.concatenate([item[10] for item in chunk])
+    all_heights = np.concatenate([item[11] for item in chunk])
+    orig_idx = np.arange(total_hits, dtype=np.int32)
+
+    n_pad = _select_stretch_cap(total_hits, interpret=interpret)
+    host_inputs = (
+        _pad_1d(all_rays, n_pad, _SENTINEL_RAY),
+        _pad_1d(all_q, n_pad, 0),
+        _pad_1d(all_steps, n_pad, 0),
+        _pad_1d(all_faces, n_pad, 0),
+        _pad_1d(all_inner, n_pad, 0),
+        _pad_1d(orig_idx, n_pad, 0),
+        _pad_1d(all_start, n_pad, 0),
+    )
+    with JAX_DEVICE_LOCK:
+        dev_in = jax.device_put(host_inputs)
+        s_ray_d, s_idx_d, depth_d, extra_d = _sort_and_depths_gpu(*dev_in)
+        s_ray_np = np.asarray(s_ray_d)[:total_hits].astype(np.int64)
+        s_idx_np = np.asarray(s_idx_d)[:total_hits].astype(np.int64)
+        depth_np = np.asarray(depth_d)[:total_hits].astype(np.int64)
+        extra_np = np.asarray(extra_d)[:total_hits].astype(np.int64) if need_extra else np.zeros(0, np.int64)
+
+    offsets = [item[4] for item in chunk]
+    ends = np.searchsorted(s_ray_np, [*offsets[1:], _SENTINEL_RAY], side="left")
+    starts = np.concatenate([[0], ends[:-1]])
+    for local_k, item in enumerate(chunk):
+        lo_k, hi_k = int(starts[local_k]), int(ends[local_k])
+        if lo_k >= hi_k:
+            continue
+        idx, ray_off = item[0], item[4]
+        results[idx] = (
+            s_ray_np[lo_k:hi_k] - ray_off,
+            all_heights[s_idx_np[lo_k:hi_k]],
+            depth_np[lo_k:hi_k],
+            extra_np[lo_k:hi_k] if need_extra else np.zeros(hi_k - lo_k, np.int64),
+        )
+
+
+def depths_batch_gpu(
+    items: Sequence[tuple[FieldHits, npt.NDArray[np.int64], npt.NDArray[np.int64] | None]],
+    *,
+    need_extra: bool = True,
+    interpret: bool = False,
+) -> list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]]:
+    """Batched GPU `_depths` across many `(hits, some, start)` items in shared device launches."""
+    from mapgen.sim._hullfield_build import _depths  # noqa: PLC0415
+
+    empty_i = np.zeros(0, np.int64)
+    empty_f = np.zeros(0, np.float64)
+    results: list[
+        tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]]
+    ] = [(empty_i, empty_f, empty_i, empty_i) for _ in items]
+    chunk: list[
+        tuple[
+            int,
+            FieldHits,
+            npt.NDArray[np.int64],
+            npt.NDArray[np.int64] | None,
+            int,
+            npt.NDArray[np.int32],
+            npt.NDArray[np.int32],
+            npt.NDArray[np.int32],
+            npt.NDArray[np.int32],
+            npt.NDArray[np.uint8],
+            npt.NDArray[np.int32],
+            npt.NDArray[np.float64],
+        ]
+    ] = []
+    chunk_hits = 0
+    ray_cursor = 0
+    max_cells = _SENTINEL_RAY // 4
+
+    for idx, (hits, some, start) in enumerate(items):
+        n = len(some)
+        if n == 0:
+            continue
+        cells = hits.nx * hits.ny
+        if chunk and (chunk_hits + n > _MAX_BATCH_HITS or ray_cursor + cells >= max_cells):
+            _run_depths_gpu_chunk(chunk, results, need_extra=need_extra, interpret=interpret)
+            chunk = []
+            chunk_hits = 0
+            ray_cursor = 0
+
+        rays_sel = hits.rays[some]
+        faces_sel = hits.faces[some]
+        heights_sel = hits.heights[some]
+        q_f = np.rint((-np.round(heights_sel, _TIE) + 0.0) * (10**_TIE)) if np.isfinite(heights_sel).all() else None
+        steps_sel = hits.crossing[faces_sel]
+        start_raw = None if start is None else start[rays_sel]
+        if (
+            q_f is None
+            or n > _MAX_BATCH_HITS
+            or ray_cursor + cells >= max_cells
+            or int(faces_sel.max()) > _INT32_LIMIT
+            or float(np.abs(q_f).max()) > _INT32_LIMIT
+            or int(np.abs(steps_sel).max()) > _INT32_LIMIT
+            or (start_raw is not None and int(np.abs(start_raw).max()) > _INT32_LIMIT)
+        ):
+            results[idx] = _depths(hits, some, start)
+            continue
+
+        chunk.append(
+            (
+                idx,
+                hits,
+                some,
+                start,
+                ray_cursor,
+                (rays_sel + ray_cursor).astype(np.int32),
+                q_f.astype(np.int32),
+                steps_sel.astype(np.int32),
+                faces_sel.astype(np.int32),
+                np.zeros(n, np.uint8) if hits.inner is None else hits.inner[some].astype(np.uint8),
+                np.zeros(n, np.int32) if start_raw is None else start_raw.astype(np.int32),
+                heights_sel,
+            )
+        )
+        chunk_hits += n
+        ray_cursor += cells
+
+    if chunk:
+        _run_depths_gpu_chunk(chunk, results, need_extra=need_extra, interpret=interpret)
+    return results
+
+
 __all__ = [
     "PALLAS_RASTER_BLOCK",
     "PALLAS_SCAN_BLOCK",
     "_GPU_DEPTHS_MIN_HITS",
     "_GPU_RASTER_MIN_PAIRS",
+    "depths_batch_gpu",
     "depths_gpu",
     "fill_fields_batch_gpu_device",
     "fill_fields_from_gpu_batch_device",
