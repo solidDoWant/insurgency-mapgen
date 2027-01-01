@@ -9,6 +9,7 @@ from mapgen.sim.builderhash import BUILDER_MODULES, module_text
 # The modules the builder imports that decide nothing in a map file, its mesh or its hull links.
 NOT_BUILDER = {
     "mapgen.analyze": "the analyzer registry",
+    "mapgen.analyze.cache": "cache directory path",
     "mapgen.analyze.output": "the JSON writer: the file formats have versions",
     "mapgen.atomic": "writes files",
     "mapgen.corpus": "the name of the corpus folder",
