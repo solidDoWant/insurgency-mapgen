@@ -1188,9 +1188,9 @@ def test_batch_requests_by_cells_respects_cell_and_box_budgets() -> None:
     small = (np.array([0.0, 0.0, 64.0, 64.0], dtype=np.float64), (-32.0, 128.0))
     medium = (np.array([0.0, 0.0, 2000.0, 2000.0], dtype=np.float64), (-32.0, 128.0))
     huge = (np.array([0.0, 0.0, 6000.0, 6000.0], dtype=np.float64), (-32.0, 128.0))
-    # 134 small boxes should split at max_boxes=128 into [128, 6].
-    small_batches = hullroutes._batch_requests_by_cells([small] * 134)
-    assert [len(b) for b in small_batches] == [128, 6]
+    # 262 small boxes should split at max_boxes=256 into [256, 6].
+    small_batches = hullroutes._batch_requests_by_cells([small] * 262)
+    assert [len(b) for b in small_batches] == [256, 6]
     # Mixed medium + huge boxes: medium is ~63k cells (8 fit in 512k), huge is ~564k cells (solo batch).
     mixed = [*([medium] * 9), huge, small, small]
     batches = hullroutes._batch_requests_by_cells(mixed)
@@ -1568,3 +1568,274 @@ def test_without_doors_matches_bruteforce_reference(breakables: bool) -> None:
     empty_mesh = hullroutes.with_faces(mesh, np.zeros(n_faces, np.bool_))
     got_empty_mesh = hullroutes.without_doors(sim, empty_mesh, breakables=breakables)
     assert len(got_empty_mesh.faces) == 0
+
+
+def test_flat_jobs_per_link_moves_and_gpu_ladders_exact_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Flat-indexed `_walk_jobs` and `mover_passes_jobs` with GPU power-of-4 ladders and per-link `moves`
+    match 3D reference results bit-for-bit across mixed stride/tick buckets."""
+    assert hullroutes._batch_links(10, 16, on_gpu=True) == 256
+    assert hullroutes._batch_links(300, 16, on_gpu=True) == 1024
+    assert hullroutes._batch_links(1500, 16, on_gpu=True) == 4096
+    assert hullroutes._batch_links(10, 16, on_gpu=False) == 16
+    assert hullroutes._step_bucket(16, on_gpu=True) == 64
+    assert hullroutes._step_bucket(64, on_gpu=True) == 64
+    assert hullroutes._step_bucket(128, on_gpu=True) == 256
+    assert hullroutes._step_bucket(16, on_gpu=False) == 16
+
+    # Build two small fields packed into one flat buffer: one open floor, one with a blocking wall.
+    open_mesh = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 200.0, 0.0)])
+    wall_mesh = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 200.0, 0.0), (50.0, -100.0, 0.0, 70.0, 100.0, 120.0)])
+    box = np.array([-160.0, -160.0, 320.0, 160.0], dtype=np.float64)
+    f0 = hullfield.fields_from_hits([hullfield.field_hits(hullfield.mesh_triangles(open_mesh), box, (-32.0, 160.0))])[0]
+    f1 = hullfield.fields_from_hits([hullfield.field_hits(hullfield.mesh_triangles(wall_mesh), box, (-32.0, 160.0))])[0]
+    nx0, ny0 = f0.floors.shape[:2]
+    nx1, ny1 = f1.floors.shape[:2]
+    flat_floors = jnp.asarray(
+        np.concatenate([f0.floors.reshape(-1, hullfield.LAYERS), f1.floors.reshape(-1, hullfield.LAYERS)])
+    )
+    flat_free = jnp.asarray(
+        np.concatenate([f0.free.reshape(-1, hullfield.LAYERS), f1.free.reshape(-1, hullfield.LAYERS)])
+    )
+    g0_flat = (flat_floors, flat_free, f0.origin, 0, nx0, ny0)
+    g1_flat = (flat_floors, flat_free, f1.origin, nx0 * ny0, nx1, ny1)
+    g0_3d = (f0.floors, f0.free, f0.origin)
+    g1_3d = (f1.floors, f1.free, f1.origin)
+
+    s_short = np.array([[0.0, 0.0, 0.0]], np.float32)
+    e_short = np.array([[24.0, 0.0, 0.0]], np.float32)
+    s_long = np.array([[0.0, 0.0, 0.0], [10.0, 20.0, 0.0]], np.float32)
+    e_long = np.array([[180.0, 0.0, 0.0], [160.0, 20.0, 0.0]], np.float32)
+
+    walk_ref = hullroutes._walk_jobs(
+        [(g0_3d, s_short, e_short, 16), (g0_3d, s_long, e_long, 128), (g1_3d, s_long, e_long, 64)]
+    )
+    mover_ref = hullroutes.mover_passes_jobs(
+        [(g0_3d, s_short, e_short, 16.0), (g0_3d, s_long, e_long, 16.0), (g1_3d, s_long, e_long, 16.0)],
+        step=20.0,
+        least=16,
+    )
+    stand_ref = hullroutes._standing_jobs([(g0_3d, s_long), (g1_3d, np.array([[60.0, 0.0, 0.0]], np.float32))])
+
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    walk_flat = hullroutes._walk_jobs(
+        [(g0_flat, s_short, e_short, 16), (g0_flat, s_long, e_long, 128), (g1_flat, s_long, e_long, 64)]
+    )
+    mover_flat = hullroutes.mover_passes_jobs(
+        [(g0_flat, s_short, e_short, 16.0), (g0_flat, s_long, e_long, 16.0), (g1_flat, s_long, e_long, 16.0)],
+        step=20.0,
+        least=16,
+    )
+    stand_flat = hullroutes._standing_jobs([(g0_flat, s_long), (g1_flat, np.array([[60.0, 0.0, 0.0]], np.float32))])
+
+    for a, b in zip(walk_flat, walk_ref, strict=True):
+        np.testing.assert_array_equal(a, b)
+    for a, b in zip(mover_flat, mover_ref, strict=True):
+        np.testing.assert_array_equal(a, b)
+    for a, b in zip(stand_flat, stand_ref, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_walk_tiles_portals_before_shifts_skips_resolved_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_walk_tiles` tries portals on the already-built tile grid before building shifted grids, skipping
+    shifted-grid rasterization for groups fully resolved via portals and calling `_standing_jobs` once."""
+    # Two adjacent rooms with a pillar right on the centre-to-centre line (x=100, y=0) so straight walk fails,
+    # while the shared border at y=+/-48 is wide open so `_walk_portals` passes on the tile grid.
+    a0 = SimArea(
+        0, (0.0, 0.0, 0.0), 0, ((-60.0, -80.0, 0.0), (100.0, -80.0, 0.0), (100.0, 80.0, 0.0), (-60.0, 80.0, 0.0)), None
+    )
+    a1 = SimArea(
+        1,
+        (200.0, 0.0, 0.0),
+        0,
+        ((100.0, -80.0, 0.0), (260.0, -80.0, 0.0), (260.0, 80.0, 0.0), (100.0, 80.0, 0.0)),
+        None,
+    )
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 200.0, 0.0), (92.0, -14.0, 0.0, 108.0, 14.0, 120.0)])
+    sim = SimMap(
+        "pillar_coop",
+        2,
+        (a0, a1),
+        (SimEdge(0, 1, 200.0, 1.0, "walk"), SimEdge(1, 0, 200.0, 1.0, "walk")),
+        visibility_matrix([0, 1], {0: [0, 1], 1: [0, 1]}),
+        (),
+    )
+    shift_calls: list[int] = []
+    orig_grids = hullroutes._grids_for_requests
+
+    def _spy_grids(triangles: hullfield.MeshTriangles, requests: Any, cell: float = hullfield.CELL) -> Any:
+        shift_calls.append(len(requests))
+        return orig_grids(triangles, requests, cell)
+
+    monkeypatch.setattr(hullroutes, "_grids_for_requests", _spy_grids)
+    assert blocked_links(sim, mesh, exact=False) == frozenset()
+    # Both links passed via `_walk_portals` on the initial tile grid, so ZERO shifted grids were built.
+    assert shift_calls == []
+
+
+def test_walked_on_map_uses_aligned_sub_boxes_with_exact_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_walked_on_map` builds grid-phase-aligned tight sub-boxes instead of rasterizing the whole map when
+    the sub-boxes are smaller, and matches `_arrive(_whole_map_field(...))` bit-for-bit."""
+    # Spread three areas across a large 2400x2400 map so two nearby areas' sub-box is far smaller than map_extent.
+    a0 = SimArea(
+        0, (0.0, 0.0, 0.0), 0, ((-48.0, -48.0, 0.0), (48.0, -48.0, 0.0), (48.0, 48.0, 0.0), (-48.0, 48.0, 0.0)), None
+    )
+    a1 = SimArea(
+        1, (112.0, 0.0, 0.0), 0, ((64.0, -48.0, 0.0), (160.0, -48.0, 0.0), (160.0, 48.0, 0.0), (64.0, 48.0, 0.0)), None
+    )
+    a2 = SimArea(
+        2,
+        (2400.0, 2400.0, 0.0),
+        0,
+        ((2352.0, 2352.0, 0.0), (2448.0, 2352.0, 0.0), (2448.0, 2448.0, 0.0), (2352.0, 2448.0, 0.0)),
+        None,
+    )
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 2600.0, 2600.0, 0.0)])
+    sim = SimMap(
+        "wide_coop",
+        2,
+        (a0, a1, a2),
+        (SimEdge(0, 1, 112.0, 1.0, "walk"), SimEdge(1, 0, 112.0, 1.0, "walk")),
+        visibility_matrix([0, 1, 2], {0: [0, 1], 1: [0, 1], 2: [2]}),
+        (),
+    )
+    triangles = hullfield.mesh_triangles(mesh)
+    links = frozenset({(0, 1), (1, 0)})
+
+    def _forbid_whole_map(*_: object, **__: object) -> object:
+        raise AssertionError("_walked_on_map must use aligned sub-boxes instead of rasterizing the whole map")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hullroutes, "_whole_map_field", _forbid_whole_map)
+        got = hullroutes._walked_on_map(triangles, sim, links)
+
+    # Exact parity against the full whole-map field.
+    whole_grid = hullroutes._whole_map_field(triangles, sim)
+    areas = {a.id: a for a in sim.areas}
+    pairs = sorted(links)
+    ref_good = hullroutes._arrive(whole_grid, [(areas[a], areas[b]) for a, b in pairs])
+    ref = frozenset(p for p, ok in zip(pairs, ref_good, strict=True) if ok)
+    assert got == ref
+    assert got == links
+
+
+def test_grids_for_requests_deduplicates_exact_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_grids_for_requests` rasterizes identical `(box, z_span)` requests only once."""
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 200.0, 200.0, 0.0)])
+    triangles = hullfield.mesh_triangles(mesh)
+    box = np.array([-64.0, -64.0, 64.0, 64.0], dtype=np.float64)
+    seen_counts: list[int] = []
+    orig_hits = hullfield.field_hits_many
+
+    def _spy_hits(tris: hullfield.MeshTriangles, reqs: Any, *args: Any, **kwargs: Any) -> Any:
+        seen_counts.append(len(reqs))
+        return orig_hits(tris, reqs, *args, **kwargs)
+
+    monkeypatch.setattr(hullfield, "field_hits_many", _spy_hits)
+    grids = hullroutes._grids_for_requests(triangles, [(box, (-32.0, 160.0))] * 4)
+    assert seen_counts == [1]
+    assert len(grids) == 4
+    assert grids[0] is grids[1] is grids[2] is grids[3]
+
+
+def test_corpus_source_symlink_and_default_models_computes_openings_and_mesh_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_corpus_source` computes openings once and builds the collision mesh once even when the map folder is a
+    symlink and `default_corpus_dir()` has a `models/` directory that the corpus itself does not."""
+    from mapgen.geometry import collision  # noqa: PLC0415
+    from mapgen.sim import map as sim_map_mod  # noqa: PLC0415
+
+    fixtures = Path(__file__).parents[1] / "fixtures"
+    symlink_corpus = tmp_path / "corpus"
+    symlink_corpus.mkdir()
+    (symlink_corpus / "fixture_checkpoint").symlink_to(fixtures / "fixture_checkpoint")
+
+    # Give `default_corpus_dir()` a `models/` folder while `symlink_corpus` has none: previously
+    # `build_sim_map` fell back to `default_corpus_dir()` while `_corpus_source` resolved `None`.
+    fallback_corpus = tmp_path / "default_corpus"
+    (fallback_corpus / "models").mkdir(parents=True)
+
+    openings_calls = 0
+    orig_openings = hullfield.opening_cells_with_parts
+
+    def counted_openings(*args: Any, **kwargs: Any) -> Any:
+        nonlocal openings_calls
+        openings_calls += 1
+        return orig_openings(*args, **kwargs)
+
+    mesh_builds: list[bool] = []
+    orig_build_mesh = collision._build_collision_mesh
+
+    def counted_build_mesh(*args: Any, **kwargs: Any) -> Any:
+        mesh_builds.append(bool(kwargs.get("player_clip", False)))
+        return orig_build_mesh(*args, **kwargs)
+
+    hullroutes._OPENINGS_CACHE.clear()
+    collision._COLLISION_MESH_CACHE.clear()
+    monkeypatch.setattr(hullfield, "opening_cells_with_parts", counted_openings)
+    monkeypatch.setattr(collision, "_build_collision_mesh", counted_build_mesh)
+    monkeypatch.setattr(sim_map_mod, "default_corpus_dir", lambda: fallback_corpus)
+    monkeypatch.setattr(regions, "sim_cache_dir", lambda: tmp_path / "sim_cache")
+
+    sim, mesh = regions._corpus_source(symlink_corpus, "fixture_checkpoint")
+    assert openings_calls == 1
+    assert mesh_builds == [True]
+    assert mesh.openings is not None
+    assert sim.ray_visibility is not None
+
+    # Ray visibility built with `player_clip=True` must match `player_clip=False` bit-for-bit.
+    bsp = symlink_corpus / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    sight_only_mesh = collision.load_collision_mesh(bsp, player_clip=False)
+    ref_vis = sim.with_ray_visibility(sight_only_mesh).ray_visibility
+    assert ref_vis is not None
+    assert np.array_equal(sim.ray_visibility, ref_vis)
+
+    # Cold recomputation of openings must match bit-for-bit.
+    hullroutes._OPENINGS_CACHE.clear()
+    fresh = hullroutes.with_openings(sim, sim.collision_mesh(symlink_corpus, player_clip=True), bsp, None)
+    assert openings_calls == 2
+    assert fresh.openings is not None
+    assert np.array_equal(mesh.openings.keys, fresh.openings.keys)
+    assert np.array_equal(mesh.openings.low, fresh.openings.low)
+    assert np.array_equal(mesh.openings.high, fresh.openings.high)
+    assert np.array_equal(mesh.openings.mask, fresh.openings.mask)
+    assert np.array_equal(mesh.openings.clip, fresh.openings.clip)
+
+
+def test_load_collision_mesh_cache_isolates_copies_and_bounds_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`load_collision_mesh` reuses geometry via shallow copies without leaking caller attributes and stays bounded."""
+    import shutil  # noqa: PLC0415
+
+    from mapgen.geometry import collision  # noqa: PLC0415
+
+    fixtures = Path(__file__).parents[1] / "fixtures"
+    bsp_a = fixtures / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+    bsp_b = tmp_path / "fixture_checkpoint_copy.bsp"
+    shutil.copy2(bsp_a, bsp_b)
+
+    builds = 0
+    orig_build = collision._build_collision_mesh
+
+    def counted_build(*args: Any, **kwargs: Any) -> Any:
+        nonlocal builds
+        builds += 1
+        return orig_build(*args, **kwargs)
+
+    collision._COLLISION_MESH_CACHE.clear()
+    monkeypatch.setattr(collision, "_build_collision_mesh", counted_build)
+
+    first = collision.load_collision_mesh(bsp_a, player_clip=True)
+    first.walked = np.zeros((0, 4, 3), dtype=np.float64)
+    second = collision.load_collision_mesh(bsp_a, player_clip=True)
+    assert builds == 1
+    assert first is not second
+    assert second.walked is None
+    assert first.faces is second.faces
+
+    # Loading two more distinct entries must evict the oldest to keep the cache bounded.
+    collision.load_collision_mesh(bsp_a, player_clip=False)
+    collision.load_collision_mesh(bsp_b, player_clip=True)
+    assert builds == 3
+    assert len(collision._COLLISION_MESH_CACHE) == collision._COLLISION_MESH_CACHE_MAX

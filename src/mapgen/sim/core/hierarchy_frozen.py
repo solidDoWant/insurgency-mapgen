@@ -20,11 +20,21 @@ import optax
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
+    FLAT_DEPLOY_UTILITY_IDX,
+    FLAT_THROW_UNDERHAND_IDX,
+    LEGACY_V2_ACTION_LAYOUT_VERSION,
+    LEGACY_V2_FLAT_ACTION_DIM,
+    LEGACY_V3_ACTION_LAYOUT_VERSION,
+    MAX_PITCH_DELTA_DEG,
+    MAX_YAW_DELTA_DEG,
     PICKUP_ORDER_OBS_DIM,
+    ThrowPolicyFn,
     action_layout_version_from_meta,
     decode_per_agent_flat_actions_for_layout,
     pickup_order_obs_dim,
+    slice_flat_action_for_layout,
 )
+from mapgen.sim.core.adapters_actions import _THROW_THRESHOLD, _decode_legacy_ordnance_kind
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.checkpoint import (
     LoadedCorePolicy,
@@ -36,17 +46,39 @@ from mapgen.sim.core.checkpoint import (
     enemy_set_spec_from_meta,
     mup_base_width_from_meta,
 )
-from mapgen.sim.core.explosives import ORD_NONE, make_ordnance_action
+from mapgen.sim.core.explosives import (
+    DEFAULT_C4_THROW_SPEED,
+    DEFAULT_GL_LAUNCH_SPEED,
+    DEFAULT_ROCKET_START_SPEED,
+    NUM_ORD_KINDS,
+    ORD_C4,
+    ORD_FRAG,
+    ORD_GL_40MM,
+    ORD_GL_40MM_SMOKE,
+    ORD_NONE,
+    ORD_ROCKET,
+    UNDERHAND_C4_THROW_SPEED,
+    UNDERHAND_C4_UP_VEL,
+    UNDERHAND_THROW_SPEED,
+    UNDERHAND_UP_VEL,
+    OrdnanceAction,
+    make_ordnance_action,
+    ordnance_action_mask,
+    view_throw_velocity,
+)
 from mapgen.sim.core.hierarchy_directives import (
     HIERARCHY_VERSION,
     L1_DIRECTIVE_DIM,
     L2_ORDER_DIM,
     LEGACY_L1_DIRECTIVE_DIM,
+    L1Directive,
     l0_directive_obs_dim,
     l1_order_obs_dim,
+    project_l1_directive_obs,
 )
-from mapgen.sim.core.movement import MoveAction
-from mapgen.sim.core.state import BucketCaps
+from mapgen.sim.core.movement import MoveAction, wrap_yaw
+from mapgen.sim.core.objectives import ObjectiveRules
+from mapgen.sim.core.state import BucketCaps, SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import (
     COOKING_OBS_DIM,
     ENEMY_SET_DIM,
@@ -59,10 +91,13 @@ from mapgen.sim.core.step import (
     OBS_LAYOUT_VERSION,
     ORDNANCE_STOCK_OBS_DIM,
     SimAction,
+    _build_obs,
+    _resolve_rules_and_max_ticks,
     l0_obs_dim,
     obs_dim,
     v8_obs_to_v7_obs,
 )
+from mapgen.sim.env_contract import PRNGKey
 from mapgen.sim.rl_dist import hybrid_bernoulli_mode, tanh_gaussian_mode
 from mapgen.sim.rl_norm import obs_min_std_from_meta
 from mapgen.sim.rl_rnn import GRUCellBlock
@@ -673,3 +708,167 @@ def blend_order_and_lower_action(order_act: SimAction, lower_act: SimAction) -> 
         ),
     )
     return SimAction(move=move, combat=combat, ordnance=ordnance)
+
+
+def _compute_l0_throw_vel_for_kind(
+    throw_kind_ba: jax.Array,
+    throw_yaw: jax.Array,
+    throw_pitch: jax.Array,
+    stance: jax.Array,
+    thrower_vel: jax.Array,
+    *,
+    throw_underhand: jax.Array,
+) -> jax.Array:
+    """Compute on-device 3D launch velocity for each ordnance kind using stance, speed, and throw mode."""
+    hand_vel = view_throw_velocity(
+        throw_yaw,
+        throw_pitch,
+        stance,
+        thrower_vel=thrower_vel,
+        underhand=throw_underhand,
+        underhand_speed=UNDERHAND_THROW_SPEED,
+        underhand_up_vel=UNDERHAND_UP_VEL,
+    )
+    c4_vel = view_throw_velocity(
+        throw_yaw,
+        throw_pitch,
+        stance,
+        speed=DEFAULT_C4_THROW_SPEED,
+        thrower_vel=thrower_vel,
+        underhand=throw_underhand,
+        underhand_speed=UNDERHAND_C4_THROW_SPEED,
+        underhand_up_vel=UNDERHAND_C4_UP_VEL,
+    )
+    gl_vel = view_throw_velocity(
+        throw_yaw,
+        throw_pitch,
+        stance,
+        speed=DEFAULT_GL_LAUNCH_SPEED,
+        thrower_vel=thrower_vel,
+    )
+    rocket_vel = view_throw_velocity(
+        throw_yaw,
+        throw_pitch,
+        stance,
+        speed=DEFAULT_ROCKET_START_SPEED,
+        thrower_vel=thrower_vel,
+    )
+    is_gl = (throw_kind_ba == jnp.int8(ORD_GL_40MM)) | (throw_kind_ba == jnp.int8(ORD_GL_40MM_SMOKE))
+    is_rocket = throw_kind_ba == jnp.int8(ORD_ROCKET)
+    is_c4 = throw_kind_ba == jnp.int8(ORD_C4)
+    return jnp.where(
+        is_gl[..., None],
+        gl_vel,
+        jnp.where(is_rocket[..., None], rocket_vel, jnp.where(is_c4[..., None], c4_vel, hand_vel)),
+    ).astype(jnp.float32)
+
+
+def make_l0_throw_policy(
+    l0_policy: LoadedCorePolicy,
+    config: SimConfig,
+    *,
+    tables: SimStaticTables | None = None,
+    max_ticks: int | None = None,
+    rules: ObjectiveRules | None = None,
+    default_throw_kind: int = ORD_FRAG,
+    allow_cook: bool = True,
+) -> ThrowPolicyFn:
+    """Wrap a frozen Level-0 :class:`LoadedCorePolicy` as a pure-JAX :class:`ThrowPolicyFn`.
+
+    Evaluates ``l0_policy`` per agent on-device (``stop_gradient``-wrapped, zero nested
+    ``jax.jit``, no host copies) with a body-relative directive aimed at ``target_xy``, and
+    converts L0's learned aim (yaw/pitch), throw mode (overhand/underhand), and hold-to-cook
+    control into an :class:`OrdnanceAction` with on-device 3D launch velocity accounting for
+    thrower stance and velocity.
+    """
+    validate_lower_policy_obs_dim(l0_policy, config.caps, role="l0 throw policy")
+    _, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
+    l0_h_dim = policy_hidden_dim(l0_policy)
+    act_ver = policy_action_layout_version(l0_policy, config.caps)
+    meta_act_dim = int(l0_policy.meta.get("action_dim", FLAT_ACTION_DIM))
+    is_legacy = act_ver < LEGACY_V3_ACTION_LAYOUT_VERSION or meta_act_dim == LEGACY_V2_FLAT_ACTION_DIM
+    eff_ver = LEGACY_V2_ACTION_LAYOUT_VERSION if meta_act_dim == LEGACY_V2_FLAT_ACTION_DIM else act_ver
+    default_kind_i8 = jnp.int8(default_throw_kind)
+
+    def _l0_throw_policy(
+        state: SimState,
+        key: PRNGKey,
+        agent_indices: jax.Array,
+        target_xy: jax.Array,
+    ) -> OrdnanceAction:
+        del key, agent_indices
+        batch_size, num_agents = state.agents.alive.shape
+        obs_all = _build_obs(state, config, max_ticks=resolved_max_ticks, tables=tables)
+        delta_xy = target_xy.astype(jnp.float32) - state.agents.pos[..., :2]
+        watch_yaw = jnp.rad2deg(jnp.arctan2(delta_xy[..., 1], delta_xy[..., 0])).astype(jnp.float32)
+        is_cooking = (state.agents.cooking_kind > jnp.int8(ORD_NONE)) & (
+            state.agents.cooking_kind < jnp.int8(NUM_ORD_KINDS)
+        )
+        eff_kind = jnp.where(is_cooking, state.agents.cooking_kind, default_kind_i8).astype(jnp.int8)
+        throw_directive = L1Directive(
+            has_directive=jnp.ones((batch_size, num_agents), dtype=jnp.bool_),
+            target_xy=target_xy.astype(jnp.float32),
+            watch_yaw=watch_yaw,
+            urgency=jnp.ones((batch_size, num_agents), dtype=jnp.float32),
+            utility_intent=jnp.ones((batch_size, num_agents), dtype=jnp.bool_),
+            utility_kind=eff_kind,
+        )
+        dir_obs = project_l1_directive_obs(throw_directive, state.agents)
+        ord_mask_all = ordnance_action_mask(state.agents, state.pickups, state.world)
+        zero_hidden = jnp.zeros((batch_size, num_agents, l0_h_dim), dtype=jnp.float32)
+        done_reset = jnp.ones((batch_size,), dtype=jnp.bool_)
+        l0_raw, _ = eval_frozen_policy_per_agent(
+            l0_policy,
+            obs_all,
+            zero_hidden,
+            done_reset,
+            suffix_all=dir_obs,
+            categorical_masks=(ord_mask_all,),
+        )
+        l0_act = jnp.clip(
+            slice_flat_action_for_layout(l0_raw, action_layout_version=act_ver),
+            jnp.float32(-1.0),
+            jnp.float32(1.0),
+        )
+        throw_yaw = wrap_yaw(state.agents.yaw + l0_act[..., 2] * jnp.float32(MAX_YAW_DELTA_DEG))
+        throw_pitch = jnp.clip(
+            state.agents.pitch + l0_act[..., 3] * jnp.float32(MAX_PITCH_DELTA_DEG),
+            jnp.float32(-89.0),
+            jnp.float32(89.0),
+        )
+        if is_legacy:
+            throw_kind = _decode_legacy_ordnance_kind(l0_act, action_layout_version=eff_ver)
+            detonate_c4 = l0_act[..., 13] > jnp.float32(_THROW_THRESHOLD)
+            throw_underhand = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+            hold_cook = throw_kind > jnp.int8(ORD_NONE)
+            immediate_throw = jnp.ones((batch_size, num_agents), dtype=jnp.bool_)
+        else:
+            deploy = l0_act[..., FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(_THROW_THRESHOLD)
+            throw_underhand = l0_act[..., FLAT_THROW_UNDERHAND_IDX] > jnp.float32(0.0)
+            throw_kind = eff_kind
+            detonate_c4 = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+            if allow_cook:
+                hold_cook = deploy
+                immediate_throw = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+            else:
+                hold_cook = jnp.ones((batch_size, num_agents), dtype=jnp.bool_)
+                immediate_throw = jnp.ones((batch_size, num_agents), dtype=jnp.bool_)
+
+        throw_vel = _compute_l0_throw_vel_for_kind(
+            throw_kind,
+            throw_yaw,
+            throw_pitch,
+            state.agents.stance,
+            state.agents.vel,
+            throw_underhand=throw_underhand,
+        )
+        return make_ordnance_action(
+            throw_kind=throw_kind,
+            throw_vel=throw_vel,
+            detonate_c4=detonate_c4,
+            hold_cook=hold_cook,
+            throw_underhand=throw_underhand,
+            immediate_throw=immediate_throw,
+        )
+
+    return _l0_throw_policy

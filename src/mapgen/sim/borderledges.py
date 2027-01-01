@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 RISE: Final = hullfield.STEP_HEIGHT / 2
 # Links whose fields are filled and walked together: bounds the memory.
 _TOGETHER: Final = 64
+_TOGETHER_GPU: Final = 256
 SCHEMA_NAME: Final = "mapgen-border-ledges"
 SCHEMA_VERSION: Final = 1
 _SHIFTS: Final = ((0.0, 0.0), *hullroutes._GRID_SHIFTS)
@@ -79,6 +80,14 @@ def _floors_at_flat(  # noqa: PLR0917
     return result
 
 
+def _flat_batch_cap(n: int) -> int:
+    """Power-of-4 batch cap for `_floors_at_flat` (`64, 256, ...`) to keep XLA compilations minimal."""
+    cap = _TOGETHER
+    while cap < n:
+        cap <<= 2
+    return cap
+
+
 def _settled(grids: Sequence[tuple[Any, ...]], feet: _Points) -> _Points:
     """`feet` (link, place, 3) at the height of the floor a hull stands on there, each link on its own field."""
     if grids and all(len(g) == 6 for g in grids):
@@ -86,19 +95,23 @@ def _settled(grids: Sequence[tuple[Any, ...]], feet: _Points) -> _Points:
         groups: dict[int, list[int]] = {}
         for k, g in enumerate(grids):
             groups.setdefault(id(g[0]), []).append(k)
-        for members in groups.values():
-            flat_floors, flat_free = grids[members[0]][0], grids[members[0]][1]
-            n = len(members)
-            pad_n = _TOGETHER - n
-            origins = np.pad(np.stack([np.asarray(grids[k][2], np.float32) for k in members]), ((0, pad_n), (0, 0)))
-            offsets = np.pad(np.array([int(grids[k][3]) for k in members], np.int32), (0, pad_n))
-            nxs = np.pad(np.array([int(grids[k][4]) for k in members], np.int32), (0, pad_n), constant_values=1)
-            nys = np.pad(np.array([int(grids[k][5]) for k in members], np.int32), (0, pad_n), constant_values=1)
-            padded_feet = np.pad(feet[members], ((0, pad_n), (0, 0), (0, 0)))
-            with JAX_DEVICE_LOCK:
+        pending: list[tuple[jax.Array, list[int]]] = []
+        with JAX_DEVICE_LOCK:
+            for members in groups.values():
+                flat_floors, flat_free = grids[members[0]][0], grids[members[0]][1]
+                n = len(members)
+                pad_n = _flat_batch_cap(n) - n
+                origins = np.pad(np.stack([np.asarray(grids[k][2], np.float32) for k in members]), ((0, pad_n), (0, 0)))
+                offsets = np.pad(np.array([int(grids[k][3]) for k in members], np.int32), (0, pad_n))
+                nxs = np.pad(np.array([int(grids[k][4]) for k in members], np.int32), (0, pad_n), constant_values=1)
+                nys = np.pad(np.array([int(grids[k][5]) for k in members], np.int32), (0, pad_n), constant_values=1)
+                padded_feet = np.pad(feet[members], ((0, pad_n), (0, 0), (0, 0)))
                 put = jax.device_put((origins, offsets, nxs, nys, padded_feet))
-                heights = _floors_at_flat(flat_floors, flat_free, *put)
-                z[members] = np.asarray(heights)[:n]
+                pending.append((_floors_at_flat(flat_floors, flat_free, *put), members))
+            if pending:
+                host_heights = jax.device_get([item[0] for item in pending])
+                for (_, members), heights in zip(pending, host_heights, strict=True):
+                    z[members] = np.asarray(heights)[: len(members)]
         return np.concatenate([feet[..., :2], np.where(np.isfinite(z), z, feet[..., 2])[..., None]], axis=-1)
 
     bucket = hullroutes._GRID_BUCKET
@@ -131,10 +144,11 @@ def _climbed(
     centers = np.array([[areas[a].center, areas[b].center] for a, b in links], np.float32)
     borders = np.array([[p[0] for p in hullroutes._portals(areas[a], areas[b])] for a, b in links], np.float32)
     strides = 1 << (max(hullroutes._strides(c[:1], c[1:]) for c in centers) - 1).bit_length()
+    batch = _TOGETHER_GPU if jax.default_backend() == "gpu" else _TOGETHER
     for shift in _SHIFTS:
         left = np.flatnonzero(~good)
-        for first in range(0, len(left), _TOGETHER):
-            some = left[first : first + _TOGETHER]
+        for first in range(0, len(left), batch):
+            some = left[first : first + batch]
             places = np.concatenate([centers[some], borders[some]], axis=1).astype(np.float64)
             low, high = places.min(axis=1), places.max(axis=1)
             around = np.concatenate([low[:, :2] - hullfield.PAD, high[:, :2] + hullfield.PAD], axis=1)

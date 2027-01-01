@@ -1392,14 +1392,21 @@ def source_stamp(bsp_path: Path, models_root: Path | None = None) -> dict[str, s
 
 
 def cached_sim_map(
-    bsp_path: Path, cache: Path, build: Callable[[Path], SimMap], *, models_root: Path | None = None
+    bsp_path: Path,
+    cache: Path,
+    build: Callable[[Path], SimMap],
+    *,
+    models_root: Path | None = None,
+    mesh_models_root: Path | None = None,
 ) -> tuple[SimMap, bool]:
     """The simulator map of `bsp_path` with its ray visibility, and whether it came from `cache`.
 
     A cached map is used only when its stamp (`source_stamp`) fits the BSP and the `.nav` now on disk and this code;
     otherwise `build` makes it, the rays are added, the files are written to `cache` and read back.
     `models_root`, when the caller's `build` uses one other than the BSP's corpus folder, goes into the stamp,
-    so a map built with other models is not reused."""
+    so a map built with other models is not reused. `mesh_models_root` overrides only the models folder used to load
+    the ray-visibility mesh (without changing the stamp), so callers whose `build` passes an explicit `models_root`
+    reuse the same collision mesh cache entry."""
     target = cache / f"{bsp_path.stem}{_MAP_SUFFIX}"
     stamp = source_stamp_path(target)
     sources = source_stamp(bsp_path, models_root)
@@ -1411,7 +1418,10 @@ def cached_sim_map(
     except (OSError, ValueError, SimMapError):
         pass
     sim = build(bsp_path)
-    sim = sim.with_ray_visibility(sim.collision_mesh(models_root))
+    ray_models_root = models_root if mesh_models_root is None else mesh_models_root
+    # `with_ray_visibility` only casts sight rays (which exclude `clip_faces`), so loading with `player_clip=True`
+    # yields bit-identical ray visibility while hitting the same in-process collision mesh cache as `build_sim_map`.
+    sim = sim.with_ray_visibility(sim.collision_mesh(ray_models_root, player_clip=True))
     write_sim_map(sim, cache)
     stamp.write_bytes(dumps(sources))
     # The files round every float, so the map is read back: a run that built it plays the same map, with the

@@ -102,9 +102,12 @@ _GRID_BUCKET: Final = 256
 # Batch size for building hull fields on GPU (`_fields_for_requests` and `_build_box_tiles`).
 _GPU_FIELD_BATCH: Final = 32
 # Cell-budgeted GPU batch limits for `_grids_for_requests`: keep total cells per `build_gpu_field_batch`
-# call inside the 1M scan ladder while bounding per-call box count.
+# call inside the 1M scan ladder while matching the 256-box GPU dedup ladder.
 _GPU_BATCH_MAX_CELLS: Final = 512_000
-_GPU_BATCH_MAX_BOXES: Final = 128
+_GPU_BATCH_MAX_BOXES: Final = 256
+# Minimum link batch size and step bucket on GPU (power-of-4 ladders cut XLA recompiles by 4-6x).
+_GPU_MIN_LINKS: Final = 256
+_GPU_MIN_STEPS: Final = 64
 # Field data (bytes) filled and walked in one batch (`_stack_bytes`), on the CPU and on an accelerator: the
 # accelerator cap keeps a worker within its share of the device (`_DEVICE_WORKER_BYTES`).
 _STACK_BYTES_CPU: Final = 64 * 1024**2
@@ -320,6 +323,28 @@ def _stack_padded_grids(
     return fl_d, fr_d
 
 
+def _batch_links(n: int, least: int, *, on_gpu: bool) -> int:
+    """Padded link count for one walk/fit chunk: power-of-4 ladder (`>= 256`) on GPU to minimize XLA
+    compilations, power-of-2 (`>= least`) on CPU to avoid redundant work."""
+    if on_gpu:
+        target = max(_GPU_MIN_LINKS, least, n)
+        cap = _GPU_MIN_LINKS
+        while cap < target:
+            cap <<= 2
+        return min(cap, _CHUNK)
+    return max(least, 1 << max(n - 1, 0).bit_length())
+
+
+def _step_bucket(steps: int, *, on_gpu: bool) -> int:
+    """Compiled stride/tick bucket: power-of-4 ladder (`64, 256, 1024, ...`) on GPU, exact power-of-2 on CPU."""
+    if not on_gpu:
+        return steps
+    cap = _GPU_MIN_STEPS
+    while cap < steps:
+        cap <<= 2
+    return cap
+
+
 @functools.partial(jax.jit, static_argnames=("ticks",))
 def _mover_walk_stacked_flat(  # noqa: PLR0917
     flat_floors: jax.Array,
@@ -333,11 +358,12 @@ def _mover_walk_stacked_flat(  # noqa: PLR0917
     step: jax.Array,
     reach: jax.Array,
     most_fall: jax.Array,
+    moves: jax.Array,
     *,
     ticks: int,
 ) -> jax.Array:
     """`_mover_walk_links` over flat-indexed `(cells_pad, LAYERS)` buffers: link k reads its field at
-    `offsets[k]` with shape `(nxs[k], nys[k])` and origin `origins[k]`."""
+    `offsets[k]` with shape `(nxs[k], nys[k])`, origin `origins[k]`, and takes `moves[k]` ticks."""
 
     def one(  # noqa: PLR0917
         origin: jax.Array,
@@ -347,21 +373,23 @@ def _mover_walk_stacked_flat(  # noqa: PLR0917
         start: jax.Array,
         end: jax.Array,
         reach_i: jax.Array,
+        move_i: jax.Array,
     ) -> jax.Array:
         grid = (flat_floors, flat_free, origin, offset, nx, ny)
 
-        def tick(here: jax.Array, _: None) -> tuple[jax.Array, jax.Array]:
+        def tick(here: jax.Array, idx: jax.Array) -> tuple[jax.Array, jax.Array]:
             offset_xy = end[:2] - here[:2]
             move = offset_xy * jnp.minimum(1.0, step / jnp.maximum(jnp.linalg.norm(offset_xy), 1e-6))
             target = here.at[:2].add(move)
             moved = hullfield.hull_move_substeps(grid, here, target, hullfield.STANCE_HEIGHTS[0])
-            return moved, here[2] - moved[2]
+            made = idx < move_i
+            return jnp.where(made, moved, here), jnp.where(made, here[2] - moved[2], jnp.float32(-jnp.inf))
 
-        there, falls = jax.lax.scan(tick, start, None, length=ticks)
+        there, falls = jax.lax.scan(tick, start, jnp.arange(ticks, dtype=jnp.int32), length=ticks)
         close: jax.Array = (jnp.linalg.norm((there - end)[:2]) <= reach_i) & (jnp.abs(there[2] - end[2]) < reach_i)
         return close & (falls.max() <= most_fall)
 
-    result: jax.Array = jax.vmap(one)(origins, offsets, nxs, nys, starts, ends, reach)
+    result: jax.Array = jax.vmap(one)(origins, offsets, nxs, nys, starts, ends, reach, moves)
     return result
 
 
@@ -396,49 +424,64 @@ def _pad_rows(a: npt.NDArray[Any], part: slice, links: int, n: int, *, fill: int
     return np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1), constant_values=fill)
 
 
-def _mover_passes_flat_group(
+def _mover_passes_flat_groups(
     jobs: Sequence[
         tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], float | npt.NDArray[np.float32]]
     ],
     reaches_list: Sequence[npt.NDArray[np.float32]],
-    members: Sequence[int],
+    flat_groups: Mapping[tuple[int, int], Sequence[tuple[int, int]]],
     *,
-    ticks: int,
     step_f32: np.float32,
     fall_f32: np.float32,
     least: int,
+    on_gpu: bool,
     out: list[npt.NDArray[np.bool_]],
 ) -> None:
-    """Execute one `(ticks, flat_buffer)` group of `mover_passes_jobs` directly on flat VRAM buffers."""
-    flat_floors, flat_free = jobs[members[0]][0][0], jobs[members[0]][0][1]
-    counts = [len(jobs[j][1]) for j in members]
-    origins, offsets, nxs, nys = _pack_flat_meta([jobs[j][0] for j in members], counts)
-    starts = np.concatenate([jobs[j][1] for j in members]).astype(np.float32)
-    ends = np.concatenate([jobs[j][2] for j in members]).astype(np.float32)
-    reaches = np.concatenate([reaches_list[j] for j in members]).astype(np.float32)
-    passes = np.zeros(len(starts), np.bool_)
+    """Execute all flat-buffer groups of `mover_passes_jobs` with pipelined launches and a single D2H sync."""
+    if not flat_groups:
+        return
+    pending: list[tuple[jax.Array, int, npt.NDArray[np.bool_], slice]] = []
+    scatter: list[tuple[Sequence[tuple[int, int]], npt.NDArray[np.bool_]]] = []
     with JAX_DEVICE_LOCK:
-        for begin in range(0, len(starts), _CHUNK):
-            n = min(_CHUNK, len(starts) - begin)
-            links = max(least, 1 << max(n - 1, 0).bit_length())
-            part = slice(begin, begin + n)
-            put = jax.device_put(
-                (
-                    _pad_rows(origins, part, links, n),
-                    _pad_rows(offsets, part, links, n),
-                    _pad_rows(nxs, part, links, n, fill=1),
-                    _pad_rows(nys, part, links, n, fill=1),
-                    _pad_rows(starts, part, links, n),
-                    _pad_rows(ends, part, links, n),
-                    _pad_rows(reaches, part, links, n),
+        for (compiled_ticks, _), members in flat_groups.items():
+            flat_floors, flat_free = jobs[members[0][0]][0][0], jobs[members[0][0]][0][1]
+            counts = [len(jobs[j][1]) for j, _ in members]
+            origins, offsets, nxs, nys = _pack_flat_meta([jobs[j][0] for j, _ in members], counts)
+            starts = np.concatenate([jobs[j][1] for j, _ in members]).astype(np.float32)
+            ends = np.concatenate([jobs[j][2] for j, _ in members]).astype(np.float32)
+            reaches = np.concatenate([reaches_list[j] for j, _ in members]).astype(np.float32)
+            moves = np.concatenate([np.full(c, t, np.int32) for (_, t), c in zip(members, counts, strict=True)])
+            passes = np.zeros(len(starts), np.bool_)
+            scatter.append((members, passes))
+            for begin in range(0, len(starts), _CHUNK):
+                n = min(_CHUNK, len(starts) - begin)
+                links = _batch_links(n, least, on_gpu=on_gpu)
+                part = slice(begin, begin + n)
+                put = jax.device_put(
+                    (
+                        _pad_rows(origins, part, links, n),
+                        _pad_rows(offsets, part, links, n),
+                        _pad_rows(nxs, part, links, n, fill=1),
+                        _pad_rows(nys, part, links, n, fill=1),
+                        _pad_rows(starts, part, links, n),
+                        _pad_rows(ends, part, links, n),
+                        _pad_rows(reaches, part, links, n),
+                        _pad_rows(moves, part, links, n, fill=1),
+                    )
                 )
-            )
-            result = _mover_walk_stacked_flat(flat_floors, flat_free, *put[:6], step_f32, put[6], fall_f32, ticks=ticks)
-            passes[part] = np.asarray(result)[:n]
-    at = 0
-    for j in members:
-        out[j] = passes[at : at + len(jobs[j][1])]
-        at += len(jobs[j][1])
+                result = _mover_walk_stacked_flat(
+                    flat_floors, flat_free, *put[:6], step_f32, put[6], fall_f32, put[7], ticks=compiled_ticks
+                )
+                pending.append((result, n, passes, part))
+        if pending:
+            host_results = jax.device_get([item[0] for item in pending])
+            for (_, n, passes, part), arr in zip(pending, host_results, strict=True):
+                passes[part] = np.asarray(arr)[:n]
+    for members, passes in scatter:
+        at = 0
+        for j, _ in members:
+            out[j] = passes[at : at + len(jobs[j][1])]
+            at += len(jobs[j][1])
 
 
 def mover_passes_jobs(
@@ -449,13 +492,15 @@ def mover_passes_jobs(
     step: float,
     least: int = _MIN_BATCH,
     most_fall: float = math.inf,
+    min_ticks: int = 0,
 ) -> list[npt.NDArray[np.bool_]]:
     """`mover_passes` of each job ``(grid, starts, ends, reach)``, with flat-indexed fields walked directly in place
     and 3D fields of one padded shape and the same compiled tick bucket stacked into few device calls."""
     out = [np.zeros(len(job[1]), np.bool_) for job in jobs]
     padded: dict[int, tuple[Any, Any, npt.NDArray[np.float32]]] = {}
     reaches_list: list[npt.NDArray[np.float32]] = []
-    flat_groups: dict[tuple[int, int], list[int]] = {}
+    on_gpu = jax.default_backend() == "gpu"
+    flat_groups: dict[tuple[int, int], list[tuple[int, int]]] = {}
     groups: dict[tuple[int, tuple[int, ...]], list[int]] = {}
     for j, (grid, starts, ends, reach) in enumerate(jobs):
         reaches_list.append(np.broadcast_to(np.asarray(reach, np.float32), len(starts)).copy())
@@ -463,18 +508,17 @@ def mover_passes_jobs(
             continue
         longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
         ticks = _SLACK * math.ceil(longest / step) + 2
-        ticks = 1 << (ticks - 1).bit_length()
+        ticks = max(min_ticks, 1 << (ticks - 1).bit_length())
         if _is_flat_grid(grid):
-            flat_groups.setdefault((ticks, id(grid[0])), []).append(j)
+            flat_groups.setdefault((_step_bucket(ticks, on_gpu=on_gpu), id(grid[0])), []).append((j, ticks))
         else:
             padded[j] = _pad_grid_for_stack(grid)
             groups.setdefault((ticks, tuple(padded[j][0].shape)), []).append(j)
     step_f32 = np.float32(step)
     fall_f32 = np.float32(most_fall)
-    for (ticks, _), members in flat_groups.items():
-        _mover_passes_flat_group(
-            jobs, reaches_list, members, ticks=ticks, step_f32=step_f32, fall_f32=fall_f32, least=least, out=out
-        )
+    _mover_passes_flat_groups(
+        jobs, reaches_list, flat_groups, step_f32=step_f32, fall_f32=fall_f32, least=least, on_gpu=on_gpu, out=out
+    )
     for (ticks, shape), members in sorted(groups.items()):
         size = 2 * int(np.prod(shape)) * 4
         most = 1 << max(0, (max(1, _stack_bytes() // size)).bit_length() - 1)
@@ -606,11 +650,12 @@ def _walk_stacked_flat(  # noqa: PLR0917
     nys: jax.Array,
     starts: jax.Array,
     ends: jax.Array,
+    moves: jax.Array,
     *,
     strides: int,
 ) -> jax.Array:
     """`_walk_links` over flat-indexed `(cells_pad, LAYERS)` buffers: link k reads its field at `offsets[k]`
-    with shape `(nxs[k], nys[k])` and origin `origins[k]`."""
+    with shape `(nxs[k], nys[k])`, origin `origins[k]`, and makes `moves[k]` moves inside `strides`."""
 
     def one(  # noqa: PLR0917
         origin: jax.Array,
@@ -619,49 +664,63 @@ def _walk_stacked_flat(  # noqa: PLR0917
         ny: jax.Array,
         start: jax.Array,
         end: jax.Array,
+        move: jax.Array,
     ) -> jax.Array:
         grid = (flat_floors, flat_free, origin, offset, nx, ny)
-        return hullfield.link_passable(grid, start, end, hullfield.STANCE_HEIGHTS[0], strides)
+        return hullfield.link_passable(grid, start, end, hullfield.STANCE_HEIGHTS[0], strides, moves=move)
 
-    result: jax.Array = jax.vmap(one)(origins, offsets, nxs, nys, starts, ends)
+    result: jax.Array = jax.vmap(one)(origins, offsets, nxs, nys, starts, ends, moves)
     return result
 
 
-def _walk_flat_group(
+def _walk_flat_groups(
     jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], int]],
-    members: Sequence[int],
+    flat_groups: Mapping[tuple[int, int], Sequence[int]],
     *,
-    strides: int,
+    on_gpu: bool,
     out: list[npt.NDArray[np.bool_]],
 ) -> None:
-    """Execute one `(strides, flat_buffer)` group of `_walk_jobs` directly on flat VRAM buffers."""
-    flat_floors, flat_free = jobs[members[0]][0][0], jobs[members[0]][0][1]
-    counts = [len(jobs[j][1]) for j in members]
-    origins, offsets, nxs, nys = _pack_flat_meta([jobs[j][0] for j in members], counts)
-    starts = np.concatenate([jobs[j][1] for j in members]).astype(np.float32)
-    ends = np.concatenate([jobs[j][2] for j in members]).astype(np.float32)
-    passes = np.zeros(len(starts), np.bool_)
+    """Execute all flat-buffer groups of `_walk_jobs` with pipelined launches and a single D2H sync."""
+    if not flat_groups:
+        return
+    pending: list[tuple[jax.Array, int, npt.NDArray[np.bool_], slice]] = []
+    scatter: list[tuple[Sequence[int], npt.NDArray[np.bool_]]] = []
     with JAX_DEVICE_LOCK:
-        for begin in range(0, len(starts), _CHUNK):
-            n = min(_CHUNK, len(starts) - begin)
-            links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
-            part = slice(begin, begin + n)
-            put = jax.device_put(
-                (
-                    _pad_rows(origins, part, links, n),
-                    _pad_rows(offsets, part, links, n),
-                    _pad_rows(nxs, part, links, n, fill=1),
-                    _pad_rows(nys, part, links, n, fill=1),
-                    _pad_rows(starts, part, links, n),
-                    _pad_rows(ends, part, links, n),
+        for (compiled_strides, _), members in flat_groups.items():
+            flat_floors, flat_free = jobs[members[0]][0][0], jobs[members[0]][0][1]
+            counts = [len(jobs[j][1]) for j in members]
+            origins, offsets, nxs, nys = _pack_flat_meta([jobs[j][0] for j in members], counts)
+            starts = np.concatenate([jobs[j][1] for j in members]).astype(np.float32)
+            ends = np.concatenate([jobs[j][2] for j in members]).astype(np.float32)
+            moves = np.concatenate([np.full(c, jobs[j][3], np.int32) for j, c in zip(members, counts, strict=True)])
+            passes = np.zeros(len(starts), np.bool_)
+            scatter.append((members, passes))
+            for begin in range(0, len(starts), _CHUNK):
+                n = min(_CHUNK, len(starts) - begin)
+                links = _batch_links(n, _MIN_BATCH, on_gpu=on_gpu)
+                part = slice(begin, begin + n)
+                put = jax.device_put(
+                    (
+                        _pad_rows(origins, part, links, n),
+                        _pad_rows(offsets, part, links, n),
+                        _pad_rows(nxs, part, links, n, fill=1),
+                        _pad_rows(nys, part, links, n, fill=1),
+                        _pad_rows(starts, part, links, n),
+                        _pad_rows(ends, part, links, n),
+                        _pad_rows(moves, part, links, n, fill=1),
+                    )
                 )
-            )
-            result = _walk_stacked_flat(flat_floors, flat_free, *put, strides=strides)
-            passes[part] = np.asarray(result)[:n]
-    at = 0
-    for j in members:
-        out[j] = passes[at : at + len(jobs[j][1])]
-        at += len(jobs[j][1])
+                result = _walk_stacked_flat(flat_floors, flat_free, *put, strides=compiled_strides)
+                pending.append((result, n, passes, part))
+        if pending:
+            host_results = jax.device_get([item[0] for item in pending])
+            for (_, n, passes, part), arr in zip(pending, host_results, strict=True):
+                passes[part] = np.asarray(arr)[:n]
+    for members, passes in scatter:
+        at = 0
+        for j in members:
+            out[j] = passes[at : at + len(jobs[j][1])]
+            at += len(jobs[j][1])
 
 
 def _walk_jobs(
@@ -671,18 +730,18 @@ def _walk_jobs(
     stacking 3D fields of one padded shape and the same strides into few device calls."""
     out = [np.zeros(len(job[1]), np.bool_) for job in jobs]
     padded: dict[int, tuple[Any, Any, npt.NDArray[np.float32]]] = {}
+    on_gpu = jax.default_backend() == "gpu"
     flat_groups: dict[tuple[int, int], list[int]] = {}
     groups: dict[tuple[int, tuple[int, ...]], list[int]] = {}
     for j, (grid, starts, _, strides) in enumerate(jobs):
         if not len(starts):
             continue
         if _is_flat_grid(grid):
-            flat_groups.setdefault((strides, id(grid[0])), []).append(j)
+            flat_groups.setdefault((_step_bucket(strides, on_gpu=on_gpu), id(grid[0])), []).append(j)
         else:
             padded[j] = _pad_grid_for_stack(grid)
             groups.setdefault((strides, tuple(padded[j][0].shape)), []).append(j)
-    for (strides, _), members in flat_groups.items():
-        _walk_flat_group(jobs, members, strides=strides, out=out)
+    _walk_flat_groups(jobs, flat_groups, on_gpu=on_gpu, out=out)
     for (strides, shape), members in sorted(groups.items()):
         size = 2 * int(np.prod(shape)) * 4
         # Whole stacks of a power of two fields, so the call compiles for few shapes.
@@ -785,37 +844,49 @@ def _fit_stacked_flat(  # noqa: PLR0917
     return out
 
 
-def _standing_flat_group(
+def _standing_flat_groups(
     jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32]]],
-    members: Sequence[int],
+    flat_groups: Mapping[int, Sequence[int]],
     *,
+    on_gpu: bool,
     out: list[npt.NDArray[np.bool_]],
 ) -> None:
-    """Execute one flat-buffer group of `_standing_jobs` directly on flat VRAM buffers."""
-    flat_floors, flat_free = jobs[members[0]][0][0], jobs[members[0]][0][1]
-    counts = [len(jobs[j][1]) for j in members]
-    origins, offsets, nxs, nys = _pack_flat_meta([jobs[j][0] for j in members], counts)
-    feet = np.concatenate([jobs[j][1] for j in members]).astype(np.float32)
-    fits = np.zeros(len(feet), np.bool_)
+    """Execute all flat-buffer groups of `_standing_jobs` with pipelined launches and a single D2H sync."""
+    if not flat_groups:
+        return
+    pending: list[tuple[jax.Array, int, npt.NDArray[np.bool_], slice]] = []
+    scatter: list[tuple[Sequence[int], npt.NDArray[np.bool_]]] = []
     with JAX_DEVICE_LOCK:
-        for begin in range(0, len(feet), _CHUNK):
-            n = min(_CHUNK, len(feet) - begin)
-            links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
-            part = slice(begin, begin + n)
-            put = jax.device_put(
-                (
-                    _pad_rows(origins, part, links, n),
-                    _pad_rows(offsets, part, links, n),
-                    _pad_rows(nxs, part, links, n, fill=1),
-                    _pad_rows(nys, part, links, n, fill=1),
-                    _pad_rows(feet, part, links, n),
+        for members in flat_groups.values():
+            flat_floors, flat_free = jobs[members[0]][0][0], jobs[members[0]][0][1]
+            counts = [len(jobs[j][1]) for j in members]
+            origins, offsets, nxs, nys = _pack_flat_meta([jobs[j][0] for j in members], counts)
+            feet = np.concatenate([jobs[j][1] for j in members]).astype(np.float32)
+            fits = np.zeros(len(feet), np.bool_)
+            scatter.append((members, fits))
+            for begin in range(0, len(feet), _CHUNK):
+                n = min(_CHUNK, len(feet) - begin)
+                links = _batch_links(n, _MIN_BATCH, on_gpu=on_gpu)
+                part = slice(begin, begin + n)
+                put = jax.device_put(
+                    (
+                        _pad_rows(origins, part, links, n),
+                        _pad_rows(offsets, part, links, n),
+                        _pad_rows(nxs, part, links, n, fill=1),
+                        _pad_rows(nys, part, links, n, fill=1),
+                        _pad_rows(feet, part, links, n),
+                    )
                 )
-            )
-            fits[part] = np.asarray(_fit_stacked_flat(flat_floors, flat_free, *put))[:n]
-    at = 0
-    for j in members:
-        out[j] = fits[at : at + len(jobs[j][1])]
-        at += len(jobs[j][1])
+                pending.append((_fit_stacked_flat(flat_floors, flat_free, *put), n, fits, part))
+        if pending:
+            host_results = jax.device_get([item[0] for item in pending])
+            for (_, n, fits, part), arr in zip(pending, host_results, strict=True):
+                fits[part] = np.asarray(arr)[:n]
+    for members, fits in scatter:
+        at = 0
+        for j in members:
+            out[j] = fits[at : at + len(jobs[j][1])]
+            at += len(jobs[j][1])
 
 
 def _standing_jobs(jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32]]]) -> list[npt.NDArray[np.bool_]]:
@@ -823,6 +894,7 @@ def _standing_jobs(jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32]
     fields of one padded shape into few device calls."""
     out = [np.zeros(len(feet), np.bool_) for _, feet in jobs]
     padded: dict[int, tuple[Any, Any, npt.NDArray[np.float32]]] = {}
+    on_gpu = jax.default_backend() == "gpu"
     flat_groups: dict[int, list[int]] = {}
     groups: dict[tuple[int, ...], list[int]] = {}
     for j, (grid, feet) in enumerate(jobs):
@@ -833,8 +905,7 @@ def _standing_jobs(jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32]
         else:
             padded[j] = _pad_grid_for_stack(grid)
             groups.setdefault(tuple(padded[j][0].shape), []).append(j)
-    for members in flat_groups.values():
-        _standing_flat_group(jobs, members, out=out)
+    _standing_flat_groups(jobs, flat_groups, on_gpu=on_gpu, out=out)
     for shape, members in sorted(groups.items()):
         size = 2 * int(np.prod(shape)) * 4
         most = 1 << max(0, (max(1, _stack_bytes() // size)).bit_length() - 1)
@@ -1101,29 +1172,43 @@ def _grids_for_requests(
     requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
     cell: float = hullfield.CELL,
 ) -> list[tuple[Any, ...]]:
-    """Build grid tuples for each `(box, z_span)`, keeping flat-indexed buffers device-resident on GPU."""
+    """Build grid tuples for each `(box, z_span)`, deduplicating exact requests and keeping flat-indexed buffers
+    device-resident on GPU."""
     if not requests:
         return []
+    unique_requests: list[tuple[npt.NDArray[np.float64], tuple[float, float]]] = []
+    key_to_idx: dict[tuple[tuple[float, float, float, float], float, float], int] = {}
+    remap: list[int] = []
+    for box, span in requests:
+        req_key = (_box_key(box), float(span[0]), float(span[1]))
+        idx = key_to_idx.get(req_key)
+        if idx is None:
+            idx = len(unique_requests)
+            key_to_idx[req_key] = idx
+            unique_requests.append((box, span))
+        remap.append(idx)
     on_gpu = jax.default_backend() == "gpu"
     use_vram = on_gpu and hullfield.gpu_hullfield_available()
     if on_gpu:
-        batches = _batch_requests_by_cells(requests, cell)
+        batches = _batch_requests_by_cells(unique_requests, cell)
     else:
         batch_size = max(1, hullfield._tile_field_workers())
-        batches = [list(requests[start : start + batch_size]) for start in range(0, len(requests), batch_size)]
-    out: list[tuple[Any, ...]] = []
+        batches = [
+            list(unique_requests[start : start + batch_size]) for start in range(0, len(unique_requests), batch_size)
+        ]
+    unique_out: list[tuple[Any, ...]] = []
     for batch in batches:
         parts = (
             hullfield.field_hits_many(triangles, batch, cell, device_resident=True)
             if use_vram
             else hullfield.field_hits_many(triangles, batch, cell)
         )
-        out.extend(hullfield.device_grids_from_hits(parts, flat=on_gpu, pad_bucket=_GRID_BUCKET))
+        unique_out.extend(hullfield.device_grids_from_hits(parts, flat=on_gpu, pad_bucket=_GRID_BUCKET))
         del parts
     if not on_gpu and len(batches) > 1:
         gc.collect()
         trim_heap()
-    return out
+    return [unique_out[i] for i in remap]
 
 
 def _walk_portals(
@@ -1136,10 +1221,24 @@ def _walk_portals(
     targets: Sequence[SimArea],
     passes: npt.NDArray[np.bool_],
 ) -> None:
-    """Retry links in `failed` through the shared border of their two areas, caching `_portals` once per link."""
+    """Retry links in `failed` through the shared border of their two areas, caching `_portals` and start
+    standing checks once per failed link across all portal fractions."""
     portals_by_link = {k: p for missed in failed for k in missed if (p := _portals(sources[k], targets[k]))}
     if not portals_by_link:
         return
+    # Compute standing at `starts[k]` on `tile.grid` once before iterating `_PORTAL_FRACTIONS`.
+    stand_jobs: list[tuple[tuple[Any, ...], npt.NDArray[np.float32]]] = []
+    stand_ids: list[list[int]] = []
+    for tile, missed in zip(tiles, failed, strict=True):
+        ids = [k for k in missed if k in portals_by_link]
+        if ids:
+            stand_jobs.append((tile.grid, starts[ids]))
+            stand_ids.append(ids)
+    stands_by_link: dict[int, bool] = {}
+    if stand_jobs:
+        for ids, stood in zip(stand_ids, _standing_jobs(stand_jobs), strict=True):
+            for k, ok in zip(ids, stood.tolist(), strict=True):
+                stands_by_link[k] = ok
     for fraction in range(len(_PORTAL_FRACTIONS)):
         jobs: list[tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], int]] = []
         portal: list[tuple[_Tile, list[int]]] = []
@@ -1156,11 +1255,11 @@ def _walk_portals(
         if not jobs:
             break
         walked = _walk_jobs(jobs)
-        standing = _standing_jobs([(tile.grid, starts[ids]) for tile, ids in portal])
         for n, (_, ids) in enumerate(portal):
             # An area whose centre a hull does not fit at (at the foot of a stair, under a low edge) has no walk
             # from the centre to its border; it is walked from the border.
-            out = walked[2 * n] | ~standing[n]
+            stood_arr = np.array([stands_by_link[k] for k in ids], np.bool_)
+            out = walked[2 * n] | ~stood_arr
             passes[ids] |= out & walked[2 * n + 1]
         failed = [[k for k in missed if not passes[k]] for missed in failed]
 
@@ -1175,56 +1274,65 @@ def _walk_tiles(
     targets: Sequence[SimArea],
     passes: npt.NDArray[np.bool_],
 ) -> None:
-    """Set `passes` of the links of `tiles`: walked on each tile's field, then the failed ones on shifted grids
-    and through the borders of their areas, each round over all the tiles at once. It empties
-    `tiles`, and gives their memory back to the system."""
+    """Set `passes` of the links of `tiles`: walked straight on each tile's field, then through the borders of
+    their areas (on the already-built tile fields), then only groups with remaining failures on shifted grids,
+    each round over all tiles at once. Empties `tiles` before shifted grids to release tile memory early."""
     for tile, result in zip(
         tiles, _walk_jobs([(t.grid, starts[t.members], ends[t.members], t.strides) for t in tiles]), strict=True
     ):
         passes[tile.members] = result
-    failed = [[k for k in t.members if not passes[k]] for t in tiles]
-    # A stair about as wide as the hull passes or fails by where the grid falls on its edges, so a failed
-    # link is walked again on grids shifted by half a cell.
+    straight_failed = [[k for k in t.members if not passes[k]] for t in tiles]
+    # Try portals first on the already-resident tile fields: any quarter-tile group whose links all pass through
+    # their border skips all three shifted-grid rasterizations with bit-exact parity.
+    _walk_portals(tiles, straight_failed, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
+    # Build quarter-tile groups from `straight_failed` (preserving exact group boxes/z-spans for any group that
+    # still has an unresolved link), and drop groups already fully resolved by `_walk_portals`.
+    shift_groups: list[tuple[list[int], int]] = []
+    for tile, missed in zip(tiles, straight_failed, strict=True):
+        groups: dict[tuple[int, int, int, int], list[int]] = {}
+        for k in missed:
+            x, y, z = starts[k]
+            key = (
+                math.floor(x / (TILE / 4)),
+                math.floor(y / (TILE / 4)),
+                math.floor(z / BAND),
+                math.floor(ends[k][2] / BAND),
+            )
+            groups.setdefault(key, []).append(k)
+        for _, ids in sorted(groups.items()):
+            if any(not passes[k] for k in ids):
+                shift_groups.append((ids, tile.strides))
+    tiles.clear()
+    # A stair about as wide as the hull passes or fails by where the grid falls on its edges, so remaining
+    # failed links are walked again on grids shifted by half a cell.
     for shift in _GRID_SHIFTS:
-        requests: list[tuple[npt.NDArray[np.float64], tuple[float, float]]] = []
-        owners: list[tuple[list[int], int]] = []
-        for tile, missed in zip(tiles, failed, strict=True):
-            # Over small groups of the failed links only: a field over the whole tile for each shift would cost
-            # most of the build. A group shares a quarter-tile cell and the bands of both its ends.
-            groups: dict[tuple[int, int, int, int], list[int]] = {}
-            for k in missed:
-                x, y, z = starts[k]
-                key = (
-                    math.floor(x / (TILE / 4)),
-                    math.floor(y / (TILE / 4)),
-                    math.floor(z / BAND),
-                    math.floor(ends[k][2] / BAND),
-                )
-                groups.setdefault(key, []).append(k)
-            for _, ids in sorted(groups.items()):
-                around = np.concatenate([starts[ids, :2], ends[ids, :2]])
-                near = (
-                    np.concatenate([around.min(axis=0), around.max(axis=0)])
-                    + np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
-                )
-                level = np.concatenate([starts[ids, 2], ends[ids, 2]])
-                local = (float(level.min()) - hullfield.PAD * 4, float(level.max()) + hullfield.PAD * 1.5)
-                requests.append((near + np.array([shift[0], shift[1], shift[0], shift[1]]), local))
-                owners.append((ids, tile.strides))
-        if not requests:
+        if not shift_groups:
             break
+        requests: list[tuple[npt.NDArray[np.float64], tuple[float, float]]] = []
+        shift_vec = np.array([shift[0], shift[1], shift[0], shift[1]])
+        for ids, _ in shift_groups:
+            around = np.concatenate([starts[ids, :2], ends[ids, :2]])
+            near = (
+                np.concatenate([around.min(axis=0), around.max(axis=0)])
+                + np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
+            )
+            level = np.concatenate([starts[ids, 2], ends[ids, 2]])
+            local = (float(level.min()) - hullfield.PAD * 4, float(level.max()) + hullfield.PAD * 1.5)
+            requests.append((near + shift_vec, local))
         moved_grids = _grids_for_requests(triangles, requests)
         shifted = [
-            (grid, starts[ids], ends[ids], strides) for grid, (ids, strides) in zip(moved_grids, owners, strict=True)
+            (grid, starts[ids], ends[ids], strides)
+            for grid, (ids, strides) in zip(moved_grids, shift_groups, strict=True)
         ]
         del moved_grids
-        for (ids, _), result in zip(owners, _walk_jobs(shifted), strict=True):
-            passes[ids] = result
+        next_groups: list[tuple[list[int], int]] = []
+        for (ids, strides), result in zip(shift_groups, _walk_jobs(shifted), strict=True):
+            passes[ids] |= result
+            still = [k for k, ok in zip(ids, result.tolist(), strict=True) if not ok]
+            if any(not passes[k] for k in still):
+                next_groups.append((still, strides))
         del shifted
-        failed = [[k for k in missed if not passes[k]] for missed in failed]
-    # A link the straight walk fails may still be walked through the border of its two areas.
-    _walk_portals(tiles, failed, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
-    tiles.clear()
+        shift_groups = next_groups
     if jax.default_backend() != "gpu":
         gc.collect()
         trim_heap()  # else the freed fields and compiler memory of the groups add up to gigabytes
@@ -1528,21 +1636,34 @@ _STAND_STEP: Final = 4.0
 _LINK_ROWS: Final = 16
 
 
-def _standing_points_candidates(area: SimArea) -> tuple[npt.NDArray[np.float32], int]:
-    """Candidate feet points inside `area` ordered by distance from its centre, and the full offset count."""
-    centre = np.asarray(area.center, np.float64)
-    corners = np.asarray(area.corners, np.float64)[:, :2]
+def _init_stand_offsets() -> tuple[npt.NDArray[np.float64], int]:
+    """Precompute `(dx, dy)` off-centre standing offsets sorted by distance from origin."""
     most = MOVER_REACH - _EXACT_REACH
     steps = np.arange(-most, most + 1.0, _STAND_STEP)
     offset = np.stack(np.meshgrid(steps, steps, indexing="ij"), axis=-1).reshape(-1, 2).astype(np.float64)
     away = np.linalg.norm(offset, axis=1)
-    at = centre[:2] + offset
-    inside = ((at >= corners.min(axis=0)) & (at <= corners.max(axis=0))).all(axis=1) & (away > 0) & (away <= most)
-    order = np.flatnonzero(inside)[np.argsort(away[inside], kind="stable")]
-    if len(order) == 0:
-        return np.zeros((0, 3), np.float32), len(offset)
-    points = np.column_stack([at[order], np.full(len(order), centre[2])]).astype(np.float32)
-    return points, len(offset)
+    valid = (away > 0) & (away <= most)
+    order = np.flatnonzero(valid)[np.argsort(away[valid], kind="stable")]
+    return offset[order], len(offset)
+
+
+_STAND_OFFSETS: Final[npt.NDArray[np.float64]]
+_STAND_OFFSET_TOTAL: Final[int]
+_STAND_OFFSETS, _STAND_OFFSET_TOTAL = _init_stand_offsets()
+
+
+def _standing_points_candidates(area: SimArea) -> tuple[npt.NDArray[np.float32], int]:
+    """Candidate feet points inside `area` ordered by distance from its centre, and the full offset count."""
+    centre = np.asarray(area.center, np.float64)
+    corners = np.asarray(area.corners, np.float64)[:, :2]
+    at = centre[:2] + _STAND_OFFSETS
+    lo, hi = corners.min(axis=0), corners.max(axis=0)
+    inside = ((at >= lo) & (at <= hi)).all(axis=1)
+    if not inside.any():
+        return np.zeros((0, 3), np.float32), _STAND_OFFSET_TOTAL
+    sel = at[inside]
+    points = np.column_stack([sel, np.full(len(sel), centre[2])]).astype(np.float32)
+    return points, _STAND_OFFSET_TOTAL
 
 
 def _standing_points(grid: tuple[Any, ...], area: SimArea) -> npt.NDArray[np.float32] | None:
@@ -1660,17 +1781,24 @@ def _room_points_jobs(
     }
 
 
-def _arrive_jobs(grids: Sequence[tuple[Any, ...]], links: Sequence[tuple[SimArea, SimArea]]) -> npt.NDArray[np.bool_]:
+def _arrive_jobs(
+    grids: Sequence[tuple[Any, ...]],
+    links: Sequence[tuple[SimArea, SimArea]],
+    *,
+    shared_ticks: bool = False,
+) -> npt.NDArray[np.bool_]:
     """Batched `_arrive` for one link per field: stacks all fields into shared `_standing_jobs` and
-    `mover_passes_jobs` device calls instead of launching one call per link."""
+    `mover_passes_jobs` device calls instead of launching one call per link. With `shared_ticks`, uses the
+    global max tick count across all jobs to match a single-field `_arrive` call bit-for-bit."""
     if not links:
         return np.zeros(0, np.bool_)
+    near_starts = [_leg_starts(near) for near, _ in links]
     leg_jobs = [
-        (grid, np.concatenate([_leg_starts(near), _leg_starts(far)]))
-        for grid, (near, far) in zip(grids, links, strict=True)
+        (grid, np.concatenate([own, np.array([far.center], np.float32)]))
+        for grid, own, (_, far) in zip(grids, near_starts, links, strict=True)
     ]
     leg_stood = _standing_jobs(leg_jobs)
-    n_starts = len(_leg_starts(links[0][0]))
+    n_starts = len(near_starts[0])
     rooms = _room_points_jobs(grids, links, leg_stood, n_starts)
 
     good = np.zeros(len(links), np.bool_)
@@ -1678,8 +1806,8 @@ def _arrive_jobs(grids: Sequence[tuple[Any, ...]], links: Sequence[tuple[SimArea
         tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], float | npt.NDArray[np.float32]]
     ] = []
     mover_owner: list[int] = []
-    for k, (grid, (near, far)) in enumerate(zip(grids, links, strict=True)):
-        own = _leg_starts(near)
+    for k, (grid, own_raw, (_, far)) in enumerate(zip(grids, near_starts, links, strict=True)):
+        own = own_raw.copy()
         on = leg_stood[k][:n_starts].copy()
         if (point := rooms.get((k, 0))) is not None:
             own[0], on[0] = point, True
@@ -1696,7 +1824,13 @@ def _arrive_jobs(grids: Sequence[tuple[Any, ...]], links: Sequence[tuple[SimArea
         mover_owner.append(k)
 
     if mover_jobs:
-        moved_list = mover_passes_jobs(mover_jobs, step=RUN_SPEED * MOVER_DT, least=_LINK_ROWS)
+        step = RUN_SPEED * MOVER_DT
+        min_ticks = 0
+        if shared_ticks:
+            longest = max(float(np.linalg.norm((e - s)[:, :2], axis=1).max()) for _, s, e, _ in mover_jobs)
+            raw_ticks = _SLACK * math.ceil(longest / step) + 2
+            min_ticks = 1 << (raw_ticks - 1).bit_length()
+        moved_list = mover_passes_jobs(mover_jobs, step=step, least=_LINK_ROWS, min_ticks=min_ticks)
         for k, moved in zip(mover_owner, moved_list, strict=True):
             good[k] = bool(moved.all())
     return good
@@ -1874,17 +2008,67 @@ def with_openings(
     return opened
 
 
+def _map_sub_box(
+    map_box: npt.NDArray[np.float64],
+    map_grid: tuple[npt.NDArray[np.float64], int, int],
+    near: SimArea,
+    far: SimArea,
+) -> npt.NDArray[np.float64]:
+    """Tight XY sub-box around `near` and `far` aligned to the exact cell grid of `map_box`."""
+    map_corner, map_nx, map_ny = map_grid
+    cell = hullfield.CELL
+    pts = np.asarray([*near.corners, *far.corners], np.float64)[:, :2]
+    lo = pts.min(axis=0) - hullfield.PAD
+    hi = pts.max(axis=0) + hullfield.PAD
+    i0 = max(0, math.floor((lo[0] - map_corner[0]) / cell))
+    j0 = max(0, math.floor((lo[1] - map_corner[1]) / cell))
+    i1 = min(map_nx - 1, math.ceil((hi[0] - map_corner[0]) / cell))
+    j1 = min(map_ny - 1, math.ceil((hi[1] - map_corner[1]) / cell))
+    x0 = float(map_box[0]) if i0 == 0 else float(map_corner[0] + i0 * cell + 0.5)
+    y0 = float(map_box[1]) if j0 == 0 else float(map_corner[1] + j0 * cell + 0.5)
+    x1 = float(map_box[2]) if i1 == map_nx - 1 else float(map_corner[0] + i1 * cell)
+    y1 = float(map_box[3]) if j1 == map_ny - 1 else float(map_corner[1] + j1 * cell)
+    return np.array([x0, y0, x1, y1], dtype=np.float64)
+
+
 def _walked_on_map(
     triangles: hullfield.MeshTriangles, sim: SimMap, links: frozenset[tuple[int, int]]
 ) -> frozenset[tuple[int, int]]:
     """The `links` that the step mover also walks on the field of the whole map, which level 2 plays. Its cells lie
-    otherwise than those of the small fields of `_walked_exactly`, and it keeps fewer of the floors in a tall column."""
+    otherwise than those of the small fields of `_walked_exactly`, and it keeps fewer of the floors in a tall column.
+
+    Reuses a cached whole-map field when already present; otherwise builds grid-phase-aligned tight sub-boxes around
+    `links` whenever their total cells are smaller than the whole map (exact 0-diff parity without rasterizing the
+    entire map)."""
     if not links:
         return links
     areas = {area.id: area for area in sim.areas}
-    grid = _whole_map_field(triangles, sim)
     pairs = sorted(links)
-    good = _arrive(grid, [(areas[a], areas[b]) for a, b in pairs])
+    link_areas = [(areas[a], areas[b]) for a, b in pairs]
+    map_box, map_span = map_extent(sim)
+    cache_key = ("whole_map_grid", _box_key(map_box), (float(map_span[0]), float(map_span[1])))
+    with _TILE_FIELD_CACHE_LOCK:
+        cached = triangles._field_cache.get("whole_map_entry")
+    if cached is not None and cached[0] == cache_key:
+        good = _arrive(cast(tuple[Any, ...], cached[1]), link_areas)
+        return frozenset(pair for pair, walked in zip(pairs, good, strict=True) if walked)
+    map_grid = hullfield._grid(map_box, hullfield.CELL)
+    _, map_nx, map_ny = map_grid
+    sub_boxes = [_map_sub_box(map_box, map_grid, near, far) for near, far in link_areas]
+    seen_boxes: set[tuple[float, float, float, float]] = set()
+    sub_cells = 0
+    for sb in sub_boxes:
+        bk = _box_key(sb)
+        if bk not in seen_boxes:
+            seen_boxes.add(bk)
+            _, snx, sny = hullfield._grid(sb, hullfield.CELL)
+            sub_cells += snx * sny
+    if sub_cells >= map_nx * map_ny:
+        grid = _whole_map_field(triangles, sim)
+        good = _arrive(grid, link_areas)
+    else:
+        grids = _grids_for_requests(triangles, [(sb, map_span) for sb in sub_boxes])
+        good = _arrive_jobs(grids, link_areas, shared_ticks=True)
     return frozenset(pair for pair, walked in zip(pairs, good, strict=True) if walked)
 
 
@@ -1921,12 +2105,18 @@ def _walked_exactly(
     that walk must come within `MOVER_REACH` of it. A link that only the box walks stays blocked: a bot sent over it
     would stand still. The links are walked `_EXACT_PART` at a time, each by itself, so the processes of
     `mapparts.map_workers` can share them."""
-    parts = [blocked[k : k + _EXACT_PART] for k in range(0, len(blocked), _EXACT_PART)]
+    from mapgen.sim.mapparts import map_workers  # noqa: PLC0415
+
+    part_size = (
+        max(_EXACT_PART, _EXACT_PART_GPU) if (map_workers() <= 1 and jax.default_backend() == "gpu") else _EXACT_PART
+    )
+    parts = [blocked[k : k + part_size] for k in range(0, len(blocked), part_size)]
     return frozenset().union(*in_parts(_part_walked_exactly, parts, _exact_ground, (triangles, dict(areas))))
 
 
 # The links that `_walked_exactly` walks together: the fields about all of them are in memory at once.
 _EXACT_PART: Final = 256
+_EXACT_PART_GPU: Final = 1024
 
 
 def _exact_ground(
@@ -2073,6 +2263,8 @@ def without_doors(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False)
             on_high = (np.abs(fc - b) <= _DOOR_BOX_SLACK).all(axis=1) & (normals < 0)
             flat = np.abs(normals) > 0.99 * np.linalg.norm(normals, axis=1, keepdims=True)
             inside[face_idx] |= ~((on_low | on_high) & flat).any(axis=1)
+    if not inside.any():
+        return mesh
     return with_faces(mesh, ~inside)
 
 
@@ -2104,6 +2296,8 @@ def _passable_through_doors(
         return blocked
     edges = tuple(e for e in sim.edges if (e.source, e.target) in doored)
     open_mesh = without_doors(sim, mesh, breakables=True)
+    if open_mesh is mesh:
+        return blocked
     still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, exact=exact, _top_level=False)
     del open_mesh
     trim_heap()
