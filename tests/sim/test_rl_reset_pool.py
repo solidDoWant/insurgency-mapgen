@@ -396,3 +396,139 @@ def test_train_step_variants_use_reset_pool_and_produce_finite_metrics() -> None
     final_carry, traj = rollout_fn(jax.random.key(50), state3.carry, bundle, params)
     assert int(jnp.sum(traj.reset_mask.astype(jnp.int32))) > 0
     assert np.all(np.isfinite(np.asarray(final_carry.obs)))
+
+
+def test_reset_pool_zero_reset_fast_path_skips_gather_and_matches_auto_reset_step() -> None:
+    """When reset_mask is all-False, pooled scan skips pool gather/select and matches auto_reset_step bit-for-bit."""
+    batch_size = 8
+    horizon = 16
+    _, base_reset, raw_step = _make_tagged_env(batch_size, default_max_steps=horizon + 10)
+    params = _TaggedParams(max_steps=jnp.int32(horizon + 10))
+
+    init_state, init_obs = base_reset(jax.random.key(101), params)
+    init_policy_state = jnp.arange(batch_size * 4, dtype=jnp.float32).reshape(batch_size, 4)
+    carry0 = RolloutCarry(init_state, init_obs, init_policy_state)
+
+    def zero_action_policy(
+        key: PRNGKey,
+        policy_params: jax.Array,
+        policy_state: jax.Array,
+        obs: jax.Array,
+    ) -> tuple[jax.Array, jax.Array, dict[str, jax.Array]]:
+        del policy_params
+        noise = jax.random.normal(key, shape=policy_state.shape, dtype=jnp.float32) * jnp.float32(0.1)
+        next_ps = policy_state + noise + obs[:, :1] * jnp.float32(0.01)
+        return jnp.zeros((batch_size,), dtype=jnp.int32), next_ps, {"norm": jnp.sum(next_ps, axis=-1)}
+
+    def reset_policy_state(policy_state: jax.Array, reset_mask: jax.Array) -> jax.Array:
+        return jnp.where(reset_mask[:, None], jnp.zeros_like(policy_state), policy_state)
+
+    # 1. Under disable_jit, verify reset_fn is never refilled and select_state_fn is never invoked on 0-reset ticks.
+    reset_calls = 0
+    select_calls = 0
+
+    def counting_reset(key: PRNGKey, params: _TaggedParams) -> tuple[_TaggedState, jax.Array]:
+        nonlocal reset_calls
+        reset_calls += 1
+        return base_reset(key, params)
+
+    def counting_select(mask: jax.Array, reset_s: _TaggedState, cur_s: _TaggedState) -> _TaggedState:
+        nonlocal select_calls
+        select_calls += 1
+        return jax.tree.map(
+            lambda r, c: jnp.where(mask.reshape((batch_size,) + (1,) * (r.ndim - 1)), r, c),
+            reset_s,
+            cur_s,
+        )
+
+    pooled_key = jax.random.key(202)
+    _, scan_key = jax.random.split(pooled_key)
+
+    with jax.disable_jit():
+        _, eager_traj = rollout_scan(
+            pooled_key,
+            carry0,
+            jnp.zeros((), dtype=jnp.float32),
+            params,
+            step_fn=raw_step,
+            policy_fn=zero_action_policy,
+            horizon=horizon,
+            reset_policy_state_fn=reset_policy_state,
+            reset_fn=counting_reset,
+            select_state_fn=counting_select,
+        )
+
+    assert not bool(jnp.any(eager_traj.reset_mask))
+    assert reset_calls == 1, f"expected only initial pool fill (1), got {reset_calls}"
+    assert select_calls == 0, f"expected 0 pool select calls on all-False reset_mask, got {select_calls}"
+
+    # 2. Under jit, verify bit-for-bit parity between pooled rollout_scan and auto_reset_step rollout_scan.
+    pooled_jit = jax.jit(
+        lambda k, c: rollout_scan(
+            k,
+            c,
+            jnp.zeros((), dtype=jnp.float32),
+            params,
+            step_fn=raw_step,
+            policy_fn=zero_action_policy,
+            horizon=horizon,
+            reset_policy_state_fn=reset_policy_state,
+            reset_fn=base_reset,
+        )
+    )
+    auto_reset_jit = jax.jit(
+        lambda k, c: rollout_scan(
+            k,
+            c,
+            jnp.zeros((), dtype=jnp.float32),
+            params,
+            step_fn=auto_reset_step(raw_step, base_reset),
+            policy_fn=zero_action_policy,
+            horizon=horizon,
+            reset_policy_state_fn=reset_policy_state,
+        )
+    )
+
+    pooled_carry, pooled_traj = pooled_jit(pooled_key, carry0)
+    ref_carry, ref_traj = auto_reset_jit(scan_key, carry0)
+
+    assert not bool(jnp.any(pooled_traj.reset_mask))
+    for p_leaf, r_leaf in zip(
+        jax.tree_util.tree_leaves(pooled_carry), jax.tree_util.tree_leaves(ref_carry), strict=True
+    ):
+        np.testing.assert_array_equal(np.asarray(p_leaf), np.asarray(r_leaf))
+    for p_leaf, r_leaf in zip(jax.tree_util.tree_leaves(pooled_traj), jax.tree_util.tree_leaves(ref_traj), strict=True):
+        np.testing.assert_array_equal(np.asarray(p_leaf), np.asarray(r_leaf))
+
+    # 3. Mixed ticks (some resets, some zero-reset ticks): select_state_fn only runs on ticks with resets.
+    mixed_schedule = np.zeros((10, batch_size), dtype=np.int32)
+    mixed_schedule[2, [1, 4]] = 1
+    mixed_schedule[5, [0]] = 1
+    mixed_schedule[8, [3, 6, 7]] = 1
+    mixed_arr = jnp.asarray(mixed_schedule, dtype=jnp.int32)
+    mixed_carry0 = RolloutCarry(init_state, init_obs, jnp.zeros((batch_size,), dtype=jnp.int32))
+
+    def mixed_policy(
+        key: PRNGKey,
+        policy_params: jax.Array,
+        policy_state: jax.Array,
+        obs: jax.Array,
+    ) -> tuple[jax.Array, jax.Array, dict[str, jax.Array]]:
+        del key, policy_params, obs
+        return mixed_arr[policy_state[0]], policy_state + jnp.int32(1), {}
+
+    select_calls = 0
+    with jax.disable_jit():
+        _, mixed_traj = rollout_scan(
+            jax.random.key(303),
+            mixed_carry0,
+            jnp.zeros((), dtype=jnp.float32),
+            params,
+            step_fn=raw_step,
+            policy_fn=mixed_policy,
+            horizon=10,
+            reset_fn=base_reset,
+            select_state_fn=counting_select,
+        )
+    assert select_calls == 3, f"expected select_state_fn on only the 3 ticks with resets, got {select_calls}"
+    assert int(jnp.sum(mixed_traj.reset_mask.astype(jnp.int32))) == 6
