@@ -621,34 +621,34 @@ def _tick_aim_and_reload_diagnostics(
     )
 
 
-def _sum_optional_f32(arr: jax.Array | None) -> float:
-    """Transfer an optional float32 JAX array to host and return its scalar sum, or ``0.0``."""
+def _sum_optional_f32(arr: Any | None) -> float:
+    """Return the float32 scalar sum of an optional host array, or ``0.0``."""
     if arr is None:
         return 0.0
-    return float(np.sum(np.asarray(jax.device_get(arr), dtype=np.float32)))
+    return float(np.sum(np.asarray(arr, dtype=np.float32)))
 
 
 def _optional_batch_diagnostics(
-    batch_out: _ExamBatchOut,
+    host_out: _ExamBatchOut,
     total_alive: float,
 ) -> tuple[float, float, float, float, float, float]:
-    """Summarize optional movement, directive, fire, reload, and no-vis pitch diagnostics."""
-    total_walk = _sum_optional_f32(batch_out.walk_cmd_ticks)
-    stuck_walk_frac = _sum_optional_f32(batch_out.stuck_walk_ticks) / total_walk if total_walk > 0.0 else 0.0
+    """Summarize optional movement, directive, fire, reload, and no-vis pitch diagnostics from host arrays."""
+    total_walk = _sum_optional_f32(host_out.walk_cmd_ticks)
+    stuck_walk_frac = _sum_optional_f32(host_out.stuck_walk_ticks) / total_walk if total_walk > 0.0 else 0.0
     directive_progress_u = (
-        float(np.mean(np.asarray(jax.device_get(batch_out.directive_progress_u), dtype=np.float32)))
-        if batch_out.directive_progress_u is not None
+        float(np.mean(np.asarray(host_out.directive_progress_u, dtype=np.float32)))
+        if host_out.directive_progress_u is not None
         else 0.0
     )
-    total_fire_orders = _sum_optional_f32(batch_out.fire_order_ticks)
+    total_fire_orders = _sum_optional_f32(host_out.fire_order_ticks)
     fire_order_frac = total_fire_orders / total_alive if total_alive > 0.0 else 0.0
     no_vis_fire_frac = (
-        _sum_optional_f32(batch_out.no_vis_fire_ticks) / total_fire_orders if total_fire_orders > 0.0 else 0.0
+        _sum_optional_f32(host_out.no_vis_fire_ticks) / total_fire_orders if total_fire_orders > 0.0 else 0.0
     )
-    loaded_reload_frac = _sum_optional_f32(batch_out.loaded_reload_ticks) / total_alive if total_alive > 0.0 else 0.0
+    loaded_reload_frac = _sum_optional_f32(host_out.loaded_reload_ticks) / total_alive if total_alive > 0.0 else 0.0
     no_vis_median_pitch_deg = (
-        _median_pitch_from_hist(np.asarray(jax.device_get(batch_out.no_vis_pitch_hist), dtype=np.int32))
-        if batch_out.no_vis_pitch_hist is not None
+        _median_pitch_from_hist(np.asarray(host_out.no_vis_pitch_hist, dtype=np.int32))
+        if host_out.no_vis_pitch_hist is not None
         else 0.0
     )
     return (
@@ -662,39 +662,40 @@ def _optional_batch_diagnostics(
 
 
 def _no_vis_crouch_and_speed_summary(
-    batch_out: _ExamBatchOut,
+    host_out: _ExamBatchOut,
     total_no_vis_alive: float,
 ) -> tuple[float, float]:
-    """Summarize optional no-vis crouch fraction and median horizontal speed (u/s)."""
+    """Summarize optional no-vis crouch fraction and median horizontal speed (u/s) from host arrays."""
     no_vis_crouch_frac = (
-        _sum_optional_f32(batch_out.no_vis_crouch_ticks) / total_no_vis_alive if total_no_vis_alive > 0.0 else 0.0
+        _sum_optional_f32(host_out.no_vis_crouch_ticks) / total_no_vis_alive if total_no_vis_alive > 0.0 else 0.0
     )
     no_vis_median_speed_u_s = (
-        _median_speed_from_hist(np.asarray(jax.device_get(batch_out.no_vis_speed_hist), dtype=np.int32))
-        if batch_out.no_vis_speed_hist is not None
+        _median_speed_from_hist(np.asarray(host_out.no_vis_speed_hist, dtype=np.int32))
+        if host_out.no_vis_speed_hist is not None
         else 0.0
     )
     return no_vis_crouch_frac, no_vis_median_speed_u_s
 
 
 def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExamMetrics:
-    """Transfer raw per-lane rollout vectors to host and summarize into :class:`CoreExamMetrics`."""
-    won_np = np.asarray(jax.device_get(batch_out.won), dtype=np.float32)
-    rew_np = np.asarray(jax.device_get(batch_out.total_reward), dtype=np.float32)
-    kills_np = np.asarray(jax.device_get(batch_out.kills), dtype=np.float32)
-    team_kills_np = np.asarray(jax.device_get(batch_out.team_kills), dtype=np.float32)
-    deaths_np = np.asarray(jax.device_get(batch_out.deaths), dtype=np.float32)
-    obj_np = np.asarray(jax.device_get(batch_out.objectives), dtype=np.float32)
-    dmg_np = np.asarray(jax.device_get(batch_out.damage_dealt), dtype=np.float32)
-    extreme_np = np.asarray(jax.device_get(batch_out.extreme_pitch_ticks), dtype=np.float32)
-    alive_np = np.asarray(jax.device_get(batch_out.alive_ticks), dtype=np.float32)
-    no_vis_extreme_np = np.asarray(jax.device_get(batch_out.no_vis_extreme_pitch_ticks), dtype=np.float32)
-    no_vis_alive_np = np.asarray(jax.device_get(batch_out.no_vis_alive_ticks), dtype=np.float32)
-    aim_yaw_np = np.asarray(jax.device_get(batch_out.aim_yaw_error_sum), dtype=np.float32)
-    aim_pitch_np = np.asarray(jax.device_get(batch_out.aim_pitch_error_sum), dtype=np.float32)
-    aim_vis_np = np.asarray(jax.device_get(batch_out.aim_visible_ticks), dtype=np.float32)
-    empty_rel_np = np.asarray(jax.device_get(batch_out.empty_mag_reload_ticks), dtype=np.float32)
-    empty_np = np.asarray(jax.device_get(batch_out.empty_mag_ticks), dtype=np.float32)
+    """Transfer raw per-lane rollout vectors to host in a single batched D2H copy and summarize."""
+    host_out: _ExamBatchOut = jax.device_get(batch_out)
+    won_np = np.asarray(host_out.won, dtype=np.float32)
+    rew_np = np.asarray(host_out.total_reward, dtype=np.float32)
+    kills_np = np.asarray(host_out.kills, dtype=np.float32)
+    team_kills_np = np.asarray(host_out.team_kills, dtype=np.float32)
+    deaths_np = np.asarray(host_out.deaths, dtype=np.float32)
+    obj_np = np.asarray(host_out.objectives, dtype=np.float32)
+    dmg_np = np.asarray(host_out.damage_dealt, dtype=np.float32)
+    extreme_np = np.asarray(host_out.extreme_pitch_ticks, dtype=np.float32)
+    alive_np = np.asarray(host_out.alive_ticks, dtype=np.float32)
+    no_vis_extreme_np = np.asarray(host_out.no_vis_extreme_pitch_ticks, dtype=np.float32)
+    no_vis_alive_np = np.asarray(host_out.no_vis_alive_ticks, dtype=np.float32)
+    aim_yaw_np = np.asarray(host_out.aim_yaw_error_sum, dtype=np.float32)
+    aim_pitch_np = np.asarray(host_out.aim_pitch_error_sum, dtype=np.float32)
+    aim_vis_np = np.asarray(host_out.aim_visible_ticks, dtype=np.float32)
+    empty_rel_np = np.asarray(host_out.empty_mag_reload_ticks, dtype=np.float32)
+    empty_np = np.asarray(host_out.empty_mag_ticks, dtype=np.float32)
 
     kills_ep = float(np.mean(kills_np))
     deaths_ep = float(np.mean(deaths_np))
@@ -717,28 +718,26 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         no_vis_fire_frac,
         loaded_reload_frac,
         no_vis_median_pitch_deg,
-    ) = _optional_batch_diagnostics(batch_out, total_alive)
-    no_vis_crouch_frac, no_vis_median_speed_u_s = _no_vis_crouch_and_speed_summary(batch_out, total_no_vis_alive)
+    ) = _optional_batch_diagnostics(host_out, total_alive)
+    no_vis_crouch_frac, no_vis_median_speed_u_s = _no_vis_crouch_and_speed_summary(host_out, total_no_vis_alive)
     target_route_angle_deg = (
-        _median_angle_from_hist(np.asarray(jax.device_get(batch_out.target_route_angle_hist), dtype=np.int32))
-        if batch_out.target_route_angle_hist is not None
+        _median_angle_from_hist(np.asarray(host_out.target_route_angle_hist, dtype=np.int32))
+        if host_out.target_route_angle_hist is not None
         else 0.0
     )
     cache_damage_ep = (
-        float(np.mean(np.asarray(jax.device_get(batch_out.cache_damage), dtype=np.float32)))
-        if batch_out.cache_damage is not None
+        float(np.mean(np.asarray(host_out.cache_damage, dtype=np.float32)))
+        if host_out.cache_damage is not None
         else 0.0
     )
     frags_thrown_ep = (
-        float(np.mean(np.asarray(jax.device_get(batch_out.frags_thrown), dtype=np.float32)))
-        if batch_out.frags_thrown is not None
+        float(np.mean(np.asarray(host_out.frags_thrown, dtype=np.float32)))
+        if host_out.frags_thrown is not None
         else 0.0
     )
     ord_thrown_ep: tuple[float, ...] = (
-        tuple(
-            float(v) for v in np.mean(np.asarray(jax.device_get(batch_out.ordnance_thrown), dtype=np.float32), axis=0)
-        )
-        if batch_out.ordnance_thrown is not None
+        tuple(float(v) for v in np.mean(np.asarray(host_out.ordnance_thrown, dtype=np.float32), axis=0))
+        if host_out.ordnance_thrown is not None
         else ()
     )
     return CoreExamMetrics(
