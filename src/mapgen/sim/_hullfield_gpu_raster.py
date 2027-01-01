@@ -43,9 +43,7 @@ from mapgen.sim._hullfield_build import (
     _no_hits,
     _non_wall_index,
     _open_undersides,
-    _thin_walls,
     _upright_sheet_index,
-    _upright_walls,
 )
 from mapgen.sim._hullfield_gpu import (
     _INT32_LIMIT,
@@ -1003,6 +1001,11 @@ def _raster_box_chunk_vram(
     n_act, tot_p = int(n_act_v), int(tot_p_v)
     if tot_p == 0:
         return []
+    if n_act > _RASTER_LADDER[-1][0] and len(chunk_specs) > 1:
+        mid = len(chunk_specs) // 2
+        return _raster_box_chunk_vram(
+            gpu_nw, chunk_specs[:mid], inv_cell_d, interpret=interpret
+        ) + _raster_box_chunk_vram(gpu_nw, chunk_specs[mid:], inv_cell_d, interpret=interpret)
     t_cap, p_cap_all = _select_coupled_caps(
         max(n_act, 1),
         max(min(tot_p, _MAX_GPU_RASTER_PAIRS), 1),
@@ -1323,6 +1326,7 @@ def _expand_thin_pairs_gpu(  # noqa: PLR0917
     s_out_top: jax.Array,
     nx_arr: jax.Array,
     ny_arr: jax.Array,
+    ny_stride: jax.Array,
     ray_off: jax.Array,
     inv_cell: jax.Array,
     total_pairs: jax.Array,
@@ -1345,7 +1349,7 @@ def _expand_thin_pairs_gpu(  # noqa: PLR0917
     b = into_b[u]
     row = into_row[u]
     points = nx_arr[b] if axis == 0 else ny_arr[b]
-    ny_b = ny_arr[b]
+    ny_b = ny_stride[b]
     r_off_b = ray_off[b]
 
     enter = into_at_rel[u] * inv_cell
@@ -1380,40 +1384,186 @@ def _expand_thin_pairs_gpu(  # noqa: PLR0917
     return n_kept, out_ray, out_other, out_low, out_high
 
 
-def _thin_walls_cpu_fallback_to_device(
-    triangles: MeshTriangles,
-    chunk_specs: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float], npt.NDArray[np.float64], int, int, int]],
-    cell: float,
+type _ThinSpec = tuple[float, float, int, int, int, int]
+
+
+def _pack_thin_chunk(specs: Sequence[_ThinSpec], b_pad: int) -> tuple[npt.NDArray[Any], ...]:
+    """Pack up to `b_pad` thin-wall `(corner_x, corner_y, nx, ny, ny_stride, ray_off)` items into 32-bit arrays."""
+    n = len(specs)
+    active = np.zeros(b_pad, np.uint8)
+    active[:n] = 1
+    cx = np.zeros(b_pad, np.float32)
+    cy = np.zeros(b_pad, np.float32)
+    nx_a = np.ones(b_pad, np.int32)
+    ny_a = np.ones(b_pad, np.int32)
+    ny_stride = np.ones(b_pad, np.int32)
+    r_off = np.zeros(b_pad, np.int32)
+    for k, (x0, y0, nx, ny, stride, off) in enumerate(specs):
+        cx[k], cy[k] = x0, y0
+        nx_a[k], ny_a[k], ny_stride[k] = nx, ny, stride
+        r_off[k] = off
+    return active, cx, cy, nx_a, ny_a, ny_stride, r_off
+
+
+def _split_thin_spec_strips(spec: _ThinSpec, *, axis: int, cell: float, n_strips: int) -> list[_ThinSpec]:
+    """Split a single thin-wall box/strip along its row axis (`ny` for axis=0, `nx` for axis=1)."""
+    x0, y0, nx, ny, stride, off = spec
+    rows = ny if axis == 0 else nx
+    k = min(rows, max(2, n_strips))
+    strips: list[_ThinSpec] = []
+    for s in range(k):
+        r0 = (s * rows) // k
+        r1 = ((s + 1) * rows) // k
+        if r1 <= r0:
+            continue
+        if axis == 0:
+            strips.append((x0, y0 + r0 * cell, nx, r1 - r0, stride, off + r0))
+        else:
+            strips.append((x0 + r0 * cell, y0, r1 - r0, ny, stride, off + r0 * stride))
+    return strips
+
+
+def _split_and_run_thin_axis_vram(
+    gpu_uf: _GpuUprightFaces,
+    specs: Sequence[_ThinSpec],
     *,
+    axis: int,
+    overflow_count: int,
+    cell: float,
+    cell_d: jax.Array,
+    inv_cell_d: jax.Array,
     interpret: bool,
 ) -> list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]]:
-    """Compute CPU `_thin_walls` for an oversized chunk, pad to a ladder cap in NumPy, and upload to VRAM."""
-    r_l: list[npt.NDArray[np.int32]] = []
-    o_l: list[npt.NDArray[np.int32]] = []
-    l_l: list[npt.NDArray[np.float32]] = []
-    h_l: list[npt.NDArray[np.float32]] = []
-    for _, _, corner, nx, ny, off in chunk_specs:
-        tw_cpu = _thin_walls(triangles, corner.astype(np.float32), nx, ny, cell)
-        if len(tw_cpu.rays):
-            off_i32 = np.int32(off)
-            r_l.append(tw_cpu.rays.astype(np.int32) + off_i32)
-            o_l.append(np.where(tw_cpu.other >= 0, tw_cpu.other.astype(np.int32) + off_i32, np.int32(-1)))
-            l_l.append(tw_cpu.low.astype(np.float32))
-            h_l.append(tw_cpu.high.astype(np.float32))
-    if not r_l:
-        return []
-    r_cat, o_cat, l_cat, h_cat = np.concatenate(r_l), np.concatenate(o_l), np.concatenate(l_l), np.concatenate(h_l)
-    n_fb = len(r_cat)
-    w_cap = _select_thin_cap(n_fb, interpret=interpret)
-    dev = jax.device_put(
-        (
-            _pad_1d(r_cat, w_cap, -1),
-            _pad_1d(o_cat, w_cap, -1),
-            _pad_1d(l_cat, w_cap, 0.0),
-            _pad_1d(h_cat, w_cap, 0.0),
+    """Split an oversized thin-wall chunk (multi-box halving or single-box row strips) and run on GPU."""
+    if len(specs) > 1:
+        mid = len(specs) // 2
+        return _thin_walls_axis_chunk_vram(
+            gpu_uf, specs[:mid], axis=axis, cell=cell, cell_d=cell_d, inv_cell_d=inv_cell_d, interpret=interpret
+        ) + _thin_walls_axis_chunk_vram(
+            gpu_uf, specs[mid:], axis=axis, cell=cell, cell_d=cell_d, inv_cell_d=inv_cell_d, interpret=interpret
         )
+    n_strips = 2 if overflow_count < 0 else max(2, (overflow_count + _MAX_GPU_THIN_CUTS - 1) // _MAX_GPU_THIN_CUTS)
+    out: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]] = []
+    for strip in _split_thin_spec_strips(specs[0], axis=axis, cell=cell, n_strips=n_strips):
+        out.extend(
+            _thin_walls_axis_chunk_vram(
+                gpu_uf, (strip,), axis=axis, cell=cell, cell_d=cell_d, inv_cell_d=inv_cell_d, interpret=interpret
+            )
+        )
+    return out
+
+
+def _thin_walls_axis_chunk_vram(
+    gpu_uf: _GpuUprightFaces,
+    specs: Sequence[_ThinSpec],
+    *,
+    axis: int,
+    cell: float,
+    cell_d: jax.Array,
+    inv_cell_d: jax.Array,
+    interpret: bool,
+) -> list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]]:
+    """Compute GPU thin walls for `specs` along one `axis`, sub-chunking on GPU instead of falling back to CPU."""
+    b_pad = 1 if len(specs) == 1 else _GPU_BOX_CHUNK
+    b_act, cx, cy, nx_a, ny_a, ny_stride, r_off = jax.device_put(_pack_thin_chunk(specs, b_pad))
+    flag_axis = gpu_uf.flag_x if axis == 0 else gpu_uf.flag_y
+    lo_ac = gpu_uf.lo_y if axis == 0 else gpu_uf.lo_x
+    n_act_d, tot_cuts_d, flat_cnt = _count_thin_cuts_gpu(
+        gpu_uf.lo_x,
+        gpu_uf.lo_y,
+        gpu_uf.hi_x,
+        gpu_uf.hi_y,
+        flag_axis,
+        b_act,
+        cx,
+        cy,
+        nx_a,
+        ny_a,
+        cell_d,
+        inv_cell_d,
+        axis=axis,
     )
-    return [(n_fb, dev)]
+    n_act_v, tot_cuts_v = jax.device_get((n_act_d, tot_cuts_d))
+    n_act, tot_cuts = int(n_act_v), int(tot_cuts_v)
+    if tot_cuts == 0:
+        return []
+
+    rows_single = (specs[0][3] if axis == 0 else specs[0][2]) if len(specs) == 1 else 0
+    can_split = len(specs) > 1 or rows_single > 1
+    if can_split and (tot_cuts < 0 or tot_cuts > _MAX_GPU_THIN_CUTS or n_act > _THIN_CUT_LADDER[-1][0]):
+        return _split_and_run_thin_axis_vram(
+            gpu_uf,
+            specs,
+            axis=axis,
+            overflow_count=tot_cuts,
+            cell=cell,
+            cell_d=cell_d,
+            inv_cell_d=inv_cell_d,
+            interpret=interpret,
+        )
+
+    bf_cap, c_cap = _select_coupled_caps(
+        max(n_act, 1), max(tot_cuts, 1), _THIN_CUT_LADDER, small=(256, 4096) if interpret else None
+    )
+    (tot_p_d, p_cnt, beg, ib, irow, iat, ibot, itop, oat, obot, otop, _) = _expand_and_match_thin_cuts_gpu(
+        flat_cnt,
+        lo_ac,
+        flag_axis,
+        gpu_uf.vx_hi,
+        gpu_uf.vx_lo,
+        gpu_uf.vy_hi,
+        gpu_uf.vy_lo,
+        gpu_uf.vz,
+        cx,
+        cy,
+        nx_a,
+        ny_a,
+        cell_d,
+        inv_cell_d,
+        np.int32(tot_cuts),
+        axis=axis,
+        bf_cap=bf_cap,
+        c_cap=c_cap,
+        u_pad=gpu_uf.u_pad,
+    )
+    tot_pairs = int(tot_p_d)
+    if tot_pairs == 0:
+        return []
+    if can_split and (tot_pairs < 0 or tot_pairs > _MAX_GPU_THIN_CUTS):
+        return _split_and_run_thin_axis_vram(
+            gpu_uf,
+            specs,
+            axis=axis,
+            overflow_count=tot_pairs,
+            cell=cell,
+            cell_d=cell_d,
+            inv_cell_d=inv_cell_d,
+            interpret=interpret,
+        )
+
+    p_cap = _select_1d_cap(tot_pairs, _THIN_PAIR_LADDER, small=1024 if interpret else None)
+    nk_d, o_ray, o_other, o_low, o_high = _expand_thin_pairs_gpu(
+        p_cnt,
+        beg,
+        ib,
+        irow,
+        iat,
+        ibot,
+        itop,
+        oat,
+        obot,
+        otop,
+        nx_a,
+        ny_a,
+        ny_stride,
+        r_off,
+        inv_cell_d,
+        np.int32(tot_pairs),
+        axis=axis,
+        p_cap=p_cap,
+    )
+    nk = int(nk_d)
+    return [(nk, (o_ray, o_other, o_low, o_high))] if nk > 0 else []
 
 
 def thin_walls_batch_gpu_vram(
@@ -1430,94 +1580,28 @@ def thin_walls_batch_gpu_vram(
             e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
         return 0, e_i, e_i, e_f, e_f
 
-    b_step = 1 if len(box_specs) == 1 else _GPU_BOX_CHUNK
+    cell_f = float(cell)
+    thin_specs: list[_ThinSpec] = [
+        (float(corner[0]), float(corner[1]), nx, ny, ny, off) for _, _, corner, nx, ny, off in box_specs
+    ]
+    b_step = 1 if len(thin_specs) == 1 else _GPU_BOX_CHUNK
     chunks: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array]]] = []
     with JAX_DEVICE_LOCK:
-        cell_d, inv_cell_d = jax.device_put((np.float32(cell), np.float32(1.0 / float(cell))))
-        for start in range(0, len(box_specs), b_step):
-            chunk_specs = box_specs[start : start + b_step]
-            b_pad = 1 if len(chunk_specs) == 1 else _GPU_BOX_CHUNK
-            b_act, _, _, _, _, _, _, cx, cy, nx_a, ny_a, r_off = jax.device_put(_pack_box_chunk(chunk_specs, b_pad))
-            chunk_mark = len(chunks)
+        cell_d, inv_cell_d = jax.device_put((np.float32(cell_f), np.float32(1.0 / cell_f)))
+        for start in range(0, len(thin_specs), b_step):
+            chunk_specs = thin_specs[start : start + b_step]
             for axis in (0, 1):
-                flag_axis = gpu_uf.flag_x if axis == 0 else gpu_uf.flag_y
-                lo_ac = gpu_uf.lo_y if axis == 0 else gpu_uf.lo_x
-                n_act_d, tot_cuts_d, flat_cnt = _count_thin_cuts_gpu(
-                    gpu_uf.lo_x,
-                    gpu_uf.lo_y,
-                    gpu_uf.hi_x,
-                    gpu_uf.hi_y,
-                    flag_axis,
-                    b_act,
-                    cx,
-                    cy,
-                    nx_a,
-                    ny_a,
-                    cell_d,
-                    inv_cell_d,
-                    axis=axis,
+                chunks.extend(
+                    _thin_walls_axis_chunk_vram(
+                        gpu_uf,
+                        chunk_specs,
+                        axis=axis,
+                        cell=cell_f,
+                        cell_d=cell_d,
+                        inv_cell_d=inv_cell_d,
+                        interpret=interpret,
+                    )
                 )
-                n_act, tot_cuts = int(n_act_d), int(tot_cuts_d)
-                if tot_cuts == 0:
-                    continue
-                if tot_cuts > _MAX_GPU_THIN_CUTS:
-                    del chunks[chunk_mark:]
-                    chunks.extend(_thin_walls_cpu_fallback_to_device(triangles, chunk_specs, cell, interpret=interpret))
-                    break
-                bf_cap, c_cap = _select_coupled_caps(
-                    max(n_act, 1), max(tot_cuts, 1), _THIN_CUT_LADDER, small=(256, 4096) if interpret else None
-                )
-                (tot_p_d, p_cnt, beg, ib, irow, iat, ibot, itop, oat, obot, otop, _) = _expand_and_match_thin_cuts_gpu(
-                    flat_cnt,
-                    lo_ac,
-                    flag_axis,
-                    gpu_uf.vx_hi,
-                    gpu_uf.vx_lo,
-                    gpu_uf.vy_hi,
-                    gpu_uf.vy_lo,
-                    gpu_uf.vz,
-                    cx,
-                    cy,
-                    nx_a,
-                    ny_a,
-                    cell_d,
-                    inv_cell_d,
-                    np.int32(tot_cuts),
-                    axis=axis,
-                    bf_cap=bf_cap,
-                    c_cap=c_cap,
-                    u_pad=gpu_uf.u_pad,
-                )
-                tot_pairs = int(tot_p_d)
-                if tot_pairs == 0:
-                    continue
-                if tot_pairs > _MAX_GPU_THIN_CUTS:
-                    del chunks[chunk_mark:]
-                    chunks.extend(_thin_walls_cpu_fallback_to_device(triangles, chunk_specs, cell, interpret=interpret))
-                    break
-                p_cap = _select_1d_cap(tot_pairs, _THIN_PAIR_LADDER, small=1024 if interpret else None)
-                nk_d, o_ray, o_other, o_low, o_high = _expand_thin_pairs_gpu(
-                    p_cnt,
-                    beg,
-                    ib,
-                    irow,
-                    iat,
-                    ibot,
-                    itop,
-                    oat,
-                    obot,
-                    otop,
-                    nx_a,
-                    ny_a,
-                    r_off,
-                    inv_cell_d,
-                    np.int32(tot_pairs),
-                    axis=axis,
-                    p_cap=p_cap,
-                )
-                nk = int(nk_d)
-                if nk > 0:
-                    chunks.append((nk, (o_ray, o_other, o_low, o_high)))
         if not chunks:
             e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
             return 0, e_i, e_i, e_f, e_f
@@ -1794,54 +1878,158 @@ def _clip_and_join_sheets_gpu(  # noqa: PLR0917
     return _join_sheet_walls_gpu(g_ray, low, high, tri_id[s], b + box_offset, cut, p_cap)
 
 
-def _upright_walls_cpu_fallback_to_device(
-    triangles: MeshTriangles,
-    chunk_specs: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float], npt.NDArray[np.float64], int, int, int]],
+type _BoxSpec = tuple[npt.NDArray[np.float64], tuple[float, float], npt.NDArray[np.float64], int, int, int]
+
+
+def _split_sheet_box_strips(spec: _BoxSpec, *, cell: float, n_strips: int) -> list[_BoxSpec]:
+    """Split a single upright-wall box along X (or Y when `nx == 1`) with exact global ray offsets."""
+    box, z_span, corner, nx, ny, off = spec
+    strips: list[_BoxSpec] = []
+    if nx > 1:
+        k = min(nx, max(2, n_strips))
+        for s in range(k):
+            i0 = (s * nx) // k
+            i1 = ((s + 1) * nx) // k
+            if i1 <= i0:
+                continue
+            cx_sub = float(corner[0]) + i0 * cell
+            sub_box = np.array(
+                [max(float(box[0]), cx_sub), box[1], min(float(box[2]), cx_sub + (i1 - i0 - 1) * cell), box[3]],
+                dtype=np.float64,
+            )
+            sub_corner = np.array([cx_sub, corner[1]], dtype=np.float64)
+            strips.append((sub_box, z_span, sub_corner, i1 - i0, ny, off + i0 * ny))
+        return strips
+    k = min(ny, max(2, n_strips))
+    for s in range(k):
+        j0 = (s * ny) // k
+        j1 = ((s + 1) * ny) // k
+        if j1 <= j0:
+            continue
+        cy_sub = float(corner[1]) + j0 * cell
+        sub_box = np.array(
+            [box[0], max(float(box[1]), cy_sub), box[2], min(float(box[3]), cy_sub + (j1 - j0 - 1) * cell)],
+            dtype=np.float64,
+        )
+        sub_corner = np.array([corner[0], cy_sub], dtype=np.float64)
+        strips.append((sub_box, z_span, sub_corner, 1, j1 - j0, off + j0))
+    return strips
+
+
+def _upright_walls_chunk_vram(
+    gpu_us: _GpuUprightSheets,
+    chunk_specs: Sequence[_BoxSpec],
     start_box: int,
-    cell: float,
     *,
+    cell: float,
+    cell_d: jax.Array,
+    half_d: jax.Array,
+    inv_cell_d: jax.Array,
     interpret: bool,
 ) -> list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]]:
-    """Compute CPU `_upright_walls` for an oversized chunk, pad to a ladder cap in NumPy, and upload to VRAM."""
-    r_l: list[npt.NDArray[np.int32]] = []
-    l_l: list[npt.NDArray[np.float32]] = []
-    h_l: list[npt.NDArray[np.float32]] = []
-    t_l: list[npt.NDArray[np.int32]] = []
-    b_l: list[npt.NDArray[np.int32]] = []
-    for local_b, (box, _, _, _, _, off) in enumerate(chunk_specs):
-        uw_cpu = _upright_walls(triangles, box, cell)
-        if len(uw_cpu.rays):
-            r_l.append(uw_cpu.rays.astype(np.int32) + np.int32(off))
-            l_l.append(uw_cpu.low.astype(np.float32))
-            h_l.append(uw_cpu.high.astype(np.float32))
-            t_l.append(uw_cpu.triangle.astype(np.int32))
-            b_l.append(np.full(len(uw_cpu.rays), start_box + local_b, np.int32))
-    if not r_l:
+    """Compute GPU upright walls for `chunk_specs`, sub-chunking on GPU instead of falling back to CPU."""
+    b_pad = 1 if len(chunk_specs) == 1 else _GPU_BOX_CHUNK
+    b_act, b_lo_x, b_lo_y, b_hi_x, b_hi_y, _, _, cx, cy, nx_a, ny_a, r_off = jax.device_put(
+        _pack_box_chunk(chunk_specs, b_pad)
+    )
+    n_act_d, tot_p_d, flat_cnt = _count_sheet_pairs_gpu(
+        gpu_us.valid,
+        gpu_us.lo_x,
+        gpu_us.lo_y,
+        gpu_us.hi_x,
+        gpu_us.hi_y,
+        b_act,
+        b_lo_x,
+        b_lo_y,
+        b_hi_x,
+        b_hi_y,
+        cx,
+        cy,
+        nx_a,
+        ny_a,
+        half_d,
+        inv_cell_d,
+    )
+    n_act_v, tot_p_v = jax.device_get((n_act_d, tot_p_d))
+    n_act, tot_p = int(n_act_v), int(tot_p_v)
+    if tot_p == 0:
         return []
-    r_cat, l_cat, h_cat, t_cat, b_cat = (
-        np.concatenate(r_l),
-        np.concatenate(l_l),
-        np.concatenate(h_l),
-        np.concatenate(t_l),
-        np.concatenate(b_l),
+
+    can_split = len(chunk_specs) > 1 or chunk_specs[0][3] > 1 or chunk_specs[0][4] > 1
+    max_bs = _SHEET_PAIR_LADDER[-1][0]
+    if can_split and (tot_p < 0 or tot_p > _MAX_GPU_SHEET_PAIRS or n_act > max_bs):
+        if len(chunk_specs) > 1:
+            mid = len(chunk_specs) // 2
+            return _upright_walls_chunk_vram(
+                gpu_us,
+                chunk_specs[:mid],
+                start_box,
+                cell=cell,
+                cell_d=cell_d,
+                half_d=half_d,
+                inv_cell_d=inv_cell_d,
+                interpret=interpret,
+            ) + _upright_walls_chunk_vram(
+                gpu_us,
+                chunk_specs[mid:],
+                start_box + mid,
+                cell=cell,
+                cell_d=cell_d,
+                half_d=half_d,
+                inv_cell_d=inv_cell_d,
+                interpret=interpret,
+            )
+        n_strips = 2 if tot_p < 0 else max(2, (tot_p + _MAX_GPU_SHEET_PAIRS - 1) // _MAX_GPU_SHEET_PAIRS)
+        out: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]] = []
+        for strip in _split_sheet_box_strips(chunk_specs[0], cell=cell, n_strips=n_strips):
+            out.extend(
+                _upright_walls_chunk_vram(
+                    gpu_us,
+                    (strip,),
+                    start_box,
+                    cell=cell,
+                    cell_d=cell_d,
+                    half_d=half_d,
+                    inv_cell_d=inv_cell_d,
+                    interpret=interpret,
+                )
+            )
+        return out
+
+    bs_cap, p_cap = _select_coupled_caps(
+        max(n_act, 1), max(tot_p, 1), _SHEET_PAIR_LADDER, small=(256, 4096) if interpret else None
     )
-    n_fb = len(r_cat)
-    uw_cap = _select_1d_cap(n_fb, _THIN_PAIR_LADDER, small=4096 if interpret else None)
-    dev = jax.device_put(
-        (
-            _pad_1d(r_cat, uw_cap, 0),
-            _pad_1d(l_cat, uw_cap, 0.0),
-            _pad_1d(h_cat, uw_cap, 0.0),
-            _pad_1d(t_cat, uw_cap, 0),
-            _pad_1d(b_cat, uw_cap, 0),
-        )
+    nw_d, o_ray, o_low, o_high, o_tri, o_b = _clip_and_join_sheets_gpu(
+        flat_cnt,
+        gpu_us.lo_x,
+        gpu_us.lo_y,
+        gpu_us.hi_y,
+        gpu_us.tri_id,
+        gpu_us.vx_hi,
+        gpu_us.vx_lo,
+        gpu_us.vy_hi,
+        gpu_us.vy_lo,
+        gpu_us.vz,
+        cx,
+        cy,
+        ny_a,
+        r_off,
+        cell_d,
+        half_d,
+        inv_cell_d,
+        np.int32(tot_p),
+        np.int32(start_box),
+        bs_cap=bs_cap,
+        p_cap=p_cap,
+        s_pad=gpu_us.s_pad,
     )
-    return [(n_fb, dev)]
+    nw = int(nw_d)
+    return [(nw, (o_ray, o_low, o_high, o_tri, o_b))] if nw > 0 else []
 
 
 def upright_walls_batch_gpu_vram(
     triangles: MeshTriangles,
-    box_specs: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float], npt.NDArray[np.float64], int, int, int]],
+    box_specs: Sequence[_BoxSpec],
     cell: float,
     *,
     interpret: bool = False,
@@ -1853,75 +2041,26 @@ def upright_walls_batch_gpu_vram(
             e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
         return 0, e_i, e_f, e_f, e_i, e_i
 
+    cell_f = float(cell)
     b_step = 1 if len(box_specs) == 1 else _GPU_BOX_CHUNK
     chunks: list[tuple[int, tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]]] = []
     with JAX_DEVICE_LOCK:
         cell_d, half_d, inv_cell_d = jax.device_put(
-            (np.float32(cell), np.float32(float(cell) / 2.0), np.float32(1.0 / float(cell)))
+            (np.float32(cell_f), np.float32(cell_f / 2.0), np.float32(1.0 / cell_f))
         )
         for start in range(0, len(box_specs), b_step):
-            chunk_specs = box_specs[start : start + b_step]
-            b_pad = 1 if len(chunk_specs) == 1 else _GPU_BOX_CHUNK
-            b_act, b_lo_x, b_lo_y, b_hi_x, b_hi_y, _, _, cx, cy, nx_a, ny_a, r_off = jax.device_put(
-                _pack_box_chunk(chunk_specs, b_pad)
-            )
-            n_act_d, tot_p_d, flat_cnt = _count_sheet_pairs_gpu(
-                gpu_us.valid,
-                gpu_us.lo_x,
-                gpu_us.lo_y,
-                gpu_us.hi_x,
-                gpu_us.hi_y,
-                b_act,
-                b_lo_x,
-                b_lo_y,
-                b_hi_x,
-                b_hi_y,
-                cx,
-                cy,
-                nx_a,
-                ny_a,
-                half_d,
-                inv_cell_d,
-            )
-            n_act_v, tot_p_v = jax.device_get((n_act_d, tot_p_d))
-            n_act, tot_p = int(n_act_v), int(tot_p_v)
-            if tot_p == 0:
-                continue
-            if tot_p > _MAX_GPU_SHEET_PAIRS:
-                chunks.extend(
-                    _upright_walls_cpu_fallback_to_device(triangles, chunk_specs, start, cell, interpret=interpret)
+            chunks.extend(
+                _upright_walls_chunk_vram(
+                    gpu_us,
+                    box_specs[start : start + b_step],
+                    start,
+                    cell=cell_f,
+                    cell_d=cell_d,
+                    half_d=half_d,
+                    inv_cell_d=inv_cell_d,
+                    interpret=interpret,
                 )
-                continue
-            bs_cap, p_cap = _select_coupled_caps(
-                max(n_act, 1), max(tot_p, 1), _SHEET_PAIR_LADDER, small=(256, 4096) if interpret else None
             )
-            nw_d, o_ray, o_low, o_high, o_tri, o_b = _clip_and_join_sheets_gpu(
-                flat_cnt,
-                gpu_us.lo_x,
-                gpu_us.lo_y,
-                gpu_us.hi_y,
-                gpu_us.tri_id,
-                gpu_us.vx_hi,
-                gpu_us.vx_lo,
-                gpu_us.vy_hi,
-                gpu_us.vy_lo,
-                gpu_us.vz,
-                cx,
-                cy,
-                ny_a,
-                r_off,
-                cell_d,
-                half_d,
-                inv_cell_d,
-                np.int32(tot_p),
-                np.int32(start),
-                bs_cap=bs_cap,
-                p_cap=p_cap,
-                s_pad=gpu_us.s_pad,
-            )
-            nw = int(nw_d)
-            if nw > 0:
-                chunks.append((nw, (o_ray, o_low, o_high, o_tri, o_b)))
         if not chunks:
             e_i, e_f = jax.device_put((np.zeros(0, np.int32), np.zeros(0, np.float32)))
             return 0, e_i, e_f, e_f, e_i, e_i
