@@ -30,6 +30,10 @@ from mapgen.sim.core.explosives import (
     DEFAULT_RPG_MAX_SPEED,
     DEFAULT_RPG_RELOAD_BUSY_SECONDS,
     DEFAULT_THROW_BUSY_SECONDS,
+    FLASH_MAX_SUPPRESSION_HOLD_SECONDS,
+    GRENADE_ENEMY_REBOUND_SPEED_SCALE,
+    GRENADE_GLASS_SPEED_SCALE,
+    GRENADE_TEAMMATE_REBOUND_SPEED_SCALE,
     NUM_ORD_KINDS,
     ORD_C4,
     ORD_FLASH,
@@ -51,6 +55,8 @@ from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
+    BREAKABLE_WINDOW,
+    DEFAULT_BREAKABLE_WINDOW_HP,
     PICKUP_GRENADE,
     TEAM_INSURGENT,
     TEAM_SECURITY,
@@ -756,8 +762,8 @@ def test_gl_40mm_minimum_arming_distance_duds_early_and_detonates_when_armed() -
 def test_incendiary_impact_detonation_and_fuse_fallback() -> None:
     """Impact detonation is a per-item/per-projectile property from the theater (Molotov vs AN-M14), NOT team-based."""
     state, config = _setup_state(batch_size=1)
-    # Agent 0 = Security, Agent 1 = Insurgent. Place agent 1 close to impact point [20, 0, 0].
-    pos = state.agents.pos.at[0, 1].set(jnp.asarray([20.0, 0.0, 0.0]))
+    # Agent 0 = Security, Agent 1 = Insurgent. Place agent 1 off the throw line near floor impact [20, 0, 0].
+    pos = state.agents.pos.at[0, 1].set(jnp.asarray([20.0, 40.0, 0.0]))
     # Cross-team item assignment to prove behavior is per-item, NOT team-based:
     # - Security agent 0 carrying a Molotov (incendiary_impact_detonate=True)
     # - Insurgent agent 0 carrying an AN-M14 (incendiary_impact_detonate=False)
@@ -1772,9 +1778,9 @@ def test_frag_grenade_bvh_wall_and_ceiling_reflection() -> None:
     world = state.world._replace(
         ordnance_active=state.world.ordnance_active.at[0, :2].set(True),
         ordnance_pos=state.world.ordnance_pos.at[0, 0]
-        .set(jnp.asarray([100.0, 0.0, 20.0], dtype=jnp.float32))
+        .set(jnp.asarray([100.0, 100.0, 20.0], dtype=jnp.float32))
         .at[0, 1]
-        .set(jnp.asarray([0.0, 0.0, 80.0], dtype=jnp.float32)),
+        .set(jnp.asarray([0.0, 100.0, 80.0], dtype=jnp.float32)),
         ordnance_vel=state.world.ordnance_vel.at[0, 0]
         .set(jnp.asarray([500.0, 0.0, 0.0], dtype=jnp.float32))
         .at[0, 1]
@@ -1878,7 +1884,7 @@ def test_zero_active_projectiles_short_circuit_parity_jit_and_vmap() -> None:
     jitted_step = jax.jit(lambda k, a, p, w, act: step_explosives(k, a, p, w, act, tables, config))
     out_empty = jitted_step(key, state.agents, state.perception, state.world, idle)
     _, prior_ticks, stick_on_impact = explosives_mod._compute_fuse_and_arming(state.world, et)
-    w_direct, _, _, _, _, _, _ = explosives_mod._advance_ballistics(
+    w_direct, _, _, _, _, _, _, _ = explosives_mod._advance_ballistics(
         state.world,
         et,
         config.dt,
@@ -1923,3 +1929,232 @@ def test_zero_active_projectiles_short_circuit_parity_jit_and_vmap() -> None:
     np.testing.assert_array_equal(np.asarray(out_v.world.ordnance_pos[0]), np.asarray(out_empty.world.ordnance_pos))
     np.testing.assert_array_equal(np.asarray(out_v.world.ordnance_pos[1]), np.asarray(out_active.world.ordnance_pos))
     np.testing.assert_array_equal(np.asarray(out_v.world.ordnance_vel[1]), np.asarray(out_active.world.ordnance_vel))
+
+
+def test_impact_frag_detonates_on_enemy_and_teammate_body_hits() -> None:
+    """Impact-detonating frag explodes immediately on hitting either an enemy or a teammate body."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()._replace(frag_impact_detonate=True)
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(801)
+
+    pos = state.agents.pos.at[0, 1].set(jnp.asarray([60.0, 0.0, 0.0])).at[0, 2].set(jnp.asarray([2500.0, 0.0, 0.0]))
+    agents_en = state.agents._replace(pos=pos, yaw=jnp.zeros((1, 4), dtype=jnp.float32))
+    act = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([1000.0, 0.0, 0.0])),
+    )
+    out_en = step_explosives(key, agents_en, state.perception, state.world, act, tables, config)
+    assert bool(out_en.world.ordnance_active[0, 0]) is False
+    assert bool(out_en.agents.alive[0, 1]) is False
+    # Direct-hit (~20) + blast (~150+) on enemy body impact.
+    assert float(out_en.blast_damage[0, 1]) > 150.0
+    assert int(out_en.kills[0, 0]) == 1
+
+    # Teammate body hit also triggers impact detonation (with friendly-fire blast scaling, zero direct-hit dmg).
+    agents_tm = agents_en._replace(team=agents_en.team.at[0, 1].set(TEAM_SECURITY))
+    out_tm = step_explosives(key, agents_tm, state.perception, state.world, act, tables, config)
+    assert bool(out_tm.world.ordnance_active[0, 0]) is False
+    assert float(out_tm.blast_damage[0, 1]) > 30.0
+    assert float(out_tm.team_damage[0, 0]) > 30.0
+
+
+def test_timed_hand_grenade_rebounds_off_teammate_and_enemy_bodies() -> None:
+    """Timed grenades rebound off teammates at 0.4x speed and off enemies at 0.06x speed with direct-hit damage."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()._replace(gravity=jnp.asarray(0.0, dtype=jnp.float32))
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(802)
+
+    pos = state.agents.pos.at[0, 1].set(jnp.asarray([60.0, 0.0, 0.0])).at[0, 2].set(jnp.asarray([2500.0, 0.0, 0.0]))
+    agents_en = state.agents._replace(pos=pos, yaw=jnp.zeros((1, 4), dtype=jnp.float32))
+    act_1200 = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([1200.0, 0.0, 0.0])),
+    )
+    out_en = step_explosives(key, agents_en, state.perception, state.world, act_1200, tables, config)
+    assert bool(out_en.world.ordnance_active[0, 0]) is True
+    np.testing.assert_allclose(
+        float(out_en.world.ordnance_vel[0, 0, 0]),
+        -1200.0 * GRENADE_ENEMY_REBOUND_SPEED_SCALE,
+        atol=1e-2,
+    )
+    # Direct hit at 1200 u/s deals 32 damage to an enemy (0.02 up to 1000 -> 20, then 0.06 above -> +12).
+    np.testing.assert_allclose(float(out_en.blast_damage[0, 1]), 32.0, atol=0.5)
+
+    # Off a teammate, smoke/frag keeps 0.4x reflected speed and deals 0 direct-hit damage.
+    agents_tm = agents_en._replace(team=agents_en.team.at[0, 1].set(TEAM_SECURITY))
+    act_smoke = act_1200._replace(
+        throw_kind=jnp.asarray([[ORD_SMOKE, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+    )
+    out_tm = step_explosives(key, agents_tm, state.perception, state.world, act_smoke, tables, config)
+    assert bool(out_tm.world.ordnance_active[0, 0]) is True
+    np.testing.assert_allclose(
+        float(out_tm.world.ordnance_vel[0, 0, 0]),
+        -1200.0 * GRENADE_TEAMMATE_REBOUND_SPEED_SCALE,
+        atol=1e-2,
+    )
+    assert float(out_tm.blast_damage[0, 1]) == 0.0
+
+
+def test_glass_penetration_for_grenades_impact_rounds_and_rockets() -> None:
+    """Rockets pass glass at full speed; grenades/impact rounds keep 0.5x without detonating; Molotovs detonate."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()._replace(
+        gravity=jnp.asarray(0.0, dtype=jnp.float32),
+        rocket_dispersion_deg=jnp.asarray(0.0, dtype=jnp.float32),
+    )
+    # Thin breakable glass pane at x in [50, 54], y in [-100, 100], z in [0, 128].
+    win_bounds = (
+        jnp.zeros((config.caps.breakables, 6), dtype=jnp.float32)
+        .at[0]
+        .set(jnp.asarray([50.0, -100.0, 0.0, 54.0, 100.0, 128.0], dtype=jnp.float32))
+    )
+    win_kind = jnp.zeros((config.caps.breakables,), dtype=jnp.int8).at[0].set(BREAKABLE_WINDOW)
+    win_valid = jnp.zeros((config.caps.breakables,), dtype=jnp.bool_).at[0].set(True)
+    tables = _make_tables(et, config.caps)._replace(
+        num_breakables=jnp.asarray(1, dtype=jnp.int32),
+        breakable_bounds=win_bounds,
+        breakable_kind=win_kind,
+        breakable_valid=win_valid,
+    )
+    world = state.world._replace(
+        breakable_hp=state.world.breakable_hp.at[0, 0].set(jnp.float32(DEFAULT_BREAKABLE_WINDOW_HP)),
+    )
+    pos = state.agents.pos.at[0, 1].set(jnp.asarray([2500.0, 0.0, 0.0])).at[0, 2].set(jnp.asarray([2600.0, 0.0, 0.0]))
+    agents = state.agents._replace(pos=pos, yaw=jnp.zeros((1, 4), dtype=jnp.float32))
+    key = jax.random.PRNGKey(803)
+
+    # 1. Rocket breaks glass, stays active/live, and keeps full speed (accelerates without slowing).
+    act_rkt = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_ROCKET, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([1000.0, 0.0, 0.0])),
+    )
+    out_rkt = step_explosives(key, agents, state.perception, world, act_rkt, tables, config)
+    assert bool(out_rkt.world.ordnance_active[0, 0]) is True
+    assert float(out_rkt.world.ordnance_pos[0, 0, 0]) > 54.0
+    assert float(out_rkt.world.ordnance_vel[0, 0, 0]) > 1000.0
+    assert out_rkt.breakable_damage is not None
+    assert float(out_rkt.breakable_damage[0, 0]) >= DEFAULT_BREAKABLE_WINDOW_HP
+
+    # 2. Timed frag breaks glass, stays active, and retains 0.5x speed.
+    act_frag = act_rkt._replace(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+    )
+    out_frag = step_explosives(key, agents, state.perception, world, act_frag, tables, config)
+    assert bool(out_frag.world.ordnance_active[0, 0]) is True
+    assert float(out_frag.world.ordnance_pos[0, 0, 0]) > 54.0
+    np.testing.assert_allclose(
+        float(out_frag.world.ordnance_vel[0, 0, 0]), 1000.0 * GRENADE_GLASS_SPEED_SCALE, atol=1e-2
+    )
+    assert out_frag.breakable_damage is not None
+    assert float(out_frag.breakable_damage[0, 0]) >= DEFAULT_BREAKABLE_WINDOW_HP
+
+    # 3. Impact frag (M26A2) and armed 40mm GL break glass without detonating and retain 0.5x speed.
+    tables_imp_frag = tables._replace(explosive_tables=et._replace(frag_impact_detonate=True))
+    out_imp_frag = step_explosives(key, agents, state.perception, world, act_frag, tables_imp_frag, config)
+    assert bool(out_imp_frag.world.ordnance_active[0, 0]) is True
+    np.testing.assert_allclose(
+        float(out_imp_frag.world.ordnance_vel[0, 0, 0]), 1000.0 * GRENADE_GLASS_SPEED_SCALE, atol=1e-2
+    )
+
+    tables_gl_armed = tables._replace(explosive_tables=et._replace(gl_arming_ticks=jnp.asarray(0, dtype=jnp.int16)))
+    act_gl = act_rkt._replace(
+        throw_kind=jnp.asarray([[ORD_GL_40MM, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+    )
+    out_gl = step_explosives(key, agents, state.perception, world, act_gl, tables_gl_armed, config)
+    assert bool(out_gl.world.ordnance_active[0, 0]) is True
+    assert float(out_gl.world.ordnance_vel[0, 0, 0]) < 550.0
+    assert out_gl.breakable_damage is not None
+    assert float(out_gl.breakable_damage[0, 0]) >= DEFAULT_BREAKABLE_WINDOW_HP
+
+    # 4. Molotov breaks AND detonates at the intact glass pane.
+    agents_mol = agents._replace(incendiary_impact_detonate=agents.incendiary_impact_detonate.at[0, 0].set(True))
+    act_mol = act_rkt._replace(
+        throw_kind=jnp.asarray([[ORD_INCENDIARY, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+    )
+    out_mol = step_explosives(key, agents_mol, state.perception, world, act_mol, tables, config)
+    assert bool(out_mol.world.ordnance_active[0, 0]) is False
+    assert bool(out_mol.world.fire_active[0, 0]) is True
+    np.testing.assert_allclose(float(out_mol.world.fire_pos[0, 0, 0]), 50.0, atol=1.0)
+
+
+def test_blast_and_flash_suppression_resistance_and_hold_timers() -> None:
+    """Blasts apply 0.15 resistance (85 rise) + 1.1s hold; direct flashes hold for full flash duration up to 12s."""
+    state, config = _setup_state(batch_size=1)
+    tables = _make_tables(default_explosives_tables(), config.caps)
+    key = jax.random.PRNGKey(804)
+
+    # 1. Frag blast at origin reaches agent 1 at 500u: 85 suppression and HOLD_SECONDS hold timer.
+    pos_b = state.agents.pos.at[0, 1].set(jnp.asarray([500.0, 0.0, 0.0])).at[0, 2].set(jnp.asarray([2500.0, 0.0, 0.0]))
+    agents_b = state.agents._replace(pos=pos_b)
+    w_frag = state.world._replace(
+        ordnance_active=state.world.ordnance_active.at[0, 0].set(True),
+        ordnance_pos=state.world.ordnance_pos.at[0, 0].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32)),
+        ordnance_kind=state.world.ordnance_kind.at[0, 0].set(ORD_FRAG),
+        ordnance_fuse=state.world.ordnance_fuse.at[0, 0].set(1),
+        ordnance_owner=state.world.ordnance_owner.at[0, 0].set(0),
+    )
+    out_b = step_explosives(key, agents_b, state.perception, w_frag, _zero_action(1), tables, config)
+    np.testing.assert_allclose(float(out_b.perception.suppression[0, 1]), 85.0, atol=1e-4)
+    np.testing.assert_allclose(float(out_b.perception.suppression_hold_timer[0, 1]), HOLD_SECONDS, atol=1e-4)
+
+    # 2. Direct close-range flashbang (0 deg, ~0u) holds suppression for full flash duration (> 6s, capped at 12s).
+    pos_f = state.agents.pos.at[0, 1].set(jnp.asarray([10.0, 0.0, 0.0])).at[0, 2].set(jnp.asarray([2500.0, 0.0, 0.0]))
+    agents_f = state.agents._replace(pos=pos_f, yaw=jnp.full((1, 4), 180.0, dtype=jnp.float32))
+    w_flash = w_frag._replace(ordnance_kind=w_frag.ordnance_kind.at[0, 0].set(ORD_FLASH))
+    out_f = step_explosives(key, agents_f, state.perception, w_flash, _zero_action(1), tables, config)
+    blind_sec = float(out_f.perception.blind_ticks[0, 1]) * config.dt
+    hold_sec = float(out_f.perception.suppression_hold_timer[0, 1])
+    assert blind_sec > FLASH_HOLD
+    np.testing.assert_allclose(hold_sec, blind_sec, atol=1e-4)
+
+    # Two simultaneous direct flashes cap suppression hold at FLASH_MAX_SUPPRESSION_HOLD_SECONDS (12s).
+    w_two_flash = w_flash._replace(
+        ordnance_active=w_flash.ordnance_active.at[0, 1].set(True),
+        ordnance_pos=w_flash.ordnance_pos.at[0, 1].set(jnp.asarray([0.0, 0.0, 0.0], dtype=jnp.float32)),
+        ordnance_kind=w_flash.ordnance_kind.at[0, 1].set(ORD_FLASH),
+        ordnance_fuse=w_flash.ordnance_fuse.at[0, 1].set(1),
+        ordnance_owner=w_flash.ordnance_owner.at[0, 1].set(0),
+    )
+    out_2f = step_explosives(key, agents_f, state.perception, w_two_flash, _zero_action(1), tables, config)
+    np.testing.assert_allclose(
+        float(out_2f.perception.suppression_hold_timer[0, 1]),
+        FLASH_MAX_SUPPRESSION_HOLD_SECONDS,
+        atol=1e-4,
+    )
+
+
+def test_lean_throw_origin_offset_shifts_spawn_laterally_and_vertically() -> None:
+    """Leaning shifts grenade throw origin up to 27u right or 14u left (and down) matching GetGrenadeOrigin."""
+    state, config = _setup_state(batch_size=1)
+    et = default_explosives_tables()._replace(gravity=jnp.asarray(0.0, dtype=jnp.float32))
+    tables = _make_tables(et, config.caps)
+    key = jax.random.PRNGKey(805)
+
+    # Keep enemy far away; throw along +X at 100 u/s (10u travel in 0.1s) from yaw=0.
+    pos = state.agents.pos.at[0, 1].set(jnp.asarray([2500.0, 0.0, 0.0])).at[0, 2].set(jnp.asarray([2600.0, 0.0, 0.0]))
+    base_agents = state.agents._replace(pos=pos, yaw=jnp.zeros((1, 4), dtype=jnp.float32))
+    act = _zero_action(1)._replace(
+        throw_kind=jnp.asarray([[ORD_FRAG, ORD_NONE, ORD_NONE, ORD_NONE]], dtype=jnp.int8),
+        throw_vel=jnp.zeros((1, 4, 3), dtype=jnp.float32).at[0, 0].set(jnp.asarray([100.0, 0.0, 0.0])),
+    )
+    out_center = step_explosives(key, base_agents, state.perception, state.world, act, tables, config)
+
+    # Full right lean (standing): shot_y = -27.0 (27u right = -Y at yaw=0), shot_z = -11.0.
+    right_offsets = base_agents.motor.lean_offsets.at[0, 0].set(jnp.asarray([-27.0, -11.0, -29.66], dtype=jnp.float32))
+    agents_right = base_agents._replace(
+        motor=base_agents.motor._replace(lean=base_agents.motor.lean.at[0, 0].set(1.0), lean_offsets=right_offsets)
+    )
+    out_right = step_explosives(key, agents_right, state.perception, state.world, act, tables, config)
+    delta_right = np.asarray(out_right.world.ordnance_pos[0, 0] - out_center.world.ordnance_pos[0, 0], dtype=np.float32)
+    np.testing.assert_allclose(delta_right, [0.0, -27.0, -11.0], atol=1e-4)
+
+    # Full left lean (standing): shot_y = +14.0 (14u left = +Y at yaw=0), shot_z = -11.0.
+    left_offsets = base_agents.motor.lean_offsets.at[0, 0].set(jnp.asarray([14.0, -11.0, 16.73], dtype=jnp.float32))
+    agents_left = base_agents._replace(
+        motor=base_agents.motor._replace(lean=base_agents.motor.lean.at[0, 0].set(-1.0), lean_offsets=left_offsets)
+    )
+    out_left = step_explosives(key, agents_left, state.perception, state.world, act, tables, config)
+    delta_left = np.asarray(out_left.world.ordnance_pos[0, 0] - out_center.world.ordnance_pos[0, 0], dtype=np.float32)
+    np.testing.assert_allclose(delta_left, [0.0, 14.0, -11.0], atol=1e-4)

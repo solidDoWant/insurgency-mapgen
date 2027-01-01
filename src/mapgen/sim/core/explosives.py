@@ -22,12 +22,14 @@ import jax.numpy as jnp
 
 from mapgen.sim import theater_reads
 from mapgen.sim.constants import FULL_HEALTH, TICK
-from mapgen.sim.core.ballistics import _eye_positions, agent_eye_heights
+from mapgen.sim.core.ballistics import _eye_positions
 from mapgen.sim.core.bvh import SightBVH, bvh_raycast_first_hit_with_normal, bvh_segments_blocked
-from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq
+from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq, ray_hits_aabb
 from mapgen.sim.core.explosives_pallas import resolve_explosives_use_pallas, step_explosives_pallas
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_STEP_UP
 from mapgen.sim.core.state import (
+    BREAKABLE_WINDOW,
+    DEFAULT_BREAKABLE_WINDOW_HP,
     STANCE_PRONE,
     TEAM_NONE,
     TEAM_SECURITY,
@@ -49,7 +51,7 @@ from mapgen.sim.core.state import (
 from mapgen.sim.deafness import BLAST_SECONDS, FLASH_ROWS, MUFFLED, SILENT
 from mapgen.sim.flash import FACING_ANGLES, FLASH_HOLD, FLASH_RADIUS, FLASH_SECONDS, SIDE_SECONDS
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS
-from mapgen.sim.jaxsuppression import BLAST_RISE, FLASH_RISE, FLASH_SIDE_SHARES, MAX_LEVEL
+from mapgen.sim.jaxsuppression import BLAST_RISE, FLASH_RISE, FLASH_SIDE_SHARES, HOLD_SECONDS, MAX_LEVEL
 
 # Ordnance kind codes shared by OrdnanceAction.throw_kind and WorldDynamicState.ordnance_kind.
 ORD_NONE: Final = 0
@@ -84,9 +86,16 @@ DEFAULT_RPG_MAX_SPEED: Final = 2600.0
 DEFAULT_ROCKET_ACCEL: Final = 25600.0
 DEFAULT_ROCKET_DISPERSION_DEG: Final = 1.0
 ROCKET_WOBBLE_INTERVAL_SECONDS: Final = 0.25
-# Unarmed 40mm direct-hit speed-to-damage curve on enemies (0 / 20 / 200 dmg at 0 / 1000 / 4000 u/s).
+# Direct-hit speed-to-damage curve on enemies (0.02/u up to 1000 u/s -> 20; 0.06/u above -> 32 at 1200, 140 at 3000).
 _DIRECT_HIT_SPEEDS: Final[tuple[float, ...]] = (0.0, 1000.0, 4000.0)
 _DIRECT_HIT_DAMAGES: Final[tuple[float, ...]] = (0.0, 20.0, 200.0)
+# Hand-grenade reflected speed retention on player-body rebounds (CBaseGrenade::VPhysicsUpdate).
+GRENADE_TEAMMATE_REBOUND_SPEED_SCALE: Final = 0.4
+GRENADE_ENEMY_REBOUND_SPEED_SCALE: Final = 0.06
+# Speed retention when a grenade or impact round breaks through an intact glass pane (VPhysicsCollision).
+GRENADE_GLASS_SPEED_SCALE: Final = 0.5
+# Upper cap (seconds) on flashbang suppression hold matching RadiusFlash / IncrementSuppression.
+FLASH_MAX_SUPPRESSION_HOLD_SECONDS: Final = 12.0
 
 # Minimum vertical speed after a bounce before a grenade settles onto the floor.
 _SETTLE_SPEED: Final = 15.0
@@ -470,6 +479,7 @@ class ExplosivesTables(NamedTuple):
     rocket_dispersion_deg: jax.Array | float | None = None  # float32[]  ±deg yaw/pitch wobble for ORD_ROCKET
     gl_smoke_arming_ticks: jax.Array | int | None = None  # int16[]  minimum flight ticks before ORD_GL_40MM_SMOKE arms
     gl_arming_distance: jax.Array | float | None = None  # float32[]  min travel distance (u) before ORD_GL_40MM arms
+    frag_impact_detonate: bool = False  # if True, newly spawned ORD_FRAG detonates on surface/body impact (e.g. M26A2)
 
 
 class OrdnanceAction(NamedTuple):
@@ -1046,13 +1056,10 @@ def _spawn_ordnance(
     resolved_vel = jnp.where(drop_zero_vel[..., None], jnp.zeros_like(resolved_vel), resolved_vel)
 
     b_idx = jnp.arange(agents.alive.shape[0], dtype=jnp.int32)[:, None]
-    eye_h = agent_eye_heights(agents)
-    drop_z = jnp.where(drop_on_death, jnp.float32(16.0), eye_h)
-    src_drop_z = drop_z[b_idx, src_agent]
-    spawn_pos = agents.pos[b_idx, src_agent] + jnp.stack(
-        [jnp.zeros_like(src_drop_z), jnp.zeros_like(src_drop_z), src_drop_z],
-        axis=-1,
-    )
+    eye_pos = _eye_positions(agents)
+    drop_pos = agents.pos + jnp.asarray([0.0, 0.0, 16.0], dtype=jnp.float32)
+    origin_per_agent = jnp.where(drop_on_death[..., None], drop_pos, eye_pos)
+    spawn_pos = origin_per_agent[b_idx, src_agent]
     spawn_vel = resolved_vel[b_idx, src_agent]
     spawn_kind = spawn_kind_per_agent[b_idx, src_agent].astype(jnp.int8)
     spawn_fuse = spawn_fuse_per_agent[b_idx, src_agent].astype(jnp.int16)
@@ -1060,6 +1067,8 @@ def _spawn_ordnance(
     spawn_impact_detonate = (spawn_kind == jnp.int8(ORD_INCENDIARY)) & agents.incendiary_impact_detonate[
         b_idx, src_agent
     ]
+    if et.frag_impact_detonate:
+        spawn_impact_detonate = spawn_impact_detonate | (spawn_kind == jnp.int8(ORD_FRAG))
     slot_force_detonate = slot_filled & detonate_in_hand[b_idx, src_agent]
 
     new_world = world._replace(
@@ -1228,10 +1237,10 @@ def _collide_agent_bodies(
     box_min: jax.Array,
     box_max: jax.Array,
     valid_target: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Check projectile segments ``pos -> pos_next`` against agent AABBs.
 
-    Returns ``(out_pos, body_hit, hit_agent_idx, hit_speed)``.
+    Returns ``(out_pos, body_hit, hit_agent_idx, hit_speed, hit_normal)``.
     """
     p0 = pos[:, :, None, :]
     seg = (pos_next - pos)[:, :, None, :]
@@ -1252,7 +1261,7 @@ def _collide_agent_bodies(
     )
     t_enter = jnp.max(t_lo, axis=-1)  # [B, K_ord, A]
     t_exit = jnp.min(t_hi, axis=-1)  # [B, K_ord, A]
-    hit_mask = valid_target & (t_enter <= t_exit) & (t_exit >= jnp.float32(0.0)) & (t_enter <= jnp.float32(1.0))
+    hit_mask = valid_target & (t_enter <= t_exit) & (t_enter >= jnp.float32(0.0)) & (t_enter <= jnp.float32(1.0))
     t_cand = jnp.where(hit_mask, jnp.maximum(t_enter, jnp.float32(0.0)), jnp.float32(jnp.inf))
     min_t = jnp.min(t_cand, axis=-1)  # [B, K_ord]
     hit_agent = jnp.argmin(t_cand, axis=-1).astype(jnp.int32)  # [B, K_ord]
@@ -1260,7 +1269,17 @@ def _collide_agent_bodies(
     hit_pos = pos + (pos_next - pos) * jnp.where(body_hit, min_t, jnp.float32(1.0))[..., None]
     out_pos = jnp.where(body_hit[..., None], hit_pos, pos_next)
     hit_speed = jnp.linalg.norm(vel_step, axis=-1)
-    return out_pos, body_hit, hit_agent, hit_speed
+
+    b_idx = jnp.arange(pos.shape[0], dtype=jnp.int32)[:, None]
+    k_idx = jnp.arange(pos.shape[1], dtype=jnp.int32)[None, :]
+    hit_t_lo = t_lo[b_idx, k_idx, hit_agent]  # [B, K_ord, 3]
+    entry_axis = jnp.argmax(hit_t_lo, axis=-1)  # [B, K_ord]
+    axis_oh = jax.nn.one_hot(entry_axis, 3, dtype=jnp.float32)
+    seg_k = pos_next - pos
+    raw_normal = axis_oh * jnp.where(seg_k >= jnp.float32(0.0), jnp.float32(-1.0), jnp.float32(1.0))
+    vel_dot_raw = jnp.sum(vel_step * raw_normal, axis=-1)
+    hit_normal = jnp.where((vel_dot_raw > jnp.float32(0.0))[..., None], -raw_normal, raw_normal).astype(jnp.float32)
+    return out_pos, body_hit, hit_agent, hit_speed, hit_normal
 
 
 def _step_projectile_velocity(
@@ -1524,6 +1543,117 @@ def _collide_environment(
     return pos_out, vel_out, env_hit | floor_or_bounds_hit
 
 
+def _collide_glass_windows(
+    pos: jax.Array,
+    pos_next: jax.Array,
+    vel_step: jax.Array,
+    *,
+    still_flying: jax.Array,
+    is_rocket: jax.Array,
+    is_molotov: jax.Array,
+    brk_bounds: jax.Array | None,
+    brk_window_intact: jax.Array | None,
+    broken_windows: jax.Array | None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array | None]:
+    """Resolve projectile travel through intact breakable glass windows for one substep.
+
+    Rockets shatter glass and continue live at full speed; hand grenades, impact frags, and
+    40mm rounds shatter glass without detonating and retain ``GRENADE_GLASS_SPEED_SCALE`` (0.5)
+    of their speed; Molotovs shatter and detonate at the intact pane.
+    """
+    if brk_bounds is None or brk_window_intact is None or broken_windows is None:
+        return pos_next, vel_step, jnp.zeros(still_flying.shape, dtype=jnp.bool_), broken_windows
+
+    avail = brk_window_intact & (~broken_windows)
+    seg = pos_next - pos
+    win_hit_raw, win_t_raw = ray_hits_aabb(
+        pos[:, :, None, :],
+        seg[:, :, None, :],
+        jnp.float32(1.0),
+        brk_bounds[:, None, :, :],
+    )
+    win_hit_mat = still_flying[:, :, None] & avail[:, None, :] & win_hit_raw
+    hit_win = jnp.any(win_hit_mat, axis=-1)  # [B, K_ord]
+    next_broken = broken_windows | jnp.any(win_hit_mat, axis=1)  # [B, K_br]
+    min_t = jnp.min(jnp.where(win_hit_mat, win_t_raw, jnp.float32(jnp.inf)), axis=-1)
+    t_win = jnp.where(hit_win, jnp.clip(min_t, jnp.float32(0.0), jnp.float32(1.0)), jnp.float32(1.0))
+
+    molotov_glass_hit = hit_win & is_molotov
+    slow_through_glass = hit_win & (~is_rocket) & (~is_molotov)
+    glass_scale = jnp.float32(GRENADE_GLASS_SPEED_SCALE)
+    pos_mol = pos + seg * t_win[..., None]
+    pos_slow = pos + seg * (t_win + (jnp.float32(1.0) - t_win) * glass_scale)[..., None]
+    out_pos = jnp.where(
+        molotov_glass_hit[..., None], pos_mol, jnp.where(slow_through_glass[..., None], pos_slow, pos_next)
+    )
+    out_vel = jnp.where(
+        molotov_glass_hit[..., None],
+        jnp.float32(0.0),
+        jnp.where(slow_through_glass[..., None], vel_step * glass_scale, vel_step),
+    )
+    return out_pos, out_vel, molotov_glass_hit, next_broken
+
+
+def _apply_body_rebound(
+    pos_next: jax.Array,
+    vel_step: jax.Array,
+    *,
+    body_hit: jax.Array,
+    hit_agent: jax.Array,
+    body_normal: jax.Array,
+    stop_on_impact: jax.Array,
+    valid_owner: jax.Array,
+    owner_team: jax.Array,
+    agents: AgentState,
+) -> tuple[jax.Array, jax.Array]:
+    """Stop impact-detonating projectiles on body hits and rebound timed grenades by team."""
+    batch_size, num_agents = agents.alive.shape
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    rebound_body = body_hit & (~stop_on_impact)
+    safe_hit_agent = jnp.clip(hit_agent, 0, num_agents - 1)
+    hit_agent_team = agents.team[b_idx, safe_hit_agent]
+    is_teammate_hit = valid_owner & (owner_team == hit_agent_team) & (hit_agent_team != jnp.int8(TEAM_NONE))
+    rebound_scale = jnp.where(
+        is_teammate_hit,
+        jnp.float32(GRENADE_TEAMMATE_REBOUND_SPEED_SCALE),
+        jnp.float32(GRENADE_ENEMY_REBOUND_SPEED_SCALE),
+    )
+    v_dot_bn = jnp.sum(vel_step * body_normal, axis=-1)
+    vel_rebound = (vel_step - jnp.float32(2.0) * v_dot_bn[..., None] * body_normal) * rebound_scale[..., None]
+    out_pos = jnp.where(
+        rebound_body[..., None],
+        pos_next + body_normal * jnp.float32(_BVH_SURFACE_OFFSET),
+        pos_next,
+    )
+    out_vel = jnp.where(
+        (body_hit & stop_on_impact)[..., None],
+        jnp.float32(0.0),
+        jnp.where(rebound_body[..., None], vel_rebound, vel_step),
+    )
+    return out_pos, out_vel
+
+
+def _agent_body_bounds(
+    agents: AgentState,
+    world: WorldDynamicState,
+    just_spawned: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute agent AABBs, valid body-target mask, and ordnance owner team metadata."""
+    batch_size, num_agents = agents.alive.shape
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    owner_i32 = world.ordnance_owner.astype(jnp.int32)
+    valid_owner = (owner_i32 >= 0) & (owner_i32 < num_agents)
+    safe_owner = jnp.clip(owner_i32, 0, num_agents - 1)
+    owner_team = jnp.where(valid_owner, agents.team[b_idx, safe_owner], jnp.int8(TEAM_NONE))
+    agent_h = jnp.asarray(STANCE_HEIGHTS, dtype=jnp.float32)[jnp.clip(agents.stance.astype(jnp.int32), 0, 2)]
+    half_xy = jnp.asarray([HULL_HALF_WIDTH, HULL_HALF_WIDTH, 0.0], dtype=jnp.float32)
+    box_min = agents.pos - half_xy
+    box_max = agents.pos + half_xy + jnp.stack([jnp.zeros_like(agent_h), jnp.zeros_like(agent_h), agent_h], axis=-1)
+    exclude_thrower = just_spawned[:, :, None] & (owner_i32[:, :, None] == jnp.arange(num_agents, dtype=jnp.int32))
+    base_body_target = (agents.active_mask & agents.alive)[:, None, :] & (~exclude_thrower)
+    return box_min, box_max, base_body_target, valid_owner, owner_team
+
+
 def _advance_ballistics(
     world: WorldDynamicState,
     et: ExplosivesTables,
@@ -1538,18 +1668,28 @@ def _advance_ballistics(
     hull_sdf_stand: jax.Array | None = None,
     sight_bvh: SightBVH | None = None,
     attacking_team: jax.Array | None = None,
-) -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    brk_bounds: jax.Array | None = None,
+    brk_window_intact: jax.Array | None = None,
+) -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None]:
     """Integrate active ordnance with statically unrolled bounce substeps.
 
     Returns ``(updated_world, any_impact, impact_flight_ticks, impact_dist, any_body_hit,
-    body_hit_agent, body_hit_speed)``.
+    body_hit_agent, body_hit_speed, broken_windows)``.
     """
     sub_dt = jnp.asarray(dt / float(substeps), dtype=jnp.float32)
     active = world.ordnance_active
     is_rocket = world.ordnance_kind == ORD_ROCKET
     is_c4 = world.ordnance_kind == ORD_C4
     is_gl = (world.ordnance_kind == ORD_GL_40MM) | (world.ordnance_kind == ORD_GL_40MM_SMOKE)
-    body_collidable = is_rocket | is_gl
+    is_molotov = _is_impact_incendiary(world, et)
+    is_hand_grenade = (
+        (world.ordnance_kind == ORD_FRAG)
+        | (world.ordnance_kind == ORD_SMOKE)
+        | (world.ordnance_kind == ORD_FLASH)
+        | (world.ordnance_kind == ORD_INCENDIARY)
+        | is_c4
+    )
+    body_collidable = is_rocket | is_gl | is_hand_grenade
     stick_mask = (is_c4 | is_rocket) if stick_on_impact is None else stick_on_impact
     stop_on_impact = stick_mask | is_gl
     pos, vel = world.ordnance_pos, world.ordnance_vel
@@ -1557,16 +1697,9 @@ def _advance_ballistics(
     impact_flight_ticks = prior_ticks.astype(jnp.float32) + jnp.float32(1.0)
     body_hit_agent = jnp.zeros(active.shape, dtype=jnp.int32)
     body_hit_speed = jnp.zeros(active.shape, dtype=jnp.float32)
+    broken_windows: jax.Array | None = None if brk_window_intact is None else jnp.zeros_like(brk_window_intact)
 
-    num_agents = int(agents.alive.shape[1])
-    agent_h = jnp.asarray(STANCE_HEIGHTS, dtype=jnp.float32)[jnp.clip(agents.stance.astype(jnp.int32), 0, 2)]
-    half_xy = jnp.asarray([HULL_HALF_WIDTH, HULL_HALF_WIDTH, 0.0], dtype=jnp.float32)
-    box_min = agents.pos - half_xy
-    box_max = agents.pos + half_xy + jnp.stack([jnp.zeros_like(agent_h), jnp.zeros_like(agent_h), agent_h], axis=-1)
-    exclude_thrower = just_spawned[:, :, None] & (
-        world.ordnance_owner.astype(jnp.int32)[:, :, None] == jnp.arange(num_agents, dtype=jnp.int32)
-    )
-    base_body_target = (agents.active_mask & agents.alive)[:, None, :] & (~exclude_thrower)
+    box_min, box_max, base_body_target, valid_owner, owner_team = _agent_body_bounds(agents, world, just_spawned)
     rocket_max_speed, dist_traveled = _rocket_max_speeds_and_prior_dist(
         world,
         agents,
@@ -1593,17 +1726,40 @@ def _advance_ballistics(
         )
         pos_next = jnp.where(still_flying[..., None], pos + vel_step * sub_dt, pos)
 
-        # Body collision check for rockets and 40mm rounds against alive agents.
-        pos_next, body_hit, hit_agent, hit_speed = _collide_agent_bodies(
+        # Breakable glass window penetration (zero overhead when tables.breakable_bounds is None).
+        pos_next, vel_step, molotov_glass_hit, broken_windows = _collide_glass_windows(
+            pos,
+            pos_next,
+            vel_step,
+            still_flying=still_flying,
+            is_rocket=is_rocket,
+            is_molotov=is_molotov,
+            brk_bounds=brk_bounds,
+            brk_window_intact=brk_window_intact,
+            broken_windows=broken_windows,
+        )
+
+        # Body collision check for rockets, 40mm rounds, and hand grenades against alive agents.
+        pos_next, body_hit, hit_agent, hit_speed, body_normal = _collide_agent_bodies(
             pos,
             pos_next,
             vel_step,
             box_min=box_min,
             box_max=box_max,
-            valid_target=(still_flying & body_collidable)[:, :, None] & base_body_target,
+            valid_target=(still_flying & (~molotov_glass_hit) & body_collidable)[:, :, None] & base_body_target,
         )
-        vel_step = jnp.where((body_hit & stop_on_impact)[..., None], jnp.float32(0.0), vel_step)
-        env_active = still_flying & (~body_hit)
+        pos_next, vel_step = _apply_body_rebound(
+            pos_next,
+            vel_step,
+            body_hit=body_hit,
+            hit_agent=hit_agent,
+            body_normal=body_normal,
+            stop_on_impact=stop_on_impact,
+            valid_owner=valid_owner,
+            owner_team=owner_team,
+            agents=agents,
+        )
+        env_active = still_flying & (~molotov_glass_hit) & (~body_hit)
 
         # 3D BVH collision when a BSP mesh BVH is present; otherwise fallback to hull_grid/hull_sdf_stand.
         pos_next, vel_next, env_hit = _collide_environment(
@@ -1621,7 +1777,7 @@ def _advance_ballistics(
 
         step_dist = jnp.where(still_flying, jnp.linalg.norm(pos_next - pos, axis=-1), jnp.float32(0.0))
         dist_traveled = dist_traveled + step_dist
-        new_impact = still_flying & (body_hit | env_hit)
+        new_impact = still_flying & (molotov_glass_hit | body_hit | env_hit)
         substep_ticks = prior_ticks.astype(jnp.float32) + jnp.float32((substep_i + 1) / float(substeps))
         impact_flight_ticks = jnp.where((~any_impact) & new_impact, substep_ticks, impact_flight_ticks)
         impact_dist = jnp.where((~any_impact) & new_impact, dist_traveled, impact_dist)
@@ -1642,6 +1798,7 @@ def _advance_ballistics(
         any_body_hit,
         body_hit_agent,
         body_hit_speed,
+        broken_windows,
     )
 
 
@@ -1828,7 +1985,9 @@ def _resolve_detonations(
     dt: float,
     stage_idx: jax.Array | None = None,
     attacking_team: jax.Array | None = None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[
+    jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array
+]:
     """Evaluate dense masked ``(B, K_ord, A)`` blasts, flashes, suppression, deafness, and cache damage."""
     batch_size, num_agents = agents.alive.shape
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
@@ -1952,7 +2111,9 @@ def _resolve_detonations(
         jnp.where(any_blast_deaf, jnp.float32(MUFFLED), jnp.float32(SILENT)),
     ).astype(jnp.float32)
 
-    blast_supp = jnp.where(hit_lethal, jnp.float32(BLAST_RISE), jnp.float32(0.0))
+    supp_resist = jnp.float32(1.0 - DEFAULT_SUPPRESSION_RESISTANCE)
+    blast_supp = jnp.where(hit_lethal, jnp.float32(BLAST_RISE) * supp_resist, jnp.float32(0.0))
+    blast_hit_any = jnp.any(hit_lethal, axis=1)
     supp_add = jnp.minimum(jnp.sum(blast_supp + flash_supp, axis=1), jnp.float32(MAX_LEVEL))
     cache_dmg = _resolve_cache_damage(
         world,
@@ -1965,7 +2126,18 @@ def _resolve_detonations(
         tables=tables,
         stage_idx=stage_idx,
     )
-    return ord_blast_dmg, owner_dmg_aa, blind_add, deaf_add, deaf_scale, deaf_event, supp_add, flash_hit_any, cache_dmg
+    return (
+        ord_blast_dmg,
+        owner_dmg_aa,
+        blind_add,
+        deaf_add,
+        deaf_scale,
+        deaf_event,
+        supp_add,
+        blast_hit_any,
+        flash_hit_any,
+        cache_dmg,
+    )
 
 
 def _resolve_breakable_blast_damage(
@@ -2106,6 +2278,11 @@ def _is_impact_incendiary(
     return is_incendiary & world.ordnance_impact_detonate
 
 
+def _is_impact_frag(world: WorldDynamicState) -> jax.Array:
+    """Return ``bool[B, K_ord]`` True for impact-detonating frag grenades (e.g. M26A2)."""
+    return (world.ordnance_kind == ORD_FRAG) & world.ordnance_impact_detonate
+
+
 def _compute_fuse_and_arming(
     world: WorldDynamicState,
     et: ExplosivesTables,
@@ -2114,6 +2291,7 @@ def _compute_fuse_and_arming(
     is_c4 = world.ordnance_kind == ORD_C4
     is_rocket = world.ordnance_kind == ORD_ROCKET
     is_molotov = _is_impact_incendiary(world, et)
+    is_impact_frag = _is_impact_frag(world)
     is_gl_he = world.ordnance_kind == ORD_GL_40MM
     is_gl_smoke = world.ordnance_kind == ORD_GL_40MM_SMOKE
     no_air_fuse = is_c4 | is_molotov
@@ -2125,7 +2303,7 @@ def _compute_fuse_and_arming(
     fuse_max_idx = max(int(et.fuse_ticks.shape[0]) - 1, 0)
     initial_fuse = et.fuse_ticks[jnp.clip(world.ordnance_kind.astype(jnp.int32), 0, fuse_max_idx)]
     prior_ticks = jnp.maximum(initial_fuse - world.ordnance_fuse, jnp.int16(0)).astype(jnp.int16)
-    stick_on_impact = is_c4 | is_rocket | is_gl_he | is_gl_smoke | is_molotov
+    stick_on_impact = is_c4 | is_rocket | is_gl_he | is_gl_smoke | is_molotov | is_impact_frag
     return fuse_ticked, prior_ticks, stick_on_impact
 
 
@@ -2147,6 +2325,7 @@ def _compute_detonation_masks(
     is_c4 = world.ordnance_kind == ORD_C4
     is_rocket = world.ordnance_kind == ORD_ROCKET
     is_molotov = _is_impact_incendiary(world, et)
+    is_impact_frag = _is_impact_frag(world)
     is_gl_he = world.ordnance_kind == ORD_GL_40MM
     is_gl_smoke = world.ordnance_kind == ORD_GL_40MM_SMOKE
 
@@ -2170,6 +2349,7 @@ def _compute_detonation_masks(
     no_air_fuse = is_c4 | is_molotov
     fuse_det = active & ~no_air_fuse & ~is_rocket & ~is_gl_he & ~is_gl_smoke & (fuse_ticked <= 0)
     incendiary_impact_det = active & is_molotov & any_impact
+    impact_frag_det = active & is_impact_frag & any_impact
     rocket_det = active & is_rocket & (any_impact | (fuse_ticked <= 0))
     gl_he_det = active & is_gl_he & gl_he_armed & (any_impact | (fuse_ticked <= 0))
     gl_he_dud = active & is_gl_he & (~gl_he_armed) & (any_impact | (fuse_ticked <= 0))
@@ -2183,7 +2363,7 @@ def _compute_detonation_masks(
     can_trigger = agents.active_mask & agents.alive & action.detonate_c4
     c4_det = active & is_c4 & valid_owner & can_trigger[b_idx, safe_owner]
 
-    detonating = fuse_det | incendiary_impact_det | rocket_det | gl_he_det | gl_smoke_det | c4_det
+    detonating = fuse_det | incendiary_impact_det | impact_frag_det | rocket_det | gl_he_det | gl_smoke_det | c4_det
     if force_detonate is not None:
         detonating = detonating | (active & force_detonate)
     gl_unarmed_dud = gl_he_dud | gl_smoke_dud
@@ -2282,10 +2462,18 @@ def _advance_ballistics_maybe_short_circuit(
     stick_on_impact: jax.Array,
     tables: SimStaticTables,
     att_team: jax.Array,
-) -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None]:
     """Run ``_advance_ballistics``, short-circuiting via ``lax.cond`` on BVH maps when no projectile is active."""
+    batch_size = int(world_spawned.ordnance_active.shape[0])
+    brk_bounds: jax.Array | None = None
+    brk_window_intact: jax.Array | None = None
+    if tables.breakable_bounds is not None:
+        brk_bounds, brk_kind, brk_intact = active_breakable_blocks(world_spawned, tables, batch_size)
+        brk_window_intact = brk_intact & (brk_kind == jnp.int8(BREAKABLE_WINDOW))
 
-    def _run() -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    def _run() -> tuple[
+        WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None
+    ]:
         return _advance_ballistics(
             world_spawned,
             et,
@@ -2299,13 +2487,17 @@ def _advance_ballistics_maybe_short_circuit(
             hull_sdf_stand=tables.hull_sdf_stand,
             sight_bvh=tables.sight_bvh,
             attacking_team=att_team,
+            brk_bounds=brk_bounds,
+            brk_window_intact=brk_window_intact,
         )
 
     has_bvh = tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0
     if not has_bvh:
         return _run()
 
-    def _skip() -> tuple[WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    def _skip() -> tuple[
+        WorldDynamicState, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None
+    ]:
         ord_shape = world_spawned.ordnance_active.shape
         return (
             world_spawned,
@@ -2315,9 +2507,53 @@ def _advance_ballistics_maybe_short_circuit(
             jnp.zeros(ord_shape, dtype=jnp.bool_),
             jnp.zeros(ord_shape, dtype=jnp.int32),
             jnp.zeros(ord_shape, dtype=jnp.float32),
+            None if brk_window_intact is None else jnp.zeros_like(brk_window_intact),
         )
 
     return jax.lax.cond(jnp.any(world_spawned.ordnance_active), _run, _skip)
+
+
+def _update_perception_effects(
+    perception: PerceptionState,
+    *,
+    blind_add: jax.Array,
+    deaf_add: jax.Array,
+    deaf_scale: jax.Array,
+    deaf_event: jax.Array,
+    supp_add: jax.Array,
+    blast_hit_any: jax.Array,
+    flash_hit_any: jax.Array,
+    dt: float,
+    decay_timers: bool,
+) -> PerceptionState:
+    """Apply flash/blast blindness, deafness, suppression, and hold-timer updates."""
+    if decay_timers:
+        blind_base = jnp.maximum(perception.blind_ticks - jnp.int16(1), jnp.int16(0))
+        deaf_base = jnp.maximum(perception.deaf_ticks - jnp.int16(1), jnp.int16(0))
+    else:
+        blind_base = perception.blind_ticks
+        deaf_base = perception.deaf_ticks
+    next_deaf_ticks = jnp.where(deaf_event, jnp.maximum(deaf_base, deaf_add), deaf_base).astype(jnp.int16)
+    next_deaf_scale = jnp.where(deaf_event, deaf_scale, perception.deaf_hearing_scale).astype(jnp.float32)
+    blind_sec = blind_add.astype(jnp.float32) * jnp.float32(dt)
+    flash_hold_sec = jnp.clip(
+        jnp.maximum(jnp.float32(FLASH_HOLD), blind_sec),
+        jnp.float32(0.0),
+        jnp.float32(FLASH_MAX_SUPPRESSION_HOLD_SECONDS),
+    )
+    next_hold = jnp.where(
+        blast_hit_any,
+        jnp.maximum(perception.suppression_hold_timer, jnp.float32(HOLD_SECONDS)),
+        perception.suppression_hold_timer,
+    )
+    next_hold = jnp.where(flash_hit_any, jnp.maximum(next_hold, flash_hold_sec), next_hold).astype(jnp.float32)
+    return perception._replace(
+        blind_ticks=(blind_base + blind_add).astype(jnp.int16),
+        deaf_ticks=next_deaf_ticks,
+        suppression=jnp.minimum(perception.suppression + supp_add, jnp.float32(MAX_LEVEL)),
+        suppression_hold_timer=next_hold,
+        deaf_hearing_scale=next_deaf_scale,
+    )
 
 
 def step_explosives(  # noqa: PLR0917
@@ -2437,21 +2673,28 @@ def step_explosives(  # noqa: PLR0917
         ordnance_vel=_apply_rocket_wobble(k_flight, world_spawned.ordnance_vel, rocket_wobble_mask, et)
     )
 
-    # 3. Bounded static-unroll ballistic integration, body collision, and bounce damping.
+    # 3. Bounded static-unroll ballistic integration, glass penetration, body collision, and bounce damping.
     att_team = et.attacking_team if attacking_team is None else jnp.asarray(attacking_team, dtype=jnp.int8)
-    world_moved, any_impact, impact_flight_ticks, impact_dist, any_body_hit, body_hit_agent, body_hit_speed = (
-        _advance_ballistics_maybe_short_circuit(
-            world_spawned,
-            et,
-            config.dt,
-            substeps,
-            agents=agents,
-            just_spawned=just_spawned,
-            prior_ticks=prior_ticks,
-            stick_on_impact=stick_on_impact,
-            tables=tables,
-            att_team=att_team,
-        )
+    (
+        world_moved,
+        any_impact,
+        impact_flight_ticks,
+        impact_dist,
+        any_body_hit,
+        body_hit_agent,
+        body_hit_speed,
+        broken_windows,
+    ) = _advance_ballistics_maybe_short_circuit(
+        world_spawned,
+        et,
+        config.dt,
+        substeps,
+        agents=agents,
+        just_spawned=just_spawned,
+        prior_ticks=prior_ticks,
+        stick_on_impact=stick_on_impact,
+        tables=tables,
+        att_team=att_team,
     )
 
     # 4. Fuse, impact, arming-distance, and manual C4 detonation resolution.
@@ -2468,23 +2711,38 @@ def step_explosives(  # noqa: PLR0917
     )
 
     # 5. Dense masked (B, K_ord, A) blast, direct-hit, flash, suppression, cache, and breakable damage.
-    ord_blast_dmg, owner_dmg_aa, blind_add, deaf_add, deaf_scale, deaf_event, supp_add, flash_hit_any, cache_dmg = (
-        _resolve_detonations(
-            agents,
-            perception,
-            world_moved,
-            detonating,
-            et=et,
-            tables=tables,
-            dt=config.dt,
-            stage_idx=stage_idx,
-            attacking_team=att_team,
-        )
+    (
+        ord_blast_dmg,
+        owner_dmg_aa,
+        blind_add,
+        deaf_add,
+        deaf_scale,
+        deaf_event,
+        supp_add,
+        blast_hit_any,
+        flash_hit_any,
+        cache_dmg,
+    ) = _resolve_detonations(
+        agents,
+        perception,
+        world_moved,
+        detonating,
+        et=et,
+        tables=tables,
+        dt=config.dt,
+        stage_idx=stage_idx,
+        attacking_team=att_team,
+    )
+    is_hand_grenade_non_c4 = (
+        (world_moved.ordnance_kind == ORD_FRAG)
+        | (world_moved.ordnance_kind == ORD_SMOKE)
+        | (world_moved.ordnance_kind == ORD_FLASH)
+        | (world_moved.ordnance_kind == ORD_INCENDIARY)
     )
     direct_dmg, direct_owner_dmg_aa = _resolve_unarmed_direct_hits(
         agents,
         world_moved,
-        unarmed_body_hit=gl_unarmed_impact & any_body_hit,
+        unarmed_body_hit=(gl_unarmed_impact | is_hand_grenade_non_c4) & any_body_hit,
         body_hit_agent=body_hit_agent,
         body_hit_speed=body_hit_speed,
     )
@@ -2496,6 +2754,13 @@ def step_explosives(  # noqa: PLR0917
         et=et,
         tables=tables,
     )
+    if brk_blast_dmg is not None and broken_windows is not None:
+        glass_shatter_dmg = jnp.where(
+            broken_windows,
+            jnp.maximum(world_moved.breakable_hp.astype(jnp.float32), jnp.float32(DEFAULT_BREAKABLE_WINDOW_HP)),
+            jnp.float32(0.0),
+        )
+        brk_blast_dmg = (brk_blast_dmg + glass_shatter_dmg).astype(jnp.float32)
 
     # 6. Decay existing smoke/fire clouds and spawn new ones from detonations.
     smoke_active, smoke_pos, smoke_ttl = _spawn_clouds(
@@ -2579,25 +2844,17 @@ def step_explosives(  # noqa: PLR0917
     )
 
     # Decay existing flash timers when running standalone, and apply new flash/blast hits.
-    if decay_timers:
-        blind_base = jnp.maximum(perception.blind_ticks - jnp.int16(1), jnp.int16(0))
-        deaf_base = jnp.maximum(perception.deaf_ticks - jnp.int16(1), jnp.int16(0))
-    else:
-        blind_base = perception.blind_ticks
-        deaf_base = perception.deaf_ticks
-    next_deaf_ticks = jnp.where(deaf_event, jnp.maximum(deaf_base, deaf_add), deaf_base).astype(jnp.int16)
-    next_deaf_scale = jnp.where(deaf_event, deaf_scale, perception.deaf_hearing_scale).astype(jnp.float32)
-    next_hold = jnp.where(
-        flash_hit_any,
-        jnp.maximum(perception.suppression_hold_timer, jnp.float32(FLASH_HOLD)),
-        perception.suppression_hold_timer,
-    ).astype(jnp.float32)
-    new_perception = perception._replace(
-        blind_ticks=(blind_base + blind_add).astype(jnp.int16),
-        deaf_ticks=next_deaf_ticks,
-        suppression=jnp.minimum(perception.suppression + supp_add, jnp.float32(MAX_LEVEL)),
-        suppression_hold_timer=next_hold,
-        deaf_hearing_scale=next_deaf_scale,
+    new_perception = _update_perception_effects(
+        perception,
+        blind_add=blind_add,
+        deaf_add=deaf_add,
+        deaf_scale=deaf_scale,
+        deaf_event=deaf_event,
+        supp_add=supp_add,
+        blast_hit_any=blast_hit_any,
+        flash_hit_any=flash_hit_any,
+        dt=config.dt,
+        decay_timers=decay_timers,
     )
 
     return ExplosivesStepOut(
@@ -2644,6 +2901,10 @@ __all__ = [
     "DEFAULT_SUPPRESSION_RESISTANCE",
     "DEFAULT_THROW_BUSY_SECONDS",
     "DEFAULT_THROW_SPEED",
+    "FLASH_MAX_SUPPRESSION_HOLD_SECONDS",
+    "GRENADE_ENEMY_REBOUND_SPEED_SCALE",
+    "GRENADE_GLASS_SPEED_SCALE",
+    "GRENADE_TEAMMATE_REBOUND_SPEED_SCALE",
     "MOLOTOV_UNDERHAND_EARLIEST_RELEASE_SECONDS",
     "NUM_L1_UTILITY_CHOICES",
     "NUM_ORD_KINDS",
