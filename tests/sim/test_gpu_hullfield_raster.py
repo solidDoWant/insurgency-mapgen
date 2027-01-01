@@ -2765,3 +2765,59 @@ def test_thin_and_upright_walls_deduplicate_shared_xy_boxes_exact_parity(monkeyp
         np.testing.assert_array_equal(np.isposinf(np.asarray(fl_d)), np.isposinf(cpu_f.floors))
         np.testing.assert_allclose(np.asarray(fl_d), cpu_f.floors, rtol=0.0, atol=1e-4)
         np.testing.assert_allclose(np.asarray(fr_d), cpu_f.free, rtol=0.0, atol=1e-4)
+
+
+def test_gpu_chunk_helpers_use_device_get_prefix_with_exact_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_run_stretches_gpu_chunk`, `_run_depths_gpu_chunk`, and `_run_merge_spans_gpu_chunk` must use
+    `_device_get_prefix` instead of full-buffer `jax.device_get` and match CPU bit-for-bit."""
+    from typing import Any  # noqa: PLC0415
+
+    from mapgen.sim import _hullfield_gpu as hfg  # noqa: PLC0415
+
+    mesh = _box_mesh(
+        [
+            ((-96.0, -96.0, -16.0), (96.0, 96.0, 0.0)),
+            ((-32.0, -32.0, 16.0), (32.0, 32.0, 64.0)),
+            ((16.0, -48.0, 32.0), (64.0, 48.0, 96.0)),
+        ]
+    )
+    tris = hullfield.mesh_triangles(mesh)
+    box = np.array([-80.0, -80.0, 80.0, 80.0], dtype=np.float64)
+    hits = hullfield.field_hits(tris, box, (-32.0, 128.0))
+
+    prefix_calls: list[int] = []
+    orig_prefix = hfg._device_get_prefix
+
+    def _spy_prefix(arrays: tuple[Any, ...], n: int) -> tuple[np.ndarray, ...]:
+        prefix_calls.append(n)
+        return orig_prefix(arrays, n)
+
+    monkeypatch.setattr(hfg, "_device_get_prefix", _spy_prefix)
+
+    # 1. solid_stretches_batch_gpu -> _run_stretches_gpu_chunk
+    got_st = hfg.solid_stretches_batch_gpu([(hits, -32.0, None)], interpret=True)[0]
+    ref_st = hfb.solid_stretches(hits, -32.0)
+    assert len(prefix_calls) == 1
+    for g, r in zip(got_st, ref_st, strict=True):
+        np.testing.assert_array_equal(g, r)
+
+    # 2. depths_batch_gpu -> _run_depths_gpu_chunk (both need_extra=True and need_extra=False)
+    some = np.arange(len(hits.rays), dtype=np.int64)
+    for need_extra in (True, False):
+        prefix_calls.clear()
+        got_dp = hfg.depths_batch_gpu([(hits, some, None)], need_extra=need_extra, interpret=True)[0]
+        ref_dp = hfb._depths(hits, some, None)
+        assert prefix_calls == [len(some)]
+        for k in range(4 if need_extra else 3):
+            np.testing.assert_array_equal(got_dp[k], ref_dp[k])
+
+    # 3. merge_spans_batch_gpu -> _run_merge_spans_gpu_chunk
+    col = np.array([0, 0, 0, 1, 1, 2, 2], dtype=np.int64)
+    lo = np.array([0.0, 5.0, 20.0, -10.0, -5.0, 1.0, 10.0], dtype=np.float64)
+    hi = np.array([10.0, 15.0, 25.0, 0.0, 3.0, 4.0, 12.0], dtype=np.float64)
+    prefix_calls.clear()
+    got_ms = hfg.merge_spans_batch_gpu([(col, lo, hi)], interpret=True)[0]
+    ref_ms = hfb._merge_spans((col, lo, hi))
+    assert prefix_calls == [len(ref_ms[0])]
+    for g, r in zip(got_ms, ref_ms, strict=True):
+        np.testing.assert_array_equal(g, r)
