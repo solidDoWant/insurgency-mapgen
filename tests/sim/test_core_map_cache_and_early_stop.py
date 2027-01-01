@@ -34,9 +34,15 @@ from mapgen.sim.core import (
     train_level0_core,
 )
 from mapgen.sim.core import map_cache as map_cache_mod
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, make_level0_env, make_level2_env
+from mapgen.sim.core.exams_eval import _BASELINE_IDLE, _BASELINE_SCRIPTED, _exam_reset_scripted_mask
 from mapgen.sim.core.explosives import default_explosives_tables
 from mapgen.sim.core.map_bridge import pad_map_specs_to_common_shape
-from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.scripted_policy import is_scripted_npc_policy, scripted_sim_action
+from mapgen.sim.core.sight import FOLIAGE_SCRIPTED_RANGE
+from mapgen.sim.core.state import STANCE_STAND, TEAM_INSURGENT, TEAM_SECURITY, BucketCaps, SimConfig, init_empty_state
+from mapgen.sim.core.step import sim_step
+from mapgen.sim.core.step_actions import idle_sim_action
 from mapgen.sim.map import (
     SimArea,
     SimDoor,
@@ -1044,3 +1050,132 @@ def test_map_spec_require_foliage_raises_even_on_warm_cache(tmp_path: Path) -> N
     )
     assert reloaded.tables.foliage_spheres is not None
     assert reloaded.tables.foliage_spheres.shape == (0, 4)
+
+
+def test_foliage_adapter_and_exam_scripted_viewer_mask_wiring() -> None:
+    """Adapters and exams set SimState.scripted_viewer_mask accurately for scripted vs learned policies."""
+    base_spec = default_training_map_spec(num_agents=2, num_rays=16)
+    caps = BucketCaps(agents=2, rays=16)
+    config = SimConfig(caps=caps, enable_rays=False, enable_objectives=False, enable_explosives=False)
+    state = init_empty_state(jax.random.PRNGKey(30), 1, caps)
+    n_areas = int(base_spec.tables.area_centers.shape[0])
+    vis = jnp.ones((n_areas, n_areas), dtype=jnp.bool_)
+
+    # Place players 200u apart (< FOLIAGE_SCRIPTED_RANGE = 250u) with bush100medium between them.
+    assert FOLIAGE_SCRIPTED_RANGE == 250.0
+    bush = jnp.asarray([[100.0, 0.0, 42.62, 55.44]], dtype=jnp.float32)
+    spawn_zones = jnp.asarray([[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32)
+    tables = base_spec.tables._replace(
+        sight_table=vis,
+        foliage_spheres=bush,
+        spawn_zones=spawn_zones,
+    )
+    agents = state.agents._replace(
+        pos=jnp.asarray([[[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.asarray([[0.0, 180.0]], dtype=jnp.float32),
+        stance=jnp.full((1, 2), STANCE_STAND, dtype=jnp.int8),
+        alive=jnp.ones((1, 2), dtype=jnp.bool_),
+        active_mask=jnp.ones((1, 2), dtype=jnp.bool_),
+        area_idx=jnp.asarray([[0, 1]], dtype=jnp.int32),
+    )
+
+    # Direct sim_step without explicit scripted_viewer_mask blocks both viewers even if controlled_mask is set.
+    sim_state = state._replace(agents=agents, controlled_mask=jnp.asarray([[True, False]], dtype=jnp.bool_))
+    next_learned, _ = sim_step(
+        jax.random.PRNGKey(31),
+        sim_state,
+        idle_sim_action(1, caps.agents),
+        tables,
+        config,
+        skip_obs=True,
+    )
+    assert not bool(next_learned.perception.sight_matrix[0, 0, 1])
+    assert not bool(next_learned.perception.sight_matrix[0, 1, 0])
+
+    # Standard make_level0_env with npc_policy=scripted_sim_action has controlled_mask=None,
+    # yet sets scripted_viewer_mask on both tick-0 reset and step.
+    l0_config = SimConfig(caps=caps, enable_rays=True, enable_objectives=False, enable_explosives=False)
+    _, reset_fn, step_fn = make_level0_env(
+        tables,
+        l0_config,
+        batch_size=1,
+        controlled_agent=0,
+        npc_policy=scripted_sim_action,
+        auto_reset=False,
+    )
+    env_state, _ = reset_fn(jax.random.PRNGKey(32), tables)
+    assert env_state.controlled_mask is None
+    assert not bool(env_state.perception.sight_matrix[0, 0, 1])
+    assert bool(env_state.perception.sight_matrix[0, 1, 0])
+
+    stepped_state, _ = step_fn(
+        jax.random.PRNGKey(33),
+        env_state,
+        jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32),
+        tables,
+    )
+    assert not bool(stepped_state.perception.sight_matrix[0, 0, 1])
+    assert bool(stepped_state.perception.sight_matrix[0, 1, 0])
+
+    # A learned checkpoint passed as npc_policy is NOT scripted: both sides stay blocked at 200u.
+    def _learned_npc_stub(
+        key: jax.Array, state_in: object, params_in: object, cfg_in: object, *, rules: object = None
+    ) -> object:
+        del key, state_in, params_in, cfg_in, rules
+        return idle_sim_action(1, caps.agents)
+
+    assert is_scripted_npc_policy(scripted_sim_action) is True
+    assert is_scripted_npc_policy(_learned_npc_stub) is False
+    _, learned_reset_fn, learned_step_fn = make_level0_env(
+        tables,
+        l0_config,
+        batch_size=1,
+        controlled_agent=0,
+        npc_policy=_learned_npc_stub,  # ty: ignore[invalid-argument-type]
+        auto_reset=False,
+    )
+    learned_state, _ = learned_reset_fn(jax.random.PRNGKey(34), tables)
+    assert not bool(learned_state.perception.sight_matrix[0, 0, 1])
+    assert not bool(learned_state.perception.sight_matrix[0, 1, 0])
+    learned_after, _ = learned_step_fn(
+        jax.random.PRNGKey(35),
+        learned_state,
+        jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32),
+        tables,
+    )
+    assert not bool(learned_after.perception.sight_matrix[0, 0, 1])
+    assert not bool(learned_after.perception.sight_matrix[0, 1, 0])
+
+    # controlled_mask_fn picking defender (agent 1) makes agent 1 trained (blocked at 200u)
+    # and agent 0 scripted (sees through bush at 200u) right at tick 0.
+    _, def_ctrl_reset, _ = make_level2_env(
+        tables,
+        config,
+        batch_size=1,
+        controlled_agent=1,
+        controlled_mask_fn=lambda key, state, tables, config: jnp.asarray([[False, True]], dtype=jnp.bool_),
+        npc_policy=scripted_sim_action,
+        auto_reset=False,
+    )
+    def_ctrl_state, _ = def_ctrl_reset(jax.random.PRNGKey(36), tables)
+    assert bool(def_ctrl_state.perception.sight_matrix[0, 0, 1])
+    assert not bool(def_ctrl_state.perception.sight_matrix[0, 1, 0])
+
+    # Scripted exam baseline marks ALL slots scripted; idle baseline marks only non-controlled slots.
+    scripted_bl = _exam_reset_scripted_mask(
+        1,
+        2,
+        controlled_agent=0,
+        control_full_team=False,
+        all_scripted=(jnp.int32(_BASELINE_SCRIPTED) == jnp.int32(_BASELINE_SCRIPTED)),
+    )
+    assert bool(jnp.all(scripted_bl))
+    idle_bl = _exam_reset_scripted_mask(
+        1,
+        2,
+        controlled_agent=0,
+        control_full_team=False,
+        all_scripted=(jnp.int32(_BASELINE_IDLE) == jnp.int32(_BASELINE_SCRIPTED)),
+    )
+    assert not bool(idle_bl[0, 0])
+    assert bool(idle_bl[0, 1])
