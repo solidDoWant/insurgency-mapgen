@@ -1302,7 +1302,7 @@ def _eval_border_vec(
     spec: _BorderSpec,
 ) -> Spans:
     """Vectorized grid-indexed evaluation of border columns whose axis neighbor is outside `part`."""
-    if not len(solid_ids):
+    if not len(solid_ids) or not len(spec.b_idx.active_keys):
         return _empty_spans()
     at_max_x, at_max_y = spec.b_at.shape[0] - 1, spec.b_at.shape[1] - 1
     bx, by = int(grid.base[0]), int(grid.base[1])
@@ -1409,10 +1409,14 @@ def _axis_neighbor_specs(
         offsets: NDArray[np.float64],
         cols: NDArray[np.int64],
     ) -> _BorderSpec:
-        b = np.full(grid.at.shape, -1, np.int64)
         ids = np.flatnonzero(missing_mask)
-        if len(ids):
-            b[cx[ids], cy[ids]] = ids
+        if not len(ids):
+            empty_i = np.zeros(0, np.int64)
+            empty_b = np.zeros((0, 0), np.int64)
+            empty_idx = _GridIndex(empty_b, np.zeros((1, 1), np.int64), empty_i, empty_i, 0, -1, 0, -1)
+            return _BorderSpec(empty_b, empty_idx, shift, offsets, cols)
+        b = np.full(grid.at.shape, -1, np.int64)
+        b[cx[ids], cy[ids]] = ids
         return _BorderSpec(b, _build_grid_index(b), shift, offsets, cols)
 
     x_vec, y_vec = np.array([1.0, 0.0]), np.array([0.0, 1.0])
@@ -1687,8 +1691,14 @@ def opening_rows_indexed(
             else _merge_into_merged(all_unshifted, _concat_spans(every_parts[1:]), n_cols, ops.merge_spans)
         )
     )
-    rows: dict[bool, tuple[NDArray[Any], ...]] = {}
-    for clip, spans in ((False, view_spans), (True, mover_spans)):
-        cell, low, high, mask = ops.empty_rows(spans, len(part), merged=True)
-        rows[clip] = ops.cell_keys(part[cell]), low, high, mask, np.full(len(cell), clip)
+    v_cell, v_low, v_high, v_mask = ops.empty_rows(view_spans, len(part), merged=True)
+    v_keys = ops.cell_keys(part[v_cell])
+    rows: dict[bool, tuple[NDArray[Any], ...]] = {
+        False: (v_keys, v_low, v_high, v_mask, np.zeros(len(v_cell), dtype=np.bool_)),
+    }
+    if mover_spans is view_spans:
+        rows[True] = (v_keys, v_low, v_high, v_mask, np.ones(len(v_cell), dtype=np.bool_))
+    else:
+        m_cell, m_low, m_high, m_mask = ops.empty_rows(mover_spans, len(part), merged=True)
+        rows[True] = (ops.cell_keys(part[m_cell]), m_low, m_high, m_mask, np.ones(len(m_cell), dtype=np.bool_))
     return rows

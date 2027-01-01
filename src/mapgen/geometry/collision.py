@@ -79,6 +79,7 @@ import weakref
 import zipfile
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple
@@ -1767,10 +1768,32 @@ type _OpeningRows = dict[bool, tuple[NDArray[Any], ...]]
 type _TwoSolids = tuple[Sequence[Solid] | SolidIndex, Sequence[Solid] | SolidIndex]
 
 
+# Default upper bound on CPU threads used by `openings_among` when `each` is omitted.
+_DEFAULT_MAX_OPENING_WORKERS: Final = 8
+
+
+def _opening_workers() -> int:
+    """Thread count for per-part `openings_among` evaluation."""
+    cap = os.environ.get("MAPGEN_HULL_LINK_WORKERS", "")
+    budget = os.environ.get("MAPGEN_RAY_THREADS", "")
+    if cap.isdigit():
+        cap_n = max(1, int(cap))
+        if budget.isdigit():
+            return max(1, min(cap_n, int(budget)))
+        return max(1, min(cap_n, os.cpu_count() or 1))
+    if budget.isdigit():
+        return max(1, int(budget))
+    return max(1, min(_DEFAULT_MAX_OPENING_WORKERS, os.cpu_count() or 1))
+
+
 def _each(
     work: Callable[[_TwoSolids, NDArray[np.int64]], _OpeningRows], parts: Sequence[NDArray[np.int64]], given: _TwoSolids
 ) -> Iterable[_OpeningRows]:
-    return (work(given, part) for part in parts)
+    n_workers = min(_opening_workers(), len(parts))
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            return list(pool.map(lambda part: work(given, part), parts))
+    return [work(given, part) for part in parts]
 
 
 def _spatial_cell_parts(cells: NDArray[np.int64]) -> list[NDArray[np.int64]]:

@@ -1184,6 +1184,7 @@ def _prepare_with_solids_state(
     inside: tuple[npt.NDArray[np.int64], ...] | None,
     *,
     only_rays: npt.NDArray[np.bool_] | None = None,
+    known_openings: npt.NDArray[np.bool_] | None = None,
 ) -> tuple[_WithSolidsState, npt.NDArray[np.int64] | None]:
     """Prepare one item's `_with_solids` state and optional `openings` hit indices for batched GPU `_depths`."""
     raw = _hits_over_raw(triangles, tile, z_span, only_rays=only_rays)
@@ -1230,16 +1231,9 @@ def _prepare_with_solids_state(
         openings = triangles.mesh.openings
         if openings is not None:
             begun = _begun(raw, rays, heights, steps)
-            corner = begun.origin.astype(np.float64)
-            if only_rays is not None:
-                cand_rays = np.flatnonzero(only_rays)
-                known = np.zeros(count, np.bool_)
-                if len(cand_rays):
-                    known[cand_rays] = openings.over(
-                        corner + np.stack(np.divmod(cand_rays, begun.ny), axis=1) * tile.cell
-                    )
-            else:
-                known = openings.over(corner + np.stack(np.divmod(np.arange(count), begun.ny), axis=1) * tile.cell)
+            known = (
+                known_openings if known_openings is not None else _known_openings_for_tile(openings, tile, only_rays)
+            )
             some = np.flatnonzero(known[begun.rays])
             if len(some) > 0:
                 open_some = some
@@ -1283,6 +1277,77 @@ def _finalize_with_solids_state(state: _WithSolidsState) -> FieldHits:
     )
 
 
+def _known_openings_for_tile(
+    openings: Openings,
+    tile: TileHits,
+    only_rays: npt.NDArray[np.bool_] | None,
+) -> npt.NDArray[np.bool_]:
+    """Compute boolean ray mask of grid points covered by `openings` once per unique `(tile, only_rays)`."""
+    count = tile.nx * tile.ny
+    corner = tile.origin.astype(np.float64)
+    if only_rays is not None:
+        cand_rays = np.flatnonzero(only_rays)
+        known = np.zeros(count, np.bool_)
+        if len(cand_rays):
+            known[cand_rays] = openings.over(corner + np.stack(np.divmod(cand_rays, tile.ny), axis=1) * tile.cell)
+        return known
+    return openings.over(corner + np.stack(np.divmod(np.arange(count), tile.ny), axis=1) * tile.cell)
+
+
+def _map_threaded[T, R](fn: Callable[[T], R], items: Sequence[T], max_workers: int) -> list[R]:
+    """Map `fn` over `items` in order, using a thread pool only when multiple workers and items exist."""
+    n_w = min(max_workers, len(items))
+    if n_w > 1:
+        with ThreadPoolExecutor(max_workers=n_w) as pool:
+            return list(pool.map(fn, items))
+    return [fn(item) for item in items]
+
+
+type _KnownKey = tuple[int, bytes, int, int, float, int]
+
+
+def _batch_known_openings(
+    items: Sequence[
+        tuple[
+            MeshTriangles,
+            TileHits,
+            tuple[float, float],
+            tuple[npt.NDArray[np.int64], ...] | None,
+            npt.NDArray[np.bool_] | None,
+        ]
+    ],
+    max_workers: int,
+) -> tuple[list[_KnownKey | None], dict[_KnownKey, npt.NDArray[np.bool_]]]:
+    """Deduplicate and compute `openings.over(...)` masks once per unique `(openings, grid, only_rays)`."""
+    known_reqs: dict[_KnownKey, tuple[Openings, TileHits, npt.NDArray[np.bool_] | None]] = {}
+    item_keys: list[_KnownKey | None] = []
+    for triangles, tile, _, _, only_rays in items:
+        openings = None if triangles.mesh is None else triangles.mesh.openings
+        if openings is None:
+            item_keys.append(None)
+        else:
+            key: _KnownKey = (id(openings), tile.origin.tobytes(), tile.nx, tile.ny, float(tile.cell), id(only_rays))
+            item_keys.append(key)
+            known_reqs.setdefault(key, (openings, tile, only_rays))
+    if not known_reqs:
+        return item_keys, {}
+    req_keys = list(known_reqs.keys())
+    known_vals = _map_threaded(
+        lambda r: _known_openings_for_tile(r[0], r[1], r[2]), [known_reqs[k] for k in req_keys], max_workers
+    )
+    return item_keys, dict(zip(req_keys, known_vals, strict=True))
+
+
+def _cuts_for_open_depth(
+    st: _WithSolidsState,
+    depth_res: tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64]],
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    assert st.begun is not None
+    return _open_undersides_from_depths(
+        st.begun, st.triangles, st.cell, rays=depth_res[0], z=depth_res[1], depth=depth_res[2]
+    )
+
+
 def _hits_over_batch_gpu(
     items: Sequence[
         tuple[
@@ -1299,11 +1364,25 @@ def _hits_over_batch_gpu(
         return []
     from mapgen.sim._hullfield_gpu import depths_batch_gpu  # noqa: PLC0415
 
+    max_workers = _raster_workers()
+    item_known_keys, known_cache = _batch_known_openings(items, max_workers)
+    prepped = _map_threaded(
+        lambda arg: _prepare_with_solids_state(
+            arg[0][0],
+            arg[0][1],
+            arg[0][2],
+            arg[0][3],
+            only_rays=arg[0][4],
+            known_openings=None if arg[1] is None else known_cache[arg[1]],
+        ),
+        list(zip(items, item_known_keys, strict=True)),
+        max_workers,
+    )
+
     states: list[_WithSolidsState] = []
     open_req_idx: list[int] = []
     open_depth_items: list[tuple[FieldHits, npt.NDArray[np.int64], npt.NDArray[np.int64] | None]] = []
-    for idx, (triangles, tile, z_span, inside, only_rays) in enumerate(items):
-        state, open_some = _prepare_with_solids_state(triangles, tile, z_span, inside, only_rays=only_rays)
+    for idx, (state, open_some) in enumerate(prepped):
         states.append(state)
         if open_some is not None and state.begun is not None:
             open_req_idx.append(idx)
@@ -1313,10 +1392,13 @@ def _hits_over_batch_gpu(
     cuts_by_idx: dict[int, tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]] = {}
     if open_depth_items:
         open_depths = depths_batch_gpu(open_depth_items, need_extra=False)
-        for idx, (rays_d, z_d, depth_d, _) in zip(open_req_idx, open_depths, strict=True):
+        cut_results = _map_threaded(
+            lambda pair: (pair[0], _cuts_for_open_depth(states[pair[0]], pair[1])),
+            list(zip(open_req_idx, open_depths, strict=True)),
+            max_workers,
+        )
+        for idx, cuts in cut_results:
             st = states[idx]
-            assert st.begun is not None
-            cuts = _open_undersides_from_depths(st.begun, st.triangles, st.cell, rays=rays_d, z=z_d, depth=depth_d)
             cuts_by_idx[idx] = cuts
             if len(cuts[0]):
                 st.rays.append(cuts[0])
@@ -1344,7 +1426,7 @@ def _hits_over_batch_gpu(
                 st.steps.append(step)
                 st.codes.append(st.code[wall])
 
-    return [_finalize_with_solids_state(st) for st in states]
+    return _map_threaded(_finalize_with_solids_state, states, max_workers)
 
 
 def _batch_parts_inside_caches(
@@ -1381,6 +1463,7 @@ class _PreparedPart(NamedTuple):
     sight_tiles: list[TileHits]
     half_tile: TileHits
     inside_cache: _InsideCache
+    raw_cell_keys: npt.NDArray[np.int64] | None = None
 
 
 def _tile_nbytes(tile: TileHits) -> int:
@@ -1934,6 +2017,23 @@ def _batch_unended_reals_gpu(
     return results
 
 
+def _resolve_unended_ray_mask(
+    tile: TileHits,
+    base_owned: npt.NDArray[np.bool_],
+    raw_owned: npt.NDArray[np.bool_] | None,
+    cell_in_openings: npt.NDArray[np.bool_] | None,
+    raw_cell_in: npt.NDArray[np.bool_] | None,
+) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_] | None, npt.NDArray[np.bool_] | None]:
+    """Narrow `owned_mask` to unexpanded opening cells plus any upright displacement wall rays."""
+    if raw_owned is None:
+        return base_owned, base_owned if cell_in_openings is not None else None, cell_in_openings
+    if len(tile.walls.rays) and base_owned[tile.walls.rays].any():
+        owned_mask = raw_owned.copy()
+        owned_mask[tile.walls.rays] |= base_owned[tile.walls.rays]
+        return owned_mask, owned_mask, cell_in_openings
+    return raw_owned, raw_owned, raw_cell_in
+
+
 def _collect_unended_stretch_items(
     batch: Sequence[_Part],
     searched: _Searched,
@@ -1944,6 +2044,7 @@ def _collect_unended_stretch_items(
     half_tiles: Sequence[TileHits],
     inside_caches: Sequence[_InsideCache],
     opening_cell_keys: npt.NDArray[np.int64] | None = None,
+    raw_opening_cell_keys: npt.NDArray[np.int64] | None = None,
 ) -> tuple[
     list[tuple[FieldHits, float, npt.NDArray[np.bool_] | None]],
     list[
@@ -1987,7 +2088,8 @@ def _collect_unended_stretch_items(
         ]
     ] = []
     owned_col_cache: dict[
-        tuple[int, int | None], tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_], npt.NDArray[np.bool_] | None]
+        tuple[int, int | None],
+        tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_], npt.NDArray[np.bool_] | None],
     ] = {}
     for p_idx, (part, grids, whole_tiles, sight_tiles, half_tile, inside_cache) in enumerate(
         zip(batch, grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches, strict=True)
@@ -1995,6 +2097,7 @@ def _collect_unended_stretch_items(
         cell_in_openings = _cells_in_keys(grids.cells, opening_cell_keys) if opening_cell_keys is not None else None
         if cell_in_openings is not None and not cell_in_openings.any():
             continue
+        raw_cell_in = _cells_in_keys(grids.cells, raw_opening_cell_keys) if raw_opening_cell_keys is not None else None
         count = int(grids.size.prod()) * n_shifts
         half_inside = _resolve_half_inside(inside_cache, windows, half_tile, whole_tiles)
         active_cells = grids.cells[cell_in_openings] if cell_in_openings is not None else grids.cells
@@ -2030,15 +2133,17 @@ def _collect_unended_stretch_items(
                 if cached_oc is None:
                     empty_grid = _no_hits(triangles, tile.origin, tile.nx, tile.ny)
                     col_grid = grids.columns_of(k, empty_grid)
-                    owned_mask = part.owns(empty_grid, cell)
-                    only_rays: npt.NDArray[np.bool_] | None = None
+                    base_owned = part.owns(empty_grid, cell)
                     if cell_in_openings is not None:
-                        owned_mask = owned_mask & cell_in_openings[col_grid // n_shifts]
-                        only_rays = owned_mask
-                    cached_oc = (col_grid, owned_mask, only_rays)
+                        base_owned = base_owned & cell_in_openings[col_grid // n_shifts]
+                    raw_owned = base_owned & raw_cell_in[col_grid // n_shifts] if raw_cell_in is not None else None
+                    cached_oc = (col_grid, base_owned, raw_owned)
                     owned_col_cache[p_idx, k] = cached_oc
-                col_grid, owned_mask, only_rays = cached_oc
-                if cell_in_openings is not None and not owned_mask.any():
+                col_grid, base_owned, raw_owned = cached_oc
+                owned_mask, only_rays, cell_filter = _resolve_unended_ray_mask(
+                    tile, base_owned, raw_owned, cell_in_openings, raw_cell_in
+                )
+                if only_rays is not None and not only_rays.any():
                     continue
                 raster_entries.append(
                     (
@@ -2053,12 +2158,15 @@ def _collect_unended_stretch_items(
                         col_grid,
                         owned_mask,
                         only_rays,
-                        cell_in_openings,
+                        cell_filter,
                         count,
                         inside_cache,
                         half_inside,
                     )
                 )
+
+    if not raster_entries:
+        return [], []
 
     merged_reals = _batch_unended_reals_gpu(raster_entries, whole)
     hits_reqs: list[
@@ -2240,6 +2348,9 @@ def _unended_parts_gpu(
     from mapgen.sim._hullfield_gpu import solid_stretches_batch_gpu  # noqa: PLC0415
 
     indices = list(range(len(parts))) if part_indices is None else list(part_indices)
+    raw_opening_cell_keys: npt.NDArray[np.int64] | None = None
+    if part_cache:
+        raw_opening_cell_keys = next(iter(part_cache.values())).raw_cell_keys
     out: list[npt.NDArray[np.float64]] = []
     for start in range(0, len(parts), _GPU_PART_BATCH):
         batch = parts[start : start + _GPU_PART_BATCH]
@@ -2256,8 +2367,9 @@ def _unended_parts_gpu(
             half_tiles=half_tiles,
             inside_caches=inside_caches,
             opening_cell_keys=opening_cell_keys,
+            raw_opening_cell_keys=raw_opening_cell_keys,
         )
-        stretches = solid_stretches_batch_gpu(stretch_items)
+        stretches = solid_stretches_batch_gpu(stretch_items) if stretch_items else []
         suspects_per_part: list[list[_Suspects]] = [[] for _ in batch]
         non_empty = [
             (meta, stretch) for meta, stretch in zip(stretch_meta, stretches, strict=True) if len(stretch[0]) > 0
@@ -2306,8 +2418,13 @@ def opening_cells_with_parts(
     else:
         found = in_parts(_cells_of_part, parts, _searched, (mesh, windows, solids))
     active = [len(part_cells) > 0 for part_cells in found]
+    raw_cells = np.unique(np.concatenate(found), axis=0)
+    if part_cache:
+        raw_keys = np.sort(_cell_keys(raw_cells))
+        for idx_p, prep in list(part_cache.items()):
+            part_cache[idx_p] = prep._replace(raw_cell_keys=raw_keys)
     near = np.array(list(itertools.product((-1, 0, 1), repeat=2)), np.int64)
-    cells = np.unique((np.unique(np.concatenate(found), axis=0)[:, None] + near).reshape(-1, 2), axis=0)
+    cells = np.unique((raw_cells[:, None] + near).reshape(-1, 2), axis=0)
     return cells, active
 
 

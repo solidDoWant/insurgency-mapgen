@@ -662,3 +662,66 @@ def test_eval_cvx_pairs_5shifts_gpu_matches_cpu_exact_including_borderline(monke
         (gpu_op.clip, cpu_op.clip),
     ):
         np.testing.assert_array_equal(g_arr, c_arr)
+
+
+def test_openings_among_multithreaded_matches_serial_bit_exact(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Multi-threaded `openings_among` matches single-threaded evaluation bit-for-bit across multiple parts."""
+    import mapgen.geometry._openings_fast as of  # noqa: PLC0415
+    import mapgen.geometry.collision as col  # noqa: PLC0415
+
+    rng = np.random.default_rng(123)
+    view_solids: list[col.Solid] = []
+    # Spread boxes and rotated prisms across 4 spatial tiles so `_spatial_cell_parts` emits multiple parts.
+    tile_bases = ((-1024.0, -1024.0), (1024.0, -1024.0), (-1024.0, 1024.0), (1024.0, 1024.0))
+    for bx, by in tile_bases:
+        for _ in range(12):
+            lo = np.array([bx + rng.uniform(0, 160), by + rng.uniform(0, 160), rng.uniform(-32, 32)], dtype=np.float64)
+            hi = lo + np.array([rng.uniform(8, 48), rng.uniform(8, 48), rng.uniform(16, 64)], dtype=np.float64)
+            normals = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=np.float64)
+            dists = np.array([hi[0], -lo[0], hi[1], -lo[1], hi[2], -lo[2]], dtype=np.float64)
+            view_solids.append(col.Solid(normals, dists, lo, hi))
+        for _ in range(6):
+            cx, cy = bx + float(rng.uniform(24, 140)), by + float(rng.uniform(24, 140))
+            rad = float(rng.uniform(8, 24))
+            z0, z1 = float(rng.uniform(0, 16)), float(rng.uniform(24, 64))
+            ang = np.linspace(0.0, 2.0 * np.pi, 7, endpoint=False) + float(rng.uniform(0.0, 1.0))
+            vn = np.stack([np.cos(ang), np.sin(ang), np.zeros_like(ang)], axis=1)
+            vd = vn[:, 0] * cx + vn[:, 1] * cy + rad
+            normals = np.vstack([vn, np.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])])
+            dists = np.concatenate([vd, np.array([z1, -z0])])
+            view_solids.append(
+                col.Solid(normals, dists, np.array([cx - rad, cy - rad, z0]), np.array([cx + rad, cy + rad, z1]))
+            )
+
+    # Put clip solids in only 2 of the 4 tiles to exercise both `mover_spans is view_spans` and clip-differs paths.
+    clip_solids: list[col.Solid] = []
+    for bx, by in tile_bases[:2]:
+        lo = np.array([bx + 24.0, by + 24.0, 0.0], dtype=np.float64)
+        hi = np.array([bx + 80.0, by + 80.0, 48.0], dtype=np.float64)
+        normals = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], dtype=np.float64)
+        dists = np.array([hi[0], -lo[0], hi[1], -lo[1], hi[2], -lo[2]], dtype=np.float64)
+        clip_solids.append(col.Solid(normals, dists, lo, hi))
+
+    cell_blocks = []
+    for bx, by in tile_bases:
+        cx0, cy0 = int(bx // 8), int(by // 8)
+        gx, gy = np.meshgrid(np.arange(cx0, cx0 + 24), np.arange(cy0, cy0 + 24), indexing="ij")
+        cell_blocks.append(np.column_stack([gx.ravel(), gy.ravel()]).astype(np.int64))
+    cells = np.concatenate(cell_blocks, axis=0)
+    assert len(col._spatial_cell_parts(cells)) == 4
+
+    indexed = (of.SolidIndex(view_solids), of.SolidIndex(clip_solids))
+    monkeypatch.setattr(col, "_opening_workers", lambda: 1)
+    serial = col.openings_among(view_solids, clip_solids, cells, indexed=indexed)
+    monkeypatch.setattr(col, "_opening_workers", lambda: 4)
+    parallel = col.openings_among(view_solids, clip_solids, cells, indexed=indexed)
+
+    assert len(serial.keys) > 0
+    for p_arr, s_arr in (
+        (parallel.keys, serial.keys),
+        (parallel.low, serial.low),
+        (parallel.high, serial.high),
+        (parallel.mask, serial.mask),
+        (parallel.clip, serial.clip),
+    ):
+        np.testing.assert_array_equal(p_arr, s_arr)
