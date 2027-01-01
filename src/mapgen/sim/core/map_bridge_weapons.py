@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from functools import cache
 from pathlib import Path
 from typing import Any, Final, cast
@@ -18,7 +18,7 @@ from typing import Any, Final, cast
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import weapon_slots, weapon_switch
+from mapgen.sim import weapon_slots, weapon_switch, weapon_timings
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
     DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
@@ -192,16 +192,27 @@ def _interp_curve(mapping: Mapping[str, Any], prefix: str, x: float, default: fl
     return float(np.interp(x, [p[0] for p in pairs], [p[1] for p in pairs]))
 
 
+def _collect_str_tokens(raw: Any) -> tuple[str, ...]:
+    if isinstance(raw, str):
+        return (raw,) if raw else ()
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        return tuple(str(item) for item in raw if isinstance(item, str) and item)
+    return ()
+
+
 def _cocking_seconds_for(
     weapon_name: str | None,
     w_entry: Mapping[str, Any],
     cocking_map: Mapping[str, Any] | None,
+    *,
+    suffixes: Sequence[str] = (),
 ) -> float | None:
     """Return the cocking cycle duration (seconds) for a bolt-action or pump-action firearm."""
     if weapon_name is not None and isinstance(cocking_map, Mapping):
         entry = cocking_map.get(weapon_name)
         if isinstance(entry, Mapping):
-            base = _safe_float(entry.get(""), 0.0)
+            raw = weapon_timings.with_suffixes(entry, "", suffixes) if "" in entry else entry.get("")
+            base = _safe_float(raw, 0.0)
             if base > 0.0:
                 return base
     raw_modes = w_entry.get("fire_modes")
@@ -214,11 +225,147 @@ def _cocking_seconds_for(
     return None
 
 
+def _seq_in_and_gap(seq: Mapping[str, Any] | None) -> tuple[float | None, float, list[float]]:
+    if not isinstance(seq, Mapping):
+        return None, 0.0, []
+    raw_in = seq.get("in")
+    entries: list[float] = []
+    if isinstance(raw_in, Sequence) and not isinstance(raw_in, (str, bytes)):
+        entries = [val for item in raw_in if (val := _safe_float(item, -1.0)) > 0.0]
+    if not entries:
+        return None, 0.0, []
+    return entries[0], max(0.0, _safe_float(seq.get("gap"), 0.0)), entries
+
+
+def _resolve_by_round_and_clip(
+    weapon_name: str | None,
+    vals: Mapping[str, Any],
+    *,
+    clip_size: int,
+    single_round: bool,
+    by_round_map: Mapping[str, Any] | None,
+    ability_set: set[str],
+    dry_entries: Sequence[float],
+) -> dict[str, Any]:
+    """Resolve round-by-round timing columns and speedloader/stripper-clip batching fields."""
+    first_round = per_round = finish_t = interrupt_t = 0.0
+    if single_round and weapon_name is not None and isinstance(by_round_map, Mapping):
+        br = by_round_map.get(weapon_name)
+        if isinstance(br, Mapping):
+            first_round = max(0.0, _safe_float(br.get("first_round"), 0.0))
+            per_round = max(0.0, _safe_float(br.get("per_round"), 0.0))
+            finish_t = max(0.0, _safe_float(br.get("finish"), 0.0))
+            interrupt_t = max(0.0, _safe_float(br.get("interrupt"), 0.0))
+
+    clip_load = 0
+    clip_whole = False
+    clip_next = 0.0
+    if single_round and ("speedreload" in ability_set or "stripperclip" in ability_set):
+        clip_whole = "speedreload" not in ability_set
+        dual_mag = (
+            _safe_float(vals.get("dual_magazines"), 0.0) > 0.0
+            or _safe_float(vals.get("ballistics/dual_magazines"), 0.0) > 0.0
+        )
+        clip_load = max(1, clip_size // (2 if (clip_whole and dual_mag) else 1))
+        if clip_whole and len(dry_entries) > 1:
+            clip_next = max(0.0, dry_entries[1] - dry_entries[0])
+
+    return {
+        "reload_first_round": first_round,
+        "reload_per_round": per_round,
+        "reload_finish": finish_t,
+        "reload_interrupt": interrupt_t,
+        "reload_clip_load": clip_load,
+        "reload_clip_whole": clip_whole,
+        "reload_clip_next": clip_next,
+    }
+
+
+def _resolve_reload_timings(
+    weapon_name: str | None,
+    vals: Mapping[str, Any],
+    *,
+    clip_size: int,
+    single_round: bool,
+    reload_speed: float,
+    reloads_map: Mapping[str, Any] | None,
+    by_round_map: Mapping[str, Any] | None,
+    suffixes: Sequence[str],
+    abilities: Collection[str],
+) -> dict[str, Any]:
+    """Resolve per-weapon magazine, low-ammo, round-by-round, and clip-batch reload timings."""
+    fallback_tactical = max(0.1, _DEFAULT_TACTICAL_RELOAD / reload_speed)
+    fallback_dry = max(0.1, _DEFAULT_DRY_RELOAD / reload_speed)
+
+    raw_reloads = (
+        reloads_map.get(weapon_name) if (weapon_name is not None and isinstance(reloads_map, Mapping)) else None
+    )
+    sequences = raw_reloads if isinstance(raw_reloads, Mapping) else {}
+    ability_set = {str(a).lower() for a in abilities}
+    eff_suffixes = list(suffixes)
+    if single_round and "speedreload" in ability_set and "_SPEED" not in eff_suffixes and "_SPEED" in sequences:
+        eff_suffixes.append("_SPEED")
+
+    tac_seq = weapon_timings.reload_sequence(sequences, dry=False, suffixes=eff_suffixes) if sequences else None
+    dry_seq = weapon_timings.reload_sequence(sequences, dry=True, suffixes=eff_suffixes) if sequences else None
+    near_seq = (
+        weapon_timings.reload_sequence(sequences, dry=False, low=True, suffixes=eff_suffixes) if sequences else None
+    )
+
+    tac_in, tac_gap, _ = _seq_in_and_gap(tac_seq)
+    dry_in, dry_gap, dry_entries = _seq_in_and_gap(dry_seq)
+    near_in, near_gap, _ = _seq_in_and_gap(near_seq)
+
+    reload_tactical = tac_in if tac_in is not None else fallback_tactical
+    reload_gap_tactical = tac_gap if tac_in is not None else 0.0
+    if dry_in is not None:
+        reload_dry, reload_gap_dry = dry_in, dry_gap
+    elif tac_in is not None:
+        reload_dry, reload_gap_dry = tac_in, tac_gap
+    else:
+        reload_dry, reload_gap_dry = fallback_dry, 0.0
+
+    raw_low_cnt = _safe_float(vals.get("ballistics/lowammocount"), -1.0)
+    if (
+        not single_round
+        and raw_low_cnt >= 0.0
+        and near_in is not None
+        and (near_in != reload_tactical or near_gap != reload_gap_tactical)
+    ):
+        low_ammo_count = min(round(raw_low_cnt), 32767)
+        reload_low_ammo = near_in
+        reload_gap_low_ammo = near_gap
+    else:
+        low_ammo_count = -1
+        reload_low_ammo = reload_tactical
+        reload_gap_low_ammo = reload_gap_tactical
+    return {
+        "reload_tactical": reload_tactical,
+        "reload_gap_tactical": reload_gap_tactical,
+        "reload_dry": reload_dry,
+        "reload_gap_dry": reload_gap_dry,
+        "reload_low_ammo_count": low_ammo_count,
+        "reload_low_ammo": reload_low_ammo,
+        "reload_gap_low_ammo": reload_gap_low_ammo,
+        **_resolve_by_round_and_clip(
+            weapon_name,
+            vals,
+            clip_size=clip_size,
+            single_round=single_round,
+            by_round_map=by_round_map,
+            ability_set=ability_set,
+            dry_entries=dry_entries,
+        ),
+    }
+
+
 def _resolve_fire_interval(
     weapon_name: str | None,
     w_entry: Mapping[str, Any],
     vals: Mapping[str, Any],
     cocking_map: Mapping[str, Any] | None,
+    *,
+    suffixes: Sequence[str] = (),
 ) -> float | None:
     """Resolve shot-to-shot interval (seconds) from RPM, or ``fire_cycle`` plus cocking time."""
     rpm = _safe_float(vals.get("rounds_per_minute"), 0.0)
@@ -228,7 +375,7 @@ def _resolve_fire_interval(
     if w_type is not None and w_type != "ballistic":
         return None
     fire_cycle = _safe_float(vals.get("fire_cycle"), 0.0)
-    cocking = _cocking_seconds_for(weapon_name, w_entry, cocking_map)
+    cocking = _cocking_seconds_for(weapon_name, w_entry, cocking_map, suffixes=suffixes)
     if fire_cycle > 0.0 and cocking is not None:
         return max(1.0 / 64.0, fire_cycle + cocking)
     if cocking is not None:
@@ -244,6 +391,10 @@ def extract_weapon_row(
     *,
     weapon_name: str | None = None,
     cocking_map: Mapping[str, Any] | None = None,
+    reloads_map: Mapping[str, Any] | None = None,
+    by_round_map: Mapping[str, Any] | None = None,
+    suffixes: Sequence[str] = (),
+    abilities: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """Parse one firearm entry from a ``weapon_stats`` document, or return ``None`` if unusable.
 
@@ -258,10 +409,21 @@ def extract_weapon_row(
     ammo = ammo_map.get(ammo_name)
     if not isinstance(ammo, Mapping):
         return None
-    interval = _resolve_fire_interval(weapon_name, w_entry, vals, cocking_map)
+    eff_suffixes = (
+        *suffixes,
+        *_collect_str_tokens(w_entry.get("act_suffix")),
+        *_collect_str_tokens(w_entry.get("suffixes")),
+    )
+    eff_abilities = (
+        *abilities,
+        *_collect_str_tokens(w_entry.get("abilities")),
+    )
+    interval = _resolve_fire_interval(weapon_name, w_entry, vals, cocking_map, suffixes=eff_suffixes)
     if interval is None:
         return None
+    cocking_sec = _cocking_seconds_for(weapon_name, w_entry, cocking_map, suffixes=eff_suffixes)
     raw_clip = _safe_float(vals.get("ammo_clip/clip_max_rounds"), _safe_float(ammo.get("magsize"), 30.0))
+    clip_size = min(int(max(1, round(raw_clip))), 32767)
     dmg_pairs = [(d, v) for d, v in _sorted_distance_values(ammo, "damage/") if v >= 0.0]
     if dmg_pairs:
         falloff_start = max(0.0, dmg_pairs[0][0])
@@ -296,11 +458,23 @@ def extract_weapon_row(
     reload_speed = _safe_float(vals.get("reload_speed"), 1.0)
     if reload_speed <= 0.0:
         reload_speed = 1.0
+    single_round = _safe_float(vals.get("ballistics/singlereload"), 0.0) > 0.0
+    reload_info = _resolve_reload_timings(
+        weapon_name,
+        vals,
+        clip_size=clip_size,
+        single_round=single_round,
+        reload_speed=reload_speed,
+        reloads_map=reloads_map,
+        by_round_map=by_round_map,
+        suffixes=eff_suffixes,
+        abilities=eff_abilities,
+    )
     return {
-        "clip": min(int(max(1, round(raw_clip))), 32767),
+        "clip": clip_size,
         "interval": interval,
-        "reload_tactical": max(0.1, _DEFAULT_TACTICAL_RELOAD / reload_speed),
-        "reload_dry": max(0.1, _DEFAULT_DRY_RELOAD / reload_speed),
+        **reload_info,
+        "cocking_time": cocking_sec if cocking_sec is not None else 0.0,
         "base_dmg": dmg_near,
         "min_dmg": dmg_far,
         "falloff_start": falloff_start,
@@ -326,7 +500,7 @@ def extract_weapon_row(
         "spread_ads": spread_ads,
         "supp": max(0.0, _safe_float(ammo.get("suppressionincrement"), _DEFAULT_SUPPRESSION)),
         "closed_bolt": _safe_float(vals.get("closed_bolt"), 1.0) != 0.0,
-        "single_round": _safe_float(vals.get("ballistics/singlereload"), 0.0) > 0.0,
+        "single_round": single_round,
         "pellets": max(1.0, _safe_float(ammo.get("bulletcount"), 1.0)),
         "is_shotgun": (w_entry.get("class") == "shotgun") or (_safe_float(ammo.get("bulletcount"), 1.0) > 1.0),
         "can_reload_crawl": _weapon_flag_enabled(vals, w_entry, "can_reload_crawl"),
@@ -589,6 +763,10 @@ def _build_ballistics_from_weapon_stats(
         resolved_timings = default_game_weapon_timings_doc()
     raw_cocking = resolved_timings.get("cocking") if isinstance(resolved_timings, Mapping) else None
     cocking_map = raw_cocking if isinstance(raw_cocking, Mapping) else None
+    raw_reloads = resolved_timings.get("reloads") if isinstance(resolved_timings, Mapping) else None
+    reloads_map = raw_reloads if isinstance(raw_reloads, Mapping) else None
+    raw_by_round = resolved_timings.get("by_round") if isinstance(resolved_timings, Mapping) else None
+    by_round_map = raw_by_round if isinstance(raw_by_round, Mapping) else None
 
     resolved_switch = weapon_switch_doc
     if resolved_switch is None and DEFAULT_WEAPON_SWITCH_PATH.is_file():
@@ -608,7 +786,17 @@ def _build_ballistics_from_weapon_stats(
         (name, row)
         for name in sorted(weapons)
         if isinstance((entry := weapons[name]), Mapping)
-        and (row := extract_weapon_row(entry, ammo_map, weapon_name=name, cocking_map=cocking_map)) is not None
+        and (
+            row := extract_weapon_row(
+                entry,
+                ammo_map,
+                weapon_name=name,
+                cocking_map=cocking_map,
+                reloads_map=reloads_map,
+                by_round_map=by_round_map,
+            )
+        )
+        is not None
     ]
     if not named_rows:
         return default_ballistics_tables()
@@ -689,4 +877,17 @@ def _build_ballistics_from_weapon_stats(
         coop_bot_draw_rate=jnp.asarray(coop_bot_draw_rate, dtype=jnp.float32),
         melee_put_away_time=(None if melee_put_away is None else jnp.asarray(melee_put_away, dtype=jnp.float32)),
         melee_draw_time=(None if melee_draw is None else jnp.asarray(melee_draw, dtype=jnp.float32)),
+        reload_fire_gap_tactical=jnp.asarray([r["reload_gap_tactical"] for r in rows], dtype=jnp.float32),
+        reload_fire_gap_dry=jnp.asarray([r["reload_gap_dry"] for r in rows], dtype=jnp.float32),
+        reload_low_ammo_count=jnp.asarray([r["reload_low_ammo_count"] for r in rows], dtype=jnp.int16),
+        reload_time_low_ammo=jnp.asarray([r["reload_low_ammo"] for r in rows], dtype=jnp.float32),
+        reload_fire_gap_low_ammo=jnp.asarray([r["reload_gap_low_ammo"] for r in rows], dtype=jnp.float32),
+        reload_first_round=jnp.asarray([r["reload_first_round"] for r in rows], dtype=jnp.float32),
+        reload_per_round=jnp.asarray([r["reload_per_round"] for r in rows], dtype=jnp.float32),
+        reload_finish=jnp.asarray([r["reload_finish"] for r in rows], dtype=jnp.float32),
+        reload_interrupt=jnp.asarray([r["reload_interrupt"] for r in rows], dtype=jnp.float32),
+        reload_clip_load=jnp.asarray([r["reload_clip_load"] for r in rows], dtype=jnp.int16),
+        reload_clip_whole=jnp.asarray([r["reload_clip_whole"] for r in rows], dtype=jnp.bool_),
+        reload_clip_next=jnp.asarray([r["reload_clip_next"] for r in rows], dtype=jnp.float32),
+        cocking_time=jnp.asarray([r["cocking_time"] for r in rows], dtype=jnp.float32),
     )

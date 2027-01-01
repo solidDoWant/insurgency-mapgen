@@ -142,6 +142,16 @@ def _apply_firearm_pickup_and_drop(
                 jnp.bool_(False),
                 w.other_slot_racked,
             ),
+            uncocked=jnp.where(
+                replace_primary_wid & on_primary,
+                jnp.bool_(False),
+                w.uncocked,
+            ),
+            other_slot_uncocked=jnp.where(
+                replace_primary_wid & (~on_primary),
+                jnp.bool_(False),
+                w.other_slot_uncocked,
+            ),
             underbarrel_kind=jnp.where(is_picked_firearm, picked_ub_kind, old_ub_kind).astype(jnp.int8),
             underbarrel_ammo=jnp.where(is_picked_firearm, picked_ub_ammo, old_ub_ammo).astype(jnp.int16),
         )

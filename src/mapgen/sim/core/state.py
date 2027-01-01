@@ -355,6 +355,7 @@ class WeaponSubState(NamedTuple):
     racked: jax.Array  # bool[B, A]  gun racked since spawn or resupply
     other_slot_racked: jax.Array  # bool[B, A]  inactive loadout slot drawn/racked since spawn or pickup
     uncocked: jax.Array  # bool[B, A]  bolt or pump needs cycling after draw
+    other_slot_uncocked: jax.Array  # bool[B, A]  inactive loadout slot bolt or pump needs cycling after draw
     swing_timer: jax.Array  # float32[B, A]  seconds until active melee swing lands
     melee_cooldown: jax.Array  # float32[B, A]  seconds until next melee swing (separate from gun fire_cooldown)
     underbarrel_kind: jax.Array  # int8[B, A]  underbarrel launcher attached to primary rifle (0 = none)
@@ -700,6 +701,7 @@ def init_empty_state(key: jax.Array, batch_size: int, caps: BucketCaps) -> SimSt
         racked=jnp.zeros((b, a), dtype=jnp.bool_),
         other_slot_racked=jnp.zeros((b, a), dtype=jnp.bool_),
         uncocked=jnp.zeros((b, a), dtype=jnp.bool_),
+        other_slot_uncocked=jnp.zeros((b, a), dtype=jnp.bool_),
         swing_timer=jnp.zeros((b, a), dtype=jnp.float32),
         melee_cooldown=jnp.zeros((b, a), dtype=jnp.float32),
         underbarrel_kind=jnp.full((b, a), UNDERBARREL_NONE, dtype=jnp.int8),

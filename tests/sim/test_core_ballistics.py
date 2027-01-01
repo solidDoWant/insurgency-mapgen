@@ -22,9 +22,14 @@ from mapgen.sim.core.ballistics import (
     KNIFE_REACH_STAND,
     KNIFE_THEATER_RANGE,
     KNIFE_WINDUP_SECONDS,
+    NO_SPARE_RELOAD_BLOCK_SECONDS,
     PRONE_FLOOR_BLOCK_PITCH_DEG,
     RELOAD_DRY,
+    RELOAD_LOW_AMMO,
     RELOAD_NONE,
+    RELOAD_ROUND_FINISH,
+    RELOAD_ROUND_INSERT,
+    RELOAD_SECOND_CLIP,
     RELOAD_TACTICAL,
     BallisticsTables,
     CombatAction,
@@ -32,7 +37,12 @@ from mapgen.sim.core.ballistics import (
     default_ballistics_tables,
     step_ballistics,
 )
-from mapgen.sim.core.map_bridge import _build_ballistics_from_weapon_stats
+from mapgen.sim.core.map_bridge import (
+    _build_ballistics_from_weapon_stats,
+    default_game_weapon_stats_doc,
+    default_game_weapon_timings_doc,
+    extract_weapon_row,
+)
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS
 from mapgen.sim.core.sight import bake_clearance_sdf
 from mapgen.sim.core.state import (
@@ -1509,3 +1519,347 @@ def test_knife_slot_switch_draw_delay_and_gun_preservation() -> None:
     assert int(o4.agents.weapon.ammo_in_clip[0, 0]) == 30
     assert int(o4.agents.weapon.other_slot_clip[0, 0]) == 15
     assert np.isclose(float(o4.agents.weapon.draw_timer[0, 0]), KNIFE_DRAW_TIME, atol=1e-5)
+
+
+def test_real_weapon_reload_timings_from_weapon_timings_table() -> None:
+    """Real theater weapons load per-weapon reload timings, drum variants, low-ammo belts, and synthetic fallbacks."""
+    ws_doc = default_game_weapon_stats_doc()
+    wt_doc = default_game_weapon_timings_doc()
+    bt = _build_ballistics_from_weapon_stats(ws_doc, weapon_timings_doc=wt_doc)
+
+    weapons = ws_doc["weapons"]
+    ammo = ws_doc["ammo"]
+    firearm_names = [
+        name
+        for name in sorted(weapons)
+        if extract_weapon_row(weapons[name], ammo, weapon_name=name, cocking_map=wt_doc["cocking"]) is not None
+    ]
+    idx = {name: i for i, name in enumerate(firearm_names)}
+
+    m249_i = idx["weapon_m249"]
+    rpk_i = idx["weapon_rpk"]
+    m4_i = idx["weapon_m4a1"]
+    assert np.isclose(float(bt.reload_time_tactical[m249_i]), 7.1875, atol=1e-4)
+    assert np.isclose(float(bt.reload_time_dry[m249_i]), 9.2812, atol=1e-4)
+    assert bt.reload_low_ammo_count is not None
+    assert bt.reload_time_low_ammo is not None
+    assert int(bt.reload_low_ammo_count[m249_i]) == 15
+    assert np.isclose(float(bt.reload_time_low_ammo[m249_i]), 7.9687, atol=1e-4)
+    assert np.isclose(float(bt.reload_time_tactical[rpk_i]), 3.5468, atol=1e-4)
+    assert np.isclose(float(bt.reload_time_dry[rpk_i]), 5.3125, atol=1e-4)
+    assert np.isclose(float(bt.reload_time_tactical[m4_i]), 2.8437, atol=1e-4)
+    assert float(bt.reload_time_tactical[m249_i]) > float(bt.reload_time_tactical[rpk_i]) > 2.2
+
+    # Drum magazine (_MAG1) suffix on Galil SAR yields its longer reload timing.
+    galil_std = extract_weapon_row(
+        weapons["weapon_galil_sar"],
+        ammo,
+        weapon_name="weapon_galil_sar",
+        reloads_map=wt_doc["reloads"],
+    )
+    galil_drum = extract_weapon_row(
+        weapons["weapon_galil_sar"],
+        ammo,
+        weapon_name="weapon_galil_sar",
+        reloads_map=wt_doc["reloads"],
+        suffixes=("_MAG1",),
+    )
+    assert galil_std is not None
+    assert galil_drum is not None
+    assert np.isclose(galil_std["reload_tactical"], 2.1875, atol=1e-4)
+    assert np.isclose(galil_drum["reload_tactical"], 3.6562, atol=1e-4)
+    assert np.isclose(galil_drum["reload_gap_dry"], 3.9218, atol=1e-4)
+
+    # Unknown synthetic weapon falls back to default 2.2 / 2.8 scaled by reload_speed with 0.0 gap.
+    synth_row = extract_weapon_row(
+        {"ammo": next(iter(ammo)), "values": {"rounds_per_minute": 600.0, "reload_speed": 2.0}},
+        ammo,
+        weapon_name="weapon_synthetic_unknown",
+        reloads_map=wt_doc["reloads"],
+    )
+    assert synth_row is not None
+    assert np.isclose(synth_row["reload_tactical"], 1.1, atol=1e-5)
+    assert np.isclose(synth_row["reload_dry"], 1.4, atol=1e-5)
+    assert synth_row["reload_gap_tactical"] == 0.0
+
+    # Runtime check: M249 at <= 15 rounds enters RELOAD_LOW_AMMO (7.9687s) vs RELOAD_TACTICAL (7.1875s) above 15.
+    state, config = _setup_duel()
+    tables = _make_tables(bt, config.caps)
+    key = jax.random.PRNGKey(401)
+    reload_0 = _zero_action(1, 4)._replace(reload=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+
+    w_low = state.agents.weapon._replace(
+        weapon_id=state.agents.weapon.weapon_id.at[:, 0].set(m249_i),
+        ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(10),
+        ammo_reserve=state.agents.weapon.ammo_reserve.at[:, 0].set(200),
+    )
+    out_low = step_ballistics(key, state.agents._replace(weapon=w_low), state.perception, reload_0, tables, config)
+    assert int(out_low.agents.weapon.reload_kind[0, 0]) == RELOAD_LOW_AMMO
+    assert np.isclose(float(out_low.agents.weapon.reload_timer[0, 0]), 7.9687, atol=1e-4)
+
+    w_mid = w_low._replace(ammo_in_clip=w_low.ammo_in_clip.at[:, 0].set(50))
+    out_mid = step_ballistics(key, state.agents._replace(weapon=w_mid), state.perception, reload_0, tables, config)
+    assert int(out_mid.agents.weapon.reload_kind[0, 0]) == RELOAD_TACTICAL
+    assert np.isclose(float(out_mid.agents.weapon.reload_timer[0, 0]), 7.1875, atol=1e-4)
+
+
+def test_round_by_round_reload_progression_and_fire_aim_interrupt() -> None:
+    """Single-round weapons load one shell at a time and cleanly interrupt on fire or aim."""
+    state, config = _setup_duel()
+    wt = default_ballistics_tables()._replace(
+        clip_size=jnp.asarray([6], dtype=jnp.int16),
+        single_round=jnp.asarray([True], dtype=jnp.bool_),
+        reload_first_round=jnp.asarray([0.3], dtype=jnp.float32),
+        reload_per_round=jnp.asarray([0.2], dtype=jnp.float32),
+        reload_finish=jnp.asarray([0.1], dtype=jnp.float32),
+        reload_interrupt=jnp.asarray([0.2], dtype=jnp.float32),
+    )
+    tables = _make_tables(wt, config.caps)
+    key = jax.random.PRNGKey(402)
+    idle = _zero_action(1, 4)
+    reload_0 = idle._replace(reload=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    fire_0 = idle._replace(fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    aim_0 = idle._replace(sights_up=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+
+    w0 = state.agents.weapon._replace(
+        ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(2),
+        ammo_reserve=state.agents.weapon.ammo_reserve.at[:, 0].set(10),
+    )
+    ag = state.agents._replace(weapon=w0)
+
+    # Start reload: enters RELOAD_ROUND_INSERT with first_round=0.3s.
+    o = step_ballistics(key, ag, state.perception, reload_0, tables, config)
+    assert int(o.agents.weapon.reload_kind[0, 0]) == RELOAD_ROUND_INSERT
+    assert int(o.agents.weapon.ammo_in_clip[0, 0]) == 2
+
+    # Tick 3 times (0.3s): 1st shell goes in (2 -> 3, reserve 10 -> 9), continues loading.
+    for _ in range(3):
+        o = step_ballistics(key, o.agents, state.perception, idle, tables, config)
+    assert int(o.agents.weapon.ammo_in_clip[0, 0]) == 3
+    assert int(o.agents.weapon.ammo_reserve[0, 0]) == 9
+    assert int(o.agents.weapon.reload_kind[0, 0]) == RELOAD_ROUND_INSERT
+
+    # Press fire while shell 2 is being inserted -> load_stop latches True.
+    o = step_ballistics(key, o.agents, state.perception, fire_0, tables, config)
+    assert bool(o.agents.weapon.load_stop[0, 0]) is True
+    assert bool(o.fired[0, 0]) is False
+
+    # Next tick completes shell 2 (3 -> 4), transitions to RELOAD_ROUND_FINISH instead of loading shell 3.
+    o = step_ballistics(key, o.agents, state.perception, idle, tables, config)
+    assert int(o.agents.weapon.ammo_in_clip[0, 0]) == 4
+    assert int(o.agents.weapon.reload_kind[0, 0]) == RELOAD_ROUND_FINISH
+    assert bool(o.agents.weapon.load_stop[0, 0]) is False
+    assert float(o.agents.weapon.fire_cooldown[0, 0]) > 0.15
+
+    # After finish (0.1s) reload ends; after interrupt (0.2s total) agent can immediately fire shell 4.
+    o = step_ballistics(key, o.agents, state.perception, idle, tables, config)
+    assert int(o.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+    o_fire = step_ballistics(key, o.agents, state.perception, fire_0, tables, config)
+    assert bool(o_fire.fired[0, 0]) is True
+    assert int(o_fire.agents.weapon.ammo_in_clip[0, 0]) == 3
+
+    # Aim press (sights_up) during round-by-round reload also interrupts cleanly after current shell.
+    o_aim = step_ballistics(key, ag, state.perception, reload_0, tables, config)
+    o_aim = step_ballistics(key, o_aim.agents, state.perception, aim_0, tables, config)
+    assert bool(o_aim.agents.weapon.load_stop[0, 0]) is True
+    for _ in range(2):
+        o_aim = step_ballistics(key, o_aim.agents, state.perception, idle, tables, config)
+    assert int(o_aim.agents.weapon.ammo_in_clip[0, 0]) == 3
+    assert int(o_aim.agents.weapon.reload_kind[0, 0]) == RELOAD_ROUND_FINISH
+
+
+def test_speedloader_and_stripper_clip_batch_reloads() -> None:
+    """Speedloaders batch all missing rounds; stripper clips batch whole clips and fall back to singles."""
+    ws_doc = default_game_weapon_stats_doc()
+    wt_doc = default_game_weapon_timings_doc()
+    cobra_row = extract_weapon_row(
+        ws_doc["weapons"]["weapon_cobra"],
+        ws_doc["ammo"],
+        weapon_name="weapon_cobra",
+        reloads_map=wt_doc["reloads"],
+        by_round_map=wt_doc["by_round"],
+        abilities=("speedreload",),
+    )
+    assert cobra_row is not None
+    assert cobra_row["reload_clip_load"] == 6
+    assert cobra_row["reload_clip_whole"] is False
+    assert np.isclose(cobra_row["reload_tactical"], 1.9531, atol=1e-4)
+    assert np.isclose(cobra_row["reload_gap_tactical"], 2.3281, atol=1e-4)
+
+    # Stripper-clip gun: 10-round mag, 5-round clips, 2nd clip on dry reload.
+    state, config = _setup_duel()
+    wt = default_ballistics_tables()._replace(
+        clip_size=jnp.asarray([10], dtype=jnp.int16),
+        single_round=jnp.asarray([True], dtype=jnp.bool_),
+        reload_time_tactical=jnp.asarray([0.2], dtype=jnp.float32),
+        reload_time_dry=jnp.asarray([0.2], dtype=jnp.float32),
+        reload_first_round=jnp.asarray([0.2], dtype=jnp.float32),
+        reload_per_round=jnp.asarray([0.1], dtype=jnp.float32),
+        reload_finish=jnp.asarray([0.1], dtype=jnp.float32),
+        reload_clip_load=jnp.asarray([5], dtype=jnp.int16),
+        reload_clip_whole=jnp.asarray([True], dtype=jnp.bool_),
+        reload_clip_next=jnp.asarray([0.2], dtype=jnp.float32),
+    )
+    tables = _make_tables(wt, config.caps)
+    key = jax.random.PRNGKey(403)
+    idle = _zero_action(1, 4)
+    reload_0 = idle._replace(reload=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+
+    # Dry reload from 0 with 15 reserve -> 1st clip (0->5), RELOAD_SECOND_CLIP, 2nd clip (5->10).
+    w_dry = state.agents.weapon._replace(
+        ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(0),
+        ammo_reserve=state.agents.weapon.ammo_reserve.at[:, 0].set(15),
+    )
+    o = step_ballistics(key, state.agents._replace(weapon=w_dry), state.perception, reload_0, tables, config)
+    assert int(o.agents.weapon.reload_kind[0, 0]) == RELOAD_DRY
+    for _ in range(2):
+        o = step_ballistics(key, o.agents, state.perception, idle, tables, config)
+    assert int(o.agents.weapon.ammo_in_clip[0, 0]) == 5
+    assert int(o.agents.weapon.reload_kind[0, 0]) == RELOAD_SECOND_CLIP
+    for _ in range(2):
+        o = step_ballistics(key, o.agents, state.perception, idle, tables, config)
+    assert int(o.agents.weapon.ammo_in_clip[0, 0]) == 10
+    assert int(o.agents.weapon.ammo_reserve[0, 0]) == 5
+    assert int(o.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+
+    # Partial reload with only 3 missing (7/10) cannot fit a 5-round stripper clip -> round-by-round.
+    w_part = w_dry._replace(ammo_in_clip=w_dry.ammo_in_clip.at[:, 0].set(7))
+    o_part = step_ballistics(key, state.agents._replace(weapon=w_part), state.perception, reload_0, tables, config)
+    assert int(o_part.agents.weapon.reload_kind[0, 0]) == RELOAD_ROUND_INSERT
+
+
+def test_reload_without_spares_blocks_fire_for_half_second() -> None:
+    """Pressing reload with a partial clip and no spare ammo blocks firing for 0.5 seconds."""
+    state, config = _setup_duel()
+    tables = _make_tables(default_ballistics_tables(), config.caps)
+    key = jax.random.PRNGKey(404)
+    idle = _zero_action(1, 4)
+    reload_0 = idle._replace(reload=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    fire_0 = idle._replace(fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    reload_and_fire = reload_0._replace(fire=fire_0.fire)
+
+    # Partial clip (10/30) with zero reserve and zero spare mags -> 0.5s fire_cooldown block.
+    w_no_spare = state.agents.weapon._replace(
+        ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(10),
+        ammo_reserve=state.agents.weapon.ammo_reserve.at[:, 0].set(0),
+        spare_mags=jnp.zeros_like(state.agents.weapon.spare_mags),
+    )
+    o = step_ballistics(
+        key, state.agents._replace(weapon=w_no_spare), state.perception, reload_and_fire, tables, config
+    )
+    assert int(o.agents.weapon.reload_kind[0, 0]) == RELOAD_NONE
+    assert bool(o.fired[0, 0]) is False
+    assert np.isclose(float(o.agents.weapon.fire_cooldown[0, 0]), NO_SPARE_RELOAD_BLOCK_SECONDS, atol=1e-5)
+
+    # Still blocked for 4 ticks (0.4s), then fires on tick 5 (0.5s elapsed).
+    for _ in range(4):
+        o = step_ballistics(key, o.agents, state.perception, fire_0, tables, config)
+        assert bool(o.fired[0, 0]) is False
+    o = step_ballistics(key, o.agents, state.perception, fire_0, tables, config)
+    assert bool(o.fired[0, 0]) is True
+    assert int(o.agents.weapon.ammo_in_clip[0, 0]) == 9
+
+    # Full clip (30/30) with no spares does NOT trigger the 0.5s fire block.
+    w_full = w_no_spare._replace(ammo_in_clip=w_no_spare.ammo_in_clip.at[:, 0].set(30))
+    o_full = step_ballistics(key, state.agents._replace(weapon=w_full), state.perception, reload_0, tables, config)
+    assert float(o_full.agents.weapon.fire_cooldown[0, 0]) == 0.0
+
+
+def test_holstered_uncocked_bolt_gun_forces_cocking_after_next_draw() -> None:
+    """Holstering a bolt/pump gun before cocking finishes adds cocking_time to its next draw."""
+    state, config = _setup_duel()
+    # Weapon 0: bolt rifle (cocking=1.5s, interval=1.6s, draw=0.4s); Weapon 1: pistol (cocking=0.0s, draw=0.3s).
+    base = default_ballistics_tables()
+    wt = BallisticsTables(
+        clip_size=jnp.asarray([5, 15], dtype=jnp.int16),
+        fire_interval=jnp.asarray([1.6, 0.15], dtype=jnp.float32),
+        reload_time_tactical=jnp.asarray([2.0, 1.5], dtype=jnp.float32),
+        reload_time_dry=jnp.asarray([2.5, 1.8], dtype=jnp.float32),
+        draw_time=jnp.asarray([0.4, 0.3], dtype=jnp.float32),
+        sights_time=jnp.asarray([0.25, 0.2], dtype=jnp.float32),
+        base_damage=jnp.asarray([100.0, 35.0], dtype=jnp.float32),
+        min_damage=jnp.asarray([80.0, 20.0], dtype=jnp.float32),
+        falloff_start=jnp.asarray([500.0, 300.0], dtype=jnp.float32),
+        falloff_end=jnp.asarray([2500.0, 1500.0], dtype=jnp.float32),
+        hitgroup_mult=jnp.asarray([[1.0, 4.0, 0.7], [1.0, 4.0, 0.7]], dtype=jnp.float32),
+        penetration_power=jnp.asarray([200.0, 80.0], dtype=jnp.float32),
+        recoil_pitch_per_shot=jnp.asarray([2.0, 1.0], dtype=jnp.float32),
+        recoil_yaw_per_shot=jnp.asarray([0.5, 0.4], dtype=jnp.float32),
+        recoil_recover_rate=jnp.asarray([6.0, 6.0], dtype=jnp.float32),
+        spread_hip=jnp.asarray([0.02, 0.03], dtype=jnp.float32),
+        spread_ads=jnp.asarray([0.001, 0.004], dtype=jnp.float32),
+        spread_per_shot=jnp.asarray([0.01, 0.01], dtype=jnp.float32),
+        spread_recover_rate=jnp.asarray([0.08, 0.08], dtype=jnp.float32),
+        suppression_increment=jnp.asarray([40.0, 20.0], dtype=jnp.float32),
+        armour_loss=base.armour_loss,
+        armour_hitgroup_mult=base.armour_hitgroup_mult,
+        armour_pen_damage_scale=base.armour_pen_damage_scale,
+        friendly_fire_scale=base.friendly_fire_scale,
+        cocking_time=jnp.asarray([1.5, 0.0], dtype=jnp.float32),
+    )
+    tables = _make_tables(wt, config.caps)
+    key = jax.random.PRNGKey(405)
+    idle = _zero_action(1, 4)
+    fire_0 = idle._replace(fire=jnp.asarray([[True, False, False, False]], dtype=jnp.bool_))
+    to_sec = idle._replace(switch_slot=jnp.asarray([[1, -1, -1, -1]], dtype=jnp.int8))
+    to_pri = idle._replace(switch_slot=jnp.asarray([[0, -1, -1, -1]], dtype=jnp.int8))
+    to_knife = idle._replace(switch_slot=jnp.asarray([[WEAPON_SLOT_KNIFE, -1, -1, -1]], dtype=jnp.int8))
+
+    w0 = state.agents.weapon._replace(
+        slot=state.agents.weapon.slot.at[:, 0].set(0),
+        weapon_id=state.agents.weapon.weapon_id.at[:, 0].set(0),
+        ammo_in_clip=state.agents.weapon.ammo_in_clip.at[:, 0].set(5),
+        other_slot_weapon_id=state.agents.weapon.other_slot_weapon_id.at[:, 0].set(1),
+        other_slot_clip=state.agents.weapon.other_slot_clip.at[:, 0].set(15),
+        racked=jnp.ones((1, 4), dtype=jnp.bool_),
+        other_slot_racked=jnp.ones((1, 4), dtype=jnp.bool_),
+    )
+    ag0 = state.agents._replace(weapon=w0)
+
+    # 1. Fire bolt rifle -> uncocked=True; switch to pistol before cocking finishes -> other_slot_uncocked=True.
+    o1 = step_ballistics(key, ag0, state.perception, fire_0, tables, config)
+    assert bool(o1.fired[0, 0]) is True
+    assert bool(o1.agents.weapon.uncocked[0, 0]) is True
+
+    o2 = step_ballistics(key, o1.agents, state.perception, to_sec, tables, config)
+    assert int(o2.agents.weapon.slot[0, 0]) == 1
+    assert bool(o2.agents.weapon.uncocked[0, 0]) is False
+    assert bool(o2.agents.weapon.other_slot_uncocked[0, 0]) is True
+
+    # 2. Switch back to bolt rifle -> draw_timer includes draw (0.4s) + cocking (1.5s) = 1.9s.
+    o3 = step_ballistics(key, o2.agents, state.perception, to_pri, tables, config)
+    assert int(o3.agents.weapon.slot[0, 0]) == 0
+    assert np.isclose(float(o3.agents.weapon.draw_timer[0, 0]), 1.9, atol=1e-5)
+    assert bool(o3.agents.weapon.uncocked[0, 0]) is True
+
+    # Advance 19 ticks (1.9s) until draw + cocking completes -> uncocked clears and agent can fire again.
+    cur = o3.agents
+    for _ in range(19):
+        cur = step_ballistics(key, cur, state.perception, idle, tables, config).agents
+    assert float(cur.weapon.draw_timer[0, 0]) == 0.0
+    assert bool(cur.weapon.uncocked[0, 0]) is False
+
+    # 3. Switching to knife while uncocked and returning to primary also adds cocking_time.
+    o_k1 = step_ballistics(key, cur, state.perception, fire_0, tables, config)
+    assert bool(o_k1.agents.weapon.uncocked[0, 0]) is True
+    o_k2 = step_ballistics(key, o_k1.agents, state.perception, to_knife, tables, config)
+    assert bool(o_k2.agents.weapon.uncocked[0, 0]) is True
+    o_k3 = step_ballistics(key, o_k2.agents, state.perception, to_pri, tables, config)
+    assert np.isclose(float(o_k3.agents.weapon.draw_timer[0, 0]), KNIFE_DRAW_TIME + 1.5, atol=1e-5)
+
+    # 4. Letting cocking complete before switching does NOT add cocking_time on next draw.
+    cur_done = ag0
+    cur_done = step_ballistics(key, cur_done, state.perception, fire_0, tables, config).agents
+    for _ in range(16):
+        cur_done = step_ballistics(key, cur_done, state.perception, idle, tables, config).agents
+    assert bool(cur_done.weapon.uncocked[0, 0]) is False
+    o_sw1 = step_ballistics(key, cur_done, state.perception, to_sec, tables, config)
+    assert bool(o_sw1.agents.weapon.other_slot_uncocked[0, 0]) is False
+    o_sw2 = step_ballistics(key, o_sw1.agents, state.perception, to_pri, tables, config)
+    assert np.isclose(float(o_sw2.agents.weapon.draw_timer[0, 0]), 0.4, atol=1e-5)
+
+    # 5. Firing the last round (clip 1 -> 0) does NOT set uncocked.
+    ag_last = ag0._replace(weapon=w0._replace(ammo_in_clip=w0.ammo_in_clip.at[:, 0].set(1)))
+    o_last = step_ballistics(key, ag_last, state.perception, fire_0, tables, config)
+    assert int(o_last.agents.weapon.ammo_in_clip[0, 0]) == 0
+    assert bool(o_last.agents.weapon.uncocked[0, 0]) is False
