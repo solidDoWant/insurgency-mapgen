@@ -633,12 +633,27 @@ def bvh_segments_blocked(
     num_rays = int(p0_flat.shape[0])
 
     if _should_use_pallas(num_rays, use_pallas):
-        active_u8 = (
-            jnp.reshape(active_mask.astype(jnp.uint8), (num_rays,))
-            if active_mask is not None
-            else jnp.ones((num_rays,), dtype=jnp.uint8)
-        )
-        final_hit = _bvh_segments_blocked_pallas(bvh, p0_flat, p1_flat, active_u8, interpret=interpret)
+        if active_mask is not None:
+            active_bool = jnp.reshape(active_mask.astype(jnp.bool_), (num_rays,))
+            if num_rays >= 8 * PALLAS_BLOCK_SIZE:
+                # Bijective prefix-sum compaction: packs all active rays into [0, M)
+                # and inactive rays into [M, N) so inactive 32-ray warps hit block early-out.
+                act_i32 = active_bool.astype(jnp.int32)
+                true_pos = jnp.cumsum(act_i32) - jnp.int32(1)
+                false_pos = jnp.int32(num_rays) - jnp.cumsum(jnp.int32(1) - act_i32)
+                dst = jnp.where(active_bool, true_pos, false_pos)
+                packed_p0 = jnp.empty_like(p0_flat).at[dst].set(p0_flat)
+                packed_p1 = jnp.empty_like(p1_flat).at[dst].set(p1_flat)
+                packed_act = jnp.empty((num_rays,), dtype=jnp.uint8).at[dst].set(active_bool.astype(jnp.uint8))
+                packed_hit = _bvh_segments_blocked_pallas(bvh, packed_p0, packed_p1, packed_act, interpret=interpret)
+                final_hit = packed_hit[dst]
+            else:
+                final_hit = _bvh_segments_blocked_pallas(
+                    bvh, p0_flat, p1_flat, active_bool.astype(jnp.uint8), interpret=interpret
+                )
+        else:
+            active_u8 = jnp.ones((num_rays,), dtype=jnp.uint8)
+            final_hit = _bvh_segments_blocked_pallas(bvh, p0_flat, p1_flat, active_u8, interpret=interpret)
     else:
         delta = p1_flat - p0_flat
         length = jnp.linalg.norm(delta, axis=-1)
