@@ -1443,3 +1443,128 @@ def test_with_openings_cache_misses_when_extent_differs(tmp_path: Path, monkeypa
     expanded = replace(sim, climb_areas=(*sim.climb_areas, extra))
     hullroutes.with_openings(expanded, sim.collision_mesh(fixtures, player_clip=True), bsp, None)
     assert calls == 2
+
+
+def _without_doors_reference(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False) -> CollisionMesh:
+    """Original brute-force reference for ``without_doors``."""
+    boxes = [(d.mins, d.maxs) for d in sim.doors if (breakables and d.kind != "door") or hullroutes.player_can_open(d)]
+    corners = mesh.vertices[mesh.faces]
+    inside = np.zeros(len(mesh.faces), np.bool_)
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    for low, high in boxes:
+        a, b = np.array(low), np.array(high)
+        within = ((corners >= a - hullroutes._DOOR_BOX_SLACK) & (corners <= b + hullroutes._DOOR_BOX_SLACK)).all(
+            axis=(1, 2)
+        )
+        on_low = (np.abs(corners - a) <= hullroutes._DOOR_BOX_SLACK).all(axis=1) & (normals > 0)
+        on_high = (np.abs(corners - b) <= hullroutes._DOOR_BOX_SLACK).all(axis=1) & (normals < 0)
+        flat = np.abs(normals) > 0.99 * np.linalg.norm(normals, axis=1, keepdims=True)
+        inside |= within & ~((on_low | on_high) & flat).any(axis=1)
+    return hullroutes.with_faces(mesh, ~inside)
+
+
+@pytest.mark.parametrize("breakables", [False, True])
+def test_without_doors_matches_bruteforce_reference(breakables: bool) -> None:
+    """AABB-prefiltered ``without_doors`` matches the brute-force reference bit-for-bit."""
+    open_door = SimDoor(
+        entity=1,
+        kind="door",
+        mins=(100.0, 200.0, 0.0),
+        maxs=(148.0, 208.0, 96.0),
+        opening_mode="use",
+        locked=False,
+        closed=True,
+        crossings=(),
+    )
+    locked_door = SimDoor(
+        entity=2,
+        kind="door",
+        mins=(300.0, 200.0, 0.0),
+        maxs=(348.0, 208.0, 96.0),
+        opening_mode="use",
+        locked=True,
+        closed=True,
+        crossings=(),
+    )
+    breakable = SimDoor(
+        entity=3,
+        kind="breakable",
+        mins=(600.0, 500.0, 0.0),
+        maxs=(648.0, 512.0, 80.0),
+        opening_mode="touch",
+        locked=False,
+        closed=True,
+        crossings=(),
+    )
+    sim = replace(_yard("yard_coop").sim, doors=(open_door, locked_door, breakable))
+
+    # Combine solid boxes inside each door/breakable, distant geometry, geometry inside the
+    # union AABB but outside every individual door box, plus inward-facing frame faces on the
+    # low/high boundary planes and a tilted face on the boundary.
+    boxes = [
+        _box_mesh([(104.0, 201.0, 4.0, 144.0, 207.0, 90.0)]),  # wholly inside open_door
+        _box_mesh([(304.0, 201.0, 4.0, 344.0, 207.0, 90.0)]),  # wholly inside locked_door
+        _box_mesh([(604.0, 501.0, 4.0, 644.0, 511.0, 76.0)]),  # wholly inside breakable
+        _box_mesh([(350.0, 350.0, 10.0, 380.0, 380.0, 60.0)]),  # inside union AABB, outside all boxes
+        _box_mesh([(-500.0, -500.0, 0.0, -400.0, -400.0, 64.0)]),  # outside union AABB
+    ]
+    verts_list = [b.vertices for b in boxes]
+    faces_list = []
+    v_off = 0
+    for b in boxes:
+        faces_list.append(b.faces + v_off)
+        v_off += len(b.vertices)
+
+    # Extra boundary triangles on open_door:
+    # 1) Flat face on low X plane (x=100) facing +X (inward frame -> must be kept).
+    # 2) Flat face on high X plane (x=148) facing -X (inward frame -> must be kept).
+    # 3) Flat face on low X plane (x=100) facing -X (door's own outward face -> must be removed).
+    # 4) Tilted face wholly inside open_door -> must be removed.
+    extra_v = np.array(
+        [
+            [100.0, 201.0, 10.0],
+            [100.0, 207.0, 10.0],
+            [100.0, 207.0, 80.0],
+            [148.0, 201.0, 10.0],
+            [148.0, 207.0, 80.0],
+            [148.0, 207.0, 10.0],
+            [100.0, 201.0, 10.0],
+            [100.0, 207.0, 80.0],
+            [100.0, 207.0, 10.0],
+            [100.0, 201.0, 10.0],
+            [120.0, 207.0, 50.0],
+            [100.0, 207.0, 80.0],
+        ],
+        dtype=np.float64,
+    )
+    extra_f = np.array([[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11]], dtype=np.int64) + v_off
+    verts = np.vstack([*verts_list, extra_v])
+    faces = np.vstack([*faces_list, extra_f])
+    n_faces = len(faces)
+    mesh = CollisionMesh(
+        vertices=verts,
+        faces=faces,
+        prop_faces=np.arange(n_faces) % 3 == 0,
+        clip_faces=np.zeros(n_faces, np.bool_),
+        sheet_faces=np.zeros(n_faces, np.bool_),
+        no_floor_faces=np.zeros(n_faces, np.bool_),
+        glass_faces=np.zeros(n_faces, np.bool_),
+        grate_faces=np.zeros(n_faces, np.bool_),
+        pane_faces=np.zeros(n_faces, np.bool_),
+        face_materials=np.zeros(n_faces, dtype=np.uint8),
+    )
+
+    got = hullroutes.without_doors(sim, mesh, breakables=breakables)
+    ref = _without_doors_reference(sim, mesh, breakables=breakables)
+    assert np.array_equal(got.faces, ref.faces)
+    assert np.array_equal(got.prop_faces, ref.prop_faces)
+    assert np.array_equal(got.face_materials, ref.face_materials)
+    assert len(got.faces) < len(mesh.faces)
+
+    # Empty doors and empty mesh edge cases.
+    no_doors_sim = replace(sim, doors=())
+    got_empty_doors = hullroutes.without_doors(no_doors_sim, mesh, breakables=breakables)
+    assert np.array_equal(got_empty_doors.faces, mesh.faces)
+    empty_mesh = hullroutes.with_faces(mesh, np.zeros(n_faces, np.bool_))
+    got_empty_mesh = hullroutes.without_doors(sim, empty_mesh, breakables=breakables)
+    assert len(got_empty_mesh.faces) == 0

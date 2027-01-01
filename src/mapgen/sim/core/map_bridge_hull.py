@@ -9,7 +9,6 @@ This module performs no JAX array allocation at import time.
 
 from __future__ import annotations
 
-import functools
 import gc
 import math
 from collections import deque
@@ -24,7 +23,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim._hullfield_build import MeshTriangles, _grid, _side_widths
+from mapgen.sim._hullfield_build import MeshTriangles, _grid, _is_wall, _side_widths
 from mapgen.sim.core.sight import bake_clearance_sdf
 from mapgen.sim.core.state import (
     MAX_FLOOR_LAYERS,
@@ -32,16 +31,20 @@ from mapgen.sim.core.state import (
     SPAWN_FLOOR_MAX_BELOW_Z,
 )
 from mapgen.sim.hullfield import (
+    _PARTS,
     CELL,
+    CLEARANCE,
+    FATAL_DROP,
     HULL_HALF_WIDTH,
     LAYERS,
     STANCE_HEIGHTS,
     STEP_HEIGHT,
     STRIDE,
     HullField,
-    field_hits,
+    _fits,
+    field_hits_many,
     fields_from_hits,
-    link_passable,
+    hull_move,
 )
 from mapgen.sim.hullroutes import walked_areas, without_doors
 from mapgen.sim.map import SimArea, SimEdge, SimMap
@@ -63,6 +66,8 @@ _STAND_CLEARANCE: Final = float(STANCE_HEIGHTS[0])
 _CROUCH_CLEARANCE: Final = float(STANCE_HEIGHTS[1])
 # Tile side (cells) when streaming a collision mesh into a HullField to bound peak RSS.
 _HULL_TILE_CELLS: Final = 256
+# Number of tiles batched together into ``field_hits_many`` + ``fields_from_hits`` (~64 MB peak RAM).
+_HULL_TILE_BATCH: Final = 16
 # Approximate eye height range in SightField z-boxes for low-cover detection.
 _LOW_COVER_MAX_Z: Final = 52.0
 _LOW_COVER_EYE_Z: Final = 64.0
@@ -74,27 +79,282 @@ _STANDABLE_SNAP_MAX_ABOVE_Z: Final[float] = float(STEP_HEIGHT)
 # Standing-hull link-passability filtering constants (matching hullroutes._SLACK=4).
 _LINK_PASS_SLACK: Final[int] = 4
 _LINK_PASS_CHUNK: Final[int] = 2048
-_LINK_PASS_MIN_BATCH: Final[int] = 64
-_LINK_PASS_GRID_BUCKET: Final[int] = 256
+_LINK_PASS_CELLS_MIN: Final[int] = 65536
+
+# Float32 constants for the vectorized pure-NumPy CPU link-passability fast path.
+_F32_CELL: Final[np.float32] = np.float32(CELL)
+_F32_HULL_HALF: Final[np.float32] = np.float32(HULL_HALF_WIDTH)
+_F32_STEP: Final[np.float32] = np.float32(STEP_HEIGHT)
+_F32_CLEARANCE: Final[np.float32] = np.float32(CLEARANCE)
+_F32_STRIDE: Final[np.float32] = np.float32(STRIDE)
+_F32_FATAL_DROP: Final[np.float32] = np.float32(FATAL_DROP)
+_F32_STAND: Final[np.float32] = np.float32(_STAND_CLEARANCE)
+_F32_EPS: Final[np.float32] = np.float32(1e-6)
+_F32_ONE: Final[np.float32] = np.float32(1.0)
+_F32_ZERO: Final[np.float32] = np.float32(0.0)
+_F32_NEG_INF: Final[np.float32] = np.float32(-np.inf)
+_HULL_SPAN: Final[int] = round(2 * HULL_HALF_WIDTH / CELL) + 1
+_HULL_SPAN_OFFSETS: Final[npt.NDArray[np.int32]] = np.arange(_HULL_SPAN, dtype=np.int32)
+_F32_PARTS: Final[tuple[np.float32, ...]] = tuple(np.float32(p) for p in _PARTS)
 
 
-@functools.partial(jax.jit, static_argnames=("strides",))
-def _batch_link_passable(
-    grid: tuple[jax.Array, jax.Array, jax.Array],
+def _ladder_cells_pad(n_cells: int) -> int:
+    """Power-of-four padded flat cell count so XLA compiles at most one kernel per map size tier."""
+    cap = _LINK_PASS_CELLS_MIN
+    while cap < n_cells:
+        cap *= 4
+    return cap
+
+
+@jax.jit
+def _batch_link_passable(  # noqa: PLR0917
+    flat_floors: jax.Array,
+    flat_free: jax.Array,
+    origin: jax.Array,
+    nx: jax.Array,
+    ny: jax.Array,
     starts: jax.Array,
     ends: jax.Array,
     moves: jax.Array,
-    *,
-    strides: int,
 ) -> jax.Array:
-    """Evaluate ``hullfield.link_passable`` over a batch of nav links with per-link move counts."""
+    """Evaluate standing-hull link passability over a fixed-size batch using flat-indexed buffers and ``while_loop``."""
+    grid = (flat_floors, flat_free, origin, jnp.int32(0), nx, ny)
     height = jnp.float32(_STAND_CLEARANCE)
+    start_ok, _ = jax.vmap(lambda s: _fits(grid, s[2], s[:2], height, STEP_HEIGHT))(starts)
+    _, settled = jax.vmap(lambda e: _fits(grid, e[2], e[:2], height, STEP_HEIGHT))(ends)
+    level = jnp.where(jnp.isfinite(settled), settled, ends[:, 2])
 
-    def _one(start: jax.Array, end: jax.Array, move_count: jax.Array) -> jax.Array:
-        return link_passable(grid, start, end, height, strides, moves=move_count)
+    def _step_one(h: jax.Array, e: jax.Array) -> tuple[jax.Array, jax.Array]:
+        offset = e[:2] - h[:2]
+        distance = jnp.linalg.norm(offset)
+        move = offset * jnp.minimum(1.0, STRIDE / jnp.maximum(distance, 1e-6))
+        target = h.at[:2].add(move)
+        moved = hull_move(grid, h, target, height)
+        # The mover lets a hull out of solid space; a link must not lead through it that way.
+        fits, _ = _fits(grid, moved[2], moved[:2], height, 0.0)
+        good = fits & (h[2] - moved[2] < FATAL_DROP)
+        return moved, good
 
-    result: jax.Array = jax.vmap(_one)(starts, ends, moves)
+    def _cond(carry: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        step_idx, _, ok = carry
+        return jnp.any(ok & (step_idx < moves))
+
+    def _body(carry: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
+        step_idx, here, ok = carry
+        active = ok & (step_idx < moves)
+        moved, good = jax.vmap(_step_one)(here, ends)
+        next_here = jnp.where(active[:, None], moved, here)
+        next_ok = jnp.where(active, ok & good, ok)
+        return step_idx + jnp.int32(1), next_here, next_ok
+
+    _, there, final_ok = jax.lax.while_loop(_cond, _body, (jnp.int32(0), starts, start_ok))
+    close = jnp.linalg.norm((there - ends)[:, :2], axis=-1) <= CELL
+    result: jax.Array = close & (jnp.abs(there[:, 2] - level) <= STEP_HEIGHT) & final_ok
     return result
+
+
+def _filter_links_jax(  # noqa: PLR0917
+    hf_floors: npt.NDArray[np.float32],
+    hf_free: npt.NDArray[np.float32],
+    hf_origin: npt.NDArray[np.float32],
+    starts: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+    moves_all: npt.NDArray[np.int32],
+) -> npt.NDArray[np.bool_]:
+    """Run ``_batch_link_passable`` over flat-indexed ladder-padded buffers with fixed chunk size."""
+    nx, ny = int(hf_floors.shape[0]), int(hf_floors.shape[1])
+    n_cells = nx * ny
+    cells_pad = _ladder_cells_pad(n_cells)
+    flat_floors = np.full((cells_pad, LAYERS), -np.inf, dtype=np.float32)
+    flat_free = np.zeros((cells_pad, LAYERS), dtype=np.float32)
+    flat_floors[:n_cells] = hf_floors.reshape(n_cells, LAYERS)
+    flat_free[:n_cells] = hf_free.reshape(n_cells, LAYERS)
+
+    floors_j = jax.device_put(flat_floors)
+    free_j = jax.device_put(flat_free)
+    origin_j = jax.device_put(hf_origin)
+    nx_j = jax.device_put(np.int32(nx))
+    ny_j = jax.device_put(np.int32(ny))
+    del flat_floors, flat_free
+
+    order = np.argsort(moves_all, kind="mergesort")
+    passed_all = np.zeros((int(starts.shape[0]),), dtype=np.bool_)
+    for first in range(0, int(order.size), _LINK_PASS_CHUNK):
+        part = order[first : first + _LINK_PASS_CHUNK]
+        count = int(part.size)
+        pad_n = _LINK_PASS_CHUNK - count
+        if pad_n > 0:
+            s_batch = np.pad(starts[part], ((0, pad_n), (0, 0)))
+            e_batch = np.pad(ends[part], ((0, pad_n), (0, 0)))
+            m_batch = np.pad(moves_all[part], (0, pad_n), constant_values=np.int32(0))
+        else:
+            s_batch = starts[part]
+            e_batch = ends[part]
+            m_batch = moves_all[part]
+        passed = _batch_link_passable(
+            floors_j,
+            free_j,
+            origin_j,
+            nx_j,
+            ny_j,
+            jax.device_put(s_batch),
+            jax.device_put(e_batch),
+            jax.device_put(m_batch),
+        )
+        passed_all[part] = np.asarray(passed, dtype=np.bool_)[:count]
+
+    del floors_j, free_j, origin_j, nx_j, ny_j
+    return passed_all
+
+
+def _fits_np(  # noqa: PLR0917
+    floors: npt.NDArray[np.float32],
+    free: npt.NDArray[np.float32],
+    origin: npt.NDArray[np.float32],
+    z: npt.NDArray[np.float32],
+    xy: npt.NDArray[np.float32],
+    height: np.float32,
+    rise: np.float32,
+) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.float32]]:
+    """Vectorized pure-NumPy float32 counterpart of ``hullfield._fits``."""
+    nx, ny = int(floors.shape[0]), int(floors.shape[1])
+    base = np.floor((xy - _F32_HULL_HALF - origin) / _F32_CELL).astype(np.int32) + np.int32(1)
+    ii = base[..., 0:1] + _HULL_SPAN_OFFSETS
+    jj = base[..., 1:2] + _HULL_SPAN_OFFSETS
+    inside = ((ii >= 0) & (ii < nx))[..., :, None] & ((jj >= 0) & (jj < ny))[..., None, :]
+    near = (origin[0] + ii.astype(np.float32) * _F32_CELL <= xy[..., 0:1] + _F32_HULL_HALF)[..., :, None] & (
+        origin[1] + jj.astype(np.float32) * _F32_CELL <= xy[..., 1:2] + _F32_HULL_HALF
+    )[..., None, :]
+    ci = np.clip(ii, 0, max(nx - 1, 0))
+    cj = np.clip(jj, 0, max(ny - 1, 0))
+    f = floors[ci[..., :, None], cj[..., None, :]]
+    room = free[ci[..., :, None], cj[..., None, :]]
+    f = np.where(inside[..., None], f, _F32_NEG_INF)
+    z_rise = z[..., None, None, None] + rise
+    reach = (f <= z_rise) & near[..., None]
+    under = np.where(reach, f, _F32_NEG_INF)
+    support = np.max(under, axis=(-3, -2, -1))
+    wall = np.any((f > z_rise) & (f < support[..., None, None, None] + height) & near[..., None], axis=(-3, -2, -1))
+    layer = np.argmax(under, axis=-1)
+    floor = np.max(under, axis=-1)
+    roof = floor + np.take_along_axis(room, layer[..., None], axis=-1)[..., 0]
+    low = np.any(np.isfinite(floor) & (roof < support[..., None, None] + height + _F32_CLEARANCE), axis=(-2, -1))
+    solid = np.any(~np.isfinite(floor) & near, axis=(-2, -1))
+    ok = ~solid & ~wall & ~low & np.all(inside | ~near, axis=(-2, -1))
+    return ok, support
+
+
+def _move_by_np(  # noqa: PLR0917
+    floors: npt.NDArray[np.float32],
+    free: npt.NDArray[np.float32],
+    origin: npt.NDArray[np.float32],
+    start: npt.NDArray[np.float32],
+    delta: npt.NDArray[np.float32],
+    height: np.float32,
+) -> npt.NDArray[np.float32]:
+    """Vectorized pure-NumPy float32 counterpart of ``hullfield._move_by``."""
+    n = int(start.shape[0])
+    s_xy = start[:, :2]
+    tries = np.empty((n, 4 + len(_F32_PARTS), 2), dtype=np.float32)
+    tries[:, 0, :] = s_xy + delta
+    tries[:, 1, 0] = s_xy[:, 0] + delta[:, 0]
+    tries[:, 1, 1] = s_xy[:, 1]
+    tries[:, 2, 0] = s_xy[:, 0]
+    tries[:, 2, 1] = s_xy[:, 1] + delta[:, 1]
+    for k, part in enumerate(_F32_PARTS):
+        tries[:, 3 + k, :] = s_xy + delta * part
+    tries[:, -1, :] = s_xy
+    ok, floor = _fits_np(floors, free, origin, start[:, 2:3], tries, height, _F32_STEP)
+    moves = np.any(tries != s_xy[:, None, :], axis=-1)
+    moves[:, -1] = True
+    stuck = ~ok[:, -1]
+    ok = ok & moves
+    ok[:, 0] = ok[:, 0] | stuck
+    pick = np.argmax(ok, axis=-1)
+    rows = np.arange(n)
+    ok_pick = ok[rows, pick]
+    xy = np.where(ok_pick[:, None], tries[rows, pick], s_xy)
+    floor_pick = floor[rows, pick]
+    z = np.where(ok_pick & np.isfinite(floor_pick), floor_pick, start[:, 2])
+    return np.concatenate([xy, z[:, None]], axis=-1)
+
+
+def _finish_links_np(
+    hf_floors: npt.NDArray[np.float32],
+    hf_free: npt.NDArray[np.float32],
+    hf_origin: npt.NDArray[np.float32],
+    there: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+) -> npt.NDArray[np.bool_]:
+    """Evaluate the end-of-walk arrival and storey-height check for completed links."""
+    _, settled = _fits_np(hf_floors, hf_free, hf_origin, ends[:, 2], ends[:, :2], _F32_STAND, _F32_STEP)
+    level = np.where(np.isfinite(settled), settled, ends[:, 2])
+    close = np.linalg.norm((there - ends)[:, :2], axis=-1) <= _F32_CELL
+    return close & (np.abs(there[:, 2] - level) <= _F32_STEP)
+
+
+def _filter_links_cpu_np(  # noqa: PLR0917
+    hf_floors: npt.NDArray[np.float32],
+    hf_free: npt.NDArray[np.float32],
+    hf_origin: npt.NDArray[np.float32],
+    starts: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+    moves_all: npt.NDArray[np.int32],
+) -> npt.NDArray[np.bool_]:
+    """Vectorized pure-NumPy CPU link-passability evaluator with per-stride active compaction."""
+    total = int(starts.shape[0])
+    passed_all = np.zeros((total,), dtype=np.bool_)
+    for first in range(0, total, _LINK_PASS_CHUNK):
+        last = min(total, first + _LINK_PASS_CHUNK)
+        s_chunk, e_chunk, m_chunk = starts[first:last], ends[first:last], moves_all[first:last]
+
+        start_ok, _ = _fits_np(hf_floors, hf_free, hf_origin, s_chunk[:, 2], s_chunk[:, :2], _F32_STAND, _F32_STEP)
+        active = np.flatnonzero(start_ok)
+        if not active.size:
+            continue
+        here = s_chunk[active].copy()
+        target_end = e_chunk[active]
+        rem_moves = m_chunk[active]
+
+        zero_done = rem_moves <= 0
+        if np.any(zero_done):
+            passed_all[first + active[zero_done]] = _finish_links_np(
+                hf_floors, hf_free, hf_origin, here[zero_done], target_end[zero_done]
+            )
+            keep_m = ~zero_done
+            active, here, target_end, rem_moves = (
+                active[keep_m],
+                here[keep_m],
+                target_end[keep_m],
+                rem_moves[keep_m],
+            )
+
+        step = 0
+        while active.size:
+            offset = target_end[:, :2] - here[:, :2]
+            distance = np.linalg.norm(offset, axis=-1).astype(np.float32, copy=False)
+            scale = np.minimum(_F32_ONE, _F32_STRIDE / np.maximum(distance, _F32_EPS))
+            delta = (here[:, :2] + offset * scale[:, None]) - here[:, :2]
+            moved = _move_by_np(hf_floors, hf_free, hf_origin, here, delta, _F32_STAND)
+            fits, _ = _fits_np(hf_floors, hf_free, hf_origin, moved[:, 2], moved[:, :2], _F32_STAND, _F32_ZERO)
+            good = fits & ((here[:, 2] - moved[:, 2]) < _F32_FATAL_DROP)
+            step += 1
+
+            done_mask = good & (step >= rem_moves)
+            if np.any(done_mask):
+                passed_all[first + active[done_mask]] = _finish_links_np(
+                    hf_floors, hf_free, hf_origin, moved[done_mask], target_end[done_mask]
+                )
+
+            cont_mask = good & (step < rem_moves)
+            active, here, target_end, rem_moves = (
+                active[cont_mask],
+                moved[cont_mask],
+                target_end[cont_mask],
+                rem_moves[cont_mask],
+            )
+
+    return passed_all
 
 
 def _filter_hull_passable_links(
@@ -131,21 +391,9 @@ def _filter_hull_passable_links(
 
     hf_floors = np.where(np.isfinite(floor_grid), floor_grid, np.float32(-np.inf)).transpose(1, 2, 0)
     hf_free = np.where(np.isfinite(free_grid), free_grid, np.float32(0.0)).transpose(1, 2, 0)
-    nx, ny = int(hf_floors.shape[0]), int(hf_floors.shape[1])
-    pad_x = (-nx) % _LINK_PASS_GRID_BUCKET
-    pad_y = (-ny) % _LINK_PASS_GRID_BUCKET
-    if pad_x or pad_y:
-        pad_spec = ((0, pad_x), (0, pad_y), (0, 0))
-        hf_floors = np.pad(hf_floors, pad_spec, constant_values=np.float32(-np.inf))
-        hf_free = np.pad(hf_free, pad_spec, constant_values=np.float32(0.0))
     # Align hullfield grid points (origin + i * CELL) with floor_grid cell centers
     # (raw_origin - shift + (i + 0.5) * CELL).
     hf_origin = (origin_xy[:2] - origin_shift[:2] + np.float32(0.5 * cell_size)).astype(np.float32)
-
-    floors_j = jax.device_put(hf_floors)
-    free_j = jax.device_put(hf_free)
-    origin_j = jax.device_put(hf_origin)
-    del hf_floors, hf_free
 
     starts = centers[edge_src[non_ladder]].astype(np.float32, copy=False)
     ends = centers[edge_dst[non_ladder]].astype(np.float32, copy=False)
@@ -155,36 +403,12 @@ def _filter_hull_passable_links(
         np.int32(2),
     )
 
-    buckets: dict[int, list[int]] = {}
-    for local_idx, m in enumerate(moves_all.tolist()):
-        bucket = max(16, 1 << (m - 1).bit_length())
-        buckets.setdefault(bucket, []).append(local_idx)
+    if jax.default_backend() == "cpu":
+        passed_all = _filter_links_cpu_np(hf_floors, hf_free, hf_origin, starts, ends, moves_all)
+    else:
+        passed_all = _filter_links_jax(hf_floors, hf_free, hf_origin, starts, ends, moves_all)
 
-    for stride_cap, local_indices in sorted(buckets.items()):
-        idx_arr = np.asarray(local_indices, dtype=np.int32)
-        for first in range(0, int(idx_arr.size), _LINK_PASS_CHUNK):
-            part = idx_arr[first : first + _LINK_PASS_CHUNK]
-            count = int(part.size)
-            batch_size = max(_LINK_PASS_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
-            pad_n = batch_size - count
-            if pad_n > 0:
-                s_batch = np.pad(starts[part], ((0, pad_n), (0, 0)))
-                e_batch = np.pad(ends[part], ((0, pad_n), (0, 0)))
-                m_batch = np.pad(moves_all[part], (0, pad_n), constant_values=np.int32(1))
-            else:
-                s_batch = starts[part]
-                e_batch = ends[part]
-                m_batch = moves_all[part]
-            passed = _batch_link_passable(
-                (floors_j, free_j, origin_j),
-                jax.device_put(s_batch),
-                jax.device_put(e_batch),
-                jax.device_put(m_batch),
-                strides=stride_cap,
-            )
-            keep[non_ladder[part]] = np.asarray(passed, dtype=np.bool_)[:count]
-
-    del floors_j, free_j, origin_j
+    keep[non_ladder] = passed_all
     return keep
 
 
@@ -1024,15 +1248,13 @@ def _collect_stage_floor_points(sim_map: SimMap) -> list[tuple[float, float, flo
     return pts
 
 
-def _build_tiled_hull_field(
+def _box_mesh_triangles(
     mesh: CollisionMesh,
     box: npt.NDArray[np.float64],
     z_span: tuple[float, float],
-    *,
-    cell: float = CELL,
-    tile_cells: int = _HULL_TILE_CELLS,
-) -> HullField:
-    """Build a ``HullField`` (without ``SightField``) by rasterizing ``box`` in haloed tiles to cap peak RSS."""
+    cell: float,
+) -> MeshTriangles:
+    """Build ``MeshTriangles`` clipped to ``(box, z_span)`` with precomputed non-wall and sheet indices."""
     keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
     faces_all = np.asarray(mesh.faces, np.int64)
     keep_idx = np.flatnonzero(keep)
@@ -1055,13 +1277,48 @@ def _build_tiled_hull_field(
     hi = hi_k[in_box]
     sheets = np.asarray(mesh.sheet_faces, np.bool_)[own_mask]
     width = _side_widths(faces, tri)
+    if len(tri):
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+        non_wall_ids = np.flatnonzero(~_is_wall(tri, nz))
+    else:
+        nz = np.zeros(0, np.float64)
+        non_wall_ids = np.zeros(0, np.int64)
+    sheet_ids = np.flatnonzero(sheets)
     # Keep ``own=keep`` (all non-no_floor_faces mesh faces) rather than the box/z_span subset so
     # ``_with_solids`` still recognizes tall solids whose representative face lies above ``z_span[1]``.
-    tris = MeshTriangles(tri, lo, hi, sheets, None, mesh, width=width, own=keep)
+    return MeshTriangles(
+        tri,
+        lo,
+        hi,
+        sheets,
+        None,
+        mesh,
+        width=width,
+        own=keep,
+        nz=nz,
+        non_wall_ids=non_wall_ids,
+        non_wall_lo=lo[non_wall_ids],
+        non_wall_hi=hi[non_wall_ids],
+        sheet_ids=sheet_ids,
+    )
 
+
+def _build_tiled_hull_field(
+    mesh: CollisionMesh,
+    box: npt.NDArray[np.float64],
+    z_span: tuple[float, float],
+    *,
+    cell: float = CELL,
+    tile_cells: int = _HULL_TILE_CELLS,
+) -> HullField:
+    """Build a ``HullField`` (without ``SightField``) by rasterizing ``box`` in haloed tiles to cap peak RSS."""
+    tris = _box_mesh_triangles(mesh, box, z_span, cell)
     corner, nx, ny = _grid(box, cell)
     floors = np.full((nx, ny, LAYERS), -np.inf, dtype=np.float32)
     free = np.zeros((nx, ny, LAYERS), dtype=np.float32)
+    tile_specs: list[tuple[int, int, int, int, int, int]] = []
+    tile_reqs: list[tuple[npt.NDArray[np.float64], tuple[float, float]]] = []
     for ix0 in range(0, nx, tile_cells):
         ix1 = min(nx, ix0 + tile_cells)
         sx0 = max(0, ix0 - 1)
@@ -1073,15 +1330,22 @@ def _build_tiled_hull_field(
             t_min_y = float(box[1]) if sy0 == 0 else float(corner[1] + 0.5 + sy0 * cell)
             t_max_y = float(box[3]) if iy1 == ny else min(float(corner[1] + iy1 * cell), float(box[3]))
             tile_box = np.asarray([t_min_x, t_min_y, t_max_x, t_max_y], dtype=np.float64)
-            hits = field_hits(tris, tile_box, z_span, cell)
-            hf_tile = fields_from_hits([hits])[0]
+            tile_specs.append((ix0, ix1, sx0, iy0, iy1, sy0))
+            tile_reqs.append((tile_box, z_span))
+
+    for start in range(0, len(tile_reqs), _HULL_TILE_BATCH):
+        chunk_reqs = tile_reqs[start : start + _HULL_TILE_BATCH]
+        chunk_specs = tile_specs[start : start + _HULL_TILE_BATCH]
+        hits_chunk = field_hits_many(tris, chunk_reqs, cell)
+        hf_chunk = fields_from_hits(hits_chunk)
+        for (ix0, ix1, sx0, iy0, iy1, sy0), hf_tile in zip(chunk_specs, hf_chunk, strict=True):
             ox0 = ix0 - sx0
             oy0 = iy0 - sy0
             tx = min(ix1 - ix0, hf_tile.floors.shape[0] - ox0)
             ty = min(iy1 - iy0, hf_tile.floors.shape[1] - oy0)
             floors[ix0 : ix0 + tx, iy0 : iy0 + ty] = hf_tile.floors[ox0 : ox0 + tx, oy0 : oy0 + ty]
             free[ix0 : ix0 + tx, iy0 : iy0 + ty] = hf_tile.free[ox0 : ox0 + tx, oy0 : oy0 + ty]
-            del hits, hf_tile
+        del hits_chunk, hf_chunk
     return HullField(origin=corner.astype(np.float32), floors=floors, free=free, sight=None)
 
 
