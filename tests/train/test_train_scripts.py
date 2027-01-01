@@ -27,9 +27,14 @@ import mapgen.sim.core.train_runner as runner_mod
 import mapgen.sim.core_replays as core_replays_mod
 import mapgen.sim.rl_trainer_core as rl_core_mod
 from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
-from mapgen.sim.core.map_bridge import pad_map_specs_to_common_shape
+from mapgen.sim.core.map_bridge import (
+    compute_common_map_pad_target,
+    pad_map_specs_to_common_shape,
+    pad_single_map_spec,
+)
 from mapgen.sim.core.step import l0_obs_dim
 from mapgen.sim.core.train_runner_config import _compute_single_map_digest, _tables_cache_signature
+from mapgen.sim.core.train_runner_loop import _stage_active_env_params
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_SCRIPTS_DIR = REPO_ROOT / "scripts" / "train"
@@ -1465,6 +1470,172 @@ def test_pad_map_specs_to_common_shape_unifies_multi_map_compile_signature() -> 
     _, out_p = step_pad(jax.random.PRNGKey(4), st_p, act, padded_small.tables)
     np.testing.assert_array_equal(np.asarray(jax.device_get(out_o.obs)), np.asarray(jax.device_get(out_p.obs)))
     np.testing.assert_array_equal(np.asarray(jax.device_get(out_o.reward)), np.asarray(jax.device_get(out_p.reward)))
+
+
+def _make_resized_synthetic_map_spec(base: Any, *, name: str, target_areas: int, target_edges: int) -> Any:
+    """Build a synthetic MapSpec with larger area/edge buckets and table shapes for padding tests."""
+    t = base.tables
+    cur_areas = int(t.area_centers.shape[0])
+    cur_edges = int(t.edge_src.shape[0])
+    da = target_areas - cur_areas
+    de = target_edges - cur_edges
+    new_caps = dataclasses.replace(base.config.caps, areas=target_areas, edges=target_edges)
+    return base._replace(
+        map_name=name,
+        config=dataclasses.replace(base.config, caps=new_caps),
+        rules=dataclasses.replace(base.rules, num_stages=3, stage_is_cache=(False, True, False)),
+        tables=t._replace(
+            area_centers=jnp.pad(t.area_centers, [(0, da), (0, 0)]),
+            area_rects=jnp.pad(t.area_rects, [(0, da), (0, 0)]),
+            area_heights=jnp.pad(t.area_heights, [(0, da), (0, 0)]),
+            edge_src=jnp.pad(t.edge_src, [(0, de)], constant_values=-1),
+            edge_dst=jnp.pad(t.edge_dst, [(0, de)], constant_values=-1),
+            edge_flags=jnp.pad(t.edge_flags, [(0, de)]),
+            walk_next=jnp.pad(t.walk_next, [(0, da), (0, da)], constant_values=-1),
+            walk_dist=jnp.pad(t.walk_dist, [(0, da), (0, da)], constant_values=float("inf")),
+            hull_sdf_stand=(
+                None
+                if t.hull_sdf_stand is None
+                else jnp.pad(t.hull_sdf_stand, [(0, 8), (0, 12)], constant_values=-16.0)
+            ),
+            hull_sdf_crouch=(
+                None
+                if t.hull_sdf_crouch is None
+                else jnp.pad(t.hull_sdf_crouch, [(0, 8), (0, 12)], constant_values=-16.0)
+            ),
+            sight_table=None if t.sight_table is None else jnp.pad(t.sight_table, [(0, da), (0, da)]),
+            area_light=None if t.area_light is None else jnp.pad(t.area_light, [(0, da)], constant_values=300.0),
+        ),
+    )
+
+
+def _map_spec_table_nbytes(spec: Any) -> int:
+    """Return total resident array bytes held by a MapSpec's static tables."""
+    total = 0
+    for leaf in jax.tree_util.tree_leaves(spec.tables):
+        if isinstance(leaf, (jax.Array, np.ndarray)):
+            total += int(leaf.size * leaf.dtype.itemsize)
+    return total
+
+
+def test_lazy_common_map_padding_matches_eager_bit_exact_with_zero_extra_recompiles(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lazy on-demand map padding matches eager padding bit-identically with one shared XLA compile."""
+    spec_small = runner_mod.default_training_map_spec(num_agents=4, num_rays=8)
+    spec_big = _make_resized_synthetic_map_spec(spec_small, name="synthetic_big", target_areas=128, target_edges=512)
+    unpadded_specs = [spec_small, spec_big]
+
+    target = compute_common_map_pad_target(unpadded_specs, unify_rules=True)
+    eager_specs = pad_map_specs_to_common_shape(unpadded_specs, unify_rules=True)
+
+    # Signatures and single-map padded arrays must match eager padding bit-for-bit.
+    assert _tables_cache_signature(spec_small, pad_target=target) == _tables_cache_signature(eager_specs[0])
+    assert _tables_cache_signature(spec_big, pad_target=target) == _tables_cache_signature(eager_specs[1])
+    assert _tables_cache_signature(spec_small, pad_target=target) == _tables_cache_signature(
+        spec_big, pad_target=target
+    )
+
+    for raw_spec, eager_spec in zip(unpadded_specs, eager_specs, strict=True):
+        lazy_spec = pad_single_map_spec(raw_spec, target)
+        assert lazy_spec.config == eager_spec.config
+        assert lazy_spec.rules == eager_spec.rules
+        assert lazy_spec.source_digest == eager_spec.source_digest
+        for a, b in zip(
+            jax.tree_util.tree_leaves(lazy_spec.tables),
+            jax.tree_util.tree_leaves(eager_spec.tables),
+            strict=True,
+        ):
+            if isinstance(a, (jax.Array, np.ndarray)):
+                np.testing.assert_array_equal(np.asarray(jax.device_get(a)), np.asarray(jax.device_get(b)))
+
+    # End-to-end rotating training via train_level0_core: lazy vs eager produce identical metrics and zero cache clears.
+    clear_calls = 0
+    orig_clear = jax.clear_caches
+
+    def _counting_clear() -> None:
+        nonlocal clear_calls
+        clear_calls += 1
+        orig_clear()
+
+    monkeypatch.setattr(jax, "clear_caches", _counting_clear)
+    cfg = runner_mod.CoreTrainConfig(
+        iterations=4,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=16,
+        num_minibatches=1,
+        num_epochs=1,
+        num_agents=4,
+        num_rays=8,
+        max_ticks=16,
+        map_rotate_every=1,
+        seed=7,
+    )
+    res_eager = runner_mod.train_level0_core(eager_specs, tmp_path / "run_eager", cfg)
+    res_lazy = runner_mod.train_level0_core(
+        unpadded_specs,
+        tmp_path / "run_lazy",
+        cfg,
+        pad_to_common_shape=True,
+        unify_rules=True,
+    )
+    assert clear_calls == 0
+    assert set(res_lazy.final_metrics.keys()) == set(res_eager.final_metrics.keys())
+    for k in res_eager.final_metrics:
+        assert res_lazy.final_metrics[k] == pytest.approx(res_eager.final_metrics[k], abs=0.0, rel=0.0)
+
+    # Curriculum session in train_l0.py shares one compiled step across differing unpadded maps and matches eager.
+    train_l0 = _load_script_module("train_l0")
+    stage = train_l0.DEFAULT_L0_CURRICULUM[0]
+    stage_small = dataclasses.replace(stage, horizon=4, max_ticks=16, num_allies=0, num_enemies=1)
+    session_lazy = train_l0._build_l0_curriculum_session(unpadded_specs, cfg, stage_small)
+    assert session_lazy.train_steps[0] is session_lazy.train_steps[1]
+    assert session_lazy.pad_target == target
+
+    curr_eager = train_l0._train_l0_curriculum_pass(eager_specs, tmp_path / "curr_eager", cfg, stage_small)
+    curr_lazy = train_l0._train_l0_curriculum_pass(
+        unpadded_specs, tmp_path / "curr_lazy", cfg, stage_small, compiled_session=session_lazy
+    )
+    for k in curr_eager.final_metrics:
+        assert curr_lazy.final_metrics[k] == pytest.approx(curr_eager.final_metrics[k], abs=0.0, rel=0.0)
+    run_eager_info = json.loads(curr_eager.run_info_path.read_text(encoding="utf-8"))
+    run_lazy_info = json.loads(curr_lazy.run_info_path.read_text(encoding="utf-8"))
+    assert run_lazy_info["map_digest"] == run_eager_info["map_digest"]
+    assert run_lazy_info["map_digests"] == run_eager_info["map_digests"]
+
+
+def test_lazy_map_padding_host_memory_scales_as_sum_not_n_times_max() -> None:
+    """Holding N maps with 1 large + (N-1) small maps in unpadded form avoids N*max host RAM blowup."""
+    base_small = runner_mod.default_training_map_spec(num_agents=4, num_rays=8)
+    big_map = _make_resized_synthetic_map_spec(base_small, name="large_map", target_areas=1024, target_edges=2048)
+    small_maps = [base_small._replace(map_name=f"small_map_{i}") for i in range(7)]
+    all_specs = [big_map, *small_maps]
+
+    big_bytes = _map_spec_table_nbytes(big_map)
+    unpadded_total_bytes = sum(_map_spec_table_nbytes(s) for s in all_specs)
+    # 1 large map (~8.5 MB) + 7 tiny maps (~32 KB each) must stay far below N * big_bytes.
+    assert unpadded_total_bytes < int(1.25 * big_bytes)
+
+    target = compute_common_map_pad_target(all_specs, unify_rules=True)
+    # Computing the pad target does not mutate or bloat the stored specs.
+    assert sum(_map_spec_table_nbytes(s) for s in all_specs) == unpadded_total_bytes
+
+    # Staging a single small map pads only that active map on demand and leaves the stored spec compact.
+    staged = _stage_active_env_params(
+        all_specs,
+        None,
+        map_idx=1,
+        prev_map_idx=0,
+        map_rotate_every=1,
+        default_dev=jax.devices()[0],
+        pad_target=target,
+    )
+    assert staged.walk_next.shape == (1024, 1024)
+    assert staged.walk_dist.shape == (1024, 1024)
+    assert all_specs[1].tables.walk_next.shape == (64, 64)
+    assert sum(_map_spec_table_nbytes(s) for s in all_specs) == unpadded_total_bytes
 
 
 def test_train_l1_and_l2_dry_run_pfsp_self_play_and_counterattack_after_pass(tmp_path: Path) -> None:

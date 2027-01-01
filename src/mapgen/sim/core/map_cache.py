@@ -464,6 +464,8 @@ def save_map_spec_cache(
         "cover_flags": cover_spec,
     }
     _write_npz_atomic(npz_path, arrays)
+    arrays.clear()
+    del arrays
     write_text_atomic(meta_path, json.dumps(meta, indent=2, sort_keys=True) + "\n")
     return npz_path, meta_path
 
@@ -614,7 +616,10 @@ def load_or_build_map_spec(
 
         spec = spec._replace(source_digest=_compute_single_map_digest(spec))
     save_map_spec_cache(spec, meta_path, cache_key=key)
-    return _place_map_spec_on_device(spec, device)
+    placed = _place_map_spec_on_device(spec, device)
+    del spec
+    gc.collect()
+    return placed
 
 
 class MapSpecPrefetcher(Iterator[MapSpec]):

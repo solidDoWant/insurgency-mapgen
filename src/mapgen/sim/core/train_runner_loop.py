@@ -15,6 +15,7 @@ import os
 import shutil
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -46,7 +47,7 @@ from mapgen.sim.core.hierarchy import (
     make_level1_hierarchical_env,
     make_level2_commander_env_from_map_spec,
 )
-from mapgen.sim.core.map_bridge import MapSpec
+from mapgen.sim.core.map_bridge import CommonMapPadTarget, MapSpec, pad_sim_static_tables
 from mapgen.sim.core.map_cache import release_map_spec
 from mapgen.sim.core.state import SimStaticTables
 from mapgen.sim.core.step import ENEMY_SET_K, ENEMY_SLOT_DIM, enemy_set_obs_start
@@ -273,6 +274,16 @@ def _init_map_carry(
     return _clone_tree(RolloutCarry(env_state, obs, policy_state, hard_state_buffer=hard_buf))
 
 
+def _apply_pad_target_meta(spec: MapSpec, pad_target: CommonMapPadTarget | None) -> MapSpec:
+    """Return a zero-copy ``MapSpec`` view with padded ``config.caps`` and optional unified ``rules``."""
+    if pad_target is None:
+        return spec
+    return spec._replace(
+        config=replace(spec.config, caps=pad_target.caps),
+        rules=spec.rules if pad_target.unified_rules is None else pad_target.unified_rules,
+    )
+
+
 def _prepare_map_envs(
     level: CoreLevel,
     map_specs: Sequence[MapSpec],
@@ -285,6 +296,7 @@ def _prepare_map_envs(
     track_pickups: bool,
     lower_policy: LoadedCorePolicy | None = None,
     l0_policy: LoadedCorePolicy | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> tuple[list[Any], list[Any], list[Any]]:
     """Build per-map ``(env_specs, reset_fns, step_fns)`` lists sharing the same policy contract."""
     num_maps = len(map_specs)
@@ -295,7 +307,7 @@ def _prepare_map_envs(
         k_opp_i = k_opp if num_maps == 1 else jax.random.fold_in(k_opp, map_idx)
         es_i, rfn_i, sfn_i = _prepare_core_env(
             level,
-            map_spec,
+            _apply_pad_target_meta(map_spec, pad_target),
             cfg,
             rl_cfg,
             stride=stride,
@@ -361,12 +373,13 @@ def _compile_map_train_steps(
     *,
     rl_cfg: TrainerConfig,
     cfg: CoreTrainConfig,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> list[Any]:
     """Compile one donated PPO step per unique map signature so matching buckets share kernels."""
     compiled_by_sig: dict[tuple[Any, ...], Any] = {}
     train_steps: list[Any] = []
     for i, map_spec in enumerate(map_specs):
-        sig = _tables_cache_signature(map_spec)
+        sig = _tables_cache_signature(map_spec, pad_target=pad_target)
         compiled = compiled_by_sig.get(sig)
         if compiled is None:
             cat_num_choices = (
@@ -407,6 +420,7 @@ def _compile_joint_level1_train_steps(
     cfg: CoreTrainConfig,
     stride: int,
     resolved_npc: NpcPolicyFn | None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> tuple[list[Any], list[Any], list[Any]]:
     """Compile bucket-deduplicated joint L0+L1 donated PPO steps across ``map_specs``."""
     shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
@@ -415,18 +429,19 @@ def _compile_joint_level1_train_steps(
     reset_fns: list[Any] = []
     train_steps: list[Any] = []
     for map_spec in map_specs:
-        sig = _tables_cache_signature(map_spec)
+        sig = _tables_cache_signature(map_spec, pad_target=pad_target)
         cached = compiled_by_sig.get(sig)
         if cached is None:
+            meta_spec = _apply_pad_target_meta(map_spec, pad_target)
             cached = make_joint_level1_train_step_with_params(
-                map_spec.tables,
-                map_spec.config,
+                meta_spec.tables,
+                meta_spec.config,
                 lower_policy=lower_policy,
                 rl_cfg=rl_cfg,
                 lower_rl_cfg=lower_rl_cfg,
                 cfg=cfg,
                 stride=stride,
-                rules=map_spec.rules,
+                rules=meta_spec.rules,
                 npc_policy=resolved_npc,
                 reward_shaping=shaping,
             )
@@ -548,14 +563,23 @@ def _stage_active_env_params(
     prev_map_idx: int | None,
     map_rotate_every: int,
     default_dev: Any,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> Any:
     """Release the previous map's resident tables (if any) and place the active map's params on ``default_dev``."""
-    if map_rotate_every > 0 and prev_map_idx is not None:
+    if map_rotate_every > 0 and prev_map_idx is not None and pad_target is None:
         prev_spec = map_specs[prev_map_idx]
         next_caps = map_specs[map_idx].config.caps
         if prev_spec.config.caps != next_caps:
             release_map_spec(prev_spec, next_caps, run_gc=True)
     raw_env_params = map_specs[map_idx].tables if env_params_list is None else env_params_list[map_idx]
+    if pad_target is not None:
+        if isinstance(raw_env_params, SimStaticTables):
+            return pad_sim_static_tables(raw_env_params, pad_target, device=default_dev)
+        if hasattr(raw_env_params, "tables") and isinstance(raw_env_params.tables, SimStaticTables):
+            padded_tables = pad_sim_static_tables(raw_env_params.tables, pad_target, device=default_dev)
+            staged = jax.device_put(raw_env_params._replace(tables=padded_tables), default_dev)
+            del padded_tables
+            return staged
     return jax.device_put(raw_env_params, default_dev)
 
 
@@ -721,6 +745,7 @@ def _run_training_loop(
     lower_policy: LoadedCorePolicy | None = None,
     env_params_list: Sequence[Any] | None = None,
     dyn_ppo_hparams: Any | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> tuple[Any, PRNGKey, dict[str, float]]:
     """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints.
 
@@ -773,6 +798,7 @@ def _run_training_loop(
                     prev_map_idx=prev_map_idx,
                     map_rotate_every=cfg.map_rotate_every,
                     default_dev=default_dev,
+                    pad_target=pad_target,
                 )
                 prev_map_idx = map_idx
             if map_carries is not None:

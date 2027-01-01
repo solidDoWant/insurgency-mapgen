@@ -551,6 +551,7 @@ class _L0CurriculumSession:
     rl_cfg: Any
     track_pickups: bool
     extract_state_fns: list[Any]
+    pad_target: Any = None
 
 
 def _stage_to_combat_params(stage: L0CurriculumPass, *, pickup_order_prob: float = 0.0) -> Any:
@@ -586,24 +587,28 @@ def _build_l0_curriculum_session(
     """Build and compile bucket-deduplicated dynamic L0 curriculum train steps once for all passes."""
     from mapgen.sim.core.exams_l0 import make_l0_combat_env_from_map_spec
     from mapgen.sim.core.hierarchy import wrap_level0_env_with_synthetic_directives
+    from mapgen.sim.core.map_bridge import compute_common_map_pad_target
     from mapgen.sim.core.scripted_policy import scripted_sim_action
     from mapgen.sim.core.train_runner import (
         _resolve_train_rl_config,
         _tables_cache_signature,
         _wrap_pickup_metrics,
     )
+    from mapgen.sim.core.train_runner_loop import _apply_pad_target_meta
     from mapgen.sim.rl_trainer_core import make_train_step_with_dynamic_hparams
 
     map_specs = list(fit_specs)
+    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
+    primary_caps = map_specs[0].config.caps if pad_target is None else pad_target.caps
     track_pickups = cfg.pickup_order_prob > 0.0
-    rl_cfg = _resolve_train_rl_config("level0", cfg, map_specs[0].config.caps, track_pickups=track_pickups)
+    rl_cfg = _resolve_train_rl_config("level0", cfg, primary_caps, track_pickups=track_pickups)
 
     env_specs: list[Any] = []
     reset_fns: list[Any] = []
     step_fns: list[Any] = []
     for map_spec in map_specs:
         es_i, rfn_i, sfn_i = make_l0_combat_env_from_map_spec(
-            map_spec,
+            _apply_pad_target_meta(map_spec, pad_target),
             engagement_range=stage.engagement_range,
             max_ticks=stage.max_ticks,
             batch_size=cfg.batch_size,
@@ -649,7 +654,7 @@ def _build_l0_curriculum_session(
     compiled_by_sig: dict[tuple[Any, ...], Any] = {}
     train_steps: list[Any] = []
     for i, map_spec in enumerate(map_specs):
-        sig = _tables_cache_signature(map_spec)
+        sig = _tables_cache_signature(map_spec, pad_target=pad_target)
         compiled = compiled_by_sig.get(sig)
         if compiled is None:
             compiled = make_train_step_with_dynamic_hparams(
@@ -674,6 +679,7 @@ def _build_l0_curriculum_session(
         rl_cfg=rl_cfg,
         track_pickups=track_pickups,
         extract_state_fns=extract_state_fns,
+        pad_target=pad_target,
     )
 
 
@@ -710,6 +716,7 @@ def _train_l0_curriculum_pass(
         _write_stages_status,
         apply_reload_log_std_override,
     )
+    from mapgen.sim.core.train_runner_loop import _stage_active_env_params
     from mapgen.sim.env_contract import ArraySpec, RolloutCarry
     from mapgen.sim.heartbeat import FINISHED, Heartbeat
     from mapgen.sim.rl_norm import obs_min_std_from_meta
@@ -733,6 +740,7 @@ def _train_l0_curriculum_pass(
     rl_cfg = session.rl_cfg
     track_pickups = session.track_pickups
     extract_state_fns = session.extract_state_fns
+    pad_target = session.pad_target
 
     stage_params = _stage_to_combat_params(stage, pickup_order_prob=active_cfg.pickup_order_prob)
     env_params_list = [L0CombatEnvParams(tables=ms.tables, stage=stage_params) for ms in map_specs]
@@ -756,6 +764,7 @@ def _train_l0_curriculum_pass(
         obs_width=obs_width,
         stride=1,
         max_ticks=stage.max_ticks,
+        pad_target=pad_target,
     )
     run_info = _build_run_info(
         "level0",
@@ -777,14 +786,24 @@ def _train_l0_curriculum_pass(
         try:
             default_dev = jax.devices()[0]
             _set_stage_phase(beat, out_dir, "level0", f"curriculum:{stage.name}:setup", 0)
+            init_env_params_0 = _stage_active_env_params(
+                map_specs,
+                env_params_list,
+                map_idx=0,
+                prev_map_idx=None,
+                map_rotate_every=0,
+                default_dev=default_dev,
+                pad_target=pad_target,
+            )
             train_state = init_train_state(
                 k_init,
                 env_specs[0],
                 reset_fns[0],
-                jax.device_put(env_params_list[0], default_dev),
+                init_env_params_0,
                 rl_cfg,
                 extract_state_fn=extract_state_fns[0],
             )
+            del init_env_params_0
             start_step = 0
             if active_cfg.resume_from is not None:
                 loaded = load_core_checkpoint(active_cfg.resume_from, train_state, expected_config=rl_cfg)
@@ -794,16 +813,27 @@ def _train_l0_curriculum_pass(
 
             map_carries: list[RolloutCarry] | None = None
             if num_maps > 1:
-                map_carries = [train_state.carry] + [
-                    _init_map_carry(
-                        jax.random.fold_in(k_init, i + 1),
-                        reset_fns[i],
-                        jax.device_put(env_params_list[i], default_dev),
-                        active_cfg,
-                        extract_state_fn=extract_state_fns[i],
+                map_carries = [train_state.carry]
+                for i in range(1, num_maps):
+                    carry_env_params = _stage_active_env_params(
+                        map_specs,
+                        env_params_list,
+                        map_idx=i,
+                        prev_map_idx=None,
+                        map_rotate_every=0,
+                        default_dev=default_dev,
+                        pad_target=pad_target,
                     )
-                    for i in range(1, num_maps)
-                ]
+                    map_carries.append(
+                        _init_map_carry(
+                            jax.random.fold_in(k_init, i + 1),
+                            reset_fns[i],
+                            carry_env_params,
+                            active_cfg,
+                            extract_state_fn=extract_state_fns[i],
+                        )
+                    )
+                    del carry_env_params
 
             end_step = start_step + active_cfg.iterations
             _set_stage_phase(beat, out_dir, "level0", f"curriculum:{stage.name}", start_step)
@@ -827,6 +857,7 @@ def _train_l0_curriculum_pass(
                 heartbeat=beat,
                 env_params_list=env_params_list,
                 dyn_ppo_hparams=dyn_ppo_hparams,
+                pad_target=pad_target,
             )
             last_step = end_step
 
@@ -886,7 +917,6 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     from mapgen.sim.core.checkpoint import _read_checkpoint_meta
     from mapgen.sim.core.exams_metrics import CoreExamConfig
-    from mapgen.sim.core.map_bridge import pad_map_specs_to_common_shape
     from mapgen.sim.core.train_runner import train_level0_core
     from mapgen.sim.rl_norm import obs_min_std_from_meta
 
@@ -906,8 +936,6 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         ),
         resolved_train_num_agents,
     )
-    if args.use_curriculum:
-        fit_specs = pad_map_specs_to_common_shape(fit_specs, unify_rules=True)
     exam_specs = load_map_specs_with_rules(
         exam_paths,
         num_agents=args.num_agents,
