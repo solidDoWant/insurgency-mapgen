@@ -145,3 +145,5 @@ The scheduler of the agents reads this list to report a check that failed late (
 ## Retention
 
 At start and then every hour, the gateway deletes the build folders that are older than 14 days. It reads the age from the time in the build id's ULID.
+
+Every engine check uploads the same nav mesh of the fixture, so the gateway stores it once. The copy is in the folder `.shared`, and its name is its SHA-256. The folder of each engine check has a hard link to that copy. The build keeps its file for as long as its folder exists, and a retried run can read it again. Nothing writes into the file. The hourly pass also deletes the copies that no build folder links to.
