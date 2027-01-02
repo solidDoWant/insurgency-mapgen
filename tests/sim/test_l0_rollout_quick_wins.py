@@ -30,8 +30,9 @@ from mapgen.sim.core.hierarchy_directives import (
 )
 from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 from mapgen.sim.core.step import sim_reset
-from mapgen.sim.core.train_runner import default_training_map_spec
+from mapgen.sim.core.train_runner import CoreTrainConfig, StagedEnvParamsCache, default_training_map_spec
 from mapgen.sim.env_contract import ArraySpec, EnvSpec, make_step_out
+from mapgen.sim.rl_trainer_core import TrainerConfig
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -345,3 +346,143 @@ def test_smooth_curriculum_schedule_cli_and_cosine_values(tmp_path: Path) -> Non
     assert lrs[-1] == pytest.approx(2.5e-5)
     assert all(a > b for a, b in itertools.pairwise(lrs))
     assert all(a > b for a, b in itertools.pairwise(clips))
+
+
+def _build_recording_l0_session(
+    train_l0: Any,
+    *,
+    pad_target: Any,
+    batch_size: int = 2,
+    obs_dim: int = 4,
+    act_dim: int = 2,
+) -> tuple[Any, list[tuple[int, Any]], list[tuple[int, Any]]]:
+    dummy_env_spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(obs_dim,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(act_dim,), dtype=jnp.float32),
+        batch_size=batch_size,
+        num_agents=4,
+        max_episode_steps=20,
+    )
+    rl_cfg = TrainerConfig(horizon=4, hidden_dim=8, num_minibatches=1, num_epochs=1, learning_rate=3e-4)
+    reset_params_seen: list[tuple[int, Any]] = []
+    step_params_seen: list[tuple[int, Any]] = []
+
+    def _make_reset_fn(map_idx: int) -> Any:
+        def _reset(key: jax.Array, env_params: Any) -> tuple[Any, jax.Array]:
+            del key
+            reset_params_seen.append((map_idx, env_params))
+            return jnp.zeros((batch_size,), dtype=jnp.int32), jnp.zeros((batch_size, obs_dim), dtype=jnp.float32)
+
+        return _reset
+
+    def _make_train_step(map_idx: int) -> Any:
+        def _step(
+            key: jax.Array, train_state: Any, env_params: Any, dyn_hparams: Any
+        ) -> tuple[Any, dict[str, jax.Array]]:
+            del key, dyn_hparams
+            step_params_seen.append((map_idx, env_params))
+            return train_state, {"reward_mean": jnp.float32(0.0)}
+
+        return _step
+
+    session = train_l0._L0CurriculumSession(
+        env_specs=[dummy_env_spec, dummy_env_spec],
+        reset_fns=[_make_reset_fn(0), _make_reset_fn(1)],
+        train_steps=[_make_train_step(0), _make_train_step(1)],
+        rl_cfg=rl_cfg,
+        track_pickups=False,
+        extract_state_fns=[None, None],
+        pad_target=pad_target,
+    )
+    return session, reset_params_seen, step_params_seen
+
+
+def test_l0_curriculum_shared_staged_cache_reuses_tables_and_refreshes_stage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sharing StagedEnvParamsCache across L0 curriculum passes pads each map once and refreshes stage params."""
+    train_l0 = _load_train_l0()
+    spec_a = default_training_map_spec(num_agents=4, num_rays=4)
+    specs = [spec_a, spec_a._replace(map_name="map_b")]
+    pad_target = compute_common_map_pad_target(specs, unify_rules=True)
+
+    pad_calls: list[int] = []
+    orig_pad = loop_mod.pad_sim_static_tables
+
+    def _spy_pad(tables: Any, target: Any, *, device: Any = None) -> Any:
+        pad_calls.append(id(tables))
+        return orig_pad(tables, target, device=device)
+
+    monkeypatch.setattr(loop_mod, "pad_sim_static_tables", _spy_pad)
+
+    session, reset_params_seen, step_params_seen = _build_recording_l0_session(train_l0, pad_target=pad_target)
+    staged_cache = StagedEnvParamsCache(jax.devices()[0], num_maps=len(specs), pad_target=pad_target, force_enable=True)
+    assert staged_cache.enabled
+
+    stage_1 = train_l0.curriculum_pass_for_index(0)
+    stage_2 = train_l0.curriculum_pass_for_index(1)
+    assert (stage_1.num_enemies, stage_1.aim_jitter_deg, stage_1.max_ticks) != (
+        stage_2.num_enemies,
+        stage_2.aim_jitter_deg,
+        stage_2.max_ticks,
+    )
+
+    cfg = CoreTrainConfig(
+        iterations=2,
+        batch_size=2,
+        horizon=4,
+        hidden_dim=8,
+        num_minibatches=1,
+        num_epochs=1,
+        map_rotate_every=1,
+        checkpoint_every=0,
+        num_agents=4,
+        num_rays=4,
+        seed=7,
+    )
+
+    out_dir = tmp_path / "l0_shared_cache"
+    try:
+        _, state_1 = train_l0._train_l0_curriculum_pass_with_state(
+            specs,
+            out_dir,
+            cfg,
+            stage_1,
+            compiled_session=session,
+            initial_state=None,
+            staged_cache=staged_cache,
+        )
+        # Pass 1 visits map 0 (at init and step 1) and map 1 (at step 2): padded once per map, no duplicate for map 0.
+        assert len(pad_calls) == 2
+        assert len(step_params_seen) == 2
+        pass1_tables_by_map = {m_idx: env_p.tables for m_idx, env_p in step_params_seen}
+        for _, env_p in step_params_seen:
+            assert int(env_p.stage.num_enemies) == stage_1.num_enemies
+            assert float(env_p.stage.aim_jitter_deg) == pytest.approx(stage_1.aim_jitter_deg)
+            assert int(env_p.stage.max_ticks) == stage_1.max_ticks
+
+        reset_params_seen.clear()
+        step_params_seen.clear()
+
+        train_l0._train_l0_curriculum_pass_with_state(
+            specs,
+            out_dir,
+            cfg,
+            stage_2,
+            compiled_session=session,
+            initial_state=state_1,
+            staged_cache=staged_cache,
+        )
+        # Pass 2 reuses the cached padded tables for both maps with zero additional pad calls.
+        assert len(pad_calls) == 2
+        assert len(step_params_seen) == 2
+        assert len(reset_params_seen) == 2
+        for m_idx, env_p in [*reset_params_seen, *step_params_seen]:
+            assert int(env_p.stage.num_enemies) == stage_2.num_enemies
+            assert float(env_p.stage.aim_jitter_deg) == pytest.approx(stage_2.aim_jitter_deg)
+            assert int(env_p.stage.max_ticks) == stage_2.max_ticks
+            assert env_p.tables.walk_dist is pass1_tables_by_map[m_idx].walk_dist
+    finally:
+        staged_cache.clear()
+    assert staged_cache.entries == {}
