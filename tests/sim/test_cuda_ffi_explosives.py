@@ -445,7 +445,7 @@ def test_step_explosives_cpu_fallback_parity(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.fixture(scope="module")
-def _cuda_explosives_cpu_harness(tmp_path_factory: pytest.TempPathFactory) -> tuple[ctypes.CDLL, Any, Any]:
+def cuda_explosives_cpu_harness(tmp_path_factory: pytest.TempPathFactory) -> tuple[ctypes.CDLL, Any, Any]:
     """Compile the CUDA explosives C++ kernel once per module for CPU parity checks (blockDim.x=1)."""
     gxx = shutil.which("g++")
     assert gxx is not None
@@ -499,11 +499,11 @@ def _cuda_explosives_cpu_harness(tmp_path_factory: pytest.TempPathFactory) -> tu
 )
 def test_cuda_explosives_cpp_cpu_execution_parity(
     cfg: _ExplosivesScenarioCfg,
-    _cuda_explosives_cpu_harness: tuple[ctypes.CDLL, Any, Any],
+    cuda_explosives_cpu_harness: tuple[ctypes.CDLL, Any, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Compile and execute the exact CUDA C++ kernel on CPU (blockDim.x=1) and verify parity vs pure-JAX."""
-    _lib, set_bx, kernel_fn = _cuda_explosives_cpu_harness
+    _lib, set_bx, kernel_fn = cuda_explosives_cpu_harness
 
     def _fake_make_cuda_ffi_call(
         _source: str,
