@@ -28,6 +28,7 @@ from mapgen.atomic import write_text_atomic
 from mapgen.sim.core.adapters import NpcPolicyFn
 from mapgen.sim.core.checkpoint import (
     META_NAME,
+    LoadedCorePolicy,
     _read_checkpoint_meta,
     clone_core_checkpoint_dir,
     load_core_checkpoint,
@@ -91,6 +92,7 @@ from mapgen.sim.core.train_runner_config import (
     _resolve_map_specs as _resolve_map_specs_impl,
 )
 from mapgen.sim.core.train_runner_loop import (
+    StagedEnvParamsCache,
     _build_level_env,  # noqa: F401
     _compile_joint_level1_train_steps,
     _compile_map_reset_fns,
@@ -103,6 +105,7 @@ from mapgen.sim.core.train_runner_loop import (
     _save_core_and_joint_lower_checkpoint,
     _select_map_idx,  # noqa: F401
     _set_stage_phase,
+    _stage_active_env_params,
 )
 from mapgen.sim.core.train_runner_pfsp import (
     PfspDefenderPool,
@@ -283,16 +286,29 @@ def _init_train_state_and_steps(
     joint_train_steps: list[Any] | None,
     allow_obs_pad: int = 0,
     pad_target: CommonMapPadTarget | None = None,
+    staged_cache: StagedEnvParamsCache | None = None,
 ) -> tuple[Any, list[Any], list[RolloutCarry | None] | None, Callable[[int, Any], RolloutCarry] | None, Any, int]:
     """Initialize or resume train state, compile train steps, and prepare lazy per-map carries."""
     default_dev = jax.devices()[0]
     jit_reset_fns = _compile_map_reset_fns(reset_fns, map_specs, pad_target=pad_target)
     extract_0 = step_fns[0].extract_state_fn if (step_fns and isinstance(step_fns[0], AutoResetStep)) else None
-    init_tables_0 = (
-        pad_sim_static_tables(map_specs[0].tables, pad_target, device=default_dev)
-        if pad_target is not None
-        else jax.device_put(map_specs[0].tables, default_dev)
-    )
+    if staged_cache is not None and staged_cache.enabled and pad_target is not None:
+        init_tables_0 = _stage_active_env_params(
+            map_specs,
+            None,
+            map_idx=0,
+            prev_map_idx=None,
+            map_rotate_every=cfg.map_rotate_every,
+            default_dev=default_dev,
+            pad_target=pad_target,
+            staged_cache=staged_cache.entries,
+        )
+    else:
+        init_tables_0 = (
+            pad_sim_static_tables(map_specs[0].tables, pad_target, device=default_dev)
+            if pad_target is not None
+            else jax.device_put(map_specs[0].tables, default_dev)
+        )
     base_train_state = init_train_state(
         k_init, env_specs[0], jit_reset_fns[0], init_tables_0, rl_cfg, extract_state_fn=extract_0
     )
@@ -384,6 +400,9 @@ def _train_core(
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     pad_to_common_shape: bool = False,
     unify_rules: bool = False,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+    staged_cache: StagedEnvParamsCache | None = None,
 ) -> CoreTrainResult:
     """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
     cfg = CoreTrainConfig() if config is None else config
@@ -421,7 +440,11 @@ def _train_core(
         cfg = replace(cfg, obs_min_std=resume_min_std)
 
     rl_cfg = _resolve_train_rl_config(level, cfg, primary_caps, track_pickups=track_pickups)
-    lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(cfg)
+    lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(
+        cfg,
+        preloaded_lower_policy=lower_policy,
+        preloaded_l0_policy=l0_policy,
+    )
     is_joint_l1 = _validate_joint_unfreeze(level, cfg, lower_policy)
 
     k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
@@ -497,6 +520,7 @@ def _train_core(
                     joint_train_steps=joint_train_steps,
                     allow_obs_pad=allow_obs_pad,
                     pad_target=pad_target,
+                    staged_cache=staged_cache,
                 )
             )
             last_step = start_step
@@ -524,6 +548,7 @@ def _train_core(
                 lower_policy=lower_policy,
                 pad_target=pad_target,
                 init_map_carry_fn=init_map_carry_fn,
+                staged_cache=staged_cache,
             )
             last_step = end_step
 
@@ -593,6 +618,9 @@ def train_level1_core(
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     pad_to_common_shape: bool = False,
     unify_rules: bool = False,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+    staged_cache: StagedEnvParamsCache | None = None,
 ) -> CoreTrainResult:
     """Train a level-1 (default 6-tick stride, 0.6 s at default dt=0.1 s) policy on the unified JAX core."""
     return _train_core(
@@ -606,6 +634,9 @@ def train_level1_core(
         weapon_stats_doc=weapon_stats_doc,
         pad_to_common_shape=pad_to_common_shape,
         unify_rules=unify_rules,
+        lower_policy=lower_policy,
+        l0_policy=l0_policy,
+        staged_cache=staged_cache,
     )
 
 
@@ -618,6 +649,9 @@ def train_level2_core(
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     pad_to_common_shape: bool = False,
     unify_rules: bool = False,
+    lower_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+    staged_cache: StagedEnvParamsCache | None = None,
 ) -> CoreTrainResult:
     """Train a level-2 Team Commander (default 10-tick stride, 1.0 s at default dt=0.1 s) on the unified JAX core."""
     return _train_core(
@@ -629,6 +663,9 @@ def train_level2_core(
         weapon_stats_doc=weapon_stats_doc,
         pad_to_common_shape=pad_to_common_shape,
         unify_rules=unify_rules,
+        lower_policy=lower_policy,
+        l0_policy=l0_policy,
+        staged_cache=staged_cache,
     )
 
 
@@ -650,6 +687,7 @@ __all__ = [
     "CoreTrainResult",
     "MapSource",
     "PfspDefenderPool",
+    "StagedEnvParamsCache",
     "apply_reload_log_std_override",
     "build_differential_lr_optimizer",
     "build_pfsp_defender_npc_policy_from_checkpoint",

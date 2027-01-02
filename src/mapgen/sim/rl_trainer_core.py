@@ -940,15 +940,24 @@ class RecurrentActorCritic:
     ) -> tuple[jax.Array, RecurrentPolicyState, dict[str, jax.Array]]:
         """Run one batched rollout step matching :class:`env_contract.PolicyFn`."""
         params, obs_stats, popart_state = policy_params
-        next_hidden, feat = self.gru_step(
-            params.gru, policy_state.hidden, self.encode(params, self._norm_obs(obs, obs_stats)), policy_state.prev_done
-        )
+        normed = self._norm_obs(obs, obs_stats)
+        if self.config.use_bf16:
+            fwd_params = cast_params_for_bf16_forward(params)
+            enc = self.encode(fwd_params, cast_bf16(normed))
+            next_hidden_raw, feat = self.gru_step(
+                fwd_params.gru, policy_state.hidden.astype(jnp.bfloat16), enc, policy_state.prev_done
+            )
+            next_hidden = next_hidden_raw.astype(jnp.float32)
+        else:
+            fwd_params = params
+            enc = self.encode(fwd_params, normed)
+            next_hidden, feat = self.gru_step(fwd_params.gru, policy_state.hidden, enc, policy_state.prev_done)
         cat_masks = self._categorical_masks_from_raw_obs(obs) if categorical_masks is None else categorical_masks
-        action, log_prob, raw_action = self._sample_action(key, params, feat, categorical_masks=cat_masks)
+        action, log_prob, raw_action = self._sample_action(key, fwd_params, feat, categorical_masks=cat_masks)
         aux: dict[str, jax.Array] = {
             "log_prob": log_prob,
             "raw_action": raw_action,
-            "value": self.decode_value(self._raw_value(params, feat), popart_state),
+            "value": self.decode_value(self._raw_value(fwd_params, feat), popart_state),
             "hidden_in": policy_state.hidden,
             "hidden_out": next_hidden,
             "prev_done": policy_state.prev_done,
@@ -961,8 +970,19 @@ class RecurrentActorCritic:
         """Predict unnormalized scalar values for bootstrap observations."""
         params, obs_stats, popart_state = policy_params
         no_done = jnp.zeros(obs.shape[: -len(self.obs_shape)], dtype=jnp.bool_)
-        _, feat = self.gru_step(params.gru, hidden, self.encode(params, self._norm_obs(obs, obs_stats)), no_done)
-        return self.decode_value(self._raw_value(params, feat), popart_state)
+        normed = self._norm_obs(obs, obs_stats)
+        if self.config.use_bf16:
+            fwd_params = cast_params_for_bf16_forward(params)
+            _, feat = self.gru_step(
+                fwd_params.gru,
+                hidden.astype(jnp.bfloat16),
+                self.encode(fwd_params, cast_bf16(normed)),
+                no_done,
+            )
+        else:
+            fwd_params = params
+            _, feat = self.gru_step(fwd_params.gru, hidden, self.encode(fwd_params, normed), no_done)
+        return self.decode_value(self._raw_value(fwd_params, feat), popart_state)
 
     def eval_sequence_with_raw(
         self,

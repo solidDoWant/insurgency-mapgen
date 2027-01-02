@@ -281,6 +281,7 @@ def test_train_l1_passes_dynamic_nav_scale_on_tables_with_constant_shaping(
         npc_policy: Any = None,
         pad_to_common_shape: bool = False,
         unify_rules: bool = False,
+        **_kwargs: Any,
     ) -> Any:
         del npc_policy
         assert pad_to_common_shape is True
@@ -524,6 +525,7 @@ def test_train_l2_wires_no_order_baseline_cache_into_exam(
         npc_policy: Any = None,
         pad_to_common_shape: bool = False,
         unify_rules: bool = False,
+        **_kwargs: Any,
     ) -> Any:
         del npc_policy
         assert pad_to_common_shape is True

@@ -11,7 +11,7 @@ This module performs no JAX array allocation at import time.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, cast
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -101,8 +101,14 @@ from mapgen.sim.core.step import (
 from mapgen.sim.env_contract import PRNGKey
 from mapgen.sim.rl_dist import hybrid_bernoulli_mode, tanh_gaussian_mode
 from mapgen.sim.rl_norm import obs_min_std_from_meta
-from mapgen.sim.rl_rnn import GRUCellBlock
-from mapgen.sim.rl_trainer_core import encode_actor_critic_obs, mup_readout_scale, normalize_actor_critic_obs
+from mapgen.sim.rl_ppo import cast_bf16
+from mapgen.sim.rl_rnn import fused_gru_step
+from mapgen.sim.rl_trainer_core import (
+    cast_params_for_bf16_forward,
+    encode_actor_critic_obs,
+    mup_readout_scale,
+    normalize_actor_critic_obs,
+)
 
 
 def build_differential_lr_optimizer(
@@ -473,6 +479,7 @@ def _eval_frozen_forward(
     suffix_b: jax.Array | None = None,
     require_suffix: bool = False,
     categorical_masks: tuple[jax.Array | None, ...] = (),
+    use_bf16: bool | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Run one deterministic forward step of a frozen policy with ``stop_gradient``."""
     cfg = policy.meta.get("config", {}) if isinstance(policy.meta.get("config"), dict) else {}
@@ -481,10 +488,10 @@ def _eval_frozen_forward(
     use_obs_norm = bool(cfg.get("use_obs_norm", True))
     obs_clip = float(cfg.get("obs_clip", 10.0))
     action_dist = action_dist_from_meta(policy.meta)
+    bf16 = (jax.default_backend() != "cpu") if use_bf16 is None else bool(use_bf16)
 
     params = jax.lax.stop_gradient(policy.params)
     obs_norm = jax.lax.stop_gradient(policy.obs_norm)
-    gru = GRUCellBlock(hidden_size=hidden_dim)
 
     obs_min_std = obs_min_std_from_meta(policy.meta)
     binary_action_indices = binary_action_indices_from_meta(policy.meta)
@@ -514,9 +521,17 @@ def _eval_frozen_forward(
         enemy_slot_dim=enemy_slot_dim,
         enemy_set_start=enemy_set_start,
     )
+    if bf16:
+        fwd_params = cast_params_for_bf16_forward(params)
+        enc_in = cast_bf16(normed)
+        h_in = hidden_b.astype(jnp.bfloat16)
+    else:
+        fwd_params = params
+        enc_in = normed
+        h_in = hidden_b.astype(jnp.float32)
     enc = encode_actor_critic_obs(
-        params,
-        normed,
+        fwd_params,
+        enc_in,
         enemy_set_k=enemy_set_k,
         enemy_slot_dim=enemy_slot_dim,
         enemy_set_start=enemy_set_start,
@@ -524,11 +539,12 @@ def _eval_frozen_forward(
         use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
         scale_enemy_slot_features=scale_enemy_slot_features,
     )
-    next_hidden, feat = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
-    pi_proj = feat @ params.pi_w
+    next_hidden_raw, feat = fused_gru_step(fwd_params.gru, h_in, enc, done_b)
+    next_hidden = next_hidden_raw.astype(jnp.float32)
+    pi_proj = feat.astype(fwd_params.pi_w.dtype) @ fwd_params.pi_w
     if mup_base_width is not None:
         pi_proj = pi_proj * jnp.asarray(mup_readout_scale(hidden_dim, mup_base_width), dtype=pi_proj.dtype)
-    pi_raw = (pi_proj + params.pi_b).astype(jnp.float32)
+    pi_raw = (pi_proj + fwd_params.pi_b).astype(jnp.float32)
     if action_dist == "hybrid_bernoulli":
         matched_masks = tuple(
             m if (m is not None and int(m.shape[-1]) == (end - start)) else None
@@ -547,7 +563,7 @@ def _eval_frozen_forward(
         act = jnp.float32(2.0) * (alpha / (alpha + beta)) - jnp.float32(1.0)
     else:
         act = tanh_gaussian_mode(pi_raw)
-    return jax.lax.stop_gradient(act.astype(jnp.float32)), jax.lax.stop_gradient(next_hidden.astype(jnp.float32))
+    return jax.lax.stop_gradient(act.astype(jnp.float32)), jax.lax.stop_gradient(next_hidden)
 
 
 def eval_frozen_policy_single(
@@ -558,6 +574,7 @@ def eval_frozen_policy_single(
     *,
     suffix: jax.Array | None = None,
     categorical_masks: tuple[jax.Array | None, ...] = (),
+    use_bf16: bool | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Evaluate a frozen policy on a single controlled agent ``obs[B, obs_dim]``."""
     return _eval_frozen_forward(
@@ -567,6 +584,7 @@ def eval_frozen_policy_single(
         prev_done.astype(jnp.bool_),
         suffix_b=suffix,
         categorical_masks=categorical_masks,
+        use_bf16=use_bf16,
     )
 
 
@@ -579,66 +597,37 @@ def eval_frozen_policy_per_agent(
     suffix_all: jax.Array | None = None,
     require_suffix: bool = False,
     categorical_masks: tuple[jax.Array | None, ...] = (),
+    use_bf16: bool | None = None,
 ) -> tuple[jax.Array, jax.Array]:
-    """Evaluate a frozen policy across all agent slots ``obs_all[B, A, obs_dim]`` via ``vmap``."""
+    """Evaluate a frozen policy across all slots ``obs_all[B, A, obs_dim]`` in one flat ``(B*A, ...)`` pass."""
+    batch_size, num_agents = int(obs_all.shape[0]), int(obs_all.shape[1])
+    flat_n = batch_size * num_agents
+    obs_flat = obs_all.reshape((flat_n, *obs_all.shape[2:]))
+    hidden_flat = hidden_all.reshape((flat_n, *hidden_all.shape[2:]))
     done_b = prev_done.astype(jnp.bool_)
-    has_cat_mask = bool(categorical_masks) and any(m is not None for m in categorical_masks)
-    cat_mask_0 = categorical_masks[0] if has_cat_mask else None
-
-    if suffix_all is None and cat_mask_0 is None:
-
-        def _one_agent(obs_a: jax.Array, hidden_a: jax.Array) -> tuple[jax.Array, jax.Array]:
-            return _eval_frozen_forward(policy, obs_a, hidden_a, done_b)
-
-        obs_ab = jnp.swapaxes(obs_all, 0, 1)
-        hidden_ab = jnp.swapaxes(hidden_all, 0, 1)
-        act_ab, next_h_ab = jax.vmap(_one_agent)(obs_ab, hidden_ab)
-        return jnp.swapaxes(act_ab, 0, 1), jnp.swapaxes(next_h_ab, 0, 1)
-
-    if suffix_all is None and cat_mask_0 is not None:
-
-        def _one_agent_masked(obs_a: jax.Array, hidden_a: jax.Array, mask_a: jax.Array) -> tuple[jax.Array, jax.Array]:
-            return _eval_frozen_forward(policy, obs_a, hidden_a, done_b, categorical_masks=(mask_a,))
-
-        obs_ab = jnp.swapaxes(obs_all, 0, 1)
-        hidden_ab = jnp.swapaxes(hidden_all, 0, 1)
-        mask_ab = jnp.swapaxes(cat_mask_0, 0, 1)
-        act_ab, next_h_ab = jax.vmap(_one_agent_masked)(obs_ab, hidden_ab, mask_ab)
-        return jnp.swapaxes(act_ab, 0, 1), jnp.swapaxes(next_h_ab, 0, 1)
-
-    assert suffix_all is not None
-    if cat_mask_0 is None:
-
-        def _one_agent_with_suffix(
-            obs_a: jax.Array, hidden_a: jax.Array, suf_a: jax.Array
-        ) -> tuple[jax.Array, jax.Array]:
-            return _eval_frozen_forward(policy, obs_a, hidden_a, done_b, suffix_b=suf_a, require_suffix=require_suffix)
-
-        obs_ab = jnp.swapaxes(obs_all, 0, 1)
-        hidden_ab = jnp.swapaxes(hidden_all, 0, 1)
-        suf_ab = jnp.swapaxes(suffix_all, 0, 1)
-        act_ab, next_h_ab = jax.vmap(_one_agent_with_suffix)(obs_ab, hidden_ab, suf_ab)
-        return jnp.swapaxes(act_ab, 0, 1), jnp.swapaxes(next_h_ab, 0, 1)
-
-    def _one_agent_with_suffix_masked(
-        obs_a: jax.Array, hidden_a: jax.Array, suf_a: jax.Array, mask_a: jax.Array
-    ) -> tuple[jax.Array, jax.Array]:
-        return _eval_frozen_forward(
-            policy,
-            obs_a,
-            hidden_a,
-            done_b,
-            suffix_b=suf_a,
-            require_suffix=require_suffix,
-            categorical_masks=(mask_a,),
-        )
-
-    obs_ab = jnp.swapaxes(obs_all, 0, 1)
-    hidden_ab = jnp.swapaxes(hidden_all, 0, 1)
-    suf_ab = jnp.swapaxes(suffix_all, 0, 1)
-    mask_ab = jnp.swapaxes(cat_mask_0, 0, 1)
-    act_ab, next_h_ab = jax.vmap(_one_agent_with_suffix_masked)(obs_ab, hidden_ab, suf_ab, mask_ab)
-    return jnp.swapaxes(act_ab, 0, 1), jnp.swapaxes(next_h_ab, 0, 1)
+    done_flat = (
+        jnp.broadcast_to(done_b[:, None], (batch_size, num_agents)).reshape((flat_n,))
+        if done_b.ndim == 1
+        else done_b.reshape((flat_n,))
+    )
+    suffix_flat = None if suffix_all is None else suffix_all.reshape((flat_n, *suffix_all.shape[2:]))
+    flat_cat_masks: tuple[jax.Array | None, ...] = tuple(
+        None if m is None else m.reshape((flat_n, *m.shape[2:])) for m in categorical_masks
+    )
+    act_flat, next_h_flat = _eval_frozen_forward(
+        policy,
+        obs_flat,
+        hidden_flat,
+        done_flat,
+        suffix_b=suffix_flat,
+        require_suffix=require_suffix,
+        categorical_masks=flat_cat_masks,
+        use_bf16=use_bf16,
+    )
+    return (
+        act_flat.reshape((batch_size, num_agents, *act_flat.shape[1:])),
+        next_h_flat.reshape((batch_size, num_agents, *next_h_flat.shape[1:])),
+    )
 
 
 def modulate_l0_action_with_l1(l0_flat: jax.Array, l1_directive: jax.Array) -> jax.Array:

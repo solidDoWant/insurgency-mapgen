@@ -30,6 +30,7 @@ from mapgen.sim.rl_trainer_core import (
     RecurrentActorCritic,
     RecurrentPolicyState,
     TrainerConfig,
+    cast_params_for_bf16_forward,
     init_train_state,
     make_dynamic_ppo_hparams,
     make_train_step_with_dynamic_hparams,
@@ -47,9 +48,16 @@ def _rollout_step_logits(
 ) -> tuple[jax.Array, jax.Array]:
     """Compute ``(pi_raw, next_hidden)`` matching ``RecurrentActorCritic.step``."""
     normed = model._norm_obs(obs, obs_stats)
-    enc = model.encode(params, normed)
-    next_hidden, feat = model.gru_step(params.gru, hidden, enc, prev_done)
-    pi_raw = (feat @ params.pi_w + params.pi_b).astype(jnp.float32)
+    if model.config.use_bf16:
+        fwd_params = cast_params_for_bf16_forward(params)
+        enc = model.encode(fwd_params, cast_bf16(normed))
+        next_hidden_raw, feat = model.gru_step(fwd_params.gru, hidden.astype(jnp.bfloat16), enc, prev_done)
+        next_hidden = next_hidden_raw.astype(jnp.float32)
+    else:
+        fwd_params = params
+        enc = model.encode(fwd_params, normed)
+        next_hidden, feat = model.gru_step(fwd_params.gru, hidden, enc, prev_done)
+    pi_raw = (feat.astype(fwd_params.pi_w.dtype) @ fwd_params.pi_w + fwd_params.pi_b).astype(jnp.float32)
     return pi_raw, next_hidden
 
 

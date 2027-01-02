@@ -699,8 +699,15 @@ def _sample_lower_tick(
         obs_layout_version=obs_layout_version,
     )
     normed = lower_model._norm_obs(aligned, lower_obs_norm)
-    enc = lower_model.encode(lower_params, normed)
-    next_h, feat = lower_model.gru_step(lower_params.gru, hidden_in, enc, prev_done)
+    if use_bf16:
+        fwd_params = cast_params_for_bf16_forward(lower_params)
+        enc = lower_model.encode(fwd_params, cast_bf16(normed))
+        next_h_raw, feat = lower_model.gru_step(fwd_params.gru, hidden_in.astype(jnp.bfloat16), enc, prev_done)
+    else:
+        fwd_params = lower_params
+        enc = lower_model.encode(fwd_params, normed)
+        next_h_raw, feat = lower_model.gru_step(fwd_params.gru, hidden_in.astype(jnp.float32), enc, prev_done)
+    next_h = next_h_raw.astype(jnp.float32)
     cat_masks: tuple[jax.Array | None, ...] = (
         (ord_mask,)
         if (
@@ -711,10 +718,10 @@ def _sample_lower_tick(
         )
         else ()
     )
-    act, lp, raw_act = lower_model._sample_action(key, lower_params, feat, categorical_masks=cat_masks)
-    val = lower_model.decode_value(lower_model._raw_value(lower_params, feat), lower_popart)
+    act, lp, raw_act = lower_model._sample_action(key, fwd_params, feat, categorical_masks=cat_masks)
+    val = lower_model.decode_value(lower_model._raw_value(fwd_params, feat), lower_popart)
     obs_stored = normed.astype(jnp.bfloat16) if use_bf16 else normed.astype(jnp.float32)
-    return obs_stored, act.astype(jnp.float32), raw_act.astype(jnp.float32), lp, val, next_h.astype(jnp.float32)
+    return obs_stored, act.astype(jnp.float32), raw_act.astype(jnp.float32), lp, val, next_h
 
 
 def _carry_joint_utility_fulfilled(

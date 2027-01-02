@@ -384,6 +384,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     from mapgen.sim.core.map_bridge import compute_common_map_pad_target
     from mapgen.sim.core.train_runner import (
         PfspDefenderPool,
+        StagedEnvParamsCache,
         build_pfsp_defender_npc_policy_from_checkpoint,
         train_level1_core,
     )
@@ -446,6 +447,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
 
     import jax.numpy as jnp
+
+    fit_pad_target = compute_common_map_pad_target(fit_specs, unify_rules=True) if len(fit_specs) > 1 else None
+    staged_cache = StagedEnvParamsCache(jax.devices()[0], num_maps=len(fit_specs), pad_target=fit_pad_target)
+    train_session_extra: dict[str, Any] = {}
+    if frozen_l0_policy is not None:
+        train_session_extra["lower_policy"] = frozen_l0_policy
+    if staged_cache.enabled:
+        train_session_extra["staged_cache"] = staged_cache
 
     try:
         for pass_idx, nav_scale in enumerate(plan["nav_progress_schedule"]):
@@ -526,6 +535,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     npc_policy=pass_npc_policy,
                     pad_to_common_shape=True,
                     unify_rules=True,
+                    **train_session_extra,
                 )
             else:
                 result = train_level1_core(
@@ -534,6 +544,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     cfg,
                     pad_to_common_shape=True,
                     unify_rules=True,
+                    **train_session_extra,
                 )
             latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
             resume_from = latest_dir
@@ -648,6 +659,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
         replay_exit_codes = wait_for_replay_exports(replay_exports)
     finally:
+        staged_cache.clear()
         flush_background_replay_writes()
     replay_rc = summarize_replay_exit_code(replay_exit_codes)
 
