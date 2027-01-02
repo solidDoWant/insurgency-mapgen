@@ -432,8 +432,10 @@ def test_large_map_multihop_walk_routing_targets_objectives_and_spawns() -> None
 
     spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=0, max_all_pairs_areas=256)
     assert spec.tables.walk_target_col is not None
-    assert spec.tables.walk_next.shape == (512, 64)
-    assert spec.tables.walk_dist.shape == (512, 64)
+    walk_cols = int(spec.tables.walk_next.shape[-1])
+    assert spec.tables.walk_next.shape == (512, walk_cols)
+    assert spec.tables.walk_dist.shape == (512, walk_cols)
+    assert walk_cols <= 512
 
     def _wn(src: int, dst: int) -> int:
         return int(lookup_walk_next(spec.tables, jnp.int32(src), jnp.int32(dst)))

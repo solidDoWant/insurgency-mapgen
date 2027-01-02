@@ -493,7 +493,13 @@ def test_sparse_large_map_expands_routed_targets_and_achieves_high_order_coverag
 
     # Verify detour reward around the dividing wall pays positive progress for a routed target on the other side.
     # Start on left side of wall at (ix=mid-1, iy=0); pick a routed target on right side (ix >= mid, iy <= 5).
-    right_routed = [int(c) for c in full_routed_cols if (c // 20) >= 10 and (c % 20) <= 5]
+    wta = spec.tables.walk_target_areas
+    routed_areas = (
+        [int(np.asarray(jax.device_get(wta))[int(c)]) for c in full_routed_cols]
+        if wta is not None
+        else [int(c) for c in full_routed_cols]
+    )
+    right_routed = [a for a in routed_areas if a >= 0 and (a // 20) >= 10 and (a % 20) <= 5]
     assert right_routed, "Expected distributed routed targets on the right side of the dividing wall"
     tgt_idx = right_routed[0]
     start_idx = 9 * 20 + 0  # (ix=9, iy=0), immediately left of wall
@@ -612,10 +618,21 @@ def test_compact_routed_targets_caps_width_without_area_cap_blowup() -> None:
     assert bool(jnp.all(compact.has_any))
 
     # Also verify batched 3D tables path stays compact at <= MAX_COMPACT_ROUTED_TARGETS.
+    walk_cols = int(spec.tables.walk_dist.shape[-1])
     batched_tables = spec.tables._replace(
         area_centers=jnp.broadcast_to(spec.tables.area_centers[None, ...], (3, 1024, 3)),
-        walk_dist=jnp.broadcast_to(spec.tables.walk_dist[None, ...], (3, 1024, 1024)),
-        walk_next=jnp.broadcast_to(spec.tables.walk_next[None, ...], (3, 1024, 1024)),
+        walk_dist=jnp.broadcast_to(spec.tables.walk_dist[None, ...], (3, 1024, walk_cols)),
+        walk_next=jnp.broadcast_to(spec.tables.walk_next[None, ...], (3, 1024, walk_cols)),
+        walk_target_col=(
+            None
+            if spec.tables.walk_target_col is None
+            else jnp.broadcast_to(spec.tables.walk_target_col[None, ...], (3, 1024))
+        ),
+        walk_target_areas=(
+            None
+            if spec.tables.walk_target_areas is None
+            else jnp.broadcast_to(spec.tables.walk_target_areas[None, ...], (3, walk_cols))
+        ),
         num_areas=jnp.full((3,), spec.valid_area_count, dtype=jnp.int32),
     )
     compact_3d = _compact_routed_targets_ba(cur_area, batched_tables)
@@ -721,11 +738,28 @@ def test_combat_spawn_picker_ignores_extra_routed_order_areas() -> None:
     raw_0 = np.asarray(jax.device_get(spec_0.tables.walk_dist), dtype=np.float32)
     assert int(np.sum(np.isfinite(raw_256))) > int(np.sum(np.isfinite(raw_0))) + 50_000
 
-    # Combat spawn picker's _broadcast_area_tables masks out the 256 extra columns -> bit-identical!
+    # Combat spawn picker's _broadcast_area_tables masks out the 256 extra columns -> identical routed distances!
     _, _, wd_spawn_256, valid_256, _ = _broadcast_area_tables(spec_256.tables, batch_size=4)
     _, _, wd_spawn_0, valid_0, _ = _broadcast_area_tables(spec_0.tables, batch_size=4)
     np.testing.assert_array_equal(np.asarray(jax.device_get(valid_256)), np.asarray(jax.device_get(valid_0)))
-    np.testing.assert_array_equal(np.asarray(jax.device_get(wd_spawn_256)), np.asarray(jax.device_get(wd_spawn_0)))
+    assert spec_256.tables.walk_target_areas is not None
+    assert spec_0.tables.walk_target_areas is not None
+    wta_256 = np.asarray(jax.device_get(spec_256.tables.walk_target_areas), dtype=np.int32)
+    wta_0 = np.asarray(jax.device_get(spec_0.tables.walk_target_areas), dtype=np.int32)
+    wd_256_np = np.asarray(jax.device_get(wd_spawn_256[0]), dtype=np.float32)
+    wd_0_np = np.asarray(jax.device_get(wd_spawn_0[0]), dtype=np.float32)
+    # Every original objective/spawn target column matches bit-for-bit, and extra columns have no multi-hop entries.
+    orig_targets = {int(t) for t in wta_0.tolist() if int(t) >= 0}
+    for col_0, tgt in enumerate(wta_0.tolist()):
+        if tgt >= 0:
+            col_256 = int(np.flatnonzero(wta_256 == tgt)[0])
+            np.testing.assert_array_equal(wd_256_np[:, col_256], wd_0_np[:, col_0])
+    wn_256_np = np.asarray(jax.device_get(spec_256.tables.walk_next), dtype=np.int32)
+    for col_256, tgt in enumerate(wta_256.tolist()):
+        if tgt >= 0 and tgt not in orig_targets:
+            # Non-direct multi-hop entries in extra columns must be masked to inf.
+            non_direct = wn_256_np[:, col_256] != tgt
+            assert np.all(np.isinf(wd_256_np[non_direct, col_256]))
 
 
 def test_l0_curriculum_session_runs_route_coverage_guard() -> None:

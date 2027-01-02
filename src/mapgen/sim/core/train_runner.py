@@ -377,8 +377,10 @@ def _save_or_clone_latest_checkpoint(
         and (not is_joint_l1 or (step_ckpt_dir / "lower" / META_NAME).is_file())
     )
     if can_clone:
-        return clone_core_checkpoint_dir(step_ckpt_dir, checkpoints_dir / LATEST_CHECKPOINT_NAME)
-    return _save_core_and_joint_lower_checkpoint(
+        out_path = clone_core_checkpoint_dir(step_ckpt_dir, checkpoints_dir / LATEST_CHECKPOINT_NAME)
+        trim_heap()
+        return out_path
+    out_path = _save_core_and_joint_lower_checkpoint(
         checkpoints_dir / LATEST_CHECKPOINT_NAME,
         train_state,
         lower_policy,
@@ -390,6 +392,8 @@ def _save_or_clone_latest_checkpoint(
         prng_key=prng_key,
         extra_meta=extra_meta,
     )
+    trim_heap()
+    return out_path
 
 
 def _check_l0_directive_route_coverage(level: CoreLevel, map_specs: Sequence[MapSpec], cfg: CoreTrainConfig) -> None:
@@ -602,7 +606,6 @@ def _train_core(
         except BaseException:
             _write_stages_status(run_dir, level, "failed", last_step)
             raise
-    trim_heap()
     return CoreTrainResult(
         level=level,
         run_dir=run_dir,

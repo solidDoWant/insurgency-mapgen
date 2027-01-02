@@ -869,7 +869,7 @@ def test_cold_build_cpu_walk_and_packed_sight_hints_match_dense_roundtrip_bit_ex
     assert len(meta_files) == 1
     cold_meta = json.loads(meta_files[0].read_text(encoding="utf-8"))
     assert built_cold.tables.walk_target_col is not None
-    assert (built_cold.tables.walk_next.shape, built_cold.tables.walk_dist.shape) == ((area_cap, 64), (area_cap, 64))
+    assert (built_cold.tables.walk_next.shape, built_cold.tables.walk_dist.shape) == ((area_cap, 512), (area_cap, 512))
     assert built_cold.tables.sight_table is not None
     assert (built_cold.tables.sight_table.dtype, built_cold.tables.sight_table.shape) == (
         jnp.uint8,

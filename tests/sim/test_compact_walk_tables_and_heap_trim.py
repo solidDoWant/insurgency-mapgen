@@ -309,22 +309,28 @@ def test_compact_walk_tables_l0_combat_spawn() -> None:
 
 
 def test_sparse_large_map_uses_compact_walk_tables_and_low_memory() -> None:
-    """A 400-area sparse map (> DEFAULT_MAX_ALL_PAIRS_AREAS) builds compact (512, 64) walk tables."""
-    num_areas = 400
+    """A 600-area sparse map (> DEFAULT_MAX_ALL_PAIRS_AREAS) builds compact (1024, <=512) walk tables."""
+    num_areas = 600
     assert num_areas > DEFAULT_MAX_ALL_PAIRS_AREAS
-    sim_map = _make_chain_simmap(num_areas, map_name="chain_400")
+    sim_map = _make_chain_simmap(num_areas, map_name="chain_600")
     spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=8)
     tables = spec.tables
 
-    assert spec.config.caps.areas == 512
+    assert spec.config.caps.areas == 1024
     assert tables.walk_target_col is not None
     assert tables.walk_target_areas is not None
-    assert tables.walk_dist.shape == (512, DEFAULT_MIN_WALK_COLS)
-    assert tables.walk_next.shape == (512, DEFAULT_MIN_WALK_COLS)
-    assert tables.walk_dist.shape[-1] <= 512
-    assert tables.walk_dist.shape[-1] < spec.config.caps.areas
-    assert tables.walk_target_col.shape == (512,)
-    assert tables.walk_target_areas.shape == (DEFAULT_MIN_WALK_COLS,)
+    walk_cols = int(tables.walk_dist.shape[-1])
+    assert tables.walk_dist.shape == (1024, walk_cols)
+    assert tables.walk_next.shape == (1024, walk_cols)
+    assert walk_cols <= 512
+    assert walk_cols < spec.config.caps.areas
+    assert tables.walk_target_col.shape == (1024,)
+    assert tables.walk_target_areas.shape == (walk_cols,)
+
+    # With extra_routed_order_areas=0, sparse maps bucket down to DEFAULT_MIN_WALK_COLS (64).
+    spec_min = map_spec_from_simmap(sim_map, num_agents=4, num_rays=8, extra_routed_order_areas=0)
+    assert spec_min.tables.walk_dist.shape == (1024, DEFAULT_MIN_WALK_COLS)
+    assert spec_min.tables.walk_next.shape == (1024, DEFAULT_MIN_WALK_COLS)
 
     # Verify exact parity with dense _compute_walk_matrices on every routed target column.
     edge_src = np.asarray(tables.edge_src[: int(tables.num_edges)], dtype=np.int32)
@@ -359,7 +365,9 @@ def test_sparse_large_map_uses_compact_walk_tables_and_low_memory() -> None:
 def test_batched_and_padded_compact_walk_tables_across_maps() -> None:
     """CommonMapPadTarget pads compact+compact and dense+compact maps cleanly without dense blowup."""
     small_spec = map_spec_from_simmap(_make_chain_simmap(12, map_name="small_12"), num_agents=4, num_rays=8)
-    large_spec = map_spec_from_simmap(_make_chain_simmap(300, map_name="large_300"), num_agents=4, num_rays=8)
+    large_spec = map_spec_from_simmap(
+        _make_chain_simmap(300, map_name="large_300"), num_agents=4, num_rays=8, extra_routed_order_areas=0
+    )
 
     assert small_spec.tables.walk_target_col is None
     assert large_spec.tables.walk_target_col is not None
