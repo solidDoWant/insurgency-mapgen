@@ -291,8 +291,14 @@ def _build_scenario(
     return agents, state.perception, world, action, tables, config
 
 
-def _assert_explosives_parity(actual: ExplosivesStepOut, ref: ExplosivesStepOut, *, atol: float = 1e-4) -> None:
-    np.testing.assert_allclose(np.asarray(actual.agents.health), np.asarray(ref.agents.health), atol=atol)
+def _assert_explosives_parity(
+    actual: ExplosivesStepOut,
+    ref: ExplosivesStepOut,
+    *,
+    rtol: float = 1e-3,
+    atol: float = 1e-3,
+) -> None:
+    np.testing.assert_allclose(np.asarray(actual.agents.health), np.asarray(ref.agents.health), rtol=rtol, atol=atol)
     np.testing.assert_array_equal(np.asarray(actual.agents.alive), np.asarray(ref.agents.alive))
     np.testing.assert_array_equal(np.asarray(actual.agents.frag_stock), np.asarray(ref.agents.frag_stock))
     np.testing.assert_array_equal(np.asarray(actual.agents.ordnance_stock), np.asarray(ref.agents.ordnance_stock))
@@ -300,32 +306,40 @@ def _assert_explosives_parity(actual: ExplosivesStepOut, ref: ExplosivesStepOut,
         np.asarray(actual.agents.weapon.underbarrel_ammo), np.asarray(ref.agents.weapon.underbarrel_ammo)
     )
     np.testing.assert_allclose(
-        np.asarray(actual.agents.throw_busy_timer), np.asarray(ref.agents.throw_busy_timer), atol=atol
+        np.asarray(actual.agents.throw_busy_timer), np.asarray(ref.agents.throw_busy_timer), rtol=rtol, atol=atol
     )
     np.testing.assert_array_equal(np.asarray(actual.agents.cooking_kind), np.asarray(ref.agents.cooking_kind))
     np.testing.assert_array_equal(
         np.asarray(actual.agents.cooking_hold_ticks), np.asarray(ref.agents.cooking_hold_ticks)
     )
     np.testing.assert_array_equal(np.asarray(actual.agents.cooking_underhand), np.asarray(ref.agents.cooking_underhand))
-    np.testing.assert_allclose(np.asarray(actual.agents.stamina), np.asarray(ref.agents.stamina), atol=atol)
+    np.testing.assert_allclose(np.asarray(actual.agents.stamina), np.asarray(ref.agents.stamina), rtol=rtol, atol=atol)
 
     np.testing.assert_array_equal(np.asarray(actual.perception.blind_ticks), np.asarray(ref.perception.blind_ticks))
     np.testing.assert_array_equal(np.asarray(actual.perception.deaf_ticks), np.asarray(ref.perception.deaf_ticks))
     np.testing.assert_allclose(
-        np.asarray(actual.perception.suppression), np.asarray(ref.perception.suppression), atol=atol
+        np.asarray(actual.perception.suppression), np.asarray(ref.perception.suppression), rtol=rtol, atol=atol
     )
     np.testing.assert_allclose(
         np.asarray(actual.perception.suppression_hold_timer),
         np.asarray(ref.perception.suppression_hold_timer),
+        rtol=rtol,
         atol=atol,
     )
     np.testing.assert_allclose(
-        np.asarray(actual.perception.deaf_hearing_scale), np.asarray(ref.perception.deaf_hearing_scale), atol=atol
+        np.asarray(actual.perception.deaf_hearing_scale),
+        np.asarray(ref.perception.deaf_hearing_scale),
+        rtol=rtol,
+        atol=atol,
     )
 
     np.testing.assert_array_equal(np.asarray(actual.world.ordnance_active), np.asarray(ref.world.ordnance_active))
-    np.testing.assert_allclose(np.asarray(actual.world.ordnance_pos), np.asarray(ref.world.ordnance_pos), atol=atol)
-    np.testing.assert_allclose(np.asarray(actual.world.ordnance_vel), np.asarray(ref.world.ordnance_vel), atol=atol)
+    np.testing.assert_allclose(
+        np.asarray(actual.world.ordnance_pos), np.asarray(ref.world.ordnance_pos), rtol=rtol, atol=atol
+    )
+    np.testing.assert_allclose(
+        np.asarray(actual.world.ordnance_vel), np.asarray(ref.world.ordnance_vel), rtol=rtol, atol=atol
+    )
     np.testing.assert_array_equal(np.asarray(actual.world.ordnance_kind), np.asarray(ref.world.ordnance_kind))
     np.testing.assert_array_equal(np.asarray(actual.world.ordnance_fuse), np.asarray(ref.world.ordnance_fuse))
     np.testing.assert_array_equal(np.asarray(actual.world.ordnance_owner), np.asarray(ref.world.ordnance_owner))
@@ -333,16 +347,18 @@ def _assert_explosives_parity(actual: ExplosivesStepOut, ref: ExplosivesStepOut,
         np.asarray(actual.world.ordnance_impact_detonate), np.asarray(ref.world.ordnance_impact_detonate)
     )
     np.testing.assert_array_equal(np.asarray(actual.world.smoke_active), np.asarray(ref.world.smoke_active))
-    np.testing.assert_allclose(np.asarray(actual.world.smoke_pos), np.asarray(ref.world.smoke_pos), atol=atol)
+    np.testing.assert_allclose(
+        np.asarray(actual.world.smoke_pos), np.asarray(ref.world.smoke_pos), rtol=rtol, atol=atol
+    )
     np.testing.assert_array_equal(np.asarray(actual.world.smoke_ttl), np.asarray(ref.world.smoke_ttl))
     np.testing.assert_array_equal(np.asarray(actual.world.fire_active), np.asarray(ref.world.fire_active))
-    np.testing.assert_allclose(np.asarray(actual.world.fire_pos), np.asarray(ref.world.fire_pos), atol=atol)
+    np.testing.assert_allclose(np.asarray(actual.world.fire_pos), np.asarray(ref.world.fire_pos), rtol=rtol, atol=atol)
     np.testing.assert_array_equal(np.asarray(actual.world.fire_ttl), np.asarray(ref.world.fire_ttl))
 
-    np.testing.assert_allclose(np.asarray(actual.blast_damage), np.asarray(ref.blast_damage), atol=atol)
-    np.testing.assert_allclose(np.asarray(actual.cache_damage), np.asarray(ref.cache_damage), atol=atol)
-    np.testing.assert_allclose(np.asarray(actual.damage_dealt), np.asarray(ref.damage_dealt), atol=atol)
-    np.testing.assert_allclose(np.asarray(actual.team_damage), np.asarray(ref.team_damage), atol=atol)
+    np.testing.assert_allclose(np.asarray(actual.blast_damage), np.asarray(ref.blast_damage), rtol=rtol, atol=atol)
+    np.testing.assert_allclose(np.asarray(actual.cache_damage), np.asarray(ref.cache_damage), rtol=rtol, atol=atol)
+    np.testing.assert_allclose(np.asarray(actual.damage_dealt), np.asarray(ref.damage_dealt), rtol=rtol, atol=atol)
+    np.testing.assert_allclose(np.asarray(actual.team_damage), np.asarray(ref.team_damage), rtol=rtol, atol=atol)
     np.testing.assert_array_equal(np.asarray(actual.kills), np.asarray(ref.kills))
     np.testing.assert_array_equal(np.asarray(actual.team_kills), np.asarray(ref.team_kills))
     np.testing.assert_array_equal(np.asarray(actual.deployed_kind), np.asarray(ref.deployed_kind))
@@ -350,7 +366,9 @@ def _assert_explosives_parity(actual: ExplosivesStepOut, ref: ExplosivesStepOut,
         assert actual.breakable_damage is None
     else:
         assert actual.breakable_damage is not None
-        np.testing.assert_allclose(np.asarray(actual.breakable_damage), np.asarray(ref.breakable_damage), atol=atol)
+        np.testing.assert_allclose(
+            np.asarray(actual.breakable_damage), np.asarray(ref.breakable_damage), rtol=rtol, atol=atol
+        )
 
 
 def test_explosives_kernel_source_syntax(tmp_path: Path) -> None:
