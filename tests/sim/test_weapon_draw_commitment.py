@@ -226,6 +226,7 @@ def test_forced_system_transitions_still_work_during_draw_timer() -> None:
     want_pickup = jnp.asarray([[True, False]], dtype=jnp.bool_)
     p_out = step_pickups(out_sw.agents, pickups, want_pickup)
     assert bool(p_out.picked_up[0, 0])
+    assert p_out.agents is not None
     assert int(p_out.agents.weapon.other_slot_weapon_id[0, 0]) == 1
     assert int(p_out.agents.weapon.slot[0, 0]) == 1
 
