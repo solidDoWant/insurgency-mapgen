@@ -37,6 +37,8 @@ from mapgen.sim.core.state import (
     SimState,
     SimStaticTables,
     init_empty_state,
+    lookup_walk_dist,
+    lookup_walk_next,
     valid_mask,
 )
 from mapgen.sim.core.step_obs import l0_obs_dim, obs_dim
@@ -569,16 +571,81 @@ def _select_best_probe_3d(
     return probe_routed[b_vec, best_m], probe_next[b_vec, best_m]
 
 
+def _compact_routed_targets_from_table_ba(
+    cur_area: jax.Array,
+    tables: SimStaticTables,
+) -> _CompactRoutedTargets:
+    """Fast O(1) routed-target pool extraction directly from compact ``walk_target_areas``."""
+    batch_size, num_agents = cur_area.shape
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    walk_rows = min(int(tables.walk_dist.shape[-2]), int(tables.walk_next.shape[-2]))
+    walk_cols = min(int(tables.walk_dist.shape[-1]), int(tables.walk_next.shape[-1]))
+    if area_cap == 0 or walk_rows == 0 or walk_cols == 0 or tables.walk_target_areas is None:
+        return _CompactRoutedTargets(
+            target_idx=jnp.zeros((0,), dtype=jnp.int32),
+            target_xy=jnp.zeros((0, 2), dtype=jnp.float32),
+            cand_valid=jnp.zeros((batch_size, num_agents, 0), dtype=jnp.bool_),
+            has_any=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+        )
+
+    num_areas = jnp.maximum(tables.num_areas.astype(jnp.int32), jnp.int32(0))
+    num_areas_ba = num_areas if num_areas.ndim == 0 else num_areas[:, None]
+    num_areas_ban = num_areas if num_areas.ndim == 0 else num_areas[:, None, None]
+    cur_i = cur_area.astype(jnp.int32)
+    cur_valid = (cur_i >= 0) & (cur_i < num_areas_ba) & (cur_i < walk_rows)
+    safe_cur = jnp.clip(cur_i, 0, walk_rows - 1)
+    b_vec = jnp.arange(batch_size, dtype=jnp.int32)
+
+    wta = tables.walk_target_areas.astype(jnp.int32)[..., :walk_cols]
+    if wta.ndim == 1:
+        num_areas_0 = num_areas if num_areas.ndim == 0 else num_areas[0]
+        target_idx = wta
+        slot_valid = ((target_idx >= 0) & (target_idx < num_areas_0) & (target_idx < area_cap))[None, None, :]
+        safe_tgt = jnp.clip(target_idx, 0, area_cap - 1)
+        target_xy = centers[:, safe_tgt, :2] if centers.ndim == 3 else centers[safe_tgt, :2]
+    else:
+        num_areas_b1 = num_areas if num_areas.ndim == 0 else num_areas[:, None]
+        target_idx = wta
+        slot_valid = ((target_idx >= 0) & (target_idx < num_areas_b1) & (target_idx < area_cap))[:, None, :]
+        safe_tgt = jnp.clip(target_idx, 0, area_cap - 1)
+        target_xy = centers[b_vec[:, None], safe_tgt, :2] if centers.ndim == 3 else centers[safe_tgt, :2]
+
+    if tables.walk_dist.ndim == 3:
+        cand_dist = tables.walk_dist[b_vec[:, None], safe_cur, :walk_cols].astype(jnp.float32)
+        cand_next = tables.walk_next[b_vec[:, None], safe_cur, :walk_cols].astype(jnp.int32)
+    else:
+        cand_dist = tables.walk_dist[safe_cur, :walk_cols].astype(jnp.float32)
+        cand_next = tables.walk_next[safe_cur, :walk_cols].astype(jnp.int32)
+
+    cand_valid = (
+        cur_valid[:, :, None]
+        & slot_valid
+        & (cand_next >= 0)
+        & (cand_next < num_areas_ban)
+        & jnp.isfinite(cand_dist)
+        & (cand_dist < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+    )
+    return _CompactRoutedTargets(
+        target_idx=target_idx,
+        target_xy=target_xy.astype(jnp.float32),
+        cand_valid=cand_valid,
+        has_any=jnp.any(cand_valid, axis=-1),
+    )
+
+
 def _compact_routed_targets_ba(
     cur_area: jax.Array,
     tables: SimStaticTables,
 ) -> _CompactRoutedTargets:
     """Extract a compact ``K <= MAX_COMPACT_ROUTED_TARGETS`` routed target pool without ``[B, A, N_areas]`` tensors.
 
-    Probes up to ``_COMPACT_PROBE_ROWS`` strided agents (plus objective areas) per map and
-    selects the row with the most finite routed columns, compacts them with
-    ``jnp.nonzero(..., size=K)``, and gathers ``walk_dist`` / ``walk_next`` only on ``[B, A, K]``.
+    Uses ``tables.walk_target_areas`` directly in O(1) for compact sparse walk tables;
+    for legacy dense tables, probes up to ``_COMPACT_PROBE_ROWS`` strided agents (plus
+    objective areas) per map and compacts routed columns with ``jnp.nonzero(..., size=K)``.
     """
+    if tables.walk_target_col is not None and tables.walk_target_areas is not None:
+        return _compact_routed_targets_from_table_ba(cur_area, tables)
     batch_size, num_agents = cur_area.shape
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
@@ -1154,8 +1221,9 @@ def _classify_route_distance_bm(
     straight = jnp.hypot(pos_xy[..., 0] - target_xy[..., 0], pos_xy[..., 1] - target_xy[..., 1])
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
-    walk_cap = min(int(tables.walk_dist.shape[-1]), int(tables.walk_next.shape[-1]))
-    if area_cap == 0 or walk_cap == 0:
+    walk_rows = min(int(tables.walk_dist.shape[-2]), int(tables.walk_next.shape[-2]))
+    walk_cols = min(int(tables.walk_dist.shape[-1]), int(tables.walk_next.shape[-1]))
+    if area_cap == 0 or walk_rows == 0 or walk_cols == 0:
         ones = jnp.ones(cur_area.shape, dtype=jnp.bool_)
         zeros = jnp.zeros(cur_area.shape, dtype=jnp.bool_)
         return straight.astype(jnp.float32), ones, ones, zeros, zeros
@@ -1165,29 +1233,23 @@ def _classify_route_distance_bm(
     num_areas = tables.num_areas.astype(jnp.int32)
     num_areas_bm = num_areas if num_areas.ndim == 0 else num_areas[:, None]
 
+    tgt_limit = area_cap if tables.walk_target_col is not None else walk_cols
     cur_i = cur_area.astype(jnp.int32)
     tgt_i = target_area.astype(jnp.int32)
-    cur_valid = (cur_i >= 0) & (cur_i < num_areas_bm) & (cur_i < walk_cap)
-    tgt_valid = (tgt_i >= 0) & (tgt_i < num_areas_bm) & (tgt_i < walk_cap)
+    cur_valid = (cur_i >= 0) & (cur_i < num_areas_bm) & (cur_i < walk_rows)
+    tgt_valid = (tgt_i >= 0) & (tgt_i < num_areas_bm) & (tgt_i < tgt_limit)
     same_area = cur_valid & tgt_valid & (cur_i == tgt_i)
 
-    safe_cur = jnp.clip(cur_i, 0, walk_cap - 1)
-    safe_tgt = jnp.clip(tgt_i, 0, walk_cap - 1)
-    if tables.walk_next.ndim == 3:
-        next_area = tables.walk_next[b_idx, safe_cur, safe_tgt].astype(jnp.int32)
-    else:
-        next_area = tables.walk_next[safe_cur, safe_tgt].astype(jnp.int32)
+    safe_cur = jnp.clip(cur_i, 0, walk_rows - 1)
+    safe_tgt = jnp.clip(tgt_i, 0, tgt_limit - 1)
+    next_area = lookup_walk_next(tables, safe_cur, safe_tgt, b_idx=b_idx)
 
-    next_valid = (next_area >= 0) & (next_area < num_areas_bm) & (next_area < area_cap) & (next_area < walk_cap)
-    safe_next = jnp.clip(next_area, 0, min(area_cap, walk_cap) - 1)
+    next_valid = (next_area >= 0) & (next_area < num_areas_bm) & (next_area < area_cap) & (next_area < walk_rows)
+    safe_next = jnp.clip(next_area, 0, min(area_cap, walk_rows) - 1)
     next_center_xy = centers[b_idx, safe_next, :2] if centers.ndim == 3 else centers[safe_next, :2]
 
-    if tables.walk_dist.ndim == 3:
-        cur_walk = tables.walk_dist[b_idx, safe_cur, safe_tgt].astype(jnp.float32)
-        rem_walk = tables.walk_dist[b_idx, safe_next, safe_tgt].astype(jnp.float32)
-    else:
-        cur_walk = tables.walk_dist[safe_cur, safe_tgt].astype(jnp.float32)
-        rem_walk = tables.walk_dist[safe_next, safe_tgt].astype(jnp.float32)
+    cur_walk = lookup_walk_dist(tables, safe_cur, safe_tgt, b_idx=b_idx)
+    rem_walk = lookup_walk_dist(tables, safe_next, safe_tgt, b_idx=b_idx)
 
     walk_ok = (
         cur_valid

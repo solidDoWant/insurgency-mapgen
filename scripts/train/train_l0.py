@@ -49,6 +49,7 @@ from _common import (  # noqa: E402
     resolve_pass_checkpoint_name,
     spawn_pass_replay_export,
     summarize_replay_exit_code,
+    trim_process_heap,
     try_load_core_policy,
     wait_for_replay_exports,
     write_summary_json,
@@ -1288,6 +1289,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         if has_real_exam_specs
         else list(exam_specs)
     )
+    del exam_specs
+    trim_process_heap()
     staged_combat_exam_specs = _resize_map_specs_agents(staged_exam_specs, 2)
     combat_exam_pad_target = (
         compute_common_map_pad_target(staged_combat_exam_specs, unify_rules=True)
@@ -1388,6 +1391,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 curriculum_session = curriculum_sessions.get(session_key)
                 if curriculum_session is None:
+                    if curriculum_sessions:
+                        import jax
+
+                        curriculum_sessions.clear()
+                        jax.clear_caches()
+                        trim_process_heap()
                     session_cfg = (
                         dataclasses.replace(cfg, obs_min_std=obs_min_std_from_meta(_read_checkpoint_meta(resume_from)))
                         if resume_from is not None
@@ -1580,6 +1589,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     "final_metrics": result.final_metrics,
                 }
             )
+            trim_process_heap()
 
         replay_exit_codes = wait_for_replay_exports(replay_exports)
     finally:

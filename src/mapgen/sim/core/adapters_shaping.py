@@ -22,6 +22,7 @@ from mapgen.sim.core.state import (
     TEAM_NONE,
     SimState,
     SimStaticTables,
+    lookup_walk_dist,
 )
 from mapgen.sim.core.step_waypoints import _objective_zone_obs_flags
 
@@ -162,14 +163,8 @@ def _objective_nav_progress_per_agent(
 
     prev_area = prev_state.agents.area_idx.astype(jnp.int32)
     next_area = next_state.agents.area_idx.astype(jnp.int32)
-    safe_prev = jnp.clip(prev_area, 0, area_cap - 1)
-    safe_next = jnp.clip(next_area, 0, area_cap - 1)
-    if tables.walk_dist.ndim == 3:
-        prev_d = tables.walk_dist[b_idx[:, None], safe_prev, obj_area[:, None]].astype(jnp.float32)
-        next_d = tables.walk_dist[b_idx[:, None], safe_next, obj_area[:, None]].astype(jnp.float32)
-    else:
-        prev_d = tables.walk_dist[safe_prev, obj_area[:, None]].astype(jnp.float32)
-        next_d = tables.walk_dist[safe_next, obj_area[:, None]].astype(jnp.float32)
+    prev_d = lookup_walk_dist(tables, prev_area, obj_area[:, None], b_idx=b_idx[:, None])
+    next_d = lookup_walk_dist(tables, next_area, obj_area[:, None], b_idx=b_idx[:, None])
 
     same_stage = (prev_state.objectives.stage == next_state.objectives.stage)[:, None]
     both_alive = prev_state.agents.alive & next_state.agents.alive

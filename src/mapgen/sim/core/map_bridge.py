@@ -93,6 +93,7 @@ from mapgen.sim.core.map_bridge_nav import (
     _build_spawn_slots,  # noqa: F401
     _build_zones_and_rules,
     _collect_nav_target_indices,  # noqa: F401
+    _compute_compact_walk_matrices,
     _compute_walk_matrices,  # noqa: F401
     _compute_walk_matrices_jax,  # noqa: F401
     _compute_walk_matrices_with_hints,
@@ -739,17 +740,32 @@ def _map_spec_from_world_with_hints(
         edge_dst=edge_dst_raw,
         extra_routed_areas=extra_routed_order_areas if num_areas > max_all_pairs_areas else 0,
     )
-    walk_next_j, walk_dist_j, walk_next_hint, walk_dist_hint = _compute_walk_matrices_with_hints(
-        num_areas,
-        edge_src_raw,
-        edge_dst_raw,
-        edge_dist_raw,
-        resolved_caps.areas,
-        max_all_pairs_areas=max_all_pairs_areas,
-        target_indices=all_target_indices if num_areas > max_all_pairs_areas else None,
-        device=device,
-        collect_hints=collect_cache_hints,
-    )
+    walk_target_col_j: jax.Array | None = None
+    walk_target_areas_j: jax.Array | None = None
+    if num_areas > max_all_pairs_areas:
+        walk_next_j, walk_dist_j, walk_target_col_j, walk_target_areas_j = _compute_compact_walk_matrices(
+            num_areas,
+            edge_src_raw,
+            edge_dst_raw,
+            edge_dist_raw,
+            resolved_caps.areas,
+            target_indices=all_target_indices,
+            device=device,
+        )
+        walk_next_hint = None
+        walk_dist_hint = None
+    else:
+        walk_next_j, walk_dist_j, walk_next_hint, walk_dist_hint = _compute_walk_matrices_with_hints(
+            num_areas,
+            edge_src_raw,
+            edge_dst_raw,
+            edge_dist_raw,
+            resolved_caps.areas,
+            max_all_pairs_areas=max_all_pairs_areas,
+            target_indices=None,
+            device=device,
+            collect_hints=collect_cache_hints,
+        )
     with device_ctx:
         weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(weapon_stats_doc))
     door_bounds, door_valid, door_player_openable, brk_bounds, brk_kind, brk_valid = _build_door_and_breakable_arrays(
@@ -805,6 +821,8 @@ def _map_spec_from_world_with_hints(
         area_grid=area_grid_j,
         area_grid_meta=area_grid_meta_j,
         foliage_spheres=None if resolved_foliage is None else _put_array(resolved_foliage, np.float32, device),
+        walk_target_col=walk_target_col_j,
+        walk_target_areas=walk_target_areas_j,
     )
 
     spec = MapSpec(
@@ -936,6 +954,7 @@ class CommonMapPadTarget:
     optional_field_shapes: tuple[tuple[str, tuple[int, ...]], ...] = ()
     sight_bvh_shape: tuple[int, int, int] | None = None
     unified_rules: ObjectiveRules | None = None
+    walk_cols: int | None = None
 
 
 _OPTIONAL_PAD_FILL_VALUES: Final[tuple[tuple[str, float | int | bool], ...]] = (
@@ -1113,11 +1132,18 @@ def compute_common_map_pad_target(
     unified_rules = (
         replace(specs[0].rules, num_stages=max_stages, stage_is_cache=(False,) * max_stages) if unify_rules else None
     )
+    any_compact_walk = any(t.walk_target_col is not None for t in tables_list)
+    walk_cols: int | None = (
+        max(max(int(t.walk_next.shape[-1]), int(t.walk_dist.shape[-1])) for t in tables_list)
+        if any_compact_walk
+        else None
+    )
     return CommonMapPadTarget(
         caps=max_caps,
         optional_field_shapes=tuple(optional_shapes),
         sight_bvh_shape=sight_bvh_shape,
         unified_rules=unified_rules,
+        walk_cols=walk_cols,
     )
 
 
@@ -1129,6 +1155,7 @@ def pad_sim_static_tables(
 ) -> SimStaticTables:
     """Pad a single :class:`SimStaticTables` on-the-fly to ``target`` on ``device`` (CPU by default)."""
     max_caps = target.caps
+    target_walk_cols = max_caps.areas if target.walk_cols is None else int(target.walk_cols)
     updates: dict[str, Any] = {
         "area_centers": _pad_nd_jax(tables.area_centers, (max_caps.areas, 3), fill_value=0.0, device=device),
         "area_rects": _pad_nd_jax(tables.area_rects, (max_caps.areas, 4), fill_value=0.0, device=device),
@@ -1137,12 +1164,33 @@ def pad_sim_static_tables(
         "edge_dst": _pad_nd_jax(tables.edge_dst, (max_caps.edges,), fill_value=NO_INDEX, device=device),
         "edge_flags": _pad_nd_jax(tables.edge_flags, (max_caps.edges,), fill_value=0, device=device),
         "walk_next": _pad_nd_jax(
-            tables.walk_next, (max_caps.areas, max_caps.areas), fill_value=NO_INDEX, device=device
+            tables.walk_next, (max_caps.areas, target_walk_cols), fill_value=NO_INDEX, device=device
         ),
         "walk_dist": _pad_nd_jax(
-            tables.walk_dist, (max_caps.areas, max_caps.areas), fill_value=float("inf"), device=device
+            tables.walk_dist, (max_caps.areas, target_walk_cols), fill_value=float("inf"), device=device
         ),
     }
+    if target.walk_cols is not None:
+        if tables.walk_target_col is not None:
+            updates["walk_target_col"] = _pad_nd_jax(
+                tables.walk_target_col, (max_caps.areas,), fill_value=NO_INDEX, device=device
+            )
+        else:
+            orig_cols = int(tables.walk_next.shape[-1])
+            identity_col = np.full((max_caps.areas,), NO_INDEX, dtype=np.int32)
+            identity_col[:orig_cols] = np.arange(orig_cols, dtype=np.int32)
+            target_dev = jax.devices("cpu")[0] if device is None else device
+            updates["walk_target_col"] = jax.device_put(identity_col, target_dev)
+        if tables.walk_target_areas is not None:
+            updates["walk_target_areas"] = _pad_nd_jax(
+                tables.walk_target_areas, (target_walk_cols,), fill_value=NO_INDEX, device=device
+            )
+        else:
+            orig_cols = int(tables.walk_next.shape[-1])
+            identity_areas = np.full((target_walk_cols,), NO_INDEX, dtype=np.int32)
+            identity_areas[:orig_cols] = np.arange(orig_cols, dtype=np.int32)
+            target_dev = jax.devices("cpu")[0] if device is None else device
+            updates["walk_target_areas"] = jax.device_put(identity_areas, target_dev)
     for attr, target_shape in target.optional_field_shapes:
         val = getattr(tables, attr)
         if val is not None:
@@ -1194,6 +1242,17 @@ def _spec_matches_pad_target(spec: MapSpec, pad_target: CommonMapPadTarget) -> b
     """Return True when ``spec`` already satisfies ``pad_target`` caps, table shapes, BVH, and rules."""
     t = spec.tables
     c = pad_target.caps
+    walk_cols = c.areas if pad_target.walk_cols is None else int(pad_target.walk_cols)
+    walk_meta_ok = (
+        (t.walk_target_col is None and t.walk_target_areas is None)
+        if pad_target.walk_cols is None
+        else (
+            t.walk_target_col is not None
+            and tuple(t.walk_target_col.shape) == (c.areas,)
+            and t.walk_target_areas is not None
+            and tuple(t.walk_target_areas.shape) == (walk_cols,)
+        )
+    )
     required_ok = (
         spec.config.caps == c
         and tuple(t.area_centers.shape) == (c.areas, 3)
@@ -1202,8 +1261,9 @@ def _spec_matches_pad_target(spec: MapSpec, pad_target: CommonMapPadTarget) -> b
         and tuple(t.edge_src.shape) == (c.edges,)
         and tuple(t.edge_dst.shape) == (c.edges,)
         and tuple(t.edge_flags.shape) == (c.edges,)
-        and tuple(t.walk_next.shape) == (c.areas, c.areas)
-        and tuple(t.walk_dist.shape) == (c.areas, c.areas)
+        and tuple(t.walk_next.shape) == (c.areas, walk_cols)
+        and tuple(t.walk_dist.shape) == (c.areas, walk_cols)
+        and walk_meta_ok
     )
     if not required_ok:
         return False

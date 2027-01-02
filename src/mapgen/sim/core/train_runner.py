@@ -138,6 +138,7 @@ from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.map import read_sim_map
 from mapgen.sim.rl_norm import DEFAULT_OBS_MIN_STD, obs_min_std_from_meta
 from mapgen.sim.rl_trainer_core import TrainerConfig, TrainState, init_train_state
+from mapgen.workerpool import trim_heap
 
 
 def _resolve_map_specs(
@@ -173,6 +174,7 @@ def _resolve_map_specs(
             )
             for spec in specs
         ]
+    trim_heap()
     return specs
 
 
@@ -600,6 +602,7 @@ def _train_core(
         except BaseException:
             _write_stages_status(run_dir, level, "failed", last_step)
             raise
+    trim_heap()
     return CoreTrainResult(
         level=level,
         run_dir=run_dir,

@@ -47,6 +47,8 @@ from mapgen.sim.core.state import (
     STANCE_CROUCH,
     TEAM_INSURGENT,
     TEAM_SECURITY,
+    lookup_walk_dist,
+    lookup_walk_next,
 )
 from mapgen.sim.env_contract import RolloutCarry, rollout_scan
 from mapgen.sim.hullfield import CELL, LAYERS, STEP_HEIGHT, HullField
@@ -429,21 +431,29 @@ def test_large_map_multihop_walk_routing_targets_objectives_and_spawns() -> None
     )
 
     spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=0, max_all_pairs_areas=256)
-    wn = np.asarray(spec.tables.walk_next)
-    wd = np.asarray(spec.tables.walk_dist)
+    assert spec.tables.walk_target_col is not None
+    assert spec.tables.walk_next.shape == (512, 64)
+    assert spec.tables.walk_dist.shape == (512, 64)
+
+    def _wn(src: int, dst: int) -> int:
+        return int(lookup_walk_next(spec.tables, jnp.int32(src), jnp.int32(dst)))
+
+    def _wd(src: int, dst: int) -> float:
+        return float(lookup_walk_dist(spec.tables, jnp.int32(src), jnp.int32(dst)))
+
     # Multi-hop route from spawn 0 to stage-0 objective 150 and stage-1 cache 280.
-    assert int(wn[0, 150]) == 1
-    assert np.isclose(float(wd[0, 150]), 15000.0, atol=1e-1)
-    assert int(wn[0, 280]) == 1
-    assert np.isclose(float(wd[0, 280]), 28000.0, atol=1e-1)
+    assert _wn(0, 150) == 1
+    assert np.isclose(_wd(0, 150), 15000.0, atol=1e-1)
+    assert _wn(0, 280) == 1
+    assert np.isclose(_wd(0, 280), 28000.0, atol=1e-1)
     # Asymmetric reverse route exists from 200 back to spawn 100, but not from 250 back to 0.
-    assert int(wn[200, 100]) == 199
-    assert np.isclose(float(wd[200, 100]), 10000.0, atol=1e-1)
-    assert int(wn[250, 0]) == NO_INDEX
-    assert np.isinf(float(wd[250, 0]))
+    assert _wn(200, 100) == 199
+    assert np.isclose(_wd(200, 100), 10000.0, atol=1e-1)
+    assert _wn(250, 0) == NO_INDEX
+    assert np.isinf(_wd(250, 0))
     # Diagonal entries remain self-routed with zero distance.
-    assert int(wn[150, 150]) == 150
-    assert float(wd[150, 150]) == 0.0
+    assert _wn(150, 150) == 150
+    assert _wd(150, 150) == 0.0
     _assert_no_64bit_leaves(spec.tables)
 
 
@@ -986,12 +996,10 @@ def test_disconnected_roof_above_objective_routes_to_reachable_floor_area() -> N
             shift_to_origin=False,
             max_all_pairs_areas=max_all_pairs,
         )
-        wn = np.asarray(spec.tables.walk_next)
-        wd = np.asarray(spec.tables.walk_dist)
-        assert int(wn[0, 2]) == 1
-        assert np.isfinite(float(wd[0, 2]))
-        assert int(wn[0, 3]) == NO_INDEX
-        assert int(wn[0, 4]) == NO_INDEX
+        assert int(lookup_walk_next(spec.tables, jnp.int32(0), jnp.int32(2))) == 1
+        assert np.isfinite(float(lookup_walk_dist(spec.tables, jnp.int32(0), jnp.int32(2))))
+        assert int(lookup_walk_next(spec.tables, jnp.int32(0), jnp.int32(3))) == NO_INDEX
+        assert int(lookup_walk_next(spec.tables, jnp.int32(0), jnp.int32(4))) == NO_INDEX
 
         params = default_scripted_params(spec.tables, spec.rules)
         assert params.objective_areas is not None
@@ -1220,8 +1228,8 @@ def test_midair_objective_position_uses_precomputed_reachable_objective_area_idx
         )
         assert spec.tables.objective_area_idx is not None
         assert int(spec.tables.objective_area_idx[0]) == 2
-        assert np.isfinite(float(np.asarray(spec.tables.walk_dist)[0, 2]))
-        assert int(np.asarray(spec.tables.walk_next)[0, 2]) == 1
+        assert np.isfinite(float(lookup_walk_dist(spec.tables, jnp.int32(0), jnp.int32(2))))
+        assert int(lookup_walk_next(spec.tables, jnp.int32(0), jnp.int32(2))) == 1
 
         state, _ = sim_reset(jax.random.key(77), spec.tables, spec.config, batch_size=1, rules=spec.rules)
         st_prev = state._replace(

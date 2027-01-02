@@ -74,36 +74,36 @@ class _NavTableCfg:
     grid_size: int
     k_slots: int
     area_cap: int
+    walk_cols: int
     num_rays: int
     batched_grid: bool
     batched_centers: bool
     batched_rects: bool
     batched_walk_next: bool
     batched_walk_dist: bool
+    has_walk_target_col: bool
+    batched_walk_target_col: bool
 
 
 def supports_pallas_scripted_policy(tables: SimStaticTables) -> bool:
     """Return ``True`` when ``tables`` has valid ``area_grid`` and non-empty nav tables."""
-    if not supports_pallas_area_grid(tables):
-        return False
-    if tables.area_centers.ndim not in (2, 3):
+    if not supports_pallas_area_grid(tables) or tables.area_centers.ndim not in (2, 3):
         return False
     area_cap = int(tables.area_centers.shape[-2])
-    if area_cap < 1:
+    if area_cap < 1 or tables.area_rects.ndim not in (2, 3) or int(tables.area_rects.shape[-2]) != area_cap:
         return False
-    if tables.area_rects.ndim not in (2, 3) or int(tables.area_rects.shape[-2]) != area_cap:
-        return False
+    walk_cols = int(tables.walk_next.shape[-1]) if tables.walk_next.ndim in (2, 3) else 0
     if (
-        tables.walk_next.ndim not in (2, 3)
+        walk_cols < 1
         or int(tables.walk_next.shape[-2]) != area_cap
-        or int(tables.walk_next.shape[-1]) != area_cap
+        or tables.walk_dist.ndim not in (2, 3)
+        or int(tables.walk_dist.shape[-2]) != area_cap
+        or int(tables.walk_dist.shape[-1]) != walk_cols
     ):
         return False
-    return (
-        tables.walk_dist.ndim in (2, 3)
-        and int(tables.walk_dist.shape[-2]) == area_cap
-        and int(tables.walk_dist.shape[-1]) == area_cap
-    )
+    if tables.walk_target_col is None:
+        return walk_cols == area_cap
+    return tables.walk_target_col.ndim in (1, 2) and int(tables.walk_target_col.shape[-1]) == area_cap
 
 
 def resolve_scripted_use_pallas(
@@ -671,15 +671,72 @@ def scripted_perception_lof_pallas(
     )
 
 
+def _triton_lookup_walk_dist(
+    walk_dist_ref: Any,
+    walk_target_col_ref: Any,
+    *,
+    src: jax.Array,
+    dst: jax.Array,
+    b_idx: jax.Array,
+    n_areas: jax.Array,
+    mask: jax.Array,
+    cfg: _NavTableCfg,
+    load_fn: Any,
+) -> jax.Array:
+    """Look up ``walk_dist[src, dst]`` in registers for dense or compact walk tables."""
+    pos_inf = jnp.float32(jnp.inf)
+    safe_src = jnp.clip(src, jnp.int32(0), jnp.int32(cfg.area_cap - 1))
+    safe_dst = jnp.clip(dst, jnp.int32(0), jnp.int32(cfg.area_cap - 1))
+    row = b_idx * jnp.int32(cfg.area_cap) + safe_src if cfg.batched_walk_dist else safe_src
+    if not cfg.has_walk_target_col:
+        return load_fn(walk_dist_ref.at[row, safe_dst], mask=mask, other=pos_inf)
+    wtc_idx = b_idx * jnp.int32(cfg.area_cap) + safe_dst if cfg.batched_walk_target_col else safe_dst
+    col = load_fn(walk_target_col_ref.at[wtc_idx], mask=mask, other=jnp.int32(NO_INDEX))
+    col_ok = mask & (col >= jnp.int32(0)) & (col < jnp.int32(cfg.walk_cols))
+    safe_col = jnp.clip(col, jnp.int32(0), jnp.int32(cfg.walk_cols - 1))
+    raw = load_fn(walk_dist_ref.at[row, safe_col], mask=col_ok, other=pos_inf)
+    same = mask & (src == dst) & (src >= jnp.int32(0)) & (src < n_areas)
+    return jnp.where(same, jnp.float32(0.0), jnp.where(col_ok, raw, pos_inf))
+
+
+def _triton_lookup_walk_next(
+    walk_next_ref: Any,
+    walk_target_col_ref: Any,
+    *,
+    src: jax.Array,
+    dst: jax.Array,
+    b_idx: jax.Array,
+    n_areas: jax.Array,
+    mask: jax.Array,
+    cfg: _NavTableCfg,
+    load_fn: Any,
+) -> jax.Array:
+    """Look up ``walk_next[src, dst]`` in registers for dense or compact walk tables."""
+    no_idx = jnp.int32(NO_INDEX)
+    safe_src = jnp.clip(src, jnp.int32(0), jnp.int32(cfg.area_cap - 1))
+    safe_dst = jnp.clip(dst, jnp.int32(0), jnp.int32(cfg.area_cap - 1))
+    row = b_idx * jnp.int32(cfg.area_cap) + safe_src if cfg.batched_walk_next else safe_src
+    if not cfg.has_walk_target_col:
+        return load_fn(walk_next_ref.at[row, safe_dst], mask=mask, other=no_idx)
+    wtc_idx = b_idx * jnp.int32(cfg.area_cap) + safe_dst if cfg.batched_walk_target_col else safe_dst
+    col = load_fn(walk_target_col_ref.at[wtc_idx], mask=mask, other=no_idx)
+    col_ok = mask & (col >= jnp.int32(0)) & (col < jnp.int32(cfg.walk_cols))
+    safe_col = jnp.clip(col, jnp.int32(0), jnp.int32(cfg.walk_cols - 1))
+    raw = load_fn(walk_next_ref.at[row, safe_col], mask=col_ok, other=no_idx)
+    same = mask & (src == dst) & (src >= jnp.int32(0)) & (src < n_areas)
+    return jnp.where(same, src, jnp.where(col_ok, raw, no_idx))
+
+
 def _triton_eval_reachable_candidate(
     centers_ref: Any,
     walk_dist_ref: Any,
+    walk_target_col_ref: Any,
     cand: jax.Array,
     *,
     lpx: jax.Array,
     lpy: jax.Array,
     lpz: jax.Array,
-    anchor_row: jax.Array,
+    safe_anchor: jax.Array,
     b_idx: jax.Array,
     n_areas: jax.Array,
     active: jax.Array,
@@ -699,7 +756,17 @@ def _triton_eval_reachable_candidate(
     dx, dy = lpx - cx, lpy - cy
     dz = (lpz - cz) * jnp.float32(_Z_DISTANCE_WEIGHT)
     d2 = dx * dx + dy * dy + dz * dz
-    wd = load_fn(walk_dist_ref.at[anchor_row, safe_c], mask=c_valid, other=jnp.float32(jnp.inf))
+    wd = _triton_lookup_walk_dist(
+        walk_dist_ref,
+        walk_target_col_ref,
+        src=safe_anchor,
+        dst=safe_c,
+        b_idx=b_idx,
+        n_areas=n_areas,
+        mask=c_valid,
+        cfg=cfg,
+        load_fn=load_fn,
+    )
     c_reach = c_valid & jnp.isfinite(wd)
 
     better_r = c_reach & ((~has_r) | (d2 < best_r_d2))
@@ -715,7 +782,7 @@ def _triton_eval_reachable_candidate(
 
 
 def _triton_area_grid_lookup(
-    refs: tuple[Any, Any, Any, Any, Any, Any, Any],
+    refs: tuple[Any, Any, Any, Any, Any, Any, Any, Any],
     *,
     safe_idx: jax.Array,
     b_idx: jax.Array,
@@ -729,7 +796,16 @@ def _triton_area_grid_lookup(
     load_fn: Any,
 ) -> jax.Array:
     """Resolve Z-weighted nearest reachable area via ``area_grid`` K-slot loop in registers."""
-    grid_ref, meta_ref, centers_ref, walk_dist_ref, num_areas_ref, engage_xyz_ref, raw_anchor_xyz_ref = refs
+    (
+        grid_ref,
+        meta_ref,
+        centers_ref,
+        walk_dist_ref,
+        walk_target_col_ref,
+        num_areas_ref,
+        engage_xyz_ref,
+        raw_anchor_xyz_ref,
+    ) = refs
     zero = jnp.float32(0.0)
     pos_inf = jnp.float32(jnp.inf)
     i32_zero = jnp.zeros((PALLAS_BLOCK_SIZE,), dtype=jnp.int32)
@@ -746,7 +822,6 @@ def _triton_area_grid_lookup(
     lpz = jnp.where(use_engage, eng_z, anc_z)
     lookup_anchor = jnp.where(use_engage, safe_cur, obj_goal_area)
     safe_anchor = jnp.clip(lookup_anchor, jnp.int32(0), jnp.int32(cfg.area_cap - 1))
-    anchor_row = b_idx * jnp.int32(cfg.area_cap) + safe_anchor if cfg.batched_walk_dist else safe_anchor
 
     min_x = load_fn(meta_ref.at[b_idx, 0], mask=need_lookup, other=zero)
     min_y = load_fn(meta_ref.at[b_idx, 1], mask=need_lookup, other=zero)
@@ -778,11 +853,12 @@ def _triton_area_grid_lookup(
         return _triton_eval_reachable_candidate(
             centers_ref,
             walk_dist_ref,
+            walk_target_col_ref,
             cand,
             lpx=lpx,
             lpy=lpy,
             lpz=lpz,
-            anchor_row=anchor_row,
+            safe_anchor=safe_anchor,
             b_idx=b_idx,
             n_areas=n_areas,
             active=need_lookup,
@@ -798,11 +874,12 @@ def _triton_area_grid_lookup(
     _, best_r_a, has_r, _, best_v_a, has_v = _triton_eval_reachable_candidate(
         centers_ref,
         walk_dist_ref,
+        walk_target_col_ref,
         anchor_cand,
         lpx=lpx,
         lpy=lpy,
         lpz=lpz,
-        anchor_row=anchor_row,
+        safe_anchor=safe_anchor,
         b_idx=b_idx,
         n_areas=n_areas,
         active=need_lookup,
@@ -859,7 +936,7 @@ def _triton_portal_midpoint(
 
 
 def _triton_nav_hop_and_portal(
-    refs: tuple[Any, Any, Any, Any, Any],
+    refs: tuple[Any, Any, Any, Any, Any, Any, Any],
     *,
     px: jax.Array,
     py: jax.Array,
@@ -879,18 +956,33 @@ def _triton_nav_hop_and_portal(
     load_fn: Any,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Resolve ``(nav_tx, nav_ty, hop_z, has_hop_for_jump, goal_area_z)`` in registers."""
-    centers_ref, rects_ref, walk_next_ref, walk_dist_ref, held_wp_ref = refs
+    centers_ref, rects_ref, walk_next_ref, walk_dist_ref, walk_target_col_ref, num_areas_ref, held_wp_ref = refs
     zero = jnp.float32(0.0)
-    pos_inf = jnp.float32(jnp.inf)
     safe_goal = jnp.clip(goal_area, jnp.int32(0), jnp.int32(cfg.area_cap - 1))
     safe_obj_goal = jnp.clip(obj_goal_area, jnp.int32(0), jnp.int32(cfg.area_cap - 1))
+    n_areas = load_fn(num_areas_ref.at[b_idx], mask=is_live, other=jnp.int32(0))
 
-    wn_row = b_idx * jnp.int32(cfg.area_cap) + safe_cur if cfg.batched_walk_next else safe_cur
-    raw_next = load_fn(walk_next_ref.at[wn_row, safe_goal], mask=is_live, other=jnp.int32(NO_INDEX))
-    raw_obj_next = load_fn(
-        walk_next_ref.at[wn_row, safe_obj_goal],
+    raw_next = _triton_lookup_walk_next(
+        walk_next_ref,
+        walk_target_col_ref,
+        src=safe_cur,
+        dst=safe_goal,
+        b_idx=b_idx,
+        n_areas=n_areas,
+        mask=is_live,
+        cfg=cfg,
+        load_fn=load_fn,
+    )
+    raw_obj_next = _triton_lookup_walk_next(
+        walk_next_ref,
+        walk_target_col_ref,
+        src=safe_cur,
+        dst=safe_obj_goal,
+        b_idx=b_idx,
+        n_areas=n_areas,
         mask=is_live & use_anchor_spread,
-        other=jnp.int32(NO_INDEX),
+        cfg=cfg,
+        load_fn=load_fn,
     )
     direct_next = jnp.where(
         (goal_area >= jnp.int32(0)) & (goal_area < jnp.int32(cfg.area_cap)), raw_next, jnp.int32(NO_INDEX)
@@ -950,10 +1042,28 @@ def _triton_nav_hop_and_portal(
         & (held_wp < jnp.int32(cfg.area_cap))
     )
     safe_held = jnp.clip(held_wp, jnp.int32(0), jnp.int32(cfg.area_cap - 1))
-    wd_cur_row = b_idx * jnp.int32(cfg.area_cap) + safe_cur if cfg.batched_walk_dist else safe_cur
-    wd_held_row = b_idx * jnp.int32(cfg.area_cap) + safe_held if cfg.batched_walk_dist else safe_held
-    wd_cur = load_fn(walk_dist_ref.at[wd_cur_row, safe_obj_goal], mask=held_wp_valid, other=pos_inf)
-    wd_held = load_fn(walk_dist_ref.at[wd_held_row, safe_obj_goal], mask=held_wp_valid, other=pos_inf)
+    wd_cur = _triton_lookup_walk_dist(
+        walk_dist_ref,
+        walk_target_col_ref,
+        src=safe_cur,
+        dst=safe_obj_goal,
+        b_idx=b_idx,
+        n_areas=n_areas,
+        mask=held_wp_valid,
+        cfg=cfg,
+        load_fn=load_fn,
+    )
+    wd_held = _triton_lookup_walk_dist(
+        walk_dist_ref,
+        walk_target_col_ref,
+        src=safe_held,
+        dst=safe_obj_goal,
+        b_idx=b_idx,
+        n_areas=n_areas,
+        mask=held_wp_valid,
+        cfg=cfg,
+        load_fn=load_fn,
+    )
     use_held_wp = held_wp_valid & jnp.isfinite(wd_held) & ((~jnp.isfinite(wd_cur)) | (wd_held <= wd_cur))
     held_c_row = b_idx * jnp.int32(cfg.area_cap) + safe_held if cfg.batched_centers else safe_held
     held_x = load_fn(centers_ref.at[held_c_row, 0], mask=use_held_wp, other=zero)
@@ -1044,6 +1154,7 @@ def _triton_nav_steer_active_block(
         rects_ref,
         walk_next_ref,
         walk_dist_ref,
+        walk_target_col_ref,
         num_areas_ref,
         pos_ref,
         vel_xy_ref,
@@ -1088,7 +1199,16 @@ def _triton_nav_steer_active_block(
     resolved_area = jax.lax.cond(
         _any_lane_triton(need_lookup),
         lambda: _triton_area_grid_lookup(
-            (grid_ref, meta_ref, centers_ref, walk_dist_ref, num_areas_ref, engage_xyz_ref, raw_anchor_xyz_ref),
+            (
+                grid_ref,
+                meta_ref,
+                centers_ref,
+                walk_dist_ref,
+                walk_target_col_ref,
+                num_areas_ref,
+                engage_xyz_ref,
+                raw_anchor_xyz_ref,
+            ),
             safe_idx=safe_idx,
             b_idx=b_idx,
             safe_cur=safe_cur,
@@ -1128,7 +1248,7 @@ def _triton_nav_steer_active_block(
     use_patrol_hold = use_custom_goal & (~use_rally_obj)
 
     nav_tx, nav_ty, hop_z, has_hop_for_jump, goal_area_z = _triton_nav_hop_and_portal(
-        (centers_ref, rects_ref, walk_next_ref, walk_dist_ref, held_wp_ref),
+        (centers_ref, rects_ref, walk_next_ref, walk_dist_ref, walk_target_col_ref, num_areas_ref, held_wp_ref),
         px=px,
         py=py,
         raw_area=raw_area,
@@ -1205,6 +1325,7 @@ def _make_nav_steer_kernel(
         rects_ref: Any,
         walk_next_ref: Any,
         walk_dist_ref: Any,
+        walk_target_col_ref: Any,
         num_areas_ref: Any,
         pos_ref: Any,
         vel_xy_ref: Any,
@@ -1245,6 +1366,7 @@ def _make_nav_steer_kernel(
             rects_ref,
             walk_next_ref,
             walk_dist_ref,
+            walk_target_col_ref,
             num_areas_ref,
             pos_ref,
             vel_xy_ref,
@@ -1299,6 +1421,7 @@ def _flatten_nav_tables(
     jax.Array,
     jax.Array,
     jax.Array,
+    jax.Array,
 ]:
     """Flatten batched/unbatched nav tables into 2D buffers and build ``_NavTableCfg``."""
     assert tables.area_grid is not None
@@ -1310,12 +1433,15 @@ def _flatten_nav_tables(
     walk_next = tables.walk_next.astype(jnp.int32)
     walk_dist = tables.walk_dist.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
+    walk_cols = int(walk_next.shape[-1])
 
     batched_grid = area_grid.ndim == 4
     batched_centers = centers.ndim == 3
     batched_rects = rects.ndim == 3
     batched_walk_next = walk_next.ndim == 3
     batched_walk_dist = walk_dist.ndim == 3
+    has_walk_target_col = tables.walk_target_col is not None
+    batched_walk_target_col = False
 
     if batched_grid:
         grid_size, k_slots = int(area_grid.shape[1]), int(area_grid.shape[3])
@@ -1328,8 +1454,14 @@ def _flatten_nav_tables(
 
     centers_2d = centers.reshape(batch_size * area_cap, 3) if batched_centers else centers
     rects_2d = rects.reshape(batch_size * area_cap, 4) if batched_rects else rects
-    walk_next_2d = walk_next.reshape(batch_size * area_cap, area_cap) if batched_walk_next else walk_next
-    walk_dist_2d = walk_dist.reshape(batch_size * area_cap, area_cap) if batched_walk_dist else walk_dist
+    walk_next_2d = walk_next.reshape(batch_size * area_cap, walk_cols) if batched_walk_next else walk_next
+    walk_dist_2d = walk_dist.reshape(batch_size * area_cap, walk_cols) if batched_walk_dist else walk_dist
+    if tables.walk_target_col is not None:
+        wtc = tables.walk_target_col.astype(jnp.int32)
+        batched_walk_target_col = wtc.ndim == 2
+        walk_target_col_1d = wtc.reshape(batch_size * area_cap) if batched_walk_target_col else wtc.reshape(area_cap)
+    else:
+        walk_target_col_1d = jnp.full((1,), NO_INDEX, dtype=jnp.int32)
     num_areas_arr = tables.num_areas.astype(jnp.int32)
     num_areas_1d = (
         jnp.broadcast_to(num_areas_arr[None], (batch_size,))
@@ -1342,14 +1474,27 @@ def _flatten_nav_tables(
         grid_size=grid_size,
         k_slots=k_slots,
         area_cap=area_cap,
+        walk_cols=walk_cols,
         num_rays=num_rays,
         batched_grid=batched_grid,
         batched_centers=batched_centers,
         batched_rects=batched_rects,
         batched_walk_next=batched_walk_next,
         batched_walk_dist=batched_walk_dist,
+        has_walk_target_col=has_walk_target_col,
+        batched_walk_target_col=batched_walk_target_col,
     )
-    return cfg, grid_2d, meta_2d, centers_2d, rects_2d, walk_next_2d, walk_dist_2d, num_areas_1d
+    return (
+        cfg,
+        grid_2d,
+        meta_2d,
+        centers_2d,
+        rects_2d,
+        walk_next_2d,
+        walk_dist_2d,
+        walk_target_col_1d,
+        num_areas_1d,
+    )
 
 
 def scripted_nav_steer_pallas(
@@ -1394,9 +1539,17 @@ def scripted_nav_steer_pallas(
         )
 
     num_rays = int(ray_ring.shape[-2])
-    cfg, grid_2d, meta_2d, centers_2d, rects_2d, walk_next_2d, walk_dist_2d, num_areas_1d = _flatten_nav_tables(
-        tables, batch_size=batch_size, num_agents=num_agents, num_rays=num_rays
-    )
+    (
+        cfg,
+        grid_2d,
+        meta_2d,
+        centers_2d,
+        rects_2d,
+        walk_next_2d,
+        walk_dist_2d,
+        walk_target_col_1d,
+        num_areas_1d,
+    ) = _flatten_nav_tables(tables, batch_size=batch_size, num_agents=num_agents, num_rays=num_rays)
     arrive_arr = jnp.asarray(arrive_radius, dtype=jnp.float32)
     arrive_1d = (
         jnp.broadcast_to(arrive_arr[None], (batch_size,)) if arrive_arr.ndim == 0 else arrive_arr.reshape(batch_size)
@@ -1445,6 +1598,7 @@ def scripted_nav_steer_pallas(
         rects_2d,
         walk_next_2d,
         walk_dist_2d,
+        walk_target_col_1d,
         num_areas_1d,
         pos.astype(jnp.float32).reshape(total_agents, 3),
         vel_xy.astype(jnp.float32).reshape(total_agents, 2),

@@ -362,6 +362,7 @@ extern "C" __global__ void cuda_obs_agents_kernel(
     const float* __restrict__ zones,
     const float* __restrict__ centers,
     const int32_t* __restrict__ walk_next,
+    const int32_t* __restrict__ walk_target_col,
     const int32_t* __restrict__ num_areas,
     const int32_t* __restrict__ obj_area_idx,
     const float* __restrict__ yaw_noise_arr,
@@ -406,9 +407,12 @@ extern "C" __global__ void cuda_obs_agents_kernel(
     int32_t zone_cols,
     int32_t has_nav,
     int32_t area_cap,
-    int32_t walk_cap,
+    int32_t walk_rows,
+    int32_t walk_cols,
     int32_t centers_batched,
     int32_t walk_batched,
+    int32_t has_walk_target_col,
+    int32_t wtc_batched,
     int32_t has_obj_area_idx,
     int32_t obj_area_idx_batched,
     int32_t obj_area_idx_len,
@@ -852,11 +856,26 @@ extern "C" __global__ void cuda_obs_agents_kernel(
                 goal_area = best_a;
             }
 
-            bool cur_valid = (cur_area >= 0) && (cur_area < walk_cap);
-            bool goal_valid = (goal_area >= 0) && (goal_area < walk_cap);
+            int32_t goal_limit = (has_walk_target_col != 0) ? area_cap : walk_cols;
+            bool cur_valid = (cur_area >= 0) && (cur_area < walk_rows);
+            bool goal_valid = (goal_area >= 0) && (goal_area < goal_limit);
             if (cur_valid && goal_valid) {
-                int32_t w_row = walk_batched ? (b * walk_cap + cur_area) : cur_area;
-                int32_t direct_next = walk_next[w_row * walk_cap + goal_area];
+                int32_t direct_next = K_NO_INDEX;
+                if (has_walk_target_col != 0) {
+                    if (cur_area == goal_area && cur_area < num_areas[b]) {
+                        direct_next = cur_area;
+                    } else {
+                        int32_t wtc_idx = wtc_batched ? (b * area_cap + goal_area) : goal_area;
+                        int32_t col = walk_target_col[wtc_idx];
+                        if (col >= 0 && col < walk_cols) {
+                            int32_t w_row = walk_batched ? (b * walk_rows + cur_area) : cur_area;
+                            direct_next = walk_next[w_row * walk_cols + col];
+                        }
+                    }
+                } else {
+                    int32_t w_row = walk_batched ? (b * walk_rows + cur_area) : cur_area;
+                    direct_next = walk_next[w_row * walk_cols + goal_area];
+                }
                 bool held_valid = (held_wp >= 0) && (held_wp < area_cap);
                 int32_t raw_next = held_valid ? held_wp : direct_next;
                 bool next_valid = (raw_next >= 0) && (raw_next < area_cap);
@@ -1159,7 +1178,7 @@ def build_obs_agents_cuda(
         fired=fired,
         enemy_yaw_known=enemy_yaw_known,
     )
-    obj_meta, (zones_2d, centers_2d, walk_2d, num_areas_1d, oa_idx_1d, obj_mask_2d, has_sm_1d) = (
+    obj_meta, (zones_2d, centers_2d, walk_2d, wtc_1d, num_areas_1d, oa_idx_1d, obj_mask_2d, has_sm_1d) = (
         _prepare_obj_nav_buffers(tables, batch_size=batch_size, l0_only=l0_only)
     )
     has_aim_noise = aim_noise is not None
@@ -1224,9 +1243,12 @@ def build_obs_agents_cuda(
             int(obj_meta["zone_cols"]),
             int(obj_meta["has_nav"]),
             int(obj_meta["area_cap"]),
-            int(obj_meta["walk_cap"]),
+            int(obj_meta["walk_rows"]),
+            int(obj_meta["walk_cols"]),
             int(obj_meta["centers_batched"]),
             int(obj_meta["walk_batched"]),
+            int(obj_meta["has_walk_target_col"]),
+            int(obj_meta["wtc_batched"]),
             int(obj_meta["has_obj_area_idx"]),
             int(obj_meta["obj_area_idx_batched"]),
             int(obj_meta["obj_area_idx_len"]),
@@ -1291,6 +1313,7 @@ def build_obs_agents_cuda(
         zones_2d,
         centers_2d,
         walk_2d,
+        wtc_1d,
         num_areas_1d,
         oa_idx_1d,
         yaw_n,

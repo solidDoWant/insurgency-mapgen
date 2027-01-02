@@ -513,8 +513,8 @@ class SimStaticTables(NamedTuple):
     edge_src: jax.Array  # int32[..., N_edges]
     edge_dst: jax.Array  # int32[..., N_edges]
     edge_flags: jax.Array  # int16[..., N_edges]
-    walk_next: jax.Array  # int32[..., N_areas, N_areas]
-    walk_dist: jax.Array  # float32[..., N_areas, N_areas]
+    walk_next: jax.Array  # int32[..., N_areas, N_areas] or int32[..., N_areas, K_targets]
+    walk_dist: jax.Array  # float32[..., N_areas, N_areas] or float32[..., N_areas, K_targets]
     # Valid counts inside padded buckets.
     num_areas: jax.Array  # int32[...]
     num_edges: jax.Array  # int32[...]
@@ -568,6 +568,13 @@ class SimStaticTables(NamedTuple):
     # Optional static plant foliage spheres for sight occlusion: float32[F, 4] or [B, F, 4]
     # storing (x, y, z, radius) in map-local coordinates; rows with radius <= 0 are inert padding.
     foliage_spheres: jax.Array | None = None
+    # Optional compact-walk-table target column mapping for sparse large maps (N_areas > max_all_pairs_areas).
+    # When None, walk_next and walk_dist are dense [..., N_areas, N_areas].
+    # When present, walk_next and walk_dist are compact [..., N_areas, K_targets]:
+    # - walk_target_col: int32[N_areas] or [B, N_areas] mapping dst area -> col in [0, K_targets) or -1.
+    # - walk_target_areas: int32[K_targets] or [B, K_targets] mapping col -> dst area or -1 for padding.
+    walk_target_col: jax.Array | None = None
+    walk_target_areas: jax.Array | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1054,6 +1061,126 @@ def snap_pos_to_floor_z(
         snapped_z = jnp.where(has_match, best_z, raw_z)
 
     return jnp.concatenate([pos_f[..., :2], snapped_z[..., None]], axis=-1).astype(jnp.float32)
+
+
+def _broadcast_walk_b_idx(b_idx: jax.Array | None, batch_size: int, ndim: int) -> jax.Array:
+    """Return a batch index array broadcastable to an ``ndim``-D lookup shape."""
+    if b_idx is not None:
+        return b_idx.astype(jnp.int32)
+    shape = (batch_size,) + (1,) * max(0, ndim - 1)
+    return jnp.arange(batch_size, dtype=jnp.int32).reshape(shape)
+
+
+def _num_areas_for_lookup(tables: SimStaticTables, out_ndim: int) -> jax.Array:
+    """Return ``tables.num_areas`` reshaped to broadcast against an ``out_ndim``-D lookup."""
+    na = tables.num_areas.astype(jnp.int32)
+    if na.ndim == 0 or out_ndim <= na.ndim:
+        return na
+    return na.reshape(na.shape + (1,) * (out_ndim - na.ndim))
+
+
+def lookup_walk_dist(
+    tables: SimStaticTables,
+    src: jax.Array,
+    dst: jax.Array,
+    *,
+    b_idx: jax.Array | None = None,
+) -> jax.Array:
+    """Look up ``walk_dist[src, dst]`` supporting both dense ``[..., N, N]`` and compact ``[..., N, K]`` tables."""
+    wd = tables.walk_dist
+    walk_rows = int(wd.shape[-2])
+    walk_cols = int(wd.shape[-1])
+    src_i = src.astype(jnp.int32)
+    dst_i = dst.astype(jnp.int32)
+    out_shape = jnp.broadcast_shapes(src_i.shape, dst_i.shape)
+    if walk_rows <= 0 or walk_cols <= 0:
+        return jnp.full(out_shape, jnp.float32(jnp.inf), dtype=jnp.float32)
+
+    src_valid = (src_i >= 0) & (src_i < walk_rows)
+    safe_src = jnp.clip(src_i, 0, walk_rows - 1)
+    wtc = tables.walk_target_col
+    if wtc is None:
+        dst_valid = (dst_i >= 0) & (dst_i < walk_cols)
+        safe_col = jnp.clip(dst_i, 0, walk_cols - 1)
+        if wd.ndim == 3:
+            b = _broadcast_walk_b_idx(b_idx, int(wd.shape[0]), len(out_shape))
+            raw = wd[b, safe_src, safe_col].astype(jnp.float32)
+        else:
+            raw = wd[safe_src, safe_col].astype(jnp.float32)
+        return jnp.where(src_valid & dst_valid, raw, jnp.float32(jnp.inf))
+
+    area_cap = int(wtc.shape[-1])
+    if area_cap <= 0:
+        return jnp.full(out_shape, jnp.float32(jnp.inf), dtype=jnp.float32)
+    dst_in_range = (dst_i >= 0) & (dst_i < area_cap)
+    safe_dst = jnp.clip(dst_i, 0, area_cap - 1)
+    if wtc.ndim == 2:
+        b_wtc = _broadcast_walk_b_idx(b_idx, int(wtc.shape[0]), len(out_shape))
+        col = wtc[b_wtc, safe_dst].astype(jnp.int32)
+    else:
+        col = wtc[safe_dst].astype(jnp.int32)
+    col_valid = dst_in_range & (col >= 0) & (col < walk_cols)
+    safe_col = jnp.clip(col, 0, walk_cols - 1)
+    if wd.ndim == 3:
+        b_wd = _broadcast_walk_b_idx(b_idx, int(wd.shape[0]), len(out_shape))
+        raw = wd[b_wd, safe_src, safe_col].astype(jnp.float32)
+    else:
+        raw = wd[safe_src, safe_col].astype(jnp.float32)
+    na = _num_areas_for_lookup(tables, len(out_shape))
+    same = src_valid & dst_in_range & (src_i == dst_i) & (src_i < na)
+    return jnp.where(same, jnp.float32(0.0), jnp.where(src_valid & col_valid, raw, jnp.float32(jnp.inf)))
+
+
+def lookup_walk_next(
+    tables: SimStaticTables,
+    src: jax.Array,
+    dst: jax.Array,
+    *,
+    b_idx: jax.Array | None = None,
+) -> jax.Array:
+    """Look up ``walk_next[src, dst]`` supporting both dense ``[..., N, N]`` and compact ``[..., N, K]`` tables."""
+    wn = tables.walk_next
+    walk_rows = int(wn.shape[-2])
+    walk_cols = int(wn.shape[-1])
+    src_i = src.astype(jnp.int32)
+    dst_i = dst.astype(jnp.int32)
+    out_shape = jnp.broadcast_shapes(src_i.shape, dst_i.shape)
+    if walk_rows <= 0 or walk_cols <= 0:
+        return jnp.full(out_shape, jnp.int32(NO_INDEX), dtype=jnp.int32)
+
+    src_valid = (src_i >= 0) & (src_i < walk_rows)
+    safe_src = jnp.clip(src_i, 0, walk_rows - 1)
+    wtc = tables.walk_target_col
+    if wtc is None:
+        dst_valid = (dst_i >= 0) & (dst_i < walk_cols)
+        safe_col = jnp.clip(dst_i, 0, walk_cols - 1)
+        if wn.ndim == 3:
+            b = _broadcast_walk_b_idx(b_idx, int(wn.shape[0]), len(out_shape))
+            raw = wn[b, safe_src, safe_col].astype(jnp.int32)
+        else:
+            raw = wn[safe_src, safe_col].astype(jnp.int32)
+        return jnp.where(src_valid & dst_valid, raw, jnp.int32(NO_INDEX))
+
+    area_cap = int(wtc.shape[-1])
+    if area_cap <= 0:
+        return jnp.full(out_shape, jnp.int32(NO_INDEX), dtype=jnp.int32)
+    dst_in_range = (dst_i >= 0) & (dst_i < area_cap)
+    safe_dst = jnp.clip(dst_i, 0, area_cap - 1)
+    if wtc.ndim == 2:
+        b_wtc = _broadcast_walk_b_idx(b_idx, int(wtc.shape[0]), len(out_shape))
+        col = wtc[b_wtc, safe_dst].astype(jnp.int32)
+    else:
+        col = wtc[safe_dst].astype(jnp.int32)
+    col_valid = dst_in_range & (col >= 0) & (col < walk_cols)
+    safe_col = jnp.clip(col, 0, walk_cols - 1)
+    if wn.ndim == 3:
+        b_wn = _broadcast_walk_b_idx(b_idx, int(wn.shape[0]), len(out_shape))
+        raw = wn[b_wn, safe_src, safe_col].astype(jnp.int32)
+    else:
+        raw = wn[safe_src, safe_col].astype(jnp.int32)
+    na = _num_areas_for_lookup(tables, len(out_shape))
+    same = src_valid & dst_in_range & (src_i == dst_i) & (src_i < na)
+    return jnp.where(same, src_i, jnp.where(src_valid & col_valid, raw, jnp.int32(NO_INDEX)))
 
 
 def state_nbytes(state: object) -> int:

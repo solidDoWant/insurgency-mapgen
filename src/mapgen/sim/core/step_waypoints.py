@@ -19,6 +19,7 @@ from mapgen.sim.core.state import (
     AgentState,
     SimState,
     SimStaticTables,
+    lookup_walk_next,
     valid_mask,
 )
 from mapgen.sim.core.waypoints_pallas import (
@@ -236,8 +237,9 @@ def advance_waypoint_state(
         )
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
-    walk_cap = int(tables.walk_next.shape[-1])
-    if area_cap == 0 or walk_cap == 0:
+    walk_rows = int(tables.walk_next.shape[-2])
+    walk_cols = int(tables.walk_next.shape[-1])
+    if area_cap == 0 or walk_rows == 0 or walk_cols == 0:
         return WaypointStepOut(
             waypoint_area_idx=unset,
             waypoint_anchor_pos=jnp.copy(pos),
@@ -289,15 +291,13 @@ def advance_waypoint_state(
 
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     cur_area = agents.area_idx.astype(jnp.int32)
-    cur_valid = (cur_area >= 0) & (cur_area < walk_cap)
-    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < walk_cap)
-    safe_cur = jnp.clip(cur_area, 0, walk_cap - 1)
-    safe_goal = jnp.clip(goal_area[:, None], 0, walk_cap - 1)
+    goal_limit = area_cap if tables.walk_target_col is not None else walk_cols
+    cur_valid = (cur_area >= 0) & (cur_area < walk_rows)
+    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < goal_limit)
+    safe_cur = jnp.clip(cur_area, 0, walk_rows - 1)
+    safe_goal = jnp.clip(goal_area[:, None], 0, goal_limit - 1)
 
-    if tables.walk_next.ndim == 3:
-        fresh_raw = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
-    else:
-        fresh_raw = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+    fresh_raw = lookup_walk_next(tables, safe_cur, safe_goal, b_idx=b_idx)
     fresh_valid = has_obj[:, None] & cur_valid & goal_valid & (fresh_raw >= 0) & (fresh_raw < area_cap)
     fresh_wp = jnp.where(fresh_valid, fresh_raw, jnp.int32(NO_INDEX))
 
@@ -371,23 +371,22 @@ def _next_waypoint_obs(
     batch_size, num_agents = agents.alive.shape
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
-    walk_cap = int(tables.walk_next.shape[-1])
-    if area_cap == 0 or walk_cap == 0:
+    walk_rows = int(tables.walk_next.shape[-2])
+    walk_cols = int(tables.walk_next.shape[-1])
+    if area_cap == 0 or walk_rows == 0 or walk_cols == 0:
         return jnp.zeros((batch_size, num_agents, 4), dtype=jnp.float32)
 
     goal_area = _resolve_stage_goal_area(tables, safe_stage, safe_obj_xyz, batch_size)
 
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     cur_area = agents.area_idx.astype(jnp.int32)
-    cur_valid = (cur_area >= 0) & (cur_area < walk_cap)
-    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < walk_cap)
-    safe_cur = jnp.clip(cur_area, 0, walk_cap - 1)
-    safe_goal = jnp.clip(goal_area[:, None], 0, walk_cap - 1)
+    goal_limit = area_cap if tables.walk_target_col is not None else walk_cols
+    cur_valid = (cur_area >= 0) & (cur_area < walk_rows)
+    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < goal_limit)
+    safe_cur = jnp.clip(cur_area, 0, walk_rows - 1)
+    safe_goal = jnp.clip(goal_area[:, None], 0, goal_limit - 1)
 
-    if tables.walk_next.ndim == 3:
-        direct_next = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
-    else:
-        direct_next = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+    direct_next = lookup_walk_next(tables, safe_cur, safe_goal, b_idx=b_idx)
 
     held_wp = agents.waypoint_area_idx.astype(jnp.int32)
     held_valid = (held_wp >= 0) & (held_wp < area_cap)
@@ -477,23 +476,22 @@ def _next_waypoint_obs_single(
     batch_size = int(agents.alive.shape[0])
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
-    walk_cap = int(tables.walk_next.shape[-1])
-    if area_cap == 0 or walk_cap == 0:
+    walk_rows = int(tables.walk_next.shape[-2])
+    walk_cols = int(tables.walk_next.shape[-1])
+    if area_cap == 0 or walk_rows == 0 or walk_cols == 0:
         return jnp.zeros((batch_size, 4), dtype=jnp.float32)
 
     goal_area = _resolve_stage_goal_area(tables, safe_stage, safe_obj_xyz, batch_size)
 
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)
     cur_area = agents.area_idx[:, agent_idx].astype(jnp.int32)
-    cur_valid = (cur_area >= 0) & (cur_area < walk_cap)
-    goal_valid = (goal_area >= 0) & (goal_area < walk_cap)
-    safe_cur = jnp.clip(cur_area, 0, walk_cap - 1)
-    safe_goal = jnp.clip(goal_area, 0, walk_cap - 1)
+    goal_limit = area_cap if tables.walk_target_col is not None else walk_cols
+    cur_valid = (cur_area >= 0) & (cur_area < walk_rows)
+    goal_valid = (goal_area >= 0) & (goal_area < goal_limit)
+    safe_cur = jnp.clip(cur_area, 0, walk_rows - 1)
+    safe_goal = jnp.clip(goal_area, 0, goal_limit - 1)
 
-    if tables.walk_next.ndim == 3:
-        direct_next = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
-    else:
-        direct_next = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+    direct_next = lookup_walk_next(tables, safe_cur, safe_goal, b_idx=b_idx)
 
     held_wp = agents.waypoint_area_idx[:, agent_idx].astype(jnp.int32)
     held_valid = (held_wp >= 0) & (held_wp < area_cap)
@@ -583,8 +581,9 @@ def _next_waypoint_obs_slice(
     num_slice = stop_agent - start_agent
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
-    walk_cap = int(tables.walk_next.shape[-1])
-    if area_cap == 0 or walk_cap == 0:
+    walk_rows = int(tables.walk_next.shape[-2])
+    walk_cols = int(tables.walk_next.shape[-1])
+    if area_cap == 0 or walk_rows == 0 or walk_cols == 0:
         return jnp.zeros((batch_size, num_slice, 4), dtype=jnp.float32)
 
     goal_area = _resolve_stage_goal_area(tables, safe_stage, safe_obj_xyz, batch_size)
@@ -592,15 +591,13 @@ def _next_waypoint_obs_slice(
     sl = slice(start_agent, stop_agent)
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     cur_area = agents.area_idx[:, sl].astype(jnp.int32)
-    cur_valid = (cur_area >= 0) & (cur_area < walk_cap)
-    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < walk_cap)
-    safe_cur = jnp.clip(cur_area, 0, walk_cap - 1)
-    safe_goal = jnp.clip(goal_area[:, None], 0, walk_cap - 1)
+    goal_limit = area_cap if tables.walk_target_col is not None else walk_cols
+    cur_valid = (cur_area >= 0) & (cur_area < walk_rows)
+    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < goal_limit)
+    safe_cur = jnp.clip(cur_area, 0, walk_rows - 1)
+    safe_goal = jnp.clip(goal_area[:, None], 0, goal_limit - 1)
 
-    if tables.walk_next.ndim == 3:
-        direct_next = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
-    else:
-        direct_next = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+    direct_next = lookup_walk_next(tables, safe_cur, safe_goal, b_idx=b_idx)
 
     held_wp = agents.waypoint_area_idx[:, sl].astype(jnp.int32)
     held_valid = (held_wp >= 0) & (held_wp < area_cap)

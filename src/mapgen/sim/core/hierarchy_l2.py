@@ -117,6 +117,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimState,
     SimStaticTables,
+    lookup_walk_next,
     valid_mask,
 )
 from mapgen.sim.core.step import (
@@ -282,6 +283,50 @@ def decode_commander_action(
     return _select_lane_mask(apply_new, new_order, prev_orders)
 
 
+def _pick_reachable_goal_area(
+    tables: SimStaticTables,
+    *,
+    centers: jax.Array,
+    area_valid: jax.Array,
+    cur_area: jax.Array,
+    target_xyz: jax.Array,
+    b_idx: jax.Array,
+) -> jax.Array:
+    """Select Z-weighted 3D-nearest nav area to ``target_xyz`` reachable from ``cur_area``."""
+    batch_size, num_agents = cur_area.shape
+    area_cap = int(centers.shape[-2])
+    if centers.ndim == 3:
+        d2 = _weighted_d2_3d(centers[:, None, :, :], target_xyz)
+        valid_bc = area_valid[:, None, :]
+    else:
+        d2 = _weighted_d2_3d(centers[None, None, :, :], target_xyz)
+        valid_bc = area_valid[None, None, :]
+    if tables.walk_target_col is not None and tables.walk_target_areas is not None:
+        wta = tables.walk_target_areas.astype(jnp.int32)
+        col_areas = wta[:, None, :] if wta.ndim == 2 else wta[None, None, :]
+        safe_col_areas = jnp.clip(col_areas, 0, area_cap - 1)
+        col_centers = centers[b_idx[:, :, None], safe_col_areas, :] if centers.ndim == 3 else centers[safe_col_areas]
+        col_area_ok = (
+            area_valid[b_idx[:, :, None], safe_col_areas] if area_valid.ndim == 2 else area_valid[safe_col_areas]
+        )
+        col_valid = (col_areas >= 0) & (col_areas < area_cap) & col_area_ok
+        wd_row = tables.walk_dist[b_idx, cur_area, :] if tables.walk_dist.ndim == 3 else tables.walk_dist[cur_area, :]
+        col_reach = col_valid & jnp.isfinite(wd_row)
+        d2_cols = _weighted_d2_3d(col_centers, target_xyz)
+        best_k = _pick_masked_argmin(d2_cols, col_reach, col_valid)
+        chosen_k = jnp.take_along_axis(
+            jnp.broadcast_to(safe_col_areas, (batch_size, num_agents, int(wta.shape[-1]))),
+            best_k[..., None],
+            axis=-1,
+        )[..., 0]
+        return jnp.where(jnp.any(col_reach, axis=-1), chosen_k, _pick_masked_argmin(d2, valid_bc))
+    if tables.walk_dist.ndim == 3:
+        reachable = valid_bc & jnp.isfinite(tables.walk_dist[b_idx, cur_area, :])
+    else:
+        reachable = valid_bc & jnp.isfinite(tables.walk_dist[cur_area, :])
+    return _pick_masked_argmin(d2, reachable, valid_bc)
+
+
 def _resolve_order_nav_direction(
     state: SimState,
     tables: SimStaticTables,
@@ -299,24 +344,17 @@ def _resolve_order_nav_direction(
     area_cap = int(centers.shape[-2])
     cur_area = jnp.clip(agents.area_idx, 0, area_cap - 1)
     area_valid = valid_mask(tables.num_areas.astype(jnp.int32), area_cap)
-    if centers.ndim == 3:
-        d2 = _weighted_d2_3d(centers[:, None, :, :], target_xyz)
-        valid_bc = area_valid[:, None, :]
-    else:
-        d2 = _weighted_d2_3d(centers[None, None, :, :], target_xyz)
-        valid_bc = area_valid[None, None, :]
-    if tables.walk_dist.ndim == 3:
-        reachable = valid_bc & jnp.isfinite(tables.walk_dist[b_idx, cur_area, :])
-    else:
-        reachable = valid_bc & jnp.isfinite(tables.walk_dist[cur_area, :])
-    goal_area = _pick_masked_argmin(d2, reachable, valid_bc)
+    goal_area = _pick_reachable_goal_area(
+        tables,
+        centers=centers,
+        area_valid=area_valid,
+        cur_area=cur_area,
+        target_xyz=target_xyz,
+        b_idx=b_idx,
+    )
 
     safe_goal = jnp.clip(goal_area.astype(jnp.int32), 0, area_cap - 1)
-    raw_next = (
-        tables.walk_next[b_idx, cur_area, safe_goal]
-        if tables.walk_next.ndim == 3
-        else tables.walk_next[cur_area, safe_goal]
-    )
+    raw_next = lookup_walk_next(tables, cur_area, safe_goal, b_idx=b_idx)
     next_area = jnp.where((goal_area >= 0) & (goal_area < area_cap), raw_next, jnp.int32(NO_INDEX))
     safe_next = jnp.clip(next_area, 0, area_cap - 1)
     valid_hop = (agents.area_idx >= 0) & (next_area >= 0) & (next_area < area_cap) & (next_area != cur_area)

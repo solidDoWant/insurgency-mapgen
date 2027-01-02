@@ -68,6 +68,8 @@ _EDGE_KIND_BITS: Final[dict[str, int]] = {
 DEFAULT_MAX_ALL_PAIRS_AREAS: Final = 256
 # Extra spatially distributed reachable nav areas added to sparse shortest-path targets on large maps.
 DEFAULT_EXTRA_ROUTED_ORDER_AREAS: Final = 256
+# Minimum power-of-two column width for compact sparse walk matrices.
+DEFAULT_MIN_WALK_COLS: Final = 64
 # Vertical error multiplier for Z-weighted 3D nav-area lookup so floors above/below are penalized.
 _Z_DISTANCE_WEIGHT: Final = 2.0
 # Uniform 2D spatial grid resolution and candidate count for O(1) nearest nav-area lookup.
@@ -511,6 +513,89 @@ def _compute_walk_matrices_with_hints(
         walk_next_j = jax.device_put(walk_next_j, device)
         walk_dist_j = jax.device_put(walk_dist_j, device)
     return walk_next_j, walk_dist_j, None, None
+
+
+def _bucket_walk_cols(num_targets: int) -> int:
+    """Round ``num_targets`` up to a power-of-two column capacity (minimum 64)."""
+    n = max(DEFAULT_MIN_WALK_COLS, int(num_targets))
+    return 1 << (n - 1).bit_length()
+
+
+def _compute_compact_walk_matrices(
+    num_areas: int,
+    edge_src: npt.NDArray[np.int32],
+    edge_dst: npt.NDArray[np.int32],
+    edge_dist: npt.NDArray[np.float32],
+    area_cap: int,
+    *,
+    target_indices: Sequence[int] | None = None,
+    device: jax.Device | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Build compact ``(walk_next[N, K], walk_dist[N, K], walk_target_col[N], walk_target_areas[K])``.
+
+    Populates shortest-path columns only for deduplicated ``target_indices`` with ``K``
+    bucket-padded to a power of two (minimum 64), avoiding dense ``[N, N]`` padding slabs
+    on large maps (``num_areas > max_all_pairs_areas``).
+    """
+    dedup_targets = (
+        sorted({int(t) for t in target_indices if 0 <= int(t) < num_areas})
+        if (target_indices and num_areas > 0)
+        else []
+    )
+    walk_cols = _bucket_walk_cols(len(dedup_targets))
+    walk_next = np.full((area_cap, walk_cols), NO_INDEX, dtype=np.int32)
+    walk_dist = np.full((area_cap, walk_cols), np.float32(np.inf), dtype=np.float32)
+    walk_target_col = np.full((area_cap,), NO_INDEX, dtype=np.int32)
+    walk_target_areas = np.full((walk_cols,), NO_INDEX, dtype=np.int32)
+
+    if dedup_targets:
+        k_len = len(dedup_targets)
+        tgt_arr = np.asarray(dedup_targets, dtype=np.int32)
+        col_idx = np.arange(k_len, dtype=np.int32)
+        walk_target_col[tgt_arr] = col_idx
+        walk_target_areas[:k_len] = tgt_arr
+        walk_next[tgt_arr, col_idx] = tgt_arr
+        walk_dist[tgt_arr, col_idx] = np.float32(0.0)
+
+        if edge_src.size > 0:
+            weights = np.maximum(edge_dist, np.float32(1e-3))
+            best_edges: dict[tuple[int, int], float] = {}
+            for src, dst, w in zip(edge_src.tolist(), edge_dst.tolist(), weights.tolist(), strict=True):
+                if 0 <= src < num_areas and 0 <= dst < num_areas and src != dst:
+                    key = (src, dst)
+                    prev = best_edges.get(key)
+                    if prev is None or w < prev:
+                        best_edges[key] = w
+            if best_edges:
+                u_arr = np.fromiter((k[0] for k in best_edges), dtype=np.int32, count=len(best_edges))
+                v_arr = np.fromiter((k[1] for k in best_edges), dtype=np.int32, count=len(best_edges))
+                w_arr64 = np.fromiter(best_edges.values(), dtype=np.float64, count=len(best_edges))
+                graph = csr_matrix((w_arr64, (u_arr, v_arr)), shape=(num_areas, num_areas))
+                rev_graph = graph.T.tocsr()
+                dist_rev, pred_rev = shortest_path(
+                    rev_graph,
+                    directed=True,
+                    indices=tgt_arr,
+                    return_predecessors=True,
+                )
+                dist_cols = np.where(np.isfinite(dist_rev), dist_rev, np.inf).T.astype(np.float32)
+                pred_cols = pred_rev.T
+                walk_dist[:num_areas, :k_len] = np.minimum(walk_dist[:num_areas, :k_len], dist_cols)
+                valid_pred = pred_cols >= 0
+                walk_next[:num_areas, :k_len] = np.where(
+                    valid_pred,
+                    pred_cols.astype(np.int32),
+                    walk_next[:num_areas, :k_len],
+                )
+                walk_next[tgt_arr, col_idx] = tgt_arr
+                walk_dist[tgt_arr, col_idx] = np.float32(0.0)
+
+    return (
+        _put_walk_array(walk_next, device),
+        _put_walk_array(walk_dist, device),
+        _put_walk_array(walk_target_col, device),
+        _put_walk_array(walk_target_areas, device),
+    )
 
 
 def _compute_walk_matrices_jax(

@@ -360,9 +360,16 @@ def _without_unused_pairs(spec: MapSpec) -> MapSpec:
     areas = int(tables.num_areas)
     kind = jnp.int16 if areas <= np.iinfo(np.int16).max else jnp.int32
     sight = tables.sight_table
+    walk_next = (
+        tables.walk_next[:areas, :].astype(kind)
+        if tables.walk_target_col is not None
+        else tables.walk_next[:areas, :areas].astype(kind)
+    )
+    walk_target_col = None if tables.walk_target_col is None else tables.walk_target_col[:areas]
     small = tables._replace(
-        walk_next=tables.walk_next[:areas, :areas].astype(kind),
+        walk_next=walk_next,
         walk_dist=None,  # ty: ignore[invalid-argument-type]
+        walk_target_col=walk_target_col,
         sight_table=None if sight is None else sight[:areas, :areas],
     )
     return spec._replace(tables=small)
