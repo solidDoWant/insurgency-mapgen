@@ -97,11 +97,22 @@ def test_materials_do_not_rebuild_the_brush_polygons(
         return built(brush)
 
     monkeypatch.setattr(collision, "_brush_polygons", counted)
+    collision._COLLISION_MESH_CACHE.clear()
     load_collision_mesh(path)
     without = len(calls)
+    expected = len(list(collision.labelled_collision_brushes(open_bsp(path))))
+    assert without == expected
+
+    # Warm geometry cache: attaching materials reuses the cached geometry with 0 brush rebuilds.
     calls.clear()
     load_collision_mesh(path, game_dir=game)
-    assert len(calls) == without == len(list(collision.labelled_collision_brushes(open_bsp(path))))
+    assert len(calls) == 0
+
+    # Cold cache with game_dir: builds each brush polygon only once.
+    collision._COLLISION_MESH_CACHE.clear()
+    calls.clear()
+    load_collision_mesh(path, game_dir=game)
+    assert len(calls) == expected
 
 
 def test_without_the_game_files_every_face_is_unknown(tmp_path: Path) -> None:

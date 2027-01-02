@@ -185,6 +185,8 @@ _MOST_TOUCHING: Final = 16
 # Serializes lazy BVH/intersector construction on CollisionMesh without attaching unpicklable locks to instances.
 _GPU_LOCK: Final = threading.RLock()
 _INSIDE_LOCK: Final = threading.Lock()
+_EMBREE_LOCK: Final = threading.RLock()
+_PYEMBREE_INTERSECTOR: Final = trimesh.ray.ray_pyembree.RayMeshIntersector
 # The faces a ray may leave a solid by, or enter one by: their caster (None for no faces), their places in the mesh,
 # their normals and the part of each normal along the ray.
 _Side = tuple[Any, NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]
@@ -1073,15 +1075,15 @@ def _sight_materials(
     *,
     models_root: Path | None,
     world_faces: int,
-    props: list[tuple[str, tuple[NDArray[np.float64], NDArray[np.int64]]]],
+    prop_counts: Sequence[tuple[str, int]],
     count: int,
 ) -> NDArray[np.uint8]:
     """The material code of each of `count` faces of a mesh: the `world_faces` of brushes and displacements, then
-    the props (each with its model's name), then unknown. The game gives every brush face and displacement the default
-    surface property, whatever its material file says."""
+    the props (each with its model's name and face count), then unknown. The game gives every brush face and
+    displacement the default surface property, whatever its material file says."""
     codes = [reader.default_code] * world_faces
-    for model, (_, triangles) in props:
-        codes += [reader.model_code(model, models_root)] * len(triangles)
+    for model, face_count in prop_counts:
+        codes += [reader.model_code(model, models_root)] * face_count
     materials = np.full(count, UNKNOWN, dtype=np.uint8)
     materials[: len(codes)] = codes
     return materials
@@ -1089,16 +1091,19 @@ def _sight_materials(
 
 _COLLISION_MESH_CACHE_LOCK: Final = threading.Lock()
 _COLLISION_MESH_CACHE_MAX: Final = 2
-_COLLISION_MESH_CACHE: OrderedDict[tuple[str, int, int, str | None, bool, str | None], CollisionMesh] = OrderedDict()
+_COLLISION_MESH_CACHE: OrderedDict[tuple[str, int, int, str | None, bool], CollisionMesh] = OrderedDict()
+_FACE_MATERIALS_CACHE_MAX: Final = 4
+_FACE_MATERIALS_CACHE: OrderedDict[tuple[tuple[str, int, int, str | None, bool], str], NDArray[np.uint8]] = (
+    OrderedDict()
+)
 
 
 def _collision_mesh_cache_key(
     bsp_path: Path,
     models_root: Path | None,
     player_clip: bool,
-    game_dir: Path | None,
-) -> tuple[str, int, int, str | None, bool, str | None] | None:
-    """Stable file-identity key for bounded in-process reuse of loaded collision meshes."""
+) -> tuple[str, int, int, str | None, bool] | None:
+    """Stable file-identity key for bounded in-process reuse of loaded collision mesh geometry."""
     try:
         st = bsp_path.stat()
     except OSError:
@@ -1109,8 +1114,47 @@ def _collision_mesh_cache_key(
         st.st_size,
         None if models_root is None else str(models_root.resolve()),
         bool(player_clip),
-        None if game_dir is None else str(game_dir.resolve()),
     )
+
+
+def _attach_materials(
+    mesh: CollisionMesh,
+    bsp_path: Path,
+    models_root: Path | None,
+    game_dir: Path,
+    *,
+    bsp: BSP | None = None,
+    geom_key: tuple[str, int, int, str | None, bool] | None = None,
+) -> CollisionMesh:
+    """Return a shallow copy of `mesh` with `face_materials` resolved from `game_dir`, preserving geometry caches."""
+    mat_key = None if geom_key is None else (geom_key, str(game_dir.resolve()))
+    mats: NDArray[np.uint8] | None = None
+    if mat_key is not None:
+        with _COLLISION_MESH_CACHE_LOCK:
+            mats = _FACE_MATERIALS_CACHE.get(mat_key)
+            if mats is not None:
+                _FACE_MATERIALS_CACHE.move_to_end(mat_key)
+    if mats is None:
+        layout = mesh._material_layout
+        assert layout is not None
+        world_faces, prop_counts = layout
+        reader = MaterialReader(open_bsp(bsp_path) if bsp is None else bsp, game_dir)
+        mats = _sight_materials(
+            reader,
+            models_root=models_root,
+            world_faces=world_faces,
+            prop_counts=prop_counts,
+            count=len(mesh.faces),
+        )
+        if mat_key is not None:
+            with _COLLISION_MESH_CACHE_LOCK:
+                _FACE_MATERIALS_CACHE[mat_key] = mats
+                _FACE_MATERIALS_CACHE.move_to_end(mat_key)
+                while len(_FACE_MATERIALS_CACHE) > _FACE_MATERIALS_CACHE_MAX:
+                    _FACE_MATERIALS_CACHE.popitem(last=False)
+    out = copy.copy(mesh)
+    out.face_materials = mats
+    return out
 
 
 def _build_collision_mesh(
@@ -1127,7 +1171,6 @@ def _build_collision_mesh(
     sources = [labelled[brush][0] for brush, _ in brush_sides]
     parts = [(b_verts, b_faces)]
     sky = sky_areas(bsp)
-    reader = None if game_dir is None else MaterialReader(bsp, game_dir)
     sight_disps, ground = _split_displacements(bsp, sky)
     ground_disps = [(disp.vertices, disp.triangles()) for disp in ground]
     sight_disp_parts = [(disp.vertices, disp.triangles()) for disp in sight_disps]
@@ -1182,16 +1225,17 @@ def _build_collision_mesh(
         grate_faces=np.pad(np.asarray(b_grate, dtype=np.bool_), (0, count - len(brush_sides))),
         pane_faces=np.pad(np.asarray(b_pane, dtype=np.bool_), (0, count - len(brush_sides))),
         face_materials=None
-        if reader is None
+        if game_dir is None
         else _sight_materials(
-            reader,
+            MaterialReader(bsp, game_dir),
             models_root=models_root,
             world_faces=world_face_count,
-            props=named_props,
+            prop_counts=[(model, len(tris)) for model, (_, tris) in named_props],
             count=count,
         ),
     )
     mesh.face_sources = np.array(sources, dtype=np.str_)
+    mesh._material_layout = (world_face_count, tuple((model, len(tris)) for model, (_, tris) in named_props))
     return mesh
 
 
@@ -1212,22 +1256,24 @@ def load_collision_mesh(
     on them (a clip ramp over stairs), but sight passes through them. ``game_dir`` is the game install, whose
     files give the material codes; without it every face is unknown, and a folder with no surface properties
     raises ``MaterialError``."""
-    cache_key = _collision_mesh_cache_key(bsp_path, models_root, player_clip, game_dir)
-    if cache_key is not None:
+    geom_key = _collision_mesh_cache_key(bsp_path, models_root, player_clip)
+    base_mesh: CollisionMesh | None = None
+    if geom_key is not None:
         with _COLLISION_MESH_CACHE_LOCK:
-            cached = _COLLISION_MESH_CACHE.get(cache_key)
-            if cached is not None:
-                _COLLISION_MESH_CACHE.move_to_end(cache_key)
-                return copy.copy(cached)
-    mesh = _build_collision_mesh(bsp_path, models_root, player_clip=player_clip, game_dir=game_dir, bsp=bsp)
-    if cache_key is not None:
-        with _COLLISION_MESH_CACHE_LOCK:
-            _COLLISION_MESH_CACHE[cache_key] = mesh
-            _COLLISION_MESH_CACHE.move_to_end(cache_key)
-            while len(_COLLISION_MESH_CACHE) > _COLLISION_MESH_CACHE_MAX:
-                _COLLISION_MESH_CACHE.popitem(last=False)
-        return copy.copy(mesh)
-    return mesh
+            base_mesh = _COLLISION_MESH_CACHE.get(geom_key)
+            if base_mesh is not None:
+                _COLLISION_MESH_CACHE.move_to_end(geom_key)
+    if base_mesh is None:
+        base_mesh = _build_collision_mesh(bsp_path, models_root, player_clip=player_clip, game_dir=None, bsp=bsp)
+        if geom_key is not None:
+            with _COLLISION_MESH_CACHE_LOCK:
+                _COLLISION_MESH_CACHE[geom_key] = base_mesh
+                _COLLISION_MESH_CACHE.move_to_end(geom_key)
+                while len(_COLLISION_MESH_CACHE) > _COLLISION_MESH_CACHE_MAX:
+                    _COLLISION_MESH_CACHE.popitem(last=False)
+    if game_dir is not None:
+        return _attach_materials(base_mesh, bsp_path, models_root, game_dir, bsp=bsp, geom_key=geom_key)
+    return copy.copy(base_mesh) if geom_key is not None else base_mesh
 
 
 def _materials(codes: ArrayLike | None, count: int) -> NDArray[np.uint8]:
@@ -1951,6 +1997,7 @@ class CollisionMesh:
     entity, `displacement`, `displacement_no_ray`, `static_prop` or `player_clip`)."""
 
     face_sources: NDArray[np.str_] | None = None
+    _material_layout: tuple[int, tuple[tuple[str, int], ...]] | None = None
     # What a height field may open of a solid that it holds (`mapgen.sim.hullfield`); None: nothing.
     openings: Openings | None = None
     # The corners (area x 4 x 3, in the order of the nav file) of the areas that a player walks: where a height field
@@ -1993,22 +2040,84 @@ class CollisionMesh:
         self.see_through_faces = self.glass_faces | self.grate_faces
         self.face_materials = _materials(face_materials, len(self.faces))
         self._sight_faces = self.faces[~self.clip_faces & ~self.see_through_faces]
-        self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
-        self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
+        self._embree_cache: dict[str, Any] = {}
         self._gpu_intersector: Any = None
         self._ground_gpu_intersector: Any = None
         self._inside_gpu_intersector: dict[bool, Any] = {}
-        self._ground_intersector = self._intersector
         self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
         self._inside_bounds_cache: dict[bool, tuple[NDArray[np.float64], NDArray[np.float64]] | None] = {}
         self._mesh_triangles: Any = None
+        self._geom_arrays = (
+            self.vertices,
+            self.faces,
+            self.no_floor_faces,
+            self.clip_faces,
+            self.sheet_faces,
+            self.see_through_faces,
+        )
+        self._shared_triangles: list[Any] = []
         ground_faces = self.faces[~self.no_floor_faces]
         self._ground_faces = ground_faces
-        if (self.clip_faces.any() or self.no_floor_faces.any() or self.see_through_faces.any()) and len(ground_faces):
-            ground = trimesh.Trimesh(self.vertices, ground_faces, process=False, validate=False)
-            self._ground_intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(ground)
-        elif self.no_floor_faces.any():
-            self._ground_intersector = None
+        self._ground_same_as_sight: bool = not (
+            self.clip_faces.any() or self.no_floor_faces.any() or self.see_through_faces.any()
+        )
+
+    @property
+    def _mesh(self) -> trimesh.Trimesh:
+        """Lazily build and cache the sight `trimesh.Trimesh` (creating it also initializes its pyembree raycaster)."""
+        if "mesh" not in self._embree_cache:
+            with _EMBREE_LOCK:
+                if "mesh" not in self._embree_cache:
+                    self._embree_cache["mesh"] = trimesh.Trimesh(
+                        self.vertices, self._sight_faces, process=False, validate=False
+                    )
+        return self._embree_cache["mesh"]
+
+    @property
+    def _intersector(self) -> Any:
+        """Lazily build and cache the CPU pyembree intersector for sight faces."""
+        if "sight" not in self._embree_cache:
+            with _EMBREE_LOCK:
+                if "sight" not in self._embree_cache:
+                    if len(self._sight_faces):
+                        mesh = self._mesh
+                        ray = getattr(mesh, "ray", None)
+                        self._embree_cache["sight"] = (
+                            ray
+                            if isinstance(ray, _PYEMBREE_INTERSECTOR)
+                            else trimesh.ray.ray_pyembree.RayMeshIntersector(mesh)
+                        )
+                    else:
+                        self._embree_cache["sight"] = None
+        return self._embree_cache["sight"]
+
+    @_intersector.setter
+    def _intersector(self, value: Any) -> None:
+        self._embree_cache["sight"] = value
+
+    @property
+    def _ground_intersector(self) -> Any:
+        """Lazily build and cache the CPU pyembree intersector for ground/walkable faces."""
+        if "ground" not in self._embree_cache:
+            with _EMBREE_LOCK:
+                if "ground" not in self._embree_cache:
+                    if self._ground_same_as_sight:
+                        self._embree_cache["ground"] = self._intersector
+                    elif len(self._ground_faces):
+                        ground = trimesh.Trimesh(self.vertices, self._ground_faces, process=False, validate=False)
+                        ray = getattr(ground, "ray", None)
+                        self._embree_cache["ground"] = (
+                            ray
+                            if isinstance(ray, _PYEMBREE_INTERSECTOR)
+                            else trimesh.ray.ray_pyembree.RayMeshIntersector(ground)
+                        )
+                    else:
+                        self._embree_cache["ground"] = None
+        return self._embree_cache["ground"]
+
+    @_ground_intersector.setter
+    def _ground_intersector(self, value: Any) -> None:
+        self._embree_cache["ground"] = value
 
     def visible(self, a: ArrayLike, b: ArrayLike) -> bool:
         """Whether the segment from a to b crosses no part of the mesh that stops a view."""
@@ -2222,7 +2331,7 @@ class CollisionMesh:
         when it is on one), NaN where there is none."""
         pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         result = np.full(len(pts), np.nan)
-        if self._ground_intersector is None or len(pts) == 0:
+        if len(self._ground_faces) == 0 or len(pts) == 0:
             return result
         down = np.broadcast_to(np.array([0.0, 0.0, -1.0]), pts.shape)
         if self._use_gpu_ground(len(pts)):
@@ -2247,14 +2356,17 @@ class CollisionMesh:
                     )
             if borderline.any():
                 need = np.flatnonzero(borderline)
-                _, sub_rays, locations = self._ground_intersector.intersects_id(
-                    pts[need], down[need], multiple_hits=False, return_locations=True
-                )
-                result[need[sub_rays]] = locations[:, 2]
+                intersector = self._ground_intersector
+                if intersector is not None:
+                    _, sub_rays, locations = intersector.intersects_id(
+                        pts[need], down[need], multiple_hits=False, return_locations=True
+                    )
+                    result[need[sub_rays]] = locations[:, 2]
             return result
-        _, rays, locations = self._ground_intersector.intersects_id(
-            pts, down, multiple_hits=False, return_locations=True
-        )
+        intersector = self._ground_intersector
+        if intersector is None:
+            return result
+        _, rays, locations = intersector.intersects_id(pts, down, multiple_hits=False, return_locations=True)
         result[rays] = locations[:, 2]
         return result
 
@@ -2306,7 +2418,7 @@ class CollisionMesh:
 
     def _get_ground_gpu_intersector(self) -> Any:
         """Lazily build and cache the device-resident BVH intersector for ground/walkable faces."""
-        if len(self._ground_faces) == len(self._sight_faces) and self._ground_intersector is self._intersector:
+        if self._ground_same_as_sight:
             return self._get_gpu_intersector()
         with _GPU_LOCK:
             if self._ground_gpu_intersector is None:
@@ -2379,10 +2491,13 @@ class CollisionMesh:
                 "grenade": np.zeros(len(self.faces), dtype=np.bool_),
             }[what]
             own = np.flatnonzero(~self.clip_faces & ~passes)
-            caster = self._intersector
-            if len(own) != len(self._sight_faces):
+            if len(own) == len(self._sight_faces):
+                caster = self._intersector
+            elif len(own):
                 part = trimesh.Trimesh(self.vertices, self.faces[own], process=False, validate=False)
                 caster = trimesh.ray.ray_pyembree.RayMeshIntersector(part)
+            else:
+                caster = None
             self._casters[what] = (caster, own)
         return self._casters[what]
 

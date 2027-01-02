@@ -213,7 +213,7 @@ def _same_mesh_geometry(a: CollisionMesh, b: CollisionMesh) -> bool:
     )
 
 
-def _rebind_mesh_triangles(cached: MeshTriangles, mesh: CollisionMesh) -> MeshTriangles:
+def _rebind_mesh_triangles(cached: MeshTriangles, mesh: CollisionMesh | None) -> MeshTriangles:
     """Rebind `cached` to a shallow-copied `mesh` while preserving static geometry & VRAM caches."""
     rebound_sight = None if cached.sight is None else replace(cached.sight, mesh=mesh)
     rebound = replace(cached, mesh=mesh, sight=rebound_sight)
@@ -225,6 +225,20 @@ def _rebind_mesh_triangles(cached: MeshTriangles, mesh: CollisionMesh) -> MeshTr
             if attr in cached.sight.__dict__:
                 rebound_sight.__dict__[attr] = cached.sight.__dict__[attr]
     return rebound
+
+
+def _mesh_matches_geom_arrays(mesh: CollisionMesh) -> bool:
+    arrays = getattr(mesh, "_geom_arrays", None)
+    if arrays is None:
+        return False
+    return (
+        arrays[0] is mesh.vertices
+        and arrays[1] is mesh.faces
+        and arrays[2] is mesh.no_floor_faces
+        and arrays[3] is mesh.clip_faces
+        and arrays[4] is mesh.sheet_faces
+        and arrays[5] is mesh.see_through_faces
+    )
 
 
 def mesh_triangles(mesh: CollisionMesh, *, materials: npt.ArrayLike | None = None) -> MeshTriangles:
@@ -242,6 +256,11 @@ def mesh_triangles(mesh: CollisionMesh, *, materials: npt.ArrayLike | None = Non
                     rebound = _rebind_mesh_triangles(cached, mesh)
                     mesh._mesh_triangles = rebound
                     return rebound
+            shared: list[Any] | None = getattr(mesh, "_shared_triangles", None)
+            if shared and _mesh_matches_geom_arrays(mesh):
+                rebound = _rebind_mesh_triangles(shared[0], mesh)
+                mesh._mesh_triangles = rebound
+                return rebound
     codes = None if materials is None else np.asarray(materials, np.uint8)
     if codes is not None and codes.shape != (len(mesh.faces),):
         raise ValueError("materials needs one code per face")
@@ -287,6 +306,15 @@ def mesh_triangles(mesh: CollisionMesh, *, materials: npt.ArrayLike | None = Non
             if existing is not None and existing.mesh is mesh:
                 return existing
             mesh._mesh_triangles = built
+            shared_out: list[Any] | None = getattr(mesh, "_shared_triangles", None)
+            if shared_out is not None and not shared_out and _mesh_matches_geom_arrays(mesh):
+                # Materialize mutable cache dicts once so sibling shallow copies share GPU/sheet caches.
+                _ = built._gpu_cache
+                _ = built._upright_sheet_cache
+                if built.sight is not None:
+                    _ = built.sight._gpu_cache
+                    _ = built.sight._upright_sheet_cache
+                shared_out.append(_rebind_mesh_triangles(built, None))
     return built
 
 
