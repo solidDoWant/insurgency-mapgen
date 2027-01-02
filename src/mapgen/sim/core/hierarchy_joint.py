@@ -78,6 +78,7 @@ from mapgen.sim.core.hierarchy_directives import (
     _directive_utility_obedience_term,
     _HierStrideCarry,
     _l2_order_progress_reward,
+    _order_route_progress,
     decode_l1_directive,
     detect_deployed_ordnance_kind,
     l1_order_obs_dim,
@@ -361,9 +362,10 @@ def _lower_directive_move_and_utility_shaping(
     directive_utility_reward: float,
     n_att: int | None,
     controlled_agent: int,
+    tables: SimStaticTables | None = None,
     already_fulfilled: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
-    """Compute per-agent world-XY progress and typed utility obedience for unfrozen L0."""
+    """Compute per-agent smooth route progress and typed utility obedience for unfrozen L0."""
     prev_ag, next_ag = prev_state.agents, next_state.agents
     sl: slice | int = slice(None, n_att) if n_att is not None else controlled_agent
     has_dir = directive.has_directive[:, sl]
@@ -372,12 +374,14 @@ def _lower_directive_move_and_utility_shaping(
     next_xy = next_ag.pos[:, sl, :2].astype(jnp.float32)
     zero = jnp.zeros(has_dir.shape, dtype=jnp.float32)
     if directive_move_reward > 0.0:
-        prev_dist = jnp.hypot(prev_xy[..., 0] - target_xy[..., 0], prev_xy[..., 1] - target_xy[..., 1])
-        next_dist = jnp.hypot(next_xy[..., 0] - target_xy[..., 0], next_xy[..., 1] - target_xy[..., 1])
-        dist_delta = jnp.clip(
-            prev_dist - next_dist,
-            jnp.float32(-_DIRECTIVE_MOVE_DELTA_CLIP),
-            jnp.float32(_DIRECTIVE_MOVE_DELTA_CLIP),
+        dist_delta, _, _ = _order_route_progress(
+            prev_xy,
+            next_xy,
+            prev_ag.area_idx[:, sl],
+            next_ag.area_idx[:, sl],
+            target_xy,
+            tables=tables,
+            delta_clip=_DIRECTIVE_MOVE_DELTA_CLIP,
         )
         urg = jnp.clip(directive.urgency[:, sl].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
         move_rew = jnp.where(
@@ -423,6 +427,7 @@ def _lower_watch_yaw_and_pitch_shaping(
     no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
     n_att: int | None = None,
     controlled_agent: int = 0,
+    tables: SimStaticTables | None = None,
     already_fulfilled: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Compute per-agent directive-obedience, watch-yaw, speed, and pitch shaping for unfrozen L0."""
@@ -484,6 +489,7 @@ def _lower_watch_yaw_and_pitch_shaping(
             directive_utility_reward=directive_utility_reward,
             n_att=n_att,
             controlled_agent=controlled_agent,
+            tables=tables,
             already_fulfilled=already_fulfilled,
         )
     else:
@@ -981,6 +987,7 @@ def _make_joint_level1_team_step_fn(
                     carry.state,
                     stepped_state,
                     state.active_orders,
+                    tables=tbl,
                     n_att=n_att,
                 )
                 if include_l2_order
@@ -997,6 +1004,7 @@ def _make_joint_level1_team_step_fn(
                 no_vis_spin_penalty=no_vis_spin_penalty,
                 no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
                 n_att=n_att,
+                tables=tbl,
                 already_fulfilled=util_fulfilled,
             )
             next_fulfilled = jnp.where(was_done[:, None], util_fulfilled, util_fulfilled | matched_util)
@@ -1273,6 +1281,7 @@ def _make_joint_level1_single_step_fn(
                     carry.state,
                     stepped_state,
                     state.active_orders,
+                    tables=tbl,
                     n_att=None,
                     controlled_agent=controlled_agent,
                 )
@@ -1292,6 +1301,7 @@ def _make_joint_level1_single_step_fn(
                 no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
                 n_att=None,
                 controlled_agent=controlled_agent,
+                tables=tbl,
                 already_fulfilled=util_fulfilled,
             )
             next_fulfilled = jnp.where(was_done, util_fulfilled, util_fulfilled | matched_util)

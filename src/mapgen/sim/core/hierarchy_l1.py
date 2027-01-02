@@ -657,6 +657,7 @@ def _make_level1_hierarchical_team_env(
                     carry.state,
                     stepped_state,
                     state.active_orders,
+                    tables=params,
                     n_att=n_att,
                 )
             next_carry = _HierStrideCarry(
@@ -909,6 +910,7 @@ def make_level1_hierarchical_env(
                     carry.state,
                     stepped_state,
                     state.active_orders,
+                    tables=params,
                     n_att=None,
                     controlled_agent=controlled_agent,
                 )
