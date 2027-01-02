@@ -1682,14 +1682,16 @@ def cuda_post_step_pipeline(  # noqa: PLR0915
     b.add_input("next_outcome", next_outcome.astype(jnp.int8).reshape(batch_size))
     b.add_input("prev_ep_ret", prev_episode_return.astype(jnp.float32).reshape(total_agents))
 
-    b.add_output("door_open_out", door_out_spec, alias_of="door_open_in" if num_doors > 0 else None)
-    b.add_output("brk_hp_out", brk_out_spec, alias_of="brk_hp_in" if num_breakables > 0 else None)
-    b.add_output("wp_area_out", jax.ShapeDtypeStruct((total_agents,), jnp.int32), alias_of="wp_area_in")
-    b.add_output("wp_anchor_out", jax.ShapeDtypeStruct((total_agents, 3), jnp.float32), alias_of="wp_anchor_in")
-    b.add_output("wp_stuck_out", jax.ShapeDtypeStruct((total_agents,), jnp.int32), alias_of="wp_stuck_in")
+    # Avoid explicit FFI input/output aliases so CSE'd constant inputs never trigger
+    # ``DynamicSliceFusionRewriterV2`` shared-operand aliasing skips on XLA:GPU.
+    b.add_output("door_open_out", door_out_spec)
+    b.add_output("brk_hp_out", brk_out_spec)
+    b.add_output("wp_area_out", jax.ShapeDtypeStruct((total_agents,), jnp.int32))
+    b.add_output("wp_anchor_out", jax.ShapeDtypeStruct((total_agents, 3), jnp.float32))
+    b.add_output("wp_stuck_out", jax.ShapeDtypeStruct((total_agents,), jnp.int32))
     b.add_output("out_reward", jax.ShapeDtypeStruct((total_agents,), jnp.float32))
-    b.add_output("out_ep_ret", jax.ShapeDtypeStruct((total_agents,), jnp.float32), alias_of="prev_ep_ret")
-    b.add_output("out_tick", jax.ShapeDtypeStruct((batch_size,), jnp.int32), alias_of="prev_tick")
+    b.add_output("out_ep_ret", jax.ShapeDtypeStruct((total_agents,), jnp.float32))
+    b.add_output("out_tick", jax.ShapeDtypeStruct((batch_size,), jnp.int32))
     b.add_output("out_terminated", jax.ShapeDtypeStruct((batch_size,), jnp.uint8))
     b.add_output("out_truncated", jax.ShapeDtypeStruct((batch_size,), jnp.uint8))
 

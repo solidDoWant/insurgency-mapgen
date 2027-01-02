@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -1183,3 +1186,198 @@ def test_cuda_post_step_pipeline_cpp_cpu_parity(  # noqa: PLR0915
     assert float(got_rew[3, 2]) == -1.0
     assert float(got_ep[3, 0]) == 1.0
     assert float(got_ep[2, 0]) == 0.0
+
+
+def test_cuda_ffi_pipeline_stablehlo_is_byte_identical_across_subprocesses(tmp_path: Path) -> None:
+    """Lowered StableHLO and canonical IR for perception + post-step pipelines must be identical across processes."""
+    script = """
+import hashlib, os, sys
+from pathlib import Path
+from unittest import mock
+import jax, jax.numpy as jnp
+from jax._src import cache_key
+from mapgen.sim.core import _cuda_ffi
+from mapgen.sim.core._cuda_perception import cuda_perception_step_pipeline
+from mapgen.sim.core._cuda_sim_step import cuda_post_step_pipeline
+from mapgen.sim.core.state import (
+    BucketCaps, GearToggleState, OUTCOME_ONGOING, SimConfig, SimStaticTables, TEAM_SECURITY, init_empty_state,
+)
+
+fake_ptr_base = 0x20000000 + os.getpid() * 0x1000
+counter = [0]
+class _FakeFn:
+    def __init__(self, name):
+        self.name = name
+        counter[0] += 1
+        self._handle = type("_H", (), {"value": fake_ptr_base + counter[0] * 16})()
+class _FakeMod:
+    def __getitem__(self, name):
+        return _FakeFn(name)
+
+with (
+    mock.patch.object(_cuda_ffi, "ensure_ffi_registered", return_value=_cuda_ffi.CUDA_FFI_TARGET),
+    mock.patch.object(_cuda_ffi, "compile_module", side_effect=lambda src, names, options=(): _FakeMod()),
+    mock.patch.object(_cuda_ffi, "register_ffi_kernel"),
+):
+    batch, num_agents, area_cap = 4, 4, 4
+    caps = BucketCaps(areas=area_cap, edges=4, agents=num_agents, rays=4, doors=2, breakables=2, pickups=2)
+    cfg = SimConfig(enable_low_light=True, enable_glare=True)
+    state = init_empty_state(jax.random.key(0), batch, caps)
+    gear = GearToggleState(
+        has_light=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        has_laser=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        has_nvg=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        light_on=jnp.zeros((batch, num_agents), dtype=jnp.bool_),
+        laser_on=jnp.zeros((batch, num_agents), dtype=jnp.bool_),
+        nvg_on=jnp.zeros((batch, num_agents), dtype=jnp.bool_),
+    )
+    tables = SimStaticTables(
+        area_centers=jnp.zeros((area_cap, 3), dtype=jnp.float32),
+        area_rects=jnp.zeros((area_cap, 4), dtype=jnp.float32),
+        area_heights=jnp.zeros((area_cap, 2), dtype=jnp.float32),
+        edge_src=jnp.zeros((4,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((4,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((4,), dtype=jnp.int16),
+        walk_next=jnp.zeros((area_cap, area_cap), dtype=jnp.int32),
+        walk_dist=jnp.zeros((area_cap, area_cap), dtype=jnp.float32),
+        num_areas=jnp.int32(area_cap),
+        num_edges=jnp.int32(4),
+        num_doors=jnp.int32(2),
+        num_breakables=jnp.int32(2),
+        door_bounds=jnp.zeros((2, 6), dtype=jnp.float32),
+        door_valid=jnp.ones((2,), dtype=jnp.bool_),
+        breakable_bounds=jnp.zeros((2, 6), dtype=jnp.float32),
+        breakable_valid=jnp.ones((2,), dtype=jnp.bool_),
+        objective_zones=jnp.zeros((2, 4), dtype=jnp.float32),
+    )
+
+    @jax.jit
+    def _perc(k, ag, pe, wo, ge, mask):
+        return cuda_perception_step_pipeline(
+            k, ag, pe, wo, tables, cfg,
+            cur_tick=jnp.zeros((batch,), dtype=jnp.int32),
+            sight_range=1200.0, fov_deg=110.0,
+            smoke_radii=jnp.zeros_like(wo.smoke_ttl, dtype=jnp.float32),
+            fire_radius=120.0, flash_full_ticks=40,
+            full_light=1.0, dark_miss_max=0.6, low_light_strength=1.0,
+            gear=ge, active_lanes=mask,
+        )
+
+    @jax.jit
+    def _post(ag, wo):
+        return cuda_post_step_pipeline(
+            ag, ag, wo, tables,
+            prev_tick=jnp.zeros((batch,), dtype=jnp.int32),
+            prev_outcome=jnp.full((batch,), OUTCOME_ONGOING, dtype=jnp.int8),
+            next_outcome=jnp.full((batch,), OUTCOME_ONGOING, dtype=jnp.int8),
+            prev_stage=jnp.zeros((batch,), dtype=jnp.int16),
+            next_stage=jnp.zeros((batch,), dtype=jnp.int16),
+            prev_episode_return=jnp.zeros((batch, num_agents), dtype=jnp.float32),
+            stage_captured=jnp.zeros((batch,), dtype=jnp.bool_),
+            bullet_breakable_damage=None, blast_breakable_damage=None,
+            move_xy=jnp.zeros((batch, num_agents, 2), dtype=jnp.float32),
+            enable_doors=True, max_ticks=100, attacking_team=TEAM_SECURITY,
+        )
+
+    mask = jnp.ones((batch,), dtype=jnp.bool_)
+    lo_p = _perc.lower(jax.random.key(1), state.agents, state.perception, state.world, gear, mask)
+    lo_s = _post.lower(state.agents, state.world)
+    hlo_p = lo_p.as_text("stablehlo")
+    hlo_s = lo_s.as_text("stablehlo")
+    ir_p = hashlib.sha256(cache_key._canonicalize_ir(lo_p._lowering.stablehlo(), False)).hexdigest()
+    ir_s = hashlib.sha256(cache_key._canonicalize_ir(lo_s._lowering.stablehlo(), False)).hexdigest()
+    Path(sys.argv[1]).write_text(hlo_p, encoding="utf-8")
+    Path(sys.argv[2]).write_text(hlo_s, encoding="utf-8")
+    print(ir_p, ir_s)
+"""
+    p1, s1 = tmp_path / "p1.mlir", tmp_path / "s1.mlir"
+    p2, s2 = tmp_path / "p2.mlir", tmp_path / "s2.mlir"
+    repo_root = Path(__file__).resolve().parents[2]
+    out1 = subprocess.check_output(
+        [sys.executable, "-c", script, str(p1), str(s1)],
+        env={**os.environ, "PYTHONHASHSEED": "0"},
+        cwd=repo_root,
+        text=True,
+        timeout=120,
+    ).strip()
+    out2 = subprocess.check_output(
+        [sys.executable, "-c", script, str(p2), str(s2)],
+        env={**os.environ, "PYTHONHASHSEED": "42"},
+        cwd=repo_root,
+        text=True,
+        timeout=120,
+    ).strip()
+    assert out1 == out2
+    hlo_p1, hlo_p2 = p1.read_text(encoding="utf-8"), p2.read_text(encoding="utf-8")
+    hlo_s1, hlo_s2 = s1.read_text(encoding="utf-8"), s2.read_text(encoding="utf-8")
+    assert hlo_p1 == hlo_p2
+    assert hlo_s1 == hlo_s2
+    assert "@mapgen_cuda_nvrtc_pipeline" in hlo_p1
+    assert "@mapgen_cuda_nvrtc_pipeline" in hlo_s1
+    assert "output_operand_aliases" not in hlo_p1
+    assert "output_operand_aliases" not in hlo_s1
+
+
+def test_cuda_ffi_pipeline_hits_persistent_compilation_cache_across_subprocesses(tmp_path: Path) -> None:
+    """Two separate processes compiling a ``mapgen_cuda_nvrtc_pipeline`` call must hit JAX's disk cache."""
+    script = """
+import ctypes
+import jax, jax.numpy as jnp, numpy as np
+from mapgen.sim import jaxcache
+from mapgen.sim.core import _cuda_ffi
+
+jaxcache.configure()
+jaxcache.count_cache_events()
+
+lib = _cuda_ffi.load_ffi_library()
+addr = ctypes.cast(lib.mapgen_cuda_ffi_pipeline_launch, ctypes.c_void_p).value
+jax.ffi.register_ffi_target(
+    "mapgen_cuda_nvrtc_pipeline_cache_test",
+    jax.ffi.pycapsule(addr),
+    platform="cpu",
+    api_version=1,
+)
+call = jax.ffi.ffi_call(
+    "mapgen_cuda_nvrtc_pipeline_cache_test",
+    (jax.ShapeDtypeStruct((4,), jnp.float32), jax.ShapeDtypeStruct((4,), jnp.float32)),
+    vmap_method="sequential",
+)
+attrs = {
+    "stage_kernel_ids": np.asarray([101, 202], dtype=np.int64),
+    "stage_grid": np.asarray([1, 1, 1, 1, 1, 1], dtype=np.int32),
+    "stage_block": np.asarray([32, 1, 1, 32, 1, 1], dtype=np.int32),
+    "stage_smem": np.asarray([0, 0], dtype=np.int32),
+    "stage_buf_counts": np.asarray([2, 2], dtype=np.int32),
+    "stage_buf_indices": np.asarray([0, 1, 0, 1], dtype=np.int32),
+    "stage_i32_counts": np.asarray([1, 0], dtype=np.int32),
+    "stage_f32_counts": np.asarray([1, 0], dtype=np.int32),
+    "stage_i64_counts": np.asarray([0, 0], dtype=np.int32),
+    "i32_args": np.asarray([7], dtype=np.int32),
+    "f32_args": np.asarray([0.25], dtype=np.float32),
+}
+
+@jax.jit
+def _f(x):
+    return call(x, x, **attrs)
+
+_f.lower(jnp.zeros((4,), dtype=jnp.float32)).compile()
+print(jaxcache._counts["hits"], jaxcache._counts["misses"])
+"""
+    cache_dir = tmp_path / "jax_cache"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("JAX_COMPILATION_CACHE")}
+    env.update(
+        {
+            "MAPGEN_JAX_CACHE": str(cache_dir),
+            "MAPGEN_JAX_CACHE_S3_DISABLE": "1",
+            "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": "0",
+            "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": "0",
+            "PYTHONHASHSEED": "0",
+        }
+    )
+    repo_root = Path(__file__).resolve().parents[2]
+    r1 = subprocess.check_output([sys.executable, "-c", script], env=env, cwd=repo_root, text=True, timeout=120)
+    r2 = subprocess.check_output([sys.executable, "-c", script], env=env, cwd=repo_root, text=True, timeout=120)
+    hits1, misses1 = (int(x) for x in r1.strip().split())
+    hits2, misses2 = (int(x) for x in r2.strip().split())
+    assert (hits1, misses1 > 0) == (0, True)
+    assert (hits2 > 0, misses2) == (True, 0)
