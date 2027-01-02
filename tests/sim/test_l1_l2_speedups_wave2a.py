@@ -165,10 +165,10 @@ def test_reset_pool_supports_agents_per_env() -> None:
 
     reset_calls = 0
 
-    def counting_reset(key: PRNGKey, p: jax.Array) -> tuple[_TeamTaggedState, jax.Array]:
+    def counting_reset(key: PRNGKey, params: jax.Array) -> tuple[_TeamTaggedState, jax.Array]:
         nonlocal reset_calls
         reset_calls += 1
-        return base_reset(key, p)
+        return base_reset(key, params)
 
     # Terminate 1 env lane on ticks 0, 2, 4, 6, 8, 10 (6 total env resets across 12 ticks; B=4 -> 2 reset calls).
     schedule = np.zeros((horizon, env_batch, n_att), dtype=np.int32)
@@ -463,7 +463,8 @@ def test_prepare_rollout_chunks_gates_boot_v_to_last_step_when_not_truncated(
     cfg = TrainerConfig(horizon=t_len, hidden_dim=h_dim, value_mode="popart", use_obs_norm=False)
     model = RecurrentActorCritic.from_spec(spec, cfg)
 
-    def _dummy_reset(key: PRNGKey, _p: Any) -> tuple[jax.Array, jax.Array]:
+    def _dummy_reset(key: PRNGKey, params: Any) -> tuple[jax.Array, jax.Array]:
+        del params
         return jnp.zeros((batch_size,), dtype=jnp.int32), jax.random.normal(key, (batch_size, obs_d), dtype=jnp.float32)
 
     state: TrainState = init_train_state(jax.random.key(0), spec, _dummy_reset, jnp.zeros(()), cfg)
