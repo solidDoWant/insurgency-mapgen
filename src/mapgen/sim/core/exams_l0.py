@@ -2119,31 +2119,84 @@ def _l0_obedience_renew_window(
         & (next_state.tick > jnp.int32(0))
         & ((next_state.tick % safe_renew_ticks) == jnp.int32(0))
     )
-    flushed_util_ord = jnp.where(renew & carry.window_has_util_order, jnp.float32(1.0), jnp.float32(0.0))
-    flushed_exact = jnp.where(renew & carry.window_has_util_order & cur_exact, jnp.float32(1.0), jnp.float32(0.0))
-    flushed_wrong = jnp.where(renew & carry.window_has_util_order & cur_wrong, jnp.float32(1.0), jnp.float32(0.0))
-    flushed_no_util = jnp.where(renew & carry.window_no_util_order, jnp.float32(1.0), jnp.float32(0.0))
-    flushed_uncomm = jnp.where(renew & carry.window_no_util_order & cur_uncommanded, jnp.float32(1.0), jnp.float32(0.0))
-    fresh_dir = sample_synthetic_l1_directives(renew_key, next_state, tables)
-    fresh_has_dir, fresh_has_util, fresh_no_util = _l0_obedience_window_flags(
-        next_state,
-        fresh_dir,
-        controlled_agent=controlled_agent,
-    )
-    return (
-        _select_lane_mask(renew, fresh_dir, carry.active_directive),
-        jnp.where(renew & fresh_has_dir, jnp.float32(1.0), jnp.float32(0.0)),
-        jnp.where(renew, fresh_has_util, carry.window_has_util_order),
-        jnp.where(renew, fresh_no_util, carry.window_no_util_order),
-        jnp.where(renew, jnp.bool_(False), cur_exact),
-        jnp.where(renew, jnp.bool_(False), cur_wrong),
-        jnp.where(renew, jnp.bool_(False), cur_uncommanded),
-        flushed_util_ord,
-        flushed_exact,
-        flushed_wrong,
-        flushed_no_util,
-        flushed_uncomm,
-    )
+
+    def _do_renew(
+        _: None,
+    ) -> tuple[
+        L1Directive,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+    ]:
+        flushed_util_ord = jnp.where(renew & carry.window_has_util_order, jnp.float32(1.0), jnp.float32(0.0))
+        flushed_exact = jnp.where(renew & carry.window_has_util_order & cur_exact, jnp.float32(1.0), jnp.float32(0.0))
+        flushed_wrong = jnp.where(renew & carry.window_has_util_order & cur_wrong, jnp.float32(1.0), jnp.float32(0.0))
+        flushed_no_util = jnp.where(renew & carry.window_no_util_order, jnp.float32(1.0), jnp.float32(0.0))
+        flushed_uncomm = jnp.where(
+            renew & carry.window_no_util_order & cur_uncommanded, jnp.float32(1.0), jnp.float32(0.0)
+        )
+        fresh_dir = sample_synthetic_l1_directives(renew_key, next_state, tables)
+        fresh_has_dir, fresh_has_util, fresh_no_util = _l0_obedience_window_flags(
+            next_state,
+            fresh_dir,
+            controlled_agent=controlled_agent,
+        )
+        return (
+            _select_lane_mask(renew, fresh_dir, carry.active_directive),
+            jnp.where(renew & fresh_has_dir, jnp.float32(1.0), jnp.float32(0.0)),
+            jnp.where(renew, fresh_has_util, carry.window_has_util_order),
+            jnp.where(renew, fresh_no_util, carry.window_no_util_order),
+            jnp.where(renew, jnp.bool_(False), cur_exact),
+            jnp.where(renew, jnp.bool_(False), cur_wrong),
+            jnp.where(renew, jnp.bool_(False), cur_uncommanded),
+            flushed_util_ord,
+            flushed_exact,
+            flushed_wrong,
+            flushed_no_util,
+            flushed_uncomm,
+        )
+
+    def _skip_renew(
+        _: None,
+    ) -> tuple[
+        L1Directive,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+    ]:
+        zero_f = jnp.zeros(renew.shape, dtype=jnp.float32)
+        return (
+            carry.active_directive,
+            zero_f,
+            carry.window_has_util_order,
+            carry.window_no_util_order,
+            cur_exact,
+            cur_wrong,
+            cur_uncommanded,
+            zero_f,
+            zero_f,
+            zero_f,
+            zero_f,
+            zero_f,
+        )
+
+    return jax.lax.cond(jnp.any(renew), _do_renew, _skip_renew, None)
 
 
 @functools.partial(
@@ -2566,6 +2619,49 @@ def evaluate_l0_obedience_on_map(
     return _l0_obedience_metrics_from_host_out(host_out, episodes=resolved_ep, enable_pickups=enable_pickups)
 
 
+def _aggregate_l0_obedience_metrics(per_map: Sequence[L0ObedienceMetrics]) -> L0ObedienceMetrics:
+    """Aggregate per-map :class:`L0ObedienceMetrics` into a single combined exam summary."""
+    total_ep = sum(m.episodes for m in per_map)
+    total_win = sum(m.active_windows for m in per_map)
+    total_util = sum(m.utility_order_windows for m in per_map)
+    total_pk = sum(m.pickup_orders for m in per_map)
+
+    move_prog = (
+        sum(m.directive_move_progress_u * m.active_windows for m in per_map) / total_win if total_win > 0 else 0.0
+    )
+    route_prog = (
+        sum(m.directive_route_progress_u * m.active_windows for m in per_map) / total_win if total_win > 0 else 0.0
+    )
+    move_ang = sum(m.directive_move_angle_deg * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
+    watch_err = sum(m.directive_watch_yaw_error_deg * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
+    exact_rate = (
+        sum(m.utility_exact_compliance_rate * m.utility_order_windows for m in per_map) / total_util
+        if total_util > 0
+        else 0.0
+    )
+    wrong_rate = (
+        sum(m.utility_wrong_kind_rate * m.utility_order_windows for m in per_map) / total_util
+        if total_util > 0
+        else 0.0
+    )
+    uncomm_rate = sum(m.utility_uncommanded_rate * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
+    pk_rate = sum(m.pickup_completion_rate * m.pickup_orders for m in per_map) / total_pk if total_pk > 0 else 0.0
+    return L0ObedienceMetrics(
+        directive_move_progress_u=float(move_prog),
+        directive_move_angle_deg=float(move_ang),
+        directive_watch_yaw_error_deg=float(watch_err),
+        utility_exact_compliance_rate=float(exact_rate),
+        utility_wrong_kind_rate=float(wrong_rate),
+        utility_uncommanded_rate=float(uncomm_rate),
+        pickup_completion_rate=float(pk_rate),
+        episodes=int(total_ep),
+        active_windows=int(total_win),
+        utility_order_windows=int(total_util),
+        pickup_orders=int(total_pk),
+        directive_route_progress_u=float(route_prog),
+    )
+
+
 def evaluate_l0_obedience_exam(
     policy: LoadedCorePolicy | Path,
     map_specs: Sequence[MapSpec],
@@ -2608,42 +2704,4 @@ def evaluate_l0_obedience_exam(
         _l0_obedience_metrics_from_host_out(host_out, episodes=ep, enable_pickups=en_pk)
         for host_out, (_, ep, en_pk) in zip(host_outs, dispatched, strict=True)
     ]
-    total_ep = sum(m.episodes for m in per_map)
-    total_win = sum(m.active_windows for m in per_map)
-    total_util = sum(m.utility_order_windows for m in per_map)
-    total_pk = sum(m.pickup_orders for m in per_map)
-
-    move_prog = (
-        sum(m.directive_move_progress_u * m.active_windows for m in per_map) / total_win if total_win > 0 else 0.0
-    )
-    route_prog = (
-        sum(m.directive_route_progress_u * m.active_windows for m in per_map) / total_win if total_win > 0 else 0.0
-    )
-    move_ang = sum(m.directive_move_angle_deg * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
-    watch_err = sum(m.directive_watch_yaw_error_deg * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
-    exact_rate = (
-        sum(m.utility_exact_compliance_rate * m.utility_order_windows for m in per_map) / total_util
-        if total_util > 0
-        else 0.0
-    )
-    wrong_rate = (
-        sum(m.utility_wrong_kind_rate * m.utility_order_windows for m in per_map) / total_util
-        if total_util > 0
-        else 0.0
-    )
-    uncomm_rate = sum(m.utility_uncommanded_rate * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
-    pk_rate = sum(m.pickup_completion_rate * m.pickup_orders for m in per_map) / total_pk if total_pk > 0 else 0.0
-    return L0ObedienceMetrics(
-        directive_move_progress_u=float(move_prog),
-        directive_move_angle_deg=float(move_ang),
-        directive_watch_yaw_error_deg=float(watch_err),
-        utility_exact_compliance_rate=float(exact_rate),
-        utility_wrong_kind_rate=float(wrong_rate),
-        utility_uncommanded_rate=float(uncomm_rate),
-        pickup_completion_rate=float(pk_rate),
-        episodes=int(total_ep),
-        active_windows=int(total_win),
-        utility_order_windows=int(total_util),
-        pickup_orders=int(total_pk),
-        directive_route_progress_u=float(route_prog),
-    )
+    return _aggregate_l0_obedience_metrics(per_map)

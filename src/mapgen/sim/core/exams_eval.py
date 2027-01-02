@@ -1579,8 +1579,12 @@ def _eval_exam_rollout_jit(
         tick_no_vis_crouch, tick_no_vis_speed_hist = _tick_no_vis_crouch_and_speed(
             next_state, no_vis_alive_ctrl=no_vis_alive_ctrl
         )
-        tick_route_angle_hist = _tick_target_route_angle_hist(
-            carry.state, next_dir, tables, alive_ctrl=was_ongoing[:, None] & ctrl_mask & carry.state.agents.alive
+        tick_route_angle_hist = (
+            _tick_target_route_angle_hist(
+                carry.state, next_dir, tables, alive_ctrl=was_ongoing[:, None] & ctrl_mask & carry.state.agents.alive
+            )
+            if lower_params is not None
+            else None
         )
         tick_reward, tick_kills, tick_team_kills, tick_deaths, tick_damage = (
             jnp.sum(out.reward.astype(jnp.float32) * ctrl_mask_f, axis=-1) / ctrl_count,
@@ -1645,7 +1649,11 @@ def _eval_exam_rollout_jit(
             crouch_ticks=carry.crouch_ticks + tick_crouch,
             no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
             no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
-            target_route_angle_hist=carry.target_route_angle_hist + tick_route_angle_hist,
+            target_route_angle_hist=(
+                carry.target_route_angle_hist + tick_route_angle_hist
+                if tick_route_angle_hist is not None
+                else carry.target_route_angle_hist
+            ),
             pistol_ticks=carry.pistol_ticks + tick_pistol,
             knife_ticks=carry.knife_ticks + tick_knife,
             fire_aim_yaw_error_sum=carry.fire_aim_yaw_error_sum + tick_fire_aim_yaw,
