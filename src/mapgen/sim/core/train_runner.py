@@ -153,6 +153,12 @@ def _resolve_map_specs(
     enemy_weapon_unknown_prob: float = 0.0,
 ) -> list[MapSpec]:
     """Resolve a ``SimMap``, ``MapSpec``, ``Path``, or sequence into a non-empty list of :class:`MapSpec`."""
+    is_prebuilt = isinstance(maps, MapSpec) or (
+        isinstance(maps, Sequence)
+        and not isinstance(maps, (str, bytes))
+        and bool(maps)
+        and all(isinstance(m, MapSpec) for m in maps)
+    )
     specs = _resolve_map_specs_impl(
         maps,
         num_agents=num_agents,
@@ -163,6 +169,8 @@ def _resolve_map_specs(
         read_sim_map_fn=read_sim_map,
         map_spec_from_simmap_fn=map_spec_from_simmap,
     )
+    if not is_prebuilt:
+        trim_heap()
     if aim_obs_noise_scale > 0.0 or enemy_weapon_unknown_prob > 0.0:
         return [
             spec._replace(
@@ -174,7 +182,6 @@ def _resolve_map_specs(
             )
             for spec in specs
         ]
-    trim_heap()
     return specs
 
 
@@ -377,10 +384,8 @@ def _save_or_clone_latest_checkpoint(
         and (not is_joint_l1 or (step_ckpt_dir / "lower" / META_NAME).is_file())
     )
     if can_clone:
-        out_path = clone_core_checkpoint_dir(step_ckpt_dir, checkpoints_dir / LATEST_CHECKPOINT_NAME)
-        trim_heap()
-        return out_path
-    out_path = _save_core_and_joint_lower_checkpoint(
+        return clone_core_checkpoint_dir(step_ckpt_dir, checkpoints_dir / LATEST_CHECKPOINT_NAME)
+    return _save_core_and_joint_lower_checkpoint(
         checkpoints_dir / LATEST_CHECKPOINT_NAME,
         train_state,
         lower_policy,
@@ -392,8 +397,6 @@ def _save_or_clone_latest_checkpoint(
         prng_key=prng_key,
         extra_meta=extra_meta,
     )
-    trim_heap()
-    return out_path
 
 
 def _check_l0_directive_route_coverage(level: CoreLevel, map_specs: Sequence[MapSpec], cfg: CoreTrainConfig) -> None:
