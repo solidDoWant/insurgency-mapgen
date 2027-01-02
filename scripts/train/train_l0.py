@@ -9,7 +9,7 @@ import json
 import math
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -443,6 +443,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Use the built-in 5-pass sight-in -> ramp -> combat curriculum schedule (default: True).",
     )
     parser.add_argument(
+        "--smooth-curriculum-schedule",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Smoothly cosine-anneal learning_rate and clip_eps across the curriculum instead of "
+            "per-pass step drops (default: False)."
+        ),
+    )
+    parser.add_argument(
         "--use-bf16",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -585,6 +594,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "iterations_per_pass": int(args.iterations_per_pass),
         "total_iterations": int(args.passes) * int(args.iterations_per_pass),
         "use_curriculum": use_curriculum,
+        "smooth_curriculum_schedule": bool(args.smooth_curriculum_schedule),
         "curriculum": curriculum_plan,
         "staged_bptt_chunk_schedule": bptt_chunk_schedule,
         "hyperparams": {
@@ -814,6 +824,55 @@ def _build_l0_curriculum_session(
     )
 
 
+def _smooth_curriculum_hparams_values(
+    step_idx: int,
+    *,
+    total_steps: int,
+    start_lr: float,
+    end_lr: float,
+    start_clip_eps: float,
+    end_clip_eps: float,
+    ent_coef: float,
+) -> tuple[float, float, float]:
+    """Compute cosine-annealed ``(learning_rate, clip_eps, ent_coef)`` for 1-based ``step_idx``."""
+    if total_steps <= 1:
+        frac = 0.0
+    else:
+        frac = max(0.0, min(1.0, float(step_idx - 1) / float(total_steps - 1)))
+    cosine = 0.5 * (1.0 + math.cos(math.pi * frac))
+    lr = float(end_lr) + (float(start_lr) - float(end_lr)) * cosine
+    clip_eps = float(end_clip_eps) + (float(start_clip_eps) - float(end_clip_eps)) * cosine
+    return lr, clip_eps, float(ent_coef)
+
+
+def _make_smooth_curriculum_hparams_fn(
+    *,
+    base_step: int,
+    total_steps: int,
+    start_lr: float,
+    end_lr: float,
+    start_clip_eps: float,
+    end_clip_eps: float,
+    ent_coef: float,
+) -> Callable[[int], Any]:
+    """Build a ``step_idx -> DynamicPPOHyperParams`` callable with cosine-annealed LR and clip_eps."""
+    from mapgen.sim.rl_trainer_core import make_dynamic_ppo_hparams
+
+    def _hparams_for_step(step_idx: int) -> Any:
+        lr, clip_eps, ent = _smooth_curriculum_hparams_values(
+            step_idx - base_step,
+            total_steps=total_steps,
+            start_lr=start_lr,
+            end_lr=end_lr,
+            start_clip_eps=start_clip_eps,
+            end_clip_eps=end_clip_eps,
+            ent_coef=ent_coef,
+        )
+        return make_dynamic_ppo_hparams(learning_rate=lr, clip_eps=clip_eps, ent_coef=ent)
+
+    return _hparams_for_step
+
+
 def _train_l0_curriculum_pass_with_state(
     fit_specs: Sequence[MapSpec],
     out_dir: Path,
@@ -822,6 +881,11 @@ def _train_l0_curriculum_pass_with_state(
     *,
     compiled_session: _L0CurriculumSession | None = None,
     initial_state: _L0InMemoryState | None = None,
+    smooth_curriculum_schedule: bool = False,
+    curriculum_total_steps: int | None = None,
+    curriculum_base_step: int | None = None,
+    curriculum_start_stage: L0CurriculumPass | None = None,
+    curriculum_end_stage: L0CurriculumPass | None = None,
 ) -> tuple[CoreTrainResult, _L0InMemoryState]:
     """Run one multi-map Level-0 combat curriculum pass and return ``(result, in_memory_state)``."""
     import jax
@@ -880,11 +944,6 @@ def _train_l0_curriculum_pass_with_state(
 
     stage_params = _stage_to_combat_params(stage, pickup_order_prob=active_cfg.pickup_order_prob)
     env_params_list = [L0CombatEnvParams(tables=ms.tables, stage=stage_params) for ms in map_specs]
-    dyn_ppo_hparams = make_dynamic_ppo_hparams(
-        learning_rate=stage.learning_rate,
-        clip_eps=stage.clip_eps,
-        ent_coef=stage.ent_coef,
-    )
     k_init, loop_key = jax.random.split(jax.random.key(active_cfg.seed), 2)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -981,6 +1040,26 @@ def _train_l0_curriculum_pass_with_state(
                 )
 
             end_step = start_step + active_cfg.iterations
+            if smooth_curriculum_schedule:
+                eff_base_step = start_step if curriculum_base_step is None else curriculum_base_step
+                eff_total_steps = active_cfg.iterations if curriculum_total_steps is None else curriculum_total_steps
+                s0 = stage if curriculum_start_stage is None else curriculum_start_stage
+                s1 = stage if curriculum_end_stage is None else curriculum_end_stage
+                dyn_ppo_hparams: Any = _make_smooth_curriculum_hparams_fn(
+                    base_step=eff_base_step,
+                    total_steps=eff_total_steps,
+                    start_lr=s0.learning_rate,
+                    end_lr=s1.learning_rate,
+                    start_clip_eps=s0.clip_eps,
+                    end_clip_eps=s1.clip_eps,
+                    ent_coef=stage.ent_coef,
+                )
+            else:
+                dyn_ppo_hparams = make_dynamic_ppo_hparams(
+                    learning_rate=stage.learning_rate,
+                    clip_eps=stage.clip_eps,
+                    ent_coef=stage.ent_coef,
+                )
             _set_stage_phase(beat, out_dir, "level0", f"curriculum:{stage.name}", start_step)
 
             train_state, loop_key, final_metrics = _run_training_loop(
@@ -1144,6 +1223,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
     curriculum_sessions: dict[tuple[int, int, bool, bool, bool, bool, int | None], _L0CurriculumSession] = {}
     carried_state: _L0InMemoryState | None = None
+    curriculum_base_step: int | None = None
+    curriculum_total_steps = int(args.passes) * int(args.iterations_per_pass)
+    curriculum_start_stage = (
+        _resolve_curriculum_stage(0, horizon_override=args.horizon) if args.use_curriculum else None
+    )
+    curriculum_end_stage = (
+        _resolve_curriculum_stage(int(args.passes) - 1, horizon_override=args.horizon) if args.use_curriculum else None
+    )
 
     try:
         for pass_idx in range(args.passes):
@@ -1227,7 +1314,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     stage,
                     compiled_session=curriculum_session,
                     initial_state=carried_state,
+                    smooth_curriculum_schedule=bool(args.smooth_curriculum_schedule),
+                    curriculum_total_steps=curriculum_total_steps,
+                    curriculum_base_step=curriculum_base_step,
+                    curriculum_start_stage=curriculum_start_stage,
+                    curriculum_end_stage=curriculum_end_stage,
                 )
+                if curriculum_base_step is None:
+                    curriculum_base_step = result.steps_completed - int(args.iterations_per_pass)
                 fixed_directive = bool(args.include_l1_directive)
             else:
                 cfg = build_core_train_config(

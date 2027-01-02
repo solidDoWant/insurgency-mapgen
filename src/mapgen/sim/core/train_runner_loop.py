@@ -644,6 +644,57 @@ def _save_core_and_joint_lower_checkpoint(
     return _write_joint()
 
 
+_MAX_CACHED_STAGED_MAPS: Final[int] = 12
+_MAX_CACHED_STAGED_BYTES: Final[int] = 2 * 1024 * 1024 * 1024
+
+
+def _tree_array_nbytes(tree: Any) -> int:
+    """Return total byte size of all JAX arrays in ``tree``."""
+    return sum(int(x.nbytes) for x in jax.tree_util.tree_leaves(tree) if isinstance(x, jax.Array))
+
+
+def _should_cache_staged_env_params(
+    default_dev: Any,
+    *,
+    num_maps: int,
+    pad_target: CommonMapPadTarget | None,
+) -> bool:
+    """Return True when padded per-map params should be cached on-device across rotations."""
+    if pad_target is None or num_maps <= 1 or num_maps > _MAX_CACHED_STAGED_MAPS:
+        return False
+    return str(getattr(default_dev, "platform", "cpu")).lower() != "cpu"
+
+
+class _StagedEnvParamsCache:
+    """Session-scoped device cache for padded per-map env params, cleared on exit."""
+
+    def __init__(
+        self,
+        default_dev: Any,
+        *,
+        num_maps: int,
+        pad_target: CommonMapPadTarget | None,
+    ) -> None:
+        self._cache: dict[tuple[int, CommonMapPadTarget | None], Any] | None = (
+            {} if _should_cache_staged_env_params(default_dev, num_maps=num_maps, pad_target=pad_target) else None
+        )
+
+    @property
+    def enabled(self) -> bool:
+        return self._cache is not None
+
+    @property
+    def entries(self) -> dict[tuple[int, CommonMapPadTarget | None], Any] | None:
+        return self._cache
+
+    def __enter__(self) -> _StagedEnvParamsCache:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        if self._cache is not None:
+            self._cache.clear()
+
+
 def _stage_active_env_params(
     map_specs: Sequence[MapSpec],
     env_params_list: Sequence[Any] | None,
@@ -653,8 +704,21 @@ def _stage_active_env_params(
     map_rotate_every: int,
     default_dev: Any,
     pad_target: CommonMapPadTarget | None = None,
+    staged_cache: dict[tuple[int, CommonMapPadTarget | None], Any] | None = None,
+    max_cache_bytes: int = _MAX_CACHED_STAGED_BYTES,
 ) -> Any:
-    """Release the previous map's resident tables (if any) and place the active map's params on ``default_dev``."""
+    """Release the previous map's resident tables (if any) and place the active map's params on ``default_dev``.
+
+    When ``staged_cache`` is provided alongside ``pad_target``, padded device-resident params are
+    lazily cached per ``(map_idx, pad_target)`` (bounded by ``max_cache_bytes``) so subsequent
+    rotations back to a visited map are an instant pointer swap with zero CPU re-padding or H2D
+    transfer.
+    """
+    cache_key = (map_idx, pad_target)
+    if staged_cache is not None and pad_target is not None:
+        cached = staged_cache.get(cache_key)
+        if cached is not None:
+            return cached
     if map_rotate_every > 0 and prev_map_idx is not None and pad_target is None:
         prev_spec = map_specs[prev_map_idx]
         next_caps = map_specs[map_idx].config.caps
@@ -663,12 +727,19 @@ def _stage_active_env_params(
     raw_env_params = map_specs[map_idx].tables if env_params_list is None else env_params_list[map_idx]
     if pad_target is not None:
         if isinstance(raw_env_params, SimStaticTables):
-            return pad_sim_static_tables(raw_env_params, pad_target, device=default_dev)
-        if hasattr(raw_env_params, "tables") and isinstance(raw_env_params.tables, SimStaticTables):
+            staged: Any = pad_sim_static_tables(raw_env_params, pad_target, device=default_dev)
+        elif hasattr(raw_env_params, "tables") and isinstance(raw_env_params.tables, SimStaticTables):
             padded_tables = pad_sim_static_tables(raw_env_params.tables, pad_target, device=default_dev)
             staged = jax.device_put(raw_env_params._replace(tables=padded_tables), default_dev)
             del padded_tables
-            return staged
+        else:
+            staged = jax.device_put(raw_env_params, default_dev)
+        if staged_cache is not None:
+            entry_bytes = _tree_array_nbytes(staged)
+            current_bytes = sum(_tree_array_nbytes(v) for v in staged_cache.values())
+            if current_bytes + entry_bytes <= max_cache_bytes:
+                staged_cache[cache_key] = staged
+        return staged
     return jax.device_put(raw_env_params, default_dev)
 
 
@@ -856,7 +927,11 @@ def _run_training_loop(
     last_stages_write_ts = [float("-inf")]
     first_step = start_step + 1
 
-    with metrics_path.open(metrics_mode, encoding="utf-8") as mf, AsyncCheckpointWriter() as ckpt_writer:
+    with (
+        metrics_path.open(metrics_mode, encoding="utf-8") as mf,
+        AsyncCheckpointWriter() as ckpt_writer,
+        _StagedEnvParamsCache(default_dev, num_maps=num_maps, pad_target=pad_target) as staged_env_cache,
+    ):
 
         def _flush(item: _PendingStepMetrics, *, force_stages_write: bool = False) -> dict[str, float]:
             must_write_stages = force_stages_write or item.step_idx in (1, first_step, end_step)
@@ -880,7 +955,7 @@ def _run_training_loop(
             loop_key, step_key, aux_key = jax.random.split(loop_key, 3)
             map_idx = _select_map_idx(step_idx, num_maps, cfg.map_rotate_every)
             if map_idx != prev_map_idx:
-                if pending is not None and pad_target is not None:
+                if pending is not None and pad_target is not None and not staged_env_cache.enabled:
                     final_metrics, pending = _flush(pending), None
                 active_env_params = None
                 active_env_params = _stage_active_env_params(
@@ -891,6 +966,7 @@ def _run_training_loop(
                     map_rotate_every=cfg.map_rotate_every,
                     default_dev=default_dev,
                     pad_target=pad_target,
+                    staged_cache=staged_env_cache.entries,
                 )
                 prev_map_idx = map_idx
             if map_carries is not None:

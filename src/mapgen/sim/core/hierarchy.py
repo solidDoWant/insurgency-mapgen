@@ -87,12 +87,14 @@ from mapgen.sim.core.hierarchy_directives import (
     l0_directive_obs_dim,
     l1_order_obs_dim,
     project_l1_directive_obs,
+    project_l1_directive_obs_agent,
     project_l1_directive_obs_v5,
     project_l1_directive_obs_xy_yaw,
     project_l1_directive_obs_xy_yaw_v5,
     project_l2_order_obs,
     sample_synthetic_l1_directives,
     sample_synthetic_l2_orders,
+    slice_l1_directive_agent,
     wrap_level0_env_with_synthetic_directives,
 )
 from mapgen.sim.core.hierarchy_frozen import (
@@ -208,6 +210,7 @@ __all__ = [
     "policy_action_layout_version",
     "policy_hidden_dim",
     "project_l1_directive_obs",
+    "project_l1_directive_obs_agent",
     "project_l1_directive_obs_v5",
     "project_l1_directive_obs_xy_yaw",
     "project_l1_directive_obs_xy_yaw_v5",
@@ -215,6 +218,7 @@ __all__ = [
     "resolve_lower_num_minibatches",
     "sample_synthetic_l1_directives",
     "sample_synthetic_l2_orders",
+    "slice_l1_directive_agent",
     "validate_lower_policy_obs_dim",
     "wrap_level0_env_with_synthetic_directives",
 ]

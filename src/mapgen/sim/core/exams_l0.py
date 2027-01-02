@@ -96,7 +96,7 @@ from mapgen.sim.core.hierarchy import (
     L1Directive,
     detect_deployed_ordnance_kind,
     empty_l1_directive,
-    project_l1_directive_obs,
+    project_l1_directive_obs_agent,
     sample_synthetic_l1_directives,
 )
 from mapgen.sim.core.map_bridge import (
@@ -1859,7 +1859,7 @@ def _eval_l0_obedience_rollout_jit(
             ),
             utility_intent=carry.active_directive.utility_intent & (~mask_util_obs),
         )
-        dir_obs = project_l1_directive_obs(obs_dir, carry.state.agents)[:, controlled_agent, :]
+        dir_obs = project_l1_directive_obs_agent(obs_dir, carry.state.agents, controlled_agent)
         ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
             :, controlled_agent, :
         ]
