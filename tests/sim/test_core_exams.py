@@ -55,7 +55,15 @@ from mapgen.sim.core.exams import (
     run_core_exam,
 )
 from mapgen.sim.core.map_bridge import _build_ballistics_from_weapon_stats, resolve_weapon_stats_doc
-from mapgen.sim.core.state import TEAM_INSURGENT, TEAM_SECURITY
+from mapgen.sim.core.state import (
+    TEAM_INSURGENT,
+    TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
+    WEAPON_SLOT_PRIMARY,
+    WEAPON_SLOT_SECONDARY,
+    BucketCaps,
+    init_empty_state,
+)
 from mapgen.sim.core.step import sim_reset
 from mapgen.sim.env_contract import make_step_out
 
@@ -2275,3 +2283,84 @@ def test_exam_metrics_tracks_frags_thrown_per_episode(default_map_4: MapSpec) ->
         mode="idle",
     )
     assert idle_m.frags_thrown_per_episode == pytest.approx(0.0)
+
+
+def test_l0_empty_gun_idle_knife_loophole_closed() -> None:
+    """Empty-gun idle is charged by gun state, closing the knife loophole while keeping loaded pistol/primary free."""
+    n_lanes = 10
+    caps = BucketCaps(agents=2, areas=2, rays=0)
+    base = init_empty_state(jax.random.PRNGKey(37), batch_size=n_lanes, caps=caps)
+    alive_all = jnp.ones((n_lanes, 2), dtype=jnp.bool_)
+    base_w = base.agents.weapon._replace(
+        weapon_id=jnp.zeros((n_lanes, 2), dtype=jnp.int32),
+        other_slot_weapon_id=jnp.ones((n_lanes, 2), dtype=jnp.int32),
+        ammo_in_clip=jnp.zeros((n_lanes, 2), dtype=jnp.int16),
+        ammo_reserve=jnp.zeros((n_lanes, 2), dtype=jnp.int16),
+        spare_mags=jnp.zeros_like(base.agents.weapon.spare_mags),
+        other_slot_clip=jnp.zeros((n_lanes, 2), dtype=jnp.int16),
+        other_slot_reserve=jnp.zeros((n_lanes, 2), dtype=jnp.int16),
+        other_slot_spare_mags=jnp.zeros_like(base.agents.weapon.other_slot_spare_mags),
+        slot=jnp.full((n_lanes, 2), jnp.int8(WEAPON_SLOT_PRIMARY), dtype=jnp.int8),
+        reload_kind=jnp.full((n_lanes, 2), jnp.int8(RELOAD_NONE), dtype=jnp.int8),
+        draw_timer=jnp.zeros((n_lanes, 2), dtype=jnp.float32),
+    )
+    # 0: Holding loaded primary (slot=PRIMARY, clip=30, reserve=60) -> 0.0
+    # 1: Holding loaded secondary/pistol while stowed primary is empty with spare -> 0.0
+    # 2: Holding empty primary with spare ammo -> _EMPTY_GUN_IDLE_COST
+    # 3: Holding empty secondary with spare ammo -> _EMPTY_GUN_IDLE_COST
+    # 4: Holding knife while stowed primary is empty with spare ammo -> _EMPTY_GUN_IDLE_COST
+    # 5: Switching empty primary -> knife (draw_timer > 0) -> _EMPTY_GUN_IDLE_COST immediately
+    # 6: Holding knife while stowed primary is empty (no spare), secondary is loaded -> _EMPTY_GUN_IDLE_COST
+    # 7: Holding knife while both guns empty, secondary has spare ammo -> _EMPTY_GUN_IDLE_COST
+    # 8: Holding knife while both guns empty and NO spare ammo anywhere -> 0.0
+    # 9: Holding knife while stowed primary is LOADED (clip=30) -> 0.0
+    prev_slot = jnp.asarray(
+        [
+            WEAPON_SLOT_PRIMARY,
+            WEAPON_SLOT_SECONDARY,
+            WEAPON_SLOT_PRIMARY,
+            WEAPON_SLOT_SECONDARY,
+            WEAPON_SLOT_KNIFE,
+            WEAPON_SLOT_PRIMARY,
+            WEAPON_SLOT_KNIFE,
+            WEAPON_SLOT_KNIFE,
+            WEAPON_SLOT_KNIFE,
+            WEAPON_SLOT_KNIFE,
+        ],
+        dtype=jnp.int8,
+    )
+    next_slot = prev_slot.at[5].set(jnp.int8(WEAPON_SLOT_KNIFE))
+    clip = jnp.asarray([30, 15, 0, 0, 0, 0, 0, 0, 0, 30], dtype=jnp.int16)
+    reserve = jnp.asarray([60, 15, 30, 15, 30, 30, 0, 0, 0, 60], dtype=jnp.int16)
+    other_clip = jnp.asarray([15, 0, 0, 0, 0, 0, 15, 0, 0, 15], dtype=jnp.int16)
+    other_reserve = jnp.asarray([15, 60, 0, 0, 0, 0, 0, 15, 0, 15], dtype=jnp.int16)
+    next_draw = jnp.zeros((n_lanes,), dtype=jnp.float32).at[5].set(jnp.float32(0.4))
+
+    prev_state = base._replace(
+        agents=base.agents._replace(
+            alive=alive_all,
+            weapon=base_w._replace(
+                slot=base_w.slot.at[:, 0].set(prev_slot),
+                ammo_in_clip=base_w.ammo_in_clip.at[:, 0].set(clip),
+                ammo_reserve=base_w.ammo_reserve.at[:, 0].set(reserve),
+                other_slot_clip=base_w.other_slot_clip.at[:, 0].set(other_clip),
+                other_slot_reserve=base_w.other_slot_reserve.at[:, 0].set(other_reserve),
+            ),
+        )
+    )
+    next_state = prev_state._replace(
+        agents=prev_state.agents._replace(
+            weapon=prev_state.agents.weapon._replace(
+                slot=base_w.slot.at[:, 0].set(next_slot),
+                draw_timer=base_w.draw_timer.at[:, 0].set(next_draw),
+            )
+        )
+    )
+    act = jnp.zeros((n_lanes, FLAT_ACTION_DIM), dtype=jnp.float32)
+    rew = np.asarray(
+        jax.device_get(_empty_reload_and_dry_fire_shaping(prev_state, next_state, act, controlled_agent=0)),
+        dtype=np.float32,
+    )
+    c = float(_EMPTY_GUN_IDLE_COST)
+    expected = np.asarray([0.0, 0.0, c, c, c, c, c, c, 0.0, 0.0], dtype=np.float32)
+    np.testing.assert_allclose(rew, expected, atol=1e-6)
