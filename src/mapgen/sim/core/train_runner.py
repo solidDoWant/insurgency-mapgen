@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from mapgen.atomic import write_text_atomic
@@ -74,7 +75,7 @@ from mapgen.sim.core.train_runner_config import (
     MapSource,
     _build_checkpoint_extra_meta,
     _build_run_info,
-    _clone_tree,  # noqa: F401
+    _clone_tree,
     _combine_map_digests,  # noqa: F401
     _compute_maps_digest,  # noqa: F401
     _compute_single_map_digest,  # noqa: F401
@@ -94,13 +95,17 @@ from mapgen.sim.core.train_runner_config import (
     _resolve_map_specs as _resolve_map_specs_impl,
 )
 from mapgen.sim.core.train_runner_loop import (
+    CoreTrainSession,
     StagedEnvParamsCache,
     _build_level_env,  # noqa: F401
     _compile_joint_level1_train_steps,
     _compile_map_reset_fns,
     _compile_map_train_steps,
-    _init_map_carry,  # noqa: F401
+    _CompiledTrainBundle,
+    _core_session_compile_key,
+    _init_map_carry,
     _make_lazy_map_carry_initializer,
+    _model_opt_signature,
     _prepare_core_env,  # noqa: F401
     _prepare_map_envs,
     _run_training_loop,
@@ -281,6 +286,33 @@ def _prepare_train_env_and_steps(
     return env_specs, reset_fns, step_fns, None, None
 
 
+def _stage_init_tables_0(
+    map_specs: Sequence[MapSpec],
+    *,
+    cfg: CoreTrainConfig,
+    default_dev: Any,
+    pad_target: CommonMapPadTarget | None,
+    staged_cache: StagedEnvParamsCache | None,
+) -> Any:
+    """Place map 0's initial ``SimStaticTables`` on ``default_dev``, using ``staged_cache`` when enabled."""
+    if staged_cache is not None and staged_cache.enabled and pad_target is not None:
+        return _stage_active_env_params(
+            map_specs,
+            None,
+            map_idx=0,
+            prev_map_idx=None,
+            map_rotate_every=cfg.map_rotate_every,
+            default_dev=default_dev,
+            pad_target=pad_target,
+            staged_cache=staged_cache.entries,
+        )
+    return (
+        pad_sim_static_tables(map_specs[0].tables, pad_target, device=default_dev)
+        if pad_target is not None
+        else jax.device_put(map_specs[0].tables, default_dev)
+    )
+
+
 def _init_train_state_and_steps(
     k_init: Any,
     env_specs: Sequence[Any],
@@ -298,30 +330,72 @@ def _init_train_state_and_steps(
     allow_obs_pad: int = 0,
     pad_target: CommonMapPadTarget | None = None,
     staged_cache: StagedEnvParamsCache | None = None,
+    compiled_bundle: _CompiledTrainBundle | None = None,
+    bundle_reused: bool = False,
+    session: CoreTrainSession | None = None,
+    use_session_state: bool = False,
+    model_opt_sig: tuple[Any, ...] | None = None,
 ) -> tuple[Any, list[Any], list[RolloutCarry | None] | None, Callable[[int, Any], RolloutCarry] | None, Any, int]:
     """Initialize or resume train state, compile train steps, and prepare lazy per-map carries."""
     default_dev = jax.devices()[0]
-    jit_reset_fns = _compile_map_reset_fns(reset_fns, map_specs, pad_target=pad_target)
-    extract_0 = step_fns[0].extract_state_fn if (step_fns and isinstance(step_fns[0], AutoResetStep)) else None
-    if staged_cache is not None and staged_cache.enabled and pad_target is not None:
-        init_tables_0 = _stage_active_env_params(
-            map_specs,
-            None,
-            map_idx=0,
-            prev_map_idx=None,
-            map_rotate_every=cfg.map_rotate_every,
-            default_dev=default_dev,
-            pad_target=pad_target,
-            staged_cache=staged_cache.entries,
-        )
+    if compiled_bundle is not None:
+        jit_reset_fns = compiled_bundle.jit_reset_fns
+        extract_state_fns = compiled_bundle.extract_state_fns
+        train_steps = compiled_bundle.train_steps
     else:
-        init_tables_0 = (
-            pad_sim_static_tables(map_specs[0].tables, pad_target, device=default_dev)
-            if pad_target is not None
-            else jax.device_put(map_specs[0].tables, default_dev)
+        jit_reset_fns = _compile_map_reset_fns(reset_fns, map_specs, pad_target=pad_target)
+        extract_state_fns = [
+            step_fns[i].extract_state_fn if (i < len(step_fns) and isinstance(step_fns[i], AutoResetStep)) else None
+            for i in range(len(map_specs))
+        ]
+        train_steps = (
+            joint_train_steps
+            if (is_joint_l1 and joint_train_steps is not None)
+            else _compile_map_train_steps(
+                env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg, pad_target=pad_target
+            )
         )
+
+    if session is not None and use_session_state and session.has_live_state:
+        if bundle_reused and session.preserve_map_carries:
+            train_state, map_carries, init_map_carry_fn, loop_key, start_step = session._take_live_state()
+            train_state = apply_reload_log_std_override(train_state, cfg.reload_log_std)
+            session.carry_reuse_count += 1
+            return train_state, train_steps, map_carries, init_map_carry_fn, loop_key, start_step
+        if model_opt_sig is not None and session._model_opt_sig == model_opt_sig:
+            prev_state, _, _, loop_key, start_step = session._take_live_state()
+            init_tables_0 = _stage_init_tables_0(
+                map_specs, cfg=cfg, default_dev=default_dev, pad_target=pad_target, staged_cache=staged_cache
+            )
+            _, k_env_0 = jax.random.split(k_init)
+            carry_0 = _init_map_carry(
+                k_env_0,
+                jit_reset_fns[0],
+                init_tables_0,
+                cfg,
+                extract_state_fn=extract_state_fns[0],
+            )
+            del init_tables_0
+            train_state = _clone_tree(prev_state._replace(carry=carry_0, step=jnp.int32(start_step)))
+            train_state = apply_reload_log_std_override(train_state, cfg.reload_log_std)
+            map_carries_fresh: list[RolloutCarry | None] | None = None
+            init_map_carry_fn_fresh: Callable[[int, Any], RolloutCarry] | None = None
+            if len(map_specs) > 1:
+                map_carries_fresh = [train_state.carry, *([None] * (len(map_specs) - 1))]
+                init_map_carry_fn_fresh = _make_lazy_map_carry_initializer(
+                    k_init,
+                    jit_reset_fns,
+                    cfg,
+                    extract_state_fns=extract_state_fns,
+                )
+            return train_state, train_steps, map_carries_fresh, init_map_carry_fn_fresh, loop_key, start_step
+        session._take_live_state()
+
+    init_tables_0 = _stage_init_tables_0(
+        map_specs, cfg=cfg, default_dev=default_dev, pad_target=pad_target, staged_cache=staged_cache
+    )
     base_train_state = init_train_state(
-        k_init, env_specs[0], jit_reset_fns[0], init_tables_0, rl_cfg, extract_state_fn=extract_0
+        k_init, env_specs[0], jit_reset_fns[0], init_tables_0, rl_cfg, extract_state_fn=extract_state_fns[0]
     )
     del init_tables_0
     start_step = 0
@@ -334,22 +408,13 @@ def _init_train_state_and_steps(
     if is_joint_l1:
         assert lower_policy is not None
         assert lower_rl_cfg is not None
-        assert joint_train_steps is not None
-        train_state: Any = _build_joint_state_with_resume(base_train_state, lower_policy, lower_rl_cfg, cfg.resume_from)
-        train_steps = joint_train_steps
+        train_state = _build_joint_state_with_resume(base_train_state, lower_policy, lower_rl_cfg, cfg.resume_from)
     else:
         train_state = base_train_state
-        train_steps = _compile_map_train_steps(
-            env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg, pad_target=pad_target
-        )
     map_carries: list[RolloutCarry | None] | None = None
     init_map_carry_fn: Callable[[int, Any], RolloutCarry] | None = None
     if len(map_specs) > 1:
         map_carries = [train_state.carry, *([None] * (len(map_specs) - 1))]
-        extract_state_fns = [
-            step_fns[i].extract_state_fn if (i < len(step_fns) and isinstance(step_fns[i], AutoResetStep)) else None
-            for i in range(len(map_specs))
-        ]
         init_map_carry_fn = _make_lazy_map_carry_initializer(
             k_init,
             jit_reset_fns,
@@ -424,6 +489,154 @@ def _check_l0_directive_route_coverage(level: CoreLevel, map_specs: Sequence[Map
         )
 
 
+def _resolve_session_bundle(
+    level: CoreLevel,
+    map_specs: Sequence[MapSpec],
+    cfg: CoreTrainConfig,
+    rl_cfg: TrainerConfig,
+    *,
+    stride: int,
+    k_opp: Any,
+    resolved_npc: NpcPolicyFn | None,
+    track_pickups: bool,
+    lower_policy: LoadedCorePolicy | None,
+    lower_checkpoint_digest: str | None,
+    l0_policy: LoadedCorePolicy | None,
+    l0_checkpoint_digest: str | None,
+    is_joint_l1: bool,
+    pad_target: CommonMapPadTarget | None,
+    session: CoreTrainSession | None,
+) -> tuple[
+    list[Any],
+    list[Any],
+    list[Any],
+    TrainerConfig | None,
+    list[Any] | None,
+    _CompiledTrainBundle | None,
+    bool,
+    int,
+    int,
+]:
+    """Resolve per-map env/step artifacts, reusing ``session._bundle`` on static compile-key hit."""
+    if session is None:
+        env_specs, reset_fns, step_fns, lower_rl_cfg, joint_train_steps = _prepare_train_env_and_steps(
+            level,
+            map_specs,
+            cfg,
+            rl_cfg,
+            stride=stride,
+            k_opp=k_opp,
+            resolved_npc=resolved_npc,
+            track_pickups=track_pickups,
+            lower_policy=lower_policy,
+            l0_policy=l0_policy,
+            is_joint_l1=is_joint_l1,
+            pad_target=pad_target,
+        )
+        obs_width = int(np.prod(cast(ArraySpec, env_specs[0].obs_spec).shape))
+        act_width = int(np.prod(cast(ArraySpec, env_specs[0].action_spec).shape))
+        return env_specs, reset_fns, step_fns, lower_rl_cfg, joint_train_steps, None, False, obs_width, act_width
+
+    compile_key = _core_session_compile_key(
+        level,
+        map_specs,
+        cfg,
+        rl_cfg,
+        stride=stride,
+        track_pickups=track_pickups,
+        resolved_npc=resolved_npc,
+        lower_policy=lower_policy,
+        lower_checkpoint_digest=lower_checkpoint_digest,
+        l0_policy=l0_policy,
+        l0_checkpoint_digest=l0_checkpoint_digest,
+        is_joint_l1=is_joint_l1,
+        pad_target=pad_target,
+    )
+    if session._bundle is not None and session._bundle.compile_key == compile_key:
+        bundle = session._bundle
+        session.reuse_count += 1
+        return (
+            bundle.env_specs,
+            [],
+            [],
+            bundle.lower_rl_cfg,
+            None,
+            bundle,
+            True,
+            bundle.obs_width,
+            bundle.act_width,
+        )
+
+    env_specs, reset_fns, step_fns, lower_rl_cfg, joint_train_steps = _prepare_train_env_and_steps(
+        level,
+        map_specs,
+        cfg,
+        rl_cfg,
+        stride=stride,
+        k_opp=k_opp,
+        resolved_npc=resolved_npc,
+        track_pickups=track_pickups,
+        lower_policy=lower_policy,
+        l0_policy=l0_policy,
+        is_joint_l1=is_joint_l1,
+        pad_target=pad_target,
+    )
+    jit_reset_fns = _compile_map_reset_fns(reset_fns, map_specs, pad_target=pad_target)
+    compiled_steps = (
+        joint_train_steps
+        if (is_joint_l1 and joint_train_steps is not None)
+        else _compile_map_train_steps(
+            env_specs, step_fns, reset_fns, map_specs, rl_cfg=rl_cfg, cfg=cfg, pad_target=pad_target
+        )
+    )
+    extract_state_fns = [
+        step_fns[i].extract_state_fn if (i < len(step_fns) and isinstance(step_fns[i], AutoResetStep)) else None
+        for i in range(len(map_specs))
+    ]
+    obs_width = int(np.prod(cast(ArraySpec, env_specs[0].obs_spec).shape))
+    act_width = int(np.prod(cast(ArraySpec, env_specs[0].action_spec).shape))
+    bundle = _CompiledTrainBundle(
+        compile_key=compile_key,
+        env_specs=env_specs,
+        jit_reset_fns=jit_reset_fns,
+        train_steps=compiled_steps,
+        extract_state_fns=extract_state_fns,
+        rl_cfg=rl_cfg,
+        lower_rl_cfg=lower_rl_cfg,
+        is_joint_l1=is_joint_l1,
+        pad_target=pad_target,
+        obs_width=obs_width,
+        act_width=act_width,
+    )
+    session._bundle = bundle
+    session.compile_count += 1
+    return env_specs, reset_fns, step_fns, lower_rl_cfg, joint_train_steps, bundle, False, obs_width, act_width
+
+
+def _resolve_resume_obs_min_std(
+    cfg: CoreTrainConfig,
+    *,
+    allow_obs_pad: int,
+    primary_caps: Any,
+    session: CoreTrainSession | None,
+    use_session_state: bool,
+) -> CoreTrainConfig:
+    """Resolve ``cfg.obs_min_std`` from ``session`` or ``cfg.resume_from`` metadata."""
+    if cfg.resume_from is None:
+        return cfg
+    if use_session_state and session is not None and session._obs_min_std is not None:
+        return replace(cfg, obs_min_std=session._obs_min_std)
+    resume_meta = _read_checkpoint_meta(cfg.resume_from)
+    resume_min_std = obs_min_std_from_meta(resume_meta)
+    if (
+        allow_obs_pad > 0
+        and isinstance(resume_min_std, tuple)
+        and len(resume_min_std) + allow_obs_pad == l1_order_obs_dim(primary_caps)
+    ):
+        resume_min_std = (*resume_min_std, *([0.0] * allow_obs_pad))
+    return replace(cfg, obs_min_std=resume_min_std)
+
+
 def _train_core(
     level: CoreLevel,
     maps: MapSource | None,
@@ -439,6 +652,7 @@ def _train_core(
     lower_policy: LoadedCorePolicy | None = None,
     l0_policy: LoadedCorePolicy | None = None,
     staged_cache: StagedEnvParamsCache | None = None,
+    session: CoreTrainSession | None = None,
 ) -> CoreTrainResult:
     """Execute recurrent PPO training for ``level`` on the unified core and write run artifacts."""
     cfg = CoreTrainConfig() if config is None else config
@@ -465,16 +679,14 @@ def _train_core(
         else None
     )
     primary_caps = map_specs[0].config.caps if pad_target is None else pad_target.caps
-    if cfg.resume_from is not None:
-        resume_meta = _read_checkpoint_meta(cfg.resume_from)
-        resume_min_std = obs_min_std_from_meta(resume_meta)
-        if (
-            allow_obs_pad > 0
-            and isinstance(resume_min_std, tuple)
-            and len(resume_min_std) + allow_obs_pad == l1_order_obs_dim(primary_caps)
-        ):
-            resume_min_std = (*resume_min_std, *([0.0] * allow_obs_pad))
-        cfg = replace(cfg, obs_min_std=resume_min_std)
+    use_session_state = session is not None and session.has_live_state and session.matches_resume_path(cfg.resume_from)
+    cfg = _resolve_resume_obs_min_std(
+        cfg,
+        allow_obs_pad=allow_obs_pad,
+        primary_caps=primary_caps,
+        session=session,
+        use_session_state=use_session_state,
+    )
 
     rl_cfg = _resolve_train_rl_config(level, cfg, primary_caps, track_pickups=track_pickups)
     lower_policy, lower_checkpoint_digest, l0_policy, l0_checkpoint_digest = _load_lower_policies(
@@ -485,7 +697,17 @@ def _train_core(
     is_joint_l1 = _validate_joint_unfreeze(level, cfg, lower_policy)
 
     k_init, k_opp, loop_key = jax.random.split(jax.random.key(cfg.seed), 3)
-    env_specs, reset_fns, step_fns, lower_rl_cfg, joint_train_steps = _prepare_train_env_and_steps(
+    (
+        env_specs,
+        reset_fns,
+        step_fns,
+        lower_rl_cfg,
+        joint_train_steps,
+        compiled_bundle,
+        bundle_reused,
+        obs_width,
+        act_width,
+    ) = _resolve_session_bundle(
         level,
         map_specs,
         cfg,
@@ -495,17 +717,27 @@ def _train_core(
         resolved_npc=resolved_npc,
         track_pickups=track_pickups,
         lower_policy=lower_policy,
+        lower_checkpoint_digest=lower_checkpoint_digest,
         l0_policy=l0_policy,
+        l0_checkpoint_digest=l0_checkpoint_digest,
         is_joint_l1=is_joint_l1,
         pad_target=pad_target,
+        session=session,
+    )
+    model_opt_sig = _model_opt_signature(
+        rl_cfg,
+        obs_width,
+        act_width,
+        is_joint_l1=is_joint_l1,
+        lower_rl_cfg=lower_rl_cfg,
     )
 
     run_dir.mkdir(parents=True, exist_ok=True)
-    run_info_path = run_dir / RUN_INFO_NAME
-    metrics_path = run_dir / METRICS_NAME
-    checkpoints_dir = run_dir / CHECKPOINTS_DIR_NAME
-    obs_width = int(np.prod(cast(ArraySpec, env_specs[0].obs_spec).shape))
-    act_width = int(np.prod(cast(ArraySpec, env_specs[0].action_spec).shape))
+    run_info_path, metrics_path, checkpoints_dir = (
+        run_dir / RUN_INFO_NAME,
+        run_dir / METRICS_NAME,
+        run_dir / CHECKPOINTS_DIR_NAME,
+    )
     primary_rules = (
         map_specs[0].rules if (pad_target is None or pad_target.unified_rules is None) else pad_target.unified_rules
     )
@@ -540,7 +772,17 @@ def _train_core(
     with Heartbeat(run_dir) as beat:
         try:
             _set_stage_phase(beat, run_dir, level, "setup", 0)
-
+            init_extra: dict[str, Any] = (
+                {
+                    "compiled_bundle": compiled_bundle,
+                    "bundle_reused": bundle_reused,
+                    "session": session,
+                    "use_session_state": use_session_state,
+                    "model_opt_sig": model_opt_sig,
+                }
+                if session is not None
+                else {}
+            )
             train_state, train_steps, map_carries, init_map_carry_fn, loop_key, start_step = (
                 _init_train_state_and_steps(
                     k_init,
@@ -558,10 +800,10 @@ def _train_core(
                     allow_obs_pad=allow_obs_pad,
                     pad_target=pad_target,
                     staged_cache=staged_cache,
+                    **init_extra,
                 )
             )
             last_step = start_step
-
             end_step = start_step + cfg.iterations
             _set_stage_phase(beat, run_dir, level, "training", start_step)
 
@@ -603,6 +845,18 @@ def _train_core(
                 extra_meta=ckpt_extra_meta,
                 is_joint_l1=is_joint_l1,
             )
+            if session is not None:
+                session._store_live_state(
+                    train_state=train_state,
+                    map_carries=map_carries,
+                    init_map_carry_fn=init_map_carry_fn,
+                    loop_key=loop_key,
+                    step=end_step,
+                    obs_min_std=rl_cfg.obs_min_std,
+                    lower_policy=lower_policy,
+                    last_checkpoint_path=latest_ckpt_path,
+                    model_opt_sig=model_opt_sig,
+                )
             beat.update(phase="training", step=end_step)
             _write_stages_status(run_dir, level, "passed", end_step)
             beat.stop_reason(FINISHED)
@@ -630,6 +884,7 @@ def train_level0_core(
     weapon_stats_doc: Mapping[str, Any] | object | None = USE_DEFAULT_WEAPON_STATS,
     pad_to_common_shape: bool = False,
     unify_rules: bool = False,
+    session: CoreTrainSession | None = None,
 ) -> CoreTrainResult:
     """Train a level-0 (1-tick stride, 0.1 s at default dt=0.1 s) policy on the unified JAX core."""
     return _train_core(
@@ -641,6 +896,7 @@ def train_level0_core(
         weapon_stats_doc=weapon_stats_doc,
         pad_to_common_shape=pad_to_common_shape,
         unify_rules=unify_rules,
+        session=session,
     )
 
 
@@ -658,6 +914,7 @@ def train_level1_core(
     lower_policy: LoadedCorePolicy | None = None,
     l0_policy: LoadedCorePolicy | None = None,
     staged_cache: StagedEnvParamsCache | None = None,
+    session: CoreTrainSession | None = None,
 ) -> CoreTrainResult:
     """Train a level-1 (default 6-tick stride, 0.6 s at default dt=0.1 s) policy on the unified JAX core."""
     return _train_core(
@@ -674,6 +931,7 @@ def train_level1_core(
         lower_policy=lower_policy,
         l0_policy=l0_policy,
         staged_cache=staged_cache,
+        session=session,
     )
 
 
@@ -689,6 +947,7 @@ def train_level2_core(
     lower_policy: LoadedCorePolicy | None = None,
     l0_policy: LoadedCorePolicy | None = None,
     staged_cache: StagedEnvParamsCache | None = None,
+    session: CoreTrainSession | None = None,
 ) -> CoreTrainResult:
     """Train a level-2 Team Commander (default 10-tick stride, 1.0 s at default dt=0.1 s) on the unified JAX core."""
     return _train_core(
@@ -703,6 +962,7 @@ def train_level2_core(
         lower_policy=lower_policy,
         l0_policy=l0_policy,
         staged_cache=staged_cache,
+        session=session,
     )
 
 
@@ -722,6 +982,7 @@ __all__ = [
     "CoreLevel",
     "CoreTrainConfig",
     "CoreTrainResult",
+    "CoreTrainSession",
     "MapSource",
     "PfspDefenderPool",
     "StagedEnvParamsCache",

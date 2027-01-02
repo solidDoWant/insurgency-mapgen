@@ -17,7 +17,7 @@ import os
 import shutil
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -30,8 +30,11 @@ from mapgen.sim.core.adapters import (
     make_level1_env_from_map_spec,
 )
 from mapgen.sim.core.checkpoint import (
+    META_NAME,
     AsyncCheckpointWriter,
     LoadedCorePolicy,
+    _make_policy_act_fn,
+    _read_checkpoint_meta,
     _snapshot_core_checkpoint,
     _write_core_checkpoint_snapshot,
     compute_checkpoint_digest,
@@ -71,7 +74,7 @@ from mapgen.sim.core.train_runner_pfsp import (
 )
 from mapgen.sim.env_contract import ArraySpec, PRNGKey, ResetFn, RolloutCarry, StepFn, init_hard_state_buffer
 from mapgen.sim.heartbeat import Heartbeat
-from mapgen.sim.rl_norm import init_running_stats
+from mapgen.sim.rl_norm import ObsMinStd, init_running_stats
 from mapgen.sim.rl_revival import measure_encoder_activity, revive_dormant_encoder_neurons
 from mapgen.sim.rl_rnn import init_gru_carry
 from mapgen.sim.rl_trainer_core import (
@@ -706,6 +709,269 @@ class _StagedEnvParamsCache:
 
 
 StagedEnvParamsCache = _StagedEnvParamsCache
+
+
+@dataclass(slots=True)
+class _CompiledTrainBundle:
+    """Cached compiled per-map env/reset/step artifacts for one static compile signature."""
+
+    compile_key: tuple[Any, ...]
+    env_specs: list[Any]
+    jit_reset_fns: list[Any]
+    train_steps: list[Any]
+    extract_state_fns: list[Any | None]
+    rl_cfg: TrainerConfig
+    lower_rl_cfg: TrainerConfig | None
+    is_joint_l1: bool
+    pad_target: CommonMapPadTarget | None
+    obs_width: int
+    act_width: int
+
+
+def _core_session_compile_key(
+    level: CoreLevel,
+    map_specs: Sequence[MapSpec],
+    cfg: CoreTrainConfig,
+    rl_cfg: TrainerConfig,
+    *,
+    stride: int,
+    track_pickups: bool,
+    resolved_npc: NpcPolicyFn | None,
+    lower_policy: LoadedCorePolicy | None,
+    lower_checkpoint_digest: str | None,
+    l0_policy: LoadedCorePolicy | None,
+    l0_checkpoint_digest: str | None,
+    is_joint_l1: bool,
+    pad_target: CommonMapPadTarget | None,
+) -> tuple[Any, ...]:
+    """Build a hashable static compile signature covering every static env/trainer input.
+
+    Only known non-static runtime knobs (``iterations``, non-PFSP ``seed``,
+    ``checkpoint_every``, ``resume_from``, ``map_rotate_every``, ``map_cache_dir``,
+    ``reload_log_std``, ``neuron_revival_*``, and raw ``obs_min_std`` which is already
+    captured in resolved ``rl_cfg.obs_min_std``) are excluded so any change to static
+    config, rules, table shapes/dtypes, lower policy, or NPC policy cleanly invalidates
+    the cached compiled graph.
+    """
+    static_cfg = replace(
+        cfg,
+        iterations=0,
+        seed=cfg.seed if cfg.use_pfsp else 0,
+        checkpoint_every=0,
+        resume_from=None,
+        map_rotate_every=0,
+        map_cache_dir=None,
+        reload_log_std=None,
+        obs_min_std=None,
+        neuron_revival_every=0,
+        neuron_revival_threshold=0.0,
+    )
+    map_sigs = tuple(_tables_cache_signature(spec, pad_target=pad_target) for spec in map_specs)
+    map_names = tuple(spec.map_name for spec in map_specs)
+    lower_sig = (
+        lower_checkpoint_digest
+        if lower_checkpoint_digest is not None
+        else (None if lower_policy is None else id(lower_policy))
+    )
+    l0_sig = (
+        l0_checkpoint_digest if l0_checkpoint_digest is not None else (None if l0_policy is None else id(l0_policy))
+    )
+    return (
+        level,
+        static_cfg,
+        rl_cfg,
+        int(stride),
+        bool(track_pickups),
+        resolved_npc,
+        lower_sig,
+        l0_sig,
+        bool(is_joint_l1),
+        pad_target,
+        map_names,
+        map_sigs,
+    )
+
+
+def _model_opt_signature(
+    rl_cfg: TrainerConfig,
+    obs_width: int,
+    act_width: int,
+    *,
+    is_joint_l1: bool,
+    lower_rl_cfg: TrainerConfig | None,
+) -> tuple[Any, ...]:
+    """Return a signature determining whether in-memory weights/opt_state are compatible across rebuilds."""
+    return (
+        int(obs_width),
+        int(act_width),
+        rl_cfg.hidden_dim,
+        rl_cfg.value_mode,
+        rl_cfg.action_dist,
+        rl_cfg.use_bf16,
+        rl_cfg.use_obs_norm,
+        rl_cfg.binary_action_indices,
+        rl_cfg.categorical_action_slices,
+        rl_cfg.enemy_set_k,
+        rl_cfg.enemy_slot_dim,
+        rl_cfg.enemy_set_start,
+        rl_cfg.use_enemy_qk_norm_gate,
+        rl_cfg.use_encoder_rmsnorm_silu,
+        rl_cfg.optimizer_mode,
+        rl_cfg.mup_base_width,
+        bool(is_joint_l1),
+        None
+        if lower_rl_cfg is None
+        else (
+            lower_rl_cfg.hidden_dim,
+            lower_rl_cfg.value_mode,
+            lower_rl_cfg.action_dist,
+            lower_rl_cfg.use_bf16,
+            lower_rl_cfg.optimizer_mode,
+            lower_rl_cfg.mup_base_width,
+        ),
+    )
+
+
+@dataclass(slots=True)
+class CoreTrainSession:
+    """Cross-pass compiled training session for multi-pass L0/L1/L2 runs.
+
+    Caches compiled per-map ``train_steps`` and ``jit_reset_fns`` keyed by
+    :func:`_core_session_compile_key`, and carries live ``train_state``, ``map_carries``,
+    ``loop_key``, and ``step`` in memory across passes to avoid re-tracing, XLA cache
+    reloads, per-map carry resets, and redundant disk checkpoint reloads.
+    """
+
+    preserve_map_carries: bool = True
+    _bundle: _CompiledTrainBundle | None = None
+    _train_state: Any | None = None
+    _map_carries: list[RolloutCarry | None] | None = None
+    _init_map_carry_fn: Callable[[int, Any], RolloutCarry] | None = None
+    _loop_key: Any | None = None
+    _step: int = 0
+    _obs_min_std: ObsMinStd | None = None
+    _lower_policy: LoadedCorePolicy | None = None
+    _last_checkpoint_path: Path | None = None
+    _model_opt_sig: tuple[Any, ...] | None = None
+    compile_count: int = 0
+    reuse_count: int = 0
+    carry_reuse_count: int = 0
+
+    @property
+    def has_live_state(self) -> bool:
+        """Return True when an in-memory ``train_state`` from a completed pass is available."""
+        return self._train_state is not None and self._loop_key is not None
+
+    def matches_resume_path(self, resume_from: Path | None) -> bool:
+        """Return True when ``resume_from`` is ``None`` or points to the previous pass's checkpoint."""
+        if resume_from is None:
+            return True
+        if self._last_checkpoint_path is None:
+            return False
+        return Path(resume_from).expanduser().resolve() == self._last_checkpoint_path.expanduser().resolve()
+
+    def _take_live_state(
+        self,
+    ) -> tuple[Any, list[RolloutCarry | None] | None, Callable[[int, Any], RolloutCarry] | None, Any, int]:
+        """Detach and return the carried live state so donated updates never leave stale references."""
+        state = self._train_state
+        carries = self._map_carries
+        init_fn = self._init_map_carry_fn
+        key = self._loop_key
+        step = self._step
+        self._train_state = None
+        self._map_carries = None
+        self._init_map_carry_fn = None
+        self._loop_key = None
+        return state, carries, init_fn, key, step
+
+    def _store_live_state(
+        self,
+        *,
+        train_state: Any,
+        map_carries: list[RolloutCarry | None] | None,
+        init_map_carry_fn: Callable[[int, Any], RolloutCarry] | None,
+        loop_key: Any,
+        step: int,
+        obs_min_std: ObsMinStd,
+        lower_policy: LoadedCorePolicy | None,
+        last_checkpoint_path: Path | None,
+        model_opt_sig: tuple[Any, ...],
+    ) -> None:
+        """Record end-of-pass live state for zero-reload handoff into the next pass."""
+        self._train_state = train_state
+        self._map_carries = map_carries
+        self._init_map_carry_fn = init_map_carry_fn
+        self._loop_key = loop_key
+        self._step = int(step)
+        self._obs_min_std = obs_min_std
+        self._lower_policy = lower_policy
+        self._last_checkpoint_path = last_checkpoint_path
+        self._model_opt_sig = model_opt_sig
+
+    def build_in_memory_policy(self, checkpoint_dir: Path) -> LoadedCorePolicy | None:
+        """Build a standalone :class:`LoadedCorePolicy` from live in-memory weights + ``meta.json``.
+
+        Clones weight/stat leaves so subsequent donated PPO updates cannot invalidate the
+        returned policy bundle (e.g. during exams or background replay exports).
+        """
+        if self._train_state is None or not (Path(checkpoint_dir) / META_NAME).is_file():
+            return None
+        params = getattr(self._train_state, "params", None)
+        obs_stats = getattr(self._train_state, "obs_stats", None)
+        popart_state = getattr(self._train_state, "popart_state", None)
+        if params is None or obs_stats is None or popart_state is None:
+            return None
+        meta = _read_checkpoint_meta(Path(checkpoint_dir))
+        cloned_params = _clone_tree(params)
+        cloned_obs_norm = _clone_tree(obs_stats)
+        cloned_popart = _clone_tree(popart_state)
+        return LoadedCorePolicy(
+            params=cloned_params,
+            obs_norm=cloned_obs_norm,
+            popart_state=cloned_popart,
+            meta=meta,
+            act_fn=_make_policy_act_fn(cloned_params, cloned_obs_norm, meta),
+        )
+
+    def build_in_memory_lower_policy(self, lower_checkpoint_dir: Path) -> LoadedCorePolicy | None:
+        """Build a standalone lower :class:`LoadedCorePolicy` from a live :class:`JointTrainState`."""
+        if (
+            not isinstance(self._train_state, JointTrainState)
+            or self._lower_policy is None
+            or not (Path(lower_checkpoint_dir) / META_NAME).is_file()
+        ):
+            return None
+        meta = _read_checkpoint_meta(Path(lower_checkpoint_dir))
+        cloned_params = _clone_tree(self._train_state.lower_params)
+        cloned_obs_norm = _clone_tree(self._lower_policy.obs_norm)
+        cloned_popart = _clone_tree(self._train_state.lower_popart_state)
+        return LoadedCorePolicy(
+            params=cloned_params,
+            obs_norm=cloned_obs_norm,
+            popart_state=cloned_popart,
+            meta=meta,
+            act_fn=_make_policy_act_fn(cloned_params, cloned_obs_norm, meta),
+        )
+
+    def clear(self) -> None:
+        """Release all cached compiled callables and live device buffers."""
+        self._bundle = None
+        self._train_state = None
+        self._map_carries = None
+        self._init_map_carry_fn = None
+        self._loop_key = None
+        self._step = 0
+        self._obs_min_std = None
+        self._lower_policy = None
+        self._last_checkpoint_path = None
+        self._model_opt_sig = None
+
+    def __enter__(self) -> CoreTrainSession:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.clear()
 
 
 def _refresh_cached_env_params(
