@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.core.adapters_actions import FLAT_ACTION_DIM
+from mapgen.sim.core.ballistics import agent_eye_heights, stance_chest_heights
 from mapgen.sim.core.movement import MAX_VIEW_PITCH
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -145,7 +146,10 @@ def test_aim_obs_noise_disabled_is_bit_for_bit_identical() -> None:
     assert np.allclose(obs_zero[:, 0, SELF_PITCH_IDX], 12.5 / 90.0, atol=1e-6)
     enemy_blk = obs_zero[:, 0, _enemy_slice(caps)]
     assert np.allclose(enemy_blk[:, ENEMY_YAW_ERR_OFFSET], 0.0, atol=1e-6)
-    assert np.allclose(enemy_blk[:, ENEMY_PITCH_ERR_OFFSET], -12.5 / 90.0, atol=1e-6)
+    eye_0 = float(np.asarray(agent_eye_heights(state_a.agents))[0, 0])
+    chest_1 = float(np.asarray(stance_chest_heights(state_a.agents.stance))[0, 1])
+    expected_pitch_deg = math.degrees(math.atan2(chest_1 - eye_0, 400.0)) - 12.5
+    assert np.allclose(enemy_blk[:, ENEMY_PITCH_ERR_OFFSET], expected_pitch_deg / 90.0, atol=1e-6)
 
 
 @pytest.mark.parametrize("bad_scale", [-0.1, float("nan"), float("inf"), float("-inf")])
