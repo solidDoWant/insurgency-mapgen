@@ -22,6 +22,8 @@ import jax.numpy as jnp
 
 from mapgen.sim import theater_reads
 from mapgen.sim.constants import FULL_HEALTH, TICK
+from mapgen.sim.core._cuda_explosives import cuda_explosives_supports_shapes, step_explosives_cuda
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
 from mapgen.sim.core.ballistics import _eye_positions
 from mapgen.sim.core.bvh import SightBVH, bvh_raycast_first_hit_with_normal, bvh_segments_blocked
 from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq, ray_hits_aabb
@@ -2574,6 +2576,93 @@ def _apply_damage_stamina_drop(
     return jnp.maximum(agents.stamina - loss, jnp.float32(0.0)).astype(jnp.float32)
 
 
+def _run_fused_explosives_step(  # noqa: PLR0917
+    key: jax.Array,
+    agents: AgentState,
+    perception: PerceptionState,
+    world: WorldDynamicState,
+    action: OrdnanceAction,
+    et: ExplosivesTables,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    use_cuda_ffi: bool,
+    decay_timers: bool,
+    stage_idx: jax.Array | None,
+    attacking_team: int | None,
+    pickups: PickupState | None,
+    enforce_all_stocks: bool,
+    pallas_interpret: bool,
+) -> ExplosivesStepOut:
+    fused_out = (
+        step_explosives_cuda(
+            key,
+            agents,
+            perception,
+            world,
+            action,
+            et,
+            tables,
+            config,
+            decay_timers=decay_timers,
+            stage_idx=stage_idx,
+            attacking_team=attacking_team,
+            pickups=pickups,
+            enforce_all_stocks=enforce_all_stocks,
+        )
+        if use_cuda_ffi
+        else step_explosives_pallas(
+            key,
+            agents,
+            perception,
+            world,
+            action,
+            et,
+            tables,
+            config,
+            decay_timers=decay_timers,
+            stage_idx=stage_idx,
+            attacking_team=attacking_team,
+            pickups=pickups,
+            enforce_all_stocks=enforce_all_stocks,
+            interpret=pallas_interpret,
+        )
+    )
+    (
+        new_agents,
+        new_perception,
+        new_world,
+        total_blast_dmg,
+        cache_dmg,
+        blast_damage_dealt,
+        blast_team_damage,
+        blast_kills,
+        blast_team_kills,
+        brk_blast_dmg,
+        new_pickups,
+        deployed_kind,
+    ) = fused_out
+    new_stamina = _apply_damage_stamina_drop(
+        agents._replace(stamina=new_agents.stamina),
+        total_blast_dmg,
+        enable_stamina=config.enable_stamina,
+    )
+    return ExplosivesStepOut(
+        agents=new_agents._replace(stamina=new_stamina),
+        perception=new_perception,
+        world=new_world,
+        blast_damage=total_blast_dmg,
+        cache_damage=cache_dmg,
+        damage_dealt=blast_damage_dealt,
+        team_damage=blast_team_damage,
+        kills=blast_kills,
+        team_kills=blast_team_kills,
+        breakable_damage=brk_blast_dmg,
+        pickups=new_pickups,
+        deployed_kind=deployed_kind,
+    )
+
+
 def step_explosives(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -2614,21 +2703,16 @@ def step_explosives(  # noqa: PLR0917
         )
 
     et = _resolve_tables(tables)
-    if resolve_explosives_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
-        (
-            new_agents,
-            new_perception,
-            new_world,
-            total_blast_dmg,
-            cache_dmg,
-            blast_damage_dealt,
-            blast_team_damage,
-            blast_kills,
-            blast_team_kills,
-            brk_blast_dmg,
-            new_pickups,
-            deployed_kind,
-        ) = step_explosives_pallas(
+    k_brk_eff = int(tables.breakable_bounds.shape[-2]) if tables.breakable_bounds is not None else 0
+    use_cuda_ffi = (
+        use_pallas is None
+        and not pallas_interpret
+        and (not bool(jax.config.jax_disable_jit))
+        and cuda_ffi_available()
+        and cuda_explosives_supports_shapes(num_agents, int(world.ordnance_active.shape[1]), k_brk_eff)
+    )
+    if use_cuda_ffi or resolve_explosives_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
+        return _run_fused_explosives_step(
             key,
             agents,
             perception,
@@ -2637,32 +2721,13 @@ def step_explosives(  # noqa: PLR0917
             et,
             tables,
             config,
+            use_cuda_ffi=use_cuda_ffi,
             decay_timers=decay_timers,
             stage_idx=stage_idx,
             attacking_team=attacking_team,
             pickups=pickups,
             enforce_all_stocks=enforce_all_stocks,
-            interpret=pallas_interpret,
-        )
-        new_stamina = _apply_damage_stamina_drop(
-            agents._replace(stamina=new_agents.stamina),
-            total_blast_dmg,
-            enable_stamina=config.enable_stamina,
-        )
-        new_agents = new_agents._replace(stamina=new_stamina)
-        return ExplosivesStepOut(
-            agents=new_agents,
-            perception=new_perception,
-            world=new_world,
-            blast_damage=total_blast_dmg,
-            cache_damage=cache_dmg,
-            damage_dealt=blast_damage_dealt,
-            team_damage=blast_team_damage,
-            kills=blast_kills,
-            team_kills=blast_team_kills,
-            breakable_damage=brk_blast_dmg,
-            pickups=new_pickups,
-            deployed_kind=deployed_kind,
+            pallas_interpret=pallas_interpret,
         )
 
     substeps = config.max_bounce_substeps
