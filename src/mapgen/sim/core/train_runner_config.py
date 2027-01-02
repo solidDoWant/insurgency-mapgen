@@ -301,6 +301,7 @@ class CoreTrainConfig:
     neuron_revival_threshold: float = 0.01
     scale_enemy_slot_features: bool = False
     use_enemy_qk_norm_gate: bool = False
+    use_enemy_ste_top1: bool = False
     use_encoder_rmsnorm_silu: bool = False
     optimizer_mode: OptimizerMode = "adam"
     mup_base_width: int | None = None
@@ -500,6 +501,7 @@ class CoreTrainConfig:
             enemy_set_start=None if level == "level2" else enemy_set_obs_start(rays),
             scale_enemy_slot_features=self.scale_enemy_slot_features,
             use_enemy_qk_norm_gate=self.use_enemy_qk_norm_gate,
+            use_enemy_ste_top1=self.use_enemy_ste_top1,
             use_encoder_rmsnorm_silu=self.use_encoder_rmsnorm_silu,
             optimizer_mode=self.optimizer_mode,
             mup_base_width=self.mup_base_width,
@@ -993,6 +995,7 @@ def _build_checkpoint_extra_meta(
         "enemy_set_start": None if is_commander else enemy_set_obs_start(int(caps.rays)),
         "scale_enemy_slot_features": False if cfg is None else bool(cfg.scale_enemy_slot_features),
         "use_enemy_qk_norm_gate": False if cfg is None else bool(cfg.use_enemy_qk_norm_gate),
+        "use_enemy_ste_top1": False if cfg is None else bool(cfg.use_enemy_ste_top1),
         "use_encoder_rmsnorm_silu": False if cfg is None else bool(cfg.use_encoder_rmsnorm_silu),
         "mup_base_width": None if cfg is None else cfg.mup_base_width,
         "maps": [spec.map_name for spec in map_specs],
@@ -1091,6 +1094,7 @@ def _build_run_info(
         "scale_enemy_slot_features": cfg.scale_enemy_slot_features,
         "weapon_keep_init_bias": cfg.weapon_keep_init_bias,
         "use_enemy_qk_norm_gate": cfg.use_enemy_qk_norm_gate,
+        "use_enemy_ste_top1": cfg.use_enemy_ste_top1,
         "use_encoder_rmsnorm_silu": cfg.use_encoder_rmsnorm_silu,
         "optimizer_mode": cfg.optimizer_mode,
         "mup_base_width": cfg.mup_base_width,

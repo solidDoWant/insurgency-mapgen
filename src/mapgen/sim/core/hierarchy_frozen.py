@@ -45,6 +45,7 @@ from mapgen.sim.core.checkpoint import (
     encoder_rmsnorm_silu_from_meta,
     enemy_qk_norm_gate_from_meta,
     enemy_set_spec_from_meta,
+    enemy_ste_top1_from_meta,
     mup_base_width_from_meta,
     scale_enemy_slot_features_from_meta,
 )
@@ -498,6 +499,7 @@ def _eval_frozen_forward(
     categorical_action_slices = categorical_action_slices_from_meta(policy.meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(policy.meta)
     use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(policy.meta)
+    use_enemy_ste_top1 = enemy_ste_top1_from_meta(policy.meta)
     scale_enemy_slot_features = scale_enemy_slot_features_from_meta(policy.meta)
     use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(policy.meta)
     mup_base_width = mup_base_width_from_meta(policy.meta)
@@ -538,6 +540,7 @@ def _eval_frozen_forward(
         use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
         use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
         scale_enemy_slot_features=scale_enemy_slot_features,
+        use_enemy_ste_top1=use_enemy_ste_top1,
     )
     next_hidden_raw, feat = fused_gru_step(fwd_params.gru, h_in, enc, done_b)
     next_hidden = next_hidden_raw.astype(jnp.float32)

@@ -471,6 +471,7 @@ NETWORK_OPTIONS: dict[str, str] = {
     "scale_enemy_slot_features": "scale_enemy_slot_features_from_meta",
     "use_encoder_rmsnorm_silu": "encoder_rmsnorm_silu_from_meta",
     "use_enemy_qk_norm_gate": "enemy_qk_norm_gate_from_meta",
+    "use_enemy_ste_top1": "enemy_ste_top1_from_meta",
 }
 
 
