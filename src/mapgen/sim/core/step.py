@@ -118,6 +118,7 @@ from mapgen.sim.core.step_obs import (
     _weapon_posture_obs_features,  # noqa: F401
     agent_enemy_weapon_props,
     build_obs,
+    build_obs_agents,
     build_obs_single,
     build_visible_enemy_set_obs,
     default_core_obs_min_std,
@@ -862,6 +863,7 @@ __all__ = [
     "advance_waypoint_state",
     "agent_enemy_weapon_props",
     "build_obs",
+    "build_obs_agents",
     "build_obs_single",
     "build_visible_enemy_set_obs",
     "default_core_obs_min_std",

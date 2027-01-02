@@ -121,9 +121,9 @@ from mapgen.sim.core.state import (
 )
 from mapgen.sim.core.step import (
     SimAction,
-    _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
+    build_obs_agents,
     randomize_episode_round_clock,
     randomize_episode_stage,
     sim_reset,
@@ -651,7 +651,9 @@ def _eval_commander_l1_on_ctrl(
     """Evaluate frozen L1 policy on controlled slots ``[s0, s1)`` and return padded outputs + full obs."""
     pad_left, pad_right = s0, ctx.num_agents - s1
     is_l1_act = int(lower_policy.meta.get("action_dim", 0)) == L1_ACTION_DIM
-    obs_full_ctrl = _build_obs(st, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params)[:, s0:s1, :]
+    obs_full_ctrl = build_obs_agents(
+        st, ctx.config, start_agent=s0, stop_agent=s1, max_ticks=ctx.resolved_max_ticks, tables=params
+    )
     l2_order_ctrl = project_l2_order_obs(orders, st.agents)[:, s0:s1, :]
     l1_mask_ctrl = (
         l1_utility_action_mask(st.agents, st.pickups, st.world)[:, s0:s1, :]
@@ -760,9 +762,15 @@ def _step_commander_l1_directive_and_obs(
         operands: tuple[SimState, jax.Array, jax.Array, L1Directive],
     ) -> tuple[jax.Array, jax.Array, L1Directive, jax.Array]:
         st, prev_h, prev_act, prev_dir = operands
-        obs_for_l0 = _build_obs(
-            st, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params, l0_only=ctx.l0_use_l0_only_obs
-        )[:, s0:s1, :]
+        obs_for_l0 = build_obs_agents(
+            st,
+            ctx.config,
+            start_agent=s0,
+            stop_agent=s1,
+            max_ticks=ctx.resolved_max_ticks,
+            tables=params,
+            l0_only=ctx.l0_use_l0_only_obs,
+        )
         return prev_act, prev_h, prev_dir, obs_for_l0
 
     return jax.lax.cond(
@@ -861,9 +869,15 @@ def _commander_tick_ctrl_action(
         return ctrl_act, next_lower_h, carry.l0_hidden, l1_flat, carry.active_directive
 
     assert ctx.l0_policy is not None
-    obs_l0_ctrl = _build_obs(
-        carry.state, ctx.config, max_ticks=ctx.resolved_max_ticks, tables=params, l0_only=ctx.l0_use_l0_only_obs
-    )[:, s0:s1, :]
+    obs_l0_ctrl = build_obs_agents(
+        carry.state,
+        ctx.config,
+        start_agent=s0,
+        stop_agent=s1,
+        max_ticks=ctx.resolved_max_ticks,
+        tables=params,
+        l0_only=ctx.l0_use_l0_only_obs,
+    )
     next_directive = _bot_order_to_l1_directive(orders, carry.state.agents)
     l0_act, next_l0_h = _decode_commander_l0_ctrl(
         ctx,

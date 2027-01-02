@@ -65,6 +65,7 @@ from mapgen.sim.core.step import (
     _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
+    build_obs_agents,
     build_obs_single,
     l0_obs_dim,
     obs_dim,
@@ -435,9 +436,14 @@ def _finalize_l1_stride_obs(
 ) -> tuple[BotOrder, _HierStrideCarry]:
     """Build full post-stride L1 observation once from ``final_carry.state`` and renew L2 orders if enabled."""
     if n_att is not None:
-        final_base_obs = _build_obs(final_carry.state, config, max_ticks=resolved_max_ticks, tables=params)[
-            :, :n_att, :
-        ]
+        final_base_obs = build_obs_agents(
+            final_carry.state,
+            config,
+            start_agent=0,
+            stop_agent=n_att,
+            max_ticks=resolved_max_ticks,
+            tables=params,
+        )
     else:
         final_base_obs = build_obs_single(
             final_carry.state,
@@ -563,13 +569,19 @@ def _make_level1_hierarchical_team_env(
         )
 
         def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, None]:
-            obs_all = _build_obs(
-                carry.state, config, max_ticks=resolved_max_ticks, tables=params, l0_only=use_l0_only_obs
+            obs_att = build_obs_agents(
+                carry.state,
+                config,
+                start_agent=0,
+                stop_agent=n_att,
+                max_ticks=resolved_max_ticks,
+                tables=params,
+                l0_only=use_l0_only_obs,
             )
             dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
             l0_act_flat, next_att_h_flat = eval_frozen_policy_single(
                 lower_policy,
-                obs_all[:, :n_att, :].reshape((policy_batch, lower_raw_obs_dim)),
+                obs_att.reshape((policy_batch, lower_raw_obs_dim)),
                 carry.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim)),
                 jnp.broadcast_to(carry.done[:, None], (resolved_batch, n_att)).reshape((policy_batch,)),
                 suffix=dir_obs_all[:, :n_att, :].reshape((policy_batch, L1_DIRECTIVE_DIM)),
