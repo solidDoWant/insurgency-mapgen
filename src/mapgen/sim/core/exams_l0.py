@@ -59,6 +59,7 @@ from mapgen.sim.core.exams_eval import (
     evaluate_policy_on_map,
 )
 from mapgen.sim.core.exams_l0_spawn import (
+    _DEFAULT_ELEVATED_PROB,
     _DEFAULT_ENGAGEMENT_RANGE,
     _DEFAULT_LONG_RANGE_PROB,
     _DEFAULT_LOW_AMMO_PROB,
@@ -569,6 +570,7 @@ def _validate_combat_env_args(
     occluded_prob: float = 0.25,
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    elevated_prob: float = _DEFAULT_ELEVATED_PROB,
     pitch_stop_prob: float = 0.0,
     max_contact_delay_ticks: int = 0,
     team_damage_penalty: float = -0.01,
@@ -597,6 +599,7 @@ def _validate_combat_env_args(
         ("occluded_prob", occluded_prob),
         ("low_ammo_prob", low_ammo_prob),
         ("long_range_prob", long_range_prob),
+        ("elevated_prob", elevated_prob),
         ("pitch_stop_prob", pitch_stop_prob),
     ):
         if not (0.0 <= prob <= 1.0) or not math.isfinite(prob):
@@ -628,6 +631,7 @@ class L0CombatStageParams(NamedTuple):
     off_axis_prob: jax.Array  # float32 scalar
     low_ammo_prob: jax.Array  # float32 scalar
     long_range_prob: jax.Array  # float32 scalar
+    elevated_prob: jax.Array  # float32 scalar
     pitch_stop_prob: jax.Array  # float32 scalar
     directive_dropout_prob: jax.Array  # float32 scalar
     pickup_order_prob: jax.Array  # float32 scalar
@@ -655,6 +659,7 @@ def make_l0_combat_stage_params(
     off_axis_prob: float = 0.5,
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    elevated_prob: float = _DEFAULT_ELEVATED_PROB,
     pitch_stop_prob: float = 0.0,
     directive_dropout_prob: float = 0.0,
     pickup_order_prob: float = 0.0,
@@ -675,6 +680,7 @@ def make_l0_combat_stage_params(
         off_axis_prob=jnp.float32(float(off_axis_prob)),
         low_ammo_prob=jnp.float32(float(low_ammo_prob)),
         long_range_prob=jnp.float32(float(long_range_prob)),
+        elevated_prob=jnp.float32(float(elevated_prob)),
         pitch_stop_prob=jnp.float32(float(pitch_stop_prob)),
         directive_dropout_prob=jnp.float32(float(directive_dropout_prob)),
         pickup_order_prob=jnp.float32(float(pickup_order_prob)),
@@ -705,6 +711,7 @@ def _resolve_combat_reset_params(
             "occluded_prob": st.occluded_prob,
             "low_ammo_prob": st.low_ammo_prob,
             "long_range_prob": st.long_range_prob,
+            "elevated_prob": st.elevated_prob,
             "pitch_stop_prob": st.pitch_stop_prob,
             "randomize_initial_state": st.randomize_initial_state,
             "randomize_team_sizes": st.randomize_team_sizes,
@@ -967,6 +974,7 @@ def make_l0_combat_env_from_map_spec(
     occluded_prob: float = 0.25,
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    elevated_prob: float = _DEFAULT_ELEVATED_PROB,
     pitch_stop_prob: float = 0.0,
     randomize_initial_state: bool = False,
     randomize_team_sizes: bool = False,
@@ -1011,6 +1019,7 @@ def make_l0_combat_env_from_map_spec(
         occluded_prob=occluded_prob,
         low_ammo_prob=low_ammo_prob,
         long_range_prob=long_range_prob,
+        elevated_prob=elevated_prob,
         pitch_stop_prob=pitch_stop_prob,
         max_contact_delay_ticks=max_contact_delay_ticks,
         team_damage_penalty=team_damage_penalty,
@@ -1062,6 +1071,7 @@ def make_l0_combat_env_from_map_spec(
         "occluded_prob": occluded_prob,
         "low_ammo_prob": low_ammo_prob,
         "long_range_prob": long_range_prob,
+        "elevated_prob": elevated_prob,
         "pitch_stop_prob": pitch_stop_prob,
         "randomize_initial_state": randomize_initial_state,
         "randomize_team_sizes": randomize_team_sizes,
@@ -1408,6 +1418,7 @@ def _eval_l0_combat_rollout_jit(
     deterministic: bool = True,
     baseline_kind: jax.Array | None = None,
     while_chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
+    elevated_prob: float | jax.Array = _DEFAULT_ELEVATED_PROB,
 ) -> _ExamBatchOut:
     """Module-level compiled batched L0 1v1 combat duel rollout (zero nested ``jax.jit``)."""
     k_reset, k_combat, k_scan = jax.random.split(key, 3)
@@ -1448,6 +1459,7 @@ def _eval_l0_combat_rollout_jit(
         occluded_prob=occluded_prob,
         low_ammo_prob=low_ammo_prob,
         long_range_prob=long_range_prob,
+        elevated_prob=elevated_prob,
         pitch_stop_prob=pitch_stop_prob,
         compute_obs=False,
         scripted_viewer_mask=duel_scripted_mask,
@@ -1751,6 +1763,7 @@ def _dispatch_l0_combat_on_map(
     occluded_prob: float = 0.25,
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    elevated_prob: float = _DEFAULT_ELEVATED_PROB,
     pitch_stop_prob: float = 0.0,
     pad_target: CommonMapPadTarget | None = None,
 ) -> _ExamBatchOut:
@@ -1770,6 +1783,7 @@ def _dispatch_l0_combat_on_map(
         occluded_prob=occluded_prob,
         low_ammo_prob=low_ammo_prob,
         long_range_prob=long_range_prob,
+        elevated_prob=elevated_prob,
         pitch_stop_prob=pitch_stop_prob,
         team_damage_penalty=team_damage_penalty,
         team_kill_penalty=team_kill_penalty,
@@ -1824,6 +1838,7 @@ def _dispatch_l0_combat_on_map(
             occluded_prob=jnp.float32(occluded_prob),
             low_ammo_prob=jnp.float32(low_ammo_prob),
             long_range_prob=jnp.float32(long_range_prob),
+            elevated_prob=jnp.float32(elevated_prob),
             pitch_stop_prob=jnp.float32(pitch_stop_prob),
             damage_reward_scale=jnp.float32(damage_reward_scale),
             kill_reward=jnp.float32(kill_reward),
@@ -1862,6 +1877,7 @@ def evaluate_l0_combat_on_map(
     occluded_prob: float = 0.25,
     low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    elevated_prob: float = _DEFAULT_ELEVATED_PROB,
     pitch_stop_prob: float = 0.0,
     pad_target: CommonMapPadTarget | None = None,
 ) -> CoreExamMetrics:
@@ -1888,6 +1904,7 @@ def evaluate_l0_combat_on_map(
         occluded_prob=occluded_prob,
         low_ammo_prob=low_ammo_prob,
         long_range_prob=long_range_prob,
+        elevated_prob=elevated_prob,
         pitch_stop_prob=pitch_stop_prob,
         pad_target=pad_target,
     )

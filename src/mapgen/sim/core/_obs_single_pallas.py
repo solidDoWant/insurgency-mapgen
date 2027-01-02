@@ -23,7 +23,18 @@ from jax.experimental import pallas as pl
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core._movement_constants import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
-from mapgen.sim.core.ballistics import PRONE_FLOOR_BLOCK_PITCH_DEG
+from mapgen.sim.core.ballistics import (
+    _BODY_HEIGHT_CROUCH,
+    _BODY_HEIGHT_PRONE,
+    _BODY_HEIGHT_STAND,
+    _CHEST_AIM_FRAC_CROUCH,
+    _CHEST_AIM_FRAC_PRONE,
+    _CHEST_AIM_FRAC_STAND,
+    _DEFAULT_EYE_CROUCH,
+    _DEFAULT_EYE_PRONE,
+    _DEFAULT_EYE_STAND,
+    PRONE_FLOOR_BLOCK_PITCH_DEG,
+)
 from mapgen.sim.core.explosives import (
     C4_DETONATE_MAX_RANGE,
     COOK_FUSE_START_SECONDS,
@@ -50,6 +61,7 @@ from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH, DEFAULT_ZON
 from mapgen.sim.core.rays_pallas import pallas_triton_available
 from mapgen.sim.core.state import (
     NO_INDEX,
+    STANCE_CROUCH,
     STANCE_PRONE,
     TEAM_INSURGENT,
     TEAM_NONE,
@@ -92,6 +104,9 @@ _GUNSHOT_SUPPRESSED_SCALE: Final[float] = 0.35
 _Z_DISTANCE_WEIGHT: Final[float] = 2.0
 _DEG2RAD: Final[float] = math.pi / 180.0
 _RAD2DEG: Final[float] = 180.0 / math.pi
+_CHEST_HEIGHT_STAND: Final[float] = float(_BODY_HEIGHT_STAND * _CHEST_AIM_FRAC_STAND)
+_CHEST_HEIGHT_CROUCH: Final[float] = float(_BODY_HEIGHT_CROUCH * _CHEST_AIM_FRAC_CROUCH)
+_CHEST_HEIGHT_PRONE: Final[float] = float(_BODY_HEIGHT_PRONE * _CHEST_AIM_FRAC_PRONE)
 
 # Bit positions for agent_flags_u8[B, A].
 _AF_ACTIVE: Final[int] = 1
@@ -467,16 +482,26 @@ def _triton_write_one_enemy_slot(
         enemy_prop_ref,
         dropout_ref,
     ) = refs
-    obs_px, obs_py, obs_pz, obs_yaw, obs_pitch, fwd_x, fwd_y, right_x, right_y, yaw_noise, pitch_noise = obs_kin
+    obs_px, obs_py, obs_eye_z, obs_yaw, obs_pitch, fwd_x, fwd_y, right_x, right_y, yaw_noise, pitch_noise = obs_kin
     zero = jnp.float32(0.0)
     one = jnp.float32(1.0)
     neg_one = zero - one
     present = active_i & (tgt_j >= jnp.int32(0))
     j_flat = base_b + jnp.maximum(tgt_j, jnp.int32(0))
 
+    tgt_stance_i = load_fn(stance_ref.at[j_flat], mask=present, other=jnp.int8(0)).astype(jnp.int32)
+    tgt_chest_h = jnp.where(
+        tgt_stance_i == jnp.int32(STANCE_PRONE),
+        jnp.float32(_CHEST_HEIGHT_PRONE),
+        jnp.where(
+            tgt_stance_i == jnp.int32(STANCE_CROUCH),
+            jnp.float32(_CHEST_HEIGHT_CROUCH),
+            jnp.float32(_CHEST_HEIGHT_STAND),
+        ),
+    )
     dx = load_fn(pos_ref.at[j_flat, 0], mask=present, other=zero) - obs_px
     dy = load_fn(pos_ref.at[j_flat, 1], mask=present, other=zero) - obs_py
-    dz = load_fn(pos_ref.at[j_flat, 2], mask=present, other=zero) - obs_pz
+    dz = (load_fn(pos_ref.at[j_flat, 2], mask=present, other=zero) + tgt_chest_h) - obs_eye_z
     dir_fwd, dir_right, dir_up, dist, dist_xy = _triton_ego_dir_and_dist(
         dx, dy, dz, fwd_x=fwd_x, fwd_y=fwd_y, right_x=right_x, right_y=right_y
     )
@@ -489,7 +514,7 @@ def _triton_write_one_enemy_slot(
         + (pitch_noise if cfg.has_aim_noise else zero)
     )
     pitch_err_norm = jnp.clip(raw_pitch_err / jnp.float32(90.0), neg_one, one)
-    stance_norm = load_fn(stance_ref.at[j_flat], mask=present, other=jnp.int8(0)).astype(jnp.float32) / jnp.float32(2.0)
+    stance_norm = tgt_stance_i.astype(jnp.float32) / jnp.float32(2.0)
 
     tgt_yaw_rad = load_fn(yaw_ref.at[j_flat], mask=present, other=zero) * jnp.float32(_DEG2RAD)
     has_xy = dist_xy > jnp.float32(1e-4)
@@ -1514,6 +1539,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
         counter_ticks_ref: Any,
         obj_mask_ref: Any,
         has_stage_mask_ref: Any,
+        eye_height_ref: Any,
         out_ref: Any,
     ) -> None:
         pid = pl.program_id(0)
@@ -1677,6 +1703,18 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
 
             jax.lax.fori_loop(jnp.int32(0), jnp.int32(cfg.num_rays), ray_body, None)
 
+        raw_eye_h = load_fn(eye_height_ref.at[obs_flat], mask=active_i, other=zero)
+        stance_eye_h = jnp.where(
+            obs_stance_i == jnp.int32(STANCE_PRONE),
+            jnp.float32(_DEFAULT_EYE_PRONE),
+            jnp.where(
+                obs_stance_i == jnp.int32(STANCE_CROUCH),
+                jnp.float32(_DEFAULT_EYE_CROUCH),
+                jnp.float32(_DEFAULT_EYE_STAND),
+            ),
+        )
+        obs_eye_z = obs_pz + jnp.where(raw_eye_h > zero, raw_eye_h, stance_eye_h)
+
         _triton_write_enemy_slots(
             out_ref,
             (
@@ -1695,7 +1733,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
             obs_kin=(
                 obs_px,
                 obs_py,
-                obs_pz,
+                obs_eye_z,
                 obs_yaw,
                 obs_pitch,
                 fwd_x,
@@ -2186,6 +2224,7 @@ def build_obs_agents_pallas(
         state.objectives.counter_ticks.astype(jnp.int32).reshape(batch_size),
         obj_mask_2d,
         has_sm_1d,
+        agents.motor.eye_height.astype(jnp.float32).reshape(total_agents),
     )
     return out_padded.reshape(padded_b, num_slice, obs_width)[:batch_size, :, :]
 

@@ -33,7 +33,9 @@ from mapgen.sim.core.ballistics import (
     PRONE_FLOOR_BLOCK_PITCH_DEG,
     BallisticsTables,
     LauncherTables,
+    agent_eye_heights,
     default_ballistics_tables,
+    stance_chest_heights,
 )
 from mapgen.sim.core.explosives import (
     C4_DETONATE_MAX_RANGE,
@@ -504,7 +506,14 @@ def build_visible_enemy_set_obs(
 
     pos_bc = jnp.broadcast_to(agents.pos[:, None, :, :].astype(jnp.float32), (batch_size, num_agents, num_agents, 3))
     target_pos = jnp.take_along_axis(pos_bc, top_idx[..., None], axis=2)
-    rel_diff = target_pos - agents.pos[:, :, None, :].astype(jnp.float32)
+    stance_i_bc = jnp.broadcast_to(agents.stance[:, None, :], (batch_size, num_agents, num_agents))
+    target_stance_i = jnp.take_along_axis(stance_i_bc, top_idx, axis=2)
+    target_stance = target_stance_i.astype(jnp.float32)
+    self_eye_z = agents.pos[:, :, 2].astype(jnp.float32) + agent_eye_heights(agents)
+    target_chest_z = target_pos[..., 2] + stance_chest_heights(target_stance_i)
+    rel_xy = target_pos[..., :2] - agents.pos[:, :, None, :2].astype(jnp.float32)
+    rel_z = target_chest_z - self_eye_z[:, :, None]
+    rel_diff = jnp.concatenate([rel_xy, rel_z[..., None]], axis=-1)
     dir_fwd, dir_right, dir_up, dist, dist_xy = _ego_dir_and_dist(
         rel_diff,
         fwd_xy[:, :, None, :],
@@ -528,8 +537,6 @@ def build_visible_enemy_set_obs(
         jnp.float32(1.0),
     )
 
-    stance_bc = jnp.broadcast_to(agents.stance[:, None, :].astype(jnp.float32), (batch_size, num_agents, num_agents))
-    target_stance = jnp.take_along_axis(stance_bc, top_idx, axis=2)
     stance_norm = target_stance / jnp.float32(2.0)
 
     facing_me_cos = _enemy_facing_me_cos(
@@ -1321,7 +1328,13 @@ def _build_visible_enemy_obs_single(
     present = jnp.take_along_axis(vis_enemy, top_idx, axis=-1)
 
     target_pos = jnp.take_along_axis(agents.pos.astype(jnp.float32), top_idx[..., None], axis=1)
-    rel_diff = target_pos - obs_pos[:, None, :]
+    target_stance_i = jnp.take_along_axis(agents.stance, top_idx, axis=1)
+    target_stance = target_stance_i.astype(jnp.float32)
+    self_eye_z = obs_pos[:, 2] + agent_eye_heights(agents)[:, agent_idx]
+    target_chest_z = target_pos[..., 2] + stance_chest_heights(target_stance_i)
+    rel_xy = target_pos[..., :2] - obs_pos[:, None, :2]
+    rel_z = target_chest_z - self_eye_z[:, None]
+    rel_diff = jnp.concatenate([rel_xy, rel_z[..., None]], axis=-1)
     dir_fwd, dir_right, dir_up, dist, dist_xy = _ego_dir_and_dist(
         rel_diff,
         fwd_xy[:, None, :],
@@ -1345,7 +1358,6 @@ def _build_visible_enemy_obs_single(
         jnp.float32(1.0),
     )
 
-    target_stance = jnp.take_along_axis(agents.stance.astype(jnp.float32), top_idx, axis=1)
     stance_norm = target_stance / jnp.float32(2.0)
 
     enemy_yaw_rad = jnp.deg2rad(jnp.take_along_axis(agents.yaw.astype(jnp.float32), top_idx, axis=1))
@@ -2271,7 +2283,14 @@ def _build_visible_enemy_obs_slice(
 
     pos_bc = jnp.broadcast_to(agents.pos[:, None, :, :].astype(jnp.float32), (batch_size, num_slice, num_agents, 3))
     target_pos = jnp.take_along_axis(pos_bc, top_idx[..., None], axis=2)
-    rel_diff = target_pos - obs_pos[:, :, None, :]
+    stance_i_bc = jnp.broadcast_to(agents.stance[:, None, :], (batch_size, num_slice, num_agents))
+    target_stance_i = jnp.take_along_axis(stance_i_bc, top_idx, axis=2)
+    self_eye_z = obs_pos[:, :, 2] + agent_eye_heights(agents)[:, sl]
+    rel_diff = (
+        (target_pos - obs_pos[:, :, None, :])
+        .at[..., 2]
+        .set((target_pos[..., 2] + stance_chest_heights(target_stance_i)) - self_eye_z[:, :, None])
+    )
     dir_fwd, dir_right, dir_up, dist, dist_xy = _ego_dir_and_dist(
         rel_diff,
         fwd_xy[:, :, None, :],
@@ -2279,25 +2298,21 @@ def _build_visible_enemy_obs_slice(
     )
 
     dist_norm = jnp.tanh(dist / jnp.float32(ENEMY_DIST_SCALE))
-    target_yaw_deg = jnp.rad2deg(jnp.arctan2(rel_diff[..., 1], rel_diff[..., 0]))
-    raw_yaw_err = target_yaw_deg - agents.yaw[:, sl, None].astype(jnp.float32)
+    raw_yaw_err = jnp.rad2deg(jnp.arctan2(rel_diff[..., 1], rel_diff[..., 0])) - agents.yaw[:, sl, None].astype(
+        jnp.float32
+    )
     if yaw_noise_deg is not None:
         raw_yaw_err = raw_yaw_err + yaw_noise_deg[:, :, None].astype(jnp.float32)
     yaw_err_norm = wrap_yaw(raw_yaw_err) / jnp.float32(180.0)
 
-    target_pitch_deg = jnp.rad2deg(jnp.arctan2(rel_diff[..., 2], jnp.maximum(dist_xy, jnp.float32(1e-4))))
-    raw_pitch_err = target_pitch_deg - agents.pitch[:, sl, None].astype(jnp.float32)
+    raw_pitch_err = jnp.rad2deg(jnp.arctan2(rel_diff[..., 2], jnp.maximum(dist_xy, jnp.float32(1e-4)))) - agents.pitch[
+        :, sl, None
+    ].astype(jnp.float32)
     if pitch_noise_deg is not None:
         raw_pitch_err = raw_pitch_err + pitch_noise_deg[:, :, None].astype(jnp.float32)
-    pitch_err_norm = jnp.clip(
-        raw_pitch_err / jnp.float32(90.0),
-        jnp.float32(-1.0),
-        jnp.float32(1.0),
-    )
+    pitch_err_norm = jnp.clip(raw_pitch_err / jnp.float32(90.0), jnp.float32(-1.0), jnp.float32(1.0))
 
-    stance_bc = jnp.broadcast_to(agents.stance[:, None, :].astype(jnp.float32), (batch_size, num_slice, num_agents))
-    target_stance = jnp.take_along_axis(stance_bc, top_idx, axis=2)
-    stance_norm = target_stance / jnp.float32(2.0)
+    stance_norm = target_stance_i.astype(jnp.float32) / jnp.float32(2.0)
 
     enemy_yaw_bc = jnp.broadcast_to(agents.yaw[:, None, :].astype(jnp.float32), (batch_size, num_slice, num_agents))
     enemy_yaw_rad = jnp.deg2rad(jnp.take_along_axis(enemy_yaw_bc, top_idx, axis=2))

@@ -86,6 +86,7 @@ class L0CurriculumPass:
     off_axis_prob: float = 0.5
     low_ammo_prob: float = 0.3
     long_range_prob: float = 0.3
+    elevated_prob: float = 0.0
     pitch_stop_prob: float = 0.0
     directive_dropout_prob: float = 0.0
     train_num_agents: int | None = None
@@ -117,6 +118,7 @@ class L0CurriculumPass:
             "off_axis_prob": float(self.off_axis_prob),
             "low_ammo_prob": float(self.low_ammo_prob),
             "long_range_prob": float(self.long_range_prob),
+            "elevated_prob": float(self.elevated_prob),
             "pitch_stop_prob": float(self.pitch_stop_prob),
             "directive_dropout_prob": float(self.directive_dropout_prob),
             "train_num_agents": int(self.train_num_agents) if self.train_num_agents is not None else None,
@@ -150,6 +152,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         off_axis_prob=0.0,
         low_ammo_prob=0.25,
         long_range_prob=0.0,
+        elevated_prob=0.0,
         pitch_stop_prob=0.0,
         directive_dropout_prob=1.0,
     ),
@@ -172,6 +175,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         off_axis_prob=0.20,
         low_ammo_prob=0.25,
         long_range_prob=0.20,
+        elevated_prob=0.20,
         pitch_stop_prob=0.20,
         directive_dropout_prob=0.20,
     ),
@@ -194,6 +198,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         off_axis_prob=0.40,
         low_ammo_prob=0.45,
         long_range_prob=0.35,
+        elevated_prob=0.25,
         pitch_stop_prob=0.35,
         directive_dropout_prob=0.20,
     ),
@@ -216,6 +221,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         off_axis_prob=0.45,
         low_ammo_prob=0.50,
         long_range_prob=0.45,
+        elevated_prob=0.25,
         pitch_stop_prob=0.40,
         directive_dropout_prob=0.20,
     ),
@@ -238,6 +244,7 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         off_axis_prob=0.45,
         low_ammo_prob=0.45,
         long_range_prob=0.45,
+        elevated_prob=0.25,
         pitch_stop_prob=0.40,
         directive_dropout_prob=0.20,
     ),
@@ -761,6 +768,7 @@ def _stage_to_combat_params(stage: L0CurriculumPass, *, pickup_order_prob: float
         off_axis_prob=stage.off_axis_prob,
         low_ammo_prob=stage.low_ammo_prob,
         long_range_prob=stage.long_range_prob,
+        elevated_prob=stage.elevated_prob,
         pitch_stop_prob=stage.pitch_stop_prob,
         directive_dropout_prob=stage.directive_dropout_prob,
         pickup_order_prob=eff_pickup_prob,

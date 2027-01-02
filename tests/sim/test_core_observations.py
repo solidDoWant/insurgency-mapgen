@@ -9,6 +9,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._cuda_obs import build_obs_agents_cuda
+from mapgen.sim.core._obs_single_pallas import build_obs_agents_pallas
+from mapgen.sim.core.ballistics import agent_eye_heights, stance_chest_heights
 from mapgen.sim.core.scripted_policy import _ray_steering
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -44,6 +48,12 @@ from mapgen.sim.core.step import (
     obs_dim,
     sim_reset,
     sim_step,
+)
+from mapgen.sim.core.step_obs import (
+    _build_pallas_weapon_tables,
+    build_obs,
+    build_obs_agents,
+    build_obs_single,
 )
 from mapgen.sim.map import MAX_RANGE
 
@@ -164,56 +174,65 @@ def test_visible_enemy_ego_direction_distance_and_stance() -> None:
     )
     obs = np.asarray(_build_obs(st, config, max_ticks=100, tables=tables))
     enemy_obs = obs[0, 0, e_sl]
-    # Slot 0 is nearest enemy (agent 2 at 200u, crouched); slot layout (14 floats):
-    # [present, dir_fwd, dir_right, dir_up, tanh(dist/800), yaw_err, pitch_err, stance, facing_me_cos,
-    #  weapon_known, weapon_props(4)]
+    eye_0 = float(np.asarray(agent_eye_heights(st.agents))[0, 0])
+    chest_crouch = float(np.asarray(stance_chest_heights(jnp.int8(STANCE_CROUCH))))
+    chest_prone = float(np.asarray(stance_chest_heights(jnp.int8(STANCE_PRONE))))
+
+    # Slot 0 is nearest enemy (agent 2 at 200u, crouched); slot 1 is farther enemy (agent 3 at 600u, prone).
+    dz_2, dz_3 = chest_crouch - eye_0, chest_prone - eye_0
+    dist_2, dist_3 = float(np.hypot(200.0, dz_2)), float(np.hypot(600.0, dz_3))
     np.testing.assert_allclose(enemy_obs[0], 1.0, atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[1:4], [1.0, 0.0, 0.0], atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[4], np.tanh(200.0 / 800.0), atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[5], 0.0, atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[6], 0.0, atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[7], STANCE_CROUCH / 2.0, atol=1e-5)
-    # Slot 1 is farther visible enemy (agent 3 at 600u, prone).
+    np.testing.assert_allclose(enemy_obs[1:4], [200.0 / dist_2, 0.0, dz_2 / dist_2], atol=1e-5)
+    np.testing.assert_allclose(
+        enemy_obs[4:8],
+        [np.tanh(dist_2 / 800.0), 0.0, np.rad2deg(np.arctan2(dz_2, 200.0)) / 90.0, STANCE_CROUCH / 2.0],
+        atol=1e-5,
+    )
     np.testing.assert_allclose(enemy_obs[14], 1.0, atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[15:18], [1.0, 0.0, 0.0], atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[18], np.tanh(600.0 / 800.0), atol=1e-5)
-    np.testing.assert_allclose(enemy_obs[21], STANCE_PRONE / 2.0, atol=1e-5)
+    np.testing.assert_allclose(enemy_obs[15:18], [600.0 / dist_3, 0.0, dz_3 / dist_3], atol=1e-5)
+    np.testing.assert_allclose([enemy_obs[18], enemy_obs[21]], [np.tanh(dist_3 / 800.0), STANCE_PRONE / 2.0], atol=1e-5)
 
     # To the right (negative Y when facing +X in Z-up right-handed coordinates).
-    pos_right = pos.at[0, 2].set(jnp.asarray([0.0, -200.0, 0.0], dtype=jnp.float32))
     sight_only_2 = jnp.zeros((1, 4, 4), dtype=jnp.bool_).at[0, 0, 2].set(True)
     st_right = st._replace(
-        agents=st.agents._replace(pos=pos_right),
+        agents=st.agents._replace(pos=pos.at[0, 2].set(jnp.asarray([0.0, -200.0, 0.0], dtype=jnp.float32))),
         perception=st.perception._replace(sight_matrix=sight_only_2),
     )
     obs_right = np.asarray(_build_obs(st_right, config, max_ticks=100, tables=tables))[0, 0, e_sl]
     np.testing.assert_allclose(obs_right[0], 1.0, atol=1e-5)
-    np.testing.assert_allclose(obs_right[1:4], [0.0, 1.0, 0.0], atol=1e-5)
-    np.testing.assert_allclose(obs_right[4], np.tanh(200.0 / 800.0), atol=1e-5)
-    np.testing.assert_allclose(obs_right[5], -0.5, atol=1e-5)
+    np.testing.assert_allclose(obs_right[1:4], [0.0, 200.0 / dist_2, dz_2 / dist_2], atol=1e-5)
+    np.testing.assert_allclose([obs_right[4], obs_right[5]], [np.tanh(dist_2 / 800.0), -0.5], atol=1e-5)
 
     # Behind and elevated at (-100, 0, +100).
-    pos_behind = pos.at[0, 2].set(jnp.asarray([-100.0, 0.0, 100.0], dtype=jnp.float32))
-    stance_prone = stance.at[0, 2].set(jnp.int8(STANCE_PRONE))
     st_behind = st._replace(
-        agents=st.agents._replace(pos=pos_behind, stance=stance_prone),
+        agents=st.agents._replace(
+            pos=pos.at[0, 2].set(jnp.asarray([-100.0, 0.0, 100.0], dtype=jnp.float32)),
+            stance=stance.at[0, 2].set(jnp.int8(STANCE_PRONE)),
+        ),
         perception=st.perception._replace(sight_matrix=sight_only_2),
     )
     obs_behind = np.asarray(_build_obs(st_behind, config, max_ticks=100, tables=tables))[0, 0, e_sl]
-    inv_sqrt2 = float(1.0 / np.sqrt(2.0))
-    np.testing.assert_allclose(obs_behind[1:4], [-inv_sqrt2, 0.0, inv_sqrt2], atol=1e-5)
+    dz_behind = (100.0 + chest_prone) - eye_0
+    dist_behind = float(np.hypot(100.0, dz_behind))
+    np.testing.assert_allclose(obs_behind[1:4], [-100.0 / dist_behind, 0.0, dz_behind / dist_behind], atol=1e-5)
     np.testing.assert_allclose(abs(obs_behind[5]), 1.0, atol=1e-5)
-    np.testing.assert_allclose(obs_behind[6], 0.5, atol=1e-5)
-    np.testing.assert_allclose(obs_behind[7], STANCE_PRONE / 2.0, atol=1e-5)
+    np.testing.assert_allclose(
+        [obs_behind[6], obs_behind[7]],
+        [np.rad2deg(np.arctan2(dz_behind, 100.0)) / 90.0, STANCE_PRONE / 2.0],
+        atol=1e-5,
+    )
 
     # Facing +Y (yaw=90 deg), enemy at (0, +150, 0) is straight ahead.
-    pos_y = pos.at[0, 2].set(jnp.asarray([0.0, 150.0, 0.0], dtype=jnp.float32))
     st_yaw90 = st._replace(
-        agents=st.agents._replace(pos=pos_y, yaw=jnp.full((1, 4), 90.0, dtype=jnp.float32)),
+        agents=st.agents._replace(
+            pos=pos.at[0, 2].set(jnp.asarray([0.0, 150.0, 0.0], dtype=jnp.float32)),
+            yaw=jnp.full((1, 4), 90.0, dtype=jnp.float32),
+        ),
         perception=st.perception._replace(sight_matrix=sight_only_2),
     )
     obs_yaw90 = np.asarray(_build_obs(st_yaw90, config, max_ticks=100, tables=tables))[0, 0, e_sl]
-    np.testing.assert_allclose(obs_yaw90[1:4], [1.0, 0.0, 0.0], atol=1e-5)
+    dist_y = float(np.hypot(150.0, dz_2))
+    np.testing.assert_allclose(obs_yaw90[1:4], [150.0 / dist_y, 0.0, dz_2 / dist_y], atol=1e-5)
     np.testing.assert_allclose(obs_yaw90[5], 0.0, atol=1e-5)
 
 
@@ -433,3 +452,153 @@ def test_jit_vs_eager_parity_no_forbidden_primitives_or_x64() -> None:
     assert avoid_dir.shape == (2, 4, 2)
     assert cover_dir.shape == (2, 4, 2)
     assert bool(jnp.all(jnp.isfinite(open_dir)))
+
+
+def test_enemy_pitch_eye_to_chest_parity_and_stance_shift(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All 5 enemy obs builders match eye-to-chest pitch across stances/ledges and track eye_height shifts."""
+    caps = BucketCaps(agents=6, rays=0)
+    config = SimConfig(dt=0.05, caps=caps, enable_rays=False)
+    tables = _make_tables(caps)
+    state, _ = sim_reset(jax.random.PRNGKey(42), tables, config, batch_size=2)
+    e_sl, _, _ = _tactical_slices(caps)
+
+    # Lane 0: flat (dz=0) targets in stand, crouch, prone; observers in stand (motor.eye_height=0 fallback),
+    # crouch (44u), and prone (18u).
+    # Lane 1: elevated ledge (+48u) targets in stand, crouch, prone; observers with explicit motor.eye_height.
+    pos = jnp.asarray(
+        [
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 10.0, 0.0],
+                [0.0, 20.0, 0.0],
+                [250.0, 0.0, 0.0],
+                [350.0, 40.0, 0.0],
+                [450.0, -30.0, 0.0],
+            ],
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 10.0, 0.0],
+                [0.0, 20.0, 0.0],
+                [250.0, 0.0, 48.0],
+                [350.0, 40.0, 48.0],
+                [450.0, -30.0, 48.0],
+            ],
+        ],
+        dtype=jnp.float32,
+    )
+    team = jnp.broadcast_to(
+        jnp.asarray(
+            [[TEAM_SECURITY, TEAM_SECURITY, TEAM_SECURITY, TEAM_INSURGENT, TEAM_INSURGENT, TEAM_INSURGENT]],
+            dtype=jnp.int8,
+        ),
+        (2, 6),
+    )
+    stance = jnp.broadcast_to(
+        jnp.asarray(
+            [[STANCE_STAND, STANCE_CROUCH, STANCE_PRONE, STANCE_STAND, STANCE_CROUCH, STANCE_PRONE]], dtype=jnp.int8
+        ),
+        (2, 6),
+    )
+    eye_h = jnp.asarray(
+        [
+            [0.0, 44.0, 18.0, 64.0, 44.0, 18.0],
+            [64.0, 44.0, 18.0, 64.0, 44.0, 18.0],
+        ],
+        dtype=jnp.float32,
+    )
+    sight = jnp.zeros((2, 6, 6), dtype=jnp.bool_).at[:, :3, 3:].set(True)
+    st = state._replace(
+        agents=state.agents._replace(
+            pos=pos,
+            yaw=jnp.zeros((2, 6), dtype=jnp.float32),
+            pitch=jnp.zeros((2, 6), dtype=jnp.float32),
+            team=team,
+            stance=stance,
+            motor=state.agents.motor._replace(eye_height=eye_h),
+        ),
+        perception=state.perception._replace(sight_matrix=sight),
+    )
+
+    ref_full = np.asarray(build_obs(st, config, max_ticks=100, tables=tables, l0_only=True))
+    w_tbl, e_tbl, r_idx = _build_pallas_weapon_tables(tables)
+    width = l0_obs_dim(caps)
+
+    pallas_out = np.asarray(
+        build_obs_agents_pallas(
+            st,
+            config,
+            start_agent=0,
+            stop_agent=3,
+            obs_width=width,
+            l0_only=True,
+            tables=tables,
+            fired=None,
+            enemy_yaw_known=None,
+            weapon_obs_table=w_tbl,
+            enemy_prop_table_with_knife=e_tbl,
+            first_rocket_idx=r_idx,
+            aim_noise=None,
+            weapon_dropout=None,
+            interpret=True,
+        )
+    )
+    np.testing.assert_allclose(pallas_out, ref_full[:, :3, :], rtol=1e-5, atol=1e-5)
+
+    if cuda_ffi_available():
+        cuda_out = np.asarray(
+            build_obs_agents_cuda(
+                st,
+                config,
+                start_agent=0,
+                stop_agent=3,
+                obs_width=width,
+                l0_only=True,
+                tables=tables,
+                fired=None,
+                enemy_yaw_known=None,
+                weapon_obs_table=w_tbl,
+                enemy_prop_table_with_knife=e_tbl,
+                first_rocket_idx=r_idx,
+                aim_noise=None,
+                weapon_dropout=None,
+            )
+        )
+        np.testing.assert_allclose(cuda_out, ref_full[:, :3, :], rtol=1e-5, atol=1e-5)
+
+    monkeypatch.setenv("MAPGEN_CUDA_FFI", "0")
+    monkeypatch.setenv("MAPGEN_OBS_SINGLE_PALLAS", "0")
+    slice_out = np.asarray(
+        build_obs_agents(st, config, start_agent=0, stop_agent=3, max_ticks=100, tables=tables, l0_only=True)
+    )
+    np.testing.assert_allclose(slice_out, ref_full[:, :3, :], rtol=1e-5, atol=1e-5)
+    for agent_i in range(3):
+        single_out = np.asarray(
+            build_obs_single(st, config, agent_idx=agent_i, max_ticks=100, tables=tables, l0_only=True)
+        )
+        np.testing.assert_allclose(single_out, ref_full[:, agent_i, :], rtol=1e-5, atol=1e-5)
+
+    # Standing up from crouch (+20u eye_height) must shift pitch_err_norm to match exact eye-to-chest aim pitch.
+    st_crouch = st._replace(
+        agents=st.agents._replace(
+            stance=st.agents.stance.at[:, 0].set(jnp.int8(STANCE_CROUCH)),
+            motor=st.agents.motor._replace(eye_height=st.agents.motor.eye_height.at[:, 0].set(jnp.float32(44.0))),
+        ),
+    )
+    st_stand = st._replace(
+        agents=st.agents._replace(
+            stance=st.agents.stance.at[:, 0].set(jnp.int8(STANCE_STAND)),
+            motor=st.agents.motor._replace(eye_height=st.agents.motor.eye_height.at[:, 0].set(jnp.float32(64.0))),
+        ),
+    )
+    obs_crouch = np.asarray(build_obs(st_crouch, config, max_ticks=100, tables=tables, l0_only=True))
+    obs_stand = np.asarray(build_obs(st_stand, config, max_ticks=100, tables=tables, l0_only=True))
+
+    chest_stand = float(np.asarray(stance_chest_heights(jnp.int8(STANCE_STAND))))
+    for lane, tgt_z in ((0, 0.0), (1, 48.0)):
+        exp_pitch_crouch = np.rad2deg(np.arctan2((tgt_z + chest_stand) - 44.0, 250.0)) / 90.0
+        exp_pitch_stand = np.rad2deg(np.arctan2((tgt_z + chest_stand) - 64.0, 250.0)) / 90.0
+        got_crouch = float(obs_crouch[lane, 0, e_sl][6])
+        got_stand = float(obs_stand[lane, 0, e_sl][6])
+        np.testing.assert_allclose(got_crouch, exp_pitch_crouch, atol=1e-5)
+        np.testing.assert_allclose(got_stand, exp_pitch_stand, atol=1e-5)
+        assert got_stand < got_crouch - 0.04
