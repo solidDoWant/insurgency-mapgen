@@ -28,7 +28,8 @@ import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -41,6 +42,7 @@ from mapgen.sim._cuda_nvrtc import CudaFunction, compile_module, cuda_available
 logger = logging.getLogger(__name__)
 
 CUDA_FFI_TARGET: Final[str] = "mapgen_cuda_nvrtc_launch"
+CUDA_FFI_PIPELINE_TARGET: Final[str] = "mapgen_cuda_nvrtc_pipeline"
 _CUDA_FFI_ENV: Final[str] = "MAPGEN_CUDA_FFI"
 _CUDA_FFI_CACHE_ENV: Final[str] = "MAPGEN_CUDA_FFI_CACHE_DIR"
 _FALSY: Final[frozenset[str]] = frozenset({"0", "false", "off", "no"})
@@ -164,8 +166,9 @@ bool ReadInt64Scalar(const XLA_FFI_Scalar* s, int64_t* out) {
   }
 }
 
-constexpr int kMaxBuffers = 128;
-constexpr int kMaxParams = 192;
+constexpr int kMaxBuffers = 256;
+constexpr int kMaxParams = 384;
+constexpr int kMaxPipelineStages = 32;
 
 }  // namespace
 
@@ -333,6 +336,237 @@ extern "C" XLA_FFI_Error* mapgen_cuda_ffi_launch(XLA_FFI_CallFrame* cf) {
   }
   return nullptr;
 }
+
+extern "C" XLA_FFI_Error* mapgen_cuda_ffi_pipeline_launch(XLA_FFI_CallFrame* cf) {
+  if (cf == nullptr) return nullptr;
+
+  if (cf->extension_start != nullptr &&
+      cf->extension_start->type == XLA_FFI_Extension_Metadata) {
+    auto* ext = reinterpret_cast<XLA_FFI_Metadata_Extension*>(cf->extension_start);
+    ext->metadata->api_version = XLA_FFI_Api_Version{
+        XLA_FFI_Api_Version_STRUCT_SIZE,
+        nullptr,
+        XLA_FFI_API_MAJOR,
+        XLA_FFI_API_MINOR,
+    };
+    ext->metadata->traits = XLA_FFI_HANDLER_TRAITS_COMMAND_BUFFER_COMPATIBLE;
+    return nullptr;
+  }
+
+  if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) {
+    return MakeError(cf->api, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+                     "mapgen_cuda_ffi_pipeline_launch only supports EXECUTE stage");
+  }
+
+  const int64_t* stage_kernel_ids = nullptr;
+  size_t num_stages = 0;
+  const int32_t* stage_grid = nullptr;
+  size_t stage_grid_len = 0;
+  const int32_t* stage_block = nullptr;
+  size_t stage_block_len = 0;
+  const int32_t* stage_smem = nullptr;
+  size_t stage_smem_len = 0;
+  const int32_t* stage_buf_counts = nullptr;
+  size_t stage_buf_counts_len = 0;
+  const int32_t* stage_buf_indices = nullptr;
+  size_t stage_buf_indices_len = 0;
+  const int32_t* stage_i32_counts = nullptr;
+  size_t stage_i32_counts_len = 0;
+  const int32_t* stage_f32_counts = nullptr;
+  size_t stage_f32_counts_len = 0;
+  const int32_t* stage_i64_counts = nullptr;
+  size_t stage_i64_counts_len = 0;
+  const int32_t* i32_data = nullptr;
+  size_t i32_len = 0;
+  const float* f32_data = nullptr;
+  size_t f32_len = 0;
+  const int64_t* i64_data = nullptr;
+  size_t i64_len = 0;
+
+  for (int64_t i = 0; i < cf->attrs.size; ++i) {
+    if (cf->attrs.types[i] != XLA_FFI_AttrType_ARRAY) continue;
+    const XLA_FFI_ByteSpan* name_span = cf->attrs.names[i];
+    std::string_view name(name_span->ptr, name_span->len);
+    const auto* arr = static_cast<const XLA_FFI_Array*>(cf->attrs.attrs[i]);
+    if (name == "stage_kernel_ids" && arr->dtype == XLA_FFI_DataType_S64) {
+      stage_kernel_ids = static_cast<const int64_t*>(arr->data);
+      num_stages = arr->size;
+    } else if (name == "stage_grid" && arr->dtype == XLA_FFI_DataType_S32) {
+      stage_grid = static_cast<const int32_t*>(arr->data);
+      stage_grid_len = arr->size;
+    } else if (name == "stage_block" && arr->dtype == XLA_FFI_DataType_S32) {
+      stage_block = static_cast<const int32_t*>(arr->data);
+      stage_block_len = arr->size;
+    } else if (name == "stage_smem" && arr->dtype == XLA_FFI_DataType_S32) {
+      stage_smem = static_cast<const int32_t*>(arr->data);
+      stage_smem_len = arr->size;
+    } else if (name == "stage_buf_counts" && arr->dtype == XLA_FFI_DataType_S32) {
+      stage_buf_counts = static_cast<const int32_t*>(arr->data);
+      stage_buf_counts_len = arr->size;
+    } else if (name == "stage_buf_indices" && arr->dtype == XLA_FFI_DataType_S32) {
+      stage_buf_indices = static_cast<const int32_t*>(arr->data);
+      stage_buf_indices_len = arr->size;
+    } else if (name == "stage_i32_counts" && arr->dtype == XLA_FFI_DataType_S32) {
+      stage_i32_counts = static_cast<const int32_t*>(arr->data);
+      stage_i32_counts_len = arr->size;
+    } else if (name == "stage_f32_counts" && arr->dtype == XLA_FFI_DataType_S32) {
+      stage_f32_counts = static_cast<const int32_t*>(arr->data);
+      stage_f32_counts_len = arr->size;
+    } else if (name == "stage_i64_counts" && arr->dtype == XLA_FFI_DataType_S32) {
+      stage_i64_counts = static_cast<const int32_t*>(arr->data);
+      stage_i64_counts_len = arr->size;
+    } else if (name == "i32_args" && arr->dtype == XLA_FFI_DataType_S32) {
+      i32_data = static_cast<const int32_t*>(arr->data);
+      i32_len = arr->size;
+    } else if (name == "f32_args" && arr->dtype == XLA_FFI_DataType_F32) {
+      f32_data = static_cast<const float*>(arr->data);
+      f32_len = arr->size;
+    } else if (name == "i64_args" && arr->dtype == XLA_FFI_DataType_S64) {
+      i64_data = static_cast<const int64_t*>(arr->data);
+      i64_len = arr->size;
+    }
+  }
+
+  if (num_stages == 0) return nullptr;
+  if (num_stages > static_cast<size_t>(kMaxPipelineStages) ||
+      stage_grid_len != num_stages * 3 ||
+      stage_block_len != num_stages * 3 ||
+      stage_smem_len != num_stages ||
+      stage_buf_counts_len != num_stages ||
+      stage_i32_counts_len != num_stages ||
+      stage_f32_counts_len != num_stages ||
+      stage_i64_counts_len != num_stages) {
+    return MakeError(cf->api, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+                     "mapgen_cuda_ffi_pipeline_launch: invalid stage metadata arrays");
+  }
+
+  const int64_t num_bufs = cf->args.size + cf->rets.size;
+  if (num_bufs > kMaxBuffers) {
+    return MakeError(cf->api, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+                     "mapgen_cuda_ffi_pipeline_launch: too many buffers");
+  }
+
+  const CudaDriverApi& cuda = GetCudaDriver();
+  if (cuda.launch == nullptr) {
+    return MakeError(cf->api, XLA_FFI_Error_Code_UNAVAILABLE,
+                     "mapgen_cuda_ffi_pipeline_launch: libcuda.so.1 / cuLaunchKernel unavailable");
+  }
+
+  XLA_FFI_Stream_Get_Args stream_args{
+      XLA_FFI_Stream_Get_Args_STRUCT_SIZE,
+      nullptr,
+      cf->ctx,
+      nullptr,
+  };
+  if (XLA_FFI_Error* err = cf->api->XLA_FFI_Stream_Get(&stream_args)) {
+    return err;
+  }
+  CUstream stream = static_cast<CUstream>(stream_args.stream);
+
+  void* all_bufs[kMaxBuffers];
+  int total_b = 0;
+  for (int64_t i = 0; i < cf->args.size; ++i) {
+    all_bufs[total_b++] = static_cast<const XLA_FFI_Buffer*>(cf->args.args[i])->data;
+  }
+  for (int64_t i = 0; i < cf->rets.size; ++i) {
+    all_bufs[total_b++] = static_cast<const XLA_FFI_Buffer*>(cf->rets.rets[i])->data;
+  }
+
+  size_t buf_off = 0;
+  size_t i32_off = 0;
+  size_t f32_off = 0;
+  size_t i64_off = 0;
+  void* kernel_params[kMaxParams];
+
+  for (size_t s = 0; s < num_stages; ++s) {
+    const int32_t nb = stage_buf_counts[s];
+    const int32_t ni32 = stage_i32_counts[s];
+    const int32_t nf32 = stage_f32_counts[s];
+    const int32_t ni64 = stage_i64_counts[s];
+    if (nb < 0 || ni32 < 0 || nf32 < 0 || ni64 < 0 ||
+        buf_off + static_cast<size_t>(nb) > stage_buf_indices_len ||
+        i32_off + static_cast<size_t>(ni32) > i32_len ||
+        f32_off + static_cast<size_t>(nf32) > f32_len ||
+        i64_off + static_cast<size_t>(ni64) > i64_len ||
+        nb + ni32 + nf32 + ni64 > kMaxParams) {
+      return MakeError(cf->api, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+                       "mapgen_cuda_ffi_pipeline_launch: stage parameter count out of bounds");
+    }
+
+    const int32_t gx = stage_grid[s * 3 + 0];
+    const int32_t gy = stage_grid[s * 3 + 1];
+    const int32_t gz = stage_grid[s * 3 + 2];
+    const int32_t bx = stage_block[s * 3 + 0];
+    const int32_t by = stage_block[s * 3 + 1];
+    const int32_t bz = stage_block[s * 3 + 2];
+    const int32_t smem = stage_smem[s];
+
+    if (gx > 0 && gy > 0 && gz > 0) {
+      if (bx <= 0 || by <= 0 || bz <= 0 || smem < 0) {
+        return MakeError(cf->api, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+                         "mapgen_cuda_ffi_pipeline_launch: invalid block or shared_mem size");
+      }
+      const int64_t kid = stage_kernel_ids[s];
+      CUfunction cu_fn = GetKernelRegistry().Lookup(kid);
+      if (cu_fn == nullptr) {
+        char msg[192];
+        std::snprintf(msg, sizeof(msg),
+                      "mapgen_cuda_ffi_pipeline_launch: stage %zu kernel_id=0x%016llx not registered",
+                      s, static_cast<unsigned long long>(kid));
+        return MakeError(cf->api, XLA_FFI_Error_Code_NOT_FOUND, msg);
+      }
+
+      int p = 0;
+      for (int32_t k = 0; k < nb; ++k) {
+        const int32_t bi = stage_buf_indices[buf_off + static_cast<size_t>(k)];
+        if (bi < 0 || bi >= total_b) {
+          return MakeError(cf->api, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+                           "mapgen_cuda_ffi_pipeline_launch: buffer index out of bounds");
+        }
+        kernel_params[p++] = &all_bufs[bi];
+      }
+      for (int32_t k = 0; k < ni32; ++k) {
+        kernel_params[p++] = const_cast<void*>(static_cast<const void*>(&i32_data[i32_off + static_cast<size_t>(k)]));
+      }
+      for (int32_t k = 0; k < nf32; ++k) {
+        kernel_params[p++] = const_cast<void*>(static_cast<const void*>(&f32_data[f32_off + static_cast<size_t>(k)]));
+      }
+      for (int32_t k = 0; k < ni64; ++k) {
+        kernel_params[p++] = const_cast<void*>(static_cast<const void*>(&i64_data[i64_off + static_cast<size_t>(k)]));
+      }
+
+      CUresult status = cuda.launch(
+          cu_fn,
+          static_cast<unsigned int>(gx),
+          static_cast<unsigned int>(gy),
+          static_cast<unsigned int>(gz),
+          static_cast<unsigned int>(bx),
+          static_cast<unsigned int>(by),
+          static_cast<unsigned int>(bz),
+          static_cast<unsigned int>(smem),
+          stream,
+          kernel_params,
+          nullptr);
+      if (status != 0) {
+        const char* err_name = nullptr;
+        if (cuda.get_error_name != nullptr) {
+          cuda.get_error_name(status, &err_name);
+        }
+        char msg[192];
+        std::snprintf(msg, sizeof(msg),
+                      "mapgen_cuda_ffi_pipeline_launch: stage %zu cuLaunchKernel failed: %s (code=%d)",
+                      s, err_name != nullptr ? err_name : "UNKNOWN", status);
+        return MakeError(cf->api, XLA_FFI_Error_Code_INTERNAL, msg);
+      }
+    }
+
+    buf_off += static_cast<size_t>(nb);
+    i32_off += static_cast<size_t>(ni32);
+    f32_off += static_cast<size_t>(nf32);
+    i64_off += static_cast<size_t>(ni64);
+  }
+  return nullptr;
+}
 """
 
 
@@ -401,7 +635,7 @@ def _ffi_source_digest(compiler: tuple[str, ...] | None = None) -> str:
     with contextlib.suppress(OSError):
         header_bytes = c_api_path.read_bytes()
     h = hashlib.sha256()
-    h.update(b"mapgen_cuda_ffi_v2\n")
+    h.update(b"mapgen_cuda_ffi_v3\n")
     h.update(_cxx_version(resolved).encode("utf-8"))
     h.update(b"\n")
     h.update(header_bytes)
@@ -484,19 +718,23 @@ def load_ffi_library() -> ctypes.CDLL:
 
 
 def ensure_ffi_registered() -> str:
-    """Register :data:`CUDA_FFI_TARGET` on the XLA ``CUDA`` platform (idempotent)."""
+    """Register :data:`CUDA_FFI_TARGET` and :data:`CUDA_FFI_PIPELINE_TARGET` on ``CUDA`` (idempotent)."""
     if _STATE.registered:
         return CUDA_FFI_TARGET
     lib = load_ffi_library()
     with _STATE.lock:
         if _STATE.registered:
             return CUDA_FFI_TARGET
-        sym = lib.mapgen_cuda_ffi_launch
-        addr = ctypes.cast(sym, ctypes.c_void_p).value
-        if not addr:
-            raise RuntimeError("Failed to resolve mapgen_cuda_ffi_launch symbol address")
-        capsule = jax.ffi.pycapsule(addr)
-        jax.ffi.register_ffi_target(CUDA_FFI_TARGET, capsule, platform="CUDA", api_version=1)
+        for target_name, sym_name in (
+            (CUDA_FFI_TARGET, "mapgen_cuda_ffi_launch"),
+            (CUDA_FFI_PIPELINE_TARGET, "mapgen_cuda_ffi_pipeline_launch"),
+        ):
+            sym = getattr(lib, sym_name)
+            addr = ctypes.cast(sym, ctypes.c_void_p).value
+            if not addr:
+                raise RuntimeError(f"Failed to resolve {sym_name} symbol address")
+            capsule = jax.ffi.pycapsule(addr)
+            jax.ffi.register_ffi_target(target_name, capsule, platform="CUDA", api_version=1)
         _STATE.registered = True
         return CUDA_FFI_TARGET
 
@@ -582,6 +820,7 @@ def make_cuda_ffi_call(
     i64_args: Sequence[int] = (),
     nvrtc_options: Sequence[str] = (),
     vmap_method: str | None = "sequential",
+    input_output_aliases: Mapping[int, int] | None = None,
 ) -> Callable[..., Any]:
     """Compile NVRTC ``kernel_name`` and return a JAX ``ffi_call`` launcher for it.
 
@@ -613,7 +852,116 @@ def make_cuda_ffi_call(
     if i64_args:
         attrs["i64_args"] = np.asarray(i64_args, dtype=np.int64)
 
-    call = jax.ffi.ffi_call(target, result_shape_dtypes, vmap_method=vmap_method)
+    call = jax.ffi.ffi_call(
+        target,
+        result_shape_dtypes,
+        vmap_method=vmap_method,
+        input_output_aliases=dict(input_output_aliases) if input_output_aliases else None,
+    )
+
+    def _invoke(*inputs: jax.Array) -> Any:
+        return call(*inputs, **attrs)
+
+    return _invoke
+
+
+@dataclass(frozen=True)
+class CudaPipelineStage:
+    """Single kernel launch stage inside a multi-kernel :func:`make_cuda_ffi_pipeline` call.
+
+    ``buf_indices`` selects device pointers from the unified ``[inputs..., outputs...]``
+    buffer table passed to the enclosing ``jax.ffi.ffi_call`` node, so stage ``s+1`` can
+    consume output buffers written by stage ``s`` directly on the same CUDA stream.
+    """
+
+    source: str
+    kernel_name: str
+    grid: int | tuple[int, int, int]
+    block: int | tuple[int, int, int]
+    buf_indices: tuple[int, ...]
+    shared_mem: int = 0
+    i32_args: tuple[int, ...] = ()
+    f32_args: tuple[float, ...] = ()
+    i64_args: tuple[int, ...] = ()
+    nvrtc_options: tuple[str, ...] = ()
+
+
+def make_cuda_ffi_pipeline(
+    stages: Sequence[CudaPipelineStage],
+    result_shape_dtypes: Any,
+    *,
+    vmap_method: str | None = "sequential",
+    input_output_aliases: Mapping[int, int] | None = None,
+) -> Callable[..., Any]:
+    """Compile all NVRTC stages and return a single opaque ``jax.ffi.ffi_call`` launcher.
+
+    Executes every stage back-to-back on XLA's active ``CUstream`` inside one
+    command-buffer-compatible C++ handler, eliminating all XLA glue between kernels.
+    """
+    ensure_ffi_registered()
+    kernel_ids: list[int] = []
+    grids: list[int] = []
+    blocks: list[int] = []
+    smems: list[int] = []
+    buf_counts: list[int] = []
+    buf_indices: list[int] = []
+    i32_counts: list[int] = []
+    f32_counts: list[int] = []
+    i64_counts: list[int] = []
+    all_i32: list[int] = []
+    all_f32: list[float] = []
+    all_i64: list[int] = []
+
+    for st in stages:
+        mod = compile_module(st.source, (st.kernel_name,), options=st.nvrtc_options)
+        fn_ptr = _cuda_fn_ptr(mod[st.kernel_name])
+        kid = stable_kernel_id(st.source, st.kernel_name, st.nvrtc_options)
+        register_ffi_kernel(kid, fn_ptr)
+        kernel_ids.append(kid)
+        gx, gy, gz = (
+            (int(st.grid), 1, 1) if isinstance(st.grid, int) else (int(st.grid[0]), int(st.grid[1]), int(st.grid[2]))
+        )
+        bx, by, bz = (
+            (int(st.block), 1, 1)
+            if isinstance(st.block, int)
+            else (int(st.block[0]), int(st.block[1]), int(st.block[2]))
+        )
+        grids.extend((gx, gy, gz))
+        blocks.extend((bx, by, bz))
+        smems.append(int(st.shared_mem))
+        buf_counts.append(len(st.buf_indices))
+        buf_indices.extend(int(i) for i in st.buf_indices)
+        i32_counts.append(len(st.i32_args))
+        f32_counts.append(len(st.f32_args))
+        i64_counts.append(len(st.i64_args))
+        all_i32.extend(int(v) for v in st.i32_args)
+        all_f32.extend(float(v) for v in st.f32_args)
+        all_i64.extend(int(v) for v in st.i64_args)
+
+    attrs: dict[str, Any] = {
+        "stage_kernel_ids": np.asarray(kernel_ids, dtype=np.int64),
+        "stage_grid": np.asarray(grids, dtype=np.int32),
+        "stage_block": np.asarray(blocks, dtype=np.int32),
+        "stage_smem": np.asarray(smems, dtype=np.int32),
+        "stage_buf_counts": np.asarray(buf_counts, dtype=np.int32),
+        "stage_buf_indices": np.asarray(buf_indices, dtype=np.int32),
+        "stage_i32_counts": np.asarray(i32_counts, dtype=np.int32),
+        "stage_f32_counts": np.asarray(f32_counts, dtype=np.int32),
+        "stage_i64_counts": np.asarray(i64_counts, dtype=np.int32),
+    }
+    if all_i32:
+        attrs["i32_args"] = np.asarray(all_i32, dtype=np.int32)
+    if all_f32:
+        attrs["f32_args"] = np.asarray(all_f32, dtype=np.float32)
+    if all_i64:
+        attrs["i64_args"] = np.asarray(all_i64, dtype=np.int64)
+
+    call = jax.ffi.ffi_call(
+        CUDA_FFI_PIPELINE_TARGET,
+        result_shape_dtypes,
+        vmap_method=vmap_method,
+        input_output_aliases=dict(input_output_aliases) if input_output_aliases else None,
+    )
 
     def _invoke(*inputs: jax.Array) -> Any:
         return call(*inputs, **attrs)
@@ -622,7 +970,9 @@ def make_cuda_ffi_call(
 
 
 __all__ = [
+    "CUDA_FFI_PIPELINE_TARGET",
     "CUDA_FFI_TARGET",
+    "CudaPipelineStage",
     "build_ffi_library",
     "cuda_ffi_available",
     "detect_cxx_compiler",
@@ -631,6 +981,7 @@ __all__ = [
     "load_ffi_library",
     "lookup_ffi_kernel",
     "make_cuda_ffi_call",
+    "make_cuda_ffi_pipeline",
     "register_ffi_kernel",
     "stable_kernel_id",
 ]

@@ -16,6 +16,8 @@ from typing import Final
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._cuda_sim_step import cuda_doors_breakables_step
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
     DEFAULT_BREAKABLE_CRATE_HP,
@@ -245,6 +247,7 @@ def step_doors_and_breakables(
     bullet_breakable_damage: jax.Array | None = None,
     blast_breakable_damage: jax.Array | None = None,
     door_interact_range: float = DOOR_INTERACT_RANGE,
+    use_cuda_ffi: bool | None = None,
 ) -> WorldDynamicState:
     """Update dynamic door open states and breakable hit points without branching.
 
@@ -259,6 +262,21 @@ def step_doors_and_breakables(
     """
     if tables.door_bounds is None and tables.breakable_bounds is None:
         return world
+
+    if (
+        use_cuda_ffi is not False
+        and (not bool(jax.config.jax_disable_jit))
+        and (use_cuda_ffi is True or cuda_ffi_available())
+    ):
+        return cuda_doors_breakables_step(
+            agents,
+            world,
+            tables,
+            stage_advanced=stage_advanced,
+            bullet_breakable_damage=bullet_breakable_damage,
+            blast_breakable_damage=blast_breakable_damage,
+            door_interact_range=door_interact_range,
+        )
 
     batch_size = int(agents.alive.shape[0])
     next_door_open = world.door_open
