@@ -1,11 +1,13 @@
 """Generic ``jax.ffi`` + NVRTC CUDA kernel dispatcher with zero ``nvcc`` dependency.
 
-Compiles a tiny (~150 LOC) C++ trampoline shared library once via ``g++`` against
+Compiles a tiny (~200 LOC) C++ trampoline shared library once via ``g++`` against
 ``jax.ffi.include_dir()`` headers and caches the resulting ``.so`` on disk under
 ``$MAPGEN_CUDA_FFI_CACHE_DIR`` (or ``default_cache_dir() / "ffi"``). At runtime, the
 trampoline dynamically loads ``libcuda.so.1`` via ``dlopen``/``dlsym``, extracts XLA's
-active ``CUstream`` and device buffer pointers from ``XLA_FFI_CallFrame``, and invokes
-``cuLaunchKernel`` on ``CUfunction`` handles compiled by :mod:`mapgen.sim._cuda_nvrtc`.
+active ``CUstream`` and device buffer pointers from ``XLA_FFI_CallFrame``, looks up the
+process-local ``CUfunction`` handle in an internal lock-free registry keyed by a
+deterministic, process-independent ``int64`` ``kernel_id`` (so XLA's persistent
+compilation cache hits across process restarts), and invokes ``cuLaunchKernel``.
 
 Because the handler advertises ``XLA_FFI_HANDLER_TRAITS_COMMAND_BUFFER_COMPATIBLE``,
 XLA:GPU can capture NVRTC kernel launches directly into CUDA Graphs / command buffers.
@@ -44,11 +46,13 @@ _CUDA_FFI_CACHE_ENV: Final[str] = "MAPGEN_CUDA_FFI_CACHE_DIR"
 _FALSY: Final[frozenset[str]] = frozenset({"0", "false", "off", "no"})
 
 _FFI_CPP_SOURCE: Final[str] = r"""
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <mutex>
 #include <string_view>
 
 #include "xla/ffi/api/c_api.h"
@@ -82,6 +86,52 @@ struct CudaDriverApi {
 const CudaDriverApi& GetCudaDriver() {
   static const CudaDriverApi api;
   return api;
+}
+
+constexpr int kMaxKernels = 256;
+
+struct KernelEntry {
+  std::atomic<int64_t> id{0};
+  std::atomic<void*> fn{nullptr};
+};
+
+struct KernelRegistry {
+  std::mutex mu;
+  std::atomic<int> count{0};
+  KernelEntry entries[kMaxKernels];
+
+  int Register(int64_t kernel_id, void* fn_ptr) {
+    if (kernel_id == 0 || fn_ptr == nullptr) return -1;
+    std::lock_guard<std::mutex> lock(mu);
+    const int n = count.load(std::memory_order_relaxed);
+    for (int i = 0; i < n; ++i) {
+      if (entries[i].id.load(std::memory_order_relaxed) == kernel_id) {
+        entries[i].fn.store(fn_ptr, std::memory_order_release);
+        return 0;
+      }
+    }
+    if (n >= kMaxKernels) return -2;
+    entries[n].fn.store(fn_ptr, std::memory_order_relaxed);
+    entries[n].id.store(kernel_id, std::memory_order_release);
+    count.store(n + 1, std::memory_order_release);
+    return 0;
+  }
+
+  CUfunction Lookup(int64_t kernel_id) const {
+    if (kernel_id == 0) return nullptr;
+    const int n = count.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i) {
+      if (entries[i].id.load(std::memory_order_acquire) == kernel_id) {
+        return entries[i].fn.load(std::memory_order_acquire);
+      }
+    }
+    return nullptr;
+  }
+};
+
+KernelRegistry& GetKernelRegistry() {
+  static KernelRegistry registry;
+  return registry;
 }
 
 XLA_FFI_Error* MakeError(const XLA_FFI_Api* api, XLA_FFI_Error_Code code, const char* msg) {
@@ -119,6 +169,14 @@ constexpr int kMaxParams = 192;
 
 }  // namespace
 
+extern "C" int mapgen_cuda_ffi_register_kernel(int64_t kernel_id, uintptr_t fn_ptr) {
+  return GetKernelRegistry().Register(kernel_id, reinterpret_cast<void*>(fn_ptr));
+}
+
+extern "C" uintptr_t mapgen_cuda_ffi_lookup_kernel(int64_t kernel_id) {
+  return reinterpret_cast<uintptr_t>(GetKernelRegistry().Lookup(kernel_id));
+}
+
 extern "C" XLA_FFI_Error* mapgen_cuda_ffi_launch(XLA_FFI_CallFrame* cf) {
   if (cf == nullptr) return nullptr;
 
@@ -140,7 +198,7 @@ extern "C" XLA_FFI_Error* mapgen_cuda_ffi_launch(XLA_FFI_CallFrame* cf) {
                      "mapgen_cuda_ffi_launch only supports EXECUTE stage");
   }
 
-  int64_t fn_ptr = 0;
+  int64_t kernel_id = 0;
   int64_t grid_x = 1, grid_y = 1, grid_z = 1;
   int64_t block_x = 1, block_y = 1, block_z = 1;
   int64_t shared_mem = 0;
@@ -157,8 +215,8 @@ extern "C" XLA_FFI_Error* mapgen_cuda_ffi_launch(XLA_FFI_CallFrame* cf) {
     const XLA_FFI_AttrType atype = cf->attrs.types[i];
     if (atype == XLA_FFI_AttrType_SCALAR) {
       const auto* sc = static_cast<const XLA_FFI_Scalar*>(cf->attrs.attrs[i]);
-      if (name == "fn_ptr") {
-        ReadInt64Scalar(sc, &fn_ptr);
+      if (name == "kernel_id") {
+        ReadInt64Scalar(sc, &kernel_id);
       } else if (name == "grid_x") {
         ReadInt64Scalar(sc, &grid_x);
       } else if (name == "grid_y") {
@@ -192,9 +250,18 @@ extern "C" XLA_FFI_Error* mapgen_cuda_ffi_launch(XLA_FFI_CallFrame* cf) {
   if (grid_x <= 0 || grid_y <= 0 || grid_z <= 0) {
     return nullptr;
   }
-  if (fn_ptr == 0 || block_x <= 0 || block_y <= 0 || block_z <= 0) {
+  if (kernel_id == 0 || block_x <= 0 || block_y <= 0 || block_z <= 0) {
     return MakeError(cf->api, XLA_FFI_Error_Code_INVALID_ARGUMENT,
-                     "mapgen_cuda_ffi_launch: invalid fn_ptr or block dimensions");
+                     "mapgen_cuda_ffi_launch: invalid kernel_id or block dimensions");
+  }
+
+  CUfunction cu_fn = GetKernelRegistry().Lookup(kernel_id);
+  if (cu_fn == nullptr) {
+    char msg[160];
+    std::snprintf(msg, sizeof(msg),
+                  "mapgen_cuda_ffi_launch: kernel_id=0x%016llx is not registered",
+                  static_cast<unsigned long long>(kernel_id));
+    return MakeError(cf->api, XLA_FFI_Error_Code_NOT_FOUND, msg);
   }
 
   const int64_t num_bufs = cf->args.size + cf->rets.size;
@@ -243,7 +310,7 @@ extern "C" XLA_FFI_Error* mapgen_cuda_ffi_launch(XLA_FFI_CallFrame* cf) {
   }
 
   CUresult status = cuda.launch(
-      reinterpret_cast<CUfunction>(static_cast<uintptr_t>(fn_ptr)),
+      cu_fn,
       static_cast<unsigned int>(grid_x),
       static_cast<unsigned int>(grid_y),
       static_cast<unsigned int>(grid_z),
@@ -334,7 +401,7 @@ def _ffi_source_digest(compiler: tuple[str, ...] | None = None) -> str:
     with contextlib.suppress(OSError):
         header_bytes = c_api_path.read_bytes()
     h = hashlib.sha256()
-    h.update(b"mapgen_cuda_ffi_v1\n")
+    h.update(b"mapgen_cuda_ffi_v2\n")
     h.update(_cxx_version(resolved).encode("utf-8"))
     h.update(b"\n")
     h.update(header_bytes)
@@ -407,7 +474,12 @@ def load_ffi_library() -> ctypes.CDLL:
     so_path = build_ffi_library()
     with _STATE.lock:
         if _STATE.lib_handle is None:
-            _STATE.lib_handle = ctypes.CDLL(str(so_path))
+            lib = ctypes.CDLL(str(so_path))
+            lib.mapgen_cuda_ffi_register_kernel.argtypes = [ctypes.c_int64, ctypes.c_size_t]
+            lib.mapgen_cuda_ffi_register_kernel.restype = ctypes.c_int
+            lib.mapgen_cuda_ffi_lookup_kernel.argtypes = [ctypes.c_int64]
+            lib.mapgen_cuda_ffi_lookup_kernel.restype = ctypes.c_size_t
+            _STATE.lib_handle = lib
         return _STATE.lib_handle
 
 
@@ -447,6 +519,49 @@ def cuda_ffi_available() -> bool:
     return compiler is not None and (include_dir / "xla" / "ffi" / "api" / "c_api.h").is_file()
 
 
+def stable_kernel_id(
+    source: str,
+    kernel_name: str,
+    nvrtc_options: Sequence[str] = (),
+) -> int:
+    """Return a deterministic, non-zero signed int64 ID for a compiled NVRTC kernel.
+
+    Derived solely from ``(kernel_name, nvrtc_options, source)`` via SHA-256 so the
+    XLA FFI ``kernel_id`` attribute is identical across independent Python processes
+    regardless of module import order or runtime ``CUfunction`` pointer addresses.
+    """
+    h = hashlib.sha256()
+    h.update(b"mapgen_cuda_kernel_v1\0")
+    h.update(kernel_name.encode("utf-8"))
+    h.update(b"\0")
+    for opt in nvrtc_options:
+        h.update(opt.encode("utf-8"))
+        h.update(b"\0")
+    h.update(source.encode("utf-8"))
+    val = int.from_bytes(h.digest()[:8], byteorder="little", signed=True)
+    return 1 if val == 0 else val
+
+
+def register_ffi_kernel(kernel_id: int, fn_ptr: int) -> None:
+    """Register a process-local ``CUfunction`` pointer under a stable ``kernel_id``."""
+    if kernel_id == 0:
+        raise ValueError("kernel_id must be non-zero")
+    if fn_ptr <= 0:
+        raise ValueError(f"fn_ptr must be a non-null pointer address, got {fn_ptr}")
+    lib = load_ffi_library()
+    rc = int(lib.mapgen_cuda_ffi_register_kernel(int(kernel_id), int(fn_ptr)))
+    if rc == -2:
+        raise RuntimeError("CUDA FFI kernel registry is full (max 256 kernels)")
+    if rc != 0:
+        raise RuntimeError(f"Failed to register CUDA FFI kernel_id={kernel_id} (rc={rc})")
+
+
+def lookup_ffi_kernel(kernel_id: int) -> int:
+    """Look up the registered ``CUfunction`` pointer address for ``kernel_id`` (0 if missing)."""
+    lib = load_ffi_library()
+    return int(lib.mapgen_cuda_ffi_lookup_kernel(int(kernel_id)))
+
+
 def _cuda_fn_ptr(fn: CudaFunction) -> int:
     ptr = fn._handle.value
     if not ptr:
@@ -476,11 +591,13 @@ def make_cuda_ffi_call(
     target = ensure_ffi_registered()
     mod = compile_module(source, (kernel_name,), options=nvrtc_options)
     fn_ptr = _cuda_fn_ptr(mod[kernel_name])
+    kernel_id = stable_kernel_id(source, kernel_name, nvrtc_options)
+    register_ffi_kernel(kernel_id, fn_ptr)
     gx, gy, gz = (int(grid), 1, 1) if isinstance(grid, int) else (int(grid[0]), int(grid[1]), int(grid[2]))
     bx, by, bz = (int(block), 1, 1) if isinstance(block, int) else (int(block[0]), int(block[1]), int(block[2]))
 
     attrs: dict[str, Any] = {
-        "fn_ptr": np.int64(fn_ptr),
+        "kernel_id": np.int64(kernel_id),
         "grid_x": np.int32(gx),
         "grid_y": np.int32(gy),
         "grid_z": np.int32(gz),
@@ -512,5 +629,8 @@ __all__ = [
     "ensure_ffi_registered",
     "ffi_cache_dir",
     "load_ffi_library",
+    "lookup_ffi_kernel",
     "make_cuda_ffi_call",
+    "register_ffi_kernel",
+    "stable_kernel_id",
 ]
