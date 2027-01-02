@@ -214,35 +214,38 @@ _CUDA_OUTCOME_REWARD_CONSTANTS: Final[str] = (
 
 _CUDA_OUTCOME_REWARD_BODY: Final[str] = r"""
 extern "C" __global__ void cuda_outcome_reward_kernel(
-    // Inputs (6)
+    // Inputs (7)
     const int32_t* __restrict__ prev_tick,       // [B]
     const int8_t* __restrict__ prev_outcome,     // [B]
     const int8_t* __restrict__ next_outcome,     // [B]
     const float* __restrict__ prev_ep_return,    // [B * A]
     const uint8_t* __restrict__ active_mask,     // [B * A]
     const int8_t* __restrict__ team,             // [B * A]
+    const int32_t* __restrict__ max_ticks_buf,   // [1] or [B]
     // Outputs (5)
     float* __restrict__ out_reward,              // [B * A]
     float* __restrict__ out_ep_return,           // [B * A]
     int32_t* __restrict__ out_tick,              // [B]
     uint8_t* __restrict__ out_terminated,        // [B]
     uint8_t* __restrict__ out_truncated,         // [B]
-    // i32_args (4)
+    // i32_args (5)
     int32_t batch_size,
     int32_t num_agents,
     int32_t max_ticks,
-    int32_t attacking_team
+    int32_t attacking_team,
+    int32_t max_ticks_mode
 ) {
     int32_t b = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
     if (b >= batch_size) return;
 
+    int32_t mt = (max_ticks_mode == 2) ? max_ticks_buf[b] : ((max_ticks_mode == 1) ? max_ticks_buf[0] : max_ticks);
     int32_t pt = prev_tick[b];
     int8_t po = prev_outcome[b];
     int8_t no = next_outcome[b];
     bool was_terminal = (po != K_OUTCOME_ONGOING);
 
     int32_t nt_raw = pt + 1;
-    bool just_truncated = (!was_terminal) && (no == K_OUTCOME_ONGOING) && (pt < max_ticks) && (nt_raw >= max_ticks);
+    bool just_truncated = (!was_terminal) && (no == K_OUTCOME_ONGOING) && (pt < mt) && (nt_raw >= mt);
     bool just_terminated = (!was_terminal) && (no != K_OUTCOME_ONGOING);
 
     bool att_won = just_terminated && (no == K_OUTCOME_ATTACK_WIN);
@@ -267,7 +270,7 @@ extern "C" __global__ void cuda_outcome_reward_kernel(
     int32_t final_tick = was_terminal ? pt : nt_raw;
     int8_t final_outcome = was_terminal ? po : no;
     bool terminated = (final_outcome != K_OUTCOME_ONGOING);
-    bool truncated = (!terminated) && (final_tick >= max_ticks);
+    bool truncated = (!terminated) && (final_tick >= mt);
 
     out_tick[b] = final_tick;
     out_terminated[b] = terminated ? 1u : 0u;
@@ -1189,6 +1192,16 @@ def cuda_doors_breakables_step(
     return world._replace(door_open=next_door_open, breakable_hp=next_brk_hp)
 
 
+def _prepare_max_ticks_arg(max_ticks: int | jax.Array, batch_size: int) -> tuple[int, int, jax.Array]:
+    """Resolve static ``int`` or dynamic ``jax.Array`` ``max_ticks`` into ``(scalar_i32, mode, buf)``."""
+    if isinstance(max_ticks, int):
+        return int(max_ticks), 0, jnp.zeros((1,), dtype=jnp.int32)
+    arr = jnp.asarray(max_ticks, dtype=jnp.int32)
+    if arr.ndim == 0 or arr.size == 1:
+        return 0, 1, arr.reshape(1)
+    return 0, 2, jnp.broadcast_to(arr, (batch_size,)).reshape(batch_size)
+
+
 def cuda_outcome_reward_step(
     *,
     prev_tick: jax.Array,
@@ -1197,12 +1210,13 @@ def cuda_outcome_reward_step(
     prev_episode_return: jax.Array,
     active_mask: jax.Array,
     team: jax.Array,
-    max_ticks: int,
+    max_ticks: int | jax.Array,
     attacking_team: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Compute ``(reward, next_episode_return, next_tick, terminated, truncated)`` in one CUDA FFI kernel."""
     batch_size, num_agents = int(active_mask.shape[0]), int(active_mask.shape[1])
     total_agents = batch_size * num_agents
+    mt_i32, mt_mode, mt_buf = _prepare_max_ticks_arg(max_ticks, batch_size)
     block = 64
     grid = (batch_size + block - 1) // block
     launcher = make_cuda_ffi_call(
@@ -1217,7 +1231,7 @@ def cuda_outcome_reward_step(
         ),
         grid=grid,
         block=block,
-        i32_args=(batch_size, num_agents, int(max_ticks), int(attacking_team)),
+        i32_args=(batch_size, num_agents, mt_i32, int(attacking_team), mt_mode),
     )
     rew, ep_ret, tick, term_u8, trunc_u8 = launcher(
         prev_tick.astype(jnp.int32).reshape(batch_size),
@@ -1226,6 +1240,7 @@ def cuda_outcome_reward_step(
         prev_episode_return.astype(jnp.float32).reshape(total_agents),
         active_mask.astype(jnp.uint8).reshape(total_agents),
         team.astype(jnp.int8).reshape(total_agents),
+        mt_buf,
     )
     return (
         rew.reshape(batch_size, num_agents),
@@ -1538,7 +1553,7 @@ def cuda_post_step_pipeline(  # noqa: PLR0915
     blast_breakable_damage: jax.Array | None,
     move_xy: jax.Array | None,
     enable_doors: bool,
-    max_ticks: int,
+    max_ticks: int | jax.Array,
     attacking_team: int,
     door_interact_range: float = DOOR_INTERACT_RANGE,
 ) -> tuple[
@@ -1681,6 +1696,8 @@ def cuda_post_step_pipeline(  # noqa: PLR0915
     b.add_input("prev_outcome", prev_outcome.astype(jnp.int8).reshape(batch_size))
     b.add_input("next_outcome", next_outcome.astype(jnp.int8).reshape(batch_size))
     b.add_input("prev_ep_ret", prev_episode_return.astype(jnp.float32).reshape(total_agents))
+    mt_i32, mt_mode, mt_buf = _prepare_max_ticks_arg(max_ticks, batch_size)
+    b.add_input("max_ticks_buf", mt_buf)
 
     # Avoid explicit FFI input/output aliases so CSE'd constant inputs never trigger
     # ``DynamicSliceFusionRewriterV2`` shared-operand aliasing skips on XLA:GPU.
@@ -1790,13 +1807,14 @@ def cuda_post_step_pipeline(  # noqa: PLR0915
             "prev_ep_ret",
             "active",
             "team",
+            "max_ticks_buf",
             "out_reward",
             "out_ep_ret",
             "out_tick",
             "out_terminated",
             "out_truncated",
         ),
-        i32_args=(batch_size, num_agents, int(max_ticks), int(attacking_team)),
+        i32_args=(batch_size, num_agents, mt_i32, int(attacking_team), mt_mode),
     )
 
     outs = b.run()

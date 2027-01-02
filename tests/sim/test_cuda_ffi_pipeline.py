@@ -406,21 +406,22 @@ def test_cuda_outcome_reward_cpp_cpu_parity(
     ref_term = final_outcome != OUTCOME_ONGOING
     ref_trunc = (~ref_term) & (ref_tick >= jnp.int32(max_ticks))
 
-    got_rew, got_ep_ret, got_tick, got_term, got_trunc = cuda_outcome_reward_step(
-        prev_tick=prev_tick,
-        prev_outcome=prev_outcome,
-        next_outcome=next_outcome,
-        prev_episode_return=prev_ep_ret,
-        active_mask=active_mask,
-        team=team,
-        max_ticks=max_ticks,
-        attacking_team=attacking_team,
-    )
-    np.testing.assert_array_equal(np.asarray(got_rew), np.asarray(ref_rew))
-    np.testing.assert_allclose(np.asarray(got_ep_ret), np.asarray(ref_ep_ret), atol=1e-6, rtol=0.0)
-    np.testing.assert_array_equal(np.asarray(got_tick), np.asarray(ref_tick))
-    np.testing.assert_array_equal(np.asarray(got_term), np.asarray(ref_term))
-    np.testing.assert_array_equal(np.asarray(got_trunc), np.asarray(ref_trunc))
+    for mt_arg in (max_ticks, jnp.int32(max_ticks), jnp.full((batch,), max_ticks, dtype=jnp.int32)):
+        got_rew, got_ep_ret, got_tick, got_term, got_trunc = cuda_outcome_reward_step(
+            prev_tick=prev_tick,
+            prev_outcome=prev_outcome,
+            next_outcome=next_outcome,
+            prev_episode_return=prev_ep_ret,
+            active_mask=active_mask,
+            team=team,
+            max_ticks=mt_arg,
+            attacking_team=attacking_team,
+        )
+        np.testing.assert_array_equal(np.asarray(got_rew), np.asarray(ref_rew))
+        np.testing.assert_allclose(np.asarray(got_ep_ret), np.asarray(ref_ep_ret), atol=1e-6, rtol=0.0)
+        np.testing.assert_array_equal(np.asarray(got_tick), np.asarray(ref_tick))
+        np.testing.assert_array_equal(np.asarray(got_term), np.asarray(ref_term))
+        np.testing.assert_array_equal(np.asarray(got_trunc), np.asarray(ref_trunc))
 
 
 @pytest.fixture(scope="module")
@@ -1158,7 +1159,7 @@ def test_cuda_post_step_pipeline_cpp_cpu_parity(  # noqa: PLR0915
         blast_breakable_damage=None,
         move_xy=move_xy,
         enable_doors=True,
-        max_ticks=100,
+        max_ticks=jnp.int32(100),
         attacking_team=TEAM_SECURITY,
     )
     ref_w = step_doors_and_breakables(

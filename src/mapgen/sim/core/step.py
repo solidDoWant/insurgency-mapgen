@@ -504,12 +504,7 @@ def _finalize_tick_and_outcome(
 ) -> tuple[SimState, jax.Array, jax.Array, jax.Array]:
     """Increment tick, compute sparse outcome reward, and freeze already-terminal lanes."""
     prev_for_freeze = _freeze_base_state(state, gear_before=gear_before, ext_before=ext_before)
-    if (
-        isinstance(resolved_max, int)
-        and int(work_state.agents.alive.size) > 0
-        and (not bool(jax.config.jax_disable_jit))
-        and cuda_ffi_available()
-    ):
+    if int(work_state.agents.alive.size) > 0 and (not bool(jax.config.jax_disable_jit)) and cuda_ffi_available():
         reward, ep_return, final_tick, terminated, truncated = cuda_outcome_reward_step(
             prev_tick=state.tick,
             prev_outcome=state.objectives.outcome,
@@ -570,8 +565,10 @@ def _run_fused_post_step(  # noqa: PLR0917
     k_obj: jax.Array,
     combat_out: CombatStepOut,
     expl_out: ExplosivesStepOut,
+    pickups_in: Any,
+    pickup_action: Any,
     move_xy: jax.Array | None,
-    resolved_max: int,
+    resolved_max: int | jax.Array,
     was_terminal: jax.Array,
     next_rng_keys: jax.Array,
     gear_before: GearToggleState | None,
@@ -579,8 +576,8 @@ def _run_fused_post_step(  # noqa: PLR0917
     ext_before: ExtensionState | None,
     cur_ext: ExtensionState | None,
     effective_scripted_viewers: jax.Array | None,
-) -> tuple[SimState, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Run objectives + chained ``doors -> waypoints -> outcome_reward`` CUDA FFI pipeline."""
+) -> tuple[SimState, jax.Array, jax.Array, jax.Array, jax.Array, PickupStepOut | None]:
+    """Run objectives + optional pickups + chained ``doors -> waypoints -> outcome_reward`` CUDA FFI pipeline."""
     batch_size = int(state.tick.shape[0])
     if config.enable_objectives:
         obj_out = step_objectives(
@@ -603,6 +600,15 @@ def _run_fused_post_step(  # noqa: PLR0917
         stage_captured = jnp.zeros((batch_size,), dtype=jnp.bool_)
         perc_post_obj = perc_post_combat
 
+    if config.enable_pickups:
+        agents_post_pickup, next_pickups, pickup_out = _step_optional_pickups(
+            agents_post_obj, pickups_in, pickup_action
+        )
+    else:
+        agents_post_pickup = agents_post_obj
+        next_pickups = pickups_in
+        pickup_out = None
+
     (
         next_world,
         wp_area,
@@ -615,7 +621,7 @@ def _run_fused_post_step(  # noqa: PLR0917
         truncated,
     ) = cuda_post_step_pipeline(
         state.agents,
-        agents_post_obj,
+        agents_post_pickup,
         world_post_combat,
         tables,
         prev_tick=state.tick,
@@ -632,7 +638,7 @@ def _run_fused_post_step(  # noqa: PLR0917
         max_ticks=resolved_max,
         attacking_team=active_rules.attacking_team,
     )
-    agents_post_wp = agents_post_obj._replace(
+    agents_post_wp = agents_post_pickup._replace(
         waypoint_area_idx=wp_area,
         waypoint_anchor_pos=wp_anchor,
         waypoint_stuck_ticks=wp_stuck,
@@ -649,14 +655,14 @@ def _run_fused_post_step(  # noqa: PLR0917
         world=next_world,
         objectives=objectives_post_obj,
         controlled_mask=state.controlled_mask,
-        pickups=state.pickups if expl_out.pickups is None else expl_out.pickups,
+        pickups=next_pickups,
         gear=next_gear,
         ext_state=cur_ext,
         scripted_viewer_mask=None if state.scripted_viewer_mask is None else effective_scripted_viewers,
     )
     prev_for_freeze = _freeze_base_state(state, gear_before=gear_before, ext_before=ext_before)
     next_state = _freeze_terminal_lanes(was_terminal, prev_for_freeze, stepped_state)
-    return next_state, reward, terminated, truncated, stage_captured
+    return next_state, reward, terminated, truncated, stage_captured, pickup_out
 
 
 def sim_step(
@@ -798,8 +804,6 @@ def sim_step(
     # 5. Checkpoint objectives, doors/breakables, pickups, waypoints, and outcome/reward.
     use_fused_post = (
         composed_ext is None
-        and (not config.enable_pickups)
-        and isinstance(resolved_max, int)
         and int(agents_post_combat.alive.size) > 0
         and (not bool(jax.config.jax_disable_jit))
         and cuda_ffi_available()
@@ -807,8 +811,7 @@ def sim_step(
     active_lane = ~was_terminal
     active_fired = jnp.where(active_lane[:, None], combat_out.fired, jnp.bool_(False))
     if use_fused_post:
-        assert isinstance(resolved_max, int)
-        next_state, reward, terminated, truncated, stage_captured = _run_fused_post_step(
+        next_state, reward, terminated, truncated, stage_captured, pickup_out = _run_fused_post_step(
             state,
             agents_post_combat,
             obj_post_combat,
@@ -821,6 +824,8 @@ def sim_step(
             k_obj=k_obj,
             combat_out=combat_out,
             expl_out=expl_out,
+            pickups_in=state.pickups if expl_out.pickups is None else expl_out.pickups,
+            pickup_action=action.pickup,
             move_xy=action.move.move_xy,
             resolved_max=resolved_max,
             was_terminal=was_terminal,
@@ -831,7 +836,6 @@ def sim_step(
             cur_ext=cur_ext,
             effective_scripted_viewers=effective_scripted_viewers,
         )
-        pickup_out = None
     else:
         (
             agents_post_pickup,
