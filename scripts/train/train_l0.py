@@ -41,6 +41,7 @@ from _common import (  # noqa: E402
     evaluate_cached_l0_combat_exam,
     evaluate_cached_team_exam,
     evaluate_l0_obedience_exam_entry,
+    evaluate_l0_pass_exams,
     exam_gate_score,
     flush_background_replay_writes,
     load_map_specs_with_rules,
@@ -56,6 +57,10 @@ from _common import (  # noqa: E402
 )
 
 from mapgen.sim.rl_bptt_schedule import resolve_staged_bptt_schedule_for_passes  # noqa: E402
+
+_DEFAULT_EVAL_TEAM_EXAM = evaluate_cached_team_exam
+_DEFAULT_EVAL_COMBAT_EXAM = evaluate_cached_l0_combat_exam
+_DEFAULT_EVAL_OBEDIENCE_EXAM = evaluate_l0_obedience_exam_entry
 
 
 @dataclass(frozen=True, slots=True)
@@ -1480,57 +1485,84 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             resume_from = latest_dir
             pass_policy = _build_in_memory_core_policy(carried_state, latest_dir)
 
-            team_exam_extra: dict[str, Any] = {}
-            if pass_policy is not None:
-                team_exam_extra["policy"] = pass_policy
-            if exam_pad_target is not None:
-                team_exam_extra["pad_target"] = exam_pad_target
-            team_exam = evaluate_cached_team_exam(
-                latest_dir,
-                staged_exam_specs,
-                stage="level0-8v8",
-                step=result.steps_completed,
-                cfg=exam_cfg,
-                baseline_cache=baseline_cache,
-                fixed_objective_directive=fixed_directive,
-                **team_exam_extra,
+            use_batched_pass_exams = (
+                evaluate_cached_team_exam is _DEFAULT_EVAL_TEAM_EXAM
+                and evaluate_cached_l0_combat_exam is _DEFAULT_EVAL_COMBAT_EXAM
+                and evaluate_l0_obedience_exam_entry is _DEFAULT_EVAL_OBEDIENCE_EXAM
             )
-            _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
-
-            combat_exam: dict[str, Any] | None = None
-            if not args.skip_combat_exam:
-                combat_exam_extra: dict[str, Any] = {}
-                if pass_policy is not None:
-                    combat_exam_extra["policy"] = pass_policy
-                if combat_exam_pad_target is not None:
-                    combat_exam_extra["pad_target"] = combat_exam_pad_target
-                combat_exam = evaluate_cached_l0_combat_exam(
+            if use_batched_pass_exams:
+                team_exam, combat_exam, obedience_exam = evaluate_l0_pass_exams(
                     latest_dir,
-                    staged_combat_exam_specs,
-                    stage="level0-combat",
+                    staged_exam_specs,
                     step=result.steps_completed,
                     cfg=exam_cfg,
                     baseline_cache=baseline_cache,
-                    max_ticks=args.combat_exam_ticks,
-                    **combat_exam_extra,
+                    fixed_objective_directive=fixed_directive,
+                    combat_map_specs=staged_combat_exam_specs,
+                    combat_max_ticks=args.combat_exam_ticks,
+                    run_combat_exam=not args.skip_combat_exam,
+                    run_obedience_exam=bool(args.include_l1_directive),
+                    policy=pass_policy,
+                    team_pad_target=exam_pad_target,
+                    combat_pad_target=combat_exam_pad_target,
                 )
-                _sync_dashboard_exams(out_dir, combat_exam, extra_dashboard_dirs=args.dashboard_dir)
-
-            obedience_exam: dict[str, Any] | None = None
-            if args.include_l1_directive:
-                obed_exam_extra: dict[str, Any] = {}
+                _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
+                if combat_exam is not None:
+                    _sync_dashboard_exams(out_dir, combat_exam, extra_dashboard_dirs=args.dashboard_dir)
+                if obedience_exam is not None:
+                    _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
+            else:
+                team_exam_extra: dict[str, Any] = {}
                 if pass_policy is not None:
-                    obed_exam_extra["policy"] = pass_policy
+                    team_exam_extra["policy"] = pass_policy
                 if exam_pad_target is not None:
-                    obed_exam_extra["pad_target"] = exam_pad_target
-                obedience_exam = evaluate_l0_obedience_exam_entry(
+                    team_exam_extra["pad_target"] = exam_pad_target
+                team_exam = evaluate_cached_team_exam(
                     latest_dir,
                     staged_exam_specs,
-                    stage="level0-obedience",
+                    stage="level0-8v8",
                     step=result.steps_completed,
-                    **obed_exam_extra,
+                    cfg=exam_cfg,
+                    baseline_cache=baseline_cache,
+                    fixed_objective_directive=fixed_directive,
+                    **team_exam_extra,
                 )
-                _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
+                _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
+
+                combat_exam = None
+                if not args.skip_combat_exam:
+                    combat_exam_extra: dict[str, Any] = {}
+                    if pass_policy is not None:
+                        combat_exam_extra["policy"] = pass_policy
+                    if combat_exam_pad_target is not None:
+                        combat_exam_extra["pad_target"] = combat_exam_pad_target
+                    combat_exam = evaluate_cached_l0_combat_exam(
+                        latest_dir,
+                        staged_combat_exam_specs,
+                        stage="level0-combat",
+                        step=result.steps_completed,
+                        cfg=exam_cfg,
+                        baseline_cache=baseline_cache,
+                        max_ticks=args.combat_exam_ticks,
+                        **combat_exam_extra,
+                    )
+                    _sync_dashboard_exams(out_dir, combat_exam, extra_dashboard_dirs=args.dashboard_dir)
+
+                obedience_exam = None
+                if args.include_l1_directive:
+                    obed_exam_extra: dict[str, Any] = {}
+                    if pass_policy is not None:
+                        obed_exam_extra["policy"] = pass_policy
+                    if exam_pad_target is not None:
+                        obed_exam_extra["pad_target"] = exam_pad_target
+                    obedience_exam = evaluate_l0_obedience_exam_entry(
+                        latest_dir,
+                        staged_exam_specs,
+                        stage="level0-obedience",
+                        step=result.steps_completed,
+                        **obed_exam_extra,
+                    )
+                    _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
 
             score = exam_gate_score(team_exam)
             improved, best_score, snap_dir = _snapshot_best(
