@@ -142,11 +142,6 @@ DEFAULT_L0_CURRICULUM: Final[tuple[L0CurriculumPass, ...]] = (
         long_range_prob=0.0,
         pitch_stop_prob=0.0,
         directive_dropout_prob=1.0,
-        train_num_agents=2,
-        enable_doors=False,
-        enable_pickups=False,
-        enable_objectives=False,
-        enable_explosives=False,
     ),
     L0CurriculumPass(
         name="ramp",
@@ -301,7 +296,7 @@ def _configure_map_specs_for_stage(
     stage: L0CurriculumPass,
     default_num_agents: int,
 ) -> tuple[list[MapSpec], int]:
-    """Return ``(stage_specs, stage_num_agents)`` applying Pass 1 fast-mode agent/subsystem overrides."""
+    """Return ``(stage_specs, stage_num_agents)`` applying any per-stage agent/subsystem overrides."""
     stage_num_agents = (
         min(int(default_num_agents), int(stage.train_num_agents))
         if stage.train_num_agents is not None
@@ -330,6 +325,24 @@ def _configure_map_specs_for_stage(
             )
             configured.append(spec._replace(config=new_cfg))
     return configured, stage_num_agents
+
+
+def _curriculum_session_key(
+    stage: L0CurriculumPass,
+    *,
+    stage_num_agents: int,
+    chunk_len: int | None,
+) -> tuple[int, int, bool, bool, bool, bool, int | None]:
+    """Return the static XLA compile-cache key for an L0 curriculum stage."""
+    return (
+        int(stage_num_agents),
+        int(stage.horizon),
+        bool(stage.enable_doors),
+        bool(stage.enable_pickups),
+        bool(stage.enable_objectives),
+        bool(stage.enable_explosives),
+        chunk_len,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1129,7 +1142,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_step = 0
     pass_records: list[dict[str, Any]] = []
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
-    curriculum_sessions: dict[tuple[int, bool, bool, bool, bool, int | None], _L0CurriculumSession] = {}
+    curriculum_sessions: dict[tuple[int, int, bool, bool, bool, bool, int | None], _L0CurriculumSession] = {}
     carried_state: _L0InMemoryState | None = None
 
     try:
@@ -1193,13 +1206,10 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     hard_state_buffer_size=args.hard_state_buffer_size,
                     hard_state_lead_ticks=args.hard_state_lead_ticks,
                 )
-                session_key = (
-                    stage_num_agents,
-                    stage.enable_doors,
-                    stage.enable_pickups,
-                    stage.enable_objectives,
-                    stage.enable_explosives,
-                    pass_chunk_len,
+                session_key = _curriculum_session_key(
+                    stage,
+                    stage_num_agents=stage_num_agents,
+                    chunk_len=pass_chunk_len,
                 )
                 curriculum_session = curriculum_sessions.get(session_key)
                 if curriculum_session is None:

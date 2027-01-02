@@ -179,14 +179,7 @@ def test_train_l0_dry_run_default_five_pass_curriculum_and_disable_flag(tmp_path
             row["pitch_stop_prob"],
         ] == pytest.approx([occ, off_axis, low_ammo, long_range, pitch_stop])
     assert curriculum[1]["randomize_initial_state"] is True
-    assert curriculum[0]["train_num_agents"] == 2
-    assert (
-        curriculum[0]["enable_doors"],
-        curriculum[0]["enable_pickups"],
-        curriculum[0]["enable_objectives"],
-        curriculum[0]["enable_explosives"],
-    ) == (False, False, False, False)
-    for row in curriculum[1:]:
+    for row in curriculum:
         assert row["train_num_agents"] is None
         assert (
             row["enable_doors"],
@@ -2513,8 +2506,172 @@ def test_lower_checkpoint_motor_gates_l1_speed_floor(tmp_path: Path) -> None:
         common.check_lower_checkpoint_motor_gates(l1_snap, label="--l1-checkpoint")
 
 
+def test_l0_curriculum_all_passes_share_unified_xla_compile_keys(tmp_path: Path) -> None:
+    """All 5 default L0 curriculum passes share 1 static XLA compile key while preserving Pass 1 semantics."""
+    train_l0 = _load_script_module("train_l0")
+    base_specs = [
+        runner_mod.default_training_map_spec(num_agents=10, num_rays=32),
+        runner_mod.default_training_map_spec(num_agents=10, num_rays=32),
+    ]
+
+    args = train_l0.build_parser().parse_args(
+        ["--maps-dir", str(tmp_path / "maps"), "--out-dir", str(tmp_path / "out")]
+    )
+    chunk_schedule = train_l0.build_plan(args)["staged_bptt_chunk_schedule"]
+    default_num_agents = train_l0._resolve_train_num_agents(args)
+    assert default_num_agents == 10
+
+    session_keys: list[tuple[Any, ...]] = []
+    compile_sigs: list[tuple[tuple[Any, ...], ...]] = []
+    for pass_idx in range(len(train_l0.DEFAULT_L0_CURRICULUM)):
+        stage = train_l0._resolve_curriculum_stage(pass_idx, horizon_override=args.horizon)
+        stage_specs, stage_num_agents = train_l0._configure_map_specs_for_stage(base_specs, stage, default_num_agents)
+        assert stage_num_agents == default_num_agents
+        for spec in stage_specs:
+            cfg = spec.config
+            assert cfg.caps.agents == default_num_agents
+            assert (cfg.enable_doors, cfg.enable_pickups, cfg.enable_objectives, cfg.enable_explosives) == (
+                True,
+                True,
+                True,
+                True,
+            )
+        pad_target = compute_common_map_pad_target(stage_specs, unify_rules=True)
+        sigs = tuple(runner_mod._tables_cache_signature(spec, pad_target=pad_target) for spec in stage_specs)
+        assert len(set(sigs)) == 1
+        compile_sigs.append(sigs)
+        session_keys.append(
+            train_l0._curriculum_session_key(
+                stage,
+                stage_num_agents=stage_num_agents,
+                chunk_len=chunk_schedule[pass_idx],
+            )
+        )
+
+    assert len(set(session_keys)) == 1
+    assert len(set(compile_sigs)) == 1
+
+    # Pass 1 preserves 1v1 active-agent semantics and zero directive/pickup behavior dynamically.
+    stage0 = train_l0.curriculum_pass_for_index(0)
+    assert (stage0.name, stage0.num_allies, stage0.num_enemies, stage0.randomize_team_sizes) == (
+        "sight_in",
+        0,
+        1,
+        False,
+    )
+    p1_params = train_l0._stage_to_combat_params(stage0, pickup_order_prob=0.15)
+    assert (int(p1_params.num_allies), int(p1_params.num_enemies), bool(p1_params.randomize_team_sizes)) == (
+        0,
+        1,
+        False,
+    )
+    assert float(p1_params.directive_dropout_prob) == pytest.approx(1.0)
+    assert float(p1_params.pickup_order_prob) == pytest.approx(0.0)
+
+    p2_params = train_l0._stage_to_combat_params(train_l0.curriculum_pass_for_index(1), pickup_order_prob=0.15)
+    assert float(p2_params.directive_dropout_prob) == pytest.approx(0.20)
+    assert float(p2_params.pickup_order_prob) == pytest.approx(0.15)
+
+    # Custom per-stage overrides remain supported by _configure_map_specs_for_stage.
+    custom_stage = dataclasses.replace(
+        stage0,
+        train_num_agents=2,
+        enable_doors=False,
+        enable_pickups=False,
+        enable_objectives=False,
+        enable_explosives=False,
+    )
+    custom_specs, custom_n = train_l0._configure_map_specs_for_stage([base_specs[0]], custom_stage, 10)
+    assert custom_n == 2
+    assert custom_specs[0].config.caps.agents == 2
+    assert (
+        custom_specs[0].config.enable_doors,
+        custom_specs[0].config.enable_pickups,
+        custom_specs[0].config.enable_objectives,
+        custom_specs[0].config.enable_explosives,
+    ) == (False, False, False, False)
+
+
+def test_l0_curriculum_run_training_builds_single_session_across_all_passes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Full 5-pass run_training builds the compiled curriculum session exactly once."""
+    train_l0 = _load_script_module("train_l0")
+    base_spec = runner_mod.default_training_map_spec(num_agents=10, num_rays=32)
+
+    maps_dir = tmp_path / "maps_5pass"
+    maps_dir.mkdir()
+    for name in ("ministry_coop", "heights_coop"):
+        (maps_dir / f"{name}.simmap.json").write_text("{}", encoding="utf-8")
+    out_dir = tmp_path / "run_l0_5pass"
+    build_calls = 0
+
+    def _counting_build(*_a: Any, **_kw: Any) -> Any:
+        nonlocal build_calls
+        build_calls += 1
+        return object()
+
+    def _fake_pass(
+        _specs: Any,
+        pass_out_dir: Path,
+        cfg: Any,
+        _stage: Any,
+        *,
+        compiled_session: Any = None,
+        initial_state: Any = None,
+    ) -> tuple[Any, Any]:
+        assert compiled_session is not None
+        step = (0 if initial_state is None else int(initial_state.step)) + int(cfg.iterations)
+        ckpt_dir = pass_out_dir / "checkpoints" / "latest"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        (ckpt_dir / "meta.json").write_text("{}", encoding="utf-8")
+        res = runner_mod.CoreTrainResult(
+            level="level0",
+            run_dir=pass_out_dir,
+            steps_completed=step,
+            final_metrics={},
+            run_info_path=pass_out_dir / "run_info.json",
+            metrics_path=pass_out_dir / "metrics.jsonl",
+            elapsed_seconds=0.01,
+            checkpoint_path=ckpt_dir,
+        )
+        return res, train_l0._L0InMemoryState(None, None, None, None, None, step)
+
+    monkeypatch.setattr(train_l0, "load_map_specs_with_rules", lambda paths, **_kw: [base_spec for _ in paths])
+    monkeypatch.setattr(train_l0, "_build_l0_curriculum_session", _counting_build)
+    monkeypatch.setattr(train_l0, "_train_l0_curriculum_pass_with_state", _fake_pass)
+    monkeypatch.setattr(train_l0, "evaluate_cached_team_exam", lambda *_a, **_kw: {"scores": {"win_rate": 0.5}})
+    monkeypatch.setattr(train_l0, "evaluate_cached_l0_combat_exam", lambda *_a, **_kw: {"scores": {"win_rate": 0.5}})
+    monkeypatch.setattr(train_l0, "evaluate_l0_obedience_exam_entry", lambda *_a, **_kw: {"scores": {"obedience": 0.5}})
+    monkeypatch.setattr(train_l0, "_sync_dashboard_exams", lambda *_a, **_kw: None)
+    monkeypatch.setattr(train_l0, "_snapshot_best", lambda *_a, **_kw: (False, 0.5, None))
+    monkeypatch.setattr(train_l0, "flush_background_replay_writes", lambda: None)
+
+    run_args = train_l0.build_parser().parse_args(
+        [
+            "--maps-dir",
+            str(maps_dir),
+            "--out-dir",
+            str(out_dir),
+            "--passes",
+            "5",
+            "--iterations-per-pass",
+            "1",
+            "--fit-maps",
+            "ministry_coop",
+            "--exam-maps",
+            "heights_coop",
+            "--no-export-replays",
+        ]
+    )
+    summary = train_l0.run_training(run_args)
+    assert len(summary["passes"]) == 5
+    assert build_calls == 1
+
+
 def test_train_l0_pass1_fast_1v1_mode_and_pass2_checkpoint_handoff(tmp_path: Path) -> None:
-    """Pass 1 (num_agents=2, dead-weight subsystems disabled) hands off cleanly to Pass 2 (num_agents=10, full)."""
+    """Pass 1 and Pass 2 share unified static SimConfig (num_agents=10, full subsystems) and hand off cleanly."""
     train_l0 = _load_script_module("train_l0")
     common = _load_script_module("_common")
 
@@ -2524,21 +2681,15 @@ def test_train_l0_pass1_fast_1v1_mode_and_pass2_checkpoint_handoff(tmp_path: Pat
 
     specs_p1, n_p1 = train_l0._configure_map_specs_for_stage([base_spec], stage0, 10)
     specs_p2, n_p2 = train_l0._configure_map_specs_for_stage([base_spec], stage1, 10)
-    assert n_p1 == 2
+    assert n_p1 == 10
     assert n_p2 == 10
-    assert specs_p1[0].config.caps.agents == 2
+    assert specs_p1[0].config == specs_p2[0].config
+    assert specs_p1[0].config.caps.agents == 10
     assert (
         specs_p1[0].config.enable_doors,
         specs_p1[0].config.enable_pickups,
         specs_p1[0].config.enable_objectives,
         specs_p1[0].config.enable_explosives,
-    ) == (False, False, False, False)
-    assert specs_p2[0].config.caps.agents == 10
-    assert (
-        specs_p2[0].config.enable_doors,
-        specs_p2[0].config.enable_pickups,
-        specs_p2[0].config.enable_objectives,
-        specs_p2[0].config.enable_explosives,
     ) == (True, True, True, True)
     assert l0_obs_dim(specs_p1[0].config.caps) == l0_obs_dim(specs_p2[0].config.caps)
 
