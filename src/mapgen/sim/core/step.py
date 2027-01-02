@@ -526,12 +526,7 @@ def _finalize_tick_and_outcome(
             rng_key=next_rng_keys,
             ext_state=cur_ext,
         )
-        next_state = jax.lax.cond(
-            jnp.any(was_terminal),
-            lambda ops: _freeze_terminal_lanes(was_terminal, ops[0], ops[1]),
-            lambda ops: ops[1],
-            (prev_for_freeze, stepped_state),
-        )
+        next_state = _freeze_terminal_lanes(was_terminal, prev_for_freeze, stepped_state)
         return next_state, reward, terminated, truncated
 
     next_tick = state.tick + jnp.int32(1)
@@ -555,12 +550,7 @@ def _finalize_tick_and_outcome(
         rng_key=next_rng_keys,
         ext_state=cur_ext,
     )
-    next_state = jax.lax.cond(
-        jnp.any(was_terminal),
-        lambda ops: _freeze_terminal_lanes(was_terminal, ops[0], ops[1]),
-        lambda ops: ops[1],
-        (prev_for_freeze, stepped_state),
-    )
+    next_state = _freeze_terminal_lanes(was_terminal, prev_for_freeze, stepped_state)
     terminated = next_state.objectives.outcome != OUTCOME_ONGOING
     truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
     return next_state, reward, terminated, truncated
@@ -665,12 +655,7 @@ def _run_fused_post_step(  # noqa: PLR0917
         scripted_viewer_mask=None if state.scripted_viewer_mask is None else effective_scripted_viewers,
     )
     prev_for_freeze = _freeze_base_state(state, gear_before=gear_before, ext_before=ext_before)
-    next_state = jax.lax.cond(
-        jnp.any(was_terminal),
-        lambda ops: _freeze_terminal_lanes(was_terminal, ops[0], ops[1]),
-        lambda ops: ops[1],
-        (prev_for_freeze, stepped_state),
-    )
+    next_state = _freeze_terminal_lanes(was_terminal, prev_for_freeze, stepped_state)
     return next_state, reward, terminated, truncated, stage_captured
 
 

@@ -971,22 +971,17 @@ def _step_objectives_cuda_ffi(  # noqa: PLR0917
         )
         if tables.resupply_zones is None:
             return base_agents, cur_perc
-        final_a = jax.lax.cond(
-            jnp.any(do_resupply),
-            lambda ca: _apply_resupply_refill(
-                ca,
-                tables,
-                active_rules,
-                do_resupply=do_resupply,
-                clip_cap=clip_cap,
-                is_single_round=is_single_round,
-                can_heal=can_heal,
-                life_age=life_age,
-                resupply_cd=resupply_cd,
-                left_resupply_zone=left_resupply_zone,
-            ),
-            lambda ca: ca,
+        final_a = _apply_resupply_refill(
             base_agents,
+            tables,
+            active_rules,
+            do_resupply=do_resupply,
+            clip_cap=clip_cap,
+            is_single_round=is_single_round,
+            can_heal=can_heal,
+            life_age=life_age,
+            resupply_cd=resupply_cd,
+            left_resupply_zone=left_resupply_zone,
         )
         return final_a, cur_perc
 
