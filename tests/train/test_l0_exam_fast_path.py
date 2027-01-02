@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import jax
 import numpy as np
@@ -54,30 +54,31 @@ def _load_script_module(name: str) -> ModuleType:
 
 def _make_tiny_map_spec(name: str, *, num_areas: int, num_edges: int, num_agents: int = 16) -> MapSpec:
     """Build a minimal synthetic ``MapSpec`` on host numpy arrays (no BSP or JIT compilation)."""
-    tables = SimStaticTables(
-        area_centers=np.zeros((num_areas, 3), dtype=np.float32),
-        area_rects=np.zeros((num_areas, 4), dtype=np.float32),
-        area_heights=np.zeros((num_areas, 2), dtype=np.float32),
-        edge_src=np.zeros((num_edges,), dtype=np.int32),
-        edge_dst=np.zeros((num_edges,), dtype=np.int32),
-        edge_flags=np.zeros((num_edges,), dtype=np.int16),
-        walk_next=np.full((num_areas, num_areas), -1, dtype=np.int32),
-        walk_dist=np.full((num_areas, num_areas), np.inf, dtype=np.float32),
-        num_areas=np.int32(num_areas),
-        num_edges=np.int32(num_edges),
-        num_doors=np.int32(0),
-        num_breakables=np.int32(0),
-    )
+    tables_fields: dict[str, Any] = {
+        "area_centers": np.zeros((num_areas, 3), dtype=np.float32),
+        "area_rects": np.zeros((num_areas, 4), dtype=np.float32),
+        "area_heights": np.zeros((num_areas, 2), dtype=np.float32),
+        "edge_src": np.zeros((num_edges,), dtype=np.int32),
+        "edge_dst": np.zeros((num_edges,), dtype=np.int32),
+        "edge_flags": np.zeros((num_edges,), dtype=np.int16),
+        "walk_next": np.full((num_areas, num_areas), -1, dtype=np.int32),
+        "walk_dist": np.full((num_areas, num_areas), np.inf, dtype=np.float32),
+        "num_areas": np.int32(num_areas),
+        "num_edges": np.int32(num_edges),
+        "num_doors": np.int32(0),
+        "num_breakables": np.int32(0),
+    }
+    tables = SimStaticTables(**tables_fields)
     caps = BucketCaps(areas=num_areas, edges=num_edges, agents=num_agents, rays=4)
     return MapSpec(
         tables=tables,
         config=SimConfig(caps=caps, enable_rays=True),
         rules=ObjectiveRules(num_stages=2),
         map_name=name,
-        origin_xy=(0.0, 0.0),
+        origin_xy=cast(jax.Array, np.zeros((2,), dtype=np.float32)),
         cell_size=32.0,
-        wall_flags=np.zeros((2, 2), dtype=np.uint8),
-        cover_flags=np.zeros((2, 2), dtype=np.uint8),
+        wall_flags=cast(jax.Array, np.zeros((2, 2), dtype=np.uint8)),
+        cover_flags=cast(jax.Array, np.zeros((2, 2), dtype=np.uint8)),
         valid_area_count=num_areas,
         valid_edge_count=num_edges,
         valid_door_count=0,
@@ -88,19 +89,20 @@ def _make_tiny_map_spec(name: str, *, num_areas: int, num_edges: int, num_agents
 
 def _dummy_exam_batch_out(episodes: int = 2) -> _ExamBatchOut:
     """Return a minimal host ``_ExamBatchOut`` suitable for ``_metrics_from_batch_out``."""
-    z = np.zeros((episodes,), dtype=np.float32)
+    z = cast(jax.Array, np.zeros((episodes,), dtype=np.float32))
+    ones = cast(jax.Array, np.ones((episodes,), dtype=np.float32))
     return _ExamBatchOut(
-        won=np.ones((episodes,), dtype=np.float32),
-        total_reward=np.ones((episodes,), dtype=np.float32),
+        won=ones,
+        total_reward=ones,
         kills=z,
         team_kills=z,
         deaths=z,
         objectives=z,
         damage_dealt=z,
         extreme_pitch_ticks=z,
-        alive_ticks=np.ones((episodes,), dtype=np.float32),
+        alive_ticks=ones,
         no_vis_extreme_pitch_ticks=z,
-        no_vis_alive_ticks=np.ones((episodes,), dtype=np.float32),
+        no_vis_alive_ticks=ones,
         aim_yaw_error_sum=z,
         aim_pitch_error_sum=z,
         aim_visible_ticks=z,
@@ -111,14 +113,16 @@ def _dummy_exam_batch_out(episodes: int = 2) -> _ExamBatchOut:
 
 def _dummy_obedience_batch_out(episodes: int = 2) -> exams_l0_mod._L0ObedienceBatchOut:
     """Return a minimal host ``_L0ObedienceBatchOut``."""
-    z = np.zeros((episodes,), dtype=np.float32)
-    hist = np.zeros((episodes, 181), dtype=np.int32)
-    hist[:, 10] = 1
+    z = cast(jax.Array, np.zeros((episodes,), dtype=np.float32))
+    ones = cast(jax.Array, np.ones((episodes,), dtype=np.float32))
+    hist_np = np.zeros((episodes, 181), dtype=np.int32)
+    hist_np[:, 10] = 1
+    hist = cast(jax.Array, hist_np)
     return exams_l0_mod._L0ObedienceBatchOut(
-        move_progress_u=np.full((episodes,), 10.0, dtype=np.float32),
+        move_progress_u=cast(jax.Array, np.full((episodes,), 10.0, dtype=np.float32)),
         move_angle_hist=hist,
         watch_yaw_hist=hist,
-        active_windows=np.ones((episodes,), dtype=np.float32),
+        active_windows=ones,
         util_order_windows=z,
         util_exact_windows=z,
         util_wrong_windows=z,
