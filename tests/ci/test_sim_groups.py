@@ -505,6 +505,19 @@ def test_list_stage_files_selects_ray_words_when_sim_source_changes() -> None:
     assert "tests/sim/test_ray_words.py" in selected
 
 
+def test_list_stage_files_selects_sim_groups_guard_on_core_sim_pr() -> None:
+    root = sc.ROOT
+    all_sim_with_extras = list_sim_unit_files(root, extras=["tests/ci/test_sim_groups.py"])
+    assert "tests/ci/test_sim_groups.py" in all_sim_with_extras
+    selected = filter_pr_affected_files(
+        all_sim_with_extras,
+        root=root,
+        base="origin/master",
+        changed=["src/mapgen/sim/core/_cuda_ballistics.py"],
+    )
+    assert "tests/ci/test_sim_groups.py" in selected
+
+
 def test_list_stage_files_hub_barriers_stop_movement_fanout() -> None:
     root = sc.ROOT
     all_jit = list_jit_smoke_files(root)

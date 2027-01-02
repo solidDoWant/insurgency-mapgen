@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._movement_constants import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT, wrap_yaw
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.doors import initial_breakable_hp
 from mapgen.sim.core.explosives import (
@@ -28,7 +29,6 @@ from mapgen.sim.core.extensions import (
     run_on_round_start,
     run_on_spawn,
 )
-from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT, wrap_yaw
 from mapgen.sim.core.objectives import (
     ObjectiveRules,
     _cache_flags_array,

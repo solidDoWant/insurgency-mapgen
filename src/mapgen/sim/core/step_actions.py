@@ -11,6 +11,7 @@ from typing import Final, NamedTuple, cast
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.core._movement_constants import MoveAction, idle_move_action
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.explosives import (
     NUM_ORD_KINDS,
@@ -21,7 +22,6 @@ from mapgen.sim.core.explosives import (
     make_ordnance_action,
     ordnance_action_mask,
 )
-from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.state import (
     NO_INDEX,
     PICKUP_FIREARM,

@@ -18,8 +18,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.core._movement_constants import wrap_yaw
 from mapgen.sim.core.ballistics import RELOAD_NONE, agent_eye_heights, stance_chest_heights
-from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.state import STANCE_CROUCH, TEAM_NONE, WEAPON_SLOT_KNIFE, WEAPON_SLOT_SECONDARY, SimState
 from mapgen.sim.core.step_actions import SimAction
 

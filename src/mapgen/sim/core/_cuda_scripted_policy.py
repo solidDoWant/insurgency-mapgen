@@ -26,6 +26,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core._cuda_ffi import make_cuda_ffi_call
+from mapgen.sim.core._movement_constants import MoveAction
 from mapgen.sim.core.ballistics import (
     _BODY_HEIGHT_CROUCH,
     _BODY_HEIGHT_PRONE,
@@ -44,7 +45,6 @@ from mapgen.sim.core.explosives import (
     ORD_NONE,
     make_ordnance_action,
 )
-from mapgen.sim.core.movement import MoveAction
 from mapgen.sim.core.scripted_policy_pallas import (
     _flatten_nav_tables,
     supports_pallas_scripted_policy,

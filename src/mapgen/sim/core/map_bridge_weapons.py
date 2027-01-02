@@ -19,6 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import weapon_slots, weapon_switch, weapon_timings
+from mapgen.sim.core._movement_constants import DEFAULT_LOADOUT_WEIGHT
 from mapgen.sim.core.ballistics import (
     DEFAULT_FRIENDLY_FIRE_SCALE,
     DEFAULT_SPAWN_FRIENDLY_FIRE_SCALE,
@@ -33,7 +34,6 @@ from mapgen.sim.core.ballistics import (
     default_ballistics_tables,
     resolve_theater_melee_stats,
 )
-from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT
 from mapgen.sim.core.state import (
     UNDERBARREL_GP25_HE,
     UNDERBARREL_GP25_SMOKE,

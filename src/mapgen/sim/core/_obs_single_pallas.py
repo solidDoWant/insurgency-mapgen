@@ -22,6 +22,7 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._movement_constants import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
 from mapgen.sim.core.ballistics import PRONE_FLOOR_BLOCK_PITCH_DEG
 from mapgen.sim.core.explosives import (
     C4_DETONATE_MAX_RANGE,
@@ -44,7 +45,6 @@ from mapgen.sim.core.explosives import (
     ExplosivesTables,
     default_explosives_tables,
 )
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
 from mapgen.sim.core.movement_pallas import PALLAS_BLOCK_SIZE, _any_lane_triton, _compiler_params
 from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH, DEFAULT_ZONE_RADIUS
 from mapgen.sim.core.rays_pallas import pallas_triton_available

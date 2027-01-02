@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.core._movement_constants import wrap_yaw
 from mapgen.sim.core.adapters import (
     DEFAULT_PICKUP_GRENADE_PROB,
     DEFAULT_PICKUP_REWARD,
@@ -105,7 +106,6 @@ from mapgen.sim.core.map_bridge import (
     compute_common_map_pad_target,
     stage_map_spec_for_device,
 )
-from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import scripted_sim_action
 from mapgen.sim.core.state import (

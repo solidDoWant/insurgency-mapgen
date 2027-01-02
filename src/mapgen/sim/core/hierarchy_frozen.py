@@ -17,6 +17,7 @@ import jax
 import jax.numpy as jnp
 import optax
 
+from mapgen.sim.core._movement_constants import MoveAction, wrap_yaw
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
@@ -77,7 +78,6 @@ from mapgen.sim.core.hierarchy_directives import (
     l1_order_obs_dim,
     project_l1_directive_obs,
 )
-from mapgen.sim.core.movement import MoveAction, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import BucketCaps, SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import (

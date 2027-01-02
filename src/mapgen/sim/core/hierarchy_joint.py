@@ -28,6 +28,7 @@ import jax
 import jax.numpy as jnp
 import optax
 
+from mapgen.sim.core._movement_constants import wrap_yaw
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
     DEFAULT_DENSE_SHAPING,
@@ -102,7 +103,6 @@ from mapgen.sim.core.hierarchy_l1 import (
     _single_agent_scripted_mask,
     _update_hier_stride_carry,
 )
-from mapgen.sim.core.movement import wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import npc_scripted_lane_mask
 from mapgen.sim.core.state import STANCE_STAND, TEAM_NONE, SimConfig, SimState, SimStaticTables

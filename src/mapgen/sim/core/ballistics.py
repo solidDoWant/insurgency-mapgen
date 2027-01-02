@@ -20,6 +20,7 @@ from mapgen.sim import theater_reads, weapon_slots
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core._cuda_ballistics import cuda_ballistics_step, supports_cuda_ballistics
 from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._movement_constants import CRAWL_LOWER_SECONDS, clamp_pitch, wrap_yaw
 from mapgen.sim.core.ballistics_pallas import (
     _prepare_ballistics_obstacles,
     ballistics_damage_and_accumulate_pallas,
@@ -32,7 +33,6 @@ from mapgen.sim.core.doors import (
     active_door_blocks,
     ray_hits_aabb,
 )
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, clamp_pitch, wrap_yaw
 from mapgen.sim.core.sight import geometric_los_pairs
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,

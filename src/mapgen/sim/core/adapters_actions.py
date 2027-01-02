@@ -15,6 +15,7 @@ from typing import Any, Final, NamedTuple, Protocol
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.core._movement_constants import MoveAction, idle_move_action
 from mapgen.sim.core.adapters_obs import (
     _resolve_controlled_mask_tensor,
     _validate_controlled_agent,
@@ -39,7 +40,6 @@ from mapgen.sim.core.explosives import (
     make_ordnance_action,
     view_throw_velocity,
 )
-from mapgen.sim.core.movement import MoveAction, idle_move_action
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.state import (
     NO_INDEX,
