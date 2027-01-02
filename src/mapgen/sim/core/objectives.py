@@ -23,6 +23,8 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._cuda_sim_step import cuda_objectives_core_step
 from mapgen.sim.core._movement_constants import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.explosives import (
@@ -899,6 +901,110 @@ def _reset_respawned_perception(
     )
 
 
+def _step_objectives_cuda_ffi(  # noqa: PLR0917
+    agents: AgentState,
+    objectives: ObjectiveState,
+    cache_damage: jax.Array,
+    tables: SimStaticTables,
+    config: SimConfig,
+    active_rules: ObjectiveRules,
+    *,
+    dt: jax.Array,
+    key: jax.Array | None,
+    perception: PerceptionState | None,
+) -> ObjectiveStepOut:
+    """Dispatch ``step_objectives`` core transition + resupply check to ``cuda_objectives_core_kernel``."""
+    clip_cap, is_single_round, _ = _weapon_reload_meta(agents, tables, active_rules.resupply_clip)
+    (
+        new_objectives,
+        stage_captured,
+        advance_stage,
+        heal_event,
+        round_over,
+        need_cap_lane,
+        life_age,
+        resupply_cd,
+        left_resupply_zone,
+        do_resupply,
+        can_heal,
+        num_stages,
+    ) = cuda_objectives_core_step(
+        agents,
+        objectives,
+        cache_damage,
+        tables,
+        config,
+        active_rules,
+        clip_cap=clip_cap,
+        is_single_round=is_single_round,
+    )
+    is_attacker = agents.active_mask & (agents.team == active_rules.attacking_team)
+    att_alive = is_attacker & agents.alive
+
+    def _run_cap_and_resupply(
+        operand: tuple[AgentState, PerceptionState | None],
+    ) -> tuple[AgentState, PerceptionState | None]:
+        cur_agents, cur_perc = operand
+        next_agents, did_respawn = _apply_capture_heal_and_respawn(
+            cur_agents,
+            tables,
+            is_attacker=is_attacker,
+            att_alive=att_alive,
+            heal_event=heal_event,
+            advance_stage=advance_stage,
+            new_stage=new_objectives.stage,
+            num_stages=num_stages,
+            rules=active_rules,
+            key=key,
+        )
+        resupplied = _apply_resupply(next_agents, tables, active_rules, dt=dt, respawned=did_respawn)
+        return resupplied, _reset_respawned_perception(cur_perc, did_respawn)
+
+    def _fast_resupply_only(
+        operand: tuple[AgentState, PerceptionState | None],
+    ) -> tuple[AgentState, PerceptionState | None]:
+        cur_agents, cur_perc = operand
+        base_agents = cur_agents._replace(
+            life_age=life_age,
+            resupply_cooldown=resupply_cd,
+            left_resupply_zone=left_resupply_zone,
+        )
+        if tables.resupply_zones is None:
+            return base_agents, cur_perc
+        final_a = jax.lax.cond(
+            jnp.any(do_resupply),
+            lambda ca: _apply_resupply_refill(
+                ca,
+                tables,
+                active_rules,
+                do_resupply=do_resupply,
+                clip_cap=clip_cap,
+                is_single_round=is_single_round,
+                can_heal=can_heal,
+                life_age=life_age,
+                resupply_cd=resupply_cd,
+                left_resupply_zone=left_resupply_zone,
+            ),
+            lambda ca: ca,
+            base_agents,
+        )
+        return final_a, cur_perc
+
+    final_agents, updated_perception = jax.lax.cond(
+        jnp.any(need_cap_lane),
+        _run_cap_and_resupply,
+        _fast_resupply_only,
+        (agents, perception),
+    )
+    return ObjectiveStepOut(
+        agents=final_agents,
+        objectives=new_objectives,
+        stage_captured=stage_captured,
+        round_over=round_over,
+        perception=updated_perception,
+    )
+
+
 def step_objectives(  # noqa: PLR0917
     agents: AgentState,
     objectives: ObjectiveState,
@@ -909,6 +1015,7 @@ def step_objectives(  # noqa: PLR0917
     *,
     key: jax.Array | None = None,
     perception: PerceptionState | None = None,
+    use_cuda_ffi: bool | None = None,
 ) -> ObjectiveStepOut:
     """Advance checkpoint capture, caches, counterattacks, respawns, and round outcomes.
 
@@ -917,6 +1024,24 @@ def step_objectives(  # noqa: PLR0917
     active_rules = ObjectiveRules() if rules is None else rules
     batch_size = objectives.stage.shape[0]
     dt = jnp.asarray(config.dt, dtype=jnp.float32)
+
+    if (
+        use_cuda_ffi is not False
+        and int(agents.alive.size) > 0
+        and (not bool(jax.config.jax_disable_jit))
+        and (use_cuda_ffi is True or cuda_ffi_available())
+    ):
+        return _step_objectives_cuda_ffi(
+            agents,
+            objectives,
+            cache_damage,
+            tables,
+            config,
+            active_rules,
+            dt=dt,
+            key=key,
+            perception=perception,
+        )
 
     ongoing = objectives.outcome == OUTCOME_ONGOING
     zone_center, zone_radius, is_cache, num_stages = _extract_active_zone(
@@ -1062,14 +1187,11 @@ def step_objectives(  # noqa: PLR0917
         _skip_cap_event,
         (agents, perception),
     )
-    final_agents = _apply_resupply(agents_after_cap, tables, active_rules, dt=dt, respawned=respawned)
-    round_over = new_outcome != OUTCOME_ONGOING
-
     return ObjectiveStepOut(
-        agents=final_agents,
+        agents=_apply_resupply(agents_after_cap, tables, active_rules, dt=dt, respawned=respawned),
         objectives=new_objectives,
         stage_captured=stage_captured,
-        round_over=round_over,
+        round_over=new_outcome != OUTCOME_ONGOING,
         perception=updated_perception,
     )
 

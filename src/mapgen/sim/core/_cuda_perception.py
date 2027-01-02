@@ -17,12 +17,18 @@ with a single SIMT CUDA kernel (1 thread per ``(b, i, j)`` pair, 256 threads/blo
 
 from __future__ import annotations
 
+import math
 from typing import Final
 
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.core._cuda_ffi import make_cuda_ffi_call
+from mapgen.model.spawnsafety import EYE_HEIGHT
+from mapgen.sim.core._cuda_ffi import (
+    CudaPipelineStage,
+    make_cuda_ffi_call,
+    make_cuda_ffi_pipeline,
+)
 from mapgen.sim.core.doors import (
     active_breakable_blocks,
     active_door_blocks,
@@ -31,16 +37,30 @@ from mapgen.sim.core.doors import (
 )
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    WEAPON_SLOT_KNIFE,
+    AgentState,
     GearToggleState,
+    PerceptionState,
     SimConfig,
     SimStaticTables,
     WorldDynamicState,
 )
 from mapgen.sim.firesight import FLAME_HEIGHT
 from mapgen.sim.foliage import BOT_RANGE as FOLIAGE_SCRIPTED_RANGE
+from mapgen.sim.jaxsuppression import DECAY_PER_SECOND
+from mapgen.sim.sight import LOOK_TICKS
 
 CUDA_PERCEPTION_LOS_KERNEL_NAME: Final[str] = "cuda_perception_los_kernel"
+CUDA_PERCEPTION_AGENT_PRE_KERNEL_NAME: Final[str] = "cuda_perception_agent_pre_kernel"
+CUDA_PERCEPTION_PAIR_PRE_KERNEL_NAME: Final[str] = "cuda_perception_pair_pre_kernel"
+CUDA_PERCEPTION_POST_KERNEL_NAME: Final[str] = "cuda_perception_post_kernel"
 _BLOCK_SIZE: Final[int] = 256
+_AGENT_BLOCK_SIZE: Final[int] = 64
+_CROUCH_EYE_HEIGHT: Final[float] = 44.0
+_PRONE_EYE_HEIGHT: Final[float] = 16.0
+_NIGHT_DARK_RANGE_SCALE: Final[float] = 0.25
 
 _LF_HAS_SMOKE: Final[int] = 1
 _LF_HAS_FIRE: Final[int] = 2
@@ -761,8 +781,662 @@ def cuda_perception_los(
     )
 
 
+_PERCEPTION_GLUE_HEADER: Final[str] = "\n".join(
+    [
+        "typedef signed char int8_t;",
+        "typedef unsigned char uint8_t;",
+        "typedef short int16_t;",
+        "typedef int int32_t;",
+        "typedef unsigned int uint32_t;",
+        f"static constexpr int8_t K_STANCE_CROUCH = {int(STANCE_CROUCH)};",
+        f"static constexpr int8_t K_STANCE_PRONE = {int(STANCE_PRONE)};",
+        f"static constexpr int8_t K_SLOT_KNIFE = {int(WEAPON_SLOT_KNIFE)};",
+        f"static constexpr float K_DEG2RAD = {float(math.pi / 180.0)!r}f;",
+        f"static constexpr float K_STAND_EYE_H = {float(EYE_HEIGHT)!r}f;",
+        f"static constexpr float K_CROUCH_EYE_H = {float(_CROUCH_EYE_HEIGHT)!r}f;",
+        f"static constexpr float K_PRONE_EYE_H = {float(_PRONE_EYE_HEIGHT)!r}f;",
+        "",
+    ]
+)
+
+_PERCEPTION_GLUE_BODY: Final[str] = r"""
+static __device__ __forceinline__ float p_clamp01f(float x) {
+    return fminf(fmaxf(x, 0.0f), 1.0f);
+}
+
+extern "C" __global__ void cuda_perception_agent_pre_kernel(
+    // Inputs (17)
+    const float* __restrict__ pos,             // [B*A, 3]
+    const float* __restrict__ yaw,             // [B*A]
+    const int8_t* __restrict__ stance,         // [B*A]
+    const float* __restrict__ eye_height,      // [B*A]
+    const float* __restrict__ lean_offsets,    // [B*A, 3]
+    const uint8_t* __restrict__ live_in,       // [B*A]
+    const int32_t* __restrict__ area_idx,      // [B*A]
+    const float* __restrict__ fire_cd,         // [B*A]
+    const uint8_t* __restrict__ suppressed_w,  // [B*A]
+    const int8_t* __restrict__ weapon_slot,    // [B*A]
+    const int16_t* __restrict__ blind_in,      // [B*A]
+    const int16_t* __restrict__ deaf_in,       // [B*A]
+    const float* __restrict__ supp_in,         // [B*A]
+    const float* __restrict__ hold_in,         // [B*A]
+    const float* __restrict__ deaf_scale_in,   // [B*A]
+    const float* __restrict__ blind_roll,      // [B*A]
+    const float* __restrict__ area_light,      // [A_cap] or [B*A_cap] or [1]
+    // Outputs (8)
+    float* __restrict__ out_eyes,              // [B*A, 3]
+    uint8_t* __restrict__ out_flash_ok,        // [B*A]
+    int16_t* __restrict__ out_blind,           // [B*A]
+    int16_t* __restrict__ out_deaf,            // [B*A]
+    float* __restrict__ out_supp,              // [B*A]
+    float* __restrict__ out_hold,              // [B*A]
+    float* __restrict__ out_deaf_scale,        // [B*A]
+    float* __restrict__ out_dark_miss,         // [B*A]
+    // i32_args (6)
+    int32_t total_agents,
+    int32_t num_agents,
+    int32_t flash_full_ticks,
+    int32_t enable_low_light,
+    int32_t area_light_mode,
+    int32_t area_light_cap,
+    // f32_args (4)
+    float dt,
+    float decay_per_sec,
+    float full_light,
+    float dark_scale
+) {
+    int32_t idx = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (idx >= total_agents) return;
+
+    int8_t st = stance[idx];
+    float stance_eye = (st == K_STANCE_PRONE)
+        ? K_PRONE_EYE_H
+        : ((st == K_STANCE_CROUCH) ? K_CROUCH_EYE_H : K_STAND_EYE_H);
+    float eh_in = eye_height[idx];
+    float eh = (eh_in > 0.0f) ? eh_in : stance_eye;
+
+    float rad = yaw[idx] * K_DEG2RAD;
+    float shot_y = lean_offsets[idx * 3 + 0];
+    float shot_z = lean_offsets[idx * 3 + 1];
+    out_eyes[idx * 3 + 0] = pos[idx * 3 + 0] - sinf(rad) * shot_y;
+    out_eyes[idx * 3 + 1] = pos[idx * 3 + 1] + cosf(rad) * shot_y;
+    out_eyes[idx * 3 + 2] = pos[idx * 3 + 2] + eh + shot_z;
+
+    int16_t bt = blind_in[idx];
+    float denom = static_cast<float>(flash_full_ticks > 1 ? flash_full_ticks : 1);
+    float blind_strength = p_clamp01f(static_cast<float>(bt) / denom);
+    bool f_ok = (bt <= 0) || (blind_roll[idx] >= blind_strength);
+    out_flash_ok[idx] = f_ok ? 1u : 0u;
+
+    out_blind[idx] = (bt > 0) ? static_cast<int16_t>(bt - 1) : static_cast<int16_t>(0);
+    int16_t dt_in = deaf_in[idx];
+    int16_t next_deaf = (dt_in > 0) ? static_cast<int16_t>(dt_in - 1) : static_cast<int16_t>(0);
+    out_deaf[idx] = next_deaf;
+
+    float h_in = hold_in[idx];
+    float falling_dt = fmaxf(dt - h_in, 0.0f);
+    out_hold[idx] = fmaxf(h_in - dt, 0.0f);
+    out_supp[idx] = fmaxf(supp_in[idx] - decay_per_sec * falling_dt, 0.0f);
+    out_deaf_scale[idx] = (next_deaf > 0) ? deaf_scale_in[idx] : 0.0f;
+
+    float dm = 0.0f;
+    if (enable_low_light != 0 && area_light_mode != 0) {
+        int32_t b = idx / num_agents;
+        int32_t ai = area_idx[idx];
+        float al = full_light;
+        if (ai >= 0 && ai < area_light_cap) {
+            int32_t al_off = (area_light_mode == 2) ? (b * area_light_cap + ai) : ai;
+            al = area_light[al_off];
+        }
+        bool muzzle_flash = (live_in[idx] != 0u) && (fire_cd[idx] > 0.0f) &&
+                            (suppressed_w[idx] == 0u) && (weapon_slot[idx] != K_SLOT_KNIFE);
+        if (!muzzle_flash) {
+            float full_safe = fmaxf(full_light, 1e-6f);
+            float raw_share = p_clamp01f(1.0f - al / full_safe);
+            dm = p_clamp01f(dark_scale * raw_share);
+        }
+    }
+    out_dark_miss[idx] = dm;
+}
+
+extern "C" __global__ void cuda_perception_pair_pre_kernel(
+    // Inputs (9)
+    const float* __restrict__ eyes,        // [B*A, 3]
+    const float* __restrict__ pos,         // [B*A, 3]
+    const float* __restrict__ yaw,         // [B*A]
+    const float* __restrict__ pitch,       // [B*A]
+    const uint8_t* __restrict__ live_in,   // [B*A]
+    const uint8_t* __restrict__ flash_ok,  // [B*A]
+    const int32_t* __restrict__ area_idx,  // [B*A]
+    const uint8_t* __restrict__ sight_u8,  // sight_table flattened or [1]
+    const float* __restrict__ area_rects,  // [area_cap, 4] or [B*area_cap, 4] or [1]
+    // Outputs (2)
+    uint8_t* __restrict__ out_fast_gate,   // [B*A*A]
+    uint8_t* __restrict__ out_light_gate,  // [B*A*A]
+    // i32_args (6)
+    int32_t total_pairs,
+    int32_t num_agents,
+    int32_t sight_mode,
+    int32_t area_cap,
+    int32_t sight_grid_g,
+    int32_t rects_batched,
+    // f32_args (2)
+    float eff_range_sq,
+    float cos_half_sq
+) {
+    int32_t idx = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (idx >= total_pairs) return;
+
+    out_light_gate[idx] = 0u;
+
+    int32_t aa = num_agents * num_agents;
+    int32_t b = idx / aa;
+    int32_t rem = idx - b * aa;
+    int32_t ai = rem / num_agents;
+    int32_t aj = rem - ai * num_agents;
+
+    if (ai == aj) {
+        out_fast_gate[idx] = 0u;
+        return;
+    }
+    int32_t i_flat = b * num_agents + ai;
+    int32_t j_flat = b * num_agents + aj;
+    if (live_in[i_flat] == 0u || live_in[j_flat] == 0u || flash_ok[i_flat] == 0u) {
+        out_fast_gate[idx] = 0u;
+        return;
+    }
+
+    // Area sight table lookup.
+    bool area_vis = true;
+    if (sight_mode != 0) {
+        int32_t a_i = area_idx[i_flat];
+        int32_t a_j = area_idx[j_flat];
+        if (a_i < 0 || a_i >= area_cap || a_j < 0 || a_j >= area_cap) {
+            out_fast_gate[idx] = 0u;
+            return;
+        }
+        if (sight_mode == 1) {
+            area_vis = (sight_u8[a_i * area_cap + a_j] != 0u);
+        } else if (sight_mode == 2) {
+            area_vis = (sight_u8[(b * area_cap + a_i) * area_cap + a_j] != 0u);
+        } else {
+            int32_t rect_idx = (rects_batched != 0) ? (b * area_cap + a_j) : a_j;
+            const float* r = area_rects + rect_idx * 4;
+            float x0 = r[0], y0 = r[1], x1 = r[2], y1 = r[3];
+            float last_f = static_cast<float>(sight_grid_g - 1);
+            float tx = pos[j_flat * 3 + 0];
+            float ty = pos[j_flat * 3 + 1];
+            float fx = rintf((tx - x0) / fmaxf(x1 - x0, 1e-3f) * last_f);
+            float fy = rintf((ty - y0) / fmaxf(y1 - y0, 1e-3f) * last_f);
+            int32_t gx = static_cast<int32_t>(fminf(fmaxf(fx, 0.0f), last_f));
+            int32_t gy = static_cast<int32_t>(fminf(fmaxf(fy, 0.0f), last_f));
+            int32_t cell = ((a_i * area_cap + a_j) * sight_grid_g + gx) * sight_grid_g + gy;
+            if (sight_mode == 4) {
+                cell += b * area_cap * area_cap * sight_grid_g * sight_grid_g;
+            }
+            area_vis = (sight_u8[cell] != 0u);
+        }
+    }
+    if (!area_vis) {
+        out_fast_gate[idx] = 0u;
+        return;
+    }
+
+    float dx = eyes[j_flat * 3 + 0] - eyes[i_flat * 3 + 0];
+    float dy = eyes[j_flat * 3 + 1] - eyes[i_flat * 3 + 1];
+    float dz = eyes[j_flat * 3 + 2] - eyes[i_flat * 3 + 2];
+    float d_sq = dx * dx + dy * dy + dz * dz;
+    if (d_sq > eff_range_sq) {
+        out_fast_gate[idx] = 0u;
+        return;
+    }
+
+    float yaw_i = yaw[i_flat];
+    bool in_fov = true;
+    if (isfinite(yaw_i)) {
+        float yr = yaw_i * K_DEG2RAD;
+        float pr = pitch[i_flat] * K_DEG2RAD;
+        float cp = cosf(pr);
+        float ahead = dx * (cp * cosf(yr)) + dy * (cp * sinf(yr)) + dz * sinf(pr);
+        in_fov = (ahead >= 0.0f) && (ahead * ahead >= d_sq * cos_half_sq);
+    }
+    out_fast_gate[idx] = in_fov ? 1u : 0u;
+}
+
+extern "C" __global__ void cuda_perception_post_kernel(
+    // Inputs (12)
+    const uint8_t* __restrict__ fast_gate,         // [B*A*A]
+    const uint8_t* __restrict__ obscured,          // [B*A*A]
+    const uint8_t* __restrict__ solid_blk,         // [B*A*A]
+    const uint8_t* __restrict__ bvh_blk,           // [B*A*A]
+    const float* __restrict__ target_dark_miss,    // [B*A]
+    const uint8_t* __restrict__ held_ok_in,        // [B*A*A]
+    const int16_t* __restrict__ held_ttl_in,       // [B*A*A]
+    const float* __restrict__ look_roll,           // [B*A*A] or [1]
+    const float* __restrict__ agent_pos,           // [B*A, 3]
+    const int32_t* __restrict__ cur_tick,          // [B]
+    const float* __restrict__ last_pos_in,         // [B*A*A, 3]
+    const int32_t* __restrict__ last_tick_in,      // [B*A*A]
+    // Outputs (5)
+    uint8_t* __restrict__ out_sight,               // [B*A*A]
+    uint8_t* __restrict__ out_held_ok,             // [B*A*A]
+    int16_t* __restrict__ out_held_ttl,            // [B*A*A]
+    float* __restrict__ out_last_pos,              // [B*A*A, 3]
+    int32_t* __restrict__ out_last_tick,           // [B*A*A]
+    // i32_args (4)
+    int32_t total_pairs,
+    int32_t num_agents,
+    int32_t no_light_glare_miss,
+    int32_t look_ticks
+) {
+    int32_t idx = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (idx >= total_pairs) return;
+
+    int32_t aa = num_agents * num_agents;
+    int32_t b = idx / aa;
+    int32_t rem = idx - b * aa;
+    int32_t aj = rem % num_agents;
+    int32_t j_flat = b * num_agents + aj;
+
+    int16_t dec_ttl = static_cast<int16_t>(held_ttl_in[idx] - 1);
+    bool redraw = (dec_ttl <= 0);
+    bool obs = (obscured[idx] != 0u);
+
+    bool has_miss;
+    bool fresh_ok;
+    if (no_light_glare_miss != 0) {
+        has_miss = obs;
+        fresh_ok = false;
+    } else {
+        float seen_prob = 1.0f - target_dark_miss[j_flat];
+        has_miss = obs || (seen_prob < 1.0f);
+        float chance = obs ? 0.0f : seen_prob;
+        fresh_ok = (look_roll[idx] < chance);
+    }
+
+    bool next_ok = has_miss ? (redraw ? fresh_ok : (held_ok_in[idx] != 0u)) : true;
+    int16_t next_ttl = has_miss ? (redraw ? static_cast<int16_t>(look_ticks) : dec_ttl) : static_cast<int16_t>(0);
+
+    bool new_sight = (fast_gate[idx] != 0u) && (!obs) && (solid_blk[idx] == 0u) && next_ok && (bvh_blk[idx] == 0u);
+    out_sight[idx] = new_sight ? 1u : 0u;
+    out_held_ok[idx] = next_ok ? 1u : 0u;
+    out_held_ttl[idx] = next_ttl;
+
+    if (new_sight) {
+        out_last_pos[idx * 3 + 0] = agent_pos[j_flat * 3 + 0];
+        out_last_pos[idx * 3 + 1] = agent_pos[j_flat * 3 + 1];
+        out_last_pos[idx * 3 + 2] = agent_pos[j_flat * 3 + 2];
+        out_last_tick[idx] = cur_tick[b];
+    } else {
+        out_last_pos[idx * 3 + 0] = last_pos_in[idx * 3 + 0];
+        out_last_pos[idx * 3 + 1] = last_pos_in[idx * 3 + 1];
+        out_last_pos[idx * 3 + 2] = last_pos_in[idx * 3 + 2];
+        out_last_tick[idx] = last_tick_in[idx];
+    }
+}
+"""
+
+CUDA_PERCEPTION_GLUE_SOURCE: Final[str] = _PERCEPTION_GLUE_HEADER + _PERCEPTION_GLUE_BODY
+
+
+def _prepare_sight_table_buffers(tables: SimStaticTables) -> tuple[int, int, int, int, jax.Array, jax.Array]:
+    st = tables.sight_table
+    if st is None:
+        return 0, 1, 1, 0, jnp.zeros((1,), dtype=jnp.uint8), jnp.zeros((1,), dtype=jnp.float32)
+    area_cap = int(tables.area_centers.shape[-2])
+    if st.ndim == 2:
+        return 1, area_cap, 1, 0, st.astype(jnp.uint8).reshape(-1), jnp.zeros((1,), dtype=jnp.float32)
+    if st.ndim == 3:
+        return 2, area_cap, 1, 0, st.astype(jnp.uint8).reshape(-1), jnp.zeros((1,), dtype=jnp.float32)
+    grid_g = int(st.shape[-1])
+    mode = 3 if st.ndim == 4 else 4
+    rects_batched = 1 if tables.area_rects.ndim == 3 else 0
+    return (
+        mode,
+        area_cap,
+        grid_g,
+        rects_batched,
+        st.astype(jnp.uint8).reshape(-1),
+        tables.area_rects.astype(jnp.float32).reshape(-1),
+    )
+
+
+def _prepare_area_light_buffers(tables: SimStaticTables) -> tuple[int, int, jax.Array]:
+    al = tables.area_light
+    if al is None:
+        return 0, 1, jnp.zeros((1,), dtype=jnp.float32)
+    area_cap = int(al.shape[-1])
+    mode = 1 if al.ndim == 1 else 2
+    return mode, area_cap, al.astype(jnp.float32).reshape(-1)
+
+
+def cuda_perception_step_pipeline(  # noqa: PLR0917
+    key: jax.Array,
+    agents: AgentState,
+    perception: PerceptionState,
+    world: WorldDynamicState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    cur_tick: jax.Array,
+    sight_range: float,
+    fov_deg: float,
+    smoke_radii: jax.Array,
+    fire_radius: float,
+    flash_full_ticks: int,
+    full_light: float,
+    dark_miss_max: float,
+    low_light_strength: float,
+    scripted_viewer_mask: jax.Array | None = None,
+) -> PerceptionState:
+    """Run the full ``step_perception`` (``gear is None``) pipeline in ONE ``mapgen_cuda_nvrtc_pipeline`` call.
+
+    Chains ``agent_pre -> pair_pre -> cuda_perception_los_kernel -> post`` back-to-back on
+    XLA's active ``CUstream`` with zero XLA glue between stages (ray_ring is preserved for
+    optional post-refresh by the caller).
+    """
+    batch, num_agents = int(agents.pos.shape[0]), int(agents.pos.shape[1])
+    total_agents = batch * num_agents
+    total_pairs = batch * num_agents * num_agents
+    if total_agents == 0:
+        return perception
+
+    key_look, key_blind = jax.random.split(key)
+    blind_roll = jax.random.uniform(key_blind, (batch, num_agents), dtype=jnp.float32).reshape(total_agents)
+    no_light_glare_miss = (not config.enable_low_light) or (tables.area_light is None and full_light >= 1e-6)
+    look_roll = (
+        jnp.zeros((1,), dtype=jnp.float32)
+        if no_light_glare_miss
+        else jax.random.uniform(key_look, (batch, num_agents, num_agents), dtype=jnp.float32).reshape(total_pairs)
+    )
+
+    sight_mode, area_cap, sight_grid_g, rects_batched, sight_u8, area_rects_f32 = _prepare_sight_table_buffers(tables)
+    al_mode, al_cap, area_light_f32 = _prepare_area_light_buffers(tables)
+    (
+        smoke_pos_flat,
+        smoke_r2_flat,
+        smoke_act_u8,
+        fire_pos_flat,
+        fire_act_u8,
+        lane_has_smoke,
+        lane_has_fire,
+        num_smoke,
+        num_fire,
+    ) = _prepare_obscurant_buffers(world, smoke_radii, batch)
+    (
+        door_bounds_flat,
+        door_blk_u8,
+        crate_bounds_flat,
+        crate_blk_u8,
+        lane_has_door,
+        lane_has_crate,
+        num_doors,
+        doors_batched,
+        num_crates,
+        crates_batched,
+    ) = _prepare_solid_buffers(world, tables, batch)
+    (
+        foliage_flat,
+        num_foliage,
+        foliage_batched,
+        scripted_u8,
+        has_scripted_mask,
+        bvh_origin,
+        bvh_bmin,
+        bvh_bmax,
+        bvh_miss_next,
+        bvh_leaf_idx,
+        bvh_leaf_v0,
+        bvh_leaf_e1,
+        bvh_leaf_e2,
+        num_bvh_nodes,
+    ) = _prepare_foliage_and_bvh_buffers(tables, scripted_viewer_mask, batch, num_agents)
+
+    lane_flags = (
+        lane_has_smoke.astype(jnp.uint8) * jnp.uint8(_LF_HAS_SMOKE)
+        + lane_has_fire.astype(jnp.uint8) * jnp.uint8(_LF_HAS_FIRE)
+        + lane_has_door.astype(jnp.uint8) * jnp.uint8(_LF_HAS_DOOR)
+        + lane_has_crate.astype(jnp.uint8) * jnp.uint8(_LF_HAS_CRATE)
+    )
+
+    eff_range = sight_range * (_NIGHT_DARK_RANGE_SCALE if config.is_night_map else 1.0)
+    cos_half_sq = math.cos(math.radians(fov_deg) * 0.5) ** 2
+    dark_scale = max(0.0, float(low_light_strength)) * max(0.0, min(1.0, float(dark_miss_max)))
+
+    # Unified buffer table: 45 inputs (0..44), 18 outputs (45..62).
+    inputs = (
+        agents.pos.astype(jnp.float32).reshape(total_agents, 3),  # 0: pos
+        agents.yaw.astype(jnp.float32).reshape(total_agents),  # 1: yaw
+        agents.pitch.astype(jnp.float32).reshape(total_agents),  # 2: pitch
+        agents.stance.astype(jnp.int8).reshape(total_agents),  # 3: stance
+        agents.motor.eye_height.astype(jnp.float32).reshape(total_agents),  # 4: eye_height
+        agents.motor.lean_offsets.astype(jnp.float32).reshape(total_agents, 3),  # 5: lean_offsets
+        (agents.alive & agents.active_mask).astype(jnp.uint8).reshape(total_agents),  # 6: live_in
+        agents.area_idx.astype(jnp.int32).reshape(total_agents),  # 7: area_idx
+        agents.weapon.fire_cooldown.astype(jnp.float32).reshape(total_agents),  # 8: fire_cd
+        agents.weapon.suppressed_weapon.astype(jnp.uint8).reshape(total_agents),  # 9: suppressed_w
+        agents.weapon.slot.astype(jnp.int8).reshape(total_agents),  # 10: weapon_slot
+        perception.blind_ticks.astype(jnp.int16).reshape(total_agents),  # 11: blind_in
+        perception.deaf_ticks.astype(jnp.int16).reshape(total_agents),  # 12: deaf_in
+        perception.suppression.astype(jnp.float32).reshape(total_agents),  # 13: supp_in
+        perception.suppression_hold_timer.astype(jnp.float32).reshape(total_agents),  # 14: hold_in
+        perception.deaf_hearing_scale.astype(jnp.float32).reshape(total_agents),  # 15: deaf_scale_in
+        blind_roll,  # 16: blind_roll
+        area_light_f32,  # 17: area_light
+        sight_u8,  # 18: sight_u8
+        area_rects_f32,  # 19: area_rects
+        lane_flags,  # 20: lane_flags
+        smoke_pos_flat,  # 21
+        smoke_r2_flat,  # 22
+        smoke_act_u8,  # 23
+        fire_pos_flat,  # 24
+        fire_act_u8,  # 25
+        door_bounds_flat,  # 26
+        door_blk_u8,  # 27
+        crate_bounds_flat,  # 28
+        crate_blk_u8,  # 29
+        foliage_flat,  # 30
+        scripted_u8,  # 31
+        bvh_origin,  # 32
+        bvh_bmin,  # 33
+        bvh_bmax,  # 34
+        bvh_miss_next,  # 35
+        bvh_leaf_idx,  # 36
+        bvh_leaf_v0,  # 37
+        bvh_leaf_e1,  # 38
+        bvh_leaf_e2,  # 39
+        perception.held_look_ok.astype(jnp.uint8).reshape(total_pairs),  # 40: held_ok_in
+        perception.held_look_ttl.astype(jnp.int16).reshape(total_pairs),  # 41: held_ttl_in
+        look_roll,  # 42: look_roll
+        cur_tick.astype(jnp.int32).reshape(batch),  # 43: cur_tick
+        perception.last_seen_pos.astype(jnp.float32).reshape(total_pairs, 3),  # 44: last_pos_in
+        perception.last_seen_tick.astype(jnp.int32).reshape(total_pairs),  # 45: last_tick_in
+    )
+    n_in = len(inputs)  # 46 -> outputs start at 46
+    out_specs = (
+        jax.ShapeDtypeStruct((total_agents, 3), jnp.float32),  # 46: out_eyes (scratch)
+        jax.ShapeDtypeStruct((total_agents,), jnp.uint8),  # 47: out_flash_ok (scratch)
+        jax.ShapeDtypeStruct((total_agents,), jnp.int16),  # 48: out_blind
+        jax.ShapeDtypeStruct((total_agents,), jnp.int16),  # 49: out_deaf
+        jax.ShapeDtypeStruct((total_agents,), jnp.float32),  # 50: out_supp
+        jax.ShapeDtypeStruct((total_agents,), jnp.float32),  # 51: out_hold
+        jax.ShapeDtypeStruct((total_agents,), jnp.float32),  # 52: out_deaf_scale
+        jax.ShapeDtypeStruct((total_agents,), jnp.float32),  # 53: out_dark_miss (scratch)
+        jax.ShapeDtypeStruct((total_pairs,), jnp.uint8),  # 54: out_fast_gate (scratch)
+        jax.ShapeDtypeStruct((total_pairs,), jnp.uint8),  # 55: out_light_gate (scratch)
+        jax.ShapeDtypeStruct((total_pairs,), jnp.uint8),  # 56: out_obscured (scratch)
+        jax.ShapeDtypeStruct((total_pairs,), jnp.uint8),  # 57: out_solid (scratch)
+        jax.ShapeDtypeStruct((total_pairs,), jnp.uint8),  # 58: out_bvh (scratch)
+        jax.ShapeDtypeStruct((total_pairs,), jnp.uint8),  # 59: out_sight
+        jax.ShapeDtypeStruct((total_pairs,), jnp.uint8),  # 60: out_held_ok
+        jax.ShapeDtypeStruct((total_pairs,), jnp.int16),  # 61: out_held_ttl
+        jax.ShapeDtypeStruct((total_pairs, 3), jnp.float32),  # 62: out_last_pos
+        jax.ShapeDtypeStruct((total_pairs,), jnp.int32),  # 63: out_last_tick
+    )
+    o = n_in
+    agent_grid = (total_agents + _AGENT_BLOCK_SIZE - 1) // _AGENT_BLOCK_SIZE
+    pair_grid = (total_pairs + _BLOCK_SIZE - 1) // _BLOCK_SIZE
+
+    stages = (
+        CudaPipelineStage(
+            source=CUDA_PERCEPTION_GLUE_SOURCE,
+            kernel_name=CUDA_PERCEPTION_AGENT_PRE_KERNEL_NAME,
+            grid=agent_grid,
+            block=_AGENT_BLOCK_SIZE,
+            buf_indices=(
+                0,
+                1,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+                16,
+                17,
+                o + 0,
+                o + 1,
+                o + 2,
+                o + 3,
+                o + 4,
+                o + 5,
+                o + 6,
+                o + 7,
+            ),
+            i32_args=(
+                total_agents,
+                num_agents,
+                int(flash_full_ticks),
+                1 if config.enable_low_light else 0,
+                al_mode,
+                al_cap,
+            ),
+            f32_args=(float(config.dt), float(DECAY_PER_SECOND), float(full_light), dark_scale),
+        ),
+        CudaPipelineStage(
+            source=CUDA_PERCEPTION_GLUE_SOURCE,
+            kernel_name=CUDA_PERCEPTION_PAIR_PRE_KERNEL_NAME,
+            grid=pair_grid,
+            block=_BLOCK_SIZE,
+            buf_indices=(o + 0, 0, 1, 2, 6, o + 1, 7, 18, 19, o + 8, o + 9),
+            i32_args=(total_pairs, num_agents, sight_mode, area_cap, sight_grid_g, rects_batched),
+            f32_args=(float(eff_range * eff_range), float(cos_half_sq)),
+        ),
+        CudaPipelineStage(
+            source=CUDA_PERCEPTION_LOS_SOURCE,
+            kernel_name=CUDA_PERCEPTION_LOS_KERNEL_NAME,
+            grid=pair_grid,
+            block=_BLOCK_SIZE,
+            buf_indices=(
+                o + 0,
+                0,
+                o + 8,
+                o + 9,
+                20,
+                21,
+                22,
+                23,
+                24,
+                25,
+                26,
+                27,
+                28,
+                29,
+                30,
+                31,
+                32,
+                33,
+                34,
+                35,
+                36,
+                37,
+                38,
+                39,
+                o + 10,
+                o + 11,
+                o + 12,
+            ),
+            i32_args=(
+                total_pairs,
+                num_agents,
+                num_smoke,
+                num_fire,
+                num_doors,
+                doors_batched,
+                num_crates,
+                crates_batched,
+                num_foliage,
+                foliage_batched,
+                has_scripted_mask,
+                num_bvh_nodes,
+            ),
+            f32_args=(
+                float(fire_radius * fire_radius),
+                float(FLAME_HEIGHT),
+                float(FOLIAGE_SCRIPTED_RANGE * FOLIAGE_SCRIPTED_RANGE),
+            ),
+        ),
+        CudaPipelineStage(
+            source=CUDA_PERCEPTION_GLUE_SOURCE,
+            kernel_name=CUDA_PERCEPTION_POST_KERNEL_NAME,
+            grid=pair_grid,
+            block=_BLOCK_SIZE,
+            buf_indices=(
+                o + 8,
+                o + 10,
+                o + 11,
+                o + 12,
+                o + 7,
+                40,
+                41,
+                42,
+                0,
+                43,
+                44,
+                45,
+                o + 13,
+                o + 14,
+                o + 15,
+                o + 16,
+                o + 17,
+            ),
+            i32_args=(total_pairs, num_agents, 1 if no_light_glare_miss else 0, int(LOOK_TICKS)),
+        ),
+    )
+    launcher = make_cuda_ffi_pipeline(stages, out_specs)
+    outs = launcher(*inputs)
+
+    ba = (batch, num_agents)
+    baa = (batch, num_agents, num_agents)
+    return PerceptionState(
+        sight_matrix=(outs[13] != jnp.uint8(0)).reshape(baa),
+        held_look_ok=(outs[14] != jnp.uint8(0)).reshape(baa),
+        held_look_ttl=outs[15].reshape(baa),
+        last_seen_pos=outs[16].reshape(*baa, 3),
+        last_seen_tick=outs[17].reshape(baa),
+        ray_ring=perception.ray_ring.astype(jnp.float32),
+        blind_ticks=outs[2].reshape(ba),
+        deaf_ticks=outs[3].reshape(ba),
+        suppression=outs[4].reshape(ba),
+        suppression_hold_timer=outs[5].reshape(ba),
+        deaf_hearing_scale=outs[6].reshape(ba),
+    )
+
+
 __all__ = [
+    "CUDA_PERCEPTION_AGENT_PRE_KERNEL_NAME",
+    "CUDA_PERCEPTION_GLUE_SOURCE",
     "CUDA_PERCEPTION_LOS_KERNEL_NAME",
     "CUDA_PERCEPTION_LOS_SOURCE",
+    "CUDA_PERCEPTION_PAIR_PRE_KERNEL_NAME",
+    "CUDA_PERCEPTION_POST_KERNEL_NAME",
     "cuda_perception_los",
+    "cuda_perception_step_pipeline",
 ]

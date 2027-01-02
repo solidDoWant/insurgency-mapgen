@@ -15,31 +15,47 @@ import pytest
 from mapgen.sim.core._cuda_ffi import (
     CUDA_FFI_PIPELINE_TARGET,
     CUDA_FFI_TARGET,
+    CudaPipelineStage,
     build_ffi_library,
     load_ffi_library,
     lookup_ffi_kernel,
     register_ffi_kernel,
     stable_kernel_id,
 )
+from mapgen.sim.core._cuda_perception import (
+    CUDA_PERCEPTION_GLUE_SOURCE,
+    CUDA_PERCEPTION_LOS_SOURCE,
+)
 from mapgen.sim.core._cuda_sim_step import (
     CUDA_DOORS_BREAKABLES_KERNEL_NAME,
     CUDA_DOORS_BREAKABLES_SOURCE,
+    CUDA_OBJECTIVES_CORE_KERNEL_NAME,
+    CUDA_OBJECTIVES_CORE_SOURCE,
     CUDA_OUTCOME_REWARD_KERNEL_NAME,
     CUDA_OUTCOME_REWARD_SOURCE,
     CudaPipelineBuilder,
     cuda_doors_breakables_step,
     cuda_outcome_reward_step,
 )
+from mapgen.sim.core.bvh import build_sight_bvh
 from mapgen.sim.core.doors import step_doors_and_breakables
+from mapgen.sim.core.objectives import ObjectiveRules, step_objectives
+from mapgen.sim.core.sight import step_perception
 from mapgen.sim.core.state import (
+    BREAKABLE_CRATE,
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
     OUTCOME_ONGOING,
     OUTCOME_TIMEOUT,
+    STANCE_CROUCH,
+    STANCE_PRONE,
+    STANCE_STAND,
     TEAM_INSURGENT,
     TEAM_NONE,
     TEAM_SECURITY,
+    WEAPON_SLOT_KNIFE,
     BucketCaps,
+    SimConfig,
     SimStaticTables,
     init_empty_state,
 )
@@ -397,3 +413,432 @@ def test_cuda_outcome_reward_cpp_cpu_parity(
     np.testing.assert_array_equal(np.asarray(got_tick), np.asarray(ref_tick))
     np.testing.assert_array_equal(np.asarray(got_term), np.asarray(ref_term))
     np.testing.assert_array_equal(np.asarray(got_trunc), np.asarray(ref_trunc))
+
+
+@pytest.fixture(scope="module")
+def perception_pipeline_cpu_harness(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[ctypes.CDLL, Any, dict[str, Any]]:
+    """Compile all 4 perception pipeline CUDA C++ kernels into one host-callable CPU .so."""
+    gxx = shutil.which("g++")
+    assert gxx is not None
+    host_prefix = (
+        "#include <math.h>\n"
+        "struct dim3_stub { unsigned int x, y, z; };\n"
+        "static dim3_stub blockIdx = {0, 0, 0};\n"
+        "static dim3_stub blockDim = {1, 1, 1};\n"
+        "static dim3_stub threadIdx = {0, 0, 0};\n"
+        "static inline void __syncthreads() {}\n"
+        "#define __global__\n"
+        "#define __device__\n"
+        "#define __forceinline__ inline\n"
+        "#define __shared__\n"
+        "#define __restrict__ __restrict\n"
+    )
+    host_wrapper = (
+        '\nextern "C" void host_set_launch(unsigned int bx, unsigned int bdx, unsigned int tx) {\n'
+        "  blockIdx.x = bx; blockDim.x = bdx; threadIdx.x = tx;\n"
+        "}\n"
+    )
+    # Strip duplicate typedefs from CUDA_PERCEPTION_LOS_SOURCE when combining into one TU.
+    los_no_typedefs = "\n".join(
+        line for line in CUDA_PERCEPTION_LOS_SOURCE.splitlines() if not line.startswith("typedef ")
+    )
+    build_dir = tmp_path_factory.mktemp("perc_pipeline_cpu")
+    src_path = build_dir / "perc_pipeline_cpu.cpp"
+    so_path = build_dir / "perc_pipeline_cpu.so"
+    src_path.write_text(host_prefix + CUDA_PERCEPTION_GLUE_SOURCE + "\n" + los_no_typedefs + host_wrapper, "utf-8")
+    res = subprocess.run(
+        [gxx, "-shared", "-fPIC", "-O2", "-std=c++17", "-Wno-unknown-pragmas", "-o", str(so_path), str(src_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"Failed to compile perception pipeline CPU harness:\n{res.stderr}"
+    lib = ctypes.CDLL(str(so_path))
+    set_launch = lib.host_set_launch
+    set_launch.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]
+    fns = {
+        "cuda_perception_agent_pre_kernel": lib.cuda_perception_agent_pre_kernel,
+        "cuda_perception_pair_pre_kernel": lib.cuda_perception_pair_pre_kernel,
+        "cuda_perception_los_kernel": lib.cuda_perception_los_kernel,
+        "cuda_perception_post_kernel": lib.cuda_perception_post_kernel,
+    }
+    return lib, set_launch, fns
+
+
+def _make_fake_pipeline_launcher(set_launch: Any, fns: dict[str, Any]) -> Any:
+    """Drop-in mock for ``make_cuda_ffi_pipeline`` executing every stage sequentially on CPU."""
+
+    def _fake_make_cuda_ffi_pipeline(
+        stages: tuple[CudaPipelineStage, ...] | list[CudaPipelineStage],
+        result_shape_dtypes: Any,
+        **_kwargs: Any,
+    ) -> Any:
+        specs = result_shape_dtypes if isinstance(result_shape_dtypes, tuple) else (result_shape_dtypes,)
+
+        def _invoke(*inputs: jax.Array) -> Any:
+            in_np = [np.ascontiguousarray(np.asarray(arr)) for arr in inputs]
+            out_np = [np.zeros(s.shape, dtype=np.dtype(s.dtype)) for s in specs]
+            all_bufs = in_np + out_np
+            for st in stages:
+                kfn = fns[st.kernel_name]
+                gx = int(st.grid) if isinstance(st.grid, int) else int(st.grid[0])
+                bx = int(st.block) if isinstance(st.block, int) else int(st.block[0])
+                c_args: list[Any] = [ctypes.c_void_p(all_bufs[bi].ctypes.data) for bi in st.buf_indices]
+                c_args.extend(ctypes.c_int32(int(v)) for v in st.i32_args)
+                c_args.extend(ctypes.c_float(float(v)) for v in st.f32_args)
+                c_args.extend(ctypes.c_int64(int(v)) for v in st.i64_args)
+                for b_idx in range(gx):
+                    for t_idx in range(bx):
+                        set_launch(b_idx, bx, t_idx)
+                        kfn(*c_args)
+            out_jnp = tuple(jnp.asarray(a) for a in out_np)
+            return out_jnp if isinstance(result_shape_dtypes, tuple) else out_jnp[0]
+
+        return _invoke
+
+    return _fake_make_cuda_ffi_pipeline
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ unavailable")
+@pytest.mark.parametrize("sight_mode", ["none", "2d", "3d", "4d"])
+@pytest.mark.parametrize("is_night", [False, True])
+@pytest.mark.parametrize("enable_low_light", [False, True])
+def test_cuda_perception_pipeline_cpp_cpu_parity(  # noqa: PLR0915
+    perception_pipeline_cpu_harness: tuple[ctypes.CDLL, Any, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    sight_mode: str,
+    is_night: bool,
+    enable_low_light: bool,
+) -> None:
+    """Verify bit-exact CPU C++ execution parity of the 4-stage perception pipeline vs pure-JAX ``step_perception``."""
+    _lib, set_launch, fns = perception_pipeline_cpu_harness
+    monkeypatch.setattr(
+        "mapgen.sim.core._cuda_perception.make_cuda_ffi_pipeline",
+        _make_fake_pipeline_launcher(set_launch, fns),
+    )
+
+    batch, num_agents, area_cap = 3, 5, 6
+    caps = BucketCaps(agents=num_agents, areas=area_cap, doors=2, breakables=2, rays=0)
+    config = SimConfig(
+        caps=caps,
+        enable_rays=False,
+        is_night_map=is_night,
+        enable_low_light=enable_low_light,
+    )
+    state = init_empty_state(jax.random.PRNGKey(11), batch, caps)
+    rng = np.random.default_rng(77)
+
+    pos = rng.uniform(-300.0, 300.0, size=(batch, num_agents, 3)).astype(np.float32)
+    pos[..., 2] = rng.uniform(0.0, 40.0, size=(batch, num_agents)).astype(np.float32)
+    yaw = rng.uniform(-180.0, 180.0, size=(batch, num_agents)).astype(np.float32)
+    pitch = rng.uniform(-45.0, 45.0, size=(batch, num_agents)).astype(np.float32)
+    stance = rng.choice([STANCE_STAND, STANCE_CROUCH, STANCE_PRONE], size=(batch, num_agents)).astype(np.int8)
+    alive = rng.random((batch, num_agents)) > 0.15
+    active = rng.random((batch, num_agents)) > 0.1
+    area_idx = rng.integers(-1, area_cap, size=(batch, num_agents), dtype=np.int32)
+    eye_h = rng.choice([0.0, 44.0, 53.0, 64.0], size=(batch, num_agents)).astype(np.float32)
+    lean_off = rng.uniform(-12.0, 12.0, size=(batch, num_agents, 3)).astype(np.float32)
+    fire_cd = rng.choice([0.0, 0.08], size=(batch, num_agents)).astype(np.float32)
+    supp_w = rng.random((batch, num_agents)) > 0.5
+    slot = rng.choice([0, 1, WEAPON_SLOT_KNIFE], size=(batch, num_agents)).astype(np.int8)
+
+    agents = state.agents._replace(
+        pos=jnp.asarray(pos),
+        yaw=jnp.asarray(yaw),
+        pitch=jnp.asarray(pitch),
+        stance=jnp.asarray(stance),
+        alive=jnp.asarray(alive),
+        active_mask=jnp.asarray(active),
+        area_idx=jnp.asarray(area_idx),
+        motor=state.agents.motor._replace(eye_height=jnp.asarray(eye_h), lean_offsets=jnp.asarray(lean_off)),
+        weapon=state.agents.weapon._replace(
+            fire_cooldown=jnp.asarray(fire_cd),
+            suppressed_weapon=jnp.asarray(supp_w),
+            slot=jnp.asarray(slot),
+        ),
+    )
+    perc = state.perception._replace(
+        held_look_ok=jnp.asarray(rng.random((batch, num_agents, num_agents)) > 0.5),
+        held_look_ttl=jnp.asarray(rng.integers(0, 4, size=(batch, num_agents, num_agents), dtype=np.int16)),
+        blind_ticks=jnp.asarray(rng.integers(0, 10, size=(batch, num_agents), dtype=np.int16)),
+        deaf_ticks=jnp.asarray(rng.integers(0, 5, size=(batch, num_agents), dtype=np.int16)),
+        suppression=jnp.asarray(rng.uniform(0.0, 1.0, size=(batch, num_agents)), dtype=jnp.float32),
+        suppression_hold_timer=jnp.asarray(rng.uniform(0.0, 0.2, size=(batch, num_agents)), dtype=jnp.float32),
+        deaf_hearing_scale=jnp.asarray(rng.uniform(0.2, 1.0, size=(batch, num_agents)), dtype=jnp.float32),
+    )
+    world = state.world._replace(
+        smoke_pos=jnp.asarray(rng.uniform(-100.0, 100.0, size=state.world.smoke_pos.shape), dtype=jnp.float32),
+        smoke_ttl=jnp.asarray(rng.integers(0, 100, size=state.world.smoke_ttl.shape), dtype=jnp.int16),
+        smoke_active=jnp.asarray(rng.random(state.world.smoke_active.shape) > 0.7),
+        fire_pos=jnp.asarray(rng.uniform(-100.0, 100.0, size=state.world.fire_pos.shape), dtype=jnp.float32),
+        fire_active=jnp.asarray(rng.random(state.world.fire_active.shape) > 0.8),
+        door_open=jnp.asarray([[False, True], [True, False], [False, False]], dtype=jnp.bool_),
+        breakable_hp=jnp.asarray([[50.0, 0.0], [10.0, 20.0], [0.0, 0.0]], dtype=jnp.float32),
+    )
+
+    if sight_mode == "none":
+        sight_tbl = None
+    elif sight_mode == "2d":
+        sight_tbl = jnp.asarray(rng.random((area_cap, area_cap)) > 0.25, dtype=jnp.bool_)
+    elif sight_mode == "3d":
+        sight_tbl = jnp.asarray(rng.random((batch, area_cap, area_cap)) > 0.25, dtype=jnp.bool_)
+    else:
+        sight_tbl = jnp.asarray(rng.random((area_cap, area_cap, 3, 3)) > 0.25, dtype=jnp.bool_)
+
+    verts = np.asarray([[0.0, -50.0, 0.0], [0.0, 50.0, 0.0], [0.0, 50.0, 120.0], [0.0, -50.0, 120.0]], dtype=np.float64)
+    faces = np.asarray([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    bvh = build_sight_bvh(verts, faces)
+    area_rects = jnp.asarray([[-300.0, -300.0, 300.0, 300.0]] * area_cap, dtype=jnp.float32)
+    tables = SimStaticTables(
+        area_centers=jnp.zeros((area_cap, 3), dtype=jnp.float32),
+        area_rects=area_rects,
+        area_heights=jnp.zeros((area_cap, 2), dtype=jnp.float32),
+        edge_src=jnp.zeros((4,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((4,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((4,), dtype=jnp.int16),
+        walk_next=jnp.zeros((area_cap, area_cap), dtype=jnp.int32),
+        walk_dist=jnp.zeros((area_cap, area_cap), dtype=jnp.float32),
+        num_areas=jnp.int32(area_cap),
+        num_edges=jnp.int32(4),
+        num_doors=jnp.int32(2),
+        num_breakables=jnp.int32(2),
+        sight_table=sight_tbl,
+        sight_bvh=bvh,
+        door_bounds=jnp.asarray([[-20.0, -20.0, 0.0, 20.0, 20.0, 90.0], [80.0, -20.0, 0.0, 100.0, 20.0, 90.0]]),
+        door_valid=jnp.asarray([True, True], dtype=jnp.bool_),
+        breakable_bounds=jnp.asarray([[-80.0, -10.0, 0.0, -60.0, 10.0, 80.0], [40.0, 40.0, 0.0, 60.0, 60.0, 80.0]]),
+        breakable_kind=jnp.asarray([BREAKABLE_CRATE, BREAKABLE_CRATE], dtype=jnp.int8),
+        breakable_valid=jnp.asarray([True, True], dtype=jnp.bool_),
+        foliage_spheres=jnp.asarray([[15.0, 15.0, 40.0, 35.0], [-40.0, 30.0, 40.0, 25.0]], dtype=jnp.float32),
+        area_light=jnp.asarray(rng.uniform(0.0, 1.0, size=(area_cap,)), dtype=jnp.float32),
+    )
+
+    key = jax.random.PRNGKey(42)
+    cur_tick = jnp.asarray([5, 12, 99], dtype=jnp.int32)
+    scripted_mask = jnp.asarray(rng.random((batch, num_agents)) > 0.5, dtype=jnp.bool_)
+
+    ref = step_perception(
+        key,
+        agents,
+        perc,
+        world,
+        tables,
+        config,
+        tick=cur_tick,
+        scripted_viewer_mask=scripted_mask,
+        use_pallas=False,
+    )
+    monkeypatch.setattr("mapgen.sim.core.sight.cuda_ffi_available", lambda: True)
+    got = step_perception(
+        key,
+        agents,
+        perc,
+        world,
+        tables,
+        config,
+        tick=cur_tick,
+        scripted_viewer_mask=scripted_mask,
+    )
+
+    np.testing.assert_array_equal(np.asarray(got.sight_matrix), np.asarray(ref.sight_matrix))
+    np.testing.assert_array_equal(np.asarray(got.held_look_ok), np.asarray(ref.held_look_ok))
+    np.testing.assert_array_equal(np.asarray(got.held_look_ttl), np.asarray(ref.held_look_ttl))
+    np.testing.assert_allclose(np.asarray(got.last_seen_pos), np.asarray(ref.last_seen_pos), atol=1e-5, rtol=0.0)
+    np.testing.assert_array_equal(np.asarray(got.last_seen_tick), np.asarray(ref.last_seen_tick))
+    np.testing.assert_array_equal(np.asarray(got.blind_ticks), np.asarray(ref.blind_ticks))
+    np.testing.assert_array_equal(np.asarray(got.deaf_ticks), np.asarray(ref.deaf_ticks))
+    np.testing.assert_allclose(np.asarray(got.suppression), np.asarray(ref.suppression), atol=1e-6, rtol=0.0)
+    np.testing.assert_allclose(
+        np.asarray(got.suppression_hold_timer), np.asarray(ref.suppression_hold_timer), atol=1e-6, rtol=0.0
+    )
+    np.testing.assert_allclose(
+        np.asarray(got.deaf_hearing_scale), np.asarray(ref.deaf_hearing_scale), atol=1e-6, rtol=0.0
+    )
+
+
+@pytest.fixture(scope="module")
+def objectives_cpu_harness(tmp_path_factory: pytest.TempPathFactory) -> tuple[ctypes.CDLL, Any, Any, Any]:
+    return _compile_cpu_kernel(
+        tmp_path_factory,
+        "objectives_core_cpu",
+        CUDA_OBJECTIVES_CORE_SOURCE,
+        CUDA_OBJECTIVES_CORE_KERNEL_NAME,
+    )
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ unavailable")
+@pytest.mark.parametrize("use_area_mask", [False, True])
+@pytest.mark.parametrize("counterattack_disable", [True, False])
+@pytest.mark.parametrize("batched_zones", [False, True])
+def test_cuda_objectives_core_cpp_cpu_parity(  # noqa: PLR0915
+    objectives_cpu_harness: tuple[ctypes.CDLL, Any, Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    use_area_mask: bool,
+    counterattack_disable: bool,
+    batched_zones: bool,
+) -> None:
+    """Verify bit-exact CPU C++ execution parity of ``cuda_objectives_core_kernel`` vs pure-JAX ``step_objectives``."""
+    _lib, set_launch, kernel_fn, _so = objectives_cpu_harness
+    monkeypatch.setattr(
+        "mapgen.sim.core._cuda_sim_step.make_cuda_ffi_call",
+        _make_fake_ffi_launcher(set_launch, kernel_fn),
+    )
+
+    batch, num_agents, num_stages, area_cap = 6, 6, 3, 8
+    caps = BucketCaps(agents=num_agents, areas=area_cap)
+    config = SimConfig(caps=caps, dt=0.1)
+    state = init_empty_state(jax.random.PRNGKey(23), batch, caps)
+    rng = np.random.default_rng(321)
+
+    pos = rng.uniform(-100.0, 100.0, size=(batch, num_agents, 3)).astype(np.float32)
+    # Put attackers inside stage 0 zone (0,0,0) on lanes 0,1,2 and inside resupply on lane 5
+    pos[0, 0] = [0.0, 0.0, 0.0]
+    pos[1, 0] = [0.0, 0.0, 0.0]
+    pos[1, 3] = [0.0, 0.0, 0.0]
+    pos[5, 0] = [500.0, 0.0, 0.0]
+    team = np.tile(
+        np.asarray(
+            [TEAM_SECURITY, TEAM_SECURITY, TEAM_SECURITY, TEAM_INSURGENT, TEAM_INSURGENT, TEAM_NONE], dtype=np.int8
+        ),
+        (batch, 1),
+    )
+    alive = np.ones((batch, num_agents), dtype=bool)
+    alive[2, :3] = False  # attacker elimination on lane 2
+    alive[0, 1] = False  # dead attacker eligible for capture respawn
+    active = np.ones((batch, num_agents), dtype=bool)
+    active[:, 5] = False
+    area_idx = rng.integers(0, area_cap, size=(batch, num_agents), dtype=np.int32)
+    area_idx[0, 0] = 0
+    area_idx[1, 0] = 0
+    area_idx[1, 3] = 0
+
+    agents = state.agents._replace(
+        pos=jnp.asarray(pos),
+        team=jnp.asarray(team),
+        alive=jnp.asarray(alive),
+        active_mask=jnp.asarray(active),
+        area_idx=jnp.asarray(area_idx),
+        health=jnp.asarray(rng.uniform(20.0, 100.0, size=(batch, num_agents)), dtype=jnp.float32),
+        life_age=jnp.asarray(rng.uniform(0.0, 80.0, size=(batch, num_agents)), dtype=jnp.float32),
+        resupply_cooldown=jnp.asarray(rng.choice([0.0, 0.05, 5.0], size=(batch, num_agents)), dtype=jnp.float32),
+        weapon=state.agents.weapon._replace(
+            ammo_in_clip=jnp.asarray(rng.integers(0, 31, size=(batch, num_agents), dtype=np.int16)),
+            ammo_reserve=jnp.asarray(rng.integers(0, 121, size=(batch, num_agents), dtype=np.int16)),
+        ),
+    )
+    objectives = state.objectives._replace(
+        stage=jnp.asarray([0, 0, 0, 1, 2, 0], dtype=jnp.int16),
+        capture_progress=jnp.asarray([0.999, 0.5, 0.2, 0.0, 0.999, 0.1], dtype=jnp.float32),
+        cache_health=jnp.asarray([200.0, 200.0, 200.0, 10.0, 200.0, 200.0], dtype=jnp.float32),
+        counterattack=jnp.asarray([False, True, False, False, False, False], dtype=jnp.bool_),
+        counter_ticks=jnp.asarray([100, 1, 100, 100, 100, 1], dtype=jnp.int32),
+        outcome=jnp.asarray([OUTCOME_ONGOING] * batch, dtype=jnp.int8),
+    )
+    cache_damage = jnp.asarray([0.0, 0.0, 0.0, 25.0, 0.0, 0.0], dtype=jnp.float32)
+
+    raw_zones = np.asarray(
+        [
+            [0.0, 0.0, 0.0, 160.0, 0.0],
+            [200.0, 0.0, 0.0, 160.0, 1.0],
+            [400.0, 0.0, 0.0, 160.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    obj_zones = (
+        jnp.broadcast_to(jnp.asarray(raw_zones)[None, :, :], (batch, num_stages, 5))
+        if batched_zones
+        else jnp.asarray(raw_zones)
+    )
+    raw_resupply = np.asarray([[500.0, 0.0, 0.0, 100.0], [-500.0, 0.0, 0.0, 100.0]], dtype=np.float32)
+    resupply_zones = (
+        jnp.broadcast_to(jnp.asarray(raw_resupply)[None, :, :], (batch, 2, 4))
+        if batched_zones
+        else jnp.asarray(raw_resupply)
+    )
+    area_mask = None
+    if use_area_mask:
+        am = np.zeros((num_stages, area_cap), dtype=bool)
+        am[0, 0] = True
+        am[2, 0] = True
+        area_mask = (
+            jnp.broadcast_to(jnp.asarray(am)[None, :, :], (batch, num_stages, area_cap))
+            if batched_zones
+            else jnp.asarray(am)
+        )
+
+    tables = SimStaticTables(
+        area_centers=jnp.zeros((area_cap, 3), dtype=jnp.float32),
+        area_rects=jnp.zeros((area_cap, 4), dtype=jnp.float32),
+        area_heights=jnp.zeros((area_cap, 2), dtype=jnp.float32),
+        edge_src=jnp.zeros((4,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((4,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((4,), dtype=jnp.int16),
+        walk_next=jnp.zeros((area_cap, area_cap), dtype=jnp.int32),
+        walk_dist=jnp.zeros((area_cap, area_cap), dtype=jnp.float32),
+        num_areas=jnp.int32(area_cap),
+        num_edges=jnp.int32(4),
+        num_doors=jnp.int32(0),
+        num_breakables=jnp.int32(0),
+        objective_zones=obj_zones,
+        objective_area_mask=area_mask,
+        resupply_zones=resupply_zones,
+        spawn_zones=jnp.zeros((num_stages, 2, 4), dtype=jnp.float32),
+    )
+    rules = ObjectiveRules(
+        num_stages=num_stages,
+        counterattack_disable=counterattack_disable,
+        capture_time=10.0,
+        empty_decay_rate=0.5,
+    )
+    key = jax.random.PRNGKey(55)
+    ref = step_objectives(
+        agents,
+        objectives,
+        cache_damage,
+        tables,
+        config,
+        rules,
+        key=key,
+        perception=state.perception,
+        use_cuda_ffi=False,
+    )
+    got = step_objectives(
+        agents,
+        objectives,
+        cache_damage,
+        tables,
+        config,
+        rules,
+        key=key,
+        perception=state.perception,
+        use_cuda_ffi=True,
+    )
+
+    np.testing.assert_array_equal(np.asarray(got.objectives.stage), np.asarray(ref.objectives.stage))
+    np.testing.assert_allclose(
+        np.asarray(got.objectives.capture_progress), np.asarray(ref.objectives.capture_progress), atol=1e-6, rtol=0.0
+    )
+    np.testing.assert_allclose(
+        np.asarray(got.objectives.cache_health), np.asarray(ref.objectives.cache_health), atol=1e-6, rtol=0.0
+    )
+    np.testing.assert_array_equal(np.asarray(got.objectives.counterattack), np.asarray(ref.objectives.counterattack))
+    np.testing.assert_array_equal(np.asarray(got.objectives.counter_ticks), np.asarray(ref.objectives.counter_ticks))
+    np.testing.assert_array_equal(np.asarray(got.objectives.outcome), np.asarray(ref.objectives.outcome))
+    np.testing.assert_array_equal(np.asarray(got.stage_captured), np.asarray(ref.stage_captured))
+    np.testing.assert_array_equal(np.asarray(got.round_over), np.asarray(ref.round_over))
+    np.testing.assert_allclose(np.asarray(got.agents.health), np.asarray(ref.agents.health), atol=1e-6, rtol=0.0)
+    np.testing.assert_array_equal(np.asarray(got.agents.alive), np.asarray(ref.agents.alive))
+    np.testing.assert_allclose(np.asarray(got.agents.life_age), np.asarray(ref.agents.life_age), atol=1e-6, rtol=0.0)
+    np.testing.assert_allclose(
+        np.asarray(got.agents.resupply_cooldown), np.asarray(ref.agents.resupply_cooldown), atol=1e-6, rtol=0.0
+    )
+    np.testing.assert_array_equal(np.asarray(got.agents.left_resupply_zone), np.asarray(ref.agents.left_resupply_zone))
+    np.testing.assert_array_equal(
+        np.asarray(got.agents.weapon.ammo_in_clip), np.asarray(ref.agents.weapon.ammo_in_clip)
+    )
+    np.testing.assert_array_equal(
+        np.asarray(got.agents.weapon.ammo_reserve), np.asarray(ref.agents.weapon.ammo_reserve)
+    )
+    np.testing.assert_array_equal(np.asarray(got.agents.resupply_count), np.asarray(ref.agents.resupply_count))

@@ -25,6 +25,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core._cuda_ffi import (
     CudaPipelineStage,
     make_cuda_ffi_call,
@@ -38,6 +39,8 @@ from mapgen.sim.core.state import (
     OUTCOME_TIMEOUT,
     TEAM_NONE,
     AgentState,
+    ObjectiveState,
+    SimConfig,
     SimStaticTables,
     WorldDynamicState,
     valid_mask,
@@ -45,8 +48,10 @@ from mapgen.sim.core.state import (
 
 CUDA_DOORS_BREAKABLES_KERNEL_NAME: Final[str] = "cuda_doors_breakables_kernel"
 CUDA_OUTCOME_REWARD_KERNEL_NAME: Final[str] = "cuda_outcome_reward_kernel"
+CUDA_OBJECTIVES_CORE_KERNEL_NAME: Final[str] = "cuda_objectives_core_kernel"
 
 _INTERACT_HEIGHT: Final[float] = 36.0
+_OBJ_TIMER_EPS: Final[float] = 1e-5
 _MAX_BLOCK_THREADS: Final[int] = 256
 
 _CUDA_TYPEDEFS: Final[str] = """typedef signed char int8_t;
@@ -259,6 +264,345 @@ extern "C" __global__ void cuda_outcome_reward_kernel(
 """
 
 CUDA_OUTCOME_REWARD_SOURCE: Final[str] = _CUDA_TYPEDEFS + _CUDA_OUTCOME_REWARD_CONSTANTS + _CUDA_OUTCOME_REWARD_BODY
+
+_CUDA_OBJECTIVES_CORE_CONSTANTS: Final[str] = (
+    "\n".join(
+        [
+            f"static constexpr int8_t K_OBJ_ONGOING = {int(OUTCOME_ONGOING)};",
+            f"static constexpr int8_t K_OBJ_ATTACK_WIN = {int(OUTCOME_ATTACK_WIN)};",
+            f"static constexpr int8_t K_OBJ_DEFEND_WIN = {int(OUTCOME_DEFEND_WIN)};",
+            f"static constexpr int8_t K_OBJ_TIMEOUT = {int(OUTCOME_TIMEOUT)};",
+            f"static constexpr int8_t K_OBJ_TEAM_NONE = {int(TEAM_NONE)};",
+            f"static constexpr float K_OBJ_FULL_HEALTH = {_f32_lit(FULL_HEALTH)};",
+            f"static constexpr float K_OBJ_TIMER_EPS = {_f32_lit(_OBJ_TIMER_EPS)};",
+        ]
+    )
+    + "\n"
+)
+
+_CUDA_OBJECTIVES_CORE_BODY: Final[str] = r"""
+extern "C" __global__ void cuda_objectives_core_kernel(
+    // Inputs (25)
+    const float* __restrict__ agent_pos,            // [B*A, 3]
+    const uint8_t* __restrict__ agent_alive,        // [B*A]
+    const uint8_t* __restrict__ agent_active,       // [B*A]
+    const int8_t* __restrict__ agent_team,          // [B*A]
+    const int32_t* __restrict__ agent_area_idx,     // [B*A]
+    const float* __restrict__ agent_health,         // [B*A]
+    const int16_t* __restrict__ agent_ammo_clip,    // [B*A]
+    const int16_t* __restrict__ agent_ammo_reserve, // [B*A]
+    const int16_t* __restrict__ agent_frag_stock,   // [B*A]
+    const float* __restrict__ agent_life_age,       // [B*A]
+    const float* __restrict__ agent_resupply_cd,    // [B*A]
+    const uint8_t* __restrict__ agent_left_zone,    // [B*A]
+    const int16_t* __restrict__ clip_cap,           // [B*A]
+    const uint8_t* __restrict__ is_single_round,    // [B*A]
+    const int16_t* __restrict__ obj_stage,          // [B]
+    const float* __restrict__ obj_progress,         // [B]
+    const float* __restrict__ obj_cache_hp,         // [B]
+    const uint8_t* __restrict__ obj_counterattack,  // [B]
+    const int32_t* __restrict__ obj_counter_ticks,  // [B]
+    const int8_t* __restrict__ obj_outcome,         // [B]
+    const float* __restrict__ cache_damage,         // [B]
+    const float* __restrict__ obj_zones,            // [S*C] or [B*S*C] or [1]
+    const uint8_t* __restrict__ stage_is_cache_tbl, // [S]
+    const uint8_t* __restrict__ obj_area_mask,      // [MS*MC] or [B*MS*MC] or [1]
+    const float* __restrict__ resupply_zones,       // [2*RC] or [B*2*RC] or [1]
+    // Outputs (16)
+    int16_t* __restrict__ out_stage,                // [B]
+    float* __restrict__ out_progress,               // [B]
+    float* __restrict__ out_cache_hp,               // [B]
+    uint8_t* __restrict__ out_counterattack,        // [B]
+    int32_t* __restrict__ out_counter_ticks,        // [B]
+    int8_t* __restrict__ out_outcome,               // [B]
+    uint8_t* __restrict__ out_stage_captured,       // [B]
+    uint8_t* __restrict__ out_advance_stage,        // [B]
+    uint8_t* __restrict__ out_heal_event,           // [B]
+    uint8_t* __restrict__ out_round_over,           // [B]
+    uint8_t* __restrict__ out_need_cap_lane,        // [B]
+    float* __restrict__ out_life_age,               // [B*A]
+    float* __restrict__ out_resupply_cd,            // [B*A]
+    uint8_t* __restrict__ out_left_zone,            // [B*A]
+    uint8_t* __restrict__ out_do_resupply,          // [B*A]
+    uint8_t* __restrict__ out_can_heal,             // [B*A]
+    // i32_args (20)
+    int32_t batch_size,
+    int32_t num_agents,
+    int32_t num_stages,
+    int32_t obj_zones_mode,
+    int32_t obj_zones_cols,
+    int32_t area_mask_mode,
+    int32_t area_mask_stages,
+    int32_t area_mask_cap,
+    int32_t resupply_mode,
+    int32_t resupply_cols,
+    int32_t attacking_team,
+    int32_t speedup_max,
+    int32_t counterattack_disable,
+    int32_t counterattack_duration_ticks,
+    int32_t round_time_ticks,
+    int32_t capture_respawns,
+    int32_t resupply_heal,
+    int32_t resupply_reserve,
+    int32_t resupply_frag_stock,
+    int32_t max_mags,
+    // f32_args (8)
+    float dt,
+    float capture_time,
+    float speedup_rate,
+    float defender_clear_speedup,
+    float empty_decay_rate,
+    float initial_cache_health,
+    float default_zone_radius,
+    float resupply_health_min_age
+) {
+    int32_t b = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (b >= batch_size) return;
+
+    int32_t stage_i = static_cast<int32_t>(obj_stage[b]);
+    int32_t safe_stage = (stage_i < 0) ? 0 : ((stage_i >= num_stages) ? (num_stages - 1) : stage_i);
+    bool ongoing = (obj_outcome[b] == K_OBJ_ONGOING);
+
+    // 1. Active zone extraction and valid stage count.
+    float zcx = 0.0f, zcy = 0.0f, zcz = 0.0f;
+    float zrad = default_zone_radius;
+    bool is_cache = (stage_is_cache_tbl[safe_stage] != 0u);
+    int32_t valid_stages = num_stages;
+    if (obj_zones_mode != 0) {
+        int32_t z_lane_off = (obj_zones_mode == 2) ? (b * num_stages * obj_zones_cols) : 0;
+        const float* row = obj_zones + z_lane_off + safe_stage * obj_zones_cols;
+        zcx = row[0];
+        zcy = row[1];
+        zcz = row[2];
+        if (obj_zones_cols >= 4) {
+            zrad = row[3];
+            int32_t cnt = 0;
+            for (int32_t s = 0; s < num_stages; ++s) {
+                if (obj_zones[z_lane_off + s * obj_zones_cols + 3] > 0.0f) cnt++;
+            }
+            valid_stages = (cnt > 0) ? cnt : num_stages;
+        }
+        if (obj_zones_cols >= 5) {
+            is_cache = (row[4] > 0.5f);
+        }
+    }
+
+    // Check whether objective_area_mask is non-empty for this stage.
+    const uint8_t* stage_mask_row = nullptr;
+    bool has_stage_mask = false;
+    if (area_mask_mode != 0 && area_mask_stages > 0 && area_mask_cap > 0) {
+        int32_t ms = (stage_i < 0) ? 0 : ((stage_i >= area_mask_stages) ? (area_mask_stages - 1) : stage_i);
+        int32_t m_off = (area_mask_mode == 2)
+            ? ((b * area_mask_stages + ms) * area_mask_cap)
+            : (ms * area_mask_cap);
+        stage_mask_row = obj_area_mask + m_off;
+        for (int32_t i = 0; i < area_mask_cap; ++i) {
+            if (stage_mask_row[i] != 0u) {
+                has_stage_mask = true;
+                break;
+            }
+        }
+    }
+
+    // 2. Count living attackers/defenders inside active objective zone & check dead active agents.
+    int8_t att_t = static_cast<int8_t>(attacking_team);
+    int32_t att_in_zone = 0;
+    int32_t def_in_zone = 0;
+    bool any_att_alive = false;
+    bool any_dead_active = false;
+    int32_t a_base = b * num_agents;
+    for (int32_t a = 0; a < num_agents; ++a) {
+        int32_t idx = a_base + a;
+        bool act = (agent_active[idx] != 0u);
+        bool alv = (agent_alive[idx] != 0u);
+        if (act && !alv) any_dead_active = true;
+        if (!act || !alv) continue;
+        int8_t tm = agent_team[idx];
+        bool is_att = (tm == att_t);
+        bool is_def = (!is_att) && (tm != K_OBJ_TEAM_NONE);
+        if (is_att) any_att_alive = true;
+        if (!is_att && !is_def) continue;
+
+        bool in_z;
+        if (has_stage_mask) {
+            int32_t ai = agent_area_idx[idx];
+            in_z = (ai >= 0 && ai < area_mask_cap) && (stage_mask_row[ai] != 0u);
+        } else {
+            float dx = agent_pos[idx * 3 + 0] - zcx;
+            float dy = agent_pos[idx * 3 + 1] - zcy;
+            float dz = agent_pos[idx * 3 + 2] - zcz;
+            in_z = (sqrtf(dx * dx + dy * dy + dz * dz) <= zrad);
+        }
+        if (in_z) {
+            if (is_att) att_in_zone++;
+            else def_in_zone++;
+        }
+    }
+
+    // 3. Capture progress, cache health, clock, and round outcome transitions.
+    bool att_eliminated = ongoing && (!any_att_alive);
+    bool in_counter = (obj_counterattack[b] != 0u);
+    bool contested = (att_in_zone > 0) && (def_in_zone > 0);
+    int32_t att_extra = (att_in_zone - 1 < 0) ? 0 : ((att_in_zone - 1 > speedup_max) ? speedup_max : (att_in_zone - 1));
+    int32_t def_extra = (def_in_zone - 1 < 0) ? 0 : ((def_in_zone - 1 > speedup_max) ? speedup_max : (def_in_zone - 1));
+    float att_bonus = 1.0f + speedup_rate * static_cast<float>(att_extra);
+    float def_bonus = defender_clear_speedup * (1.0f + speedup_rate * static_cast<float>(def_extra));
+    int32_t net_diff = att_in_zone - def_in_zone;
+    int32_t tot_in = (att_in_zone + def_in_zone > 1) ? (att_in_zone + def_in_zone) : 1;
+    float contest_frac = fabsf(static_cast<float>(net_diff)) / static_cast<float>(tot_in);
+
+    float delta_rate;
+    if (contested) {
+        if (net_diff > 0) delta_rate = (att_bonus * contest_frac) / capture_time;
+        else if (net_diff < 0) delta_rate = -(def_bonus * contest_frac) / capture_time;
+        else delta_rate = 0.0f;
+    } else if (att_in_zone > 0) {
+        delta_rate = att_bonus / capture_time;
+    } else if (def_in_zone > 0) {
+        delta_rate = -def_bonus / capture_time;
+    } else {
+        delta_rate = -empty_decay_rate / capture_time;
+    }
+
+    bool in_cap_phase = ongoing && (!att_eliminated) && (!is_cache) && (!in_counter);
+    bool in_ctr_phase = ongoing && (!att_eliminated) && in_counter;
+    float cur_prog = obj_progress[b];
+    float new_progress = cur_prog;
+    if (in_cap_phase) {
+        float cap_max = (def_in_zone > 0) ? 0.999f : 1.0f;
+        new_progress = fminf(fmaxf(cur_prog + delta_rate * dt, 0.0f), cap_max);
+    } else if (in_ctr_phase) {
+        float ctr_delta = 0.0f;
+        if (contested) {
+            if (def_in_zone > att_in_zone) ctr_delta = -(def_bonus * contest_frac) / capture_time;
+        } else if (def_in_zone > 0) {
+            ctr_delta = -def_bonus / capture_time;
+        }
+        new_progress = fminf(fmaxf(cur_prog + ctr_delta * dt, 0.0f), 1.0f);
+    }
+    bool zone_captured = in_cap_phase && (new_progress >= 1.0f) && (def_in_zone == 0);
+
+    bool in_cache_phase = ongoing && (!att_eliminated) && is_cache;
+    float cur_chp = obj_cache_hp[b];
+    float new_cache_hp = in_cache_phase ? fmaxf(cur_chp - fmaxf(cache_damage[b], 0.0f), 0.0f) : cur_chp;
+    bool cache_destroyed = in_cache_phase && (cur_chp > 0.0f) && (new_cache_hp <= 0.0f);
+
+    int32_t cur_ticks = obj_counter_ticks[b];
+    bool clock_active = ongoing && (!att_eliminated) && (cur_ticks > 0);
+    int32_t ticked_clock = clock_active ? ((cur_ticks - 1 > 0) ? (cur_ticks - 1) : 0) : cur_ticks;
+    bool clock_expired = clock_active && (ticked_clock == 0);
+
+    bool def_retook = in_ctr_phase && (new_progress <= 0.0f);
+    bool ctr_held = in_ctr_phase && (!def_retook) && clock_expired;
+
+    bool raw_captured = zone_captured || cache_destroyed;
+    bool starts_counter = zone_captured && (counterattack_disable == 0);
+    bool stage_captured = (raw_captured && (!starts_counter)) || ctr_held;
+
+    bool is_last_stage = (stage_i + 1) >= valid_stages;
+    bool attack_win = stage_captured && is_last_stage;
+    bool advance_stage = stage_captured && (!is_last_stage);
+    bool defend_win = att_eliminated || def_retook;
+    bool timeout = ongoing && (!att_eliminated) && (!in_counter) &&
+                   (!stage_captured) && (!starts_counter) && clock_expired;
+
+    int8_t new_outcome = defend_win
+        ? K_OBJ_DEFEND_WIN
+        : (attack_win ? K_OBJ_ATTACK_WIN : (timeout ? K_OBJ_TIMEOUT : obj_outcome[b]));
+    int16_t new_stage = advance_stage ? static_cast<int16_t>(stage_i + 1) : obj_stage[b];
+    bool new_ctr = starts_counter ? true : ((stage_captured || defend_win || timeout) ? false : in_counter);
+    int32_t new_ctr_ticks = starts_counter
+        ? counterattack_duration_ticks
+        : (advance_stage ? round_time_ticks : ((attack_win || defend_win || timeout) ? 0 : ticked_clock));
+    float final_progress = starts_counter ? 1.0f : (advance_stage ? 0.0f : new_progress);
+    float final_cache_hp = advance_stage ? initial_cache_health : new_cache_hp;
+    bool heal_event = raw_captured && (!defend_win);
+    bool need_cap_lane = heal_event || ((capture_respawns != 0) && advance_stage && any_dead_active);
+
+    out_stage[b] = new_stage;
+    out_progress[b] = final_progress;
+    out_cache_hp[b] = final_cache_hp;
+    out_counterattack[b] = new_ctr ? 1u : 0u;
+    out_counter_ticks[b] = new_ctr_ticks;
+    out_outcome[b] = new_outcome;
+    out_stage_captured[b] = stage_captured ? 1u : 0u;
+    out_advance_stage[b] = advance_stage ? 1u : 0u;
+    out_heal_event[b] = heal_event ? 1u : 0u;
+    out_round_over[b] = (new_outcome != K_OBJ_ONGOING) ? 1u : 0u;
+    out_need_cap_lane[b] = need_cap_lane ? 1u : 0u;
+
+    // 4. Per-agent resupply timers & trigger check (exact when respawned == False).
+    float att_rx = 0.0f, att_ry = 0.0f, att_rz = 0.0f, att_rr = default_zone_radius;
+    float def_rx = 0.0f, def_ry = 0.0f, def_rz = 0.0f, def_rr = default_zone_radius;
+    if (resupply_mode != 0) {
+        int32_t r_off = (resupply_mode == 2) ? (b * 2 * resupply_cols) : 0;
+        const float* rz_att = resupply_zones + r_off;
+        const float* rz_def = resupply_zones + r_off + resupply_cols;
+        att_rx = rz_att[0]; att_ry = rz_att[1]; att_rz = rz_att[2];
+        def_rx = rz_def[0]; def_ry = rz_def[1]; def_rz = rz_def[2];
+        if (resupply_cols >= 4) {
+            att_rr = rz_att[3];
+            def_rr = rz_def[3];
+        }
+    }
+
+    int32_t res_clamp = (resupply_reserve > 0) ? resupply_reserve : 0;
+    for (int32_t a = 0; a < num_agents; ++a) {
+        int32_t idx = a_base + a;
+        bool act = (agent_active[idx] != 0u);
+        bool alv = (agent_alive[idx] != 0u);
+        bool live_ex = act && alv;
+        float la = live_ex ? (agent_life_age[idx] + dt) : agent_life_age[idx];
+        float raw_cd = live_ex ? fmaxf(agent_resupply_cd[idx] - dt, 0.0f) : agent_resupply_cd[idx];
+        float rcd = (raw_cd <= K_OBJ_TIMER_EPS) ? 0.0f : raw_cd;
+        out_life_age[idx] = la;
+        out_resupply_cd[idx] = rcd;
+
+        if (resupply_mode == 0) {
+            out_left_zone[idx] = agent_left_zone[idx];
+            out_do_resupply[idx] = 0u;
+            out_can_heal[idx] = 0u;
+            continue;
+        }
+
+        int8_t tm = agent_team[idx];
+        bool is_att = (tm == att_t);
+        float ocx = is_att ? att_rx : def_rx;
+        float ocy = is_att ? att_ry : def_ry;
+        float ocz = is_att ? att_rz : def_rz;
+        float orad = is_att ? att_rr : def_rr;
+        float dx = agent_pos[idx * 3 + 0] - ocx;
+        float dy = agent_pos[idx * 3 + 1] - ocy;
+        float dz = agent_pos[idx * 3 + 2] - ocz;
+        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        bool live_team = live_ex && (tm != K_OBJ_TEAM_NONE);
+        bool in_own = live_team && (dist <= orad);
+        bool left_z = (agent_left_zone[idx] != 0u) || (live_team && (!in_own));
+        out_left_zone[idx] = left_z ? 1u : 0u;
+
+        int32_t ccap = static_cast<int32_t>(clip_cap[idx]);
+        int32_t target_res;
+        if (is_single_round[idx] != 0u) {
+            target_res = resupply_reserve;
+        } else if (ccap > 0) {
+            int32_t max_cap = ccap * max_mags;
+            target_res = (res_clamp < max_cap) ? res_clamp : max_cap;
+        } else {
+            target_res = 0;
+        }
+        bool can_h = (resupply_heal != 0) && ((la + K_OBJ_TIMER_EPS) >= resupply_health_min_age);
+        bool needs = (static_cast<int32_t>(agent_ammo_clip[idx]) < ccap) ||
+                     (static_cast<int32_t>(agent_ammo_reserve[idx]) < target_res) ||
+                     (static_cast<int32_t>(agent_frag_stock[idx]) < resupply_frag_stock) ||
+                     (can_h && (agent_health[idx] < K_OBJ_FULL_HEALTH));
+        bool do_res = in_own && (rcd <= 0.0f) && needs;
+        out_do_resupply[idx] = do_res ? 1u : 0u;
+        out_can_heal[idx] = can_h ? 1u : 0u;
+    }
+}
+"""
+
+CUDA_OBJECTIVES_CORE_SOURCE: Final[str] = _CUDA_TYPEDEFS + _CUDA_OBJECTIVES_CORE_CONSTANTS + _CUDA_OBJECTIVES_CORE_BODY
 
 
 @dataclass(frozen=True)
@@ -646,12 +990,207 @@ def cuda_outcome_reward_step(
     )
 
 
+def _prepare_obj_zone_buffers(
+    tables: SimStaticTables,
+    rules: Any,
+) -> tuple[int, int, int, jax.Array, jax.Array]:
+    zones = tables.objective_zones
+    if zones is None:
+        num_stages = int(rules.num_stages)
+        mode, cols = 0, 0
+        z_flat = jnp.zeros((1,), dtype=jnp.float32)
+    else:
+        mode = 2 if zones.ndim == 3 else 1
+        num_stages = int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
+        cols = int(zones.shape[-1])
+        z_flat = zones.astype(jnp.float32).reshape(-1)
+    flags = (
+        list(rules.stage_is_cache[:num_stages]) + [False] * max(0, num_stages - len(rules.stage_is_cache))
+        if rules.stage_is_cache
+        else [False] * num_stages
+    )
+    return num_stages, mode, cols, z_flat, jnp.asarray(flags, dtype=jnp.uint8)
+
+
+def _prepare_obj_mask_and_resupply_buffers(
+    tables: SimStaticTables,
+) -> tuple[int, int, int, jax.Array, int, int, jax.Array]:
+    mask = tables.objective_area_mask
+    if mask is None or int(mask.shape[-2]) == 0 or int(mask.shape[-1]) == 0:
+        am_mode, am_stages, am_cap = 0, 0, 0
+        am_flat = jnp.zeros((1,), dtype=jnp.uint8)
+    else:
+        am_mode = 2 if mask.ndim == 3 else 1
+        am_stages = int(mask.shape[1] if mask.ndim == 3 else mask.shape[0])
+        am_cap = int(mask.shape[-1])
+        am_flat = mask.astype(jnp.uint8).reshape(-1)
+
+    rz = tables.resupply_zones
+    if rz is None:
+        rz_mode, rz_cols = 0, 0
+        rz_flat = jnp.zeros((1,), dtype=jnp.float32)
+    else:
+        rz_mode = 2 if rz.ndim == 3 else 1
+        rz_cols = int(rz.shape[-1])
+        rz_flat = rz.astype(jnp.float32).reshape(-1)
+    return am_mode, am_stages, am_cap, am_flat, rz_mode, rz_cols, rz_flat
+
+
+def cuda_objectives_core_step(  # noqa: PLR0917
+    agents: AgentState,
+    objectives: ObjectiveState,
+    cache_damage: jax.Array,
+    tables: SimStaticTables,
+    config: SimConfig,
+    rules: Any,
+    *,
+    clip_cap: jax.Array,
+    is_single_round: jax.Array,
+) -> tuple[
+    ObjectiveState,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    int,
+]:
+    """Run the per-tick objective transitions + resupply timer/trigger check in one CUDA FFI kernel.
+
+    Returns ``(new_objectives, stage_captured, advance_stage, heal_event, round_over,
+    need_cap_lane, life_age, resupply_cd, left_resupply_zone, do_resupply, can_heal, num_stages)``.
+    """
+    batch_size, num_agents = int(agents.alive.shape[0]), int(agents.alive.shape[1])
+    total_agents = batch_size * num_agents
+    max_mags = int(agents.weapon.spare_mags.shape[-1])
+    num_stages, oz_mode, oz_cols, oz_flat, cache_flags_u8 = _prepare_obj_zone_buffers(tables, rules)
+    am_mode, am_stages, am_cap, am_flat, rz_mode, rz_cols, rz_flat = _prepare_obj_mask_and_resupply_buffers(tables)
+
+    block = 64
+    grid = (batch_size + block - 1) // block
+    out_specs = (
+        jax.ShapeDtypeStruct((batch_size,), jnp.int16),  # 0: stage
+        jax.ShapeDtypeStruct((batch_size,), jnp.float32),  # 1: progress
+        jax.ShapeDtypeStruct((batch_size,), jnp.float32),  # 2: cache_hp
+        jax.ShapeDtypeStruct((batch_size,), jnp.uint8),  # 3: counterattack
+        jax.ShapeDtypeStruct((batch_size,), jnp.int32),  # 4: counter_ticks
+        jax.ShapeDtypeStruct((batch_size,), jnp.int8),  # 5: outcome
+        jax.ShapeDtypeStruct((batch_size,), jnp.uint8),  # 6: stage_captured
+        jax.ShapeDtypeStruct((batch_size,), jnp.uint8),  # 7: advance_stage
+        jax.ShapeDtypeStruct((batch_size,), jnp.uint8),  # 8: heal_event
+        jax.ShapeDtypeStruct((batch_size,), jnp.uint8),  # 9: round_over
+        jax.ShapeDtypeStruct((batch_size,), jnp.uint8),  # 10: need_cap_lane
+        jax.ShapeDtypeStruct((total_agents,), jnp.float32),  # 11: life_age
+        jax.ShapeDtypeStruct((total_agents,), jnp.float32),  # 12: resupply_cd
+        jax.ShapeDtypeStruct((total_agents,), jnp.uint8),  # 13: left_zone
+        jax.ShapeDtypeStruct((total_agents,), jnp.uint8),  # 14: do_resupply
+        jax.ShapeDtypeStruct((total_agents,), jnp.uint8),  # 15: can_heal
+    )
+    launcher = make_cuda_ffi_call(
+        CUDA_OBJECTIVES_CORE_SOURCE,
+        CUDA_OBJECTIVES_CORE_KERNEL_NAME,
+        out_specs,
+        grid=grid,
+        block=block,
+        i32_args=(
+            batch_size,
+            num_agents,
+            num_stages,
+            oz_mode,
+            oz_cols,
+            am_mode,
+            am_stages,
+            am_cap,
+            rz_mode,
+            rz_cols,
+            int(rules.attacking_team),
+            int(rules.speedup_max),
+            1 if rules.counterattack_disable else 0,
+            int(rules.counterattack_duration_ticks),
+            int(rules.round_time_ticks),
+            1 if rules.capture_respawns else 0,
+            1 if rules.resupply_heal else 0,
+            int(rules.resupply_reserve),
+            int(rules.resupply_frag_stock),
+            max_mags,
+        ),
+        f32_args=(
+            float(config.dt),
+            float(rules.capture_time),
+            float(rules.speedup_rate),
+            float(rules.defender_clear_speedup),
+            float(rules.empty_decay_rate),
+            float(rules.initial_cache_health),
+            float(rules.default_zone_radius),
+            float(rules.resupply_health_min_age),
+        ),
+    )
+    outs = launcher(
+        agents.pos.astype(jnp.float32).reshape(total_agents, 3),
+        agents.alive.astype(jnp.uint8).reshape(total_agents),
+        agents.active_mask.astype(jnp.uint8).reshape(total_agents),
+        agents.team.astype(jnp.int8).reshape(total_agents),
+        agents.area_idx.astype(jnp.int32).reshape(total_agents),
+        agents.health.astype(jnp.float32).reshape(total_agents),
+        agents.weapon.ammo_in_clip.astype(jnp.int16).reshape(total_agents),
+        agents.weapon.ammo_reserve.astype(jnp.int16).reshape(total_agents),
+        agents.frag_stock.astype(jnp.int16).reshape(total_agents),
+        agents.life_age.astype(jnp.float32).reshape(total_agents),
+        agents.resupply_cooldown.astype(jnp.float32).reshape(total_agents),
+        agents.left_resupply_zone.astype(jnp.uint8).reshape(total_agents),
+        clip_cap.astype(jnp.int16).reshape(total_agents),
+        is_single_round.astype(jnp.uint8).reshape(total_agents),
+        objectives.stage.astype(jnp.int16).reshape(batch_size),
+        objectives.capture_progress.astype(jnp.float32).reshape(batch_size),
+        objectives.cache_health.astype(jnp.float32).reshape(batch_size),
+        objectives.counterattack.astype(jnp.uint8).reshape(batch_size),
+        objectives.counter_ticks.astype(jnp.int32).reshape(batch_size),
+        objectives.outcome.astype(jnp.int8).reshape(batch_size),
+        cache_damage.astype(jnp.float32).reshape(batch_size),
+        oz_flat,
+        cache_flags_u8,
+        am_flat,
+        rz_flat,
+    )
+    ba = (batch_size, num_agents)
+    new_objectives = objectives._replace(
+        stage=outs[0],
+        capture_progress=outs[1],
+        cache_health=outs[2],
+        counterattack=(outs[3] != jnp.uint8(0)),
+        counter_ticks=outs[4],
+        outcome=outs[5],
+    )
+    return (
+        new_objectives,
+        outs[6] != jnp.uint8(0),
+        outs[7] != jnp.uint8(0),
+        outs[8] != jnp.uint8(0),
+        outs[9] != jnp.uint8(0),
+        outs[10] != jnp.uint8(0),
+        outs[11].reshape(ba),
+        outs[12].reshape(ba),
+        (outs[13] != jnp.uint8(0)).reshape(ba),
+        (outs[14] != jnp.uint8(0)).reshape(ba),
+        (outs[15] != jnp.uint8(0)).reshape(ba),
+        num_stages,
+    )
+
+
 __all__ = [
     "CUDA_DOORS_BREAKABLES_KERNEL_NAME",
     "CUDA_DOORS_BREAKABLES_SOURCE",
+    "CUDA_OBJECTIVES_CORE_KERNEL_NAME",
+    "CUDA_OBJECTIVES_CORE_SOURCE",
     "CUDA_OUTCOME_REWARD_KERNEL_NAME",
     "CUDA_OUTCOME_REWARD_SOURCE",
     "CudaPipelineBuilder",
     "cuda_doors_breakables_step",
+    "cuda_objectives_core_step",
     "cuda_outcome_reward_step",
 ]

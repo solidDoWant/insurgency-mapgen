@@ -852,12 +852,10 @@ def make_cuda_ffi_call(
     if i64_args:
         attrs["i64_args"] = np.asarray(i64_args, dtype=np.int64)
 
-    call = jax.ffi.ffi_call(
-        target,
-        result_shape_dtypes,
-        vmap_method=vmap_method,
-        input_output_aliases=dict(input_output_aliases) if input_output_aliases else None,
-    )
+    ffi_kwargs: dict[str, Any] = {"vmap_method": vmap_method}
+    if input_output_aliases:
+        ffi_kwargs["input_output_aliases"] = dict(input_output_aliases)
+    call = jax.ffi.ffi_call(target, result_shape_dtypes, **ffi_kwargs)
 
     def _invoke(*inputs: jax.Array) -> Any:
         return call(*inputs, **attrs)

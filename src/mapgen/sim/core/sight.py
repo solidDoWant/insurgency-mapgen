@@ -27,7 +27,7 @@ from scipy.ndimage import distance_transform_edt
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.constants import TICK
 from mapgen.sim.core._cuda_ffi import cuda_ffi_available
-from mapgen.sim.core._cuda_perception import cuda_perception_los
+from mapgen.sim.core._cuda_perception import cuda_perception_los, cuda_perception_step_pipeline
 from mapgen.sim.core.bvh import SightBVH, bvh_segments_blocked
 from mapgen.sim.core.doors import (
     active_breakable_blocks,
@@ -1506,6 +1506,75 @@ def _resolve_obscurants_and_solids(
     return smoke_blocked | fire_blocked, _dynamic_solid_blocks_pairs(eyes, world, tables)
 
 
+def _resolve_ray_refresh_stride(
+    config: SimConfig,
+    ray_refresh_stride: int | None,
+    full_refresh_mask: jax.Array | None,
+) -> int:
+    if ray_refresh_stride is not None:
+        return max(1, int(ray_refresh_stride))
+    if config.npc_ray_refresh_stride > 1 and full_refresh_mask is not None:
+        return int(config.npc_ray_refresh_stride)
+    return int(config.ray_refresh_stride)
+
+
+def _step_perception_cuda_pipeline(  # noqa: PLR0917
+    key: jax.Array,
+    agents: AgentState,
+    perception: PerceptionState,
+    world: WorldDynamicState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    cur_tick: jax.Array,
+    sight_range: float,
+    fov_deg: float,
+    smoke_radius: float,
+    smoke_life: int,
+    fire_radius: float,
+    flash_full_ticks: int,
+    ray_refresh_stride: int | None,
+    full_refresh_mask: jax.Array | None,
+    origin_xy: jax.Array | None,
+    cell_size: float,
+    full_light: float,
+    dark_miss_max: float,
+    low_light_strength: float,
+    scripted_viewer_mask: jax.Array | None,
+) -> PerceptionState:
+    smoke_radii = _smoke_sphere_radius(world.smoke_ttl, smoke_radius, smoke_life)
+    perc_out = cuda_perception_step_pipeline(
+        key,
+        agents,
+        perception,
+        world,
+        tables,
+        config,
+        cur_tick=cur_tick,
+        sight_range=sight_range,
+        fov_deg=fov_deg,
+        smoke_radii=smoke_radii,
+        fire_radius=fire_radius,
+        flash_full_ticks=flash_full_ticks,
+        full_light=full_light,
+        dark_miss_max=dark_miss_max,
+        low_light_strength=low_light_strength,
+        scripted_viewer_mask=scripted_viewer_mask,
+    )
+    next_ray_ring = _refresh_ray_rings(
+        perc_out.ray_ring,
+        agents,
+        tables,
+        config,
+        cur_tick=cur_tick,
+        origin_xy=origin_xy,
+        cell_size=cell_size,
+        ray_refresh_stride=_resolve_ray_refresh_stride(config, ray_refresh_stride, full_refresh_mask),
+        full_refresh_mask=full_refresh_mask,
+    )
+    return perc_out._replace(ray_ring=next_ray_ring.astype(jnp.float32))
+
+
 def step_perception(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -1547,6 +1616,34 @@ def step_perception(  # noqa: PLR0917
     cur_tick = jnp.zeros((batch,), dtype=jnp.int32) if tick is None else tick.astype(jnp.int32)
     cur_tick = jnp.broadcast_to(cur_tick, (batch,)) if cur_tick.ndim == 0 else cur_tick
 
+    use_cuda_ffi = (
+        use_pallas is None and not pallas_interpret and (not bool(jax.config.jax_disable_jit)) and cuda_ffi_available()
+    )
+    if use_cuda_ffi and gear is None:
+        return _step_perception_cuda_pipeline(
+            key,
+            agents,
+            perception,
+            world,
+            tables,
+            config,
+            cur_tick=cur_tick,
+            sight_range=sight_range,
+            fov_deg=fov_deg,
+            smoke_radius=smoke_radius,
+            smoke_life=smoke_life,
+            fire_radius=fire_radius,
+            flash_full_ticks=flash_full_ticks,
+            ray_refresh_stride=ray_refresh_stride,
+            full_refresh_mask=full_refresh_mask,
+            origin_xy=origin_xy,
+            cell_size=cell_size,
+            full_light=full_light,
+            dark_miss_max=dark_miss_max,
+            low_light_strength=low_light_strength,
+            scripted_viewer_mask=scripted_viewer_mask,
+        )
+
     live = agents.alive & agents.active_mask
     eyes = _agent_eyes(agents)
 
@@ -1573,9 +1670,6 @@ def step_perception(  # noqa: PLR0917
         in_range = dist_sq <= jnp.float32(sight_range * sight_range)
     in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg, diff=diff, dist_sq=dist_sq)
 
-    use_cuda_ffi = (
-        use_pallas is None and not pallas_interpret and (not bool(jax.config.jax_disable_jit)) and cuda_ffi_available()
-    )
     if use_cuda_ffi:
         smoke_radii = _smoke_sphere_radius(world.smoke_ttl, smoke_radius, smoke_life)
         obscured, solid_blocked, bvh_blocked = cuda_perception_los(
@@ -1669,12 +1763,6 @@ def step_perception(  # noqa: PLR0917
     next_last_tick = jnp.where(new_sight, cur_tick[:, None, None], perception.last_seen_tick.astype(jnp.int32))
 
     # Optional staggered SDF ray-ring refresh.
-    if ray_refresh_stride is not None:
-        effective_ray_stride = max(1, int(ray_refresh_stride))
-    elif config.npc_ray_refresh_stride > 1 and full_refresh_mask is not None:
-        effective_ray_stride = int(config.npc_ray_refresh_stride)
-    else:
-        effective_ray_stride = int(config.ray_refresh_stride)
     next_ray_ring = _refresh_ray_rings(
         perception.ray_ring.astype(jnp.float32),
         agents,
@@ -1683,7 +1771,7 @@ def step_perception(  # noqa: PLR0917
         cur_tick=cur_tick,
         origin_xy=origin_xy,
         cell_size=cell_size,
-        ray_refresh_stride=effective_ray_stride,
+        ray_refresh_stride=_resolve_ray_refresh_stride(config, ray_refresh_stride, full_refresh_mask),
         full_refresh_mask=full_refresh_mask,
     )
 
