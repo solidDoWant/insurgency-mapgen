@@ -18,6 +18,8 @@ import jax.numpy as jnp
 
 from mapgen.sim import theater_reads, weapon_slots
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._cuda_ballistics import cuda_ballistics_step, supports_cuda_ballistics
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
 from mapgen.sim.core.ballistics_pallas import (
     _prepare_ballistics_obstacles,
     ballistics_damage_and_accumulate_pallas,
@@ -2626,6 +2628,22 @@ def _resolve_pairwise_hits_pallas(
     )
 
 
+def _resolve_use_cuda_ffi(
+    use_pallas: bool | None,
+    pallas_interpret: bool,
+    tables: SimStaticTables,
+    num_agents: int,
+) -> bool:
+    """Resolve whether ``step_ballistics`` should dispatch to the fused CUDA FFI kernel."""
+    return (
+        use_pallas is None
+        and not pallas_interpret
+        and (not bool(jax.config.jax_disable_jit))
+        and cuda_ffi_available()
+        and supports_cuda_ballistics(tables, num_agents)
+    )
+
+
 def step_ballistics(  # noqa: PLR0917
     key: jax.Array,
     agents: AgentState,
@@ -2646,12 +2664,27 @@ def step_ballistics(  # noqa: PLR0917
     """Advance weapon states and resolve one tick of pairwise ballistics combat.
 
     Pure JAX, branchless over agents and batch lanes, with strictly 32-bit or narrower
-    numeric dtypes. Automatically dispatches pairwise hit selection and damage/suppression
-    accumulation to fused Pallas-Triton GPU kernels when ``tables.sight_bvh`` is present
-    and Pallas-Triton is available.
+    numeric dtypes. Automatically dispatches to the fused native CUDA C++ FFI kernel
+    (or Pallas-Triton fallback) when ``tables.sight_bvh`` is present on GPU backends.
     """
-    dt = jnp.asarray(config.dt, dtype=jnp.float32)
     wt = _resolve_tables(tables)
+    if int(agents.alive.size) > 0 and _resolve_use_cuda_ffi(
+        use_pallas, pallas_interpret, tables, int(agents.alive.shape[1])
+    ):
+        return cuda_ballistics_step(
+            key,
+            agents,
+            action,
+            tables,
+            config,
+            wt=wt,
+            world=world,
+            attacking_team=attacking_team,
+            stage_idx=stage_idx,
+            will_start_throw=will_start_throw,
+        )
+
+    dt = jnp.asarray(config.dt, dtype=jnp.float32)
 
     weapon_mid, wid, fired, _, melee_struck = _update_weapon_lifecycle(
         agents,
