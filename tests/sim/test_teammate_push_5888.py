@@ -1,4 +1,4 @@
-"""Unit tests for Issue #5888: stock-bot-only soft teammate separation push."""
+"""Unit tests for stock-bot-only soft teammate separation push."""
 
 from __future__ import annotations
 
