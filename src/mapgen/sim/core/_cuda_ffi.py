@@ -19,10 +19,12 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import hashlib
+import importlib.util
 import logging
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -273,7 +275,7 @@ class _FfiRuntimeState:
         self.lib_handle: ctypes.CDLL | None = None
         self.lib_path: Path | None = None
         self.registered: bool = False
-        self.gxx_version: str | None = None
+        self.cxx_version_cache: dict[tuple[str, ...], str] = {}
 
 
 _STATE: Final = _FfiRuntimeState()
@@ -292,22 +294,40 @@ def ffi_cache_dir() -> Path | None:
     return target
 
 
-def _gxx_version() -> str:
-    if _STATE.gxx_version is not None:
-        return _STATE.gxx_version
-    gxx = shutil.which("g++")
-    if gxx is None:
-        _STATE.gxx_version = ""
+def detect_cxx_compiler() -> tuple[str, ...] | None:
+    """Detect an available C++ compiler command prefix in preference order.
+
+    Order: ``g++``, ``clang++``, ``zig c++``, ``python -m ziglang c++``.
+    """
+    for exe in ("g++", "clang++"):
+        found = shutil.which(exe)
+        if found is not None:
+            return (found,)
+    zig = shutil.which("zig")
+    if zig is not None:
+        return (zig, "c++")
+    if importlib.util.find_spec("ziglang") is not None:
+        return (sys.executable, "-m", "ziglang", "c++")
+    return None
+
+
+def _cxx_version(compiler: tuple[str, ...] | None) -> str:
+    if compiler is None:
         return ""
+    cached = _STATE.cxx_version_cache.get(compiler)
+    if cached is not None:
+        return cached
     try:
-        out = subprocess.check_output([gxx, "--version"], text=True, stderr=subprocess.STDOUT, timeout=10)
-        _STATE.gxx_version = out.splitlines()[0].strip() if out else gxx
+        out = subprocess.check_output([*compiler, "--version"], text=True, stderr=subprocess.STDOUT, timeout=15)
+        version = out.splitlines()[0].strip() if out else " ".join(compiler)
     except (OSError, subprocess.SubprocessError):
-        _STATE.gxx_version = ""
-    return _STATE.gxx_version
+        version = ""
+    _STATE.cxx_version_cache[compiler] = version
+    return version
 
 
-def _ffi_source_digest() -> str:
+def _ffi_source_digest(compiler: tuple[str, ...] | None = None) -> str:
+    resolved = detect_cxx_compiler() if compiler is None else compiler
     include_dir = Path(jax.ffi.include_dir())
     c_api_path = include_dir / "xla" / "ffi" / "api" / "c_api.h"
     header_bytes = b""
@@ -315,7 +335,7 @@ def _ffi_source_digest() -> str:
         header_bytes = c_api_path.read_bytes()
     h = hashlib.sha256()
     h.update(b"mapgen_cuda_ffi_v1\n")
-    h.update(_gxx_version().encode("utf-8"))
+    h.update(_cxx_version(resolved).encode("utf-8"))
     h.update(b"\n")
     h.update(header_bytes)
     h.update(b"\n")
@@ -323,28 +343,30 @@ def _ffi_source_digest() -> str:
     return h.hexdigest()[:24]
 
 
-def _cached_so_path() -> Path | None:
+def _cached_so_path(compiler: tuple[str, ...] | None = None) -> Path | None:
     cache = ffi_cache_dir()
     if cache is None:
         return None
-    return cache / f"mapgen_cuda_ffi_{_ffi_source_digest()}.so"
+    return cache / f"mapgen_cuda_ffi_{_ffi_source_digest(compiler)}.so"
 
 
 def build_ffi_library() -> Path:
-    """Compile (or reuse disk-cached) C++ XLA FFI trampoline shared library via ``g++``."""
+    """Compile (or reuse disk-cached) C++ XLA FFI trampoline shared library."""
     with _STATE.lock:
         if _STATE.lib_path is not None and _STATE.lib_path.is_file():
             return _STATE.lib_path
-        so_path = _cached_so_path()
+        compiler = detect_cxx_compiler()
+        so_path = _cached_so_path(compiler)
         if so_path is None:
             raise RuntimeError("No writable cache directory available for mapgen CUDA FFI library")
         if so_path.is_file():
             _STATE.lib_path = so_path
             return so_path
 
-        gxx = shutil.which("g++")
-        if gxx is None:
-            raise RuntimeError("g++ is required to compile the mapgen CUDA FFI trampoline library")
+        if compiler is None:
+            raise RuntimeError(
+                "A C++ compiler (g++, clang++, zig c++, or ziglang) is required to compile the CUDA FFI trampoline"
+            )
         include_dir = Path(jax.ffi.include_dir())
         if not (include_dir / "xla" / "ffi" / "api" / "c_api.h").is_file():
             raise RuntimeError(f"XLA FFI headers not found under {include_dir}")
@@ -355,7 +377,7 @@ def build_ffi_library() -> Path:
         try:
             src_path.write_text(_FFI_CPP_SOURCE, encoding="utf-8")
             cmd = [
-                gxx,
+                *compiler,
                 "-shared",
                 "-fPIC",
                 "-O2",
@@ -366,7 +388,7 @@ def build_ffi_library() -> Path:
                 str(src_path),
                 "-ldl",
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
             if res.returncode != 0:
                 raise RuntimeError(f"Failed to compile CUDA FFI trampoline (rc={res.returncode}):\n{res.stderr}")
             tmp_so.replace(so_path)
@@ -417,11 +439,12 @@ def cuda_ffi_available() -> bool:
         is_gpu = False
     if not (is_gpu and cuda_available()):
         return False
-    so_path = _cached_so_path()
+    compiler = detect_cxx_compiler()
+    so_path = _cached_so_path(compiler)
     if so_path is not None and so_path.is_file():
         return True
     include_dir = Path(jax.ffi.include_dir())
-    return shutil.which("g++") is not None and (include_dir / "xla" / "ffi" / "api" / "c_api.h").is_file()
+    return compiler is not None and (include_dir / "xla" / "ffi" / "api" / "c_api.h").is_file()
 
 
 def _cuda_fn_ptr(fn: CudaFunction) -> int:
@@ -485,6 +508,7 @@ __all__ = [
     "CUDA_FFI_TARGET",
     "build_ffi_library",
     "cuda_ffi_available",
+    "detect_cxx_compiler",
     "ensure_ffi_registered",
     "ffi_cache_dir",
     "load_ffi_library",

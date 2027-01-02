@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+import importlib.util
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from mapgen.sim._cuda_nvrtc import compile_module, cuda_available
 from mapgen.sim.core._cuda_ffi import (
     build_ffi_library,
     cuda_ffi_available,
+    detect_cxx_compiler,
     load_ffi_library,
 )
 from mapgen.sim.core._cuda_perception import (
@@ -287,7 +290,26 @@ def test_cuda_ffi_env_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cuda_ffi_available() is False
 
 
-@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
+def test_detect_cxx_compiler_fallback_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compiler auto-detection follows g++ -> clang++ -> zig c++ -> python -m ziglang c++ -> None."""
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}" if name == "g++" else None)
+    assert detect_cxx_compiler() == ("/usr/bin/g++",)
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}" if name == "clang++" else None)
+    assert detect_cxx_compiler() == ("/usr/bin/clang++",)
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/zig" if name == "zig" else None)
+    assert detect_cxx_compiler() == ("/usr/bin/zig", "c++")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "ziglang" else None)
+    assert detect_cxx_compiler() == (sys.executable, "-m", "ziglang", "c++")
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    assert detect_cxx_compiler() is None
+
+
+@pytest.mark.skipif(detect_cxx_compiler() is None, reason="No C++ compiler available")
 def test_ffi_trampoline_compiles_and_answers_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Compile the real C++ FFI trampoline via ``g++`` and verify the XLA FFI metadata handshake."""
     monkeypatch.setenv("MAPGEN_CUDA_FFI_CACHE_DIR", str(tmp_path))
