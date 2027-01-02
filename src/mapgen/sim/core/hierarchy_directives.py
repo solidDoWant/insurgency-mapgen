@@ -27,8 +27,8 @@ from mapgen.sim.core.explosives import (
     latch_ordered_utility_kind,
     underbarrel_ordnance_kind,
 )
-from mapgen.sim.core.movement import wrap_yaw
-from mapgen.sim.core.state import STANCE_STAND, TEAM_NONE, BucketCaps, SimState, SimStaticTables
+from mapgen.sim.core.movement import _lookup_area_grid_candidates, wrap_yaw
+from mapgen.sim.core.state import NO_INDEX, STANCE_STAND, TEAM_NONE, BucketCaps, SimState, SimStaticTables, valid_mask
 from mapgen.sim.core.step_obs import l0_obs_dim, obs_dim
 from mapgen.sim.env_contract import (
     ArraySpec,
@@ -107,6 +107,7 @@ _L2_ORDER_HOLD_BONUS: Final[float] = 0.002
 _L2_ORDER_ARRIVE_RADIUS: Final[float] = 128.0
 _L2_ORDER_LEAVE_MAX_DIST: Final[float] = 1024.0
 _L2_ORDER_RENEW_TICKS: Final[int] = 180
+_NAV_DIST_FINITE_LIMIT: Final[float] = 1e8
 
 
 class L1Directive(NamedTuple):
@@ -746,6 +747,147 @@ def _directive_utility_obedience_term(
     return jnp.where(has_dir.astype(jnp.bool_) & did_deploy, raw, jnp.float32(0.0)).astype(jnp.float32)
 
 
+def _resolve_target_area_xy(
+    target_xy: jax.Array,
+    tables: SimStaticTables,
+) -> jax.Array:
+    """Snap ``target_xy`` ``float32[B, M, 2]`` to the nearest valid nav area ``int32[B, M]``."""
+    batch_size = int(target_xy.shape[0])
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    if area_cap == 0:
+        return jnp.full(target_xy.shape[:-1], NO_INDEX, dtype=jnp.int32)
+
+    num_areas = tables.num_areas.astype(jnp.int32)
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+
+    if tables.area_grid is not None and tables.area_grid_meta is not None:
+        cands = _lookup_area_grid_candidates(target_xy, tables.area_grid, tables.area_grid_meta)
+        num_areas_bmk = num_areas if num_areas.ndim == 0 else num_areas[:, None, None]
+        cand_valid = (cands >= 0) & (cands < num_areas_bmk) & (cands < area_cap)
+        safe_cands = jnp.clip(cands, 0, area_cap - 1)
+        cand_xy = centers[b_idx[:, :, None], safe_cands, :2] if centers.ndim == 3 else centers[safe_cands, :2]
+        diff = target_xy[:, :, None, :] - cand_xy
+        d2 = diff[..., 0] * diff[..., 0] + diff[..., 1] * diff[..., 1]
+        best_k = jnp.argmin(jnp.where(cand_valid, d2, jnp.float32(jnp.inf)), axis=-1)
+        chosen = jnp.take_along_axis(cands, best_k[..., None], axis=-1)[..., 0]
+        return jnp.where(jnp.any(cand_valid, axis=-1), chosen, jnp.int32(NO_INDEX)).astype(jnp.int32)
+
+    area_valid = valid_mask(num_areas, area_cap)
+    valid_bmn = area_valid[:, None, :] if area_valid.ndim == 2 else area_valid[None, None, :]
+    centers_xy = centers[:, None, :, :2] if centers.ndim == 3 else centers[None, None, :, :2]
+    diff = target_xy[:, :, None, :] - centers_xy
+    d2 = diff[..., 0] * diff[..., 0] + diff[..., 1] * diff[..., 1]
+    best = jnp.argmin(jnp.where(valid_bmn, d2, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+    return jnp.where(jnp.any(valid_bmn, axis=-1), best, jnp.int32(NO_INDEX)).astype(jnp.int32)
+
+
+def _smooth_route_distance_bm(
+    pos_xy: jax.Array,
+    cur_area: jax.Array,
+    target_xy: jax.Array,
+    target_area: jax.Array,
+    tables: SimStaticTables,
+) -> tuple[jax.Array, jax.Array]:
+    """Compute smooth nav-route distance ``float32[B, M]`` and reachability ``bool[B, M]``.
+
+    Uses straight-line ``hypot`` when ``cur_area == target_area`` so distance smoothly
+    approaches ``0.0`` at ``target_xy``; otherwise uses
+    ``hypot(pos_xy, center(next_area)) + walk_dist[next_area, target_area]``.
+    Unreachable targets return ``(0.0, False)`` with no ``NaN`` or ``inf``.
+    """
+    straight = jnp.hypot(pos_xy[..., 0] - target_xy[..., 0], pos_xy[..., 1] - target_xy[..., 1])
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
+    walk_cap = min(int(tables.walk_dist.shape[-1]), int(tables.walk_next.shape[-1]))
+    if area_cap == 0 or walk_cap == 0:
+        return straight, jnp.ones(cur_area.shape, dtype=jnp.bool_)
+
+    batch_size = int(pos_xy.shape[0])
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    num_areas = tables.num_areas.astype(jnp.int32)
+    num_areas_bm = num_areas if num_areas.ndim == 0 else num_areas[:, None]
+
+    cur_i = cur_area.astype(jnp.int32)
+    tgt_i = target_area.astype(jnp.int32)
+    cur_valid = (cur_i >= 0) & (cur_i < num_areas_bm) & (cur_i < walk_cap)
+    tgt_valid = (tgt_i >= 0) & (tgt_i < num_areas_bm) & (tgt_i < walk_cap)
+    same_area = cur_valid & tgt_valid & (cur_i == tgt_i)
+
+    safe_cur = jnp.clip(cur_i, 0, walk_cap - 1)
+    safe_tgt = jnp.clip(tgt_i, 0, walk_cap - 1)
+    if tables.walk_next.ndim == 3:
+        next_area = tables.walk_next[b_idx, safe_cur, safe_tgt].astype(jnp.int32)
+    else:
+        next_area = tables.walk_next[safe_cur, safe_tgt].astype(jnp.int32)
+
+    next_valid = (next_area >= 0) & (next_area < num_areas_bm) & (next_area < area_cap) & (next_area < walk_cap)
+    safe_next = jnp.clip(next_area, 0, min(area_cap, walk_cap) - 1)
+    next_center_xy = centers[b_idx, safe_next, :2] if centers.ndim == 3 else centers[safe_next, :2]
+
+    if tables.walk_dist.ndim == 3:
+        cur_walk = tables.walk_dist[b_idx, safe_cur, safe_tgt].astype(jnp.float32)
+        rem_walk = tables.walk_dist[b_idx, safe_next, safe_tgt].astype(jnp.float32)
+    else:
+        cur_walk = tables.walk_dist[safe_cur, safe_tgt].astype(jnp.float32)
+        rem_walk = tables.walk_dist[safe_next, safe_tgt].astype(jnp.float32)
+
+    walk_ok = (
+        cur_valid
+        & tgt_valid
+        & next_valid
+        & jnp.isfinite(cur_walk)
+        & (cur_walk < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+        & jnp.isfinite(rem_walk)
+        & (rem_walk < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+    )
+    dist_to_next = jnp.hypot(pos_xy[..., 0] - next_center_xy[..., 0], pos_xy[..., 1] - next_center_xy[..., 1])
+    safe_rem = jnp.where(walk_ok, rem_walk, jnp.float32(0.0))
+    route_dist = jnp.where(same_area, straight, jnp.where(walk_ok, dist_to_next + safe_rem, jnp.float32(0.0)))
+    reachable = same_area | walk_ok
+    return route_dist.astype(jnp.float32), reachable
+
+
+def _order_route_progress(
+    prev_xy: jax.Array,
+    next_xy: jax.Array,
+    prev_area: jax.Array,
+    next_area: jax.Array,
+    target_xy: jax.Array,
+    *,
+    tables: SimStaticTables | None,
+    delta_clip: float,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Compute clipped smooth route-distance progress ``(dist_delta, next_dist, reachable)``.
+
+    Accepts either single-agent ``[B, 2]`` / ``[B]`` or multi-agent ``[B, M, 2]`` / ``[B, M]``
+    inputs and preserves the leading shape. Falls back to straight-line ``hypot`` when
+    ``tables is None``.
+    """
+    squeeze_m = prev_xy.ndim == 2
+    if tables is None:
+        prev_d = jnp.hypot(prev_xy[..., 0] - target_xy[..., 0], prev_xy[..., 1] - target_xy[..., 1])
+        next_d = jnp.hypot(next_xy[..., 0] - target_xy[..., 0], next_xy[..., 1] - target_xy[..., 1])
+        delta = jnp.clip(prev_d - next_d, jnp.float32(-delta_clip), jnp.float32(delta_clip))
+        return delta.astype(jnp.float32), next_d.astype(jnp.float32), jnp.ones(prev_d.shape, dtype=jnp.bool_)
+
+    p_xy = prev_xy[:, None, :] if squeeze_m else prev_xy
+    n_xy = next_xy[:, None, :] if squeeze_m else next_xy
+    p_area = prev_area[:, None] if squeeze_m else prev_area
+    n_area = next_area[:, None] if squeeze_m else next_area
+    t_xy = target_xy[:, None, :] if squeeze_m else target_xy
+
+    target_area = _resolve_target_area_xy(t_xy, tables)
+    prev_d, prev_reach = _smooth_route_distance_bm(p_xy, p_area, t_xy, target_area, tables)
+    next_d, next_reach = _smooth_route_distance_bm(n_xy, n_area, t_xy, target_area, tables)
+    both_reach = prev_reach & next_reach
+    raw_delta = jnp.where(both_reach, prev_d - next_d, jnp.float32(0.0))
+    delta = jnp.clip(raw_delta, jnp.float32(-delta_clip), jnp.float32(delta_clip))
+    if squeeze_m:
+        return delta[:, 0].astype(jnp.float32), next_d[:, 0].astype(jnp.float32), both_reach[:, 0]
+    return delta.astype(jnp.float32), next_d.astype(jnp.float32), both_reach
+
+
 def _directive_obedience_shaping(
     prev_state: SimState,
     next_state: SimState,
@@ -754,6 +896,7 @@ def _directive_obedience_shaping(
     *,
     controlled_agent: int,
     scale: float,
+    tables: SimStaticTables | None = None,
     already_fulfilled: jax.Array | None = None,
     no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
     no_vis_spin_penalty_free_err_deg: float = _NO_VIS_SPIN_PENALTY_FREE_ERR_DEG,
@@ -765,7 +908,7 @@ def _directive_obedience_shaping(
 ) -> jax.Array:
     """Compute per-lane dense obedience shaping for standalone goal-conditioned L0 training.
 
-    Rewards world-XY progress toward ``directive.target_xy``, watch-yaw / level-pitch
+    Rewards smooth nav-route progress toward ``directive.target_xy``, watch-yaw / level-pitch
     alignment when no enemy is visible, and frag-throw obedience to ``directive.utility_intent``,
     while penalizing extreme pitch without visible enemies and commanding movement while stuck.
     """
@@ -776,12 +919,15 @@ def _directive_obedience_shaping(
     target_xy = directive.target_xy[:, controlled_agent, :].astype(jnp.float32)
     prev_xy = prev_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
     next_xy = next_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
-    prev_dist = jnp.hypot(prev_xy[:, 0] - target_xy[:, 0], prev_xy[:, 1] - target_xy[:, 1])
     next_dist = jnp.hypot(next_xy[:, 0] - target_xy[:, 0], next_xy[:, 1] - target_xy[:, 1])
-    dist_delta = jnp.clip(
-        prev_dist - next_dist,
-        jnp.float32(-_DIRECTIVE_MOVE_DELTA_CLIP),
-        jnp.float32(_DIRECTIVE_MOVE_DELTA_CLIP),
+    dist_delta, _, _ = _order_route_progress(
+        prev_xy,
+        next_xy,
+        prev_ag.area_idx[:, controlled_agent],
+        next_ag.area_idx[:, controlled_agent],
+        target_xy,
+        tables=tables,
+        delta_clip=_DIRECTIVE_MOVE_DELTA_CLIP,
     )
     urgency = jnp.clip(directive.urgency[:, controlled_agent].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
     move_rew = jnp.where(
@@ -1186,6 +1332,7 @@ def wrap_level0_env_with_synthetic_directives(
                     action,
                     controlled_agent=controlled_agent,
                     scale=directive_reward_scale,
+                    tables=tables,
                     already_fulfilled=eff_already_fulfilled,
                     no_vis_spin_penalty=no_vis_spin_penalty,
                     no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
@@ -1334,14 +1481,17 @@ def _l2_order_progress_reward(
     next_state: SimState,
     orders: BotOrder,
     *,
+    tables: SimStaticTables | None = None,
     n_att: int | None = None,
     controlled_agent: int = 0,
     scale: float = 1.0,
 ) -> jax.Array:
     """Compute per-tick outcome-based order-progress reward for L2-order-conditioned L1 training.
 
-    Returns ``float32[B, n_att]`` when ``n_att is not None`` or ``float32[B]`` in single-agent
-    mode. Zero when ``orders.has_order`` is ``False`` or the agent is not alive.
+    Measures progress along the smooth nav-graph route when ``tables`` is provided (falling back
+    to straight-line ``hypot`` when ``tables is None``). Returns ``float32[B, n_att]`` when
+    ``n_att is not None`` or ``float32[B]`` in single-agent mode. Zero when ``orders.has_order``
+    is ``False``, the target is unreachable, or the agent is not alive.
     """
     prev_ag = prev_state.agents
     next_ag = next_state.agents
@@ -1353,6 +1503,8 @@ def _l2_order_progress_reward(
         urgency = orders.urgency[:, :n_att].astype(jnp.float32)
         prev_xy = prev_ag.pos[:, :n_att, :2].astype(jnp.float32)
         next_xy = next_ag.pos[:, :n_att, :2].astype(jnp.float32)
+        prev_area = prev_ag.area_idx[:, :n_att]
+        next_area = next_ag.area_idx[:, :n_att]
     else:
         alive = (
             prev_ag.alive[:, controlled_agent]
@@ -1365,13 +1517,17 @@ def _l2_order_progress_reward(
         urgency = orders.urgency[:, controlled_agent].astype(jnp.float32)
         prev_xy = prev_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
         next_xy = next_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
+        prev_area = prev_ag.area_idx[:, controlled_agent]
+        next_area = next_ag.area_idx[:, controlled_agent]
 
-    prev_dist = jnp.hypot(prev_xy[..., 0] - target_xy[..., 0], prev_xy[..., 1] - target_xy[..., 1])
-    next_dist = jnp.hypot(next_xy[..., 0] - target_xy[..., 0], next_xy[..., 1] - target_xy[..., 1])
-    dist_delta = jnp.clip(
-        prev_dist - next_dist,
-        jnp.float32(-_L2_ORDER_DELTA_CLIP),
-        jnp.float32(_L2_ORDER_DELTA_CLIP),
+    dist_delta, next_dist, reachable = _order_route_progress(
+        prev_xy,
+        next_xy,
+        prev_area,
+        next_area,
+        target_xy,
+        tables=tables,
+        delta_clip=_L2_ORDER_DELTA_CLIP,
     )
     urg_weight = jnp.float32(0.5) + jnp.float32(0.5) * jnp.clip(urgency, jnp.float32(0.0), jnp.float32(1.0))
 
@@ -1401,7 +1557,7 @@ def _l2_order_progress_reward(
         leave_rew,
         jnp.where(is_hold, hold_rew, approach_rew + take_bonus),
     )
-    return jnp.where(alive & has_order, raw_rew * jnp.float32(scale), jnp.float32(0.0)).astype(jnp.float32)
+    return jnp.where(alive & has_order & reachable, raw_rew * jnp.float32(scale), jnp.float32(0.0)).astype(jnp.float32)
 
 
 def _maybe_renew_l2_orders(
@@ -1439,6 +1595,7 @@ def _apply_l2_order_step_obs_and_reward(
     include_l2_order: bool,
     n_att: int | None,
     controlled_agent: int = 0,
+    tables: SimStaticTables | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Append projected L2 order suffix to obs and add order-progress reward when enabled."""
     if not include_l2_order:
@@ -1447,6 +1604,7 @@ def _apply_l2_order_step_obs_and_reward(
         prev_state,
         stepped_state,
         orders,
+        tables=tables,
         n_att=n_att,
         controlled_agent=controlled_agent,
     )
