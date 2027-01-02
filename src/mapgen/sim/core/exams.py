@@ -67,6 +67,9 @@ from mapgen.sim.core.exams_l0 import (
     _NO_VIS_PITCH_LIMIT_DEG,  # noqa: F401
     _SHOT_FIRED_COST,  # noqa: F401
     _TACTICAL_RELOAD_START_COST,  # noqa: F401
+    MULTI_THREAT_MATCHUPS,
+    MULTI_THREAT_MAX_AGENTS,
+    L0MultiThreatMetrics,
     L0ObedienceMetrics,
     _CombatExamCarry,  # noqa: F401
     _compute_duel_step_outcome,  # noqa: F401
@@ -76,6 +79,8 @@ from mapgen.sim.core.exams_l0 import (
     _validate_combat_env_args,  # noqa: F401
     evaluate_l0_combat_on_map,
     evaluate_l0_directive_on_map,
+    evaluate_l0_multi_threat_exam,
+    evaluate_l0_multi_threat_on_map,
     evaluate_l0_obedience_exam,
     evaluate_l0_obedience_on_map,
     make_l0_combat_env_from_map_spec,
@@ -304,17 +309,22 @@ __all__ = [
     "DEFAULT_EARLY_STOP_CONFIG",
     "DEFAULT_EXAM_CONFIG",
     "DEFAULT_EXAM_MAX_TICKS",
+    "MULTI_THREAT_MATCHUPS",
+    "MULTI_THREAT_MAX_AGENTS",
     "CoreExamConfig",
     "CoreExamMetrics",
     "EarlyStopConfig",
     "EarlyStopDecision",
     "EarlyStopTracker",
     "ExamMode",
+    "L0MultiThreatMetrics",
     "L0ObedienceMetrics",
     "L1ObedienceMetrics",
     "L2NoOrderBaselineCache",
     "evaluate_l0_combat_on_map",
     "evaluate_l0_directive_on_map",
+    "evaluate_l0_multi_threat_exam",
+    "evaluate_l0_multi_threat_on_map",
     "evaluate_l0_obedience_exam",
     "evaluate_l0_obedience_on_map",
     "evaluate_l1_obedience_exam",

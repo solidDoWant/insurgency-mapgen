@@ -40,6 +40,7 @@ from _common import (  # noqa: E402
     discover_maps,
     evaluate_cached_l0_combat_exam,
     evaluate_cached_team_exam,
+    evaluate_l0_multi_threat_exam_entry,
     evaluate_l0_obedience_exam_entry,
     evaluate_l0_pass_exams,
     exam_gate_score,
@@ -409,6 +410,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip the auxiliary 1v1 combat duel exam and run only the full-length 8v8 directive exam.",
     )
     parser.add_argument(
+        "--multi-threat-exam-episodes",
+        type=int,
+        default=16,
+        help="Episodes per held-out map for the outcome-based multi-threat L0 exam (default: 16).",
+    )
+    parser.add_argument(
+        "--multi-threat-exam-ticks",
+        type=int,
+        default=300,
+        help="Episode tick cap for the outcome-based multi-threat L0 exam (default: 300).",
+    )
+    parser.add_argument(
+        "--skip-multi-threat-exam",
+        action="store_true",
+        default=False,
+        help="Skip the outcome-based asymmetric multi-threat L0 exam.",
+    )
+    parser.add_argument(
         "--include-l1-directive",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -688,6 +707,9 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "max_ticks": int(args.exam_max_ticks),
             "combat_exam_ticks": int(args.combat_exam_ticks),
             "skip_combat_exam": bool(args.skip_combat_exam),
+            "multi_threat_exam_episodes": int(args.multi_threat_exam_episodes),
+            "multi_threat_exam_ticks": int(args.multi_threat_exam_ticks),
+            "skip_multi_threat_exam": bool(args.skip_multi_threat_exam),
         },
         "resume_from": str(args.resume_from) if args.resume_from is not None else None,
         "export_replays": bool(args.export_replays),
@@ -1302,6 +1324,15 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         if has_real_exam_specs and len(staged_combat_exam_specs) > 1
         else None
     )
+    from mapgen.sim.core.exams_l0_multi_threat import MULTI_THREAT_MAX_AGENTS
+
+    multi_threat_num_agents = min(int(args.num_agents), MULTI_THREAT_MAX_AGENTS)
+    staged_multi_threat_exam_specs = _resize_map_specs_agents(staged_exam_specs, multi_threat_num_agents)
+    multi_threat_exam_pad_target = (
+        compute_common_map_pad_target(staged_multi_threat_exam_specs, unify_rules=True)
+        if has_real_exam_specs and len(staged_multi_threat_exam_specs) > 1
+        else None
+    )
 
     exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
     baseline_cache = ExamBaselineCache(baseline_cache_path)
@@ -1564,6 +1595,24 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     )
                     _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
 
+            multi_threat_exam: dict[str, Any] | None = None
+            if not args.skip_multi_threat_exam:
+                mt_exam_extra: dict[str, Any] = {}
+                if pass_policy is not None:
+                    mt_exam_extra["policy"] = pass_policy
+                if multi_threat_exam_pad_target is not None:
+                    mt_exam_extra["pad_target"] = multi_threat_exam_pad_target
+                multi_threat_exam = evaluate_l0_multi_threat_exam_entry(
+                    latest_dir,
+                    staged_multi_threat_exam_specs,
+                    stage="level0-multi-threat",
+                    step=result.steps_completed,
+                    episodes_per_map=int(args.multi_threat_exam_episodes),
+                    max_ticks=int(args.multi_threat_exam_ticks),
+                    **mt_exam_extra,
+                )
+                _sync_dashboard_exams(out_dir, multi_threat_exam, extra_dashboard_dirs=args.dashboard_dir)
+
             score = exam_gate_score(team_exam)
             improved, best_score, snap_dir = _snapshot_best(
                 checkpoints_dir,
@@ -1618,6 +1667,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     "team_exam": team_exam,
                     "combat_exam": combat_exam,
                     "obedience_exam": obedience_exam,
+                    "multi_threat_exam": multi_threat_exam,
                     "final_metrics": result.final_metrics,
                 }
             )

@@ -2668,6 +2668,9 @@ def test_l0_curriculum_run_training_builds_single_session_across_all_passes(
     monkeypatch.setattr(train_l0, "evaluate_cached_team_exam", lambda *_a, **_kw: {"scores": {"win_rate": 0.5}})
     monkeypatch.setattr(train_l0, "evaluate_cached_l0_combat_exam", lambda *_a, **_kw: {"scores": {"win_rate": 0.5}})
     monkeypatch.setattr(train_l0, "evaluate_l0_obedience_exam_entry", lambda *_a, **_kw: {"scores": {"obedience": 0.5}})
+    monkeypatch.setattr(
+        train_l0, "evaluate_l0_multi_threat_exam_entry", lambda *_a, **_kw: {"scores": {"win_rate": 0.5}}
+    )
     monkeypatch.setattr(train_l0, "_sync_dashboard_exams", lambda *_a, **_kw: None)
     monkeypatch.setattr(train_l0, "_snapshot_best", lambda *_a, **_kw: (False, 0.5, None))
     monkeypatch.setattr(train_l0, "flush_background_replay_writes", lambda: None)
