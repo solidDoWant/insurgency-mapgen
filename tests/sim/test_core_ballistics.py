@@ -1504,17 +1504,26 @@ def test_knife_slot_switch_draw_delay_and_gun_preservation() -> None:
     o_draw = step_ballistics(key, o1.agents, state.perception, fire_0, tables, config)
     assert float(o_draw.agents.weapon.swing_timer[0, 0]) == 0.0
 
-    # Knife -> Secondary: 1.10s draw timer, secondary clip (15) restored!
-    o2 = step_ballistics(key, o1.agents, state.perception, to_sec, tables, config)
+    # Once knife draw finishes, Knife -> Secondary: 1.10s draw timer, secondary clip (15) restored!
+    ready1 = o1.agents._replace(
+        weapon=o1.agents.weapon._replace(draw_timer=jnp.zeros_like(o1.agents.weapon.draw_timer))
+    )
+    o2 = step_ballistics(key, ready1, state.perception, to_sec, tables, config)
     assert int(o2.agents.weapon.slot[0, 0]) == 1
     assert int(o2.agents.weapon.ammo_in_clip[0, 0]) == 15
     assert int(o2.agents.weapon.other_slot_clip[0, 0]) == 30
     assert np.isclose(float(o2.agents.weapon.draw_timer[0, 0]), KNIFE_DRAW_TIME, atol=1e-5)
 
-    # Secondary -> Knife -> Primary: primary clip (30) and secondary clip (15) preserved!
-    o3 = step_ballistics(key, o2.agents, state.perception, to_knife, tables, config)
+    # Secondary -> Knife -> Primary (after each draw completes): primary clip (30) and secondary clip (15) preserved!
+    ready2 = o2.agents._replace(
+        weapon=o2.agents.weapon._replace(draw_timer=jnp.zeros_like(o2.agents.weapon.draw_timer))
+    )
+    o3 = step_ballistics(key, ready2, state.perception, to_knife, tables, config)
     assert int(o3.agents.weapon.slot[0, 0]) == WEAPON_SLOT_KNIFE
-    o4 = step_ballistics(key, o3.agents, state.perception, to_pri, tables, config)
+    ready3 = o3.agents._replace(
+        weapon=o3.agents.weapon._replace(draw_timer=jnp.zeros_like(o3.agents.weapon.draw_timer))
+    )
+    o4 = step_ballistics(key, ready3, state.perception, to_pri, tables, config)
     assert int(o4.agents.weapon.slot[0, 0]) == 0
     assert int(o4.agents.weapon.ammo_in_clip[0, 0]) == 30
     assert int(o4.agents.weapon.other_slot_clip[0, 0]) == 15
@@ -1826,8 +1835,11 @@ def test_holstered_uncocked_bolt_gun_forces_cocking_after_next_draw() -> None:
     assert bool(o2.agents.weapon.uncocked[0, 0]) is False
     assert bool(o2.agents.weapon.other_slot_uncocked[0, 0]) is True
 
-    # 2. Switch back to bolt rifle -> draw_timer includes draw (0.4s) + cocking (1.5s) = 1.9s.
-    o3 = step_ballistics(key, o2.agents, state.perception, to_pri, tables, config)
+    # 2. After pistol draw finishes, switch back to bolt rifle -> draw_timer is draw (0.4s) + cocking (1.5s) = 1.9s.
+    o2_ready = o2.agents._replace(
+        weapon=o2.agents.weapon._replace(draw_timer=jnp.zeros_like(o2.agents.weapon.draw_timer))
+    )
+    o3 = step_ballistics(key, o2_ready, state.perception, to_pri, tables, config)
     assert int(o3.agents.weapon.slot[0, 0]) == 0
     assert np.isclose(float(o3.agents.weapon.draw_timer[0, 0]), 1.9, atol=1e-5)
     assert bool(o3.agents.weapon.uncocked[0, 0]) is True
@@ -1839,12 +1851,15 @@ def test_holstered_uncocked_bolt_gun_forces_cocking_after_next_draw() -> None:
     assert float(cur.weapon.draw_timer[0, 0]) == 0.0
     assert bool(cur.weapon.uncocked[0, 0]) is False
 
-    # 3. Switching to knife while uncocked and returning to primary also adds cocking_time.
+    # 3. Switching to knife while uncocked and returning to primary (after knife draw finishes) also adds cocking_time.
     o_k1 = step_ballistics(key, cur, state.perception, fire_0, tables, config)
     assert bool(o_k1.agents.weapon.uncocked[0, 0]) is True
     o_k2 = step_ballistics(key, o_k1.agents, state.perception, to_knife, tables, config)
     assert bool(o_k2.agents.weapon.uncocked[0, 0]) is True
-    o_k3 = step_ballistics(key, o_k2.agents, state.perception, to_pri, tables, config)
+    o_k2_ready = o_k2.agents._replace(
+        weapon=o_k2.agents.weapon._replace(draw_timer=jnp.zeros_like(o_k2.agents.weapon.draw_timer))
+    )
+    o_k3 = step_ballistics(key, o_k2_ready, state.perception, to_pri, tables, config)
     assert np.isclose(float(o_k3.agents.weapon.draw_timer[0, 0]), KNIFE_DRAW_TIME + 1.5, atol=1e-5)
 
     # 4. Letting cocking complete before switching does NOT add cocking_time on next draw.
@@ -1855,7 +1870,10 @@ def test_holstered_uncocked_bolt_gun_forces_cocking_after_next_draw() -> None:
     assert bool(cur_done.weapon.uncocked[0, 0]) is False
     o_sw1 = step_ballistics(key, cur_done, state.perception, to_sec, tables, config)
     assert bool(o_sw1.agents.weapon.other_slot_uncocked[0, 0]) is False
-    o_sw2 = step_ballistics(key, o_sw1.agents, state.perception, to_pri, tables, config)
+    o_sw1_ready = o_sw1.agents._replace(
+        weapon=o_sw1.agents.weapon._replace(draw_timer=jnp.zeros_like(o_sw1.agents.weapon.draw_timer))
+    )
+    o_sw2 = step_ballistics(key, o_sw1_ready, state.perception, to_pri, tables, config)
     assert np.isclose(float(o_sw2.agents.weapon.draw_timer[0, 0]), 0.4, atol=1e-5)
 
     # 5. Firing the last round (clip 1 -> 0) does NOT set uncocked.
