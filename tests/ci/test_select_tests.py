@@ -183,11 +183,11 @@ def _stage_of(file: str) -> str:
 
 
 def test_a_change_to_a_module_selects_the_stages_whose_tests_reach_it() -> None:
-    # tests/sim/test_play.py reaches the JAX simulator core.
+    # tests/sim/test_play.py reaches the simulator play module.
     assert "tests/sim/test_play.py" in (
-        st.master_selection(_stage_of("tests/sim/test_play.py"), ["src/mapgen/sim/jaxbatch.py"]) or []
+        st.master_selection(_stage_of("tests/sim/test_play.py"), ["src/mapgen/sim/play.py"]) or []
     )
-    assert st.master_selection("solve", ["src/mapgen/sim/jaxbatch.py"]) == []
+    assert st.master_selection("solve", ["src/mapgen/sim/play.py"]) == []
 
 
 def test_a_sim_file_belongs_to_its_own_stage_only() -> None:
@@ -451,6 +451,10 @@ def test_a_change_outside_the_simulator_adds_no_pinned_test() -> None:
 # A tests/sim file that holds a 64-hex literal or a *DIGEST / *SHA256 constant pins some output. These do not pin a run.
 NOT_RUN_PINS = {
     "tests/sim/test_theater_values.py",  # the hash of a game library, not of a simulated run
+    "tests/sim/test_core_mapspec_build_parity.py",  # sim/core mapspec builder parity, not a level-1/2 run pin
+    "tests/sim/test_exam_eval_perf_and_parity.py",  # sim/core exam eval perf/parity, not a level-1/2 run pin
+    "tests/sim/test_ppo_gru_and_step_perf_parity.py",  # sim/core PPO/GRU step perf/parity, not a level-1/2 run pin
+    "tests/sim/test_rollout_eval_live_parity.py",  # sim/core rollout/eval live parity, not a level-1/2 run pin
 }
 PIN_IN_SOURCE = re.compile(r'"[0-9a-f]{64}"|\b[A-Z][A-Z0-9_]*(?:DIGEST|SHA256)\b')
 
