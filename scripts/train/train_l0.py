@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 if TYPE_CHECKING:
     from mapgen.sim.core.checkpoint import LoadedCorePolicy
     from mapgen.sim.core.map_bridge import MapSpec
-    from mapgen.sim.core.train_runner import CoreTrainConfig, CoreTrainResult
+    from mapgen.sim.core.train_runner import CoreTrainConfig, CoreTrainResult, StagedEnvParamsCache
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -943,6 +943,7 @@ def _train_l0_curriculum_pass_with_state(
     *,
     compiled_session: _L0CurriculumSession | None = None,
     initial_state: _L0InMemoryState | None = None,
+    staged_cache: StagedEnvParamsCache | None = None,
     smooth_curriculum_schedule: bool = False,
     curriculum_total_steps: int | None = None,
     curriculum_base_step: int | None = None,
@@ -1051,6 +1052,7 @@ def _train_l0_curriculum_pass_with_state(
                 map_rotate_every=0,
                 default_dev=default_dev,
                 pad_target=pad_target,
+                staged_cache=staged_cache.entries if staged_cache is not None else None,
             )
             if initial_state is not None:
                 _, k_env_0 = jax.random.split(k_init)
@@ -1145,6 +1147,7 @@ def _train_l0_curriculum_pass_with_state(
                 dyn_ppo_hparams=dyn_ppo_hparams,
                 pad_target=pad_target,
                 init_map_carry_fn=init_map_carry_fn,
+                staged_cache=staged_cache,
             )
             last_step = end_step
 
@@ -1205,6 +1208,7 @@ def _train_l0_curriculum_pass(
     *,
     compiled_session: _L0CurriculumSession | None = None,
     initial_state: _L0InMemoryState | None = None,
+    staged_cache: StagedEnvParamsCache | None = None,
 ) -> CoreTrainResult:
     """Run one multi-map Level-0 combat curriculum pass over ``make_l0_combat_env_from_map_spec``."""
     result, _ = _train_l0_curriculum_pass_with_state(
@@ -1214,6 +1218,7 @@ def _train_l0_curriculum_pass(
         stage,
         compiled_session=compiled_session,
         initial_state=initial_state,
+        staged_cache=staged_cache,
     )
     return result
 
@@ -1276,10 +1281,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     fit_paths = discover_maps(args.maps_dir, plan["fit_maps"])
     exam_paths = discover_maps(args.maps_dir, plan["exam_maps"])
 
+    import jax
+
     from mapgen.sim.core.checkpoint import _read_checkpoint_meta
     from mapgen.sim.core.exams_metrics import CoreExamConfig
     from mapgen.sim.core.map_bridge import MapSpec, compute_common_map_pad_target, stage_map_spec_for_device
-    from mapgen.sim.core.train_runner import train_level0_core
+    from mapgen.sim.core.train_runner import StagedEnvParamsCache, train_level0_core
     from mapgen.sim.rl_norm import obs_min_std_from_meta
 
     out_dir: Path = args.out_dir.expanduser().resolve()
@@ -1345,6 +1352,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     pass_records: list[dict[str, Any]] = []
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
     curriculum_sessions: dict[tuple[int, int, bool, bool, bool, bool, int | None, bool], _L0CurriculumSession] = {}
+    curriculum_staged_caches: dict[tuple[int, int, bool, bool, bool, bool, int | None, bool], StagedEnvParamsCache] = {}
     carried_state: _L0InMemoryState | None = None
     curriculum_base_step: int | None = None
     curriculum_total_steps = int(args.passes) * int(args.iterations_per_pass)
@@ -1440,6 +1448,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     )
                     curriculum_session = _build_l0_curriculum_session(pass_fit_specs, session_cfg, stage)
                     curriculum_sessions[session_key] = curriculum_session
+                staged_cache = curriculum_staged_caches.get(session_key)
+                if staged_cache is None:
+                    staged_cache = StagedEnvParamsCache(
+                        jax.devices()[0],
+                        num_maps=len(pass_fit_specs),
+                        pad_target=getattr(curriculum_session, "pad_target", None),
+                    )
+                    curriculum_staged_caches[session_key] = staged_cache
                 result, carried_state = _train_l0_curriculum_pass_with_state(
                     pass_fit_specs,
                     out_dir,
@@ -1447,6 +1463,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     stage,
                     compiled_session=curriculum_session,
                     initial_state=carried_state,
+                    staged_cache=staged_cache,
                     smooth_curriculum_schedule=bool(args.smooth_curriculum_schedule),
                     curriculum_total_steps=curriculum_total_steps,
                     curriculum_base_step=curriculum_base_step,
@@ -1675,6 +1692,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
         replay_exit_codes = wait_for_replay_exports(replay_exports)
     finally:
+        for cache in curriculum_staged_caches.values():
+            cache.clear()
+        curriculum_staged_caches.clear()
         flush_background_replay_writes()
     replay_rc = summarize_replay_exit_code(replay_exit_codes)
 

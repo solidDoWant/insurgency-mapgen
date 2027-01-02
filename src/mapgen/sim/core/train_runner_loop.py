@@ -979,24 +979,28 @@ def _refresh_cached_env_params(
     raw_env_params: Any,
     default_dev: Any,
 ) -> Any:
-    """Refresh mutable scalar overrides (such as ``nav_progress_scale``) on a cached staged params PyTree."""
+    """Refresh mutable overrides (such as ``nav_progress_scale`` and ``stage``) on a cached staged params PyTree."""
     if isinstance(cached, SimStaticTables) and isinstance(raw_env_params, SimStaticTables):
         raw_nav = raw_env_params.nav_progress_scale
         if raw_nav is not cached.nav_progress_scale:
             new_nav = None if raw_nav is None else jax.device_put(raw_nav, default_dev)
             return cached._replace(nav_progress_scale=new_nav)
         return cached
+    result = cached
     if (
-        hasattr(cached, "tables")
-        and isinstance(cached.tables, SimStaticTables)
+        hasattr(result, "tables")
+        and isinstance(result.tables, SimStaticTables)
         and hasattr(raw_env_params, "tables")
         and isinstance(raw_env_params.tables, SimStaticTables)
     ):
         raw_nav = raw_env_params.tables.nav_progress_scale
-        if raw_nav is not cached.tables.nav_progress_scale:
+        if raw_nav is not result.tables.nav_progress_scale:
             new_nav = None if raw_nav is None else jax.device_put(raw_nav, default_dev)
-            return cached._replace(tables=cached.tables._replace(nav_progress_scale=new_nav))
-    return cached
+            result = result._replace(tables=result.tables._replace(nav_progress_scale=new_nav))
+    if hasattr(result, "stage") and hasattr(raw_env_params, "stage") and raw_env_params.stage is not result.stage:
+        new_stage = None if raw_env_params.stage is None else jax.device_put(raw_env_params.stage, default_dev)
+        result = result._replace(stage=new_stage)
+    return result
 
 
 def _stage_active_env_params(
