@@ -55,9 +55,9 @@ def test_action_init_bias_default_none_and_negative_rare_triggers() -> None:
 
     bias = default_flat_action_init_bias()
     assert len(bias) == FLAT_ACTION_DIM
-    rare_indices = {7, 8, 9, 10, 13}
-    slot_biases = {14: 2.0, 15: -0.5, 16: -2.5, 17: -2.5}
-    assert bias[12] == pytest.approx(0.0)
+    rare_indices = {9, 10, 11, 12, 15}
+    slot_biases = {16: 2.0, 17: -0.5, 18: -2.5, 19: -2.5}
+    assert bias[14] == pytest.approx(0.0)
     for idx, val in enumerate(bias):
         expected = slot_biases.get(idx, -1.5 if idx in rare_indices else 0.0)
         assert val == pytest.approx(expected)
@@ -71,7 +71,7 @@ def test_action_init_bias_default_none_and_negative_rare_triggers() -> None:
     zero_feat = jnp.zeros((2048, 16), dtype=jnp.float32)
     sampled, _, _ = biased_model._sample_action(jax.random.key(2), biased_params, zero_feat)
     sampled_np = np.asarray(sampled)
-    for idx in rare_indices | {16, 17}:
+    for idx in rare_indices | {18, 19}:
         trigger_rate = float(np.mean(sampled_np[:, idx] > 0.0))
         assert trigger_rate < 0.15, f"channel {idx} triggered at {trigger_rate:.3f}, expected < 0.15"
 

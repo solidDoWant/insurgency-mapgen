@@ -51,13 +51,19 @@ from mapgen.sim.core.adapters import (
     FLAT_ACTION_DIM,
     FLAT_BINARY_ACTION_INDICES,
     FLAT_CATEGORICAL_ACTION_SLICES,
+    FLAT_DEPLOY_UTILITY_IDX,
+    FLAT_FIRE_IDX,
     FLAT_SIDERAIL_IDX,
+    FLAT_THROW_UNDERHAND_IDX,
+    FLAT_WEAPON_SLOT_SLICE,
     LEGACY_ACTION_LAYOUT_VERSION,
     LEGACY_FLAT_ACTION_DIM,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     LEGACY_V2_FLAT_ACTION_DIM,
     LEGACY_V3_ACTION_LAYOUT_VERSION,
     LEGACY_V3_FLAT_ACTION_DIM,
+    LEGACY_V4_ACTION_LAYOUT_VERSION,
+    LEGACY_V4_FLAT_ACTION_DIM,
     MAX_PITCH_DELTA_DEG,
     MAX_YAW_DELTA_DEG,
     PICKUP_ACTION_DIM,
@@ -656,7 +662,7 @@ def test_the_slot_and_the_light_orders_go_to_the_gun_that_has_them(spec: MapSpec
     def orders(slot_choice: int | None, light: float) -> list[tuple[int | None, bool, bool]]:
         action = np.zeros((3, FLAT_ACTION_DIM), np.float32)
         if slot_choice is not None:
-            action[:, 14 + slot_choice] = 1.0
+            action[:, FLAT_WEAPON_SLOT_SLICE[0] + slot_choice] = 1.0
         action[:, FLAT_SIDERAIL_IDX] = light
         return [(i.weapon_place, i.siderail, i.knife) for i in core_intents(jnp.asarray(action), seen)]
 
@@ -700,12 +706,12 @@ def test_a_newer_current_layout_leaves_the_melee_weapon_of_a_model(
     me = reports(situation, spec)[0]
     first = CarriedGun("weapon_m4a1", GunCount(9, 3, 30, False), place=0)
     knife_out = replace(me, gun=None, guns=(first,), melee="held")
-    meta = {**model.policy.meta, "extra_meta": {"obs_layout_version": 8, "action_layout_version": 4}}
+    meta = {**model.policy.meta, "extra_meta": {"obs_layout_version": 8, "action_layout_version": 5}}
     old = replace(model, policy=model.policy._replace(meta=meta))
     unnamed_meta = {**model.policy.meta, "extra_meta": {}, "action_dim": FLAT_ACTION_DIM}
     unnamed = replace(model, policy=model.policy._replace(meta=unnamed_meta))
     action = np.zeros((1, FLAT_ACTION_DIM), np.float32)
-    action[0, 14 + 3] = 1.0
+    action[0, FLAT_WEAPON_SLOT_SLICE[0] + 3] = 1.0
 
     def served() -> tuple[Any, ...]:
         vectors = np.asarray(input_vectors([knife_out], TEAM_SECURITY, spec, old)).tolist()
@@ -718,9 +724,9 @@ def test_a_newer_current_layout_leaves_the_melee_weapon_of_a_model(
     assert before[3][0]["knife"] is True
     named = model_action_layout_version(unnamed)
     monkeypatch.setattr(core_policy, "OBS_LAYOUT_VERSION", 9)
-    monkeypatch.setattr(core_policy, "ACTION_LAYOUT_VERSION", 5)
+    monkeypatch.setattr(core_policy, "ACTION_LAYOUT_VERSION", 6)
     assert served() == before
-    assert model_action_layout_version(unnamed) == named == 4
+    assert model_action_layout_version(unnamed) == named == 5
 
 
 def test_a_flash_hides_the_enemies_as_often_as_in_core(spec: MapSpec, model: CoreModel, situation: SimState) -> None:
@@ -949,7 +955,7 @@ def test_nothing_but_the_model_decides_about_its_shot() -> None:
 
 def test_an_order_to_throw_goes_along_the_view_of_core(spec: MapSpec, situation: SimState) -> None:
     action = np.zeros((2, FLAT_ACTION_DIM), np.float32)
-    action[:, 2], action[:, 3], action[:, 12] = 0.6, 0.5, (0.6, 0.4)
+    action[:, 2], action[:, 3], action[:, FLAT_DEPLOY_UTILITY_IDX] = 0.6, 0.5, (0.6, 0.4)
     seen = [replace(o, view=(170.0, 20.0)) for o in reports(situation, spec)[:2]]
     thrown, kept = core_intents(jnp.asarray(action), seen, ticks=3.0)
     # After the turn of one tick of core, and up: the plugin's 20 degrees are down.
@@ -971,7 +977,7 @@ def test_an_order_to_throw_goes_along_the_view_of_core(spec: MapSpec, situation:
 
 def test_the_puppet_fires_along_its_view_also_with_nobody_in_it(spec: MapSpec, situation: SimState) -> None:
     action = np.zeros((3, FLAT_ACTION_DIM), np.float32)
-    action[:, 9] = 1.0
+    action[:, FLAT_FIRE_IDX] = 1.0
     seen = reports(situation, spec)
     # The third puppet looks away from everybody.
     assert [bool(_in_view(o, o.enemies, 1)) for o in seen] == [True, True, False]
@@ -1053,7 +1059,7 @@ def test_the_ordnance_mask_is_that_of_core(spec: MapSpec, situation: SimState) -
 @pytest.mark.parametrize("kind", range(1, NUM_ORD_KINDS))
 def test_each_kind_is_a_throw_along_the_view(spec: MapSpec, situation: SimState, kind: int) -> None:
     action = np.zeros((1, FLAT_ACTION_DIM), np.float32)
-    action[0, 12] = 1.0  # deploy_ordered_utility
+    action[0, FLAT_DEPLOY_UTILITY_IDX] = 1.0  # deploy_ordered_utility
     o = replace(reports(situation, spec)[0], view=(30.0, 0.0))
     (intent,) = core_intents(jnp.asarray(action), [o], ordered_utility_kind=np.asarray([kind], dtype=np.int8))
     assert intent.throw_kind == ORDNANCE[kind - 1]
@@ -1075,7 +1081,7 @@ def test_each_kind_is_a_throw_along_the_view(spec: MapSpec, situation: SimState,
 def _save_steered(folder: Path) -> Path:
     """A level 1 with the level 0 that it steers: L1 owns the 10-way utility head (none biased off so stocks decide),
     and L0 deploys L1's ordered utility via slot 12."""
-    deploy_l0 = jnp.zeros(FLAT_ACTION_DIM).at[12].set(20.0)
+    deploy_l0 = jnp.zeros(FLAT_ACTION_DIM).at[FLAT_DEPLOY_UTILITY_IDX].set(20.0)
     l0 = save_model(
         folder / "l0",
         {"dt": 0.1, "stride": 1},
@@ -1277,28 +1283,39 @@ def test_legacy_v3_and_v4_discrete_slot_melee_parity(tmp_path: Path, spec: MapSp
     # Legacy v3 to_dict omits "knife" key completely.
     assert all("knife" not in i.to_dict() for i in intents_v3)
 
-    # v4: discrete 4-way slot slice [14:18] (0=keep, 1=primary, 2=secondary, 3=knife), channel 18 siderail.
-    v4_actions = np.zeros((3, FLAT_ACTION_DIM), dtype=np.float32)
+    # v5: discrete 4-way slot slice [16:20] (0=keep, 1=primary, 2=secondary, 3=knife), channel 20 siderail.
+    v5_actions = np.zeros((3, FLAT_ACTION_DIM), dtype=np.float32)
+    v5_actions[0, FLAT_WEAPON_SLOT_SLICE[0] + 3] = 1.0  # knife
+    v5_actions[0, FLAT_FIRE_IDX] = 1.0  # fire strikes with knife
+    v5_actions[1, FLAT_WEAPON_SLOT_SLICE[0] + 1] = 1.0  # primary
+    v5_actions[2, FLAT_WEAPON_SLOT_SLICE[0] + 0] = 1.0  # keep
+    intents_v5 = core_intents(v5_actions, seen, action_layout_version=ACTION_LAYOUT_VERSION)
+    assert intents_v5[0].knife is True
+    assert intents_v5[0].weapon_place is None
+    assert intents_v5[0].fire is True
+    assert intents_v5[0].to_dict()["knife"] is True
+    assert intents_v5[1].knife is False
+    assert intents_v5[1].weapon_place == 0
+    assert intents_v5[2].knife is False
+    assert intents_v5[2].weapon_place is None
+
+    # Legacy v4 (19-dim): discrete 4-way slot slice [14:18], channel 18 siderail.
+    v4_actions = np.zeros((3, LEGACY_V4_FLAT_ACTION_DIM), dtype=np.float32)
     v4_actions[0, 14 + 3] = 1.0  # knife
     v4_actions[0, 9] = 1.0  # fire strikes with knife
     v4_actions[1, 14 + 1] = 1.0  # primary
     v4_actions[2, 14 + 0] = 1.0  # keep
-    intents_v4 = core_intents(v4_actions, seen, action_layout_version=ACTION_LAYOUT_VERSION)
+    intents_v4 = core_intents(v4_actions, seen, action_layout_version=LEGACY_V4_ACTION_LAYOUT_VERSION)
     assert intents_v4[0].knife is True
     assert intents_v4[0].weapon_place is None
     assert intents_v4[0].fire is True
-    assert intents_v4[0].to_dict()["knife"] is True
-    assert intents_v4[1].knife is False
-    assert intents_v4[1].weapon_place == 0
-    assert intents_v4[2].knife is False
-    assert intents_v4[2].weapon_place is None
 
-    # SimAction decoder parity: v4 4-way [keep, primary, secondary, knife] vs v3 continuous.
-    v4_ba = np.zeros((1, 4, FLAT_ACTION_DIM), dtype=np.float32)
+    # SimAction decoder parity: v5 4-way [keep, primary, secondary, knife] vs v3 continuous.
+    v5_ba = np.zeros((1, 4, FLAT_ACTION_DIM), dtype=np.float32)
     for idx in range(4):
-        v4_ba[0, idx, 14 + idx] = 1.0
-    act_v4 = _decode_per_agent_flat_actions(jnp.asarray(v4_ba), action_layout_version=ACTION_LAYOUT_VERSION)
-    assert act_v4.combat.switch_slot[0].tolist() == [-1, 0, 1, 2]
+        v5_ba[0, idx, FLAT_WEAPON_SLOT_SLICE[0] + idx] = 1.0
+    act_v5 = _decode_per_agent_flat_actions(jnp.asarray(v5_ba), action_layout_version=ACTION_LAYOUT_VERSION)
+    assert act_v5.combat.switch_slot[0].tolist() == [-1, 0, 1, 2]
 
     v3_ba = np.zeros((1, 3, LEGACY_V3_FLAT_ACTION_DIM), dtype=np.float32)
     v3_ba[0, 0, 14] = -1.0
@@ -1434,8 +1451,8 @@ def test_a_held_grenade_reads_as_in_core(
             break
         level1 = 0 if withdrawn is not None and tick >= withdrawn else kind
         flat = np.zeros((1, FLAT_ACTION_DIM), np.float32)
-        flat[0, 12] = float(tick < hold)
-        flat[0, 13] = 1.0 if underhand and tick == 0 else -1.0
+        flat[0, FLAT_DEPLOY_UTILITY_IDX] = float(tick < hold)
+        flat[0, FLAT_THROW_UNDERHAND_IDX] = 1.0 if underhand and tick == 0 else -1.0
         latched = int(hands.kind[0]) or level1
         (intent,) = core_intents(
             jnp.asarray(flat),

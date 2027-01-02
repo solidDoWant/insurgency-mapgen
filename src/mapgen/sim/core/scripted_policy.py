@@ -589,7 +589,9 @@ def scripted_flat_action_from_obs(
     )
     yaw_norm = jnp.clip(yaw_delta / jnp.float32(MAX_YAW_DELTA_DEG), jnp.float32(-1.0), jnp.float32(1.0))
     pitch_norm = jnp.clip(pitch_delta / jnp.float32(MAX_PITCH_DELTA_DEG), jnp.float32(-1.0), jnp.float32(1.0))
-    stance_val = jnp.where(stance == STANCE_CROUCH, jnp.float32(-1.0), jnp.float32(0.0))
+    stance_stand = jnp.where(stance == STANCE_STAND, jnp.float32(1.0), jnp.float32(0.0))
+    stance_crouch = jnp.where(stance == STANCE_CROUCH, jnp.float32(1.0), jnp.float32(0.0))
+    stance_prone = jnp.where(stance == STANCE_PRONE, jnp.float32(1.0), jnp.float32(0.0))
     lean_val = lean.astype(jnp.float32)
     sprint_val = jnp.where(sprint, jnp.float32(1.0), jnp.float32(-1.0))
     jump_val = jnp.full((batch_size,), -1.0, dtype=jnp.float32)
@@ -610,7 +612,9 @@ def scripted_flat_action_from_obs(
                 move_xy[..., 1],
                 yaw_norm,
                 pitch_norm,
-                stance_val,
+                stance_stand,
+                stance_crouch,
+                stance_prone,
                 lean_val,
                 sprint_val,
                 jump_val,

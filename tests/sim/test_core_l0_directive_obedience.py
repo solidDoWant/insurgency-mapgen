@@ -11,6 +11,7 @@ from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action, decode
 from mapgen.sim.core.adapters_actions import (
     ACTION_LAYOUT_VERSION,
     FLAT_DEPLOY_UTILITY_IDX,
+    FLAT_FIRE_IDX,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
 )
 from mapgen.sim.core.ballistics import RELOAD_NONE
@@ -146,7 +147,7 @@ def test_empty_reload_and_dry_fire_shaping() -> None:
     # Lane 0: dry-fires with empty clip; Lane 1: completes empty reload (0 -> 30); Lane 2: non-empty reload (5 -> 30).
     next_clip = jnp.asarray([[0, 30], [30, 30], [30, 30]], dtype=jnp.int16)
     next_state = prev_state._replace(agents=prev_state.agents._replace(weapon=w._replace(ammo_in_clip=next_clip)))
-    action = jnp.zeros((3, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 9].set(1.0)
+    action = jnp.zeros((3, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, FLAT_FIRE_IDX].set(1.0)
 
     rew = _empty_reload_and_dry_fire_shaping(prev_state, next_state, action, controlled_agent=0)
     assert abs(float(rew[0]) - (_DRY_FIRE_PENALTY + _EMPTY_GUN_IDLE_COST)) < 1e-6
@@ -443,7 +444,7 @@ def test_c4_throw_speed_and_stock_based_ordnance_mask() -> None:
     assert bool(mask0[0, 0, int(jnp.argmax(samp_oh[0]))])
 
     # Decode C4 throw via deploy_ordered_utility (slot 12) + ordered_utility_kind=ORD_C4 -> 400 u/s (stand).
-    flat = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 12].set(1.0)
+    flat = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_DEPLOY_UTILITY_IDX].set(1.0)
     decoded = decode_flat_action(
         flat,
         2,
@@ -708,8 +709,8 @@ def test_l1_utility_order_latched_mid_cook_releases_and_credits_original_kind() 
             ordnance_stock=state.agents.ordnance_stock.at[:, :, ORD_FRAG].set(2).at[:, :, ORD_SMOKE].set(2),
         )
         cur_state = state._replace(agents=agents0)
-        flat_hold = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 12].set(1.0)
-        flat_release = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 12].set(-1.0)
+        flat_hold = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, FLAT_DEPLOY_UTILITY_IDX].set(1.0)
+        flat_release = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, FLAT_DEPLOY_UTILITY_IDX].set(-1.0)
 
         # Ticks 0..5: L1 orders ORD_FRAG; Ticks 6..31: L1 withdraws/changes order while L0 keeps holding.
         for t in range(32):
@@ -987,7 +988,7 @@ def test_synth_directives_out_of_stock_safe_dist_and_local_radius() -> None:
 def test_immediate_ordered_utility_throws_without_self_kill_and_masks_obs() -> None:
     """immediate_ordered_utility=True throws cleanly on tick 0 without self-kill and masks obs once fulfilled."""
     spec = default_training_map_spec(num_agents=2, num_rays=8, enable_rays=True)
-    flat_deploy = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 12].set(1.0)
+    flat_deploy = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, FLAT_DEPLOY_UTILITY_IDX].set(1.0)
     ord_k = jnp.asarray([ORD_FRAG], dtype=jnp.int8)
 
     # 1) decode_flat_action & decode_per_agent_flat_actions with immediate_ordered_utility=True.

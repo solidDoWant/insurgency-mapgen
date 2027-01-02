@@ -57,35 +57,51 @@ from mapgen.sim.env_contract import PRNGKey
 #   1: legacy 16-dim flat / 6-dim L1
 #   2: legacy 25-dim flat (16..24 9-way ordnance) / 13-dim L1 (4..12 9-way utility_kind)
 #   3: legacy 16-dim motor flat (12=deploy_ordered_utility, 13=throw_underhand, 14=continuous switch_slot, 15=siderail)
-#   4: 19-dim motor flat (14..17 4-way categorical weapon_slot [keep, primary, secondary, knife], 18=siderail)
-ACTION_LAYOUT_VERSION: Final[int] = 4
+#   4: legacy 19-dim motor flat (4=continuous stance, 14..17 4-way categorical weapon_slot, 18=siderail)
+#   5: 21-dim motor flat (4..6 3-way categorical stance [stand, crouch, prone], 16..19 4-way categorical weapon_slot,
+#      20=siderail)
+ACTION_LAYOUT_VERSION: Final[int] = 5
+LEGACY_V4_ACTION_LAYOUT_VERSION: Final[int] = 4
 LEGACY_V3_ACTION_LAYOUT_VERSION: Final[int] = 3
 LEGACY_V2_ACTION_LAYOUT_VERSION: Final[int] = 2
 LEGACY_ACTION_LAYOUT_VERSION: Final[int] = 1
 
-# Flat action vector width (compact purely-motor L0 action space, layout v4):
+# Flat action vector width (compact purely-motor L0 action space, layout v5):
 #   0: move_x                  [-1, 1] -> lateral/forward input x
 #   1: move_y                  [-1, 1] -> lateral/forward input y
 #   2: yaw_delta               [-1, 1] -> scaled by MAX_YAW_DELTA_DEG
 #   3: pitch_delta             [-1, 1] -> scaled by MAX_PITCH_DELTA_DEG
-#   4: stance                  < -1/3 crouch, > 1/3 prone, else stand
-#   5: lean                    < -1/3 left (-1), > 1/3 right (+1), else center (0)
-#   6: sprint                  > 0.0 -> True
-#   7: jump                    > 0.0 -> True
-#   8: slide                   > 0.0 -> True
-#   9: fire                    > 0.0 -> True (fires gun or swings knife when holding slot 2)
-#  10: reload                  > 0.0 -> True
-#  11: sights_up               > 0.0 -> True
-#  12: deploy_ordered_utility  > 0.0 -> True (gated on L1 directive.utility_kind != ORD_NONE; hold-to-cook grenades)
-#  13: throw_underhand         > 0.0 -> True (underhand lob vs overhand throw)
-#  14..17: weapon_slot         4-way categorical [0=keep (-1), 1=primary (0), 2=secondary (1), 3=knife (2)]
-#  18: siderail_on             > 0.0 -> True (shared flashlight/laser siderail toggle; gated by has_light/has_laser)
-FLAT_DEPLOY_UTILITY_IDX: Final = 12
-FLAT_THROW_UNDERHAND_IDX: Final = 13
-FLAT_WEAPON_SLOT_SLICE: Final[tuple[int, int]] = (14, 18)
+#   4..6: stance               3-way categorical [0=stand, 1=crouch, 2=prone]
+#   7: lean                    < -1/3 left (-1), > 1/3 right (+1), else center (0)
+#   8: sprint                  > 0.0 -> True
+#   9: jump                    > 0.0 -> True
+#  10: slide                   > 0.0 -> True
+#  11: fire                    > 0.0 -> True (fires gun or swings knife when holding slot 2)
+#  12: reload                  > 0.0 -> True
+#  13: sights_up               > 0.0 -> True
+#  14: deploy_ordered_utility  > 0.0 -> True (gated on L1 directive.utility_kind != ORD_NONE; hold-to-cook grenades)
+#  15: throw_underhand         > 0.0 -> True (underhand lob vs overhand throw)
+#  16..19: weapon_slot         4-way categorical [0=keep (-1), 1=primary (0), 2=secondary (1), 3=knife (2)]
+#  20: siderail_on             > 0.0 -> True (shared flashlight/laser siderail toggle; gated by has_light/has_laser)
+FLAT_STANCE_SLICE: Final[tuple[int, int]] = (4, 7)
+NUM_STANCE_CHOICES: Final[int] = 3
+FLAT_LEAN_IDX: Final = 7
+FLAT_SPRINT_IDX: Final = 8
+FLAT_JUMP_IDX: Final = 9
+FLAT_SLIDE_IDX: Final = 10
+FLAT_FIRE_IDX: Final = 11
+FLAT_RELOAD_IDX: Final = 12
+FLAT_SIGHTS_IDX: Final = 13
+FLAT_DEPLOY_UTILITY_IDX: Final = 14
+FLAT_THROW_UNDERHAND_IDX: Final = 15
+FLAT_WEAPON_SLOT_SLICE: Final[tuple[int, int]] = (16, 20)
 NUM_WEAPON_SLOT_CHOICES: Final[int] = 4
-FLAT_SIDERAIL_IDX: Final = 18
-FLAT_ACTION_DIM: Final = 19
+FLAT_SIDERAIL_IDX: Final = 20
+FLAT_ACTION_DIM: Final = 21
+LEGACY_V4_FLAT_ACTION_DIM: Final = 19
+LEGACY_V4_PICKUP_ACTION_DIM: Final = LEGACY_V4_FLAT_ACTION_DIM + 1
+LEGACY_V4_WEAPON_SLOT_SLICE: Final[tuple[int, int]] = (14, 18)
+LEGACY_V4_SIDERAIL_IDX: Final = 18
 LEGACY_V3_FLAT_ACTION_DIM: Final = 16
 LEGACY_FLAT_ACTION_DIM: Final = 16
 LEGACY_V2_FLAT_ACTION_DIM: Final = LEGACY_FLAT_ACTION_DIM + NUM_ORD_KINDS
@@ -108,15 +124,15 @@ PICKUP_ACTION_DIM: Final = FLAT_ACTION_DIM + 1
 
 # Binary trigger indices in FLAT_ACTION_DIM that use independent Bernoulli (sigmoid) heads
 # under the hybrid_bernoulli action distribution:
-#   6: sprint, 7: jump, 8: slide, 9: fire, 10: reload, 11: sights_up,
-#  12: deploy_ordered_utility, 13: throw_underhand, 18: siderail_on.
-FLAT_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = (6, 7, 8, 9, 10, 11, 12, 13, 18)
-# L0 owns the discrete 4-way weapon_slot categorical head [keep, primary, secondary, knife].
-FLAT_CATEGORICAL_ACTION_SLICES: Final[tuple[tuple[int, int], ...]] = (FLAT_WEAPON_SLOT_SLICE,)
+#   8: sprint, 9: jump, 10: slide, 11: fire, 12: reload, 13: sights_up,
+#  14: deploy_ordered_utility, 15: throw_underhand, 20: siderail_on.
+FLAT_BINARY_ACTION_INDICES: Final[tuple[int, ...]] = (8, 9, 10, 11, 12, 13, 14, 15, 20)
+# L0 owns the discrete 3-way stance [stand, crouch, prone] and 4-way weapon_slot heads.
+FLAT_CATEGORICAL_ACTION_SLICES: Final[tuple[tuple[int, int], ...]] = (FLAT_STANCE_SLICE, FLAT_WEAPON_SLOT_SLICE)
 
 
 def decode_flat_ordnance_kind(flat_action: jax.Array) -> jax.Array:
-    """Decode legacy v2 9-way ordnance slice ``[..., 16:25]`` (or slot-12 fallback) into ``0..8``."""
+    """Decode legacy v2 9-way ordnance slice ``[..., 16:25]`` (or deploy-slot fallback) into ``0..8``."""
     start, end = FLAT_ORDNANCE_SLICE
     if int(flat_action.shape[-1]) >= end:
         ord_slice = flat_action[..., start:end].astype(jnp.float32)
@@ -128,20 +144,33 @@ def decode_flat_ordnance_kind(flat_action: jax.Array) -> jax.Array:
             jnp.int8(ORD_NONE),
         )
         return jnp.where(has_cat, cat_kind, legacy_kind).astype(jnp.int8)
+    deploy_idx = FLAT_DEPLOY_UTILITY_IDX if int(flat_action.shape[-1]) == FLAT_ACTION_DIM else 12
     return jnp.where(
-        flat_action[..., 12].astype(jnp.float32) > jnp.float32(0.0),
+        flat_action[..., deploy_idx].astype(jnp.float32) > jnp.float32(0.0),
         jnp.int8(ORD_FRAG),
         jnp.int8(ORD_NONE),
     ).astype(jnp.int8)
 
 
 def flat_action_dim_for_layout(action_layout_version: int) -> int:
-    """Return the flat motor action width (16 for v1/v3, 25 for v2, 19 for v4+) for ``action_layout_version``."""
+    """Return the flat motor action width (16 v1/v3, 25 v2, 19 v4, 21 v5+) for ``action_layout_version``."""
     if action_layout_version == LEGACY_V2_ACTION_LAYOUT_VERSION:
         return LEGACY_V2_FLAT_ACTION_DIM
     if action_layout_version <= LEGACY_V3_ACTION_LAYOUT_VERSION:
         return LEGACY_V3_FLAT_ACTION_DIM
+    if action_layout_version == LEGACY_V4_ACTION_LAYOUT_VERSION:
+        return LEGACY_V4_FLAT_ACTION_DIM
     return FLAT_ACTION_DIM
+
+
+def flat_deploy_utility_idx_for_layout(action_layout_version: int) -> int:
+    """Return the ``deploy_ordered_utility`` channel index (12 for v3/v4, 14 for v5+)."""
+    return FLAT_DEPLOY_UTILITY_IDX if action_layout_version >= ACTION_LAYOUT_VERSION else 12
+
+
+def flat_throw_underhand_idx_for_layout(action_layout_version: int) -> int:
+    """Return the ``throw_underhand`` channel index (13 for v3/v4, 15 for v5+)."""
+    return FLAT_THROW_UNDERHAND_IDX if action_layout_version >= ACTION_LAYOUT_VERSION else 13
 
 
 def action_layout_version_from_meta(
@@ -158,12 +187,16 @@ def action_layout_version_from_meta(
         return raw_act_ver
     act_dim = int(meta.get("action_dim", FLAT_ACTION_DIM))
     if act_dim in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM, 13):
-        return LEGACY_V2_ACTION_LAYOUT_VERSION
-    if obs_layout_version == 5:
-        return LEGACY_ACTION_LAYOUT_VERSION
-    if act_dim in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
-        return LEGACY_V3_ACTION_LAYOUT_VERSION
-    return ACTION_LAYOUT_VERSION
+        inferred = LEGACY_V2_ACTION_LAYOUT_VERSION
+    elif obs_layout_version == 5:
+        inferred = LEGACY_ACTION_LAYOUT_VERSION
+    elif act_dim in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
+        inferred = LEGACY_V3_ACTION_LAYOUT_VERSION
+    elif act_dim in (LEGACY_V4_FLAT_ACTION_DIM, LEGACY_V4_PICKUP_ACTION_DIM):
+        inferred = LEGACY_V4_ACTION_LAYOUT_VERSION
+    else:
+        inferred = ACTION_LAYOUT_VERSION
+    return inferred
 
 
 def slice_flat_action_for_layout(
@@ -331,14 +364,35 @@ def _decode_legacy_ordnance_kind(act: jax.Array, *, action_layout_version: int) 
     return legacy_frag
 
 
+def _decode_flat_stance(act: jax.Array, *, action_layout_version: int) -> jax.Array:
+    """Decode ``want_stance[...]`` (0=stand, 1=crouch, 2=prone) for v5 (3-way categorical) or legacy v1..v4."""
+    is_v5 = action_layout_version >= ACTION_LAYOUT_VERSION and int(act.shape[-1]) == FLAT_ACTION_DIM
+    if is_v5:
+        start, end = FLAT_STANCE_SLICE
+        stance_slice = act[..., start:end]
+        has_cat = jnp.max(stance_slice, axis=-1) > jnp.min(stance_slice, axis=-1)
+        cat_choice = jnp.argmax(stance_slice, axis=-1).astype(jnp.int8)
+        return jnp.where(has_cat, cat_choice, jnp.int8(STANCE_STAND)).astype(jnp.int8)
+    stance_raw = act[..., 4]
+    return jnp.where(
+        stance_raw < jnp.float32(-_TERNARY_THRESHOLD),
+        jnp.int8(STANCE_CROUCH),
+        jnp.where(
+            stance_raw > jnp.float32(_TERNARY_THRESHOLD),
+            jnp.int8(STANCE_PRONE),
+            jnp.int8(STANCE_STAND),
+        ),
+    ).astype(jnp.int8)
+
+
 def _decode_flat_weapon_slot_and_siderail(
     act: jax.Array,
     *,
     action_layout_version: int,
 ) -> tuple[jax.Array, jax.Array]:
-    """Decode ``(switch_slot[...], siderail_on[...])`` for v4 (4-way discrete slot) or legacy v1/v2/v3."""
-    is_v4 = action_layout_version >= ACTION_LAYOUT_VERSION and int(act.shape[-1]) == FLAT_ACTION_DIM
-    if is_v4:
+    """Decode ``(switch_slot[...], siderail_on[...])`` for v5, v4 (4-way discrete slot), or legacy v1/v2/v3."""
+    is_v5 = action_layout_version >= ACTION_LAYOUT_VERSION and int(act.shape[-1]) == FLAT_ACTION_DIM
+    if is_v5:
         start, end = FLAT_WEAPON_SLOT_SLICE
         slot_slice = act[..., start:end]
         has_cat = jnp.max(slot_slice, axis=-1) > jnp.min(slot_slice, axis=-1)
@@ -346,6 +400,16 @@ def _decode_flat_weapon_slot_and_siderail(
         # 0 -> -1 (keep/NO_INDEX), 1 -> 0 (primary), 2 -> 1 (secondary), 3 -> 2 (knife)
         switch_slot = jnp.where(has_cat, cat_choice - jnp.int8(1), jnp.int8(NO_INDEX)).astype(jnp.int8)
         siderail_on = act[..., FLAT_SIDERAIL_IDX] > jnp.float32(0.0)
+        return switch_slot, siderail_on
+    is_v4 = action_layout_version == LEGACY_V4_ACTION_LAYOUT_VERSION and int(act.shape[-1]) == LEGACY_V4_FLAT_ACTION_DIM
+    if is_v4:
+        start, end = LEGACY_V4_WEAPON_SLOT_SLICE
+        slot_slice = act[..., start:end]
+        has_cat = jnp.max(slot_slice, axis=-1) > jnp.min(slot_slice, axis=-1)
+        cat_choice = jnp.argmax(slot_slice, axis=-1).astype(jnp.int8)
+        # 0 -> -1 (keep/NO_INDEX), 1 -> 0 (primary), 2 -> 1 (secondary), 3 -> 2 (knife)
+        switch_slot = jnp.where(has_cat, cat_choice - jnp.int8(1), jnp.int8(NO_INDEX)).astype(jnp.int8)
+        siderail_on = act[..., LEGACY_V4_SIDERAIL_IDX] > jnp.float32(0.0)
         return switch_slot, siderail_on
     switch_raw = act[..., 14]
     switch_slot = jnp.where(
@@ -395,8 +459,11 @@ def _resolve_flat_ordnance_fields(
         )
         return make_ordnance_action(throw_kind=throw_kind_ba, throw_vel=throw_vel_grid, detonate_c4=detonate_ba)
 
-    deploy_one = act[:, FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(_THROW_THRESHOLD)
-    underhand_one = act[:, FLAT_THROW_UNDERHAND_IDX] > jnp.float32(0.0)
+    is_v5 = action_layout_version >= ACTION_LAYOUT_VERSION and int(act.shape[-1]) == FLAT_ACTION_DIM
+    deploy_idx = FLAT_DEPLOY_UTILITY_IDX if is_v5 else 12
+    underhand_idx = FLAT_THROW_UNDERHAND_IDX if is_v5 else 13
+    deploy_one = act[:, deploy_idx] > jnp.float32(_THROW_THRESHOLD)
+    underhand_one = act[:, underhand_idx] > jnp.float32(0.0)
     throw_underhand_ba = jnp.where(
         slot_mask,
         underhand_one[:, None],
@@ -479,12 +546,14 @@ def decode_flat_action(
         or act.shape[1]
         not in (
             FLAT_ACTION_DIM,
+            LEGACY_V4_FLAT_ACTION_DIM,
             LEGACY_V3_FLAT_ACTION_DIM,
             LEGACY_V2_FLAT_ACTION_DIM,
         )
     ):
         raise ValueError(
             f"Expected flat_action shape {(batch_size, FLAT_ACTION_DIM)}, "
+            f"{(batch_size, LEGACY_V4_FLAT_ACTION_DIM)}, "
             f"{(batch_size, LEGACY_V3_FLAT_ACTION_DIM)}, or {(batch_size, LEGACY_V2_FLAT_ACTION_DIM)}, "
             f"got {act.shape}"
         )
@@ -494,31 +563,24 @@ def decode_flat_action(
     else:
         slot_mask = _resolve_controlled_mask_tensor(controlled_mask, batch_size, num_agents)
 
+    is_v5 = action_layout_version >= ACTION_LAYOUT_VERSION and int(act.shape[-1]) == FLAT_ACTION_DIM
+    shift = 2 if is_v5 else 0
     move_xy_one = act[:, 0:2]
     yaw_one = act[:, 2] * jnp.float32(MAX_YAW_DELTA_DEG)
     pitch_one = act[:, 3] * jnp.float32(MAX_PITCH_DELTA_DEG)
-    stance_raw = act[:, 4]
-    stance_one = jnp.where(
-        stance_raw < jnp.float32(-_TERNARY_THRESHOLD),
-        jnp.int8(STANCE_CROUCH),
-        jnp.where(
-            stance_raw > jnp.float32(_TERNARY_THRESHOLD),
-            jnp.int8(STANCE_PRONE),
-            jnp.int8(STANCE_STAND),
-        ),
-    )
-    lean_raw = act[:, 5]
+    stance_one = _decode_flat_stance(act, action_layout_version=action_layout_version)
+    lean_raw = act[:, 5 + shift]
     lean_one = jnp.where(
         lean_raw < jnp.float32(-_TERNARY_THRESHOLD),
         jnp.int8(-1),
         jnp.where(lean_raw > jnp.float32(_TERNARY_THRESHOLD), jnp.int8(1), jnp.int8(0)),
     )
-    sprint_one = act[:, 6] > jnp.float32(0.0)
-    jump_one = act[:, 7] > jnp.float32(0.0)
-    slide_one = act[:, 8] > jnp.float32(0.0)
-    fire_one = act[:, 9] > jnp.float32(0.0)
-    reload_one = act[:, 10] > jnp.float32(0.0)
-    sights_one = act[:, 11] > jnp.float32(0.0)
+    sprint_one = act[:, 6 + shift] > jnp.float32(0.0)
+    jump_one = act[:, 7 + shift] > jnp.float32(0.0)
+    slide_one = act[:, 8 + shift] > jnp.float32(0.0)
+    fire_one = act[:, 9 + shift] > jnp.float32(0.0)
+    reload_one = act[:, 10 + shift] > jnp.float32(0.0)
+    sights_one = act[:, 11 + shift] > jnp.float32(0.0)
     ordnance = _resolve_flat_ordnance_fields(
         act,
         slot_mask,
@@ -579,25 +641,19 @@ def decode_per_agent_flat_actions(
     act = jnp.clip(jnp.asarray(flat_actions, dtype=jnp.float32), jnp.float32(-1.0), jnp.float32(1.0))
     if act.ndim != 3 or act.shape[-1] not in (
         FLAT_ACTION_DIM,
+        LEGACY_V4_FLAT_ACTION_DIM,
         LEGACY_V3_FLAT_ACTION_DIM,
         LEGACY_V2_FLAT_ACTION_DIM,
     ):
         raise ValueError(
-            f"Expected flat_actions shape (B, A, {FLAT_ACTION_DIM}), (B, A, {LEGACY_V3_FLAT_ACTION_DIM}), "
-            f"or (B, A, {LEGACY_V2_FLAT_ACTION_DIM}), got {act.shape}"
+            f"Expected flat_actions shape (B, A, {FLAT_ACTION_DIM}), (B, A, {LEGACY_V4_FLAT_ACTION_DIM}), "
+            f"(B, A, {LEGACY_V3_FLAT_ACTION_DIM}), or (B, A, {LEGACY_V2_FLAT_ACTION_DIM}), got {act.shape}"
         )
     batch_size, num_agents, _ = act.shape
-    stance_raw = act[..., 4]
-    want_stance = jnp.where(
-        stance_raw < jnp.float32(-_TERNARY_THRESHOLD),
-        jnp.int8(STANCE_CROUCH),
-        jnp.where(
-            stance_raw > jnp.float32(_TERNARY_THRESHOLD),
-            jnp.int8(STANCE_PRONE),
-            jnp.int8(STANCE_STAND),
-        ),
-    )
-    lean_raw = act[..., 5]
+    is_v5 = action_layout_version >= ACTION_LAYOUT_VERSION and int(act.shape[-1]) == FLAT_ACTION_DIM
+    shift = 2 if is_v5 else 0
+    want_stance = _decode_flat_stance(act, action_layout_version=action_layout_version)
+    lean_raw = act[..., 5 + shift]
     want_lean = jnp.where(
         lean_raw < jnp.float32(-_TERNARY_THRESHOLD),
         jnp.int8(-1),
@@ -609,16 +665,16 @@ def decode_per_agent_flat_actions(
         yaw_delta=act[..., 2] * jnp.float32(MAX_YAW_DELTA_DEG),
         pitch_delta=act[..., 3] * jnp.float32(MAX_PITCH_DELTA_DEG),
         want_stance=want_stance,
-        want_sprint=act[..., 6] > jnp.float32(0.0),
-        want_jump=act[..., 7] > jnp.float32(0.0),
-        want_slide=act[..., 8] > jnp.float32(0.0),
+        want_sprint=act[..., 6 + shift] > jnp.float32(0.0),
+        want_jump=act[..., 7 + shift] > jnp.float32(0.0),
+        want_slide=act[..., 8 + shift] > jnp.float32(0.0),
         want_lean=want_lean,
     )
     combat = CombatAction(
-        fire=act[..., 9] > jnp.float32(0.0),
-        reload=act[..., 10] > jnp.float32(0.0),
+        fire=act[..., 9 + shift] > jnp.float32(0.0),
+        reload=act[..., 10 + shift] > jnp.float32(0.0),
         switch_slot=switch_slot,
-        sights_up=act[..., 11] > jnp.float32(0.0),
+        sights_up=act[..., 11 + shift] > jnp.float32(0.0),
         aim_group=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
     )
     is_legacy = (
@@ -638,8 +694,10 @@ def decode_per_agent_flat_actions(
             detonate_c4=det_ba,
         )
     else:
-        deploy_ba = act[..., FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(_THROW_THRESHOLD)
-        underhand_ba = act[..., FLAT_THROW_UNDERHAND_IDX] > jnp.float32(0.0)
+        deploy_idx = FLAT_DEPLOY_UTILITY_IDX if is_v5 else 12
+        underhand_idx = FLAT_THROW_UNDERHAND_IDX if is_v5 else 13
+        deploy_ba = act[..., deploy_idx] > jnp.float32(_THROW_THRESHOLD)
+        underhand_ba = act[..., underhand_idx] > jnp.float32(0.0)
         if ordered_utility_kind is not None:
             ord_k = jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
             valid_order = (ord_k > jnp.int8(ORD_NONE)) & (ord_k < jnp.int8(NUM_ORD_KINDS))

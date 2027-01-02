@@ -301,7 +301,7 @@ def test_obs_schema_unchanged_and_jit_pure_32bit() -> None:
     """Zero obs_dim/layout/action schema changes; build_obs and sim_step trace cleanly in 32-bit JAX."""
     caps = BucketCaps(agents=2, rays=16)
     assert OBS_LAYOUT_VERSION == 8
-    assert FLAT_ACTION_DIM == 19
+    assert FLAT_ACTION_DIM == 21
     assert obs_dim(caps) == 271
 
     tables = _make_tables(caps)

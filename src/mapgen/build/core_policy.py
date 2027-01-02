@@ -41,6 +41,9 @@ from mapgen.sim.core.adapters import (
     LEGACY_V3_ACTION_LAYOUT_VERSION,
     LEGACY_V3_FLAT_ACTION_DIM,
     LEGACY_V3_PICKUP_ACTION_DIM,
+    LEGACY_V4_ACTION_LAYOUT_VERSION,
+    LEGACY_V4_FLAT_ACTION_DIM,
+    LEGACY_V4_PICKUP_ACTION_DIM,
     PICKUP_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
     commander_obs_dim,
@@ -297,7 +300,9 @@ CORE_OUTPUTS: Final = (
     OutputField("move_y", ("move_point", "speed")),
     OutputField("turn_yaw", ("view_change",)),
     OutputField("turn_pitch", ("view_change",)),
-    OutputField("stance", ("crouch", "prone")),
+    OutputField("stance_stand", ("crouch",), "stands up when highest in the 3-way stance head"),
+    OutputField("stance_crouch", ("crouch",)),
+    OutputField("stance_prone", ("prone",)),
     OutputField("lean", ("lean",)),
     OutputField("sprint", ("speed",), "a puppet sprints only ahead and without a fire order"),
     OutputField("jump", ("jump",)),
@@ -366,6 +371,7 @@ KNIFE_SLOT: Final = WEAPON_SLOT_KNIFE
 # these layouts is still served the same way when a newer layout becomes the current one.
 MELEE_INPUT_SINCE: Final = 8
 KNIFE_ORDER_SINCE: Final = 4
+STANCE_CATEGORICAL_SINCE: Final = 5
 # The first layout of the inputs whose models learn the whole time of a switch. A fixed number: the older models were
 # trained with a short draw from the order on, and they read what the game says, as it is.
 WHOLE_SWITCH_SINCE: Final = 8
@@ -511,6 +517,7 @@ def _check_layout(meta: Mapping[str, object]) -> None:
     act_layout = _named(meta, "action_layout_version")
     if act_layout is not None and act_layout not in (
         ACTION_LAYOUT_VERSION,
+        LEGACY_V4_ACTION_LAYOUT_VERSION,
         LEGACY_V3_ACTION_LAYOUT_VERSION,
         LEGACY_V2_ACTION_LAYOUT_VERSION,
         LEGACY_ACTION_LAYOUT_VERSION,
@@ -603,7 +610,7 @@ def is_legacy_v5_model(model: CoreModel) -> bool:
 
 
 def model_action_layout_version(model: CoreModel) -> int:
-    """Return ``ACTION_LAYOUT_VERSION`` (4), v3 (3), v2 (2), or legacy v1 (1) for ``model``."""
+    """Return ``ACTION_LAYOUT_VERSION`` (5), v4 (4), v3 (3), v2 (2), or legacy v1 (1) for ``model``."""
     meta = model.policy.meta
     act_layout = _named(meta, "action_layout_version")
     if isinstance(act_layout, int) and not isinstance(act_layout, bool):
@@ -615,8 +622,10 @@ def model_action_layout_version(model: CoreModel) -> int:
         return LEGACY_ACTION_LAYOUT_VERSION
     if out_w in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
         return LEGACY_V3_ACTION_LAYOUT_VERSION
-    # A file without the name is no newer than layout 4, whatever the current layout is.
-    return KNIFE_ORDER_SINCE
+    if out_w in (LEGACY_V4_FLAT_ACTION_DIM, LEGACY_V4_PICKUP_ACTION_DIM):
+        return LEGACY_V4_ACTION_LAYOUT_VERSION
+    # A file without the name is no newer than layout 5, whatever the current layout is.
+    return STANCE_CATEGORICAL_SINCE
 
 
 def takes_directive(lower: CoreModel, own_inputs: int) -> bool:
@@ -811,6 +820,8 @@ def _wrap_fitted_policy(
         flat_dim = LEGACY_V2_FLAT_ACTION_DIM
     elif outputs in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
         flat_dim = LEGACY_V3_FLAT_ACTION_DIM
+    elif outputs in (LEGACY_V4_FLAT_ACTION_DIM, LEGACY_V4_PICKUP_ACTION_DIM):
+        flat_dim = LEGACY_V4_FLAT_ACTION_DIM
     else:
         flat_dim = FLAT_ACTION_DIM
     if level == "level0" and inputs == base_l0 + dir_dim:
@@ -838,10 +849,16 @@ def _wrap_fitted_policy(
 
 def _allowed_puppet_sizes(level: str, caps: BucketCaps, *, obs_layout: int) -> dict[int, tuple[int, ...]]:
     """Return allowed ``obs_dim -> tuple[action_dim, ...]`` mapping for v8, v7, v6, or v5 layouts."""
-    flat_outs = (FLAT_ACTION_DIM, LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM)
-    pickup_outs = (PICKUP_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM)
+    flat_outs = (FLAT_ACTION_DIM, LEGACY_V4_FLAT_ACTION_DIM, LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM)
+    pickup_outs = (
+        PICKUP_ACTION_DIM,
+        LEGACY_V4_PICKUP_ACTION_DIM,
+        LEGACY_V3_PICKUP_ACTION_DIM,
+        LEGACY_V2_PICKUP_ACTION_DIM,
+    )
     l1_outs = (
         FLAT_ACTION_DIM,
+        LEGACY_V4_FLAT_ACTION_DIM,
         LEGACY_V3_FLAT_ACTION_DIM,
         LEGACY_V2_FLAT_ACTION_DIM,
         L1_ACTION_DIM,
@@ -2055,6 +2072,14 @@ def core_intents(
         ord_kind_arr = None if ordered_utility_kind is None else jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
         det_arr = None if detonate_c4 is None else jnp.asarray(detonate_c4, dtype=jnp.bool_)
         action = jax.device_get(_decoded_legacy_v3(act_arr, act_arr.shape[0], ord_kind_arr, det_arr))
+    elif (
+        action_layout_version == LEGACY_V4_ACTION_LAYOUT_VERSION or int(act_arr.shape[-1]) == LEGACY_V4_FLAT_ACTION_DIM
+    ):
+        ord_kind_arr = None if ordered_utility_kind is None else jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
+        det_arr = None if detonate_c4 is None else jnp.asarray(detonate_c4, dtype=jnp.bool_)
+        action = jax.device_get(
+            _decoded(act_arr, act_arr.shape[0], LEGACY_V4_ACTION_LAYOUT_VERSION, ord_kind_arr, det_arr)
+        )
     else:
         ord_kind_arr = None if ordered_utility_kind is None else jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
         det_arr = None if detonate_c4 is None else jnp.asarray(detonate_c4, dtype=jnp.bool_)

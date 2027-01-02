@@ -13,6 +13,7 @@ import pytest
 from mapgen.sim.core.adapters import (
     DEFAULT_DENSE_SHAPING,
     FLAT_ACTION_DIM,
+    FLAT_FIRE_IDX,
     DenseRewardShaping,
     compute_dense_step_shaping,
     compute_dense_step_shaping_per_agent,
@@ -488,8 +489,8 @@ def _make_always_fire_policy(obs_width: int, *, hidden_dim: int = 8) -> LoadedCo
         jnp.zeros((1, hidden_dim), dtype=jnp.float32),
         jnp.zeros((1,), dtype=jnp.bool_),
     )
-    # Tanh-Gaussian mode applies tanh(pi_raw); index 9 is fire (> 0.0 fires).
-    pi_b = jnp.zeros((FLAT_ACTION_DIM,), dtype=jnp.float32).at[9].set(5.0)
+    # Tanh-Gaussian mode applies tanh(pi_raw); FLAT_FIRE_IDX is fire (> 0.0 fires).
+    pi_b = jnp.zeros((FLAT_ACTION_DIM,), dtype=jnp.float32).at[FLAT_FIRE_IDX].set(5.0)
     params = ActorCriticParams(
         enc_w1=jnp.zeros((obs_width, hidden_dim), dtype=jnp.float32),
         enc_b1=jnp.zeros((hidden_dim,), dtype=jnp.float32),

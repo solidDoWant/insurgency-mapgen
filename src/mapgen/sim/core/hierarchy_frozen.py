@@ -21,8 +21,6 @@ from mapgen.sim.core._movement_constants import MoveAction, wrap_yaw
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
-    FLAT_DEPLOY_UTILITY_IDX,
-    FLAT_THROW_UNDERHAND_IDX,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     LEGACY_V2_FLAT_ACTION_DIM,
     LEGACY_V3_ACTION_LAYOUT_VERSION,
@@ -32,6 +30,8 @@ from mapgen.sim.core.adapters import (
     ThrowPolicyFn,
     action_layout_version_from_meta,
     decode_per_agent_flat_actions_for_layout,
+    flat_deploy_utility_idx_for_layout,
+    flat_throw_underhand_idx_for_layout,
     pickup_order_obs_dim,
     slice_flat_action_for_layout,
 )
@@ -644,11 +644,11 @@ def modulate_l0_action_with_l1(l0_flat: jax.Array, l1_directive: jax.Array) -> j
 
     move_xy = jnp.clip(jnp.float32(0.5) * l0[:, 0:2] + jnp.float32(0.5) * l1[:, 0:2], -1.0, 1.0)
     aim_yp = jnp.clip(jnp.float32(0.75) * l0[:, 2:4] + jnp.float32(0.25) * l1[:, 2:4], -1.0, 1.0)
-    posture = jnp.clip(jnp.float32(0.5) * l0[:, 4:6] + jnp.float32(0.5) * l1[:, 4:6], -1.0, 1.0)
-    mobility = jnp.clip(jnp.float32(0.4) * l0[:, 6:9] + jnp.float32(0.6) * l1[:, 6:9], -1.0, 1.0)
-    combat = jnp.clip(jnp.float32(0.65) * l0[:, 9:12] + jnp.float32(0.35) * l1[:, 9:12], -1.0, 1.0)
-    utility = jnp.maximum(l0[:, 12:14], l1[:, 12:14])
-    aux = jnp.clip(jnp.float32(0.5) * l0[:, 14:] + jnp.float32(0.5) * l1[:, 14:], -1.0, 1.0)
+    posture = jnp.clip(jnp.float32(0.5) * l0[:, 4:8] + jnp.float32(0.5) * l1[:, 4:8], -1.0, 1.0)
+    mobility = jnp.clip(jnp.float32(0.4) * l0[:, 8:11] + jnp.float32(0.6) * l1[:, 8:11], -1.0, 1.0)
+    combat = jnp.clip(jnp.float32(0.65) * l0[:, 11:14] + jnp.float32(0.35) * l1[:, 11:14], -1.0, 1.0)
+    utility = jnp.maximum(l0[:, 14:16], l1[:, 14:16])
+    aux = jnp.clip(jnp.float32(0.5) * l0[:, 16:] + jnp.float32(0.5) * l1[:, 16:], -1.0, 1.0)
     return jnp.concatenate([move_xy, aim_yp, posture, mobility, combat, utility, aux], axis=-1).astype(jnp.float32)
 
 
@@ -852,8 +852,10 @@ def make_l0_throw_policy(
             hold_cook = throw_kind > jnp.int8(ORD_NONE)
             immediate_throw = jnp.ones((batch_size, num_agents), dtype=jnp.bool_)
         else:
-            deploy = l0_act[..., FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(_THROW_THRESHOLD)
-            throw_underhand = l0_act[..., FLAT_THROW_UNDERHAND_IDX] > jnp.float32(0.0)
+            deploy_idx = flat_deploy_utility_idx_for_layout(act_ver)
+            underhand_idx = flat_throw_underhand_idx_for_layout(act_ver)
+            deploy = l0_act[..., deploy_idx] > jnp.float32(_THROW_THRESHOLD)
+            throw_underhand = l0_act[..., underhand_idx] > jnp.float32(0.0)
             throw_kind = eff_kind
             detonate_c4 = jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
             if allow_cook:

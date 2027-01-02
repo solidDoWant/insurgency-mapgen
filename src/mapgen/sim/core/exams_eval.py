@@ -29,6 +29,9 @@ from mapgen.sim.core.adapters import (
     LEGACY_V3_ACTION_LAYOUT_VERSION,
     LEGACY_V3_FLAT_ACTION_DIM,
     LEGACY_V3_PICKUP_ACTION_DIM,
+    LEGACY_V4_ACTION_LAYOUT_VERSION,
+    LEGACY_V4_FLAT_ACTION_DIM,
+    LEGACY_V4_PICKUP_ACTION_DIM,
     PICKUP_ORDER_OBS_DIM,
     _apply_variable_defenders,
     _merge_controlled_action,
@@ -573,26 +576,35 @@ def _eval_policy_step(
 
 
 def _pad_legacy_flat_action(flat_actions: jax.Array) -> jax.Array:
-    """Normalize flat actions, keeping v4 19-dim, v3/v1 16-dim, or v2 25-dim intact (clipping pickup suffix)."""
+    """Normalize flat actions, keeping v5 21-dim, v4 19-dim, v3/v1 16-dim, or v2 25-dim intact (clipping pickup)."""
     act = jnp.asarray(flat_actions, dtype=jnp.float32)
     cur_dim = int(act.shape[-1])
-    if cur_dim in (FLAT_ACTION_DIM, LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V2_FLAT_ACTION_DIM):
+    if cur_dim in (
+        FLAT_ACTION_DIM,
+        LEGACY_V4_FLAT_ACTION_DIM,
+        LEGACY_V3_FLAT_ACTION_DIM,
+        LEGACY_V2_FLAT_ACTION_DIM,
+    ):
         return act
     if cur_dim == LEGACY_V2_PICKUP_ACTION_DIM:
         return act[..., :LEGACY_V2_FLAT_ACTION_DIM]
     if cur_dim == LEGACY_V3_PICKUP_ACTION_DIM:
         return act[..., :LEGACY_V3_FLAT_ACTION_DIM]
+    if cur_dim == LEGACY_V4_PICKUP_ACTION_DIM:
+        return act[..., :LEGACY_V4_FLAT_ACTION_DIM]
     return act[..., :FLAT_ACTION_DIM]
 
 
 def _resolve_action_layout_version(meta: _PolicyStaticMeta | None, *, flat_dim: int) -> int:
-    """Resolve action layout version (1, 2, 3, or 4) from static policy metadata or flat action width."""
+    """Resolve action layout version (1, 2, 3, 4, or 5) from static policy metadata or flat action width."""
     if flat_dim in (LEGACY_V2_FLAT_ACTION_DIM, LEGACY_V2_PICKUP_ACTION_DIM):
         return LEGACY_V2_ACTION_LAYOUT_VERSION
     if meta is not None:
         return meta.action_layout_version
     if flat_dim in (LEGACY_V3_FLAT_ACTION_DIM, LEGACY_V3_PICKUP_ACTION_DIM):
         return LEGACY_V3_ACTION_LAYOUT_VERSION
+    if flat_dim in (LEGACY_V4_FLAT_ACTION_DIM, LEGACY_V4_PICKUP_ACTION_DIM):
+        return LEGACY_V4_ACTION_LAYOUT_VERSION
     return ACTION_LAYOUT_VERSION
 
 

@@ -116,7 +116,7 @@ def test_hierarchy_constants_and_checkpoint_version_validation(tmp_path: Path) -
     assert l0_res.checkpoint_path is not None
     meta = json.loads((l0_res.checkpoint_path / "meta.json").read_text(encoding="utf-8"))
     assert meta["extra_meta"]["hierarchy_version"] == 2
-    assert meta["extra_meta"]["action_layout_version"] == 4
+    assert meta["extra_meta"]["action_layout_version"] == 5
     assert meta["obs_dim"] == l0_directive_obs_dim(map_spec.config.caps)
     assert meta["action_dim"] == FLAT_ACTION_DIM
 

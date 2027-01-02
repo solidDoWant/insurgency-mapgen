@@ -29,6 +29,13 @@ from mapgen.sim.core import (
     train_level0_core,
     train_level1_core,
 )
+from mapgen.sim.core.adapters import (
+    FLAT_DEPLOY_UTILITY_IDX,
+    FLAT_FIRE_IDX,
+    FLAT_RELOAD_IDX,
+    FLAT_SIGHTS_IDX,
+    FLAT_WEAPON_SLOT_SLICE,
+)
 from mapgen.sim.core.ballistics import RELOAD_DRY, RELOAD_NONE, RELOAD_TACTICAL
 from mapgen.sim.core.exams import (
     _DRY_FIRE_PENALTY,
@@ -370,9 +377,9 @@ def _aim_and_fire_action(state: Any, *, target_idx: int = 2, target_z: float = 5
         .set(jnp.clip(yaw_err / jnp.float32(15.0), -1.0, 1.0))
         .at[:, 3]
         .set(jnp.clip(pitch_err / jnp.float32(10.0), -1.0, 1.0))
-        .at[:, 9]
+        .at[:, FLAT_FIRE_IDX]
         .set(1.0)
-        .at[:, 11]
+        .at[:, FLAT_SIGHTS_IDX]
         .set(1.0)
     )
 
@@ -469,7 +476,13 @@ def test_combat_env_jit_parity_and_no_forbidden_primitives(distant_map_4: MapSpe
         batch_size=batch_size,
     )
     key = jax.random.PRNGKey(123)
-    fire_act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0).at[:, 11].set(1.0)
+    fire_act = (
+        jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
+        .at[:, FLAT_FIRE_IDX]
+        .set(1.0)
+        .at[:, FLAT_SIGHTS_IDX]
+        .set(1.0)
+    )
     with jax.disable_jit():
         eager_state, eager_obs = reset_fn(key, map_spec.tables)
         _, eager_out = step_fn(jax.random.PRNGKey(2000), eager_state, fire_act, map_spec.tables)
@@ -1836,8 +1849,8 @@ def test_fire_reload_and_no_vis_pitch_rollout_diagnostics(
             act_fn=base_pol.act_fn,
         )
 
-    fire_pol = _const_action_policy(9, 10.0)
-    reload_pol = _const_action_policy(10, 10.0)
+    fire_pol = _const_action_policy(FLAT_FIRE_IDX, 10.0)
+    reload_pol = _const_action_policy(FLAT_RELOAD_IDX, 10.0)
     pitch_up_pol = _const_action_policy(3, 10.0)
     pitch_down_pol = _const_action_policy(3, -10.0)
 
@@ -1984,7 +1997,7 @@ def test_l0_ammo_tactical_reload_and_dry_fire_shaping(distant_map_4: MapSpec) ->
             weapon=base_w._replace(ammo_in_clip=next_clip, reload_kind=next_rk, slot=next_slot),
         )
     )
-    act = jnp.zeros((8, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 9].set(1.0).at[5, 9].set(1.0)
+    act = jnp.zeros((8, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, FLAT_FIRE_IDX].set(1.0).at[5, FLAT_FIRE_IDX].set(1.0)
     rew = np.asarray(
         jax.device_get(_empty_reload_and_dry_fire_shaping(prev_state, next_state, act, controlled_agent=0)),
         dtype=np.float32,
@@ -2030,8 +2043,8 @@ def test_l0_ammo_tactical_reload_and_dry_fire_shaping(distant_map_4: MapSpec) ->
         agents=state0.agents._replace(yaw=miss_yaw),
         perception=state0.perception._replace(sight_matrix=sight_no_vis),
     )
-    fire_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0)
-    reload_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 10].set(1.0)
+    fire_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_FIRE_IDX].set(1.0)
+    reload_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_RELOAD_IDX].set(1.0)
     jitted_step = jax.jit(step_env)
 
     # Full-mag reload order does nothing on a closed-bolt full mag? Check clip == max_capacity first:
@@ -2138,7 +2151,7 @@ def test_l0_empty_gun_idle_tactical_reload_friendly_fire_and_empty_grenade_costs
             ),
         )
     )
-    act = jnp.zeros((8, FLAT_ACTION_DIM), dtype=jnp.float32).at[6:8, 12].set(1.0)
+    act = jnp.zeros((8, FLAT_ACTION_DIM), dtype=jnp.float32).at[6:8, FLAT_DEPLOY_UTILITY_IDX].set(1.0)
     rew = np.asarray(
         jax.device_get(_empty_reload_and_dry_fire_shaping(prev_state, next_state, act, controlled_agent=0)),
         dtype=np.float32,
@@ -2217,7 +2230,7 @@ def test_l0_empty_gun_idle_tactical_reload_friendly_fire_and_empty_grenade_costs
     s_empty = s0._replace(agents=s0.agents._replace(weapon=w0))
     jitted_step = jax.jit(step_env)
     # Pair 1: Lane 0 idle, Lane 1 reload (idx 10 = 1.0).
-    e2e_act_reload = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, 10].set(1.0)
+    e2e_act_reload = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, FLAT_RELOAD_IDX].set(1.0)
     s1_r, out1_r = jitted_step(jax.random.PRNGKey(34), s_empty, e2e_act_reload, distant_map_4.tables)
     assert int(np.asarray(jax.device_get(s1_r.agents.weapon.reload_kind[1, 0]))) == RELOAD_DRY
     np.testing.assert_allclose(
@@ -2226,7 +2239,7 @@ def test_l0_empty_gun_idle_tactical_reload_friendly_fire_and_empty_grenade_costs
         atol=1e-6,
     )
     # Pair 2: Lane 0 idle, Lane 1 switch to secondary (4-way choice 2 -> idx 16 = 1.0).
-    e2e_act_swap = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, 16].set(1.0)
+    e2e_act_swap = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[1, FLAT_WEAPON_SLOT_SLICE[0] + 2].set(1.0)
     s1_s, out1_s = jitted_step(jax.random.PRNGKey(35), s_empty, e2e_act_swap, distant_map_4.tables)
     assert int(np.asarray(jax.device_get(s1_s.agents.weapon.slot[1, 0]))) == 1
     np.testing.assert_allclose(

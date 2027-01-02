@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM, decode_flat_action
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, FLAT_DEPLOY_UTILITY_IDX, decode_flat_action
 from mapgen.sim.core.explosives import (
     DEFAULT_GRAVITY,
     DEFAULT_THROW_BUSY_SECONDS,
@@ -237,11 +237,11 @@ def test_throw_follows_view_yaw_and_pitch_regardless_of_walk_input() -> None:
     flat_walk_back = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32)
     flat_walk_back = flat_walk_back.at[0, 0].set(-1.0)
     flat_walk_back = flat_walk_back.at[0, 1].set(-1.0)
-    flat_walk_back = flat_walk_back.at[0, 12].set(1.0)
+    flat_walk_back = flat_walk_back.at[0, FLAT_DEPLOY_UTILITY_IDX].set(1.0)
     act_walk = decode_flat_action(flat_walk_back, 1, 2, controlled_agent=0)
 
     # Also test standing still (move_xy = 0, 0) with the same view.
-    flat_still = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 12].set(1.0)
+    flat_still = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, FLAT_DEPLOY_UTILITY_IDX].set(1.0)
     act_still = decode_flat_action(flat_still, 1, 2, controlled_agent=0)
 
     s_walk, _ = sim_step(jax.random.PRNGKey(31), state_up, act_walk, tables, config, rules=rules)
