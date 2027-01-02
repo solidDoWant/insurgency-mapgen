@@ -117,16 +117,14 @@ def _make_team_tagged_env(
     return reset_fn, raw_step_fn
 
 
-def test_reset_pool_and_auto_reset_step_support_agents_per_env() -> None:
-    """AutoResetStep and pooled rollout_scan handle ``B`` states with ``B * n_att`` flat obs/masks."""
+def test_auto_reset_step_supports_agents_per_env() -> None:
+    """AutoResetStep.__call__ handles ``B`` states with ``B * n_att`` flat obs/masks."""
     env_batch = 4
     n_att = 2
     policy_batch = env_batch * n_att
-    horizon = 12
     base_reset, raw_step = _make_team_tagged_env(env_batch, n_att, max_steps=100)
     params = jnp.zeros((), dtype=jnp.float32)
 
-    # 1. Direct AutoResetStep.__call__ with agents_per_env=n_att and custom select_state_fn.
     seen_mask_shapes: list[tuple[int, ...]] = []
 
     def _select_state(mask: jax.Array, reset_s: _TeamTaggedState, stepped_s: _TeamTaggedState) -> _TeamTaggedState:
@@ -137,8 +135,7 @@ def test_reset_pool_and_auto_reset_step_support_agents_per_env() -> None:
         )
 
     wrapped = AutoResetStep(raw_step, base_reset, select_state_fn=_select_state, agents_per_env=n_att)
-    st0, obs0 = base_reset(jax.random.key(0), params)
-    # Trigger reset on env lanes 1 and 3 only.
+    st0, _ = base_reset(jax.random.key(0), params)
     act = jnp.zeros((env_batch, n_att), dtype=jnp.int32).at[[1, 3], 0].set(1).reshape((policy_batch,))
     with jax.disable_jit():
         st1, out1 = wrapped(jax.random.key(1), st0, act, params)
@@ -146,7 +143,6 @@ def test_reset_pool_and_auto_reset_step_support_agents_per_env() -> None:
     assert st1.step_count.shape == (env_batch,)
     assert out1.obs.shape == (policy_batch, 4)
     np.testing.assert_array_equal(np.asarray(st1.step_count), np.array([1, 0, 1, 0], dtype=np.int32))
-    # Continuing lanes keep token; done lanes get fresh token shared across all n_att policy slots.
     obs1_ba = np.asarray(out1.obs).reshape((env_batch, n_att, 4))
     for b in (0, 2):
         np.testing.assert_array_equal(obs1_ba[b, :, 0], np.float32(st0.token[b, 0]))
@@ -156,7 +152,17 @@ def test_reset_pool_and_auto_reset_step_support_agents_per_env() -> None:
         np.testing.assert_array_equal(obs1_ba[b, :, 2], 0.0)
         np.testing.assert_array_equal(obs1_ba[b, :, 3], np.array([0.0, 1.0], dtype=np.float32))
 
-    # 2. Pooled rollout_scan with agents_per_env=n_att amortizes reset_fn and pairs state+obs per env slot.
+
+def test_reset_pool_supports_agents_per_env() -> None:
+    """Pooled rollout_scan with agents_per_env=n_att amortizes reset_fn and pairs state+obs per env slot."""
+    env_batch = 4
+    n_att = 2
+    policy_batch = env_batch * n_att
+    horizon = 12
+    base_reset, raw_step = _make_team_tagged_env(env_batch, n_att, max_steps=100)
+    params = jnp.zeros((), dtype=jnp.float32)
+    st0, obs0 = base_reset(jax.random.key(0), params)
+
     reset_calls = 0
 
     def counting_reset(key: PRNGKey, p: jax.Array) -> tuple[_TeamTaggedState, jax.Array]:
@@ -206,10 +212,12 @@ def test_reset_pool_and_auto_reset_step_support_agents_per_env() -> None:
         for b in range(env_batch):
             if reset_masks[t, b, 0]:
                 # Both attacker slots must share the exact same fresh unseen token and step_count == 0.
-                assert next_obs_t[b, 0, 2] == 0.0 and next_obs_t[b, 1, 2] == 0.0
+                assert next_obs_t[b, 0, 2] == 0.0
+                assert next_obs_t[b, 1, 2] == 0.0
                 assert next_obs_t[b, 0, 0] == next_obs_t[b, 1, 0]
                 assert next_obs_t[b, 0, 1] == next_obs_t[b, 1, 1]
-                assert next_obs_t[b, 0, 3] == 0.0 and next_obs_t[b, 1, 3] == 1.0
+                assert next_obs_t[b, 0, 3] == 0.0
+                assert next_obs_t[b, 1, 3] == 1.0
                 tok = (int(next_obs_t[b, 0, 0]), int(next_obs_t[b, 0, 1]))
                 assert tok not in seen_tokens, f"Duplicate reset token {tok} at t={t}, b={b}"
                 seen_tokens.add(tok)
@@ -368,8 +376,12 @@ def test_l1_hoisted_order_route_progress_matches_unhoisted_and_reduces_calls(
         np.array([[[0.0, 25.0, 0.0], [0.0, 55.0, 0.0]], [[0.0, 90.0, 0.0], [200.0, 0.0, 0.0]]], dtype=np.float32),
         np.array([[[0.0, 80.0, 0.0], [10.0, 190.0, 0.0]], [[20.0, 200.0, 0.0], [190.0, 10.0, 0.0]]], dtype=np.float32),
         np.array([[[0.0, 150.0, 0.0], [50.0, 200.0, 0.0]], [[80.0, 200.0, 0.0], [150.0, 50.0, 0.0]]], dtype=np.float32),
-        np.array([[[10.0, 200.0, 0.0], [120.0, 200.0, 0.0]], [[150.0, 200.0, 0.0], [200.0, 180.0, 0.0]]], dtype=np.float32),
-        np.array([[[60.0, 200.0, 0.0], [190.0, 190.0, 0.0]], [[200.0, 160.0, 0.0], [200.0, 100.0, 0.0]]], dtype=np.float32),
+        np.array(
+            [[[10.0, 200.0, 0.0], [120.0, 200.0, 0.0]], [[150.0, 200.0, 0.0], [200.0, 180.0, 0.0]]], dtype=np.float32
+        ),
+        np.array(
+            [[[60.0, 200.0, 0.0], [190.0, 190.0, 0.0]], [[200.0, 160.0, 0.0], [200.0, 100.0, 0.0]]], dtype=np.float32
+        ),
     ]
     areas = [
         np.array([[4, 0], [0, 3]], dtype=np.int32),
@@ -414,9 +426,7 @@ def test_l1_hoisted_order_route_progress_matches_unhoisted_and_reduces_calls(
     monkeypatch.setattr(hd_mod, "_resolve_target_area_xy", _counting_resolve)
     monkeypatch.setattr(hd_mod, "_smooth_route_distance_bm", _counting_smooth)
 
-    target_area, prev_d, prev_r = _init_l2_order_route_state(
-        states[0], orders, tables, n_att=n_att, controlled_agent=0
-    )
+    target_area, prev_d, prev_r = _init_l2_order_route_state(states[0], orders, tables, n_att=n_att, controlled_agent=0)
     hoisted_rewards = []
     for k in range(6):
         rew, prev_d, prev_r = _l2_order_progress_reward_with_next(
