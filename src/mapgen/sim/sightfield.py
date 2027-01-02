@@ -310,8 +310,12 @@ def _face_plates(
     if gpu_raytrace_enabled(ray_count=len(start)):
         met = JaxRayIntersector(mesh.vertices, faces).intersects_first(start, -normals)
     else:
-        caster = trimesh.ray.ray_pyembree.RayMeshIntersector(
-            trimesh.Trimesh(mesh.vertices, faces, process=False, validate=False)
+        part = trimesh.Trimesh(mesh.vertices, faces, process=False, validate=False)
+        ray = getattr(part, "ray", None)
+        caster = (
+            ray
+            if isinstance(ray, trimesh.ray.ray_pyembree.RayMeshIntersector)
+            else trimesh.ray.ray_pyembree.RayMeshIntersector(part)
         )
         met = caster.intersects_first(start, -normals)
     behind, _ = _normals(np.asarray(mesh.vertices, np.float64)[faces[met]])

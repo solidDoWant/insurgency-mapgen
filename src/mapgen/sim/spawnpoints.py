@@ -152,7 +152,6 @@ def hurts_of_bsp(path: Path) -> tuple[HurtVolume, ...]:
 
     try:
         bsp = open_bsp(path)
-        bsp.read()
     except Exception as err:  # srctools raises many types on corrupt files
         raise entities.BspEntityError(f"bsp {path.stem!r}: cannot read {path.name}: {err}") from err
     wanted = [e for e in bsp.ents.entities if e["classname"] == "trigger_hurt"]

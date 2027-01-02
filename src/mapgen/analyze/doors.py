@@ -272,7 +272,6 @@ def read_ladders(bsp_path: Path) -> list[dict[str, Any]]:
     follow the last entity index, in the order of their boxes. A ladder brush that overlaps a ladder entity is the
     same ladder and is left out."""
     bsp = open_bsp(bsp_path)
-    bsp.read()
     found: list[dict[str, Any]] = []
     for i, ent in enumerate(bsp.ents.entities):
         if ent["classname"] not in LADDER_CLASSES:
@@ -305,22 +304,20 @@ def _hammer_id(value: object) -> int | None:
 def read_items(bsp_path: Path) -> list[dict[str, Any]]:
     """Doors and breakables of the BSP, each with a private `_bounds` for `attach_context`."""
     bsp = open_bsp(bsp_path)
-    bsp.read()
     wanted = [(i, e) for i, e in enumerate(bsp.ents.entities) if e["classname"] in ALL_CLASSES]
-    models = {i: e.get("model", "") for i, e in wanted}
+    bmodels = bsp.bmodels
     items: list[dict[str, Any]] = []
     for i, ent in wanted:
         kv = dict(ent.items())
         origin = _vec(kv.get("origin")) or [0.0, 0.0, 0.0]
         corner = (origin[0], origin[1], origin[2])
         bounds: Bounds = (corner, corner)
-        if models[i].startswith("*"):
-            bmodel = bsp.bmodels.get(ent)
-            if bmodel is not None:
-                bounds = (
-                    (bmodel.mins.x + origin[0], bmodel.mins.y + origin[1], bmodel.mins.z + origin[2]),
-                    (bmodel.maxes.x + origin[0], bmodel.maxes.y + origin[1], bmodel.maxes.z + origin[2]),
-                )
+        bmodel = bmodels.get(ent)
+        if bmodel is not None:
+            bounds = (
+                (bmodel.mins.x + origin[0], bmodel.mins.y + origin[1], bmodel.mins.z + origin[2]),
+                (bmodel.maxes.x + origin[0], bmodel.maxes.y + origin[1], bmodel.maxes.z + origin[2]),
+            )
         classname = kv["classname"]
         if classname in DOOR_CLASSES:
             detail: dict[str, object] | None = describe_door(kv)

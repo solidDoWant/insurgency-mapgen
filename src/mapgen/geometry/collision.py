@@ -72,6 +72,7 @@ from __future__ import annotations
 import copy
 import functools
 import itertools
+import math
 import os
 import struct
 import threading
@@ -567,36 +568,137 @@ def labelled_collision_brushes(
             yield sources[id(brush)], planes
 
 
+_TRIPLES_CACHE: dict[int, NDArray[np.intp]] = {}
+
+
+def _triples(count: int) -> NDArray[np.intp]:
+    """Cached `(C(count, 3), 3)` plane-index triples for brush half-space intersection."""
+    cached = _TRIPLES_CACHE.get(count)
+    if cached is None:
+        cached = np.array(list(itertools.combinations(range(count), 3)), dtype=np.intp)
+        _TRIPLES_CACHE[count] = cached
+    return cached
+
+
+def _aabb_quad(
+    ax: int, pos: bool, low: tuple[float, float, float], high: tuple[float, float, float]
+) -> NDArray[np.float64] | None:
+    """One CCW outward-facing quad of an axis-aligned box, or None when degenerate."""
+    x0, y0, z0 = low
+    x1, y1, z1 = high
+    if ax == 0:
+        if y0 == y1 or z0 == z1:
+            return None
+        x = x1 if pos else x0
+        quad = (
+            ((x, y0, z0), (x, y1, z0), (x, y1, z1), (x, y0, z1))
+            if pos
+            else ((x, y0, z0), (x, y0, z1), (x, y1, z1), (x, y1, z0))
+        )
+    elif ax == 1:
+        if x0 == x1 or z0 == z1:
+            return None
+        y = y1 if pos else y0
+        quad = (
+            ((x0, y, z0), (x0, y, z1), (x1, y, z1), (x1, y, z0))
+            if pos
+            else ((x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1))
+        )
+    else:
+        if x0 == x1 or y0 == y1:
+            return None
+        z = z1 if pos else z0
+        quad = (
+            ((x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z))
+            if pos
+            else ((x0, y0, z), (x0, y1, z), (x1, y1, z), (x1, y0, z))
+        )
+    return np.array(quad, dtype=np.float64)
+
+
+def _aabb_brush_polygons(brush: BrushPlanes) -> list[tuple[int, NDArray[np.float64]]] | None:
+    """Fast path for 6-plane axis-aligned boxes; returns None when `brush` must use the general plane solver."""
+    normals = brush.normals
+    dists = brush.dists
+    abs_n = np.abs(normals)
+    if int(np.count_nonzero(abs_n > 1e-9)) != 6:
+        return None
+    axes = np.argmax(abs_n, axis=1)
+    vals = normals[np.arange(6), axes]
+    pos_mask = vals > 0
+    neg_mask = vals < 0
+    if int(pos_mask.sum()) != 3 or int(neg_mask.sum()) != 3:
+        return None
+    pos_axes = axes[pos_mask]
+    neg_axes = axes[neg_mask]
+    if len(set(pos_axes.tolist())) != 3 or len(set(neg_axes.tolist())) != 3:
+        return None
+    low = np.empty(3, dtype=np.float64)
+    high = np.empty(3, dtype=np.float64)
+    high[pos_axes] = dists[pos_mask] / vals[pos_mask]
+    low[neg_axes] = dists[neg_mask] / vals[neg_mask]
+    if not bool(np.all(low <= high + _PLANE_EPSILON)):
+        return []
+    if not bool(np.all(high - low > 2.0 * _PLANE_EPSILON)):
+        return None
+    lo3 = (round(float(low[0]), 3), round(float(low[1]), 3), round(float(low[2]), 3))
+    hi3 = (round(float(high[0]), 3), round(float(high[1]), 3), round(float(high[2]), 3))
+    polygons: list[tuple[int, NDArray[np.float64]]] = []
+    for index in np.flatnonzero(brush.drawn):
+        quad = _aabb_quad(int(axes[index]), float(vals[index]) > 0.0, lo3, hi3)
+        if quad is not None:
+            polygons.append((int(index), quad))
+    return polygons
+
+
 def _brush_polygons(brush: BrushPlanes) -> list[tuple[int, NDArray[np.float64]]]:
     """The convex polygons bounding a brush, one per drawn plane with area, each with its plane's index and
     wound counter-clockwise seen from outside."""
     count = len(brush.dists)
     if count < 4:
         return []
-    triples = np.array(list(itertools.combinations(range(count), 3)), dtype=np.intp)
-    matrices = brush.normals[triples]
+    if count == 6:
+        fast = _aabb_brush_polygons(brush)
+        if fast is not None:
+            return fast
+    normals = brush.normals
+    dists = brush.dists
+    triples = _triples(count)
+    matrices = normals[triples]
     solvable = np.abs(np.linalg.det(matrices)) > 1e-9
     triples, matrices = triples[solvable], matrices[solvable]
     if len(triples) == 0:
         return []
-    points = np.linalg.solve(matrices, brush.dists[triples][..., None])[..., 0]
-    inside = np.all(points @ brush.normals.T <= brush.dists + _PLANE_EPSILON, axis=1)
+    points = np.linalg.solve(matrices, dists[triples][..., None])[..., 0]
+    dots = points @ normals.T
+    inside = np.all(dots <= dists + _PLANE_EPSILON, axis=1)
     points = points[inside]
+    dots = dots[inside]
     polygons = []
     for index in np.flatnonzero(brush.drawn):
-        normal = brush.normals[index]
-        on_plane = points[np.abs(points @ normal - brush.dists[index]) <= _PLANE_EPSILON]
+        on_plane = points[np.abs(dots[:, index] - dists[index]) <= _PLANE_EPSILON]
         if len(on_plane) < 3:
             continue
         on_plane = np.unique(np.round(on_plane, 3), axis=0)
         if len(on_plane) < 3:
             continue
         centre = on_plane.mean(axis=0)
-        axis_u = on_plane[np.argmax(np.linalg.norm(on_plane - centre, axis=1))] - centre
-        axis_u /= np.linalg.norm(axis_u)
-        axis_v = np.cross(normal, axis_u)
         offsets = on_plane - centre
-        order = np.lexsort((np.linalg.norm(offsets, axis=1), np.arctan2(offsets @ axis_v, offsets @ axis_u)))
+        sq_norms = offsets[:, 0] * offsets[:, 0] + offsets[:, 1] * offsets[:, 1] + offsets[:, 2] * offsets[:, 2]
+        farthest = int(np.argmax(sq_norms))
+        u_len = math.sqrt(float(sq_norms[farthest]))
+        ux = float(offsets[farthest, 0]) / u_len
+        uy = float(offsets[farthest, 1]) / u_len
+        uz = float(offsets[farthest, 2]) / u_len
+        nx = float(normals[index, 0])
+        ny = float(normals[index, 1])
+        nz = float(normals[index, 2])
+        vx = ny * uz - nz * uy
+        vy = nz * ux - nx * uz
+        vz = nx * uy - ny * ux
+        proj_u = offsets[:, 0] * ux + offsets[:, 1] * uy + offsets[:, 2] * uz
+        proj_v = offsets[:, 0] * vx + offsets[:, 1] * vy + offsets[:, 2] * vz
+        order = np.lexsort((sq_norms, np.arctan2(proj_v, proj_u)))
         polygons.append((int(index), on_plane[order]))
     return polygons
 
@@ -753,7 +855,7 @@ def _brush_arrays(
 ]:
     """Raw ``(vertices, faces, sides, glass, grate, pane)`` for brushes without building an Embree BVH."""
     vertex_blocks: list[NDArray[np.float64]] = []
-    face_blocks: list[NDArray[np.int64]] = []
+    face_rows: list[tuple[int, int, int]] = []
     sides: list[tuple[int, int]] = []
     glass: list[bool] = []
     grate: list[bool] = []
@@ -762,16 +864,25 @@ def _brush_arrays(
     for index, brush in enumerate(brushes):
         for side, polygon in _brush_polygons(brush):
             size = len(polygon)
-            fan = np.arange(1, size - 1, dtype=np.int64)
-            face_blocks.append(np.stack([np.zeros_like(fan), fan, fan + 1], axis=1) + used)
+            if size == 4:
+                face_rows.append((used, used + 1, used + 2))
+                face_rows.append((used, used + 2, used + 3))
+                n_tris = 2
+            elif size == 3:
+                face_rows.append((used, used + 1, used + 2))
+                n_tris = 1
+            else:
+                for k in range(1, size - 1):
+                    face_rows.append((used, used + k, used + k + 1))
+                n_tris = size - 2
             vertex_blocks.append(polygon)
-            sides += [(index, side)] * len(fan)
-            glass += [brush.glass] * len(fan)
-            grate += [brush.grate] * len(fan)
-            pane += [brush.pane] * len(fan)
+            sides += [(index, side)] * n_tris
+            glass += [brush.glass] * n_tris
+            grate += [brush.grate] * n_tris
+            pane += [brush.pane] * n_tris
             used += size
     vertices = np.concatenate(vertex_blocks) if vertex_blocks else np.zeros((0, 3), dtype=np.float64)
-    faces = np.concatenate(face_blocks) if face_blocks else np.zeros((0, 3), dtype=np.int64)
+    faces = np.array(face_rows, dtype=np.int64) if face_rows else np.zeros((0, 3), dtype=np.int64)
     return vertices, faces, sides, glass, grate, pane
 
 
@@ -2241,8 +2352,14 @@ class CollisionMesh:
                         if not keep.any():
                             return None, faces[keep], normals[keep], along[keep]
                         part = trimesh.Trimesh(self.vertices, self.faces[faces[keep]], process=False, validate=False)
+                        ray = getattr(part, "ray", None)
+                        caster = (
+                            ray
+                            if isinstance(ray, _PYEMBREE_INTERSECTOR)
+                            else trimesh.ray.ray_pyembree.RayMeshIntersector(part)
+                        )
                         return (
-                            trimesh.ray.ray_pyembree.RayMeshIntersector(part),
+                            caster,
                             faces[keep],
                             normals[keep],
                             along[keep],
@@ -2495,7 +2612,10 @@ class CollisionMesh:
                 caster = self._intersector
             elif len(own):
                 part = trimesh.Trimesh(self.vertices, self.faces[own], process=False, validate=False)
-                caster = trimesh.ray.ray_pyembree.RayMeshIntersector(part)
+                ray = getattr(part, "ray", None)
+                caster = (
+                    ray if isinstance(ray, _PYEMBREE_INTERSECTOR) else trimesh.ray.ray_pyembree.RayMeshIntersector(part)
+                )
             else:
                 caster = None
             self._casters[what] = (caster, own)
