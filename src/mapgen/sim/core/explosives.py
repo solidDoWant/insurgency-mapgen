@@ -24,11 +24,11 @@ from mapgen.sim import theater_reads
 from mapgen.sim.constants import FULL_HEALTH, TICK
 from mapgen.sim.core._cuda_explosives import cuda_explosives_supports_shapes, step_explosives_cuda
 from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._movement_constants import CRAWL_LOWER_SECONDS, MAX_STEP_UP
 from mapgen.sim.core.ballistics import _eye_positions
 from mapgen.sim.core.bvh import SightBVH, bvh_raycast_first_hit_with_normal, bvh_segments_blocked
 from mapgen.sim.core.doors import active_breakable_blocks, point_to_aabb_dist_sq, ray_hits_aabb
 from mapgen.sim.core.explosives_pallas import resolve_explosives_use_pallas, step_explosives_pallas
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_STEP_UP
 from mapgen.sim.core.state import (
     BREAKABLE_WINDOW,
     DEFAULT_BREAKABLE_WINDOW_HP,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import json
 import math
 import os
@@ -75,6 +76,9 @@ _CORE_SMOKE_FILES: tuple[str, ...] = (
 )
 # Source-scanning tests that inspect src/mapgen/sim/ as text rather than importing every module.
 _SIM_TEXT_SCAN_FILES: tuple[str, ...] = ("tests/sim/test_ray_words.py",)
+# CI guard tests passed via --extra in sim-unit that must run whenever core sim modules or
+# sim tests change so movement-fanout and sharding regressions are caught on PRs.
+_SIM_CI_GUARD_FILES: tuple[str, ...] = ("tests/ci/test_sim_groups.py",)
 
 
 def _read_path_list(path: Path) -> set[str]:
@@ -247,13 +251,9 @@ def _resolve_import_from_module(pkg_mod: str, node: ast.ImportFrom, *, is_packag
     return ".".join(p for p in parts if p)
 
 
-def _build_reverse_import_graph(root: Path) -> dict[str, set[str]]:
-    """Build a direct module reverse-import graph without ``__init__.py`` sibling fanout.
-
-    Resolves symbol-level re-exports declared in ``__init__.py`` files directly to
-    their defining submodule so ``from mapgen.sim.core import scripted_sim_action``
-    links straight to ``scripted_policy.py`` without pulling in unrelated siblings.
-    """
+@functools.lru_cache(maxsize=4)
+def _build_reverse_import_graph_cached(root: Path) -> dict[str, frozenset[str]]:
+    """Build and cache the direct module reverse-import graph for resolved ``root``."""
     mod_to_file: dict[str, str] = {}
     file_to_mod: dict[str, str] = {}
     src_dir = root / "src" / "mapgen"
@@ -323,7 +323,17 @@ def _build_reverse_import_graph(root: Path) -> dict[str, set[str]]:
                         targets.add(reexported)
         for target in targets:
             rev.setdefault(target, set()).add(rel)
-    return rev
+    return {k: frozenset(v) for k, v in rev.items()}
+
+
+def _build_reverse_import_graph(root: Path) -> dict[str, set[str]]:
+    """Build a direct module reverse-import graph without ``__init__.py`` sibling fanout.
+
+    Resolves symbol-level re-exports declared in ``__init__.py`` files directly to
+    their defining submodule so ``from mapgen.sim.core import scripted_sim_action``
+    links straight to ``scripted_policy.py`` without pulling in unrelated siblings.
+    """
+    return {k: set(v) for k, v in _build_reverse_import_graph_cached(root.resolve()).items()}
 
 
 def filter_pr_affected_files(
@@ -374,6 +384,8 @@ def filter_pr_affected_files(
 
     if any(c.startswith("src/mapgen/sim/core/") for c in changed_set):
         affected.update(_CORE_SMOKE_FILES)
+    if any(c.startswith(("src/mapgen/sim/core/", "tests/sim/")) for c in changed_set):
+        affected.update(_SIM_CI_GUARD_FILES)
     if any(c.startswith("src/mapgen/sim/") for c in changed_set):
         affected.update(_SIM_TEXT_SCAN_FILES)
 

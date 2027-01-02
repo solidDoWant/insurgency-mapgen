@@ -23,6 +23,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._movement_constants import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.core.ballistics import BallisticsTables, default_ballistics_tables
 from mapgen.sim.core.explosives import (
     DEFAULT_UNDERBARREL_AMMO,
@@ -31,7 +32,6 @@ from mapgen.sim.core.explosives import (
     squad_incendiary_impact_detonate,
     squad_ordnance_kits,
 )
-from mapgen.sim.core.movement import DEFAULT_LOADOUT_WEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.core.state import (
     DEFAULT_FRAG_STOCK,
     NO_INDEX,

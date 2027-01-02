@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._movement_constants import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
 from mapgen.sim.core._obs_single_pallas import (
     build_obs_agents_pallas,
     build_obs_single_pallas,
@@ -41,7 +42,6 @@ from mapgen.sim.core.explosives import (
     default_explosives_tables,
     has_active_own_c4,
 )
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
 from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
 from mapgen.sim.core.state import (
     DEFAULT_RAYS,

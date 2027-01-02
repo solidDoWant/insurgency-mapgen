@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mapgen.sim.core._movement_constants import MoveAction, idle_move_action
 from mapgen.sim.core.adapters import (
     COMMANDER_ENEMY_SUMMARY_DIM,
     COMMANDER_GLOBAL_DIM,
@@ -209,7 +210,7 @@ from mapgen.sim.core.map_cache import (
     resolve_map_cache_dir,
     save_map_spec_cache,
 )
-from mapgen.sim.core.movement import MoveAction, idle_move_action, step_movement
+from mapgen.sim.core.movement import step_movement
 from mapgen.sim.core.objectives import ObjectiveRules, ObjectiveStepOut, step_objectives
 from mapgen.sim.core.scripted_policy import (
     ScriptedPolicyParams,

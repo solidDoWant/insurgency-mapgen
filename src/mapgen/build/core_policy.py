@@ -29,6 +29,7 @@ from mapgen.build.puppet_throw import ORDNANCE, REFUSED_AFTER, HandIntent
 from mapgen.sim import weapon_switch
 from mapgen.sim.constants import TICK
 from mapgen.sim.core import checkpoint as core_checkpoint
+from mapgen.sim.core._movement_constants import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
     COMMANDER_TEAMMATE_STRIDE,
@@ -83,7 +84,6 @@ from mapgen.sim.core.hierarchy import (
 )
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.map_bridge_weapons import default_game_launcher_table_doc
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
 from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH
 from mapgen.sim.core.sight import DEFAULT_FLASH_FULL_TICKS, cast_ray_ring_sdf
 from mapgen.sim.core.state import (

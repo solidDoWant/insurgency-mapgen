@@ -40,9 +40,9 @@ import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core._cuda_ffi import make_cuda_ffi_call
+from mapgen.sim.core._movement_constants import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
 from mapgen.sim.core.ballistics_pallas import _prepare_ballistics_obstacles
 from mapgen.sim.core.bvh import _DET_EPS, _INV_DIR_MAX, RAY_EPSILON
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
     CLOSED_DOOR_DAMAGE_SCALE,

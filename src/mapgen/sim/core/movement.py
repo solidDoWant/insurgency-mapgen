@@ -12,17 +12,33 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Final, NamedTuple
+from typing import Final
 
 import jax
 import jax.numpy as jnp
 
 from mapgen.model.navgraph import LADDER_SPEED
-from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import jumping, settings, stamina, turning, weightmotion
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core._cuda_ffi import cuda_ffi_available
 from mapgen.sim.core._cuda_movement import cuda_movement_step, supports_cuda_movement
+from mapgen.sim.core._movement_constants import (
+    CRAWL_LOWER_SECONDS,
+    CROUCH_ADS_EYE_LIFT,
+    CROUCH_EYE_HEIGHT,
+    DEFAULT_LOADOUT_WEIGHT,
+    MAX_PRONE_ENTER_PITCH,
+    MAX_STEP_UP,
+    MAX_VIEW_PITCH,
+    PRONE_EYE_HEIGHT,
+    STANCE_EYE_HEIGHTS,  # noqa: F401
+    STAND_EYE_HEIGHT,
+    WEAPON_RAISE_SECONDS,
+    MoveAction,
+    clamp_pitch,
+    idle_move_action,
+    wrap_yaw,
+)
 from mapgen.sim.core.doors import (
     active_breakable_blocks,
     active_door_blocks,
@@ -59,25 +75,11 @@ from mapgen.sim.movement import BACK_MOVE_FRACTION, PRONE_SPEED, SIDE_MOVE_FRACT
 from mapgen.sim.policy import STANCES
 
 # View clamping and body-facing thresholds.
-MAX_VIEW_PITCH: Final = 89.0
-MAX_PRONE_ENTER_PITCH: Final = 10.0
-MAX_STEP_UP: Final[float] = 24.0
 CRAWL_TURNS_BODY_ABOVE: Final = 1.0
 TIME_SLACK: Final = 1e-3
 AIR_TOUCH_TOLERANCE: Final = 1e-3
 DEFAULT_SEPARATION_Z_BAND: Final = 75.0
 ENGINE_TICKS_PER_SECOND: Final = 64
-
-# Eye heights above feet (units) per stance and crouched ADS lift.
-STAND_EYE_HEIGHT: Final = float(EYE_HEIGHT)
-CROUCH_EYE_HEIGHT: Final = 44.0
-CROUCH_ADS_EYE_LIFT: Final = 9.0
-PRONE_EYE_HEIGHT: Final = 16.0
-STANCE_EYE_HEIGHTS: Final[tuple[float, float, float]] = (
-    STAND_EYE_HEIGHT,
-    CROUCH_EYE_HEIGHT,
-    PRONE_EYE_HEIGHT,
-)
 
 # Lean offsets in world units: (left/right y, up z) for shots and y for head hitbox.
 LEAN_SHOT_LEFT: Final = ((14.0, -11.0), (11.0, -2.0))
@@ -102,16 +104,11 @@ SLIDE_EYE_HEIGHT: Final = 44.0
 # Prone stance wait and weapon-lowering thresholds from engine measurements.
 PRONE_TO_CROUCH_SECONDS: Final = 0.5
 PRONE_THRESHOLD_SECONDS: Final = 0.85
-CRAWL_LOWER_SECONDS: Final = float(settings.GAME_VALUES.crawl_grace)
 CRAWL_MIN_SPEED: Final = 5.0
-WEAPON_RAISE_SECONDS: Final = 0.25
 ADS_SPEED_SCALE: Final = 0.6
 RELOAD_SPEED_SCALE: Final = 0.75
 STOP_SPEED_STAND: Final = float(weightmotion.STOP_SPEED)
 STOP_SPEED_LOW: Final = float(settings.GAME_VALUES.stop_speed_low)
-
-# Default weight used when AgentState carries zero stamina_max.
-DEFAULT_LOADOUT_WEIGHT: Final = 60.0
 
 # Turn-limit table row indices: stand, crouch, prone, sprint, crawl, lean.
 _TURN_STATES: Final = (*STANCES, "sprint", "crawl", "lean")
@@ -155,47 +152,6 @@ PRONE_FROM_CROUCH_SECONDS: Final = _read_golden_ticks("stance_ticks.", ".crouch.
 PRONE_UP_SECONDS: Final = _read_golden_ticks("stance_ticks.", ".prone.stand.ticks", required=False)
 PRONE_RISE_WAIT_STAND: Final = CROUCH_SECONDS + PRONE_THRESHOLD_SECONDS
 PRONE_RISE_WAIT_CROUCH: Final = PRONE_THRESHOLD_SECONDS
-
-
-class MoveAction(NamedTuple):
-    """Batched per-agent movement intent consumed by ``step_movement``.
-
-    All leaves carry leading axes ``[B, A]``.
-    """
-
-    move_xy: jax.Array  # float32[B, A, 2]  desired ground direction (clamped to unit norm)
-    yaw_delta: jax.Array  # float32[B, A]  requested yaw turn (deg)
-    pitch_delta: jax.Array  # float32[B, A]  requested pitch turn (deg)
-    want_stance: jax.Array  # int8[B, A]  0=stand, 1=crouch, 2=prone
-    want_sprint: jax.Array  # bool[B, A]  sprint request when standing and moving forward
-    want_jump: jax.Array  # bool[B, A]  jump button state (rising edge triggers takeoff)
-    want_slide: jax.Array  # bool[B, A]  slide request after sprinting long enough
-    want_lean: jax.Array  # int8[B, A]  -1=left, 0=none, 1=right
-
-
-def idle_move_action(batch_size: int, num_agents: int) -> MoveAction:
-    """Return a zeroed ``MoveAction`` requesting stand-still, no turn, no lean."""
-    return MoveAction(
-        move_xy=jnp.zeros((batch_size, num_agents, 2), dtype=jnp.float32),
-        yaw_delta=jnp.zeros((batch_size, num_agents), dtype=jnp.float32),
-        pitch_delta=jnp.zeros((batch_size, num_agents), dtype=jnp.float32),
-        want_stance=jnp.full((batch_size, num_agents), STANCE_STAND, dtype=jnp.int8),
-        want_sprint=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
-        want_jump=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
-        want_slide=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
-        want_lean=jnp.zeros((batch_size, num_agents), dtype=jnp.int8),
-    )
-
-
-def wrap_yaw(angle: jax.Array) -> jax.Array:
-    """Wrap yaw angles in degrees into ``[-180, 180)`` using float32 arithmetic."""
-    wrapped = (angle.astype(jnp.float32) + jnp.float32(180.0)) % jnp.float32(360.0) - jnp.float32(180.0)
-    return jnp.where(wrapped >= jnp.float32(180.0), wrapped - jnp.float32(360.0), wrapped).astype(jnp.float32)
-
-
-def clamp_pitch(pitch: jax.Array) -> jax.Array:
-    """Clamp view pitch in degrees to ``[-89, 89]``."""
-    return jnp.clip(pitch.astype(jnp.float32), jnp.float32(-MAX_VIEW_PITCH), jnp.float32(MAX_VIEW_PITCH))
 
 
 def _prone_yaw_delta(change: jax.Array, offset: jax.Array) -> jax.Array:

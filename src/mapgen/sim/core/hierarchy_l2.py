@@ -21,6 +21,7 @@ import jax.numpy as jnp
 if TYPE_CHECKING:
     from mapgen.sim.core.map_bridge import MapSpec
 
+from mapgen.sim.core._movement_constants import MoveAction, wrap_yaw
 from mapgen.sim.core.adapters import (
     DEFAULT_DENSE_SHAPING,
     FLAT_ACTION_DIM,
@@ -92,7 +93,6 @@ from mapgen.sim.core.hierarchy_l1 import (
     _init_hier_stride_carry,
     _update_hier_stride_carry,
 )
-from mapgen.sim.core.movement import MoveAction, wrap_yaw
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import (
     _cache_ordnance_action,

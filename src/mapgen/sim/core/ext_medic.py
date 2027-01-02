@@ -19,6 +19,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._movement_constants import PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.core.doors import (
     active_breakable_blocks,
     active_door_blocks,
@@ -34,7 +35,6 @@ from mapgen.sim.core.extensions import (
     SpawnEvent,
     TickEvent,
 )
-from mapgen.sim.core.movement import PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
     STANCE_PRONE,
