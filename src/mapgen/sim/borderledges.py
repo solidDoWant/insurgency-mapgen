@@ -191,7 +191,7 @@ def rising_links(sim: SimMap) -> list[tuple[int, int]]:
     """The open links of `sim` whose far floor is over `RISE` higher at the border of the two areas."""
     areas = {a.id: a for a in sim.areas}
     links = {(e.source, e.target) for e in sim.edges if e.kind != "ladder" and not e.way_out} - sim.blocked_links
-    use_cached = hullroutes._portals is hullroutes._DEFAULT_PORTALS
+    use_cached = vars(hullroutes).get("_portals") is hullroutes._DEFAULT_PORTALS
     area_cache: dict[
         int, tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], tuple[float, float, float, float, float], float]
     ] = {}
