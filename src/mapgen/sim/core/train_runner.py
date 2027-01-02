@@ -15,6 +15,7 @@ simulator modules, and serves as the stable public facade over
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -40,6 +41,7 @@ from mapgen.sim.core.hierarchy import (
     init_joint_train_state,
     l1_order_obs_dim,
 )
+from mapgen.sim.core.hierarchy_directives import check_map_spec_order_route_coverage
 from mapgen.sim.core.map_bridge import (
     USE_DEFAULT_WEAPON_STATS,
     CommonMapPadTarget,
@@ -388,6 +390,31 @@ def _save_or_clone_latest_checkpoint(
     )
 
 
+def _check_l0_directive_route_coverage(level: CoreLevel, map_specs: Sequence[MapSpec], cfg: CoreTrainConfig) -> None:
+    """Verify L0 synthetic movement orders meet the minimum route-coverage threshold on all maps."""
+    if level != "level0" or not cfg.include_l1_directive or cfg.directive_reward_scale <= 0.0:
+        return
+    train_logger = logging.getLogger(__name__)
+    for spec in map_specs:
+        cov = check_map_spec_order_route_coverage(
+            spec,
+            seed=cfg.seed,
+            local_radius_u=cfg.l0_directive_local_radius_u,
+            utility_order_prob_scale=cfg.l0_directive_utility_order_prob_scale,
+        )
+        train_logger.info(
+            "L0 directive route coverage on %s: %.1f%% (nav=%.1f%%, straight_free=%.1f%%, "
+            "unrouted=%.1f%%, median_dist=%.0fu, <200u=%.1f%%)",
+            spec.map_name,
+            100.0 * cov["route_coverage"],
+            100.0 * cov["nav_route_share"],
+            100.0 * cov["straight_free_share"],
+            100.0 * cov["unrouted_share"],
+            cov["dist_median_u"],
+            100.0 * cov["dist_lt_200_share"],
+        )
+
+
 def _train_core(
     level: CoreLevel,
     maps: MapSource | None,
@@ -422,6 +449,7 @@ def _train_core(
         aim_obs_noise_scale=cfg.aim_obs_noise_scale,
         enemy_weapon_unknown_prob=cfg.enemy_weapon_unknown_prob,
     )
+    _check_l0_directive_route_coverage(level, map_specs, cfg)
     pad_target: CommonMapPadTarget | None = (
         compute_common_map_pad_target(map_specs, unify_rules=unify_rules)
         if pad_to_common_shape and len(map_specs) > 1

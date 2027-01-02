@@ -66,6 +66,8 @@ _EDGE_KIND_BITS: Final[dict[str, int]] = {
 
 # Default cap on area count for full next-hop matrix reconstruction.
 DEFAULT_MAX_ALL_PAIRS_AREAS: Final = 256
+# Extra spatially distributed reachable nav areas added to sparse shortest-path targets on large maps.
+DEFAULT_EXTRA_ROUTED_ORDER_AREAS: Final = 256
 # Vertical error multiplier for Z-weighted 3D nav-area lookup so floors above/below are penalized.
 _Z_DISTANCE_WEIGHT: Final = 2.0
 # Uniform 2D spatial grid resolution and candidate count for O(1) nearest nav-area lookup.
@@ -1221,6 +1223,56 @@ def _pick_stage_objective_area(
     )
 
 
+def _select_extra_routed_targets(
+    centers_shifted: npt.NDArray[np.float32],
+    existing_targets: Sequence[int],
+    candidate_mask: npt.NDArray[np.bool_],
+    max_extra: int,
+) -> list[int]:
+    """Deterministically select up to ``max_extra`` spatially distributed reachable nav areas.
+
+    Uses greedy farthest-point sampling in Z-weighted 3D coordinates seeded with
+    ``existing_targets`` so added sparse shortest-path targets cover corridors and floors evenly.
+    """
+    num_areas = int(centers_shifted.shape[0])
+    if max_extra <= 0 or num_areas <= 0:
+        return []
+
+    avail = candidate_mask.astype(np.bool_, copy=True)
+    seeds = [int(t) for t in existing_targets if 0 <= int(t) < num_areas]
+    if seeds:
+        avail[seeds] = False
+    cand_indices = np.flatnonzero(avail)
+    if cand_indices.size == 0:
+        return []
+    if cand_indices.size <= max_extra:
+        return [int(i) for i in cand_indices.tolist()]
+
+    scaled = centers_shifted.astype(np.float32, copy=True)
+    scaled[:, 2] *= np.float32(_Z_DISTANCE_WEIGHT)
+    cand_pts = scaled[cand_indices]
+
+    min_d2 = np.full((cand_indices.size,), np.float32(np.inf), dtype=np.float32)
+    for seed_idx in seeds:
+        diff = cand_pts - scaled[seed_idx][None, :]
+        d2 = diff[:, 0] * diff[:, 0] + diff[:, 1] * diff[:, 1] + diff[:, 2] * diff[:, 2]
+        np.minimum(min_d2, d2, out=min_d2)
+
+    chosen: list[int] = []
+    used = np.zeros((cand_indices.size,), dtype=np.bool_)
+    for _ in range(max_extra):
+        scores = np.where(used, np.float32(-1.0), min_d2)
+        best_local = int(np.argmax(scores))
+        if used[best_local]:
+            break
+        used[best_local] = True
+        chosen.append(int(cand_indices[best_local]))
+        diff = cand_pts - cand_pts[best_local][None, :]
+        d2 = diff[:, 0] * diff[:, 0] + diff[:, 1] * diff[:, 1] + diff[:, 2] * diff[:, 2]
+        np.minimum(min_d2, d2, out=min_d2)
+    return chosen
+
+
 def _resolve_nav_targets_and_objective_areas(
     sim_map: SimMap,
     area_id_to_idx: Mapping[int, int],
@@ -1231,6 +1283,7 @@ def _resolve_nav_targets_and_objective_areas(
     area_cap: int | None = None,
     edge_src: npt.NDArray[np.int32] | None = None,
     edge_dst: npt.NDArray[np.int32] | None = None,
+    extra_routed_areas: int = DEFAULT_EXTRA_ROUTED_ORDER_AREAS,
 ) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.bool_], list[int]]:
     """Precompute per-stage ``objective_area_idx``, ``objective_area_mask``, and nav target indices.
 
@@ -1296,6 +1349,10 @@ def _resolve_nav_targets_and_objective_areas(
         if 0 <= picked < resolved_cap and bool(np.any(stage_obj_mask)):
             objective_area_mask[s, picked] = True
         targets.add(picked)
+
+    if extra_routed_areas > 0:
+        pool_mask = reach_all_att if bool(np.any(reach_all_att)) else main_comp
+        targets.update(_select_extra_routed_targets(centers_shifted, sorted(targets), pool_mask, extra_routed_areas))
 
     return objective_area_idx, objective_area_mask, sorted(targets)
 

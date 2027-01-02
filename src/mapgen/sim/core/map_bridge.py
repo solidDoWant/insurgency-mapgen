@@ -79,6 +79,7 @@ from mapgen.sim.core.map_bridge_nav import (
     _JIT_SCATTER_WALK_DIST,  # noqa: F401
     _JIT_SCATTER_WALK_NEXT,  # noqa: F401
     _Z_DISTANCE_WEIGHT,  # noqa: F401
+    DEFAULT_EXTRA_ROUTED_ORDER_AREAS,
     DEFAULT_MAX_ALL_PAIRS_AREAS,
     EDGE_FLAG_DROP,
     EDGE_FLAG_INFERRED,
@@ -591,6 +592,7 @@ def _map_spec_from_world_with_hints(
     cell_size: float = CELL,
     shift_to_origin: bool = True,
     max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
+    extra_routed_order_areas: int = DEFAULT_EXTRA_ROUTED_ORDER_AREAS,
     blocked_links: Iterable[tuple[int, int]] | None = None,
     sim_cache: Path | None = None,
     device: jax.Device | None = None,
@@ -735,6 +737,7 @@ def _map_spec_from_world_with_hints(
         area_cap=resolved_caps.areas,
         edge_src=edge_src_raw,
         edge_dst=edge_dst_raw,
+        extra_routed_areas=extra_routed_order_areas if num_areas > max_all_pairs_areas else 0,
     )
     walk_next_j, walk_dist_j, walk_next_hint, walk_dist_hint = _compute_walk_matrices_with_hints(
         num_areas,
@@ -845,6 +848,7 @@ def map_spec_from_world(
     cell_size: float = CELL,
     shift_to_origin: bool = True,
     max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
+    extra_routed_order_areas: int = DEFAULT_EXTRA_ROUTED_ORDER_AREAS,
     blocked_links: Iterable[tuple[int, int]] | None = None,
     sim_cache: Path | None = None,
     device: jax.Device | None = None,
@@ -875,6 +879,7 @@ def map_spec_from_world(
         cell_size=cell_size,
         shift_to_origin=shift_to_origin,
         max_all_pairs_areas=max_all_pairs_areas,
+        extra_routed_order_areas=extra_routed_order_areas,
         blocked_links=blocked_links,
         sim_cache=sim_cache,
         device=device,
@@ -896,6 +901,7 @@ def map_spec_from_simmap(
     cell_size: float = CELL,
     shift_to_origin: bool = True,
     max_all_pairs_areas: int = DEFAULT_MAX_ALL_PAIRS_AREAS,
+    extra_routed_order_areas: int = DEFAULT_EXTRA_ROUTED_ORDER_AREAS,
     blocked_links: Iterable[tuple[int, int]] | None = None,
     sim_cache: Path | None = None,
     device: jax.Device | None = None,
@@ -915,6 +921,7 @@ def map_spec_from_simmap(
         cell_size=cell_size,
         shift_to_origin=shift_to_origin,
         max_all_pairs_areas=max_all_pairs_areas,
+        extra_routed_order_areas=extra_routed_order_areas,
         blocked_links=blocked_links,
         sim_cache=sim_cache,
         device=device,
@@ -1276,6 +1283,7 @@ def pad_map_specs_to_common_shape(
 
 
 __all__ = [
+    "DEFAULT_EXTRA_ROUTED_ORDER_AREAS",
     "DEFAULT_LAUNCHER_TABLE_PATH",
     "DEFAULT_MAX_ALL_PAIRS_AREAS",
     "DEFAULT_WEAPON_STATS_PATH",
