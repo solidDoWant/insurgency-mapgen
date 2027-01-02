@@ -183,10 +183,10 @@ def _build_scenario(
         areas=area_cap,
         agents=cfg.num_agents,
         rays=0,
-        smoke=smoke_cap,
-        fire=fire_cap,
-        doors=door_cap,
-        breakables=brk_cap,
+        smoke=max(1, smoke_cap),
+        fire=max(1, fire_cap),
+        doors=max(1, door_cap),
+        breakables=max(1, brk_cap),
     )
     state = init_empty_state(jax.random.PRNGKey(cfg.seed), cfg.batch, caps)
     b, a = cfg.batch, cfg.num_agents
