@@ -313,7 +313,10 @@ def test_l2_inner_tick_phase_lock_ignores_lane_tick_desync(monkeypatch: pytest.M
     monkeypatch.setattr(
         l2_mod,
         "build_obs_agents",
-        lambda *_a, **kw: jnp.zeros((batch_size, int(kw["stop_agent"]) - int(kw["start_agent"]), 100), dtype=jnp.float32),
+        lambda *_a, **kw: jnp.zeros(
+            (batch_size, int(kw["stop_agent"]) - int(kw["start_agent"]), 100),
+            dtype=jnp.float32,
+        ),
     )
     monkeypatch.setattr(l2_mod, "slice_l0_obs", lambda obs, _caps: obs)
 
