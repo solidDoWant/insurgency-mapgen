@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
 from concurrent.futures import Future
 from pathlib import Path
 from types import ModuleType
@@ -42,6 +43,26 @@ from mapgen.sim.core.train_runner_loop import _compile_map_reset_fns, _stage_act
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_SCRIPTS_DIR = REPO_ROOT / "scripts" / "train"
+
+_JAX_CACHE_ENV_KEYS = (
+    "JAX_COMPILATION_CACHE_DIR",
+    "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS",
+    "MAPGEN_CORE_MAPSPEC_CACHE",
+)
+
+
+@pytest.fixture(autouse=True)
+def _restore_jax_cache_env() -> Iterator[None]:
+    """Ensure configure_jax_cache / run_training never leak cache env vars across tests."""
+    saved = {key: os.environ.get(key) for key in _JAX_CACHE_ENV_KEYS}
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def _load_script_module(name: str) -> ModuleType:

@@ -6,7 +6,9 @@ import dataclasses
 import importlib
 import inspect
 import json
+import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -27,6 +29,26 @@ from mapgen.sim.core.exams_metrics import CoreExamConfig, CoreExamMetrics
 from mapgen.sim.core.train_runner import default_training_map_spec
 
 _TRAIN_SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts" / "train"
+
+_JAX_CACHE_ENV_KEYS = (
+    "JAX_COMPILATION_CACHE_DIR",
+    "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS",
+    "MAPGEN_CORE_MAPSPEC_CACHE",
+)
+
+
+@pytest.fixture(autouse=True)
+def _restore_jax_cache_env() -> Iterator[None]:
+    """Ensure train_l2.run_training / configure_jax_cache never leak cache env vars across tests."""
+    saved = {key: os.environ.get(key) for key in _JAX_CACHE_ENV_KEYS}
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def _load_train_script(name: str) -> Any:

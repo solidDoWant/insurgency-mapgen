@@ -444,23 +444,9 @@ def test_step_explosives_cpu_fallback_parity(monkeypatch: pytest.MonkeyPatch) ->
     _assert_explosives_parity(out, ref)
 
 
-@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ unavailable for CPU C++ kernel parity check")
-@pytest.mark.parametrize(
-    "cfg",
-    [
-        _ExplosivesScenarioCfg("detonate_bvh_brk", 1, 2, 6, 10, True, True, False, False, True),
-        _ExplosivesScenarioCfg("bounce_flight_bvh", 2, 2, 6, 10, True, True, False, False, False),
-        _ExplosivesScenarioCfg("hold_cook_no_bvh", 3, 2, 4, 8, False, False, False, True, True),
-        _ExplosivesScenarioCfg("empty_ordnance_idle", 4, 2, 6, 8, True, True, True, False, False),
-    ],
-    ids=lambda c: c.name,
-)
-def test_cuda_explosives_cpp_cpu_execution_parity(
-    cfg: _ExplosivesScenarioCfg,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Compile and execute the exact CUDA C++ kernel on CPU (blockDim.x=1) and verify parity vs pure-JAX."""
+@pytest.fixture(scope="module")
+def cuda_explosives_cpu_harness(tmp_path_factory: pytest.TempPathFactory) -> tuple[ctypes.CDLL, Any, Any]:
+    """Compile the CUDA explosives C++ kernel once per module for CPU parity checks (blockDim.x=1)."""
     gxx = shutil.which("g++")
     assert gxx is not None
 
@@ -482,8 +468,9 @@ def test_cuda_explosives_cpp_cpu_execution_parity(
     # Strip the `extern __shared__ unsigned char smem[];` declaration since we provide global `smem`.
     cpu_src = CUDA_EXPLOSIVES_STEP_SOURCE.replace("extern __shared__ unsigned char smem[];", "")
     host_wrapper = '\nextern "C" void host_set_block_x(unsigned int bx) { blockIdx.x = bx; }\n'
-    src_path = tmp_path / "explosives_cpu.cpp"
-    so_path = tmp_path / "explosives_cpu.so"
+    build_dir = tmp_path_factory.mktemp("explosives_cpu_harness")
+    src_path = build_dir / "explosives_cpu.cpp"
+    so_path = build_dir / "explosives_cpu.so"
     src_path.write_text(host_prefix + cpu_src + host_wrapper, encoding="utf-8")
     res = subprocess.run(
         [gxx, "-shared", "-fPIC", "-O2", "-std=c++17", "-Wno-unknown-pragmas", "-o", str(so_path), str(src_path)],
@@ -496,6 +483,27 @@ def test_cuda_explosives_cpp_cpu_execution_parity(
     set_bx = lib.host_set_block_x
     set_bx.argtypes = [ctypes.c_uint]
     kernel_fn = getattr(lib, CUDA_EXPLOSIVES_STEP_KERNEL_NAME)
+    return lib, set_bx, kernel_fn
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ unavailable for CPU C++ kernel parity check")
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        _ExplosivesScenarioCfg("detonate_bvh_brk", 1, 2, 6, 10, True, True, False, False, True),
+        _ExplosivesScenarioCfg("bounce_flight_bvh", 2, 2, 6, 10, True, True, False, False, False),
+        _ExplosivesScenarioCfg("hold_cook_no_bvh", 3, 2, 4, 8, False, False, False, True, True),
+        _ExplosivesScenarioCfg("empty_ordnance_idle", 4, 2, 6, 8, True, True, True, False, False),
+    ],
+    ids=lambda c: c.name,
+)
+def test_cuda_explosives_cpp_cpu_execution_parity(
+    cfg: _ExplosivesScenarioCfg,
+    cuda_explosives_cpu_harness: tuple[ctypes.CDLL, Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compile and execute the exact CUDA C++ kernel on CPU (blockDim.x=1) and verify parity vs pure-JAX."""
+    _lib, set_bx, kernel_fn = cuda_explosives_cpu_harness
 
     def _fake_make_cuda_ffi_call(
         _source: str,
