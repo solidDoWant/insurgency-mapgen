@@ -197,7 +197,22 @@ def _add_ladder_edges(
 
 def unreachable_targets(graph: nx.DiGraph[int], sources: Iterable[int], targets: Iterable[int]) -> list[int]:
     """The target areas that no source area can reach, sorted; a source that is itself a target counts as reached."""
-    reached: set[int] = set()
+    target_set = set(targets)
+    if not target_set:
+        return []
+    adj = graph.succ
+    visited: set[int] = set()
+    queue: list[int] = []
     for source in sources:
-        reached |= nx.descendants(graph, source) | {source}
-    return sorted(set(targets) - reached)
+        if source in adj and source not in visited:
+            visited.add(source)
+            queue.append(source)
+    head = 0
+    while head < len(queue):
+        u = queue[head]
+        head += 1
+        for v in adj[u]:
+            if v not in visited:
+                visited.add(v)
+                queue.append(v)
+    return sorted(target_set - visited)

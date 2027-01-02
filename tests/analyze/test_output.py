@@ -7,7 +7,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mapgen.analyze.output import SerializationError, dump, dumps
+from mapgen.analyze.output import SerializationError, dump, dumps, dumps_compact
 
 
 def test_keys_are_sorted_and_output_ends_in_a_newline() -> None:
@@ -79,3 +79,15 @@ def test_an_iterator_is_read_while_the_file_is_written() -> None:
 def test_a_value_without_a_stable_form_in_an_iterator_is_refused() -> None:
     with pytest.raises(SerializationError):
         dump({"rows": iter([1, math.nan])}, io.BytesIO())
+
+
+def test_dumps_compact_matches_dumps_semantics_and_is_deterministic() -> None:
+    doc = {"b": [0.1 + 0.2, -0.0000001, 1 / 3], "a": {"d": 2, "c": True, "e": None}}
+    compact = dumps_compact(doc)
+    assert compact == b'{"a":{"c":true,"d":2,"e":null},"b":[0.3,0.0,0.333333]}\n'
+    assert json.loads(compact) == json.loads(dumps(doc))
+    assert dumps_compact({"a": doc["a"], "b": doc["b"]}) == compact
+    with pytest.raises(SerializationError):
+        dumps_compact({"bad": math.nan})
+    with pytest.raises(SerializationError):
+        dumps_compact({"bad": {1: "one"}})

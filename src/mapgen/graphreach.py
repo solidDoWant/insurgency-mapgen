@@ -11,6 +11,19 @@ def reachable_from(graph: nx.DiGraph[int], starts: Iterable[int], blocked: Colle
     """The nodes a walk from any of `starts` reaches without entering a blocked node: one multi-source
     breadth-first search. A start that is blocked or not in the graph reaches nothing."""
     gone = blocked if isinstance(blocked, (set, frozenset)) else set(blocked)
-    view: nx.DiGraph[int] = nx.subgraph_view(graph, filter_node=lambda n: n not in gone)
-    sources = sorted({s for s in starts if s in view})
-    return {node for layer in nx.bfs_layers(view, sources) for node in layer} if sources else set()
+    adj = graph.succ
+    visited: set[int] = set()
+    queue: list[int] = []
+    for source in starts:
+        if source in adj and source not in gone and source not in visited:
+            visited.add(source)
+            queue.append(source)
+    head = 0
+    while head < len(queue):
+        u = queue[head]
+        head += 1
+        for v in adj[u]:
+            if v not in visited and v not in gone:
+                visited.add(v)
+                queue.append(v)
+    return visited

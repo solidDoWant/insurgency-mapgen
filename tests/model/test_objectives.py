@@ -12,7 +12,8 @@ from mapgen.analyze.output import dumps
 from mapgen.model.bsp_entities import CheckpointEntities, CheckpointEntity, Volume, assign_spawn_points
 from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import VISIBLE_AREA_DTYPE, NavArea, NavMesh
-from mapgen.model.objectives import ObjectiveGraph, build_objective_graph
+from mapgen.model.navgraph import area_height_at
+from mapgen.model.objectives import AreaLocator, ObjectiveGraph, build_objective_graph
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 
@@ -311,3 +312,39 @@ def test_a_capture_zone_over_a_part_of_a_large_area_covers_that_area() -> None:
     assert stage.objective is not None
     assert stage.objective.nav_areas == (9, 10)
     assert not [p for p in stage.problems if "capture zone" in p]
+
+
+def test_area_locator_under_matches_bruteforce_reference() -> None:
+    areas = (
+        area(1, 0.0, 0.0, 0.0, size=100.0),
+        area(2, 0.0, 0.0, 50.0, size=100.0),
+        area(3, 120.0, 0.0, 10.0, size=80.0),
+        area(4, 250.0, 10.0, -20.0, size=50.0),
+        area(5, 0.0, 130.0, 0.0, size=100.0),
+    )
+    mesh = NavMesh(16, 4, 0, True, (), False, areas, ())
+    locator = AreaLocator(mesh)
+    points = [
+        (50.0, 50.0, 0.0),
+        (50.0, 50.0, 25.0),
+        (50.0, 50.0, 48.0),
+        (50.0, 50.0, 200.0),
+        (110.0, 50.0, 5.0),
+        (225.0, 20.0, -10.0),
+        (-30.0, -30.0, 0.0),
+        (500.0, 500.0, 0.0),
+    ]
+    for reach in (0.0, 15.0, 48.0):
+        for pt in points:
+            x, y, z = pt
+            best: tuple[float, float, int] | None = None
+            for a in sorted(mesh.areas, key=lambda item: item.id):
+                nw, se = a.north_west, a.south_east
+                gap = float(np.hypot(max(nw[0] - x, 0.0, x - se[0]), max(nw[1] - y, 0.0, y - se[1])))
+                if gap > reach:
+                    continue
+                dz = abs(z - area_height_at(a, x, y))
+                if dz <= 64.0 and (best is None or (gap, dz, a.id) < best):
+                    best = (gap, dz, a.id)
+            expected = None if best is None else best[2]
+            assert locator.under(pt, reach=reach) == expected, (pt, reach)

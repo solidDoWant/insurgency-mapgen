@@ -151,7 +151,18 @@ def _without_way_out(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> frozen
         (e.source, e.target) for e in sim.edges if e.kind == "ladder" or (e.source, e.target) not in blocked
     )
     main = max(nx.strongly_connected_components(graph), key=lambda part: (len(part), -min(part)))
-    return frozenset(graph.nodes - main - nx.ancestors(graph, min(main)))
+    pred = graph.pred
+    reached: set[int] = set(main)
+    queue: list[int] = list(main)
+    head = 0
+    while head < len(queue):
+        u = queue[head]
+        head += 1
+        for v in pred[u]:
+            if v not in reached:
+                reached.add(v)
+                queue.append(v)
+    return frozenset(graph.nodes - reached)
 
 
 def _near_pairs(sim: SimMap, closed: frozenset[int]) -> list[tuple[SimArea, SimArea]]:
@@ -176,10 +187,13 @@ def _walked_out(
     """The `pairs` that a standing player walks from centre to centre without a fall that hurts: the step mover does,
     straight, on the field of the whole map and on small fields at each place of the grid, and so does the player's
     exact box."""
+    if not pairs:
+        return []
     triangles = hullfield.mesh_triangles(mesh)
     ways = np.array([[a.center, b.center] for a, b in pairs], np.float32)
+    step = RUN_SPEED * hullroutes.MOVER_DT
 
-    def walked(grid: tuple[Any, ...], at: Iterable[int]) -> list[int]:
+    def walked_on_single_grid(grid: tuple[Any, ...], at: Iterable[int]) -> list[int]:
         rows = np.array(list(at))
         if not len(rows):
             return []
@@ -187,14 +201,47 @@ def _walked_out(
             grid = hullroutes._bucketed(grid)
         moved = hullroutes.mover_passes_jobs(
             [(grid, ways[rows, 0], ways[rows, 1], hullroutes._EXACT_REACH)],
-            step=RUN_SPEED * hullroutes.MOVER_DT,
+            step=step,
             least=hullroutes._LINK_ROWS,
             most_fall=hullfield.SAFE_DROP,
         )[0]
         stood = hullroutes._standing_jobs([(grid, ways[rows, 0])])[0]
         return rows[moved & stood].tolist()
 
-    left = walked(hullroutes._whole_map_field(triangles, sim), range(len(pairs)))
+    map_box, map_span = hullroutes.map_extent(sim)
+    cache_key = ("whole_map_grid", hullroutes._box_key(map_box), (float(map_span[0]), float(map_span[1])))
+    with hullroutes._TILE_FIELD_CACHE_LOCK:
+        cached = triangles._field_cache.get("whole_map_entry")
+    if cached is not None and cached[0] == cache_key:
+        left = walked_on_single_grid(cached[1], range(len(pairs)))
+    else:
+        map_grid = hullfield._grid(map_box, hullfield.CELL)
+        _, map_nx, map_ny = map_grid
+        sub_boxes = [hullroutes._map_sub_box(map_box, map_grid, a, b) for a, b in pairs]
+        seen_boxes: set[tuple[float, float, float, float]] = set()
+        sub_cells = 0
+        for sb in sub_boxes:
+            bk = hullroutes._box_key(sb)
+            if bk not in seen_boxes:
+                seen_boxes.add(bk)
+                _, snx, sny = hullfield._grid(sb, hullfield.CELL)
+                sub_cells += snx * sny
+        if sub_cells >= map_nx * map_ny:
+            left = walked_on_single_grid(hullroutes._whole_map_field(triangles, sim), range(len(pairs)))
+        else:
+            longest = float(np.linalg.norm((ways[:, 1] - ways[:, 0])[:, :2], axis=1).max())
+            raw_ticks = hullroutes._SLACK * math.ceil(longest / step) + 2
+            shared_ticks = 1 << (raw_ticks - 1).bit_length()
+            grids = hullroutes._grids_for_requests(triangles, [(sb, map_span) for sb in sub_boxes])
+            moved = hullroutes.mover_passes_jobs(
+                [(g, ways[k : k + 1, 0], ways[k : k + 1, 1], hullroutes._EXACT_REACH) for k, g in enumerate(grids)],
+                step=step,
+                least=hullroutes._LINK_ROWS,
+                most_fall=hullfield.SAFE_DROP,
+                min_ticks=shared_ticks,
+            )
+            stood = hullroutes._standing_jobs([(g, ways[k : k + 1, 0]) for k, g in enumerate(grids)])
+            left = [k for k, (m, s) in enumerate(zip(moved, stood, strict=True)) if bool(m[0] and s[0])]
     for shift in ((0.0, 0.0), *hullroutes._GRID_SHIFTS):
         if left:
             grids = hullroutes._grids_about(triangles, ways[left].astype(np.float64), shift)
@@ -203,7 +250,7 @@ def _walked_out(
                     (g, ways[k : k + 1, 0], ways[k : k + 1, 1], hullroutes._EXACT_REACH)
                     for g, k in zip(grids, left, strict=True)
                 ],
-                step=RUN_SPEED * hullroutes.MOVER_DT,
+                step=step,
                 least=hullroutes._LINK_ROWS,
                 most_fall=hullfield.SAFE_DROP,
             )

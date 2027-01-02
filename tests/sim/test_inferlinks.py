@@ -17,6 +17,8 @@ from mapgen.sim.borderledges import rising_links, without_border_ledges
 from mapgen.sim.inferlinks import (
     _candidates,
     _touching_height_gap,
+    _walked_out,
+    _without_way_out,
     with_exported_links,
     with_inferred_walk_links,
     with_ways_out,
@@ -394,3 +396,81 @@ def test_cached_portal_helper_matches_portals_exactly() -> None:
             for f_idx, (r0, r1) in enumerate(ref):
                 assert np.array_equal(got[f_idx, 0], r0)
                 assert np.array_equal(got[f_idx, 1], r1)
+
+
+def test_walked_out_uses_tight_sub_boxes_and_matches_whole_map_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Wide map so a single pair's grid-aligned sub-box is far smaller than the whole map.
+    a1 = _area(1, 0.0)
+    a2 = _area(2, 150.0)
+    a3 = _area(3, 1500.0)
+    a4 = _area(4, 1600.0)
+    sim = _map(a1, a2, a3, a4, edges=(_edge(2, 3), _edge(3, 2), _edge(3, 4), _edge(4, 3)))
+    mesh = _box_mesh([(-200.0, -400.0, -20.0, 1800.0, 400.0, 0.0)])
+    pairs = [(a1, a2)]
+
+    # Reference: populate the whole-map field cache so `_walked_out` uses the cached whole-map grid.
+    from mapgen.sim import hullfield  # noqa: PLC0415
+
+    triangles = hullfield.mesh_triangles(mesh)
+    hullroutes._whole_map_field(triangles, sim)
+    ref = _walked_out(sim, mesh, pairs)
+
+    # Now clear the cache and assert `_whole_map_field` is NOT called when tight sub-boxes suffice.
+    triangles._field_cache.clear()
+    monkeypatch.setattr(
+        hullroutes,
+        "_whole_map_field",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("_whole_map_field should not run")),
+    )
+    got = _walked_out(sim, mesh, pairs)
+    assert got == ref == [(a1, a2)]
+
+
+def test_without_way_out_dead_end_links_and_cut_off_stages_match_networkx() -> None:
+    import networkx as nx  # noqa: PLC0415
+
+    from mapgen.sim.map import SimObjective, SimStage, SimZone  # noqa: PLC0415
+
+    # Main SCC: 2 <-> 3. Ancestor of main: 1 -> 3 (enters main via non-min node 3!).
+    # Dead end without objective: 2 -> 4 -> 5. Dead end with objective: 3 -> 6 -> 7 (obj at 7).
+    # Isolated node: 8.
+    areas = tuple(_area(i, float(i * 100)) for i in range(1, 9))
+    edges = (
+        _edge(1, 3),
+        _edge(2, 3),
+        _edge(3, 2),
+        _edge(2, 4),
+        _edge(4, 5),
+        _edge(3, 6),
+        _edge(6, 7),
+    )
+    stages = (
+        SimStage(
+            0,
+            SimObjective("cache", (700.0, 0.0, 0.0), (7,)),
+            SimZone("sz0", 2, (), (1,)),
+            None,
+        ),
+        SimStage(
+            1,
+            SimObjective("cache", (800.0, 0.0, 0.0), (8,)),
+            SimZone("sz1", 2, (), (1, 2)),
+            None,
+        ),
+    )
+    sim = SimMap("graph_test", 2, areas, edges, visibility_matrix([a.id for a in areas], {}), stages)
+
+    # Verify `_without_way_out` finds {4, 5, 6, 7, 8} (NOT 1, which leads into node 3 of main SCC).
+    assert _without_way_out(sim, frozenset()) == frozenset({4, 5, 6, 7, 8})
+    # Verify `dead_end_links` shuts (2, 4) but keeps (3, 6) open because 7 is an objective.
+    assert hullroutes.dead_end_links(sim, frozenset()) == frozenset({(2, 4)})
+    # Verify `cut_off_stages` matches networkx reference.
+    graph = sim.graph("human")
+    expected_cut: list[int] = []
+    for k, stage in enumerate(sim.stages):
+        assert stage.attacker_spawn is not None
+        spawns = [a for a in stage.attacker_spawn.nav_areas if a in graph]
+        reached = set(spawns).union(*(nx.descendants(graph, a) for a in spawns))
+        if not reached & set(stage.objective_areas):
+            expected_cut.append(k)
+    assert hullroutes.cut_off_stages(sim) == expected_cut == [1]

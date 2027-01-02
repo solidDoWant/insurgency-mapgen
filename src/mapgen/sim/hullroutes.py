@@ -2605,10 +2605,34 @@ def dead_end_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> frozense
     main = max(nx.strongly_connected_components(graph), key=lambda part: (len(part), -min(part)), default=set())
     if len(main) < 2:
         return frozenset()
-    dead = set(nx.descendants(graph, min(main))) - main
-    inside = graph.subgraph(dead)
-    for area in sorted(dead.intersection(a for stage in sim.stages for a in stage.objective_areas)):
-        dead -= {area, *nx.ancestors(inside, area)}
+    succ = graph.succ
+    root = min(main)
+    reached: set[int] = {root}
+    queue: list[int] = [root]
+    head = 0
+    while head < len(queue):
+        u = queue[head]
+        head += 1
+        for v in succ[u]:
+            if v not in reached:
+                reached.add(v)
+                queue.append(v)
+    dead = reached - main
+    if dead:
+        objectives_in_dead = dead.intersection(a for stage in sim.stages for a in stage.objective_areas)
+        if objectives_in_dead:
+            pred = graph.pred
+            alive: set[int] = set(objectives_in_dead)
+            rev_queue: list[int] = list(alive)
+            rhead = 0
+            while rhead < len(rev_queue):
+                u = rev_queue[rhead]
+                rhead += 1
+                for v in pred[u]:
+                    if v in dead and v not in alive:
+                        alive.add(v)
+                        rev_queue.append(v)
+            dead -= alive
     climbed = {(e.source, e.target) for e in sim.edges if e.kind == "ladder"}
     return frozenset((a, b) for a, b in graph.edges if b in dead and a not in dead and (a, b) not in climbed)
 
@@ -2970,17 +2994,37 @@ def with_hull_links_many(
 def cut_off_stages(sim: SimMap) -> list[int]:
     """The stages of `sim` with an objective and an attacker spawn where no route (`SimMap.graph`) leads from a
     spawn area to an objective area."""
-    graph = sim.graph("human")
-    out = []
+    adj: dict[int, list[int]] = {area.id: [] for area in sim.areas}
+    for _, edge in sim.usable_edges("human"):
+        adj.setdefault(edge.source, []).append(edge.target)
+        adj.setdefault(edge.target, [])
+    out: list[int] = []
     for k, stage in enumerate(sim.stages):
         if stage.attacker_spawn is None:
             continue
-        spawns = [a for a in stage.attacker_spawn.nav_areas if a in graph]
+        spawns = [a for a in stage.attacker_spawn.nav_areas if a in adj]
         goals = set(stage.objective_areas)
         if not spawns or not goals:
             continue
-        reached = set(spawns).union(*(nx.descendants(graph, a) for a in spawns))
-        if not reached & goals:
+        if any(a in goals for a in spawns):
+            continue
+        visited = set(spawns)
+        queue = list(visited)
+        head = 0
+        found = False
+        while head < len(queue):
+            u = queue[head]
+            head += 1
+            for v in adj[u]:
+                if v not in visited:
+                    if v in goals:
+                        found = True
+                        break
+                    visited.add(v)
+                    queue.append(v)
+            if found:
+                break
+        if not found:
             out.append(k)
     return out
 
