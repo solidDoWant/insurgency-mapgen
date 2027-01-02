@@ -342,9 +342,30 @@ def project_l1_directive_obs_xy_yaw_v5(
     return jnp.concatenate([active_f, v6[..., :6], util_any], axis=-1).astype(jnp.float32)
 
 
+def slice_l1_directive_agent(directive: L1Directive, agent_idx: int) -> L1Directive:
+    """Slice a batched ``[B, A, ...]`` :class:`L1Directive` down to one agent ``[B, ...]``."""
+    return L1Directive(
+        has_directive=directive.has_directive[:, agent_idx],
+        target_xy=directive.target_xy[:, agent_idx, :],
+        watch_yaw=directive.watch_yaw[:, agent_idx],
+        urgency=directive.urgency[:, agent_idx],
+        utility_intent=directive.utility_intent[:, agent_idx],
+        utility_kind=directive.utility_kind[:, agent_idx],
+    )
+
+
 def project_l1_directive_obs(directive: L1Directive, agents: Any) -> jax.Array:
     """Re-project a world-anchored :class:`L1Directive` into ``agents`` body frame ``float32[B, A, 14]``."""
     return project_l1_directive_obs_xy_yaw(directive, agents.pos[..., :2], agents.yaw)
+
+
+def project_l1_directive_obs_agent(directive: L1Directive, agents: Any, agent_idx: int) -> jax.Array:
+    """Re-project a world-anchored :class:`L1Directive` for one agent ``agent_idx`` into ``float32[B, 14]``."""
+    return project_l1_directive_obs_xy_yaw(
+        slice_l1_directive_agent(directive, agent_idx),
+        agents.pos[:, agent_idx, :2],
+        agents.yaw[:, agent_idx],
+    )
 
 
 def project_l1_directive_obs_v5(directive: L1Directive, agents: Any) -> jax.Array:
@@ -1102,7 +1123,7 @@ def wrap_level0_env_with_synthetic_directives(
             utility_order_prob_scale=directive_utility_order_prob_scale,
             local_radius_u=directive_local_radius_u,
         )
-        dir_obs = project_l1_directive_obs(directive, sim_state.agents)[:, controlled_agent, :]
+        dir_obs = project_l1_directive_obs_agent(directive, sim_state.agents, controlled_agent)
         obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         fulfilled = jnp.zeros(sim_state.agents.alive.shape, dtype=jnp.bool_)
         return (
@@ -1184,23 +1205,50 @@ def wrap_level0_env_with_synthetic_directives(
             renew = (next_sim_state.tick > jnp.int32(0)) & (
                 (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
             )
-            fresh_dir = _sample_l1_directives_with_dropout(
-                k_dir,
-                next_sim_state,
-                tables,
-                eff_dropout,
-                utility_order_prob_scale=directive_utility_order_prob_scale,
-                local_radius_u=directive_local_radius_u,
+
+            def _do_renew(
+                operand: tuple[PRNGKey, L1Directive, jax.Array, jax.Array],
+            ) -> tuple[L1Directive, jax.Array, jax.Array]:
+                key_in, cur_dir, cur_fulfilled, cur_from_cur = operand
+                fresh_dir = _sample_l1_directives_with_dropout(
+                    key_in,
+                    next_sim_state,
+                    tables,
+                    eff_dropout,
+                    utility_order_prob_scale=directive_utility_order_prob_scale,
+                    local_radius_u=directive_local_radius_u,
+                )
+                return (
+                    _select_lane_mask(renew, fresh_dir, cur_dir),
+                    jnp.where(renew[:, None], jnp.bool_(False), cur_fulfilled),
+                    jnp.where(renew[:, None], jnp.bool_(False), cur_from_cur),
+                )
+
+            def _skip_renew(
+                operand: tuple[PRNGKey, L1Directive, jax.Array, jax.Array],
+            ) -> tuple[L1Directive, jax.Array, jax.Array]:
+                _, cur_dir, cur_fulfilled, cur_from_cur = operand
+                return cur_dir, cur_fulfilled, cur_from_cur
+
+            next_directive, next_fulfilled, next_from_cur = jax.lax.cond(
+                jnp.any(renew),
+                _do_renew,
+                _skip_renew,
+                (k_dir, state.directive, next_fulfilled, next_from_cur),
             )
-            next_directive = _select_lane_mask(renew, fresh_dir, state.directive)
-            next_fulfilled = jnp.where(renew[:, None], jnp.bool_(False), next_fulfilled)
-            next_from_cur = jnp.where(renew[:, None], jnp.bool_(False), next_from_cur)
         else:
             next_directive = state.directive
+        ctrl_directive = slice_l1_directive_agent(next_directive, controlled_agent)
         obs_directive = mask_directive_utility_for_obs(
-            next_directive, next_fulfilled, next_sim_state.agents.cooking_kind
+            ctrl_directive,
+            next_fulfilled[:, controlled_agent],
+            next_sim_state.agents.cooking_kind[:, controlled_agent],
         )
-        dir_obs = project_l1_directive_obs(obs_directive, next_sim_state.agents)[:, controlled_agent, :]
+        dir_obs = project_l1_directive_obs_xy_yaw(
+            obs_directive,
+            next_sim_state.agents.pos[:, controlled_agent, :2],
+            next_sim_state.agents.yaw[:, controlled_agent],
+        )
         obs = jnp.concatenate([out.obs.astype(jnp.float32), dir_obs], axis=-1)
         info = dict(out.info)
         info["directive_reward"] = directive_reward
