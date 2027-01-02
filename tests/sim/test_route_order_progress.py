@@ -621,6 +621,54 @@ def test_compact_routed_targets_caps_width_without_area_cap_blowup() -> None:
     assert bool(jnp.all(compact_3d.has_any))
 
 
+def test_compact_routed_targets_survives_disconnected_batch0_agent0() -> None:
+    """When batch 0 agent 0 sits on a disconnected area, the rest of the batch keeps full routed targets."""
+    sim_map = _make_large_walled_grid_sim_map(grid_n=20, step_u=96.0)
+    spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=0, weapon_stats_doc=None)
+    num_areas = spec.valid_area_count
+    # Disconnect area 0 (make its outgoing walk_dist inf except self) so agent (0, 0) is isolated.
+    wd_np = np.asarray(jax.device_get(spec.tables.walk_dist), dtype=np.float32).copy()
+    wn_np = np.asarray(jax.device_get(spec.tables.walk_next), dtype=np.int32).copy()
+    wd_np[0, :] = np.float32(np.inf)
+    wn_np[0, :] = NO_INDEX
+    wd_np[0, 0] = np.float32(0.0)
+    wn_np[0, 0] = 0
+    tables = spec.tables._replace(
+        walk_dist=jnp.asarray(wd_np),
+        walk_next=jnp.asarray(wn_np),
+        objective_area_idx=None,  # Verify agent-row probing alone recovers without objective_area_idx.
+    )
+
+    batch_size, n_agents = 8, 4
+    area_idx = jnp.full((batch_size, n_agents), 50, dtype=jnp.int32).at[0, 0].set(0)
+    compact = _compact_routed_targets_ba(area_idx, tables)
+    # Full routed target pool (~259 areas) is recovered despite agent (0, 0) being isolated.
+    valid_targets = int(jnp.sum(compact.target_idx >= 0))
+    assert valid_targets >= DEFAULT_EXTRA_ROUTED_ORDER_AREAS
+    # Connected agents (all except (0, 0)) have full routed targets and >= 95% order coverage.
+    assert bool(jnp.all(compact.has_any.at[0, 0].set(True)))
+
+    centers_np = np.asarray(jax.device_get(tables.area_centers), dtype=np.float32)
+    pos = jnp.asarray(centers_np[np.asarray(area_idx)], dtype=jnp.float32)
+    caps = BucketCaps(agents=n_agents, areas=int(spec.config.caps.areas), rays=0)
+    base = init_empty_state(jax.random.PRNGKey(11), batch_size=batch_size, caps=caps)
+    alive_connected = jnp.ones((batch_size, n_agents), dtype=jnp.bool_).at[0, 0].set(False)
+    state = base._replace(
+        agents=base.agents._replace(
+            alive=jnp.ones((batch_size, n_agents), dtype=jnp.bool_),
+            active_mask=jnp.ones((batch_size, n_agents), dtype=jnp.bool_),
+            pos=pos,
+            area_idx=area_idx,
+        )
+    )
+    sampled = sample_synthetic_l1_directives(jax.random.PRNGKey(12), state, tables)
+    cov = validate_order_route_coverage(
+        pos[..., :2], area_idx, sampled, tables, alive_mask=alive_connected, context="disconnected_b0a0"
+    )
+    assert cov["route_coverage"] >= MIN_ORDER_ROUTE_COVERAGE
+    assert num_areas == 400
+
+
 def test_l0_curriculum_session_runs_route_coverage_guard() -> None:
     """Default L0 curriculum session builder fails fast when a map has < 95% order route coverage."""
     train_l0_path = Path(__file__).resolve().parents[2] / "scripts" / "train" / "train_l0.py"

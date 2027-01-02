@@ -124,6 +124,7 @@ _STRAIGHT_LINE_FREE_MAX_DIST_U: Final[float] = 512.0
 _STRAIGHT_LINE_FREE_MAX_Z_DIFF_U: Final[float] = 96.0
 MIN_ORDER_ROUTE_COVERAGE: Final[float] = 0.95
 MAX_COMPACT_ROUTED_TARGETS: Final[int] = 512
+_COMPACT_PROBE_ROWS: Final[int] = 64
 
 
 class L1Directive(NamedTuple):
@@ -477,15 +478,94 @@ class _CompactRoutedTargets(NamedTuple):
     has_any: jax.Array  # bool[B, A]
 
 
+def _select_best_probe_2d(
+    cur_i: jax.Array,
+    cur_valid: jax.Array,
+    tables: SimStaticTables,
+    *,
+    eff_cap: int,
+    num_areas_0: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Probe up to ``_COMPACT_PROBE_ROWS`` agents plus objectives and return the row with most routed columns."""
+    flat_cur = cur_i.reshape(-1)
+    flat_valid = cur_valid.reshape(-1)
+    total = int(flat_cur.shape[0])
+    if total <= _COMPACT_PROBE_ROWS:
+        probe_areas = flat_cur
+        probe_valid = flat_valid
+    else:
+        stride_idx = jnp.linspace(0, total - 1, _COMPACT_PROBE_ROWS, dtype=jnp.int32)
+        probe_areas = flat_cur[stride_idx]
+        probe_valid = flat_valid[stride_idx]
+    if tables.objective_area_idx is not None:
+        obj_idx = tables.objective_area_idx.reshape(-1).astype(jnp.int32)
+        obj_valid = (obj_idx >= 0) & (obj_idx < num_areas_0) & (obj_idx < eff_cap)
+        probe_areas = jnp.concatenate([probe_areas, obj_idx], axis=0)
+        probe_valid = jnp.concatenate([probe_valid, obj_valid], axis=0)
+
+    safe_probe = jnp.clip(probe_areas, 0, eff_cap - 1)
+    probe_dist = tables.walk_dist[safe_probe, :eff_cap].astype(jnp.float32)
+    probe_next = tables.walk_next[safe_probe, :eff_cap].astype(jnp.int32)
+    area_ids = jnp.arange(eff_cap, dtype=jnp.int32)[None, :]
+    probe_routed = (
+        probe_valid[:, None]
+        & (area_ids < num_areas_0)
+        & (probe_next >= 0)
+        & (probe_next < num_areas_0)
+        & jnp.isfinite(probe_dist)
+        & (probe_dist < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+    )
+    counts = jnp.where(probe_valid, jnp.sum(probe_routed, axis=-1), jnp.int32(-1))
+    best_m = jnp.argmax(counts)
+    return probe_routed[best_m], probe_next[best_m], jnp.any(probe_valid)
+
+
+def _select_best_probe_3d(
+    cur_i: jax.Array,
+    cur_valid: jax.Array,
+    tables: SimStaticTables,
+    *,
+    eff_cap: int,
+    num_areas_b1: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Probe up to 16 agents per batch lane on 3D ``walk_dist`` and return the row with most routed columns."""
+    batch_size, num_agents = cur_i.shape
+    b_vec = jnp.arange(batch_size, dtype=jnp.int32)
+    max_a = min(num_agents, 16)
+    if num_agents <= max_a:
+        probe_areas = cur_i
+        probe_valid = cur_valid
+    else:
+        a_idx = jnp.linspace(0, num_agents - 1, max_a, dtype=jnp.int32)
+        probe_areas = cur_i[:, a_idx]
+        probe_valid = cur_valid[:, a_idx]
+    safe_probe = jnp.clip(probe_areas, 0, eff_cap - 1)
+    probe_dist = tables.walk_dist[b_vec[:, None], safe_probe, :eff_cap].astype(jnp.float32)
+    probe_next = tables.walk_next[b_vec[:, None], safe_probe, :eff_cap].astype(jnp.int32)
+    area_ids = jnp.arange(eff_cap, dtype=jnp.int32)[None, None, :]
+    num_areas_b11 = num_areas_b1 if num_areas_b1.ndim == 0 else num_areas_b1[:, :, None]
+    probe_routed = (
+        probe_valid[:, :, None]
+        & (area_ids < num_areas_b11)
+        & (probe_next >= 0)
+        & (probe_next < num_areas_b11)
+        & jnp.isfinite(probe_dist)
+        & (probe_dist < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+    )
+    counts = jnp.where(probe_valid, jnp.sum(probe_routed, axis=-1), jnp.int32(-1))
+    best_m = jnp.argmax(counts, axis=-1)
+    return probe_routed[b_vec, best_m], probe_next[b_vec, best_m]
+
+
 def _compact_routed_targets_ba(
     cur_area: jax.Array,
     tables: SimStaticTables,
 ) -> _CompactRoutedTargets:
     """Extract a compact ``K <= MAX_COMPACT_ROUTED_TARGETS`` routed target pool without ``[B, A, N_areas]`` tensors.
 
-    Probes one reference row per map (``O(N_areas)`` 1D lookup) to identify the sparse routed
-    target columns, compacts them with ``jnp.nonzero(..., size=K)``, and gathers ``walk_dist`` /
-    ``walk_next`` only on ``[B, A, K]`` (``K <= 512``) instead of ``[B, A, N_areas]``.
+    Probes up to ``_COMPACT_PROBE_ROWS`` strided agents (plus objective areas) per map and
+    selects the row with the most finite routed columns, compacts them with
+    ``jnp.nonzero(..., size=K)``, and gathers ``walk_dist`` / ``walk_next`` only on ``[B, A, K]``.
     """
     batch_size, num_agents = cur_area.shape
     centers = tables.area_centers.astype(jnp.float32)
@@ -510,21 +590,14 @@ def _compact_routed_targets_ba(
     area_ids = jnp.arange(eff_cap, dtype=jnp.int32)
 
     if tables.walk_dist.ndim == 2:
-        ref_area = safe_cur.reshape(-1)[jnp.argmax(cur_valid.reshape(-1))]
-        ref_dist = tables.walk_dist[ref_area, :eff_cap].astype(jnp.float32)
-        ref_next = tables.walk_next[ref_area, :eff_cap].astype(jnp.int32)
         num_areas_0 = num_areas if num_areas.ndim == 0 else num_areas[0]
-        ref_routed = (
-            (area_ids < num_areas_0)
-            & (ref_next >= 0)
-            & (ref_next < num_areas_0)
-            & jnp.isfinite(ref_dist)
-            & (ref_dist < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+        ref_routed, ref_next, any_probe = _select_best_probe_2d(
+            cur_i, cur_valid, tables, eff_cap=eff_cap, num_areas_0=num_areas_0
         )
         ref_multi = ref_routed & (ref_next != area_ids)
         use_multi = (jnp.sum(ref_routed) > jnp.int32(k_cap)) & jnp.any(ref_multi)
         routed_mask = jnp.where(use_multi, ref_multi, ref_routed)
-        col_mask = jnp.where(jnp.any(cur_valid) & jnp.any(routed_mask), routed_mask, area_ids < num_areas_0)
+        col_mask = jnp.where(any_probe & jnp.any(routed_mask), routed_mask, area_ids < num_areas_0)
         target_idx = jnp.nonzero(col_mask, size=k_cap, fill_value=NO_INDEX)[0].astype(jnp.int32)
         slot_valid = ((target_idx >= 0) & (target_idx < num_areas_0) & (target_idx < eff_cap))[None, None, :]
         safe_tgt = jnp.clip(target_idx, 0, eff_cap - 1)
@@ -533,16 +606,9 @@ def _compact_routed_targets_ba(
         target_xy = centers[:, safe_tgt, :2] if centers.ndim == 3 else centers[safe_tgt, :2]
     else:
         b_vec = jnp.arange(batch_size, dtype=jnp.int32)
-        ref_area_b = safe_cur[b_vec, jnp.argmax(cur_valid, axis=-1)]
-        ref_dist = tables.walk_dist[b_vec, ref_area_b, :eff_cap].astype(jnp.float32)
-        ref_next = tables.walk_next[b_vec, ref_area_b, :eff_cap].astype(jnp.int32)
         num_areas_b1 = num_areas if num_areas.ndim == 0 else num_areas[:, None]
-        ref_routed = (
-            (area_ids[None, :] < num_areas_b1)
-            & (ref_next >= 0)
-            & (ref_next < num_areas_b1)
-            & jnp.isfinite(ref_dist)
-            & (ref_dist < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+        ref_routed, ref_next = _select_best_probe_3d(
+            cur_i, cur_valid, tables, eff_cap=eff_cap, num_areas_b1=num_areas_b1
         )
         ref_multi = ref_routed & (ref_next != area_ids[None, :])
         use_multi = (jnp.sum(ref_routed, axis=-1, keepdims=True) > jnp.int32(k_cap)) & jnp.any(
