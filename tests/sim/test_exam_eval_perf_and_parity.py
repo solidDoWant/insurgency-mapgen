@@ -893,13 +893,13 @@ def test_l2_scripted_exam_skips_build_obs_and_half_team_l2_lower_matches_full(
         fire_aim_ticks=z,
     )
 
-    # 1. L2 -> scripted (disable_l2_orders=True, l1_params=None, l0_params=None) must never call _build_obs.
-    orig_build_obs = exams_eval._build_obs
+    # 1. L2 -> scripted (disable_l2_orders=True, l1_params=None, l0_params=None) must never call build_obs_agents.
+    orig_build_obs = exams_eval.build_obs_agents
 
     def _fail_build_obs(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("_build_obs must not be called when L2 runs with scripted lower bots")
+        raise AssertionError("build_obs_agents must not be called when L2 runs with scripted lower bots")
 
-    monkeypatch.setattr(exams_eval, "_build_obs", _fail_build_obs)
+    monkeypatch.setattr(exams_eval, "build_obs_agents", _fail_build_obs)
     ctrl_mask = state.agents.active_mask & (state.agents.team == state.agents.team[:, :1])
     _select_l2_exam_ctrl_action(
         carry,
@@ -922,7 +922,7 @@ def test_l2_scripted_exam_skips_build_obs_and_half_team_l2_lower_matches_full(
         deterministic=True,
         disable_l2_orders=True,
     )
-    monkeypatch.setattr(exams_eval, "_build_obs", orig_build_obs)
+    monkeypatch.setattr(exams_eval, "build_obs_agents", orig_build_obs)
 
     # 2. Half-team _eval_l2_lower_stack matches full-team evaluation on controlled slots.
     obs_all = build_obs(state, exam_map_4.config, max_ticks=32, tables=exam_map_4.tables, l0_only=True)
