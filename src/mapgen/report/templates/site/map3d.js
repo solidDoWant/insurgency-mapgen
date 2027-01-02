@@ -1351,6 +1351,7 @@
     var held = p.weapon && pl.weapons && pl.weapons[p.weapon[f]];
     hud.panel.className = p.team === pl.attacking_team ? "attacker" : "defender";
     hud.cross.hidden = !alive;
+    hud.cross.classList.toggle("firing", alive && !!(p.shot && p.shot[f]));
     hud.spread = alive && cone ? cone.spread : null;
     setText(hud.who, fill(!alive ? TEXT.hud_dead : p.health ? TEXT.hud_health : "{id}", { id: replay.parts.ids[k], health: p.health && Math.round(p.health[f]) }));
     setText(hud.state, alive ? stance + (lean ? " \u00b7 " + lean : "") : "");
