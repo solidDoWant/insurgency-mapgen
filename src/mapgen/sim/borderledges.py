@@ -191,11 +191,19 @@ def rising_links(sim: SimMap) -> list[tuple[int, int]]:
     """The open links of `sim` whose far floor is over `RISE` higher at the border of the two areas."""
     areas = {a.id: a for a in sim.areas}
     links = {(e.source, e.target) for e in sim.edges if e.kind != "ladder" and not e.way_out} - sim.blocked_links
-    return [
-        (a, b)
-        for a, b in sorted(links)
-        if any(there[2] - here[2] > RISE for here, there in hullroutes._portals(areas[a], areas[b]))
-    ]
+    use_cached = hullroutes._portals is hullroutes._DEFAULT_PORTALS
+    area_cache: dict[
+        int, tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], tuple[float, float, float, float, float], float]
+    ] = {}
+    out: list[tuple[int, int]] = []
+    for a, b in sorted(links):
+        if use_cached:
+            portals = hullroutes._portals_from_cached(areas[a], areas[b], area_cache)
+            if portals is not None and bool((portals[:, 1, 2] - portals[:, 0, 2] > RISE).any()):
+                out.append((a, b))
+        elif any(there[2] - here[2] > RISE for here, there in hullroutes._portals(areas[a], areas[b])):
+            out.append((a, b))
+    return out
 
 
 def border_ledges_path(folder: Path, map_name: str) -> Path:

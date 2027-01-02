@@ -28,6 +28,7 @@ import multiprocessing
 import os
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
@@ -2491,40 +2492,69 @@ def _through_shut_doors(sim: SimMap, pairs: Sequence[tuple[int, int]]) -> frozen
     return frozenset(out)
 
 
+_WITHOUT_DOORS_LOCK: Final = threading.Lock()
+_WITHOUT_DOORS_PER_MESH_MAX: Final = 2
+_WITHOUT_DOORS_SAME_MESH: Final = object()
+_WITHOUT_DOORS_CACHE: weakref.WeakKeyDictionary[
+    CollisionMesh,
+    OrderedDict[tuple[tuple[tuple[float, ...], tuple[float, ...]], ...], CollisionMesh | object],
+] = weakref.WeakKeyDictionary()
+
+
 def without_doors(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False) -> CollisionMesh:
     """`mesh` without the faces that lie wholly inside the box of a door a player opens or, with `breakables`, of a
     breakable."""
     boxes = [(d.mins, d.maxs) for d in sim.doors if (breakables and d.kind != "door") or player_can_open(d)]
+    box_key = tuple((tuple(float(v) for v in low), tuple(float(v) for v in high)) for low, high in boxes)
+    with _WITHOUT_DOORS_LOCK:
+        per_mesh = _WITHOUT_DOORS_CACHE.get(mesh)
+        if per_mesh is not None:
+            cached = per_mesh.get(box_key)
+            if cached is _WITHOUT_DOORS_SAME_MESH:
+                per_mesh.move_to_end(box_key)
+                return mesh
+            if isinstance(cached, CollisionMesh) and cached.openings is mesh.openings and cached.walked is mesh.walked:
+                per_mesh.move_to_end(box_key)
+                return cached
     inside = np.zeros(len(mesh.faces), np.bool_)
     if not boxes or not len(mesh.faces):
-        return with_faces(mesh, ~inside)
-    corners = mesh.vertices[mesh.faces]
-    tri_lo = corners.min(axis=1)
-    tri_hi = corners.max(axis=1)
-    lows = np.asarray([low for low, _ in boxes])
-    highs = np.asarray([high for _, high in boxes])
-    union_lo = lows.min(axis=0) - _DOOR_BOX_SLACK
-    union_hi = highs.max(axis=0) + _DOOR_BOX_SLACK
-    cand = np.flatnonzero(((tri_lo >= union_lo) & (tri_hi <= union_hi)).all(axis=1))
-    if cand.size:
-        c_lo = tri_lo[cand]
-        c_hi = tri_hi[cand]
-        for low, high in boxes:
-            a, b = np.array(low), np.array(high)
-            hit = np.flatnonzero(((c_lo >= a - _DOOR_BOX_SLACK) & (c_hi <= b + _DOOR_BOX_SLACK)).all(axis=1))
-            if not hit.size:
-                continue
-            face_idx = cand[hit]
-            fc = corners[face_idx]
-            normals = np.cross(fc[:, 1] - fc[:, 0], fc[:, 2] - fc[:, 0])
-            # A face of the frame can lie on the box too: it faces the door, and the door's own faces look out.
-            on_low = (np.abs(fc - a) <= _DOOR_BOX_SLACK).all(axis=1) & (normals > 0)
-            on_high = (np.abs(fc - b) <= _DOOR_BOX_SLACK).all(axis=1) & (normals < 0)
-            flat = np.abs(normals) > 0.99 * np.linalg.norm(normals, axis=1, keepdims=True)
-            inside[face_idx] |= ~((on_low | on_high) & flat).any(axis=1)
-    if not inside.any():
-        return mesh
-    return with_faces(mesh, ~inside)
+        out = with_faces(mesh, ~inside)
+    else:
+        corners = mesh.vertices[mesh.faces]
+        tri_lo = corners.min(axis=1)
+        tri_hi = corners.max(axis=1)
+        lows = np.asarray([low for low, _ in boxes])
+        highs = np.asarray([high for _, high in boxes])
+        union_lo = lows.min(axis=0) - _DOOR_BOX_SLACK
+        union_hi = highs.max(axis=0) + _DOOR_BOX_SLACK
+        cand = np.flatnonzero(((tri_lo >= union_lo) & (tri_hi <= union_hi)).all(axis=1))
+        if cand.size:
+            c_lo = tri_lo[cand]
+            c_hi = tri_hi[cand]
+            for low, high in boxes:
+                a, b = np.array(low), np.array(high)
+                hit = np.flatnonzero(((c_lo >= a - _DOOR_BOX_SLACK) & (c_hi <= b + _DOOR_BOX_SLACK)).all(axis=1))
+                if not hit.size:
+                    continue
+                face_idx = cand[hit]
+                fc = corners[face_idx]
+                normals = np.cross(fc[:, 1] - fc[:, 0], fc[:, 2] - fc[:, 0])
+                # A face of the frame can lie on the box too: it faces the door, and the door's own faces look out.
+                on_low = (np.abs(fc - a) <= _DOOR_BOX_SLACK).all(axis=1) & (normals > 0)
+                on_high = (np.abs(fc - b) <= _DOOR_BOX_SLACK).all(axis=1) & (normals < 0)
+                flat = np.abs(normals) > 0.99 * np.linalg.norm(normals, axis=1, keepdims=True)
+                inside[face_idx] |= ~((on_low | on_high) & flat).any(axis=1)
+        out = mesh if not inside.any() else with_faces(mesh, ~inside)
+    with _WITHOUT_DOORS_LOCK:
+        per_mesh = _WITHOUT_DOORS_CACHE.get(mesh)
+        if per_mesh is None:
+            per_mesh = OrderedDict()
+            _WITHOUT_DOORS_CACHE[mesh] = per_mesh
+        per_mesh[box_key] = _WITHOUT_DOORS_SAME_MESH if out is mesh else out
+        per_mesh.move_to_end(box_key)
+        while len(per_mesh) > _WITHOUT_DOORS_PER_MESH_MAX:
+            per_mesh.popitem(last=False)
+    return out
 
 
 def with_faces(mesh: CollisionMesh, keep: npt.NDArray[np.bool_]) -> CollisionMesh:

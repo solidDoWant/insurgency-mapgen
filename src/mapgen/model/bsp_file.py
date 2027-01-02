@@ -10,10 +10,13 @@ says or more than `MAX_LUMP_BYTES`. Peak memory is then about twice
 
 import lzma
 import struct
+import threading
+from collections import OrderedDict
 from pathlib import Path
+from typing import Final
 
 from srctools import Keyvalues
-from srctools.bsp import BSP
+from srctools.bsp import BSP, BSP_LUMPS
 from srctools.vmf import OUTPUT_SEP, Output
 
 MAX_LUMP_BYTES = 128 * 1024 * 1024
@@ -96,10 +99,54 @@ def _check_game_lumps(data: bytes, offset: int, length: int, path: Path) -> None
         _check_lump(data, g_offset, g_length, f"game lump {ident[::-1].decode('latin-1')!r}", path)
 
 
+_BSP_CACHE_LOCK: Final = threading.Lock()
+_BSP_CACHE_MAX: Final = 2
+_BSP_CACHE: OrderedDict[
+    tuple[str, int, int, int],
+    tuple[BSP, dict[BSP_LUMPS, bytes], dict[bytes, bytes]],
+] = OrderedDict()
+
+
+def _bsp_cache_key(path: Path) -> tuple[str, int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (str(path.resolve()), st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _restore_raw_lumps(bsp: BSP, raw_lumps: dict[BSP_LUMPS, bytes], raw_game_lumps: dict[bytes, bytes]) -> None:
+    """Restore raw lump bytes that `srctools.bsp.ParsedLump.__get__` cleared after parsing."""
+    for lump_id, raw in raw_lumps.items():
+        if raw and lump_id in bsp.lumps and not bsp.lumps[lump_id].data:
+            bsp.lumps[lump_id].data = raw
+    for game_id, raw in raw_game_lumps.items():
+        if raw and game_id in bsp.game_lumps and not bsp.game_lumps[game_id].data:
+            bsp.game_lumps[game_id].data = raw
+
+
 def open_bsp(path: Path) -> BSP:
     """`BSP(path)`, after refusing compressed lumps that decompress to too much."""
+    cache_key = _bsp_cache_key(path)
+    if cache_key is not None:
+        with _BSP_CACHE_LOCK:
+            cached = _BSP_CACHE.get(cache_key)
+            if cached is not None:
+                _BSP_CACHE.move_to_end(cache_key)
+                bsp, raw_lumps, raw_game_lumps = cached
+                _restore_raw_lumps(bsp, raw_lumps, raw_game_lumps)
+                return bsp
     check_bsp_lumps(path.read_bytes(), path)
-    return BSP(path)
+    bsp = BSP(path)
+    if cache_key is not None:
+        raw_lumps = {lump_id: lump.data for lump_id, lump in bsp.lumps.items()}
+        raw_game_lumps = {game_id: gl.data for game_id, gl in bsp.game_lumps.items()}
+        with _BSP_CACHE_LOCK:
+            _BSP_CACHE[cache_key] = (bsp, raw_lumps, raw_game_lumps)
+            _BSP_CACHE.move_to_end(cache_key)
+            while len(_BSP_CACHE) > _BSP_CACHE_MAX:
+                _BSP_CACHE.popitem(last=False)
+    return bsp
 
 
 _ESC_OUTPUT_SHORT_FIELDS = 4

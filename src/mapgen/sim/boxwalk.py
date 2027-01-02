@@ -242,10 +242,21 @@ def box_walks_many(
     tri_bounds: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None = None,
     workers: int = 1,
 ) -> npt.NDArray[np.bool_]:
-    """Batched `box_walks` for `(sources[k], targets[k])`: uses GPU Pallas-Triton when on GPU, else CPU."""
+    """Batched `box_walks` for `(sources[k], targets[k])`: uses native CUDA C++, else GPU Pallas-Triton, else CPU."""
     n = len(sources)
     if n == 0:
         return np.zeros(0, np.bool_)
+    if isinstance(triangles, MeshTriangles):
+        from mapgen.sim._cuda_hull_links import cuda_box_walks_many, cuda_hull_links_available  # noqa: PLC0415
+
+        if cuda_hull_links_available():
+            return cuda_box_walks_many(
+                triangles,
+                sources,
+                targets,
+                most_fall=most_fall,
+                most_rise=most_rise,
+            )
     from mapgen.sim._boxwalk_gpu import box_walks_many_gpu, gpu_boxwalk_available  # noqa: PLC0415
 
     if gpu_boxwalk_available():
