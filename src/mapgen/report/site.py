@@ -1679,12 +1679,6 @@ def _replay_cell(run: Run, step: int) -> str:
         )
     path = run.folder / "replays" / f"step-{step:08d}.json"
     size = path.stat().st_size if path.is_file() else 0
-    if size > player.MAX_BYTES:
-        mib = 1 << 20
-        return (
-            f'<span class="muted" title="Exceeds {player.MAX_BYTES // mib} MiB player limit; '
-            f'select checkpoint to download.">too large ({size / mib:.0f} MiB)</span>'
-        )
     return f'<span class="muted">{"unreadable" if size else "none"}</span>'
 
 

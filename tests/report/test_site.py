@@ -78,8 +78,7 @@ def full_gate_run(folder: Path) -> Path:
                 track = [[[float(t), 0.0, 0.0] for t in range(5)]]
                 replay.write_text(json.dumps({"step": step, "time_step": 0.1, "bot": track, "hits": [[0] * 5]}))
             else:
-                with replay.open("wb") as large:
-                    large.truncate(player.MAX_BYTES + 1)  # sparse: it takes no disk
+                replay.write_text("not json", encoding="utf-8")
     (folder / "curriculum.json").write_text(json.dumps(curriculum), encoding="utf-8")
     (folder / "exams.json").write_text(json.dumps({"exams": exams}), encoding="utf-8")
     states = dict(zip(GATE_STAGES, ("passed", "failed", "passed", "training"), strict=True))
@@ -92,7 +91,7 @@ def test_the_checkpoint_page_of_a_full_gate_run_wraps_no_label_on_a_wide_screen(
     html = _text(tmp_path / "site" / "checkpoints.html")
     assert len(re.findall(r'data-row="\d+"', html)) == 130
     assert html.count('<details class="stage-group"') == len(GATE_STAGES)
-    assert html.count(">too large (64 MiB)<") == 106
+    assert html.count(">unreadable<") == 130
     assert "4 checkpoints have no gap (n/a)" in _plain(html)
     css = _text(tmp_path / "site" / "site.css")
     wide = css.partition("@media (min-width: 1100px) {")[2].partition("\n}\n")[0]
@@ -877,9 +876,7 @@ def test_a_training_score_of_zero_has_no_hold_out_gap(tmp_path: Path, training: 
     assert not re.search(r"\d{4,}\.\d%", html)
 
 
-def test_the_replay_column_links_to_the_player_or_says_why_there_is_no_replay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_replay_column_links_to_the_player_or_says_why_there_is_no_replay(tmp_path: Path) -> None:
     folder = tmp_path / "run"
     shutil.copytree(FIXTURE, folder)
     ticks = 5
@@ -895,13 +892,12 @@ def test_the_replay_column_links_to_the_player_or_says_why_there_is_no_replay(
     for old in replays.glob("step-*.json"):
         old.unlink()
     (replays / "step-00004000.json").write_text(json.dumps(document), encoding="utf-8")
-    monkeypatch.setattr(player, "MAX_BYTES", 2 << 20)
-    (replays / "step-00004500.json").write_text(json.dumps(document) + " " * (3 << 20), encoding="utf-8")
+    (replays / "step-00004500.json").write_text("not json", encoding="utf-8")
     site.write_site(folder, tmp_path / "site")
     html = _text(tmp_path / "site" / "checkpoints.html")
     cells = dict(re.findall(r'data-row="(\d+)".*?<td>((?:(?!<td>).)*)</td></tr>', html))
     assert f'href="{player.link(4000)}"' in cells.pop("4000")
-    assert "too large (3 MiB)" in cells.pop("4500")
+    assert ">unreadable<" in cells.pop("4500")
     assert "Download JSON" in html
     assert cells
     assert all(">none<" in cell for cell in cells.values())

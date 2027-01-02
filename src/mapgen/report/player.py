@@ -45,7 +45,6 @@ SCRIPT: Final = "player.js"
 SCRIPTS: Final = '<script src="site.js"></script><script src="ui.js"></script><script src="player.js"></script>'
 DATA_SCHEMA: Final = "player/1"
 REPLAY_DIR: Final = "replays"
-MAX_BYTES: Final = 64 * 1024 * 1024
 _STEP_FILE: Final = re.compile(r"step-(\d{8})\.json$")
 GROUPS: Final = ("state", "level 2", "level 1", "level 0", "why", "other")
 # How high a player's eye is above the floor, by stance, in Hammer units (the 3D view draws the eye here).
@@ -348,8 +347,8 @@ def _inside(path: Path, folder: Path) -> bool:
 
 
 def _read(path: Path, folder: Path) -> Any:
-    """The JSON of a file inside the replay folder, or None when it is missing, outside, too big or not JSON."""
-    if not _inside(path, folder) or path.stat().st_size > MAX_BYTES:
+    """The JSON of a file inside the replay folder, or None when it is missing, outside, or not JSON."""
+    if not _inside(path, folder):
         return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
