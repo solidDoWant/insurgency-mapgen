@@ -41,7 +41,8 @@ from mapgen.sim.core.hierarchy_directives import (
     HierarchicalEnvState,
     L1Directive,
     _HierStrideCarry,
-    _l2_order_progress_reward,
+    _init_l2_order_route_state,
+    _l2_order_progress_reward_with_next,
     _maybe_renew_l2_orders,
     decode_l1_directive,
     empty_bot_order,
@@ -292,6 +293,7 @@ def _reset_level1_sim_state(
     cache_stage_prob: float = 0.0,
     cache_near_spawn_prob: float = 0.0,
     scripted_viewer_mask: jax.Array | None = None,
+    obs_stop_agent: int | None = None,
 ) -> tuple[SimState, jax.Array]:
     """Reset the underlying simulator state for Level-1 hierarchical environments."""
     zones = params.objective_zones
@@ -303,6 +305,7 @@ def _reset_level1_sim_state(
     run_stage_rand = randomize_stage and active_rules.num_stages > 1
     stage_refreshes_perc = run_stage_rand and (eff_stages > 1 or cache_near_spawn_prob > 0.0)
     obs_dirty = run_stage_rand or randomize_round_clock
+    slice_obs = obs_stop_agent is not None
     sim_state, full_obs = sim_reset(
         key,
         params,
@@ -310,7 +313,7 @@ def _reset_level1_sim_state(
         batch_size=resolved_batch,
         rules=active_rules,
         skip_perception=stage_refreshes_perc,
-        skip_obs=obs_dirty,
+        skip_obs=obs_dirty or slice_obs,
         scripted_viewer_mask=scripted_viewer_mask,
     )
     if run_stage_rand:
@@ -328,7 +331,17 @@ def _reset_level1_sim_state(
     if randomize_round_clock:
         k_clock = jax.random.fold_in(key, 8)
         sim_state = randomize_episode_round_clock(k_clock, sim_state, active_rules, max_ticks=resolved_max_ticks)
-    if obs_dirty:
+    if slice_obs:
+        assert obs_stop_agent is not None
+        full_obs = build_obs_agents(
+            sim_state,
+            config,
+            start_agent=0,
+            stop_agent=obs_stop_agent,
+            max_ticks=resolved_max_ticks,
+            tables=params,
+        )
+    elif obs_dirty:
         full_obs = _build_obs(sim_state, config, max_ticks=resolved_max_ticks, tables=params)
     return sim_state, full_obs
 
@@ -380,6 +393,7 @@ def _build_l1_reset_state_and_obs(
         cache_stage_prob=cache_stage_prob,
         cache_near_spawn_prob=cache_near_spawn_prob,
         scripted_viewer_mask=reset_scripted_mask,
+        obs_stop_agent=n_att,
     )
     if include_l2_order:
         orders = sample_synthetic_l2_orders(k_ord, sim_state, params, dropout_prob=l2_order_dropout_prob)
@@ -388,7 +402,7 @@ def _build_l1_reset_state_and_obs(
         orders = empty_bot_order(resolved_batch, num_agents)
         proj = None
     if n_att is not None:
-        base_obs = full_obs[:, :n_att, :]
+        base_obs = full_obs
         obs_3d = jnp.concatenate([base_obs, proj[:, :n_att, :]], axis=-1) if proj is not None else base_obs
         obs = obs_3d.reshape((resolved_batch * n_att, int(obs_3d.shape[-1])))
     else:
@@ -540,7 +554,7 @@ def _make_level1_hierarchical_team_env(
             npc_policy=npc_policy,
         )
 
-    def step_fn(
+    def _raw_step(
         key: PRNGKey,
         state: HierarchicalEnvState,
         action: jax.Array,
@@ -555,8 +569,7 @@ def _make_level1_hierarchical_team_env(
         l1_full = jnp.pad(l1_att, [(0, 0), (0, pad_slots), (0, 0)])
         anchored_directive = decode_l1_directive(l1_full, state.sim_state.agents)
 
-        k_scan_base, reset_key = jax.random.split(key) if auto_reset else (key, key)
-        scan_key, renew_key = jax.random.split(k_scan_base) if include_l2_order else (k_scan_base, k_scan_base)
+        scan_key, renew_key = jax.random.split(key) if include_l2_order else (key, key)
         valid_mask = (state.sim_state.agents.active_mask[:, :n_att] & state.sim_state.agents.alive[:, :n_att]).reshape(
             (policy_batch,)
         )
@@ -567,8 +580,23 @@ def _make_level1_hierarchical_team_env(
             step_obs_dim=step_obs_dim,
             num_agents=num_agents,
         )
+        if include_l2_order:
+            order_target_area, init_order_dist, init_order_reach = _init_l2_order_route_state(
+                state.sim_state,
+                state.active_orders,
+                params,
+                n_att=n_att,
+            )
+        else:
+            order_target_area = None
+            init_order_dist = jnp.zeros((resolved_batch, n_att), dtype=jnp.float32)
+            init_order_reach = jnp.zeros((resolved_batch, n_att), dtype=jnp.bool_)
 
-        def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, None]:
+        def _body(
+            scan_carry: tuple[_HierStrideCarry, jax.Array, jax.Array],
+            tick_key: PRNGKey,
+        ) -> tuple[tuple[_HierStrideCarry, jax.Array, jax.Array], None]:
+            carry, prev_order_dist, prev_order_reach = scan_carry
             obs_att = build_obs_agents(
                 carry.state,
                 config,
@@ -653,13 +681,22 @@ def _make_level1_hierarchical_team_env(
                     )[:, :n_att]
                 )
             if include_l2_order:
-                step_reward = step_reward + _l2_order_progress_reward(
+                order_rew, next_d, next_r = _l2_order_progress_reward_with_next(
                     carry.state,
                     stepped_state,
                     state.active_orders,
                     tables=params,
                     n_att=n_att,
+                    target_area=order_target_area,
+                    prev_route_dist=prev_order_dist,
+                    prev_route_reach=prev_order_reach,
                 )
+                step_reward = step_reward + order_rew
+                next_order_dist = jnp.where(was_done[:, None], prev_order_dist, next_d)
+                next_order_reach = jnp.where(was_done[:, None], prev_order_reach, next_r)
+            else:
+                next_order_dist = prev_order_dist
+                next_order_reach = prev_order_reach
             next_carry = _HierStrideCarry(
                 state=_select_lane_mask(was_done, carry.state, stepped_state),
                 lower_hidden=jnp.where(was_done[:, None, None], carry.lower_hidden, next_lower_h),
@@ -684,9 +721,11 @@ def _make_level1_hierarchical_team_env(
                 ),
                 cache_damage=jnp.where(active, carry.cache_damage + out.info["cache_damage"], carry.cache_damage),
             )
-            return next_carry, None
+            return (next_carry, next_order_dist, next_order_reach), None
 
-        final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(scan_key, decision_stride))
+        (final_carry, _, _), _ = jax.lax.scan(
+            _body, (init_carry, init_order_dist, init_order_reach), jax.random.split(scan_key, decision_stride)
+        )
         next_orders, final_carry = _finalize_l1_stride_obs(
             final_carry,
             state.active_orders,
@@ -707,12 +746,15 @@ def _make_level1_hierarchical_team_env(
             n_att=n_att,
             step_obs_dim=step_obs_dim,
             valid_mask=valid_mask,
-            auto_reset=auto_reset,
-            reset_key=reset_key,
+            auto_reset=False,
+            reset_key=key,
             reset_fn=reset_fn,
             params=params,
         )
 
+    step_fn: StepFn[HierarchicalEnvState, jax.Array, SimStaticTables] = (
+        auto_reset_step(_raw_step, reset_fn, agents_per_env=n_att) if auto_reset else _raw_step
+    )
     return spec, reset_fn, step_fn
 
 
@@ -832,8 +874,24 @@ def make_level1_hierarchical_env(
             step_obs_dim=step_obs_dim,
             num_agents=num_agents,
         )
+        if include_l2_order:
+            order_target_area, init_order_dist, init_order_reach = _init_l2_order_route_state(
+                state.sim_state,
+                state.active_orders,
+                params,
+                n_att=None,
+                controlled_agent=controlled_agent,
+            )
+        else:
+            order_target_area = None
+            init_order_dist = jnp.zeros((resolved_batch,), dtype=jnp.float32)
+            init_order_reach = jnp.zeros((resolved_batch,), dtype=jnp.bool_)
 
-        def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, None]:
+        def _body(
+            scan_carry: tuple[_HierStrideCarry, jax.Array, jax.Array],
+            tick_key: PRNGKey,
+        ) -> tuple[tuple[_HierStrideCarry, jax.Array, jax.Array], None]:
+            carry, prev_order_dist, prev_order_reach = scan_carry
             obs_ctrl = build_obs_single(
                 carry.state,
                 config,
@@ -906,14 +964,23 @@ def make_level1_hierarchical_env(
                 move_xy=tick_action.move.move_xy,
             )
             if include_l2_order:
-                step_reward = step_reward + _l2_order_progress_reward(
+                order_rew, next_d, next_r = _l2_order_progress_reward_with_next(
                     carry.state,
                     stepped_state,
                     state.active_orders,
                     tables=params,
                     n_att=None,
                     controlled_agent=controlled_agent,
+                    target_area=order_target_area,
+                    prev_route_dist=prev_order_dist,
+                    prev_route_reach=prev_order_reach,
                 )
+                step_reward = step_reward + order_rew
+                next_order_dist = jnp.where(carry.done, prev_order_dist, next_d)
+                next_order_reach = jnp.where(carry.done, prev_order_reach, next_r)
+            else:
+                next_order_dist = prev_order_dist
+                next_order_reach = prev_order_reach
             next_carry = _update_hier_stride_carry(
                 carry,
                 stepped_state=stepped_state,
@@ -923,9 +990,9 @@ def make_level1_hierarchical_env(
                 step_reward=step_reward,
                 out=out,
             )
-            return next_carry, None
+            return (next_carry, next_order_dist, next_order_reach), None
 
-        final_carry, _ = jax.lax.scan(_body, init_carry, sub_keys)
+        (final_carry, _, _), _ = jax.lax.scan(_body, (init_carry, init_order_dist, init_order_reach), sub_keys)
         next_orders, final_carry = _finalize_l1_stride_obs(
             final_carry,
             state.active_orders,

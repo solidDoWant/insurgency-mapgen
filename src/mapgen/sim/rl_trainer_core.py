@@ -1010,10 +1010,11 @@ class RecurrentActorCritic:
         categorical_masks: tuple[jax.Array | None, ...] = (),
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
         """Evaluate a ``(T, B, ...)`` sequence chunk, also returning raw actor outputs ``pi_raw``."""
+        encoded = self.encode(params, obs_seq)
         _, feats = fused_gru_scan(
             params.gru,
-            hidden_init.astype(jnp.float32),
-            self.encode(params, obs_seq),
+            hidden_init.astype(encoded.dtype),
+            encoded,
             prev_done_seq,
             unroll=DEFAULT_GRU_SCAN_UNROLL,
         )
@@ -1329,13 +1330,20 @@ def _resolve_rollout_reset_pool[StateT, EnvParamsT](
     ResetFn[Any, jax.Array, EnvParamsT] | None,
     Callable[[jax.Array, Any, StateT], StateT] | None,
     Callable[[StateT], Any] | None,
+    int,
 ]:
-    """Resolve ``(scan_step_fn, pool_reset_fn, select_state_fn, extract_state_fn)`` for rollout reset pooling."""
+    """Resolve ``(scan_step_fn, pool_reset_fn, select_state_fn, extract_state_fn, agents_per_env)``."""
     if auto_reset:
-        return step_fn, reset_fn, None, None
+        return step_fn, reset_fn, None, None, 1
     if isinstance(step_fn, AutoResetStep):
-        return step_fn.raw_step_fn, step_fn.reset_fn, step_fn.select_state_fn, step_fn.extract_state_fn
-    return step_fn, None, None, None
+        return (
+            step_fn.raw_step_fn,
+            step_fn.reset_fn,
+            step_fn.select_state_fn,
+            step_fn.extract_state_fn,
+            step_fn.agents_per_env,
+        )
+    return step_fn, None, None, None, 1
 
 
 def make_rollout_fn[StateT, EnvParamsT](
@@ -1348,7 +1356,7 @@ def make_rollout_fn[StateT, EnvParamsT](
 ) -> Callable[[PRNGKey, RolloutCarry, PolicyBundle, EnvParamsT], tuple[RolloutCarry, RolloutBatch]]:
     """Build a standalone donated ``jax.jit`` rollout function."""
     model = RecurrentActorCritic.from_spec(spec, config)
-    scan_step_fn, pool_reset_fn, select_state_fn, extract_state_fn = _resolve_rollout_reset_pool(
+    scan_step_fn, pool_reset_fn, select_state_fn, extract_state_fn, agents_per_env = _resolve_rollout_reset_pool(
         step_fn, reset_fn, auto_reset=auto_reset
     )
     return make_jitted_rollout(
@@ -1363,6 +1371,7 @@ def make_rollout_fn[StateT, EnvParamsT](
         extract_state_fn=extract_state_fn,
         hard_state_mix_prob=config.hard_state_mix_prob,
         hard_state_lead_ticks=config.hard_state_lead_ticks,
+        agents_per_env=agents_per_env,
     )
 
 
@@ -1412,15 +1421,37 @@ def _prepare_rollout_chunks(
     old_lp, old_v = traj.policy_aux["log_prob"].astype(jnp.float32), traj.policy_aux["value"].astype(jnp.float32)
     raw_act = traj.policy_aux["raw_action"].astype(jnp.float32)
     h_out = traj.policy_aux["hidden_out"].astype(jnp.float32)
-    boot_v = jax.vmap(lambda h_t, o_t: model.predict_value(bundle, h_t, o_t))(
-        h_out, traj.info.get("final_obs", traj.obs)
-    )
+    final_obs = traj.info.get("final_obs", traj.obs)
     raw_valid = traj.info.get("valid_mask")
     valid_mask = jnp.ones(traj.reward.shape, dtype=jnp.bool_) if raw_valid is None else raw_valid.astype(jnp.bool_)
     gae_terminated, gae_truncated = _resolve_gae_done_flags(traj)
-    adv, returns = compute_gae(
-        rewards_for_gae, old_v, boot_v, gae_terminated, gae_truncated, gamma=config.gamma, gae_lambda=config.gae_lambda
-    )
+
+    def _gae_with_per_step_boot() -> tuple[jax.Array, jax.Array]:
+        boot_v = jax.vmap(lambda h_t, o_t: model.predict_value(bundle, h_t, o_t))(h_out, final_obs)
+        return compute_gae(
+            rewards_for_gae,
+            old_v,
+            boot_v,
+            gae_terminated,
+            gae_truncated,
+            gamma=config.gamma,
+            gae_lambda=config.gae_lambda,
+        )
+
+    def _gae_with_last_boot() -> tuple[jax.Array, jax.Array]:
+        final_obs_last = jax.tree.map(lambda x: x[-1], final_obs)
+        boot_v_last = model.predict_value(bundle, h_out[-1], final_obs_last)
+        return compute_gae(
+            rewards_for_gae,
+            old_v,
+            boot_v_last,
+            gae_terminated,
+            gae_truncated,
+            gamma=config.gamma,
+            gae_lambda=config.gae_lambda,
+        )
+
+    adv, returns = jax.lax.cond(jnp.any(gae_truncated), _gae_with_per_step_boot, _gae_with_last_boot)
     if config.normalize_advantages:
         adv_used = (adv - _masked_mean(adv, valid_mask)) / jnp.sqrt(_masked_var(adv, valid_mask) + jnp.float32(1e-8))
     else:
@@ -1475,7 +1506,7 @@ def _build_train_step_body[StateT, EnvParamsT](
     """Build the pure rollout+PPO update function accepting ``env_params`` and optional ``dyn_hparams``."""
     model, optimizer = RecurrentActorCritic.from_spec(spec, config), _make_optimizer(config)
     chunk_len = _resolve_chunk_len(config.horizon, spec.batch_size, config.num_minibatches, config.chunk_len)
-    scan_step_fn, pool_reset_fn, select_state_fn, extract_state_fn = _resolve_rollout_reset_pool(
+    scan_step_fn, pool_reset_fn, select_state_fn, extract_state_fn, agents_per_env = _resolve_rollout_reset_pool(
         step_fn, reset_fn, auto_reset=auto_reset
     )
     policy_kwargs_fn: Callable[[StateT], dict[str, Any]] | None = None
@@ -1514,6 +1545,7 @@ def _build_train_step_body[StateT, EnvParamsT](
             extract_state_fn=extract_state_fn,
             hard_state_mix_prob=config.hard_state_mix_prob,
             hard_state_lead_ticks=config.hard_state_lead_ticks,
+            agents_per_env=agents_per_env,
         )
         rewards_for_gae = traj.reward
         her_metrics: dict[str, jax.Array] = {}
