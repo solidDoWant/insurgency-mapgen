@@ -56,6 +56,8 @@ _LOW_AMMO_MAX_ROUNDS: Final[int] = 4
 _DEFAULT_ENGAGEMENT_RANGE: Final[tuple[float, float]] = (200.0, 1600.0)
 _DEFAULT_LONG_RANGE_PROB: Final[float] = 0.30
 _DEFAULT_LOW_AMMO_PROB: Final[float] = 0.25
+_SPARSE_ALL_PAIRS_LIMIT: Final[int] = 256
+_Z_DISTANCE_WEIGHT: Final[float] = 2.0
 
 
 def _sample_from_tier(key: PRNGKey, candidate_mask: jax.Array) -> jax.Array:
@@ -97,6 +99,56 @@ def _clamp_xy_to_rect(xy: jax.Array, rect: jax.Array) -> jax.Array:
     ).astype(jnp.float32)
 
 
+def _mask_extra_routed_walk_dist(
+    tables: SimStaticTables,
+    walk_dist: jax.Array,
+    area_valid: jax.Array,
+) -> jax.Array:
+    """Restrict sparse ``walk_dist`` (> 256 areas) to direct edges plus objective/spawn columns.
+
+    Preserves combat start-position distances identically to maps built without extra
+    routed order targets while leaving small all-pairs maps (``<= 256`` areas) untouched.
+    """
+    pair_batch = int(walk_dist.shape[0])
+    area_cap = int(walk_dist.shape[-1])
+    if area_cap == 0:
+        return walk_dist
+
+    num_areas_raw = tables.num_areas.astype(jnp.int32)
+    num_areas_p = jnp.broadcast_to(num_areas_raw[None] if num_areas_raw.ndim == 0 else num_areas_raw, (pair_batch,))
+    is_sparse = (num_areas_p > jnp.int32(_SPARSE_ALL_PAIRS_LIMIT))[:, None, None]
+
+    walk_next_raw = tables.walk_next.astype(jnp.int32)
+    walk_next_p = walk_next_raw[None, ...] if walk_next_raw.ndim == 2 else walk_next_raw
+    col_ids = jnp.arange(area_cap, dtype=jnp.int32)
+    direct_or_self = walk_next_p == col_ids[None, None, :]
+
+    orig_target_col = jnp.zeros((pair_batch, area_cap), dtype=jnp.bool_)
+    if tables.objective_area_idx is not None:
+        obj_idx = tables.objective_area_idx.astype(jnp.int32)
+        obj_p = obj_idx[None, :] if obj_idx.ndim == 1 else obj_idx
+        orig_target_col = orig_target_col | jnp.any(obj_p[:, :, None] == col_ids[None, None, :], axis=1)
+
+    if tables.spawn_zones is not None:
+        sz = tables.spawn_zones.astype(jnp.float32)
+        sz_p = sz[None, ...] if sz.ndim == 3 else sz
+        pts = sz_p.reshape(pair_batch, -1, 3)
+        centers_raw = tables.area_centers.astype(jnp.float32)
+        centers_p = centers_raw[None, ...] if centers_raw.ndim == 2 else centers_raw
+        diff = centers_p[:, None, :, :] - pts[:, :, None, :]
+        d2 = (
+            diff[..., 0] * diff[..., 0]
+            + diff[..., 1] * diff[..., 1]
+            + (jnp.float32(_Z_DISTANCE_WEIGHT) * diff[..., 2]) ** 2
+        )
+        valid_col = area_valid[:, None, :]
+        nearest_spawn = jnp.argmin(jnp.where(valid_col, d2, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+        orig_target_col = orig_target_col | jnp.any(nearest_spawn[:, :, None] == col_ids[None, None, :], axis=1)
+
+    keep_entry = (~is_sparse) | direct_or_self | orig_target_col[:, None, :]
+    return jnp.where(keep_entry, walk_dist, jnp.float32(jnp.inf)).astype(jnp.float32)
+
+
 def _broadcast_area_tables(
     tables: SimStaticTables,
     batch_size: int,
@@ -118,6 +170,7 @@ def _broadcast_area_tables(
     rects = jnp.broadcast_to(rects_raw[None, ...], (batch_size, area_cap, 4)) if rects_raw.ndim == 2 else rects_raw
     walk_dist = walk_raw[None, ...] if walk_raw.ndim == 2 else walk_raw
     area_valid = valid_raw[None, ...] if valid_raw.ndim == 1 else valid_raw
+    walk_dist = _mask_extra_routed_walk_dist(tables, walk_dist, area_valid)
     if (
         tables.hull_grid is not None
         and tables.hull_free is not None

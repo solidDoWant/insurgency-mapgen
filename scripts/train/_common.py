@@ -1199,6 +1199,7 @@ def evaluate_l0_obedience_exam_entry(
         "step": int(step),
         "summary": (
             f"move_prog={m.directive_move_progress_u:.1f}u, "
+            f"route_prog={m.directive_route_progress_u:.1f}u, "
             f"move_ang={m.directive_move_angle_deg:.1f}deg, "
             f"watch_err={m.directive_watch_yaw_error_deg:.1f}deg, "
             f"util_exact={m.utility_exact_compliance_rate:.2f}, "
@@ -1206,6 +1207,7 @@ def evaluate_l0_obedience_exam_entry(
         ),
         "scores": {
             "directive_move_progress_u": m.directive_move_progress_u,
+            "directive_route_progress_u": m.directive_route_progress_u,
             "directive_move_angle_deg": m.directive_move_angle_deg,
             "directive_watch_yaw_error_deg": m.directive_watch_yaw_error_deg,
             "utility_exact_compliance_rate": m.utility_exact_compliance_rate,
