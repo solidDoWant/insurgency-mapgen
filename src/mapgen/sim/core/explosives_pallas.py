@@ -36,6 +36,7 @@ import jax
 import jax.numpy as jnp
 from jax.experimental import pallas as pl
 
+from mapgen.sim import settings as _sim_settings
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.bvh import (
     _INV_DIR_MAX,
@@ -46,7 +47,6 @@ from mapgen.sim.core.bvh import (
     _pallas_slab_hit,
 )
 from mapgen.sim.core.doors import active_breakable_blocks, resolve_breakable_tables
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_STEP_UP
 from mapgen.sim.core.movement_pallas import (
     PALLAS_BLOCK_SIZE,
     _any_lane_triton,
@@ -77,6 +77,9 @@ from mapgen.sim.deafness import BLAST_SECONDS, FLASH_ROWS, MUFFLED, SILENT
 from mapgen.sim.flash import FACING_ANGLES, FLASH_HOLD, FLASH_SECONDS, SIDE_SECONDS
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import BLAST_RISE, FLASH_RISE, FLASH_SIDE_SHARES, HOLD_SECONDS, MAX_LEVEL
+
+CRAWL_LOWER_SECONDS = float(_sim_settings.GAME_VALUES.crawl_grace)
+MAX_STEP_UP = 24.0
 
 # Mirror ordnance constants locally to avoid circular imports with explosives.py.
 _ORD_NONE: Final[int] = 0
