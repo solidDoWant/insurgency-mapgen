@@ -170,6 +170,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimStaticTables,
     bucket_caps_for,
+    is_packed_sight_table,
     pad_to_cap,
 )
 from mapgen.sim.core.step_obs import WEAPON_OBS_COLUMNS
@@ -228,6 +229,36 @@ def _put_array(
     return jnp.asarray(arr, dtype=dtype)
 
 
+def _build_sight_table_packed_u8(
+    sim_map: SimMap,
+    num_areas: int,
+    area_cap: int,
+) -> npt.NDArray[np.uint8]:
+    """Build MSB-first bit-packed ``uint8[area_cap, area_cap // 8]`` visibility table without dense unpacking."""
+    row_bytes = area_cap // 8
+    packed_out = np.zeros((area_cap, row_bytes), dtype=np.uint8)
+    if num_areas > 0:
+        packed = sim_map.ray_visibility if sim_map.ray_visibility is not None else sim_map.visibility
+        arr = np.asarray(packed)
+        n_bytes = (num_areas + 7) // 8
+        if arr.ndim == 2 and arr.shape[0] >= num_areas and arr.shape[1] >= n_bytes:
+            packed_out[:num_areas, :n_bytes] = arr[:num_areas, :n_bytes].astype(np.uint8, copy=False)
+            rem = num_areas % 8
+            if rem:
+                tail_mask = np.uint8((0xFF << (8 - rem)) & 0xFF)
+                packed_out[:num_areas, n_bytes - 1] &= tail_mask
+        else:
+            full_bytes = num_areas // 8
+            if full_bytes > 0:
+                packed_out[:num_areas, :full_bytes] = np.uint8(0xFF)
+            rem = num_areas % 8
+            if rem:
+                packed_out[:num_areas, full_bytes] = np.uint8((0xFF << (8 - rem)) & 0xFF)
+        idx = np.arange(num_areas, dtype=np.int32)
+        packed_out[idx, idx >> 3] |= (np.uint8(0x80) >> (idx & 7).astype(np.uint8)).astype(np.uint8)
+    return packed_out
+
+
 def _build_sight_table_with_packed(
     sim_map: SimMap,
     num_areas: int,
@@ -235,27 +266,7 @@ def _build_sight_table_with_packed(
 ) -> tuple[npt.NDArray[np.bool_], _PackedBoolHint | None]:
     """Unpack packed visibility matrix into ``bool[cap, cap]`` while retaining bit-packed ``uint8`` hint."""
     if area_cap >= 8 and area_cap % 8 == 0:
-        row_bytes = area_cap // 8
-        packed_out = np.zeros((area_cap, row_bytes), dtype=np.uint8)
-        if num_areas > 0:
-            packed = sim_map.ray_visibility if sim_map.ray_visibility is not None else sim_map.visibility
-            arr = np.asarray(packed)
-            n_bytes = (num_areas + 7) // 8
-            if arr.ndim == 2 and arr.shape[0] >= num_areas and arr.shape[1] >= n_bytes:
-                packed_out[:num_areas, :n_bytes] = arr[:num_areas, :n_bytes].astype(np.uint8, copy=False)
-                rem = num_areas % 8
-                if rem:
-                    tail_mask = np.uint8((0xFF << (8 - rem)) & 0xFF)
-                    packed_out[:num_areas, n_bytes - 1] &= tail_mask
-            else:
-                full_bytes = num_areas // 8
-                if full_bytes > 0:
-                    packed_out[:num_areas, :full_bytes] = np.uint8(0xFF)
-                rem = num_areas % 8
-                if rem:
-                    packed_out[:num_areas, full_bytes] = np.uint8((0xFF << (8 - rem)) & 0xFF)
-            idx = np.arange(num_areas, dtype=np.int32)
-            packed_out[idx, idx >> 3] |= (np.uint8(0x80) >> (idx & 7).astype(np.uint8)).astype(np.uint8)
+        packed_out = _build_sight_table_packed_u8(sim_map, num_areas, area_cap)
         out = np.unpackbits(packed_out, axis=1).view(np.bool_)
         return out, _PackedBoolHint(packed=packed_out.ravel(), shape=(area_cap, area_cap))
 
@@ -272,6 +283,64 @@ def _build_sight_table_with_packed(
     idx = np.arange(num_areas, dtype=np.int32)
     out[idx, idx] = True
     return out, None
+
+
+def _build_sight_table_device(
+    sim_map: SimMap,
+    num_areas: int,
+    area_cap: int,
+    *,
+    max_all_pairs_areas: int,
+    device: jax.Device | None,
+) -> tuple[jax.Array, _PackedBoolHint | None]:
+    """Build dense ``bool`` (small maps) or bit-packed ``uint8`` (large maps) ``sight_table`` on ``device``."""
+    if num_areas > max_all_pairs_areas and area_cap >= 8 and area_cap % 8 == 0:
+        sight_table_u8 = _build_sight_table_packed_u8(sim_map, num_areas, area_cap)
+        sight_table_j = _put_array(sight_table_u8, np.uint8, device)
+        del sight_table_u8
+        return sight_table_j, None
+    sight_table_np, sight_packed_hint = _build_sight_table_with_packed(sim_map, num_areas, area_cap)
+    sight_table_j = _put_array(sight_table_np, np.bool_, device)
+    del sight_table_np
+    return sight_table_j, sight_packed_hint
+
+
+def _build_walk_tables_device(
+    num_areas: int,
+    edge_src_raw: npt.NDArray[np.int32],
+    edge_dst_raw: npt.NDArray[np.int32],
+    edge_dist_raw: npt.NDArray[np.float32],
+    area_cap: int,
+    *,
+    max_all_pairs_areas: int,
+    all_target_indices: Sequence[int],
+    device: jax.Device | None,
+    collect_cache_hints: bool,
+) -> tuple[jax.Array, jax.Array, jax.Array | None, jax.Array | None, _Sparse2DHint | None, _Sparse2DHint | None]:
+    """Build dense (small maps) or compact (large maps) walk routing tables on ``device``."""
+    if num_areas > max_all_pairs_areas:
+        walk_next_j, walk_dist_j, walk_target_col_j, walk_target_areas_j = _compute_compact_walk_matrices(
+            num_areas,
+            edge_src_raw,
+            edge_dst_raw,
+            edge_dist_raw,
+            area_cap,
+            target_indices=all_target_indices,
+            device=device,
+        )
+        return walk_next_j, walk_dist_j, walk_target_col_j, walk_target_areas_j, None, None
+    walk_next_j, walk_dist_j, walk_next_hint, walk_dist_hint = _compute_walk_matrices_with_hints(
+        num_areas,
+        edge_src_raw,
+        edge_dst_raw,
+        edge_dist_raw,
+        area_cap,
+        max_all_pairs_areas=max_all_pairs_areas,
+        target_indices=None,
+        device=device,
+        collect_hints=collect_cache_hints,
+    )
+    return walk_next_j, walk_dist_j, None, None, walk_next_hint, walk_dist_hint
 
 
 def _build_sight_table(
@@ -702,9 +771,13 @@ def _map_spec_from_world_with_hints(
         origin_shift=origin_shift,
         cell_size=cell_size,
     )
-    sight_table_np, sight_packed_hint = _build_sight_table_with_packed(sim_map, num_areas, resolved_caps.areas)
-    sight_table_j = _put_array(sight_table_np, np.bool_, device)
-    del sight_table_np
+    sight_table_j, sight_packed_hint = _build_sight_table_device(
+        sim_map,
+        num_areas,
+        resolved_caps.areas,
+        max_all_pairs_areas=max_all_pairs_areas,
+        device=device,
+    )
     area_light_j = _put_array(_build_area_light(sim_map, num_areas, resolved_caps.areas), np.float32, device)
     obj_zones, spawn_zones, spawn_points, resupply_zones, rules = _build_zones_and_rules(
         sim_map,
@@ -740,32 +813,19 @@ def _map_spec_from_world_with_hints(
         edge_dst=edge_dst_raw,
         extra_routed_areas=extra_routed_order_areas if num_areas > max_all_pairs_areas else 0,
     )
-    walk_target_col_j: jax.Array | None = None
-    walk_target_areas_j: jax.Array | None = None
-    if num_areas > max_all_pairs_areas:
-        walk_next_j, walk_dist_j, walk_target_col_j, walk_target_areas_j = _compute_compact_walk_matrices(
-            num_areas,
-            edge_src_raw,
-            edge_dst_raw,
-            edge_dist_raw,
-            resolved_caps.areas,
-            target_indices=all_target_indices,
-            device=device,
-        )
-        walk_next_hint = None
-        walk_dist_hint = None
-    else:
-        walk_next_j, walk_dist_j, walk_next_hint, walk_dist_hint = _compute_walk_matrices_with_hints(
+    walk_next_j, walk_dist_j, walk_target_col_j, walk_target_areas_j, walk_next_hint, walk_dist_hint = (
+        _build_walk_tables_device(
             num_areas,
             edge_src_raw,
             edge_dst_raw,
             edge_dist_raw,
             resolved_caps.areas,
             max_all_pairs_areas=max_all_pairs_areas,
-            target_indices=None,
+            all_target_indices=all_target_indices,
             device=device,
-            collect_hints=collect_cache_hints,
+            collect_cache_hints=collect_cache_hints,
         )
+    )
     with device_ctx:
         weapon_tables = _build_ballistics_from_weapon_stats(resolve_weapon_stats_doc(weapon_stats_doc))
     door_bounds, door_valid, door_player_openable, brk_bounds, brk_kind, brk_valid = _build_door_and_breakable_arrays(
@@ -955,6 +1015,7 @@ class CommonMapPadTarget:
     sight_bvh_shape: tuple[int, int, int] | None = None
     unified_rules: ObjectiveRules | None = None
     walk_cols: int | None = None
+    sight_table_packed: bool = False
 
 
 _OPTIONAL_PAD_FILL_VALUES: Final[tuple[tuple[str, float | int | bool], ...]] = (
@@ -1090,7 +1151,14 @@ def compute_common_map_pad_target(
         pickups=max(s.config.caps.pickups for s in specs),
     )
     tables_list = [s.tables for s in specs]
+    any_packed_sight = (
+        max_caps.areas >= 8
+        and max_caps.areas % 8 == 0
+        and any(is_packed_sight_table(t.sight_table) for t in tables_list)
+    )
     min_shapes = _optional_pad_min_shapes(max_caps)
+    if any_packed_sight:
+        min_shapes["sight_table"] = (max_caps.areas, max_caps.areas // 8)
     optional_shapes: list[tuple[str, tuple[int, ...]]] = []
     for attr, _ in _OPTIONAL_PAD_FILL_VALUES:
         vals = [getattr(t, attr) for t in tables_list]
@@ -1111,6 +1179,9 @@ def compute_common_map_pad_target(
         if len(ndims) != 1:
             continue
         ndim = next(iter(ndims))
+        if attr == "sight_table" and any_packed_sight and ndim == 2:
+            optional_shapes.append((attr, (max_caps.areas, max_caps.areas // 8)))
+            continue
         min_shape = min_shapes.get(attr)
         target_shape = tuple(
             max([int(v.shape[ax]) for v in vals] + ([int(min_shape[ax])] if min_shape is not None else []))
@@ -1144,6 +1215,7 @@ def compute_common_map_pad_target(
         sight_bvh_shape=sight_bvh_shape,
         unified_rules=unified_rules,
         walk_cols=walk_cols,
+        sight_table_packed=any_packed_sight,
     )
 
 
@@ -1194,7 +1266,13 @@ def pad_sim_static_tables(
     for attr, target_shape in target.optional_field_shapes:
         val = getattr(tables, attr)
         if val is not None:
-            updates[attr] = _pad_nd_jax(val, target_shape, fill_value=_OPTIONAL_PAD_FILL_MAP[attr], device=device)
+            if attr == "sight_table" and target.sight_table_packed and not is_packed_sight_table(val):
+                packed_np = np.packbits(np.asarray(val, dtype=np.bool_), axis=-1)
+                val = jnp.asarray(packed_np, dtype=jnp.uint8)
+            fill_val: float | int | bool = (
+                0 if (attr == "sight_table" and target.sight_table_packed) else _OPTIONAL_PAD_FILL_MAP[attr]
+            )
+            updates[attr] = _pad_nd_jax(val, target_shape, fill_value=fill_val, device=device)
         elif attr == "foliage_spheres":
             target_dev = jax.devices("cpu")[0] if device is None else device
             updates[attr] = jax.device_put(np.zeros(target_shape, dtype=np.float32), target_dev)

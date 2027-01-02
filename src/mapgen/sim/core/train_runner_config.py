@@ -772,7 +772,8 @@ def _tables_with_pad_target_shapes(tables: SimStaticTables, pad_target: CommonMa
     for attr, target_shape in pad_target.optional_field_shapes:
         val = getattr(tables, attr)
         if val is not None:
-            updates[attr] = jax.ShapeDtypeStruct(target_shape, val.dtype)
+            leaf_dtype = jnp.uint8 if (attr == "sight_table" and pad_target.sight_table_packed) else val.dtype
+            updates[attr] = jax.ShapeDtypeStruct(target_shape, leaf_dtype)
     if pad_target.sight_bvh_shape is not None and tables.sight_bvh is not None:
         max_nodes, max_leaves, leaf_size = pad_target.sight_bvh_shape
         b = tables.sight_bvh

@@ -38,6 +38,8 @@ from mapgen.sim.core.state import (
     SimState,
     SimStaticTables,
     init_spare_mags,
+    is_packed_sight_table,
+    lookup_sight_table,
     valid_mask,
 )
 from mapgen.sim.core.step import SimAction, _build_obs, idle_sim_action
@@ -200,9 +202,11 @@ def _broadcast_area_tables(
 
     sight = tables.sight_table
     if sight is not None and sight.ndim == 2:
-        sight_b: jax.Array | None = sight.astype(jnp.bool_)[None, ...]
+        sight_b: jax.Array | None = (
+            sight[None, ...] if is_packed_sight_table(sight) else sight.astype(jnp.bool_)[None, ...]
+        )
     elif sight is not None and sight.ndim == 3:
-        sight_b = sight.astype(jnp.bool_)
+        sight_b = sight if is_packed_sight_table(sight) else sight.astype(jnp.bool_)
     else:
         sight_b = None
     return centers, rects, walk_dist, area_valid, sight_b
@@ -261,7 +265,12 @@ def _compute_ctrl_tier_masks(
     if walk_target_areas is None:
         not_diag = (idx[:, None] != idx[None, :])[None, :, :]
         col_valid = area_valid[:, None, :]
-        sight_eff = sight_b
+        if sight_b is not None and is_packed_sight_table(sight_b):
+            sight_eff: jax.Array | None = lookup_sight_table(
+                sight_b, idx[None, :, None], idx[None, None, :], area_cap=area_cap
+            )
+        else:
+            sight_eff = sight_b
     else:
         col_areas = walk_target_areas
         safe_col_areas = jnp.clip(col_areas, 0, area_cap - 1)
@@ -272,9 +281,13 @@ def _compute_ctrl_tier_masks(
         not_diag = idx[None, :, None] != col_areas[:, None, :]
         if sight_b is not None:
             b_eff = max(int(sight_b.shape[0]), int(safe_col_areas.shape[0]))
-            sight_bc = jnp.broadcast_to(sight_b, (b_eff, area_cap, area_cap))
             col_bc = jnp.broadcast_to(safe_col_areas[:, None, :], (b_eff, area_cap, int(safe_col_areas.shape[-1])))
-            sight_eff = jnp.take_along_axis(sight_bc, col_bc, axis=2)
+            if is_packed_sight_table(sight_b):
+                sight_bc = jnp.broadcast_to(sight_b, (b_eff, area_cap, int(sight_b.shape[-1])))
+                sight_eff = lookup_sight_table(sight_bc, idx[None, :, None], col_bc, area_cap=area_cap)
+            else:
+                sight_bc = jnp.broadcast_to(sight_b, (b_eff, area_cap, area_cap))
+                sight_eff = jnp.take_along_axis(sight_bc, col_bc, axis=2)
         else:
             sight_eff = None
     pair_diff = col_valid & not_diag & jnp.isfinite(walk_dist)
@@ -332,7 +345,16 @@ def _build_enemy_row_masks(
         col_valid_b = jnp.broadcast_to(area_valid, (batch_size, area_cap))
         col_idx = jnp.arange(area_cap, dtype=jnp.int32)[None, :]
         not_self = col_idx != ctrl_area[:, None]
-        sight_row = sight_b[b_pair, ctrl_area, :] if sight_b is not None else None
+        if sight_b is not None:
+            s_batch = int(sight_b.shape[0])
+            b_s = jnp.zeros((batch_size,), dtype=jnp.int32) if s_batch == 1 else jnp.arange(batch_size, dtype=jnp.int32)
+            sight_row = (
+                lookup_sight_table(sight_b, ctrl_area[:, None], col_idx, area_cap=area_cap, b_idx=b_s[:, None])
+                if is_packed_sight_table(sight_b)
+                else sight_b[b_s, ctrl_area, :]
+            )
+        else:
+            sight_row = None
     else:
         wta_batch = int(walk_target_areas.shape[0])
         b_wta = jnp.zeros((batch_size,), dtype=jnp.int32) if wta_batch == 1 else jnp.arange(batch_size, dtype=jnp.int32)
@@ -343,7 +365,11 @@ def _build_enemy_row_masks(
         if sight_b is not None:
             s_batch = int(sight_b.shape[0])
             b_s = jnp.zeros((batch_size,), dtype=jnp.int32) if s_batch == 1 else jnp.arange(batch_size, dtype=jnp.int32)
-            sight_row = sight_b[b_s[:, None], ctrl_area[:, None], safe_col_areas]
+            sight_row = (
+                lookup_sight_table(sight_b, ctrl_area[:, None], safe_col_areas, area_cap=area_cap, b_idx=b_s[:, None])
+                if is_packed_sight_table(sight_b)
+                else sight_b[b_s[:, None], ctrl_area[:, None], safe_col_areas]
+            )
         else:
             sight_row = None
 

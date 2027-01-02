@@ -70,7 +70,7 @@ from mapgen.sim.map import (
 )
 from mapgen.workerpool import trim_heap
 
-MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 18
+MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 19
 MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
 MAPSPEC_NPZ_SUFFIX: Final[str] = ".mapspec.npz"
 MAPSPEC_META_SUFFIX: Final[str] = ".mapspec.json"

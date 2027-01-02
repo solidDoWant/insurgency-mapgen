@@ -528,6 +528,8 @@ class SimStaticTables(NamedTuple):
     hull_sdf_stand: jax.Array | None = None
     hull_sdf_crouch: jax.Array | None = None
     sight_grid: jax.Array | None = None
+    # Pairwise area visibility: dense bool[..., N, N], bit-packed MSB-first uint8[..., N, ceil(N/8)],
+    # or coarse 4D/5D bool[..., N, N, G, G].
     sight_table: jax.Array | None = None
     # Optional weapon, explosive, and kit tables (may be nested NamedTuple PyTrees).
     weapon_tables: Any = None
@@ -1181,6 +1183,43 @@ def lookup_walk_next(
     na = _num_areas_for_lookup(tables, len(out_shape))
     same = src_valid & dst_in_range & (src_i == dst_i) & (src_i < na)
     return jnp.where(same, src_i, jnp.where(src_valid & col_valid, raw, jnp.int32(NO_INDEX)))
+
+
+def is_packed_sight_table(sight_table: jax.Array | None) -> bool:
+    """Return True when ``sight_table`` is a bit-packed MSB-first ``uint8[..., N, ceil(N/8)]`` matrix."""
+    return sight_table is not None and sight_table.ndim in (2, 3) and sight_table.dtype == jnp.uint8
+
+
+def lookup_sight_table(
+    sight_table: jax.Array,
+    src: jax.Array,
+    dst: jax.Array,
+    *,
+    area_cap: int,
+    b_idx: jax.Array | None = None,
+) -> jax.Array:
+    """Look up boolean visibility ``sight_table[src, dst]`` for dense ``bool`` or bit-packed ``uint8`` tables."""
+    src_i = src.astype(jnp.int32)
+    dst_i = dst.astype(jnp.int32)
+    out_shape = jnp.broadcast_shapes(src_i.shape, dst_i.shape)
+    if area_cap <= 0:
+        return jnp.zeros(out_shape, dtype=jnp.bool_)
+    safe_src = jnp.clip(src_i, 0, area_cap - 1)
+    safe_dst = jnp.clip(dst_i, 0, area_cap - 1)
+    if is_packed_sight_table(sight_table):
+        row_bytes = int(sight_table.shape[-1])
+        byte_col = jnp.clip(safe_dst >> jnp.int32(3), 0, max(row_bytes - 1, 0))
+        bit_mask = jnp.uint8(0x80) >> (safe_dst & jnp.int32(7)).astype(jnp.uint8)
+        if sight_table.ndim == 3:
+            b = _broadcast_walk_b_idx(b_idx, int(sight_table.shape[0]), len(out_shape))
+            byte_val = sight_table[b, safe_src, byte_col]
+        else:
+            byte_val = sight_table[safe_src, byte_col]
+        return (byte_val & bit_mask) != jnp.uint8(0)
+    if sight_table.ndim == 3:
+        b = _broadcast_walk_b_idx(b_idx, int(sight_table.shape[0]), len(out_shape))
+        return sight_table[b, safe_src, safe_dst].astype(jnp.bool_)
+    return sight_table[safe_src, safe_dst].astype(jnp.bool_)
 
 
 def state_nbytes(state: object) -> int:

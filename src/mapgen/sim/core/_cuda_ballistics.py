@@ -58,6 +58,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimStaticTables,
     WorldDynamicState,
+    is_packed_sight_table,
 )
 from mapgen.sim.guns import BOT_DRAW_RATE
 from mapgen.sim.hullfield import STANCE_HEIGHTS
@@ -546,6 +547,14 @@ static __device__ __forceinline__ bool lookup_area_sight_ij(
     }
     if (sight_mode == 2) {
         return sight_table[(b * area_cap + ai) * area_cap + aj] != 0u;
+    }
+    if (sight_mode == 5) {
+        int32_t row_bytes = sight_grid_g;
+        return (sight_table[ai * row_bytes + (aj >> 3)] & (0x80u >> (aj & 7))) != 0u;
+    }
+    if (sight_mode == 6) {
+        int32_t row_bytes = sight_grid_g;
+        return (sight_table[(b * area_cap + ai) * row_bytes + (aj >> 3)] & (0x80u >> (aj & 7))) != 0u;
     }
     int32_t rect_row = rects_batched ? (b * area_cap + aj) : aj;
     float x0 = area_rects[rect_row * 4 + 0];
@@ -1906,6 +1915,10 @@ def _prepare_sight_table_buf(tables: SimStaticTables) -> tuple[int, int, int, bo
     if st is None:
         return 0, 1, 1, False, jnp.zeros((1,), dtype=jnp.uint8), jnp.zeros((1,), dtype=jnp.float32)
     area_cap = int(tables.area_centers.shape[-2])
+    if is_packed_sight_table(st):
+        row_bytes = int(st.shape[-1])
+        mode = 5 if st.ndim == 2 else 6
+        return mode, area_cap, row_bytes, False, st.reshape(-1), jnp.zeros((1,), dtype=jnp.float32)
     if st.ndim == 2:
         return 1, area_cap, 1, False, st.astype(jnp.uint8).reshape(-1), jnp.zeros((1,), dtype=jnp.float32)
     if st.ndim == 3:

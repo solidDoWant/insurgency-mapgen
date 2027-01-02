@@ -68,6 +68,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimStaticTables,
     WorldDynamicState,
+    lookup_sight_table,
 )
 from mapgen.sim.explosive_use import (
     DEFAULT_SMOKE_LIFE_TICKS,
@@ -627,11 +628,8 @@ def _lookup_area_sight(
     valid_area = (area_idx >= 0) & (area_idx < area_cap)
     safe_idx = jnp.clip(area_idx, 0, area_cap - 1)
 
-    if table.ndim == 2:
-        vis = table[safe_idx[:, :, None], safe_idx[:, None, :]]
-    elif table.ndim == 3:
-        b_idx = jnp.arange(batch, dtype=jnp.int32)[:, None, None]
-        vis = table[b_idx, safe_idx[:, :, None], safe_idx[:, None, :]]
+    if table.ndim in (2, 3):
+        vis = lookup_sight_table(table, safe_idx[:, :, None], safe_idx[:, None, :], area_cap=area_cap)
     elif table.ndim == 4:
         g = table.shape[-1]
         vis = _lookup_coarse_grid(table, safe_idx, agents.pos, tables.area_rects, g, batched=False)

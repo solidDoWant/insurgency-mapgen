@@ -10,6 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.core._cuda_ballistics import _prepare_sight_table_buf
 from mapgen.sim.core.adapters_shaping import _objective_nav_progress_per_agent
 from mapgen.sim.core.exams_l0_spawn import (
     _broadcast_area_tables,
@@ -31,11 +32,14 @@ from mapgen.sim.core.map_bridge_nav import (
     _compute_walk_matrices,
 )
 from mapgen.sim.core.scripted_policy import default_scripted_params, scripted_sim_action
+from mapgen.sim.core.sight import _lookup_area_sight
 from mapgen.sim.core.state import (
     NO_INDEX,
     TEAM_INSURGENT,
     TEAM_SECURITY,
     SimStaticTables,
+    is_packed_sight_table,
+    lookup_sight_table,
     lookup_walk_dist,
     lookup_walk_next,
 )
@@ -414,6 +418,67 @@ def test_batched_and_padded_compact_walk_tables_across_maps() -> None:
     # pad_sim_static_tables on compact-only target preserves compact width.
     t2 = pad_sim_static_tables(large_spec.tables, target)
     assert t2.walk_dist.shape == (512, 64)
+
+
+def test_bitpacked_sight_table_parity_and_8x_memory_reduction() -> None:
+    """Bit-packed uint8 sight_table matches dense bool[N, N] bit-for-bit and uses 8x less memory."""
+    num_areas = 400
+    sim_map = _make_chain_simmap(num_areas, map_name="chain_400_sight")
+    spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=8)
+    packed_sight = spec.tables.sight_table
+    assert packed_sight is not None
+    assert is_packed_sight_table(packed_sight)
+    assert packed_sight.dtype == jnp.uint8
+    assert packed_sight.shape == (512, 64)
+    assert packed_sight.nbytes == 512 * 64
+    assert packed_sight.nbytes * 8 == 512 * 512
+
+    # Unpack dense reference and verify 100% bit-exact parity via lookup_sight_table, _lookup_area_sight,
+    # _prepare_sight_table_buf (CUDA FFI mode 5/6), and L0 combat spawn selection.
+    dense_sight = jnp.asarray(np.unpackbits(np.asarray(packed_sight), axis=1).view(np.bool_))
+    dense_tables = spec.tables._replace(sight_table=dense_sight)
+
+    src = jnp.arange(512, dtype=jnp.int32)[:, None]
+    dst = jnp.arange(512, dtype=jnp.int32)[None, :]
+    np.testing.assert_array_equal(
+        np.asarray(lookup_sight_table(packed_sight, src, dst, area_cap=512)),
+        np.asarray(dense_sight),
+    )
+
+    # _lookup_area_sight parity (2D and batched 3D)
+    key = jax.random.PRNGKey(21)
+    state, _ = sim_reset(key, batch_size=2, config=spec.config, tables=spec.tables, rules=spec.rules)
+    areas_ba = jnp.asarray([[0, 2, 100, 399], [1, 5, 200, 398]], dtype=jnp.int32)
+    agents = state.agents._replace(area_idx=areas_ba)
+    np.testing.assert_array_equal(
+        np.asarray(_lookup_area_sight(agents, spec.tables)),
+        np.asarray(_lookup_area_sight(agents, dense_tables)),
+    )
+    batched_packed = spec.tables._replace(sight_table=jnp.stack([packed_sight, packed_sight], axis=0))
+    batched_dense = dense_tables._replace(sight_table=jnp.stack([dense_sight, dense_sight], axis=0))
+    np.testing.assert_array_equal(
+        np.asarray(_lookup_area_sight(agents, batched_packed)),
+        np.asarray(_lookup_area_sight(agents, batched_dense)),
+    )
+
+    # CUDA FFI sight_mode 5 (unbatched packed) and 6 (batched packed)
+    mode_2d, cap_2d, row_bytes_2d, _, buf_2d, _ = _prepare_sight_table_buf(spec.tables)
+    assert (mode_2d, cap_2d, row_bytes_2d, int(buf_2d.size)) == (5, 512, 64, 512 * 64)
+    mode_3d, cap_3d, row_bytes_3d, _, buf_3d, _ = _prepare_sight_table_buf(batched_packed)
+    assert (mode_3d, cap_3d, row_bytes_3d, int(buf_3d.size)) == (6, 512, 64, 2 * 512 * 64)
+
+    # L0 combat spawn selection parity between packed and dense sight_table
+    _c, _r, wd_p, av_p, sb_p = _broadcast_area_tables(spec.tables, batch_size=2)
+    _c2, _r2, wd_d, av_d, sb_d = _broadcast_area_tables(dense_tables, batch_size=2)
+    wta = _extract_walk_target_areas(spec.tables)
+    ctrl_p, enemy_p = _select_engagement_areas(
+        key, wd_p, av_p, sb_p, batch_size=2, lo=128.0, hi=2000.0, walk_target_areas=wta
+    )
+    ctrl_d, enemy_d = _select_engagement_areas(
+        key, wd_d, av_d, sb_d, batch_size=2, lo=128.0, hi=2000.0, walk_target_areas=wta
+    )
+    np.testing.assert_array_equal(np.asarray(ctrl_p), np.asarray(ctrl_d))
+    np.testing.assert_array_equal(np.asarray(enemy_p), np.asarray(enemy_d))
 
 
 def test_trim_process_heap_smoke() -> None:
