@@ -722,6 +722,7 @@ def _build_l0_curriculum_session(
     from mapgen.sim.core.map_bridge import compute_common_map_pad_target
     from mapgen.sim.core.scripted_policy import scripted_sim_action
     from mapgen.sim.core.train_runner import (
+        _check_l0_directive_route_coverage,
         _resolve_train_rl_config,
         _tables_cache_signature,
         _wrap_pickup_metrics,
@@ -730,6 +731,7 @@ def _build_l0_curriculum_session(
     from mapgen.sim.rl_trainer_core import make_train_step_with_dynamic_hparams
 
     map_specs = list(fit_specs)
+    _check_l0_directive_route_coverage("level0", map_specs, cfg)
     pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
     primary_caps = map_specs[0].config.caps if pad_target is None else pad_target.caps
     track_pickups = cfg.pickup_order_prob > 0.0

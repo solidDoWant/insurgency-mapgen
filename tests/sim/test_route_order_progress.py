@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -42,7 +46,7 @@ from mapgen.sim.core.state import (
     SimStaticTables,
     init_empty_state,
 )
-from mapgen.sim.core.train_runner import default_training_map_spec
+from mapgen.sim.core.train_runner import CoreTrainConfig, default_training_map_spec
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone
 
 
@@ -586,3 +590,37 @@ def test_route_coverage_guard_raises_below_threshold() -> None:
     sampled = sample_synthetic_l1_directives(jax.random.PRNGKey(1), state, tables)
     ok_stats = validate_order_route_coverage(pos_xy, area_idx, sampled, tables, context="unit_test_ok")
     assert ok_stats["route_coverage"] >= MIN_ORDER_ROUTE_COVERAGE
+
+
+def test_l0_curriculum_session_runs_route_coverage_guard() -> None:
+    """Default L0 curriculum session builder fails fast when a map has < 95% order route coverage."""
+    train_l0_path = Path(__file__).resolve().parents[2] / "scripts" / "train" / "train_l0.py"
+    spec = importlib.util.spec_from_file_location("_test_train_l0_guard", train_l0_path)
+    assert spec is not None
+    assert spec.loader is not None
+    train_l0_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = train_l0_mod
+    try:
+        spec.loader.exec_module(train_l0_mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+
+    sim_map = _make_large_walled_grid_sim_map(grid_n=4, step_u=96.0)
+    map_spec = map_spec_from_simmap(sim_map, max_all_pairs_areas=256)
+    # Break walk_dist so no multi-hop targets are routed and clear SDF so straight-line is blocked too.
+    bad_sdf = (
+        jnp.full_like(map_spec.tables.hull_sdf_stand, -10.0) if map_spec.tables.hull_sdf_stand is not None else None
+    )
+    bad_tables = map_spec.tables._replace(
+        walk_dist=jnp.full_like(map_spec.tables.walk_dist, jnp.inf),
+        hull_sdf_stand=bad_sdf,
+    )
+    bad_spec = map_spec._replace(tables=bad_tables)
+
+    cfg = CoreTrainConfig(
+        batch_size=2,
+        include_l1_directive=True,
+        directive_reward_scale=1.0,
+    )
+    with pytest.raises(ValueError, match="below required minimum"):
+        train_l0_mod._build_l0_curriculum_session([bad_spec], cfg, train_l0_mod.DEFAULT_L0_CURRICULUM[0])
