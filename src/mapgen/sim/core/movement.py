@@ -21,6 +21,8 @@ from mapgen.model.navgraph import LADDER_SPEED
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import jumping, settings, stamina, turning, weightmotion
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._cuda_movement import cuda_movement_step, supports_cuda_movement
 from mapgen.sim.core.doors import (
     active_breakable_blocks,
     active_door_blocks,
@@ -1758,6 +1760,22 @@ def _resolve_use_pallas(use_pallas: bool | None, pallas_interpret: bool) -> bool
     return (not bool(jax.config.jax_disable_jit)) and pallas_triton_available()
 
 
+def _resolve_use_cuda_ffi(
+    use_pallas: bool | None,
+    pallas_interpret: bool,
+    tables: SimStaticTables,
+    num_agents: int,
+) -> bool:
+    """Resolve whether ``step_movement`` should dispatch to the fused CUDA FFI kernel."""
+    return (
+        use_pallas is None
+        and not pallas_interpret
+        and (not bool(jax.config.jax_disable_jit))
+        and cuda_ffi_available()
+        and supports_cuda_movement(tables, num_agents)
+    )
+
+
 def step_movement(
     agents: AgentState,
     action: MoveAction,
@@ -1782,6 +1800,22 @@ def step_movement(
     On GPU backends, automatically dispatches multi-floor hull collision, substep integration,
     and ``area_grid`` lookups to fused Pallas-Triton kernels with XLA fallback on CPU.
     """
+    if _resolve_use_cuda_ffi(use_pallas, pallas_interpret, tables, int(agents.pos.shape[1])):
+        return cuda_movement_step(
+            agents,
+            action,
+            tables,
+            config,
+            world=world,
+            weight_factor=weight_factor,
+            origin_xy=origin_xy,
+            cell_size=cell_size,
+            ladder_mask=ladder_mask,
+            body_radius=body_radius,
+            separation_z_band=separation_z_band,
+            firing=firing,
+        )
+
     dt = float(config.dt)
     dt_f = jnp.float32(dt)
     substeps = int(config.max_move_substeps)
@@ -1960,8 +1994,11 @@ def step_movement(
         pallas_interpret=pallas_interpret,
     )
 
-    health = agents.health.astype(jnp.float32)
-    next_health = jnp.where(live, jnp.clip(health - total_fall_dmg, jnp.float32(0.0), jnp.float32(FULL_HEALTH)), health)
+    next_health = jnp.where(
+        live,
+        jnp.clip(agents.health.astype(jnp.float32) - total_fall_dmg, jnp.float32(0.0), jnp.float32(FULL_HEALTH)),
+        agents.health.astype(jnp.float32),
+    )
     next_alive = agents.alive & ((~agents.active_mask) | (next_health > jnp.float32(0.0)))
     next_stamina = jnp.maximum(
         next_stamina
