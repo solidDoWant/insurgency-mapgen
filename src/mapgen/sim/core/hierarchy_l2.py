@@ -1230,7 +1230,12 @@ def make_level2_commander_env(
         def _body(carry: _HierStrideCarry, tick_inputs: tuple[PRNGKey, jax.Array]) -> tuple[_HierStrideCarry, None]:
             k_ord, k_tick = jax.random.split(tick_inputs[0])
             ctrl_action, next_lower_h, next_l0_h, next_last_lower, next_directive = _commander_tick_ctrl_action(
-                ctx, k_ord, carry, orders, params, inner_tick_idx=tick_inputs[1]
+                ctx,
+                k_ord,
+                carry,
+                orders,
+                params,
+                inner_tick_idx=tick_inputs[1] if decision_stride >= ctx.lower_stride else None,
             )
             if npc_policy is None:
                 idle_mask = jnp.zeros((resolved_batch, num_agents), dtype=jnp.bool_)
