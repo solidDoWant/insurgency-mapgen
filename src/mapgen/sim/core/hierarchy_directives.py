@@ -92,7 +92,7 @@ GOAL_HOLD: Final = 2
 GOAL_LEAVE: Final = 3
 
 _DIRECTIVE_MOVE_PROGRESS_SCALE: Final[float] = 0.0036
-_DIRECTIVE_MOVE_DELTA_CLIP: Final[float] = 35.0
+_DIRECTIVE_MOVE_DELTA_CLIP: Final[float] = 500.0
 _DIRECTIVE_LOOK_ALIGN_REWARD: Final[float] = 0.002
 _DIRECTIVE_UTILITY_THROW_REWARD: Final[float] = 0.25
 _DIRECTIVE_WRONG_UTILITY_PENALTY: Final[float] = -0.08
@@ -113,7 +113,7 @@ _STUCK_WALK_PENALTY: Final[float] = -0.003
 
 # Synthetic L2 order sampling and outcome-based order-progress shaping for L1 training.
 _L2_ORDER_PROGRESS_SCALE: Final[float] = 0.002
-_L2_ORDER_DELTA_CLIP: Final[float] = 35.0
+_L2_ORDER_DELTA_CLIP: Final[float] = 500.0
 _L2_ORDER_HOLD_BONUS: Final[float] = 0.002
 _L2_ORDER_ARRIVE_RADIUS: Final[float] = 128.0
 _L2_ORDER_LEAVE_MAX_DIST: Final[float] = 1024.0

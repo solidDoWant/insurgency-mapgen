@@ -12,8 +12,11 @@ import numpy as np
 import pytest
 
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM
+from mapgen.sim.core.exams_l0_spawn import _broadcast_area_tables
 from mapgen.sim.core.hierarchy_directives import (
+    _DIRECTIVE_MOVE_DELTA_CLIP,
     _DIRECTIVE_MOVE_PROGRESS_SCALE,
+    _L2_ORDER_DELTA_CLIP,
     _L2_ORDER_HOLD_BONUS,
     _L2_ORDER_PROGRESS_SCALE,
     GOAL_HOLD,
@@ -667,6 +670,62 @@ def test_compact_routed_targets_survives_disconnected_batch0_agent0() -> None:
     )
     assert cov["route_coverage"] >= MIN_ORDER_ROUTE_COVERAGE
     assert num_areas == 400
+
+
+def test_border_crossing_asymmetric_jump_telescopes_to_zero() -> None:
+    """Crossing back and forth across an asymmetric 80u nav-area border jump sums to exact 0.0."""
+    # Area 0 at (0, 0), Area 1 at (0, 200), Area 2 at (200, 200), Area 3 at (200, 0).
+    # Create an 80u route jump across the 0 <-> 1 border by moving 10u across the midpoint while
+    # walk_dist[0, 3]=600 and walk_dist[1, 3]=400 (with an off-center crossing at (0, 140) <-> (0, 150)
+    # plus a 120u detour jump on area 0 -> 1).
+    tables = _make_u_corridor_tables(with_area_grid=False)
+    wd_np = np.asarray(jax.device_get(tables.walk_dist), dtype=np.float32).copy()
+    # Set walk_dist[1, 3] = 480u while walk_dist[2, 3] = 200u so crossing 0 -> 1 drops route_dist by > 100u.
+    wd_np[1, 3] = 480.0
+    tables = tables._replace(walk_dist=jnp.asarray(wd_np))
+
+    assert _DIRECTIVE_MOVE_DELTA_CLIP >= 400.0
+    assert _L2_ORDER_DELTA_CLIP >= 400.0
+
+    # Lane 0 crosses Area 0 -> Area 1 (route_dist drops ~80u); Lane 1 crosses Area 1 -> Area 0 (rises ~80u).
+    prev_xy = jnp.asarray([[0.0, 95.0], [0.0, 105.0]], dtype=jnp.float32)
+    next_xy = jnp.asarray([[0.0, 105.0], [0.0, 95.0]], dtype=jnp.float32)
+    prev_area = jnp.asarray([0, 1], dtype=jnp.int32)
+    next_area = jnp.asarray([1, 0], dtype=jnp.int32)
+    target_xy = jnp.asarray([[200.0, 0.0], [200.0, 0.0]], dtype=jnp.float32)
+
+    delta, _, reach = _order_route_progress(
+        prev_xy,
+        next_xy,
+        prev_area,
+        next_area,
+        target_xy,
+        tables=tables,
+        delta_clip=_DIRECTIVE_MOVE_DELTA_CLIP,
+    )
+    assert bool(jnp.all(reach))
+    assert abs(float(delta[0])) > 50.0  # Unclipped beyond the old 35u clip.
+    assert float(delta[0] + delta[1]) == pytest.approx(0.0, abs=1e-5)
+
+
+def test_combat_spawn_picker_ignores_extra_routed_order_areas() -> None:
+    """Combat spawn walk_dist mask is identical with extra_routed_order_areas=256 vs 0."""
+    sim_map = _make_large_walled_grid_sim_map(grid_n=20, step_u=96.0)
+    spec_256 = map_spec_from_simmap(
+        sim_map, num_agents=4, num_rays=0, weapon_stats_doc=None, extra_routed_order_areas=256
+    )
+    spec_0 = map_spec_from_simmap(sim_map, num_agents=4, num_rays=0, weapon_stats_doc=None, extra_routed_order_areas=0)
+
+    # Raw walk_dist differs dramatically (256 extra routed columns vs 0).
+    raw_256 = np.asarray(jax.device_get(spec_256.tables.walk_dist), dtype=np.float32)
+    raw_0 = np.asarray(jax.device_get(spec_0.tables.walk_dist), dtype=np.float32)
+    assert int(np.sum(np.isfinite(raw_256))) > int(np.sum(np.isfinite(raw_0))) + 50_000
+
+    # Combat spawn picker's _broadcast_area_tables masks out the 256 extra columns -> bit-identical!
+    _, _, wd_spawn_256, valid_256, _ = _broadcast_area_tables(spec_256.tables, batch_size=4)
+    _, _, wd_spawn_0, valid_0, _ = _broadcast_area_tables(spec_0.tables, batch_size=4)
+    np.testing.assert_array_equal(np.asarray(jax.device_get(valid_256)), np.asarray(jax.device_get(valid_0)))
+    np.testing.assert_array_equal(np.asarray(jax.device_get(wd_spawn_256)), np.asarray(jax.device_get(wd_spawn_0)))
 
 
 def test_l0_curriculum_session_runs_route_coverage_guard() -> None:

@@ -100,6 +100,7 @@ from mapgen.sim.core.hierarchy import (
     project_l1_directive_obs_agent,
     sample_synthetic_l1_directives,
 )
+from mapgen.sim.core.hierarchy_directives import _DIRECTIVE_MOVE_DELTA_CLIP, _order_route_progress
 from mapgen.sim.core.map_bridge import (
     CommonMapPadTarget,
     MapSpec,
@@ -1590,6 +1591,7 @@ class L0ObedienceMetrics:
     active_windows: int = 0
     utility_order_windows: int = 0
     pickup_orders: int = 0
+    directive_route_progress_u: float = 0.0
 
 
 class _L0ObedienceCarry(NamedTuple):
@@ -1599,6 +1601,7 @@ class _L0ObedienceCarry(NamedTuple):
     policy_hidden: jax.Array  # float32[B, H_pol]
     active_directive: L1Directive
     move_progress_u: jax.Array  # float32[B]
+    route_progress_u: jax.Array  # float32[B]
     move_angle_hist: jax.Array  # int32[B, 181]
     watch_yaw_hist: jax.Array  # int32[B, 181]
     active_windows: jax.Array  # float32[B]
@@ -1629,6 +1632,7 @@ class _L0ObedienceBatchOut(NamedTuple):
     util_uncommanded_windows: jax.Array  # float32[B]
     pickup_ordered: jax.Array  # float32[B]
     pickup_completed: jax.Array  # float32[B]
+    route_progress_u: jax.Array | None = None  # float32[B]
 
 
 def _l0_obedience_window_flags(
@@ -1656,8 +1660,9 @@ def _l0_obedience_tick_metrics(
     raw_act: jax.Array,
     *,
     controlled_agent: int,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute per-tick move progress, move/watch angle histograms, and utility hit flags."""
+    tables: SimStaticTables | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute per-tick straight/route move progress, move/watch angle histograms, and utility hit flags."""
     was_ongoing = prev_state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
     prev_alive = was_ongoing & prev_state.agents.alive[:, controlled_agent]
     next_alive = was_ongoing & next_state.agents.alive[:, controlled_agent]
@@ -1668,7 +1673,18 @@ def _l0_obedience_tick_metrics(
 
     prev_dist = jnp.hypot(prev_xy[:, 0] - target_xy[:, 0], prev_xy[:, 1] - target_xy[:, 1])
     next_dist = jnp.hypot(next_xy[:, 0] - target_xy[:, 0], next_xy[:, 1] - target_xy[:, 1])
-    tick_move_prog = jnp.where(prev_alive & next_alive & has_dir, prev_dist - next_dist, jnp.float32(0.0))
+    active_move = prev_alive & next_alive & has_dir
+    tick_move_prog = jnp.where(active_move, prev_dist - next_dist, jnp.float32(0.0))
+    route_delta, _, _ = _order_route_progress(
+        prev_xy,
+        next_xy,
+        prev_state.agents.area_idx[:, controlled_agent],
+        next_state.agents.area_idx[:, controlled_agent],
+        target_xy,
+        tables=tables,
+        delta_clip=_DIRECTIVE_MOVE_DELTA_CLIP,
+    )
+    tick_route_prog = jnp.where(active_move, route_delta, jnp.float32(0.0))
 
     vel_xy = next_state.agents.vel[:, controlled_agent, :2].astype(jnp.float32)
     speed = jnp.hypot(vel_xy[:, 0], vel_xy[:, 1])
@@ -1718,7 +1734,15 @@ def _l0_obedience_tick_metrics(
         & (deployed_kind != req_kind)
     )
     uncommanded_hit = prev_alive & has_dir & (req_kind == jnp.int8(ORD_NONE)) & (deployed_kind > jnp.int8(ORD_NONE))
-    return tick_move_prog, tick_move_angle_hist, tick_watch_yaw_hist, exact_hit, wrong_hit, uncommanded_hit
+    return (
+        tick_move_prog,
+        tick_route_prog,
+        tick_move_angle_hist,
+        tick_watch_yaw_hist,
+        exact_hit,
+        wrong_hit,
+        uncommanded_hit,
+    )
 
 
 def _l0_obedience_renew_window(
@@ -1863,6 +1887,7 @@ def _eval_l0_obedience_rollout_jit(
         policy_hidden=jnp.zeros((episodes_per_map, policy_meta.hidden_dim), dtype=jnp.float32),
         active_directive=init_dir,
         move_progress_u=zero_f,
+        route_progress_u=zero_f,
         move_angle_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
         watch_yaw_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
         active_windows=init_has_dir.astype(jnp.float32),
@@ -1973,10 +1998,21 @@ def _eval_l0_obedience_rollout_jit(
             skip_obs=True,
         )
 
-        tick_move_prog, tick_move_angle_hist, tick_watch_yaw_hist, exact_hit, wrong_hit, uncomm_hit = (
-            _l0_obedience_tick_metrics(
-                carry.state, next_state, carry.active_directive, raw_act, controlled_agent=controlled_agent
-            )
+        (
+            tick_move_prog,
+            tick_route_prog,
+            tick_move_angle_hist,
+            tick_watch_yaw_hist,
+            exact_hit,
+            wrong_hit,
+            uncomm_hit,
+        ) = _l0_obedience_tick_metrics(
+            carry.state,
+            next_state,
+            carry.active_directive,
+            raw_act,
+            controlled_agent=controlled_agent,
+            tables=tables,
         )
         raw_pickup_comp = out.info.get("pickup_completed")
         was_ongoing = carry.state.objectives.outcome == jnp.int8(OUTCOME_ONGOING)
@@ -2012,6 +2048,7 @@ def _eval_l0_obedience_rollout_jit(
             policy_hidden=next_h,
             active_directive=next_dir,
             move_progress_u=carry.move_progress_u + tick_move_prog,
+            route_progress_u=carry.route_progress_u + tick_route_prog,
             move_angle_hist=carry.move_angle_hist + tick_move_angle_hist,
             watch_yaw_hist=carry.watch_yaw_hist + tick_watch_yaw_hist,
             active_windows=carry.active_windows + added_windows,
@@ -2051,6 +2088,7 @@ def _eval_l0_obedience_rollout_jit(
         + (final_carry.window_no_util_order & final_carry.window_uncommanded_hit).astype(jnp.float32),
         pickup_ordered=pickup_ordered,
         pickup_completed=final_carry.pickup_completed.astype(jnp.float32) if enable_pickups else zero_f,
+        route_progress_u=final_carry.route_progress_u,
     )
 
 
@@ -2124,6 +2162,11 @@ def _l0_obedience_metrics_from_host_out(
 ) -> L0ObedienceMetrics:
     """Summarize one host-transferred ``_L0ObedienceBatchOut`` into :class:`L0ObedienceMetrics`."""
     move_prog = float(np.sum(np.asarray(host_out.move_progress_u, dtype=np.float32)))
+    route_prog = (
+        float(np.sum(np.asarray(host_out.route_progress_u, dtype=np.float32)))
+        if host_out.route_progress_u is not None
+        else move_prog
+    )
     active_win = float(np.sum(np.asarray(host_out.active_windows, dtype=np.float32)))
     move_hist = np.asarray(host_out.move_angle_hist, dtype=np.int32)
     watch_hist = np.asarray(host_out.watch_yaw_hist, dtype=np.int32)
@@ -2147,6 +2190,7 @@ def _l0_obedience_metrics_from_host_out(
         active_windows=round(active_win),
         utility_order_windows=round(util_ord),
         pickup_orders=round(pk_ord),
+        directive_route_progress_u=route_prog / active_win if active_win > 0.0 else 0.0,
     )
 
 
@@ -2232,6 +2276,9 @@ def evaluate_l0_obedience_exam(
     move_prog = (
         sum(m.directive_move_progress_u * m.active_windows for m in per_map) / total_win if total_win > 0 else 0.0
     )
+    route_prog = (
+        sum(m.directive_route_progress_u * m.active_windows for m in per_map) / total_win if total_win > 0 else 0.0
+    )
     move_ang = sum(m.directive_move_angle_deg * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
     watch_err = sum(m.directive_watch_yaw_error_deg * m.episodes for m in per_map) / total_ep if total_ep > 0 else 0.0
     exact_rate = (
@@ -2258,4 +2305,5 @@ def evaluate_l0_obedience_exam(
         active_windows=int(total_win),
         utility_order_windows=int(total_util),
         pickup_orders=int(total_pk),
+        directive_route_progress_u=float(route_prog),
     )
