@@ -26,6 +26,8 @@ from scipy.ndimage import distance_transform_edt
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.constants import TICK
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._cuda_perception import cuda_perception_los
 from mapgen.sim.core.bvh import SightBVH, bvh_segments_blocked
 from mapgen.sim.core.doors import (
     active_breakable_blocks,
@@ -1571,36 +1573,60 @@ def step_perception(  # noqa: PLR0917
         in_range = dist_sq <= jnp.float32(sight_range * sight_range)
     in_fov = _fov_cone_mask(eyes, agents.yaw, agents.pitch, fov_deg, diff=diff, dist_sq=dist_sq)
 
-    obscured, solid_blocked = _resolve_obscurants_and_solids(
-        eyes,
-        world,
-        tables,
-        config,
-        live=live,
-        pair_live=pair_live,
-        area_vis=area_vis,
-        in_range=in_range,
-        in_fov=in_fov,
-        flash_ok=flash_ok,
-        diff=diff,
-        dist_sq=dist_sq,
-        smoke_radius=smoke_radius,
-        smoke_life=smoke_life,
-        fire_radius=fire_radius,
-        gear=gear,
-        use_pallas=use_pallas,
-        pallas_interpret=pallas_interpret,
+    use_cuda_ffi = (
+        use_pallas is None and not pallas_interpret and (not bool(jax.config.jax_disable_jit)) and cuda_ffi_available()
     )
-    if tables.foliage_spheres is not None and int(tables.foliage_spheres.shape[-2]) > 0:
-        foliage_blocked = _foliage_blocks_pairs(
+    if use_cuda_ffi:
+        smoke_radii = _smoke_sphere_radius(world.smoke_ttl, smoke_radius, smoke_life)
+        obscured, solid_blocked, bvh_blocked = cuda_perception_los(
             eyes,
             agents.pos,
-            tables.foliage_spheres,
-            diff=diff,
-            dist_sq=dist_sq,
+            world,
+            tables,
+            config,
+            live=live,
+            pair_live=pair_live,
+            area_vis=area_vis,
+            in_range=in_range,
+            in_fov=in_fov,
+            flash_ok=flash_ok,
+            smoke_radii=smoke_radii,
+            fire_radius=fire_radius,
+            gear=gear,
             scripted_viewer_mask=scripted_viewer_mask,
         )
-        solid_blocked = solid_blocked | foliage_blocked
+    else:
+        obscured, solid_blocked = _resolve_obscurants_and_solids(
+            eyes,
+            world,
+            tables,
+            config,
+            live=live,
+            pair_live=pair_live,
+            area_vis=area_vis,
+            in_range=in_range,
+            in_fov=in_fov,
+            flash_ok=flash_ok,
+            diff=diff,
+            dist_sq=dist_sq,
+            smoke_radius=smoke_radius,
+            smoke_life=smoke_life,
+            fire_radius=fire_radius,
+            gear=gear,
+            use_pallas=use_pallas,
+            pallas_interpret=pallas_interpret,
+        )
+        if tables.foliage_spheres is not None and int(tables.foliage_spheres.shape[-2]) > 0:
+            foliage_blocked = _foliage_blocks_pairs(
+                eyes,
+                agents.pos,
+                tables.foliage_spheres,
+                diff=diff,
+                dist_sq=dist_sq,
+                scripted_viewer_mask=scripted_viewer_mask,
+            )
+            solid_blocked = solid_blocked | foliage_blocked
+        bvh_blocked = None
 
     # Per-area darkness, flashlight illumination/reveal, laser reveal, and flashlight glare.
     base_los = pair_live & area_vis & (~solid_blocked)
@@ -1629,7 +1655,9 @@ def step_perception(  # noqa: PLR0917
     )
 
     pre_bvh_sight = pair_live & area_vis & in_range & in_fov & (~obscured) & (~solid_blocked) & flash_ok & next_held_ok
-    if tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
+    if bvh_blocked is not None:
+        new_sight = pre_bvh_sight & (~bvh_blocked)
+    elif tables.sight_bvh is not None and int(tables.sight_bvh.bmin.shape[0]) > 0:
         geom_blocked = _bvh_blocks_pairs(eyes, pre_bvh_sight, tables.sight_bvh)
         new_sight = pre_bvh_sight & (~geom_blocked)
     else:
