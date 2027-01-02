@@ -92,20 +92,22 @@ def read_bsp_entities(path: Path, map_name: str | None = None, *, bsp: BSP | Non
     try:
         if bsp is None:
             bsp = open_bsp(path)
-            bsp.read()
     except Exception as err:  # srctools raises many types on corrupt files
         raise BspEntityError(f"bsp {name!r}: cannot read {path.name}: {err}") from err
     found: list[CheckpointEntity] = []
     wanted = [e for e in bsp.ents.entities if e["classname"] in CHECKPOINT_CLASSES]
-    # Parsing the brush models rewrites the entities' `model` keys, so read them first.
+    # Parsing `bsp.bmodels` pops `model` from brush entities in srctools; read `model` first so an entity whose
+    # `*<n>` model is missing from `bmodels` still raises, and fall back to `bmodels.get(ent)` when `bmodels` was
+    # already parsed on a cached BSP.
     models = [e.get("model", "") for e in wanted]
+    bmodels = bsp.bmodels
     for ent, model in zip(wanted, models, strict=True):
         classname = ent["classname"]
         origin = _vector(ent["origin"], name, classname) if "origin" in ent else (0.0, 0.0, 0.0)
         bounds = None
         volume = None
-        if model.startswith("*"):
-            bmodel = bsp.bmodels.get(ent)
+        bmodel = bmodels.get(ent)
+        if bmodel is not None or model.startswith("*"):
             if bmodel is None:
                 raise BspEntityError(f"bsp {name!r}: {classname} model {model!r} is not in the BSP")
             bounds = _world_bounds(bmodel, origin)

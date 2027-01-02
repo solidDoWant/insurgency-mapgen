@@ -60,7 +60,6 @@ def _number(value: str, key: str, classname: str) -> float:
 def read_fog(bsp_path: Path) -> tuple[tuple[FogController, ...], tuple[FogVolume, ...]]:
     """The fog controllers and fog volumes of the BSP, in entity order. A map without fog gives two empty tuples."""
     bsp = open_bsp(bsp_path)
-    bsp.read()
     controllers: list[FogController] = []
     volumes: list[FogVolume] = []
     wanted = [e for e in bsp.ents.entities if e["classname"] in ("env_fog_controller", "fog_volume")]

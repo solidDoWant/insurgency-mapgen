@@ -36,9 +36,10 @@ from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 import numpy as np
-import trimesh
 from numpy.typing import NDArray
 from scipy import ndimage
+from scipy.sparse import coo_array
+from scipy.sparse.csgraph import connected_components
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import NavLadder, NavMesh
@@ -119,6 +120,100 @@ def match_nav_ladders(ladders: list[dict[str, Any]], nav: NavMesh) -> None:
         ladder["joined_by_nav"] = bool(found)
 
 
+# Coplanarity constants matching `trimesh.tol` and `trimesh.graph.facets` (`tol.merge=1e-8`, `facet_threshold=5000`).
+_MERGE_SCALE = 1e8
+_FACET_MIN_ANGLE_RAD = math.radians(0.01)
+_FACET_SIN2_LIMIT = 1.0 / (4.0 * 5000.0)
+
+
+def _merge_upward_faces(
+    vertices: NDArray[np.float64], up_faces: NDArray[np.int64]
+) -> tuple[NDArray[np.float64], NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]:
+    """Merge vertices referenced by `up_faces` at 1e-8 precision (preserving first-occurrence order), drop degenerate
+    and duplicate faces, and return `(verts, faces, areas, unit_normals)`."""
+    ref_idx = np.unique(up_faces)
+    ref_verts = vertices[ref_idx]
+    quant = np.ascontiguousarray(np.round(ref_verts * _MERGE_SCALE).astype(np.int64))
+    row_view = quant.view(np.dtype((np.void, quant.dtype.itemsize * 3))).ravel()
+    _, first_occ, inv_sorted = np.unique(row_view, return_index=True, return_inverse=True)
+    order_u = np.argsort(first_occ)
+    rank = np.empty_like(order_u)
+    rank[order_u] = np.arange(len(order_u))
+    verts = np.asarray(ref_verts[first_occ[order_u]], dtype=np.float64)
+    vmap = np.empty(len(vertices), dtype=np.int64)
+    vmap[ref_idx] = rank[inv_sorted]
+    faces = vmap[up_faces]
+
+    distinct_v = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 0] != faces[:, 2])
+    faces = faces[distinct_v]
+    if len(faces) == 0:
+        empty = np.zeros((0, 3), dtype=np.float64)
+        return verts, faces, np.zeros(0, dtype=np.float64), empty
+    sorted_f = np.ascontiguousarray(np.sort(faces, axis=1))
+    f_view = sorted_f.view(np.dtype((np.void, sorted_f.dtype.itemsize * 3))).ravel()
+    _, f_first = np.unique(f_view, return_index=True)
+    if len(f_first) < len(faces):
+        faces = faces[np.sort(f_first)]
+
+    ftri = verts[faces]
+    fnorm = np.cross(ftri[:, 1] - ftri[:, 0], ftri[:, 2] - ftri[:, 0])
+    flen = np.linalg.norm(fnorm, axis=1)
+    valid = flen > 0
+    if not valid.all():
+        faces, fnorm, flen = faces[valid], fnorm[valid], flen[valid]
+    if len(faces) == 0:
+        return verts, faces, np.zeros(0, dtype=np.float64), np.zeros((0, 3), dtype=np.float64)
+    return verts, faces, 0.5 * flen, fnorm / flen[:, None]
+
+
+def _coplanar_groups(
+    faces: NDArray[np.int64], n_verts: int, unit_normals: NDArray[np.float64]
+) -> tuple[list[NDArray[np.int64]], NDArray[np.int64]]:
+    """Group edge-adjacent coplanar faces into connected components (matching `trimesh.graph.facets`)."""
+    n_faces = len(faces)
+    edges = np.concatenate([faces[:, (0, 1)], faces[:, (1, 2)], faces[:, (2, 0)]], axis=0)
+    edge_faces = np.tile(np.arange(n_faces, dtype=np.int64), 3)
+    keys = np.minimum(edges[:, 0], edges[:, 1]) * n_verts + np.maximum(edges[:, 0], edges[:, 1])
+    order = np.argsort(keys, kind="mergesort")
+    sk = keys[order]
+    if len(sk) < 2:
+        return [], np.arange(n_faces, dtype=np.int64)
+    diff = np.empty(len(sk) + 1, dtype=np.bool_)
+    diff[0] = True
+    diff[-1] = True
+    diff[1:-1] = sk[1:] != sk[:-1]
+    boundaries = np.flatnonzero(diff)
+    pair_starts = boundaries[:-1][np.diff(boundaries) == 2]
+    if not len(pair_starts):
+        return [], np.arange(n_faces, dtype=np.int64)
+    a_idx = edge_faces[order[pair_starts]]
+    b_idx = edge_faces[order[pair_starts + 1]]
+    non_self = a_idx != b_idx
+    a_idx, b_idx = a_idx[non_self], b_idx[non_self]
+    if not len(a_idx):
+        return [], np.arange(n_faces, dtype=np.int64)
+    dots = np.clip(np.einsum("ij,ij->i", unit_normals[a_idx], unit_normals[b_idx]), -1.0, 1.0)
+    angles = np.arccos(dots)
+    sin_a = np.sin(angles)
+    parallel = (angles <= _FACET_MIN_ANGLE_RAD) | (sin_a * sin_a < _FACET_SIN2_LIMIT)
+    f0, f1 = a_idx[parallel], b_idx[parallel]
+    if not len(f0):
+        return [], np.arange(n_faces, dtype=np.int64)
+    graph = coo_array(
+        (np.ones(2 * len(f0), dtype=np.int8), (np.concatenate([f0, f1]), np.concatenate([f1, f0]))),
+        shape=(n_faces, n_faces),
+    )
+    n_comp, labels = connected_components(graph, directed=False)
+    comp_counts = np.bincount(labels, minlength=n_comp)
+    if not (comp_counts >= 2).any():
+        return [], np.arange(n_faces, dtype=np.int64)
+    lbl_order = np.argsort(labels, kind="mergesort")
+    cuts = np.flatnonzero(np.diff(labels[lbl_order])) + 1
+    grouped = [g for g in np.split(lbl_order, cuts) if len(g) >= 2]
+    singletons = np.flatnonzero(comp_counts[labels] == 1)
+    return grouped, singletons
+
+
 def _patches(mesh: CollisionMesh) -> list[tuple[NDArray[np.float64], float, NDArray[np.float64]]]:
     """Each flat upward patch of the mesh as its vertices, its area and its triangles (an array of shape (n, 3, 3))."""
     if len(mesh.faces) == 0:
@@ -129,16 +224,10 @@ def _patches(mesh: CollisionMesh) -> list[tuple[NDArray[np.float64], float, NDAr
     up = (lengths > 0) & (normals[:, 2] >= _FLAT_NORMAL_Z * np.where(lengths > 0, lengths, 1.0))
     if not up.any():
         return []
-    flat = trimesh.Trimesh(mesh.vertices, mesh.faces[up], process=True)
-    # Extract plain NumPy arrays once so `trimesh.TrackedArray` / `area_faces` do not re-hash per patch.
-    verts = np.asarray(flat.vertices, dtype=np.float64)
-    faces = np.asarray(flat.faces, dtype=np.int64)
-    areas = np.asarray(flat.area_faces, dtype=np.float64)
-    grouped: list[NDArray[np.int64]] = [np.asarray(g, dtype=np.int64) for g in flat.facets]
-    seen = np.zeros(len(faces), dtype=np.bool_)
-    for g in grouped:
-        seen[g] = True
-    singletons = np.flatnonzero(~seen)
+    verts, faces, areas, unit_normals = _merge_upward_faces(mesh.vertices, mesh.faces[up])
+    if len(faces) == 0:
+        return []
+    grouped, singletons = _coplanar_groups(faces, len(verts), unit_normals)
     out = [(verts[np.unique(faces[g])], float(areas[g].sum()), verts[faces[g]]) for g in grouped]
     if len(singletons):
         sf = faces[singletons]

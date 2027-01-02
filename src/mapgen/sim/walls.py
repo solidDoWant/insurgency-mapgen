@@ -48,7 +48,7 @@ def wall_slices(mesh: CollisionMesh, region: Region) -> list[dict[str, Any]]:
     faces = mesh.faces[inside[mesh.faces].any(axis=1)]
     if not len(faces):
         return [{"z": round(z, 1), "segments": []} for z in eye_levels(region.centers)]
-    near = trimesh.Trimesh(vertices, faces, process=False, validate=False)
+    near = trimesh.Trimesh(vertices, faces, process=False, validate=False, use_embree=False)
     slices = []
     for z in eye_levels(region.centers):
         found = trimesh.intersections.mesh_plane(near, [0.0, 0.0, 1.0], [0.0, 0.0, z], return_faces=False)

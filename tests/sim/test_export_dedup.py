@@ -12,13 +12,15 @@ from typing import Any
 import numpy as np
 import pytest
 import trimesh
-from srctools.bsp import BSP_LUMPS
+from srctools.bsp import BSP, BSP_LUMPS
 
+from mapgen.analyze import doors
+from mapgen.analyze.climbs import _patches
 from mapgen.geometry import collision
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.geometry.materials import UNKNOWN, material_name
-from mapgen.model import bsp_file
-from mapgen.sim import _cuda_hull_links, borderledges, boxwalk, hullfield, hullroutes
+from mapgen.model import bsp_entities, bsp_file
+from mapgen.sim import _cuda_hull_links, borderledges, boxwalk, fog, hullfield, hullroutes, spawnpoints
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -311,3 +313,129 @@ def test_rising_links_uses_cached_portals_and_matches_reference() -> None:
         stages=(),
     )
     assert borderledges.rising_links(sim) == [(1, 2)]
+
+
+def test_bsp_readers_do_not_reread_or_reparse_cached_bsp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`read_bsp_entities`, `read_ladders`, `read_items`, `read_fog`, and `hurts_of_bsp` share one `BSP.read()` and
+    one `bmodels` parse on a cached BSP, and keep identical bmodel bounds on repeated calls after `model` is popped."""
+    bsp_file._BSP_CACHE.clear()
+
+    read_calls = 0
+    orig_read = BSP.read
+
+    def counted_read(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal read_calls
+        read_calls += 1
+        return orig_read(self, *args, **kwargs)
+
+    bmodel_reads = 0
+    orig_bmodels_read = BSP.bmodels._read
+    assert orig_bmodels_read is not None
+
+    def counted_bmodels_read(self: Any, data: bytes) -> Any:
+        nonlocal bmodel_reads
+        bmodel_reads += 1
+        return orig_bmodels_read(self, data)
+
+    monkeypatch.setattr(BSP, "read", counted_read)
+    monkeypatch.setattr(BSP.bmodels, "_read", counted_bmodels_read)
+
+    ents_1 = bsp_entities.read_bsp_entities(CHECKPOINT_BSP)
+    ladders_1 = doors.read_ladders(CHECKPOINT_BSP)
+    items_1 = doors.read_items(CHECKPOINT_BSP)
+    fog_1 = fog.read_fog(CHECKPOINT_BSP)
+    hurts_1 = spawnpoints.hurts_of_bsp(CHECKPOINT_BSP)
+
+    # Repeat calls must see the exact same bmodel bounds even though srctools popped `ent["model"]` on first parse.
+    ents_2 = bsp_entities.read_bsp_entities(CHECKPOINT_BSP)
+    ladders_2 = doors.read_ladders(CHECKPOINT_BSP)
+    items_2 = doors.read_items(CHECKPOINT_BSP)
+    fog_2 = fog.read_fog(CHECKPOINT_BSP)
+    hurts_2 = spawnpoints.hurts_of_bsp(CHECKPOINT_BSP)
+
+    assert read_calls == 1
+    assert bmodel_reads == 1
+    assert len(ents_1.entities) == len(ents_2.entities)
+    for e1, e2 in zip(ents_1.entities, ents_2.entities, strict=True):
+        assert e1.classname == e2.classname
+        assert e1.targetname == e2.targetname
+        assert e1.bounds == e2.bounds
+        assert (e1.volume is None) == (e2.volume is None)
+        if e1.volume is not None and e2.volume is not None:
+            assert len(e1.volume.brushes) == len(e2.volume.brushes)
+            for b1, b2 in zip(e1.volume.brushes, e2.volume.brushes, strict=True):
+                assert np.array_equal(b1, b2)
+    assert ladders_1 == ladders_2
+    assert items_1 == items_2
+    assert fog_1 == fog_2
+    assert hurts_1 == hurts_2
+
+
+def test_patches_and_inside_sides_avoid_redundant_embree_builds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_patches` constructs zero Trimesh/RayMeshIntersector objects; `_inside_sides` builds one per part, not two."""
+    ray_calls = 0
+    trimesh_calls = 0
+    orig_ray = trimesh.ray.ray_pyembree.RayMeshIntersector
+    orig_trimesh = trimesh.Trimesh
+
+    def counted_ray(mesh: Any) -> Any:
+        nonlocal ray_calls
+        ray_calls += 1
+        return orig_ray(mesh)
+
+    def counted_trimesh(*args: Any, **kwargs: Any) -> Any:
+        nonlocal trimesh_calls
+        trimesh_calls += 1
+        return orig_trimesh(*args, **kwargs)
+
+    monkeypatch.setattr(trimesh.ray.ray_pyembree, "RayMeshIntersector", counted_ray)
+    monkeypatch.setattr(trimesh, "Trimesh", counted_trimesh)
+
+    mesh = load_collision_mesh(BOX_BSP)
+    patches = _patches(mesh)
+    assert len(patches) > 0
+    assert trimesh_calls == 0
+    assert ray_calls == 0
+
+    # `_inside_sides` builds at most one RayMeshIntersector per Trimesh part (reusing `part.ray`).
+    mesh._inside_sides(0, clip=False)
+    assert trimesh_calls > 0
+    assert ray_calls == trimesh_calls
+
+
+def test_brush_polygons_aabb_fast_path_matches_general_solver() -> None:
+    """Axis-aligned 6-plane box fast path in `_brush_polygons` matches the general plane-intersection geometry."""
+    # Permuted plane order, partial drawn mask, and negative coordinates.
+    normals = np.array(
+        [
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, -1.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    dists = np.array([10.0, 50.25, 30.5, 20.0, 40.75, 5.0], dtype=np.float64)
+    drawn = np.array([True, True, False, True, True, True], dtype=np.bool_)
+    brush = collision.BrushPlanes(normals=normals, dists=dists, drawn=drawn)
+
+    polys = collision._brush_polygons(brush)
+    assert [idx for idx, _ in polys] == [0, 1, 3, 4, 5]
+    for idx, poly in polys:
+        assert poly.shape == (4, 3)
+        # All 4 vertices lie on plane `idx` and inside all 6 half-spaces.
+        assert np.allclose(poly @ normals[idx], dists[idx], atol=1e-3)
+        assert np.all(poly @ normals.T <= dists + 1e-3)
+        # Counter-clockwise outward winding matches `normals[idx]`.
+        n = np.cross(poly[1] - poly[0], poly[2] - poly[0])
+        assert float(n @ normals[idx]) > 0.0
+
+    # Empty / inverted box returns no polygons.
+    inverted = collision.BrushPlanes(
+        normals=normals,
+        dists=np.array([-100.0, 10.0, 30.0, -20.0, 40.0, 5.0], dtype=np.float64),
+        drawn=np.ones(6, dtype=np.bool_),
+    )
+    assert collision._brush_polygons(inverted) == []
