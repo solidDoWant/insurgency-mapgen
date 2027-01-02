@@ -749,10 +749,13 @@ class ExamBaselineCache:
         cfg: CoreExamConfig,
         controlled_agent: int = 0,
         control_full_team: bool = True,
+        pad_target: CommonMapPadTarget | None = None,
     ) -> BaselineMetricsBundle:
         """Return cached scripted/random/idle team exam baselines, computing them on cache miss."""
-        from mapgen.sim.core.exams_eval import evaluate_policy_on_map
-        from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+        import jax
+
+        from mapgen.sim.core.exams_eval import _dispatch_policy_on_map
+        from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics, _metrics_from_batch_out
         from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 
         key = self.make_key(
@@ -774,10 +777,14 @@ class ExamBaselineCache:
         if cached is not None:
             return cached
 
-        pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
-        scripted_list = []
-        random_list = []
-        idle_list = []
+        resolved_pad_target = (
+            pad_target
+            if pad_target is not None
+            else (compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None)
+        )
+        scripted_outs = []
+        random_outs = []
+        idle_outs = []
         for idx, map_spec in enumerate(map_specs):
             map_cfg = CoreExamConfig(
                 episodes_per_map=cfg.episodes_per_map,
@@ -788,44 +795,47 @@ class ExamBaselineCache:
                 min_kill_margin=cfg.min_kill_margin,
                 min_objective_margin=cfg.min_objective_margin,
             )
-            scripted_list.append(
-                evaluate_policy_on_map(
+            scripted_outs.append(
+                _dispatch_policy_on_map(
                     map_spec,
                     None,
                     cfg=map_cfg,
                     mode="scripted",
                     controlled_agent=controlled_agent,
                     control_full_team=control_full_team,
-                    pad_target=pad_target,
+                    pad_target=resolved_pad_target,
                 )
             )
-            random_list.append(
-                evaluate_policy_on_map(
+            random_outs.append(
+                _dispatch_policy_on_map(
                     map_spec,
                     None,
                     cfg=map_cfg,
                     mode="random",
                     controlled_agent=controlled_agent,
                     control_full_team=control_full_team,
-                    pad_target=pad_target,
+                    pad_target=resolved_pad_target,
                 )
             )
-            idle_list.append(
-                evaluate_policy_on_map(
+            idle_outs.append(
+                _dispatch_policy_on_map(
                     map_spec,
                     None,
                     cfg=map_cfg,
                     mode="idle",
                     controlled_agent=controlled_agent,
                     control_full_team=control_full_team,
-                    pad_target=pad_target,
+                    pad_target=resolved_pad_target,
                 )
             )
 
+        host_scripted, host_random, host_idle = jax.device_get((scripted_outs, random_outs, idle_outs))
         bundle = BaselineMetricsBundle(
-            scripted=_aggregate_exam_metrics(scripted_list),
-            random=_aggregate_exam_metrics(random_list),
-            idle=_aggregate_exam_metrics(idle_list),
+            scripted=_aggregate_exam_metrics(
+                [_metrics_from_batch_out(out, cfg.episodes_per_map) for out in host_scripted]
+            ),
+            random=_aggregate_exam_metrics([_metrics_from_batch_out(out, cfg.episodes_per_map) for out in host_random]),
+            idle=_aggregate_exam_metrics([_metrics_from_batch_out(out, cfg.episodes_per_map) for out in host_idle]),
         )
         self._put(key, bundle)
         return bundle
@@ -837,16 +847,20 @@ class ExamBaselineCache:
         cfg: CoreExamConfig,
         controlled_agent: int = 0,
         max_ticks: int = 300,
+        pad_target: CommonMapPadTarget | None = None,
     ) -> BaselineMetricsBundle:
         """Return cached scripted/random/idle L0 1v1 combat duel baselines."""
-        from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
-        from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+        import jax
+
+        from mapgen.sim.core.exams_l0 import _dispatch_l0_combat_on_map
+        from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics, _metrics_from_batch_out
         from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 
         key = self.make_key(
             {
                 "kind": "l0_combat",
                 "maps": [spec.map_name for spec in map_specs],
+                "agents": [int(spec.config.caps.agents) for spec in map_specs],
                 "episodes_per_map": int(cfg.episodes_per_map),
                 "max_ticks": int(max_ticks),
                 "seed": int(cfg.seed),
@@ -857,10 +871,14 @@ class ExamBaselineCache:
         if cached is not None:
             return cached
 
-        pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
-        scripted_list = []
-        random_list = []
-        idle_list = []
+        resolved_pad_target = (
+            pad_target
+            if pad_target is not None
+            else (compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None)
+        )
+        scripted_outs = []
+        random_outs = []
+        idle_outs = []
         for idx, map_spec in enumerate(map_specs):
             map_cfg = CoreExamConfig(
                 episodes_per_map=cfg.episodes_per_map,
@@ -871,44 +889,47 @@ class ExamBaselineCache:
                 min_kill_margin=cfg.min_kill_margin,
                 min_objective_margin=cfg.min_objective_margin,
             )
-            scripted_list.append(
-                evaluate_l0_combat_on_map(
+            scripted_outs.append(
+                _dispatch_l0_combat_on_map(
                     map_spec,
                     None,
                     cfg=map_cfg,
                     mode="scripted",
                     controlled_agent=controlled_agent,
                     max_ticks=max_ticks,
-                    pad_target=pad_target,
+                    pad_target=resolved_pad_target,
                 )
             )
-            random_list.append(
-                evaluate_l0_combat_on_map(
+            random_outs.append(
+                _dispatch_l0_combat_on_map(
                     map_spec,
                     None,
                     cfg=map_cfg,
                     mode="random",
                     controlled_agent=controlled_agent,
                     max_ticks=max_ticks,
-                    pad_target=pad_target,
+                    pad_target=resolved_pad_target,
                 )
             )
-            idle_list.append(
-                evaluate_l0_combat_on_map(
+            idle_outs.append(
+                _dispatch_l0_combat_on_map(
                     map_spec,
                     None,
                     cfg=map_cfg,
                     mode="idle",
                     controlled_agent=controlled_agent,
                     max_ticks=max_ticks,
-                    pad_target=pad_target,
+                    pad_target=resolved_pad_target,
                 )
             )
 
+        host_scripted, host_random, host_idle = jax.device_get((scripted_outs, random_outs, idle_outs))
         bundle = BaselineMetricsBundle(
-            scripted=_aggregate_exam_metrics(scripted_list),
-            random=_aggregate_exam_metrics(random_list),
-            idle=_aggregate_exam_metrics(idle_list),
+            scripted=_aggregate_exam_metrics(
+                [_metrics_from_batch_out(out, cfg.episodes_per_map) for out in host_scripted]
+            ),
+            random=_aggregate_exam_metrics([_metrics_from_batch_out(out, cfg.episodes_per_map) for out in host_random]),
+            idle=_aggregate_exam_metrics([_metrics_from_batch_out(out, cfg.episodes_per_map) for out in host_idle]),
         )
         self._put(key, bundle)
         return bundle
@@ -1003,9 +1024,11 @@ def evaluate_cached_team_exam(
     pad_target: CommonMapPadTarget | None = None,
 ) -> dict[str, Any]:
     """Run a hold-out team exam using cached scripted/random/idle baselines."""
+    import jax
+
     from mapgen.sim.core.checkpoint import load_core_policy
-    from mapgen.sim.core.exams_eval import evaluate_policy_on_map
-    from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+    from mapgen.sim.core.exams_eval import _dispatch_policy_on_map
+    from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics, _metrics_from_batch_out
     from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 
     resolved_policy = policy if policy is not None else load_core_policy(checkpoint_dir)
@@ -1014,19 +1037,20 @@ def evaluate_cached_team_exam(
         if lower_policy is not None
         else (load_core_policy(lower_checkpoint) if lower_checkpoint is not None else None)
     )
-    baselines = baseline_cache.get_or_compute_team_baselines(
-        map_specs,
-        cfg=cfg,
-        controlled_agent=controlled_agent,
-        control_full_team=control_full_team,
-    )
-
     resolved_pad_target = (
         pad_target
         if pad_target is not None
         else (compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None)
     )
-    policy_results = []
+    baselines = baseline_cache.get_or_compute_team_baselines(
+        map_specs,
+        cfg=cfg,
+        controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
+        pad_target=resolved_pad_target,
+    )
+
+    device_outs = []
     for idx, map_spec in enumerate(map_specs):
         map_cfg = CoreExamConfig(
             episodes_per_map=cfg.episodes_per_map,
@@ -1037,8 +1061,8 @@ def evaluate_cached_team_exam(
             min_kill_margin=cfg.min_kill_margin,
             min_objective_margin=cfg.min_objective_margin,
         )
-        policy_results.append(
-            evaluate_policy_on_map(
+        device_outs.append(
+            _dispatch_policy_on_map(
                 map_spec,
                 resolved_policy,
                 cfg=map_cfg,
@@ -1051,6 +1075,8 @@ def evaluate_cached_team_exam(
             )
         )
 
+    host_outs = jax.device_get(device_outs)
+    policy_results = [_metrics_from_batch_out(host_out, cfg.episodes_per_map) for host_out in host_outs]
     policy_m = _aggregate_exam_metrics(policy_results)
     return _format_exam_entry(
         checkpoint_name=f"{SNAPSHOT_PREFIX}{step:06d}",
@@ -1072,23 +1098,32 @@ def evaluate_cached_l0_combat_exam(
     baseline_cache: ExamBaselineCache,
     controlled_agent: int = 0,
     max_ticks: int = 300,
+    policy: LoadedCorePolicy | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> dict[str, Any]:
     """Run a hold-out L0 1v1 combat duel exam using cached scripted/random/idle baselines."""
+    import jax
+
     from mapgen.sim.core.checkpoint import load_core_policy
-    from mapgen.sim.core.exams_l0 import evaluate_l0_combat_on_map
-    from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics
+    from mapgen.sim.core.exams_l0 import _dispatch_l0_combat_on_map
+    from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics, _metrics_from_batch_out
     from mapgen.sim.core.map_bridge import compute_common_map_pad_target
 
-    policy = load_core_policy(checkpoint_dir)
+    resolved_policy = policy if policy is not None else load_core_policy(checkpoint_dir)
+    resolved_pad_target = (
+        pad_target
+        if pad_target is not None
+        else (compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None)
+    )
     baselines = baseline_cache.get_or_compute_l0_combat_baselines(
         map_specs,
         cfg=cfg,
         controlled_agent=controlled_agent,
         max_ticks=max_ticks,
+        pad_target=resolved_pad_target,
     )
 
-    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
-    policy_results = []
+    device_outs = []
     for idx, map_spec in enumerate(map_specs):
         map_cfg = CoreExamConfig(
             episodes_per_map=cfg.episodes_per_map,
@@ -1099,18 +1134,20 @@ def evaluate_cached_l0_combat_exam(
             min_kill_margin=cfg.min_kill_margin,
             min_objective_margin=cfg.min_objective_margin,
         )
-        policy_results.append(
-            evaluate_l0_combat_on_map(
+        device_outs.append(
+            _dispatch_l0_combat_on_map(
                 map_spec,
-                policy,
+                resolved_policy,
                 cfg=map_cfg,
                 mode="policy",
                 controlled_agent=controlled_agent,
                 max_ticks=max_ticks,
-                pad_target=pad_target,
+                pad_target=resolved_pad_target,
             )
         )
 
+    host_outs = jax.device_get(device_outs)
+    policy_results = [_metrics_from_batch_out(host_out, cfg.episodes_per_map) for host_out in host_outs]
     policy_m = _aggregate_exam_metrics(policy_results)
     return _format_exam_entry(
         checkpoint_name=f"{SNAPSHOT_PREFIX}{step:06d}",
@@ -1134,12 +1171,14 @@ def evaluate_l0_obedience_exam_entry(
     pickup_order_prob: float = 0.25,
     controlled_agent: int = 0,
     seed: int = 42,
+    policy: LoadedCorePolicy | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> dict[str, Any]:
     """Run the dedicated L0 directive obedience exam and return a dashboard-compatible ``exams.json`` entry."""
     from mapgen.sim.core.exams_l0 import evaluate_l0_obedience_exam
 
     m = evaluate_l0_obedience_exam(
-        checkpoint_dir,
+        policy if policy is not None else checkpoint_dir,
         map_specs,
         episodes_per_map=episodes_per_map,
         max_ticks=max_ticks,
@@ -1147,6 +1186,7 @@ def evaluate_l0_obedience_exam_entry(
         pickup_order_prob=pickup_order_prob,
         controlled_agent=controlled_agent,
         seed=seed,
+        pad_target=pad_target,
     )
     passed = bool(
         m.directive_move_progress_u > 0.0

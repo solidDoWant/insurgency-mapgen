@@ -627,7 +627,7 @@ _BASELINE_KIND_MAP: Final[dict[str, int]] = {
     "random": _BASELINE_RANDOM,
     "idle": _BASELINE_IDLE,
 }
-_EXAM_WHILE_CHUNK_SIZE: Final[int] = 8
+_EXAM_WHILE_CHUNK_SIZE: Final[int] = 32
 
 
 def _chunked_while_loop[CarryT](
@@ -1678,7 +1678,7 @@ def _eval_exam_rollout_jit(
     )
 
 
-def evaluate_policy_on_map(
+def _dispatch_policy_on_map(
     map_spec: MapSpec,
     policy: LoadedCorePolicy | None,
     *,
@@ -1689,8 +1689,8 @@ def evaluate_policy_on_map(
     control_full_team: bool = True,
     fixed_objective_directive: bool = False,
     pad_target: CommonMapPadTarget | None = None,
-) -> CoreExamMetrics:
-    """Evaluate a policy, scripted benchmark, or random baseline on one ``MapSpec``."""
+) -> _ExamBatchOut:
+    """Enqueue one policy/baseline exam rollout asynchronously on device without blocking on D2H."""
     if mode not in _VALID_EXAM_MODES:
         raise ValueError(f"Unsupported exam mode {mode!r}; expected one of {sorted(_VALID_EXAM_MODES)}")
     _validate_controlled_agent(controlled_agent, map_spec.config.caps.agents)
@@ -1722,7 +1722,7 @@ def evaluate_policy_on_map(
     is_baseline = mode != "policy"
     staged_spec = stage_map_spec_for_device(map_spec, pad_target)
     try:
-        batch_out = _eval_exam_rollout_jit(
+        return _eval_exam_rollout_jit(
             key,
             staged_spec.tables,
             policy_params,
@@ -1745,9 +1745,35 @@ def evaluate_policy_on_map(
             baseline_controlled_agent=jnp.int32(controlled_agent) if is_baseline else None,
             baseline_full_team=jnp.bool_(control_full_team) if is_baseline else None,
         )
-        return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
     finally:
         del staged_spec
+
+
+def evaluate_policy_on_map(
+    map_spec: MapSpec,
+    policy: LoadedCorePolicy | None,
+    *,
+    cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
+    lower_policy: LoadedCorePolicy | None = None,
+    mode: ExamMode = "policy",
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
+    fixed_objective_directive: bool = False,
+    pad_target: CommonMapPadTarget | None = None,
+) -> CoreExamMetrics:
+    """Evaluate a policy, scripted benchmark, or random baseline on one ``MapSpec``."""
+    batch_out = _dispatch_policy_on_map(
+        map_spec,
+        policy,
+        cfg=cfg,
+        lower_policy=lower_policy,
+        mode=mode,
+        controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
+        fixed_objective_directive=fixed_objective_directive,
+        pad_target=pad_target,
+    )
+    return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
 
 
 class _L2ExamCarry(NamedTuple):
