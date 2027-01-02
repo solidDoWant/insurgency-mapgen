@@ -377,9 +377,9 @@ def _aim_and_fire_action(state: Any, *, target_idx: int = 2, target_z: float = 5
         .set(jnp.clip(yaw_err / jnp.float32(15.0), -1.0, 1.0))
         .at[:, 3]
         .set(jnp.clip(pitch_err / jnp.float32(10.0), -1.0, 1.0))
-        .at[:, 9]
+        .at[:, FLAT_FIRE_IDX]
         .set(1.0)
-        .at[:, 11]
+        .at[:, FLAT_SIGHTS_IDX]
         .set(1.0)
     )
 
@@ -1849,8 +1849,8 @@ def test_fire_reload_and_no_vis_pitch_rollout_diagnostics(
             act_fn=base_pol.act_fn,
         )
 
-    fire_pol = _const_action_policy(9, 10.0)
-    reload_pol = _const_action_policy(10, 10.0)
+    fire_pol = _const_action_policy(FLAT_FIRE_IDX, 10.0)
+    reload_pol = _const_action_policy(FLAT_RELOAD_IDX, 10.0)
     pitch_up_pol = _const_action_policy(3, 10.0)
     pitch_down_pol = _const_action_policy(3, -10.0)
 

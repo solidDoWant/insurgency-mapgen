@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from mapgen.build import core_policy
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, FLAT_WEAPON_SLOT_SLICE
 from mapgen.sim.core.checkpoint import (
     load_core_checkpoint,
     load_core_policy,
@@ -167,7 +167,7 @@ def test_scale_enemy_slot_features_checkpoint_and_config_roundtrip(tmp_path: Pat
     rl_cfg = cfg_scaled.to_rl_trainer_config(level="level0")
     assert rl_cfg.scale_enemy_slot_features is True
     assert rl_cfg.action_init_bias is not None
-    assert rl_cfg.action_init_bias[14] == pytest.approx(4.0)
+    assert rl_cfg.action_init_bias[FLAT_WEAPON_SLOT_SLICE[0]] == pytest.approx(4.0)
 
     map_spec = default_training_map_spec()
     extra = _build_checkpoint_extra_meta(
@@ -243,22 +243,23 @@ def test_scale_enemy_slot_features_checkpoint_and_config_roundtrip(tmp_path: Pat
 
 
 def test_weapon_keep_init_bias_override_and_validation() -> None:
-    """weapon_keep_init_bias overrides channel 14 without touching other action init biases."""
+    """weapon_keep_init_bias overrides weapon_slot keep logit without touching other action init biases."""
+    w0 = FLAT_WEAPON_SLOT_SLICE[0]
     base = default_flat_action_init_bias(FLAT_ACTION_DIM)
-    assert base[14] == pytest.approx(2.0)
-    assert base[15] == pytest.approx(-0.5)
-    assert base[16] == pytest.approx(-2.5)
-    assert base[17] == pytest.approx(-2.5)
+    assert base[w0] == pytest.approx(2.0)
+    assert base[w0 + 1] == pytest.approx(-0.5)
+    assert base[w0 + 2] == pytest.approx(-2.5)
+    assert base[w0 + 3] == pytest.approx(-2.5)
 
     overridden = default_flat_action_init_bias(FLAT_ACTION_DIM, weapon_keep_init_bias=3.75)
-    assert overridden[14] == pytest.approx(3.75)
+    assert overridden[w0] == pytest.approx(3.75)
     for idx in range(FLAT_ACTION_DIM):
-        if idx != 14:
+        if idx != w0:
             assert overridden[idx] == pytest.approx(base[idx])
 
     _, params = _dummy_ac_and_params(action_init_bias=overridden)
-    assert float(params.pi_b[14]) == pytest.approx(3.75)
-    assert float(params.pi_b[16]) == pytest.approx(-2.5)
+    assert float(params.pi_b[w0]) == pytest.approx(3.75)
+    assert float(params.pi_b[w0 + 2]) == pytest.approx(-2.5)
 
     with pytest.raises(ValueError, match="weapon_keep_init_bias must be finite"):
         default_flat_action_init_bias(FLAT_ACTION_DIM, weapon_keep_init_bias=math.nan)

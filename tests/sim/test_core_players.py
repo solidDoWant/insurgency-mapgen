@@ -21,7 +21,15 @@ from mapgen.build.core_policy import LOWER_DIR, CoreModelError, core_intents, in
 from mapgen.build.puppet_level0 import AimKnobs
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM, PICKUP_ACTION_DIM, PICKUP_ORDER_OBS_DIM
+from mapgen.sim.core.adapters import (
+    FLAT_ACTION_DIM,
+    FLAT_DEPLOY_UTILITY_IDX,
+    FLAT_FIRE_IDX,
+    FLAT_STANCE_SLICE,
+    FLAT_THROW_UNDERHAND_IDX,
+    PICKUP_ACTION_DIM,
+    PICKUP_ORDER_OBS_DIM,
+)
 from mapgen.sim.core.checkpoint import META_NAME, WEIGHTS_NAME
 from mapgen.sim.core.exams_eval import _fixed_objective_l1_directive
 from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, ORD_SMOKE
@@ -363,7 +371,9 @@ def test_a_level_1_model_directs_its_level_0_model(
 
 def presses(outputs: int, *more: int) -> jnp.ndarray:
     """A bias that makes a model press the deploy output and the output after it, and choose `more`."""
-    return jnp.zeros(outputs, jnp.float32).at[jnp.asarray([12, 13, *more])].set(10.0)
+    deploy_idx = FLAT_DEPLOY_UTILITY_IDX if outputs == FLAT_ACTION_DIM else 12
+    underhand_idx = FLAT_THROW_UNDERHAND_IDX if outputs == FLAT_ACTION_DIM else 13
+    return jnp.zeros(outputs, jnp.float32).at[jnp.asarray([deploy_idx, underhand_idx, *more])].set(10.0)
 
 
 def ordnance_orders(players: CorePlayers, sim: SimMap) -> tuple[str | None, bool]:
@@ -471,12 +481,12 @@ def test_a_recording_replays_to_the_same_bytes(players: CorePlayers, sim: SimMap
         replay_recording(recording, sim, CorePlayers(other, sim))
 
 
-@pytest.mark.parametrize(("order", "stance"), [(-1.0, "crouch"), (0.0, "stand"), (1.0, "prone")])
+@pytest.mark.parametrize(("choice", "stance"), [(0, "stand"), (1, "crouch"), (2, "prone")])
 def test_a_stance_that_the_model_orders_reaches_the_plugin(
-    players: CorePlayers, sim: SimMap, monkeypatch: pytest.MonkeyPatch, order: float, stance: str
+    players: CorePlayers, sim: SimMap, monkeypatch: pytest.MonkeyPatch, choice: int, stance: str
 ) -> None:
     actions = np.zeros((2, FLAT_ACTION_DIM), np.float32)
-    actions[:, 4] = order
+    actions[:, FLAT_STANCE_SLICE[0] + choice] = 1.0
     monkeypatch.setattr(players, "decide", lambda seen, hidden, fresh: (actions, hidden))
     command = answers(attacker_brain(sim, SEED, model=players), 0.0, [report(sim, 5, 0.0)])[0]
     assert command.stance == stance
@@ -487,7 +497,7 @@ def test_the_aim_error_is_that_of_the_setting(
     players: CorePlayers, sim: SimMap, monkeypatch: pytest.MonkeyPatch, spread: float
 ) -> None:
     fire = np.zeros((2, FLAT_ACTION_DIM), np.float32)
-    fire[:, 9] = 1.0
+    fire[:, FLAT_FIRE_IDX] = 1.0
     monkeypatch.setattr(players, "decide", lambda seen, hidden, fresh: (fire, hidden))
     brain = attacker_brain(sim, SEED, model=players, knobs=AimKnobs(aim_spread=spread))
     command = answers(brain, 0.0, [report(sim, 5, 0.0)])[0]
