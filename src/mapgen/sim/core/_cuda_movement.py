@@ -241,13 +241,14 @@ def _build_constants_header() -> str:
     return "\n".join(lines) + "\n"
 
 
-_CUDA_MOVEMENT_BODY: Final[str] = r"""
-typedef signed char int8_t;
+_CUDA_TYPEDEFS: Final[str] = """typedef signed char int8_t;
 typedef unsigned char uint8_t;
 typedef short int16_t;
 typedef int int32_t;
 typedef unsigned int uint32_t;
+"""
 
+_CUDA_MOVEMENT_BODY: Final[str] = r"""
 static __device__ __forceinline__ float f_pos_inf() { return __int_as_float(0x7f800000); }
 static __device__ __forceinline__ float f_neg_inf() { return __int_as_float(0xff800000); }
 static __device__ __forceinline__ float f_nan() { return __int_as_float(0x7fc00000); }
@@ -1328,7 +1329,7 @@ extern "C" __global__ void cuda_movement_step_kernel(
 }
 """
 
-CUDA_MOVEMENT_STEP_SOURCE: Final[str] = _build_constants_header() + _CUDA_MOVEMENT_BODY
+CUDA_MOVEMENT_STEP_SOURCE: Final[str] = _CUDA_TYPEDEFS + _build_constants_header() + _CUDA_MOVEMENT_BODY
 
 
 def supports_cuda_movement(tables: SimStaticTables, num_agents: int) -> bool:
