@@ -1131,6 +1131,7 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
                 else {f"opening_{name}": getattr(mesh.openings, name) for name in _OPENING_ARRAYS}
             ),
         },
+        compresslevel=1,
     )
 
 

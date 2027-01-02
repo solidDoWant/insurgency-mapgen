@@ -56,7 +56,7 @@ from srctools.vmf import VMF, Entity
 
 from mapgen.analyze.climbs import MAX_JUMP_HEIGHT, match_nav_ladders, reachable_surfaces
 from mapgen.analyze.doors import crossing_connections, read_items, read_ladders
-from mapgen.analyze.output import dumps
+from mapgen.analyze.output import dumps, dumps_compact
 from mapgen.corpus import default_corpus_dir
 from mapgen.geometry.collision import (
     BrushPlanes,
@@ -1208,7 +1208,7 @@ def write_sim_map(sim: SimMap, out_dir: Path) -> Path:
         raise SimMapError(f"simulator map {sim.map_name!r}: visibility shape {sim.visibility.shape} does not fit")
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{sim.map_name}{_MAP_SUFFIX}"
-    target.write_bytes(dumps(sim_map_document(sim)))
+    target.write_bytes(dumps_compact(sim_map_document(sim)))
     with visibility_path(target).open("wb") as handle:
         np.save(handle, _visibility_record(sim, sim.visibility), allow_pickle=False)
     ray_file = ray_visibility_path(target)

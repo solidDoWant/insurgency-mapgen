@@ -215,6 +215,10 @@ class AreaLocator:
     def __init__(self, mesh: NavMesh) -> None:
         self._areas = sorted(mesh.areas, key=lambda a: a.id)
         self._ids = np.array([a.id for a in self._areas], dtype=np.int64)
+        self._nw_x = np.array([a.north_west[0] for a in self._areas], dtype=np.float64)
+        self._nw_y = np.array([a.north_west[1] for a in self._areas], dtype=np.float64)
+        self._se_x = np.array([a.south_east[0] for a in self._areas], dtype=np.float64)
+        self._se_y = np.array([a.south_east[1] for a in self._areas], dtype=np.float64)
         centres = []
         for a in self._areas:
             x = (a.north_west[0] + a.south_east[0]) / 2
@@ -228,9 +232,17 @@ class AreaLocator:
         Areas the point is over come first, then those within `reach` horizontally;
         among them the nearest horizontally, then in height, then the lowest id wins.
         """
+        if not self._areas:
+            return None
         x, y, z = point
+        dx = np.maximum(np.maximum(self._nw_x - x, 0.0), x - self._se_x)
+        dy = np.maximum(np.maximum(self._nw_y - y, 0.0), y - self._se_y)
+        candidates = np.flatnonzero((dx <= reach) & (dy <= reach))
+        if not len(candidates):
+            return None
         best: tuple[float, float, int] | None = None
-        for a in self._areas:
+        for idx in candidates.tolist():
+            a = self._areas[idx]
             nw, se = a.north_west, a.south_east
             gap = float(np.hypot(max(nw[0] - x, 0.0, x - se[0]), max(nw[1] - y, 0.0, y - se[1])))
             if gap > reach:
