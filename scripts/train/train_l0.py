@@ -442,6 +442,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional override for pi_log_std[10] (reload action log_std) on init or resume (default: None).",
     )
     parser.add_argument(
+        "--weapon-keep-init-bias",
+        type=float,
+        default=None,
+        help=(
+            "Optional override for initial actor bias on weapon_slot keep logit (channel 14; "
+            "default: None = built-in +2.0)."
+        ),
+    )
+    parser.add_argument(
+        "--scale-enemy-slot-features",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Apply variance-matched feature scaling to raw unnormalized visible enemy slots "
+            "inside EnemySetEncoder (default: False)."
+        ),
+    )
+    parser.add_argument(
         "--action-mean-hinge-coef",
         type=float,
         default=0.01,
@@ -576,6 +594,10 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "pickup_order_prob": float(args.pickup_order_prob),
             "obs_min_std": float(args.obs_min_std) if args.obs_min_std is not None else None,
             "reload_log_std": float(args.reload_log_std) if args.reload_log_std is not None else None,
+            "weapon_keep_init_bias": (
+                float(args.weapon_keep_init_bias) if args.weapon_keep_init_bias is not None else None
+            ),
+            "scale_enemy_slot_features": bool(args.scale_enemy_slot_features),
             "action_mean_hinge_coef": float(args.action_mean_hinge_coef),
             "l0_no_vis_spin_penalty": float(args.l0_no_vis_spin_penalty),
             "l0_no_vis_spin_penalty_free_err_deg": float(args.l0_no_vis_spin_penalty_free_err_deg),
@@ -1050,6 +1072,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"--iterations-per-pass must be >= 1, got {args.iterations_per_pass}")
     if args.reload_log_std is not None and not math.isfinite(args.reload_log_std):
         raise ValueError(f"--reload-log-std must be finite, got {args.reload_log_std}")
+    if args.weapon_keep_init_bias is not None and not math.isfinite(args.weapon_keep_init_bias):
+        raise ValueError(f"--weapon-keep-init-bias must be finite, got {args.weapon_keep_init_bias}")
     if args.train_num_agents is not None and int(args.train_num_agents) < 2:
         raise ValueError(f"--train-num-agents must be >= 2, got {args.train_num_agents}")
 
@@ -1131,6 +1155,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     use_bf16=args.use_bf16,
                     chunk_len=pass_chunk_len,
                     optimizer_mode=args.optimizer_mode,
+                    scale_enemy_slot_features=args.scale_enemy_slot_features,
                     use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
                     use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
                     mup_base_width=args.mup_base_width,
@@ -1149,6 +1174,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     directive_reward_scale=args.directive_reward_scale,
                     penalize_all_loaded_reloads=args.penalize_all_loaded_reloads,
                     obs_min_std=args.obs_min_std,
+                    weapon_keep_init_bias=args.weapon_keep_init_bias,
                     reload_log_std=args.reload_log_std if pass_idx == 0 else None,
                     action_mean_hinge_coef=args.action_mean_hinge_coef,
                     l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,
@@ -1206,6 +1232,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     use_bf16=args.use_bf16,
                     chunk_len=pass_chunk_len,
                     optimizer_mode=args.optimizer_mode,
+                    scale_enemy_slot_features=args.scale_enemy_slot_features,
                     use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
                     use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
                     mup_base_width=args.mup_base_width,
@@ -1224,6 +1251,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     directive_reward_scale=args.directive_reward_scale,
                     penalize_all_loaded_reloads=args.penalize_all_loaded_reloads,
                     obs_min_std=args.obs_min_std,
+                    weapon_keep_init_bias=args.weapon_keep_init_bias,
                     reload_log_std=args.reload_log_std if pass_idx == 0 else None,
                     action_mean_hinge_coef=args.action_mean_hinge_coef,
                     l0_no_vis_spin_penalty=args.l0_no_vis_spin_penalty,

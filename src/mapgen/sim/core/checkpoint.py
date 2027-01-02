@@ -398,6 +398,17 @@ def enemy_set_spec_from_meta(meta: Mapping[str, Any]) -> tuple[int, int, int | N
     return k, d, s
 
 
+def scale_enemy_slot_features_from_meta(meta: Mapping[str, Any]) -> bool:
+    """Resolve ``scale_enemy_slot_features`` from checkpoint ``extra_meta`` or ``config``."""
+    extra = meta.get("extra_meta")
+    if isinstance(extra, Mapping) and isinstance(extra.get("scale_enemy_slot_features"), bool):
+        return bool(extra["scale_enemy_slot_features"])
+    cfg = meta.get("config")
+    if isinstance(cfg, Mapping) and isinstance(cfg.get("scale_enemy_slot_features"), bool):
+        return bool(cfg["scale_enemy_slot_features"])
+    return False
+
+
 def enemy_qk_norm_gate_from_meta(meta: Mapping[str, Any]) -> bool:
     """Resolve ``use_enemy_qk_norm_gate`` from checkpoint ``extra_meta`` or ``config``."""
     extra = meta.get("extra_meta")
@@ -602,6 +613,8 @@ def _write_core_checkpoint_snapshot(path: Path, snapshot: _CoreCheckpointSnapsho
             required_features.append("use_encoder_rmsnorm_silu")
         if enemy_qk_norm_gate_from_meta(meta):
             required_features.append("use_enemy_qk_norm_gate")
+        if scale_enemy_slot_features_from_meta(meta):
+            required_features.append("scale_enemy_slot_features")
         meta["required_features"] = required_features
 
         with (tmp_dir / WEIGHTS_NAME).open("wb") as wf:
@@ -772,6 +785,10 @@ def _validate_resume_arch_config(
     exp_qk = bool(getattr(expected_config, "use_enemy_qk_norm_gate", False))
     if ckpt_qk != exp_qk:
         mismatches.append(f"use_enemy_qk_norm_gate (checkpoint={ckpt_qk}, active={exp_qk})")
+    ckpt_scale = scale_enemy_slot_features_from_meta(meta)
+    exp_scale = bool(getattr(expected_config, "scale_enemy_slot_features", False))
+    if ckpt_scale != exp_scale:
+        mismatches.append(f"scale_enemy_slot_features (checkpoint={ckpt_scale}, active={exp_scale})")
     ckpt_rms = encoder_rmsnorm_silu_from_meta(meta)
     exp_rms = bool(getattr(expected_config, "use_encoder_rmsnorm_silu", False))
     if ckpt_rms != exp_rms:
@@ -952,6 +969,7 @@ def _make_policy_act_fn(
     categorical_action_slices = categorical_action_slices_from_meta(meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
     use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(meta)
+    scale_enemy_slot_features = scale_enemy_slot_features_from_meta(meta)
     use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(meta)
     mup_base_width = mup_base_width_from_meta(meta)
     readout_scale = mup_readout_scale(hidden_dim, mup_base_width)
@@ -1007,6 +1025,7 @@ def _make_policy_act_fn(
             enemy_slots_override=slots_b,
             use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
             use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
+            scale_enemy_slot_features=scale_enemy_slot_features,
         )
         next_hidden_b, feat_b = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
         pi_proj_b = feat_b @ params.pi_w
@@ -1071,4 +1090,5 @@ __all__ = [
     "load_core_policy",
     "mup_base_width_from_meta",
     "save_core_checkpoint",
+    "scale_enemy_slot_features_from_meta",
 ]

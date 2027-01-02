@@ -248,6 +248,11 @@ def _rollout(
         no_vis_crouch_ticks=zero,
         no_vis_speed_hist=jnp.zeros((episodes, 1), dtype=jnp.int32),
         target_route_angle_hist=jnp.zeros((episodes, 1), dtype=jnp.int32),
+        pistol_ticks=zero,
+        knife_ticks=zero,
+        fire_aim_yaw_error_sum=zero,
+        fire_aim_pitch_error_sum=zero,
+        fire_aim_ticks=zero,
     )
 
     def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:
@@ -429,6 +434,11 @@ def _rollout_level2(
         no_vis_crouch_ticks=zero,
         no_vis_speed_hist=jnp.zeros((episodes, 1), dtype=jnp.int32),
         target_route_angle_hist=jnp.zeros((episodes, 1), dtype=jnp.int32),
+        pistol_ticks=zero,
+        knife_ticks=zero,
+        fire_aim_yaw_error_sum=zero,
+        fire_aim_pitch_error_sum=zero,
+        fire_aim_ticks=zero,
     )
 
     def body(c: Any, tick_key: jax.Array) -> tuple[Any, dict[str, jax.Array]]:

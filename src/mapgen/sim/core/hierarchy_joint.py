@@ -53,6 +53,7 @@ from mapgen.sim.core.checkpoint import (
     enemy_qk_norm_gate_from_meta,
     enemy_set_spec_from_meta,
     mup_base_width_from_meta,
+    scale_enemy_slot_features_from_meta,
 )
 from mapgen.sim.core.explosives import (
     NUM_L1_UTILITY_CHOICES,
@@ -240,6 +241,7 @@ def build_lower_trainer_config(
     obs_min_std = obs_min_std_from_meta(meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
     use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(meta)
+    scale_enemy_slot_features = scale_enemy_slot_features_from_meta(meta)
     use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(meta)
     mup_base_width = mup_base_width_from_meta(meta)
 
@@ -277,6 +279,7 @@ def build_lower_trainer_config(
         enemy_slot_dim=enemy_slot_dim,
         enemy_set_start=enemy_set_start,
         use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
+        scale_enemy_slot_features=scale_enemy_slot_features,
         use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
         mup_base_width=mup_base_width,
     )

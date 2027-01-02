@@ -123,6 +123,7 @@ class TrainerConfig:
     enemy_set_k: int = 0
     enemy_slot_dim: int = 0
     enemy_set_start: int | None = None
+    scale_enemy_slot_features: bool = False
     use_enemy_qk_norm_gate: bool = False
     use_encoder_rmsnorm_silu: bool = False
     optimizer_mode: OptimizerMode = "adam"
@@ -248,6 +249,25 @@ class RecurrentPolicyState(NamedTuple):
 
 ENEMY_ATTN_DIM: Final[int] = 32
 ENEMY_ATTN_HEADS: Final[int] = 2
+# Variance-matched feature scales for raw (unnormalized) 14-dim visible enemy slots:
+# 0:present, 1:dir_fwd, 2:dir_right, 3:dir_up, 4:dist_norm, 5:yaw_err_norm, 6:pitch_err_norm,
+# 7:stance_norm, 8:facing_me_cos, 9:weapon_known, 10..13:weapon_props (damage/range/rof/clip).
+ENEMY_SLOT_FEATURE_SCALES: Final[tuple[float, ...]] = (
+    1.0,
+    1.0,
+    3.5,
+    9.0,
+    3.5,
+    14.0,
+    14.0,
+    1.0,
+    1.0,
+    1.0,
+    3.5,
+    3.5,
+    3.5,
+    3.5,
+)
 
 
 class EnemyAttentionParams(NamedTuple):
@@ -397,6 +417,7 @@ def encode_enemy_set(
     num_heads: int = ENEMY_ATTN_HEADS,
     use_qk_norm_gate: bool = False,
     rms_norm_output: bool = False,
+    scale_enemy_slot_features: bool = False,
 ) -> jax.Array:
     """Permutation-invariant multi-head cross-attention over ``enemy_slots[..., K, D_slot]``.
 
@@ -413,6 +434,13 @@ def encode_enemy_set(
     slots_f = enemy_slots.astype(dtype)
     present = enemy_slots[..., 0].astype(jnp.float32) > jnp.float32(0.5)
     any_present = jnp.any(present, axis=-1, keepdims=True)
+    if scale_enemy_slot_features:
+        if int(enemy_slots.shape[-1]) != len(ENEMY_SLOT_FEATURE_SCALES):
+            raise ValueError(
+                f"scale_enemy_slot_features requires enemy_slot_dim={len(ENEMY_SLOT_FEATURE_SCALES)}, "
+                f"got {int(enemy_slots.shape[-1])}"
+            )
+        slots_f = slots_f * jnp.asarray(ENEMY_SLOT_FEATURE_SCALES, dtype=dtype)
 
     q = (self_embed @ attn.q_w + attn.q_b).reshape((*lead, num_heads, d_head))
     k = (slots_f @ attn.k_w + attn.k_b).reshape((*lead, k_slots, num_heads, d_head))
@@ -453,6 +481,7 @@ def encode_actor_critic_obs(
     enemy_slots_override: jax.Array | None = None,
     use_enemy_qk_norm_gate: bool = False,
     use_encoder_rmsnorm_silu: bool = False,
+    scale_enemy_slot_features: bool = False,
 ) -> jax.Array:
     """Encode flat observations with optional 2-head cross-attention over visible enemy slots."""
 
@@ -483,6 +512,7 @@ def encode_actor_critic_obs(
         slots,
         use_qk_norm_gate=use_enemy_qk_norm_gate,
         rms_norm_output=use_encoder_rmsnorm_silu,
+        scale_enemy_slot_features=scale_enemy_slot_features,
     )
     return jnp.concatenate([self_h, enemy_ctx], axis=-1)
 
@@ -727,6 +757,7 @@ class RecurrentActorCritic:
             enemy_slots_override=enemy_slots_override,
             use_enemy_qk_norm_gate=self.config.use_enemy_qk_norm_gate,
             use_encoder_rmsnorm_silu=self.config.use_encoder_rmsnorm_silu,
+            scale_enemy_slot_features=self.config.scale_enemy_slot_features,
         )
 
     def _pi_raw(self, params: ActorCriticParams, feat: jax.Array) -> jax.Array:

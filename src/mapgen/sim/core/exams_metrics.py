@@ -20,7 +20,7 @@ import numpy as np
 
 from mapgen.sim.core.ballistics import RELOAD_NONE, agent_eye_heights, stance_chest_heights
 from mapgen.sim.core.movement import wrap_yaw
-from mapgen.sim.core.state import STANCE_CROUCH, TEAM_NONE, SimState
+from mapgen.sim.core.state import STANCE_CROUCH, TEAM_NONE, WEAPON_SLOT_KNIFE, WEAPON_SLOT_SECONDARY, SimState
 from mapgen.sim.core.step_actions import SimAction
 
 type ExamMode = Literal["policy", "scripted", "random", "idle"]
@@ -129,6 +129,10 @@ class CoreExamMetrics:
     no_vis_crouch_frac: float = 0.0
     no_vis_median_speed_u_s: float = 0.0
     target_route_angle_deg: float = 0.0
+    pistol_tick_frac: float = 0.0
+    knife_tick_frac: float = 0.0
+    fire_aim_yaw_error_deg: float = 0.0
+    fire_aim_pitch_error_deg: float = 0.0
     no_order_win_rate: float = 0.0
     no_order_objectives_per_round: float = 0.0
     order_win_rate_delta: float = 0.0
@@ -372,6 +376,11 @@ class _ExamBatchOut(NamedTuple):
     cache_damage: jax.Array | None = None  # float32[B]
     frags_thrown: jax.Array | None = None  # float32[B]
     ordnance_thrown: jax.Array | None = None  # float32[B, 8] per-kind throws for ORD_FRAG..ORD_GL_40MM_SMOKE
+    pistol_ticks: jax.Array | None = None  # float32[B]
+    knife_ticks: jax.Array | None = None  # float32[B]
+    fire_aim_yaw_error_sum: jax.Array | None = None  # float32[B]
+    fire_aim_pitch_error_sum: jax.Array | None = None  # float32[B]
+    fire_aim_ticks: jax.Array | None = None  # float32[B]
 
 
 def _tick_stuck_walk_counts(
@@ -587,6 +596,21 @@ def _empty_mag_reload_flags(
     return needs_reload, ordered_reload
 
 
+def _tick_weapon_slot_counts(
+    next_state: SimState,
+    *,
+    alive_ctrl: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(pistol_ticks[B], knife_ticks[B])`` for alive controlled agents."""
+    slot = next_state.agents.weapon.slot
+    pistol = alive_ctrl & (slot == jnp.int8(WEAPON_SLOT_SECONDARY))
+    knife = alive_ctrl & (slot == jnp.int8(WEAPON_SLOT_KNIFE))
+    return (
+        jnp.sum(pistol.astype(jnp.float32), axis=-1),
+        jnp.sum(knife.astype(jnp.float32), axis=-1),
+    )
+
+
 def _tick_aim_and_reload_diagnostics(
     prev_state: SimState,
     next_state: SimState,
@@ -596,8 +620,20 @@ def _tick_aim_and_reload_diagnostics(
     active_ctrl: jax.Array,
     alive_ctrl: jax.Array,
     min_visible_ticks: int,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute per-agent streak update and per-lane aim, no-vis pitch, and empty-mag diagnostic increments."""
+) -> tuple[
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
+    """Compute per-agent streak update and per-lane aim, firing-aim, no-vis pitch, and empty-mag increments."""
     sees_enemy, abs_yaw_err, abs_pitch_err = _nearest_visible_enemy_errors(next_state)
     no_vis_alive = alive_ctrl & (~sees_enemy)
     no_vis_extreme = no_vis_alive & (jnp.abs(next_state.agents.pitch) > jnp.float32(_EXTREME_PITCH_DEG))
@@ -608,6 +644,10 @@ def _tick_aim_and_reload_diagnostics(
     tick_aim_yaw = jnp.sum(jnp.where(aim_eligible, abs_yaw_err, jnp.float32(0.0)), axis=-1)
     tick_aim_pitch = jnp.sum(jnp.where(aim_eligible, abs_pitch_err, jnp.float32(0.0)), axis=-1)
     tick_aim_vis = jnp.sum(aim_eligible.astype(jnp.float32), axis=-1)
+    fire_aim_eligible = alive_ctrl & sees_enemy & action.combat.fire.astype(jnp.bool_)
+    tick_fire_aim_yaw = jnp.sum(jnp.where(fire_aim_eligible, abs_yaw_err, jnp.float32(0.0)), axis=-1)
+    tick_fire_aim_pitch = jnp.sum(jnp.where(fire_aim_eligible, abs_pitch_err, jnp.float32(0.0)), axis=-1)
+    tick_fire_aim_ticks = jnp.sum(fire_aim_eligible.astype(jnp.float32), axis=-1)
     needs_empty_reload, ordered_empty_reload = _empty_mag_reload_flags(prev_state, action)
     tick_empty = jnp.sum((active_ctrl & needs_empty_reload).astype(jnp.float32), axis=-1)
     tick_empty_rel = jnp.sum((active_ctrl & ordered_empty_reload).astype(jnp.float32), axis=-1)
@@ -620,6 +660,9 @@ def _tick_aim_and_reload_diagnostics(
         tick_empty,
         tick_no_vis_extreme,
         tick_no_vis_alive,
+        tick_fire_aim_yaw,
+        tick_fire_aim_pitch,
+        tick_fire_aim_ticks,
     )
 
 
@@ -723,6 +766,15 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
     ) = _optional_batch_diagnostics(host_out, total_alive)
     crouch_frac = _sum_optional_f32(host_out.crouch_ticks) / total_alive if total_alive > 0.0 else 0.0
     no_vis_crouch_frac, no_vis_median_speed_u_s = _no_vis_crouch_and_speed_summary(host_out, total_no_vis_alive)
+    pistol_tick_frac = _sum_optional_f32(host_out.pistol_ticks) / total_alive if total_alive > 0.0 else 0.0
+    knife_tick_frac = _sum_optional_f32(host_out.knife_ticks) / total_alive if total_alive > 0.0 else 0.0
+    total_fire_aim = _sum_optional_f32(host_out.fire_aim_ticks)
+    fire_aim_yaw_error_deg = (
+        _sum_optional_f32(host_out.fire_aim_yaw_error_sum) / total_fire_aim if total_fire_aim > 0.0 else 0.0
+    )
+    fire_aim_pitch_error_deg = (
+        _sum_optional_f32(host_out.fire_aim_pitch_error_sum) / total_fire_aim if total_fire_aim > 0.0 else 0.0
+    )
     target_route_angle_deg = (
         _median_angle_from_hist(np.asarray(host_out.target_route_angle_hist, dtype=np.int32))
         if host_out.target_route_angle_hist is not None
@@ -771,6 +823,10 @@ def _metrics_from_batch_out(batch_out: _ExamBatchOut, episodes: int) -> CoreExam
         no_vis_crouch_frac=float(no_vis_crouch_frac),
         no_vis_median_speed_u_s=float(no_vis_median_speed_u_s),
         target_route_angle_deg=float(target_route_angle_deg),
+        pistol_tick_frac=float(pistol_tick_frac),
+        knife_tick_frac=float(knife_tick_frac),
+        fire_aim_yaw_error_deg=float(fire_aim_yaw_error_deg),
+        fire_aim_pitch_error_deg=float(fire_aim_pitch_error_deg),
     )
 
 
@@ -816,6 +872,10 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
     no_vis_crouch_frac = sum(m.no_vis_crouch_frac * m.episodes for m in items) / total_ep
     no_vis_median_speed_u_s = sum(m.no_vis_median_speed_u_s * m.episodes for m in items) / total_ep
     target_route_angle_deg = sum(m.target_route_angle_deg * m.episodes for m in items) / total_ep
+    pistol_tick_frac = sum(m.pistol_tick_frac * m.episodes for m in items) / total_ep
+    knife_tick_frac = sum(m.knife_tick_frac * m.episodes for m in items) / total_ep
+    fire_aim_yaw_error_deg = sum(m.fire_aim_yaw_error_deg * m.episodes for m in items) / total_ep
+    fire_aim_pitch_error_deg = sum(m.fire_aim_pitch_error_deg * m.episodes for m in items) / total_ep
     no_order_win_rate = sum(m.no_order_win_rate * m.episodes for m in items) / total_ep
     no_order_objectives_per_round = sum(m.no_order_objectives_per_round * m.episodes for m in items) / total_ep
     order_win_rate_delta = sum(m.order_win_rate_delta * m.episodes for m in items) / total_ep
@@ -849,6 +909,10 @@ def _aggregate_exam_metrics(items: Sequence[CoreExamMetrics]) -> CoreExamMetrics
         no_vis_crouch_frac=float(no_vis_crouch_frac),
         no_vis_median_speed_u_s=float(no_vis_median_speed_u_s),
         target_route_angle_deg=float(target_route_angle_deg),
+        pistol_tick_frac=float(pistol_tick_frac),
+        knife_tick_frac=float(knife_tick_frac),
+        fire_aim_yaw_error_deg=float(fire_aim_yaw_error_deg),
+        fire_aim_pitch_error_deg=float(fire_aim_pitch_error_deg),
         no_order_win_rate=float(no_order_win_rate),
         no_order_objectives_per_round=float(no_order_objectives_per_round),
         order_win_rate_delta=float(order_win_rate_delta),

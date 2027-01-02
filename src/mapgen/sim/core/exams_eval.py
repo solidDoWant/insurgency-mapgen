@@ -50,6 +50,7 @@ from mapgen.sim.core.checkpoint import (
     enemy_set_spec_from_meta,
     load_core_policy,
     mup_base_width_from_meta,
+    scale_enemy_slot_features_from_meta,
 )
 from mapgen.sim.core.exams_metrics import (
     _AIM_VISIBLE_MIN_SECONDS,
@@ -73,6 +74,7 @@ from mapgen.sim.core.exams_metrics import (
     _tick_fire_reload_pitch_diagnostics,
     _tick_no_vis_crouch_and_speed,
     _tick_stuck_walk_counts,
+    _tick_weapon_slot_counts,
 )
 from mapgen.sim.core.explosives import (
     NUM_ORD_KINDS,
@@ -176,6 +178,7 @@ class _PolicyStaticMeta:
     enemy_set_k: int = 0
     enemy_slot_dim: int = 0
     enemy_set_start: int | None = None
+    scale_enemy_slot_features: bool = False
     use_enemy_qk_norm_gate: bool = False
     use_encoder_rmsnorm_silu: bool = False
     mup_base_width: int | None = None
@@ -218,6 +221,11 @@ class _ExamCarry(NamedTuple):
     no_vis_crouch_ticks: jax.Array  # float32[B]
     no_vis_speed_hist: jax.Array  # int32[B, 301]
     target_route_angle_hist: jax.Array  # int32[B, 181]
+    pistol_ticks: jax.Array  # float32[B]
+    knife_ticks: jax.Array  # float32[B]
+    fire_aim_yaw_error_sum: jax.Array  # float32[B]
+    fire_aim_pitch_error_sum: jax.Array  # float32[B]
+    fire_aim_ticks: jax.Array  # float32[B]
 
 
 def _tick_target_route_angle_hist(
@@ -381,6 +389,7 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         enemy_set_k=enemy_set_k,
         enemy_slot_dim=enemy_slot_dim,
         enemy_set_start=enemy_set_start,
+        scale_enemy_slot_features=scale_enemy_slot_features_from_meta(meta),
         use_enemy_qk_norm_gate=enemy_qk_norm_gate_from_meta(meta),
         use_encoder_rmsnorm_silu=encoder_rmsnorm_silu_from_meta(meta),
         mup_base_width=mup_base_width_from_meta(meta),
@@ -490,6 +499,7 @@ def _eval_policy_step(
         enemy_set_start=p_meta.enemy_set_start,
         use_enemy_qk_norm_gate=p_meta.use_enemy_qk_norm_gate,
         use_encoder_rmsnorm_silu=p_meta.use_encoder_rmsnorm_silu,
+        scale_enemy_slot_features=p_meta.scale_enemy_slot_features,
     )
     next_hidden, feat = fused_gru_step(p.gru, hidden_b, enc, done_b)
     pi_proj = feat @ p.pi_w
@@ -1453,6 +1463,11 @@ def _eval_exam_rollout_jit(
         no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
         target_route_angle_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
+        pistol_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        knife_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_aim_yaw_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_aim_pitch_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_aim_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
     )
 
     def _body(t: jax.Array, carry: _ExamCarry) -> _ExamCarry:
@@ -1512,6 +1527,9 @@ def _eval_exam_rollout_jit(
             tick_empty,
             tick_no_vis_extreme,
             tick_no_vis_alive,
+            tick_fire_aim_yaw,
+            tick_fire_aim_pitch,
+            tick_fire_aim_ticks,
         ) = _tick_aim_and_reload_diagnostics(
             carry.state,
             next_state,
@@ -1521,6 +1539,7 @@ def _eval_exam_rollout_jit(
             alive_ctrl=alive_ctrl,
             min_visible_ticks=min_visible_ticks,
         )
+        tick_pistol, tick_knife = _tick_weapon_slot_counts(next_state, alive_ctrl=alive_ctrl)
         tick_stuck, tick_walk_cmd = _tick_stuck_walk_counts(next_state, action, alive_ctrl=alive_ctrl)
         no_vis_alive_ctrl = alive_ctrl & (~_sees_any_enemy(next_state))
         tick_fire, tick_no_vis_fire, tick_loaded_reload, tick_no_vis_pitch_hist = _tick_fire_reload_pitch_diagnostics(
@@ -1600,6 +1619,11 @@ def _eval_exam_rollout_jit(
             no_vis_crouch_ticks=carry.no_vis_crouch_ticks + tick_no_vis_crouch,
             no_vis_speed_hist=carry.no_vis_speed_hist + tick_no_vis_speed_hist,
             target_route_angle_hist=carry.target_route_angle_hist + tick_route_angle_hist,
+            pistol_ticks=carry.pistol_ticks + tick_pistol,
+            knife_ticks=carry.knife_ticks + tick_knife,
+            fire_aim_yaw_error_sum=carry.fire_aim_yaw_error_sum + tick_fire_aim_yaw,
+            fire_aim_pitch_error_sum=carry.fire_aim_pitch_error_sum + tick_fire_aim_pitch,
+            fire_aim_ticks=carry.fire_aim_ticks + tick_fire_aim_ticks,
         )
         return next_carry
 
@@ -1646,6 +1670,11 @@ def _eval_exam_rollout_jit(
         cache_damage=final_carry.cache_damage,
         frags_thrown=final_carry.frags_thrown,
         ordnance_thrown=final_carry.ordnance_thrown,
+        pistol_ticks=final_carry.pistol_ticks,
+        knife_ticks=final_carry.knife_ticks,
+        fire_aim_yaw_error_sum=final_carry.fire_aim_yaw_error_sum,
+        fire_aim_pitch_error_sum=final_carry.fire_aim_pitch_error_sum,
+        fire_aim_ticks=final_carry.fire_aim_ticks,
     )
 
 
@@ -1760,6 +1789,11 @@ class _L2ExamCarry(NamedTuple):
     no_vis_crouch_ticks: jax.Array  # float32[B]
     no_vis_speed_hist: jax.Array  # int32[B, 301]
     target_route_angle_hist: jax.Array  # int32[B, 181]
+    pistol_ticks: jax.Array  # float32[B]
+    knife_ticks: jax.Array  # float32[B]
+    fire_aim_yaw_error_sum: jax.Array  # float32[B]
+    fire_aim_pitch_error_sum: jax.Array  # float32[B]
+    fire_aim_ticks: jax.Array  # float32[B]
 
 
 def _eval_l2_lower_stack(
@@ -2205,6 +2239,11 @@ def _eval_l2_exam_rollout_jit(
         no_vis_crouch_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
         no_vis_speed_hist=jnp.zeros((episodes_per_map, _SPEED_HIST_BINS), dtype=jnp.int32),
         target_route_angle_hist=jnp.zeros((episodes_per_map, _ANGLE_HIST_BINS), dtype=jnp.int32),
+        pistol_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        knife_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_aim_yaw_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_aim_pitch_error_sum=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
+        fire_aim_ticks=jnp.zeros((episodes_per_map,), dtype=jnp.float32),
     )
 
     def _body(t: jax.Array, carry: _L2ExamCarry) -> _L2ExamCarry:
@@ -2269,6 +2308,9 @@ def _eval_l2_exam_rollout_jit(
             tick_empty,
             tick_no_vis_extreme,
             tick_no_vis_alive,
+            tick_fire_aim_yaw,
+            tick_fire_aim_pitch,
+            tick_fire_aim_ticks,
         ) = _tick_aim_and_reload_diagnostics(
             carry.state,
             next_state,
@@ -2278,6 +2320,7 @@ def _eval_l2_exam_rollout_jit(
             alive_ctrl=alive_ctrl,
             min_visible_ticks=min_visible_ticks,
         )
+        tick_pistol, tick_knife = _tick_weapon_slot_counts(next_state, alive_ctrl=alive_ctrl)
         tick_stuck, tick_walk_cmd = _tick_stuck_walk_counts(next_state, action, alive_ctrl=alive_ctrl)
         no_vis_alive_ctrl = alive_ctrl & (~_sees_any_enemy(next_state))
         tick_fire, tick_no_vis_fire, tick_loaded_reload, tick_no_vis_pitch_hist = _tick_fire_reload_pitch_diagnostics(
@@ -2360,6 +2403,11 @@ def _eval_l2_exam_rollout_jit(
             + _tick_target_route_angle_hist(
                 carry.state, next_dir, tables, alive_ctrl=was_ongoing[:, None] & ctrl_mask & carry.state.agents.alive
             ),
+            pistol_ticks=carry.pistol_ticks + tick_pistol,
+            knife_ticks=carry.knife_ticks + tick_knife,
+            fire_aim_yaw_error_sum=carry.fire_aim_yaw_error_sum + tick_fire_aim_yaw,
+            fire_aim_pitch_error_sum=carry.fire_aim_pitch_error_sum + tick_fire_aim_pitch,
+            fire_aim_ticks=carry.fire_aim_ticks + tick_fire_aim_ticks,
         )
         return next_carry
 
@@ -2406,6 +2454,11 @@ def _eval_l2_exam_rollout_jit(
         cache_damage=final_carry.cache_damage,
         frags_thrown=final_carry.frags_thrown,
         ordnance_thrown=final_carry.ordnance_thrown,
+        pistol_ticks=final_carry.pistol_ticks,
+        knife_ticks=final_carry.knife_ticks,
+        fire_aim_yaw_error_sum=final_carry.fire_aim_yaw_error_sum,
+        fire_aim_pitch_error_sum=final_carry.fire_aim_pitch_error_sum,
+        fire_aim_ticks=final_carry.fire_aim_ticks,
     )
 
 
