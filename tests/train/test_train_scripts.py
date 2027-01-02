@@ -2620,6 +2620,7 @@ def test_l0_curriculum_run_training_builds_single_session_across_all_passes(
         *,
         compiled_session: Any = None,
         initial_state: Any = None,
+        **_kwargs: Any,
     ) -> tuple[Any, Any]:
         assert compiled_session is not None
         step = (0 if initial_state is None else int(initial_state.step)) + int(cfg.iterations)
