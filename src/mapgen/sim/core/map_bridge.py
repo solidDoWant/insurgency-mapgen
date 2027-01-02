@@ -1176,9 +1176,11 @@ def pad_single_map_spec(
 
 
 def _tables_on_device(tables: SimStaticTables, target_dev: jax.Device) -> bool:
-    """Return True when every array leaf in ``tables`` is a ``jax.Array`` already on ``target_dev``."""
+    """Return True when every array leaf in ``tables`` is a committed ``jax.Array`` on ``target_dev``."""
     leaves = jax.tree_util.tree_leaves(tables)
-    return bool(leaves) and all(isinstance(leaf, jax.Array) and leaf.devices() == {target_dev} for leaf in leaves)
+    return bool(leaves) and all(
+        isinstance(leaf, jax.Array) and leaf.committed and leaf.devices() == {target_dev} for leaf in leaves
+    )
 
 
 def _spec_matches_pad_target(spec: MapSpec, pad_target: CommonMapPadTarget) -> bool:
