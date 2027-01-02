@@ -1948,6 +1948,7 @@ def test_train_l1_run_training_wires_pfsp_pool_and_counterattack_after_pass(
         npc_policy: Any = None,
         pad_to_common_shape: bool = False,
         unify_rules: bool = False,
+        **_kwargs: Any,
     ) -> Any:
         assert pad_to_common_shape is True
         assert unify_rules is True
@@ -2087,6 +2088,7 @@ def test_train_l2_run_training_wires_pfsp_pool_and_counterattack_after_pass(
         npc_policy: Any = None,
         pad_to_common_shape: bool = False,
         unify_rules: bool = False,
+        **_kwargs: Any,
     ) -> Any:
         assert pad_to_common_shape is True
         assert unify_rules is True

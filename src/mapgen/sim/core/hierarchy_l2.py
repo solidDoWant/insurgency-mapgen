@@ -722,6 +722,7 @@ def _step_commander_l1_directive_and_obs(
     *,
     s0: int,
     s1: int,
+    inner_tick_idx: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, L1Directive, jax.Array]:
     """Update frozen L1 directive (gated by ``jax.lax.cond`` on stride boundaries) and return L0 obs."""
     if ctx.lower_stride <= 1:
@@ -739,6 +740,42 @@ def _step_commander_l1_directive_and_obs(
         next_directive = decode_l1_directive(cand_l1_full[..., :L1_ACTION_DIM], carry.state.agents)
         obs_l0_ctrl = slice_l0_obs(obs_full_ctrl, ctx.config.caps) if ctx.l0_use_l0_only_obs else obs_full_ctrl
         return cand_l1_full, next_lower_h, next_directive, obs_l0_ctrl
+
+    def _skip_l1(
+        operands: tuple[SimState, jax.Array, jax.Array, L1Directive],
+    ) -> tuple[jax.Array, jax.Array, L1Directive, jax.Array]:
+        st, prev_h, prev_act, prev_dir = operands
+        obs_for_l0 = build_obs_agents(
+            st,
+            ctx.config,
+            start_agent=s0,
+            stop_agent=s1,
+            max_ticks=ctx.resolved_max_ticks,
+            tables=params,
+            l0_only=ctx.l0_use_l0_only_obs,
+        )
+        return prev_act, prev_h, prev_dir, obs_for_l0
+
+    if inner_tick_idx is not None:
+        run_l1_tick = (inner_tick_idx % jnp.int32(ctx.lower_stride)) == jnp.int32(0)
+
+        def _run_l1_locked(
+            operands: tuple[SimState, jax.Array, jax.Array, L1Directive],
+        ) -> tuple[jax.Array, jax.Array, L1Directive, jax.Array]:
+            st, prev_h, _prev_act, _prev_dir = operands
+            cand_l1_full, cand_h_full, obs_full_ctrl = _eval_commander_l1_on_ctrl(
+                ctx, lower_policy, st=st, prev_h=prev_h, done=carry.done, orders=orders, params=params, s0=s0, s1=s1
+            )
+            cand_dir = decode_l1_directive(cand_l1_full[..., :L1_ACTION_DIM], st.agents)
+            obs_for_l0 = slice_l0_obs(obs_full_ctrl, ctx.config.caps) if ctx.l0_use_l0_only_obs else obs_full_ctrl
+            return cand_l1_full, cand_h_full, cand_dir, obs_for_l0
+
+        return jax.lax.cond(
+            run_l1_tick,
+            _run_l1_locked,
+            _skip_l1,
+            (carry.state, carry.lower_hidden, carry.last_lower_action, carry.active_directive),
+        )
 
     update_lower = (carry.state.tick % jnp.int32(ctx.lower_stride)) == jnp.int32(0)
 
@@ -758,21 +795,6 @@ def _step_commander_l1_directive_and_obs(
             obs_for_l0,
         )
 
-    def _skip_l1(
-        operands: tuple[SimState, jax.Array, jax.Array, L1Directive],
-    ) -> tuple[jax.Array, jax.Array, L1Directive, jax.Array]:
-        st, prev_h, prev_act, prev_dir = operands
-        obs_for_l0 = build_obs_agents(
-            st,
-            ctx.config,
-            start_agent=s0,
-            stop_agent=s1,
-            max_ticks=ctx.resolved_max_ticks,
-            tables=params,
-            l0_only=ctx.l0_use_l0_only_obs,
-        )
-        return prev_act, prev_h, prev_dir, obs_for_l0
-
     return jax.lax.cond(
         jnp.any(update_lower),
         _run_l1,
@@ -787,14 +809,17 @@ def _commander_tick_ctrl_action(
     carry: _HierStrideCarry,
     orders: BotOrder,
     params: SimStaticTables,
+    *,
+    inner_tick_idx: jax.Array | None = None,
 ) -> tuple[SimAction, jax.Array, jax.Array, jax.Array, L1Directive]:
     """Compute per-agent controlled actions for one inner tick from orders and optional frozen lower policies.
 
     When frozen lower policies are present, orders are projected into 10-dim body-relative observations
     for L1 -> 8-dim body-relative directives for L0, and ONLY L0 outputs raw 10 Hz ``SimAction``
     controls (zero scripted-nav action blending). Frozen lower policies run only on the controlled
-    slot range ``[ctx.ctrl_start, ctx.ctrl_stop)``, and frozen L1 inference is skipped via
-    ``jax.lax.cond`` on inner ticks where no lane is at an L1 stride boundary.
+    slot range ``[ctx.ctrl_start, ctx.ctrl_stop)``, and frozen L1 inference is phase-locked to
+    ``(inner_tick_idx % lower_stride) == 0`` via ``jax.lax.cond`` so auto-reset phase desync
+    across lanes never inflates L1 duty cycle.
     """
     if ctx.lower_policy is None and ctx.l0_policy is None:
         order_act = order_following_sim_action(key, carry.state, params, ctx.config, orders, rules=ctx.active_rules)
@@ -808,7 +833,7 @@ def _commander_tick_ctrl_action(
         lower_policy = ctx.lower_policy
         if ctx.l0_policy is not None:
             next_last_lower, next_lower_h, next_directive, obs_l0_ctrl = _step_commander_l1_directive_and_obs(
-                ctx, lower_policy, carry, orders, params, s0=s0, s1=s1
+                ctx, lower_policy, carry, orders, params, s0=s0, s1=s1, inner_tick_idx=inner_tick_idx
             )
             ctrl_act, next_l0_h = _decode_commander_l0_ctrl(
                 ctx,
@@ -823,28 +848,64 @@ def _commander_tick_ctrl_action(
             return ctrl_act, next_lower_h, next_l0_h, next_last_lower, next_directive
 
         if ctx.lower_stride > 1:
-            update_lower = (carry.state.tick % jnp.int32(ctx.lower_stride)) == jnp.int32(0)
-
-            def _run_l1_flat(operands: tuple[SimState, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
-                st, prev_h, prev_act = operands
-                cand_l1_full, cand_h_full, _ = _eval_commander_l1_on_ctrl(
-                    ctx, lower_policy, st=st, prev_h=prev_h, done=carry.done, orders=orders, params=params, s0=s0, s1=s1
-                )
-                return (
-                    jnp.where(update_lower[:, None, None], cand_l1_full, prev_act),
-                    jnp.where(update_lower[:, None, None], cand_h_full, prev_h),
-                )
 
             def _skip_l1_flat(operands: tuple[SimState, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
                 _, prev_h, prev_act = operands
                 return prev_act, prev_h
 
-            l1_flat, next_lower_h = jax.lax.cond(
-                jnp.any(update_lower),
-                _run_l1_flat,
-                _skip_l1_flat,
-                (carry.state, carry.lower_hidden, carry.last_lower_action),
-            )
+            if inner_tick_idx is not None:
+                run_l1_tick = (inner_tick_idx % jnp.int32(ctx.lower_stride)) == jnp.int32(0)
+
+                def _run_l1_flat_locked(
+                    operands: tuple[SimState, jax.Array, jax.Array],
+                ) -> tuple[jax.Array, jax.Array]:
+                    st, prev_h, _prev_act = operands
+                    cand_l1_full, cand_h_full, _ = _eval_commander_l1_on_ctrl(
+                        ctx,
+                        lower_policy,
+                        st=st,
+                        prev_h=prev_h,
+                        done=carry.done,
+                        orders=orders,
+                        params=params,
+                        s0=s0,
+                        s1=s1,
+                    )
+                    return cand_l1_full, cand_h_full
+
+                l1_flat, next_lower_h = jax.lax.cond(
+                    run_l1_tick,
+                    _run_l1_flat_locked,
+                    _skip_l1_flat,
+                    (carry.state, carry.lower_hidden, carry.last_lower_action),
+                )
+            else:
+                update_lower = (carry.state.tick % jnp.int32(ctx.lower_stride)) == jnp.int32(0)
+
+                def _run_l1_flat(operands: tuple[SimState, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+                    st, prev_h, prev_act = operands
+                    cand_l1_full, cand_h_full, _ = _eval_commander_l1_on_ctrl(
+                        ctx,
+                        lower_policy,
+                        st=st,
+                        prev_h=prev_h,
+                        done=carry.done,
+                        orders=orders,
+                        params=params,
+                        s0=s0,
+                        s1=s1,
+                    )
+                    return (
+                        jnp.where(update_lower[:, None, None], cand_l1_full, prev_act),
+                        jnp.where(update_lower[:, None, None], cand_h_full, prev_h),
+                    )
+
+                l1_flat, next_lower_h = jax.lax.cond(
+                    jnp.any(update_lower),
+                    _run_l1_flat,
+                    _skip_l1_flat,
+                    (carry.state, carry.lower_hidden, carry.last_lower_action),
+                )
         else:
             l1_flat, next_lower_h, _ = _eval_commander_l1_on_ctrl(
                 ctx,
@@ -1160,11 +1221,16 @@ def make_level2_commander_env(
             step_obs_dim=step_obs_dim,
             num_agents=num_agents,
         )
+        l2_scripted_viewers = (
+            None
+            if (l2_lane_m := npc_scripted_lane_mask(npc_policy, resolved_batch)) is None
+            else (l2_lane_m[:, None] & (~active_mask))
+        )
 
-        def _body(carry: _HierStrideCarry, tick_key: PRNGKey) -> tuple[_HierStrideCarry, None]:
-            k_ord, k_tick = jax.random.split(tick_key)
+        def _body(carry: _HierStrideCarry, tick_inputs: tuple[PRNGKey, jax.Array]) -> tuple[_HierStrideCarry, None]:
+            k_ord, k_tick = jax.random.split(tick_inputs[0])
             ctrl_action, next_lower_h, next_l0_h, next_last_lower, next_directive = _commander_tick_ctrl_action(
-                ctx, k_ord, carry, orders, params
+                ctx, k_ord, carry, orders, params, inner_tick_idx=tick_inputs[1]
             )
             if npc_policy is None:
                 idle_mask = jnp.zeros((resolved_batch, num_agents), dtype=jnp.bool_)
@@ -1207,11 +1273,6 @@ def make_level2_commander_env(
                     npc_policy=npc_policy,
                     throw_policy=throw_policy,
                 )
-            l2_scripted_viewers = (
-                None
-                if (l2_lane_m := npc_scripted_lane_mask(npc_policy, resolved_batch)) is None
-                else (l2_lane_m[:, None] & (~active_mask))
-            )
             stepped_state, out = sim_step(
                 step_key,
                 carry.state,
@@ -1246,7 +1307,7 @@ def make_level2_commander_env(
             )
             return next_carry, None
 
-        final_carry, _ = jax.lax.scan(_body, init_carry, sub_keys)
+        final_carry, _ = jax.lax.scan(_body, init_carry, (sub_keys, jnp.arange(decision_stride, dtype=jnp.int32)))
         final_carry = final_carry._replace(
             final_obs=extract_commander_obs(
                 jnp.zeros((resolved_batch, 0), dtype=jnp.float32),

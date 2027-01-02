@@ -10,6 +10,7 @@ simulator modules.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
@@ -674,10 +675,14 @@ class _StagedEnvParamsCache:
         *,
         num_maps: int,
         pad_target: CommonMapPadTarget | None,
+        force_enable: bool = False,
     ) -> None:
-        self._cache: dict[tuple[int, CommonMapPadTarget | None], Any] | None = (
-            {} if _should_cache_staged_env_params(default_dev, num_maps=num_maps, pad_target=pad_target) else None
+        enabled = (
+            (pad_target is not None and num_maps > 1)
+            if force_enable
+            else _should_cache_staged_env_params(default_dev, num_maps=num_maps, pad_target=pad_target)
         )
+        self._cache: dict[tuple[int, CommonMapPadTarget | None], Any] | None = {} if enabled else None
 
     @property
     def enabled(self) -> bool:
@@ -687,12 +692,44 @@ class _StagedEnvParamsCache:
     def entries(self) -> dict[tuple[int, CommonMapPadTarget | None], Any] | None:
         return self._cache
 
+    def clear(self) -> None:
+        """Release all cached device-resident staged env params."""
+        if self._cache is not None:
+            self._cache.clear()
+
     def __enter__(self) -> _StagedEnvParamsCache:
         return self
 
     def __exit__(self, *_: object) -> None:
-        if self._cache is not None:
-            self._cache.clear()
+        self.clear()
+
+
+StagedEnvParamsCache = _StagedEnvParamsCache
+
+
+def _refresh_cached_env_params(
+    cached: Any,
+    raw_env_params: Any,
+    default_dev: Any,
+) -> Any:
+    """Refresh mutable scalar overrides (such as ``nav_progress_scale``) on a cached staged params PyTree."""
+    if isinstance(cached, SimStaticTables) and isinstance(raw_env_params, SimStaticTables):
+        raw_nav = raw_env_params.nav_progress_scale
+        if raw_nav is not cached.nav_progress_scale:
+            new_nav = None if raw_nav is None else jax.device_put(raw_nav, default_dev)
+            return cached._replace(nav_progress_scale=new_nav)
+        return cached
+    if (
+        hasattr(cached, "tables")
+        and isinstance(cached.tables, SimStaticTables)
+        and hasattr(raw_env_params, "tables")
+        and isinstance(raw_env_params.tables, SimStaticTables)
+    ):
+        raw_nav = raw_env_params.tables.nav_progress_scale
+        if raw_nav is not cached.tables.nav_progress_scale:
+            new_nav = None if raw_nav is None else jax.device_put(raw_nav, default_dev)
+            return cached._replace(tables=cached.tables._replace(nav_progress_scale=new_nav))
+    return cached
 
 
 def _stage_active_env_params(
@@ -712,19 +749,19 @@ def _stage_active_env_params(
     When ``staged_cache`` is provided alongside ``pad_target``, padded device-resident params are
     lazily cached per ``(map_idx, pad_target)`` (bounded by ``max_cache_bytes``) so subsequent
     rotations back to a visited map are an instant pointer swap with zero CPU re-padding or H2D
-    transfer.
+    transfer. Mutable scalar overrides such as ``nav_progress_scale`` are refreshed on cache hit.
     """
+    raw_env_params = map_specs[map_idx].tables if env_params_list is None else env_params_list[map_idx]
     cache_key = (map_idx, pad_target)
     if staged_cache is not None and pad_target is not None:
         cached = staged_cache.get(cache_key)
         if cached is not None:
-            return cached
+            return _refresh_cached_env_params(cached, raw_env_params, default_dev)
     if map_rotate_every > 0 and prev_map_idx is not None and pad_target is None:
         prev_spec = map_specs[prev_map_idx]
         next_caps = map_specs[map_idx].config.caps
         if prev_spec.config.caps != next_caps:
             release_map_spec(prev_spec, next_caps, run_gc=True)
-    raw_env_params = map_specs[map_idx].tables if env_params_list is None else env_params_list[map_idx]
     if pad_target is not None:
         if isinstance(raw_env_params, SimStaticTables):
             staged: Any = pad_sim_static_tables(raw_env_params, pad_target, device=default_dev)
@@ -907,6 +944,7 @@ def _run_training_loop(
     dyn_ppo_hparams: Any | None = None,
     pad_target: CommonMapPadTarget | None = None,
     init_map_carry_fn: Callable[[int, Any], RolloutCarry] | None = None,
+    staged_cache: _StagedEnvParamsCache | None = None,
 ) -> tuple[Any, PRNGKey, dict[str, float]]:
     """Run the rotating single- or multi-map PPO loop, logging metrics and saving periodic checkpoints.
 
@@ -927,10 +965,16 @@ def _run_training_loop(
     last_stages_write_ts = [float("-inf")]
     first_step = start_step + 1
 
+    cache_ctx: contextlib.AbstractContextManager[_StagedEnvParamsCache] = (
+        contextlib.nullcontext(staged_cache)
+        if staged_cache is not None
+        else _StagedEnvParamsCache(default_dev, num_maps=num_maps, pad_target=pad_target)
+    )
+
     with (
         metrics_path.open(metrics_mode, encoding="utf-8") as mf,
         AsyncCheckpointWriter() as ckpt_writer,
-        _StagedEnvParamsCache(default_dev, num_maps=num_maps, pad_target=pad_target) as staged_env_cache,
+        cache_ctx as staged_env_cache,
     ):
 
         def _flush(item: _PendingStepMetrics, *, force_stages_write: bool = False) -> dict[str, float]:

@@ -1164,11 +1164,22 @@ def _resolve_train_npc_policy(
 
 def _load_lower_policies(
     cfg: CoreTrainConfig,
+    *,
+    preloaded_lower_policy: LoadedCorePolicy | None = None,
+    preloaded_l0_policy: LoadedCorePolicy | None = None,
 ) -> tuple[LoadedCorePolicy | None, str | None, LoadedCorePolicy | None, str | None]:
-    """Load optional frozen lower/l0 checkpoints and compute their deterministic SHA-256 digests."""
-    lower_policy = load_core_policy(cfg.lower_checkpoint) if cfg.lower_checkpoint is not None else None
+    """Load optional frozen lower/l0 checkpoints (or reuse pre-loaded ones) and compute their SHA-256 digests."""
+    lower_policy = (
+        preloaded_lower_policy
+        if preloaded_lower_policy is not None
+        else (load_core_policy(cfg.lower_checkpoint) if cfg.lower_checkpoint is not None else None)
+    )
     lower_digest = None if cfg.lower_checkpoint is None else compute_checkpoint_digest(cfg.lower_checkpoint)
-    l0_policy = load_core_policy(cfg.l0_checkpoint) if cfg.l0_checkpoint is not None else None
+    l0_policy = (
+        preloaded_l0_policy
+        if preloaded_l0_policy is not None
+        else (load_core_policy(cfg.l0_checkpoint) if cfg.l0_checkpoint is not None else None)
+    )
     l0_digest = None if cfg.l0_checkpoint is None else compute_checkpoint_digest(cfg.l0_checkpoint)
     return lower_policy, lower_digest, l0_policy, l0_digest
 
