@@ -534,6 +534,7 @@ def sim_step(
     cur_ext: ExtensionState | None = ext_before
 
     # 1. Kinematic movement and wall-slide collision (including closed doors and intact breakables).
+    effective_scripted_viewers = state.scripted_viewer_mask if scripted_viewer_mask is None else scripted_viewer_mask
     agents_moved = step_movement(
         state.agents,
         action.move,
@@ -541,11 +542,11 @@ def sim_step(
         config,
         world=state.world,
         firing=action.combat.fire,
+        teammate_push_mask=effective_scripted_viewers,
     )
 
     # 2. Visibility matrix, obscurants, sight memory, and optional SDF ray ring.
     effective_full_refresh = state.controlled_mask if full_refresh_mask is None else full_refresh_mask
-    effective_scripted_viewers = state.scripted_viewer_mask if scripted_viewer_mask is None else scripted_viewer_mask
     perc_updated = step_perception(
         k_perc,
         agents_moved,

@@ -1681,6 +1681,7 @@ def _triton_pairwise_separation(
     *,
     team: jax.Array,
     sep_live: jax.Array,
+    teammate_push: jax.Array,
     a_idx: jax.Array,
     dt: float,
     body_radius: float,
@@ -1692,6 +1693,7 @@ def _triton_pairwise_separation(
     same_z = jnp.abs(pz[:, None] - pz[None, :]) <= jnp.float32(z_band)
     pair_ok = sep_live[:, None] & sep_live[None, :] & not_self & same_z
     enemy_pair = team[:, None] != team[None, :]
+    same_team_push = (~enemy_pair) & teammate_push[:, None]
 
     dx_mat = px[:, None] - px[None, :]
     dy_mat = py[:, None] - py[None, :]
@@ -1704,7 +1706,7 @@ def _triton_pairwise_separation(
     dir_y = jnp.where(far_enough, dy_mat / dist, zero)
 
     reach_f = jnp.float32(KEEPAPART_REACH)
-    soft_w = jnp.where(pair_ok & (dist < reach_f), jnp.float32(1.0) - dist / reach_f, zero)
+    soft_w = jnp.where(pair_ok & same_team_push & (dist < reach_f), jnp.float32(1.0) - dist / reach_f, zero)
     soft_sum_x = jnp.sum(dir_x * soft_w, axis=1)
     soft_sum_y = jnp.sum(dir_y * soft_w, axis=1)
     soft_len = jnp.sqrt(soft_sum_x * soft_sum_x + soft_sum_y * soft_sum_y)
@@ -1779,9 +1781,19 @@ def _make_separation_slide_and_area_kernel(
         og = in_bounds & ((flags & jnp.int32(4)) != jnp.int32(0))
         z_unsnapped = in_bounds & ((flags & jnp.int32(8)) != jnp.int32(0))
         act_mask = in_bounds & ((flags & jnp.int32(16)) != jnp.int32(0))
+        teammate_push = in_bounds & ((flags & jnp.int32(32)) != jnp.int32(0))
 
         sep_dx, sep_dy = _triton_pairwise_separation(
-            px, py, pz, team=team, sep_live=sep_live, a_idx=a_idx, dt=dt, body_radius=cfg.body_radius, z_band=z_band
+            px,
+            py,
+            pz,
+            team=team,
+            sep_live=sep_live,
+            teammate_push=teammate_push,
+            a_idx=a_idx,
+            dt=dt,
+            body_radius=cfg.body_radius,
+            z_band=z_band,
         )
         has_sep = sep_live & ((sep_dx != zero) | (sep_dy != zero) | z_unsnapped)
 
@@ -1902,6 +1914,7 @@ def separation_slide_and_area_pallas(
     world: WorldDynamicState | None = None,
     body_height: jax.Array | None = None,
     z_unsnapped: jax.Array | None = None,
+    teammate_push_mask: jax.Array | None = None,
     interpret: bool = False,
 ) -> tuple[jax.Array, jax.Array]:
     """Fuse pairwise separation, zero-delta-gated wall-slide, and ``area_grid`` update in one kernel."""
@@ -1927,12 +1940,24 @@ def separation_slide_and_area_pallas(
         if z_unsnapped is None
         else jnp.where(z_unsnapped.reshape(total_agents), jnp.uint8(8), jnp.uint8(0))
     )
+    push_u8 = (
+        jnp.full((total_agents,), jnp.uint8(32), dtype=jnp.uint8)
+        if teammate_push_mask is None
+        else jnp.where(
+            jnp.broadcast_to(jnp.asarray(teammate_push_mask, dtype=jnp.bool_), (batch_size, num_agents)).reshape(
+                total_agents
+            ),
+            jnp.uint8(32),
+            jnp.uint8(0),
+        )
+    )
     flags_u8 = (
         sep_live.astype(jnp.uint8).reshape(total_agents)
         | jnp.where(live.reshape(total_agents), jnp.uint8(2), jnp.uint8(0))
         | jnp.where(on_ground.reshape(total_agents), jnp.uint8(4), jnp.uint8(0))
         | z_unsnap_u8
         | jnp.where(active_mask.reshape(total_agents), jnp.uint8(16), jnp.uint8(0))
+        | push_u8
     ).astype(jnp.uint8)
 
     triton_mod = importlib.import_module("jax.experimental.pallas.triton")

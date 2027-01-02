@@ -732,6 +732,7 @@ def _pairwise_separation(
     dt: float,
     body_radius: float,
     z_band: float,
+    teammate_push_mask: jax.Array | None = None,
 ) -> jax.Array:
     """Compute vectorized ``(B, A, 2)`` separation deltas between active nearby agents."""
     count = pos.shape[1]
@@ -750,9 +751,14 @@ def _pairwise_separation(
     tie_dir = jnp.stack([tie_dir_x, jnp.zeros_like(tie_dir_x)], axis=-1)[None, :, :, :]
     dir_xy = jnp.where((dist > jnp.float32(1e-4))[..., None], delta / dist[..., None], tie_dir)
 
-    # Soft keepapart repulsion within KEEPAPART_REACH plus enemy-only hard overlap separation inside 2 * radius.
+    # Soft keepapart repulsion within KEEPAPART_REACH (teammates only, gated by teammate_push_mask)
+    # plus enemy-only hard overlap separation inside 2 * radius (all agents).
+    same_team_push = ~enemy_pair
+    if teammate_push_mask is not None:
+        push_mask = jnp.broadcast_to(jnp.asarray(teammate_push_mask, dtype=jnp.bool_), live.shape)
+        same_team_push = same_team_push & push_mask[:, :, None]
     soft_w = jnp.where(
-        pair_ok & (dist < jnp.float32(KEEPAPART_REACH)),
+        pair_ok & same_team_push & (dist < jnp.float32(KEEPAPART_REACH)),
         jnp.float32(1.0) - dist / jnp.float32(KEEPAPART_REACH),
         jnp.float32(0.0),
     )
@@ -1677,6 +1683,7 @@ def _apply_separation_and_area(
     world: WorldDynamicState | None,
     body_height: jax.Array,
     z_unsnapped: jax.Array,
+    teammate_push_mask: jax.Array | None,
     pallas_active: bool,
     pallas_mf: bool,
     pallas_interpret: bool,
@@ -1700,6 +1707,7 @@ def _apply_separation_and_area(
             world=world,
             body_height=body_height,
             z_unsnapped=z_unsnapped,
+            teammate_push_mask=teammate_push_mask,
             interpret=pallas_interpret,
         )
     sep_delta = _pairwise_separation(
@@ -1709,6 +1717,7 @@ def _apply_separation_and_area(
         dt=dt,
         body_radius=body_radius,
         z_band=separation_z_band,
+        teammate_push_mask=teammate_push_mask,
     )
     if pallas_mf:
         sep_xy, sep_floor_z = wall_slide_step_pallas(
@@ -1790,6 +1799,7 @@ def step_movement(
     body_radius: float = HULL_HALF_WIDTH,
     separation_z_band: float = DEFAULT_SEPARATION_Z_BAND,
     firing: jax.Array | None = None,
+    teammate_push_mask: jax.Array | None = None,
     use_pallas: bool | None = None,
     pallas_interpret: bool = False,
 ) -> AgentState:
@@ -1814,6 +1824,7 @@ def step_movement(
             body_radius=body_radius,
             separation_z_band=separation_z_band,
             firing=firing,
+            teammate_push_mask=teammate_push_mask,
         )
 
     dt = float(config.dt)
@@ -2027,6 +2038,7 @@ def step_movement(
         world=world,
         body_height=body_height,
         z_unsnapped=z_unsnapped,
+        teammate_push_mask=teammate_push_mask,
         pallas_active=pallas_active,
         pallas_mf=pallas_mf,
         pallas_interpret=pallas_interpret,
