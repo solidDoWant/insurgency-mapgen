@@ -389,6 +389,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         stage_map_spec_for_device,
     )
     from mapgen.sim.core.train_runner import (
+        CoreTrainSession,
         PfspDefenderPool,
         StagedEnvParamsCache,
         build_pfsp_defender_npc_policy_from_checkpoint,
@@ -476,13 +477,15 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     fit_pad_target = compute_common_map_pad_target(fit_specs, unify_rules=True) if len(fit_specs) > 1 else None
     staged_cache = StagedEnvParamsCache(jax.devices()[0], num_maps=len(fit_specs), pad_target=fit_pad_target)
-    train_session_extra: dict[str, Any] = {}
+    train_session = CoreTrainSession()
+    train_session_extra: dict[str, Any] = {"session": train_session}
     if frozen_l1_policy is not None:
         train_session_extra["lower_policy"] = frozen_l1_policy
     if frozen_l0_policy is not None:
         train_session_extra["l0_policy"] = frozen_l0_policy
     if staged_cache.enabled:
         train_session_extra["staged_cache"] = staged_cache
+    pfsp_npc_cache: dict[Path, Any] = {}
 
     try:
         for pass_idx in range(args.passes):
@@ -538,13 +541,17 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             opp_ckpt: Path | None = None
             if pfsp_pool is not None and len(pfsp_pool) > 0:
                 opp_idx, opp_ckpt = pfsp_pool.select_opponent(jax.random.key(args.seed + pass_idx))
-                pass_npc_policy = build_pfsp_defender_npc_policy_from_checkpoint(
-                    opp_ckpt,
-                    default_l1_checkpoint=l1_ckpt,
-                    default_l0_checkpoint=l0_ckpt,
-                    scripted_weight=pfsp_pool.scripted_weight,
-                    max_ticks=args.max_ticks,
-                )
+                resolved_opp_ckpt = opp_ckpt.expanduser().resolve()
+                pass_npc_policy = pfsp_npc_cache.get(resolved_opp_ckpt)
+                if pass_npc_policy is None:
+                    pass_npc_policy = build_pfsp_defender_npc_policy_from_checkpoint(
+                        opp_ckpt,
+                        default_l1_checkpoint=l1_ckpt,
+                        default_l0_checkpoint=l0_ckpt,
+                        scripted_weight=pfsp_pool.scripted_weight,
+                        max_ticks=args.max_ticks,
+                    )
+                    pfsp_npc_cache[resolved_opp_ckpt] = pass_npc_policy
                 result = train_level2_core(
                     pass_fit_specs,
                     out_dir,
@@ -565,7 +572,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 )
             latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
             resume_from = latest_dir
-            pass_l2_policy = try_load_core_policy(latest_dir)
+            pass_l2_policy = train_session.build_in_memory_policy(latest_dir) or try_load_core_policy(latest_dir)
 
             l2_metrics = evaluate_level2_commander_exam(
                 pass_l2_policy if pass_l2_policy is not None else latest_dir,
@@ -648,6 +655,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
         replay_exit_codes = wait_for_replay_exports(replay_exports)
     finally:
+        train_session.clear()
         staged_cache.clear()
         flush_background_replay_writes()
     replay_rc = summarize_replay_exit_code(replay_exit_codes)
