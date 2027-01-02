@@ -305,7 +305,9 @@ def _empty_reload_and_dry_fire_shaping(
     sel: int | slice = slice(None, n_att) if n_att is not None else controlled_agent
     act_raw = jnp.asarray(action, dtype=jnp.float32)
     act_f = act_raw.reshape((batch_size, n_att, -1)) if n_att is not None else act_raw
-    alive = prev_state.agents.alive[:, sel] & next_state.agents.alive[:, sel] & prev_state.agents.active_mask[:, sel]
+    alive = prev_state.agents.alive[:, sel] & next_state.agents.alive[:, sel]
+    if n_att is not None:
+        alive = alive & prev_state.agents.active_mask[:, sel]
     prev_clip = prev_w.ammo_in_clip[:, sel]
     next_clip = next_w.ammo_in_clip[:, sel]
     prev_reload = prev_w.reload_kind[:, sel]
