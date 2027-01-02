@@ -6,8 +6,10 @@ import ctypes
 import importlib.util
 import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -16,10 +18,15 @@ import pytest
 
 from mapgen.sim._cuda_nvrtc import compile_module, cuda_available
 from mapgen.sim.core._cuda_ffi import (
+    CUDA_FFI_TARGET,
     build_ffi_library,
     cuda_ffi_available,
     detect_cxx_compiler,
     load_ffi_library,
+    lookup_ffi_kernel,
+    make_cuda_ffi_call,
+    register_ffi_kernel,
+    stable_kernel_id,
 )
 from mapgen.sim.core._cuda_perception import (
     CUDA_PERCEPTION_LOS_KERNEL_NAME,
@@ -370,6 +377,115 @@ def test_ffi_trampoline_compiles_and_answers_metadata(tmp_path: Path, monkeypatc
     assert meta.api_version.major_version == 0
     assert meta.api_version.minor_version >= 1
     assert meta.traits == 1  # XLA_FFI_HANDLER_TRAITS_COMMAND_BUFFER_COMPATIBLE
+
+
+def test_stable_kernel_id_deterministic_and_distinct() -> None:
+    """``stable_kernel_id`` is deterministic, non-zero int64, and sensitive to name/source/options."""
+    src_a = 'extern "C" __global__ void k(float* x) { x[0] = 1.0f; }'
+    src_b = 'extern "C" __global__ void k(float* x) { x[0] = 2.0f; }'
+    id_a1 = stable_kernel_id(src_a, "k")
+    id_a2 = stable_kernel_id(src_a, "k")
+    assert id_a1 == id_a2
+    assert id_a1 != 0
+    assert -(2**63) <= id_a1 <= 2**63 - 1
+    assert int(np.int64(id_a1)) == id_a1
+
+    assert stable_kernel_id(src_b, "k") != id_a1
+    assert stable_kernel_id(src_a, "k_other") != id_a1
+    assert stable_kernel_id(src_a, "k", ("--use_fast_math",)) != id_a1
+
+
+@pytest.mark.skipif(detect_cxx_compiler() is None, reason="No C++ compiler available")
+def test_ffi_kernel_registry_roundtrip_and_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """C++ kernel registry stores, looks up, and updates process-local ``CUfunction`` pointers by ``kernel_id``."""
+    monkeypatch.setenv("MAPGEN_CUDA_FFI_CACHE_DIR", str(tmp_path))
+    kid = stable_kernel_id("__global__ void reg_test() {}", "reg_test")
+    missing_kid = stable_kernel_id("__global__ void reg_missing() {}", "reg_missing")
+
+    assert lookup_ffi_kernel(missing_kid) == 0
+    register_ffi_kernel(kid, 0x112233445566)
+    assert lookup_ffi_kernel(kid) == 0x112233445566
+
+    # Re-registering the same stable kernel_id updates the pointer cleanly.
+    register_ffi_kernel(kid, 0xAABBCCDDEEFF)
+    assert lookup_ffi_kernel(kid) == 0xAABBCCDDEEFF
+
+    with pytest.raises(ValueError, match="non-zero"):
+        register_ffi_kernel(0, 0x1234)
+    with pytest.raises(ValueError, match="non-null"):
+        register_ffi_kernel(kid, 0)
+
+
+@pytest.mark.skipif(detect_cxx_compiler() is None, reason="No C++ compiler available")
+def test_make_cuda_ffi_call_uses_stable_kernel_id_independent_of_fn_ptr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``make_cuda_ffi_call`` emits identical XLA FFI attributes regardless of process-local ``fn_ptr``."""
+    monkeypatch.setenv("MAPGEN_CUDA_FFI_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr("mapgen.sim.core._cuda_ffi.ensure_ffi_registered", lambda: CUDA_FFI_TARGET)
+
+    captured_attrs: list[dict[str, Any]] = []
+
+    def _fake_ffi_call(
+        _target: str,
+        _result_shape_dtypes: object,
+        *,
+        vmap_method: str | None = None,
+    ) -> Callable[..., object]:
+        del vmap_method
+
+        def _call(*_inputs: object, **kwargs: Any) -> object:
+            captured_attrs.append(dict(kwargs))
+            return None
+
+        return _call
+
+    monkeypatch.setattr(jax.ffi, "ffi_call", _fake_ffi_call)
+
+    class _FakeFn:
+        def __init__(self, name: str, addr: int) -> None:
+            self.name = name
+            self._handle = ctypes.c_void_p(addr)
+
+    current_ptr = [0x100000010000]
+
+    def _fake_compile(_source: str, names: tuple[str, ...], *, options: tuple[str, ...] = ()) -> dict[str, _FakeFn]:
+        del options
+        return {name: _FakeFn(name, current_ptr[0]) for name in names}
+
+    monkeypatch.setattr("mapgen.sim.core._cuda_ffi.compile_module", _fake_compile)
+
+    src_1 = 'extern "C" __global__ void k_cache(float* out) { out[0] = 1.0f; }'
+    src_2 = 'extern "C" __global__ void k_cache(float* out) { out[0] = 2.0f; }'
+    out_spec = jax.ShapeDtypeStruct((1,), jnp.float32)
+
+    # Simulate Process 1 with fn_ptr = 0x100000010000
+    launcher_1 = make_cuda_ffi_call(src_1, "k_cache", out_spec, grid=4, block=64)
+    launcher_1()
+    attrs_1 = captured_attrs[-1]
+    assert "fn_ptr" not in attrs_1
+    raw_kid_1 = attrs_1["kernel_id"]
+    assert isinstance(raw_kid_1, np.int64)
+    kid_1 = int(raw_kid_1)
+    assert lookup_ffi_kernel(kid_1) == 0x100000010000
+
+    # Simulate Process 2 with a completely different fn_ptr = 0x7F0000090000
+    current_ptr[0] = 0x7F0000090000
+    launcher_2 = make_cuda_ffi_call(src_1, "k_cache", out_spec, grid=4, block=64)
+    launcher_2()
+    attrs_2 = captured_attrs[-1]
+    assert "fn_ptr" not in attrs_2
+    assert attrs_1 == attrs_2
+    assert lookup_ffi_kernel(kid_1) == 0x7F0000090000
+
+    # Different kernel source must produce a distinct kernel_id
+    launcher_3 = make_cuda_ffi_call(src_2, "k_cache", out_spec, grid=4, block=64)
+    launcher_3()
+    attrs_3 = captured_attrs[-1]
+    raw_kid_3 = attrs_3["kernel_id"]
+    assert isinstance(raw_kid_3, np.int64)
+    assert int(raw_kid_3) != kid_1
 
 
 def test_perception_kernel_source_valid() -> None:
