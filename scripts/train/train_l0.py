@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
 if TYPE_CHECKING:
+    from mapgen.sim.core.checkpoint import LoadedCorePolicy
     from mapgen.sim.core.map_bridge import MapSpec
     from mapgen.sim.core.train_runner import CoreTrainConfig, CoreTrainResult
 
@@ -48,6 +49,7 @@ from _common import (  # noqa: E402
     resolve_pass_checkpoint_name,
     spawn_pass_replay_export,
     summarize_replay_exit_code,
+    try_load_core_policy,
     wait_for_replay_exports,
     write_summary_json,
 )
@@ -1064,6 +1066,38 @@ def _train_l0_curriculum_pass(
     return result
 
 
+def _build_in_memory_core_policy(
+    carried_state: _L0InMemoryState | None,
+    checkpoint_dir: Path,
+) -> LoadedCorePolicy | None:
+    """Build an in-memory ``LoadedCorePolicy`` from ``carried_state`` + ``meta.json`` without reloading weights."""
+    from mapgen.sim.core.checkpoint import (
+        META_NAME,
+        WEIGHTS_NAME,
+        LoadedCorePolicy,
+        _make_policy_act_fn,
+        _read_checkpoint_meta,
+    )
+
+    if (
+        carried_state is not None
+        and carried_state.params is not None
+        and carried_state.obs_stats is not None
+        and carried_state.popart_state is not None
+        and (checkpoint_dir / META_NAME).is_file()
+        and (checkpoint_dir / WEIGHTS_NAME).is_file()
+    ):
+        meta = _read_checkpoint_meta(checkpoint_dir)
+        return LoadedCorePolicy(
+            params=carried_state.params,
+            obs_norm=carried_state.obs_stats,
+            popart_state=carried_state.popart_state,
+            meta=meta,
+            act_fn=_make_policy_act_fn(carried_state.params, carried_state.obs_stats, meta),
+        )
+    return try_load_core_policy(checkpoint_dir)
+
+
 def run_training(args: argparse.Namespace) -> dict[str, Any]:
     """Execute the multi-pass Level-0 training and cached exam loop."""
     if args.passes < 1:
@@ -1092,6 +1126,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     from mapgen.sim.core.checkpoint import _read_checkpoint_meta
     from mapgen.sim.core.exams_metrics import CoreExamConfig
+    from mapgen.sim.core.map_bridge import compute_common_map_pad_target, stage_map_spec_for_device
     from mapgen.sim.core.train_runner import train_level0_core
     from mapgen.sim.rl_norm import obs_min_std_from_meta
 
@@ -1117,6 +1152,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         num_rays=args.num_rays,
         enable_rays=True,
         map_cache_dir=map_cache_dir,
+    )
+    exam_pad_target = compute_common_map_pad_target(exam_specs, unify_rules=True) if len(exam_specs) > 1 else None
+    staged_exam_specs = [stage_map_spec_for_device(spec, exam_pad_target) for spec in exam_specs]
+    staged_combat_exam_specs = _resize_map_specs_agents(staged_exam_specs, 2)
+    combat_exam_pad_target = (
+        compute_common_map_pad_target(staged_combat_exam_specs, unify_rules=True)
+        if len(staged_combat_exam_specs) > 1
+        else None
     )
 
     exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
@@ -1275,38 +1318,57 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 fixed_directive = bool(args.include_l1_directive)
             latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
             resume_from = latest_dir
+            pass_policy = _build_in_memory_core_policy(carried_state, latest_dir)
 
+            team_exam_extra: dict[str, Any] = {}
+            if pass_policy is not None:
+                team_exam_extra["policy"] = pass_policy
+            if exam_pad_target is not None:
+                team_exam_extra["pad_target"] = exam_pad_target
             team_exam = evaluate_cached_team_exam(
                 latest_dir,
-                exam_specs,
+                staged_exam_specs,
                 stage="level0-8v8",
                 step=result.steps_completed,
                 cfg=exam_cfg,
                 baseline_cache=baseline_cache,
                 fixed_objective_directive=fixed_directive,
+                **team_exam_extra,
             )
             _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
 
             combat_exam: dict[str, Any] | None = None
             if not args.skip_combat_exam:
+                combat_exam_extra: dict[str, Any] = {}
+                if pass_policy is not None:
+                    combat_exam_extra["policy"] = pass_policy
+                if combat_exam_pad_target is not None:
+                    combat_exam_extra["pad_target"] = combat_exam_pad_target
                 combat_exam = evaluate_cached_l0_combat_exam(
                     latest_dir,
-                    exam_specs,
+                    staged_combat_exam_specs,
                     stage="level0-combat",
                     step=result.steps_completed,
                     cfg=exam_cfg,
                     baseline_cache=baseline_cache,
                     max_ticks=args.combat_exam_ticks,
+                    **combat_exam_extra,
                 )
                 _sync_dashboard_exams(out_dir, combat_exam, extra_dashboard_dirs=args.dashboard_dir)
 
             obedience_exam: dict[str, Any] | None = None
             if args.include_l1_directive:
+                obed_exam_extra: dict[str, Any] = {}
+                if pass_policy is not None:
+                    obed_exam_extra["policy"] = pass_policy
+                if exam_pad_target is not None:
+                    obed_exam_extra["pad_target"] = exam_pad_target
                 obedience_exam = evaluate_l0_obedience_exam_entry(
                     latest_dir,
-                    exam_specs,
+                    staged_exam_specs,
                     stage="level0-obedience",
                     step=result.steps_completed,
+                    **obed_exam_extra,
                 )
                 _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
 
@@ -1328,6 +1390,11 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     step=result.steps_completed,
                     snap_dir=snap_dir,
                 )
+                replay_extra: dict[str, Any] = {}
+                if pass_policy is not None:
+                    replay_extra["policy"] = pass_policy
+                if exam_pad_target is not None:
+                    replay_extra["pad_target"] = exam_pad_target
                 proc = spawn_pass_replay_export(
                     out_dir,
                     args.maps_dir,
@@ -1336,9 +1403,10 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     episodes=args.replay_episodes,
                     keep=args.replay_keep,
                     max_ticks=args.exam_max_ticks,
-                    map_specs=exam_specs,
+                    map_specs=staged_exam_specs,
                     map_cache_dir=map_cache_dir,
                     async_write=True,
+                    **replay_extra,
                 )
                 if proc is not None:
                     replay_exports.append((ckpt_name, proc))

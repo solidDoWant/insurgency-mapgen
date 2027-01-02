@@ -1372,7 +1372,7 @@ def _eval_l0_combat_rollout_jit(
     )
 
 
-def evaluate_l0_combat_on_map(
+def _dispatch_l0_combat_on_map(
     map_spec: MapSpec,
     policy: LoadedCorePolicy | None,
     *,
@@ -1397,8 +1397,8 @@ def evaluate_l0_combat_on_map(
     long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
     pitch_stop_prob: float = 0.0,
     pad_target: CommonMapPadTarget | None = None,
-) -> CoreExamMetrics:
-    """Evaluate a policy or baseline in the pure-JAX L0 1v1 combat duel env on ``map_spec``."""
+) -> _ExamBatchOut:
+    """Enqueue one L0 1v1 combat duel rollout asynchronously on device without blocking on D2H."""
     if mode not in _VALID_EXAM_MODES:
         raise ValueError(f"Unsupported exam mode {mode!r}; expected one of {sorted(_VALID_EXAM_MODES)}")
     _validate_controlled_agent(controlled_agent, map_spec.config.caps.agents)
@@ -1445,7 +1445,7 @@ def evaluate_l0_combat_on_map(
     is_baseline = mode != "policy"
     staged_spec = stage_map_spec_for_device(map_spec, pad_target)
     try:
-        batch_out = _eval_l0_combat_rollout_jit(
+        return _eval_l0_combat_rollout_jit(
             key,
             staged_spec.tables,
             policy_params,
@@ -1479,9 +1479,63 @@ def evaluate_l0_combat_on_map(
             deterministic=True if is_baseline else cfg.deterministic,
             baseline_kind=jnp.int32(_BASELINE_KIND_MAP[mode]) if is_baseline else None,
         )
-        return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
     finally:
         del staged_spec
+
+
+def evaluate_l0_combat_on_map(
+    map_spec: MapSpec,
+    policy: LoadedCorePolicy | None,
+    *,
+    cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
+    lower_policy: LoadedCorePolicy | None = None,
+    mode: ExamMode = "policy",
+    controlled_agent: int = 0,
+    num_allies: int | None = 0,
+    num_enemies: int | None = 1,
+    engagement_range: tuple[float, float] = _DEFAULT_ENGAGEMENT_RANGE,
+    max_ticks: int = 300,
+    damage_reward_scale: float = 0.01,
+    kill_reward: float = 1.0,
+    death_penalty: float = -0.25,
+    team_damage_penalty: float = -0.01,
+    team_kill_penalty: float = -0.5,
+    aim_jitter_deg: float = 20.0,
+    enemy_spawn_jitter: float = 16.0,
+    off_axis_prob: float = 0.5,
+    occluded_prob: float = 0.25,
+    low_ammo_prob: float = _DEFAULT_LOW_AMMO_PROB,
+    long_range_prob: float = _DEFAULT_LONG_RANGE_PROB,
+    pitch_stop_prob: float = 0.0,
+    pad_target: CommonMapPadTarget | None = None,
+) -> CoreExamMetrics:
+    """Evaluate a policy or baseline in the pure-JAX L0 1v1 combat duel env on ``map_spec``."""
+    batch_out = _dispatch_l0_combat_on_map(
+        map_spec,
+        policy,
+        cfg=cfg,
+        lower_policy=lower_policy,
+        mode=mode,
+        controlled_agent=controlled_agent,
+        num_allies=num_allies,
+        num_enemies=num_enemies,
+        engagement_range=engagement_range,
+        max_ticks=max_ticks,
+        damage_reward_scale=damage_reward_scale,
+        kill_reward=kill_reward,
+        death_penalty=death_penalty,
+        team_damage_penalty=team_damage_penalty,
+        team_kill_penalty=team_kill_penalty,
+        aim_jitter_deg=aim_jitter_deg,
+        enemy_spawn_jitter=enemy_spawn_jitter,
+        off_axis_prob=off_axis_prob,
+        occluded_prob=occluded_prob,
+        low_ammo_prob=low_ammo_prob,
+        long_range_prob=long_range_prob,
+        pitch_stop_prob=pitch_stop_prob,
+        pad_target=pad_target,
+    )
+    return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
 
 
 def evaluate_l0_directive_on_map(
@@ -1985,7 +2039,7 @@ def _eval_l0_obedience_rollout_jit(
     )
 
 
-def evaluate_l0_obedience_on_map(
+def _dispatch_l0_obedience_on_map(
     map_spec: MapSpec,
     policy: LoadedCorePolicy,
     *,
@@ -1998,8 +2052,8 @@ def evaluate_l0_obedience_on_map(
     seed: int = 42,
     deterministic: bool = True,
     pad_target: CommonMapPadTarget | None = None,
-) -> L0ObedienceMetrics:
-    """Evaluate standalone L0 directive, typed-utility, and pickup obedience on one ``MapSpec``."""
+) -> tuple[_L0ObedienceBatchOut, int, bool]:
+    """Enqueue one L0 obedience rollout asynchronously on device without blocking on D2H."""
     _validate_controlled_agent(controlled_agent, map_spec.config.caps.agents)
     resolved_ep = cfg.episodes_per_map if cfg is not None else int(episodes_per_map)
     resolved_ticks = cfg.max_ticks if cfg is not None else int(max_ticks)
@@ -2042,9 +2096,18 @@ def evaluate_l0_obedience_on_map(
             deterministic=resolved_det,
             policy_meta=policy_meta,
         )
-        host_out: _L0ObedienceBatchOut = jax.device_get(batch_out)
+        return batch_out, resolved_ep, enable_pickups
     finally:
         del staged_spec
+
+
+def _l0_obedience_metrics_from_host_out(
+    host_out: _L0ObedienceBatchOut,
+    *,
+    episodes: int,
+    enable_pickups: bool,
+) -> L0ObedienceMetrics:
+    """Summarize one host-transferred ``_L0ObedienceBatchOut`` into :class:`L0ObedienceMetrics`."""
     move_prog = float(np.sum(np.asarray(host_out.move_progress_u, dtype=np.float32)))
     active_win = float(np.sum(np.asarray(host_out.active_windows, dtype=np.float32)))
     move_hist = np.asarray(host_out.move_angle_hist, dtype=np.int32)
@@ -2065,11 +2128,43 @@ def evaluate_l0_obedience_on_map(
         utility_wrong_kind_rate=util_wrong / util_ord if util_ord > 0.0 else 0.0,
         utility_uncommanded_rate=util_uncomm / no_util_ord if no_util_ord > 0.0 else 0.0,
         pickup_completion_rate=pk_comp / pk_ord if (enable_pickups and pk_ord > 0.0) else 0.0,
-        episodes=int(resolved_ep),
+        episodes=int(episodes),
         active_windows=round(active_win),
         utility_order_windows=round(util_ord),
         pickup_orders=round(pk_ord),
     )
+
+
+def evaluate_l0_obedience_on_map(
+    map_spec: MapSpec,
+    policy: LoadedCorePolicy,
+    *,
+    cfg: CoreExamConfig | None = None,
+    episodes_per_map: int = 16,
+    max_ticks: int = 300,
+    directive_renew_ticks: int = 60,
+    pickup_order_prob: float = 0.25,
+    controlled_agent: int = 0,
+    seed: int = 42,
+    deterministic: bool = True,
+    pad_target: CommonMapPadTarget | None = None,
+) -> L0ObedienceMetrics:
+    """Evaluate standalone L0 directive, typed-utility, and pickup obedience on one ``MapSpec``."""
+    batch_out, resolved_ep, enable_pickups = _dispatch_l0_obedience_on_map(
+        map_spec,
+        policy,
+        cfg=cfg,
+        episodes_per_map=episodes_per_map,
+        max_ticks=max_ticks,
+        directive_renew_ticks=directive_renew_ticks,
+        pickup_order_prob=pickup_order_prob,
+        controlled_agent=controlled_agent,
+        seed=seed,
+        deterministic=deterministic,
+        pad_target=pad_target,
+    )
+    host_out: _L0ObedienceBatchOut = jax.device_get(batch_out)
+    return _l0_obedience_metrics_from_host_out(host_out, episodes=resolved_ep, enable_pickups=enable_pickups)
 
 
 def evaluate_l0_obedience_exam(
@@ -2083,14 +2178,19 @@ def evaluate_l0_obedience_exam(
     controlled_agent: int = 0,
     seed: int = 42,
     deterministic: bool = True,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> L0ObedienceMetrics:
     """Run a deterministic L0 directive obedience exam across ``map_specs`` and aggregate metrics."""
     if len(map_specs) == 0:
         raise ValueError("map_specs must be non-empty")
     resolved_policy = load_core_policy(policy) if isinstance(policy, Path) else policy
-    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
-    per_map = [
-        evaluate_l0_obedience_on_map(
+    resolved_pad_target = (
+        pad_target
+        if pad_target is not None
+        else (compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None)
+    )
+    dispatched = [
+        _dispatch_l0_obedience_on_map(
             map_spec,
             resolved_policy,
             episodes_per_map=episodes_per_map,
@@ -2100,9 +2200,14 @@ def evaluate_l0_obedience_exam(
             controlled_agent=controlled_agent,
             seed=seed + idx,
             deterministic=deterministic,
-            pad_target=pad_target,
+            pad_target=resolved_pad_target,
         )
         for idx, map_spec in enumerate(map_specs)
+    ]
+    host_outs: list[_L0ObedienceBatchOut] = jax.device_get([batch_out for batch_out, _, _ in dispatched])
+    per_map = [
+        _l0_obedience_metrics_from_host_out(host_out, episodes=ep, enable_pickups=en_pk)
+        for host_out, (_, ep, en_pk) in zip(host_outs, dispatched, strict=True)
     ]
     total_ep = sum(m.episodes for m in per_map)
     total_win = sum(m.active_windows for m in per_map)

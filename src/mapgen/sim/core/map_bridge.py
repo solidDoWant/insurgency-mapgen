@@ -1175,14 +1175,75 @@ def pad_single_map_spec(
     return spec._replace(tables=new_tables, config=new_cfg, rules=new_rules, source_digest=orig_digest)
 
 
+def _tables_on_device(tables: SimStaticTables, target_dev: jax.Device) -> bool:
+    """Return True when every array leaf in ``tables`` is a ``jax.Array`` already on ``target_dev``."""
+    leaves = jax.tree_util.tree_leaves(tables)
+    return bool(leaves) and all(isinstance(leaf, jax.Array) and leaf.devices() == {target_dev} for leaf in leaves)
+
+
+def _spec_matches_pad_target(spec: MapSpec, pad_target: CommonMapPadTarget) -> bool:
+    """Return True when ``spec`` already satisfies ``pad_target`` caps, table shapes, BVH, and rules."""
+    t = spec.tables
+    c = pad_target.caps
+    required_ok = (
+        spec.config.caps == c
+        and tuple(t.area_centers.shape) == (c.areas, 3)
+        and tuple(t.area_rects.shape) == (c.areas, 4)
+        and tuple(t.area_heights.shape) == (c.areas, 2)
+        and tuple(t.edge_src.shape) == (c.edges,)
+        and tuple(t.edge_dst.shape) == (c.edges,)
+        and tuple(t.edge_flags.shape) == (c.edges,)
+        and tuple(t.walk_next.shape) == (c.areas, c.areas)
+        and tuple(t.walk_dist.shape) == (c.areas, c.areas)
+    )
+    if not required_ok:
+        return False
+    for attr, target_shape in pad_target.optional_field_shapes:
+        val = getattr(t, attr)
+        if (val is None and attr == "foliage_spheres") or (val is not None and tuple(val.shape) != target_shape):
+            return False
+    bvh = t.sight_bvh
+    if (
+        pad_target.sight_bvh_shape is not None
+        and bvh is not None
+        and (int(bvh.bmin.shape[0]), int(bvh.leaf_v0.shape[0]), int(bvh.leaf_v0.shape[1])) != pad_target.sight_bvh_shape
+    ):
+        return False
+    ur = pad_target.unified_rules
+    if ur is not None:
+        can_unify_cache = t.objective_zones is not None and int(t.objective_zones.shape[-1]) >= 5
+        if spec.rules.num_stages != ur.num_stages or (
+            can_unify_cache and spec.rules.stage_is_cache != ur.stage_is_cache
+        ):
+            return False
+    return True
+
+
+def _is_map_spec_staged_for_device(
+    spec: MapSpec,
+    pad_target: CommonMapPadTarget | None,
+    target_dev: jax.Device,
+) -> bool:
+    """Return True when ``spec.tables`` is already on ``target_dev`` and matches ``pad_target``."""
+    return _tables_on_device(spec.tables, target_dev) and (
+        pad_target is None or _spec_matches_pad_target(spec, pad_target)
+    )
+
+
 def stage_map_spec_for_device(
     spec: MapSpec,
     pad_target: CommonMapPadTarget | None = None,
     *,
     device: jax.Device | None = None,
 ) -> MapSpec:
-    """Stage one :class:`MapSpec` onto ``device`` (default accelerator), lazily padding when ``pad_target`` is set."""
+    """Stage one :class:`MapSpec` onto ``device`` (default accelerator), lazily padding when ``pad_target`` is set.
+
+    Returns ``spec`` unchanged (zero-copy no-op) when ``spec.tables`` is already resident on
+    ``device`` and already matches ``pad_target``.
+    """
     target_dev = jax.devices()[0] if device is None else device
+    if _is_map_spec_staged_for_device(spec, pad_target, target_dev):
+        return spec
     if pad_target is None:
         return spec._replace(tables=jax.device_put(spec.tables, target_dev))
     return pad_single_map_spec(spec, pad_target, device=target_dev)
