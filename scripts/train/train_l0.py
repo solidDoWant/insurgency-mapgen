@@ -484,6 +484,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--use-enemy-ste-top1",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Use Straight-Through Estimator hard top-1 attention on Head 0 of EnemySetEncoder "
+            "while keeping Head 1 soft for secondary-threat context (default: False)."
+        ),
+    )
+    parser.add_argument(
         "--action-mean-hinge-coef",
         type=float,
         default=0.01,
@@ -645,6 +654,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "use_bf16": bool(args.use_bf16),
             "optimizer_mode": str(args.optimizer_mode),
             "use_enemy_qk_norm_gate": bool(args.use_enemy_qk_norm_gate),
+            "use_enemy_ste_top1": bool(args.use_enemy_ste_top1),
             "use_encoder_rmsnorm_silu": bool(args.use_encoder_rmsnorm_silu),
             "mup_base_width": int(args.mup_base_width) if args.mup_base_width is not None else None,
             "seed": int(args.seed),
@@ -1309,6 +1319,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     optimizer_mode=args.optimizer_mode,
                     scale_enemy_slot_features=args.scale_enemy_slot_features,
                     use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
+                    use_enemy_ste_top1=args.use_enemy_ste_top1,
                     use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
                     mup_base_width=args.mup_base_width,
                     num_agents=stage_num_agents,
@@ -1390,6 +1401,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     optimizer_mode=args.optimizer_mode,
                     scale_enemy_slot_features=args.scale_enemy_slot_features,
                     use_enemy_qk_norm_gate=args.use_enemy_qk_norm_gate,
+                    use_enemy_ste_top1=args.use_enemy_ste_top1,
                     use_encoder_rmsnorm_silu=args.use_encoder_rmsnorm_silu,
                     mup_base_width=args.mup_base_width,
                     num_agents=resolved_train_num_agents,

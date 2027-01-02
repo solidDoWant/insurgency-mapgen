@@ -420,6 +420,17 @@ def enemy_qk_norm_gate_from_meta(meta: Mapping[str, Any]) -> bool:
     return False
 
 
+def enemy_ste_top1_from_meta(meta: Mapping[str, Any]) -> bool:
+    """Resolve ``use_enemy_ste_top1`` from checkpoint ``extra_meta`` or ``config``."""
+    extra = meta.get("extra_meta")
+    if isinstance(extra, Mapping) and isinstance(extra.get("use_enemy_ste_top1"), bool):
+        return bool(extra["use_enemy_ste_top1"])
+    cfg = meta.get("config")
+    if isinstance(cfg, Mapping) and isinstance(cfg.get("use_enemy_ste_top1"), bool):
+        return bool(cfg["use_enemy_ste_top1"])
+    return False
+
+
 def encoder_rmsnorm_silu_from_meta(meta: Mapping[str, Any]) -> bool:
     """Resolve ``use_encoder_rmsnorm_silu`` from checkpoint ``extra_meta`` or ``config``."""
     extra = meta.get("extra_meta")
@@ -613,6 +624,8 @@ def _write_core_checkpoint_snapshot(path: Path, snapshot: _CoreCheckpointSnapsho
             required_features.append("use_encoder_rmsnorm_silu")
         if enemy_qk_norm_gate_from_meta(meta):
             required_features.append("use_enemy_qk_norm_gate")
+        if enemy_ste_top1_from_meta(meta):
+            required_features.append("use_enemy_ste_top1")
         if scale_enemy_slot_features_from_meta(meta):
             required_features.append("scale_enemy_slot_features")
         meta["required_features"] = required_features
@@ -785,6 +798,10 @@ def _validate_resume_arch_config(
     exp_qk = bool(getattr(expected_config, "use_enemy_qk_norm_gate", False))
     if ckpt_qk != exp_qk:
         mismatches.append(f"use_enemy_qk_norm_gate (checkpoint={ckpt_qk}, active={exp_qk})")
+    ckpt_ste = enemy_ste_top1_from_meta(meta)
+    exp_ste = bool(getattr(expected_config, "use_enemy_ste_top1", False))
+    if ckpt_ste != exp_ste:
+        mismatches.append(f"use_enemy_ste_top1 (checkpoint={ckpt_ste}, active={exp_ste})")
     ckpt_scale = scale_enemy_slot_features_from_meta(meta)
     exp_scale = bool(getattr(expected_config, "scale_enemy_slot_features", False))
     if ckpt_scale != exp_scale:
@@ -969,6 +986,7 @@ def _make_policy_act_fn(
     categorical_action_slices = categorical_action_slices_from_meta(meta)
     enemy_set_k, enemy_slot_dim, enemy_set_start = enemy_set_spec_from_meta(meta)
     use_enemy_qk_norm_gate = enemy_qk_norm_gate_from_meta(meta)
+    use_enemy_ste_top1 = enemy_ste_top1_from_meta(meta)
     scale_enemy_slot_features = scale_enemy_slot_features_from_meta(meta)
     use_encoder_rmsnorm_silu = encoder_rmsnorm_silu_from_meta(meta)
     mup_base_width = mup_base_width_from_meta(meta)
@@ -1026,6 +1044,7 @@ def _make_policy_act_fn(
             use_enemy_qk_norm_gate=use_enemy_qk_norm_gate,
             use_encoder_rmsnorm_silu=use_encoder_rmsnorm_silu,
             scale_enemy_slot_features=scale_enemy_slot_features,
+            use_enemy_ste_top1=use_enemy_ste_top1,
         )
         next_hidden_b, feat_b = cast(tuple[jax.Array, jax.Array], gru.apply(params.gru, hidden_b, enc, done_b))
         pi_proj_b = feat_b @ params.pi_w
@@ -1086,6 +1105,7 @@ __all__ = [
     "encoder_rmsnorm_silu_from_meta",
     "enemy_qk_norm_gate_from_meta",
     "enemy_set_spec_from_meta",
+    "enemy_ste_top1_from_meta",
     "load_core_checkpoint",
     "load_core_policy",
     "mup_base_width_from_meta",

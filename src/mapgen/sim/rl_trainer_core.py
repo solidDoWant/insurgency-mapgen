@@ -125,6 +125,7 @@ class TrainerConfig:
     enemy_set_start: int | None = None
     scale_enemy_slot_features: bool = False
     use_enemy_qk_norm_gate: bool = False
+    use_enemy_ste_top1: bool = False
     use_encoder_rmsnorm_silu: bool = False
     optimizer_mode: OptimizerMode = "adam"
     mup_base_width: int | None = None
@@ -418,6 +419,7 @@ def encode_enemy_set(
     use_qk_norm_gate: bool = False,
     rms_norm_output: bool = False,
     scale_enemy_slot_features: bool = False,
+    use_enemy_ste_top1: bool = False,
 ) -> jax.Array:
     """Permutation-invariant multi-head cross-attention over ``enemy_slots[..., K, D_slot]``.
 
@@ -458,6 +460,15 @@ def encode_enemy_set(
     masked_scores = jnp.where(mask_hk, scores, jnp.float32(-1e9))
     weights = jax.nn.softmax(masked_scores, axis=-1)
     weights = jnp.where(mask_hk, weights, jnp.float32(0.0))
+    if use_enemy_ste_top1:
+        w_soft_0 = weights[..., 0, :]
+        w_hard_0 = jax.nn.one_hot(
+            jnp.argmax(masked_scores[..., 0, :], axis=-1),
+            k_slots,
+            dtype=w_soft_0.dtype,
+        ) * any_present.astype(w_soft_0.dtype)
+        w_head0 = w_soft_0 + jax.lax.stop_gradient(w_hard_0 - w_soft_0)
+        weights = weights.at[..., 0, :].set(w_head0)
 
     pooled_heads = jnp.einsum("...hk,...khd->...hd", weights.astype(dtype), v)
     if use_qk_norm_gate and attn.gate_w is not None and attn.gate_b is not None:
@@ -482,6 +493,7 @@ def encode_actor_critic_obs(
     use_enemy_qk_norm_gate: bool = False,
     use_encoder_rmsnorm_silu: bool = False,
     scale_enemy_slot_features: bool = False,
+    use_enemy_ste_top1: bool = False,
 ) -> jax.Array:
     """Encode flat observations with optional 2-head cross-attention over visible enemy slots."""
 
@@ -513,6 +525,7 @@ def encode_actor_critic_obs(
         use_qk_norm_gate=use_enemy_qk_norm_gate,
         rms_norm_output=use_encoder_rmsnorm_silu,
         scale_enemy_slot_features=scale_enemy_slot_features,
+        use_enemy_ste_top1=use_enemy_ste_top1,
     )
     return jnp.concatenate([self_h, enemy_ctx], axis=-1)
 
@@ -758,6 +771,7 @@ class RecurrentActorCritic:
             use_enemy_qk_norm_gate=self.config.use_enemy_qk_norm_gate,
             use_encoder_rmsnorm_silu=self.config.use_encoder_rmsnorm_silu,
             scale_enemy_slot_features=self.config.scale_enemy_slot_features,
+            use_enemy_ste_top1=self.config.use_enemy_ste_top1,
         )
 
     def _pi_raw(self, params: ActorCriticParams, feat: jax.Array) -> jax.Array:

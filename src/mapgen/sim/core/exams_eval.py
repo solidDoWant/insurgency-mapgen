@@ -49,6 +49,7 @@ from mapgen.sim.core.checkpoint import (
     encoder_rmsnorm_silu_from_meta,
     enemy_qk_norm_gate_from_meta,
     enemy_set_spec_from_meta,
+    enemy_ste_top1_from_meta,
     load_core_policy,
     mup_base_width_from_meta,
     scale_enemy_slot_features_from_meta,
@@ -180,6 +181,7 @@ class _PolicyStaticMeta:
     enemy_set_start: int | None = None
     scale_enemy_slot_features: bool = False
     use_enemy_qk_norm_gate: bool = False
+    use_enemy_ste_top1: bool = False
     use_encoder_rmsnorm_silu: bool = False
     mup_base_width: int | None = None
 
@@ -391,6 +393,7 @@ def _extract_policy_meta(policy: LoadedCorePolicy) -> _PolicyStaticMeta:
         enemy_set_start=enemy_set_start,
         scale_enemy_slot_features=scale_enemy_slot_features_from_meta(meta),
         use_enemy_qk_norm_gate=enemy_qk_norm_gate_from_meta(meta),
+        use_enemy_ste_top1=enemy_ste_top1_from_meta(meta),
         use_encoder_rmsnorm_silu=encoder_rmsnorm_silu_from_meta(meta),
         mup_base_width=mup_base_width_from_meta(meta),
     )
@@ -500,6 +503,7 @@ def _eval_policy_step(
         use_enemy_qk_norm_gate=p_meta.use_enemy_qk_norm_gate,
         use_encoder_rmsnorm_silu=p_meta.use_encoder_rmsnorm_silu,
         scale_enemy_slot_features=p_meta.scale_enemy_slot_features,
+        use_enemy_ste_top1=p_meta.use_enemy_ste_top1,
     )
     next_hidden, feat = fused_gru_step(p.gru, hidden_b, enc, done_b)
     pi_proj = feat @ p.pi_w
