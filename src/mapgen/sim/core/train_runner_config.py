@@ -123,21 +123,22 @@ DEFAULT_STRIDES: Final[dict[CoreLevel, int]] = {
     "level2": 10,
 }
 
-# Negative logit bias on rare trigger channels (jump=7, slide=8, fire=9, reload=10,
-# throw_underhand=13) and strong keep bias on the 4-way weapon_slot categorical head
-# (keep=14: +2.0, primary=15: -0.5, secondary=16: -2.5, knife=17: -2.5 -> ~90.6% keep,
+# Negative logit bias on rare trigger channels (jump=9, slide=10, fire=11, reload=12,
+# throw_underhand=15) and strong keep bias on the 4-way weapon_slot categorical head
+# (keep=16: +2.0, primary=17: -0.5, secondary=18: -2.5, knife=19: -2.5 -> ~90.6% keep,
 # ~7.4% primary, ~1.0% secondary, ~1.0% knife) so untrained policies keep their gun ready
 # >80% of the time at init instead of thrashing between secondary/knife every second.
-# Channel 12 (deploy_ordered_utility) is intentionally left at 0.0 because it is already strictly
+# Channels 4..6 (3-way stance: stand, crouch, prone) are left at 0.0 for a uniform ~1/3 prior.
+# Channel 14 (deploy_ordered_utility) is intentionally left at 0.0 because it is already strictly
 # masked to 0 whenever L1 has not ordered a utility, letting L0 explore obeying L1's utility
 # orders at 50/50 when an order is active.
-ACTION_RELOAD_INDEX: Final[int] = 10
-_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({7, 8, 9, 10, 13})
+ACTION_RELOAD_INDEX: Final[int] = 12
+_RARE_TRIGGER_CHANNELS: Final[frozenset[int]] = frozenset({9, 10, 11, 12, 15})
 _WEAPON_SLOT_INIT_BIASES: Final[dict[int, float]] = {
-    14: 2.0,  # keep (~90.6%)
-    15: -0.5,  # primary (~7.4%)
-    16: -2.5,  # secondary (~1.0%)
-    17: -2.5,  # knife (~1.0%)
+    16: 2.0,  # keep (~90.6%)
+    17: -0.5,  # primary (~7.4%)
+    18: -2.5,  # secondary (~1.0%)
+    19: -2.5,  # knife (~1.0%)
 }
 _L1_RARE_UTILITY_CHANNELS: Final[frozenset[int]] = frozenset(range(5, L1_ACTION_DIM))
 _RARE_TRIGGER_INIT_BIAS: Final[float] = -1.5
@@ -174,7 +175,7 @@ def default_flat_action_init_bias(
     weapon_biases = (
         _WEAPON_SLOT_INIT_BIASES
         if weapon_keep_init_bias is None
-        else {**_WEAPON_SLOT_INIT_BIASES, 14: float(weapon_keep_init_bias)}
+        else {**_WEAPON_SLOT_INIT_BIASES, 16: float(weapon_keep_init_bias)}
     )
     return tuple(
         weapon_biases.get(idx, _RARE_TRIGGER_INIT_BIAS if idx in _RARE_TRIGGER_CHANNELS else 0.0)

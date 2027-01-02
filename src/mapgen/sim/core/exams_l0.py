@@ -22,6 +22,9 @@ from mapgen.sim.core.adapters import (
     DEFAULT_PICKUP_REWARD,
     DEFAULT_PICKUP_SPAWN_RADIUS,
     FLAT_ACTION_DIM,
+    FLAT_DEPLOY_UTILITY_IDX,
+    FLAT_FIRE_IDX,
+    FLAT_RELOAD_IDX,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     PICKUP_ACTION_DIM,
     NpcPolicyFn,
@@ -266,7 +269,7 @@ def _compute_loaded_reload_penalty(
         & (prev_clip > jnp.int16(0))
         & (prev_reload == jnp.int8(RELOAD_NONE))
         & (next_reload == jnp.int8(RELOAD_NONE))
-        & (act_f[..., 10] > jnp.float32(0.0))
+        & (act_f[..., FLAT_RELOAD_IDX] > jnp.float32(0.0))
     )
     wt = (
         tables.weapon_tables
@@ -331,7 +334,7 @@ def _empty_reload_and_dry_fire_shaping(
         & (prev_clip <= jnp.int16(0))
         & has_spare
         & (prev_reload == jnp.int8(RELOAD_NONE))
-        & (act_f[..., 9] > jnp.float32(0.0))
+        & (act_f[..., FLAT_FIRE_IDX] > jnp.float32(0.0))
     )
     rounds_fired = jnp.where(
         alive & same_slot & (prev_reload == jnp.int8(RELOAD_NONE)) & (next_reload == jnp.int8(RELOAD_NONE)),
@@ -374,7 +377,7 @@ def _empty_reload_and_dry_fire_shaping(
     )
     empty_gun_idle = gun_empty_idle | knife_empty_idle
     if ordered_utility_kind is not None:
-        deploy_req = act_f[..., 12] > jnp.float32(0.0)
+        deploy_req = act_f[..., FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(0.0)
         ord_k = jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
         if n_att is not None and ord_k.ndim == 1:
             ord_k = ord_k.reshape((batch_size, n_att))

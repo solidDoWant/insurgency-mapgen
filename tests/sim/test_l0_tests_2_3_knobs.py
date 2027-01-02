@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim.core.adapters import FLAT_ACTION_DIM, make_level0_env_from_map_spec
+from mapgen.sim.core.adapters import FLAT_ACTION_DIM, FLAT_RELOAD_IDX, make_level0_env_from_map_spec
 from mapgen.sim.core.ballistics import (
     RELOAD_DRY,
     RELOAD_LOW_AMMO,
@@ -367,7 +367,7 @@ def test_penalize_all_loaded_reloads_parity_and_zero_weapon_switch_bias() -> Non
             weapon=base_w._replace(ammo_in_clip=next_clip, reload_kind=next_rk, slot=next_slot),
         )
     )
-    act = jnp.zeros((10, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 10].set(1.0)
+    act = jnp.zeros((10, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_RELOAD_IDX].set(1.0)
 
     rew_default = np.asarray(
         jax.device_get(
@@ -433,7 +433,7 @@ def test_penalize_all_loaded_reloads_parity_and_zero_weapon_switch_bias() -> Non
     top_clip = st_def.agents.weapon.ammo_in_clip + jnp.int16(1)
     st_def = st_def._replace(agents=st_def.agents._replace(weapon=st_def.agents.weapon._replace(ammo_in_clip=top_clip)))
     st_all = st_all._replace(agents=st_all.agents._replace(weapon=st_all.agents.weapon._replace(ammo_in_clip=top_clip)))
-    reload_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 10].set(1.0)
+    reload_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_RELOAD_IDX].set(1.0)
 
     next_def, out_def = jax.jit(step_def)(jax.random.PRNGKey(30), st_def, reload_act, map_spec.tables)
     next_all, out_all = jax.jit(step_all)(jax.random.PRNGKey(30), st_all, reload_act, map_spec.tables)

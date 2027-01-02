@@ -10,8 +10,14 @@ from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core.adapters import (
     ACTION_LAYOUT_VERSION,
     FLAT_ACTION_DIM,
+    FLAT_DEPLOY_UTILITY_IDX,
+    FLAT_FIRE_IDX,
+    FLAT_SIDERAIL_IDX,
+    FLAT_STANCE_SLICE,
+    FLAT_WEAPON_SLOT_SLICE,
     LEGACY_V2_ACTION_LAYOUT_VERSION,
     LEGACY_V3_ACTION_LAYOUT_VERSION,
+    LEGACY_V4_ACTION_LAYOUT_VERSION,
     decode_flat_action,
     decode_flat_action_for_layout,
     decode_per_agent_flat_actions,
@@ -125,7 +131,7 @@ def test_obs_layout_constants_and_width() -> None:
     assert OBS_FRAG_STOCK_IDX == 35
     assert OBS_THROW_BUSY_IDX == 36
     assert TEAMMATE_OBS_DIM == 20
-    assert FLAT_ACTION_DIM == 19
+    assert FLAT_ACTION_DIM == 21
 
     for rays in (0, 16, 32):
         caps = BucketCaps(rays=rays)
@@ -147,13 +153,15 @@ def test_obs_layout_constants_and_width() -> None:
 
     bias = default_flat_action_init_bias()
     assert len(bias) == FLAT_ACTION_DIM
-    assert bias[12] == 0.0
-    assert bias[14] == 2.0  # keep (~90.6%)
-    assert bias[15] == -0.5  # primary (~7.4%)
-    assert bias[16] == -2.5  # secondary (~1.0%)
-    assert bias[17] == -2.5  # knife (~1.0%)
-    assert bias[18] == 0.0  # siderail
-    slot_probs = np.asarray(jax.nn.softmax(jnp.asarray(bias[14:18], dtype=jnp.float32)))
+    assert bias[FLAT_STANCE_SLICE[0] : FLAT_STANCE_SLICE[1]] == (0.0, 0.0, 0.0)
+    assert bias[FLAT_DEPLOY_UTILITY_IDX] == 0.0
+    w0, w1 = FLAT_WEAPON_SLOT_SLICE
+    assert bias[w0] == 2.0  # keep (~90.6%)
+    assert bias[w0 + 1] == -0.5  # primary (~7.4%)
+    assert bias[w0 + 2] == -2.5  # secondary (~1.0%)
+    assert bias[w0 + 3] == -2.5  # knife (~1.0%)
+    assert bias[FLAT_SIDERAIL_IDX] == 0.0  # siderail
+    slot_probs = np.asarray(jax.nn.softmax(jnp.asarray(bias[w0:w1], dtype=jnp.float32)))
     assert slot_probs[0] > 0.85  # keep strongly favored at init
     assert slot_probs[2] < 0.02  # secondary rare
     assert slot_probs[3] < 0.02  # knife rare
@@ -473,8 +481,14 @@ def test_flat_action_switch_slot_and_light_on() -> None:
     )
     s0 = state._replace(agents=agents, gear=gear)
 
-    # 4-way weapon_slot choice 2 (idx 16) -> switch to slot 1; action idx 18 > 0 -> light ON.
-    flat_to_sec = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 16].set(1.0).at[0, 18].set(0.5)
+    # 4-way weapon_slot choice 2 -> switch to slot 1; siderail > 0 -> light ON.
+    flat_to_sec = (
+        jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32)
+        .at[0, FLAT_WEAPON_SLOT_SLICE[0] + 2]
+        .set(1.0)
+        .at[0, FLAT_SIDERAIL_IDX]
+        .set(0.5)
+    )
     act_sec = decode_flat_action(flat_to_sec, 1, 2, controlled_agent=0)
     assert int(act_sec.combat.switch_slot[0, 0]) == 1
     assert int(act_sec.combat.switch_slot[0, 1]) == NO_INDEX
@@ -503,7 +517,13 @@ def test_flat_action_switch_slot_and_light_on() -> None:
             weapon=s1.agents.weapon._replace(draw_timer=jnp.zeros_like(s1.agents.weapon.draw_timer))
         )
     )
-    flat_to_pri = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 15].set(1.0).at[0, 18].set(-0.5)
+    flat_to_pri = (
+        jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32)
+        .at[0, FLAT_WEAPON_SLOT_SLICE[0] + 1]
+        .set(1.0)
+        .at[0, FLAT_SIDERAIL_IDX]
+        .set(-0.5)
+    )
     act_pri = decode_flat_action(flat_to_pri, 1, 2, controlled_agent=0)
     assert int(act_pri.combat.switch_slot[0, 0]) == 0
     s2, out2 = sim_step(jax.random.PRNGKey(11), s1_ready, act_pri, tables, cfg, max_ticks=100)
@@ -519,9 +539,9 @@ def test_flat_action_switch_slot_and_light_on() -> None:
 
 
 def test_per_agent_decoder_and_level0_env_spec() -> None:
-    # All-zero weapon_slot keeps current slot; choice 2 (idx 16) switches to secondary; idx 18 toggles siderail.
+    # All-zero weapon_slot keeps current slot; choice 2 switches to secondary; siderail toggles light.
     per_agent = jnp.zeros((1, 2, FLAT_ACTION_DIM), dtype=jnp.float32)
-    per_agent = per_agent.at[0, 1, 16].set(1.0).at[0, 1, 18].set(0.2)
+    per_agent = per_agent.at[0, 1, FLAT_WEAPON_SLOT_SLICE[0] + 2].set(1.0).at[0, 1, FLAT_SIDERAIL_IDX].set(0.2)
     decoded_pa = decode_per_agent_flat_actions(per_agent)
     assert int(decoded_pa.combat.switch_slot[0, 0]) == NO_INDEX
     assert int(decoded_pa.combat.switch_slot[0, 1]) == 1
@@ -583,12 +603,16 @@ def test_knife_obs_encoding_enemy_props_layout_decoder_and_empty_gun_gating() ->
     assert int(act_v2.ordnance.throw_kind[0, 0]) == 2
 
     raw_v4 = jnp.zeros((1, 20), dtype=jnp.float32).at[0, 17].set(1.0)
-    act_v4 = decode_flat_action_for_layout(raw_v4, 1, 2, action_layout_version=ACTION_LAYOUT_VERSION)
+    act_v4 = decode_flat_action_for_layout(raw_v4, 1, 2, action_layout_version=LEGACY_V4_ACTION_LAYOUT_VERSION)
     assert int(act_v4.combat.switch_slot[0, 0]) == WEAPON_SLOT_KNIFE
+
+    raw_v5 = jnp.zeros((1, 22), dtype=jnp.float32).at[0, FLAT_WEAPON_SLOT_SLICE[0] + 3].set(1.0)
+    act_v5 = decode_flat_action_for_layout(raw_v5, 1, 2, action_layout_version=ACTION_LAYOUT_VERSION)
+    assert int(act_v5.combat.switch_slot[0, 0]) == WEAPON_SLOT_KNIFE
 
     # 4. Dry-fire penalty does NOT trigger while holding the knife, while empty-gun idle
     # still charges when the stowed primary is empty with spare ammo (and is 0 when loaded).
-    fire_act = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 9].set(1.0)
+    fire_act = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, FLAT_FIRE_IDX].set(1.0)
     pen_gun = float(_empty_reload_and_dry_fire_shaping(st, st, fire_act, controlled_agent=0)[0])
     pen_knife_empty = float(_empty_reload_and_dry_fire_shaping(st, st, fire_act, controlled_agent=2)[0])
     np.testing.assert_allclose(pen_gun, float(_DRY_FIRE_PENALTY + _EMPTY_GUN_IDLE_COST), atol=1e-6)

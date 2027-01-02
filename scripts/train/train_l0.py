@@ -498,7 +498,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help=(
-            "Optional override for initial actor bias on weapon_slot keep logit (channel 14; "
+            "Optional override for initial actor bias on weapon_slot keep logit (channel 16; "
             "default: None = built-in +2.0)."
         ),
     )

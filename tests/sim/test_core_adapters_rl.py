@@ -30,6 +30,7 @@ from mapgen.sim.core import (
     obs_dim,
     partial_control_obs_dim,
 )
+from mapgen.sim.core.adapters import FLAT_DEPLOY_UTILITY_IDX, FLAT_FIRE_IDX
 from mapgen.sim.core.explosives import ORD_FLASH, ORD_FRAG, ORD_NONE
 from mapgen.sim.core.state import TEAM_SECURITY
 from mapgen.sim.env_contract import PRNGKey
@@ -225,7 +226,7 @@ def test_decode_flat_action_with_controlled_mask_1d_and_2d() -> None:
     batch_size, num_agents = 2, 4
     act = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
     act = act.at[:, 0].set(1.0)
-    act = act.at[:, 9].set(1.0)
+    act = act.at[:, FLAT_FIRE_IDX].set(1.0)
 
     mask_1d = jnp.asarray([True, True, False, False], dtype=jnp.bool_)
     decoded_1d = decode_flat_action(act, batch_size, num_agents, controlled_mask=mask_1d)
@@ -526,7 +527,7 @@ def test_throw_policy_overrides_ordnance_kind_velocity_and_cook_delay(
     # Action asks agent 0 to throw; default emits a single ORD_FRAG along agent 0's view direction.
     throw_action = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
     throw_action = throw_action.at[:, 0].set(1.0)
-    throw_action = throw_action.at[:, 12].set(1.0)
+    throw_action = throw_action.at[:, FLAT_DEPLOY_UTILITY_IDX].set(1.0)
 
     def _run(reset_fn: Any, step_fn: Any) -> tuple[SimState, SimState]:
         s0, _ = reset_fn(jax.random.key(21), tables)
@@ -570,7 +571,7 @@ def test_throw_policy_overrides_ordnance_kind_velocity_and_cook_delay(
     np.testing.assert_allclose(np.asarray(s0_def.agents.pos), np.asarray(s0_hook.agents.pos), atol=1e-5)
 
     # Non-throwing action must NOT spawn any ordnance even with throw_policy attached.
-    no_throw = throw_action.at[:, 12].set(0.0)
+    no_throw = throw_action.at[:, FLAT_DEPLOY_UTILITY_IDX].set(0.0)
     s_none, _ = jax.jit(step_hook)(jax.random.key(22), s0_hook, no_throw, tables)
     assert int(jnp.sum(s_none.world.ordnance_active)) == 0
 
@@ -601,7 +602,7 @@ def test_map_spec_wrappers_forward_partial_control_and_throw_policy(default_map_
     )
     assert spec1.obs_spec.shape == (obs_dim(map_spec.config.caps),)
     s1, _ = jax.jit(reset1)(jax.random.key(31), map_spec.tables)
-    throw_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 12].set(1.0)
+    throw_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_DEPLOY_UTILITY_IDX].set(1.0)
     s1_next, _ = jax.jit(step1)(jax.random.key(32), s1, throw_act, map_spec.tables)
     assert int(s1_next.world.ordnance_kind[0, 0]) == ORD_FLASH
 

@@ -10,6 +10,7 @@ import pytest
 from mapgen.sim.core.adapters import (
     DEFAULT_DENSE_SHAPING,
     FLAT_ACTION_DIM,
+    FLAT_FIRE_IDX,
     DenseRewardShaping,
     compute_dense_step_shaping,
     compute_dense_step_shaping_per_agent,
@@ -181,7 +182,7 @@ def test_l1_and_l2_env_step_applies_and_disables_ammo_round_cost(level: str) -> 
     state0, _ = jax.jit(rst_on)(jax.random.PRNGKey(10), spec.tables)
     # Turn controlled attacker 90 degrees away from defenders so all shots miss (zero damage/kills).
     state_miss = state0._replace(agents=state0.agents._replace(yaw=state0.agents.yaw.at[:, 0].add(jnp.float32(90.0))))
-    fire_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 9].set(1.0)
+    fire_act = jnp.zeros((2, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, FLAT_FIRE_IDX].set(1.0)
 
     next_on, out_on = jax.jit(step_on)(jax.random.PRNGKey(11), state_miss, fire_act, spec.tables)
     next_off, out_off = jax.jit(step_off)(jax.random.PRNGKey(11), state_miss, fire_act, spec.tables)
