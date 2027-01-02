@@ -277,7 +277,11 @@ static __device__ __forceinline__ void insert_topk(
     int32_t cur_j = cand_j;
     #pragma unroll
     for (int k = 0; k < K; ++k) {
-        if (cur_d2 < d2_arr[k]) {
+        bool better = (cur_j >= 0) && (
+            (cur_d2 < d2_arr[k]) ||
+            (cur_d2 == d2_arr[k] && (idx_arr[k] < 0 || cur_j < idx_arr[k]))
+        );
+        if (better) {
             float tmp_d2 = d2_arr[k];
             int32_t tmp_j = idx_arr[k];
             d2_arr[k] = cur_d2;
