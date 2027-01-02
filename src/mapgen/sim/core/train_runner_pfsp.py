@@ -772,6 +772,7 @@ def _wrap_pickup_metrics[StateT](
             inner_reset_fn,
             select_state_fn=select_pickup_state,
             extract_state_fn=extract_pickup_state,
+            agents_per_env=step_fn.agents_per_env,
         )
 
     def tracked_step(

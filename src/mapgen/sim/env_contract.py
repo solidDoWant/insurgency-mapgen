@@ -215,6 +215,42 @@ def _gather_batch_tree[TreeT](tree: TreeT, take_idx: jax.Array, batch_size: int)
     return jax.tree.map(_gather, tree)
 
 
+def _gather_grouped_batch_tree[TreeT](
+    tree: TreeT,
+    take_idx: jax.Array,
+    env_batch_size: int,
+    group_size: int,
+) -> TreeT:
+    """Gather grouped slots ``take_idx`` from leaves with leading axis ``env_batch_size * group_size``."""
+    if group_size == 1:
+        return _gather_batch_tree(tree, take_idx, env_batch_size)
+    flat_batch = env_batch_size * group_size
+
+    def _gather(leaf: jax.Array) -> jax.Array:
+        if leaf.ndim < 1 or leaf.shape[0] != flat_batch:
+            raise ValueError(
+                f"Leaf shape {leaf.shape} does not match grouped reset pool batch size "
+                f"{env_batch_size} * {group_size} = {flat_batch}"
+            )
+        grouped = leaf.reshape((env_batch_size, group_size, *leaf.shape[1:]))
+        return grouped[take_idx].reshape((flat_batch, *leaf.shape[1:]))
+
+    return jax.tree.map(_gather, tree)
+
+
+def _env_state_mask(reset_mask: jax.Array, agents_per_env: int) -> jax.Array:
+    """Reduce a flat ``(B * agents_per_env,)`` policy reset mask to a ``(B,)`` env-state mask."""
+    if agents_per_env <= 1:
+        return reset_mask
+    if reset_mask.ndim != 1 or int(reset_mask.shape[0]) % agents_per_env != 0:
+        raise ValueError(
+            f"agents_per_env={agents_per_env} requires 1D reset_mask divisible by agents_per_env, "
+            f"got shape {reset_mask.shape}"
+        )
+    env_batch = int(reset_mask.shape[0]) // agents_per_env
+    return jnp.any(reset_mask.reshape((env_batch, agents_per_env)), axis=1)
+
+
 def _has_per_lane_heterogeneous_params(env_params: Any) -> bool:
     """Return True when ``env_params`` carries per-lane heterogeneous map tables (3D ``area_centers``)."""
     area_centers = getattr(env_params, "area_centers", None)
@@ -234,6 +270,7 @@ class AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
     reset_fn: ResetFn[Any, ObsT, ParamsT]
     select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None = None
     extract_state_fn: Callable[[StateT], Any] | None = None
+    agents_per_env: int = 1
 
     def __call__(self, key: PRNGKey, state: StateT, action: ActionT, params: ParamsT) -> tuple[StateT, StepOut]:
         step_key, reset_key = jax.random.split(key)
@@ -246,10 +283,11 @@ class AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
 
         def _do_reset() -> tuple[StateT, Any]:
             reset_state, reset_obs = self.reset_fn(reset_key, params)
+            state_mask = _env_state_mask(reset_mask, self.agents_per_env)
             next_s = (
-                _select_by_mask(reset_mask, reset_state, stepped_state)
+                _select_by_mask(state_mask, reset_state, stepped_state)
                 if self.select_state_fn is None
-                else self.select_state_fn(reset_mask, reset_state, stepped_state)
+                else self.select_state_fn(state_mask, reset_state, stepped_state)
             )
             return next_s, _select_by_mask(reset_mask, reset_obs, final_obs)
 
@@ -274,6 +312,8 @@ class AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
 def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
     step_fn: StepFn[StateT, ActionT, ParamsT],
     reset_fn: ResetFn[StateT, ObsT, ParamsT],
+    *,
+    agents_per_env: int = 1,
 ) -> AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
     """Wrap ``step_fn`` so lanes with ``reset_mask`` True are reset on device with zero bleed.
 
@@ -283,9 +323,12 @@ def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
 
     Guards ``reset_fn`` with ``jax.lax.cond(jnp.any(reset_mask), ...)`` so reset computation is
     skipped on ticks where zero lanes terminated or truncated while preserving identical PRNG
-    key splitting and exact output parity.
+    key splitting and exact output parity. When ``agents_per_env > 1``, ``reset_mask`` and
+    observations have leading axis ``B * agents_per_env`` while ``state`` has leading axis ``B``.
     """
-    return AutoResetStep(raw_step_fn=step_fn, reset_fn=reset_fn)
+    if agents_per_env < 1:
+        raise ValueError(f"agents_per_env must be >= 1, got {agents_per_env}")
+    return AutoResetStep(raw_step_fn=step_fn, reset_fn=reset_fn, agents_per_env=agents_per_env)
 
 
 DEFAULT_HARD_STATE_MAX_SNAPSHOTS: Final[int] = 32
@@ -498,6 +541,7 @@ def _take_from_reset_pool[ObsT, EnvParamsT](
     *,
     env_params: EnvParamsT,
     reset_fn: ResetFn[Any, ObsT, EnvParamsT],
+    agents_per_env: int = 1,
 ) -> tuple[Any, Any, Any, Any, jax.Array]:
     """Gather distinct unused fresh lanes from ``(pool_state, pool_obs)``, refilling via ``lax.cond`` if needed."""
 
@@ -509,20 +553,23 @@ def _take_from_reset_pool[ObsT, EnvParamsT](
         return pool_state, pool_obs, pool_cursor
 
     if reset_mask.ndim == 0:
+        if agents_per_env != 1:
+            raise ValueError(f"agents_per_env={agents_per_env} requires 1D reset_mask, got 0D")
         n_done = reset_mask.astype(jnp.int32)
         cur_pool_state, cur_pool_obs, cur_cursor = jax.lax.cond((pool_cursor + n_done) > jnp.int32(1), _refill, _keep)
         return cur_pool_state, cur_pool_obs, cur_pool_state, cur_pool_obs, cur_cursor + n_done
     if reset_mask.ndim == 1:
-        batch_size = int(reset_mask.shape[0])
-        reset_i32 = reset_mask.astype(jnp.int32)
+        state_mask = _env_state_mask(reset_mask, agents_per_env)
+        env_batch = int(state_mask.shape[0])
+        reset_i32 = state_mask.astype(jnp.int32)
         n_done = jnp.sum(reset_i32, dtype=jnp.int32)
         cur_pool_state, cur_pool_obs, cur_cursor = jax.lax.cond(
-            (pool_cursor + n_done) > jnp.int32(batch_size), _refill, _keep
+            (pool_cursor + n_done) > jnp.int32(env_batch), _refill, _keep
         )
         offset = jnp.cumsum(reset_i32, dtype=jnp.int32) - jnp.int32(1)
-        take_idx = jnp.clip(cur_cursor + offset, jnp.int32(0), jnp.int32(batch_size - 1))
-        gathered_state = _gather_batch_tree(cur_pool_state, take_idx, batch_size)
-        gathered_obs = _gather_batch_tree(cur_pool_obs, take_idx, batch_size)
+        take_idx = jnp.clip(cur_cursor + offset, jnp.int32(0), jnp.int32(env_batch - 1))
+        gathered_state = _gather_batch_tree(cur_pool_state, take_idx, env_batch)
+        gathered_obs = _gather_grouped_batch_tree(cur_pool_obs, take_idx, env_batch, agents_per_env)
         return gathered_state, gathered_obs, cur_pool_state, cur_pool_obs, cur_cursor + n_done
     raise ValueError(f"Reset pool requires 0D or 1D reset_mask, got shape {reset_mask.shape}")
 
@@ -547,6 +594,7 @@ def _rollout_scan_pooled[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, Env
     hard_state_mix_prob: float = 0.0,
     hard_state_lead_ticks: int = 20,
     hard_state_max_snapshots: int = DEFAULT_HARD_STATE_MAX_SNAPSHOTS,
+    agents_per_env: int = 1,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     """Run ``rollout_scan`` using a pre-sampled ``B``-lane reset pool amortized across ticks."""
     hard_buffer = carry.hard_state_buffer
@@ -595,11 +643,13 @@ def _rollout_scan_pooled[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, Env
                 pool_cursor,
                 env_params=env_params,
                 reset_fn=_pool_reset_fn,
+                agents_per_env=agents_per_env,
             )
+            state_mask = _env_state_mask(reset_mask, agents_per_env)
             next_s = (
-                _select_by_mask(reset_mask, gathered_state, stepped_state)
+                _select_by_mask(state_mask, gathered_state, stepped_state)
                 if select_state_fn is None
-                else select_state_fn(reset_mask, gathered_state, stepped_state)
+                else select_state_fn(state_mask, gathered_state, stepped_state)
             )
             next_o = _select_by_mask(reset_mask, gathered_obs, final_obs)
             return next_s, next_o, cur_pool_state, cur_pool_obs, next_cursor
@@ -668,6 +718,7 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
     hard_state_mix_prob: float = 0.0,
     hard_state_lead_ticks: int = 20,
     hard_state_max_snapshots: int = DEFAULT_HARD_STATE_MAX_SNAPSHOTS,
+    agents_per_env: int = 1,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     """Collect a fixed-horizon trajectory completely on device using ``jax.lax.scan``.
 
@@ -685,6 +736,8 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
     """
     if horizon < 1:
         raise ValueError(f"horizon must be at least 1, got {horizon}")
+    if agents_per_env < 1:
+        raise ValueError(f"agents_per_env must be >= 1, got {agents_per_env}")
 
     def _cast_obs_tree(tree: Any) -> Any:
         if obs_dtype is None:
@@ -695,7 +748,13 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
         )
 
     if reset_fn is not None and _has_per_lane_heterogeneous_params(env_params):
-        step_fn = AutoResetStep(step_fn, reset_fn, select_state_fn=select_state_fn, extract_state_fn=extract_state_fn)
+        step_fn = AutoResetStep(
+            step_fn,
+            reset_fn,
+            select_state_fn=select_state_fn,
+            extract_state_fn=extract_state_fn,
+            agents_per_env=agents_per_env,
+        )
         reset_fn = None
 
     if reset_fn is not None:
@@ -718,6 +777,7 @@ def rollout_scan[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvParamsT]
             hard_state_mix_prob=hard_state_mix_prob,
             hard_state_lead_ticks=hard_state_lead_ticks,
             hard_state_max_snapshots=hard_state_max_snapshots,
+            agents_per_env=agents_per_env,
         )
 
     step_keys = jax.random.split(key, horizon)
@@ -772,6 +832,7 @@ def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark st
     hard_state_mix_prob: float = 0.0,
     hard_state_lead_ticks: int = 20,
     hard_state_max_snapshots: int = DEFAULT_HARD_STATE_MAX_SNAPSHOTS,
+    agents_per_env: int = 1,
 ) -> tuple[RolloutCarry, RolloutBatch]:
     return rollout_scan(
         key,
@@ -790,13 +851,14 @@ def _rollout_scan_entry(  # noqa: PLR0917 - positional, so `jax.jit` can mark st
         hard_state_mix_prob=hard_state_mix_prob,
         hard_state_lead_ticks=hard_state_lead_ticks,
         hard_state_max_snapshots=hard_state_max_snapshots,
+        agents_per_env=agents_per_env,
     )
 
 
 _JIT_ROLLOUT_DONATED = jax.jit(
-    _rollout_scan_entry, donate_argnums=(1,), static_argnums=(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+    _rollout_scan_entry, donate_argnums=(1,), static_argnums=(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
 )
-_JIT_ROLLOUT_KEPT = jax.jit(_rollout_scan_entry, static_argnums=(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15))
+_JIT_ROLLOUT_KEPT = jax.jit(_rollout_scan_entry, static_argnums=(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
 
 
 class _BoundRollout:
@@ -833,10 +895,13 @@ def make_jitted_rollout[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvP
     hard_state_mix_prob: float = 0.0,
     hard_state_lead_ticks: int = 20,
     hard_state_max_snapshots: int = DEFAULT_HARD_STATE_MAX_SNAPSHOTS,
+    agents_per_env: int = 1,
 ) -> Callable[[PRNGKey, RolloutCarry, PolicyParamsT, EnvParamsT], tuple[RolloutCarry, RolloutBatch]]:
     """Build a ``jax.jit``-compiled fixed-horizon rollout with optional ``donate_argnums`` carry reuse."""
     if horizon < 1:
         raise ValueError(f"horizon must be at least 1, got {horizon}")
+    if agents_per_env < 1:
+        raise ValueError(f"agents_per_env must be >= 1, got {agents_per_env}")
     compiled = _JIT_ROLLOUT_DONATED if donate_carry else _JIT_ROLLOUT_KEPT
     return _BoundRollout(
         compiled,
@@ -852,6 +917,7 @@ def make_jitted_rollout[StateT, ObsT, ActionT, PolicyStateT, PolicyParamsT, EnvP
         hard_state_mix_prob,
         hard_state_lead_ticks,
         hard_state_max_snapshots,
+        agents_per_env,
     )
 
 

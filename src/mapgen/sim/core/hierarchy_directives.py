@@ -1293,7 +1293,7 @@ def _smooth_route_distance_bm(
     return route_dist, reachable
 
 
-def _order_route_progress(
+def _order_route_progress_with_next(
     prev_xy: jax.Array,
     next_xy: jax.Array,
     prev_area: jax.Array,
@@ -1303,19 +1303,30 @@ def _order_route_progress(
     tables: SimStaticTables | None,
     delta_clip: float,
     target_area: jax.Array | None = None,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Compute clipped smooth route-distance progress ``(dist_delta, next_dist, reachable)``.
+    prev_route_dist: jax.Array | None = None,
+    prev_route_reach: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute ``(dist_delta, next_dist, both_reachable, next_reachable)`` along the smooth route.
 
     Accepts either single-agent ``[B, 2]`` / ``[B]`` or multi-agent ``[B, M, 2]`` / ``[B, M]``
     inputs and preserves the leading shape. Falls back to straight-line ``hypot`` when
     ``tables is None``. When ``target_area`` is provided, skips ``_resolve_target_area_xy``.
+    When both ``prev_route_dist`` and ``prev_route_reach`` are provided, skips the ``prev``
+    call to ``_smooth_route_distance_bm``.
     """
     squeeze_m = prev_xy.ndim == 2
     if tables is None:
-        prev_d = jnp.hypot(prev_xy[..., 0] - target_xy[..., 0], prev_xy[..., 1] - target_xy[..., 1])
+        prev_d = (
+            jnp.hypot(prev_xy[..., 0] - target_xy[..., 0], prev_xy[..., 1] - target_xy[..., 1])
+            if prev_route_dist is None
+            else prev_route_dist.astype(jnp.float32)
+        )
         next_d = jnp.hypot(next_xy[..., 0] - target_xy[..., 0], next_xy[..., 1] - target_xy[..., 1])
-        delta = jnp.clip(prev_d - next_d, jnp.float32(-delta_clip), jnp.float32(delta_clip))
-        return delta.astype(jnp.float32), next_d.astype(jnp.float32), jnp.ones(prev_d.shape, dtype=jnp.bool_)
+        next_reach = jnp.ones(next_d.shape, dtype=jnp.bool_)
+        both_reach = next_reach if prev_route_reach is None else (prev_route_reach.astype(jnp.bool_) & next_reach)
+        raw_delta = jnp.where(both_reach, prev_d - next_d, jnp.float32(0.0))
+        delta = jnp.clip(raw_delta, jnp.float32(-delta_clip), jnp.float32(delta_clip))
+        return delta.astype(jnp.float32), next_d.astype(jnp.float32), both_reach, next_reach
 
     p_xy = prev_xy[:, None, :] if squeeze_m else prev_xy
     n_xy = next_xy[:, None, :] if squeeze_m else next_xy
@@ -1329,14 +1340,56 @@ def _order_route_progress(
         resolved_target_area = (target_area[:, None] if squeeze_m and target_area.ndim == 1 else target_area).astype(
             jnp.int32
         )
-    prev_d, prev_reach = _smooth_route_distance_bm(p_xy, p_area, t_xy, resolved_target_area, tables)
+    if prev_route_dist is None or prev_route_reach is None:
+        prev_d, prev_reach = _smooth_route_distance_bm(p_xy, p_area, t_xy, resolved_target_area, tables)
+    else:
+        prev_d = (prev_route_dist[:, None] if squeeze_m and prev_route_dist.ndim == 1 else prev_route_dist).astype(
+            jnp.float32
+        )
+        prev_reach = (
+            prev_route_reach[:, None] if squeeze_m and prev_route_reach.ndim == 1 else prev_route_reach
+        ).astype(jnp.bool_)
     next_d, next_reach = _smooth_route_distance_bm(n_xy, n_area, t_xy, resolved_target_area, tables)
     both_reach = prev_reach & next_reach
     raw_delta = jnp.where(both_reach, prev_d - next_d, jnp.float32(0.0))
     delta = jnp.clip(raw_delta, jnp.float32(-delta_clip), jnp.float32(delta_clip))
     if squeeze_m:
-        return delta[:, 0].astype(jnp.float32), next_d[:, 0].astype(jnp.float32), both_reach[:, 0]
-    return delta.astype(jnp.float32), next_d.astype(jnp.float32), both_reach
+        return delta[:, 0].astype(jnp.float32), next_d[:, 0].astype(jnp.float32), both_reach[:, 0], next_reach[:, 0]
+    return delta.astype(jnp.float32), next_d.astype(jnp.float32), both_reach, next_reach
+
+
+def _order_route_progress(
+    prev_xy: jax.Array,
+    next_xy: jax.Array,
+    prev_area: jax.Array,
+    next_area: jax.Array,
+    target_xy: jax.Array,
+    *,
+    tables: SimStaticTables | None,
+    delta_clip: float,
+    target_area: jax.Array | None = None,
+    prev_route_dist: jax.Array | None = None,
+    prev_route_reach: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Compute clipped smooth route-distance progress ``(dist_delta, next_dist, reachable)``.
+
+    Accepts either single-agent ``[B, 2]`` / ``[B]`` or multi-agent ``[B, M, 2]`` / ``[B, M]``
+    inputs and preserves the leading shape. Falls back to straight-line ``hypot`` when
+    ``tables is None``. When ``target_area`` is provided, skips ``_resolve_target_area_xy``.
+    """
+    delta, next_d, both_reach, _ = _order_route_progress_with_next(
+        prev_xy,
+        next_xy,
+        prev_area,
+        next_area,
+        target_xy,
+        tables=tables,
+        delta_clip=delta_clip,
+        target_area=target_area,
+        prev_route_dist=prev_route_dist,
+        prev_route_reach=prev_route_reach,
+    )
+    return delta, next_d, both_reach
 
 
 def _compute_no_vis_look_and_posture_shaping(
@@ -2045,7 +2098,40 @@ def sample_synthetic_l2_orders(
     )
 
 
-def _l2_order_progress_reward(
+def _init_l2_order_route_state(
+    sim_state: SimState,
+    orders: BotOrder,
+    tables: SimStaticTables,
+    *,
+    n_att: int | None = None,
+    controlled_agent: int = 0,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Precompute ``(target_area, init_dist, init_reach)`` once before an L1 decision-stride scan."""
+    ag = sim_state.agents
+    if n_att is not None:
+        target_xy = orders.target_xy[:, :n_att, :].astype(jnp.float32)
+        target_area = _resolve_target_area_xy(target_xy, tables)
+        init_dist, init_reach = _smooth_route_distance_bm(
+            ag.pos[:, :n_att, :2].astype(jnp.float32),
+            ag.area_idx[:, :n_att],
+            target_xy,
+            target_area,
+            tables,
+        )
+        return target_area, init_dist, init_reach
+    target_xy_bm = orders.target_xy[:, controlled_agent, :].astype(jnp.float32)[:, None, :]
+    target_area_bm = _resolve_target_area_xy(target_xy_bm, tables)
+    init_dist_bm, init_reach_bm = _smooth_route_distance_bm(
+        ag.pos[:, controlled_agent, :2].astype(jnp.float32)[:, None, :],
+        ag.area_idx[:, controlled_agent][:, None],
+        target_xy_bm,
+        target_area_bm,
+        tables,
+    )
+    return target_area_bm[:, 0], init_dist_bm[:, 0], init_reach_bm[:, 0]
+
+
+def _l2_order_progress_reward_with_next(
     prev_state: SimState,
     next_state: SimState,
     orders: BotOrder,
@@ -2055,14 +2141,10 @@ def _l2_order_progress_reward(
     controlled_agent: int = 0,
     scale: float = 1.0,
     target_area: jax.Array | None = None,
-) -> jax.Array:
-    """Compute per-tick outcome-based order-progress reward for L2-order-conditioned L1 training.
-
-    Measures progress along the smooth nav-graph route when ``tables`` is provided (falling back
-    to straight-line ``hypot`` when ``tables is None``). Returns ``float32[B, n_att]`` when
-    ``n_att is not None`` or ``float32[B]`` in single-agent mode. Zero when ``orders.has_order``
-    is ``False``, the target is unreachable, or the agent is not alive.
-    """
+    prev_route_dist: jax.Array | None = None,
+    prev_route_reach: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Compute per-tick L2 order-progress reward and return ``(reward, next_dist, next_reach)``."""
     prev_ag = prev_state.agents
     next_ag = next_state.agents
     if n_att is not None:
@@ -2090,7 +2172,7 @@ def _l2_order_progress_reward(
         prev_area = prev_ag.area_idx[:, controlled_agent]
         next_area = next_ag.area_idx[:, controlled_agent]
 
-    dist_delta, next_dist, reachable = _order_route_progress(
+    dist_delta, next_dist, reachable, next_reach = _order_route_progress_with_next(
         prev_xy,
         next_xy,
         prev_area,
@@ -2099,6 +2181,8 @@ def _l2_order_progress_reward(
         tables=tables,
         delta_clip=_L2_ORDER_DELTA_CLIP,
         target_area=target_area,
+        prev_route_dist=prev_route_dist,
+        prev_route_reach=prev_route_reach,
     )
     urg_weight = jnp.float32(0.5) + jnp.float32(0.5) * jnp.clip(urgency, jnp.float32(0.0), jnp.float32(1.0))
 
@@ -2128,7 +2212,45 @@ def _l2_order_progress_reward(
         leave_rew,
         jnp.where(is_hold, hold_rew, approach_rew + take_bonus),
     )
-    return jnp.where(alive & has_order & reachable, raw_rew * jnp.float32(scale), jnp.float32(0.0)).astype(jnp.float32)
+    reward = jnp.where(alive & has_order & reachable, raw_rew * jnp.float32(scale), jnp.float32(0.0)).astype(
+        jnp.float32
+    )
+    return reward, next_dist, next_reach
+
+
+def _l2_order_progress_reward(
+    prev_state: SimState,
+    next_state: SimState,
+    orders: BotOrder,
+    *,
+    tables: SimStaticTables | None = None,
+    n_att: int | None = None,
+    controlled_agent: int = 0,
+    scale: float = 1.0,
+    target_area: jax.Array | None = None,
+    prev_route_dist: jax.Array | None = None,
+    prev_route_reach: jax.Array | None = None,
+) -> jax.Array:
+    """Compute per-tick outcome-based order-progress reward for L2-order-conditioned L1 training.
+
+    Measures progress along the smooth nav-graph route when ``tables`` is provided (falling back
+    to straight-line ``hypot`` when ``tables is None``). Returns ``float32[B, n_att]`` when
+    ``n_att is not None`` or ``float32[B]`` in single-agent mode. Zero when ``orders.has_order``
+    is ``False``, the target is unreachable, or the agent is not alive.
+    """
+    reward, _, _ = _l2_order_progress_reward_with_next(
+        prev_state,
+        next_state,
+        orders,
+        tables=tables,
+        n_att=n_att,
+        controlled_agent=controlled_agent,
+        scale=scale,
+        target_area=target_area,
+        prev_route_dist=prev_route_dist,
+        prev_route_reach=prev_route_reach,
+    )
+    return reward
 
 
 def _maybe_renew_l2_orders(
