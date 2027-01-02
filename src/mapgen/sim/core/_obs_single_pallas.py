@@ -100,7 +100,6 @@ _AF_ON_GROUND: Final[int] = 4
 _AF_SUPPRESSED: Final[int] = 8
 _AF_FIRED: Final[int] = 16
 _AF_YAW_KNOWN: Final[int] = 32
-_AF_SIGHT: Final[int] = 64
 
 # Bit positions for obs_flags_u8[B].
 _OF_ON_LADDER: Final[int] = 1
@@ -117,7 +116,8 @@ _OF_LASER_ON: Final[int] = 128
 class _ObsSingleCfg:
     batch_size: int
     num_agents: int
-    agent_idx: int
+    start_agent: int
+    num_slice: int
     num_rays: int
     obs_width: int
     l0_only: bool
@@ -341,11 +341,14 @@ def _triton_scan_agents(
     hearing_scale: jax.Array,
     active_i: jax.Array,
     base_b: jax.Array,
+    obs_slot: jax.Array,
+    agent_idx: jax.Array,
     cfg: _ObsSingleCfg,
     load_fn: Any,
 ) -> tuple[jax.Array, ...]:
     """Single-pass scan over all ``A`` agents for enemies (top-8), teammates (top-3), and hearing."""
-    pos_ref, vel_ref, team_ref, agent_flags_ref, fire_cd_ref, slot_ref = refs
+    pos_ref, vel_ref, team_ref, agent_flags_ref, sight_ref, fire_cd_ref, slot_ref = refs
+    sight_base = obs_slot * jnp.int32(cfg.num_agents)
     zero = jnp.float32(0.0)
     z_vec = jnp.zeros((OBS_SINGLE_BLOCK_B,), dtype=jnp.float32)
     inf_vec = jnp.full((OBS_SINGLE_BLOCK_B,), jnp.float32(jnp.inf), dtype=jnp.float32)
@@ -380,14 +383,14 @@ def _triton_scan_agents(
         af = load_fn(agent_flags_ref.at[j_flat], mask=active_i, other=jnp.uint8(0)).astype(jnp.int32)
         j_active = active_i & ((af & jnp.int32(_AF_ACTIVE)) != jnp.int32(0))
         j_alive = j_active & ((af & jnp.int32(_AF_ALIVE)) != jnp.int32(0))
-        j_sight = (af & jnp.int32(_AF_SIGHT)) != jnp.int32(0)
+        j_sight = load_fn(sight_ref.at[sight_base + j], mask=j_active, other=jnp.uint8(0)) != jnp.uint8(0)
         j_team = load_fn(team_ref.at[j_flat], mask=j_active, other=jnp.int8(TEAM_NONE)).astype(jnp.int32)
 
         obs_has_team = obs_team != jnp.int32(TEAM_NONE)
         is_enemy_active = j_active & obs_has_team & (j_team != jnp.int32(TEAM_NONE)) & (obs_team != j_team)
         is_vis_enemy = is_enemy_active & j_alive & j_sight
         same_team = j_active & obs_has_team & (obs_team == j_team)
-        is_vis_ally = same_team & (j != jnp.int32(cfg.agent_idx)) & j_alive & j_sight
+        is_vis_ally = same_team & (j != agent_idx) & j_alive & j_sight
 
         vis_enemies = vis_enemies + is_vis_enemy.astype(jnp.float32)
         own_total = own_total + same_team.astype(jnp.float32)
@@ -832,6 +835,7 @@ def _triton_write_l1_ordnance_and_c4(
     b_idx: jax.Array,
     safe_b: jax.Array,
     obs_flat: jax.Array,
+    agent_idx: jax.Array,
     active_i: jax.Array,
     l1_start: int,
     cfg: _ObsSingleCfg,
@@ -883,7 +887,7 @@ def _triton_write_l1_ordnance_and_c4(
             o_act = need & (load_fn(ord_active_ref.at[o_row], mask=need, other=jnp.uint8(0)) != jnp.uint8(0))
             o_kind = load_fn(ord_kind_ref.at[o_row], mask=o_act, other=jnp.int8(0)).astype(jnp.int32)
             o_owner = load_fn(ord_owner_ref.at[o_row], mask=o_act, other=jnp.int16(-1)).astype(jnp.int32)
-            is_own = o_act & (o_kind == jnp.int32(ORD_C4)) & (o_owner == jnp.int32(cfg.agent_idx))
+            is_own = o_act & (o_kind == jnp.int32(ORD_C4)) & (o_owner == agent_idx)
             ox = load_fn(ord_pos_ref.at[o_row, 0], mask=is_own, other=zero)
             oy = load_fn(ord_pos_ref.at[o_row, 1], mask=is_own, other=zero)
             oz = load_fn(ord_pos_ref.at[o_row, 2], mask=is_own, other=zero)
@@ -1008,6 +1012,7 @@ def _triton_write_l1_and_macro(
     safe_b: jax.Array,
     base_b: jax.Array,
     obs_flat: jax.Array,
+    agent_idx: jax.Array,
     active_i: jax.Array,
     l1_start: int,
     cfg: _ObsSingleCfg,
@@ -1024,6 +1029,7 @@ def _triton_write_l1_and_macro(
         b_idx=b_idx,
         safe_b=safe_b,
         obs_flat=obs_flat,
+        agent_idx=agent_idx,
         active_i=active_i,
         l1_start=l1_start,
         cfg=cfg,
@@ -1399,6 +1405,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
         area_idx_ref: Any,
         held_wp_ref: Any,
         agent_flags_ref: Any,
+        sight_ref: Any,
         obs_flags_ref: Any,
         stance_timer_ref: Any,
         lean_ref: Any,
@@ -1458,17 +1465,21 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
         out_ref: Any,
     ) -> None:
         pid = pl.program_id(0)
+        k_idx = pl.program_id(1)
+        agent_idx = jnp.int32(cfg.start_agent) + k_idx
         b_idx = pid * jnp.int32(OBS_SINGLE_BLOCK_B) + jnp.arange(0, OBS_SINGLE_BLOCK_B, dtype=jnp.int32)
         in_bounds = b_idx < jnp.int32(cfg.batch_size)
         safe_b = jnp.minimum(b_idx, jnp.int32(cfg.batch_size - 1))
         base_b = safe_b * jnp.int32(cfg.num_agents)
-        obs_flat = base_b + jnp.int32(cfg.agent_idx)
+        obs_flat = base_b + agent_idx
+        obs_slot = safe_b * jnp.int32(cfg.num_slice) + k_idx
+        out_row = b_idx * jnp.int32(cfg.num_slice) + k_idx
         zero, one, neg_one = jnp.float32(0.0), jnp.float32(1.0), jnp.float32(0.0) - jnp.float32(1.0)
         obs_af = load_fn(agent_flags_ref.at[obs_flat], mask=in_bounds, other=jnp.uint8(0)).astype(jnp.int32)
         active_i = in_bounds & ((obs_af & jnp.int32(_AF_ACTIVE)) != jnp.int32(0))
         obs_alive = (obs_af & jnp.int32(_AF_ALIVE)) != jnp.int32(0)
         obs_on_ground = (obs_af & jnp.int32(_AF_ON_GROUND)) != jnp.int32(0)
-        of = load_fn(obs_flags_ref.at[safe_b], mask=active_i, other=jnp.uint8(0)).astype(jnp.int32)
+        of = load_fn(obs_flags_ref.at[obs_slot], mask=active_i, other=jnp.uint8(0)).astype(jnp.int32)
 
         (
             obs_px,
@@ -1503,7 +1514,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
                 self_pitch_noise_ref,
             ),
             obs_flat=obs_flat,
-            safe_b=safe_b,
+            safe_b=obs_slot,
             active_i=active_i,
             cfg=cfg,
             load_fn=load_fn,
@@ -1513,7 +1524,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
         obs_deaf_scale = load_fn(deaf_scale_ref.at[obs_flat], mask=active_i, other=one)
         hearing_scale = jnp.where(obs_deaf > jnp.int32(0), jnp.clip(obs_deaf_scale, zero, one), one)
         scan_out = _triton_scan_agents(
-            (pos_ref, vel_ref, team_ref, agent_flags_ref, fire_cd_ref, slot_ref),
+            (pos_ref, vel_ref, team_ref, agent_flags_ref, sight_ref, fire_cd_ref, slot_ref),
             obs_px=obs_px,
             obs_py=obs_py,
             obs_pz=obs_pz,
@@ -1526,6 +1537,8 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
             hearing_scale=hearing_scale,
             active_i=active_i,
             base_b=base_b,
+            obs_slot=obs_slot,
+            agent_idx=agent_idx,
             cfg=cfg,
             load_fn=load_fn,
         )
@@ -1587,7 +1600,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
                 ).astype(jnp.float32),
             ),
             vis_enemies=vis_enemies,
-            b_idx=b_idx,
+            b_idx=out_row,
             obs_flat=obs_flat,
             active_i=active_i,
             cfg=cfg,
@@ -1603,7 +1616,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
                     vk = load_fn(ray_ring_ref.at[obs_flat, c0 + jnp.int32(k_c)], mask=active_i, other=zero)
                     _store_sanitized(
                         out_ref,
-                        b_idx,
+                        out_row,
                         jnp.int32(rays_start) + c0 + jnp.int32(k_c),
                         vk,
                         active_i=active_i,
@@ -1640,8 +1653,8 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
                 yaw_noise,
                 pitch_noise,
             ),
-            b_idx=b_idx,
-            safe_b=safe_b,
+            b_idx=out_row,
+            safe_b=obs_slot,
             base_b=base_b,
             active_i=active_i,
             enemy_start=enemy_start,
@@ -1667,7 +1680,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
             cur_area=cur_area,
             held_wp=held_wp,
             safe_stage=safe_stage,
-            b_idx=b_idx,
+            b_idx=out_row,
             safe_b=safe_b,
             active_i=active_i,
             obj_start=obj_start,
@@ -1690,7 +1703,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
             fwd_y=fwd_y,
             right_x=right_x,
             right_y=right_y,
-            b_idx=b_idx,
+            b_idx=out_row,
             base_b=base_b,
             active_i=active_i,
             tm_start=tm_start,
@@ -1708,7 +1721,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
             clip_obs_wid=clip_obs_wid,
             obs_cook_underhand=(of & jnp.int32(_OF_COOK_UNDERHAND)) != jnp.int32(0),
             obs_inc_impact=(of & jnp.int32(_OF_INCENDIARY_IMPACT)) != jnp.int32(0),
-            b_idx=b_idx,
+            b_idx=out_row,
             obs_flat=obs_flat,
             active_i=active_i,
             offsets=(hearing_start, weapon_start, light_start, cook_start),
@@ -1751,10 +1764,11 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
                 safe_oy=safe_oy,
                 safe_oz=safe_oz,
                 z_row=z_row,
-                b_idx=b_idx,
+                b_idx=out_row,
                 safe_b=safe_b,
                 base_b=base_b,
                 obs_flat=obs_flat,
+                agent_idx=agent_idx,
                 active_i=active_i,
                 l1_start=l1_start,
                 cfg=cfg,
@@ -1765,16 +1779,19 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
     return kernel
 
 
-def _pack_agent_and_obs_flags(
+def _pack_agent_and_obs_flags_slice(
     state: SimState,
     *,
-    agent_idx: int,
+    start_agent: int,
+    stop_agent: int,
     fired: jax.Array | None,
     enemy_yaw_known: jax.Array | None,
-) -> tuple[jax.Array, jax.Array]:
-    """Pack per-agent and observer-only boolean flags into ``uint8[B*A]`` and ``uint8[B]``."""
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Pack per-agent flags ``uint8[B*A]``, slice sight ``uint8[B*K*A]``, and observer flags ``uint8[B*K]``."""
     agents = state.agents
     batch_size, num_agents = agents.alive.shape
+    num_slice = stop_agent - start_agent
+    sl = slice(start_agent, stop_agent)
     u8 = jnp.uint8
 
     af = (
@@ -1782,7 +1799,6 @@ def _pack_agent_and_obs_flags(
         | jnp.where(agents.alive, u8(_AF_ALIVE), u8(0))
         | jnp.where(agents.on_ground, u8(_AF_ON_GROUND), u8(0))
         | jnp.where(agents.weapon.suppressed_weapon, u8(_AF_SUPPRESSED), u8(0))
-        | jnp.where(state.perception.sight_matrix[:, agent_idx, :], u8(_AF_SIGHT), u8(0))
     )
     if fired is not None:
         af = af | jnp.where(jnp.asarray(fired, dtype=jnp.bool_), u8(_AF_FIRED), u8(0))
@@ -1791,21 +1807,23 @@ def _pack_agent_and_obs_flags(
     else:
         af = af | u8(_AF_YAW_KNOWN)
 
+    sight_flat = state.perception.sight_matrix[:, sl, :].astype(jnp.uint8).reshape(batch_size * num_slice * num_agents)
+
     of = (
-        jnp.where(agents.on_ladder[:, agent_idx], u8(_OF_ON_LADDER), u8(0))
-        | jnp.where(agents.motor.wall_blocked[:, agent_idx], u8(_OF_WALL_BLOCKED), u8(0))
-        | jnp.where(agents.cooking_underhand[:, agent_idx], u8(_OF_COOK_UNDERHAND), u8(0))
-        | jnp.where(agents.incendiary_impact_detonate[:, agent_idx], u8(_OF_INCENDIARY_IMPACT), u8(0))
+        jnp.where(agents.on_ladder[:, sl], u8(_OF_ON_LADDER), u8(0))
+        | jnp.where(agents.motor.wall_blocked[:, sl], u8(_OF_WALL_BLOCKED), u8(0))
+        | jnp.where(agents.cooking_underhand[:, sl], u8(_OF_COOK_UNDERHAND), u8(0))
+        | jnp.where(agents.incendiary_impact_detonate[:, sl], u8(_OF_INCENDIARY_IMPACT), u8(0))
     )
     if state.gear is not None:
         of = (
             of
-            | jnp.where(state.gear.has_light[:, agent_idx], u8(_OF_HAS_LIGHT), u8(0))
-            | jnp.where(state.gear.has_laser[:, agent_idx], u8(_OF_HAS_LASER), u8(0))
-            | jnp.where(state.gear.light_on[:, agent_idx], u8(_OF_LIGHT_ON), u8(0))
-            | jnp.where(state.gear.laser_on[:, agent_idx], u8(_OF_LASER_ON), u8(0))
+            | jnp.where(state.gear.has_light[:, sl], u8(_OF_HAS_LIGHT), u8(0))
+            | jnp.where(state.gear.has_laser[:, sl], u8(_OF_HAS_LASER), u8(0))
+            | jnp.where(state.gear.light_on[:, sl], u8(_OF_LIGHT_ON), u8(0))
+            | jnp.where(state.gear.laser_on[:, sl], u8(_OF_LASER_ON), u8(0))
         )
-    return af.reshape(batch_size * num_agents), of.reshape(batch_size)
+    return af.reshape(batch_size * num_agents), sight_flat, of.reshape(batch_size * num_slice)
 
 
 def _prepare_obj_nav_buffers(
@@ -1916,11 +1934,12 @@ def _prepare_optional_l1_buffers(
     )
 
 
-def build_obs_single_pallas(
+def build_obs_agents_pallas(
     state: SimState,
     config: SimConfig,
     *,
-    agent_idx: int,
+    start_agent: int,
+    stop_agent: int,
     obs_width: int,
     l0_only: bool,
     tables: SimStaticTables | None,
@@ -1933,11 +1952,12 @@ def build_obs_single_pallas(
     weapon_dropout: jax.Array | None,
     interpret: bool = False,
 ) -> jax.Array:
-    """Run the fused Pallas-Triton kernel for ``build_obs_single`` and return ``float32[B, obs_width]``."""
+    """Run the 2D-grid fused Pallas-Triton kernel for ``build_obs_agents`` and return ``float32[B, K, obs_width]``."""
     agents, perc = state.agents, state.perception
     batch_size, num_agents = int(agents.alive.shape[0]), int(agents.alive.shape[1])
-    if batch_size == 0:
-        return jnp.zeros((0, obs_width), dtype=jnp.float32)
+    num_slice = stop_agent - start_agent
+    if batch_size == 0 or num_slice == 0:
+        return jnp.zeros((batch_size, num_slice, obs_width), dtype=jnp.float32)
 
     total_agents, num_rays = batch_size * num_agents, int(config.caps.rays)
     et = (
@@ -1946,19 +1966,33 @@ def build_obs_single_pallas(
         else default_explosives_tables()
     )
     fuse_ticks = et.fuse_ticks.astype(jnp.int32)
-    af_flat, of_1d = _pack_agent_and_obs_flags(state, agent_idx=agent_idx, fired=fired, enemy_yaw_known=enemy_yaw_known)
+    af_flat, sight_flat, of_flat = _pack_agent_and_obs_flags_slice(
+        state,
+        start_agent=start_agent,
+        stop_agent=stop_agent,
+        fired=fired,
+        enemy_yaw_known=enemy_yaw_known,
+    )
     obj_meta, (zones_2d, centers_2d, walk_2d, num_areas_1d, oa_idx_1d, obj_mask_2d, has_sm_1d) = (
         _prepare_obj_nav_buffers(tables, batch_size=batch_size, l0_only=l0_only)
     )
     has_aim_noise = aim_noise is not None
     yaw_n, pitch_n, sp_n = (
-        (aim_noise[0].astype(jnp.float32), aim_noise[1].astype(jnp.float32), aim_noise[2].astype(jnp.float32))
+        (
+            aim_noise[0].astype(jnp.float32).reshape(batch_size * num_slice),
+            aim_noise[1].astype(jnp.float32).reshape(batch_size * num_slice),
+            aim_noise[2].astype(jnp.float32).reshape(batch_size * num_slice),
+        )
         if aim_noise is not None
         else (jnp.zeros((1,), dtype=jnp.float32),) * 3
     )
     has_dropout = weapon_dropout is not None
-    dropout_u8 = weapon_dropout.astype(jnp.uint8) if weapon_dropout is not None else jnp.zeros((1, 1), dtype=jnp.uint8)
-    dropout_k = int(dropout_u8.shape[1]) if has_dropout else 0
+    dropout_k = int(weapon_dropout.shape[-1]) if weapon_dropout is not None else 0
+    dropout_u8 = (
+        weapon_dropout.astype(jnp.uint8).reshape(batch_size * num_slice, dropout_k)
+        if weapon_dropout is not None
+        else jnp.zeros((1, 1), dtype=jnp.uint8)
+    )
     ray_2d = (
         perc.ray_ring.astype(jnp.float32).reshape(total_agents, num_rays * 3)
         if num_rays > 0
@@ -1975,7 +2009,8 @@ def build_obs_single_pallas(
     cfg = _ObsSingleCfg(
         batch_size=batch_size,
         num_agents=num_agents,
-        agent_idx=agent_idx,
+        start_agent=start_agent,
+        num_slice=num_slice,
         num_rays=num_rays,
         obs_width=obs_width,
         l0_only=l0_only,
@@ -1995,17 +2030,18 @@ def build_obs_single_pallas(
     )
 
     num_blocks = (batch_size + OBS_SINGLE_BLOCK_B - 1) // OBS_SINGLE_BLOCK_B
+    padded_b = num_blocks * OBS_SINGLE_BLOCK_B
     triton_mod = importlib.import_module("jax.experimental.pallas.triton")
     kernel = _make_obs_single_kernel(cfg, load_fn=triton_mod.load, store_fn=triton_mod.store)
-    out_spec = jax.ShapeDtypeStruct((num_blocks * OBS_SINGLE_BLOCK_B, obs_width), jnp.float32)
+    out_spec = jax.ShapeDtypeStruct((padded_b * num_slice, obs_width), jnp.float32)
 
     out_padded = pl.pallas_call(
         kernel,
         out_shape=out_spec,
-        grid=(num_blocks,),
+        grid=(num_blocks, num_slice),
         interpret=interpret,
         compiler_params=_compiler_params(interpret=interpret),
-        name="obs_single_pallas",
+        name="obs_agents_pallas" if num_slice > 1 else "obs_single_pallas",
     )(
         agents.pos.astype(jnp.float32).reshape(total_agents, 3),
         agents.vel.astype(jnp.float32).reshape(total_agents, 3),
@@ -2019,7 +2055,8 @@ def build_obs_single_pallas(
         agents.area_idx.astype(jnp.int32).reshape(total_agents),
         agents.waypoint_area_idx.astype(jnp.int32).reshape(total_agents),
         af_flat,
-        of_1d,
+        sight_flat,
+        of_flat,
         agents.motor.stance_timer.astype(jnp.float32).reshape(total_agents),
         agents.motor.lean.astype(jnp.float32).reshape(total_agents),
         agents.motor.crouch_frac.astype(jnp.float32).reshape(total_agents),
@@ -2076,11 +2113,49 @@ def build_obs_single_pallas(
         obj_mask_2d,
         has_sm_1d,
     )
-    return out_padded[:batch_size, :]
+    return out_padded.reshape(padded_b, num_slice, obs_width)[:batch_size, :, :]
+
+
+def build_obs_single_pallas(
+    state: SimState,
+    config: SimConfig,
+    *,
+    agent_idx: int,
+    obs_width: int,
+    l0_only: bool,
+    tables: SimStaticTables | None,
+    fired: jax.Array | None,
+    enemy_yaw_known: jax.Array | None,
+    weapon_obs_table: jax.Array,
+    enemy_prop_table_with_knife: jax.Array,
+    first_rocket_idx: jax.Array | None,
+    aim_noise: tuple[jax.Array, jax.Array, jax.Array] | None,
+    weapon_dropout: jax.Array | None,
+    interpret: bool = False,
+) -> jax.Array:
+    """Run the fused Pallas-Triton kernel for ``build_obs_single`` and return ``float32[B, obs_width]``."""
+    return build_obs_agents_pallas(
+        state,
+        config,
+        start_agent=agent_idx,
+        stop_agent=agent_idx + 1,
+        obs_width=obs_width,
+        l0_only=l0_only,
+        tables=tables,
+        fired=fired,
+        enemy_yaw_known=enemy_yaw_known,
+        weapon_obs_table=weapon_obs_table,
+        enemy_prop_table_with_knife=enemy_prop_table_with_knife,
+        first_rocket_idx=first_rocket_idx,
+        aim_noise=None if aim_noise is None else (aim_noise[0][:, None], aim_noise[1][:, None], aim_noise[2][:, None]),
+        weapon_dropout=None if weapon_dropout is None else weapon_dropout[:, None, :],
+        interpret=interpret,
+    )[:, 0, :]
 
 
 __all__ = [
     "OBS_SINGLE_BLOCK_B",
+    "build_obs_agents_pallas",
     "build_obs_single_pallas",
     "resolve_obs_single_use_pallas",
 ]

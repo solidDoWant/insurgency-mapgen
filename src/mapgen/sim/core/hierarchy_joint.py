@@ -107,9 +107,9 @@ from mapgen.sim.core.scripted_policy import npc_scripted_lane_mask
 from mapgen.sim.core.state import STANCE_STAND, TEAM_NONE, SimConfig, SimState, SimStaticTables
 from mapgen.sim.core.step import (
     OBS_LAYOUT_VERSION,
-    _build_obs,
     _resolve_batch_size,
     _resolve_rules_and_max_ticks,
+    build_obs_agents,
     build_obs_single,
     l0_obs_dim,
     obs_dim,
@@ -879,7 +879,15 @@ def _make_joint_level1_team_step_fn(
         ) -> tuple[tuple[_HierStrideCarry, jax.Array], _LowerTickSample]:
             carry, util_fulfilled = scan_carry
             k_l0, k_sim = jax.random.split(tick_key)
-            obs_all = _build_obs(carry.state, config, max_ticks=resolved_max_ticks, tables=tbl, l0_only=use_l0_only_obs)
+            obs_att = build_obs_agents(
+                carry.state,
+                config,
+                start_agent=0,
+                stop_agent=n_att,
+                max_ticks=resolved_max_ticks,
+                tables=tbl,
+                l0_only=use_l0_only_obs,
+            )
             dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
             ord_mask_att = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
                 :, :n_att, :
@@ -891,7 +899,7 @@ def _make_joint_level1_team_step_fn(
                 lower_params=lp,
                 lower_obs_norm=lower_obs_norm,
                 lower_popart=lpa,
-                raw_obs=obs_all[:, :n_att, :].reshape((policy_batch, lower_raw_obs_dim)),
+                raw_obs=obs_att.reshape((policy_batch, lower_raw_obs_dim)),
                 suffix=dir_obs_all[:, :n_att, :].reshape((policy_batch, L1_DIRECTIVE_DIM)),
                 hidden_in=carry.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim)),
                 prev_done=done_flat,
@@ -1921,14 +1929,26 @@ def make_joint_level1_train_step_with_params(
         lower_popart: PopArtState,
         tbl: SimStaticTables,
     ) -> jax.Array:
-        obs_all = _build_obs(final_hier.sim_state, config, max_ticks=resolved_max_ticks, tables=tbl)
         dir_obs_all = project_l1_directive_obs(final_hier.active_directive, final_hier.sim_state.agents)
         if cfg.control_full_team:
-            raw_obs = obs_all[:, :n_att, :].reshape((policy_batch, -1))
+            raw_obs = build_obs_agents(
+                final_hier.sim_state,
+                config,
+                start_agent=0,
+                stop_agent=n_att,
+                max_ticks=resolved_max_ticks,
+                tables=tbl,
+            ).reshape((policy_batch, -1))
             suf = dir_obs_all[:, :n_att, :].reshape((policy_batch, L1_DIRECTIVE_DIM))
             h_final = final_hier.lower_hidden[:, :n_att, :].reshape((policy_batch, -1))
         else:
-            raw_obs = obs_all[:, cfg.controlled_agent, :]
+            raw_obs = build_obs_single(
+                final_hier.sim_state,
+                config,
+                agent_idx=cfg.controlled_agent,
+                max_ticks=resolved_max_ticks,
+                tables=tbl,
+            )
             suf = dir_obs_all[:, cfg.controlled_agent, :]
             h_final = final_hier.lower_hidden[:, cfg.controlled_agent, :]
         aligned = _align_lower_obs(

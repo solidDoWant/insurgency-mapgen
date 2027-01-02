@@ -627,7 +627,7 @@ def test_pallas_obs_single_triton_lowering_invariants(l0_only: bool) -> None:
     )(state, fired, enemy_yaw_known)
     pallas_eqns = [eqn for eqn in triton_outer.jaxpr.eqns if eqn.primitive.name == "pallas_call"]
     assert len(pallas_eqns) == 1
-    assert pallas_eqns[0].params["grid_mapping"].grid == (2,)
+    assert pallas_eqns[0].params["grid_mapping"].grid == (2, 1)
     has_f64, non_pow2, seen_prims = _inspect_triton_jaxpr(pallas_eqns[0].params["jaxpr"])
     assert not has_f64
     assert non_pow2 == []

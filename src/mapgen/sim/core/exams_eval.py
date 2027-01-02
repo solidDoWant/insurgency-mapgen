@@ -131,7 +131,7 @@ from mapgen.sim.core.state import (
 from mapgen.sim.core.step import (
     OBS_LAYOUT_VERSION,
     SimAction,
-    _build_obs,
+    build_obs_agents,
     build_obs_single,
     l0_obs_dim,
     obs_dim,
@@ -900,11 +900,14 @@ def _select_full_team_flat_actions(
     )
 
     def _build_ctrl_obs(*, l0_only: bool) -> jax.Array:
-        return _slice_ctrl_agents(
-            _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables, l0_only=l0_only),
-            ctrl_start,
-            ctrl_end,
-            use_slice=use_slice,
+        return build_obs_agents(
+            carry.state,
+            config,
+            start_agent=ctrl_start,
+            stop_agent=ctrl_end,
+            max_ticks=obs_max_ticks,
+            tables=tables,
+            l0_only=l0_only,
         ).reshape(batch_size * num_ctrl, -1)
 
     def _eval_top_policy(obs_in: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -1860,11 +1863,14 @@ def _eval_l2_lower_stack(
         assert config is not None
         assert tables is not None
         assert obs_max_ticks is not None
-        return _slice_ctrl_agents(
-            _build_obs(carry.state, config, max_ticks=obs_max_ticks, tables=tables, l0_only=l0_only),
-            ctrl_start,
-            ctrl_end,
-            use_slice=use_slice,
+        return build_obs_agents(
+            carry.state,
+            config,
+            start_agent=ctrl_start,
+            stop_agent=ctrl_end,
+            max_ticks=obs_max_ticks,
+            tables=tables,
+            l0_only=l0_only,
         ).reshape(batch_size * num_ctrl, -1)
 
     need_ord_mask = (l1_meta is not None and bool(l1_meta.categorical_action_slices)) or (
@@ -2917,10 +2923,15 @@ def _build_ctrl_obs_flat(
         ctrl_start, ctrl_end = _half_team_ctrl_slice(num_agents, controlled_agent)
         num_ctrl = ctrl_end - ctrl_start
         use_slice = (ctrl_start != 0) or (ctrl_end != num_agents)
-        obs_all = _build_obs(state, config, max_ticks=obs_max_ticks, tables=tables, l0_only=l0_only)
-        obs_flat = _slice_ctrl_agents(obs_all, ctrl_start, ctrl_end, use_slice=use_slice).reshape(
-            batch_size * num_ctrl, -1
-        )
+        obs_flat = build_obs_agents(
+            state,
+            config,
+            start_agent=ctrl_start,
+            stop_agent=ctrl_end,
+            max_ticks=obs_max_ticks,
+            tables=tables,
+            l0_only=l0_only,
+        ).reshape(batch_size * num_ctrl, -1)
         return obs_flat, ctrl_start, ctrl_end, num_ctrl, use_slice
     obs_flat = build_obs_single(
         state, config, agent_idx=controlled_agent, max_ticks=obs_max_ticks, tables=tables, l0_only=l0_only
