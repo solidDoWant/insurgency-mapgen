@@ -1627,7 +1627,8 @@ def test_a_model_that_does_not_load_ends_the_build_without_a_retry(
     bsp.with_suffix(".nav").write_bytes(b"nav")
     asked: list[Path] = []
 
-    def load_players(folder: Path, game: Any) -> Any:
+    def load_players(folder: Path, game: Any, *, exam_order: bool) -> Any:
+        assert not exam_order
         asked.append(folder)
         assert (game.name, game.bsp_sha256) == (MAP, hashlib.sha256(b"not a map").hexdigest())
         assert game.nav_sha256 == hashlib.sha256(b"nav").hexdigest()

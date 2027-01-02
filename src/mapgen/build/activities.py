@@ -1035,7 +1035,8 @@ class BuildActivities:
         except OSError as exc:
             raise infrastructure(f"could not read the map for the puppets: {exc}") from exc
         try:
-            return await asyncio.to_thread(load_players, folder, game)
+            exam_order = request.puppet_model_exam_order
+            return await asyncio.to_thread(load_players, folder, game, exam_order=exam_order)
         except (OSError, ValueError, LookupError) as exc:
             raise ApplicationError(f"puppet_model {request.puppet_model}: {exc}", non_retryable=True) from exc
 

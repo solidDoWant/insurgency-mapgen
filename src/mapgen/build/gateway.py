@@ -197,6 +197,8 @@ def _merged_puppet_counts(options: BuildOptions | BaselineRequest) -> None:
     if options.puppet_model is None:
         if options.puppet_model_aim_spread:
             raise ValueError("puppet_model_aim_spread needs puppet_model")
+        if options.puppet_model_exam_order:
+            raise ValueError("puppet_model_exam_order needs puppet_model")
     elif not options.puppets or options.puppets_insurgent:
         raise ValueError("puppet_model plays Security puppets only: it needs puppets_security and no puppets_insurgent")
     elif options.puppet_intents or options.puppet_strategy is not None:
@@ -251,6 +253,7 @@ class BuildOptions(pydantic.BaseModel):
     puppet_strategy: dict[str, float] | None = None
     puppet_model: str | None = pydantic.Field(default=None, pattern=CORE_MODEL_NAME)
     puppet_model_aim_spread: float = pydantic.Field(default=0.0, ge=0.0, le=PUPPET_AIM_SPREAD_MAX)
+    puppet_model_exam_order: bool = False
     puppet_loadout: dict[str, pl.SlotLoadoutOptions] | None = None
 
     @pydantic.field_validator("puppet_strategy")
@@ -318,6 +321,7 @@ class BaselineRequest(pydantic.BaseModel):
     puppet_strategy: dict[str, float] | None = None
     puppet_model: str | None = pydantic.Field(default=None, pattern=CORE_MODEL_NAME)
     puppet_model_aim_spread: float = pydantic.Field(default=0.0, ge=0.0, le=PUPPET_AIM_SPREAD_MAX)
+    puppet_model_exam_order: bool = False
     puppet_loadout: dict[str, pl.SlotLoadoutOptions] | None = None
 
     @pydantic.field_validator("puppet_strategy")
@@ -884,6 +888,7 @@ async def _post_baseline(request: web.Request) -> web.Response:
         puppet_strategy=baseline.puppet_strategy,
         puppet_model=baseline.puppet_model,
         puppet_model_aim_spread=baseline.puppet_model_aim_spread,
+        puppet_model_exam_order=baseline.puppet_model_exam_order,
         puppet_loadout=pl.loadout_input(baseline.puppet_loadout),
     )
     return await _start(request, "Baseline", folder, build, kind="baseline")
@@ -991,6 +996,8 @@ def _puppet_record(build: BuildInput) -> dict[str, object]:
     if build.puppet_model is not None:
         stored["puppet_model"] = build.puppet_model
         stored["puppet_model_aim_spread"] = build.puppet_model_aim_spread
+    if build.puppet_model_exam_order:
+        stored["puppet_model_exam_order"] = True
     if build.puppet_loadout is not None:
         stored["puppet_loadout"] = {slot: asdict(items) for slot, items in build.puppet_loadout.items()}
     return stored

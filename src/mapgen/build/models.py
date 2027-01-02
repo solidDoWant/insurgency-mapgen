@@ -139,6 +139,8 @@ class BuildInput:
     puppet_model: str | None = None
     # The aim error of that model's puppets, in degrees; 0 as in its training.
     puppet_model_aim_spread: float = 0.0
+    # For test matches of a level 0 alone: the order of core's 8v8 level-0 exam.
+    puppet_model_exam_order: bool = False
     # What the Security puppets of each squad slot buy; a slot without an entry keeps its class default.
     puppet_loadout: dict[str, SlotLoadout] | None = None
     mode: RoundMode = "checkpoint"
@@ -198,6 +200,8 @@ class PlaytestInput:
     puppet_strategy: dict[str, float] | None = None
     puppet_model: str | None = None
     puppet_model_aim_spread: float = 0.0
+    # For test matches of a level 0 alone: the order of core's 8v8 level-0 exam.
+    puppet_model_exam_order: bool = False
     puppet_loadout: dict[str, SlotLoadout] | None = None
     from_build: str | None = None
     schema_version: int = SCHEMA_VERSION

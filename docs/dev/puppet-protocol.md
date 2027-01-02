@@ -854,6 +854,19 @@ The option `puppet_model_aim_spread` sets the aim error in degrees. The default 
 error. With 0, the puppets shoot better than people do. With another value, the error is that of the enemy in sight
 nearest to the view.
 
+#### The order of the exam
+
+A level 0 that plays alone gets no directive. Such a model mostly stays where it is, because it learned with orders. In
+the 8v8 level-0 exam of the simulator, each bot has a fixed order. The option `puppet_model_exam_order` gives the
+puppets that order, so that a test match and the exam compare. It is off by default.
+
+The order is to walk to the zone of the active objective with full urgency. The puppet watches towards it and has no
+order for utility. The brain calls the exam's own functions at each decision, on the state that the other inputs come
+from. After a capture, the order is to the next objective.
+
+A model with a level 1 or 2, or one that reads no directive, fails the build. The recording holds `exam_order`, and
+`replay_recording` refuses players with another setting.
+
 If the model was trained on another map, the log warns. If the game's objective index does not belong to the stage with
 the same number, the log warns too.
 

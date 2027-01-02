@@ -54,6 +54,7 @@ from mapgen.sim.core.checkpoint import (
     enemy_set_spec_from_meta,
     load_core_policy,
 )
+from mapgen.sim.core.exams_eval import _fixed_objective_l1_directive
 from mapgen.sim.core.explosives import (
     C4_DETONATE_MAX_RANGE,
     COOK_EQUIP_SECONDS,
@@ -77,6 +78,8 @@ from mapgen.sim.core.hierarchy import (
     LEGACY_L1_ACTION_DIM,
     LEGACY_L1_DIRECTIVE_DIM,
     LEGACY_V2_L1_ACTION_DIM,
+    project_l1_directive_obs,
+    project_l1_directive_obs_v5,
 )
 from mapgen.sim.core.map_bridge import MapSpec, _extract_weapon_row, default_game_weapon_stats_doc
 from mapgen.sim.core.map_bridge_weapons import default_game_launcher_table_doc
@@ -1761,6 +1764,36 @@ def advance_live_waypoints(
         pos,
         np.array(next_anchor, dtype=np.float32, copy=True),
         np.array(next_stuck, dtype=np.int32, copy=True),
+    )
+
+
+@partial(jax.jit, static_argnames=("team", "config", "cell_size", "v5"))
+def _exam_order_jit(
+    known: _Known, tables: SimStaticTables, *, team: int, config: SimConfig, cell_size: float, v5: bool
+) -> jax.Array:
+    state = _core_state(known, team, tables, config, cell_size)
+    project = project_l1_directive_obs_v5 if v5 else project_l1_directive_obs
+    return project(_fixed_objective_l1_directive(state, tables), state.agents)[:, 0]
+
+
+def exam_order_inputs(observations: Sequence[Observation], team: int, spec: MapSpec, model: CoreModel) -> jax.Array:
+    """The directive inputs of core's 8v8 level-0 exam, one row per observation: walk to the active objective with
+    full urgency, watch towards it, no utility. Core's own order and projection, on the state the other inputs come
+    from."""
+    max_ticks = spec.rules.round_time_ticks if model.max_ticks is None else model.max_ticks
+    return _exam_order_jit(
+        _known(
+            observations,
+            np.asarray(spec.origin_xy, np.float64),
+            model.dt,
+            max_ticks,
+            np.asarray(spec.tables.weapon_tables.fire_interval),
+        ),
+        spec.tables,
+        team=team,
+        config=replace(spec.config, dt=model.dt, caps=replace(spec.config.caps, agents=ROW, rays=model.rays)),
+        cell_size=spec.cell_size,
+        v5=is_legacy_v5_model(model),
     )
 
 

@@ -497,7 +497,9 @@ def test_remote_build_sends_the_puppet_model_only_when_asked(tmp_path: Path, mon
     assert (sent["puppet_model"], sent["puppet_model_aim_spread"]) == ("run-1", 1.5)
     sent.clear()
     assert cli.main(args) == 1
-    assert not {"puppet_model", "puppet_model_aim_spread"} & set(sent)
+    assert not {"puppet_model", "puppet_model_aim_spread", "puppet_model_exam_order"} & set(sent)
+    assert cli.main([*args, "--puppet-model", "run-1", "--puppet-model-exam-order"]) == 1
+    assert sent["puppet_model_exam_order"] is True
 
 
 def test_remote_build_sends_the_puppet_strategy_genome_only_when_asked(

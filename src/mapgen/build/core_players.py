@@ -38,6 +38,7 @@ from mapgen.build.core_policy import (
     Hands,
     advance_live_waypoints,
     core_intents,
+    exam_order_inputs,
     input_vectors,
     is_legacy_v5_model,
     live_l1_utility_mask,
@@ -82,8 +83,11 @@ MAPS_DIR: Final = "maps"
 class CorePlayers:
     """A model and a map, compiled. The teams of all rounds of a build may use it."""
 
-    def __init__(self, model: CoreModel, sim_map: SimMap, sim_cache: Path | None = None) -> None:
-        """`sim_cache` is the folder with the lists of the links that a player can't walk, if there is one."""
+    def __init__(
+        self, model: CoreModel, sim_map: SimMap, sim_cache: Path | None = None, *, exam_order: bool = False
+    ) -> None:
+        """`sim_cache` is the folder with the lists of the links that a player can't walk, if there is one.
+        `exam_order` gives a level 0 alone the order of core's 8v8 level-0 exam, for test matches."""
         period = model.stride * model.dt
         if period < REQUEST_SECONDS - 1e-6:
             raise CoreModelError(f"the model decides every {period:.3f} s, a puppet is asked every {REQUEST_SECONDS} s")
@@ -92,6 +96,11 @@ class CorePlayers:
         if model.team != TEAM_SECURITY:
             raise CoreModelError(f"the model plays team {model.team}; the puppets of a model are Security players")
         commander = model.commander
+        if exam_order and (model.level != "level0" or commander is not None):
+            raise CoreModelError(
+                f"the exam order is for a level 0 alone: this model is a {model.level} and orders its puppets itself"
+            )
+        self.exam_order = exam_order
         if commander is not None and commander.stride * model.dt < REQUEST_SECONDS - 1e-6:
             raise CoreModelError("the level-2 model decides more often than a puppet is asked")
         self.model = model
@@ -229,6 +238,11 @@ class CorePlayers:
             vectors = input_vectors(
                 observations, self.model.team, self.spec, self.model, waypoint_area_idx=wp, hands=hands
             )
+            if self.exam_order:
+                if not takes_directive(self.model, int(vectors.shape[-1])):
+                    raise CoreModelError("the exam order needs a model that reads a directive: this one has no inputs")
+                order = exam_order_inputs(observations, self.model.team, self.spec, self.model)
+                vectors = jnp.concatenate([vectors, order.astype(vectors.dtype)], axis=-1)
             if orders is not None:
                 assert orders.shape == (ROWS, L2_ORDER_DIM)
                 vectors = jnp.concatenate([vectors, jnp.asarray(orders, vectors.dtype)], axis=-1)
@@ -354,7 +368,7 @@ def _without_unused_pairs(spec: MapSpec) -> MapSpec:
     return spec._replace(tables=small)
 
 
-def load_players(folder: Path, game: GameMap) -> CorePlayers:
+def load_players(folder: Path, game: GameMap, *, exam_order: bool = False) -> CorePlayers:
     """The model that a trainer saved in `folder`, ready to play on the game's map. `CoreModelError` when it can't.
 
     On a map of its training the model plays with the files of the training. The map that a build makes for itself lacks
@@ -367,13 +381,13 @@ def load_players(folder: Path, game: GameMap) -> CorePlayers:
     if not file.is_file():
         if game.name in model.maps:
             raise CoreModelError(f"the model was trained on {game.name}. Copy the map files of the training to {maps}")
-        return CorePlayers(model, game.build())
+        return CorePlayers(model, game.build(), exam_order=exam_order)
     trained = read_sim_map(file)
     if trained.nav_sha256 != game.nav_sha256:
         raise CoreModelError(f"{file} is of another nav mesh than the map in the game")
     if not load_blocked_links_sidecar(maps, trained.map_name, nav_sha256=trained.nav_sha256):
         log.warning("%s has no list of links that a player can't walk: the way points may lead through walls", maps)
-    players = CorePlayers(model, trained, maps)
+    players = CorePlayers(model, trained, maps, exam_order=exam_order)
     if _bsp_of(file) != game.bsp_sha256:
         log.warning("%s is not known to be of the game's BSP: the brain makes its own map for the doors", file)
         players.sim_map = game.build()
