@@ -243,6 +243,51 @@ __device__ __forceinline__ void collect_solids_at(
 OPENINGS_AMONG_CUDA: Final = (
     _COMMON_CUDA
     + r"""
+__device__ __forceinline__ bool eval_solid_at_diag(
+    const SolidSetView& ss, i32 s, double x, double y, double sx, double sy, double& out_bot, double& out_top
+) {
+    double ex = x - sx;
+    double ey = y - sy;
+    if (ex < ss.lo_x[s] || ex > ss.hi_x[s] || ey < ss.lo_y[s] || ey > ss.hi_y[s]) {
+        return false;
+    }
+    double bot = ss.eff_lo_z[s];
+    double top = ss.eff_hi_z[s];
+    if (ss.is_box[s]) {
+        out_bot = bot;
+        out_top = top;
+        return top > bot;
+    }
+    i32 vo = ss.v_off[s];
+    i32 vc = ss.v_cnt[s];
+    for (i32 p = 0; p < vc; ++p) {
+        double v_d_s = ss.v_d[vo + p] + (ss.v_nx[vo + p] * sx + ss.v_ny[vo + p] * sy);
+        if (x * ss.v_nx[vo + p] + y * ss.v_ny[vo + p] > v_d_s) {
+            return false;
+        }
+    }
+    i32 uo = ss.u_off[s];
+    i32 uc = ss.u_cnt[s];
+    for (i32 p = 0; p < uc; ++p) {
+        double u_d_s = ss.u_d[uo + p] + (ss.u_nx[uo + p] * sx + ss.u_ny[uo + p] * sy);
+        double ct = (u_d_s - (x * ss.u_nx[uo + p] + y * ss.u_ny[uo + p])) / ss.u_nz[uo + p];
+        if (ct < top) top = ct;
+    }
+    i32 doff = ss.d_off[s];
+    i32 dc = ss.d_cnt[s];
+    for (i32 p = 0; p < dc; ++p) {
+        double d_d_s = ss.d_d[doff + p] + (ss.d_nx[doff + p] * sx + ss.d_ny[doff + p] * sy);
+        double cb = (d_d_s - (x * ss.d_nx[doff + p] + y * ss.d_ny[doff + p])) / ss.d_nz[doff + p];
+        if (cb > bot) bot = cb;
+    }
+    if (top > bot) {
+        out_bot = bot;
+        out_top = top;
+        return true;
+    }
+    return false;
+}
+
 __device__ __forceinline__ void eval_cell_solids_at(
     const SolidSetView& ss,
     const i32* sids, i32 n_sids,
@@ -253,6 +298,27 @@ __device__ __forceinline__ void eval_cell_solids_at(
     for (i32 i = 0; i < n_sids; ++i) {
         double bot, top;
         if (eval_solid_at(ss, sids[i], px, py, bot, top)) {
+            if (cover_cnt > 0 && span_is_covered(cover_lo, cover_hi, cover_cnt, bot, top)) {
+                continue;
+            }
+            if (!span_insert(out_lo, out_hi, out_cnt, bot, top)) {
+                overflow = true;
+                return;
+            }
+        }
+    }
+}
+
+__device__ __forceinline__ void eval_cell_solids_at_diag(
+    const SolidSetView& ss,
+    const i32* sids, i32 n_sids,
+    double x, double y, double sx, double sy,
+    const double* cover_lo, const double* cover_hi, i32 cover_cnt,
+    double* out_lo, double* out_hi, i32& out_cnt, bool& overflow
+) {
+    for (i32 i = 0; i < n_sids; ++i) {
+        double bot, top;
+        if (eval_solid_at_diag(ss, sids[i], x, y, sx, sy, bot, top)) {
             if (cover_cnt > 0 && span_is_covered(cover_lo, cover_hi, cover_cnt, bot, top)) {
                 continue;
             }
@@ -524,15 +590,27 @@ extern "C" __global__ void openings_among_kernel(
     for (i32 w = 0; w < 4 && !ov; ++w) {
         double ah_lo[MAX_SPANS], ah_hi[MAX_SPANS];
         i32 ah_cnt = 0;
-        eval_cell_solids_at(
-            vss, v_list, v_n, x - ways_x[w], y - ways_y[w], vf_lo, vf_hi, vf_cnt, ah_lo, ah_hi, ah_cnt, ov
-        );
+        if (w < 2) {
+            eval_cell_solids_at(
+                vss, v_list, v_n, x - ways_x[w], y - ways_y[w], vf_lo, vf_hi, vf_cnt, ah_lo, ah_hi, ah_cnt, ov
+            );
+        } else {
+            eval_cell_solids_at_diag(
+                vss, v_list, v_n, x, y, ways_x[w], ways_y[w], vf_lo, vf_hi, vf_cnt, ah_lo, ah_hi, ah_cnt, ov
+            );
+        }
         if (ah_cnt > 0 && !ov) {
             double bh_lo[MAX_SPANS], bh_hi[MAX_SPANS];
             i32 bh_cnt = 0;
-            eval_cell_solids_at(
-                vss, v_list, v_n, x + ways_x[w], y + ways_y[w], vf_lo, vf_hi, vf_cnt, bh_lo, bh_hi, bh_cnt, ov
-            );
+            if (w < 2) {
+                eval_cell_solids_at(
+                    vss, v_list, v_n, x + ways_x[w], y + ways_y[w], vf_lo, vf_hi, vf_cnt, bh_lo, bh_hi, bh_cnt, ov
+                );
+            } else {
+                eval_cell_solids_at_diag(
+                    vss, v_list, v_n, x, y, -ways_x[w], -ways_y[w], vf_lo, vf_hi, vf_cnt, bh_lo, bh_hi, bh_cnt, ov
+                );
+            }
             if (bh_cnt > 0 && !ov) {
                 if (!span_intersect_into(ah_lo, ah_hi, ah_cnt, bh_lo, bh_hi, bh_cnt, vf_lo, vf_hi, vf_cnt)) {
                     ov = true;
@@ -579,28 +657,53 @@ extern "C" __global__ void openings_among_kernel(
 
     // Nearby clip solids present: start from vf_lo/vf_hi, add clip unshifted + 4 crack axes over (view | clip).
     if (!ov) {
-        eval_cell_solids_at(css, c_list, c_n, x, y, vf_lo, vf_hi, vf_cnt, vf_lo, vf_hi, vf_cnt, ov);
+        eval_cell_solids_at(css, c_list, c_n, x, y, 0, 0, 0, vf_lo, vf_hi, vf_cnt, ov);
         for (i32 w = 0; w < 4 && !ov; ++w) {
             double ah_lo[MAX_SPANS], ah_hi[MAX_SPANS];
             i32 ah_cnt = 0;
-            eval_cell_solids_at(
-                vss, v_list, v_n, x - ways_x[w], y - ways_y[w], vf_lo, vf_hi, vf_cnt, ah_lo, ah_hi, ah_cnt, ov
-            );
-            if (!ov) {
+            if (w < 2) {
                 eval_cell_solids_at(
-                    css, c_list, c_n, x - ways_x[w], y - ways_y[w], vf_lo, vf_hi, vf_cnt, ah_lo, ah_hi, ah_cnt, ov
+                    vss, v_list, v_n, x - ways_x[w], y - ways_y[w], vf_lo, vf_hi, vf_cnt, ah_lo, ah_hi, ah_cnt, ov
                 );
+                if (!ov) {
+                    eval_cell_solids_at(
+                        css, c_list, c_n, x - ways_x[w], y - ways_y[w], vf_lo, vf_hi, vf_cnt, ah_lo, ah_hi, ah_cnt, ov
+                    );
+                }
+            } else {
+                eval_cell_solids_at_diag(
+                    vss, v_list, v_n, x, y, ways_x[w], ways_y[w], vf_lo, vf_hi, vf_cnt, ah_lo, ah_hi, ah_cnt, ov
+                );
+                if (!ov) {
+                    eval_cell_solids_at_diag(
+                        css, c_list, c_n, x, y, ways_x[w], ways_y[w], vf_lo, vf_hi, vf_cnt, ah_lo, ah_hi, ah_cnt, ov
+                    );
+                }
             }
             if (ah_cnt > 0 && !ov) {
                 double bh_lo[MAX_SPANS], bh_hi[MAX_SPANS];
                 i32 bh_cnt = 0;
-                eval_cell_solids_at(
-                    vss, v_list, v_n, x + ways_x[w], y + ways_y[w], vf_lo, vf_hi, vf_cnt, bh_lo, bh_hi, bh_cnt, ov
-                );
-                if (!ov) {
+                if (w < 2) {
                     eval_cell_solids_at(
-                        css, c_list, c_n, x + ways_x[w], y + ways_y[w], vf_lo, vf_hi, vf_cnt, bh_lo, bh_hi, bh_cnt, ov
+                        vss, v_list, v_n, x + ways_x[w], y + ways_y[w], vf_lo, vf_hi, vf_cnt, bh_lo, bh_hi, bh_cnt, ov
                     );
+                    if (!ov) {
+                        eval_cell_solids_at(
+                            css, c_list, c_n, x + ways_x[w], y + ways_y[w],
+                            vf_lo, vf_hi, vf_cnt, bh_lo, bh_hi, bh_cnt, ov
+                        );
+                    }
+                } else {
+                    eval_cell_solids_at_diag(
+                        vss, v_list, v_n, x, y, -ways_x[w], -ways_y[w],
+                        vf_lo, vf_hi, vf_cnt, bh_lo, bh_hi, bh_cnt, ov
+                    );
+                    if (!ov) {
+                        eval_cell_solids_at_diag(
+                            css, c_list, c_n, x, y, -ways_x[w], -ways_y[w],
+                            vf_lo, vf_hi, vf_cnt, bh_lo, bh_hi, bh_cnt, ov
+                        );
+                    }
                 }
                 if (bh_cnt > 0 && !ov) {
                     if (!span_intersect_into(ah_lo, ah_hi, ah_cnt, bh_lo, bh_hi, bh_cnt, vf_lo, vf_hi, vf_cnt)) {
@@ -993,9 +1096,11 @@ __device__ __forceinline__ void heights_in_cell_one(
     out_hi = hi;
 }
 
-// Collect joined upright walls (merging intervals within _SAME = 1.0 on the fly) at (px, py) for half = cell/2.
+// Collect joined upright walls (merging intervals within _SAME = 1.0 on the fly) at (px, py) for half = cell/2,
+// clipping candidate sheet triangles to the shifted box expanded by half (matching CPU `sheet_columns`).
 __device__ void collect_upright_walls(
     const SheetGridView& sg, double px, double py, double half, u8 flag_bit,
+    double clip_x0, double clip_y0, double clip_x1, double clip_y1,
     double* w_lo, double* w_hi, i32& w_cnt, bool& overflow
 ) {
     w_cnt = 0;
@@ -1009,6 +1114,10 @@ __device__ void collect_upright_walls(
     for (i32 k = s0; k < s1; ++k) {
         i32 s = sg.bin_ids[k];
         if ((sg.flags[s] & flag_bit) == 0) continue;
+        if (sg.hi_x[s] < clip_x0 - half || sg.lo_x[s] > clip_x1 + half ||
+            sg.hi_y[s] < clip_y0 - half || sg.lo_y[s] > clip_y1 + half) {
+            continue;
+        }
         if (sg.hi_x[s] < px - half || sg.lo_x[s] > px + half ||
             sg.hi_y[s] < py - half || sg.lo_y[s] > py + half) {
             continue;
@@ -1087,9 +1196,11 @@ __device__ void compute_solid_stretches(
     }
 }
 
-// Collect vertical triangle hits at (px, py) for mode (is_whole, cell_is_4).
+// Collect vertical triangle hits at (px, py) for mode (is_whole, cell_is_4), clipping candidate triangles
+// to the shifted box [clip_x0, clip_x1] x [clip_y0, clip_y1] (matching CPU `tile_hits_many`).
 __device__ void collect_tri_hits(
     const TriGridView& tg, double px, double py, bool is_whole, bool cell_is_4,
+    double clip_x0, double clip_y0, double clip_x1, double clip_y1,
     double z_lo, double z_hi,
     RayHit* hits, i32& n_hits, bool& overflow
 ) {
@@ -1104,6 +1215,10 @@ __device__ void collect_tri_hits(
     for (i32 k = t0; k < t1; ++k) {
         i32 t = tg.bin_ids[k];
         if (is_whole ? (tg.in_whole[t] == 0) : (tg.in_sight[t] == 0)) continue;
+        if (tg.hi_x[t] < clip_x0 || tg.lo_x[t] > clip_x1 ||
+            tg.hi_y[t] < clip_y0 || tg.lo_y[t] > clip_y1) {
+            continue;
+        }
         if (tg.hi_z[t] < z_lo || tg.lo_z[t] > z_hi) continue;
         double tmx = cell_is_4 ? tg.tm4_x[t] : tg.tm8_x[t];
         double tmy = cell_is_4 ? tg.tm4_y[t] : tg.tm8_y[t];
@@ -1149,6 +1264,7 @@ __device__ bool check_mode_window_opening(
     const TriGridView& tg,
     double px, double py,
     bool is_whole, bool cell_is_4,
+    double clip_x0, double clip_y0, double clip_x1, double clip_y1,
     double z_lo, double z_hi,
     i32 inside_v_ok, i32 inside_c_ok,
     const double* w_lo, const double* w_hi, i32 w_cnt,
@@ -1159,7 +1275,10 @@ __device__ bool check_mode_window_opening(
     const double WALL_EDGE = 0.002;
     RayHit hits[MAX_RAY_HITS];
     i32 n_hits = 0;
-    collect_tri_hits(tg, px, py, is_whole, cell_is_4, z_lo, z_hi, hits, n_hits, overflow);
+    collect_tri_hits(
+        tg, px, py, is_whole, cell_is_4, clip_x0, clip_y0, clip_x1, clip_y1,
+        z_lo, z_hi, hits, n_hits, overflow
+    );
     if (overflow) return false;
 
     // Count entered above z_hi - WALL_EDGE
@@ -1220,6 +1339,7 @@ __device__ bool check_mode_window_opening(
 }
 
 extern "C" __global__ void opening_cells_kernel(
+    double box_x0, double box_y0, double box_x1, double box_y1,
     double corner_x, double corner_y, i32 nx, i32 ny, i32 nx_half, i32 ny_half,
     i32 part_side, i32 n_parts_y,
     double over_lo, double over_hi,
@@ -1323,14 +1443,22 @@ extern "C" __global__ void opening_cells_kernel(
         return;
     }
 
+    double shift_x = (double)sa * 4.0;
+    double shift_y = (double)sb * 4.0;
+    double clip8_x0 = box_x0 + shift_x;
+    double clip8_y0 = box_y0 + shift_y;
+    double clip8_x1 = box_x1 + shift_x;
+    double clip8_y1 = box_y1 + shift_y;
+
     // 1. Whole (cell=8): over_all + windows
     double w_lo[MAX_WALLS], w_hi[MAX_WALLS];
     i32 w_cnt = 0;
-    collect_upright_walls(sg, px, py, 4.0, 1, w_lo, w_hi, w_cnt, ov);
+    collect_upright_walls(sg, px, py, 4.0, 1, clip8_x0, clip8_y0, clip8_x1, clip8_y1, w_lo, w_hi, w_cnt, ov);
     if (ov) { out_overflow_part[part_id] = 1; return; }
 
     if (check_mode_window_opening(
-            tg, px, py, true, false, over_lo, over_hi, 0, 0, w_lo, w_hi, w_cnt,
+            tg, px, py, true, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
+            over_lo, over_hi, 0, 0, w_lo, w_hi, w_cnt,
             real_all_lo, real_all_hi, real_all_cnt, ow_lo, ow_hi, n_ow, ov)) {
         out_found_pt[pt] = 1;
         return;
@@ -1341,7 +1469,8 @@ extern "C" __global__ void opening_cells_kernel(
         i32 iv = (i32)in_whole_v[wi * total_pts + pt];
         i32 ic = (i32)in_whole_c[wi * total_pts + pt];
         if (check_mode_window_opening(
-                tg, px, py, true, false, win_lo[wi], win_hi[wi], iv, ic, w_lo, w_hi, w_cnt,
+                tg, px, py, true, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
+                win_lo[wi], win_hi[wi], iv, ic, w_lo, w_hi, w_cnt,
                 real_all_lo, real_all_hi, real_all_cnt, &win_lo[wi], &win_hi[wi], 1, ov)) {
             out_found_pt[pt] = 1;
             return;
@@ -1350,11 +1479,12 @@ extern "C" __global__ void opening_cells_kernel(
     }
 
     // 2. Sight (cell=8): over_all + windows
-    collect_upright_walls(sg, px, py, 4.0, 2, w_lo, w_hi, w_cnt, ov);
+    collect_upright_walls(sg, px, py, 4.0, 2, clip8_x0, clip8_y0, clip8_x1, clip8_y1, w_lo, w_hi, w_cnt, ov);
     if (ov) { out_overflow_part[part_id] = 1; return; }
 
     if (check_mode_window_opening(
-            tg, px, py, false, false, over_lo, over_hi, 0, 0, w_lo, w_hi, w_cnt,
+            tg, px, py, false, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
+            over_lo, over_hi, 0, 0, w_lo, w_hi, w_cnt,
             real_v_lo, real_v_hi, real_v_cnt, ow_lo, ow_hi, n_ow, ov)) {
         out_found_pt[pt] = 1;
         return;
@@ -1364,7 +1494,8 @@ extern "C" __global__ void opening_cells_kernel(
     for (i32 wi = 0; wi < n_win; ++wi) {
         i32 iv = (i32)in_sight_v[wi * total_pts + pt];
         if (check_mode_window_opening(
-                tg, px, py, false, false, win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
+                tg, px, py, false, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
+                win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
                 real_v_lo, real_v_hi, real_v_cnt, &win_lo[wi], &win_hi[wi], 1, ov)) {
             out_found_pt[pt] = 1;
             return;
@@ -1374,12 +1505,13 @@ extern "C" __global__ void opening_cells_kernel(
 
     // 3. Sight (cell=4, half-cell grid): last window only, if within (nx_half, ny_half)
     if (n_win > 0 && (2 * gi + sa < nx_half) && (2 * gj + sb < ny_half)) {
-        collect_upright_walls(sg, px, py, 2.0, 4, w_lo, w_hi, w_cnt, ov);
+        collect_upright_walls(sg, px, py, 2.0, 4, box_x0, box_y0, box_x1, box_y1, w_lo, w_hi, w_cnt, ov);
         if (ov) { out_overflow_part[part_id] = 1; return; }
         i32 wi = n_win - 1;
         i32 iv = (i32)in_sight_v[wi * total_pts + pt];
         if (check_mode_window_opening(
-                tg, px, py, false, true, win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
+                tg, px, py, false, true, box_x0, box_y0, box_x1, box_y1,
+                win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
                 real_v_lo, real_v_hi, real_v_cnt, &win_lo[wi], &win_hi[wi], 1, ov)) {
             out_found_pt[pt] = 1;
             return;
@@ -1428,6 +1560,7 @@ __device__ bool check_mode_window_unended(
     const SolidSetView& css,
     double px, double py,
     bool is_whole, bool cell_is_4,
+    double clip_x0, double clip_y0, double clip_x1, double clip_y1,
     double z_lo, double z_hi,
     i32 inside_v_ok, i32 inside_c_ok,
     const double* w_lo, const double* w_hi, i32 w_cnt,
@@ -1440,7 +1573,10 @@ __device__ bool check_mode_window_unended(
 
     RayHit raw_hits[MAX_RAY_HITS];
     i32 n_raw = 0;
-    collect_tri_hits(tg, px, py, is_whole, cell_is_4, z_lo, z_hi, raw_hits, n_raw, overflow);
+    collect_tri_hits(
+        tg, px, py, is_whole, cell_is_4, clip_x0, clip_y0, clip_x1, clip_y1,
+        z_lo, z_hi, raw_hits, n_raw, overflow
+    );
     if (overflow) return false;
 
     i32 entered = 0;
@@ -1695,6 +1831,7 @@ __device__ bool check_mode_window_unended(
 
 __device__ void add_sheet_columns_to_real(
     const SheetGridView& sg, double px, double py, double half, u8 flag_bit,
+    double clip_x0, double clip_y0, double clip_x1, double clip_y1,
     double* real_lo, double* real_hi, i32& real_cnt, bool& overflow
 ) {
     if (sg.n_sheets == 0 || sg.nbx <= 0 || sg.nby <= 0) return;
@@ -1707,6 +1844,10 @@ __device__ void add_sheet_columns_to_real(
     for (i32 k = s0; k < s1; ++k) {
         i32 s = sg.bin_ids[k];
         if ((sg.flags[s] & flag_bit) == 0) continue;
+        if (sg.hi_x[s] < clip_x0 - half || sg.lo_x[s] > clip_x1 + half ||
+            sg.hi_y[s] < clip_y0 - half || sg.lo_y[s] > clip_y1 + half) {
+            continue;
+        }
         if (sg.hi_x[s] < px - half || sg.lo_x[s] > px + half ||
             sg.hi_y[s] < py - half || sg.lo_y[s] > py + half) {
             continue;
@@ -1729,6 +1870,7 @@ __device__ void add_sheet_columns_to_real(
 
 extern "C" __global__ void unended_columns_kernel(
     const i32* active_pts, i32 n_active,
+    double box_x0, double box_y0, double box_x1, double box_y1,
     double corner_x, double corner_y, i32 nx, i32 ny, i32 nx_half, i32 ny_half,
     i32 part_side, i32 n_parts_y,
     const double* win_lo, const double* win_hi, i32 n_win,
@@ -1839,21 +1981,32 @@ extern "C" __global__ void unended_columns_kernel(
     }
     if (ov) { out_suspect_part[part_id] = 1; return; }
 
+    double shift_x = (double)sa * 4.0;
+    double shift_y = (double)sb * 4.0;
+    double clip8_x0 = box_x0 + shift_x;
+    double clip8_y0 = box_y0 + shift_y;
+    double clip8_x1 = box_x1 + shift_x;
+    double clip8_y1 = box_y1 + shift_y;
+
     // 1. Whole (cell=8): add whole sheet_columns to real
     double real_lo[MAX_SPANS], real_hi[MAX_SPANS];
     i32 real_cnt = wid_all_cnt;
     for (i32 i = 0; i < wid_all_cnt; ++i) { real_lo[i] = wid_all_lo[i]; real_hi[i] = wid_all_hi[i]; }
-    add_sheet_columns_to_real(sg, px, py, 4.0, 8, real_lo, real_hi, real_cnt, ov);
+    add_sheet_columns_to_real(
+        sg, px, py, 4.0, 8, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
+        real_lo, real_hi, real_cnt, ov
+    );
     double w_lo[MAX_WALLS], w_hi[MAX_WALLS];
     i32 w_cnt = 0;
-    if (!ov) collect_upright_walls(sg, px, py, 4.0, 1, w_lo, w_hi, w_cnt, ov);
+    if (!ov) collect_upright_walls(sg, px, py, 4.0, 1, clip8_x0, clip8_y0, clip8_x1, clip8_y1, w_lo, w_hi, w_cnt, ov);
     if (ov) { out_suspect_part[part_id] = 1; return; }
 
     for (i32 wi = 0; wi < n_win; ++wi) {
         i32 iv = (i32)in_whole_v[wi * total_pts + pt];
         i32 ic = (i32)in_whole_c[wi * total_pts + pt];
         bool bad = check_mode_window_unended(
-            tg, vss, css, px, py, true, false, win_lo[wi], win_hi[wi], iv, ic, w_lo, w_hi, w_cnt,
+            tg, vss, css, px, py, true, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
+            win_lo[wi], win_hi[wi], iv, ic, w_lo, w_hi, w_cnt,
             op_m_keys, op_m_lo, op_m_hi, op_m_mask, op_m_n, real_lo, real_hi, real_cnt, ov
         );
         if (bad || ov) {
@@ -1865,14 +2018,18 @@ extern "C" __global__ void unended_columns_kernel(
     // 2. Sight (cell=8)
     real_cnt = wid_v_cnt;
     for (i32 i = 0; i < wid_v_cnt; ++i) { real_lo[i] = wid_v_lo[i]; real_hi[i] = wid_v_hi[i]; }
-    add_sheet_columns_to_real(sg, px, py, 4.0, 16, real_lo, real_hi, real_cnt, ov);
-    if (!ov) collect_upright_walls(sg, px, py, 4.0, 2, w_lo, w_hi, w_cnt, ov);
+    add_sheet_columns_to_real(
+        sg, px, py, 4.0, 16, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
+        real_lo, real_hi, real_cnt, ov
+    );
+    if (!ov) collect_upright_walls(sg, px, py, 4.0, 2, clip8_x0, clip8_y0, clip8_x1, clip8_y1, w_lo, w_hi, w_cnt, ov);
     if (ov) { out_suspect_part[part_id] = 1; return; }
 
     for (i32 wi = 0; wi < n_win; ++wi) {
         i32 iv = (i32)in_sight_v[wi * total_pts + pt];
         bool bad = check_mode_window_unended(
-            tg, vss, css, px, py, false, false, win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
+            tg, vss, css, px, py, false, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
+            win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
             op_v_keys, op_v_lo, op_v_hi, op_v_mask, op_v_n, real_lo, real_hi, real_cnt, ov
         );
         if (bad || ov) {
@@ -1885,13 +2042,14 @@ extern "C" __global__ void unended_columns_kernel(
     if (n_win > 0 && (2 * gi + sa < nx_half) && (2 * gj + sb < ny_half)) {
         real_cnt = wid_v_cnt;
         for (i32 i = 0; i < wid_v_cnt; ++i) { real_lo[i] = wid_v_lo[i]; real_hi[i] = wid_v_hi[i]; }
-        add_sheet_columns_to_real(sg, px, py, 2.0, 16, real_lo, real_hi, real_cnt, ov);
-        if (!ov) collect_upright_walls(sg, px, py, 2.0, 4, w_lo, w_hi, w_cnt, ov);
+        add_sheet_columns_to_real(sg, px, py, 2.0, 16, box_x0, box_y0, box_x1, box_y1, real_lo, real_hi, real_cnt, ov);
+        if (!ov) collect_upright_walls(sg, px, py, 2.0, 4, box_x0, box_y0, box_x1, box_y1, w_lo, w_hi, w_cnt, ov);
         if (ov) { out_suspect_part[part_id] = 1; return; }
         i32 wi = n_win - 1;
         i32 iv = (i32)in_sight_v[wi * total_pts + pt];
         bool bad = check_mode_window_unended(
-            tg, vss, css, px, py, false, true, win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
+            tg, vss, css, px, py, false, true, box_x0, box_y0, box_x1, box_y1,
+            win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
             op_v_keys, op_v_lo, op_v_hi, op_v_mask, op_v_n, real_lo, real_hi, real_cnt, ov
         );
         if (bad || ov) {
